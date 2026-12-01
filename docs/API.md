@@ -80,6 +80,46 @@ flowchart TD
   sphere/capsule sweeps do not automatically query dynamic GPU bodies. [`BodyPool`](../src/lib/pool.ts)
   instead manages reusable body slots in a fixed-storage World.
 
+### Target architecture — 2026-12-01, STE-3648 (plan, not yet implemented)
+
+Source inspected: `main` at `f3d8c48cc640b8f29899e43c5655a90cebfbb4d8`. This section records the
+agreed direction; the diagrams above and below still describe the code as it is. Each step lands
+as its own behaviour-neutral PR, and this section is updated when a step changes the map.
+Measured import graph, script/page dispositions and audit findings are in
+[ARCHITECTURE_INVENTORY](ARCHITECTURE_INVENTORY.md).
+
+```mermaid
+flowchart TD
+  Demos[demos: playground, showcase scenes, example games] --> Devtools
+  Demos --> Bindings
+  Harness[harness, dev-only: SceneSpec to backend to trial record] --> Core
+  Harness -. adapters .-> External[Rapier and other engines]
+  Devtools[devtools: params, debug draw, stats, timeline; no solver imports] --> Contracts
+  Bindings[three bindings: World, BodyMesh, storage sharing] --> Core
+  Core[core: state, layout, collision, topology, solve; GPUDevice only] --> Contracts
+  Contracts[contracts, types only: requirements, lifecycle, buffer descriptor, conventions]
+  Ref[CPU reference oracle] -. validates .-> Core
+```
+
+- **One method.** The package ships AVBD. Other methods are harness backends or separate
+  packages, never a public switch. A paper's change to AVBD goes behind an opt-in parameter.
+- **Core takes a `GPUDevice`.** The solver stays hand-written WGSL on raw WebGPU pipelines.
+  Three.js owns the device and rendering and is confined to the bindings layer; the access to
+  renderer backend internals moves into one file (today [`storage.ts`](../src/lib/storage.ts) and
+  `World.create`) against a pinned tested version (0.187.0 in the lockfile today).
+- **Dependencies point down only.** Core does not import bindings, UI, demos or the harness.
+  Today `avbd3d/gpu` imports `lib`, and `ui` imports solver directories.
+- **Solve stage as a seam.** When `gpu/solver.ts` is split, collision and topology produce the
+  contact and constraint buffers and the solve stage consumes them through `layout.ts`.
+- **One `SceneSpec`** (plain data, hashed, dimension-tagged) replaces the separate reference,
+  bench, comparison and SDF scene registries. 2D and 3D both use it.
+- **One backend contract** in the harness replaces `Sim3D` and the comparison `Adapter`.
+- **Host owns loop, clock, renderer and device.** The library is a system a host calls; it
+  publishes its buffers through a versioned descriptor for other GPU systems to read.
+
+Non-goals of STE-3648: capability changes (per-pair SDF dispatch, static concave collider,
+compounds, query and interaction gaps tracked under STE-3326), new solver methods, publication.
+
 ### Paired study consumer boundary — 2026-11-08
 
 The Rapier-first interlocking study is an application/consumer experiment, not an AVBD public API
