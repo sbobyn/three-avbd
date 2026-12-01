@@ -30,7 +30,11 @@ directory.
 |---|---|---|
 | **Keep** | `fetch-reference.sh`, `git-provenance.ts`, `bench2d.ts`, `bench2d-gpu.ts`, `bench3d-gpu.ts`, `compare-rapier.ts`, `compare-suite.ts`, `interlocking-trial.ts`, `startup-profile.ts`, `sdf-jitter.ts` | Package scripts, imported by tests or other code, or the oracle fetch |
 | **Fold into the harness as trial definitions** | `compare3d-gpu.ts`, `sweep2d.ts`, `scaling2d.ts`, `settling-trace.ts`, `sdf-scale.ts`, `sdf-fig6.ts`, `sdf-fig7.ts`, `sdf-table2.ts`, `sdf-table5.ts`, `sdf-ablations.ts`, `sdf-settling-ensemble.ts`, `sdf-released-compare.ts`, `sdf-bunny-profile.ts`, `sdf-dispatch-profile.ts` | Each is a scene plus settings plus a metric; the same shape as a harness trial |
-| **Archive under `research/`** | `sdf-contact-audit.ts`, `sdf-impact-trace.ts`, `sdf-pair-trace.ts`, `sdf-dense-pile.ts`, `sdf-dense-plane.ts` | One-off diagnostics whose results are already recorded in `docs/measurements` and FINDINGS. They are provenance for dated evidence, so archive rather than delete |
+| **Fold into the harness as diagnostic backends** | `sdf-dense-pile.ts`, `sdf-dense-plane.ts` | Corrected 2026-12-01: these are not one-off scripts. They implement diagnostic collision backends imported by `tests/sdf-dense-plane.test.ts`, `tests-gpu/sdf-dense-plane.gpu.test.ts`, `tests-gpu/sdf-dense-pile.gpu.test.ts`, `sdf-fig6.ts` and `sdf-fig7.ts` |
+| **Archive under `research/` when the harness fold happens** | `sdf-contact-audit.ts`, `sdf-impact-trace.ts`, `sdf-pair-trace.ts` | One-off diagnostics whose results are recorded in FINDINGS and `docs/measurements`. They are provenance for dated evidence, so archive rather than delete. Deferred: `scripts/` is typechecked and `research/` is not, and dated records cite the current paths, so moving three files alone is not worth the churn |
+
+Approved by Steven on 2026-12-01 (before the correction above, which reduces the archive set from
+five to three and moves nothing yet).
 
 ## 3. Pages (22 HTML entries)
 
@@ -86,3 +90,31 @@ the contracts.
   merge, close or rebase decision before the split lands.
 - The performance audit is not done. It needs a quiet GPU and should run before the split so
   phase timings exist on both sides of it.
+
+## 6. Downstream consumer: three-destruction (reported by its lead, 2026-12-01)
+
+Reported against three-destruction `main` `36151f3`; not verified from this repository.
+
+- **Pin:** exact `0.3.0` from the registry, peer range `>=0.3.0 <0.4.0`. Refactors on this
+  `main` do not reach it until it deliberately widens the range.
+- **Entry point:** only `three-avbd/advanced`. It builds on `GpuSolver3D`, `Solver`, `Rigid`,
+  `hull`, `sphere`, `decodeJoint` and the hull builders, never on `World`.
+- **Layout constants used:** body (`BODY_FLOATS`, `B_POS`, `B_ROT`, `B_VEL`, `B_ANGVEL`), joint
+  (`JOINT_FLOATS`, `J_PEN_LIN`, `J_PEN_ANG`, `J_REST`, `J_REST_START`), contact
+  (`CONTACT_WORDS`, `K_LAM`, `K_RA`, `K_RB`), manifold (`MANIFOLD_WORDS`, `M_IDS`, `M_GEO`) and
+  counters (`COUNTER_WORDS`, `C_MANIFOLDS`, `C_CONTACTS`, `C_PAIRS`, `C_CLASHES`,
+  `C_NUM_COLORS`, `C_OVERFLOW`, optional `C_TAIL_BODIES`).
+- **Private coupling the solver split would break on upgrade:** fields read by cast
+  (`counterBuffer`, `manifoldBuffers`, `contactBuffers`, `colorBuffer`, `jointBuffer`,
+  `parity`); its own compute shader bound to the body, counter, manifold and contact buffers;
+  direct `writeBuffer` into the body buffer; and a test that imports
+  `build/avbd3d/gpu/layout.js` and reads `build/avbd3d/gpu/solver.js` as text.
+- **What it asks for first:** a supported accessor for the contact, manifold, counter and joint
+  buffers. Then bulk body spawning (its open stutter issue STE-3370), GPU-side impulses, and
+  static colliders.
+
+Consequences for STE-3648: the buffer descriptor must cover the contact, manifold, counter and
+joint buffers and the parity flip, not only bodies, and it should land with or before the solver
+split so the upgrade replaces the casts in one step. `advanced` export names stay stable through
+the refactor. Build output paths under `build/avbd3d/gpu/` will move; that is a coordinated
+break at its upgrade, not a silent one.
