@@ -89,3 +89,10 @@ PR lists what it removes.
   identical. The comparison pages, runner, report schema and tests are unchanged. A case's
   spec is converted once per scene object and reused, so report build times do not include it
   when the runner has already hashed the case.
+- 2026-12-02: the trial record. [`src/harness/trial.ts`](../src/harness/trial.ts) defines a trial
+  as plain data (scene id and options, backend id and settings, lead-in, steps, metrics) and
+  `runTrial` returns a record with the scene's spec hash, the resolved backend settings, the
+  host-reported environment and each metric's numbers. Metrics so far: `timing` (wall time per
+  completed step), `final-state` (finite, fastest body, exact-repeat hash) and `counters`. One
+  definition runs unchanged on the AVBD GPU, AVBD reference and Rapier backends. Nothing writes
+  trial records to disk yet, and no script or report has been moved onto it.

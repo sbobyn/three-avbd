@@ -56,3 +56,15 @@ gpuTest('the GPU backend adds a spec\'s spawned bodies in the spec\'s order', as
     assert.equal(c.overflow, 0);
   } finally { b.dispose(); }
 });
+
+gpuTest('a GPU trial completes with counters and repeats its final state', async (device) => {
+  const { runTrial } = await import('../src/harness/trial.ts');
+  const def = { id: 'pile-gpu', scene: 'comparison/pile-100', backend: 'avbd-gpu-3d', settings: { dt: 1 / 60, iterations: 4 }, lead: 10, steps: 20, metrics: ['timing', 'final-state', 'counters'] as ('timing' | 'final-state' | 'counters')[] };
+  const host = { device, environment: { date: '2026-12-02T00:00:00Z', revision: null, adapter: null, runner: 'gpu test' } };
+  const a = await runTrial(def, host), b = await runTrial(def, host);
+  assert.equal(a.status, 'completed', a.error);
+  assert.equal(a.results.counters!.overflow, 0);
+  assert.ok(a.results.counters!.contacts > 0);
+  assert.ok(a.results.timing!.medianStepMs > 0);
+  assert.deepEqual(b.results['final-state'], a.results['final-state']);
+});
