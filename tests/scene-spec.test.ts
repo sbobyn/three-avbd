@@ -6,6 +6,10 @@ import { Rigid } from '../src/avbd3d/ref/body.ts';
 import { sceneByName, scenes } from '../src/avbd3d/ref/scenes.ts';
 import { Solver } from '../src/avbd3d/ref/solver.ts';
 import { hull, hullOf, isSail, isSphere, sail, sphere } from '../src/avbd3d/shapes.ts';
+import { benchScenes } from '../src/avbd2d/bench-scenes.ts';
+import { scenes as scenes2D } from '../src/avbd2d/ref/scenes.ts';
+import { Solver as Solver2D } from '../src/avbd2d/ref/solver.ts';
+import { specFromSolver2D, toReference2D } from '../src/scene/reference2d.ts';
 import { specFromSolver3D, toReference3D } from '../src/scene/reference3d.ts';
 import { sceneHash, sceneSpecFromJSON, sceneSpecToJSON, validateSceneSpec } from '../src/scene/spec.ts';
 
@@ -19,7 +23,7 @@ test('every 3D reference scene steps identically after a snapshot, JSON and relo
     const original = new Solver();
     scene.build(original);
     const spec = specFromSolver3D(original, scene.name);
-    const reloaded = toReference3D(sceneSpecFromJSON(sceneSpecToJSON(spec)));
+    const reloaded = toReference3D(sceneSpecFromJSON(sceneSpecToJSON(spec)) as typeof spec);
     for (const k of SETTINGS) reloaded[k] = original[k];
     assert.equal(reloaded.bodies.length, original.bodies.length, scene.name);
     for (let i = 0; i < 20; i++) {
@@ -30,6 +34,31 @@ test('every 3D reference scene steps identically after a snapshot, JSON and relo
   }
 });
 
+test('every 2D reference scene steps identically after a snapshot, JSON and reload', () => {
+  const SETTINGS_2D = ['dt', 'iterations', 'alpha', 'beta', 'gamma', 'postStabilize', 'stiffnessRescale', 'vbd', 'vbdStiffness', 'matchNearest'] as const;
+  // The oracle scenes, and the smallest scale tests (the rest only differ in size)
+  const all = [...scenes2D, ...benchScenes.filter((s) => /\((1k|1\.3k)\)$/.test(s.name))];
+  assert.equal(all.length, scenes2D.length + 2);
+  const kinds = new Set<string>();
+  for (const scene of all) {
+    const original = new Solver2D();
+    scene.build!(original);
+    const spec = specFromSolver2D(original, scene.name);
+    assert.equal(spec.dimension, '2d');
+    for (const c of spec.constraints) kinds.add(c.type);
+    const reloaded = toReference2D(sceneSpecFromJSON(sceneSpecToJSON(spec)) as typeof spec);
+    for (const k of SETTINGS_2D) (reloaded[k] as number | boolean) = original[k];
+    assert.deepEqual(specFromSolver2D(reloaded, scene.name), spec, scene.name);
+    for (let i = 0; i < 20; i++) {
+      original.step();
+      reloaded.step();
+    }
+    assert.equal(reloaded.forces.length, original.forces.length, scene.name);
+    assert.deepEqual(reloaded.bodies.map((b) => [...b.position, ...b.velocity]), original.bodies.map((b) => [...b.position, ...b.velocity]), scene.name);
+  }
+  assert.deepEqual([...kinds].sort(), ['ignoreCollision', 'joint', 'motor', 'spring']);
+});
+
 test('the showcase scenes snapshot and reload to the same spec', () => {
   // The smaller showcase scenes: joints, springs, plastic and breakable joints, spheres, sails
   const small = gpuScenes3D.filter((s) => / \((600|1\.5k|1\.6k|2k)\)$|Heavy Pendulum|Plastic Beam/.test(s.name));
@@ -38,7 +67,7 @@ test('the showcase scenes snapshot and reload to the same spec', () => {
     const solver = new Solver();
     scene.build(solver, scene.options);
     const spec = specFromSolver3D(solver, scene.name);
-    const again = specFromSolver3D(toReference3D(sceneSpecFromJSON(sceneSpecToJSON(spec))), scene.name);
+    const again = specFromSolver3D(toReference3D(sceneSpecFromJSON(sceneSpecToJSON(spec)) as typeof spec), scene.name);
     assert.deepEqual(again, spec, scene.name);
     assert.equal(sceneHash(again), sceneHash(spec), scene.name);
   }
@@ -86,7 +115,7 @@ test('validation rejects what this version cannot read', () => {
   sceneByName('Pyramid').build(solver);
   const spec = specFromSolver3D(solver, 'Pyramid');
   assert.throws(() => validateSceneSpec({ ...spec, version: 2 }), /version/);
-  assert.throws(() => validateSceneSpec({ ...spec, dimension: '2d' }), /dimension/);
+  assert.throws(() => validateSceneSpec({ ...spec, dimension: '4d' }), /dimension/);
   assert.throws(() => validateSceneSpec({ ...spec, gravity: Infinity }), /not finite/);
   assert.throws(() => validateSceneSpec({ ...spec, constraints: [{ type: 'ignoreCollision', a: 0, b: spec.bodies.length }] }), /body index/);
   assert.throws(() => validateSceneSpec({ ...spec, bodies: [{ ...spec.bodies[0], shape: 'hull', hull: 0 }] }), /hull index/);
