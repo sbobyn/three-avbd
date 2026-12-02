@@ -104,8 +104,54 @@ export interface SceneSpec3D {
   constraints: ConstraintSpec3D[];
 }
 
-/** The 2D record types join this union when the 2D registries move onto the spec. */
-export type SceneSpec = SceneSpec3D;
+export interface BodySpec2D {
+  shape: 'box';
+  /** Full width and height. */
+  size: [number, number];
+  /** x, y, angle. */
+  position: Vec3;
+  /** Linear x, y, then angular. */
+  velocity: Vec3;
+  /** 0: fixed. */
+  mass: number;
+  inertia: number;
+  friction: number;
+  radius: number;
+}
+
+/** Four values, one per constraint row (the 2D solver's rows per constraint). */
+export type Rows = [number | null, number | null, number | null, number | null];
+
+/**
+ * The per-row settings every 2D constraint carries. null is unbounded: +∞ for stiffness,
+ * fmax and fracture, −∞ for fmin.
+ */
+export interface RowSpec2D {
+  stiffness: Rows;
+  fmin: Rows;
+  fmax: Rows;
+  fracture: Rows;
+}
+
+export type ConstraintSpec2D = RowSpec2D & { a: number | null; b: number } & (
+  | { type: 'joint'; anchorA: [number, number]; anchorB: [number, number]; torqueArm: number; restAngle: number }
+  | { type: 'spring'; anchorA: [number, number]; anchorB: [number, number]; rest: number }
+  | { type: 'motor'; speed: number }
+  | { type: 'ignoreCollision' }
+);
+
+export interface SceneSpec2D {
+  version: typeof SCENE_SPEC_VERSION;
+  dimension: '2d';
+  name: string;
+  seed: number | null;
+  up: 'y';
+  gravity: number;
+  bodies: BodySpec2D[];
+  constraints: ConstraintSpec2D[];
+}
+
+export type SceneSpec = SceneSpec2D | SceneSpec3D;
 
 const scratch = new DataView(new ArrayBuffer(8));
 
@@ -154,11 +200,11 @@ export function sceneHash(spec: SceneSpec): string {
 
 /** Throws unless `value` is a spec this version reads: right version and dimension, all numbers finite, indices in range. */
 export function validateSceneSpec(value: unknown): SceneSpec {
-  const spec = value as SceneSpec3D;
+  const spec = value as SceneSpec;
   if (!spec || typeof spec !== 'object') throw new Error('scene spec: not an object');
   if (spec.version !== SCENE_SPEC_VERSION) throw new Error(`scene spec: version ${String(spec.version)} (this build reads ${SCENE_SPEC_VERSION})`);
-  if (spec.dimension !== '3d') throw new Error(`scene spec: dimension ${String(spec.dimension)} is not supported`);
-  if (!Array.isArray(spec.bodies) || !Array.isArray(spec.constraints) || !Array.isArray(spec.hulls)) throw new Error('scene spec: bodies, constraints and hulls must be arrays');
+  if (spec.dimension !== '3d' && spec.dimension !== '2d') throw new Error(`scene spec: dimension ${String((spec as { dimension?: unknown }).dimension)} is not supported`);
+  if (!Array.isArray(spec.bodies) || !Array.isArray(spec.constraints) || (spec.dimension === '3d' && !Array.isArray(spec.hulls))) throw new Error('scene spec: bodies, constraints and hulls must be arrays');
   const finite = (v: unknown, path: string): void => {
     if (typeof v === 'number') {
       if (!Number.isFinite(v)) throw new Error(`scene spec: ${path} is not finite`);
@@ -170,7 +216,7 @@ export function validateSceneSpec(value: unknown): SceneSpec {
     if (i === null && world) return;
     if (!Number.isInteger(i) || i! < 0 || i! >= spec.bodies.length) throw new Error(`scene spec: ${path} is not a body index`);
   };
-  spec.bodies.forEach((b, i) => {
+  if (spec.dimension === '3d') spec.bodies.forEach((b, i) => {
     if (b.shape === 'hull' && !(Number.isInteger(b.hull) && b.hull! >= 0 && b.hull! < spec.hulls.length)) throw new Error(`scene spec: bodies[${i}].hull is not a hull index`);
   });
   spec.constraints.forEach((c, i) => {
