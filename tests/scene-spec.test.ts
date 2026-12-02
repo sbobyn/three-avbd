@@ -9,6 +9,7 @@ import { hull, hullOf, isSail, isSphere, sail, sphere } from '../src/avbd3d/shap
 import { benchScenes } from '../src/avbd2d/bench-scenes.ts';
 import { scenes as scenes2D } from '../src/avbd2d/ref/scenes.ts';
 import { Solver as Solver2D } from '../src/avbd2d/ref/solver.ts';
+import { CASES, jitterScene, makeScene, referenceFromScene, sceneHash as legacyHash, specFromScene, specHash } from '../src/comparison/scenes.ts';
 import { specFromSolver2D, toReference2D } from '../src/scene/reference2d.ts';
 import { specFromSolver3D, toReference3D } from '../src/scene/reference3d.ts';
 import { sceneHash, sceneSpecFromJSON, sceneSpecToJSON, validateSceneSpec } from '../src/scene/spec.ts';
@@ -119,4 +120,26 @@ test('validation rejects what this version cannot read', () => {
   assert.throws(() => validateSceneSpec({ ...spec, gravity: Infinity }), /not finite/);
   assert.throws(() => validateSceneSpec({ ...spec, constraints: [{ type: 'ignoreCollision', a: 0, b: spec.bodies.length }] }), /body index/);
   assert.throws(() => validateSceneSpec({ ...spec, bodies: [{ ...spec.bodies[0], shape: 'hull', hull: 0 }] }), /hull index/);
+});
+
+test('comparison cases convert to specs that step as the cases do, with both hashes', () => {
+  const hashes = new Set<string>();
+  for (const name of CASES) {
+    const scene = makeScene(name);
+    if (scene.bodies.length > 1200) continue;
+    const spec = validateSceneSpec(specFromScene(scene)) as ReturnType<typeof specFromScene>;
+    assert.equal(spec.bodies.length, scene.bodies.length, name);
+    assert.equal(spec.constraints.filter((c) => c.type === 'joint').length, scene.joints?.length ?? 0, name);
+    hashes.add(specHash(scene));
+    const a = referenceFromScene(scene, 1 / 60, 4), b = toReference3D(spec);
+    b.dt = 1 / 60;
+    b.iterations = 4;
+    for (let i = 0; i < 5; i++) { a.step(); b.step(); }
+    assert.deepEqual(state(b), state(a), name);
+  }
+  assert.ok(hashes.size >= 15, `only ${hashes.size} distinct spec hashes`);
+  const scene = makeScene('rest-grid-100'), jittered = jitterScene(scene, 0.01, 3);
+  assert.equal(specHash(scene), specHash(makeScene('rest-grid-100')));
+  assert.notEqual(specHash(jittered), specHash(scene));
+  assert.equal(legacyHash(scene), 'a978ed4e', 'the pinned qualification hash is unchanged');
 });

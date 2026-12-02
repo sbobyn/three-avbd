@@ -86,3 +86,9 @@ Steps 1 to 4 are behaviour-neutral and each is its own PR with the full gate.
 
 The exact field names, the 2D and 3D record differences, and how visuals key onto bodies
 (by index today). Those are settled in the first implementation PR against real scenes.
+- 2026-12-02: step 3, first part. `specFromScene` and `specHash` in
+  [`src/comparison/scenes.ts`](../src/comparison/scenes.ts) convert a comparison case to a spec.
+  New comparison reports record `specHash` beside `hash` in each scene manifest. The old `hash`
+  is unchanged and remains what results, qualification rows and dated records are pinned to
+  (Steven, 2026-12-02). The engines still build from the comparison `Scene`; they move to the
+  spec with the backend contract.

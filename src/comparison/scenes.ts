@@ -5,6 +5,8 @@ import { Joint, IgnoreCollision } from '../avbd3d/ref/forces.ts';
 import { Rigid } from '../avbd3d/ref/body.ts';
 import { Solver } from '../avbd3d/ref/solver.ts';
 import { isSphere, sphere } from '../avbd3d/shapes.ts';
+import { specFromSolver3D } from '../scene/reference3d.ts';
+import { sceneHash as specHashOf, type SceneSpec3D } from '../scene/spec.ts';
 
 export interface BodySpec {
   shape: 'box' | 'sphere';
@@ -224,3 +226,18 @@ export function sceneHash(scene: Scene): string {
   for (const c of JSON.stringify(scene)) h = Math.imul(h ^ c.charCodeAt(0), 16777619);
   return (h >>> 0).toString(16).padStart(8, '0');
 }
+
+/**
+ * The case as a scene spec (docs/SCENE_SPEC.md), the format every registry is moving to. The
+ * ground height is a comparison measurement setting, not part of what is simulated, so it is
+ * not in the spec.
+ */
+export function specFromScene(scene: Scene): SceneSpec3D {
+  return specFromSolver3D(referenceFromScene(scene, 1 / 60, 1), scene.name, scene.seed);
+}
+
+/**
+ * The spec's hash, recorded beside `sceneHash` in new results. `sceneHash` stays the identity
+ * the qualification rows and dated records are pinned to.
+ */
+export const specHash = (scene: Scene): string => specHashOf(specFromScene(scene));
