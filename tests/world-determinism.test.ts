@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
-import { resolveFixedStorage } from '../src/lib/storage-budget.ts';
+import { resolveFixedStorage } from '../src/avbd3d/gpu/storage-budget.ts';
 import { checkOutputTarget } from '../tools/world-determinism.ts';
 import {
   authoredScene, compareObservations, type Comparison, digest, FLOATS_PER_BODY, fixedStorageFor, observeBodies, parseProbeArgs, PROBE_DEFAULTS, PROBE_LIMITS, ProbeRefusal,

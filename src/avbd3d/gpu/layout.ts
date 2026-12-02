@@ -1,9 +1,9 @@
 // Buffer layouts shared by the 3D GPU host code and its WGSL. Counters, indirect-argument
-// slots, colouring and the Params fields read by the shared kernels (topology, args) are the
-// 2D pipeline's (../../avbd2d/gpu/layout.ts). As there, Infinity is never stored on the GPU:
+// slots, colouring and the Params fields read by the shared kernels (topology, args) are
+// shared with the 2D pipeline (../../core/gpu-layout.ts). As there, Infinity is never stored on the GPU:
 // unbounded stiffness is BIG and a row is hard when its stiffness is >= HARD.
 
-import { CORE_WGSL } from '../../avbd2d/gpu/layout.ts';
+import { CORE_WGSL } from '../../core/gpu-layout.ts';
 
 /**
  * Floats per body, 10 vec4. Everything a contact reads comes first (one 64-byte span):
@@ -133,7 +133,7 @@ export const SPHERE_FEATURE = 3 << 24;
 /** SDF contact on a rolling analytic body: lever arms use the step-start rotation (wgsl-solve.ts). */
 export const SDF_ROLLING_BIT = 0x20000000;
 
-// Counter words beyond the shared ones (../../avbd2d/gpu/layout.ts uses 0-5)
+// Counter words beyond the shared ones (../../core/gpu-layout.ts uses 0-5)
 export const C_MANIFOLDS = 6;
 export const C_PREV_MANIFOLDS = 7;
 export const C_TAIL_BODIES = 8;
@@ -340,7 +340,7 @@ fn orthonormal(n: vec3f) -> mat3x3f {
 }
 `;
 
-/** 3D record accessors for the shared topology kernels (../../avbd2d/gpu/wgsl-topology.ts). */
+/** 3D record accessors for the shared topology kernels (../../core/wgsl-topology.ts). */
 export const TOPOLOGY_ACCESSORS_3D = /* wgsl */ `
 ${BODY_LIFECYCLE_WGSL}
 alias TopoItem = Manifold;
@@ -395,3 +395,7 @@ export const ARGS_ITEMS_3D = {
   capacity: 'params.manifoldCapacity',
   colorThreads: PRIMAL_LANES_WGSL,
 };
+
+/** The body state fields a host may patch (GpuSolver3D.patchBody), in upload order. */
+export const bodyFields = ['position', 'rotation', 'velocity', 'angularVelocity'] as const;
+export type BodyField = typeof bodyFields[number];

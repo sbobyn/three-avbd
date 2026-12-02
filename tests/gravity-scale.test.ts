@@ -15,7 +15,7 @@ import { Rigid } from '../src/avbd3d/ref/body.ts';
 import { Solver } from '../src/avbd3d/ref/solver.ts';
 import { checkEffectiveGravity, checkGravityScale, MAX_GRAVITY_SCALE } from '../src/lib/world-validation.ts';
 import { deviceCapabilities, worldCapabilities } from '../src/lib/capabilities.ts';
-import { resolveFixedStorage, type StorageLimits } from '../src/lib/storage-budget.ts';
+import { resolveFixedStorage, type StorageLimits } from '../src/avbd3d/gpu/storage-budget.ts';
 import { World } from '../src/lib/world.ts';
 import { BodyPool } from '../src/lib/pool.ts';
 

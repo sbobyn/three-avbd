@@ -36,7 +36,7 @@ const options = (page: string, id: string) => {
 
 test('every scene the 3D and 2D viewers list in their menus has a direct gallery link', () => {
   for (const [dim, page, all] of [['3d', 'index.html', allScenes3D], ['2d', '2d.html', allScenes2D]] as const) {
-    const listed = sceneMenu(dim, all.map(s => s.name)).own.flatMap(g => g.items.map(i => i.value));
+    const listed = sceneMenu(dim, all.map(s => s.name), []).own.flatMap(g => g.items.map(i => i.value));
     assert.ok(listed.length > 20, `${dim} menu unexpectedly small`);
     const linked = itemsLinkingTo(page);
     assert.deepEqual(listed.filter(n => !linked.has(n)), [], `${dim} scenes missing from the gallery`);

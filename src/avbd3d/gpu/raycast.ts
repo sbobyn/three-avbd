@@ -4,7 +4,7 @@
 // distance (ties), then per ray the hit's normal. The rays and hits are small buffers; the hits
 // come back with an async read.
 
-import { LIFECYCLE_FLAGS_WGSL, B_ANGVEL, B_POS, B_ROT, B_SIZE, BODY_FLOATS, SHAPE_HULL, SHAPE_SPHERE } from '../avbd3d/gpu/layout.ts';
+import { LIFECYCLE_FLAGS_WGSL, B_ANGVEL, B_POS, B_ROT, B_SIZE, BODY_FLOATS, SHAPE_HULL, SHAPE_SPHERE } from './layout.ts';
 
 /** Bodies a cast can skip (the caster's own body, say). */
 export const MAX_IGNORED = 16;

@@ -222,7 +222,7 @@ same-ID pair transitions. Existing watch unsubscription/resizing behavior is pre
 [P] Contact-set/event and upstream pair/contact/manifold overflows remain observable through
 existing counters (`readCounters`, World dropped/set-overflow counters); no lossless guarantee.
 Fixed plans never resize; adaptive watch replacement keeps existing documented empty-set restart.
-No additional per-pair capacity is hidden from [storage-budget.ts](../src/lib/storage-budget.ts).
+No additional per-pair capacity is hidden from [storage-budget.ts](../src/avbd3d/gpu/storage-budget.ts).
 
 ## 8. Staged support truth
 

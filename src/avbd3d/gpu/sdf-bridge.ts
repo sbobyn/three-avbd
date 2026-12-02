@@ -8,7 +8,7 @@ import type { GpuSolver3D, GpuCollisionBackend3D, GpuCollisionContext3D } from '
 import { sdfPrepareWGSL, sdfExportSource, sdfFilterWGSL, sdfEventsSource } from './wgsl-sdf-bridge.ts';
 import { BindGroupCache } from './bind-group-cache.ts';
 
-import { Raycaster, type Ray } from '../../lib/raycast.ts';
+import { Raycaster, type Ray } from './raycast.ts';
 import { sdfRaycastWGSL, sdfRayLipschitz } from './sdf-raycast.ts';
 
 

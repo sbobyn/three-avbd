@@ -10,14 +10,14 @@
 // Scenes are built with the 3D CPU reference (../ref) and loaded from it. The host keeps what
 // the CPU owns: body shapes (broadphase configuration), joint endpoints and no-collide pairs.
 
-import { makeArgsWGSL, ARGS_WORDS, BIG, COLOR_WG, C_CLASHES, C_CONTACTS, C_NUM_COLORS, C_OVERFLOW, C_PAIRS, COUNTER_WORDS, IA_COLOR, IA_CONSTRAINTS, IA_CONTACTS, IA_PAIRS, IA_PREV, MAX_COLORS, NO_COLOR, PASS_STRIDE, T_NONE, WORKGROUP_SIZE } from '../../avbd2d/gpu/layout.ts';
+import { makeArgsWGSL, ARGS_WORDS, BIG, COLOR_WG, C_CLASHES, C_CONTACTS, C_NUM_COLORS, C_OVERFLOW, C_PAIRS, COUNTER_WORDS, IA_COLOR, IA_CONSTRAINTS, IA_CONTACTS, IA_PAIRS, IA_PREV, MAX_COLORS, NO_COLOR, PASS_STRIDE, T_NONE, WORKGROUP_SIZE } from '../../core/gpu-layout.ts';
 import { checkWorldAnchorPolicy, checkWorldAnchorCoordinates, worldAnchorFloor, type WorldAnchorPolicy, type WorldAnchorMaterial } from './world-anchor-policy.ts';
 import { worldAnchorPolicyWGSL } from './wgsl-world-anchor-policy.ts';
 import { WORLD_ANCHOR_INERTIAL_HARD } from './layout.ts';
-import type { BodyField } from '../../lib/body-commands.ts';
-import { PrefixScan } from '../../avbd2d/gpu/scan.ts';
-import { type GpuCounters, PHASES, type StepProfile } from '../../avbd2d/gpu/layout.ts';
-import { makeTopologyWGSL } from '../../avbd2d/gpu/wgsl-topology.ts';
+import type { BodyField } from './layout.ts';
+import { PrefixScan } from '../../core/scan.ts';
+import { type GpuCounters, PHASES, type StepProfile } from '../../core/gpu-layout.ts';
+import { makeTopologyWGSL } from '../../core/wgsl-topology.ts';
 import type { Rigid } from '../ref/body.ts';
 import { IgnoreCollision, Joint, Spring } from '../ref/forces.ts';
 import { Manifold } from '../ref/manifold.ts';
@@ -34,7 +34,7 @@ import { broadphaseWGSL, contactsHullWGSL, contactsWGSL, sensorProofContactsWGSL
 import { solveBodyAuxWGSL, sensorProofSolveWGSL, nativeSensorSolveWGSL } from './wgsl-solve.ts';
 import { LARGE_FACTOR, largestSmall } from './radii.ts';
 import { IGNORE_SLOT, NoCollideTable } from './no-collide.ts';
-import { type FixedStoragePlan, hullVec4s as hullSize, StorageCapacityError } from '../../lib/storage-budget.ts';
+import { type FixedStoragePlan, hullVec4s as hullSize, StorageCapacityError } from './storage-budget.ts';
 import { sensorPreparationWGSL, STANDARD_SENSOR_BIT } from './sensor-preparation.ts';
 
 export { PHASES, type StepProfile };
@@ -263,7 +263,7 @@ export interface GpuSolverOptions {
   /** Collide hull shapes as hulls (default: when the device can bind nine storage buffers per stage; see GpuSolver3D.hulls). */
   hulls?: boolean;
   /**
-   * Fixed retained storage (../../lib/storage-budget.ts resolveFixedStorage): every buffer is
+   * Fixed retained storage (./storage-budget.ts resolveFixedStorage): every buffer is
    * allocated once, at exactly the plan's capacities, and never grows or is replaced. Work past
    * a topology capacity (joints, hull storage) throws StorageCapacityError, leaving the solver
    * as it was; contacts, pairs and manifolds past theirs are dropped and counted (overflow).

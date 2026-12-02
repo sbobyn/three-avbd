@@ -21,6 +21,12 @@ Counts are import statements between directories (relative imports, plus `three`
 | `scripts` | `tests-gpu` (5), `sdf-released` (18) |
 | `tests` | `examples` (9), `scripts` (3), `tools` (5) |
 
+Update 2026-12-02 (table above is the 2026-12-01 measurement): the `src/avbd3d/gpu` → `src/lib`
+and → `src/avbd2d/gpu` rows and the `src/ui` row are fixed. `raycast.ts`, `storage-budget.ts` and
+the `BodyField` type moved into `src/avbd3d/gpu`; the shared layout, prefix scan and topology
+kernels moved into `src/core`; the scene menu takes scene names as arguments. The other rows
+are unchanged.
+
 Clean today: `src/queries` imports nothing above it, and no solver directory imports an app
 directory.
 

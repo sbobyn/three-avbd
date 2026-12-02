@@ -6,8 +6,8 @@
 // physics storage, not zero allocation: reads, rays, JS handles and renderer resources still
 // allocate per call, and driver overhead is not included.
 
-import { ARGS_WORDS, COLOR_WG, COUNTER_WORDS, MAX_COLORS, PASS_STRIDE, WORKGROUP_SIZE } from '../avbd2d/gpu/layout.ts';
-import { BODY_AUX_FLOATS, BODY_FLOATS, CONTACT_WORDS, JOINT_FLOATS, MANIFOLD_WORDS, PARAM_WORDS } from '../avbd3d/gpu/layout.ts';
+import { ARGS_WORDS, COLOR_WG, COUNTER_WORDS, MAX_COLORS, PASS_STRIDE, WORKGROUP_SIZE } from '../../core/gpu-layout.ts';
+import { BODY_AUX_FLOATS, BODY_FLOATS, CONTACT_WORDS, JOINT_FLOATS, MANIFOLD_WORDS, PARAM_WORDS } from './layout.ts';
 
 /** How a World's solver storage behaves: grows on demand (the default), or fixed at creation. */
 export type WorldStorageOptions =
@@ -95,7 +95,7 @@ export interface FixedStoragePlan {
 
 const pow2AtLeast = (n: number) => 2 ** Math.ceil(Math.log2(Math.max(n, 1)));
 
-/** Bytes of a PrefixScan's sums and params over n elements (avbd2d/gpu/scan.ts). */
+/** Bytes of a PrefixScan's sums and params over n elements (core/scan.ts). */
 export function scanBytes(n: number): number {
   let bytes = 0;
   for (let len = n; ; ) {

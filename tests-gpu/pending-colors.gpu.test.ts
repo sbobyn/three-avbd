@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { ARGS_WORDS, C_CLASHES, C_OVERFLOW, IA_COLOR, makeArgsWGSL } from '../src/avbd2d/gpu/layout.ts';
+import { ARGS_WORDS, C_CLASHES, C_OVERFLOW, IA_COLOR, makeArgsWGSL } from '../src/core/gpu-layout.ts';
 import { ARGS_ITEMS_3D, BODY_FLOATS, B_POS, C_CLASHING_COLORS, PRELUDE_3D } from '../src/avbd3d/gpu/layout.ts';
 import { GpuSolver3D } from '../src/avbd3d/gpu/solver.ts';
 import { solveWGSL } from '../src/avbd3d/gpu/wgsl-solve.ts';

@@ -7,7 +7,7 @@
 
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { PASS_STRIDE } from '../src/avbd2d/gpu/layout.ts';
+import { PASS_STRIDE } from '../src/core/gpu-layout.ts';
 import { GpuSolver2D } from '../src/avbd2d/gpu/solver.ts';
 import { parallelParams, Solver as Solver2D } from '../src/avbd2d/ref/solver.ts';
 import { sceneByName as sceneByName2D } from '../src/avbd2d/sim.ts';
