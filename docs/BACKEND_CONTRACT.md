@@ -1,6 +1,7 @@
 # Backend contract and harness — design proposal, 2026-12-02, STE-3648
 
-Status: **proposal for Steven's review; nothing here is implemented.** Source inspected: `main`
+Status: **direction and the five decisions below approved by Steven on 2026-12-02; not yet
+implemented.** Source inspected: `main`
 at `144e63d`. It is milestone 4 of the [target architecture](API.md#target-architecture--2026-12-01-ste-3648-plan-not-yet-implemented)
 and builds on the [scene spec](SCENE_SPEC.md).
 
@@ -61,9 +62,9 @@ written until their consumers (results page, qualification rows) move over.
 Each step is behaviour-neutral with the full gate. Step 4 deletes files, so each deletion
 PR lists what it removes.
 
-## Decisions I need from you
+## Decisions (approved 2026-12-02)
 
-| Decision | Recommendation |
+| Decision | Approved answer |
 |---|---|
 | Interaction (pick, drag, shoot) inside the backend, or a separate helper | **Separate helper.** It keeps the backend small and produces the public pick/drag helper the audit found missing |
 | Keep writing the current comparison and bench report schemas during migration | **Yes.** Dated records and the results page keep working; the trial record is added beside them |
