@@ -71,3 +71,13 @@ PR lists what it removes.
 | Delete each one-off script once its trial reproduces a recorded result | **Yes, per PR, listed.** This is the script cleanup; without deletion the scripts just gain a second copy |
 | Rapier stays a dev-only dependency used only by a harness adapter | **Yes.** It matches the decision that other engines are not in the library |
 | Order: comparison, then bench, then scripts, then playground | **Yes.** The playground is the largest and benefits from the helper being proven first |
+
+## Progress
+
+- 2026-12-02: migration step 1. [`src/harness/backend.ts`](../src/harness/backend.ts) defines the
+  `Backend` interface and four backends: `avbd-gpu-3d`, `avbd-ref-3d` (with SDF scenes),
+  `avbd-ref-2d` and `rapier-3d`. Tests pin them to the code they will replace: the GPU and
+  Rapier backends, built from a scene spec, match the comparison adapters bit for bit, and the
+  reference backends match the reference solvers. The GPU backend also replays a spec's spawns.
+  Capabilities so far: `counters` only. Nothing uses the backends yet; the comparison runner
+  moves onto them next. Not covered: SDF scenes on the GPU backend, and a 2D GPU backend.
