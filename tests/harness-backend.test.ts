@@ -57,7 +57,9 @@ test('the 2D reference backend steps a spec as the oracle port does', async () =
   await assert.rejects(avbdReference2D.create(sceneDef('playground/2d/pyramid').spec(), { ...SETTINGS, typo: 1 }), /unknown setting typo/);
 });
 
-test('the Rapier backend reproduces the comparison adapter and refuses what it cannot represent', async () => {
+// The comparison adapter is now this backend behind the comparison's interface (shown equal bit
+// for bit before the adapter was replaced: #112, #113), so this checks repeatability and the wrapper.
+test('the Rapier backend repeats, serves the comparison adapter and refuses what it cannot represent', async () => {
   const rapier = { dt: DEFAULTS.dt, iterations: DEFAULTS.rapierIterations, pgsIterations: DEFAULTS.rapierPgsIterations, sleeping: DEFAULTS.rapierSleeping, ccd: DEFAULTS.rapierCcd, ccdSubsteps: DEFAULTS.rapierCcdSubsteps };
   for (const name of ['rest-stack', 'chain-20', 'sphere-pile-hcp-100', 'impact-100']) {
     const scene = makeScene(name);
