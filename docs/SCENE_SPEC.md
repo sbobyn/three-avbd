@@ -60,6 +60,15 @@ so the same spec hash can appear under different settings and engines.
 
 Steps 1 to 4 are behaviour-neutral and each is its own PR with the full gate.
 
+### Progress
+
+- 2026-12-02: steps 1 and 2 done for 3D. Types, hash, validation and JSON are in
+  [`src/scene/spec.ts`](../src/scene/spec.ts); the snapshot and loader are in
+  [`src/scene/reference3d.ts`](../src/scene/reference3d.ts). `tests/scene-spec.test.ts` rebuilds
+  every 3D reference scene from its snapshot through JSON and requires bit-identical state after
+  20 steps. Not yet covered: 2D, spawns, SDF bodies (a solver with a custom collision backend is
+  refused), and typed-array storage for very large scenes (bodies are plain objects for now).
+
 ## Decisions (approved 2026-12-02)
 
 | Decision | Approved answer |
