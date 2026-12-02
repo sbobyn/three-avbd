@@ -98,3 +98,7 @@ The exact field names, the 2D and 3D record differences, and how visuals key ont
   The playground still builds from its own list because its visuals (colours, ropes, cloth,
   labels) are attached to reference objects, not body indices; that has to change before the
   playground can load a spec. Scenes that emit bodies are marked `partial: 'spawns'`.
+- 2026-12-02: spawns (3D). A spec's optional `spawns` lists `{ step, first, count }` over the body
+  list; `specFromSolver3D` records them from an emitter and `spawnInto3D` replays them. A test
+  replays an emitter against the original for 30 steps with bit-identical state. The scene list
+  no longer marks emitting scenes as partial. Emitters that add constraints are refused.

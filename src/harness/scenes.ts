@@ -26,11 +26,6 @@ export interface SceneDef {
   options?: Record<string, number>;
   /** Too large for the CPU solvers to run interactively (building the spec still works). */
   gpuOnly?: boolean;
-  /**
-   * What the spec does not yet carry for this scene: `spawns` (it adds bodies as it runs, and
-   * the spec holds only the starting state).
-   */
-  partial?: 'spawns';
   /** The scene as data, at `options` over its defaults. Builds the whole scene: can be slow for the largest. */
   spec(options?: Record<string, number>): SceneSpec;
 }
@@ -49,11 +44,11 @@ export const unsupportedScenes: UnsupportedScene[] = [];
 
 const playground3D = allScenes3D.map((s): SceneDef => ({
   id: `playground/3d/${slug(s.name)}`, name: s.name, dimension: '3d', source: 'playground',
-  ...(s.options ? { options: s.options } : {}), ...(s.gpuOnly ? { gpuOnly: true } : {}), ...(s.emitter ? { partial: 'spawns' as const } : {}),
+  ...(s.options ? { options: s.options } : {}), ...(s.gpuOnly ? { gpuOnly: true } : {}),
   spec(options) {
-    const solver = new Solver3D();
-    s.build(solver, { ...s.options, ...options });
-    return specFromSolver3D(solver, s.name);
+    const solver = new Solver3D(), all = { ...s.options, ...options };
+    s.build(solver, all);
+    return specFromSolver3D(solver, s.name, null, s.emitter?.(all));
   },
 }));
 

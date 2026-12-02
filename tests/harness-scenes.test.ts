@@ -5,7 +5,7 @@ import { BENCH_CASES } from '../src/avbd3d/bench-cases.ts';
 import { allScenes3D } from '../src/avbd3d/sim.ts';
 import { CASES } from '../src/comparison/scenes.ts';
 import { sceneDef, sceneDefs, unsupportedScenes } from '../src/harness/scenes.ts';
-import { sceneHash, validateSceneSpec } from '../src/scene/spec.ts';
+import { initialBodyCount, sceneHash, validateSceneSpec } from '../src/scene/spec.ts';
 
 test('the scene list covers every registry once, with unique stable ids', () => {
   assert.equal(new Set(sceneDefs.map((d) => d.id)).size, sceneDefs.length);
@@ -15,7 +15,6 @@ test('the scene list covers every registry once, with unique stable ids', () => 
   assert.equal(sceneDef('comparison/pile-100').name, 'pile-100');
   assert.equal(sceneDef('playground/3d/pyramid').dimension, '3d');
   assert.throws(() => sceneDef('comparison/typo'), /unknown scene/);
-  assert.deepEqual(sceneDefs.filter((d) => d.partial).map((d) => d.name).sort(), allScenes3D.filter((s) => s.emitter).map((s) => s.name).sort());
 });
 
 test('scenes build valid specs with the declared dimension, the same every time', () => {
@@ -37,4 +36,15 @@ test('options change a scene and its hash', () => {
   assert.ok(rope.options);
   assert.notEqual(sceneHash(rope.spec({ links: 5 })), sceneHash(rope.spec()));
   assert.equal(sceneHash(rope.spec(rope.options)), sceneHash(rope.spec()));
+});
+
+test('a scene that emits bodies records them as spawns', () => {
+  const emitting = allScenes3D.filter((s) => s.emitter);
+  assert.ok(emitting.length >= 1);
+  for (const s of emitting) {
+    const bodies = 600, def = sceneDef(`playground/3d/${s.name.toLowerCase().replace(/[^a-z0-9.]+/g, '-').replace(/^-|-$/g, '')}`);
+    const spec = validateSceneSpec(def.spec({ bodies }));
+    assert.ok(spec.dimension === '3d' && spec.spawns?.length, s.name);
+    assert.equal(spec.bodies.length - initialBodyCount(spec), s.emitter!({ ...s.options, bodies }).bodies, s.name);
+  }
 });

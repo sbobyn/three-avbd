@@ -7,26 +7,20 @@ import { IgnoreCollision, Joint, Spring } from '../avbd3d/ref/forces.ts';
 import { Manifold } from '../avbd3d/ref/manifold.ts';
 import { Solver } from '../avbd3d/ref/solver.ts';
 import { hull, hullOf, isSail, isSphere, sail, sphere, type HullShape } from '../avbd3d/shapes.ts';
-import { SCENE_SPEC_VERSION, type BodySpec3D, type ConstraintSpec3D, type HullSpec, type Quat4, type SceneSpec3D, type Vec3 } from './spec.ts';
+import { initialBodyCount, SCENE_SPEC_VERSION, type BodySpec3D, type ConstraintSpec3D, type HullSpec, type Quat4, type SceneSpec3D, type SpawnSpec, type Vec3 } from './spec.ts';
 
 const v3 = (a: ArrayLike<number>): Vec3 => [a[0], a[1], a[2]];
 const q4 = (a: ArrayLike<number>): Quat4 => [a[0], a[1], a[2], a[3]];
 /** Unbounded values are null in a spec. */
 const bounded = (x: number): number | null => (Number.isFinite(x) ? x : null);
 const unbounded = (x: number | null): number => x ?? Infinity;
+/** An emitter that has not finished by this step is treated as broken. */
+const MAX_SPAWN_STEPS = 1_000_000;
 
-/**
- * The scene a reference Solver holds, as built and before any step: bodies and constraints in
- * creation order. Solver settings other than gravity are not part of a scene. Contacts are
- * skipped (the solver rebuilds them every step), and warm-start state is not captured, so
- * snapshot a scene before stepping it.
- */
-export function specFromSolver3D(solver: Solver, name: string, seed: number | null = null): SceneSpec3D {
-  if (solver.collisionDetection) throw new Error('specFromSolver3D: a solver with a custom collision backend (SDF) is not supported yet');
-  const index = new Map<Rigid, number>(solver.bodies.map((b, i) => [b, i]));
+/** Snapshots bodies, collecting the hulls they share into `hulls` (each stored once). */
+function bodySnapshot(hulls: HullSpec[]): (b: Rigid) => BodySpec3D {
   const hullIndex = new Map<HullShape, number>();
-  const hulls: HullSpec[] = [];
-  const bodies = solver.bodies.map((b): BodySpec3D => {
+  return (b) => {
     const shape = hullOf(b);
     const spec: BodySpec3D = {
       shape: shape ? 'hull' : isSphere(b) ? 'sphere' : 'box',
@@ -49,7 +43,27 @@ export function specFromSolver3D(solver: Solver, name: string, seed: number | nu
     }
     if (isSail(b)) spec.sail = true;
     return spec;
-  });
+  };
+}
+
+/** Bodies a scene adds as it runs (src/avbd3d/bench-scenes.ts Emitter3D): a function of the step alone. */
+interface Emitter {
+  bodies: number;
+  spawn(step: number, solver: Solver): void;
+}
+
+/**
+ * The scene a reference Solver holds, as built and before any step: bodies and constraints in
+ * creation order. Solver settings other than gravity are not part of a scene. Contacts are
+ * skipped (the solver rebuilds them every step), and warm-start state is not captured, so
+ * snapshot a scene before stepping it. With `emitter`, the bodies it adds as the scene runs are
+ * recorded as the spec's spawns.
+ */
+export function specFromSolver3D(solver: Solver, name: string, seed: number | null = null, emitter?: Emitter): SceneSpec3D {
+  if (solver.collisionDetection) throw new Error('specFromSolver3D: a solver with a custom collision backend (SDF) is not supported yet');
+  const index = new Map<Rigid, number>(solver.bodies.map((b, i) => [b, i]));
+  const hulls: HullSpec[] = [];
+  const bodies = solver.bodies.map(bodySnapshot(hulls));
   const at = (b: Rigid | null): number | null => (b ? index.get(b)! : null);
   const constraints: ConstraintSpec3D[] = [];
   for (const f of solver.forces) {
@@ -70,34 +84,80 @@ export function specFromSolver3D(solver: Solver, name: string, seed: number | nu
       throw new Error(`specFromSolver3D: unsupported force ${f.constructor.name}`);
     }
   }
-  return { version: SCENE_SPEC_VERSION, dimension: '3d', name, seed, up: 'z', gravity: solver.gravity, hulls, bodies, constraints };
+  const spec: SceneSpec3D = { version: SCENE_SPEC_VERSION, dimension: '3d', name, seed, up: 'z', gravity: solver.gravity, hulls, bodies, constraints };
+  if (emitter) {
+    // Run the emitter over the steps until it has added all its bodies. The hull collector is
+    // new here, so emitted hulls are stored again rather than shared with the starting ones.
+    const snapshot = bodySnapshot(hulls), scratch = new Solver(), spawns: SpawnSpec[] = [];
+    let emitted = 0;
+    for (let step = 0; emitted < emitter.bodies; step++) {
+      if (step > MAX_SPAWN_STEPS) throw new Error(`specFromSolver3D: the emitter added ${emitted} of ${emitter.bodies} bodies in ${MAX_SPAWN_STEPS} steps`);
+      emitter.spawn(step, scratch);
+      if (scratch.forces.length) throw new Error('specFromSolver3D: an emitter that adds constraints is not supported');
+      if (!scratch.bodies.length) continue;
+      spawns.push({ step, first: bodies.length, count: scratch.bodies.length });
+      bodies.push(...scratch.bodies.map(snapshot));
+      emitted += scratch.bodies.length;
+      scratch.clear();
+    }
+    if (spawns.length) spec.spawns = spawns;
+  }
+  return spec;
 }
 
-/**
- * Build `spec` into a reference Solver (a new one, or `solver`, which keeps its settings other
- * than gravity). Bodies and constraints are created in the spec's order with its stated mass
- * properties, so the result steps exactly as the solver the spec was taken from.
- */
-export function toReference3D(spec: SceneSpec3D, solver = new Solver()): Solver {
-  solver.gravity = spec.gravity;
-  const hulls = spec.hulls.map((h): HullShape => ({
+const shapesOf = new WeakMap<SceneSpec3D, HullShape[]>();
+
+/** The spec's hulls as the solver's shapes, one object per hull so bodies sharing a hull share it. */
+function hullShapes(spec: SceneSpec3D): HullShape[] {
+  let shapes = shapesOf.get(spec);
+  if (shapes) return shapes;
+  shapes = spec.hulls.map((h): HullShape => ({
     vertices: Float32Array.from(h.vertices),
     faces: h.faces.map((f) => ({ normal: [...f.normal], d: f.d, verts: [...f.verts] })),
     edges: h.edges.map((e) => [...e]),
     volume: h.volume, moments: [...h.moments], size: [...h.size], radius: h.radius, center: [...h.center], rotation: [...h.rotation],
   }));
-  for (const b of spec.bodies) {
-    const body = b.shape === 'hull' ? hull(solver, hulls[b.hull!], 1, b.friction, b.position, b.rotation, b.velocity)
-      : b.shape === 'sphere' ? sphere(solver, b.size[0] / 2, 1, b.friction, b.position, b.velocity)
-        : new Rigid(solver, b.size, 1, b.friction, b.position, b.velocity);
-    body.size.set(b.size);
-    body.positionAng.set(b.rotation);
-    body.velocityAng.set(b.angularVelocity);
-    body.mass = b.mass;
-    body.moment.set(b.inertia);
-    body.radius = b.radius;
-    if (b.sail) sail(body);
+  shapesOf.set(spec, shapes);
+  return shapes;
+}
+
+function addBody(solver: Solver, b: BodySpec3D, hulls: HullShape[]): void {
+  const body = b.shape === 'hull' ? hull(solver, hulls[b.hull!], 1, b.friction, b.position, b.rotation, b.velocity)
+    : b.shape === 'sphere' ? sphere(solver, b.size[0] / 2, 1, b.friction, b.position, b.velocity)
+      : new Rigid(solver, b.size, 1, b.friction, b.position, b.velocity);
+  body.size.set(b.size);
+  body.positionAng.set(b.rotation);
+  body.velocityAng.set(b.angularVelocity);
+  body.mass = b.mass;
+  body.moment.set(b.inertia);
+  body.radius = b.radius;
+  if (b.sail) sail(body);
+}
+
+/**
+ * Add to `solver` the bodies `spec` spawns before step `step` (0 for the first), in order.
+ * Returns how many were added. Call it once per step, before stepping.
+ */
+export function spawnInto3D(spec: SceneSpec3D, step: number, solver: Solver): number {
+  let added = 0;
+  const hulls = hullShapes(spec);
+  for (const w of spec.spawns ?? []) {
+    if (w.step !== step) continue;
+    for (let i = w.first; i < w.first + w.count; i++) addBody(solver, spec.bodies[i], hulls);
+    added += w.count;
   }
+  return added;
+}
+
+/**
+ * Build `spec`'s starting state into a reference Solver (a new one, or `solver`, which keeps its
+ * settings other than gravity; spawnInto3D adds the bodies it spawns). Bodies and constraints are created in the spec's order with its stated mass
+ * properties, so the result steps exactly as the solver the spec was taken from.
+ */
+export function toReference3D(spec: SceneSpec3D, solver = new Solver()): Solver {
+  solver.gravity = spec.gravity;
+  const hulls = hullShapes(spec);
+  for (let i = 0, n = initialBodyCount(spec); i < n; i++) addBody(solver, spec.bodies[i], hulls);
   const at = (i: number | null): Rigid | null => (i === null ? null : solver.bodies[i]);
   for (const c of spec.constraints) {
     if (c.type === 'joint') {
