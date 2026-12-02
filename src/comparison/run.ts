@@ -5,7 +5,7 @@ import { FINAL_WINDOW, finalWindow, REST_SPEED, restFraction, SETTLED_MAX_SPEED,
 // Timings wait for completed batches. An independent replay checks EVERY step outside the
 // timer, then must reproduce the timed final snapshot exactly before a result is accepted.
 import { createAdapter, initializeRapier, type Adapter, type Engine, type Settings } from './adapters.ts';
-import { jitterScene, makeScene, SCENE_VALIDITY, sceneHash, type CaseName, type Scene } from './scenes.ts';
+import { jitterScene, makeScene, SCENE_VALIDITY, sceneHash, specHash, type CaseName, type Scene } from './scenes.ts';
 import { FLOOR_TARGET, percentile, quality, passesFloorTarget, type Quality, STATE_SIZE } from './quality.ts';
 
 export interface Options extends Settings {
@@ -194,7 +194,7 @@ export async function runComparison(device: GPUDevice, cases: string[], options:
   for (const name of cases) {
     const scene = jitterScene(makeScene(name, name.startsWith('impact-') ? 30 * options.dt * options.impactPhase : 0),
       options.jitter, options.jitterSeed);
-    manifests.push({ ...scene, hash: sceneHash(scene), validity: SCENE_VALIDITY[name as CaseName] ?? null });
+    manifests.push({ ...scene, hash: sceneHash(scene), specHash: specHash(scene), validity: SCENE_VALIDITY[name as CaseName] ?? null });
     for (let repeat = 0; repeat < options.repeats; repeat++) {
       const order = repeat % 2 ? [...engines].reverse() : engines;
       for (const engine of order) {
