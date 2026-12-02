@@ -7,8 +7,8 @@ at `8002b4b`. It is milestone 3 of the [target architecture](API.md#target-archi
 
 | Registry | Scene shape | Where |
 |---|---|---|
-| 2D reference (21) and 2D bench (12) | `{ name, build(solver) }`: code that mutates a CPU reference `Solver` | `src/avbd2d/ref/scenes.ts`, `src/avbd2d/bench-scenes.ts` |
-| 3D reference (16) and 3D showcase | `Scene3D`: `build(solver, options)` plus camera, solver settings, emitter, capacity and picture | `src/avbd3d/ref/scenes.ts`, `src/avbd3d/bench-scenes.ts` |
+| 2D reference and 2D bench | `{ name, build(solver) }`: code that mutates a CPU reference `Solver` | `src/avbd2d/ref/scenes.ts`, `src/avbd2d/bench-scenes.ts` |
+| 3D reference and 3D showcase | `Scene3D`: `build(solver, options)` plus camera, solver settings, emitter, capacity and picture | `src/avbd3d/ref/scenes.ts`, `src/avbd3d/bench-scenes.ts` |
 | Comparison cases | `Scene`: plain data, hashed; boxes and spheres only, z up | `src/comparison/scenes.ts` |
 | Released SDF scenes | Captures loaded from assets | `src/sdf-released/scenes.ts` |
 | SDF examples and library examples | Direct `World` calls | `examples/*.ts`, `sdf.html`, `sdf-gears.html` |
