@@ -1,0 +1,93 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { gpuScenes3D } from '../src/avbd3d/bench-scenes.ts';
+import { convexHull } from '../src/avbd3d/hull.ts';
+import { Rigid } from '../src/avbd3d/ref/body.ts';
+import { sceneByName, scenes } from '../src/avbd3d/ref/scenes.ts';
+import { Solver } from '../src/avbd3d/ref/solver.ts';
+import { hull, hullOf, isSail, isSphere, sail, sphere } from '../src/avbd3d/shapes.ts';
+import { specFromSolver3D, toReference3D } from '../src/scene/reference3d.ts';
+import { sceneHash, sceneSpecFromJSON, sceneSpecToJSON, validateSceneSpec } from '../src/scene/spec.ts';
+
+const SETTINGS = ['dt', 'iterations', 'alpha', 'betaLin', 'betaAng', 'gamma'] as const;
+const state = (s: Solver) => s.bodies.map((b) => [...b.positionLin, ...b.positionAng, ...b.velocityLin, ...b.velocityAng]);
+
+// The migration's premise (docs/SCENE_SPEC.md): a scene rebuilt from its snapshot is the same
+// scene to the reference solver, bit for bit, including through JSON.
+test('every 3D reference scene steps identically after a snapshot, JSON and reload', () => {
+  for (const scene of scenes) {
+    const original = new Solver();
+    scene.build(original);
+    const spec = specFromSolver3D(original, scene.name);
+    const reloaded = toReference3D(sceneSpecFromJSON(sceneSpecToJSON(spec)));
+    for (const k of SETTINGS) reloaded[k] = original[k];
+    assert.equal(reloaded.bodies.length, original.bodies.length, scene.name);
+    for (let i = 0; i < 20; i++) {
+      original.step();
+      reloaded.step();
+    }
+    assert.deepEqual(state(reloaded), state(original), scene.name);
+  }
+});
+
+test('the showcase scenes snapshot and reload to the same spec', () => {
+  // The smaller showcase scenes: joints, springs, plastic and breakable joints, spheres, sails
+  const small = gpuScenes3D.filter((s) => / \((600|1\.5k|1\.6k|2k)\)$|Heavy Pendulum|Plastic Beam/.test(s.name));
+  assert.ok(small.length >= 4, `only ${small.length} showcase scenes selected`);
+  for (const scene of small) {
+    const solver = new Solver();
+    scene.build(solver, scene.options);
+    const spec = specFromSolver3D(solver, scene.name);
+    const again = specFromSolver3D(toReference3D(sceneSpecFromJSON(sceneSpecToJSON(spec))), scene.name);
+    assert.deepEqual(again, spec, scene.name);
+    assert.equal(sceneHash(again), sceneHash(spec), scene.name);
+  }
+});
+
+test('shapes, marks and shared hulls survive the round trip', () => {
+  const solver = new Solver();
+  new Rigid(solver, [10, 10, 1], 0, 0.5, [0, 0, -0.5]);
+  sphere(solver, 0.5, 2, 0.4, [0, 0, 2], [1, 0, 0]);
+  const shape = convexHull([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 1, 1])!;
+  assert.ok(shape);
+  hull(solver, shape, 3, 0.6, [2, 0, 2], [0, 0, Math.SQRT1_2, Math.SQRT1_2]);
+  hull(solver, shape, 1, 0.6, [4, 0, 2]);
+  sail(new Rigid(solver, [1, 1, 0.05], 1, 0.5, [0, 3, 2]));
+  const spec = specFromSolver3D(solver, 'shapes', 7);
+  assert.equal(spec.hulls.length, 1, 'a hull shared by two bodies is stored once');
+  assert.deepEqual(spec.bodies.map((b) => b.shape), ['box', 'sphere', 'hull', 'hull', 'box']);
+  const back = toReference3D(spec);
+  assert.ok(isSphere(back.bodies[1]) && isSail(back.bodies[4]) && !isSail(back.bodies[0]));
+  assert.equal(hullOf(back.bodies[2]), hullOf(back.bodies[3]));
+  assert.deepEqual(hullOf(back.bodies[2]), shape);
+  solver.bodies.forEach((b, i) => {
+    assert.equal(back.bodies[i].mass, b.mass);
+    assert.deepEqual(back.bodies[i].moment, b.moment);
+    assert.equal(back.bodies[i].radius, b.radius);
+  });
+  assert.deepEqual(specFromSolver3D(back, 'shapes', 7), spec);
+});
+
+test('the hash follows the content, not the key order', () => {
+  const solver = new Solver();
+  sceneByName('Pyramid').build(solver);
+  const spec = specFromSolver3D(solver, 'Pyramid');
+  const hash = sceneHash(spec);
+  assert.match(hash, /^[0-9a-f]{16}$/);
+  assert.equal(sceneHash(Object.fromEntries(Object.entries(spec).reverse()) as typeof spec), hash);
+  const moved = structuredClone(spec);
+  moved.bodies[moved.bodies.length - 1].position[2] += 1e-9;
+  assert.notEqual(sceneHash(moved), hash);
+  assert.notEqual(sceneHash({ ...spec, gravity: spec.gravity + 1 }), hash);
+});
+
+test('validation rejects what this version cannot read', () => {
+  const solver = new Solver();
+  sceneByName('Pyramid').build(solver);
+  const spec = specFromSolver3D(solver, 'Pyramid');
+  assert.throws(() => validateSceneSpec({ ...spec, version: 2 }), /version/);
+  assert.throws(() => validateSceneSpec({ ...spec, dimension: '2d' }), /dimension/);
+  assert.throws(() => validateSceneSpec({ ...spec, gravity: Infinity }), /not finite/);
+  assert.throws(() => validateSceneSpec({ ...spec, constraints: [{ type: 'ignoreCollision', a: 0, b: spec.bodies.length }] }), /body index/);
+  assert.throws(() => validateSceneSpec({ ...spec, bodies: [{ ...spec.bodies[0], shape: 'hull', hull: 0 }] }), /hull index/);
+});

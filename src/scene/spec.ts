@@ -1,0 +1,184 @@
+// The scene spec (docs/SCENE_SPEC.md): what is simulated, as plain versioned data that can be
+// hashed and saved as JSON. It holds no solver settings (dt, iterations: those belong to a
+// trial) and nothing about how a scene is drawn. This file imports no solver code.
+//
+// Every number is finite, so a spec survives JSON: an unbounded value (a hard stiffness, a
+// joint that never breaks) is null.
+
+export const SCENE_SPEC_VERSION = 1;
+
+export type Vec3 = [number, number, number];
+/** Rotation quaternion (x, y, z, w). */
+export type Quat4 = [number, number, number, number];
+
+/** A convex hull in its principal frame, as the solver collides it (src/avbd3d/hull.ts HullShape). */
+export interface HullSpec {
+  /** x, y, z per vertex. */
+  vertices: number[];
+  faces: { normal: Vec3; d: number; verts: number[] }[];
+  /** Vertex a, vertex b, the face on each side. */
+  edges: [number, number, number, number][];
+  volume: number;
+  /** Principal moments of inertia per unit density. */
+  moments: Vec3;
+  size: Vec3;
+  radius: number;
+  center: Vec3;
+  rotation: Quat4;
+}
+
+export interface BodySpec3D {
+  shape: 'box' | 'sphere' | 'hull';
+  /** Index into SceneSpec3D.hulls, for a hull. */
+  hull?: number;
+  /** Full widths along the local axes (a sphere's is its diameter three times). */
+  size: Vec3;
+  position: Vec3;
+  rotation: Quat4;
+  velocity: Vec3;
+  angularVelocity: Vec3;
+  /** 0: fixed. */
+  mass: number;
+  /** Principal moments of inertia. */
+  inertia: Vec3;
+  friction: number;
+  /** Bounding radius. */
+  radius: number;
+  /** Wind pushes on its local z faces (GPU solver). */
+  sail?: true;
+}
+
+export interface JointSpec3D {
+  type: 'joint';
+  /** Body index; null attaches b to the world, and anchorA is then a world point. */
+  a: number | null;
+  b: number;
+  anchorA: Vec3;
+  anchorB: Vec3;
+  /** null: hard. 0: off. */
+  stiffnessLin: number | null;
+  stiffnessAng: number | null;
+  /** Force past which it breaks; null: never. */
+  fracture: number | null;
+  fractureLinear: boolean;
+  torqueArm: number;
+  /** Relative rotation the angle lock holds; null: none. */
+  rest: Quat4 | null;
+  restStart: Quat4 | null;
+  /** Angular force past which it yields; null: never. */
+  yield: number | null;
+  /** Bend (rad) past which a plastic joint breaks; null: never. */
+  breakBend: number | null;
+}
+
+export interface SpringSpec3D {
+  type: 'spring';
+  a: number;
+  b: number;
+  anchorA: Vec3;
+  anchorB: Vec3;
+  stiffness: number | null;
+  rest: number;
+}
+
+export interface IgnoreCollisionSpec {
+  type: 'ignoreCollision';
+  a: number | null;
+  b: number;
+}
+
+export type ConstraintSpec3D = JointSpec3D | SpringSpec3D | IgnoreCollisionSpec;
+
+export interface SceneSpec3D {
+  version: typeof SCENE_SPEC_VERSION;
+  dimension: '3d';
+  name: string;
+  /** The seed the scene was built from, when it has one. */
+  seed: number | null;
+  up: 'z';
+  /** Acceleration along up (negative: down). */
+  gravity: number;
+  hulls: HullSpec[];
+  /** In creation order, which the solvers' results depend on. */
+  bodies: BodySpec3D[];
+  constraints: ConstraintSpec3D[];
+}
+
+/** The 2D record types join this union when the 2D registries move onto the spec. */
+export type SceneSpec = SceneSpec3D;
+
+const scratch = new DataView(new ArrayBuffer(8));
+
+/**
+ * A deterministic identity for a spec: two 32-bit FNV-1a hashes over its values in a fixed
+ * order (object keys sorted, numbers as their 64-bit floats), 16 hex digits. It catches
+ * accidental scene differences; it is not a cryptographic signature.
+ */
+export function sceneHash(spec: SceneSpec): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193 ^ 0x9e3779b9;
+  const byte = (b: number) => {
+    h1 = Math.imul(h1 ^ b, 16777619);
+    h2 = Math.imul(h2 ^ b, 0x85ebca6b) ^ (h2 >>> 13);
+  };
+  const walk = (v: unknown): void => {
+    if (v === null || v === undefined) byte(0);
+    else if (typeof v === 'number') {
+      byte(1);
+      scratch.setFloat64(0, v);
+      for (let i = 0; i < 8; i++) byte(scratch.getUint8(i));
+    } else if (typeof v === 'boolean') byte(v ? 3 : 2);
+    else if (typeof v === 'string') {
+      byte(4);
+      for (let i = 0; i < v.length; i++) { byte(v.charCodeAt(i) & 0xff); byte(v.charCodeAt(i) >>> 8); }
+      byte(0);
+    } else if (Array.isArray(v)) {
+      byte(5);
+      for (const x of v) walk(x);
+      byte(6);
+    } else {
+      byte(7);
+      const o = v as Record<string, unknown>;
+      for (const k of Object.keys(o).sort()) {
+        if (o[k] === undefined) continue;
+        walk(k);
+        walk(o[k]);
+      }
+      byte(8);
+    }
+  };
+  walk(spec);
+  const hex = (h: number) => (h >>> 0).toString(16).padStart(8, '0');
+  return hex(h1) + hex(h2);
+}
+
+/** Throws unless `value` is a spec this version reads: right version and dimension, all numbers finite, indices in range. */
+export function validateSceneSpec(value: unknown): SceneSpec {
+  const spec = value as SceneSpec3D;
+  if (!spec || typeof spec !== 'object') throw new Error('scene spec: not an object');
+  if (spec.version !== SCENE_SPEC_VERSION) throw new Error(`scene spec: version ${String(spec.version)} (this build reads ${SCENE_SPEC_VERSION})`);
+  if (spec.dimension !== '3d') throw new Error(`scene spec: dimension ${String(spec.dimension)} is not supported`);
+  if (!Array.isArray(spec.bodies) || !Array.isArray(spec.constraints) || !Array.isArray(spec.hulls)) throw new Error('scene spec: bodies, constraints and hulls must be arrays');
+  const finite = (v: unknown, path: string): void => {
+    if (typeof v === 'number') {
+      if (!Number.isFinite(v)) throw new Error(`scene spec: ${path} is not finite`);
+    } else if (Array.isArray(v)) v.forEach((x, i) => finite(x, `${path}[${i}]`));
+    else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) finite(x, `${path}.${k}`);
+  };
+  finite(spec, 'spec');
+  const body = (i: number | null, path: string, world: boolean): void => {
+    if (i === null && world) return;
+    if (!Number.isInteger(i) || i! < 0 || i! >= spec.bodies.length) throw new Error(`scene spec: ${path} is not a body index`);
+  };
+  spec.bodies.forEach((b, i) => {
+    if (b.shape === 'hull' && !(Number.isInteger(b.hull) && b.hull! >= 0 && b.hull! < spec.hulls.length)) throw new Error(`scene spec: bodies[${i}].hull is not a hull index`);
+  });
+  spec.constraints.forEach((c, i) => {
+    body(c.a, `constraints[${i}].a`, c.type !== 'spring');
+    body(c.b, `constraints[${i}].b`, false);
+  });
+  return spec;
+}
+
+export const sceneSpecToJSON = (spec: SceneSpec): string => JSON.stringify(validateSceneSpec(spec));
+export const sceneSpecFromJSON = (json: string): SceneSpec => validateSceneSpec(JSON.parse(json));
