@@ -11,8 +11,8 @@ import { scenes as scenes2D } from '../src/avbd2d/ref/scenes.ts';
 import { Solver as Solver2D } from '../src/avbd2d/ref/solver.ts';
 import { CASES, jitterScene, makeScene, referenceFromScene, sceneHash as legacyHash, specFromScene, specHash } from '../src/comparison/scenes.ts';
 import { specFromSolver2D, toReference2D } from '../src/scene/reference2d.ts';
-import { specFromSolver3D, toReference3D } from '../src/scene/reference3d.ts';
-import { sceneHash, sceneSpecFromJSON, sceneSpecToJSON, validateSceneSpec } from '../src/scene/spec.ts';
+import { spawnInto3D, specFromSolver3D, toReference3D } from '../src/scene/reference3d.ts';
+import { initialBodyCount, sceneHash, sceneSpecFromJSON, sceneSpecToJSON, validateSceneSpec } from '../src/scene/spec.ts';
 
 const SETTINGS = ['dt', 'iterations', 'alpha', 'betaLin', 'betaAng', 'gamma'] as const;
 const state = (s: Solver) => s.bodies.map((b) => [...b.positionLin, ...b.positionAng, ...b.velocityLin, ...b.velocityAng]);
@@ -142,4 +142,43 @@ test('comparison cases convert to specs that step as the cases do, with both has
   assert.equal(specHash(scene), specHash(makeScene('rest-grid-100')));
   assert.notEqual(specHash(jittered), specHash(scene));
   assert.equal(legacyHash(scene), 'a978ed4e', 'the pinned qualification hash is unchanged');
+});
+
+test('spawns replay an emitter step for step', () => {
+  // Two spheres every third step, eight in all, onto a ground with a box on it
+  const emitter = {
+    bodies: 8,
+    spawn(step: number, solver: Solver) {
+      if (step % 3 || step / 3 >= 4) return;
+      for (let k = 0; k < 2; k++) sphere(solver, 0.3, 1, 0.4, [k - 0.5 + 0.01 * step, 0, 6], [0, 0, -2]);
+    },
+  };
+  const build = () => {
+    const s = new Solver();
+    new Rigid(s, [20, 20, 1], 0, 0.5, [0, 0, -0.5]);
+    new Rigid(s, [1, 1, 1], 1, 0.5, [0, 0, 0.5]);
+    return s;
+  };
+  const spec = sceneSpecFromJSON(sceneSpecToJSON(specFromSolver3D(build(), 'pour', null, emitter)));
+  assert.ok(spec.dimension === '3d');
+  assert.deepEqual(spec.spawns, [0, 3, 6, 9].map((step, i) => ({ step, first: 2 + 2 * i, count: 2 })));
+  assert.equal(initialBodyCount(spec), 2);
+  assert.notEqual(sceneHash(spec), sceneHash(specFromSolver3D(build(), 'pour')));
+  const original = build(), replay = toReference3D(spec);
+  for (const k of SETTINGS) replay[k] = original[k];
+  assert.equal(replay.bodies.length, 2);
+  for (let step = 0; step < 30; step++) {
+    emitter.spawn(step, original);
+    spawnInto3D(spec, step, replay);
+    original.step();
+    replay.step();
+  }
+  assert.equal(replay.bodies.length, 10);
+  assert.ok(isSphere(replay.bodies[9]));
+  assert.deepEqual(state(replay), state(original));
+  const bad = (spawns: unknown) => () => validateSceneSpec({ ...spec, spawns });
+  assert.throws(bad([{ step: 0, first: 2, count: 4 }, { step: 1, first: 7, count: 3 }]), /not contiguous/);
+  assert.throws(bad([{ step: 4, first: 2, count: 4 }, { step: 1, first: 6, count: 4 }]), /spawns/);
+  assert.throws(bad([{ step: 0, first: 2, count: 4 }]), /do not end/);
+  assert.throws(() => validateSceneSpec({ ...spec, constraints: [{ type: 'ignoreCollision', a: 0, b: 5 }] }), /body index/);
 });

@@ -102,7 +102,24 @@ export interface SceneSpec3D {
   /** In creation order, which the solvers' results depend on. */
   bodies: BodySpec3D[];
   constraints: ConstraintSpec3D[];
+  /**
+   * Bodies added while running. Each entry adds `count` bodies starting at `bodies[first]`
+   * before step `step` (the first step is 0). Entries are in step order and their ranges are
+   * contiguous and end at the last body, so `bodies[0 .. spawns[0].first)` is the starting state.
+   * Constraints refer only to starting bodies. Absent: every body is there from the start.
+   */
+  spawns?: SpawnSpec[];
 }
+
+export interface SpawnSpec {
+  step: number;
+  first: number;
+  count: number;
+}
+
+/** How many of a spec's bodies exist before the first step. */
+export const initialBodyCount = (spec: SceneSpec): number =>
+  (spec.dimension === '3d' && spec.spawns?.length ? spec.spawns[0].first : spec.bodies.length);
 
 export interface BodySpec2D {
   shape: 'box';
@@ -212,9 +229,21 @@ export function validateSceneSpec(value: unknown): SceneSpec {
     else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) finite(x, `${path}.${k}`);
   };
   finite(spec, 'spec');
+  if (spec.dimension === '3d' && spec.spawns !== undefined) {
+    if (!Array.isArray(spec.spawns)) throw new Error('scene spec: spawns must be an array');
+    let next = spec.spawns.length ? spec.spawns[0].first : spec.bodies.length, step = -1;
+    spec.spawns.forEach((w, i) => {
+      const ok = Number.isInteger(w.step) && Number.isInteger(w.first) && Number.isInteger(w.count) && w.step >= 0 && w.step >= step && w.first >= 0 && w.count > 0 && w.first === next;
+      if (!ok) throw new Error(`scene spec: spawns[${i}] is out of order or not contiguous`);
+      next = w.first + w.count;
+      step = w.step;
+    });
+    if (next !== spec.bodies.length) throw new Error('scene spec: spawns do not end at the last body');
+  }
+  const initial = initialBodyCount(spec);
   const body = (i: number | null, path: string, world: boolean): void => {
     if (i === null && world) return;
-    if (!Number.isInteger(i) || i! < 0 || i! >= spec.bodies.length) throw new Error(`scene spec: ${path} is not a body index`);
+    if (!Number.isInteger(i) || i! < 0 || i! >= initial) throw new Error(`scene spec: ${path} is not a body index`);
   };
   if (spec.dimension === '3d') spec.bodies.forEach((b, i) => {
     if (b.shape === 'hull' && !(Number.isInteger(b.hull) && b.hull! >= 0 && b.hull! < spec.hulls.length)) throw new Error(`scene spec: bodies[${i}].hull is not a hull index`);
