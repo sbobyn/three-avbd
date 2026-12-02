@@ -110,3 +110,10 @@ The exact field names, the 2D and 3D record differences, and how visuals key ont
   bit-identical state after 40 steps. Not covered: a per-body field scale or rotation (the
   public `World` binding has them; the CPU adapter does not), spawns in an SDF scene, and
   loading a spec into the GPU `World`.
+- 2026-12-02: looks keyed by body index. [`src/avbd3d/looks.ts`](../src/avbd3d/looks.ts) snapshots
+  a built scene's visuals, cloths, ropes, labels and cuttable joints as plain data
+  (`looksFromSolver`) and re-applies them to a solver built from the spec (`applyLooks`). A test
+  rebuilds every 3D playground scene up to 2k bodies from spec plus looks and requires identical
+  tags. The playground can therefore load a scene from data. It does not yet: its registry still
+  runs the builders, because loading through a spec adds a snapshot pass at startup that has not
+  been measured on the large scenes.
