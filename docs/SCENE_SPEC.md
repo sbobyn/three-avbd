@@ -1,0 +1,74 @@
+# Scene spec — design proposal, 2026-12-02, STE-3648
+
+Status: **proposal for Steven's review; nothing here is implemented.** Source inspected: `main`
+at `8002b4b`. It is milestone 3 of the [target architecture](API.md#target-architecture--2026-12-01-ste-3648-plan-not-yet-implemented).
+
+## What exists today
+
+| Registry | Scene shape | Where |
+|---|---|---|
+| 2D reference (21) and 2D bench (12) | `{ name, build(solver) }`: code that mutates a CPU reference `Solver` | `src/avbd2d/ref/scenes.ts`, `src/avbd2d/bench-scenes.ts` |
+| 3D reference (16) and 3D showcase | `Scene3D`: `build(solver, options)` plus camera, solver settings, emitter, capacity and picture | `src/avbd3d/ref/scenes.ts`, `src/avbd3d/bench-scenes.ts` |
+| Comparison cases | `Scene`: plain data, hashed; boxes and spheres only, z up | `src/comparison/scenes.ts` |
+| Released SDF scenes | Captures loaded from assets | `src/sdf-released/scenes.ts` |
+| SDF examples and library examples | Direct `World` calls | `examples/*.ts`, `sdf.html`, `sdf-gears.html` |
+
+The scene format in practice is **the CPU reference `Solver` object**. `GpuSolver3D` is
+constructed from one, the public `World` is built on the reference classes, and every showcase
+scene is code that mutates one. Only the comparison cases are data, and they cover two shapes.
+
+## Proposal
+
+Two layers, kept separate.
+
+**`SceneSpec`: what is simulated. Plain data, versioned, hashed.**
+
+- Header: `version`, `dimension` (`'2d'` or `'3d'`), `name`, `seed`, `up`, `gravity`.
+- Bodies: shape (box, sphere, hull with its vertices, SDF by asset id and bake settings; 2D
+  box), size, pose, velocities, mass and inertia stated explicitly, friction, collision group,
+  fixed or dynamic.
+- Constraints: joint, spring, motor (2D), ignore-collision, with break and plasticity settings
+  and world anchors.
+- Spawns: bodies added while running, as a list of `{ step, first, count }` over the body list.
+  Today's emitters are already a function of the step number alone, so they expand to this.
+- Large scenes hold bodies as typed arrays in memory, and the hash runs over canonical bytes,
+  not `JSON.stringify` (the current comparison hash would be slow at 100k bodies).
+
+**`SceneDef`: how a scene is authored and shown. Code, not hashed.**
+
+- `name`, `options` with defaults, and `build(options)` returning a `SceneSpec`.
+- Presentation: camera, colours, labels, picture and decor. These never affect the simulation.
+- Suggested solver settings and capacity, as defaults a trial may override.
+
+Solver settings are not part of the spec. A harness trial is spec + backend + settings + metric,
+so the same spec hash can appear under different settings and engines.
+
+**Loaders, one per consumer:** `toReference(spec)` (CPU oracle), `toGpu(spec)` (core),
+`toWorld(spec)` (bindings), and `toRapier(spec)` (harness adapter, dev-only).
+
+## Migration without rewriting scenes
+
+1. Add `specFromSolver(solver)`: snapshot a built reference `Solver` into a `SceneSpec`.
+   Every existing builder is wrapped unchanged, and `src/avbd2d/ref/` stays a faithful port.
+2. Add `toReference(spec)` and test the round trip: build, snapshot, reload, and require the
+   same single-step result as the original to round-off. The 2D oracle fixtures are untouched.
+3. Move the comparison cases onto the spec (their type is nearly a subset already).
+4. Point the playground, bench and comparison registries at one list of `SceneDef`s.
+5. Later, with the solver split: the core accepts a `SceneSpec` directly, so the GPU path no
+   longer needs a CPU reference object to start.
+
+Steps 1 to 4 are behaviour-neutral and each is its own PR with the full gate.
+
+## Decisions I need from you
+
+| Decision | Recommendation |
+|---|---|
+| Wrap existing builders by snapshot, or rewrite them to emit data | **Snapshot first.** Roughly 60 builders keep working; rewrite only the ones a showcase needs |
+| Should a spec be saveable and loadable as a JSON file | **Yes, versioned.** It is what lets a result be re-run later and lets a game ship authored scenes |
+| Public `world.load(spec)` | **Later.** Prove it in the harness and demos first, then add it as its own entry point |
+| SDF scenes in the spec | **Yes, by asset id plus bake settings**, so the hash covers them without embedding grids |
+
+## Not decided here
+
+The exact field names, the 2D and 3D record differences, and how visuals key onto bodies
+(by index today). Those are settled in the first implementation PR against real scenes.
