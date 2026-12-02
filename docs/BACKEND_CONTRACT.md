@@ -1,0 +1,72 @@
+# Backend contract and harness — design proposal, 2026-12-02, STE-3648
+
+Status: **proposal for Steven's review; nothing here is implemented.** Source inspected: `main`
+at `144e63d`. It is milestone 4 of the [target architecture](API.md#target-architecture--2026-12-01-ste-3648-plan-not-yet-implemented)
+and builds on the [scene spec](SCENE_SPEC.md).
+
+## What exists today
+
+Three interfaces each wrap "something that steps a scene", and none is shared.
+
+| Interface | Used by | Mixes in |
+|---|---|---|
+| `Sim3D` (`src/avbd3d/sim.ts`) | 3D playground; implemented by the CPU reference and the GPU solver | Stepping, pose reads, visuals, cloth and rope views, picking, dragging, shooting, debug geometry |
+| `Sim2D` (`src/avbd2d/sim.ts`) | 2D playground; three CPU backends and the GPU solver | Stepping, pose reads, picking, dragging, debug geometry |
+| `Adapter` (`src/comparison/adapters.ts`) | Rapier comparison and qualification; AVBD and Rapier | Stepping, async completion, snapshot, inspection, contact events, raycasts |
+
+The measuring code is likewise spread out: the comparison runner, the bench cases, and the
+14 one-off scripts listed in the [inventory](ARCHITECTURE_INVENTORY.md#2-scripts-29) each
+time and sample a scene their own way.
+
+## Proposal
+
+**One `Backend` interface, small and data-only.** Everything else becomes an optional
+capability the caller asks for.
+
+- `create(spec, settings, host)` builds a backend from a scene spec. `host` supplies the
+  `GPUDevice` when one is needed; a backend never creates a device or a renderer.
+- `step()` advances one fixed step. `complete()` resolves when submitted GPU work is done
+  (a no-op on CPU backends), so timing is honest on both.
+- `snapshot()` returns poses and velocities in the spec's body order, whatever order the
+  backend stores them in.
+- `spawned(step)` is handled by the harness from the spec's spawns, not by each backend.
+- `dispose()` releases everything it created.
+- Capabilities, each optional and discovered by name: `contacts` (counts and depths),
+  `raycast`, `counters` (solver counters), `profile` (per-phase GPU time), `buffers` (the
+  GPU buffer descriptor from the contracts work, for zero-copy rendering).
+
+Backends to write first: AVBD GPU, AVBD CPU reference (3D and 2D), Rapier. Each is an adapter
+in the harness. None of this is exported from the package.
+
+**Interaction is not part of the backend.** Picking, dragging and shooting move into a
+separate playground-side helper that uses `raycast` and the public body commands. This is also
+the piece the interaction audit found missing from the public API (no public pick or drag),
+so the helper is written once and can later be published.
+
+**One `Trial` record.** A trial is scene spec hash + backend + settings + metric + device
+facts + source revision, with its samples. The comparison report, the bench report and each
+script's output become trials with different metrics. Existing report schemas keep being
+written until their consumers (results page, qualification rows) move over.
+
+## Migration
+
+1. Add the interface and the three AVBD and Rapier adapters beside the existing code, with a
+   test that each adapter's snapshot matches the interface it wraps.
+2. Move the comparison runner onto it. Reports keep their current schema and both hashes.
+3. Move the bench cases onto it.
+4. Fold the 14 scripts in as trial definitions, a few per PR, deleting each script as its
+   trial reproduces a recorded result.
+5. Move the playground onto backend + interaction helper, and remove `Sim3D` and `Sim2D`.
+
+Each step is behaviour-neutral with the full gate. Step 4 deletes files, so each deletion
+PR lists what it removes.
+
+## Decisions I need from you
+
+| Decision | Recommendation |
+|---|---|
+| Interaction (pick, drag, shoot) inside the backend, or a separate helper | **Separate helper.** It keeps the backend small and produces the public pick/drag helper the audit found missing |
+| Keep writing the current comparison and bench report schemas during migration | **Yes.** Dated records and the results page keep working; the trial record is added beside them |
+| Delete each one-off script once its trial reproduces a recorded result | **Yes, per PR, listed.** This is the script cleanup; without deletion the scripts just gain a second copy |
+| Rapier stays a dev-only dependency used only by a harness adapter | **Yes.** It matches the decision that other engines are not in the library |
+| Order: comparison, then bench, then scripts, then playground | **Yes.** The playground is the largest and benefits from the helper being proven first |
