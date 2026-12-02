@@ -16,7 +16,7 @@ import { Rigid } from '../src/avbd3d/ref/body.ts';
 import { Solver } from '../src/avbd3d/ref/solver.ts';
 import { checkDamping, checkEffectiveDamping, MAX_DAMPING_RATE } from '../src/lib/world-validation.ts';
 import { deviceCapabilities, worldCapabilities } from '../src/lib/capabilities.ts';
-import type { StorageLimits } from '../src/lib/storage-budget.ts';
+import type { StorageLimits } from '../src/avbd3d/gpu/storage-budget.ts';
 import { World } from '../src/lib/world.ts';
 import { BodyPool } from '../src/lib/pool.ts';
 import type { BodyDamping, DampingOptions } from '../src/lib/index.ts';

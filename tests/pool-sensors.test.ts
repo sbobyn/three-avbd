@@ -5,7 +5,7 @@ import { World } from '../src/lib/world.ts';
 import { BodyPool } from '../src/lib/pool.ts';
 import { convexHull } from '../src/avbd3d/shapes.ts';
 import { MAX_BODY_ID } from '../src/lib/identity.ts';
-import type { StorageLimits } from '../src/lib/storage-budget.ts';
+import type { StorageLimits } from '../src/avbd3d/gpu/storage-budget.ts';
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
 const g = globalThis as Any;

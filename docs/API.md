@@ -67,7 +67,7 @@ flowchart TD
 - **Rendering and observations:** [`BodyMesh`](../src/lib/mesh.ts) reads solver-backed
   storage with the same renderer/device. Contact events and raycasts cross the asynchronous
   observation boundary through [`contacts.ts`](../src/lib/contacts.ts) and
-  [`raycast.ts`](../src/lib/raycast.ts). Caller-owned renderer/materials remain separate
+  [`raycast.ts`](../src/avbd3d/gpu/raycast.ts). Caller-owned renderer/materials remain separate
   from World-owned storage; see the destruction contract below.
 - **SDF extension:** [`src/lib/sdf.ts`](../src/lib/sdf.ts) exports analytic/voxel fields,
   baking, mass preparation and `bakeVoxelSdfInWorker`. `World.enableSdfCollisions` attaches
@@ -108,7 +108,9 @@ flowchart TD
   renderer backend internals moves into one file (today [`storage.ts`](../src/lib/storage.ts) and
   `World.create`) against a pinned tested version (0.187.0 in the lockfile today).
 - **Dependencies point down only.** Core does not import bindings, UI, demos or the harness.
-  Today `avbd3d/gpu` imports `lib`, and `ui` imports solver directories.
+  Done 2026-12-02: `avbd3d/gpu` no longer imports `lib` or `avbd2d`, and `ui` no longer imports
+  solver directories; helpers shared by both dimensions live in `src/core/`. Still open: the
+  `three` imports in `sdf-supports.ts`, and `avbd3d/gpu/sim.ts` importing the playground files.
 - **Solve stage as a seam.** When `gpu/solver.ts` is split, collision and topology produce the
   contact and constraint buffers and the solve stage consumes them through `layout.ts`.
 - **One `SceneSpec`** (plain data, hashed, dimension-tagged) replaces the separate reference,
@@ -572,6 +574,7 @@ device, settings and provenance must accompany performance claims.
 | `src/lib/` | Public handles, lifecycle, rendering bridge, exports and storage policy |
 | `src/avbd3d/ref/`, `src/avbd2d/ref/` | Reference/oracle implementations; SDF preparation under `ref/sdf/` |
 | `src/avbd3d/gpu/`, `src/avbd2d/gpu/`, `src/avbd2d/soa/` | GPU kernels/layouts and 2D CPU SoA validation path |
+| `src/core/` | Dimension-neutral GPU helpers shared by the 2D and 3D pipelines: shared layout constants and WGSL, prefix scan, topology kernels (2026-12-02) |
 | `src/queries/` | Independent CPU triangle BVH and shape queries |
 | `src/bake/` | Internal CPU pose-cache draft; no public export or emitted library entry yet |
 | `src/app3d/`, `src/app2d/`, `src/ui/` | Interactive solver demos and shared controls/calibration |
@@ -853,7 +856,7 @@ All World methods accepting body handles reject handles from another World.
 - Ray results retain the queried body handle even if its slot is reused or the world is
   destroyed while the query is pending; they never resolve to its replacement. `ignore`
   accepts only handles from this World; removed handles do not exclude replacement bodies. Reads and rays do not consume pending `moveTo` targets.
-- On the GPU (`src/lib/raycast.ts`): every ray against every body, the nearest hit per ray by an
+- On the GPU (`src/avbd3d/gpu/raycast.ts`): every ray against every body, the nearest hit per ray by an
   atomic minimum on the distance's bits, ties to the lowest body index, then the normal. Brute
   force, so the cost grows with rays × bodies; a pass through the broadphase grid can come later.
   `ignore` (up to 16 bodies) lets a ray start inside its caster.

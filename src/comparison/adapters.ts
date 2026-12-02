@@ -1,5 +1,5 @@
 import { ContactWatch } from '../lib/contacts.ts';
-import { Raycaster, type Ray } from '../lib/raycast.ts';
+import { Raycaster, type Ray } from '../avbd3d/gpu/raycast.ts';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { GpuSolver3D } from '../avbd3d/gpu/solver.ts';
 import { B_POS, B_ROT, B_VEL, B_ANGVEL, BODY_FLOATS } from '../avbd3d/gpu/layout.ts';

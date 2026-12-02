@@ -15,6 +15,7 @@ import { ScenePanel } from '../ui/scene-panel.ts';
 import { shortcut, solverUnavailable } from '../ui/viewer-ui.ts';
 import { CUSTOM_2D, CUSTOM_MAX_2D, custom2D } from '../avbd2d/custom.ts';
 import { allScenes2D, type Backend2D, BACKENDS, createSim, type Sim2D, sceneByName } from '../avbd2d/sim.ts';
+import { allScenes3D } from '../avbd3d/sim.ts';
 import { type Camera2D, Renderer2D } from './renderer2d.ts';
 
 const canvas = document.querySelector<HTMLCanvasElement>('#view')!;
@@ -190,7 +191,7 @@ async function loadScene(resetCamera = true): Promise<void> {
 
 const resetParams = () => Object.assign(params, backendDefaults(state.backend));
 const ui = new Controls({
-  scenes: sceneMenu('2d', sceneNames, (name) => heaviness(budget, bodiesInName(name))),
+  scenes: sceneMenu('2d', sceneNames, allScenes3D.map((s) => s.name), (name) => heaviness(budget, bodiesInName(name))),
   onScene: (value) => {
     const other = otherDemoUrl(value);
     if (other) {

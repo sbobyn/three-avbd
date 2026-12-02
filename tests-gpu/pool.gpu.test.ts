@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { World, type Body, type ContactEvent } from '../src/lib/index.ts';
 import { BodyPool, type BodyTemplate } from '../src/lib/pool.ts';
-import { StorageCapacityError } from '../src/lib/storage-budget.ts';
+import { StorageCapacityError } from '../src/avbd3d/gpu/storage-budget.ts';
 import { convexHull } from '../src/avbd3d/hull.ts';
 import { gpuTest } from './device.ts';
 

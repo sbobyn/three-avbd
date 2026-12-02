@@ -1,6 +1,7 @@
 // Pure field validation and observation ordering shared by body commands and CPU tests.
-export const bodyFields = ['position', 'rotation', 'velocity', 'angularVelocity'] as const;
-export type BodyField = typeof bodyFields[number];
+import { bodyFields, type BodyField } from '../avbd3d/gpu/layout.ts';
+
+export { bodyFields, type BodyField };
 export type BodyPatch = Partial<Record<BodyField, number[]>>;
 
 export function copyBodyPatch(input: BodyPatch): BodyPatch {

@@ -7,11 +7,11 @@ import { Solver } from '../src/avbd3d/ref/solver.ts';
 import { sphere, sail, hull, convexHull } from '../src/avbd3d/shapes.ts';
 import { Rigid } from '../src/avbd3d/ref/body.ts';
 import { BODY_FLOATS, CONTACT_WORDS, MANIFOLD_WORDS, K_RA, B_INITIAL_POS, BODY_DIRTY, BODY_DISABLED, BODY_COLD, PRELUDE_3D, FLAG_REUSE_CONTACTS } from '../src/avbd3d/gpu/layout.ts';
-import { IA_CONTACTS } from '../src/avbd2d/gpu/layout.ts';
+import { IA_CONTACTS } from '../src/core/gpu-layout.ts';
 import { solveWGSL, solveBodyAuxWGSL, sensorProofSolveWGSL } from '../src/avbd3d/gpu/wgsl-solve.ts';
 import { contactsWGSL, contactsHullWGSL, sensorProofContactsWGSL } from '../src/avbd3d/gpu/wgsl-collision.ts';
 import { sensorPreparationWGSL } from '../src/avbd3d/gpu/sensor-preparation.ts';
-import { resolveFixedStorage, type StorageLimits } from '../src/lib/storage-budget.ts';
+import { resolveFixedStorage, type StorageLimits } from '../src/avbd3d/gpu/storage-budget.ts';
 const LIMITS: StorageLimits = { maxBufferSize: 2 ** 30, maxStorageBufferBindingSize: 2 ** 30, maxComputeWorkgroupsPerDimension: 65535, minUniformBufferOffsetAlignment: 256, maxUniformBufferBindingSize: 65536 };
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 

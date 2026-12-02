@@ -8,6 +8,7 @@ import { buildScene3D, createGpuSim3D, GpuSim3D, NO_PAINT } from '../avbd3d/gpu/
 import { B_POS, B_SIZE, BODY_FLOATS } from '../avbd3d/gpu/layout.ts';
 import { gpuParams3D, PHASES, REF_UP } from '../avbd3d/gpu/solver.ts';
 import { DEFAULT_SCENE } from '../avbd3d/ref/scenes.ts';
+import { allScenes2D } from '../avbd2d/sim.ts';
 import { allScenes3D, along, createSim3D, type Sim3D, sceneByName3D } from '../avbd3d/sim.ts';
 import { CUSTOM_3D } from '../avbd3d/custom.ts';
 import { BuildProgress } from '../ui/build-progress.ts';
@@ -371,7 +372,7 @@ async function loadScene(reset = true): Promise<void> {
 const toggle = (label: string, key: 'shadows' | 'ambientOcclusion' | 'reflections' | 'showContacts' | 'showJoints' | 'details') =>
   ({ kind: 'toggle', label, get: () => state[key], set: (v: boolean) => (state[key] = v) }) as const;
 const ui = new Controls({
-  scenes: sceneMenu('3d', sceneNames, (name) => heaviness(budget, bodiesInName(name))),
+  scenes: sceneMenu('3d', sceneNames, allScenes2D.map((s) => s.name), (name) => heaviness(budget, bodiesInName(name))),
   onScene: (value) => {
     const other = otherDemoUrl(value);
     if (other) {

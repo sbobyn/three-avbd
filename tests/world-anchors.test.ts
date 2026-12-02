@@ -6,10 +6,10 @@ import { worldAnchorFloor } from '../src/avbd3d/gpu/world-anchor-policy.ts';
 import { test } from 'node:test';
 import { World, Body, WorldJoint, type Vec3 } from '../src/lib/world.ts';
 import { BodyPool } from '../src/lib/pool.ts';
-import { StorageCapacityError } from '../src/lib/storage-budget.ts';
-import type { StorageLimits } from '../src/lib/storage-budget.ts';
+import { StorageCapacityError } from '../src/avbd3d/gpu/storage-budget.ts';
+import type { StorageLimits } from '../src/avbd3d/gpu/storage-budget.ts';
 import { JOINT_FLOATS, J_RA, J_RB, J_PEN_LIN, J_PEN_ANG, J_LAM_LIN, J_LAM_ANG, J_REST, J_REST_START, J_YIELD, J_BREAK_BEND, T_JOINT } from '../src/avbd3d/gpu/layout.ts';
-import { BIG } from '../src/avbd2d/gpu/layout.ts';
+import { BIG } from '../src/core/gpu-layout.ts';
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
 const g = globalThis as Any;

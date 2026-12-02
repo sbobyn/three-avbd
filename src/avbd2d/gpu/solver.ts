@@ -20,7 +20,7 @@ import {
   J_FMAX, J_FMIN, J_FRAC, J_LAM, J_PARAM, J_PEN, J_STIFF, JOINT_FLOATS, MAX_COLORS, NO_COLOR, PARAM_WORDS, PASS_STRIDE,
   WORKGROUP_SIZE, type GpuCounters, PHASES, type StepProfile,
 } from './layout.ts';
-import { PrefixScan } from './scan.ts';
+import { PrefixScan } from '../../core/scan.ts';
 import { broadphaseWGSL, contactsWGSL } from './wgsl-collision.ts';
 import { solveWGSL } from './wgsl-solve.ts';
 import { topologyWGSL } from './wgsl-topology.ts';

@@ -132,7 +132,7 @@ those are extensions with no oracle. [U] The paper text was not re-read for this
 
 | Subfeature | Today [E] | Source | Linear | Next |
 |---|---|---|---|---|
-| GPU world rays | Supported: async, batched (65,535), brute force rays × bodies | `src/lib/raycast.ts` | shipped under STE-3003; baseline | — |
+| GPU world rays | Supported: async, batched (65,535), brute force rays × bodies | `src/avbd3d/gpu/raycast.ts` | shipped under STE-3003; baseline | — |
 | Static CPU rays, sphere and capsule overlaps and sweeps | Supported, independent of the World | `src/queries/` | shipped under STE-3003; baseline | — |
 | Immediate dynamic-world query contract | Absent. Needs an architecture decision (AD-6) | — | missing | Q1 |
 | Closest point, overlap, shape cast and sweep against bodies | Absent | — | missing | Q1, Q2 |

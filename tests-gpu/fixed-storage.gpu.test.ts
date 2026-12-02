@@ -1,4 +1,4 @@
-// Fixed retained storage (GpuSolverOptions.fixed, ../src/lib/storage-budget.ts): a fixed solver
+// Fixed retained storage (GpuSolverOptions.fixed, ../src/avbd3d/gpu/storage-budget.ts): a fixed solver
 // and its helpers (Pusher, ContactWatch, BodyMover, BodyReset) allocate every buffer, bind group
 // and pipeline up front, so a warmed loop of body, joint, hull, push, statics and adapt work
 // creates none; work past a topology capacity is refused leaving everything as it was; and a
@@ -17,7 +17,7 @@ import { Solver } from '../src/avbd3d/ref/solver.ts';
 import { convexHull, hull, type HullShape } from '../src/avbd3d/shapes.ts';
 import { ContactWatch } from '../src/lib/contacts.ts';
 import { addImpulse, noPush, Pusher, type Pushes } from '../src/lib/push.ts';
-import { type FixedStoragePlan, hullVec4s, resolveFixedStorage, StorageCapacityError } from '../src/lib/storage-budget.ts';
+import { type FixedStoragePlan, hullVec4s, resolveFixedStorage, StorageCapacityError } from '../src/avbd3d/gpu/storage-budget.ts';
 import { gpuTest } from './device.ts';
 
 /** More than one 512-element scan block, so the adjacency scan has two levels. */

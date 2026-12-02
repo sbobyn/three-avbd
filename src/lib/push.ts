@@ -4,7 +4,7 @@
 // for the step into one record, so no two threads touch a body.
 
 import { B_ANGVEL, LIFECYCLE_FLAGS_WGSL, B_MOMENT, B_POS, B_ROT, B_SIZE, B_VEL, BODY_FLOATS } from '../avbd3d/gpu/layout.ts';
-import { StorageCapacityError } from './storage-budget.ts';
+import { StorageCapacityError } from '../avbd3d/gpu/storage-budget.ts';
 
 /** Per pushed body: the linear impulse (N·s), the part of it applied off-centre, and its moment about the origin (plus any angular impulse). */
 const PUSH_FLOATS = 12;

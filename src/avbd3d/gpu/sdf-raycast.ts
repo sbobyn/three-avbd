@@ -1,5 +1,5 @@
 // Bounded GPU sphere tracing against the same immutable field atlas as collisions.
-import { RAYCAST_DISPATCH_WGSL } from '../../lib/raycast.ts';
+import { RAYCAST_DISPATCH_WGSL } from './raycast.ts';
 import { SDF_FIELDS_WGSL } from './wgsl-sdf-fields.ts';
 import type { SdfAtlas } from './sdf-layout.ts';
 

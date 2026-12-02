@@ -7,7 +7,7 @@ import { convexHull } from '../src/avbd3d/shapes.ts';
 import { BEGIN, END } from '../src/lib/contacts.ts';
 import { MAX_BODY_ID } from '../src/lib/identity.ts';
 import { BODY_AUX_FLOATS } from '../src/avbd3d/gpu/layout.ts';
-import type { StorageLimits } from '../src/lib/storage-budget.ts';
+import type { StorageLimits } from '../src/avbd3d/gpu/storage-budget.ts';
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
 const g = globalThis as Any;
