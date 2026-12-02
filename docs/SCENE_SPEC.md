@@ -1,6 +1,7 @@
 # Scene spec — design proposal, 2026-12-02, STE-3648
 
-Status: **proposal for Steven's review; nothing here is implemented.** Source inspected: `main`
+Status: **direction and the four decisions below approved by Steven on 2026-12-02; not yet
+implemented.** Source inspected: `main`
 at `8002b4b`. It is milestone 3 of the [target architecture](API.md#target-architecture--2026-12-01-ste-3648-plan-not-yet-implemented).
 
 ## What exists today
@@ -59,9 +60,9 @@ so the same spec hash can appear under different settings and engines.
 
 Steps 1 to 4 are behaviour-neutral and each is its own PR with the full gate.
 
-## Decisions I need from you
+## Decisions (approved 2026-12-02)
 
-| Decision | Recommendation |
+| Decision | Approved answer |
 |---|---|
 | Wrap existing builders by snapshot, or rewrite them to emit data | **Snapshot first.** Roughly 60 builders keep working; rewrite only the ones a showcase needs |
 | Should a spec be saveable and loadable as a JSON file | **Yes, versioned.** It is what lets a result be re-run later and lets a game ship authored scenes |
