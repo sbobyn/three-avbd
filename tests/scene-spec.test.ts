@@ -11,7 +11,9 @@ import { scenes as scenes2D } from '../src/avbd2d/ref/scenes.ts';
 import { Solver as Solver2D } from '../src/avbd2d/ref/solver.ts';
 import { CASES, jitterScene, makeScene, referenceFromScene, sceneHash as legacyHash, specFromScene, specHash } from '../src/comparison/scenes.ts';
 import { specFromSolver2D, toReference2D } from '../src/scene/reference2d.ts';
-import { spawnInto3D, specFromSolver3D, toReference3D } from '../src/scene/reference3d.ts';
+import { SdfCollisionAdapter } from '../src/avbd3d/ref/sdf/adapter.ts';
+import { AnalyticField, type Field } from '../src/avbd3d/ref/sdf/shapes.ts';
+import { spawnInto3D, specFromSolver3D, toReference3D, toSdfReference3D } from '../src/scene/reference3d.ts';
 import { initialBodyCount, sceneHash, sceneSpecFromJSON, sceneSpecToJSON, validateSceneSpec } from '../src/scene/spec.ts';
 
 const SETTINGS = ['dt', 'iterations', 'alpha', 'betaLin', 'betaAng', 'gamma'] as const;
@@ -181,4 +183,56 @@ test('spawns replay an emitter step for step', () => {
   assert.throws(bad([{ step: 4, first: 2, count: 4 }, { step: 1, first: 6, count: 4 }]), /spawns/);
   assert.throws(bad([{ step: 0, first: 2, count: 4 }]), /do not end/);
   assert.throws(() => validateSceneSpec({ ...spec, constraints: [{ type: 'ignoreCollision', a: 0, b: 5 }] }), /body index/);
+});
+
+test('an SDF scene round-trips with its fields and collision settings', () => {
+  const torus = () => new AnalyticField({ kind: 'torus', majorRadius: 0.6, minorRadius: 0.2 });
+  const build = (shared: Field = torus()) => {
+    const solver = new Solver();
+    solver.iterations = 15;
+    solver.alpha = 0.95;
+    const floor = new Rigid(solver, [12, 12, 1], 0, 0.5, [0, 0, -0.5]);
+    const adapter = new SdfCollisionAdapter(solver, { cacheSize: 6 });
+    adapter.attach(floor, new AnalyticField({ kind: 'box', halfExtents: [6, 6, 0.5] }));
+    shared.seeds = [[0.6, 0, 0], [-0.6, 0, 0]];
+    for (let i = 0; i < 2; i++) {
+      const ring = new Rigid(solver, [1.6, 0.4, 1.6], 1, 0.5, [0.3 * i, 0, 1 + 1.2 * i]);
+      ring.positionAng.set([Math.SQRT1_2, 0, 0, Math.SQRT1_2]);
+      adapter.attach(ring, shared);
+    }
+    new Rigid(solver, [0.5, 0.5, 0.5], 1, 0.5, [2, 0, 1]);
+    return { solver, adapter };
+  };
+  const original = build();
+  assert.throws(() => specFromSolver3D(original.solver, 'rings'), /SDF adapter/);
+  const spec = sceneSpecFromJSON(sceneSpecToJSON(specFromSolver3D(original.solver, 'rings', null, undefined, { adapter: original.adapter })));
+  assert.ok(spec.dimension === '3d' && spec.sdf);
+  assert.equal(spec.sdf.fields.length, 2, 'the torus shared by two bodies is stored once');
+  assert.deepEqual(spec.sdf.params, { cacheSize: 6 });
+  assert.deepEqual(spec.bodies.map((b) => b.field), [0, 1, 1, undefined]);
+  assert.deepEqual(spec.sdf.fields[1].seeds?.length, 2);
+  assert.throws(() => toReference3D(spec), /toSdfReference3D/);
+  const reloaded = toSdfReference3D(spec);
+  for (const k of SETTINGS) reloaded.solver[k] = original.solver[k];
+  assert.deepEqual(specFromSolver3D(reloaded.solver, 'rings', null, undefined, { adapter: reloaded.adapter }), spec);
+  let contacts = 0;
+  for (let i = 0; i < 40; i++) {
+    original.solver.step();
+    reloaded.solver.step();
+    contacts = Math.max(contacts, reloaded.adapter.stats.contacts);
+  }
+  assert.ok(contacts > 0, 'the scene made SDF contacts');
+  assert.deepEqual(state(reloaded.solver), state(original.solver));
+  assert.throws(() => validateSceneSpec({ ...spec, bodies: [{ ...spec.bodies[0], field: 2 }] }), /field index/);
+  // A mesh field is named, never embedded
+  const mesh = { bounds: { min: [-1, -1, -1], max: [1, 1, 1] }, convex: false, centerOfMass: [0, 0, 0], seeds: [], sample: () => ({ phi: 1, gradient: [0, 1, 0] }) } as unknown as Field;
+  const m = build();
+  m.adapter.attach(m.solver.bodies[3], mesh);
+  assert.throws(() => specFromSolver3D(m.solver, 'm', null, undefined, { adapter: m.adapter }), /asset id/);
+  const named = specFromSolver3D(m.solver, 'm', null, undefined, { adapter: m.adapter, meshes: new Map([[mesh, { asset: 'bunny', bake: { resolution: 32, normalize: false } }]]) });
+  assert.deepEqual(named.sdf!.fields[2], { type: 'mesh', asset: 'bunny', bake: { resolution: 32, normalize: false } });
+  assert.throws(() => toSdfReference3D(named), /no loader for mesh field bunny/);
+  const loaded = toSdfReference3D(named, () => mesh);
+  assert.ok(loaded.adapter.fieldOf(loaded.solver.bodies[0]) instanceof AnalyticField);
+  assert.equal(loaded.adapter.fieldOf(loaded.solver.bodies[3]), mesh);
 });

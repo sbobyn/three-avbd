@@ -6,8 +6,11 @@ import { Rigid } from '../avbd3d/ref/body.ts';
 import { IgnoreCollision, Joint, Spring } from '../avbd3d/ref/forces.ts';
 import { Manifold } from '../avbd3d/ref/manifold.ts';
 import { Solver } from '../avbd3d/ref/solver.ts';
+import { SdfCollisionAdapter } from '../avbd3d/ref/sdf/adapter.ts';
+import { collisionParams, type CollisionParams } from '../avbd3d/ref/sdf/manifold.ts';
+import { AnalyticField, type AnalyticSpec, type Field } from '../avbd3d/ref/sdf/shapes.ts';
 import { hull, hullOf, isSail, isSphere, sail, sphere, type HullShape } from '../avbd3d/shapes.ts';
-import { initialBodyCount, SCENE_SPEC_VERSION, type BodySpec3D, type ConstraintSpec3D, type HullSpec, type Quat4, type SceneSpec3D, type SpawnSpec, type Vec3 } from './spec.ts';
+import { initialBodyCount, SCENE_SPEC_VERSION, type BodySpec3D, type FieldSpec, type ConstraintSpec3D, type HullSpec, type Quat4, type SceneSpec3D, type SpawnSpec, type Vec3 } from './spec.ts';
 
 const v3 = (a: ArrayLike<number>): Vec3 => [a[0], a[1], a[2]];
 const q4 = (a: ArrayLike<number>): Quat4 => [a[0], a[1], a[2], a[3]];
@@ -52,6 +55,24 @@ interface Emitter {
   spawn(step: number, solver: Solver): void;
 }
 
+/** What a snapshot needs to record an SDF scene: the adapter, and for each mesh field what names it. */
+export interface SdfSource {
+  adapter: SdfCollisionAdapter;
+  /** A baked mesh field is not embedded in a spec: the asset it came from and its bake settings. */
+  meshes?: Map<Field, { asset: string; bake: { resolution: number; normalize: boolean } }>;
+}
+
+function fieldSpec(field: Field, meshes: SdfSource['meshes']): FieldSpec {
+  const extra = {
+    ...(field.centerOfMass.some((x) => x !== 0) ? { centerOfMass: v3(field.centerOfMass) } : {}),
+    ...(field.seeds.length ? { seeds: field.seeds.map(v3) } : {}),
+  };
+  if (field instanceof AnalyticField) return { type: 'analytic', shape: structuredClone(field.spec) as unknown as Extract<FieldSpec, { type: 'analytic' }>['shape'], ...extra };
+  const mesh = meshes?.get(field);
+  if (!mesh) throw new Error('specFromSolver3D: a mesh field needs its asset id and bake settings (SdfSource.meshes)');
+  return { type: 'mesh', asset: mesh.asset, bake: { ...mesh.bake }, ...extra };
+}
+
 /**
  * The scene a reference Solver holds, as built and before any step: bodies and constraints in
  * creation order. Solver settings other than gravity are not part of a scene. Contacts are
@@ -59,8 +80,9 @@ interface Emitter {
  * snapshot a scene before stepping it. With `emitter`, the bodies it adds as the scene runs are
  * recorded as the spec's spawns.
  */
-export function specFromSolver3D(solver: Solver, name: string, seed: number | null = null, emitter?: Emitter): SceneSpec3D {
-  if (solver.collisionDetection) throw new Error('specFromSolver3D: a solver with a custom collision backend (SDF) is not supported yet');
+export function specFromSolver3D(solver: Solver, name: string, seed: number | null = null, emitter?: Emitter, sdf?: SdfSource): SceneSpec3D {
+  if (solver.collisionDetection && !sdf) throw new Error('specFromSolver3D: the solver has a custom collision backend; pass its SDF adapter');
+  if (sdf && sdf.adapter.solver !== solver) throw new Error('specFromSolver3D: the SDF adapter belongs to another solver');
   const index = new Map<Rigid, number>(solver.bodies.map((b, i) => [b, i]));
   const hulls: HullSpec[] = [];
   const bodies = solver.bodies.map(bodySnapshot(hulls));
@@ -85,6 +107,22 @@ export function specFromSolver3D(solver: Solver, name: string, seed: number | nu
     }
   }
   const spec: SceneSpec3D = { version: SCENE_SPEC_VERSION, dimension: '3d', name, seed, up: 'z', gravity: solver.gravity, hulls, bodies, constraints };
+  if (sdf) {
+    if (emitter) throw new Error('specFromSolver3D: spawns in an SDF scene are not supported');
+    const fields: FieldSpec[] = [], fieldIndex = new Map<Field, number>();
+    solver.bodies.forEach((b, i) => {
+      const field = sdf.adapter.fieldOf(b);
+      if (!field) return;
+      if (!fieldIndex.has(field)) {
+        fieldIndex.set(field, fields.length);
+        fields.push(fieldSpec(field, sdf.meshes));
+      }
+      bodies[i].field = fieldIndex.get(field)!;
+    });
+    const defaults = collisionParams() as unknown as Record<string, number | boolean | undefined>;
+    const params = Object.fromEntries(Object.entries(sdf.adapter.params).filter(([k, v]) => v !== undefined && v !== defaults[k])) as Record<string, number | boolean>;
+    spec.sdf = { fields, params };
+  }
   if (emitter) {
     // Run the emitter over the steps until it has added all its bodies. The hull collector is
     // new here, so emitted hulls are stored again rather than shared with the starting ones.
@@ -155,6 +193,33 @@ export function spawnInto3D(spec: SceneSpec3D, step: number, solver: Solver): nu
  * properties, so the result steps exactly as the solver the spec was taken from.
  */
 export function toReference3D(spec: SceneSpec3D, solver = new Solver()): Solver {
+  if (spec.sdf) throw new Error('toReference3D: the scene uses the SDF collision backend; use toSdfReference3D');
+  return build(spec, solver);
+}
+
+/**
+ * Build an SDF scene: the solver, and the SDF adapter attached to it with every body's field.
+ * `mesh` supplies the baked field for a mesh field spec (by its asset id and bake settings);
+ * analytic fields are built here.
+ */
+export function toSdfReference3D(spec: SceneSpec3D, mesh?: (field: Extract<FieldSpec, { type: 'mesh' }>) => Field, solver = new Solver()): { solver: Solver; adapter: SdfCollisionAdapter } {
+  if (!spec.sdf) throw new Error('toSdfReference3D: the scene does not use the SDF collision backend');
+  build(spec, solver);
+  const adapter = new SdfCollisionAdapter(solver, spec.sdf.params as Partial<CollisionParams>);
+  const fields = spec.sdf.fields.map((f): Field => {
+    let field: Field;
+    if (f.type === 'analytic') field = new AnalyticField(f.shape as unknown as AnalyticSpec);
+    else if (mesh) field = mesh(f);
+    else throw new Error(`toSdfReference3D: no loader for mesh field ${f.asset}`);
+    if (f.centerOfMass) field.centerOfMass = [...f.centerOfMass];
+    if (f.seeds) field.seeds = f.seeds.map((p) => [...p]);
+    return field;
+  });
+  spec.bodies.forEach((b, i) => { if (b.field !== undefined) adapter.attach(solver.bodies[i], fields[b.field]); });
+  return { solver, adapter };
+}
+
+function build(spec: SceneSpec3D, solver: Solver): Solver {
   solver.gravity = spec.gravity;
   const hulls = hullShapes(spec);
   for (let i = 0, n = initialBodyCount(spec); i < n; i++) addBody(solver, spec.bodies[i], hulls);
