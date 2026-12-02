@@ -9,19 +9,24 @@ import { initialBodyCount } from '../src/scene/spec.ts';
 
 const settings = { dt: DEFAULTS.dt, iterations: DEFAULTS.avbdIterations, margin: DEFAULTS.avbdMargin, startAtRest: DEFAULTS.avbdStartAtRest };
 
-// The migration's premise for the comparison runner: built from the spec, the GPU backend is
-// the comparison adapter to the bit.
-gpuTest('the GPU backend reproduces the comparison adapter bit for bit', async (device) => {
+// The comparison adapter is now this backend behind the comparison's interface (the two were
+// shown equal bit for bit, with events and rays, before the adapter was replaced: #112, #113).
+gpuTest('the GPU backend repeats bit for bit and serves the comparison adapter', async (device) => {
   for (const name of ['pile-100', 'chain-20', 'sphere-pile-hcp-100']) {
     const scene = makeScene(name);
     const adapter = await createAdapter('avbd', scene, DEFAULTS, device);
     const b = await avbdGpu3D.create(specFromScene(scene), settings, { device });
     try {
-      assert.deepEqual(await b.snapshot(), await adapter.snapshot(), `${name}: initial`);
+      assert.deepEqual(adapter.gpuIndices, b.capabilities.bodySlots);
+      b.capabilities.contactEvents!.watch();
       for (let i = 0; i < 12; i++) { adapter.step(); b.step(); }
       await b.complete();
       assert.deepEqual(await b.snapshot(), await adapter.snapshot(), name);
       assert.deepEqual(await b.capabilities.counters!(), { ...await adapter.inspect() }, name);
+      const rays = [{ origin: [0, 0, 50], direction: [0, 0, -1] }, { origin: [500, 0, 50], direction: [0, 0, 1] }];
+      const hits = await b.capabilities.raycast!(rays);
+      assert.ok(hits[0] !== null && hits[0] >= 0 && hits[1] === null, `${name}: ${hits}`);
+      assert.ok(await b.capabilities.contactEvents!.read() >= 0);
     } finally {
       adapter.destroy();
       b.dispose();

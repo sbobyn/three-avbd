@@ -81,3 +81,11 @@ PR lists what it removes.
   reference backends match the reference solvers. The GPU backend also replays a spec's spawns.
   Capabilities so far: `counters` only. Nothing uses the backends yet; the comparison runner
   moves onto them next. Not covered: SDF scenes on the GPU backend, and a 2D GPU backend.
+- 2026-12-02: migration step 2. The comparison's `createAdapter` is now a thin wrapper over the
+  `avbd-gpu-3d` and `rapier-3d` backends, so each engine is constructed in one place. Backends
+  gained the `contactEvents`, `raycast` and `bodySlots` capabilities and the host's `bodyBuffer`.
+  Before the swap, the backends were checked against the old adapters on three cases per engine:
+  snapshots, counters, contact-event counts, ray distances, settings and body slots were
+  identical. The comparison pages, runner, report schema and tests are unchanged. A case's
+  spec is converted once per scene object and reused, so report build times do not include it
+  when the runner has already hashed the case.

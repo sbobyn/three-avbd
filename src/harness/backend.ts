@@ -6,8 +6,10 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import { Solver as Solver2D } from '../avbd2d/ref/solver.ts';
 import { B_ANGVEL, B_POS, B_ROT, B_VEL, BODY_FLOATS } from '../avbd3d/gpu/layout.ts';
+import { Raycaster, type Ray } from '../avbd3d/gpu/raycast.ts';
 import { GpuSolver3D } from '../avbd3d/gpu/solver.ts';
 import { Solver as Solver3D } from '../avbd3d/ref/solver.ts';
+import { ContactWatch } from '../lib/contacts.ts';
 import { toReference2D } from '../scene/reference2d.ts';
 import { spawnInto3D, toReference3D, toSdfReference3D } from '../scene/reference3d.ts';
 import { initialBodyCount, type SceneSpec, type SceneSpec3D } from '../scene/spec.ts';
@@ -18,6 +20,8 @@ export type BackendSettings = { dt: number; iterations: number } & Record<string
 /** What the host lends a backend. */
 export interface BackendHost {
   device?: GPUDevice;
+  /** A body buffer the host allocated (to draw from it with no copy); a GPU backend then uses it. */
+  bodyBuffer?: GPUBuffer;
 }
 
 export interface Backend {
@@ -37,6 +41,12 @@ export interface Backend {
   readonly capabilities: {
     /** Solver counters after the last step (pairs, contacts, overflow and the like). */
     counters?(): Promise<Record<string, number>>;
+    /** Contact-begin events: `watch` once to start collecting, `read` to take the count since the last read. */
+    contactEvents?: { watch(): void; read(): Promise<number> };
+    /** Nearest hit distance per ray, null for a miss. */
+    raycast?(rays: Ray[]): Promise<(number | null)[]>;
+    /** GPU backends: the body-buffer slot of each of the spec's starting bodies. */
+    bodySlots?: number[];
   };
   /** Release everything it created. */
   dispose(): void;
@@ -141,7 +151,7 @@ export const avbdGpu3D: BackendFactory = {
     ref.iterations = settings.iterations;
     const n = spec.bodies.length, initial = initialBodyCount(spec);
     const capacity = { contacts: n * 32, manifolds: n * 8, pairs: n * 32, colors: 32 };
-    const solver = new GpuSolver3D(device, ref, { bodyCapacity: n, capacity });
+    const solver = new GpuSolver3D(device, ref, { bodyCapacity: n, capacity, bodyBuffer: host?.bodyBuffer });
     if (typeof settings.margin === 'number') solver.params.contactMargin = settings.margin;
     if (typeof settings.startAtRest === 'boolean') solver.params.startAtRest = settings.startAtRest;
     // Where each of the spec's bodies sits in the body buffer: the solver sorts the starting
@@ -150,6 +160,9 @@ export const avbdGpu3D: BackendFactory = {
     for (let i = 0; i < n; i++) slot[i] = i < initial ? solver.gpuIndex(i) : i;
     const scratch = new Solver3D();
     let step = 0;
+    let raycaster: Raycaster | undefined;
+    let watch: ContactWatch | undefined;
+    const starting = Array.from(slot.subarray(0, initial));
     return {
       settings: { params: { ...solver.params }, capacity, adapt: false },
       stateSize: 13,
@@ -161,6 +174,7 @@ export const avbdGpu3D: BackendFactory = {
           scratch.clear();
         }
         solver.step();
+        watch?.run(solver.contactStorage, solver.manifoldCapacity, step, settings.dt);
       },
       complete: () => device.queue.onSubmittedWorkDone(),
       async snapshot() {
@@ -175,8 +189,32 @@ export const avbdGpu3D: BackendFactory = {
         }
         return out;
       },
-      capabilities: { counters: async () => ({ ...(await solver.readCounters()) }) },
-      dispose: () => solver.destroy(),
+      capabilities: {
+        counters: async () => ({ ...(await solver.readCounters()) }),
+        contactEvents: {
+          watch() {
+            if (spec.spawns?.length) throw new Error(`${avbdGpu3D.id}: contact events with spawns are not supported`);
+            watch ??= new ContactWatch(device, solver.bodyBuffer, n, capacity.manifolds, n * 8);
+            // Ids are nonzero; only the count is reported, so spec order + 1 will do
+            watch.setWatched(starting, starting.map((_, i) => i + 1), starting.map(() => true));
+          },
+          async read() {
+            if (!watch) return 0;
+            const result = await watch.read();
+            if (result.dropped || result.full) throw new Error('Contact event capacity exceeded');
+            return result.events.length;
+          },
+        },
+        async raycast(rays) {
+          raycaster ??= new Raycaster(device);
+          return (await raycaster.cast(solver.bodyBuffer, solver.hullStorage, solver.filterStorage, solver.bodyCount, rays)).map((hit) => hit?.distance ?? null);
+        },
+        bodySlots: starting,
+      },
+      dispose() {
+        watch?.destroy();
+        solver.destroy();
+      },
     };
   },
 };
@@ -226,12 +264,15 @@ export const rapier3D: BackendFactory = {
       });
       for (const j of joints) world.createImpulseJoint(RAPIER.JointData.spherical(xyz(j.anchorA), xyz(j.anchorB)), bodies[j.a!], bodies[j.b], true).setContactsEnabled(false);
       const p = world.integrationParameters;
+      let events: RAPIER.EventQueue | undefined;
       return {
         settings: { version: RAPIER.version(), package: '@dimforge/rapier3d-compat', sleeping, dt: p.dt, iterations: p.numSolverIterations,
-          internalPgsIterations: p.numInternalPgsIterations, maxCcdSubsteps: p.maxCcdSubsteps, ccdRequested: ccd, restitution: 0, friction: 'sqrt(input) with Multiply' },
+          internalPgsIterations: p.numInternalPgsIterations, maxCcdSubsteps: p.maxCcdSubsteps, ccdRequested: ccd, contactErp: p.contact_erp,
+          allowedLinearError: p.normalizedAllowedLinearError, predictionDistance: p.normalizedPredictionDistance,
+          restitution: 0, friction: 'sqrt(input) with Multiply', otherSettings: 'pinned package defaults' },
         stateSize: 13,
         bodyCount: bodies.length,
-        step: () => world.step(),
+        step: () => world.step(events),
         complete: async () => {},
         async snapshot() {
           const out = new Float64Array(bodies.length * 13);
@@ -241,8 +282,28 @@ export const rapier3D: BackendFactory = {
           });
           return out;
         },
-        capabilities: { counters: async () => ({ activeBodies: bodies.filter((b) => b.isDynamic() && !b.isSleeping()).length }) },
-        dispose: () => world.free(),
+        capabilities: {
+          counters: async () => ({ activeBodies: bodies.filter((b) => b.isDynamic() && !b.isSleeping()).length }),
+          contactEvents: {
+            watch() {
+              events ??= new RAPIER.EventQueue(true);
+              world.forEachCollider((c) => c.setActiveEvents(RAPIER.ActiveEvents.COLLISION_EVENTS));
+            },
+            async read() {
+              let count = 0;
+              events?.drainCollisionEvents(() => { count++; });
+              return count;
+            },
+          },
+          raycast: async (rays) => rays.map((r) => {
+            const direction = Array.from(r.direction), length = Math.hypot(...direction);
+            return world.castRay(new RAPIER.Ray(xyz(Array.from(r.origin)), xyz(direction.map((v) => v / length))), r.maxDistance ?? 1e30, true)?.timeOfImpact ?? null;
+          }),
+        },
+        dispose() {
+          events?.free();
+          world.free();
+        },
       };
     } catch (error) {
       world.free();

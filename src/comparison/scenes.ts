@@ -233,8 +233,19 @@ export function sceneHash(scene: Scene): string {
  * not in the spec.
  */
 export function specFromScene(scene: Scene): SceneSpec3D {
-  return specFromSolver3D(referenceFromScene(scene, 1 / 60, 1), scene.name, scene.seed);
+  const kept = specs.get(scene);
+  if (kept && kept.bodies === scene.bodies && kept.joints === scene.joints && kept.gravity === scene.gravity && kept.name === scene.name) return kept.spec;
+  const spec = specFromSolver3D(referenceFromScene(scene, 1 / 60, 1), scene.name, scene.seed);
+  specs.set(scene, { spec, bodies: scene.bodies, joints: scene.joints, gravity: scene.gravity, name: scene.name });
+  return spec;
 }
+
+/**
+ * One spec per scene, so the runner (which hashes a case before it times a build) converts it
+ * once. Replacing a scene's bodies, joints, gravity or name makes a new spec; editing a body
+ * in place does not, so build a new scene instead.
+ */
+const specs = new WeakMap<Scene, { spec: SceneSpec3D; bodies: BodySpec[]; joints?: JointSpec[]; gravity: number; name: string }>();
 
 /**
  * The spec's hash, recorded beside `sceneHash` in new results. `sceneHash` stays the identity
