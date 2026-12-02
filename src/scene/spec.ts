@@ -27,6 +27,24 @@ export interface HullSpec {
   rotation: Quat4;
 }
 
+/**
+ * A signed distance field a body collides as (the SDF collision backend), in the field's own
+ * frame. An analytic field is its parameters (src/avbd3d/ref/sdf/shapes.ts AnalyticSpec). A
+ * mesh field is named, not embedded: `asset` identifies the mesh and `bake` the settings its
+ * grid is baked with, so the hash covers both without holding the grid.
+ */
+export type FieldSpec = { centerOfMass?: Vec3; seeds?: Vec3[] } & (
+  | { type: 'analytic'; shape: { kind: string } & Record<string, number | number[] | string> }
+  | { type: 'mesh'; asset: string; bake: { resolution: number; normalize: boolean } }
+);
+
+/** A scene that collides through signed distance fields instead of the standard shapes. */
+export interface SdfSpec {
+  fields: FieldSpec[];
+  /** Collision settings that differ from the backend's defaults. */
+  params: Record<string, number | boolean>;
+}
+
 export interface BodySpec3D {
   shape: 'box' | 'sphere' | 'hull';
   /** Index into SceneSpec3D.hulls, for a hull. */
@@ -46,6 +64,8 @@ export interface BodySpec3D {
   radius: number;
   /** Wind pushes on its local z faces (GPU solver). */
   sail?: true;
+  /** Index into SceneSpec3D.sdf.fields. Without one, a body in an SDF scene collides as its box. */
+  field?: number;
 }
 
 export interface JointSpec3D {
@@ -102,6 +122,8 @@ export interface SceneSpec3D {
   /** In creation order, which the solvers' results depend on. */
   bodies: BodySpec3D[];
   constraints: ConstraintSpec3D[];
+  /** Present: the scene uses the SDF collision backend. */
+  sdf?: SdfSpec;
   /**
    * Bodies added while running. Each entry adds `count` bodies starting at `bodies[first]`
    * before step `step` (the first step is 0). Entries are in step order and their ranges are
@@ -246,6 +268,7 @@ export function validateSceneSpec(value: unknown): SceneSpec {
     if (!Number.isInteger(i) || i! < 0 || i! >= initial) throw new Error(`scene spec: ${path} is not a body index`);
   };
   if (spec.dimension === '3d') spec.bodies.forEach((b, i) => {
+    if (b.field !== undefined && !(Number.isInteger(b.field) && b.field >= 0 && b.field < (spec.sdf?.fields.length ?? 0))) throw new Error(`scene spec: bodies[${i}].field is not a field index`);
     if (b.shape === 'hull' && !(Number.isInteger(b.hull) && b.hull! >= 0 && b.hull! < spec.hulls.length)) throw new Error(`scene spec: bodies[${i}].hull is not a hull index`);
   });
   spec.constraints.forEach((c, i) => {

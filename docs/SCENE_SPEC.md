@@ -102,3 +102,11 @@ The exact field names, the 2D and 3D record differences, and how visuals key ont
   list; `specFromSolver3D` records them from an emitter and `spawnInto3D` replays them. A test
   replays an emitter against the original for 30 steps with bit-identical state. The scene list
   no longer marks emitting scenes as partial. Emitters that add constraints are refused.
+- 2026-12-02: SDF scenes (3D CPU reference). A spec's optional `sdf` holds the fields and the
+  collision settings that differ from the defaults; a body names its field by index. Analytic
+  fields are stored as their parameters. Mesh fields are stored as an asset id plus bake
+  settings, never the grid; the caller supplies a loader. `toSdfReference3D` builds the solver
+  and its SDF adapter. A test reloads a scene of analytic fields through JSON and requires
+  bit-identical state after 40 steps. Not covered: a per-body field scale or rotation (the
+  public `World` binding has them; the CPU adapter does not), spawns in an SDF scene, and
+  loading a spec into the GPU `World`.
