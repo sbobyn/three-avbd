@@ -92,3 +92,9 @@ The exact field names, the 2D and 3D record differences, and how visuals key ont
   is unchanged and remains what results, qualification rows and dated records are pinned to
   (Steven, 2026-12-02). The engines still build from the comparison `Scene`; they move to the
   spec with the backend contract.
+- 2026-12-02: step 4, first part. [`src/harness/scenes.ts`](../src/harness/scenes.ts) is one list
+  of every scene in the playground, bench and comparison registries, each with a stable id and a
+  `spec()` that returns its scene spec. It adapts the registries; it does not replace them yet.
+  The playground still builds from its own list because its visuals (colours, ropes, cloth,
+  labels) are attached to reference objects, not body indices; that has to change before the
+  playground can load a spec. Scenes that emit bodies are marked `partial: 'spawns'`.
