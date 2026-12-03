@@ -11,7 +11,7 @@
 
 import { IA_CONTACTS, IA_PAIRS, IA_PREV, WORKGROUP_SIZE } from '../../core/gpu-layout.ts';
 import type { PrefixScan } from '../../core/scan.ts';
-import { broadphaseWGSL, contactsHullWGSL, contactsWGSL, nativeSensorContactsHullWGSL, nativeSensorContactsWGSL, refsWGSL, sensorProofContactsWGSL } from './wgsl-collision.ts';
+import { broadphaseWGSL, contactsHullWGSL, contactsWGSL, makeBoxWitnessContactsWGSL, nativeSensorContactsHullWGSL, nativeSensorContactsWGSL, refsWGSL, sensorProofContactsWGSL } from './wgsl-collision.ts';
 import { sensorPreparationWGSL } from './sensor-preparation.ts';
 import type { GpuCollisionBackend3D } from './solver.ts';
 
@@ -73,6 +73,8 @@ export interface NativeSensorCollision {
   prepareSensors: GPUComputePipeline;
   layout: GPUBindGroupLayout;
   groups: GPUBindGroup[];
+  /** The box-witness narrowphase of the native module, made only while the witness is on. */
+  witnessNarrowphase: GPUComputePipeline | null;
 }
 
 export class CollisionStage3D {
@@ -97,12 +99,21 @@ export class CollisionStage3D {
   readonly customContacts: boolean;
   private readonly contactEntries: string[];
   private hullShaders = false;
+  /** The contacts module carries the sensor preparation's contact key (the proof, or native sensors). */
+  private sensorContacts: boolean;
+  /** The box witness is the active narrowphase (useBoxWitness). */
+  private witness = false;
+  /** The plain narrowphase of the current contacts module, kept while the witness one is active. */
+  private plainNarrowphase!: GPUComputePipeline;
+  /** The witness narrowphase of the current contacts module; made on the first enable, dropped when the module changes while off. */
+  private witnessNarrowphase: GPUComputePipeline | null = null;
 
   constructor(device: GPUDevice, storage: CollisionStorage, options: CollisionStageOptions) {
     this.device = device;
     this.storage = storage;
     this.hulls = options.hulls;
     this.customContacts = options.contacts !== undefined;
+    this.sensorContacts = options.sensorProof;
     const layout = (label: string, types: GPUBufferBindingType[]) =>
       device.createBindGroupLayout({
         label,
@@ -127,6 +138,7 @@ export class CollisionStage3D {
     // compiled when the first hull arrives (useHullNarrowphase). The layout binds the hull buffer anyway.
     this.contactEntries = ['hashInsert', 'narrowphase', ...(!this.customContacts ? ['reuseManifolds'] : [])];
     this.make(options.contacts ?? (options.sensorProof ? sensorProofContactsWGSL : contactsWGSL), [L.contacts], this.contactEntries);
+    this.plainNarrowphase = this.pipes.narrowphase;
     this.make(options.argsCode, [L.args], ['argsPrev', 'argsPairs', 'argsContacts', 'argsColors']);
   }
 
@@ -135,6 +147,29 @@ export class CollisionStage3D {
     const module = d.createShaderModule({ code });
     const layout = d.createPipelineLayout({ bindGroupLayouts: layouts });
     for (const entryPoint of entries) this.pipes[entryPoint] = d.createComputePipeline({ label: entryPoint, layout, compute: { module, entryPoint } });
+  }
+
+  /** The `narrowphase` pipeline of a contacts module, made but not adopted. */
+  private makeNarrowphase(code: string): GPUComputePipeline {
+    const d = this.device;
+    const module = d.createShaderModule({ code });
+    const layout = d.createPipelineLayout({ bindGroupLayouts: [this.layouts.contacts] });
+    return d.createComputePipeline({ label: 'narrowphase', layout, compute: { module, entryPoint: 'narrowphase' } });
+  }
+
+  /**
+   * Switch the narrowphase between the plain contacts module and the one with the deepest-box witness
+   * compiled in (GpuParams3D.deepestBoxWitness). The witness pipeline is made on the first enable and
+   * adopted only once it exists, so a throw leaves the stage as it was; the plain module's text never
+   * carries the witness. A caller's contacts module refuses it. Only `narrowphase` differs: the
+   * manifold reuse and hash insert kernels are the plain module's either way.
+   */
+  useBoxWitness(on: boolean): void {
+    if (on === this.witness) return;
+    if (on && this.customContacts) throw new Error('deepestBoxWitness requires built-in contact shaders');
+    if (on && !this.witnessNarrowphase) this.witnessNarrowphase = this.makeNarrowphase(makeBoxWitnessContactsWGSL(this.hullShaders, this.sensorContacts));
+    this.witness = on;
+    this.pipes.narrowphase = on ? this.witnessNarrowphase! : this.plainNarrowphase;
   }
 
   /** Whether the previous manifolds can be reused (a caller's contacts module has no such kernel). */
@@ -155,8 +190,14 @@ export class CollisionStage3D {
   /** Compile the hull narrowphase on the first hull (never over a caller's contacts module). */
   useHullNarrowphase(nativeSensors: boolean): void {
     if (this.hullShaders || this.customContacts) return;
+    // The witness narrowphase of the hull module (if it is on) is made before anything is replaced
+    const witnessNarrowphase = this.witness ? this.makeNarrowphase(makeBoxWitnessContactsWGSL(true, nativeSensors)) : null;
     this.make(nativeSensors ? nativeSensorContactsHullWGSL : contactsHullWGSL, [this.layouts.contacts], this.contactEntries);
     this.hullShaders = true;
+    this.sensorContacts = nativeSensors;
+    this.plainNarrowphase = this.pipes.narrowphase;
+    this.witnessNarrowphase = witnessNarrowphase;
+    if (witnessNarrowphase) this.pipes.narrowphase = witnessNarrowphase;
   }
 
   /**
@@ -174,14 +215,18 @@ export class CollisionStage3D {
       for (const entryPoint of entries) pipes[entryPoint] = d.createComputePipeline({ label: entryPoint, layout, compute: { module, entryPoint } });
     };
     make(this.hullShaders ? nativeSensorContactsHullWGSL : nativeSensorContactsWGSL, [this.layouts.contacts], ['narrowphase']);
+    const witnessNarrowphase = this.witness ? this.makeNarrowphase(makeBoxWitnessContactsWGSL(this.hullShaders, true)) : null;
     const layout = sensorLayout(d);
     make(sensorPreparationWGSL, [layout], ['prepareSensors']);
     const groups = [0, 1].map(i => d.createBindGroup({ layout, entries: [s.paramsBuffer, s.bodyBuffer, s.auxBuffer, s.manifoldBuffers[i], s.counterBuffer, s.contactBuffers[i]].map((buffer, binding) => ({ binding, resource: { buffer } })) }));
-    return { narrowphase: pipes.narrowphase, prepareSensors: pipes.prepareSensors, layout, groups };
+    return { narrowphase: pipes.narrowphase, prepareSensors: pipes.prepareSensors, layout, groups, witnessNarrowphase };
   }
 
   useNativeSensorPipelines(native: NativeSensorCollision): void {
-    this.pipes.narrowphase = native.narrowphase;
+    this.plainNarrowphase = native.narrowphase;
+    this.witnessNarrowphase = native.witnessNarrowphase;
+    this.sensorContacts = true;
+    this.pipes.narrowphase = native.witnessNarrowphase ?? native.narrowphase;
     this.pipes.prepareSensors = native.prepareSensors;
     this.sensorLayout = native.layout;
     this.sensorGroups = native.groups;

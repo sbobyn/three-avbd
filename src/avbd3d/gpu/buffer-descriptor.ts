@@ -9,7 +9,7 @@ import { ARGS_WORDS, COLOR_WG, COUNTER_WORDS, C_CLASHES, C_CONTACTS, C_NUM_COLOR
 import { bufferLabels, bufferUsage, f32, i32, pow2AtLeast, record, scanBytes, u32, type BufferAccess, type BufferSpec as CoreBufferSpec, type BufferUsageKind, type RecordField, type RecordLayout, type SolverStage } from '../../core/buffer-spec.ts';
 import { STANDARD_CONTACT_FEATURE_MASK, STANDARD_SENSOR_BIT } from './sensor-preparation.ts';
 import {
-  FLAG_FACE_BIAS, FLAG_MASS_PENALTY, FLAG_MATCH_NEAREST, FLAG_REUSE_CONTACTS, FLAG_REUSE_MANIFOLDS, FLAG_SPARSE_COLORS, FLAG_START_AT_REST,
+  FLAG_DEEPEST_BOX_WITNESS, FLAG_FACE_BIAS, FLAG_MASS_PENALTY, FLAG_MATCH_NEAREST, FLAG_REUSE_CONTACTS, FLAG_REUSE_MANIFOLDS, FLAG_SPARSE_COLORS, FLAG_START_AT_REST,
   SDF_ROLLING_BIT, STICK_BIT,
   A_ANGULAR_DAMPING, A_GRAVITY_SCALE, A_LINEAR_DAMPING, BODY_AUX_FLOATS, BODY_FLOATS,
   B_ANGVEL, B_INERTIAL_POS, B_INERTIAL_ROT, B_INITIAL_POS, B_INITIAL_ROT, B_MOMENT, B_POS, B_ROT, B_SIZE, B_VEL,
@@ -312,10 +312,10 @@ export interface BitField {
 const bits = (list: BitField[]): readonly BitField[] => Object.freeze(list.map((b) => Object.freeze(b)));
 
 /**
- * The Params flag word (PARAMS_RECORD.fields.flags) as used on main, 2026-12-03 (layout.ts FLAG_*):
- * bits 0-6. A new flag takes the lowest free bit and is listed here. Nothing is reserved for
- * unmerged work: draft PR #70 (STE-3649) proposes bit 7 (FLAG_DEEPEST_BOX_WITNESS = 128), and
- * whichever change lands second must move to the next free bit.
+ * The Params flag word (PARAMS_RECORD.fields.flags) as used on this branch, 2026-12-03 (layout.ts
+ * FLAG_*): bits 0-7. A new flag takes the lowest free bit and is listed here. Bit 7
+ * (FLAG_DEEPEST_BOX_WITNESS = 128) is taken by PR #70 (STE-3649), the next free bit after
+ * main's 0-6.
  */
 export const PARAMS_FLAG_BITS_3D = Object.freeze({
   word: PARAMS_RECORD.fields.flags.offset,
@@ -327,6 +327,7 @@ export const PARAMS_FLAG_BITS_3D = Object.freeze({
     { name: 'massPenalty', mask: FLAG_MASS_PENALTY, note: 'Normal penalty starts at the lighter body\'s m/dt².' },
     { name: 'sparseColors', mask: FLAG_SPARSE_COLORS, note: 'Colours from SPARSE_COLOR_START run as one sparse tail.' },
     { name: 'reuseManifolds', mask: FLAG_REUSE_MANIFOLDS, note: 'This step reuses last step\'s manifolds instead of detecting.' },
+    { name: 'deepestBoxWitness', mask: FLAG_DEEPEST_BOX_WITNESS, note: 'Protect the deepest fresh box-face contact from a retained sticking anchor (opt-in).' },
   ]),
 });
 
@@ -335,8 +336,9 @@ export const PARAMS_FLAG_BITS_3D = Object.freeze({
  * narrowphase features use bits 0-25: the axis kind in bits 24-25 (face of A, face of B, edge;
  * 3 << 24 is every sphere contact), the reference face or axis in 16-23, and incident face, axis
  * or edge indices in 0-15. SDF point ids are another namespace: bits 0-28, vertex and support
- * contacts also 27 and 30 (layout.ts). Draft PR #70 (STE-3649) proposes a feature-key bit at
- * 128 (bit 7, inside the built-in incident-index byte); nothing is reserved for it here.
+ * contacts also 27 and 30 (layout.ts). With `deepestBoxWitness` on (PR #70, STE-3649) the built-in
+ * narrowphase also sets bit 7 (BOX_DEPTH_WITNESS_FEATURE = 128) inside the incident-index byte, on one
+ * face contact per manifold; it is part of `feature`, not a separate field.
  */
 export const CONTACT_KEY_BITS_3D = bits([
   { name: 'feature', mask: STANDARD_CONTACT_FEATURE_MASK, note: 'Built-in feature id (bits 0-25).' },

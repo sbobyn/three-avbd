@@ -223,6 +223,14 @@ export const FLAG_START_AT_REST = 8;
 export const FLAG_MASS_PENALTY = 16;
 export const FLAG_REUSE_MANIFOLDS = 64;
 export const FLAG_SPARSE_COLORS = 32;
+/**
+ * Params flag (next free bit after FLAG_REUSE_MANIFOLDS): the step ran the box-witness narrowphase.
+ * The shader does not read it (the witness is a separate module, wgsl-collision.ts); it tells
+ * readers of the Params buffer how the step's contacts were made.
+ */
+export const FLAG_DEEPEST_BOX_WITNESS = 128;
+/** Contact feature-key bit marking that contact; in WGSL only in the witness contacts module, not PRELUDE_3D. */
+export const BOX_DEPTH_WITNESS_FEATURE = 128;
 export const SPARSE_COLOR_START = 16;
 /** Speed (m/s) of a body's fastest point, |v| + |ω|·radius, below which FLAG_START_AT_REST applies. */
 export const REST_SPEED = 0.1;
