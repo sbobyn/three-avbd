@@ -294,21 +294,27 @@ function tetra() {
   return shape;
 }
 
+/** The solver's pipelines with the solve stage's primal, dual and sparse tail (they live in the stage). */
+const pipesOf = (gpu: GpuSolver3D): Any => {
+  const { solve } = gpu as Any;
+  return { ...(gpu as Any).pipes, primal: solve.primalPasses[0].pipeline, dual: solve.dual, primalSparse: solve.primalSparse };
+};
+
 test('native activation is lazy, per-instance, idempotent and replaces only affected pipelines', () => {
   const f = fakeDevice(), gpu = new GpuSolver3D(f.device, scene(), native);
   const other = new GpuSolver3D(f.device, scene(), native);
-  const old = { ...(gpu as Any).pipes }, integrate = (gpu as Any).integrateGroup;
+  const old = pipesOf(gpu), integrate = (gpu as Any).solve.integrateGroup;
   const counts = [f.buffers.length, f.bindGroups.length, f.pipelines.length];
   gpu.setNativeSensorFlags([0,1], [false,false]);
   assert.deepEqual([f.buffers.length, f.bindGroups.length, f.pipelines.length], counts);
   assert.equal((gpu as Any).sensorFlags.length, 0);
   gpu.ensureNativeSensors();
   assert.equal(f.buffers.length, counts[0]);
-  assert.equal((gpu as Any).integrateGroup, integrate);
+  assert.equal((gpu as Any).solve.integrateGroup, integrate);
   const changed = ['narrowphase','primal','primalSparse','dual'];
-  for (const key of Object.keys(old)) assert.equal((gpu as Any).pipes[key] === old[key], !changed.includes(key), key);
+  for (const key of Object.keys(old)) assert.equal(pipesOf(gpu)[key] === old[key], !changed.includes(key), key);
   assert.equal((other as Any).nativeSensors, false);
-  assert.equal((other as Any).pipes.primal.module.code, solveBodyAuxWGSL);
+  assert.equal(pipesOf(other).primal.module.code, solveBodyAuxWGSL);
   const after = [f.buffers.length, f.bindGroups.length, f.pipelines.length];
   gpu.ensureNativeSensors();
   gpu.setNativeSensorFlags([1,1,2], [true,false,true]);
@@ -327,11 +333,11 @@ test('native setup throws at each pipeline/parity boundary without committing an
     const gpu = new GpuSolver3D(f.device, scene(), {...native,bodyBuffer:borrowed});
     if (typeof failure === 'string') options.failPipeline = failure;
     else options.failSensorGroup = failure;
-    const pipes = {...(gpu as Any).pipes}, groups = (gpu as Any).sensorGroups;
+    const pipes = pipesOf(gpu), groups = (gpu as Any).sensorGroups;
     const writes = f.writes.length, buffers = f.buffers.length;
     assert.throws(() => gpu.setNativeSensorFlags([0,1], [true,true]), /fake:/);
     assert.equal((gpu as Any).nativeSensors,false);
-    assert.deepEqual((gpu as Any).pipes,pipes);
+    assert.deepEqual(pipesOf(gpu),pipes);
     assert.equal((gpu as Any).sensorGroups,groups);
     assert.equal((gpu as Any).sensorLayout,null);
     assert.equal((gpu as Any).sensorFlags.length,0);

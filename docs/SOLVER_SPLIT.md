@@ -2,7 +2,7 @@
 
 Status: **approved as recommended by the project owner on 2026-12-03 (all nine decisions below);
 PR 1 merged (#118, `d41ea88`), PR 2 merged (#120, `18b3f66`), PR 3 merged (#123, `a13b026`),
-PR 4 (`TopologyStage`) in review; PRs 5 to 7 not started.** Source inspected: `main` at `c3b13dd`
+PR 4 merged (#124, `11cf7fb`), PR 5 (`SolveStage3D`) in review; PRs 6 and 7 not started.** Source inspected: `main` at `c3b13dd`
 (every `file:line` below is at that commit). It is the "solve stage as a seam" step of the
 [target architecture](API.md#target-architecture--2026-12-01-ste-3648-plan-not-yet-implemented)
 and follows the [scene spec](SCENE_SPEC.md) and [backend contract](BACKEND_CONTRACT.md).
@@ -424,3 +424,70 @@ Approved 2026-12-03 by the project owner: every decision as recommended.
   2.67 / 2.52 / 2.61 / 2.69 on `main`, Chain mail 1.6k 1.00 / 1.05 / 1.09 / 1.00 against
   1.09 / 1.03 / 1.11 / 1.05. The branch is not slower; the earlier gap was run-to-run noise.
   Not measured on the M1 or GTX 1080.
+- 2026-12-03, PR 5 (on `main` at `349648c`): `SolveStage3D`
+  ([`solve-stage.ts`](../src/avbd3d/gpu/solve-stage.ts)), with the three named changes of
+  [DEFORMABLES_DESIGN §6](DEFORMABLES_DESIGN.md#6-what-pr-5-and-pr-6-must-look-like-so-d1-lands-without-rewriting-them)
+  and no particle, element or targets code. It owns the solve, integrate and pass-constant layouts,
+  the pipelines `warmStartJoints`, `warmStartBodies`, `primal`, `primalSparse`, `dual`,
+  `updateVelocities` and the lazily made `prepareWorldAnchors`, their native-sensor variants
+  (made by the stage, adopted after `ensureNativeSensors` has made everything else), the two
+  per-parity solve groups, the integrate group, and the pass-constant group, memory and upload
+  (`writePassConstants`, `fixPass`). `encode(pass, input)` writes the whole solve phase from a
+  `SolveInput` (parity, body count, joint count, iterations, colour cap, sparse tail, live world
+  anchors) that the solver rewrites each step (one record, so a step allocates nothing). The solver
+  keeps the sparse-tail choice, the live-anchor scan, `writeParams`, the phase passes and the
+  colour policy. Labels, bindings, shader text, creation order of the pipelines, bind-group
+  creation order, encode order, dispatches and uploads are unchanged: the step trace digests and
+  every other test pass with their expected values untouched. The three changes:
+  1. `primalPasses`: a list of `{ pipeline, argsSlot }`, one entry today (`primal`, `IA_COLOR`);
+     colour `c` dispatches at `argsSlot + 3c`. The pipeline is set once per iteration, and again
+     only when the next entry's differs, so one entry encodes exactly today's commands.
+  2. `prePasses`: an ordered list of `{ label, pipeline, layout, group, rebind, workgroups }`:
+     `warmStartJoints` (solve layout), `prepareWorldAnchors` (solve layout, pipeline null until the
+     first anchor), `warmStartBodies` (integrate layout, own group, `rebind`). A pass with `rebind`
+     binds its own group 0 and pass entry 0 and the solve group and entry 0 are bound after it; a
+     pass added at the front is encoded first with no change to `encode` (tested).
+  3. `tests/solve-stage.test.ts` (fake device, the pattern of `tests/gravity-scale.test.ts`): the
+     solve layout binds 8 storage buffers, integrate 2, every pre-pass layout at most 8, and the
+     topology layout is recorded at exactly 8, at a device limit of 8 and of 9 and with a custom
+     solve module; plus the two list tests above.
+  Where the shape met the code:
+  - SOLVER_SPLIT §2 lists `warmStartJoints` among the solve pipelines and the design names only the
+    body warm start and the anchor preparation as pre-passes; all three are in the list, in
+    today's order (joints, anchors, bodies), so a front pass runs before the joint warm start.
+  - The first `setBindGroup(0, solve)` and `setPass(0)` are encoded even when no pre-pass
+    dispatches (a step with no joints and no anchors), as before; the trace pins this.
+  - `warmStartBodies` under a custom solve module has `group: null` and `rebind: true`: it sets pass
+    entry 0 and restores the solve group, as before (an extra bind of the same group is not added).
+  - The solve layouts are made in the stage's constructor, between the topology and args
+    pipelines, not in `createLayouts` (no observable effect, as in PR 4).
+  - Test casts moved onto the stage by one hop, none weakened: `tests/world-anchors.test.ts`
+    (`solve.worldAnchorPipeline`, `solve.solveLayout`, `solve.passLayout`, `solve.groups`) and
+    `tests/sensor-preparation.test.ts` (a `pipesOf` helper merges the stage's primal, dual and sparse
+    tail into the solver's `pipes` so the "replaces only affected pipelines" assertions are the same).
+  - D1 notes: `bodyCount` stays "block slots dispatched" and `jointCount` "records in the constraint
+    table" as in DEFORMABLES_DESIGN §6; a second `primalPasses` entry is dispatched for every dense
+    colour but the sparse tail stays rigid-only. `SolveInput` has no particle fields yet.
+- 2026-12-03, PR 5 checks and bench: `pnpm check` 747 CPU tests (744 + the 3 new) and 325 GPU tests
+  on headless Dawn, 0 failed, 0 skipped (before: 744 and 325). Bench on the M4 Max, GPU
+  otherwise idle, `pnpm bench3d:gpu small,paper` on a detached `main` (`349648c`) and on the branch
+  in the same session, interleaved main, branch, main, branch. Structural numbers (bodies,
+  contacts, colours, clashes, overflow, GPU MB) are identical in all 7 cases in all four runs.
+  Wall ms/step, main 1 / main 2 against branch 1 / branch 2:
+
+  | Case | main | branch |
+  |---|---|---|
+  | Wall smash 2k | 2.63 / 2.52 | 2.62 / 2.50 |
+  | Chain mail 1.6k | 1.00 / 1.00 | 0.99 / 1.02 |
+  | Brick ring 9k | 1.48 / 1.46 | 1.48 / 1.46 |
+  | Brick gables 6.7k | 0.81 / 0.83 | 0.80 / 0.81 |
+  | Jointed drop 6k | 2.96 / 2.92 | 2.93 / 2.94 |
+  | Brick ring 110k | 8.86 / 8.74 | 8.75 / 8.80 |
+  | Jointed drop 34k (71k joints) | 6.14 / 6.22 | 6.24 / 6.18 |
+
+  The branch is within main's own run-to-run spread in every case. GPU totals agree to within one
+  0.065536 ms tick per phase (solve ms, main against branch: 4.98 / 5.05 against 4.92 / 4.98 on the 110k ring,
+  2.03 / 1.97 against 2.10 / 2.03 on the 6k drop). Not measured on the M1 or GTX 1080.
+  For PR 6: `CollisionStage3D` takes `ensureNativeSensors`' `narrowphase` and `prepareSensors`
+  pipelines and the sensor groups; the stage's `makeNativeSensorPipelines` /
+  `useNativeSensorPipelines` pair shows the split (build everything first, adopt after).

@@ -10,14 +10,14 @@
 // Scenes are built with the 3D CPU reference (../ref) and loaded from it. The host keeps what
 // the CPU owns: body shapes (broadphase configuration), joint endpoints and no-collide pairs.
 
-import { makeArgsWGSL, ARGS_WORDS, BIG, C_CLASHES, C_CONTACTS, C_NUM_COLORS, C_OVERFLOW, C_PAIRS, COUNTER_WORDS, IA_COLOR, IA_CONSTRAINTS, IA_CONTACTS, IA_PAIRS, IA_PREV, MAX_COLORS, NO_COLOR, PASS_STRIDE, T_NONE, WORKGROUP_SIZE } from '../../core/gpu-layout.ts';
+import { makeArgsWGSL, ARGS_WORDS, BIG, C_CLASHES, C_CONTACTS, C_NUM_COLORS, C_OVERFLOW, C_PAIRS, COUNTER_WORDS, IA_CONTACTS, IA_PAIRS, IA_PREV, MAX_COLORS, NO_COLOR, T_NONE, WORKGROUP_SIZE } from '../../core/gpu-layout.ts';
 import { checkWorldAnchorPolicy, checkWorldAnchorCoordinates, worldAnchorFloor, type WorldAnchorPolicy, type WorldAnchorMaterial } from './world-anchor-policy.ts';
-import { worldAnchorPolicyWGSL } from './wgsl-world-anchor-policy.ts';
 import { WORLD_ANCHOR_INERTIAL_HARD } from './layout.ts';
 import type { BodyField } from './layout.ts';
 import { type GpuCounters, PHASES, type StepProfile } from '../../core/gpu-layout.ts';
 import { makeTopologyWGSL } from '../../core/wgsl-topology.ts';
 import { TopologyStage } from '../../core/topology-stage.ts';
+import { SolveStage3D, type SolveInput } from './solve-stage.ts';
 import type { Rigid } from '../ref/body.ts';
 import { IgnoreCollision, Joint, Spring } from '../ref/forces.ts';
 import { Manifold } from '../ref/manifold.ts';
@@ -26,12 +26,12 @@ import {
   BODY_DIRTY, BODY_DISABLED, BODY_COLD, ARGS_ITEMS_3D, B_ANGVEL, B_INERTIAL_POS, B_INERTIAL_ROT, B_INITIAL_POS, B_INITIAL_ROT, B_MOMENT, B_POS, B_ROT, B_SIZE, B_VEL, BODY_FLOATS,
   C_CLASHING_COLORS, C_MANIFOLDS, C_TAIL_BODIES, CONTACT_WORDS, FLAG_FACE_BIAS, FLAG_SPARSE_COLORS, FLAG_MASS_PENALTY, FLAG_MATCH_NEAREST, FLAG_REUSE_CONTACTS, FLAG_REUSE_MANIFOLDS, FLAG_START_AT_REST, J_C0_ANG, J_C0_LIN, J_LAM_ANG, K_LAM, K_PEN, K_RA, K_RB, M_GEO, MANIFOLD_WORDS, SDF_ROLLING_BIT, SPARSE_COLOR_START, STICK_BIT,
   J_BREAK_BEND, J_LAM_LIN, J_PEN_ANG, J_PEN_LIN, J_RA, J_RB, J_REST, J_REST_START, J_YIELD, JOINT_FLOATS, PARAM_WORDS, PRELUDE_3D, SHAPE_BOX, SHAPE_HULL, SHAPE_SAIL, SHAPE_SPHERE, T_JOINT, T_SPRING,
-  TOPOLOGY_ACCESSORS_3D, A_ANGULAR_DAMPING, A_GRAVITY_SCALE, A_LINEAR_DAMPING, BODY_AUX_BINDING, BODY_AUX_DEFAULT, BODY_AUX_FLOATS,
+  TOPOLOGY_ACCESSORS_3D, A_ANGULAR_DAMPING, A_GRAVITY_SCALE, A_LINEAR_DAMPING, BODY_AUX_DEFAULT, BODY_AUX_FLOATS,
 } from './layout.ts';
 import { hullOf, isSail, isSphere, type HullShape } from '../shapes.ts';
 import { rotate, vec3 } from '../ref/math.ts';
 import { broadphaseWGSL, contactsHullWGSL, contactsWGSL, sensorProofContactsWGSL, nativeSensorContactsWGSL, nativeSensorContactsHullWGSL, refsWGSL } from './wgsl-collision.ts';
-import { solveBodyAuxWGSL, sensorProofSolveWGSL, nativeSensorSolveWGSL } from './wgsl-solve.ts';
+import { solveBodyAuxWGSL, sensorProofSolveWGSL } from './wgsl-solve.ts';
 import { LARGE_FACTOR, largestSmall } from './radii.ts';
 import { IGNORE_SLOT, NoCollideTable } from './no-collide.ts';
 import { type FixedStoragePlan, hullVec4s as hullSize, StorageCapacityError } from './storage-budget.ts';
@@ -589,21 +589,11 @@ export class GpuSolver3D {
   private nativeSensors = false;
   private sensorLayout: GPUBindGroupLayout | null = null;
   private sensorGroups: GPUBindGroup[] = [];
-  /** warmStartBodies' group 0 (params, bodies, aux), made once; null when a custom solve module keeps the full layout. */
-  private integrateGroup: GPUBindGroup | null = null;
-  private worldAnchorPipeline: GPUComputePipeline | null = null;
   private readonly worldAnchorRows = new Map<number, { b: number; local: number[] }>();
 
-  private prepareWorldAnchorPipeline(): void {
-    if (this.worldAnchorPipeline) return;
-    const module = this.device.createShaderModule({ code: worldAnchorPolicyWGSL });
-    const layout = this.device.createPipelineLayout({ bindGroupLayouts: [this.layouts.solve, this.layouts.pass] });
-    // Publish only after successful construction: failure owns no buffers/groups and can retry.
-    this.worldAnchorPipeline = this.device.createComputePipeline({ label: 'prepareWorldAnchors', layout, compute: { module, entryPoint: 'prepareWorldAnchors' } });
-  }
   /** @internal Whether setBodyAux applies: built-in shaders (a custom solve module may ignore the record). */
   get supportsBodyAux(): boolean {
-    return !this.customShaders && this.integrateGroup !== null;
+    return !this.customShaders && this.solve.integrateGroup !== null;
   }
   /** @internal Built-in standard candidate support; proof/custom modes are separate. */
   get supportsNativeSensors(): boolean {
@@ -649,16 +639,12 @@ export class GpuSolver3D {
   /** Steps taken (the reuse bookkeeping's clock; starts at 1). */
   private stepCount = 0;
   private manifoldsValid = false;
-  private passAlpha = NaN;
   // A step's uploads are written into these and copied out by writeBuffer, so it allocates none
   private readonly paramData = new ArrayBuffer(PARAM_WORDS * 4);
   private readonly paramF32 = new Float32Array(this.paramData);
   private readonly paramU32 = new Uint32Array(this.paramData);
-  private passData = new ArrayBuffer(0);
-  private passU32 = new Uint32Array(0);
-  private passF32 = new Float32Array(0);
-  /** The pass-constant bind group's one dynamic offset */
-  private readonly passOffset = new Uint32Array(1);
+  /** The solve's host scalars, rewritten each step */
+  private readonly solveInput: SolveInput = { parity: 0, bodyCount: 0, jointCount: 0, iterations: 0, colorCap: 0, sparseTail: false, liveWorldAnchors: false };
 
   private cellSize = 1;
   private coarseDynamic = false;
@@ -681,18 +667,18 @@ export class GpuSolver3D {
   /** Joint slots released (releaseJoints), for appendJoints to fill before growing. */
   private freeSlots: number[] = [];
 
-  private readonly layouts: Record<'broad' | 'contacts' | 'solve' | 'integrate' | 'pass' | 'args' | 'refs', GPUBindGroupLayout>;
+  private readonly layouts: Record<'broad' | 'contacts' | 'args' | 'refs', GPUBindGroupLayout>;
   private readonly pipes: Record<string, GPUComputePipeline> = {};
   /** Adjacency, colouring and the colour arguments (../../core/topology-stage.ts); made with the pipelines. */
   private topology!: TopologyStage;
+  /** Warm starts, primal, dual and velocities (./solve-stage.ts); made with the pipelines. */
+  private solve!: SolveStage3D;
   private groups!: {
     broad: GPUBindGroup;
     contacts: [GPUBindGroup, GPUBindGroup];
-    solve: [GPUBindGroup, GPUBindGroup];
     args: GPUBindGroup;
     refs: GPUBindGroup;
   };
-  private passGroup: GPUBindGroup | null = null;
 
   private timingCallback: ((profile: StepProfile) => void) | null = null;
   private timingBusy = false;
@@ -737,10 +723,7 @@ export class GpuSolver3D {
       if (plan) {
         // Allocated once at their most: every body large plus a triple per joint, and every colour
         this.storage.makeFixed(plan);
-        this.passGroup = device.createBindGroup({ layout: this.layouts.pass, entries: [{ binding: 0, resource: { buffer: this.storage.passBuffer!, size: 16 } }] });
-        this.passData = new ArrayBuffer(plan.passEntries * PASS_STRIDE);
-        this.passU32 = new Uint32Array(this.passData);
-        this.passF32 = new Float32Array(this.passData);
+        this.solve.fixPass(plan.passEntries);
       }
 
       // Joints and springs in the reference's creation order; IgnoreCollision only filters pairs
@@ -842,20 +825,6 @@ export class GpuSolver3D {
     return {
       broad: layout('broadphase 3d', [U, R, W, W, W, R, R, R]),
       contacts: layout('contacts 3d', [U, R, R, W, R, W, R, W, W, ...(this.hulls ? [R] : [])]),
-      solve: layout('solve 3d', [U, W, W, R, W, R, R, R, R]),
-      // warmStartBodies only: params, bodies and the aux record (two storage buffers, not nine)
-      integrate: d.createBindGroupLayout({
-        label: 'integrate 3d',
-        entries: [
-          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: U } },
-          { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: W } },
-          { binding: BODY_AUX_BINDING, visibility: GPUShaderStage.COMPUTE, buffer: { type: R } },
-        ],
-      }),
-      pass: d.createBindGroupLayout({
-        label: 'pass',
-        entries: [{ binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: 16 } }],
-      }),
       args: layout('args 3d', [U, R, R, W]),
       refs: layout('refs 3d', [U, W, W]),
     };
@@ -889,25 +858,7 @@ export class GpuSolver3D {
       code: makeTopologyWGSL(PRELUDE_3D, TOPOLOGY_ACCESSORS_3D, `atomicStore(&counters[${C_TAIL_BODIES}u], atomicLoad(&color[params.colorHistOffset + MAX_COLORS * params.colorGroups]) - atomicLoad(&color[params.colorHistOffset + ${SPARSE_COLOR_START}u * params.colorGroups]));`, C_CLASHING_COLORS),
       extra: ['read-only-storage'],
     });
-    // Built-in warmStartBodies reads aux through its own layout; the other entries retain the
-    // full solve layout. Custom modules keep the established exported solveWGSL contract and
-    // full layout, without inferring their resource use from source-text declarations.
-    const solveCode = shaders.solve ?? (this.sensorProof ? sensorProofSolveWGSL : solveBodyAuxWGSL);
-    const integrate = !shaders.solve;
-    const solveModule = make(solveCode, [L.solve, L.pass], ['warmStartJoints', ...(integrate ? [] : ['warmStartBodies']), 'primal', 'dual', 'updateVelocities', ...(!shaders.solve ? ['primalSparse'] : [])]);
-    if (integrate) {
-      make(solveCode, [L.integrate, L.pass], ['warmStartBodies'], solveModule);
-      // params, bodies and aux are never reallocated: one group, valid for fixed storage too
-      this.integrateGroup = d.createBindGroup({
-        label: 'integrate 3d',
-        layout: L.integrate,
-        entries: [
-          { binding: 0, resource: { buffer: this.storage.paramsBuffer } },
-          { binding: 1, resource: { buffer: this.bodyBuffer } },
-          { binding: BODY_AUX_BINDING, resource: { buffer: this.storage.auxBuffer } },
-        ],
-      });
-    }
+    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? (this.sensorProof ? sensorProofSolveWGSL : solveBodyAuxWGSL), custom: !!shaders.solve });
     make(makeArgsWGSL(PRELUDE_3D, { ...ARGS_ITEMS_3D, colors: `
       let sparse = (params.flags & FLAG_SPARSE_COLORS) != 0u;
       let n = colorThreads(color[params.colorStartOffset + c + 1u] - color[params.colorStartOffset + c]);
@@ -949,7 +900,6 @@ export class GpuSolver3D {
     const P = this.storage.paramsBuffer;
     const [c0, c1] = this.storage.contactBuffers;
     const [m0, m1] = this.storage.manifoldBuffers;
-    const adj = this.storage.adjBuffer!;
     const T = this.storage.tableBuffer;
     const C = this.storage.counterBuffer;
     if (this.sensorLayout) this.sensorGroups = [0, 1].map(i => group(this.sensorLayout!, [P, this.bodyBuffer, this.storage.auxBuffer, [m0, m1][i], C, [c0, c1][i]]));
@@ -960,12 +910,10 @@ export class GpuSolver3D {
     ];
     // The topology items are the contact pairs (manifolds); binding 8 is their contact points
     this.topology.bind([m0, m1], [[c0], [c1]]);
+    this.solve.bind([c0, c1], [m0, m1]);
     this.groups = {
       broad,
       contacts,
-      solve: [0, 1].map((i) =>
-        group(this.layouts.solve, [P, this.bodyBuffer, this.storage.jointBuffer, this.storage.infoBuffer, [c0, c1][i], adj, this.storage.colorBuffer, C, [m0, m1][i]]),
-      ) as [GPUBindGroup, GPUBindGroup],
       args: group(this.layouts.args, [P, this.storage.counterBuffer, this.storage.colorBuffer, this.storage.argsBuffer]),
       refs: group(this.layouts.refs, [P, this.bodyBuffer, this.storage.refBuffer]),
     };
@@ -1487,7 +1435,7 @@ export class GpuSolver3D {
     if (policy === 'inertial-hard') {
       checkWorldAnchorCoordinates([0, 0, 0], rA, rB);
       worldAnchorFloor(this.bodies[b], this.params.dt, rB);
-      this.prepareWorldAnchorPipeline();
+      this.solve.prepareWorldAnchors();
     }
     const slot = this.appendConstraints(1, (_, o) => {
       freshJoint(o);
@@ -1691,7 +1639,7 @@ export class GpuSolver3D {
    * gravity and dt). Refused under custom shaders, whose solve module may ignore the record.
    */
   setBodyAux(indices: ArrayLike<number>, scales: ArrayLike<number>, linear?: ArrayLike<number>, angular?: ArrayLike<number>): void {
-    if (this.customShaders || !this.integrateGroup) throw new Error('GpuSolver3D.setBodyAux: per-body gravity scale requires the built-in solve shaders');
+    if (this.customShaders || !this.solve.integrateGroup) throw new Error('GpuSolver3D.setBodyAux: per-body gravity scale requires the built-in solve shaders');
     if (indices.length !== scales.length) throw new Error('GpuSolver3D.setBodyAux: one scale per index');
     if ((linear === undefined) !== (angular === undefined)) throw new Error('GpuSolver3D.setBodyAux: pass both damping rate arrays or neither');
     const rates = linear !== undefined && angular !== undefined;
@@ -1750,13 +1698,14 @@ export class GpuSolver3D {
       for (const entryPoint of entries) pipes[entryPoint] = d.createComputePipeline({ label: entryPoint, layout, compute: { module, entryPoint } });
     };
     make(this.hullShaders ? nativeSensorContactsHullWGSL : nativeSensorContactsWGSL, [L.contacts], ['narrowphase']);
-    make(nativeSensorSolveWGSL, [L.solve, L.pass], ['primal', 'dual', 'primalSparse']);
+    const solvePipes = this.solve.makeNativeSensorPipelines();
     const types: GPUBufferBindingType[] = ['uniform', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'storage'];
     const layout = d.createBindGroupLayout({ label: 'sensor preparation', entries: types.map((type, binding) => ({ binding, visibility: GPUShaderStage.COMPUTE, buffer: { type } })) });
     make(sensorPreparationWGSL, [layout], ['prepareSensors']);
     const groups = [0, 1].map(i => d.createBindGroup({ layout, entries: [this.storage.paramsBuffer, this.bodyBuffer, this.storage.auxBuffer, this.storage.manifoldBuffers[i], this.storage.counterBuffer, this.storage.contactBuffers[i]].map((buffer, binding) => ({ binding, resource: { buffer } })) }));
     const flags = new Uint8Array(this.bodyCapacity);
     Object.assign(this.pipes, pipes);
+    this.solve.useNativeSensorPipelines(solvePipes);
     this.sensorLayout = layout;
     this.sensorGroups = groups;
     this.sensorFlags = flags;
@@ -1887,33 +1836,6 @@ export class GpuSolver3D {
     this.device.queue.writeBuffer(this.storage.paramsBuffer, 0, this.paramData);
   }
 
-  /** One entry per colour, shared by every iteration (all use the same alpha). */
-  private writePassConstants(alpha: number): void {
-    const entries = this.colorCap + 1;
-    if (entries > this.storage.passEntries || !this.passGroup) {
-      this.storage.allocatePass(entries);
-      this.passAlpha = NaN;
-      this.passGroup = this.device.createBindGroup({ layout: this.layouts.pass, entries: [{ binding: 0, resource: { buffer: this.storage.passBuffer!, size: 16 } }] });
-    }
-    if (this.passAlpha === alpha) return;
-    const bytes = this.storage.passEntries * PASS_STRIDE;
-    if (bytes > this.passData.byteLength) {
-      this.passData = new ArrayBuffer(bytes);
-      this.passU32 = new Uint32Array(this.passData);
-      this.passF32 = new Float32Array(this.passData);
-    }
-    // Every entry uploaded is rewritten, and only its first two words are ever set
-    const u32 = this.passU32;
-    const f32 = this.passF32;
-    for (let col = 0; col < this.storage.passEntries; col++) {
-      const w = (col * PASS_STRIDE) / 4;
-      u32[w] = col;
-      f32[w + 1] = alpha;
-    }
-    this.device.queue.writeBuffer(this.storage.passBuffer!, 0, this.passData, 0, bytes);
-    this.passAlpha = alpha;
-  }
-
   /** Internal backend capacity reservation; existing warm-start buffers are preserved. */
   reserveCollisionCapacity(points: number): void {
     const limit=Math.min(this.device.limits.maxBufferSize,this.device.limits.maxStorageBufferBindingSize);
@@ -1965,12 +1887,6 @@ export class GpuSolver3D {
     this.device.queue.submit([encoder.finish()]);
   }
 
-  /** Bind pass-constant entry `entry` (group 1 at a dynamic offset). */
-  private setPass(pass: GPUComputePassEncoder, entry: number): void {
-    this.passOffset[0] = entry * PASS_STRIDE;
-    pass.setBindGroup(1, this.passGroup!, this.passOffset, 0, 1);
-  }
-
   private run(pass: GPUComputePassEncoder, name: string, group: GPUBindGroup, x: number): void {
     if (x <= 0) return;
     pass.setPipeline(this.pipes[name]);
@@ -2005,7 +1921,7 @@ export class GpuSolver3D {
     // parallelism. This is only a performance choice: the tail handles any bucket size.
     let active = 0;
     this.useSparseColors = false;
-    if (this.fuseSparseColors && this.pipes.primalSparse && this.colorCap > SPARSE_COLOR_START) {
+    if (this.fuseSparseColors && this.solve.hasSparseTail && this.colorCap > SPARSE_COLOR_START) {
       for (let i = 0; i < this.bodyCount && active <= 1024; i++) if (this.bodies[i].dynamic && !(this.lifecycle[i] & BODY_DISABLED)) active++;
       let tail = this.tailBodies;
       if (this.fixedColors) {
@@ -2018,7 +1934,7 @@ export class GpuSolver3D {
     }
     this.stepCount++;
     this.writeParams(reuseManifolds);
-    this.writePassConstants(p.alpha);
+    this.solve.writePassConstants(p.alpha, this.colorCap);
 
     const cur = this.storage.parity;
     const cap = this.bodyCapacity;
@@ -2085,41 +2001,15 @@ export class GpuSolver3D {
 
     // Solve
     beginPhase();
-    pass.setBindGroup(0, G.solve[cur]);
-    this.setPass(pass, 0);
-    if (J > 0) {
-      pass.setPipeline(this.pipes.warmStartJoints);
-      pass.dispatchWorkgroups(groups(J));
-    }
-    if (liveWorldAnchors) {
-      pass.setPipeline(this.worldAnchorPipeline!);
-      pass.dispatchWorkgroups(groups(J));
-    }
-    // warmStartBodies binds its own group 0 (integrate layout); group 1 is the same pass
-    // layout. The full solve group and pass entry 0 are bound again before anything else runs,
-    // so primal (any iteration count), dual and updateVelocities never see the integrate group.
-    pass.setPipeline(this.pipes.warmStartBodies);
-    if (this.integrateGroup) pass.setBindGroup(0, this.integrateGroup);
-    this.setPass(pass, 0);
-    pass.dispatchWorkgroups(groups(N));
-    pass.setBindGroup(0, G.solve[cur]);
-    this.setPass(pass, 0);
-    for (let it = 0; it < p.iterations; it++) {
-      pass.setPipeline(this.pipes.primal);
-      for (let col = 0; col < (this.useSparseColors ? SPARSE_COLOR_START : this.colorCap); col++) {
-        this.setPass(pass, col);
-        pass.dispatchWorkgroupsIndirect(this.storage.argsBuffer, (IA_COLOR + 3 * col) * 4);
-      }
-      if (this.useSparseColors) {
-        pass.setPipeline(this.pipes.primalSparse);
-        pass.dispatchWorkgroupsIndirect(this.storage.argsBuffer, ARGS_WORDS * 4);
-      }
-      this.setPass(pass, this.colorCap);
-      pass.setPipeline(this.pipes.dual);
-      pass.dispatchWorkgroupsIndirect(this.storage.argsBuffer, IA_CONSTRAINTS * 4);
-    }
-    pass.setPipeline(this.pipes.updateVelocities);
-    pass.dispatchWorkgroups(groups(N));
+    const input = this.solveInput;
+    input.parity = cur;
+    input.bodyCount = N;
+    input.jointCount = J;
+    input.iterations = p.iterations;
+    input.colorCap = this.colorCap;
+    input.sparseTail = this.useSparseColors;
+    input.liveWorldAnchors = liveWorldAnchors;
+    this.solve.encode(pass, input);
     pass.end();
 
     const stamps = 2 * PHASES.length;
@@ -2292,7 +2182,7 @@ export class GpuSolver3D {
 
   destroy(): void {
     this.worldAnchorRows.clear();
-    this.worldAnchorPipeline = null;
+    this.solve?.release();
     this.collisionBackend?.destroy();
     this.collisionBackend = null;
     // A timing read still mapping keeps its buffers until it settles: destroying a buffer mid-map

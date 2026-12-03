@@ -431,7 +431,7 @@ test('failed lazy setup leaves solver slots and writes intact and a new handle c
   fake.faults.policyPipeline=true;
   const before=snapshot(w,fake);
   assert.throws(()=>w.solver.appendWorldJoint(body.index,[0,0,0],[0,0,0],'inertial-hard'),/pipeline failure/);
-  assert.deepEqual(snapshot(w,fake),before); assert.equal((w.solver as Any).worldAnchorPipeline,null);
+  assert.deepEqual(snapshot(w,fake),before); assert.equal((w.solver as Any).solve.worldAnchorPipeline,null);
   fake.faults.policyPipeline=false;
   const j=w.addWorldJoint(body,{anchorWorld:[0,0,0],policy:'inertial-hard'}); w.flushCommands(); assert.ok(j.holding); assert.equal(j.slot,0);
   w.destroy();
@@ -447,9 +447,9 @@ test('adaptive growth copies policy metadata and rebinds the existing solve layo
   w.flushCommands(); assert.notEqual(solver.storage.jointBuffer,old); assert.ok(solver.storage.jointCapacity>initial);
   assert.equal(w.solver.jointInfo()[j.slot*4+3],1);
   const pipeline=fake.pipelines.find(p=>p.label==='prepareWorldAnchors');
-  assert.deepEqual(pipeline.layout.bindGroupLayouts,[solver.layouts.solve,solver.layouts.pass]);
-  assert.equal(solver.layouts.solve.entries.filter((e:Any)=>e.buffer.type!=='uniform').length,8);
-  for(const group of solver.groups.solve) assert.equal(group.entries.find((e:Any)=>e.binding===2).resource.buffer,solver.storage.jointBuffer);
+  assert.deepEqual(pipeline.layout.bindGroupLayouts,[solver.solve.solveLayout,solver.solve.passLayout]);
+  assert.equal(solver.solve.solveLayout.entries.filter((e:Any)=>e.buffer.type!=='uniform').length,8);
+  for(const group of solver.solve.groups) assert.equal(group.entries.find((e:Any)=>e.binding===2).resource.buffer,solver.storage.jointBuffer);
   fake.trace.length=0; w.solver.step(); assert.ok(fake.trace.includes('prepareWorldAnchors'));
   j.remove(); w.destroy();
 });
