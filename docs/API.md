@@ -96,10 +96,10 @@ flowchart TD
   `IA_PCOLOR`, and `SolveStage3D` appends `primalParticles` ([`wgsl-particles.ts`](../src/avbd3d/gpu/wgsl-particles.ts),
   same layouts) to its primal-pass list. Collision stays dispatched over the rigid bodies.
   Rigid-only solvers compile, make and write what they did before. The 2D GPU solver (`GpuSolver2D`, not exported from the package) took the first
-  part of the same shape in PR 7 (2026-12-03, see the structure map below): its buffers are rows of
+  parts of the same shape in PR 7 (2026-12-03, see the structure map below): its buffers are rows of
   [`avbd2d/gpu/buffer-descriptor.ts`](../src/avbd2d/gpu/buffer-descriptor.ts), made and grown by a
   [`SolverStorage2D`](../src/avbd2d/gpu/solver-storage.ts), and it encodes adjacency and colouring
-  through the same `TopologyStage`. Custom `advanced` users must honor that ABI and ownership
+  through the same `TopologyStage` and the solve through a [`SolveStage2D`](../src/avbd2d/gpu/solve-stage.ts). Custom `advanced` users must honor that ABI and ownership
   contract. Device capability validation lives in [`capabilities.ts`](../src/lib/capabilities.ts);
   optional timestamp/subgroup features cannot become mandatory. GPU buffers use finite
   sentinels, not infinity.
@@ -162,8 +162,10 @@ flowchart TD
   (`avbd3d/gpu/collision-stage.ts`, PR 6: the collision phase and the native sensors' collision
   side, with the SDF backend path through it unchanged). 2D adopts the shapes in PR 7, which landed
   in parts: part 1 (2026-12-03) is the shared `core/buffer-spec.ts` row type and helpers,
-  `avbd2d/gpu/buffer-descriptor.ts`, `SolverStorage2D` and the shared `TopologyStage`; the 2D solve
-  and collision stages remain (see [SOLVER_SPLIT](SOLVER_SPLIT.md#progress)).
+  `avbd2d/gpu/buffer-descriptor.ts`, `SolverStorage2D` and the shared `TopologyStage`; part 2
+  (2026-12-03) is `SolveStage2D` (`avbd2d/gpu/solve-stage.ts`: the solve and pass-constant layouts,
+  pipelines, groups, uploads and encode); the 2D collision stage remains (see
+  [SOLVER_SPLIT](SOLVER_SPLIT.md#progress)).
 
   ```mermaid
   flowchart LR
@@ -177,10 +179,11 @@ flowchart TD
     T --> G2
     G3 --> Sv3[SolveStage3D + CollisionStage3D]
     Sv3 --> P3[primal per colour, then<br/>primalParticles if a particle region]
-    G2 -.->|"PR 7 part 2: not yet split"| Sv2[2D solve and collision<br/>still in GpuSolver2D]
+    G2 --> Sv2[SolveStage2D]
+    G2 -.->|"PR 7 part 3: not yet split"| Co2[2D collision<br/>still in GpuSolver2D]
   ```
 
-  Source: `main` at `dc47123` plus the PR 7 part 1 branch, 2026-12-03; arrows are imports and
+  Source: `main` at `8d19974` plus the PR 7 part 2 branch, 2026-12-03; arrows are imports and
   ownership, the dotted edge is work not done. The `primalParticles` node: `main` at `03b07dc`
   plus the D1-3 branch (STE-3654), 2026-12-03.
 - **One `SceneSpec`** (plain data, hashed, dimension-tagged) replaces the separate reference,

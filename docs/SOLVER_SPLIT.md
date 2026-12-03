@@ -2,7 +2,7 @@
 
 Status: **approved as recommended by the project owner on 2026-12-03 (all nine decisions below);
 PR 1 merged (#118, `d41ea88`), PR 2 merged (#120, `18b3f66`), PR 3 merged (#123, `a13b026`),
-PR 4 merged (#124, `11cf7fb`), PR 5 merged (#126, `daf2df2`), PR 6 merged (#127, `dc47123`); PR 7 (2D) in parts, part 1 (descriptor, storage, topology) in review.** Source inspected: `main` at `c3b13dd`
+PR 4 merged (#124, `11cf7fb`), PR 5 merged (#126, `daf2df2`), PR 6 merged (#127, `dc47123`); PR 7 (2D) in parts: part 1 (descriptor, storage, topology) merged (#129, `ff84c71`), part 2 (`SolveStage2D`) in review.** Source inspected: `main` at `c3b13dd`
 (every `file:line` below is at that commit). It is the "solve stage as a seam" step of the
 [target architecture](API.md#target-architecture--2026-12-01-ste-3648-plan-not-yet-implemented)
 and follows the [scene spec](SCENE_SPEC.md) and [backend contract](BACKEND_CONTRACT.md).
@@ -629,6 +629,46 @@ Approved 2026-12-03 by the project owner: every decision as recommended.
   encode) and part 3 (`CollisionStage2D`: broadphase, contacts and args layouts, pipelines and
   groups, and the collision encode). Neither needs a new shared abstraction; 2D's solve has no
   pre-pass or primal-pass lists to generalise.
+- 2026-12-03, PR 7 part 2 (on `main` at `8d19974`, STE-3667): `SolveStage2D`
+  ([`avbd2d/gpu/solve-stage.ts`](../src/avbd2d/gpu/solve-stage.ts), 168 lines) takes the solve phase
+  out of `GpuSolver2D`: the solve and pass-constant layouts (labels `solve` and `pass`), the
+  `warmStartJoints`, `warmStartBodies`, `primal`, `primalScan`, `dual`, `refreshStick` and
+  `updateVelocities` pipelines, the two per-parity solve groups, the pass-constant group, its upload
+  memory and dynamic offset, `writePassConstants` and the solve encode. It takes the storage (the
+  `SolveStorage2D` fields `SolverStorage2D` already has) and a per-step `SolveInput2D` record built in
+  `step()`: parity, body and joint counts, iterations, colour cap, alpha, `postStabilize` and
+  `primalScan`. `GpuSolver2D` keeps `primalMode` and `params` and passes their values in. No WGSL, label,
+  binding, entry point, dispatch order or upload changed; the solve groups are still made between the
+  topology and args groups. Unlike 3D, the stage has no pre-pass or primal-pass lists, no integrate
+  layout and no custom module: 2D's solve has one layout, one pass list and one module, so none of
+  those were copied and no abstraction is shared with `SolveStage3D`. `solver.ts` lost 93 lines and
+  gained 14; the stage is new (the part is about 275 changed lines in code).
+  - Tests: no test was added or edited; none read a private field that moved (the one private access,
+    `tests/buffer-descriptor-2d.test.ts`, reads `storage`, which did not move). `TRACE_2D`, the 2D
+    oracle fixtures and every assertion are untouched.
+  - Checks: `pnpm check` on `main` (`8d19974`, run in a temporary worktree) 771 CPU and 332 GPU
+    tests on headless Dawn (M4 Max), 0 failed, 0 skipped; on the branch the same 771 and 332, 0
+    failed, 0 skipped, typecheck, `vite build` and `build:lib` passing.
+  - Bit-for-bit: the final GPU bodies, joints, colours and counters of lattice 128 (60 steps),
+    pyramid 30, pyramid 100 and box rain 200x50 (120 steps, `adapt` every 60) hash identically on
+    `main` and on the branch, twice each, and again in five variants (`vbd`, `primalMode = 'scan'`,
+    `postStabilize` on and off, `splitPasses`; the `vbd` hashes differ from the default ones, so the
+    variants do take effect).
+  - Bench (`pnpm bench2d:gpu`, 10 iterations, M4 Max, GPU idle, interleaved main, branch, main,
+    branch, no waiting for another bench). Wall ms/step, main / branch (two runs each): lattice 128
+    1.00, 1.01 / 1.02, 1.01; lattice 320 4.36, 4.42 / 4.37, 4.35; lattice 512 13.75, 13.74 / 13.92,
+    13.73; pyramid 100 1.47, 1.48 / 1.48, 1.49; pyramid 200 1.75, 1.76 / 1.73, 1.83; wrecking ball
+    2.29, 2.40 / 2.40, 2.31; box rain 900x100 2.54, 2.53 / 2.54, 2.56. Every branch value is inside
+    or within 0.2 ms of `main`'s own two runs (lattice 512 is the widest: 13.74 and 13.75 on main,
+    13.92 and 13.73 on the branch, so the first branch run is 1.3% above and the second equal). GPU
+    `solve` phase, same order: lattice 512 11.86, 11.86 / 12.06, 11.86; pyramid 200 2.10, 2.10 /
+    1.70, 2.03 (the first branch run read lower in every phase, 1.97 ms total against 2.49 on
+    main's first run; unexplained run-to-run variation, not claimed as a gain); box rain 2.23, 2.16 /
+    2.16, 2.16. Contact counts on pyramid 200 and the
+    wrecking ball differ between runs of `main` itself (44963 to 45400; 56864 to 59237), as part 1
+    found. Not measured on the M1 or GTX 1080.
+  Remaining: PR 7 part 3 (`CollisionStage2D`: broadphase, contacts and args layouts, pipelines and
+  groups, and the collision encode).
 - 2026-12-03, D1-3 (STE-3654, [DEFORMABLES_DESIGN](DEFORMABLES_DESIGN.md) §2.3 and its dated
   corrections): two stage contracts gained an opt-in variant, unused by rigid-only solvers (their
   modules, layouts, buffers, uploads and dispatches are unchanged, trace digests untouched).

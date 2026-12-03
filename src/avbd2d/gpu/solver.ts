@@ -16,15 +16,15 @@ import { PAIR_SHIFT } from '../soa/broadphase.ts';
 import { C0, CS, FMAX, FMIN, FRAC, INFO_STRIDE, LAM, P0, P1, P2, PEN, RA, RB, type SoaSolver2D, STICK, STIFF, T_JOINT } from '../soa/solver.ts';
 import {
   argsWGSL, BIG, BODY_FLOATS, C_CLASHES, C_CONTACTS, C_NUM_COLORS, C_OVERFLOW, C_PAIRS, CONTACT_WORDS,
-  COUNTER_WORDS, FLAG_MATCH_NEAREST, FLAG_POST_STABILIZE, FLAG_RESCALE, FLAG_VBD, IA_COLOR, IA_CONSTRAINTS, IA_CONTACTS, IA_PAIRS, IA_PREV, J_ANCHORS, J_C0,
-  J_FMAX, J_FMIN, J_FRAC, J_LAM, J_PARAM, J_PEN, J_STIFF, JOINT_FLOATS, MAX_COLORS, NO_COLOR, PARAM_WORDS, PASS_STRIDE,
+  COUNTER_WORDS, FLAG_MATCH_NEAREST, FLAG_POST_STABILIZE, FLAG_RESCALE, FLAG_VBD, IA_PAIRS, IA_PREV, J_ANCHORS, J_C0,
+  J_FMAX, J_FMIN, J_FRAC, J_LAM, J_PARAM, J_PEN, J_STIFF, JOINT_FLOATS, MAX_COLORS, NO_COLOR, PARAM_WORDS,
   WORKGROUP_SIZE, type GpuCounters, PHASES, type StepProfile,
 } from './layout.ts';
 import { TopologyStage } from '../../core/topology-stage.ts';
 import { bodyBytes } from './buffer-descriptor.ts';
 import { SolverStorage2D } from './solver-storage.ts';
 import { broadphaseWGSL, contactsWGSL } from './wgsl-collision.ts';
-import { solveWGSL } from './wgsl-solve.ts';
+import { SolveStage2D, type SolveInput2D } from './solve-stage.ts';
 import { topologyWGSL } from './wgsl-topology.ts';
 
 const finite = (x: number): number => (x === Infinity ? BIG : x === -Infinity ? -BIG : x);
@@ -85,11 +85,6 @@ export class GpuSolver2D {
   private readonly paramData = new ArrayBuffer(PARAM_WORDS * 4);
   private readonly paramF32 = new Float32Array(this.paramData);
   private readonly paramU32 = new Uint32Array(this.paramData);
-  private passData = new ArrayBuffer(0);
-  private passU32 = new Uint32Array(0);
-  private passF32 = new Float32Array(0);
-  /** The pass-constant bind group's one dynamic offset */
-  private readonly passOffset = new Uint32Array(1);
 
   private cellSize = 1;
   private maxSmallRadius = 0;
@@ -97,17 +92,17 @@ export class GpuSolver2D {
   private noCollideCount = 0;
   private staticsDirty = true;
 
-  private readonly layouts: Record<'broad' | 'contacts' | 'solve' | 'pass' | 'args', GPUBindGroupLayout>;
+  private readonly layouts: Record<'broad' | 'contacts' | 'args', GPUBindGroupLayout>;
   private readonly pipes: Record<string, GPUComputePipeline> = {};
   /** Adjacency, colouring and the colour arguments (../../core/topology-stage.ts). */
   private readonly topo: TopologyStage;
+  /** The warm starts, primal, dual and velocity update (./solve-stage.ts). */
+  private readonly solve: SolveStage2D;
   private groups!: {
     broad: GPUBindGroup;
     contacts: [GPUBindGroup, GPUBindGroup];
-    solve: [GPUBindGroup, GPUBindGroup];
     args: GPUBindGroup;
   };
-  private passGroup: GPUBindGroup | null = null;
 
   // GPU timing with timestamp queries (the storage's, when the device has 'timestamp-query'): a
   // begin/end pair around each phase's compute pass
@@ -131,6 +126,7 @@ export class GpuSolver2D {
 
     this.layouts = this.createLayouts();
     this.topo = new TopologyStage(device, this.storage, { label: 'topology', code: topologyWGSL, argsBeforeScatter: true });
+    this.solve = new SolveStage2D(device, this.storage);
     this.createPipelines();
     this.storage.makeScans();
 
@@ -156,11 +152,6 @@ export class GpuSolver2D {
     return {
       broad: layout('broadphase', [U, R, W, W, W, R, R]),
       contacts: layout('contacts', [U, R, R, W, R, W, W]),
-      solve: layout('solve', [U, W, W, R, W, R, R, R]),
-      pass: d.createBindGroupLayout({
-        label: 'pass',
-        entries: [{ binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: 16 } }],
-      }),
       args: layout('args', [U, R, R, W]),
     };
   }
@@ -175,7 +166,6 @@ export class GpuSolver2D {
     const L = this.layouts;
     make(broadphaseWGSL, [L.broad], ['beginFrame', 'gridCount', 'gridScatter', 'findPairs']);
     make(contactsWGSL, [L.contacts], ['hashInsert', 'narrowphase']);
-    make(solveWGSL, [L.solve, L.pass], ['warmStartJoints', 'warmStartBodies', 'primal', 'primalScan', 'dual', 'refreshStick', 'updateVelocities']);
     make(argsWGSL, [L.args], ['argsPrev', 'argsPairs', 'argsContacts', 'argsColors']);
   }
 
@@ -200,19 +190,16 @@ export class GpuSolver2D {
       d.createBindGroup({ layout, entries: buffers.map((buffer, binding) => ({ binding, resource: { buffer } })) });
     const P = st.paramsBuffer;
     const [c0, c1] = st.contactBuffers;
-    const adj = st.adjBuffer!;
     const broad = group(this.layouts.broad, [P, st.bodyBuffer, st.gridBuffer, st.pairBuffer, st.counterBuffer, st.staticBuffer!, st.jointBuffer]);
     const contacts: [GPUBindGroup, GPUBindGroup] = [
       group(this.layouts.contacts, [P, st.bodyBuffer, st.pairBuffer, c0, c1, st.tableBuffer, st.counterBuffer]),
       group(this.layouts.contacts, [P, st.bodyBuffer, st.pairBuffer, c1, c0, st.tableBuffer, st.counterBuffer]),
     ];
     this.topo.bind([c0, c1]);
+    this.solve.bind([c0, c1]);
     this.groups = {
       broad,
       contacts,
-      solve: [c0, c1].map((c) =>
-        group(this.layouts.solve, [P, st.bodyBuffer, st.jointBuffer, st.infoBuffer, c, adj, st.colorBuffer, st.counterBuffer]),
-      ) as [GPUBindGroup, GPUBindGroup],
       args: group(this.layouts.args, [P, st.counterBuffer, st.colorBuffer, st.argsBuffer]),
     };
   }
@@ -435,44 +422,6 @@ export class GpuSolver2D {
     this.device.queue.writeBuffer(this.storage.paramsBuffer, 0, this.paramData);
   }
 
-  /**
-   * Pass constants: per iteration, one entry per colour (primal), then one for the duals. The
-   * alpha is 1 for the first `ones` iterations and 0 after them with post-stabilization, else
-   * `alpha` throughout.
-   */
-  private writePassConstants(totalIterations: number, postStabilize: boolean, ones: number, alpha: number): void {
-    const perIteration = this.colorCap + 1;
-    const entries = totalIterations * perIteration;
-    if (entries > this.storage.passEntries || !this.passGroup) {
-      this.storage.allocatePass(entries);
-      this.passGroup = this.device.createBindGroup({ layout: this.layouts.pass, entries: [{ binding: 0, resource: { buffer: this.storage.passBuffer!, size: 16 } }] });
-    }
-    const bytes = entries * PASS_STRIDE;
-    if (bytes > this.passData.byteLength) {
-      this.passData = new ArrayBuffer(bytes);
-      this.passU32 = new Uint32Array(this.passData);
-      this.passF32 = new Float32Array(this.passData);
-    }
-    // Every entry uploaded is rewritten, and only its first two words are ever set
-    const u32 = this.passU32;
-    const f32 = this.passF32;
-    for (let it = 0; it < totalIterations; it++) {
-      const a = postStabilize ? (it < ones ? 1 : 0) : alpha;
-      for (let col = 0; col <= this.colorCap; col++) {
-        const w = ((it * perIteration + col) * PASS_STRIDE) / 4;
-        u32[w] = col;
-        f32[w + 1] = a;
-      }
-    }
-    this.device.queue.writeBuffer(this.storage.passBuffer!, 0, this.passData, 0, bytes);
-  }
-
-  /** Bind pass-constant entry `entry` (group 1 at a dynamic offset). */
-  private setPass(pass: GPUComputePassEncoder, entry: number): void {
-    this.passOffset[0] = entry * PASS_STRIDE;
-    pass.setBindGroup(1, this.passGroup!, this.passOffset, 0, 1);
-  }
-
   private run(pass: GPUComputePassEncoder, name: string, group: GPUBindGroup, x: number): void {
     if (x <= 0) return;
     pass.setPipeline(this.pipes[name]);
@@ -491,9 +440,12 @@ export class GpuSolver2D {
     const p = this.params;
     const postStabilize = p.postStabilize && !p.vbd;
     const alpha = p.vbd ? 0 : p.alpha;
-    const totalIterations = p.iterations + (postStabilize ? 1 : 0);
+    const solveInput: SolveInput2D = {
+      parity: this.storage.parity, bodyCount: this.bodyCount, jointCount: this.jointCount, iterations: p.iterations,
+      colorCap: this.colorCap, alpha, postStabilize, primalScan: this.primalMode === 'scan',
+    };
     this.writeParams(alpha, postStabilize);
-    this.writePassConstants(totalIterations, postStabilize, p.iterations, alpha);
+    this.solve.writePassConstants(solveInput);
 
     const cur = this.storage.parity;
     const cap = this.bodyCapacity;
@@ -543,38 +495,7 @@ export class GpuSolver2D {
 
     // Solve
     beginPhase();
-    const perIteration = this.colorCap + 1;
-    pass.setBindGroup(0, G.solve[cur]);
-    this.setPass(pass, 0);
-    if (J > 0) {
-      pass.setPipeline(this.pipes.warmStartJoints);
-      pass.dispatchWorkgroups(groups(J));
-    }
-    pass.setPipeline(this.pipes.warmStartBodies);
-    pass.dispatchWorkgroups(groups(N));
-    for (let it = 0; it < totalIterations; it++) {
-      const scan = this.primalMode === 'scan';
-      pass.setPipeline(scan ? this.pipes.primalScan : this.pipes.primal);
-      for (let col = 0; col < this.colorCap; col++) {
-        this.setPass(pass, it * perIteration + col);
-        if (scan) pass.dispatchWorkgroups(groups(N));
-        else pass.dispatchWorkgroupsIndirect(this.storage.argsBuffer, (IA_COLOR + 3 * col) * 4);
-      }
-      if (it < p.iterations) {
-        // One dual pass over joints and contacts together
-        this.setPass(pass, it * perIteration + this.colorCap);
-        pass.setPipeline(this.pipes.dual);
-        pass.dispatchWorkgroupsIndirect(this.storage.argsBuffer, IA_CONSTRAINTS * 4);
-      }
-      if (it === p.iterations - 1) {
-        pass.setPipeline(this.pipes.updateVelocities);
-        pass.dispatchWorkgroups(groups(N));
-      }
-    }
-    if (postStabilize) {
-      pass.setPipeline(this.pipes.refreshStick);
-      pass.dispatchWorkgroupsIndirect(this.storage.argsBuffer, IA_CONTACTS * 4);
-    }
+    this.solve.encode(pass, solveInput);
     pass.end();
 
     const stamps = 2 * PHASES.length;
