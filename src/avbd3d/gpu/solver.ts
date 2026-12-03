@@ -1866,7 +1866,6 @@ ${particleArgs}    ` }),
 
   private writeParams(reuseManifolds = false, witnessChanged = false): void {
     const p = this.params;
-    if (p.deepestBoxWitness && this.collision.customContacts) throw new Error('deepestBoxWitness requires built-in contact shaders');
     if (!Number.isFinite(Math.fround(p.contactMargin)) || p.contactMargin < 0) throw new Error('Invalid contactMargin');
     const cap = this.bodyCapacity;
     const f = this.paramF32;
@@ -1984,6 +1983,8 @@ ${particleArgs}    ` }),
     }
     this.collisionBackend?.prepare(this);
     const witnessChanged = this.params.deepestBoxWitness !== this.previousDeepestBoxWitness;
+    // The witness is its own narrowphase module: made on the first enable, refused over custom contacts
+    if (witnessChanged) this.collision.useBoxWitness(this.params.deepestBoxWitness);
     // An SDF backend writes its own contacts each step; manifold reuse applies to the built-in narrowphase.
     const reuseManifolds = !witnessChanged && !this.sensorProof && !this.nativeSensors && !this.collisionBackend && !!options.reuseManifolds && this.manifoldsValid && this.collision.hasReuseManifolds;
     if (this.radiiDirty || this.noCollideTable.dirty) this.uploadStatics();

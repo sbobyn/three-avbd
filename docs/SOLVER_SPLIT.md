@@ -719,5 +719,7 @@ Approved 2026-12-03 by the project owner: every decision as recommended.
   unchanged as host code, but `makeTopologyWGSL(…, particleHistogram)` gives a particle solver a
   rigid-first histogram so the colour starts (what `primal` reads) cover rigid bodies only.
 - 2026-12-03, PR #70 (STE-3649) updated onto the stage structure: the witness takes Params flag
-  bit 7 (listed in `PARAMS_FLAG_BITS_3D`, the table above that said bit 7 was unreserved is the
-  state before this update); see [BOX_DEPTH_WITNESS_2026-11-03.md](BOX_DEPTH_WITNESS_2026-11-03.md).
+  bit 7 (listed in `PARAMS_FLAG_BITS_3D`; the line above saying bit 7 was unreserved is the state
+  before this update) and is a separate contacts module made by `CollisionStage3D.useBoxWitness`, so
+  the default modules' text and the pinned hashes are unchanged; see
+  [BOX_DEPTH_WITNESS_2026-11-03.md](BOX_DEPTH_WITNESS_2026-11-03.md).

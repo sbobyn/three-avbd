@@ -8,7 +8,7 @@
 //   warm-started from last step's point with the same feature in the same pair, found
 //   through a hash table of last step's pairs.
 
-import { BODY_LIFECYCLE_WGSL, BOX_DEPTH_WITNESS_FEATURE, FLAG_DEEPEST_BOX_WITNESS, PRELUDE_3D, REUSE_ANG_TOL, REUSE_LIN_TOL } from './layout.ts';
+import { BODY_LIFECYCLE_WGSL, BOX_DEPTH_WITNESS_FEATURE, PRELUDE_3D, REUSE_ANG_TOL, REUSE_LIN_TOL } from './layout.ts';
 import { HULL_WGSL } from './wgsl-hull.ts';
 
 /**
@@ -327,10 +327,9 @@ fn findFixedLarge(@builtin(global_invocation_id) gid: vec3u) {
  * The contacts module; with `hulls`, it also binds the hull buffer (binding 9) and collides hull
  * shapes (./wgsl-hull.ts). Without, hull bodies are written as boxes (GpuSolver3D).
  */
-const makeContactsTemplate = (hulls: boolean, sensorProof: boolean): string => /* wgsl */ `
-${PRELUDE_3D}
-const FLAG_DEEPEST_BOX_WITNESS = ${FLAG_DEEPEST_BOX_WITNESS}u;
-const BOX_DEPTH_WITNESS_FEATURE = ${BOX_DEPTH_WITNESS_FEATURE}u;
+const makeContactsTemplate = (hulls: boolean, sensorProof: boolean, witness = false): string => /* wgsl */ `
+${PRELUDE_3D}${witness ? `
+const BOX_DEPTH_WITNESS_FEATURE = ${BOX_DEPTH_WITNESS_FEATURE}u;` : ''}
 
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var<storage, read> bodies: array<Body>;
@@ -543,16 +542,14 @@ fn faceManifold(A: Box, B: Box, refIsA: bool, refAxis: u32, nAB: vec3f) -> Found
     let onRef = p - rn * dist;
     addFound(&found, select(p, onRef, refIsA), select(onRef, p, refIsA), prefix | i);
   }
-  if (found.count == 0u) { addFound(&found, support(A, nAB), support(B, -nAB), prefix); }
-  if ((params.flags & FLAG_DEEPEST_BOX_WITNESS) != 0u) {
-    var deepest = 0u;
-    for (var index = 1u; index < found.count; index++) {
-      if (dot(nAB, found.xA[index] - found.xB[index]) > dot(nAB, found.xA[deepest] - found.xB[deepest])) {
-        deepest = index;
-      }
+  if (found.count == 0u) { addFound(&found, support(A, nAB), support(B, -nAB), prefix); }${witness ? `
+  var deepest = 0u;
+  for (var index = 1u; index < found.count; index++) {
+    if (dot(nAB, found.xA[index] - found.xB[index]) > dot(nAB, found.xA[deepest] - found.xB[deepest])) {
+      deepest = index;
     }
-    found.feature[deepest] |= BOX_DEPTH_WITNESS_FEATURE;
   }
+  found.feature[deepest] |= BOX_DEPTH_WITNESS_FEATURE;` : ''}
   return found;
 }
 
@@ -882,10 +879,9 @@ fn narrowphase(@builtin(global_invocation_id) gid: vec3u) {
       lam = prev.lam;
       stick = prev.key & STICK_BIT;
       // Static friction last step: keep the old anchors. Not for spheres: their contact point
-      // moves over both surfaces as they roll, and pinned anchors would rotate away with them
-      let depthWitness = (params.flags & FLAG_DEEPEST_BOX_WITNESS) != 0u && !isHull(a) && !isHull(b) &&
-        (found.feature[i] & BOX_DEPTH_WITNESS_FEATURE) != 0u;
-      if (stick != 0u && !anySphere && !depthWitness) {
+      // moves over both surfaces as they roll, and pinned anchors would rotate away with them${witness ? `
+      let depthWitness = !isHull(a) && !isHull(b) && (found.feature[i] & BOX_DEPTH_WITNESS_FEATURE) != 0u;` : ''}
+      if (stick != 0u && !anySphere${witness ? ' && !depthWitness' : ''}) {
         rA = prev.rA;
         rB = prev.rB;
       }
@@ -909,6 +905,13 @@ export const makeContactsWGSL = (hulls: boolean): string => makeContactsTemplate
 
 export const contactsWGSL = makeContactsWGSL(false);
 export const contactsHullWGSL = makeContactsWGSL(true);
+
+/**
+ * The contacts module with the opt-in deepest-box witness compiled in (GpuParams3D.deepestBoxWitness,
+ * STE-3649), with or without the hull narrowphase and the sensor preparation's contact key. Only
+ * its `narrowphase` entry differs from the plain module's; the plain modules above carry none of it.
+ */
+export const makeBoxWitnessContactsWGSL = (hulls: boolean, sensors: boolean): string => makeContactsTemplate(hulls, sensors, true);
 
 /** @internal Experimental standard-contact proof only; bit26 is occupied in SDF. */
 export const sensorProofContactsWGSL = makeContactsTemplate(false, true);

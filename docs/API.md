@@ -851,6 +851,8 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
   protects the deepest fresh box-face contact from retained sticking-anchor replacement.
   Built-in contact shaders only; does not add contacts or change the reference solver.
   Takes Params flag bit 7 (`PARAMS_FLAG_BITS_3D`; no descriptor version change, the bit is additive).
+  Compiled as a separate contacts module on the first enable (`CollisionStage3D.useBoxWitness`, 2026-12-03);
+  the default modules' text is unchanged.
   See [bounded reproduction and limitations](BOX_DEPTH_WITNESS_2026-11-03.md).
 - **`maxBodies`**: the body buffer's fixed size (160 bytes a body). Adds past it return `null`;
   disabled bodies still hold slots, and every step traverses up to the highest slot used, so size
