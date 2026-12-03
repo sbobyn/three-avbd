@@ -30,7 +30,7 @@ export const trialSets: Record<string, TrialDef[]> = {
   ],
   /**
    * CPU only. The 20 runs of docs/data/settling-h1-2026-11-02.json, in its order (RAPIER_COMPARISON.md,
-   * H1). The two 10k-body Rapier runs take most of the time (tens of minutes in all).
+   * H1). All 20 take about 6 minutes on the M4 Max dev machine (measured 2026-12-03).
    */
   'settling-h1': [
     ...settlingRuns('ref', 'sphere-pile-100', 600), ...settlingRuns('ref-sdf', 'sphere-pile-100', 600), ...settlingRuns('rapier', 'sphere-pile-100', 600),
