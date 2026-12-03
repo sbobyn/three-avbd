@@ -8,11 +8,12 @@ import { Solver as Solver2D } from '../avbd2d/ref/solver.ts';
 import { B_ANGVEL, B_POS, B_ROT, B_VEL, BODY_FLOATS } from '../avbd3d/gpu/layout.ts';
 import { Raycaster, type Ray } from '../avbd3d/gpu/raycast.ts';
 import { GpuSolver3D } from '../avbd3d/gpu/solver.ts';
+import { Joint } from '../avbd3d/ref/forces.ts';
 import { Solver as Solver3D } from '../avbd3d/ref/solver.ts';
 import { ContactWatch } from '../lib/contacts.ts';
 import { toReference2D } from '../scene/reference2d.ts';
-import { spawnInto3D, toReference3D, toSdfReference3D } from '../scene/reference3d.ts';
-import { initialBodyCount, type SceneSpec, type SceneSpec3D } from '../scene/spec.ts';
+import { addBodyInto3D, spawnInto3D, toReference3D, toSdfReference3D } from '../scene/reference3d.ts';
+import { initialBodyCount, type BodySpec3D, type SceneSpec, type SceneSpec3D, type Vec3 } from '../scene/spec.ts';
 
 /** What every backend takes; each also reads the extra settings its own documentation names. */
 export type BackendSettings = { dt: number; iterations: number } & Record<string, number | boolean>;
@@ -22,6 +23,20 @@ export interface BackendHost {
   device?: GPUDevice;
   /** A body buffer the host allocated (to draw from it with no copy); a GPU backend then uses it. */
   bodyBuffer?: GPUBuffer;
+}
+
+/**
+ * Changes to a running 3D scene, for a viewer (the interaction helper, ./interaction.ts). Bodies
+ * added here and the spec's spawned bodies are listed in `snapshot` in the order they came to
+ * exist, so once a body is added, later spawns no longer sit at their spec index.
+ */
+export interface Commands3D {
+  /** Add `body` now (a hull's `hull` indexes the spec's hulls). Its index in `snapshot`, or null if it did not fit. */
+  addBody(body: BodySpec3D): number | null;
+  /** A soft pull on body `body` from world point `target` to its local point `local`: linear stiffness, free rotation. Returns a handle. */
+  pull(body: number, local: Vec3, target: Vec3, stiffness: number): number;
+  movePull(handle: number, target: Vec3): void;
+  release(handle: number): void;
 }
 
 export interface Backend {
@@ -47,6 +62,8 @@ export interface Backend {
     raycast?(rays: Ray[]): Promise<(number | null)[]>;
     /** GPU backends: the body-buffer slot of each of the spec's starting bodies. */
     bodySlots?: number[];
+    /** 3D AVBD backends: add bodies and pulls while running. */
+    commands?: Commands3D;
   };
   /** Release everything it created. */
   dispose(): void;
@@ -87,6 +104,8 @@ export const avbdReference3D: BackendFactory = {
     solver.dt = settings.dt;
     solver.iterations = settings.iterations;
     let step = 0;
+    const pulls = new Map<number, Joint>();
+    let nextPull = 0;
     return {
       settings: { dt: solver.dt, iterations: solver.iterations, alpha: solver.alpha, betaLin: solver.betaLin, betaAng: solver.betaAng, gamma: solver.gamma, sdf: sdf ? { ...sdf.params } : null },
       stateSize: 13,
@@ -97,7 +116,25 @@ export const avbdReference3D: BackendFactory = {
       },
       complete: async () => {},
       snapshot: async () => state3D(solver),
-      capabilities: {},
+      capabilities: {
+        commands: {
+          addBody(body) {
+            addBodyInto3D(spec, body, solver);
+            return solver.bodies.length - 1;
+          },
+          pull(body, local, target, stiffness) {
+            const b = solver.bodies[body];
+            if (!b) throw new Error(`${avbdReference3D.id}: no body ${body}`);
+            pulls.set(nextPull, new Joint(solver, null, b, target, local, stiffness, 0));
+            return nextPull++;
+          },
+          movePull: (handle, target) => pulls.get(handle)?.rA.set(target),
+          release(handle) {
+            pulls.get(handle)?.destroy();
+            pulls.delete(handle);
+          },
+        },
+      },
       dispose() {
         sdf?.dispose();
         solver.clear();
@@ -135,8 +172,9 @@ export const avbdReference2D: BackendFactory = {
 };
 
 /**
- * The 3D GPU solver. Extra settings: `margin` (contact margin, m), `startAtRest`. Storage is
- * sized up front from the body count and never adapted, so a run repeats exactly on a device.
+ * The 3D GPU solver. Extra settings: `margin` (contact margin, m), `startAtRest`, `headroom`
+ * (room for that many bodies added through `commands`; default 0). Storage is sized up front
+ * from the body count and never adapted, so a run repeats exactly on a device.
  */
 export const avbdGpu3D: BackendFactory = {
   id: 'avbd-gpu-3d', dimension: '3d', needsDevice: true,
@@ -150,21 +188,24 @@ export const avbdGpu3D: BackendFactory = {
     ref.dt = settings.dt;
     ref.iterations = settings.iterations;
     const n = spec.bodies.length, initial = initialBodyCount(spec);
+    const headroom = settings.headroom ?? 0;
+    if (typeof headroom !== 'number' || !Number.isInteger(headroom) || headroom < 0) throw new Error(`${this.id}: headroom must be a whole number of bodies`);
     const capacity = { contacts: n * 32, manifolds: n * 8, pairs: n * 32, colors: 32 };
-    const solver = new GpuSolver3D(device, ref, { bodyCapacity: n, capacity, bodyBuffer: host?.bodyBuffer });
+    const solver = new GpuSolver3D(device, ref, { bodyCapacity: n + headroom, capacity, bodyBuffer: host?.bodyBuffer });
     if (typeof settings.margin === 'number') solver.params.contactMargin = settings.margin;
     if (typeof settings.startAtRest === 'boolean') solver.params.startAtRest = settings.startAtRest;
-    // Where each of the spec's bodies sits in the body buffer: the solver sorts the starting
-    // bodies spatially and appends spawned ones in order
-    const slot = new Int32Array(n);
-    for (let i = 0; i < n; i++) slot[i] = i < initial ? solver.gpuIndex(i) : i;
+    // Where each body sits in the body buffer: the solver sorts the starting bodies spatially
+    // and appends the rest (spawned or added) in the order they come
+    const slot = new Int32Array(initial);
+    for (let i = 0; i < initial; i++) slot[i] = solver.gpuIndex(i);
+    const slotOf = (i: number) => (i < initial ? slot[i] : i);
     const scratch = new Solver3D();
     let step = 0;
     let raycaster: Raycaster | undefined;
     let watch: ContactWatch | undefined;
-    const starting = Array.from(slot.subarray(0, initial));
+    const starting = Array.from(slot);
     return {
-      settings: { params: { ...solver.params }, capacity, adapt: false },
+      settings: { params: { ...solver.params }, capacity, adapt: false, ...(headroom ? { headroom } : {}) },
       stateSize: 13,
       get bodyCount() { return solver.bodyCount; },
       step() {
@@ -181,7 +222,7 @@ export const avbdGpu3D: BackendFactory = {
         const raw = await solver.readBodies(), count = solver.bodyCount;
         const out = new Float64Array(count * 13);
         for (let i = 0; i < count; i++) {
-          const o = slot[i] * BODY_FLOATS;
+          const o = slotOf(i) * BODY_FLOATS;
           out.set(raw.subarray(o + B_POS, o + B_POS + 3), i * 13);
           out.set(raw.subarray(o + B_ROT, o + B_ROT + 4), i * 13 + 3);
           out.set(raw.subarray(o + B_VEL, o + B_VEL + 3), i * 13 + 7);
@@ -210,6 +251,20 @@ export const avbdGpu3D: BackendFactory = {
           return (await raycaster.cast(solver.bodyBuffer, solver.hullStorage, solver.filterStorage, solver.bodyCount, rays)).map((hit) => hit?.distance ?? null);
         },
         bodySlots: starting,
+        commands: {
+          addBody(body) {
+            addBodyInto3D(spec, body, scratch);
+            const at = solver.addBodies(scratch.bodies);
+            scratch.clear();
+            return at < 0 ? null : at;
+          },
+          pull(body, local, target, stiffness) {
+            if (!(body >= 0 && body < solver.bodyCount)) throw new Error(`${avbdGpu3D.id}: no body ${body}`);
+            return solver.appendJoint(-1, slotOf(body), target, local, stiffness, 0);
+          },
+          movePull: (handle, target) => solver.setWorldAnchor(handle, target),
+          release: (handle) => solver.disableConstraint(handle),
+        },
       },
       dispose() {
         watch?.destroy();
