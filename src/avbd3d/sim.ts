@@ -1,16 +1,23 @@
 // A common face over the 3D solvers (CPU reference, WebGPU in ./gpu) so the app and tests can
 // drive either, and the scene registry: the demo's scenes plus the GPU-only showcase scenes.
+// Both sims load a scene from its spec and looks (sceneData3D), and are picked, dragged and shot
+// through the shared helper (../interaction/interaction3d.ts), which they serve as Interactive3D.
 
 import { type CameraView, gpuScenes3D, hangingRope, type Scene3D, type SceneOptions } from './bench-scenes.ts';
 import { starryNight } from './painting.ts';
 import { monaLisaTower } from './tower.ts';
 import { CUSTOM_3D } from './custom.ts';
-import { Rigid } from './ref/body.ts';
+import { referenceCommands3D } from '../interaction/commands3d.ts';
+import { SNAPSHOT_LAYOUT, type Commands3D, type Interactive3D, type Pickable3D } from '../interaction/interaction3d.ts';
+import { specFromSolver3D, spawnInto3D, toReference3D } from '../scene/reference3d.ts';
+import type { SceneSpec3D } from '../scene/spec.ts';
+import { applyLooks, looksFromSolver, type SceneLooks3D } from './looks.ts';
 import { Joint, Spring } from './ref/forces.ts';
 import { Manifold } from './ref/manifold.ts';
 import { addScaled3, lengthSq, transform, vec3 } from './ref/math.ts';
 import { scenes } from './ref/scenes.ts';
 import { Solver, type SolverParams } from './ref/solver.ts';
+import { isSphere } from './shapes.ts';
 import { addLabel, clothsOf, cutsOf, labelsOf, type RopeStyle, ropesOf, setVisual, type Visual, visualOf } from './visuals.ts';
 
 export interface SimStats3D {
@@ -20,14 +27,6 @@ export interface SimStats3D {
   maxJointError: number;
   /** How far the most bent joint has bent (rad): the turn from the rest a plastic joint started with to the one it holds now. */
   maxBend: number;
-}
-
-export interface PickResult3D {
-  body: number;
-  /** Hit point in the body's local frame. */
-  local: [number, number, number];
-  /** Distance along the (unit) ray. */
-  t: number;
 }
 
 /** A rope through a chain of bodies (for drawing). */
@@ -53,7 +52,11 @@ export interface SpringView3D {
 /** Paint of shot cannonballs. */
 export const CANNONBALL: Visual = { color: 0x3a3d42 };
 
-export interface Sim3D {
+/**
+ * What the playground drives and draws. Picking, dragging and shooting go through
+ * Interaction3D over the sim (it is the helper's Interactive3D).
+ */
+export interface Sim3D extends Interactive3D {
   readonly label: string;
   readonly params: SolverParams;
   readonly bodyCount: number;
@@ -63,12 +66,14 @@ export interface Sim3D {
   orientation(i: number): ArrayLike<number>;
   size(i: number): ArrayLike<number>;
   isDynamic(i: number): boolean;
-  /** Spheres exist on the GPU solver only (../shapes.ts); everything else is a box. */
-  isSphere?(i: number): boolean;
+  /** Drawn as a sphere (the CPU reference collides a sphere as its bounding cube: ./shapes.ts). */
+  isSphere(i: number): boolean;
   /** Level (unrotated) as built: a static slab that is can be the floor (a ramp can't). */
   isLevel(i: number): boolean;
   /** How the scene asked for body `i` to be drawn (./visuals.ts). */
   visual(i: number): Visual | undefined;
+  /** Draw body `i` as `visual` from now on (a cannonball just shot). */
+  setVisual(i: number, visual: Visual): void;
   springs(): SpringView3D[];
   /** Cloth sheets: grids of body indices. */
   cloths(): number[][][];
@@ -77,31 +82,27 @@ export interface Sim3D {
   stats(): SimStats3D;
   /** Cut loose the joints the scene offers for it (visuals.ts addCut): a weight taken off its beam. */
   cut(): void;
-  /** Ray-cast the dynamic bodies; `dir` must be unit length. */
-  pick(origin: ArrayLike<number>, dir: ArrayLike<number>): PickResult3D | null;
-  addBox(size: ArrayLike<number>, density: number, friction: number, position: ArrayLike<number>, velocity: ArrayLike<number>): void;
-  /** A cannonball: a sphere where the solver has them, else a box as wide. */
-  /** A cannonball of `mass` kg. */
-  addBall(radius: number, mass: number, friction: number, position: ArrayLike<number>, velocity: ArrayLike<number>): void;
-  /** Mouse drag: a soft world joint from `target` to the body-local point `local`. */
-  startDrag(body: number, local: ArrayLike<number>, target: ArrayLike<number>): void;
-  moveDrag(target: ArrayLike<number>): void;
-  endDrag(): void;
-  readonly dragBody: number;
   /** World-space segments (6 numbers each) for joints/springs, and contact points (3 each). */
   debugGeometry(lines: number[], points: number[]): void;
 }
 
-/** The demo's mouse spring: stiff linear rows, free rotation. */
-export const DRAG_STIFFNESS = 5000;
+/** A scene with no bodies: for a sim made straight from a solver (tests), which spawns nothing. */
+const NO_SPEC: SceneSpec3D = { version: 1, dimension: '3d', name: '', seed: null, up: 'z', gravity: 0, hulls: [], bodies: [], constraints: [] };
 
 export class RefSim3D implements Sim3D {
   readonly label = 'Reference (CPU)';
   readonly solver: Solver;
-  private drag: Joint | null = null;
+  /** The scene it was loaded from: its spawns, and the hulls bodies added later may name. */
+  readonly spec: SceneSpec3D;
+  readonly commands: Commands3D;
+  readonly poseLayout = SNAPSHOT_LAYOUT;
+  private steps = 0;
+  private state = new Float64Array(0);
 
-  constructor(solver: Solver) {
+  constructor(solver: Solver, spec: SceneSpec3D = NO_SPEC) {
     this.solver = solver;
+    this.spec = spec;
+    this.commands = referenceCommands3D(spec, solver);
   }
 
   get params(): SolverParams {
@@ -110,11 +111,22 @@ export class RefSim3D implements Sim3D {
   get bodyCount(): number {
     return this.solver.bodies.length;
   }
-  get dragBody(): number {
-    return this.drag ? this.solver.bodies.indexOf(this.drag.bodyB) : -1;
-  }
   step(): void {
+    spawnInto3D(this.spec, this.steps++, this.solver);
     this.solver.step();
+  }
+  /** The current poses, 13 numbers per body (only position and rotation are filled). */
+  poses(): Float64Array {
+    const bodies = this.solver.bodies;
+    if (this.state.length !== bodies.length * 13) this.state = new Float64Array(bodies.length * 13);
+    for (let i = 0; i < bodies.length; i++) {
+      this.state.set(bodies[i].positionLin, i * 13);
+      this.state.set(bodies[i].positionAng, i * 13 + 3);
+    }
+    return this.state;
+  }
+  pickables(): readonly Pickable3D[] {
+    return this.solver.bodies;
   }
   position(i: number): ArrayLike<number> {
     return this.solver.bodies[i].positionLin;
@@ -128,11 +140,17 @@ export class RefSim3D implements Sim3D {
   isDynamic(i: number): boolean {
     return this.solver.bodies[i].mass > 0;
   }
+  isSphere(i: number): boolean {
+    return isSphere(this.solver.bodies[i]);
+  }
   isLevel(i: number): boolean {
     return Math.abs(this.solver.bodies[i].positionAng[3]) > 0.9999;
   }
   visual(i: number): Visual | undefined {
     return visualOf(this.solver.bodies[i]);
+  }
+  setVisual(i: number, visual: Visual): void {
+    setVisual(this.solver.bodies[i], visual);
   }
   springs(): SpringView3D[] {
     const index = new Map(this.solver.bodies.map((b, i) => [b, i]));
@@ -160,7 +178,8 @@ export class RefSim3D implements Sim3D {
     for (const f of this.solver.forces) {
       if (f instanceof Joint) {
         joints++;
-        if (f !== this.drag && f.stiffnessLin === Infinity) maxJointError = Math.max(maxJointError, Math.sqrt(lengthSq(f.evaluateLin(c))));
+        // Hard joints only (a drag's pull is soft)
+        if (f.stiffnessLin === Infinity) maxJointError = Math.max(maxJointError, Math.sqrt(lengthSq(f.evaluateLin(c))));
         maxBend = Math.max(maxBend, f.bend);
       } else if (f instanceof Manifold) contacts += f.numContacts;
     }
@@ -175,32 +194,6 @@ export class RefSim3D implements Sim3D {
 
   cut(): void {
     for (const joint of cutsOf(this.solver)) joint.destroy();
-  }
-
-  pick(origin: ArrayLike<number>, dir: ArrayLike<number>): PickResult3D | null {
-    const hit = this.solver.pick(origin, dir);
-    return hit ? { body: this.solver.bodies.indexOf(hit.body), local: [hit.local[0], hit.local[1], hit.local[2]], t: hit.t } : null;
-  }
-
-  addBox(size: ArrayLike<number>, density: number, friction: number, position: ArrayLike<number>, velocity: ArrayLike<number>): void {
-    new Rigid(this.solver, size, density, friction, position, velocity);
-  }
-  addBall(radius: number, mass: number, friction: number, position: ArrayLike<number>, velocity: ArrayLike<number>): void {
-    // The reference has boxes only
-    const d = 2 * radius;
-    setVisual(new Rigid(this.solver, [d, d, d], mass / d ** 3, friction, position, velocity), CANNONBALL);
-  }
-
-  startDrag(body: number, local: ArrayLike<number>, target: ArrayLike<number>): void {
-    this.endDrag();
-    this.drag = new Joint(this.solver, null, this.solver.bodies[body], target, local, DRAG_STIFFNESS, 0);
-  }
-  moveDrag(target: ArrayLike<number>): void {
-    this.drag?.rA.set([target[0], target[1], target[2]]);
-  }
-  endDrag(): void {
-    this.drag?.destroy();
-    this.drag = null;
   }
 
   debugGeometry(lines: number[], points: number[]): void {
@@ -288,13 +281,34 @@ export const sceneByName3D = (name: string): Scene3D => {
   return scene;
 };
 
-export function createSim3D(scene: string, params: Partial<SolverParams> = {}, options?: SceneOptions): Sim3D {
+/** A scene as data: what is simulated, and how the playground draws it (keyed by body index). */
+export interface SceneData3D {
+  spec: SceneSpec3D;
+  looks: SceneLooks3D;
+}
+
+/** Scene `name` at `options` over its defaults, built once: its spec and its looks. */
+export function sceneData3D(name: string, options?: SceneOptions): SceneData3D {
+  const scene = sceneByName3D(name), all = { ...scene.options, ...options };
+  const solver = new Solver();
+  scene.build(solver, all);
+  return { spec: specFromSolver3D(solver, scene.name, null, scene.emitter?.(all)), looks: looksFromSolver(solver) };
+}
+
+/** A reference solver loaded with `data`'s scene and tagged with its looks. */
+export function loadReference3D(data: SceneData3D): Solver {
+  const solver = toReference3D(data.spec);
+  applyLooks(data.looks, solver);
+  return solver;
+}
+
+/** The CPU reference sim of scene `scene` (from `data`, if already made by sceneData3D at `options`). */
+export function createSim3D(scene: string, params: Partial<SolverParams> = {}, options?: SceneOptions, data: SceneData3D = sceneData3D(scene, options)): RefSim3D {
   const def = sceneByName3D(scene);
   if (def.gpuOnly) throw new Error(`${scene} needs the WebGPU solver`);
-  const solver = new Solver();
-  def.build(solver, options);
+  const solver = loadReference3D(data);
   Object.assign(solver, params);
-  return new RefSim3D(solver);
+  return new RefSim3D(solver, data.spec);
 }
 
 /** Point `distance` along a ray. */

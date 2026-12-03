@@ -4,12 +4,14 @@
 
 import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { buildScene3D, createGpuSim3D, GpuSim3D, NO_PAINT } from '../avbd3d/gpu/sim.ts';
+import { createGpuSim3D, GpuSim3D, NO_PAINT } from '../avbd3d/gpu/sim.ts';
 import { B_POS, B_SIZE, BODY_FLOATS } from '../avbd3d/gpu/layout.ts';
 import { gpuParams3D, PHASES, REF_UP } from '../avbd3d/gpu/solver.ts';
 import { DEFAULT_SCENE } from '../avbd3d/ref/scenes.ts';
 import { allScenes2D } from '../avbd2d/sim.ts';
-import { allScenes3D, along, createSim3D, type Sim3D, sceneByName3D } from '../avbd3d/sim.ts';
+import { allScenes3D, along, CANNONBALL as CANNONBALL_LOOK, createSim3D, type SceneData3D, sceneData3D, type Sim3D, sceneByName3D } from '../avbd3d/sim.ts';
+import { ball, Interaction3D } from '../interaction/interaction3d.ts';
+import { initialBodyCount } from '../scene/spec.ts';
 import { CUSTOM_3D } from '../avbd3d/custom.ts';
 import { BuildProgress } from '../ui/build-progress.ts';
 import { Controls, ICONS, openRepo } from '../ui/controls.ts';
@@ -201,25 +203,27 @@ async function buildSim(stillWanted: () => boolean): Promise<Sim3D | null> {
   renderer.setDecor([]);
   await progress.stage('build', `Building ${expected.toLocaleString('en')} bodies…`, device ? 0.1 : 0.85, expected);
   if (!stillWanted()) return null;
+  // The scene as data (its spec and looks), built once for the picture run and the sim
+  const data = sceneData3D(state.scene, sceneOptions());
   if (!device) {
     freeSim();
     renderer.detachGpuBodies();
-    return createSim3D(state.scene, params, sceneOptions());
+    return createSim3D(state.scene, params, sceneOptions(), data);
   }
   // A picture scene runs once off screen first, to colour its bodies (painting.ts)
   const picture = sceneByName3D(state.scene).picture;
   let composed: Composed | null = null;
   if (picture) {
     const key = JSON.stringify([state.scene, sceneOptions(), params]);
-    composed = pictures.get(key) ?? (await composePicture(device, picture, stillWanted));
+    composed = pictures.get(key) ?? (await composePicture(device, picture, data, stillWanted));
     if (!composed || !stillWanted()) return null;
     pictures.set(key, composed);
   }
-  const ref = buildScene3D(state.scene, sceneOptions());
-  await progress.stage('solver', `Setting up the GPU solver for ${ref.bodies.length.toLocaleString('en')} bodies…`, 0.9, ref.bodies.length);
+  const bodies = initialBodyCount(data.spec);
+  await progress.stage('solver', `Setting up the GPU solver for ${bodies.toLocaleString('en')} bodies…`, 0.9, bodies);
   if (!stillWanted()) return null;
   freeSim();
-  const next = createGpuSim3D(device, state.scene, params, (n) => renderer.attachGpuBodies(n), sceneOptions(), ref);
+  const next = createGpuSim3D(device, state.scene, params, (n) => renderer.attachGpuBodies(n), sceneOptions(), data);
   if (picture && composed) {
     next.setPaint(composed.paint, composed.from);
     renderer.setDecor(picture.frame(sceneOptions()));
@@ -240,10 +244,10 @@ const pictures = new Map<string, Composed>();
  * time, so the page and the bar stay live), then colour each emitted body from the image at
  * the spot it came to rest. The scene is deterministic, so the run shown next ends the same.
  */
-async function composePicture(device: GPUDevice, picture: Picture3D, stillWanted: () => boolean): Promise<Composed | null> {
+async function composePicture(device: GPUDevice, picture: Picture3D, data: SceneData3D, stillWanted: () => boolean): Promise<Composed | null> {
   const options = sceneOptions();
   const image = loadPixels(picture.url);
-  const off = createGpuSim3D(device, state.scene, params, undefined, options);
+  const off = createGpuSim3D(device, state.scene, params, undefined, options, data);
   off.readbackEvery = Number.MAX_SAFE_INTEGER;
   const total = picture.steps(options);
   try {
@@ -323,6 +327,8 @@ const REFLECT_UP_TO = 30_000;
 
 /** Built by the first loadScene() at the bottom. */
 let sim!: Sim3D;
+/** Picking, dragging and shooting in `sim`. */
+let interaction: Interaction3D | null = null;
 
 let pendingLoad = 0;
 const progress = new BuildProgress('3d');
@@ -339,6 +345,7 @@ async function loadScene(reset = true): Promise<void> {
   const next = await buildSim(stillWanted);
   if (!next) return;
   sim = next;
+  interaction = new Interaction3D(sim);
   {
     ui.setScene(state.scene);
     ui.refresh();
@@ -536,7 +543,7 @@ function mouseRay(e: PointerEvent): THREE.Ray {
 const arr = (v: THREE.Vector3): [number, number, number] => [v.x, v.y, v.z];
 
 function endDrag(): void {
-  if (sim) sim.endDrag();
+  interaction?.release();
   drag = null;
   controls.enabled = true;
   canvas.style.cursor = '';
@@ -551,7 +558,7 @@ function updateHover(now: number): void {
   // Picking walks every body on the CPU: less often in big scenes
   if (hoverRay && now - hoverPicked < (sim.bodyCount > 50_000 ? 150 : 50)) return;
   hoverPicked = now;
-  const hit = hoverRay ? sim.pick(arr(hoverRay.origin), arr(hoverRay.direction)) : null;
+  const hit = hoverRay && interaction ? interaction.pick(arr(hoverRay.origin), arr(hoverRay.direction)) : null;
   renderer.hovered = hit ? hit.body : -1;
   canvas.style.cursor = hit ? 'grab' : '';
 }
@@ -568,7 +575,8 @@ function shootBall(dir?: THREE.Vector3): void {
   lastShot = now;
   const forward = dir ?? controls.target.clone().sub(camera.position).normalize();
   const position = camera.position.clone().addScaledVector(forward, 2 + state.ballRadius);
-  sim.addBall(state.ballRadius, state.ballMass, 0.5, arr(position), arr(forward.clone().multiplyScalar(state.ballSpeed)));
+  const i = interaction?.add(ball(state.ballRadius, state.ballMass, 0.5, arr(position), arr(forward.clone().multiplyScalar(state.ballSpeed)))) ?? null;
+  if (i !== null) sim.setVisual(i, CANNONBALL_LOOK);
 }
 
 // Registered before OrbitControls sees the event: grabbing a body disables orbiting
@@ -582,12 +590,12 @@ canvas.addEventListener('pointerdown', (e) => {
   const ray = mouseRay(e);
   const origin = arr(ray.origin);
   const dir = arr(ray.direction);
-  const hit = sim.pick(origin, dir);
-  if (!hit) return;
+  const hit = interaction?.pick(origin, dir);
+  if (!interaction || !hit) return;
   controls.enabled = false;
   const target = along(origin, dir, Math.max(hit.t, 0.1));
   drag = { local: hit.local, distance: Math.max(hit.t, 0.1), target };
-  sim.startDrag(hit.body, hit.local, target);
+  interaction.grab(hit.body, hit.local, target);
   canvas.setPointerCapture(e.pointerId);
   hoverRay = null;
   canvas.style.cursor = 'grabbing';
@@ -600,7 +608,7 @@ canvas.addEventListener('pointermove', (e) => {
   }
   const ray = mouseRay(e);
   drag.target = along(arr(ray.origin), arr(ray.direction), drag.distance);
-  sim.moveDrag(drag.target);
+  interaction?.move(drag.target);
 });
 canvas.addEventListener('pointerleave', () => {
   hoverRay = null;
@@ -701,10 +709,11 @@ function frame(now: number): void {
   updateHover(now);
   wind.update();
   placeLabels();
-  renderer.selected = sim.dragBody;
+  const grabbed = interaction?.grabbed ?? -1;
+  renderer.selected = grabbed;
   renderer.dragLine = null;
-  if (drag && sim.dragBody >= 0) {
-    const i = sim.dragBody;
+  if (drag && grabbed >= 0) {
+    const i = grabbed;
     const o = sim.orientation(i);
     const p = sim.position(i);
     anchor.set(...drag.local).applyQuaternion(q.set(o[0], o[1], o[2], o[3])).add(new THREE.Vector3(p[0], p[1], p[2]));
@@ -765,4 +774,4 @@ function setScene(name: string, backend: Backend3D = state.backend): void {
   state.scene = name;
   void loadScene();
 }
-Object.assign(window, { sim: () => sim, camera, controls, renderer, state, params, setScene, stepOnce, shootBall });
+Object.assign(window, { sim: () => sim, interaction: () => interaction, camera, controls, renderer, state, params, setScene, stepOnce, shootBall });

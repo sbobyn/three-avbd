@@ -115,7 +115,7 @@ T.grab = async (p, dx, dy, ms = 800, glideMs = 350) => {
   const [x, y] = T.screen(p);
   await T.glide(x, y, glideMs);
   T.press(canvas);
-  const body = sim().dragBody;
+  const body = interaction().grabbed;
   if (body < 0) {
     T.lift();
     return -1;
@@ -137,7 +137,7 @@ T.grabBody = async (body, dx, dy, ms = 700, glideMs = 450) => {
     await raf();
   }
   T.press(canvas);
-  const grabbed = sim().dragBody;
+  const grabbed = interaction().grabbed;
   if (grabbed < 0) {
     T.lift();
     return -1;
@@ -160,7 +160,7 @@ T.warmGrab = async (body) => {
 T.empty = (x, y) => {
   const V = camera.position.constructor;
   const dir = new V((x / W) * 2 - 1, 1 - (y / H) * 2, 0.5).unproject(camera).sub(camera.position).normalize();
-  return !sim().pick(camera.position.toArray(), dir.toArray());
+  return !interaction().pick(camera.position.toArray(), dir.toArray());
 };
 /**
  * Drag the camera as a person would: press at points[0] (button 0 orbits, 2 pans), sweep on an

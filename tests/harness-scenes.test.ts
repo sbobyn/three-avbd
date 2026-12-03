@@ -60,7 +60,7 @@ test('playground scenes rebuilt from spec and looks are drawn the same', () => {
   assert.ok(light.length >= 20, `only ${light.length} scenes selected`);
   const seen = { visuals: 0, cloths: 0, ropes: 0, labels: 0, cuts: 0 };
   for (const d of light) {
-    const spec = d.spec(), looks = JSON.parse(JSON.stringify(d.looks!()));
+    const data = d.withLooks!(), spec = data.spec, looks = JSON.parse(JSON.stringify(data.looks));
     if (spec.dimension !== '3d') throw new Error(d.id);
     assert.equal(looks.visuals.length, initialBodyCount(spec), d.id);
     const solver = toReference3D(spec);
