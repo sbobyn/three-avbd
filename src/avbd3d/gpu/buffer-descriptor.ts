@@ -6,6 +6,7 @@
 // tests/buffer-descriptor.test.ts holds every allocation the solver makes to a row.
 
 import { ARGS_WORDS, COLOR_WG, COUNTER_WORDS, C_CLASHES, C_CONTACTS, C_NUM_COLORS, C_OVERFLOW, C_PAIRS, C_PREV_CONTACTS, MAX_COLORS, PASS_STRIDE, PHASES } from '../../core/gpu-layout.ts';
+import { bufferLabels, bufferUsage, f32, i32, pow2AtLeast, record, scanBytes, u32, type BufferAccess, type BufferSpec as CoreBufferSpec, type BufferUsageKind, type RecordField, type RecordLayout, type SolverStage } from '../../core/buffer-spec.ts';
 import { STANDARD_CONTACT_FEATURE_MASK, STANDARD_SENSOR_BIT } from './sensor-preparation.ts';
 import {
   FLAG_FACE_BIAS, FLAG_MASS_PENALTY, FLAG_MATCH_NEAREST, FLAG_REUSE_CONTACTS, FLAG_REUSE_MANIFOLDS, FLAG_SPARSE_COLORS, FLAG_START_AT_REST,
@@ -34,61 +35,12 @@ export interface BufferCapacities3D {
 }
 export type CapacityName = keyof BufferCapacities3D;
 
-export interface RecordField {
-  /** In 32-bit words from the start of the record. */
-  readonly offset: number;
-  readonly type: 'f32' | 'u32' | 'i32';
-  readonly lanes: number;
-}
-/** A buffer's repeating record: its stride in 32-bit words and its fields (the WGSL struct's, where there is one). */
-export interface RecordLayout {
-  readonly words: number;
-  readonly fields: Readonly<Record<string, RecordField>>;
-}
+export type { BufferAccess, BufferUsageKind, RecordField, RecordLayout, SolverStage };
+/** One row of SOLVER_BUFFERS_3D (the shared shape is core/buffer-spec.ts). */
+export interface BufferSpec extends CoreBufferSpec<BufferCapacities3D, CapacityName> {}
 
-/**
- * `storage`: STORAGE | COPY_SRC | COPY_DST; `uniform`: UNIFORM | COPY_DST. A `scan` row is a
- * PrefixScan's scratch (core/scan.ts): per level a STORAGE buffer labelled `scan sums <level>`
- * and an unlabelled 16-byte UNIFORM; `bytes` is their sum.
- */
-export type BufferUsageKind = 'storage' | 'storage+indirect' | 'uniform' | 'scan' | 'query-resolve' | 'map-read';
-export type SolverStage = 'host' | 'collision' | 'topology' | 'solve';
-/** `write` may also read; `atomic` is read-modify-write through atomics. */
-export type BufferAccess = 'read' | 'write' | 'atomic';
+export { bufferLabels, bufferUsage, scanBytes };
 
-export interface BufferSpec {
-  /** Stable id. */
-  readonly name: string;
-  /** The GPU label, unchanged (tests and the step trace find buffers by it). A ping-pong pair is `<label> 0` and `<label> 1` (bufferLabels). */
-  readonly label: string;
-  readonly record?: RecordLayout;
-  /** The capacities its size depends on; empty for a fixed size. */
-  readonly capacity: readonly CapacityName[];
-  /** Bytes of one buffer (one half of a ping-pong pair); null when sized per call (read staging). */
-  readonly bytes: ((c: BufferCapacities3D) => number) | null;
-  readonly usage: BufferUsageKind;
-  readonly pingPong: boolean;
-  /** Made again (a new GPUBuffer) when a capacity it depends on grows. */
-  readonly replacedOnGrowth: boolean;
-  readonly access: Readonly<Partial<Record<SolverStage, BufferAccess>>>;
-  /** `stable`: kept across releases for passes of your own; `internal`: visible, no promise. */
-  readonly stability: 'stable' | 'internal';
-  readonly note?: string;
-}
-
-const SCAN_BLOCK = 512;
-/** Bytes of a PrefixScan's sums and params over n elements (core/scan.ts). */
-export function scanBytes(n: number): number {
-  let bytes = 0;
-  for (let len = n; ; ) {
-    const blocks = Math.max(1, Math.ceil(len / SCAN_BLOCK));
-    bytes += Math.max(blocks, 4) * 4 + 16;
-    if (blocks === 1) return bytes;
-    len = blocks;
-  }
-}
-
-const pow2AtLeast = (n: number): number => 2 ** Math.ceil(Math.log2(Math.max(n, 2)));
 /** Spatial-hash cells: a power of two at least twice the bodies. */
 export const gridTableSize = (bodies: number): number => pow2AtLeast(2 * bodies);
 /** Manifold-hash slots: a power of two at least twice the manifolds (load factor at most 1/2). */
@@ -107,10 +59,6 @@ export const scanElements = {
   colorScan: (c: BufferCapacities3D) => MAX_COLORS * colorGroups(c.bodies) + 1,
 } as const;
 
-const f32 = (offset: number, lanes = 4): RecordField => ({ offset, type: 'f32', lanes });
-const u32 = (offset: number, lanes = 1): RecordField => ({ offset, type: 'u32', lanes });
-const i32 = (offset: number): RecordField => ({ offset, type: 'i32', lanes: 1 });
-const record = (words: number, fields: Record<string, RecordField>): RecordLayout => Object.freeze({ words, fields: Object.freeze(Object.fromEntries(Object.entries(fields).map(([k, v]) => [k, Object.freeze(v)]))) });
 
 /** Body records (struct Body in PRELUDE_3D). */
 export const BODY_RECORD = record(BODY_FLOATS, {
@@ -267,24 +215,6 @@ export const SOLVER_BUFFERS_3D = Object.freeze({
   }),
 } satisfies Record<string, BufferSpec>);
 export type SolverBufferName3D = keyof typeof SOLVER_BUFFERS_3D;
-
-/** The GPU labels a row's buffers carry: a ping-pong pair's halves are `<label> 0` and `<label> 1`. */
-export function bufferLabels(s: BufferSpec): string[] {
-  return s.pingPong ? [`${s.label} 0`, `${s.label} 1`] : [s.label];
-}
-
-/** GPUBufferUsage flags of a row (null for scan scratch, whose levels differ). Evaluated lazily: under Node the WebGPU globals appear only once a device module loads. */
-export function bufferUsage(usage: BufferUsageKind): number | null {
-  const U = GPUBufferUsage;
-  switch (usage) {
-    case 'storage': return U.STORAGE | U.COPY_SRC | U.COPY_DST;
-    case 'storage+indirect': return U.STORAGE | U.COPY_SRC | U.COPY_DST | U.INDIRECT;
-    case 'uniform': return U.UNIFORM | U.COPY_DST;
-    case 'query-resolve': return U.QUERY_RESOLVE | U.COPY_SRC;
-    case 'map-read': return U.MAP_READ | U.COPY_DST;
-    case 'scan': return null;
-  }
-}
 
 /** Version of the descriptor's shape and of GpuSolver3D.buffers(): bumped when a stable row, record field or bit changes meaning. */
 export const BUFFER_DESCRIPTOR_VERSION = 1;

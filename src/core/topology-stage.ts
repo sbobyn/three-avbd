@@ -5,14 +5,14 @@
 // read at each bind and encode (adjacency and its scan are replaced as the solver grows).
 //
 // Dimension-neutral: the solver passes its kernels (makeTopologyWGSL over its own prelude and
-// accessors) and any bindings past the shared eight. Only the 3D solver uses it so far.
+// accessors) and any bindings past the shared eight. Both the 2D and 3D GPU solvers use it.
 
 import { IA_CONTACTS, WORKGROUP_SIZE } from './gpu-layout.ts';
 import type { PrefixScan } from './scan.ts';
 
 const groups = (n: number): number => Math.ceil(n / WORKGROUP_SIZE);
 
-/** What the stage takes from a solver's storage (SolverStorage3D has every field). */
+/** What the stage takes from a solver's storage (SolverStorage2D and SolverStorage3D have every field). */
 export interface TopologyStorage {
   readonly paramsBuffer: GPUBuffer;
   readonly bodyBuffer: GPUBuffer;
@@ -34,6 +34,8 @@ export interface TopologyStageOptions {
   code: string;
   /** Binding types past the shared eight (params, bodies, joints, info, items, counters, adjacency, colours). */
   extra?: GPUBufferBindingType[];
+  /** Dispatch the colour arguments before colorScatter rather than after it (2D: its args do not read what scatter writes). */
+  argsBeforeScatter?: boolean;
 }
 
 const ENTRIES = [
@@ -50,10 +52,12 @@ export class TopologyStage {
 
   private readonly device: GPUDevice;
   private readonly storage: TopologyStorage;
+  private readonly argsBeforeScatter: boolean;
 
   constructor(device: GPUDevice, storage: TopologyStorage, options: TopologyStageOptions) {
     this.device = device;
     this.storage = storage;
+    this.argsBeforeScatter = options.argsBeforeScatter ?? false;
     const R: GPUBufferBindingType = 'read-only-storage';
     const W: GPUBufferBindingType = 'storage';
     const U: GPUBufferBindingType = 'uniform';
@@ -108,7 +112,12 @@ export class TopologyStage {
     this.run(pass, 'colorCount', group, this.storage.colorGroups);
     this.storage.colorHistScan.encode(pass);
     this.run(pass, 'colorStarts', group, 1);
+    if (this.argsBeforeScatter) this.encodeArgs(pass, args, argsGroup);
     this.run(pass, 'colorScatter', group, this.storage.colorGroups);
+    if (!this.argsBeforeScatter) this.encodeArgs(pass, args, argsGroup);
+  }
+
+  private encodeArgs(pass: GPUComputePassEncoder, args: GPUComputePipeline, argsGroup: GPUBindGroup): void {
     pass.setPipeline(args);
     pass.setBindGroup(0, argsGroup);
     pass.dispatchWorkgroups(1);
