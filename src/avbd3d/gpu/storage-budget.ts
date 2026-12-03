@@ -6,8 +6,11 @@
 // physics storage, not zero allocation: reads, rays, JS handles and renderer resources still
 // allocate per call, and driver overhead is not included.
 
-import { ARGS_WORDS, COLOR_WG, COUNTER_WORDS, MAX_COLORS, PASS_STRIDE, WORKGROUP_SIZE } from '../../core/gpu-layout.ts';
-import { BODY_AUX_FLOATS, BODY_FLOATS, CONTACT_WORDS, JOINT_FLOATS, MANIFOLD_WORDS, PARAM_WORDS } from './layout.ts';
+import { MAX_COLORS, PASS_STRIDE, WORKGROUP_SIZE } from '../../core/gpu-layout.ts';
+import { PARAM_WORDS } from './layout.ts';
+import { colorGroups, gridTableSize, manifoldHashSize, SOLVER_BUFFERS_3D, type BufferCapacities3D, type SolverBufferName3D } from './buffer-descriptor.ts';
+// (Defined with the descriptor's size formulas; exported here as before)
+export { scanBytes } from './buffer-descriptor.ts';
 
 /** How a World's solver storage behaves: grows on demand (the default), or fixed at creation. */
 export type WorldStorageOptions =
@@ -93,19 +96,6 @@ export interface FixedStoragePlan {
   readonly totalBytes: number;
 }
 
-const pow2AtLeast = (n: number) => 2 ** Math.ceil(Math.log2(Math.max(n, 1)));
-
-/** Bytes of a PrefixScan's sums and params over n elements (core/scan.ts). */
-export function scanBytes(n: number): number {
-  let bytes = 0;
-  for (let len = n; ; ) {
-    const blocks = Math.max(1, Math.ceil(len / SCAN_BLOCK));
-    bytes += Math.max(blocks, 4) * 4 + 16;
-    if (blocks === 1) return bytes;
-    len = blocks;
-  }
-}
-
 /** Contact-watch hash slots for `pairs` (contacts.ts). */
 export const watchSlots = (pairs: number) => 2 ** Math.ceil(Math.log2(Math.max(64, 2 * pairs)));
 
@@ -136,35 +126,40 @@ export function resolveFixedStorage(
   const W = count('watchPairs', world.maxContactPairs ?? 8192, 1);
   const E = count('watchEvents', world.maxContactEvents ?? 4096, 1);
   const S = watchSlots(W);
-  const T = pow2AtLeast(2 * N);
-  const hash = pow2AtLeast(Math.max(2, 2 * M));
-  const G = Math.ceil(N / COLOR_WG);
+  const T = gridTableSize(N);
+  const hash = manifoldHashSize(M);
+  const G = colorGroups(N);
   const staticWords = Math.max(4, N + 3 * J);
-  const adjacency = 2 * N + 1 + 2 * (J + M);
+  // The solver's buffers, sized by the descriptor's formulas (both ping-pong halves counted)
+  const capacities: BufferCapacities3D = { bodies: N, joints: J, pairs: P, contacts: K, manifolds: M, hullVec4s: H, staticWords, passEntries: MAX_COLORS + 1, scannedBodies: N };
+  const solver = (name: SolverBufferName3D) => {
+    const row = SOLVER_BUFFERS_3D[name];
+    return row.bytes!(capacities) * (row.pingPong ? 2 : 1);
+  };
   const buffers: Record<string, number> = {
-    bodies: N * BODY_FLOATS * 4,
-    filters: N * 8,
-    bodyAux: N * BODY_AUX_FLOATS * 4,
-    refs: N * 32,
+    bodies: solver('bodies'),
+    filters: solver('filters'),
+    bodyAux: solver('bodyAux'),
+    refs: solver('refs'),
     lifecycle: 0,
-    joints: J * JOINT_FLOATS * 4,
-    jointInfo: J * 16,
-    pairs: P * 8,
-    contacts: 2 * K * CONTACT_WORDS * 4,
-    manifolds: 2 * M * MANIFOLD_WORDS * 4,
-    manifoldHash: hash * 4,
-    grid: (2 * T + 1 + 4 * N) * 4,
-    gridScan: scanBytes(T + 1),
-    adjacency: adjacency * 4,
-    adjacencyScan: scanBytes(N + 1),
-    statics: staticWords * 4,
-    colors: (3 * N + 65 + MAX_COLORS * G + 1) * 4,
-    colorScan: scanBytes(MAX_COLORS * G + 1),
-    pass: (MAX_COLORS + 1) * PASS_STRIDE,
-    hulls: H * 16,
-    params: PARAM_WORDS * 4,
-    counters: COUNTER_WORDS * 4,
-    args: (ARGS_WORDS + 3) * 4,
+    joints: solver('joints'),
+    jointInfo: solver('jointInfo'),
+    pairs: solver('pairs'),
+    contacts: solver('contacts'),
+    manifolds: solver('manifolds'),
+    manifoldHash: solver('manifoldHash'),
+    grid: solver('grid'),
+    gridScan: solver('gridScan'),
+    adjacency: solver('adjacency'),
+    adjacencyScan: solver('adjacencyScan'),
+    statics: solver('statics'),
+    colors: solver('colors'),
+    colorScan: solver('colorScan'),
+    pass: solver('pass'),
+    hulls: solver('hulls'),
+    params: solver('params'),
+    counters: solver('counters'),
+    args: solver('args'),
     pusher: N * 48 + 16,
     mover: N * 48 + 16,
     reset: N * 4 + 16,
@@ -174,7 +169,7 @@ export function resolveFixedStorage(
   const totalBytes = Object.values(buffers).reduce((a, b) => a + b, 0);
   if (!Number.isSafeInteger(totalBytes)) throw new StorageLimitError('buffer', totalBytes, Number.MAX_SAFE_INTEGER, 'byte total is not a safe integer');
   // Each storage binding (the watch's are separate buffers: check its largest, the sets)
-  const bound: Record<string, number> = { ...buffers, contacts: K * CONTACT_WORDS * 4, manifolds: M * MANIFOLD_WORDS * 4, watch: (4 + 4 * S) * 4, watchEvents: 48 * E };
+  const bound: Record<string, number> = { ...buffers, contacts: SOLVER_BUFFERS_3D.contacts.bytes!(capacities), manifolds: SOLVER_BUFFERS_3D.manifolds.bytes!(capacities), watch: (4 + 4 * S) * 4, watchEvents: 48 * E };
   delete bound.gridScan; delete bound.adjacencyScan; delete bound.colorScan; delete bound.pass;
   const binding = Math.min(limits.maxStorageBufferBindingSize, limits.maxBufferSize);
   for (const [name, bytes] of Object.entries(bound)) {
