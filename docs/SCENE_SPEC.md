@@ -120,3 +120,54 @@ The exact field names, the 2D and 3D record differences, and how visuals key ont
 - 2026-12-03: the 3D playground loads every scene from its spec and looks, made in one build
   (`sceneData3D` in `src/avbd3d/sim.ts`), on both solvers; the GPU sim replays the spec's spawns.
   Startup numbers and tests are in the [backend contract](BACKEND_CONTRACT.md#progress).
+- 2026-12-03: version 2 (STE-3654, D1-2 of the [deformables design](DEFORMABLES_DESIGN.md#8-scene-spec-v2)).
+  A 3D spec may hold particles, elements, materials and targets; see below. `toReference3D`
+  builds them and `specFromSolver3D` records them. The GPU and Rapier backends refuse such a spec;
+  there is no `World` loader yet. Tests: `tests/scene-spec-v2.test.ts`.
+
+## Version 2: particles, elements, materials, targets (2026-12-03)
+
+Types are in [`src/scene/spec.ts`](../src/scene/spec.ts); all four fields are optional and 3D only.
+
+| Field | Holds |
+|---|---|
+| `particles` | `{ position, velocity, mass, radius, friction }`. Mass 0 pins it. A particle has 3 DOF and never rotates |
+| `elements` | `distance` or `attachment`, each `{ blocks: [a or null, b], target?, anchors?, stiffness }`; a distance element also has `rest?` |
+| `materials` | `{ name, params }`, named numbers for the energy elements of later phases. Nothing reads them yet |
+| `targets` | `{ name, position, rotation }`: a kinematic target's starting pose |
+
+- A block is `{ body: i }` (a starting body) or `{ particle: i }`. `blocks[0]` null is the
+  world, with `anchors[0]` a world point, or, when `target` is set, that target, with
+  `anchors[0]` in its frame. Anchors are body-local and must be 0 on a particle; absent, both are 0.
+- `stiffness` null is hard (a multiplier λ). A number is ramped: the penalty grows up to it
+  (paper Eq. 16). 0 is off. A distance element's omitted `rest` is the distance at the start.
+- A **distance** element holds the distance between its anchors (`DistanceConstraint`). It may
+  join any two blocks, rigid or particle.
+- An **attachment** pins its anchors together, as a ball joint with no angle lock (`Joint`). It must
+  touch a particle or a target; between rigid bodies, or a rigid body and the world, use a joint
+  constraint. In this version a target is a fixed pose: the loader puts the attachment at the
+  target's pose applied to `anchors[0]`. Targets that move each frame come with the GPU targets
+  buffer (D1-6).
+- **A particle hung from a rigid body like a rope is a distance element, not a ball joint.** A
+  joint anchor off a particle holds a fixed world offset, because the particle never rotates; so
+  an attachment's anchor on a particle must be 0, and `specFromSolver3D` refuses a joint with
+  one.
+- `constraints` keep their rigid-only meaning. Element types named for later phases (`triangle`,
+  `bending`, `strainLimit`, `tet`, `rod`, `muscle`) are rejected as not supported yet.
+- The reference solver holds particles after every starting body and creates elements after
+  every constraint. A snapshot of a solver built in another order is refused, since it would
+  load as a scene that steps differently. Not supported yet: particles together with spawns, and
+  particles in an SDF scene. The CPU reference backend reports particles after the bodies.
+
+**Version and hash rule.** `version` is hashed, so raising it for every spec would change every
+existing scene's hash. A writer gives version 2 only to a 3D spec with a non-empty `particles`,
+`elements`, `materials` or `targets` (`sceneSpecVersion`), and otherwise writes version 1 with
+the four fields absent. The validator reads both. It rejects any of the four fields under version
+1, an empty one under version 2, and version 2 with none of them. So every existing scene keeps
+its bytes and hash (`tests/scene-spec-v2.test.ts` pins 57 of them as they were on `main` at
+`f029fc3`), and an older build reading a version 2 spec fails with the version message.
+
+**Large meshes.** Particles and elements are plain objects and arrays, hashed by the existing
+`sceneHash`, so a version 2 spec hashes the same through JSON. Typed-array storage with a hash
+over canonical bytes (planned above for very large scenes) is not introduced; it is still to do
+when a scene's size needs it.

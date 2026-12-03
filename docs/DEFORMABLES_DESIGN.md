@@ -280,6 +280,12 @@ be built before a tet benchmark exists.
   material stiffness `k*` in the `.w` lane (`≥ HARD` means hard, per `core/gpu-layout.ts`).
   Hard rows: λ update and ramp (Eq. 12), warm start `λ ← αγλ`, `k ← clamp(γk)` (Eq. 19).
   Ramped rows: `k ← min(k + β|C|, k*)` and no λ (Eq. 16). A record carries up to four rows.
+  - *Note, 2026-12-03 (found in D1-1):* in steady state the ramp is limited by the per-step
+    warm-start decay `k ← γk` of Eq. 19. The two balance near `k = √(nβW / (1 − γ))` for `n`
+    iterations and load `W`, so a ramped element much stiffer than its load needs never reaches
+    `k*` at rest: in the paper's Fig. 2 case (`tests/avbd3d-particles.test.ts`) the stiff element's
+    penalty settles near 2.2e4 against a material stiffness of 1e6 (extension 4.7e-4, analytic
+    1e-5). D1-4's GPU distance element inherits this, since it follows the same equations.
 - Energy elements carry their material in the record: Lamé parameters or stretch/shear/bend
   stiffness, thickness, damping, rest area or volume, and the inverse rest shape `Dm⁻¹`.
 - **Per-vertex and painted material** (D5, D6) is resolved when elements are built: an
@@ -303,6 +309,11 @@ never needed, which is what makes the per-block gather work.
 | Bending (D3) | 4 particles (edge and its two opposite vertices) | Quadratic isometric bending `½ k Σ Q_jl x_j·x_l` (constant `Q`), or dihedral angle when a rest angle must change (D9) | Quadratic: `f_i = k Σ_l Q_il x_l`, `H_ii = k Q_ii I` |
 | Tetrahedron (D5) | 4 particles | Stable Neo-Hookean, `F = Ds Dm⁻¹` (3×3), × rest volume | `f_i = −V₀ P(F) Dm⁻ᵀ e_i`; `H_ii` from `∂P/∂F` contracted with column `i` of `Dm⁻ᵀ`, projected |
 | Aerodynamic drag/lift (D3) | 3 particles | Per-triangle force from relative wind, linearised implicitly as today's sail (`wgsl-solve.ts:270-291`) | Force in the inertial target or as a damping row |
+
+*Note, 2026-12-03 (found in D1-1):* the particle–rigid attachment row above holds only with the
+anchor on the particle at 0. A ball joint with a nonzero anchor on a particle holds a fixed world
+offset, because a particle never rotates. A particle hung from a rigid body like a rope is a
+distance element, not a ball joint. The scene spec enforces this (§8 note).
 
 **Scaling.** A triangle mesh with V vertices has about 2V triangles and 3V edges, so membrane
 plus bending is about 5V elements, and each vertex's adjacency holds about 6 triangle entries
@@ -500,6 +511,14 @@ interface TargetSpec { name: string; position: Vec3; rotation: Quat4 }
 - Loaders: `toReference` builds `Particle`s and elements; `toGpu`/`toWorld` follow the GPU work.
   Spawns stay rigid-only in D1.
 
+*Note, 2026-12-03 (D1-2, as built):* the shape above was adjusted to D1-1. A block reference may
+be null in `blocks[0]`: the world (`anchors[0]` a world point), or the target when `target` is set
+(`anchors[0]` in its frame). The element type is a union of `distance` and `attachment` only;
+later type names are rejected by the validator as not supported yet, and their fields are not
+designed. Anchors must be 0 on a particle; `fracture` and `material` are not in the D1 types
+(`DistanceConstraint` has no fracture). Particles and elements are plain arrays, not typed arrays.
+Details: [SCENE_SPEC](SCENE_SPEC.md#version-2-particles-elements-materials-targets-2026-12-03).
+
 ## 9. Public API shape (additive only)
 
 - `World` (D1): `addParticles({ positions, masses | density, radius, friction }) → ParticleSet`;
@@ -544,6 +563,12 @@ in `src/avbd3d/ref/`, with the acceptance cases measured in `tests/avbd3d-partic
 rigid-only scenes stay bit-identical. Found on the way: a ramped element much stiffer than its
 load needs never reaches k* at rest, because the γ decay of Eq. 19 balances the β|C| ramp of
 Eq. 16 (Fig. 2 case: stiff extension 4.7e-4, analytic 1e-5).
+
+D1-2 is implemented (STE-3654): scene spec version 2 in `src/scene/spec.ts` with particles,
+`distance` and `attachment` elements, materials and static targets; `toReference3D` builds them
+and `specFromSolver3D` records them; the GPU and Rapier harness backends refuse them. Every
+existing scene keeps version 1 and its hash and bytes (57 pinned in
+`tests/scene-spec-v2.test.ts`). No `World` loader exists yet to refuse them.
 
 The D3 prerequisite (four-endpoint topology and adjacency sizing, §3.2) is a separate PR before
 the first triangle element, guarded by the bit-exact pending-colour tests.

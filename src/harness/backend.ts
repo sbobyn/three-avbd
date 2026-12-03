@@ -14,7 +14,7 @@ import type { Commands3D } from '../interaction/interaction3d.ts';
 import { ContactWatch } from '../lib/contacts.ts';
 import { toReference2D } from '../scene/reference2d.ts';
 import { spawnInto3D, toReference3D, toSdfReference3D } from '../scene/reference3d.ts';
-import { initialBodyCount, type SceneSpec, type SceneSpec3D } from '../scene/spec.ts';
+import { hasDeformables, initialBodyCount, type SceneSpec, type SceneSpec3D } from '../scene/spec.ts';
 
 /** What every backend takes; each also reads the extra settings its own documentation names. */
 export type BackendSettings = { dt: number; iterations: number } & Record<string, number | boolean>;
@@ -79,7 +79,7 @@ const state3D = (solver: Solver3D): Float64Array => {
   return out;
 };
 
-/** The 3D CPU reference (the oracle port), with the SDF collision backend when the spec asks for it. */
+/** The 3D CPU reference (the oracle port), with the SDF collision backend when the spec asks for it. A spec's particles follow its bodies in the state. */
 export const avbdReference3D: BackendFactory = {
   id: 'avbd-ref-3d', dimension: '3d', needsDevice: false,
   async create(input, settings) {
@@ -151,6 +151,7 @@ export const avbdGpu3D: BackendFactory = {
     check(settings);
     const spec = spec3D(input, this.id);
     if (spec.sdf) throw new Error(`${this.id}: SDF scenes are not supported through the scene spec yet`);
+    if (hasDeformables(spec)) throw new Error(`${this.id}: particles, elements, materials and targets are not supported through the scene spec yet`);
     const device = host?.device;
     if (!device) throw new Error(`${this.id}: needs a GPU device from the host`);
     const ref = toReference3D(spec);
@@ -246,6 +247,7 @@ export const rapier3D: BackendFactory = {
     const spec = spec3D(input, this.id);
     const refuse = (what: string): never => { throw new Error(`${this.id}: cannot represent ${what}`); };
     if (spec.sdf) refuse('SDF fields');
+    if (hasDeformables(spec)) refuse('particles, elements, materials or targets');
     if (spec.spawns?.length) refuse('spawns');
     if (spec.up !== 'z') refuse(`up axis ${String(spec.up)}`);
     const ignored = new Set(spec.constraints.filter((c) => c.type === 'ignoreCollision').map((c) => `${c.a}:${c.b}`));
