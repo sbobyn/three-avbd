@@ -224,7 +224,7 @@ export const SOLVER_BUFFERS_3D = Object.freeze({
   manifolds: spec({
     name: 'manifolds', label: 'manifolds 3d', record: MANIFOLD_RECORD, capacity: ['manifolds'], bytes: (c) => c.manifolds * MANIFOLD_WORDS * 4,
     usage: 'storage', pingPong: true, replacedOnGrowth: true, access: { host: 'write', collision: 'write', topology: 'read', solve: 'read' }, stability: 'stable',
-    note: 'Ping-pong with contacts; both halves copied on growth.',
+    note: 'Ping-pong with contacts; both halves copied on growth. A pair may name a particle slot (as its higher slot, ids.x) with a rigid body; never two particles.',
   }),
   adjacency: spec({
     name: 'adjacency', label: 'adjacency', capacity: ['bodies', 'joints', 'manifolds'], bytes: (c) => (2 * c.bodies + 1 + 2 * (c.joints + c.manifolds)) * 4,

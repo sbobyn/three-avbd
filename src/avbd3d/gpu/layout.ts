@@ -153,7 +153,8 @@ export const SHAPE_HULL = 3;
  * A particle (docs/DEFORMABLES_DESIGN.md §2.2): a 3-DOF block in a body slot of the particle
  * region (GpuSolver3D.particleBase on), with the Body record: identity rotations, zero moments and
  * angular velocity, size the diameter on each axis, moment.w its radius. Solved by primalParticles
- * (./wgsl-particles.ts), never by primal; it takes no part in collision yet (D1-5).
+ * (./wgsl-particles.ts), never by primal. It collides as a sphere of its radius with rigid bodies,
+ * never with another particle (D1-5: the particle variants of the broadphase and contacts modules).
  */
 export const SHAPE_PARTICLE = -1;
 

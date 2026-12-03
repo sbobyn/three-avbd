@@ -4,13 +4,16 @@
 // rigid-only solver never compiles it. The gather mirrors accumulate in ./wgsl-solve.ts with the
 // linear rows only (a particle's angular rows are ignored, as in the reference's Particle), and
 // the solve is the first three pivots of finishBody, with the same relative pivot floor. Distance
-// elements (T_DISTANCE) are always compiled here: this module exists only in particle solvers.
+// elements (T_DISTANCE) and contacts with rigid bodies (D1-5: a particle collides as a sphere,
+// DEFORMABLES_DESIGN §5) are always compiled here: this module exists only in particle solvers.
+// The `sensors` variant skips contacts the sensor preparation marked, as the sensor-proof rigid
+// primal does, for solvers with the proof or native sensors.
 
 import { PARTICLE_BUCKET_WGSL } from '../../core/wgsl-topology.ts';
 import { BODY_LIFECYCLE_WGSL, PRELUDE_3D, PRIMAL_LANES_WGSL } from './layout.ts';
-import { DISTANCE_WGSL, JOINT_ERRORS_WGSL } from './wgsl-solve.ts';
+import { CONTACT_EVAL_WGSL, DISTANCE_WGSL, JOINT_ERRORS_WGSL } from './wgsl-solve.ts';
 
-export const particleSolveWGSL = /* wgsl */ `
+export const makeParticleSolveWGSL = (sensors: boolean): string => /* wgsl */ `
 ${PRELUDE_3D}
 ${PRIMAL_LANES_WGSL}
 ${BODY_LIFECYCLE_WGSL}
@@ -26,6 +29,8 @@ struct PassConstants {
 @group(0) @binding(1) var<storage, read_write> bodies: array<Body>;
 @group(0) @binding(2) var<storage, read_write> joints: array<Joint>;
 @group(0) @binding(3) var<storage, read> info: array<vec4i>;
+@group(0) @binding(4) var<storage, read_write> contacts: array<Contact>;
+@group(0) @binding(8) var<storage, read> manifolds: array<Manifold>;
 @group(0) @binding(5) var<storage, read> adj: array<u32>;
 @group(0) @binding(6) var<storage, read> color: array<u32>;
 @group(0) @binding(7) var<storage, read> counters: array<u32>;
@@ -34,6 +39,7 @@ struct PassConstants {
 ${PARTICLE_BUCKET_WGSL}
 ${JOINT_ERRORS_WGSL}
 ${DISTANCE_WGSL}
+${CONTACT_EVAL_WGSL}
 /** A particle's Newton system lin·dx = r (3x3). */
 struct PAcc {
   lin: mat3x3f,
@@ -91,6 +97,29 @@ fn addParticleJoint(acc: ptr<function, PAcc>, j: u32, alpha: f32, i: u32) {
   }
 }
 
+/**
+ * Contact pair m's rows on particle i: the linear parts of accumulate's (wgsl-solve.ts), normal and
+ * friction, with the partner's lever arm and turn in C. A particle pair has one point (a sphere's).
+ */
+fn addParticleContacts(acc: ptr<function, PAcc>, m: u32, i: u32) {
+${sensors ? `  if (m >= min(counters[C_MANIFOLDS], params.manifoldCapacity)) { return; }
+` : ''}  let mf = manifolds[m];
+  let count = pairCount(mf);
+${sensors ? `  if (count == 0u || mf.ids.z >= params.contactCapacity || count > params.contactCapacity - mf.ids.z) { return; }
+  if ((contacts[mf.ids.z].key & 0x04000000u) != 0u) { return; }
+` : ''}  let A = pairBody(mf.ids.x);
+  let B = pairBody(mf.ids.y);
+  let basis = orthonormal(mf.geo.xyz);
+  let sg = select(-1.0, 1.0, i == mf.ids.x);
+  for (var c = mf.ids.z; c < mf.ids.z + count; c++) {
+    let k = contacts[c];
+    let ev = evalContact(k, basis, mf.geo.w, A, B, pc.alpha);
+    addLinRow(acc, basis[0] * sg, k.pen.x, ev.F.x);
+    addLinRow(acc, basis[1] * sg, k.pen.y, ev.F.y);
+    addLinRow(acc, basis[2] * sg, k.pen.z, ev.F.z);
+  }
+}
+
 /** Particle i's system from adjacency entries lane, lane + lanes, ... (lane 0 adds the inertia). */
 fn accumulateParticle(i: u32, lane: u32, lanes: u32) -> PAcc {
   let m = bodies[i].size.w / (params.dt * params.dt);
@@ -99,11 +128,11 @@ fn accumulateParticle(i: u32, lane: u32, lanes: u32) -> PAcc {
     acc.lin = mat3x3f(vec3f(m, 0.0, 0.0), vec3f(0.0, m, 0.0), vec3f(0.0, 0.0, m));
     acc.r = m * (bodies[i].pos.xyz - bodies[i].inertialPos.xyz);
   }
-  // Particles take no part in collision yet (DEFORMABLES_DESIGN §5, D1-5): a particle's list holds
-  // joint, spring and distance-element ids only
+  // Joints, springs and distance elements, then contact pairs with rigid bodies (D1-5)
   for (var e = adj[i] + lane; e < adj[i + 1u]; e += lanes) {
     let id = adj[params.adjListOffset + e];
     if (id < params.jointCount) { addParticleJoint(&acc, id, pc.alpha, i); }
+    else { addParticleContacts(&acc, id - params.jointCount, i); }
   }
   return acc;
 }
@@ -191,3 +220,6 @@ fn primalParticles(@builtin(local_invocation_id) lid: vec3u, @builtin(workgroup_
   }
 }
 `;
+
+/** The particle primal of a solver without sensors. */
+export const particleSolveWGSL = makeParticleSolveWGSL(false);

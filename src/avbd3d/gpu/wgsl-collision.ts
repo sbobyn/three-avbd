@@ -8,7 +8,7 @@
 //   warm-started from last step's point with the same feature in the same pair, found
 //   through a hash table of last step's pairs.
 
-import { BODY_LIFECYCLE_WGSL, BOX_DEPTH_WITNESS_FEATURE, PRELUDE_3D, REUSE_ANG_TOL, REUSE_LIN_TOL } from './layout.ts';
+import { BODY_LIFECYCLE_WGSL, BOX_DEPTH_WITNESS_FEATURE, PRELUDE_3D, REUSE_ANG_TOL, REUSE_LIN_TOL, SHAPE_PARTICLE } from './layout.ts';
 import { HULL_WGSL } from './wgsl-hull.ts';
 
 /**
@@ -77,9 +77,15 @@ fn ignored(hi: u32, lo: u32) -> bool {
 
 `;
 
-export const broadphaseWGSL = /* wgsl */ `
+/**
+ * The broadphase module; with `particles` (a solver with a particle region, DEFORMABLES_DESIGN §5),
+ * a particle is a sphere of its radius and no pair of two particles is emitted. Without, the text
+ * is what every rigid-only solver compiled before.
+ */
+export const makeBroadphaseWGSL = (particles: boolean): string => /* wgsl */ `
 ${PRELUDE_3D}
-${BODY_LIFECYCLE_WGSL}
+${BODY_LIFECYCLE_WGSL}${particles ? `
+const SHAPE_PARTICLE = ${SHAPE_PARTICLE}.0;` : ''}
 
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var<storage, read> bodies: array<Body>;
@@ -158,7 +164,7 @@ fn shapeOf(i: u32) -> Shape {
   let q = bodies[i].rot;
   var s: Shape;
   s.h = bodies[i].size.xyz * 0.5;
-  s.sphere = bodies[i].angVel.w == SHAPE_SPHERE;
+  s.sphere = bodies[i].angVel.w == SHAPE_SPHERE${particles ? ' || bodies[i].angVel.w == SHAPE_PARTICLE' : ''};
   s.ax[0] = qrotate(q, vec3f(1.0, 0.0, 0.0));
   s.ax[1] = qrotate(q, vec3f(0.0, 1.0, 0.0));
   s.ax[2] = qrotate(q, vec3f(0.0, 0.0, 1.0));
@@ -206,7 +212,9 @@ fn probeOf(i: u32) -> Probe {
 }
 
 fn testPair(P: Probe, j: u32) {
-  if (!bodyEnabled(j)) { return; }
+  if (!bodyEnabled(j)) { return; }${particles ? `
+  // Particles collide with rigid bodies only (particle-particle contact waits for D8)
+  if (bodies[j].angVel.w == SHAPE_PARTICLE && bodies[P.index].angVel.w == SHAPE_PARTICLE) { return; }` : ''}
   if (!P.dynamic && bodies[j].size.w <= 0.0) { return; }
   // Each in a group the other collides with
   let fi = filters[P.index];
@@ -323,13 +331,16 @@ fn findFixedLarge(@builtin(global_invocation_id) gid: vec3u) {
 }
 `;
 
+export const broadphaseWGSL = makeBroadphaseWGSL(false);
+
 /**
  * The contacts module; with `hulls`, it also binds the hull buffer (binding 9) and collides hull
  * shapes (./wgsl-hull.ts). Without, hull bodies are written as boxes (GpuSolver3D).
  */
-const makeContactsTemplate = (hulls: boolean, sensorProof: boolean, witness = false): string => /* wgsl */ `
+const makeContactsTemplate = (hulls: boolean, sensorProof: boolean, witness = false, particles = false): string => /* wgsl */ `
 ${PRELUDE_3D}${witness ? `
-const BOX_DEPTH_WITNESS_FEATURE = ${BOX_DEPTH_WITNESS_FEATURE}u;` : ''}
+const BOX_DEPTH_WITNESS_FEATURE = ${BOX_DEPTH_WITNESS_FEATURE}u;` : ''}${particles ? `
+const SHAPE_PARTICLE = ${SHAPE_PARTICLE}.0;` : ''}
 
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var<storage, read> bodies: array<Body>;
@@ -782,8 +793,8 @@ fn narrowphase(@builtin(global_invocation_id) gid: vec3u) {
   let B = makeBox(b);
   var sat: Sat;
   var found: Found;
-  let sphereA = bodies[a].angVel.w == SHAPE_SPHERE;
-  let sphereB = bodies[b].angVel.w == SHAPE_SPHERE;
+  let sphereA = bodies[a].angVel.w == SHAPE_SPHERE${particles ? ' || bodies[a].angVel.w == SHAPE_PARTICLE' : ''};
+  let sphereB = bodies[b].angVel.w == SHAPE_SPHERE${particles ? ' || bodies[b].angVel.w == SHAPE_PARTICLE' : ''};
   if (sphereA && sphereB) {
     found = sphereSphere(A, B, &sat);
   }${hulls ? /* wgsl */ ` else if (isHull(a) || isHull(b)) {
@@ -912,6 +923,14 @@ export const contactsHullWGSL = makeContactsWGSL(true);
  * its `narrowphase` entry differs from the plain module's; the plain modules above carry none of it.
  */
 export const makeBoxWitnessContactsWGSL = (hulls: boolean, sensors: boolean): string => makeContactsTemplate(hulls, sensors, true);
+
+/**
+ * The contacts module of a solver with a particle region (DEFORMABLES_DESIGN §5): a particle is a
+ * sphere of its radius against boxes, spheres and hulls (one SPHERE_FEATURE contact per pair), in
+ * every combination of the other variants: the hull narrowphase, the sensor preparation's contact
+ * key (the proof or native sensors) and the box witness. Rigid-only solvers never compile it.
+ */
+export const makeParticleContactsWGSL = (hulls: boolean, sensors: boolean, witness: boolean): string => makeContactsTemplate(hulls, sensors, witness, true);
 
 /** @internal Experimental standard-contact proof only; bit26 is occupied in SDF. */
 export const sensorProofContactsWGSL = makeContactsTemplate(false, true);

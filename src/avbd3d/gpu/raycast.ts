@@ -69,7 +69,8 @@ fn turn(q: vec4f, v: vec3f) -> vec3f {
 ${LIFECYCLE_FLAGS_WGSL}
 fn ignored(b: u32) -> bool {
   if ((lifecycleBits(bodies[b * STRIDE + 2u].w) & 2u) != 0u) { return true; }
-  // Particles (shape code SHAPE_PARTICLE, -1) are not hit until particle collision lands (D1-5)
+  // Particles (shape code SHAPE_PARTICLE, -1) are never hit: a ray finds rigid bodies only, even
+  // though particles collide with them (D1-5); a particle query would be its own call
   if (bodies[b * STRIDE + ${B_ANGVEL / 4}u].w < -0.5) { return true; }
   if ((filters[b].x & params.mask) == 0u) { return true; }
   for (var i = 0u; i < params.ignored; i++) {

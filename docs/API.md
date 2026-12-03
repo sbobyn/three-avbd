@@ -94,8 +94,18 @@ flowchart TD
   rigid-first histogram so each colour has a rigid part (the colour starts, all the unchanged
   `primal` sees) and a particle part, `argsColors` writes a second triple per colour at
   `IA_PCOLOR`, and `SolveStage3D` appends `primalParticles` ([`wgsl-particles.ts`](../src/avbd3d/gpu/wgsl-particles.ts),
-  same layouts) to its primal-pass list. Collision stays dispatched over the rigid bodies.
-  Rigid-only solvers compile, make and write what they did before. Since D1-4 (2026-12-03,
+  same layouts) to its primal-pass list. Rigid-only solvers compile, make and write what they
+  did before. Since D1-5 (2026-12-03, STE-3654, §5) a particle collides as a sphere of its radius
+  with rigid boxes, spheres and hulls, never with another particle: a particle solver's
+  `CollisionStage3D` compiles the particle variants of the broadphase (`makeBroadphaseWGSL(true)`:
+  the sphere test, and no pair of two particles is emitted) and of every contacts module it uses
+  (`makeParticleContactsWGSL(hulls, sensors, witness)`, the same composition as the box witness),
+  collision is dispatched over the block slots, the particles' radii size the grid, and
+  `primalParticles` gathers the contact rows (normal and friction) through the shared
+  `CONTACT_EVAL_WGSL`; the rigid side, the dual and the warm start are the rigid code, unchanged.
+  `readContactList` reports a particle contact with the particle's slot as `a`; the raycast skips
+  particles; contact events never report them (particle slots are unwatched). Particle solvers
+  refuse a custom contacts module and collision backends (SDF). Since D1-4 (2026-12-03,
   STE-3654, §3) a reference's `DistanceConstraint`s are `T_DISTANCE` records in the joint table
   (creation order with the joints and springs), and the solver picks the solve module from the
   reference at construction: rigid-only solvers the one they had; with distance elements on
@@ -199,6 +209,8 @@ flowchart TD
     T --> G2
     G3 --> Sv3[SolveStage3D + CollisionStage3D]
     Sv3 --> P3[primal per colour, then<br/>primalParticles if a particle region]
+    G3 -->|"particle region"| C3[broadphase and contacts:<br/>particle variants]
+    C3 --> Sv3
     G3 -->|"distance code from the reference"| M3[solve module:<br/>none, particles or rigid]
     M3 --> Sv3
     G3 -->|"maxTargets > 0"| Tg[TargetStage3D<br/>applyTargets, moveTargetAnchors]
@@ -210,7 +222,8 @@ flowchart TD
   Source: `main` at `8d19974` plus the PR 7 part 2 and 3 branches, 2026-12-03; arrows are imports and
   ownership. The `primalParticles` node: `main` at `03b07dc`
   plus the D1-3 branch (STE-3654), 2026-12-03. The solve-module node: `main` at `90745a7` plus
-  the D1-4 branch (STE-3654), 2026-12-03. The `TargetStage3D` node: `main` at `1ec39b9` plus the
+  the D1-4 branch (STE-3654), 2026-12-03. The collision-variant node: `main` at `1ec39b9` plus the
+  D1-5 branch (STE-3654), 2026-12-03. The `TargetStage3D` node: `main` at `1ec39b9` plus the
   D1-6 branch (STE-3654) with its two passes, 2026-12-03.
 - **One `SceneSpec`** (plain data, hashed, dimension-tagged) replaces the separate reference,
   bench, comparison and SDF scene registries. 2D and 3D both use it.
@@ -775,6 +788,11 @@ preparation API also include the reference utilities they depend on.
   is |λ|, `broken` that it was switched off. Version 2 already allowed joint types a version 1
   reader does not know, and no version 2 field changed meaning, so `BUFFER_DESCRIPTOR_VERSION`
   stays 2.
+  **Particle contacts (2026-12-03, STE-3654, D1-5; version stays 2):** a manifold may name a
+  particle slot, always as its higher slot (`ids.x`, since `particleBase` is above every rigid
+  body), with a rigid body as `ids.y`, and one `SPHERE_FEATURE` contact point; never two
+  particles. Record layouts are unchanged; a body slot holding a particle was already version 2.
+
   **Kinematic targets (2026-12-03, STE-3654, D1-6; additive, version stays 2):** with
   `GpuSolverOptions.maxTargets > 0`, `buffers()` adds `targets` (else null) and `targetCapacity`
   (else 0). It is a stable row of `TARGET_FLOATS` = 16-float records (`TARGET_RECORD`: `prevPos`,
