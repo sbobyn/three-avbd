@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { allScenes2D, BACKENDS as BACKENDS_2D } from '../src/avbd2d/sim.ts';
+import { allScenes2D, BACKENDS as BACKENDS_2D, PLAYGROUND_BACKENDS, playgroundBackend } from '../src/avbd2d/sim.ts';
 import { allScenes3D } from '../src/avbd3d/sim.ts';
 import { gpuParams3D } from '../src/avbd3d/gpu/solver.ts';
 import { backendParams3D, shortcut, type ShortcutEvent, solverUnavailable } from '../src/ui/viewer-ui.ts';
@@ -91,6 +91,13 @@ test('GPU-only scenes offer no CPU solver, and the WebGPU solver needs a device'
     assert.equal(solverUnavailable('gpu', s, true), null);
     assert.equal(solverUnavailable('gpu', s, false), 'needs WebGPU');
   }
+});
+
+test('the 2D playground offers the reference and the GPU solver; an old SoA link falls back to the reference', () => {
+  assert.deepEqual([...PLAYGROUND_BACKENDS], ['ref', 'gpu']);
+  assert.equal(playgroundBackend('gpu'), 'gpu');
+  assert.equal(playgroundBackend('ref'), 'ref');
+  for (const old of ['soa-seq', 'soa-colored', 'nope', '', null]) assert.equal(playgroundBackend(old), 'ref', String(old));
 });
 
 test('switching the 3D solver keeps edited settings and sets only its own heuristics', () => {

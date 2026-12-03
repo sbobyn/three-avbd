@@ -14,7 +14,7 @@ import { customPanel } from '../ui/custom-panel.ts';
 import { ScenePanel } from '../ui/scene-panel.ts';
 import { shortcut, solverUnavailable } from '../ui/viewer-ui.ts';
 import { CUSTOM_2D, CUSTOM_MAX_2D, custom2D } from '../avbd2d/custom.ts';
-import { allScenes2D, type Backend2D, BACKENDS, createSim, type Sim2D, sceneByName } from '../avbd2d/sim.ts';
+import { allScenes2D, type Backend2D, BACKENDS, createSim, PLAYGROUND_BACKENDS, playgroundBackend, type Sim2D, sceneByName } from '../avbd2d/sim.ts';
 import { allScenes3D } from '../avbd3d/sim.ts';
 import { type Camera2D, Renderer2D } from './renderer2d.ts';
 
@@ -34,7 +34,7 @@ const renderer = new Renderer2D(
 await renderer.init();
 if (!renderer.device) {
   document.querySelector<HTMLElement>('#no-webgpu')!.hidden = false;
-  showNotice('No WebGPU here: rendering falls back to WebGL2, and the scenes run on the CPU solvers.');
+  showNotice('No WebGPU here: rendering falls back to WebGL2, and the scenes run on the CPU reference solver.');
 }
 
 /** ms per step of a Custom joint lattice of about `bodies` bodies, off screen (no readbacks). */
@@ -58,10 +58,9 @@ const sizeOf = (name: string): number => (name === 'Custom' ? custom2D.bodies : 
 
 const url = new URL(location.href);
 const sceneNames = allScenes2D.map((s) => s.name);
-const backendParam = url.searchParams.get('backend') as Backend2D | null;
 const state = {
   scene: sceneNames.includes(url.searchParams.get('scene') ?? '') ? url.searchParams.get('scene')! : DEFAULT_SCENE,
-  backend: backendParam && backendParam in BACKENDS ? backendParam : ('ref' as Backend2D),
+  backend: playgroundBackend(url.searchParams.get('backend')),
   paused: url.searchParams.has('paused'),
   boxFriction: 0.5,
   boxWidth: 1,
@@ -74,8 +73,8 @@ const state = {
 };
 // A heavy scene from a link (or the other demo's menu) asks first
 if (!confirmHeavy(budget, state.scene, sizeOf(state.scene))) state.scene = DEFAULT_SCENE;
-/** The demo's defaults for the demo-order backends, measured parallel defaults otherwise. */
-const backendDefaults = (backend: Backend2D) => (backend === 'ref' || backend === 'soa-seq' ? defaultParams() : parallelParams());
+/** The demo's defaults for the reference (demo order), measured parallel defaults for the GPU. */
+const backendDefaults = (backend: Backend2D) => (backend === 'ref' ? defaultParams() : parallelParams());
 /** Solver parameters owned by the app, copied into whichever backend is running. */
 const params = backendDefaults(state.backend);
 const camera: Camera2D = { x: 0, y: 5, zoom: 25 };
@@ -110,10 +109,11 @@ async function buildSim(stillWanted: () => boolean): Promise<Sim2D | null> {
   if (state.backend !== 'gpu' && sceneByName(state.scene).gpuOnly) state.backend = 'gpu';
   const device = state.backend === 'gpu' ? renderer.device : null;
   if (state.backend === 'gpu' && !device) {
-    state.backend = 'soa-colored';
+    state.backend = 'ref';
+    Object.assign(params, backendDefaults('ref'));
     const gpuOnly = sceneByName(state.scene).gpuOnly;
     if (gpuOnly) state.scene = DEFAULT_SCENE;
-    showNotice(`The WebGPU solver needs a WebGPU device: running on the ${BACKENDS['soa-colored']} solver${gpuOnly ? `, with ${DEFAULT_SCENE} (that scene is GPU-only)` : ''}.`);
+    showNotice(`The WebGPU solver needs a WebGPU device: running on the ${BACKENDS.ref} solver${gpuOnly ? `, with ${DEFAULT_SCENE} (that scene is GPU-only)` : ''}.`);
   }
   const expected = sizeOf(state.scene) || 2000;
   await progress.stage('build', `Building ${expected.toLocaleString('en')} bodies…`, device ? 0.3 : 0.85, expected);
@@ -216,7 +216,7 @@ const ui = new Controls({
       // The backends' defaults differ on purpose (the demo's, or measured parallel ones): a switch
       // takes the new backend's, and says so
       label: 'Solver · resets settings',
-      options: Object.entries(BACKENDS).map(([value, label]) => ({ label, value })),
+      options: PLAYGROUND_BACKENDS.map((value) => ({ label: BACKENDS[value], value })),
       get: () => state.backend,
       set: (v) => {
         state.backend = v as Backend2D;

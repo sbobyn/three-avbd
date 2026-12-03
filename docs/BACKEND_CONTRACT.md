@@ -81,7 +81,7 @@ These revise migration step 5 ("remove `Sim3D` and `Sim2D`") for the 3D playgrou
 | Should backends gain live settings, growable storage and HUD stats, so the playground can run on them | **No.** Backends stay a fixed, repeatable-run contract. The playground keeps a thin live-view layer of its own (`Sim3D` shrinks rather than disappears), loads its scenes from specs, and uses the interaction helper |
 | Cannonballs on the CPU reference path | **Spheres, as on the GPU path** (the CPU reference sim shot a box). An intended behaviour change of the CPU playground path |
 | Startup cost of loading through a spec | **Accepted**, with the avoidable part removed: the looks come from the same build as the spec, not a second build |
-| The 2D playground's solver menu | Decided separately; a later task |
+| The 2D playground's solver menu | **Reference (CPU) and WebGPU only** (owner, 2026-12-03). The SoA CPU solvers (`soa-seq`, `soa-colored`) stay as test-only validation paths |
 
 ## Progress
 
@@ -201,3 +201,15 @@ These revise migration step 5 ("remove `Sim3D` and `Sim2D`") for the 3D playgrou
   through the builder and 2.25 s through the spec; Box Columns 1.21 s and 1.19 s, within the
   run-to-run spread. Not measured on the M1 or GTX 1080 targets, and the playground was not
   opened in a browser for this change.
+- 2026-12-03: the 2D playground's solver menu (STE-3648), under the decision above. The menu
+  lists the reference and the WebGPU solver (`PLAYGROUND_BACKENDS` in
+  [`src/avbd2d/sim.ts`](../src/avbd2d/sim.ts)); `?backend=` is read through `playgroundBackend`,
+  so an old link naming `soa-seq` or `soa-colored` (or anything unknown) opens on the reference
+  instead of throwing, and the page rewrites the URL as it loads. With no WebGPU device the
+  playground now falls back to the reference (it fell back to `soa-colored`), takes the
+  reference's demo defaults, and says so in its notice; a GPU-only scene still falls back to
+  the default scene. Defaults per backend are as before: the reference gets `defaultParams`,
+  the GPU solver `parallelParams`; only the `soa-seq` clause is gone. `src/avbd2d/soa/`,
+  `createSim`'s SoA paths, `BACKENDS` and their tests and benchmark script are unchanged
+  (test-only validation paths). Test: `playgroundBackend` and the menu list. Not run: the
+  playground in a browser (the hands-on check is the owner's).
