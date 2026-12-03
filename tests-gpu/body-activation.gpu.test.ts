@@ -122,7 +122,7 @@ gpuTest('resume preserves GPU-owned plastic rest and does not revive an unobserv
     const joint = world.addJoint(a, b, { anchorA: [3, 0, 0], yieldForce: 1, breakForce: 5, breakOnPull: true });
     world.flushCommands();
     const rest = new Float32Array([0, 0, Math.sin(.2), Math.cos(.2)]);
-    device.queue.writeBuffer((world.solver as unknown as { jointBuffer: GPUBuffer }).jointBuffer, J_REST * 4, rest);
+    device.queue.writeBuffer((world.solver as unknown as { storage: { jointBuffer: GPUBuffer } }).storage.jointBuffer, J_REST * 4, rest);
     world.solver.disableConstraint(joint.slot);
     b.setEnabled(false); world.step(); b.setEnabled(true); world.step();
     const state = await world.solver.readJoints();

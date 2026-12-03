@@ -176,7 +176,7 @@ test('proof prewarms five-storage parity groups, exact ordering/indirect units; 
   assert.deepEqual(prep.entries.map((e:Any)=>e.buffer.type),['uniform','read-only-storage','read-only-storage','read-only-storage','read-only-storage','storage']);
   assert.ok(f.layouts.every(l=>l.entries.filter((e:Any)=>e.buffer?.type!=='uniform').length<=8));
   const gs=f.bindGroups.filter(g=>g.layout===prep); assert.equal(gs.length,2);
-  for(let i=0;i<2;i++) assert.deepEqual(gs[i].entries.map((e:Any)=>e.resource.buffer),[(gpu as Any).paramsBuffer,gpu.bodyBuffer,auxBuffer(f),gpu.contactStorages()[i].manifolds,gpu.contactStorages()[i].counters,gpu.contactStorages()[i].contacts]);
+  for(let i=0;i<2;i++) assert.deepEqual(gs[i].entries.map((e:Any)=>e.resource.buffer),[(gpu as Any).storage.paramsBuffer,gpu.bodyBuffer,auxBuffer(f),gpu.contactStorages()[i].manifolds,gpu.contactStorages()[i].counters,gpu.contactStorages()[i].contacts]);
   gpu.params.iterations=0;
   const created=[f.buffers.length,f.bindGroups.length,f.pipelines.length];
   for(let i=0;i<4;i++) {
@@ -230,7 +230,7 @@ test('decoder masks bit26 only for standard proof records; ordinary and SDF keep
     const mf=new Uint32Array(MANIFOLD_WORDS);mf.set([1,0,0,1]);
     const cf=new Uint32Array(CONTACT_WORDS);cf[K_RA+3]=0x04000000 | (3<<24);
     (gpu as Any).readCounters=async()=>({manifolds:1,contacts:1});
-    (gpu as Any).read=async(buffer:GPUBuffer)=>buffer===(gpu as Any).manifoldBuffers[1]?mf.buffer:cf.buffer;
+    (gpu as Any).read=async(buffer:GPUBuffer)=>buffer===(gpu as Any).storage.manifoldBuffers[1]?mf.buffer:cf.buffer;
     const backend={destroy(){}};
     if(mode==='sdf')(gpu as Any).collisionBackend=backend;
     assert.equal((await gpu.readContactList())[0].feature, (mode==='proof'||mode==='native')?(3<<24):(0x04000000 | (3<<24)));

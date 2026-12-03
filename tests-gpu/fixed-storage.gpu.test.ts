@@ -79,8 +79,8 @@ const none = (counts: Counts) => Object.fromEntries(Object.keys(counts).map((k) 
 
 /** The solver's hull allocator, to show a refused operation changed nothing. */
 function hullState(solver: GpuSolver3D) {
-  const s = solver as unknown as { hullTop: number; hullFree: unknown[]; hullSlots: Map<HullShape, { offset: number; size: number; refs: number }>; hullBuffer: GPUBuffer; bodies: { hull?: HullShape }[] };
-  return JSON.stringify({ top: s.hullTop, free: s.hullFree, slots: [...s.hullSlots.values()], buffer: s.hullBuffer.size, bodyHulls: s.bodies.map((b) => !!b.hull) });
+  const s = solver as unknown as { hullTop: number; hullFree: unknown[]; hullSlots: Map<HullShape, { offset: number; size: number; refs: number }>; storage: { hullBuffer: GPUBuffer }; bodies: { hull?: HullShape }[] };
+  return JSON.stringify({ top: s.hullTop, free: s.hullFree, slots: [...s.hullSlots.values()], buffer: s.storage.hullBuffer.size, bodyHulls: s.bodies.map((b) => !!b.hull) });
 }
 
 gpuTest('a warmed fixed solver and its helpers create no GPU objects in a loop of every edit', async (device) => {
