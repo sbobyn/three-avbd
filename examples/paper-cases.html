@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Paper cases: AVBD and VBD · three-avbd</title>
+    <link rel="stylesheet" href="./example.css" />
+    <style>
+      .note fieldset { border: 0; margin: 6px 0; padding: 0; }
+      .note select { font: inherit; min-height: 28px; max-width: 100%; }
+      .note label { margin-right: 10px; }
+      #readout { margin: 8px 0; font: 12px/1.5 var(--avbd-font-mono); white-space: pre-wrap; color: #e6e8eb; }
+    </style>
+  </head>
+  <body>
+    <aside class="note">
+      <h1><img src="/favicon.svg" width="28" height="28" alt="" style="vertical-align:middle;margin-right:8px">Paper cases: AVBD and VBD</h1>
+      <p>The AVBD paper's stiffness-ratio cases (Figs. 2 and 4) and a hanging particle chain, with plain VBD a
+      switch away. <strong>These run on the CPU reference solver</strong> (<code>src/avbd3d/ref/</code>), not the
+      GPU World, which has no VBD mode. Soft springs are drawn teal, stiff ones orange.</p>
+      <p><label for="case">Case</label><br /><select id="case" disabled></select></p>
+      <fieldset>
+        <legend>Solver</legend>
+        <label><input type="radio" name="mode" value="avbd" checked disabled /> AVBD</label>
+        <label><input type="radio" name="mode" value="vbd" disabled /> VBD</label>
+      </fieldset>
+      <p id="measure"></p>
+      <pre id="readout"></pre>
+      <p><button type="button" id="restart" disabled>Restart</button>
+      <button type="button" id="skip" disabled>Skip to 20 s</button>
+      <button type="button" id="pause" aria-pressed="false" disabled>Pause</button></p>
+      <div class="status" id="status">Starting…</div>
+      <p><a href="./index.html">Demo gallery</a> · <a href="https://github.com/sbobyn/three-avbd/blob/main/examples/paper-cases.ts">Source</a></p>
+    </aside>
+    <script type="module" src="./paper-cases.ts"></script>
+  </body>
+</html>

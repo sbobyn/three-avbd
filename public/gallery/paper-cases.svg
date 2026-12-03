@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180" role="img" aria-label="Two hanging block-and-spring chains side by side, one stretched far more than the other">
+<title>Two hanging block-and-spring chains side by side, one stretched far more than the other</title>
+<defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f3eee3"/><stop offset="1" stop-color="#e6dfd0"/></linearGradient></defs>
+<rect width="320" height="180" fill="url(#bg)"/>
+<rect x="40" y="14" width="240" height="8" rx="2" fill="#5c6670" stroke="#1f3d52" stroke-width="0.8"/>
+<polyline points="100.0,22.0 106.0,24.0 94.0,26.0 106.0,28.0 94.0,30.0 106.0,32.0 94.0,34.0 106.0,36.0 94.0,38.0 106.0,40.0 94.0,42.0 106.0,44.0 100.0,46.0" fill="none" stroke="#2f9a93" stroke-width="1.6" stroke-linejoin="round"/>
+<rect x="86" y="46" width="28" height="22" fill="#ece08c" stroke="#1f3d52" stroke-width="0.8"/>
+<polyline points="100.0,68.0 106.0,69.3 94.0,70.7 106.0,72.0 94.0,73.3 106.0,74.7 100.0,76.0" fill="none" stroke="#c8702a" stroke-width="1.6" stroke-linejoin="round"/>
+<rect x="86" y="76" width="28" height="22" fill="#ece08c" stroke="#1f3d52" stroke-width="0.8"/>
+<text x="28" y="40" font-family="sans-serif" font-size="13" font-weight="600" fill="#1f3d52">AVBD</text>
+<polyline points="220.0,22.0 226.0,30.0 214.0,38.0 226.0,46.0 214.0,54.0 226.0,62.0 214.0,70.0 226.0,78.0 214.0,86.0 226.0,94.0 214.0,102.0 226.0,110.0 220.0,118.0" fill="none" stroke="#2f9a93" stroke-width="1.6" stroke-linejoin="round"/>
+<rect x="206" y="118" width="28" height="22" fill="#ece08c" stroke="#1f3d52" stroke-width="0.8"/>
+<polyline points="220.0,140.0 226.0,141.3 214.0,142.7 226.0,144.0 214.0,145.3 226.0,146.7 220.0,148.0" fill="none" stroke="#c8702a" stroke-width="1.6" stroke-linejoin="round"/>
+<rect x="206" y="148" width="28" height="22" fill="#ece08c" stroke="#1f3d52" stroke-width="0.8"/>
+<text x="246" y="40" font-family="sans-serif" font-size="13" font-weight="600" fill="#1f3d52">VBD</text>
+<line x1="70" y1="46" x2="250" y2="46" stroke="#1f3d52" stroke-width="0.7" stroke-dasharray="4 3"/>
+</svg>
