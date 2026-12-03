@@ -141,7 +141,7 @@ test('a solver without targets makes, writes and encodes the same with maxTarget
   for (const l of params) assert.equal(Number(new Float32Array(Uint8Array.from(l.split(' ')[4].split(',').map(Number)).buffer)[39]), 0);
 });
 
-test('a solver with targets: its buffers, module, four-buffer layout and pipeline; the pass first, only while something is linked', () => {
+test('a solver with targets: its buffers, module, four-buffer layout and pipelines; applyTargets first and moveTargetAnchors after warmStartJoints, only while something is linked', () => {
   const fake = fakeDevice();
   const gpu = new GpuSolver3D(fake.device, scene(), { spatialSort: false, maxTargets: 3 });
   const caps = (gpu as Any).storage.bufferCapacities();
@@ -152,9 +152,13 @@ test('a solver with targets: its buffers, module, four-buffer layout and pipelin
   assert.deepEqual(layout.entries.map((e) => e.buffer!.type), ['uniform', 'storage', 'storage', 'read-only-storage', 'read-only-storage']);
   assert.equal(storageBuffers(layout), 4);
   assert.ok(fake.log.includes('pipeline applyTargets applyTargets'));
+  assert.ok(fake.log.includes('pipeline moveTargetAnchors moveTargetAnchors'));
+  assert.equal(fake.log.filter((l) => l.startsWith('module ') && /fn moveTargetAnchors/.test(l)).length, 1, 'one module for both');
   const stage = (gpu as Any).solve;
-  assert.deepEqual(stage.prePasses.map((p: Any) => p.label), ['applyTargets', 'warmStartJoints', 'prepareWorldAnchors', 'warmStartBodies']);
+  assert.deepEqual(stage.prePasses.map((p: Any) => p.label), ['applyTargets', 'warmStartJoints', 'moveTargetAnchors', 'prepareWorldAnchors', 'warmStartBodies']);
   assert.equal(stage.prePasses[0].layout, layout);
+  assert.equal(stage.prePasses[2].layout, layout);
+  assert.equal(stage.prePasses[2].group, stage.prePasses[0].group, 'one group for both');
   const b = gpu.buffers();
   assert.equal(b.targetCapacity, 3);
   assert.equal((b.targets as Any).label, 'targets');
@@ -163,16 +167,19 @@ test('a solver with targets: its buffers, module, four-buffer layout and pipelin
   const pipes = (log: string[]) => solveOf(log).filter((l) => l.startsWith('pipe ')).map((l) => l.slice(5));
   fake.log.length = 0;
   gpu.step();
-  assert.ok(!pipes(fake.log).includes('applyTargets'), 'nothing linked: not encoded');
+  assert.ok(!pipes(fake.log).some((l) => /applyTargets|moveTargetAnchors/.test(l)), 'nothing linked: not encoded');
   gpu.writeTargets(0, [0, 0, 4, 0, 0, 0, 1]);
   gpu.linkTarget(0, { joint: 2 });
   fake.log.length = 0;
   gpu.step({ targetFraction: 0.25 });
   const p = pipes(fake.log);
   assert.equal(p.indexOf('applyTargets'), p.indexOf('warmStartJoints') - 1, 'just before warmStartJoints');
-  // Its group, pass entry 0 and one workgroup, then the solve group and entry 0 again
-  const at = solveOf(fake.log).indexOf('pipe applyTargets');
-  assert.deepEqual(solveOf(fake.log).slice(at + 1, at + 6), ['group 0', 'group 1', 'd 1', 'group 0', 'group 1']);
+  assert.equal(p.indexOf('moveTargetAnchors'), p.indexOf('warmStartJoints') + 1, 'and the motion just after it');
+  // Each: its group, pass entry 0 and one workgroup, then the solve group and entry 0 again
+  for (const label of ['applyTargets', 'moveTargetAnchors']) {
+    const at = solveOf(fake.log).indexOf(`pipe ${label}`);
+    assert.deepEqual(solveOf(fake.log).slice(at + 1, at + 6), ['group 0', 'group 1', 'd 1', 'group 0', 'group 1'], label);
+  }
   const params = fake.writes.filter((w) => w.label === 'params 3d').at(-1)!;
   assert.equal(floats(params.bytes)[39], 0.25, 'pad1: the fraction');
   gpu.step();
@@ -180,7 +187,7 @@ test('a solver with targets: its buffers, module, four-buffer layout and pipelin
   gpu.unlinkTarget({ joint: 2 });
   fake.log.length = 0;
   gpu.step();
-  assert.ok(!pipes(fake.log).includes('applyTargets'), 'unlinked: not encoded');
+  assert.ok(!pipes(fake.log).some((l) => /applyTargets|moveTargetAnchors/.test(l)), 'unlinked: not encoded');
 });
 
 test('writeTargets: the previous pose is the last written, the first write and teleports jump; one upload of the range', () => {

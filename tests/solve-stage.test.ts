@@ -160,25 +160,28 @@ test('primal list: one entry today at IA_COLOR + 3c; a second entry is dispatche
   gpu.destroy();
 });
 
-test('binding budget with kinematic targets: applyTargets is first, on its own layout of four storage buffers', () => {
+test('binding budget with kinematic targets: applyTargets first and moveTargetAnchors after warmStartJoints, on their own layout of four storage buffers', () => {
   for (const custom of [false, true]) {
     for (const storage of [8, 9]) {
       const fake = fakeDevice({ storage });
       const gpu = new GpuSolver3D(fake.device, scene(), { bodyCapacity: 8, maxTargets: 2, ...(custom ? { shaders: { solve: solveWGSL } } : {}) });
       const stage = (gpu as Any).solve;
       const prePasses: PrePass[] = stage.prePasses;
-      assert.deepEqual(prePasses.map((p) => p.label), ['applyTargets', 'warmStartJoints', 'prepareWorldAnchors', 'warmStartBodies']);
+      assert.deepEqual(prePasses.map((p) => p.label), ['applyTargets', 'warmStartJoints', 'moveTargetAnchors', 'prepareWorldAnchors', 'warmStartBodies']);
       const targets = prePasses[0].layout as Any;
+      assert.equal(prePasses[2].layout, targets, 'one layout for both');
       assert.equal(targets.label, 'targets 3d');
       assert.equal(storageBuffers(targets), 4, 'targets 3d: bodies, joints, targets, links');
-      assert.ok(prePasses[0].rebind && prePasses[0].group, 'its own group, bound and restored');
+      for (const k of [0, 2]) assert.ok(prePasses[k].rebind && prePasses[k].group, `${prePasses[k].label}: its own group, bound and restored`);
       for (const p of prePasses) assert.ok(storageBuffers(p.layout) <= 8, `${p.label}: ${storageBuffers(p.layout)} storage buffers`);
       // Every other layout is as without targets
       assert.equal(storageBuffers(stage.solveLayout), 8, 'solve 3d');
       assert.equal(storageBuffers(stage.integrateLayout), 2, 'integrate 3d');
       assert.equal(storageBuffers(fake.layouts.find((l) => l.label === 'topology 3d')), 8, 'topology 3d');
-      const pipeline = fake.pipelines.find((p) => p.label === 'applyTargets');
-      assert.deepEqual(pipeline.layout.bindGroupLayouts, [targets, stage.passLayout]);
+      for (const label of ['applyTargets', 'moveTargetAnchors']) {
+        const pipeline = fake.pipelines.find((p) => p.label === label);
+        assert.deepEqual(pipeline.layout.bindGroupLayouts, [targets, stage.passLayout], label);
+      }
       gpu.destroy();
     }
   }

@@ -1,8 +1,9 @@
 // Kinematic targets on the 3D GPU solver (docs/DEFORMABLES_DESIGN.md §4, D1-6): the applyTargets
-// pre-pass (./wgsl-targets.ts) on its own layout, its group, and the host copies of the target
-// and link records. GpuSolver3D makes one only when it has targets (GpuSolverOptions.maxTargets),
-// adds its pre-pass to the front of SolveStage3D.prePasses and checks the items linked; the
-// buffers are the storage's (./solver-storage.ts).
+// and moveTargetAnchors pre-passes (./wgsl-targets.ts) on their own layout, their group, and the
+// host copies of the target and link records. GpuSolver3D makes one only when it has targets
+// (GpuSolverOptions.maxTargets), puts applyTargets at the front of SolveStage3D.prePasses and
+// moveTargetAnchors just after warmStartJoints, and checks the items linked; the buffers are the
+// storage's (./solver-storage.ts).
 
 import { WORKGROUP_SIZE } from '../../core/gpu-layout.ts';
 import { LINK_ATTACHMENT, LINK_BODY, TARGET_FLOATS, TARGET_LINK_WORDS, TARGET_TELEPORT, TARGET_VALID, TG_POS, TG_PREV_POS, TG_PREV_ROT, TG_ROT, TL_IDS, TL_LOCAL, TL_LOCAL_ROT } from './layout.ts';
@@ -37,8 +38,8 @@ function unit(q: number[], what: string): number[] {
 
 export class TargetStage3D {
   readonly layout: GPUBindGroupLayout;
-  /** The pre-pass the solve stage encodes first (its group is made again with every binding). */
-  readonly prePass: PrePass;
+  /** The pre-passes: applyTargets, encoded first, and moveTargetAnchors, just after warmStartJoints (one group, made again with every binding). */
+  readonly prePasses: readonly [PrePass, PrePass];
   /** The target records as last written by writeTargets (a pass of the application's own is not seen here). */
   private readonly records: Float32Array<ArrayBuffer>;
   private links: Float32Array<ArrayBuffer>;
@@ -59,25 +60,31 @@ export class TargetStage3D {
       label: 'targets 3d',
       entries: (['uniform', W, W, R, R] as GPUBufferBindingType[]).map((type, binding) => ({ binding, visibility: GPUShaderStage.COMPUTE, buffer: { type } })),
     });
-    const pipeline = device.createComputePipeline({
-      label: 'applyTargets',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [this.layout, passLayout] }),
-      compute: { module: device.createShaderModule({ code: targetsWGSL }), entryPoint: 'applyTargets' },
-    });
+    const layout = device.createPipelineLayout({ bindGroupLayouts: [this.layout, passLayout] });
+    const module = device.createShaderModule({ code: targetsWGSL });
     this.records = new Float32Array(storage.targetCapacity * TARGET_FLOATS);
     this.links = new Float32Array(storage.targetLinkCapacity * TARGET_LINK_WORDS);
     this.linkIds = new Int32Array(this.links.buffer);
-    this.prePass = { label: 'applyTargets', pipeline, layout: this.layout, group: null, rebind: true, workgroups: () => (this.linkTop > 0 ? Math.ceil(this.linkTop / WORKGROUP_SIZE) : null) };
+    const pass = (entryPoint: string): PrePass => ({
+      label: entryPoint,
+      pipeline: device.createComputePipeline({ label: entryPoint, layout, compute: { module, entryPoint } }),
+      layout: this.layout,
+      group: null,
+      rebind: true,
+      workgroups: () => (this.linkTop > 0 ? Math.ceil(this.linkTop / WORKGROUP_SIZE) : null),
+    });
+    this.prePasses = [pass('applyTargets'), pass('moveTargetAnchors')];
   }
 
-  /** The pre-pass's group over the storage's current buffers (the joint buffer is replaced as it grows). */
+  /** The pre-passes' group over the storage's current buffers (the joint buffer is replaced as it grows). */
   bind(): void {
     const s = this.storage;
-    this.prePass.group = this.device.createBindGroup({
+    const group = this.device.createBindGroup({
       label: 'targets 3d',
       layout: this.layout,
       entries: [s.paramsBuffer, s.bodyBuffer, s.jointBuffer, s.targetBuffer!, s.targetLinkBuffer!].map((buffer, binding) => ({ binding, resource: { buffer } })),
     });
+    for (const p of this.prePasses) p.group = group;
   }
 
   /**

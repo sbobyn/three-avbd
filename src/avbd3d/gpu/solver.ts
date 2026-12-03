@@ -302,9 +302,10 @@ export interface GpuSolverOptions {
   /**
    * Kinematic target records to make (docs/DEFORMABLES_DESIGN.md §4), default 0: a buffer of poses
    * written from outside the solver each frame (writeTargets, or a pass of your own on
-   * buffers().targets) that drives linked world anchors and fixed bodies (linkTarget) from an
-   * applyTargets pass before the iterations, with no readback. 0: nothing changes (no buffer, no
-   * pass). Not with fixed storage.
+   * buffers().targets) that drives linked world anchors and fixed bodies (linkTarget) from two
+   * passes before the iterations, with no readback: a target's ordinary motion is written after
+   * warmStartJoints takes C(x-), so the step closes it; a teleport before, so the jump is
+   * recovered gradually. 0: nothing changes (no buffer, no pass). Not with fixed storage.
    */
   maxTargets?: number;
   /**
@@ -817,10 +818,14 @@ export class GpuSolver3D {
       this.createPipelines(options.shaders ?? {});
       this.storage.makeScans();
       if (maxTargets > 0) {
-        // Its own layout and group, first among the pre-passes (DEFORMABLES_DESIGN §6); one link record per target to start
+        // Their own layout and group (DEFORMABLES_DESIGN §6): applyTargets first among the pre-passes,
+        // moveTargetAnchors just after warmStartJoints has taken C(x-) (§4); one link record per target to start
         this.storage.makeTargets(maxTargets, maxTargets);
         this.targets = new TargetStage3D(device, this.storage, this.solve.passLayout);
-        this.solve.prePasses.unshift(this.targets.prePass);
+        const [first, motion] = this.targets.prePasses;
+        const pre = this.solve.prePasses;
+        pre.splice(pre.findIndex((p) => p.label === 'warmStartJoints') + 1, 0, motion);
+        pre.unshift(first);
       }
       if (plan) {
         // Allocated once at their most: every body large plus a triple per joint, and every colour
@@ -1923,7 +1928,9 @@ ${particleArgs}    ` }),
    * xyzw per target (the quaternion is normalised). The pose each held becomes its previous one,
    * which the frame's steps move from (GpuStepOptions.targetFraction). A target's first write, or
    * any with `teleport`, jumps: both poses are the new one, driven bodies are set there with no
-   * velocity, and anchors are not interpolated, until the next write. One upload; nothing is read
+   * velocity, and anchors are not interpolated, until the next write; the anchors' jump is then
+   * existing error that the hard rows' stabilization recovers over steps (with no spike), where an
+   * ordinary write's motion is closed within each step. One upload; nothing is read
    * back. A pass of your own may write buffers().targets instead (TARGET_RECORD): this keeps only
    * what it wrote itself, so mix the two only for different targets.
    */

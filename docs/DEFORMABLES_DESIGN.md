@@ -421,22 +421,54 @@ times), as in VBD. None of these sizes or their bandwidth has been measured.
   first write or with `{ teleport: true }`: then both poses are the new one and the flag is set
   until the next write. A teleported target is not interpolated, and a driven body is set onto
   the pose with zero velocity (the contacts found at its old pose that step are kept). A
-  teleported attachment's particle still sees its anchor jump.
+  teleported attachment's anchor jumps before `warmStartJoints` (below), so its particle is
+  pulled across the jump gradually.
 - **Not driven:** an attachment's angle lock (`rest`; only the anchor point follows the target),
   particles as driven bodies (a particle follows a target through an attachment), muscle
   activation (`pos.w` is unused). Fixed storage refuses `maxTargets` (the budget has no target
   rows). A step that reuses manifolds does not see driven bodies arrive.
-- **Attachments lag a moving target as host-written anchors do.** The pass runs before
-  `warmStartJoints`, as designed, so it is the host's `setWorldAnchor` on the GPU and matches it
-  (the oracle). The anchor's move over the step then enters `C(x⁻)`, and a hard row's Eq. 18
+- **Attachments lag a moving target as host-written anchors do** (first build, superseded below).
+  With the pass before `warmStartJoints`, as designed, it is the host's `setWorldAnchor` on the
+  GPU and matches it. The anchor's move over the step then enters `C(x⁻)`, and a hard row's Eq. 18
   stabilization keeps α of it, so a particle trails a target moving at v by up to
   α·v·dt/(1 − α) (α = 0.99). Measured on the M4 Max: a hard ball attachment on a 0.5 m circle at
-  1 rev/s (π m/s) trails by 0.758 m at dt = 1/120 and 0.605 m at 1/240, both paths alike. With
-  `applyTargets` moved after `warmStartJoints` (an experiment, not merged), `C(x⁻)` excludes the
-  target's own move and the same chain tracks within 1.06e-2 m (1.23e-2 m at 1/240), hard-link
-  stretch 7.7e-3 m. That placement no longer equals the host path, and a teleport would then pull
-  attached particles across the jump in one step. Which behaviour D2's skinning wants is an owner
-  decision (STE-3654 D1-6 report).
+  1 rev/s (π m/s) trails by 0.758 m at dt = 1/120 and 0.605 m at 1/240, both paths alike.
+
+*Correction, 2026-12-03 (D1-6, owner decision through the STE-3654 lead):* a target's ordinary
+motion during a step is a prescribed change, not existing constraint error, so it must not enter
+the stabilization reference `C(x⁻)`; a teleport is the opposite, existing error recovered
+gradually rather than in one violent step. The pass is two entry points of one module on the same
+four-buffer layout and group:
+- **`applyTargets`, first among the pre-passes** (before `warmStartJoints`): driven bodies (the
+  velocity for ordinary motion, the pose with zero velocity on a teleport), still written before
+  `warmStartBodies` reads them, and the anchors of teleported targets, so the jump lands in
+  `C(x⁻)`.
+- **`moveTargetAnchors`, just after `warmStartJoints`** has taken `C(x⁻)`: the anchors of targets
+  moved by an ordinary write, so the step closes the motion.
+- **Measured on the M4 Max** (`tests-gpu/targets.gpu.test.ts`), the chain on the 0.5 m circle at
+  π m/s:
+
+  | Attachment | dt | Lag | Link stretch | Host-written anchors |
+  |---|---|---|---|---|
+  | hard | 1/120 | 1.06e-2 m | 7.7e-3 m | 0.758 m |
+  | hard | 1/240 | 1.23e-2 m | 8.3e-3 m | 0.605 m |
+  | stiffness 1e4 (ramped) | 1/120 | 4.3e-3 m | 8.9e-3 m | 4.3e-3 m |
+  | stiffness 1e4 (ramped) | 1/240 | 7.0e-3 m | 8.3e-3 m | 7.0e-3 m |
+
+  A finite-stiffness row has no Eq. 18 term, so when its anchor moves does not matter; the paths
+  agree (7.4e-5 and 3.7e-4 m over 240 and 480 steps of the swinging chain, f32 anchors). A 1 kg
+  particle hanging on a hard attachment whose target is teleported 0.5 m peaks at 0.72 m/s and
+  31.6 N (its weight 10 N) and is within 1.5 mm after 5 s; an ordinary write of the same move is
+  closed within the step to 4.5 mm (the iterations' residual) at 59.7 m/s and 7.2 kN.
+- **The host path is unchanged.** `setWorldAnchor` writes before the step, so a host-moved hard
+  world anchor still lags as above; targets are the supported route for moving attachments, and
+  `setWorldAnchor` for placing or occasionally moving one.
+- **The inertial-hard policy.** `prepareWorldAnchors` (after `warmStartJoints`, after
+  `moveTargetAnchors`) zeroes such a row's `C(x⁻)` and raises its penalty floor; it reads neither
+  `rA` nor anything `moveTargetAnchors` writes, so the two commute and no order is needed. Under it
+  a target-driven attachment equals host-written anchors (3.9e-5 over 90 steps, pivot error
+  8.3e-7 m), and a teleport is closed at once rather than gradually: the policy's current-error
+  rule takes precedence over the teleport rule for its rows.
 
 ## 5. Collision for particles (D1/D2) and what waits for D8
 
@@ -689,23 +721,26 @@ the D1-3 parity scenes.
 D1-6 is implemented (STE-3654), 2026-12-03: `GpuSolverOptions.maxTargets` makes a `targets`
 buffer (stable descriptor row, `buffers().targets`) and an internal `target links` buffer, and a
 `TargetStage3D` (`targets.ts`, `wgsl-targets.ts`) puts `applyTargets` at the front of the solve
-stage's pre-passes on its own layout (params uniform; bodies, joints, targets, links: four storage
-buffers). Host API on `GpuSolver3D`: `writeTargets(first, poses, { teleport })`,
+stage's pre-passes and `moveTargetAnchors` just after `warmStartJoints`, both on its own layout
+(params uniform; bodies, joints, targets, links: four storage buffers). Host API on `GpuSolver3D`: `writeTargets(first, poses, { teleport })`,
 `linkTarget(target, { joint } | { body }, offset)`, `unlinkTarget(item)` and
 `GpuStepOptions.targetFraction`. Solvers without targets make, compile, write and encode what they
 did (`tests/gpu-targets.test.ts`: the fake-device log with `maxTargets` absent and 0; the trace
 digests, pinned shader hashes and seeded parity tests unchanged). Measured on the M4 Max
 (`tests-gpu/targets.gpu.test.ts`): a seeded step with three anchors on a target (a particle's ball
-joint, a world-point distance element, a box corner) matches host-written anchors to 1.1e-7 in
-pose (1.4e-5 m/s in velocity, which is pose over dt) and the reference with the same anchors to
-4.9e-7; a target-driven fixed box carrying a resting box matches host-written velocities to 2.5e-7
-in pose over two steps; within a frame of 4 steps the anchor is at the interpolated pose to 1.9e-7;
-a 120-frame circle drive equals host-written anchors to 1.4e-5 m; a target-driven paddle pushes a
-box to x = 0.9879 m as World.moveTo's BodyMover path does (3.0e-7 apart); a teleport sets a body on
-the pose with zero velocity; the step path maps, copies, allocates and binds nothing; the harness
-GPU backend runs a spec with a static target within 4.2e-7 of the reference backend. Found on the
-way: attachments lag a moving target by up to α·v·dt/(1 − α), as host-written anchors do (§4
-correction, with the alternative measured). Not done: muscle activation, driving an attachment's
+joint, a world-point distance element, a box corner) matches the reference with its anchors moved
+after `initialize()` (as `moveTargetAnchors` does) to 6.0e-7, and with a teleport the host-written
+anchors to 1.1e-7 in pose (1.3e-5 m/s in velocity, which is pose over dt); a target-driven fixed
+box carrying a resting box matches host-written velocities to 2.5e-7 in pose over two steps;
+within a frame of 4 steps the anchor is at the interpolated pose to 1.9e-7; a hard attachment on a
+circle at π m/s trails by 1.1 to 1.2 cm (host-written anchors: 0.6 to 0.76 m) and a teleport
+neither spikes nor is closed in one step (§4 correction, with the table); a target-driven paddle
+pushes a box to x = 0.9879 m as World.moveTo's BodyMover path does (3.0e-7 apart); an
+inertial-hard world joint on a target equals host-written anchors; the step path maps, copies,
+allocates and binds nothing; the harness GPU backend runs a spec with a static target within
+4.2e-7 of the reference backend. Found on the way: with the designed placement attachments lag a
+moving target by up to α·v·dt/(1 − α), as host-written anchors still do; the motion is now written
+after `warmStartJoints` (§4 corrections). Not done: muscle activation, driving an attachment's
 angle lock, driven particles, fixed storage, a `World` API (D1-7).
 
 The D3 prerequisite (four-endpoint topology and adjacency sizing, §3.2) is a separate PR before

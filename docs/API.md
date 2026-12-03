@@ -105,10 +105,13 @@ flowchart TD
   refuses distance elements. Since D1-6 (2026-12-03, STE-3654, §4) a `GpuSolver3D` made with
   `maxTargets > 0` holds a [`TargetStage3D`](../src/avbd3d/gpu/targets.ts): the storage makes a
   `targets` buffer (64-byte records, two poses) and an internal `target links` buffer, and the
-  stage puts `applyTargets` ([`wgsl-targets.ts`](../src/avbd3d/gpu/wgsl-targets.ts), its own
-  four-storage-buffer layout and group) at the front of the solve stage's pre-passes. Each step it
-  interpolates every linked target by the fraction in `Params.pad1` and writes linked world
-  anchors' `rA` and linked fixed bodies' velocities before `warmStartJoints`; the host writes
+  stage puts two entry points of [`wgsl-targets.ts`](../src/avbd3d/gpu/wgsl-targets.ts) (its own
+  four-storage-buffer layout and group) among the solve stage's pre-passes: `applyTargets` at the
+  front and `moveTargetAnchors` just after `warmStartJoints`. Each step they interpolate every
+  linked target by the fraction in `Params.pad1`; `applyTargets` writes linked fixed bodies'
+  velocities and teleported targets' world anchors (`rA`) before `warmStartJoints`, and
+  `moveTargetAnchors` the anchors of targets that moved by an ordinary write after it has taken
+  `C(x⁻)`, so the step closes the motion (DEFORMABLES_DESIGN §4 corrections); the host writes
   poses (`writeTargets`) and links (`linkTarget`) with queue writes and never reads either back.
   Solvers without targets make, compile, write and encode what they did before. The 2D GPU solver (`GpuSolver2D`, not exported from the package) took the first
   parts of the same shape in PR 7 (2026-12-03, see the structure map below): its buffers are rows of
@@ -198,8 +201,8 @@ flowchart TD
     Sv3 --> P3[primal per colour, then<br/>primalParticles if a particle region]
     G3 -->|"distance code from the reference"| M3[solve module:<br/>none, particles or rigid]
     M3 --> Sv3
-    G3 -->|"maxTargets > 0"| Tg[TargetStage3D<br/>applyTargets pre-pass]
-    Tg -->|"front of prePasses"| Sv3
+    G3 -->|"maxTargets > 0"| Tg[TargetStage3D<br/>applyTargets, moveTargetAnchors]
+    Tg -->|"front of prePasses; after warmStartJoints"| Sv3
     S3 -->|"targets, target links"| Tg
     G2 --> Sv2[SolveStage2D + CollisionStage2D]
   ```
@@ -207,8 +210,8 @@ flowchart TD
   Source: `main` at `8d19974` plus the PR 7 part 2 and 3 branches, 2026-12-03; arrows are imports and
   ownership. The `primalParticles` node: `main` at `03b07dc`
   plus the D1-3 branch (STE-3654), 2026-12-03. The solve-module node: `main` at `90745a7` plus
-  the D1-4 branch (STE-3654), 2026-12-03. The `TargetStage3D` node: `main` at `89ea9eb` plus the
-  D1-6 branch (STE-3654), 2026-12-03.
+  the D1-4 branch (STE-3654), 2026-12-03. The `TargetStage3D` node: `main` at `1ec39b9` plus the
+  D1-6 branch (STE-3654) with its two passes, 2026-12-03.
 - **One `SceneSpec`** (plain data, hashed, dimension-tagged) replaces the separate reference,
   bench, comparison and SDF scene registries. 2D and 3D both use it.
 - **One backend contract** in the harness replaces the comparison `Adapter`. Revised
@@ -674,7 +677,7 @@ device, settings and provenance must accompany performance claims.
 | `src/avbd3d/ref/`, `src/avbd2d/ref/` | Reference/oracle implementations; SDF preparation under `ref/sdf/` |
 | `src/avbd3d/gpu/`, `src/avbd2d/gpu/`, `src/avbd2d/soa/` | GPU kernels/layouts and 2D CPU SoA validation path (test and benchmark only: the 2D playground offers the reference and the WebGPU solver, 2026-12-03) |
 | `src/avbd3d/gpu/solve-stage.ts` | The 3D solve stage's host (layouts, pipelines, solve, integrate and pass-constant groups, pre-pass and primal-pass lists, solve encode and pass-constant upload over a `SolveStorage`; 2026-12-03) |
-| `src/avbd3d/gpu/targets.ts`, `wgsl-targets.ts` | Kinematic targets (D1-6, STE-3654, 2026-12-03): the `applyTargets` pre-pass, its layout and group, and the host copies of the target and link records; made only with `maxTargets > 0` |
+| `src/avbd3d/gpu/targets.ts`, `wgsl-targets.ts` | Kinematic targets (D1-6, STE-3654, 2026-12-03): the `applyTargets` (before `warmStartJoints`) and `moveTargetAnchors` (after it) pre-passes, their layout and group, and the host copies of the target and link records; made only with `maxTargets > 0` |
 | `src/avbd3d/gpu/collision-stage.ts` | The 3D collision stage's host (broadphase, contacts, args, refs and sensor layouts, pipelines and groups, collision encode over a `CollisionStorage`, the backend's context built there; 2026-12-03) |
 | `src/core/` | Dimension-neutral GPU helpers shared by the 2D and 3D pipelines: shared layout constants and WGSL, prefix scan, topology kernels (2026-12-02); `topology-stage.ts`, the topology stage's host (layout, pipelines, bind groups, adjacency and colouring encode over a `TopologyStorage`; used by the 3D and 2D solvers, 2D since PR 7 part 1, 2026-12-03); `buffer-spec.ts`, the buffer descriptor's row type, record helpers and label, usage and scan-size functions that both dimensions' descriptor tables use (2026-12-03) |
 | `src/scene/` | Scene spec: plain versioned scene data, hash and JSON (`spec.ts`, no solver imports), and the reference snapshots and loaders (`reference3d.ts`, `reference2d.ts`). Not a package entry point (2026-12-02; see [SCENE_SPEC](SCENE_SPEC.md)). Version 2 adds optional 3D `particles`, `elements` (`distance`, `attachment`), `materials` and `targets`, built by the 3D reference loader only; the Rapier backend refuses them, and the GPU backend refuses `materials` and `targets` since D1-4 and only `materials` since D1-6 (2026-12-03, STE-3654) |

@@ -1,10 +1,15 @@
-// The kinematic-targets pre-pass (docs/DEFORMABLES_DESIGN.md §4, D1-6): applyTargets runs first in
-// the solve, before warmStartJoints, on its own layout (params, bodies, joints, targets, links: four
-// storage buffers). Per link it takes the target's pose at the end of this step, between the
-// frame's previous and current pose by the fraction in Params.pad1, and writes it where the host
-// paths would: a world anchor's rA (as setWorldAnchor), or a fixed body's velocity that moves it
-// onto the pose over the step (as World.moveTo's BodyMover with one step left), which
-// warmStartBodies then applies. Nothing here is bound in the iterations, and nothing is read back.
+// The kinematic-targets pre-passes (docs/DEFORMABLES_DESIGN.md §4, D1-6): two entry points on one
+// layout of their own (params, bodies, joints, targets, links: four storage buffers). Per link each
+// takes the target's pose at the end of this step, between the frame's previous and current pose by
+// the fraction in Params.pad1, and writes it where the host paths would: a world anchor's rA (as
+// setWorldAnchor), or a fixed body's velocity that moves it onto the pose over the step (as
+// World.moveTo's BodyMover with one step left), which warmStartBodies then applies.
+//
+// - applyTargets runs first, before warmStartJoints: the bodies, and the anchors of teleported
+//   targets, so a jump lands in C(x-) and the Eq. 18 stabilization recovers it gradually.
+// - moveTargetAnchors runs just after warmStartJoints has taken C(x-): the anchors of targets that
+//   moved by an ordinary write, so the motion is a prescribed change the step closes, not error.
+// Nothing here is bound in the iterations, and nothing is read back.
 
 import { BODY_LIFECYCLE_WGSL, LINK_ATTACHMENT, LINK_BODY, PRELUDE_3D, TARGET_TELEPORT, TARGET_VALID } from './layout.ts';
 
@@ -38,9 +43,8 @@ fn slerp(a: vec4f, b: vec4f, t: f32) -> vec4f {
   return (a * sin((1.0 - t) * angle) + b * (s * sin(t * angle))) / sin(angle);
 }
 
-@compute @workgroup_size(64)
-fn applyTargets(@builtin(global_invocation_id) gid: vec3u) {
-  let l = gid.x;
+/** Drive link l to its target's pose at the end of this step, if this pass (late: moveTargetAnchors) handles it. */
+fn drive(l: u32, late: bool) {
   if (l >= arrayLength(&links)) { return; }
   let link = links[l];
   if (link.ids.x != ${LINK_ATTACHMENT} && link.ids.x != ${LINK_BODY}) { return; }
@@ -48,6 +52,8 @@ fn applyTargets(@builtin(global_invocation_id) gid: vec3u) {
   let flags = u32(tg.prevPos.w);
   if ((flags & ${TARGET_VALID}u) == 0u) { return; }
   let teleport = (flags & ${TARGET_TELEPORT}u) != 0u;
+  // Ordinary anchor motion after warmStartJoints; bodies and teleported anchors before it
+  if (late != (link.ids.x == ${LINK_ATTACHMENT} && !teleport)) { return; }
   // The target at the end of this step: the frame's pose when teleported (no interpolation)
   let t = select(clamp(params.pad1, 0.0, 1.0), 1.0, teleport);
   let rot = select(slerp(tg.prevRot, tg.rot, t), tg.rot, teleport);
@@ -82,5 +88,17 @@ fn applyTargets(@builtin(global_invocation_id) gid: vec3u) {
     omega = d.xyz / sine * (2.0 * tan(min(halfAngle, 1.5706963)) / dt);
   }
   bodies[item].angVel = vec4f(omega, b.angVel.w);
+}
+
+/** Before warmStartJoints: driven bodies, and the anchors of teleported targets. */
+@compute @workgroup_size(64)
+fn applyTargets(@builtin(global_invocation_id) gid: vec3u) {
+  drive(gid.x, false);
+}
+
+/** After warmStartJoints: the anchors of targets that moved by an ordinary write. */
+@compute @workgroup_size(64)
+fn moveTargetAnchors(@builtin(global_invocation_id) gid: vec3u) {
+  drive(gid.x, true);
 }
 `;

@@ -191,7 +191,7 @@ export const SOLVER_BUFFERS_3D = Object.freeze({
     name: 'targets', label: 'targets', record: TARGET_RECORD, capacity: ['targets'], bytes: (c) => (c.targets ?? 0) * TARGET_FLOATS * 4,
     usage: 'storage', pingPong: false, replacedOnGrowth: false, access: { host: 'write', solve: 'read' }, stability: 'stable',
     note: 'Only with GpuSolverOptions.maxTargets > 0 (buffers().targets is null otherwise). Written by the host (writeTargets) or a pass of the '
-      + 'application\'s own, between steps; read only by the applyTargets pre-pass; never read back, never replaced.',
+      + 'application\'s own, between steps; read only by the target pre-passes (applyTargets, moveTargetAnchors); never read back, never replaced.',
   }),
   targetLinks: spec({
     name: 'targetLinks', label: 'target links', record: TARGET_LINK_RECORD, capacity: ['targetLinks'], bytes: (c) => (c.targetLinks ?? 0) * TARGET_LINK_WORDS * 4,
@@ -296,7 +296,7 @@ export interface SolverBuffers3D {
   /**
    * The kinematic target records (TARGET_RECORD), null without targets (GpuSolverOptions.maxTargets
    * 0). Never replaced: not counted in `generation`. Writes of your own land before the next step's
-   * applyTargets; the solver never reads it back.
+   * target pre-passes; the solver never reads it back.
    */
   readonly targets: GPUBuffer | null;
   /** Target records (GpuSolverOptions.maxTargets); 0: none. */

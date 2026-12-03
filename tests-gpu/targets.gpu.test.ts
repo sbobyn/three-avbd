@@ -1,20 +1,27 @@
-// Kinematic targets on the GPU (docs/DEFORMABLES_DESIGN.md §4, D1-6): the applyTargets pre-pass
-// against the host paths it replaces. The CPU reference has no moving targets, so the oracle is
-// built by construction: a step whose anchors the host wrote (setWorldAnchor; the reference's
-// joint anchors) or whose kinematic velocity the host wrote (the body record; World.moveTo's
-// BodyMover) at the same interpolated pose.
+// Kinematic targets on the GPU (docs/DEFORMABLES_DESIGN.md §4, D1-6): the applyTargets and
+// moveTargetAnchors pre-passes. The CPU reference has no moving targets, so the oracles are built
+// by construction:
+// - An ordinary write's anchor motion is written after warmStartJoints has taken C(x-): the oracle
+//   is the reference with the anchor moved after the joint's initialize() (a test-local subclass).
+// - A teleport's anchors are written before it, as setWorldAnchor's are: the oracle is the
+//   host-written anchor (and the reference with the anchor set before the step).
+// - A driven fixed body's velocity is the host-written one (the body record; World.moveTo's
+//   BodyMover) at the same interpolated pose.
 //
 // - Seeded single steps: world anchors on a target (a particle's ball joint, a world-point distance
-//   element, a box's ball joint off its centre) match the host-written anchors and the reference;
-//   a target-driven fixed box carrying a resting box matches host-written velocities.
-// - Multi-step: a target on a circle carries a hanging particle chain; a target-driven paddle
-//   pushes a resting box as World.moveTo's path does.
-// - Interpolation within a frame, and teleports (no velocity spike).
+//   element, a box's ball joint off its centre) match the reference (ordinary motion) and the
+//   host-written anchors (teleport); a target-driven fixed box carrying a resting box matches
+//   host-written velocities.
+// - Multi-step: a target on a circle carries a hanging particle chain (hard and finite-stiffness
+//   attachments, two step sizes); a target-driven paddle pushes a resting box as World.moveTo's
+//   path does; an inertial-hard world joint on a target matches host-written anchors.
+// - Interpolation within a frame; teleports (no velocity or force spike) against an ordinary move
+//   of the same size (closed within the step).
 // - No readback, buffer or bind group on the step path while targets drive things.
 // - The harness's GPU backend runs a version 2 spec with a static target and attachments.
 
 import assert from 'node:assert/strict';
-import { B_ANGVEL, B_POS, B_ROT, B_VEL, BODY_FLOATS, J_RA, JOINT_FLOATS } from '../src/avbd3d/gpu/layout.ts';
+import { B_ANGVEL, B_POS, B_ROT, B_VEL, BODY_FLOATS, J_LAM_LIN, J_RA, JOINT_FLOATS } from '../src/avbd3d/gpu/layout.ts';
 import { BodyMover } from '../src/avbd3d/gpu/body-mover.ts';
 import { GpuSolver3D } from '../src/avbd3d/gpu/solver.ts';
 import { Particle, Rigid } from '../src/avbd3d/ref/body.ts';
@@ -115,6 +122,28 @@ async function anchors(gpu: GpuSolver3D, slots: number[]): Promise<V3[]> {
 
 const dist = (a: V3, b: V3) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 
+// --- The reference with moveTargetAnchors' rule ---------------------------------------------------
+
+/** A world-anchored reference joint whose anchor moves to `next` after initialize() has taken C0, as moveTargetAnchors does after warmStartJoints. */
+class MovingJoint extends Joint {
+  next: V3 | null = null;
+  override initialize(): boolean {
+    const keep = super.initialize();
+    if (this.next) this.rA.set(this.next);
+    return keep;
+  }
+}
+
+/** The same for a world-point distance element. */
+class MovingDistance extends DistanceConstraint {
+  next: V3 | null = null;
+  override initialize(): boolean {
+    const keep = super.initialize();
+    if (this.next) this.rA.set(this.next);
+    return keep;
+  }
+}
+
 // --- Tests ------------------------------------------------------------------------------------
 
 /**
@@ -131,54 +160,64 @@ function anchorScene(): { ref: Solver; locals: V3[]; prev: Pose; cur: Pose } {
   const cur: Pose = { p: [0.55, -0.05, 6.05], q: axisAngle([1, 0.3, 0], 0.35) };
   const locals = [[0, 0, -0.4], [-0.6, 0.3, 0], [1.1, 0, -0.5]];
   // Starting anchors where the frame starts (the target pass rewrites them each step)
-  new Joint(ref, null, p, apply(prev, locals[0]), [0, 0, 0], Infinity, 0);
-  new DistanceConstraint(ref, null, q, apply(prev, locals[1]), [0, 0, 0], null, 1);
-  new Joint(ref, null, box, apply(prev, locals[2]), [0.3, 0.2, 0.25], Infinity, 0);
+  new MovingJoint(ref, null, p, apply(prev, locals[0]), [0, 0, 0], Infinity, 0);
+  new MovingDistance(ref, null, q, apply(prev, locals[1]), [0, 0, 0], null, 1);
+  new MovingJoint(ref, null, box, apply(prev, locals[2]), [0.3, 0.2, 0.25], Infinity, 0);
   return { ref, locals, prev, cur };
 }
 
-gpuTest('targets: a seeded step with anchors on a target matches host-written anchors and the reference', async (device) => {
+gpuTest('targets: a seeded step with anchors on a target matches the reference with moved anchors, and a teleport the host-written anchors', async (device) => {
+  let worstRef = 0;
   let worstHost = 0;
   let worstVel = 0;
-  let worstRef = 0;
-  for (const fraction of [0.5, 1]) {
+  let worstTeleportRef = 0;
+  for (const fraction of [0.5, 1, 'teleport'] as const) {
+    const teleport = fraction === 'teleport';
     const { ref, locals, prev, cur } = anchorScene();
     for (let s = 0; s < 3; s++) ref.step();
     const driven = seeded(device, ref, 1);
     const host = seeded(device, ref);
     driven.writeTargets(0, flat(prev));
-    driven.writeTargets(0, flat(cur));
+    driven.writeTargets(0, flat(cur), { teleport });
     locals.forEach((local, slot) => driven.linkTarget(0, { joint: slot }, { position: local }));
-    const pose = lerpPose(prev, cur, fraction);
+    // A teleported target is not interpolated: the frame's pose
+    const pose = teleport ? cur : lerpPose(prev, cur, fraction);
     const want = locals.map((l) => apply(pose, l));
-    want.forEach((a, slot) => host.setWorldAnchor(slot, a));
-    ref.forces.filter((f) => f instanceof Joint || f instanceof DistanceConstraint).forEach((f, slot) => f.rA.set(want[slot]));
-    driven.step({ targetFraction: fraction });
+    const moving = ref.forces.filter((f): f is MovingJoint | MovingDistance => f instanceof MovingJoint || f instanceof MovingDistance);
+    if (teleport) {
+      // Before the step, as setWorldAnchor: the jump is in C(x-)
+      want.forEach((a, slot) => host.setWorldAnchor(slot, a));
+      moving.forEach((f, slot) => f.rA.set(want[slot]));
+    } else moving.forEach((f, slot) => (f.next = want[slot]));
+    driven.step({ targetFraction: teleport ? 0.5 : fraction });
     host.step();
     ref.step();
-    const [a, b] = await Promise.all([state(driven), state(host)]);
+    const a = await state(driven);
     const got = await anchors(driven, [0, 1, 2]);
     // The anchors are the interpolated target applied to the offsets, computed in f32 (|x| < 7)
     const anchorErr = Math.max(...got.map((g, k) => dist(g, want[k])));
-    assert.ok(anchorErr < 2e-6, `fraction ${fraction}: anchor error ${anchorErr}`);
-    // Host-written f32 anchors against GPU-computed ones: a few ulps of the poses, carried through
-    // one step; velocities are pose differences over dt, so their tolerance is the poses' over dt
-    const d = largest(a, b, POSE);
-    const dv = largest(a, b, VELOCITY);
-    worstHost = Math.max(worstHost, d);
-    worstVel = Math.max(worstVel, dv);
-    assert.ok(d < 1e-5, `fraction ${fraction}: driven vs host-written poses ${d}`);
-    assert.ok(dv < 1e-5 / ref.dt, `fraction ${fraction}: driven vs host-written velocities ${dv}`);
-    // And the reference with the same anchors (f64): the seeded-step tolerance of distance.gpu.test.ts
+    assert.ok(anchorErr < 2e-6, `${fraction}: anchor error ${anchorErr}`);
+    // The reference (f64) with the same anchors, moved where the GPU moves them: the seeded-step tolerance of distance.gpu.test.ts
     const refState = [ref.bodies[0], ref.bodies[1], ref.bodies[2]].map((body) => [...body.positionLin, ...(body.particle ? [] : body.positionAng)]);
     const gpuState = [a[0].slice(0, 7), a[1].slice(0, 3), a[2].slice(0, 3)];
     const r = Math.max(...refState.map((row, i) => Math.max(...row.map((x, k) => Math.abs(x - gpuState[i][k])))));
-    worstRef = Math.max(worstRef, r);
-    assert.ok(r < 1e-5, `fraction ${fraction}: driven vs reference poses ${r}`);
+    assert.ok(r < 1e-5, `${fraction}: driven vs reference poses ${r}`);
+    if (teleport) {
+      // Host-written f32 anchors against GPU-computed ones: a few ulps of the poses, carried through
+      // one step; velocities are pose differences over dt, so their tolerance is the poses' over dt
+      const b = await state(host);
+      const d = largest(a, b, POSE);
+      const dv = largest(a, b, VELOCITY);
+      worstHost = Math.max(worstHost, d);
+      worstVel = Math.max(worstVel, dv);
+      worstTeleportRef = r;
+      assert.ok(d < 1e-5, `teleport: driven vs host-written poses ${d}`);
+      assert.ok(dv < 1e-5 / ref.dt, `teleport: driven vs host-written velocities ${dv}`);
+    } else worstRef = Math.max(worstRef, r);
     driven.destroy();
     host.destroy();
   }
-  console.log(`anchors on a target, one step: vs host-written poses ${worstHost.toExponential(2)}, velocities ${worstVel.toExponential(2)}; vs reference poses ${worstRef.toExponential(2)}`);
+  console.log(`anchors on a target, one step: moving vs reference poses ${worstRef.toExponential(2)}; teleport vs host-written poses ${worstHost.toExponential(2)}, velocities ${worstVel.toExponential(2)}, vs reference ${worstTeleportRef.toExponential(2)}`);
 });
 
 /** A ground, a fixed paddle (slot 1) carrying a resting box (slot 2) and a box beside it (slot 3). */
@@ -239,61 +278,78 @@ gpuTest('targets: a seeded step with a target-driven fixed body matches host-wri
   console.log(`target-driven fixed body, two steps: vs host-written velocities, poses ${worst.toExponential(2)}, velocities ${worstVel.toExponential(2)}`);
 });
 
-gpuTest('targets: a target on a circle carries a hanging particle chain, as host-written anchors do', async (device) => {
-  const build = () => {
-    const ref = new Solver();
-    ref.dt = 1 / 120;
-    let prev = new Particle(ref, 0.5, 0.05, [0.5, 0, 6]);
-    new Joint(ref, null, prev, [0.5, 0, 6], [0, 0, 0], Infinity, 0);
-    for (let i = 1; i <= 4; i++) {
-      const p = new Particle(ref, 0.5, 0.05, [0.5, 0, 6 - 0.5 * i]);
-      new DistanceConstraint(ref, prev, p, [0, 0, 0], [0, 0, 0], null, 0.5);
-      prev = p;
+gpuTest('targets: a target on a circle carries a hanging particle chain within centimetres, hard or finite-stiffness, at two step sizes', async (device) => {
+  // [attachment stiffness, dt, lag bound (m)]: the bounds are the M4 Max measurements of
+  // 2026-12-03 with margin (docs/DEFORMABLES_DESIGN.md §4 correction): hard 1.06 and 1.23 cm,
+  // stiffness 1e4 (a ramped row) 0.43 and 0.70 cm. Host-written anchors trail a hard row by
+  // 0.76 and 0.60 m (alpha·v·dt/(1 - alpha), the 0.5 m circle bounding it)
+  const cases: [number, number, number][] = [
+    [Infinity, 1 / 120, 2e-2],
+    [Infinity, 1 / 240, 2e-2],
+    [1e4, 1 / 120, 1.5e-2],
+    [1e4, 1 / 240, 1.5e-2],
+  ];
+  for (const [stiffness, dt, bound] of cases) {
+    const build = () => {
+      const ref = new Solver();
+      ref.dt = dt;
+      let prev = new Particle(ref, 0.5, 0.05, [0.5, 0, 6]);
+      new Joint(ref, null, prev, [0.5, 0, 6], [0, 0, 0], stiffness, 0);
+      for (let i = 1; i <= 4; i++) {
+        const p = new Particle(ref, 0.5, 0.05, [0.5, 0, 6 - 0.5 * i]);
+        new DistanceConstraint(ref, prev, p, [0, 0, 0], [0, 0, 0], null, 0.5);
+        prev = p;
+      }
+      return ref;
+    };
+    const target = (time: number): Pose => ({ p: [0.5 * Math.cos(2 * Math.PI * time), 0.5 * Math.sin(2 * Math.PI * time), 6], q: [0, 0, 0, 1] });
+    const driven = seeded(device, build(), 1);
+    const host = seeded(device, build());
+    driven.writeTargets(0, flat(target(0)));
+    driven.linkTarget(0, { joint: 0 });
+    const perFrame = Math.round(1 / 60 / dt);
+    let lag = 0;
+    let hostLag = 0;
+    let stretch = 0;
+    let drift = 0;
+    let swing = 0;
+    for (let frame = 1; frame <= 120; frame++) {
+      driven.writeTargets(0, flat(target(frame / 60)));
+      for (let k = 0; k < perFrame; k++) {
+        const t = (k + 1) / perFrame;
+        host.setWorldAnchor(0, lerpPose(target((frame - 1) / 60), target(frame / 60), t).p);
+        driven.step({ targetFraction: t });
+        host.step();
+      }
+      if (frame % 10) continue;
+      const [a, b] = await Promise.all([state(driven), state(host)]);
+      // How far the attached particle trails the target; the hard links keep their length
+      lag = Math.max(lag, dist(a[0].slice(0, 3), target(frame / 60).p));
+      hostLag = Math.max(hostLag, dist(b[0].slice(0, 3), target(frame / 60).p));
+      for (let i = 1; i < 5; i++) stretch = Math.max(stretch, Math.abs(dist(a[i].slice(0, 3), a[i - 1].slice(0, 3)) - 0.5));
+      drift = Math.max(drift, largest(a, b, POSE));
+      swing = Math.max(swing, Math.hypot(a[4][0] - 0.5, a[4][1]));
+      assert.ok(a.every((row) => row.every(Number.isFinite)));
     }
-    return ref;
-  };
-  const target = (time: number): Pose => ({ p: [0.5 * Math.cos(2 * Math.PI * time), 0.5 * Math.sin(2 * Math.PI * time), 6], q: [0, 0, 0, 1] });
-  const ref = build();
-  const driven = seeded(device, ref, 1);
-  const host = seeded(device, build());
-  driven.writeTargets(0, flat(target(0)));
-  driven.linkTarget(0, { joint: 0 });
-  const perFrame = 2;
-  let attach = 0;
-  let stretch = 0;
-  let drift = 0;
-  let swing = 0;
-  for (let frame = 1; frame <= 120; frame++) {
-    driven.writeTargets(0, flat(target(frame / 60)));
-    for (let k = 0; k < perFrame; k++) {
-      const t = (k + 1) / perFrame;
-      host.setWorldAnchor(0, lerpPose(target((frame - 1) / 60), target(frame / 60), t).p);
-      driven.step({ targetFraction: t });
-      host.step();
+    const what = `${stiffness === Infinity ? 'hard' : `stiffness ${stiffness}`}, dt 1/${Math.round(1 / dt)}`;
+    console.log(`circle (${what}): lag ${lag.toExponential(3)} m (host-written anchors ${hostLag.toExponential(3)} m), link stretch ${stretch.toExponential(3)} m, driven vs host-written ${drift.toExponential(2)} m`);
+    // The target's motion is written after warmStartJoints, so it is not in C(x-) and the hard
+    // row's Eq. 18 stabilization does not keep it (host-written anchors are in C(x-) and trail by
+    // up to alpha·v·dt/(1 - alpha), the 0.5 m circle bounding it)
+    assert.ok(lag < bound, `${what}: attachment lag ${lag} (bound ${bound})`);
+    assert.ok(stretch < 2e-2, `${what}: link stretch ${stretch}`);
+    // A finite-stiffness row has no stabilization: when the anchor moves does not matter, and the
+    // paths agree but for f32 anchors computed on the GPU against host-rounded ones, carried through
+    // 240 or 480 steps of a swinging chain (measured 7.4e-5 and 3.7e-4 m); the lag to 1e-4
+    if (stiffness !== Infinity) {
+      assert.ok(drift < 1e-3, `${what}: driven vs host-written ${drift}`);
+      assert.ok(Math.abs(lag - hostLag) < 1e-4, `${what}: lag ${lag} vs host-written ${hostLag}`);
     }
-    if (frame % 10) continue;
-    const [a, b] = await Promise.all([state(driven), state(host)]);
-    // The attached particle stays on the target; the hard links keep their length
-    attach = Math.max(attach, dist(a[0].slice(0, 3), target(frame / 60).p));
-    for (let i = 1; i < 5; i++) stretch = Math.max(stretch, Math.abs(dist(a[i].slice(0, 3), a[i - 1].slice(0, 3)) - 0.5));
-    drift = Math.max(drift, largest(a, b, POSE));
-    swing = Math.max(swing, Math.hypot(a[4][0] - 0.5, a[4][1]));
-    assert.ok(a.every((row) => row.every(Number.isFinite)));
+    // The chain is carried round: its bottom leaves the start's vertical line
+    assert.ok(swing > 0.1, `${what}: the chain follows the target (bottom moved ${swing} m)`);
+    driven.destroy();
+    host.destroy();
   }
-  console.log(`circle: attachment error ${attach.toExponential(2)} m, link stretch ${stretch.toExponential(2)} m, driven vs host-written ${drift.toExponential(2)} m`);
-  // The target attachment is the host-written world anchor's row, so it lags as that does: the
-  // anchor's move each step (pi m/s × dt = 2.6 cm) enters C(x-), and the hard row's Eq. 18
-  // stabilization keeps alpha (0.99) of it, so the particle trails by up to alpha·v·dt/(1 - alpha)
-  // (2.6 m; the 0.5 m circle bounds it). Measured on the M4 Max, 2026-12-03: 0.758 m, the same on
-  // both paths (docs/DEFORMABLES_DESIGN.md §4 correction). The assertions are the paths' agreement
-  // and the hard links; the lag bound is the measurement with headroom, not a tracking claim
-  assert.ok(drift < 1e-4, `driven vs host-written ${drift}`);
-  assert.ok(stretch < 2e-2, `link stretch ${stretch}`);
-  assert.ok(attach < 0.85, `attachment lag ${attach}`);
-  // The chain is carried round: its bottom leaves the start's vertical line
-  assert.ok(swing > 0.1, `the chain follows the target (bottom moved ${swing} m)`);
-  driven.destroy();
-  host.destroy();
 });
 
 gpuTest('targets: a target-driven paddle pushes a resting box as World.moveTo\'s host path does', async (device) => {
@@ -388,6 +444,113 @@ gpuTest('targets: within a frame the anchor passes through the interpolated pose
   gpu.destroy();
 });
 
+gpuTest('targets: a teleport\'s jump is recovered over steps with no velocity or force spike; an ordinary move of the same size is closed within the step', async (device) => {
+  // A 1 kg particle hanging still on a hard attachment; its target jumps 0.5 m sideways
+  const home: Pose = { p: [0, 0, 4], q: [0, 0, 0, 1] };
+  const away: Pose = { p: [0.5, 0, 4], q: [0, 0, 0, 1] };
+  const run = async (teleport: boolean) => {
+    const ref = new Solver();
+    ref.dt = 1 / 120;
+    const particle = new Particle(ref, 1, 0.05, home.p);
+    new Joint(ref, null, particle, home.p, [0, 0, 0], Infinity, 0);
+    const gpu = seeded(device, ref, 1);
+    gpu.writeTargets(0, flat(home));
+    gpu.linkTarget(0, { joint: 0 });
+    for (let s = 0; s < 30; s++) gpu.step();
+    const rest = (await gpu.readJoints()).subarray(J_LAM_LIN, J_LAM_LIN + 3);
+    const weight = Math.hypot(...rest);
+    gpu.writeTargets(0, flat(away), { teleport });
+    let speed = 0;
+    let force = 0;
+    let gap = 0;
+    // The jump's step and the four after it
+    for (let s = 0; s < 5; s++) {
+      gpu.step();
+      const [row] = await state(gpu);
+      const j = await gpu.readJoints();
+      speed = Math.max(speed, Math.hypot(...row.slice(7, 10)));
+      force = Math.max(force, Math.hypot(...j.subarray(J_LAM_LIN, J_LAM_LIN + 3)));
+      if (s === 0) gap = dist(row.slice(0, 3), away.p);
+    }
+    // And after 5 s
+    for (let s = 5; s < 600; s++) gpu.step();
+    const [end] = await state(gpu);
+    const settled = dist(end.slice(0, 3), away.p);
+    gpu.destroy();
+    return { weight, speed, force, gap, settled };
+  };
+  const jump = await run(true);
+  const move = await run(false);
+  const fmt = (r: typeof jump) => `peak speed ${r.speed.toExponential(3)} m/s, peak force ${r.force.toExponential(3)} N (rest ${r.weight.toFixed(2)} N), gap after the step ${r.gap.toExponential(3)} m, after 5 s ${r.settled.toExponential(3)} m`;
+  console.log(`teleport 0.5 m: ${fmt(jump)}`);
+  console.log(`ordinary 0.5 m move: ${fmt(move)}`);
+  // A teleport: the jump is existing error the Eq. 18 stabilization recovers 1 - alpha of a step,
+  // so the particle starts at about (1 - alpha)·0.5 m / dt and the force is a few times its weight.
+  // Bounds: the M4 Max measurements of 2026-12-03 (0.72 m/s, 31.6 N, 1.5 mm after 5 s) with margin;
+  // the ordinary move's step measured 59.7 m/s and 7.2 kN
+  assert.ok(jump.speed < 1.5, `teleport: peak speed ${jump.speed}`);
+  assert.ok(jump.force < 60, `teleport: peak force ${jump.force}`);
+  assert.ok(jump.gap > 0.4, `teleport: the jump is not closed in one step (${jump.gap})`);
+  assert.ok(jump.settled < 5e-3, `teleport: recovered after 5 s (${jump.settled})`);
+  // An ordinary move: closed within the step (all but the iterations' residual, measured 4.5 mm:
+  // 1% of the move), at the speed and force that takes
+  assert.ok(move.gap < 1e-2, `ordinary move: closed within the step (${move.gap})`);
+  assert.ok(move.speed > 0.4 * 120, `ordinary move: at the speed of the move (${move.speed})`);
+  assert.ok(move.force > 1e3, `ordinary move: at the force that takes (${move.force})`);
+});
+
+gpuTest('targets: an inertial-hard world joint on a target matches host-written anchors and holds its pivot', async (device) => {
+  // A pendulum box on an inertial-hard world ball joint (prepareWorldAnchors discards C(x-) for it,
+  // so when the anchor moves does not matter): its pivot on a circle, then a teleport
+  const local = [0, 0.5, 0];
+  const make = (maxTargets: number) => {
+    const ref = new Solver();
+    ref.dt = 1 / 120;
+    new Rigid(ref, [0.1, 1, 0.1], 100, 0.5, [0, -0.5, 5]);
+    const gpu = new GpuSolver3D(device, ref, { spatialSort: false, maxTargets });
+    const slot = gpu.appendWorldJoint(gpu.gpuIndex(0), [0, 0, 5], local, 'inertial-hard');
+    return { gpu, slot };
+  };
+  const driven = make(1);
+  const host = make(0);
+  const pivot = (time: number): Pose => ({ p: [0.2 * Math.cos(2 * Math.PI * time) - 0.2, 0.2 * Math.sin(2 * Math.PI * time), 5], q: [0, 0, 0, 1] });
+  driven.gpu.writeTargets(0, flat(pivot(0)));
+  driven.gpu.linkTarget(0, { joint: driven.slot });
+  const perFrame = 2;
+  let drift = 0;
+  let error = 0;
+  const check = async (at: V3) => {
+    const [a, b] = await Promise.all([state(driven.gpu), state(host.gpu)]);
+    drift = Math.max(drift, largest(a, b, POSE));
+    error = Math.max(error, dist(apply({ p: a[0].slice(0, 3), q: a[0].slice(3, 7) }, local), at));
+  };
+  for (let frame = 1; frame <= 60; frame++) {
+    driven.gpu.writeTargets(0, flat(pivot(frame / 60)));
+    for (let k = 0; k < perFrame; k++) {
+      const t = (k + 1) / perFrame;
+      host.gpu.setWorldAnchor(host.slot, lerpPose(pivot((frame - 1) / 60), pivot(frame / 60), t).p);
+      driven.gpu.step({ targetFraction: t });
+      host.gpu.step();
+    }
+    if (frame % 10 === 0) await check(pivot(frame / 60).p);
+  }
+  const jumpTo: V3 = [0.3, 0, 5];
+  driven.gpu.writeTargets(0, [...jumpTo, 0, 0, 0, 1], { teleport: true });
+  host.gpu.setWorldAnchor(host.slot, jumpTo);
+  for (let s = 0; s < 30; s++) {
+    driven.gpu.step({ targetFraction: 0.5 });
+    host.gpu.step();
+  }
+  await check(jumpTo);
+  console.log(`inertial-hard on a target: driven vs host-written ${drift.toExponential(2)}, pivot error ${error.toExponential(2)} m`);
+  assert.ok(drift < 1e-4, `driven vs host-written ${drift}`);
+  assert.ok(error < 1e-3, `pivot error ${error}`);
+  driven.gpu.destroy();
+  host.gpu.destroy();
+});
+
+const TARGET_PASSES = ['applyTargets', 'moveTargetAnchors'];
+
 gpuTest('targets: the step path maps nothing, reads nothing back and makes no buffer or bind group while targets drive things', async (device) => {
   const ref = new Solver();
   new Rigid(ref, [10, 10, 1], 0, 0.5, [0, 0, -0.5]);
@@ -411,7 +574,7 @@ gpuTest('targets: the step path maps nothing, reads nothing back and makes no bu
   B.mapAsync = function (this: GPUBuffer, ...args: Parameters<GPUBuffer['mapAsync']>) { calls.push(`map ${this.label}`); return saved.mapAsync.apply(this, args); };
   B.getMappedRange = function (this: GPUBuffer, ...args: Parameters<GPUBuffer['getMappedRange']>) { calls.push(`range ${this.label}`); return saved.getMappedRange.apply(this, args); };
   E.copyBufferToBuffer = function (this: GPUCommandEncoder, ...args: unknown[]) { calls.push('copy'); return (saved.copy as (...a: unknown[]) => void).apply(this, args); } as GPUCommandEncoder['copyBufferToBuffer'];
-  P.setPipeline = function (this: GPUComputePassEncoder, pipeline: GPUComputePipeline) { if (pipeline.label === 'applyTargets') calls.push('applyTargets'); return saved.setPipeline.call(this, pipeline); };
+  P.setPipeline = function (this: GPUComputePassEncoder, pipeline: GPUComputePipeline) { if (TARGET_PASSES.includes(pipeline.label)) calls.push(pipeline.label); return saved.setPipeline.call(this, pipeline); };
   Q.writeBuffer = function (this: GPUQueue, buffer: GPUBuffer, ...rest: unknown[]) { calls.push(`write ${buffer.label}`); return (saved.writeBuffer as (...a: unknown[]) => void).apply(this, [buffer, ...rest]); } as GPUQueue['writeBuffer'];
   device.createBuffer = (d: GPUBufferDescriptor) => { calls.push(`buffer ${d.label}`); return saved.createBuffer.call(device, d); };
   device.createBindGroup = (d: GPUBindGroupDescriptor) => { calls.push('group'); return saved.createBindGroup.call(device, d); };
@@ -428,8 +591,8 @@ gpuTest('targets: the step path maps nothing, reads nothing back and makes no bu
     device.createBuffer = saved.createBuffer;
     device.createBindGroup = saved.createBindGroup;
   }
-  assert.equal(calls.filter((c) => c === 'applyTargets').length, 12, 'the pass ran every step');
-  const other = calls.filter((c) => c !== 'applyTargets');
+  for (const label of TARGET_PASSES) assert.equal(calls.filter((c) => c === label).length, 12, `${label} ran every step`);
+  const other = calls.filter((c) => !TARGET_PASSES.includes(c));
   // Uploads only: the frame's targets, each step's params (and pass constants when alpha changes)
   const allowed = ['write params 3d', 'write pass constants', 'write targets'];
   assert.deepEqual(other.filter((c) => !allowed.includes(c)), [], 'no other call');
