@@ -99,7 +99,8 @@ flowchart TD
   parts of the same shape in PR 7 (2026-12-03, see the structure map below): its buffers are rows of
   [`avbd2d/gpu/buffer-descriptor.ts`](../src/avbd2d/gpu/buffer-descriptor.ts), made and grown by a
   [`SolverStorage2D`](../src/avbd2d/gpu/solver-storage.ts), and it encodes adjacency and colouring
-  through the same `TopologyStage` and the solve through a [`SolveStage2D`](../src/avbd2d/gpu/solve-stage.ts). Custom `advanced` users must honor that ABI and ownership
+  through the same `TopologyStage`, the solve through a [`SolveStage2D`](../src/avbd2d/gpu/solve-stage.ts) and the
+  collision through a [`CollisionStage2D`](../src/avbd2d/gpu/collision-stage.ts). Custom `advanced` users must honor that ABI and ownership
   contract. Device capability validation lives in [`capabilities.ts`](../src/lib/capabilities.ts);
   optional timestamp/subgroup features cannot become mandatory. GPU buffers use finite
   sentinels, not infinity.
@@ -164,8 +165,9 @@ flowchart TD
   in parts: part 1 (2026-12-03) is the shared `core/buffer-spec.ts` row type and helpers,
   `avbd2d/gpu/buffer-descriptor.ts`, `SolverStorage2D` and the shared `TopologyStage`; part 2
   (2026-12-03) is `SolveStage2D` (`avbd2d/gpu/solve-stage.ts`: the solve and pass-constant layouts,
-  pipelines, groups, uploads and encode); the 2D collision stage remains (see
-  [SOLVER_SPLIT](SOLVER_SPLIT.md#progress)).
+  pipelines, groups, uploads and encode); part 3 (2026-12-03) is `CollisionStage2D`
+  (`avbd2d/gpu/collision-stage.ts`: the broadphase, contacts and args layouts, pipelines, groups and
+  the collision encode), which completes the 2D split (see [SOLVER_SPLIT](SOLVER_SPLIT.md#progress)).
 
   ```mermaid
   flowchart LR
@@ -179,12 +181,11 @@ flowchart TD
     T --> G2
     G3 --> Sv3[SolveStage3D + CollisionStage3D]
     Sv3 --> P3[primal per colour, then<br/>primalParticles if a particle region]
-    G2 --> Sv2[SolveStage2D]
-    G2 -.->|"PR 7 part 3: not yet split"| Co2[2D collision<br/>still in GpuSolver2D]
+    G2 --> Sv2[SolveStage2D + CollisionStage2D]
   ```
 
-  Source: `main` at `8d19974` plus the PR 7 part 2 branch, 2026-12-03; arrows are imports and
-  ownership, the dotted edge is work not done. The `primalParticles` node: `main` at `03b07dc`
+  Source: `main` at `8d19974` plus the PR 7 part 2 and 3 branches, 2026-12-03; arrows are imports and
+  ownership. The `primalParticles` node: `main` at `03b07dc`
   plus the D1-3 branch (STE-3654), 2026-12-03.
 - **One `SceneSpec`** (plain data, hashed, dimension-tagged) replaces the separate reference,
   bench, comparison and SDF scene registries. 2D and 3D both use it.

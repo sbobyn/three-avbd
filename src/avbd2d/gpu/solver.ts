@@ -15,20 +15,19 @@ import { parallelParams, type SolverParams } from '../ref/solver.ts';
 import { PAIR_SHIFT } from '../soa/broadphase.ts';
 import { C0, CS, FMAX, FMIN, FRAC, INFO_STRIDE, LAM, P0, P1, P2, PEN, RA, RB, type SoaSolver2D, STICK, STIFF, T_JOINT } from '../soa/solver.ts';
 import {
-  argsWGSL, BIG, BODY_FLOATS, C_CLASHES, C_CONTACTS, C_NUM_COLORS, C_OVERFLOW, C_PAIRS, CONTACT_WORDS,
-  COUNTER_WORDS, FLAG_MATCH_NEAREST, FLAG_POST_STABILIZE, FLAG_RESCALE, FLAG_VBD, IA_PAIRS, IA_PREV, J_ANCHORS, J_C0,
+  BIG, BODY_FLOATS, C_CLASHES, C_CONTACTS, C_NUM_COLORS, C_OVERFLOW, C_PAIRS, CONTACT_WORDS,
+  COUNTER_WORDS, FLAG_MATCH_NEAREST, FLAG_POST_STABILIZE, FLAG_RESCALE, FLAG_VBD, J_ANCHORS, J_C0,
   J_FMAX, J_FMIN, J_FRAC, J_LAM, J_PARAM, J_PEN, J_STIFF, JOINT_FLOATS, MAX_COLORS, NO_COLOR, PARAM_WORDS,
-  WORKGROUP_SIZE, type GpuCounters, PHASES, type StepProfile,
+  type GpuCounters, PHASES, type StepProfile,
 } from './layout.ts';
 import { TopologyStage } from '../../core/topology-stage.ts';
 import { bodyBytes } from './buffer-descriptor.ts';
 import { SolverStorage2D } from './solver-storage.ts';
-import { broadphaseWGSL, contactsWGSL } from './wgsl-collision.ts';
+import { CollisionStage2D } from './collision-stage.ts';
 import { SolveStage2D, type SolveInput2D } from './solve-stage.ts';
 import { topologyWGSL } from './wgsl-topology.ts';
 
 const finite = (x: number): number => (x === Infinity ? BIG : x === -Infinity ? -BIG : x);
-const groups = (n: number): number => Math.ceil(n / WORKGROUP_SIZE);
 
 /** Byte size of a body buffer holding `n` bodies. */
 export const bodyBufferSize = bodyBytes;
@@ -92,17 +91,12 @@ export class GpuSolver2D {
   private noCollideCount = 0;
   private staticsDirty = true;
 
-  private readonly layouts: Record<'broad' | 'contacts' | 'args', GPUBindGroupLayout>;
-  private readonly pipes: Record<string, GPUComputePipeline> = {};
   /** Adjacency, colouring and the colour arguments (../../core/topology-stage.ts). */
   private readonly topo: TopologyStage;
   /** The warm starts, primal, dual and velocity update (./solve-stage.ts). */
   private readonly solve: SolveStage2D;
-  private groups!: {
-    broad: GPUBindGroup;
-    contacts: [GPUBindGroup, GPUBindGroup];
-    args: GPUBindGroup;
-  };
+  /** The broadphase and narrowphase, and the colour arguments' kernel (./collision-stage.ts). */
+  private readonly collision: CollisionStage2D;
 
   // GPU timing with timestamp queries (the storage's, when the device has 'timestamp-query'): a
   // begin/end pair around each phase's compute pass
@@ -124,10 +118,9 @@ export class GpuSolver2D {
     this.storage = new SolverStorage2D(device, bodyCapacity, options.bodyBuffer);
     this.bodyBuffer = this.storage.bodyBuffer;
 
-    this.layouts = this.createLayouts();
     this.topo = new TopologyStage(device, this.storage, { label: 'topology', code: topologyWGSL, argsBeforeScatter: true });
     this.solve = new SolveStage2D(device, this.storage);
-    this.createPipelines();
+    this.collision = new CollisionStage2D(device, this.storage);
     this.storage.makeScans();
 
     this.jointCount = topology.jointCount;
@@ -138,36 +131,6 @@ export class GpuSolver2D {
   }
 
   // --- Setup ---------------------------------------------------------------------------------
-
-  private createLayouts() {
-    const d = this.device;
-    const layout = (label: string, types: GPUBufferBindingType[]) =>
-      d.createBindGroupLayout({
-        label,
-        entries: types.map((type, binding) => ({ binding, visibility: GPUShaderStage.COMPUTE, buffer: { type } })),
-      });
-    const R: GPUBufferBindingType = 'read-only-storage';
-    const W: GPUBufferBindingType = 'storage';
-    const U: GPUBufferBindingType = 'uniform';
-    return {
-      broad: layout('broadphase', [U, R, W, W, W, R, R]),
-      contacts: layout('contacts', [U, R, R, W, R, W, W]),
-      args: layout('args', [U, R, R, W]),
-    };
-  }
-
-  private createPipelines(): void {
-    const d = this.device;
-    const make = (code: string, layouts: GPUBindGroupLayout[], entries: string[]) => {
-      const module = d.createShaderModule({ code });
-      const layout = d.createPipelineLayout({ bindGroupLayouts: layouts });
-      for (const entryPoint of entries) this.pipes[entryPoint] = d.createComputePipeline({ label: entryPoint, layout, compute: { module, entryPoint } });
-    };
-    const L = this.layouts;
-    make(broadphaseWGSL, [L.broad], ['beginFrame', 'gridCount', 'gridScatter', 'findPairs']);
-    make(contactsWGSL, [L.contacts], ['hashInsert', 'narrowphase']);
-    make(argsWGSL, [L.args], ['argsPrev', 'argsPairs', 'argsContacts', 'argsColors']);
-  }
 
   private allocateJoints(capacity: number): void {
     this.storage.allocateJoints(capacity);
@@ -182,26 +145,12 @@ export class GpuSolver2D {
 
   /** Adjacency storage and every bind group (they reference reallocated buffers). */
   private rebuildBindings(): void {
-    const d = this.device;
     const st = this.storage;
     st.remakeAdjacency(this.bodyCount);
-
-    const group = (layout: GPUBindGroupLayout, buffers: GPUBuffer[]) =>
-      d.createBindGroup({ layout, entries: buffers.map((buffer, binding) => ({ binding, resource: { buffer } })) });
-    const P = st.paramsBuffer;
     const [c0, c1] = st.contactBuffers;
-    const broad = group(this.layouts.broad, [P, st.bodyBuffer, st.gridBuffer, st.pairBuffer, st.counterBuffer, st.staticBuffer!, st.jointBuffer]);
-    const contacts: [GPUBindGroup, GPUBindGroup] = [
-      group(this.layouts.contacts, [P, st.bodyBuffer, st.pairBuffer, c0, c1, st.tableBuffer, st.counterBuffer]),
-      group(this.layouts.contacts, [P, st.bodyBuffer, st.pairBuffer, c1, c0, st.tableBuffer, st.counterBuffer]),
-    ];
+    this.collision.bind();
     this.topo.bind([c0, c1]);
     this.solve.bind([c0, c1]);
-    this.groups = {
-      broad,
-      contacts,
-      args: group(this.layouts.args, [P, st.counterBuffer, st.colorBuffer, st.argsBuffer]),
-    };
   }
 
   // --- CPU-owned data ------------------------------------------------------------------------
@@ -422,19 +371,6 @@ export class GpuSolver2D {
     this.device.queue.writeBuffer(this.storage.paramsBuffer, 0, this.paramData);
   }
 
-  private run(pass: GPUComputePassEncoder, name: string, group: GPUBindGroup, x: number): void {
-    if (x <= 0) return;
-    pass.setPipeline(this.pipes[name]);
-    pass.setBindGroup(0, group);
-    pass.dispatchWorkgroups(x);
-  }
-
-  private runIndirect(pass: GPUComputePassEncoder, name: string, group: GPUBindGroup, argsWord: number): void {
-    pass.setPipeline(this.pipes[name]);
-    pass.setBindGroup(0, group);
-    pass.dispatchWorkgroupsIndirect(this.storage.argsBuffer, argsWord * 4);
-  }
-
   step(): void {
     if (this.staticsDirty) this.uploadStatics();
     const p = this.params;
@@ -470,20 +406,10 @@ export class GpuSolver2D {
       });
       phase++;
     };
-    const G = this.groups;
 
     // Collision: previous contacts into the hash table, grid, pairs, narrowphase
     beginPhase();
-    this.run(pass, 'beginFrame', G.broad, 1);
-    this.run(pass, 'argsPrev', G.args, 1);
-    this.runIndirect(pass, 'hashInsert', G.contacts[cur], IA_PREV);
-    this.run(pass, 'gridCount', G.broad, groups(N));
-    this.storage.gridScan.encode(pass);
-    this.run(pass, 'gridScatter', G.broad, groups(N));
-    this.run(pass, 'findPairs', G.broad, groups(N));
-    this.run(pass, 'argsPairs', G.args, 1);
-    this.runIndirect(pass, 'narrowphase', G.contacts[cur], IA_PAIRS);
-    this.run(pass, 'argsContacts', G.args, 1);
+    this.collision.encode(pass, { parity: cur, bodyCount: N });
 
     // Adjacency
     beginPhase();
@@ -491,7 +417,7 @@ export class GpuSolver2D {
 
     // Colouring
     beginPhase();
-    this.topo.encodeColoring(pass, cur, N, false, this.colorRounds, this.pipes.argsColors, G.args);
+    this.topo.encodeColoring(pass, cur, N, false, this.colorRounds, this.collision.argsColors, this.collision.argsGroup);
 
     // Solve
     beginPhase();
