@@ -365,3 +365,12 @@ Approved 2026-12-03 by the project owner: every decision as recommended.
     `counterBuffer`, `parity`, ...), so a test's cast moves by one `.storage` hop. The private
     fields three-destruction casts (§3) are now under `storage`; it is pinned to 0.3.0, and
     `buffers()` is the supported way off them.
+- 2026-12-03, PR 3 bench, run by the lead on the M4 Max with the GPU otherwise idle: two runs of
+  `pnpm bench3d:gpu small,paper` on the PR 3 branch. Structural numbers (bodies, contacts,
+  colours, clashes, overflow) match the baseline in all 7 cases. Wall ms/step is within the
+  baseline's spread except "Brick ring 110k": 8.88 / 8.88 against the baseline's 8.45 / 8.52
+  (+4.6%), with the difference in the solve phase. Control: that case run three times each on
+  `main` (`ec377d1`) and on the branch, interleaved, gave 8.95, 8.65, 8.71 on `main` and 8.96,
+  8.75, 8.68 on the branch, with identical GPU phase times in two of the three pairs. The shift
+  is the machine's since the baseline was taken, not this change. For PRs 4 to 6, compare against
+  `main` run in the same session, interleaved, rather than against the dated baseline alone.
