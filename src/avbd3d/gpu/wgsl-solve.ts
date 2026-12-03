@@ -3,7 +3,7 @@
 // ../ref (forces.ts, manifold.ts, solver.ts); rows are folded into a register accumulator as
 // outer products instead of the reference's 3x3 matrix products.
 
-import { BODY_LIFECYCLE_WGSL, PRELUDE_3D, PRIMAL_LANES_WGSL } from './layout.ts';
+import { BODY_LIFECYCLE_WGSL, PRELUDE_3D, PRIMAL_LANES_WGSL, T_DISTANCE } from './layout.ts';
 
 /**
  * Built-in aux variant only: a dynamic body's incoming velocities decay by exp(-rate dt) (aux.y
@@ -60,7 +60,107 @@ fn jointAngRows(k: Joint, a: i32, b: i32, alpha: f32) -> vec3f {
 }
 `;
 
-function makeSolveWGSL(bodyAux: boolean, sensorProof = false): string {
+/**
+ * The distance element (T_DISTANCE, layout.ts; ../ref/forces.ts DistanceConstraint), shared with
+ * the particle primal: its stabilized error and DistanceConstraint.updatePrimal's lumped geometric
+ * stiffness. Needs JOINT_ERRORS_WGSL.
+ */
+export const DISTANCE_WGSL = /* wgsl */ `const T_DISTANCE = ${T_DISTANCE};
+
+/** C = |pA - pB| - rest at separation length len, less alpha C(x-) on a hard row (Eq. 18). */
+fn distanceC(k: Joint, len: f32, alpha: f32) -> f32 {
+  return len - k.rA.w - select(0.0, alpha * k.c0Lin.x, k.penLin.w >= HARD);
+}
+
+/**
+ * The geometric stiffness's squared column norms along axis e (n_e: n's component on it), before
+ * scaling by |F|: x, the linear block's (columns of P and S^T P, P = (I - n n^T)/len, S = skew(r)),
+ * y, the angular block's (rows of S^T P and columns of S^T P S - (rg.n) I + rg n^T). r is the
+ * block's lever arm, rg the same for A and -r for B.
+ */
+fn distanceGeometric(n: vec3f, r: vec3f, rg: vec3f, invLen: f32, e: vec3f, ne: f32) -> vec2f {
+  let p = (e - n * ne) * invLen;
+  let rp = cross(r, p);
+  let s = cross(r, e);
+  let q = (s - n * dot(n, s)) * invLen;
+  let h = rg * ne - cross(r, q) - e * dot(rg, n);
+  return vec2f(dot(p, p) + dot(rp, rp), dot(q, q) + dot(h, h));
+}
+`;
+
+/**
+ * Which distance-element code a solve module holds (GpuSolver3D picks it from the reference at
+ * construction): none (every rigid-only solver: the modules are as before), its warm start and
+ * dual update only (every element is between particles or a particle and the world: the rigid
+ * primal is untouched), or those and the rigid primal's rows (an element has a rigid endpoint).
+ */
+export type DistanceCode = 'none' | 'particles' | 'rigid';
+
+/**
+ * A distance element's warm start (Eq. 19, as warmStartJoints for a joint's linear row, on lane x)
+ * and dual update (Eqs. 11, 12, 16), in the solve module of a solver that has one.
+ */
+const DISTANCE_MODULE_WGSL = /* wgsl */ `${DISTANCE_WGSL}
+fn warmStartDistance(j: u32) {
+  let a = info[j].y;
+  let b = info[j].z;
+  if ((a >= 0 && !bodyEnabled(u32(a))) || !bodyEnabled(u32(b))) { return; }
+  let k = joints[j];
+  joints[j].c0Lin = vec4f(length(jointLinC(k, a, b)) - k.rA.w, 0.0, 0.0, 0.0);
+  if ((a >= 0 && bodyCold(u32(a))) || bodyCold(u32(b))) {
+    joints[j].lamLin = vec4f(0.0, 0.0, 0.0, k.lamLin.w);
+    joints[j].penLin = vec4f(min(PENALTY_MIN, k.penLin.w), 0.0, 0.0, k.penLin.w);
+    return;
+  }
+  joints[j].lamLin = vec4f(k.lamLin.x * (params.alpha * params.gamma), 0.0, 0.0, k.lamLin.w);
+  joints[j].penLin = vec4f(min(clamp(k.penLin.x * params.gamma, PENALTY_MIN, PENALTY_MAX), k.penLin.w), 0.0, 0.0, k.penLin.w);
+}
+
+fn dualDistance(j: u32) {
+  let a = info[j].y;
+  let b = info[j].z;
+  if ((a >= 0 && !bodyEnabled(u32(a))) || !bodyEnabled(u32(b))) { return; }
+  let k = joints[j];
+  let pen = k.penLin.x;
+  if (pen <= 0.0) { return; }
+  let c = distanceC(k, length(jointLinC(k, a, b)), pc.alpha);
+  // A hard row keeps a multiplier (Eq. 11); either kind ramps up to its stiffness (Eqs. 12, 16)
+  if (k.penLin.w >= HARD) { joints[j].lamLin = vec4f(pen * c + k.lamLin.x, 0.0, 0.0, k.lamLin.w); }
+  joints[j].penLin = vec4f(min(pen + params.betaLin * abs(c), min(k.penLin.w, PENALTY_MAX)), 0.0, 0.0, k.penLin.w);
+}
+`;
+
+/**
+ * A distance element's row on rigid body i (DistanceConstraint.updatePrimal): Jacobian ±n linear
+ * and ±(r × n) angular, then the lumped geometric stiffness on both diagonals. Its own function,
+ * reached from addJoint's first branch, so nothing of it is live across the joint code.
+ */
+const RIGID_DISTANCE_WGSL = /* wgsl */ `fn addDistance(acc: ptr<function, Acc>, j: u32, alpha: f32, i: u32) {
+  let k = joints[j];
+  let pen = k.penLin.x;
+  if (pen <= 0.0) { return; }
+  let a = info[j].y;
+  let d = jointLinC(k, a, info[j].z);
+  let len = length(d);
+  if (len <= 1.0e-6) { return; }
+  let f = pen * distanceC(k, len, alpha) + k.lamLin.x;
+  let n = d / len;
+  let isA = i32(i) == a;
+  let sg = select(-1.0, 1.0, isA);
+  let r = qrotate(bodies[i].rot, select(k.rB.xyz, k.rA.xyz, isA));
+  addRow(acc, n * sg, cross(r, n) * sg, pen, f);
+  let rg = r * sg;
+  let inv = 1.0 / len;
+  let gx = sqrt(distanceGeometric(n, r, rg, inv, vec3f(1.0, 0.0, 0.0), n.x)) * abs(f);
+  let gy = sqrt(distanceGeometric(n, r, rg, inv, vec3f(0.0, 1.0, 0.0), n.y)) * abs(f);
+  let gz = sqrt(distanceGeometric(n, r, rg, inv, vec3f(0.0, 0.0, 1.0), n.z)) * abs(f);
+  (*acc).lin += mat3x3f(vec3f(gx.x, 0.0, 0.0), vec3f(0.0, gy.x, 0.0), vec3f(0.0, 0.0, gz.x));
+  (*acc).ang += mat3x3f(vec3f(gx.y, 0.0, 0.0), vec3f(0.0, gy.y, 0.0), vec3f(0.0, 0.0, gz.y));
+}
+
+`;
+
+function makeSolveWGSL(bodyAux: boolean, sensorProof = false, distance: DistanceCode = 'none'): string {
   return /* wgsl */ `
 ${PRELUDE_3D}
 ${PRIMAL_LANES_WGSL}
@@ -118,9 +218,9 @@ fn addRow(acc: ptr<function, Acc>, l: vec3f, a: vec3f, k: f32, f: f32) {
 // --- Joints and springs -----------------------------------------------------------------------
 
 ${JOINT_ERRORS_WGSL}
-fn addJoint(acc: ptr<function, Acc>, j: u32, alpha: f32, i: u32) {
+${distance === 'none' ? '' : DISTANCE_MODULE_WGSL}${distance === 'rigid' ? RIGID_DISTANCE_WGSL : ''}fn addJoint(acc: ptr<function, Acc>, j: u32, alpha: f32, i: u32) {
   let t = info[j].x;
-  let a = info[j].y;
+${distance === 'rigid' ? '  if (t == T_DISTANCE) {\n    addDistance(acc, j, alpha, i);\n    return;\n  }\n' : ''}  let a = info[j].y;
   let b = info[j].z;
   let k = joints[j];
   let isA = i32(i) == a;
@@ -241,7 +341,7 @@ fn evalContact(k: Contact, basis: mat3x3f, friction: f32, A: PairBody, B: PairBo
 @compute @workgroup_size(64)
 fn warmStartJoints(@builtin(global_invocation_id) gid: vec3u) {
   let j = gid.x;
-  if (j >= params.jointCount || info[j].x != T_JOINT) { return; }
+${distance === 'none' ? '' : '  if (j < params.jointCount && info[j].x == T_DISTANCE) {\n    warmStartDistance(j);\n    return;\n  }\n'}  if (j >= params.jointCount || info[j].x != T_JOINT) { return; }
   let k = joints[j];
   let a = info[j].y;
   let b = info[j].z;
@@ -567,7 +667,7 @@ fn finishBody(i: u32, acc: Acc) {
 
 fn dualJoint(j: u32) {
   let t = info[j].x;
-  if (t != T_JOINT) { return; }
+${distance === 'none' ? '' : '  if (t == T_DISTANCE) {\n    dualDistance(j);\n    return;\n  }\n'}  if (t != T_JOINT) { return; }
   let a = info[j].y;
   let b = info[j].z;
   if ((a >= 0 && !bodyEnabled(u32(a))) || !bodyEnabled(u32(b))) { return; }
@@ -701,3 +801,9 @@ export const sensorProofSolveWGSL = makeSolveWGSL(true, true);
 
 // Private native activation uses the same nonresponse guards as the bounded proof.
 export const nativeSensorSolveWGSL = makeSolveWGSL(true, true);
+
+/**
+ * @internal The built-in solve module (with the sensor-proof guards when `sensorProof`) holding a
+ * solver's distance-element code; with 'none', the module every rigid-only solver compiles.
+ */
+export const solveWGSLWithDistance = (distance: DistanceCode, sensorProof = false): string => makeSolveWGSL(true, sensorProof, distance);

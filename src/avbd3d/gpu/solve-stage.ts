@@ -11,7 +11,7 @@
 import { ARGS_WORDS, IA_COLOR, IA_CONSTRAINTS, PASS_STRIDE, WORKGROUP_SIZE } from '../../core/gpu-layout.ts';
 import { BODY_AUX_BINDING, IA_PCOLOR, SPARSE_COLOR_START } from './layout.ts';
 import { worldAnchorPolicyWGSL } from './wgsl-world-anchor-policy.ts';
-import { nativeSensorSolveWGSL } from './wgsl-solve.ts';
+import { nativeSensorSolveWGSL, solveWGSLWithDistance, type DistanceCode } from './wgsl-solve.ts';
 import { particleSolveWGSL } from './wgsl-particles.ts';
 
 const groups = (n: number): number => Math.ceil(n / WORKGROUP_SIZE);
@@ -85,6 +85,8 @@ export interface SolveStageOptions {
   custom: boolean;
   /** The solver has a particle region: add primalParticles (./wgsl-particles.ts) to the primal passes. Not with `custom`. */
   particles?: boolean;
+  /** The distance-element code `code` holds (./wgsl-solve.ts DistanceCode), which the native-sensor variant must hold too. Default 'none'. */
+  distance?: DistanceCode;
 }
 
 export class SolveStage3D {
@@ -114,10 +116,12 @@ export class SolveStage3D {
 
   private readonly device: GPUDevice;
   private readonly storage: SolveStorage;
+  private readonly distance: DistanceCode;
 
   constructor(device: GPUDevice, storage: SolveStorage, options: SolveStageOptions) {
     this.device = device;
     this.storage = storage;
+    this.distance = options.distance ?? 'none';
     const R: GPUBufferBindingType = 'read-only-storage';
     const W: GPUBufferBindingType = 'storage';
     const U: GPUBufferBindingType = 'uniform';
@@ -204,7 +208,7 @@ export class SolveStage3D {
   /** The native-sensor variants of the primal, dual and sparse tail; adopt them with useNativeSensorPipelines. */
   makeNativeSensorPipelines(): { primal: GPUComputePipeline; dual: GPUComputePipeline; primalSparse: GPUComputePipeline } {
     const d = this.device;
-    const module = d.createShaderModule({ code: nativeSensorSolveWGSL });
+    const module = d.createShaderModule({ code: this.distance === 'none' ? nativeSensorSolveWGSL : solveWGSLWithDistance(this.distance, true) });
     const layout = d.createPipelineLayout({ bindGroupLayouts: [this.solveLayout, this.passLayout] });
     const make = (entryPoint: string) => d.createComputePipeline({ label: entryPoint, layout, compute: { module, entryPoint } });
     return { primal: make('primal'), dual: make('dual'), primalSparse: make('primalSparse') };

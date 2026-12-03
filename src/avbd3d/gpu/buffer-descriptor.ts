@@ -15,6 +15,7 @@ import {
   B_ANGVEL, B_INERTIAL_POS, B_INERTIAL_ROT, B_INITIAL_POS, B_INITIAL_ROT, B_MOMENT, B_POS, B_ROT, B_SIZE, B_VEL,
   CONTACT_WORDS, C_CLASHING_COLORS, C_MANIFOLDS, C_PREV_MANIFOLDS, C_TAIL_BODIES,
   JOINT_FLOATS, J_C0_ANG, J_C0_LIN, J_LAM_ANG, J_LAM_LIN, J_PEN_ANG, J_PEN_LIN, J_RA, J_RB, J_REST, J_REST_START,
+  J_DIST_C0, J_DIST_LAMBDA, J_DIST_PENALTY, J_DIST_REST, J_DIST_STIFFNESS,
   K_LAM, K_PEN, K_RA, K_RB, MANIFOLD_WORDS, M_GEO, M_IDS, PARAM_WORDS,
 } from './layout.ts';
 
@@ -73,7 +74,15 @@ export const JOINT_RECORD = record(JOINT_FLOATS, {
   penLin: f32(J_PEN_LIN), penAng: f32(J_PEN_ANG), lamLin: f32(J_LAM_LIN), lamAng: f32(J_LAM_ANG), c0Lin: f32(J_C0_LIN),
   c0Ang: f32(J_C0_ANG), rA: f32(J_RA), rB: f32(J_RB), rest: f32(J_REST), restStart: f32(J_REST_START),
 });
-/** Per joint slot: type (T_NONE, T_JOINT, T_SPRING), bodyA (-1: the world), bodyB, world-anchor metadata. */
+/**
+ * A distance element's view of its joint record (type T_DISTANCE, layout.ts): single lanes, every
+ * other word 0. Stiffness BIG (>= HARD) is a hard row with a multiplier, 0 is off.
+ */
+export const DISTANCE_RECORD = record(JOINT_FLOATS, {
+  penalty: f32(J_DIST_PENALTY, 1), stiffness: f32(J_DIST_STIFFNESS, 1), lambda: f32(J_DIST_LAMBDA, 1), c0: f32(J_DIST_C0, 1),
+  rA: f32(J_RA, 3), rest: f32(J_DIST_REST, 1), rB: f32(J_RB, 3),
+});
+/** Per joint slot: type (T_NONE, T_JOINT, T_SPRING, T_DISTANCE), bodyA (-1: the world), bodyB, world-anchor metadata. */
 export const JOINT_INFO_RECORD = record(4, { type: i32(0), bodyA: i32(1), bodyB: i32(2), metadata: i32(3) });
 /** Contact pairs (struct Manifold): ids = bodyA, bodyB (A > B), first contact, count (low 4 bits) | step << 4; geo = normal B to A, friction. */
 export const MANIFOLD_RECORD = record(MANIFOLD_WORDS, { ids: u32(M_IDS, 4), geo: f32(M_GEO) });
@@ -223,7 +232,9 @@ export type SolverBufferName3D = keyof typeof SOLVER_BUFFERS_3D;
 /**
  * Version of the descriptor's shape and of GpuSolver3D.buffers(): bumped when a stable row, record
  * field or bit changes meaning. 2 (2026-12-03, docs/DEFORMABLES_DESIGN.md §9): a body slot may hold
- * a particle (shape code SHAPE_PARTICLE), and buffers() reports the particle region.
+ * a particle (shape code SHAPE_PARTICLE), and buffers() reports the particle region; a joint slot
+ * may hold a type a version 1 reader does not know (T_DISTANCE since D1-4, DISTANCE_RECORD, which
+ * left the version at 2: no version 2 field changed meaning).
  */
 export const BUFFER_DESCRIPTOR_VERSION = 2;
 

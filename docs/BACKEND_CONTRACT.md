@@ -213,3 +213,12 @@ These revise migration step 5 ("remove `Sim3D` and `Sim2D`") for the 3D playgrou
   `createSim`'s SoA paths, `BACKENDS` and their tests and benchmark script are unchanged
   (test-only validation paths). Test: `playgroundBackend` and the menu list. Not run: the
   playground in a browser (the hands-on check is the owner's).
+- 2026-12-03: the GPU backend runs version 2 specs (STE-3654, D1-4 of the
+  [deformables design](DEFORMABLES_DESIGN.md#10-migration-as-small-prs)). `avbd-gpu-3d` takes a
+  spec's particles (in the solver's particle region; the snapshot reports them after the bodies,
+  as the reference backend does, and `bodyCount` counts them) and its `distance` and `attachment`
+  elements; it still refuses `materials` and `targets` (moving targets are D1-6). A spec with
+  particles has no `commands` (a body added after the particles would come after them in the
+  reference's order) and its `bodySlots` are the rigid bodies'. `rapier-3d` refuses version 2 as
+  before. Test: `tests-gpu/distance.gpu.test.ts` (one step within 6.2e-7 of the reference backend,
+  61 steps within 1.6e-4 m).

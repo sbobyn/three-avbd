@@ -5,6 +5,7 @@
 
 import RAPIER from '@dimforge/rapier3d-compat';
 import { Solver as Solver2D } from '../avbd2d/ref/solver.ts';
+import { COLOR_WG } from '../core/gpu-layout.ts';
 import { B_ANGVEL, B_POS, B_ROT, B_VEL, BODY_FLOATS } from '../avbd3d/gpu/layout.ts';
 import { Raycaster, type Ray } from '../avbd3d/gpu/raycast.ts';
 import { GpuSolver3D } from '../avbd3d/gpu/solver.ts';
@@ -143,7 +144,10 @@ export const avbdReference2D: BackendFactory = {
 /**
  * The 3D GPU solver. Extra settings: `margin` (contact margin, m), `startAtRest`, `headroom`
  * (room for that many bodies added through `commands`; default 0). Storage is sized up front
- * from the body count and never adapted, so a run repeats exactly on a device.
+ * from the body count and never adapted, so a run repeats exactly on a device. A version 2 spec
+ * runs with its particles (in the solver's particle region, following the bodies in the state, as
+ * in the reference) and its distance and attachment elements (attachments load as ball joints);
+ * materials and targets are refused, and such a spec has no `commands`.
  */
 export const avbdGpu3D: BackendFactory = {
   id: 'avbd-gpu-3d', dimension: '3d', needsDevice: true,
@@ -151,7 +155,7 @@ export const avbdGpu3D: BackendFactory = {
     check(settings);
     const spec = spec3D(input, this.id);
     if (spec.sdf) throw new Error(`${this.id}: SDF scenes are not supported through the scene spec yet`);
-    if (hasDeformables(spec)) throw new Error(`${this.id}: particles, elements, materials and targets are not supported through the scene spec yet`);
+    if (spec.materials?.length || spec.targets?.length) throw new Error(`${this.id}: materials and targets are not supported through the scene spec yet`);
     const device = host?.device;
     if (!device) throw new Error(`${this.id}: needs a GPU device from the host`);
     const ref = toReference3D(spec);
@@ -161,7 +165,10 @@ export const avbdGpu3D: BackendFactory = {
     const headroom = settings.headroom ?? 0;
     if (typeof headroom !== 'number' || !Number.isInteger(headroom) || headroom < 0) throw new Error(`${this.id}: headroom must be a whole number of bodies`);
     const capacity = { contacts: n * 32, manifolds: n * 8, pairs: n * 32, colors: 32 };
-    const solver = new GpuSolver3D(device, ref, { bodyCapacity: n + headroom, capacity, bodyBuffer: host?.bodyBuffer });
+    // Particles take the slots from the first multiple of COLOR_WG above the bodies (GpuSolver3D's region)
+    const particles = spec.particles?.length ?? 0;
+    const bodyCapacity = particles ? Math.ceil((n + headroom) / COLOR_WG) * COLOR_WG + particles : n + headroom;
+    const solver = new GpuSolver3D(device, ref, { bodyCapacity, capacity, bodyBuffer: host?.bodyBuffer });
     if (typeof settings.margin === 'number') solver.params.contactMargin = settings.margin;
     if (typeof settings.startAtRest === 'boolean') solver.params.startAtRest = settings.startAtRest;
     // Where each body sits in the body buffer: the solver sorts the starting bodies spatially
@@ -177,7 +184,7 @@ export const avbdGpu3D: BackendFactory = {
     return {
       settings: { params: { ...solver.params }, capacity, adapt: false, ...(headroom ? { headroom } : {}) },
       stateSize: 13,
-      get bodyCount() { return solver.bodyCount; },
+      get bodyCount() { return solver.bodyCount + solver.particleCount; },
       step() {
         if (spawnInto3D(spec, step++, scratch)) {
           const first = solver.addBodies(scratch.bodies);
@@ -189,15 +196,18 @@ export const avbdGpu3D: BackendFactory = {
       },
       complete: () => device.queue.onSubmittedWorkDone(),
       async snapshot() {
-        const raw = await solver.readBodies(), count = solver.bodyCount;
-        const out = new Float64Array(count * 13);
-        for (let i = 0; i < count; i++) {
-          const o = slotOf(i) * BODY_FLOATS;
-          out.set(raw.subarray(o + B_POS, o + B_POS + 3), i * 13);
-          out.set(raw.subarray(o + B_ROT, o + B_ROT + 4), i * 13 + 3);
-          out.set(raw.subarray(o + B_VEL, o + B_VEL + 3), i * 13 + 7);
-          out.set(raw.subarray(o + B_ANGVEL, o + B_ANGVEL + 3), i * 13 + 10);
-        }
+        const [raw, region] = await Promise.all([solver.readBodies(), particles ? solver.readParticles() : null]);
+        const count = solver.bodyCount;
+        const out = new Float64Array((count + solver.particleCount) * 13);
+        const put = (from: Float32Array, o: number, i: number) => {
+          out.set(from.subarray(o + B_POS, o + B_POS + 3), i * 13);
+          out.set(from.subarray(o + B_ROT, o + B_ROT + 4), i * 13 + 3);
+          out.set(from.subarray(o + B_VEL, o + B_VEL + 3), i * 13 + 7);
+          out.set(from.subarray(o + B_ANGVEL, o + B_ANGVEL + 3), i * 13 + 10);
+        };
+        for (let i = 0; i < count; i++) put(raw, slotOf(i) * BODY_FLOATS, i);
+        // A spec with particles neither spawns nor takes commands: the bodies are its starting ones
+        for (let k = 0; k < solver.particleCount; k++) put(region!, k * BODY_FLOATS, count + k);
         return out;
       },
       capabilities: {
@@ -221,7 +231,8 @@ export const avbdGpu3D: BackendFactory = {
           return (await raycaster.cast(solver.bodyBuffer, solver.hullStorage, solver.filterStorage, solver.bodyCount, rays)).map((hit) => hit?.distance ?? null);
         },
         bodySlots: starting,
-        commands: gpuCommands3D(spec, solver, slotOf),
+        // Bodies added after the particles would come after them in the reference's order, not here
+        ...(particles ? {} : { commands: gpuCommands3D(spec, solver, slotOf) }),
       },
       dispose() {
         watch?.destroy();

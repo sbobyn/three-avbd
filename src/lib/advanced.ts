@@ -40,6 +40,10 @@ export {
   J_REST_START,
   J_YIELD,
   J_BREAK_BEND,
+  // Joint-table types in joint info's first word, and the distance element's single-lane fields
+  // in the same 40-float record (layout.ts T_DISTANCE; DISTANCE_RECORD below)
+  T_JOINT, T_SPRING, T_DISTANCE,
+  J_DIST_PENALTY, J_DIST_STIFFNESS, J_DIST_LAMBDA, J_DIST_C0, J_DIST_REST,
 } from '../avbd3d/gpu/layout.ts';
 // The contact and manifold records and the solver counters a GpuSolver3D reads back
 // (readContactList and readCounters decode them; these are for reading the raw buffers in your
@@ -56,7 +60,7 @@ export { STANDARD_CONTACT_METADATA_VERSION, STANDARD_CONTACT_FEATURE_MASK, STAND
 // replaced. Added beside the names above (none of which change), versioned by BUFFER_DESCRIPTOR_VERSION.
 export {
   BUFFER_DESCRIPTOR_VERSION, SOLVER_BUFFERS_3D, bufferLabels, PARAMS_FLAG_BITS_3D, CONTACT_KEY_BITS_3D,
-  BODY_RECORD, JOINT_RECORD, JOINT_INFO_RECORD, CONTACT_RECORD, MANIFOLD_RECORD, COUNTER_RECORD, FILTER_RECORD,
+  BODY_RECORD, JOINT_RECORD, DISTANCE_RECORD, JOINT_INFO_RECORD, CONTACT_RECORD, MANIFOLD_RECORD, COUNTER_RECORD, FILTER_RECORD,
   type BufferSpec, type BufferCapacities3D, type BufferUsageKind, type BufferAccess, type SolverStage, type RecordLayout, type RecordField,
   type SolverBuffers3D, type PingPong, type BitField, type SolverBufferName3D,
 } from '../avbd3d/gpu/buffer-descriptor.ts';

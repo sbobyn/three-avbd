@@ -3,11 +3,12 @@
 // module on the solve layout, so its code never raises the rigid primal's register count, and a
 // rigid-only solver never compiles it. The gather mirrors accumulate in ./wgsl-solve.ts with the
 // linear rows only (a particle's angular rows are ignored, as in the reference's Particle), and
-// the solve is the first three pivots of finishBody, with the same relative pivot floor.
+// the solve is the first three pivots of finishBody, with the same relative pivot floor. Distance
+// elements (T_DISTANCE) are always compiled here: this module exists only in particle solvers.
 
 import { PARTICLE_BUCKET_WGSL } from '../../core/wgsl-topology.ts';
 import { BODY_LIFECYCLE_WGSL, PRELUDE_3D, PRIMAL_LANES_WGSL } from './layout.ts';
-import { JOINT_ERRORS_WGSL } from './wgsl-solve.ts';
+import { DISTANCE_WGSL, JOINT_ERRORS_WGSL } from './wgsl-solve.ts';
 
 export const particleSolveWGSL = /* wgsl */ `
 ${PRELUDE_3D}
@@ -32,6 +33,7 @@ struct PassConstants {
 
 ${PARTICLE_BUCKET_WGSL}
 ${JOINT_ERRORS_WGSL}
+${DISTANCE_WGSL}
 /** A particle's Newton system lin·dx = r (3x3). */
 struct PAcc {
   lin: mat3x3f,
@@ -43,13 +45,34 @@ fn addLinRow(acc: ptr<function, PAcc>, l: vec3f, k: f32, f: f32) {
   (*acc).r += l * f;
 }
 
-/** Joint or spring j's rows on particle i: the linear parts of addJoint's (wgsl-solve.ts). */
+/** Joint, spring or distance element j's rows on particle i: the linear parts of addJoint's (wgsl-solve.ts). */
 fn addParticleJoint(acc: ptr<function, PAcc>, j: u32, alpha: f32, i: u32) {
   let t = info[j].x;
   let a = info[j].y;
   let b = info[j].z;
   let k = joints[j];
   let sg = select(-1.0, 1.0, i32(i) == a);
+  if (t == T_DISTANCE) {
+    // DistanceConstraint.updatePrimal's linear block: ±n, and the geometric stiffness's linear
+    // diagonal (its lever arm is the anchor, 0 on a particle)
+    let pen = k.penLin.x;
+    if (pen <= 0.0) { return; }
+    let d = jointLinC(k, a, b);
+    let len = length(d);
+    if (len <= 1.0e-6) { return; }
+    let f = pen * distanceC(k, len, alpha) + k.lamLin.x;
+    let n = d / len;
+    addLinRow(acc, n * sg, pen, f);
+    let r = qrotate(bodies[i].rot, select(k.rB.xyz, k.rA.xyz, i32(i) == a));
+    let rg = r * sg;
+    let inv = 1.0 / len;
+    let g = sqrt(vec3f(
+      distanceGeometric(n, r, rg, inv, vec3f(1.0, 0.0, 0.0), n.x).x,
+      distanceGeometric(n, r, rg, inv, vec3f(0.0, 1.0, 0.0), n.y).x,
+      distanceGeometric(n, r, rg, inv, vec3f(0.0, 0.0, 1.0), n.z).x)) * abs(f);
+    (*acc).lin += mat3x3f(vec3f(g.x, 0.0, 0.0), vec3f(0.0, g.y, 0.0), vec3f(0.0, 0.0, g.z));
+    return;
+  }
   if (t == T_SPRING) {
     let d = (qrotate(bodies[a].rot, k.rA.xyz) + bodies[a].pos.xyz) - (qrotate(bodies[b].rot, k.rB.xyz) + bodies[b].pos.xyz);
     let len = length(d);
@@ -77,7 +100,7 @@ fn accumulateParticle(i: u32, lane: u32, lanes: u32) -> PAcc {
     acc.r = m * (bodies[i].pos.xyz - bodies[i].inertialPos.xyz);
   }
   // Particles take no part in collision yet (DEFORMABLES_DESIGN §5, D1-5): a particle's list holds
-  // joint and spring ids only
+  // joint, spring and distance-element ids only
   for (var e = adj[i] + lane; e < adj[i + 1u]; e += lanes) {
     let id = adj[params.adjListOffset + e];
     if (id < params.jointCount) { addParticleJoint(&acc, id, pc.alpha, i); }

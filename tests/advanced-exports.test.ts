@@ -74,6 +74,28 @@ test('advanced exports the particle tag and the reference Particle', () => {
   assert.equal(new advanced.Particle(new advanced.Solver(), 1, 0.1, [0, 0, 1]).particle, true);
 });
 
+test('advanced exports the joint-table types and the distance element\'s fields inside the joint record', () => {
+  assert.deepEqual([advanced.T_JOINT, advanced.T_SPRING, advanced.T_DISTANCE], [1, 2, 3]);
+  // Single words in the joint record's vec4 fields: penalty and stiffness in penLin, λ in lamLin,
+  // C(x-) in c0Lin, the rest length beside anchor A
+  assert.deepEqual([advanced.J_DIST_PENALTY, advanced.J_DIST_STIFFNESS], [advanced.J_PEN_LIN, advanced.J_PEN_LIN + 3]);
+  assert.equal(advanced.J_DIST_LAMBDA, advanced.J_LAM_LIN);
+  assert.equal(advanced.J_DIST_REST, advanced.J_RA + 3);
+  const words = [advanced.J_DIST_PENALTY, advanced.J_DIST_STIFFNESS, advanced.J_DIST_LAMBDA, advanced.J_DIST_C0, advanced.J_DIST_REST];
+  assert.equal(new Set(words).size, words.length);
+  for (const w of words) assert.ok(w >= 0 && w < advanced.JOINT_FLOATS);
+  const D = advanced.DISTANCE_RECORD;
+  assert.equal(D.words, advanced.JOINT_FLOATS);
+  assert.deepEqual([D.fields.penalty.offset, D.fields.stiffness.offset, D.fields.lambda.offset, D.fields.c0.offset, D.fields.rest.offset], words);
+  assert.deepEqual([D.fields.rA.offset, D.fields.rB.offset], [advanced.J_RA, advanced.J_RB]);
+  // A distance record read back decodes as a joint: its force is |λ|, broken when switched off
+  const raw = new Float32Array(advanced.JOINT_FLOATS);
+  raw[advanced.J_DIST_LAMBDA] = -12;
+  raw[advanced.J_DIST_STIFFNESS] = 3e38;
+  const state = advanced.decodeJoint(raw, 0);
+  assert.deepEqual([state.linear, state.broken], [12, false]);
+});
+
 test('advanced exports the buffer descriptor beside the existing layout names, which it agrees with', () => {
   assert.equal(advanced.BUFFER_DESCRIPTOR_VERSION, 2);
   const D = advanced.SOLVER_BUFFERS_3D;
