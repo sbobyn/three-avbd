@@ -1,0 +1,589 @@
+# Deformables in the AVBD solver: particle block, element table, kinematic targets, scene spec v2 — design proposal, 2026-12-03, STE-3654
+
+Status: **proposal, not approved, not implemented.** Source inspected: `main` at `11cf7fb`
+(every `file:line` below is at that commit). It follows the owner's direction of 2026-12-03:
+grow the one AVBD solver loop to cover deformables, with no second solver. It builds on the
+approved [solver split](SOLVER_SPLIT.md) (PRs 1 to 4 merged; PR 5 `SolveStage3D`, PR 6
+`CollisionStage3D` and PR 7 2D not started), the [scene spec](SCENE_SPEC.md) and the
+[buffer descriptor](../src/avbd3d/gpu/buffer-descriptor.ts). Nothing was run except greps and a
+text extraction of the AVBD paper (Giles, Diaz, Yuksel, SIGGRAPH 2025) from its public project
+page. No benchmark was run and no performance claim is made. A bare `:line` means
+`src/avbd3d/gpu/solver.ts`.
+
+## Conclusion first
+
+- **PR 5 (`SolveStage3D`) should go ahead now, with three named changes that are
+  behaviour-neutral for rigid-only scenes** (§6): the per-colour primal dispatch is a list of
+  `(pipeline, argument slot)` entries, one per block kind present (today one entry); the
+  stage's pre-passes (today `warmStartBodies` on its own layout and `prepareWorldAnchors`) are a
+  list of passes that each bring their own small layout, so a targets pass can be added later
+  without editing the stage; and a test pins every 3D pipeline layout at no more than eight
+  storage buffers. PR 6 (`CollisionStage3D`) can go ahead unchanged. PR 7 (2D) is unaffected.
+- **Block representation (§2):** a particle is a slot in the existing body buffer with the
+  existing 160-byte `Body` record, marked by a new shape code, with identity rotation and zero
+  moment. Particles occupy one contiguous index range that starts at a multiple of 256, so every
+  colour bucket lists its rigid bodies before its particles and the split point already exists
+  in the colouring histogram. A second primal pipeline (`primalParticles`, 3×3 solve) on the same
+  bind-group layout solves the particle part of each colour; the rigid `primal` is not touched.
+- **Element table (§3):** elements are records in the existing joint buffer (160 bytes, the
+  `Joint` stride), told apart by new type codes in `joint info`. Springs and hard attachments
+  for D1 need no new record type at all: today's `T_SPRING` and world `T_JOINT` already work on a
+  particle. D1 adds one type, a distance element with the paper's stiffness ramp (Eq. 16) or a
+  hard multiplier. Elements touching three or four blocks (D3, D5) need the topology kernels
+  generalised from two endpoints to four.
+- **Why this shape:** the solve layout and the topology layout each bind exactly eight storage
+  buffers today, the WebGPU default per shader stage. Any design that gives particles or elements
+  a buffer of their own needs a ninth binding in both, which default devices do not have.
+  This design adds **no binding** to any existing layout; the only new layout is a four-buffer
+  targets pre-pass.
+
+## Terms
+
+- **Block:** the unknowns one primal thread solves for, in one colour pass. Today every block is
+  a rigid body with 6 degrees of freedom (DOF): position and orientation.
+- **Particle:** a block with 3 DOF (position only), with mass and a radius.
+- **Element:** anything that couples blocks and contributes, for each block it touches, a force
+  and a 3×3 (particle) or 6×6 (rigid) Hessian block. Joints, springs and contacts are elements in
+  this sense; this document adds distance, membrane, bending, tetrahedron and attachment elements.
+- **Hard element:** infinite stiffness, held by the augmented Lagrangian: a stored multiplier λ
+  and a penalty k that ramps (paper Eq. 12) and is warm-started (Eq. 19).
+- **Ramped element:** finite material stiffness k*; the penalty k ramps up to k* and no λ is
+  stored (paper Eq. 16: "for forces with finite stiffness, we use a similar formulation as
+  Equation 12 that ramps up the stiffness, but up to the actual stiffness of the force").
+- **Energy element:** an elastic energy (membrane, Neo-Hookean tetrahedron) evaluated with its
+  own material parameters, as in VBD, with no λ.
+- **Kinematic target:** a pose (or later a scalar) written from outside the solver each frame,
+  for example a bone. Read on the GPU; never read back.
+- **Colour, colour bucket:** the Jones-Plassmann graph colouring (`src/core/wgsl-topology.ts`);
+  blocks of one colour share no element and are solved in parallel in one dispatch; a colour
+  bucket is the list of a colour's blocks.
+
+## 1. What exists today that assumes "block = 6-DOF rigid body"
+
+### 1.1 GPU records and buffers (`src/avbd3d/gpu/layout.ts`, `buffer-descriptor.ts`)
+
+| Item | Where | The rigid assumption |
+|---|---|---|
+| `Body` record, 40 f32 = 160 B | `layout.ts:15`, struct `layout.ts:219-230` | Rotation, initial/inertial rotation, principal moments and angular velocity are always present. Every lane is used: `pos.w` friction, `initialPos.w` lifecycle flags, `size.w` mass (0 = fixed), `moment.w` bounding radius, `inertialPos.w` last-moved step, `vel.w` previous up velocity, `angVel.w` shape code |
+| Shape codes | `layout.ts:147-151`; written `:1106` | 0 box, 1 sphere, 2 sail, ≥ 3 hull plus its hull offset. There is no code below 0; a new kind must be negative |
+| `Joint` record, 40 f32 = 160 B | `layout.ts:77`, struct `layout.ts:232-243` | Linear and angular rows of a two-body joint; a spring reuses `penLin.w` (stiffness) and `rA.w` (rest length) |
+| `joint info`, `vec4i` per joint | `wgsl-solve.ts:39`; descriptor row `buffer-descriptor.ts:226` | `(type, bodyA (−1 = world), bodyB, metadata)`: exactly two endpoints. Types `T_JOINT = 1`, `T_SPRING = 2` (`layout.ts:153-154`) |
+| `Manifold` record | `layout.ts:118-120`, struct `layout.ts:245-248` | `ids.xy` = two bodies; contact anchors are body-local, rotated by the body's quaternion |
+| Adjacency size | `buffer-descriptor.ts:249` | `2·bodies + 1 + 2·(joints + manifolds)`: two endpoints per constraint |
+| `Params` | `layout.ts:265-305` | `bodyCount`, `jointCount`; two spare words `pad0`, `pad1` (`layout.ts:301-302`) |
+| Per-slot buffers | `buffer-descriptor.ts:166-206` | filters (8 B), body aux (16 B), reference poses (32 B), grid (16 B + table), colours (12 B + histogram) are all sized by body capacity and indexed by body slot |
+| `BUFFER_DESCRIPTOR_VERSION = 1` | `buffer-descriptor.ts:290` | "bumped when a stable row, record field or bit changes meaning" |
+
+### 1.2 WGSL kernels (`src/avbd3d/gpu/wgsl-solve.ts`)
+
+| Kernel / function | Where | The rigid assumption |
+|---|---|---|
+| `Acc` | `:60-66` | A 6×6 system (three 3×3 blocks plus two right-hand sides) held in registers |
+| `addJoint` | `:115-165` | Joint rows with angular Jacobians; springs at `:123-134` use the full stiffness with no ramp |
+| `pairBody`, `evalContact` | `:177-180`, `:196-231` | Lever arms from body rotations; displacement includes `qsub(rot, initialRot)` |
+| `warmStartJoints` | `:235-260` | Runs only for `T_JOINT`; springs are never warm-started or ramped |
+| `warmStartBodies` | `:293-335` | Integrates rotation (`qadd`) and angular velocity; wind only for `SHAPE_SAIL` |
+| `primal` / `primalColor` / `accumulate` | `:351-356`, `:397-430`, `:436-501` | Inertia `m/dt²` and `I/dt²` (`:440-447`); a moment of 0 would make the angular pivots 0 |
+| `finishBody` | `:504-558` | 6×6 LDLᵀ with a pivot floor; with zero moments `D4..D6` are 0 and the solve divides by zero |
+| `dualJoint`, `dual` | `:562-635`, `:665-670` | Dual update for `T_JOINT` rows; one dispatch over `jointCount + manifolds` |
+| `updateVelocities` | `:672-684` | Angular velocity from `qsub` |
+
+The kernels that are already correct for a block with identity rotation and zero moments and
+angular velocity are `warmStartBodies` (rotation stays identity), `updateVelocities` (angular
+velocity stays 0), `addJoint` for a `T_SPRING` or a ball-only `T_JOINT` whose anchor on the
+particle is 0 (the angular Jacobian is 0), and `evalContact` for a sphere-feature contact (it
+uses the step-start rotation, `:203-206`). Only `accumulate`/`finishBody` must not see a particle.
+
+### 1.3 Bindings: the budget is already spent
+
+Counted from `createLayouts` (`:832-866`) and `TopologyStage` (`src/core/topology-stage.ts:60`).
+"Storage" counts read-only and read-write storage buffers; uniforms do not count against
+`maxStorageBuffersPerShaderStage`, whose WebGPU default is 8.
+
+| Layout | Storage buffers | Count |
+|---|---|---|
+| `solve 3d` (`:845`), also used by `prepareWorldAnchors` (`:597-603`) | bodies, joints, joint info, contacts, adjacency, colours, counters, manifolds | **8** |
+| `topology 3d` (`topology-stage.ts:60`, extra `:890`) | bodies, joints, joint info, manifolds, counters, adjacency, colours, contact points | **8** |
+| `contacts 3d` (`:844`) | 8, or 9 with hulls (hulls are switched off below a limit of 9, `:718`) | 8 / 9 |
+| `broadphase 3d` (`:843`) | 7 | 7 |
+| `integrate 3d` (`:847-854`) | bodies, body aux | 2 |
+| `args 3d`, `refs 3d` | 3, 2 | — |
+
+So a separate particle buffer, element buffer or targets buffer bound in the solve or topology
+layout makes it nine. The downstream consumer three-destruction already runs a fallback when
+the ninth binding is missing (hulls collide as boxes), which is the same failure mode.
+
+### 1.4 Topology and colouring (`src/core/wgsl-topology.ts`)
+
+`TopologyStage` is dimension-neutral (it takes the solver's prelude and accessors), but it is
+**not arity-neutral**: `endpoints(id)` returns a `vec2i` (`:39`), `fillEndpoints` loops over two
+(`:55`), and the colouring's `neighbour(b, e)` returns the single other endpoint (`:143`).
+Elements with three or four endpoints need these generalised (D3). Two-endpoint elements,
+including every D1 element, need no change. `dynamicBody` is "mass > 0 and enabled"
+(`layout.ts:360-362`), so a particle with mass is coloured like any body. Colour buckets keep
+index order within a colour (`colorCount` `:253`, `colorScatter` `:297`: a colour-major
+histogram over 256-body workgroups, then a stable rank), which §2.3 relies on. There are at
+most 64 colours (`MAX_COLORS`, `core/gpu-layout.ts:11`).
+
+### 1.5 Host code (`solver.ts`)
+
+- `GpuSolver3D` is built from a CPU reference `Solver` (constructor `:703`) and packs `Rigid`
+  objects (`pack`, `:1079`). Bodies are spatially sorted by Morton order (`:747`, `:464`), which
+  would interleave particles with rigid bodies.
+- The step dispatches every per-body kernel over `bodyCount` (`groups(N)`, `:2060-2070`,
+  `:2104`, `:2122`) and one `primal` pipeline per colour (`:2108`).
+- `writeJoint` (`:1112`) and `appendJoints` (`:1516`) accept `Joint | Spring` and two body indices.
+- Outside the solver, consumers that read the body buffer would see particles: `BodyMesh`
+  (`src/lib/mesh.ts:7`), the GPU raycast (`raycast.ts:84-107`, which treats an unknown shape as a
+  box), the SDF bridge, contact events, and three-destruction (pinned to 0.3.0).
+
+### 1.6 CPU reference (`src/avbd3d/ref/`)
+
+- `Rigid` (`body.ts:13-62`) always has orientation and moments; `Force` (`body.ts:76-112`) has
+  exactly `bodyA` (nullable for the world) and `bodyB`; `BodySystem` is the 6×6 system
+  (`body.ts:65-73`).
+- `Solver.step` (`solver.ts:137-223`) walks bodies newest-first, builds the 6×6 system and calls
+  `solve6` (`:206`).
+- `Spring` (`forces.ts:325-381`) is the demo's: full stiffness, empty `updateDual` (`:380`), no
+  Eq. 16 ramp. A finite-stiffness `Joint` does ramp (penalty capped at its stiffness). **This
+  matters for the paper cases**: the AVBD paper's spring-ratio results (Figs. 2 and 4) rely on
+  Eq. 16, which today's 3D `Spring` does not implement. The 3D reference is a bit-identical port
+  of the C++ demo, checked by `tests/avbd3d-ref.test.ts` against `tests/fixtures/oracle3d`, so the
+  ramp must be a new, opt-in element (§3, §7), not a change to `Spring`.
+- There is no `vbd` comparison mode in 3D. The 2D oracle has one (`src/avbd2d/ref/solver.ts:29-32`,
+  `:148-152`: hard rows become springs of `vbdStiffness`, no λ, α = 0).
+- The 3D reference has no spheres (PLAN Stage 6), so particle-versus-rigid contact has no CPU
+  oracle today.
+
+### 1.7 Scene spec (`src/scene/spec.ts`)
+
+`SceneSpec3D` (`:112-134`) holds rigid `bodies`, two-endpoint `constraints` (joint, spring,
+ignore-collision), hulls, SDF fields and spawns. `SCENE_SPEC_VERSION = 1` (`:8`) and the
+validator rejects any other version (`:244`). `sceneHash` walks every field, including
+`version`, and skips `undefined` keys (`:202-238`); it does not treat typed arrays specially.
+
+## 2. Block representation
+
+### 2.1 Options
+
+| | A. Unified record (recommended) | B. Separate particle buffer |
+|---|---|---|
+| Storage | A particle is a slot in the body buffer, `Body` record, `angVel.w = SHAPE_PARTICLE` (−1) | Own buffer, 64-byte record (pos+mass, initialPos+flags, inertialPos, vel) |
+| New bindings | None | +1 in solve (9), +1 in topology (9), +1 in broadphase and contacts for particle collision |
+| Index space for colouring and adjacency | One, as today | Needs one anyway (blocks share colours and adjacency), so particle ids are offset into it, and every per-body kernel learns two record types |
+| Collision (D1/D2) | Particles are spheres to the existing broadphase and narrowphase; filters, aux (gravity scale, damping), reference poses work per slot | New narrowphase paths |
+| Bytes per particle | 160 record + 16 aux + 8 filters + 32 reference poses + ~16 grid + 12 colours + 8 adjacency header ≈ 252 B | ~64 record + its own per-slot extras |
+| Rigid kernels | Unchanged; the rigid primal must skip particles (§2.3) | Unchanged |
+
+Option B fails the binding budget on default devices in the two layouts every step uses. Its
+memory saving is real (about 100 B per particle) but buys nothing that cannot be added later as
+a compact record behind a descriptor version bump, if a measurement shows the body-record
+bandwidth matters. A 100k-particle cloth costs about 25 MB of per-slot state in option A.
+
+### 2.2 The particle record under option A
+
+```wgsl
+// A particle in the Body record (no layout change):
+// pos        xyz position, w friction
+// rot        (0,0,0,1) always: shared joint/contact code rotates anchors by it
+// initialPos xyz x-, w lifecycle flags (unchanged)
+// initialRot (0,0,0,1)
+// size       xyz diameter (as a sphere), w mass (0 = pinned)
+// moment     (0,0,0), w radius
+// inertialPos xyz y, w last-moved step; inertialRot (0,0,0,1)
+// vel        xyz, w previous velocity along up
+// angVel     (0,0,0), w SHAPE_PARTICLE = -1
+```
+
+`warmStartBodies`, `updateVelocities`, the body aux record (gravity scale, damping), lifecycle
+flags and filters apply to particles as they are. The narrowphase tests `angVel.w ==
+SHAPE_SPHERE` (`wgsl-collision.ts:161`, `:777-778`); it must also accept `SHAPE_PARTICLE`
+(§5). The raycast must skip or sphere-test particles (`raycast.ts:84-107`).
+
+### 2.3 Particle region and the per-colour split
+
+- A solver reserves a **particle region** at construction: `particleCapacity` slots starting at
+  `particleBase`, a multiple of 256 (the colouring workgroup, `COLOR_WG`), at the top of the
+  body capacity. Rigid bodies keep slots `0 .. bodyCount` as today; World body indices do not
+  move. Particles are not Morton-sorted with the rigid bodies (`:747`); they keep their mesh
+  order or are sorted among themselves.
+- Per-block kernels dispatch over `blockSlots = particleCount > 0 ? particleBase +
+  particleCount : bodyCount`. The slots between are empty (mass 0, disabled) and exit at once.
+- Within a colour, the bucket lists blocks in index order (§1.4), so it is all rigid bodies,
+  then all particles. Because `particleBase` is a multiple of 256, the first particle of colour
+  `c` sits at the scanned histogram entry `(c, particleBase / 256)`, which colouring already
+  computes. `argsColors` writes two argument triples per colour (rigid part, particle part)
+  instead of one; the argument buffer (internal) grows by `3 · MAX_COLORS` words and
+  `particleBase` goes in a spare `Params` word (`pad0`).
+- The step runs, per colour: `primal` over the rigid part (exactly today's dispatch), then, only
+  when the solver has particles, `primalParticles` over the particle part. A rigid-only scene
+  encodes exactly what it does today, so the step trace digests hold.
+
+### 2.4 The 3×3 local solve
+
+`primalParticles` uses the same gather loop as `accumulate` over the block's adjacency (joints,
+elements, contact pairs), keeping only the linear rows:
+`H = (m/dt²) I + Σ k JᵀJ (+ lumped geometric stiffness)`, `f = (m/dt²)(x − y) + Σ Jᵀ F`, then
+`Δx = −H⁻¹ f` by a 3×3 LDLᵀ with the same relative pivot floor as `finishBody`. Energy elements
+add their per-vertex 3×3 Hessian block directly (VBD: each vertex needs only its own diagonal
+block). It reuses `primalChunks`/clashing-colour serialisation and the lanes-per-body split, with
+its own, smaller `partials` array. It is a separate pipeline (same module or a sibling module,
+same layout) so that its code does not raise the register count of the rigid `primal`; the
+source notes that live registers already cost the rigid primal 60% on mixed piles
+(`wgsl-solve.ts:184-186`).
+
+### 2.5 Rods (D4)
+
+A rod segment with an orientation (hair, rope) is a 6-DOF block: a rigid body with the segment's
+mass and capsule-like inertia. It needs no third kind. Its stretch-shear and bend-twist
+couplings are two-endpoint elements between segments (§3), which fit the joint table and
+today's topology. The open risk is conditioning: a thin segment's inertia is very anisotropic,
+which the pivot floor may or may not handle well; unmeasured.
+
+## 3. Element table
+
+### 3.1 Options
+
+| | A. Joint table with new types (recommended) | B. Separate element buffer(s) | C. Packed element arena |
+|---|---|---|---|
+| Where | Existing joint buffer and joint info; new type codes | Own records and own endpoint table | Joint buffer viewed as `array<vec4f>` by element kernels, records of 2-10 vec4 |
+| New bindings | None | +1 or +2 in solve and topology (9-10) | None |
+| Record size | 160 B (joint stride) | Per type (tet ~64-80 B, triangle ~48 B) | Per type |
+| Topology | Two-endpoint types unchanged; 3-4 endpoints need the generalisation below | Same generalisation plus a new item kind | Endpoint lookup by offset; info no longer one row per record |
+| Dual and warm start | Existing dispatch over `jointCount` covers it | New dispatches | Existing dispatch, offset indirection |
+
+Option A is the only one that fits the bindings and keeps one dual dispatch. Its cost is
+memory: 160 B per element. Option C is the later optimisation if that is measured to matter;
+it needs a descriptor version bump and a redesign of `joint info` indexing, so it should not
+be built before a tet benchmark exists.
+
+### 3.2 Dispatch and gathering
+
+- Type codes extend `T_JOINT = 1`, `T_SPRING = 2`: `T_DISTANCE = 3` (D1), then `T_TRIANGLE`,
+  `T_BENDING`, `T_TET`, `T_ROD`, `T_MUSCLE` as phases land. One tagged table, a `switch` on the
+  type in `addJoint` and `dualJoint` and a type test in `warmStartJoints`, as today.
+- **Endpoints.** `info = (type, e0, e1, metadata)` as today. Types with three or four endpoints
+  store `e2, e3` as `u32` in the record's last `vec4` (words 36-39, the joint's `restStart`,
+  which those types do not use). The topology kernels gain `arity(id)` and `endpoint(id, s)`
+  for `s < 4`; `countEndpoints`, `fillEndpoints` and `neighbour` loop over them. For two-endpoint
+  records the loops visit the same endpoints in the same order, so rigid adjacency and colours
+  stay bit-identical (guarded by `tests-gpu/pending-colors.gpu.test.ts`).
+- **Adjacency size** becomes `2·blocks + 1 + endpointEntries`, where the host tracks
+  `endpointEntries = Σ arity` over records plus `2·manifolds`. That is an internal row.
+- A block gathers its incident elements exactly as today: one adjacency list per block,
+  constraint ids below `jointCount` read from the joint table, ids above from the manifolds.
+
+### 3.3 Where λ and k live, and materials
+
+- Hard and ramped rows keep the joint's convention: per-row current penalty `k` in a `pen` vec4,
+  per-row `λ` in a `lam` vec4, per-row stabilisation reference `C(x⁻)` in a `c0` vec4, and the
+  material stiffness `k*` in the `.w` lane (`≥ HARD` means hard, per `core/gpu-layout.ts`).
+  Hard rows: λ update and ramp (Eq. 12), warm start `λ ← αγλ`, `k ← clamp(γk)` (Eq. 19).
+  Ramped rows: `k ← min(k + β|C|, k*)` and no λ (Eq. 16). A record carries up to four rows.
+- Energy elements carry their material in the record: Lamé parameters or stretch/shear/bend
+  stiffness, thickness, damping, rest area or volume, and the inverse rest shape `Dm⁻¹`.
+- **Per-vertex and painted material** (D5, D6) is resolved when elements are built: an
+  element's parameters come from its vertices' painted values (for example their average), and
+  repainting rewrites the affected element records from the host or a GPU pass. There is no
+  material table bound in the solve, so no binding is spent on it.
+
+### 3.4 Contribution shapes
+
+For block `i`, each element adds a force `f_i` (gradient of its energy with respect to `x_i`)
+and a Hessian block `H_ii` (3×3 for a particle, 6×6 for a rigid body). Off-diagonal blocks are
+never needed, which is what makes the per-block gather work.
+
+| Element | Endpoints | Rows / energy | `f_i`, `H_ii` |
+|---|---|---|---|
+| Distance (D1) | 2 blocks; anchor on a rigid body, 0 on a particle | `C = ‖x_a − x_b‖ − L`, one row; hard (λ) or ramped (Eq. 16) | `F = kC + λ`; `f_i = ±n F`; `H_ii = k n nᵀ` plus the lumped geometric term, as `addJoint` does for ball joints (paper Sec. 3.5); a rigid endpoint adds `r × n` rows |
+| Attachment to a target (D1/D2) | 1 block, target pose in `rA` | World ball joint (`a = −1`, today's `T_JOINT`, angle lock off): `C = x_b + R_b r_b − p_target`, 3 rows, hard or ramped | Exactly today's `addJoint` path |
+| Particle–rigid attachment (D1) | particle + rigid body | Today's ball `T_JOINT` with the particle anchor 0 | Today's path; the rigid side gets its 6×6 rows |
+| Triangle membrane (D3) | 3 particles | `F = Ds Dm⁻¹` (3×2); StVK or stretch/shear energy × rest area | `f_i = −A ∂ψ/∂x_i`; `H_ii` 3×3, projected to positive semi-definite |
+| Strain limit (D3) | 3 particles | Hard inequality on the largest singular value, `λ ≥ 0` like a contact normal | Rows as distance, bound clamped |
+| Bending (D3) | 4 particles (edge and its two opposite vertices) | Quadratic isometric bending `½ k Σ Q_jl x_j·x_l` (constant `Q`), or dihedral angle when a rest angle must change (D9) | Quadratic: `f_i = k Σ_l Q_il x_l`, `H_ii = k Q_ii I` |
+| Tetrahedron (D5) | 4 particles | Stable Neo-Hookean, `F = Ds Dm⁻¹` (3×3), × rest volume | `f_i = −V₀ P(F) Dm⁻ᵀ e_i`; `H_ii` from `∂P/∂F` contracted with column `i` of `Dm⁻ᵀ`, projected |
+| Aerodynamic drag/lift (D3) | 3 particles | Per-triangle force from relative wind, linearised implicitly as today's sail (`wgsl-solve.ts:270-291`) | Force in the inertial target or as a damping row |
+
+**Scaling.** A triangle mesh with V vertices has about 2V triangles and 3V edges, so membrane
+plus bending is about 5V elements, and each vertex's adjacency holds about 6 triangle entries
+and about 12 bending entries (each bending element touches 4 vertices). A mass-spring cloth
+with structural, shear and bend springs has about 4V-6V springs. A tetrahedral mesh has about
+5-6 tets per vertex and about 20-24 adjacency entries per vertex. At 160 B per record a
+100k-vertex cloth holds about 80 MB of elements and a 100k-vertex tet mesh about 90 MB, plus
+the ~25 MB of block state. Each tet is evaluated once per incident vertex per iteration (four
+times), as in VBD. None of these sizes or their bandwidth has been measured.
+
+### 3.5 What each later phase adds (fit check, not designed here)
+
+| Phase | Adds | Fits because |
+|---|---|---|
+| D2 skeleton coupling | Capsule or SDF proxies driven by bones; particle-to-bone hard attachments; particle vs every rigid collider | Proxies are kinematic rigid bodies driven by targets (§4); attachments are world joints fed by targets; collision is §5. A capsule needs a new narrowphase shape |
+| D3 cloth | Membrane, bending, strain-limit and aerodynamic elements | Joint-table types; needs the four-endpoint topology |
+| D4 rods | Segment blocks and rod elements | Rigid blocks; two-endpoint elements |
+| D5 tet soft bodies | Neo-Hookean tets, per-vertex material | Joint-table type with four endpoints; material resolved into records |
+| D6 painted flesh | Per-vertex attachments with painted stiffness | Ramped world joints whose `k*` is the painted weight; targets feed the bone poses |
+| D7 muscle | Fibre direction per element, activation per muscle | Fibre in the record; activation is a scalar target the targets pre-pass writes into each muscle element (§4), so the solve never binds targets |
+| D8 self-collision | Vertex-triangle and edge-edge contacts, continuous detection | Per-step four-endpoint contacts. The manifold record's two-body `ids` (`layout.ts:245-248`) needs a four-body variant (the count word has spare bits), and the topology needs the four-endpoint generalisation D3 already brings. This is the part most likely to need its own design |
+| D9 tearing, plasticity | Element removal, vertex splitting, plastic rest change | Removal is today's disable (stiffness 0 makes `jointActive` false, `layout.ts:365-369`); plastic rest change is what `dualJoint` already does for yielding joints (`wgsl-solve.ts:605-634`); splitting needs spare particle slots and endpoint rewrites, which the per-step adjacency rebuild absorbs |
+| three-destruction | Plastic metal panels and laminated glass (D9 shells), vehicle suspension and tyres | Shells are D3/D9 elements; suspension is joints and ramped springs (joint limits do not exist today); tyres are a contact/friction model, a collision-side feature outside this table |
+
+## 4. Kinematic targets
+
+- **Buffer.** `targets`: one record per target, two poses so steps within a frame can
+  interpolate (World runs several steps per `update`):
+
+  ```wgsl
+  struct Target {
+    prevPos: vec4f,  // xyz, w: flags (valid, teleport)
+    prevRot: vec4f,
+    pos: vec4f,      // xyz, w: scalar value (D7 activation)
+    rot: vec4f,
+  }  // 64 B
+  ```
+- **Who writes it.** The host with `queue.writeBuffer` (three.js computes bone matrices on the
+  CPU today), or any GPU pass of the application (GPU animation or skinning), through the live
+  handle in `solver.buffers().targets`. The solver never reads it back.
+- **How a step reads it.** A pre-pass, `applyTargets`, runs first in the solve phase (before
+  `warmStartJoints`, which computes `C(x⁻)`), on its own layout: `[params, bodies (rw), joints (rw),
+  targets (r), target links (r)]`, four storage buffers. `target links` (internal, host-written)
+  says what each driven item is: a body slot (a kinematic collider: the pass sets its velocity so
+  that `warmStartBodies` moves it onto the interpolated pose over the step, as `World.moveTo` does
+  from the host today), an attachment record (the pass writes `target ⊗ local offset` into `rA`,
+  where `setWorldAnchor` writes today, `:1816-1818`), or a muscle element (activation). The
+  interpolation factor goes in the second spare `Params` word (`pad1`).
+- **Relation to today.** A world anchor is a world joint whose anchor the host rewrites
+  (`setWorldAnchor`); a target attachment is the same row with the anchor written on the GPU. A
+  kinematic body is a fixed body with a velocity (`wgsl-solve.ts:329-334`); a target-driven body
+  is the same with the velocity computed on the GPU. Static bodies are unchanged. The
+  inertial-hard world-anchor policy (`wgsl-world-anchor-policy.ts`) applies to target
+  attachments unchanged.
+
+## 5. Collision for particles (D1/D2) and what waits for D8
+
+- **In D1/D2:** a particle collides as a sphere of its radius with boxes, spheres and hulls
+  through the existing broadphase and narrowphase (one contact per pair, `SPHERE_FEATURE`). The
+  only changes are WGSL: the narrowphase and broadphase treat `SHAPE_PARTICLE` as a sphere, and
+  `findPairs` skips particle-particle pairs before emitting them (cheaper than a collision-group
+  filter, which would still emit and reject candidates). Pairs between blocks of one element are
+  excluded as joint-connected pairs are today. Friction and the stick state work unchanged on the
+  linear rows. D2 adds capsule proxies (a new shape in the narrowphase) and, if wanted, particles
+  against SDF bodies, which needs a sphere query in the SDF pass (not checked).
+- **Limits accepted in D1/D2:** collision is per vertex, so a rigid edge can pass between cloth
+  vertices; there is no continuous detection, so fast particles can tunnel thin colliders.
+- **Deferred to D8:** particle-particle and self-collision (vertex-triangle, edge-edge),
+  rigid-versus-triangle contact, continuous collision detection.
+
+## 6. What PR 5 and PR 6 must look like so D1 lands without rewriting them
+
+**Answer: PR 5 goes ahead as designed in SOLVER_SPLIT §2/§6, with three named changes. PR 6
+goes ahead unchanged. Neither should contain particle code.**
+
+PR 5 (`SolveStage3D`), named changes, all behaviour-neutral (same labels, bindings, encode
+order and uploads, so the trace digests and seeded single-step parity hold):
+
+1. **Primal dispatch is a list.** The stage encodes, per colour, a list of
+   `{ pipeline, argsSlot }` entries for the block kinds present; today it has one entry
+   (`primal`, `IA_COLOR + 3c`), so the encoded commands are identical. D1 appends
+   `{ primalParticles, IA_PCOLOR + 3c }` when `particleCount > 0`. The sparse tail
+   (`primalSparse`) stays rigid-only until measured.
+2. **Pre-passes are a list with their own layouts.** `warmStartBodies` already binds a two-buffer
+   layout (`:896-905`) and `prepareWorldAnchors` borrows the solve layout (`:597-603`). The stage
+   should own an ordered list of pre-passes, each with its pipeline, layout and group, encoded
+   in today's order. D1 adds `applyTargets` to the front of the list without editing the stage.
+3. **The binding budget is a tested invariant.** A CPU test with the fake device asserts that the
+   solve, integrate and every pre-pass layout use at most eight storage buffers (and records the
+   topology layout's eight). This is the guard that stops a later PR from quietly needing a
+   ninth binding.
+
+Input record: SOLVER_SPLIT §2's list is right. Two of its scalars get a documented meaning
+rather than a new name: `bodyCount` is "block slots dispatched" (`blockSlots` once particles
+exist) and `jointCount` is "records in the constraint table" (joints, springs and elements).
+`particleBase`/`particleCount` join the record in D1, not in PR 5. Unchanged by D1: the solve
+layout and groups, `warmStartJoints`, `warmStartBodies`, `primal`, `primalSparse`, `dual`,
+`updateVelocities` (element types extend `addJoint`/`dualJoint` WGSL, not the stage), the pass
+constants, the integrate group and the custom-shader check. Custom solve modules
+(`shaders.solve`) do not have `primalParticles`; a solver with custom solve shaders refuses
+particles, as hulls are refused today below their limit.
+
+PR 6 (`CollisionStage3D`): D1/D2 changes are inside `wgsl-collision.ts` (sphere test, pair skip)
+and the dispatch count (`blockSlots` instead of `bodyCount`, `:2060-2070`), which the stage takes
+as an input anyway. The collision-backend context needs no kind information. D8 is where the
+collision stage may need a new output (four-endpoint contacts); that is out of scope here.
+
+TopologyStage (merged, PR 4) needs nothing for D1: `dynamicBody` covers particles, D1 elements
+have two endpoints, and the colour split comes from the existing histogram. D3 brings the
+four-endpoint generalisation (§3.2) as its own PR. PR 7 (2D) is unaffected.
+
+## 7. CPU reference and validation
+
+**Reference first.** Each GPU feature lands after the 3D CPU reference has it, behind opt-in
+parameters, with the default reproducing `tests/fixtures/oracle3d` bit for bit
+(`tests/avbd3d-ref.test.ts`). `src/avbd2d/ref/` is not changed at all; deformables are 3D only.
+
+- `Particle extends Rigid` with zero moments, identity rotation and a `particle` flag; in
+  `Solver.step` (`solver.ts:186-209`) a particle takes a `solve3` path on `lhsLin`/`rhsLin`.
+  Forces keep stamping their angular parts, which a particle ignores. Scenes without particles
+  run the same code in the same order.
+- `DistanceConstraint extends Force`: one row, Eq. 16 ramp for finite stiffness, λ for hard.
+  `Spring` stays the demo's.
+- `Element extends Force` for three- and four-block elements (D3): registers in every block's
+  `forces` list; the `Force` base keeps `bodyA`/`bodyB` for the first two.
+- An opt-in `vbd` parameter in the 3D `Solver`, mirroring the 2D one: hard rows become springs of
+  `vbdStiffness`, no λ, α = 0, no ramp. It exists so each paper case can show the VBD failure and
+  the AVBD fix on one scene.
+- `Solver.collisionDetection` (`solver.ts:77`) is where a CPU particle-sphere collision would go;
+  the reference has no spheres, so particle contact is validated on the GPU against analytic
+  cases (as spheres are today).
+
+**What the GPU is validated against.** Seeded single steps with fixed sequential colours against
+the reference (the existing method, `tests-gpu/avbd3d-gpu.gpu.test.ts:38`), extended to scenes
+with particles, distance elements and particle-rigid joints; rigid-only digests and parity
+unchanged; metric envelopes for long runs.
+
+**Acceptance cases** (parameters from the AVBD paper's captions, extracted 2026-12-03):
+
+1. **Spring chain at a stiffness ratio of 10,000** (paper Fig. 2): 3 rigid blocks and 2 springs,
+   top block fixed. Pass: with AVBD at 5 iterations per frame and no substeps, each spring's
+   steady extension is within a stated tolerance of the static equilibrium (extension = weight
+   below / k); with `vbd` on, the soft spring sags far more (the paper's failure). Fig. 4 is the
+   harder variant: 10 blocks, alternating springs, ratio 10,000, between two stationary blocks.
+   The existing 3D `Spring Ratio` scene (`ref/scenes.ts:93-104`) uses a ratio of 1,000 and the
+   demo's unramped spring, so it is not this case.
+2. **Particle chain, mass ratio 1,000, stiff and soft springs** (VBD paper, per the direction;
+   parameters not verified): a hanging chain of particles with alternating spring stiffness and
+   one particle 1,000 times heavier. Pass: steady extensions match the analytic hanging-chain
+   equilibrium within tolerance under AVBD; record the VBD-mode error beside it.
+3. **Mass-spring flag hard-attached to a jointed pole** (paper Fig. 5): 1,500 vertices, 6,000
+   springs, attached to the pole at two points with hard constraints; the pole is 20 rigid
+   segments joined by ball joints with angular springs. Pass: attachment and ball-joint errors
+   stay below a stated bound every frame at low iteration counts; no NaN over a long run; pole
+   stretch bounded; frame time measured on the M1 and GTX 1080 (not extrapolated).
+
+Analytic particle-collision checks: a particle resting on a box settles within the contact
+margin; a particle sliding with friction μ decelerates at μg.
+
+## 8. Scene spec v2
+
+Additions to `SceneSpec3D`, all optional:
+
+```ts
+interface ParticleSpec { position: Vec3; velocity: Vec3; mass: number /* 0: pinned */; radius: number; friction: number }
+type BlockRef = { body: number } | { particle: number };
+interface ElementSpec {
+  type: 'distance' | 'attachment' /* D1 */ | 'triangle' | 'bending' | 'strainLimit' | 'tet' | 'rod' | 'muscle';
+  blocks: BlockRef[];            // 1 to 4
+  target?: number;               // attachment to a kinematic target
+  anchors?: Vec3[];              // body-local anchors for rigid blocks
+  stiffness: number | null;      // null: hard; a number: ramped (Eq. 16)
+  material?: number;             // index into materials (energy elements)
+  rest?: number[];               // rest length, Dm⁻¹, rest angle, ...
+  fracture?: number | null;
+}
+interface MaterialSpec { name: string; params: Record<string, number> }
+interface TargetSpec { name: string; position: Vec3; rotation: Quat4 }
+// SceneSpec3D gains: particles?, elements?, materials?, targets?
+```
+
+- **Explicit, not generated.** The spec stores the particles and elements that are simulated.
+  Builders that turn a mesh into a cloth or tet mesh live in `SceneDef` code, so the hash covers
+  what runs, not a builder version. Large meshes are held as typed arrays in memory; the hash
+  must then walk canonical bytes (SCENE_SPEC already plans this), because `sceneHash` today would
+  treat a typed array as an object with string keys (`spec.ts:224-232`), and JSON needs plain
+  arrays.
+- **Versioning and hash.** `version` is hashed, so raising it for every spec would change the
+  `specHash` of every existing scene. Writers emit `version: 1` when a spec has no particles,
+  elements, materials or targets, and `version: 2` only when it has some. The validator reads
+  both. A v1 spec keeps its bytes and hash; a v2 spec read by an older build fails with the
+  existing version message (`spec.ts:244`), which is the wanted behaviour.
+- `constraints` keep their rigid-only meaning; anything touching a particle or a target is an
+  element. Validation checks block references, arities per type and target indices.
+- Loaders: `toReference` builds `Particle`s and elements; `toGpu`/`toWorld` follow the GPU work.
+  Spawns stay rigid-only in D1.
+
+## 9. Public API shape (additive only)
+
+- `World` (D1): `addParticles({ positions, masses | density, radius, friction }) → ParticleSet`;
+  `addDistanceConstraints(set, pairs, { stiffness | 'hard' })`; `attach(set, vertex, body | target,
+  { local, stiffness })`; `addTarget(pose) → Target` with `target.set(pose)` once per frame and
+  `target.drive(body)`. `World.create` gains `maxParticles` (the particle region) and
+  `maxTargets`. Nothing existing changes signature; `Body` handles never point at particles.
+- Drawing: a `ParticleMesh` (or cloth mesh) reading positions from the body buffer at stride
+  `BODY_FLOATS`, as `BodyMesh` does, with no readback.
+- D3 onward: `addCloth({ mesh, material, pins })`, `addSoftBody({ tetMesh, material })`, built on
+  the same element calls.
+- `three-avbd/advanced`: new names beside the old (`SHAPE_PARTICLE`, element type codes, element
+  record offsets, `TARGET_RECORD`); `SOLVER_BUFFERS_3D` gains a stable `targets` row and an
+  internal `targetLinks` row; `BufferCapacities3D` gains `particles` and `targets`;
+  `solver.buffers()` gains `targets` and `particleBase`/`particleCount`.
+- **Version bump rule.** `BUFFER_DESCRIPTOR_VERSION` goes to 2 in the PR that first writes a
+  particle slot or an element record, because a body slot can then hold a shape code and a joint
+  slot a type that version-1 readers do not know. Adding the `targets` row alone is additive and
+  does not bump. Generation rules are unchanged; the targets buffer is fixed-size and is never
+  replaced.
+
+## 10. Migration as small PRs
+
+Each PR runs `pnpm check`. PRs that change encoding for rigid scenes rerun the solver-split bench
+(`pnpm bench3d:gpu small,paper`, interleaved with `main`, SOLVER_SPLIT §6) and must show identical
+structural numbers. D1 PRs start after PR 5 and PR 6 merge.
+
+| PR | Change | Guards that exist | Missing, add in the PR |
+|---|---|---|---|
+| D1-0 (with PR 5) | The three PR 5 changes of §6 | Trace digests (`tests-gpu/step-allocations.gpu.test.ts`), seeded parity, bench | Binding-budget test (§6.3) |
+| D1-1 | CPU reference: `Particle`, 3×3 path, `DistanceConstraint` (Eq. 16 / hard), opt-in `vbd` | `tests/avbd3d-ref.test.ts` against `oracle3d` (defaults bit-identical) | Analytic hanging particle chain; paper Figs. 2 and 4 at ratio 10,000, AVBD vs `vbd` |
+| D1-2 | Scene spec v2 (particles, distance and attachment elements, targets), hash rule, `toReference` | `tests/scene-spec.test.ts` (every scene bit-identical through JSON); v1 hashes unchanged | v1 hash fixture test; v2 round trip |
+| D1-3 | GPU particle block: `SHAPE_PARTICLE`, particle region, `primalParticles`, per-colour split args, descriptor version 2 | Trace digests for rigid scenes; `buffer-descriptor.test.ts`; bench | Seeded single step vs reference for particle scenes; colour-split test (rigid before particles in every bucket) |
+| D1-4 | `T_DISTANCE` on the GPU (warm start, ramp, λ, dual); particle-rigid ball joints | Seeded parity | Parity for distance elements; hard-attachment error bound |
+| D1-5 | Particle collision: sphere test, particle-pair skip, raycast | Narrowphase, broadphase and sphere checks (`tests-gpu/avbd3d-gpu.gpu.test.ts:104`, `:147`, `:350`) | Particle-on-box rest; friction slide vs μg |
+| D1-6 | Targets buffer, `target links`, `applyTargets` pre-pass | World-anchor tests | Attachment tracks a moving target within tolerance; driven collider carries particles; no map/readback on the step path |
+| D1-7 | Public API (§9), `ParticleMesh`, an example | `tests/advanced-exports.test.ts`; packed-consumer build | API tests on the GPU through `World` |
+| D1-8 | D1 demo: Fig. 5 flag on the jointed pole; a paper-cases page (Figs. 2, 4, particle chain) with an AVBD / VBD switch | — | Acceptance runs of §7; frame times on the M1 and GTX 1080 |
+
+The D3 prerequisite (four-endpoint topology and adjacency sizing, §3.2) is a separate PR before
+the first triangle element, guarded by the bit-exact pending-colour tests.
+
+## 11. Risks, open questions, and what I could not determine
+
+- **Binding limit.** The solve and topology layouts are at exactly 8 storage buffers. This design
+  adds none, but any future requirement to bind one more buffer in either (for example a
+  compact particle record, a material table, or targets read inside the iterations) makes
+  deformables unavailable on default-limit devices unless every such feature has a fallback.
+- **Register pressure and occupancy** of `primalParticles`, and of `primal` if anyone adds
+  element code to it: unmeasured. The design keeps them separate for this reason.
+- **Dispatch count.** A mixed scene runs up to two primal dispatches per colour per iteration.
+  Colour counts for cloth with bending (two-ring neighbourhoods) and for tet meshes are
+  unmeasured; dispatch overhead on the M1 is the known budget (PLAN §5).
+- **Memory and bandwidth.** About 252 B per particle and 160 B per element (§2.1, §3.4);
+  unmeasured whether the bandwidth matters. Empty slots between `bodyCount` and `particleBase`
+  cost one early-exit thread each in per-block kernels.
+- **Precision.** Light particles (`m/dt²` small) next to penalties up to 1e10 in f32; the pivot
+  floor is the existing guard and has not been tested on a 3×3 particle system.
+- **Collision quality.** Vertex-only contact lets rigid edges pass between cloth vertices; no
+  continuous detection until D8. Dense particles may make `findPairs` slower even with the
+  early skip; unmeasured.
+- **Consumers of the body buffer** (BodyMesh, raycast, SDF bridge, contact events, readbacks,
+  three-destruction) see particle slots once they exist; each needs a check in D1-3 to D1-5.
+- **Open question:** whether energy elements (membrane, tet) should also ramp (Eq. 16 is stated
+  for forces with a stiffness); proposed: no ramp in D3/D5 until a measurement shows it helps.
+- **Could not determine:** the VBD paper's particle-chain parameters (the VBD paper was not read);
+  the M1 and GTX 1080 values of `maxStorageBuffersPerShaderStage` as browsers expose them;
+  whether WGSL compilers drop unused field loads of a whole-record `let k = joints[j]` (relevant
+  to 160-byte elements); whether the SDF pass can answer a sphere query for particles; and any
+  timing. No code was run.
+
+## 12. Decisions for the owner
+
+| # | Decision | Recommendation |
+|---|---|---|
+| 1 | PR 5: go ahead, go ahead with changes, or wait? | **Go ahead with the three named changes of §6** (primal dispatch list, pre-pass list, binding-budget test). PR 6 unchanged |
+| 2 | Particle storage | **Unified `Body` record with `SHAPE_PARTICLE`**, not a separate buffer: zero new bindings, existing collision and per-slot features apply. Revisit a compact record only after a bandwidth measurement |
+| 3 | Particle primal | **A separate `primalParticles` pipeline on the same layout**, dispatched over each colour's particle part, rather than a branch in `primal` |
+| 4 | Particle placement | **A reserved, 256-aligned particle region at the top of the block capacity** (`maxParticles`), so the per-colour split comes from the existing histogram |
+| 5 | Element storage | **The joint table with new type codes (160-byte records)** for D1 to D5; a packed arena only after a tet benchmark |
+| 6 | Springs for the paper cases | **Keep `Spring` as the demo's; add a `distance` element with Eq. 16 / hard rows**, so the 3D oracle stays bit-identical |
+| 7 | VBD comparison mode in 3D | **Add an opt-in `vbd` parameter to the 3D reference** (as 2D has), used by the paper-case tests and demo |
+| 8 | Kinematic targets | **A targets buffer read only by an `applyTargets` pre-pass** that writes world anchors, kinematic velocities and later muscle activation; never bound in the iterations |
+| 9 | Scene spec version | **Write version 2 only for specs with deformable content**; v1 specs keep version 1 and their hash |
+| 10 | Descriptor version | **Bump to 2 in the PR that first writes a particle or element record**; additive rows alone do not bump |
+| 11 | 2D | **No particles in 2D.** The 2D oracle keeps its `vbd` mode for comparisons; PR 7 is unaffected |
+| 12 | Collision scope for D1/D2 | **Particle-as-sphere against rigid colliders only**; particle-particle, self-collision and continuous detection wait for D8 |
