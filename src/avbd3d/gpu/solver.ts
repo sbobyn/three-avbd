@@ -35,7 +35,7 @@ import { solveBodyAuxWGSL, sensorProofSolveWGSL, nativeSensorSolveWGSL } from '.
 import { LARGE_FACTOR, largestSmall } from './radii.ts';
 import { IGNORE_SLOT, NoCollideTable } from './no-collide.ts';
 import { type FixedStoragePlan, hullVec4s as hullSize, StorageCapacityError } from './storage-budget.ts';
-import { bodyBytes, bufferLabels, bufferUsage, colorGroups, gridTableSize, manifoldHashSize, scanElements, SOLVER_BUFFERS_3D, type BufferCapacities3D, type SolverBufferName3D } from './buffer-descriptor.ts';
+import { bodyBytes, BUFFER_DESCRIPTOR_VERSION, bufferLabels, bufferUsage, colorGroups, gridTableSize, manifoldHashSize, scanElements, SOLVER_BUFFERS_3D, type BufferCapacities3D, type SolverBufferName3D, type SolverBuffers3D } from './buffer-descriptor.ts';
 import { sensorPreparationWGSL, STANDARD_SENSOR_BIT } from './sensor-preparation.ts';
 
 export { PHASES, type StepProfile };
@@ -656,6 +656,25 @@ export class GpuSolver3D {
       { manifolds: GPUBuffer; contacts: GPUBuffer; counters: GPUBuffer },
     ];
   }
+  /** Times a buffer listed in buffers() was replaced (joint, contact or hull growth). */
+  private bufferGeneration = 0;
+  /**
+   * The buffers the last submitted step used, for passes of your own between steps: bodies,
+   * joints and their info, counters, both contact and manifold halves (`written` is
+   * `contactStorage`'s), hulls and filters, with their capacities. Their records are
+   * SOLVER_BUFFERS_3D's (./buffer-descriptor.ts). Make bind groups over them again when
+   * `generation` changes; it changes only when one of them is replaced.
+   */
+  buffers(): SolverBuffers3D {
+    const last = 1 - this.parity;
+    return {
+      version: BUFFER_DESCRIPTOR_VERSION, step: this.stepCount, generation: this.bufferGeneration,
+      bodies: this.bodyBuffer, joints: this.jointBuffer, jointInfo: this.infoBuffer, counters: this.counterBuffer,
+      contacts: { written: this.contactBuffers[last], previous: this.contactBuffers[this.parity] },
+      manifolds: { written: this.manifoldBuffers[last], previous: this.manifoldBuffers[this.parity] },
+      hulls: this.hullBuffer, filters: this.filterBuffer, capacities: this.bufferCapacities(),
+    };
+  }
   private readonly argsBuffer: GPUBuffer;
   private adjBuffer: GPUBuffer | null = null;
   private readonly colorBuffer: GPUBuffer;
@@ -1006,6 +1025,7 @@ export class GpuSolver3D {
       d.queue.submit([encoder.finish()]);
       this.jointBuffer.destroy();
       this.infoBuffer.destroy();
+      this.bufferGeneration++;
     }
     const info = new Int32Array(capacity * 4);
     info.set(this.info.subarray(0, Math.min(this.info.length, info.length)));
@@ -1050,6 +1070,7 @@ export class GpuSolver3D {
       old.manifolds.forEach((buffer, i) => encoder.copyBufferToBuffer(buffer, 0, this.manifoldBuffers[i], 0, manifoldBytes));
       d.queue.submit([encoder.finish()]);
       [...old.contacts, ...old.manifolds].forEach((buffer) => buffer.destroy());
+      this.bufferGeneration++;
     }
     this.rebuildBindings();
   }
@@ -1540,6 +1561,7 @@ export class GpuSolver3D {
     this.hullBuffer.destroy();
     this.hullBuffer = buffer;
     this.hullCapacity = capacity;
+    this.bufferGeneration++;
     if (this.contactBuffers) this.rebuildBindings();
   }
 
