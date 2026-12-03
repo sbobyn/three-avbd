@@ -69,8 +69,12 @@ flowchart TD
   table, records, flag and key bits and the live-view type are exported from `advanced`. Since
   PR 3 (2026-12-03) the solver holds a [`SolverStorage3D`](../src/avbd3d/gpu/solver-storage.ts)
   that makes those buffers from the descriptor's rows and owns their growth and replacement, the
-  contact parity, the generation, the capacities and destroy; bind groups, pipelines, the step
-  encoding and the capacity policy stay in `GpuSolver3D`. Custom `advanced` users must honor that ABI and ownership
+  contact parity, the generation, the capacities and destroy. Since PR 4 (2026-12-03) it also
+  holds a [`TopologyStage`](../src/core/topology-stage.ts) (shared host code in `src/core/`,
+  3D only so far) that owns the topology layout, pipelines and bind groups and encodes the
+  adjacency and colouring phases, including the `argsColors` dispatch, over the storage's
+  buffers and scans; the remaining bind groups, pipelines, the step encoding and the capacity
+  policy (colour cap, rounds, fixed colours) stay in `GpuSolver3D`. Custom `advanced` users must honor that ABI and ownership
   contract. Device capability validation lives in [`capabilities.ts`](../src/lib/capabilities.ts);
   optional timestamp/subgroup features cannot become mandatory. GPU buffers use finite
   sentinels, not infinity.
@@ -126,7 +130,9 @@ flowchart TD
   Design approved 2026-12-03 ([SOLVER_SPLIT](SOLVER_SPLIT.md)). Done 2026-12-03: the static
   buffer descriptor (`avbd3d/gpu/buffer-descriptor.ts`) and the live `GpuSolver3D.buffers()`,
   both exported from `three-avbd/advanced`, and `SolverStorage3D` (`avbd3d/gpu/solver-storage.ts`,
-  PR 3: allocation, growth, parity, generation, destroy). No stage is extracted yet.
+  PR 3: allocation, growth, parity, generation, destroy), and `TopologyStage`
+  (`core/topology-stage.ts`, PR 4: adjacency, colouring, colour args; 3D only until PR 7). The
+  collision and solve stages are not extracted yet.
 - **One `SceneSpec`** (plain data, hashed, dimension-tagged) replaces the separate reference,
   bench, comparison and SDF scene registries. 2D and 3D both use it.
 - **One backend contract** in the harness replaces the comparison `Adapter`. Revised
@@ -591,7 +597,7 @@ device, settings and provenance must accompany performance claims.
 | `src/lib/` | Public handles, lifecycle, rendering bridge, exports and storage policy |
 | `src/avbd3d/ref/`, `src/avbd2d/ref/` | Reference/oracle implementations; SDF preparation under `ref/sdf/` |
 | `src/avbd3d/gpu/`, `src/avbd2d/gpu/`, `src/avbd2d/soa/` | GPU kernels/layouts and 2D CPU SoA validation path (test and benchmark only: the 2D playground offers the reference and the WebGPU solver, 2026-12-03) |
-| `src/core/` | Dimension-neutral GPU helpers shared by the 2D and 3D pipelines: shared layout constants and WGSL, prefix scan, topology kernels (2026-12-02) |
+| `src/core/` | Dimension-neutral GPU helpers shared by the 2D and 3D pipelines: shared layout constants and WGSL, prefix scan, topology kernels (2026-12-02); `topology-stage.ts`, the topology stage's host (layout, pipelines, bind groups, adjacency and colouring encode over a `TopologyStorage`; used by the 3D solver, 2D from PR 7, 2026-12-03) |
 | `src/scene/` | Scene spec: plain versioned scene data, hash and JSON (`spec.ts`, no solver imports), and the reference snapshots and loaders (`reference3d.ts`, `reference2d.ts`). Not a package entry point (2026-12-02; see [SCENE_SPEC](SCENE_SPEC.md)) |
 | `src/harness/` | Dev-only harness. `backend.ts`: the backend contract and the AVBD GPU, AVBD reference and Rapier backends ([BACKEND_CONTRACT](BACKEND_CONTRACT.md)). `trial.ts`: the trial definition, record and runner; metrics `timing`, `final-state`, `counters` and `settling` (per-step speed series, kept in the record's optional `series`). `trial-file.ts`: a record's JSON text (the optional `series` is checked too), deterministic file name and field-by-field reader (no Node imports). `trial-write.ts`: writes records to a directory, never overwriting (Node only). `trials.ts`: named lists of trial definitions, run by `pnpm trials` (`scripts/run-trials.ts`, which fills the record's environment from `scripts/git-provenance.ts` and the Dawn adapter and writes to the untracked `trials/`). `scenes.ts`: one list of every playground, bench and comparison scene, each producing a scene spec; comparison scenes take the options `jitter`, `jitterSeed` and `sdf` (2026-12-02). `interaction.ts`: the interaction helper over a backend (`BackendInteraction3D`: picks from its snapshot, adds through its `commands` capability) (2026-12-03) |
 | `src/interaction/` | Dev-only pick, drag and shoot for a running 3D scene, written once (2026-12-03, STE-3648). `interaction3d.ts`: `Interaction3D` over any `Interactive3D` (poses, body sizes and masses, `Commands3D`), `pickBodies`, `ball`, `box`; no solver imports. `commands3d.ts`: `Commands3D` on the CPU reference and the GPU solver, shared by the harness's backends and the playground's sims. Moved out of `src/harness/` so the playground's sims (in `src/avbd3d/`) do not import the harness |
