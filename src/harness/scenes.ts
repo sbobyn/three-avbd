@@ -9,7 +9,9 @@ import { BENCH_CASES } from '../avbd3d/bench-cases.ts';
 import { Solver as Solver3D } from '../avbd3d/ref/solver.ts';
 import { looksFromSolver, type SceneLooks3D } from '../avbd3d/looks.ts';
 import { allScenes3D } from '../avbd3d/sim.ts';
-import { CASES, makeScene, specFromScene } from '../comparison/scenes.ts';
+import { SdfCollisionAdapter } from '../avbd3d/ref/sdf/adapter.ts';
+import { AnalyticField, type AnalyticSpec } from '../avbd3d/ref/sdf/shapes.ts';
+import { CASES, jitterScene, makeScene, referenceFromScene, specFromScene } from '../comparison/scenes.ts';
 import { specFromSolver2D } from '../scene/reference2d.ts';
 import { specFromSolver3D } from '../scene/reference3d.ts';
 import type { SceneSpec } from '../scene/spec.ts';
@@ -85,9 +87,33 @@ const bench = BENCH_CASES.map((c): SceneDef => ({
   },
 }));
 
+/**
+ * Every comparison case takes: `jitter` (m; each dynamic body moved up to that far horizontally,
+ * seeded by `jitterSeed`, to break a symmetric equilibrium) and `sdf` (1: bodies collide through
+ * analytic sphere and box fields on the CPU reference, not as boxes). The defaults are the case as built.
+ */
+const comparisonOptions = { jitter: 0, jitterSeed: 1, sdf: 0 };
+
 const comparison = CASES.map((name): SceneDef => ({
-  id: `comparison/${slug(name)}`, name, dimension: '3d', source: 'comparison',
-  spec: () => specFromScene(makeScene(name)),
+  id: `comparison/${slug(name)}`, name, dimension: '3d', source: 'comparison', options: comparisonOptions,
+  spec(options) {
+    const unknown = Object.keys(options ?? {}).filter((k) => !Object.hasOwn(comparisonOptions, k));
+    if (unknown.length) throw new Error(`comparison/${slug(name)}: unknown option ${unknown.join(', ')}`);
+    const { jitter, jitterSeed, sdf } = { ...comparisonOptions, ...options };
+    if (!(jitter >= 0) || !Number.isInteger(jitterSeed) || (sdf !== 0 && sdf !== 1)) throw new Error(`comparison/${slug(name)}: jitter must be at least 0, jitterSeed whole and sdf 0 or 1`);
+    const scene = jitterScene(makeScene(name), jitter, jitterSeed);
+    if (!sdf) return specFromScene(scene);
+    const solver = referenceFromScene(scene, 1 / 60, 1), adapter = new SdfCollisionAdapter(solver);
+    const fields = new Map<string, AnalyticField>();
+    solver.bodies.forEach((body, i) => {
+      const { shape, size } = scene.bodies[i];
+      const analytic: AnalyticSpec = shape === 'sphere' ? { kind: 'sphere', radius: size[0] / 2 } : { kind: 'box', halfExtents: size.map((v) => v / 2) as [number, number, number] };
+      const key = JSON.stringify(analytic);
+      if (!fields.has(key)) fields.set(key, new AnalyticField(analytic));
+      adapter.attach(body, fields.get(key)!);
+    });
+    return specFromSolver3D(solver, scene.name, scene.seed, undefined, { adapter });
+  },
 }));
 
 export const sceneDefs: readonly SceneDef[] = [...playground3D, ...playground2D, ...bench, ...comparison];

@@ -75,13 +75,25 @@ export function validateTrialRecord(value: unknown): TrialRecord {
   }
   if (r.status === 'completed') for (const m of t.metrics as string[]) if (!(m in results)) fail(`results.${m}`, 'present for a completed trial');
 
+  let series: TrialRecord['series'];
+  if (r.series !== undefined) {
+    series = {};
+    for (const [id, named] of Object.entries(object(r.series, 'series'))) {
+      if (!(id in results)) fail(`series.${id}`, 'a metric with results');
+      series[id as keyof NonNullable<TrialRecord['series']>] = Object.fromEntries(Object.entries(object(named, `series.${id}`)).map(([k, values]) => {
+        if (!Array.isArray(values) || values.length !== t.steps) fail(`series.${id}.${k}`, `a list of one number per measured step (${String(t.steps)})`);
+        return [k, (values as unknown[]).map((v, i) => (v === null ? NaN : finite(v, `series.${id}.${k}[${i}]`)))];
+      }));
+    }
+  }
+
   const e = object(r.environment, 'environment');
   text(e.date, 'environment.date');
   for (const k of ['revision', 'adapter', 'runner'] as const) orNull(e[k], `environment.${k}`, text);
   if (e.dirty !== undefined && e.dirty !== null && typeof e.dirty !== 'boolean') fail('environment.dirty', 'a boolean or null');
   if (e.gitProvenance !== undefined) text(e.gitProvenance, 'environment.gitProvenance');
 
-  return { ...(r as unknown as TrialRecord), results };
+  return { ...(r as unknown as TrialRecord), results, ...(series ? { series } : {}) };
 }
 
 /** The file's text. It reads the text back first, so a record that would not parse is never written. */
