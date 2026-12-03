@@ -414,6 +414,24 @@ times), as in VBD. None of these sizes or their bandwidth has been measured.
 - **Deferred to D8:** particle-particle and self-collision (vertex-triangle, edge-edge),
   rigid-versus-triangle contact, continuous collision detection.
 
+*Correction, 2026-12-03 (D1-5, as built):* the changes are not WGSL only, and the WGSL is not in
+the default modules. The broadphase and every contacts module are pinned (hashes and frozen
+baselines), so a solver with a particle region compiles particle variants
+(`makeBroadphaseWGSL(true)`; `makeParticleContactsWGSL(hulls, sensors, witness)`, composed from the
+same options as the box witness) and a rigid-only solver compiles what it did. The host side
+also changed: collision is dispatched over the block slots (§6 correction), the particles' radii
+take part in the grid cell sizes and the large-body list, the starting pair estimate counts
+particle-rigid pairs, and native-sensor activation swaps in a sensor variant of `primalParticles`
+(which skips the contacts the sensor preparation marks, as the sensor-proof `primal` does). The
+rigid side of a particle contact, its dual and warm start are the rigid code, unchanged:
+`evalContact` already handles a particle (§1.2), and `primalParticles` reuses it
+(`CONTACT_EVAL_WGSL`, extracted with the rigid module's text unchanged). Friction and the stick
+state are as for a rigid sphere: a sphere contact does not keep its anchors when it sticks, so
+a particle held on a slope below the friction angle creeps slowly (measured below). A custom
+contacts module and collision backends (the SDF bridge) are refused with a particle region, so
+particles against SDF bodies remain D2's. The raycast keeps skipping particles (§2.2's choice):
+it answers which rigid body a ray hits, and a particle query would be its own call (D1-7).
+
 ## 6. What PR 5 and PR 6 must look like so D1 lands without rewriting them
 
 **Answer: PR 5 goes ahead as designed in SOLVER_SPLIT §2/§6, with three named changes. PR 6
@@ -464,6 +482,11 @@ off the region. Collision backends, fixed storage and custom solve modules refus
 region. The sparse tail (`primalSparse`) stays rigid-only; the particle parts of tail colours
 are dispatched per colour after it. A clashing colour's particle part runs in one workgroup,
 chunk by chunk, as `primalChunks` does.
+
+*Correction, 2026-12-03 (D1-5, as built):* collision is dispatched over the block slots now that
+particles collide (the gap below `particleBase` exits at once), and `CollisionStage3D` takes a
+`particles` option that selects the particle variants of its modules; the collision-backend
+context still needs no kind information, since backends are refused with a particle region.
 
 ## 7. CPU reference and validation
 
@@ -646,6 +669,28 @@ GPU backend runs version 2 specs with particles, distance elements and attachmen
 refuses materials and targets. Not done here: a GPU `vbd` mode (the GPU solver ignores the
 reference's `vbd`, for joints as before), and the D1-4 row's hard-attachment error bound beyond
 the D1-3 parity scenes.
+
+D1-5 is implemented (STE-3654), 2026-12-03: a particle collides as a sphere of its radius with
+rigid boxes, spheres and hulls, never with another particle, through particle variants of the
+broadphase and contacts modules and contact rows in `primalParticles` (§5 correction). Rigid-only
+solvers make, write, compile and dispatch exactly what they did (fake-device fingerprints of
+three scenarios taken on `main` at `1ec39b9`, `tests/particle-collision.test.ts`; the pinned
+module hashes unchanged). Measured on the M4 Max (`tests-gpu/particle-collision.gpu.test.ts`):
+a particle dropped on a fixed box, sphere or hull rests within 1.9e-6 of its radius less the
+contact margin after 15 s, and follows a rigid sphere of the same mass and radius within 5.2e-8
+in height; sliding decelerates at μg within 9.3e-4 (relative, μ 0.1, 0.3, 0.6); with μ = 0.5 it
+holds at 20° and 25° (it slips 3 mm and 10 mm in the first second while the friction penalties
+ramp, then creeps 1.1e-4 m in 1.5 s) and slides at 30° and 35° within 1.7e-4 of g(sin θ − μ cos θ);
+a hard 31-particle chain draped over a box goes 3.2e-2 m deep on landing (no continuous
+detection: within one step's travel of the margin) and 1.06e-2 m at rest (margin 1e-2); a box
+rests on pinned particles and on free ones on the ground within 5.4e-4 m; a particle hitting a
+floating box keeps 99.84% of the momentum, exactly what a rigid sphere keeps (block Gauss-Seidel
+at 10 iterations). Readers: `readContactList` reports a particle contact with the particle's slot
+as `a`; the raycast skips particles; contact events never report them, since particle slots are
+never watched (the harness's watch now covers every slot a pair can name; the World's watch is
+sized by `maxBodies`, which D1-7 must extend over the particle region). The CPU reference still
+has no sphere collision, so the harness's reference and GPU backends disagree on specs where a
+particle touches a rigid body.
 
 The D3 prerequisite (four-endpoint topology and adjacency sizing, §3.2) is a separate PR before
 the first triangle element, guarded by the bit-exact pending-colour tests.

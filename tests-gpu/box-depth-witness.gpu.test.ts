@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { B_POS, B_ROT, BODY_FLOATS, BOX_DEPTH_WITNESS_FEATURE, CONTACT_WORDS, K_RA, STICK_BIT } from '../src/avbd3d/gpu/layout.ts';
+import { B_POS, B_ROT, BODY_FLOATS, BOX_DEPTH_WITNESS_FEATURE, CONTACT_WORDS, K_RA, SPHERE_FEATURE, STICK_BIT } from '../src/avbd3d/gpu/layout.ts';
 import { GpuSolver3D, gpuParams3D } from '../src/avbd3d/gpu/solver.ts';
 import { Particle, Rigid } from '../src/avbd3d/ref/body.ts';
 import { rotate, vec3 } from '../src/avbd3d/ref/math.ts';
@@ -104,7 +104,9 @@ gpuTest('deepest box witness does not create a contact for separated boxes', asy
   }
 });
 
-gpuTest('deepest box witness leaves particle slots out of every pair and contact', async device => {
+// Until D1-5 particles made no pair at all; since, a particle collides with rigid bodies as a sphere
+// (tests-gpu/particle-collision.gpu.test.ts), so its contacts are sphere contacts that never carry the witness
+gpuTest('deepest box witness marks box pairs only, never a particle\'s contact', async device => {
   const build = (particles: boolean) => {
     const reference = new Solver();
     new Rigid(reference, [10, 10, 1], 0, 0.5, [0, 0, -0.5]);
@@ -119,11 +121,14 @@ gpuTest('deepest box witness leaves particle slots out of every pair and contact
     for (let step = 0; step < 3; step++) {
       withParticle.step();
       rigidOnly.step();
-      const [contacts, counters, plain] = await Promise.all([withParticle.readContactList(), withParticle.readCounters(), rigidOnly.readCounters()]);
-      assert.ok(contacts.length > 0, 'the box rests on the ground');
-      assert.ok(contacts.every(contact => contact.a < withParticle.bodyCount && contact.b < withParticle.bodyCount));
-      assert.equal(contacts.filter(contact => (contact.feature & BOX_DEPTH_WITNESS_FEATURE) !== 0).length, 1, 'one witness for the one box pair');
-      assert.deepEqual([counters.pairs, counters.manifolds, counters.contacts], [plain.pairs, plain.manifolds, plain.contacts]);
+      const [contacts, plain] = await Promise.all([withParticle.readContactList(), rigidOnly.readContactList()]);
+      const rigid = contacts.filter(contact => contact.a < withParticle.bodyCount);
+      const particle = contacts.filter(contact => contact.a >= withParticle.particleBase);
+      assert.ok(rigid.length > 0, 'the box rests on the ground');
+      assert.equal(rigid.length + particle.length, contacts.length);
+      assert.deepEqual(particle.map(contact => [contact.a - withParticle.particleBase, contact.b, contact.feature]), [[0, 1, SPHERE_FEATURE]], 'the particle\'s one sphere contact, with the box it is in, no witness');
+      assert.equal(rigid.filter(contact => (contact.feature & BOX_DEPTH_WITNESS_FEATURE) !== 0).length, 1, 'one witness for the one box pair');
+      if (step === 0) assert.equal(rigid.length, plain.length, 'the box pair as without the particle');
     }
   } finally {
     withParticle.destroy();

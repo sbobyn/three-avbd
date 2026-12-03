@@ -63,6 +63,10 @@ export interface GpuCounters3D extends GpuCounters {
 
 /** One contact point as read back (`readContactList`). */
 export interface GpuContact {
+  /**
+   * The pair's body slots, a > b. A particle's contact (D1-5) has the particle as `a`, at its slot
+   * particleBase + k (particle k of readParticles), and its rigid partner as `b`; two particles never touch.
+   */
   a: number;
   b: number;
   feature: number;
@@ -285,8 +289,10 @@ export interface GpuSolverOptions {
    * the reference's `Particle`s in its order; its rigid bodies keep slots from 0. With a region the
    * body capacity (`bodyCapacity`, a supplied buffer's size) counts both; without `bodyCapacity` it
    * is the rigid default rounded up to 256, plus this. 0 (a rigid-only reference): nothing changes.
-   * Not with a custom solve module (`shaders.solve` has no primalParticles) or fixed storage.
-   * Particles take no part in collision yet (D1-5).
+   * Not with a custom solve or contacts module (`shaders.solve` has no primalParticles,
+   * `shaders.contacts` no particle shape) or fixed storage. A particle collides as a sphere of its
+   * radius with the rigid bodies (boxes, spheres, hulls), never with another particle (D1-5,
+   * DEFORMABLES_DESIGN §5); a pair joined by a joint or element does not collide, as for bodies.
    */
   maxParticles?: number;
   /**
@@ -375,6 +381,8 @@ const TOUCH_TOLERANCE = 1e-3;
  * the colouring's graph is the touching pairs and the joints).
  */
 function estimatePairs(bodies: Rigid[], degree: Int32Array): { pairs: number; touching: number } {
+  // A particle is a sphere of its radius, and two particles never make a pair (D1-5)
+  const round = (b: Rigid) => b.particle || isSphere(b);
   const n = bodies.length;
   // World axes of each body, and its world AABB half extents
   const axes = bodies.map((b) =>
@@ -385,7 +393,7 @@ function estimatePairs(bodies: Rigid[], degree: Int32Array): { pairs: number; to
     }),
   );
   const half = bodies.map((b, i) => {
-    if (isSphere(b)) return [b.radius, b.radius, b.radius];
+    if (round(b)) return [b.radius, b.radius, b.radius];
     const h = [0, 0, 0];
     for (let k = 0; k < 3; k++) for (let c = 0; c < 3; c++) h[c] += b.size[k] * 0.5 * Math.abs(axes[i][k][c]);
     return h;
@@ -397,7 +405,7 @@ function estimatePairs(bodies: Rigid[], degree: Int32Array): { pairs: number; to
   const overlap = (i: number, j: number) => {
     const a = bodies[i];
     const b = bodies[j];
-    if (a.mass <= 0 && b.mass <= 0) return false;
+    if ((a.mass <= 0 && b.mass <= 0) || (a.particle && b.particle)) return false;
     const d = [0, 1, 2].map((k) => a.positionLin[k] - b.positionLin[k]);
     const r = a.radius + b.radius;
     if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2] > r * r) return false;
@@ -408,7 +416,7 @@ function estimatePairs(bodies: Rigid[], degree: Int32Array): { pairs: number; to
     const a = bodies[i];
     const b = bodies[j];
     const d = [0, 1, 2].map((k) => b.positionLin[k] - a.positionLin[k]);
-    const [sa, sb] = [isSphere(a), isSphere(b)];
+    const [sa, sb] = [round(a), round(b)];
     if (sa && sb) return Math.hypot(d[0], d[1], d[2]) <= a.radius + b.radius + TOUCH_TOLERANCE;
     if (sa || sb) {
       // Distance from the sphere's centre to the box
@@ -748,6 +756,9 @@ export class GpuSolver3D {
     if (maxParticles > 0 && options.shaders?.solve !== undefined) {
       throw new Error('GpuSolver3D: a custom solve module (shaders.solve) has no primalParticles, so it cannot solve particles: use the built-in solve shaders, or no particles (maxParticles 0)');
     }
+    if (maxParticles > 0 && options.shaders?.contacts !== undefined) {
+      throw new Error('GpuSolver3D: a custom contacts module (shaders.contacts) does not collide particles: use the built-in contact shaders, or no particles (maxParticles 0)');
+    }
     if (maxParticles > 0 && options.fixed) throw new Error('GpuSolver3D: fixed storage budgets no particle region yet: particles (maxParticles) need adaptive storage');
     this.device = device;
     this.customShaders = options.shaders !== undefined;
@@ -808,17 +819,10 @@ export class GpuSolver3D {
       this.allocateJoints(plan ? plan.joints : Math.max(joints.length + 256, options.capacity?.joints ?? 0));
       for (const f of joints) this.writeJoint(this.jointCount++, f, index);
       // Size pair and contact storage from the scene's actual starting pairs: overflowing on the
-      // first steps drops pairs, and a freshly built wall then sinks into itself for good
-      // Particles take no part in collision (D1-5): only rigid bodies make pairs
+      // first steps drops pairs, and a freshly built wall then sinks into itself for good.
+      // Particles make pairs with rigid bodies (D1-5), never with each other
       const degree = new Int32Array(ref.bodies.length);
-      const rigidDegree = particles.length ? new Int32Array(rigid.length) : degree;
-      const { pairs, touching } = estimatePairs(rigid, rigidDegree);
-      if (particles.length) {
-        let r = 0;
-        ref.bodies.forEach((b, i) => {
-          if (!b.particle) degree[i] = rigidDegree[r++];
-        });
-      }
+      const { pairs, touching } = estimatePairs(ref.bodies, degree);
       // Starting colour cap: a graph never needs more than max degree + 1 colours, plus spares
       // for contacts that form before the first readback, and at least MIN_START_COLORS for
       // scenes whose bodies start apart (see adapt). The cap only adapts after readbacks: a
@@ -931,6 +935,7 @@ export class GpuSolver3D {
       hulls: this.hulls,
       sensorProof: this.sensorProof,
       contacts: shaders.contacts,
+      particles,
       argsCode: makeArgsWGSL(PRELUDE_3D, { ...ARGS_ITEMS_3D, colorThreads: ARGS_ITEMS_3D.colorThreads + (particles ? PARTICLE_BUCKET_WGSL : ''), colors: `
       let sparse = (params.flags & FLAG_SPARSE_COLORS) != 0u;
       let n = colorThreads(color[params.colorStartOffset + c + 1u] - color[params.colorStartOffset + c]);
@@ -949,7 +954,7 @@ ${particleArgs}    ` }),
     });
     // Rigid-only solvers (no distance element) compile exactly the modules they did before D1-4
     const builtIn = this.distance === 'none' ? (this.sensorProof ? sensorProofSolveWGSL : solveBodyAuxWGSL) : solveWGSLWithDistance(this.distance, this.sensorProof);
-    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? builtIn, custom: !!shaders.solve, particles, distance: this.distance });
+    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? builtIn, custom: !!shaders.solve, particles, distance: this.distance, sensorProof: this.sensorProof });
   }
 
   private allocateJoints(capacity: number): void {
@@ -1012,6 +1017,8 @@ ${particleArgs}    ` }),
       this.particleInfo[k] = this.pack(p, f, k * BODY_FLOATS);
       if (!resetContacts) f[k * BODY_FLOATS + B_INITIAL_POS + 3] = 0;
     });
+    // Their radii size the broadphase grid with the rigid bodies' (they collide, D1-5)
+    this.radiiDirty = true;
     this.device.queue.writeBuffer(this.bodyBuffer, this.particleBase * BODY_FLOATS * 4, f);
   }
 
@@ -1198,9 +1205,12 @@ ${particleArgs}    ` }),
   /** Broadphase configuration (cell size, large bodies) and the sorted no-collide list. */
   private uploadStatics(): void {
     if (this.radiiDirty) {
-      const n = this.bodyCount;
+      // The rigid bodies, then the particles (spheres to the broadphase, D1-5): `slot` maps back
+      const n = this.bodyCount + this.particleCount;
+      const infos = this.particleCount > 0 ? [...this.bodies.slice(0, this.bodyCount), ...this.particleInfo.slice(0, this.particleCount)] : this.bodies;
+      const slot = (i: number) => (i < this.bodyCount ? i : this.particleBase + i - this.bodyCount);
       const radii = new Float64Array(n);
-      for (let i = 0; i < n; i++) radii[i] = this.bodies[i].radius;
+      for (let i = 0; i < n; i++) radii[i] = infos[i].radius;
       const maxSmall = largestSmall(radii);
       // Threshold midway to the next radius up, so f32 noise can't flip a body's class
       let minLarge = Infinity;
@@ -1211,7 +1221,7 @@ ${particleArgs}    ` }),
       // Held slabs must not force small moving pieces into slab-sized cells. Keep the
       // existing coarse level and large-body list, adding a fine level only for a useful
       // size separation. Cross-level pairs are always probed by the finer body.
-      const moving = Float64Array.from(this.bodies.slice(0, n).filter(b => b.dynamic), b => b.radius);
+      const moving = Float64Array.from(infos.slice(0, n).filter(b => b.dynamic), b => b.radius);
       const target = moving.length ? Math.min(maxSmall, LARGE_FACTOR * largestSmall(moving)) : maxSmall;
       let fine = 0;
       for (let i = 0; i < n; i++) if (radii[i] <= target) fine = Math.max(fine, radii[i]);
@@ -1223,9 +1233,9 @@ ${particleArgs}    ` }),
         this.fineCellSize = Math.max(2 * fine * (1 + 1e-4), 1e-3);
         this.fineRadius = (fine + next) / 2;
       }
-      this.coarseDynamic = this.fineCellSize < this.cellSize && this.bodies.slice(0, n).some(b => b.dynamic && b.radius > this.fineRadius && b.radius <= threshold);
+      this.coarseDynamic = this.fineCellSize < this.cellSize && infos.slice(0, n).some(b => b.dynamic && b.radius > this.fineRadius && b.radius <= threshold);
       this.large = [];
-      for (let i = 0; i < n; i++) if (this.bodies[i].radius > threshold) this.large.push(i);
+      for (let i = 0; i < n; i++) if (infos[i].radius > threshold) this.large.push(slot(i));
       this.radiiDirty = false;
     }
     // Released joints' entries go, new ones (sorted) merge into the kept sorted list
@@ -1963,8 +1973,8 @@ ${particleArgs}    ` }),
    * backend carries them over itself (SdfCollisionBridge.grown does). */
   /** Reject before allocating/destroying a backend that cannot interpret lifecycle state. */
   assertBackendSwitchAllowed(): void {
-    // Particles take no part in collision until D1-5, and a backend's would be unchecked
-    if (this.particleCapacity > 0) throw new Error('GpuSolver3D: collision backends are refused with a particle region (particles take no part in collision yet)');
+    // Particles collide through the built-in broadphase and narrowphase only (D1-5)
+    if (this.particleCapacity > 0) throw new Error('GpuSolver3D: collision backends are refused with a particle region (particles collide through the built-in narrowphase only)');
     if (this.sensorProof) throw new Error('sensorProof refuses collision backends');
     // A1 keeps the private solve pipelines for life, even with all flags clear. SDF owns bit26.
     if (this.nativeSensors) throw new Error('Native sensors refuse collision backends');
@@ -2038,7 +2048,6 @@ ${particleArgs}    ` }),
 
     const cur = this.storage.parity;
     const cap = this.bodyCapacity;
-    const N = this.bodyCount;
     const B = this.blockSlots;
     const J = this.jointCount;
     const encoder = this.device.createCommandEncoder({ label: 'avbd3d step' });
@@ -2066,13 +2075,13 @@ ${particleArgs}    ` }),
     beginPhase();
     const collide = this.collisionInput;
     collide.parity = cur;
-    // Rigid bodies only: particles take no part in collision until D1-5 (DEFORMABLES_DESIGN §5).
-    // Threads rounded past them reach the disabled slots below particleBase, never a particle
-    collide.bodyCount = N;
+    // Every block slot: particles collide with rigid bodies (D1-5, DEFORMABLES_DESIGN §5), and the
+    // disabled slots below particleBase exit at once. A rigid-only solver: its bodyCount
+    collide.bodyCount = B;
     collide.backend = this.collisionBackend;
     collide.updateRefs = !this.sensorProof && !this.nativeSensors && p.reuseContacts;
     collide.reuseManifolds = reuseManifolds;
-    collide.fixedLarge = !this.collisionBackend && !reuseManifolds && (this.coarseDynamic || this.large.some(i => this.bodies[i]?.dynamic));
+    collide.fixedLarge = !this.collisionBackend && !reuseManifolds && (this.coarseDynamic || this.large.some(i => (i >= this.particleBase && this.particleCount > 0 ? this.particleInfo[i - this.particleBase] : this.bodies[i])?.dynamic));
     collide.prepareSensors = this.sensorProof || this.nativeSensors;
     this.collision.encode(pass, collide);
 
