@@ -1,6 +1,7 @@
 # Solver split and buffer descriptor — design proposal, 2026-12-02, STE-3648
 
-Status: **proposal, not approved, not implemented.** Source inspected: `main` at `c3b13dd`
+Status: **approved as recommended by the project owner on 2026-12-03 (all nine decisions below);
+PRs 1 and 2 in progress, nothing else implemented.** Source inspected: `main` at `c3b13dd`
 (every `file:line` below is at that commit). It is the "solve stage as a seam" step of the
 [target architecture](API.md#target-architecture--2026-12-01-ste-3648-plan-not-yet-implemented)
 and follows the [scene spec](SCENE_SPEC.md) and [backend contract](BACKEND_CONTRACT.md).
@@ -248,7 +249,9 @@ and nothing pins the solver's buffers to `storage-budget.ts` except the fixed-st
 
 ## Decisions for the owner
 
-| # | Decision | Recommendation |
+Approved 2026-12-03 by the project owner: every decision as recommended.
+
+| # | Decision | Recommendation (approved 2026-12-03 as recommended) |
 |---|---|---|
 | 1 | Does the descriptor land before the split starts, or with it? | **Before** (PRs 1 and 2). three-destruction can then move off private fields in one upgrade, and the split PRs are checked against a written table |
 | 2 | Which buffers does the descriptor promise to keep stable? | **Bodies, joints, joint info, contacts, manifolds, counters, hulls, filters.** List the rest (grid, pairs, hash, adjacency, colours, args, params, pass constants, statics, scratch) as internal: visible for tools and the storage budget, with no stability promise |
@@ -263,3 +266,49 @@ and nothing pins the solver's buffers to `storage-budget.ts` except the fixed-st
 ## Progress
 
 - 2026-12-02: proposal written from `main` at `c3b13dd`. Nothing implemented; no benchmark run.
+- 2026-12-03: the owner approved all nine decisions as recommended. PRs 1 (static descriptor)
+  and 2 (live `buffers()`) started from `main` at `e0595cb`; no stage is extracted until the
+  owner's go for PR 3.
+- 2026-12-03: bench baseline for PRs 3 to 6, taken by the lead (not by the PR 1/2 worker): two
+  runs of `pnpm bench3d:gpu small,paper` from `main` at `e0595cb`, M4 Max dev machine, headless
+  Dawn. Kept in [`docs/measurements/split-baseline-2026-12-03-run1.json`](measurements/split-baseline-2026-12-03-run1.json)
+  and [`-run2.json`](measurements/split-baseline-2026-12-03-run2.json), not in `docs/data/bench3d/`:
+  the results page lists every file there as a machine column. Structural numbers (bodies,
+  joints, contacts, colours, clashes, overflow, GPU bytes) were identical in both runs for all 7
+  cases, so §7's "structural numbers repeat" holds for this pair. Spread, run 1 / run 2:
+
+  | Case | Bodies | Contacts | Colours | Clashes | Overflow | GPU MB | Wall ms/step | GPU total ms |
+  |---|---|---|---|---|---|---|---|---|
+  | Wall smash 2k | 2002 | 19591 | 17 | 0 | 0 | 15.4 | 2.434 / 2.426 (-0.3%) | 2.032 / 2.032 (0.0%) |
+  | Chain mail 1.6k | 1602 | 8 | 5 | 0 | 0 | 2.6 | 0.969 / 0.970 (+0.2%) | 0.852 / 0.852 (0.0%) |
+  | Brick ring 9k | 9132 | 44173 | 10 | 0 | 0 | 44.9 | 1.452 / 1.453 (+0.1%) | 1.442 / 1.376 (-4.5%) |
+  | Brick gables 6.7k | 6723 | 38115 | 7 | 0 | 0 | 17.0 | 0.817 / 0.812 (-0.6%) | 0.786 / 0.786 (0.0%) |
+  | Jointed drop 6k | 6025 | 17658 | 19 | 0 | 0 | 13.6 | 2.907 / 2.909 (+0.1%) | 2.621 / 2.687 (+2.5%) |
+  | Brick ring 110k | 110442 | 1167454 | 11 | 0 | 0 | 294.3 | 8.453 / 8.517 (+0.8%) | 8.258 / 8.389 (+1.6%) |
+  | Jointed drop 34k (71k joints) | 34097 | 105440 | 30 | 0 | 0 | 104.6 | 5.881 / 6.073 (+3.3%) | 5.439 / 5.439 (0.0%) |
+
+  Wall ms/step moved at most 0.8% except "Jointed drop 34k" (+3.3%). The GPU phase times are
+  multiples of 0.065536 ms (the timestamp resolution this device reports), so a one-tick change
+  in a small phase is several percent; compare them in ticks, not percent. PRs 1 and 2 change no
+  encoding and are gated by `pnpm check` only (§6).
+- 2026-12-03, PR 1: the static table is
+  [`src/avbd3d/gpu/buffer-descriptor.ts`](../src/avbd3d/gpu/buffer-descriptor.ts)
+  (`SOLVER_BUFFERS_3D`, one `BufferSpec` per §1 row, plus scan scratch, timing and read staging
+  as their own rows). The solver's `createBuffer` calls and `storage-budget.ts` size from it;
+  labels, usages, allocation order and bytes are unchanged. `tests/buffer-descriptor.test.ts`
+  checks on a fake device that every buffer made (construction, steps, joint, statics, contact,
+  pass-constant, hull and body growth, fixed storage, a pending readback) matches a row at the
+  solver's capacities then, that every row is matched, and that the record fields equal the WGSL
+  structs (`Body`, `Joint`, `Manifold`, `Contact`, `Params`, `RefPose`). Not exported yet (PR 2).
+  Where the §5 sketch changed on contact with the code:
+  - `capacity` is a list (`[]` for a fixed size), not one value: adjacency depends on bodies,
+    joints and manifolds. The capacities also include `staticWords`, `passEntries` and
+    `scannedBodies` (the adjacency scan covers `bodyCount + 1` in an adaptive solver, not the
+    capacity), which §5's list lacked.
+  - `usage` adds `scan` (a PrefixScan's per-level STORAGE sums and unlabelled 16-byte UNIFORM
+    params; `bytes` is their sum), `query-resolve` and `map-read`.
+  - `bytes` is `null` for read staging, which is sized per call. A ping-pong row's `bytes` is one
+    half; its labels are `<label> 0` and `<label> 1` (`bufferLabels`).
+  - The statics row's size comes back from the buffer itself (its capacity is the buffer's
+    words), so the CPU test cannot catch a statics size drift; every other row's capacity is
+    tracked apart from its buffer.
