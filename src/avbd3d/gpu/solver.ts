@@ -25,7 +25,7 @@ import { Manifold } from '../ref/manifold.ts';
 import { defaultParams, type Solver, type SolverParams } from '../ref/solver.ts';
 import {
   BODY_DIRTY, BODY_DISABLED, BODY_COLD, ARGS_ITEMS_3D, B_ANGVEL, B_INERTIAL_POS, B_INERTIAL_ROT, B_INITIAL_POS, B_INITIAL_ROT, B_MOMENT, B_POS, B_ROT, B_SIZE, B_VEL, BODY_FLOATS,
-  C_CLASHING_COLORS, C_MANIFOLDS, C_TAIL_BODIES, CONTACT_WORDS, FLAG_FACE_BIAS, FLAG_SPARSE_COLORS, FLAG_MASS_PENALTY, FLAG_MATCH_NEAREST, FLAG_REUSE_CONTACTS, FLAG_REUSE_MANIFOLDS, FLAG_START_AT_REST, J_C0_ANG, J_C0_LIN, J_LAM_ANG, K_LAM, K_PEN, K_RA, K_RB, M_GEO, MANIFOLD_WORDS, SDF_ROLLING_BIT, SPARSE_COLOR_START, STICK_BIT,
+  C_CLASHING_COLORS, C_MANIFOLDS, C_TAIL_BODIES, CONTACT_WORDS, FLAG_DEEPEST_BOX_WITNESS, FLAG_FACE_BIAS, FLAG_SPARSE_COLORS, FLAG_MASS_PENALTY, FLAG_MATCH_NEAREST, FLAG_REUSE_CONTACTS, FLAG_REUSE_MANIFOLDS, FLAG_START_AT_REST, J_C0_ANG, J_C0_LIN, J_LAM_ANG, K_LAM, K_PEN, K_RA, K_RB, M_GEO, MANIFOLD_WORDS, SDF_ROLLING_BIT, SPARSE_COLOR_START, STICK_BIT,
   J_BREAK_BEND, J_DIST_C0, J_DIST_LAMBDA, J_DIST_PENALTY, J_DIST_REST, J_DIST_STIFFNESS, J_LAM_LIN, J_PEN_ANG, J_PEN_LIN, J_RA, J_RB, J_REST, J_REST_START, J_YIELD, JOINT_FLOATS, PARAM_WORDS, PRELUDE_3D, SHAPE_BOX, SHAPE_HULL, SHAPE_PARTICLE, SHAPE_SAIL, SHAPE_SPHERE, T_DISTANCE, T_JOINT, T_SPRING,
   IA_PCOLOR,
   TOPOLOGY_ACCESSORS_3D, A_ANGULAR_DAMPING, A_GRAVITY_SCALE, A_LINEAR_DAMPING, BODY_AUX_DEFAULT, BODY_AUX_FLOATS,
@@ -192,6 +192,7 @@ export interface GpuParams3D extends SolverParams {
   matchNearest: boolean;
   /** Box2D-style face-over-edge preference in the narrowphase (see wgsl-collision.ts). */
   faceBias: boolean;
+  deepestBoxWitness: boolean;
   /** Keep contact points of pairs whose bodies have not moved (skips their narrowphase). */
   reuseContacts: boolean;
   /**
@@ -234,6 +235,7 @@ export const gpuParams3D = (): GpuParams3D => ({
   ...defaultParams(),
   matchNearest: true,
   faceBias: true,
+  deepestBoxWitness: false,
   reuseContacts: true,
   startAtRest: true,
   massPenalty: true,
@@ -682,6 +684,7 @@ export class GpuSolver3D {
   /** Steps taken (the reuse bookkeeping's clock; starts at 1). */
   private stepCount = 0;
   private manifoldsValid = false;
+  private previousDeepestBoxWitness = false;
   // A step's uploads are written into these and copied out by writeBuffer, so it allocates none
   private readonly paramData = new ArrayBuffer(PARAM_WORDS * 4);
   private readonly paramF32 = new Float32Array(this.paramData);
@@ -1884,7 +1887,7 @@ ${particleArgs}    ` }),
     if (this.storage.timing && !this.timingBusy) this.timingCallback = callback;
   }
 
-  private writeParams(reuseManifolds = false): void {
+  private writeParams(reuseManifolds = false, witnessChanged = false): void {
     const p = this.params;
     if (!Number.isFinite(Math.fround(p.contactMargin)) || p.contactMargin < 0) throw new Error('Invalid contactMargin');
     const cap = this.bodyCapacity;
@@ -1896,7 +1899,7 @@ ${particleArgs}    ` }),
     f[3] = p.betaAng;
     f[4] = p.gamma;
     f[5] = p.alpha;
-    u[6] = (p.matchNearest ? FLAG_MATCH_NEAREST : 0) | (p.faceBias ? FLAG_FACE_BIAS : 0) | (!this.sensorProof && !this.nativeSensors && p.reuseContacts ? FLAG_REUSE_CONTACTS : 0) | (p.startAtRest ? FLAG_START_AT_REST : 0) | (p.massPenalty ? FLAG_MASS_PENALTY : 0) | (reuseManifolds ? FLAG_REUSE_MANIFOLDS : 0) | (this.useSparseColors ? FLAG_SPARSE_COLORS : 0);
+    u[6] = (p.matchNearest ? FLAG_MATCH_NEAREST : 0) | (p.faceBias ? FLAG_FACE_BIAS : 0) | (!this.sensorProof && !this.nativeSensors && !witnessChanged && p.reuseContacts ? FLAG_REUSE_CONTACTS : 0) | (p.startAtRest ? FLAG_START_AT_REST : 0) | (p.massPenalty ? FLAG_MASS_PENALTY : 0) | (reuseManifolds ? FLAG_REUSE_MANIFOLDS : 0) | (this.useSparseColors ? FLAG_SPARSE_COLORS : 0) | (p.deepestBoxWitness ? FLAG_DEEPEST_BOX_WITNESS : 0);
     u[7] = this.blockSlots;
     u[8] = this.jointCount;
     u[9] = this.colorCap;
@@ -2002,8 +2005,11 @@ ${particleArgs}    ` }),
       if (this.bodies[b].dynamic && !(this.lifecycle[b] & BODY_DISABLED)) liveWorldAnchors = true;
     }
     this.collisionBackend?.prepare(this);
+    const witnessChanged = this.params.deepestBoxWitness !== this.previousDeepestBoxWitness;
+    // The witness is its own narrowphase module: made on the first enable, refused over custom contacts
+    if (witnessChanged) this.collision.useBoxWitness(this.params.deepestBoxWitness);
     // An SDF backend writes its own contacts each step; manifold reuse applies to the built-in narrowphase.
-    const reuseManifolds = !this.sensorProof && !this.nativeSensors && !this.collisionBackend && !!options.reuseManifolds && this.manifoldsValid && this.collision.hasReuseManifolds;
+    const reuseManifolds = !witnessChanged && !this.sensorProof && !this.nativeSensors && !this.collisionBackend && !!options.reuseManifolds && this.manifoldsValid && this.collision.hasReuseManifolds;
     if (this.radiiDirty || this.noCollideTable.dirty) this.uploadStatics();
     const p = this.params;
     if (this.fixedColors) {
@@ -2027,7 +2033,7 @@ ${particleArgs}    ` }),
       this.useSparseColors = active <= 128 || (active <= 1024 && tail <= 128);
     }
     this.stepCount++;
-    this.writeParams(reuseManifolds);
+    this.writeParams(reuseManifolds, witnessChanged);
     this.solve.writePassConstants(p.alpha, this.colorCap);
 
     const cur = this.storage.parity;
@@ -2100,6 +2106,7 @@ ${particleArgs}    ` }),
     this.device.queue.submit([encoder.finish()]);
     this.storage.parity = 1 - cur;
     this.manifoldsValid = true;
+    this.previousDeepestBoxWitness = p.deepestBoxWitness;
 
     if (timed) {
       const callback = this.timingCallback!;

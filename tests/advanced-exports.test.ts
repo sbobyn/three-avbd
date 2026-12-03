@@ -114,9 +114,9 @@ test('advanced exports the buffer descriptor beside the existing layout names, w
   assert.deepEqual([advanced.COUNTER_RECORD.fields.manifolds.offset, advanced.COUNTER_RECORD.fields.tailBodies.offset], [advanced.C_MANIFOLDS, advanced.C_TAIL_BODIES]);
 });
 
-test('the Params flag bits and contact key bits in use are listed, disjoint, and leave bit 7 of the flags free', () => {
+test('the Params flag bits and contact key bits in use are listed, disjoint, and take bits 0-7 of the flags', () => {
   const flags = advanced.PARAMS_FLAG_BITS_3D.bits.map((b) => b.mask);
-  assert.deepEqual(flags.slice().sort((a, b) => a - b), [1, 2, 4, 8, 16, 32, 64]);
+  assert.deepEqual(flags.slice().sort((a, b) => a - b), [1, 2, 4, 8, 16, 32, 64, 128]);
   assert.equal(advanced.PARAMS_FLAG_BITS_3D.word, 6);
   const key = advanced.CONTACT_KEY_BITS_3D.map((b) => b.mask >>> 0);
   key.forEach((m, i) => key.slice(i + 1).forEach((n) => assert.equal((m & n) >>> 0, 0)));
