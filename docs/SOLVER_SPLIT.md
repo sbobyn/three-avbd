@@ -2,7 +2,7 @@
 
 Status: **approved as recommended by the project owner on 2026-12-03 (all nine decisions below);
 PR 1 merged (#118, `d41ea88`), PR 2 merged (#120, `18b3f66`), PR 3 merged (#123, `a13b026`),
-PR 4 merged (#124, `11cf7fb`), PR 5 merged (#126, `daf2df2`), PR 6 (`CollisionStage3D`) in review; PR 7 not started.** Source inspected: `main` at `c3b13dd`
+PR 4 merged (#124, `11cf7fb`), PR 5 merged (#126, `daf2df2`), PR 6 merged (#127, `dc47123`); PR 7 (2D) in parts, part 1 (descriptor, storage, topology) in review.** Source inspected: `main` at `c3b13dd`
 (every `file:line` below is at that commit). It is the "solve stage as a seam" step of the
 [target architecture](API.md#target-architecture--2026-12-01-ste-3648-plan-not-yet-implemented)
 and follows the [scene spec](SCENE_SPEC.md) and [backend contract](BACKEND_CONTRACT.md).
@@ -560,3 +560,72 @@ Approved 2026-12-03 by the project owner: every decision as recommended.
   per phase (collision on the 110k ring: 2.95 / 2.95 on main, 2.95 / 2.88 on the branch). Not
   measured on the M1 or GTX 1080. Remaining: PR 7 (2D adopts `BufferSpec`, `TopologyStage` and the
   stage shape, with `pnpm bench2d:gpu` before and after); PR #70 (STE-3649) rebases onto this.
+- 2026-12-03, PR 7 part 1 (on `main` at `dc47123`, STE-3667): the 2D GPU solver gets the storage and
+  topology half of the stage shape. The document's PR 7 line ("2D adopts `BufferSpec`,
+  `TopologyStage`, stage shape") and §5 ("its own table, collision and solve stages") leave the 2D
+  scope open past those names, and part 1 alone is about 1,100 changed lines (counting the moved
+  3D helpers and a new test), so the PR is delivered as: part 1 (this), part 2 `SolveStage2D`, part 3 `CollisionStage2D`. Nothing is
+  half-moved: each stage below is fully out of `GpuSolver2D`, and the solve and collision
+  encodes, layouts, pipelines and bind groups are still entirely in it.
+  - [`core/buffer-spec.ts`](../src/core/buffer-spec.ts) holds what the 3D descriptor already had
+    that is not 3D: the row type `BufferSpec<C, N>` (generic in the capacities and their names),
+    `RecordField`/`RecordLayout`, the usage and access types, the record helpers, `pow2AtLeast`,
+    `scanBytes`, `bufferLabels` and `bufferUsage`. They moved from `avbd3d/gpu/buffer-descriptor.ts`
+    with the code unchanged; that file imports them and re-exports the same names, and its
+    `BufferSpec` is now an interface extending `BufferSpec<BufferCapacities3D, CapacityName>`, so
+    everything `three-avbd/advanced` exports keeps its name and structure (`pnpm build:lib` passes).
+  - [`avbd2d/gpu/buffer-descriptor.ts`](../src/avbd2d/gpu/buffer-descriptor.ts) is
+    `SOLVER_BUFFERS_2D`: 20 rows (no manifolds, hulls, filters, aux or reference poses; contacts are
+    the topology items), labels as `GpuSolver2D` always made them, with records for bodies, joints,
+    joint info, contacts, pairs, counters and params and the capacity set `bodies, joints, pairs,
+    contacts, staticWords, passEntries, scannedBodies`. All rows are `internal`: 2D has no
+    `buffers()` and is not exported, so nothing is promised.
+  - [`avbd2d/gpu/solver-storage.ts`](../src/avbd2d/gpu/solver-storage.ts) is `SolverStorage2D`:
+    allocation in the old order (body, grid, counters, args, colours, params, timing; then joints;
+    then pairs, contact hash, contacts 0 and 1; then adjacency, adjacency scan, statics), joint and
+    contact growth with the copy, the adjacency and its scan, statics and pass-constant
+    replacement, the contact parity, the capacities and destroy. `GpuSolver2D` keeps `bodyCapacity`,
+    `pairCapacity` and `contactCapacity` as read-only getters over it.
+  - The topology stage is the shared `TopologyStage`. 2D needed one option the 3D shape did not:
+    `argsBeforeScatter`. 2D dispatches `argsColors` between `colorStarts` and `colorScatter` (its
+    colour arguments read only the colour starts), where 3D must dispatch it after the scatter (its
+    arguments read the clashing-colour mask the scatter writes). The option keeps 2D's order, so
+    the trace digest holds; without it the encode order would have changed.
+  - Docs against code: PR 4's note above says 2D "does not dispatch `colorScatter` and never skips
+    the colouring". The code dispatches `colorScatter` (`avbd2d/gpu/solver.ts` before this PR,
+    line 558) and never skips the colouring; the only difference was the args position, which the
+    option now carries. `fixedColors` is `false` for 2D.
+  - Unchanged: labels, bindings, shader text, dispatch order and counts, uploads, bind-group
+    creation order (the topology groups are still made between the contact and solve groups). The
+    pipeline creation order differs as in PR 4 (the topology pipelines are made with the stage,
+    before the broadphase pipelines); it is not observable in the trace.
+  - Tests: [`tests/buffer-descriptor-2d.test.ts`](../tests/buffer-descriptor-2d.test.ts) (new, 4
+    tests, fake device: every buffer through construction, steps, joint, contact, pass-constant and
+    adjacency-scan growth and a caller's body buffer matches a row and every row is matched; the
+    sizes against the old arithmetic written out; unique labels; records against the WGSL structs).
+    No existing test was edited, so there are no private-field access-path changes: no test read a
+    private field of `GpuSolver2D`.
+- 2026-12-03, PR 7 part 1 checks and bench: see the PR description for the numbers; summary here.
+  `pnpm check`: 751 CPU tests (747 + 4 new) and 325 GPU tests on headless Dawn (M4 Max), 0 failed, 0
+  skipped; `TRACE_2D` and the 2D oracle fixtures untouched and passing. `pnpm bench2d:gpu` (10
+  iterations), main (`dc47123`, detached checkout) and the branch interleaved in the same session,
+  GPU otherwise idle, four runs each. The bench's structural numbers are not exactly repeatable
+  where the scene is chaotic: on `main` alone, `pyramid 200` contacts read 44106, 43136, 44154 and
+  43470, and `wrecking ball 400x100` contacts 52245 to 59343 with 10 to 12 colours; the branch's
+  ranges (43688 to 44927, 56271 to 58558 with 12 colours) overlap. Bodies, colours, clashes (0)
+  and overflow (0) are otherwise equal in all eight runs, and the lattices, `pyramid 100` and
+  `box rain 900x100` are identical in all eight. A stronger check than the bench's counts: the
+  final GPU bodies, joints, colours and counters of the lattice 128, pyramid 30 and 100 and box
+  rain 200x50 scenes after 60 to 120 steps hash identically on `main` and on the branch, twice
+  each (the wrecking-ball scene differs between two runs of `main` itself, so it is no check).
+  Wall ms/step per run (main / branch, four runs each, a few cases): lattice 512² 17.4, 17.3, 21.4,
+  18.6 / 18.1, 17.1, 16.4, 18.2; pyramid 200 2.1, 2.1, 3.3, 2.3 / 2.4, 2.0, 2.7, 2.2; box rain
+  900x100 3.3, 2.6, 4.9, 3.9 / 2.7, 2.6, 4.4, 4.0. The branch is inside `main`'s own run-to-run
+  spread in every case (that spread is wide: up to about 1.5x on the same build). Not measured on
+  the M1 or GTX 1080.
+  Remaining: PR 7 part 2 (`SolveStage2D`: the solve and pass-constant layouts, the
+  `warmStartJoints`, `warmStartBodies`, `primal`, `primalScan`, `dual`, `refreshStick` and
+  `updateVelocities` pipelines, the solve and pass groups, `writePassConstants` and the solve
+  encode) and part 3 (`CollisionStage2D`: broadphase, contacts and args layouts, pipelines and
+  groups, and the collision encode). Neither needs a new shared abstraction; 2D's solve has no
+  pre-pass or primal-pass lists to generalise.
