@@ -297,7 +297,7 @@ function tetra() {
 /** The solver's pipelines with the solve stage's primal, dual and sparse tail (they live in the stage). */
 const pipesOf = (gpu: GpuSolver3D): Any => {
   const { solve } = gpu as Any;
-  return { ...(gpu as Any).pipes, primal: solve.primalPasses[0].pipeline, dual: solve.dual, primalSparse: solve.primalSparse };
+  return { ...(gpu as Any).collision.pipes, primal: solve.primalPasses[0].pipeline, dual: solve.dual, primalSparse: solve.primalSparse };
 };
 
 test('native activation is lazy, per-instance, idempotent and replaces only affected pipelines', () => {
@@ -333,13 +333,13 @@ test('native setup throws at each pipeline/parity boundary without committing an
     const gpu = new GpuSolver3D(f.device, scene(), {...native,bodyBuffer:borrowed});
     if (typeof failure === 'string') options.failPipeline = failure;
     else options.failSensorGroup = failure;
-    const pipes = pipesOf(gpu), groups = (gpu as Any).sensorGroups;
+    const pipes = pipesOf(gpu), groups = (gpu as Any).collision.sensorGroups;
     const writes = f.writes.length, buffers = f.buffers.length;
     assert.throws(() => gpu.setNativeSensorFlags([0,1], [true,true]), /fake:/);
     assert.equal((gpu as Any).nativeSensors,false);
     assert.deepEqual(pipesOf(gpu),pipes);
-    assert.equal((gpu as Any).sensorGroups,groups);
-    assert.equal((gpu as Any).sensorLayout,null);
+    assert.equal((gpu as Any).collision.sensorGroups,groups);
+    assert.equal((gpu as Any).collision.sensorLayout,null);
     assert.equal((gpu as Any).sensorFlags.length,0);
     assert.equal(gpu.bodyCount,4);
     assert.equal(f.writes.length,writes);
@@ -436,7 +436,7 @@ test('native hull source is selected at activation or future first acquisition, 
     const f=fakeDevice({storage:9}),gpu=new GpuSolver3D(f.device,ref,{...native,hulls:true});
     gpu.ensureNativeSensors();
     if(!early)gpu.addBody(hull(new Solver(),shape,1,0.5,[0,3,0]));
-    const code=(gpu as Any).pipes.narrowphase.module.code;
+    const code=(gpu as Any).collision.pipes.narrowphase.module.code;
     assert.ok(code.includes('~(STICK_BIT | 0x04000000u)'));
     assert.ok(code.includes('fn collidePoly('));
     for(const [name,count] of [['contacts 3d',9],['solve 3d',8],['sensor preparation',5]] as const) assert.equal(f.layouts.find(l=>l.label===name).entries.filter((e:Any)=>e.buffer.type!=='uniform').length,count);
