@@ -1,13 +1,15 @@
 // BodyMesh: a Three.js mesh drawing a world's bodies straight from the solver's body buffer
 // (as the demo's ../app3d/gpu-bodies3d.ts): one instance per body, placed, turned and sized in
-// the vertex shader from the buffer the solver writes. No copies, no readback.
+// the vertex shader from the buffer the solver writes. No copies, no readback. ParticleMesh does
+// the same for the particle region (D1-7): one small sphere per particle slot.
 
-import { cross, instanceIndex, materialColor, normalGeometry, normalize, positionGeometry, select, storage, transformNormalToView, varying } from 'three/tsl';
+import { cross, instanceIndex, materialColor, normalGeometry, normalize, positionGeometry, select, storage, transformNormalToView, uint, varying } from 'three/tsl';
 import * as THREE from 'three/webgpu';
 import { B_POS, B_ROT, B_SIZE, BODY_FLOATS } from '../avbd3d/gpu/layout.ts';
 import type { HullShape } from '../avbd3d/shapes.ts';
 import { assertOwner } from './identity.ts';
 import { BodyLifecycleError } from './lifecycle.ts';
+import type { ParticleSet } from './particles.ts';
 import type { Body, World } from './world.ts';
 
 type Vec3 = THREE.Node<'vec3'>;
@@ -177,6 +179,75 @@ export class BodyMesh extends THREE.Mesh<THREE.InstancedBufferGeometry, THREE.No
   onBeforeRender = (): void => {
     this.world.assertLive('BodyMesh render');
     if (this.disposed) throw new Error('BodyMesh: geometry was disposed; remove the mesh from the scene');
+    this.world.flushCommands();
+    if (this.drawnVersion !== this.world.version) this.refresh();
+  };
+}
+
+export interface ParticleMeshOptions {
+  /** Which particles: one set (drawn while it lives), or by default every particle slot in use (an emptied slot draws nothing). */
+  set?: ParticleSet;
+  /** The shape drawn for each particle, at unit size, scaled by its diameter. Default: a sphere of diameter 1. */
+  geometry?: THREE.BufferGeometry;
+  /** A node material: its position node is set here, so a material already drawing another mesh is copied. Default: MeshStandardNodeMaterial. */
+  material?: THREE.NodeMaterial;
+}
+
+/**
+ * Draws particles straight from the solver's body buffer, at their slots in the particle region
+ * (world.solver.particleBase on): each instance placed and sized (by the particle's diameter) in
+ * the vertex shader. No copies, no readback.
+ */
+export class ParticleMesh extends THREE.Mesh<THREE.InstancedBufferGeometry, THREE.NodeMaterial> {
+  readonly world: World;
+  readonly set: ParticleSet | null;
+  private drawnVersion = -1;
+  private disposed = false;
+
+  constructor(world: World, options: ParticleMeshOptions = {}) {
+    world.assertLive('ParticleMesh');
+    if (!world.bodyAttribute) throw new Error('ParticleMesh: the world has no body attribute (create it with a renderer)');
+    if (!world.maxParticles) throw new Error('ParticleMesh: the world has no particle region (create it with maxParticles)');
+    const set = options.set ?? null;
+    if (set && (set.world !== world || !set.alive)) throw new Error('ParticleMesh: the set must be a live set of this world');
+    const source = options.geometry ?? new THREE.IcosahedronGeometry(0.5, 1);
+    const geometry = new THREE.InstancedBufferGeometry();
+    geometry.index = source.index;
+    geometry.setAttribute('position', source.getAttribute('position'));
+    geometry.setAttribute('normal', source.getAttribute('normal'));
+    if (source.getAttribute('uv')) geometry.setAttribute('uv', source.getAttribute('uv'));
+    geometry.instanceCount = 0;
+    let material = options.material ?? new THREE.MeshStandardNodeMaterial();
+    if (claimed.has(material)) material = material.clone();
+    claimed.add(material);
+    super(geometry, material);
+    this.world = world;
+    this.set = set;
+    // Instance k is the slot first + k: a set's slots, or the region's
+    const first = world.solver.particleBase + (set ? set.offset : 0);
+    const slots = world.solver.bodyCapacity;
+    const bodies = storage(world.bodyAttribute, 'vec4', slots * VEC4_PER_BODY).toReadOnly();
+    const base = instanceIndex.add(uint(first)).mul(VEC4_PER_BODY);
+    const pos = bodies.element(base.add(B_POS / 4));
+    const size = bodies.element(base.add(B_SIZE / 4)).xyz as unknown as Vec3;
+    // A particle never turns: the geometry's own normals hold
+    material.positionNode = positionGeometry.mul(size).add(pos.xyz);
+    this.frustumCulled = false;
+    geometry.addEventListener('dispose', () => {
+      this.disposed = true;
+    });
+  }
+
+  /** Redraw the count of particles (automatic as sets come and go). */
+  refresh(): void {
+    const set = this.set;
+    this.geometry.instanceCount = set ? (set.alive ? set.count : 0) : this.world.solver.particleCount;
+    this.drawnVersion = this.world.version;
+  }
+
+  onBeforeRender = (): void => {
+    this.world.assertLive('ParticleMesh render');
+    if (this.disposed) throw new Error('ParticleMesh: geometry was disposed; remove the mesh from the scene');
     this.world.flushCommands();
     if (this.drawnVersion !== this.world.version) this.refresh();
   };

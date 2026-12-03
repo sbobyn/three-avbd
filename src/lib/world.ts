@@ -16,9 +16,10 @@ import { BodyReset } from '../avbd3d/gpu/body-reset.ts';
 import { BodyDisabledError, BodyLifecycleError, UnsupportedLifecycleError, checkEnabled, resetBodyPatch } from './lifecycle.ts';
 import { BodyMover } from '../avbd3d/gpu/body-mover.ts';
 import { B_ANGVEL, B_POS, B_ROT, B_VEL, BODY_FLOATS, BODY_DISABLED, BODY_COLD } from '../avbd3d/gpu/layout.ts';
+import { COLOR_WG } from '../core/gpu-layout.ts';
 import { decodeJoint, type JointState } from '../avbd3d/gpu/joints.ts';
 import { checkBreakBend, GpuSolver3D, gpuParams3D, unitRotation, type GpuCounters3D, type GpuStepOptions } from '../avbd3d/gpu/solver.ts';
-import { Rigid } from '../avbd3d/ref/body.ts';
+import { Particle, Rigid } from '../avbd3d/ref/body.ts';
 import { Solver } from '../avbd3d/ref/solver.ts';
 import { convexHull, hull, type HullShape, sphere } from '../avbd3d/shapes.ts';
 import { BodyIds, RetiredBodies, assertOwner, sameReadStep, orderedEvents } from './identity.ts';
@@ -29,6 +30,7 @@ import { resolveFixedStorage, StorageCapacityError, type FixedStoragePlan, type 
 import { AnalyticField, type Field } from '../avbd3d/ref/sdf/shapes.ts';
 import { snapshotSdfField } from '../avbd3d/gpu/sdf-snapshot.ts';
 import type { CollisionParams } from '../avbd3d/ref/sdf/manifold.ts';
+import { Attachment, DistanceConstraints, ParticleSet, Target, type AttachOptions, type DistanceEnd, type DistanceOptions, type ParticleOptions, type PlacedEnd, type TargetPose } from './particles.ts';
 
 export type Vec3 = [number, number, number];
 /** A unit quaternion, x y z w (as THREE.Quaternion's toArray). */
@@ -63,7 +65,18 @@ export interface WorldOptions {
    * body pools need: three-avbd/pool). A fixed World stays on built-in standard collisions.
    */
   storage?: WorldStorageOptions;
+  /**
+   * Room for this many particles at once (addParticles; default 0: none, and the World is exactly
+   * a rigid one). Particles live in a region of the body buffer above `maxBodies`. Adaptive
+   * storage and built-in collisions only (no SDF).
+   */
+  maxParticles?: number;
+  /** Kinematic targets at once (addTarget; default 0: none). Adaptive storage only, no SDF. */
+  maxTargets?: number;
 }
+
+/** Body slots the buffer holds: `maxBodies`, and with particles room up to a multiple of 256, then the particle region. */
+const bodySlots = (maxBodies: number, maxParticles: number): number => (maxParticles > 0 ? Math.ceil(maxBodies / COLOR_WG) * COLOR_WG + maxParticles : maxBodies);
 
 /** A body's starting state: where it is, how it's turned, how it moves. */
 export interface BodyState {
@@ -554,6 +567,49 @@ function worldAnchor(value: Vec3, what: string): Vec3 {
   return copy;
 }
 
+/** Finite f32 numbers, `n` groups of `per` (n = -1: any whole number of groups), copied. */
+function particleVectors(values: ArrayLike<number> | undefined, n: number, what: string, per = 3): Float32Array {
+  if (values == null || typeof values.length !== 'number' || values.length % per || (n >= 0 && values.length !== n * per)) throw new TypeError(`${what}: ${per === 3 ? 'x, y, z' : 'one number'} per particle${n >= 0 ? ` (${n})` : ''}`);
+  const out = new Float32Array(values.length);
+  for (let k = 0; k < values.length; k++) {
+    const v = values[k];
+    if (!(typeof v === 'number' && Number.isFinite(Math.fround(v)))) throw new TypeError(`${what}: finite numbers (as f32)`);
+    out[k] = v;
+  }
+  return out;
+}
+
+/** 'hard', or a stiffness (N/m) above 0 and finite as f32. */
+function constraintStiffness(value: unknown, what: string, attachment: boolean): number | 'hard' {
+  if (value === 'hard') return value;
+  if (typeof value === 'number' && value > 0 && Number.isFinite(Math.fround(value))) return value;
+  throw new RangeError(`${what}: stiffness is 'hard' or a finite stiffness above 0 (N/m)${attachment ? '' : ' (required)'}`);
+}
+
+/** The solver's stiffness: Infinity for hard. */
+const stiffnessValue = (stiffness: number | 'hard'): number => (stiffness === 'hard' ? Infinity : stiffness);
+
+const distanceBetween = (a: Vec3, b: Vec3): number => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+
+/** A pose checked and copied: position finite f32, rotation (default none) normalised. */
+function targetPose(pose: TargetPose, what: string): { position: Vec3; rotation: Quat } {
+  if (pose === null || typeof pose !== 'object') throw new TypeError(`${what}: a pose is { position, rotation? }`);
+  let patch: BodyPatch;
+  try {
+    patch = copyBodyPatch({ position: pose.position, ...(pose.rotation !== undefined ? { rotation: pose.rotation } : {}) });
+  } catch (error) {
+    throw new TypeError(`${what}: ${(error as Error).message.replace('Invalid body ', 'invalid ')} (finite f32: position x, y, z; rotation x, y, z, w)`);
+  }
+  if (!patch.position) throw new TypeError(`${what}: a pose has a position`);
+  return { position: patch.position as Vec3, rotation: (patch.rotation as Quat | undefined) ?? [0, 0, 0, 1] };
+}
+
+/** A pose applied to a point in its frame. */
+function transformPoint(pose: { position: Vec3; rotation: Quat }, local: Vec3): Vec3 {
+  const r = rotate(pose.rotation, local);
+  return [pose.position[0] + r[0], pose.position[1] + r[1], pose.position[2] + r[2]];
+}
+
 /** Nonbreaking world-point ball joint. Anchor getters report authored commands, not GPU observations. */
 export class WorldJoint {
   readonly type = 'ball';
@@ -837,6 +893,39 @@ export class World {
   private readonly storageReleases = new Set<() => void>();
   private readonly renderer: THREE.WebGPURenderer | undefined;
 
+  /** Particle slots (WorldOptions.maxParticles); 0: none. */
+  readonly maxParticles: number;
+  /** Kinematic target records (WorldOptions.maxTargets); 0: none. */
+  readonly maxTargets: number;
+  /** Particle region slots in use from 0 (the solver's particleCount after a flush), and the free runs below it. */
+  private particleTop = 0;
+  private particleFree: { first: number; count: number }[] = [];
+  private readonly liveSets = new Set<ParticleSet>();
+  /** Sets whose records go to the GPU next flush, and runs emptied (written first). */
+  private readonly particleWrites = new Set<ParticleSet>();
+  private particleReleases: { first: number; count: number; radius: number }[] = [];
+  /** Region slot → mass, for pins and unpins of sets already on the GPU. */
+  private readonly particleMasses = new Map<number, number>();
+  /** The last readback of the particle region, and the write count it was issued at (-1: never). */
+  private particleSnapshot: Float32Array | null = null;
+  private particleReadAt = -1;
+  private pendingDistances: DistanceConstraints[] = [];
+  private readonly distances = new Set<DistanceConstraints>();
+  private pendingAttachments: Attachment[] = [];
+  private readonly attachments = new Set<Attachment>();
+  private readonly targetSet = new Set<Target>();
+  private readonly targetFree: number[] = [];
+  private targetTop = 0;
+  /** Targets set since the last step (true: teleport), those moved this frame, and those to hold still at the next step. */
+  private readonly targetWrites = new Map<Target, boolean>();
+  /** New targets' poses, written as a jump before any set of the same step (which then moves from there). */
+  private readonly targetPlacements = new Map<Target, number[]>();
+  private readonly framed = new Set<Target>();
+  private readonly settle = new Set<Target>();
+  /** The target driving each body, and drives not yet linked in the solver. */
+  private readonly drivers = new Map<Body, Target>();
+  private readonly pendingDrives = new Set<Body>();
+
   /** Make a world: `World.create` (async, it may need the renderer's device). */
   private constructor(device: GPUDevice, options: WorldOptions, attribute: THREE.StorageInstancedBufferAttribute | null, buffer: GPUBuffer | undefined, fixed: FixedStoragePlan | null) {
     this.device = device;
@@ -844,7 +933,14 @@ export class World {
     this.maxBodies = options.maxBodies;
     this.bodyAttribute = attribute;
     this.fixed = fixed;
-    this.solver = new GpuSolver3D(device, this.scratch, { bodyBuffer: buffer, bodyCapacity: options.maxBodies, ...(fixed ? { fixed } : {}) });
+    this.maxParticles = options.maxParticles ?? 0;
+    this.maxTargets = options.maxTargets ?? 0;
+    // Particles and targets add options only when asked for: a World without them makes the solver it did
+    this.solver = new GpuSolver3D(device, this.scratch, {
+      bodyBuffer: buffer, bodyCapacity: bodySlots(options.maxBodies, this.maxParticles), ...(fixed ? { fixed } : {}),
+      ...(this.maxParticles > 0 ? { maxParticles: this.maxParticles, distanceElements: true } : {}),
+      ...(this.maxTargets > 0 ? { maxTargets: this.maxTargets } : {}),
+    });
     this.solver.lifecyclePending = () => this.resets.size > 0 || this.lifecycleDirty.size > 0;
     Object.assign(this.solver.params, gpuParams3D(), { dt: options.dt ?? 1 / 60, iterations: options.iterations ?? 10 });
     this.gravity = options.gravity ?? [0, -9.81, 0];
@@ -858,7 +954,7 @@ export class World {
         this.raycaster = new Raycaster(device);
         this.mover = new BodyMover(device, this.solver.bodyBuffer, this.maxBodies);
         this.resetter = new BodyReset(device, this.solver.bodyBuffer, this.maxBodies);
-        this.contactWatch = new ContactWatch(device, this.solver.bodyBuffer, this.maxBodies, this.contactOptions.pairs, this.contactOptions.events);
+        this.contactWatch = new ContactWatch(device, this.solver.bodyBuffer, this.watchSlots, this.contactOptions.pairs, this.contactOptions.events);
         this.contactWatch.prewarm(this.solver.contactStorages());
       }
     } catch (error) {
@@ -885,6 +981,13 @@ export class World {
     if (options.gravity !== undefined) checkGravity(options.gravity, 'World.create: gravity');
     const growth = options.storage?.growth ?? 'adaptive';
     if (growth !== 'adaptive' && growth !== 'fixed') throw new Error(`World.create: storage.growth must be 'adaptive' or 'fixed', not ${String(growth)}`);
+    for (const key of ['maxParticles', 'maxTargets'] as const) {
+      const n = options[key];
+      if (n !== undefined && !(Number.isSafeInteger(n) && n >= 0)) throw new Error(`World.create: ${key} must be a nonnegative safe integer`);
+    }
+    if (growth === 'fixed' && ((options.maxParticles ?? 0) > 0 || (options.maxTargets ?? 0) > 0)) {
+      throw new Error("World.create: particles (maxParticles) and kinematic targets (maxTargets) need adaptive storage: storage.growth 'fixed' budgets neither");
+    }
     // Checked against the device's negotiated limits before any attribute or buffer is made
     const plan = (device: GPUDevice) => options.storage?.growth === 'fixed' ? resolveFixedStorage(options, options.storage, device.limits) : null;
     if (options.renderer) {
@@ -905,7 +1008,7 @@ export class World {
       const fixed = plan(backend.device);
       // The attribute's buffer, made now on the renderer's device, so the solver writes the very
       // buffer Three.js draws from (it would otherwise be made at the first draw)
-      const attribute = new THREE.StorageInstancedBufferAttribute(new Float32Array(options.maxBodies * BODY_FLOATS), 4);
+      const attribute = new THREE.StorageInstancedBufferAttribute(new Float32Array(bodySlots(options.maxBodies, options.maxParticles ?? 0) * BODY_FLOATS), 4);
       try {
         backend.createStorageAttribute(attribute);
         const buffer = backend.get(attribute).buffer;
@@ -928,7 +1031,7 @@ export class World {
    * Advanced custom backends have unknown shape support. */
   get capabilities(): Readonly<WorldCapabilities> {
     const backend = this.solver.activeCollisionBackend;
-    return worldCapabilities(deviceCapabilities(this.device), backend ? backend === this.sdfBridge ? 'sdf' : 'custom' : 'standard', this.solver.hulls, this.solver.customShaders, this.fixed !== null && !this.destroyed && !this.gpuError, this.solver.supportsBodyAux, this.solver.supportsNativeSensors);
+    return worldCapabilities(deviceCapabilities(this.device), backend ? backend === this.sdfBridge ? 'sdf' : 'custom' : 'standard', this.solver.hulls, this.solver.customShaders, this.fixed !== null && !this.destroyed && !this.gpuError, this.solver.supportsBodyAux, this.solver.supportsNativeSensors, this.maxParticles > 0, this.maxTargets > 0);
   }
 
   /** The resolved storage plan: every fixed capacity and buffer size, or adaptive growth. */
@@ -978,6 +1081,7 @@ export class World {
     if(this.destroyed || this.sdfState!=='off') throw new Error('SDF collisions already enabled/preparing, or World destroyed');
     if (this.pendingWorldJoints.length || this.worldJoints.size) throw new Error('Remove world joints before enabling SDF collisions');
     if(this.fixed) throw new Error("SDF collisions need an adaptive-storage World: this one has storage.growth 'fixed'");
+    if (this.maxParticles > 0 || this.maxTargets > 0) throw new Error('SDF collisions are not available in a World with particles (maxParticles) or kinematic targets (maxTargets): particles collide through the built-in narrowphase only');
     this.solver.assertBackendSwitchAllowed();
     await this.installSdfCollisions(bindings,params,broadphase);
   }
@@ -1453,6 +1557,10 @@ export class World {
     this.coldBodies.delete(body);
     for (const j of [...this.joints, ...this.pendingJoints]) if (j.a === body || j.b === body) j.remove();
     for (const j of [...this.worldJoints, ...this.pendingWorldJoints]) if (j.body === body) this.removeWorldJoint(j);
+    // Its distance constraints and attachments go, and a target lets go of it before its slot is reused
+    for (const d of [...this.distances, ...this.pendingDistances]) if (d.ends.some(([a, b]) => ('body' in a && a.body === body) || ('body' in b && b.body === body))) d.remove();
+    for (const a of [...this.attachments, ...this.pendingAttachments]) if (a.to === body) a.remove();
+    if (this.drivers.has(body)) this.unlinkBody(body);
     this.patches.delete(body);
     this.moves.delete(body);
     this.sliding.delete(body);
@@ -1679,6 +1787,447 @@ export class World {
     this.solver.releaseJoints([joint.slot]);
   }
 
+  // --- Particles, distance constraints, attachments and targets (D1-7) -------------------------
+
+  /**
+   * Add a set of particles (`positions` xyz each; `masses`, or `mass` each, default 1 kg, 0
+   * pinning one; a `radius`; `friction`; `velocities`): spheres that collide with rigid bodies,
+   * never with each other, solved in the particle region (maxParticles). Null when the region
+   * has no run of that many free slots. Inputs are checked before a slot is taken.
+   */
+  addParticles(options: ParticleOptions): ParticleSet | null {
+    this.assertLive('addParticles');
+    if (!this.maxParticles) throw new Error('World.addParticles: this World has no particle region: create it with maxParticles');
+    const positions = particleVectors(options.positions, -1, 'addParticles: positions');
+    const n = positions.length / 3;
+    if (n < 1) throw new RangeError('addParticles: positions holds at least one particle (x, y, z each)');
+    let masses: Float32Array;
+    if (options.masses !== undefined) {
+      masses = particleVectors(options.masses, n, 'addParticles: masses', 1);
+      if (!masses.every((m) => m >= 0)) throw new RangeError('addParticles: masses must be finite and at least 0 (as f32)');
+    } else {
+      const mass = options.mass ?? 1;
+      if (!(typeof mass === 'number' && mass >= 0 && Number.isFinite(Math.fround(mass)))) throw new RangeError('addParticles: mass must be finite and at least 0 (as f32)');
+      masses = new Float32Array(n).fill(mass);
+    }
+    checkRadius(options.radius, 'addParticles');
+    checkBodyMaterial({ friction: options.friction }, 'addParticles');
+    const velocities = options.velocities === undefined ? new Float32Array(3 * n) : particleVectors(options.velocities, n, 'addParticles: velocities');
+    const offset = this.takeParticleRun(n);
+    if (offset < 0) return null;
+    const set = new ParticleSet(this, offset, masses, positions, velocities, options.radius, options.friction ?? DEFAULTS.friction);
+    set.written = ++this.writes;
+    this.liveSets.add(set);
+    this.particleWrites.add(set);
+    this.liveVersion++;
+    return set;
+  }
+
+  /** The particle sets in the world. */
+  get particleSets(): ParticleSet[] {
+    return [...this.liveSets];
+  }
+
+  /** First fit among the free runs, else past the top; -1 if none fits. */
+  private takeParticleRun(n: number): number {
+    for (const [k, run] of this.particleFree.entries()) {
+      if (run.count < n) continue;
+      const first = run.first;
+      run.first += n;
+      run.count -= n;
+      if (!run.count) this.particleFree.splice(k, 1);
+      return first;
+    }
+    if (this.particleTop + n > this.maxParticles) return -1;
+    this.particleTop += n;
+    return this.particleTop - n;
+  }
+
+  /** A run back to the free list (merged with its neighbours); a run at the top lowers it. */
+  private freeParticleRun(first: number, count: number): void {
+    const runs = [...this.particleFree, { first, count }].sort((x, y) => x.first - y.first);
+    const merged: { first: number; count: number }[] = [];
+    for (const run of runs) {
+      const last = merged[merged.length - 1];
+      if (last && last.first + last.count === run.first) last.count += run.count;
+      else merged.push({ ...run });
+    }
+    const top = merged[merged.length - 1];
+    if (top && top.first + top.count === this.particleTop) {
+      this.particleTop = top.first;
+      merged.pop();
+    }
+    this.particleFree = merged;
+  }
+
+  /** @internal Throws (naming `what`) unless `i` is a particle of a live set of this World. */
+  checkParticle(set: ParticleSet, i: number, what: string): void {
+    if (!(set instanceof ParticleSet) || set.world !== this) throw new Error(`${what}: the particle set must belong to this World`);
+    if (!set.alive) throw new Error(`${what}: the particle set was removed`);
+    if (!(Number.isInteger(i) && i >= 0 && i < set.count)) throw new RangeError(`${what}: particle ${i} is not one of the set's ${set.count}`);
+  }
+
+  /** @internal ParticleSet.positions / velocities: the last readback that read particles, or as added. */
+  particleState(set: ParticleSet, field: 'positions' | 'velocities'): Float32Array {
+    if (set.frozen) return set.frozen[field].slice();
+    const snapshot = this.particleSnapshot;
+    if (!snapshot || this.particleReadAt < set.written) return set.initial[field].slice();
+    const out = new Float32Array(3 * set.count);
+    const at = field === 'positions' ? B_POS : B_VEL;
+    for (let k = 0; k < set.count; k++) out.set(snapshot.subarray((set.offset + k) * BODY_FLOATS + at, (set.offset + k) * BODY_FLOATS + at + 3), 3 * k);
+    return out;
+  }
+
+  /** @internal ParticleSet.pin / unpin. */
+  pinParticle(set: ParticleSet, i: number, pin: boolean, mass?: number): void {
+    this.assertLive(pin ? 'ParticleSet.pin' : 'ParticleSet.unpin');
+    this.checkParticle(set, i, pin ? 'ParticleSet.pin' : 'ParticleSet.unpin');
+    if (!pin) {
+      if (mass !== undefined && !(typeof mass === 'number' && mass > 0 && Number.isFinite(Math.fround(mass)))) throw new RangeError('ParticleSet.unpin: mass must be finite and above 0 (as f32)');
+      if ((mass ?? set.masses[i]) === 0) throw new RangeError('ParticleSet.unpin: the particle was added with mass 0: give it a mass');
+      if (mass !== undefined) set.masses[i] = mass;
+    }
+    set.pinned[i] = pin ? 1 : 0;
+    // A set not on the GPU yet takes it with its records
+    if (!this.particleWrites.has(set)) this.particleMasses.set(set.offset + i, pin ? 0 : set.masses[i]);
+  }
+
+  /** @internal ParticleSet.remove: its constraints and attachments go, and its slots are emptied at the next flush. */
+  removeParticles(set: ParticleSet): void {
+    this.assertLive('ParticleSet.remove');
+    set.frozen = { positions: this.particleState(set, 'positions'), velocities: this.particleState(set, 'velocities') };
+    const touches = (e: PlacedEnd) => 'set' in e && e.set === set;
+    for (const d of [...this.distances, ...this.pendingDistances]) if (d.ends.some(([a, b]) => touches(a) || touches(b))) d.remove();
+    for (const a of [...this.attachments, ...this.pendingAttachments]) if (a.set === set) a.remove();
+    set.markRemoved();
+    this.liveSets.delete(set);
+    this.particleWrites.delete(set);
+    for (let k = 0; k < set.count; k++) this.particleMasses.delete(set.offset + k);
+    this.particleReleases.push({ first: set.offset, count: set.count, radius: set.radius });
+    this.freeParticleRun(set.offset, set.count);
+    this.liveVersion++;
+  }
+
+  /**
+   * Distance constraints: each pair's ends held `rest` apart (default: as far apart as they are
+   * now), hard or ramped to a stiffness (N/m). Between particles of `set` (pairs of indices, [i, j]
+   * each or flat), or between any ends: particles of any set, points on rigid bodies (body-local
+   * `anchor`) and world points, at least one end of each a particle. A particle tied to a rigid
+   * body like a rope is a distance constraint (or an attachment at the particle), never a ball
+   * joint with an offset on the particle: a particle has no rotation to carry an offset.
+   */
+  addDistanceConstraints(set: ParticleSet, pairs: ArrayLike<number> | readonly (readonly [number, number])[], options: DistanceOptions): DistanceConstraints;
+  addDistanceConstraints(pairs: readonly (readonly [DistanceEnd, DistanceEnd])[], options: DistanceOptions): DistanceConstraints;
+  addDistanceConstraints(first: ParticleSet | readonly (readonly [DistanceEnd, DistanceEnd])[], second: ArrayLike<number> | readonly (readonly [number, number])[] | DistanceOptions, third?: DistanceOptions): DistanceConstraints {
+    const what = 'addDistanceConstraints';
+    this.assertLive(what);
+    if (!this.maxParticles) throw new Error(`World.${what}: this World has no particle region: create it with maxParticles`);
+    let pairs: readonly (readonly [DistanceEnd, DistanceEnd])[];
+    let options: DistanceOptions | undefined;
+    if (first instanceof ParticleSet) {
+      const set = first;
+      const list = second as ArrayLike<number> | readonly (readonly [number, number])[];
+      const flat: number[] = [];
+      if (list == null || typeof list.length !== 'number') throw new TypeError(`${what}: pairs are particle indices, [i, j] each or flat`);
+      for (let k = 0; k < list.length; k++) {
+        const item = list[k];
+        if (typeof item === 'number') flat.push(item);
+        else if (Array.isArray(item) && item.length === 2) flat.push(item[0], item[1]);
+        else throw new TypeError(`${what}: pairs are particle indices, [i, j] each or flat`);
+      }
+      if (flat.length % 2) throw new TypeError(`${what}: flat pairs hold two indices each`);
+      pairs = Array.from({ length: flat.length / 2 }, (_, k) => [{ set, index: flat[2 * k] }, { set, index: flat[2 * k + 1] }] as const);
+      options = third;
+    } else {
+      pairs = first;
+      options = second as DistanceOptions;
+    }
+    if (!Array.isArray(pairs) || !pairs.length) throw new RangeError(`${what}: at least one pair`);
+    const stiffness = constraintStiffness(options?.stiffness, what, false);
+    const ends = pairs.map((pair, k): [PlacedEnd, PlacedEnd] => {
+      if (!Array.isArray(pair) || pair.length !== 2) throw new TypeError(`${what}: pair ${k} has two ends`);
+      const [a, b] = [this.distanceEnd(pair[0], what), this.distanceEnd(pair[1], what)];
+      if (!('set' in a) && !('set' in b)) throw new Error(`${what}: pair ${k}: at least one end is a particle (bodies have joints and springs)`);
+      if ('set' in a && 'set' in b && a.set === b.set && a.index === b.index) throw new Error(`${what}: pair ${k}: a particle to itself`);
+      if ('body' in a && 'body' in b) throw new Error(`${what}: pair ${k}: at least one end is a particle`);
+      return [a, b];
+    });
+    const rest = new Float32Array(ends.length);
+    const given = options!.rest;
+    for (let k = 0; k < ends.length; k++) {
+      const r = given === undefined ? distanceBetween(this.endPosition(ends[k][0]), this.endPosition(ends[k][1])) : typeof given === 'number' ? given : given.length === ends.length ? given[k] : NaN;
+      if (!(r >= 0 && Number.isFinite(Math.fround(r)))) throw new RangeError(`${what}: rest is a finite length of at least 0 (one, or one per pair)`);
+      rest[k] = r;
+    }
+    const constraints = new DistanceConstraints(this, ends, stiffness, rest);
+    this.pendingDistances.push(constraints);
+    return constraints;
+  }
+
+  /** An end checked and copied. */
+  private distanceEnd(end: DistanceEnd, what: string): PlacedEnd {
+    if (end === null || typeof end !== 'object') throw new TypeError(`${what}: an end is { set, index }, { body, anchor? } or { point }`);
+    if ('set' in end) {
+      this.checkParticle(end.set, end.index, what);
+      return { set: end.set, index: end.index };
+    }
+    if ('body' in end) {
+      if (!(end.body instanceof Body)) throw new TypeError(`${what}: an end's body is a Body`);
+      assertOwner(this, end.body);
+      if (!end.body.alive) throw new Error(`${what}: the body was removed`);
+      return { body: end.body, anchor: worldAnchor(end.anchor ?? [0, 0, 0], `${what}: anchor`) };
+    }
+    if ('point' in end) return { point: worldAnchor(end.point, `${what}: point`) };
+    throw new TypeError(`${what}: an end is { set, index }, { body, anchor? } or { point }`);
+  }
+
+  /** Where an end is now, as the World knows it (authored or last read back). */
+  private endPosition(end: PlacedEnd): Vec3 {
+    if ('point' in end) return end.point;
+    if ('body' in end) {
+      const p = end.body.position;
+      const r = rotate(end.body.rotation, end.anchor);
+      return [p[0] + r[0], p[1] + r[1], p[2] + r[2]];
+    }
+    const p = this.particleState(end.set, 'positions');
+    return [p[3 * end.index], p[3 * end.index + 1], p[3 * end.index + 2]];
+  }
+
+  /** @internal DistanceConstraints.setEnabled. */
+  enableDistances(constraints: DistanceConstraints, on: boolean): void {
+    this.assertLive('DistanceConstraints.setEnabled');
+    if (!constraints.holding || constraints.world !== this) throw new Error('DistanceConstraints.setEnabled: they were removed');
+    constraints.setOn(on);
+    if (constraints.slots.length) this.solver.setDistanceStiffness(constraints.slots, on ? stiffnessValue(constraints.stiffness) : 0);
+  }
+
+  /** @internal DistanceConstraints.remove. */
+  removeDistances(constraints: DistanceConstraints): void {
+    this.assertLive('DistanceConstraints.remove');
+    constraints.markRemoved();
+    this.pendingDistances = this.pendingDistances.filter((d) => d !== constraints);
+    if (this.distances.delete(constraints)) this.solver.releaseJoints(constraints.slots);
+  }
+
+  /**
+   * Hold particle `index` of `set` to a target (it follows the target's pose), a rigid body (a ball
+   * joint at the particle), or a point in the world, at `local` in that frame (default: where the
+   * particle is now), hard (default) or ramped to a stiffness (N/m). A hard attachment to a moving
+   * target trails it slightly (about a centimetre at π m/s; DEFORMABLES_DESIGN §4).
+   */
+  attach(set: ParticleSet, index: number, to: Target | Body | Vec3, options: AttachOptions = {}): Attachment {
+    const what = 'attach';
+    this.assertLive(what);
+    this.checkParticle(set, index, what);
+    const stiffness = constraintStiffness(options.stiffness ?? 'hard', what, true);
+    const p = this.endPosition({ set, index });
+    let local: Vec3;
+    let handle: Target | Body | null = null;
+    if (to instanceof Target) {
+      if (to.world !== this || !to.alive) throw new Error(`${what}: the target must be a live target of this World`);
+      handle = to;
+      // Relative to where the target is before this frame's motion: that motion then carries the particle
+      const { position: x, rotation: q } = to.stepped;
+      local = options.local !== undefined ? worldAnchor(options.local, `${what}: local`) : rotate([-q[0], -q[1], -q[2], q[3]], [p[0] - x[0], p[1] - x[1], p[2] - x[2]]);
+    } else if (to instanceof Body) {
+      assertOwner(this, to);
+      if (!to.alive) throw new Error(`${what}: the body was removed`);
+      handle = to;
+      const x = to.position;
+      const q = to.rotation;
+      local = options.local !== undefined ? worldAnchor(options.local, `${what}: local`) : rotate([-q[0], -q[1], -q[2], q[3]], [p[0] - x[0], p[1] - x[1], p[2] - x[2]]);
+    } else {
+      if (options.local !== undefined) throw new TypeError(`${what}: a world point takes no local (the point is the anchor)`);
+      local = worldAnchor(to, `${what}: point`);
+    }
+    const attachment = new Attachment(this, set, index, handle, local, stiffness);
+    if (handle instanceof Target) handle.attachments.add(attachment);
+    this.pendingAttachments.push(attachment);
+    return attachment;
+  }
+
+  /** @internal Attachment.remove: its slot (and its target link) released. */
+  removeAttachment(attachment: Attachment): void {
+    this.assertLive('Attachment.remove');
+    attachment.markRemoved();
+    this.pendingAttachments = this.pendingAttachments.filter((a) => a !== attachment);
+    if (attachment.to instanceof Target) attachment.to.attachments.delete(attachment);
+    if (this.attachments.delete(attachment)) this.solver.releaseJoints([attachment.slot]);
+  }
+
+  /**
+   * A kinematic target at `pose` (rotation default none): set it once per frame (Target.set) and
+   * what it drives (Target.drive) and holds (attach) follows it through the frame's steps, with no
+   * readback. Null when every target record (maxTargets) is in use.
+   */
+  addTarget(pose: TargetPose): Target | null {
+    this.assertLive('addTarget');
+    if (!this.maxTargets) throw new Error('World.addTarget: this World has no kinematic targets: create it with maxTargets');
+    const checked = targetPose(pose, 'addTarget');
+    const index = this.targetFree.length ? this.targetFree.pop()! : this.targetTop < this.maxTargets ? this.targetTop++ : -1;
+    if (index < 0) return null;
+    const target = new Target(this, index, checked);
+    this.targetSet.add(target);
+    // Placed by a jump (a reused record must not move from its last occupant's pose), apart from a
+    // set before the next step, which moves from here
+    this.targetPlacements.set(target, [...checked.position, ...checked.rotation]);
+    return target;
+  }
+
+  /** The kinematic targets in the world. */
+  get targets(): Target[] {
+    return [...this.targetSet];
+  }
+
+  private checkTarget(target: Target, what: string): void {
+    if (!(target instanceof Target) || target.world !== this) throw new Error(`${what}: the target must belong to this World`);
+    if (!target.alive) throw new Error(`${what}: the target was removed`);
+  }
+
+  /** @internal Target.set: written before the next step (the last set before it wins; a teleport stays one). */
+  setTarget(target: Target, pose: TargetPose, teleport: boolean): void {
+    this.assertLive('Target.set');
+    this.checkTarget(target, 'Target.set');
+    target.pose = targetPose(pose, 'Target.set');
+    this.targetWrites.set(target, (this.targetWrites.get(target) ?? false) || teleport);
+  }
+
+  /** @internal Target.drive. */
+  driveBody(target: Target, body: Body, offset: { position?: Vec3; rotation?: Quat }): void {
+    this.assertLive('Target.drive');
+    this.checkTarget(target, 'Target.drive');
+    if (!(body instanceof Body)) throw new TypeError('Target.drive: drives a Body');
+    assertOwner(this, body);
+    if (!body.alive) throw new Error('Target.drive: the body was removed');
+    if (!body.fixed) throw new Error('Target.drive: a target drives a fixed body (Body.setFixed(true) first)');
+    if (this.drivers.has(body)) throw new Error('Target.drive: the body is already driven by a target: release it first');
+    if (offset === null || typeof offset !== 'object') throw new TypeError('Target.drive: offset is { position?, rotation? }');
+    const pose = targetPose({ position: offset.position ?? [0, 0, 0], rotation: offset.rotation }, 'Target.drive: offset');
+    // A target takes over from moveTo
+    this.moves.delete(body);
+    this.sliding.delete(body);
+    body.target = null;
+    target.drives.set(body, pose);
+    this.drivers.set(body, target);
+    this.pendingDrives.add(body);
+  }
+
+  /** @internal Target.release. */
+  releaseBody(target: Target, body: Body): void {
+    this.assertLive('Target.release');
+    this.checkTarget(target, 'Target.release');
+    if (this.drivers.get(body) !== target) throw new Error('Target.release: the body is not driven by this target');
+    this.unlinkBody(body);
+  }
+
+  /** A body's drive dropped: unlinked in the solver (velocity zeroed) if it was linked. */
+  private unlinkBody(body: Body): void {
+    const target = this.drivers.get(body)!;
+    target.drives.delete(body);
+    this.drivers.delete(body);
+    if (this.pendingDrives.delete(body)) return;
+    if (!this.destroyed && !this.gpuError) this.solver.unlinkTarget({ body: body.index });
+  }
+
+  /** @internal Target.remove. */
+  removeTarget(target: Target): void {
+    this.assertLive('Target.remove');
+    for (const a of [...target.attachments]) a.remove();
+    for (const body of target.driven) this.unlinkBody(body);
+    this.targetWrites.delete(target);
+    this.targetPlacements.delete(target);
+    this.framed.delete(target);
+    this.settle.delete(target);
+    target.markRemoved();
+    this.targetSet.delete(target);
+    this.targetFree.push(target.index);
+  }
+
+  /** A target that drives a body moves this frame (a step reusing manifolds would not see the body arrive). */
+  private drivenMoving(): boolean {
+    if (!this.drivers.size) return false;
+    for (const t of [...this.targetWrites.keys(), ...this.targetPlacements.keys(), ...this.framed]) if (t.drives.size) return true;
+    return false;
+  }
+
+  /** The targets set since the last step, and those that moved in the last frame held still (their previous pose made their pose). */
+  private writeTargetPoses(): void {
+    if (!this.maxTargets) return;
+    const pose = (t: Target) => [...t.pose.position, ...t.pose.rotation];
+    for (const t of this.settle) if (!this.targetWrites.has(t)) this.solver.writeTargets(t.index, pose(t));
+    this.settle.clear();
+    for (const [t, placed] of this.targetPlacements) this.solver.writeTargets(t.index, placed, { teleport: true });
+    this.targetPlacements.clear();
+    for (const [t, teleport] of this.targetWrites) {
+      this.solver.writeTargets(t.index, pose(t), { teleport });
+      // Attachments made from now on start from there (those placed in this step's flush started before it)
+      t.stepped = t.pose;
+      this.framed.add(t);
+    }
+    this.targetWrites.clear();
+  }
+
+  /** Particle records, region count, masses, distance constraints and attachments, into the solver. */
+  private flushParticles(): void {
+    for (const { first, count, radius } of this.particleReleases) this.solver.releaseParticleSlots(first, count, radius);
+    this.particleReleases = [];
+    for (const set of this.particleWrites) {
+      const particles = Array.from({ length: set.count }, (_, k) => new Particle(this.scratch, set.pinned[k] ? 0 : set.masses[k], set.radius, set.initial.positions.subarray(3 * k, 3 * k + 3), set.pinned[k] ? [0, 0, 0] : set.initial.velocities.subarray(3 * k, 3 * k + 3), set.friction));
+      this.scratch.bodies.length = 0;
+      this.solver.writeParticleSlots(set.offset, particles);
+    }
+    this.particleWrites.clear();
+    this.solver.setParticleCount(this.particleTop);
+    for (const [k, mass] of this.particleMasses) this.solver.setParticleMass(k, mass);
+    this.particleMasses.clear();
+    const slot = (set: ParticleSet, i: number) => this.solver.particleBase + set.offset + i;
+    if (this.pendingDistances.length) {
+      const pending = this.pendingDistances;
+      this.pendingDistances = [];
+      for (const d of pending) {
+        const specs = d.ends.map(([x, y], k) => {
+          // The world end first (a = -1), else as given
+          const [a, b] = 'point' in y ? [y, x] : [x, y];
+          const index = (e: PlacedEnd) => ('point' in e ? -1 : 'body' in e ? e.body.index : slot(e.set, e.index));
+          const anchor = (e: PlacedEnd) => ('point' in e ? e.point : 'body' in e ? e.anchor : [0, 0, 0]);
+          return { a: index(a), b: index(b), rA: anchor(a), rB: anchor(b), stiffness: stiffnessValue(d.stiffness), rest: d.rest[k] };
+        });
+        d.slots = this.solver.appendDistances(specs);
+        this.distances.add(d);
+        if (!d.enabled) this.solver.setDistanceStiffness(d.slots, 0);
+      }
+    }
+    if (this.pendingAttachments.length) {
+      const pending = this.pendingAttachments;
+      this.pendingAttachments = [];
+      const slots = this.solver.appendParticleJoints(pending.map((a) => {
+        const to = a.to;
+        // A target's anchor starts where its record is as the step starts (the pass moves it from then on)
+        const rA = to instanceof Target ? transformPoint(to.stepped, a.local) : a.local;
+        return { a: to instanceof Body ? to.index : -1, b: slot(a.set, a.index), rA, stiffness: stiffnessValue(a.stiffness) };
+      }));
+      pending.forEach((a, k) => {
+        a.slot = slots[k];
+        this.attachments.add(a);
+        if (a.to instanceof Target) this.solver.linkTarget(a.to.index, { joint: a.slot }, { position: a.local });
+      });
+    }
+  }
+
+  /** The particle region's records into the particle snapshot. */
+  private async readParticleRegion(writes: number): Promise<void> {
+    const data = await this.solver.readParticles();
+    if (this.destroyed) return;
+    this.particleSnapshot ??= new Float32Array(this.maxParticles * BODY_FLOATS);
+    this.particleSnapshot.set(data);
+    this.particleReadAt = writes;
+  }
+
+  /** Slots the contact watch covers: every slot a pair can name (the particle region's too, whose words stay 0: never reported). */
+  private get watchSlots(): number {
+    return this.maxParticles > 0 ? this.solver.bodyCapacity : this.maxBodies;
+  }
+
   // --- Stepping ----------------------------------------------------------------------------------
 
   /** Steps taken so far. */
@@ -1703,9 +2252,13 @@ export class World {
     this.owed += checkDelta(seconds);
     // How many steps this call runs: fixed bodies moved with moveTo slide over all of them
     this.stepsThisUpdate = Math.max(1, Math.min(this.maxSubsteps, Math.floor(this.owed / this.dt)));
+    // With targets, step k of the n this call runs ends (k + 1) / n through the frame (the same arithmetic as the loop counts them)
+    let steps = 0;
+    if (this.maxTargets > 0) for (let owed = this.owed; owed >= this.dt && steps < this.maxSubsteps; owed -= this.dt) steps++;
     let n = 0;
     while (this.owed >= this.dt && n < this.maxSubsteps) {
-      this.step();
+      if (this.maxTargets > 0) this.step({ targetFraction: Math.min(1, (n + 1) / steps) });
+      else this.step();
       this.owed -= this.dt;
       n++;
     }
@@ -1721,11 +2274,17 @@ export class World {
   step(options: StepOptions = {}): void {
     this.assertLive('step');
     this.assertSdfReady();
-    const movingKinematics = [...this.moves, ...this.sliding.keys()].some(body => body.enabled);
+    const movingKinematics = [...this.moves, ...this.sliding.keys()].some(body => body.enabled) || this.drivenMoving();
     this.flush();
+    this.writeTargetPoses();
     this.slide();
     this.push();
-    this.solver.step(movingKinematics ? {} : options);
+    this.solver.step(movingKinematics ? (this.maxTargets > 0 ? { targetFraction: options.targetFraction } : {}) : options);
+    // A step ending the frame: the targets moved in it hold still from the next step unless set again
+    if (this.maxTargets > 0 && (options.targetFraction ?? 1) === 1) {
+      for (const t of this.framed) this.settle.add(t);
+      this.framed.clear();
+    }
     for (const body of this.coldBodies) if (body.enabled) {
       this.solver.lifecycle[body.index] = 0;
       this.coldBodies.delete(body);
@@ -1780,7 +2339,7 @@ export class World {
     const old = this.contactWatch!;
     const pairs = this.contactGrowTo;
     this.contactGrowTo = 0;
-    const next = new ContactWatch(this.device, this.solver.bodyBuffer, this.maxBodies, pairs, this.contactOptions.events);
+    const next = new ContactWatch(this.device, this.solver.bodyBuffer, this.watchSlots, pairs, this.contactOptions.events);
     const bodies = this.bodies;
     next.setWatched(bodies.map(b => b.index), bodies.map(b => b.id), bodies.map(b => b.reportContacts));
     this.retiredWatch = old;
@@ -1813,6 +2372,7 @@ export class World {
   /** @internal Body.moveTo on a fixed body. */
   move(body: Body, position: Vec3, rotation?: Quat): void {
     assertOwner(this, body);
+    if (this.drivers.has(body)) throw new Error('Body.moveTo: this body is driven by a target (Target.drive): release it first');
     body.target = { position, rotation };
     this.moves.add(body);
   }
@@ -1907,7 +2467,7 @@ export class World {
         else if (b) this.reporting.delete(b);
       }
       const creating = !this.contactWatch && this.reporting.size > 0;
-      if (creating) this.contactWatch = new ContactWatch(this.device, this.solver.bodyBuffer, this.maxBodies, this.contactOptions.pairs, this.contactOptions.events);
+      if (creating) this.contactWatch = new ContactWatch(this.device, this.solver.bodyBuffer, this.watchSlots, this.contactOptions.pairs, this.contactOptions.events);
       if (this.contactWatch) {
         // Every partner needs an ID, including bodies that do not themselves report.
         const indices = creating ? this.bodies.map(b => b.index) : list;
@@ -1994,6 +2554,14 @@ export class World {
       if (this.worldJoints.has(joint)) this.solver.setWorldAnchor(joint.slot, point);
     }
     this.worldRetargets.clear();
+    if (this.maxParticles > 0) this.flushParticles();
+    for (const body of this.pendingDrives) {
+      // (Linked once fixed: a target drives a fixed body)
+      const target = this.drivers.get(body)!;
+      if (!body.alive || !body.fixed) continue;
+      this.solver.linkTarget(target.index, { body: body.index }, target.drives.get(body));
+      this.pendingDrives.delete(body);
+    }
   }
 
   /**
@@ -2140,8 +2708,9 @@ export class World {
     const retired = this.retiredWatch;
     const identities = watch || retired ? this.retiredBodies.snapshot(this.bodies) : null;
     this.reading = (async () => {
-      const [, joints, before, now] = await Promise.all([
+      const [, , joints, before, now] = await Promise.all([
         this.readBodies(bodies, writes),
+        bodies || this.particleTop === 0 ? undefined : this.readParticleRegion(writes),
         watched ? this.solver.readJoints() : Promise.resolve(null),
         // A replaced watch's last events come before the new one's
         retired?.read() ?? Promise.resolve(null),
@@ -2291,6 +2860,12 @@ export class World {
     this.pendingWorldJoints = [];
     this.worldJoints.clear();
     this.worldRetargets.clear();
+    this.pendingDistances = [];
+    this.pendingAttachments = [];
+    this.particleWrites.clear();
+    this.targetWrites.clear();
+    this.targetPlacements.clear();
+    this.pendingDrives.clear();
     for (const reservation of [...this.reservations]) this.releaseReservation(reservation);
     this.hullPins.clear();
     this.pusher.destroy();

@@ -269,6 +269,12 @@ export const ENTRIES: Entry[] = [
     thumbAlt: 'A small box pyramid with spheres falling and rocks on the ground',
   },
   {
+    id: 'particle-sheet', title: 'Particle sheet', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
+    description: 'Particles on distance constraints: a sheet pinned at one corner and held at another to a circling kinematic target, draped over rigid shapes.',
+    href: './particle-sheet.html', source: 'examples/particle-sheet.ts', thumb: 'particle-sheet.svg', thumbKind: 'illustration',
+    thumbAlt: 'A grid of particles draped over a sphere, one corner on a circling marker',
+  },
+  {
     id: 'body-lifecycle', title: 'Body lifecycle', group: 'library', kind: 'headless', engines: ['avbd'], requires: 'webgpu',
     description: 'Enable, disable, reset and remove bodies, and watch a freed slot get reused. Prints the result; nothing is drawn.',
     href: './body-lifecycle.html', source: 'examples/body-lifecycle.ts', thumb: 'body-lifecycle.svg', thumbKind: 'illustration',

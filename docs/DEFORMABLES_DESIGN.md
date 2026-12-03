@@ -674,6 +674,33 @@ Details: [SCENE_SPEC](SCENE_SPEC.md#version-2-particles-elements-materials-targe
   does not bump. Generation rules are unchanged; the targets buffer is fixed-size and is never
   replaced.
 
+*Correction, 2026-12-03 (D1-7, as built; [API](API.md#particles-distance-constraints-and-targets-d1-7-2026-12-03-ste-3654)):*
+- `addParticles` takes `masses` or a `mass` for each (default 1 kg), not a density: a particle's
+  radius is its collision size, not its volume, so a density would not say what it weighs. It
+  also takes `velocities`, and returns null (as `addBox` does) when no run of free slots in the
+  region holds the set. `ParticleSet` has `pin`/`unpin` (mass 0 and back), `remove`, `slot(i)`
+  and `positions`/`velocities` from the last readback.
+- `addDistanceConstraints` has a second form for ends that are not all in one set: pairs of
+  `{ set, index }`, `{ body, anchor? }` (body-local) or `{ point }` (world), at least one a particle.
+  It takes `rest` (default: the ends' distance as the World knows them) and returns a handle with
+  `setEnabled` and `remove`. A particle tied to a rigid body is a distance constraint (or an
+  attachment at the particle), never a ball joint with an offset on the particle.
+- `attach(set, index, target | body | worldPoint, { local?, stiffness? })`: a world point too;
+  `local` defaults to where the particle is in that frame now (a target's frame as its last step
+  left it, so a pose set this frame then carries it), and `stiffness` to hard.
+- `addTarget` returns null when every record is in use; `Target` also has `release(body)`,
+  `remove()` and `set(pose, { teleport })`. `drive` needs a fixed body, a body has one target, and
+  a driven body refuses `moveTo`.
+- `World.create` refuses `maxParticles` or `maxTargets` with fixed storage, and a World with either
+  refuses `enableSdfCollisions` (for targets alone this is caution: untested, not known broken).
+- The solver gains `GpuSolverOptions.distanceElements` (compile the distance code for elements on
+  rigid bodies whatever the reference holds), since a World's solver starts from an empty
+  reference; and host methods that write particle slots, distance records and particle ball
+  joints at run time. No WGSL or stage contract changed.
+- `ParticleMesh` draws instanced spheres (or a given geometry) sized by each particle's diameter;
+  no cloth mesh. `three-avbd/advanced` needed no new names: D1-3 to D1-6 exported what the public
+  types use.
+
 ## 10. Migration as small PRs
 
 Each PR runs `pnpm check`. PRs that change encoding for rigid scenes rerun the solver-split bench
@@ -834,6 +861,33 @@ cloth mass, stiffness or box density tried; the rim fixed it (0 below the sheet 
 was seen passing through vertex-only contact with a 0.2 m box on a 5 cm lattice. Not in the numbers:
 particle-particle contact does not exist, so these are not self-colliding cloth; wind and damping
 are absent; no M1 or GTX 1080.
+
+D1-7 is implemented (STE-3654), 2026-12-03: the public `World` API of §9 with the corrections
+above (`maxParticles`, `maxTargets`, `addParticles`, `addDistanceConstraints`, `attach`,
+`addTarget`, `Target.set`/`drive`; handles in `src/lib/particles.ts`), `ParticleMesh`, and the
+`particle-sheet` example (`examples/particle-sheet.ts`, its scene in `particle-sheet-scene.ts`).
+Host-side only: no WGSL or stage contract changed. A World made without the two options makes,
+writes, compiles and dispatches what `main` did (fake-device fingerprints of an adaptive and a
+fixed-storage scenario taken at `b42e0d5`, `tests/world-particles.test.ts`). `World.update` passes
+`targetFraction = (k + 1)/n` to each of its n steps; a target placed or reused is written as a
+jump before any set of the same step, and an attachment's anchor starts where its target's record
+is as the step starts (built first from the pose last set, a hard attachment started 5 cm off at
+π m/s and took seconds to recover). Contact events: the World's watch covers the whole body
+buffer in a particle World and particle slots stay unwatched, so particle contacts are never
+reported (the D1-5 note's extension). Measured on the M4 Max through `World` only
+(`tests-gpu/world-particles.gpu.test.ts`): the alternating hanging chain within 7.3e-5
+(relative) of analytic; the hard chain's largest length error 2.49e-2, 5.8e-3 in the last 5 s;
+a particle on a dynamic box read back with it 4.04e-2 m above its top (radius 0.05 less the
+margin), and sliding at μg within 9.2e-4; a 4 × 4 hard sheet hanging from a target on a 0.5 m
+circle at π m/s trails by 1.14 cm at 2 steps a frame and 0.66 cm at 4; `drive` and `moveTo` push a
+box to the same x = 0.9910 m (2.3e-6 apart); a 0.5 m teleport peaks at 0.72 m/s (an ordinary set:
+59.7 m/s) and is within 1.5 mm after 5 s; slots reused after a set with constraints, attachments
+and a target link fall freely within 5.5e-5 m; the example's 14 × 14 sheet runs 600 steps finite,
+its attached corner within 0.68 cm of the target, structural stretch below 3.9%, at most 1.2 cm
+past resting contact on the sphere and the block. The example page was not viewed in a browser
+(typecheck, build and the GPU scene test only). Not done: a cloth surface mesh, particle contact
+events, raycasts against particles, `world.load(spec)`, fixed-storage particles, and frame times
+on the M1 and GTX 1080 (D1-8).
 
 The D3 prerequisite (four-endpoint topology and adjacency sizing, §3.2) is a separate PR before
 the first triangle element, guarded by the bit-exact pending-colour tests.

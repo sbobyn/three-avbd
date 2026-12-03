@@ -43,6 +43,7 @@ export default defineConfig({
         exampleSdfGear: 'examples/sdf-gear.html',
         exampleSdfHollow: 'examples/sdf-hollow.html',
         exampleSdfFromMesh: 'examples/sdf-from-mesh.html',
+        exampleParticleSheet: 'examples/particle-sheet.html',
       },
     },
   },

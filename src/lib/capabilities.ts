@@ -31,10 +31,18 @@ export interface WorldCapabilities extends DeviceCapabilities {
   readonly gravityScale: boolean;
   /** Body damping on built-in solve shaders, independent of the collision backend (as gravityScale). */
   readonly damping: boolean;
+  /**
+   * Particles, distance constraints and attachments (World.addParticles): a World made with
+   * maxParticles, on adaptive storage, built-in shaders and the standard backend (particles
+   * collide through the built-in narrowphase only; fixed storage, custom shaders and SDF refuse them).
+   */
+  readonly particles: boolean;
+  /** Kinematic targets (World.addTarget): a World made with maxTargets, on adaptive storage and built-in shaders, outside SDF. */
+  readonly targets: boolean;
 }
 
 /** @internal Pure backend decision, also used for CPU limit-boundary tests. */
-export function worldCapabilities(device: DeviceCapabilities, backend: WorldCapabilities['backend'], hulls: boolean, customShaders = false, fixedStorage = false, bodyAux = !customShaders, nativeSensors = !customShaders): Readonly<WorldCapabilities> {
+export function worldCapabilities(device: DeviceCapabilities, backend: WorldCapabilities['backend'], hulls: boolean, customShaders = false, fixedStorage = false, bodyAux = !customShaders, nativeSensors = !customShaders, particles = false, targets = false): Readonly<WorldCapabilities> {
   return Object.freeze({ ...device, backend,
     bodyActivation: backend === 'standard' && !customShaders, bodyReset: backend === 'standard' && !customShaders,
     bodyPooling: fixedStorage && backend === 'standard' && !customShaders, nativeSleeping: false, lifecycleAbi: 1,
@@ -43,6 +51,8 @@ export function worldCapabilities(device: DeviceCapabilities, backend: WorldCapa
     capsules: false, compounds: false, sensors: backend === 'standard' && !customShaders && nativeSensors,
     gravityScale: !customShaders && bodyAux,
     damping: !customShaders && bodyAux,
+    particles: particles && backend === 'standard' && !customShaders && !fixedStorage,
+    targets: targets && backend === 'standard' && !customShaders && !fixedStorage,
   });
 }
 
