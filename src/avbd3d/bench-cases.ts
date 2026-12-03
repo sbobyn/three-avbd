@@ -5,16 +5,18 @@
 
 import { compare } from '../avbd2d/gpu/timing.ts';
 import { boxColumns, boxPile, brickGables, brickRing, chainMail, jointedDrop, wallSmash } from './bench-scenes.ts';
+import { B_POS, B_VEL, BODY_FLOATS } from './gpu/layout.ts';
 import { GpuSolver3D, PHASES, type StepProfile } from './gpu/solver.ts';
-import { Joint } from './ref/forces.ts';
+import { DistanceConstraint, Joint } from './ref/forces.ts';
 import { Solver } from './ref/solver.ts';
 
 /**
  * small: runs anywhere, quick. paper: the paper's 110k brick ring (Fig. 1) and a stand-in for
  * its jointed scene (Fig. 14). large: its 510k field of brick walls (Fig. 3).
  * steady: settled scenes the development notes track (docs/FINDINGS.md).
+ * deformable: particle and distance-element cases (bench-deformables.ts), run by name only.
  */
-export type Tier = 'small' | 'paper' | 'large' | 'steady';
+export type Tier = 'small' | 'paper' | 'large' | 'steady' | 'deformable';
 
 /** What the paper reports for a scene one of ours stands in for (RTX 4090). */
 export interface PaperScene {
@@ -68,6 +70,11 @@ export interface BenchCase {
   lead: number;
   /** The paper's scene this one stands in for, if any. */
   paper?: PaperScene;
+  /**
+   * Guard for a case that can go unstable: after timing, every body and particle position must be
+   * finite and within this distance of the origin (m), else the row carries an error.
+   */
+  bound?: number;
 }
 
 export const BENCH_CASES: BenchCase[] = [
@@ -94,12 +101,17 @@ export const BENCH_CASES: BenchCase[] = [
 export interface BenchResult {
   scene: string;
   iterations: number;
+  /** Rigid bodies (a particle is not one). */
   bodies: number;
   joints: number;
   contacts: number;
   colors: number;
   clashes: number;
   overflow: number;
+  /** Particles, distance elements and contacts with a particle, only in a case that has particles. */
+  particles?: number;
+  elements?: number;
+  particleContacts?: number;
   /** Wall time per step with the queue kept busy: what a frame costs. */
   wallMs: number;
   /** Median GPU time per phase over isolated steps (timestamp queries), if supported. */
@@ -127,6 +139,23 @@ export interface BenchReport {
 
 export const paperText = (p: PaperScene): string => `${p.totalMs} ms${p.solveMs ? ` (${p.solveMs} solve)` : ''}`;
 
+/** Why a body or particle record in these arrays is not a sane state (non-finite, or past `bound` from the origin), if one is not. */
+function unstable(records: Float32Array[], bound: number): string | null {
+  for (const r of records) {
+    for (let i = 0; i < r.length; i += BODY_FLOATS) {
+      for (const o of [B_POS, B_VEL]) {
+        for (let k = o; k < o + 3; k++) {
+          if (!Number.isFinite(r[i + k])) return `unstable: non-finite ${o === B_POS ? 'position' : 'velocity'} in a record`;
+        }
+      }
+      for (let k = B_POS; k < B_POS + 3; k++) {
+        if (Math.abs(r[i + k]) > bound) return `unstable: a position reached ${r[i + k].toFixed(1)} m (bound ${bound} m)`;
+      }
+    }
+  }
+  return null;
+}
+
 const yieldToEventLoop = () => new Promise((r) => setTimeout(r, 0));
 
 /** Build a case, run its lead-in, then time it: wall time per step and GPU time per phase. */
@@ -137,10 +166,11 @@ export async function measureCase(device: GPUDevice, c: BenchCase, log: (text: s
   const ref = new Solver();
   c.build(ref);
   ref.iterations = c.iterations;
+  const particles = ref.bodies.filter((b) => b.particle).length;
   const result: BenchResult = {
     scene: c.name,
     iterations: c.iterations,
-    bodies: ref.bodies.length,
+    bodies: ref.bodies.length - particles,
     joints: ref.forces.filter((f) => f instanceof Joint).length,
     contacts: 0,
     colors: 0,
@@ -152,6 +182,10 @@ export async function measureCase(device: GPUDevice, c: BenchCase, log: (text: s
     gpuBytes: 0,
     paper: c.paper && paperText(c.paper),
   };
+  if (particles) {
+    result.particles = particles;
+    result.elements = ref.forces.filter((f) => f instanceof DistanceConstraint).length;
+  }
   // Count the solver's buffer bytes: wrap createBuffer for the duration of the case
   const createBuffer = device.createBuffer;
   let live = 0;
@@ -173,7 +207,8 @@ export async function measureCase(device: GPUDevice, c: BenchCase, log: (text: s
   device.pushErrorScope('validation');
   let gpu: GpuSolver3D | null = null;
   try {
-    gpu = new GpuSolver3D(device, ref, { bodyCapacity: ref.bodies.length + 16 });
+    // With particles the solver sizes the body buffer (a particle region above the rigid slots)
+    gpu = new GpuSolver3D(device, ref, particles ? { maxParticles: particles } : { bodyCapacity: ref.bodies.length + 16 });
     const solver = gpu;
     result.buildMs = performance.now() - t0;
     log(`${c.name}: ${c.lead} lead-in steps…`);
@@ -195,6 +230,11 @@ export async function measureCase(device: GPUDevice, c: BenchCase, log: (text: s
     if (profiles.length) result.gpu = Object.fromEntries(['total', ...PHASES].map((k) => [k, median(k as keyof StepProfile)])) as StepProfile;
     const counters = await solver.readCounters();
     Object.assign(result, { contacts: counters.contacts, colors: counters.colors, clashes: counters.clashes, overflow: counters.overflow });
+    if (particles) result.particleContacts = (await solver.readContactList()).filter((k) => k.a >= solver.particleBase).length;
+    if (c.bound !== undefined) {
+      const bad = unstable([await solver.readBodies(), particles ? await solver.readParticles() : new Float32Array(0)], c.bound);
+      if (bad) errors.push(bad);
+    }
   } catch (e) {
     errors.push(e instanceof Error ? e.message : String(e));
   }
