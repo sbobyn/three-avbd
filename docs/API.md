@@ -64,7 +64,9 @@ flowchart TD
   [solver split](SOLVER_SPLIT.md#6-migration-as-small-prs)) every buffer the solver makes is a
   row of [`buffer-descriptor.ts`](../src/avbd3d/gpu/buffer-descriptor.ts) (label, record fields,
   one size formula, usage, ping-pong, growth, stage access, stability), and both the solver's
-  allocations and [`storage-budget.ts`](../src/avbd3d/gpu/storage-budget.ts) size from it. Custom `advanced` users must honor that ABI and ownership
+  allocations and [`storage-budget.ts`](../src/avbd3d/gpu/storage-budget.ts) size from it.
+  `GpuSolver3D.buffers()` (PR 2) hands out the live stable buffers with a `generation`; the
+  table, records, flag and key bits and the live-view type are exported from `advanced`. Custom `advanced` users must honor that ABI and ownership
   contract. Device capability validation lives in [`capabilities.ts`](../src/lib/capabilities.ts);
   optional timestamp/subgroup features cannot become mandatory. GPU buffers use finite
   sentinels, not infinity.
@@ -118,7 +120,8 @@ flowchart TD
 - **Solve stage as a seam.** When `gpu/solver.ts` is split, collision and topology produce the
   contact and constraint buffers and the solve stage consumes them through `layout.ts`.
   Design approved 2026-12-03 ([SOLVER_SPLIT](SOLVER_SPLIT.md)). Done 2026-12-03: the static
-  buffer descriptor (`avbd3d/gpu/buffer-descriptor.ts`, internal). No stage is extracted yet.
+  buffer descriptor (`avbd3d/gpu/buffer-descriptor.ts`) and the live `GpuSolver3D.buffers()`,
+  both exported from `three-avbd/advanced`. No stage is extracted yet.
 - **One `SceneSpec`** (plain data, hashed, dimension-tagged) replaces the separate reference,
   bench, comparison and SDF scene registries. 2D and 3D both use it.
 - **One backend contract** in the harness replaces `Sim3D` and the comparison `Adapter`.
@@ -646,6 +649,19 @@ preparation API also include the reference utilities they depend on.
 - **`three-avbd/advanced`**: the escape hatch. It exports `GpuSolver3D` (with the reference
   `Solver`, `Rigid` and `sphere` it's seeded from), the body and joint buffer layout, the contact and manifold record layout and the counters, hull shapes (`hull`, `convexHull`, `hullFromTriangles`), a decoder for a joint read back (`decodeJoint`), and the device and buffers of a `World`, for people writing their own compute
   passes over the bodies (the voxel city's blast shader). No stability promise in 0.x.
+  **Buffer descriptor (added after 0.4.0, 2026-12-03, STE-3648; additive, no existing name
+  changed):** `SOLVER_BUFFERS_3D` (one row per solver buffer: GPU label, record fields, size
+  formula, usage, ping-pong, replaced-on-growth, stage access, `stable` or `internal`), the record
+  layouts (`BODY_RECORD`, `JOINT_RECORD`, `JOINT_INFO_RECORD`, `CONTACT_RECORD`,
+  `MANIFOLD_RECORD`, `COUNTER_RECORD`, `FILTER_RECORD`), the Params flag and contact key bits in
+  use (`PARAMS_FLAG_BITS_3D`, `CONTACT_KEY_BITS_3D`), `BUFFER_DESCRIPTOR_VERSION` (1) and the
+  types. `solver.buffers()` returns the last submitted step's `bodies`, `joints`, `jointInfo`,
+  `counters`, `contacts` and `manifolds` (`{ written, previous }`), `hulls`, `filters` and
+  `capacities`, with `step` and a `generation` that increases exactly when one of those buffers
+  is replaced (joint, contact or hull growth): rebuild bind groups when it changes. Stable rows:
+  bodies, joints, joint info, contacts, manifolds, counters, hulls, filters; the rest are visible
+  without a promise. `contactStorage`, `contactStorages()`, `hullStorage`, `filterStorage` and
+  `bodyBuffer` are unchanged and return the same handles.
   **Breaking in 0.3:** a joint record is `JOINT_FLOATS` = 40 floats, not 32 (it gained the rest
   rotation, `J_REST`, the rest it started with, `J_REST_START`, a yield word, `J_YIELD`, and a bend
   limit, `J_BREAK_BEND`): code reading the raw joint buffer (`readJoints`) must stride by the

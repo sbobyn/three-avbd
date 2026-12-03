@@ -1,12 +1,15 @@
 // The 3D solver's buffers as data (docs/SOLVER_SPLIT.md §1, §5): one row per buffer GpuSolver3D
 // makes, with its GPU label, record layout, the capacities it is sized from, its one size
 // formula, usage, ping-pong and growth behaviour, which stages touch it and whether it is a
-// stable surface. Pure: no GPU calls. The solver and storage-budget.ts both size from these
-// rows, so the byte arithmetic exists once; tests/buffer-descriptor.test.ts holds every
-// allocation the solver makes to a row.
+// stable surface. Pure: no GPU calls (GpuSolver3D.buffers() hands out the live handles). The
+// solver and storage-budget.ts both size from these rows, so the byte arithmetic exists once;
+// tests/buffer-descriptor.test.ts holds every allocation the solver makes to a row.
 
 import { ARGS_WORDS, COLOR_WG, COUNTER_WORDS, C_CLASHES, C_CONTACTS, C_NUM_COLORS, C_OVERFLOW, C_PAIRS, C_PREV_CONTACTS, MAX_COLORS, PASS_STRIDE, PHASES } from '../../core/gpu-layout.ts';
+import { STANDARD_CONTACT_FEATURE_MASK, STANDARD_SENSOR_BIT } from './sensor-preparation.ts';
 import {
+  FLAG_FACE_BIAS, FLAG_MASS_PENALTY, FLAG_MATCH_NEAREST, FLAG_REUSE_CONTACTS, FLAG_REUSE_MANIFOLDS, FLAG_SPARSE_COLORS, FLAG_START_AT_REST,
+  SDF_ROLLING_BIT, STICK_BIT,
   A_ANGULAR_DAMPING, A_GRAVITY_SCALE, A_LINEAR_DAMPING, BODY_AUX_FLOATS, BODY_FLOATS,
   B_ANGVEL, B_INERTIAL_POS, B_INERTIAL_ROT, B_INITIAL_POS, B_INITIAL_ROT, B_MOMENT, B_POS, B_ROT, B_SIZE, B_VEL,
   CONTACT_WORDS, C_CLASHING_COLORS, C_MANIFOLDS, C_PREV_MANIFOLDS, C_TAIL_BODIES,
@@ -282,3 +285,78 @@ export function bufferUsage(usage: BufferUsageKind): number | null {
     case 'scan': return null;
   }
 }
+
+/** Version of the descriptor's shape and of GpuSolver3D.buffers(): bumped when a stable row, record field or bit changes meaning. */
+export const BUFFER_DESCRIPTOR_VERSION = 1;
+
+/** The two halves of a ping-pong pair as the last submitted step left them. */
+export interface PingPong {
+  /** What the step wrote: the next step's warm-start source. */
+  readonly written: GPUBuffer;
+  /** What the step read (the step before's contacts); the next step overwrites it. */
+  readonly previous: GPUBuffer;
+}
+
+/**
+ * GpuSolver3D.buffers(): the stable buffers the last submitted step used, for passes of your own
+ * between steps. Records are SOLVER_BUFFERS_3D's. Rebuild bind groups over them when `generation`
+ * changes (a listed buffer was replaced as it grew), and pick the contact half each step.
+ */
+export interface SolverBuffers3D {
+  readonly version: number;
+  /** Steps submitted (0 before the first). */
+  readonly step: number;
+  /** Increases by one each time any buffer below is replaced, and only then. */
+  readonly generation: number;
+  readonly bodies: GPUBuffer;
+  readonly joints: GPUBuffer;
+  readonly jointInfo: GPUBuffer;
+  readonly counters: GPUBuffer;
+  readonly contacts: PingPong;
+  readonly manifolds: PingPong;
+  readonly hulls: GPUBuffer;
+  readonly filters: GPUBuffer;
+  readonly capacities: BufferCapacities3D;
+}
+
+/** Bits of one u32 word that callers and later changes must not reuse silently. */
+export interface BitField {
+  readonly name: string;
+  readonly mask: number;
+  readonly note: string;
+}
+const bits = (list: BitField[]): readonly BitField[] => Object.freeze(list.map((b) => Object.freeze(b)));
+
+/**
+ * The Params flag word (PARAMS_RECORD.fields.flags) as used on main, 2026-12-03 (layout.ts FLAG_*):
+ * bits 0-6. A new flag takes the lowest free bit and is listed here. Nothing is reserved for
+ * unmerged work: draft PR #70 (STE-3649) proposes bit 7 (FLAG_DEEPEST_BOX_WITNESS = 128), and
+ * whichever change lands second must move to the next free bit.
+ */
+export const PARAMS_FLAG_BITS_3D = Object.freeze({
+  word: PARAMS_RECORD.fields.flags.offset,
+  bits: bits([
+    { name: 'matchNearest', mask: FLAG_MATCH_NEAREST, note: 'Match contacts to last step\'s by nearest point.' },
+    { name: 'faceBias', mask: FLAG_FACE_BIAS, note: 'Prefer face axes over edge axes.' },
+    { name: 'reuseContacts', mask: FLAG_REUSE_CONTACTS, note: 'Keep a still pair\'s contact points.' },
+    { name: 'startAtRest', mask: FLAG_START_AT_REST, note: 'Slow bodies start iterating from the step-start pose.' },
+    { name: 'massPenalty', mask: FLAG_MASS_PENALTY, note: 'Normal penalty starts at the lighter body\'s m/dt².' },
+    { name: 'sparseColors', mask: FLAG_SPARSE_COLORS, note: 'Colours from SPARSE_COLOR_START run as one sparse tail.' },
+    { name: 'reuseManifolds', mask: FLAG_REUSE_MANIFOLDS, note: 'This step reuses last step\'s manifolds instead of detecting.' },
+  ]),
+});
+
+/**
+ * The contact key word (CONTACT_RECORD.fields.key) as used on main, 2026-12-03. Built-in
+ * narrowphase features use bits 0-25: the axis kind in bits 24-25 (face of A, face of B, edge;
+ * 3 << 24 is every sphere contact), the reference face or axis in 16-23, and incident face, axis
+ * or edge indices in 0-15. SDF point ids are another namespace: bits 0-28, vertex and support
+ * contacts also 27 and 30 (layout.ts). Draft PR #70 (STE-3649) proposes a feature-key bit at
+ * 128 (bit 7, inside the built-in incident-index byte); nothing is reserved for it here.
+ */
+export const CONTACT_KEY_BITS_3D = bits([
+  { name: 'feature', mask: STANDARD_CONTACT_FEATURE_MASK, note: 'Built-in feature id (bits 0-25).' },
+  { name: 'standardSensor', mask: STANDARD_SENSOR_BIT, note: 'Built-in contacts only, with native sensors or sensorProof on; an SDF id bit otherwise.' },
+  { name: 'sdfRolling', mask: SDF_ROLLING_BIT, note: 'SDF contact on a rolling analytic body; built-in features never set it.' },
+  { name: 'stick', mask: STICK_BIT, note: 'Static friction held last step.' },
+]);

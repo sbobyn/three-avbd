@@ -1,7 +1,7 @@
 # Solver split and buffer descriptor — design proposal, 2026-12-02, STE-3648
 
 Status: **approved as recommended by the project owner on 2026-12-03 (all nine decisions below);
-PRs 1 and 2 in progress, nothing else implemented.** Source inspected: `main` at `c3b13dd`
+PRs 1 and 2 in review, nothing else implemented.** Source inspected: `main` at `c3b13dd`
 (every `file:line` below is at that commit). It is the "solve stage as a seam" step of the
 [target architecture](API.md#target-architecture--2026-12-01-ste-3648-plan-not-yet-implemented)
 and follows the [scene spec](SCENE_SPEC.md) and [backend contract](BACKEND_CONTRACT.md).
@@ -312,3 +312,25 @@ Approved 2026-12-03 by the project owner: every decision as recommended.
   - The statics row's size comes back from the buffer itself (its capacity is the buffer's
     words), so the CPU test cannot catch a statics size drift; every other row's capacity is
     tracked apart from its buffer.
+- 2026-12-03, PR 2 (stacked on PR 1): `GpuSolver3D.buffers()` returns `{ version, step,
+  generation, bodies, joints, jointInfo, counters, contacts: { written, previous }, manifolds:
+  { written, previous }, hulls, filters, capacities }` for the last submitted step. `generation`
+  is incremented where joints (with joint info), both contact and manifold halves, or hulls are
+  replaced, and nowhere else; statics, pass-constant and adjacency replacements do not move it.
+  The descriptor, records, `SolverBuffers3D` and `BUFFER_DESCRIPTOR_VERSION` = 1 are exported
+  from `three-avbd/advanced` beside the existing names. The Params flag bits in use on `main`
+  (0-6) and the contact key bits (feature 0-25, standard sensor 26, SDF rolling 29, stick 31;
+  SDF ids their own namespace) are data (`PARAMS_FLAG_BITS_3D`, `CONTACT_KEY_BITS_3D`); bit 7
+  is not reserved for PR #70, whichever lands second takes the next free bit. Tests:
+  `tests-gpu/solver-buffers.gpu.test.ts` (parity over steps; generation on joint, contact and
+  hull growth and only then; an outside compute pass reading `written` contacts through the
+  record offsets agrees with `readContactList`) and `tests/advanced-exports.test.ts`.
+  Differences from §5/§6:
+  - The existing getters are not rewritten as wrappers over `buffers()`: that would allocate the
+    view and its capacities on every `contactStorage` read (World reads it each step while
+    contact events are watched, `world.ts:1737`). They read the same fields, and the GPU test
+    asserts they return the same handles.
+  - The consumer pass in the GPU test is written here from the descriptor, not ported from
+    three-destruction's peak shader (that repository was not read for this PR).
+  - A solver whose starting hulls exceed the default hull storage grows it while being built,
+    so its `generation` can start above 0.
