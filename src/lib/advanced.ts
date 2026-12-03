@@ -12,6 +12,8 @@ export { sphere, hull } from '../avbd3d/shapes.ts';
 // Hull shapes for `hull` bodies (convexHull is also on the main entry)
 export { convexHull, hullFromTriangles, MAX_HULL_VERTICES, type HullShape } from '../avbd3d/hull.ts';
 export type { GpuStepOptions, GpuParams3D, GpuSolverOptions, GpuCounters3D, GpuContact, JointSpec } from '../avbd3d/gpu/solver.ts';
+// What GpuSolver3D.linkTarget drives, and where in the target's frame
+export type { TargetItem, TargetOffset } from '../avbd3d/gpu/targets.ts';
 // A joint record read back (GpuSolver3D.readJoints) decoded: the forces it carries, whether it
 // broke, the rest it holds and how far it has bent
 export { decodeJoint, type JointState } from '../avbd3d/gpu/joints.ts';
@@ -44,6 +46,10 @@ export {
   // in the same 40-float record (layout.ts T_DISTANCE; DISTANCE_RECORD below)
   T_JOINT, T_SPRING, T_DISTANCE,
   J_DIST_PENALTY, J_DIST_STIFFNESS, J_DIST_LAMBDA, J_DIST_C0, J_DIST_REST,
+  // Kinematic target records (buffers().targets, written by GpuSolver3D.writeTargets or a pass of
+  // your own): TARGET_FLOATS strides the buffer, these are field offsets and the flag values
+  // (layout.ts TARGET_FLOATS); the link kinds GpuSolver3D.linkTarget makes
+  TARGET_FLOATS, TG_PREV_POS, TG_PREV_ROT, TG_POS, TG_ROT, TARGET_VALID, TARGET_TELEPORT, LINK_ATTACHMENT, LINK_BODY,
 } from '../avbd3d/gpu/layout.ts';
 // The contact and manifold records and the solver counters a GpuSolver3D reads back
 // (readContactList and readCounters decode them; these are for reading the raw buffers in your
@@ -61,6 +67,7 @@ export { STANDARD_CONTACT_METADATA_VERSION, STANDARD_CONTACT_FEATURE_MASK, STAND
 export {
   BUFFER_DESCRIPTOR_VERSION, SOLVER_BUFFERS_3D, bufferLabels, PARAMS_FLAG_BITS_3D, CONTACT_KEY_BITS_3D,
   BODY_RECORD, JOINT_RECORD, DISTANCE_RECORD, JOINT_INFO_RECORD, CONTACT_RECORD, MANIFOLD_RECORD, COUNTER_RECORD, FILTER_RECORD,
+  TARGET_RECORD, TARGET_LINK_RECORD,
   type BufferSpec, type BufferCapacities3D, type BufferUsageKind, type BufferAccess, type SolverStage, type RecordLayout, type RecordField,
   type SolverBuffers3D, type PingPong, type BitField, type SolverBufferName3D,
 } from '../avbd3d/gpu/buffer-descriptor.ts';

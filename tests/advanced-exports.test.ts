@@ -99,7 +99,7 @@ test('advanced exports the joint-table types and the distance element\'s fields 
 test('advanced exports the buffer descriptor beside the existing layout names, which it agrees with', () => {
   assert.equal(advanced.BUFFER_DESCRIPTOR_VERSION, 2);
   const D = advanced.SOLVER_BUFFERS_3D;
-  assert.deepEqual(Object.values(D).filter((r) => r.stability === 'stable').map((r) => r.name).sort(), ['bodies', 'contacts', 'counters', 'filters', 'hulls', 'jointInfo', 'joints', 'manifolds']);
+  assert.deepEqual(Object.values(D).filter((r) => r.stability === 'stable').map((r) => r.name).sort(), ['bodies', 'contacts', 'counters', 'filters', 'hulls', 'jointInfo', 'joints', 'manifolds', 'targets']);
   assert.deepEqual(advanced.bufferLabels(D.contacts), ['contacts 3d 0', 'contacts 3d 1']);
   // The records restate the exported offsets
   assert.equal(advanced.BODY_RECORD.words, advanced.BODY_FLOATS);

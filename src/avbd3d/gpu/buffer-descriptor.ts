@@ -17,13 +17,16 @@ import {
   JOINT_FLOATS, J_C0_ANG, J_C0_LIN, J_LAM_ANG, J_LAM_LIN, J_PEN_ANG, J_PEN_LIN, J_RA, J_RB, J_REST, J_REST_START,
   J_DIST_C0, J_DIST_LAMBDA, J_DIST_PENALTY, J_DIST_REST, J_DIST_STIFFNESS,
   K_LAM, K_PEN, K_RA, K_RB, MANIFOLD_WORDS, M_GEO, M_IDS, PARAM_WORDS,
+  TARGET_FLOATS, TARGET_LINK_WORDS, TG_POS, TG_PREV_POS, TG_PREV_ROT, TG_ROT, TL_IDS, TL_LOCAL, TL_LOCAL_ROT,
 } from './layout.ts';
 
 /**
  * What a buffer's size is computed from. `scannedBodies` is the block range the adjacency scan
  * covers: every slot with fixed storage, else the block slots when the bindings were last made.
  * `particles` is the particle region's slots (GpuSolver3D.particleCapacity), inside `bodies`;
- * absent (as on every solver without one) it is 0.
+ * absent (as on every solver without one) it is 0. `targets` is the kinematic target records
+ * (GpuSolverOptions.maxTargets) and `targetLinks` the link records; absent (as on every solver
+ * without targets) both are 0 and neither buffer is made.
  */
 export interface BufferCapacities3D {
   readonly bodies: number;
@@ -36,6 +39,8 @@ export interface BufferCapacities3D {
   readonly passEntries: number;
   readonly scannedBodies: number;
   readonly particles?: number;
+  readonly targets?: number;
+  readonly targetLinks?: number;
 }
 export type CapacityName = keyof BufferCapacities3D;
 
@@ -97,6 +102,10 @@ export const COUNTER_RECORD = record(COUNTER_WORDS, {
   clashes: u32(C_CLASHES), numColors: u32(C_NUM_COLORS), manifolds: u32(C_MANIFOLDS), prevManifolds: u32(C_PREV_MANIFOLDS),
   tailBodies: u32(C_TAIL_BODIES), clashingColors: u32(C_CLASHING_COLORS, 2),
 });
+/** Kinematic targets (layout.ts TARGET_FLOATS): the frame's previous and current pose; prevPos.w the flags, pos.w the scalar lane (unused until D7). */
+export const TARGET_RECORD = record(TARGET_FLOATS, { prevPos: f32(TG_PREV_POS), prevRot: f32(TG_PREV_ROT), pos: f32(TG_POS), rot: f32(TG_ROT) });
+/** What each link drives (layout.ts TARGET_LINK_WORDS): kind (0 free, LINK_ATTACHMENT, LINK_BODY), target, item slot; the pose in the target's frame. */
+export const TARGET_LINK_RECORD = record(TARGET_LINK_WORDS, { kind: i32(TL_IDS), target: i32(TL_IDS + 1), item: i32(TL_IDS + 2), local: f32(TL_LOCAL, 3), localRot: f32(TL_LOCAL_ROT) });
 /** Per body: the collision groups it is in and the groups it collides with. */
 export const FILTER_RECORD = record(2, { groups: u32(0), collidesWith: u32(1) });
 /** Per body: the private aux record (docs/BODY_AUX_DESIGN.md). */
@@ -178,6 +187,17 @@ export const SOLVER_BUFFERS_3D = Object.freeze({
   }),
   gridScan: scan('gridScan', ['bodies'], 'collision', false, 'Over the grid\'s cell counts.'),
   colorScan: scan('colorScan', ['bodies'], 'topology', false, 'Over the colour histogram.'),
+  targets: spec({
+    name: 'targets', label: 'targets', record: TARGET_RECORD, capacity: ['targets'], bytes: (c) => (c.targets ?? 0) * TARGET_FLOATS * 4,
+    usage: 'storage', pingPong: false, replacedOnGrowth: false, access: { host: 'write', solve: 'read' }, stability: 'stable',
+    note: 'Only with GpuSolverOptions.maxTargets > 0 (buffers().targets is null otherwise). Written by the host (writeTargets) or a pass of the '
+      + 'application\'s own, between steps; read only by the target pre-passes (applyTargets, moveTargetAnchors); never read back, never replaced.',
+  }),
+  targetLinks: spec({
+    name: 'targetLinks', label: 'target links', record: TARGET_LINK_RECORD, capacity: ['targetLinks'], bytes: (c) => (c.targetLinks ?? 0) * TARGET_LINK_WORDS * 4,
+    usage: 'storage', pingPong: false, replacedOnGrowth: true, access: { host: 'write', solve: 'read' }, stability: 'internal',
+    note: 'Only with targets. Written by the host only (linkTarget, unlinkTarget); doubled as links are added, its records written again from the host copy.',
+  }),
   joints: spec({
     name: 'joints', label: 'joints 3d', record: JOINT_RECORD, capacity: ['joints'], bytes: (c) => Math.max(c.joints, 1) * JOINT_FLOATS * 4,
     usage: 'storage', pingPong: false, replacedOnGrowth: true, access: { host: 'write', collision: 'read', topology: 'read', solve: 'write' }, stability: 'stable',
@@ -234,7 +254,8 @@ export type SolverBufferName3D = keyof typeof SOLVER_BUFFERS_3D;
  * field or bit changes meaning. 2 (2026-12-03, docs/DEFORMABLES_DESIGN.md §9): a body slot may hold
  * a particle (shape code SHAPE_PARTICLE), and buffers() reports the particle region; a joint slot
  * may hold a type a version 1 reader does not know (T_DISTANCE since D1-4, DISTANCE_RECORD, which
- * left the version at 2: no version 2 field changed meaning).
+ * left the version at 2: no version 2 field changed meaning). The targets and targetLinks rows
+ * (D1-6) are additive and left it at 2: no existing row, field or bit changed meaning.
  */
 export const BUFFER_DESCRIPTOR_VERSION = 2;
 
@@ -272,6 +293,14 @@ export interface SolverBuffers3D {
   readonly particleCount: number;
   /** Slots of the particle region (GpuSolverOptions.maxParticles); 0: none. */
   readonly particleCapacity: number;
+  /**
+   * The kinematic target records (TARGET_RECORD), null without targets (GpuSolverOptions.maxTargets
+   * 0). Never replaced: not counted in `generation`. Writes of your own land before the next step's
+   * target pre-passes; the solver never reads it back.
+   */
+  readonly targets: GPUBuffer | null;
+  /** Target records (GpuSolverOptions.maxTargets); 0: none. */
+  readonly targetCapacity: number;
 }
 
 /** Bits of one u32 word that callers and later changes must not reuse silently. */

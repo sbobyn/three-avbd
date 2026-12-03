@@ -38,6 +38,7 @@ import { IGNORE_SLOT, NoCollideTable } from './no-collide.ts';
 import { type FixedStoragePlan, hullVec4s as hullSize, StorageCapacityError } from './storage-budget.ts';
 import { bodyBytes, BUFFER_DESCRIPTOR_VERSION, type SolverBuffers3D } from './buffer-descriptor.ts';
 import { SolverStorage3D } from './solver-storage.ts';
+import { TargetStage3D, type TargetItem, type TargetOffset } from './targets.ts';
 import { STANDARD_SENSOR_BIT } from './sensor-preparation.ts';
 
 export { PHASES, type StepProfile };
@@ -50,6 +51,15 @@ export interface GpuStepOptions {
    * changed normals are not discovered until the next detecting step (this is not CCD).
    */
   reuseManifolds?: boolean;
+  /**
+   * With kinematic targets (GpuSolverOptions.maxTargets): how far through the frame this step
+   * ends, from 0 (the targets' previous poses) to 1 (the poses writeTargets wrote last), default 1.
+   * Linked items follow the target's pose there (positions lerped, rotations slerped); a frame of
+   * n steps passes (k + 1) / n to step k. Checked, and otherwise ignored, without targets. Driven
+   * bodies move, so a step that reuses manifolds does not see them arrive (World.step detects
+   * whenever a body is moved).
+   */
+  targetFraction?: number;
 }
 
 export interface GpuCounters3D extends GpuCounters {
@@ -295,6 +305,15 @@ export interface GpuSolverOptions {
    * DEFORMABLES_DESIGN §5); a pair joined by a joint or element does not collide, as for bodies.
    */
   maxParticles?: number;
+  /**
+   * Kinematic target records to make (docs/DEFORMABLES_DESIGN.md §4), default 0: a buffer of poses
+   * written from outside the solver each frame (writeTargets, or a pass of your own on
+   * buffers().targets) that drives linked world anchors and fixed bodies (linkTarget) from two
+   * passes before the iterations, with no readback: a target's ordinary motion is written after
+   * warmStartJoints takes C(x-), so the step closes it; a teleport before, so the jump is
+   * recovered gradually. 0: nothing changes (no buffer, no pass). Not with fixed storage.
+   */
+  maxTargets?: number;
   /**
    * Fixed retained storage (./storage-budget.ts resolveFixedStorage): every buffer is
    * allocated once, at exactly the plan's capacities, and never grows or is replaced. Work past
@@ -642,6 +661,12 @@ export class GpuSolver3D {
   private sensorFlags: Uint8Array;
   private nativeSensors = false;
   private readonly worldAnchorRows = new Map<number, { b: number; local: number[] }>();
+  /** Target records (GpuSolverOptions.maxTargets); 0: no targets. */
+  readonly targetCapacity: number = 0;
+  /** The targets pre-pass and the host copies of its records (./targets.ts); null without targets. */
+  private targets: TargetStage3D | null = null;
+  /** This step's GpuStepOptions.targetFraction, written to Params.pad1 when there are targets. */
+  private targetFraction = 1;
 
   /** @internal Whether setBodyAux applies: built-in shaders (a custom solve module may ignore the record). */
   get supportsBodyAux(): boolean {
@@ -687,6 +712,7 @@ export class GpuSolver3D {
       manifolds: { written: this.storage.manifoldBuffers[last], previous: this.storage.manifoldBuffers[this.storage.parity] },
       hulls: this.storage.hullBuffer, filters: this.storage.filterBuffer, capacities: this.storage.bufferCapacities(),
       particleBase: this.particleBase, particleCount: this.particleCount, particleCapacity: this.particleCapacity,
+      targets: this.storage.targetBuffer, targetCapacity: this.targetCapacity,
     };
   }
   /** Steps taken (the reuse bookkeeping's clock; starts at 1). */
@@ -760,6 +786,10 @@ export class GpuSolver3D {
       throw new Error('GpuSolver3D: a custom contacts module (shaders.contacts) does not collide particles: use the built-in contact shaders, or no particles (maxParticles 0)');
     }
     if (maxParticles > 0 && options.fixed) throw new Error('GpuSolver3D: fixed storage budgets no particle region yet: particles (maxParticles) need adaptive storage');
+    const maxTargets = options.maxTargets ?? 0;
+    if (!(Number.isInteger(maxTargets) && maxTargets >= 0)) throw new Error(`GpuSolver3D: maxTargets is a whole number of target records, not ${maxTargets}`);
+    if (maxTargets > 0 && options.fixed) throw new Error('GpuSolver3D: fixed storage budgets no kinematic targets yet: targets (maxTargets) need adaptive storage');
+    this.targetCapacity = maxTargets;
     this.device = device;
     this.customShaders = options.shaders !== undefined;
     const { dt, gravity, iterations, alpha, betaLin, betaAng, gamma } = ref;
@@ -798,6 +828,16 @@ export class GpuSolver3D {
     try {
       this.createPipelines(options.shaders ?? {});
       this.storage.makeScans();
+      if (maxTargets > 0) {
+        // Their own layout and group (DEFORMABLES_DESIGN §6): applyTargets first among the pre-passes,
+        // moveTargetAnchors just after warmStartJoints has taken C(x-) (§4); one link record per target to start
+        this.storage.makeTargets(maxTargets, maxTargets);
+        this.targets = new TargetStage3D(device, this.storage, this.solve.passLayout);
+        const [first, motion] = this.targets.prePasses;
+        const pre = this.solve.prePasses;
+        pre.splice(pre.findIndex((p) => p.label === 'warmStartJoints') + 1, 0, motion);
+        pre.unshift(first);
+      }
       if (plan) {
         // Allocated once at their most: every body large plus a triple per joint, and every colour
         this.storage.makeFixed(plan);
@@ -986,6 +1026,7 @@ ${particleArgs}    ` }),
     // The topology items are the contact pairs (manifolds); binding 8 is their contact points
     this.topology.bind([m0, m1], [[c0], [c1]]);
     this.solve.bind([c0, c1], [m0, m1]);
+    this.targets?.bind();
   }
 
   // --- CPU-owned data ------------------------------------------------------------------------
@@ -1703,6 +1744,8 @@ ${particleArgs}    ` }),
     if (!order.length) return;
     for (const slot of order) {
       this.worldAnchorRows.delete(slot);
+      // A target link would write into the slot's next joint
+      this.targets?.unlink({ joint: slot });
       this.info.set([T_NONE, -1, -1, 0], slot * 4);
       this.freeSlots.push(slot);
     }
@@ -1882,6 +1925,64 @@ ${particleArgs}    ` }),
     this.device.queue.writeBuffer(this.storage.jointBuffer, (slot * JOINT_FLOATS + J_RA) * 4, new Float32Array([p[0], p[1], p[2]]));
   }
 
+  // --- Kinematic targets (docs/DEFORMABLES_DESIGN.md §4) ------------------------------------------
+
+  private targetStage(what: string): TargetStage3D {
+    if (this.destroyed) throw new Error('Solver is destroyed');
+    if (!this.targets) throw new Error(`${what}: this solver has no kinematic targets (GpuSolverOptions.maxTargets)`);
+    return this.targets;
+  }
+
+  /**
+   * This frame's poses of targets `first` on: `poses` holds position xyz and rotation quaternion
+   * xyzw per target (the quaternion is normalised). The pose each held becomes its previous one,
+   * which the frame's steps move from (GpuStepOptions.targetFraction). A target's first write, or
+   * any with `teleport`, jumps: both poses are the new one, driven bodies are set there with no
+   * velocity, and anchors are not interpolated, until the next write; the anchors' jump is then
+   * existing error that the hard rows' stabilization recovers over steps (with no spike), where an
+   * ordinary write's motion is closed within each step. One upload; nothing is read
+   * back. A pass of your own may write buffers().targets instead (TARGET_RECORD): this keeps only
+   * what it wrote itself, so mix the two only for different targets.
+   */
+  writeTargets(first: number, poses: ArrayLike<number>, options: { teleport?: boolean } = {}): void {
+    this.targetStage('writeTargets').write(first, poses, options.teleport === true);
+  }
+
+  /**
+   * Drive an item from a target, until unlinkTarget. `{ joint }`: a world anchor, the slot of a
+   * world joint or of a world-point distance element (from the reference, appendWorldJoint or
+   * appendJoints); its anchor becomes the target's pose applied to `offset.position` (the anchor in
+   * the target's frame) each step, where setWorldAnchor writes. `{ body }`: a fixed rigid body,
+   * given each step the velocity that takes it onto the target's pose times `offset` (its pose in
+   * the target's frame) over the step, so what it touches is pushed and carried as by
+   * World.moveTo; one made dynamic or disabled later is left alone. An item has one target.
+   */
+  linkTarget(target: number, item: TargetItem, offset?: TargetOffset): void {
+    const targets = this.targetStage('linkTarget');
+    if ('joint' in item) {
+      const j = item.joint;
+      if (!(Number.isInteger(j) && j >= 0 && j < this.jointCount)) throw new RangeError(`linkTarget: no joint slot ${j}`);
+      const [type, a] = [this.info[j * 4], this.info[j * 4 + 1]];
+      if ((type !== T_JOINT && type !== T_DISTANCE) || a !== -1) throw new Error(`linkTarget: joint slot ${j} is not a world joint or world-point distance element (an anchor in the world)`);
+    } else if ('body' in item) {
+      const b = item.body;
+      if (!(Number.isInteger(b) && b >= 0 && b < this.bodyCount)) throw new RangeError(`linkTarget: no rigid body slot ${b} (a particle follows a target through an attachment)`);
+      if (this.bodies[b].dynamic) throw new Error(`linkTarget: body ${b} moves under forces; a target drives a fixed body`);
+    } else throw new TypeError('linkTarget: the item is { joint } or { body }');
+    targets.link(target, item, offset);
+  }
+
+  /** Stop driving an item. A body stops where the last step left it (its velocity is zeroed). Throws if it has no target. */
+  unlinkTarget(item: TargetItem): void {
+    const targets = this.targetStage('unlinkTarget');
+    if (!targets.unlink(item)) throw new Error(`unlinkTarget: ${'joint' in item ? `joint ${item.joint}` : `body ${(item as { body: number }).body}`} is not linked to a target`);
+    if ('body' in item) {
+      const zero = new Float32Array(3);
+      this.device.queue.writeBuffer(this.bodyBuffer, (item.body * BODY_FLOATS + B_VEL) * 4, zero);
+      this.device.queue.writeBuffer(this.bodyBuffer, (item.body * BODY_FLOATS + B_ANGVEL) * 4, zero);
+    }
+  }
+
   /** Stop a joint acting: zero its penalties, stiffness and lambdas (keeps fracture/torque arm). */
   disableConstraint(slot: number): void {
     this.manifoldsValid = false;
@@ -1943,6 +2044,8 @@ ${particleArgs}    ` }),
     f[37] = p.contactMargin;
     // pad0: the particle region's first slot (wgsl-topology.ts particleGroup), 0 without one
     f[38] = this.particleCapacity > 0 ? this.particleBase : 0;
+    // pad1: how far through the frame this step ends, for applyTargets (wgsl-targets.ts); 0 without targets
+    if (this.targetCapacity > 0) f[39] = this.targetFraction;
     f[40] = p.up[0];
     f[41] = p.up[1];
     f[42] = p.up[2];
@@ -2009,6 +2112,9 @@ ${particleArgs}    ` }),
 
   step(options: GpuStepOptions = {}): void {
     if (this.destroyed) throw new Error('Solver is destroyed');
+    const fraction = options.targetFraction ?? 1;
+    if (!(typeof fraction === 'number' && fraction >= 0 && fraction <= 1)) throw new RangeError(`step: targetFraction is from 0 to 1, not ${fraction}`);
+    this.targetFraction = fraction;
     let liveWorldAnchors = false;
     for (const { b, local } of this.worldAnchorRows.values()) {
       worldAnchorFloor(this.bodies[b], this.params.dt, local);

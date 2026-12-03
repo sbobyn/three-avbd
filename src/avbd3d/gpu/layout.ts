@@ -178,6 +178,41 @@ export const J_DIST_LAMBDA = J_LAM_LIN;
 export const J_DIST_C0 = J_C0_LIN;
 export const J_DIST_REST = J_RA + 3;
 
+/**
+ * Kinematic targets (docs/DEFORMABLES_DESIGN.md §4, D1-6): one 16-float record per target, written
+ * from outside the solver (GpuSolver3D.writeTargets, or a pass of the application's own on
+ * buffers().targets) and read on the GPU only by applyTargets (./wgsl-targets.ts), before the
+ * iterations. Two poses, so the steps of one frame can move between them:
+ * - TG_PREV_POS xyz: the pose at the start of the frame; w: flags (TARGET_VALID | TARGET_TELEPORT),
+ *   as a float of that whole value (as the body record's lifecycle word)
+ * - TG_PREV_ROT: its rotation (quaternion xyzw)
+ * - TG_POS xyz: the pose at the end of the frame; w: a scalar (reserved for muscle activation, D7: unused)
+ * - TG_ROT: its rotation
+ */
+export const TARGET_FLOATS = 16;
+export const TG_PREV_POS = 0;
+export const TG_PREV_ROT = 4;
+export const TG_POS = 8;
+export const TG_ROT = 12;
+/** A target that has been written: links to one that has not are skipped. */
+export const TARGET_VALID = 1;
+/** Jump to the frame's pose: no interpolation, and a driven body is set there with no velocity. */
+export const TARGET_TELEPORT = 2;
+/**
+ * What a target drives (internal, host-written): one 12-word record per link, `kind` 0 for a free
+ * record. ids: kind, target index, item (a joint slot or a body slot), 0 (i32); local: the anchor
+ * (attachment) or the body's position (body) in the target's frame; localRot: the body's rotation
+ * in the target's frame (identity for an attachment).
+ */
+export const TARGET_LINK_WORDS = 12;
+export const TL_IDS = 0;
+export const TL_LOCAL = 4;
+export const TL_LOCAL_ROT = 8;
+/** A world joint or world-point distance element whose world anchor (rA xyz) follows the target. */
+export const LINK_ATTACHMENT = 1;
+/** A fixed rigid body given the velocity that takes it onto the target's pose over the step. */
+export const LINK_BODY = 2;
+
 export const FLAG_MATCH_NEAREST = 1;
 /** Prefer face axes over edge axes the way Box2D does (see wgsl-collision.ts collide). */
 export const FLAG_FACE_BIAS = 2;

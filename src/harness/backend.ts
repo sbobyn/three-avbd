@@ -9,6 +9,7 @@ import { COLOR_WG } from '../core/gpu-layout.ts';
 import { B_ANGVEL, B_POS, B_ROT, B_VEL, BODY_FLOATS } from '../avbd3d/gpu/layout.ts';
 import { Raycaster, type Ray } from '../avbd3d/gpu/raycast.ts';
 import { GpuSolver3D } from '../avbd3d/gpu/solver.ts';
+import { DistanceConstraint, Joint, Spring } from '../avbd3d/ref/forces.ts';
 import { Solver as Solver3D } from '../avbd3d/ref/solver.ts';
 import { gpuCommands3D, referenceCommands3D } from '../interaction/commands3d.ts';
 import type { Commands3D } from '../interaction/interaction3d.ts';
@@ -146,8 +147,9 @@ export const avbdReference2D: BackendFactory = {
  * (room for that many bodies added through `commands`; default 0). Storage is sized up front
  * from the body count and never adapted, so a run repeats exactly on a device. A version 2 spec
  * runs with its particles (in the solver's particle region, following the bodies in the state, as
- * in the reference) and its distance and attachment elements (attachments load as ball joints);
- * materials and targets are refused, and such a spec has no `commands`.
+ * in the reference) and its distance and attachment elements (attachments load as ball joints),
+ * and its targets as kinematic targets (GpuSolverOptions.maxTargets) at their spec poses, each
+ * element on a target linked to it; materials are refused, and such a spec has no `commands`.
  */
 export const avbdGpu3D: BackendFactory = {
   id: 'avbd-gpu-3d', dimension: '3d', needsDevice: true,
@@ -155,7 +157,7 @@ export const avbdGpu3D: BackendFactory = {
     check(settings);
     const spec = spec3D(input, this.id);
     if (spec.sdf) throw new Error(`${this.id}: SDF scenes are not supported through the scene spec yet`);
-    if (spec.materials?.length || spec.targets?.length) throw new Error(`${this.id}: materials and targets are not supported through the scene spec yet`);
+    if (spec.materials?.length) throw new Error(`${this.id}: materials are not supported through the scene spec yet`);
     const device = host?.device;
     if (!device) throw new Error(`${this.id}: needs a GPU device from the host`);
     const ref = toReference3D(spec);
@@ -168,7 +170,24 @@ export const avbdGpu3D: BackendFactory = {
     // Particles take the slots from the first multiple of COLOR_WG above the bodies (GpuSolver3D's region)
     const particles = spec.particles?.length ?? 0;
     const bodyCapacity = particles ? Math.ceil((n + headroom) / COLOR_WG) * COLOR_WG + particles : n + headroom;
-    const solver = new GpuSolver3D(device, ref, { bodyCapacity, capacity, bodyBuffer: host?.bodyBuffer });
+    const targets = spec.targets ?? [];
+    const solver = new GpuSolver3D(device, ref, { bodyCapacity, capacity, bodyBuffer: host?.bodyBuffer, ...(targets.length ? { maxTargets: targets.length } : {}) });
+    if (targets.length) {
+      try {
+        // Static targets: the spec's poses, written once. The elements are the reference's last
+        // forces, made in spec order after the constraints, and joint slots follow its table forces
+        solver.writeTargets(0, targets.flatMap((t) => [...t.position, ...t.rotation]));
+        const elements = spec.elements ?? [];
+        const table = ref.forces.filter((f) => f instanceof Joint || f instanceof Spring || f instanceof DistanceConstraint);
+        const made = ref.forces.slice(ref.forces.length - elements.length);
+        elements.forEach((e, k) => {
+          if (e.target !== undefined) solver.linkTarget(e.target, { joint: table.indexOf(made[k] as Joint) }, { position: e.anchors?.[0] ?? [0, 0, 0] });
+        });
+      } catch (error) {
+        solver.destroy();
+        throw error;
+      }
+    }
     if (typeof settings.margin === 'number') solver.params.contactMargin = settings.margin;
     if (typeof settings.startAtRest === 'boolean') solver.params.startAtRest = settings.startAtRest;
     // Where each body sits in the body buffer: the solver sorts the starting bodies spatially
