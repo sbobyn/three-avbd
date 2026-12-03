@@ -3,6 +3,8 @@
 // them replaces a one-off script; the record carries what is needed to run it again.
 // Dev-only: not part of the package.
 
+import { contactQuality } from '../comparison/contact-quality.ts';
+import type { Scene } from '../comparison/scenes.ts';
 import { sceneHash, type SceneSpec } from '../scene/spec.ts';
 import { backend, type Backend, type BackendHost, type BackendSettings } from './backend.ts';
 import { sceneDef } from './scenes.ts';
@@ -28,6 +30,9 @@ export interface TrialDef {
 interface MetricContext {
   def: TrialDef;
   backend: Backend;
+  spec: SceneSpec;
+  /** State after the lead-in (taken only when a metric reads every step). */
+  initial: Float64Array;
   clock: () => number;
   /** State after the measured steps (taken once, shared by the metrics). */
   final: Float64Array;
@@ -58,8 +63,68 @@ const METRICS = {
   },
 } satisfies Record<string, (ctx: MetricContext) => Record<string, number> | Promise<Record<string, number>>>;
 
-export type MetricId = keyof typeof METRICS;
-export const metricIds = Object.keys(METRICS) as MetricId[];
+/** A metric that reads the state after every measured step, not only the last. */
+interface Observer {
+  observe(state: Float64Array, step: number): void;
+  finish(final: Float64Array): { numbers: Record<string, number>; series?: Record<string, number[]> };
+}
+
+const OBSERVED = {
+  /**
+   * How a scene comes to rest (3D, no spawns, boxes and spheres): the fastest body's speed at
+   * every step, where it is fastest and when it first passes 0.1 and 1 m/s (0: never), the speed
+   * distribution at the halfway step and at the end, and how far the top layer and the rest
+   * fell. The starting state is the one after the lead-in; a body that ends more than 0.25 m
+   * below where it started has fallen. Series `maxSpeed` is m/s per measured step.
+   */
+  settling({ def, backend: b, spec, initial }: Omit<MetricContext, 'final' | 'stepMs'>): Observer {
+    if (b.stateSize !== 13 || spec.dimension !== '3d' || spec.spawns?.length || spec.bodies.some((x) => x.shape === 'hull')) {
+      throw new Error(`trial ${def.id}: settling needs a 3D scene of boxes and spheres with no spawns`);
+    }
+    const bodies = spec.bodies, dynamic = bodies.flatMap((x, i) => (x.mass > 0 ? [i] : []));
+    const speed = (x: Float64Array, i: number) => Math.hypot(x[i * 13 + 7], x[i * 13 + 8], x[i * 13 + 9]);
+    const z = (x: Float64Array, i: number) => x[i * 13 + 2];
+    const top = Math.max(...dynamic.map((i) => z(initial, i)));
+    const topLayer = dynamic.filter((i) => z(initial, i) > top - 0.25);
+    const distribution = (x: Float64Array) => {
+      const v = dynamic.map((i) => speed(x, i)), sorted = [...v].sort((a, c) => a - c);
+      return { median: sorted[Math.floor(sorted.length / 2)], above1cm: v.filter((s) => s > 0.01).length, above5cm: v.filter((s) => s > 0.05).length,
+        kineticEnergy: dynamic.reduce((e, i, k) => e + 0.5 * bodies[i].mass * v[k] ** 2, 0) };
+    };
+    const half = Math.ceil(def.steps / 2), maxSpeed: number[] = [];
+    let atHalf: ReturnType<typeof distribution> | undefined;
+    return {
+      observe(state, step) {
+        maxSpeed.push(Math.max(...dynamic.map((i) => speed(state, i))));
+        if (step === half) atHalf = distribution(state);
+      },
+      finish(final) {
+        const peak = maxSpeed.reduce((best, v, i) => (v > maxSpeed[best] ? i : best), 0);
+        const first = (limit: number) => maxSpeed.findIndex((s) => s > limit) + 1;
+        const topZ = topLayer.map((i) => z(final, i)), fallen = dynamic.filter((i) => z(final, i) < z(initial, i) - 0.25).length;
+        const end = distribution(final), mid = atHalf!;
+        // The comparison evaluator reads shape, size and mass of each body; body 0 is the ground
+        const depth = contactQuality({ bodies } as unknown as Scene, initial)?.maxDepth;
+        return {
+          numbers: {
+            dynamicBodies: dynamic.length, initialMaxPairDepth: depth ?? NaN,
+            peakMaxSpeed: maxSpeed[peak], peakStep: peak + 1, finalMaxSpeed: maxSpeed[maxSpeed.length - 1],
+            'firstStepAbove0.1': first(0.1), firstStepAbove1: first(1),
+            topLayerBodies: topLayer.length, topLayerInitialZ: top, topLayerFinalMinZ: Math.min(...topZ),
+            topLayerFinalMeanZ: topZ.reduce((a, c) => a + c, 0) / topZ.length, topLayerFinalMaxZ: Math.max(...topZ),
+            finalMaxZ: Math.max(...dynamic.map((i) => z(final, i))), fallen, toppled: fallen > 0 ? 1 : 0,
+            halfStep: half, halfMedian: mid.median, halfAbove1cm: mid.above1cm, halfAbove5cm: mid.above5cm, halfKineticEnergy: mid.kineticEnergy,
+            finalMedian: end.median, finalAbove1cm: end.above1cm, finalAbove5cm: end.above5cm, finalKineticEnergy: end.kineticEnergy,
+          },
+          series: { maxSpeed },
+        };
+      },
+    };
+  },
+} satisfies Record<string, (ctx: Omit<MetricContext, 'final' | 'stepMs'>) => Observer>;
+
+export type MetricId = keyof typeof METRICS | keyof typeof OBSERVED;
+export const metricIds = [...Object.keys(METRICS), ...Object.keys(OBSERVED)] as MetricId[];
 
 export interface TrialRecord {
   schema: typeof TRIAL_SCHEMA;
@@ -74,6 +139,8 @@ export interface TrialRecord {
   buildMs: number;
   /** Per metric id, its numbers. */
   results: Partial<Record<MetricId, Record<string, number>>>;
+  /** Per metric id, any per-step series it also produced (one value per measured step); absent when no metric makes one. */
+  series?: Partial<Record<MetricId, Record<string, number[]>>>;
   /** Where and when it ran, as the host reports it. */
   environment: TrialEnvironment;
 }
@@ -130,15 +197,31 @@ export async function runTrial(def: TrialDef, host: TrialHost): Promise<TrialRec
     record.backendSettings = b.settings;
     for (let i = 0; i < def.lead; i++) b.step();
     await b.complete();
+    const observed = def.metrics.filter((m): m is keyof typeof OBSERVED => m in OBSERVED);
+    const initial = observed.length ? await b.snapshot() : new Float64Array(0);
+    const running = b;
+    const observers = observed.map((m) => [m, OBSERVED[m]({ def, backend: running, clock, spec, initial })] as const);
     const stepMs: number[] = [];
     for (let i = 0; i < def.steps; i++) {
       const t = clock();
       b.step();
       await b.complete();
       stepMs.push(clock() - t);
+      if (observers.length) {
+        const state = await b.snapshot();
+        for (const [, o] of observers) o.observe(state, i + 1);
+      }
     }
-    const ctx: MetricContext = { def, backend: b, clock, final: await b.snapshot(), stepMs };
-    for (const m of def.metrics) record.results[m] = await METRICS[m](ctx);
+    const final = await b.snapshot();
+    const ctx: MetricContext = { def, backend: b, clock, spec, initial, final, stepMs };
+    for (const m of def.metrics) {
+      const watcher = observers.find(([id]) => id === m)?.[1];
+      if (watcher) {
+        const { numbers, series } = watcher.finish(final);
+        record.results[m] = numbers;
+        if (series) (record.series ??= {})[m] = series;
+      } else record.results[m] = await METRICS[m as keyof typeof METRICS](ctx);
+    }
     record.status = 'completed';
   } catch (e) {
     record.error = e instanceof Error ? e.message : String(e);

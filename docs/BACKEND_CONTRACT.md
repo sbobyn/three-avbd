@@ -150,6 +150,19 @@ These revise migration step 5 ("remove `Sim3D` and `Sim2D`") for the 3D playgrou
   and body-count changes for the renderer, the off-screen picture run that paints a scene, and
   any 2D equivalent (the 2D playground has three CPU solvers and a GPU solver; only the 2D
   reference has a backend).
+- 2026-12-02: migration step 4, first script folded: `scripts/settling-trace.ts` is deleted.
+  Checked against the review's list: a per-step series was needed (the `settling` metric, with the
+  series kept in a new optional `series` field of the record, so schema 1 is unchanged and old
+  records still read); jitter and the analytic-SDF collision were needed as scene options on every
+  comparison scene (`jitter`, `jitterSeed`, `sdf`; defaults leave each scene and its hash as built).
+  The `avbd-ref-3d` backend already took SDF scenes, so it needed no change. The trial set
+  `settling-h1` lists the 20 runs of
+  [`docs/data/settling-h1-2026-11-02.json`](data/settling-h1-2026-11-02.json); run on the dev machine
+  (M4 Max, Node, CPU only, about 5 minutes) all 20 reproduce it: 24 of 24 numbers per run identical
+  to the last bit and all 600 or 1200 per-step speeds equal at the file's 0.1 mm/s rounding. The CPU
+  test `tests/harness-settling.test.ts` runs the 100-body reference and Rapier runs in full and the
+  first steps of the SDF and hcp runs; the 1k and 10k piles and the full SDF runs were checked by
+  hand only. No other script was changed.
 - 2026-12-03: migration step 5, second part (3D playground), under the 2026-12-03 decisions.
   The playground loads every 3D scene from its spec and looks, made in one build
   (`sceneData3D` in [`src/avbd3d/sim.ts`](../src/avbd3d/sim.ts); the harness list's

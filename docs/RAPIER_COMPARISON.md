@@ -100,10 +100,17 @@ that is a limit of that research backend on this floor, it starts only after the
 fallen and does not affect the onset.
 
 ```bash
-T="node --experimental-transform-types --no-warnings scripts/settling-trace.ts"
-$T sphere-pile-100 --engine ref --iterations 4      # also --iterations 10
-$T sphere-pile-100 --engine ref-sdf --iterations 4  # also --iterations 10
+pnpm trials settling-h1   # all 20 recorded runs (CPU only, about 5 minutes); records go to trials/
 ```
+
+The set `settling-h1` in `src/harness/trials.ts` lists the runs; each uses the `settling` metric
+(per-step max speed and the speed distribution) and writes its per-step series into the record.
+`ref` is the `avbd-ref-3d` backend on the scene as built (spheres collide as boxes), `ref-sdf` the same
+with the scene option `sdf: 1` (analytic sphere and box fields), `rapier` the `rapier-3d` backend, and
+`jitter` is the scene option of that name. Reproduction on 2026-12-02 (M4 Max): every number in
+[data/settling-h1-2026-11-02.json](data/settling-h1-2026-11-02.json) is identical to the last bit, and
+every per-step speed equals the file's value at its 0.1 mm/s rounding. The file's `script` field names
+`scripts/settling-trace.ts`, which this set replaced and which was deleted.
 
 ### H1(b): Rapier with 1 mm of jitter
 
@@ -120,12 +127,9 @@ to 1 mm per sphere per axis (`--jitter 0.001`, seed 1; initial worst pair overla
 Rapier topples too once the symmetry is broken, so its "settled" `sphere-pile-100` is an
 artefact of exact symmetry, not a resting-quality result. During the collapse Rapier (CCD off)
 reached 0.081 m floor and 0.048 m pair penetration at 4 iterations. The harness CLI gives the
-same trace (it now opens no GPU device when only Rapier runs):
+same trace (`pnpm trials settling-h1`, above, opens no GPU device):
 
 ```bash
-$T sphere-pile-100 --engine rapier --iterations 4 --jitter 0.001   # also 10, and without --jitter
-$T sphere-pile-hcp-100 --engine rapier --iterations 4 --jitter 0.001   # also ref-sdf; 4 and 10
-$T pile-1k-settled --engine rapier --iterations 4 --steps 1200        # also ref, pile-10k-settled; 4 and 10
 pnpm compare:rapier sphere-pile-100 --engines rapier --rapier-iterations 4 --jitter 0.001 --lead 0 --steps 600 --repeats 1 --json rapier-jitter.json
 ```
 
