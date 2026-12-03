@@ -3,10 +3,12 @@
 
 export { World, Body, Joint, WorldJoint, recommendedLimits } from './world.ts';
 export type { ReadResult, StepOptions, WorldOptions, SdfBodyBinding, BodyState, BodyOptions, BoxOptions, SphereOptions, HullOptions, RayHit, RaycastOptions, JointOptions, WorldJointOptions, SpringOptions, ContactEvent, Vec3, Quat } from './world.ts';
-export { BodyMesh, hullGeometry } from './mesh.ts';
+export { BodyMesh, ParticleMesh, hullGeometry } from './mesh.ts';
+export { ParticleSet, DistanceConstraints, Attachment, Target } from './particles.ts';
+export type { ParticleOptions, DistanceEnd, DistanceOptions, AttachOptions, TargetPose } from './particles.ts';
 export type { Ray } from '../avbd3d/gpu/raycast.ts';
 export { convexHull, type HullShape } from '../avbd3d/shapes.ts';
-export type { BodyMeshOptions } from './mesh.ts';
+export type { BodyMeshOptions, ParticleMeshOptions } from './mesh.ts';
 
 export type { SdfBroadphaseOptions } from '../avbd3d/gpu/sdf-broadphase.ts';
 

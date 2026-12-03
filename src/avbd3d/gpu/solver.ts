@@ -315,6 +315,12 @@ export interface GpuSolverOptions {
    */
   maxTargets?: number;
   /**
+   * Compile the distance-element code (rows on rigid endpoints too) whatever the reference holds,
+   * so appendDistances can add elements later (World with maxParticles, D1-7). Default false: the
+   * code the reference's elements need, as before. Not with a custom solve module.
+   */
+  distanceElements?: boolean;
+  /**
    * Fixed retained storage (./storage-budget.ts resolveFixedStorage): every buffer is
    * allocated once, at exactly the plan's capacities, and never grows or is replaced. Work past
    * a topology capacity (joints, hull storage) throws StorageCapacityError, leaving the solver
@@ -768,7 +774,7 @@ export class GpuSolver3D {
     if (options.shaders?.solve !== undefined && !/\bfn\s+primalChunks\s*\(/.test(options.shaders.solve)) {
       throw new Error('GpuSolver3D shaders.solve must retain primalChunks and serialize clashing colours in primal/primalSparse; derive the module from the current solveWGSL.');
     }
-    this.distance = distanceCode(ref);
+    this.distance = options.distanceElements ? 'rigid' : distanceCode(ref);
     if (this.distance !== 'none' && options.shaders?.solve !== undefined) {
       throw new Error('GpuSolver3D: a custom solve module (shaders.solve) has no distance elements: use the built-in solve shaders, or no DistanceConstraint');
     }
@@ -1061,6 +1067,79 @@ ${particleArgs}    ` }),
     // Their radii size the broadphase grid with the rigid bodies' (they collide, D1-5)
     this.radiiDirty = true;
     this.device.queue.writeBuffer(this.bodyBuffer, this.particleBase * BODY_FLOATS * 4, f);
+  }
+
+  /**
+   * @internal World (D1-7): particles into region slots `first` on (particleBase + first + k),
+   * their state starting afresh, in one write. The slots must be below particleCapacity; the
+   * count dispatched is setParticleCount's.
+   */
+  writeParticleSlots(first: number, particles: Rigid[]): void {
+    if (!particles.every((p) => p.particle)) throw new Error('writeParticleSlots: only Particles go in the particle region');
+    if (!(Number.isInteger(first) && first >= 0 && first + particles.length <= this.particleCapacity)) throw new RangeError(`writeParticleSlots: slots ${first} to ${first + particles.length - 1} are not in the ${this.particleCapacity} particle slots`);
+    if (!particles.length) return;
+    this.manifoldsValid = false;
+    const f = new Float32Array(particles.length * BODY_FLOATS);
+    particles.forEach((p, k) => {
+      this.particleInfo[first + k] = this.pack(p, f, k * BODY_FLOATS);
+      this.lifecycle[this.particleBase + first + k] = 0;
+    });
+    this.radiiDirty = true;
+    this.device.queue.writeBuffer(this.bodyBuffer, (this.particleBase + first) * BODY_FLOATS * 4, f);
+    this.device.queue.writeBuffer(this.storage.colorBuffer, (this.particleBase + first) * 4, new Uint32Array(particles.length).fill(NO_COLOR));
+  }
+
+  /**
+   * @internal World (D1-7): region slots `first` to `first + count` emptied, as the slots below
+   * particleBase are (disabled, no mass, no size: drawn as nothing), where they are. Their
+   * joints and elements must be released first. `radius`: the broadphase radius a slot never
+   * written keeps (one written keeps its own).
+   */
+  releaseParticleSlots(first: number, count: number, radius = 0): void {
+    if (!(Number.isInteger(first) && Number.isInteger(count) && first >= 0 && count >= 0 && first + count <= this.particleCapacity)) throw new RangeError(`releaseParticleSlots: slots ${first} to ${first + count - 1} are not in the ${this.particleCapacity} particle slots`);
+    if (!count) return;
+    this.manifoldsValid = false;
+    const f = new Float32Array(count * BODY_FLOATS);
+    for (let k = 0; k < count; k++) {
+      const o = k * BODY_FLOATS;
+      // The radius stays (an empty slot below particleCount still counts in the grid's sizes)
+      const info = this.particleInfo[first + k] ?? { mass: 0, moments: [0, 0, 0], nativeShape: 'unsupported', sensorProofEligible: false, radius, dynamic: false, sphere: false, size: [0, 0, 0] };
+      for (const q of [B_ROT, B_INITIAL_ROT, B_INERTIAL_ROT]) f[o + q + 3] = 1;
+      f[o + B_MOMENT + 3] = info.radius;
+      f[o + B_ANGVEL + 3] = SHAPE_PARTICLE;
+      f[o + B_INITIAL_POS + 3] = BODY_DISABLED;
+      this.particleInfo[first + k] = { ...info, mass: 0, dynamic: false };
+      this.lifecycle[this.particleBase + first + k] = BODY_DISABLED;
+    }
+    this.radiiDirty = true;
+    this.device.queue.writeBuffer(this.bodyBuffer, (this.particleBase + first) * BODY_FLOATS * 4, f);
+    this.device.queue.writeBuffer(this.storage.colorBuffer, (this.particleBase + first) * 4, new Uint32Array(count).fill(NO_COLOR));
+  }
+
+  /** @internal World (D1-7): region slots the per-block kernels dispatch over (blockSlots follows); slots past it must hold no joint or element. */
+  setParticleCount(count: number): void {
+    if (!(Number.isInteger(count) && count >= 0 && count <= this.particleCapacity)) throw new RangeError(`setParticleCount: ${count} is not within the ${this.particleCapacity} particle slots`);
+    if (count === this.particleCount) return;
+    this.particleCount = count;
+    this.radiiDirty = true;
+    this.manifoldsValid = false;
+    this.storage.rescanAdjacency(this.blockSlots);
+  }
+
+  /** @internal World (D1-7): region slot `k`'s mass from the next step; 0 pins it where it is (its velocity zeroed). */
+  setParticleMass(k: number, mass: number): void {
+    const info = this.particleInfo[k];
+    if (!(Number.isInteger(k) && k >= 0 && k < this.particleCount && info)) throw new RangeError(`setParticleMass: no particle in region slot ${k}`);
+    if (!(mass >= 0 && Number.isFinite(Math.fround(mass)))) throw new RangeError(`setParticleMass: a mass is finite and at least 0, not ${mass}`);
+    const slot = this.particleBase + k;
+    const write = (offset: number, values: number[]) => this.device.queue.writeBuffer(this.bodyBuffer, (slot * BODY_FLOATS + offset) * 4, new Float32Array(values));
+    write(B_SIZE + 3, [mass]);
+    if (mass === 0) write(B_VEL, [0, 0, 0, 0]);
+    write(B_INITIAL_POS + 3, [BODY_DIRTY | this.lifecycle[slot]]);
+    this.particleInfo[k] = { ...info, mass: Math.fround(mass), dynamic: mass > 0 };
+    this.device.queue.writeBuffer(this.storage.colorBuffer, slot * 4, new Uint32Array([NO_COLOR]));
+    this.radiiDirty = true;
+    this.manifoldsValid = false;
   }
 
   /** Throws (naming `what`) before anything changes if `bodies` holds a particle: rigid body slots hold rigid bodies. */
@@ -1686,6 +1765,69 @@ ${particleArgs}    ` }),
       o.set([rA[0], rA[1], rA[2], rest], J_RA);
       o.set([rB[0], rB[1], rB[2]], J_RB);
       return [T_SPRING, a, b];
+    });
+  }
+
+  /** Whether slot `i` holds a block: a rigid body (below bodyCount) or a particle (in the region, below particleCount). */
+  private isBlock(i: number): boolean {
+    return Number.isInteger(i) && i >= 0 && (i < this.bodyCount || (i >= this.particleBase && i < this.particleBase + this.particleCount && this.particleCapacity > 0));
+  }
+
+  /**
+   * @internal World (D1-7): distance elements (T_DISTANCE, ./layout.ts) with fresh state between
+   * block slots, `a` = -1 for the world point `rA`: each holds its anchors `rest` apart, hard
+   * (`stiffness` Infinity: λ) or ramped to `stiffness` (N/m), anchors body-local (0 on a particle).
+   * Needs the distance code (distanceElements, or one in the reference; an element on a rigid
+   * body the rigid rows). Checked before any slot is taken. Returns their slots.
+   */
+  appendDistances(specs: { a: number; b: number; rA: ArrayLike<number>; rB: ArrayLike<number>; stiffness: number; rest: number }[]): number[] {
+    if (this.distance === 'none') throw new Error('appendDistances: this solver has no distance-element code (GpuSolverOptions.distanceElements)');
+    for (const [k, { a, b, stiffness, rest }] of specs.entries()) {
+      if (!((a === -1 || this.isBlock(a)) && this.isBlock(b) && a !== b)) throw new Error(`appendDistances: spec ${k}: ${a} and ${b} are not two blocks in the solver (a may be -1, the world)`);
+      if (this.distance !== 'rigid' && ((a >= 0 && a < this.bodyCount) || b < this.bodyCount)) throw new Error(`appendDistances: spec ${k}: this solver has no distance rows on rigid bodies`);
+      if (!(stiffness > 0) || !(rest >= 0 && Number.isFinite(Math.fround(rest)))) throw new Error(`appendDistances: spec ${k}: stiffness is above 0 (Infinity: hard) and rest a finite length of at least 0`);
+    }
+    return this.appendConstraints(specs.length, (k, o) => {
+      const { a, b, rA, rB, stiffness, rest } = specs[k];
+      o[J_DIST_STIFFNESS] = finite(stiffness);
+      o.set([rA[0], rA[1], rA[2], rest], J_RA);
+      o.set([rB[0], rB[1], rB[2]], J_RB);
+      return [T_DISTANCE, a, b];
+    });
+  }
+
+  /** @internal World (D1-7): distance elements' material stiffness (0: off; Infinity: hard), their penalty and λ starting afresh, from the next step. */
+  setDistanceStiffness(slots: readonly number[], stiffness: number): void {
+    for (const slot of slots) if (!(Number.isInteger(slot) && slot >= 0 && slot < this.jointCount && this.info[slot * 4] === T_DISTANCE)) throw new Error(`setDistanceStiffness: joint slot ${slot} is not a distance element`);
+    if (!(stiffness >= 0)) throw new RangeError(`setDistanceStiffness: stiffness is at least 0, not ${stiffness}`);
+    const penalty = new Float32Array([0, 0, 0, finite(stiffness)]);
+    for (const slot of slots) {
+      this.device.queue.writeBuffer(this.storage.jointBuffer, (slot * JOINT_FLOATS + J_DIST_PENALTY) * 4, penalty);
+      this.device.queue.writeBuffer(this.storage.jointBuffer, (slot * JOINT_FLOATS + J_DIST_LAMBDA) * 4, new Float32Array(1));
+    }
+  }
+
+  /**
+   * @internal World (D1-7): ball joints (T_JOINT, no angle lock) holding particle slot `b` (anchor
+   * 0: a particle never turns) to `rA` on rigid body `a`, or to the world point `rA` (a = -1, an
+   * anchor linkTarget can drive), hard (`stiffness` Infinity) or ramped to `stiffness`. Returns their slots.
+   */
+  appendParticleJoints(specs: { a: number; b: number; rA: ArrayLike<number>; stiffness: number }[]): number[] {
+    for (const [k, { a, b, stiffness }] of specs.entries()) {
+      const particle = this.particleCapacity > 0 && b >= this.particleBase && this.isBlock(b);
+      if (!(particle && (a === -1 || (Number.isInteger(a) && a >= 0 && a < this.bodyCount)))) throw new Error(`appendParticleJoints: spec ${k}: ${b} is not a particle slot, or ${a} neither a rigid body nor -1 (the world)`);
+      if (!(stiffness > 0)) throw new Error(`appendParticleJoints: spec ${k}: stiffness is above 0 (Infinity: hard)`);
+    }
+    return this.appendConstraints(specs.length, (k, o) => {
+      const { a, b, rA, stiffness } = specs[k];
+      freshJoint(o);
+      o[J_PEN_LIN + 3] = finite(stiffness);
+      o.set([rA[0], rA[1], rA[2]], J_RA);
+      // Torque arm as in the reference Joint constructor (unused without an angle lock)
+      const sa = a >= 0 ? this.bodies[a].size : [0, 0, 0];
+      const sb = this.particleInfo[b - this.particleBase].size;
+      o[J_LAM_ANG + 3] = (sa[0] + sb[0]) ** 2 + (sa[1] + sb[1]) ** 2 + (sa[2] + sb[2]) ** 2;
+      return [T_JOINT, a, b];
     });
   }
 

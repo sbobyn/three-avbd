@@ -1,0 +1,290 @@
+// Particles, distance constraints, attachments and kinematic targets on a World (D1-7,
+// docs/DEFORMABLES_DESIGN.md §9): handles over the solver's particle region, distance elements,
+// particle ball joints and target records. As with Body and Joint, the World batches what they
+// add, change and remove into the solver before its next step; these classes hold the handle
+// state and forward to the World's @internal methods.
+
+import type { Body, Quat, Vec3, World } from './world.ts';
+
+/** A set of particles: `positions` xyz per particle (m), each a sphere of `radius` that collides with rigid bodies. */
+export interface ParticleOptions {
+  /** x, y, z per particle. */
+  positions: ArrayLike<number>;
+  /** kg per particle (0 pins it). Default: `mass` for each. */
+  masses?: ArrayLike<number>;
+  /** kg for every particle when `masses` is left out (default 1). */
+  mass?: number;
+  /** m, every particle's. */
+  radius: number;
+  /** Default 0.5. */
+  friction?: number;
+  /** x, y, z per particle (m/s). Default at rest. */
+  velocities?: ArrayLike<number>;
+}
+
+/** One end of a distance constraint: a particle of a set, a point on a rigid body (body-local), or a point in the world. */
+export type DistanceEnd = { set: ParticleSet; index: number } | { body: Body; anchor?: Vec3 } | { point: Vec3 };
+
+export interface DistanceOptions {
+  /** N/m, ramped up to (AVBD Eq. 16), or 'hard': held by a multiplier (Eq. 12). */
+  stiffness: number | 'hard';
+  /** The length held (m): one for all, or one per pair. Default: how far apart the ends are when added (as the World knows them). */
+  rest?: number | ArrayLike<number>;
+}
+
+export interface AttachOptions {
+  /**
+   * Where the particle is held, in the frame of what it is attached to: a target's or a body's
+   * (body-local). Default: where the particle is now in that frame (as the World knows both; a
+   * target's frame as its last step left it, so a pose set this frame then carries the particle),
+   * so attaching moves nothing. Not for a world point.
+   */
+  local?: Vec3;
+  /** N/m, ramped up to, or 'hard' (default). */
+  stiffness?: number | 'hard';
+}
+
+/** A target's pose: position, and a rotation (x, y, z, w; default none). */
+export interface TargetPose {
+  position: Vec3;
+  rotation?: Quat;
+}
+
+export class ParticleSet {
+  readonly world: World;
+  readonly count: number;
+  readonly radius: number;
+  readonly friction: number;
+  /** @internal First slot in the particle region (the GPU slot is world.solver.particleBase + offset). */
+  readonly offset: number;
+  /** @internal Masses as added (a pin keeps it, for unpin). */
+  readonly masses: Float32Array;
+  /** @internal Pinned (mass 0 on the GPU) per particle. */
+  readonly pinned: Uint8Array;
+  /** @internal Positions and velocities as added. */
+  readonly initial: { positions: Float32Array; velocities: Float32Array };
+  /** @internal The world's write count when it was added. */
+  written = 0;
+  /** @internal Its last known state, kept at removal (its slots' readbacks then belong to others). */
+  frozen: { positions: Float32Array; velocities: Float32Array } | null = null;
+  private live = true;
+
+  /** @internal Made by World.addParticles. */
+  constructor(world: World, offset: number, masses: Float32Array, positions: Float32Array, velocities: Float32Array, radius: number, friction: number) {
+    this.world = world;
+    this.offset = offset;
+    this.count = masses.length;
+    this.masses = masses;
+    this.pinned = Uint8Array.from(masses, (m) => (m === 0 ? 1 : 0));
+    this.initial = { positions, velocities };
+    this.radius = radius;
+    this.friction = friction;
+  }
+
+  get alive(): boolean {
+    return this.live && !this.world.isDestroyed;
+  }
+
+  /** Particle `i`'s slot in the GPU body buffer (for custom shaders and ParticleMesh): stable for the set's life. */
+  slot(i: number): number {
+    return this.world.solver.particleBase + this.offset + i;
+  }
+
+  /**
+   * x, y, z per particle as of the last readback that read particles (`await world.read()`
+   * with no list, or `readbackEvery` tracking every body), or as added if none has since. A copy.
+   */
+  get positions(): Float32Array {
+    return this.world.particleState(this, 'positions');
+  }
+  /** x, y, z per particle (m/s), as `positions`. */
+  get velocities(): Float32Array {
+    return this.world.particleState(this, 'velocities');
+  }
+
+  /** Whether particle `i` is pinned (mass 0). */
+  isPinned(i: number): boolean {
+    this.world.checkParticle(this, i, 'ParticleSet.isPinned');
+    return this.pinned[i] === 1;
+  }
+  /** Hold particle `i` where it is (mass 0, velocity 0) from the next step. */
+  pin(i: number): void {
+    this.world.pinParticle(this, i, true);
+  }
+  /** Let particle `i` go with the mass it was added with (a particle added with mass 0 takes `mass`, kg). */
+  unpin(i: number, mass?: number): void {
+    this.world.pinParticle(this, i, false, mass);
+  }
+
+  /** Take the set out of the world, with its distance constraints and attachments. Its slots are reused by later sets. */
+  remove(): void {
+    if (!this.live) return;
+    this.world.removeParticles(this);
+  }
+  /** @internal */
+  markRemoved(): void {
+    this.live = false;
+  }
+}
+
+/** @internal An end as placed in the solver: a particle (set, index), a rigid body (anchor body-local), or the world (point). */
+export type PlacedEnd = { set: ParticleSet; index: number } | { body: Body; anchor: Vec3 } | { point: Vec3 };
+
+export class DistanceConstraints {
+  readonly world: World;
+  readonly count: number;
+  readonly stiffness: number | 'hard';
+  /** Each pair's rest length (m). */
+  readonly rest: Float32Array;
+  /** @internal Each pair's ends. */
+  readonly ends: [PlacedEnd, PlacedEnd][];
+  /** @internal Solver slots once placed (empty until the next step). */
+  slots: number[] = [];
+  private state: 'held' | 'removed' = 'held';
+  private on = true;
+
+  /** @internal Made by World.addDistanceConstraints. */
+  constructor(world: World, ends: [PlacedEnd, PlacedEnd][], stiffness: number | 'hard', rest: Float32Array) {
+    this.world = world;
+    this.ends = ends;
+    this.count = ends.length;
+    this.stiffness = stiffness;
+    this.rest = rest;
+  }
+
+  /** Still in the world (not removed, nor its particles or bodies). */
+  get holding(): boolean {
+    return this.state === 'held' && !this.world.isDestroyed;
+  }
+  /** Acting (holding and not disabled). */
+  get enabled(): boolean {
+    return this.holding && this.on;
+  }
+  /** Stop them acting (they stay in place, at no stiffness) or start them again, ramping afresh, from the next step. */
+  setEnabled(enabled: boolean): void {
+    if (typeof enabled !== 'boolean') throw new TypeError('DistanceConstraints.setEnabled: enabled must be boolean');
+    this.world.enableDistances(this, enabled);
+  }
+  /** @internal */
+  setOn(on: boolean): void {
+    this.on = on;
+  }
+  /** Take them out of the world. */
+  remove(): void {
+    if (this.state !== 'held') return;
+    this.world.removeDistances(this);
+  }
+  /** @internal */
+  markRemoved(): void {
+    this.state = 'removed';
+  }
+}
+
+export class Attachment {
+  readonly world: World;
+  readonly set: ParticleSet;
+  readonly index: number;
+  /** What it holds the particle to: a target, a rigid body, or (null) a point in the world. */
+  readonly to: Target | Body | null;
+  /** The point held: in the target's or body's frame, or in the world. */
+  readonly local: Vec3;
+  readonly stiffness: number | 'hard';
+  /** @internal Solver slot once placed (-1 until the next step). */
+  slot = -1;
+  private state: 'held' | 'removed' = 'held';
+
+  /** @internal Made by World.attach. */
+  constructor(world: World, set: ParticleSet, index: number, to: Target | Body | null, local: Vec3, stiffness: number | 'hard') {
+    this.world = world;
+    this.set = set;
+    this.index = index;
+    this.to = to;
+    this.local = local;
+    this.stiffness = stiffness;
+  }
+
+  get holding(): boolean {
+    return this.state === 'held' && !this.world.isDestroyed;
+  }
+  /** Let go of the particle. */
+  remove(): void {
+    if (this.state !== 'held') return;
+    this.world.removeAttachment(this);
+  }
+  /** @internal */
+  markRemoved(): void {
+    this.state = 'removed';
+  }
+}
+
+export class Target {
+  readonly world: World;
+  /** Its record in the GPU targets buffer (world.solver.buffers().targets): stable for its life. */
+  readonly index: number;
+  /** @internal The pose last set. */
+  pose: { position: Vec3; rotation: Quat };
+  /** @internal The pose its GPU record holds when the next step starts (before the motion set this frame). */
+  stepped: { position: Vec3; rotation: Quat };
+  /** @internal Fixed bodies it drives, and their poses in its frame. */
+  readonly drives = new Map<Body, { position: Vec3; rotation: Quat }>();
+  /** @internal Attachments held to it. */
+  readonly attachments = new Set<Attachment>();
+  private live = true;
+
+  /** @internal Made by World.addTarget. */
+  constructor(world: World, index: number, pose: { position: Vec3; rotation: Quat }) {
+    this.world = world;
+    this.index = index;
+    this.pose = pose;
+    this.stepped = pose;
+  }
+
+  get alive(): boolean {
+    return this.live && !this.world.isDestroyed;
+  }
+  /** As last set (never read back). */
+  get position(): Vec3 {
+    return [...this.pose.position];
+  }
+  get rotation(): Quat {
+    return [...this.pose.rotation];
+  }
+  /** The fixed bodies it drives. */
+  get driven(): Body[] {
+    return [...this.drives.keys()];
+  }
+
+  /**
+   * This frame's pose: the next `update`'s steps carry what it drives there from the last pose,
+   * step by step. Call it once per frame (the last call before a step wins). `teleport`: a real
+   * discontinuity (a respawn), not motion: driven bodies are set there at rest, and attached
+   * particles are pulled across the jump over a few steps rather than in one.
+   */
+  set(pose: TargetPose, options: { teleport?: boolean } = {}): void {
+    this.world.setTarget(this, pose, options.teleport === true);
+  }
+
+  /**
+   * Drive a fixed body from the next step: each step it is given the velocity that takes it onto
+   * the target's pose times `offset` (its pose in the target's frame; default the target's own),
+   * so what it touches is pushed and carried, as by Body.moveTo. A body made dynamic is left alone
+   * until it is fixed again. A body has one target.
+   */
+  drive(body: Body, offset: { position?: Vec3; rotation?: Quat } = {}): void {
+    this.world.driveBody(this, body, offset);
+  }
+  /** Stop driving the body; it stops where the last step left it. */
+  release(body: Body): void {
+    this.world.releaseBody(this, body);
+  }
+
+  /** Take it out of the world: its attachments go, and the bodies it drives stop where they are. Its record is reused by later targets. */
+  remove(): void {
+    if (!this.live) return;
+    this.world.removeTarget(this);
+  }
+  /** @internal */
+  markRemoved(): void {
+    this.live = false;
+  }
+}
