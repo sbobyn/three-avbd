@@ -1,7 +1,8 @@
 # Solver split and buffer descriptor — design proposal, 2026-12-02, STE-3648
 
 Status: **approved as recommended by the project owner on 2026-12-03 (all nine decisions below);
-PRs 1 and 2 in review, nothing else implemented.** Source inspected: `main` at `c3b13dd`
+PR 1 merged (#118, `d41ea88`), PR 2 in review, nothing else implemented; PR 3 waits for the
+owner's go.** Source inspected: `main` at `c3b13dd`
 (every `file:line` below is at that commit). It is the "solve stage as a seam" step of the
 [target architecture](API.md#target-architecture--2026-12-01-ste-3648-plan-not-yet-implemented)
 and follows the [scene spec](SCENE_SPEC.md) and [backend contract](BACKEND_CONTRACT.md).
@@ -312,7 +313,8 @@ Approved 2026-12-03 by the project owner: every decision as recommended.
   - The statics row's size comes back from the buffer itself (its capacity is the buffer's
     words), so the CPU test cannot catch a statics size drift; every other row's capacity is
     tracked apart from its buffer.
-- 2026-12-03, PR 2 (stacked on PR 1): `GpuSolver3D.buffers()` returns `{ version, step,
+- 2026-12-03: PR 1 reviewed by the lead and squash-merged as `d41ea88` (#118).
+- 2026-12-03, PR 2 (on `main` after PR 1): `GpuSolver3D.buffers()` returns `{ version, step,
   generation, bodies, joints, jointInfo, counters, contacts: { written, previous }, manifolds:
   { written, previous }, hulls, filters, capacities }` for the last submitted step. `generation`
   is incremented where joints (with joint info), both contact and manifold halves, or hulls are
