@@ -399,6 +399,45 @@ times), as in VBD. None of these sizes or their bandwidth has been measured.
   inertial-hard world-anchor policy (`wgsl-world-anchor-policy.ts`) applies to target
   attachments unchanged.
 
+*Correction, 2026-12-03 (D1-6, as built):*
+- **Records.** The target record is as designed (64 B). `prevPos.w` holds the flags as a float of
+  their value (`TARGET_VALID` 1, `TARGET_TELEPORT` 2), as the body record's lifecycle word does.
+  `target links` is one 48-byte record per *link*, not per target (one bone drives many
+  attachments): `ids` (kind, target, item slot, 0), `local` (the anchor, or the body's position,
+  in the target's frame) and `localRot` (the body's rotation in it). Free records have kind 0;
+  the pass is dispatched over the highest record in use and bounds-checks with `arrayLength`, so
+  no count is needed in `Params`. The link buffer starts at `maxTargets` records and doubles by
+  replacement (it is internal; `targets` is never replaced).
+- **The pass binds no `joint info`** (it would be a fifth storage buffer). The host checks an
+  item when it is linked (a world `T_JOINT` or world-point `T_DISTANCE`, or a fixed rigid body),
+  `releaseJoints` drops a released slot's link, and the WGSL skips a body that is dynamic or
+  disabled when it runs. A body slot rewritten as another fixed body keeps its link: unlink first.
+- **Interpolation.** `pad1` holds how far through the frame the step *ends*
+  (`GpuStepOptions.targetFraction`, default 1; step k of n passes (k + 1) / n): positions are
+  lerped, rotations slerped (normalised lerp when within 0.9995). An attachment's anchor is the
+  pose there applied to `local`; a body gets body-mover.ts's velocities with one step left, from
+  where it is to that pose.
+- **Teleport rule.** `writeTargets` copies a target's last written pose into `prev`, except on its
+  first write or with `{ teleport: true }`: then both poses are the new one and the flag is set
+  until the next write. A teleported target is not interpolated, and a driven body is set onto
+  the pose with zero velocity (the contacts found at its old pose that step are kept). A
+  teleported attachment's particle still sees its anchor jump.
+- **Not driven:** an attachment's angle lock (`rest`; only the anchor point follows the target),
+  particles as driven bodies (a particle follows a target through an attachment), muscle
+  activation (`pos.w` is unused). Fixed storage refuses `maxTargets` (the budget has no target
+  rows). A step that reuses manifolds does not see driven bodies arrive.
+- **Attachments lag a moving target as host-written anchors do.** The pass runs before
+  `warmStartJoints`, as designed, so it is the host's `setWorldAnchor` on the GPU and matches it
+  (the oracle). The anchor's move over the step then enters `C(x⁻)`, and a hard row's Eq. 18
+  stabilization keeps α of it, so a particle trails a target moving at v by up to
+  α·v·dt/(1 − α) (α = 0.99). Measured on the M4 Max: a hard ball attachment on a 0.5 m circle at
+  1 rev/s (π m/s) trails by 0.758 m at dt = 1/120 and 0.605 m at 1/240, both paths alike. With
+  `applyTargets` moved after `warmStartJoints` (an experiment, not merged), `C(x⁻)` excludes the
+  target's own move and the same chain tracks within 1.06e-2 m (1.23e-2 m at 1/240), hard-link
+  stretch 7.7e-3 m. That placement no longer equals the host path, and a teleport would then pull
+  attached particles across the jump in one step. Which behaviour D2's skinning wants is an owner
+  decision (STE-3654 D1-6 report).
+
 ## 5. Collision for particles (D1/D2) and what waits for D8
 
 - **In D1/D2:** a particle collides as a sphere of its radius with boxes, spheres and hulls
@@ -646,6 +685,28 @@ GPU backend runs version 2 specs with particles, distance elements and attachmen
 refuses materials and targets. Not done here: a GPU `vbd` mode (the GPU solver ignores the
 reference's `vbd`, for joints as before), and the D1-4 row's hard-attachment error bound beyond
 the D1-3 parity scenes.
+
+D1-6 is implemented (STE-3654), 2026-12-03: `GpuSolverOptions.maxTargets` makes a `targets`
+buffer (stable descriptor row, `buffers().targets`) and an internal `target links` buffer, and a
+`TargetStage3D` (`targets.ts`, `wgsl-targets.ts`) puts `applyTargets` at the front of the solve
+stage's pre-passes on its own layout (params uniform; bodies, joints, targets, links: four storage
+buffers). Host API on `GpuSolver3D`: `writeTargets(first, poses, { teleport })`,
+`linkTarget(target, { joint } | { body }, offset)`, `unlinkTarget(item)` and
+`GpuStepOptions.targetFraction`. Solvers without targets make, compile, write and encode what they
+did (`tests/gpu-targets.test.ts`: the fake-device log with `maxTargets` absent and 0; the trace
+digests, pinned shader hashes and seeded parity tests unchanged). Measured on the M4 Max
+(`tests-gpu/targets.gpu.test.ts`): a seeded step with three anchors on a target (a particle's ball
+joint, a world-point distance element, a box corner) matches host-written anchors to 1.1e-7 in
+pose (1.4e-5 m/s in velocity, which is pose over dt) and the reference with the same anchors to
+4.9e-7; a target-driven fixed box carrying a resting box matches host-written velocities to 2.5e-7
+in pose over two steps; within a frame of 4 steps the anchor is at the interpolated pose to 1.9e-7;
+a 120-frame circle drive equals host-written anchors to 1.4e-5 m; a target-driven paddle pushes a
+box to x = 0.9879 m as World.moveTo's BodyMover path does (3.0e-7 apart); a teleport sets a body on
+the pose with zero velocity; the step path maps, copies, allocates and binds nothing; the harness
+GPU backend runs a spec with a static target within 4.2e-7 of the reference backend. Found on the
+way: attachments lag a moving target by up to α·v·dt/(1 − α), as host-written anchors do (§4
+correction, with the alternative measured). Not done: muscle activation, driving an attachment's
+angle lock, driven particles, fixed storage, a `World` API (D1-7).
 
 The D3 prerequisite (four-endpoint topology and adjacency sizing, §3.2) is a separate PR before
 the first triangle element, guarded by the bit-exact pending-colour tests.

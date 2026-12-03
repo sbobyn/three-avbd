@@ -127,6 +127,10 @@ The exact field names, the 2D and 3D record differences, and how visuals key ont
 - 2026-12-03 (D1-4): the GPU backend (`avbd-gpu-3d`) runs version 2 specs with particles,
   distance elements and attachments; it still refuses `materials` and `targets`. Rapier refuses
   version 2 as before. See the [backend contract](BACKEND_CONTRACT.md#progress).
+- 2026-12-03 (D1-6): the GPU backend runs `targets` too, as kinematic targets at their spec
+  poses (`GpuSolverOptions.maxTargets`), each element with a `target` linked to it, so its anchor
+  is written on the GPU each step. It still refuses `materials`. A spec's targets stay static: the
+  spec has no per-frame poses. See the [backend contract](BACKEND_CONTRACT.md#progress).
 
 ## Version 2: particles, elements, materials, targets (2026-12-03)
 
@@ -149,8 +153,8 @@ Types are in [`src/scene/spec.ts`](../src/scene/spec.ts); all four fields are op
 - An **attachment** pins its anchors together, as a ball joint with no angle lock (`Joint`). It must
   touch a particle or a target; between rigid bodies, or a rigid body and the world, use a joint
   constraint. In this version a target is a fixed pose: the loader puts the attachment at the
-  target's pose applied to `anchors[0]`. Targets that move each frame come with the GPU targets
-  buffer (D1-6).
+  target's pose applied to `anchors[0]`. Targets that move each frame are the GPU targets buffer
+  (D1-6, `GpuSolver3D.writeTargets`), outside the spec.
 - **A particle hung from a rigid body like a rope is a distance element, not a ball joint.** A
   joint anchor off a particle holds a fixed world offset, because the particle never rotates; so
   an attachment's anchor on a particle must be 0, and `specFromSolver3D` refuses a joint with

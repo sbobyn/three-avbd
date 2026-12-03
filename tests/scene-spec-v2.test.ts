@@ -270,12 +270,12 @@ function mixedSpec(): SceneSpec3D {
   return specFromSolver3D(mixedDirect(), 'mixed');
 }
 
-test('the GPU backend refuses a version 2 spec\'s materials and targets, Rapier all of it; the CPU reference runs it', async () => {
+test('the GPU backend refuses a version 2 spec\'s materials, Rapier all of it; the CPU reference runs it', async () => {
   const settings = { dt: 1 / 60, iterations: 10 };
   // Particles and distance and attachment elements run on the GPU since D1-4 (tests-gpu/distance.gpu.test.ts):
-  // without materials and targets the spec gets as far as asking for a device
-  await assert.rejects(avbdGpu3D.create(chainSpec(), settings), /avbd-gpu-3d: materials and targets are not supported through the scene spec yet/);
-  await assert.rejects(avbdGpu3D.create({ ...chainSpec(), materials: undefined }, settings), /avbd-gpu-3d: materials and targets are not supported/);
+  // and targets since D1-6 (tests-gpu/targets.gpu.test.ts): without materials the spec gets as far as asking for a device
+  await assert.rejects(avbdGpu3D.create(chainSpec(), settings), /avbd-gpu-3d: materials are not supported through the scene spec yet/);
+  await assert.rejects(avbdGpu3D.create({ ...chainSpec(), materials: undefined }, settings), /avbd-gpu-3d: needs a GPU device from the host/);
   const { materials: _m, targets: _t, ...noTargets } = chainSpec();
   noTargets.elements = noTargets.elements!.filter((e) => e.target === undefined);
   await assert.rejects(avbdGpu3D.create(noTargets, settings), /avbd-gpu-3d: needs a GPU device from the host/);
