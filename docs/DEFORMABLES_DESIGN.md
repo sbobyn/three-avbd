@@ -282,6 +282,17 @@ be built before a tet benchmark exists.
   for `s < 4`; `countEndpoints`, `fillEndpoints` and `neighbour` loop over them. For two-endpoint
   records the loops visit the same endpoints in the same order, so rigid adjacency and colours
   stay bit-identical (guarded by `tests-gpu/pending-colors.gpu.test.ts`).
+  - *Correction, 2026-12-03 (D1-4, as built):* the type branches are not compiled into every
+    solve module. The exported `solveWGSL` is the custom-solve contract, its SHA-256 pinned
+    (`tests/damping.test.ts`, `tests/world-anchors.test.ts`), and live registers are what the rigid
+    primal is sensitive to. So `T_DISTANCE` code goes only into a solve-module variant chosen at
+    construction from the reference (`DistanceCode` in `wgsl-solve.ts`): `none` (every rigid-only
+    solver: the modules it compiled before), `particles` (`warmStartJoints` and `dual` handle the
+    element; the rigid `primal` text is unchanged) and `rigid` (also a first branch in `addJoint`
+    to a separate `addDistance`). The native-sensor primal and dual follow the same variant.
+    `primalParticles` always has the particle side. A custom solve module refuses distance
+    elements, and `seedFrom` refuses a reference that needs another variant. Element types added
+    later at run time (D1-7) would need the variant switched or chosen up front.
 - **Adjacency size** becomes `2·blocks + 1 + endpointEntries`, where the host tracks
   `endpointEntries = Σ arity` over records plus `2·manifolds`. That is an internal row.
 - A block gathers its incident elements exactly as today: one adjacency list per block,
@@ -294,6 +305,11 @@ be built before a tet benchmark exists.
   material stiffness `k*` in the `.w` lane (`≥ HARD` means hard, per `core/gpu-layout.ts`).
   Hard rows: λ update and ramp (Eq. 12), warm start `λ ← αγλ`, `k ← clamp(γk)` (Eq. 19).
   Ramped rows: `k ← min(k + β|C|, k*)` and no λ (Eq. 16). A record carries up to four rows.
+  - *Correction, 2026-12-03 (D1-4, as built):* the one-row distance element uses lane x of
+    `pen`, `lam` and `c0Lin`, with `k*` in `penLin.w` (so `jointActive` and `disableConstraint`
+    work on it unchanged) and the rest length in `rA.w`, as a spring's; every other word is 0
+    (`DISTANCE_RECORD`, layout.ts `T_DISTANCE`). Cold bodies reset it as a joint's rows
+    (λ 0, penalty `min(PENALTY_MIN, k*)`), which the reference, having no cold flag, never does.
   - *Note, 2026-12-03 (found in D1-1):* in steady state the ramp is limited by the per-step
     warm-start decay `k ← γk` of Eq. 19. The two balance near `k = √(nβW / (1 − γ))` for `n`
     iterations and load `W`, so a ramped element much stiffer than its load needs never reaches
@@ -582,6 +598,11 @@ structural numbers. D1 PRs start after PR 5 and PR 6 merge.
 | D1-7 | Public API (§9), `ParticleMesh`, an example | `tests/advanced-exports.test.ts`; packed-consumer build | API tests on the GPU through `World` |
 | D1-8 | D1 demo: Fig. 5 flag on the jointed pole; a paper-cases page (Figs. 2, 4, particle chain) with an AVBD / VBD switch | — | Acceptance runs of §7; frame times on the M1 and GTX 1080 |
 
+*Correction, 2026-12-03 (D1-4):* particle-rigid ball joints already ran in D1-3 (a `T_JOINT` row
+with anchor 0 on the particle, `tests-gpu/particles.gpu.test.ts` 'mixed'), so D1-4 holds the
+distance element only. The bench in this row cannot see the distance code's cost to the rigid
+primal: rigid-only solvers compile the module they had (§3.2 correction).
+
 **Progress.** D1-1 is implemented (STE-3654): `Particle`, `DistanceConstraint` and `Solver.vbd`
 in `src/avbd3d/ref/`, with the acceptance cases measured in `tests/avbd3d-particles.test.ts`;
 rigid-only scenes stay bit-identical. Found on the way: a ramped element much stiffer than its
@@ -605,6 +626,26 @@ did (fake-device fingerprint and module hashes against `main`; trace digests unc
 Seeded single steps match the reference to 5e-7 for particles and rigid bodies sharing colours
 (`tests-gpu/particles.gpu.test.ts`); a hanging 8-particle chain settles within 1.4% of the
 static extensions after 600 steps, as the reference does. See the dated corrections in §2.3 and §6.
+
+D1-4 is implemented (STE-3654), 2026-12-03: a reference's `DistanceConstraint`s become
+`T_DISTANCE` records in the joint table, in creation order with the joints and springs, and the
+D1-3 refusals are gone. Warm start, the particle and rigid primal rows (with the reference's
+lumped geometric stiffness) and the dual update follow `DistanceConstraint` (§3.2 and §3.3
+corrections). Rigid-only solvers compile and write exactly what they did (the pinned `solveWGSL`
+hash; fake-device module checks in `tests/gpu-particles.test.ts`). Measured on the M4 Max
+(`tests-gpu/distance.gpu.test.ts`): seeded single steps match the reference to 8.6e-7 (particle
+chains on finite and hard elements, world points, a box hung off-centre under a chain, two rigid
+bodies); two consecutive steps carry λ within 2.4e-4 (relative) and the penalty within 2.3e-5; the
+alternating hanging chain settles within 1.5e-4 (relative) of analytic, where f32 positions near
+z = 10 cannot resolve the reference's 6.8e-6; the Fig. 2 ratio-10,000 case settles at soft 0.200042
+and stiff 4.711e-4, against the reference's 0.200057 and 4.692e-4. Found on the way: the hard
+chain's length error at 5 iterations depends on the Gauss-Seidel order, not only on the solver:
+the reference measures 4.48e-3 in its order and 2.53e-2 with its bodies reversed; the GPU
+reproduces 4.48e-3 in the reference's order and measures 1.02e-2 in its own colours. The harness
+GPU backend runs version 2 specs with particles, distance elements and attachments and still
+refuses materials and targets. Not done here: a GPU `vbd` mode (the GPU solver ignores the
+reference's `vbd`, for joints as before), and the D1-4 row's hard-attachment error bound beyond
+the D1-3 parity scenes.
 
 The D3 prerequisite (four-endpoint topology and adjacency sizing, §3.2) is a separate PR before
 the first triangle element, guarded by the bit-exact pending-colour tests.

@@ -2,16 +2,20 @@
 // device: descriptor version 2 and the solver's particle fields; a rigid-only solver (no
 // particles, or maxParticles 0) makes and writes exactly the same; the region's placement and
 // params; the slot map for particles created between rigid bodies; what is refused (a custom
-// solve module, fixed storage, distance elements, particles through the rigid-body calls); and
-// no layout past eight storage buffers. GPU behaviour is in tests-gpu/particles.gpu.test.ts.
+// solve module, fixed storage, particles through the rigid-body calls); and no layout past eight
+// storage buffers. GPU behaviour is in tests-gpu/particles.gpu.test.ts.
+//
+// Distance elements (D1-4): T_DISTANCE records as written, and the solve module each solver
+// compiles: rigid-only solvers the modules they compiled before, the rigid primal's distance rows
+// only with an element on a rigid body. GPU behaviour is in tests-gpu/distance.gpu.test.ts.
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ARGS_WORDS, MAX_COLORS, NO_COLOR } from '../src/core/gpu-layout.ts';
 import { BUFFER_DESCRIPTOR_VERSION, SOLVER_BUFFERS_3D } from '../src/avbd3d/gpu/buffer-descriptor.ts';
-import { BODY_FLOATS, B_ANGVEL, SHAPE_PARTICLE } from '../src/avbd3d/gpu/layout.ts';
+import { BODY_FLOATS, B_ANGVEL, J_DIST_C0, J_DIST_LAMBDA, J_DIST_PENALTY, J_DIST_REST, J_DIST_STIFFNESS, J_RA, J_RB, JOINT_FLOATS, SHAPE_PARTICLE, T_DISTANCE } from '../src/avbd3d/gpu/layout.ts';
 import { GpuSolver3D } from '../src/avbd3d/gpu/solver.ts';
-import { solveWGSL } from '../src/avbd3d/gpu/wgsl-solve.ts';
+import { sensorProofSolveWGSL, solveBodyAuxWGSL, solveWGSL, solveWGSLWithDistance } from '../src/avbd3d/gpu/wgsl-solve.ts';
 import { resolveFixedStorage } from '../src/avbd3d/gpu/storage-budget.ts';
 import { Particle, Rigid } from '../src/avbd3d/ref/body.ts';
 import { DistanceConstraint, Joint, Spring } from '../src/avbd3d/ref/forces.ts';
@@ -216,7 +220,7 @@ test('no bind group layout of a particle solver has more than eight storage buff
   }
 });
 
-test('refused: particles with a custom solve module or fixed storage, too few slots, distance elements, particles as rigid bodies', () => {
+test('refused: particles with a custom solve module or fixed storage, too few slots, particles as rigid bodies', () => {
   const device = fakeDevice().device;
   assert.throws(() => new GpuSolver3D(device, mixedScene().ref, { shaders: { solve: solveWGSL } }), /custom solve module \(shaders\.solve\) has no primalParticles/);
   // maxParticles 0 refuses a reference with particles rather than solving them as boxes
@@ -227,20 +231,9 @@ test('refused: particles with a custom solve module or fixed storage, too few sl
   const plan = resolveFixedStorage({ maxBodies: 1000 }, { growth: 'fixed', pairs: 8001, contacts: 9001, manifolds: 4097, joints: 257, hullVec4s: 4097 }, LIMITS);
   assert.throws(() => new GpuSolver3D(device, mixedScene().ref, { fixed: plan }), /fixed storage budgets no particle region/);
 
-  // A distance element (D1-4) is refused, not dropped: on construction and when seeding
-  const withDistance = () => {
-    const { ref, particles } = mixedScene();
-    new DistanceConstraint(ref, particles[1], particles[2], [0, 0, 0], [0, 0, 0]);
-    return ref;
-  };
-  assert.throws(() => new GpuSolver3D(device, withDistance()), /GpuSolver3D: the reference holds a DistanceConstraint/);
-  const rigidDistance = rigidScene();
-  new DistanceConstraint(rigidDistance, null, rigidDistance.bodies[1], [0, 0, 3], [0, 0, 0]);
-  assert.throws(() => new GpuSolver3D(device, rigidDistance), /DistanceConstraint/);
+  // (Distance elements, refused here until D1-4, are solved: see the tests below)
   const ok = mixedScene().ref;
   const gpu = new GpuSolver3D(device, ok, { spatialSort: false });
-  new DistanceConstraint(ok, ok.bodies[1], ok.bodies[2], [0, 0, 0], [0, 0, 0]);
-  assert.throws(() => gpu.seedFrom(ok), /seedFrom: the reference holds a DistanceConstraint/);
 
   // Particles do not go through the rigid-body calls
   const loose = new Particle(new Solver(), 1, 0.1, [0, 0, 1]);
@@ -248,4 +241,104 @@ test('refused: particles with a custom solve module or fixed storage, too few sl
   assert.throws(() => gpu.rewriteBodies([0], [loose]), /rewriteBodies: a Particle is not a rigid body/);
   // appendJoints names bodies by index below bodyCount: a particle slot is not one
   assert.throws(() => gpu.appendJoints([{ a: 1, b: gpu.particleBase, rA: [0, 0, 0], rB: [0, 0, 0] }]), /an integer below 2/);
+});
+
+/** mixedScene with distance elements: hard between particles and from a world point, ramped to a rigid body when `rigid`. */
+function distanceScene(rigid: boolean): { ref: Solver; elements: DistanceConstraint[] } {
+  const { ref, rigid: [, box], particles: [p0, p1, p2] } = mixedScene();
+  const elements = [
+    new DistanceConstraint(ref, p1, p2, [0, 0, 0], [0, 0, 0], null, 1.2),
+    new DistanceConstraint(ref, null, p2, [1, 0, 4], [0, 0, 0], 300),
+  ];
+  if (rigid) elements.push(new DistanceConstraint(ref, p0, box, [0, 0, 0], [0.25, 0, 0.25], 800));
+  return { ref, elements };
+}
+
+test('distance: records are T_DISTANCE in the joint table, in the reference\'s creation order, with its warm-start state', () => {
+  const { ref, elements } = distanceScene(true);
+  const [hard, world, ramped] = elements;
+  // Mid-run warm-start state, as seedFrom would carry it
+  hard.penalty = 1234;
+  hard.lambda = -5.5;
+  hard.C0 = 0.01;
+  const fake = fakeDevice();
+  const gpu = new GpuSolver3D(fake.device, ref, { spatialSort: false });
+  assert.equal(gpu.jointCount, 6, 'a joint, two springs, three elements');
+  const writes = fake.log.filter((l) => l.startsWith('w joints 3d @'));
+  const record = (slot: number) => {
+    const at = writes.find((l) => l.startsWith(`w joints 3d @${slot * JOINT_FLOATS * 4} `))!;
+    return new Float32Array(Uint8Array.from(at.split(' ')[4].split(',').map(Number)).buffer);
+  };
+  const info = gpu.jointInfo();
+  const slot = (p: Particle | Rigid | null) => (p ? gpu.gpuIndex(ref.bodies.indexOf(p)) : -1);
+  for (const [k, e] of [[3, hard], [4, world], [5, ramped]] as const) {
+    assert.deepEqual([...info.subarray(k * 4, k * 4 + 4)], [T_DISTANCE, slot(e.bodyA), slot(e.bodyB), 0], `slot ${k} info`);
+    const o = record(k);
+    const expected = new Float32Array(JOINT_FLOATS);
+    expected[J_DIST_PENALTY] = e.penalty;
+    expected[J_DIST_STIFFNESS] = e.stiffness === Infinity ? 3e38 : e.stiffness;
+    expected[J_DIST_LAMBDA] = e.lambda;
+    expected[J_DIST_C0] = e.C0;
+    expected.set(e.rA, J_RA);
+    expected[J_DIST_REST] = e.rest;
+    expected.set(e.rB, J_RB);
+    assert.deepEqual([...o], [...expected], `slot ${k} record`);
+  }
+  assert.equal(record(3)[J_DIST_STIFFNESS] >= 1e30, true, 'a hard row is BIG, never Infinity');
+  assert.equal(record(4)[J_RA + 2], 4, 'a world element holds the world point in rA');
+});
+
+test('distance: a rigid-only solver compiles the modules it did; the rigid primal gets distance rows only with an element on a rigid body', () => {
+  // The exported custom-solve source and the built-in variants are what they were (the SHA-256 of
+  // solveWGSL is pinned in damping.test.ts and world-anchors.test.ts)
+  assert.equal(solveWGSLWithDistance('none'), solveBodyAuxWGSL);
+  assert.equal(solveWGSLWithDistance('none', true), sensorProofSolveWGSL);
+  assert.ok(!solveWGSL.includes('T_DISTANCE') && !solveBodyAuxWGSL.includes('T_DISTANCE'));
+  const modules = (ref: Solver) => {
+    const fake = fakeDevice();
+    const gpu = new GpuSolver3D(fake.device, ref, { spatialSort: false });
+    steps(gpu);
+    return fake.log.filter((l) => l.startsWith('module ')).map((l) => l.slice(7));
+  };
+  const solveModule = (codes: string[]) => codes.find((c) => c.includes('fn primalSparse('))!;
+  const rigid = modules(rigidScene());
+  assert.equal(solveModule(rigid), solveBodyAuxWGSL, 'rigid-only: the built-in module as before');
+  assert.ok(!rigid.some((c) => c.includes('T_DISTANCE')), 'no distance code in any module');
+  // Elements on particles and the world only: warm start and dual, and the rigid primal unchanged
+  const particleOnly = solveModule(modules(distanceScene(false).ref));
+  assert.equal(particleOnly, solveWGSLWithDistance('particles'));
+  assert.ok(particleOnly.includes('fn warmStartDistance(') && particleOnly.includes('fn dualDistance('));
+  assert.ok(!particleOnly.includes('addDistance('), 'the rigid primal has no distance rows');
+  const addJoint = (code: string) => code.slice(code.indexOf('fn addJoint('), code.indexOf('// --- Contacts'));
+  assert.equal(addJoint(particleOnly), addJoint(solveBodyAuxWGSL));
+  // An element on a rigid body: addJoint's first branch, to a function of its own
+  const withRigid = solveModule(modules(distanceScene(true).ref));
+  assert.equal(withRigid, solveWGSLWithDistance('rigid'));
+  assert.match(addJoint(withRigid), /let t = info\[j\]\.x;\n  if \(t == T_DISTANCE\) \{\n    addDistance\(acc, j, alpha, i\);\n    return;\n  \}\n  let a = info\[j\]\.y;/);
+  // Two rigid bodies, no particle: the same, and no particle pipeline
+  const twoRigid = rigidScene();
+  new DistanceConstraint(twoRigid, twoRigid.bodies[1], twoRigid.bodies[3], [0, 0, 0], [0, 0, 0], 500);
+  const rigidCodes = modules(twoRigid);
+  assert.equal(solveModule(rigidCodes), solveWGSLWithDistance('rigid'));
+  assert.ok(!rigidCodes.some((c) => c.includes('fn primalParticles(')));
+});
+
+test('distance: refused with a custom solve module, and when seeding from a reference that needs other distance code', () => {
+  const device = fakeDevice().device;
+  const twoRigid = rigidScene();
+  new DistanceConstraint(twoRigid, twoRigid.bodies[1], twoRigid.bodies[3], [0, 0, 0], [0, 0, 0], 500);
+  assert.throws(() => new GpuSolver3D(device, twoRigid, { shaders: { solve: solveWGSL } }), /custom solve module \(shaders\.solve\) has no distance elements/);
+  // Built from particle-only elements, seeded from one with an element on a rigid body
+  const { ref } = distanceScene(false);
+  const gpu = new GpuSolver3D(device, ref, { spatialSort: false });
+  new DistanceConstraint(ref, ref.bodies[1], ref.bodies[2], [0, 0, 0], [0, 0, 0]);
+  assert.throws(() => gpu.seedFrom(ref), /seedFrom: distance elements differ from the reference/);
+  // and a rigid-only solver from a reference that has gained one
+  const plain = rigidScene();
+  const rigidGpu = new GpuSolver3D(device, plain, { spatialSort: false });
+  new DistanceConstraint(plain, null, plain.bodies[2], [0, 0, 3], [0, 0, 0]);
+  assert.throws(() => rigidGpu.seedFrom(plain), /distance elements differ/);
+  // The same set seeds
+  const same = distanceScene(true).ref;
+  new GpuSolver3D(device, same, { spatialSort: false }).seedFrom(same);
 });

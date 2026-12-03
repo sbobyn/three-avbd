@@ -159,6 +159,23 @@ export const SHAPE_PARTICLE = -1;
 
 export const T_JOINT = 1;
 export const T_SPRING = 2;
+/**
+ * A distance element (docs/DEFORMABLES_DESIGN.md §3; ../ref/forces.ts DistanceConstraint): one row
+ * C = |pA - pB| - rest between two blocks (particles or rigid bodies; A may be the world, rA then a
+ * world point). Its record is the Joint record, linear lane x only:
+ * - J_DIST_PENALTY (penLin.x): the penalty k; J_DIST_STIFFNESS (penLin.w): the material stiffness,
+ *   BIG (>= HARD) for a hard row, 0 off (as a joint's, which is how disableConstraint stops it)
+ * - J_DIST_LAMBDA (lamLin.x): the multiplier λ (0 on a finite-stiffness row), the force it carries
+ * - J_DIST_C0 (c0Lin.x): C(x-), for a hard row's stabilization
+ * - J_RA xyz, J_RB xyz: the anchors (body-local, 0 on a particle); J_DIST_REST (rA.w): rest length
+ * Every other word is 0. A finite stiffness ramps the penalty up to it with no λ (Eq. 16).
+ */
+export const T_DISTANCE = 3;
+export const J_DIST_PENALTY = J_PEN_LIN;
+export const J_DIST_STIFFNESS = J_PEN_LIN + 3;
+export const J_DIST_LAMBDA = J_LAM_LIN;
+export const J_DIST_C0 = J_C0_LIN;
+export const J_DIST_REST = J_RA + 3;
 
 export const FLAG_MATCH_NEAREST = 1;
 /** Prefer face axes over edge axes the way Box2D does (see wgsl-collision.ts collide). */

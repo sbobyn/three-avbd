@@ -26,13 +26,13 @@ import { defaultParams, type Solver, type SolverParams } from '../ref/solver.ts'
 import {
   BODY_DIRTY, BODY_DISABLED, BODY_COLD, ARGS_ITEMS_3D, B_ANGVEL, B_INERTIAL_POS, B_INERTIAL_ROT, B_INITIAL_POS, B_INITIAL_ROT, B_MOMENT, B_POS, B_ROT, B_SIZE, B_VEL, BODY_FLOATS,
   C_CLASHING_COLORS, C_MANIFOLDS, C_TAIL_BODIES, CONTACT_WORDS, FLAG_DEEPEST_BOX_WITNESS, FLAG_FACE_BIAS, FLAG_SPARSE_COLORS, FLAG_MASS_PENALTY, FLAG_MATCH_NEAREST, FLAG_REUSE_CONTACTS, FLAG_REUSE_MANIFOLDS, FLAG_START_AT_REST, J_C0_ANG, J_C0_LIN, J_LAM_ANG, K_LAM, K_PEN, K_RA, K_RB, M_GEO, MANIFOLD_WORDS, SDF_ROLLING_BIT, SPARSE_COLOR_START, STICK_BIT,
-  J_BREAK_BEND, J_LAM_LIN, J_PEN_ANG, J_PEN_LIN, J_RA, J_RB, J_REST, J_REST_START, J_YIELD, JOINT_FLOATS, PARAM_WORDS, PRELUDE_3D, SHAPE_BOX, SHAPE_HULL, SHAPE_PARTICLE, SHAPE_SAIL, SHAPE_SPHERE, T_JOINT, T_SPRING,
+  J_BREAK_BEND, J_DIST_C0, J_DIST_LAMBDA, J_DIST_PENALTY, J_DIST_REST, J_DIST_STIFFNESS, J_LAM_LIN, J_PEN_ANG, J_PEN_LIN, J_RA, J_RB, J_REST, J_REST_START, J_YIELD, JOINT_FLOATS, PARAM_WORDS, PRELUDE_3D, SHAPE_BOX, SHAPE_HULL, SHAPE_PARTICLE, SHAPE_SAIL, SHAPE_SPHERE, T_DISTANCE, T_JOINT, T_SPRING,
   IA_PCOLOR,
   TOPOLOGY_ACCESSORS_3D, A_ANGULAR_DAMPING, A_GRAVITY_SCALE, A_LINEAR_DAMPING, BODY_AUX_DEFAULT, BODY_AUX_FLOATS,
 } from './layout.ts';
 import { hullOf, isSail, isSphere, type HullShape } from '../shapes.ts';
 import { rotate, vec3 } from '../ref/math.ts';
-import { solveBodyAuxWGSL, sensorProofSolveWGSL } from './wgsl-solve.ts';
+import { solveBodyAuxWGSL, sensorProofSolveWGSL, solveWGSLWithDistance, type DistanceCode } from './wgsl-solve.ts';
 import { LARGE_FACTOR, largestSmall } from './radii.ts';
 import { IGNORE_SLOT, NoCollideTable } from './no-collide.ts';
 import { type FixedStoragePlan, hullVec4s as hullSize, StorageCapacityError } from './storage-budget.ts';
@@ -154,15 +154,18 @@ export function checkBreakBend(angle: number, what: string): void {
   if (angle !== Infinity && !(angle >= 0 && angle <= Math.PI)) throw new Error(`${what}: breakBend is an angle from 0 to π (rad), not ${angle}`);
 }
 
+/** The reference's forces the joint table holds (T_JOINT, T_SPRING, T_DISTANCE), in creation order. */
+type TableForce = Joint | Spring | DistanceConstraint;
+const tableForce = (f: unknown): f is TableForce => f instanceof Joint || f instanceof Spring || f instanceof DistanceConstraint;
+
 /**
- * Throws (naming `what`) if the reference holds a DistanceConstraint: the GPU has no distance
- * element until D1-4 (docs/DEFORMABLES_DESIGN.md §10), and dropping one would quietly simulate
- * another scene.
+ * The distance-element code the solve module needs for `ref` (./wgsl-solve.ts DistanceCode): the
+ * rigid primal compiles a distance row only when an element has a rigid endpoint.
  */
-function assertNoDistanceConstraints(ref: Solver, what: string): void {
-  if (ref.forces.some((f) => f instanceof DistanceConstraint)) {
-    throw new Error(`${what}: the reference holds a DistanceConstraint, which the GPU solver does not have yet (distance elements are D1-4); use a Joint or Spring`);
-  }
+function distanceCode(ref: Solver): DistanceCode {
+  const elements = ref.forces.filter((f) => f instanceof DistanceConstraint);
+  if (!elements.length) return 'none';
+  return elements.some((f) => (f.bodyA !== null && !f.bodyA.particle) || !f.bodyB.particle) ? 'rigid' : 'particles';
 }
 
 /** Byte size of a body buffer holding `n` bodies. */
@@ -554,6 +557,11 @@ export class GpuSolver3D {
   }
   readonly lifecycle: Uint8Array;
   readonly customShaders: boolean;
+  /**
+   * The distance-element code compiled into the solve module, from the reference at construction
+   * (distance elements arrive only from it: seedFrom refuses a different set).
+   */
+  private readonly distance: DistanceCode;
   /** @internal World command intent not submitted yet. */
   lifecyclePending: (() => boolean) | null = null;
   readonly bodies: BodyInfo[] = [];
@@ -726,7 +734,10 @@ export class GpuSolver3D {
     if (options.shaders?.solve !== undefined && !/\bfn\s+primalChunks\s*\(/.test(options.shaders.solve)) {
       throw new Error('GpuSolver3D shaders.solve must retain primalChunks and serialize clashing colours in primal/primalSparse; derive the module from the current solveWGSL.');
     }
-    assertNoDistanceConstraints(ref, 'GpuSolver3D');
+    this.distance = distanceCode(ref);
+    if (this.distance !== 'none' && options.shaders?.solve !== undefined) {
+      throw new Error('GpuSolver3D: a custom solve module (shaders.solve) has no distance elements: use the built-in solve shaders, or no DistanceConstraint');
+    }
     // Rigid bodies keep slots from 0; particles go to the particle region (DEFORMABLES_DESIGN §2.3),
     // in the reference's order wherever they sit among its bodies
     const rigid = ref.bodies.filter((b) => !b.particle);
@@ -782,12 +793,12 @@ export class GpuSolver3D {
         this.solve.fixPass(plan.passEntries);
       }
 
-      // Joints and springs in the reference's creation order; IgnoreCollision only filters pairs.
+      // Joints, springs and distance elements in the reference's creation order; IgnoreCollision only filters pairs.
       // Only rigid bodies are Morton-sorted (among themselves); particles keep their order
       const order = options.spatialSort === false ? rigid.map((_, i) => i) : mortonOrder(rigid);
       this.refToGpu = this.slotsOf(ref, order);
       const index = new Map<Rigid, number>(ref.bodies.map((b, i) => [b, this.refToGpu[i]]));
-      const joints = ref.forces.filter((f): f is Joint | Spring => f instanceof Joint || f instanceof Spring);
+      const joints = ref.forces.filter(tableForce);
       for (const f of ref.forces) {
         if (!(f instanceof IgnoreCollision)) continue;
         const a = index.get(f.bodyA!)!;
@@ -875,7 +886,7 @@ export class GpuSolver3D {
     if (ref.forces.some((f) => f instanceof IgnoreCollision)) {
       throw new Error('GpuSolver3D: a fixed plan budgets no IgnoreCollision pairs (only joints keep bodies apart)');
     }
-    const joints = ref.forces.filter((f) => f instanceof Joint || f instanceof Spring).length;
+    const joints = ref.forces.filter(tableForce).length;
     if (joints > plan.joints) throw new StorageCapacityError('joints', joints, plan.joints);
     if (!this.hulls) return;
     let need = 0;
@@ -936,7 +947,9 @@ ${particleArgs}    ` }),
       code: makeTopologyWGSL(PRELUDE_3D, TOPOLOGY_ACCESSORS_3D, `atomicStore(&counters[${C_TAIL_BODIES}u], atomicLoad(&color[params.colorHistOffset + MAX_COLORS * ${histRow}]) - atomicLoad(&color[params.colorHistOffset + ${SPARSE_COLOR_START}u * ${histRow}]));`, C_CLASHING_COLORS, particles),
       extra: ['read-only-storage'],
     });
-    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? (this.sensorProof ? sensorProofSolveWGSL : solveBodyAuxWGSL), custom: !!shaders.solve, particles });
+    // Rigid-only solvers (no distance element) compile exactly the modules they did before D1-4
+    const builtIn = this.distance === 'none' ? (this.sensorProof ? sensorProofSolveWGSL : solveBodyAuxWGSL) : solveWGSLWithDistance(this.distance, this.sensorProof);
+    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? builtIn, custom: !!shaders.solve, particles, distance: this.distance });
   }
 
   private allocateJoints(capacity: number): void {
@@ -1132,8 +1145,8 @@ ${particleArgs}    ` }),
     }
   }
 
-  /** Upload a joint or spring (with its warm-start state) into `slot`. */
-  private writeJoint(slot: number, f: Joint | Spring, index: Map<Rigid, number>): void {
+  /** Upload a joint, spring or distance element (with its warm-start state) into `slot`. */
+  private writeJoint(slot: number, f: TableForce, index: Map<Rigid, number>): void {
     const o = new Float32Array(JOINT_FLOATS);
     const a = f.bodyA ? index.get(f.bodyA)! : -1;
     const b = index.get(f.bodyB)!;
@@ -1154,13 +1167,22 @@ ${particleArgs}    ` }),
       o.set(f.restStart ?? f.rest ?? [0, 0, 0, 1], J_REST_START);
       o.set(f.rA, J_RA);
       o.set(f.rB, J_RB);
+    } else if (f instanceof DistanceConstraint) {
+      // T_DISTANCE (layout.ts): the joint's linear lane x; a hard row's stiffness is BIG
+      o[J_DIST_PENALTY] = f.penalty;
+      o[J_DIST_STIFFNESS] = finite(f.stiffness);
+      o[J_DIST_LAMBDA] = f.lambda;
+      o[J_DIST_C0] = f.C0;
+      o.set(f.rA, J_RA);
+      o[J_DIST_REST] = f.rest;
+      o.set(f.rB, J_RB);
     } else {
       o[J_PEN_LIN + 3] = f.stiffness;
       o.set(f.rA, J_RA);
       o[J_RA + 3] = f.rest;
       o.set(f.rB, J_RB);
     }
-    this.info.set([f instanceof Joint ? T_JOINT : T_SPRING, a, b, 0], slot * 4);
+    this.info.set([f instanceof Joint ? T_JOINT : f instanceof DistanceConstraint ? T_DISTANCE : T_SPRING, a, b, 0], slot * 4);
     this.device.queue.writeBuffer(this.storage.jointBuffer, slot * JOINT_FLOATS * 4, o);
     this.device.queue.writeBuffer(this.storage.infoBuffer, slot * 16, this.info, slot * 4, 4);
     this.noCollide(a, b, slot);
@@ -1231,7 +1253,8 @@ ${particleArgs}    ` }),
    * this solver was built from, with no bodies or joints added since.
    */
   seedFrom(ref: Solver): void {
-    assertNoDistanceConstraints(ref, 'seedFrom');
+    // The solve module holds the distance code the construction's reference needed
+    if (distanceCode(ref) !== this.distance) throw new Error('seedFrom: distance elements differ from the reference');
     const rigid = ref.bodies.filter((b) => !b.particle);
     const particles = ref.bodies.filter((b) => b.particle);
     // Unsorted: rigid bodies in the reference's order from 0, particles from particleBase
@@ -1247,7 +1270,7 @@ ${particleArgs}    ` }),
     this.writeBodies(0, rigid, false);
     this.writeParticles(particles, false);
     let slot = 0;
-    for (const f of ref.forces) if (f instanceof Joint || f instanceof Spring) this.writeJoint(slot++, f, index);
+    for (const f of ref.forces) if (tableForce(f)) this.writeJoint(slot++, f, index);
     if (slot !== this.jointCount) throw new Error('seedFrom: joints differ from the reference');
 
     const manifolds = ref.forces.filter((f): f is Manifold => f instanceof Manifold);

@@ -95,7 +95,14 @@ flowchart TD
   `primal` sees) and a particle part, `argsColors` writes a second triple per colour at
   `IA_PCOLOR`, and `SolveStage3D` appends `primalParticles` ([`wgsl-particles.ts`](../src/avbd3d/gpu/wgsl-particles.ts),
   same layouts) to its primal-pass list. Collision stays dispatched over the rigid bodies.
-  Rigid-only solvers compile, make and write what they did before. The 2D GPU solver (`GpuSolver2D`, not exported from the package) took the first
+  Rigid-only solvers compile, make and write what they did before. Since D1-4 (2026-12-03,
+  STE-3654, §3) a reference's `DistanceConstraint`s are `T_DISTANCE` records in the joint table
+  (creation order with the joints and springs), and the solver picks the solve module from the
+  reference at construction: rigid-only solvers the one they had; with distance elements on
+  particles and the world only, one whose `warmStartJoints` and `dual` also handle them (the
+  rigid `primal` text unchanged); with an element on a rigid body, also `addJoint`'s distance
+  branch (`addDistance`). `primalParticles` always has the particle side. A custom solve module
+  refuses distance elements. The 2D GPU solver (`GpuSolver2D`, not exported from the package) took the first
   parts of the same shape in PR 7 (2026-12-03, see the structure map below): its buffers are rows of
   [`avbd2d/gpu/buffer-descriptor.ts`](../src/avbd2d/gpu/buffer-descriptor.ts), made and grown by a
   [`SolverStorage2D`](../src/avbd2d/gpu/solver-storage.ts), and it encodes adjacency and colouring
@@ -181,12 +188,15 @@ flowchart TD
     T --> G2
     G3 --> Sv3[SolveStage3D + CollisionStage3D]
     Sv3 --> P3[primal per colour, then<br/>primalParticles if a particle region]
+    G3 -->|"distance code from the reference"| M3[solve module:<br/>none, particles or rigid]
+    M3 --> Sv3
     G2 --> Sv2[SolveStage2D + CollisionStage2D]
   ```
 
   Source: `main` at `8d19974` plus the PR 7 part 2 and 3 branches, 2026-12-03; arrows are imports and
   ownership. The `primalParticles` node: `main` at `03b07dc`
-  plus the D1-3 branch (STE-3654), 2026-12-03.
+  plus the D1-3 branch (STE-3654), 2026-12-03. The solve-module node: `main` at `90745a7` plus
+  the D1-4 branch (STE-3654), 2026-12-03.
 - **One `SceneSpec`** (plain data, hashed, dimension-tagged) replaces the separate reference,
   bench, comparison and SDF scene registries. 2D and 3D both use it.
 - **One backend contract** in the harness replaces the comparison `Adapter`. Revised
@@ -654,7 +664,7 @@ device, settings and provenance must accompany performance claims.
 | `src/avbd3d/gpu/solve-stage.ts` | The 3D solve stage's host (layouts, pipelines, solve, integrate and pass-constant groups, pre-pass and primal-pass lists, solve encode and pass-constant upload over a `SolveStorage`; 2026-12-03) |
 | `src/avbd3d/gpu/collision-stage.ts` | The 3D collision stage's host (broadphase, contacts, args, refs and sensor layouts, pipelines and groups, collision encode over a `CollisionStorage`, the backend's context built there; 2026-12-03) |
 | `src/core/` | Dimension-neutral GPU helpers shared by the 2D and 3D pipelines: shared layout constants and WGSL, prefix scan, topology kernels (2026-12-02); `topology-stage.ts`, the topology stage's host (layout, pipelines, bind groups, adjacency and colouring encode over a `TopologyStorage`; used by the 3D and 2D solvers, 2D since PR 7 part 1, 2026-12-03); `buffer-spec.ts`, the buffer descriptor's row type, record helpers and label, usage and scan-size functions that both dimensions' descriptor tables use (2026-12-03) |
-| `src/scene/` | Scene spec: plain versioned scene data, hash and JSON (`spec.ts`, no solver imports), and the reference snapshots and loaders (`reference3d.ts`, `reference2d.ts`). Not a package entry point (2026-12-02; see [SCENE_SPEC](SCENE_SPEC.md)). Version 2 adds optional 3D `particles`, `elements` (`distance`, `attachment`), `materials` and `targets`, built by the 3D reference loader only; the GPU and Rapier backends refuse them (2026-12-03, STE-3654) |
+| `src/scene/` | Scene spec: plain versioned scene data, hash and JSON (`spec.ts`, no solver imports), and the reference snapshots and loaders (`reference3d.ts`, `reference2d.ts`). Not a package entry point (2026-12-02; see [SCENE_SPEC](SCENE_SPEC.md)). Version 2 adds optional 3D `particles`, `elements` (`distance`, `attachment`), `materials` and `targets`, built by the 3D reference loader only; the Rapier backend refuses them, and the GPU backend refuses `materials` and `targets` since D1-4 (2026-12-03, STE-3654) |
 | `src/harness/` | Dev-only harness. `backend.ts`: the backend contract and the AVBD GPU, AVBD reference and Rapier backends ([BACKEND_CONTRACT](BACKEND_CONTRACT.md)). `trial.ts`: the trial definition, record and runner; metrics `timing`, `final-state`, `counters` and `settling` (per-step speed series, kept in the record's optional `series`). `trial-file.ts`: a record's JSON text (the optional `series` is checked too), deterministic file name and field-by-field reader (no Node imports). `trial-write.ts`: writes records to a directory, never overwriting (Node only). `trials.ts`: named lists of trial definitions, run by `pnpm trials` (`scripts/run-trials.ts`, which fills the record's environment from `scripts/git-provenance.ts` and the Dawn adapter and writes to the untracked `trials/`). `scenes.ts`: one list of every playground, bench and comparison scene, each producing a scene spec; comparison scenes take the options `jitter`, `jitterSeed` and `sdf` (2026-12-02). `interaction.ts`: the interaction helper over a backend (`BackendInteraction3D`: picks from its snapshot, adds through its `commands` capability) (2026-12-03) |
 | `src/interaction/` | Dev-only pick, drag and shoot for a running 3D scene, written once (2026-12-03, STE-3648). `interaction3d.ts`: `Interaction3D` over any `Interactive3D` (poses, body sizes and masses, `Commands3D`), `pickBodies`, `ball`, `box`; no solver imports. `commands3d.ts`: `Commands3D` on the CPU reference and the GPU solver, shared by the harness's backends and the playground's sims. Moved out of `src/harness/` so the playground's sims (in `src/avbd3d/`) do not import the harness |
 | `src/queries/` | Independent CPU triangle BVH and shape queries |
@@ -740,6 +750,15 @@ preparation API also include the reference utilities they depend on.
   `0 .. bodyCount` or skips that tag. `BufferCapacities3D` gains an optional `particles`, present
   only with a region; the internal `args` row grows by `3 · MAX_COLORS` words only then. Nothing
   else about a rigid-only solver's buffers changed.
+  **Distance elements (2026-12-03, STE-3654, D1-4; additive, version stays 2):** a joint slot may
+  hold type `T_DISTANCE` (3) in joint info's first word. Its record is the 40-float joint record
+  read as `DISTANCE_RECORD`: `J_DIST_PENALTY` (penalty), `J_DIST_STIFFNESS` (material stiffness,
+  BIG for hard, 0 off), `J_DIST_LAMBDA` (λ, the force it carries), `J_DIST_C0`, `J_RA`/`J_RB`
+  anchors and `J_DIST_REST` (rest length), every other word 0. `T_JOINT`, `T_SPRING` and
+  `T_DISTANCE` are exported beside these. `decodeJoint` reads such a record as a joint: `linear`
+  is |λ|, `broken` that it was switched off. Version 2 already allowed joint types a version 1
+  reader does not know, and no version 2 field changed meaning, so `BUFFER_DESCRIPTOR_VERSION`
+  stays 2.
   **Breaking in 0.3:** a joint record is `JOINT_FLOATS` = 40 floats, not 32 (it gained the rest
   rotation, `J_REST`, the rest it started with, `J_REST_START`, a yield word, `J_YIELD`, and a bend
   limit, `J_BREAK_BEND`): code reading the raw joint buffer (`readJoints`) must stride by the
