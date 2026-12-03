@@ -10,7 +10,7 @@
 // Scenes are built with the 3D CPU reference (../ref) and loaded from it. The host keeps what
 // the CPU owns: body shapes (broadphase configuration), joint endpoints and no-collide pairs.
 
-import { makeArgsWGSL, ARGS_WORDS, BIG, COLOR_WG, C_CLASHES, C_CONTACTS, C_NUM_COLORS, C_OVERFLOW, C_PAIRS, COUNTER_WORDS, IA_COLOR, IA_CONSTRAINTS, IA_CONTACTS, IA_PAIRS, IA_PREV, MAX_COLORS, NO_COLOR, PASS_STRIDE, T_NONE, WORKGROUP_SIZE } from '../../core/gpu-layout.ts';
+import { makeArgsWGSL, ARGS_WORDS, BIG, C_CLASHES, C_CONTACTS, C_NUM_COLORS, C_OVERFLOW, C_PAIRS, COUNTER_WORDS, IA_COLOR, IA_CONSTRAINTS, IA_CONTACTS, IA_PAIRS, IA_PREV, MAX_COLORS, NO_COLOR, PASS_STRIDE, T_NONE, WORKGROUP_SIZE } from '../../core/gpu-layout.ts';
 import { checkWorldAnchorPolicy, checkWorldAnchorCoordinates, worldAnchorFloor, type WorldAnchorPolicy, type WorldAnchorMaterial } from './world-anchor-policy.ts';
 import { worldAnchorPolicyWGSL } from './wgsl-world-anchor-policy.ts';
 import { WORLD_ANCHOR_INERTIAL_HARD } from './layout.ts';
@@ -35,6 +35,7 @@ import { solveBodyAuxWGSL, sensorProofSolveWGSL, nativeSensorSolveWGSL } from '.
 import { LARGE_FACTOR, largestSmall } from './radii.ts';
 import { IGNORE_SLOT, NoCollideTable } from './no-collide.ts';
 import { type FixedStoragePlan, hullVec4s as hullSize, StorageCapacityError } from './storage-budget.ts';
+import { bodyBytes, bufferLabels, bufferUsage, colorGroups, gridTableSize, manifoldHashSize, scanElements, SOLVER_BUFFERS_3D, type BufferCapacities3D, type SolverBufferName3D } from './buffer-descriptor.ts';
 import { sensorPreparationWGSL, STANDARD_SENSOR_BIT } from './sensor-preparation.ts';
 
 export { PHASES, type StepProfile };
@@ -125,7 +126,6 @@ export interface JointSpec {
 
 const finite = (x: number): number => (x === Infinity ? BIG : x === -Infinity ? -BIG : x);
 const groups = (n: number): number => Math.ceil(n / WORKGROUP_SIZE);
-const pow2AtLeast = (n: number): number => 2 ** Math.ceil(Math.log2(Math.max(n, 2)));
 const log2 = (x: number): number => Math.min(31, Math.max(0, Math.round(Math.log2(x))));
 
 /** A joint's record before anything is set: it never breaks or yields, and its rest (and the one it starts from) is no turn. */
@@ -154,7 +154,7 @@ export function checkBreakBend(angle: number, what: string): void {
 }
 
 /** Byte size of a body buffer holding `n` bodies. */
-export const bodyBufferSize = (n: number): number => Math.max(n, 1) * BODY_FLOATS * 4;
+export const bodyBufferSize = (n: number): number => bodyBytes(n);
 
 /** Contact points one manifold can hold (the narrowphase's MAX_CONTACTS). */
 const MAX_MANIFOLD_POINTS = 8;
@@ -484,8 +484,15 @@ function mortonOrder(bodies: Rigid[]): number[] {
   return bodies.map((_, i) => i).sort((a, b) => code[a] - code[b] || a - b);
 }
 
-/** Evaluated lazily: under Node the WebGPU globals appear only once a device module loads. */
-const storageUsage = () => GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST;
+/**
+ * A buffer of the descriptor's row `name` (./buffer-descriptor.ts), sized for `c`: its label
+ * (or a ping-pong half's), size and usage. Unlabelled rows stay unlabelled.
+ */
+function described(name: SolverBufferName3D, c: BufferCapacities3D, half?: 0 | 1): GPUBufferDescriptor {
+  const row = SOLVER_BUFFERS_3D[name];
+  const label = bufferLabels(row)[half ?? 0];
+  return { ...(label ? { label } : {}), size: row.bytes!(c), usage: bufferUsage(row.usage)! };
+}
 
 /** Internal collision replacement. Encoding runs after beginFrame and before adjacency.
  * The solver owns the installed backend and destroys it on replacement/destruction.
@@ -711,6 +718,8 @@ export class GpuSolver3D {
   private readonly colorHistScan: PrefixScan;
   private readonly colorGroups: number;
   private adjScan: PrefixScan | null = null;
+  /** Bodies the adjacency scan covers (every slot with fixed storage, else bodyCount when it was made). */
+  private scannedBodies = 0;
 
   private readonly timing: { querySet: GPUQuerySet; resolve: GPUBuffer; read: GPUBuffer } | null;
   private timingCallback: ((profile: StepProfile) => void) | null = null;
@@ -746,49 +755,49 @@ export class GpuSolver3D {
     this.lifecycle = new Uint8Array(this.bodyCapacity);
     this.sensorFlags = new Uint8Array(this.sensorProof ? this.bodyCapacity : 0);
     if (this.bodyCapacity < this.bodyCount) throw new Error('body buffer too small');
-    this.bodyBuffer = options.bodyBuffer ?? device.createBuffer({ label: 'bodies 3d', size: bodyBufferSize(this.bodyCapacity), usage: storageUsage() });
+    this.bodyBuffer = options.bodyBuffer ?? device.createBuffer(described('bodies', this.bufferCapacities()));
     // From here on a throw releases what this solver made (never a caller's body buffer or device)
     try {
       // Every body in every group, colliding with every group, until told otherwise
-      this.filterBuffer = device.createBuffer({ label: 'collision filters', size: Math.max(this.bodyCapacity, 1) * 8, usage: storageUsage() });
+      this.filterBuffer = device.createBuffer(described('filters', this.bufferCapacities()));
       device.queue.writeBuffer(this.filterBuffer, 0, new Uint32Array(Math.max(this.bodyCapacity, 1) * 2).fill(0xffffffff));
       // Every slot at the default aux record (gravity scale 1) until setBodyAux says otherwise
       const auxSlots = Math.max(this.bodyCapacity, 1);
-      this.auxBuffer = device.createBuffer({ label: 'body aux', size: auxSlots * BODY_AUX_FLOATS * 4, usage: storageUsage() });
+      this.auxBuffer = device.createBuffer(described('bodyAux', this.bufferCapacities()));
       const aux = new Float32Array(auxSlots * BODY_AUX_FLOATS);
       for (let i = 0; i < aux.length; i += BODY_AUX_FLOATS) aux.set(BODY_AUX_DEFAULT, i);
       device.queue.writeBuffer(this.auxBuffer, 0, aux);
 
       const cap = this.bodyCapacity;
-      this.tableSize = pow2AtLeast(2 * cap);
-      this.gridBuffer = device.createBuffer({ label: 'grid 3d', size: (2 * this.tableSize + 1 + 4 * cap) * 4, usage: storageUsage() });
-      this.counterBuffer = device.createBuffer({ label: 'counters', size: COUNTER_WORDS * 4, usage: storageUsage() });
-      this.argsBuffer = device.createBuffer({ label: 'indirect args', size: (ARGS_WORDS + 3) * 4, usage: storageUsage() | GPUBufferUsage.INDIRECT });
-      this.colorGroups = Math.ceil(cap / COLOR_WG);
-      this.colorBuffer = device.createBuffer({ label: 'colours', size: (3 * cap + 65 + MAX_COLORS * this.colorGroups + 1) * 4, usage: storageUsage() });
-      this.paramsBuffer = device.createBuffer({ label: 'params 3d', size: PARAM_WORDS * 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-      this.refBuffer = device.createBuffer({ label: 'reference poses', size: cap * 32, usage: storageUsage() });
+      this.tableSize = gridTableSize(cap);
+      this.gridBuffer = device.createBuffer(described('grid', this.bufferCapacities()));
+      this.counterBuffer = device.createBuffer(described('counters', this.bufferCapacities()));
+      this.argsBuffer = device.createBuffer(described('args', this.bufferCapacities()));
+      this.colorGroups = colorGroups(cap);
+      this.colorBuffer = device.createBuffer(described('colors', this.bufferCapacities()));
+      this.paramsBuffer = device.createBuffer(described('params', this.bufferCapacities()));
+      this.refBuffer = device.createBuffer(described('refs', this.bufferCapacities()));
       if (plan) this.hullCapacity = plan.hullVec4s;
-      this.hullBuffer = device.createBuffer({ label: 'hulls', size: this.hullCapacity * 16, usage: storageUsage() });
+      this.hullBuffer = device.createBuffer(described('hulls', this.bufferCapacities()));
       device.queue.writeBuffer(this.colorBuffer, 0, new Uint32Array(cap).fill(NO_COLOR));
 
       const stamps = 2 * PHASES.length;
       this.timing = device.features.has('timestamp-query')
         ? {
             querySet: device.createQuerySet({ type: 'timestamp', count: stamps }),
-            resolve: device.createBuffer({ size: stamps * 8, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }),
-            read: device.createBuffer({ size: stamps * 8, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }),
+            resolve: device.createBuffer(described('timingResolve', this.bufferCapacities())),
+            read: device.createBuffer(described('timingRead', this.bufferCapacities())),
           }
         : null;
 
       this.layouts = this.createLayouts();
       this.createPipelines(options.shaders ?? {});
-      this.gridScan = new PrefixScan(device, this.gridBuffer, 0, this.tableSize + 1);
-      this.colorHistScan = new PrefixScan(device, this.colorBuffer, this.colorHistOffset, MAX_COLORS * this.colorGroups + 1);
+      this.gridScan = new PrefixScan(device, this.gridBuffer, 0, scanElements.gridScan(this.bufferCapacities()));
+      this.colorHistScan = new PrefixScan(device, this.colorBuffer, this.colorHistOffset, scanElements.colorScan(this.bufferCapacities()));
       if (plan) {
         // Allocated once at their most: every body large plus a triple per joint, and every colour
-        this.staticBuffer = device.createBuffer({ label: 'statics', size: plan.staticWords * 4, usage: storageUsage() });
-        this.passBuffer = device.createBuffer({ label: 'pass constants', size: plan.passEntries * PASS_STRIDE, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+        this.staticBuffer = device.createBuffer(described('statics', { ...this.bufferCapacities(), staticWords: plan.staticWords }));
+        this.passBuffer = device.createBuffer(described('pass', { ...this.bufferCapacities(), passEntries: plan.passEntries }));
         this.passEntries = plan.passEntries;
         this.passGroup = device.createBindGroup({ layout: this.layouts.pass, entries: [{ binding: 0, resource: { buffer: this.passBuffer, size: 16 } }] });
         this.passData = new ArrayBuffer(plan.passEntries * PASS_STRIDE);
@@ -972,6 +981,14 @@ export class GpuSolver3D {
     ` }), [L.args], ['argsPrev', 'argsPairs', 'argsContacts', 'argsColors']);
   }
 
+  /** The capacities the descriptor's size formulas take (./buffer-descriptor.ts), as allocated now. */
+  private bufferCapacities(): BufferCapacities3D {
+    return {
+      bodies: this.bodyCapacity, joints: this.jointCapacity, pairs: this.pairCapacity, contacts: this.contactCapacity, manifolds: this.manifoldCapacity,
+      hullVec4s: this.hullCapacity, staticWords: (this.staticBuffer?.size ?? 0) / 4, passEntries: this.passEntries, scannedBodies: this.scannedBodies,
+    };
+  }
+
   /** A fixed solver's storage is made once, while it is assembled: past that, a bug. */
   private assertCanAllocate(what: string): void {
     if (this.fixed && this.assembled) throw new Error(`GpuSolver3D: fixed storage cannot reallocate (${what})`);
@@ -980,8 +997,8 @@ export class GpuSolver3D {
   private allocateJoints(capacity: number): void {
     this.assertCanAllocate('joints');
     const d = this.device;
-    const joints = d.createBuffer({ label: 'joints 3d', size: Math.max(capacity, 1) * JOINT_FLOATS * 4, usage: storageUsage() });
-    const infoBuffer = d.createBuffer({ label: 'joint info', size: Math.max(capacity, 1) * 16, usage: storageUsage() });
+    const joints = d.createBuffer(described('joints', { ...this.bufferCapacities(), joints: capacity }));
+    const infoBuffer = d.createBuffer(described('jointInfo', { ...this.bufferCapacities(), joints: capacity }));
     if (this.jointBuffer) {
       const encoder = d.createCommandEncoder();
       encoder.copyBufferToBuffer(this.jointBuffer, 0, joints, 0, this.jointCapacity * JOINT_FLOATS * 4);
@@ -1019,15 +1036,12 @@ export class GpuSolver3D {
     this.pairCapacity = pairCapacity;
     this.manifoldCapacity = manifoldCapacity;
     // One entry per manifold: keep the load factor at most 1/2
-    this.hashSize = pow2AtLeast(2 * manifoldCapacity);
-    this.pairBuffer = d.createBuffer({ label: 'pairs', size: pairCapacity * 8, usage: storageUsage() });
-    this.tableBuffer = d.createBuffer({ label: 'manifold hash', size: this.hashSize * 4, usage: storageUsage() });
-    this.contactBuffers = [0, 1].map((i) =>
-      d.createBuffer({ label: `contacts 3d ${i}`, size: capacity * CONTACT_WORDS * 4, usage: storageUsage() }),
-    ) as [GPUBuffer, GPUBuffer];
-    this.manifoldBuffers = [0, 1].map((i) =>
-      d.createBuffer({ label: `manifolds 3d ${i}`, size: manifoldCapacity * MANIFOLD_WORDS * 4, usage: storageUsage() }),
-    ) as [GPUBuffer, GPUBuffer];
+    this.hashSize = manifoldHashSize(manifoldCapacity);
+    const c = this.bufferCapacities();
+    this.pairBuffer = d.createBuffer(described('pairs', c));
+    this.tableBuffer = d.createBuffer(described('manifoldHash', c));
+    this.contactBuffers = ([0, 1] as const).map((i) => d.createBuffer(described('contacts', c, i))) as [GPUBuffer, GPUBuffer];
+    this.manifoldBuffers = ([0, 1] as const).map((i) => d.createBuffer(described('manifolds', c, i))) as [GPUBuffer, GPUBuffer];
     if (old.contacts) {
       const encoder = d.createCommandEncoder();
       const contactBytes = Math.min(old.contactCapacity, capacity) * CONTACT_WORDS * 4;
@@ -1046,14 +1060,15 @@ export class GpuSolver3D {
     const d = this.device;
     const cap = this.bodyCapacity;
     this.adjBuffer?.destroy();
-    this.adjBuffer = d.createBuffer({ label: 'adjacency', size: (2 * cap + 1 + 2 * (this.jointCapacity + this.manifoldCapacity)) * 4, usage: storageUsage() });
+    this.adjBuffer = d.createBuffer(described('adjacency', this.bufferCapacities()));
     this.adjScan?.destroy();
     // Fixed: over every slot, so appended bodies need no new scan. Bodies past bodyCount have no
     // constraints (every endpoint is a body below it), so their counts stay the step's cleared
     // zeros and the exclusive sums below bodyCount + 1 are the ones a bodyCount + 1 scan makes;
     // past it they all equal the total, which nothing reads (adj[b], adj[b + 1] for b < bodyCount).
-    this.adjScan = new PrefixScan(d, this.adjBuffer, 0, (this.fixed ? cap : this.bodyCount) + 1);
-    this.staticBuffer ??= d.createBuffer({ label: 'statics', size: 16, usage: storageUsage() });
+    this.scannedBodies = this.fixed ? cap : this.bodyCount;
+    this.adjScan = new PrefixScan(d, this.adjBuffer, 0, scanElements.adjacencyScan(this.bufferCapacities()));
+    this.staticBuffer ??= d.createBuffer(described('statics', { ...this.bufferCapacities(), staticWords: 4 }));
 
     const group = (layout: GPUBindGroupLayout, buffers: GPUBuffer[]) =>
       d.createBindGroup({ layout, entries: buffers.map((buffer, binding) => ({ binding, resource: { buffer } })) });
@@ -1305,7 +1320,7 @@ export class GpuSolver3D {
       // seedFrom, a validation hook, re-adds joints it already has)
       if (this.fixed) throw new StorageCapacityError('statics', data.length, this.fixed.staticWords);
       this.staticBuffer!.destroy();
-      this.staticBuffer = this.device.createBuffer({ label: 'statics', size: data.byteLength, usage: storageUsage() });
+      this.staticBuffer = this.device.createBuffer(described('statics', { ...this.bufferCapacities(), staticWords: data.length }));
       this.rebuildBindings();
     }
     this.device.queue.writeBuffer(this.staticBuffer!, 0, data);
@@ -1518,7 +1533,7 @@ export class GpuSolver3D {
     this.assertCanAllocate('hulls');
     let capacity = this.hullCapacity;
     while (capacity < needed) capacity *= 2;
-    const buffer = this.device.createBuffer({ label: 'hulls', size: capacity * 16, usage: storageUsage() });
+    const buffer = this.device.createBuffer(described('hulls', { ...this.bufferCapacities(), hullVec4s: capacity }));
     const encoder = this.device.createCommandEncoder();
     encoder.copyBufferToBuffer(this.hullBuffer, 0, buffer, 0, this.hullCapacity * 16);
     this.device.queue.submit([encoder.finish()]);
@@ -1551,7 +1566,8 @@ export class GpuSolver3D {
     this.device.queue.writeBuffer(this.colorBuffer, first * 4, new Uint32Array(n).fill(NO_COLOR));
     if (this.fixed) return first;
     this.adjScan!.destroy();
-    this.adjScan = new PrefixScan(this.device, this.adjBuffer!, 0, this.bodyCount + 1);
+    this.scannedBodies = this.bodyCount;
+    this.adjScan = new PrefixScan(this.device, this.adjBuffer!, 0, scanElements.adjacencyScan(this.bufferCapacities()));
     return first;
   }
 
@@ -2015,7 +2031,7 @@ export class GpuSolver3D {
       // (A fixed plan made every colour's entry and the group at construction)
       this.assertCanAllocate('pass constants');
       this.passBuffer?.destroy();
-      this.passBuffer = this.device.createBuffer({ label: 'pass constants', size: entries * PASS_STRIDE, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+      this.passBuffer = this.device.createBuffer(described('pass', { ...this.bufferCapacities(), passEntries: entries }));
       this.passEntries = entries;
       this.passAlpha = NaN;
       this.passGroup = this.device.createBindGroup({ layout: this.layouts.pass, entries: [{ binding: 0, resource: { buffer: this.passBuffer, size: 16 } }] });

@@ -291,3 +291,24 @@ Approved 2026-12-03 by the project owner: every decision as recommended.
   multiples of 0.065536 ms (the timestamp resolution this device reports), so a one-tick change
   in a small phase is several percent; compare them in ticks, not percent. PRs 1 and 2 change no
   encoding and are gated by `pnpm check` only (§6).
+- 2026-12-03, PR 1: the static table is
+  [`src/avbd3d/gpu/buffer-descriptor.ts`](../src/avbd3d/gpu/buffer-descriptor.ts)
+  (`SOLVER_BUFFERS_3D`, one `BufferSpec` per §1 row, plus scan scratch, timing and read staging
+  as their own rows). The solver's `createBuffer` calls and `storage-budget.ts` size from it;
+  labels, usages, allocation order and bytes are unchanged. `tests/buffer-descriptor.test.ts`
+  checks on a fake device that every buffer made (construction, steps, joint, statics, contact,
+  pass-constant, hull and body growth, fixed storage, a pending readback) matches a row at the
+  solver's capacities then, that every row is matched, and that the record fields equal the WGSL
+  structs (`Body`, `Joint`, `Manifold`, `Contact`, `Params`, `RefPose`). Not exported yet (PR 2).
+  Where the §5 sketch changed on contact with the code:
+  - `capacity` is a list (`[]` for a fixed size), not one value: adjacency depends on bodies,
+    joints and manifolds. The capacities also include `staticWords`, `passEntries` and
+    `scannedBodies` (the adjacency scan covers `bodyCount + 1` in an adaptive solver, not the
+    capacity), which §5's list lacked.
+  - `usage` adds `scan` (a PrefixScan's per-level STORAGE sums and unlabelled 16-byte UNIFORM
+    params; `bytes` is their sum), `query-resolve` and `map-read`.
+  - `bytes` is `null` for read staging, which is sized per call. A ping-pong row's `bytes` is one
+    half; its labels are `<label> 0` and `<label> 1` (`bufferLabels`).
+  - The statics row's size comes back from the buffer itself (its capacity is the buffer's
+    words), so the CPU test cannot catch a statics size drift; every other row's capacity is
+    tracked apart from its buffer.

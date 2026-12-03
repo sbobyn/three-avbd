@@ -60,7 +60,11 @@ flowchart TD
   define masked writes, slot reuse and lifetime identity.
 - **Compute:** [`GpuSolver3D.step`](../src/avbd3d/gpu/solver.ts) encodes collision,
   adjacency/coloring and iterative solve passes; [`layout.ts`](../src/avbd3d/gpu/layout.ts)
-  is the buffer/parameter ABI. Custom `advanced` users must honor that ABI and ownership
+  is the buffer/parameter ABI. Since 2026-12-03 (STE-3648, PR 1 of the
+  [solver split](SOLVER_SPLIT.md#6-migration-as-small-prs)) every buffer the solver makes is a
+  row of [`buffer-descriptor.ts`](../src/avbd3d/gpu/buffer-descriptor.ts) (label, record fields,
+  one size formula, usage, ping-pong, growth, stage access, stability), and both the solver's
+  allocations and [`storage-budget.ts`](../src/avbd3d/gpu/storage-budget.ts) size from it. Custom `advanced` users must honor that ABI and ownership
   contract. Device capability validation lives in [`capabilities.ts`](../src/lib/capabilities.ts);
   optional timestamp/subgroup features cannot become mandatory. GPU buffers use finite
   sentinels, not infinity.
@@ -113,6 +117,8 @@ flowchart TD
   `three` imports in `sdf-supports.ts`, and `avbd3d/gpu/sim.ts` importing the playground files.
 - **Solve stage as a seam.** When `gpu/solver.ts` is split, collision and topology produce the
   contact and constraint buffers and the solve stage consumes them through `layout.ts`.
+  Design approved 2026-12-03 ([SOLVER_SPLIT](SOLVER_SPLIT.md)). Done 2026-12-03: the static
+  buffer descriptor (`avbd3d/gpu/buffer-descriptor.ts`, internal). No stage is extracted yet.
 - **One `SceneSpec`** (plain data, hashed, dimension-tagged) replaces the separate reference,
   bench, comparison and SDF scene registries. 2D and 3D both use it.
 - **One backend contract** in the harness replaces `Sim3D` and the comparison `Adapter`.
