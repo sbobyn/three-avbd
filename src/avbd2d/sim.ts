@@ -235,6 +235,15 @@ export const BACKENDS: Record<Backend2D, string> = {
   gpu: 'WebGPU (whole step on the GPU)',
 };
 
+/**
+ * The solvers the 2D playground offers (2026-12-03): the CPU reference and the WebGPU solver.
+ * The SoA CPU backends stay in `BACKENDS` and `createSim` as test and benchmark validation paths.
+ */
+export const PLAYGROUND_BACKENDS: readonly Backend2D[] = ['ref', 'gpu'];
+
+/** The playground backend a `?backend=` value names; anything else (an old SoA link, junk) is `ref`. */
+export const playgroundBackend = (name: string | null): Backend2D => PLAYGROUND_BACKENDS.find((b) => b === name) ?? 'ref';
+
 /** The CPU backends (`gpu` is built by gpu/sim.ts createGpuSim, which needs a device). */
 export type CpuBackend2D = Exclude<Backend2D, 'gpu'>;
 
