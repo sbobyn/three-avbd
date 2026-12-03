@@ -368,6 +368,8 @@ times), as in VBD. None of these sizes or their bandwidth has been measured.
 | D9 tearing, plasticity | Element removal, vertex splitting, plastic rest change | Removal is today's disable (stiffness 0 makes `jointActive` false, `layout.ts:365-369`); plastic rest change is what `dualJoint` already does for yielding joints (`wgsl-solve.ts:605-634`); splitting needs spare particle slots and endpoint rewrites, which the per-step adjacency rebuild absorbs |
 | three-destruction | Plastic metal panels and laminated glass (D9 shells), vehicle suspension and tyres | Shells are D3/D9 elements; suspension is joints and ramped springs (joint limits do not exist today); tyres are a contact/friction model, a collision-side feature outside this table |
 
+*D2 design proposal, 2026-12-03 (awaiting approval): [SKELETON_COUPLING_DESIGN](SKELETON_COUPLING_DESIGN.md).*
+
 ## 4. Kinematic targets
 
 - **Buffer.** `targets`: one record per target, two poses so steps within a frame can
