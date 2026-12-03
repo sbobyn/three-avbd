@@ -3,7 +3,7 @@
 // shared with the 2D pipeline (../../core/gpu-layout.ts). As there, Infinity is never stored on the GPU:
 // unbounded stiffness is BIG and a row is hard when its stiffness is >= HARD.
 
-import { CORE_WGSL } from '../../core/gpu-layout.ts';
+import { ARGS_WORDS, CORE_WGSL } from '../../core/gpu-layout.ts';
 
 /**
  * Floats per body, 10 vec4. Everything a contact reads comes first (one 64-byte span):
@@ -149,6 +149,13 @@ export const SHAPE_SPHERE = 1;
 export const SHAPE_SAIL = 2;
 /** Hulls (../hull.ts): angVel.w = SHAPE_HULL + the hull's header offset in the hull buffer (vec4s). */
 export const SHAPE_HULL = 3;
+/**
+ * A particle (docs/DEFORMABLES_DESIGN.md §2.2): a 3-DOF block in a body slot of the particle
+ * region (GpuSolver3D.particleBase on), with the Body record: identity rotations, zero moments and
+ * angular velocity, size the diameter on each axis, moment.w its radius. Solved by primalParticles
+ * (./wgsl-particles.ts), never by primal; it takes no part in collision yet (D1-5).
+ */
+export const SHAPE_PARTICLE = -1;
 
 export const T_JOINT = 1;
 export const T_SPRING = 2;
@@ -176,7 +183,16 @@ export const REUSE_ANG_TOL = 0.002;
 /** matchNearest tolerance, as a fraction of the smaller box's smallest side. */
 export const NEAREST_FRACTION = 0.05;
 
-/** Words in the Params uniform (see the struct in PRELUDE_3D). */
+/**
+ * Particle solvers only: colour c's particle-part dispatch arguments are at IA_PCOLOR + 3c, after
+ * the sparse tail's triple at ARGS_WORDS (the args buffer is that much longer, buffer-descriptor.ts).
+ */
+export const IA_PCOLOR = ARGS_WORDS + 3;
+
+/**
+ * Words in the Params uniform (see the struct in PRELUDE_3D). Its pad0 word (38) holds a particle
+ * solver's particleBase as an f32 (exact: body slots stay below 2^24), 0 otherwise.
+ */
 export const PARAM_WORDS = 48;
 
 export const PRELUDE_3D = /* wgsl */ `

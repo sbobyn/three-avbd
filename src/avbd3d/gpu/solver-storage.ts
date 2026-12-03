@@ -27,6 +27,8 @@ export class SolverStorage3D {
   assembled = false;
 
   readonly bodyCapacity: number;
+  /** Slots of the particle region inside bodyCapacity (0: none); sizes the particle colour arguments. */
+  readonly particleCapacity: number;
   readonly bodyBuffer: GPUBuffer;
   private readonly ownsBodyBuffer: boolean;
   /** Per body: collision groups and the groups it collides with (setFilters). */
@@ -84,10 +86,11 @@ export class SolverStorage3D {
    * The body buffer (the caller's `bodyBuffer` if given) and the buffers that never grow, in the
    * order GpuSolver3D has always made them. A throw releases what was made, never a caller's buffer.
    */
-  constructor(device: GPUDevice, fixed: FixedStoragePlan | null, bodyCapacity: number, bodyBuffer?: GPUBuffer) {
+  constructor(device: GPUDevice, fixed: FixedStoragePlan | null, bodyCapacity: number, bodyBuffer?: GPUBuffer, particleCapacity = 0) {
     this.device = device;
     this.fixed = fixed;
     this.bodyCapacity = bodyCapacity;
+    this.particleCapacity = particleCapacity;
     this.ownsBodyBuffer = !bodyBuffer;
     this.bodyBuffer = bodyBuffer ?? device.createBuffer(described('bodies', this.bufferCapacities()));
     try {
@@ -133,6 +136,8 @@ export class SolverStorage3D {
     return {
       bodies: this.bodyCapacity, joints: this.jointCapacity, pairs: this.pairCapacity, contacts: this.contactCapacity, manifolds: this.manifoldCapacity,
       hullVec4s: this.hullCapacity, staticWords: (this.staticBuffer?.size ?? 0) / 4, passEntries: this.passEntries, scannedBodies: this.scannedBodies,
+      // (Only with a region: a rigid-only solver's capacities are what they were before particles)
+      ...(this.particleCapacity > 0 ? { particles: this.particleCapacity } : {}),
     };
   }
 
@@ -212,8 +217,8 @@ export class SolverStorage3D {
   }
 
   /**
-   * Adjacency storage and its scan, made again with every set of bind groups, and the starting
-   * statics if there are none yet.
+   * Adjacency storage and its scan over `bodyCount` block slots, made again with every set of bind
+   * groups, and the starting statics if there are none yet.
    */
   remakeAdjacency(bodyCount: number): void {
     const d = this.device;
@@ -230,7 +235,7 @@ export class SolverStorage3D {
     this.staticBuffer ??= d.createBuffer(described('statics', { ...this.bufferCapacities(), staticWords: 4 }));
   }
 
-  /** A new adjacency scan over `bodyCount` bodies (bodies were appended to adaptive storage). */
+  /** A new adjacency scan over `bodyCount` block slots (bodies were appended to adaptive storage). */
   rescanAdjacency(bodyCount: number): void {
     this.adjScan!.destroy();
     this.scannedBodies = bodyCount;

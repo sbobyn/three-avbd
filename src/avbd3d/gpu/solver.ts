@@ -10,23 +10,24 @@
 // Scenes are built with the 3D CPU reference (../ref) and loaded from it. The host keeps what
 // the CPU owns: body shapes (broadphase configuration), joint endpoints and no-collide pairs.
 
-import { makeArgsWGSL, ARGS_WORDS, BIG, C_CLASHES, C_CONTACTS, C_NUM_COLORS, C_OVERFLOW, C_PAIRS, COUNTER_WORDS, MAX_COLORS, NO_COLOR, T_NONE } from '../../core/gpu-layout.ts';
+import { makeArgsWGSL, ARGS_WORDS, BIG, C_CLASHES, C_CONTACTS, C_NUM_COLORS, C_OVERFLOW, C_PAIRS, COLOR_WG, COUNTER_WORDS, MAX_COLORS, NO_COLOR, T_NONE } from '../../core/gpu-layout.ts';
 import { checkWorldAnchorPolicy, checkWorldAnchorCoordinates, worldAnchorFloor, type WorldAnchorPolicy, type WorldAnchorMaterial } from './world-anchor-policy.ts';
 import { WORLD_ANCHOR_INERTIAL_HARD } from './layout.ts';
 import type { BodyField } from './layout.ts';
 import { type GpuCounters, PHASES, type StepProfile } from '../../core/gpu-layout.ts';
-import { makeTopologyWGSL } from '../../core/wgsl-topology.ts';
+import { makeTopologyWGSL, PARTICLE_BUCKET_WGSL } from '../../core/wgsl-topology.ts';
 import { TopologyStage } from '../../core/topology-stage.ts';
 import { SolveStage3D, type SolveInput } from './solve-stage.ts';
 import { CollisionStage3D, type CollisionInput } from './collision-stage.ts';
 import type { Rigid } from '../ref/body.ts';
-import { IgnoreCollision, Joint, Spring } from '../ref/forces.ts';
+import { DistanceConstraint, IgnoreCollision, Joint, Spring } from '../ref/forces.ts';
 import { Manifold } from '../ref/manifold.ts';
 import { defaultParams, type Solver, type SolverParams } from '../ref/solver.ts';
 import {
   BODY_DIRTY, BODY_DISABLED, BODY_COLD, ARGS_ITEMS_3D, B_ANGVEL, B_INERTIAL_POS, B_INERTIAL_ROT, B_INITIAL_POS, B_INITIAL_ROT, B_MOMENT, B_POS, B_ROT, B_SIZE, B_VEL, BODY_FLOATS,
   C_CLASHING_COLORS, C_MANIFOLDS, C_TAIL_BODIES, CONTACT_WORDS, FLAG_FACE_BIAS, FLAG_SPARSE_COLORS, FLAG_MASS_PENALTY, FLAG_MATCH_NEAREST, FLAG_REUSE_CONTACTS, FLAG_REUSE_MANIFOLDS, FLAG_START_AT_REST, J_C0_ANG, J_C0_LIN, J_LAM_ANG, K_LAM, K_PEN, K_RA, K_RB, M_GEO, MANIFOLD_WORDS, SDF_ROLLING_BIT, SPARSE_COLOR_START, STICK_BIT,
-  J_BREAK_BEND, J_LAM_LIN, J_PEN_ANG, J_PEN_LIN, J_RA, J_RB, J_REST, J_REST_START, J_YIELD, JOINT_FLOATS, PARAM_WORDS, PRELUDE_3D, SHAPE_BOX, SHAPE_HULL, SHAPE_SAIL, SHAPE_SPHERE, T_JOINT, T_SPRING,
+  J_BREAK_BEND, J_LAM_LIN, J_PEN_ANG, J_PEN_LIN, J_RA, J_RB, J_REST, J_REST_START, J_YIELD, JOINT_FLOATS, PARAM_WORDS, PRELUDE_3D, SHAPE_BOX, SHAPE_HULL, SHAPE_PARTICLE, SHAPE_SAIL, SHAPE_SPHERE, T_JOINT, T_SPRING,
+  IA_PCOLOR,
   TOPOLOGY_ACCESSORS_3D, A_ANGULAR_DAMPING, A_GRAVITY_SCALE, A_LINEAR_DAMPING, BODY_AUX_DEFAULT, BODY_AUX_FLOATS,
 } from './layout.ts';
 import { hullOf, isSail, isSphere, type HullShape } from '../shapes.ts';
@@ -153,6 +154,17 @@ export function checkBreakBend(angle: number, what: string): void {
   if (angle !== Infinity && !(angle >= 0 && angle <= Math.PI)) throw new Error(`${what}: breakBend is an angle from 0 to π (rad), not ${angle}`);
 }
 
+/**
+ * Throws (naming `what`) if the reference holds a DistanceConstraint: the GPU has no distance
+ * element until D1-4 (docs/DEFORMABLES_DESIGN.md §10), and dropping one would quietly simulate
+ * another scene.
+ */
+function assertNoDistanceConstraints(ref: Solver, what: string): void {
+  if (ref.forces.some((f) => f instanceof DistanceConstraint)) {
+    throw new Error(`${what}: the reference holds a DistanceConstraint, which the GPU solver does not have yet (distance elements are D1-4); use a Joint or Spring`);
+  }
+}
+
 /** Byte size of a body buffer holding `n` bodies. */
 export const bodyBufferSize = (n: number): number => bodyBytes(n);
 
@@ -262,6 +274,16 @@ export interface GpuSolverOptions {
   sensorProof?: boolean;
   /** Collide hull shapes as hulls (default: when the device can bind nine storage buffers per stage; see GpuSolver3D.hulls). */
   hulls?: boolean;
+  /**
+   * Particle slots to reserve (docs/DEFORMABLES_DESIGN.md §2.3), default the reference's particle
+   * count: a region of the body buffer at its top, from `particleBase` (a multiple of 256), holding
+   * the reference's `Particle`s in its order; its rigid bodies keep slots from 0. With a region the
+   * body capacity (`bodyCapacity`, a supplied buffer's size) counts both; without `bodyCapacity` it
+   * is the rigid default rounded up to 256, plus this. 0 (a rigid-only reference): nothing changes.
+   * Not with a custom solve module (`shaders.solve` has no primalParticles) or fixed storage.
+   * Particles take no part in collision yet (D1-5).
+   */
+  maxParticles?: number;
   /**
    * Fixed retained storage (./storage-budget.ts resolveFixedStorage): every buffer is
    * allocated once, at exactly the plan's capacities, and never grows or is replaced. Work past
@@ -511,13 +533,30 @@ export class GpuSolver3D {
   get activeCollisionBackend(): GpuCollisionBackend3D | null { return this.collisionBackend; }
   readonly params: GpuParams3D = gpuParams3D();
 
+  /** Rigid bodies: slots 0 to bodyCount. */
   bodyCount = 0;
+  /** Body slots, the particle region's included. */
   readonly bodyCapacity: number;
+  /** First slot of the particle region, a multiple of 256 (0 with none). Rigid bodies stay below it. */
+  readonly particleBase: number = 0;
+  /** Slots of the particle region (GpuSolverOptions.maxParticles); 0: a rigid-only solver. */
+  readonly particleCapacity: number = 0;
+  /** Particles in the region: slots particleBase to particleBase + particleCount. */
+  particleCount = 0;
+  /**
+   * Block slots the per-block kernels dispatch over (params.bodyCount): the rigid bodies, then,
+   * with particles, the empty slots below particleBase (disabled records) and the particles.
+   */
+  get blockSlots(): number {
+    return this.particleCount > 0 ? this.particleBase + this.particleCount : this.bodyCount;
+  }
   readonly lifecycle: Uint8Array;
   readonly customShaders: boolean;
   /** @internal World command intent not submitted yet. */
   lifecyclePending: (() => boolean) | null = null;
   readonly bodies: BodyInfo[] = [];
+  /** What the CPU keeps of each particle, by index in the region. */
+  private readonly particleInfo: BodyInfo[] = [];
   /**
    * Hull shapes collide as hulls (./wgsl-hull.ts). The contacts module then binds a ninth storage
    * buffer, over WebGPU's default of eight per stage: on by default where the device allows it
@@ -629,6 +668,7 @@ export class GpuSolver3D {
       contacts: { written: this.storage.contactBuffers[last], previous: this.storage.contactBuffers[this.storage.parity] },
       manifolds: { written: this.storage.manifoldBuffers[last], previous: this.storage.manifoldBuffers[this.storage.parity] },
       hulls: this.storage.hullBuffer, filters: this.storage.filterBuffer, capacities: this.storage.bufferCapacities(),
+      particleBase: this.particleBase, particleCount: this.particleCount, particleCapacity: this.particleCapacity,
     };
   }
   /** Steps taken (the reuse bookkeeping's clock; starts at 1). */
@@ -683,11 +723,23 @@ export class GpuSolver3D {
     if (options.shaders?.solve !== undefined && !/\bfn\s+primalChunks\s*\(/.test(options.shaders.solve)) {
       throw new Error('GpuSolver3D shaders.solve must retain primalChunks and serialize clashing colours in primal/primalSparse; derive the module from the current solveWGSL.');
     }
+    assertNoDistanceConstraints(ref, 'GpuSolver3D');
+    // Rigid bodies keep slots from 0; particles go to the particle region (DEFORMABLES_DESIGN §2.3),
+    // in the reference's order wherever they sit among its bodies
+    const rigid = ref.bodies.filter((b) => !b.particle);
+    const particles = ref.bodies.filter((b) => b.particle);
+    const maxParticles = options.maxParticles ?? particles.length;
+    if (!(Number.isInteger(maxParticles) && maxParticles >= 0)) throw new Error(`GpuSolver3D: maxParticles is a whole number of slots, not ${maxParticles}`);
+    if (particles.length > maxParticles) throw new Error(`GpuSolver3D: the reference has ${particles.length} particles, more than maxParticles (${maxParticles})`);
+    if (maxParticles > 0 && options.shaders?.solve !== undefined) {
+      throw new Error('GpuSolver3D: a custom solve module (shaders.solve) has no primalParticles, so it cannot solve particles: use the built-in solve shaders, or no particles (maxParticles 0)');
+    }
+    if (maxParticles > 0 && options.fixed) throw new Error('GpuSolver3D: fixed storage budgets no particle region yet: particles (maxParticles) need adaptive storage');
     this.device = device;
     this.customShaders = options.shaders !== undefined;
     const { dt, gravity, iterations, alpha, betaLin, betaAng, gamma } = ref;
     Object.assign(this.params, { dt, gravity, iterations, alpha, betaLin, betaAng, gamma, up: REF_UP });
-    this.bodyCount = ref.bodies.length;
+    this.bodyCount = rigid.length;
     this.colorRounds = options.colorRounds ?? 16;
     const plan = (this.fixed = options.fixed ?? null);
     // Only where the device can bind them, whatever the option says (else layouts are invalid)
@@ -698,12 +750,24 @@ export class GpuSolver3D {
       ? plan.bodies
       : options.bodyBuffer
         ? Math.floor(options.bodyBuffer.size / (BODY_FLOATS * 4))
-        : Math.max(options.bodyCapacity ?? this.bodyCount + 1024, this.bodyCount, 1);
+        : maxParticles > 0 && options.bodyCapacity === undefined
+          ? Math.ceil((this.bodyCount + 1024) / COLOR_WG) * COLOR_WG + maxParticles
+          : Math.max(options.bodyCapacity ?? this.bodyCount + 1024, this.bodyCount, 1);
+    if (maxParticles > 0) {
+      // At the top of the capacity, from a multiple of COLOR_WG: each colour's particles are then
+      // whole colouring workgroups, the second half of the histogram (wgsl-topology.ts)
+      this.particleBase = Math.floor((this.bodyCapacity - maxParticles) / COLOR_WG) * COLOR_WG;
+      this.particleCapacity = maxParticles;
+      this.particleCount = particles.length;
+      if (!(this.particleBase >= this.bodyCount)) {
+        throw new Error(`GpuSolver3D: ${this.bodyCapacity} body slots cannot hold ${this.bodyCount} rigid bodies below ${maxParticles} particle slots starting at a multiple of ${COLOR_WG}`);
+      }
+    }
     this.lifecycle = new Uint8Array(this.bodyCapacity);
     this.sensorFlags = new Uint8Array(this.sensorProof ? this.bodyCapacity : 0);
     if (this.bodyCapacity < this.bodyCount) throw new Error('body buffer too small');
     // The body buffer and the buffers that never grow (a throw there releases what it made)
-    this.storage = new SolverStorage3D(device, plan, this.bodyCapacity, options.bodyBuffer);
+    this.storage = new SolverStorage3D(device, plan, this.bodyCapacity, options.bodyBuffer, this.particleCapacity);
     this.bodyBuffer = this.storage.bodyBuffer;
     // From here on a throw releases what this solver made (never a caller's body buffer or device)
     try {
@@ -715,10 +779,10 @@ export class GpuSolver3D {
         this.solve.fixPass(plan.passEntries);
       }
 
-      // Joints and springs in the reference's creation order; IgnoreCollision only filters pairs
-      const order = options.spatialSort === false ? ref.bodies.map((_, i) => i) : mortonOrder(ref.bodies);
-      this.refToGpu = new Int32Array(order.length);
-      order.forEach((r, g) => (this.refToGpu[r] = g));
+      // Joints and springs in the reference's creation order; IgnoreCollision only filters pairs.
+      // Only rigid bodies are Morton-sorted (among themselves); particles keep their order
+      const order = options.spatialSort === false ? rigid.map((_, i) => i) : mortonOrder(rigid);
+      this.refToGpu = this.slotsOf(ref, order);
       const index = new Map<Rigid, number>(ref.bodies.map((b, i) => [b, this.refToGpu[i]]));
       const joints = ref.forces.filter((f): f is Joint | Spring => f instanceof Joint || f instanceof Spring);
       for (const f of ref.forces) {
@@ -731,8 +795,16 @@ export class GpuSolver3D {
       for (const f of joints) this.writeJoint(this.jointCount++, f, index);
       // Size pair and contact storage from the scene's actual starting pairs: overflowing on the
       // first steps drops pairs, and a freshly built wall then sinks into itself for good
+      // Particles take no part in collision (D1-5): only rigid bodies make pairs
       const degree = new Int32Array(ref.bodies.length);
-      const { pairs, touching } = estimatePairs(ref.bodies, degree);
+      const rigidDegree = particles.length ? new Int32Array(rigid.length) : degree;
+      const { pairs, touching } = estimatePairs(rigid, rigidDegree);
+      if (particles.length) {
+        let r = 0;
+        ref.bodies.forEach((b, i) => {
+          if (!b.particle) degree[i] = rigidDegree[r++];
+        });
+      }
       // Starting colour cap: a graph never needs more than max degree + 1 colours, plus spares
       // for contacts that form before the first readback, and at least MIN_START_COLORS for
       // scenes whose bodies start apart (see adapt). The cap only adapts after readbacks: a
@@ -762,7 +834,21 @@ export class GpuSolver3D {
           Math.max(4096, cap, START_HEADROOM * touching, least.manifolds ?? 0),
         );
       }
-      this.writeBodies(0, order.map((r) => ref.bodies[r]));
+      this.writeBodies(0, order.map((r) => rigid[r]));
+      if (this.particleCapacity > 0) {
+        // The slots between the rigid bodies and the region: disabled empty records, which the
+        // per-block kernels (dispatched over blockSlots) and any collision thread past the rigid
+        // bodies skip
+        const gap = this.particleBase - this.bodyCount;
+        const empty = new Float32Array(Math.max(gap, 1) * BODY_FLOATS);
+        for (let k = 0; k < gap; k++) {
+          const o = k * BODY_FLOATS;
+          for (const q of [B_ROT, B_INITIAL_ROT, B_INERTIAL_ROT]) empty[o + q + 3] = 1;
+          empty[o + B_INITIAL_POS + 3] = BODY_DISABLED;
+        }
+        if (gap > 0) this.device.queue.writeBuffer(this.bodyBuffer, this.bodyCount * BODY_FLOATS * 4, empty);
+        this.writeParticles(particles, true);
+      }
     } catch (error) {
       this.destroy();
       throw error;
@@ -794,6 +880,20 @@ export class GpuSolver3D {
     if (need > plan.hullVec4s) throw new StorageCapacityError('hullVec4s', need, plan.hullVec4s);
   }
 
+  /**
+   * Each reference body's slot: its rigid bodies in `order` (indices among them) from 0, its
+   * particles in their order from particleBase.
+   */
+  private slotsOf(ref: Solver, order: number[]): Int32Array {
+    const rigidSlot = new Int32Array(order.length);
+    order.forEach((r, g) => (rigidSlot[r] = g));
+    const slots = new Int32Array(ref.bodies.length);
+    let r = 0;
+    let p = 0;
+    ref.bodies.forEach((b, i) => (slots[i] = b.particle ? this.particleBase + p++ : rigidSlot[r++]));
+    return slots;
+  }
+
   /** GPU index of the reference solver's body `i` (bodies added later keep their index). */
   gpuIndex(i: number): number {
     return i < this.refToGpu.length ? this.refToGpu[i] : i;
@@ -803,11 +903,21 @@ export class GpuSolver3D {
 
   private createPipelines(shaders: NonNullable<GpuSolverOptions['shaders']>): void {
     const d = this.device;
+    // A particle solver's colour histogram holds every colour's rigid part, then every colour's
+    // particle part (wgsl-topology.ts PARTICLE_HISTOGRAM_WGSL): the colour starts, and so the rigid
+    // arguments and primal, cover rigid bodies only, and each colour's particle part gets its own
+    // arguments at IA_PCOLOR. Without a region every module is as it was.
+    const particles = this.particleCapacity > 0;
+    const histRow = particles ? 'particleGroup()' : 'params.colorGroups';
+    const particleArgs = particles ? `
+      let pn = particleBucket(c).y;
+      setArgs(${IA_PCOLOR}u + 3u * c, select(colorThreads(pn), 64u, clashing && pn > 0u));
+` : '';
     this.collision = new CollisionStage3D(d, this.storage, {
       hulls: this.hulls,
       sensorProof: this.sensorProof,
       contacts: shaders.contacts,
-      argsCode: makeArgsWGSL(PRELUDE_3D, { ...ARGS_ITEMS_3D, colors: `
+      argsCode: makeArgsWGSL(PRELUDE_3D, { ...ARGS_ITEMS_3D, colorThreads: ARGS_ITEMS_3D.colorThreads + (particles ? PARTICLE_BUCKET_WGSL : ''), colors: `
       let sparse = (params.flags & FLAG_SPARSE_COLORS) != 0u;
       let n = colorThreads(color[params.colorStartOffset + c + 1u] - color[params.colorStartOffset + c]);
       let clashing = (counters[C_CLASHING_COLORS + (c >> 5u)] & (1u << (c & 31u))) != 0u;
@@ -816,14 +926,14 @@ export class GpuSolver3D {
         let total = color[params.colorStartOffset + max(params.colorCap, SPARSE_COLOR_START)] - color[params.colorStartOffset + SPARSE_COLOR_START];
         setArgs(${ARGS_WORDS}u, select(0u, 64u, sparse && total > 0u));
       }
-    ` }),
+${particleArgs}    ` }),
     });
     this.topology = new TopologyStage(d, this.storage, {
       label: 'topology 3d',
-      code: makeTopologyWGSL(PRELUDE_3D, TOPOLOGY_ACCESSORS_3D, `atomicStore(&counters[${C_TAIL_BODIES}u], atomicLoad(&color[params.colorHistOffset + MAX_COLORS * params.colorGroups]) - atomicLoad(&color[params.colorHistOffset + ${SPARSE_COLOR_START}u * params.colorGroups]));`, C_CLASHING_COLORS),
+      code: makeTopologyWGSL(PRELUDE_3D, TOPOLOGY_ACCESSORS_3D, `atomicStore(&counters[${C_TAIL_BODIES}u], atomicLoad(&color[params.colorHistOffset + MAX_COLORS * ${histRow}]) - atomicLoad(&color[params.colorHistOffset + ${SPARSE_COLOR_START}u * ${histRow}]));`, C_CLASHING_COLORS, particles),
       extra: ['read-only-storage'],
     });
-    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? (this.sensorProof ? sensorProofSolveWGSL : solveBodyAuxWGSL), custom: !!shaders.solve });
+    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? (this.sensorProof ? sensorProofSolveWGSL : solveBodyAuxWGSL), custom: !!shaders.solve, particles });
   }
 
   private allocateJoints(capacity: number): void {
@@ -847,7 +957,7 @@ export class GpuSolver3D {
   /** Adjacency storage and every bind group (they reference reallocated buffers). */
   private rebuildBindings(): void {
     this.storage.assertCanAllocate('bindings');
-    this.storage.remakeAdjacency(this.bodyCount);
+    this.storage.remakeAdjacency(this.blockSlots);
 
     const [c0, c1] = this.storage.contactBuffers;
     const [m0, m1] = this.storage.manifoldBuffers;
@@ -873,6 +983,25 @@ export class GpuSolver3D {
       if (this.nativeSensors) this.writeNativeFlag(first + k, false);
     });
     this.device.queue.writeBuffer(this.bodyBuffer, first * BODY_FLOATS * 4, f, 0, bodies.length * BODY_FLOATS);
+  }
+
+  /**
+   * Pack particles into the region from particleBase in one write; `resetContacts` as writeBodies
+   * (false keeps the step-start flag clear, as seedFrom needs).
+   */
+  private writeParticles(particles: Rigid[], resetContacts: boolean): void {
+    if (!particles.length) return;
+    const f = new Float32Array(particles.length * BODY_FLOATS);
+    particles.forEach((p, k) => {
+      this.particleInfo[k] = this.pack(p, f, k * BODY_FLOATS);
+      if (!resetContacts) f[k * BODY_FLOATS + B_INITIAL_POS + 3] = 0;
+    });
+    this.device.queue.writeBuffer(this.bodyBuffer, this.particleBase * BODY_FLOATS * 4, f);
+  }
+
+  /** Throws (naming `what`) before anything changes if `bodies` holds a particle: rigid body slots hold rigid bodies. */
+  private assertRigid(bodies: readonly Rigid[], what: string): void {
+    if (bodies.some((b) => b.particle)) throw new Error(`${what}: a Particle is not a rigid body; particles go in the particle region (maxParticles)`);
   }
 
   /** Masked public-body command. Preserve all unrelated lanes and the existing hull slot. */
@@ -982,6 +1111,12 @@ export class GpuSolver3D {
       const up = this.params.up;
       f[o + B_VEL + 3] = b.prevVelocityLin[0] * up[0] + b.prevVelocityLin[1] * up[1] + b.prevVelocityLin[2] * up[2];
       f.set(b.velocityAng, o + B_ANGVEL);
+      if (b.particle) {
+        // A particle's record (layout.ts SHAPE_PARTICLE): the reference keeps its rotations the
+        // identity and its moments and angular velocity 0
+        f[o + B_ANGVEL + 3] = SHAPE_PARTICLE;
+        return { mass: Math.fround(b.mass), moments: [0, 0, 0], nativeShape: 'unsupported', sensorProofEligible: false, radius: b.radius, dynamic: b.mass > 0, sphere: false, size: [b.size[0], b.size[1], b.size[2]] };
+      }
       // Masked commands upload no shape lane: retain the actual GPU geometry and hull lease.
       if (current) return { ...current, mass: Math.fround(b.mass), moments: Array.from(b.moment, Math.fround), dynamic: b.mass > 0 };
       const sphere = isSphere(b);
@@ -1093,11 +1228,21 @@ export class GpuSolver3D {
    * this solver was built from, with no bodies or joints added since.
    */
   seedFrom(ref: Solver): void {
-    if (this.refToGpu.some((g, i) => g !== i)) throw new Error('seedFrom needs spatialSort: false');
-    const index = new Map<Rigid, number>(ref.bodies.map((b, i) => [b, i]));
-    this.preflightHulls(ref.bodies.length, (k) => k, (k) => ref.bodies[k]);
+    assertNoDistanceConstraints(ref, 'seedFrom');
+    const rigid = ref.bodies.filter((b) => !b.particle);
+    const particles = ref.bodies.filter((b) => b.particle);
+    // Unsorted: rigid bodies in the reference's order from 0, particles from particleBase
+    let nextRigid = 0;
+    let nextParticle = this.particleBase;
+    const inRegion = (g: number) => this.particleCapacity > 0 && g >= this.particleBase;
+    if (this.refToGpu.some((g) => g !== (inRegion(g) ? nextParticle++ : nextRigid++))) throw new Error('seedFrom needs spatialSort: false');
+    const slots = this.slotsOf(ref, rigid.map((_, i) => i));
+    if (particles.length !== this.particleCount) throw new Error('seedFrom: particles differ from the reference');
+    const index = new Map<Rigid, number>(ref.bodies.map((b, i) => [b, slots[i]]));
+    this.preflightHulls(rigid.length, (k) => k, (k) => rigid[k]);
     // The matching contact history is imported below, so keep it for these bodies.
-    this.writeBodies(0, ref.bodies, false);
+    this.writeBodies(0, rigid, false);
+    this.writeParticles(particles, false);
     let slot = 0;
     for (const f of ref.forces) if (f instanceof Joint || f instanceof Spring) this.writeJoint(slot++, f, index);
     if (slot !== this.jointCount) throw new Error('seedFrom: joints differ from the reference');
@@ -1138,9 +1283,19 @@ export class GpuSolver3D {
    * body per colour). Only for scenes with at most MAX_COLORS dynamic bodies.
    */
   sequentialColors(): Uint32Array<ArrayBuffer> {
-    const colors = new Uint32Array(this.bodyCount).fill(NO_COLOR);
+    const colors = new Uint32Array(this.blockSlots).fill(NO_COLOR);
     let next = 0;
-    for (let i = this.bodyCount - 1; i >= 0; i--) if (this.bodies[i].dynamic && !(this.lifecycle[i] & BODY_DISABLED)) colors[i] = next++;
+    if (this.particleCount === 0) {
+      for (let i = this.bodyCount - 1; i >= 0; i--) if (this.bodies[i].dynamic && !(this.lifecycle[i] & BODY_DISABLED)) colors[i] = next++;
+    } else {
+      // The reference's order over rigid bodies and particles alike: bodies added since it, then its own
+      const take = (i: number) => {
+        const info = i >= this.particleBase ? this.particleInfo[i - this.particleBase] : this.bodies[i];
+        if (info.dynamic && !(this.lifecycle[i] & BODY_DISABLED)) colors[i] = next++;
+      };
+      for (let i = this.bodyCount - 1; i >= this.refToGpu.length - this.particleCount; i--) take(i);
+      for (let r = this.refToGpu.length - 1; r >= 0; r--) take(this.refToGpu[r]);
+    }
     if (next > MAX_COLORS) throw new Error(`sequentialColors: ${next} dynamic bodies, at most ${MAX_COLORS}`);
     return colors;
   }
@@ -1305,7 +1460,9 @@ export class GpuSolver3D {
    * batch's hulls do not fit.
    */
   addBodies(bodies: Rigid[]): number {
-    const n = Math.min(bodies.length, this.bodyCapacity - this.bodyCount);
+    this.assertRigid(bodies, 'addBodies');
+    // (Below the particle region, when there is one)
+    const n = Math.min(bodies.length, (this.particleCapacity > 0 ? this.particleBase : this.bodyCapacity) - this.bodyCount);
     if (n <= 0) return -1;
     const first = this.bodyCount;
     this.preflightHulls(n, (k) => first + k, (k) => bodies[k]);
@@ -1313,7 +1470,7 @@ export class GpuSolver3D {
     this.writeBodies(first, bodies.slice(0, n));
     this.device.queue.writeBuffer(this.storage.colorBuffer, first * 4, new Uint32Array(n).fill(NO_COLOR));
     if (this.fixed) return first;
-    this.storage.rescanAdjacency(this.bodyCount);
+    this.storage.rescanAdjacency(this.blockSlots);
     return first;
   }
 
@@ -1534,6 +1691,7 @@ export class GpuSolver3D {
    * Fixed storage: throws StorageCapacityError, changing nothing, if their hulls do not fit.
    */
   rewriteBodies(indices: ArrayLike<number>, bodies: Rigid[]): void {
+    this.assertRigid(bodies, 'rewriteBodies');
     // Fixed storage: the whole batch's hulls fit, or it throws StorageCapacityError and nothing changes
     this.preflightHulls(indices.length, (k) => indices[k], (k) => bodies[k]);
     for (let k = 0; k < indices.length; ) {
@@ -1716,7 +1874,7 @@ export class GpuSolver3D {
     f[4] = p.gamma;
     f[5] = p.alpha;
     u[6] = (p.matchNearest ? FLAG_MATCH_NEAREST : 0) | (p.faceBias ? FLAG_FACE_BIAS : 0) | (!this.sensorProof && !this.nativeSensors && p.reuseContacts ? FLAG_REUSE_CONTACTS : 0) | (p.startAtRest ? FLAG_START_AT_REST : 0) | (p.massPenalty ? FLAG_MASS_PENALTY : 0) | (reuseManifolds ? FLAG_REUSE_MANIFOLDS : 0) | (this.useSparseColors ? FLAG_SPARSE_COLORS : 0);
-    u[7] = this.bodyCount;
+    u[7] = this.blockSlots;
     u[8] = this.jointCount;
     u[9] = this.colorCap;
     f[10] = this.cellSize;
@@ -1747,6 +1905,8 @@ export class GpuSolver3D {
     f[35] = p.windPressure;
     f[36] = p.windGust;
     f[37] = p.contactMargin;
+    // pad0: the particle region's first slot (wgsl-topology.ts particleGroup), 0 without one
+    f[38] = this.particleCapacity > 0 ? this.particleBase : 0;
     f[40] = p.up[0];
     f[41] = p.up[1];
     f[42] = p.up[2];
@@ -1777,6 +1937,8 @@ export class GpuSolver3D {
    * backend carries them over itself (SdfCollisionBridge.grown does). */
   /** Reject before allocating/destroying a backend that cannot interpret lifecycle state. */
   assertBackendSwitchAllowed(): void {
+    // Particles take no part in collision until D1-5, and a backend's would be unchecked
+    if (this.particleCapacity > 0) throw new Error('GpuSolver3D: collision backends are refused with a particle region (particles take no part in collision yet)');
     if (this.sensorProof) throw new Error('sensorProof refuses collision backends');
     // A1 keeps the private solve pipelines for life, even with all flags clear. SDF owns bit26.
     if (this.nativeSensors) throw new Error('Native sensors refuse collision backends');
@@ -1848,6 +2010,7 @@ export class GpuSolver3D {
     const cur = this.storage.parity;
     const cap = this.bodyCapacity;
     const N = this.bodyCount;
+    const B = this.blockSlots;
     const J = this.jointCount;
     const encoder = this.device.createCommandEncoder({ label: 'avbd3d step' });
     if (!reuseManifolds) {
@@ -1874,6 +2037,8 @@ export class GpuSolver3D {
     beginPhase();
     const collide = this.collisionInput;
     collide.parity = cur;
+    // Rigid bodies only: particles take no part in collision until D1-5 (DEFORMABLES_DESIGN §5).
+    // Threads rounded past them reach the disabled slots below particleBase, never a particle
     collide.bodyCount = N;
     collide.backend = this.collisionBackend;
     collide.updateRefs = !this.sensorProof && !this.nativeSensors && p.reuseContacts;
@@ -1884,17 +2049,17 @@ export class GpuSolver3D {
 
     // Adjacency
     beginPhase();
-    this.topology.encodeAdjacency(pass, cur, J, N);
+    this.topology.encodeAdjacency(pass, cur, J, B);
 
     // Colouring
     beginPhase();
-    this.topology.encodeColoring(pass, cur, N, !!this.fixedColors, this.colorRounds, this.collision.argsColors, this.collision.argsGroup);
+    this.topology.encodeColoring(pass, cur, B, !!this.fixedColors, this.colorRounds, this.collision.argsColors, this.collision.argsGroup);
 
     // Solve
     beginPhase();
     const input = this.solveInput;
     input.parity = cur;
-    input.bodyCount = N;
+    input.bodyCount = B;
     input.jointCount = J;
     input.iterations = p.iterations;
     input.colorCap = this.colorCap;
@@ -1936,8 +2101,14 @@ export class GpuSolver3D {
 
   // --- Readback ----------------------------------------------------------------------------------
 
+  /** The rigid bodies' records (slots 0 to bodyCount); the particles' are readParticles'. */
   async readBodies(): Promise<Float32Array> {
     return new Float32Array(await this.read(this.bodyBuffer, this.bodyCount * BODY_FLOATS * 4));
+  }
+
+  /** The particle region's records (particleCount of them, from particleBase): positions at B_POS. */
+  async readParticles(): Promise<Float32Array> {
+    return new Float32Array(await this.read(this.bodyBuffer, this.particleCount * BODY_FLOATS * 4, this.particleBase * BODY_FLOATS * 4));
   }
 
   async readJoints(): Promise<Float32Array> {
@@ -2057,11 +2228,11 @@ export class GpuSolver3D {
     );
   }
 
-  private async read(buffer: GPUBuffer, size: number): Promise<ArrayBuffer> {
+  private async read(buffer: GPUBuffer, size: number, offset = 0): Promise<ArrayBuffer> {
     if (size === 0) return new ArrayBuffer(0);
     const staging = this.device.createBuffer({ size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
     const encoder = this.device.createCommandEncoder();
-    encoder.copyBufferToBuffer(buffer, 0, staging, 0, size);
+    encoder.copyBufferToBuffer(buffer, offset, staging, 0, size);
     this.device.queue.submit([encoder.finish()]);
     try {
       await staging.mapAsync(GPUMapMode.READ);

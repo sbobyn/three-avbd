@@ -13,17 +13,53 @@
 import { COLOR_WG } from './gpu-layout.ts';
 
 /**
+ * A 3D particle solver's colour histogram (docs/DEFORMABLES_DESIGN.md §2.3): the particle region
+ * starts at workgroup particleGroup() (Params pad0 holds particleBase, a multiple of COLOR_WG), and
+ * the (colour, workgroup) entries are ordered rigid workgroups of colours 0..63, then particle
+ * workgroups of colours 0..63, instead of colour-major. Scanned, each colour's rigid part is then
+ * contiguous with the next colour's, so the colour starts (and everything that reads them: primal,
+ * primalSparse, the rigid arguments) cover the rigid bodies alone, unchanged; each colour's particle
+ * part is read from the scanned entries (c, particleGroup()) and (c + 1, particleGroup()) of the
+ * second half. Within a part, buckets keep index order, as before.
+ */
+export const PARTICLE_HISTOGRAM_WGSL = /* wgsl */ `
+fn particleGroup() -> u32 { return u32(params.pad0) / COLOR_WG; }
+
+fn histIndex(c: u32, g: u32) -> u32 {
+  let p = particleGroup();
+  if (g < p) { return c * p + g; }
+  return MAX_COLORS * p + c * (params.colorGroups - p) + g - p;
+}
+`;
+
+/**
+ * Colour c's particle part (start into the colour buckets, size) after colorScatter, for modules
+ * binding the colours as array<u32> (the args and particle primal kernels).
+ */
+export const PARTICLE_BUCKET_WGSL = /* wgsl */ `
+fn particleBucket(c: u32) -> vec2u {
+  let p = u32(params.pad0) / COLOR_WG;
+  let h = params.colorHistOffset + MAX_COLORS * p;
+  let start = color[h + c * (params.colorGroups - p)];
+  return vec2u(start, color[h + (c + 1u) * (params.colorGroups - p)] - start);
+}
+`;
+
+/**
  * Adjacency and colouring kernels over a prelude defining Params, Body and Joint, plus
  * accessors defining TopoItem (the per-step constraint record after the joints: a contact in
  * 2D, a contact pair in 3D; ids.xy = bodies), topoCount(), topoSecondary(u32) (what tells
  * one pair's records apart), dynamicBody(i32) and jointActive(u32).
  * clashingColors optionally reserves two counter words for a dimension's pending-colour mask;
- * omitted, the 2D shader output is unchanged.
+ * omitted, the 2D shader output is unchanged. particleHistogram (3D particle solvers only,
+ * docs/DEFORMABLES_DESIGN.md §2.3) lays the colour histogram out as every colour's rigid
+ * workgroups, then every colour's particle workgroups (PARTICLE_HISTOGRAM_WGSL); off, the output
+ * is unchanged.
  */
-export const makeTopologyWGSL = (prelude: string, accessors: string, colorStats = '', clashingColors?: number): string => /* wgsl */ `
+export const makeTopologyWGSL = (prelude: string, accessors: string, colorStats = '', clashingColors?: number, particleHistogram = false): string => /* wgsl */ `
 ${prelude}
 ${accessors}
-
+${particleHistogram ? PARTICLE_HISTOGRAM_WGSL : ''}
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var<storage, read> bodies: array<Body>;
 @group(0) @binding(2) var<storage, read> joints: array<Joint>;
@@ -273,7 +309,7 @@ fn colorCount(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocati
   }
   workgroupBarrier();
   if (lid.x < MAX_COLORS) {
-    atomicStore(&color[params.colorHistOffset + lid.x * params.colorGroups + wid.x], atomicLoad(&hist[lid.x]));
+    atomicStore(&color[params.colorHistOffset + ${particleHistogram ? 'histIndex(lid.x, wid.x)' : 'lid.x * params.colorGroups + wid.x'}], atomicLoad(&hist[lid.x]));
   }
   // The entry after the last one becomes the total once scanned
   if (gid.x == 0u) { atomicStore(&color[params.colorHistOffset + MAX_COLORS * params.colorGroups], 0u); }
@@ -283,9 +319,9 @@ fn colorCount(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocati
 @compute @workgroup_size(64)
 fn colorStarts(@builtin(local_invocation_id) lid: vec3u) {
   let c = lid.x;
-  atomicStore(&color[params.colorStartOffset + c], atomicLoad(&color[params.colorHistOffset + c * params.colorGroups]));
+  atomicStore(&color[params.colorStartOffset + c], atomicLoad(&color[params.colorHistOffset + c * ${particleHistogram ? 'particleGroup()' : 'params.colorGroups'}]));
   if (c == 0u) {
-    atomicStore(&color[params.colorStartOffset + MAX_COLORS], atomicLoad(&color[params.colorHistOffset + MAX_COLORS * params.colorGroups]));
+    atomicStore(&color[params.colorStartOffset + MAX_COLORS], atomicLoad(&color[params.colorHistOffset + MAX_COLORS * ${particleHistogram ? 'particleGroup()' : 'params.colorGroups'}]));
     ${colorStats}${clashingColors === undefined ? '' : `
     atomicStore(&counters[${clashingColors}u], 0u);
     atomicStore(&counters[${clashingColors + 1}u], 0u);`}
@@ -298,7 +334,7 @@ fn colorScatter(@builtin(global_invocation_id) gid: vec3u, @builtin(workgroup_id
   let b = gid.x;
   if (b >= params.bodyCount || !dynamicBody(i32(b))) { return; }
   let col = state(0u, b) & 0xffu;
-  let slot = atomicLoad(&color[params.colorHistOffset + col * params.colorGroups + wid.x]) + state(params.stateBOffset, b);
+  let slot = atomicLoad(&color[params.colorHistOffset + ${particleHistogram ? 'histIndex(col, wid.x)' : 'col * params.colorGroups + wid.x'}]) + state(params.stateBOffset, b);
   atomicStore(&color[params.colorBodiesOffset + slot], b);${clashingColors === undefined ? '' : `
   if ((state(0u, b) & PENDING) != 0u) { atomicOr(&counters[${clashingColors}u + (col >> 5u)], 1u << (col & 31u)); }`}
 }

@@ -19,8 +19,10 @@ import {
 } from './layout.ts';
 
 /**
- * What a buffer's size is computed from. `scannedBodies` is the body range the adjacency scan
- * covers: every slot with fixed storage, else the body count when the bindings were last made.
+ * What a buffer's size is computed from. `scannedBodies` is the block range the adjacency scan
+ * covers: every slot with fixed storage, else the block slots when the bindings were last made.
+ * `particles` is the particle region's slots (GpuSolver3D.particleCapacity), inside `bodies`;
+ * absent (as on every solver without one) it is 0.
  */
 export interface BufferCapacities3D {
   readonly bodies: number;
@@ -32,6 +34,7 @@ export interface BufferCapacities3D {
   readonly staticWords: number;
   readonly passEntries: number;
   readonly scannedBodies: number;
+  readonly particles?: number;
 }
 export type CapacityName = keyof BufferCapacities3D;
 
@@ -113,7 +116,8 @@ export const SOLVER_BUFFERS_3D = Object.freeze({
   bodies: spec({
     name: 'bodies', label: 'bodies 3d', record: BODY_RECORD, capacity: ['bodies'], bytes: (c) => bodyBytes(c.bodies),
     usage: 'storage', pingPong: false, replacedOnGrowth: false, access: { host: 'write', collision: 'write', topology: 'read', solve: 'write' }, stability: 'stable',
-    note: 'May be the caller\'s (GpuSolverOptions.bodyBuffer): then not made, and not destroyed, by the solver.',
+    note: 'May be the caller\'s (GpuSolverOptions.bodyBuffer): then not made, and not destroyed, by the solver. Since version 2 a slot may hold a particle '
+      + '(angVel.w = SHAPE_PARTICLE, -1): rigid bodies are slots 0 to bodyCount, particles particleBase to particleBase + particleCount (buffers()).',
   }),
   filters: spec({
     name: 'filters', label: 'collision filters', record: FILTER_RECORD, capacity: ['bodies'], bytes: (c) => Math.max(c.bodies, 1) * 8,
@@ -133,9 +137,9 @@ export const SOLVER_BUFFERS_3D = Object.freeze({
     usage: 'storage', pingPong: false, replacedOnGrowth: false, access: { host: 'write', collision: 'atomic', topology: 'atomic', solve: 'read' }, stability: 'stable',
   }),
   args: spec({
-    name: 'args', label: 'indirect args', capacity: [], bytes: () => (ARGS_WORDS + 3) * 4,
+    name: 'args', label: 'indirect args', capacity: ['particles'], bytes: (c) => (ARGS_WORDS + 3 + (c.particles ? 3 * MAX_COLORS : 0)) * 4,
     usage: 'storage+indirect', pingPong: false, replacedOnGrowth: false, access: { collision: 'write', topology: 'write', solve: 'read' }, stability: 'internal',
-    note: 'Indirect dispatch triples (core/gpu-layout.ts IA_*), written only by the args kernels.',
+    note: 'Indirect dispatch triples (core/gpu-layout.ts IA_*), written only by the args kernels; a particle solver\'s per-colour particle triples follow (layout.ts IA_PCOLOR).',
   }),
   colors: spec({
     name: 'colors', label: 'colours', capacity: ['bodies'], bytes: (c) => (3 * c.bodies + 65 + MAX_COLORS * colorGroups(c.bodies) + 1) * 4,
@@ -216,8 +220,12 @@ export const SOLVER_BUFFERS_3D = Object.freeze({
 } satisfies Record<string, BufferSpec>);
 export type SolverBufferName3D = keyof typeof SOLVER_BUFFERS_3D;
 
-/** Version of the descriptor's shape and of GpuSolver3D.buffers(): bumped when a stable row, record field or bit changes meaning. */
-export const BUFFER_DESCRIPTOR_VERSION = 1;
+/**
+ * Version of the descriptor's shape and of GpuSolver3D.buffers(): bumped when a stable row, record
+ * field or bit changes meaning. 2 (2026-12-03, docs/DEFORMABLES_DESIGN.md §9): a body slot may hold
+ * a particle (shape code SHAPE_PARTICLE), and buffers() reports the particle region.
+ */
+export const BUFFER_DESCRIPTOR_VERSION = 2;
 
 /** The two halves of a ping-pong pair as the last submitted step left them. */
 export interface PingPong {
@@ -247,6 +255,12 @@ export interface SolverBuffers3D {
   readonly hulls: GPUBuffer;
   readonly filters: GPUBuffer;
   readonly capacities: BufferCapacities3D;
+  /** First slot of the particle region in `bodies` (a multiple of 256); 0 with no region. */
+  readonly particleBase: number;
+  /** Particles in the region: slots particleBase to particleBase + particleCount. */
+  readonly particleCount: number;
+  /** Slots of the particle region (GpuSolverOptions.maxParticles); 0: none. */
+  readonly particleCapacity: number;
 }
 
 /** Bits of one u32 word that callers and later changes must not reuse silently. */

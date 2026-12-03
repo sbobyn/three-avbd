@@ -219,6 +219,20 @@ SHAPE_SPHERE` (`wgsl-collision.ts:161`, `:777-778`); it must also accept `SHAPE_
   when the solver has particles, `primalParticles` over the particle part. A rigid-only scene
   encodes exactly what it does today, so the step trace digests hold.
 
+*Correction, 2026-12-03 (D1-3, as built):* the rigid `primal` does not take its count from the
+argument triple: it reads `colorStarts[c + 1] − colorStarts[c]`, so with the colour-major
+histogram above it would also solve the particles of its colour. A solver with a particle region
+therefore lays its histogram out rigid-first: entries for the rigid workgroups
+(`g < particleBase / 256`) of every colour, then those of the particle workgroups. The scanned
+colour starts then cover the rigid parts only (so `primal` is unchanged and solves rigid bodies
+only), and each colour's particle part is read from the second half (`particleBucket`). The
+remapped `colorCount`/`colorStarts`/`colorScatter` and the extra argument triples are compiled
+only into particle solvers (`makeTopologyWGSL(…, particleHistogram)`), so rigid-only solvers
+compile the same modules. `pad0` holds `particleBase` as an f32 value (exact below 2²⁴), and the
+struct field keeps its name. The argument buffer grows by `3 · MAX_COLORS` words only with a
+region. The region also counts in `bodyCapacity` (default: room for 1024 more rigid bodies, then
+`maxParticles`); the gap slots are written as disabled empty records.
+
 ### 2.4 The 3×3 local solve
 
 `primalParticles` uses the same gather loop as `accumulate` over the block's adjacency (joints,
@@ -425,6 +439,16 @@ TopologyStage (merged, PR 4) needs nothing for D1: `dynamicBody` covers particle
 have two endpoints, and the colour split comes from the existing histogram. D3 brings the
 four-endpoint generalisation (§3.2) as its own PR. PR 7 (2D) is unaffected.
 
+*Correction, 2026-12-03 (D1-3, as built):* the topology stage's interface and bindings did not
+change, but its WGSL did: the existing histogram does not give a split the rigid `primal` can
+use (§2.3 correction), so a particle solver compiles a remapped histogram variant. Collision
+is dispatched over the rigid `bodyCount`, not `blockSlots`: particles take no part in
+broadphase or narrowphase until D1-5, and the gap below `particleBase` keeps collision threads
+off the region. Collision backends, fixed storage and custom solve modules refuse a particle
+region. The sparse tail (`primalSparse`) stays rigid-only; the particle parts of tail colours
+are dispatched per colour after it. A clashing colour's particle part runs in one workgroup,
+chunk by chunk, as `primalChunks` does.
+
 ## 7. CPU reference and validation
 
 **Reference first.** Each GPU feature lands after the 3D CPU reference has it, behind opt-in
@@ -569,6 +593,18 @@ D1-2 is implemented (STE-3654): scene spec version 2 in `src/scene/spec.ts` with
 and `specFromSolver3D` records them; the GPU and Rapier harness backends refuse them. Every
 existing scene keeps version 1 and its hash and bytes (57 pinned in
 `tests/scene-spec-v2.test.ts`). No `World` loader exists yet to refuse them.
+
+D1-3 is implemented (STE-3654), 2026-12-03: `GpuSolver3D` packs the reference's `Particle`s
+into a particle region (`maxParticles`, `particleBase`, `blockSlots`; rigid bodies keep slots
+`0 .. bodyCount`, particles take `particleBase + k` in creation order wherever they were created
+among rigid bodies), solves them per colour with `primalParticles` (`wgsl-particles.ts`, 3×3
+LDLᵀ with the rigid pivot floor, ball joints and springs), and reports the region in
+`buffers()` with `BUFFER_DESCRIPTOR_VERSION` 2. A `DistanceConstraint` in the reference is
+refused, not dropped, until D1-4. Rigid-only solvers make, compile and write exactly what they
+did (fake-device fingerprint and module hashes against `main`; trace digests unchanged).
+Seeded single steps match the reference to 5e-7 for particles and rigid bodies sharing colours
+(`tests-gpu/particles.gpu.test.ts`); a hanging 8-particle chain settles within 1.4% of the
+static extensions after 600 steps, as the reference does. See the dated corrections in §2.3 and §6.
 
 The D3 prerequisite (four-endpoint topology and adjacency sizing, §3.2) is a separate PR before
 the first triangle element, guarded by the bit-exact pending-colour tests.

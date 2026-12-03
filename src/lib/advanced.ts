@@ -4,9 +4,10 @@
 
 export { GpuSolver3D, gpuParams3D, REF_UP } from '../avbd3d/gpu/solver.ts';
 // What a GpuSolver3D is built from: a reference solver holding the starting bodies (z-up, as the
-// paper's demo: set params.up after for y), and its bodies (boxes; spheres through `sphere`)
+// paper's demo: set params.up after for y), and its bodies (boxes; spheres through `sphere`;
+// particles, solved in GpuSolver3D's particle region: see GpuSolverOptions.maxParticles)
 export { Solver } from '../avbd3d/ref/solver.ts';
-export { Rigid } from '../avbd3d/ref/body.ts';
+export { Rigid, Particle } from '../avbd3d/ref/body.ts';
 export { sphere, hull } from '../avbd3d/shapes.ts';
 // Hull shapes for `hull` bodies (convexHull is also on the main entry)
 export { convexHull, hullFromTriangles, MAX_HULL_VERTICES, type HullShape } from '../avbd3d/hull.ts';
@@ -22,6 +23,9 @@ export {
   B_VEL,
   B_ANGVEL,
   B_MOMENT,
+  // angVel.w (B_ANGVEL + 3) of a particle's record, in the particle region from
+  // GpuSolver3D.particleBase (buffers().particleBase): skip it when reading bodies as rigid ones
+  SHAPE_PARTICLE,
   // Joint records: JOINT_FLOATS (40 since 0.3, 32 before) strides the buffer, and these are field
   // offsets in it, each field documented in layout.ts
   JOINT_FLOATS,
