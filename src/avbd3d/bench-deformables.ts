@@ -33,6 +33,8 @@ export interface ClothOptions {
   /** Structural and shear element stiffness (N/m); bend elements take `bend`. */
   stiffness: number;
   bend: number;
+  /** Particle mass (kg), default one square metre of fabric at 1 kg. */
+  mass?: number;
   /** Particles that are held (mass 0). */
   pinned?: (i: number, j: number) => boolean;
 }
@@ -43,11 +45,11 @@ export interface ClothOptions {
  * elements two vertices apart in each direction, all at their starting length. About 6 elements
  * per particle. Elements between two held particles are left out.
  */
-export function cloth(solver: Solver, nx: number, ny: number, at: (i: number, j: number) => number[], { stiffness, bend, pinned = () => false }: ClothOptions): Particle[][] {
+export function cloth(solver: Solver, nx: number, ny: number, at: (i: number, j: number) => number[], { stiffness, bend, mass = MASS, pinned = () => false }: ClothOptions): Particle[][] {
   const grid: Particle[][] = [];
   for (let i = 0; i < nx; i++) {
     grid.push([]);
-    for (let j = 0; j < ny; j++) grid[i].push(new Particle(solver, pinned(i, j) ? 0 : MASS, SPACING / 2, at(i, j)));
+    for (let j = 0; j < ny; j++) grid[i].push(new Particle(solver, pinned(i, j) ? 0 : mass, SPACING / 2, at(i, j)));
   }
   const link = (i: number, j: number, di: number, dj: number, k: number) => {
     const [a, b] = [grid[i][j], grid[i + di]?.[j + dj]];
@@ -83,8 +85,10 @@ export function drapedSheet(solver: Solver, n: number, height: number): void {
 }
 
 /**
- * A sheet n × n held all round (a trampoline) with `layers` layers of `side` × `side` boxes of
- * `cell` boxes each way, dropped onto it from just above.
+ * A sheet n × n held all round (a trampoline) with `layers` layers of `cell` × `cell` boxes of
+ * `side` each, dropped onto it from just above. A static rim 3 m high stands around the sheet: the
+ * first version had none, and a third of the boxes bounced or slid off the sheet's edge (see
+ * docs/DEFORMABLES_DESIGN.md §10), which is not what this case is for.
  */
 export function loadedSheet(solver: Solver, n: number, side: number, cell: number, layers: number): void {
   solver.clear();
@@ -92,6 +96,11 @@ export function loadedSheet(solver: Solver, n: number, side: number, cell: numbe
   const top = 4;
   const edge = (i: number, j: number) => i === 0 || j === 0 || i === n - 1 || j === n - 1;
   cloth(solver, n, n, (i, j) => [(i - (n - 1) / 2) * SPACING, (j - (n - 1) / 2) * SPACING, top], { stiffness: 20000, bend: 5000, pinned: edge });
+  const half = ((n - 1) * SPACING) / 2 + 0.05;
+  for (const sign of [-1, 1]) {
+    new Rigid(solver, [2 * half + 0.1, 0.1, 3], 0, 0.5, [0, sign * half, top + 1]);
+    new Rigid(solver, [0.1, 2 * half + 0.1, 3], 0, 0.5, [sign * half, 0, top + 1]);
+  }
   const rand = random(2026);
   const pitch = ((n - 1) * SPACING * 0.9) / cell;
   for (let layer = 0; layer < layers; layer++) {
@@ -141,6 +150,6 @@ export const DEFORMABLE_CASES: BenchCase[] = [
   { name: 'Hanging sheet 10k', tier: 'deformable', iterations: 10, build: (s) => hangingSheet(s, 100, 100, 8), lead: LEAD, bound: 50 },
   { name: 'Hanging sheet 40k', tier: 'deformable', iterations: 10, build: (s) => hangingSheet(s, 200, 200, 14), lead: LEAD, bound: 50 },
   { name: 'Draped sheet 10k', tier: 'deformable', iterations: 10, build: (s) => drapedSheet(s, 100, 2), lead: LEAD, bound: 50 },
-  { name: 'Loaded sheet 10k + 2.4k boxes', tier: 'deformable', iterations: 10, build: (s) => loadedSheet(s, 100, 0.3, 12, 17), lead: LEAD, bound: 50 },
+  { name: 'Loaded sheet 10k + 2.6k boxes', tier: 'deformable', iterations: 10, build: (s) => loadedSheet(s, 100, 0.2, 16, 10), lead: LEAD, bound: 50 },
   { name: 'Flag 1.5k on a jointed pole', tier: 'deformable', iterations: 10, build: (s) => flag(s, 50, 30, 4), lead: LEAD, bound: 50 },
 ];
