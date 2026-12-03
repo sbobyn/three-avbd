@@ -44,6 +44,8 @@ export default defineConfig({
         exampleSdfHollow: 'examples/sdf-hollow.html',
         exampleSdfFromMesh: 'examples/sdf-from-mesh.html',
         exampleParticleSheet: 'examples/particle-sheet.html',
+        exampleFlagPole: 'examples/flag-pole.html',
+        examplePaperCases: 'examples/paper-cases.html',
       },
     },
   },

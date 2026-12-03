@@ -607,6 +607,16 @@ unchanged; metric envelopes for long runs.
 Analytic particle-collision checks: a particle resting on a box settles within the contact
 margin; a particle sliding with friction μ decelerates at μg.
 
+*Correction, 2026-12-03 (D1-8, as built):* case 2 runs with the parameters D1-1 measured (six
+unit particles, stiffness alternating 1e3 / 1e4, 10 iterations), not a mass ratio of 1,000, whose
+parameters were never verified. With finite elements only and a ratio of 10, plain VBD reaches the
+same equilibrium (largest relative error 8.0e-8, AVBD 6.5e-6, means over the last second of 20 s),
+so this case shows no VBD failure; Figs. 2 and 4 do. Case 3 is built on the public `World` API, which
+has no angular stiffness on a joint: the pole's segments are joined by ball joints with eight
+springs across each (four along the pole for bending, four turned 45° about it for twist), and it
+is 1,000 particles on 5 segments, not 1,500 on 20 (§10, D1-8). Cases 1 and 2 run on the CPU
+reference only (the D1-8 page): the GPU solver has no `vbd` mode.
+
 ## 8. Scene spec v2
 
 Additions to `SceneSpec3D`, all optional:
@@ -888,6 +898,40 @@ past resting contact on the sphere and the block. The example page was not viewe
 (typecheck, build and the GPU scene test only). Not done: a cloth surface mesh, particle contact
 events, raycasts against particles, `world.load(spec)`, fixed-storage particles, and frame times
 on the M1 and GTX 1080 (D1-8).
+
+D1-8 is implemented (STE-3654), 2026-12-03, as two example pages registered in the gallery; no
+solver, WGSL or library change. **Not viewed in a browser** (typecheck, build and the tests below
+only), and **no frame times on the M1 or GTX 1080**: the §7 case 3 and §10 row items for them are
+open. Measured on the M4 Max:
+
+- `flag-pole` (`examples/flag-pole.ts`, scene in `flag-pole-scene.ts`, public `World` API only): a
+  40 × 25 flag (1,000 particles, 1 kg/m², 5 cm spacing; structural and shear elements 2e4 N/m, bend
+  2e3, 5,677 in all) hard-attached by `world.attach` at the top and bottom of its hoist to the top
+  segment of a pole: a fixed base driven by a target (`addTarget` + `drive`), three 0.6 m segments
+  and a 1.35 m top segment, ball joints with eight 2e5 N/m springs across each; dt 1/120, 10
+  iterations. Controls: Space throws a 2.1 kg ball at 9 m/s where the pointer is, a button throws one
+  at the flag, S (or a button) sways the base ±0.15 m at 0.5 Hz. With no wind the flag hangs from its
+  two points beside the pole. `tests-gpu/flag-pole.gpu.test.ts`, five runs of 600 steps (still, a
+  ball at the flag, a ball at the pole, a ball thrown wide, swaying): all finite; attachment error
+  at most 1.22e-2 m (bound 2e-2); particles at most 0.56 cm past resting contact on the pole (bound
+  2 cm) and 1.37 m clear of the ground; structural stretch at most 15.8% (bound 25%) and 20.5% at the
+  top attachment, which carries most of the flag's weight (bound 35%). The runs are bit-identical up
+  to the throw, and the wide ball changes nothing (0 m); a ball that hits the flag and comes no closer
+  than 2.1 cm to the pole moves the pole's top 0.21 m, and one that hits the pole and comes no closer
+  than 0.34 m to the flag moves the flag 0.34 m (rms over particles), so the coupling runs both ways.
+  Tried first: seven 0.35 m segments with four straight springs at 2e4 N/m folded over under the
+  flag; at 2e5 they leaned 9° and crept back over tens of seconds, and twisted freely; the pole as
+  built bends at most 0.35° a joint and 0.1° after 10 s. Headless, the scene steps in about 5.5 ms
+  a 60 Hz frame (two steps, with a readback every 10 frames): a tracking number on the M4 Max, not
+  a frame time.
+- `paper-cases` (`examples/paper-cases.ts`, cases in `paper-cases-scene.ts`): Fig. 2, Fig. 4 and
+  the hanging particle chain on the CPU reference with an AVBD / VBD switch, drawn with plain
+  Three.js meshes (WebGPU or the WebGL 2 fallback), the measured means over the last second beside
+  the view, a skip to 20 s. `tests/paper-cases.test.ts` runs the page's module with the D1-1
+  tolerances. At 20 s: Fig. 2 soft extension AVBD 0.20006 (analytic 0.2), VBD 5.735; stiff AVBD
+  4.69e-4, VBD 5.54e-4 (analytic 1e-5; the §10 D1-1 finding); Fig. 4 largest height difference from
+  AVBD at 100 iterations AVBD 2.06e-2 m, VBD 0.732 m, of a 1.521 m sag; the chain's largest relative
+  error AVBD 6.5e-6, VBD 8.0e-8 (§7 correction).
 
 The D3 prerequisite (four-endpoint topology and adjacency sizing, §3.2) is a separate PR before
 the first triangle element, guarded by the bit-exact pending-colour tests.

@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Flag on a jointed pole · three-avbd</title>
+    <link rel="stylesheet" href="./example.css" />
+  </head>
+  <body>
+    <aside class="note">
+      <h1><img src="/favicon.svg" width="28" height="28" alt="" style="vertical-align:middle;margin-right:8px">Flag on a jointed pole</h1>
+      <p>A flag of 1,000 particles on distance constraints, hard-attached at two points to the top of a pole of
+      rigid segments joined by ball joints with springs across them, after the AVBD paper's Fig. 5. There is no
+      wind, so the flag hangs: throw a ball at it or at the pole, or sway the pole's base on its kinematic target,
+      and watch each move the other. Particles touch rigid bodies at their centres only, not each other.</p>
+      <p><button type="button" id="throw" disabled>Throw a ball</button>
+      <button type="button" id="sway" aria-pressed="false" disabled>Sway the base (S)</button></p>
+      <div class="status" id="status">Starting…</div>
+      <p><a href="./index.html">Demo gallery</a> · <a href="https://github.com/sbobyn/three-avbd/blob/main/examples/flag-pole.ts">Source</a></p>
+    </aside>
+    <script type="module" src="./flag-pole.ts"></script>
+  </body>
+</html>

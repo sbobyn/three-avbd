@@ -275,6 +275,13 @@ export const ENTRIES: Entry[] = [
     thumbAlt: 'A grid of particles draped over a sphere, one corner on a circling marker',
   },
   {
+    id: 'flag-pole', title: 'Flag on a jointed pole', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
+    description: 'A particle flag hard-attached to a sprung pole of rigid segments: throw balls at either, or sway the base on a kinematic target, and each moves the other.',
+    href: './flag-pole.html', source: 'examples/flag-pole.ts', thumb: 'flag-pole.svg', thumbKind: 'illustration',
+    thumbAlt: 'A cloth flag hanging from a segmented pole, a ball flying towards it',
+    limits: 'No wind, so the flag hangs. Particles touch rigid bodies at their centres only, never each other; no cloth surface is drawn.',
+  },
+  {
     id: 'body-lifecycle', title: 'Body lifecycle', group: 'library', kind: 'headless', engines: ['avbd'], requires: 'webgpu',
     description: 'Enable, disable, reset and remove bodies, and watch a freed slot get reused. Prints the result; nothing is drawn.',
     href: './body-lifecycle.html', source: 'examples/body-lifecycle.ts', thumb: 'body-lifecycle.svg', thumbKind: 'illustration',
@@ -312,6 +319,13 @@ export const ENTRIES: Entry[] = [
     href: '../results.html', source: 'src/results/main.ts', thumb: 'results.svg', thumbKind: 'illustration',
     thumbAlt: 'Paired bars comparing recorded times to reference times',
     limits: 'Saved reports name their machine; they do not certify other hardware.',
+  },
+  {
+    id: 'paper-cases', title: 'Paper cases: AVBD and VBD', group: 'research', kind: 'diagnostic', engines: ['avbd'], requires: 'none', dimension: '3D',
+    description: "The paper's Fig. 2 and Fig. 4 spring-ratio cases and a hanging particle chain, with a switch to plain VBD and the measured extensions beside the view.",
+    href: './paper-cases.html', source: 'examples/paper-cases.ts', thumb: 'paper-cases.svg', thumbKind: 'illustration',
+    thumbAlt: 'Two hanging block-and-spring chains side by side, one stretched far more than the other',
+    limits: 'Runs on the CPU reference solver, not the GPU World (which has no VBD mode); WebGPU draws when present, else WebGL 2.',
   },
   {
     id: 'bench-3d', title: 'Benchmark your GPU (3D)', group: 'research', kind: 'benchmark', engines: ['avbd'], requires: 'webgpu',

@@ -1349,6 +1349,11 @@ world.update(frameSeconds);
   `moveTo`, a teleport, slot reuse, contact events, the raycast, and `examples/particle-sheet.ts`'s
   scene for 600 steps. `ParticleMesh` needs a renderer; the example page was not viewed in a
   browser when it was added (typecheck and build only).
+- The flag-pole example's scene through `World` only (`tests-gpu/flag-pole.gpu.test.ts`,
+  2026-12-03, D1-8): finite, attachments held, the flag out of the pole and the ground, and a thrown
+  ball moving the pole through the flag and the flag through the pole (against a ball thrown wide).
+  The paper-cases page runs on the CPU reference, not the library; its numbers are checked by
+  `tests/paper-cases.test.ts`. Neither page was viewed in a browser when added.
 - `pnpm build:lib` then `pnpm pack`: installed into a blank Vite project, it typechecks with
   full library checking on TypeScript 5.9 (with `@webgpu/types`) and 7, and builds. The first
   publish is `0.1.0`, with the README's section on using it.
