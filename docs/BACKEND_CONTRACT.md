@@ -222,3 +222,10 @@ These revise migration step 5 ("remove `Sim3D` and `Sim2D`") for the 3D playgrou
   reference's order) and its `bodySlots` are the rigid bodies'. `rapier-3d` refuses version 2 as
   before. Test: `tests-gpu/distance.gpu.test.ts` (one step within 6.2e-7 of the reference backend,
   61 steps within 1.6e-4 m).
+- 2026-12-03: `avbd-gpu-3d` collides a spec's particles with its rigid bodies (STE-3654, D1-5):
+  a particle is a sphere of its radius against boxes, spheres and hulls, never against another
+  particle. The CPU reference has no sphere collision, so `avbd-reference-3d` and `avbd-gpu-3d`
+  disagree on any spec where a particle touches a rigid body; specs where none does are
+  unaffected. `contactEvents` counts rigid pairs only (the watch now covers every slot a pair
+  can name, and particle slots are never watched), and `raycast` never hits a particle. Test:
+  `tests-gpu/particle-collision.gpu.test.ts`.

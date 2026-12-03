@@ -9,7 +9,8 @@
 //   dispatch arguments; the rigid primal alone leaves particles where the warm start put them.
 // - The sparse tail (rigid-only) and clashing colours leave no particle unsolved.
 // - A hanging particle chain on springs settles to its static extensions.
-// - Particles make no broadphase pairs or contacts, and the raycast skips them.
+// - Particles make no pair or contact with each other (D1-5: only with rigid bodies), and the
+//   raycast skips them.
 // - An empty region (maxParticles, no particles yet) changes no rigid body's bits.
 
 import assert from 'node:assert/strict';
@@ -347,8 +348,10 @@ gpuTest('particles: a hanging chain on springs stays finite and settles to its s
   gpu.destroy();
 });
 
-gpuTest('particles: no broadphase pair or contact, even inside a rigid body; the raycast skips them', async (device) => {
-  // A box on the ground, a particle inside the box and one inside the ground
+gpuTest('particles: no pair or contact between particles, even overlapping; the raycast skips them', async (device) => {
+  // A box on the ground, a particle inside the box and one inside the ground. Until D1-5 particles
+  // made no pair at all; since, they collide with rigid bodies (tests-gpu/particle-collision.gpu.test.ts)
+  // but never with each other
   const build = (particles: boolean) => {
     const ref = new Solver();
     new Rigid(ref, [10, 10, 1], 0, 0.5, [0, 0, -0.5]);
@@ -356,24 +359,26 @@ gpuTest('particles: no broadphase pair or contact, even inside a rigid body; the
     if (particles) {
       new Particle(ref, 1, 0.2, [0.1, 0, 0.5]);
       new Particle(ref, 1, 0.2, [2, 0, -0.1]);
+      new Particle(ref, 1, 0.2, [2.1, 0, -0.1]);
     }
     return ref;
   };
   const gpu = new GpuSolver3D(device, build(true));
   const rigidOnly = new GpuSolver3D(device, build(false));
   try {
+    const rigidPair = (a: number, b: number) => a < gpu.bodyCount && b < gpu.bodyCount;
     for (let s = 0; s < 3; s++) {
       gpu.step();
       rigidOnly.step();
-      const [pairs, contacts, counters, plain] = await Promise.all([gpu.readPairs(), gpu.readContactList(), gpu.readCounters(), rigidOnly.readCounters()]);
-      assert.ok(contacts.length > 0, 'the box rests on the ground');
-      assert.ok([...pairs].every((i) => i < gpu.bodyCount), `pairs ${[...pairs]}`);
-      assert.ok(contacts.every((c) => c.a < gpu.bodyCount && c.b < gpu.bodyCount));
-      assert.deepEqual([counters.pairs, counters.manifolds, counters.contacts], [plain.pairs, plain.manifolds, plain.contacts], 'as without the particles');
+      const [pairs, contacts, plain] = await Promise.all([gpu.readPairs(), gpu.readContactList(), rigidOnly.readContactList()]);
+      assert.ok(contacts.some((c) => rigidPair(c.a, c.b)), 'the box rests on the ground');
+      for (let k = 0; k < pairs.length; k += 2) assert.ok(pairs[k + 1] < gpu.bodyCount, `pair ${pairs[k]}, ${pairs[k + 1]}: a particle pair`);
+      assert.ok(contacts.every((c) => c.b < gpu.bodyCount), 'no particle-particle contact');
+      // Each particle meets the body it is in, and the two overlapping particles pass through each other
+      assert.deepEqual(contacts.filter((c) => !rigidPair(c.a, c.b)).map((c) => [c.a - gpu.particleBase, c.b]).sort(), [[0, 1], [1, 0], [2, 0]]);
+      if (s === 0) assert.equal(contacts.filter((c) => rigidPair(c.a, c.b)).length, plain.length, 'the rigid pairs as without the particles');
     }
-    // Nothing holds them: they fall freely (3 steps of the warm-started free fall)
     const ps = await gpu.readParticles();
-    assert.ok(ps[B_POS + 2] < 0.5 - 0.01 && ps[BODY_FLOATS + B_POS + 2] < -0.1 - 0.01, `fell: ${ps[2]}, ${ps[BODY_FLOATS + 2]}`);
 
     // A ray down through the first particle hits the box under it, not the particle
     const b = gpu.buffers();

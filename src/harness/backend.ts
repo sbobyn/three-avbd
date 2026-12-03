@@ -215,7 +215,8 @@ export const avbdGpu3D: BackendFactory = {
         contactEvents: {
           watch() {
             if (spec.spawns?.length) throw new Error(`${avbdGpu3D.id}: contact events with spawns are not supported`);
-            watch ??= new ContactWatch(device, solver.bodyBuffer, n, capacity.manifolds, n * 8);
+            // Every slot a pair can name: particle slots stay unwatched, so their contacts never report
+            watch ??= new ContactWatch(device, solver.bodyBuffer, particles ? solver.bodyCapacity : n, capacity.manifolds, n * 8);
             // Ids are nonzero; only the count is reported, so spec order + 1 will do
             watch.setWatched(starting, starting.map((_, i) => i + 1), starting.map(() => true));
           },

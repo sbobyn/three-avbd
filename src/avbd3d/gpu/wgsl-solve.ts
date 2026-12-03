@@ -160,6 +160,76 @@ const RIGID_DISTANCE_WGSL = /* wgsl */ `fn addDistance(acc: ptr<function, Acc>, 
 
 `;
 
+/**
+ * One contact point at the current poses (evalContact) and what it needs of each body of its pair
+ * (pairBody), shared with the particle primal (./wgsl-particles.ts): the bodies binding, Contact and
+ * the contact helpers from PRELUDE_3D.
+ */
+export const CONTACT_EVAL_WGSL = /* wgsl */ `/** What a contact needs of one body, loaded once per pair: rotation and displacement since x-. */
+struct PairBody {
+  index: u32,
+  rot: vec4f,
+  dLin: vec3f,
+  dAng: vec3f,
+}
+
+fn pairBody(i: u32) -> PairBody {
+  let rot = bodies[i].rot;
+  return PairBody(i, rot, bodies[i].pos.xyz - bodies[i].initialPos.xyz, qsub(rot, bodies[i].initialRot));
+}
+
+/**
+ * One contact point evaluated at the current poses: C, the force and the lever arms (callers
+ * rebuild their own angular Jacobian rows from these; keeping all six rows live cost
+ * registers, and the primal ran 60% slower on mixed piles).
+ */
+struct ContactEval {
+  rAW: vec3f,
+  rBW: vec3f,
+  C: vec3f,
+  F: vec3f,        // cone-clamped force
+  frictionScale: f32,
+  bounds: f32,
+}
+
+fn evalContact(k: Contact, basis: mat3x3f, friction: f32, A: PairBody, B: PairBody, alpha: f32) -> ContactEval {
+  // Lever arms at the current rotation, as the reference does for boxes. Sphere contacts use
+  // the step-start rotation instead (the Taylor point x-): a rolling sphere turns ~0.1 rad per
+  // step, and a lever arm rotated with it puts a false separation into the normal row, so the
+  // sphere sank through the ground while gaining energy.
+  var rotA = A.rot;
+  var rotB = B.rot;
+  if ((k.key & ~STICK_BIT) == SPHERE_FEATURE || (k.key & SDF_ROLLING_BIT) != 0u) {
+    rotA = bodies[A.index].initialRot;
+    rotB = bodies[B.index].initialRot;
+  }
+  var e: ContactEval;
+  e.rAW = qrotate(rotA, k.rA);
+  e.rBW = qrotate(rotB, k.rB);
+
+  // Taylor series approximation of C(x) about x- (Sec. 4), one row per basis vector l, with
+  // angular Jacobians rA × l and rB × (-l)
+  let n = basis[0];
+  let t1 = basis[1];
+  let t2 = basis[2];
+  let keep = 1.0 - alpha;
+  e.C = vec3f(
+    k.c0x * keep + dot(n, A.dLin) - dot(n, B.dLin) + dot(cross(e.rAW, n), A.dAng) + dot(cross(e.rBW, -n), B.dAng),
+    k.c0y * keep + dot(t1, A.dLin) - dot(t1, B.dLin) + dot(cross(e.rAW, t1), A.dAng) + dot(cross(e.rBW, -t1), B.dAng),
+    k.c0z * keep + dot(t2, A.dLin) - dot(t2, B.dLin) + dot(cross(e.rAW, t2), A.dAng) + dot(cross(e.rBW, -t2), B.dAng));
+  var F = k.pen * e.C + k.lam;
+  // Normal pushes only; friction is clamped to the cone
+  F.x = min(F.x, 0.0);
+  e.bounds = abs(F.x) * friction;
+  e.frictionScale = length(F.yz);
+  if (e.frictionScale > e.bounds && e.frictionScale > 0.0) {
+    F = vec3f(F.x, F.yz * (e.bounds / e.frictionScale));
+  }
+  e.F = F;
+  return e;
+}
+`;
+
 function makeSolveWGSL(bodyAux: boolean, sensorProof = false, distance: DistanceCode = 'none'): string {
   return /* wgsl */ `
 ${PRELUDE_3D}
@@ -272,70 +342,7 @@ ${distance === 'rigid' ? '  if (t == T_DISTANCE) {\n    addDistance(acc, j, alph
 
 // --- Contacts ---------------------------------------------------------------------------------
 
-/** What a contact needs of one body, loaded once per pair: rotation and displacement since x-. */
-struct PairBody {
-  index: u32,
-  rot: vec4f,
-  dLin: vec3f,
-  dAng: vec3f,
-}
-
-fn pairBody(i: u32) -> PairBody {
-  let rot = bodies[i].rot;
-  return PairBody(i, rot, bodies[i].pos.xyz - bodies[i].initialPos.xyz, qsub(rot, bodies[i].initialRot));
-}
-
-/**
- * One contact point evaluated at the current poses: C, the force and the lever arms (callers
- * rebuild their own angular Jacobian rows from these; keeping all six rows live cost
- * registers, and the primal ran 60% slower on mixed piles).
- */
-struct ContactEval {
-  rAW: vec3f,
-  rBW: vec3f,
-  C: vec3f,
-  F: vec3f,        // cone-clamped force
-  frictionScale: f32,
-  bounds: f32,
-}
-
-fn evalContact(k: Contact, basis: mat3x3f, friction: f32, A: PairBody, B: PairBody, alpha: f32) -> ContactEval {
-  // Lever arms at the current rotation, as the reference does for boxes. Sphere contacts use
-  // the step-start rotation instead (the Taylor point x-): a rolling sphere turns ~0.1 rad per
-  // step, and a lever arm rotated with it puts a false separation into the normal row, so the
-  // sphere sank through the ground while gaining energy.
-  var rotA = A.rot;
-  var rotB = B.rot;
-  if ((k.key & ~STICK_BIT) == SPHERE_FEATURE || (k.key & SDF_ROLLING_BIT) != 0u) {
-    rotA = bodies[A.index].initialRot;
-    rotB = bodies[B.index].initialRot;
-  }
-  var e: ContactEval;
-  e.rAW = qrotate(rotA, k.rA);
-  e.rBW = qrotate(rotB, k.rB);
-
-  // Taylor series approximation of C(x) about x- (Sec. 4), one row per basis vector l, with
-  // angular Jacobians rA × l and rB × (-l)
-  let n = basis[0];
-  let t1 = basis[1];
-  let t2 = basis[2];
-  let keep = 1.0 - alpha;
-  e.C = vec3f(
-    k.c0x * keep + dot(n, A.dLin) - dot(n, B.dLin) + dot(cross(e.rAW, n), A.dAng) + dot(cross(e.rBW, -n), B.dAng),
-    k.c0y * keep + dot(t1, A.dLin) - dot(t1, B.dLin) + dot(cross(e.rAW, t1), A.dAng) + dot(cross(e.rBW, -t1), B.dAng),
-    k.c0z * keep + dot(t2, A.dLin) - dot(t2, B.dLin) + dot(cross(e.rAW, t2), A.dAng) + dot(cross(e.rBW, -t2), B.dAng));
-  var F = k.pen * e.C + k.lam;
-  // Normal pushes only; friction is clamped to the cone
-  F.x = min(F.x, 0.0);
-  e.bounds = abs(F.x) * friction;
-  e.frictionScale = length(F.yz);
-  if (e.frictionScale > e.bounds && e.frictionScale > 0.0) {
-    F = vec3f(F.x, F.yz * (e.bounds / e.frictionScale));
-  }
-  e.F = F;
-  return e;
-}
-
+${CONTACT_EVAL_WGSL}
 // --- Warm start -------------------------------------------------------------------------------
 
 @compute @workgroup_size(64)

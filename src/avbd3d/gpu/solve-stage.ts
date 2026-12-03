@@ -12,7 +12,7 @@ import { ARGS_WORDS, IA_COLOR, IA_CONSTRAINTS, PASS_STRIDE, WORKGROUP_SIZE } fro
 import { BODY_AUX_BINDING, IA_PCOLOR, SPARSE_COLOR_START } from './layout.ts';
 import { worldAnchorPolicyWGSL } from './wgsl-world-anchor-policy.ts';
 import { nativeSensorSolveWGSL, solveWGSLWithDistance, type DistanceCode } from './wgsl-solve.ts';
-import { particleSolveWGSL } from './wgsl-particles.ts';
+import { makeParticleSolveWGSL } from './wgsl-particles.ts';
 
 const groups = (n: number): number => Math.ceil(n / WORKGROUP_SIZE);
 
@@ -78,6 +78,14 @@ export interface PrimalPass {
   argsSlot: number;
 }
 
+/** The native-sensor solve pipelines (makeNativeSensorPipelines); primalParticles only in a particle solver. */
+export interface NativeSensorSolve {
+  primal: GPUComputePipeline;
+  dual: GPUComputePipeline;
+  primalSparse: GPUComputePipeline;
+  primalParticles?: GPUComputePipeline;
+}
+
 export interface SolveStageOptions {
   /** The solve kernels. */
   code: string;
@@ -87,6 +95,8 @@ export interface SolveStageOptions {
   particles?: boolean;
   /** The distance-element code `code` holds (./wgsl-solve.ts DistanceCode), which the native-sensor variant must hold too. Default 'none'. */
   distance?: DistanceCode;
+  /** `code` is the sensor proof's: primalParticles skips the contacts it marks as well. */
+  sensorProof?: boolean;
 }
 
 export class SolveStage3D {
@@ -117,11 +127,13 @@ export class SolveStage3D {
   private readonly device: GPUDevice;
   private readonly storage: SolveStorage;
   private readonly distance: DistanceCode;
+  private readonly particles: boolean;
 
   constructor(device: GPUDevice, storage: SolveStorage, options: SolveStageOptions) {
     this.device = device;
     this.storage = storage;
     this.distance = options.distance ?? 'none';
+    this.particles = options.particles ?? false;
     const R: GPUBufferBindingType = 'read-only-storage';
     const W: GPUBufferBindingType = 'storage';
     const U: GPUBufferBindingType = 'uniform';
@@ -174,7 +186,7 @@ export class SolveStage3D {
     this.primalPasses = [{ pipeline: pipes.primal, argsSlot: IA_COLOR }];
     if (options.particles) {
       if (options.custom) throw new Error('SolveStage3D: a custom solve module has no primalParticles');
-      make([this.solveLayout, this.passLayout], ['primalParticles'], device.createShaderModule({ code: particleSolveWGSL }));
+      make([this.solveLayout, this.passLayout], ['primalParticles'], device.createShaderModule({ code: makeParticleSolveWGSL(options.sensorProof ?? false) }));
       this.primalPasses.push({ pipeline: pipes.primalParticles, argsSlot: IA_PCOLOR });
     }
     this.prePasses = [
@@ -205,17 +217,23 @@ export class SolveStage3D {
     return this.primalSparse !== null;
   }
 
-  /** The native-sensor variants of the primal, dual and sparse tail; adopt them with useNativeSensorPipelines. */
-  makeNativeSensorPipelines(): { primal: GPUComputePipeline; dual: GPUComputePipeline; primalSparse: GPUComputePipeline } {
+  /**
+   * The native-sensor variants of the primal, dual and sparse tail (and of primalParticles in a
+   * particle solver); adopt them with useNativeSensorPipelines.
+   */
+  makeNativeSensorPipelines(): NativeSensorSolve {
     const d = this.device;
     const module = d.createShaderModule({ code: this.distance === 'none' ? nativeSensorSolveWGSL : solveWGSLWithDistance(this.distance, true) });
     const layout = d.createPipelineLayout({ bindGroupLayouts: [this.solveLayout, this.passLayout] });
-    const make = (entryPoint: string) => d.createComputePipeline({ label: entryPoint, layout, compute: { module, entryPoint } });
-    return { primal: make('primal'), dual: make('dual'), primalSparse: make('primalSparse') };
+    const make = (entryPoint: string, m = module) => d.createComputePipeline({ label: entryPoint, layout, compute: { module: m, entryPoint } });
+    const pipes: NativeSensorSolve = { primal: make('primal'), dual: make('dual'), primalSparse: make('primalSparse') };
+    if (this.particles) pipes.primalParticles = make('primalParticles', d.createShaderModule({ code: makeParticleSolveWGSL(true) }));
+    return pipes;
   }
 
-  useNativeSensorPipelines(pipes: { primal: GPUComputePipeline; dual: GPUComputePipeline; primalSparse: GPUComputePipeline }): void {
+  useNativeSensorPipelines(pipes: NativeSensorSolve): void {
     this.primalPasses[0] = { pipeline: pipes.primal, argsSlot: IA_COLOR };
+    if (pipes.primalParticles) this.primalPasses[1] = { pipeline: pipes.primalParticles, argsSlot: IA_PCOLOR };
     this.dual = pipes.dual;
     this.primalSparse = pipes.primalSparse;
   }
