@@ -1,13 +1,16 @@
 // Sim3D adapter over the WebGPU solver. Bodies live on the GPU, so the synchronous queries
 // (poses for picking and the drag line, stats for the HUD) are served from a readback that
 // is refreshed asynchronously every few steps; rendering reads the GPU body buffer directly.
+// The scene is loaded from its spec and looks (../sim.ts sceneData3D), and its spawns replayed.
 
-import { Rigid } from '../ref/body.ts';
+import { gpuCommands3D } from '../../interaction/commands3d.ts';
+import type { Commands3D, Pickable3D, PoseLayout3D } from '../../interaction/interaction3d.ts';
+import { spawnInto3D } from '../../scene/reference3d.ts';
+import { initialBodyCount, type SceneSpec3D } from '../../scene/spec.ts';
 import { Joint, Spring } from '../ref/forces.ts';
 import { Solver } from '../ref/solver.ts';
-import { sphere } from '../shapes.ts';
-import type { Emitter3D, SceneOptions } from '../bench-scenes.ts';
-import { CANNONBALL, DRAG_STIFFNESS, type LabelView3D, type PickResult3D, type RopeView3D, type Sim3D, type SimStats3D, type SpringView3D, sceneByName3D } from '../sim.ts';
+import type { SceneOptions } from '../bench-scenes.ts';
+import { type LabelView3D, loadReference3D, type RopeView3D, type SceneData3D, sceneData3D, type Sim3D, type SimStats3D, type SpringView3D, sceneByName3D } from '../sim.ts';
 import { clothsOf, cutsOf, labelsOf, ropesOf, type Visual, visualOf } from '../visuals.ts';
 import { jointBend } from './joints.ts';
 import { B_ANGVEL, B_MOMENT, B_POS, B_ROT, B_SIZE, B_VEL, BODY_FLOATS, J_PEN_ANG, J_PEN_LIN, J_RA, J_RB, JOINT_FLOATS, T_JOINT } from './layout.ts';
@@ -41,6 +44,9 @@ export interface GpuLooks3D {
 /** No paint for this body (GpuSim3D.setPaint). */
 export const NO_PAINT = 0xffffffff;
 
+/** A scene with no bodies: for a sim made straight from a solver (tests), which spawns nothing. */
+const NO_SPEC: SceneSpec3D = { version: 1, dimension: '3d', name: '', seed: null, up: 'z', gravity: 0, hulls: [], bodies: [], constraints: [] };
+
 export class GpuSim3D implements Sim3D {
   readonly label = 'WebGPU';
   readonly solver: GpuSolver3D;
@@ -48,16 +54,17 @@ export class GpuSim3D implements Sim3D {
   private cachedStats: GpuStats3D = { joints: 0, contacts: 0, kineticEnergy: 0, maxJointError: 0, maxBend: 0, colors: 0, clashes: 0 };
   private steps = 0;
   private reading = false;
-  private dragSlot = -1;
-  private dragTarget = -1;
   /** Latest per-phase GPU timing, refreshed every TIME_EVERY steps. */
   profile: StepProfile | null = null;
-  /** Keeps a scratch solver so shot boxes get the reference's mass properties. */
+  /** Spawned bodies are built here first, as the scene spec describes them. */
   private readonly scratch = new Solver();
+  /** Bodies are picked from the last readback, in body-buffer order. */
+  readonly poseLayout: PoseLayout3D = { stride: BODY_FLOATS, position: B_POS, rotation: B_ROT };
+  readonly commands: Commands3D;
 
   private readonly looks: GpuLooks3D;
-  /** Adds the scene's bodies as it runs (Scene3D.emitter). */
-  private readonly emitter: Emitter3D | null;
+  /** The scene it was loaded from: its spawns, and the hulls bodies added later may name. */
+  private readonly spec: SceneSpec3D;
   /** Never adapt the solver's storage (its scene must run the same every time). */
   private readonly deterministic: boolean;
   /** Paint for bodies `paintFrom` on, in index order (a picture's colours; NO_PAINT: none). */
@@ -72,12 +79,13 @@ export class GpuSim3D implements Sim3D {
   constructor(
     solver: GpuSolver3D,
     looks: GpuLooks3D = { visuals: [], level: [], springs: [], cloths: [], ropes: [], labels: [] },
-    emitter: Emitter3D | null = null,
+    spec: SceneSpec3D = NO_SPEC,
     deterministic = false,
   ) {
     this.solver = solver;
     this.looks = looks;
-    this.emitter = emitter;
+    this.spec = spec;
+    this.commands = gpuCommands3D(spec, solver);
     this.deterministic = deterministic;
     this.firstEmitted = solver.bodyCount;
     this.refresh();
@@ -111,9 +119,6 @@ export class GpuSim3D implements Sim3D {
   get bodyCount(): number {
     return this.solver.bodyCount;
   }
-  get dragBody(): number {
-    return this.dragTarget;
-  }
 
   /**
    * What the periodic readback copies besides the counters (which the solver's adapt needs):
@@ -125,13 +130,10 @@ export class GpuSim3D implements Sim3D {
   needJoints = true;
 
   step(): void {
-    if (this.emitter) {
-      this.emitter.spawn(this.steps, this.scratch);
-      if (this.scratch.bodies.length) {
-        const first = this.solver.addBodies(this.scratch.bodies);
-        if (first >= 0) for (let i = first; i < this.solver.bodyCount; i++) this.looks.visuals[i] = this.paintOf(i);
-        this.scratch.clear();
-      }
+    if (spawnInto3D(this.spec, this.steps, this.scratch)) {
+      const first = this.solver.addBodies(this.scratch.bodies);
+      if (first >= 0) for (let i = first; i < this.solver.bodyCount; i++) this.looks.visuals[i] = this.paintOf(i);
+      this.scratch.clear();
     }
     this.steps++;
     if (this.steps % TIME_EVERY === 0) this.solver.profileNextStep((p) => (this.profile = p));
@@ -204,7 +206,8 @@ export class GpuSim3D implements Sim3D {
       if (info[c * 4] !== T_JOINT || (stiffLin === 0 && j[o + J_PEN_ANG + 3] === 0)) continue;
       joints++;
       maxBend = Math.max(maxBend, jointBend(j, c));
-      if (c === this.dragSlot || stiffLin < 1e30) continue;
+      // Hard joints only (a drag's pull is soft)
+      if (stiffLin < 1e30) continue;
       const a = info[c * 4 + 1];
       const pa = a >= 0 ? world(a, j.subarray(o + J_RA, o + J_RA + 3)) : [...j.subarray(o + J_RA, o + J_RA + 3)];
       const pb = world(info[c * 4 + 2], j.subarray(o + J_RB, o + J_RB + 3));
@@ -229,11 +232,21 @@ export class GpuSim3D implements Sim3D {
   isSphere(i: number): boolean {
     return this.solver.bodies[i].sphere;
   }
+  /** The last readback, in body-buffer order (at most `readbackEvery` steps old). */
+  poses(): Float32Array {
+    return this.bodies;
+  }
+  pickables(): readonly Pickable3D[] {
+    return this.solver.bodies;
+  }
   isLevel(i: number): boolean {
     return this.looks.level[i] === true;
   }
   visual(i: number): Visual | undefined {
     return this.looks.visuals[i];
+  }
+  setVisual(i: number, visual: Visual): void {
+    this.looks.visuals[i] = visual;
   }
   springs(): SpringView3D[] {
     return this.looks.springs;
@@ -253,91 +266,6 @@ export class GpuSim3D implements Sim3D {
 
   cut(): void {
     if (this.looks.cuts?.length) this.solver.releaseJoints(this.looks.cuts);
-  }
-
-  private radii = new Float32Array(0);
-  private radiiKnown = 0;
-
-  /** Bounding radius of each of the first `n` bodies, 0 for static ones (never picked). */
-  private pickRadii(n: number): Float32Array {
-    if (this.radii.length < n) {
-      const radii = new Float32Array(Math.max(n, this.radii.length * 2));
-      radii.set(this.radii);
-      this.radii = radii;
-    }
-    for (; this.radiiKnown < n; this.radiiKnown++) {
-      const info = this.solver.bodies[this.radiiKnown];
-      this.radii[this.radiiKnown] = info.dynamic ? 0.5 * Math.hypot(info.size[0], info.size[1], info.size[2]) : 0;
-    }
-    return this.radii;
-  }
-
-  /** Ray-cast against the last readback (at most READBACK_EVERY steps old). */
-  pick(origin: ArrayLike<number>, dir: ArrayLike<number>): PickResult3D | null {
-    let best: PickResult3D | null = null;
-    const b = this.bodies;
-    const n = Math.min(this.bodyCount, b.length / BODY_FLOATS);
-    const reach = this.pickRadii(n);
-    const [ox, oy, oz, dx, dy, dz] = [origin[0], origin[1], origin[2], dir[0], dir[1], dir[2]];
-    for (let i = n - 1; i >= 0; i--) {
-      // Bounding sphere first (cheap, and most bodies are nowhere near the ray); static: 0
-      const r = reach[i];
-      if (r === 0) continue;
-      const o0 = i * BODY_FLOATS + B_POS;
-      const cx = b[o0] - ox;
-      const cy = b[o0 + 1] - oy;
-      const cz = b[o0 + 2] - oz;
-      const along = cx * dx + cy * dy + cz * dz;
-      if (cx * cx + cy * cy + cz * cz - along * along > r * r || along < -r || (best && along - r > best.t)) continue;
-      const q = this.orientation(i);
-      const p = this.position(i);
-      const inv = [-q[0], -q[1], -q[2], q[3]];
-      const o = rotate(inv, [origin[0] - p[0], origin[1] - p[1], origin[2] - p[2]]);
-      const d = rotate(inv, dir);
-      const s = this.size(i);
-      let tEnter = 0;
-      let tExit = Infinity;
-      for (let k = 0; k < 3 && tEnter <= tExit; k++) {
-        const half = s[k] * 0.5;
-        if (Math.abs(d[k]) < 1e-6) {
-          if (Math.abs(o[k]) > half) tEnter = Infinity;
-          continue;
-        }
-        const t0 = (-half - o[k]) / d[k];
-        const t1 = (half - o[k]) / d[k];
-        tEnter = Math.max(tEnter, Math.min(t0, t1));
-        tExit = Math.min(tExit, Math.max(t0, t1));
-      }
-      if (tEnter > tExit) continue;
-      if (!best || tEnter < best.t) best = { body: i, local: [o[0] + d[0] * tEnter, o[1] + d[1] * tEnter, o[2] + d[2] * tEnter], t: tEnter };
-    }
-    return best;
-  }
-
-  addBox(size: ArrayLike<number>, density: number, friction: number, position: ArrayLike<number>, velocity: ArrayLike<number>): void {
-    this.solver.addBody(new Rigid(this.scratch, size, density, friction, position, velocity));
-    this.scratch.clear();
-  }
-
-  addBall(radius: number, mass: number, friction: number, position: ArrayLike<number>, velocity: ArrayLike<number>): void {
-    const density = mass / ((4 / 3) * Math.PI * radius ** 3);
-    const i = this.solver.addBody(sphere(this.scratch, radius, density, friction, position, velocity));
-    if (i >= 0) this.looks.visuals[i] = CANNONBALL;
-    this.scratch.clear();
-  }
-
-  startDrag(body: number, local: ArrayLike<number>, target: ArrayLike<number>): void {
-    this.endDrag();
-    this.dragSlot = this.solver.appendJoint(-1, body, target, local, DRAG_STIFFNESS, 0);
-    this.dragTarget = body;
-  }
-  moveDrag(target: ArrayLike<number>): void {
-    if (this.dragSlot >= 0) this.solver.setWorldAnchor(this.dragSlot, target);
-  }
-  endDrag(): void {
-    if (this.dragSlot >= 0) this.solver.disableConstraint(this.dragSlot);
-    this.dragSlot = -1;
-    this.dragTarget = -1;
   }
 
   debugGeometry(): void {
@@ -361,7 +289,7 @@ function rotate(q: ArrayLike<number>, v: ArrayLike<number>): number[] {
   return [v[0] + w * tx + (y * tz - z * ty), v[1] + w * ty + (z * tx - x * tz), v[2] + w * tz + (x * ty - y * tx)];
 }
 
-/** Scene `name` built into a reference solver (the CPU half of createGpuSim3D). */
+/** Scene `name` built into a reference solver by its builder (tools/determinism.ts). */
 export function buildScene3D(name: string, options?: SceneOptions): Solver {
   const ref = new Solver();
   sceneByName3D(name).build(ref, options);
@@ -369,9 +297,9 @@ export function buildScene3D(name: string, options?: SceneOptions): Solver {
 }
 
 /**
- * Build scene `name` for the GPU (from `ref`, if already built by buildScene3D).
- * `allocateBodyBuffer(capacity)` supplies the body buffer (e.g. one a renderer draws from);
- * the solver writes the initial state into it.
+ * Load scene `name` for the GPU from its spec and looks (`data`, if already made by sceneData3D at
+ * `options`). `allocateBodyBuffer(capacity)` supplies the body buffer (e.g. one a renderer draws
+ * from); the solver writes the initial state into it.
  */
 export function createGpuSim3D(
   device: GPUDevice,
@@ -379,13 +307,13 @@ export function createGpuSim3D(
   params: Partial<GpuParams3D> = {},
   allocateBodyBuffer?: (capacity: number) => GPUBuffer,
   options?: SceneOptions,
-  ref: Solver = buildScene3D(name, options),
+  data: SceneData3D = sceneData3D(name, options),
 ): GpuSim3D {
   const scene = sceneByName3D(name);
   const opts = { ...scene.options, ...options };
-  const emitter = scene.emitter?.(opts) ?? null;
-  // Room for the scene's emitted bodies and bodies shot at runtime
-  const capacity = ref.bodies.length + (emitter?.bodies ?? 0) + 4096;
+  const ref = loadReference3D(data);
+  // Room for the scene's spawned bodies and bodies shot at runtime
+  const capacity = ref.bodies.length + (data.spec.bodies.length - initialBodyCount(data.spec)) + 4096;
   const solver = new GpuSolver3D(device, ref, { bodyBuffer: allocateBodyBuffer?.(capacity), bodyCapacity: capacity, capacity: scene.capacity?.(opts) });
   // The scenes are built by the reference, z-up, whatever the caller's defaults say
   Object.assign(solver.params, params, { up: REF_UP });
@@ -405,5 +333,5 @@ export function createGpuSim3D(
   // A joint's slot is its place among the reference's joints and springs
   const slots = ref.forces.filter((f) => f instanceof Joint || f instanceof Spring);
   const cuts = cutsOf(ref).map((j) => slots.indexOf(j));
-  return new GpuSim3D(solver, { visuals, level, springs, cloths, ropes, labels, cuts }, emitter, scene.capacity !== undefined);
+  return new GpuSim3D(solver, { visuals, level, springs, cloths, ropes, labels, cuts }, data.spec, scene.capacity !== undefined);
 }

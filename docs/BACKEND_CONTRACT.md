@@ -72,6 +72,17 @@ PR lists what it removes.
 | Rapier stays a dev-only dependency used only by a harness adapter | **Yes.** It matches the decision that other engines are not in the library |
 | Order: comparison, then bench, then scripts, then playground | **Yes.** The playground is the largest and benefits from the helper being proven first |
 
+## Decisions (approved 2026-12-03)
+
+These revise migration step 5 ("remove `Sim3D` and `Sim2D`") for the 3D playground.
+
+| Decision | Approved answer |
+|---|---|
+| Should backends gain live settings, growable storage and HUD stats, so the playground can run on them | **No.** Backends stay a fixed, repeatable-run contract. The playground keeps a thin live-view layer of its own (`Sim3D` shrinks rather than disappears), loads its scenes from specs, and uses the interaction helper |
+| Cannonballs on the CPU reference path | **Spheres, as on the GPU path** (the CPU reference sim shot a box). An intended behaviour change of the CPU playground path |
+| Startup cost of loading through a spec | **Accepted**, with the avoidable part removed: the looks come from the same build as the spec, not a second build |
+| The 2D playground's solver menu | Decided separately; a later task |
+
 ## Progress
 
 - 2026-12-02: migration step 1. [`src/harness/backend.ts`](../src/harness/backend.ts) defines the
@@ -152,3 +163,41 @@ PR lists what it removes.
   test `tests/harness-settling.test.ts` runs the 100-body reference and Rapier runs in full and the
   first steps of the SDF and hcp runs; the 1k and 10k piles and the full SDF runs were checked by
   hand only. No other script was changed.
+- 2026-12-03: migration step 5, second part (3D playground), under the 2026-12-03 decisions.
+  The playground loads every 3D scene from its spec and looks, made in one build
+  (`sceneData3D` in [`src/avbd3d/sim.ts`](../src/avbd3d/sim.ts); the harness list's
+  `withLooks()` uses it, replacing `looks()`, which built the scene a second time). Both live
+  sims load from them: the CPU reference sim through `toReference3D` plus `applyLooks`, the GPU
+  sim from that reference solver as before, replaying the spec's spawns instead of running the
+  scene's emitter. A picture scene's off-screen run and its shown run share one build. Every
+  playground scene converts; none keeps the builder path. Picking, dragging and shooting are
+  written once in [`src/interaction/`](../src/interaction/interaction3d.ts) (moved from
+  `src/harness/interaction.ts`, so the sims in `src/avbd3d/` do not import the harness): the
+  sims and the backends each serve it as an `Interactive3D`, and the commands on each solver
+  (`commands3d.ts`) are shared by sim and backend. Removed from `Sim3D`: `pick`, `addBox`,
+  `addBall`, `startDrag`, `moveDrag`, `endDrag`, `dragBody`; added: `poses`, `poseLayout`,
+  `pickables`, `commands` (the helper's view), `setVisual` (to paint a shot ball), and
+  `isSphere` is no longer optional. The live settings, adaptive GPU storage, HUD stats, cuts,
+  debug geometry and picture painting stay in the sims. The CPU reference sim now shoots a
+  sphere (decision 2): a sphere's mass and inertia and drawn as a sphere, but the reference has
+  no sphere collider, so it collides as its bounding cube (as any sphere does there).
+
+  Tests: every CPU playground scene (and three at other options) loaded from its spec steps bit
+  for bit for 150 steps as the builder's solver did, cuts and stats included, and is drawn the
+  same; a spec with spawns replays as the emitter did for 300 steps on the reference. On the
+  GPU (Dawn, M4 Max), 16 scenes (spheres, sails, cloth, ropes, labels, cuts, the two
+  fixed-storage picture scenes, the painting's emitter to its last body at 1,820 steps) step bit
+  for bit as the GPU sim built from the builder did, and are drawn the same. Picking matches
+  the reference solver's pick exactly and the GPU sim's former pick to round-off; dragging and
+  shooting a box step bit for bit as before on both, and the ball on the GPU.
+
+  Startup, measured in Node on the dev machine (M4 Max; medians of 8 runs after a warm-up, CPU
+  work only unless stated). Brick Ring (110k): builder about 100 ms; one build with spec and
+  looks (`sceneData3D`) about 150 ms, of which the snapshot is about 25 ms and the looks about
+  7 ms; loading it into a reference solver about 100 ms, so about +150 ms over the builder,
+  down from +255 ms. Box Columns (100k): builder about 87 ms; `sceneData3D` 111 to 142 ms over
+  two sessions; load about 90 ms (about +115 to +145 ms, down from +180 ms). Whole GPU sim set up
+  until the queue is idle (Dawn on the M4 Max's Metal adapter, medians of 4): Brick Ring 2.19 s
+  through the builder and 2.25 s through the spec; Box Columns 1.21 s and 1.19 s, within the
+  run-to-run spread. Not measured on the M1 or GTX 1080 targets, and the playground was not
+  opened in a browser for this change.

@@ -7,8 +7,7 @@ import { allScenes2D } from '../avbd2d/sim.ts';
 import { Solver as Solver2D } from '../avbd2d/ref/solver.ts';
 import { BENCH_CASES } from '../avbd3d/bench-cases.ts';
 import { Solver as Solver3D } from '../avbd3d/ref/solver.ts';
-import { looksFromSolver, type SceneLooks3D } from '../avbd3d/looks.ts';
-import { allScenes3D } from '../avbd3d/sim.ts';
+import { allScenes3D, type SceneData3D, sceneData3D } from '../avbd3d/sim.ts';
 import { SdfCollisionAdapter } from '../avbd3d/ref/sdf/adapter.ts';
 import { AnalyticField, type AnalyticSpec } from '../avbd3d/ref/sdf/shapes.ts';
 import { CASES, jitterScene, makeScene, referenceFromScene, specFromScene } from '../comparison/scenes.ts';
@@ -29,8 +28,8 @@ export interface SceneDef {
   options?: Record<string, number>;
   /** Too large for the CPU solvers to run interactively (building the spec still works). */
   gpuOnly?: boolean;
-  /** How the playground draws it, keyed by body index (3D playground scenes). */
-  looks?(options?: Record<string, number>): SceneLooks3D;
+  /** The spec with how the playground draws it, keyed by body index, from one build (3D playground scenes). */
+  withLooks?(options?: Record<string, number>): SceneData3D;
   /** The scene as data, at `options` over its defaults. Builds the whole scene: can be slow for the largest. */
   spec(options?: Record<string, number>): SceneSpec;
 }
@@ -55,11 +54,7 @@ const playground3D = allScenes3D.map((s): SceneDef => ({
     s.build(solver, all);
     return specFromSolver3D(solver, s.name, null, s.emitter?.(all));
   },
-  looks(options) {
-    const solver = new Solver3D();
-    s.build(solver, { ...s.options, ...options });
-    return looksFromSolver(solver);
-  },
+  withLooks: (options) => sceneData3D(s.name, options),
 }));
 
 const playground2D = allScenes2D.flatMap((s): SceneDef[] => {

@@ -1,124 +1,42 @@
-// Picking, dragging and shooting for a 3D viewer, written once over the backend contract
-// (docs/BACKEND_CONTRACT.md: interaction is a helper beside the backend, not part of it). It
-// picks from the backend's own snapshot, as the playground's sims do today (src/avbd3d/sim.ts
-// RefSim3D, gpu/sim.ts GpuSim3D): the dynamic bodies' boxes, static ones passed through. It
-// changes the scene only through the backend's `commands`. Dev-only: not part of the package.
+// The interaction helper (../interaction/interaction3d.ts) over a backend: picking reads the
+// backend's snapshot, and the shape of each body comes from the spec, for those it spawns, and
+// from the helper, for those added through it. Dev-only: not part of the package.
 
-import { addScaled3, rotateInv, sub3, vec3 } from '../avbd3d/ref/math.ts';
-import { initialBodyCount, type BodySpec3D, type SceneSpec3D, type Vec3 } from '../scene/spec.ts';
-import type { Backend, Commands3D } from './backend.ts';
+import { Interaction3D, SNAPSHOT_LAYOUT, type Commands3D, type Interactive3D, type Pickable3D } from '../interaction/interaction3d.ts';
+import { initialBodyCount, type SceneSpec3D } from '../scene/spec.ts';
+import type { Backend } from './backend.ts';
 
-/** The mouse spring: stiff linear rows, free rotation (the playground's, src/avbd3d/sim.ts). */
-export const DRAG_STIFFNESS = 5000;
-
-export interface PickHit3D {
-  /** Index in the backend's snapshot. */
-  body: number;
-  /** Hit point in the body's local frame. */
-  local: Vec3;
-  /** Distance along the (unit) ray. */
-  t: number;
-}
-
-/** What picking needs to know of a body. */
-export type Pickable3D = Pick<BodySpec3D, 'size' | 'mass'>;
-
-/**
- * The nearest dynamic body along a ray (`dir` unit length) in a snapshot (13 numbers per body),
- * each tested as its box. The same arithmetic as the reference solver's pick, so on the CPU
- * reference the two agree exactly; ties go to the later body, as there.
- */
-export function pickBodies(state: ArrayLike<number>, bodies: readonly Pickable3D[], origin: ArrayLike<number>, dir: ArrayLike<number>): PickHit3D | null {
-  const epsilon = 1.0e-6;
-  let best: { body: number; local: Float64Array; t: number } | null = null;
-  const o = vec3();
-  const d = vec3();
-  const p = vec3();
-  const q = new Float64Array(4);
-  for (let b = Math.min(bodies.length, Math.floor(state.length / 13)) - 1; b >= 0; b--) {
-    const body = bodies[b];
-    if (body.mass <= 0) continue;
-    for (let k = 0; k < 3; k++) p[k] = state[b * 13 + k];
-    for (let k = 0; k < 4; k++) q[k] = state[b * 13 + 3 + k];
-    rotateInv(o, q, sub3(o, origin, p));
-    rotateInv(d, q, dir);
-    let tEnter = 0;
-    let tExit = Infinity;
-    let hit = true;
-    for (let i = 0; i < 3 && hit; i++) {
-      const half = body.size[i] * 0.5;
-      if (Math.abs(d[i]) < epsilon) {
-        if (o[i] < -half || o[i] > half) hit = false;
-        continue;
-      }
-      const invD = 1 / d[i];
-      let t0 = (-half - o[i]) * invD;
-      let t1 = (half - o[i]) * invD;
-      if (t0 > t1) [t0, t1] = [t1, t0];
-      tEnter = Math.max(tEnter, t0);
-      tExit = Math.min(tExit, t1);
-      if (tEnter > tExit) hit = false;
-    }
-    if (!hit) continue;
-    const tHit = tEnter >= 0 ? tEnter : tExit;
-    if (tHit < 0) continue;
-    if (!best || tHit < best.t) best = { body: b, local: addScaled3(vec3(), o, d, tHit), t: tHit };
-  }
-  return best ? { body: best.body, local: [best.local[0], best.local[1], best.local[2]], t: best.t } : null;
-}
-
-const still = { rotation: [0, 0, 0, 1], angularVelocity: [0, 0, 0] } as const;
-
-/** A cannonball of `mass` kg, as the playground's GPU sim shoots it (a sphere). */
-export function ball(radius: number, mass: number, friction: number, position: ArrayLike<number>, velocity: ArrayLike<number>): BodySpec3D {
-  const density = mass / ((4 / 3) * Math.PI * radius ** 3);
-  const m = (4 / 3) * Math.PI * radius * radius * radius * density;
-  const inertia = 0.4 * m * radius * radius;
-  return {
-    shape: 'sphere', size: [2 * radius, 2 * radius, 2 * radius], position: [position[0], position[1], position[2]],
-    rotation: [...still.rotation], velocity: [velocity[0], velocity[1], velocity[2]], angularVelocity: [...still.angularVelocity],
-    mass: m, inertia: [inertia, inertia, inertia], friction, radius,
-  };
-}
-
-/** A box of the given density, with the reference's mass properties (src/avbd3d/ref/body.ts). */
-export function box(size: ArrayLike<number>, density: number, friction: number, position: ArrayLike<number>, velocity: ArrayLike<number>): BodySpec3D {
-  const [sx, sy, sz] = [size[0], size[1], size[2]];
-  const mass = sx * sy * sz * density;
-  return {
-    shape: 'box', size: [sx, sy, sz], position: [position[0], position[1], position[2]],
-    rotation: [...still.rotation], velocity: [velocity[0], velocity[1], velocity[2]], angularVelocity: [...still.angularVelocity],
-    mass, inertia: [((sy * sy + sz * sz) / 12) * mass, ((sx * sx + sz * sz) / 12) * mass, ((sx * sx + sy * sy) / 12) * mass],
-    friction, radius: Math.sqrt(sx * 0.5 * (sx * 0.5) + sy * 0.5 * (sy * 0.5) + sz * 0.5 * (sz * 0.5)),
-  };
-}
-
-/**
- * Pick, drag and shoot in a running 3D backend built from `spec`. Picking reads the poses of the
- * last `refresh` (a GPU backend reads its bodies back), so a viewer refreshes as often as it
- * needs fresh poses; dragging and shooting take effect at the backend's next step. Bodies must
- * be added only through this helper while it is in use, so it knows every body's shape.
- */
-export class Interaction3D {
+/** A backend built from `spec`, as the helper sees it. Bodies must be added only through it, so it knows every body's shape. */
+class BackendScene3D implements Interactive3D {
+  readonly poseLayout = SNAPSHOT_LAYOUT;
+  readonly commands: Commands3D;
+  state: Float64Array = new Float64Array(0);
   private readonly backend: Backend;
   private readonly spec: SceneSpec3D;
-  private readonly commands: Commands3D;
   /** Shape of each body that exists, in snapshot order. */
   private readonly bodies: Pickable3D[];
   /** The spec's next spawned body. */
   private nextSpawn: number;
-  private poses: Float64Array = new Float64Array(0);
-  private handle = -1;
-  private dragged = -1;
 
   constructor(backend: Backend, spec: SceneSpec3D) {
     if (backend.stateSize !== 13) throw new Error('Interaction3D: needs a 3D backend');
-    if (!backend.capabilities.commands) throw new Error('Interaction3D: the backend cannot add bodies or pulls');
+    const commands = backend.capabilities.commands;
+    if (!commands) throw new Error('Interaction3D: the backend cannot add bodies or pulls');
     this.backend = backend;
     this.spec = spec;
-    this.commands = backend.capabilities.commands;
     this.nextSpawn = initialBodyCount(spec);
     this.bodies = spec.bodies.slice(0, this.nextSpawn);
+    this.commands = {
+      ...commands,
+      addBody: (body) => {
+        this.sync();
+        const i = commands.addBody(body);
+        if (i === null) return null;
+        if (i !== this.bodies.length) throw new Error(`Interaction3D: expected the added body at ${this.bodies.length}, the backend put it at ${i}`);
+        this.bodies.push(body);
+        return i;
+      },
+    };
     this.sync();
   }
 
@@ -131,51 +49,42 @@ export class Interaction3D {
     }
   }
 
-  /** Take the backend's current poses for picking. */
   async refresh(): Promise<void> {
-    this.poses = await this.backend.snapshot();
+    this.state = await this.backend.snapshot();
+  }
+
+  poses(): Float64Array {
+    return this.state;
+  }
+
+  pickables(): readonly Pickable3D[] {
+    this.sync();
+    return this.bodies;
+  }
+}
+
+/**
+ * Pick, drag and shoot in a running 3D backend built from `spec`. Picking reads the poses of the
+ * last `refresh` (a GPU backend reads its bodies back), so a viewer refreshes as often as it
+ * needs fresh poses; dragging and shooting take effect at the backend's next step. Bodies must
+ * be added only through this helper while it is in use, so it knows every body's shape.
+ */
+export class BackendInteraction3D extends Interaction3D {
+  private readonly view: BackendScene3D;
+
+  constructor(backend: Backend, spec: SceneSpec3D) {
+    const view = new BackendScene3D(backend, spec);
+    super(view);
+    this.view = view;
+  }
+
+  /** Take the backend's current poses for picking. */
+  refresh(): Promise<void> {
+    return this.view.refresh();
   }
 
   /** Poses as of the last refresh, 13 numbers per body. */
   get state(): Float64Array {
-    return this.poses;
-  }
-
-  /** The nearest dynamic body along a ray (`dir` unit length), as of the last refresh. */
-  pick(origin: ArrayLike<number>, dir: ArrayLike<number>): PickHit3D | null {
-    this.sync();
-    return pickBodies(this.poses, this.bodies, origin, dir);
-  }
-
-  /** Start dragging body `body` by its local point `local` toward world point `target` (ends any drag). */
-  grab(body: number, local: ArrayLike<number>, target: ArrayLike<number>): void {
-    this.release();
-    this.handle = this.commands.pull(body, [local[0], local[1], local[2]], [target[0], target[1], target[2]], DRAG_STIFFNESS);
-    this.dragged = body;
-  }
-
-  move(target: ArrayLike<number>): void {
-    if (this.handle >= 0) this.commands.movePull(this.handle, [target[0], target[1], target[2]]);
-  }
-
-  release(): void {
-    if (this.handle >= 0) this.commands.release(this.handle);
-    this.handle = -1;
-    this.dragged = -1;
-  }
-
-  /** The body being dragged, -1 for none. */
-  get grabbed(): number {
-    return this.dragged;
-  }
-
-  /** Add `body` (ball() or box(), say) now. Its snapshot index, or null if the backend had no room. */
-  add(body: BodySpec3D): number | null {
-    this.sync();
-    const i = this.commands.addBody(body);
-    if (i === null) return null;
-    if (i !== this.bodies.length) throw new Error(`Interaction3D: expected the added body at ${this.bodies.length}, the backend put it at ${i}`);
-    this.bodies.push(body);
-    return i;
+    return this.view.state;
   }
 }

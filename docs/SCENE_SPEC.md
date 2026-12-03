@@ -117,3 +117,6 @@ The exact field names, the 2D and 3D record differences, and how visuals key ont
   tags. The playground can therefore load a scene from data. It does not yet: its registry still
   runs the builders, because loading through a spec adds a snapshot pass at startup that has not
   been measured on the large scenes.
+- 2026-12-03: the 3D playground loads every scene from its spec and looks, made in one build
+  (`sceneData3D` in `src/avbd3d/sim.ts`), on both solvers; the GPU sim replays the spec's spawns.
+  Startup numbers and tests are in the [backend contract](BACKEND_CONTRACT.md#progress).
