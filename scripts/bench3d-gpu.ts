@@ -3,9 +3,11 @@
 // steps, which run at lower clocks and so read high). bench3d.html runs the same suite in a
 // browser on the target hardware. Close other GPU work (browser tabs) while it runs.
 // Usage: pnpm bench3d:gpu [tier,tier,...|case name,...] [--json file --machine "name"]
-//   (default tiers: small,paper; --json writes a report for results.html, docs/data/bench3d/)
+//   (default tiers: small,paper; --json writes a report for results.html, docs/data/bench3d/;
+//   the tier `deformable` is never a default: particle cases from src/avbd3d/bench-deformables.ts)
 import { writeFileSync } from 'node:fs';
 import { BENCH_CASES, type BenchReport, type BenchResult, measureCase } from '../src/avbd3d/bench-cases.ts';
+import { DEFORMABLE_CASES } from '../src/avbd3d/bench-deformables.ts';
 import { PHASES } from '../src/avbd3d/gpu/solver.ts';
 import { device, skip } from '../tests-gpu/device.ts';
 
@@ -26,13 +28,15 @@ const adapter = [info?.vendor, info?.architecture, info?.device, info?.descripti
 console.log(`adapter: ${adapter}`);
 
 const results: BenchResult[] = [];
-for (const c of BENCH_CASES) {
+for (const c of [...BENCH_CASES, ...DEFORMABLE_CASES]) {
   if (!only.includes(c.tier) && !only.includes(c.name)) continue;
   const r = await measureCase(device, c);
   results.push(r);
   const gpu = r.gpu ? `GPU ${r.gpu.total.toFixed(2)} = ${PHASES.map((p) => `${p} ${r.gpu![p].toFixed(2)}`).join(', ')}` : 'GPU —';
   console.log(
-    `${r.scene.padEnd(30)} ${String(r.iterations).padStart(2)} it ${String(r.bodies).padStart(7)} bodies ${String(r.contacts).padStart(8)} contacts ` +
+    `${r.scene.padEnd(30)} ${String(r.iterations).padStart(2)} it ${String(r.bodies).padStart(7)} bodies ` +
+      `${r.particles === undefined ? '' : `${String(r.particles).padStart(6)} particles ${String(r.elements).padStart(6)} elements `}${String(r.contacts).padStart(8)} contacts ` +
+      `${r.particleContacts === undefined ? '' : `(${String(r.particleContacts).padStart(6)} particle) `}` +
       `${String(r.colors).padStart(2)} colours (clashes ${r.clashes}, overflow ${r.overflow}): wall ${r.wallMs.toFixed(2)} ms/step | ${gpu}` +
       `${r.paper ? ` | paper ${r.paper}` : ''}${r.error ? ` | ERROR ${r.error}` : ''} [${(r.gpuBytes / 2 ** 20).toFixed(0)} MB of buffers, built in ${(r.buildMs / 1000).toFixed(1)} s]`,
   );
@@ -49,4 +53,5 @@ if (jsonPath) {
   writeFileSync(jsonPath, `${JSON.stringify(report, null, 1)}\n`);
   console.log(`wrote ${jsonPath}`);
 }
-process.exit(0);
+// A deformable case that errored (including its end-state guard) fails the run; rigid rows keep exiting 0
+process.exit(results.some((r) => r.error && r.particles !== undefined) ? 1 : 0);
