@@ -96,3 +96,16 @@ PR lists what it removes.
   completed step), `final-state` (finite, fastest body, exact-repeat hash) and `counters`. One
   definition runs unchanged on the AVBD GPU, AVBD reference and Rapier backends. Nothing writes
   trial records to disk yet, and no script or report has been moved onto it.
+- 2026-12-02: trial records on disk. [`src/harness/trial-file.ts`](../src/harness/trial-file.ts)
+  gives a record its JSON text, a file name from the record alone (time, trial id, a hash of the
+  definition, short revision, `-dirty` when the tree had changes) and a reader that checks every
+  field; [`trial-write.ts`](../src/harness/trial-write.ts) writes a list of records and refuses to
+  overwrite. `pnpm trials <set>` (or `--defs file.json`) runs definitions from Node:
+  [`scripts/run-trials.ts`](../scripts/run-trials.ts) takes git provenance from
+  `scripts/git-provenance.ts`, with the comparison reports' `dirty` and `gitProvenance` fields
+  (now optional on the record's environment), and for a GPU backend the adapter, refusing
+  fallback, software and unidentified adapters as the other diagnostic tools do. Records go to
+  `trials/`, which is untracked: like the other reports, one is copied into `docs/data/` by
+  hand to keep it. A number a run could not represent (NaN, infinity) is `null` in the file and
+  NaN on reading. The comparison and bench report schemas are untouched, and no script has been
+  folded or deleted yet.
