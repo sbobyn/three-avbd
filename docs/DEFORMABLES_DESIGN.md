@@ -1,6 +1,6 @@
 # Deformables in the AVBD solver: particle block, element table, kinematic targets, scene spec v2 — design proposal, 2026-12-03, STE-3654
 
-Status: **proposal, not approved, not implemented.** Source inspected: `main` at `11cf7fb`
+Status: **approved 2026-12-03, implementation in progress.** Source inspected: `main` at `11cf7fb`
 (every `file:line` below is at that commit). It follows the owner's direction of 2026-12-03:
 grow the one AVBD solver loop to cover deformables, with no second solver. It builds on the
 approved [solver split](SOLVER_SPLIT.md) (PRs 1 to 4 merged; PR 5 `SolveStage3D`, PR 6
@@ -539,6 +539,12 @@ structural numbers. D1 PRs start after PR 5 and PR 6 merge.
 | D1-7 | Public API (§9), `ParticleMesh`, an example | `tests/advanced-exports.test.ts`; packed-consumer build | API tests on the GPU through `World` |
 | D1-8 | D1 demo: Fig. 5 flag on the jointed pole; a paper-cases page (Figs. 2, 4, particle chain) with an AVBD / VBD switch | — | Acceptance runs of §7; frame times on the M1 and GTX 1080 |
 
+**Progress.** D1-1 is implemented (STE-3654): `Particle`, `DistanceConstraint` and `Solver.vbd`
+in `src/avbd3d/ref/`, with the acceptance cases measured in `tests/avbd3d-particles.test.ts`;
+rigid-only scenes stay bit-identical. Found on the way: a ramped element much stiffer than its
+load needs never reaches k* at rest, because the γ decay of Eq. 19 balances the β|C| ramp of
+Eq. 16 (Fig. 2 case: stiff extension 4.7e-4, analytic 1e-5).
+
 The D3 prerequisite (four-endpoint topology and adjacency sizing, §3.2) is a separate PR before
 the first triangle element, guarded by the bit-exact pending-colour tests.
 
@@ -571,7 +577,7 @@ the first triangle element, guarded by the bit-exact pending-colour tests.
   to 160-byte elements); whether the SDF pass can answer a sphere query for particles; and any
   timing. No code was run.
 
-## 12. Decisions for the owner
+## 12. Decisions for the owner (all 12 approved by the owner, 2026-12-03)
 
 | # | Decision | Recommendation |
 |---|---|---|

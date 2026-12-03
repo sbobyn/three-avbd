@@ -20,6 +20,7 @@ import {
   sign,
   sub3,
   vec3,
+  solve3,
   solve6,
   type V3,
 } from './math.ts';
@@ -68,6 +69,14 @@ export class Solver implements SolverParams {
   betaLin = 10000;
   betaAng = 100;
   gamma = 0.999;
+  /**
+   * Comparison mode, not in the demo (as the 2D reference's `vbd`): plain VBD. Hard rows become
+   * springs of stiffness `vbdStiffness` and finite ones apply their full stiffness from the first
+   * iteration: no dual variables, no penalty ramping, no error regularization (alpha 0), and no
+   * joint fracture or yield. Not part of SolverParams, so the GPU solver and the apps do not see it.
+   */
+  vbd = false;
+  vbdStiffness = 1000000;
 
   /** In creation order; iterated newest-first to match the C++ linked lists. */
   bodies: Rigid[] = [];
@@ -136,13 +145,16 @@ export class Solver implements SolverParams {
 
   step(): void {
     const { dt, gravity, bodies, sys, dp } = this;
+    const alpha = this.vbd ? 0 : this.alpha;
 
     if (this.collisionDetection) this.collisionDetection(this);
     // Broadphase: naive O(n^2) bounding-sphere test, sufficient for the demo scenes
     else for (let i = bodies.length - 1; i >= 0; i--) {
       const bodyA = bodies[i];
+      if (bodyA.particle) continue; // the reference has no sphere collision
       for (let j = i - 1; j >= 0; j--) {
         const bodyB = bodies[j];
+        if (bodyB.particle) continue;
         sub3(dp, bodyA.positionLin, bodyB.positionLin);
         const r = bodyA.radius + bodyB.radius;
         if (dot(dp, dp) <= r * r && !bodyA.constrainedTo(bodyB)) new Manifold(this, bodyA, bodyB);
@@ -200,7 +212,14 @@ export class Solver implements SolverParams {
 
         // Stamp every force acting on the body
         const forces = body.forces;
-        for (let f = forces.length - 1; f >= 0; f--) forces[f].updatePrimal(body, this.alpha, sys);
+        for (let f = forces.length - 1; f >= 0; f--) forces[f].updatePrimal(body, alpha, sys);
+
+        // A particle solves the linear block alone and keeps its identity rotation
+        if (body.particle) {
+          solve3(sys.lhsLin, neg3(sys.rhsLin, sys.rhsLin), this.dxLin);
+          addScaled3(body.positionLin, body.positionLin, this.dxLin, 1);
+          continue;
+        }
 
         // Solve the SPD system with LDLᵀ and apply the update (Eq. 4)
         solve6(sys.lhsLin, sys.lhsAng, sys.lhsCross, neg3(sys.rhsLin, sys.rhsLin), neg3(sys.rhsAng, sys.rhsAng), this.dxLin, this.dxAng);
@@ -209,7 +228,7 @@ export class Solver implements SolverParams {
       }
 
       // Dual update
-      for (const force of this.forces) force.updateDual(this.alpha);
+      for (const force of this.forces) force.updateDual(alpha);
     }
 
     // Velocities (BDF1) after the final iteration
