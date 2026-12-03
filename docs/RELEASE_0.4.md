@@ -11,6 +11,40 @@ Read [breaking changes and migration](#breaking-changes-and-migration) before up
 
 ## Highlights
 
+- **World-point ball joints (current source).** Separate `WorldJoint` handle, copied/coalesced
+  retargets and identity-safe slot reuse, without a hidden fixed body. Legacy remains default;
+  explicit `policy: 'inertial-hard'` adds current-error/inertial preparation for standard built-in
+  worlds. [Pendulum guide](USER_GUIDE.md#world-point-pendulum-study--about-20-minutes).
+  Only bounded M4 Max fixtures are qualified; no SDF/custom support, spring damping or general
+  physical/performance guarantee. Advanced `jointInfo()` word 3 now carries versioned policy
+  metadata (0 legacy, 1 inertial-hard); record strides are unchanged. Readers requiring zero
+  must adopt the extension before consuming opted-in rows. See [API](API.md#joints).
+
+- **Native sensors (current source).** `sensor: true`, `body.sensor` and `setSensor`
+  suppress standard collision response while retaining independently requested
+  async overlaps. Reset/pools preserve authored intent and lifetime IDs. Primitive
+  support uses eight storage buffers; native hull sensors need nine. SDF/custom
+  are unsupported; first use locks that World to fresh standard detection for life.
+  [Trigger-zone guide and limits](USER_GUIDE.md#sensors-and-trigger-zones).
+
+- **Per-body velocity damping (current source).** Optional linear/angular rates in 1/s,
+  immutable getter/full-pair setter and `capabilities.damping`. Default 0 preserves undamped
+  behavior; dynamic bodies use exponential incoming-velocity decay. Reset/disable retain it,
+  pool leases restore their template, and invalid rates/effective exponents refuse atomically.
+  Fixed/kinematic motion, public custom shader source and record strides remain unchanged.
+  No fluid, spring damping, broad physical or target-device qualification is implied.
+
+- **CPU time accounting (current source).** Read-only `world.droppedTime` reports cumulative
+  seconds discarded by `update` at its existing catch-up clamp. No stepping policy change,
+  capability flag, GPU timer or readback; host-side omitted/clamped time is not included.
+
+- **Per-body gravity scale (current source).** Options/getter/setter, standard/SDF built-in
+  integrator; default1,0 disables gravity only, negative reverses it. Reset/disable retain it;
+  pools restore their template. Finite-f32 input/effective-product validation,16B per slot in
+  the fixed budget; body/filter strides and exported custom-solve source unchanged. Custom
+  solve overrides refuse aux writes. Bounded M4 Max behavior is tested; this is not publication
+  or target-device qualification.
+
 - **Body writes only touch what you set.** `body.set({ position })` teleports a body and keeps its
   current GPU velocity, angular velocity and rotation, instead of uploading the last values you
   read back. `setFixed` keeps the current GPU pose.
@@ -138,6 +172,26 @@ copy was issued. It is not the completion time, and not an immutable snapshot.
 `maxBodies` must be a positive safe integer. Fractional, zero, negative or non-finite values
 throw `World.create: maxBodies must be a positive safe integer`.
 
+### World inputs are validated
+
+Values that 0.3 accepted silently and passed to the GPU now throw before anything changes:
+
+- `addBox`, `addSphere`, `addHull`: a non-finite or wrong-length `position`, `rotation`,
+  `velocity` or `angularVelocity` (also `null`: omit the field), a zero rotation, a nonpositive
+  or non-finite `size`/`radius`, a negative or non-finite `density`/`friction`, and a `group`/
+  `collidesWith` that is not a 32-bit mask (signed JavaScript results such as `~2` remain valid).
+  A refused body takes no slot or ID. Initial rotations
+  are normalised, as `body.set` does. A fixed body of density 0 stays valid.
+- `world.update(seconds)` with a non-finite `seconds` (a first frame's `undefined` delta, say)
+  throws, where 0.3 stopped time for good. Negative deltas still count as 0.
+- `dt` (positive), `iterations` (safe integer ≥ 0) and `gravity` (finite components and magnitude)
+  in `World.create` and their setters; `world.maxSubsteps` (safe integer ≥ 1) after creation.
+  A rejected setter keeps the previous value.
+
+An `onContact`/`onBreak` listener that throws no longer becomes `world.error` under
+`readbackEvery`: the rest of the batch is delivered and the error goes to `console.error`. An
+explicit `read()` still rejects with it, after delivering the batch.
+
 ### `BodyMesh.setColor` rejects removed and foreign handles
 
 `setColor(body, color)` throws `BodyLifecycleError` for a removed body, where 0.3 painted
@@ -214,12 +268,15 @@ range does not certify later versions.
 | Breakable and plastic joints | Supported, on the GPU |
 | Convex hull SAT | Needs a negotiated storage-buffer limit of at least 9; otherwise a bounding-box fallback (warned) or rejection (`requireHulls`). At most 32 vertices |
 | Contact events, selective reads, GPU rays | Asynchronous and bounded; lifetime IDs and loss counters |
+| Per-body gravity scale | Current candidate source; built-in integrator, standard/SDF tested; signed finite-f32 numeric limits |
+| Per-body damping | Current source: opt-in linear/angular decay; zero default; built-in integrator only |
 | Fixed-body move/retarget | GPU-authoritative; consumed by steps |
 | Activation/reset, fixed storage, pools | Built-in box/sphere/hull backends only; not SDF or custom backends |
 | Static triangle CPU rays and sphere/capsule queries | Copied immutable geometry, independent of the GPU World |
 | SDF non-convex collisions | Experimental; adaptive-storage Worlds only |
-| Capsule bodies, compounds, solver mesh/heightfield, sensors | Unavailable |
-| Sleeping, CCD, hinge/prismatic joints, motors, restitution, damping | Unavailable |
+| Native standard sensors | Current source; discrete box/sphere/native-hull overlaps, async events; lifetime standard-backend lock |
+| Capsule bodies, compounds, solver mesh/heightfield | Unavailable |
+| Sleeping, CCD, hinge/prismatic joints, motors, restitution | Unavailable |
 | Save/restore, cross-device deterministic replay, CPU fallback | Unavailable |
 
 ## Known limitations
@@ -285,3 +342,53 @@ keep their original scenario, source and hardware.
 
 See [audit dispositions](AUDIT_DISPOSITION.md), [API](API.md) and
 [historical SDF verification](SDF_RELEASE_0.4.md).
+
+
+### Damping validation and step-size changes (current source)
+
+`BodyOptions.damping` is a new optional pair; omitted rates default to zero. The setter requires
+both rates and rejects unknown keys. `World.dt` now refuses a change if a live body's or active
+pool template's accepted damping rate times that dt would overflow in f32; the old dt/config
+remain intact. With zero damping, the previously accepted dt range is unchanged. This is an
+additive source API, not evidence of npm publication; repack the exact source you intend to use.
+
+
+### Historical internal sensor proof (PR96)
+
+At PR96, `three-avbd/advanced` exposed experimental `sensorProof` / `setSensorFlags` spellings only for
+the bounded standard fixed-box/sphere proof. They are not a stable API or a reason to enable
+`capabilities.sensors`; World/pool sensor options were absent at that checkpoint. The current
+public API is described in the native-sensor highlight and guide. The proof explicitly
+opts into private aux.w/contact-bit26 semantics and fresh detection, refuses custom shaders,
+hull-enabled mode and collision backends, and leaves default shader sources/strides unchanged.
+Do not apply its marker interpretation to SDF contact keys. See [contract and remaining
+gates](SENSORS_DESIGN.md) before treating it as an advanced integration surface.
+
+
+### Native sensor foundation and masked advanced commands
+
+Internal `ensureNativeSensors` / `setNativeSensorFlags` add lazy native setup; they
+were not the public Body/World/pool API at PR97; the coupled current-source API now
+uses them and advertises standard native support.
+Activation retains private pipelines/no-reuse policy for life and refuses non-null
+collision backends even after flags clear; recreate a separate World for SDF until
+owner-safe switching is implemented. Full advanced body replacement clears native
+flags, while masked state/mass commands preserve them and uploaded geometry/hull leases.
+This also fixes masked commands acquiring/releasing a hull they never upload; use full
+replacement when intentionally changing shape. No default shader/stride change or npm
+publication follows. [Contract/results/remaining gates](SENSORS_DESIGN.md).
+
+
+### Standard native sensor contact metadata
+
+Advanced raw standard contacts use `STANDARD_CONTACT_METADATA_VERSION = 1`,
+`STANDARD_SENSOR_BIT = 0x04000000` and `STANDARD_CONTACT_FEATURE_MASK = 0x03ffffff`.
+The marker is set only on sensor contacts; legacy false/default contacts, strides
+and exported default WGSL stay unchanged. Do not apply this feature mask or marker
+interpretation to SDF IDs. `readContactList` decodes the standard marker for you.
+
+`WorldCapabilities.sensors` changes from literal false to a boolean: built-in
+standard native support only, false on SDF/custom. Once a sensor or sensor pool
+activates that World, turning every sensor off does not restore reuse or permit
+a backend switch. Use a separate/recreated World for SDF. Reporting remains an
+independent opt-in; overflow remains observable and can invalidate membership.

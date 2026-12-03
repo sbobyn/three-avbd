@@ -46,3 +46,16 @@ wall/ring/pile measurement batches are deferred: the resumption load was 9.37,
 above the agreed 8 threshold. Nightly qualification must examine friction,
 torque, energy, and penetration under matched seeds before considering a default
 change. This experimental option remains off regardless of the tiny repro result.
+
+## Updated onto the stage structure (2026-12-03, STE-3649)
+
+Merged `main` (`90745a7`, solver split PRs 1-6 and the particle block) into this branch; the
+behaviour above is unchanged. What moved: the custom-contact refusal reads
+`collision.customContacts` (`CollisionStage3D`) and the manifold-reuse condition reads
+`collision.hasReuseManifolds`; `previousDeepestBoxWitness`, `witnessChanged`, the flag in
+`writeParams` and the post-submit assignment stay in `solver.ts`. The Params flag is bit 7
+(`FLAG_DEEPEST_BOX_WITNESS` = 128, the next free bit after `main`'s 0-6) and is listed in
+`PARAMS_FLAG_BITS_3D` (additive, `BUFFER_DESCRIPTOR_VERSION` unchanged). The feature-key bit stays
+inside `feature` of `CONTACT_KEY_BITS_3D`. Its WGSL constants are declared in the contacts module
+only, not in `PRELUDE_3D`, so the solve shader text is unchanged. A test shows particle slots
+never appear in a pair or contact with the option on.

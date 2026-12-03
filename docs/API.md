@@ -4,6 +4,706 @@ Status: 0.4.0. npm 0.3.0 does not include the `sdf`, `queries` or `pool` entry p
 See [0.4.0 release notes and migration](RELEASE_0.4.md), [audit dispositions](AUDIT_DISPOSITION.md)
 and [historical SDF verification](SDF_RELEASE_0.4.md).
 
+## Architecture and repository map
+
+**Source inspection: 2026-11-05, branch `main`, HEAD
+`afc1442e64e4b36f2d49be70bf35ea0c9b85cf6c`.** This describes the inspected source,
+not a newly qualified release. The accompanying large-window metrics fix in
+`src/comparison/final-window.ts` and regression in `tests/comparison-final-window.test.ts`
+were subsequently covered by the November 6 gate (255 CPU and 260 GPU tests; no skips).
+See [review verification](REVIEW_20261106.md) for the exact snapshot and tooling-update limits. Package metadata
+says 0.4.0; that is not evidence of registry publication or downstream compatibility.
+
+### Boundaries and data flow
+
+The primary product is an in-process TypeScript/WebGPU physics library. Three.js supplies
+rendering and, optionally, the shared GPU device. The site, comparison tools and research
+fixtures are separate consumers/validation surfaces, not a hosted physics service.
+The diagram is editable Mermaid; arrows describe source-inspected responsibilities.
+
+```mermaid
+flowchart TD
+  App[Consumer or examples] --> World[World / Body / Joint / WorldJoint]
+  World --> Commands[Masked commands, lifetime identity, capacity checks]
+  World --> TimeDebt[CPU time debt / droppedTime; not GPU timing]
+  Commands --> Aux[Private scale and damping record]
+  Aux --> Integrate[Built-in warm-start predictor]
+  Integrate --> Solver
+  Commands --> Solver[GpuSolver3D.step]
+  Solver --> AnchorPrep[Optional world-anchor preparation after joint warm start]
+  AnchorPrep --> Solve
+  Solver --> Collision[Built-in broadphase and narrowphase]
+  Mesh[Input triangle mesh or analytic shape] --> Bake[CPU SDF bake / optional worker]
+  Bake --> Fields[Fields, seeds, mass and inertia]
+  Fields --> SDF[Opt-in SDF backend: atlas, candidates, contacts]
+  Solver --> SDF
+  Collision --> Solve[GPU adjacency, coloring, primal / dual iterations]
+  SDF --> Solve
+  Solve --> Buffers[GPU body, joint and contact buffers]
+  Buffers --> Draw[BodyMesh / Three.js zero-copy drawing]
+  Buffers --> Read[Explicit asynchronous readback]
+  Read --> World
+  World --> App
+  Static[Static triangle geometry] --> Queries[CPU StaticQueryScene BVH queries]
+  Queries --> App
+  Oracle[Upstream C++ oracle fixtures] --> Tests[Reference parity and metric envelopes]
+  Solver -. validation .-> Tests
+  Fields -. validation .-> Tests
+```
+
+- **Public state and commands:** [`World`](../src/lib/world.ts) owns body/joint handles,
+  queues changes through `flush`, and advances via `step`/`update`. `read` returns
+  asynchronous, step-stamped observations; CPU handle poses are not continuously synced
+  GPU state. [`world-validation.ts`](../src/lib/world-validation.ts) holds the pure checks
+  for body creation and step parameters (2026-11-09). [`body-commands.ts`](../src/lib/body-commands.ts),
+  [`identity.ts`](../src/lib/identity.ts) and [lifecycle contracts](BODY_LIFECYCLE.md)
+  define masked writes, slot reuse and lifetime identity.
+- **Compute:** [`GpuSolver3D.step`](../src/avbd3d/gpu/solver.ts) encodes collision,
+  adjacency/coloring and iterative solve passes; [`layout.ts`](../src/avbd3d/gpu/layout.ts)
+  is the buffer/parameter ABI. Since 2026-12-03 (STE-3648, PR 1 of the
+  [solver split](SOLVER_SPLIT.md#6-migration-as-small-prs)) every buffer the solver makes is a
+  row of [`buffer-descriptor.ts`](../src/avbd3d/gpu/buffer-descriptor.ts) (label, record fields,
+  one size formula, usage, ping-pong, growth, stage access, stability), and both the solver's
+  allocations and [`storage-budget.ts`](../src/avbd3d/gpu/storage-budget.ts) size from it.
+  `GpuSolver3D.buffers()` (PR 2) hands out the live stable buffers with a `generation`; the
+  table, records, flag and key bits and the live-view type are exported from `advanced`. Since
+  PR 3 (2026-12-03) the solver holds a [`SolverStorage3D`](../src/avbd3d/gpu/solver-storage.ts)
+  that makes those buffers from the descriptor's rows and owns their growth and replacement, the
+  contact parity, the generation, the capacities and destroy. Since PR 4 (2026-12-03) it also
+  holds a [`TopologyStage`](../src/core/topology-stage.ts) (shared host code in `src/core/`,
+  3D only so far) that owns the topology layout, pipelines and bind groups and encodes the
+  adjacency and colouring phases, including the `argsColors` dispatch, over the storage's
+  buffers and scans. Since PR 5 (2026-12-03) it holds a
+  [`SolveStage3D`](../src/avbd3d/gpu/solve-stage.ts) that owns the solve, integrate and
+  pass-constant layouts, the warm-start, primal, dual and velocity pipelines, the per-parity solve
+  groups, the integrate group and the pass-constant group and upload, and encodes the solve phase
+  from a per-step input record, through an ordered list of pre-passes (each with its own pipeline,
+  layout and group) and a list of per-colour primal passes (pipeline and args slot). Since PR 6
+  (2026-12-03) it holds a [`CollisionStage3D`](../src/avbd3d/gpu/collision-stage.ts) that owns the
+  broadphase, contacts, args, refs and sensor-preparation layouts, their pipelines (the native-sensor
+  narrowphase and preparation among them) and bind groups, and encodes the collision phase (frame
+  reset, then the installed backend or the built-in broadphase, narrowphase or manifold reuse, the
+  contact arguments and sensor preparation) from a per-step input record; the args kernels it owns
+  include `argsColors`, which the topology encode takes from it. The remaining CPU scene, the
+  broadphase configuration and statics upload, `writeParams`, the phase passes, the installed
+  backend's ownership and the capacity policy (colour cap, rounds, fixed colours) stay in
+  `GpuSolver3D`. Since D1-3 (2026-12-03, STE-3654, [DEFORMABLES_DESIGN](DEFORMABLES_DESIGN.md)
+  §2) a `GpuSolver3D` built from a reference holding `Particle`s reserves a particle region in
+  the body buffer (`maxParticles` slots from `particleBase`, a multiple of 256, at the top of
+  `bodyCapacity`; rigid bodies keep `0 .. bodyCount`); its `TopologyStage` compiles a
+  rigid-first histogram so each colour has a rigid part (the colour starts, all the unchanged
+  `primal` sees) and a particle part, `argsColors` writes a second triple per colour at
+  `IA_PCOLOR`, and `SolveStage3D` appends `primalParticles` ([`wgsl-particles.ts`](../src/avbd3d/gpu/wgsl-particles.ts),
+  same layouts) to its primal-pass list. Collision stays dispatched over the rigid bodies.
+  Rigid-only solvers compile, make and write what they did before. The 2D GPU solver (`GpuSolver2D`, not exported from the package) took the first
+  parts of the same shape in PR 7 (2026-12-03, see the structure map below): its buffers are rows of
+  [`avbd2d/gpu/buffer-descriptor.ts`](../src/avbd2d/gpu/buffer-descriptor.ts), made and grown by a
+  [`SolverStorage2D`](../src/avbd2d/gpu/solver-storage.ts), and it encodes adjacency and colouring
+  through the same `TopologyStage`, the solve through a [`SolveStage2D`](../src/avbd2d/gpu/solve-stage.ts) and the
+  collision through a [`CollisionStage2D`](../src/avbd2d/gpu/collision-stage.ts). Custom `advanced` users must honor that ABI and ownership
+  contract. Device capability validation lives in [`capabilities.ts`](../src/lib/capabilities.ts);
+  optional timestamp/subgroup features cannot become mandatory. GPU buffers use finite
+  sentinels, not infinity.
+- **Rendering and observations:** [`BodyMesh`](../src/lib/mesh.ts) reads solver-backed
+  storage with the same renderer/device. Contact events and raycasts cross the asynchronous
+  observation boundary through [`contacts.ts`](../src/lib/contacts.ts) and
+  [`raycast.ts`](../src/avbd3d/gpu/raycast.ts). Caller-owned renderer/materials remain separate
+  from World-owned storage; see the destruction contract below.
+- **SDF extension:** [`src/lib/sdf.ts`](../src/lib/sdf.ts) exports analytic/voxel fields,
+  baking, mass preparation and `bakeVoxelSdfInWorker`. `World.enableSdfCollisions` attaches
+  [`sdf-bridge.ts`](../src/avbd3d/gpu/sdf-bridge.ts), with spatial candidate generation,
+  atlas data and independent contact identities. This is opt-in and experimental; it
+  replaces the built-in collision backend for that World, not a second independent world
+  solver. [SDF_WORLD](SDF_WORLD.md) documents integration limits.
+- **Independent CPU queries:** [`StaticQueryScene`](../src/queries/scene.ts), exported
+  through [`queries`](../src/lib/queries.ts), owns a static triangle BVH. Rays and
+  sphere/capsule sweeps do not automatically query dynamic GPU bodies. [`BodyPool`](../src/lib/pool.ts)
+  instead manages reusable body slots in a fixed-storage World.
+
+### Target architecture — 2026-12-01, STE-3648 (plan, not yet implemented)
+
+Source inspected: `main` at `f3d8c48cc640b8f29899e43c5655a90cebfbb4d8`. This section records the
+agreed direction; the diagrams above and below still describe the code as it is. Each step lands
+as its own behaviour-neutral PR, and this section is updated when a step changes the map.
+Measured import graph, script/page dispositions and audit findings are in
+[ARCHITECTURE_INVENTORY](ARCHITECTURE_INVENTORY.md).
+
+```mermaid
+flowchart TD
+  Demos[demos: playground, showcase scenes, example games] --> Devtools
+  Demos --> Bindings
+  Harness[harness, dev-only: SceneSpec to backend to trial record] --> Core
+  Harness -. adapters .-> External[Rapier and other engines]
+  Devtools[devtools: params, debug draw, stats, timeline; no solver imports] --> Contracts
+  Bindings[three bindings: World, BodyMesh, storage sharing] --> Core
+  Core[core: state, layout, collision, topology, solve; GPUDevice only] --> Contracts
+  Contracts[contracts, types only: requirements, lifecycle, buffer descriptor, conventions]
+  Ref[CPU reference oracle] -. validates .-> Core
+```
+
+- **One method.** The package ships AVBD. Other methods are harness backends or separate
+  packages, never a public switch. A paper's change to AVBD goes behind an opt-in parameter.
+- **Core takes a `GPUDevice`.** The solver stays hand-written WGSL on raw WebGPU pipelines.
+  Three.js owns the device and rendering and is confined to the bindings layer; the access to
+  renderer backend internals moves into one file (today [`storage.ts`](../src/lib/storage.ts) and
+  `World.create`) against a pinned tested version (0.187.0 in the lockfile today).
+- **Dependencies point down only.** Core does not import bindings, UI, demos or the harness.
+  Done 2026-12-02: `avbd3d/gpu` no longer imports `lib` or `avbd2d`, and `ui` no longer imports
+  solver directories; helpers shared by both dimensions live in `src/core/`. Still open: the
+  `three` imports in `sdf-supports.ts`, and `avbd3d/gpu/sim.ts` importing the playground files.
+- **Solve stage as a seam.** When `gpu/solver.ts` is split, collision and topology produce the
+  contact and constraint buffers and the solve stage consumes them through `layout.ts`.
+  Design approved 2026-12-03 ([SOLVER_SPLIT](SOLVER_SPLIT.md)). Done 2026-12-03: the static
+  buffer descriptor (`avbd3d/gpu/buffer-descriptor.ts`) and the live `GpuSolver3D.buffers()`,
+  both exported from `three-avbd/advanced`, and `SolverStorage3D` (`avbd3d/gpu/solver-storage.ts`,
+  PR 3: allocation, growth, parity, generation, destroy), and `TopologyStage`
+  (`core/topology-stage.ts`, PR 4: adjacency, colouring, colour args; shared with 2D since PR 7), and
+  `SolveStage3D` (`avbd3d/gpu/solve-stage.ts`, PR 5: the solve phase, with pre-pass and primal-pass
+  lists and a tested eight-storage-buffer budget for its layouts), and `CollisionStage3D`
+  (`avbd3d/gpu/collision-stage.ts`, PR 6: the collision phase and the native sensors' collision
+  side, with the SDF backend path through it unchanged). 2D adopts the shapes in PR 7, which landed
+  in parts: part 1 (2026-12-03) is the shared `core/buffer-spec.ts` row type and helpers,
+  `avbd2d/gpu/buffer-descriptor.ts`, `SolverStorage2D` and the shared `TopologyStage`; part 2
+  (2026-12-03) is `SolveStage2D` (`avbd2d/gpu/solve-stage.ts`: the solve and pass-constant layouts,
+  pipelines, groups, uploads and encode); part 3 (2026-12-03) is `CollisionStage2D`
+  (`avbd2d/gpu/collision-stage.ts`: the broadphase, contacts and args layouts, pipelines, groups and
+  the collision encode), which completes the 2D split (see [SOLVER_SPLIT](SOLVER_SPLIT.md#progress)).
+
+  ```mermaid
+  flowchart LR
+    Spec[core/buffer-spec.ts<br/>BufferSpec, record helpers] --> D3[avbd3d buffer-descriptor]
+    Spec --> D2[avbd2d buffer-descriptor]
+    D3 --> S3[SolverStorage3D] --> G3[GpuSolver3D]
+    D2 --> S2[SolverStorage2D] --> G2[GpuSolver2D]
+    S3 --> T[core/topology-stage.ts<br/>TopologyStage]
+    S2 --> T
+    T --> G3
+    T --> G2
+    G3 --> Sv3[SolveStage3D + CollisionStage3D]
+    Sv3 --> P3[primal per colour, then<br/>primalParticles if a particle region]
+    G2 --> Sv2[SolveStage2D + CollisionStage2D]
+  ```
+
+  Source: `main` at `8d19974` plus the PR 7 part 2 and 3 branches, 2026-12-03; arrows are imports and
+  ownership. The `primalParticles` node: `main` at `03b07dc`
+  plus the D1-3 branch (STE-3654), 2026-12-03.
+- **One `SceneSpec`** (plain data, hashed, dimension-tagged) replaces the separate reference,
+  bench, comparison and SDF scene registries. 2D and 3D both use it.
+- **One backend contract** in the harness replaces the comparison `Adapter`. Revised
+  2026-12-03 (Steven): backends stay a fixed, repeatable-run contract, and the playground keeps
+  a thin live-view layer of its own (`Sim3D`, smaller), which loads scenes from specs and is
+  picked, dragged and shot through the shared helper in `src/interaction/`.
+- **Host owns loop, clock, renderer and device.** The library is a system a host calls; it
+  publishes its buffers through a versioned descriptor for other GPU systems to read.
+
+Non-goals of STE-3648: capability changes (per-pair SDF dispatch, static concave collider,
+compounds, query and interaction gaps tracked under STE-3326), new solver methods, publication.
+
+### Paired study consumer boundary — 2026-11-08
+
+The Rapier-first interlocking study is an application/consumer experiment, not an AVBD public API
+extension. [`interlocking-scene.ts`](../src/comparison/interlocking-scene.ts) holds shared authored
+inputs and explicit convex-sector preparation; [`interlocking-rapier.ts`](../src/comparison/interlocking-rapier.ts)
+owns Rapier bodies/colliders/world. [`interlocking-avbd.ts`](../src/comparison/interlocking-avbd.ts)
+owns a separate public-API World with analytic SDF bindings and explicit torus mass/inertia.
+The [shared view](../examples/interlocking-view.ts) owns the device/renderer/loop/UI and observation
+export; only the selected engine runs. Both use ordinary meshes and CPU pose synchronization
+(AVBD readback is async), so this view does not measure GPU-resident BodyMesh rendering.
+The [lifecycle helper](../examples/interlocking-rapier-lifecycle.ts) bounds stepping and owns
+transactional model recreation / reverse-order asynchronous teardown. Reset preserves camera/detail
+and reconstructs authored inputs; observation JSON is not a restorable World. Source: PR74 base
+`ec1e8c6`, branch `study/rapier-interlocking`, authored 2026-11-08; Git history identifies the
+delivered revision. No solver/public interface changes.
+
+```mermaid
+flowchart LR
+  Spec[Shared authored geometry / mass / timing] --> Rapier[Rapier compound model]
+  Spec --> SDF[AVBD analytic SDF model]
+  Rapier -->|sync poses| View[Common Three.js view / controls]
+  SDF -->|async GPU pose readback| View
+  View --> JSON[Observation JSON: source / settings / device / poses]
+```
+
+Physical and performance acceptance remain governed by [the paired-study protocol](PAIRED_STUDIES.md).
+
+The optional device-free [`interlocking-quality.ts`](../src/comparison/interlocking-quality.ts)
+observes shared poses against analytic geometry and predeclared guards. It does not step either
+engine, read device state or change the library API. Unproven compound error bands yield `unknown`;
+resolved analytic centre-circle linking is not solid-body topology certification. Qualification
+remains gated; see the protocol quality contract (2026-11-08, STE-3282).
+The same source file also contains **unwired research helpers** `proposedCompoundSandwich` and
+`proposedRingPairDepth` (2026-11-10). Their conditional geometry model is exercised by
+`tests/interlocking-compound-bounds.test.ts`; it does not feed the observer, trial JSON or solver.
+The float32 wrap-seam counterexample prevents certification: `boundCertified` stays false and
+compound results stay unknown. [Model, numerical domain and remaining proof gates](PAIRED_STUDIES.md#proposed-compound-geometry-model-2026-11-10-uncertified-not-wired).
+The optional [bounded runner](../src/comparison/interlocking-trial.ts), invoked by
+[`scripts/interlocking-trial.ts`](../scripts/interlocking-trial.ts), serializes model steps,
+queue drain/readback and snapshot observers. It owns its model; the CLI owns any Dawn device.
+JSON reports keep these wall spans separate and rendering unmeasured; they do not certify a
+performance comparison or alter the running demo/library API.
+At those snapshots only, the Rapier adapter also queries its actual attached colliders through
+[`interlocking-native-contacts.ts`](../src/comparison/interlocking-native-contacts.ts) (read-only
+`floor`/`peg` handles from the Rapier model; 2026-11-10, STE-3282); AVBD records that no equivalent exists.
+The diagnostic [startup probe](../src/comparison/startup-profile.ts) (2026-11-10, STE-3003,
+[contract](STARTUP_PROFILING.md)) times one first-on-device and up to three same-device recreate
+cycles of the AVBD interlocking model through its public `step`/`readPoses`/`dispose` and
+`metadata.setupMs`. Hosts own the device: [`scripts/startup-profile.ts`](../scripts/startup-profile.ts)
+(Node + Dawn) and the dev-only [`examples/startup-profile.html`](../examples/startup-profile.html)
+(renderer, not a build input or gallery entry). Counters shadow only the probe's own device,
+queue and newly created shader-module methods, restoring their original descriptors on teardown.
+Module-info request→settle wall is separate from pipeline waits and is not compilation time.
+The visibility record is finalized after teardown; later tab changes cannot rewrite a finished run.
+The optional dev-only `preloadSdf=1` arm moves an import outside cycle windows, without changing
+the library, model or defaults. [Hardware screen and decision](STARTUP_PROFILING.md#14-hardware-attribution-and-decision--2026-11-10):
+no pipeline cache or concurrency optimization justified for this measured tiny scene.
+
+```mermaid
+flowchart LR
+  Host["Node/Dawn or dev browser host"] --> Device["Owned hardware device; browser owns renderer"]
+  Host --> Probe["Clock + scoped device/queue/module observers"]
+  Probe --> Model["Public interlocking model: create / step / read / dispose"]
+  Device --> Model
+  Model --> Report["Bounded diagnostic JSON; cache state unknown"]
+  Probe --> Report
+  Host --> Teardown["Dispose model, renderer and hooks, then device; finalize report"]
+```
+
+### Per-body gravity scale
+
+Source qualification: 2026-11-10, STE-3328 / F2 STE-3327.
+
+Current candidate source adds `BodyOptions.gravityScale`, `body.gravityScale` and
+`body.setGravityScale(scale)`. Default1 preserves ordinary gravity;0 disables gravity for that
+body; negative values reverse it. The value is rounded to f32 on upload and must be finite
+within[-1000,1000] as f32. Body changes and `world.gravity` changes refuse an overflowing effective
+f32 gravity product before mutation. This bound is not a stability or physical-accuracy claim.
+
+[`world.ts`](../src/lib/world.ts) keeps the authored configuration and queues slot updates;
+[`solver.ts`](../src/avbd3d/gpu/solver.ts) mirrors it in a capacity-bounded internal16B record
+per slot. Only the built-in `warmStartBodies` pipeline uses the small integrate layout with
+params/bodies/aux; all other solve entries retain their full layout. Body40float/filter8B
+strides and exported custom-solver `solveWGSL` text remain unchanged. Custom solve shaders
+retain their existing layout and refuse aux writes; their support is not inferred from a regex.
+Gravity-scale capability follows the built-in integrator independently of collision geometry.
+The default8-buffer device still works; native hulls still need9. Fixed-plan totals include
+`buffers.bodyAux`; construction/destruction owns the new buffer.
+
+```mermaid
+flowchart LR
+  Author["Body option / setGravityScale"] --> Check["Validate scale and effective gravity"]
+  Check --> Queue["World: authored config + queued slot updates"]
+  Queue --> Aux["Internal aux buffer: 16B per slot"]
+  Aux --> Predict["Built-in warmStartBodies: small integrate layout"]
+  Predict --> Solve["Existing solve entries and body buffer"]
+```
+
+[Reviewed design and compatibility decisions](BODY_AUX_DESIGN.md). M4 Max focused hardware
+checks cover standard/SDF free fall, default8-buffer limits, setter, pool reuse, reset/disable,
+custom shader compatibility and existing default-scene envelopes. This does not qualify
+other hardware, extreme settings, performance or broad physical accuracy. Per-body damping is described below; the CPU dropped-time diagnostic remains separate.
+
+### Per-body velocity damping — 2026-11-10, STE-3328
+
+Source: main `095117c` plus the scoped `feat/ste-3328-damping-20261110` patch. The existing
+16 B private auxiliary record now carries `(gravityScale, linearRate, angularRate, 0)`.
+`BodyOptions.damping?: { linear?: number; angular?: number }` defaults each missing rate to 0.
+`body.damping` is an owned frozen `BodyDamping` pair; `body.setDamping({ linear, angular })`
+requires both rates and replaces the pair atomically for the next step. `DampingOptions` and
+`BodyDamping` are main-entry types, with no new runtime export. Unknown keys are rejected.
+
+Rates are nonnegative numbers in 1/s whose f32 representation is finite and at most 1000.
+Their f32 product with `dt` must be finite; changing `world.dt` checks live bodies and active
+pool templates before changing anything. These input bounds are not a stability guarantee.
+Tiny rates may round/flush to zero; the getter preserves the accepted input precision.
+
+Only dynamic bodies' incoming velocities decay by `exp(-rate * dt)`, once in the built-in
+warm-start predictor before its inertial target, rest test and wind evaluation. The decayed
+velocities also become its previous-velocity history. Gravity/constraint responses computed
+after that point are not damped again there. This is phenomenological velocity decay, not a
+fluid/drag model or spring damping. Fixed/kinematic motion is unaffected. Zero rates skip the
+branch. Public `solveWGSL`, body/filter/joint strides, buffer/layout counts and memory budget
+stay unchanged; advanced custom-solve modules refuse aux writes. `capabilities.damping`
+follows the built-in integrator independently of collision shape support.
+
+Reset/disable retain damping; a new pool lease restores its copied template, and removal/slot
+reuse cannot leak rates. As with `setGravityScale`, a setter on a removed handle changes that
+retired handle's configuration but cannot upload to its former slot; destroyed Worlds reject it.
+See [consumer example](USER_GUIDE.md#per-body-velocity-damping) and
+[lifecycle](BODY_LIFECYCLE.md). M4 Max focused numerical/lifecycle checks are feature evidence,
+not a performance, large-scene, target-device or physical-correctness qualification.
+
+### Opt-in internal sensor proof — 2026-11-10, STE-3330
+
+Source: protocol commit `6bf85224c524ec32c69709018b2b4a5d37f45e2a` and the scoped
+`feat/ste-3330-sensor-proof-20261110` patch; exact checked source hashes accompany the
+[dated hardware record](measurements/sensors-proof-2026-11-10.json). This is an **internal
+proof**, not public sensor support. `World`, `BodyPool`, their options and `capabilities.sensors`
+are unchanged; the capability remains false.
+
+```mermaid
+flowchart LR
+  Option[Explicit advanced sensorProof mode] --> Flags[CPU-owned boolean flags / numeric private aux.w]
+  Detect[Fresh standard narrowphase / no reuse] --> Prepare[Five-storage-buffer sensor preparation]
+  Flags --> Prepare
+  Prepare -->|keep geometry; mark contacts; zero lambda and penalty| Solve[Private primal and dual guards]
+  Prepare --> Watch[Existing ContactWatch / async lifetime-ID events]
+  Solve --> Motion[Unconstrained motion for marked pairs]
+```
+
+[`sensor-preparation.ts`](../src/avbd3d/gpu/sensor-preparation.ts) defines numeric aux.w=0/1
+and contact bit26 **only inside the explicit proof mode**. `GpuSolver3D` prewarms its parity
+bind groups and dispatches preparation after standard detection. Private variants in
+[`wgsl-solve.ts`](../src/avbd3d/gpu/wgsl-solve.ts) skip marked contacts before force/stiffness
+and dual work; the private contact variant strips the marker for feature matching.
+The standard proof decoder hides the marker; SDF decoding never does. Default exported and
+built-in shader strings, buffer strides and ordinary dispatch schedules stay unchanged.
+No new storage buffer or mandatory device feature is added.
+
+The advanced option `sensorProof` and `setSensorFlags` hook are explicitly internal,
+experimental spellings, visible through the advanced class/types rather than a supported
+sensor API. Construction requires `hulls:false`, rejects custom shaders, and refuses non-null
+collision backends before preparation or mutation. A true flag initially requires a stationary
+fixed box; the current CPU dynamic-mode check also rejects a later converted slot. This does
+not certify arbitrary raw advanced body edits or ongoing moving-sensor validation.
+The entire proof mode disables contact/manifold reuse without mutating caller parameters,
+even after flags are off. Geometry still consumes normal pair/contact/adjacency capacity.
+
+[Design, frozen criteria and remaining public gates](SENSORS_DESIGN.md) distinguish the bounded
+stationary-box/sphere proof from public lifecycle/pool/shape validation, moving and dynamic
+sensors, SDF/hulls, overflow and installed-consumer acceptance. No performance, continuous
+collision, broad physical-correctness, target-device or human acceptance follows.
+
+### Lazy native activation foundation — 2026-11-10, STE-3330 A1
+
+Source: frozen contract `ad6d75b983059be302369d5d40b0a5a438efa32d`, hardware protocol
+`5632b02` and the scoped native-activation patch. [Exact checked-source hashes/results](measurements/native-sensor-activation-2026-11-10.json)
+qualify this internal foundation, not a public sensor API. `World`, `BodyPool`,
+`BodyOptions` and `capabilities.sensors` remain unchanged/false.
+
+```mermaid
+flowchart LR
+  Call[Internal ensureNativeSensors / validated flag batch] --> Check[Current uploaded shape and mode preflight]
+  Check --> Temp[Instance-local temporary pipelines / parity groups]
+  Temp -->|synchronous setup succeeded| Active[Commit lazy native mode and slot flags]
+  Active --> Prepare[Existing five-buffer preparation / guarded native solve]
+  Replace[Full body replacement] --> Clear[Clear replaced native flags]
+  Patch[Masked state or mass patch] --> Keep[Keep uploaded shape / native flags / hull lease]
+```
+
+[`GpuSolver3D.ensureNativeSensors`](../src/avbd3d/gpu/solver.ts) compiles only affected
+contact/primal/dual variants and preparation, preserving the integrate group and existing
+buffers. Temporary setup is committed only after synchronous construction succeeds;
+WebGPU validation/device errors remain the device owner's responsibility. The internal
+`setNativeSensorFlags` validates/copies the whole batch, resolves duplicates with last
+assignment winning, and avoids activation for effective false-only input. Untouched
+solvers keep their default generated shader strings/setup/dispatch; activated solvers
+retain their resources and disable contact/manifold reuse for life. This is not a
+shader-cache or startup/performance claim.
+
+Current uploaded-shape metadata distinguishes boxes, spheres and native hulls from
+sails/fallback hulls; unsupported mixing is refused before activation or full replacement.
+A masked command preserves actual geometry and hull leases, even when its source Rigid
+has an unuploaded shape mark. Full `rewriteBodies`, `rewriteFixed` and `seedFrom` clear
+native flags in replaced slots; append starts false. A later public World implementation
+must restore authored reset/pool flags after full replacement and before physics.
+Aux xyz/w writes preserve one another, and existing DIRTY/DISABLED/COLD semantics remain.
+
+Native hull contacts are selected both when a hull exists at activation and when the
+first hull arrives later. Record strides/storage budgets/default exported sources remain
+unchanged. **A1 refuses every non-null collision backend after activation, even when
+all flags clear.** Owner-safe pipeline switching/SDF transactions remain a coupled-stage
+gate; private guards must never interpret SDF bit26. The separate fixed-box proof's
+restrictions remain intact. No package-barrel export or public sensor capability is added.
+
+The [design and remaining acceptance](SENSORS_DESIGN.md) separate bounded primitive/hull
+source-selection and dynamic-sphere coasting evidence from moving sensors, full native
+geometry/lifecycle/pool/overflow/consumer qualification and human/release acceptance.
+
+### Public native sensors
+
+Source: protocol `d6ff00a28e3a4acdb3d7a75ee90fadf5fc9bf9d7` plus this scoped
+`feat/ste-3330-public-sensors-20261110` patch (2026-11-10 local). [Checked-source record](measurements/public-sensors-2026-11-10.json)
+separates bounded M4 Max acceptance from release/physical/performance claims. Earlier
+proof/A1 sections above retain their dated support boundary; this is the current API.
+
+```mermaid
+flowchart LR
+  Intent[BodyOptions.sensor / Body.setSensor] --> Preflight[Strict boolean / native geometry / ownership admission]
+  Pool[Copied pool template / fresh lease ID] --> Preflight
+  Preflight --> Lazy[One-time native activation]
+  Intent --> Queue[Authored Body state / reauxes]
+  Queue --> Flush[Full replacements, lifecycle, aux xyz, restored sensor flags]
+  Flush --> Detect[Standard narrowphase / fresh detection]
+  Detect --> Guard[Marked contacts / no force or stiffness]
+  Detect --> Watch[Independent reportContacts / async begin-end]
+  Watch --> Identity[Step-stamped lifetime-ID observations / bounded loss]
+```
+
+`BodyOptions.sensor?: boolean` defaults false; readonly `body.sensor` and
+`body.setSensor(boolean)` expose authored state. Validation precedes allocation or
+metadata mutation. It applies on the next submitted detecting step; flush/read do
+not invent overlap events. A removed handle changes only its own validated metadata.
+Reporting remains explicit/independent. Existing gravity/damping/forces/constraints
+remain active; fixed-fixed and joint/group exclusions remain unchanged.
+
+World restores current authored flags after reset/full replacement and clears parked
+slots before reuse. Pool templates are copied and prewarmed, lease edits stay local,
+new leases restore template intent with new IDs. `contacts.ts`/`identity.ts` retain
+captured lifetime attribution and end-before-begin ordering; event body references
+are handles, not historical snapshots of `body.sensor`. Sensor collision impulse is
+zero, with existing geometric point/normal semantics and bounded overflow/loss.
+
+Capability `sensors` is true only for built-in standard native support; hull sensor
+pairs additionally require native negotiated hulls. Fallback hull mixing is refused
+in either admission direction. SDF/custom/preparing states refuse true sensor intent.
+First use locks the solver to fresh native detection and refuses non-null backends
+for life, even after all sensor flags clear: use a separate/recreated World for SDF.
+No new World opt-in or mandatory optional device feature is added. Default false
+bodies do not activate/compile sensor pipelines. No no-reuse performance claim.
+
+Raw advanced standard contacts now declare `STANDARD_CONTACT_METADATA_VERSION = 1`,
+`STANDARD_SENSOR_BIT = 0x04000000`, and feature mask `0x03ffffff` (bits0..25). Apply
+these only to standard native keys; SDF IDs occupy bit26. `readContactList` masks the
+marker only on activated native/proof standard records. Body/filter/contact strides
+and default/exported shader strings are unchanged.
+
+[Trigger-zone task and reset/dispose guidance](USER_GUIDE.md#sensors-and-trigger-zones) ·
+[Design, frozen fixtures and limitations](SENSORS_DESIGN.md).
+
+### Isolated restitution research — 2026-11-10, STE-3329
+
+[`restitution.ts`](../src/avbd2d/experiments/restitution.ts) subclasses the f64 2D reference's
+Manifold through an opt-in CPU wrapper; it never edits the reference or enters the public
+library/build graph. [`tools/restitution-experiment.ts`](../tools/restitution-experiment.ts)
+runs fixed drop/rest cases and separates measurement-harness success from method eligibility.
+Both GPU-like parameter variants failed the original height criterion; **restitution remains
+unsupported in the public library**. [Protocol and measured limits](RESTITUTION_DESIGN.md).
+
+```mermaid
+flowchart LR
+  Contract[Predeclared CPU experiment] --> Host[Fixed drop/rest report host]
+  Host --> Wrapper[Opt-in restitution Manifold subclass]
+  Wrapper --> Ref[Unmodified f64 2D reference]
+  Ref --> Record[Impact rows / sampled apex / exact zero control]
+  Record --> Gate[Original gates / ineligible or unknown]
+```
+
+### Bounded qualification tooling — 2026-11-10, STE-3354
+
+Source: main `f9562db` plus the protocol committed as `6d1fb00` and this scoped
+`feat/ste-3354-qualification-20261110` implementation. This is a direct-solver tool,
+not a package export or proof of `World`/consumer support.
+
+```mermaid
+flowchart LR
+  Protocol[Predeclared rows and criteria] --> Tool[qualification CLI / pure core]
+  Tool --> Runner[Existing runOne with observed adapter factory]
+  Runner --> Adapters[Rapier CPU or GpuSolver3D]
+  Adapters --> Replay[Timed pass and per-step validation replay]
+  Replay --> Judge[Independent shape metrics / pass, fail, unknown]
+  Judge --> Report[Source-qualified JSON after owned-device cleanup]
+```
+
+[`qualification.ts`](../tools/qualification.ts) owns adapter assessment, the optional Dawn
+session and new-file-only JSON output. [`qualification-core.ts`](../tools/qualification-core.ts)
+freezes the three small scenes, wraps only owned adapters, records separate wall intervals and
+judges the existing metrics. Device errors stop later GPU rows; absent metrics stay unknown.
+[Protocol, exact command, thresholds and limits](QUALIFICATION_MATRIX.md). No v0 report unlocks
+a timing comparison; no broad matrix, renderer, target-device or physical qualification follows.
+
+### Public-World repeatability diagnostic — 2026-11-10, STE-3003/F1
+
+[`tools/world-determinism.ts`](../tools/world-determinism.ts) owns a qualified Dawn device;
+its [pure runner](../tools/world-determinism-core.ts) creates two sequential fixed-storage
+Worlds through the public API, takes one final body read each and compares declared float32
+fields exactly. It adds no solver switch, package entry or replay guarantee. Device/cleanup
+errors fail the published result even when the compared words match.
+[Protocol and bounded source-qualified observation](WORLD_DETERMINISM.md).
+
+```mermaid
+flowchart LR
+  Host["Qualified device; fixed authored inputs"] --> First["World1: step, final read, destroy"]
+  First --> Second["World2: step, final read, destroy"]
+  Second --> Compare["Compare final public body words"]
+  Compare --> Finish["Drain/destroy owned device; finalize diagnostic report"]
+```
+
+### Internal native pose-cache draft — 2026-11-10, STE-3349
+
+[`src/bake/pose-cache.ts`](../src/bake/pose-cache.ts) is pure CPU code, with no GPU/Three/DOM/Node
+imports. It is an **internal v0 draft**, not a package entry, library-build output or a stable
+file format. The existing pose-capture/player keeps its separate provisional JSON schema.
+No recorder, DCC interchange, solver checkpoint or input replay is implied.
+
+```mermaid
+flowchart LR
+  Input["Authored metadata + poses + distinct caller cacheId"] --> Validate["Counts/byte budgets, conventions, lifetimes and values"]
+  Validate --> Encode["Manifest + LE chunks; header-bound frame CRC"]
+  Encode --> Strict["Strict decode OR explicit verified-prefix recovery"]
+  Strict --> Sample["Owned CPU arrays; bounded pose sampling"]
+```
+
+The codec validates budgets before allocating/large pose scans, copies caller data, freezes
+validation constants and never returns an invalid empty-body recovered cache. Frames are tied
+to their bake/chunk through a caller-assigned ID and running CRC; this is accidental integrity
+at CRC-32 strength, not authentication. Reusing IDs or checksum collisions remain limits.
+[Format, recovery boundary and v1 gates](POSE_CACHE.md); [review findings and lead fixes](audits/pose-cache-review-20261110.md).
+
+### Demo gallery — 2026-11-09, STE-3288
+
+Source base `34a8f78a1da40a69ed839bec09e44c32e6194490` plus the gallery topic overlay.
+
+`/examples/` renders [`src/gallery/catalog.ts`](../src/gallery/catalog.ts), plain data with no imports,
+through DOM-free [`filter.ts`](../src/gallery/filter.ts) and [`main.ts`](../src/gallery/main.ts). It
+never loads the solver, Three.js, Rapier or a GPU device; thumbnails are static SVG illustrations.
+Scene links use only existing `?scene=` handling (3D `/`, `/2d.html`, `/compare-side.html`).
+[`tests/gallery.test.ts`](../tests/gallery.test.ts) reads the real registries, menu and Vite inputs,
+so a new listed scene, comparison case or page without a gallery entry fails CPU tests.
+
+```mermaid
+flowchart LR
+  Registries[Scene registries / menu / CASES / Vite inputs] -.checked by tests.-> Catalog[catalog.ts data]
+  Catalog --> Filter[filter.ts search + URL state] --> Page[examples/index.html]
+  Page -->|links only| Demos[Existing demo pages]
+```
+
+### Demo UI consistency overlay — 2026-11-09, STE-3288
+
+Based on gallery head `da7c6197189ae69f1970b2381219e594ea50d801`, the shared
+`src/ui/tokens.css` contains namespaced light/dark primitives only. Each owning page
+maps the intended set; it does not acquire a renderer or change solver settings.
+`src/ui/viewer-ui.ts` supplies tested shortcut/solver-availability policies;
+`src/comparison/labels.ts` names existing case IDs without changing report identity.
+`examples/startup.ts` handles example startup failures/owned reverse-order cleanup,
+`examples/interlocking-progress.ts` formats readback-based step status, and
+`src/sdf-released/framing.ts` preserves an orbited camera across same-scene rebuilds.
+These are UI contracts, not new public library APIs or physical qualification.
+
+```mermaid
+flowchart LR
+  Tokens[UI brand primitives] --> Pages[Gallery / viewers / examples / SDF / comparisons]
+  Policy[Viewer shortcut and backend policy] --> Viewers[2D / 3D controls]
+  Cases[Stable comparison case IDs] --> Labels[Descriptive labels] --> Pages
+  Study[Study pose readback] --> Progress[Quiet step status]
+```
+
+### Pose capture and playback example — 2026-11-09, STE-3003 (partial)
+
+Source base `fc12420916470384ff5be5fce9e11f7ce5f412f4`, branch
+`feat/ste-3003-pose-capture-20261109` plus the pose-example patch at qualification; Git history
+identifies its delivered revision. Example flow with the
+current public API only; no library, solver, package-export or serialization change. In Node with Dawn,
+[`examples/pose-capture.ts`](../examples/pose-capture.ts) creates a `World` on a hardware adapter
+(reusing the trial's adapter assessment), steps it, `await world.read()` after each step, and writes
+one JSON track (new file only). [`examples/pose-track.ts`](../examples/pose-track.ts) is the pure
+provisional schema, validator and sampler; [`examples/pose-playback.ts`](../examples/pose-playback.ts)
+imports it, not the library, and draws an `InstancedMesh` per shape. The track is transforms only (no
+velocities, events or restorable state) and an example-local format, not the interchange exporter or
+snapshot proposed in P-2 of the maturity audit. A bounded 2026-11-09 M4 Max/Metal run captured
+six dynamic bodies plus the floor for 30 steps, then loaded the resulting 31 frames in the
+hardware WebGPU player. Pause/scrub/reset/reload and invalid-file preservation were observed;
+this is workflow evidence, not physical correctness, deterministic replay or scale qualification.
+
+```mermaid
+flowchart LR
+  World[World.create device + step + read, public API] --> Capture[pose-capture.ts CLI]
+  Capture -->|new JSON file| Track[(pose track, provisional)]
+  Track -->|user selects file| Playback[pose-playback.ts]
+  Validator[pose-track.ts validate + sample] --> Capture
+  Validator --> Playback
+  Playback --> Three[Plain Three.js InstancedMesh, no World]
+```
+
+### Initialization diagnostics — local overlay, 2026-11-07
+
+`World.create({ renderer })` wraps renderer-init rejection with hardware WebGPU / secure-origin
+context and preserves the original rejection as `Error.cause`. It does not dispose the caller's
+renderer or reset/reload authored state. WebGL fallback still rejects before solver allocation.
+The standalone consumer owns its renderer, so a startup failure retires that renderer and any
+created World and displays the failure. Its continuous loop drops hidden-tab elapsed time,
+starts/resumes with a zero delta and bounds subsequent deltas to 0–0.1 seconds. Resize refreshes
+DPR with a cap of 2 (invalid DPR uses 1). These are source and device-free fixture contracts,
+not new device-loss recovery, runtime/visual qualification or performance claims. Existing GPU
+state/lifecycle contracts are unchanged; no solver or persistence format is added.
+
+### Entries, persistence and assets
+
+[`package.json`](../package.json) and [`tsconfig.lib.json`](../tsconfig.lib.json) define
+five ESM/type entry points: root, `advanced`, `sdf`, `queries`, `pool`. They emit to `build/`;
+the package includes build output, README, license and notices, not the site's fixtures.
+[`vite.config.ts`](../vite.config.ts) separately builds `dist/`: the 3D/2D demos,
+SDF showcase/gears/released scenes, comparison pages, benchmarks/results and examples.
+`pnpm dev` uses strict port 5317. Attribute browser evidence to the actual source
+checkout serving that port; a different running checkout is not this version.
+
+Physics state and caches live in process/GPU memory; there is no application database,
+account service or server-side world persistence in this architecture. Demo-local
+`localStorage` holds device/build budgets, UI state and imported benchmark reports
+([device-budget](../src/ui/device-budget.ts), [build-progress](../src/ui/build-progress.ts),
+[title-card](../src/ui/title-card.ts), [results](../src/results/main.ts)). These are not
+world save files. Released SDF scenes fetch Vite-emitted local fixture URLs lazily via
+[`readBrowserAsset`](../src/sdf-released/assets.ts). Baking workers are local computation,
+not remote services. JSON measurements/source manifests are research outputs whose
+device, settings and provenance must accompany performance claims.
+
+| Area | Responsibility / representative source |
+|---|---|
+| `src/lib/` | Public handles, lifecycle, rendering bridge, exports and storage policy |
+| `src/avbd3d/ref/`, `src/avbd2d/ref/` | Reference/oracle implementations; SDF preparation under `ref/sdf/` |
+| `src/avbd3d/gpu/`, `src/avbd2d/gpu/`, `src/avbd2d/soa/` | GPU kernels/layouts and 2D CPU SoA validation path (test and benchmark only: the 2D playground offers the reference and the WebGPU solver, 2026-12-03) |
+| `src/avbd3d/gpu/solve-stage.ts` | The 3D solve stage's host (layouts, pipelines, solve, integrate and pass-constant groups, pre-pass and primal-pass lists, solve encode and pass-constant upload over a `SolveStorage`; 2026-12-03) |
+| `src/avbd3d/gpu/collision-stage.ts` | The 3D collision stage's host (broadphase, contacts, args, refs and sensor layouts, pipelines and groups, collision encode over a `CollisionStorage`, the backend's context built there; 2026-12-03) |
+| `src/core/` | Dimension-neutral GPU helpers shared by the 2D and 3D pipelines: shared layout constants and WGSL, prefix scan, topology kernels (2026-12-02); `topology-stage.ts`, the topology stage's host (layout, pipelines, bind groups, adjacency and colouring encode over a `TopologyStorage`; used by the 3D and 2D solvers, 2D since PR 7 part 1, 2026-12-03); `buffer-spec.ts`, the buffer descriptor's row type, record helpers and label, usage and scan-size functions that both dimensions' descriptor tables use (2026-12-03) |
+| `src/scene/` | Scene spec: plain versioned scene data, hash and JSON (`spec.ts`, no solver imports), and the reference snapshots and loaders (`reference3d.ts`, `reference2d.ts`). Not a package entry point (2026-12-02; see [SCENE_SPEC](SCENE_SPEC.md)). Version 2 adds optional 3D `particles`, `elements` (`distance`, `attachment`), `materials` and `targets`, built by the 3D reference loader only; the GPU and Rapier backends refuse them (2026-12-03, STE-3654) |
+| `src/harness/` | Dev-only harness. `backend.ts`: the backend contract and the AVBD GPU, AVBD reference and Rapier backends ([BACKEND_CONTRACT](BACKEND_CONTRACT.md)). `trial.ts`: the trial definition, record and runner; metrics `timing`, `final-state`, `counters` and `settling` (per-step speed series, kept in the record's optional `series`). `trial-file.ts`: a record's JSON text (the optional `series` is checked too), deterministic file name and field-by-field reader (no Node imports). `trial-write.ts`: writes records to a directory, never overwriting (Node only). `trials.ts`: named lists of trial definitions, run by `pnpm trials` (`scripts/run-trials.ts`, which fills the record's environment from `scripts/git-provenance.ts` and the Dawn adapter and writes to the untracked `trials/`). `scenes.ts`: one list of every playground, bench and comparison scene, each producing a scene spec; comparison scenes take the options `jitter`, `jitterSeed` and `sdf` (2026-12-02). `interaction.ts`: the interaction helper over a backend (`BackendInteraction3D`: picks from its snapshot, adds through its `commands` capability) (2026-12-03) |
+| `src/interaction/` | Dev-only pick, drag and shoot for a running 3D scene, written once (2026-12-03, STE-3648). `interaction3d.ts`: `Interaction3D` over any `Interactive3D` (poses, body sizes and masses, `Commands3D`), `pickBodies`, `ball`, `box`; no solver imports. `commands3d.ts`: `Commands3D` on the CPU reference and the GPU solver, shared by the harness's backends and the playground's sims. Moved out of `src/harness/` so the playground's sims (in `src/avbd3d/`) do not import the harness |
+| `src/queries/` | Independent CPU triangle BVH and shape queries |
+| `src/bake/` | Internal CPU pose-cache draft; no public export or emitted library entry yet |
+| `src/app3d/`, `src/app2d/`, `src/ui/` | Interactive solver demos and shared controls/calibration. The 3D playground loads every scene from its spec and looks, made in one build (`src/avbd3d/sim.ts` `sceneData3D`), into its live sims (`RefSim3D`, `GpuSim3D`: live settings, adaptive GPU storage, HUD stats, cuts, debug geometry), and picks, drags and shoots through `src/interaction/` (2026-12-03). The 2D playground's solver menu is the reference and the WebGPU solver (`PLAYGROUND_BACKENDS`, `playgroundBackend` in `src/avbd2d/sim.ts`); without WebGPU it runs the reference; the SoA solvers are not reachable from it (2026-12-03, STE-3648) |
+| `src/sdf-showcase/`, `src/sdf-released/`, `src/sdf-gears/` | Bounded SDF demos; reference metrics and playback queue policy |
+| `src/comparison/`, `src/results/`, `scripts/` | AVBD/Rapier adapters, quality metrics, benchmark and provenance tools |
+| `examples/` | Public API consumer journeys, including lifecycle/pool/SDF and pose capture/playback; `examples/index.html` is the gallery |
+| `src/gallery/`, `public/gallery/` | Static demo gallery: dependency-free catalog, filters and SVG illustrations ([design](GALLERY_DESIGN.md)) |
+| `src/avbd3d/gpu/world-anchor-policy.ts`, `wgsl-world-anchor-policy.ts` | Private opt-in admission and preparation; `WorldJoint` commands own target/lifetime, legacy rows unchanged |
+| `src/avbd3d/gpu/sensor-preparation.ts`, native activation in `solver.ts` | Lazy native setup, current slot metadata and guarded contacts; public intent is owned by World/Body/pool |
+| `src/avbd2d/experiments/restitution.ts`, `tools/restitution-experiment.ts` | Isolated f64 research wrapper and report; not a public feature or GPU qualification |
+| `tools/qualification*.ts` | Opt-in predeclared three-scene direct-solver observations; separate timers, missing metrics unknown, no timing comparison |
+| `tools/world-determinism*.ts` | Opt-in public-World repeatability diagnostic; fixed-storage final fields only, no hidden-state replay guarantee |
+| `tests/`, `tests-gpu/`, `tools/cpp-oracle*/` | CPU/GPU checks and upstream-generated oracle fixtures; never regenerate fixtures to hide failures |
+| `docs/data/`, `docs/measurements/`, `research/` | Dated raw results and retained experiments; not automatically accepted runtime behavior |
+| `public/`, `tools/trailer/` | Demo assets and capture tooling; licenses/provenance remain attached |
+
+### Related repositories, reuse and gaps
+
+These are distinct repositories, not a proposed consolidation:
+
+| Repository / boundary | Observed relationship and limits |
+|---|---|
+| [three-avbd](https://github.com/sbobyn/three-avbd) | Library and reference/demo infrastructure described here; MIT package, Three peer `>=0.186.0`, development baseline Three 0.187.0. Peer range is not proof of every version being tested. |
+| [three-destruction](https://github.com/sbobyn/three-destruction) | Separate consumer. Its inspected `packages/destruction/package.json` pins dev AVBD 0.3.0 and optional peer `>=0.3.0 <0.4.0`; the 0.4.0 pair needs exact-artifact qualification, not a silent dependency bump. |
+| [avbd-ship-demo](https://github.com/sbobyn/avbd-ship-demo) | Separate Windward demo. Inspected main `83b25adb24f671e93a55683913ca9a794dc0f613` vendors solver revision `b3675de` plus ship changes, and uses Three 0.186.0. It is not a consumer of this HEAD's package; its README defines the approximation and asset limits. |
+
+**Reuse candidates, not integration commitments:** CPU `queries` can serve static scene
+queries without a GPU; cost is explicit geometry ownership/updates and no dynamic-body
+coupling. `sdf` preparation/worker utilities can serve mesh-field workflows; cost is
+baking memory/time, units/inertia decisions and experimental API compatibility. `pool`
+and lifetime-safe readback can support destruction churn; downstream packed-consumer
+tests must establish version/ABI compatibility. Do not replace Windward's vendored engine
+without separate rigging/cloth/rendering qualification.
+
+Licensing follows [`LICENSE`](../LICENSE) and [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md),
+including upstream research/assets and the development-only Rapier comparison dependency.
+Windward's asset manifest/notices remain in its own repo. Shared capability does not grant
+asset redistribution rights. Local recovery logs, deployment association files and captures
+are not public package inputs; keep them out of documentation uploads and releases.
+
+Known gaps: #70's witness protection and #71's start-at-rest trials remain experimental;
+large-scene quality/performance and current canonical interactive use are not established
+by this static map. The [reconciliation](SDF_RECONCILIATION.md),
+[release handoff](RELEASE_0.4.md) and [comparison status](COMPARISON_TEST_STATUS.md)
+remain the detailed evidence, with their dates and limits intact. November release direction
+is draft until Steven's hands-on use. No new architecture or service is proposed by this map.
+
 ## Goal
 
 Let a Three.js WebGPU project add GPU rigid-body physics in a few lines: boxes and spheres,
@@ -20,6 +720,26 @@ preparation API also include the reference utilities they depend on.
 - **`three-avbd/advanced`**: the escape hatch. It exports `GpuSolver3D` (with the reference
   `Solver`, `Rigid` and `sphere` it's seeded from), the body and joint buffer layout, the contact and manifold record layout and the counters, hull shapes (`hull`, `convexHull`, `hullFromTriangles`), a decoder for a joint read back (`decodeJoint`), and the device and buffers of a `World`, for people writing their own compute
   passes over the bodies (the voxel city's blast shader). No stability promise in 0.x.
+  **Buffer descriptor (added after 0.4.0, 2026-12-03, STE-3648; additive, no existing name
+  changed):** `SOLVER_BUFFERS_3D` (one row per solver buffer: GPU label, record fields, size
+  formula, usage, ping-pong, replaced-on-growth, stage access, `stable` or `internal`), the record
+  layouts (`BODY_RECORD`, `JOINT_RECORD`, `JOINT_INFO_RECORD`, `CONTACT_RECORD`,
+  `MANIFOLD_RECORD`, `COUNTER_RECORD`, `FILTER_RECORD`), the Params flag and contact key bits in
+  use (`PARAMS_FLAG_BITS_3D`, `CONTACT_KEY_BITS_3D`), `BUFFER_DESCRIPTOR_VERSION` and the
+  types. `solver.buffers()` returns the last submitted step's `bodies`, `joints`, `jointInfo`,
+  `counters`, `contacts` and `manifolds` (`{ written, previous }`), `hulls`, `filters` and
+  `capacities`, with `step` and a `generation` that increases exactly when one of those buffers
+  is replaced (joint, contact or hull growth): rebuild bind groups when it changes. Stable rows:
+  bodies, joints, joint info, contacts, manifolds, counters, hulls, filters; the rest are visible
+  without a promise. `contactStorage`, `contactStorages()`, `hullStorage`, `filterStorage` and
+  `bodyBuffer` are unchanged and return the same handles.
+  **Descriptor version 2 (2026-12-03, STE-3654, D1-3; additive):** a body slot may hold a
+  particle: `buffers()` adds `particleBase`, `particleCount` and `particleCapacity` (all 0 for a
+  rigid-only solver), particles sit at `particleBase + k` with `angVel.w` = `SHAPE_PARTICLE`
+  (-1, exported, as is the reference `Particle`), and code reading bodies as rigid ones reads
+  `0 .. bodyCount` or skips that tag. `BufferCapacities3D` gains an optional `particles`, present
+  only with a region; the internal `args` row grows by `3 · MAX_COLORS` words only then. Nothing
+  else about a rigid-only solver's buffers changed.
   **Breaking in 0.3:** a joint record is `JOINT_FLOATS` = 40 floats, not 32 (it gained the rest
   rotation, `J_REST`, the rest it started with, `J_REST_START`, a yield word, `J_YIELD`, and a bend
   limit, `J_BREAK_BEND`): code reading the raw joint buffer (`readJoints`) must stride by the
@@ -51,8 +771,10 @@ const ball = world.addSphere({ radius: 0.5, position: [0, 8, 0], velocity: [0, 0
 const weld = world.addJoint(crate, ball, { anchorA: [0, 0.5, 0], anchorB: [0, -0.5, 0], breakForce: 500 });
 
 scene.add(new BodyMesh(world, { material: new THREE.MeshStandardNodeMaterial() }));
-renderer.setAnimationLoop(() => {
-  world.update(clock.getDelta()); // fixed steps from an accumulator
+let previous = performance.now(); // THREE.Clock is deprecated: use the loop's timestamp (ms)
+renderer.setAnimationLoop((now) => {
+  world.update(Math.min((now - previous) / 1000, 0.1)); // fixed steps from an accumulator; the gap is capped at 0.1 s
+  previous = now;
   renderer.render(scene, camera);
 });
 ```
@@ -68,7 +790,19 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
 - `maxBodies` fixes the body buffer's size; adds past it fail and return `null`. Contacts,
   pairs, joints and colours grow on their own, through the existing `adapt()` readbacks.
 - `step()` advances one fixed step. `update(seconds)` runs the steps that time is owed, at
-  most `maxSubsteps` (default 4).
+  most `maxSubsteps` (default 4). A non-finite `seconds` (`NaN`, `undefined`, ±Infinity) throws
+  before the time owed changes; a negative one still counts as no time. Time owed beyond
+  `maxSubsteps` steps is dropped (at most one step's worth carries over). The return value counts
+  completed steps. Read-only `world.droppedTime` accumulates the seconds that this existing clamp
+  discarded, starting at 0 for each World. It excludes simulated/carried time and any time an app
+  clamps or never passes to `update`. A failed update does not record a discard it never reached.
+  Bare `step`, body reset and destruction do not reset this World-lifetime diagnostic. It is CPU
+  accounting, not GPU elapsed time; no capability flag or readback is needed. Normal JS number
+  precision applies, with +Infinity if the cumulative total exceeds its finite range.
+- `dt` must be positive and finite as f32, `iterations` a nonnegative safe integer (0 integrates
+  without solving), and `gravity` three numbers with finite f32 components and magnitude, in
+  `World.create` and their setters alike. Set `world.maxSubsteps` to a positive safe integer
+  after creation. Invalid values throw before changing the previous value.
 - For explicitly managed substeps, `step({ reuseManifolds: true })` skips new collision
   detection and refreshes the preceding contact set's separation and warm-start data.
   Call ordinary `step()` at the start of **every frame**, e.g. with `dt = 1/120`,
@@ -90,6 +824,11 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
   destruction may still resolve with their captured inputs and body identity.
 - `error` is null until device loss or an automatic counter/body read fails. Automatic reads
   retain the failure instead of rejecting without a caller; later GPU work throws or rejects.
+  An `onContact` or `onBreak` listener that throws is not a GPU failure: the readback still
+  gives every listener (as subscribed when its callbacks begin) every event and finishes its
+  bookkeeping. An explicit `read()` (and any read sharing it) then rejects with the first
+  listener error; an automatic readback reports it with `console.error` and leaves `error` null.
+  Further listener errors in the same readback go to `console.error`.
   Applications should check `world.error` even while paused, show the error, destroy the old
   world and recreate the device/renderer and world. There is no automatic device recovery.
 - Renderer-backed body storage is owned by World. `destroy()` also releases BodyMesh ID and
@@ -111,6 +850,7 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
 - **Experimental box witness** (`world.solver.params.deepestBoxWitness`, default `false`):
   protects the deepest fresh box-face contact from retained sticking-anchor replacement.
   Built-in contact shaders only; does not add contacts or change the reference solver.
+  Takes Params flag bit 7 (`PARAMS_FLAG_BITS_3D`; no descriptor version change, the bit is additive).
   See [bounded reproduction and limitations](BOX_DEPTH_WITNESS_2026-11-03.md).
 - **`maxBodies`**: the body buffer's fixed size (160 bytes a body). Adds past it return `null`;
   disabled bodies still hold slots, and every step traverses up to the highest slot used, so size
@@ -143,8 +883,12 @@ surfaces, with at most 256 rays per call. Field rotation maps into the body prin
 
 ### Bodies
 
-- `addBox({ size, position, rotation?, velocity?, angularVelocity?, density?, friction?, fixed? })`
-  and `addSphere({ radius, ... })` return a `Body` handle.
+- `addBox({ size, position, rotation?, velocity?, angularVelocity?, density?, friction?, fixed?, gravityScale? })`
+  and `addSphere({ radius, ... })` return a `Body` handle. Inputs are checked before a slot, an
+  ID or a hull pin is taken: the initial state as `body.set` checks it (finite as f32, rotation
+  nonzero and normalised; `null` is refused, omit the field instead), `size` and `radius`
+  positive and finite as f32, `density` and `friction` finite and at least 0, `group` and
+  `collidesWith` 32-bit masks. A hull's `position` and `rotation` are checked before they place it.
 - `addHull({ points | shape, ... })` (0.2): a convex hull of points (a mesh's vertices), or a
   `shape` from `convexHull(points)` shared by many bodies (one GPU record per shape). `position`
   and `rotation` place the points' own frame; the body sits at the centre of mass on its
@@ -176,7 +920,11 @@ surfaces, with at most 256 rays per call. Field rotation maps into the body prin
   buffer of their own (`GpuSolver3D.setFilters`), not the body record, which has no spare word.
   Raycasts take `collidesWith` too.
 - Pushing (0.2): `body.applyImpulse(J, point?)` and `applyAngularImpulse(L)` act at the next
-  step; `applyForce(F, point?)` and `applyTorque(T)` act every step until `clearForces()`. A
+  step; `applyForce(F, point?)` and `applyTorque(T)` act every step until `clearForces()`.
+  Repeated calls add to the stored force instead of replacing it, and it persists across steps
+  (an engine that applies a force for one step needs `clearForces()` each frame here). The
+  `point` is a fixed world-space position that does not follow the body as it moves, so a
+  thruster attached to the body needs a fresh point from a readback. A
   small compute pass over the body buffer (`src/lib/push.ts`) turns each body's pushes, summed on
   the CPU, into Δv = J/m and Δω = I⁻¹ r × J with the mass, moments and pose the GPU holds, so a
   point is exact even though the CPU's poses are a readback old. (The solver's implicit step
@@ -194,6 +942,12 @@ surfaces, with at most 256 rays per call. Field rotation maps into the body prin
   the 2026-10-31 fix it returned the read in flight, which might not hold them.)
   `world.track(bodies)` (null: all) points `readbackEvery` at a subset,
   the player and what's near it, say.
+- `body.gravityScale` reads its authored multiplier; `body.setGravityScale(s)` queues it for
+  the next step. It changes gravity only, not forces/wind, mass or fixed-body motion. Reset and
+  disable retain it; each pool lease starts from its template. Removed/reused slots cannot leak
+  a prior body's scale. The [per-body gravity contract](#per-body-gravity-scale)
+  gives validation, capability and device limits.
+
 
 `read()` returns `{ step }`, the submitted simulation step at its copy boundary (not a
 capture of subsequent commands). In-flight reads coalesce only at the same submitted step
@@ -209,7 +963,7 @@ All World methods accepting body handles reject handles from another World.
 - Ray results retain the queried body handle even if its slot is reused or the world is
   destroyed while the query is pending; they never resolve to its replacement. `ignore`
   accepts only handles from this World; removed handles do not exclude replacement bodies. Reads and rays do not consume pending `moveTo` targets.
-- On the GPU (`src/lib/raycast.ts`): every ray against every body, the nearest hit per ray by an
+- On the GPU (`src/avbd3d/gpu/raycast.ts`): every ray against every body, the nearest hit per ray by an
   atomic minimum on the distance's bits, ties to the lowest body index, then the normal. Brute
   force, so the cost grows with rays × bodies; a pass through the broadphase grid can come later.
   `ignore` (up to 16 bodies) lets a ray start inside its caster.
@@ -253,6 +1007,48 @@ All World methods accepting body handles reject handles from another World.
   sets are delivered with the next readback, before the new ones.
 
 ### Joints
+
+#### World-point ball joints (current source, 2026-11-11 UTC)
+
+`world.addWorldJoint(body, { anchorWorld, anchorBody?: [0,0,0], policy?: 'legacy' | 'inertial-hard' })`
+returns a separate `WorldJoint`; ordinary `Joint.a/b`, `onBreak` and joint observations keep their types.
+This holds a body-local point at an authored world point while allowing rotation; no hidden fixed body
+or body slot is allocated. `anchorWorld` and `anchorBody` return copies of authored commands, not GPU
+observations. `policy` is read-only. `setWorldAnchor(point)` copies/coalesces a target teleport for the
+next flush; it supplies no target velocity and can inject energy. Read/flush does not step physics.
+`remove()` cancels pending commands or releases its slot; `holding` includes pending handles,
+`suspended` means its body is disabled. Body removal and pool despawn cancel the handle by identity.
+Reset, disable/enable and fixed/dynamic transitions retain the target. Fixed bodies remain prescribed.
+World destruction owns the constraint; a caller's device remains caller-owned.
+
+The omitted/`'legacy'` policy preserves existing solver stabilization, including startup compliance
+and slow retarget error decay. **It failed** the dated 1 mm pendulum and retarget criteria.
+Explicit `'inertial-hard'` prepares only that row after ordinary joint warm start: zero retained C0
+and a penalty floor `max(PENALTY_MIN, mass / dt²)`, preserving existing multiplier decay. It adds one
+lazy pipeline and, while dynamic policy rows exist, one preparation dispatch over joint slots.
+This changes error correction and may inject energy; it is not a kinematic attachment or a universal
+1 mm guarantee. Zero solver iterations do not promise correction. Ordinary joints/default shaders
+and the oracle are unchanged. See [policy rationale](WORLD_ANCHOR_POLICY.md) and
+[dated bounded evidence](measurements/world-anchors-2026-11-11.json).
+
+Built-in **standard backend only**; SDF preparing/on, custom backend/shaders and sensor-proof mode
+for the opt-in refuse. Public SDF enabling refuses while any world-point handle remains; remove them
+first. Direct advanced backend replacement is outside this guarantee. Primitives need eight storage
+buffers; the feature adds no binding or shape support. Native hulls retain their nine-buffer requirement.
+Opt-in authored position/target/local-lever combined extent must be below 256 m. Dynamic mass/inertia,
+reciprocals, inertial floor (at most `PENALTY_MAX`) and required f32 products must be representable;
+unsupported admissions, retargets, dt or fixed/dynamic transitions throw before intent changes.
+The current policy qualification uses a box; sphere/hull-specific policy workloads remain unqualified.
+These guards do not certify arbitrary runtime poses, forces, conflicting constraints or velocities.
+No world-point fracture/plasticity, force listener, spring damping or SDF policy is provided.
+
+Advanced metadata: `jointInfo()` remains four i32 words per slot, now
+`[type, bodyA, bodyB, policy]`. `WORLD_ANCHOR_METADATA_VERSION = 1`,
+`WORLD_ANCHOR_LEGACY = 0`, `WORLD_ANCHOR_INERTIAL_HARD = 1` are exported from `/advanced`.
+Only opted-in world ball rows use 1; legacy/ordinary rows use 0. Readers that required word 3 to be
+zero must recognize this extension; body/joint record strides remain 40 floats, info stride 16 bytes.
+Do not pair a raw-buffer consumer with a different library artifact without compatibility checks.
+
 
 - `addJoint(a, b, { anchorA?, anchorB?, type?, breakForce?, breakOnPull?, rest?, yieldForce?,
   breakBend? })` returns a `Joint`: `type` 'fixed' (rigid, the default) or 'ball' (held at the
@@ -420,8 +1216,9 @@ option checks initial standard support, and does not prohibit later backend swit
 `sdfFields` means the experimental SDF collision backend is installed, not that
 native hull SAT is running. SDF fields replace collision geometry only; mass,
 inertia and meshes remain caller-owned. `boxes`/`spheres` report built-in support
-and are false (unverified) for custom backends. `capsules`, `compounds`, `sensors`
-remain false: there are no native body helpers/encodings for those features. An
+and are false (unverified) for custom backends. `capsules` and `compounds`
+remain false. `sensors` reports built-in standard native support as described above;
+SDF/custom are false and hull sensors require native hull collision. An
 analytic capsule SDF field does not provide a native capsule body API.
 `hullsEnabled` retains its historical meaning (standard solver hull support), even
 while SDF is installed. Direct advanced backend installation is reflected as
@@ -431,3 +1228,14 @@ A separate collider handle/view is deferred: hull poses already use principal
 mass frames, and SDF bindings have independent field frames and transactional
 refresh ownership. A useful view needs explicit resource/lifetime and geometry
 semantics across those paths. C1 leaves existing body layouts and shape codes intact.
+
+
+### Build/report provenance — 2026-11-09, STE-3003
+
+[`git-provenance.ts`](../scripts/git-provenance.ts) feeds the Vite build constant and diagnostic
+CLIs. It checks the physical checkout root, reports the Git head/dirty flag, and adds counts of
+tracked/untracked/index/worktree/rename/conflict status entries without file names. The older
+comparison CLI forwards these as `gitChanges`; interlocking JSON embeds the object directly.
+Unavailable metadata stays unknown/null with a controlled reason. An untracked directory is one
+entry, ignored files are not included, and counts do not identify the cause of hosted changes or
+certify a pristine artifact. No build/CI settings, source-cleanliness exemptions or ignore rules change.

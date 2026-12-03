@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { ARGS_WORDS, C_CLASHES, C_OVERFLOW, IA_COLOR, makeArgsWGSL } from '../src/avbd2d/gpu/layout.ts';
+import { ARGS_WORDS, C_CLASHES, C_OVERFLOW, IA_COLOR, makeArgsWGSL } from '../src/core/gpu-layout.ts';
 import { ARGS_ITEMS_3D, BODY_FLOATS, B_POS, C_CLASHING_COLORS, PRELUDE_3D } from '../src/avbd3d/gpu/layout.ts';
 import { GpuSolver3D } from '../src/avbd3d/gpu/solver.ts';
 import { solveWGSL } from '../src/avbd3d/gpu/wgsl-solve.ts';
@@ -59,7 +59,7 @@ function make(device: GPUDevice, f: Fixture, options: { fuse?: boolean; solve?: 
   if (options.oldSchedule) {
     // The shared original argument writer dispatches every ordinary chunk concurrently.
     // Together with oldPrimal below this is the pre-fix physical schedule, not a new oracle.
-    const internal = gpu as unknown as { layouts: { args: GPUBindGroupLayout }; pipes: { argsColors: GPUComputePipeline } };
+    const internal = (gpu as unknown as { collision: { layouts: { args: GPUBindGroupLayout }; pipes: { argsColors: GPUComputePipeline } } }).collision;
     internal.pipes.argsColors = device.createComputePipeline({
       layout: device.createPipelineLayout({ bindGroupLayouts: [internal.layouts.args] }),
       compute: { module: device.createShaderModule({ code: makeArgsWGSL(PRELUDE_3D, ARGS_ITEMS_3D) }), entryPoint: 'argsColors' },
@@ -68,7 +68,7 @@ function make(device: GPUDevice, f: Fixture, options: { fuse?: boolean; solve?: 
   return gpu;
 }
 async function snapshot(device: GPUDevice, gpu: GpuSolver3D) {
-  const internal = gpu as unknown as Buffers;
+  const internal = (gpu as unknown as { storage: Buffers }).storage;
   return { body: bits(await gpu.readBodies()), joint: bits(await gpu.readJoints()), color: await words(device, internal.colorBuffer),
     args: await words(device, internal.argsBuffer), adj: await words(device, internal.adjBuffer), counters: await words(device, internal.counterBuffer) };
 }

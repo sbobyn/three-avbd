@@ -34,7 +34,8 @@ out of frame budget.
 | Kinematic bodies | position- and velocity-based | partial: a fixed body's `moveTo` slides it to a target over the next steps, carrying what it touches; a fixed body given `set({ velocity })` keeps moving (conveyor, turntable; `src/lib/world.ts`, `Body.moveTo`) | 0.4; doc |
 | Forces, impulses, torques | has | has (queued for the next step; persistent forces until `clearForces()`) | 0.4 |
 | Mass / inertia override | has, incl. centre-of-mass offset | partial: `massProperties: { mass, moments }` (principal moments only; the body frame must be the principal frame) | 0.4 |
-| Linear/angular damping, gravity scale | has | missing (world gravity only) | 0.5 |
+| Linear/angular damping | has | current source: per-body exponential velocity decay, standard/SDF built-in integrator; [limits](API.md#per-body-velocity-damping) | STE-3328 |
+| Per-body gravity scale | has | current candidate source: option/getter/setter, standard/SDF built-in integrator; bounded M4 Max checks | candidate0.4, STE-3328 partial |
 | Axis locks | has | missing | later |
 | Restitution | has, with combine rules | missing: contacts are inelastic | 0.5 if time |
 | Friction | coefficient + combine rules | partial: coefficient, cone friction, combined by geometric mean (not configurable) | doc |
@@ -440,7 +441,11 @@ instead of 67 cm. Do not use `reuseManifolds` for fast projectiles.
 ```ts
 const world = await World.create({ renderer, maxBodies: 10_000, dt: 1 / 240 });
 world.maxSubsteps = 8;                         // 4 steps per 60 Hz frame, room to catch up
-renderer.setAnimationLoop(() => world.update(clock.getDelta()));
+let previous = performance.now();
+renderer.setAnimationLoop((now) => {
+  world.update(Math.min((now - previous) / 1000, 0.1));
+  previous = now;
+});
 
 import { StaticQueryScene, boxMesh } from 'three-avbd/queries';
 const level = new StaticQueryScene();
@@ -508,15 +513,14 @@ a tracked read), or `three-avbd/queries` overlaps against static meshes. Using a
 
 **Determinism on one machine → fixed storage.** `storage: { growth: 'fixed', ... }` (as in the
 pool example) never grows buffers through readbacks, which is what broke repeatability in the
-solver measurements; repeatability through `World` itself is **unverified**.
+solver measurements; a [bounded public-World probe](WORLD_DETERMINISM.md) matched final body fields for17bodies/60steps in two pacing modes on M4 Max. Broader/hidden-state replay remains unverified.
 
-**No real workaround yet:** restitution, damping and gravity scale (an impulse from last frame's
-read velocity is a crude, stale damper), triangle-mesh levels in the solver, cross-machine
+**No real workaround yet:** restitution, triangle-mesh levels in the solver, cross-machine
 determinism, snapshots, character controllers, running without WebGPU.
 
 ## 8. Roadmap
 
-Planned for **0.5** (not committed): per-body damping and gravity scale, spring damping,
+Current native-support tracking is in [the staged roadmap](FEATURE_PARITY_ROADMAP.md); stage labels are not promised versions. Per-body gravity scale is implemented in current candidate source. Per-body velocity damping is also implemented; spring damping remains distinct. Remaining proposals include spring damping,
 restitution, sensors, capsules, a hinge joint, queries against dynamic bodies, sphere contact
 anchoring and the settling fixes the GPU runs point to, a quality-matched performance
 table (section 3) and a small debug-lines helper. The live side-by-side page
@@ -524,3 +528,14 @@ table (section 3) and a small debug-lines helper. The live side-by-side page
 colliders, triangle-mesh and heightfield collision, snapshots, a character controller. The
 settling investigation and its hypotheses are tracked in
 [RAPIER_COMPARISON.md](RAPIER_COMPARISON.md#settling-status-2026-11-02).
+
+
+### Small predeclared qualification rows — 2026-11-10
+
+The [bounded protocol](QUALIFICATION_MATRIX.md) and
+[source-qualified record](measurements/qualification-small-2026-11-10.json) add three existing
+scenes at clean source `80d355c`, 120 steps, ten iterations: rest-grid-100, sphere-pile-hcp-100
+and chain-20. Default-margin AVBD failed the sphere pile's declared relative pair-depth target;
+the predeclared smaller-margin configuration is a separate pass, not a replacement. Rest-grid
+verdicts remain unknown at this short window. Chain passes only a coarse joint guard. No timing
+comparison, public-World, large-scene, target-device or physical qualification follows.

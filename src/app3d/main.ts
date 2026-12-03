@@ -4,11 +4,14 @@
 
 import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { buildScene3D, createGpuSim3D, GpuSim3D, NO_PAINT } from '../avbd3d/gpu/sim.ts';
+import { createGpuSim3D, GpuSim3D, NO_PAINT } from '../avbd3d/gpu/sim.ts';
 import { B_POS, B_SIZE, BODY_FLOATS } from '../avbd3d/gpu/layout.ts';
 import { gpuParams3D, PHASES, REF_UP } from '../avbd3d/gpu/solver.ts';
 import { DEFAULT_SCENE } from '../avbd3d/ref/scenes.ts';
-import { allScenes3D, along, createSim3D, type Sim3D, sceneByName3D } from '../avbd3d/sim.ts';
+import { allScenes2D } from '../avbd2d/sim.ts';
+import { allScenes3D, along, CANNONBALL as CANNONBALL_LOOK, createSim3D, type SceneData3D, sceneData3D, type Sim3D, sceneByName3D } from '../avbd3d/sim.ts';
+import { ball, Interaction3D } from '../interaction/interaction3d.ts';
+import { initialBodyCount } from '../scene/spec.ts';
 import { CUSTOM_3D } from '../avbd3d/custom.ts';
 import { BuildProgress } from '../ui/build-progress.ts';
 import { Controls, ICONS, openRepo } from '../ui/controls.ts';
@@ -17,20 +20,23 @@ import { titleCard } from '../ui/title-card.ts';
 import { otherDemoUrl, sceneMenu } from '../ui/scene-menu.ts';
 import { ScenePanel } from '../ui/scene-panel.ts';
 import { WindPanel } from '../ui/wind-panel.ts';
+import { type Backend3D, backendParams3D, shortcut, solverUnavailable } from '../ui/viewer-ui.ts';
 import type { CameraView, Picture3D, SceneOptions } from '../avbd3d/bench-scenes.ts';
-import { type ExtrasContext, kilograms, panelFor } from './scene-extras.ts';
+import { CANNONBALL, type ExtrasContext, kilograms, panelFor } from './scene-extras.ts';
 import { Renderer3D } from './renderer3d.ts';
 
 const canvas = document.querySelector<HTMLCanvasElement>('#view')!;
 const hud = document.querySelector<HTMLDivElement>('#hud')!;
 const timing = document.querySelector<HTMLDivElement>('#timing')!;
+/** Lasting messages (no WebGPU, a solver fallback): the HUD is rewritten twice a second. */
+const notice = document.querySelector<HTMLDivElement>('#notice')!;
+const showNotice = (text: string) => ((notice.textContent = text), (notice.hidden = false));
 
 titleCard('avbd3d-card-collapsed');
 const keysHint = document.querySelector<HTMLDivElement>('#keys')!;
 
 // Ask for the adapter's full storage-binding size, as the 2D app does, for large GPU scenes
 const adapter = 'gpu' in navigator ? await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }).catch(() => null) : null;
-if (!adapter) document.querySelector<HTMLElement>('#no-webgpu')!.hidden = false;
 const renderer = new Renderer3D(
   canvas,
   // …and its storage buffers per stage: hull contacts bind a ninth (GpuSolver3D.hulls)
@@ -44,10 +50,13 @@ const renderer = new Renderer3D(
 );
 await renderer.init();
 
-type Backend3D = 'ref' | 'gpu';
 const BACKENDS: Record<Backend3D, string> = { ref: 'Reference (CPU)', gpu: 'WebGPU' };
 const url = new URL(location.href);
 const gpuAvailable = renderer.device !== null;
+if (!gpuAvailable) {
+  document.querySelector<HTMLElement>('#no-webgpu')!.hidden = false;
+  showNotice('No WebGPU here: the small scenes run on the CPU solver, and the GPU scenes are left out.');
+}
 // The paper's showcase scenes first (GPU only), then the upstream demo's scenes
 const sceneNames = [...allScenes3D.filter((s) => s.gpuOnly && gpuAvailable), ...allScenes3D.filter((s) => !s.gpuOnly)].map((s) => s.name);
 
@@ -104,8 +113,7 @@ const defaults = () => ({
   ...gpuParams3D(),
   // The scenes are the reference's, z-up
   up: REF_UP,
-  matchNearest: state.backend === 'gpu',
-  faceBias: state.backend === 'gpu',
+  ...backendParams3D(state.backend),
   ...resolve(sceneByName3D(state.scene).params),
 });
 Object.assign(params, defaults());
@@ -181,37 +189,41 @@ function fly(now: number): void {
 async function buildSim(stillWanted: () => boolean): Promise<Sim3D | null> {
   if (state.backend !== 'gpu' && sceneByName3D(state.scene).gpuOnly) {
     state.backend = 'gpu';
-    Object.assign(params, defaults());
+    Object.assign(params, backendParams3D('gpu'));
   }
   const device = state.backend === 'gpu' ? renderer.device : null;
   if (state.backend === 'gpu' && !device) {
-    hud.textContent = 'The WebGPU solver needs a WebGPU device; falling back to the CPU solver.';
     state.backend = 'ref';
-    if (sceneByName3D(state.scene).gpuOnly) state.scene = DEFAULT_SCENE;
+    Object.assign(params, backendParams3D('ref'));
+    const gpuOnly = sceneByName3D(state.scene).gpuOnly;
+    if (gpuOnly) state.scene = DEFAULT_SCENE;
+    showNotice(`The WebGPU solver needs a WebGPU device: running on the CPU solver${gpuOnly ? `, with ${DEFAULT_SCENE} (that scene is GPU-only)` : ''}.`);
   }
   const expected = sizeOf(state.scene) || 2000;
   renderer.setDecor([]);
   await progress.stage('build', `Building ${expected.toLocaleString('en')} bodies…`, device ? 0.1 : 0.85, expected);
   if (!stillWanted()) return null;
+  // The scene as data (its spec and looks), built once for the picture run and the sim
+  const data = sceneData3D(state.scene, sceneOptions());
   if (!device) {
     freeSim();
     renderer.detachGpuBodies();
-    return createSim3D(state.scene, params, sceneOptions());
+    return createSim3D(state.scene, params, sceneOptions(), data);
   }
   // A picture scene runs once off screen first, to colour its bodies (painting.ts)
   const picture = sceneByName3D(state.scene).picture;
   let composed: Composed | null = null;
   if (picture) {
     const key = JSON.stringify([state.scene, sceneOptions(), params]);
-    composed = pictures.get(key) ?? (await composePicture(device, picture, stillWanted));
+    composed = pictures.get(key) ?? (await composePicture(device, picture, data, stillWanted));
     if (!composed || !stillWanted()) return null;
     pictures.set(key, composed);
   }
-  const ref = buildScene3D(state.scene, sceneOptions());
-  await progress.stage('solver', `Setting up the GPU solver for ${ref.bodies.length.toLocaleString('en')} bodies…`, 0.9, ref.bodies.length);
+  const bodies = initialBodyCount(data.spec);
+  await progress.stage('solver', `Setting up the GPU solver for ${bodies.toLocaleString('en')} bodies…`, 0.9, bodies);
   if (!stillWanted()) return null;
   freeSim();
-  const next = createGpuSim3D(device, state.scene, params, (n) => renderer.attachGpuBodies(n), sceneOptions(), ref);
+  const next = createGpuSim3D(device, state.scene, params, (n) => renderer.attachGpuBodies(n), sceneOptions(), data);
   if (picture && composed) {
     next.setPaint(composed.paint, composed.from);
     renderer.setDecor(picture.frame(sceneOptions()));
@@ -232,10 +244,10 @@ const pictures = new Map<string, Composed>();
  * time, so the page and the bar stay live), then colour each emitted body from the image at
  * the spot it came to rest. The scene is deterministic, so the run shown next ends the same.
  */
-async function composePicture(device: GPUDevice, picture: Picture3D, stillWanted: () => boolean): Promise<Composed | null> {
+async function composePicture(device: GPUDevice, picture: Picture3D, data: SceneData3D, stillWanted: () => boolean): Promise<Composed | null> {
   const options = sceneOptions();
   const image = loadPixels(picture.url);
-  const off = createGpuSim3D(device, state.scene, params, undefined, options);
+  const off = createGpuSim3D(device, state.scene, params, undefined, options, data);
   off.readbackEvery = Number.MAX_SAFE_INTEGER;
   const total = picture.steps(options);
   try {
@@ -315,6 +327,8 @@ const REFLECT_UP_TO = 30_000;
 
 /** Built by the first loadScene() at the bottom. */
 let sim!: Sim3D;
+/** Picking, dragging and shooting in `sim`. */
+let interaction: Interaction3D | null = null;
 
 let pendingLoad = 0;
 const progress = new BuildProgress('3d');
@@ -331,6 +345,7 @@ async function loadScene(reset = true): Promise<void> {
   const next = await buildSim(stillWanted);
   if (!next) return;
   sim = next;
+  interaction = new Interaction3D(sim);
   {
     ui.setScene(state.scene);
     ui.refresh();
@@ -364,7 +379,7 @@ async function loadScene(reset = true): Promise<void> {
 const toggle = (label: string, key: 'shadows' | 'ambientOcclusion' | 'reflections' | 'showContacts' | 'showJoints' | 'details') =>
   ({ kind: 'toggle', label, get: () => state[key], set: (v: boolean) => (state[key] = v) }) as const;
 const ui = new Controls({
-  scenes: sceneMenu('3d', sceneNames, (name) => heaviness(budget, bodiesInName(name))),
+  scenes: sceneMenu('3d', sceneNames, allScenes2D.map((s) => s.name), (name) => heaviness(budget, bodiesInName(name))),
   onScene: (value) => {
     const other = otherDemoUrl(value);
     if (other) {
@@ -376,7 +391,9 @@ const ui = new Controls({
     loadScene();
   },
   buttons: [
-    { label: 'Play / pause (P)', icon: () => (state.paused ? ICONS.play : ICONS.pause), onClick: () => (state.paused = !state.paused) },
+    // A toggle named for what pressing it does when not pressed; the tooltip says what a click does
+    { label: 'Pause (P)', title: () => (state.paused ? 'Play (P)' : 'Pause (P)'), pressed: () => state.paused, icon: () => (state.paused ? ICONS.play : ICONS.pause), onClick: () => (state.paused = !state.paused) },
+    { label: 'Step once (.)', icon: ICONS.step, disabled: () => !state.paused, onClick: () => stepOnce() },
     { label: 'Restart the scene (R)', icon: ICONS.restart, onClick: () => loadScene(false) },
     { label: 'Fire a cannonball (Space)', icon: ICONS.ball, onClick: () => shootBall() },
     { label: 'Reset the camera', icon: ICONS.focus, onClick: () => resetCamera() },
@@ -391,10 +408,12 @@ const ui = new Controls({
         .map(([value, label]) => ({ label, value })),
       get: () => state.backend,
       set: (v) => {
+        // Keep the user's settings: only the solver's own heuristics follow it
         state.backend = v as Backend3D;
-        Object.assign(params, defaults());
+        Object.assign(params, backendParams3D(state.backend));
         loadScene(false);
       },
+      unavailable: (v) => solverUnavailable(v, sceneByName3D(state.scene), gpuAvailable),
     },
     { kind: 'range', label: 'Iterations', min: 1, max: 30, step: 1, get: () => params.iterations, set: (v) => (params.iterations = Math.round(v)), format: (v) => String(Math.round(v)) },
     { kind: 'range', label: 'Gravity', min: -20, max: 0, step: 0.5, get: () => params.gravity, set: (v) => (params.gravity = v), format: (v) => `${v.toFixed(1)} m/s²` },
@@ -418,12 +437,12 @@ const ui = new Controls({
         { kind: 'toggle', label: 'Face-biased SAT (GPU)', get: () => params.faceBias, set: (v) => (params.faceBias = v) },
         { kind: 'toggle', label: 'Slow bodies start at rest (GPU)', get: () => params.startAtRest, set: (v) => (params.startAtRest = v) },
         { kind: 'toggle', label: 'Contacts as stiff as the mass (GPU)', get: () => params.massPenalty, set: (v) => (params.massPenalty = v) },
-        { kind: 'range', label: 'Cannonball radius', min: 0.2, max: 2, step: 0.05, get: () => state.ballRadius, set: (v) => (state.ballRadius = v), format: (v) => `${v.toFixed(2)} m` },
-        { kind: 'range', label: 'Cannonball mass', min: 1, max: 10_000, log: true, get: () => state.ballMass, set: (v) => (state.ballMass = v), format: kilograms },
-        { kind: 'range', label: 'Cannonball speed', min: 5, max: 80, step: 1, get: () => state.ballSpeed, set: (v) => (state.ballSpeed = v), format: (v) => `${v.toFixed(0)} m/s` },
+        { kind: 'range', label: 'Cannonball radius', ...CANNONBALL.radius, step: 0.05, get: () => state.ballRadius, set: (v) => (state.ballRadius = v), format: (v) => `${v.toFixed(2)} m` },
+        { kind: 'range', label: 'Cannonball mass', ...CANNONBALL.mass, log: true, get: () => state.ballMass, set: (v) => (state.ballMass = v), format: kilograms },
+        { kind: 'range', label: 'Cannonball speed', ...CANNONBALL.speed, step: 1, get: () => state.ballSpeed, set: (v) => (state.ballSpeed = v), format: (v) => `${v.toFixed(0)} m/s` },
       ],
     },
-    { kind: 'action', label: 'Reset settings to defaults', run: () => Object.assign(params, defaults()) },
+    { kind: 'action', label: 'Reset solver settings', run: () => Object.assign(params, defaults()) },
     { kind: 'action', label: 'Measure this GPU again (reloads)', run: () => (forgetBudget('3d'), location.reload()) },
   ],
 });
@@ -524,7 +543,7 @@ function mouseRay(e: PointerEvent): THREE.Ray {
 const arr = (v: THREE.Vector3): [number, number, number] => [v.x, v.y, v.z];
 
 function endDrag(): void {
-  if (sim) sim.endDrag();
+  interaction?.release();
   drag = null;
   controls.enabled = true;
   canvas.style.cursor = '';
@@ -539,7 +558,7 @@ function updateHover(now: number): void {
   // Picking walks every body on the CPU: less often in big scenes
   if (hoverRay && now - hoverPicked < (sim.bodyCount > 50_000 ? 150 : 50)) return;
   hoverPicked = now;
-  const hit = hoverRay ? sim.pick(arr(hoverRay.origin), arr(hoverRay.direction)) : null;
+  const hit = hoverRay && interaction ? interaction.pick(arr(hoverRay.origin), arr(hoverRay.direction)) : null;
   renderer.hovered = hit ? hit.body : -1;
   canvas.style.cursor = hit ? 'grab' : '';
 }
@@ -556,7 +575,8 @@ function shootBall(dir?: THREE.Vector3): void {
   lastShot = now;
   const forward = dir ?? controls.target.clone().sub(camera.position).normalize();
   const position = camera.position.clone().addScaledVector(forward, 2 + state.ballRadius);
-  sim.addBall(state.ballRadius, state.ballMass, 0.5, arr(position), arr(forward.clone().multiplyScalar(state.ballSpeed)));
+  const i = interaction?.add(ball(state.ballRadius, state.ballMass, 0.5, arr(position), arr(forward.clone().multiplyScalar(state.ballSpeed)))) ?? null;
+  if (i !== null) sim.setVisual(i, CANNONBALL_LOOK);
 }
 
 // Registered before OrbitControls sees the event: grabbing a body disables orbiting
@@ -570,12 +590,12 @@ canvas.addEventListener('pointerdown', (e) => {
   const ray = mouseRay(e);
   const origin = arr(ray.origin);
   const dir = arr(ray.direction);
-  const hit = sim.pick(origin, dir);
-  if (!hit) return;
+  const hit = interaction?.pick(origin, dir);
+  if (!interaction || !hit) return;
   controls.enabled = false;
   const target = along(origin, dir, Math.max(hit.t, 0.1));
   drag = { local: hit.local, distance: Math.max(hit.t, 0.1), target };
-  sim.startDrag(hit.body, hit.local, target);
+  interaction.grab(hit.body, hit.local, target);
   canvas.setPointerCapture(e.pointerId);
   hoverRay = null;
   canvas.style.cursor = 'grabbing';
@@ -588,7 +608,7 @@ canvas.addEventListener('pointermove', (e) => {
   }
   const ray = mouseRay(e);
   drag.target = along(arr(ray.origin), arr(ray.direction), drag.distance);
-  sim.moveDrag(drag.target);
+  interaction?.move(drag.target);
 });
 canvas.addEventListener('pointerleave', () => {
   hoverRay = null;
@@ -602,18 +622,20 @@ for (const type of ['pointerdown', 'pointermove', 'wheel', 'keydown', 'resize'] 
 canvas.addEventListener('pointerup', () => drag && endDrag());
 canvas.addEventListener('pointercancel', () => drag && endDrag());
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
-window.addEventListener('keyup', (e) => (e.code === 'Space' || e.key === ' ') && e.preventDefault());
+window.addEventListener('keyup', (e) => shortcut(e) === 'Space' && e.preventDefault());
 window.addEventListener('keydown', (e) => {
-  if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
-  // Space fires, even with a dock button focused (which would otherwise be clicked)
-  if (e.code === 'Space' || e.key === ' ') {
+  // Not with a modifier held, in a field, or on a control focused from the keyboard (viewer-ui.ts)
+  const key = shortcut(e);
+  if (key === null) return;
+  // Space fires, even with a dock button focused by a click (which would otherwise be clicked)
+  if (key === 'Space') {
     e.preventDefault();
     shootBall();
   }
-  if (e.code === 'KeyP') state.paused = !state.paused;
-  if (e.code === 'KeyR') loadScene(false);
-  if (e.code === 'KeyB') shootBall();
-  if (e.code === 'Period' && state.paused) stepOnce();
+  if (key === 'KeyP') state.paused = !state.paused;
+  if (key === 'KeyR') loadScene(false);
+  if (key === 'KeyB') shootBall();
+  if (key === 'Period' && state.paused) stepOnce();
   ui.refresh();
 });
 
@@ -687,10 +709,11 @@ function frame(now: number): void {
   updateHover(now);
   wind.update();
   placeLabels();
-  renderer.selected = sim.dragBody;
+  const grabbed = interaction?.grabbed ?? -1;
+  renderer.selected = grabbed;
   renderer.dragLine = null;
-  if (drag && sim.dragBody >= 0) {
-    const i = sim.dragBody;
+  if (drag && grabbed >= 0) {
+    const i = grabbed;
     const o = sim.orientation(i);
     const p = sim.position(i);
     anchor.set(...drag.local).applyQuaternion(q.set(o[0], o[1], o[2], o[3])).add(new THREE.Vector3(p[0], p[1], p[2]));
@@ -724,13 +747,15 @@ function updateHud(): void {
   // The simulation's own cost per step: GPU timestamps when the device has them
   const simMs = gs?.gpuStepMs ?? (gpu ? undefined : stepMs);
   timing.innerHTML = simMs === undefined ? '' : `<b>${simMs.toFixed(1)} ms</b> <span>/ step</span>`;
-  const summary = `${sim.bodyCount.toLocaleString('en')} bodies · ${fps.toFixed(0)} fps · ${gpu ? 'WebGPU solver' : 'CPU solver'}`;
+  const paused = state.paused ? ' · paused' : '';
+  const summary = `${sim.bodyCount.toLocaleString('en')} bodies · ${fps.toFixed(0)} fps · ${gpu ? 'WebGPU solver' : 'CPU solver'}${paused}`;
   keysHint.hidden = state.details;
   panel.refresh();
   hud.textContent = state.details
     ? [
         `${sim.label} · ${renderer.isWebGPU ? 'WebGPU' : 'WebGL2'} render · ${fps.toFixed(0)} fps · ` +
-          (gs?.gpuStepMs === undefined ? `step ${stepMs.toFixed(2)} ms` : `GPU step ~${gs.gpuStepMs.toFixed(2)} ms (encode ${stepMs.toFixed(2)} ms)`),
+          (gs?.gpuStepMs === undefined ? `step ${stepMs.toFixed(2)} ms` : `GPU step ~${gs.gpuStepMs.toFixed(2)} ms (encode ${stepMs.toFixed(2)} ms)`) +
+          paused,
         `bodies ${sim.bodyCount} · joints ${st.joints} · contacts ${st.contacts}` + (gs ? ` · colours ${gs.colors} (clashes ${gs.clashes})` : ''),
         `KE ${st.kineticEnergy.toFixed(3)} · max joint error ${st.maxJointError.toExponential(2)} · iterations ${params.iterations}`,
         ...(profile ? [`GPU phases: ${PHASES.map((ph) => `${ph} ${profile[ph].toFixed(2)}`).join(' · ')} ms`] : []),
@@ -749,4 +774,4 @@ function setScene(name: string, backend: Backend3D = state.backend): void {
   state.scene = name;
   void loadScene();
 }
-Object.assign(window, { sim: () => sim, camera, controls, renderer, state, params, setScene, stepOnce, shootBall });
+Object.assign(window, { sim: () => sim, interaction: () => interaction, camera, controls, renderer, state, params, setScene, stepOnce, shootBall });

@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { jointLatticeSoa, pyramid } from '../src/avbd2d/bench-scenes.ts';
 import { BODY_FLOATS, CONTACT_WORDS, K_IDS, PRELUDE } from '../src/avbd2d/gpu/layout.ts';
-import { PrefixScan } from '../src/avbd2d/gpu/scan.ts';
+import { PrefixScan } from '../src/core/scan.ts';
 import { createGpuSim } from '../src/avbd2d/gpu/sim.ts';
 import { GpuSolver2D } from '../src/avbd2d/gpu/solver.ts';
 import { defaultParams, parallelParams, type SolverParams, Solver } from '../src/avbd2d/ref/solver.ts';

@@ -8,7 +8,7 @@
 //   warm-started from last step's point with the same feature in the same pair, found
 //   through a hash table of last step's pairs.
 
-import { BODY_LIFECYCLE_WGSL, PRELUDE_3D, REUSE_ANG_TOL, REUSE_LIN_TOL } from './layout.ts';
+import { BODY_LIFECYCLE_WGSL, BOX_DEPTH_WITNESS_FEATURE, FLAG_DEEPEST_BOX_WITNESS, PRELUDE_3D, REUSE_ANG_TOL, REUSE_LIN_TOL } from './layout.ts';
 import { HULL_WGSL } from './wgsl-hull.ts';
 
 /**
@@ -327,8 +327,10 @@ fn findFixedLarge(@builtin(global_invocation_id) gid: vec3u) {
  * The contacts module; with `hulls`, it also binds the hull buffer (binding 9) and collides hull
  * shapes (./wgsl-hull.ts). Without, hull bodies are written as boxes (GpuSolver3D).
  */
-export const makeContactsWGSL = (hulls: boolean): string => /* wgsl */ `
+const makeContactsTemplate = (hulls: boolean, sensorProof: boolean): string => /* wgsl */ `
 ${PRELUDE_3D}
+const FLAG_DEEPEST_BOX_WITNESS = ${FLAG_DEEPEST_BOX_WITNESS}u;
+const BOX_DEPTH_WITNESS_FEATURE = ${BOX_DEPTH_WITNESS_FEATURE}u;
 
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var<storage, read> bodies: array<Body>;
@@ -862,7 +864,7 @@ fn narrowphase(@builtin(global_invocation_id) gid: vec3u) {
     // the pair's previous point nearest in A-local anchor position
     var j = -1;
     for (var c = prevFirst; c < prevFirst + prevCount; c++) {
-      if ((prevContacts[c].key & ~STICK_BIT) == found.feature[i]) { j = i32(c); break; }
+      if ((prevContacts[c].key & ${sensorProof ? '~(STICK_BIT | 0x04000000u)' : '~STICK_BIT'}) == found.feature[i]) { j = i32(c); break; }
     }
     if (j < 0 && matchNearest) {
       var bestDist = NEAREST_FRACTION * minSide;
@@ -903,5 +905,14 @@ fn narrowphase(@builtin(global_invocation_id) gid: vec3u) {
 }
 `;
 
+export const makeContactsWGSL = (hulls: boolean): string => makeContactsTemplate(hulls, false);
+
 export const contactsWGSL = makeContactsWGSL(false);
 export const contactsHullWGSL = makeContactsWGSL(true);
+
+/** @internal Experimental standard-contact proof only; bit26 is occupied in SDF. */
+export const sensorProofContactsWGSL = makeContactsTemplate(false, true);
+
+// Private native activation variants; the proof retains its separate host restrictions.
+export const nativeSensorContactsWGSL = makeContactsTemplate(false, true);
+export const nativeSensorContactsHullWGSL = makeContactsTemplate(true, true);

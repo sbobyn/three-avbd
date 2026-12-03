@@ -49,3 +49,54 @@ test('advanced exports the joint record layout (40 floats since 0.3) and decodes
   raw[advanced.J_PEN_LIN + 3] = 3e38;
   assert.deepEqual(advanced.decodeJoint(raw, 0), { linear: 0, angular: 0, broken: false, rest: [0, 0, 0, 1], bend: 0 });
 });
+
+test('standard contact metadata declares the sensor flag without changing feature or stick bits', () => {
+  assert.equal(advanced.STANDARD_CONTACT_METADATA_VERSION, 1);
+  assert.equal(advanced.STANDARD_CONTACT_FEATURE_MASK, 0x03ffffff);
+  assert.equal(advanced.STANDARD_SENSOR_BIT, 0x04000000);
+  const key = (3 << 24) | advanced.STANDARD_SENSOR_BIT | advanced.STICK_BIT;
+  assert.equal(key & advanced.STANDARD_CONTACT_FEATURE_MASK, 3 << 24);
+  assert.equal(key & advanced.STANDARD_SENSOR_BIT, advanced.STANDARD_SENSOR_BIT);
+  assert.equal(advanced.STANDARD_CONTACT_FEATURE_MASK & advanced.STANDARD_SENSOR_BIT, 0);
+});
+
+// Opt-in extension is explicit: legacy rows retain zero and both record strides stay intact.
+test('advanced names world-anchor info metadata without changing record strides', () => {
+  assert.equal(advanced.WORLD_ANCHOR_METADATA_VERSION, 1);
+  assert.equal(advanced.WORLD_ANCHOR_LEGACY, 0);
+  assert.equal(advanced.WORLD_ANCHOR_INERTIAL_HARD, 1);
+  assert.equal(advanced.JOINT_FLOATS, 40);
+  assert.equal(advanced.BODY_FLOATS, 40);
+});
+
+test('advanced exports the particle tag and the reference Particle', () => {
+  assert.equal(advanced.SHAPE_PARTICLE, -1);
+  assert.equal(new advanced.Particle(new advanced.Solver(), 1, 0.1, [0, 0, 1]).particle, true);
+});
+
+test('advanced exports the buffer descriptor beside the existing layout names, which it agrees with', () => {
+  assert.equal(advanced.BUFFER_DESCRIPTOR_VERSION, 2);
+  const D = advanced.SOLVER_BUFFERS_3D;
+  assert.deepEqual(Object.values(D).filter((r) => r.stability === 'stable').map((r) => r.name).sort(), ['bodies', 'contacts', 'counters', 'filters', 'hulls', 'jointInfo', 'joints', 'manifolds']);
+  assert.deepEqual(advanced.bufferLabels(D.contacts), ['contacts 3d 0', 'contacts 3d 1']);
+  // The records restate the exported offsets
+  assert.equal(advanced.BODY_RECORD.words, advanced.BODY_FLOATS);
+  assert.deepEqual([advanced.BODY_RECORD.fields.pos.offset, advanced.BODY_RECORD.fields.rot.offset, advanced.BODY_RECORD.fields.size.offset], [advanced.B_POS, advanced.B_ROT, advanced.B_SIZE]);
+  assert.equal(advanced.JOINT_RECORD.words, advanced.JOINT_FLOATS);
+  assert.equal(advanced.JOINT_RECORD.fields.rest.offset, advanced.J_REST);
+  assert.equal(advanced.CONTACT_RECORD.words, advanced.CONTACT_WORDS);
+  assert.deepEqual([advanced.CONTACT_RECORD.fields.rA.offset, advanced.CONTACT_RECORD.fields.key.offset, advanced.CONTACT_RECORD.fields.lam.offset], [advanced.K_RA, advanced.K_RA + 3, advanced.K_LAM]);
+  assert.equal(advanced.MANIFOLD_RECORD.words, advanced.MANIFOLD_WORDS);
+  assert.equal(advanced.MANIFOLD_RECORD.fields.ids.offset, advanced.M_IDS);
+  assert.equal(advanced.COUNTER_RECORD.words, advanced.COUNTER_WORDS);
+  assert.deepEqual([advanced.COUNTER_RECORD.fields.manifolds.offset, advanced.COUNTER_RECORD.fields.tailBodies.offset], [advanced.C_MANIFOLDS, advanced.C_TAIL_BODIES]);
+});
+
+test('the Params flag bits and contact key bits in use are listed, disjoint, and take bits 0-7 of the flags', () => {
+  const flags = advanced.PARAMS_FLAG_BITS_3D.bits.map((b) => b.mask);
+  assert.deepEqual(flags.slice().sort((a, b) => a - b), [1, 2, 4, 8, 16, 32, 64, 128]);
+  assert.equal(advanced.PARAMS_FLAG_BITS_3D.word, 6);
+  const key = advanced.CONTACT_KEY_BITS_3D.map((b) => b.mask >>> 0);
+  key.forEach((m, i) => key.slice(i + 1).forEach((n) => assert.equal((m & n) >>> 0, 0)));
+  assert.equal(key.reduce((a, m) => (a | m) >>> 0, 0), (advanced.STANDARD_CONTACT_FEATURE_MASK | advanced.STANDARD_SENSOR_BIT | 0x20000000 | advanced.STICK_BIT) >>> 0);
+});

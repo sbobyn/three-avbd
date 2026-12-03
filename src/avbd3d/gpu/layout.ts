@@ -1,9 +1,9 @@
 // Buffer layouts shared by the 3D GPU host code and its WGSL. Counters, indirect-argument
-// slots, colouring and the Params fields read by the shared kernels (topology, args) are the
-// 2D pipeline's (../../avbd2d/gpu/layout.ts). As there, Infinity is never stored on the GPU:
+// slots, colouring and the Params fields read by the shared kernels (topology, args) are
+// shared with the 2D pipeline (../../core/gpu-layout.ts). As there, Infinity is never stored on the GPU:
 // unbounded stiffness is BIG and a row is hard when its stiffness is >= HARD.
 
-import { CORE_WGSL } from '../../avbd2d/gpu/layout.ts';
+import { ARGS_WORDS, CORE_WGSL } from '../../core/gpu-layout.ts';
 
 /**
  * Floats per body, 10 vec4. Everything a contact reads comes first (one 64-byte span):
@@ -30,6 +30,22 @@ export const BODY_LIFECYCLE_WGSL = /* wgsl */ `
 fn bodyEnabled(i: u32) -> bool { return (lifecycleBits(bodies[i].initialPos.w) & 2u) == 0u; }
 fn bodyCold(i: u32) -> bool { return (lifecycleBits(bodies[i].initialPos.w) & 4u) != 0u; }
 `;
+/**
+ * @internal Per-body auxiliary record (docs/BODY_AUX_DESIGN.md): one vec4f per body slot in its
+ * own buffer, bound only by warmStartBodies (binding 9 of the small integrate layout). x: gravity
+ * scale (default 1), y, z: linear and angular damping rates (1/s, default 0; dynamic bodies only),
+ * w: reserved (0). Not exported
+ * from three-avbd/advanced: the record may widen before restitution, sensors and CCD settle.
+ */
+export const BODY_AUX_FLOATS = 4;
+export const A_GRAVITY_SCALE = 0;
+export const A_LINEAR_DAMPING = 1;
+export const A_ANGULAR_DAMPING = 2;
+export const BODY_AUX_ABI_VERSION = 1;
+/** The record every slot holds until told otherwise: gravity scale 1, no damping. */
+export const BODY_AUX_DEFAULT: readonly [number, number, number, number] = Object.freeze([1, 0, 0, 0]) as readonly [number, number, number, number];
+/** Binding of the aux buffer in solveWGSL's group 0 (and the integrate layout). */
+export const BODY_AUX_BINDING = 9;
 export const B_POS = 0;
 export const B_ROT = 4;
 export const B_INITIAL_POS = 8;
@@ -59,6 +75,12 @@ export const B_ANGVEL = 36;
  *   a plastic joint has bent is the turn from one to the other (decodeJoint's `bend`).
  */
 export const JOINT_FLOATS = 40;
+/** @internal info.w metadata v1: 0 legacy, 1 opt-in inertial-hard world ball row.
+ * Endpoints and 16-byte info/160-byte joint strides are unchanged; old w==0 readers
+ * must recognize this extension before consuming opted-in rows. */
+export const WORLD_ANCHOR_METADATA_VERSION = 1;
+export const WORLD_ANCHOR_LEGACY = 0;
+export const WORLD_ANCHOR_INERTIAL_HARD = 1;
 export const J_PEN_LIN = 0; // xyz, w: stiffness (joint lin; spring: its stiffness)
 export const J_PEN_ANG = 4; // xyz, w: angular stiffness
 export const J_LAM_LIN = 8; // xyz, w: fracture threshold on |lambdaAng| (negative: on |lambdaLin| too)
@@ -111,7 +133,7 @@ export const SPHERE_FEATURE = 3 << 24;
 /** SDF contact on a rolling analytic body: lever arms use the step-start rotation (wgsl-solve.ts). */
 export const SDF_ROLLING_BIT = 0x20000000;
 
-// Counter words beyond the shared ones (../../avbd2d/gpu/layout.ts uses 0-5)
+// Counter words beyond the shared ones (../../core/gpu-layout.ts uses 0-5)
 export const C_MANIFOLDS = 6;
 export const C_PREV_MANIFOLDS = 7;
 export const C_TAIL_BODIES = 8;
@@ -127,6 +149,13 @@ export const SHAPE_SPHERE = 1;
 export const SHAPE_SAIL = 2;
 /** Hulls (../hull.ts): angVel.w = SHAPE_HULL + the hull's header offset in the hull buffer (vec4s). */
 export const SHAPE_HULL = 3;
+/**
+ * A particle (docs/DEFORMABLES_DESIGN.md §2.2): a 3-DOF block in a body slot of the particle
+ * region (GpuSolver3D.particleBase on), with the Body record: identity rotations, zero moments and
+ * angular velocity, size the diameter on each axis, moment.w its radius. Solved by primalParticles
+ * (./wgsl-particles.ts), never by primal; it takes no part in collision yet (D1-5).
+ */
+export const SHAPE_PARTICLE = -1;
 
 export const T_JOINT = 1;
 export const T_SPRING = 2;
@@ -142,7 +171,9 @@ export const FLAG_START_AT_REST = 8;
 export const FLAG_MASS_PENALTY = 16;
 export const FLAG_REUSE_MANIFOLDS = 64;
 export const FLAG_SPARSE_COLORS = 32;
+/** Params flag (next free bit after FLAG_REUSE_MANIFOLDS): protect the deepest fresh box-face contact. */
 export const FLAG_DEEPEST_BOX_WITNESS = 128;
+/** Contact feature-key bit marking that contact. Both reach WGSL in the contacts module only (wgsl-collision.ts), not PRELUDE_3D. */
 export const BOX_DEPTH_WITNESS_FEATURE = 128;
 export const SPARSE_COLOR_START = 16;
 /** Speed (m/s) of a body's fastest point, |v| + |ω|·radius, below which FLAG_START_AT_REST applies. */
@@ -156,7 +187,16 @@ export const REUSE_ANG_TOL = 0.002;
 /** matchNearest tolerance, as a fraction of the smaller box's smallest side. */
 export const NEAREST_FRACTION = 0.05;
 
-/** Words in the Params uniform (see the struct in PRELUDE_3D). */
+/**
+ * Particle solvers only: colour c's particle-part dispatch arguments are at IA_PCOLOR + 3c, after
+ * the sparse tail's triple at ARGS_WORDS (the args buffer is that much longer, buffer-descriptor.ts).
+ */
+export const IA_PCOLOR = ARGS_WORDS + 3;
+
+/**
+ * Words in the Params uniform (see the struct in PRELUDE_3D). Its pad0 word (38) holds a particle
+ * solver's particleBase as an f32 (exact: body slots stay below 2^24), 0 otherwise.
+ */
 export const PARAM_WORDS = 48;
 
 export const PRELUDE_3D = /* wgsl */ `
@@ -192,8 +232,6 @@ const FLAG_START_AT_REST = ${FLAG_START_AT_REST}u;
 const FLAG_MASS_PENALTY = ${FLAG_MASS_PENALTY}u;
 const FLAG_REUSE_MANIFOLDS = ${FLAG_REUSE_MANIFOLDS}u;
 const FLAG_SPARSE_COLORS = ${FLAG_SPARSE_COLORS}u;
-const FLAG_DEEPEST_BOX_WITNESS = ${FLAG_DEEPEST_BOX_WITNESS}u;
-const BOX_DEPTH_WITNESS_FEATURE = ${BOX_DEPTH_WITNESS_FEATURE}u;
 const SPARSE_COLOR_START = ${SPARSE_COLOR_START}u;
 const REST_SPEED = ${REST_SPEED};
 const NEAREST_FRACTION = ${NEAREST_FRACTION};
@@ -322,7 +360,7 @@ fn orthonormal(n: vec3f) -> mat3x3f {
 }
 `;
 
-/** 3D record accessors for the shared topology kernels (../../avbd2d/gpu/wgsl-topology.ts). */
+/** 3D record accessors for the shared topology kernels (../../core/wgsl-topology.ts). */
 export const TOPOLOGY_ACCESSORS_3D = /* wgsl */ `
 ${BODY_LIFECYCLE_WGSL}
 alias TopoItem = Manifold;
@@ -377,3 +415,7 @@ export const ARGS_ITEMS_3D = {
   capacity: 'params.manifoldCapacity',
   colorThreads: PRIMAL_LANES_WGSL,
 };
+
+/** The body state fields a host may patch (GpuSolver3D.patchBody), in upload order. */
+export const bodyFields = ['position', 'rotation', 'velocity', 'angularVelocity'] as const;
+export type BodyField = typeof bodyFields[number];

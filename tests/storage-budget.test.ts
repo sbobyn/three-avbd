@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { hullVec4s, resolveFixedStorage, scanBytes, STORAGE_FLOORS, StorageLimitError, watchSlots, type StorageLimits } from '../src/lib/storage-budget.ts';
+import { hullVec4s, resolveFixedStorage, scanBytes, STORAGE_FLOORS, StorageLimitError, watchSlots, type StorageLimits } from '../src/avbd3d/gpu/storage-budget.ts';
 import { worldCapabilities, deviceCapabilities } from '../src/lib/capabilities.ts';
 import { convexHull } from '../src/avbd3d/hull.ts';
 

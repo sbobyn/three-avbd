@@ -1,8 +1,6 @@
 // The scene menu shared by the 3D (index.html) and 2D (2d.html) demos: each demo's scenes
 // grouped by kind, plus the other demo's (choosing one opens that demo). Shown by controls.ts.
-
-import { allScenes2D } from '../avbd2d/sim.ts';
-import { allScenes3D } from '../avbd3d/sim.ts';
+// The demos pass the scene names in; this module imports no solver code.
 
 export type Dimension = '2d' | '3d';
 
@@ -88,12 +86,11 @@ function groupsOf(dim: Dimension, names: string[], toValue: (name: string) => st
 
 /**
  * The menu for the demo `dim`: its own scenes (values are scene names; `available` lists the
- * ones this browser can run; `noteOf` remarks on them), and the other demo's (values
- * "2d:Name" / "3d:Name").
+ * ones this browser can run; `noteOf` remarks on them), and the other demo's, named by
+ * `otherNames` (values "2d:Name" / "3d:Name").
  */
-export function sceneMenu(dim: Dimension, available: string[], noteOf?: (name: string) => string | undefined): SceneMenu {
+export function sceneMenu(dim: Dimension, available: string[], otherNames: string[], noteOf?: (name: string) => string | undefined): SceneMenu {
   const other: Dimension = dim === '3d' ? '2d' : '3d';
-  const otherNames = (other === '3d' ? allScenes3D : allScenes2D).map((s) => s.name);
   return {
     own: groupsOf(dim, available, (n) => n, noteOf),
     other: { title: `${TITLES[other]} demo`, groups: groupsOf(other, otherNames, (n) => `${other}:${n}`) },

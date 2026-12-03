@@ -13,6 +13,9 @@ import { test } from 'node:test';
 import { BODY_FLOATS, J_PEN_ANG, J_PEN_LIN } from '../src/avbd3d/gpu/layout.ts';
 import { decodeJoint } from '../src/avbd3d/gpu/joints.ts';
 import { createGpuSim3D, GpuSim3D } from '../src/avbd3d/gpu/sim.ts';
+import { looksFromSolver } from '../src/avbd3d/looks.ts';
+import { box, Interaction3D } from '../src/interaction/interaction3d.ts';
+import { specFromSolver3D } from '../src/scene/reference3d.ts';
 import { GpuSolver3D, gpuParams3D } from '../src/avbd3d/gpu/solver.ts';
 import { starryNight } from '../src/avbd3d/painting.ts';
 import { monaLisaTower, towerLayout } from '../src/avbd3d/tower.ts';
@@ -306,16 +309,17 @@ gpuTest('GPU: spring equilibrium, joints hold, breakable fractures', async () =>
 
 gpuTest('GPU: a drag joint pulls a box to the target, and shot boxes join the simulation', async () => {
   const sim = await runGpu('Ground', 120);
-  const hit = sim.pick([0, -10, 1], [0, 1, 0]);
+  const hand = new Interaction3D(sim);
+  const hit = hand.pick([0, -10, 1], [0, 1, 0]);
   assert.ok(hit && hit.body === sim.solver.gpuIndex(1), 'ray picks the box');
-  sim.startDrag(hit.body, hit.local, [3, 2, 4]);
+  hand.grab(hit.body, hit.local, [3, 2, 4]);
   for (let i = 0; i < 300; i++) sim.step();
   await sim.sync();
   // The grabbed point hangs just below the target (soft drag spring, box weight)
   const p = at(sim, 1);
   assert.ok(Math.hypot(p[0] - 3, p[1] - 2) < 0.6 && Math.abs(p[2] - 4) < 1, `box at ${Array.from(p)}`);
-  sim.endDrag();
-  sim.addBox([1, 1, 1], 1, 0.5, [0, 0, 8], [0, 0, 0]);
+  hand.release();
+  hand.add(box([1, 1, 1], 1, 0.5, [0, 0, 8], [0, 0, 0]));
   for (let i = 0; i < 300; i++) sim.step();
   await sim.sync();
   assert.equal(sim.bodyCount, 3);
@@ -1125,7 +1129,7 @@ gpuTest('the GPU sim\'s maxBend reads how far a joint has bent, not the turn of 
   b.velocityAng.set([1, 2, 3]);
   const joint = new Joint(ref, a, b, [0.5, 0, 0], [-0.5, 0, 0], Infinity, Infinity);
   joint.rest = Float64Array.from(qr);
-  const sim = createGpuSim3D(device, 'Ground', {}, undefined, undefined, ref);
+  const sim = createGpuSim3D(device, 'Ground', {}, undefined, undefined, { spec: specFromSolver3D(ref, 'Ground'), looks: looksFromSolver(ref) });
   for (let k = 0; k < 30; k++) sim.step();
   await sim.sync();
   assert.equal(sim.stats().joints, 1);

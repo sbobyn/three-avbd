@@ -86,6 +86,10 @@ export class SdfCollisionAdapter {
     this.dropPairs(body);
     this.fields.set(body, new SdfBody(field)); this.explicit.add(body);
   }
+  /** The field attached to `body`, if one was (not the box a body without one collides as). */
+  fieldOf(body: Rigid): Field | undefined {
+    return this.explicit.has(body) ? this.fields.get(body)!.field : undefined;
+  }
   dispose(): void {
     for (const p of this.pairs) for (const force of p.forces.values()) force.destroy();
     this.pairs = []; this.fields.clear(); this.explicit.clear();

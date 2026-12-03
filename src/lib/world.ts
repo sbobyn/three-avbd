@@ -1,3 +1,4 @@
+import { checkWorldAnchorPolicy, checkWorldAnchorCoordinates, worldAnchorFloor, type WorldAnchorPolicy } from '../avbd3d/gpu/world-anchor-policy.ts';
 import type { SdfBroadphaseOptions } from '../avbd3d/gpu/sdf-broadphase.ts';
 import type { SdfCollisionBridge } from '../avbd3d/gpu/sdf-bridge.ts';
 // three-avbd's world: rigid boxes and spheres, and joints between them, simulated on the GPU by
@@ -9,6 +10,7 @@ import type { SdfCollisionBridge } from '../avbd3d/gpu/sdf-bridge.ts';
 import * as THREE from 'three/webgpu';
 import { releaseStorageAttribute } from './storage.ts';
 import { bodyFields, copyBodyPatch, observedField, assignBodyPatch, type BodyField, type BodyPatch } from './body-commands.ts';
+import { checkBodyMaterial, checkBodySize, checkDamping, checkDelta, checkDt, checkEffectiveDamping, checkEffectiveGravity, checkGravity, checkGravityScale, checkIterations, checkMaxSubsteps, checkRadius, checkSensor, type BodyDamping, type DampingOptions } from './world-validation.ts';
 import { deviceCapabilities, worldCapabilities, checkRequiredHulls, type WorldCapabilities } from './capabilities.ts';
 import { BodyReset } from '../avbd3d/gpu/body-reset.ts';
 import { BodyDisabledError, BodyLifecycleError, UnsupportedLifecycleError, checkEnabled, resetBodyPatch } from './lifecycle.ts';
@@ -22,8 +24,8 @@ import { convexHull, hull, type HullShape, sphere } from '../avbd3d/shapes.ts';
 import { BodyIds, RetiredBodies, assertOwner, sameReadStep, orderedEvents } from './identity.ts';
 import { BEGIN, ContactWatch } from './contacts.ts';
 import { addImpulse, noPush, Pusher, type Pushes } from './push.ts';
-import { type Ray, Raycaster } from './raycast.ts';
-import { resolveFixedStorage, StorageCapacityError, type FixedStoragePlan, type WorldStorageOptions } from './storage-budget.ts';
+import { type Ray, Raycaster } from '../avbd3d/gpu/raycast.ts';
+import { resolveFixedStorage, StorageCapacityError, type FixedStoragePlan, type WorldStorageOptions } from '../avbd3d/gpu/storage-budget.ts';
 import { AnalyticField, type Field } from '../avbd3d/ref/sdf/shapes.ts';
 import { snapshotSdfField } from '../avbd3d/gpu/sdf-snapshot.ts';
 import type { CollisionParams } from '../avbd3d/ref/sdf/manifold.ts';
@@ -91,6 +93,23 @@ export interface BodyOptions extends BodyState {
   collidesWith?: number;
   /** Report when it starts and stops touching other bodies (World.onContact). */
   reportContacts?: boolean;
+  /** Suppress collision response, retaining discrete contacts. Default false; reporting is independent. */
+  sensor?: boolean;
+  /**
+   * Multiplier of the world's gravity for this body (dimensionless). Default 1; 0: no gravity;
+   * negative: reversed. Finite as f32 within [-1000, 1000] (an API bound, not a stability claim),
+   * and its product with the world's gravity must be finite as f32. Fixed and kinematic bodies
+   * keep it but do not fall.
+   */
+  gravityScale?: number;
+  /**
+   * Velocity damping rates (1/s), each default 0: every step a dynamic body's incoming linear and
+   * angular velocities are multiplied by exp(-rate × dt) before the step predicts its motion.
+   * Phenomenological decay, not a drag or fluid model. Finite as f32 within [0, 1000] (an API
+   * bound, not a stability claim), and rate × dt must be finite as f32. Fixed and kinematic bodies
+   * keep it but are not damped.
+   */
+  damping?: DampingOptions;
 }
 
 export interface BoxOptions extends BodyOptions {
@@ -256,6 +275,8 @@ function rotate(q: ArrayLike<number>, v: ArrayLike<number>): Vec3 {
 }
 
 export interface ReadResult { step: number }
+/** A readback that landed: its step, and the first listener error its callbacks threw (if any). */
+interface ReadOutcome { step: number; listenerError?: { error: unknown } }
 
 /**
  * @internal A reservation of body slots (a BodyPool's): the indices it owns, which of them are
@@ -268,6 +289,11 @@ export interface Reservation {
   readonly live: Set<Body>;
   /** The solver hull it pins for its leases, or null. */
   readonly hull: HullShape | null;
+  /** Its template's gravity scale: World.gravity refuses a value its leases could not fall with. */
+  readonly gravityScale: number;
+  /** Its template's larger damping rate: World.dt refuses a step its leases could not decay over. */
+  readonly dampingRate: number;
+  readonly sensor: boolean;
   state: 'active' | 'disposed';
 }
 
@@ -297,6 +323,9 @@ export class Body {
   /** @internal The first step it's in. */
   addedAt = 0;
   private reports: boolean;
+  private senses: boolean;
+  private scale: number;
+  private dampingPair: BodyDamping;
   private groups: number;
   private mask: number;
   private isFixed: boolean;
@@ -331,6 +360,10 @@ export class Body {
     this.groups = options.group ?? 1;
     this.mask = options.collidesWith ?? 0xffffffff;
     this.reports = options.reportContacts ?? false;
+    this.senses = options.sensor ?? false;
+    this.scale = options.gravityScale ?? 1;
+    // A fresh frozen copy (World and BodyPool pass their own checked copies; nothing aliases it)
+    this.dampingPair = Object.freeze({ linear: options.damping?.linear ?? 0, angular: options.damping?.angular ?? 0 });
     this.state = {
       position: options.position ?? [0, 0, 0],
       rotation: options.rotation ?? [0, 0, 0, 1],
@@ -360,6 +393,45 @@ export class Body {
     this.groups = group;
     this.mask = collidesWith;
     this.world.refilter(this);
+  }
+  /** Authored configuration, effective on the next submitted detecting step. */
+  get sensor(): boolean { return this.senses; }
+  setSensor(sensor: boolean): void {
+    this.world.assertLive('Body.setSensor');
+    checkSensor(sensor, 'Body.setSensor');
+    if (sensor === this.senses) return;
+    if (this.alive) this.world.prepareSensor(sensor, this.shape === 'hull');
+    this.senses = sensor;
+    this.world.reaux(this);
+  }
+  /** Multiplier of the world's gravity for this body (BodyOptions.gravityScale). */
+  get gravityScale(): number {
+    return this.scale;
+  }
+  /**
+   * Scale the world's gravity for this body, from the next step (contacts and warm starts are
+   * kept). Throws RangeError, changing nothing, unless finite as f32 within [-1000, 1000] with a
+   * finite product with the world's gravity.
+   */
+  setGravityScale(scale: number): void {
+    this.world.assertLive('Body.setGravityScale');
+    this.world.checkGravityScale(scale, 'Body.setGravityScale');
+    this.scale = scale;
+    this.world.reaux(this);
+  }
+  /** Its damping rates (BodyOptions.damping), 1/s: a frozen pair, never the object it was given. */
+  get damping(): BodyDamping {
+    return this.dampingPair;
+  }
+  /**
+   * Set both damping rates, from the next step (contacts and warm starts are kept); allowed while
+   * disabled, kept by reset. Throws, changing nothing, unless both are given, each finite as f32
+   * within [0, 1000] 1/s with rate × dt finite as f32.
+   */
+  setDamping(damping: { linear: number; angular: number }): void {
+    this.world.assertLive('Body.setDamping');
+    this.dampingPair = this.world.checkDamping(damping, 'Body.setDamping', true);
+    this.world.reaux(this);
   }
   /** Whether it reports its contacts (World.onContact), from the next step. */
   get reportContacts(): boolean {
@@ -411,6 +483,7 @@ export class Body {
     if (!this.isFixed) return this.set({ position, rotation });
     if (!this.enabled) throw new BodyDisabledError();
     const patch = copyBodyPatch({ position, rotation });
+    this.world.validateWorldAnchorBody(this, patch);
     this.world.move(this, patch.position as Vec3, patch.rotation as Quat | undefined);
   }
 
@@ -422,6 +495,7 @@ export class Body {
     this.world.assertLive('Body.setFixed');
     if (fixed === this.isFixed) return;
     if (!this.alive) return;
+    this.world.validateWorldAnchorBody(this, {}, fixed);
     this.isFixed = fixed;
     this.world.write(this, { velocity: [0, 0, 0], angularVelocity: [0, 0, 0] }, true);
   }
@@ -463,6 +537,60 @@ export class Body {
     this.isAlive = false;
     this.world.removeBody(this);
   }
+}
+
+/** A hard ball joint between an explicit world point and an explicit body-local point. */
+export interface WorldJointOptions {
+  anchorWorld: Vec3;
+  anchorBody?: Vec3;
+  /** Explicit current-error/inertial floor; legacy remains the default. Immutable per handle. */
+  policy?: WorldAnchorPolicy;
+}
+
+function worldAnchor(value: Vec3, what: string): Vec3 {
+  if (value == null || value.length !== 3) throw new TypeError(`${what}: anchor must have three finite f32 numbers`);
+  const copy: Vec3 = [value[0], value[1], value[2]];
+  if (!copy.every(x => typeof x === 'number' && Number.isFinite(Math.fround(x)))) throw new TypeError(`${what}: anchor must have three finite f32 numbers`);
+  return copy;
+}
+
+/** Nonbreaking world-point ball joint. Anchor getters report authored commands, not GPU observations. */
+export class WorldJoint {
+  readonly type = 'ball';
+  private readonly selectedPolicy: WorldAnchorPolicy;
+  readonly world: World;
+  readonly body: Body;
+  /** @internal Solver slot, owned by this handle alone. */
+  slot = -1;
+  private removed = false;
+  private target: Vec3;
+  private readonly local: Vec3;
+
+  /** @internal Made by World.addWorldJoint. */
+  constructor(world: World, body: Body, anchorWorld: Vec3, anchorBody: Vec3, policy: WorldAnchorPolicy = 'legacy') {
+    this.world = world;
+    this.body = body;
+    this.selectedPolicy = policy;
+    this.target = [...anchorWorld];
+    this.local = [...anchorBody];
+  }
+  get policy(): WorldAnchorPolicy { return this.selectedPolicy; }
+  get anchorWorld(): Vec3 { return [...this.target]; }
+  get anchorBody(): Vec3 { return [...this.local]; }
+  get holding(): boolean { return this.world.holdsWorldJoint(this); }
+  get suspended(): boolean { return this.holding && !this.body.enabled; }
+
+  /** Queue a target teleport; this can inject energy and supplies no target velocity. */
+  setWorldAnchor(point: Vec3): void { this.world.retargetWorldJoint(this, point); }
+  remove(): void {
+    if (this.removed) return;
+    this.world.assertLive('WorldJoint.remove');
+    this.world.removeWorldJoint(this);
+  }
+  /** @internal Command bookkeeping, never a GPU observation. */
+  setTarget(point: Vec3): void { this.target = point; }
+  /** @internal Owner cleanup can run after device loss without public liveness checks. */
+  markRemoved(): void { this.removed = true; }
 }
 
 /** What World makes a Joint from: a joint's options (with its rest turn worked out), or a spring's. */
@@ -605,8 +733,14 @@ export class World {
   /** The bodies' buffer as a Three.js attribute (with a renderer): what BodyMesh draws from. */
   readonly bodyAttribute: THREE.StorageInstancedBufferAttribute | null;
   readonly maxBodies: number;
-  /** The most fixed steps `update` runs in one call (time owed past them is dropped: no spiral). */
-  maxSubsteps = 4;
+  private substeps = 4;
+  /** The most fixed steps `update` runs in one call (time owed past them is dropped: no spiral). A positive integer. */
+  get maxSubsteps(): number {
+    return this.substeps;
+  }
+  set maxSubsteps(n: number) {
+    this.substeps = checkMaxSubsteps(n);
+  }
   /** Keep a readback going every this many steps (0: only on request, World.read). */
   readbackEvery = 0;
 
@@ -632,6 +766,9 @@ export class World {
   private readonly lifecycleDirty = new Set<Body>();
   private readonly coldBodies = new Set<Body>();
   private pendingJoints: Joint[] = [];
+  private pendingWorldJoints: WorldJoint[] = [];
+  private readonly worldJoints = new Set<WorldJoint>();
+  private readonly worldRetargets = new Map<WorldJoint, Vec3>();
   private readonly joints = new Set<Joint>();
   /** Joints placed in the solver so far (Joint.placed). */
   private placements = 0;
@@ -657,6 +794,8 @@ export class World {
   private readonly contactOptions: { pairs: number; events: number };
   /** Bodies whose collision groups go to the GPU at the next step (every new body, so a reused slot's are reset). */
   private readonly refilters = new Set<number>();
+  /** Slots whose aux record (gravity scale, damping) goes to the GPU next flush: their occupant's, or the default. */
+  private readonly reauxes = new Set<number>();
   /** Fixed bodies moved (moveTo) since the last step, and those still sliding there (steps left). */
   private readonly moves = new Set<Body>();
   private readonly sliding = new Map<Body, number>();
@@ -675,7 +814,10 @@ export class World {
   private writes = 0;
   private steps = 0;
   private owed = 0;
-  private reading: Promise<ReadResult> | null = null;
+  private dropped = 0;
+  private reading: Promise<ReadOutcome> | null = null;
+  /** What read() callers of the read in flight are given: its outcome, a listener error rejecting. */
+  private readingResult: Promise<ReadResult> | null = null;
   /** What the read in flight holds: every body (null) or these slots, as of this write count. */
   private readingSlots: Set<number> | null = null;
   private readingWrites = 0;
@@ -737,13 +879,22 @@ export class World {
 
   static async create(options: WorldOptions): Promise<World> {
     if (!Number.isSafeInteger(options.maxBodies) || options.maxBodies <= 0) throw new Error('World.create: maxBodies must be a positive safe integer');
+    // Checked before the renderer, the device or any allocation is touched
+    if (options.dt !== undefined) checkDt(options.dt, 'World.create: dt');
+    if (options.iterations !== undefined) checkIterations(options.iterations, 'World.create: iterations');
+    if (options.gravity !== undefined) checkGravity(options.gravity, 'World.create: gravity');
     const growth = options.storage?.growth ?? 'adaptive';
     if (growth !== 'adaptive' && growth !== 'fixed') throw new Error(`World.create: storage.growth must be 'adaptive' or 'fixed', not ${String(growth)}`);
     // Checked against the device's negotiated limits before any attribute or buffer is made
     const plan = (device: GPUDevice) => options.storage?.growth === 'fixed' ? resolveFixedStorage(options, options.storage, device.limits) : null;
     if (options.renderer) {
       const renderer = options.renderer;
-      await renderer.init();
+      try {
+        await renderer.init();
+      } catch (cause) {
+        const detail = cause instanceof Error ? cause.message : String(cause);
+        throw new Error(`World.create: renderer initialization failed: ${detail}. Check hardware WebGPU availability and use localhost or HTTPS. The caller retains renderer ownership.`, { cause });
+      }
       const backend = renderer.backend as unknown as {
         device?: GPUDevice;
         createStorageAttribute(attribute: THREE.BufferAttribute): void;
@@ -777,7 +928,7 @@ export class World {
    * Advanced custom backends have unknown shape support. */
   get capabilities(): Readonly<WorldCapabilities> {
     const backend = this.solver.activeCollisionBackend;
-    return worldCapabilities(deviceCapabilities(this.device), backend ? backend === this.sdfBridge ? 'sdf' : 'custom' : 'standard', this.solver.hulls, this.solver.customShaders, this.fixed !== null && !this.destroyed && !this.gpuError);
+    return worldCapabilities(deviceCapabilities(this.device), backend ? backend === this.sdfBridge ? 'sdf' : 'custom' : 'standard', this.solver.hulls, this.solver.customShaders, this.fixed !== null && !this.destroyed && !this.gpuError, this.solver.supportsBodyAux, this.solver.supportsNativeSensors);
   }
 
   /** The resolved storage plan: every fixed capacity and buffer size, or adaptive growth. */
@@ -792,8 +943,11 @@ export class World {
     const { up, gravity } = this.solver.params;
     return [up[0] * gravity, up[1] * gravity, up[2] * gravity];
   }
-  set gravity(g: Vec3) {
+  set gravity(value: Vec3) {
+    const g = checkGravity(value);
     const size = Math.hypot(g[0], g[1], g[2]);
+    // Every body's (and pooled template's) gravity stays finite as f32, or nothing changes
+    checkEffectiveGravity(-size, this.maxGravityScale(), 'World.gravity');
     const p = this.solver.params;
     p.gravity = -size;
     if (size > 0) p.up = [-g[0] / size, -g[1] / size, -g[2] / size];
@@ -802,13 +956,17 @@ export class World {
     return this.solver.params.dt;
   }
   set dt(dt: number) {
+    checkDt(dt);
+    // Every damped body's (and pooled template's) decay exponent stays finite as f32, or nothing changes
+    checkEffectiveDamping(this.maxDampingRate(), dt, 'World.dt');
+    for (const j of [...this.worldJoints, ...this.pendingWorldJoints]) if (j.policy === 'inertial-hard') this.validateWorldAnchor(j.body, j.anchorWorld, j.anchorBody, dt);
     this.solver.params.dt = dt;
   }
   get iterations(): number {
     return this.solver.params.iterations;
   }
   set iterations(n: number) {
-    this.solver.params.iterations = n;
+    this.solver.params.iterations = checkIterations(n);
   }
 
   /** Experimental spatial SDF collisions. Unassigned boxes/spheres
@@ -818,6 +976,7 @@ export class World {
    */
   async enableSdfCollisions(bindings: readonly SdfBodyBinding[] = [], params: Partial<CollisionParams> = {}, broadphase: SdfBroadphaseOptions = {}): Promise<void> {
     if(this.destroyed || this.sdfState!=='off') throw new Error('SDF collisions already enabled/preparing, or World destroyed');
+    if (this.pendingWorldJoints.length || this.worldJoints.size) throw new Error('Remove world joints before enabling SDF collisions');
     if(this.fixed) throw new Error("SDF collisions need an adaptive-storage World: this one has storage.growth 'fixed'");
     this.solver.assertBackendSwitchAllowed();
     await this.installSdfCollisions(bindings,params,broadphase);
@@ -944,7 +1103,7 @@ export class World {
 
   /** Add a sphere; null when the world is full (maxBodies). */
   addSphere(options: SphereOptions): Body | null {
-    const d = 2 * options.radius;
+    const d = checkRadius(options.radius, 'addSphere');
     return this.add('sphere', [d, d, d], options);
   }
 
@@ -956,9 +1115,10 @@ export class World {
     this.assertLive('addHull');
     const shape = options.shape ?? (options.points ? convexHull(options.points) : null);
     if (!shape) throw new Error('addHull: no hull (pass a shape, or points that aren\'t flat or all in one place)');
-    // The points' frame placed as asked; the body at the centre of mass, on the principal axes
-    const q = options.rotation ?? [0, 0, 0, 1];
-    const p = options.position ?? [0, 0, 0];
+    // The points' frame placed as asked (checked first); the body at the centre of mass, on the principal axes
+    const pose = copyBodyPatch({ position: options.position, rotation: options.rotation });
+    const q = pose.rotation ?? [0, 0, 0, 1];
+    const p = pose.position ?? [0, 0, 0];
     const c = rotate(q, shape.center);
     const position: Vec3 = [p[0] + c[0], p[1] + c[1], p[2] + c[2]];
     const rotation = multiply(q, shape.rotation);
@@ -975,22 +1135,88 @@ export class World {
   /** @internal */
   allocateBodyId(): number { return this.bodyIds.allocate(); }
 
+  /** @internal A gravity scale a body of this World may take now (before any change). */
+  checkGravityScale(scale: unknown, what: string): number {
+    checkGravityScale(scale, what);
+    checkEffectiveGravity(this.solver.params.gravity, scale as number, what);
+    return scale as number;
+  }
+
+  /** @internal A damping pair a body of this World may take now (checked and copied, before any change). */
+  checkDamping(value: unknown, what: string, full = false): BodyDamping {
+    const pair = checkDamping(value, what, full);
+    checkEffectiveDamping(Math.max(pair.linear, pair.angular), this.solver.params.dt, what);
+    return pair;
+  }
+
+  /** The largest damping rate a live body or an active pool's template has (0 at least: the default). */
+  private maxDampingRate(): number {
+    let most = 0;
+    for (const body of this.slots) if (body?.alive) most = Math.max(most, body.damping.linear, body.damping.angular);
+    for (const reservation of this.reservations) if (reservation.state === 'active') most = Math.max(most, reservation.dampingRate);
+    return most;
+  }
+
+  /** The largest |gravity scale| a live body or an active pool's template has (1 at least: the default). */
+  private maxGravityScale(): number {
+    let most = 1;
+    for (const body of this.slots) if (body?.alive) most = Math.max(most, Math.abs(body.gravityScale));
+    for (const reservation of this.reservations) if (reservation.state === 'active') most = Math.max(most, Math.abs(reservation.gravityScale));
+    return most;
+  }
+
+  /** @internal Validate authored and uploaded shapes before accepting sensor intent; never flush. */
+  prepareSensor(sensor: boolean, hull: boolean): void {
+    const active = this.solver.nativeSensorsActive;
+    if (sensor) {
+      if (this.sdfState !== 'off' || !this.solver.supportsNativeSensors) throw new Error('Sensors require built-in standard collisions, outside SDF preparation');
+      if (!this.solver.hulls && (hull || this.slots.some(b => b?.alive && b.shape === 'hull') || [...this.reservations].some(r => r.state === 'active' && r.hull))) {
+        throw new Error('Sensors cannot mix with fallback hulls');
+      }
+      // Uploaded removed unsupported shapes may still need explicit normal parking/flush.
+      try {
+        this.solver.ensureNativeSensors();
+      } catch (error) {
+        if (error instanceof Error && error.message === 'Native sensors require standard boxes, spheres or native hulls') {
+          throw new Error('Sensors require standard boxes, spheres or native hulls; removed unsupported uploaded slots need an explicit normal flushCommands() before activation', { cause: error });
+        }
+        throw error;
+      }
+    } else if (active && hull && !this.solver.hulls) throw new Error('Native sensors cannot mix with fallback hulls');
+  }
+
   private add(shape: 'box' | 'sphere' | 'hull', size: Vec3, options: BodyOptions, hullShape: HullShape | null = null): Body | null {
     this.assertMutableTopology();
     if (options.enabled !== undefined) checkEnabled(options.enabled);
     if (options.enabled === false) this.assertLifecycle();
-    const initial: BodyPatch = {};
-    for (const field of bodyFields) if (options[field]) initial[field] = [...options[field]!];
-    options = { ...options, ...initial } as BodyOptions;
+    // Everything checked (and copied) before a slot, an ID or a hull pin is taken
+    const what = shape === 'box' ? 'addBox' : shape === 'sphere' ? 'addSphere' : 'addHull';
+    size = checkBodySize(size, what);
+    checkBodyMaterial(options, what);
+    if (options.gravityScale !== undefined) this.checkGravityScale(options.gravityScale, what);
+    const damping = this.checkDamping(options.damping, what);
+    const sensor = checkSensor(options.sensor, what, true);
+    const properties = options.massProperties;
+    let massProperties: BodyOptions['massProperties'];
+    if (properties) {
+      const { mass, moments } = properties;
+      if (!Array.isArray(moments) || moments.length !== 3 || ![mass, ...moments].every(v => Math.fround(v) > 0 && Number.isFinite(Math.fround(v)))) throw new Error('Mass and principal moments must be finite and positive');
+      massProperties = { mass, moments: [...moments] as Vec3 };
+    }
+    options = { ...options, ...copyBodyPatch(options), damping, sensor, massProperties } as BodyOptions;
     // A removed body's slot first, else the next one past the end (past any reserved tail)
     const index = this.free.length ? this.free[this.free.length - 1] : this.solver.bodyCount + this.appends.length;
     if (index >= this.maxBodies) return null;
+    if (this.bodyIds.remaining < 1) throw new Error('Body lifetime IDs exhausted');
+    // Obtain the solver's exact capacity error before activating sensor resources.
+    if (this.fixed && hullShape && this.solver.hulls && !this.solver.canPinHull(hullShape)) this.solver.pinHull(hullShape);
+    this.prepareSensor(sensor, shape === 'hull');
     // Fixed storage: the hull's room is taken now (or refused) rather than at the next flush
     const pin = this.fixed && hullShape && this.solver.hulls ? hullShape : null;
     if (pin) this.solver.pinHull(pin);
     let body: Body;
     try {
-      body = new Body(this, index, shape, [size[0], size[1], size[2]], options, hullShape);
+      body = new Body(this, index, shape, size, options, hullShape);
     } catch (error) {
       if (pin) this.solver.unpinHull(pin);
       throw error;
@@ -1014,6 +1240,7 @@ export class World {
     // in place; appending twice would shift GPU body IDs.
     this.stage(index, body);
     this.refilters.add(index);
+    this.reauxes.add(index);
     if (!body.enabledState) this.lifecycleDirty.add(body);
     if(this.sdfBridge)this.sdfDirty=true;
     this.liveVersion++;
@@ -1037,16 +1264,21 @@ export class World {
    * @internal Reserve `capacity` slots (free holes first, then the tail) and pin `hull`, all or
    * nothing, before any body or ID exists. Ordinary adds never take reserved slots.
    */
-  reserveBodies(capacity: number, hull: HullShape | null): Reservation | ReserveFailure {
+  reserveBodies(capacity: number, hull: HullShape | null, gravityScale = 1, dampingRate = 0, sensor = false): Reservation | ReserveFailure {
     this.assertLive('BodyPool.create');
+    checkSensor(sensor, 'BodyPool.create');
+    this.checkGravityScale(gravityScale, 'BodyPool.create');
+    this.checkDamping({ linear: dampingRate }, 'BodyPool.create');
     if (!this.fixed) return 'fixed-storage-required';
     if (this.sdfState !== 'off' || this.solver.activeCollisionBackend || this.solver.customShaders) return 'unsupported-backend';
     if (hull && !this.solver.hulls) return 'resource-limit';
     // Hull room held by removed bodies' records is freed when their parking writes are flushed
-    if (hull && !this.solver.canPinHull(hull)) this.flush();
+    if (!sensor && !this.solver.nativeSensorsActive && hull && !this.solver.canPinHull(hull)) this.flush();
     const tail = this.maxBodies - (this.solver.bodyCount + this.appends.length);
     if (this.free.length + tail < capacity) return 'capacity';
     if (hull && !this.solver.canPinHull(hull)) return 'resource-limit';
+    if (sensor && !this.solver.supportsNativeSensors) return 'unsupported-backend';
+    this.prepareSensor(sensor, hull !== null);
     if (hull) this.solver.pinHull(hull);
     const indices: number[] = [];
     while (indices.length < capacity && this.free.length) indices.push(this.free.pop()!);
@@ -1054,13 +1286,14 @@ export class World {
       indices.push(this.solver.bodyCount + this.appends.length);
       this.appends.push(null);
     }
-    const reservation: Reservation = { capacity, indices: Object.freeze(indices), vacant: [...indices].reverse(), live: new Set(), hull, state: 'active' };
+    const reservation: Reservation = { capacity, indices: Object.freeze(indices), vacant: [...indices].reverse(), live: new Set(), hull, gravityScale, dampingRate, sensor, state: 'active' };
     for (const index of indices) {
       this.owners[index] = reservation;
       // A hole's parking write (if any) becomes the vacant record
       this.stage(index, null);
       this.vacancies.add(index);
       this.rewatches.add(index);
+      this.reauxes.add(index);
     }
     this.reservations.add(reservation);
     return reservation;
@@ -1093,8 +1326,13 @@ export class World {
     if (reservation.state !== 'active' || this.destroyed || this.gpuError) return 'disposed';
     if (!reservation.vacant.length) return 'capacity';
     if (this.bodyIds.remaining < 1) return 'id-exhausted';
+    // (World.gravity keeps the reservation's template scale valid; checked again before an ID is taken)
+    if (options.gravityScale !== undefined) this.checkGravityScale(options.gravityScale, 'BodyPool.tryAcquire');
+    const damping = this.checkDamping(options.damping, 'BodyPool.tryAcquire');
+    const sensor = checkSensor(options.sensor, 'BodyPool.tryAcquire', true);
+    this.prepareSensor(sensor, shape === 'hull');
     const index = reservation.vacant[reservation.vacant.length - 1];
-    const body = new Body(this, index, shape, [size[0], size[1], size[2]], { ...options, enabled: true }, publicHull);
+    const body = new Body(this, index, shape, [size[0], size[1], size[2]], { ...options, damping, sensor, enabled: true }, publicHull);
     reservation.vacant.pop();
     body.solverHull = reservation.hull ?? publicHull;
     body.owner = reservation;
@@ -1111,6 +1349,9 @@ export class World {
     if (reservation.state !== 'active') return;
     const usable = !this.destroyed && !this.gpuError;
     if (usable) for (const body of [...reservation.live]) body.remove();
+    else for (const joint of [...this.worldJoints, ...this.pendingWorldJoints]) {
+      if (reservation.live.has(joint.body)) this.removeWorldJoint(joint);
+    }
     reservation.state = 'disposed';
     reservation.live.clear();
     reservation.vacant.length = 0;
@@ -1155,6 +1396,7 @@ export class World {
     checkEnabled(enabled);
     this.assertLifecycle(body);
     if (body.enabledState === enabled) return;
+    this.validateWorldAnchorBody(body);
     body.enabledState = enabled;
     body.written = ++this.writes;
     this.coldBodies.add(body);
@@ -1187,6 +1429,7 @@ export class World {
   write(body: Body, patch: BodyPatch, fixed = false): void {
     assertOwner(this, body);
     if (!body.alive) return;
+    this.validateWorldAnchorBody(body, patch);
     if (this.sliding.has(body)) patch = { velocity: [0, 0, 0], angularVelocity: [0, 0, 0], ...patch };
     this.moves.delete(body);
     this.sliding.delete(body);
@@ -1209,6 +1452,7 @@ export class World {
     this.lifecycleDirty.delete(body);
     this.coldBodies.delete(body);
     for (const j of [...this.joints, ...this.pendingJoints]) if (j.a === body || j.b === body) j.remove();
+    for (const j of [...this.worldJoints, ...this.pendingWorldJoints]) if (j.body === body) this.removeWorldJoint(j);
     this.patches.delete(body);
     this.moves.delete(body);
     this.sliding.delete(body);
@@ -1219,6 +1463,8 @@ export class World {
     this.retiredBodies.retire(body, this.steps);
     this.reporting.delete(body);
     this.rewatches.add(body.index);
+    // The slot's aux record back to the default (or the next occupant's, if it is reused first)
+    this.reauxes.add(body.index);
     const pin = this.hullPins.get(body);
     // Its record keeps the solver's reference until the parking write below is flushed
     if (pin) { this.hullPins.delete(body); this.solver.unpinHull(pin); }
@@ -1300,6 +1546,70 @@ export class World {
     return spring;
   }
 
+  /** Hard ball joint to an authored world point. Built-in standard backend only; no body is allocated. */
+  addWorldJoint(body: Body, options: WorldJointOptions): WorldJoint {
+    this.assertWorldJointBody(body, 'addWorldJoint');
+    if (options === null || typeof options !== 'object' || Array.isArray(options)) throw new TypeError('addWorldJoint: options must be an object');
+    for (let object: object | null = options; object && object !== Object.prototype; object = Object.getPrototypeOf(object)) {
+      for (const key of Reflect.ownKeys(object)) if (key !== 'anchorWorld' && key !== 'anchorBody' && key !== 'policy') throw new TypeError(`addWorldJoint: unsupported option ${String(key)}`);
+    }
+    const policy = options.policy === undefined ? 'legacy' : options.policy;
+    checkWorldAnchorPolicy(policy);
+    if (policy === 'inertial-hard' && !this.solver.supportsNativeSensors) throw new Error('World-anchor policy requires built-in standard shaders');
+    const target = worldAnchor(options.anchorWorld, 'addWorldJoint.anchorWorld');
+    const local = worldAnchor(options.anchorBody === undefined ? [0, 0, 0] : options.anchorBody, 'addWorldJoint.anchorBody');
+    const size = body.size;
+    if (!Number.isFinite(Math.fround(size[0] ** 2 + size[1] ** 2 + size[2] ** 2))) throw new RangeError('addWorldJoint: torque arm must be finite as f32');
+    if (policy === 'inertial-hard') this.validateWorldAnchor(body, target, local);
+    this.checkJointRoom();
+    const joint = new WorldJoint(this, body, target, local, policy);
+    this.pendingWorldJoints.push(joint);
+    return joint;
+  }
+
+  private validateWorldAnchor(body: Body, target: Vec3, local: Vec3, dt = this.dt, fixed = body.fixed, patch: BodyPatch = {}): void {
+    checkWorldAnchorCoordinates(patch.position ?? body.state.position, target, local);
+    const r = this.rigid(body, fixed);
+    worldAnchorFloor({ mass: r.mass, moments: r.moment }, dt, local);
+  }
+
+  /** @internal Validate the whole proposed transition before changing CPU intent or queues. */
+  validateWorldAnchorBody(body: Body, patch: BodyPatch = {}, fixed = body.fixed): void {
+    for (const j of [...this.worldJoints, ...this.pendingWorldJoints]) if (j.body === body && j.policy === 'inertial-hard') {
+      this.validateWorldAnchor(body, j.anchorWorld, j.anchorBody, this.dt, fixed, patch);
+    }
+  }
+
+  private assertWorldJointBody(body: Body, what: string): void {
+    this.assertLive(what);
+    if (!(body instanceof Body) || body.world !== this || !body.alive || this.slots[body.index] !== body) throw new Error(`${what}: body must be a live body owned by this World`);
+    if (this.sdfState !== 'off' || this.solver.activeCollisionBackend || this.solver.customShaders) throw new Error(`${what}: world joints require built-in standard shaders, outside SDF preparation`);
+  }
+
+  /** @internal Registration includes queued handles, but never survives World destruction. */
+  holdsWorldJoint(joint: WorldJoint): boolean {
+    return !this.destroyed && (this.worldJoints.has(joint) || this.pendingWorldJoints.includes(joint));
+  }
+
+  /** @internal Validate before changing either command intent or the queue. */
+  retargetWorldJoint(joint: WorldJoint, point: Vec3): void {
+    this.assertWorldJointBody(joint.body, 'WorldJoint.setWorldAnchor');
+    if (!this.holdsWorldJoint(joint)) throw new Error('WorldJoint was removed');
+    const copy = worldAnchor(point, 'WorldJoint.setWorldAnchor');
+    if (joint.policy === 'inertial-hard') this.validateWorldAnchor(joint.body, copy, joint.anchorBody);
+    joint.setTarget(copy);
+    if (joint.slot >= 0) this.worldRetargets.set(joint, copy);
+  }
+
+  /** @internal Cancel by handle before a slot can be reused; safe during owner teardown. */
+  removeWorldJoint(joint: WorldJoint): void {
+    this.pendingWorldJoints = this.pendingWorldJoints.filter(j => j !== joint);
+    this.worldRetargets.delete(joint);
+    const placed = this.worldJoints.delete(joint);
+    joint.markRemoved();
+    if (placed && !this.destroyed && !this.gpuError) this.solver.releaseJoints([joint.slot]);
+  }
+
   /** Warn about how joints are set up, once per world however many joints are (a scene adds hundreds). */
   private warnOnce(kind: string, message: string): void {
     if (this.warned.has(kind)) return;
@@ -1309,7 +1619,7 @@ export class World {
 
   /** Fixed storage: a joint slot for one more joint, counting those placed and those queued. */
   private checkJointRoom(): void {
-    const used = this.pendingJoints.length + this.joints.size;
+    const used = this.pendingJoints.length + this.joints.size + this.pendingWorldJoints.length + this.worldJoints.size;
     if (this.fixed && used >= this.fixed.joints) throw new StorageCapacityError('joints', used + 1, this.fixed.joints);
   }
 
@@ -1376,10 +1686,21 @@ export class World {
     return this.steps;
   }
 
+  /**
+   * Cumulative seconds `update` discarded because more than maxSubsteps steps were owed (the at most
+   * one dt carried to the next update is not counted, nor is simulated time). Counts only the time
+   * passed to `update`: time an app clamps or never delivers (a hidden tab) is invisible here. CPU
+   * accounting, not GPU time. Past ~1.8e308 total it reads Infinity.
+   */
+  get droppedTime(): number {
+    return this.dropped;
+  }
+
   /** Run the fixed steps `seconds` of time owes (at most maxSubsteps). Returns how many ran. */
   update(seconds: number): number {
     this.assertLive('update');
-    this.owed += Math.max(0, seconds);
+    // Non-finite time throws before it reaches the accumulator (NaN would stop time for good)
+    this.owed += checkDelta(seconds);
     // How many steps this call runs: fixed bodies moved with moveTo slide over all of them
     this.stepsThisUpdate = Math.max(1, Math.min(this.maxSubsteps, Math.floor(this.owed / this.dt)));
     let n = 0;
@@ -1390,7 +1711,9 @@ export class World {
     }
     this.stepsThisUpdate = 1;
     // Behind by more than maxSubsteps allow: let the rest go rather than fall further behind
-    this.owed = Math.min(this.owed, this.dt);
+    const carried = Math.min(this.owed, this.dt);
+    this.dropped += this.owed - carried;
+    this.owed = carried;
     return n;
   }
 
@@ -1440,7 +1763,10 @@ export class World {
       void settled.finally(()=>{this.adapting=false;});
     }
     if (this.readbackEvery > 0 && this.steps % this.readbackEvery === 0 && !this.reading) {
-      void this.read(this.tracked ?? undefined).catch((error) => {
+      // A listener's error is the application's, not the GPU's: reported, and the world goes on
+      void this.beginRead(this.tracked ?? undefined).then((outcome) => {
+        if (outcome.listenerError) console.error('three-avbd: an onContact/onBreak listener threw during an automatic readback (the readback completed):', outcome.listenerError.error);
+      }, (error) => {
         if (!this.destroyed) this.gpuError ??= error instanceof Error ? error : new Error(String(error));
       });
     }
@@ -1497,6 +1823,12 @@ export class World {
     if (body.alive) this.refilters.add(body.index);
   }
 
+  /** @internal Body.setGravityScale and Body.setDamping. */
+  reaux(body: Body): void {
+    assertOwner(this, body);
+    if (body.alive) this.reauxes.add(body.index);
+  }
+
   /** @internal Body.clearForces. */
   clearForces(body: Body): void {
     assertOwner(this, body);
@@ -1527,6 +1859,7 @@ export class World {
   flushCommands(): void { this.assertLive('flushCommands'); this.flush(); }
 
   private flush(): void {
+    for (const j of [...this.worldJoints, ...this.pendingWorldJoints]) if (j.policy === 'inertial-hard') this.validateWorldAnchor(j.body, j.anchorWorld, j.anchorBody);
     const full = [...this.appends, ...this.rewrites.values()].filter((b): b is Body => b !== null);
     if (this.appends.length) {
       const count = this.solver.bodyCount;
@@ -1542,6 +1875,7 @@ export class World {
       );
       this.rewrites.clear();
     }
+    for (const body of full) this.reauxes.add(body.index);
     // Full writes intentionally reset solver metadata; restore this life's desired flags below.
     for (const body of full) if (body.alive && (!body.enabledState || this.coldBodies.has(body))) this.lifecycleDirty.add(body);
     const resetting = [...this.resets].filter(body => body.alive);
@@ -1591,6 +1925,19 @@ export class World {
       );
       this.refilters.clear();
     }
+    if (this.reauxes.size) {
+      // A slot's occupant's scale and damping, or the defaults for a vacant or parked slot (no previous value leaks)
+      const list = [...this.reauxes].sort((x, y) => x - y);
+      const occupant = (index: number) => { const b = this.slots[index]; return b?.alive ? b : null; };
+      this.solver.setBodyAux(
+        list,
+        list.map(index => occupant(index)?.gravityScale ?? 1),
+        list.map(index => occupant(index)?.damping.linear ?? 0),
+        list.map(index => occupant(index)?.damping.angular ?? 0),
+      );
+      if (this.solver.nativeSensorsActive) this.solver.setNativeSensorFlags(list, list.map(index => occupant(index)?.sensor ?? false));
+      this.reauxes.clear();
+    }
     if (this.pendingJoints.length) {
       // Off the queue first, so that if the solver throws (addJoint checks what the solver would
       // refuse, so this is the solver's own failure) nothing is left queued to throw at every flush
@@ -1631,6 +1978,22 @@ export class World {
         for (const j of pending) if (j.slot < 0) j.remove();
       }
     }
+    if (this.pendingWorldJoints.length) {
+      const pending = this.pendingWorldJoints;
+      this.pendingWorldJoints = [];
+      try {
+        for (const joint of pending) {
+          joint.slot = this.solver.appendWorldJoint(joint.body.index, joint.anchorWorld, joint.anchorBody, joint.policy);
+          this.worldJoints.add(joint);
+        }
+      } finally {
+        for (const joint of pending) if (joint.slot < 0) this.removeWorldJoint(joint);
+      }
+    }
+    for (const [joint, point] of this.worldRetargets) {
+      if (this.worldJoints.has(joint)) this.solver.setWorldAnchor(joint.slot, point);
+    }
+    this.worldRetargets.clear();
   }
 
   /**
@@ -1667,16 +2030,16 @@ export class World {
   }
 
   /** A body as the solver takes it (built in a scratch reference solver, then let go). */
-  private rigid(body: Body): Rigid {
+  private rigid(body: Body, fixed = body.fixed): Rigid {
     const parked = !body.alive;
-    const density = body.fixed || parked ? 0 : body.density;
+    const density = fixed || parked ? 0 : body.density;
     const { position, rotation, velocity, angularVelocity } = body.state;
     const r =
       parked ? new Rigid(this.scratch, [0.1, 0.1, 0.1], 0, 0, position)
       : body.shape === 'sphere' ? sphere(this.scratch, body.size[0] / 2, density, body.friction, position, velocity)
       : body.solverHull ? hull(this.scratch, body.solverHull, density, body.friction, position, rotation, velocity)
       : new Rigid(this.scratch, body.size, density, body.friction, position, velocity);
-    if (!parked && !body.fixed && body.massProperties) {
+    if (!parked && !fixed && body.massProperties) {
       r.mass = body.massProperties.mass; r.moment.set(body.massProperties.moments);
     }
     r.positionAng.set(normalised(rotation));
@@ -1737,6 +2100,23 @@ export class World {
    * Rejects once the world is destroyed, also for a read in flight when it is.
    */
   read(bodies?: Body[]): Promise<ReadResult> {
+    const outcome = this.beginRead(bodies);
+    // Callers sharing the read in flight share one promise (as they always have)
+    if (outcome === this.reading && this.readingResult) return this.readingResult;
+    const result = outcome.then((landed) => {
+      if (landed.listenerError) throw landed.listenerError.error;
+      return { step: landed.step };
+    });
+    if (outcome === this.reading) this.readingResult = result;
+    return result;
+  }
+
+  /**
+   * The readback behind read and readbackEvery. GPU and destroy failures reject; a listener that
+   * throws doesn't: every listener still gets every event, the bookkeeping finishes, and the first
+   * listener error is returned (later ones in the same batch go to console.error).
+   */
+  private beginRead(bodies?: Body[]): Promise<ReadOutcome> {
     for (const body of bodies ?? []) assertOwner(this, body);
     bodies = bodies?.slice();
     if (this.destroyed) return Promise.reject(new Error('World destroyed: read after destroy()'));
@@ -1744,7 +2124,7 @@ export class World {
     if (this.reading) {
       if (this.readCovers(bodies)) return this.reading;
       // The read in flight does not hold these bodies (or holds them as they were before a write)
-      return this.reading.catch(() => undefined).then(() => this.read(bodies));
+      return this.reading.catch(() => undefined).then(() => this.beginRead(bodies));
     }
     this.flush();
     const writes = this.writes;
@@ -1773,6 +2153,17 @@ export class World {
       }
       // Destroyed meanwhile: nothing more is applied (the joints' buffers are gone)
       if (this.destroyed) throw new Error('World destroyed: read in flight at destroy()');
+      // Listeners as subscribed when the callbacks begin; a callback (un)subscribing changes the next batch
+      const breakListeners = [...this.breakListeners], contactListeners = [...this.contactListeners];
+      let listenerError: { error: unknown } | undefined;
+      const call = <T>(listener: (value: T) => void, value: T) => {
+        try {
+          listener(value);
+        } catch (error) {
+          if (listenerError) console.error('three-avbd: another onContact/onBreak listener threw in the same readback:', error);
+          else listenerError = { error };
+        }
+      };
       const contacts = before && now ? { events: [...before.events, ...now.events], dropped: before.dropped + now.dropped, full: before.full || now.full } : (now ?? before);
       if (contacts?.full) {
         this.contactOverflows++;
@@ -1796,7 +2187,7 @@ export class World {
             j.markBroken();
           }
           this.solver.releaseJoints(broken.map((j) => j.slot));
-          for (const j of broken) for (const listener of this.breakListeners) listener(j);
+          for (const j of broken) for (const listener of breakListeners) call(listener, j);
         }
       }
       if (contacts) {
@@ -1807,14 +2198,14 @@ export class World {
           if (!a || !b) { this.droppedEvents++; continue; }
           events.push({ type: e.kind === BEGIN ? 'begin' : 'end', a, b, point: e.point, normal: e.normal, impulse: e.impulse, step: e.step });
         }
-        // Capture both identities and listeners before callbacks can mutate the world.
-        const listeners = [...this.contactListeners];
-        for (const event of events) for (const listener of listeners) listener(event);
+        // Identities (and listeners, above) were captured before callbacks can mutate the world.
+        for (const event of events) for (const listener of contactListeners) call(listener, event);
       }
       this.retiredBodies.drain(step);
-      return { step };
+      return listenerError ? { step, listenerError } : { step };
     })().finally(() => {
       this.reading = null;
+      this.readingResult = null;
       this.readingSlots = null;
     });
     return this.reading;
@@ -1897,6 +2288,9 @@ export class World {
   destroy(): void {
     if (this.destroyed) return;
     this.destroyed=true;
+    this.pendingWorldJoints = [];
+    this.worldJoints.clear();
+    this.worldRetargets.clear();
     for (const reservation of [...this.reservations]) this.releaseReservation(reservation);
     this.hullPins.clear();
     this.pusher.destroy();

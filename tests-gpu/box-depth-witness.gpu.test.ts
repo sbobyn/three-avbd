@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { B_POS, B_ROT, BODY_FLOATS, BOX_DEPTH_WITNESS_FEATURE, CONTACT_WORDS, K_RA, STICK_BIT } from '../src/avbd3d/gpu/layout.ts';
 import { GpuSolver3D, gpuParams3D } from '../src/avbd3d/gpu/solver.ts';
-import { Rigid } from '../src/avbd3d/ref/body.ts';
+import { Particle, Rigid } from '../src/avbd3d/ref/body.ts';
 import { rotate, vec3 } from '../src/avbd3d/ref/math.ts';
 import { Solver } from '../src/avbd3d/ref/solver.ts';
 import { boxDepth } from '../src/comparison/contact-quality.ts';
@@ -101,5 +101,32 @@ gpuTest('deepest box witness does not create a contact for separated boxes', asy
     assert.equal((await solver.readCounters()).overflow, 0);
   } finally {
     solver.destroy();
+  }
+});
+
+gpuTest('deepest box witness leaves particle slots out of every pair and contact', async device => {
+  const build = (particles: boolean) => {
+    const reference = new Solver();
+    new Rigid(reference, [10, 10, 1], 0, 0.5, [0, 0, -0.5]);
+    new Rigid(reference, [1, 1, 1], 1, 0.5, [0, 0, 0.49]);
+    if (particles) new Particle(reference, 1, 0.2, [0.1, 0, 0.5]);
+    return reference;
+  };
+  const withParticle = new GpuSolver3D(device, build(true));
+  const rigidOnly = new GpuSolver3D(device, build(false));
+  try {
+    for (const solver of [withParticle, rigidOnly]) Object.assign(solver.params, { deepestBoxWitness: true });
+    for (let step = 0; step < 3; step++) {
+      withParticle.step();
+      rigidOnly.step();
+      const [contacts, counters, plain] = await Promise.all([withParticle.readContactList(), withParticle.readCounters(), rigidOnly.readCounters()]);
+      assert.ok(contacts.length > 0, 'the box rests on the ground');
+      assert.ok(contacts.every(contact => contact.a < withParticle.bodyCount && contact.b < withParticle.bodyCount));
+      assert.equal(contacts.filter(contact => (contact.feature & BOX_DEPTH_WITNESS_FEATURE) !== 0).length, 1, 'one witness for the one box pair');
+      assert.deepEqual([counters.pairs, counters.manifolds, counters.contacts], [plain.pairs, plain.manifolds, plain.contacts]);
+    }
+  } finally {
+    withParticle.destroy();
+    rigidOnly.destroy();
   }
 });

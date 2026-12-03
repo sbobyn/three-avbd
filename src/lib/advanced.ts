@@ -4,9 +4,10 @@
 
 export { GpuSolver3D, gpuParams3D, REF_UP } from '../avbd3d/gpu/solver.ts';
 // What a GpuSolver3D is built from: a reference solver holding the starting bodies (z-up, as the
-// paper's demo: set params.up after for y), and its bodies (boxes; spheres through `sphere`)
+// paper's demo: set params.up after for y), and its bodies (boxes; spheres through `sphere`;
+// particles, solved in GpuSolver3D's particle region: see GpuSolverOptions.maxParticles)
 export { Solver } from '../avbd3d/ref/solver.ts';
-export { Rigid } from '../avbd3d/ref/body.ts';
+export { Rigid, Particle } from '../avbd3d/ref/body.ts';
 export { sphere, hull } from '../avbd3d/shapes.ts';
 // Hull shapes for `hull` bodies (convexHull is also on the main entry)
 export { convexHull, hullFromTriangles, MAX_HULL_VERTICES, type HullShape } from '../avbd3d/hull.ts';
@@ -22,9 +23,13 @@ export {
   B_VEL,
   B_ANGVEL,
   B_MOMENT,
+  // angVel.w (B_ANGVEL + 3) of a particle's record, in the particle region from
+  // GpuSolver3D.particleBase (buffers().particleBase): skip it when reading bodies as rigid ones
+  SHAPE_PARTICLE,
   // Joint records: JOINT_FLOATS (40 since 0.3, 32 before) strides the buffer, and these are field
   // offsets in it, each field documented in layout.ts
   JOINT_FLOATS,
+  WORLD_ANCHOR_METADATA_VERSION, WORLD_ANCHOR_LEGACY, WORLD_ANCHOR_INERTIAL_HARD,
   J_PEN_LIN,
   J_PEN_ANG,
   J_LAM_LIN,
@@ -40,4 +45,18 @@ export {
 // (readContactList and readCounters decode them; these are for reading the raw buffers in your
 // own readback or compute pass): record strides and field offsets, in 32-bit words
 export { CONTACT_WORDS, K_RA, K_RB, K_PEN, K_LAM, STICK_BIT, MANIFOLD_WORDS, M_IDS, M_GEO, C_MANIFOLDS, C_PREV_MANIFOLDS, C_TAIL_BODIES } from '../avbd3d/gpu/layout.ts';
-export { C_PAIRS, C_CONTACTS, C_PREV_CONTACTS, C_OVERFLOW, C_CLASHES, C_NUM_COLORS, COUNTER_WORDS, NO_COLOR } from '../avbd2d/gpu/layout.ts';
+export { C_PAIRS, C_CONTACTS, C_PREV_CONTACTS, C_OVERFLOW, C_CLASHES, C_NUM_COLORS, COUNTER_WORDS, NO_COLOR } from '../core/gpu-layout.ts';
+
+// Standard native contact metadata only. SDF point IDs occupy bit26 and use another namespace.
+export { STANDARD_CONTACT_METADATA_VERSION, STANDARD_CONTACT_FEATURE_MASK, STANDARD_SENSOR_BIT } from '../avbd3d/gpu/sensor-preparation.ts';
+
+// The solver's buffers as data (docs/SOLVER_SPLIT.md): one row per buffer, its record fields,
+// size formula, usage, ping-pong and growth, and whether it is stable. GpuSolver3D.buffers()
+// returns the live handles of the stable ones, with a `generation` that changes only when one is
+// replaced. Added beside the names above (none of which change), versioned by BUFFER_DESCRIPTOR_VERSION.
+export {
+  BUFFER_DESCRIPTOR_VERSION, SOLVER_BUFFERS_3D, bufferLabels, PARAMS_FLAG_BITS_3D, CONTACT_KEY_BITS_3D,
+  BODY_RECORD, JOINT_RECORD, JOINT_INFO_RECORD, CONTACT_RECORD, MANIFOLD_RECORD, COUNTER_RECORD, FILTER_RECORD,
+  type BufferSpec, type BufferCapacities3D, type BufferUsageKind, type BufferAccess, type SolverStage, type RecordLayout, type RecordField,
+  type SolverBuffers3D, type PingPong, type BitField, type SolverBufferName3D,
+} from '../avbd3d/gpu/buffer-descriptor.ts';

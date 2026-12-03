@@ -5,7 +5,7 @@ import { FINAL_WINDOW, finalWindow, REST_SPEED, restFraction, SETTLED_MAX_SPEED,
 // Timings wait for completed batches. An independent replay checks EVERY step outside the
 // timer, then must reproduce the timed final snapshot exactly before a result is accepted.
 import { createAdapter, initializeRapier, type Adapter, type Engine, type Settings } from './adapters.ts';
-import { jitterScene, makeScene, SCENE_VALIDITY, sceneHash, type CaseName, type Scene } from './scenes.ts';
+import { jitterScene, makeScene, SCENE_VALIDITY, sceneHash, specHash, type CaseName, type Scene } from './scenes.ts';
 import { FLOOR_TARGET, percentile, quality, passesFloorTarget, type Quality, STATE_SIZE } from './quality.ts';
 
 export interface Options extends Settings {
@@ -20,8 +20,9 @@ export interface Options extends Settings {
 export const DEFAULTS: Options = { dt: 1 / 60, avbdIterations: 4, rapierIterations: 4,
   rapierPgsIterations: 1, rapierSleeping: false, rapierCcd: false, rapierCcdSubsteps: 1, avbdMargin: 0.01, lead: 60, steps: 120, repeats: 3,
   timeoutMs: 300_000, batchSize: 10, impactPhase: 0, jitter: 0, jitterSeed: 1,
-  finalWindow: FINAL_WINDOW, dumpMovers: 0 };
+  finalWindow: FINAL_WINDOW, dumpMovers: 0, avbdStartAtRest: true };
 export function validateOptions(o: Options): void {
+  if (typeof o.avbdStartAtRest !== 'boolean') throw new Error('Invalid avbdStartAtRest');
   for (const k of ['lead', 'steps', 'repeats', 'avbdIterations', 'rapierIterations', 'rapierPgsIterations', 'rapierCcdSubsteps', 'batchSize', 'finalWindow'] as const) {
     if (!Number.isInteger(o[k]) || o[k] < (k === 'lead' ? 0 : 1)) throw new Error(`Invalid ${k}`);
   }
@@ -193,7 +194,7 @@ export async function runComparison(device: GPUDevice, cases: string[], options:
   for (const name of cases) {
     const scene = jitterScene(makeScene(name, name.startsWith('impact-') ? 30 * options.dt * options.impactPhase : 0),
       options.jitter, options.jitterSeed);
-    manifests.push({ ...scene, hash: sceneHash(scene), validity: SCENE_VALIDITY[name as CaseName] ?? null });
+    manifests.push({ ...scene, hash: sceneHash(scene), specHash: specHash(scene), validity: SCENE_VALIDITY[name as CaseName] ?? null });
     for (let repeat = 0; repeat < options.repeats; repeat++) {
       const order = repeat % 2 ? [...engines].reverse() : engines;
       for (const engine of order) {

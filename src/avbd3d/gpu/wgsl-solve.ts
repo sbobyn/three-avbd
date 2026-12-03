@@ -5,63 +5,25 @@
 
 import { BODY_LIFECYCLE_WGSL, PRELUDE_3D, PRIMAL_LANES_WGSL } from './layout.ts';
 
-export const solveWGSL = /* wgsl */ `
-${PRELUDE_3D}
-${PRIMAL_LANES_WGSL}
-${BODY_LIFECYCLE_WGSL}
-
-// Per-dispatch constants, selected with a dynamic uniform offset
-struct PassConstants {
-  color: u32,   // colour solved by this primal dispatch
-  alpha: f32,   // stabilization for this iteration
-  pad0: u32,
-  pad1: u32,
-}
-
-@group(0) @binding(0) var<uniform> params: Params;
-@group(0) @binding(1) var<storage, read_write> bodies: array<Body>;
-@group(0) @binding(2) var<storage, read_write> joints: array<Joint>;
-@group(0) @binding(3) var<storage, read> info: array<vec4i>;  // type, bodyA (-1 = world), bodyB
-@group(0) @binding(4) var<storage, read_write> contacts: array<Contact>;
-@group(0) @binding(8) var<storage, read> manifolds: array<Manifold>;
-@group(0) @binding(5) var<storage, read> adj: array<u32>;
-@group(0) @binding(6) var<storage, read> color: array<u32>;
-@group(0) @binding(7) var<storage, read> counters: array<u32>;
-@group(1) @binding(0) var<uniform> pc: PassConstants;
-
-fn manifoldCount() -> u32 {
-  return min(counters[C_MANIFOLDS], params.manifoldCapacity);
-}
-
-/** outer(u, v): row i, column j = u[i] v[j] (WGSL matrices are column-major). */
-fn outer(u: vec3f, v: vec3f) -> mat3x3f {
-  return mat3x3f(u * v.x, u * v.y, u * v.z);
-}
+/**
+ * Built-in aux variant only: a dynamic body's incoming velocities decay by exp(-rate dt) (aux.y
+ * linear, aux.z angular, 1/s) before the inertial target and warm start use them, once per step.
+ * The decayed values are stored so updateVelocities' prevUp (the adaptive warm start's history)
+ * is this step's actual starting velocity. Zero rates take no branch: the undamped arithmetic.
+ */
+const DAMPING_WGSL = `  if (dynamic && (aux.y > 0.0 || aux.z > 0.0)) {
+    vel = vec4f(vel.xyz * exp(-aux.y * dt), vel.w);
+    angVel = angVel * exp(-aux.z * dt);
+    bodies[i].vel = vel;
+    bodies[i].angVel = vec4f(angVel, bodies[i].angVel.w);
+  }
+`;
 
 /**
- * One body's Newton system [lin crossᵀ; cross ang]·dx = rhs. cross holds row = angular
- * index, column = linear index.
+ * Joint anchors and errors at the current poses (shared with the particle primal,
+ * ./wgsl-particles.ts): the bodies binding, Joint and qrotate from PRELUDE_3D.
  */
-struct Acc {
-  lin: mat3x3f,
-  ang: mat3x3f,
-  cross: mat3x3f,
-  rLin: vec3f,
-  rAng: vec3f,
-}
-
-/** Fold one constraint row in: Jacobian (l, a) w.r.t. the body, stiffness k and force f. */
-fn addRow(acc: ptr<function, Acc>, l: vec3f, a: vec3f, k: f32, f: f32) {
-  (*acc).lin += outer(l, l) * k;
-  (*acc).ang += outer(a, a) * k;
-  (*acc).cross += outer(a, l) * k;
-  (*acc).rLin += l * f;
-  (*acc).rAng += a * f;
-}
-
-// --- Joints and springs -----------------------------------------------------------------------
-
-fn anchorA(k: Joint, a: i32) -> vec3f {
+export const JOINT_ERRORS_WGSL = /* wgsl */ `fn anchorA(k: Joint, a: i32) -> vec3f {
   if (a < 0) { return k.rA.xyz; }
   return qrotate(bodies[a].rot, k.rA.xyz) + bodies[a].pos.xyz;
 }
@@ -96,7 +58,66 @@ fn jointLinRows(k: Joint, a: i32, b: i32, alpha: f32) -> vec3f {
 fn jointAngRows(k: Joint, a: i32, b: i32, alpha: f32) -> vec3f {
   return jointAngC(k, a, b) - select(vec3f(0.0), k.c0Ang.xyz * alpha, k.penAng.w >= HARD);
 }
+`;
 
+function makeSolveWGSL(bodyAux: boolean, sensorProof = false): string {
+  return /* wgsl */ `
+${PRELUDE_3D}
+${PRIMAL_LANES_WGSL}
+${BODY_LIFECYCLE_WGSL}
+
+// Per-dispatch constants, selected with a dynamic uniform offset
+struct PassConstants {
+  color: u32,   // colour solved by this primal dispatch
+  alpha: f32,   // stabilization for this iteration
+  pad0: u32,
+  pad1: u32,
+}
+
+@group(0) @binding(0) var<uniform> params: Params;
+@group(0) @binding(1) var<storage, read_write> bodies: array<Body>;
+@group(0) @binding(2) var<storage, read_write> joints: array<Joint>;
+@group(0) @binding(3) var<storage, read> info: array<vec4i>;  // type, bodyA (-1 = world), bodyB
+@group(0) @binding(4) var<storage, read_write> contacts: array<Contact>;
+@group(0) @binding(8) var<storage, read> manifolds: array<Manifold>;
+@group(0) @binding(5) var<storage, read> adj: array<u32>;
+@group(0) @binding(6) var<storage, read> color: array<u32>;
+@group(0) @binding(7) var<storage, read> counters: array<u32>;
+${bodyAux ? '// Per-body gravity scale and damping rates, internal built-in integrator only.\n@group(0) @binding(9) var<storage, read> bodyAux: array<vec4f>;\n' : ''}@group(1) @binding(0) var<uniform> pc: PassConstants;
+
+fn manifoldCount() -> u32 {
+  return min(counters[C_MANIFOLDS], params.manifoldCapacity);
+}
+
+/** outer(u, v): row i, column j = u[i] v[j] (WGSL matrices are column-major). */
+fn outer(u: vec3f, v: vec3f) -> mat3x3f {
+  return mat3x3f(u * v.x, u * v.y, u * v.z);
+}
+
+/**
+ * One body's Newton system [lin crossᵀ; cross ang]·dx = rhs. cross holds row = angular
+ * index, column = linear index.
+ */
+struct Acc {
+  lin: mat3x3f,
+  ang: mat3x3f,
+  cross: mat3x3f,
+  rLin: vec3f,
+  rAng: vec3f,
+}
+
+/** Fold one constraint row in: Jacobian (l, a) w.r.t. the body, stiffness k and force f. */
+fn addRow(acc: ptr<function, Acc>, l: vec3f, a: vec3f, k: f32, f: f32) {
+  (*acc).lin += outer(l, l) * k;
+  (*acc).ang += outer(a, a) * k;
+  (*acc).cross += outer(a, l) * k;
+  (*acc).rLin += l * f;
+  (*acc).rAng += a * f;
+}
+
+// --- Joints and springs -----------------------------------------------------------------------
+
+${JOINT_ERRORS_WGSL}
 fn addJoint(acc: ptr<function, Acc>, j: u32, alpha: f32, i: u32) {
   let t = info[j].x;
   let a = info[j].y;
@@ -279,15 +300,15 @@ fn windAccel(i: u32, x: vec3f, rot: vec4f, v: vec3f) -> vec3f {
 fn warmStartBodies(@builtin(global_invocation_id) gid: vec3u) {
   let i = gid.x;
   if (i >= params.bodyCount || !bodyEnabled(i)) { return; }
-  // Field-wise loads and stores: only the poses change (whole-record copies moved 320 bytes)
+${bodyAux ? '  let aux = bodyAux[i];\n' : ''}  // Field-wise loads and stores: only the poses change (whole-record copies moved 320 bytes)
   let pos = bodies[i].pos;
   let rot = bodies[i].rot;
-  let vel = bodies[i].vel;
-  let angVel = bodies[i].angVel.xyz;
+  ${bodyAux ? 'var' : 'let'} vel = bodies[i].vel;
+  ${bodyAux ? 'var' : 'let'} angVel = bodies[i].angVel.xyz;
   let dt = params.dt;
-  let g = params.gravity;
+  let g = params.gravity${bodyAux ? ' * aux.x' : ''};
   let dynamic = bodies[i].size.w > 0.0;
-
+${bodyAux ? DAMPING_WGSL : ''}
   // Inertial target (Eq. 2), with the wind's push on sails as a second external force
   var inertialPos = pos.xyz + vel.xyz * dt;
   if (dynamic) { inertialPos += params.up.xyz * (g * (dt * dt)); }
@@ -455,8 +476,11 @@ fn accumulate(i: u32, lane: u32, lanes: u32) -> Acc {
         addJoint(&acc, id, pc.alpha, i);
         continue;
       }
-      let mf = manifolds[id - params.jointCount];
-      isA = i == mf.ids.x;
+${sensorProof ? '      if (id - params.jointCount >= manifoldCount()) { continue; }\n' : ''}      let mf = manifolds[id - params.jointCount];
+${sensorProof ? `      let count = pairCount(mf);
+      if (count == 0u || mf.ids.z >= params.contactCapacity || count > params.contactCapacity - mf.ids.z) { continue; }
+      if ((contacts[mf.ids.z].key & 0x04000000u) != 0u) { continue; }
+` : ''}      isA = i == mf.ids.x;
       A = pairBody(mf.ids.x);
       B = pairBody(mf.ids.y);
       normal = mf.geo.xyz;
@@ -618,7 +642,10 @@ fn dualJoint(j: u32) {
 
 fn dualManifold(m: u32) {
   let mf = manifolds[m];
-  let A = pairBody(mf.ids.x);
+${sensorProof ? `  let count = pairCount(mf);
+  if (count == 0u || mf.ids.z >= params.contactCapacity || count > params.contactCapacity - mf.ids.z) { return; }
+  if ((contacts[mf.ids.z].key & 0x04000000u) != 0u) { return; }
+` : ''}  let A = pairBody(mf.ids.x);
   let B = pairBody(mf.ids.y);
   let basis = orthonormal(mf.geo.xyz);
   let end = mf.ids.z + pairCount(mf);
@@ -662,3 +689,15 @@ fn updateVelocities(@builtin(global_invocation_id) gid: vec3u) {
   }
 }
 `;
+}
+
+/** Advanced custom-solve source: retain the established body/filter binding contract. */
+export const solveWGSL = makeSolveWGSL(false);
+/** @internal Built-in integrator variant; only warmStartBodies uses the aux binding. */
+export const solveBodyAuxWGSL = makeSolveWGSL(true);
+
+/** @internal Experimental standard-contact proof only. */
+export const sensorProofSolveWGSL = makeSolveWGSL(true, true);
+
+// Private native activation uses the same nonresponse guards as the bounded proof.
+export const nativeSensorSolveWGSL = makeSolveWGSL(true, true);

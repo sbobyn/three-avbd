@@ -1,4 +1,4 @@
-// Fixed retained storage (GpuSolverOptions.fixed, ../src/lib/storage-budget.ts): a fixed solver
+// Fixed retained storage (GpuSolverOptions.fixed, ../src/avbd3d/gpu/storage-budget.ts): a fixed solver
 // and its helpers (Pusher, ContactWatch, BodyMover, BodyReset) allocate every buffer, bind group
 // and pipeline up front, so a warmed loop of body, joint, hull, push, statics and adapt work
 // creates none; work past a topology capacity is refused leaving everything as it was; and a
@@ -17,7 +17,7 @@ import { Solver } from '../src/avbd3d/ref/solver.ts';
 import { convexHull, hull, type HullShape } from '../src/avbd3d/shapes.ts';
 import { ContactWatch } from '../src/lib/contacts.ts';
 import { addImpulse, noPush, Pusher, type Pushes } from '../src/lib/push.ts';
-import { type FixedStoragePlan, hullVec4s, resolveFixedStorage, StorageCapacityError } from '../src/lib/storage-budget.ts';
+import { type FixedStoragePlan, hullVec4s, resolveFixedStorage, StorageCapacityError } from '../src/avbd3d/gpu/storage-budget.ts';
 import { gpuTest } from './device.ts';
 
 /** More than one 512-element scan block, so the adjacency scan has two levels. */
@@ -79,8 +79,8 @@ const none = (counts: Counts) => Object.fromEntries(Object.keys(counts).map((k) 
 
 /** The solver's hull allocator, to show a refused operation changed nothing. */
 function hullState(solver: GpuSolver3D) {
-  const s = solver as unknown as { hullTop: number; hullFree: unknown[]; hullSlots: Map<HullShape, { offset: number; size: number; refs: number }>; hullBuffer: GPUBuffer; bodies: { hull?: HullShape }[] };
-  return JSON.stringify({ top: s.hullTop, free: s.hullFree, slots: [...s.hullSlots.values()], buffer: s.hullBuffer.size, bodyHulls: s.bodies.map((b) => !!b.hull) });
+  const s = solver as unknown as { hullTop: number; hullFree: unknown[]; hullSlots: Map<HullShape, { offset: number; size: number; refs: number }>; storage: { hullBuffer: GPUBuffer }; bodies: { hull?: HullShape }[] };
+  return JSON.stringify({ top: s.hullTop, free: s.hullFree, slots: [...s.hullSlots.values()], buffer: s.storage.hullBuffer.size, bodyHulls: s.bodies.map((b) => !!b.hull) });
 }
 
 gpuTest('a warmed fixed solver and its helpers create no GPU objects in a loop of every edit', async (device) => {

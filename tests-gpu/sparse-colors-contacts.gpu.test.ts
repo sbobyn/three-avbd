@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { NO_COLOR } from '../src/avbd2d/gpu/layout.ts';
+import { NO_COLOR } from '../src/core/gpu-layout.ts';
 import { GpuSolver3D } from '../src/avbd3d/gpu/solver.ts';
 import { Rigid } from '../src/avbd3d/ref/body.ts';
 import { Solver } from '../src/avbd3d/ref/solver.ts';
