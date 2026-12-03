@@ -124,6 +124,9 @@ The exact field names, the 2D and 3D record differences, and how visuals key ont
   A 3D spec may hold particles, elements, materials and targets; see below. `toReference3D`
   builds them and `specFromSolver3D` records them. The GPU and Rapier backends refuse such a spec;
   there is no `World` loader yet. Tests: `tests/scene-spec-v2.test.ts`.
+- 2026-12-03 (D1-4): the GPU backend (`avbd-gpu-3d`) runs version 2 specs with particles,
+  distance elements and attachments; it still refuses `materials` and `targets`. Rapier refuses
+  version 2 as before. See the [backend contract](BACKEND_CONTRACT.md#progress).
 
 ## Version 2: particles, elements, materials, targets (2026-12-03)
 
@@ -157,7 +160,7 @@ Types are in [`src/scene/spec.ts`](../src/scene/spec.ts); all four fields are op
 - The reference solver holds particles after every starting body and creates elements after
   every constraint. A snapshot of a solver built in another order is refused, since it would
   load as a scene that steps differently. Not supported yet: particles together with spawns, and
-  particles in an SDF scene. The CPU reference backend reports particles after the bodies.
+  particles in an SDF scene. The CPU reference and GPU backends report particles after the bodies.
 
 **Version and hash rule.** `version` is hashed, so raising it for every spec would change every
 existing scene's hash. A writer gives version 2 only to a 3D spec with a non-empty `particles`,
