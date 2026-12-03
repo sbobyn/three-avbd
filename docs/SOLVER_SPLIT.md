@@ -2,7 +2,7 @@
 
 Status: **approved as recommended by the project owner on 2026-12-03 (all nine decisions below);
 PR 1 merged (#118, `d41ea88`), PR 2 merged (#120, `18b3f66`), PR 3 merged (#123, `a13b026`),
-PR 4 merged (#124, `11cf7fb`), PR 5 merged (#126, `daf2df2`), PR 6 merged (#127, `dc47123`); PR 7 (2D) in parts: part 1 (descriptor, storage, topology) merged (#129, `ff84c71`), part 2 (`SolveStage2D`) in review.** Source inspected: `main` at `c3b13dd`
+PR 4 merged (#124, `11cf7fb`), PR 5 merged (#126, `daf2df2`), PR 6 merged (#127, `dc47123`); PR 7 (2D) in parts: part 1 (descriptor, storage, topology) merged (#129, `ff84c71`), part 2 (`SolveStage2D`, #132) and part 3 (`CollisionStage2D`) in review.** Source inspected: `main` at `c3b13dd`
 (every `file:line` below is at that commit). It is the "solve stage as a seam" step of the
 [target architecture](API.md#target-architecture--2026-12-01-ste-3648-plan-not-yet-implemented)
 and follows the [scene spec](SCENE_SPEC.md) and [backend contract](BACKEND_CONTRACT.md).
@@ -667,8 +667,48 @@ Approved 2026-12-03 by the project owner: every decision as recommended.
     2.16, 2.16. Contact counts on pyramid 200 and the
     wrecking ball differ between runs of `main` itself (44963 to 45400; 56864 to 59237), as part 1
     found. Not measured on the M1 or GTX 1080.
-  Remaining: PR 7 part 3 (`CollisionStage2D`: broadphase, contacts and args layouts, pipelines and
-  groups, and the collision encode).
+  Remaining: PR 7 part 3 (`CollisionStage2D`), the next note.
+- 2026-12-03, PR 7 part 3 (stacked on part 2, STE-3667): `CollisionStage2D`
+  ([`avbd2d/gpu/collision-stage.ts`](../src/avbd2d/gpu/collision-stage.ts), 136 lines) takes the
+  collision phase out of `GpuSolver2D`: the broadphase, contacts and args layouts (labels
+  `broadphase`, `contacts`, `args`), the `beginFrame`, `gridCount`, `gridScatter`, `findPairs`,
+  `hashInsert`, `narrowphase`, `argsPrev`, `argsPairs`, `argsContacts` and `argsColors` pipelines, the
+  broad, per-parity contacts and args groups, and the collision encode (the grid scan is the
+  storage's and is encoded by the stage). It takes the storage and a per-step `CollisionInput2D`
+  (parity, body count); the topology stage's colouring still takes `argsColors` and the args group,
+  now from the stage's `argsColors` and `argsGroup` getters, as in 3D. No WGSL, label, binding, entry
+  point, dispatch order or upload changed. The bind groups of the three stages are now made stage by
+  stage (collision, topology, solve) rather than collision, topology, solve with the args group last;
+  the trace identifies groups by first use, not creation, and the group count is unchanged. 2D has no
+  manifolds, refs, hulls, filters, sensors, backend or custom contacts module, so none of those 3D
+  options exist on the stage. `solver.ts` went from 743 lines on `main` to 590 over the two parts.
+  - Tests: none added or edited; no private-field access path changed (no test read a field that
+    moved).
+  - Checks: `pnpm check` 771 CPU and 332 GPU tests on headless Dawn (M4 Max), 0 failed, 0 skipped
+    (the same counts as `main` at `8d19974`); `TRACE_2D`, the 2D fixtures and every assertion
+    untouched.
+  - Bit-for-bit: the same four scenes after 60 to 120 steps hash identically on `main` and the
+    branch (default and four variants: `vbd`, `primalMode = 'scan'`, `postStabilize` off,
+    `splitPasses`), and the branch's default hashes equal part 2's.
+  - Bench (`pnpm bench2d:gpu`, 10 iterations, M4 Max, GPU idle, no waiting), two interleaved sets of
+    main, branch, main, branch. Set 1 wall ms/step, main / branch (two runs each): lattice 128 1.01,
+    1.01 / 0.99, 0.98; lattice 320 4.51, 4.30 / 4.52, 4.53; lattice 512 13.79, 13.77 / 13.93, 17.42;
+    pyramid 100 1.48, 1.48 / 1.47, 1.53; pyramid 200 1.72, 1.75 / 1.73, 1.73; wrecking ball 2.27, 2.36 /
+    2.39, 2.36; box rain 900x100 2.57, 2.65 / 2.54, 2.55. The 17.42 ms lattice 512 run (the GPU
+    `solve` phase read 13.04 against 11.9) is an outlier of the kind part 1 saw on `main`
+    (up to about 1.5x); set 2 (the same four runs, other cases not recorded here):
+    lattice 512 13.98, 13.90 / 13.88, 13.86; lattice 320 4.37, 4.36 / 4.37, 4.30; pyramid 200 1.74, 1.74
+    / 1.76, 1.75; box rain 2.55, 2.52 / 2.54, 2.52; lattice 128 1.01, 1.01 / 1.01, 1.01. Apart from
+    that one run the branch is inside `main`'s own spread in every case; no gain or loss is claimed.
+    Not measured on the M1 or GTX 1080.
+  - The 2D split is complete: storage, topology, solve and collision are stages of `GpuSolver2D`
+    (PR 7, the last of the series, once parts 2 and 3 merge).
+    What `solver.ts` keeps, by responsibility: the CPU mirror and scene edits (`uploadBodies`,
+    `uploadJoints`, `uploadStatics`, `addBody`, `appendJoint`, `setWorldAnchor`, `disableConstraint`,
+    `seedContactsFrom`), the per-step params record (`writeParams`) and the step encoder and its phase
+    and timing passes, the capacity policy (`adapt`, `capacityCanGrow`, the grow-and-rebind calls),
+    the readbacks and `readStats`, and destroy. The 2D `src/avbd2d/gpu/` has no second PR queued;
+    anything further (for example moving the scene-upload code out) is not part of the document's plan.
 - 2026-12-03, D1-3 (STE-3654, [DEFORMABLES_DESIGN](DEFORMABLES_DESIGN.md) §2.3 and its dated
   corrections): two stage contracts gained an opt-in variant, unused by rigid-only solvers (their
   modules, layouts, buffers, uploads and dispatches are unchanged, trace digests untouched).
