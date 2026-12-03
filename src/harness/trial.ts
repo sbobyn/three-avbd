@@ -87,6 +87,9 @@ export interface TrialEnvironment {
   adapter: string | null;
   /** How it was run: a browser's user agent, or the headless script. */
   runner: string | null;
+  /** Git provenance as the comparison reports record it (scripts/git-provenance.ts): whether the tree had uncommitted changes, and `git` or `unknown: <reason>`. Absent where the host did not say. */
+  dirty?: boolean | null;
+  gitProvenance?: string;
 }
 
 export interface TrialHost extends BackendHost {

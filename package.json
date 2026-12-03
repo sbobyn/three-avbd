@@ -68,7 +68,8 @@
     "scaling2d": "node --experimental-transform-types --no-warnings scripts/scaling2d.ts",
     "build:lib": "rm -rf build && tsc -p tsconfig.lib.json",
     "prepublishOnly": "pnpm check",
-    "compare:rapier": "node --experimental-transform-types --no-warnings scripts/compare-rapier.ts"
+    "compare:rapier": "node --experimental-transform-types --no-warnings scripts/compare-rapier.ts",
+    "trials": "node --experimental-transform-types --no-warnings scripts/run-trials.ts"
   },
   "devDependencies": {
     "@dimforge/rapier3d-compat": "0.21.0",
