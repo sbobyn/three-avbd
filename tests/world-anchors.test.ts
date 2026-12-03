@@ -78,7 +78,7 @@ async function setup(fixed = false) {
   return { w, body, fake };
 }
 const floats = (bytes: Uint8Array) => [...new Float32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4)];
-const jointWrites = (w: World, fake: ReturnType<typeof fakeDevice>, from = 0) => fake.writes.slice(from).filter(x => x.buffer === (w.solver as Any).jointBuffer);
+const jointWrites = (w: World, fake: ReturnType<typeof fakeDevice>, from = 0) => fake.writes.slice(from).filter(x => x.buffer === (w.solver as Any).storage.jointBuffer);
 const targetWrites = (w: World, fake: ReturnType<typeof fakeDevice>, from = 0) => jointWrites(w, fake, from).filter(x => x.bytes.length === 12);
 function snapshot(w: World, fake: ReturnType<typeof fakeDevice>) {
   const s = w.solver as Any, a = w as Any;
@@ -441,15 +441,15 @@ test('failed lazy setup leaves solver slots and writes intact and a new handle c
 test('adaptive growth copies policy metadata and rebinds the existing solve layout without a new binding',async()=>{
   const {w,body,fake}=await setup();
   const j=w.addWorldJoint(body,{anchorWorld:[0,0,0],policy:'inertial-hard'}); w.flushCommands();
-  const solver=w.solver as Any, old=solver.jointBuffer, initial=solver.jointCapacity;
+  const solver=w.solver as Any, old=solver.storage.jointBuffer, initial=solver.storage.jointCapacity;
   const other=w.addSphere({radius:.5})!; w.flushCommands();
   for(let i=1;i<=initial;i++) w.addJoint(body,other);
-  w.flushCommands(); assert.notEqual(solver.jointBuffer,old); assert.ok(solver.jointCapacity>initial);
+  w.flushCommands(); assert.notEqual(solver.storage.jointBuffer,old); assert.ok(solver.storage.jointCapacity>initial);
   assert.equal(w.solver.jointInfo()[j.slot*4+3],1);
   const pipeline=fake.pipelines.find(p=>p.label==='prepareWorldAnchors');
   assert.deepEqual(pipeline.layout.bindGroupLayouts,[solver.layouts.solve,solver.layouts.pass]);
   assert.equal(solver.layouts.solve.entries.filter((e:Any)=>e.buffer.type!=='uniform').length,8);
-  for(const group of solver.groups.solve) assert.equal(group.entries.find((e:Any)=>e.binding===2).resource.buffer,solver.jointBuffer);
+  for(const group of solver.groups.solve) assert.equal(group.entries.find((e:Any)=>e.binding===2).resource.buffer,solver.storage.jointBuffer);
   fake.trace.length=0; w.solver.step(); assert.ok(fake.trace.includes('prepareWorldAnchors'));
   j.remove(); w.destroy();
 });

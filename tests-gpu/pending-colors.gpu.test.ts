@@ -68,7 +68,7 @@ function make(device: GPUDevice, f: Fixture, options: { fuse?: boolean; solve?: 
   return gpu;
 }
 async function snapshot(device: GPUDevice, gpu: GpuSolver3D) {
-  const internal = gpu as unknown as Buffers;
+  const internal = (gpu as unknown as { storage: Buffers }).storage;
   return { body: bits(await gpu.readBodies()), joint: bits(await gpu.readJoints()), color: await words(device, internal.colorBuffer),
     args: await words(device, internal.argsBuffer), adj: await words(device, internal.adjBuffer), counters: await words(device, internal.counterBuffer) };
 }

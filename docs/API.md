@@ -66,7 +66,11 @@ flowchart TD
   one size formula, usage, ping-pong, growth, stage access, stability), and both the solver's
   allocations and [`storage-budget.ts`](../src/avbd3d/gpu/storage-budget.ts) size from it.
   `GpuSolver3D.buffers()` (PR 2) hands out the live stable buffers with a `generation`; the
-  table, records, flag and key bits and the live-view type are exported from `advanced`. Custom `advanced` users must honor that ABI and ownership
+  table, records, flag and key bits and the live-view type are exported from `advanced`. Since
+  PR 3 (2026-12-03) the solver holds a [`SolverStorage3D`](../src/avbd3d/gpu/solver-storage.ts)
+  that makes those buffers from the descriptor's rows and owns their growth and replacement, the
+  contact parity, the generation, the capacities and destroy; bind groups, pipelines, the step
+  encoding and the capacity policy stay in `GpuSolver3D`. Custom `advanced` users must honor that ABI and ownership
   contract. Device capability validation lives in [`capabilities.ts`](../src/lib/capabilities.ts);
   optional timestamp/subgroup features cannot become mandatory. GPU buffers use finite
   sentinels, not infinity.
@@ -121,7 +125,8 @@ flowchart TD
   contact and constraint buffers and the solve stage consumes them through `layout.ts`.
   Design approved 2026-12-03 ([SOLVER_SPLIT](SOLVER_SPLIT.md)). Done 2026-12-03: the static
   buffer descriptor (`avbd3d/gpu/buffer-descriptor.ts`) and the live `GpuSolver3D.buffers()`,
-  both exported from `three-avbd/advanced`. No stage is extracted yet.
+  both exported from `three-avbd/advanced`, and `SolverStorage3D` (`avbd3d/gpu/solver-storage.ts`,
+  PR 3: allocation, growth, parity, generation, destroy). No stage is extracted yet.
 - **One `SceneSpec`** (plain data, hashed, dimension-tagged) replaces the separate reference,
   bench, comparison and SDF scene registries. 2D and 3D both use it.
 - **One backend contract** in the harness replaces the comparison `Adapter`. Revised

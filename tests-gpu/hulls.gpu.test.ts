@@ -190,18 +190,18 @@ gpuTest('the hull buffer grows, frees and reuses space while hulls keep collidin
     bodies.push(hull(scratch, shape, 1, 0.6, [(i % 8) * 0.8 - 3, Math.floor(i / 8) * 0.8 - 2, 0.5]));
   }
   const first = solver.addBodies(bodies);
-  const internals = solver as unknown as { hullCapacity: number; writeBodies(first: number, bodies: Rigid[]): void; hullFree: unknown[] };
-  assert.ok(internals.hullCapacity > 4096, `grew to ${internals.hullCapacity}`);
+  const internals = solver as unknown as { storage: { hullCapacity: number }; writeBodies(first: number, bodies: Rigid[]): void; hullFree: unknown[] };
+  assert.ok(internals.storage.hullCapacity > 4096, `grew to ${internals.storage.hullCapacity}`);
   await run(solver, 60);
   // Every other hull becomes a box (its hull's space is freed), then new hulls take their place
   for (let i = 0; i < 40; i += 2) internals.writeBodies(first + i, [new Rigid(scratch, [0.2, 0.2, 0.2], 1, 0.6, [(i % 8) * 0.8 - 3, Math.floor(i / 8) * 0.8 - 2, 0.5])]);
   assert.ok(internals.hullFree.length > 0, 'freed space');
-  const capacity = internals.hullCapacity;
+  const capacity = internals.storage.hullCapacity;
   for (let i = 0; i < 40; i += 2) {
     shapes[i] = make();
     internals.writeBodies(first + i, [hull(scratch, shapes[i], 1, 0.6, [(i % 8) * 0.8 - 3, Math.floor(i / 8) * 0.8 - 2, 0.5])]);
   }
-  assert.equal(internals.hullCapacity, capacity, 'new hulls reuse the freed space');
+  assert.equal(internals.storage.hullCapacity, capacity, 'new hulls reuse the freed space');
   const b = await run(solver, 240);
   shapes.forEach((shape, i) => {
     const low = lowest(b, first + i, shape);

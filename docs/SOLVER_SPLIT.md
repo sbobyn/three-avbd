@@ -1,8 +1,8 @@
 # Solver split and buffer descriptor — design proposal, 2026-12-02, STE-3648
 
 Status: **approved as recommended by the project owner on 2026-12-03 (all nine decisions below);
-PR 1 merged (#118, `d41ea88`), PR 2 in review, nothing else implemented; PR 3 waits for the
-owner's go.** Source inspected: `main` at `c3b13dd`
+PR 1 merged (#118, `d41ea88`), PR 2 merged (#120, `18b3f66`), PR 3 (`SolverStorage3D`) in review;
+PRs 4 to 7 not started.** Source inspected: `main` at `c3b13dd`
 (every `file:line` below is at that commit). It is the "solve stage as a seam" step of the
 [target architecture](API.md#target-architecture--2026-12-01-ste-3648-plan-not-yet-implemented)
 and follows the [scene spec](SCENE_SPEC.md) and [backend contract](BACKEND_CONTRACT.md).
@@ -336,3 +336,32 @@ Approved 2026-12-03 by the project owner: every decision as recommended.
     three-destruction's peak shader (that repository was not read for this PR).
   - A solver whose starting hulls exceed the default hull storage grows it while being built,
     so its `generation` can start above 0.
+- 2026-12-03, PR 3 (on `main` at `ec377d1`): `SolverStorage3D`
+  ([`solver-storage.ts`](../src/avbd3d/gpu/solver-storage.ts)) owns every buffer `GpuSolver3D`
+  makes, through the descriptor's rows (`described` moved with it): the body buffer (or the
+  caller's, never destroyed), the fixed-size buffers and their starting uploads, timing, the
+  grid, colour and adjacency scans, joint, contact, statics, hull and pass-constant growth and
+  replacement, the parity, `bufferGeneration`, the capacities (`bufferCapacities()`), the
+  fixed-storage guard (`assertCanAllocate`, `assembled`) and destroy. `GpuSolver3D` holds one
+  (`storage`) and keeps the bind groups (`rebuildBindings`), layouts, pipelines, the CPU-side
+  scene (joint-info mirror, hull allocator, no-collide table), the step encoding, readbacks and
+  the capacity policy (when and how far to grow: `adapt`, `reserveCollisionCapacity`, the hull
+  fit, the fixed-plan statics refusal). Labels, sizes, usages, allocation order, pipelines,
+  bind groups, encode order and uploads are unchanged: the step trace digests and the
+  fixed-storage spies pass with their expected values untouched. Not benchmarked here (the lead
+  runs the comparison against the baseline above on an idle GPU). Where the shape met the code:
+  - The constructor keeps its order by calling into the storage in three places: the storage's
+    constructor makes the body buffer and the buffers that never grow (filters through hulls,
+    then timing), the solver then makes its layouts and pipelines, then `makeScans()` and, with
+    a plan, `makeFixed(plan)`. A throw inside the storage's constructor releases what it made
+    (the solver cannot reach a half-built storage); later throws release it through `destroy`.
+  - `rebuildBindings` stays in the solver until the stages own their groups (PRs 4 to 6); the
+    allocations it made (adjacency, its scan, the starting statics) are `remakeAdjacency`.
+  - `pairCapacity`, `manifoldCapacity` and `contactCapacity` on `GpuSolver3D` are now read-only
+    getters over the storage; they were writable public fields that nothing assigns.
+  - Contact reallocation clears `manifoldsValid` after the storage has grown rather than just
+    before; the same on success, and a refused allocation now leaves it as it was.
+  - The storage keeps the solver's old private field names (`jointBuffer`, `contactBuffers`,
+    `counterBuffer`, `parity`, ...), so a test's cast moves by one `.storage` hop. The private
+    fields three-destruction casts (§3) are now under `storage`; it is pinned to 0.3.0, and
+    `buffers()` is the supported way off them.

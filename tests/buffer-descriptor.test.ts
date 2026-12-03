@@ -54,7 +54,7 @@ type Fake = ReturnType<typeof fakeDevice>;
 
 const ROWS = Object.values(SOLVER_BUFFERS_3D) as BufferSpec[];
 const SCAN_ROWS = ROWS.filter((r) => r.usage === 'scan');
-const capacities = (solver: GpuSolver3D): BufferCapacities3D => (solver as unknown as { bufferCapacities(): BufferCapacities3D }).bufferCapacities();
+const capacities = (solver: GpuSolver3D): BufferCapacities3D => (solver as unknown as { storage: { bufferCapacities(): BufferCapacities3D } }).storage.bufferCapacities();
 
 /** PrefixScan scratch in creation order: per level `scan sums <k>` (STORAGE) then an unlabelled 16-byte UNIFORM. */
 function scanInstances(fake: Fake): FakeBuffer[][] {
