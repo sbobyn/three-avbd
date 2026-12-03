@@ -788,6 +788,53 @@ moving target by up to α·v·dt/(1 − α), as host-written anchors still do; t
 after `warmStartJoints` (§4 corrections). Not done: muscle activation, driving an attachment's
 angle lock, driven particles, fixed storage, a `World` API (D1-7).
 
+Deformable bench, 2026-12-03 (STE-3654): `pnpm bench3d:gpu deformable` runs six cloth cases built
+from particles and distance elements (`src/avbd3d/bench-deformables.ts`), so later work has a
+tracked number. The set is separate: it is not in `small`, `paper` or any default, and not in
+`BENCH_CASES` (so the harness scenes and the results page do not see it); `small,paper` prints the
+same rows as on `main` (structure identical, same session). Baseline, two runs on the M4 Max with
+the GPU otherwise idle, at `dc79f24`:
+[`measurements/deformable-baseline-2026-12-03-run1.json`](measurements/deformable-baseline-2026-12-03-run1.json) and
+[`-run2.json`](measurements/deformable-baseline-2026-12-03-run2.json). **M4 Max only; there are no M1 or
+GTX 1080 numbers, and these are tracking numbers, not performance claims.** Every case is a mass-spring
+sheet at 5 cm spacing, 1 kg/m², structural and shear elements of 2e3 N/m (2e4 under load) and bend elements
+(two vertices apart) of a quarter of that, 6 elements per particle; 10 iterations, 120 lead-in steps, then
+the usual timing window (236 steps in all); each ends with a check that every position and velocity is
+finite and within 50 m. Cases: hanging sheets of 2,500, 10,000 and 40,000 particles pinned along the top
+edge; a 10,000-particle sheet released 2 m above the floor onto a fixed 1 m box and a fixed sphere of 0.7 m radius; the same sheet pinned all
+round with 2,560 boxes (0.2 m) dropped on it inside a static rim; a 1,500-particle flag whose two edge
+particles are hard ball-jointed to a 4-segment pole of rigid bodies (finite angular stiffness at the
+joints, so it sways). Run-to-run (run 1 / run 2): structure is identical in both runs for all six
+(particles, elements, contacts, particle contacts, colours, clashes, overflow, buffer MB); wall ms/step
+agrees within 3%; the GPU phase times do not (the timestamp quantum is 0.065 ms and the isolated steps run at
+low clocks): GPU total differs by up to 18%.
+
+| Case | Rigid | Particles | Elements | Contacts (particle) | Colours | GPU MB | Wall ms/step | GPU total ms |
+|---|---|---|---|---|---|---|---|---|
+| Hanging sheet 2.5k | 1 | 2,500 | 14,405 | 0 (0) | 16 | 6 | 3.99 / 3.93 | 2.95 / 3.01 |
+| Hanging sheet 10k | 1 | 10,000 | 58,805 | 0 (0) | 16 | 22 | 4.01 / 3.98 | 4.06 / 3.67 |
+| Hanging sheet 40k | 1 | 40,000 | 237,605 | 0 (0) | 16 | 86 | 5.13 / 4.99 | 4.78 / 4.72 |
+| Draped sheet 10k | 3 | 10,000 | 59,002 | 2,569 (2,569) | 16 | 22 | 4.00 / 3.99 | 2.88 / 2.36 |
+| Loaded sheet 10k + 2.6k boxes | 2,565 | 10,000 | 58,210 | 17,776 (3,094) | 16 | 24 | 5.47 / 5.50 | 5.05 / 5.18 |
+| Flag 1.5k on a jointed pole | 5 (6 joints) | 1,500 | 8,602 | 9 (5) | 16 | 4 | 4.00 / 3.96 | 3.67 / 3.47 |
+
+Measured, not interpreted: cloth with structural, shear and bend elements uses 16 colours in every
+case (the vertex has 12 neighbours; the solver's cap had grown to 19, so 16 is what the colouring
+reached; no clashes), which answers §11's open colour count for this stencil only. Wall time is flat
+near 4 ms from 2,500 to 10,000 particles and exceeds the GPU total in the small cases, so the step
+there is not limited by particle work, and dispatch count (16 colours × 10 iterations) is the
+candidate; this was not isolated. Limits met: (1) a 200-row hanging sheet at these stiffnesses and 10
+iterations stretches far past its static extension (0.25 m from the structural elements alone; its bottom edge was 3.4 m
+below its start after 10 s and still moving at about 2.5 m/s, bounded; the 100-row sheet stretches
+0.04 m and is at rest by 4 s), so the timed window is a sheet in motion; Gauss-Seidel iterations
+propagate load slowly along 200 particles. It ends inside the bound; a longer run would reach the
+floor. (2) First version of the loaded sheet (2,448 boxes of 0.3 m, no rim): 784 boxes ended on the
+floor, all but about 25 of them past the pinned edge (spilled over it, not through the cloth), at any
+cloth mass, stiffness or box density tried; the rim fixed it (0 below the sheet at 8 s), and nothing
+was seen passing through vertex-only contact with a 0.2 m box on a 5 cm lattice. Not in the numbers:
+particle-particle contact does not exist, so these are not self-colliding cloth; wind and damping
+are absent; no M1 or GTX 1080.
+
 The D3 prerequisite (four-endpoint topology and adjacency sizing, §3.2) is a separate PR before
 the first triangle element, guarded by the bit-exact pending-colour tests.
 
@@ -800,8 +847,8 @@ the first triangle element, guarded by the bit-exact pending-colour tests.
 - **Register pressure and occupancy** of `primalParticles`, and of `primal` if anyone adds
   element code to it: unmeasured. The design keeps them separate for this reason.
 - **Dispatch count.** A mixed scene runs up to two primal dispatches per colour per iteration.
-  Colour counts for cloth with bending (two-ring neighbourhoods) and for tet meshes are
-  unmeasured; dispatch overhead on the M1 is the known budget (PLAN §5).
+  Colour counts for cloth with bending (two-ring neighbourhoods) are 16 on the M4 Max (§10, deformable
+  bench, 2026-12-03); for tet meshes they are unmeasured; dispatch overhead on the M1 is the known budget (PLAN §5).
 - **Memory and bandwidth.** About 252 B per particle and 160 B per element (§2.1, §3.4);
   unmeasured whether the bandwidth matters. Empty slots between `bodyCount` and `particleBase`
   cost one early-exit thread each in per-block kernels.
