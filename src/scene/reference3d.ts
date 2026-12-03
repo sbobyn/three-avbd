@@ -172,6 +172,13 @@ function addBody(solver: Solver, b: BodySpec3D, hulls: HullShape[]): void {
   if (b.sail) sail(body);
 }
 
+/** Add one body to `solver` as `spec` would (a hull's `hull` indexes the spec's hulls): bodies added while running. */
+export function addBodyInto3D(spec: SceneSpec3D, body: BodySpec3D, solver: Solver): Rigid {
+  if (body.shape === 'hull' && !spec.hulls[body.hull!]) throw new Error(`addBodyInto3D: no hull ${body.hull}`);
+  addBody(solver, body, hullShapes(spec));
+  return solver.bodies[solver.bodies.length - 1];
+}
+
 /**
  * Add to `solver` the bodies `spec` spawns before step `step` (0 for the first), in order.
  * Returns how many were added. Call it once per step, before stepping.

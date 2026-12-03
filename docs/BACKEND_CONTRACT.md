@@ -96,3 +96,33 @@ PR lists what it removes.
   completed step), `final-state` (finite, fastest body, exact-repeat hash) and `counters`. One
   definition runs unchanged on the AVBD GPU, AVBD reference and Rapier backends. Nothing writes
   trial records to disk yet, and no script or report has been moved onto it.
+- 2026-12-02: migration step 5, first part: the interaction helper (3D).
+  [`src/harness/interaction.ts`](../src/harness/interaction.ts) picks, drags and shoots in any
+  backend with the new `commands` capability (add a body, add/move/release a soft pull), which
+  the two AVBD 3D backends now have. The GPU backend takes a `headroom` setting for bodies added
+  while running (default 0: its storage and results are unchanged). Picking runs on the CPU over
+  the backend's snapshot, dynamic boxes only, with the reference solver's arithmetic: it matches
+  the playground's reference sim exactly and its GPU sim to round-off, and dragging and shooting
+  through it step bit for bit as the reference sim does. It does not use the `raycast`
+  capability, which hits static bodies too and reports distances only. Bodies added through
+  `commands` and the spec's spawns are listed in creation order. The playground does not use the
+  helper or the backends yet.
+
+  Startup cost of loading through a spec, measured in Node on the dev machine (M4 Max, headless
+  Dawn; medians of 4 runs, CPU work only unless stated). Brick Ring (110k): builder 95 ms;
+  `spec()` 133 ms (builder plus snapshot), `looks()` 109 ms (a second build), reloading the
+  spec into a reference solver 108 ms, so about +255 ms over the builder before the GPU solver
+  is set up. For scale, setting up the GPU solver (timed until the queue is idle, no step):
+  1.55 s through `createGpuSim3D`, 1.66 s through `avbdGpu3D.create` (which also reloads the
+  spec, and sizes storage differently). Box Columns (100k): builder
+  77 ms; `spec()` 93 ms, `looks()` 84 ms, reload 80 ms (about +180 ms). Not measured on the M1 or
+  GTX 1080 targets.
+
+  Still needed before the playground can run on backends: live solver settings (sliders change
+  dt, iterations, gravity, wind and the rest between steps), storage the GPU sim sizes from the
+  scene and grows (`capacity`, `adapt`), per-phase GPU timing, HUD stats (joints, contacts,
+  kinetic energy, joint error and bend, colours), cutting the scene's cut joints, joint and
+  contact debug geometry (CPU reference), drawing facts per body (size, shape, level, looks)
+  and body-count changes for the renderer, the off-screen picture run that paints a scene, and
+  any 2D equivalent (the 2D playground has three CPU solvers and a GPU solver; only the 2D
+  reference has a backend).
