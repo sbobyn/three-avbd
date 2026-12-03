@@ -45,3 +45,14 @@ export { C_PAIRS, C_CONTACTS, C_PREV_CONTACTS, C_OVERFLOW, C_CLASHES, C_NUM_COLO
 
 // Standard native contact metadata only. SDF point IDs occupy bit26 and use another namespace.
 export { STANDARD_CONTACT_METADATA_VERSION, STANDARD_CONTACT_FEATURE_MASK, STANDARD_SENSOR_BIT } from '../avbd3d/gpu/sensor-preparation.ts';
+
+// The solver's buffers as data (docs/SOLVER_SPLIT.md): one row per buffer, its record fields,
+// size formula, usage, ping-pong and growth, and whether it is stable. GpuSolver3D.buffers()
+// returns the live handles of the stable ones, with a `generation` that changes only when one is
+// replaced. Added beside the names above (none of which change), versioned by BUFFER_DESCRIPTOR_VERSION.
+export {
+  BUFFER_DESCRIPTOR_VERSION, SOLVER_BUFFERS_3D, bufferLabels, PARAMS_FLAG_BITS_3D, CONTACT_KEY_BITS_3D,
+  BODY_RECORD, JOINT_RECORD, JOINT_INFO_RECORD, CONTACT_RECORD, MANIFOLD_RECORD, COUNTER_RECORD, FILTER_RECORD,
+  type BufferSpec, type BufferCapacities3D, type BufferUsageKind, type BufferAccess, type SolverStage, type RecordLayout, type RecordField,
+  type SolverBuffers3D, type PingPong, type BitField, type SolverBufferName3D,
+} from '../avbd3d/gpu/buffer-descriptor.ts';
