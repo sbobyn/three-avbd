@@ -28,6 +28,8 @@ export class Rigid {
   readonly moment: V3;
   friction: number;
   radius: number;
+  /** A 3-DOF block (Particle), not in the demo: the solver updates its position only. */
+  readonly particle: boolean = false;
 
   constructor(
     solver: Solver,
@@ -58,6 +60,31 @@ export class Rigid {
       if ((f.bodyA === this && f.bodyB === other) || (f.bodyA === other && f.bodyB === this)) return true;
     }
     return false;
+  }
+}
+
+/**
+ * A block with 3 DOF, position only (not in the demo): a mass with zero moments and identity
+ * rotation, solved with the 3x3 linear part of the body system. Forces stamp it as any body
+ * (a joint or distance anchor on it is 0); its angular rows are ignored. `size` is the bounding
+ * cube, used for picking only: the reference has no sphere collision, so the box broadphase
+ * skips particles. Mass 0 makes it static, as for a rigid body.
+ */
+export class Particle extends Rigid {
+  override readonly particle = true;
+
+  constructor(
+    solver: Solver,
+    mass: number,
+    radius: number,
+    position: ArrayLike<number>,
+    velocity: ArrayLike<number> = [0, 0, 0],
+    friction = 0.5,
+  ) {
+    // Density 0 leaves mass and moments 0; the mass is set alone
+    super(solver, [radius * 2, radius * 2, radius * 2], 0, friction, position, velocity);
+    this.mass = mass;
+    this.radius = radius;
   }
 }
 

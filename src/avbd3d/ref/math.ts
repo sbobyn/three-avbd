@@ -300,3 +300,28 @@ export function solve6(aLin: M3, aAng: M3, aCross: M3, bLin: ArrayLike<number>, 
   xLin[1] = z2 - L32 * xLin[2] - L42 * xAng[0] - L52 * xAng[1] - L62 * xAng[2];
   xLin[0] = z1 - L21 * xLin[1] - L31 * xLin[2] - L41 * xAng[0] - L51 * xAng[1] - L61 * xAng[2];
 }
+
+/**
+ * Solve the 3x3 SPD system a·x = b with an LDLᵀ decomposition: the leading block of solve6, for a
+ * particle's 3 DOF (not in maths.h). Only the lower triangle is read.
+ */
+export function solve3(a: M3, b: ArrayLike<number>, x: V3): void {
+  const A11 = a[0];
+  const A21 = a[3], A22 = a[4];
+  const A31 = a[6], A32 = a[7], A33 = a[8];
+
+  const L21 = A21 / A11;
+  const L31 = A31 / A11;
+  const D1 = A11;
+  const D2 = A22 - L21 * L21 * D1;
+  const L32 = (A32 - L21 * L31 * D1) / D2;
+  const D3 = A33 - (L31 * L31 * D1 + L32 * L32 * D2);
+
+  const y1 = b[0];
+  const y2 = b[1] - L21 * y1;
+  const y3 = b[2] - L31 * y1 - L32 * y2;
+
+  x[2] = y3 / D3;
+  x[1] = y2 / D2 - L32 * x[2];
+  x[0] = y1 / D1 - L21 * x[1] - L31 * x[2];
+}

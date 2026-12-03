@@ -189,6 +189,15 @@ export class Joint extends Force {
     this.evaluateLin(this.C0Lin);
     this.evaluateAng(this.C0Ang);
 
+    // VBD comparison mode: hard rows become springs of vbdStiffness, with no dual variable
+    if (solver.vbd) {
+      this.lambdaLin.fill(0);
+      this.lambdaAng.fill(0);
+      this.penaltyLin.fill(min(this.stiffnessLin, solver.vbdStiffness));
+      this.penaltyAng.fill(min(this.stiffnessAng, solver.vbdStiffness));
+      return !this.broken;
+    }
+
     // Warm-start the dual variables and penalty parameters (Eq. 19), clamped to material stiffness
     for (let i = 0; i < 3; i++) {
       this.lambdaLin[i] = this.lambdaLin[i] * solver.alpha * solver.gamma;
@@ -264,6 +273,7 @@ export class Joint extends Force {
 
   updateDual(alpha: number): void {
     const { solver } = this;
+    if (solver.vbd) return; // VBD comparison mode: no dual variable, no ramp
 
     // Linear constraint
     if (lengthSq(this.penaltyLin) > 0) {
@@ -379,6 +389,133 @@ export class Spring extends Force {
 
   updateDual(): void {}
 }
+
+/**
+ * Distance element, not in the demo: one row, C = |pA − pB| − rest, between two blocks, each a
+ * particle or a rigid body (anchors rA, rB in the body frame; 0 on a particle). When bodyA is
+ * null, rA is a world point. Stiffness Infinity (or null) makes the row hard: a multiplier λ
+ * (Eq. 11) with a penalty that ramps (Eq. 12), stabilization (Eq. 18) and warm start (Eq. 19), as a
+ * hard joint row. A finite stiffness ramps the penalty up to that stiffness and keeps no λ
+ * (Eq. 16), unlike `Spring`, the demo's, which applies its full stiffness at once. 0 disables it.
+ * rest < 0 takes the current distance.
+ */
+export class DistanceConstraint extends Force {
+  readonly rA: V3;
+  readonly rB: V3;
+  rest: number;
+  stiffness: number;
+  /** Constraint at x-, for stabilization of a hard row. */
+  C0 = 0;
+  penalty = 0;
+  lambda = 0;
+
+  constructor(
+    solver: Solver,
+    bodyA: Rigid | null,
+    bodyB: Rigid,
+    rA: ArrayLike<number>,
+    rB: ArrayLike<number>,
+    stiffness: number | null = Infinity,
+    rest = -1,
+  ) {
+    super(solver, bodyA, bodyB);
+    this.rA = vec3(rA[0], rA[1], rA[2]);
+    this.rB = vec3(rB[0], rB[1], rB[2]);
+    this.stiffness = stiffness ?? Infinity;
+    this.rest = rest < 0 ? this.evaluate() : rest;
+  }
+
+  /** |pA − pB|, with the anchors in pA and pB and the separation pA − pB in C (scratch). */
+  private evaluate(): number {
+    const { bodyA, bodyB } = this;
+    if (bodyA) transform(pA, bodyA.positionLin, bodyA.positionAng, this.rA);
+    else pA.set(this.rA);
+    transform(pB, bodyB.positionLin, bodyB.positionAng, this.rB);
+    return length(sub3(C, pA, pB));
+  }
+
+  initialize(): boolean {
+    const { solver } = this;
+    this.C0 = this.evaluate() - this.rest;
+
+    // VBD comparison mode: a hard row becomes a spring of vbdStiffness, with no dual variable
+    if (solver.vbd) {
+      this.lambda = 0;
+      this.penalty = min(this.stiffness, solver.vbdStiffness);
+      return true;
+    }
+
+    // Warm-start the dual variable and penalty (Eq. 19), clamped to material stiffness
+    this.lambda = this.lambda * solver.alpha * solver.gamma;
+    this.penalty = min(clamp(this.penalty * solver.gamma, PENALTY_MIN, PENALTY_MAX), this.stiffness);
+    return true;
+  }
+
+  updatePrimal(body: Rigid, alpha: number, sys: BodySystem): void {
+    if (this.penalty <= 0) return;
+    const dLen = this.evaluate();
+    if (dLen <= 1.0e-6) return; // no direction
+
+    // Force (Eq. 9); λ is 0 on a finite-stiffness row
+    let c = dLen - this.rest;
+    if (this.stiffness === Infinity) c -= alpha * this.C0; // stabilization (Eq. 18)
+    const k = this.penalty;
+    const f = k * c + this.lambda;
+
+    // Jacobians for this body: ±n, and ±(r × n) for its rotation (0 on a particle)
+    const isA = body === this.bodyA;
+    const sgn = isA ? 1 : -1;
+    const n = div3(C, C, dLen);
+    if (isA) rotate(r, body.positionAng, this.rA);
+    else rotate(r, body.positionAng, this.rB);
+    const jl = scale3(pA, n, sgn);
+    const ja = scale3(pB, cross(pB, r, n), sgn);
+
+    // Stamp into LHS (Eq. 17) and RHS
+    addm(sys.lhsLin, scalem(tmp, outer(tmp, jl, jl), k));
+    addm(sys.lhsAng, scalem(tmp, outer(tmp, ja, ja), k));
+    addm(sys.lhsCross, scalem(tmp, outer(tmp, ja, jl), k));
+    addScaled3(sys.rhsLin, sys.rhsLin, jl, f);
+    addScaled3(sys.rhsAng, sys.rhsAng, ja, f);
+
+    // Geometric stiffness (Sec. 3.5): f times the second derivative of C, replaced by the diagonal
+    // of its column norms. With P = (I − n nᵀ)/|d| and S = skew(r), the blocks are P (linear),
+    // SᵀP (angular rows, linear columns) and SᵀPS + Σ_k n_k ∂²p_k/∂θ² (angular), the last as the
+    // joint's, with r negated on B; only P is nonzero on a particle.
+    outer(H, n, n);
+    diagonal(K, 1, 1, 1);
+    scalem(K, addm(K, scalem(H, H, -1)), 1 / dLen);
+    skew(jAng, r);
+    transpose(jAngT, jAng);
+    mul(jAngTk, jAngT, K);
+    mul(H, jAngTk, jAng);
+    if (!isA) neg3(r, r);
+    addm(H, scalem(gs, geometricStiffnessBallSocket(gs, 0, r), n[0]));
+    addm(H, scalem(gs, geometricStiffnessBallSocket(gs, 1, r), n[1]));
+    addm(H, scalem(gs, geometricStiffnessBallSocket(gs, 2, r), n[2]));
+    const af = Math.abs(f);
+    for (let i = 0; i < 3; i++) {
+      sys.lhsLin[i * 4] += af * Math.sqrt(colSq(K, i) + colSq(jAngTk, i));
+      sys.lhsAng[i * 4] += af * Math.sqrt(rowSq(jAngTk, i) + colSq(H, i));
+    }
+  }
+
+  updateDual(alpha: number): void {
+    const { solver } = this;
+    if (solver.vbd || this.penalty <= 0) return; // VBD comparison mode: no dual variable, no ramp
+
+    let c = this.evaluate() - this.rest;
+    if (this.stiffness === Infinity) {
+      c -= alpha * this.C0;
+      this.lambda = this.penalty * c + this.lambda; // Eq. 11
+    }
+    // Ramp the penalty (Eq. 12), clamped to material stiffness (Eq. 16)
+    this.penalty = min(this.penalty + solver.betaLin * Math.abs(c), min(this.stiffness, PENALTY_MAX));
+  }
+}
+
+const colSq = (m: M3, c: number): number => m[c] * m[c] + m[3 + c] * m[3 + c] + m[6 + c] * m[6 + c];
+const rowSq = (m: M3, i: number): number => m[i * 3] * m[i * 3] + m[i * 3 + 1] * m[i * 3 + 1] + m[i * 3 + 2] * m[i * 3 + 2];
 
 /** No physical effect; stops the broadphase creating a contact manifold for the pair. */
 export class IgnoreCollision extends Force {

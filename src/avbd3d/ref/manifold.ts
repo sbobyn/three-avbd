@@ -122,6 +122,13 @@ export class Manifold extends Force {
       mulv(c.C0, this.basis, sub3(v, xA, xB));
       c.C0[0] += COLLISION_MARGIN;
 
+      // VBD comparison mode: hard rows become springs of vbdStiffness, with no dual variable
+      if (solver.vbd) {
+        c.lambda.fill(0);
+        c.penalty.fill(solver.vbdStiffness);
+        continue;
+      }
+
       // Warm-start the dual variables and penalty parameters (Eq. 19)
       for (let i = 0; i < 3; i++) {
         c.lambda[i] = c.lambda[i] * solver.alpha * solver.gamma;
@@ -204,6 +211,11 @@ export class Manifold extends Force {
     this.computeDisplacements();
     for (const c of this.contacts) {
       this.evaluate(c, alpha);
+      // VBD comparison mode: no dual variable, no ramp; static friction still holds the anchors
+      if (solver.vbd) {
+        if (frictionScale <= bounds) c.stick = Math.sqrt(C[1] * C[1] + C[2] * C[2]) < STICK_THRESH;
+        continue;
+      }
       c.lambda.set(F);
 
       // Ramp the penalty where the force is within its bounds (Eq. 16)
