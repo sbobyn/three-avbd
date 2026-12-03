@@ -17,6 +17,7 @@ import { WORLD_ANCHOR_INERTIAL_HARD } from './layout.ts';
 import type { BodyField } from './layout.ts';
 import { type GpuCounters, PHASES, type StepProfile } from '../../core/gpu-layout.ts';
 import { makeTopologyWGSL } from '../../core/wgsl-topology.ts';
+import { TopologyStage } from '../../core/topology-stage.ts';
 import type { Rigid } from '../ref/body.ts';
 import { IgnoreCollision, Joint, Spring } from '../ref/forces.ts';
 import { Manifold } from '../ref/manifold.ts';
@@ -680,12 +681,13 @@ export class GpuSolver3D {
   /** Joint slots released (releaseJoints), for appendJoints to fill before growing. */
   private freeSlots: number[] = [];
 
-  private readonly layouts: Record<'broad' | 'contacts' | 'topo' | 'solve' | 'integrate' | 'pass' | 'args' | 'refs', GPUBindGroupLayout>;
+  private readonly layouts: Record<'broad' | 'contacts' | 'solve' | 'integrate' | 'pass' | 'args' | 'refs', GPUBindGroupLayout>;
   private readonly pipes: Record<string, GPUComputePipeline> = {};
+  /** Adjacency, colouring and the colour arguments (../../core/topology-stage.ts); made with the pipelines. */
+  private topology!: TopologyStage;
   private groups!: {
     broad: GPUBindGroup;
     contacts: [GPUBindGroup, GPUBindGroup];
-    topo: [GPUBindGroup, GPUBindGroup];
     solve: [GPUBindGroup, GPUBindGroup];
     args: GPUBindGroup;
     refs: GPUBindGroup;
@@ -840,7 +842,6 @@ export class GpuSolver3D {
     return {
       broad: layout('broadphase 3d', [U, R, W, W, W, R, R, R]),
       contacts: layout('contacts 3d', [U, R, R, W, R, W, R, W, W, ...(this.hulls ? [R] : [])]),
-      topo: layout('topology 3d', [U, R, R, R, R, W, W, W, R]),
       solve: layout('solve 3d', [U, W, W, R, W, R, R, R, R]),
       // warmStartBodies only: params, bodies and the aux record (two storage buffers, not nine)
       integrate: d.createBindGroupLayout({
@@ -883,10 +884,11 @@ export class GpuSolver3D {
     const contactEntries = ['hashInsert', 'narrowphase', ...(!shaders.contacts ? ['reuseManifolds'] : [])];
     make(shaders.contacts ?? (this.sensorProof ? sensorProofContactsWGSL : contactsWGSL), [L.contacts], contactEntries);
     this.contactShaders = { make: (code) => make(code, [L.contacts], contactEntries), custom: !!shaders.contacts };
-    make(makeTopologyWGSL(PRELUDE_3D, TOPOLOGY_ACCESSORS_3D, `atomicStore(&counters[${C_TAIL_BODIES}u], atomicLoad(&color[params.colorHistOffset + MAX_COLORS * params.colorGroups]) - atomicLoad(&color[params.colorHistOffset + ${SPARSE_COLOR_START}u * params.colorGroups]));`, C_CLASHING_COLORS), [L.topo], [
-      'degreeJoints', 'degreeContacts', 'fillJoints', 'fillContacts', 'sortAdjacency',
-      'colorCompact', 'colorMark', 'colorRoundAB', 'colorRoundBA', 'colorCount', 'colorStarts', 'colorScatter',
-    ]);
+    this.topology = new TopologyStage(d, this.storage, {
+      label: 'topology 3d',
+      code: makeTopologyWGSL(PRELUDE_3D, TOPOLOGY_ACCESSORS_3D, `atomicStore(&counters[${C_TAIL_BODIES}u], atomicLoad(&color[params.colorHistOffset + MAX_COLORS * params.colorGroups]) - atomicLoad(&color[params.colorHistOffset + ${SPARSE_COLOR_START}u * params.colorGroups]));`, C_CLASHING_COLORS),
+      extra: ['read-only-storage'],
+    });
     // Built-in warmStartBodies reads aux through its own layout; the other entries retain the
     // full solve layout. Custom modules keep the established exported solveWGSL contract and
     // full layout, without inferring their resource use from source-text declarations.
@@ -951,15 +953,16 @@ export class GpuSolver3D {
     const T = this.storage.tableBuffer;
     const C = this.storage.counterBuffer;
     if (this.sensorLayout) this.sensorGroups = [0, 1].map(i => group(this.sensorLayout!, [P, this.bodyBuffer, this.storage.auxBuffer, [m0, m1][i], C, [c0, c1][i]]));
+    const broad = group(this.layouts.broad, [P, this.bodyBuffer, this.storage.gridBuffer, this.storage.pairBuffer, C, this.storage.staticBuffer!, this.storage.jointBuffer, this.storage.filterBuffer]);
+    const contacts: [GPUBindGroup, GPUBindGroup] = [
+      group(this.layouts.contacts, [P, this.bodyBuffer, this.storage.pairBuffer, c0, c1, m0, m1, T, C, ...(this.hulls ? [this.storage.hullBuffer] : [])]),
+      group(this.layouts.contacts, [P, this.bodyBuffer, this.storage.pairBuffer, c1, c0, m1, m0, T, C, ...(this.hulls ? [this.storage.hullBuffer] : [])]),
+    ];
+    // The topology items are the contact pairs (manifolds); binding 8 is their contact points
+    this.topology.bind([m0, m1], [[c0], [c1]]);
     this.groups = {
-      broad: group(this.layouts.broad, [P, this.bodyBuffer, this.storage.gridBuffer, this.storage.pairBuffer, C, this.storage.staticBuffer!, this.storage.jointBuffer, this.storage.filterBuffer]),
-      contacts: [
-        group(this.layouts.contacts, [P, this.bodyBuffer, this.storage.pairBuffer, c0, c1, m0, m1, T, C, ...(this.hulls ? [this.storage.hullBuffer] : [])]),
-        group(this.layouts.contacts, [P, this.bodyBuffer, this.storage.pairBuffer, c1, c0, m1, m0, T, C, ...(this.hulls ? [this.storage.hullBuffer] : [])]),
-      ],
-      topo: [m0, m1].map((m, i) =>
-        group(this.layouts.topo, [P, this.bodyBuffer, this.storage.jointBuffer, this.storage.infoBuffer, m, C, adj, this.storage.colorBuffer, [c0, c1][i]]),
-      ) as [GPUBindGroup, GPUBindGroup],
+      broad,
+      contacts,
       solve: [0, 1].map((i) =>
         group(this.layouts.solve, [P, this.bodyBuffer, this.storage.jointBuffer, this.storage.infoBuffer, [c0, c1][i], adj, this.storage.colorBuffer, C, [m0, m1][i]]),
       ) as [GPUBindGroup, GPUBindGroup],
@@ -2074,25 +2077,11 @@ export class GpuSolver3D {
 
     // Adjacency
     beginPhase();
-    this.run(pass, 'degreeJoints', G.topo[cur], groups(J));
-    this.runIndirect(pass, 'degreeContacts', G.topo[cur], IA_CONTACTS);
-    this.storage.adjScan!.encode(pass);
-    this.run(pass, 'fillJoints', G.topo[cur], groups(J));
-    this.runIndirect(pass, 'fillContacts', G.topo[cur], IA_CONTACTS);
-    this.run(pass, 'sortAdjacency', G.topo[cur], groups(N));
+    this.topology.encodeAdjacency(pass, cur, J, N);
 
     // Colouring
     beginPhase();
-    if (!this.fixedColors) {
-      this.run(pass, 'colorCompact', G.topo[cur], groups(N));
-      this.run(pass, 'colorMark', G.topo[cur], groups(N));
-      for (let r = 0; r < this.colorRounds; r++) this.run(pass, r % 2 === 0 ? 'colorRoundAB' : 'colorRoundBA', G.topo[cur], groups(N));
-    }
-    this.run(pass, 'colorCount', G.topo[cur], this.storage.colorGroups);
-    this.storage.colorHistScan.encode(pass);
-    this.run(pass, 'colorStarts', G.topo[cur], 1);
-    this.run(pass, 'colorScatter', G.topo[cur], this.storage.colorGroups);
-    this.run(pass, 'argsColors', G.args, 1);
+    this.topology.encodeColoring(pass, cur, N, !!this.fixedColors, this.colorRounds, this.pipes.argsColors, G.args);
 
     // Solve
     beginPhase();

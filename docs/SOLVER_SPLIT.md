@@ -1,8 +1,8 @@
 # Solver split and buffer descriptor — design proposal, 2026-12-02, STE-3648
 
 Status: **approved as recommended by the project owner on 2026-12-03 (all nine decisions below);
-PR 1 merged (#118, `d41ea88`), PR 2 merged (#120, `18b3f66`), PR 3 (`SolverStorage3D`) in review;
-PRs 4 to 7 not started.** Source inspected: `main` at `c3b13dd`
+PR 1 merged (#118, `d41ea88`), PR 2 merged (#120, `18b3f66`), PR 3 merged (#123, `a13b026`),
+PR 4 (`TopologyStage`) in review; PRs 5 to 7 not started.** Source inspected: `main` at `c3b13dd`
 (every `file:line` below is at that commit). It is the "solve stage as a seam" step of the
 [target architecture](API.md#target-architecture--2026-12-01-ste-3648-plan-not-yet-implemented)
 and follows the [scene spec](SCENE_SPEC.md) and [backend contract](BACKEND_CONTRACT.md).
@@ -374,3 +374,53 @@ Approved 2026-12-03 by the project owner: every decision as recommended.
   8.75, 8.68 on the branch, with identical GPU phase times in two of the three pairs. The shift
   is the machine's since the baseline was taken, not this change. For PRs 4 to 6, compare against
   `main` run in the same session, interleaved, rather than against the dated baseline alone.
+- 2026-12-03, PR 4 (on `main` at `a13b026`): `TopologyStage`
+  ([`src/core/topology-stage.ts`](../src/core/topology-stage.ts)), used by `GpuSolver3D` only.
+  It owns the topology bind-group layout (`topology 3d`, the shared eight bindings plus the
+  solver's extra ones), the twelve topology pipelines (one module from the solver's
+  `makeTopologyWGSL` text) and the two per-parity bind groups, and encodes the adjacency phase
+  (degree, adjacency scan, fill, sort) and the colouring phase (compact, mark, rounds unless the
+  colours are fixed, count, histogram scan, starts, scatter, then `argsColors`). Its buffers and
+  scans come from the storage through a dimension-neutral `TopologyStorage` interface, which
+  `SolverStorage3D` satisfies as it is; `src/core/` imports nothing from `src/avbd3d/`. The
+  solver keeps the colouring policy (`colorCap`, `colorRounds`, `fixedColors`, `adaptColors`),
+  the phase passes (`beginPhase`) and the adjacency-head clear. Labels, sizes, usages,
+  allocation order, shader text, layouts' entries, bind-group creation and first-use order,
+  encode order, dispatches and uploads are unchanged: the step trace digests, the bit-exact
+  pending-colour tests and every other test pass with no test edited. Where the shape met the code:
+  - The args module (`argsPrev`, `argsPairs`, `argsContacts`, `argsColors`) stays the solver's,
+    shared with collision; the stage dispatches `argsColors` with the pipeline and group the
+    solver passes at encode time (`pipes.argsColors`, read each step, which
+    `pending-colors.gpu.test.ts` still replaces for its old-schedule case).
+  - The stage is made where the topology pipelines were (between contacts and solve, so pipeline
+    creation order holds); its layout is therefore made there too rather than in
+    `createLayouts`, which has no observable effect.
+  - Its groups are remade from `rebuildBindings` (which also remakes adjacency), not on
+    `generation`: adjacency replacement does not move `generation` (PR 2).
+  - `encodeColoring` takes positional arguments so a step allocates nothing for it.
+  - 2D is unchanged (PR 7); its topology entry list is the same, but it does not dispatch
+    `colorScatter` and never skips the colouring, so it will need an option there.
+- 2026-12-03, PR 4 bench, M4 Max, headless Dawn, GPU otherwise idle: `pnpm bench3d:gpu
+  small,paper` on the branch and on a detached `main` (`a13b026`) checkout in the same session,
+  in the order main, branch, main, branch, then branch, main. Structural numbers (bodies,
+  joints, contacts, colours, clashes, overflow, GPU bytes) are identical in all 7 cases in all six
+  runs, and equal the baseline's. Wall ms/step, main runs 1/2/3 against branch runs 1/2/3:
+
+  | Case | Bodies | Contacts | Colours | Clashes | Overflow | main wall ms/step | branch wall ms/step |
+  |---|---|---|---|---|---|---|---|
+  | Wall smash 2k | 2002 | 19591 | 17 | 0 | 0 | 2.407 / 2.457 / 2.471 | 2.431 / 2.547 / 2.609 |
+  | Chain mail 1.6k | 1602 | 8 | 5 | 0 | 0 | 0.964 / 0.992 / 0.984 | 0.979 / 1.031 / 0.989 |
+  | Brick ring 9k | 9132 | 44173 | 10 | 0 | 0 | 1.454 / 1.504 / 1.449 | 1.450 / 1.452 / 1.450 |
+  | Brick gables 6.7k | 6723 | 38115 | 7 | 0 | 0 | 0.803 / 0.819 / 0.802 | 0.813 / 0.809 / 0.807 |
+  | Jointed drop 6k | 6025 | 17658 | 19 | 0 | 0 | 2.912 / 2.936 / 2.916 | 2.907 / 2.950 / 2.910 |
+  | Brick ring 110k | 110442 | 1167454 | 11 | 0 | 0 | 8.655 / 8.768 / 8.849 | 8.698 / 8.849 / 8.915 |
+  | Jointed drop 34k (71k joints) | 34097 | 105440 | 30 | 0 | 0 | 6.032 / 6.142 / 6.085 | 6.056 / 6.250 / 5.983 |
+
+  GPU phase times agree to within one 0.065536 ms tick per phase between the two. Wall times
+  crept up through the session on both checkouts; the branch is within main's own spread except
+  the first two cases (each process's first), which read 1% to 6% higher on the branch in each
+  pair. Control: those two cases alone, eight alternating runs (branch, main, main, branch,
+  branch, main, main, branch): Wall smash 2k 2.45 / 2.59 / 2.59 / 2.61 on the branch against
+  2.67 / 2.52 / 2.61 / 2.69 on `main`, Chain mail 1.6k 1.00 / 1.05 / 1.09 / 1.00 against
+  1.09 / 1.03 / 1.11 / 1.05. The branch is not slower; the earlier gap was run-to-run noise.
+  Not measured on the M1 or GTX 1080.
