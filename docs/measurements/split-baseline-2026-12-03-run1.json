@@ -1,0 +1,151 @@
+{
+ "machine": "M4 Max (dev)",
+ "adapter": "apple · metal-3 · apple-m4-max · Metal driver on macOS Version 26.6.2 (Build 25G83)",
+ "source": "headless: Node v25.2.1, Dawn (webgpu package)",
+ "date": "2026-12-03",
+ "timestamps": true,
+ "results": [
+  {
+   "scene": "Wall smash 2k",
+   "iterations": 10,
+   "bodies": 2002,
+   "joints": 0,
+   "contacts": 19591,
+   "colors": 17,
+   "clashes": 0,
+   "overflow": 0,
+   "wallMs": 2.434283300000004,
+   "gpu": {
+    "total": 2.031616,
+    "collision": 0.262144,
+    "adjacency": 0.065536,
+    "coloring": 0.131072,
+    "solve": 1.6384
+   },
+   "buildMs": 80.73529200000002,
+   "gpuBytes": 15439776
+  },
+  {
+   "scene": "Chain mail 1.6k",
+   "iterations": 10,
+   "bodies": 1602,
+   "joints": 3120,
+   "contacts": 8,
+   "colors": 5,
+   "clashes": 0,
+   "overflow": 0,
+   "wallMs": 0.9686000000000036,
+   "gpu": {
+    "total": 0.851968,
+    "collision": 0.196608,
+    "adjacency": 0,
+    "coloring": 0.065536,
+    "solve": 0.589824
+   },
+   "buildMs": 24.79662499999995,
+   "gpuBytes": 2598528
+  },
+  {
+   "scene": "Brick ring 9k",
+   "iterations": 4,
+   "bodies": 9132,
+   "joints": 0,
+   "contacts": 44173,
+   "colors": 10,
+   "clashes": 0,
+   "overflow": 0,
+   "wallMs": 1.4517458000000034,
+   "gpu": {
+    "total": 1.441792,
+    "collision": 0.589824,
+    "adjacency": 0.065536,
+    "coloring": 0.131072,
+    "solve": 0.65536
+   },
+   "buildMs": 134.23166600000002,
+   "gpuBytes": 44882100
+  },
+  {
+   "scene": "Brick gables 6.7k",
+   "iterations": 3,
+   "bodies": 6723,
+   "joints": 0,
+   "contacts": 38115,
+   "colors": 7,
+   "clashes": 0,
+   "overflow": 0,
+   "wallMs": 0.8170415999999932,
+   "gpu": {
+    "total": 0.786432,
+    "collision": 0.262144,
+    "adjacency": 0.065536,
+    "coloring": 0.131072,
+    "solve": 0.32768
+   },
+   "buildMs": 61.07970799999998,
+   "gpuBytes": 17016236
+  },
+  {
+   "scene": "Jointed drop 6k",
+   "iterations": 10,
+   "bodies": 6025,
+   "joints": 12484,
+   "contacts": 17658,
+   "colors": 19,
+   "clashes": 0,
+   "overflow": 0,
+   "wallMs": 2.906654200000003,
+   "gpu": {
+    "total": 2.62144,
+    "collision": 0.524288,
+    "adjacency": 0.065536,
+    "coloring": 0.065536,
+    "solve": 2.031616
+   },
+   "buildMs": 93.1585,
+   "gpuBytes": 13569664
+  },
+  {
+   "scene": "Brick ring 110k",
+   "iterations": 4,
+   "bodies": 110442,
+   "joints": 0,
+   "contacts": 1167454,
+   "colors": 11,
+   "clashes": 0,
+   "overflow": 0,
+   "wallMs": 8.45343750000011,
+   "gpu": {
+    "total": 8.257536,
+    "collision": 2.94912,
+    "adjacency": 0.262144,
+    "coloring": 0.458752,
+    "solve": 4.58752
+   },
+   "buildMs": 1494.2714580000002,
+   "gpuBytes": 294347228,
+   "paper": "9.8 ms (3.5 solve)"
+  },
+  {
+   "scene": "Jointed drop 34k (71k joints)",
+   "iterations": 10,
+   "bodies": 34097,
+   "joints": 71064,
+   "contacts": 105440,
+   "colors": 30,
+   "clashes": 0,
+   "overflow": 0,
+   "wallMs": 5.880529100000058,
+   "gpu": {
+    "total": 5.439488,
+    "collision": 0.917504,
+    "adjacency": 0.131072,
+    "coloring": 0.131072,
+    "solve": 4.25984
+   },
+   "buildMs": 502.049500000001,
+   "gpuBytes": 104569472,
+   "paper": "16 ms"
+  }
+ ]
+}

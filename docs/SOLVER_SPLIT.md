@@ -269,3 +269,25 @@ Approved 2026-12-03 by the project owner: every decision as recommended.
 - 2026-12-03: the owner approved all nine decisions as recommended. PRs 1 (static descriptor)
   and 2 (live `buffers()`) started from `main` at `e0595cb`; no stage is extracted until the
   owner's go for PR 3.
+- 2026-12-03: bench baseline for PRs 3 to 6, taken by the lead (not by the PR 1/2 worker): two
+  runs of `pnpm bench3d:gpu small,paper` from `main` at `e0595cb`, M4 Max dev machine, headless
+  Dawn. Kept in [`docs/measurements/split-baseline-2026-12-03-run1.json`](measurements/split-baseline-2026-12-03-run1.json)
+  and [`-run2.json`](measurements/split-baseline-2026-12-03-run2.json), not in `docs/data/bench3d/`:
+  the results page lists every file there as a machine column. Structural numbers (bodies,
+  joints, contacts, colours, clashes, overflow, GPU bytes) were identical in both runs for all 7
+  cases, so §7's "structural numbers repeat" holds for this pair. Spread, run 1 / run 2:
+
+  | Case | Bodies | Contacts | Colours | Clashes | Overflow | GPU MB | Wall ms/step | GPU total ms |
+  |---|---|---|---|---|---|---|---|---|
+  | Wall smash 2k | 2002 | 19591 | 17 | 0 | 0 | 15.4 | 2.434 / 2.426 (-0.3%) | 2.032 / 2.032 (0.0%) |
+  | Chain mail 1.6k | 1602 | 8 | 5 | 0 | 0 | 2.6 | 0.969 / 0.970 (+0.2%) | 0.852 / 0.852 (0.0%) |
+  | Brick ring 9k | 9132 | 44173 | 10 | 0 | 0 | 44.9 | 1.452 / 1.453 (+0.1%) | 1.442 / 1.376 (-4.5%) |
+  | Brick gables 6.7k | 6723 | 38115 | 7 | 0 | 0 | 17.0 | 0.817 / 0.812 (-0.6%) | 0.786 / 0.786 (0.0%) |
+  | Jointed drop 6k | 6025 | 17658 | 19 | 0 | 0 | 13.6 | 2.907 / 2.909 (+0.1%) | 2.621 / 2.687 (+2.5%) |
+  | Brick ring 110k | 110442 | 1167454 | 11 | 0 | 0 | 294.3 | 8.453 / 8.517 (+0.8%) | 8.258 / 8.389 (+1.6%) |
+  | Jointed drop 34k (71k joints) | 34097 | 105440 | 30 | 0 | 0 | 104.6 | 5.881 / 6.073 (+3.3%) | 5.439 / 5.439 (0.0%) |
+
+  Wall ms/step moved at most 0.8% except "Jointed drop 34k" (+3.3%). The GPU phase times are
+  multiples of 0.065536 ms (the timestamp resolution this device reports), so a one-tick change
+  in a small phase is several percent; compare them in ticks, not percent. PRs 1 and 2 change no
+  encoding and are gated by `pnpm check` only (§6).
