@@ -9,9 +9,10 @@
 // primal passes, each with its own pipeline and indirect-argument slot, dispatched per colour.
 
 import { ARGS_WORDS, IA_COLOR, IA_CONSTRAINTS, PASS_STRIDE, WORKGROUP_SIZE } from '../../core/gpu-layout.ts';
-import { BODY_AUX_BINDING, SPARSE_COLOR_START } from './layout.ts';
+import { BODY_AUX_BINDING, IA_PCOLOR, SPARSE_COLOR_START } from './layout.ts';
 import { worldAnchorPolicyWGSL } from './wgsl-world-anchor-policy.ts';
 import { nativeSensorSolveWGSL } from './wgsl-solve.ts';
+import { particleSolveWGSL } from './wgsl-particles.ts';
 
 const groups = (n: number): number => Math.ceil(n / WORKGROUP_SIZE);
 
@@ -66,7 +67,11 @@ export interface PrePass {
   workgroups(input: SolveInput): number | null;
 }
 
-/** One kind of block's primal pass: its pipeline and the first of its per-colour indirect arguments. */
+/**
+ * One kind of block's primal pass: its pipeline and the first of its per-colour indirect arguments.
+ * The sparse tail (primalSparse) solves the first entry's (rigid) part of its colours; every later
+ * entry is dispatched for the tail's colours too, after it.
+ */
 export interface PrimalPass {
   pipeline: GPUComputePipeline;
   /** Word of colour 0's dispatch arguments in the args buffer; colour c is at argsSlot + 3c. */
@@ -78,6 +83,8 @@ export interface SolveStageOptions {
   code: string;
   /** A caller's solve module: the full solve layout everywhere, and no primalSparse. */
   custom: boolean;
+  /** The solver has a particle region: add primalParticles (./wgsl-particles.ts) to the primal passes. Not with `custom`. */
+  particles?: boolean;
 }
 
 export class SolveStage3D {
@@ -161,6 +168,11 @@ export class SolveStage3D {
     this.updateVelocities = pipes.updateVelocities;
     this.primalSparse = pipes.primalSparse ?? null;
     this.primalPasses = [{ pipeline: pipes.primal, argsSlot: IA_COLOR }];
+    if (options.particles) {
+      if (options.custom) throw new Error('SolveStage3D: a custom solve module has no primalParticles');
+      make([this.solveLayout, this.passLayout], ['primalParticles'], device.createShaderModule({ code: particleSolveWGSL }));
+      this.primalPasses.push({ pipeline: pipes.primalParticles, argsSlot: IA_PCOLOR });
+    }
     this.prePasses = [
       { label: 'warmStartJoints', pipeline: pipes.warmStartJoints, layout: this.solveLayout, group: null, rebind: false, workgroups: (s) => (s.jointCount > 0 ? groups(s.jointCount) : null) },
       // Made when the first world anchor arrives (prepareWorldAnchors)
@@ -304,6 +316,14 @@ export class SolveStage3D {
       if (s.sparseTail) {
         pass.setPipeline(this.primalSparse!);
         pass.dispatchWorkgroupsIndirect(this.storage.argsBuffer, ARGS_WORDS * 4);
+        // The tail is rigid-only: the other kinds' parts of its colours follow, colour by colour
+        for (let col = SPARSE_COLOR_START; primals.length > 1 && col < s.colorCap; col++) {
+          this.setPass(pass, col);
+          for (let p = 1; p < primals.length; p++) {
+            pass.setPipeline(primals[p].pipeline);
+            pass.dispatchWorkgroupsIndirect(this.storage.argsBuffer, (primals[p].argsSlot + 3 * col) * 4);
+          }
+        }
       }
       this.setPass(pass, s.colorCap);
       pass.setPipeline(this.dual);

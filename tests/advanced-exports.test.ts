@@ -69,8 +69,13 @@ test('advanced names world-anchor info metadata without changing record strides'
   assert.equal(advanced.BODY_FLOATS, 40);
 });
 
+test('advanced exports the particle tag and the reference Particle', () => {
+  assert.equal(advanced.SHAPE_PARTICLE, -1);
+  assert.equal(new advanced.Particle(new advanced.Solver(), 1, 0.1, [0, 0, 1]).particle, true);
+});
+
 test('advanced exports the buffer descriptor beside the existing layout names, which it agrees with', () => {
-  assert.equal(advanced.BUFFER_DESCRIPTOR_VERSION, 1);
+  assert.equal(advanced.BUFFER_DESCRIPTOR_VERSION, 2);
   const D = advanced.SOLVER_BUFFERS_3D;
   assert.deepEqual(Object.values(D).filter((r) => r.stability === 'stable').map((r) => r.name).sort(), ['bodies', 'contacts', 'counters', 'filters', 'hulls', 'jointInfo', 'joints', 'manifolds']);
   assert.deepEqual(advanced.bufferLabels(D.contacts), ['contacts 3d 0', 'contacts 3d 1']);

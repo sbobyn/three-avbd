@@ -19,6 +19,47 @@ const DAMPING_WGSL = `  if (dynamic && (aux.y > 0.0 || aux.z > 0.0)) {
   }
 `;
 
+/**
+ * Joint anchors and errors at the current poses (shared with the particle primal,
+ * ./wgsl-particles.ts): the bodies binding, Joint and qrotate from PRELUDE_3D.
+ */
+export const JOINT_ERRORS_WGSL = /* wgsl */ `fn anchorA(k: Joint, a: i32) -> vec3f {
+  if (a < 0) { return k.rA.xyz; }
+  return qrotate(bodies[a].rot, k.rA.xyz) + bodies[a].pos.xyz;
+}
+
+fn rotA(a: i32) -> vec4f {
+  if (a < 0) { return vec4f(0.0, 0.0, 0.0, 1.0); }
+  return bodies[a].rot;
+}
+
+fn jointLinC(k: Joint, a: i32, b: i32) -> vec3f {
+  return anchorA(k, a) - (qrotate(bodies[b].rot, k.rB.xyz) + bodies[b].pos.xyz);
+}
+
+/**
+ * The angle lock's error: the turn from rotB to rotA·rest (the demo's qsub, 2·vec(q·rotB⁻¹)), in
+ * length units by the torque arm. The identity rest gives the demo's qsub(rotA, rotB). q and -q
+ * are one rotation, so the quaternion between them is taken in the hemisphere with w >= 0: the
+ * short way round, and always restoring (rest, or the two bodies' quaternions, may carry either sign).
+ */
+fn jointAngC(k: Joint, a: i32, b: i32) -> vec3f {
+  let qb = bodies[b].rot;
+  var d = qmul(qmul(rotA(a), k.rest), qconj(qb) / dot(qb, qb));
+  d = select(d, -d, d.w < 0.0);
+  return d.xyz * 2.0 * k.lamAng.w;
+}
+
+/** Stabilized linear / angular constraints (Eq. 18 on hard rows). */
+fn jointLinRows(k: Joint, a: i32, b: i32, alpha: f32) -> vec3f {
+  return jointLinC(k, a, b) - select(vec3f(0.0), k.c0Lin.xyz * alpha, k.penLin.w >= HARD);
+}
+
+fn jointAngRows(k: Joint, a: i32, b: i32, alpha: f32) -> vec3f {
+  return jointAngC(k, a, b) - select(vec3f(0.0), k.c0Ang.xyz * alpha, k.penAng.w >= HARD);
+}
+`;
+
 function makeSolveWGSL(bodyAux: boolean, sensorProof = false): string {
   return /* wgsl */ `
 ${PRELUDE_3D}
@@ -76,42 +117,7 @@ fn addRow(acc: ptr<function, Acc>, l: vec3f, a: vec3f, k: f32, f: f32) {
 
 // --- Joints and springs -----------------------------------------------------------------------
 
-fn anchorA(k: Joint, a: i32) -> vec3f {
-  if (a < 0) { return k.rA.xyz; }
-  return qrotate(bodies[a].rot, k.rA.xyz) + bodies[a].pos.xyz;
-}
-
-fn rotA(a: i32) -> vec4f {
-  if (a < 0) { return vec4f(0.0, 0.0, 0.0, 1.0); }
-  return bodies[a].rot;
-}
-
-fn jointLinC(k: Joint, a: i32, b: i32) -> vec3f {
-  return anchorA(k, a) - (qrotate(bodies[b].rot, k.rB.xyz) + bodies[b].pos.xyz);
-}
-
-/**
- * The angle lock's error: the turn from rotB to rotA·rest (the demo's qsub, 2·vec(q·rotB⁻¹)), in
- * length units by the torque arm. The identity rest gives the demo's qsub(rotA, rotB). q and -q
- * are one rotation, so the quaternion between them is taken in the hemisphere with w >= 0: the
- * short way round, and always restoring (rest, or the two bodies' quaternions, may carry either sign).
- */
-fn jointAngC(k: Joint, a: i32, b: i32) -> vec3f {
-  let qb = bodies[b].rot;
-  var d = qmul(qmul(rotA(a), k.rest), qconj(qb) / dot(qb, qb));
-  d = select(d, -d, d.w < 0.0);
-  return d.xyz * 2.0 * k.lamAng.w;
-}
-
-/** Stabilized linear / angular constraints (Eq. 18 on hard rows). */
-fn jointLinRows(k: Joint, a: i32, b: i32, alpha: f32) -> vec3f {
-  return jointLinC(k, a, b) - select(vec3f(0.0), k.c0Lin.xyz * alpha, k.penLin.w >= HARD);
-}
-
-fn jointAngRows(k: Joint, a: i32, b: i32, alpha: f32) -> vec3f {
-  return jointAngC(k, a, b) - select(vec3f(0.0), k.c0Ang.xyz * alpha, k.penAng.w >= HARD);
-}
-
+${JOINT_ERRORS_WGSL}
 fn addJoint(acc: ptr<function, Acc>, j: u32, alpha: f32, i: u32) {
   let t = info[j].x;
   let a = info[j].y;

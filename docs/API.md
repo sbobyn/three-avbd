@@ -87,7 +87,15 @@ flowchart TD
   include `argsColors`, which the topology encode takes from it. The remaining CPU scene, the
   broadphase configuration and statics upload, `writeParams`, the phase passes, the installed
   backend's ownership and the capacity policy (colour cap, rounds, fixed colours) stay in
-  `GpuSolver3D`. The 2D GPU solver (`GpuSolver2D`, not exported from the package) took the first
+  `GpuSolver3D`. Since D1-3 (2026-12-03, STE-3654, [DEFORMABLES_DESIGN](DEFORMABLES_DESIGN.md)
+  §2) a `GpuSolver3D` built from a reference holding `Particle`s reserves a particle region in
+  the body buffer (`maxParticles` slots from `particleBase`, a multiple of 256, at the top of
+  `bodyCapacity`; rigid bodies keep `0 .. bodyCount`); its `TopologyStage` compiles a
+  rigid-first histogram so each colour has a rigid part (the colour starts, all the unchanged
+  `primal` sees) and a particle part, `argsColors` writes a second triple per colour at
+  `IA_PCOLOR`, and `SolveStage3D` appends `primalParticles` ([`wgsl-particles.ts`](../src/avbd3d/gpu/wgsl-particles.ts),
+  same layouts) to its primal-pass list. Collision stays dispatched over the rigid bodies.
+  Rigid-only solvers compile, make and write what they did before. The 2D GPU solver (`GpuSolver2D`, not exported from the package) took the first
   part of the same shape in PR 7 (2026-12-03, see the structure map below): its buffers are rows of
   [`avbd2d/gpu/buffer-descriptor.ts`](../src/avbd2d/gpu/buffer-descriptor.ts), made and grown by a
   [`SolverStorage2D`](../src/avbd2d/gpu/solver-storage.ts), and it encodes adjacency and colouring
@@ -168,11 +176,13 @@ flowchart TD
     T --> G3
     T --> G2
     G3 --> Sv3[SolveStage3D + CollisionStage3D]
+    Sv3 --> P3[primal per colour, then<br/>primalParticles if a particle region]
     G2 -.->|"PR 7 part 2: not yet split"| Sv2[2D solve and collision<br/>still in GpuSolver2D]
   ```
 
   Source: `main` at `dc47123` plus the PR 7 part 1 branch, 2026-12-03; arrows are imports and
-  ownership, the dotted edge is work not done.
+  ownership, the dotted edge is work not done. The `primalParticles` node: `main` at `03b07dc`
+  plus the D1-3 branch (STE-3654), 2026-12-03.
 - **One `SceneSpec`** (plain data, hashed, dimension-tagged) replaces the separate reference,
   bench, comparison and SDF scene registries. 2D and 3D both use it.
 - **One backend contract** in the harness replaces the comparison `Adapter`. Revised
@@ -711,7 +721,7 @@ preparation API also include the reference utilities they depend on.
   formula, usage, ping-pong, replaced-on-growth, stage access, `stable` or `internal`), the record
   layouts (`BODY_RECORD`, `JOINT_RECORD`, `JOINT_INFO_RECORD`, `CONTACT_RECORD`,
   `MANIFOLD_RECORD`, `COUNTER_RECORD`, `FILTER_RECORD`), the Params flag and contact key bits in
-  use (`PARAMS_FLAG_BITS_3D`, `CONTACT_KEY_BITS_3D`), `BUFFER_DESCRIPTOR_VERSION` (1) and the
+  use (`PARAMS_FLAG_BITS_3D`, `CONTACT_KEY_BITS_3D`), `BUFFER_DESCRIPTOR_VERSION` and the
   types. `solver.buffers()` returns the last submitted step's `bodies`, `joints`, `jointInfo`,
   `counters`, `contacts` and `manifolds` (`{ written, previous }`), `hulls`, `filters` and
   `capacities`, with `step` and a `generation` that increases exactly when one of those buffers
@@ -719,6 +729,13 @@ preparation API also include the reference utilities they depend on.
   bodies, joints, joint info, contacts, manifolds, counters, hulls, filters; the rest are visible
   without a promise. `contactStorage`, `contactStorages()`, `hullStorage`, `filterStorage` and
   `bodyBuffer` are unchanged and return the same handles.
+  **Descriptor version 2 (2026-12-03, STE-3654, D1-3; additive):** a body slot may hold a
+  particle: `buffers()` adds `particleBase`, `particleCount` and `particleCapacity` (all 0 for a
+  rigid-only solver), particles sit at `particleBase + k` with `angVel.w` = `SHAPE_PARTICLE`
+  (-1, exported, as is the reference `Particle`), and code reading bodies as rigid ones reads
+  `0 .. bodyCount` or skips that tag. `BufferCapacities3D` gains an optional `particles`, present
+  only with a region; the internal `args` row grows by `3 · MAX_COLORS` words only then. Nothing
+  else about a rigid-only solver's buffers changed.
   **Breaking in 0.3:** a joint record is `JOINT_FLOATS` = 40 floats, not 32 (it gained the rest
   rotation, `J_REST`, the rest it started with, `J_REST_START`, a yield word, `J_YIELD`, and a bend
   limit, `J_BREAK_BEND`): code reading the raw joint buffer (`readJoints`) must stride by the

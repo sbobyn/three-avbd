@@ -629,3 +629,12 @@ Approved 2026-12-03 by the project owner: every decision as recommended.
   encode) and part 3 (`CollisionStage2D`: broadphase, contacts and args layouts, pipelines and
   groups, and the collision encode). Neither needs a new shared abstraction; 2D's solve has no
   pre-pass or primal-pass lists to generalise.
+- 2026-12-03, D1-3 (STE-3654, [DEFORMABLES_DESIGN](DEFORMABLES_DESIGN.md) §2.3 and its dated
+  corrections): two stage contracts gained an opt-in variant, unused by rigid-only solvers (their
+  modules, layouts, buffers, uploads and dispatches are unchanged, trace digests untouched).
+  `SolveStage3D` takes `particles: true` and appends `{ primalParticles, IA_PCOLOR }` to
+  `primalPasses` (a sibling module on the same solve and pass layouts; refused with a custom solve
+  module); after `primalSparse`, entries past the first are dispatched once per sparse-tail colour,
+  so the tail stays rigid-only and no particle of a tail colour is skipped. `TopologyStage` is
+  unchanged as host code, but `makeTopologyWGSL(…, particleHistogram)` gives a particle solver a
+  rigid-first histogram so the colour starts (what `primal` reads) cover rigid bodies only.
