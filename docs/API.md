@@ -24,6 +24,8 @@ The diagram is editable Mermaid; arrows describe source-inspected responsibiliti
 ```mermaid
 flowchart TD
   App[Consumer or examples] --> World[World / Body / Joint / WorldJoint]
+  App --> Deformable[ParticleSet / DistanceConstraints / Attachment / Target]
+  Deformable --> World
   World --> Commands[Masked commands, lifetime identity, capacity checks]
   World --> TimeDebt[CPU time debt / droppedTime; not GPU timing]
   Commands --> Aux[Private scale and damping record]
@@ -40,7 +42,7 @@ flowchart TD
   Collision --> Solve[GPU adjacency, coloring, primal / dual iterations]
   SDF --> Solve
   Solve --> Buffers[GPU body, joint and contact buffers]
-  Buffers --> Draw[BodyMesh / Three.js zero-copy drawing]
+  Buffers --> Draw[BodyMesh / ParticleMesh / Three.js zero-copy drawing]
   Buffers --> Read[Explicit asynchronous readback]
   Read --> World
   World --> App
@@ -123,7 +125,18 @@ flowchart TD
   `moveTargetAnchors` the anchors of targets that moved by an ordinary write after it has taken
   `C(x⁻)`, so the step closes the motion (DEFORMABLES_DESIGN §4 corrections); the host writes
   poses (`writeTargets`) and links (`linkTarget`) with queue writes and never reads either back.
-  Solvers without targets make, compile, write and encode what they did before. The 2D GPU solver (`GpuSolver2D`, not exported from the package) took the first
+  Solvers without targets make, compile, write and encode what they did before. Since D1-7
+  (2026-12-03, STE-3654, §9) the public `World` exposes them: `World.create({ maxParticles,
+  maxTargets })` builds the solver with that region (`bodyCapacity` grows to the region's top;
+  `distanceElements: true` compiles the distance code up front, as no reference holds one) and that
+  many target records; [`particles.ts`](../src/lib/particles.ts) holds the `ParticleSet`,
+  `DistanceConstraints`, `Attachment` and `Target` handles, which `World.flush` turns into the
+  solver's host-side writes (`writeParticleSlots`, `releaseParticleSlots`, `setParticleCount`,
+  `setParticleMass`, `appendDistances`, `setDistanceStiffness`, `appendParticleJoints`,
+  `writeTargets`, `linkTarget`, `unlinkTarget`); no WGSL changed. [`ParticleMesh`](../src/lib/mesh.ts)
+  draws the region from the body buffer. A World made without either option makes, compiles,
+  writes and dispatches what it did before (fake-device fingerprint against `main`,
+  `tests/world-particles.test.ts`). The 2D GPU solver (`GpuSolver2D`, not exported from the package) took the first
   parts of the same shape in PR 7 (2026-12-03, see the structure map below): its buffers are rows of
   [`avbd2d/gpu/buffer-descriptor.ts`](../src/avbd2d/gpu/buffer-descriptor.ts), made and grown by a
   [`SolverStorage2D`](../src/avbd2d/gpu/solver-storage.ts), and it encodes adjacency and colouring
@@ -1033,6 +1046,7 @@ All World methods accepting body handles reject handles from another World.
   atomic minimum on the distance's bits, ties to the lowest body index, then the normal. Brute
   force, so the cost grows with rays × bodies; a pass through the broadphase grid can come later.
   `ignore` (up to 16 bodies) lets a ray start inside its caster.
+- Rays pass through particles (`addParticles`): they hit rigid bodies only (2026-12-03, D1-7).
 
 ### Contact events (0.2)
 
@@ -1071,6 +1085,11 @@ All World methods accepting body handles reject handles from another World.
   The resize is not lossless: the new sets start empty, so pairs already touching begin again
   and a pair that stops touching at that step reports no end. Unread events of the replaced
   sets are delivered with the next readback, before the new ones.
+- Particle contacts are never reported (2026-12-03, D1-7): `onContact` events are between bodies
+  only, and a reporting body touched by particles reports its contacts with bodies as before. In
+  a World with `maxParticles` the watch covers the whole body buffer (`solver.bodyCapacity`, the
+  particle region included) and particle slots keep the word 0, so a pair with a particle is never
+  watched, and nothing is read past the watch (`tests-gpu/world-particles.gpu.test.ts`).
 
 ### Joints
 
@@ -1192,6 +1211,89 @@ Do not pair a raw-buffer consumer with a different library artifact without comp
   every later flush) and says once per world, with `console.warn`, when `yieldForce` is not below
   `breakForce`: the joint breaks before it can yield, so it never bends.
 
+### Particles, distance constraints and targets (D1-7, 2026-12-03, STE-3654)
+
+Additive and opt-in: a World made without `maxParticles` and `maxTargets` (both default 0) is
+the World it was. Source: [`world.ts`](../src/lib/world.ts) and [`particles.ts`](../src/lib/particles.ts);
+design and measurements: [DEFORMABLES_DESIGN](DEFORMABLES_DESIGN.md) §§2–5, 9 and 10.
+
+```ts
+const world = await World.create({ renderer, maxBodies: 16, maxParticles: 196, maxTargets: 1, dt: 1 / 120 });
+const sheet = world.addParticles({ positions, mass: 0.02, radius: 0.03, friction: 0.4 })!; // null when full
+sheet.pin(0);                                                           // mass 0 from the next step
+world.addDistanceConstraints(sheet, [[0, 1], [1, 2]], { stiffness: 2e4 }); // or 'hard'; rest: as placed
+const hand = world.addTarget({ position: [1, 2, 0] })!;                 // null when full
+world.attach(sheet, 13, hand);                                          // hard; where it is now
+scene.add(new ParticleMesh(world, { set: sheet }));                     // drawn from the GPU
+// each frame:
+hand.set({ position: handAt(time) });
+world.update(frameSeconds);
+```
+
+- `World.create({ maxParticles?, maxTargets? })`: nonnegative safe integers. `maxParticles`
+  reserves a particle region after the rigid slots (from the first multiple of 256 at or above
+  `maxBodies`; `world.solver.particleBase`), `maxTargets` that many target records. Either with
+  `storage: { growth: 'fixed' }` throws at `World.create` (fixed storage budgets neither).
+- `world.addParticles({ positions, masses? | mass? (default 1 kg), radius, friction? (0.5),
+  velocities? }) → ParticleSet | null`: xyz per particle; mass 0 pins. Null when no run of free
+  slots holds the set (as `addBox` at `maxBodies`); sets are placed first-fit and their slots
+  freed at removal, from the next step. Throws without a particle region. `ParticleSet`: `count`,
+  `radius`, `friction`, `alive`, `slot(i)` (its GPU body-buffer slot), `positions` and
+  `velocities` (copies), `isPinned(i)`, `pin(i)`, `unpin(i, mass?)`, `remove()` (its constraints
+  and attachments go with it). `world.particleSets` lists them.
+- `world.addDistanceConstraints(set, pairs, { stiffness, rest? })`, pairs `[i, j]` each or
+  flat, or `world.addDistanceConstraints([[endA, endB], ...], options)` with ends `{ set, index }`,
+  `{ body, anchor? }` (body-local) or `{ point }` (world), at least one end of each a particle.
+  `stiffness` is N/m, ramped up to (AVBD Eq. 16), or `'hard'` (held by a multiplier); `rest` one
+  length, one per pair, or by default the ends' distance as the World knows them (as added, or the
+  last readback). Returns `DistanceConstraints`: `count`, `rest`, `holding`, `enabled`,
+  `setEnabled(bool)` (off: stiffness 0, from the next step), `remove()`. A particle tied to a rigid
+  body like a rope is a distance constraint (or `attach`), not a ball joint with an offset: a
+  particle has no rotation to carry one.
+- `world.attach(set, index, target | body | worldPoint, { local?, stiffness? = 'hard' }) →
+  Attachment`: a ball joint at the particle to a target's frame, a body's frame or a world point;
+  `local` defaults to where the particle is in that frame now (a target's frame as its last step
+  left it), so attaching moves nothing. `Attachment.remove()`.
+- `world.addTarget({ position, rotation? }) → Target | null` (null when every record is in use;
+  a removed target's record is reused, placed by a jump). `target.set(pose, { teleport? })` once
+  per frame: the next `update`'s n steps carry what it holds and drives from the last pose to this
+  one, step k at `(k + 1)/n` of the way (`World.update` passes the fraction; a bare `step()` takes
+  the whole way). `teleport` is for real discontinuities (a respawn): driven bodies are set there at
+  rest, and attached particles are pulled across over a few steps (no velocity spike). A target
+  not set again holds still from the frame after its last set. `target.drive(body, offset?)`
+  drives a fixed body as `moveTo` does (each step's velocity takes it onto the target's pose times
+  `offset`), with no host work per frame; a driven body refuses `moveTo`, and a body has one
+  target. `target.release(body)`, `target.remove()` (its attachments go; driven bodies stop where
+  they are), `target.position`/`rotation` (as last set; never read back), `world.targets`.
+- Lifecycle: removing a set removes its attachments and every `DistanceConstraints` handle with an
+  end on it (the whole handle, its other pairs too); removing a body does the same for the handles
+  and attachments on it and unlinks its drive before its slot can be reused; removing a target
+  removes its attachments. Handles report it (`holding`, `alive`). Slot reuse
+  never carries a constraint, attachment or link to the next occupant (GPU-tested).
+- Readback: `await world.read()` with no list (or `readbackEvery` tracking every body) reads the
+  particle region with the bodies, from the same step: `set.positions` and `body.position` then
+  agree. A read of a body list does not read particles. Drawing never needs a readback.
+- Capabilities: `world.capabilities.particles` / `.targets` are true for a World made with
+  `maxParticles` / `maxTargets` on adaptive storage, built-in shaders and the standard backend.
+  `enableSdfCollisions` throws in such a World (particles collide through the built-in
+  narrowphase only; targets with SDF are untested), and the solver refuses collision backends with
+  a particle region and a custom solve module with particles or distance elements.
+- Limits (measured on the M4 Max, 2026-12-03, `tests-gpu/world-particles.gpu.test.ts`):
+  - Contact is vertex-only: a particle is a sphere of its radius against rigid boxes, spheres and
+    hulls (resting at its radius less the 1 cm margin); edges and faces between particles pass
+    through shapes.
+  - No particle-particle contact, even within a set.
+  - No continuous collision detection: a particle moving more than about its radius a step can
+    pass through thin shapes (the example's sheet lands within 1.2 cm of resting depth).
+  - The raycast ignores particles; contact events never report them.
+  - A hard attachment trails a fast target by about a centimetre (1.1 cm at π m/s, 2 steps a
+    60 Hz frame; 0.7 cm at 4), because a target's motion is not in `C(x⁻)`
+    (DEFORMABLES_DESIGN §4).
+  - A ramped (finite) constraint much stiffer than its load needs does not reach its full
+    stiffness in steady state (the Eq. 19 decay balances the Eq. 16 ramp; DEFORMABLES_DESIGN §3).
+  - Hard constraints build their multipliers over steps: a hard chain sags millimetres in its
+    first steps.
+
 ### Drawing: `BodyMesh`
 
 - A `THREE.Mesh` that draws bodies straight from the solver's buffer (the existing
@@ -1202,6 +1304,10 @@ Do not pair a raw-buffer consumer with a different library artifact without comp
   and `material` (any node material; one already drawing another `BodyMesh` is copied, since each
   mesh sets its own nodes on it). A colour per body: `bodyMesh.setColor(body, color)`.
 - Several `BodyMesh`es can share one world, for different materials per group of bodies.
+- `ParticleMesh(world, { set?, geometry?, material? })` (2026-12-03, D1-7): instanced, reading
+  each particle's position and diameter from the body buffer at its slot in the particle region
+  (one set's slots, or every slot in use); default geometry a sphere of diameter 1, scaled by the
+  particle's. Needs a renderer and `maxParticles`; no readback. A cloth surface mesh is later work.
 
 ## Decisions made (historical)
 
@@ -1237,6 +1343,12 @@ Do not pair a raw-buffer consumer with a different library artifact without comp
   judged by the old joint's record.)
 - `BodyMesh` needs a renderer, so it's checked in the browser: `examples/basic.html` runs in the
   dev server (pyramid, raining spheres removed as new ones come, a breakable chain).
+- Particles, distance constraints and targets through `World` only
+  (`tests-gpu/world-particles.gpu.test.ts`, 2026-12-03): a hanging chain's analytic extensions, a
+  hard chain's lengths, rest on a box and μg sliding, a sheet on a circling target, `drive` against
+  `moveTo`, a teleport, slot reuse, contact events, the raycast, and `examples/particle-sheet.ts`'s
+  scene for 600 steps. `ParticleMesh` needs a renderer; the example page was not viewed in a
+  browser when it was added (typecheck and build only).
 - `pnpm build:lib` then `pnpm pack`: installed into a blank Vite project, it typechecks with
   full library checking on TypeScript 5.9 (with `@webgpu/types`) and 7, and builds. The first
   publish is `0.1.0`, with the README's section on using it.
@@ -1283,7 +1395,9 @@ option checks initial standard support, and does not prohibit later backend swit
 native hull SAT is running. SDF fields replace collision geometry only; mass,
 inertia and meshes remain caller-owned. `boxes`/`spheres` report built-in support
 and are false (unverified) for custom backends. `capsules` and `compounds`
-remain false. `sensors` reports built-in standard native support as described above;
+remain false. `particles` and `targets` (2026-12-03, D1-7) are true only for a World made with
+`maxParticles` / `maxTargets` on adaptive storage, built-in shaders and the standard backend.
+`sensors` reports built-in standard native support as described above;
 SDF/custom are false and hull sensors require native hull collision. An
 analytic capsule SDF field does not provide a native capsule body API.
 `hullsEnabled` retains its historical meaning (standard solver hull support), even
