@@ -1,0 +1,265 @@
+# Solver split and buffer descriptor — design proposal, 2026-12-02, STE-3648
+
+Status: **proposal, not approved, not implemented.** Source inspected: `main` at `c3b13dd`
+(every `file:line` below is at that commit). It is the "solve stage as a seam" step of the
+[target architecture](API.md#target-architecture--2026-12-01-ste-3648-plan-not-yet-implemented)
+and follows the [scene spec](SCENE_SPEC.md) and [backend contract](BACKEND_CONTRACT.md).
+Nothing here was run except greps and `git merge-tree`; no benchmark was run and no
+performance claim is made. A bare `:line` means `src/avbd3d/gpu/solver.ts`.
+
+## What exists today
+
+`GpuSolver3D` ([solver.ts](../src/avbd3d/gpu/solver.ts), 2460 lines) is one class that owns
+every buffer, every bind group, every pipeline, the CPU-side scene copy (bodies, joints, hulls,
+no-collide pairs), the step encoding, the readbacks and the capacity policy. Its record layouts
+are in [layout.ts](../src/avbd3d/gpu/layout.ts); counters, indirect-argument slots, the prefix
+scan and the topology kernels are shared with 2D in [`src/core/`](../src/core/gpu-layout.ts).
+
+- One `rebuildBindings` remakes every bind group of every phase whenever any buffer is
+  reallocated (`solver.ts:1044`).
+- The only buffer descriptions are scattered: allocation sizes in the constructor and
+  `allocate*` (`solver.ts:749-796`, `:983-984`, `:1023-1030`, `:1049`), a second copy of the same
+  arithmetic in `storage-budget.ts:144-172`, and WGSL binding declarations per module.
+- Four public accessors already hand out live buffers: `contactStorage` (last step's manifolds,
+  contacts and counters, resolved through the parity, `solver.ts:638`), `contactStorages()`
+  (both parities, `:646`), `hullStorage` (`:532`) and `filterStorage` (`:598`), plus the
+  public `bodyBuffer` field (`:585`). `contactStorage` arrived after 0.3.0 (commit `9d2900f`).
+- `GpuCollisionBackend3D` (`solver.ts:493-502`) is already a collision-stage seam: the SDF
+  bridge writes into the same contact, manifold and counter buffers the solve reads.
+
+## 1. Buffer inventory
+
+Usage `S` is `STORAGE | COPY_SRC | COPY_DST` (`solver.ts:488`); `U` is `UNIFORM | COPY_DST`.
+"cap" is `bodyCapacity`. "cur"/"prev" are the two halves of a ping-pong pair: a step writes
+`cur = parity` and reads last step's `prev = 1 - parity`, then flips (`solver.ts:2148`, `2271`).
+
+| Buffer (GPU label) | Record, stride | Capacity source | Usage | Lifetime | Written by | Read by | Reached from outside the solver |
+|---|---|---|---|---|---|---|---|
+| bodies (`bodies 3d`) | `Body`, 40 f32 = 160 B (`layout.ts:15`, struct `layout.ts:219`) | cap: plan, supplied buffer's size, or count + 1024 (`solver.ts:741-749`) | S | Never reallocated; may be the caller's (`:740`, not destroyed `:2444`) | Host: `writeBodies` `:1099`, `patchBody` `:1106`, `rewriteFixed` `:1179`, `setLifecycle` `:2073`, sensor flag `:1893`. GPU: `updateRefs`, solve (warm start, primal, velocities), world-anchor prep | broadphase, narrowphase, topology, sensor prep | World helpers bind it (`world.ts:854-861`, `world.ts:1783`, `world.ts:1883`, `world.ts:1910`, `world.ts:2009`) and copy it (`world.ts:2257`); raycast (`world.ts:2079`, `raycast.ts:187`); BodyMesh reads `B_POS`/`B_ROT`/`B_SIZE` (`mesh.ts:119`); SDF bridge (`sdf-bridge.ts:108`); harness (`backend.ts:197`, `backend.ts:210`); three-destruction (§3) |
+| body aux (`body aux`) | vec4 = 16 B (`layout.ts:40`) | cap | S | Never | `setBodyAux` `:1832`, `:1843`; sensor flag `:1892` | `warmStartBodies` via the integrate group (`:953-961`), sensor prep | Tests find it by label (`tests/gravity-scale.test.ts:192`) |
+| filters (`collision filters`) | 2 × u32 = 8 B | cap (`:753`) | S | Never | `setFilters` `:1798` | broadphase binding 7 | `filterStorage` → raycast (`world.ts:2081`), SDF raycast (`sdf-bridge.ts:189`), harness (`backend.ts:210`) |
+| reference poses (`reference poses`) | 2 vec4 = 32 B | cap (`:770`) | S | Never | `updateRefs` | `updateRefs` | — |
+| joints (`joints 3d`) | `Joint`, 40 f32 = 160 B (`layout.ts:77`, struct `layout.ts:232`) | count + 256, `capacity.joints` or plan (`:811`) | S | **Replaced on growth**, contents copied (`:980-1000`) | Host: `writeJoint` `:1250`, append `:1733`, release `:1763`, `disableConstraint` `:1944`, `setWorldAnchor` `:1938`. GPU: `warmStartJoints`, `dual`, world-anchor prep | broadphase (binding 6), topology, solve | `readJoints` `:2301`; tests cast `jointBuffer` (`tests/world-anchors.test.ts:444-452`, `tests-gpu/body-activation.gpu.test.ts:125`); three-destruction (§3) |
+| joint info (`joint info`) | vec4i = 16 B | as joints | S | Replaced with joints | Host only (`:1251`, `:1734`, `:1764`); CPU mirror `info` (`:547`) | topology, solve, world-anchor prep | `jointInfo()` returns the CPU mirror (`:2356`) |
+| pairs (`pairs`) | vec2u = 8 B | `pairCapacity` (`:837-843`, `:1013`) | S | Replaced on growth, not copied (`:1017`, `:1023`) | `findPairs`, `findFixedLarge` (append via `C_PAIRS`) | `narrowphase` | `readPairs` `:2349` |
+| manifold hash (`manifold hash`) | u32 | power of two ≥ 2 × manifolds (`:1022`) | S | Replaced on growth; cleared each detecting step (`:2155`) | `hashInsert`, `narrowphase` | same | — |
+| contacts ×2 (`contacts 3d 0/1`) | `Contact`, 16 words = 64 B (`layout.ts:123`, struct `layout.ts:254`) | `contactCapacity` (`:1012`) | S | **Ping-pong**; replaced on growth, both halves copied (`:1025-1039`) | cur: `narrowphase` or `reuseManifolds`, sensor prep, `primal`/`dual` (solve binding 4), SDF backend (`:2181`) | prev: `narrowphase` warm start (binding 4); cur: topology binding 8 (`layout.ts:349`) | `contactStorage(s)` → World ContactWatch (`world.ts:862`, `1737`), harness (`backend.ts:177`), SDF events (`sdf-bridge.ts:170`); `readContactList` `:2311`; `seedFrom` writes prev (`:1353`); test cast (`tests/sensor-preparation.test.ts:233`); three-destruction (§3) |
+| manifolds ×2 (`manifolds 3d 0/1`) | `Manifold`, 8 words = 32 B (`layout.ts:118`, struct `layout.ts:245`) | `manifoldCapacity` ≤ pairs (`:1015`) | S | Ping-pong; as contacts | cur: `narrowphase`/`reuseManifolds` (binding 5), SDF backend | prev: `narrowphase`/`hashInsert` (binding 6); cur: topology (binding 4), solve (binding 8), sensor prep | as contacts |
+| counters (`counters`) | 16 u32 (`core/gpu-layout.ts:15-21`, `layout.ts:137-141`) | fixed | S | Never; cleared on backend switch (`:2089`); written by `seedFrom` (`:1358`) | `beginFrame` resets (`wgsl-collision.ts:97-107`); broadphase and narrowphase atomics; topology (clashes, colours, `C_TAIL_BODIES`, clashing-colour masks) | args kernels, solve (binding 7: manifold count `wgsl-solve.ts:47`, clashing colours) | `readCounters` `:2305`; in `contactStorage`; test cast (`tests-gpu/pending-colors.gpu.test.ts:71-73`); three-destruction (§3) |
+| indirect args (`indirect args`) | `ARGS_WORDS` + 3 u32 (`core/gpu-layout.ts:26-31`) | fixed (64 colours) | S \| INDIRECT | Never | args kernels only (`core/gpu-layout.ts:23-25`) | indirect dispatches in every phase (§2) | test cast (`pending-colors.gpu.test.ts:71-73`) |
+| grid (`grid 3d`) | u32: 2·table + 1 + 4·cap | cap (`:764`) | S | Never; head cleared each detecting step (`:2154`) | `gridCount`, grid scan, `gridScatter` | `findPairs` | — (offsets are in Params, `:1982-1984`) |
+| statics (`statics`) | u32: large-body list + 3 per no-collide entry | grows in `uploadStatics` (`:1303-1310`); plan `staticWords` (`:790`) | S | Replaced on growth | host (`:1311`) | broadphase binding 5 | SDF collision context (`:2180`) |
+| adjacency (`adjacency`) | u32: 2·cap + 1 + 2·(joints + manifolds) | `:1049` | S | **Remade on every `rebuildBindings`**; head cleared each step (`:2157`) | topology degree/fill/sort | solve binding 5 | test cast (`pending-colors.gpu.test.ts:71-73`) |
+| colours (`colours`) | u32: 3·cap + 65 + 64·groups + 1 | cap (`:768`) | S | Never; host writes `NO_COLOR` on body changes (`:773`, `:1125`, `:1180`, `:1551`, `:1781`, `:2074`) and fixed colours (`:2126`) | colour kernels | args kernels, solve binding 6 (region offsets via Params, `wgsl-solve.ts:365`) | test cast (`pending-colors.gpu.test.ts:71-73`); three-destruction checks it exists, never reads it (§3) |
+| params (`params 3d`) | 48 words, one struct for every module (`layout.ts:180`, `layout.ts:265`) | fixed | U | Never; rewritten every step (`:2008`) | host `writeParams` (`:1956-2009`) | binding 0 of every module | SDF collision context (`:2179`) |
+| pass constants (`pass constants`) | 256 B per entry, dynamic offset (`core/gpu-layout.ts:34`) | colour cap + 1, regrown (`:2014-2022`); plan (`:791`) | U | Replaced on growth | host `writePassConstants` | solve group 1 | — |
+| hulls (`hulls`) | vec4 (layout in `wgsl-hull.ts`) | 4096 or plan `hullVec4s` (`:771-772`) | S | Replaced on growth, copied (`:1517-1530`) | host `acquireHull` (`:1403`) | narrowphase binding 9 when hulls are on | `hullStorage` → raycast (`world.ts:2080`), harness (`backend.ts:210`); test casts (`tests-gpu/fixed-storage.gpu.test.ts:82`) |
+| scan scratch (`scan sums k`, unlabelled 16 B uniform per level) | u32 / uniform | grid, colour histogram, adjacency scans (`:786-787`, `:1055`; `core/scan.ts:90-91`) | STORAGE / UNIFORM | Adjacency scan remade with bindings | scan kernels | scan kernels | — |
+| timing (query set, resolve, read) | 2 × 4 timestamps | only with `timestamp-query` (`:776-782`) | QUERY_RESOLVE \| COPY_SRC; MAP_READ \| COPY_DST | Never; released after any in-flight map (`:2433-2455`) | `resolveQuerySet` | `profileNextStep` callback | three-destruction's demo casts `timing` (§3) |
+| read staging | as requested | per call (`:2418-2430`) | MAP_READ \| COPY_DST | One per read, destroyed after | copy | CPU | — |
+
+Not in the table: SDF backend buffers (owned by `sdf-pass.ts`, outside the solver) and bind
+groups (two per parity-dependent layout, `:1067-1081`, plus sensor groups `:1066`).
+
+## 2. Stage map
+
+Phases are the `PHASES` used for timestamps (`core/gpu-layout.ts:142`); all are one compute
+pass unless profiling or `splitPasses` (`solver.ts:2162-2171`).
+
+| Phase | Kernels in order (`solver.ts:2112-2272`) | Bind groups | Dispatch |
+|---|---|---|---|
+| Host prep | world-anchor floors, `backend.prepare`, `uploadStatics`, fixed colours, sparse-tail choice, `writeParams`, `writePassConstants` (`:2114-2146`); clear grid head, hash, adjacency head (`:2153-2157`) | — | — |
+| Collision (`:2174-2201`) | `beginFrame`; then either `backend.encode` (`:2177-2183`) or: `updateRefs`, `argsPrev`, `reuseManifolds` *or* (`hashInsert`, `gridCount`, grid scan, `gridScatter`, `findPairs`, `findFixedLarge`, `argsPairs`, `narrowphase`); then `argsContacts`, `prepareSensors` | broad, refs, args, contacts[cur], sensor[cur] | direct by bodies; indirect `IA_PREV`, `IA_PAIRS`, `IA_CONTACTS` |
+| Adjacency (`:2203-2210`) | `degreeJoints`, `degreeContacts`, adjacency scan, `fillJoints`, `fillContacts`, `sortAdjacency` | topo[cur] | direct by joints/bodies; indirect `IA_CONTACTS` |
+| Colouring (`:2212-2223`) | `colorCompact`, `colorMark`, rounds A/B, `colorCount`, histogram scan, `colorStarts`, `colorScatter`, `argsColors` | topo[cur], args | direct |
+| Solve (`:2225-2261`) | `warmStartJoints`, `prepareWorldAnchors`, `warmStartBodies`; iterations × (`primal` per colour, `primalSparse`, `dual`); `updateVelocities` | solve[cur] + pass; integrate + pass for `warmStartBodies` | direct; indirect `IA_COLOR + 3c`, `ARGS_WORDS`, `IA_CONSTRAINTS` |
+| Submit (`:2264-2272`) | timestamp resolve, submit, parity flip, `manifoldsValid = true` | — | — |
+| Readback (`:2297-2358`) and policy (`adapt` `:2362-2407`) | on request; `adapt` regrows contacts/pairs/manifolds and tunes colours from a counters read | — | — |
+
+There is no sleeping stage, and the dual update runs inside each iteration, not after.
+Manifold reuse is one kernel inside collision, not a stage.
+
+**Natural seams** (the buffers that cross each one):
+
+1. Collision → topology: contacts[cur], manifolds[cur], counters, args `IA_CONTACTS`. The
+   SDF backend already plugs in here (`GpuCollisionContext3D`, `solver.ts:498-502`).
+2. Topology → solve: adjacency, colours (and the region offsets in Params), counters
+   (clashing-colour masks), args (`IA_COLOR…`, sparse slot, `IA_CONSTRAINTS`).
+3. Solve → next step: bodies, joints, contacts[cur] (next step's prev, for warm starts), parity.
+
+**The solve-stage seam.** To run without knowing the rest of the solver, a solve stage needs:
+
+- Buffers: params, bodies, body aux, joints, joint info, contacts[cur], manifolds[cur],
+  adjacency, colours, counters, args. Not grid, pairs, hash, statics, filters, refs or hulls.
+- Host scalars: body count, joint count, iterations, colour cap, whether the sparse tail runs,
+  whether live world anchors exist, alpha.
+- What it would own: the solve, integrate and pass layouts (`:898-911`); the pipelines
+  `warmStartJoints`, `warmStartBodies`, `primal`, `primalSparse`, `dual`, `updateVelocities`
+  (`:947-962`), `prepareWorldAnchors` (`:616-622`), their native-sensor and custom-module
+  variants (`:1873-1874`, `:726-728`); the pass-constant buffer and group.
+
+Two couplings cross the seam and stay shared contracts: the single Params struct (every module
+reads it, including colour-region offsets the solve uses) and the colour buffer's region layout,
+which topology writes and the solve reads.
+
+## 3. External dependants that constrain the split
+
+**three-destruction** (sibling repo, read-only, `main` at `5276df8`; the
+[inventory](ARCHITECTURE_INVENTORY.md#6-downstream-consumer-three-destruction-reported-by-its-lead-2026-12-01)
+recorded `36151f3`). Pins: `packages/destruction/package.json:69` peer `>=0.3.0 <0.4.0`, `package.json:88`
+dev `0.3.0`; `apps/demo/package.json:12`, `apps/examples/package.json:13` exact `0.3.0`.
+
+| What it touches | Where (three-destruction) | Through |
+|---|---|---|
+| `GpuSolver3D`, `Solver`, `Rigid`, `hull`, `sphere`, `decodeJoint`, hull builders, layout and counter constants | `packages/destruction/src/avbd/engine.ts:3-7` | `three-avbd/advanced` (public) |
+| `C_TAIL_BODIES`, optional | `engine.ts:10` | `Reflect.get` on the module |
+| Private `counterBuffer`, `manifoldBuffers`, `contactBuffers`, `colorBuffer`, `jointBuffer`, `parity` | declared `engine.ts:169-178`, presence-checked `engine.ts:324-329` | cast |
+| Its own shader binding bodies, counters, manifolds[1 − parity], contacts[1 − parity]; reads `M_IDS` count in the low 4 bits, `K_RA`, `K_LAM`, `B_POS`, `B_ROT` | `engine.ts:102-130`, bind `engine.ts:579-590` | cast + public `bodyBuffer`, `manifoldCapacity`, `contactCapacity` |
+| Direct write of the shape lane (`B_ANGVEL + 3`) for sails | `engine.ts:623` | public `bodyBuffer` |
+| One-copy readback of bodies, counters and joints (re-reading `jointBuffer` each time because it is replaced on growth) | `engine.ts:711-721` | cast |
+| `build/avbd3d/gpu/layout.js` (`PRELUDE_3D` structs) and the text of `build/avbd3d/gpu/solver.js` (the `readContactList` loop, `solver.ts:2328`, `:2332-2333`) | `avbd-layout-contract.test.ts:14-15`, `avbd-layout-contract.test.ts:61-63` (in `packages/destruction/tests/`) | file paths into the package |
+| Private broadphase settings (`cellSize`, `large`, `maxSmallRadius`) and `timing` | `apps/demo/src/urban.ts:2142-2148` | cast (demo diagnostics) |
+
+`colorBuffer` is only presence-checked; nothing reads it. So the descriptor must cover
+**bodies, counters, contacts and manifolds by parity, and joints with a replacement signal**,
+plus their record layouts as data, so that test can compare data instead of parsing WGSL and
+source text. Colours need not be public. Broadphase settings and timing belong to a devtools
+"stats" capability, not the descriptor.
+
+**This repository's `advanced` entry** ([advanced.ts](../src/lib/advanced.ts)) exports the
+solver class and types (`advanced.ts:5-13`), body and joint offsets (`advanced.ts:17-40`) and
+contact, manifold and counter offsets (`advanced.ts:44-45`). These names stay; the descriptor is added beside them. The package
+`exports` map lists only `build/lib/*`, so `build/avbd3d/...` paths are not a promised surface.
+
+**Inside this repository**, the split must keep: `bodyBuffer`, `contactStorage`,
+`contactStorages()`, `hullStorage`, `filterStorage`, `contactCapacity`, `manifoldCapacity`,
+`reserveCollisionCapacity`, `params`, `isDestroyed` (World, harness, SDF bridge, ContactWatch
+prewarm `contacts.ts:185`); `storage-budget.ts` sizes; and the buffer labels, which tests use
+to find buffers and which the step trace hashes (below). Tests also cast into private fields
+(`hullTop`, `hullSlots`, `sensorFlags`, `pipes`, `layouts`, `manifoldsValid`, `worldAnchorRows`,
+`fineCellSize`, among others); each extraction PR moves the ones it touches.
+
+## 4. Open draft PR #70 (STE-3649)
+
+PR #70 ("Protect deepest fresh box contact from stale friction anchors", head `8ecacb0`) is
+based on `afc1442`, 52 commits behind `main`, and `git merge-tree` already reports a conflict
+in `solver.ts`. It touches:
+
+- `layout.ts`: new `FLAG_DEEPEST_BOX_WITNESS = 128` (the next free Params flag bit) and
+  `BOX_DEPTH_WITNESS_FEATURE = 128` (a contact feature-key bit), both in `PRELUDE_3D`.
+- `solver.ts`: a `deepestBoxWitness` param, a `previousDeepestBoxWitness` field, a refusal in
+  `writeParams` when contact shaders are custom, and changes to the `reuseManifolds` choice and
+  the post-submit block of `step`.
+- `wgsl-collision.ts`: narrowphase changes (`faceManifold`, the sticking-anchor branch).
+
+Against the split: the `step` and `writeParams` edits land in code that moves into the host
+orchestration and the collision stage; the custom-shader check moves with the contact pipeline
+owner. The layout and WGSL edits do not move. The Params flag word and the feature-key bits are
+shared contracts the descriptor should list, so a later flag cannot reuse bit 7 silently.
+
+## 5. Proposed shape
+
+**Descriptor, static part (plain data, no GPU calls).** One table per dimension, generated from
+the layout constants, which `storage-budget.ts` and the solver both size from:
+
+```ts
+interface BufferSpec {
+  name: string;            // stable id: 'bodies', 'contacts', 'manifolds', 'counters', 'joints', ...
+  label: string;           // the GPU label, unchanged (tests and the step trace use it)
+  record?: { words: number; fields: Record<string, { offset: number; type: 'f32' | 'u32' | 'i32'; lanes: number }> };
+  capacity: 'bodies' | 'joints' | 'pairs' | 'manifolds' | 'contacts' | 'hullVec4s' | 'fixed';
+  bytes(c: Capacities): number;  // the one size formula
+  usage: 'storage' | 'storage+indirect' | 'uniform';
+  pingPong: boolean;
+  replacedOnGrowth: boolean;
+  access: Partial<Record<'host' | 'collision' | 'topology' | 'solve', 'read' | 'write' | 'atomic'>>;
+  stability: 'stable' | 'internal';
+}
+```
+
+**Descriptor, live part.** `solver.buffers()` returns the handles for the last submitted step:
+`{ version, step, generation, bodies, joints, jointInfo, counters, contacts: { written, previous },
+manifolds: { written, previous }, hulls, filters, capacities }`. `generation` increases whenever
+any listed buffer is replaced, so a consumer rebuilds its bind groups only then. The existing
+getters become thin wrappers over it.
+
+**Stages.** `GpuSolver3D` stays the public class and keeps its methods. Inside, it composes:
+`SolverStorage3D` (allocation, growth, parity, generation, destroy), `CollisionStage3D` (built-in
+broadphase/narrowphase/reuse, or the installed backend), `TopologyStage` (adjacency, colouring,
+colour args; shared host code in `src/core/`, since its WGSL already is), and `SolveStage3D`
+(input as in §2). Each stage builds its own bind groups from the storage when `generation`
+changes, instead of one `rebuildBindings` for all. CPU-side scene bookkeeping (hull allocator,
+body packing, no-collide table) can follow as plain modules.
+
+**2D.** The 2D GPU solver has the same phases (`avbd2d/gpu/solver.ts:620-695`), the same
+ping-pong (`avbd2d/gpu/solver.ts:108`, `avbd2d/gpu/solver.ts:695`) and the shared topology,
+scan and args kernels, but no manifolds: its contacts are the topology items. It uses the same `BufferSpec` type and `TopologyStage`
+host from `src/core/`, its own table, collision and solve stages. It is not exported from the
+package, so it has no outside dependants.
+
+## 6. Migration as small PRs
+
+Before PR 1, take the bench baseline on the same machine and quiet GPU, twice, from `main`:
+`pnpm bench3d:gpu small,paper --json <new dated file under docs/data/bench3d/> --machine "<name>"`
+(new files; the existing `m4-max.json` and `m1pro-mbp-16c.json` are dated records and stay).
+The two runs give the run-to-run spread. Every PR that changes encoding (PRs 3 to 6) reruns it
+and compares, per case: wall ms/step and GPU ms for `collision`, `adjacency`, `coloring`,
+`solve` and total (timing); and bodies, contacts, colours, clashes, overflow and GPU MB
+(structure, expected unchanged; unverified that they repeat exactly run to run, which the two
+baseline runs will show). PRs 1 and 2 change no encoding and need only `pnpm check`. PR 7 does the same with
+`pnpm bench2d:gpu`, baseline taken from `main` before it. For
+target-hardware statements the bench must run on the M1 or GTX 1080, not be extrapolated.
+
+| PR | Change | Guards that exist | Missing, add in the PR |
+|---|---|---|---|
+| 1 | Static descriptor table for 3D; `storage-budget.ts` and the solver's allocation sizes read it | `tests/*` storage-budget and fake-device tests; `tests-gpu/fixed-storage.gpu.test.ts:86`, `fixed-storage.gpu.test.ts:200` (no allocations, same bits fixed vs adaptive) | A CPU test (fake device) that every `createBuffer` the solver makes matches a table row in label, size and usage, and that no row is unmatched |
+| 2 | Live `buffers()` with `generation`; existing getters wrap it; additive export from `advanced` | ContactWatch and contact-event tests; `tests-gpu/manifold-substeps.gpu.test.ts`; SDF bridge tests | GPU test: `written`/`previous` follow parity over steps; `generation` moves on joint, contact and hull growth and only then; a consumer pass reading contacts by the descriptor agrees with `readContactList` (port of three-destruction's peak shader as a fixture) |
+| 3 | Extract `SolverStorage3D` (allocation, growth, parity, destroy) | Step trace digests `tests-gpu/step-allocations.gpu.test.ts:25-26` (pipelines, group first-use order, offsets, dispatches, upload bytes, labels); fixed-storage spies; bench | Nothing structural; move private-field test casts onto the storage object |
+| 4 | Extract `TopologyStage` into `src/core/` (3D only) | `tests-gpu/pending-colors.gpu.test.ts:165` (bit-exact); sparse-colour tests; trace digests; seeded single step (`tests-gpu/avbd3d-gpu.gpu.test.ts:35`) | — |
+| 5 | Extract `SolveStage3D` with the input record of §2 | Seeded single-step parity against the CPU reference (`avbd3d-gpu.gpu.test.ts:35`, `avbd3d-gpu.gpu.test.ts:992`, `avbd3d-gpu.gpu.test.ts:1063`); repeat-twice runs (`avbd3d-gpu.gpu.test.ts:442`, `avbd3d-gpu.gpu.test.ts:466`); custom solve modules (`pending-colors.gpu.test.ts:175`); world anchors, damping, gravity scale; trace digests | A before/after state hash after N steps on the dev device, recorded in PR 1 (the repeat-twice tests only compare a build with itself) |
+| 6 | Extract `CollisionStage3D`; the SDF backend path goes through it unchanged. PR #70 rebases after this | Narrowphase and broadphase checks (`avbd3d-gpu.gpu.test.ts:101`, `avbd3d-gpu.gpu.test.ts:144`); manifold reuse; grid levels; hulls; sensors; SDF bridge and SDF suites; trace digests | — |
+| 7 | 2D adopts `BufferSpec`, `TopologyStage`, stage shape | `tests-gpu/avbd2d-gpu.gpu.test.ts`; `TRACE_2D` (`step-allocations.gpu.test.ts:27`); 2D oracle fixtures | `pnpm bench2d:gpu` before and after (encoding changes) |
+
+Each PR is behaviour-neutral, keeps buffer and pipeline labels, and keeps the encode order so
+the trace digests hold. Every PR's gate is `pnpm check`.
+
+Known gaps in today's guards: the seeded single-step parity covers only scenes with at most 64
+dynamic bodies under fixed sequential colours; nothing in this repository tests an outside
+compute pass reading the contact buffers by parity (three-destruction's own GPU test does);
+and nothing pins the solver's buffers to `storage-budget.ts` except the fixed-storage spies.
+
+## 7. Risks and what I could not determine
+
+- The trace digests are strict by design: a stage that binds groups in a different first-use
+  order, renames a pipeline or buffer, or uploads different bytes fails them. That is the
+  wanted guard, but a deliberate change has to go through the existing transform pattern
+  (`originalOrder3D`, `withoutIntegrate3D`, `step-allocations.gpu.test.ts:112`, `step-allocations.gpu.test.ts:134`).
+- Fixed storage forbids allocation after construction (`solver.ts:976-978`); stage objects must
+  allocate in the constructor in the same order, or the fixed-storage spies fail.
+- Native sensors replace pipelines on live layouts (`ensureNativeSensors`, `solver.ts:1861`);
+  pipeline ownership has to move with the stage that dispatches them.
+- Unverified: that the split leaves performance unchanged (only the bench will say), that Dawn
+  on the dev machine gives bitwise-identical results across a pipeline-creation reorder, and
+  that bench structural numbers repeat exactly between runs.
+- Unverified: three-destruction beyond `main` at `5276df8` (its other worktrees and branches
+  were not read), and whether its demo's casts (`urban.ts:2138-2148`) matter to its owner.
+- Not determined: how often `generation` would change in practice for an adaptive World under
+  load, and whether consumers rebuilding bind groups on it costs anything measurable.
+
+## Decisions for the owner
+
+| # | Decision | Recommendation |
+|---|---|---|
+| 1 | Does the descriptor land before the split starts, or with it? | **Before** (PRs 1 and 2). three-destruction can then move off private fields in one upgrade, and the split PRs are checked against a written table |
+| 2 | Which buffers does the descriptor promise to keep stable? | **Bodies, joints, joint info, contacts, manifolds, counters, hulls, filters.** List the rest (grid, pairs, hash, adjacency, colours, args, params, pass constants, statics, scratch) as internal: visible for tools and the storage budget, with no stability promise |
+| 3 | Where is it exported? | **`three-avbd/advanced`, added beside the existing names**, with a version number. No existing `advanced` name changes |
+| 4 | How does a consumer learn that a buffer was replaced? | **A `generation` number** in the live view, rather than events or callbacks. It matches what ContactWatch and three-destruction already do (compare and rebuild) |
+| 5 | Split the one Params uniform per stage? | **No, not in this series.** Every shader reads it, and splitting changes WGSL and upload bytes. Revisit once the stages exist |
+| 6 | Turn the built-in collision into an implementation of the existing collision-backend interface now? | **Not now.** Give it its own stage class in PR 6; merging the two paths is part of per-pair SDF dispatch, which is outside STE-3648 |
+| 7 | Keep `layout.ts` at its path and `readContactList` in `solver.ts` until three-destruction moves to the descriptor? | **Yes.** It costs nothing and keeps its contract test meaningful during its upgrade; the descriptor's record fields then replace the WGSL and source-text parsing |
+| 8 | What bench change blocks a split PR? | **Any structural number that differs, or a timing outside the baseline's own run-to-run spread, until explained in the PR.** The owner may set a fixed tolerance instead |
+| 9 | 2D: same series or later? | **Same series, last (PR 7).** The topology host is shared from PR 4, so 2D stays consistent; its own move waits until 3D has proved the shape |
+
+## Progress
+
+- 2026-12-02: proposal written from `main` at `c3b13dd`. Nothing implemented; no benchmark run.
