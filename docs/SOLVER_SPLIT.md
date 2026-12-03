@@ -1,6 +1,7 @@
 # Solver split and buffer descriptor — design proposal, 2026-12-02, STE-3648
 
-Status: **proposal, not approved, not implemented.** Source inspected: `main` at `c3b13dd`
+Status: **approved as recommended by the project owner on 2026-12-03 (all nine decisions below);
+PRs 1 and 2 in progress, nothing else implemented.** Source inspected: `main` at `c3b13dd`
 (every `file:line` below is at that commit). It is the "solve stage as a seam" step of the
 [target architecture](API.md#target-architecture--2026-12-01-ste-3648-plan-not-yet-implemented)
 and follows the [scene spec](SCENE_SPEC.md) and [backend contract](BACKEND_CONTRACT.md).
@@ -248,7 +249,9 @@ and nothing pins the solver's buffers to `storage-budget.ts` except the fixed-st
 
 ## Decisions for the owner
 
-| # | Decision | Recommendation |
+Approved 2026-12-03 by the project owner: every decision as recommended.
+
+| # | Decision | Recommendation (approved 2026-12-03 as recommended) |
 |---|---|---|
 | 1 | Does the descriptor land before the split starts, or with it? | **Before** (PRs 1 and 2). three-destruction can then move off private fields in one upgrade, and the split PRs are checked against a written table |
 | 2 | Which buffers does the descriptor promise to keep stable? | **Bodies, joints, joint info, contacts, manifolds, counters, hulls, filters.** List the rest (grid, pairs, hash, adjacency, colours, args, params, pass constants, statics, scratch) as internal: visible for tools and the storage budget, with no stability promise |
@@ -263,3 +266,6 @@ and nothing pins the solver's buffers to `storage-budget.ts` except the fixed-st
 ## Progress
 
 - 2026-12-02: proposal written from `main` at `c3b13dd`. Nothing implemented; no benchmark run.
+- 2026-12-03: the owner approved all nine decisions as recommended. PRs 1 (static descriptor)
+  and 2 (live `buffers()`) started from `main` at `e0595cb`; no stage is extracted until the
+  owner's go for PR 3.
