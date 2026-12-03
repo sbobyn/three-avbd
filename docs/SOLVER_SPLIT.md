@@ -2,7 +2,7 @@
 
 Status: **approved as recommended by the project owner on 2026-12-03 (all nine decisions below);
 PR 1 merged (#118, `d41ea88`), PR 2 merged (#120, `18b3f66`), PR 3 merged (#123, `a13b026`),
-PR 4 merged (#124, `11cf7fb`), PR 5 (`SolveStage3D`) in review; PRs 6 and 7 not started.** Source inspected: `main` at `c3b13dd`
+PR 4 merged (#124, `11cf7fb`), PR 5 merged (#126, `daf2df2`), PR 6 (`CollisionStage3D`) in review; PR 7 not started.** Source inspected: `main` at `c3b13dd`
 (every `file:line` below is at that commit). It is the "solve stage as a seam" step of the
 [target architecture](API.md#target-architecture--2026-12-01-ste-3648-plan-not-yet-implemented)
 and follows the [scene spec](SCENE_SPEC.md) and [backend contract](BACKEND_CONTRACT.md).
@@ -491,3 +491,72 @@ Approved 2026-12-03 by the project owner: every decision as recommended.
   For PR 6: `CollisionStage3D` takes `ensureNativeSensors`' `narrowphase` and `prepareSensors`
   pipelines and the sensor groups; the stage's `makeNativeSensorPipelines` /
   `useNativeSensorPipelines` pair shows the split (build everything first, adopt after).
+- 2026-12-03, PR 6 (on `main` at `daf2df2`): `CollisionStage3D`
+  ([`collision-stage.ts`](../src/avbd3d/gpu/collision-stage.ts)), no particle, element or targets
+  code and no WGSL change. It owns the broadphase, contacts, args, refs and sensor-preparation
+  layouts, the pipelines (`beginFrame`, `gridCount`, `gridScatter`, `findPairs`, `findFixedLarge`,
+  `updateRefs`, `hashInsert`, `narrowphase`, `reuseManifolds`, the four args kernels, `prepareSensors`),
+  the broadphase, contacts (two parities), args and refs groups and the sensor groups, and
+  `encode(pass, input)` for the whole collision phase, from a `CollisionInput` the solver rewrites each
+  step (parity, `bodyCount` as block slots dispatched, the backend, and four booleans: `updateRefs`,
+  `reuseManifolds`, `fixedLarge`, `prepareSensors`; one record, so a step allocates nothing for it). The
+  backend's context is built in the stage from the storage, as before; the SDF bridge and its
+  context type are untouched. The native sensors' collision side is a build-then-adopt pair like the
+  solve stage's: `makeNativeSensorPipelines()` makes the narrowphase (the hull variant once hulls
+  compiled), the sensor layout, `prepareSensors` and both groups, and `useNativeSensorPipelines`
+  adopts them after the solve stage's have also been made; a throw at any boundary leaves the solver
+  as it was (`tests/sensor-preparation.test.ts` passes unedited in its assertions). Labels,
+  bindings, shader text, encode order, dispatches and uploads are unchanged: the step trace digests
+  and every other test pass with their expected values untouched. Where the shape met the code:
+  - The args module (`argsPrev`, `argsPairs`, `argsContacts`, `argsColors`) moved here, as collision
+    dispatches three of its four kernels; PR 4's note left it in the solver. The topology stage
+    still gets its `argsColors` pipeline and group at encode time, now from `collision.argsColors` and
+    `collision.argsGroup` (read each step, so `pending-colors.gpu.test.ts` can still replace it).
+  - The installed backend stays owned by `GpuSolver3D` (`setCollisionBackend`, `activeCollisionBackend`,
+    `assertBackendSwitchAllowed`, destroy), and the stage encodes whatever `CollisionInput.backend`
+    holds: its refusals read the solver's lifecycle and sensor state, and the backend's `prepare`
+    takes the solver. decision 6 (merging the two paths) is untouched.
+  - The broadphase configuration (`cellSize`, `fineCellSize`, `coarseDynamic`, the large list, the
+    no-collide table) and `uploadStatics` stay in the solver with the CPU scene: they are scene
+    bookkeeping that `writeParams` reads, not collision encoding. The solver evaluates
+    `fixedLarge` only on a detecting built-in step, as the `some` call ran before.
+  - The stage's layouts and all its pipelines are made in its constructor, before the topology and
+    solve stages: the args pipelines used to be made after the solve stage, so pipeline creation
+    order differs (use order does not), and in `rebuildBindings` the collision groups, args and refs
+    are created before the topology and solve groups. Native activation now creates the
+    narrowphase, sensor layout, `prepareSensors` and sensor groups before the solve stage's primal,
+    dual and sparse pipelines (it was narrowphase, solve pipelines, `prepareSensors`, groups).
+  - `GpuSolver3D` lost `layouts`, `pipes`, `groups`, `sensorLayout`, `sensorGroups`,
+    `contactShaders`, `hullShaders`, `createLayouts` and its `run` helpers. Test casts moved onto the
+    stage by one hop, none weakened: `tests/sensor-preparation.test.ts` (`pipesOf`,
+    `sensorGroups`, `sensorLayout`, `pipes.narrowphase`), `tests/world-sensors.test.ts`
+    (`pipes.prepareSensors`) and `tests-gpu/pending-colors.gpu.test.ts` (`layouts.args`,
+    `pipes.argsColors`). `sensorFlags` and `nativeSensors` stay on the solver (scene state).
+  - D1/D2 (DEFORMABLES_DESIGN §6): the stage takes the dispatch count as `CollisionInput.bodyCount`.
+  - Left in `solver.ts` after PR 6 (2084 lines, from 2193): about 300 lines of types, options and
+    CPU helpers, 200 of the hull allocator, pair estimate and Morton order, 180 of state and
+    getters, 180 of construction and bindings, 290 of body, joint and statics writes, 145 of hull
+    lifecycle, 400 of scene edits and native-sensor flags, 235 of params, backend switching and the
+    step, 145 of readbacks, the capacity policy and destroy.
+- 2026-12-03, PR 6 checks and bench: `pnpm check` 747 CPU and 325 GPU tests on headless Dawn (M4
+  Max), 0 failed, 0 skipped (unchanged: no test added). Bench on the M4 Max, GPU otherwise idle,
+  `pnpm bench3d:gpu small,paper` on a detached `main` (`daf2df2`) checkout and on the branch in the
+  same session, interleaved main, branch, main, branch. Structural numbers (bodies, contacts,
+  colours, clashes, overflow, buffer MB) are identical in all 7 cases in all four runs. Wall
+  ms/step, main 1 / main 2 against branch 1 / branch 2:
+
+  | Case | main | branch |
+  |---|---|---|
+  | Wall smash 2k | 2.53 / 2.52 | 2.47 / 2.52 |
+  | Chain mail 1.6k | 1.03 / 1.00 | 0.99 / 1.02 |
+  | Brick ring 9k | 1.46 / 1.45 | 1.45 / 1.46 |
+  | Brick gables 6.7k | 0.81 / 0.82 | 0.81 / 0.81 |
+  | Jointed drop 6k | 2.89 / 2.92 | 2.91 / 2.90 |
+  | Brick ring 110k | 8.69 / 8.72 | 8.58 / 8.60 |
+  | Jointed drop 34k (71k joints) | 6.12 / 6.04 | 6.08 / 6.00 |
+
+  The branch is within main's own spread in every case (the 110k ring reads 1.2% to 1.4% lower on the
+  branch in both pairs, not claimed as a gain). GPU phase times agree to within one 0.065536 ms tick
+  per phase (collision on the 110k ring: 2.95 / 2.95 on main, 2.95 / 2.88 on the branch). Not
+  measured on the M1 or GTX 1080. Remaining: PR 7 (2D adopts `BufferSpec`, `TopologyStage` and the
+  stage shape, with `pnpm bench2d:gpu` before and after); PR #70 (STE-3649) rebases onto this.

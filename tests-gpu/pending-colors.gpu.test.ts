@@ -59,7 +59,7 @@ function make(device: GPUDevice, f: Fixture, options: { fuse?: boolean; solve?: 
   if (options.oldSchedule) {
     // The shared original argument writer dispatches every ordinary chunk concurrently.
     // Together with oldPrimal below this is the pre-fix physical schedule, not a new oracle.
-    const internal = gpu as unknown as { layouts: { args: GPUBindGroupLayout }; pipes: { argsColors: GPUComputePipeline } };
+    const internal = (gpu as unknown as { collision: { layouts: { args: GPUBindGroupLayout }; pipes: { argsColors: GPUComputePipeline } } }).collision;
     internal.pipes.argsColors = device.createComputePipeline({
       layout: device.createPipelineLayout({ bindGroupLayouts: [internal.layouts.args] }),
       compute: { module: device.createShaderModule({ code: makeArgsWGSL(PRELUDE_3D, ARGS_ITEMS_3D) }), entryPoint: 'argsColors' },

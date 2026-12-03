@@ -102,7 +102,7 @@ test('sensor defaults are inert; strict errors precede IDs, slots, metadata and 
   assert.equal(a.sensor, false);
   w.flushCommands();
   assert.equal(w.solver.nativeSensorsActive,false);
-  assert.equal((w.solver as Any).pipes.prepareSensors,undefined);
+  assert.equal((w.solver as Any).collision.pipes.prepareSensors,undefined);
   initial = fake.counts.pipelines;
   const writes = fake.writes.length;
   for (const sensor of [null, 0, 1, 'true', {}, []]) {

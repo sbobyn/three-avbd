@@ -1,0 +1,272 @@
+// The 3D solver's collision stage (docs/SOLVER_SPLIT.md §5, PR 6): the frame reset, the built-in
+// broadphase (grid, pair finding, large-body pairs), the manifold reuse or the narrowphase with
+// its warm start, the contact dispatch arguments and the native sensors' contact preparation, or
+// an installed collision backend in their place. It owns the broadphase, contacts, args, refs and
+// sensor layouts, their pipelines, the bind groups and the encoding; the buffers and the grid scan
+// are the solver storage's, read at each bind and encode (contacts and manifolds are replaced as
+// they grow, the groups remade from `bind`).
+//
+// The args module (`argsPrev`, `argsPairs`, `argsContacts`, and `argsColors` for the topology
+// stage) lives here, since collision dispatches three of its four kernels.
+
+import { IA_CONTACTS, IA_PAIRS, IA_PREV, WORKGROUP_SIZE } from '../../core/gpu-layout.ts';
+import type { PrefixScan } from '../../core/scan.ts';
+import { broadphaseWGSL, contactsHullWGSL, contactsWGSL, nativeSensorContactsHullWGSL, nativeSensorContactsWGSL, refsWGSL, sensorProofContactsWGSL } from './wgsl-collision.ts';
+import { sensorPreparationWGSL } from './sensor-preparation.ts';
+import type { GpuCollisionBackend3D } from './solver.ts';
+
+const groups = (n: number): number => Math.ceil(n / WORKGROUP_SIZE);
+
+/** What the stage takes from a solver's storage (SolverStorage3D has every field). */
+export interface CollisionStorage {
+  readonly paramsBuffer: GPUBuffer;
+  readonly bodyBuffer: GPUBuffer;
+  readonly auxBuffer: GPUBuffer;
+  readonly filterBuffer: GPUBuffer;
+  readonly refBuffer: GPUBuffer;
+  readonly gridBuffer: GPUBuffer;
+  readonly counterBuffer: GPUBuffer;
+  readonly colorBuffer: GPUBuffer;
+  readonly argsBuffer: GPUBuffer;
+  readonly hullBuffer: GPUBuffer;
+  readonly jointBuffer: GPUBuffer;
+  readonly staticBuffer: GPUBuffer | null;
+  readonly pairBuffer: GPUBuffer;
+  readonly tableBuffer: GPUBuffer;
+  readonly contactBuffers: [GPUBuffer, GPUBuffer];
+  readonly manifoldBuffers: [GPUBuffer, GPUBuffer];
+  readonly gridScan: PrefixScan;
+}
+
+export interface CollisionStageOptions {
+  /** The contacts layout binds the hull buffer as a ninth storage buffer. */
+  hulls: boolean;
+  /** The experimental sensor proof: its contacts module and its sensor preparation from the start. */
+  sensorProof: boolean;
+  /** A caller's contacts module: no manifold reuse, and no hull narrowphase compiled over it. */
+  contacts?: string;
+  /** The args kernels (makeArgsWGSL over the solver's prelude and items). */
+  argsCode: string;
+}
+
+/** The host scalars one step's collision is encoded from (the solver rewrites one record per step). */
+export interface CollisionInput {
+  /** The contact parity this step writes. */
+  parity: number;
+  /** Block slots dispatched. */
+  bodyCount: number;
+  /** The installed collision backend, or null for the built-in broadphase and narrowphase. */
+  backend: GpuCollisionBackend3D | null;
+  /** Whether updateRefs runs (the built-in path only). */
+  updateRefs: boolean;
+  /** Whether the previous manifolds are kept and refreshed instead of detecting afresh. */
+  reuseManifolds: boolean;
+  /** Whether findFixedLarge runs after findPairs (a detecting built-in step only). */
+  fixedLarge: boolean;
+  /** Whether the contacts are prepared for sensors (the proof or the native variant). */
+  prepareSensors: boolean;
+}
+
+/** The native-sensor narrowphase and sensor preparation; adopt them with useNativeSensorPipelines. */
+export interface NativeSensorCollision {
+  narrowphase: GPUComputePipeline;
+  prepareSensors: GPUComputePipeline;
+  layout: GPUBindGroupLayout;
+  groups: GPUBindGroup[];
+}
+
+export class CollisionStage3D {
+  readonly layouts: Record<'broad' | 'contacts' | 'args' | 'refs', GPUBindGroupLayout>;
+  /** Every collision and args kernel by entry point (the native-sensor ones replace theirs). */
+  readonly pipes: Record<string, GPUComputePipeline> = {};
+  /** The sensor preparation's layout: made at once for the proof, by the native activation otherwise. */
+  sensorLayout: GPUBindGroupLayout | null = null;
+  /** One sensor group per contact parity. */
+  sensorGroups: GPUBindGroup[] = [];
+  groups!: {
+    broad: GPUBindGroup;
+    contacts: [GPUBindGroup, GPUBindGroup];
+    args: GPUBindGroup;
+    refs: GPUBindGroup;
+  };
+
+  private readonly device: GPUDevice;
+  private readonly storage: CollisionStorage;
+  private readonly hulls: boolean;
+  /** A caller's contacts module replaced the built-in one (no manifold reuse, no hull narrowphase). */
+  readonly customContacts: boolean;
+  private readonly contactEntries: string[];
+  private hullShaders = false;
+
+  constructor(device: GPUDevice, storage: CollisionStorage, options: CollisionStageOptions) {
+    this.device = device;
+    this.storage = storage;
+    this.hulls = options.hulls;
+    this.customContacts = options.contacts !== undefined;
+    const layout = (label: string, types: GPUBufferBindingType[]) =>
+      device.createBindGroupLayout({
+        label,
+        entries: types.map((type, binding) => ({ binding, visibility: GPUShaderStage.COMPUTE, buffer: { type } })),
+      });
+    const R: GPUBufferBindingType = 'read-only-storage';
+    const W: GPUBufferBindingType = 'storage';
+    const U: GPUBufferBindingType = 'uniform';
+    const L = (this.layouts = {
+      broad: layout('broadphase 3d', [U, R, W, W, W, R, R, R]),
+      contacts: layout('contacts 3d', [U, R, R, W, R, W, R, W, W, ...(this.hulls ? [R] : [])]),
+      args: layout('args 3d', [U, R, R, W]),
+      refs: layout('refs 3d', [U, W, W]),
+    });
+    if (options.sensorProof) {
+      this.sensorLayout = sensorLayout(device);
+      this.make(sensorPreparationWGSL, [this.sensorLayout], ['prepareSensors']);
+    }
+    this.make(broadphaseWGSL, [L.broad], ['beginFrame', 'gridCount', 'gridScatter', 'findPairs', 'findFixedLarge']);
+    this.make(refsWGSL, [L.refs], ['updateRefs']);
+    // The hull narrowphase costs box scenes a few % of collision time (register pressure): it is
+    // compiled when the first hull arrives (useHullNarrowphase). The layout binds the hull buffer anyway.
+    this.contactEntries = ['hashInsert', 'narrowphase', ...(!this.customContacts ? ['reuseManifolds'] : [])];
+    this.make(options.contacts ?? (options.sensorProof ? sensorProofContactsWGSL : contactsWGSL), [L.contacts], this.contactEntries);
+    this.make(options.argsCode, [L.args], ['argsPrev', 'argsPairs', 'argsContacts', 'argsColors']);
+  }
+
+  private make(code: string, layouts: GPUBindGroupLayout[], entries: string[]): void {
+    const d = this.device;
+    const module = d.createShaderModule({ code });
+    const layout = d.createPipelineLayout({ bindGroupLayouts: layouts });
+    for (const entryPoint of entries) this.pipes[entryPoint] = d.createComputePipeline({ label: entryPoint, layout, compute: { module, entryPoint } });
+  }
+
+  /** Whether the previous manifolds can be reused (a caller's contacts module has no such kernel). */
+  get hasReuseManifolds(): boolean {
+    return !!this.pipes.reuseManifolds;
+  }
+
+  /** The kernel that writes the colour dispatch arguments, for the topology stage (read each step). */
+  get argsColors(): GPUComputePipeline {
+    return this.pipes.argsColors;
+  }
+
+  /** The args group, for the topology stage's argsColors dispatch. */
+  get argsGroup(): GPUBindGroup {
+    return this.groups.args;
+  }
+
+  /** Compile the hull narrowphase on the first hull (never over a caller's contacts module). */
+  useHullNarrowphase(nativeSensors: boolean): void {
+    if (this.hullShaders || this.customContacts) return;
+    this.make(nativeSensors ? nativeSensorContactsHullWGSL : contactsHullWGSL, [this.layouts.contacts], this.contactEntries);
+    this.hullShaders = true;
+  }
+
+  /**
+   * The native-sensor narrowphase (on the contacts layout, the hull variant once hulls compiled),
+   * sensor preparation, its layout and its two groups. Nothing is adopted: a throw leaves the
+   * stage as it was, and useNativeSensorPipelines adopts them.
+   */
+  makeNativeSensorPipelines(): NativeSensorCollision {
+    const d = this.device;
+    const s = this.storage;
+    const pipes: Record<string, GPUComputePipeline> = {};
+    const make = (code: string, layouts: GPUBindGroupLayout[], entries: string[]) => {
+      const module = d.createShaderModule({ code });
+      const layout = d.createPipelineLayout({ bindGroupLayouts: layouts });
+      for (const entryPoint of entries) pipes[entryPoint] = d.createComputePipeline({ label: entryPoint, layout, compute: { module, entryPoint } });
+    };
+    make(this.hullShaders ? nativeSensorContactsHullWGSL : nativeSensorContactsWGSL, [this.layouts.contacts], ['narrowphase']);
+    const layout = sensorLayout(d);
+    make(sensorPreparationWGSL, [layout], ['prepareSensors']);
+    const groups = [0, 1].map(i => d.createBindGroup({ layout, entries: [s.paramsBuffer, s.bodyBuffer, s.auxBuffer, s.manifoldBuffers[i], s.counterBuffer, s.contactBuffers[i]].map((buffer, binding) => ({ binding, resource: { buffer } })) }));
+    return { narrowphase: pipes.narrowphase, prepareSensors: pipes.prepareSensors, layout, groups };
+  }
+
+  useNativeSensorPipelines(native: NativeSensorCollision): void {
+    this.pipes.narrowphase = native.narrowphase;
+    this.pipes.prepareSensors = native.prepareSensors;
+    this.sensorLayout = native.layout;
+    this.sensorGroups = native.groups;
+  }
+
+  /** The groups over the storage's current buffers (contacts, manifolds, statics and hulls are replaced as they grow). */
+  bind(): void {
+    const s = this.storage;
+    const d = this.device;
+    const group = (layout: GPUBindGroupLayout, buffers: GPUBuffer[]) =>
+      d.createBindGroup({ layout, entries: buffers.map((buffer, binding) => ({ binding, resource: { buffer } })) });
+    const P = s.paramsBuffer;
+    const [c0, c1] = s.contactBuffers;
+    const [m0, m1] = s.manifoldBuffers;
+    const T = s.tableBuffer;
+    const C = s.counterBuffer;
+    if (this.sensorLayout) this.sensorGroups = [0, 1].map(i => group(this.sensorLayout!, [P, s.bodyBuffer, s.auxBuffer, [m0, m1][i], C, [c0, c1][i]]));
+    const broad = group(this.layouts.broad, [P, s.bodyBuffer, s.gridBuffer, s.pairBuffer, C, s.staticBuffer!, s.jointBuffer, s.filterBuffer]);
+    const contacts: [GPUBindGroup, GPUBindGroup] = [
+      group(this.layouts.contacts, [P, s.bodyBuffer, s.pairBuffer, c0, c1, m0, m1, T, C, ...(this.hulls ? [s.hullBuffer] : [])]),
+      group(this.layouts.contacts, [P, s.bodyBuffer, s.pairBuffer, c1, c0, m1, m0, T, C, ...(this.hulls ? [s.hullBuffer] : [])]),
+    ];
+    this.groups = {
+      broad,
+      contacts,
+      args: group(this.layouts.args, [P, s.counterBuffer, s.colorBuffer, s.argsBuffer]),
+      refs: group(this.layouts.refs, [P, s.bodyBuffer, s.refBuffer]),
+    };
+  }
+
+  /**
+   * The whole collision phase: the frame reset, then the installed backend or the built-in
+   * broadphase and narrowphase (or the manifold reuse), then the contact arguments and, for
+   * sensors, the contact preparation. Positional state only, so a step allocates nothing here
+   * (but the backend's context).
+   */
+  encode(pass: GPUComputePassEncoder, s: CollisionInput): void {
+    const G = this.groups;
+    const cur = s.parity;
+    const N = s.bodyCount;
+    const store = this.storage;
+    this.run(pass, 'beginFrame', G.broad, 1);
+    if (s.backend) {
+      s.backend.encode(pass, {
+        bodies: store.bodyBuffer, params: store.paramsBuffer, counters: store.counterBuffer,
+        statics: store.staticBuffer!, joints: store.jointBuffer, filters: store.filterBuffer,
+        contacts: store.contactBuffers[cur], previousContacts: store.contactBuffers[1 - cur],
+        manifolds: store.manifoldBuffers[cur],
+      });
+    } else {
+      if (s.updateRefs) this.run(pass, 'updateRefs', G.refs, groups(N));
+      this.run(pass, 'argsPrev', G.args, 1);
+      if (s.reuseManifolds) {
+        this.runIndirect(pass, 'reuseManifolds', G.contacts[cur], IA_PREV);
+      } else {
+        this.runIndirect(pass, 'hashInsert', G.contacts[cur], IA_PREV);
+        this.run(pass, 'gridCount', G.broad, groups(N));
+        store.gridScan.encode(pass);
+        this.run(pass, 'gridScatter', G.broad, groups(N));
+        this.run(pass, 'findPairs', G.broad, groups(N));
+        if (s.fixedLarge) this.run(pass, 'findFixedLarge', G.broad, groups(N));
+        this.run(pass, 'argsPairs', G.args, 1);
+        this.runIndirect(pass, 'narrowphase', G.contacts[cur], IA_PAIRS);
+      }
+    }
+    this.run(pass, 'argsContacts', G.args, 1);
+    if (s.prepareSensors) this.runIndirect(pass, 'prepareSensors', this.sensorGroups[cur], IA_CONTACTS);
+  }
+
+  private run(pass: GPUComputePassEncoder, name: string, group: GPUBindGroup, x: number): void {
+    if (x <= 0) return;
+    pass.setPipeline(this.pipes[name]);
+    pass.setBindGroup(0, group);
+    pass.dispatchWorkgroups(x);
+  }
+
+  private runIndirect(pass: GPUComputePassEncoder, name: string, group: GPUBindGroup, argsWord: number): void {
+    pass.setPipeline(this.pipes[name]);
+    pass.setBindGroup(0, group);
+    pass.dispatchWorkgroupsIndirect(this.storage.argsBuffer, argsWord * 4);
+  }
+}
+
+/** The sensor preparation's layout: params, bodies, aux, manifolds and counters read, contacts written. */
+function sensorLayout(d: GPUDevice): GPUBindGroupLayout {
+  const types: GPUBufferBindingType[] = ['uniform', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'storage'];
+  return d.createBindGroupLayout({ label: 'sensor preparation', entries: types.map((type, binding) => ({ binding, visibility: GPUShaderStage.COMPUTE, buffer: { type } })) });
+}
