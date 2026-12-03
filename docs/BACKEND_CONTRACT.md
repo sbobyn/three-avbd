@@ -229,3 +229,12 @@ These revise migration step 5 ("remove `Sim3D` and `Sim2D`") for the 3D playgrou
   unaffected. `contactEvents` counts rigid pairs only (the watch now covers every slot a pair
   can name, and particle slots are never watched), and `raycast` never hits a particle. Test:
   `tests-gpu/particle-collision.gpu.test.ts`.
+- 2026-12-03: the GPU backend runs a spec's `targets` (STE-3654, D1-6 of the
+  [deformables design](DEFORMABLES_DESIGN.md#4-kinematic-targets)): the solver gets one kinematic
+  target per spec target (`maxTargets`), written once at the spec's pose, and each element with a
+  `target` is linked to it (`linkTarget`), so `applyTargets` writes its world anchor on the GPU.
+  Only `materials` are still refused (`avbd-gpu-3d: materials are not supported through the scene
+  spec yet`). Test: `tests-gpu/targets.gpu.test.ts` (a turned target holding a particle, a
+  world-point distance element and a box corner: one step within 4.2e-7 of the reference backend).
+  The `tests/scene-spec-v2.test.ts` and `tests-gpu/distance.gpu.test.ts` assertions that expected
+  targets to be refused now expect them to load.

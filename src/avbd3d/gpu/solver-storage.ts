@@ -72,6 +72,12 @@ export class SolverStorage3D {
   /** Bodies the adjacency scan covers (every slot with fixed storage, else bodyCount when it was made). */
   scannedBodies = 0;
   readonly timing: { querySet: GPUQuerySet; resolve: GPUBuffer; read: GPUBuffer } | null;
+  /** Kinematic target records (0: none, and no target buffers are made); fixed for the solver's life. */
+  targetCapacity = 0;
+  targetBuffer: GPUBuffer | null = null;
+  /** Link records the link buffer holds; doubled as links are added (allocateTargetLinks). */
+  targetLinkCapacity = 0;
+  targetLinkBuffer: GPUBuffer | null = null;
 
   /** Which contact buffer this step writes (the other holds last step's contacts). */
   parity = 0;
@@ -138,6 +144,8 @@ export class SolverStorage3D {
       hullVec4s: this.hullCapacity, staticWords: (this.staticBuffer?.size ?? 0) / 4, passEntries: this.passEntries, scannedBodies: this.scannedBodies,
       // (Only with a region: a rigid-only solver's capacities are what they were before particles)
       ...(this.particleCapacity > 0 ? { particles: this.particleCapacity } : {}),
+      // (Only with targets: a solver without them has the capacities it had before targets)
+      ...(this.targetCapacity > 0 ? { targets: this.targetCapacity, targetLinks: this.targetLinkCapacity } : {}),
     };
   }
 
@@ -157,6 +165,22 @@ export class SolverStorage3D {
     this.staticBuffer = this.device.createBuffer(described('statics', { ...this.bufferCapacities(), staticWords: plan.staticWords }));
     this.passBuffer = this.device.createBuffer(described('pass', { ...this.bufferCapacities(), passEntries: plan.passEntries }));
     this.passEntries = plan.passEntries;
+  }
+
+  /** The target records (`targets` of them, zeroed: no target is valid yet) and link storage for `links`. */
+  makeTargets(targets: number, links: number): void {
+    this.assertCanAllocate('targets');
+    this.targetCapacity = targets;
+    this.targetBuffer = this.device.createBuffer(described('targets', this.bufferCapacities()));
+    this.allocateTargetLinks(links);
+  }
+
+  /** Link storage for `capacity` records, replacing the old buffer; the caller writes the records again. */
+  allocateTargetLinks(capacity: number): void {
+    this.assertCanAllocate('target links');
+    this.targetLinkBuffer?.destroy();
+    this.targetLinkCapacity = capacity;
+    this.targetLinkBuffer = this.device.createBuffer(described('targetLinks', this.bufferCapacities()));
   }
 
   /** Joint and joint-info storage for `capacity` slots; growing copies the old records over. */
@@ -289,7 +313,7 @@ export class SolverStorage3D {
     const buffers = [
       this.jointBuffer, this.infoBuffer, ...(this.contactBuffers ?? []), ...(this.manifoldBuffers ?? []), this.pairBuffer, this.tableBuffer, this.gridBuffer, this.staticBuffer,
       this.counterBuffer, this.argsBuffer, this.adjBuffer, this.colorBuffer, this.paramsBuffer, this.refBuffer, this.hullBuffer, this.passBuffer, this.filterBuffer,
-      this.auxBuffer,
+      this.auxBuffer, this.targetBuffer, this.targetLinkBuffer,
     ];
     for (const b of buffers) b?.destroy();
     if (timing) this.releaseTiming();

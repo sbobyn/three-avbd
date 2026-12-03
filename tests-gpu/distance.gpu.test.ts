@@ -413,7 +413,7 @@ gpuTest('harness: the GPU backend runs a version 2 spec with particles and dista
     gpu.dispose();
     ref.dispose();
   }
-  // Content the GPU does not have yet is still refused
-  await assert.rejects(avbdGpu3D.create({ ...spec, targets: [{ name: 'hand', position: [0, 0, 0], rotation: [0, 0, 0, 1] }] }, settings, { device }), /materials and targets are not supported/);
-  await assert.rejects(avbdGpu3D.create({ ...spec, materials: [{ name: 'cloth', params: { stretch: 1 } }] }, settings, { device }), /materials and targets are not supported/);
+  // Targets load since D1-6 (tests-gpu/targets.gpu.test.ts); content the GPU does not have yet is still refused
+  (await avbdGpu3D.create({ ...spec, targets: [{ name: 'hand', position: [0, 0, 0], rotation: [0, 0, 0, 1] }] }, settings, { device })).dispose();
+  await assert.rejects(avbdGpu3D.create({ ...spec, materials: [{ name: 'cloth', params: { stretch: 1 } }] }, settings, { device }), /materials are not supported/);
 });

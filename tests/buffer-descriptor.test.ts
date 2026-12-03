@@ -105,8 +105,8 @@ function check(fake: Fake, solver: GpuSolver3D, seen: Set<FakeBuffer>, what: str
     if (r.usage === 'scan' || r.name === 'readStaging') continue;
     if (!timed && (r.name === 'timingResolve' || r.name === 'timingRead')) continue;
     if (r.name === 'bodies' && external.length) continue;
-    // An adaptive solver makes its pass constants at its first step
-    const made = r.name !== 'pass' || c.passEntries > 0;
+    // An adaptive solver makes its pass constants at its first step; only a solver with targets makes their buffers
+    const made = (r.name !== 'pass' || c.passEntries > 0) && (!r.capacity.some((n) => n === 'targets' || n === 'targetLinks') || (c.targets ?? 0) > 0);
     assert.equal(count.get(r.name) ?? 0, made ? (r.pingPong ? 2 : 1) : 0, `${what}: live '${r.name}' buffers`);
   }
   return used;
@@ -186,6 +186,22 @@ test('every buffer the solver makes matches a descriptor row, through constructi
     assert.ok(!fake.buffers.some((b) => b.label === 'bodies 3d'));
   }
 
+  // Kinematic targets (D1-6): the target records once, the link records replaced as they grow
+  {
+    const fake = fakeDevice();
+    const seen = new Set<FakeBuffer>();
+    const solver = new GpuSolver3D(fake.device, scene(), { bodyCapacity: 8, maxTargets: 2 });
+    assert.deepEqual([capacities(solver).targets, capacities(solver).targetLinks], [2, 2]);
+    add(check(fake, solver, seen, 'targets'));
+    // Three world anchors on two link records
+    for (let b = 1; b <= 3; b++) solver.linkTarget(0, { joint: solver.appendWorldJoint(b, [b * 2, 2, 1], [0, 0, 0]) });
+    assert.equal(capacities(solver).targetLinks, 4, 'links grew');
+    add(check(fake, solver, seen, 'target link growth'));
+    solver.step();
+    add(check(fake, solver, seen, 'targets, stepped'));
+    assert.deepEqual(fake.buffers.filter((b) => !seen.has(b)), []);
+  }
+
   assert.deepEqual(ROWS.map((r) => r.name).filter((n) => !used.has(n)), [], 'no row is unmatched');
 });
 
@@ -200,7 +216,7 @@ test('the budget and the descriptor agree, and scan rows are their PrefixScans',
 });
 
 test('stable rows are the approved set, and labels are unique', () => {
-  assert.deepEqual(ROWS.filter((r) => r.stability === 'stable').map((r) => r.name).sort(), ['bodies', 'contacts', 'counters', 'filters', 'hulls', 'jointInfo', 'joints', 'manifolds']);
+  assert.deepEqual(ROWS.filter((r) => r.stability === 'stable').map((r) => r.name).sort(), ['bodies', 'contacts', 'counters', 'filters', 'hulls', 'jointInfo', 'joints', 'manifolds', 'targets']);
   const labels = ROWS.filter((r) => r.label && r.usage !== 'scan').flatMap(bufferLabels);
   assert.equal(new Set(labels).size, labels.length);
   for (const [name, r] of Object.entries(SOLVER_BUFFERS_3D)) {

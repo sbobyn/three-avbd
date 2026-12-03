@@ -160,6 +160,9 @@ export function resolveFixedStorage(
     params: solver('params'),
     counters: solver('counters'),
     args: solver('args'),
+    // Fixed storage budgets no kinematic targets (GpuSolver3D refuses maxTargets with it): 0 bytes
+    targets: solver('targets'),
+    targetLinks: solver('targetLinks'),
     pusher: N * 48 + 16,
     mover: N * 48 + 16,
     reset: N * 4 + 16,
