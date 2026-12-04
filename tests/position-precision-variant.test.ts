@@ -4,17 +4,21 @@
 //     fingerprints are pinned there, in tests/body-frame-inertia-variant.test.ts, and are not touched here);
 //   - with it, a World's log differs from the default's in solve and particle module texts only (no buffer,
 //     write, layout, binding, pipeline or dispatch added), and every such module holds the variant;
-//   - each rewrite fails loudly if the line it replaces moved; what the option refuses.
+//   - each rewrite fails loudly if the line it replaces moved; what the option refuses;
+//   - absent, the option turns 'compensated' on with the first bending element (lead decision, 2026-12-04), at
+//     construction from a reference or at the World's first addCloth/addBending; 'f32' opts out.
 // GPU behaviour is in tests-gpu/position-precision.gpu.test.ts.
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import * as THREE from 'three/webgpu';
 import { GpuSolver3D } from '../src/avbd3d/gpu/solver.ts';
 import { bendParticlesWGSL, bendSolveWGSL } from '../src/avbd3d/gpu/wgsl-bending.ts';
 import { makeParticleSolveWGSL } from '../src/avbd3d/gpu/wgsl-particles.ts';
 import { positionPrecisionParticlesWGSL, positionPrecisionWGSL } from '../src/avbd3d/gpu/wgsl-position-precision.ts';
 import { DIRECT_PRIMAL_WGSL, nativeSensorSolveWGSL, sensorProofSolveWGSL, solveBodyAuxWGSL, solveWGSL, solveWGSLFor } from '../src/avbd3d/gpu/wgsl-solve.ts';
-import { Rigid } from '../src/avbd3d/ref/body.ts';
+import { Particle, Rigid } from '../src/avbd3d/ref/body.ts';
+import { QuadraticBending } from '../src/avbd3d/ref/bending.ts';
 import { Solver } from '../src/avbd3d/ref/solver.ts';
 import { World, type WorldOptions } from '../src/lib/world.ts';
 
@@ -176,10 +180,69 @@ test('the variant rewrites each site once (bending included) and refuses a modul
 test('positionPrecision refusals', async () => {
   const scene = new Solver();
   new Rigid(scene, [1, 1, 1], 1, 0.5, [0, 0, 0]);
-  assert.throws(() => new GpuSolver3D(fakeDevice().device, scene, { spatialSort: false, bodyCapacity: 8, hulls: false, positionPrecision: 'double' as Any }), /positionPrecision must be 'compensated' or 'displacement'/);
+  assert.throws(() => new GpuSolver3D(fakeDevice().device, scene, { spatialSort: false, bodyCapacity: 8, hulls: false, positionPrecision: 'double' as Any }), /positionPrecision must be 'compensated', 'displacement' or 'f32'/);
   assert.throws(() => new GpuSolver3D(fakeDevice().device, scene, { spatialSort: false, bodyCapacity: 8, hulls: false, positionPrecision: 'compensated', shaders: { solve: solveWGSL } }), /positionPrecision needs the built-in solve shaders/);
-  await assert.rejects(World.create({ device: fakeDevice().device, maxBodies: 8, positionPrecision: true as Any }), /positionPrecision must be 'compensated' or 'displacement'/);
+  await assert.rejects(World.create({ device: fakeDevice().device, maxBodies: 8, positionPrecision: true as Any }), /positionPrecision must be 'compensated', 'displacement' or 'f32'/);
   const gpu = new GpuSolver3D(fakeDevice().device, scene, { spatialSort: false, bodyCapacity: 8, hulls: false, positionPrecision: 'compensated' });
   assert.equal(gpu.positionPrecision, 'compensated');
   gpu.destroy();
+});
+
+/** A World stepped with a box, then a cloth (bending `bend` N·m, 0: none) added and stepped. */
+async function clothWorld(bend: number, positionPrecision?: 'compensated' | 'f32') {
+  const f = fakeDevice(8);
+  const w = await World.create({ device: f.device, maxBodies: 8, maxParticles: 64, ...(positionPrecision ? { positionPrecision } : {}) });
+  w.addBox({ size: [4, 0.2, 4], position: [0, -1, 0], fixed: true });
+  w.addBox({ size: [0.2, 0.2, 0.2], position: [0, 0.5, 0] });
+  w.step();
+  const modulesBefore = f.modules.length;
+  w.addCloth(new THREE.PlaneGeometry(1, 1, 3, 3), { stretch: 2e3, pins: [0, 3], ...(bend ? { bending: bend } : {}) });
+  w.step();
+  w.step();
+  w.destroy();
+  return { ...f, modulesBefore };
+}
+
+test('absent, positionPrecision turns compensated on with the first bending element; f32 opts out', async () => {
+  // Without bending: no module holds the variant (the default's fingerprints are pinned elsewhere)
+  const plain = await clothWorld(0);
+  assert.ok(!plain.modules.some((m) => m.includes(VARIANT)), 'a cloth World without bending stays f32');
+  // With bending: the modules compiled before the first bending element are f32; the solve and particle modules
+  // the bending variant compiles hold the precision variant, the others do not
+  const auto = await clothWorld(2e-3);
+  assert.ok(!auto.modules.slice(0, auto.modulesBefore).some((m) => m.includes(VARIANT)), 'f32 before bending');
+  const recompiled = auto.modules.slice(auto.modulesBefore).filter((m) => m.includes('fn bendS('));
+  assert.ok(recompiled.length >= 2, `${recompiled.length} bending modules`);
+  for (const m of recompiled) {
+    if (solveModule(m) || particleModule(m)) assert.equal(m.split(VARIANT).length, 2, 'compensated with bending');
+  }
+  assert.ok(recompiled.some(solveModule) && recompiled.some(particleModule));
+  // 'f32': the same log but for those module texts, none of which holds the variant
+  const f32 = await clothWorld(2e-3, 'f32');
+  assert.ok(!f32.modules.some((m) => m.includes(VARIANT)), "'f32' opts out");
+  assert.equal(f32.log.length, auto.log.length);
+  for (let k = 0; k < auto.log.length; k++) {
+    if (auto.log[k].startsWith('module ')) continue;
+    assert.equal(f32.log[k], auto.log[k], `line ${k}`);
+  }
+  // 'compensated' given: from creation, so the bending World compiles the same bending modules as when absent
+  const given = await clothWorld(2e-3, 'compensated');
+  assert.deepEqual(given.modules.slice(given.modulesBefore), auto.modules.slice(auto.modulesBefore));
+});
+
+test('a GpuSolver3D made from a reference with bending elements is compensated unless f32 is given', () => {
+  const ref = new Solver();
+  const ps = [[0, 0, 0], [1, 0, 0], [0.5, 1, 0], [0.5, -1, 0]].map((p) => new Particle(ref, 1, 0.05, p));
+  new QuadraticBending(ref, ps[0], ps[1], ps[2], ps[3], 0.25);
+  const auto = new GpuSolver3D(fakeDevice().device, ref, { spatialSort: false, bodyCapacity: 8 });
+  assert.equal(auto.positionPrecision, 'compensated');
+  auto.destroy();
+  const f32 = new GpuSolver3D(fakeDevice().device, ref, { spatialSort: false, bodyCapacity: 8, positionPrecision: 'f32' });
+  assert.equal(f32.positionPrecision, null);
+  f32.destroy();
+  const plain = new Solver();
+  new Particle(plain, 1, 0.05, [0, 0, 0]);
+  const none = new GpuSolver3D(fakeDevice().device, plain, { spatialSort: false, bodyCapacity: 8 });
+  assert.equal(none.positionPrecision, null);
+  none.destroy();
 });

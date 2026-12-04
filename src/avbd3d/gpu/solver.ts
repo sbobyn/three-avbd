@@ -538,14 +538,16 @@ export interface GpuSolverOptions {
    */
   bodyFrameInertia?: boolean;
   /**
-   * Opt-in, default none (2026-12-04, ./wgsl-position-precision.ts, docs/API.md "Position precision"): each
-   * dynamic body's position is kept as the f32 `pos` plus a part below its ulp, so primal updates smaller than
-   * half an ulp (which the default rounds away far from the origin, stalling stiff systems short of rest) are
-   * kept. 'compensated' carries that part from step to step; 'displacement' only within a step (compared in the
-   * findings). No new buffer or binding. Absent, the solve and particle modules are exactly the default's. Not
-   * with a custom solve module.
+   * 2026-12-04, ./wgsl-position-precision.ts, docs/API.md "Position precision": each dynamic body's position
+   * kept as the f32 `pos` plus a part below its ulp, so primal updates smaller than half an ulp (which plain f32
+   * rounds away away from the origin, stalling stiff systems short of rest) are kept. 'compensated' carries that
+   * part from step to step; 'displacement' only within a step (compared in the findings); 'f32' never. Absent:
+   * 'f32' until the solver holds bending elements (from the reference, or at the first appendBends), then
+   * 'compensated' (a bending strip 1 m from the origin otherwise stops 16% short; lead decision, 2026-12-04).
+   * No new buffer or binding. Without bending and the option, the modules are exactly the f32 ones. Not with a
+   * custom solve module.
    */
-  positionPrecision?: PositionPrecision;
+  positionPrecision?: PositionPrecision | 'f32';
   /**
    * Opt-in island sleeping (docs/SLEEPING_AND_DISPATCH_DESIGN.md §4, S3; ./sleeping.ts), with the
    * reference's thresholds (../ref/sleep.ts SleepParams: defaultSleep() is the recommended rule).
@@ -847,8 +849,13 @@ export class GpuSolver3D {
   private readonly jointTuning: Readonly<JointTuning> | null;
   /** GpuSolverOptions.bodyFrameInertia. */
   readonly bodyFrameInertia: boolean;
-  /** GpuSolverOptions.positionPrecision (null: the default). */
-  readonly positionPrecision: PositionPrecision | null;
+  /** GpuSolverOptions.positionPrecision as given (undefined: decided by bending, see there). */
+  private readonly precisionOption: PositionPrecision | 'f32' | undefined;
+  /** The precision variant the modules hold (null: plain f32); changes once, when bending turns 'compensated' on. */
+  get positionPrecision(): PositionPrecision | null {
+    return this.precision;
+  }
+  private precision: PositionPrecision | null;
   /** Whether the solve module holds the swing-twist limit rows (T_SWING_TWIST), as `hinge` (enableSwingTwist). */
   private swingTwist = false;
   /** @internal World command intent not submitted yet. */
@@ -1097,14 +1104,15 @@ export class GpuSolver3D {
     if (options.bodyFrameInertia !== undefined && typeof options.bodyFrameInertia !== 'boolean') throw new Error('GpuSolver3D: bodyFrameInertia must be boolean');
     if (options.bodyFrameInertia && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: bodyFrameInertia needs the built-in solve shaders');
     this.bodyFrameInertia = options.bodyFrameInertia ?? false;
-    if (options.positionPrecision !== undefined && options.positionPrecision !== 'compensated' && options.positionPrecision !== 'displacement') throw new Error("GpuSolver3D: positionPrecision must be 'compensated' or 'displacement'");
-    if (options.positionPrecision && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: positionPrecision needs the built-in solve shaders');
-    this.positionPrecision = options.positionPrecision ?? null;
+    if (options.positionPrecision !== undefined && options.positionPrecision !== 'compensated' && options.positionPrecision !== 'displacement' && options.positionPrecision !== 'f32') throw new Error("GpuSolver3D: positionPrecision must be 'compensated', 'displacement' or 'f32'");
+    if ((options.positionPrecision === 'compensated' || options.positionPrecision === 'displacement') && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: positionPrecision needs the built-in solve shaders');
+    this.precisionOption = options.positionPrecision;
     this.distance = options.distanceElements ? 'rigid' : distanceCode(ref);
     this.hinge = ref.forces.some((f) => f instanceof Hinge);
     this.strainLimit = strainLimitCode(ref, 'GpuSolver3D');
     this.bending = ref.forces.some((f) => f instanceof QuadraticBending);
     if (this.bending) GpuSolver3D.checkBendingOptions(options, 'GpuSolver3D');
+    this.precision = this.precisionFor(this.bending);
     if (this.hinge && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: a custom solve module (shaders.solve) has no hinge rows: use the built-in solve shaders, or no Hinge');
     this.swingTwist = ref.forces.some((f) => f instanceof SwingTwist);
     if (this.swingTwist && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: a custom solve module (shaders.solve) has no swing-twist rows: use the built-in solve shaders, or no SwingTwist');
@@ -1356,7 +1364,7 @@ ${particleArgs}    ` }),
     // Rigid-only solvers (no distance element) compile exactly the modules they did before D1-4
     const builtIn = this.distance === 'none' && !this.hinge && !this.swingTwist ? (this.sensorProof ? sensorProofSolveWGSL : solveBodyAuxWGSL) : solveWGSLFor(this.distance, this.hinge, this.sensorProof, this.swingTwist);
     const limited = this.strainLimit ? limitSolveWGSL(builtIn) : builtIn;
-    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? positionPrecisionWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), this.positionPrecision), custom: !!shaders.solve, particles, distance: this.distance, hinge: this.hinge, ...(this.swingTwist ? { swingTwist: true } : {}), sensorProof: this.sensorProof, ...(this.directPrimal ? { directPrimal: true } : {}), ...(this.jointTuning ? { joints: this.jointTuning } : {}), ...(this.bodyFrameInertia ? { bodyFrameInertia: true } : {}), ...(this.positionPrecision ? { positionPrecision: this.positionPrecision } : {}), ...(this.strainLimit ? { strainLimit: true } : {}), ...(this.bending ? { bending: true } : {}) });
+    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? positionPrecisionWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), this.precision), custom: !!shaders.solve, particles, distance: this.distance, hinge: this.hinge, ...(this.swingTwist ? { swingTwist: true } : {}), sensorProof: this.sensorProof, ...(this.directPrimal ? { directPrimal: true } : {}), ...(this.jointTuning ? { joints: this.jointTuning } : {}), ...(this.bodyFrameInertia ? { bodyFrameInertia: true } : {}), ...(this.precision ? { positionPrecision: this.precision } : {}), ...(this.strainLimit ? { strainLimit: true } : {}), ...(this.bending ? { bending: true } : {}) });
   }
 
   private allocateJoints(capacity: number): void {
@@ -2353,10 +2361,16 @@ ${particleArgs}    ` }),
   }
 
   /** The built-in solve module with or without the hinge, swing-twist, strain-limit and bending rows, tuned. */
-  private builtInSolveCode(hinge: boolean, swingTwist: boolean, strainLimit: boolean, bending = this.bending): string {
+  private builtInSolveCode(hinge: boolean, swingTwist: boolean, strainLimit: boolean, bending = this.bending, precision = this.precision): string {
     const code = this.distance === 'none' && !hinge && !swingTwist ? (this.sensorProof ? sensorProofSolveWGSL : solveBodyAuxWGSL) : solveWGSLFor(this.distance, hinge, this.sensorProof, swingTwist);
     const limited = strainLimit ? limitSolveWGSL(code) : code;
-    return positionPrecisionWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), this.positionPrecision);
+    return positionPrecisionWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), precision);
+  }
+
+  /** The precision variant for GpuSolverOptions.positionPrecision with or without bending elements. */
+  private precisionFor(bending: boolean): PositionPrecision | null {
+    if (this.precisionOption === 'f32') return null;
+    return this.precisionOption ?? (bending ? 'compensated' : null);
   }
 
   /**
@@ -2406,9 +2420,13 @@ ${particleArgs}    ` }),
     if (this.sleepStage) throw new Error('GpuSolver3D: bending elements are refused with sleep (its kernels read two endpoints a joint)');
     // Every text first (a rewrite that misses throws before anything changes)
     const topology = bendTopologyWGSL(this.topologyBase);
-    const solve = this.builtInSolveCode(this.hinge, this.swingTwist, this.strainLimit, true);
-    this.solve.recompile(solve, this.hinge, this.nativeSensors, this.swingTwist, this.strainLimit, true);
+    // With the option absent the modules turn compensated here too (no other work: between steps every lo
+    // field still holds the f32 solver's inertial target, which the variant reads as lo = 0)
+    const precision = this.precisionFor(true);
+    const solve = this.builtInSolveCode(this.hinge, this.swingTwist, this.strainLimit, true, precision);
+    this.solve.recompile(solve, this.hinge, this.nativeSensors, this.swingTwist, this.strainLimit, true, precision);
     this.topology.recompile(topology);
+    this.precision = precision;
     this.bending = true;
     this.storage.jointArity = 4;
     this.rebuildBindings();

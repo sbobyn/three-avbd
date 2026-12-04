@@ -50,16 +50,22 @@
 //     slow Gauss–Seidel; the drape at 1e-3 stayed near flat at 6 s and drapes at 80 iterations), so both
 //     run at 20 and 80 iterations, the sweep for 20 s with the exact linear droop beside it.
 //
+//   - 2026-12-04, STE-3701 (bending Worlds and solvers now default to compensated positions, lead decision):
+//     `--height h` lifts the strip (along its up axis), the sweep's sheet and the drape (sphere and cloth) by
+//     h; `--precision f32|compensated` passes positionPrecision (absent: the default, compensated with
+//     bending). The strip's droop reads pos + lo when compensated. The cost part adds `bending f32` (the
+//     same sheet with positionPrecision 'f32') beside `bending` (the default).
+//
 // Wall times are tracking numbers on the M4 Max only (nothing here is a claim for an M1 or a GTX 1080),
 // taken while other agents may use the GPU: the script records any bench or GPU-test process it sees.
 //
-// Run: node --experimental-transform-types --no-warnings scripts/cloth-bending.ts [colours,cantilever,sweep,drape,cost] [--json <file>]
+// Run: node --experimental-transform-types --no-warnings scripts/cloth-bending.ts [colours,cantilever,sweep,drape,cost] [--height h] [--precision f32|compensated] [--json <file>]
 import { execSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import * as THREE from 'three/webgpu';
 import { compare } from '../src/avbd2d/gpu/timing.ts';
 import { dispatchCounter } from '../src/avbd3d/dispatch-count.ts';
-import { B_POS, BODY_FLOATS } from '../src/avbd3d/gpu/layout.ts';
+import { B_INERTIAL_POS, B_POS, BODY_FLOATS } from '../src/avbd3d/gpu/layout.ts';
 import { GpuSolver3D, type StepProfile } from '../src/avbd3d/gpu/solver.ts';
 import { Particle } from '../src/avbd3d/ref/body.ts';
 import { QuadraticBending } from '../src/avbd3d/ref/bending.ts';
@@ -76,10 +82,15 @@ const gpu: GPUDevice = device;
 const args = process.argv.slice(2);
 const jsonAt = args.indexOf('--json');
 const jsonPath = jsonAt >= 0 ? args.splice(jsonAt, 2)[1] : null;
+const heightAt = args.indexOf('--height');
+const height = heightAt >= 0 ? Number(args.splice(heightAt, 2)[1]) : 0;
+const precisionAt = args.indexOf('--precision');
+const precision = precisionAt >= 0 ? (args.splice(precisionAt, 2)[1] as 'f32' | 'compensated') : undefined;
+const precisionOption = precision ? { positionPrecision: precision } : {};
 const parts = (args[0] ?? 'colours,cantilever,sweep,drape,cost').split(',');
 const info = gpu.adapterInfo;
 const adapter = [info?.vendor, info?.architecture, info?.description].filter(Boolean).join(' · ') || 'unknown';
-console.log(`adapter: ${adapter}`);
+console.log(`adapter: ${adapter}; height ${height} m; positionPrecision ${precision ?? 'default'}`);
 
 /** Other GPU work on the machine (benches, GPU tests), as pgrep sees it. */
 function otherGpuWork(): string[] {
@@ -96,7 +107,7 @@ const seen = new Set<string>();
 const note = () => otherGpuWork().forEach((l) => seen.add(l));
 
 const KE_SETTLED = 1e-6;
-const out: Record<string, unknown> = { script: 'scripts/cloth-bending.ts', started: new Date().toISOString(), adapter };
+const out: Record<string, unknown> = { script: 'scripts/cloth-bending.ts', started: new Date().toISOString(), adapter, height, positionPrecision: precision ?? 'default' };
 
 /** Mean ½|v|² over a set's particles (equal masses: J/kg). */
 function specificKE(v: Float32Array): number {
@@ -175,7 +186,7 @@ function strip(L: number, k: number, iterations: number) {
   ref.iterations = iterations;
   const n = Math.round(L / S) + 2;
   const grid: Particle[][] = [];
-  for (let i = 0; i < n; i++) grid.push([0, 1].map((j) => new Particle(ref, i < 2 ? 0 : (RHO * S * S) / 2, S / 2, [i * S, j * S, 0])));
+  for (let i = 0; i < n; i++) grid.push([0, 1].map((j) => new Particle(ref, i < 2 ? 0 : (RHO * S * S) / 2, S / 2, [i * S, j * S, height])));
   triangulate(ref, grid, k);
   return { ref, tips: grid[n - 1] };
 }
@@ -244,14 +255,15 @@ if (parts.includes('cantilever')) {
       const tipIds = tips.map((t) => ref.bodies.indexOf(t));
       const exact = (w[tipIds[0]] + w[tipIds[1]]) / 2;
       note();
-      const g = new GpuSolver3D(gpu, ref, { spatialSort: false });
+      const g = new GpuSolver3D(gpu, ref, { spatialSort: false, ...precisionOption });
       const at: number[] = [];
       for (let s = 1; s <= 1800; s++) {
         g.step();
         if (s % 600 === 0) {
           const p = await g.readParticles();
-          const z = (i: number) => p[(g.gpuIndex(i) - g.particleBase) * BODY_FLOATS + B_POS + 2];
-          at.push(-(z(tipIds[0]) + z(tipIds[1])) / 2);
+          // pos, plus with compensated positions the part below its ulp (lo, in inertialPos between steps)
+          const z = (i: number) => { const o = (g.gpuIndex(i) - g.particleBase) * BODY_FLOATS; return p[o + B_POS + 2] + (g.positionPrecision === 'compensated' ? p[o + B_INERTIAL_POS + 2] : 0); };
+          at.push(height - (z(tipIds[0]) + z(tipIds[1])) / 2);
         }
       }
       g.destroy();
@@ -282,10 +294,10 @@ if (parts.includes('sweep')) {
   for (const iterations of [20, 80]) {
     for (const k of [0, 1e-4, 1e-3, 1e-2, 1e-1, 1, 3, 10]) {
       note();
-      const world = await World.create({ device: gpu, maxBodies: 4, maxParticles: n * n, dt: 1 / 60, iterations });
+      const world = await World.create({ device: gpu, maxBodies: 4, maxParticles: n * n, dt: 1 / 60, iterations, ...precisionOption });
       // Rows of the geometry: vertex iy * n + ix from y = +0.5 (iy 0); the first two rows pinned (a clamp)
       const pins = Array.from({ length: 2 * n }, (_, v) => v);
-      const cloth = world.addCloth(new THREE.PlaneGeometry(1, 1, n - 1, n - 1), { matrix: horizontal(0), stretch: 'hard', density: RHO, pins, ...(k > 0 ? { bending: k } : {}) })!;
+      const cloth = world.addCloth(new THREE.PlaneGeometry(1, 1, n - 1, n - 1), { matrix: horizontal(height), stretch: 'hard', density: RHO, pins, ...(k > 0 ? { bending: k } : {}) })!;
       const free = Array.from({ length: n }, (_, ix) => cloth.renderToParticle[(n - 1) * n + ix]);
       // The exact linear droop of the free edge (meaningful while it is small against L)
       let exact: number | null = null;
@@ -310,7 +322,7 @@ if (parts.includes('sweep')) {
         if (f % 120) continue;
         await world.read();
         const p = cloth.set.positions;
-        droops.push(-free.reduce((a, i) => a + p[3 * i + 1], 0) / n);
+        droops.push(height - free.reduce((a, i) => a + p[3 * i + 1], 0) / n);
         kes.push(specificKE(cloth.set.velocities));
       }
       const ok = finite(cloth.set.positions);
@@ -337,9 +349,9 @@ if (parts.includes('drape')) {
   for (const iterations of [20, 80]) {
     for (const k of [0, 1e-5, 1e-4, 1e-3, 1e-2]) {
       note();
-      const world = await World.create({ device: gpu, maxBodies: 4, maxParticles: n * n, dt: 1 / 60, iterations });
-      world.addSphere({ radius: 0.25, position: [0, 0.5, 0], fixed: true, friction: 0.5 });
-      const cloth = world.addCloth(new THREE.PlaneGeometry(1, 1, n - 1, n - 1), { matrix: horizontal(0.8), stretch: 2e4, density: RHO, ...(k > 0 ? { bending: k } : {}) })!;
+      const world = await World.create({ device: gpu, maxBodies: 4, maxParticles: n * n, dt: 1 / 60, iterations, ...precisionOption });
+      world.addSphere({ radius: 0.25, position: [0, 0.5 + height, 0], fixed: true, friction: 0.5 });
+      const cloth = world.addCloth(new THREE.PlaneGeometry(1, 1, n - 1, n - 1), { matrix: horizontal(0.8 + height), stretch: 2e4, density: RHO, ...(k > 0 ? { bending: k } : {}) })!;
       const rest = cloth.set.positions;
       const ring: { i: number; angle: number }[] = [];
       for (let i = 0; i < rest.length / 3; i++) {
@@ -354,7 +366,7 @@ if (parts.includes('drape')) {
         await world.read();
         const p = cloth.set.positions;
         let lo = Infinity;
-        for (let i = 1; i < p.length; i += 3) lo = Math.min(lo, p[i]);
+        for (let i = 1; i < p.length; i += 3) lo = Math.min(lo, p[i] - height);
         lows.push(lo);
       }
       const p = cloth.set.positions;
@@ -381,7 +393,7 @@ if (parts.includes('drape')) {
 // ---------------------------------------------------------------- cost
 
 /** A triangulated hanging sheet n × n at 5 cm, its top row pinned, 2e4 N/m edges (as the bench's), with cross springs or bending. */
-function costSheet(n: number, variant: 'edges' | 'cross' | 'bending'): Solver {
+function costSheet(n: number, variant: 'edges' | 'cross' | 'bending' | 'bending f32'): Solver {
   const ref = new Solver();
   ref.iterations = 10;
   const grid: Particle[][] = [];
@@ -389,18 +401,18 @@ function costSheet(n: number, variant: 'edges' | 'cross' | 'bending'): Solver {
     grid.push([]);
     for (let j = 0; j < n; j++) grid[i].push(new Particle(ref, j === 0 ? 0 : RHO * S * S, S / 2, [i * S, 0, 5 - j * S]));
   }
-  triangulate(ref, grid, variant === 'bending' ? 1e-3 : 0, 2e4, variant === 'cross' ? 300 : 0);
+  triangulate(ref, grid, variant.startsWith('bending') ? 1e-3 : 0, 2e4, variant === 'cross' ? 300 : 0);
   return ref;
 }
 
 if (parts.includes('cost')) {
   const rows = [];
-  const names = ['edges', 'cross', 'bending'] as const;
+  const names = ['edges', 'cross', 'bending f32', 'bending'] as const;
   for (const [label, n] of [['2.5k', 50], ['10k', 100], ['40k', 200]] as const) {
     const before = otherGpuWork();
     const solvers = names.map((v) => {
       const ref = costSheet(n, v);
-      return new GpuSolver3D(gpu, ref, { maxParticles: ref.bodies.length });
+      return new GpuSolver3D(gpu, ref, { maxParticles: ref.bodies.length, ...(v === 'bending f32' ? { positionPrecision: 'f32' as const } : {}) });
     });
     try {
       for (let i = 0; i < 120; i++) {
@@ -409,7 +421,7 @@ if (parts.includes('cost')) {
       }
       for (const s of solvers) await s.readCounters();
       let which = 0;
-      const steps = [0, 0, 0];
+      const steps = names.map(() => 0);
       const failures: unknown[] = [];
       const step = () => {
         const s = solvers[which];

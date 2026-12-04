@@ -264,7 +264,10 @@ flowchart TD
   through [`wgsl-position-precision.ts`](../src/avbd3d/gpu/wgsl-position-precision.ts), a third text rewrite of
   named lines. Dynamic bodies' sub-ulp position part lives in `inertialPos.xyz`, and during a step in `vel.xyz` and
   `angVel.xyz` (restored by `updateVelocities`), so no buffer, binding or dispatch is added. Without it every
-  module is unchanged ([Position precision](#position-precision-opt-in--2026-12-04-ste-3701)).
+  module is unchanged ([Position precision](#position-precision--2026-12-04-ste-3701)). Since the
+  `ste-3701-bending-precision` branch (2026-12-04, source `main` at `f7a7491`) a solver with bending elements
+  takes `'compensated'` unless `'f32'` is given: `enableBending` passes it to the recompile it already does, so a
+  World without bending compiles exactly what it did.
   Also since STE-3697 (2026-12-03) a ball joint with swing-twist limits is a `T_SWING_TWIST`
   record in the same table, solved by a second variant built the same way
   (`solveWGSLFor(distance, hinge, sensorProof, true)`; the angle helpers the hinge text shares are
@@ -1576,12 +1579,40 @@ existing rare elbow-limit burst in the 200 box ragdolls on stairs (a body at res
 rad/s in one step) occurred in 3 of 11 trajectories, against 1 of 11 without. FINDINGS gives the
 recommendation on the World default and the pinned tests a change of default would touch.
 
-### Position precision (opt-in) — 2026-12-04, STE-3701
+### Position precision — 2026-12-04, STE-3701
 
 ```ts
-const world = await World.create({ device, maxBodies, positionPrecision: 'compensated' });
-// on the solver: new GpuSolver3D(device, ref, { positionPrecision: 'compensated' })
+const world = await World.create({ device, maxBodies, positionPrecision: 'compensated' }); // always
+World.create({ device, maxBodies, maxParticles });                    // f32 until the first bending element, then compensated
+World.create({ device, maxBodies, maxParticles, positionPrecision: 'f32' }); // plain f32, bending or not
+// on the solver: new GpuSolver3D(device, ref, { positionPrecision }), the same three choices
 ```
+
+**Defaults.** Since the `ste-3701-bending-precision` branch (2026-12-04, lead decision), a World or solver that
+holds bending elements uses `'compensated'` unless `'f32'` is given. That is a World's first `addCloth({ bending })`
+or `addBending`, or a reference with `QuadraticBending` at construction. Bending at 1 m from the origin otherwise
+stops 16% short, and clothes on a character sit at 1 to 2 m. The switch happens in the recompile that
+bending already does (`enableBending`), between steps, at no further cost: the fields that hold the low part still
+hold the plain solver's inertial target there, which the variant reads as zero. Every other World (rigid bodies,
+distance elements, strain limits, self-collision without bending) stays plain f32 and compiles exactly what it did.
+
+**When to turn it on in other Worlds** (M4 Max measurements; FINDINGS "f32 position precision away from the
+origin" and its 2026-12-04 follow-up):
+
+- **Soft bodies and cloth without bending** (distance elements, strain limits): beyond about 5 m from the
+  origin. A hanging sheet sags 7% wrong at 10 m and 13% at 100 m in plain f32.
+- **Rigid bodies resting or moving at walking speed or faster:** not needed within about 1 km. A resting stack's
+  jitter in plain f32 grows from 0.02 mm/s at the origin to 0.22 mm/s at 1 km (peak 3.7 mm/s), and its boxes
+  wander 0.1 mm. That is invisible, and piles sleep and stay asleep as at the origin.
+- **Slow rigid motion far out:** a body whose motion per step is under half an ulp stops dead in plain f32,
+  because its velocity is recomputed from a position that did not change. At 60 Hz that is anything slower than
+  0.03 mm/s at 10 m, 0.23 mm/s at 100 m and 1.8 mm/s at 1 km: a slow creep, a gently turning platform, a
+  settling pile's last motion. Turn it on if such motion matters beyond about 100 m.
+- **Jointed chains and long pendulums far out:** beyond about 100 m. In plain f32 a 12-link chain's end ends
+  143 mm (100 m) and 1.4 m (1 km) away from its path at the origin after 4 s, and a pendulum loses 4.7%
+  more amplitude over 20 s at 1 km.
+
+It costs 7% to 10% of a step on the M4 Max (not measured on the M1 or GTX 1080).
 
 Source: `main` at `e3e305c` plus the `f32-origin-precision` branch. Positions on the GPU are one f32 per
 axis, which resolves `ulp(x)`: 1.2e-7 m at 1 m, 7.6e-6 m at 100 m, 6.1e-5 m at 1 km. The primal moves a
@@ -1617,21 +1648,38 @@ iterations. `inertialPos.xyz` holds lo, at all times (its `.w`, the collision st
 restores `vel` and `angVel` as the default does, so readbacks, sleeping and collision see what they did.
 Only dynamic bodies take it; fixed, kinematic and sleeping bodies keep lo = 0. A pose write puts `x` into
 `inertialPos` (`body-reset.ts`). A value larger than two ulps of hi is not a lo any transfer could leave, so it is read as 0, and the
-write paths need no change. `World.read` returns hi: positions read back are rounded to the f32 grid
-exactly as before (the sub-ulp part is in the GPU's `inertialPos.xyz` for a tool that needs it).
+write paths need no change.
+
+**What each consumer sees** with compensated positions:
+
+- **`body.position`** (after `world.read()`) is the full position, hi + lo summed in f64, by the shader's rule
+  (a dynamic body, each component within two ulps of hi). Body records are read back whole, so this costs
+  nothing more. A body drifting at 1 mm/s 1 km out reads 1,000.000 µm of travel after 1 s; in plain f32 it
+  reads 0, because it never moved (`tests-gpu/position-precision.gpu.test.ts`).
+- **`particleSet.positions`** (and `ClothMesh`'s readback) stays a `Float32Array` of hi: the type cannot hold
+  more, so particles read back on the f32 grid, as before (1.2e-7 m at 1 m, 61 µm at 1 km). Carrying the low
+  part would need a new f64 accessor; nothing here needs one.
+- **`querySnapshot()` and ray and shape queries** run on the GPU against hi. Their hits are f32 results, as
+  before.
+- **Rendering** (`BodyMesh`, `ParticleMesh`, `ClothMesh`) reads hi from the GPU buffer in the vertex shader and
+  needs nothing. Leaving out lo moves a vertex by at most half an ulp, and the vertex path already works in
+  f32 world space at one ulp. A 0.1 mm wrinkle blurs past about 800 m, and a body seen from 2 m (a 2 mm
+  pixel at 1080p, 60°) jitters by a pixel past about 17 km. Past those distances the fix is camera-relative
+  rendering (positions sent relative to the camera), not this option.
 
 Composition: the rewrite (`src/avbd3d/gpu/wgsl-position-precision.ts`, named lines, failing loudly if one
 moved) applies to every built-in solve module the solver compiles (hinge, swing-twist, native-sensor,
 tuned, body-frame-inertia, bending and direct variants) and to the particle primal (strain-limit and
-bending rows included). Not with a custom solve module (`shaders.solve`: refused). Absent, every module,
-buffer, write and dispatch is the default's (`tests/position-precision-variant.test.ts`; the default's
+bending rows included). Not with a custom solve module (`shaders.solve`: refused). Without bending and
+the option, every module, buffer, write and dispatch is the plain one (`tests/position-precision-variant.test.ts`; the
 fingerprints stay pinned in `tests/body-frame-inertia-variant.test.ts`).
 
 `'displacement'` keeps lo within a step only and rounds it into hi at the step's end. It is kept for
-comparison and settles worse far out (FINDINGS). Cost on the M4 Max: 7% to 10% a step (Brick ring 9k
-1.49 → 1.64 ms, Box columns 100k 2.96 → 3.17 ms; the solve phase 0.20 to 0.26 ms more), with the same
-dispatches. Not measured on the M1 or GTX 1080. It stays opt-in. FINDINGS gives the recommendation on the
-default.
+comparison and settles worse far out (FINDINGS). Cost on the M4 Max: 7% to 10% a step on rigid scenes (Brick
+ring 9k 1.49 → 1.64 ms, Box columns 100k 2.96 → 3.17 ms; the solve phase 0.20 to 0.26 ms more), with the same
+dispatches. On bending sheets it is more: 20% to 25% of the solve phase, which is +17% to +30% of a step at 40k
+particles and lost in dispatch overhead at 2.5k and 10k (FINDINGS "Bending Worlds default to compensated
+positions"). Not measured on the M1 or GTX 1080.
 
 ### Island sleeping (opt-in) — 2026-12-03, STE-3332
 
