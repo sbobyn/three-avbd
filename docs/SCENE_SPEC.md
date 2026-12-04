@@ -247,8 +247,9 @@ World's bounds, so a valid document does not fail at load on them.
 | `bodies[].gravityScale` | within [-1000, 1000]; absent: 1 |
 | `bodies[].damping` | `{ linear, angular }`, each within [0, 1000] (1/s); absent: none |
 | `bodies[].allowSleep` | `false` only; absent: the body may sleep (`Body.allowSleep`; without the World's `sleep` it has no effect) |
-| joint `fractureTorque` | N·m, at least 0, with `fracture` null and `fractureLinear` false (`breakTorque`); fixed joints, hinges, and ball joints with `swingTwist` |
-| joint `yieldTorque` | N·m, at least 0, a fixed joint's, with `yield` and `fracture` null |
+| joint `fractureTorque` | N·m, at least 0, with `fracture` null and `fractureLinear` false (`breakTorque`); fixed joints, hinges, and ball joints with `swingTwist`. On a fixed joint, also with `fracture` above 0 and `fractureLinear` true (below) |
+| joint `yieldTorque` | N·m, at least 0, a fixed joint's, with `yield` null and `fracture` null, or `fracture` above 0 and `fractureLinear` true (below) |
+| fixed joint `fracture` + `fractureLinear: true` beside `fractureTorque` or `yieldTorque` | (STE-3338, 2026-12-04) `fracture` is the pull alone, in newtons, above 0 (`breakForce` with `breakOnPull` beside a torque threshold); the torques keep their N·m. No new field: the same fields, read so only on a fixed joint (`stiffnessAng` null, no `swingTwist`) that has a torque. Without a torque, `fracture` with `fractureLinear` is the one threshold for both, as in every version. A hinge or ball joint with a torque still refuses `fracture` and `fractureLinear` |
 | joint `swingTwist` | a ball joint's (`stiffnessAng` 0): `{ axisA, swingAxisA?, swing?: [about y, about z], twist?: [lower or null, upper or null] }`, at least one of `swing` and `twist`; `rest` must be stated (their pose with no swing and no twist) |
 | hinge `motor` `type: 'position'` | `{ targetAngle, maxTorque, stiffness?, damping? }`: hard without a stiffness, else a PD servo; damping above 0 needs a stiffness |
 

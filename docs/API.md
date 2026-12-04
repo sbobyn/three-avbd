@@ -1113,6 +1113,7 @@ device, settings and provenance must accompany performance claims.
 | `src/lib/skeleton-binding.ts` | Skeleton binding (D2-6, STE-3655, 2026-12-03): `SkeletonBinding` (`World.bindSkeleton`), bound bones to a target group, capsule/sphere/box proxies driven by their bones, pins and attachments of particles to bones or to a SkinnedMesh's skin weights remapped to the bound targets; public World API only |
 | `src/lib/cloth.ts`, `cloth-topology.ts` | Cloth (D3-1, STE-3653, 2026-12-03): `World.addCloth` and the `Cloth` handle (`cloth.ts`: option checks, painted attributes, masses, constraint groups, pins, `repaint`), and the pure host extraction behind it (`cloth-topology.ts`: weld, degenerate triangles, edges, hinges and bend pairs, area, one-rings for normals); public World API only, no solver, WGSL, buffer or descriptor row. Since D3-4 (2026-12-03) `bending` makes `World.addBending` elements on the hinges (`ClothBending` groups); the bending record, its WGSL variants (`avbd3d/gpu/wgsl-bending.ts`) and the CPU reference (`avbd3d/ref/bending.ts`) are the solver's. Since D3-5 (2026-12-04) `aero` makes `World.addAero` elements on the triangles (`cloth.aero`); the record, `avbd3d/gpu/wgsl-aero.ts` and `avbd3d/ref/aero.ts` are the solver's. Since D3-6 (2026-12-04) `damping` passes Rayleigh damping to its finite distance groups and bending groups; the record word, `avbd3d/gpu/wgsl-damping.ts` and the reference's `damping` fields are the solver's. Since 2026-12-04 (STE-3653) `tethers` makes one strain-limited `addDistanceConstraints` group from the anchors (`cloth.tethers`), its pairs from `cloth-tethers.ts` (a multi-source shortest path over the edges, host side, plain arrays); no solver change |
 | `src/avbd3d/ref/hinge.ts`, the hinge text of `src/avbd3d/gpu/wgsl-solve.ts` | Hinges (STE-3336/3337/3338, 2026-12-03): the reference `Hinge` (opt-in: the oracle's forces are untouched) and the GPU variant it validates; `examples/hinges-scene.ts` (20-link chain, 200 ragdolls on stairs) through `World` |
+| `src/avbd3d/gpu/wgsl-joint-pull.ts` | A fixed joint's pull threshold apart from its fracture word (STE-3338, 2026-12-04): the rewrite of the fixed joint's fracture test that reads `J_PULL` (`rA.w`), compiled at the first joint with `JointSpec.breakPull`; the reference is `Joint.fracturePull`; validated by `tests-gpu/joint-pull.gpu.test.ts`, host side in `tests/joint-pull.test.ts` |
 | `src/avbd3d/gpu/wgsl-hinge-servo.ts` | Position motors on hinges (STE-3338, 2026-12-04): the rewrite of the hinge variant for `Hinge.motorPosition` (reference, opt-in) and `servoWords`, the motor's four record words; validated by `tests-gpu/hinge-servo.gpu.test.ts`, host side and acceptance in `tests/hinge-servo.test.ts` |
 | `src/avbd3d/ref/swing-twist.ts`, the swing-twist text of `src/avbd3d/gpu/wgsl-solve.ts` | Swing-twist limits on ball joints (STE-3697, 2026-12-03): the reference `SwingTwist` (opt-in: the oracle's forces are untouched) and the GPU variant it validates (`tests-gpu/swing-twist.gpu.test.ts`); `examples/capsule-ragdolls-scene.ts` (200 capsule ragdolls on the hinge scenes' stairs) through `World` |
 | `src/avbd3d/gpu/collision-stage.ts` | The 3D collision stage's host (broadphase, contacts, args, refs and sensor layouts, pipelines and groups, collision encode over a `CollisionStorage`, the backend's context built there; 2026-12-03) |
@@ -2660,10 +2661,10 @@ Do not pair a raw-buffer consumer with a different library artifact without comp
   these are divided by L as the solver writes it (f32, `J_LAM_ANG + 3`) when the joint is placed, so
   the joint breaks or yields when its angle lock carries that torque, whatever the bodies' size.
   - `breakTorque`: fixed joints, hinges (off-axis and limit rows) and ball joints with `swingTwist`
-    (limit rows). Not with `breakForce` (the same word), nor `breakOnPull` (the record holds one
-    threshold; a pull needs newtons, a second word, so a shader change), nor a plain ball joint
-    (no angle lock, no torque).
-  - `yieldTorque`: fixed joints, not with `yieldForce` nor with a `breakForce` (mixed units: give
+    (limit rows). Not with `breakForce` (the same word), nor a plain ball joint (no angle lock, no
+    torque). With `breakOnPull`: a fixed joint only, `breakForce` then the pull in newtons (next
+    bullet); a hinge's or ball joint's record holds one threshold, so they refuse it.
+  - `yieldTorque`: fixed joints, not with `yieldForce` nor with a `breakForce` alone (mixed units: give
     `breakTorque`); `breakBend` takes it as it takes `yieldForce`; the yield-above-break warning
     compares like with like.
   - `joint.breakTorque`, `joint.yieldTorque` (Infinity: not set). `joint.force.angular` stays |λ_ang|;
@@ -2678,6 +2679,52 @@ Do not pair a raw-buffer consumer with a different library artifact without comp
     apart, both 1 kg) with breakTorque 2 N·m break at an applied torque of 2.02 and 2.00 N·m (bound
     3 %); with the same breakForce, at 2.02 and 49.8 N·m (24.6 times); yieldTorque 2 N·m first
     bends them at 2.02 and 2.04 N·m.
+- A pull in newtons beside torque thresholds, on fixed joints (opt-in, STE-3338, 2026-12-04; source `main` at
+  `28f8fb5` plus the `ste-3338-fixed-joint-pull` branch). A fixed joint can bend at a torque (`yieldTorque`),
+  tear after bending (`breakBend`) and tear on a pull (`breakForce` in N with `breakOnPull`), each in its own unit
+  and independent of body size; `breakTorque` may stand beside them. `breakForce` with `breakOnPull` beside a
+  finite `yieldTorque` or `breakTorque` is the pull alone. The joint record is not grown: the pull goes to
+  `J_PULL` (= `J_RA + 3`, `rA.w`), which nothing reads on a fixed joint, and the first joint with one compiles a
+  variant of the solve module ([`wgsl-joint-pull.ts`](../src/avbd3d/gpu/wgsl-joint-pull.ts)), a rewrite of the fixed
+  joint's fracture test. A World without one compiles the shaders it did, byte for byte. No layout,
+  binding (8 storage buffers), snapshot or buffer-descriptor version changes; a raw reader decoding a fixed
+  joint's thresholds must know that `rA.w` above 0 is its pull (N): `J_PULL` is exported from `three-avbd/advanced`.
+
+  | On `addJoint` (scene spec version 4) | Fixed | Hinge | Ball, `swingTwist` | Ball |
+  |---|---|---|---|---|
+  | `breakForce` (`fracture`) | yes | yes | yes | yes |
+  | `breakForce` + `breakOnPull` (`fractureLinear`): one threshold for both, N | yes | yes | yes | yes |
+  | `breakTorque` (`fractureTorque`) | yes | yes | yes | refused (no angle lock) |
+  | `yieldForce` (`yield`), `yieldTorque` (`yieldTorque`), `breakBend` | yes | refused | refused | refused |
+  | `yieldTorque` + `breakBend` + `breakForce` + `breakOnPull`: the pull alone, N | **yes (new)** | refused | refused | refused |
+  | `breakTorque` + `breakForce` + `breakOnPull`: the pull alone, N | **yes (new)** | refused | refused | refused |
+  | `yieldTorque` + `breakTorque` + `breakForce` + `breakOnPull` | **yes (new)** | refused | refused | refused |
+  | `breakTorque` + `breakForce` (no `breakOnPull`) | refused (the same limit) | refused | refused | refused |
+  | `yieldTorque` + `breakForce` (no `breakOnPull`) | refused (mixed units) | refused | refused | refused |
+  | `breakTorque` + `breakOnPull` (no `breakForce`) | refused (no pull to break at) | refused | refused | refused |
+  | the pull alone with `breakForce` 0 | refused (a force above 0) | n/a | n/a | n/a |
+  | `yieldForce` + `yieldTorque` | refused (the same limit) | refused | refused | refused |
+
+  The solver takes it as `JointSpec.breakPull` (N, above 0; Infinity: none; fixed joints only, not with
+  `linear`), `GpuSolver3D.enablePullThreshold()` and `pullThresholdCode`; the CPU reference as
+  `Joint.fracturePull` (default Infinity: the demo's joint). The scene spec holds it in the fields it had
+  (`fracture` above 0 with `fractureLinear` true beside `fractureTorque` or `yieldTorque`, on a fixed joint;
+  [SCENE_SPEC](SCENE_SPEC.md)). Fingerprint: unchanged (the joint line already held `breakForce`,
+  `breakOnPull` and the torques).
+  - Why not the one fracture word: it holds one threshold on |λ_ang|, and its sign extends it to |λ_lin| at the
+    same magnitude. With the pull's newtons in it beside a yield as a force (Y / L), an angular force past
+    the pull skips the yield's cut-back and breaks the joint, at a torque of the pull times the arm. Measured
+    (`tests-gpu/joint-pull.gpu.test.ts`, Dawn, M4 Max): with a 3 N pull and Y 2 N·m, the 0.2 m joint broke
+    unbent at 1.45 N·m (3 N × L = 1.44), the 1 m one bent at 2.04 N·m; and a 1,000 N·m jump after holding
+    0.9 Y broke the 1 m joint (50 N pull) and not the 0.2 m one. With the pull apart, the 0.2 m joint bent
+    at 2.02 N·m, and neither broke in the jump.
+  - Measured (same test; 1 kg cubes of 0.2 m and 1 m, solid moments, joint at the free cube's centre, no
+    gravity; Y 2 N·m, B 0.5 rad, P 50 N): first bend at 2.020 and 2.040 N·m (bound 3 %); tear at a bend of
+    0.527 and 0.500 rad, 0.499 and 0.476 a step before (bound B to B + 0.04); break at a pull of 50.30 N at
+    both sizes, carrying 49.80 N of 49.80 applied a step before (bound 3 %). Seeded single steps against
+    the reference (a welded 10 kg arm that bends and tears at 0.3 rad; a 5.5 kg cube whose pull is set to
+    50 N once it has settled): poses within 5.4e-7, broken in the same step. A World described and loaded
+    from JSON steps bit for bit for 180 steps. Not measured on the M1 or GTX 1080 targets.
 
 #### Hinges, limits and velocity and position motors (STE-3336/3337/3338, current source, 2026-12-03; position motors 2026-12-04)
 
@@ -4420,6 +4467,8 @@ BodyOptions.damping             -> bodies[].damping                  both
 Body.allowSleep = false         -> bodies[].allowSleep: false        both (set after the body is added)
 JointOptions.breakTorque        -> fractureTorque (joint, hinge)     both
 JointOptions.yieldTorque        -> yieldTorque (fixed joint)         both
+breakForce + breakOnPull beside
+  a torque (fixed joint)         -> fracture + fractureLinear       both (the pull in N; STE-3338, 2026-12-04)
 JointOptions.swingTwist         -> swingTwist (ball joint), rest     both (swingAxisA as given)
 HingePositionMotor              -> hinge motor { type: 'position' }  both (refused past ±π by describe)
 ```
