@@ -234,7 +234,7 @@ flowchart TD
   solver or World that never sets it compiles, makes, writes and dispatches what it did (fake-device
   fingerprints against `main` at `caf203c`, taken again at `2027347` when it was merged in,
   `tests/speculative-variant.test.ts`). Since STE-3702 (2026-12-04, source branch `ste-3702-hull-contact` from
-  `main` at `3d64f44`) opt-in `hullVertexContacts` (`GpuSolverOptions`, `WorldOptions`; default false) makes
+  `main` at `b46c55f`, measured at `3d64f44`) opt-in `hullVertexContacts` (`GpuSolverOptions`, `WorldOptions`; default false) makes
   `CollisionStage3D.contactsCode` pass every contacts module that holds the hull narrowphase (plain, native-sensor,
   witness, particle and capsule compositions) through `hullVertexContactsWGSL`
   ([`wgsl-hull-vertices.ts`](../src/avbd3d/gpu/wgsl-hull-vertices.ts)), which extends `hullFaceContact`'s kept
