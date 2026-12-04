@@ -1017,6 +1017,24 @@ export class SleepStage3D {
     this.bind();
   }
 
+  /**
+   * @internal World.restore (STE-3347): the parked store at exactly `manifolds` and `contacts` records,
+   * its contents left to the caller (a snapshot overwrites them), and no queued request: the snapshot's
+   * state words already hold what the saved World's requests did.
+   */
+  restoreTo(manifolds: number, contacts: number): void {
+    if (manifolds !== this.parkedManifolds || contacts !== this.parkedContacts) {
+      const buffer = this.makeParked(manifolds, contacts);
+      this.parkedBuffer.destroy();
+      this.parkedBuffer = buffer;
+      this.parkedManifolds = manifolds;
+      this.parkedContacts = contacts;
+      this.bind();
+    }
+    this.requests.clear();
+    this.wakeAllPending = false;
+  }
+
   /** The bind groups over the storage's current buffers (made again whenever any is replaced). */
   bind(): void {
     const s = this.storage;
