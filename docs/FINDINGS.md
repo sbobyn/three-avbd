@@ -2,6 +2,64 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — The tablecloth pull: a slow pull carries the props off; at 6 m/s the cloth overshoots its grip and drags them, missing §7's 5 cm (STE-3653, D3-10)
+
+Source: branch `ste-3653-tablecloth` from `main` at `b46c55f`, merged with `1053e31`. Page `examples/tablecloth`,
+design note [CLOTH_DESIGN](CLOTH_DESIGN.md) "D3-10 progress note: tablecloth pull". Measured with
+`scripts/tablecloth.ts` (`docs/measurements/tablecloth-2026-12-04.json`) and `tests-gpu/tablecloth.gpu.test.ts`; the
+exploration runs below were one run each with `scripts/` diagnostics not kept (one table, 2 s, read every step). M4
+Max, Node, Dawn (`apple · metal-3`); another agent's GPU suite and a long-running script shared the GPU during the
+acceptance and exploration runs, which affects step times only (the cost runs say what ran beside them). Nothing here
+is for the M1 or the GTX 1080.
+
+Scene: a 64 × 64 cloth (1.26 m, 2e4 N/m, 2% strain limit, bending 1e-4 N·m, friction 0.4, radius 1 cm) on a 1.2 m
+table with 30 props (hull plates, cups and bowls, boxes; friction 0.4), its −x edge pinned to a target that pulls it
+2.2 m; dt 1/120, 10 iterations.
+
+- **Slow pull (0.5 m/s) meets its bound:** 90% (1 table) and 96% (16 tables) of the props carried 0.5 m or more
+  along −x. Largest edge strain 28.6% and 37.8%, while props load the cloth over the table's edge (§7 row 2 does not
+  bound it).
+- **The fast pull (6 m/s) misses ≤ 5 cm by far:** props move 1.54 m at the median (largest 8.7 m; 16 tables 1.51 m and
+  13.1 m), 22 of 30 tip past 30°, the fastest leaves at 11.8 m/s (15.0 at 16 tables). Edge strain reaches 175%.
+- **Cause: the far rows overshoot the grip and the cloth bunches.** Traced (hard stretch, 40 iterations, cloth friction 0): the grip moves 5 cm a step; the cloth
+  first stretches (the pull reaches the far rows over many steps), then its far edge moves 6.5–6.9 cm a step (about
+  8 m/s) from 0.06 s into the pull, the cloth compresses and rises 2–3 cm above the top, and it pushes the props
+  by normal contact. With the cloth's friction 0 (the coefficient is the geometric mean, so contact friction 0)
+  and hard stretch at 40 iterations the median is still 0.49 m, with props moving at the cloth's 6 m/s.
+- **What did not fix it** (median displacement, largest strain, fastest prop):
+
+  | Configuration | Median | Strain | Fastest |
+  |---|---|---|---|
+  | Default (2e4 N/m, 2% limit, 10 iterations) | 1.54 m | 175% | 11.8 m/s |
+  | Hard stretch, 10 / 20 / 40 iterations | 1.74 / 1.54 / 2.29 m | 91 / 71 / 46% | 10.2 / 9.0 / 7.7 m/s |
+  | 20 / 40 iterations | 2.26 / 5.43 m | 78 / 44% | 14.6 / 16.0 m/s |
+  | Rayleigh damping 0.002 s (10 and 20 iterations), 0.01 s (20) | 7.18 / 1.71 / 1.89 m | 206 / 97 / 125% | 16.2 / 11.0 / 15.5 m/s |
+  | Hard, damping 0.005 s at 20 iterations; 0.02 s at 40 | 1.68 / 2.09 m | 77 / 48% | 8.3 / 6.9 m/s |
+  | Cloth friction 0, hard, 40 iterations | 0.49 m | 54% | 7.3 m/s |
+
+  Earlier, also without effect: contact margin 0.001, ramps of 0.15 and 0.3 s (the stretch grows with the speed).
+  More iterations bring the strain down but the props further: a better-propagated pull gives the far rows more
+  momentum to overshoot with.
+- **The bound needs a slippery cloth too.** Even a cloth that stayed inextensible would carry the props by friction
+  until its trailing edge passed them. At a combined 0.4 on cloth and table the props nearest the grip ride it 0.21 s
+  and move μg t² ≈ 17 cm (sliding on, then stopping on the table); the next columns 12, 8.4, 5.1, 2.7 and 1.0 cm. A
+  combined coefficient near 0.15 would bring the worst to 5 cm. With friction 25–47% weak (STE-3702) the
+  estimate is still 9–13 cm. Nothing was tuned against either.
+- **Props flung off the tables sink into the floor, and some fall through it** (16 tables at 6 m/s: 19 of 480 more
+  than 12 mm into the floor 2 s in, two at 3.1 m below it falling at 7 m/s at 3 s; 19 others flung past the floor's
+  edge). Light hull props landing at 5–15 m/s: FINDINGS "Hull and box contact stability" item 1, same cause
+  (no speculative contacts, WC-12). The GPU test asserts only that none ends wholly under the floor in its shorter
+  runs.
+- **The tabletop:** no particle centre more than 7.80 mm below a top's surface (§7's bound: margin + 2 mm = 12 mm);
+  my stricter reading (2 mm past resting contact) holds only for the slow pull at one table (1.27 mm).
+- **Contact storage:** each particle touches the table and often a prop, 1.12 pairs a slot at the most, so the scene
+  asks for `perBody: { manifolds: 2 }` (adaptive growth). At the default of one the first steps were held; a tight
+  loop of `step()` without awaiting a read never lets adaptive storage grow, so every step was held.
+
+- **Step time** (wall clock, the GPU waited every 10 steps, 90 steps of a fast pull; **not a quiet GPU**: another
+  agent's 100,000-body script ran throughout): 3.84, 7.58, 19.8 and 82.1 ms at 1, 4 (the page's start), 16 and 64
+  tables (4,096 to 262,144 particles, 32 to 1,985 bodies). No overflow.
+
 ## 2026-12-04 — Compounds, reference side: a compound matches its welded parts within 3 mm; hull keys do not fit the design's 18 bits (STE-3343 WC-10)
 
 Measured on the M4 Max (Node 25, CPU only), `main` at `540f35a` plus `ste-wc10-compounds`; `tests/compound-ref.test.ts`
