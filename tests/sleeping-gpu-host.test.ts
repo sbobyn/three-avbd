@@ -16,11 +16,13 @@ import { jointScene, rigidScene, rigidWorld, solverScenarios } from './helpers/s
 
 const sha = (log: string[]): string => createHash('sha256').update(log.join('\n')).digest('hex');
 
-// Recorded on origin/main 6613509 (before any S3 change): [sha256 of the log joined by newlines, lines]
+// Recorded on origin/main 6613509 (before any S3 change): [sha256 of the log joined by newlines, lines].
+// `joints` re-recorded on origin/main 4815b92 (these helpers copied onto a clean checkout of it): its
+// hinge-limit fix (STE-3697) changed the hinge module; on 6613509 it was 3d9b90e6…ad86, 1246 lines.
 const PINNED: Record<string, [string, number]> = {
   rigid: ['9a505c13a0ab64eb161bcb33b56672ec1f662796772b23dc70211a12253d693c', 1406],
   particles: ['31a234b8b6b00e05a4bfeefc3f32dce8fc6b46cd8f6a185f8f979e189b65b020', 1307],
-  joints: ['3d9b90e63e13a8529256734fe889bc18e8b9be4ca22e8e5cf4cde26345e5ad86', 1246],
+  joints: ['a95dbdf61107567c78805d06526fcdbce11e88fdd8617f0ea562a199e7cf2339', 1246],
   world: ['ebcbc381c4824a4555e143e0601511dd96db3422af4d7fa99744252eafb43304', 2766],
 };
 
