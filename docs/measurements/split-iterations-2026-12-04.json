@@ -1,0 +1,2110 @@
+{
+ "note": "STE-3653 split particle/rigid iterations (World particleIterations), M4 Max only, Dawn apple \u00b7 metal-3. Source: branch ste-3653-split-iterations from main at bfee84a. Correctness: scripts/ragdoll-cloth.ts (10 s, page settings, the counts given) and scripts/running-capes.ts --part strain. Cost: scripts/split-iterations.ts (A/B on one World, windows of 20 steps alternated over 10 rounds), two runs. beside lists what else ran (other agents' work), recorded only.",
+ "ragdolls": {
+  "rigid 30 / particle 30": {
+   "script": "scripts/ragdoll-cloth.ts",
+   "started": "2026-12-04T19:39:29.478Z",
+   "adapter": "apple \u00b7 metal-3 \u00b7 Metal driver on macOS Version 26.6.2 (Build 25G83)",
+   "rows": [
+    {
+     "ragdolls": 10,
+     "bodies": 110,
+     "particles": 10000,
+     "radius": 0.050505053251981735,
+     "scene": {},
+     "hz": 120,
+     "iterations": 30,
+     "particleIterations": null,
+     "particleMarginFraction": 0.1,
+     "ccd": null,
+     "seconds": 10,
+     "through": 0,
+     "firstThrough": null,
+     "off": 0,
+     "lowest": 0.0572514123817256,
+     "sagLowestParticle": 1.37606942653656,
+     "finite": true,
+     "farthest": 5.728883293478973,
+     "fastestAt10s": 0.016411207073968426,
+     "contacts": 327,
+     "colors": 7,
+     "overflow": 0,
+     "wallMsPerFrame": 75.44166604166666,
+     "held": {
+      "finite": true,
+      "within50m": true,
+      "overflow": true,
+      "noneThrough": true
+     },
+     "beside": [
+      "5711 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_M",
+      "5742 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-acti",
+      "7446 node --experimental-transform-types --no-warnings collapse-probe.ts collapse-building.json --iterations 10 --initial-penalty 1e5 --scal",
+      "7447 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_M",
+      "7669 zsh -c source snapshot-zsh-1796412577205-km9un3.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_M",
+      "7670 node --experimental-transform-types --no-warnings running-capes.ts --part strain --only base,iterations 24,iterations 30,particle 24,pa",
+      "8280 node --experimental-transform-types --no-warnings running-capes.ts --one {\"label\":\"iterations 30\",\"iterations\":30,\"part\":\"strain\"}",
+      "8282 node --experimental-transform-types --no-warnings collapse-bench.ts collapse-building.json --iterations 10 --initial-penalty 1e4",
+      "8283 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_M",
+      "8286 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_M"
+     ]
+    },
+    {
+     "ragdolls": 50,
+     "bodies": 550,
+     "particles": 10000,
+     "radius": 0.050505053251981735,
+     "scene": {},
+     "hz": 120,
+     "iterations": 30,
+     "particleIterations": null,
+     "particleMarginFraction": 0.1,
+     "ccd": null,
+     "seconds": 10,
+     "through": 0,
+     "firstThrough": null,
+     "off": 0,
+     "lowest": 0.06357414230326652,
+     "sagLowestParticle": 1.2993088960647583,
+     "finite": true,
+     "farthest": 6.010130587572607,
+     "fastestAt10s": 0.0192463695769684,
+     "contacts": 1273,
+     "colors": 8,
+     "overflow": 0,
+     "wallMsPerFrame": 66.60886194499999,
+     "held": {
+      "finite": true,
+      "within50m": true,
+      "overflow": true,
+      "noneThrough": true
+     },
+     "beside": [
+      "5711 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_M",
+      "5742 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-acti",
+      "7669 zsh -c source snapshot-zsh-1796412577205-km9un3.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_M",
+      "7670 node --experimental-transform-types --no-warnings running-capes.ts --part strain --only base,iterations 24,iterations 30,particle 24,pa",
+      "8280 node --experimental-transform-types --no-warnings running-capes.ts --one {\"label\":\"iterations 30\",\"iterations\":30,\"part\":\"strain\"}",
+      "8282 node --experimental-transform-types --no-warnings collapse-bench.ts collapse-building.json --iterations 10 --initial-penalty 1e4",
+      "8283 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_M",
+      "8286 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_M",
+      "10524 node --experimental-transform-types --no-warnings collapse-bench.ts collapse-building.json --iterations 10 --initial-penalty 3e4",
+      "10526 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "10528 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "10575 node --experimental-transform-types --no-warnings running-capes.ts --one {\"label\":\"rigid 30\",\"iterations\":30,\"particleIterations\":10,\""
+     ]
+    },
+    {
+     "ragdolls": 100,
+     "bodies": 1100,
+     "particles": 10000,
+     "radius": 0.050505053251981735,
+     "scene": {},
+     "hz": 120,
+     "iterations": 30,
+     "particleIterations": null,
+     "particleMarginFraction": 0.1,
+     "ccd": null,
+     "seconds": 10,
+     "through": 0,
+     "firstThrough": null,
+     "off": 0,
+     "lowest": 0.06301322275544097,
+     "sagLowestParticle": 1.2249445915222168,
+     "finite": true,
+     "farthest": 6.382740617764885,
+     "fastestAt10s": 0.005751313893639799,
+     "contacts": 2531,
+     "colors": 8,
+     "overflow": 0,
+     "wallMsPerFrame": 42.872855625000014,
+     "held": {
+      "finite": true,
+      "within50m": true,
+      "overflow": true,
+      "noneThrough": true
+     },
+     "beside": [
+      "5711 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_M",
+      "5742 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-acti",
+      "7669 zsh -c source snapshot-zsh-1796412577205-km9un3.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_M",
+      "7670 node --experimental-transform-types --no-warnings running-capes.ts --part strain --only base,iterations 24,iterations 30,particle 24,pa",
+      "10524 node --experimental-transform-types --no-warnings collapse-bench.ts collapse-building.json --iterations 10 --initial-penalty 3e4",
+      "10526 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "10528 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "10575 node --experimental-transform-types --no-warnings running-capes.ts --one {\"label\":\"rigid 30\",\"iterations\":30,\"particleIterations\":10,\"",
+      "10655 zsh -c EXTRA='{\"joints\":{\"limitFloor\":0.25}}' node --experimental-transform-types --no-warnings _stairs.ts 0 5 > lf-optin.log 2>&1; ec",
+      "10657 node --experimental-transform-types --no-warnings _stairs.ts 0 5",
+      "10681 node --experimental-transform-types --no-warnings collapse-bench.ts collapse-building.json --iterations 11 --initial-penalty 3e4",
+      "10682 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "10686 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_"
+     ]
+    },
+    {
+     "ragdolls": 200,
+     "bodies": 2200,
+     "particles": 10000,
+     "radius": 0.050505053251981735,
+     "scene": {},
+     "hz": 120,
+     "iterations": 30,
+     "particleIterations": null,
+     "particleMarginFraction": 0.1,
+     "ccd": null,
+     "seconds": 10,
+     "through": 0,
+     "firstThrough": null,
+     "off": 0,
+     "lowest": 0.054351267509638035,
+     "sagLowestParticle": 1.355309009552002,
+     "finite": true,
+     "farthest": 6.945862694157016,
+     "fastestAt10s": 0.06616788254134644,
+     "contacts": 4666,
+     "colors": 8,
+     "overflow": 0,
+     "wallMsPerFrame": 26.44746326333334,
+     "held": {
+      "finite": true,
+      "within50m": true,
+      "overflow": true,
+      "noneThrough": true
+     },
+     "beside": [
+      "5711 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_M",
+      "5742 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-acti",
+      "10655 zsh -c EXTRA='{\"joints\":{\"limitFloor\":0.25}}' node --experimental-transform-types --no-warnings _stairs.ts 0 5 > lf-optin.log 2>&1; ec",
+      "10657 node --experimental-transform-types --no-warnings _stairs.ts 0 5",
+      "10681 node --experimental-transform-types --no-warnings collapse-bench.ts collapse-building.json --iterations 11 --initial-penalty 3e4",
+      "10682 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "10686 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "10762 node --experimental-transform-types --no-warnings collapse-bench.ts collapse-building.json --iterations 20 --initial-penalty 3e4",
+      "10763 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "10766 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_"
+     ]
+    },
+    {
+     "ragdolls": 450,
+     "bodies": 4950,
+     "particles": 10000,
+     "radius": 0.050505053251981735,
+     "scene": {},
+     "hz": 120,
+     "iterations": 30,
+     "particleIterations": null,
+     "particleMarginFraction": 0.1,
+     "ccd": null,
+     "seconds": 10,
+     "through": 0,
+     "firstThrough": null,
+     "off": 0,
+     "lowest": 0.022557336995497224,
+     "sagLowestParticle": 1.2355620861053467,
+     "finite": true,
+     "farthest": 8.982733241434117,
+     "fastestAt10s": 0.04215065343346027,
+     "contacts": 9685,
+     "colors": 8,
+     "overflow": 0,
+     "wallMsPerFrame": 27.52698006999999,
+     "held": {
+      "finite": true,
+      "within50m": true,
+      "overflow": true,
+      "noneThrough": true
+     },
+     "beside": [
+      "5711 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_M",
+      "5742 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-acti",
+      "10655 zsh -c EXTRA='{\"joints\":{\"limitFloor\":0.25}}' node --experimental-transform-types --no-warnings _stairs.ts 0 5 > lf-optin.log 2>&1; ec",
+      "10657 node --experimental-transform-types --no-warnings _stairs.ts 0 5",
+      "10762 node --experimental-transform-types --no-warnings collapse-bench.ts collapse-building.json --iterations 20 --initial-penalty 3e4",
+      "10763 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "10766 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "11183 node --experimental-transform-types --no-warnings collapse-bench.ts collapse-building.json --iterations 20",
+      "11184 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "11187 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_"
+     ]
+    }
+   ]
+  },
+  "rigid 10 / particle 30": {
+   "script": "scripts/ragdoll-cloth.ts",
+   "started": "2026-12-04T19:40:25.645Z",
+   "adapter": "apple \u00b7 metal-3 \u00b7 Metal driver on macOS Version 26.6.2 (Build 25G83)",
+   "rows": [
+    {
+     "ragdolls": 10,
+     "bodies": 110,
+     "particles": 10000,
+     "radius": 0.050505053251981735,
+     "scene": {},
+     "hz": 120,
+     "iterations": 10,
+     "particleIterations": 30,
+     "particleMarginFraction": 0.1,
+     "ccd": null,
+     "seconds": 10,
+     "through": 0,
+     "firstThrough": null,
+     "off": 0,
+     "lowest": 0.059504409930480895,
+     "sagLowestParticle": 1.2118374109268188,
+     "finite": true,
+     "farthest": 5.715563049038098,
+     "fastestAt10s": 0.005013018749420312,
+     "contacts": 348,
+     "colors": 8,
+     "overflow": 0,
+     "wallMsPerFrame": 12.262314721666666,
+     "held": {
+      "finite": true,
+      "within50m": true,
+      "overflow": true,
+      "noneThrough": true
+     },
+     "beside": [
+      "5711 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_M",
+      "5742 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-acti",
+      "11183 node --experimental-transform-types --no-warnings collapse-bench.ts collapse-building.json --iterations 20",
+      "11184 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "11187 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_"
+     ]
+    },
+    {
+     "ragdolls": 50,
+     "bodies": 550,
+     "particles": 10000,
+     "radius": 0.050505053251981735,
+     "scene": {},
+     "hz": 120,
+     "iterations": 10,
+     "particleIterations": 30,
+     "particleMarginFraction": 0.1,
+     "ccd": null,
+     "seconds": 10,
+     "through": 0,
+     "firstThrough": null,
+     "off": 0,
+     "lowest": 0.06155696878984562,
+     "sagLowestParticle": 1.2729042768478394,
+     "finite": true,
+     "farthest": 6.011874857570394,
+     "fastestAt10s": 0.028655632459237496,
+     "contacts": 1276,
+     "colors": 8,
+     "overflow": 0,
+     "wallMsPerFrame": 10.403615555,
+     "held": {
+      "finite": true,
+      "within50m": true,
+      "overflow": true,
+      "noneThrough": true
+     },
+     "beside": [
+      "5742 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-acti",
+      "11436 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "11437 node --experimental-transform-types --no-warnings collapse-bench.ts collapse-building.json --iterations 10 --initial-penalty 1.5",
+      "11438 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "11440 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_"
+     ]
+    },
+    {
+     "ragdolls": 100,
+     "bodies": 1100,
+     "particles": 10000,
+     "radius": 0.050505053251981735,
+     "scene": {},
+     "hz": 120,
+     "iterations": 10,
+     "particleIterations": 30,
+     "particleMarginFraction": 0.1,
+     "ccd": null,
+     "seconds": 10,
+     "through": 0,
+     "firstThrough": null,
+     "off": 0,
+     "lowest": 0.06205988055207934,
+     "sagLowestParticle": 1.2887002229690552,
+     "finite": true,
+     "farthest": 6.3410291499667695,
+     "fastestAt10s": 0.011638473718415887,
+     "contacts": 2556,
+     "colors": 8,
+     "overflow": 0,
+     "wallMsPerFrame": 10.355319305000002,
+     "held": {
+      "finite": true,
+      "within50m": true,
+      "overflow": true,
+      "noneThrough": true
+     },
+     "beside": [
+      "11436 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "11437 node --experimental-transform-types --no-warnings collapse-bench.ts collapse-building.json --iterations 10 --initial-penalty 1.5",
+      "11438 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "11440 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_"
+     ]
+    },
+    {
+     "ragdolls": 200,
+     "bodies": 2200,
+     "particles": 10000,
+     "radius": 0.050505053251981735,
+     "scene": {},
+     "hz": 120,
+     "iterations": 10,
+     "particleIterations": 30,
+     "particleMarginFraction": 0.1,
+     "ccd": null,
+     "seconds": 10,
+     "through": 0,
+     "firstThrough": null,
+     "off": 0,
+     "lowest": 0.06352903712769509,
+     "sagLowestParticle": 1.3461103439331055,
+     "finite": true,
+     "farthest": 6.945862694157016,
+     "fastestAt10s": 0.1600324293383338,
+     "contacts": 4795,
+     "colors": 8,
+     "overflow": 0,
+     "wallMsPerFrame": 11.04522222166667,
+     "held": {
+      "finite": true,
+      "within50m": true,
+      "overflow": true,
+      "noneThrough": true
+     },
+     "beside": [
+      "11436 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "11437 node --experimental-transform-types --no-warnings collapse-bench.ts collapse-building.json --iterations 10 --initial-penalty 1.5",
+      "11438 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "11440 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "12372 node --experimental-transform-types --no-warnings collapse-bench.ts collapse-building.json --iterations 10 --initial-penalty 2",
+      "12373 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "12375 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_"
+     ]
+    },
+    {
+     "ragdolls": 450,
+     "bodies": 4950,
+     "particles": 10000,
+     "radius": 0.050505053251981735,
+     "scene": {},
+     "hz": 120,
+     "iterations": 10,
+     "particleIterations": 30,
+     "particleMarginFraction": 0.1,
+     "ccd": null,
+     "seconds": 10,
+     "through": 0,
+     "firstThrough": null,
+     "off": 0,
+     "lowest": -0.049824839139891,
+     "sagLowestParticle": 1.2224897146224976,
+     "finite": true,
+     "farthest": 8.982733241434117,
+     "fastestAt10s": 0.40472205816661067,
+     "contacts": 10304,
+     "colors": 9,
+     "overflow": 0,
+     "wallMsPerFrame": 47.36356180666667,
+     "held": {
+      "finite": true,
+      "within50m": true,
+      "overflow": true,
+      "noneThrough": true
+     },
+     "beside": [
+      "11436 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "12372 node --experimental-transform-types --no-warnings collapse-bench.ts collapse-building.json --iterations 10 --initial-penalty 2",
+      "12373 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "12375 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "17100 node --experimental-transform-types --no-warnings collapse-bench.ts collapse-building.json --iterations 10 --initial-penalty 2.9e4",
+      "17101 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "17103 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "17842 node --experimental-transform-types --no-warnings interlocking-trial.ts --engine rapier --steps 720"
+     ]
+    }
+   ]
+  },
+  "rigid 20 / particle 30": {
+   "script": "scripts/ragdoll-cloth.ts",
+   "started": "2026-12-04T21:36:03.182Z",
+   "adapter": "apple \u00b7 metal-3 \u00b7 Metal driver on macOS Version 26.6.2 (Build 25G83)",
+   "rows": [
+    {
+     "ragdolls": 100,
+     "bodies": 1100,
+     "particles": 10000,
+     "radius": 0.050505053251981735,
+     "scene": {},
+     "hz": 120,
+     "iterations": 20,
+     "particleIterations": 30,
+     "particleMarginFraction": 0.1,
+     "ccd": null,
+     "seconds": 10,
+     "through": 0,
+     "firstThrough": null,
+     "off": 0,
+     "lowest": 0.06193689444224182,
+     "sagLowestParticle": 1.2375844717025757,
+     "finite": true,
+     "farthest": 6.34100272215582,
+     "fastestAt10s": 0.02787062095938389,
+     "contacts": 2529,
+     "colors": 8,
+     "overflow": 0,
+     "wallMsPerFrame": 12.892050486666667,
+     "stepMsSettled": null,
+     "held": {
+      "finite": true,
+      "within50m": true,
+      "overflow": true,
+      "noneThrough": true
+     },
+     "beside": [
+      "87834 zsh -c source snapshot-zsh-1796419346149-ch5fqu.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "87835 zsh quiet-run.sh t3-230ac5b8-ee5d07123e2e3f7c page node --experimental-transform-types --test kinematic-meshes-page.gpu.test.ts"
+     ]
+    },
+    {
+     "ragdolls": 450,
+     "bodies": 4950,
+     "particles": 10000,
+     "radius": 0.050505053251981735,
+     "scene": {},
+     "hz": 120,
+     "iterations": 20,
+     "particleIterations": 30,
+     "particleMarginFraction": 0.1,
+     "ccd": null,
+     "seconds": 10,
+     "through": 1,
+     "firstThrough": 1.5,
+     "off": 0,
+     "lowest": -0.05308989207836756,
+     "sagLowestParticle": 1.231776475906372,
+     "finite": true,
+     "farthest": 8.982733241434117,
+     "fastestAt10s": 0.2223792570633112,
+     "contacts": 9878,
+     "colors": 9,
+     "overflow": 0,
+     "wallMsPerFrame": 15.272453333333333,
+     "stepMsSettled": null,
+     "held": {
+      "finite": true,
+      "within50m": true,
+      "overflow": true,
+      "noneThrough": false
+     },
+     "beside": [
+      "87834 zsh -c source snapshot-zsh-1796419346149-ch5fqu.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "87835 zsh quiet-run.sh t3-230ac5b8-ee5d07123e2e3f7c page node --experimental-transform-types --test kinematic-meshes-page.gpu.test.ts"
+     ]
+    }
+   ]
+  },
+  "rigid 15 / particle 30": {
+   "script": "scripts/ragdoll-cloth.ts",
+   "started": "2026-12-04T21:36:18.547Z",
+   "adapter": "apple \u00b7 metal-3 \u00b7 Metal driver on macOS Version 26.6.2 (Build 25G83)",
+   "rows": [
+    {
+     "ragdolls": 100,
+     "bodies": 1100,
+     "particles": 10000,
+     "radius": 0.050505053251981735,
+     "scene": {},
+     "hz": 120,
+     "iterations": 15,
+     "particleIterations": 30,
+     "particleMarginFraction": 0.1,
+     "ccd": null,
+     "seconds": 10,
+     "through": 0,
+     "firstThrough": null,
+     "off": 0,
+     "lowest": 0.06157172737429151,
+     "sagLowestParticle": 1.2387323379516602,
+     "finite": true,
+     "farthest": 6.3504338204702595,
+     "fastestAt10s": 0.28683176709454955,
+     "contacts": 2626,
+     "colors": 8,
+     "overflow": 0,
+     "wallMsPerFrame": 11.538454445000001,
+     "stepMsSettled": null,
+     "held": {
+      "finite": true,
+      "within50m": true,
+      "overflow": true,
+      "noneThrough": true
+     },
+     "beside": [
+      "87834 zsh -c source snapshot-zsh-1796419346149-ch5fqu.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "87835 zsh quiet-run.sh t3-230ac5b8-ee5d07123e2e3f7c page node --experimental-transform-types --test kinematic-meshes-page.gpu.test.ts",
+      "92194 zsh -c source snapshot-zsh-1796420010389-plvhmt.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "92226 node --experimental-transform-types --test world-gravity.gpu.test.ts",
+      "92227 zsh -c source snapshot-zsh-1796420010389-plvhmt.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "92228 zsh -c source snapshot-zsh-1796420010389-plvhmt.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "92229 zsh -c source snapshot-zsh-1796420010389-plvhmt.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "92231 zsh -c source snapshot-zsh-1796420010389-plvhmt.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_"
+     ]
+    },
+    {
+     "ragdolls": 450,
+     "bodies": 4950,
+     "particles": 10000,
+     "radius": 0.050505053251981735,
+     "scene": {},
+     "hz": 120,
+     "iterations": 15,
+     "particleIterations": 30,
+     "particleMarginFraction": 0.1,
+     "ccd": null,
+     "seconds": 10,
+     "through": 0,
+     "firstThrough": null,
+     "off": 0,
+     "lowest": -0.04250474774647994,
+     "sagLowestParticle": 1.2402397394180298,
+     "finite": true,
+     "farthest": 8.982733241434117,
+     "fastestAt10s": 0.1959625614399502,
+     "contacts": 9918,
+     "colors": 8,
+     "overflow": 0,
+     "wallMsPerFrame": 12.798274166666669,
+     "stepMsSettled": null,
+     "held": {
+      "finite": true,
+      "within50m": true,
+      "overflow": true,
+      "noneThrough": true
+     },
+     "beside": [
+      "87834 zsh -c source snapshot-zsh-1796419346149-ch5fqu.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "87835 zsh quiet-run.sh t3-230ac5b8-ee5d07123e2e3f7c page node --experimental-transform-types --test kinematic-meshes-page.gpu.test.ts",
+      "92194 zsh -c source snapshot-zsh-1796420010389-plvhmt.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "92226 node --experimental-transform-types --test world-gravity.gpu.test.ts",
+      "92227 zsh -c source snapshot-zsh-1796420010389-plvhmt.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "92228 zsh -c source snapshot-zsh-1796420010389-plvhmt.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "92229 zsh -c source snapshot-zsh-1796420010389-plvhmt.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "92231 zsh -c source snapshot-zsh-1796420010389-plvhmt.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_"
+     ]
+    }
+   ]
+  },
+  "rigid 30 / particle 10": {
+   "script": "scripts/ragdoll-cloth.ts",
+   "started": "2026-12-04T19:43:52.723Z",
+   "adapter": "apple \u00b7 metal-3 \u00b7 Metal driver on macOS Version 26.6.2 (Build 25G83)",
+   "rows": [
+    {
+     "ragdolls": 10,
+     "bodies": 110,
+     "particles": 10000,
+     "radius": 0.050505053251981735,
+     "scene": {},
+     "hz": 120,
+     "iterations": 30,
+     "particleIterations": 10,
+     "particleMarginFraction": 0.1,
+     "ccd": null,
+     "seconds": 10,
+     "through": 0,
+     "firstThrough": null,
+     "off": 0,
+     "lowest": 0.05732416035692944,
+     "sagLowestParticle": 1.267459750175476,
+     "finite": true,
+     "farthest": 5.690153235962966,
+     "fastestAt10s": 0.0391607493637861,
+     "contacts": 346,
+     "colors": 8,
+     "overflow": 0,
+     "wallMsPerFrame": 30.434424305,
+     "stepMsSettled": null,
+     "held": {
+      "finite": true,
+      "within50m": true,
+      "overflow": true,
+      "noneThrough": true
+     },
+     "beside": [
+      "11436 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "17100 node --experimental-transform-types --no-warnings collapse-bench.ts collapse-building.json --iterations 10 --initial-penalty 2.9e4",
+      "17101 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "17103 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "18885 node --experimental-transform-types --no-warnings collapse-bench.ts collapse-building.json --iterations 10 --initial-penalty 3.1e4",
+      "18886 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "18888 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_"
+     ]
+    },
+    {
+     "ragdolls": 50,
+     "bodies": 550,
+     "particles": 10000,
+     "radius": 0.050505053251981735,
+     "scene": {},
+     "hz": 120,
+     "iterations": 30,
+     "particleIterations": 10,
+     "particleMarginFraction": 0.1,
+     "ccd": null,
+     "seconds": 10,
+     "through": 0,
+     "firstThrough": null,
+     "off": 0,
+     "lowest": 0.06314458964217717,
+     "sagLowestParticle": 1.2437957525253296,
+     "finite": true,
+     "farthest": 6.003265115571911,
+     "fastestAt10s": 0.025303594981679032,
+     "contacts": 1212,
+     "colors": 8,
+     "overflow": 0,
+     "wallMsPerFrame": 12.262424305000003,
+     "stepMsSettled": null,
+     "held": {
+      "finite": true,
+      "within50m": true,
+      "overflow": true,
+      "noneThrough": true
+     },
+     "beside": [
+      "11436 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "18885 node --experimental-transform-types --no-warnings collapse-bench.ts collapse-building.json --iterations 10 --initial-penalty 3.1e4",
+      "18886 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "18888 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "19927 node --experimental-transform-types --no-warnings collapse-bench.ts collapse-building.json --iterations 10 --initial-penalty 3.2e4",
+      "19928 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "19930 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "20598 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act"
+     ]
+    },
+    {
+     "ragdolls": 100,
+     "bodies": 1100,
+     "particles": 10000,
+     "radius": 0.050505053251981735,
+     "scene": {},
+     "hz": 120,
+     "iterations": 30,
+     "particleIterations": 10,
+     "particleMarginFraction": 0.1,
+     "ccd": null,
+     "seconds": 10,
+     "through": 1,
+     "firstThrough": 1,
+     "off": 0,
+     "lowest": -0.060840305763090186,
+     "sagLowestParticle": 1.2071518898010254,
+     "finite": true,
+     "farthest": 6.3409820613589085,
+     "fastestAt10s": 0.05365106874733535,
+     "contacts": 2428,
+     "colors": 8,
+     "overflow": 0,
+     "wallMsPerFrame": 73.00838257,
+     "stepMsSettled": null,
+     "held": {
+      "finite": true,
+      "within50m": true,
+      "overflow": true,
+      "noneThrough": false
+     },
+     "beside": [
+      "11436 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "19927 node --experimental-transform-types --no-warnings collapse-bench.ts collapse-building.json --iterations 10 --initial-penalty 3.2e4",
+      "19928 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "19930 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "20598 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act",
+      "20825 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act"
+     ]
+    },
+    {
+     "ragdolls": 200,
+     "bodies": 2200,
+     "particles": 10000,
+     "radius": 0.050505053251981735,
+     "scene": {},
+     "hz": 120,
+     "iterations": 30,
+     "particleIterations": 10,
+     "particleMarginFraction": 0.1,
+     "ccd": null,
+     "seconds": 10,
+     "through": 0,
+     "firstThrough": null,
+     "off": 0,
+     "lowest": 0.05746426890665979,
+     "sagLowestParticle": 1.3025603294372559,
+     "finite": true,
+     "farthest": 6.945862694157016,
+     "fastestAt10s": 0.12306407408161711,
+     "contacts": 4752,
+     "colors": 8,
+     "overflow": 0,
+     "wallMsPerFrame": 104.06011631999999,
+     "stepMsSettled": null,
+     "held": {
+      "finite": true,
+      "within50m": true,
+      "overflow": true,
+      "noneThrough": true
+     },
+     "beside": [
+      "20598 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act",
+      "20825 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act",
+      "24766 zsh -c source snapshot-zsh-1796412898978-u5csd1.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "24900 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "24901 node --experimental-transform-types --no-warnings --test joint-initial-penalty.gpu.test.ts",
+      "24902 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "24904 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_"
+     ]
+    },
+    {
+     "ragdolls": 450,
+     "bodies": 4950,
+     "particles": 10000,
+     "radius": 0.050505053251981735,
+     "scene": {},
+     "hz": 120,
+     "iterations": 30,
+     "particleIterations": 10,
+     "particleMarginFraction": 0.1,
+     "ccd": null,
+     "seconds": 10,
+     "through": 1,
+     "firstThrough": 1.5,
+     "off": 2,
+     "lowest": -0.05916104995583815,
+     "sagLowestParticle": 1.1898869276046753,
+     "finite": true,
+     "farthest": 8.982733241434117,
+     "fastestAt10s": 0.03794231149594407,
+     "contacts": 9919,
+     "colors": 9,
+     "overflow": 0,
+     "wallMsPerFrame": 119.65937833333335,
+     "stepMsSettled": null,
+     "held": {
+      "finite": true,
+      "within50m": true,
+      "overflow": true,
+      "noneThrough": false
+     },
+     "beside": [
+      "20598 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act",
+      "20825 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act",
+      "24766 zsh -c source snapshot-zsh-1796412898978-u5csd1.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "24900 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "24901 node --experimental-transform-types --no-warnings --test joint-initial-penalty.gpu.test.ts",
+      "24902 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "24904 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_"
+     ]
+    }
+   ]
+  },
+  "rigid 10 / particle 10": {
+   "script": "scripts/ragdoll-cloth.ts",
+   "started": "2026-12-04T19:46:22.415Z",
+   "adapter": "apple \u00b7 metal-3 \u00b7 Metal driver on macOS Version 26.6.2 (Build 25G83)",
+   "rows": [
+    {
+     "ragdolls": 10,
+     "bodies": 110,
+     "particles": 10000,
+     "radius": 0.050505053251981735,
+     "scene": {},
+     "hz": 120,
+     "iterations": 10,
+     "particleIterations": null,
+     "particleMarginFraction": 0.1,
+     "ccd": null,
+     "seconds": 10,
+     "through": 0,
+     "firstThrough": null,
+     "off": 0,
+     "lowest": 0.04950582714225771,
+     "sagLowestParticle": 1.246822476387024,
+     "finite": true,
+     "farthest": 5.679688347374479,
+     "fastestAt10s": 0.0016767063539689375,
+     "contacts": 324,
+     "colors": 8,
+     "overflow": 0,
+     "wallMsPerFrame": 42.89999263833333,
+     "stepMsSettled": null,
+     "held": {
+      "finite": true,
+      "within50m": true,
+      "overflow": true,
+      "noneThrough": true
+     },
+     "beside": [
+      "20598 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act",
+      "20825 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act",
+      "24766 zsh -c source snapshot-zsh-1796412898978-u5csd1.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_"
+     ]
+    },
+    {
+     "ragdolls": 50,
+     "bodies": 550,
+     "particles": 10000,
+     "radius": 0.050505053251981735,
+     "scene": {},
+     "hz": 120,
+     "iterations": 10,
+     "particleIterations": null,
+     "particleMarginFraction": 0.1,
+     "ccd": null,
+     "seconds": 10,
+     "through": 0,
+     "firstThrough": null,
+     "off": 0,
+     "lowest": 0.04782901852665411,
+     "sagLowestParticle": 1.2339942455291748,
+     "finite": true,
+     "farthest": 5.999440545632983,
+     "fastestAt10s": 0.013371507654833203,
+     "contacts": 1298,
+     "colors": 8,
+     "overflow": 0,
+     "wallMsPerFrame": 48.949971528333336,
+     "stepMsSettled": null,
+     "held": {
+      "finite": true,
+      "within50m": true,
+      "overflow": true,
+      "noneThrough": true
+     },
+     "beside": [
+      "20598 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act",
+      "20825 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act",
+      "24766 zsh -c source snapshot-zsh-1796412898978-u5csd1.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "28715 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "28716 node --experimental-transform-types --no-warnings collapse-bench.ts collapse-building.json --iterations 10 --initial-penalty 3e4",
+      "28717 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "28720 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_"
+     ]
+    },
+    {
+     "ragdolls": 100,
+     "bodies": 1100,
+     "particles": 10000,
+     "radius": 0.050505053251981735,
+     "scene": {},
+     "hz": 120,
+     "iterations": 10,
+     "particleIterations": null,
+     "particleMarginFraction": 0.1,
+     "ccd": null,
+     "seconds": 10,
+     "through": 0,
+     "firstThrough": null,
+     "off": 0,
+     "lowest": 0.05037156063859172,
+     "sagLowestParticle": 1.1556684970855713,
+     "finite": true,
+     "farthest": 6.3410291499667695,
+     "fastestAt10s": 0.0974894736965209,
+     "contacts": 2519,
+     "colors": 9,
+     "overflow": 0,
+     "wallMsPerFrame": 62.63395444499999,
+     "stepMsSettled": null,
+     "held": {
+      "finite": true,
+      "within50m": true,
+      "overflow": true,
+      "noneThrough": true
+     },
+     "beside": [
+      "20598 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act",
+      "20825 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act",
+      "24766 zsh -c source snapshot-zsh-1796412898978-u5csd1.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "28715 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "28716 node --experimental-transform-types --no-warnings collapse-bench.ts collapse-building.json --iterations 10 --initial-penalty 3e4",
+      "28717 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "28720 zsh -c source snapshot-zsh-1796412141158-w9xkju.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_"
+     ]
+    },
+    {
+     "ragdolls": 200,
+     "bodies": 2200,
+     "particles": 10000,
+     "radius": 0.050505053251981735,
+     "scene": {},
+     "hz": 120,
+     "iterations": 10,
+     "particleIterations": null,
+     "particleMarginFraction": 0.1,
+     "ccd": null,
+     "seconds": 10,
+     "through": 1,
+     "firstThrough": 1,
+     "off": 0,
+     "lowest": -0.24946827717606457,
+     "sagLowestParticle": 1.29513418674469,
+     "finite": true,
+     "farthest": 6.945862694157016,
+     "fastestAt10s": 0.12354960376629517,
+     "contacts": 5096,
+     "colors": 9,
+     "overflow": 0,
+     "wallMsPerFrame": 60.51190888833332,
+     "stepMsSettled": null,
+     "held": {
+      "finite": true,
+      "within50m": true,
+      "overflow": true,
+      "noneThrough": false
+     },
+     "beside": [
+      "20598 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act",
+      "20825 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act",
+      "24766 zsh -c source snapshot-zsh-1796412898978-u5csd1.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_"
+     ]
+    },
+    {
+     "ragdolls": 450,
+     "bodies": 4950,
+     "particles": 10000,
+     "radius": 0.050505053251981735,
+     "scene": {},
+     "hz": 120,
+     "iterations": 10,
+     "particleIterations": null,
+     "particleMarginFraction": 0.1,
+     "ccd": null,
+     "seconds": 10,
+     "through": 6,
+     "firstThrough": 1,
+     "off": 0,
+     "lowest": -0.12643957692452767,
+     "sagLowestParticle": 1.1778483390808105,
+     "finite": true,
+     "farthest": 8.982733241434117,
+     "fastestAt10s": 0.34417458598605916,
+     "contacts": 10669,
+     "colors": 9,
+     "overflow": 0,
+     "wallMsPerFrame": 30.860475693333356,
+     "stepMsSettled": null,
+     "held": {
+      "finite": true,
+      "within50m": true,
+      "overflow": true,
+      "noneThrough": false
+     },
+     "beside": [
+      "20598 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act",
+      "20825 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act",
+      "24766 zsh -c source snapshot-zsh-1796412898978-u5csd1.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "32465 node --experimental-transform-types --no-warnings interlocking-trial.ts --engine rapier --pieces 16"
+     ]
+    }
+   ]
+  }
+ },
+ "capes_strain": {
+  "script": "scripts/running-capes.ts",
+  "part": "strain",
+  "started": "2026-12-04T19:38:32.376Z",
+  "rows": [
+   {
+    "label": "base",
+    "iterations": 10,
+    "part": "strain",
+    "first": {
+     "capeStrain": 0.046550228342123745,
+     "skirtStrain": 0.035449243934580155,
+     "pin": 6.8963839023659e-07,
+     "depth": 0.004766796723912781,
+     "inside": 0,
+     "bad": 0
+    },
+    "after": {
+     "capeStrain": 0.07017648246049601,
+     "skirtStrain": 0.043471890367811516,
+     "pin": 6.740209256593005e-07,
+     "depth": 0.01210585798519348,
+     "inside": 0,
+     "bad": 0
+    },
+    "stepsOver3": 83,
+    "of": 120,
+    "median": 0.033093261346057945,
+    "overflowSteps": 0,
+    "ms64": null
+   },
+   {
+    "label": "iterations 24",
+    "iterations": 24,
+    "part": "strain",
+    "first": {
+     "capeStrain": 0.02366619453026164,
+     "skirtStrain": 0.03650007563556268,
+     "pin": 6.8963839023659e-07,
+     "depth": 0.00931854654903029,
+     "inside": 0,
+     "bad": 0
+    },
+    "after": {
+     "capeStrain": 0.026777064871538192,
+     "skirtStrain": 0.04029695796417898,
+     "pin": 6.740209256593005e-07,
+     "depth": 0.007477471460082749,
+     "inside": 0,
+     "bad": 0
+    },
+    "stepsOver3": 0,
+    "of": 120,
+    "median": 0.021708677011835986,
+    "overflowSteps": 0,
+    "ms64": null
+   },
+   {
+    "label": "iterations 30",
+    "iterations": 30,
+    "part": "strain",
+    "first": {
+     "capeStrain": 0.022618800915652937,
+     "skirtStrain": 0.032284168310571015,
+     "pin": 6.8963839023659e-07,
+     "depth": 0.008685358823191797,
+     "inside": 0,
+     "bad": 0
+    },
+    "after": {
+     "capeStrain": 0.024094523577824933,
+     "skirtStrain": 0.044602246340462504,
+     "pin": 6.740209256593005e-07,
+     "depth": 0.003145190915996493,
+     "inside": 0,
+     "bad": 0
+    },
+    "stepsOver3": 0,
+    "of": 120,
+    "median": 0.02015972048956005,
+    "overflowSteps": 0,
+    "ms64": null
+   },
+   {
+    "label": "particle 24",
+    "iterations": 10,
+    "particleIterations": 24,
+    "part": "strain",
+    "first": {
+     "capeStrain": 0.02366619453026164,
+     "skirtStrain": 0.03650007563556268,
+     "pin": 6.8963839023659e-07,
+     "depth": 0.00931854654903029,
+     "inside": 0,
+     "bad": 0
+    },
+    "after": {
+     "capeStrain": 0.026777064871538192,
+     "skirtStrain": 0.04029695796417898,
+     "pin": 6.740209256593005e-07,
+     "depth": 0.007477471460082749,
+     "inside": 0,
+     "bad": 0
+    },
+    "stepsOver3": 0,
+    "of": 120,
+    "median": 0.021708677011835986,
+    "overflowSteps": 0,
+    "ms64": null
+   },
+   {
+    "label": "particle 30",
+    "iterations": 10,
+    "particleIterations": 30,
+    "part": "strain",
+    "first": {
+     "capeStrain": 0.022618800915652937,
+     "skirtStrain": 0.032284168310571015,
+     "pin": 6.8963839023659e-07,
+     "depth": 0.008685358823191797,
+     "inside": 0,
+     "bad": 0
+    },
+    "after": {
+     "capeStrain": 0.024094523577824933,
+     "skirtStrain": 0.044602246340462504,
+     "pin": 6.740209256593005e-07,
+     "depth": 0.003145190915996493,
+     "inside": 0,
+     "bad": 0
+    },
+    "stepsOver3": 0,
+    "of": 120,
+    "median": 0.02015972048956005,
+    "overflowSteps": 0,
+    "ms64": null
+   },
+   {
+    "label": "rigid 24",
+    "iterations": 24,
+    "particleIterations": 10,
+    "part": "strain",
+    "first": {
+     "capeStrain": 0.046550228342123745,
+     "skirtStrain": 0.035449243934580155,
+     "pin": 6.8963839023659e-07,
+     "depth": 0.004766796723912781,
+     "inside": 0,
+     "bad": 0
+    },
+    "after": {
+     "capeStrain": 0.07017648246049601,
+     "skirtStrain": 0.043471890367811516,
+     "pin": 6.740209256593005e-07,
+     "depth": 0.01210585798519348,
+     "inside": 0,
+     "bad": 0
+    },
+    "stepsOver3": 83,
+    "of": 120,
+    "median": 0.033093261346057945,
+    "overflowSteps": 0,
+    "ms64": null
+   },
+   {
+    "label": "rigid 30",
+    "iterations": 30,
+    "particleIterations": 10,
+    "part": "strain",
+    "first": {
+     "capeStrain": 0.046550228342123745,
+     "skirtStrain": 0.035449243934580155,
+     "pin": 6.8963839023659e-07,
+     "depth": 0.004766796723912781,
+     "inside": 0,
+     "bad": 0
+    },
+    "after": {
+     "capeStrain": 0.07017648246049601,
+     "skirtStrain": 0.043471890367811516,
+     "pin": 6.740209256593005e-07,
+     "depth": 0.01210585798519348,
+     "inside": 0,
+     "bad": 0
+    },
+    "stepsOver3": 83,
+    "of": 120,
+    "median": 0.033093261346057945,
+    "overflowSteps": 0,
+    "ms64": null
+   }
+  ]
+ },
+ "cost_ab": [
+  {
+   "script": "scripts/split-iterations.ts",
+   "started": "2026-12-04T21:35:30.030Z",
+   "adapter": "apple \u00b7 metal-3 \u00b7 Metal driver on macOS Version 26.6.2 (Build 25G83)",
+   "rounds": 10,
+   "window": 20,
+   "results": [
+    {
+     "scene": "capes",
+     "figures": 64,
+     "rows": [
+      {
+       "rigid": 10,
+       "particle": 10,
+       "minMs": 3.470350000000008,
+       "medianMs": 3.485541649999959,
+       "samples": [
+        3.470350000000008,
+        3.4728500000000166,
+        3.474339599999985,
+        3.476083349999999,
+        3.484472949999963,
+        3.485541649999959,
+        3.502287500000057,
+        3.505485449999992,
+        3.5165000000000193,
+        3.5231083500000295
+       ]
+      },
+      {
+       "rigid": 24,
+       "particle": 24,
+       "minMs": 7.121066650000012,
+       "medianMs": 7.202441650000037,
+       "samples": [
+        7.121066650000012,
+        7.122389550000025,
+        7.164277100000026,
+        7.1767749999999975,
+        7.198152100000016,
+        7.202441650000037,
+        7.235714600000006,
+        7.238556250000011,
+        7.296297950000008,
+        7.30049375000001
+       ]
+      },
+      {
+       "rigid": 30,
+       "particle": 30,
+       "minMs": 8.691866700000014,
+       "medianMs": 8.798820850000016,
+       "samples": [
+        8.691866700000014,
+        8.694918750000033,
+        8.721781250000003,
+        8.743927100000018,
+        8.79574789999997,
+        8.798820850000016,
+        8.834081249999986,
+        8.84425415000005,
+        8.868910400000004,
+        8.876172899999982
+       ]
+      },
+      {
+       "rigid": 10,
+       "particle": 24,
+       "minMs": 6.129429149999941,
+       "medianMs": 6.1869874999999865,
+       "samples": [
+        6.129429149999941,
+        6.141422899999998,
+        6.162187499999982,
+        6.1704937500000145,
+        6.171962499999973,
+        6.1869874999999865,
+        6.229458350000004,
+        6.241637500000001,
+        6.338570849999996,
+        6.370602099999997
+       ]
+      },
+      {
+       "rigid": 10,
+       "particle": 30,
+       "minMs": 7.216491649999989,
+       "medianMs": 7.317639600000007,
+       "samples": [
+        7.216491649999989,
+        7.246837499999993,
+        7.288370850000047,
+        7.289383349999935,
+        7.291458349999994,
+        7.317639600000007,
+        7.323833349999996,
+        7.335760449999998,
+        7.337831249999977,
+        7.341504199999986
+       ]
+      },
+      {
+       "rigid": 24,
+       "particle": 10,
+       "minMs": 4.8893791999999845,
+       "medianMs": 4.939987499999984,
+       "samples": [
+        4.8893791999999845,
+        4.8982228999999275,
+        4.899274999999989,
+        4.902302099999997,
+        4.912885400000005,
+        4.939987499999984,
+        5.0149124999999914,
+        5.022295799999983,
+        5.117847899999925,
+        5.207072900000003
+       ]
+      },
+      {
+       "rigid": 30,
+       "particle": 10,
+       "minMs": 5.728831249999985,
+       "medianMs": 5.757618750000006,
+       "samples": [
+        5.728831249999985,
+        5.734764600000017,
+        5.743154149999919,
+        5.748281250000036,
+        5.751952100000016,
+        5.757618750000006,
+        5.778658300000006,
+        5.7947916500000245,
+        5.844218750000005,
+        5.910150000000021
+       ]
+      }
+     ],
+     "beside": [
+      "87834 zsh -c source snapshot-zsh-1796419346149-ch5fqu.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "87835 zsh quiet-run.sh t3-230ac5b8-ee5d07123e2e3f7c page node --experimental-transform-types --test kinematic-meshes-page.gpu.test.ts"
+     ]
+    },
+    {
+     "scene": "ragdolls",
+     "ragdolls": 100,
+     "contacts": 2646,
+     "rows": [
+      {
+       "rigid": 10,
+       "particle": 10,
+       "minMs": 3.3316125000001193,
+       "medianMs": 3.3466354500000306,
+       "samples": [
+        3.3316125000001193,
+        3.3347687499999665,
+        3.3348395499999244,
+        3.3407916999998633,
+        3.3450333000000683,
+        3.3466354500000306,
+        3.346814600000107,
+        3.3539270499999474,
+        3.3552645499999927,
+        3.3595729000000576
+       ]
+      },
+      {
+       "rigid": 24,
+       "particle": 24,
+       "minMs": 6.745239599999877,
+       "medianMs": 6.790489600000001,
+       "samples": [
+        6.745239599999877,
+        6.759472900000037,
+        6.782570849999866,
+        6.783783300000141,
+        6.786897949999911,
+        6.790489600000001,
+        6.791220799999974,
+        6.799022900000091,
+        6.811172900000019,
+        6.823799999999937
+       ]
+      },
+      {
+       "rigid": 30,
+       "particle": 30,
+       "minMs": 8.223360400000093,
+       "medianMs": 8.266891649999888,
+       "samples": [
+        8.223360400000093,
+        8.224706249999963,
+        8.234024999999928,
+        8.249566699999923,
+        8.25582704999997,
+        8.266891649999888,
+        8.271935399999894,
+        8.279643750000105,
+        8.289229149999846,
+        8.295752100000026
+       ]
+      },
+      {
+       "rigid": 10,
+       "particle": 24,
+       "minMs": 4.649824999999874,
+       "medianMs": 4.682797899999969,
+       "samples": [
+        4.649824999999874,
+        4.656552100000044,
+        4.667979150000065,
+        4.668527100000029,
+        4.669777099999919,
+        4.682797899999969,
+        4.683791650000058,
+        4.68856665000003,
+        4.706960400000026,
+        5.393999999999869
+       ]
+      },
+      {
+       "rigid": 10,
+       "particle": 30,
+       "minMs": 5.2029896,
+       "medianMs": 5.242770850000125,
+       "samples": [
+        5.2029896,
+        5.227358350000031,
+        5.23784584999994,
+        5.240220850000151,
+        5.242558349999854,
+        5.242770850000125,
+        5.251158349999969,
+        5.255462499999885,
+        5.260952049999832,
+        5.276710400000047
+       ]
+      },
+      {
+       "rigid": 24,
+       "particle": 10,
+       "minMs": 5.456235400000151,
+       "medianMs": 5.4866104500000805,
+       "samples": [
+        5.456235400000151,
+        5.460074999999961,
+        5.461512500000026,
+        5.465745849999985,
+        5.482410450000134,
+        5.4866104500000805,
+        5.488443750000078,
+        5.490547949999927,
+        5.494893749999937,
+        5.498295849999886
+       ]
+      },
+      {
+       "rigid": 30,
+       "particle": 10,
+       "minMs": 6.386404200000106,
+       "medianMs": 6.431210399999872,
+       "samples": [
+        6.386404200000106,
+        6.39958125000012,
+        6.418002050000178,
+        6.422466700000041,
+        6.428404150000096,
+        6.431210399999872,
+        6.4359583500001465,
+        6.436547900000005,
+        6.443120850000014,
+        6.569489550000071
+       ]
+      }
+     ],
+     "beside": [
+      "87834 zsh -c source snapshot-zsh-1796419346149-ch5fqu.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "87835 zsh quiet-run.sh t3-230ac5b8-ee5d07123e2e3f7c page node --experimental-transform-types --test kinematic-meshes-page.gpu.test.ts"
+     ]
+    },
+    {
+     "scene": "ragdolls",
+     "ragdolls": 450,
+     "contacts": 10303,
+     "rows": [
+      {
+       "rigid": 10,
+       "particle": 10,
+       "minMs": 3.9489229000000705,
+       "medianMs": 3.9657250000000204,
+       "samples": [
+        3.9489229000000705,
+        3.949991650000084,
+        3.9558770999999977,
+        3.9558896000002277,
+        3.962672899999961,
+        3.9657250000000204,
+        3.97250210000002,
+        3.973395850000088,
+        3.9811103999996704,
+        3.981866699999955
+       ]
+      },
+      {
+       "rigid": 24,
+       "particle": 24,
+       "minMs": 7.645481250000012,
+       "medianMs": 7.704856250000011,
+       "samples": [
+        7.645481250000012,
+        7.656924999999683,
+        7.6587625000001935,
+        7.676985450000029,
+        7.678608349999922,
+        7.704856250000011,
+        7.705052049999722,
+        7.70512499999968,
+        7.720256249999875,
+        7.753181250000125
+       ]
+      },
+      {
+       "rigid": 30,
+       "particle": 30,
+       "minMs": 9.211724999999934,
+       "medianMs": 9.27012085000024,
+       "samples": [
+        9.211724999999934,
+        9.237637499999982,
+        9.246383349999997,
+        9.247181249999993,
+        9.259120849999817,
+        9.27012085000024,
+        9.287443749999875,
+        9.298497900000076,
+        9.315570799999842,
+        9.319527050000033
+       ]
+      },
+      {
+       "rigid": 10,
+       "particle": 24,
+       "minMs": 5.344106250000186,
+       "medianMs": 5.37566250000018,
+       "samples": [
+        5.344106250000186,
+        5.348902049999924,
+        5.357939549999901,
+        5.3623854000001305,
+        5.362608349999936,
+        5.37566250000018,
+        5.390522899999996,
+        5.393947900000057,
+        5.394756249999773,
+        5.854572949999783
+       ]
+      },
+      {
+       "rigid": 10,
+       "particle": 30,
+       "minMs": 5.953391700000066,
+       "medianMs": 5.971329150000019,
+       "samples": [
+        5.953391700000066,
+        5.954904200000056,
+        5.9600000000002185,
+        5.961275000000024,
+        5.967312499999752,
+        5.971329150000019,
+        5.979041649999999,
+        5.989275000000271,
+        5.9934207999998765,
+        5.999195850000251
+       ]
+      },
+      {
+       "rigid": 24,
+       "particle": 10,
+       "minMs": 6.190706250000039,
+       "medianMs": 6.2311625000002095,
+       "samples": [
+        6.190706250000039,
+        6.198014599999988,
+        6.20683124999996,
+        6.21817289999999,
+        6.228170849999879,
+        6.2311625000002095,
+        6.231535450000228,
+        6.2483020499999835,
+        6.262793749999764,
+        6.554981249999765
+       ]
+      },
+      {
+       "rigid": 30,
+       "particle": 10,
+       "minMs": 7.17767500000009,
+       "medianMs": 7.207189600000129,
+       "samples": [
+        7.17767500000009,
+        7.195874999999978,
+        7.199129149999862,
+        7.201993750000111,
+        7.205116649999764,
+        7.207189600000129,
+        7.212122950000048,
+        7.215487500000018,
+        7.233735399999932,
+        7.858131250000042
+       ]
+      }
+     ],
+     "beside": [
+      "87834 zsh -c source snapshot-zsh-1796419346149-ch5fqu.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "87835 zsh quiet-run.sh t3-230ac5b8-ee5d07123e2e3f7c page node --experimental-transform-types --test kinematic-meshes-page.gpu.test.ts",
+      "91647 zsh -c source snapshot-zsh-1796420010389-plvhmt.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "91648 node --experimental-transform-types --test scene-spec-gravity.test.ts",
+      "91649 zsh -c source snapshot-zsh-1796420010389-plvhmt.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "91650 zsh -c source snapshot-zsh-1796420010389-plvhmt.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "91651 zsh -c source snapshot-zsh-1796420010389-plvhmt.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "91654 zsh -c source snapshot-zsh-1796420010389-plvhmt.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_"
+     ]
+    }
+   ]
+  },
+  {
+   "script": "scripts/split-iterations.ts",
+   "started": "2026-12-04T21:37:11.956Z",
+   "adapter": "apple \u00b7 metal-3 \u00b7 Metal driver on macOS Version 26.6.2 (Build 25G83)",
+   "rounds": 10,
+   "window": 20,
+   "results": [
+    {
+     "scene": "capes",
+     "figures": 64,
+     "rows": [
+      {
+       "rigid": 10,
+       "particle": 10,
+       "minMs": 3.4824833500000296,
+       "medianMs": 3.576677049999989,
+       "samples": [
+        3.4824833500000296,
+        3.493433300000015,
+        3.4973229500000342,
+        3.522079150000013,
+        3.547631249999995,
+        3.576677049999989,
+        3.579960399999982,
+        3.5806291499999134,
+        3.6249354499999753,
+        3.6891999999999827
+       ]
+      },
+      {
+       "rigid": 24,
+       "particle": 24,
+       "minMs": 7.134331250000014,
+       "medianMs": 7.371727100000044,
+       "samples": [
+        7.134331250000014,
+        7.210254149999992,
+        7.223177050000004,
+        7.235302049999996,
+        7.238475000000017,
+        7.371727100000044,
+        7.379372899999998,
+        7.4209521000000676,
+        7.427618749999965,
+        7.439820849999978
+       ]
+      },
+      {
+       "rigid": 30,
+       "particle": 30,
+       "minMs": 8.80374999999999,
+       "medianMs": 9.004883299999983,
+       "samples": [
+        8.80374999999999,
+        8.847102099999983,
+        8.851239600000008,
+        8.866766649999999,
+        8.995575000000008,
+        9.004883299999983,
+        9.02752500000006,
+        9.042347899999958,
+        9.048104200000035,
+        9.055310449999979
+       ]
+      },
+      {
+       "rigid": 10,
+       "particle": 24,
+       "minMs": 6.166170850000003,
+       "medianMs": 6.2880145500000255,
+       "samples": [
+        6.166170850000003,
+        6.176543749999974,
+        6.224758300000031,
+        6.274495849999949,
+        6.277535400000033,
+        6.2880145500000255,
+        6.288716649999969,
+        6.291716649999989,
+        6.307627099999991,
+        6.320683299999996
+       ]
+      },
+      {
+       "rigid": 10,
+       "particle": 30,
+       "minMs": 7.270870799999988,
+       "medianMs": 7.37132915000002,
+       "samples": [
+        7.270870799999988,
+        7.326939600000014,
+        7.327079150000008,
+        7.352464599999985,
+        7.356168750000006,
+        7.37132915000002,
+        7.417566650000026,
+        7.423564549999992,
+        7.465389549999964,
+        7.485762499999964
+       ]
+      },
+      {
+       "rigid": 20,
+       "particle": 30,
+       "minMs": 7.986060400000019,
+       "medianMs": 8.159729149999976,
+       "samples": [
+        7.986060400000019,
+        8.015179199999967,
+        8.034033349999982,
+        8.04120210000001,
+        8.083612500000026,
+        8.159729149999976,
+        8.163483350000025,
+        8.190550000000076,
+        8.25100835000003,
+        8.271972900000037
+       ]
+      },
+      {
+       "rigid": 24,
+       "particle": 10,
+       "minMs": 4.903508349999993,
+       "medianMs": 5.002247950000037,
+       "samples": [
+        4.903508349999993,
+        4.905991649999987,
+        4.92348750000001,
+        4.926712500000008,
+        4.927660400000013,
+        5.002247950000037,
+        5.005016649999971,
+        5.0189312499999685,
+        5.0271249999999785,
+        5.056674999999996
+       ]
+      },
+      {
+       "rigid": 30,
+       "particle": 10,
+       "minMs": 5.697993750000023,
+       "medianMs": 5.770397899999989,
+       "samples": [
+        5.697993750000023,
+        5.732889599999998,
+        5.75929374999996,
+        5.765983350000033,
+        5.76614790000001,
+        5.770397899999989,
+        5.792147899999963,
+        5.861683349999931,
+        5.955735400000004,
+        6.401260400000001
+       ]
+      }
+     ],
+     "beside": [
+      "87834 zsh -c source snapshot-zsh-1796419346149-ch5fqu.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "87835 zsh quiet-run.sh t3-230ac5b8-ee5d07123e2e3f7c page node --experimental-transform-types --test kinematic-meshes-page.gpu.test.ts"
+     ]
+    },
+    {
+     "scene": "ragdolls",
+     "ragdolls": 100,
+     "contacts": 2653,
+     "rows": [
+      {
+       "rigid": 10,
+       "particle": 10,
+       "minMs": 3.3103833000001033,
+       "medianMs": 3.349308349999956,
+       "samples": [
+        3.3103833000001033,
+        3.3356228999999074,
+        3.3412458500000866,
+        3.343883350000033,
+        3.3470437500000116,
+        3.349308349999956,
+        3.351691700000083,
+        3.36343539999998,
+        3.367708350000066,
+        3.382797899999969
+       ]
+      },
+      {
+       "rigid": 24,
+       "particle": 24,
+       "minMs": 6.765191649999906,
+       "medianMs": 6.844235450000087,
+       "samples": [
+        6.765191649999906,
+        6.769445850000011,
+        6.775089599999956,
+        6.786512500000026,
+        6.825522900000033,
+        6.844235450000087,
+        6.844387500000084,
+        6.874177100000088,
+        6.905220799999915,
+        6.9089750000001
+       ]
+      },
+      {
+       "rigid": 30,
+       "particle": 30,
+       "minMs": 8.217370800000026,
+       "medianMs": 8.386497899999995,
+       "samples": [
+        8.217370800000026,
+        8.23610209999988,
+        8.28078540000006,
+        8.284404150000046,
+        8.364095850000012,
+        8.386497899999995,
+        8.392704199999935,
+        8.44955415000004,
+        8.597839550000026,
+        8.742283349999889
+       ]
+      },
+      {
+       "rigid": 10,
+       "particle": 24,
+       "minMs": 4.640516649999881,
+       "medianMs": 4.690993750000052,
+       "samples": [
+        4.640516649999881,
+        4.642025000000103,
+        4.661206250000032,
+        4.667095850000078,
+        4.686927050000122,
+        4.690993750000052,
+        4.6955728999999335,
+        4.698749999999928,
+        4.699964550000004,
+        4.724327050000102
+       ]
+      },
+      {
+       "rigid": 10,
+       "particle": 30,
+       "minMs": 5.229643750000105,
+       "medianMs": 5.300666699999965,
+       "samples": [
+        5.229643750000105,
+        5.229775000000155,
+        5.248418750000019,
+        5.264233349999995,
+        5.268281249999927,
+        5.300666699999965,
+        5.310987499999828,
+        5.325195850000091,
+        5.418164599999909,
+        5.464787500000057
+       ]
+      },
+      {
+       "rigid": 20,
+       "particle": 30,
+       "minMs": 6.69460835000009,
+       "medianMs": 6.819458350000059,
+       "samples": [
+        6.69460835000009,
+        6.738408300000083,
+        6.769275000000016,
+        6.793658350000078,
+        6.8076854499999175,
+        6.819458350000059,
+        6.824760400000014,
+        6.826445800000147,
+        6.829122900000039,
+        7.388622899999973
+       ]
+      },
+      {
+       "rigid": 24,
+       "particle": 10,
+       "minMs": 5.4641083500000605,
+       "medianMs": 5.562502049999966,
+       "samples": [
+        5.4641083500000605,
+        5.48582920000008,
+        5.489720849999867,
+        5.507002099999954,
+        5.51226459999998,
+        5.562502049999966,
+        5.569541649999882,
+        5.577618750000147,
+        5.5841687499998445,
+        5.6083479500000974
+       ]
+      },
+      {
+       "rigid": 30,
+       "particle": 10,
+       "minMs": 6.407356249999975,
+       "medianMs": 6.501391650000005,
+       "samples": [
+        6.407356249999975,
+        6.415877100000034,
+        6.448660449999989,
+        6.4489541500001,
+        6.467760400000043,
+        6.501391650000005,
+        6.502614600000015,
+        6.528510450000067,
+        6.545187500000066,
+        6.559518750000097
+       ]
+      }
+     ],
+     "beside": [
+      "87834 zsh -c source snapshot-zsh-1796419346149-ch5fqu.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "87835 zsh quiet-run.sh t3-230ac5b8-ee5d07123e2e3f7c page node --experimental-transform-types --test kinematic-meshes-page.gpu.test.ts"
+     ]
+    },
+    {
+     "scene": "ragdolls",
+     "ragdolls": 450,
+     "contacts": 10325,
+     "rows": [
+      {
+       "rigid": 10,
+       "particle": 10,
+       "minMs": 4.014418750000186,
+       "medianMs": 4.132654149999871,
+       "samples": [
+        4.014418750000186,
+        4.050260449999769,
+        4.0787520999998375,
+        4.091374999999971,
+        4.112352050000117,
+        4.132654149999871,
+        4.136958349999986,
+        5.45323959999987,
+        6.875364550000086,
+        8.71473960000003
+       ]
+      },
+      {
+       "rigid": 24,
+       "particle": 24,
+       "minMs": 7.822475000000122,
+       "medianMs": 8.006424999999945,
+       "samples": [
+        7.822475000000122,
+        7.867437499999869,
+        7.868568750000122,
+        7.893787499999962,
+        7.933274999999776,
+        8.006424999999945,
+        8.246410399999878,
+        9.3382729500001,
+        15.395668749999823,
+        16.307433350000064
+       ]
+      },
+      {
+       "rigid": 30,
+       "particle": 30,
+       "minMs": 9.444574999999896,
+       "medianMs": 9.996549999999843,
+       "samples": [
+        9.444574999999896,
+        9.516287499999816,
+        9.676258349999989,
+        9.749322949999987,
+        9.890608299999803,
+        9.996549999999843,
+        10.514335399999982,
+        18.049172899999757,
+        19.15881455000017,
+        22.918529150000175
+       ]
+      },
+      {
+       "rigid": 10,
+       "particle": 24,
+       "minMs": 5.463460399999894,
+       "medianMs": 5.72679375000007,
+       "samples": [
+        5.463460399999894,
+        5.468249999999898,
+        5.48650415000011,
+        5.501666699999987,
+        5.549154199999975,
+        5.72679375000007,
+        6.765154149999944,
+        11.219710449999912,
+        11.59076669999995,
+        12.183793749999676
+       ]
+      },
+      {
+       "rigid": 10,
+       "particle": 30,
+       "minMs": 6.102466699999786,
+       "medianMs": 6.813066649999746,
+       "samples": [
+        6.102466699999786,
+        6.128291700000045,
+        6.156220849999954,
+        6.313802049999867,
+        6.386443750000035,
+        6.813066649999746,
+        7.6132062499997115,
+        11.86510834999972,
+        12.278754149999804,
+        13.41462915000011
+       ]
+      },
+      {
+       "rigid": 20,
+       "particle": 30,
+       "minMs": 7.749739599999884,
+       "medianMs": 8.13358954999967,
+       "samples": [
+        7.749739599999884,
+        7.751281249999738,
+        7.7634874999999735,
+        7.807862500000192,
+        8.113054150000243,
+        8.13358954999967,
+        8.763910399999805,
+        14.585379150000154,
+        15.191785449999951,
+        17.344729150000056
+       ]
+      },
+      {
+       "rigid": 24,
+       "particle": 10,
+       "minMs": 6.294602099999975,
+       "medianMs": 6.456606250000187,
+       "samples": [
+        6.294602099999975,
+        6.3284604500000565,
+        6.328547950000211,
+        6.346633350000047,
+        6.38337915000011,
+        6.456606250000187,
+        7.451777100000254,
+        11.161741650000113,
+        11.788891650000005,
+        13.475064550000024
+       ]
+      },
+      {
+       "rigid": 30,
+       "particle": 10,
+       "minMs": 7.285443749999831,
+       "medianMs": 7.4657812499997815,
+       "samples": [
+        7.285443749999831,
+        7.309364600000118,
+        7.31741875000007,
+        7.362445849999858,
+        7.455741649999982,
+        7.4657812499997815,
+        7.484812500000044,
+        11.411197950000133,
+        13.57434164999977,
+        14.246174999999857
+       ]
+      }
+     ],
+     "beside": [
+      "87834 zsh -c source snapshot-zsh-1796419346149-ch5fqu.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+      "87835 zsh quiet-run.sh t3-230ac5b8-ee5d07123e2e3f7c page node --experimental-transform-types --test kinematic-meshes-page.gpu.test.ts",
+      "92410 node --experimental-transform-types --test advanced-exports.test.ts aero-ref.test.ts aero.test.ts avbd2d-behavior.test.ts avbd2d-ref.t"
+     ]
+    }
+   ]
+  }
+ ]
+}
