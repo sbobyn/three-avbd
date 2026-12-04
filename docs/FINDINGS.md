@@ -2,6 +2,67 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-03 — Capsules
+
+STE-3340 (D2-4 of [SKELETON_COUPLING_DESIGN](SKELETON_COUPLING_DESIGN.md)). M4 Max, headless Dawn on
+the Metal adapter (`apple-m4-max`), `tests-gpu/capsules.gpu.test.ts`; nothing for an M1 or GTX 1080.
+
+- **Narrowphase, 300 random pairs per kind** (a grid centred on the origin: at 380 m from it, f32
+  positions alone were 4e-5 m off), against the f64 reference and closest-point oracles by dense
+  sampling. Contact counts equal in every pair.
+
+  | Pair | Touching | Gap vs reference | Gap vs oracle | Normal |
+  |---|---|---|---|---|
+  | capsule–sphere | 181 | 1.7e-6 m | 1.7e-6 m | 1.3e-4 rad |
+  | capsule–box | 233 (354 contacts) | 3.4e-6 m | 3.7e-6 m | 7.7e-4 rad |
+  | capsule–capsule | 194 | 2.3e-6 m | 2.3e-6 m | 1.6e-4 rad |
+
+  Particles: 815 of 1,000 touching, normal 8.8e-7 rad, depth 1.1e-7 m.
+- **Three bugs found while measuring, fixed in both the reference and the WGSL:**
+  - The capsule–box normal flipped in 18 pairs whose core entered the box: the deepest point's
+    nearest face is a tie that f32 and f64 broke differently. Now the face whose plane the whole
+    segment is least past, the box's face axes as separating axes.
+  - Short capsule pairs were taken as parallel by an absolute epsilon (0.9 mm oracle error). The
+    parallel test is now relative to the lengths.
+  - A capsule lying across a box face and longer than the face is wide has a plateau of least
+    distance ending at the face's edge. The search stopped on either side, so the contacts flipped
+    between face and edge features and lost their warm start: a box pushed by a kinematic capsule
+    sat 3.9 cm into it. Now an edge or corner point whose face clip reaches the same distance is
+    that face (`CAPSULE_FACE_TIE`). The push is within 1.6e-5 m of an equivalent driven box over 2 s.
+- **Resting and stacking.** On its side, y 0.240007 against r − margin 0.24; on its end, 0.740005
+  against 0.74, with no tilt after 10 s. A 4-3-2-1 pyramid of logs between chocks: top 1.4983 against
+  1.5131 packed at the margin; centred within 3.3e-5 m. A bin of 1,000 capsules with 100 boxes and
+  100 spheres after 20 s: finite, none escaped, no overflow (3,230 pairs, 3,982 contacts), 3 of 1,200
+  bodies above 2 cm/s; the fastest, at 0.137 m/s, is a capsule rolling freely on the floor (ω r ≈ v),
+  since nothing resists rolling.
+- **Rolling uses the transverse moment.** A capsule (r 0.2, h 0.4) rolls down 10° without slipping
+  (ω r / v = 1.0000) at 0.466 m/s², the value for its transverse moment; its axial moment would give
+  1.155. The solver applies principal moments about the world axes, unrotated (`ref/solver.ts:206`,
+  `wgsl-solve.ts:554`, as upstream avbd-demo3d), which shows wherever a body's principal moments
+  differ and it turns about a world axis other than its own. It is a solver property, not capsule
+  code, and is left alone: the reference must stay bit-identical.
+- **Particles.** Resting on a fixed capsule: side −3.7e-6 m, cap −5.9e-6 m from r_c + r_p − margin.
+  Sliding along its top line: deceleration within 9.3e-4 (μ 0.1), 2.1e-4 (0.3) and 2.2e-4 (0.6) of
+  μg, drifting off the ridge by at most 5.1e-4 m in 1.5 s.
+- **Rays.** 108 of 200 rays hit (40 on a cap), within 2.1e-5 m and 5.3e-5 rad of an f64
+  sphere-traced oracle. From inside, distance 0 with the normal −direction.
+- **Bench** (`pnpm bench3d:gpu small,paper`; no bench case has a capsule, and the module text is
+  unchanged). The branch and `main` at `8a6532f` were run interleaved, three pairs twice. Other
+  workers' GPU test suites ran during most of the pairs. In the only pair that started on an idle
+  GPU, main and branch wall times per step were:
+
+  | Case | main | branch |
+  |---|---|---|
+  | Wall smash 2k | 2.48 ms | 2.47 ms |
+  | Chain mail 1.6k | 1.00 ms | 0.99 ms |
+  | Brick ring 9k | 1.45 ms | 1.45 ms |
+  | Brick gables 6.7k | 0.80 ms | 0.81 ms |
+  | Jointed drop 6k | 2.93 ms | 2.92 ms |
+  | Brick ring 110k | 8.61 ms | 8.71 ms |
+  | Jointed drop 34k | 6.00 ms | 5.97 ms |
+
+  Under load, both sides spread from −17% to +13%.
+
 ## 2026-12-03 — Showcase pages: what held and the maxBodies gap
 
 STE-3691. `examples/showcase-scale.*` and `examples/showcase-mass-ratio.*` on the public `World` API.

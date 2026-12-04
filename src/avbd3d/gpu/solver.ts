@@ -26,11 +26,12 @@ import { defaultParams, type Solver, type SolverParams } from '../ref/solver.ts'
 import {
   BODY_DIRTY, BODY_DISABLED, BODY_COLD, ARGS_ITEMS_3D, B_ANGVEL, B_INERTIAL_POS, B_INERTIAL_ROT, B_INITIAL_POS, B_INITIAL_ROT, B_MOMENT, B_POS, B_ROT, B_SIZE, B_VEL, BODY_FLOATS,
   C_CLASHING_COLORS, C_HELD_STEPS, C_MANIFOLDS, C_OVERFLOW_STEPS, C_TAIL_BODIES, CONTACT_WORDS, FLAG_DEEPEST_BOX_WITNESS, FLAG_FACE_BIAS, FLAG_SPARSE_COLORS, FLAG_MASS_PENALTY, FLAG_MATCH_NEAREST, FLAG_REUSE_CONTACTS, FLAG_REUSE_MANIFOLDS, FLAG_START_AT_REST, J_C0_ANG, J_C0_LIN, J_LAM_ANG, K_LAM, K_PEN, K_RA, K_RB, M_GEO, MANIFOLD_WORDS, SDF_ROLLING_BIT, SPARSE_COLOR_START, STICK_BIT,
-  J_BREAK_BEND, J_DIST_C0, J_DIST_LAMBDA, J_DIST_PENALTY, J_DIST_REST, J_DIST_STIFFNESS, J_LAM_LIN, J_PEN_ANG, J_PEN_LIN, J_RA, J_RB, J_REST, J_REST_START, J_YIELD, JOINT_FLOATS, PARAM_WORDS, PRELUDE_3D, SHAPE_BOX, SHAPE_HULL, SHAPE_PARTICLE, SHAPE_SAIL, SHAPE_SPHERE, T_DISTANCE, T_JOINT, T_SPRING,
+  J_BREAK_BEND, J_DIST_C0, J_DIST_LAMBDA, J_DIST_PENALTY, J_DIST_REST, J_DIST_STIFFNESS, J_LAM_LIN, J_PEN_ANG, J_PEN_LIN, J_RA, J_RB, J_REST, J_REST_START, J_YIELD, JOINT_FLOATS, PARAM_WORDS, PRELUDE_3D, SHAPE_BOX, SHAPE_CAPSULE, SHAPE_HULL, SHAPE_PARTICLE, SHAPE_SAIL, SHAPE_SPHERE, T_DISTANCE, T_JOINT, T_SPRING,
   IA_PCOLOR,
   TOPOLOGY_ACCESSORS_3D, A_ANGULAR_DAMPING, A_GRAVITY_SCALE, A_LINEAR_DAMPING, BODY_AUX_DEFAULT, BODY_AUX_FLOATS,
 } from './layout.ts';
 import { hullOf, isSail, isSphere, type HullShape } from '../shapes.ts';
+import { isCapsule } from '../ref/capsule.ts';
 import { rotate, vec3 } from '../ref/math.ts';
 import { solveBodyAuxWGSL, sensorProofSolveWGSL, solveWGSLWithDistance, type DistanceCode } from './wgsl-solve.ts';
 import { LARGE_FACTOR, largestSmall } from './radii.ts';
@@ -40,7 +41,7 @@ import { type FixedStoragePlan, hullVec4s as hullSize, StorageCapacityError } fr
 import { bodyBytes, BUFFER_DESCRIPTOR_VERSION, type SolverBuffers3D } from './buffer-descriptor.ts';
 import { SolverStorage3D } from './solver-storage.ts';
 import { OverflowGuard3D, type OverflowGuardMode } from './overflow-guard.ts';
-import { itemName, TargetStage3D, type TargetItem, type TargetOffset } from './targets.ts';
+import { itemName, TargetStage3D, type SkinInfluence, type TargetItem, type TargetOffset } from './targets.ts';
 import { STANDARD_SENSOR_BIT } from './sensor-preparation.ts';
 
 export { PHASES, type StepProfile };
@@ -348,10 +349,12 @@ export interface GpuSolverOptions {
 /** Per-body static data the host needs: broadphase radius and whether the body moves. */
 interface BodyInfo extends WorldAnchorMaterial {
   sensorProofEligible: boolean;
-  nativeShape: 'box' | 'sphere' | 'hull' | 'unsupported';
+  nativeShape: 'box' | 'sphere' | 'hull' | 'capsule' | 'unsupported';
   radius: number;
   dynamic: boolean;
   sphere: boolean;
+  /** A capsule (../ref/capsule.ts): only the capsule contacts and raycast variants collide it. */
+  capsule?: boolean;
   size: [number, number, number];
   /** The hull it collides as (../shapes.ts hull), when hulls are on. */
   hull?: HullShape;
@@ -1067,6 +1070,8 @@ ${particleArgs}    ` }),
   /** Pack reference bodies into GPU records and upload them in one write, starting at `first`. */
   private writeBodies(first: number, bodies: Rigid[], resetContacts = true): void {
     if (this.nativeSensors) for (const b of bodies) this.assertNativeShape(this.nativeShape(b));
+    // Before anything changes: a capsule needs the capsule narrowphase (compiled once, or refused)
+    if (bodies.some(isCapsule)) this.useCapsules();
     this.manifoldsValid = false;
     const f = new Float32Array(Math.max(bodies.length, 1) * BODY_FLOATS);
     bodies.forEach((b, k) => {
@@ -1297,6 +1302,12 @@ ${particleArgs}    ` }),
       // Masked commands upload no shape lane: retain the actual GPU geometry and hull lease.
       if (current) return { ...current, mass: Math.fround(b.mass), moments: Array.from(b.moment, Math.fround), dynamic: b.mass > 0 };
       const sphere = isSphere(b);
+      if (isCapsule(b)) {
+        this.useCapsules();
+        f[o + B_ANGVEL + 3] = SHAPE_CAPSULE;
+        if (old) this.releaseHull(old);
+        return { mass: Math.fround(b.mass), moments: Array.from(b.moment, Math.fround), nativeShape: 'capsule', sensorProofEligible: false, radius: b.radius, dynamic: b.mass > 0, sphere: false, capsule: true, size: [b.size[0], b.size[1], b.size[2]] };
+      }
       const shape = this.hulls ? hullOf(b) : undefined;
       // A slot's old hull goes when nothing else uses it
       if (old && old !== shape) this.releaseHull(old);
@@ -2023,9 +2034,33 @@ ${particleArgs}    ` }),
     }
   }
 
+  /**
+   * Whether the capsule variants are compiled (sticky from the first capsule, STE-3340): the contacts
+   * module is the capsule one, and raycasts on this solver's buffers need the capsule raycast
+   * variant (raycast.ts makeRaycastWGSL), which a solver without capsules never needs.
+   */
+  get hasCapsules(): boolean {
+    return this.collision.capsules;
+  }
+
+  /**
+   * @internal Compile the capsule narrowphase now (once), before a capsule is added, so its upload
+   * cannot fail on it; refused over a caller's contacts module or a collision backend. Adding a
+   * capsule does this anyway.
+   */
+  prepareCapsules(): void {
+    this.useCapsules();
+  }
+
+  private useCapsules(): void {
+    if (this.collisionBackend) throw new Error('GpuSolver3D: capsules collide only through the built-in narrowphase, not with a collision backend installed');
+    this.collision.useCapsuleNarrowphase();
+  }
+
   private nativeShape(body: Rigid): BodyInfo['nativeShape'] {
     if (isSail(body)) return 'unsupported';
     if (hullOf(body)) return this.hulls ? 'hull' : 'unsupported';
+    if (isCapsule(body)) return 'capsule';
     return isSphere(body) ? 'sphere' : 'box';
   }
 
@@ -2142,25 +2177,46 @@ ${particleArgs}    ` }),
    */
   linkTarget(target: number, item: TargetItem, offset?: TargetOffset): void {
     const targets = this.targetStage('linkTarget');
-    if ('joint' in item) {
-      const j = item.joint;
-      if (!(Number.isInteger(j) && j >= 0 && j < this.jointCount)) throw new RangeError(`linkTarget: no joint slot ${j}`);
-      const [type, a] = [this.info[j * 4], this.info[j * 4 + 1]];
-      if ((type !== T_JOINT && type !== T_DISTANCE) || a !== -1) throw new Error(`linkTarget: joint slot ${j} is not a world joint or world-point distance element (an anchor in the world)`);
-    } else if ('body' in item) {
-      const b = item.body;
-      if (!(Number.isInteger(b) && b >= 0 && b < this.bodyCount)) throw new RangeError(`linkTarget: no rigid body slot ${b} (a particle is linked as { particle }, its region slot)`);
-      if (this.bodies[b].dynamic) throw new Error(`linkTarget: body ${b} moves under forces; a target drives a fixed body`);
-    } else if ('particle' in item) {
-      const k = item.particle;
-      if (!(Number.isInteger(k) && k >= 0 && k < this.particleCount && this.particleInfo[k] && this.lifecycle[this.particleBase + k] !== BODY_DISABLED)) throw new RangeError(`linkTarget: no particle in region slot ${k}`);
-      if (this.particleInfo[k].mass > 0) throw new Error(`linkTarget: particle ${k} has mass; a target drives a pinned particle (setParticleMass(${k}, 0) first)`);
-    } else throw new TypeError('linkTarget: the item is { joint } or { body }, or { particle }');
+    this.checkLinkItem(item, 'linkTarget');
     targets.link(target, item, offset);
   }
 
   /**
-   * Stop driving an item. A body or pinned particle stops where the last step left it (its
+   * Drive an item from a skin (2026-12-03, D2-3, docs/SKELETON_COUPLING_DESIGN.md §5.2), until
+   * unlinkTarget: the linear blend Σ wᵢ Tᵢ(positionᵢ) of 1 to 4 targets, each interpolated
+   * across the frame's steps before blending (its frame's pose when teleported). `{ joint }`: a
+   * world anchor, as linkTarget's, moved to the blend; `{ particle }`: a pin (mass 0), as
+   * linkTarget's, landing exactly on the blend at the end of every step, set there at rest when
+   * any of its targets teleported. Weights: finite, at least 0, normalised here (a sum of 0
+   * throws); influences of weight 0 are left out. A body is not skinned. An item has one link.
+   */
+  linkSkin(item: { joint: number } | { particle: number }, influences: ArrayLike<SkinInfluence>): void {
+    const targets = this.targetStage('linkSkin');
+    if (item !== null && typeof item === 'object' && 'body' in item) throw new TypeError('linkSkin: the item is { joint } or { particle } (a body follows one target: linkTarget)');
+    this.checkLinkItem(item, 'linkSkin');
+    targets.linkSkin(item, influences);
+  }
+
+  /** linkTarget's and linkSkin's checks of the item (a world anchor, a fixed body, a pinned particle). */
+  private checkLinkItem(item: TargetItem, what: string): void {
+    if ('joint' in item) {
+      const j = item.joint;
+      if (!(Number.isInteger(j) && j >= 0 && j < this.jointCount)) throw new RangeError(`${what}: no joint slot ${j}`);
+      const [type, a] = [this.info[j * 4], this.info[j * 4 + 1]];
+      if ((type !== T_JOINT && type !== T_DISTANCE) || a !== -1) throw new Error(`${what}: joint slot ${j} is not a world joint or world-point distance element (an anchor in the world)`);
+    } else if ('body' in item) {
+      const b = item.body;
+      if (!(Number.isInteger(b) && b >= 0 && b < this.bodyCount)) throw new RangeError(`${what}: no rigid body slot ${b} (a particle is linked as { particle }, its region slot)`);
+      if (this.bodies[b].dynamic) throw new Error(`${what}: body ${b} moves under forces; a target drives a fixed body`);
+    } else if ('particle' in item) {
+      const k = item.particle;
+      if (!(Number.isInteger(k) && k >= 0 && k < this.particleCount && this.particleInfo[k] && this.lifecycle[this.particleBase + k] !== BODY_DISABLED)) throw new RangeError(`${what}: no particle in region slot ${k}`);
+      if (this.particleInfo[k].mass > 0) throw new Error(`${what}: particle ${k} has mass; a target drives a pinned particle (setParticleMass(${k}, 0) first)`);
+    } else throw new TypeError(`${what}: the item is { joint } or { body }, or { particle }`);
+  }
+
+  /**
+   * Stop driving an item (linked by linkTarget or linkSkin). A body or pinned particle stops where the last step left it (its
    * velocity is zeroed; a particle given its mass back then starts from rest). Throws if it has no
    * target.
    */
@@ -2289,6 +2345,7 @@ ${particleArgs}    ` }),
   setCollisionBackend(backend: GpuCollisionBackend3D | null): void {
     if (this.destroyed) throw new Error('Solver is destroyed');
     if (backend === this.collisionBackend) return;
+    if (backend && this.bodies.some((b) => b?.capsule)) throw new Error('GpuSolver3D: capsules collide only through the built-in narrowphase; remove them before installing a collision backend');
     // (Fixed storage refuses here, before the backend prepares or the old one goes)
     this.assertBackendSwitchAllowed();
     backend?.prepare(this);

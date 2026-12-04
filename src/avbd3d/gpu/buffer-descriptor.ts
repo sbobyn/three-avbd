@@ -340,11 +340,15 @@ export const PARAMS_FLAG_BITS_3D = Object.freeze({
  * or edge indices in 0-15. SDF point ids are another namespace: bits 0-28, vertex and support
  * contacts also 27 and 30 (layout.ts). With `deepestBoxWitness` on (PR #70, STE-3649) the built-in
  * narrowphase also sets bit 7 (BOX_DEPTH_WITNESS_FEATURE = 128) inside the incident-index byte, on one
- * face contact per manifold; it is part of `feature`, not a separate field.
+ * face contact per manifold; it is part of `feature`, not a separate field. Capsule contacts (STE-3340,
+ * only in a solver that has had a capsule: ref/capsule.ts) other than capsule–sphere and
+ * capsule–particle, which are SPHERE_FEATURE, set `sdfRolling` (bit 29) with the sphere tag 3 << 24
+ * and their own low bits (16-63: capsule–box face, edge and point; 64-66: capsule–capsule), so the
+ * solve evaluates them at the step-start rotation; a solver without capsules never sets bit 29 itself.
  */
 export const CONTACT_KEY_BITS_3D = bits([
   { name: 'feature', mask: STANDARD_CONTACT_FEATURE_MASK, note: 'Built-in feature id (bits 0-25).' },
   { name: 'standardSensor', mask: STANDARD_SENSOR_BIT, note: 'Built-in contacts only, with native sensors or sensorProof on; an SDF id bit otherwise.' },
-  { name: 'sdfRolling', mask: SDF_ROLLING_BIT, note: 'SDF contact on a rolling analytic body; built-in features never set it.' },
+  { name: 'sdfRolling', mask: SDF_ROLLING_BIT, note: 'SDF contact on a rolling analytic body, or a built-in capsule contact (capsule with box or capsule); other built-in features never set it.' },
   { name: 'stick', mask: STICK_BIT, note: 'Static friction held last step.' },
 ]);
