@@ -30,7 +30,8 @@ import { resolveFixedStorage, StorageCapacityError, type FixedStoragePlan, type 
 import { AnalyticField, type Field } from '../avbd3d/ref/sdf/shapes.ts';
 import { snapshotSdfField } from '../avbd3d/gpu/sdf-snapshot.ts';
 import type { CollisionParams } from '../avbd3d/ref/sdf/manifold.ts';
-import { Attachment, DistanceConstraints, ParticleSet, Target, type AttachOptions, type DistanceEnd, type DistanceOptions, type ParticleOptions, type PlacedEnd, type TargetPose } from './particles.ts';
+import { packMatrices, packPoses } from './target-poses.ts';
+import { Attachment, DistanceConstraints, ParticleSet, Target, TargetGroup, type AttachOptions, type DistanceEnd, type DistanceOptions, type ParticleOptions, type PlacedEnd, type TargetPose } from './particles.ts';
 
 export type Vec3 = [number, number, number];
 /** A unit quaternion, x y z w (as THREE.Quaternion's toArray). */
@@ -914,13 +915,15 @@ export class World {
   private pendingAttachments: Attachment[] = [];
   private readonly attachments = new Set<Attachment>();
   private readonly targetSet = new Set<Target>();
-  private readonly targetFree: number[] = [];
+  private targetFree: number[] = [];
   private targetTop = 0;
   /** Targets set since the last step (true: teleport), those moved this frame, and those to hold still at the next step. */
   private readonly targetWrites = new Map<Target, boolean>();
   /** New targets' poses, written as a jump before any set of the same step (which then moves from there). */
   private readonly targetPlacements = new Map<Target, number[]>();
   private readonly framed = new Set<Target>();
+  /** Target groups (World.addTargets): written as a run, one upload each, with their own placements and settling. */
+  private readonly targetGroups: TargetGroup[] = [];
   private readonly settle = new Set<Target>();
   /** The target driving each body, and drives not yet linked in the solver. */
   private readonly drivers = new Map<Body, Target>();
@@ -2074,6 +2077,60 @@ export class World {
     return target;
   }
 
+  /**
+   * `count` kinematic targets in contiguous records, made together: a group posed once a frame with
+   * one call (TargetGroup.setPoses, setMatrices; a skeleton's bones) and one upload of its run.
+   * `poses` (7 numbers per target, position xyz and rotation xyzw) are where they start; default
+   * every target at the origin, no rotation. Its members, `group.target(i)`, are Targets for
+   * `attach` and `drive`. Null when no run of `count` free records is left (maxTargets).
+   */
+  addTargets(count: number, poses?: ArrayLike<number>): TargetGroup | null {
+    this.assertLive('addTargets');
+    if (!this.maxTargets) throw new Error('World.addTargets: this World has no kinematic targets: create it with maxTargets');
+    if (!(Number.isSafeInteger(count) && count > 0)) throw new RangeError('World.addTargets: count is a positive integer');
+    const initial = new Float64Array(7 * count);
+    if (poses === undefined) for (let k = 0; k < count; k++) initial[7 * k + 6] = 1;
+    else packPoses(poses, count, initial, 'addTargets');
+    // First fit: a run of free records (freed ones, then the unused tail)
+    const free = new Set(this.targetFree);
+    let first = -1;
+    for (let i = 0, run = 0; i < this.maxTargets && first < 0; i++) {
+      run = i >= this.targetTop || free.has(i) ? run + 1 : 0;
+      if (run === count) first = i - count + 1;
+    }
+    if (first < 0) return null;
+    this.targetFree = this.targetFree.filter((i) => i < first || i >= first + count);
+    this.targetTop = Math.max(this.targetTop, first + count);
+    const group = new TargetGroup(this, first, count, initial);
+    for (let k = 0; k < count; k++) {
+      const member = new Target(this, first + k, null, group, k);
+      group.members.push(member);
+      this.targetSet.add(member);
+    }
+    this.targetGroups.push(group);
+    return group;
+  }
+
+  /** @internal TargetGroup.setPoses and setMatrices: packed (all or nothing), then written before the next step. */
+  setTargetGroup(group: TargetGroup, poses: ArrayLike<number>, teleport: boolean, matrices: boolean): void {
+    const what = matrices ? 'TargetGroup.setMatrices' : 'TargetGroup.setPoses';
+    this.assertLive(what);
+    if (!(group instanceof TargetGroup) || group.world !== this) throw new Error(`${what}: the group must belong to this World`);
+    if (!group.alive) throw new Error(`${what}: the group was removed`);
+    (matrices ? packMatrices : packPoses)(poses, group.count, group.scratch, what);
+    group.poses.set(group.scratch);
+    group.dirty = true;
+    group.teleport ||= teleport;
+  }
+
+  /** @internal TargetGroup.remove. */
+  removeTargetGroup(group: TargetGroup): void {
+    this.assertLive('TargetGroup.remove');
+    for (const member of group.members) this.dropTarget(member);
+    this.targetGroups.splice(this.targetGroups.indexOf(group), 1);
+    group.markRemoved();
+  }
+
   /** The kinematic targets in the world. */
   get targets(): Target[] {
     return [...this.targetSet];
@@ -2088,6 +2145,7 @@ export class World {
   setTarget(target: Target, pose: TargetPose, teleport: boolean): void {
     this.assertLive('Target.set');
     this.checkTarget(target, 'Target.set');
+    if (target.group) throw new Error('Target.set: this target is a member of a target group: set the group\'s poses (TargetGroup.setPoses, setMatrices)');
     target.pose = targetPose(pose, 'Target.set');
     this.targetWrites.set(target, (this.targetWrites.get(target) ?? false) || teleport);
   }
@@ -2132,6 +2190,12 @@ export class World {
   /** @internal Target.remove. */
   removeTarget(target: Target): void {
     this.assertLive('Target.remove');
+    if (target.group) throw new Error('Target.remove: this target is a member of a target group: remove the group (TargetGroup.remove)');
+    this.dropTarget(target);
+  }
+
+  /** A target taken out: its attachments go, the bodies it drives stop, its record is free. */
+  private dropTarget(target: Target): void {
     for (const a of [...target.attachments]) a.remove();
     for (const body of target.driven) this.unlinkBody(body);
     this.targetWrites.delete(target);
@@ -2147,6 +2211,7 @@ export class World {
   private drivenMoving(): boolean {
     if (!this.drivers.size) return false;
     for (const t of [...this.targetWrites.keys(), ...this.targetPlacements.keys(), ...this.framed]) if (t.drives.size) return true;
+    for (const g of this.targetGroups) if (g.dirty || g.placement || g.framed) for (const t of g.members) if (t.drives.size) return true;
     return false;
   }
 
@@ -2165,6 +2230,22 @@ export class World {
       this.framed.add(t);
     }
     this.targetWrites.clear();
+    // Groups: one upload of the run when it was set; those moved in the last frame held still; a new one placed by a jump (before a set, which moves from there)
+    for (const g of this.targetGroups) {
+      if (g.settle && !g.dirty) this.solver.writeTargets(g.first, g.poses);
+      g.settle = false;
+      if (g.placement) {
+        this.solver.writeTargets(g.first, g.placement, { teleport: true });
+        g.placement = null;
+      }
+      if (g.dirty) {
+        this.solver.writeTargets(g.first, g.poses, { teleport: g.teleport });
+        g.written.set(g.poses);
+        g.dirty = false;
+        g.teleport = false;
+        g.framed = true;
+      }
+    }
   }
 
   /** Particle records, region count, masses, distance constraints and attachments, into the solver. */
@@ -2284,6 +2365,10 @@ export class World {
     if (this.maxTargets > 0 && (options.targetFraction ?? 1) === 1) {
       for (const t of this.framed) this.settle.add(t);
       this.framed.clear();
+      for (const g of this.targetGroups) if (g.framed) {
+        g.settle = true;
+        g.framed = false;
+      }
     }
     for (const body of this.coldBodies) if (body.enabled) {
       this.solver.lifecycle[body.index] = 0;
@@ -2865,6 +2950,7 @@ export class World {
     this.particleWrites.clear();
     this.targetWrites.clear();
     this.targetPlacements.clear();
+    this.targetGroups.length = 0;
     this.pendingDrives.clear();
     for (const reservation of [...this.reservations]) this.releaseReservation(reservation);
     this.hullPins.clear();

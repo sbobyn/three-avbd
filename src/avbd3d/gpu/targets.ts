@@ -97,26 +97,29 @@ export class TargetStage3D {
     const capacity = this.storage.targetCapacity;
     if (!(Number.isInteger(n) && n > 0)) throw new TypeError('writeTargets: poses hold 7 numbers per target (position xyz, rotation xyzw)');
     if (!(Number.isInteger(first) && first >= 0 && first + n <= capacity)) throw new RangeError(`writeTargets: targets ${first} to ${first + n - 1} are not all within the ${capacity} target records (maxTargets)`);
-    const fresh: number[][] = [];
+    // Every pose is checked before any record changes (no allocation per pose)
     for (let k = 0; k < n; k++) {
-      const pose = vector(Array.from({ length: 7 }, (_, i) => poses[7 * k + i]), 7, 'writeTargets: a pose', []);
-      fresh.push([...pose.slice(0, 3), ...unit(pose.slice(3), 'writeTargets')]);
+      const o = 7 * k;
+      for (let i = 0; i < 7; i++) if (typeof poses[o + i] !== 'number' || !Number.isFinite(Math.fround(poses[o + i]))) throw new TypeError('writeTargets: a pose: 7 finite f32 numbers');
+      if (!(Math.hypot(poses[o + 3], poses[o + 4], poses[o + 5], poses[o + 6]) > 1e-12)) throw new RangeError('writeTargets: a rotation quaternion is not zero');
     }
     const r = this.records;
-    fresh.forEach((pose, k) => {
+    for (let k = 0; k < n; k++) {
+      const p = 7 * k;
       const o = (first + k) * TARGET_FLOATS;
+      const norm = Math.hypot(poses[p + 3], poses[p + 4], poses[p + 5], poses[p + 6]);
       const jump = teleport || (r[o + TG_PREV_POS + 3] & TARGET_VALID) === 0;
       if (jump) {
-        r.set(pose.slice(0, 3), o + TG_PREV_POS);
-        r.set(pose.slice(3), o + TG_PREV_ROT);
+        for (let i = 0; i < 3; i++) r[o + TG_PREV_POS + i] = poses[p + i];
+        for (let i = 0; i < 4; i++) r[o + TG_PREV_ROT + i] = poses[p + 3 + i] / norm;
       } else {
-        r.copyWithin(o + TG_PREV_POS, o + TG_POS, o + TG_POS + 3);
-        r.copyWithin(o + TG_PREV_ROT, o + TG_ROT, o + TG_ROT + 4);
+        for (let i = 0; i < 3; i++) r[o + TG_PREV_POS + i] = r[o + TG_POS + i];
+        for (let i = 0; i < 4; i++) r[o + TG_PREV_ROT + i] = r[o + TG_ROT + i];
       }
       r[o + TG_PREV_POS + 3] = TARGET_VALID | (jump ? TARGET_TELEPORT : 0);
-      r.set(pose.slice(0, 3), o + TG_POS);
-      r.set(pose.slice(3), o + TG_ROT);
-    });
+      for (let i = 0; i < 3; i++) r[o + TG_POS + i] = poses[p + i];
+      for (let i = 0; i < 4; i++) r[o + TG_ROT + i] = poses[p + 3 + i] / norm;
+    }
     this.device.queue.writeBuffer(this.storage.targetBuffer!, first * TARGET_FLOATS * 4, r, first * TARGET_FLOATS, n * TARGET_FLOATS);
   }
 
