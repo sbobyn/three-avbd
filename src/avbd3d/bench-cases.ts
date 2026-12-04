@@ -4,6 +4,7 @@
 // fixed lead-in, so every machine times the same stretch of the simulation.
 
 import { compare } from '../avbd2d/gpu/timing.ts';
+import { DISPATCH_STAGES, dispatchCounter, type DispatchStage } from './dispatch-count.ts';
 import { boxColumns, boxPile, brickGables, brickRing, chainMail, jointedDrop, wallSmash } from './bench-scenes.ts';
 import { B_POS, B_VEL, BODY_FLOATS } from './gpu/layout.ts';
 import { GpuSolver3D, PHASES, type StepProfile } from './gpu/solver.ts';
@@ -121,6 +122,19 @@ export interface BenchResult {
   gpuBytes: number;
   /** The paper's time for the scene this stands in for (display text). */
   paper?: string;
+  /**
+   * What one step after the timing window encoded (opt-in: measureCase's `dispatches` option,
+   * `pnpm bench3d:gpu --dispatches`; src/avbd3d/dispatch-count.ts). Absent otherwise.
+   */
+  dispatches?: {
+    total: number;
+    indirect: number;
+    /** Dispatches that launched no workgroup (an empty colour, no pairs). */
+    empty: number;
+    passes: number;
+    encoders: number;
+    byStage: Partial<Record<DispatchStage, number>>;
+  };
   error?: string;
 }
 
@@ -159,7 +173,7 @@ function unstable(records: Float32Array[], bound: number): string | null {
 const yieldToEventLoop = () => new Promise((r) => setTimeout(r, 0));
 
 /** Build a case, run its lead-in, then time it: wall time per step and GPU time per phase. */
-export async function measureCase(device: GPUDevice, c: BenchCase, log: (text: string) => void = () => {}): Promise<BenchResult> {
+export async function measureCase(device: GPUDevice, c: BenchCase, log: (text: string) => void = () => {}, options: { dispatches?: boolean } = {}): Promise<BenchResult> {
   log(`${c.name}: building…`);
   await yieldToEventLoop();
   const t0 = performance.now();
@@ -228,6 +242,21 @@ export async function measureCase(device: GPUDevice, c: BenchCase, log: (text: s
     }
     const median = (key: keyof StepProfile) => profiles.map((p) => p[key]).sort((a, b) => a - b)[profiles.length >> 1];
     if (profiles.length) result.gpu = Object.fromEntries(['total', ...PHASES].map((k) => [k, median(k as keyof StepProfile)])) as StepProfile;
+    if (options.dispatches) {
+      // One more step, counted (it advances the scene one step past the profiled ones)
+      const counter = dispatchCounter(device);
+      try {
+        counter.arm();
+        solver.step();
+        const d = await counter.collect();
+        result.dispatches = {
+          total: d.dispatches, indirect: d.indirect, empty: d.empty, passes: d.computePasses, encoders: d.encoders,
+          byStage: Object.fromEntries(DISPATCH_STAGES.filter((s) => d.byStage[s].dispatches > 0).map((s) => [s, d.byStage[s].dispatches])),
+        };
+      } finally {
+        counter.restore();
+      }
+    }
     const counters = await solver.readCounters();
     Object.assign(result, { contacts: counters.contacts, colors: counters.colors, clashes: counters.clashes, overflow: counters.overflow });
     if (particles) result.particleContacts = (await solver.readContactList()).filter((k) => k.a >= solver.particleBase).length;

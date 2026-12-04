@@ -33,7 +33,7 @@ import { AnalyticField, type Field } from '../avbd3d/ref/sdf/shapes.ts';
 import { snapshotSdfField } from '../avbd3d/gpu/sdf-snapshot.ts';
 import type { CollisionParams } from '../avbd3d/ref/sdf/manifold.ts';
 import { packMatrices, packPoses } from './target-poses.ts';
-import { Attachment, DistanceConstraints, ParticleSet, Target, TargetGroup, type AttachOptions, type DistanceEnd, type DistanceOptions, type ParticleOptions, type PlacedEnd, type TargetPose } from './particles.ts';
+import { Attachment, DistanceConstraints, ParticleSet, Target, TargetGroup, type AttachmentInfluence, type AttachOptions, type DistanceEnd, type DistanceOptions, type ParticleOptions, type PlacedEnd, type Skin, type TargetPose } from './particles.ts';
 
 export type Vec3 = [number, number, number];
 /** A unit quaternion, x y z w (as THREE.Quaternion's toArray). */
@@ -616,6 +616,19 @@ function targetPose(pose: TargetPose, what: string): { position: Vec3; rotation:
   }
   if (!patch.position) throw new TypeError(`${what}: a pose has a position`);
   return { position: patch.position as Vec3, rotation: (patch.rotation as Quat | undefined) ?? [0, 0, 0, 1] };
+}
+
+/** Whether `attach`'s `to` is a skin (an object with `targets`, not a Target, Body or point). */
+const isSkin = (to: unknown): to is Skin => to !== null && typeof to === 'object' && !Array.isArray(to) && !(to instanceof Target) && !(to instanceof Body) && 'targets' in (to as object);
+
+/** A skinned point: Σ wᵢ Tᵢ(localᵢ) at the targets' poses (`stepped`: as their records hold them when the next step starts). */
+function skinPoint(targets: readonly Target[], influences: readonly AttachmentInfluence[]): Vec3 {
+  const out: Vec3 = [0, 0, 0];
+  for (const i of influences) {
+    const p = transformPoint(targets[i.target].stepped, i.local);
+    for (let c = 0; c < 3; c++) out[c] += i.weight * p[c];
+  }
+  return out;
 }
 
 /** A pose applied to a point in its frame. */
@@ -2078,10 +2091,20 @@ export class World {
    * lies exactly on the target's pose applied to `local` at the end of every step, with no lag; a
    * teleport puts it there at rest. Removing the attachment gives it back its mass, from rest. A
    * particle has at most one pin.
+   *
+   * Since D2-3 (2026-12-03, SKELETON_COUPLING_DESIGN §5.2-5.3): `to` may be a `Skin`, and each
+   * particle then follows the linear blend Σ wᵢ Tᵢ(localᵢ) of up to four targets (interpolated
+   * across the frame's steps before blending): a skinned pin (`'pin'`, exactly on the blend at the
+   * end of every step), or a world anchor at the blend, hard or ramped to a stiffness (a soft
+   * follow). `local` with a skin is each particle's point in each influence's frame, flat: 3
+   * numbers per influence slot (4 slots with `bones`, else one per target), default where the
+   * particle is now in each frame (so the blend starts on it). Removing any of its targets, its
+   * group or its set removes it.
    */
-  attach(set: ParticleSet, index: number | ArrayLike<number>, to: Target | Body | Vec3, options: AttachOptions = {}): Attachment {
+  attach(set: ParticleSet, index: number | ArrayLike<number>, to: Target | Body | Vec3 | Skin, options: AttachOptions = {}): Attachment {
     const what = 'attach';
     this.assertLive(what);
+    if (isSkin(to)) return this.attachSkin(set, index, to, options);
     const many = typeof index !== 'number';
     if (many && (index == null || typeof (index as ArrayLike<number>).length !== 'number' || (index as ArrayLike<number>).length < 1)) throw new TypeError(`${what}: index is a particle or a list of at least one`);
     const indices = many ? Array.from(index as ArrayLike<number>) : [index as number];
@@ -2141,6 +2164,70 @@ export class World {
     return attachment;
   }
 
+  /** attach to a Skin (D2-3): checked whole before anything changes. */
+  private attachSkin(set: ParticleSet, index: number | ArrayLike<number>, skin: Skin, options: AttachOptions): Attachment {
+    const what = 'attach';
+    const many = typeof index !== 'number';
+    if (many && (index == null || typeof (index as ArrayLike<number>).length !== 'number' || (index as ArrayLike<number>).length < 1)) throw new TypeError(`${what}: index is a particle or a list of at least one`);
+    const indices = many ? Array.from(index as ArrayLike<number>) : [index as number];
+    for (const i of indices) this.checkParticle(set, i, what);
+    if (new Set(indices).size !== indices.length) throw new RangeError(`${what}: a particle is listed twice`);
+    const pin = options.stiffness === 'pin';
+    const stiffness = pin ? 'pin' : constraintStiffness(options.stiffness ?? 'hard', what, true);
+    if (pin) for (const i of indices) if (set.pinHeld[i]) throw new Error(`${what}: particle ${i} is already held by a pin`);
+    // The targets: a live group of this World, or a list of live targets of it
+    const group = skin.targets instanceof TargetGroup ? skin.targets : null;
+    if (group && (group.world !== this || !group.alive)) throw new Error(`${what}: a skin's target group must be a live group of this World`);
+    const targets: readonly Target[] = group ? group.members : Array.isArray(skin.targets) ? skin.targets : [];
+    if (!targets.length) throw new TypeError(`${what}: a skin's targets are a TargetGroup or a list of at least one Target`);
+    for (const t of targets) if (!(t instanceof Target) || t.world !== this || !t.alive) throw new Error(`${what}: a skin's targets must be live targets of this World`);
+    // Influence slots per particle: 4 with bones (Three.js skinIndex/skinWeight), else one per target, shared
+    const bones = skin.bones;
+    const slots = bones === undefined ? targets.length : 4;
+    if (bones === undefined && targets.length > 4) throw new RangeError(`${what}: a skin without bones has 1 to 4 targets (each particle's influences); with more, give bones (4 per particle)`);
+    const weights = skin.weights;
+    const n = bones === undefined ? 1 : indices.length;
+    if (weights == null || typeof weights.length !== 'number' || weights.length !== slots * n) throw new TypeError(`${what}: a skin's weights are ${bones === undefined ? 'one per target' : '4 per particle'} (${slots * n})`);
+    if (bones !== undefined && (bones == null || typeof bones.length !== 'number' || bones.length !== 4 * indices.length)) throw new TypeError(`${what}: a skin's bones are 4 indices into its targets per particle (${4 * indices.length})`);
+    const given = options.local === undefined ? null : particleVectors(options.local as ArrayLike<number>, -1, `${what}: local (with a skin, x, y, z per influence slot, flat)`);
+    if (given && given.length !== 3 * slots * indices.length) throw new TypeError(`${what}: local with a skin is x, y, z per influence slot, ${slots} slots per particle, flat (${3 * slots * indices.length} numbers)`);
+    const influences: AttachmentInfluence[][] = indices.map((i, k) => {
+      const w = bones === undefined ? 0 : k;
+      let sum = 0;
+      const picked: { target: number; weight: number; slot: number }[] = [];
+      for (let s = 0; s < slots; s++) {
+        const weight = weights[w * slots + s];
+        if (!(typeof weight === 'number' && weight >= 0 && Number.isFinite(Math.fround(weight)))) throw new RangeError(`${what}: particle ${i}'s skin weights are finite numbers at least 0`);
+        if (weight === 0) continue;
+        const bone = bones === undefined ? s : bones[4 * k + s];
+        if (!(Number.isInteger(bone) && bone >= 0 && bone < targets.length)) throw new RangeError(`${what}: particle ${i}'s bone ${bone} is not an index into the skin's ${targets.length} targets`);
+        picked.push({ target: bone, weight, slot: s });
+        sum += weight;
+      }
+      if (!(sum > 0)) throw new RangeError(`${what}: particle ${i}'s skin weights sum to 0`);
+      // Its point in each frame: given, or where it is now in that frame (as the target's record holds it when the next step starts)
+      const p = given ? null : this.endPosition({ set, index: i });
+      return picked.map(({ target, weight, slot }) => {
+        let local: Vec3;
+        if (given) local = [given[3 * (k * slots + slot)], given[3 * (k * slots + slot) + 1], given[3 * (k * slots + slot) + 2]];
+        else {
+          const { position: x, rotation: q } = targets[target].stepped;
+          local = rotate([-q[0], -q[1], -q[2], q[3]], [p![0] - x[0], p![1] - x[1], p![2] - x[2]]);
+        }
+        return { target, weight: weight / sum, local };
+      });
+    });
+    const locals = influences.map((inf) => skinPoint(targets, inf));
+    const attachment = new Attachment(this, set, indices, null, locals, stiffness, { targets, influences });
+    for (const t of attachment.held) t.attachments.add(attachment);
+    if (pin) {
+      for (const i of indices) this.holdPin(set, i, true);
+      this.pins++;
+    }
+    this.pendingAttachments.push(attachment);
+    return attachment;
+  }
+
   /** The mass particle `i` of `set` has on the GPU: 0 while pinned by the set or held by a pin attachment. */
   private particleMass(set: ParticleSet, i: number): number {
     return set.pinned[i] || set.pinHeld[i] ? 0 : set.masses[i];
@@ -2157,7 +2244,7 @@ export class World {
     this.assertLive('Attachment.remove');
     attachment.markRemoved();
     this.pendingAttachments = this.pendingAttachments.filter((a) => a !== attachment);
-    if (attachment.to instanceof Target) attachment.to.attachments.delete(attachment);
+    for (const t of attachment.held) t.attachments.delete(attachment);
     const placed = this.attachments.delete(attachment);
     if (attachment.stiffness === 'pin') {
       this.pins--;
@@ -2398,8 +2485,8 @@ export class World {
       const joints = pending.filter((a) => a.stiffness !== 'pin');
       const specs = joints.flatMap((a) => a.indices.map((i, k) => {
         const to = a.to;
-        // A target's anchor starts where its record is as the step starts (the pass moves it from then on)
-        const rA = to instanceof Target ? transformPoint(to.stepped, a.locals[k]) : a.locals[k];
+        // A target's anchor starts where its record is as the step starts (the pass moves it from then on); a skin's at its blend there
+        const rA = a.skin ? skinPoint(a.skin.targets, a.skin.influences[k]) : to instanceof Target ? transformPoint(to.stepped, a.locals[k]) : a.locals[k];
         return { a: to instanceof Body ? to.index : -1, b: slot(a.set, i), rA, stiffness: stiffnessValue(a.stiffness as number | 'hard') };
       }));
       const slots = specs.length ? this.solver.appendParticleJoints(specs) : [];
@@ -2407,19 +2494,27 @@ export class World {
       for (const a of joints) {
         a.slots = slots.slice(n, (n += a.count));
         this.attachments.add(a);
-        if (a.to instanceof Target) a.slots.forEach((s, k) => this.solver.linkTarget((a.to as Target).index, { joint: s }, { position: a.locals[k] }));
+        if (a.skin) a.slots.forEach((s, k) => this.solver.linkSkin({ joint: s }, this.skinInfluences(a, k)));
+        else if (a.to instanceof Target) a.slots.forEach((s, k) => this.solver.linkTarget((a.to as Target).index, { joint: s }, { position: a.locals[k] }));
       }
       // Pins: mass 0, then the link that moves them
       for (const a of pending) {
         if (a.stiffness !== 'pin') continue;
         a.indices.forEach((i, k) => {
           this.solver.setParticleMass(a.set.offset + i, 0);
-          this.solver.linkTarget((a.to as Target).index, { particle: a.set.offset + i }, { position: a.locals[k] });
+          if (a.skin) this.solver.linkSkin({ particle: a.set.offset + i }, this.skinInfluences(a, k));
+          else this.solver.linkTarget((a.to as Target).index, { particle: a.set.offset + i }, { position: a.locals[k] });
         });
         a.linked = true;
         this.attachments.add(a);
       }
     }
+  }
+
+  /** A skinned attachment's particle k's influences as the solver takes them (target records). */
+  private skinInfluences(a: Attachment, k: number): { target: number; weight: number; position: Vec3 }[] {
+    const skin = a.skin!;
+    return skin.influences[k].map((i) => ({ target: skin.targets[i.target].index, weight: i.weight, position: i.local }));
   }
 
   /** The particle region's records into the particle snapshot. */
