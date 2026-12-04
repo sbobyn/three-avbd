@@ -2538,6 +2538,31 @@ Do not pair a raw-buffer consumer with a different library artifact without comp
   solver anyway lets go of the joints it did not place rather than leaving them to throw again at
   every later flush) and says once per world, with `console.warn`, when `yieldForce` is not below
   `breakForce`: the joint breaks before it can yield, so it never bends.
+- Thresholds as torques (opt-in, STE-3338, 2026-12-04; source `main` at `878ff6b` plus the
+  `ste-3338-torque-thresholds` branch): `breakTorque` and `yieldTorque` (N·m, at least 0) on
+  `addJoint`. `breakForce` and `yieldForce` are |λ_ang|, the torque over the joint's torque arm
+  L = |size_a + size_b|², so one number is a 25 times bigger torque on bodies 5 times bigger;
+  these are divided by L as the solver writes it (f32, `J_LAM_ANG + 3`) when the joint is placed, so
+  the joint breaks or yields when its angle lock carries that torque, whatever the bodies' size.
+  - `breakTorque`: fixed joints, hinges (off-axis and limit rows) and ball joints with `swingTwist`
+    (limit rows). Not with `breakForce` (the same word), nor `breakOnPull` (the record holds one
+    threshold; a pull needs newtons, a second word, so a shader change), nor a plain ball joint
+    (no angle lock, no torque).
+  - `yieldTorque`: fixed joints, not with `yieldForce` nor with a `breakForce` (mixed units: give
+    `breakTorque`); `breakBend` takes it as it takes `yieldForce`; the yield-above-break warning
+    compares like with like.
+  - `joint.breakTorque`, `joint.yieldTorque` (Infinity: not set). `joint.force.angular` stays |λ_ang|;
+    times the arm it is the torque. In the solver: `JointSpec.breakTorque` / `yieldTorque`,
+    `HingeSpec.breakTorque`, `SwingTwistSpec.breakTorque`, checked by `checkTorqueThresholds`.
+  - No shader change, no new word: the same threshold words, written differently. A World without
+    them writes what it did (the fake-device fingerprints pass unedited).
+  - Chosen over a readable `Joint.torqueArm`: the arm is a solver scaling (a squared size sum, m²),
+    not a lever arm; a threshold in N·m is what a caller has, and the conversion stays where the
+    arm is written.
+  - Measured (Dawn, M4 Max; `tests-gpu/break-torque.gpu.test.ts`): 0.2 m and 1 m cubes (arms 25 times
+    apart, both 1 kg) with breakTorque 2 N·m break at an applied torque of 2.02 and 2.00 N·m (bound
+    3 %); with the same breakForce, at 2.02 and 49.8 N·m (24.6 times); yieldTorque 2 N·m first
+    bends them at 2.02 and 2.04 N·m.
 
 #### Hinges, limits and velocity and position motors (STE-3336/3337/3338, current source, 2026-12-03; position motors 2026-12-04)
 
