@@ -1,0 +1,38 @@
+{
+  "what": "STE-3653 D3-5 aerodynamic triangles: GPU parity, a flag in gusty wind, and the flag field's step cost",
+  "date": "2026-12-04",
+  "machine": "M4 Max, Node, Dawn (apple · metal-3); nothing here is for the M1 or the GTX 1080",
+  "source": "branch ste-3653-aero from main 5ae4d68",
+  "near_origin": "every scene within 40 m of the origin (STE-3701 covers f32 far from it)",
+  "parity": {
+    "test": "tests-gpu/aero.gpu.test.ts",
+    "scene": "8 x 8 corner-hung sheet, hard edges, an Aero on every triangle, gust 0, seeded single steps at frames 0, 3, 15, 45",
+    "bound_m": { "one_step": 1e-6, "two_steps": 2e-6 },
+    "worst_two_step_pose_m": { "wind 0,4,1": 6.22e-7, "wind 3,-6,0": 4.99e-7 }
+  },
+  "flag": {
+    "test": "tests-gpu/aero.gpu.test.ts",
+    "scene": "1.2 x 0.8 m flag (25 x 17), density 0.15 kg/m^2, bending 1e-4 N m, top and bottom of the hoist pinned, wind [12, 0, 1.5] m/s, gust 0.4, 120 Hz, 20 iterations, 10 s",
+    "with_strainLimit_0.02": { "largest_edge_strain": 0.0212, "bound": 0.03, "centroid_downwind_min_from_2s_m": 0.58, "bound_m": 0.5 },
+    "without_strain_limit": { "largest_edge_strain": 0.0261 },
+    "still_air_control": { "centroid_from_hoist_at_10s_m": 0.38, "bound_m": 0.45, "note": "tilted 0.05 rad about x; untilted it stayed in its plane at 0.60 m" }
+  },
+  "field": {
+    "test": "tests-gpu/flag-field.gpu.test.ts",
+    "scene": "examples/flag-field-scene.ts: 16 x 11 flags (0.9 x 0.6 m), whole hoist pinned, density 0.15, stretch 2e4, bending 1e-4, strainLimit 0.02, aero, wind heading 0.15 rad, gust 0.4, 120 Hz, 10 iterations",
+    "runs": [
+      { "flags": 16, "particles": 2816, "aero_triangles": 4800, "wind_m_s": 9, "seconds": 10, "finite": true, "overflow": 0, "largest_edge_strain": 0.0151, "ms_per_step": 2.91 },
+      { "flags": 16, "particles": 2816, "aero_triangles": 4800, "wind_m_s": 20, "seconds": 5, "finite": true, "overflow": 0, "largest_edge_strain": 0.0211, "ms_per_step": 2.79 },
+      { "flags": 1024, "particles": 180224, "aero_triangles": 307200, "wind_m_s": 9, "seconds": 2, "finite": true, "overflow": 0, "largest_edge_strain": 0.0265, "ms_per_step": 33.63 }
+    ],
+    "strain_bound": 0.03,
+    "ms_per_step_note": "wall clock over the last 120 steps with a wait for the GPU every 10; no other GPU work seen. An earlier run of the same test under another worker's GPU suite read 216 ms a step at 1,024 flags."
+  },
+  "cost_by_feature_ms_per_step": {
+    "script": "scratch script (not committed): the field's geometry and cloth options with features removed, 60 warm steps then 60 timed, 10 iterations, wind 9 m/s; GPU quiet",
+    "16": { "full": 3.23, "no aero": 3.22, "aero, no bending": 2.14, "aero, no strain limit": 3.23, "stretch only": 1.79 },
+    "256": { "full": 7.61, "no aero": 5.92, "aero, no bending": 4.17, "aero, no strain limit": 7.69, "stretch only": 2.81 },
+    "1024": { "full": 32.53, "no aero": 26.13, "aero, no bending": 19.48, "aero, no strain limit": 32.63, "stretch only": 12.79 },
+    "colouring_rounds_after_60_steps": { "with bending or aero": 28, "stretch only": 12, "note": "GpuSolver3D.colorRounds: raised to 32 on append, lowered by adapt" }
+  }
+}

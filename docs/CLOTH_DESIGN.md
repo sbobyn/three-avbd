@@ -1037,6 +1037,77 @@ measuring, with its revisions):
 Not done: rest curvature, damping (D3-6), aero (D3-5), the scene spec (D3-8), and switching
 `addCloth`'s default from cross springs to bending.
 
+## D3-5 progress note (2026-12-04, STE-3653)
+
+D3-5 is built: aerodynamic triangles `T_AERO` in the World's wind, opt-in and compiled only into
+solvers that hold one. Source: `Aero`, `aeroForce` and `aeroWindAt` in `src/avbd3d/ref/aero.ts` (CPU
+reference), `src/avbd3d/gpu/wgsl-aero.ts` (particle and topology variants), `T_AERO` and `J_AERO_*` in
+`src/avbd3d/gpu/layout.ts`, `GpuSolver3D.appendAeros`, `world.wind`, `world.addAero` and
+`addCloth({ aero })`; the demo `examples/flag-field` (scene in `flag-field-scene.ts`); usage:
+[API.md](API.md) "Aerodynamics"; measurements: [FINDINGS](FINDINGS.md) and
+`docs/measurements/cloth-aero-2026-12-04.json`. With no aero element a World or solver compiles
+byte-identical modules and makes, writes and dispatches what `main` did: a cloth World without `aero`
+(absent or `false`) matches the fake-device log pinned on `967ed50` (`tests/aero.test.ts`); the pinned
+fingerprints, hashes and fixtures are unedited and `oracle3d` is unchanged. One existing assertion was
+edited: `tests/cloth.test.ts`' refusal of `aero` as "not available yet (D3-5)" now checks the option's
+validation instead. Departures and choices:
+
+1. **Aero implies the bending variants.** A triangle needs the four-endpoint topology of D3-3, which
+   ships inside the bending rewrite; an aero solver compiles it (its bending rows act only on `T_BEND`
+   records) and the aero rewrites on top. So aero is refused where bending is (sleep, islands, fixed
+   storage, a custom solve module), and `bendingCode` reads true on an aero-only solver.
+2. **An external force, not a constraint.** No λ, no penalty, no warm start or dual; the element adds
+   `−F/3` to each vertex's gradient and `∂F/∂u / (9 dt)` to its Hessian. §5.5 proposed
+   `(c/dt) A |n·u| n nᵀ / 3`; the block used is the exact derivative through the mean velocity, with the
+   skin-friction term too: `2k|n·u| n nᵀ + 0.06k (|u_t| P + u_t u_tᵀ/|u_t|)`, positive semidefinite.
+   The normal's and the area's dependence on the positions is left out of the Hessian (the force uses
+   the current ones).
+3. **The wind gains a z component.** The World's wind is three-dimensional; the solver kept only a
+   speed and an angle in x–y, so `GpuParams3D.windZ` (default 0) fills the third lane of `params.wind`,
+   which was written 0 before. Default params write the same bytes.
+4. **Gusts take their frame from `up`,** not z: the sail's `windAccel` assumes z up; the aero variant
+   uses `params.up` (y in a World), so gusts lift along up and travel downwind.
+5. **No lift.** A flat plate's lift (the `lift` key of §5.1's `aero`) is not built; `lift` other than 0
+   throws.
+6. **A no-collide entry per element's first edge.** `appendConstraints` records the first two
+   particles of every joint as a non-colliding pair; for a triangle that edge is a cloth edge, already
+   excluded by its distance element. Harmless, not removed.
+7. **Parity at gust 0 only.** The gusts' phases follow the GPU's step count; a seeded solver does not
+   share the reference's clock, so §8.2 parity runs in steady wind (two winds, four frames each); gusts
+   are checked on the CPU (mean and bound) and in the flag runs.
+
+**Acceptance** (M4 Max only, near the origin; `pnpm check`; bounds in each test's header, stated
+before measuring, with their revisions):
+
+| Case | Bound | Measured |
+|---|---|---|
+| §8.3 aero: flat triangle, normal wind | `½ρC_d A u²` within 1e-4 | held at 0.5, 3, 12 m/s, both sides |
+| §8.3 aero: parallel wind | skin friction only | nothing along the normal (1e-12); friction within 1e-4 |
+| §8.3 rigid motion, no wind | zero within 1e-9 | held at eight placements; force turns with triangle and wind |
+| ∂F/∂u against central differences | 1e-6 relative, PSD | held (plus the difference's own error k·h where n·u = 0, revised after the first run) |
+| §8.2 parity (8 × 8 sheet, hard edges, gust 0) | 1e-6 m a step, 2e-6 over two | 6.2e-7 and 5.0e-7 m over two steps |
+| Flag in gusty wind (12 m/s, gust 0.4, 120 Hz, 20 iterations, 10 s) | finite; no overflow; strain ≤ 3% with `strainLimit` 0.02; centroid ≥ 0.5 m downwind | finite, no overflow, 2.12% (2.61% without the limit), 0.58 m |
+| Still-air control (same flag, tilted 0.05 rad) | centroid under 0.45 m at 10 s | 0.38 m (untilted it stayed in its plane at 0.60 m: nothing folds a sheet in the plane of gravity) |
+| Flag field (16 flags, 9 m/s, 10 s; 20 m/s, 5 s; 1,024 flags, 2 s; 120 Hz, 10 iterations) | finite; no overflow; strain ≤ 3% | finite, no overflow; 1.51%, 2.11%, 2.65% |
+| Cost on the flag field (not a gate) | — | aero 1.0×, 1.29×, 1.24× the same flags without it at 16, 256, 1,024 flags; 2.9 and 33.6 ms a step at 16 and 1,024 flags |
+
+The flag field's own "blown downwind" bound (mean centroid ≥ 0.36 m along the wind) held at 0.479 m
+but is weak: a flag pinned along its whole hoist is stiff in its plane and keeps its centroid with or
+without wind unless it folds, so the wind's effect is shown by the still-air control above, not by the
+field. The page has not been seen in a browser; its scene runs headless in
+`tests-gpu/flag-field.gpu.test.ts`.
+
+**With self-collision (D3-7), merged after this note was first written:** supported. Both variants
+compile together (`tests/aero.test.ts`). Two self-colliding flags hoisted 55 mm apart across a
+crosswind (10 m/s, 3 m/s across, gusts 40%), the near one at three times the drag, at 120 Hz and 20
+iterations for 10 s: finite, no overflow, every pair that neither an edge nor a hinge joins at least
+42.7 mm apart (r 25 mm; bound r − margin − 1 mm, 14 mm) and strain 2.16% (bound 3%); without
+`selfCollision` the same flags pass through each other (1.1 mm). A single flag in the same wind never
+came near itself (79 mm), so it was not used as the case.
+
+Not done: lift, the flag-pole page's wind (it keeps its distance
+constraints), the scene spec (D3-8), and measurements on the M1 or the GTX 1080.
+
 ## D3-7 progress note (2026-12-04, STE-3653)
 
 D3-7 is built: particle self-collision C1, opt-in per cloth (`addCloth({ selfCollision: true })`),
@@ -1096,3 +1167,168 @@ Iterations: 10 suffice for every case here; the fold needs the smaller step. Not
 vertex–triangle and edge–edge contacts (C2, D8), continuous detection (C3), a dynamic–dynamic
 speculative distance, self-collision with sleep or islands, and demo 4 as a page and headless test
 (D3-11). The pile's ≥ r after settling (demo 4) is not met at 32 and 64 sheets in 10 s.
+
+## D3-6 progress note (2026-12-04, STE-3653)
+
+D3-6 is built: opt-in stiffness-proportional (Rayleigh) damping β on distance elements and bending
+elements, compiled only into a solver that holds a damped element. Source: `DistanceConstraint.damping`
+(`src/avbd3d/ref/forces.ts`) and `QuadraticBending.damping` (`src/avbd3d/ref/bending.ts`), the CPU
+reference; `src/avbd3d/gpu/wgsl-damping.ts` (a particle-primal rewrite after the strain limit's and
+bending's); `J_DIST_DAMPING` and `J_BEND_DAMPING` (`restStart.z` of each record) in
+`src/avbd3d/gpu/layout.ts`; `GpuSolver3D.enableDamping` and the `damping` of `appendDistances` and
+`appendBends` specs; `damping` on `addDistanceConstraints`, `addBending` and `addCloth`. Usage:
+[API.md](API.md) "Rayleigh damping"; measurements: [FINDINGS](FINDINGS.md) and
+`docs/measurements/cloth-damping-2026-12-04.json` (`scripts/cloth-damping.ts`). A World or solver
+without a damped element compiles byte-identical modules and writes what `main` did: `{}` and
+`{ damping: 0 }` give the cloth fake-device log pinned on `967ed50` (`tests/rayleigh-damping.test.ts`);
+the reference is bit-identical at β 0, on hard rows and in VBD mode; pinned fingerprints, hashes and
+fixtures are unedited and `oracle3d` is unchanged. One existing assertion was edited:
+`tests/cloth.test.ts`' refusal of `damping: 1` as "not available yet (D3-6)" became a refusal of
+`damping: -1` by the option's validation. Every scene is near the origin. Departures and choices:
+
+1. **β in seconds on the material stiffness.** §1.4's `k_d` is β: the row adds `(β/dt) k` to its
+   Hessian and `(β/dt) k (∂C·Δx)` to its gradient, `Δx = x − x⁻`. k is the element's stiffness, not
+   its ramping penalty, so the damping coefficient is a material's from the first step. A mode of
+   angular frequency ω gains about βω/2 in damping ratio (backward Euler's exact value is in
+   `tests/rayleigh-damping-ref.test.ts`).
+2. **Bending too.** §1.4 gave the edge's rows; a bending element's are `(β/dt) k c K_i² I` and
+   `(β/dt) k c K_i Σ K_l Δx_l` (its energy is quadratic, so these are exact).
+3. **The damping force joins the distance row's geometric stiffness.** Written first as §1.4 has it,
+   a damped stiff edge made the garment drape worse (33% peak strain at 20 iterations with β 1 ms
+   against 5.1% undamped) and diverged at 240 Hz with β 10 ms (kinetic energy 53, 200 and 470 J/kg
+   at 2, 4 and 6 s). The damping force `(β/dt) k (n·(Δx_a − Δx_b))` is large on a stiff edge and turns
+   with n, and the Hessian held nothing of that turn. Its magnitude now adds to the geometric term's
+   `|f| + f_limit` (CPU and GPU); after it the same runs read 6.3% and a stable 2.3%. Bending needs
+   nothing (constant K).
+4. **Refusals.** Not on a hard distance (it already holds its length; `addCloth` gives hard stretch
+   edges none); not on a rigid-body end (the rows are in the particle primal only; world points do
+   not move); not with a custom solve module. VBD mode ignores it. β must be finite and ≥ 0.
+5. **Record word.** `restStart.z` of the distance and bending records (unused by both); written only
+   when β > 0, so default records are byte-identical. Under the position-precision variant the
+   damping reads the high words of x and x⁻.
+
+**Acceptance** (M4 Max only, near the origin; `pnpm check`; bounds in each test's header, stated
+before measuring, with their revisions):
+
+| Case | Bound | Measured |
+|---|---|---|
+| Edge stamps (CPU), 20 random pairs | formula 1e-12; Hessian 1e-9 (with the geometric term); gradient against central differences of the dissipation 1e-5 | held |
+| Bending stamps (CPU) | gradient and Hessian against differences of the dissipation | held |
+| Translation over the step | no damping force | held (edges and bending) |
+| Defaults | bit-identical reference at β 0, on hard rows and in VBD; the pinned cloth fake-device log | held |
+| Spring–mass oscillator (CPU; m 0.1, k 10, 60 Hz): added ζ against backward Euler's prediction | 5% | 0.0098, 0.0246, 0.0491 at β 2, 5, 10 ms: equal to three figures |
+| §8.2 parity, damped bending, hard edges | 1e-6 m a step, 2e-6 over two | 3.8e-7 over two steps |
+| §8.2 parity, damped soft edges (2e3 N/m) and bending | 1e-5 a step, 2e-5 over two (revised; header) | 3.3e-7 |
+| §8.3 energy: a sheet released from two corners, 320 iterations, 60 Hz, 3 s, β 0/2/10 ms | no rise over 1e-6 J a step; lower at 3 s the larger β | never rose (largest change −4.2e-5 J); 0.19094, 0.19085, 0.19056 J |
+| First mode of a 6 × 9 sheet (ω 21.3, 240 Hz, 60 iterations): added ζ against backward Euler | 15% each β, increasing | 0.0057, 0.0114, 0.0231 at β 0.5, 1, 2 ms against 0.0053, 0.0106, 0.0212 (7–9% above) |
+
+The energy case was first stated at 20 iterations; it rose 2.1e-2 J there at β 0 (unconverged
+Gauss–Seidel, not damping) and was restated at 320 iterations (test header). Its margins are small
+because a swing is mostly rigid motion, which this damping leaves alone.
+
+**The slow convergence of D3-4 (item 11), answered.** `scripts/cloth-damping.ts` convergence: the
+same 21 × 21 sheet (hard edges, two rows pinned, k 1 and 10 N·m), 20 s, droop against the exact
+linear droop:
+
+| Setting | k 1: reached at 20 s | e-folding | k 10 |
+|---|---|---|---|
+| 20 iterations, 60 Hz | 13.2% | 130 s | 13.5% |
+| 80 iterations | 45.3% | 32 s | 45.5% |
+| 320 iterations | 91.4% | 8 s | 91.4% |
+| 20 iterations, 120 Hz | 25.6% | 65 s | 25.8% |
+| 40 iterations, 60 Hz | 25.6% | 65 s | 25.8% |
+| Penalty ramp off (`betaLin` 1e30, γ 1) | 2.6% | 966 s | −2.8% to +4.4%, erratic |
+| β 10 ms on bending | 8.0% | 212 s | 8.2% |
+| β 100 ms on bending | 1.5% | 1,179 s | 1.5% |
+
+**The limiter is the iteration count, in iterations per simulated second.** The e-folding time is
+inverse to the iterations a second (130, 32, 8 s at 1,200, 4,800, 19,200), the same for k 1 and 10,
+and 120 Hz × 20 equals 60 Hz × 40 to 0.1%: each Gauss–Seidel sweep moves the sheet's long-wavelength
+shape by a fixed small fraction of its remaining error, however settled the kinetic energy reads
+(≤ 1e-7 J/kg in every row). Damping is not the limiter and makes it slower (it stiffens every row by
+β k/dt for the same sweeps). The ramp is not the limiter: switching it off is worse, although that
+row also puts the hard edges at the penalty cap from the first iteration, so it does not isolate the
+bending ramp.
+
+**A garment-like cloth at 60 Hz.** `scripts/cloth-damping.ts` garment: 1 × 1 m at 2.5 cm (41 × 41),
+0.2 kg/m², stretch 2e4 N/m with `strainLimit` 0.02, bending 2e-5 N·m, dropped onto a fixed 0.25 m
+sphere, 6 s; reference 160 iterations at 240 Hz (6 folds, drape coefficient 0.195, peak strain 1.02%):
+
+| Setting | Peak strain (end) | Folds | Drape coefficient |
+|---|---|---|---|
+| 10 iterations, 60 Hz | 29.2% (1.14%) | 16 | 0.239 |
+| 20 iterations, 60 Hz | 5.06% (0.32%) | 9 | 0.200 |
+| 40 iterations, 60 Hz | 3.29% (0.16%) | 10 | 0.202 |
+| 80 iterations, 60 Hz | 2.51% (0.38%) | 11 | 0.175 |
+| 10 iterations, 120 Hz | 4.68% (0.44%) | 10 | 0.151 |
+| 20 iterations, 120 Hz | 3.10% (0.31%) | 11 | 0.191 |
+| 20 iterations, 60 Hz, β 1 ms | 6.32% (0.62%) | 12 | 0.188 |
+| 40 iterations, 60 Hz, β 1 ms | 3.94% (0.18%) | 15 | 0.132 |
+| 20 iterations, 60 Hz, β 10 ms | 8.84% (0.98%) | 13 | 0.239 |
+| 40 iterations, 60 Hz, β 10 ms | 6.29% (0.40%) | 19 | 0.133 |
+| Reference, β 1 ms | 2.03% (0.19%) | 6 | 0.247 |
+| Reference, β 10 ms | 2.29% (0.12%) | 6 | 0.201 |
+
+The settings it needs: **20 iterations at 60 Hz without damping** for a settled shape near the
+reference's (drape coefficient within 0.005, end strain 0.3%), with a peak strain of 5% for a few
+frames as it lands; **40 iterations, or two 120 Hz substeps of 20,** to hold the peak near 3%.
+10 iterations is not enough at 60 Hz (29% peak). Every practical setting makes finer folds than the
+reference (9 to 11 against 6). Damping does not help a garment's look: it adds peak strain and moves
+the drape coefficient by up to 0.06 at practical iterations, and lowers the kinetic energy at 4 to 6
+s only from about 2e-6 to 8e-7 J/kg, which low-iteration Gauss–Seidel already damps. β is for a
+visible stretch or fold vibration (the mode test's sheet), at about β = 2ζ/ω. Wall times (a 60 Hz
+frame: 5.9 ms at 20 iterations and 12.2 at 40 in the first run, 19.7 and 35.1 in the rerun beside
+another agent's GPU work) are not cost claims; nothing here is for the M1 or the GTX 1080.
+
+Not done: damping on rigid-body ends, on hard rows, on aero or contact rows, and in VBD mode; a
+separate β per element group in `addCloth` (one β for stretch, cross springs and bending); the M1 and
+GTX 1080.
+
+## D3-10 progress note: garment crowd (2026-12-04, STE-3653)
+
+§7 row 3 is built as a new page beside the cape crowd: `examples/garment-crowd` (scene in
+`garment-crowd-scene.ts`), registered in the gallery catalog and the vite inputs; its World setup runs
+headless in `tests-gpu/garment-crowd.gpu.test.ts`, with the slider, sizing and skirt placement in
+`tests/garment-crowd.test.ts`; measurements: `scripts/garment-crowd.ts`,
+`docs/measurements/garment-crowd-2026-12-04.json`. Public API only; no library change. The page has
+not been seen in a browser (no browser automation here): it is checked by typecheck, build and the
+headless scene test.
+
+1. **Beside, not instead.** The cape crowd stays: at 256 and 640 figures the garments take 1.32× and
+   1.20× its capes' step time (below), and it goes to 4,096 figures; the garment crowd shows the cloth path
+   (`addCloth`, bending, strain limit) at §7's 16 to 640.
+2. **The cape crowd's figures, one cloth.** Skeletons, gaits, proxies, rings, props and the random seed
+   are the cape crowd's (imported; its scene is unchanged). Every garment is one `addCloth` on one
+   geometry of separate pieces (the flag field's pattern), 160 particles each like a cape: capes of
+   10 × 16 at 5.5 cm, and on every fourth figure a skirt of 20 × 8 (an open cone from 0.21 m at the
+   waist to 0.33 m at the hem, 0.34 m long). 2 g a particle, radius 2.5 cm, 2e4 N/m, strain limit 2%,
+   bending 1e-4 N·m (in place of the capes' bend springs). Collars and waistbands are pinned with
+   `SkeletonBinding.pin` on the cloth's set (spine and shoulders; hips).
+3. **Compensated positions.** The crowd reaches 22 m from the origin and uses bending, so the World
+   is made with `positionPrecision: 'compensated'` (STE-3701 will make that the default for bending
+   Worlds). Measured: walking it changes little (skirt strain 2.18% against 2.33% in f32); running it
+   holds capes to 4.46% against 7.01%. It costs 2–10% a step.
+4. **The skirt sits below the hands.** First placed at the hips (waist 0.24 m), forearms swinging at
+   hip height went through its upper rings (4.2 cm deep, strain 8%): the figures' arms hang at the
+   hips' width. Lowered below the hips proxy (13 cm under the hips bone) it passes at walking pace.
+
+**Acceptance** (M4 Max; 16 figures, 12 capes and 4 skirts, dt 1/120, 10 iterations; bounds in
+`scripts/garment-crowd.ts`' header, stated before measuring):
+
+| Case | Bound | Measured |
+|---|---|---|
+| Walking, 4 s: largest edge strain (warp, weft, diagonal) | ≤ 3% (D2-8 capes: 12%) | capes 2.42%, skirts 2.18% |
+| Collar and waistband pins against the skin (f64) | ≤ 1e-6 m | 6.6e-7 m |
+| Depth past proxies (D2-8's walking bound) | no centre inside; ≤ 5 mm past resting contact | none inside; 0.8 mm |
+| Finite, contact overflow | none | none |
+| Running, 2 s (D2-8's running depth bound 1 cm) | same bounds | **not met:** capes 4.46%, skirts 3.62%; 4.6 cm deep, 7 samples inside (6 skirt: shins and thighs through the hem; 1 cape: a forearm) |
+| Step time against the cape crowd at the same particle count | within 15% | 1.04×, 1.09× at 16 and 64 figures; **not met** at 256 and 640: 1.32×, 1.20× (8.18 against 6.21 ms; 25.8 against 21.6 ms) |
+
+Where the cost goes: without bending the garments take 2.13, 2.39, 5.43 and 18.0 ms a step at 16, 64,
+256 and 640 figures, less than the capes' 3.11, 3.23, 6.21 and 21.6 (fewer distance elements: three
+edges a quad against six springs); quadratic bending adds 1.1 to 7.8 ms; compensated positions 0.1 to
+2.3 ms. The bound is recorded as missed rather than moved; the running gait would need more
+iterations (15: capes 3.10%, 0.25 cm deep, measured once), which costs more again. The running
+numbers are on the page's caption.
+
+Not done: garments other than capes and skirts; skirts that hold at a run; a cheaper bending path.

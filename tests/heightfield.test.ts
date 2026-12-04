@@ -374,7 +374,7 @@ test('addHeightfield refuses what static meshes refuse, checks its grid changing
   sensing.destroy();
 });
 
-test('other dynamic shapes warn once that they pass through heightfields; a promoted f32 heightfield warns once', async () => {
+test('no dynamic shape warns that it passes through heightfields (WC-8: boxes and hulls collide); a promoted f32 heightfield warns once', async () => {
   const warned: string[] = [];
   const warn = console.warn;
   console.warn = (m: string) => warned.push(m);
@@ -382,23 +382,19 @@ test('other dynamic shapes warn once that they pass through heightfields; a prom
     const world = await World.create({ device: fakeDevice(8).device, maxBodies: 16 });
     world.addSphere({ radius: 0.2, position: [0, 1, 0] });
     world.addHeightfield(field());
-    assert.equal(warned.length, 0, `spheres collide: no warning (${warned.join('; ')})`);
     world.addBox({ size: [0.5, 0.5, 0.5], position: [0, 2, 0] });
     world.addCapsule({ radius: 0.1, halfLength: 0.3, position: [1, 2, 0] });
     world.addBox({ size: [1, 1, 1], position: [5, 0, 0], fixed: true });
-    assert.equal(warned.length, 1, warned.join('\n'));
-    // (Capsules collide with heightfields since WC-8's capsule slice: the box warns)
-    assert.match(warned[0], /addHeightfield: only spheres, capsules and particles collide with heightfields so far; dynamic boxes and hulls pass through/);
-    // (No static mesh: the mesh warning does not stand for heightfields)
-    assert.ok(!warned.some((m) => m.includes('static meshes')));
-    // A box first, then a heightfield: the same warning, once
-    const second = await World.create({ device: fakeDevice(8).device, maxBodies: 16 });
-    warned.length = 0;
+    // (Until the box and hull slice of WC-8 a dynamic box or hull passed through and was warned of once)
+    assert.equal(warned.length, 0, warned.join('\n'));
+    // A box first, then heightfields: no pass-through warning; the f32 promotion once
+    const second = await World.create({ device: fakeDevice(9).device, maxBodies: 16 });
     second.addBox({ size: [0.5, 0.5, 0.5], position: [0, 2, 0] });
+    second.addHull({ points: [0, 0, 0, 0.4, 0, 0, 0, 0.4, 0, 0, 0, 0.4], position: [1, 2, 0] });
     second.addHeightfield(field());
     second.addHeightfield({ ...field(), heights: field().heights.map((h) => 100 * h) });
     second.addHeightfield({ ...field(), heights: field().heights.map((h) => 100 * h) });
-    assert.equal(warned.filter((m) => m.includes('pass through')).length, 1, warned.join('\n'));
+    assert.equal(warned.filter((m) => m.includes('pass through')).length, 0, warned.join('\n'));
     assert.equal(warned.filter((m) => m.includes('stored as f32')).length, 1, warned.join('\n'));
     world.destroy();
     second.destroy();
@@ -407,21 +403,43 @@ test('other dynamic shapes warn once that they pass through heightfields; a prom
   }
 });
 
-test('boxes and hulls (WC-6): a heightfield is not a mesh; their variant compiles only with a static mesh, beside the heightfield one', async () => {
+test('boxes and hulls (WC-8): a heightfield compiles their geometryContacts variant as a mesh does, in either order, with no layout added', async () => {
   const warn = console.warn;
   console.warn = () => {};
+  const layouts = (log: string[]) => log.filter((l) => l.startsWith('layout ') && !l.startsWith('layout undefined ')).length;
+  const geometryModules = (modules: string[]) => modules.filter((code) => code.includes('fn geometryContacts('));
   try {
+    // A dynamic box, then a heightfield: the box and heightfield variant; a later mesh compiles no geometry module
     const f = fakeDevice(8);
     const world = await World.create({ device: f.device, maxBodies: 32 });
     world.addBox({ size: [0.5, 0.5, 0.5], position: [0, 2, 0] });
+    world.step();
+    let before = f.modules.length;
     world.addHeightfield(field());
     world.step();
-    assert.ok(!f.modules.some((code) => code.includes('fn polyContacts(')), 'no box variant without a mesh');
-    const before = f.modules.length;
+    assert.deepEqual(geometryModules(f.modules.slice(before)), [makeGeometryContactsWGSL(false, true, true, false)]);
+    before = f.modules.length;
     world.addStaticMesh(floor(), { position: [0, 5, 0] });
     world.step();
-    assert.deepEqual(f.modules.slice(before).filter((code) => code.includes('C_GEOMETRY_PAIRS')), [makeGeometryContactsWGSL(false, true, true, false)]);
+    assert.deepEqual(geometryModules(f.modules.slice(before)), [], 'a mesh after a heightfield changes nothing');
     world.destroy();
+    // A heightfield, then a dynamic box and a native hull: each remakes geometryContacts only, on the same layout
+    const g = fakeDevice(9);
+    const other = await World.create({ device: g.device, maxBodies: 32 });
+    other.addHeightfield(field());
+    other.step();
+    assert.ok(!g.modules.some((code) => code.includes('fn polyContacts(')), 'no box variant before a box');
+    const layoutsBefore = layouts(g.log);
+    before = g.modules.length;
+    other.addBox({ size: [0.5, 0.5, 0.5], position: [0, 2, 0] });
+    other.step();
+    assert.deepEqual(geometryModules(g.modules.slice(before)), [makeGeometryContactsWGSL(false, true, true, false)]);
+    before = g.modules.length;
+    other.addHull({ points: [0, 0, 0, 0.4, 0, 0, 0, 0.4, 0, 0, 0, 0.4], position: [1, 2, 0] });
+    other.step();
+    assert.deepEqual(geometryModules(g.modules.slice(before)), [makeGeometryContactsWGSL(false, true, true, true)]);
+    assert.equal(layouts(g.log), layoutsBefore, 'no layout added');
+    other.destroy();
   } finally {
     console.warn = warn;
   }
@@ -474,4 +492,18 @@ test('capsules against heightfields change only geometryContacts\' capsule and h
   assert.ok(both.includes('fn capsuleContacts(') && both.includes('fn hfNextInBox('));
   // capsuleContacts admits heightfield records (as geometryContacts does for spheres): both kind checks name it
   assert.equal(both.split('geometry[h].x != MESH_KIND && geometry[h].x != HEIGHTFIELD_KIND').length - 1, 2);
+});
+
+test('boxes and hulls against heightfields change only geometryContacts\' box and hull variants with heightfields', () => {
+  // polyContacts admits heightfield records only with heightfields; the variants without are WC-6's text (pinned through
+  // tests/mesh-variant.test.ts and box-hull-mesh's module fingerprints)
+  for (const capsules of [false, true]) {
+    for (const [boxes, hulls] of [[true, false], [false, true], [true, true]]) {
+      const plain = makeGeometryContactsWGSL(capsules, false, boxes, hulls);
+      const hf = makeGeometryContactsWGSL(capsules, true, boxes, hulls);
+      assert.ok(!plain.includes('HEIGHTFIELD_KIND') && plain.includes('fn polyContacts('));
+      // spheres', capsules' (with capsules) and polyContacts' kind checks name heightfield records
+      assert.equal(hf.split('geometry[h].x != MESH_KIND && geometry[h].x != HEIGHTFIELD_KIND').length - 1, capsules ? 3 : 2);
+    }
+  }
 });

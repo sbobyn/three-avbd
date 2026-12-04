@@ -23,7 +23,7 @@ const S = 0.05;
  * edge and bending k 1 N·m on every interior edge, the first two columns pinned, L 0.3 m, 100 iterations,
  * lifted by (d, d, d). Returns the tip droop after `seconds`.
  */
-async function cantilever(device: GPUDevice, d: number, seconds: number, positionPrecision?: PositionPrecision): Promise<number> {
+async function cantilever(device: GPUDevice, d: number, seconds: number, positionPrecision?: PositionPrecision | 'f32'): Promise<number> {
   const ref = new Solver();
   ref.iterations = 100;
   const n = Math.round(0.3 / S) + 2;
@@ -54,7 +54,7 @@ async function cantilever(device: GPUDevice, d: number, seconds: number, positio
     // resolves 7.6 µm at 100 m, 1.2% of this droop
     const z = (i: number) => {
       const o = (gpu.gpuIndex(i) - gpu.particleBase) * BODY_FLOATS;
-      return p[o + B_POS + 2] + (positionPrecision === 'compensated' ? p[o + B_INERTIAL_POS + 2] : 0);
+      return p[o + B_POS + 2] + (gpu.positionPrecision === 'compensated' ? p[o + B_INERTIAL_POS + 2] : 0);
     };
     return d - (z(tips[0]) + z(tips[1])) / 2;
   } finally {
@@ -65,7 +65,8 @@ async function cantilever(device: GPUDevice, d: number, seconds: number, positio
 gpuTest('position precision: a stiff bending cantilever 1 m and 100 m from the origin droops as it does at 0 m', async (device) => {
   // Bound (stated before measuring): with 'compensated', the tip droop at 1 m and at 100 m within 1% of the
   // droop at 0 m (the 0 m droop is within 0.01% of the exact linear droop, 0.657 mm, in scripts/f32-origin.ts).
-  // The default at 100 m, the regression this guards: under 10% of it (it does not move).
+  // Plain f32 at 100 m, the regression this guards: under 10% of it (it does not move). (Until 2026-12-04 this was
+  // the solver's default; bending now turns 'compensated' on unless 'f32' is given, lead decision.)
   const seconds = 10;
   const at0 = await cantilever(device, 0, seconds, 'compensated');
   const rows: string[] = [`0 m ${(1e3 * at0).toFixed(4)} mm`];
@@ -74,9 +75,13 @@ gpuTest('position precision: a stiff bending cantilever 1 m and 100 m from the o
     rows.push(`${d} m ${(1e3 * droop).toFixed(4)} mm (${((100 * droop) / at0 - 100).toFixed(2)}%)`);
     assert.ok(Math.abs(droop / at0 - 1) < 0.01, `compensated at ${d} m: ${droop} against ${at0} at 0 m`);
   }
-  const stalled = await cantilever(device, 100, seconds);
-  rows.push(`default at 100 m ${(1e3 * stalled).toFixed(4)} mm`);
-  assert.ok(stalled < 0.1 * at0, `the default at 100 m stalls: ${stalled}`);
+  const stalled = await cantilever(device, 100, seconds, 'f32');
+  rows.push(`'f32' at 100 m ${(1e3 * stalled).toFixed(4)} mm`);
+  assert.ok(stalled < 0.1 * at0, `plain f32 at 100 m stalls: ${stalled}`);
+  // Absent, the option is 'compensated' for a solver with bending elements
+  const absent = await cantilever(device, 100, seconds);
+  rows.push(`absent at 100 m ${(1e3 * absent).toFixed(4)} mm`);
+  assert.ok(Math.abs(absent / at0 - 1) < 0.01, `absent at 100 m: ${absent} against ${at0}`);
   console.log(`position precision cantilever after ${seconds} s: ${rows.join(', ')}`);
 });
 
@@ -111,4 +116,25 @@ gpuTest('position precision: a slow pendulum 1,000 m from the origin keeps its p
   console.log(`position precision pendulum: 0 m period ${at0.period.toFixed(4)} s, kept ${at0.kept.toFixed(4)}; 1,000 m period ${far.period.toFixed(4)} s, kept ${far.kept.toFixed(4)}`);
   assert.ok(Math.abs(far.period / at0.period - 1) < 0.005, `period ${far.period} against ${at0.period}`);
   assert.ok(Math.abs(far.kept / at0.kept - 1) < 0.005, `amplitude kept ${far.kept} against ${at0.kept}`);
+});
+
+gpuTest('position precision: Body.position reads the full position (f64 hi + lo) when compensated', async (device) => {
+  // Bound (stated before measuring): a body drifting at 1 mm/s without gravity, 1,000 m out (ulp 61 µm), reads
+  // within 1 µm of its exact travel after 1 s when compensated; plain f32 reads a multiple of 61 µm away.
+  const travel = async (positionPrecision: 'compensated' | 'f32') => {
+    const w = await World.create({ device, maxBodies: 4, gravity: [0, 0, 0], positionPrecision });
+    try {
+      const b = w.addBox({ size: [0.2, 0.2, 0.2], position: [1000, 0, 0], velocity: [1e-3, 0, 0] })!;
+      for (let s = 0; s < 60; s++) w.step();
+      await w.read();
+      return b.position[0] - 1000;
+    } finally {
+      w.destroy();
+    }
+  };
+  const full = await travel('compensated');
+  const plain = await travel('f32');
+  console.log(`position precision readback at 1,000 m after 1 s at 1 mm/s: compensated ${(1e6 * full).toFixed(3)} µm, f32 ${(1e6 * plain).toFixed(3)} µm`);
+  assert.ok(Math.abs(full - 1e-3) < 1e-6, `compensated: ${full}`);
+  assert.equal(Math.abs(plain / 2 ** -14 - Math.round(plain / 2 ** -14)) < 1e-9, true, `f32 reads a multiple of the ulp: ${plain}`);
 });

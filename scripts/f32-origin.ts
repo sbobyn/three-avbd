@@ -12,12 +12,13 @@
 //               released 10° from hanging (a horizontal release is chaotic), 4 s: the end's offset at 2 s and 4 s and the
 //               largest anchor gap (stretch).
 //               (The end's offset is its distance from the 0 m run's end at the same time, per metre of chain.)
-//   stack       10 unit boxes stacked on a fixed floor, 10 s: the top box's horizontal drift and drop, and the boxes' mean
-//               speed over the last second (jitter).
+//   stack       10 unit boxes stacked on a fixed floor, 10 s: the top box's horizontal drift and drop, and over the last
+//               second (jitter) the boxes' mean and peak speed and peak-to-peak position wander (mean and worst box).
 //   slide       a box on a 10° slope with friction 0.15 (it slides at 0.25 m/s²), 3 s: distance slid.
 //   pendulum    a 0.2 m box 2 m below a world anchor (ball joint), released at 5°, 20 s: period and amplitude decay.
 //   roll        a 0.5 m sphere rolling at 0.1 m/s on a fixed floor, 5 s: distance rolled.
-//   sleep       64 boxes dropped in a 4 × 4 × 4 lattice onto a floor with sleep on: the step at which all are asleep.
+//   sleep       64 boxes dropped in a 4 × 4 × 4 lattice onto a floor with sleep on: the step at which all are asleep,
+//               then the most bodies awake at once over 10 s more (does the pile wake on its own).
 //
 // `--variant <name>` passes `positionPrecision: <name>` to the solver (cantilever) and World (the rest); with
 // 'compensated' the cantilever's droop is read as pos + lo. `--f32-rest` builds the cantilever from positions
@@ -133,7 +134,7 @@ async function cantilever(d: number, seconds = 30, L = 0.3, k = 1): Promise<Meas
     if (s % 600 === 0) {
       const p = await g.readParticles();
       // With positionPrecision 'compensated' the part below pos's ulp is in inertialPos (lo) between steps
-      const z = (i: number) => { const o = (g.gpuIndex(i) - g.particleBase) * BODY_FLOATS; return p[o + B_POS + 2] + (variant === 'compensated' ? p[o + B_INERTIAL_POS + 2] : 0); };
+      const z = (i: number) => { const o = (g.gpuIndex(i) - g.particleBase) * BODY_FLOATS; return p[o + B_POS + 2] + (g.positionPrecision === 'compensated' ? p[o + B_INERTIAL_POS + 2] : 0); };
       // Droop below the clamp, in f64 from the f32 positions
       at.push(d - (z(tips[0]) + z(tips[1])) / 2);
     }
@@ -218,15 +219,30 @@ async function stack(d: number): Promise<Measures> {
   for (let i = 0; i < 10; i++) boxes.push(w.addBox({ size: [1, 1, 1], position: add([0, 0.5 + i, 0], d), friction: 0.5 })!);
   const top = boxes[9];
   const start = [...top.position];
-  // Jitter: the boxes' mean speed over the last second, read every step
-  let speed = 0;
+  // Jitter over the last second, read every step: the boxes' mean and peak speed, and each box's peak-to-peak
+  // wander (the extent of the box of positions it visited; Body.position is the full position when compensated)
+  let speed = 0, peak = 0;
+  const lo = boxes.map(() => [Infinity, Infinity, Infinity]), hi = boxes.map(() => [-Infinity, -Infinity, -Infinity]);
   for (let s = 0; s < 600; s++) {
     w.step();
-    if (s >= 540) { await w.read(); for (const b of boxes) speed += Math.hypot(...b.velocity) / (60 * boxes.length); }
+    if (s >= 540) {
+      await w.read();
+      boxes.forEach((b, k) => {
+        const v = Math.hypot(...b.velocity);
+        speed += v / (60 * boxes.length);
+        peak = Math.max(peak, v);
+        const x = b.position;
+        for (let a = 0; a < 3; a++) { lo[k][a] = Math.min(lo[k][a], x[a]); hi[k][a] = Math.max(hi[k][a], x[a]); }
+      });
+    }
   }
+  const wander = boxes.map((_, k) => Math.hypot(hi[k][0] - lo[k][0], hi[k][1] - lo[k][1], hi[k][2] - lo[k][2]));
   const p = top.position;
   w.destroy();
-  return { driftMm: 1e3 * Math.hypot(p[0] - start[0], p[2] - start[2]), dropMm: 1e3 * (start[1] - p[1]), meanSpeedMmS: 1e3 * speed };
+  return {
+    driftMm: 1e3 * Math.hypot(p[0] - start[0], p[2] - start[2]), dropMm: 1e3 * (start[1] - p[1]), meanSpeedMmS: 1e3 * speed,
+    peakSpeedMmS: 1e3 * peak, meanWanderUm: (1e6 * wander.reduce((a, b) => a + b, 0)) / wander.length, peakWanderUm: 1e6 * Math.max(...wander),
+  };
 }
 
 async function slide(d: number): Promise<Measures> {
@@ -286,8 +302,16 @@ async function sleep(d: number): Promise<Measures> {
       if (stats && stats.awake === 0 && stats.sleeping >= 64) { asleep = s; break; }
     }
   }
+  // Then 10 s more: whether any body wakes on its own
+  let woke = 0;
+  if (asleep === asleep) {
+    for (let s = 1; s <= 600; s++) {
+      w.step();
+      if (s % 10 === 0) woke = Math.max(woke, (await w.readSleep())?.awake ?? 0);
+    }
+  }
   w.destroy();
-  return { stepsToSleep: asleep };
+  return { stepsToSleep: asleep, awakeAfter: woke };
 }
 
 const run: Record<string, (d: number) => Promise<Measures>> = { cantilever, sheet, chain, stack, slide, pendulum, roll, sleep };

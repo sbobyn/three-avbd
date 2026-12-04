@@ -34,6 +34,10 @@ const cot = (a: ArrayLike<number>, b: ArrayLike<number>): number => dot(a, b) / 
  * stiffness k (N·m) with no λ (Eq. 16), warm-started as any penalty (Eq. 19), like a finite
  * DistanceConstraint; particle i stamps k c K_i² I and k c K_i s. Stiffness 0 disables it. In the VBD
  * comparison mode it is a spring of min(k, vbdStiffness) from the first step.
+ *
+ * Opt-in Rayleigh damping (`damping` β in seconds > 0; STE-3653, D3-6): the force −β k c K_i Σ K_l v_l
+ * on particle i, v the displacement over the step / dt: particle i stamps (β/dt) k c K_i² I and
+ * (β/dt) k c K_i Σ K_l Δx_l (Δx = x − x⁻). Not in the VBD comparison mode. Default 0: none.
  */
 export class QuadraticBending extends Force {
   /** The third and fourth particles (bodyA and bodyB are the first two: the shared edge). */
@@ -45,6 +49,8 @@ export class QuadraticBending extends Force {
   readonly c: number;
   stiffness: number;
   penalty = 0;
+  /** Rayleigh damping β (s; 0: none): the bending rate's force is β times the material stiffness. */
+  damping = 0;
 
   constructor(solver: Solver, x0: Rigid, x1: Rigid, x2: Rigid, x3: Rigid, stiffness: number) {
     const bodies = [x0, x1, x2, x3];
@@ -142,6 +148,20 @@ export class QuadraticBending extends Force {
     sys.rhsLin[0] += w * v[0];
     sys.rhsLin[1] += w * v[1];
     sys.rhsLin[2] += w * v[2];
+    if (this.damping > 0 && !this.solver.vbd) {
+      // Rayleigh damping: (β/dt) k on the same rows, from Σ K_l Δx_l over the step
+      const kd = (this.damping * this.stiffness * this.c * this.K[i]) / this.solver.dt;
+      const hd = kd * this.K[i];
+      sys.lhsLin[0] += hd;
+      sys.lhsLin[4] += hd;
+      sys.lhsLin[8] += hd;
+      const b = this.bodies;
+      for (let c = 0; c < 3; c++) {
+        let rate = 0;
+        for (let l = 0; l < 4; l++) rate += this.K[l] * (b[l].positionLin[c] - b[l].initialLin[c]);
+        sys.rhsLin[c] += kd * rate;
+      }
+    }
   }
 
   updateDual(): void {

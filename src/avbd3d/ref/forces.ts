@@ -415,6 +415,16 @@ export const LIMIT_RAMP = 100;
  * limited (docs/CLOTH_DESIGN.md "D3-2 progress"). A hard element ignores its limit (it already holds
  * its length). Default 0: none, and every result is what it was without the field. Not in the VBD
  * comparison mode.
+ *
+ * Opt-in Rayleigh damping (`damping` β in seconds > 0; STE-3653, D3-6, docs/CLOTH_DESIGN.md §1.4):
+ * stiffness-proportional damping of the stretch rate, the force −β k (n·(v_A − v_B)) n with v the
+ * displacement over the step / dt, k the material stiffness. Each end stamps (β/dt) k n nᵀ and
+ * (β/dt) k n (n·(Δx_A − Δx_B)) (Δx = x − x⁻) with its sign, and its force's magnitude joins the
+ * geometric stiffness's (the force turns with n as the element's does; without it a stiff damped row
+ * overshot and gained energy: docs/CLOTH_DESIGN.md "D3-6 progress note"). It acts on the ends' positions only (a
+ * rigid end's turn is left out: the World gives damping to particles and world points only), on a
+ * finite stiffness only (a hard row already holds its length), and not in the VBD comparison mode.
+ * Default 0: none, and every result is what it was without the field.
  */
 export class DistanceConstraint extends Force {
   readonly rA: V3;
@@ -429,6 +439,8 @@ export class DistanceConstraint extends Force {
   limit = 0;
   /** The limit row's penalty. */
   penaltyLimit = 0;
+  /** Rayleigh damping β (s; 0: none): the stretch rate's force is β times the material stiffness. */
+  damping = 0;
 
   constructor(
     solver: Solver,
@@ -502,6 +514,17 @@ export class DistanceConstraint extends Force {
     addm(sys.lhsCross, scalem(tmp, outer(tmp, ja, jl), k));
     addScaled3(sys.rhsLin, sys.rhsLin, jl, f);
     addScaled3(sys.rhsAng, sys.rhsAng, ja, f);
+    // Rayleigh damping: (β/dt) k on the same row, its force fd from the ends' displacement over the step
+    let fd = 0;
+    if (this.damping > 0 && this.stiffness !== Infinity && !this.solver.vbd) {
+      const kd = (this.damping * this.stiffness) / this.solver.dt;
+      const { bodyA, bodyB } = this;
+      let rate = 0;
+      for (let i = 0; i < 3; i++) rate += n[i] * ((bodyA ? bodyA.positionLin[i] - bodyA.initialLin[i] : 0) - (bodyB.positionLin[i] - bodyB.initialLin[i]));
+      fd = kd * rate;
+      addm(sys.lhsLin, scalem(tmp, outer(tmp, jl, jl), kd));
+      addScaled3(sys.rhsLin, sys.rhsLin, jl, fd);
+    }
     if (fl > 0) {
       // The limit row: the same Jacobian, its own penalty and force
       const kl = this.penaltyLimit;
@@ -527,8 +550,9 @@ export class DistanceConstraint extends Force {
     addm(H, scalem(gs, geometricStiffnessBallSocket(gs, 0, r), n[0]));
     addm(H, scalem(gs, geometricStiffnessBallSocket(gs, 1, r), n[1]));
     addm(H, scalem(gs, geometricStiffnessBallSocket(gs, 2, r), n[2]));
-    // Both rows share the direction, so their geometric terms add (fl is 0 without an active limit)
-    const af = Math.abs(f) + fl;
+    // Both rows share the direction, so their geometric terms add (fl is 0 without an active limit);
+    // so does the damping force's, which turns with n as the element's does (none without damping)
+    const af = fd !== 0 ? Math.abs(f) + fl + Math.abs(fd) : Math.abs(f) + fl;
     for (let i = 0; i < 3; i++) {
       sys.lhsLin[i * 4] += af * Math.sqrt(colSq(K, i) + colSq(jAngTk, i));
       sys.lhsAng[i * 4] += af * Math.sqrt(rowSq(jAngTk, i) + colSq(H, i));
