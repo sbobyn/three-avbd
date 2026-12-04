@@ -151,10 +151,16 @@ const WORLDS: Record<string, [number, Partial<WorldOptions>]> = {
   'swept sheet, 9 storage buffers (native hulls)': [9, {}],
 };
 
-/** SHA-256 of each scenario's log joined by newlines, and its length, taken on origin/main at caf203c. */
+/**
+ * SHA-256 of each scenario's log joined by newlines, and its length, taken on origin/main at 2027347 (this
+ * file run against main's code, without the option's changes). First pinned at caf203c; main's contact
+ * overflow guard (STE-3695, on by default) then changed what a default World makes and dispatches, so the
+ * World rows were taken again from main when it was merged in (caf203c: 000fc6fc…17aa and db79aefd…34ea,
+ * 6677 each). The solver row is the same at both.
+ */
 const MAIN_FINGERPRINTS: Record<string, [string, number]> = {
-  'swept sheet, 8 storage buffers': ['000fc6fc2c2f90114862881dd4836b35eb9eb57bd637fb6e578e42ba229817aa', 6677],
-  'swept sheet, 9 storage buffers (native hulls)': ['db79aefdd47263e14a5b96026c7fdfbd87cff5552c053681d200c447e94334ea', 6677],
+  'swept sheet, 8 storage buffers': ['41dadcaee91529ec6150aae9e20af54b248975acda4a3eb39cb9a694990e5c64', 6820],
+  'swept sheet, 9 storage buffers (native hulls)': ['39a66c06764aa29c71bad9152737e35a8b3c6b6f82698f5d89d3c0ac96892244', 6820],
   'solver with particles, 8 storage buffers': ['250ab37285b12e7699cf474e1138389656478e222532d0cac3c78a15429436ea', 2382],
 };
 
