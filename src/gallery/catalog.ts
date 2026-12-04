@@ -303,6 +303,13 @@ export const ENTRIES: Entry[] = [
     limits: 'Starts at 16 figures. Figures are drawn as their collision proxies. Particles touch shapes at their centres only, never each other; fast limbs can push cape particles into a proxy.',
   },
   {
+    id: 'ragdoll-pile', title: 'Ragdoll pile', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
+    description: 'Capsule ragdolls with hinge and swing-twist limits tumble down a walled staircase onto blocks, then a wrecking arm sweeps the floor; 1 to 4,000 ragdolls in one World.',
+    href: './ragdoll-pile.html', source: 'examples/ragdoll-pile.ts', thumb: 'ragdoll-pile.svg', thumbKind: 'illustration',
+    thumbAlt: 'Capsule ragdolls tumbling down a staircase onto a floor, an orange arm sweeping through those at the bottom',
+    limits: 'Starts at 200 ragdolls. Hinges go up to about 20° past their limits on hard landings, and about 1 % of the bodies keep jittering instead of coming to rest.',
+  },
+  {
     id: 'body-lifecycle', title: 'Body lifecycle', group: 'library', kind: 'headless', engines: ['avbd'], requires: 'webgpu',
     description: 'Enable, disable, reset and remove bodies, and watch a freed slot get reused. Prints the result; nothing is drawn.',
     href: './body-lifecycle.html', source: 'examples/body-lifecycle.ts', thumb: 'body-lifecycle.svg', thumbKind: 'illustration',
