@@ -263,7 +263,7 @@ test('stability composes with the precision the first bending element turns on (
     const bent = both.modules.slice(both.modulesBefore).filter((m) => solveModule(m) && m.includes('fn bendS(')).at(-1)!;
     assert.ok(changed >= 2 && bent.includes('fn trustScale(') && bent.includes('fn saneUpdate('));
     assert.equal(bent.includes(VARIANT), positionPrecision === undefined, `${positionPrecision}: the bending solve module's precision`);
-    assert.equal(bent.includes('  if (!saneUpdate((vec3f(v1, v2, v3) * trust), qadd(rot, -(vec3f(w1, w2, w3) * trust)))) { return; }\n'), positionPrecision === undefined);
+    assert.equal(bent.includes('  if (!saneUpdate((vec3f(v1, v2, v3) * trust.x), qadd(rot, -(vec3f(w1, w2, w3) * trust.y)))) { return; }\n'), positionPrecision === undefined);
   }
 });
 

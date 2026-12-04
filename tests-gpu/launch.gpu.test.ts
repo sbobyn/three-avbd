@@ -4,10 +4,13 @@
 // are lost over 5 s in three seeds, some thrown at 1e6-1e7 m/s (M4 Max). Bound stated before the first run of this
 // test: with stability.trustRegion { rotation: 0.25, translation: 0.25 }, over 2 s of each of two seeds every body
 // stays finite, none is ever faster than 50 m/s, and at most 10 of 4,096 end up past a wall.
+// With the update guard too, the trust region must not let a sphere through a mesh wall (FINDINGS 2026-12-04 "A ball
+// through a mesh wall"): one shared factor for the move and the turn lost 1 of 4,096 spheres in static-mesh case 4's
+// pour. Bound stated before the first run: none lost there, by that test's measure.
 
 import assert from 'node:assert/strict';
-import { convexHull, type Quat, type Vec3, World } from '../src/lib/index.ts';
-import { random } from '../tests/helpers/meshes.ts';
+import { type Body, convexHull, type Quat, type Vec3, World } from '../src/lib/index.ts';
+import { random, roomMesh } from '../tests/helpers/meshes.ts';
 import { gpuTest } from './device.ts';
 
 type V = ArrayLike<number>;
@@ -60,5 +63,35 @@ gpuTest('trust region: a pour of 4,096 tetrahedra of 0.1 m at dt 1/60 throws non
     } finally {
       world.destroy();
     }
+  }
+});
+
+gpuTest('trust region with the update guard: 4,096 spheres poured into a closed mesh room stay in', async (device) => {
+  // static-mesh.gpu.test.ts case 4's pour: 10,800 triangles, read every 100 steps (the reads pace its contact storage)
+  const N = 4096, half = 4;
+  const world = await World.create({ device, maxBodies: N + 8, stability: { updateGuard: true, trustRegion: { rotation: 0.25, translation: 0.25 } } });
+  try {
+    world.addStaticMesh(roomMesh([2 * half, 2 * half, 2 * half], 30), { friction: 0.4 });
+    const balls: Body[] = [];
+    const rand = random(29);
+    for (let k = 0; k < N; k++) {
+      const i = k % 16, j = Math.floor(k / 16) % 16, l = Math.floor(k / 256);
+      balls.push(world.addSphere({ radius: 0.1, position: [-1.9 + 0.25 * i + 0.02 * rand(), -1.9 + 0.35 * l, -1.9 + 0.25 * j + 0.02 * rand()], velocity: [3 * (rand() - 0.5), -2, 3 * (rand() - 0.5)], friction: 0.4 })!);
+    }
+    // Lost: not finite or a centre more than 10 cm past a wall's plane at any read, or past it at the end
+    const lost = new Set<Body>();
+    const reads = 9;
+    for (let k = 0; k < reads; k++) {
+      for (let s = 0; s < 100; s++) world.step();
+      await world.read();
+      for (const b of balls) {
+        const out = Math.max(...b.position.map((x) => Math.abs(x)));
+        if (!(out < half + 0.1) || (k === reads - 1 && out >= half)) lost.add(b);
+      }
+    }
+    console.log(`trust region with the update guard, mesh room pour: lost ${lost.size} of ${N}`);
+    assert.equal(lost.size, 0);
+  } finally {
+    world.destroy();
   }
 });
