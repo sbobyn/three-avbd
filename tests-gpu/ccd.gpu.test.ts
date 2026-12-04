@@ -106,6 +106,27 @@ gpuTest('ccd: a World without it compiles nothing; turned on, the variants compi
   }
 });
 
+gpuTest('ccd with particleMarginFraction: both variants compile together, and a fast box still stops on the floor', async (device) => {
+  const warn = console.warn;
+  console.warn = () => {};
+  device.pushErrorScope('validation');
+  const world = await World.create({ device, maxBodies: 8, maxParticles: 8, ccd: { minSpeed: 2 }, particleMarginFraction: 0.1 });
+  try {
+    world.addBox({ size: [4, 1, 4], position: [0, -0.5, 0], fixed: true });
+    const box = world.addBox({ size: [2 * R, 2 * R, 2 * R], position: [0, 1, 0], velocity: [0, -100, 0] })!;
+    world.addParticles({ positions: [1, 0.5, 0, 1.1, 0.5, 0], radius: 0.02 });
+    world.addHull({ points: [0, 0, 0, 0.4, 0, 0, 0, 0.4, 0, 0, 0, 0.4], position: [-1, 0.5, 0] });
+    for (let s = 0; s < 30; s++) world.step();
+    await world.read();
+    assert.equal(world.solver.hasCcd, true);
+    assert.ok(box.position[1] > 0, `the box passed the floor: y ${box.position[1]}`);
+  } finally {
+    world.destroy();
+    console.warn = warn;
+  }
+  assert.equal(await device.popErrorScope(), null, 'no validation error');
+});
+
 gpuTest('ccd: bullets at 50-200 m/s stop at a 2 cm wall without passing, stopping short, bouncing or sticking to it', async (device) => {
   const rows: string[] = [];
   const creeping: string[] = [];

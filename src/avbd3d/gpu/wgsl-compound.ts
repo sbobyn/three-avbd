@@ -12,7 +12,8 @@
 //     clipping, sphere-sphere, sphere-box, and the capsule narrowphase: makeBoxNarrowphaseWGSL, CAPSULE_WGSL), in the
 //     narrowphase's order of cases;
 //   - each touching child pair is one staged manifold (its normal, √(μ μ) of the two pieces' friction, up to 8 points),
-//     at most GEOMETRY_SLOTS a body pair in child order (more is reported as STAGED_SLOTS), flagged STAGED_COMPOUND;
+//     at most GEOMETRY_SLOTS a body pair, the deepest (until 2026-12-04, slice 5: the first in child order; more is
+//     reported as STAGED_SLOTS), flagged STAGED_COMPOUND;
 //   - keys carry both children (compound-keys.ts), and emitStaged's compound variant finds a manifold's predecessor by
 //     its child pair rather than by its normal.
 //
@@ -298,7 +299,10 @@ fn collidePieces(A: Piece, B: Piece, sat: ptr<function, Sat>) -> Found {
   return collide(A.b, B.b, sat);
 }
 
-/** A pair with a compound (either side; a > b as every manifold has them): one staged manifold a touching child pair. */
+/**
+ * A pair with a compound (either side; a > b as every manifold has them): one staged manifold a touching child pair, at
+ * most GEOMETRY_SLOTS a body pair, the deepest (STAGED_SLOTS reports the rest).
+ */
 fn compoundContacts(pr: vec2u) {
   let a = max(pr.x, pr.y);
   let b = min(pr.x, pr.y);
@@ -338,6 +342,11 @@ ${meshes ? `  // A static mesh or heightfield: the children against its triangle
   let reachB = bodies[b].moment.w;
   var made = 0u;
   var report = 0u;
+  // The GEOMETRY_SLOTS deepest touching part pairs are kept, not the first: each kept one's staging slot and depth (its
+  // deepest point along the normal), and a deeper one past the budget overwrites the shallowest in place (its new key
+  // costs that manifold's warm start, never a wrong contact)
+  var keptSlot: array<u32, GEOMETRY_SLOTS>;
+  var keptDepth: array<f32, GEOMETRY_SLOTS>;
   for (var i = 0u; i < na; i++) {
     var A: Piece;
     if (ca) { A = childPiece(a, ha, i); } else { A = bodyPiece(a); }
@@ -354,19 +363,31 @@ ${meshes ? `  // A static mesh or heightfield: the children against its triangle
       var sat: Sat;
       var found = collidePieces(A, B, &sat);
       if (found.count == 0u) { continue; }
+      var depth = -1.0e30; // finite: found.count >= 1 sets it
       for (var k = 0u; k < found.count; k++) {
         if (particleA) { found.xA[k] -= sat.n * pad; }
         if (particleB) { found.xB[k] += sat.n * pad; }
+        depth = max(depth, dot(found.xA[k] - found.xB[k], sat.n));
       }
+      var s: u32;
       if (made == GEOMETRY_SLOTS) {
         report |= STAGED_SLOTS;
-        continue;
-      }
-      made += 1u;
-      let s = atomicAdd(&counters[C_STAGED], 1u) & STAGED_MASK;
-      if (s >= capacity) {
-        atomicOr(&counters[C_OVERFLOW], OVERFLOW_GEOMETRY);
-        return;
+        var low = 0u;
+        for (var m = 1u; m < GEOMETRY_SLOTS; m++) {
+          if (keptDepth[m] < keptDepth[low]) { low = m; }
+        }
+        if (depth <= keptDepth[low]) { continue; }
+        s = keptSlot[low];
+        keptDepth[low] = depth;
+      } else {
+        s = atomicAdd(&counters[C_STAGED], 1u) & STAGED_MASK;
+        if (s >= capacity) {
+          atomicOr(&counters[C_OVERFLOW], OVERFLOW_GEOMETRY);
+          return;
+        }
+        keptSlot[made] = s;
+        keptDepth[made] = depth;
+        made += 1u;
       }
       let rolling = A.kind != PIECE_BOX || B.kind != PIECE_BOX;
       let at = s * STAGED_VEC4S;

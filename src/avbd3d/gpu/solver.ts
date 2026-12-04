@@ -52,6 +52,7 @@ import { bendSolveWGSL, bendTopologyWGSL } from './wgsl-bending.ts';
 import { bodyFrameInertiaWGSL } from './wgsl-body-inertia.ts';
 import { type PositionPrecision, positionPrecisionWGSL } from './wgsl-position-precision.ts';
 import { checkStability, type SolveStability, stabilityWGSL } from './wgsl-stability.ts';
+import { checkParticleMarginFraction } from './wgsl-particle-margin.ts';
 import { LARGE_FACTOR, largestSmall } from './radii.ts';
 import { estimateOverlaps } from './overlap-estimate.ts';
 import { IGNORE_SLOT, NoCollideTable } from './no-collide.ts';
@@ -653,6 +654,14 @@ export interface GpuSolverOptions {
    */
   hullVertexContacts?: boolean;
   /**
+   * Opt-in, absent by default (STE-3723, ./wgsl-particle-margin.ts, docs/API.md "Particle contact margin"): a contact
+   * between a particle and a non-particle body takes min(params.contactMargin, fraction × the particle's radius) as
+   * its margin, the overlap it rests at; every other pair keeps contactMargin. A number in (0, 1], compiled into the
+   * contacts modules and emitStaged; needs a particle region (`maxParticles`). Absent, every module is exactly the
+   * default's. Not with a custom contacts module.
+   */
+  particleMarginFraction?: number;
+  /**
    * Opt-in island sleeping (docs/SLEEPING_AND_DISPATCH_DESIGN.md §4, S3; ./sleeping.ts), with the
    * reference's thresholds (../ref/sleep.ts SleepParams: defaultSleep() is the recommended rule).
    * Default: none, and nothing of it is made, compiled or encoded. Not with fixed storage, a custom
@@ -969,6 +978,8 @@ export class GpuSolver3D {
   readonly bodyFrameInertia: boolean;
   /** GpuSolverOptions.hullVertexContacts. */
   readonly hullVertexContacts: boolean;
+  /** GpuSolverOptions.particleMarginFraction (undefined: off). */
+  readonly particleMarginFraction: number | undefined;
   /** GpuSolverOptions.positionPrecision as given (undefined: decided by bending, see there). */
   private readonly precisionOption: PositionPrecision | 'f32' | undefined;
   /** The precision variant the modules hold (null: plain f32); changes once, when bending turns 'compensated' on. */
@@ -1252,6 +1263,8 @@ export class GpuSolver3D {
     if (options.hullVertexContacts !== undefined && typeof options.hullVertexContacts !== 'boolean') throw new Error('GpuSolver3D: hullVertexContacts must be boolean');
     if (options.hullVertexContacts && options.shaders?.contacts !== undefined) throw new Error('GpuSolver3D: hullVertexContacts needs the built-in contact shaders');
     this.hullVertexContacts = options.hullVertexContacts ?? false;
+    this.particleMarginFraction = checkParticleMarginFraction(options.particleMarginFraction, 'GpuSolver3D');
+    if (this.particleMarginFraction !== undefined && options.shaders?.contacts !== undefined) throw new Error('GpuSolver3D: particleMarginFraction needs the built-in contact shaders');
     this.distance = options.distanceElements ? 'rigid' : distanceCode(ref);
     this.hinge = ref.forces.some((f) => f instanceof Hinge);
     this.strainLimit = strainLimitCode(ref, 'GpuSolver3D');
@@ -1315,6 +1328,7 @@ export class GpuSolver3D {
         : maxParticles > 0 && options.bodyCapacity === undefined
           ? Math.ceil((this.bodyCount + 1024) / COLOR_WG) * COLOR_WG + maxParticles
           : Math.max(options.bodyCapacity ?? this.bodyCount + 1024, this.bodyCount, 1);
+    if (this.particleMarginFraction !== undefined && maxParticles === 0) throw new Error('GpuSolver3D: particleMarginFraction needs a particle region (maxParticles)');
     if (maxParticles > 0) {
       // At the top of the capacity, from a multiple of COLOR_WG: each colour's particles are then
       // whole colouring workgroups, the second half of the histogram (wgsl-topology.ts)
@@ -1493,6 +1507,7 @@ export class GpuSolver3D {
       contacts: shaders.contacts,
       particles,
       ...(this.hullVertexContacts ? { hullVertexContacts: true } : {}),
+      ...(this.particleMarginFraction !== undefined ? { particleMarginFraction: this.particleMarginFraction } : {}),
       argsCode: makeArgsWGSL(PRELUDE_3D, { ...ARGS_ITEMS_3D, colorThreads: ARGS_ITEMS_3D.colorThreads + (particles ? PARTICLE_BUCKET_WGSL : ''), colors: `
       let sparse = (params.flags & FLAG_SPARSE_COLORS) != 0u;
       let n = colorThreads(color[params.colorStartOffset + c + 1u] - color[params.colorStartOffset + c]);

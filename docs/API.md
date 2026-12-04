@@ -249,8 +249,17 @@ flowchart TD
   ([`wgsl-ccd.ts`](../src/avbd3d/gpu/wgsl-ccd.ts)): text rewrites over the current particle, speculative, geometry,
   self-collision, hull, sensor and capsule composition, each anchor matched once or the rewrite throws. The threshold
   rides in `Params.fineGrid.w` (written 0 before); no binding, layout, buffer, solve or reference text changes, and a
-  solver or World without it compiles what it did (the module pins above pass unedited; `tests/ccd-variant.test.ts`;
+  solver or World without it compiles what it did (the module pins above pass unedited; checked again against `main`
+  at `ba29914` on every module of 16 fake-device World scenarios; `tests/ccd-variant.test.ts`;
   [Continuous collision](#continuous-collision-first-slice-wc-12-2026-12-04-ste-3343)).
+  Since STE-3723 (2026-12-04, source branch `ste-3723-particle-margin` from `main` at `3bea34a`) opt-in
+  `particleMarginFraction` (`GpuSolverOptions`, `WorldOptions`; particle solvers only) makes `CollisionStage3D` pass
+  every contacts module it compiles (after `hullVertexContactsWGSL`) and both `emitStaged` variants through
+  `particleMarginWGSL` ([`wgsl-particle-margin.ts`](../src/avbd3d/gpu/wgsl-particle-margin.ts)), which replaces the
+  normal row's `+ params.contactMargin` with a per-pair margin (`particlePairMargin`: capped at the fraction of a
+  particle's radius when exactly one body is a particle) and appends that function with the fraction as a constant;
+  no binding, layout, buffer, Params word or solve module changes, and a solver or World without it compiles what it
+  did (`tests/particle-margin-variant.test.ts`; the default Worlds' fingerprints in `tests/capsule-variant.test.ts`).
   Since STE-3690 (2026-12-03, D1 and D2 of
   [SLEEPING_AND_DISPATCH_DESIGN](SLEEPING_AND_DISPATCH_DESIGN.md) §7) two opt-in solver options
   change only the solve phase's primal encoding: `directPrimal` makes `SolveStage3D` compile a
@@ -1463,6 +1472,8 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
   that arrives touching sinks 6 mm/s at first (α 0.99, 60 Hz), 2.6 mm deep at 0.5 s and 9.5 mm at 5 s, on a box,
   a static mesh or a heightfield alike, as the CPU reference does. A body placed a margin deep (its lowest point
   `contactMargin` into the surface) rests at once (`tests-gpu/resting-gap.gpu.test.ts`).
+  Against particles the margin is half a 1 cm cloth particle's radius, and a rigid body sinks into a cloth that far;
+  `particleMarginFraction` caps it for particle pairs ("Particle contact margin", below).
 - **Small, fast bodies** (2026-12-04, STE-3702): a body that travels more than its own thickness in a step (a
   0.1 m box or hull falling at 6-8 m/s at dt 1/60) can tunnel through the floor or, squeezed in a pile, leave at
   tens of m/s; the CPU reference does the same (contacts come from the step's start; there are no speculative
@@ -3313,7 +3324,10 @@ world.capabilities.compounds; // true: standard backend, built-in shaders, adapt
   geometry region, where geometryContacts' compound variant (`compoundContacts`) loops over child pairs whose
   bounding spheres touch, collides each with the contacts module's own box SAT and clipping, sphere and capsule
   code (spheres as zero-length capsules, as in the reference compound), and stages one manifold a touching child
-  pair (at most `GEOMETRY_SLOTS` = 4 a body pair, in child order; more is reported as `STAGED_SLOTS`), flagged
+  pair (at most `GEOMETRY_SLOTS` = 4 a body pair, in child order; more is reported as `STAGED_SLOTS`. Since slice 5,
+  2026-12-04, `main` at `b6cc865` plus `ste-wc10-compound-deepest`: the 4 deepest, each touching part pair's depth
+  its deepest point along the normal, a deeper one past the budget overwriting the shallowest kept slot in place;
+  [FINDINGS](FINDINGS.md) "Compounds keep their 4 deepest part pairs"), flagged
   `STAGED_COMPOUND`, keys from `compound-keys.ts`. `emitStaged`'s compound variant finds a staged manifold's
   predecessor by its child pair (the first contact key's child bits) instead of its normal, so the warm start
   carries over per child pair.
@@ -3523,6 +3537,16 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
     - particles (see [Speculative particle contacts](#speculative-particle-contacts-d2-5-2026-12-03-ste-3655));
     - rotation within the step beyond a pad of `|ω|·r·dt` (a flat or long body turning through a surface).
   - Fast bodies still collide with each other as before, discretely.
+  - **Compounds are ignored.** A dynamic compound is never a mover, and a fixed compound, like a mesh or a
+    heightfield, collides through the geometry path, which this slice does not pad. Neither is refused: those pairs
+    stay discrete.
+- **With `particleMarginFraction`** (STE-3723): the two compose.
+  - `CollisionStage3D.contactsCode` applies the CCD rewrite first, then the hull vertex fallback, then the margin
+    rewrite over both. The other order cannot work, because CCD's anchors hold the margin expression the margin
+    rewrite replaces.
+  - CCD pads no particle pair, so the margin applies to particle pairs as before.
+  - `tests/ccd-variant.test.ts` checks the composition; `tests-gpu/ccd.gpu.test.ts` compiles and steps a World with
+    both.
 - **Values.**
   - `WorldOptions.ccd` and `world.ccd` take `{ minSpeed }` or `null`. `minSpeed` must be finite and at least 0
     (`RangeError`; anything but an object or null is a `TypeError`), and 0 is off.
@@ -3551,6 +3575,38 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
   - A box resting in a V groove sits 6 mm higher.
   - A large pile may not sleep at a low `minSpeed`.
   - Size `minSpeed` above the speeds of resting and rolling bodies: 2-5 m/s measured.
+
+### Particle contact margin (opt-in) — 2026-12-04, STE-3723
+
+Opt-in, absent by default (the World compiles exactly what it did). Source: the `ste-3723-particle-margin` branch
+from `main` at `3bea34a`: [`wgsl-particle-margin.ts`](../src/avbd3d/gpu/wgsl-particle-margin.ts) (the rewrite),
+[`collision-stage.ts`](../src/avbd3d/gpu/collision-stage.ts) (`contactsCode`, `useGeometry`, `useCompounds`),
+[`solver.ts`](../src/avbd3d/gpu/solver.ts) (`GpuSolverOptions.particleMarginFraction`), [`world.ts`](../src/lib/world.ts).
+Measured on the M4 Max only ([FINDINGS](FINDINGS.md) 2026-12-04 "A particle contact margin";
+`docs/measurements/particle-margin-2026-12-04.json`).
+
+```ts
+// A rigid body on cloth sits on the particles, not half a radius into them
+const world = await World.create({ renderer, maxBodies: 64, maxParticles: 4096, particleMarginFraction: 0.1 });
+```
+
+- **What it does.** A contact rests `contactMargin` (0.01 m) past touching. With the option, a contact between a
+  particle and a body that is not a particle uses `min(contactMargin, fraction × the particle's radius)` instead:
+  with 1 cm particles and 0.1, 1 mm. Every other pair (rigid–rigid, particle–particle under `selfCollision`) keeps
+  `contactMargin`. This covers both directions: a prop resting on cloth, and the cloth resting on a table, a proxy
+  or a mesh (cloth particles then rest 0.5–1.2 mm into a box instead of 4.6–9.7 mm).
+- **Values.** `WorldOptions.particleMarginFraction` (and `GpuSolverOptions.particleMarginFraction`): a number in
+  (0, 1] (`RangeError` otherwise), with `maxParticles` (`Error` otherwise); not with a custom contacts module. It is
+  compiled into the contacts modules and `emitStaged` (`PARTICLE_MARGIN_FRACTION`), so it is fixed for the World.
+  `world.solver.particleMarginFraction` reads it.
+- **What it changes, measured.** At 0.1: a frictionless plate on a slowly pulled tablecloth is carried at 4% of the
+  cloth's speed (60–96% without); heavier props with smaller bases (cup, bowl, box) at 16–21% at dt 1/120 and 6% at
+  1/480. The tablecloth scene's median at combined friction 0.15 falls from 50 to 19 cm (60 to 14 cm with tethers).
+  Particles at rest on a box or a sphere move no faster, no speculative sweep crosses, and the cape and garment
+  crowds keep their bounds. 0.05 and 0.02 carry hardly less, and particles draped on a sphere then move faster than
+  without: 0.1 is the measured choice.
+- **Not covered:** particle–particle pairs (self-collision), the SDF bridge's contacts, and the stale normal of a
+  step: a base's edge meeting cloth particles that travel a large part of their radius in a step still drags it.
 
 ### Skeleton binding (D2-6, 2026-12-03, STE-3655)
 

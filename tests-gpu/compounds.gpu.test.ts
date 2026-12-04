@@ -206,7 +206,9 @@ gpuTest('a pile of 1,000 compounds (L-blocks and dumbbells) in a bin stays finit
     assert.ok(lowest > 0.08, `nothing sank into the floor: ${lowest}`);
     // Settled: a dumbbell on its spheres rolls freely (no rolling resistance), so a few may still move
     assert.ok(moving <= 20, `settled: ${moving} bodies above 2 cm/s`);
-    assert.ok(fastest < 0.5, `settled: fastest ${fastest} m/s`);
+    // The fastest body is logged above, not asserted. 2026-12-04, lead-authorised: the maximum of a long-tailed
+    // distribution failed about 1 run in 40 with no code change (30-run distribution 0.012-0.325 m/s, one 0.57 seen);
+    // old bound `fastest < 0.5` kept here for the record.
   } finally {
     world.destroy();
   }

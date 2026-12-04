@@ -7,7 +7,7 @@ Measured results that drive design decisions. Newest first. Each entry says how 
 `World.create({ ccd: { minSpeed } })` (opt-in; off by default) gives every dynamic body faster than `minSpeed`
 speculative contacts against fixed bodies: the D2-5 form, `c0x = (gap + margin)/(1 − α)`, so a row pushes only once
 the step closes the gap. Measured on the M4 Max only (Dawn/Metal), branch `ste-3343-wc12-speculative` from `main` at
-`66b31bb`, merged with `main` at `bff294c`. Code: [`wgsl-ccd.ts`](../src/avbd3d/gpu/wgsl-ccd.ts); tests:
+`66b31bb`, merged with `main` at `bff294c` (and since at `ba29914`). Code: [`wgsl-ccd.ts`](../src/avbd3d/gpu/wgsl-ccd.ts); tests:
 [`tests-gpu/ccd.gpu.test.ts`](../tests-gpu/ccd.gpu.test.ts) (bounds stated in its header before the first run, with
 the corrections after it) and [`tests/ccd-variant.test.ts`](../tests/ccd-variant.test.ts).
 
@@ -25,6 +25,15 @@ the corrections after it) and [`tests/ccd-variant.test.ts`](../tests/ccd-variant
 - **Default text:** byte-identical. The variants are text rewrites of whatever broadphase and contacts modules the
   solver already uses. Each anchor must match exactly once, or the rewrite throws. They compile at the first step
   with `minSpeed > 0` and stay compiled.
+- **Byte-identical, checked after merging `main` at `ba29914`.** Every module of 16 fake-device World scenarios was
+  compared with `main`'s own tree:
+  - The scenarios: rigid and particle Worlds, with and without meshes, heightfields and compounds, on 8 and 9 storage
+    buffers. Where a combination is refused (native hulls with capsules or compounds), both trees refuse it the same
+    way.
+  - Without `ccd`, and with `particleMarginFraction` alone, every module is byte-identical.
+  - With `ccd` alone, every module is identical to this branch before the merge, except the compound geometry
+    module, which `main` changed (#229) and CCD does not touch.
+  - The 59 CCD compositions hash as before the merge (pinned in `tests/ccd-variant.test.ts`).
 
 **Bullets** (sphere r 5 cm, box 10 cm, capsule r 5 cm and half segment 10 cm) at 50, 100 and 200 m/s, dt 1/60,
 three phases, into a fixed wall 2 cm thick:
@@ -126,6 +135,128 @@ median ms per step and min–max of the batch means):
 - hull against hull;
 - tunnelling driven by rotation (long thin or flat bodies turning through a surface within a step);
 - particles (D2-5 covers them).
+
+## 2026-12-04 — Compounds keep their 4 deepest part pairs: dropped pairs at rest within 15 mm up to 2,000 compounds; at 10,000 interlocked jacks still 43 mm (STE-3343 WC-10 slice 5)
+
+Measured on the M4 Max (Dawn through the `webgpu` package, Node 25), `main` at `b6cc865` plus
+`ste-wc10-compound-deepest`, no other GPU work before or after each run (`pgrep`). No M1 or GTX 1080 claim.
+Acceptance was stated before running (by the lead): the worst dropped part pair at rest on the page scene at 1,000,
+2,000 and 10,000 (slice 4 estimated 2.1 mm, about 0 and 49.1 mm), the single-step reference diffs for the L and the
+dumbbell unchanged, the 1,000-compound pile and the compound-mesh tests inside their bounds.
+
+**The change.** `compoundContacts` (`wgsl-compound.ts`) stages at most `GEOMETRY_SLOTS` = 4 manifolds a compound
+pair as before, now the deepest: each touching part pair's depth is its deepest point along the normal (n·(xA − xB));
+the thread keeps its 4 staged slots and depths in registers, and a deeper part pair past the budget overwrites the
+shallowest kept slot in place (ties keep the earlier). Every part pair was already collided, so no narrowphase work
+and no memory is added. A replaced slot's key is new, which costs that manifold's warm start, never a wrong contact.
+Compound modules only: every non-compound module is the text it was (the SHA-256 pins pass unchanged; no compound
+text is pinned).
+
+**Acceptance.**
+- Seeded single steps (`tests-gpu/compounds.gpu.test.ts`): the output on `main` and on this branch is identical line
+  for line (L and dumbbell at rest and in impact: worst point 1.02e-8 to 6.21e-8 m, poses within 8.76e-8); none of
+  those scenes has more than 4 touching part pairs.
+- The 1,000-compound pile: 4 above 2 cm/s, fastest 3.1 cm/s, lowest centre 0.0898 m. Compound meshes, compound
+  drawing and the page test pass (page test: lost 1 of 2,000 and 2 of 10,000; bound 1 in 1,000).
+- Step time, `main` and this branch interleaved at 10,000 (5 s, 30 settled blocks): settled 6.42 and 6.44 ms on `main`,
+  6.27 and 6.31 here; pour 5.95 / 5.93 against 6.16 / 5.99. No measurable cost. (A first run here read 9.98 ms
+  settled with nothing else on the GPU; the interleaved runs did not repeat it.)
+
+**Dropped part pairs at rest (10 s)**, measured as slice 4 did (reference narrowphase in f64 on the read poses, depth
+past the 1 cm margin; the GPU keeps the 4 deepest in f32 from step-start poses, so a pair near a tie can differ):
+
+| compounds | pairs over 4 | dropped | deepest dropped (slice 4 → now; estimate) | dropped over 2 cm (slice 4 → now) | kept: 90th / deepest |
+|---|---|---|---|---|---|
+| 1,000 | 8 of 268 (3.0 %) | 14 | 77.6 → 15.4 mm (2.1) | 10 → 0 | 0.3 / 45.0 mm |
+| 2,000 | 6 of 568 (1.1 %) | 8 | 54.9 → -4.6 mm (≈ 0) | 2 → 0 | 0.2 / 80.7 mm |
+| 10,000 | 229 of 4,876 (4.7 %) | 1,087 (jack-jack 1,012) | 127.6 → 43.0 mm (49.1) | 179 → 219 | 0.2 / 84.9 mm |
+
+Up to 2,000 the dropped pairs are shallow (2,000: all clear of contact). At 10,000 the worst fell by two thirds, but
+the jacks settle more interlocked than before: more pairs pass 4 (229 against 177; 58 with more than 8 touching part
+pairs, up to 27) and more dropped part pairs sit over 2 cm in (219 against 179). On these poses, keeping the first 4
+(the old rule) would drop pairs to 43.4 mm and 248 over 2 cm; keeping the 8 deepest, 42.1 mm and 129 over 2 cm. So
+8 slots would not remove the jack residual either.
+
+**The 10,000 residual, not built.** Two jacks interlocked touch through up to 27 part pairs (arms and end balls,
+each 1-2 points), and the solver resolves 4 a step. What would remove it:
+- **8 slots for compound pairs only**: one constant and 8 more registers; up to 4 more manifolds for the about 5 % of
+  compound pairs over 4 (at 10,000 about 900, 2 % of the 46,784 grown). Estimated above: deepest 42 mm, 129 over 2 cm.
+  Not enough.
+- **A per-pair budget by depth** (stage every part pair deeper than the budget's threshold, up to the 27 seen): a
+  first pass over the part pairs to find the threshold (twice the narrowphase for pairs over 4 only), or one manifold
+  a part pair with no cap (about 5,000 more manifolds at 10,000, 10 %). Removes it at that cost.
+- **Packing:** jacks' part pairs give 1-2 points each and a manifold holds 8, so part pairs whose normals agree within
+  the merge angle could share a manifold (as the mesh path merges triangles): 32 points in the same 4 manifolds, no
+  more storage. emitStaged's compound variant finds a predecessor by the first key's child pair, so it would need
+  per-point predecessors; the largest change of the three.
+The page states the residual; nothing here is built.
+
+## 2026-12-04 — A particle contact margin: rigid bodies sit on cloth instead of half a radius into it; 0.1 of the radius meets the one-prop bound for the plate, not for smaller, heavier bases (STE-3723)
+
+Source: branch `ste-3723-particle-margin` from `main` at `3bea34a`. The option: `WorldOptions.particleMarginFraction`
+(docs/API.md "Particle contact margin"), a particle–rigid pair's margin capped at a fraction of the particle's radius,
+compiled only when set. Measured with `scripts/one-prop.ts` (`fraction`, `fmech`, `fscene`) and
+`scripts/particle-margin.ts` (`rest`, `sweep`, `crowds`), every step read where it matters, on Dawn
+(`apple · metal-3`), M4 Max; record `docs/measurements/particle-margin-2026-12-04.json`. Other agents' GPU suites were
+running during these runs; nothing here is a timing. Nothing here is for the M1 or the GTX 1080.
+
+Bounds stated before running (the ticket's and the lead's): one prop, zero friction, slow pull, carried at under 10% of
+the cloth's speed; particles at rest move no faster than without (fastest and RMS within 10% or 1 mm/s), none through a
+surface; no speculative sweep crosses more than without; the cape and garment crowds keep their tests' bounds.
+
+- **The fraction against the carry** (one prop on the tablecloth's cloth, every coefficient 0, a 0.5 m/s pull, the
+  library's tethers; the base's depth below the particles' tops, and the prop's mean speed while the cloth is under it
+  over the cloth's):
+
+  | Fraction (resting overlap, 1 cm particles) | Plate | Cup | Bowl | Box |
+  |---|---|---|---|---|
+  | off (the 1 cm margin) | 4.7 mm, 96% | 4.9 mm, 82% | 4.8 mm, 83% | 4.8 mm, 96% |
+  | 0.5 (5 mm) | 2.4 mm, 20% | 2.6 mm, 43% | 2.6 mm, 37% | 2.6 mm, 29% |
+  | 0.2 (2 mm) | 1.0 mm, 10% | 1.3 mm, 26% | 1.2 mm, 19% | 1.2 mm, 20% |
+  | **0.1 (1 mm)** | **0.6 mm, 4%** | 0.8 mm, 17% | 0.8 mm, 15% | 0.8 mm, 21% |
+  | 0.05 (0.5 mm) | 0.4 mm, 3% | 0.6 mm, 24% | 0.5 mm, 15% | 0.5 mm, 20% |
+  | 0.02 (0.2 mm) | 0.2 mm, 3% | 0.5 mm, 22% | 0.4 mm, 12% | 0.4 mm, 19% |
+
+  The plate (the reproduction's own prop) meets the bound from 0.1. The cup, bowl and box do not at dt 1/120, and a
+  smaller fraction does not help them. (The table is frictionless too, so a carried prop coasts off it: distance moved
+  is not the measure here.)
+- **What still carries the smaller, heavier bases** (at 0.1): not the sink, which is already 0.5–0.8 mm. More
+  iterations help a little (40: cup 13%, box 8%); a lighter or heavier prop does not track it (×0.25: 18%, 15%; ×4:
+  25%, 22%); a smaller step does (dt 1/480: cup 6%, box 6%, plate 4%). So it is most likely the step's fixed normal at
+  the base's edge, where particles 1 cm round travel 5.6 mm a step at 1/120 (the cloth under the prop at 0.67 m/s).
+  At the 1 cm margin the bed of spheres hid it (dt made no difference there). Not fixed here: a smaller step is
+  the remedy available.
+- **Particles at rest** (`rest`: a 32 × 32 sheet of 1 cm particles dropped on a fixed box and draped on a fixed
+  0.2 m sphere, the last of 3 s). On the box, at 0.1: rests 1.20 mm past touching (9.69 mm without), fastest 0.41 mm/s
+  (0.64), RMS 0.25 mm/s (0.39). On the sphere: fastest 42 mm/s (66), RMS 1.7 mm/s (2.9). None through either
+  surface, nothing non-finite. At 0.05 and 0.02 the sphere's fastest particle reads 107 and 78 mm/s, over the
+  bound: **0.1 is the measured choice** (resting overlap 1 mm for 1 cm particles).
+- **Speculative contacts** (`sweep`: the speculative test's box through a hanging sheet at 6 and 12 m/s, dt 1/60,
+  s = v·dt, worst of 4 phases). None crosses with or without the option, at every fraction. Deepest past touching:
+  1.8 mm at 0.1 (12.9 and 9.1 mm without, the margin). The GPU test checks 12 m/s at 0.1 (it catches 42 crossings
+  with s = 0).
+- **The crowds, option on at 0.1** (`crowds`: the garment crowd test's run, the cape crowd test's 16 walking for
+  4 s, and 4 figures walking and running for 2 s with the page's s; depth from the option's own resting contact,
+  which is 7.5 mm farther out for their 2.5 cm particles). Garment crowd: cape strain 2.44% / 2.22% (2.44% / 2.25%
+  without; bounds 2.7% / 2.5%), skirts 1.72% / 2.40% (1.81% / 2.33%; 2.0% / 2.6%), pins 6.9e-7 m, deepest 0.10 /
+  0.46 mm past rest (−2.20 / 0.50 without; < 5 mm), none inside, no overflow. Cape crowd, 16 walking: deepest
+  2.27 mm (0.18; < 5 mm), none inside, stretch 3.5% (2.7%; < 10%), props pushed 2.73 m (2.73). Walk with s: 0.33 mm
+  (< 5 mm); run with s: 4.33 mm (2.87; < 10 mm). Every bound holds.
+- **The tablecloth scene** (30 props, far edge on the table, 6 m/s, 2 s; props' median distance moved, and how many
+  of 30 moved ≤ 5 cm; "tethers" are the scene's own, 1 N/m with a 2% limit):
+
+  | Combined friction | off | 0.1 | off, tethers | 0.1, tethers |
+  |---|---|---|---|---|
+  | 0 | 36.8 cm, 3 | 12.2 cm, 11 | 37.5 cm, 1 | 36.4 cm, 10 |
+  | 0.15 | 50.3 cm, 0 | 18.5 cm, 7 | 60.0 cm, 1 | 13.9 cm, 9 |
+  | 0.4 | 108.5 cm, 0 | 54.9 cm, 2 | 128.8 cm, 0 | 77.9 cm, 4 |
+
+  The cloth rests 0.51 mm into the table instead of 4.58 mm. The fast pull's median is still far from §7's 5 cm:
+  the start-of-pull kick and friction remain (the previous entry). With tethers at zero friction the median does not
+  move, though the count within 5 cm does (1 → 10).
+- **Not changed:** default Worlds compile exactly what they did (the default fingerprints in
+  `tests/capsule-variant.test.ts` and the other variant tests pass unchanged); particle–particle pairs keep the World
+  margin.
 
 ## 2026-12-04 — Compounds page: 2,000 compounds at 4.1 ms a step and 10,000 at 6.0-6.3 on a heightfield; 1 to 4 % of touching compound pairs lose part pairs past 4, and keeping the 4 deepest would cover most (STE-3343 WC-10 slice 4)
 
