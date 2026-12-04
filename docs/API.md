@@ -24,7 +24,7 @@ The diagram is editable Mermaid; arrows describe source-inspected responsibiliti
 ```mermaid
 flowchart TD
   App[Consumer or examples] --> World[World / Body / Joint / WorldJoint]
-  App --> Deformable[ParticleSet / DistanceConstraints / Attachment / Target]
+  App --> Deformable[ParticleSet / DistanceConstraints / Attachment / Target / TargetGroup]
   Deformable --> World
   World --> Commands[Masked commands, lifetime identity, capacity checks]
   World --> TimeDebt[CPU time debt / droppedTime; not GPU timing]
@@ -46,6 +46,9 @@ flowchart TD
   Buffers --> Read[Explicit asynchronous readback]
   Read --> World
   World --> App
+  Read --> Snapshot[QuerySnapshot: CPU copy of poses and shapes at a stated step]
+  Snapshot --> Queries2[Synchronous ray, overlap, sweep and closest-point queries]
+  Queries2 --> App
   Static[Static triangle geometry] --> Queries[CPU StaticQueryScene BVH queries]
   Queries --> App
   Oracle[Upstream C++ oracle fixtures] --> Tests[Reference parity and metric envelopes]
@@ -133,7 +136,18 @@ flowchart TD
   `DistanceConstraints`, `Attachment` and `Target` handles, which `World.flush` turns into the
   solver's host-side writes (`writeParticleSlots`, `releaseParticleSlots`, `setParticleCount`,
   `setParticleMass`, `appendDistances`, `setDistanceStiffness`, `appendParticleJoints`,
-  `writeTargets`, `linkTarget`, `unlinkTarget`); no WGSL changed. [`ParticleMesh`](../src/lib/mesh.ts)
+  `writeTargets`, `linkTarget`, `unlinkTarget`); no WGSL changed. Since D2-1 (2026-12-03, STE-3655)
+  `World.addTargets` makes a `TargetGroup` of contiguous target records that `World.writeTargetPoses`
+  writes as one range (one `writeTargets` call, one upload per step in which the group was set;
+  packing of 7-number poses and column-major matrices in [`target-poses.ts`](../src/lib/target-poses.ts)),
+  and `TargetStage3D.write` packs poses into its host copy with no allocation per pose; no WGSL
+  changed. Since D2-2 (2026-12-03, STE-3655, SKELETON_COUPLING_DESIGN §5.1) the target pass has a
+  third link kind, `LINK_PARTICLE` (a pin): `applyTargets` gives a linked particle of mass 0 the
+  velocity that lands it on the target's pose applied to its point at the end of the step (a
+  teleport sets it there at rest), and `warmStartBodies` moves it as a kinematic body; only the
+  targets module's WGSL changed (compiled only with targets). `linkTarget` takes `{ particle }` (a
+  region slot of mass 0), and `World.attach` makes pins (`stiffness: 'pin'`: `setParticleMass(k, 0)`
+  then `linkTarget`, no joint) and batches of particles as one `Attachment`. [`ParticleMesh`](../src/lib/mesh.ts)
   draws the region from the body buffer. A World made without either option makes, compiles,
   writes and dispatches what it did before (fake-device fingerprint against `main`,
   `tests/world-particles.test.ts`). Since STE-3340 (2026-12-03, [SKELETON_COUPLING_DESIGN](SKELETON_COUPLING_DESIGN.md)
@@ -168,7 +182,12 @@ flowchart TD
   solver. [SDF_WORLD](SDF_WORLD.md) documents integration limits.
 - **Independent CPU queries:** [`StaticQueryScene`](../src/queries/scene.ts), exported
   through [`queries`](../src/lib/queries.ts), owns a static triangle BVH. Rays and
-  sphere/capsule sweeps do not automatically query dynamic GPU bodies. [`BodyPool`](../src/lib/pool.ts)
+  sphere/capsule sweeps do not automatically query dynamic GPU bodies. Since 2026-12-03
+  (STE-3344) [`World.querySnapshot`](../src/lib/world.ts) reads the bodies' poses once and
+  returns a [`QuerySnapshot`](../src/lib/query-snapshot.ts): a CPU copy, with a body BVH and one
+  kernel per shape in [`src/queries/snapshot/`](../src/queries/snapshot), that answers rays,
+  overlaps, sweeps and closest-point queries synchronously as of a stated step (see
+  [Query snapshots](#query-snapshots--2026-12-03-ste-3344)). It does not touch a shader. [`BodyPool`](../src/lib/pool.ts)
   instead manages reusable body slots in a fixed-storage World.
 
 ### Target architecture — 2026-12-01, STE-3648 (plan, not yet implemented)
@@ -716,7 +735,8 @@ device, settings and provenance must accompany performance claims.
 | `src/avbd3d/ref/`, `src/avbd2d/ref/` | Reference/oracle implementations; SDF preparation under `ref/sdf/` |
 | `src/avbd3d/gpu/`, `src/avbd2d/gpu/`, `src/avbd2d/soa/` | GPU kernels/layouts and 2D CPU SoA validation path (test and benchmark only: the 2D playground offers the reference and the WebGPU solver, 2026-12-03) |
 | `src/avbd3d/gpu/solve-stage.ts` | The 3D solve stage's host (layouts, pipelines, solve, integrate and pass-constant groups, pre-pass and primal-pass lists, solve encode and pass-constant upload over a `SolveStorage`; 2026-12-03) |
-| `src/avbd3d/gpu/targets.ts`, `wgsl-targets.ts` | Kinematic targets (D1-6, STE-3654, 2026-12-03): the `applyTargets` (before `warmStartJoints`) and `moveTargetAnchors` (after it) pre-passes, their layout and group, and the host copies of the target and link records; made only with `maxTargets > 0` |
+| `src/avbd3d/gpu/targets.ts`, `wgsl-targets.ts` | Kinematic targets (D1-6, STE-3654, 2026-12-03): the `applyTargets` (before `warmStartJoints`) and `moveTargetAnchors` (after it) pre-passes, their layout and group, and the host copies of the target and link records; link kinds world anchor, fixed body and (D2-2, STE-3655, 2026-12-03) pinned particle; made only with `maxTargets > 0` |
+| `src/lib/target-poses.ts` | Target groups' bulk poses (D2-1, STE-3655, 2026-12-03): validation and packing of 7-number poses and column-major 4x4 matrices into a group's preallocated `Float64Array`, with no allocation per target |
 | `src/avbd3d/gpu/collision-stage.ts` | The 3D collision stage's host (broadphase, contacts, args, refs and sensor layouts, pipelines and groups, collision encode over a `CollisionStorage`, the backend's context built there; 2026-12-03) |
 | `src/core/` | Dimension-neutral GPU helpers shared by the 2D and 3D pipelines: shared layout constants and WGSL, prefix scan, topology kernels (2026-12-02); `topology-stage.ts`, the topology stage's host (layout, pipelines, bind groups, adjacency and colouring encode over a `TopologyStorage`; used by the 3D and 2D solvers, 2D since PR 7 part 1, 2026-12-03); `buffer-spec.ts`, the buffer descriptor's row type, record helpers and label, usage and scan-size functions that both dimensions' descriptor tables use (2026-12-03) |
 | `src/scene/` | Scene spec: plain versioned scene data, hash and JSON (`spec.ts`, no solver imports), and the reference snapshots and loaders (`reference3d.ts`, `reference2d.ts`). Not a package entry point (2026-12-02; see [SCENE_SPEC](SCENE_SPEC.md)). Version 2 adds optional 3D `particles`, `elements` (`distance`, `attachment`), `materials` and `targets`, built by the 3D reference loader only; the Rapier backend refuses them, and the GPU backend refuses `materials` and `targets` since D1-4 and only `materials` since D1-6 (2026-12-03, STE-3654) |
@@ -830,6 +850,13 @@ preparation API also include the reference utilities they depend on.
   default 1) is where the step ends within the frame. `linkTarget(target, { joint } | { body },
   offset)` drives a world joint's or world-point distance element's anchor, or a fixed rigid
   body's velocity; `unlinkTarget` stops it. No existing row, field or bit changed meaning.
+  **Pins (2026-12-03, STE-3655, D2-2; additive):** `linkTarget(target, { particle: k }, { position })`
+  drives particle region slot `k` (mass 0 when linked: `setParticleMass(k, 0)` first) onto the
+  target's pose applied to `position`, by its velocity (no rotation; a teleport sets it there at
+  rest); a link record of kind `LINK_PARTICLE` (3, exported from `three-avbd/advanced`) naming the
+  particle's body slot, `localRot` identity. One given a mass later is left alone; `unlinkTarget`
+  zeroes its velocity; writing or releasing the slot (`writeParticleSlots`, `releaseParticleSlots`)
+  drops its link. `{ body }` still refuses a particle's slot.
   **Breaking in 0.3:** a joint record is `JOINT_FLOATS` = 40 floats, not 32 (it gained the rest
   rotation, `J_REST`, the rest it started with, `J_REST_START`, a yield word, `J_YIELD`, and a bend
   limit, `J_BREAK_BEND`): code reading the raw joint buffer (`readJoints`) must stride by the
@@ -947,6 +974,11 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
 - **`maxBodies`**: the body buffer's fixed size (160 bytes a body). Adds past it return `null`;
   disabled bodies still hold slots, and every step traverses up to the highest slot used, so size
   it near the real peak rather than far above it.
+  The solver sizes its first contact and manifold storage from it (at least four contacts and one
+  manifold a body) and grows both from a counters readback every few steps, so a scene that starts
+  in dense contact (a field of stacks) needs headroom: with `maxBodies` equal to the body count,
+  towers of a heavy slab on piers collapsed; at eight times it, they held
+  ([FINDINGS](FINDINGS.md#2026-12-03--showcase-pages-what-held-and-the-maxbodies-gap)).
 - **`dt` and `maxSubsteps`**: there is no CCD, so a fast body moves `v·dt` a step unchecked; a
   smaller `dt` (e.g. 1/240 with `maxSubsteps = 8`) is the remedy for thin walls and fast shots.
 - **Fixed storage** (`storage: { growth: 'fixed', ... }`): every capacity explicit, checked
@@ -1064,6 +1096,94 @@ All World methods accepting body handles reject handles from another World.
   force, so the cost grows with rays × bodies; a pass through the broadphase grid can come later.
   `ignore` (up to 16 bodies) lets a ray start inside its caster.
 - Rays pass through particles (`addParticles`): they hit rigid bodies only (2026-12-03, D1-7).
+
+### Query snapshots — 2026-12-03, STE-3344
+
+Source: `src/lib/query-snapshot.ts`, `src/queries/snapshot/`, `World.querySnapshot`
+(this branch, 2026-12-03). Resolves roadmap AD-6 option A ([FEATURE_PARITY_ROADMAP](FEATURE_PARITY_ROADMAP.md#ad-6-query-contract-the-requested-decision));
+option B (batched GPU queries, Q2) is not built. Gameplay and character-controller code needs
+answers now; the GPU cannot give them synchronously, so the contract is a **snapshot**, never
+called current:
+
+```ts
+const snap = await world.querySnapshot({ maxAge: 4 });   // one read(), then a CPU copy
+const hit = snap.raycast({ origin, direction, maxDistance: 20 });          // closest, or null
+const all = snap.raycastAll(ray, { maxResults: 16 });                      // { hits, complete }
+const near = snap.overlap({ type: 'capsule', radius: 0.4, height: 1 }, { position, rotation });
+const toi = snap.sweep({ type: 'sphere', radius: 0.3 }, { position }, direction, 5);
+const nearest = snap.closestPoint(point, { maxDistance: 3 });
+snap.step; snap.age(world); snap.dispose();
+```
+
+```mermaid
+flowchart LR
+  World -->|read: 160 B a body, stamped step| Poses[Poses and shapes]
+  Poses --> Build[Per body: kernel encode, world box]
+  Build --> BVH[Body BVH, built once]
+  BVH --> Rays[raycast / raycastAll]
+  BVH --> GJK[GJK on convex cores]
+  GJK --> Others[overlap / sweep / closestPoint]
+```
+
+- **What it covers.** Boxes, spheres and hulls, fixed (including bodies moved with `moveTo`: the
+  read has their pose), kinematic and dynamic, enabled bodies only, with the same collision-group
+  filter as `World.raycast` (`collidesWith` against the body's group; `ignore` by handle). Hulls
+  are their bounding box when the device collides them that way (`World.hullsEnabled` false), as
+  the GPU does. **Particles are excluded** (rays pass through them, as `World.raycast` does).
+  Sensors are included, as in `World.raycast`. SDF worlds throw: their collision shapes are not
+  these. Compound shapes and `subshape` indices do not exist yet.
+- **Reading.** `querySnapshot` calls `read()` (all bodies, or `{ bodies }`: only those), so
+  `snap.step` is that read's `{ step }` stamp, a read in flight with the same coverage is shared,
+  and the poses are the GPU's at that step, not CPU assignments made since. A body added or
+  written after the read began is not in it. The result is a copy: later steps change nothing in it.
+- **Staleness.** `snap.age(world)` is the steps run since `snap.step`. `maxAge` (steps, default
+  never) makes every query throw `QuerySnapshotStaleError` once the world is more than that far
+  past. Take a new snapshot when it does; there is no automatic refresh (the roadmap's
+  `querySnapshotEvery` is not built) and no region read (`{ bodies }` only).
+- **Results** are frozen plain values: `body` (the handle as captured, so it resolves after
+  removal: check `body.alive`), `bodyId` (never reused), `step`, then per query: `distance`,
+  `point`, `normal` (a ray from inside a body: distance 0, normal `-direction`); sweeps add
+  `fraction` and `startedOverlapping`; closest points add `inside` (then `point` is the query
+  point, `distance` 0, `normal` the nearest surface's outward normal). Lists are
+  `{ hits, complete }`.
+- **Capacity.** `maxResults` (default 256, at most 65,536) is fixed at creation; a call may ask for
+  fewer. A list that would be longer is cut and `complete` is `false`: `raycastAll` keeps the
+  nearest, `overlap` keeps an unspecified but deterministic few (it stops early; hits come back
+  in slot order).
+- **Query shapes.** Overlap takes `sphere`, `box` (full widths, as `addBox`) and `capsule`
+  (`radius`, `height` = distance between the cap centres, along local y) at a pose (`position`,
+  `rotation` x y z w); sweep takes sphere and capsule, translation only, `direction` of any
+  length, `maxDistance` finite. A sweep returns the first body, the touch point on its surface
+  and its normal toward the shape; a shape that already touches or overlaps a body hits it at
+  distance 0 with `startedOverlapping` (normal `-direction` when the shape's core is inside).
+  Touching counts as overlapping.
+- **How.** A BVH over the bodies' world boxes (median splits, built once); rays use per-shape
+  kernels (slabs, quadratic, face planes: the planes of the GPU raycast, so a hull's result is
+  as the GPU's); overlap, sweep and closest point run GJK on the convex cores (a sphere is a point,
+  a capsule a segment, grown by their radius), sweeps by conservative advancement along the
+  closest-point normal (at most 64 steps; a grazing sweep that has not converged is a hit if the
+  gap is under 1e-6, else a miss). Everything is f64 over the f32 read; touch tolerance 1e-9.
+- **A new world shape needs its snapshot kernel before it counts as supported.** Add one file
+  beside [`box.ts`](../src/queries/snapshot/box.ts) implementing `ShapeKernel`
+  ([`data.ts`](../src/queries/snapshot/data.ts): `encode`, `localBounds`, `support`, `ray`,
+  `exitNormal`) and one entry in the table in [`kernels.ts`](../src/queries/snapshot/kernels.ts);
+  until then `querySnapshot` throws for a world holding that shape rather than leave it out. Add
+  the shape to the random worlds in `tests/helpers/query-worlds.ts` so every query kind is checked
+  against the brute-force reference.
+- **Costs** (2026-12-03, `scripts/bench-query-snapshot.ts`, M4 Max, one thread; tracking numbers,
+  no claim for an M1 or a GTX 1080). 10,000 random boxes, spheres and hulls: building the snapshot
+  0.88 µs a body (8.8 ms; 1.5 µs a body at 1,000); a query 1.2 to 6.0 µs (closest ray 3.7,
+  `raycastAll` 6.0, overlap 1.2 to 2.2, sweep 3.0 to 4.6, closest point 3.5), so 10,000 queries
+  take 12 to 60 ms. `World.querySnapshot` of 10,000 boxes and spheres on Dawn: 5.1 ms, of which
+  the read was 0.4 ms on an idle device (it also waits for steps still queued). The read is
+  160 B a body today (1.6 MB for 10,000); the roadmap's compact pose read (B2) would cut it. A
+  query that finds nothing allocates nothing; a hit allocates its frozen result and two vectors
+  (about 320 B). See [FINDINGS](FINDINGS.md#2026-12-03--query-snapshot-costs-ste-3344).
+- **Agreement.** `tests/query-snapshot.test.ts` checks every query kind against independent
+  brute-force code (`tests/helpers/query-reference.ts`: triangle meshes, Möller-Trumbore, the
+  separating axis theorem, exact point and segment to triangle distances, sampled and bisected
+  sweeps) on random worlds, and `tests-gpu/query-snapshot.gpu.test.ts` checks a settled pile
+  against the GPU's own `raycasts` at the same step. Counts and tolerances are in the test output.
 
 ### Contact events (0.2)
 
@@ -1270,7 +1390,8 @@ world.update(frameSeconds);
 - `world.attach(set, index, target | body | worldPoint, { local?, stiffness? = 'hard' }) →
   Attachment`: a ball joint at the particle to a target's frame, a body's frame or a world point;
   `local` defaults to where the particle is in that frame now (a target's frame as its last step
-  left it), so attaching moves nothing. `Attachment.remove()`.
+  left it), so attaching moves nothing. `Attachment.remove()`. Pins and batches since D2-2: see
+  "Pins and batch attach" below.
 - `world.addTarget({ position, rotation? }) → Target | null` (null when every record is in use;
   a removed target's record is reused, placed by a jump). `target.set(pose, { teleport? })` once
   per frame: the next `update`'s n steps carry what it holds and drives from the last pose to this
@@ -1311,10 +1432,124 @@ world.update(frameSeconds);
   - Hard constraints build their multipliers over steps: a hard chain sags millimetres in its
     first steps.
 
+### Target groups (D2-1, 2026-12-03, STE-3655)
+
+Additive and opt-in on a World made with `maxTargets`; nothing changes for one made without it
+(fake-device fingerprint unchanged, `tests/world-particles.test.ts`). Source:
+[`particles.ts`](../src/lib/particles.ts), [`world.ts`](../src/lib/world.ts),
+[`target-poses.ts`](../src/lib/target-poses.ts); design: [SKELETON_COUPLING_DESIGN](SKELETON_COUPLING_DESIGN.md)
+§2.2 and §7.1. A skeleton's bones are one range of target records, posed with one call a frame.
+
+```ts
+const world = await World.create({ renderer, maxBodies: 64, maxTargets: 32, dt: 1 / 120 });
+const bones = world.addTargets(20)!;                  // null when no run of 20 free records is left
+bones.target(3).drive(forearmProxy);                  // each member is an ordinary Target
+world.attach(cape, 0, bones.target(7));
+const matrices = new Float32Array(16 * 20);           // reused: nothing is allocated per frame
+// each frame, after the animation and root.updateMatrixWorld(true):
+for (let i = 0; i < 20; i++) matrices.set(boneObjects[i].matrixWorld.elements, 16 * i);
+bones.setMatrices(matrices);                          // one validation loop; one upload at the next step
+world.update(frameSeconds);
+```
+
+- `world.addTargets(count, poses?) → TargetGroup | null`: `count` contiguous target records, first
+  fit into the free records (freed ones, then the unused tail); `poses` is 7 numbers per target
+  (position xyz, rotation xyzw), default every target at the origin with no rotation. A new group
+  is placed by a jump at its first step (as `addTarget`); a set before that step moves from there.
+  Null when no run fits. Throws without `maxTargets` and for a `count` that is not a positive integer.
+- `TargetGroup`: `count`, `first` (the first member's record), `alive`, `target(i)` (the same
+  `Target` handle each time), `targets`, `remove()`.
+- `group.setPoses(poses, { teleport? })`: 7 numbers per member, `count` members, a `Float32Array`
+  or any array. `group.setMatrices(matrices, { teleport? })`: 16 numbers per member, column-major
+  4x4 world matrices (`Object3D.matrixWorld.elements`, one after another). Both are all or nothing:
+  a call that throws changes nothing and writes nothing. The host path allocates nothing per
+  target: validation and packing run over typed arrays into the group's own buffer, and at the
+  next step the World writes the whole run with **one** `writeBuffer` (the first step after
+  `addTargets` is two: the placement, then the poses). A step with nothing set writes nothing;
+  the step after a frame that was set, with no new set, writes the run once more to hold it still
+  (as for a single target). Several calls before a step: the last one's poses, and a `teleport` in
+  any of them makes the step's write a teleport of every member (a respawn; an ordinary call is
+  motion, and driven bodies get a velocity). Interpolation across the steps of an `update` is
+  the single target's: step `k` of `n` is `(k + 1)/n` of the way from the last frame's poses.
+- **`setMatrices` and scale.** The position is elements 12 to 14. The rotation is that of the
+  upper 3x3 with each column divided by its length (a quaternion from the matrix by the usual
+  four-branch extraction, normalised). **A uniform scale is dropped**: a target has a position and
+  a rotation only, so the offsets of what it drives and holds are in world units, not bone units.
+  The bottom row is not read. Refused, with `TypeError` or `RangeError` naming the target: column
+  lengths differing by more than 1e-4 relative (non-uniform scale), a zero column, columns not
+  orthogonal (|cos| above 1e-3: shear), a mirror (negative determinant), a non-finite element read, a
+  translation that is not finite f32.
+- A member is a `Target`: `attach` and `drive` work on it (`world.attach(set, i, group.target(k))`,
+  `group.target(k).drive(body)`), `target.position`/`rotation` read the group's poses as last set,
+  and `world.targets` lists it. Its pose is the group's: **`member.set` and `member.remove` throw**
+  (a member written alone would be overwritten by the group's next write, and a freed record inside
+  a run would be written over a later owner's). `group.remove()` removes every member as
+  `Target.remove` does (attachments go, driven bodies stop where they are) and gives the run back.
+- `three-avbd` exports `TargetGroup`; `TargetStage3D.write` (reached by `GpuSolver3D.writeTargets`)
+  is allocation-free per pose and unchanged in what it writes and throws.
+- Measured (host JavaScript only, stub device, Node 25, M4 Max, 500 frames after 200 warm-up, 2026-12-03,
+  other jobs running on the machine; not GPU time, and no claim for the M1 or GTX 1080): the stage
+  write at 150 / 1,500 targets 0.011 / 0.091 ms a frame (the design's per-pose-array path: 0.133 /
+  1.27); `setPoses` 0.007 / 0.039 ms; `setMatrices` 0.015 / 0.134 ms; `setMatrices` plus a
+  `World.step` 0.024 / 0.245 ms against 0.075 / 0.624 ms for one `Target.set` per target and a
+  step (150 / 1,500 uploads a frame against one). Heap growth over 3,000 `setPoses` calls at 1,500
+  targets was 4.3 MB (about 1.4 kB a call, a few boxed numbers; no object per pose).
+- Limits: a group is written whole (every member's record each time any is set; one call poses
+  all of them), and a skeleton under a non-uniformly scaled parent has no rigid pose to give.
+  Three.js updates `matrixWorld` in `updateMatrixWorld` (which `render` also calls): read the
+  matrices after the animation update and `root.updateMatrixWorld(true)`, or they are a frame old.
+
+### Pins and batch attach (D2-2, 2026-12-03, STE-3655)
+
+Additive on a World made with `maxParticles` and `maxTargets`; nothing changes for an attachment made
+as before (fake-device log of a World with particles, targets, hard, ramped and world-point
+attachments, a drive, pin and unpin equal to `origin/main` at 46a00a8 apart from the targets
+module's text, `tests/world-particles.test.ts`). Source: [`world.ts`](../src/lib/world.ts),
+[`particles.ts`](../src/lib/particles.ts), [`targets.ts`](../src/avbd3d/gpu/targets.ts),
+[`wgsl-targets.ts`](../src/avbd3d/gpu/wgsl-targets.ts); design: [SKELETON_COUPLING_DESIGN](SKELETON_COUPLING_DESIGN.md)
+§5.1 and §7.1 (with its D2-2 progress note in §10).
+
+```ts
+const collar = world.attach(cape, [0, 1, 2, 3, 4, 5, 6, 7], bones.target(7), { stiffness: 'pin' }); // one handle
+const hem = world.attach(cape, [56, 63], hand, { local: [[0, 0, 0], [0.7, 0, 0]] });           // hard, points given
+collar.remove();                                                    // the collar falls (mass back, from rest)
+```
+
+- `world.attach(set, indices, to, { local?, stiffness? })`: `indices` a non-empty list (any
+  `ArrayLike<number>`, no particle twice) held as **one** `Attachment`, to a target, a body or a world
+  point as for one particle; `local` one point per particle, as a list of `[x, y, z]` or flat
+  (`3n` numbers), or left out (each particle where it is in that frame now; a world point takes none).
+  `Attachment` gains `indices`, `locals` (frozen) and `count`; `index` and `local` are the first
+  particle's. One ball joint per particle, as `n` single attachments make; `remove()` lets go of all.
+- `stiffness: 'pin'` (a `Target` only, a group member included; a body or world point throws): each
+  particle has **mass 0 while pinned** and its target moves it, so it lies exactly on the target's
+  pose applied to its `local` at the end of every step, with no lag (a hard attachment trails a fast
+  target by about a centimetre). The cloth hangs from it through its constraints. No joint record.
+  A teleport puts it on the new pose at rest. Removing the attachment (or its target or set) unlinks
+  it and gives it back its mass from the next step, **from rest** (its velocity zeroed). A particle
+  has at most one pin (a second throws); a pinned particle may also hold other attachments.
+  `set.isPinned(i)`, `pin(i)` and `unpin(i)` keep meaning the set's own pin: a pin attachment holds
+  the particle at mass 0 whatever they say, and leaves `isPinned` as it was. A frame in which a
+  pinning target moves is not a manifold-reusing step (as for driven bodies).
+- Measured (M4 Max, Dawn, 2026-12-03, `tests-gpu/world-pins.gpu.test.ts`; other GPU jobs running;
+  no claim for the M1 or GTX 1080): a pinned sheet corner on a target on a 0.5 m circle at π m/s,
+  compared with the target's interpolated pose after **every** step: largest distance 6.1e-12 m at
+  1 step a frame, 1.5e-8 m at 2 and 2.2e-8 m at 4 (bound 1e-6 m, SKELETON_COUPLING_DESIGN §9.2
+  case 7). An 8 × 8 sheet hung from a batch of 8 pins, carried 1 m and turned 45 degrees: pins within
+  1.2e-7 m each frame. A 0.5 m teleport: pins on the new pose at 0 m/s; the sheet's peak speed 0.67
+  m/s over five steps (an ordinary set of the same move: pins 60 m/s, sheet 38.5 m/s), after which it
+  swings as a pendulum let go aside. Unpinned and reused-slot particles fall as free particles
+  (within 5.5e-5 m of implicit Euler over 30 steps). Pins on target-group members within 1.0e-7 m.
+- Limits: a pin is a point (no rotation; a particle has none). Skinned pins over several bones are
+  D2-3. A teleport moves the pins only: the rest of the sheet is pulled across over steps and then
+  swings (moving the whole cloth is D2-6's `ParticleSet.transform`). Attaching uses the particle's
+  position as the World last knew it (a readback or as added): a pin made far from that jumps there
+  at its first step.
+
 ### Capsules
 
 2026-12-03, STE-3340 ([SKELETON_COUPLING_DESIGN](SKELETON_COUPLING_DESIGN.md) §3.3, D2-4); source
-`main` at `46a00a8` plus the `ste-3340-capsule` branch. Measured on the M4 Max only.
+`main` at `46a00a8` plus the `ste-3340-capsule` branch, merged with `main` at `8a6532f`. Measured on the M4 Max only.
 
 - **Record.** Shape code `SHAPE_CAPSULE = -2` (`angVel.w`, exported from `avbd3d/gpu/layout.ts`),
   `size = [2r, 2(h + r), 2r]`, axis local y, bounding radius `h + r` in `moment.w`. Mass and principal
@@ -1339,7 +1574,8 @@ world.update(frameSeconds);
   field, whose note now says so) with the sphere tag `3 << 24`; capsule–sphere and capsule–particle
   contacts are `SPHERE_FEATURE`. The descriptor's masks, layout and version are unchanged.
 - **Not yet:** scene spec capsules (version 2, D2-7), the harness's backends, speculative particle
-  contacts (D2-5), a capsule SDF body binding.
+  contacts (D2-5), a capsule SDF body binding, and a query-snapshot kernel: `world.querySnapshot()`
+  refuses a World holding a capsule body (capsule query shapes already work against other bodies).
 
 ### Drawing: `BodyMesh`
 
@@ -1404,6 +1640,13 @@ world.update(frameSeconds);
   ball moving the pole through the flag and the flag through the pole (against a ball thrown wide).
   The paper-cases page runs on the CPU reference, not the library; its numbers are checked by
   `tests/paper-cases.test.ts`. Neither page was viewed in a browser when added.
+- The two showcase pages' scenes through `World` only (STE-3691, 2026-12-03;
+  `tests-gpu/showcase-scale.gpu.test.ts`, `tests-gpu/showcase-mass-ratio.gpu.test.ts`, with the
+  slider and clamp arithmetic in `tests/showcase-scale.test.ts`): 1,000, 100,000 and 500,000
+  boxes and spheres poured into an arena stay finite and inside it and a fired ball stirs the pile;
+  64 towers of a heavy slab on 16 piers of light blocks hold at 10:1 to 10,000:1 within stated
+  drifts and a pulled tower falls without disturbing the rest. `FINDINGS.md` (2026-12-03) has the
+  numbers and the `maxBodies` finding. Neither page was viewed in a browser when added.
 - `pnpm build:lib` then `pnpm pack`: installed into a blank Vite project, it typechecks with
   full library checking on TypeScript 5.9 (with `@webgpu/types`) and 7, and builds. The first
   publish is `0.1.0`, with the README's section on using it.

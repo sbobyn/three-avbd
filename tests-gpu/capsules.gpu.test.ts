@@ -557,6 +557,8 @@ gpuTest('rays hit capsules on their sides and caps, from inside, past particles,
     assert.equal((await world.raycast([6, 6, 0], [0, -1, 0]))?.body, box);
     assert.equal((await world.raycast([-6, 6, 0], [0, -1, 0]))?.body, ball);
     assert.ok(Math.abs((await world.raycast([-6, 6, 0], [0, -1, 0]))!.distance - 3.5) < 1e-5);
+    // Query snapshots (STE-3344) have no capsule kernel yet: they refuse a World holding a capsule
+    await assert.rejects(world.querySnapshot(), /no query kernel for the 'capsule' shape/);
   } finally {
     world.destroy();
   }

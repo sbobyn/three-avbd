@@ -1,0 +1,72 @@
+// The CPU-side copy of the bodies a query snapshot answers from, as flat typed arrays (no object per
+// body), and the contract a per-shape kernel fulfils. Every shape lives in its own file (box.ts,
+// sphere.ts, hull.ts) with one entry in the table in kernels.ts: adding a world shape is a new
+// file and that entry, nothing else (docs/API.md "Queries").
+
+/** What the snapshot needs of a body handle to copy its shape (a structural subset of `Body`). */
+export interface SnapshotShapeSource {
+  /** The shape's name: 'box', 'sphere', 'hull' (and later shapes: their kernel's `shape`). */
+  readonly shape: string;
+  /** Full widths, as `Body.size`. */
+  readonly size: ArrayLike<number>;
+  readonly hull: HullSource | null;
+}
+
+/** A hull's faces and vertices in the body's own (principal) frame, as `HullShape` holds them. */
+export interface HullSource {
+  readonly vertices: ArrayLike<number>;
+  readonly faces: ReadonlyArray<{ readonly normal: ArrayLike<number>; readonly d: number }>;
+}
+
+/** A hull copied to f64, once per distinct `HullShape`. */
+export interface HullData {
+  vertices: Float64Array;
+  count: number;
+  /** Outward unit normals (3 a face) and plane offsets (n·x = d). */
+  normals: Float64Array;
+  offsets: Float64Array;
+  faces: number;
+  min: [number, number, number];
+  max: [number, number, number];
+}
+
+export interface SnapshotData {
+  count: number;
+  /** Per body: its kernel's index in KERNELS. */
+  kinds: Uint8Array;
+  /** Position (xyz) and unit rotation (xyzw) per body. */
+  pose: Float64Array;
+  /** Three numbers per body, the kernel's own (a box's half extents; a hull's index into `hulls`). */
+  params: Float64Array;
+  /** Radius around the body's core: a sphere's; 0 for polytopes. */
+  radius: Float64Array;
+  hulls: HullData[];
+}
+
+/** Everything a kernel writes goes to caller-owned scratch: nothing here allocates. */
+export interface ShapeKernel {
+  readonly shape: string;
+  /** Copy the body's shape into slot i (`ctx.hull` finds or adds a hull's data). */
+  encode(source: SnapshotShapeSource, d: SnapshotData, i: number, ctx: EncodeContext): void;
+  /** The shape's bounds in its own frame: min xyz, max xyz into out[0..6]. */
+  localBounds(d: SnapshotData, i: number, out: Float64Array): void;
+  /**
+   * The point of the convex core farthest along dir[0..3], in the body's frame (out[0..3]). The core
+   * is the shape less its `radius`: a sphere's is its centre, a box's the box.
+   */
+  support(d: SnapshotData, i: number, dir: Float64Array, out: Float64Array): void;
+  /**
+   * A ray (ray[0..3] origin, ray[3..6] unit direction, ray[6] the farthest distance; all in the body's
+   * frame) against the solid. A hit sets out[3] to the distance to the surface (0 from inside, with
+   * the normal -direction) and out[0..3] to the outward normal there, and returns true.
+   * (Arguments go in scratch arrays, not parameters, so a call boxes no numbers.)
+   */
+  ray(d: SnapshotData, i: number, ray: Float64Array, out: Float64Array): boolean;
+  /** The outward unit normal of the surface nearest a point inside the solid (p[0..3], body frame), into out[0..3]. */
+  exitNormal(d: SnapshotData, i: number, p: Float64Array, out: Float64Array): void;
+}
+
+export interface EncodeContext {
+  /** The index in `hulls` of this hull's data, copying it on first sight. */
+  hull(source: HullSource): number;
+}

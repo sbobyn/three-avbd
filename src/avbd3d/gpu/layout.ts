@@ -209,8 +209,8 @@ export const TARGET_TELEPORT = 2;
 /**
  * What a target drives (internal, host-written): one 12-word record per link, `kind` 0 for a free
  * record. ids: kind, target index, item (a joint slot or a body slot), 0 (i32); local: the anchor
- * (attachment) or the body's position (body) in the target's frame; localRot: the body's rotation
- * in the target's frame (identity for an attachment).
+ * (attachment), the body's position (body) or the particle's (pin) in the target's frame; localRot:
+ * the body's rotation in the target's frame (identity for an attachment or a pin).
  */
 export const TARGET_LINK_WORDS = 12;
 export const TL_IDS = 0;
@@ -220,6 +220,12 @@ export const TL_LOCAL_ROT = 8;
 export const LINK_ATTACHMENT = 1;
 /** A fixed rigid body given the velocity that takes it onto the target's pose over the step. */
 export const LINK_BODY = 2;
+/**
+ * A pinned particle (mass 0; item: its body slot, in the particle region) given the velocity that
+ * takes it onto the target's pose applied to `local` over the step, as LINK_BODY does a body,
+ * with no rotation (2026-12-03, D2-2, docs/SKELETON_COUPLING_DESIGN.md §5.1).
+ */
+export const LINK_PARTICLE = 3;
 
 export const FLAG_MATCH_NEAREST = 1;
 /** Prefer face axes over edge axes the way Box2D does (see wgsl-collision.ts collide). */
