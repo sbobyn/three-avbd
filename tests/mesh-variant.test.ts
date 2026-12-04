@@ -405,7 +405,7 @@ test('static meshes are refused with fixed storage, custom contact shaders, a co
   sensing.destroy();
 });
 
-test('addStaticMesh checks its geometry and options, changing nothing, and a mesh refuses moves, release and sensing', async () => {
+test('addStaticMesh checks its geometry and options, changing nothing, and a mesh moves (WC-11) but refuses release and sensing', async () => {
   const world = await World.create({ device: fakeDevice(8).device, maxBodies: 16 });
   assert.throws(() => world.addStaticMesh({ positions: [0, 0, 0, 1, 0, 0, 0, 0, NaN], indices: [0, 1, 2] }), /finite/);
   assert.throws(() => world.addStaticMesh({ positions: [0, 0, 0, 1, 0, 0, 2, 0, 0], indices: [0, 1, 2] }), /triangle/);
@@ -418,7 +418,8 @@ test('addStaticMesh checks its geometry and options, changing nothing, and a mes
   const mesh = world.addStaticMesh(floor(), { position: [1, 2, 3] })!;
   // Its body sits at its box's centre: the grid's centre is its origin
   assert.deepEqual(mesh.position, [1, 2, 3]);
-  assert.throws(() => mesh.moveTo([0, 0, 0]), /do not move/);
+  // A mesh moves as a fixed body does (WC-11: tests-gpu/kinematic-mesh.gpu.test.ts)
+  mesh.moveTo([1, 2, 4]);
   assert.throws(() => mesh.setFixed(false), /fixed/);
   assert.throws(() => mesh.setSensor(true), /never sensors/);
   // A three.js-like BufferGeometry (position attribute with getX/Y/Z, an index)

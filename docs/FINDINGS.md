@@ -39,6 +39,144 @@ pile with each native hull a one-part compound (`parts`). Interleaved, on a GPU 
 
 **Unverified.** The M1 and GTX 1080.
 
+## 2026-12-04 — Kinematic meshes: a mesh platform carries as a box platform does, to round-off; 10,000 boxes on a moving mesh lose none through it, at 1.3 ms a step (STE-3343 WC-11)
+
+A static mesh now moves as any fixed body does (`moveTo`, `Target.drive`, `set({ velocity, angularVelocity })`).
+Measured on the M4 Max only (Dawn/Metal), branch `ste-3343-wc11-kinematic-meshes` from `main` at `971a0ef`. Test:
+[`tests-gpu/kinematic-mesh.gpu.test.ts`](../tests-gpu/kinematic-mesh.gpu.test.ts) (bounds stated in its header
+before the first run, with the corrections after it). Script: `scripts/kinematic-mesh-scale.ts`.
+
+**Carrying.** A 0.5 m box rode a 4 m platform for 2 s along a path with peak acceleration 2.5 m/s². The same box
+rode a box platform with the same top.
+
+| driver | mesh vs box platform (largest gap) | slip on the mesh | slip on the box |
+|---|---|---|---|
+| `moveTo` | 0.00 mm | 3.61 mm | 3.61 mm |
+| `set({ velocity })` | 0.00 mm | 5.38 mm | 5.38 mm |
+| `Target.drive` | 0.00 mm | 3.61 mm | 3.61 mm |
+
+- **Turntable:** a 4 m mesh ramped to 1 rad/s (1.76 rad in 2 s) carried a box 1 m out with 6.99 mm of slip, the
+  same as a box turntable's to round-off.
+- **Stop:** after a 0.5 m `moveTo` and a stop, the platform sat at its goal with zero velocity. A second later the
+  box moved at 0.93 mm/s, 1.28 mm from where the platform stopped.
+- **Contacts:** read at 10 steps of the carry, the box's 4 contacts with the mesh all stuck, with the same keys and
+  their anchors on the mesh unchanged to 0.0000 mm. Their normal force was within 0.5% of m(g + ÿ).
+- **First run:** `set({ velocity })` did not move a mesh (0.000 m against the box platform's 0.3 m). The World built
+  a mesh's record without its linear velocity; its angular velocity is set afterwards, so the turntable turned.
+  Fixed; nothing else changed.
+
+**Moved, not cached.** A mesh set 20 m away caught a box dropped onto it exactly as a mesh added there did
+(1.23840 m, both 1 m and 8 m meshes), and the box it had carried fell. Snapshot and GPU rays hit it at its new top
+(1.50000 m) and missed where it was. Sleeping boxes on it woke within 12 steps of it starting to move, under each
+driver, and rode the full 0.5 m.
+
+**Scale.** 0.5 m boxes in columns of four, on a mesh or box platform (1 m grid cells), settled for 120 steps, then
+moved for 600 steps:
+- **platform:** `moveTo` along x from rest, out 4 m and back over 8 s (peak 1.6 m/s, 1.2 m/s²);
+- **turntable:** `set({ angularVelocity })` ramped to 0.2 rad/s over 6 s.
+
+Timing: 20 batches of 30 steps, queue drained, on a quiet GPU (no other node process for the whole run). A box is
+counted lost once, the first time a read (every 30 steps) finds it 0.5 m under the top. It counts as "through" if
+it is then 1.5 m or more inside the footprint, otherwise as "off".
+
+| boxes | platform | motion | ms/step (median, spread) | through | off |
+|---|---|---|---|---|---|
+| 1,000 | mesh 16 m | still | 0.984 (0.970-1.069) | 0 | 0 |
+| 1,000 | box 16 m | still | 0.734 (0.726-0.937) | 0 | 0 |
+| 1,000 | mesh 16 m | platform | 1.089 (1.072-1.193) | 0 | 0 |
+| 1,000 | box 16 m | platform | 0.815 (0.788-1.099) | 0 | 0 |
+| 1,000 | mesh 16 m | turntable | 1.075 (1.062-1.148) | 0 | 0 |
+| 1,000 | box 16 m | turntable | 0.786 (0.765-0.933) | 0 | 0 |
+| 10,000 | mesh 42 m | still | 1.149 (1.131-1.227) | 0 | 0 |
+| 10,000 | box 42 m | still | 0.874 (0.856-1.059) | 0 | 0 |
+| 10,000 | mesh 42 m | platform | 1.319 (1.281-1.407) | 0 | 0 |
+| 10,000 | box 42 m | platform | 1.016 (0.962-1.069) | 0 | 0 |
+| 10,000 | mesh 42 m | turntable | 1.299 (1.231-1.611) | 0 | 54 |
+| 10,000 | box 42 m | turntable | 0.981 (0.912-1.483) | 0 | 54 |
+
+- **Nothing went through a mesh.** The 54 lost from each 10,000-box turntable are corner columns toppling off its
+  edge (1.2 m/s² inward, 30 m out), the same count on both platforms.
+- **Moving costs 11-15% over still**, on the mesh as on the box. The mesh's own cost is about 0.3 ms over a box
+  platform, moving or not.
+- **A first scale run had two bugs in the scene, not the solver.** Its platform started at 1.57 m/s in one step,
+  which toppled the columns. It also counted losses only at the end, after the platform had slid back over boxes
+  that fell off its edge.
+
+**Continuous collision treats a moving mesh as still** (as every moving fixed body). A wall moving at a resting
+0.5 m box, with `set({ velocity })`, pushed it at 1-20 m/s (up to 0.33 m a step) and passed over it at 40 m/s
+(0.67 m a step). A mesh wall, a 2 cm box wall and a 1 m box wall all behaved the same, with `ccd: true` or without
+it. The threshold is a step's travel against the body's size.
+
+## 2026-12-04 — Held steps leave nothing behind: a rewinding overflow guard, and the pour's rare mass loss (STE-3729)
+
+Source: branch `ste-3729-held-step-determinism` from `main` at `c207236`. M4 Max, Dawn/Metal only; nothing measured on
+the M1 or GTX 1080. New opt-in `World.create({ contactOverflowGuard: 'rewind' })` (`overflowGuard: 'rewind'` on the
+solver). **No default changes**: the lead decides.
+
+**What a held step left behind.** `'hold'` (the default since STE-3695) saves bodies and joints after collision and
+writes them back after the solve. Two more things carry from one step to the next, and a held step left both:
+- the contact half it wrote (contacts and manifolds, ping-pong by parity), which the next step reads as last step's:
+  for warm start (λ, penalty, stick), the nearest-point match and the reuse of a still pair's points;
+- each body's colour state (the first `maxBodies` words of the colour buffer), where the next colouring starts.
+Which records fit an overflowing step depends on thread timing, so both are timing-dependent. Ablation (each run twice
+at default storage, read every 10 steps): giving back only the colours, or only the contacts, still diverges where
+`'hold'` does (the ccd pour at step 50, the compound pile at 90); both together, the runs are identical.
+
+**The rewind.** `'rewind'` holds as `'hold'` does and also: saves the colour words with the bodies and writes them back;
+after the solve copies last step's manifolds and contacts over the half the held step wrote (a second module, one group
+per parity, dispatched indirectly with workgroups the latch writes: none unless held) and sets the manifold and contact
+counts back, so the next step reads last step's as its previous ones. The host takes the readback after a held step as
+its demand only where no storage upstream overflowed (otherwise the count depends on which records fit), and adapts no
+colours from it. A first version that took last step's counts as demand grew storage about 6% short and held 22 steps
+of the pour against 16; with the held step's own counts where they are timing-free it holds 16.
+
+**Measured** (bounds stated before measuring: bit-identical runs; the same steps held; step time within 2% when nothing
+is held):
+- Two runs at default storage, `tests-gpu/overflow-rewind.gpu.test.ts`: the ccd pour of 4,096 boxes (300 steps; 16 held,
+  capacities 29,036 / 25,256 / 57,220 both times) and the pile of 1,000 compounds (200 steps; 4 held) are identical at
+  every read. Under `'hold'` they differ from steps 50 and 90, with different capacities. Three runs of each by script:
+  the same.
+- A held step leaves nothing behind: a dense block held 3 steps, grown, then stepped 30 equals one held 1 step in every
+  pose and velocity word (`'hold'`: 22,732 differ).
+- With nothing held, `'rewind'` and `'hold'` give identical body and joint records (0 differing words on the small
+  bench scenes after 179 steps), and the `'hold'` and `'count'` modules are the text `main` compiles.
+- Step time with nothing held (`'rewind'` / `'hold'`, interleaved, 5 rounds, a scratch bench over `src/avbd3d/bench-cases.ts`
+  with no other GPU process running unless noted), three repeats on the small tier: Wall smash 2k 0.998 / 1.002 / 1.003,
+  Chain mail 1.6k 1.018 / 1.010 / 1.010, Brick ring 9k 0.983 / 0.952 / 1.018, Brick gables 6.7k 1.001 / 1.012 / 1.001,
+  Jointed drop 6k 1.012 / 0.981 / 1.007 (the second repeat's last three with another GPU process running); Brick ring 110k
+  1.008, Jointed drop 34k 0.972, Box columns 100k 0.994. A first version (colours in their own two passes, the contact
+  rewind in three dispatches) measured 1.027 on two small scenes; the colours now ride the body passes and the rewind is
+  one indirect dispatch of no workgroups unless held.
+
+**The pour's rare mass loss: mechanism.** Under `'hold'`, 2 of 200 runs of the default unperturbed pour lost 84 and 989
+boxes (2 more lost 7 and 22; 196 lost none), as 2 of 180 did before (457, 439). In every case the held steps 50-60 come
+first, storage grows at the step-60 readback, and the boxes go between steps 60 and 70; nothing overflows after step
+60, and pair storage stays at 16,416 only because the lost boxes no longer pair. A run was caught with a World.save at
+step 60 (on the 14th try; 250 runs read every step from 51 to 80 lost no more than 13, the reads change the timing) and replayed from the snapshot, which reproduces it on demand (264 lost by step 70, twice):
+- at step 60 both contact halves hold warm starts no step should leave: penalties up to 2.6e7 (3,265 and 3,551 contacts
+  above 1e5; a normal run peaks near 2e3 to 8e4) and |λ| up to 1.2e10;
+- step 61, the first not held, starts from them: the fastest box moves at 820 m/s and 145 leave the room in that step;
+- the same snapshot with only the contacts' λ and penalties cleared loses 1.
+Under `'hold'` a held step's solve, missing records, ramps the penalties and λ of the contacts it has against a violation
+that the restore puts back every step; the records keep them, the next held step warm-starts from them, and over ten
+held steps some timing subsets compound to this. Delaying growth to step 120 (75 held steps) ramped the largest penalty
+steadily (5.2e3 to 7.9e4) without a loss in 4 runs; under `'rewind'` it stayed at 2.0e3. `'rewind'` discards the held
+steps' records: 100 runs (k = 0-99) of the pour at default storage lost none.
+
+**What making it the default would change** (this branch at `0ad1c0d`, before the dispatch merging, with World's
+default forced to `'rewind'` and sleep Worlds kept on `'hold'`; CPU 1,219 / 1,239, GPU 724 / 725):
+
+| Category | Count | Which |
+|---|---|---|
+| Module-text pins and fingerprints | 18 CPU | the pinned log hashes and lengths of default Worlds ("makes, writes, compiles and dispatches what origin/main did"): no capsule, no geometry body, static meshes without heightfields, without particles or targets, particles and targets without pins, cloth without aero / bending / damping / selfCollision / tethers / strain limit, strainLimit 0, distance elements without a strain limit, without bodyFrameInertia, without particleContactDistance, particleContactDistance 0, without sleep, sleep undefined or false |
+| Default-off assertions | 2 CPU | a sleep World is the plain World plus the sleep stage ("everything it did without is still done", and its directPrimal form): a sleep World keeps `'hold'` (rewind refuses sleep), so it no longer contains the default World's guard |
+| Seeded-step comparisons | none | |
+| Behavioural bounds | none | every GPU test passes; the one failure was the forced default overriding an explicit `'rewind'` with sleep (my forcing, not a real default) |
+
+Limits: one machine; not with sleep (parked contacts are not rewound; a sleep World would keep `'hold'`); geometry
+staging counts after a pair overflow are not rewound into the demand (the pile's staging overflow is timing-free); the
+caught snapshot is 4.3 MB in the scratchpad, not committed.
+
 ## 2026-12-04 — A World described as a scene spec round-trips; what a spec version 4 should take first is gravity off z, then collision groups (STE-3346)
 
 Source: branch `ste-3346-world-describe` from `main` at `77db769`. Measured by the tests named below, on the

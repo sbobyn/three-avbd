@@ -143,7 +143,14 @@ flowchart TD
   holding, writes the bodies' and joints' records back as the step found them. `addBodies` on
   adaptive storage sizes pairs, manifolds and contacts from the batch's overlapping pairs
   ([`overlap-estimate.ts`](../src/avbd3d/gpu/overlap-estimate.ts)); `adapt` scales the demand an
-  upstream overflow hid. The World turns the guard on (`'hold'` adaptive, `'count'` fixed). Since D1-3 (2026-12-03, STE-3654, [DEFORMABLES_DESIGN](DEFORMABLES_DESIGN.md)
+  upstream overflow hid. The World turns the guard on (`'hold'` adaptive, `'count'` fixed). Since
+  STE-3729 (2026-12-04, source `main` at `c207236` plus the `ste-3729-held-step-determinism` branch) an
+  opt-in `'rewind'` (`World.create({ contactOverflowGuard: 'rewind' })`; adaptive storage, not with sleep)
+  holds as `'hold'` does and also gives back the colour state (saved after collision, before the
+  colouring that starts from it) and the contact half the held step wrote (last step's half copied over
+  it by a second module with one group per parity, one dispatch made indirectly with workgroups the latch
+  writes, none unless held; its first thread sets the counts back). Eight bindings in the guard group,
+  five in the rewind group; `'hold'` and `'count'` compile the text they did. Since D1-3 (2026-12-03, STE-3654, [DEFORMABLES_DESIGN](DEFORMABLES_DESIGN.md)
   §2) a `GpuSolver3D` built from a reference holding `Particle`s reserves a particle region in
   the body buffer (`maxParticles` slots from `particleBase`, a multiple of 256, at the top of
   `bodyCapacity`; rigid bodies keep `0 .. bodyCount`); its `TopologyStage` compiles a
@@ -1410,6 +1417,15 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
   sizing from added bodies and the one-readback growth still apply, and what is lost is the guarantee
   and the count: an overflowing step is solved with the records that fit, so bodies can sink into or
   pass through each other until a readback grows storage, and `overflowSteps` / `heldSteps` are null.
+  `contactOverflowGuard: 'rewind'` (opt-in, STE-3729, 2026-12-04; adaptive storage, not with sleep):
+  which records fit an overflowing step depends on thread timing, and a held step leaves the next step
+  its contact half (read as last step's: warm start and reuse) and its colours, so under `true` a run
+  with a held step diverges from another of the same scene from that step on. `'rewind'` gives both
+  back: a run repeats bit for bit through held steps (the ccd pour and the compound pile at default
+  storage, `tests-gpu/overflow-rewind.gpu.test.ts`), and a held step's contacts no longer carry its
+  incomplete solve's penalties forward. Its readback reports the held step's manifold and contact counts
+  only where no storage upstream overflowed (last step's otherwise) and adapts no colours. FINDINGS
+  2026-12-04 "Held steps leave nothing behind"; M4 Max only.
   Geometry Worlds (STE-3699, 2026-12-04, source branch `ste-3699-held-steps` from `main` at `dd337c8`): with a
   static mesh or heightfield, each step first keeps the geometry staging buffer at 1.5 staged manifolds a body slot
   and particle in use (`STAGING_PER_BODY` in [`solver.ts`](../src/avbd3d/gpu/solver.ts) `fitStaging`), and manifold
@@ -3312,8 +3328,9 @@ level.cook;    // { triangles, welded, degenerate, duplicate, boundaryEdges, act
 - **One-sided:** a sphere or capsule whose centre is behind a triangle by more than min(radius, 10 cm), or a box
   or hull whose centre is behind it by more than min(smallest half extent, 10 cm), passes through it, and lands on its front if it rises past it; `doubleSided` collides from both sides.
 - **The body** is fixed and sits at the centre of the mesh's box (`level.position`), not at the geometry's own
-  origin. `moveTo` (kinematic meshes are WC-11), `setFixed`, `setSensor(true)` and the sensor and mass options
-  throw; `remove()` frees its record.
+  origin. It moves as any fixed body does (since WC-11, 2026-12-04:
+  [Kinematic meshes](#kinematic-meshes-wc-11-2026-12-04-ste-3343)). `setFixed`, `setSensor(true)` and the sensor,
+  mass and `velocity` options of `addStaticMesh` throw; `remove()` frees its record.
 - **Refused (throws, changing nothing):** fixed storage (`capabilities.staticMeshes` is false there), SDF
   collisions, a collision backend, custom contact shaders, a World with sensors, non-finite positions, no
   triangles left after cleaning, more than 2²¹ triangles.
@@ -3322,6 +3339,35 @@ level.cook;    // { triangles, welded, degenerate, duplicate, boundaryEdges, act
   and a dynamic capsule, box or hull together compile one more module (a variant of `geometryContacts`, either
   order, again when another of those kinds arrives); a mesh World without them compiles exactly WC-4's.
   Measured on the M4 Max only: [FINDINGS](FINDINGS.md) "Static meshes".
+
+### Kinematic meshes (WC-11, 2026-12-04, STE-3343)
+
+Source: branch `ste-3343-wc11-kinematic-meshes`, from `main` at `971a0ef`. Design:
+[WORLD_COLLIDERS_DESIGN](WORLD_COLLIDERS_DESIGN.md) decision 7, with the WC-11 progress note at its end. Tests:
+`tests-gpu/kinematic-mesh.gpu.test.ts`.
+
+```ts
+const deck = world.addStaticMesh(geometry, { position: [0, 1, 0] });
+deck.moveTo([x, 1, 0]);                         // slides there over the next update's steps, carrying what rests on it
+target.drive(deck);                             // or follows a kinematic target
+deck.set({ angularVelocity: [0, 0.5, 0] });     // or keeps moving: a turntable, a conveyor
+```
+
+- **A static mesh moves as any fixed body does.** `moveTo`, `Target.drive` and `set({ position, rotation,
+  velocity, angularVelocity })` work on it as on a fixed box. What rests on it is pushed and carried, with the same
+  static friction and warm starts as on a box. Its pose is its box centre's (as `position` reads), so a turntable
+  spins about that centre.
+- **Nothing on the GPU changed.** Triangles stay in the mesh's own frame. The geometry path, the broadphase, rays,
+  sleep probes and `querySnapshot` read its pose from its body record every step or read, as for any body. A box
+  carried on a moving mesh platform matched one on a box platform to round-off in the tests. The one fix: a
+  mesh's record now keeps its linear velocity, which `set({ velocity })` had lost.
+- **Heightfields never move.** `moveTo`, `Target.drive`, and `set` or `reset` with a pose or a nonzero velocity
+  throw "heightfields are immovable".
+- **Continuous collision treats a moving mesh as still**, as it does every moving fixed body. The mesh is never a
+  mover, so even moving faster than `minSpeed` it meets bodies discretely, and a fast mover's pad against it is
+  sized from the mover's own sweep, as if the mesh were still. A pad from the relative velocity is follow-up work.
+- **Cost:** none when no mesh moves. Measured with 1,000 and 10,000 boxes on a moving mesh, M4 Max only:
+  [FINDINGS](FINDINGS.md) "Kinematic meshes".
 
 ### Heightfields (WC-8, 2026-12-03, STE-3343)
 
@@ -3356,8 +3402,10 @@ terrain.heightfield;   // { heightfield (the prepared grid), offset, vec4s, cent
   points) see the triangles one-sided, with `subshape` = 2 × cell (+ 1 for the cell's second triangle), cell =
   i × (columns - 1) + j. The snapshot builds its query mesh on first use (120 B a cell of CPU memory, kept with
   the body).
-- **The body** sits at its box centre, `position + rotation · terrain.heightfield.center`. `moveTo`, `setFixed`,
-  `setSensor(true)`, `density`, `velocity` and similar options throw; `remove()` frees its record.
+- **The body** sits at its box centre, `position + rotation · terrain.heightfield.center`. It never moves: `moveTo`,
+  `Target.drive`, and `set` or `reset` with a position, a rotation or a nonzero velocity throw ("heightfields are
+  immovable", since WC-11, 2026-12-04), as do `setFixed`, `setSensor(true)`, and `density`, `velocity` and similar
+  options; `remove()` frees its record.
 - **Refused (throws, changing nothing):** as static meshes (fixed storage, SDF collisions, a collision backend,
   custom contact shaders, sensors), and invalid grids: rows or columns outside 2-1025, a `heights` or `holes`
   length that does not match, non-finite heights, a `size` that is not positive, every cell a hole.
