@@ -184,7 +184,15 @@ flowchart TD
   solver or World that never has a capsule compiles, makes, writes and dispatches what it did before
   (fake-device fingerprints against `main` at `46a00a8`, `tests/capsule-variant.test.ts`). The CPU
   reference gains [`ref/capsule.ts`](../src/avbd3d/ref/capsule.ts), used only by scenes that make a
-  `Capsule`. The 2D GPU solver (`GpuSolver2D`, not exported from the package) took the first
+  `Capsule`. Since STE-3690 (2026-12-03, D1 and D2 of
+  [SLEEPING_AND_DISPATCH_DESIGN](SLEEPING_AND_DISPATCH_DESIGN.md) §7) two opt-in solver options
+  change only the solve phase's primal encoding: `directPrimal` makes `SolveStage3D` compile a
+  direct variant of each primal pass (`primalDirect`, `primalParticlesDirect`, in their own
+  modules) and `GpuSolver3D.readCounters` also read the colours' dispatch arguments, from which
+  later steps dispatch those variants directly; `skipRigidPrimal` leaves the rigid primal out of a
+  particle solver none of whose rigid bodies has mass. Both are off by default, and off, nothing is
+  compiled, written, read or encoded differently ([Dispatch options](#dispatch-options-opt-in--2026-12-03-ste-3690)).
+  The 2D GPU solver (`GpuSolver2D`, not exported from the package) took the first
   parts of the same shape in PR 7 (2026-12-03, see the structure map below): its buffers are rows of
   [`avbd2d/gpu/buffer-descriptor.ts`](../src/avbd2d/gpu/buffer-descriptor.ts), made and grown by a
   [`SolverStorage2D`](../src/avbd2d/gpu/solver-storage.ts), and it encodes adjacency and colouring
@@ -1065,6 +1073,41 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
   [Body pools](BODY_LIFECYCLE.md#body-pools).
 
 How these compare with Rapier's defaults: [three-avbd vs Rapier](COMPARISON.md).
+
+### Dispatch options (opt-in) — 2026-12-03, STE-3690
+
+```ts
+const world = await World.create({ device, maxBodies, dispatch: { directPrimal: true, skipRigidPrimal: true } });
+// or on the solver: new GpuSolver3D(device, ref, { directPrimal: true, skipRigidPrimal: true })
+```
+
+Both default to `false`; absent or false, a World or solver compiles, writes, reads and encodes
+exactly what it did (fake-device logs in `tests/world-particles.test.ts`). Results with them are
+**bit-identical** to results without (`tests-gpu/direct-primal.gpu.test.ts`, and every case of
+`scripts/direct-primal-bench.ts`). They save host and Dawn work per step, not GPU work.
+
+- **`directPrimal`** (D1): each colour's primal pass becomes a direct dispatch whose workgroup
+  count comes from the last counters readback (`readCounters`, which World runs every 10 steps;
+  with the option it also copies the colours' dispatch arguments, 0.8 to 1.6 KB) instead of an
+  indirect dispatch, whose argument validation costs Dawn about 8 µs each on the M4 Max
+  (design §2.1). The direct kernels never do more than the indirect dispatch would: a workgroup
+  past the colour's chunks exits, and a clashing colour (pending bodies, solved serially) runs in
+  workgroup 0 only, so a stale count costs time, never correctness. A step uses the indirect
+  encoding (the default, exactly) while no valid counts are known: before the first readback;
+  after bodies, particles, joints or a body's lifecycle or mass change, contact or joint storage
+  growth, or a collision-backend switch; when the colour cap or `primalLanes` changed since the
+  readback, or with `fixedColors`; and after a readback that reported pending bodies. The dual,
+  the sparse tail and the collision and adjacency dispatches stay indirect. Not with a custom
+  solve module (`shaders.solve`: refused).
+- **`skipRigidPrimal`** (D2): a particle solver whose rigid bodies all have no mass (any
+  lifecycle state counts, so a disabled dynamic body keeps the rigid primal) encodes no rigid
+  `primal` per colour and no sparse tail: those dispatches launch nothing. Known on the host
+  exactly; no readback. No effect in a rigid-only solver or once any rigid body has mass.
+
+Measured only on the M4 Max (Dawn, Node):
+[`measurements/direct-primal-2026-12-03.md`](measurements/direct-primal-2026-12-03.md). **Not
+measured on the M1, M1 Pro or GTX 1080, or in any browser**, which is why both stay opt-in: the
+indirect validation they avoid may cost differently there (design §2.7).
 
 ### Experimental SDF mode (new in 0.4.0; API may change)
 
