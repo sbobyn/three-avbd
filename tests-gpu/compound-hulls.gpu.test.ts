@@ -3,13 +3,13 @@
 // its shape, which the hull narrowphase (src/avbd3d/gpu/wgsl-hull.ts) and WC-6 validated:
 //   - a one-hull-part compound dropped onto a box floor, a bumpy mesh and the same heightfield, with a sphere, a box and
 //     a second hull dropped onto it, takes the native hull's contacts every step (same points, keys compoundHullKey or
-//     compoundMeshKey of the body's) and its path. The contacts module's own warm-start policies are off in both worlds
-//     for this: it reuses a resting pair's last contacts (reuseContacts), which the geometry path that a compound's
-//     pairs take never does, and emitStaged's compound variant scales nearest matching (matchNearest) by the
-//     non-geometry body's smallest side where the contacts module takes the smaller body's; with them on, the paths
-//     part after about 50 steps of rest (docs/FINDINGS.md "Compound hull parts": this holds for every part shape);
+//     compoundMeshKey of the body's) and its path, with the contacts module's warm-start policies (reuseContacts,
+//     matchNearest) off in both worlds; with the defaults (since 2026-12-04 the compound path warm-starts as the
+//     contacts module does, tests-gpu/compound-warm-start.gpu.test.ts), it takes its path within 1 cm, and on the mesh
+//     and the heightfield its contacts every step;
 //   - a hashed clip index (compound-keys.ts repackHullFeature: clipped points from 16 on) whose key repeats costs at most
-//     a warm start: two 31-sided cones base to base, the top one spinning, lose no contact and follow the native hulls;
+//     a warm start: two 31-sided cones base to base, the top one spinning, lose no contact and follow the native hulls
+//     (contact reuse off, so that every step clips anew, and with the defaults);
 //   - rays hit a hull part where they hit the native hull;
 //   - every hull part variant of geometryContacts compiles, and a World with particles and particleMarginFraction set
 //     steps one;
@@ -102,14 +102,20 @@ gpuTest('a one-hull-part compound takes the native hull body\'s contacts and pat
   const lower = rock(7);
   const upper = rock(19, 12, [0.2, 0.15, 0.2]);
   const tilt = axisAngle([0.3, 0.2, 0.93], 0.6) as Quat;
-  for (const surface of ['floor', 'mesh', 'heightfield'] as const) {
+  for (const defaults of [false, true]) for (const surface of ['floor', 'mesh', 'heightfield'] as const) {
     const worlds = await Promise.all([World.create({ device, maxBodies: 8 }), World.create({ device, maxBodies: 8 })]);
+    // Contacts compared every step but on the floor with the defaults: there a pair's reuse is decided by a tolerance on
+    // the bodies' moves, which f32 round-off between the two paths' modules can tip one step apart
+    const contacts = !defaults || surface !== 'floor';
+    const where = `${surface}${defaults ? ' (defaults)' : ''}`;
     try {
       assert.ok(worlds[0].hullsEnabled, 'the native twin needs hulls as hulls');
-      // The two warm-start policies that differ between the contacts module and the geometry path, off (above)
-      for (const w of worlds) {
-        w.solver.params.reuseContacts = false;
-        w.solver.params.matchNearest = false;
+      // The contacts module's warm-start policies off (above), or the defaults
+      if (!defaults) {
+        for (const w of worlds) {
+          w.solver.params.reuseContacts = false;
+          w.solver.params.matchNearest = false;
+        }
       }
       const ground = worlds.map((w) => addSurface(w, surface))[0];
       const at = (x: number, y: number, z: number): Vec3 => [x, y + (surface === 'floor' ? 0 : height(x, z)), z];
@@ -143,25 +149,29 @@ gpuTest('a one-hull-part compound takes the native hull body\'s contacts and pat
         worlds.forEach((w) => w.step());
         const [a, b] = await Promise.all(worlds.map((w) => w.solver.readContactList()));
         if (firstContact < 0 && a.some((c) => hulls.has(c.a) || hulls.has(c.b))) firstContact = step;
+        for (const c of a) if (hulls.has(c.a) || hulls.has(c.b)) pairs.add(`${c.a}-${c.b}`);
         // Contact for contact: as many, each native one's twin under the part's key
-        assert.equal(b.length, a.length, `${surface}, step ${step}: contact count`);
-        for (const c of a) {
-          const twin = twinOf(c, b, hulls, surfaceIndex);
-          assert.ok(twin, `${surface}, step ${step}: pair ${c.a}-${c.b} key ${c.feature.toString(16)} not found (${b.filter((k) => k.a === c.a && k.b === c.b).map((k) => k.feature.toString(16))})`);
-          worstPoint = Math.max(worstPoint, dist(twin.rA, c.rA), dist(twin.rB, c.rB));
-          if (hulls.has(c.a) || hulls.has(c.b)) pairs.add(`${c.a}-${c.b}`);
+        if (contacts) {
+          assert.equal(b.length, a.length, `${where}, step ${step}: contact count`);
+          for (const c of a) {
+            const twin = twinOf(c, b, hulls, surfaceIndex);
+            assert.ok(twin, `${where}, step ${step}: pair ${c.a}-${c.b} key ${c.feature.toString(16)} not found (${b.filter((k) => k.a === c.a && k.b === c.b).map((k) => k.feature.toString(16))})`);
+            worstPoint = Math.max(worstPoint, dist(twin.rA, c.rA), dist(twin.rB, c.rB));
+          }
         }
         if (step % 10 === 9) {
           await Promise.all(worlds.map((w) => w.read()));
           for (let k = 0; k < 4; k++) worst = Math.max(worst, dist(native[k].position, parts[k].position));
         }
       }
-      report.push(`${surface}: hull pairs touched ${[...pairs].join(', ')}; first contact at step ${firstContact}; contact points within ${worstPoint.toExponential(2)} m, paths within ${worst.toExponential(2)} m over 3 s (at rest: lower hull y ${parts[0].position[1].toFixed(3)}, upper ${parts[3].position[1].toFixed(3)})`);
+      report.push(`${where}: hull pairs touched ${[...pairs].join(', ')}; first contact at step ${firstContact}; contact points ${contacts ? `within ${worstPoint.toExponential(2)} m` : 'not compared'}, paths within ${worst.toExponential(2)} m over 3 s (at rest: lower hull y ${parts[0].position[1].toFixed(3)}, upper ${parts[3].position[1].toFixed(3)})`);
       // The construction: the lower hull met the ground, the sphere, the box and the upper hull
-      assert.ok(pairs.size >= 4, `${surface}: hull pairs ${[...pairs]}`);
-      // Bounds stated before measuring: contacts 1e-5 m (f32 round-off of the part's pose), paths 1 mm over 3 s
-      assert.ok(worstPoint < 1e-5, `${surface}: contact points ${worstPoint}`);
-      assert.ok(worst < 1e-3, `${surface}: path ${worst}`);
+      assert.ok(pairs.size >= 4, `${where}: hull pairs ${[...pairs]}`);
+      // Bounds stated before measuring: contacts 1e-5 m (f32 round-off of the part's pose), paths 1 mm over 3 s with the
+      // policies off; with the defaults, the first run's 1 cm (restored 2026-12-04 with the compound warm-start fix:
+      // it failed before it at 4.4 cm on the heightfield) and contacts 1e-5 m
+      assert.ok(worstPoint < 1e-5, `${where}: contact points ${worstPoint}`);
+      assert.ok(worst < (defaults ? 1e-2 : 1e-3), `${where}: path ${worst}`);
     } finally {
       worlds.forEach((w) => w.destroy());
     }
@@ -188,68 +198,71 @@ gpuTest('a hashed clip index whose key repeats costs no contact: a cone spinning
   // The bottom's base plane at y = base.d; the top's (offset base.d from its centre, downwards) just above it
   const lowerPose = { rotation: up, position: [0, 0, 0] as Vec3 };
   const upperPose = { rotation: topRotation, position: [0, 2 * base.d + 0.001, 0] as Vec3 };
-  const worlds = await Promise.all([World.create({ device, maxBodies: 4 }), World.create({ device, maxBodies: 4 })]);
-  try {
-    assert.ok(worlds[0].hullsEnabled);
-    // (Contact reuse off as above; nearest matching stays on: both cones have the same smallest side)
-    for (const w of worlds) w.solver.params.reuseContacts = false;
-    const spin = { velocity: [0, 0, 0] as Vec3, angularVelocity: [0, 2, 0] as Vec3 };
-    // The bottom's base at y 0, the top's resting on it (each body sits at its centre of mass)
-    const lower = [worlds[0].addHull({ shape, fixed: true, friction: 0.1, ...lowerPose })!, worlds[1].addCompound({ parts: [{ shape: 'hull', hull: shape }], fixed: true, friction: 0.1, ...lowerPose })!];
-    const upper = [
-      worlds[0].addHull({ shape, density: 300, friction: 0.1, ...upperPose, ...spin })!,
-      worlds[1].addCompound({ parts: [{ shape: 'hull', hull: shape }], density: 300, friction: 0.1, ...upperPose, ...spin })!,
-    ];
-    assert.equal(upper[1].index, upper[0].index);
-    const hulls = new Set([lower[0].index, upper[0].index]);
-    let folded = 0;
-    let repeated = 0;
-    let passed = 0;
-    let previous = new Map<number, number>();
-    const sticking = [0, 0];
-    let firstContact = -1;
-    let firstOther = -1;
-    for (let step = 0; step < 120; step++) {
-      worlds.forEach((w) => w.step());
-      const [a, b] = await Promise.all(worlds.map((w) => w.solver.readContactList()));
-      // No contact lost: as many every step
-      assert.equal(b.length, a.length, `step ${step}: contact count`);
-      if (firstContact < 0 && a.length > 0) firstContact = step;
-      const current = new Map<number, number>();
-      let same = true;
-      for (const c of a) {
-        const key = compoundHullKey(c.feature & 0x3ffffff, 0, 0, false);
-        if (key & COMPOUND_MESH_FOLDED_BIT) folded++;
-        if (current.has(key)) repeated++;
-        // A hashed key that stood for another clipped point the step before
-        if (previous.has(key) && previous.get(key) !== (c.feature & 0xff)) passed++;
-        current.set(key, c.feature & 0xff);
-        const twin = twinOf(c, b, hulls, null);
-        if (!twin || dist(twin.rA, c.rA) >= 1e-5 || dist(twin.rB, c.rB) >= 1e-5) same = false;
+  for (const reuse of [false, true]) {
+    const worlds = await Promise.all([World.create({ device, maxBodies: 4 }), World.create({ device, maxBodies: 4 })]);
+    try {
+      assert.ok(worlds[0].hullsEnabled);
+      // Contact reuse off, so that every step clips anew (nearest matching stays on), then the defaults
+      if (!reuse) for (const w of worlds) w.solver.params.reuseContacts = false;
+      const spin = { velocity: [0, 0, 0] as Vec3, angularVelocity: [0, 2, 0] as Vec3 };
+      // The bottom's base at y 0, the top's resting on it (each body sits at its centre of mass)
+      const lower = [worlds[0].addHull({ shape, fixed: true, friction: 0.1, ...lowerPose })!, worlds[1].addCompound({ parts: [{ shape: 'hull', hull: shape }], fixed: true, friction: 0.1, ...lowerPose })!];
+      const upper = [
+        worlds[0].addHull({ shape, density: 300, friction: 0.1, ...upperPose, ...spin })!,
+        worlds[1].addCompound({ parts: [{ shape: 'hull', hull: shape }], density: 300, friction: 0.1, ...upperPose, ...spin })!,
+      ];
+      assert.equal(upper[1].index, upper[0].index);
+      const hulls = new Set([lower[0].index, upper[0].index]);
+      let folded = 0;
+      let repeated = 0;
+      let passed = 0;
+      let previous = new Map<number, number>();
+      const sticking = [0, 0];
+      let firstContact = -1;
+      let firstOther = -1;
+      for (let step = 0; step < 120; step++) {
+        worlds.forEach((w) => w.step());
+        const [a, b] = await Promise.all(worlds.map((w) => w.solver.readContactList()));
+        // No contact lost: as many every step
+        assert.equal(b.length, a.length, `step ${step}: contact count`);
+        if (firstContact < 0 && a.length > 0) firstContact = step;
+        const current = new Map<number, number>();
+        let same = true;
+        for (const c of a) {
+          const key = compoundHullKey(c.feature & 0x3ffffff, 0, 0, false);
+          if (key & COMPOUND_MESH_FOLDED_BIT) folded++;
+          if (current.has(key)) repeated++;
+          // A hashed key that stood for another clipped point the step before
+          if (previous.has(key) && previous.get(key) !== (c.feature & 0xff)) passed++;
+          current.set(key, c.feature & 0xff);
+          const twin = twinOf(c, b, hulls, null);
+          if (!twin || dist(twin.rA, c.rA) >= 1e-5 || dist(twin.rB, c.rB) >= 1e-5) same = false;
+        }
+        if (!same && firstOther < 0) firstOther = step;
+        if (firstContact >= 0 && step < firstContact + 5) assert.ok(same, `step ${step} (first contact ${firstContact}): native ${a.map((k) => k.feature.toString(16))}, parts ${b.map((k) => k.feature.toString(16))}`);
+        previous = current;
+        sticking[0] += a.filter((c) => c.stick).length;
+        sticking[1] += b.filter((c) => c.stick).length;
       }
-      if (!same && firstOther < 0) firstOther = step;
-      if (firstContact >= 0 && step < firstContact + 5) assert.ok(same, `step ${step} (first contact ${firstContact}): native ${a.map((k) => k.feature.toString(16))}, parts ${b.map((k) => k.feature.toString(16))}`);
-      previous = current;
-      sticking[0] += a.filter((c) => c.stick).length;
-      sticking[1] += b.filter((c) => c.stick).length;
+      await Promise.all(worlds.map((w) => w.read()));
+      const apart = dist(upper[0].position, upper[1].position);
+      // How far each turned (the angle between its start and end rotations), and how far apart the two end rotations are
+      const angle = (q: ArrayLike<number>, r: ArrayLike<number>) => 2 * Math.acos(Math.min(1, Math.abs(q[0] * r[0] + q[1] * r[1] + q[2] * r[2] + q[3] * r[3])));
+      const turned = upper.map((u) => angle(u.rotation, topRotation));
+      const turnApart = angle(upper[0].rotation, upper[1].rotation);
+      console.log(`cone on cone${reuse ? ' (defaults)' : ''}: ${folded} contacts with hashed keys, ${repeated} repeated within a step, ${passed} passed from one clipped point to another between steps; contacts the native hulls' from step ${firstContact} until step ${firstOther < 0 ? 'the end' : firstOther}; sticking contacts ${sticking[1]} (the native hulls ${sticking[0]}); after 2 s the top cone ${apart.toExponential(2)} m and ${turnApart.toExponential(2)} rad from its twin, having turned ${turned[1].toFixed(3)} rad (its twin ${turned[0].toFixed(3)})`);
+      // The construction holds: a hashed key repeated, within a step or from one to the next, while the cone turned
+      assert.ok(repeated + passed > 0, 'no hashed key repeated');
+      assert.ok(turned[0] > 0.2, `the cone turned ${turned[0]} rad`);
+      // Bounds: the first 5 steps of contact as the native hulls' and as many contacts every step (above), and after 2 s
+      // the top cone within 1 mm of its twin, all stated before measuring; its turn within 1e-3 rad of its twin's (stated
+      // after the first run, whose spin assertion compared two cones at rest: both had stopped). With the defaults the
+      // same (the first run's 1 mm restored 2026-12-04 with the compound warm-start fix: it failed before it at 1.36 mm)
+      assert.ok(apart < 1e-3, `apart ${apart}`);
+      assert.ok(turnApart < 1e-3, `turn apart ${turnApart}`);
+    } finally {
+      worlds.forEach((w) => w.destroy());
     }
-    await Promise.all(worlds.map((w) => w.read()));
-    const apart = dist(upper[0].position, upper[1].position);
-    // How far each turned (the angle between its start and end rotations), and how far apart the two end rotations are
-    const angle = (q: ArrayLike<number>, r: ArrayLike<number>) => 2 * Math.acos(Math.min(1, Math.abs(q[0] * r[0] + q[1] * r[1] + q[2] * r[2] + q[3] * r[3])));
-    const turned = upper.map((u) => angle(u.rotation, topRotation));
-    const turnApart = angle(upper[0].rotation, upper[1].rotation);
-    console.log(`cone on cone: ${folded} contacts with hashed keys, ${repeated} repeated within a step, ${passed} passed from one clipped point to another between steps; contacts the native hulls' from step ${firstContact} until step ${firstOther < 0 ? 'the end' : firstOther}; sticking contacts ${sticking[1]} (the native hulls ${sticking[0]}); after 2 s the top cone ${apart.toExponential(2)} m and ${turnApart.toExponential(2)} rad from its twin, having turned ${turned[1].toFixed(3)} rad (its twin ${turned[0].toFixed(3)})`);
-    // The construction holds: a hashed key repeated, within a step or from one to the next, while the cone turned
-    assert.ok(repeated + passed > 0, 'no hashed key repeated');
-    assert.ok(turned[0] > 0.2, `the cone turned ${turned[0]} rad`);
-    // Bounds: the first 5 steps of contact as the native hulls' and as many contacts every step (above), and after 2 s
-    // the top cone within 1 mm of its twin, all stated before measuring; its turn within 1e-3 rad of its twin's (stated
-    // after the first run, whose spin assertion compared two cones at rest: both had stopped)
-    assert.ok(apart < 1e-3, `apart ${apart}`);
-    assert.ok(turnApart < 1e-3, `turn apart ${turnApart}`);
-  } finally {
-    worlds.forEach((w) => w.destroy());
   }
 });
 

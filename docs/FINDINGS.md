@@ -41,7 +41,7 @@ clip up to 64 points, so indices from 16 on are hashed into 4 bits (bit 28 set).
 Earlier runs with another GPU suite on the machine gave 2.7-3.7 ms/step.
 
 **Found, not fixed: the compound path's warm start differs from the contacts module's** (every part shape since
-slice 2).
+slice 2). *(Fixed 2026-12-04: see "Compound warm start" above.)*
 - **The difference.** The geometry path never reuses a resting pair's last contacts (`reuseContacts`). Its nearest
   matching (`matchNearest`) is scaled by the non-geometry body's smallest side, where the contacts module takes the
   smaller of both bodies.

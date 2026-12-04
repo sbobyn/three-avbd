@@ -1637,7 +1637,7 @@ API.md "Compound hull parts"; measured values: FINDINGS "Compound hull parts".
   contacts module's. It never reuses a resting pair's last contacts, and it scales nearest matching by the
   non-geometry body's smallest side, not the smaller of both. A one-part compound therefore leaves its native twin's
   path after about 50 resting steps, by 1-4.4 cm. With both policies off in both worlds, the paths match. A possible
-  fix is to take the smaller of both bodies' sides; it is not built.
+  fix is to take the smaller of both bodies' sides; it is not built. *(Fixed 2026-12-04 by the next note.)*
 
 ### 2026-12-04, STE-3343: WC-12 (CCD first slice: speculative rigid contacts against fixed shapes)
 
