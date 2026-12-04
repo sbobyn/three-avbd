@@ -1,0 +1,906 @@
+{
+  "script": "scripts/cloth-bending.ts",
+  "started": "2026-12-04T07:24:34.396Z",
+  "adapter": "apple \u00b7 metal-3 \u00b7 Metal driver on macOS Version 26.6.2 (Build 25G83)",
+  "cantilever": {
+    "rows": [
+      {
+        "L": 0.3,
+        "k": 0.3,
+        "exact": 0.002190538194443964,
+        "gpuEvery10s": [
+          0.0021903011947870255,
+          0.0021903199376538396,
+          0.002190320868976414
+        ],
+        "gpu": 0.002190320868976414,
+        "gpuVsExact": -9.921099212106821e-05,
+        "settled20to30s": 4.2519933218798656e-07
+      },
+      {
+        "L": 0.3,
+        "k": 1,
+        "exact": 0.0006571614583330253,
+        "gpuEvery10s": [
+          0.0006570977566298097,
+          0.0006570983387064189,
+          0.0006570983387064189
+        ],
+        "gpu": 0.0006570983387064189,
+        "gpuVsExact": -9.60488869302667e-05,
+        "settled20to30s": 0
+      },
+      {
+        "L": 0.3,
+        "k": 3,
+        "exact": 0.00021905381944444107,
+        "gpuEvery10s": [
+          0.0002190695158788003,
+          0.00021906975598540157,
+          0.00021907004702370614
+        ],
+        "gpu": 0.00021907004702370614,
+        "gpuVsExact": 7.408033014999482e-05,
+        "settled20to30s": 1.3285188695810746e-06
+      },
+      {
+        "L": 0.4,
+        "k": 0.3,
+        "exact": 0.006244791666665732,
+        "gpuEvery10s": [
+          0.006241636583581567,
+          0.006242071511223912,
+          0.006242153234779835
+        ],
+        "gpu": 0.006242153234779835,
+        "gpuVsExact": -0.00042250118606534937,
+        "settled20to30s": 1.3092377390444554e-05
+      },
+      {
+        "L": 0.4,
+        "k": 1,
+        "exact": 0.0018734374999981452,
+        "gpuEvery10s": [
+          0.0018727667047642171,
+          0.0018727698479779065,
+          0.0018727706628851593
+        ],
+        "gpu": 0.0018727706628851593,
+        "gpuVsExact": -0.0003559430794924934,
+        "settled20to30s": 4.3513475711520755e-07
+      },
+      {
+        "L": 0.4,
+        "k": 3,
+        "exact": 0.0006244791666667708,
+        "gpuEvery10s": [
+          0.0006243763491511345,
+          0.000624477572273463,
+          0.0006245314725674689
+        ],
+        "gpu": 0.0006245314725674689,
+        "gpuVsExact": 8.375924048387162e-05,
+        "settled20to30s": 8.631261777680699e-05
+      },
+      {
+        "L": 0.5,
+        "k": 0.3,
+        "exact": 0.014299045138886381,
+        "gpuEvery10s": [
+          0.014214138500392437,
+          0.01428467920050025,
+          0.014286065939813852
+        ],
+        "gpu": 0.014286065939813852,
+        "gpuVsExact": -0.0009076969088818165,
+        "settled20to30s": 9.707878588938179e-05
+      },
+      {
+        "L": 0.5,
+        "k": 1,
+        "exact": 0.004289713541658859,
+        "gpuEvery10s": [
+          0.004264954244717956,
+          0.004285907605662942,
+          0.004286086419597268
+        ],
+        "gpu": 0.004286086419597268,
+        "gpuVsExact": -0.0008455394576739605,
+        "settled20to30s": 4.1721369375746775e-05
+      },
+      {
+        "L": 0.5,
+        "k": 3,
+        "exact": 0.0014299045138897555,
+        "gpuEvery10s": [
+          0.0014222876634448767,
+          0.0014294064021669328,
+          0.0014295043074525893
+        ],
+        "gpu": 0.0014295043074525893,
+        "gpuVsExact": -0.00027988333016548683,
+        "settled20to30s": 6.849366667727175e-05
+      }
+    ],
+    "exactSpread": 0.1820580128893059,
+    "gpuSpread": 0.1832195848949505,
+    "exactK": 2.426059353410892e-12,
+    "gpuK": 0.0006283839616769704,
+    "worst": 0.0009076969088818165
+  },
+  "sweep": {
+    "freeLength": 0.9500000000000001,
+    "rows": [
+      {
+        "iterations": 20,
+        "k": 0,
+        "droop": 0.5796783552283332,
+        "exact": null,
+        "droopEvery2s": [
+          0.4758231895310538,
+          0.5464148748488653,
+          0.5649491094407582,
+          0.5687792670159113,
+          0.5713095551445371,
+          0.5724897299494062,
+          0.5737047422499884,
+          0.5755105699811663,
+          0.5774423579374949,
+          0.5796783552283332
+        ],
+        "keEvery2s": [
+          1.2987233373428384,
+          0.10257370269402177,
+          2.9340487351997476e-05,
+          4.0688964030459015e-06,
+          1.941478925234192e-06,
+          1.1542586336888645e-06,
+          8.635876790525932e-07,
+          8.431827046936508e-07,
+          8.983548003889823e-07,
+          7.68898418437625e-07
+        ],
+        "finite": true,
+        "overflow": 0
+      },
+      {
+        "iterations": 20,
+        "k": 0.0001,
+        "droop": 0.6580266044253394,
+        "exact": 418.0884262128007,
+        "droopEvery2s": [
+          0.6794399008864448,
+          0.6433958723431542,
+          0.5915807712645758,
+          0.6002357999483744,
+          0.6109332924797422,
+          0.6237448709351676,
+          0.6320213363284156,
+          0.6404769335474286,
+          0.6488684500966754,
+          0.6580266044253394
+        ],
+        "keEvery2s": [
+          1.150572352950298,
+          0.0587816965877675,
+          1.7348328736647317e-05,
+          5.809188978887086e-06,
+          5.499691657695338e-06,
+          3.3080548744153677e-06,
+          4.335701769735182e-06,
+          4.1840877845486775e-06,
+          6.053424922388416e-06,
+          5.4250151318604394e-06
+        ],
+        "finite": true,
+        "overflow": 0
+      },
+      {
+        "iterations": 20,
+        "k": 0.001,
+        "droop": 0.628713880266462,
+        "exact": 41.80884262212404,
+        "droopEvery2s": [
+          0.6574460551852271,
+          -0.31510777132851736,
+          0.5881969304311843,
+          0.6054318604015169,
+          0.6160163709095546,
+          0.6201464647338504,
+          0.6238678126108079,
+          0.6267690857251486,
+          0.6283559628895351,
+          0.628713880266462
+        ],
+        "keEvery2s": [
+          3.350844818986463,
+          0.3514912625259891,
+          0.006474085042985759,
+          2.514322140406896e-05,
+          1.0915965868498457e-05,
+          1.5223886636045195e-05,
+          5.3966242464189935e-06,
+          4.649638376651285e-06,
+          4.3307229445066605e-06,
+          4.644512710927739e-06
+        ],
+        "finite": true,
+        "overflow": 0
+      },
+      {
+        "iterations": 20,
+        "k": 0.01,
+        "droop": 0.5137065478733608,
+        "exact": 4.180884262219296,
+        "droopEvery2s": [
+          0.045978301692576634,
+          0.09974376821801775,
+          0.15815408314977372,
+          0.2174235000496819,
+          0.27527402554239544,
+          0.3303751562322889,
+          0.3820014525027502,
+          0.42980997335343135,
+          0.47369623326119925,
+          0.5137065478733608
+        ],
+        "keEvery2s": [
+          0.00015165046694466658,
+          0.00014026143557335132,
+          0.00013236756331746802,
+          0.00012436681419439688,
+          0.00011573420833648207,
+          0.00010664585283154653,
+          9.73891304940844e-05,
+          8.821318496401713e-05,
+          7.93094302454327e-05,
+          7.082801674266421e-05
+        ],
+        "finite": true,
+        "overflow": 0
+      },
+      {
+        "iterations": 20,
+        "k": 0.1,
+        "droop": 0.0552697146222705,
+        "exact": 0.41808842620636844,
+        "droopEvery2s": [
+          0.004326603286677883,
+          0.009344069109786125,
+          0.014876508198323705,
+          0.02064766167175202,
+          0.02650596671515987,
+          0.03237018645519302,
+          0.03819704126744043,
+          0.04396331842456545,
+          0.049656523657696586,
+          0.0552697146222705
+        ],
+        "keEvery2s": [
+          1.374292911748805e-06,
+          1.2859340633864542e-06,
+          1.2392756767381585e-06,
+          1.2018628580529781e-06,
+          1.1665848253430014e-06,
+          1.1319114612289675e-06,
+          1.0976007736710894e-06,
+          1.0642189892632115e-06,
+          1.0315267007438828e-06,
+          9.9960750951895e-07
+        ],
+        "finite": true,
+        "overflow": 0
+      },
+      {
+        "iterations": 20,
+        "k": 1,
+        "droop": 0.005503162076430661,
+        "exact": 0.041808842621483176,
+        "droopEvery2s": [
+          0.0004301283361634151,
+          0.0009285517181048082,
+          0.0014782986614764447,
+          0.0020520755289388554,
+          0.0026349000455368134,
+          0.003218740734848238,
+          0.003799295618331858,
+          0.004374273875284763,
+          0.004942446547959532,
+          0.005503162076430661
+        ],
+        "keEvery2s": [
+          1.3601266657094857e-08,
+          1.2727206560602519e-08,
+          1.2267138366109837e-08,
+          1.1902228649120493e-08,
+          1.1558616358092131e-08,
+          1.1221964211947265e-08,
+          1.0891155631274708e-08,
+          1.0568542366230257e-08,
+          1.0252697634632594e-08,
+          9.944219472449956e-09
+        ],
+        "finite": true,
+        "overflow": 0
+      },
+      {
+        "iterations": 20,
+        "k": 3,
+        "droop": 0.0018377682149765037,
+        "exact": 0.01393628087370338,
+        "droopEvery2s": [
+          0.00014651263093886277,
+          0.000313151929904485,
+          0.0004966112194649343,
+          0.0006879213753910292,
+          0.0008821657088230408,
+          0.0010767071618742886,
+          0.0012701312190897408,
+          0.0014616880355225433,
+          0.001650969769495229,
+          0.0018377682149765037
+        ],
+        "keEvery2s": [
+          1.5070408240934612e-09,
+          1.4118257901342028e-09,
+          1.3611624532917274e-09,
+          1.3207680075830723e-09,
+          1.2826217426218304e-09,
+          1.2453143697432056e-09,
+          1.2085799547293962e-09,
+          1.172714758177491e-09,
+          1.1377734195857656e-09,
+          1.1035807430154752e-09
+        ],
+        "finite": true,
+        "overflow": 0
+      },
+      {
+        "iterations": 20,
+        "k": 10,
+        "droop": 0.0005639335112867965,
+        "exact": 0.004180884262153299,
+        "droopEvery2s": [
+          5.455850415663528e-05,
+          0.00010611167644605129,
+          0.00016189954892200018,
+          0.00021959328954662417,
+          0.0002779321124156316,
+          0.0003362392225036664,
+          0.00039414768356696835,
+          0.0004514561442192644,
+          0.0005080663388417591,
+          0.0005639335112867965
+        ],
+        "keEvery2s": [
+          1.3353458958656562e-10,
+          1.2591974122299496e-10,
+          1.2168515025748065e-10,
+          1.180702399814154e-10,
+          1.1465399824451515e-10,
+          1.1131445258520134e-10,
+          1.0801622179162052e-10,
+          1.0480182211025265e-10,
+          1.016881388703124e-10,
+          9.865462257093488e-11
+        ],
+        "finite": true,
+        "overflow": 0
+      },
+      {
+        "iterations": 80,
+        "k": 0,
+        "droop": 0.019389938053098462,
+        "exact": null,
+        "droopEvery2s": [
+          0.8614569249607268,
+          -0.006578034693596973,
+          -0.011739312194376475,
+          -0.01600050065843832,
+          -0.011378983767437083,
+          -0.006467924776232047,
+          -0.0011530306766785326,
+          0.004800728024704205,
+          0.011682459696506461,
+          0.019389938053098462
+        ],
+        "keEvery2s": [
+          1.4154065153156932,
+          0.9577234279365301,
+          0.037117735575145194,
+          8.718111995135583e-06,
+          7.378656777136339e-06,
+          7.85595294040537e-06,
+          7.68816774861506e-06,
+          5.862005994497164e-06,
+          6.596604027575087e-06,
+          8.541854043039704e-06
+        ],
+        "finite": true,
+        "overflow": 0
+      },
+      {
+        "iterations": 80,
+        "k": 0.0001,
+        "droop": 0.09163316772762864,
+        "exact": 418.0884262128007,
+        "droopEvery2s": [
+          0.8489016862142653,
+          -0.5353286209560576,
+          -0.17258657871778788,
+          0.756778481460753,
+          0.054386983531349825,
+          0.06365843703194211,
+          0.07868044734710739,
+          0.08194541314705497,
+          0.08588161159838949,
+          0.09163316772762864
+        ],
+        "keEvery2s": [
+          1.5319207246004822,
+          2.2927513862760778,
+          1.7949257497749078,
+          0.8777731772787433,
+          0.0002437204235954329,
+          2.3902842532422446e-05,
+          1.0787584477715292e-05,
+          1.0003771194919349e-05,
+          1.0747469323487394e-05,
+          1.4997765016459632e-05
+        ],
+        "finite": true,
+        "overflow": 0
+      },
+      {
+        "iterations": 80,
+        "k": 0.001,
+        "droop": 0.24437587637276875,
+        "exact": 41.80884262212404,
+        "droopEvery2s": [
+          -0.6007351364408221,
+          -0.7714274667558216,
+          -0.8276566039948237,
+          -0.424743971654347,
+          0.6206333026999519,
+          -0.17118880871151174,
+          0.2455136442024793,
+          0.23982999260936463,
+          0.24060086577775933,
+          0.24437587637276875
+        ],
+        "keEvery2s": [
+          2.5239016811587924,
+          0.14276615794622982,
+          3.9611249304689995,
+          2.224107216697885,
+          2.0619783526507542,
+          0.5845132688315475,
+          0.00010307903464245035,
+          5.419173383667808e-05,
+          3.8267456710954025e-06,
+          2.6911017949687943e-06
+        ],
+        "finite": true,
+        "overflow": 0
+      },
+      {
+        "iterations": 80,
+        "k": 0.01,
+        "droop": 0.8362942621821449,
+        "exact": 4.180884262219296,
+        "droopEvery2s": [
+          0.8799007478214446,
+          0.9156426758993239,
+          0.7949104507764181,
+          0.7839603991735549,
+          0.8034409568423316,
+          0.8152432214646113,
+          0.8227289546103704,
+          0.8283364914712452,
+          0.8323757762000674,
+          0.8362942621821449
+        ],
+        "keEvery2s": [
+          0.4864809040977028,
+          0.209841562150332,
+          0.05123423409129948,
+          0.00011443967935643553,
+          6.088775968604957e-05,
+          2.4577023248912038e-05,
+          1.174886827750728e-05,
+          1.1563819469785204e-05,
+          6.121291233495255e-06,
+          3.3018312311554316e-06
+        ],
+        "finite": true,
+        "overflow": 0
+      },
+      {
+        "iterations": 80,
+        "k": 0.1,
+        "droop": 0.1892243999810446,
+        "exact": 0.41808842620636844,
+        "droopEvery2s": [
+          0.021095483076004756,
+          0.044850497196118035,
+          0.06750043836377916,
+          0.08873616265399116,
+          0.10857851732344855,
+          0.12708876069102967,
+          0.14433680403800236,
+          0.1603949133838926,
+          0.17533356235140846,
+          0.1892243999810446
+        ],
+        "keEvery2s": [
+          1.995116311741579e-05,
+          1.7620561619111918e-05,
+          1.549416115862894e-05,
+          1.359385201171817e-05,
+          1.1908706995023216e-05,
+          1.0417293497343683e-05,
+          9.100319572488839e-06,
+          7.942096458722706e-06,
+          6.9222187408126716e-06,
+          6.0266789989954734e-06
+        ],
+        "finite": true,
+        "overflow": 0
+      },
+      {
+        "iterations": 80,
+        "k": 1,
+        "droop": 0.01894893896366869,
+        "exact": 0.041808842621483176,
+        "droopEvery2s": [
+          0.0020564734669668333,
+          0.004383002097407977,
+          0.006613408326215688,
+          0.008716787122899578,
+          0.010695678270643666,
+          0.012556479889012519,
+          0.014305821708625271,
+          0.01595017318392084,
+          0.01749582597542377,
+          0.01894893896366869
+        ],
+        "keEvery2s": [
+          1.9119939366128427e-07,
+          1.6971522904372995e-07,
+          1.5018585382687331e-07,
+          1.327464319231309e-07,
+          1.1728928414031278e-07,
+          1.036589182722193e-07,
+          9.166232862054054e-08,
+          8.103382048874017e-08,
+          7.151974574166492e-08,
+          6.321590488944703e-08
+        ],
+        "finite": true,
+        "overflow": 0
+      },
+      {
+        "iterations": 80,
+        "k": 3,
+        "droop": 0.00631413014516944,
+        "exact": 0.01393628087370338,
+        "droopEvery2s": [
+          0.0006883584511732417,
+          0.001462575153536385,
+          0.002204814116426167,
+          0.002905036211900768,
+          0.0035640354977831954,
+          0.004183846259755748,
+          0.004766661141599927,
+          0.005314652608441455,
+          0.0058298105640070775,
+          0.00631413014516944
+        ],
+        "keEvery2s": [
+          2.116367985293536e-08,
+          1.8790636977184042e-08,
+          1.663365932084869e-08,
+          1.4713769917902374e-08,
+          1.3009631024882869e-08,
+          1.15026384572602e-08,
+          1.0168912430297364e-08,
+          8.988026127269919e-09,
+          7.944318397207316e-09,
+          7.021384784883527e-09
+        ],
+        "finite": true,
+        "overflow": 0
+      },
+      {
+        "iterations": 80,
+        "k": 10,
+        "droop": 0.0019014484603844938,
+        "exact": 0.004180884262153299,
+        "droopEvery2s": [
+          0.00021941145574341396,
+          0.00045130619435526783,
+          0.0006731643529963636,
+          0.0008824224905332639,
+          0.0010793631608110098,
+          0.0012646011087954754,
+          0.0014387981722220069,
+          0.001602598648917462,
+          0.0017566264751145528,
+          0.0019014484603844938
+        ],
+        "keEvery2s": [
+          1.8905963508424637e-09,
+          1.6780047061890905e-09,
+          1.4853613986796973e-09,
+          1.3140513939219206e-09,
+          1.1619909685155034e-09,
+          1.0273016109244983e-09,
+          9.081596403653472e-10,
+          8.033237124889013e-10,
+          7.100971577384756e-10,
+          6.278006635898574e-10
+        ],
+        "finite": true,
+        "overflow": 0
+      }
+    ],
+    "monotone20": true,
+    "monotone80": false
+  },
+  "drape": {
+    "rows": [
+      {
+        "iterations": 20,
+        "k": 0,
+        "nodes": 9,
+        "ringMeanRadius": 0.28645960980860524,
+        "coefficient": 0.13970791465498827,
+        "lowestEvery2s": [
+          0.19779714941978455,
+          0.20023781061172485,
+          0.19993527233600616,
+          0.19907812774181366,
+          0.1981336623430252
+        ],
+        "ke": 1.2169938321228493e-07,
+        "finite": true,
+        "overflow": 0,
+        "ringParticles": 112
+      },
+      {
+        "iterations": 20,
+        "k": 1e-05,
+        "nodes": 13,
+        "ringMeanRadius": 0.2863025577161335,
+        "coefficient": 0.13906538967714255,
+        "lowestEvery2s": [
+          0.1973908245563507,
+          0.19223521649837494,
+          0.1924128234386444,
+          0.19236533343791962,
+          0.19229727983474731
+        ],
+        "ke": 1.2822186791058296e-07,
+        "finite": true,
+        "overflow": 0,
+        "ringParticles": 112
+      },
+      {
+        "iterations": 20,
+        "k": 0.0001,
+        "nodes": 10,
+        "ringMeanRadius": 0.3125224680821378,
+        "coefficient": 0.251216378972506,
+        "lowestEvery2s": [
+          0.2055090069770813,
+          0.20386211574077606,
+          0.19768409430980682,
+          0.19635437428951263,
+          0.19522032141685486
+        ],
+        "ke": 9.188373042972941e-07,
+        "finite": true,
+        "overflow": 0,
+        "ringParticles": 112
+      },
+      {
+        "iterations": 20,
+        "k": 0.001,
+        "nodes": 20,
+        "ringMeanRadius": 0.447702139956076,
+        "coefficient": 0.9852657580089275,
+        "lowestEvery2s": [
+          0.7705746293067932,
+          0.7422462105751038,
+          0.7151793837547302,
+          0.680793285369873,
+          0.6419370770454407
+        ],
+        "ke": 3.697215319436174e-05,
+        "finite": true,
+        "overflow": 0,
+        "ringParticles": 112
+      },
+      {
+        "iterations": 20,
+        "k": 0.01,
+        "nodes": 0,
+        "ringMeanRadius": 0.4524287807437326,
+        "coefficient": 1.0156557260375747,
+        "lowestEvery2s": [
+          0.7971764206886292,
+          0.7944640517234802,
+          0.7917789816856384,
+          0.7891167998313904,
+          0.7864737510681152
+        ],
+        "ke": 8.311755987156808e-07,
+        "finite": true,
+        "overflow": 0,
+        "ringParticles": 112
+      },
+      {
+        "iterations": 80,
+        "k": 0,
+        "nodes": 16,
+        "ringMeanRadius": 0.28041750926982034,
+        "coefficient": 0.11524271075064128,
+        "lowestEvery2s": [
+          0.20016250014305115,
+          0.1969667673110962,
+          0.19415736198425293,
+          0.19276763498783112,
+          0.19207432866096497
+        ],
+        "ke": 6.274350748839891e-07,
+        "finite": true,
+        "overflow": 0,
+        "ringParticles": 112
+      },
+      {
+        "iterations": 80,
+        "k": 1e-05,
+        "nodes": 8,
+        "ringMeanRadius": 0.2901394484000403,
+        "coefficient": 0.1548635679848546,
+        "lowestEvery2s": [
+          0.19797489047050476,
+          0.19314949214458466,
+          0.19185087084770203,
+          0.19098076224327087,
+          0.19055359065532684
+        ],
+        "ke": 5.060162346832828e-07,
+        "finite": true,
+        "overflow": 0,
+        "ringParticles": 112
+      },
+      {
+        "iterations": 80,
+        "k": 0.0001,
+        "nodes": 6,
+        "ringMeanRadius": 0.30181343873207084,
+        "coefficient": 0.20422394142341055,
+        "lowestEvery2s": [
+          0.19906024634838104,
+          0.19793425500392914,
+          0.1976727545261383,
+          0.19749747216701508,
+          0.1973659098148346
+        ],
+        "ke": 2.5571212116547836e-06,
+        "finite": true,
+        "overflow": 0,
+        "ringParticles": 112
+      },
+      {
+        "iterations": 80,
+        "k": 0.001,
+        "nodes": 5,
+        "ringMeanRadius": 0.3391547529133107,
+        "coefficient": 0.3751853315977774,
+        "lowestEvery2s": [
+          0.6618766188621521,
+          0.28327134251594543,
+          0.2651200592517853,
+          0.2716820538043976,
+          0.2801917493343353
+        ],
+        "ke": 1.1317886649440507e-05,
+        "finite": true,
+        "overflow": 0,
+        "ringParticles": 112
+      },
+      {
+        "iterations": 80,
+        "k": 0.01,
+        "nodes": 0,
+        "ringMeanRadius": 0.45241586610096046,
+        "coefficient": 1.0155722564277299,
+        "lowestEvery2s": [
+          0.7888767123222351,
+          0.7779554724693298,
+          0.7671099901199341,
+          0.7563148736953735,
+          0.7455365657806396
+        ],
+        "ke": 1.164856972779981e-05,
+        "finite": true,
+        "overflow": 0,
+        "ringParticles": 112
+      }
+    ]
+  },
+  "otherGpuWork": [
+    "6644 node --experimental-transform-types --test --test-name-pattern=^(?!case 2) box-hull-mesh.gpu.test.ts",
+    "6655 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-sig",
+    "25883 node --experimental-transform-types --test avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts body-activation.gpu.test.ts tests-g",
+    "26177 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "26186 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "28043 node --experimental-transform-types --test advanced-exports.test.ts avbd2d-behavior.test.ts avbd2d-ref.test.ts avbd2d-soa.test.ts ",
+    "30251 node --experimental-transform-types --test avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts body-activation.gpu.test.ts tests-g",
+    "30252 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "30253 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "30256 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "30257 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "30260 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "30262 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "30274 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "30296 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "30297 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "30782 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "30784 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "31144 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "31146 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "31150 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "31151 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "31994 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "32091 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "32109 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "32110 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "32130 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "32144 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "32156 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "32158 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "32169 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "32176 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "32552 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "32560 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "32669 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "32672 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "32674 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "33668 node --experimental-transform-types --test sleeping.gpu.test.ts world-sleeping.gpu.test.ts",
+    "33676 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "37528 node --experimental-transform-types --test advanced-exports.test.ts avbd2d-behavior.test.ts avbd2d-ref.test.ts avbd2d-soa.test.ts ",
+    "40940 node --experimental-transform-types --test avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts body-activation.gpu.test.ts tests-g",
+    "40942 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "40945 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "40946 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "40949 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "41351 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "41382 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "41388 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "41399 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "41431 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "41806 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "41811 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "41823 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "41825 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "41827 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "41828 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "42226 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "42227 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "42272 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "42282 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "42288 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "42316 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "42323 node --experimental-transform-types --no-warnings --test --test-name-pattern=same islands sleeping.gpu.test.ts",
+    "42329 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "42337 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "42338 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "42344 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "42346 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "45883 node --experimental-transform-types --no-warnings --test --test-name-pattern=heightfield|showcase pile world-sleeping.gpu.test.ts",
+    "45890 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si"
+  ]
+}

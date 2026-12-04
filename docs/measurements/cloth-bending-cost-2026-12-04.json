@@ -1,0 +1,251 @@
+{
+  "script": "scripts/cloth-bending.ts",
+  "started": "2026-12-04T07:39:57.091Z",
+  "adapter": "apple \u00b7 metal-3 \u00b7 Metal driver on macOS Version 26.6.2 (Build 25G83)",
+  "cost": [
+    {
+      "sheet": "2.5k",
+      "particles": 2500,
+      "iterations": 10,
+      "joints": [
+        7252,
+        14357,
+        14357
+      ],
+      "wallMs": {
+        "edges": 2.2363875000000006,
+        "cross": 4.074187500000017,
+        "bending": 3.013616600000023
+      },
+      "gpuMs": {
+        "edges": {
+          "total": 0.98304,
+          "solve": 0.786432
+        },
+        "cross": {
+          "total": 1.6384,
+          "solve": 1.441792
+        },
+        "bending": {
+          "total": 1.572864,
+          "solve": 1.179648
+        }
+      },
+      "dispatches": {
+        "edges": {
+          "total": 255,
+          "indirect": 214,
+          "primal": 200,
+          "dual": 10
+        },
+        "cross": {
+          "total": 435,
+          "indirect": 394,
+          "primal": 380,
+          "dual": 10
+        },
+        "bending": {
+          "total": 331,
+          "indirect": 274,
+          "primal": 260,
+          "dual": 10
+        }
+      },
+      "colors": [
+        7,
+        16,
+        10
+      ],
+      "clashes": [
+        0,
+        0,
+        0
+      ],
+      "overflow": [
+        0,
+        0,
+        0
+      ],
+      "otherGpuWork": {
+        "before": [],
+        "after": []
+      }
+    },
+    {
+      "sheet": "10k",
+      "particles": 10000,
+      "iterations": 10,
+      "joints": [
+        29502,
+        58707,
+        58707
+      ],
+      "wallMs": {
+        "edges": 2.0094207999998615,
+        "cross": 4.028545799999847,
+        "bending": 3.0749040999999124
+      },
+      "gpuMs": {
+        "edges": {
+          "total": 1.048576,
+          "solve": 0.851968
+        },
+        "cross": {
+          "total": 2.031616,
+          "solve": 1.769472
+        },
+        "bending": {
+          "total": 2.097152,
+          "solve": 1.703936
+        }
+      },
+      "dispatches": {
+        "edges": {
+          "total": 235,
+          "indirect": 194,
+          "primal": 180,
+          "dual": 10
+        },
+        "cross": {
+          "total": 435,
+          "indirect": 394,
+          "primal": 380,
+          "dual": 10
+        },
+        "bending": {
+          "total": 351,
+          "indirect": 294,
+          "primal": 280,
+          "dual": 10
+        }
+      },
+      "colors": [
+        6,
+        16,
+        11
+      ],
+      "clashes": [
+        0,
+        0,
+        0
+      ],
+      "overflow": [
+        0,
+        0,
+        0
+      ],
+      "otherGpuWork": {
+        "before": [],
+        "after": []
+      }
+    },
+    {
+      "sheet": "40k",
+      "particles": 40000,
+      "iterations": 10,
+      "joints": [
+        119002,
+        237407,
+        237407
+      ],
+      "wallMs": {
+        "edges": 2.5585791000001334,
+        "cross": 5.17029999999977,
+        "bending": 5.744800000000032
+      },
+      "gpuMs": {
+        "edges": {
+          "total": 2.62144,
+          "solve": 2.031616
+        },
+        "cross": {
+          "total": 5.111808,
+          "solve": 4.325376
+        },
+        "bending": {
+          "total": 6.029312,
+          "solve": 4.784128
+        }
+      },
+      "dispatches": {
+        "edges": {
+          "total": 255,
+          "indirect": 214,
+          "primal": 200,
+          "dual": 10
+        },
+        "cross": {
+          "total": 435,
+          "indirect": 394,
+          "primal": 380,
+          "dual": 10
+        },
+        "bending": {
+          "total": 331,
+          "indirect": 274,
+          "primal": 260,
+          "dual": 10
+        }
+      },
+      "colors": [
+        7,
+        16,
+        10
+      ],
+      "clashes": [
+        0,
+        0,
+        0
+      ],
+      "overflow": [
+        0,
+        0,
+        0
+      ],
+      "otherGpuWork": {
+        "before": [],
+        "after": []
+      }
+    }
+  ],
+  "otherGpuWork": [],
+  "colours": [
+    {
+      "graph": "plane 100 \u00d7 100",
+      "particles": 10000,
+      "hinges": 29205,
+      "standIn": {
+        "colors": 10,
+        "clashes": 0,
+        "hinges": 29205,
+        "particles": 10000
+      },
+      "real": {
+        "colors": 10,
+        "clashes": 0,
+        "hinges": 29205,
+        "particles": 10000
+      },
+      "ok": true
+    },
+    {
+      "graph": "icosphere 9.6k",
+      "particles": 9612,
+      "hinges": 28830,
+      "standIn": {
+        "colors": 10,
+        "clashes": 0,
+        "hinges": 28830,
+        "particles": 9612
+      },
+      "real": {
+        "colors": 10,
+        "clashes": 0,
+        "hinges": 28830,
+        "particles": 9612
+      },
+      "ok": true
+    }
+  ],
+  "note": "colours from a run on the same code before the reference-constructor round change (World path, unaffected); cost from the third sample (after it); samples one and two in docs/FINDINGS.md"
+}
