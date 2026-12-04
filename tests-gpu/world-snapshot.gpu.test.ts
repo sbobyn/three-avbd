@@ -1,15 +1,18 @@
 // World.save and World.restore (STE-3347 slice 1: rigid bodies, joints, sleep; docs/API.md "Save and
-// restore"). A reference World steps N, saves (so both runs wait at the same point), steps M more and
-// saves again; a second World built by the same code restores the first snapshot and steps the same
-// M. Both drain their readbacks after every step, so adaptation and sleep reads land at the same steps
-// in both (the World's asynchronous reads are the one source of run-to-run difference: docs/FINDINGS.md
-// Stage 8o).
+// restore"). A reference World steps N, saves (so both runs wait at the same point), steps M more (600,
+// the roadmap's L2 count) and saves again; a second World built by the same code restores the first
+// snapshot and steps the same M. Both drain their readbacks after every step, so adaptation and sleep
+// reads land at the same steps in both (the World's asynchronous reads land by thread timing
+// otherwise: docs/FINDINGS.md Stage 8o).
 //
-// Bounds stated before running (M4 Max, Dawn): every solver section the snapshot holds identical to the
-// byte after the M steps, World CPU state (step count, sleep read) equal, on a settled pile with sleep
-// (with a wake after the restore) and on a dropped ragdoll pile (capsules, hinges, swing-twist joints).
-// The snapshot survives structuredClone and a Blob unchanged; an unknown version, a truncated buffer and
-// an altered section throw World.SnapshotError with no GPU call; a World built differently is refused.
+// Bounds stated before running (M4 Max, Dawn): after the M steps, every section the snapshot holds
+// identical to the byte (bodies, joints, joint info, colours, counters, sleep state and the rest), and
+// the World's and solver's CPU state equal, on a settled pile with sleep (woken and kicked after the
+// restore), a dropped ragdoll pile (capsules, hinges, swing-twist joints) and a swinging chain whose
+// joints break before and after the save. Exempt, by a control run without any restore: the sections
+// atomic appends fill (APPEND_ORDERED), whose record order differs between any two runs. The snapshot
+// survives structuredClone and a Blob unchanged; an unknown version, a truncated buffer and an altered
+// section throw World.SnapshotError with no GPU call; a World built differently is refused.
 
 import assert from 'node:assert/strict';
 import { buildRagdollPile, pileLayout, worldOptions } from '../examples/ragdoll-pile-scene.ts';
@@ -93,7 +96,7 @@ async function compare<S extends { world: World }>(build: () => Promise<S>, n: n
 }
 
 gpuTest('World snapshot: a pile with sleep resumes bit-identically, through a wake', async (device) => {
-  const N = 300, M = 150;
+  const N = 300, M = 600;
   const { saved, end, resumed, saveMs, restoreMs } = await compare(() => pile(device), N, M, (s, k) => {
     if (k === 30) s.boxes[22].wake();
     if (k === 60) s.boxes[44].set({ velocity: [0, 3, 0] });
@@ -114,7 +117,7 @@ gpuTest('World snapshot: a ragdoll pile (capsules, hinges, swing-twist) resumes 
     const scene = buildRagdollPile(world, count);
     return { world, scene };
   };
-  const { saved, end, resumed } = await compare(build, 90, 120, () => {});
+  const { saved, end, resumed } = await compare(build, 90, 600, () => {});
   console.log(`ragdoll pile (${count}): ${saved.header.structure.bodies} bodies, ${saved.header.structure.joints} joints, ${saved.header.sections.reduce((t, s) => t + s.bytes, 0)} bytes`);
   assert.ok(saved.header.structure.joints > 0);
   console.log(`  differing (append order): ${diff(end, resumed).join(', ') || 'none'}`);
@@ -133,7 +136,7 @@ gpuTest('World snapshot: joints a readback saw break stay broken after the resto
     world.addBox({ size: [20, 1, 20], position: [0, -0.5, 0], fixed: true });
     return { world, joints };
   };
-  const { saved, end, resumed } = await compare(build, 60, 120, () => {});
+  const { saved, end, resumed } = await compare(build, 60, 600, () => {});
   const broken = saved.header.world.broken;
   console.log(`chain: ${broken.length} of 5 joints broken at the save (placed ${broken.join(', ')}), ${end.header.world.broken.length} at the end`);
   assert.ok(broken.length >= 1, 'a joint broke before the save');
