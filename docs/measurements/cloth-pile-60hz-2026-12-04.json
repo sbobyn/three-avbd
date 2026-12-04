@@ -1,0 +1,31 @@
+{
+ "note": "STE-3728: the cloth pile at dt 1/60, 20 iterations. M4 Max, Dawn apple · metal-3, main at 61aac12. scripts/cloth-pile.ts for the reproduction; scripts/self-collision-probe.ts for the rest (summaries transcribed from its output). Distances in mm, r 16.1 mm; minPerSecond: the closest non-excluded pair within each second (null: none under r).",
+ "reproduction_cloth_pile_ts": [
+  { "sheets": 32, "closest_8_10s": 15.0, "worst": 0.8, "heightMedian": 0.82 },
+  { "sheets": 64, "closest_8_10s": 14.1, "worst": 0.8, "heightMedian": 0.71 }
+ ],
+ "reads_and_held_steps_32_sheets": [
+  { "readEvery": 1, "yield": false, "guard": "hold", "underRAtEnd": 0, "minPerSecond": [0.6, 1.7, 6.7, 9.9, 12.8, 14.7, 15.7, null, null, null] },
+  { "readEvery": 30, "yield": false, "guard": "hold", "heldSteps": 144, "underRAtEnd": 5, "minPerSecond": [1.5, 1.7, 0.6, 3.9, 8.1, 10.0, 12.0, 13.5, 14.5, 15.2] },
+  { "readEvery": 30, "yield": false, "guard": "rewind", "heldSteps": 146, "underRAtEnd": 0, "minPerSecond": [1.5, 0.8, 0.8, 3.4, 7.7, 11.5, 14.1, 14.8, 15.5, null] },
+  { "readEvery": 30, "yield": true, "guard": "hold", "heldSteps": 84, "underRAtEnd": 0, "minPerSecond": [1.5, 0.7, 3.8, 7.9, 11.4, 13.0, 14.6, 15.6, null, null] },
+  { "readEvery": 30, "yield": false, "guard": "hold", "hz": 120, "iterations": 10, "heldSteps": 35, "underRAtEnd": 0, "heightMedian": 1.00, "minPerSecond": [0.6, 5.1, 10.6, 15.0, 15.9, null, null, null, null, null] }
+ ],
+ "knobs_64_sheets_readEvery30_yield": [
+  { "setting": "60 Hz, 20 it", "heldSteps": 95, "heightMedian": 0.74, "underRAtEnd": 5, "minPerSecond": [0.8, 1.1, 1.0, 4.8, 8.4, 10.4, 11.9, 13.5, 14.8, 15.0] },
+  { "setting": "60 Hz, 20 it, no yield", "heldSteps": 130, "heightMedian": 0.73, "underRAtEnd": 0, "minPerSecond": [0.8, 1.4, 1.1, 2.9, 6.3, 9.6, 11.9, 13.7, 14.3, 15.9] },
+  { "setting": "60 Hz, 20 it, no yield, guard rewind", "heldSteps": 133, "heightMedian": 0.70, "underRAtEnd": 3, "minPerSecond": [0.8, 1.0, 1.0, 2.3, 6.8, 10.5, 12.4, 13.8, 14.9, 15.5] },
+  { "setting": "60 Hz, 40 it", "heldSteps": 101, "heightMedian": 0.72, "underRAtEnd": 0, "minPerSecond": [1.2, 1.1, 1.2, 5.9, 10.4, 13.5, 15.0, 15.7, null, null] },
+  { "setting": "60 Hz, 20 it, alpha 0.95", "heldSteps": 39, "heightMedian": 0.72, "underRAtEnd": 0, "minPerSecond": [1.2, 0.3, 14.5, null, null, null, null, null, null, null] },
+  { "setting": "60 Hz, 20 it, betaLin 1e5", "heldSteps": 130, "heightMedian": 0.67, "underRAtEnd": 0, "minPerSecond": [1.8, 1.6, 1.0, 3.3, 9.4, 13.5, 15.6, null, null, null] },
+  { "setting": "120 Hz, 10 it", "heldSteps": 0, "heightMedian": 0.91, "underRAtEnd": 0, "minPerSecond": [2.2, 7.3, 13.9, 16.0, null, null, null, null, null, null] }
+ ],
+ "landing_vs_resting_64_sheets_yield_read_0_5s": [
+  { "setting": "120 Hz x 10 to 5 s, then 60 Hz x 20", "underRAtEnd": 0, "heights": [[0.5, 2.42], [1, 1.86], [1.5, 0.77], [2, 0.87], [2.5, 1.04], [5, 1.05], [7.5, 1.06], [10, 1.06]] },
+  { "setting": "60 Hz x 20 to 5 s, then 120 Hz x 10", "underRAtEnd": 80, "heights": [[0.5, 2.47], [1, 2.16], [1.5, 1.72], [2, 0.5], [2.5, 0.6], [5, 0.66], [7.5, 0.69], [10, 0.7]] }
+ ],
+ "deep_pairs_64_sheets_first_4s_read_every_step": [
+  { "setting": "60 Hz, 20 it", "pairsFirstDeeperThanHalfR": 7769, "ofWhichApartAt2rOrMoreTheStepBefore": 7706, "stepStartDistanceQuantiles_0_10_50_90_100": [8.1, 70.0, 108.5, 143.3, 155.5], "timeQuantiles_0_50_100_s": [0.23, 0.88, 1.15], "heightMedianAt4s": 0.58 },
+  { "setting": "120 Hz, 10 it", "pairsFirstDeeperThanHalfR": 1242, "ofWhichApartAt2rOrMoreTheStepBefore": 1236, "stepStartDistanceQuantiles_0_10_50_90_100": [8.1, 35.2, 70.0, 70.2, 74.4], "timeQuantiles_0_50_100_s": [0.39, 0.79, 0.86], "heightMedianAt4s": 0.90 }
+ ]
+}

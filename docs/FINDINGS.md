@@ -2,6 +2,71 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — The cloth pile at 60 Hz: layers falling more than r + 2 × margin a step pass into the layer below before any contact exists, and the tangle stays; the script's tight loop also holds a quarter of the steps (STE-3728, cause only)
+
+Source: branch `ste-3728-self-collision-60hz` from `main` at `61aac12`. M4 Max, Dawn (`apple · metal-3`) only; nothing
+here is for the M1 or the GTX 1080. No behaviour changes; this finds the cause before a fix. Probe:
+`scripts/self-collision-probe.ts` (options in its header); numbers: `docs/measurements/cloth-pile-60hz-2026-12-04.json`.
+
+**Reproduced** with `scripts/cloth-pile.ts 32,64 --hz 60 --iterations 20` on `61aac12`: closest pair over 8–10 s 15.0 mm
+at 32 sheets and 14.1 mm at 64 (r 16.1 mm), and the height over the box 0.82 and 0.71 of the stacked height. These are
+the issue's numbers within 1.2 mm.
+
+**Two causes; the second decides the bound.**
+
+1. **The measurement loop holds steps.**
+   - What happens: `World` checks its contact storage every 10 steps, asynchronously, and grows it only when that
+     readback resolves, which needs the event loop to turn. `scripts/cloth-pile.ts` runs 30 `update()` calls without
+     yielding between reads. While the pile's contacts grow (to about 88k at 32 sheets), storage overflows, and the
+     default guard holds every step until the next await: 144 of 600 steps at 32 sheets, 130 at 64. That is a quarter
+     of the run frozen.
+   - Read every step instead, the 32-sheet pile has no pair under r after 7 s.
+   - Yielding after each step, as a page's animation frame does, but still reading every 30: 84 steps held, and the
+     32-sheet pile meets its bound (none under r from 8 s).
+   - `contactOverflowGuard: 'rewind'` holds as many steps and does not change the outcome much.
+   - So the 32-sheet miss is mostly this script's tight loop. The 64-sheet miss is not: yielding, it still ends with 5
+     pairs under r and a height of 0.74.
+2. **Layers pass into each other at the landing, before any contact exists.**
+   - What happens: sheets start 70 mm apart, between 0.75 and 5.2 m up, and land on the pile at up to about 9.5 m/s.
+     A particle pair is detected only once the two overlap (d < 2r), at the step's start.
+   - Measured: reading every step for the first 4 s at 64 sheets, 7,769 pairs first went deeper than r / 2 at 60 Hz.
+     7,706 of them (99.2%) were 2r or more apart at the start of that step, so no contact row could exist for them.
+     They closed by a median 108.5 mm in one step (10% above 143 mm, at most 155.5 mm). At 120 Hz there were 1,242 such
+     pairs (1,236 from apart), closing by a median 70 mm: the sheet spacing.
+   - This is CLOTH_DESIGN's fold finding ("The fold needs 120 Hz": a crease closing faster than r + 2 × margin, 36 mm
+     here, in the step before detection) at pile scale.
+   - **Landing decides the outcome; the rest does not:**
+
+     | Run (64 sheets) | Height at 2 s | Height at 10 s | Pairs under r at 10 s |
+     |---|---|---|---|
+     | Land at 120 Hz × 10, then 60 Hz × 20 from 5 s | — | 1.04–1.06 from 2.5 s | 0 |
+     | Land at 60 Hz × 20, then 120 Hz × 10 from 5 s | 0.50 | 0.70 | 80 |
+
+     Resting at 60 Hz × 20 is fine. A 60 Hz landing leaves a tangle that 120 Hz does not undo.
+   - What the knobs do (64 sheets, 60 Hz):
+     - 40 iterations: the closest pair is back above r by 7 s; height 0.72.
+     - α 0.95 (stronger per-step stabilisation): by 2 s; height 0.72.
+     - βLin 1e5: height 0.67.
+
+     None restores the height. Faster recovery only hides the tangle from the closest-pair bound.
+
+**What this means for a fix** (a decision; nothing is built):
+- **Speculative contacts for dynamic particle pairs**, with the pair found along each particle's motion over the step: a
+  velocity-swept broadphase test, and rows in D2-5's form, c0x = (gap + margin) / (1 − α), so a row pushes only once the
+  step closes the gap.
+  - A fixed pad does not suffice: it would have to reach 155 mm, about 5 particle spacings, and would pair every
+    particle with a hundred others.
+  - Swept along the motion, it pairs only the few particles in a falling particle's path.
+  - It is §4.4's "dynamic–dynamic speculative contacts", and the same mechanism the standing ragdolls need against the
+    cloth (particle–rigid). One opt-in design could cover both.
+- **The script** should yield each frame, as a page does, so held steps stop standing in for the physics. That is a
+  measurement fix; it does not meet the 64-sheet bound by itself.
+- **Not proposed:**
+  - raising α, which is a global stiffness change and hides the tangle;
+  - limiting particle speed (unphysical);
+  - per-iteration detection (§4.3: collision passes inside the loop).
+- **Until a fix lands:** 120 Hz for self-colliding cloth that lands fast, as the pile page does.
+
 ## 2026-12-04 — Scene spec version 4 takes the World's body and joint options; gravity off z waits on the up axis, which the spec reaches beyond its gravity vector (STE-3733 slice 1)
 
 Source: branch `ste-3733-spec-v4` from `main` at `ea46e4c`. Measured by the tests named below, on the fake
