@@ -107,7 +107,7 @@ async function worldScenario(extra: Partial<WorldOptions>, limit: object = {}, h
   const n = 6;
   const positions: number[] = [];
   for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) positions.push(i * 0.1, 0.5, j * 0.1);
-  const set = world.addParticles({ positions, radius: 0.04, mass: 0.01 });
+  const set = world.addParticles({ positions, radius: 0.04, mass: 0.01 })!;
   const { structural, other } = sheetPairs(n);
   const s = world.addDistanceConstraints(set, structural, { stiffness: 2e4, ...limit });
   world.addDistanceConstraints(set, other, { stiffness: 'hard', ...limit });

@@ -19,6 +19,7 @@ import { worldAnchorPolicyWGSL } from './wgsl-world-anchor-policy.ts';
 import { DIRECT_PRIMAL_WGSL, nativeSensorSolveWGSL, solveWGSLFor, type DistanceCode } from './wgsl-solve.ts';
 import { tuneJointsWGSL, type JointTuning } from './wgsl-joint-tuning.ts';
 import { DIRECT_PRIMAL_PARTICLES_WGSL, makeParticleSolveWGSL } from './wgsl-particles.ts';
+import { limitParticlesWGSL, limitSolveWGSL } from './wgsl-strain-limit.ts';
 
 const groups = (n: number): number => Math.ceil(n / WORKGROUP_SIZE);
 
@@ -122,6 +123,12 @@ export interface SolveStageOptions {
   directPrimal?: boolean;
   /** The joint tuning `code` was made with (./wgsl-joint-tuning.ts), which the native-sensor variant gets too. Default none. */
   joints?: Readonly<JointTuning> | null;
+  /**
+   * Whether `code` holds the distance elements' strain-limit rows (./wgsl-strain-limit.ts, STE-3653
+   * D3-2): primalParticles and the native-sensor variant get them too. Default false: the modules
+   * are as before.
+   */
+  strainLimit?: boolean;
 }
 
 export class SolveStage3D {
@@ -159,6 +166,7 @@ export class SolveStage3D {
   private readonly directPrimal: boolean;
   private readonly sensorProof: boolean;
   private readonly joints: Readonly<JointTuning> | null;
+  private strainLimit: boolean;
 
   constructor(device: GPUDevice, storage: SolveStorage, options: SolveStageOptions) {
     this.device = device;
@@ -170,6 +178,7 @@ export class SolveStage3D {
     this.directPrimal = options.directPrimal ?? false;
     this.sensorProof = options.sensorProof ?? false;
     this.joints = options.joints ?? null;
+    this.strainLimit = options.strainLimit ?? false;
     if (this.directPrimal && options.custom) throw new Error('SolveStage3D: a custom solve module has no direct primal');
     const R: GPUBufferBindingType = 'read-only-storage';
     const W: GPUBufferBindingType = 'storage';
@@ -225,8 +234,8 @@ export class SolveStage3D {
     this.primalPasses = [{ pipeline: pipes.primal, argsSlot: IA_COLOR, direct: pipes.primalDirect ?? null }];
     if (options.particles) {
       if (options.custom) throw new Error('SolveStage3D: a custom solve module has no primalParticles');
-      make([this.solveLayout, this.passLayout], ['primalParticles'], device.createShaderModule({ code: makeParticleSolveWGSL(this.sensorProof) }));
-      if (this.directPrimal) make([this.solveLayout, this.passLayout], ['primalParticlesDirect'], device.createShaderModule({ code: makeParticleSolveWGSL(this.sensorProof) + DIRECT_PRIMAL_PARTICLES_WGSL }));
+      make([this.solveLayout, this.passLayout], ['primalParticles'], device.createShaderModule({ code: this.particleCode(this.sensorProof) }));
+      if (this.directPrimal) make([this.solveLayout, this.passLayout], ['primalParticlesDirect'], device.createShaderModule({ code: this.particleCode(this.sensorProof) + DIRECT_PRIMAL_PARTICLES_WGSL }));
       this.primalPasses.push({ pipeline: pipes.primalParticles, argsSlot: IA_PCOLOR, direct: pipes.primalParticlesDirect ?? null });
     }
     this.prePasses = [
@@ -235,6 +244,12 @@ export class SolveStage3D {
       { label: 'prepareWorldAnchors', pipeline: null, layout: this.solveLayout, group: null, rebind: false, workgroups: (s) => (s.liveWorldAnchors ? groups(s.jointCount) : null) },
       { label: 'warmStartBodies', pipeline: pipes.warmStartBodies, layout: integrate ? this.integrateLayout : this.solveLayout, group: this.integrateGroup, rebind: true, workgroups: (s) => groups(s.bodyCount) },
     ];
+  }
+
+  /** The particle primal's module text (with `sensors`: skipping marked contacts), with the strain-limit rows when the stage has them. */
+  private particleCode(sensors: boolean): string {
+    const code = makeParticleSolveWGSL(sensors);
+    return this.strainLimit ? limitParticlesWGSL(code) : code;
   }
 
   /** The world-anchor preparation's pipeline (null until prepareWorldAnchors). */
@@ -263,15 +278,16 @@ export class SolveStage3D {
    */
   makeNativeSensorPipelines(): NativeSensorSolve {
     const d = this.device;
-    const code = tuneJointsWGSL(this.distance === 'none' && !this.hinge ? nativeSensorSolveWGSL : solveWGSLFor(this.distance, this.hinge, true), this.joints);
+    const builtIn = this.distance === 'none' && !this.hinge ? nativeSensorSolveWGSL : solveWGSLFor(this.distance, this.hinge, true);
+    const code = tuneJointsWGSL(this.strainLimit ? limitSolveWGSL(builtIn) : builtIn, this.joints);
     const module = d.createShaderModule({ code });
     const layout = d.createPipelineLayout({ bindGroupLayouts: [this.solveLayout, this.passLayout] });
     const make = (entryPoint: string, m = module) => d.createComputePipeline({ label: entryPoint, layout, compute: { module: m, entryPoint } });
     const pipes: NativeSensorSolve = { primal: make('primal'), dual: make('dual'), primalSparse: make('primalSparse') };
-    if (this.particles) pipes.primalParticles = make('primalParticles', d.createShaderModule({ code: makeParticleSolveWGSL(true) }));
+    if (this.particles) pipes.primalParticles = make('primalParticles', d.createShaderModule({ code: this.particleCode(true) }));
     if (this.directPrimal) {
       pipes.primalDirect = make('primalDirect', d.createShaderModule({ code: code + DIRECT_PRIMAL_WGSL }));
-      if (this.particles) pipes.primalParticlesDirect = make('primalParticlesDirect', d.createShaderModule({ code: makeParticleSolveWGSL(true) + DIRECT_PRIMAL_PARTICLES_WGSL }));
+      if (this.particles) pipes.primalParticlesDirect = make('primalParticlesDirect', d.createShaderModule({ code: this.particleCode(true) + DIRECT_PRIMAL_PARTICLES_WGSL }));
     }
     return pipes;
   }
@@ -280,10 +296,13 @@ export class SolveStage3D {
    * Switch the built-in solve kernels to `code` (the same layouts and groups), with `hinge` saying
    * whether it holds the hinge rows: GpuSolver3D.enableHinges. With `native` (native sensors on) the
    * native-sensor variants are remade from the new code too, and with directPrimal the direct
-   * variant (its own module, the new code with DIRECT_PRIMAL_WGSL). Every pipeline is made before any is
-   * adopted, so a failure leaves the stage as it was. Not for a custom solve module.
+   * variant (its own module, the new code with DIRECT_PRIMAL_WGSL). `strainLimit` (default: as the
+   * stage has it) says whether `code` holds the strain-limit rows (GpuSolver3D.enableStrainLimits);
+   * when it changes, primalParticles (and its direct variant) is remade with or without them. Every
+   * pipeline is made before any is adopted, so a failure leaves the stage as it was. Not for a
+   * custom solve module.
    */
-  recompile(code: string, hinge: boolean, native: boolean): void {
+  recompile(code: string, hinge: boolean, native: boolean, strainLimit = this.strainLimit): void {
     if (this.custom) throw new Error('SolveStage3D: a custom solve module is not recompiled');
     const d = this.device;
     const module = d.createShaderModule({ code });
@@ -297,17 +316,32 @@ export class SolveStage3D {
     const primalSparse = make(solveLayout, 'primalSparse');
     const warmStartBodies = make(integrateLayout, 'warmStartBodies');
     const primalDirect = this.directPrimal ? d.createComputePipeline({ label: 'primalDirect', layout: solveLayout, compute: { module: d.createShaderModule({ code: code + DIRECT_PRIMAL_WGSL }), entryPoint: 'primalDirect' } }) : null;
-    const was = this.hinge;
+    const was = { hinge: this.hinge, strainLimit: this.strainLimit };
+    const remakeParticles = this.particles && strainLimit !== this.strainLimit;
     this.hinge = hinge;
+    this.strainLimit = strainLimit;
     let pipes: NativeSensorSolve | null = null;
+    let particles: PrimalPass | null = null;
     try {
+      if (remakeParticles) {
+        const particleModule = (extra: string) => d.createShaderModule({ code: this.particleCode(this.sensorProof) + extra });
+        particles = {
+          pipeline: d.createComputePipeline({ label: 'primalParticles', layout: solveLayout, compute: { module: particleModule(''), entryPoint: 'primalParticles' } }),
+          argsSlot: IA_PCOLOR,
+          direct: this.directPrimal ? d.createComputePipeline({ label: 'primalParticlesDirect', layout: solveLayout, compute: { module: particleModule(DIRECT_PRIMAL_PARTICLES_WGSL), entryPoint: 'primalParticlesDirect' } }) : null,
+        };
+      }
       if (native) pipes = this.makeNativeSensorPipelines();
     } finally {
-      if (native && !pipes) this.hinge = was;
+      if ((native && !pipes) || (remakeParticles && !particles)) {
+        this.hinge = was.hinge;
+        this.strainLimit = was.strainLimit;
+      }
     }
     this.prePasses.find((p) => p.label === 'warmStartJoints')!.pipeline = warmStartJoints;
     this.prePasses.find((p) => p.label === 'warmStartBodies')!.pipeline = warmStartBodies;
     this.primalPasses[0] = { pipeline: primal, argsSlot: IA_COLOR, direct: primalDirect };
+    if (particles) this.primalPasses[1] = particles;
     this.dual = dual;
     this.updateVelocities = updateVelocities;
     this.primalSparse = primalSparse;

@@ -186,6 +186,12 @@ export const T_SPRING = 2;
  * - J_DIST_C0 (c0Lin.x): C(x-), for a hard row's stabilization
  * - J_RA xyz, J_RB xyz: the anchors (body-local, 0 on a particle); J_DIST_REST (rA.w): rest length
  * Every other word is 0. A finite stiffness ramps the penalty up to it with no λ (Eq. 16).
+ *
+ * Opt-in strain limit (STE-3653, D3-2, 2026-12-03; ./wgsl-strain-limit.ts, ../ref/forces.ts
+ * DistanceConstraint `limit`), lane y of the same record, all 0 without one:
+ * - J_DIST_LIMIT (rB.w): ε, the limit row holds |pA - pB| <= (1 + ε)·rest; 0: none
+ * - J_DIST_LIMIT_PENALTY (penLin.y), J_DIST_LIMIT_LAMBDA (lamLin.y, >= 0): the hard one-sided row's
+ *   (it has no stabilization, so no C(x-))
  */
 export const T_DISTANCE = 3;
 export const J_DIST_PENALTY = J_PEN_LIN;
@@ -193,6 +199,9 @@ export const J_DIST_STIFFNESS = J_PEN_LIN + 3;
 export const J_DIST_LAMBDA = J_LAM_LIN;
 export const J_DIST_C0 = J_C0_LIN;
 export const J_DIST_REST = J_RA + 3;
+export const J_DIST_LIMIT_PENALTY = J_PEN_LIN + 1;
+export const J_DIST_LIMIT_LAMBDA = J_LAM_LIN + 1;
+export const J_DIST_LIMIT = J_RB + 3;
 
 /**
  * A hinge (STE-3336; ../ref/hinge.ts Hinge): the Joint record, its stride and its linear lanes

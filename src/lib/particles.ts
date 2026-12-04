@@ -30,6 +30,16 @@ export interface DistanceOptions {
   stiffness: number | 'hard';
   /** The length held (m): one for all, or one per pair. Default: how far apart the ends are when added (as the World knows them). */
   rest?: number | ArrayLike<number>;
+  /**
+   * Opt-in strain limit ε (2026-12-03, STE-3653 D3-2, docs/CLOTH_DESIGN.md §1.2 E): a fraction of
+   * the rest length. Each pair also gets a hard, one-sided row that pulls its ends together only while
+   * they are more than (1 + ε)·rest apart (held by a multiplier, as 'hard' is), and adds nothing while
+   * they are not, so a soft cloth edge stays soft in its working range and stops stretching at the
+   * limit. Ends must be particles or world points (a rigid-body end throws). The World compiles the
+   * limit's shader variant at the first such call. Default 0: none (exactly as without the option).
+   * Measured on the M4 Max only (docs/FINDINGS.md, STE-3653 D3-2).
+   */
+  strainLimit?: number;
 }
 
 export interface AttachOptions {
@@ -184,6 +194,8 @@ export class DistanceConstraints {
   readonly stiffness: number | 'hard';
   /** Each pair's rest length (m). */
   readonly rest: Float32Array;
+  /** The strain limit ε (DistanceOptions.strainLimit; 0: none). */
+  readonly strainLimit: number;
   /** @internal Each pair's ends. */
   readonly ends: [PlacedEnd, PlacedEnd][];
   /** @internal Solver slots once placed (empty until the next step). */
@@ -192,12 +204,13 @@ export class DistanceConstraints {
   private on = true;
 
   /** @internal Made by World.addDistanceConstraints. */
-  constructor(world: World, ends: [PlacedEnd, PlacedEnd][], stiffness: number | 'hard', rest: Float32Array) {
+  constructor(world: World, ends: [PlacedEnd, PlacedEnd][], stiffness: number | 'hard', rest: Float32Array, strainLimit = 0) {
     this.world = world;
     this.ends = ends;
     this.count = ends.length;
     this.stiffness = stiffness;
     this.rest = rest;
+    this.strainLimit = strainLimit;
   }
 
   /** Still in the world (not removed, nor its particles or bodies). */

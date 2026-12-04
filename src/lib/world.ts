@@ -19,7 +19,7 @@ import { B_ANGVEL, B_POS, B_ROT, B_VEL, BODY_FLOATS, BODY_DISABLED, BODY_COLD } 
 import { COLOR_WG } from '../core/gpu-layout.ts';
 import { decodeHinge, decodeJoint, type HingeState, type JointState } from '../avbd3d/gpu/joints.ts';
 import { checkJointTuning } from '../avbd3d/gpu/wgsl-joint-tuning.ts';
-import { checkBreakBend, checkHingeLimits, checkHingeMotor, GpuSolver3D, gpuParams3D, unitRotation, type GpuCounters3D, type GpuStepOptions } from '../avbd3d/gpu/solver.ts';
+import { checkBreakBend, checkHingeLimits, checkHingeMotor, checkStrainLimit, GpuSolver3D, gpuParams3D, unitRotation, type GpuCounters3D, type GpuStepOptions } from '../avbd3d/gpu/solver.ts';
 import { Particle, Rigid } from '../avbd3d/ref/body.ts';
 import { Capsule } from '../avbd3d/ref/capsule.ts';
 import { Solver } from '../avbd3d/ref/solver.ts';
@@ -2280,7 +2280,8 @@ export class World {
    * each or flat), or between any ends: particles of any set, points on rigid bodies (body-local
    * `anchor`) and world points, at least one end of each a particle. A particle tied to a rigid
    * body like a rope is a distance constraint (or an attachment at the particle), never a ball
-   * joint with an offset on the particle: a particle has no rotation to carry an offset.
+   * joint with an offset on the particle: a particle has no rotation to carry an offset. Opt-in
+   * `strainLimit` (2026-12-03, STE-3653 D3-2): see DistanceOptions.strainLimit.
    */
   addDistanceConstraints(set: ParticleSet, pairs: ArrayLike<number> | readonly (readonly [number, number])[], options: DistanceOptions): DistanceConstraints;
   addDistanceConstraints(pairs: readonly (readonly [DistanceEnd, DistanceEnd])[], options: DistanceOptions): DistanceConstraints;
@@ -2310,12 +2311,15 @@ export class World {
     }
     if (!Array.isArray(pairs) || !pairs.length) throw new RangeError(`${what}: at least one pair`);
     const stiffness = constraintStiffness(options?.stiffness, what, false);
+    const strainLimit = options!.strainLimit ?? 0;
+    checkStrainLimit(strainLimit, what);
     const ends = pairs.map((pair, k): [PlacedEnd, PlacedEnd] => {
       if (!Array.isArray(pair) || pair.length !== 2) throw new TypeError(`${what}: pair ${k} has two ends`);
       const [a, b] = [this.distanceEnd(pair[0], what), this.distanceEnd(pair[1], what)];
       if (!('set' in a) && !('set' in b)) throw new Error(`${what}: pair ${k}: at least one end is a particle (bodies have joints and springs)`);
       if ('set' in a && 'set' in b && a.set === b.set && a.index === b.index) throw new Error(`${what}: pair ${k}: a particle to itself`);
       if ('body' in a && 'body' in b) throw new Error(`${what}: pair ${k}: at least one end is a particle`);
+      if (strainLimit > 0 && ('body' in a || 'body' in b)) throw new Error(`${what}: pair ${k}: a strainLimit needs particles or world points at both ends, not a rigid body`);
       return [a, b];
     });
     const rest = new Float32Array(ends.length);
@@ -2325,7 +2329,7 @@ export class World {
       if (!(r >= 0 && Number.isFinite(Math.fround(r)))) throw new RangeError(`${what}: rest is a finite length of at least 0 (one, or one per pair)`);
       rest[k] = r;
     }
-    const constraints = new DistanceConstraints(this, ends, stiffness, rest);
+    const constraints = new DistanceConstraints(this, ends, stiffness, rest, strainLimit);
     this.pendingDistances.push(constraints);
     return constraints;
   }
@@ -2778,7 +2782,7 @@ export class World {
           const [a, b] = 'point' in y ? [y, x] : [x, y];
           const index = (e: PlacedEnd) => ('point' in e ? -1 : 'body' in e ? e.body.index : slot(e.set, e.index));
           const anchor = (e: PlacedEnd) => ('point' in e ? e.point : 'body' in e ? e.anchor : [0, 0, 0]);
-          return { a: index(a), b: index(b), rA: anchor(a), rB: anchor(b), stiffness: stiffnessValue(d.stiffness), rest: d.rest[k] };
+          return { a: index(a), b: index(b), rA: anchor(a), rB: anchor(b), stiffness: stiffnessValue(d.stiffness), rest: d.rest[k], ...(d.strainLimit > 0 ? { limit: d.strainLimit } : {}) };
         });
         d.slots = this.solver.appendDistances(specs);
         this.distances.add(d);
