@@ -1,6 +1,6 @@
 @import './tokens.css';
 
-/* Page chrome shared by the demos (index.html, 2d.html): colour tokens, the full-window
+/* Page chrome shared by the demos (playground.html, 2d.html): colour tokens, the full-window
    canvas, frosted panels, and the title card (title-card.ts). */
 
 :root {

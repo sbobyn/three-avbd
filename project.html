@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>Project · three-avbd</title>
+    <meta name="description" content="What changed in three-avbd recently, what is in development and the technical work that comes next." />
+    <meta name="theme-color" content="#f6f3ec" />
+    <link rel="stylesheet" href="/src/gallery/gallery.css" />
+    <link rel="stylesheet" href="/src/site/site.css" />
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+    <nav class="site-nav" aria-label="Site">
+      <div class="wrap">
+        <a class="site-brand" href="/"><img src="/favicon.svg" width="24" height="24" alt="" />three-avbd</a>
+        <ul>
+          <li><a href="/examples/">Demo gallery</a></li>
+          <li><a href="/docs.html">Docs</a></li>
+          <li><a href="/project.html" aria-current="page">Project</a></li>
+          <li><a href="https://github.com/sbobyn/three-avbd">GitHub</a></li>
+        </ul>
+      </div>
+    </nav>
+
+    <main id="main" class="wrap site-main" tabindex="-1">
+      <header class="hero">
+        <h1>Project</h1>
+        <p class="lede">Recent changes on <code>main</code>, work in development and the technical work planned next.</p>
+        <p class="updated">Last updated: <span id="last-updated">see the repository</span>.</p>
+      </header>
+
+      <noscript><p>This page needs JavaScript. The same information is in the
+        <a href="https://github.com/sbobyn/three-avbd/commits/main">commit history</a> and
+        <a href="https://github.com/sbobyn/three-avbd/pulls?q=is%3Apr">pull requests</a> on GitHub.</p></noscript>
+
+      <div class="two-col">
+        <section aria-labelledby="dev-h">
+          <h2 id="dev-h">In development now</h2>
+          <p class="section-lede">Being designed or built; not on <code>main</code> yet unless the update log says so.</p>
+          <div id="in-development"></div>
+        </section>
+        <section aria-labelledby="next-h">
+          <h2 id="next-h">Upcoming</h2>
+          <p class="section-lede">Technical, architecture and optimisation work, in no fixed order and with no dates.</p>
+          <div id="upcoming"></div>
+        </section>
+      </div>
+
+      <section aria-labelledby="log-h">
+        <h2 id="log-h">Update log</h2>
+        <p class="section-lede">Merged pull requests on <code>main</code>, grouped, newest first. The full record is the
+          <a href="https://github.com/sbobyn/three-avbd/commits/main">commit history</a>.</p>
+        <div id="update-log"></div>
+      </section>
+    </main>
+
+    <footer class="site-foot">
+      <div class="wrap">
+        <ul>
+          <li><a href="/examples/">Demo gallery</a></li>
+          <li><a href="/docs.html">Docs</a></li>
+          <li><a href="/project.html">Project</a></li>
+          <li><a href="https://github.com/sbobyn/three-avbd">GitHub</a></li>
+          <li><a href="https://github.com/sbobyn/three-avbd/issues">Report a problem</a></li>
+        </ul>
+        <p>three-avbd is MIT licensed (<a href="/LICENSE">licence</a>, <a href="/THIRD_PARTY_NOTICES.md">notices</a>). AVBD by Chris Giles, Elie Diaz and Cem Yuksel (SIGGRAPH 2025).</p>
+      </div>
+    </footer>
+    <script type="module" src="/src/site/project.ts"></script>
+  </body>
+</html>

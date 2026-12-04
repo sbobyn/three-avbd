@@ -379,11 +379,11 @@ the stages the project went through are in [docs/PLAN.md](PLAN.md). The
 
 ```bash
 pnpm install
-pnpm dev    # http://127.0.0.1:5317 (3D), /2d.html, /bench.html, /bench3d.html, /results.html
+pnpm dev    # http://127.0.0.1:5317 (home), /playground.html (3D), /2d.html, /bench.html, /bench3d.html, /results.html
 pnpm check   # typecheck + CPU tests + GPU tests (headless Dawn) + production build
 ```
 
-URL parameters: `?scene=Pyramid`, `&backend=gpu` or `cpu`, `&paused`.
+3D playground URL parameters (`/playground.html`): `?scene=Pyramid`, `&backend=gpu` or `cpu`, `&paused`.
 
 Benchmarks and studies, headless through Dawn (the `webgpu` package):
 

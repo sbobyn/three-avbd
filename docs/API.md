@@ -629,6 +629,30 @@ flowchart LR
   Page -->|links only| Demos[Existing demo pages]
 ```
 
+### Public site pages — 2026-12-03, STE-3693
+
+Source: branch `ste-3693-public-site` from `main` 46a00a8. The site root is now a static home page;
+the 3D playground moved from `index.html` to `playground.html` (unchanged code, `src/app3d/main.ts`).
+Home (`/`), docs (`/docs.html`) and project (`/project.html`) share one navigation bar and footer
+with the gallery (`/examples/`), styled by [`src/site/site.css`](../src/site/site.css) over the
+gallery's `gallery.css` variables. The home page renders [`features.ts`](../src/site/features.ts)
+and the project page [`roadmap.ts`](../src/site/roadmap.ts): plain data, edited in one place.
+Neither page loads the solver, Three.js, Rapier or a GPU device. Docs link to the repository's
+Markdown on GitHub; nothing renders Markdown at build time. Old playground links keep working on
+the client: [`legacyPlaygroundUrl`](../src/site/legacy-redirect.ts) sends a root URL carrying a
+playground query parameter (`scene`, `backend`, `paused`, `shadows`, `ao`) on to
+`/playground.html` with the same query and hash. No server or Vercel configuration changed.
+[`tests/site.test.ts`](../tests/site.test.ts) checks the pages, the redirect and the data modules.
+
+```mermaid
+flowchart LR
+  Features[features.ts] --> Home[index.html]
+  Roadmap[roadmap.ts] --> Project[project.html]
+  Legacy["/?scene=... (old link)"] --> Home -->|legacyPlaygroundUrl| Playground[playground.html]
+  Nav[Shared nav and footer] --- Home & Docs[docs.html] & Project & Gallery[examples/index.html]
+  Docs -->|links| GitHub[Markdown on GitHub]
+```
+
 ### Demo UI consistency overlay — 2026-11-09, STE-3288
 
 Based on gallery head `da7c6197189ae69f1970b2381219e594ea50d801`, the shared

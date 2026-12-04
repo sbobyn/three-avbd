@@ -1,137 +1,122 @@
 <!doctype html>
 <html lang="en">
   <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <title>3D physics playground · three-avbd</title>
-    <meta
-      name="description"
-      content="Augmented Vertex Block Descent (SIGGRAPH 2025) running entirely on the GPU in your browser: brick walls, ragdolls on cloth, chain mail and ropes, up to hundreds of thousands of bodies."
-    />
-    <meta property="og:title" content="three-avbd · WebGPU" />
-    <meta property="og:description" content="Augmented Vertex Block Descent (SIGGRAPH 2025) running entirely on the GPU in your browser: brick walls, ragdolls on cloth, chain mail and ropes, up to hundreds of thousands of bodies." />
+    <title>WebGPU physics for Three.js · three-avbd</title>
+    <meta name="description" content="three-avbd is a GPU rigid-body physics library for Three.js, written in TypeScript and WebGPU using Augmented Vertex Block Descent. It requires WebGPU." />
+    <meta property="og:title" content="three-avbd" />
+    <meta property="og:description" content="GPU rigid-body physics for Three.js, written in TypeScript and WebGPU using Augmented Vertex Block Descent." />
     <meta property="og:type" content="website" />
     <meta name="theme-color" content="#f6f3ec" />
-    <link rel="stylesheet" href="/src/ui/page.css" />
-    <style>
-      #timing {
-        right: 16px;
-        bottom: 16px;
-        padding: 6px 12px;
-        font-variant-numeric: tabular-nums;
-        pointer-events: none;
-        text-align: right;
-      }
-      #timing b {
-        font-size: 20px;
-        font-weight: 600;
-      }
-      #timing span {
-        color: var(--muted);
-      }
-      #hud {
-        left: 16px;
-        bottom: 16px;
-        max-width: calc(100vw - 200px);
-        padding: 6px 10px;
-        font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
-        white-space: pre-wrap;
-        color: var(--muted);
-        pointer-events: none;
-      }
-      #hud:empty,
-      #timing:empty {
-        display: none;
-      }
-      #keys {
-        left: 50%;
-        bottom: 16px;
-        transform: translateX(-50%);
-        padding: 5px 12px;
-        font-size: 13px;
-        color: var(--muted);
-        white-space: nowrap;
-        pointer-events: none;
-      }
-      #keys kbd {
-        display: inline-block;
-        padding: 0 6px;
-        margin: 0 2px;
-        border: 1px solid var(--line);
-        border-bottom-width: 2px;
-        border-radius: 4px;
-        background: rgb(255 255 255 / 0.7);
-        color: var(--ink);
-        font: 600 12px/1.5 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-      }
-      #keys[hidden] {
-        display: none;
-      }
-      /* Too narrow to sit between the stats and the step time; the card has the same hint */
-      @media (max-width: 1100px) {
-        #keys {
-          display: none;
-        }
-      }
-      /* No keyboard to speak of: the dock's button fires */
-      @media (hover: none) {
-        #keys {
-          display: none;
-        }
-      }
-      /* Narrow screens: the controls take the top, the card sits at the bottom */
-      @media (max-width: 760px) {
-        #hud {
-          display: none;
-        }
-        #timing {
-          right: 12px;
-          bottom: 12px;
-        }
-        #keys {
-          display: none;
-        }
-      }
-    </style>
+    <link rel="stylesheet" href="/src/gallery/gallery.css" />
+    <link rel="stylesheet" href="/src/site/site.css" />
   </head>
   <body>
-    <canvas id="view"></canvas>
-    <div id="card" class="panel">
-      <div id="card-head">
-        <h1><img src="/favicon.svg" width="28" height="28" alt="" style="vertical-align:middle;margin-right:8px">three-avbd · WebGPU</h1>
-        <button id="card-toggle" type="button" title="Hide">–</button>
+    <a class="skip" href="#main">Skip to content</a>
+    <nav class="site-nav" aria-label="Site">
+      <div class="wrap">
+        <a class="site-brand" href="/" aria-current="page"><img src="/favicon.svg" width="24" height="24" alt="" />three-avbd</a>
+        <ul>
+          <li><a href="/examples/">Demo gallery</a></li>
+          <li><a href="/docs.html">Docs</a></li>
+          <li><a href="/project.html">Project</a></li>
+          <li><a href="https://github.com/sbobyn/three-avbd">GitHub</a></li>
+        </ul>
       </div>
-      <div class="body">
-        <p>
-          <em>Augmented Vertex Block Descent</em> (Giles, Diaz &amp; Yuksel, SIGGRAPH 2025), simulated entirely on
-          your GPU in the browser: collision, graph colouring and the solve.
-        </p>
-        <p id="hint" class="pointer-only">Drag blocks to pull them · <b>Space</b> fires a cannonball · drag elsewhere to orbit, scroll to zoom</p>
-        <p class="touch-only">Drag blocks to pull them · the ball button fires a cannonball · drag elsewhere to orbit, pinch to zoom</p>
-        <p id="no-webgpu" class="warning" hidden>
-          This browser doesn't support WebGPU, so only the small scenes run, on the CPU. For the GPU scenes use a recent
-          Chrome or Edge, or Safari 26 or later.
-        </p>
-        <div class="links">
-          <a href="https://doi.org/10.1145/3731195" target="_blank" rel="noopener">Paper</a>
-          <a href="results.html">Results vs the paper</a>
-          <a href="bench3d.html">Benchmark your GPU</a>
-          <a href="compare-side.html">Side by side with Rapier</a>
-          <a href="2d.html">2D demo</a>
-          <a href="examples/index.html">Demo gallery</a>
+    </nav>
+
+    <main id="main" class="wrap site-main" tabindex="-1">
+      <header class="hero">
+        <div class="brand">
+          <img src="/favicon.svg" width="56" height="56" alt="" />
+          <div>
+            <h1>three-avbd</h1>
+            <p class="lede">GPU rigid-body physics for Three.js, written in TypeScript and WebGPU using
+              <a href="https://doi.org/10.1145/3731195">Augmented Vertex Block Descent</a> (AVBD).</p>
+          </div>
         </div>
-        <p class="credits">
-          Scenes after the paper's figures. Reference solver ported from the authors'
-          <a href="https://github.com/savant117/avbd-demo3d" target="_blank" rel="noopener">avbd-demo3d</a> (MIT).
-          Rendering with three.js. <a href="THIRD_PARTY_NOTICES.md">Notices</a>
-        </p>
+        <div class="requires">
+          <p><strong>Requires WebGPU.</strong> Collision and the solve run in WebGPU compute shaders on a hardware
+            adapter. The library has no CPU or WebGL fallback: in a browser without WebGPU it does not run.</p>
+        </div>
+        <ul class="cta">
+          <li><a class="btn primary" href="/examples/">Open the demo gallery</a></li>
+          <li><a class="btn" href="/docs.html">Get started</a></li>
+          <li><a class="btn" href="/project.html">Project status</a></li>
+          <li><a class="btn" href="https://github.com/sbobyn/three-avbd">GitHub repository</a></li>
+        </ul>
+      </header>
+
+      <section aria-labelledby="try-h">
+        <h2 id="try-h">Try a demo</h2>
+        <p class="section-lede">Each opens in this browser. The <a href="/examples/">demo gallery</a> lists every scene, comparison and
+          example. Without WebGPU, the playground runs only its small scenes, on a CPU port of the authors’ reference solver; that port
+          is for study and is not part of the library.</p>
+        <ul class="demo-cards">
+          <li>
+            <a class="feature" href="/playground.html">
+              <figure class="thumb"><img src="/gallery/playground-3d.svg" width="320" height="180" alt="" /><figcaption class="thumb-label">Illustration</figcaption></figure>
+              <span class="why">Playground</span>
+              <span class="feature-title">3D physics playground</span>
+              <span class="demo-note">Drag blocks, press Space to fire a cannonball and switch scenes from the menu, including the paper’s large scenes.</span>
+            </a>
+          </li>
+          <li>
+            <a class="feature" href="/examples/flag-pole.html">
+              <figure class="thumb"><img src="/gallery/flag-pole.svg" width="320" height="180" alt="" /><figcaption class="thumb-label">Illustration</figcaption></figure>
+              <span class="why">Particles, experimental</span>
+              <span class="feature-title">Flag on a jointed pole</span>
+              <span class="demo-note">A particle flag attached to a sprung pole of rigid segments; throw balls at either and each moves the other.</span>
+            </a>
+          </li>
+        </ul>
+      </section>
+
+      <section id="features" aria-labelledby="features-h">
+        <h2 id="features-h">What it does</h2>
+        <p class="section-lede">What the source on <code>main</code> supports today.</p>
+        <div id="feature-groups" class="feature-groups">
+          <noscript><p>The feature list needs JavaScript. Read it in the <a href="https://github.com/sbobyn/three-avbd/blob/main/docs/API.md">API reference</a> instead.</p></noscript>
+        </div>
+      </section>
+
+      <section id="get" aria-labelledby="get-h">
+        <h2 id="get-h">Get it</h2>
+        <p>The source on <code>main</code> is version 0.4.0 and is not published. The npm registry’s latest is 0.3.0
+          (checked 3 December 2026). It lacks the <code>sdf</code>, <code>queries</code> and <code>pool</code> entry points and
+          later additions such as sensors, gravity scale, damping and particles. To run the demos from source:</p>
+        <pre class="code"><code>git clone https://github.com/sbobyn/three-avbd.git
+cd three-avbd
+pnpm install --frozen-lockfile
+pnpm dev</code></pre>
+        <p>To use the current source in your own project, build a local package: follow the
+          <a href="https://github.com/sbobyn/three-avbd/blob/main/docs/SETUP.md#fresh-threejs-consumer">fresh Three.js consumer recipe</a>.
+          More in the <a href="/docs.html">docs</a>.</p>
+      </section>
+
+      <section aria-labelledby="credits-h">
+        <h2 id="credits-h">Credits</h2>
+        <p>AVBD is by Chris Giles, Elie Diaz and Cem Yuksel: <a href="https://doi.org/10.1145/3731195"><cite>Augmented Vertex Block Descent</cite></a>,
+          ACM Transactions on Graphics 44(4) (SIGGRAPH 2025). It extends Vertex Block Descent by Anka He Chen, Ziheng Liu, Yin Yang and
+          Cem Yuksel: <a href="https://doi.org/10.1145/3658179"><cite>Vertex Block Descent</cite></a> (SIGGRAPH 2024).
+          The reference solvers derive from the AVBD authors’ MIT-licensed demos; see the <a href="/THIRD_PARTY_NOTICES.md">third-party notices</a>.</p>
+      </section>
+    </main>
+
+    <footer class="site-foot">
+      <div class="wrap">
+        <ul>
+          <li><a href="/examples/">Demo gallery</a></li>
+          <li><a href="/docs.html">Docs</a></li>
+          <li><a href="/project.html">Project</a></li>
+          <li><a href="https://github.com/sbobyn/three-avbd">GitHub</a></li>
+          <li><a href="https://github.com/sbobyn/three-avbd/issues">Report a problem</a></li>
+        </ul>
+        <p>three-avbd is MIT licensed (<a href="/LICENSE">licence</a>, <a href="/THIRD_PARTY_NOTICES.md">notices</a>). AVBD by Chris Giles, Elie Diaz and Cem Yuksel (SIGGRAPH 2025).</p>
       </div>
-    </div>
-    <div id="timing" class="panel"></div>
-    <div id="hud" class="panel"></div>
-    <div id="notice" class="panel notice" role="status" hidden></div>
-    <div id="keys" class="panel"><kbd>Space</kbd> fire a cannonball &nbsp;·&nbsp; drag a block to pull it</div>
-    <script type="module" src="/src/app3d/main.ts"></script>
+    </footer>
+    <script type="module" src="/src/site/home.ts"></script>
   </body>
 </html>

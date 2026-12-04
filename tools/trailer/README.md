@@ -12,9 +12,9 @@ Needs Chrome with WebGPU, Node, Python 3 and ffmpeg (`brew install ffmpeg`).
 Close other heavy apps and plug in: the captions quote the measured step time, and a busy or
 battery-powered machine records slow motion.
 
-1. In the repo: `pnpm install`, then `pnpm dev` (the demo on http://127.0.0.1:5317).
+1. In the repo: `pnpm install`, then `pnpm dev` (the demo on http://127.0.0.1:5317/playground.html).
 2. In a second terminal: `node tools/trailer/serve.mjs`.
-3. Open http://127.0.0.1:5317 in Chrome. Open DevTools, turn on the device toolbar
+3. Open http://127.0.0.1:5317/playground.html in Chrome. Open DevTools, turn on the device toolbar
    (⌘⇧M), choose *Responsive*, and set **1920 × 1080** with DPR **1**. Reload.
 4. In the DevTools console:
 

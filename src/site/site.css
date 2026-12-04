@@ -1,0 +1,89 @@
+/* The public site pages (index.html, docs.html, project.html) and the navigation and footer they share with the
+   demo gallery (examples/index.html). Colours, type and components come from src/gallery/gallery.css, which every
+   one of those pages loads first (it maps src/ui/tokens.css and switches with prefers-color-scheme); this file only
+   adds the shared chrome and the site pages' own layout, through the gallery's variables. */
+
+/* Shared navigation */
+.site-nav { border-bottom: 1px solid var(--line); background: var(--surface); }
+.site-nav .wrap { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 20px; padding-top: 10px; padding-bottom: 10px; }
+.site-brand { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; color: var(--ink); text-decoration: none; margin-right: auto; }
+.site-nav ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 2px 4px; }
+.site-nav ul a { display: inline-block; padding: 6px 10px; border-radius: 8px; color: var(--ink); text-decoration: none; font-size: 15px; }
+.site-nav ul a:hover { background: var(--sunk); }
+.site-nav ul a[aria-current='page'] { background: var(--accent-soft); color: var(--ink); font-weight: 600; }
+
+/* Shared footer */
+.site-foot { margin-top: 48px; border-top: 1px solid var(--line); background: var(--surface); color: var(--muted); font-size: 14px; }
+.site-foot .wrap { padding-top: 20px; padding-bottom: 28px; display: grid; gap: 8px; }
+.site-foot p { margin: 0; max-width: 90ch; }
+.site-foot ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 16px; }
+
+/* Site page body */
+.site-main { padding-top: 8px; }
+.site-main section { margin: 36px 0; scroll-margin-top: 16px; }
+.site-main h2 { font-size: 22px; margin: 0 0 6px; }
+.site-main h3 { font-size: 17px; margin: 0 0 4px; }
+.site-main p { max-width: 72ch; }
+.section-lede { margin: 0 0 14px; color: var(--muted); }
+pre.code { margin: 10px 0; padding: 12px 14px; border-radius: 10px; background: var(--sunk); overflow-x: auto;
+  font: 13px/1.6 var(--avbd-font-mono); }
+.site-main code { font-family: var(--avbd-font-mono); font-size: 0.92em; }
+
+/* Home: hero */
+.hero { padding: 28px 0 4px; }
+.hero h1 { margin: 0; font-size: 34px; line-height: 1.15; letter-spacing: -0.015em; }
+.hero .lede { font-size: 18px; color: var(--ink); max-width: 60ch; margin-top: 10px; }
+.requires { margin: 18px 0 0; padding: 12px 16px; border-radius: var(--radius); border: 1px solid var(--accent); background: var(--accent-soft); max-width: 72ch; }
+.requires p { margin: 0; }
+.cta { display: flex; flex-wrap: wrap; gap: 10px; margin: 20px 0 0; padding: 0; list-style: none; }
+
+/* Home: demo cards (the gallery's .feature tile, two across) */
+.demo-cards { list-style: none; margin: 0; padding: 0; display: grid; gap: 16px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.demo-cards .feature-title { padding-bottom: 4px; }
+.demo-cards .demo-note { padding: 0 12px 12px; color: var(--muted); font-size: 14px; }
+
+/* Home: feature groups */
+.feature-groups { display: grid; gap: 16px; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: start; }
+.feature-group { margin: 0 !important; padding: 14px 16px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
+.feature-group > p { margin: 0 0 10px; font-size: 14px; }
+.feature-group.status-available h3::before, .feature-group.status-experimental h3::before, .feature-group.status-unsupported h3::before {
+  content: ''; display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 8px; vertical-align: 1px; }
+.feature-group.status-available h3::before { background: var(--b-play); }
+.feature-group.status-experimental h3::before { background: var(--b-exp); }
+.feature-group.status-unsupported h3::before { background: var(--line-strong); }
+.feature-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; font-size: 14px; }
+.feature-list strong { display: block; font-size: 15px; }
+.feature-list .more { margin-left: 6px; font-size: 13px; }
+
+/* Docs */
+.doc-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
+.doc-list li { padding: 12px 14px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
+.doc-list a { font-weight: 600; }
+.doc-list p { margin: 4px 0 0; font-size: 14px; color: var(--muted); }
+.steps { margin: 0; padding-left: 22px; display: grid; gap: 14px; max-width: 76ch; }
+.steps p { margin: 4px 0 0; }
+
+/* Project */
+.updated { color: var(--muted); }
+.roadmap { margin: 0; padding-left: 20px; display: grid; gap: 8px; max-width: 76ch; }
+.roadmap strong::after { content: ':'; }
+.log { list-style: none; margin: 0; padding: 0; display: grid; gap: 0; max-width: 84ch; }
+.log > li { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 4px 20px; padding: 14px 0; border-top: 1px solid var(--line); }
+.log time { color: var(--muted); font-variant-numeric: tabular-nums; padding-top: 1px; }
+.log p { margin: 4px 0 0; }
+.log .prs { font-size: 13px; color: var(--muted); }
+.two-col { display: grid; gap: 24px 32px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.two-col section { margin: 0; }
+
+@media (max-width: 900px) {
+  .feature-groups { grid-template-columns: 1fr; }
+  .two-col { grid-template-columns: 1fr; }
+}
+@media (max-width: 620px) {
+  .demo-cards { grid-template-columns: 1fr; }
+  .hero h1 { font-size: 28px; }
+  .hero .lede { font-size: 16px; }
+  .log > li { grid-template-columns: 1fr; }
+  .site-brand { margin-right: 0; width: 100%; }
+  .site-nav ul a { padding: 6px 8px; }
+}
