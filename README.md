@@ -10,7 +10,7 @@ breakable structures; experimental non-convex SDF collisions are also available.
 ![Basic example: box pyramid, falling spheres, convex rocks and a suspended chain, captured locally November 7](docs/media/basic-20261107.png)
 
 [Repository](https://github.com/sbobyn/three-avbd) ·
-[Hosted showcase](https://three-avbd.vercel.app) ·
+[Website and demos](https://three-avbd.vercel.app) ·
 [Media provenance](docs/MEDIA.md)
 
 ## Status and requirements
@@ -49,7 +49,8 @@ see [candidate identity](docs/REVIEW_20261106.md).
 
 Open **http://127.0.0.1:5317/examples/** for the searchable demo gallery: grouped scenes,
 Rapier comparisons, source links and runtime requirements. Open **/sdf.html** for the paused
-SDF playground. The root URL is the large-scene showcase. If 5317 is occupied, use a free port
+SDF playground. The root URL is the project home page; the 3D playground with the large scenes is
+**/playground.html** (old root links carrying `?scene=` and the other playground parameters go there). If 5317 is occupied, use a free port
 with `pnpm dev --port 5318` and follow Vite's printed URL. Ctrl-C stops your own server.
 Serve through localhost/HTTPS, not `file://`.
 

@@ -1,4 +1,4 @@
-// The demos' title card (#card in index.html and 2d.html; styles in page.css): collapsible
+// The demos' title card (#card in playground.html and 2d.html; styles in page.css): collapsible
 // by clicking anywhere on its title bar, collapsed state remembered per viewer, and collapsed
 // from the start on narrow screens.
 

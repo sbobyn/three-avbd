@@ -74,7 +74,7 @@ buttons, a command, or the scene chips, an optional *Limits* disclosure, and Ope
 ## Coverage and links
 
 - Every scene in the 3D and 2D viewer menus links directly with the existing `?scene=` parameter
-  (`/` and `/2d.html`). The menus' unlisted sandboxes (`Ground`, `Empty`) are intentionally omitted.
+  (`/playground.html`, at `/` until STE-3693, and `/2d.html`). The menus' unlisted sandboxes (`Ground`, `Empty`) are intentionally omitted.
 - Every comparison case is reachable from the side-by-side card: 27 case chips each select their exact input
   with `compare-side.html?scene=`, and search matches every case id (e.g. `impact-1000`).
 - Pages without a scene parameter (`sdf.html` presets, `sdf-released.html` scenes, `compare.html` cases)

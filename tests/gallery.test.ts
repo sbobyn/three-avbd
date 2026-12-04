@@ -35,7 +35,7 @@ const options = (page: string, id: string) => {
 };
 
 test('every scene the 3D and 2D viewers list in their menus has a direct gallery link', () => {
-  for (const [dim, page, all] of [['3d', 'index.html', allScenes3D], ['2d', '2d.html', allScenes2D]] as const) {
+  for (const [dim, page, all] of [['3d', 'playground.html', allScenes3D], ['2d', '2d.html', allScenes2D]] as const) {
     const listed = sceneMenu(dim, all.map(s => s.name), []).own.flatMap(g => g.items.map(i => i.value));
     assert.ok(listed.length > 20, `${dim} menu unexpectedly small`);
     const linked = itemsLinkingTo(page);
@@ -56,8 +56,11 @@ test('every comparison case, released SDF scene and SDF playground preset is fin
   assert.deepEqual(byId('sdf-playground').items!.map(i => i.label), options('sdf.html', 'preset'));
 });
 
-test('every built page is reachable, and the internal frame helper sits under its comparison', () => {
-  const linked = new Set(allLinks.map(l => l.page === '' ? 'index.html' : l.page));
+test('every built page is reachable from the gallery (cards or site navigation), and the internal frame helper sits under its comparison', () => {
+  // The site pages (home, docs, project) are reached through the shared navigation in the gallery page itself
+  const navigation = [...read('examples/index.html').matchAll(/<a\b[^>]*?\shref="([^"]*)"/g)].map(m => m[1]).filter(h => !/^([a-z]+:|#)/.test(h))
+    .map(h => new URL(h, 'http://x/examples/index.html').pathname.slice(1)).map(p => p === '' || p.endsWith('/') ? `${p}index.html` : p);
+  const linked = new Set([...allLinks.map(l => l.page === '' ? 'index.html' : l.page), ...navigation]);
   assert.deepEqual(PAGES.filter(p => p !== 'examples/index.html' && !linked.has(p)), []);
   const frame = ENTRIES.filter(e => internalLinks(e).some(l => l.page === 'compare-frame.html'));
   assert.deepEqual(frame.map(e => e.id), ['side-by-side']);
@@ -66,7 +69,7 @@ test('every built page is reachable, and the internal frame helper sits under it
 
 test('internal links resolve to built pages and only select scenes those pages accept', () => {
   const valid: Record<string, Set<string>> = {
-    'index.html': new Set(allScenes3D.map(s => s.name)), '2d.html': new Set(allScenes2D.map(s => s.name)), 'compare-side.html': new Set<string>(CASES),
+    'playground.html': new Set(allScenes3D.map(s => s.name)), '2d.html': new Set(allScenes2D.map(s => s.name)), 'compare-side.html': new Set<string>(CASES),
   };
   for (const l of allLinks) {
     assert.ok(PAGES.includes(l.page), `${l.href} is not a built page`);
@@ -173,7 +176,7 @@ test('deployed-link check rejects repository-only targets and accepts built page
 });
 
 test('no built page links to a file the deployed site does not serve', () => {
-  assert.equal(PAGES.length, 24);
+  assert.equal(PAGES.length, 27);
   assert.deepEqual(PAGES.flatMap(page => deployedLinkProblems(page, read(page))), []);
 });
 

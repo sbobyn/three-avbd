@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>Docs · three-avbd</title>
+    <meta name="description" content="Get started with three-avbd: run the demos from source, build a first scene in a fresh Three.js project, and find the reference documents." />
+    <meta name="theme-color" content="#f6f3ec" />
+    <link rel="stylesheet" href="/src/gallery/gallery.css" />
+    <link rel="stylesheet" href="/src/site/site.css" />
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+    <nav class="site-nav" aria-label="Site">
+      <div class="wrap">
+        <a class="site-brand" href="/"><img src="/favicon.svg" width="24" height="24" alt="" />three-avbd</a>
+        <ul>
+          <li><a href="/examples/">Demo gallery</a></li>
+          <li><a href="/docs.html" aria-current="page">Docs</a></li>
+          <li><a href="/project.html">Project</a></li>
+          <li><a href="https://github.com/sbobyn/three-avbd">GitHub</a></li>
+        </ul>
+      </div>
+    </nav>
+
+    <main id="main" class="wrap site-main" tabindex="-1">
+      <header class="hero">
+        <h1>Docs</h1>
+        <p class="lede">A short path from a first demo to your own scene, then the reference documents. The documents live in the
+          repository and open on GitHub.</p>
+      </header>
+
+      <section aria-labelledby="start-h">
+        <h2 id="start-h">Getting started</h2>
+        <ol class="steps">
+          <li>
+            <strong>Check your browser.</strong>
+            <p>You need a browser with a hardware WebGPU adapter, such as a recent Chrome or Edge, or Safari 26 or later. Open
+              <a href="/examples/basic.html">Basic world</a>: a box pyramid, falling spheres, convex rocks and a breakable chain should
+              appear. If the page reports that WebGPU is missing, the library cannot run in that browser.</p>
+          </li>
+          <li>
+            <strong>Run the demos from source.</strong>
+            <p>Use Node 22.18 or later and pnpm 10.18.0. The source on <code>main</code> is version 0.4.0 and is not on npm (the
+              registry has 0.3.0).</p>
+            <pre class="code"><code>git clone https://github.com/sbobyn/three-avbd.git
+cd three-avbd
+pnpm install --frozen-lockfile
+pnpm dev</code></pre>
+            <p>Then open <code>http://127.0.0.1:5317/examples/</code> for the demo gallery. If port 5317 is taken, run
+              <code>pnpm dev --port 5318</code> and follow the URL Vite prints. Serve through localhost, not <code>file://</code>.
+              No account, API key or environment file is needed.</p>
+          </li>
+          <li>
+            <strong>Try the first session, about 20 minutes.</strong>
+            <p>In the gallery, try the basic bodies, materials and joints, then the body lifecycle and body pool examples. Open the
+              SDF playground, press Play, drag a body and drop a shape.</p>
+          </li>
+          <li>
+            <strong>Build your own scene.</strong>
+            <p>Follow the <a href="https://github.com/sbobyn/three-avbd/blob/main/docs/SETUP.md#fresh-threejs-consumer">fresh Three.js
+              consumer recipe</a>. It installs a locally built package in a new project with a complete scene: a crate and a sphere fall
+              onto the ground, and <em>Kick the crate</em> applies an upward impulse. Then change sizes, density and friction.</p>
+          </li>
+          <li>
+            <strong>Report what you find.</strong>
+            <p>Record the commit you ran (<code>git rev-parse HEAD</code>), your device and browser, the example and settings, and what
+              you expected and saw, then <a href="https://github.com/sbobyn/three-avbd/issues">open an issue</a>.</p>
+          </li>
+        </ol>
+      </section>
+
+      <section aria-labelledby="ref-h">
+        <h2 id="ref-h">Reference</h2>
+        <p class="section-lede">Markdown in the repository, opened on GitHub.</p>
+        <ul class="doc-list">
+          <li><a href="https://github.com/sbobyn/three-avbd#readme">README</a><p>What the project is, requirements, status and how to run the demos.</p></li>
+          <li><a href="https://github.com/sbobyn/three-avbd/blob/main/docs/USER_GUIDE.md">User guide</a><p>Units, fixed stepping, bodies, materials, forces, joints, readback, sensors and troubleshooting.</p></li>
+          <li><a href="https://github.com/sbobyn/three-avbd/blob/main/docs/SETUP.md">Setup and updates</a><p>A fresh project, local packaging, keeping and reopening your work, and deliberate updates.</p></li>
+          <li><a href="https://github.com/sbobyn/three-avbd/blob/main/docs/API.md">API and architecture</a><p>The package entry points, every World, Body and Joint call, and the source map.</p></li>
+          <li><a href="https://github.com/sbobyn/three-avbd/blob/main/docs/BODY_LIFECYCLE.md">Body lifecycle and pools</a><p>Enable, disable, reset and remove bodies; fixed storage and <code>three-avbd/pool</code>.</p></li>
+          <li><a href="https://github.com/sbobyn/three-avbd/blob/main/docs/QUERIES.md">Static queries</a><p>CPU rays, overlaps and sweeps against static triangle meshes (<code>three-avbd/queries</code>).</p></li>
+          <li><a href="https://github.com/sbobyn/three-avbd/blob/main/docs/SDF_WORLD.md">SDF collisions</a><p>Experimental nonconvex collisions in a World, with their limits.</p></li>
+          <li><a href="https://github.com/sbobyn/three-avbd/blob/main/docs/SDF_BAKING.md">SDF baking</a><p>Making fields, seeds, mass and inertia from meshes and analytic shapes (<code>three-avbd/sdf</code>).</p></li>
+          <li><a href="https://github.com/sbobyn/three-avbd/blob/main/docs/RELEASE_0.4.md">0.4 release notes</a><p>What changed since 0.3.0 and how to migrate.</p></li>
+          <li><a href="https://github.com/sbobyn/three-avbd/blob/main/docs/COMPARISON.md">three-avbd and Rapier</a><p>How the two differ, for choosing between them.</p></li>
+          <li><a href="https://github.com/sbobyn/three-avbd/blob/main/docs/FINDINGS.md">Measured findings</a><p>The measurements behind solver decisions, newest first, each with how it was measured.</p></li>
+          <li><a href="/THIRD_PARTY_NOTICES.md">Third-party notices</a><p>The licences of the code and papers this project builds on.</p></li>
+        </ul>
+      </section>
+    </main>
+
+    <footer class="site-foot">
+      <div class="wrap">
+        <ul>
+          <li><a href="/examples/">Demo gallery</a></li>
+          <li><a href="/docs.html">Docs</a></li>
+          <li><a href="/project.html">Project</a></li>
+          <li><a href="https://github.com/sbobyn/three-avbd">GitHub</a></li>
+          <li><a href="https://github.com/sbobyn/three-avbd/issues">Report a problem</a></li>
+        </ul>
+        <p>three-avbd is MIT licensed (<a href="/LICENSE">licence</a>, <a href="/THIRD_PARTY_NOTICES.md">notices</a>). AVBD by Chris Giles, Elie Diaz and Cem Yuksel (SIGGRAPH 2025).</p>
+      </div>
+    </footer>
+  </body>
+</html>

@@ -22,7 +22,10 @@ export default defineConfig({
     outDir: 'dist',
     rollupOptions: {
       input: {
-        main: 'index.html',
+        home: 'index.html',
+        playground: 'playground.html',
+        docs: 'docs.html',
+        project: 'project.html',
         sdf: 'sdf.html',
         sdfGears: 'sdf-gears.html',
         sdfReleased: 'sdf-released.html',

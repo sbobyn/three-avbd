@@ -5,7 +5,7 @@
 // src/sdf-released/scenes.ts) and the Vite page inputs, so a new scene without an entry fails.
 //
 // Links are relative to /examples/index.html. Only query parameters the pages actually read are
-// used: `?scene=` on the 3D (/) and 2D (/2d.html) viewers and on compare-side.html. Pages without
+// used: `?scene=` on the 3D (/playground.html) and 2D (/2d.html) viewers and on compare-side.html. Pages without
 // a deep link (sdf.html, sdf-released.html, compare.html) list their contents with a `pick` hint.
 
 export type GroupId = 'contacts' | 'joints' | 'large' | 'sdf' | 'rapier' | 'library' | 'research';
@@ -82,7 +82,7 @@ export const REQUIREMENT_LABELS: Record<Requirement, string> = {
   webgpu: 'WebGPU', 'webgpu-or-cpu': 'Small scenes: CPU physics available', node: 'Node, no GPU', 'node-gpu': 'Node + headless WebGPU', none: 'No GPU needed',
 };
 
-const scene3D = (name: string): Item => ({ label: name, href: `../index.html?scene=${encodeURIComponent(name)}` });
+const scene3D = (name: string): Item => ({ label: name, href: `../playground.html?scene=${encodeURIComponent(name)}` });
 const scene2D = (name: string): Item => ({ label: name, href: `../2d.html?scene=${encodeURIComponent(name)}` });
 /** A comparison case: the searchable case ID selects exactly the linked input. */
 const side = (label: string, scene: string): Item => {
@@ -103,13 +103,13 @@ export const ENTRIES: Entry[] = [
   {
     id: 'playground-3d', title: '3D physics playground', group: 'contacts', kind: 'playable', engines: ['avbd'], requires: 'webgpu-or-cpu', dimension: '3D',
     description: 'Drag blocks, press Space to fire a cannonball and switch scenes from the menu. A one-time GPU speed check picks the opening scene: a 28,000-brick ring, a 2,000-body wall or a Pyramid.',
-    href: '../index.html', source: 'src/app3d/main.ts', thumb: 'playground-3d.svg', thumbKind: 'illustration',
+    href: '../playground.html', source: 'src/app3d/main.ts', thumb: 'playground-3d.svg', thumbKind: 'illustration',
     thumbAlt: 'Coloured blocks stacked in a pyramid with a cannonball flying towards it',
   },
   {
     id: 'contacts-3d', title: 'Stacks and friction in 3D', group: 'contacts', kind: 'playable', engines: ['avbd'], requires: 'webgpu-or-cpu', dimension: '3D',
     description: 'Put a heavy block on a light one in Stack Ratio, or watch boxes hold and slide on Static and Dynamic Friction slopes.',
-    href: '../index.html?scene=Pyramid', source: 'src/avbd3d/ref/scenes.ts', thumb: 'contacts-3d.svg', thumbKind: 'illustration',
+    href: '../playground.html?scene=Pyramid', source: 'src/avbd3d/ref/scenes.ts', thumb: 'contacts-3d.svg', thumbKind: 'illustration',
     thumbAlt: 'A tall stack with a large block resting on a small one, beside boxes on a slope',
     items: ['Pyramid', 'Stack', 'Stack Ratio', 'Dynamic Friction', 'Static Friction'].map(scene3D),
   },
@@ -124,7 +124,7 @@ export const ENTRIES: Entry[] = [
   {
     id: 'joints-3d', title: 'Ropes, bridges and breakable joints', group: 'joints', kind: 'playable', engines: ['avbd'], requires: 'webgpu-or-cpu', dimension: '3D',
     description: 'Hang a heavy block on a rope, load a bridge, snap a Breakable chain or bend the Plastic Beam until it stays bent.',
-    href: '../index.html?scene=Bridge', source: 'src/avbd3d/ref/scenes.ts', thumb: 'joints-3d.svg', thumbKind: 'illustration',
+    href: '../playground.html?scene=Bridge', source: 'src/avbd3d/ref/scenes.ts', thumb: 'joints-3d.svg', thumbKind: 'illustration',
     thumbAlt: 'A plank bridge sagging between two posts, with a broken chain hanging beside it',
     items: ['Rope', 'Heavy Rope', 'Bridge', 'Breakable', 'Plastic Beam', 'Spring', 'Spring Ratio', 'Soft Body'].map(scene3D),
     limits: 'Soft Body is a grid of rigid boxes held by soft joints, not a continuum or finite-element soft body. The scene names follow the AVBD demos.',
@@ -140,7 +140,7 @@ export const ENTRIES: Entry[] = [
   {
     id: 'paper-3d', title: "The paper's large scenes", group: 'large', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
     description: 'Topple a 28,000-brick ring, smash a wall with the cannonball, or drop ragdolls on a sheet of linked plates. Scenes after the AVBD paper figures, on your GPU.',
-    href: '../index.html?scene=Brick%20Ring%20(28k)', source: 'src/avbd3d/bench-scenes.ts', thumb: 'paper-3d.svg', thumbKind: 'illustration',
+    href: '../playground.html?scene=Brick%20Ring%20(28k)', source: 'src/avbd3d/bench-scenes.ts', thumb: 'paper-3d.svg', thumbKind: 'illustration',
     thumbAlt: 'A circular ring of bricks, partly toppled, seen from above at an angle',
     items: ['Brick Ring (28k)', 'Brick Ring (110k)', 'Brick Walls (27k)', 'Wall Smash (2k)', 'Breakable Wall (600)', 'Chain Mail (1.6k)', 'Ragdolls on Cloth (24k)', 'Flag in the Wind (1.5k)', 'Heavy Pendulum'].map(scene3D),
     limits: 'Scene layouts follow the paper; its reported timings are not a claim about your device. See Results vs the paper. The "cloth" in Ragdolls on Cloth and Flag in the Wind is a grid of thin rigid plates on ball joints, not a cloth simulation.',
@@ -148,14 +148,14 @@ export const ENTRIES: Entry[] = [
   {
     id: 'paintings-3d', title: 'Paintings made of blocks', group: 'large', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
     description: 'Knock down Starry Night built from 20,000 coloured blocks, or the 50,000-block Mona Lisa Tower.',
-    href: '../index.html?scene=Starry%20Night%20(20k)', source: 'src/avbd3d/painting.ts', thumb: 'paintings-3d.svg', thumbKind: 'illustration',
+    href: '../playground.html?scene=Starry%20Night%20(20k)', source: 'src/avbd3d/painting.ts', thumb: 'paintings-3d.svg', thumbKind: 'illustration',
     thumbAlt: 'A wall of small coloured tiles forming swirling sky, with a tall tiled tower beside it',
     items: ['Starry Night (20k)', 'Mona Lisa Tower (50k)'].map(scene3D),
   },
   {
     id: 'scale-3d', title: 'Scale tests in 3D', group: 'large', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
     description: 'Push the body count: pile 32,000 boxes or stand 100,000 in columns, and read the step time in the timing panel.',
-    href: '../index.html?scene=Box%20Pile%20(4k)', source: 'src/avbd3d/bench-scenes.ts', thumb: 'scale-3d.svg', thumbKind: 'illustration',
+    href: '../playground.html?scene=Box%20Pile%20(4k)', source: 'src/avbd3d/bench-scenes.ts', thumb: 'scale-3d.svg', thumbKind: 'illustration',
     thumbAlt: 'A dense heap of many small boxes beside tall thin columns',
     items: ['Jointed Drop (34k)', 'Box Pile (4k)', 'Box Pile (32k)', 'Box Columns (100k)'].map(scene3D),
   },
@@ -173,9 +173,9 @@ export const ENTRIES: Entry[] = [
   {
     id: 'custom', title: 'Build your own scene', group: 'large', kind: 'playable', engines: ['avbd'], requires: 'webgpu-or-cpu',
     description: 'Pick a scene type and body count from the Custom panel and find where your device stops keeping up.',
-    href: '../index.html?scene=Custom', source: 'src/avbd3d/custom.ts', thumb: 'custom.svg', thumbKind: 'illustration',
+    href: '../playground.html?scene=Custom', source: 'src/avbd3d/custom.ts', thumb: 'custom.svg', thumbKind: 'illustration',
     thumbAlt: 'A slider controlling how many blocks fill a scene',
-    items: [{ label: '3D Custom (WebGPU)', href: '../index.html?scene=Custom' }, { label: '2D Custom', href: '../2d.html?scene=Custom' }],
+    items: [{ label: '3D Custom (WebGPU)', href: '../playground.html?scene=Custom' }, { label: '2D Custom', href: '../2d.html?scene=Custom' }],
     limits: `The 2D Custom scene runs on the 2D solver. ${TWO_D_LIMITS}`,
   },
   {

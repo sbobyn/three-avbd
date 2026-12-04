@@ -1,4 +1,4 @@
-// The scene menu shared by the 3D (index.html) and 2D (2d.html) demos: each demo's scenes
+// The scene menu shared by the 3D (playground.html) and 2D (2d.html) demos: each demo's scenes
 // grouped by kind, plus the other demo's (choosing one opens that demo). Shown by controls.ts.
 // The demos pass the scene names in; this module imports no solver code.
 
@@ -67,7 +67,7 @@ const KINDS: Record<Dimension, Record<string, string[]>> = {
 /** Scenes kept for the tests and URLs but not listed (the demos' empty sandboxes). */
 const UNLISTED = new Set(['Ground', 'Empty']);
 
-const PAGES: Record<Dimension, string> = { '3d': '/', '2d': '/2d.html' };
+const PAGES: Record<Dimension, string> = { '3d': '/playground.html', '2d': '/2d.html' };
 const TITLES: Record<Dimension, string> = { '3d': '3D', '2d': '2D' };
 
 /** One demo's scenes among `names`, grouped and ordered by kind. */
