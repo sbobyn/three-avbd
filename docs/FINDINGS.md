@@ -59,6 +59,371 @@ ms/step, of the fully awake step, host ms (`step()`), GPU ms:
   (§4.9's compaction, deferred) are the next 0.26 ms.
 - **The showcase sleeps at the same steps** (page settings, the new default, 3 runs each): 1,000 bodies
   at 1,090 and 10,000 at 3,210, as before.
+## 2026-12-04 — The aero flag's strain, read every step: 3.83% on release at 20 iterations, 1.39% in the gusts; the excess is iteration-limited, not a defect (STE-3653, D3-5 follow-up)
+
+Source: branch `ste-3653-flag-strain` from `main` at `ec132e5` (World default positions, compensated for aero
+Worlds). Measured with `scripts/flag-strain.ts` (record: `docs/measurements/flag-strain-2026-12-04.json`, with every
+step's value) and `tests-gpu/aero.gpu.test.ts`. M4 Max, Node, Dawn (`apple · metal-3`). Nothing here is for the M1
+or the GTX 1080. The entry below found the test's 3% bound met by when it sampled (every 15th frame); this one reads
+the largest edge strain after every step (two a frame at 120 Hz) and splits it into the release (steps 1 to 120:
+the flag starts flat and still in the wind) and the gusts (steps 121 to 1200).
+
+| Case (10 s, dt 1/120) | Release peak (step) | Steps over 3% | Gusts peak | Gusts after 1.5 s | The old 15th-frame sample |
+|---|---|---|---|---|---|
+| Flag, 20 iterations, limit 2% (the test) | 3.83% (7) | 7, the last at 89; under 2% by 102 | 1.39% | 0.60% | 2.86% |
+| Flag, 20 iterations, no limit | 8.30% (8) | 37 | 0.97% | 0.62% | 2.62% |
+| Flag, 40 iterations, limit / none | 2.70% / 5.50% | 0 / 8 | 0.62% / 0.61% | 0.62% / 0.61% | 2.06% / 2.48% |
+| Flag, 80 iterations, limit / none | 2.30% / 3.64% | 0 / 3 | 0.62% / 0.62% | 0.62% / 0.62% | 0.62% / 0.62% |
+| Flag, 20 iterations, limit, `'f32'` | 3.83% (7) | 6 | 1.05% | 0.61% | 2.12% |
+| Two self-colliding flags, 20 iterations (the test) | 5.40% (7) | 12, the last at 32 | 1.85% | 1.18% | 2.46% |
+| Two self-colliding flags, 40 iterations | 3.49% (5) | 4 | 1.21% | 1.21% | 2.05% |
+
+- **What is true.** A 2% limit at 20 iterations holds a flag released into a 12 m/s wind to 3.83%, not 3%; the
+  transient lasts under a second. Through the gusts the limited flag never reaches 2% (no step of 1,080 over it),
+  so the limit acts only on the release. The "gusts 2.7–3.75%" read every frame in the entry below are the
+  release's tail (frames 18 to 48, steps 36 to 96), not gusts.
+- **Expected, not a defect.** The excess falls with iterations: 3.83% / 2.70% / 2.30% at 20 / 40 / 80 (unlimited:
+  8.30% / 5.50% / 3.64%). It is the one-sided limit rows unconverged at 20 iterations against a load applied all
+  at once, and the limit halves it at each count. Precision does not matter (`'f32'` reads the same peak). No ticket.
+- **The test now** reads every step and bounds each part at its measured value plus about 10%: release ≤ 4.2%
+  (measured 3.83%) and below the unlimited flag's (8.30%), gusts ≤ 1.55% (1.39%); the two self-colliding flags,
+  release ≤ 6.0% (5.40%) and gusts ≤ 2.05% (1.85%). Finiteness, the downwind centroid and the closest pair are still
+  read every 30 steps. Each test now takes about 26 s (it was 12–14 s).
+- **The flag field's test samples too** (`tests-gpu/flag-field.gpu.test.ts`, every 0.5 s against ≤ 3%; unchanged
+  here). Read every step (the same script): 16 flags at 9 m/s for 10 s peak at 2.68% (step 49; 0.95% after 1 s;
+  1.51% sampled), so that bound is true. 16 flags at 20 m/s for 5 s peak at 4.83% (step 4; 2.64% after 1 s; 2.19%
+  sampled), and 1,024 flags at 9 m/s for 2 s at 3.60% (step 38; 1.57% after 1 s; 2.38% sampled): there the 3% holds
+  only after the release, and the test meets it by sampling.
+- **The garment crowd's test samples too** (`tests-gpu/garment-crowd.gpu.test.ts`, every 5 frames; unchanged here).
+  Read every step with the page's pose each step (`frame(s / 120)`, `update(1 / 120)`, 16 figures, 4 s, a scratch
+  run): the capes are built across the forearms of figures whose random gait phase puts them there (4 particles
+  inside before the first step, 2.42 cm deep), and the solver pushes them out over three steps (1.81, 1.17,
+  0.51 cm). From step 4: deepest 0.03 cm, none inside, strain 2.76% (capes) and 2.74% (skirts), against the test's
+  bounds of 5 mm and 3%. The cape crowd builds its capes the same way and likely does the same (not measured).
+## 2026-12-04 — Friction under massPenalty: Coulomb at every heading, but not yet with the ragdolls (STE-3702)
+
+What was run: `scripts/contact-stability.ts stop --mode gpu` (a 0.4 m box set down sliding at 3 m/s, μ 0.5,
+Coulomb 0.900 m; headings 0 / 22.5 / 45 / 67.5° to the contact basis; z up and y up; fixed floor and dynamic slab),
+`scripts/chaotic-bounds.ts` (ten runs, gravity ×(1 ± k·1e-6)), the CPU and GPU suites, and a scratch script that runs
+the 200 hinge ragdolls on stairs (`examples/hinges-scene.ts`, 30 s, read every 10 steps) with the same gravity
+perturbation k = 0..3 and reports each hinge's worst angle past its limit, plus a per-step trace of one hinge's joint
+record and contacts. The switches were flipped through a temporary environment read (removed); the shipped text has
+them `false`. M4 Max, Dawn/Metal, source `main` at `2e6641e` plus the part 1 and 2 branches (`83d897b`). Other
+sessions shared the GPU: no timings.
+
+**The switch.** `layout.ts` `FRICTION_MASS_PENALTY` (off): the `massPenalty` warm start floors a contact's friction
+rows too, at `FRICTION_PENALTY_SCALE` of the normal row's floor (the lighter body's m/dt²), at the four warm-start
+sites ("Friction anisotropy", below, prototyped it as V1 with the share 1). Off, every shader is byte-identical
+(CPU 1,128 of 1,128 with the switch off, before the gate).
+
+**Sliding** (stop distance; the CPU reference 0.8747 m, -2.8%, at every heading):
+
+| Variant | z up, fixed | z up, slab | y up, fixed | y up, slab | off heading |
+|---|---|---|---|---|---|
+| shipped | +47.1 / +40.3 / +25.2% (0 / 22.5 / 45°) | +12.5 / +23.9 / +14.0% | as z up | +17.8 / +19.4 / +22.5% | up to 5.6° |
+| share 1 (V1), either basis | +9.0% every heading | +9.0% | +9.0% | +9.0% | < 0.001° |
+| share 0.1 + up-aware basis | -2.84% every heading | -2.84% | -2.84% | -2.84% | 0.000° |
+
+Shares 0.01 / 0.03 / 0.1 / 0.3 / 0.5 / 0.7 gave -2.8 / -2.8 / -2.84 / -2.75 / -1.4 / +1.8% (z up, fixed). Any share up
+to 0.7 is within 10% of Coulomb at every heading on both supports, and with the up-aware basis y up equals z up. The
+friction floor removes the anisotropy; the share sets how far below Coulomb the box stops.
+
+**Why share 1 overruns ragdoll limits** (trace of ragdoll 145's right elbow, unperturbed, worst 155.9° past). The
+forearm lies on a step at the elbow's -137.5° limit, its contacts sticking at the floored stiffness: about 78 N·m/rad
+about the elbow, against 28 for the limit row and 46 for the off-axis rows. In one step from rest (810) the joint's
+linear λ goes from 6 to 374 N, the limit λ from 0 to -358, the contacts let go, and the forearm leaves at 5 m/s and
+11 rad/s, its tracked angle 2.5 rad further on. The friction rows were stiffer than the joint rows holding the limb.
+
+**What the joints were given.** Worst angle past a limit over the four perturbations k = 0 / 1 / 2 / 3 (the test's
+bound is 30°):
+
+| Variant | k = 0 | 1 | 2 | 3 |
+|---|---|---|---|---|
+| shipped | 19.9° | 19.9° | 66.3° | 19.9° |
+| shipped + trust region 0.25 / 0.25 | 20.0° | 20.0° | 19.5° | 20.0° |
+| share 1 | 155.9° | 91.4° | 54.8° | 83.6° |
+| share 1 + limit floor at the heavier end's m/dt² | 71.1° (25 joints > 17°) | 71.5° | 46.6° | 70.9° |
+| share 1 + that floor on the off-axis rows too | 86.8° (37 joints > 17°) | 46.5° | 51.0° | 57.7° |
+| share 1 + trust region | 13.1° | 38.0° | 12.5° | 479.7° |
+| share 0.1 | 43.5° | 42.8° | 254.9° | 59.6° |
+| share 0.1 + trust region | 14.1° | 50.8° | 14.6° | 14.1° |
+| share 0.1 + up-aware | 33.3° | 104.4° | 36.7° | 179.8° |
+| share 0.1 + up-aware + trust region | 68.7° | 14.1° | 65.7° | 14.1° |
+
+Stiffer joint floors make spines and necks give from the first landing (step 40). The trust region and the lower
+share each help without closing it. The overrun that remains under share 0.1 + up-aware + trust region (ragdoll
+152's left elbow, k = 0) is not the friction mechanism above. The elbow creeps 0.15° a step to its 0° limit. In the
+step it crosses, a body of another ragdoll presses the upper arm (that contact's λ reaches -145 N), the limit row
+takes 136 then 4,090, the anchor rows 4,000 N, and the forearm spins at 120 rad/s. The shipped k = 2 overrun (66.3°
+from the first landing) is the same family: a limb pinched by contacts that join and launch it.
+
+**The suites with the switch on** (forced through the temporary read; nothing re-recorded):
+
+- CPU: share 0.1 alone changes 21 module-text pins: bending 141, body-frame-inertia-variant 187, box-witness-variant
+  86, capsule-variant 143, cloth-strain-limit 79, heightfield 274, islands 151, mesh-variant 142 and 216,
+  particle-collision 158, self-collision 113, sensor-preparation 205, sleeping-gpu-host 29 / 38 / 43,
+  speculative-variant 167 / 180, strain-limit 178 / 190, world-particles 137 / 328. With the up-aware basis on too:
+  the same 25 tests the basis alone changes (those 21 plus damping 79, gpu-targets 365, heightfield 465,
+  world-anchors 365). Re-measured after merging `main` at `ec132e5`: 27 of 1,166, the same plus aero 126 and
+  rayleigh-damping 139 (heightfield's second pin now at line 483).
+- GPU, share 0.1 + up-aware (618 of 628 pass): the chair pile (final penetration 5.1 mm), the tilted cylinder (lowest
+  centre 0.2395 m, bound 0.245), the 200 ragdolls on stairs (separation 189 mm, 33.3° past a limit), the bunny pile
+  (0.0121 J), SDF gears (spindle drift 0.040), a box tumbling over a mesh (case 3), 4,096 spheres on a heightfield
+  (deepest 15.3 mm against 14.0 on a mesh), both reference sleep comparisons (a wall body asleep at step 332, the
+  reference 242), and no-false-sleep's leaning tower (it stays up). Stack, pyramid, the 1,000-body pile and the
+  ragdoll pile pass. With the trust region as well: 612 of 628; add the five seeded-step comparisons the trust
+  region binds on ("Light-body launch") and the capsule ragdolls (2.32% moving).
+- GPU, shares 0.3 and 0.5 + up-aware, eleven settling files (`sdf-released`, `sdf-world`, `hinges-scene`,
+  `box-hull-mesh`, `heightfield`, `sdf-gears`, `sleeping`, `avbd3d-gpu`, `showcase-mass-ratio`, `ragdoll-pile`,
+  `body-frame-inertia-stability`): 6 fail each, by identical numbers. The chair pile, the heightfield, the sleep
+  comparisons and the stairs pass. The cylinder (0.2437), the gears, no-false-sleep, the ragdoll pile (fastest 13.2),
+  the Breakable scene and the collapsing tower fail. Share 1 + up-aware held the chair and the cylinder ("Friction
+  anisotropy"), but not the ragdolls.
+
+**The two chaotic bounds**, ten perturbed runs (`scripts/chaotic-bounds.ts --base`):
+
+| Bound | Shipped: unperturbed / perturbed passing | Share 0.1 + up-aware | + trust region |
+|---|---|---|---|
+| showcase 1,000 with the ball (farthest < 6.5 m) | pass / 0 of 10 (8.73-15.38 m; 1-5 bodies past 6.5 m a run, mean 2.7) | pass / 6 of 10 (8.58-10.64 m when failing; 0-3 past, mean 0.6) | pass / 7 of 10 (8.26-14.51 m) |
+| 200 hinge ragdolls on stairs | pass / 4 of 10 (five runs 66.3° past a limit, one hinge each; four moving 2.2-2.9%; two fastest 10.5 and 12.4; separation 72.6 mm in every run) | fail / 0 of 10 (33.3-179.8° past a limit, 1-4 hinges a run; 87.6-571.3 mm apart, 0-4 joints a run; moving 0.68-1.45%) | fail / 0 of 10 (14.1-814.5°, 131.7-478.6 mm) |
+
+**Proposed replacements for the two bounds (not applied).** Both are pass/fail on one trajectory that any change to
+contact arithmetic re-rolls (the shipped code passes them unperturbed and 0 and 4 of 10 times perturbed). A bound on
+counts over the same ten gravity perturbations (`scripts/chaotic-bounds.ts`, which now prints the counts) separates
+the shipped code from the regressions measured here; the thresholds below are the shipped distribution's with margin
+and should be confirmed on ten further runs before adoption.
+
+- *Showcase:* in every run every body finite and at least 20 stirred; over the ten runs, the mean number of pile bodies
+  past the half width (6.5 m) at most 4 and no run above 8. Shipped: mean 2.7, at most 5. Share 0.1 + up-aware: mean
+  0.6, at most 3.
+- *Stairs:* in every run every joint finite and holding; summed over the ten runs, at most 10 hinges ever more than
+  30° past a limit and at most 3 joints ever 0.1 m apart; the median run's share moving at most 2.5% and its fastest
+  under 10. Shipped: 5 hinges (one elbow, in five runs), 0 joints apart, median 2.05% moving, median fastest 8.0:
+  passes. Share 0.1 + up-aware: 23 hinges and 10 joints apart: fails, as it should.
+
+**Tetrahedra embedded on the GPU (not friction).** "Light-body launch" (below) noted that GPU tetrahedra end embedded
+in the floor more often than the reference does. `contact-stability.ts drop --hull tetrahedron --v 3`, 40 drops: the
+reference rests them at 0.023-0.025 m (centre height; 2 tunnel to -0.95 m), the GPU at -0.019 to 0.019 m (one at
+-0.092): every GPU drop rests 0.5-4 cm deep in a body 0.1 m across, 20 of them with the centre below the floor's
+top. `massPenalty: false`, `faceBias: false`, `reuseContacts: false` and `startAtRest: false` change nothing
+(20 each). `matchNearest: false` gives 24, `contactMargin: 0` 12, and all the reference's options 15. So it is not
+the friction rows or `massPenalty`. It is between the GPU's hull-box contacts (narrowphase and margin) and the
+reference's: a ticket of its own.
+
+**Outcome.** The friction floor makes Coulomb friction independent of heading, up axis and support at shares up to
+0.7. No share measured keeps the other settling bounds: 1 overruns ragdoll limits through stiff stick; 0.1 to 0.5
+each fail 6 to 10 tests, among them the chair pile and the tilted cylinder at 0.1 and the tower and ragdoll pile at
+0.3 to 0.5. The hinge rows' floors made it worse, and the trust region contains the friction mechanism but not limbs
+pinched by contacts. Nothing here changes a default; `FRICTION_MASS_PENALTY` and `UP_AWARE_CONTACT_BASIS` stay off.
+Flipping the friction switch (share 0.1, with the basis) would re-record the 27 CPU tests above and fail the ten GPU
+tests listed. The ragdoll problem (a joint whose rows are softer than the contacts that pinch its limbs) needs its
+own work before friction can be exact.
+
+**One proposed default set (STE-3702 parts 1-3; the lead decides).** Measured on the stack merged with `main` at
+`ec132e5` (head `5d975ca` plus this branch), forcing `BODY_UPDATE_GUARD` on and a trust region of 0.25 / 0.25 as the
+default (a temporary edit, reverted), with the friction floor and the up-aware basis off:
+
+- *Proposed:* the update guard and the trust region on; `FRICTION_MASS_PENALTY` and `UP_AWARE_CONTACT_BASIS` off (they
+  fail the ten GPU tests above). The guard alone changes no GPU result ("Non-finite positions").
+- *CPU, 34 of 1,166 fail.*
+  - 30 module-text pins: aero 126, bending 141, body-frame-inertia-variant 187, capsule-variant 143,
+    cloth-strain-limit 79, gpu-particles 291, heightfield 274, islands 151, mesh-variant 142, particle-collision 158,
+    position-precision-variant 132, rayleigh-damping 139, self-collision 113, sensor-preparation 240 / 303,
+    sleeping-gpu-host 29 / 38 / 43, speculative-variant 167 / 180, strain-limit 178 / 190 / 245, world-hinge 119,
+    world-particles 137 / 328, world-swing-twist 131 / 153 / 163 / 171. These are part 1's 28 plus aero and Rayleigh
+    damping, merged since.
+  - 4 assertions of the default: stability-variant 40 / 50 / 74, position-precision-variant 240.
+- *GPU, 9 of 648 fail.*
+  - Five seeded-step and custom-module comparisons the trust region binds in (distance, targets, pending colours
+    ×2, proper colouring). They need `Solver.trustRegion` set in their reference, or the rewrite applied to the
+    custom module.
+  - The two chaotic bounds: the showcase ball (8.96 m) and the stairs ragdolls (2.32% moving).
+  - `stability-precision` "within 1e-6 where it never acts": its baseline would carry the default.
+  - **Case 4 of `static-mesh`: one of 4,096 spheres crosses a wall of the 10,800-triangle room and is lost** (910 m
+    out). Shipped: none lost, at most 1.8 cm past a plane. The trust region slows how fast a contact pushes a body
+    back (in the reference it tunnels slightly more at 8 m/s, "Light-body launch"). This is a real regression to
+    resolve, or bound, before the flip.
+- *Chaotic bounds over ten perturbed runs.*
+  - Stairs: 6 of 10 pass (shipped 4). No hinge is ever more than 30° past a limit (shipped 5). Median moving 1.84%,
+    median fastest 4.8.
+  - Showcase: 5 of 10 pass (shipped 0). 0-2 bodies past 6.5 m a run, mean 0.7 (shipped 2.7).
+  - Under the proposed distribution bounds both pass.
+- *Still to decide:* case 4. Without it the set is a net gain on every chaotic measure here.
+
+## 2026-12-04 — Light-body launch: a trust region on the primal update (STE-3702)
+
+What was run: `scripts/contact-stability.ts` (`world`, `pour`, `drop`; new `--stability '{...}'` for the GPU modes),
+the new `scripts/chaotic-bounds.ts` (a chaotic test bound's pass rate over ten runs with gravity scaled by
+1 ± k·1e-6), the CPU and GPU suites with each option forced on as the default (a temporary edit, reverted), and the
+scale showcase hashed every 30 steps. M4 Max, Dawn/Metal, source `main` at `2e6641e` plus the part 1 and part 2
+branches. Other sessions' GPU suites ran at the same time, so there are no timings here. GPU pours are not
+bit-reproducible run to run: the same pour gave 17 and 23 lost in two runs.
+
+**What launches.** A single 0.1 m tetrahedron (1.7e-4 kg) dropped onto a floor is never launched: in the reference
+none of 100 drops at 8 m/s is, and on the GPU none of 40 is at 3 or 8 m/s. Launches come from crowds. As traced in
+"Friction anisotropy" (below): the contact rows' linearisation fails while a light body turns through radians in one
+iteration, and the dual keeps adding k·C. Two opt-ins were built, first in the reference and then as GPU variants
+compiled only when asked for (`stability.trustRegion`, `stability.contactPenaltyMass`, `wgsl-stability.ts`):
+
+- *(a) Trust region* (`Solver.trustRegion`): each iteration's update (Eq. 4) is scaled down, its direction kept, to
+  turn the body at most `rotation` rad and move it at most `translation` bounding radii.
+- *(b) Penalty relative to mass* (`Solver.contactPenaltyMass` κ): every contact row's penalty is capped at κ m/dt²,
+  m the lighter dynamic body's mass (the scale at which `massPenalty` starts a normal row). A first form used the
+  contact's effective mass, rotation included. For vertex contacts it fell to PENALTY_MIN, and drops tunnelled.
+
+**The WC-6 first-run pour through World** (4,096 bodies, y up, 5 s, read every 1/6 s; lost: 0.2 m past a wall, faster
+than 15 m/s, or non-finite). Each cell gives lost for seeds 37 / 1 / 2, then the fastest body in m/s.
+
+| Variant | Mixed, dt 1/60 | Mixed, dt 1/120 | Tetrahedra, dt 1/60 | Tetrahedra, dt 1/120 |
+|---|---|---|---|---|
+| default | 78 / 56 / 59; 1.2e4 | 0 / 1 / 0; 16 | 123 / 177 / 171; 1.0e7 | 19 / 15 / 39; 3.4e4 (2 non-finite) |
+| updateGuard | 66 / 56 / 69; 2.2e3 | 1 / 0 / 5; 1.3e3 | 142 / 179 / 163; 1.2e5 | 17 / 23 / 8; 1.0e5 |
+| **trust region 0.25 rad, 0.25 radii** | 20 / 19 / 17; 40 | 0 / 1 / 2; 15 | 0 / 0 / 1; 15 | 1 / 2 / 1; 27 |
+| trust region 1 rad, 0.25 radii | 29 / 20 / 27; 40 | 1 / 1 / 0; 13 | 0 / 0 / 0; 14 | 0 / 0 / 0; 15 |
+| trust region 0.25 rad, 1 radius | 19 / 17 / 17; 42 | 1 / 0 / 1; 16 | 1 / 7 / 7; 26 | 1 / 2 / 0; 23 |
+| trust region 0.1, 0.1 | 14 / 23 / 26; 14 | 0 / 0 / 0; 13 | 95 / 118 / 106; 13 | 0 / 1 / 0; 17 |
+| guard + cap κ 10 | 85 / 74 / 80; 220 | 0 / 0 / 0; 12 | 36 / 173 / 135; 1.8e5 | 0 / 2 / 0; 1.2e3 |
+| guard + cap κ 100 | 111 / 74 / 946; 1.3e5 | 0 / 1 / 0; 29 | 79 / 132 / 112; 1.8e5 | 13 / 27 / 41; 2.7e5 |
+
+(The 0.25 rad / 1 radius and 0.1 / 0.1 rows were run with the first form of the GPU trust region, described below,
+the others with the shipped form. 0.25 / 0.25 in the first form: 23 / 16 / 11, 1 / 1 / 0, 0 / 1 / 2, 0 / 0 / 1, the
+same within run-to-run spread. With the guard, 0.5 / 0.5 in the first form: 29 / 26 / 27, 2 / 1 / 0, 0 / 0 / 0,
+0 / 2 / 4, fastest 43.)
+
+- The trust region ends the launches: no body faster than 44 m/s in any trust-region run, against 1e4-1e7 by default.
+  Translation matters most for tetrahedra; rotation helps the mixed pour.
+- At dt 1/60 the mixed pour still loses 17-20. These are not launches: slow irregular hulls sink through the floor
+  (seed 37: 16 of 17; by default 60 of 80 are such, and 10 are launched tetrahedra and octahedra).
+- 0.1 radii is too tight. Tetrahedra at dt 1/60 then sink (95-118 lost, none fast): contacts cannot push a body out
+  fast enough.
+- The penalty cap does not help: the launch is not from stiffness alone.
+
+**Reference, f64 and f32** (pour of 4,096 tetrahedra, seed 2, `--refopts`): trust region 0.25 / 0.25, lost 3 → 0
+(fastest 19.1 → 12.9 m/s); rounded to f32 each step, 5 → 0 (33.3 → 13.3). Drops, 100 at each speed:
+
+| | 3 m/s: below the floor | 8 m/s: below the floor |
+|---|---|---|
+| reference default | 2 (lowest -0.95 m) | 9 |
+| reference, trust region 0.25 / 0.25 | 0 (lowest -0.013 m) | 15 |
+| reference, trust region 0.2 / 0.25 or 0.5 / 0.5 | | 11 or 16 |
+| reference, cap κ 1 / 10 / 100 | | 45 / 19 / 14 |
+| GPU default (40 drops) | 20 | 21 |
+| GPU, trust region 0.25 / 0.25 (40 drops) | 7 | 8 |
+
+At 8 m/s a 0.1 m body travels more than its size in a step, so this is tunnelling (speculative contacts, WC-12). The
+trust region bounds how fast a contact can push a body back, so in the reference it tunnels slightly more. On the GPU,
+where tetrahedra end embedded in the floor more often than in the reference (a defect of its own, below), it helps.
+
+**How the GPU variant is written.** In its first form, finishBody's update was scaled in place
+(`pos - v * trust`). It had the same effect on the pours. But a pile it never bound in (the 1,000-body showcase pile:
+rows identical for three different bounds) no longer slept by step 2,400. Its hashes differed from the default's from
+step 30, as did those of bounds of 1e30. As with the part 1 guard, Metal compiled the default's update differently.
+Computing the factor after the write from the update's registers, or with `qmul` or `qadd`, did the same. The shipped
+form writes the update as before, then reads the stored pose back: the move is `stored − pos`, and the turn is
+recovered from `u = stored · |rot|² / (stored · rot)`, which equals rot + ½(t, 0)·rot. Only when the update is over
+the bound does it rewrite `pos + k·move` and `normalize(rot + k (u − rot))`. With bounds of 1e30 the showcase's
+hashes equal the default's at all ten samples. With 0.25 / 0.25 they are equal until the ball is fired at step 180,
+where it binds. The position-precision form scales the update before writing it. Measured after merging `main` at
+`ec132e5` (bending Worlds default to compensated positions): with compensated positions, the guard and a trust region
+of 1e30 differ from compensated alone by at most 3.2e-9 m (pile at the origin) and 4.0e-9 m (at 1e4 m) over 300 steps
+of a 256-box pile, where f32 positions are bit-identical (`tests-gpu/stability-precision.gpu.test.ts`).
+
+**With the trust region (0.25 / 0.25) forced on as the default.**
+- *CPU:* 31 of 1,132 fail.
+  - 28 are the module-text pins listed under "Non-finite positions" (the same 28 the guard fails).
+  - 3 are this work's `stability-variant` tests, which assert the default.
+- *GPU:* 622 of 628 pass. Of the 6 failures:
+  - Five compare one seeded step with the reference or with a custom module, in scenes whose first step it binds in (joints or rows starting far from satisfied).
+  - The five are `distance` seeded single step ("two rigid" frame 1, 2.8 mm), `pending-colors` within-chunk Jacobi ×2 and proper colouring bit-exact, and `targets` seeded step (1.9e-5).
+  - With bounds of 1e30 forced on, all 23 tests of those files pass.
+  - The sixth is the scale showcase with the ball: farthest 8.96 m, bound 6.5. That bound is chaotic:
+    - default: passes unperturbed, but 0 of 10 perturbed runs pass (8.73-15.38 m);
+    - trust region: fails unperturbed, but 5 of 10 perturbed runs pass (6.29-13.07 m).
+- *Held, forced on:* stack of 20 and pyramid; the 1,000-body pile asleep by step 2,400; mass ratio 10:1 to 10,000:1 and the pulled tower; the box ragdolls on stairs (19.99° past a limit, 1.73% moving); the capsule ragdolls; the flag pole; and every sleeping, hull, capsule, SDF and cloth test.
+
+**The two chaotic bounds over ten perturbed runs** (`scripts/chaotic-bounds.ts`, gravity × (1 + (−1)^k k·1e-6),
+k = 1..10; the earlier entry's ten perturbations were not recorded exactly, so its counts differ):
+
+| Bound | Default: unperturbed / perturbed passing | Trust region 0.25 / 0.25 |
+|---|---|---|
+| showcase 1,000 with the ball, farthest < 6.5 m | pass (6.30) / 0 of 10 (8.73-15.38 m) | fail (8.96) / 5 of 10 (6.29-13.07 m) |
+| 200 hinge ragdolls on stairs: moving ≤ 2%, fastest < 10, < 30° past a limit | pass / 4 of 10 (five runs 66.3° past a limit) | pass / 5 of 10 (at most 20.0° past a limit; fails on moving or fastest) |
+
+The trust region never overran a ragdoll's limit by more than 20° in these runs; the default did by 66.3° in five.
+
+**Recommendation.** The trust region, at 0.25 rad and 0.25 bounding radii a step's iteration. As a default it would:
+- *Re-record:* the 28 CPU module-text pins, and this work's 3 `stability-variant` assertions about the default.
+- *Reseed:* the four seeded-step GPU comparisons. Their reference would need `Solver.trustRegion` set too, because the reference and the GPU differ in the first step of a far-from-satisfied joint scene. The custom-module comparison would need the same rewrite applied to its module, or the trust region excluded there.
+- *Showcase bound:* replace it with a statistical one (STE-3702 part 3 proposes one).
+- *Behaviour:* corrections larger than a quarter radius per iteration are spread over more iterations and steps. Hard impacts (the ball into the pile) and joints that start far apart converge more slowly.
+- *Not measured:* how it changes a sharp collision's restitution, and particles (not covered: the particle primal has no trust region).
+
+Not done: the same in `finishParticle`; κ caps on friction rows only; a trust region scaled by contact count.
+
+**Found on the way, worth their own tickets.**
+- GPU tetrahedra end embedded in the floor: at 3 m/s, 20 of 40 GPU drops end with the centre below the floor's top
+  (lowest -0.09 m), against 2 of 100 in the reference.
+- Slow irregular hulls sink through the floor in the mixed pour at dt 1/60 (11-60 per run).
+- The part 1 note on which tests the guard's default would re-record listed a wrong set (corrected there).
+
+## 2026-12-04 — Non-finite positions in a tetrahedron pour (STE-3702)
+
+What was run: `scripts/contact-stability.ts world` (new: the WC-6 first-run pour through `World`, y up, at any dt; `--only-hulls`,
+`--hull <shape>`, `--per` steps a read), a solve module instrumented by hand to record the first non-finite value and
+where it was made (not committed), the CPU and GPU suites with the fix on and off, and the scale showcase hashed every 30
+steps. M4 Max, Dawn/Metal, `main` at `2e6641e`; GPU pours are not bit-reproducible run to run.
+
+**Reproduction.** 4,096 tetrahedra of 0.1 m (1.7e-4 kg) through World at dt 1/120, y up, seed 1, read every 20 steps
+(`world --hz 120 --seed 1 --per 20 --only-hulls --hull tetrahedron --seconds 2`): non-finite bodies by step 140-180 in 4 of
+6 runs (and in 1 of 3, and 1 of 1 at 5 s, in earlier sets). The mixed pour (half boxes) went non-finite in none of 15 runs
+here (seeds 37 and 1-7); the earlier single y-up case was that pour.
+
+**The first non-finite value.** Recorded on the GPU, the same body (1529) both times:
+1. A tetrahedron starting at (-0.98, -4.01, -1.29) is launched in one step. Within the step an iteration moves it from 505 m
+   to 2,882 m from the origin (update 1.7e3 m, rotation update 7.9e4 rad), and the iterations then grow without bound.
+2. At 2e18 m its rotation update is (4.3e19, 1.6e19, -4.6e19) rad. `qadd` returns `normalize(q + ½ w q)`, whose |·|²
+   overflows f32, and Metal's `normalize` then returns (0, 0, 0, 0): a finite, zero quaternion.
+3. The next iteration's `qadd(0, w)` is `normalize(0)`, which is NaN. The body is NaN from there.
+4. The dual evaluates the body's contacts with that NaN rotation. The floor contact's C is NaN, its λ was −2.8e28 N on a
+   penalty of 1e10, and F becomes (0, NaN, NaN). Every contact of the body carries NaN λ into the next step's warm start,
+   and every body touching it turns NaN in that step's primal (the first trace showed four partners going NaN together).
+
+So the cause is the launch (part 2 of STE-3702), and the defect is that nothing stops a runaway update from overflowing.
+
+**Fix: an update guard, opt-in.** `stability.updateGuard` (`src/avbd3d/gpu/wgsl-stability.ts`, a text rewrite of
+`finishBody`). It puts a body back to its previous iterate when its update is not finite, moves it more than 1 km on an
+axis in one iteration, or leaves a rotation that is not unit. Finiteness is tested on the bits.
+
+- *Placement matters.* A first form tested the update before writing it. The guard never fired in calm scenes, but the
+  scale showcase's hashes differed from step 30, and two chaotic GPU tests changed outcome (624 of 626 pass): the scale
+  showcase with the ball, farthest 10.93 m (bound 6.5), and the released bunny pile, residual energy 0.082 J. The same
+  happened with a never-true condition, so this came from how Metal compiled the solve, not from the guard firing.
+- *The shipped form* writes as before, reads the stored pose back, and restores it when it is not sane. As a default, its
+  showcase hashes equal the default's at every sample, and all 626 GPU tests pass.
+
+| Guard | Tetrahedron pours non-finite (2 s each) | Past a wall at 2 s (finite runs) | Fastest |
+|---|---|---|---|
+| off | 4 of 6 | 10, 16 | 1.4e3-1.6e5 m/s |
+| on (`world` case) | 0 of 16 | 20-34 | 1.0e5-2.0e5 m/s |
+| on (`tests-gpu/update-guard.gpu.test.ts`, three runs of 2 s) | 0 of 3 | 14, 15, 20 | |
+
+The same test with the guard off fails 3 of 3 times. The guard does not stop launches: a runaway body is held to 1 km an
+iteration (about 1e5 m/s) and is lost either way. Rejected bodies' contacts keep their λ, and that may account for the
+higher counts past a wall. Not covered: the particle primal, and `warmStartBodies` (a user-set angular velocity above
+about 1e21 rad/s overflows the same way there). Nothing is counted: the solve module binds `counters` read-only, and the
+primal is at eight storage buffers.
+
+**Why it ships off.** Any guard changes the text of every default solve module. Turned on as the default
+(`layout.ts BODY_UPDATE_GUARD = true`), 30 CPU tests fail (of 1,128): 28 pin the module text of a default World or
+solver, and 2 are this work's `stability-variant` tests, which assert the default is off. The recorded log of one
+World differs in the solve module's text only: no buffer, write, layout, binding or dispatch changes. All pass again
+with it off. The 28, by file and line: `bending` 141, `body-frame-inertia-variant` 187, `capsule-variant` 143,
+`cloth-strain-limit` 79, `gpu-particles` 291, `heightfield` 274, `islands` 151, `mesh-variant` 142,
+`particle-collision` 158, `position-precision-variant` 127, `self-collision` 113, `sensor-preparation` 240 and 303,
+`sleeping-gpu-host` 29, 38 and 43, `speculative-variant` 167 and 180, `strain-limit` 178, 190 and 245, `world-hinge`
+119, `world-particles` 137 and 328, `world-swing-twist` 131, 153, 163 and 171. (A first version of this entry said 20
+and listed a different set, from a run of an earlier form of the guard; re-measured 2026-12-04 on this branch.)
+Flipping it re-records those pins and changes nothing measured on the GPU.
 ## 2026-12-04 — A body resting with a gap sinks through the contact margin, as the reference does; damping 4 km out reads lo too (STE-3700)
 
 Source: `main` at `ec132e5` plus the `ste-3700-resting-gap` branch. Measured with `tests-gpu/resting-gap.gpu.test.ts`,

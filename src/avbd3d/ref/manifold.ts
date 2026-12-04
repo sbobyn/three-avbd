@@ -38,6 +38,8 @@ export interface Contact {
   penalty: V3;
   lambda: V3;
   stick: boolean;
+  /** The rows' penalty cap with Solver.contactPenaltyMass (not in the demo); absent otherwise. */
+  cap?: number;
 }
 
 // Scratch shared by the (single-threaded) primal/dual updates
@@ -153,6 +155,12 @@ export class Manifold extends Force {
         c.lambda[i] = c.lambda[i] * solver.alpha * solver.gamma;
         c.penalty[i] = clamp(c.penalty[i] * solver.gamma, PENALTY_MIN, PENALTY_MAX);
       }
+      // Opt-in (Solver.contactPenaltyMass): each row's penalty at most κ times its effective mass over dt²
+      if (solver.contactPenaltyMass !== null) {
+        const light = Math.min(bodyA.mass > 0 ? bodyA.mass : Infinity, bodyB.mass > 0 ? bodyB.mass : Infinity);
+        c.cap = clamp((solver.contactPenaltyMass * light) / (solver.dt * solver.dt), PENALTY_MIN, PENALTY_MAX);
+        for (let i = 0; i < 3; i++) c.penalty[i] = min(c.penalty[i], c.cap);
+      }
     }
 
     return this.contacts.length > 0;
@@ -251,6 +259,7 @@ export class Manifold extends Force {
         c.penalty[2] = min(c.penalty[2] + solver.betaLin * Math.abs(C[2]), PENALTY_MAX);
         c.stick = Math.sqrt(C[1] * C[1] + C[2] * C[2]) < STICK_THRESH;
       }
+      if (c.cap !== undefined) for (let i = 0; i < 3; i++) c.penalty[i] = min(c.penalty[i], c.cap);
     }
   }
 }

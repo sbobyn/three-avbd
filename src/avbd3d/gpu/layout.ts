@@ -442,6 +442,39 @@ export const PARAM_WORDS = 48;
  */
 export const UP_AWARE_CONTACT_BASIS = false;
 
+/**
+ * The default of GpuSolverOptions.stability.updateGuard (STE-3702, ./wgsl-stability.ts): a body whose primal update is
+ * not finite, moves it more than MAX_ITERATION_MOVE or leaves a rotation that is not unit is put back to its previous
+ * iterate (docs/FINDINGS.md 2026-12-04 "Non-finite positions"). On, every default World's solve module text changes
+ * (28 CPU module-text fingerprint tests) and no GPU test's outcome does; off until the lead authorises re-recording
+ * those: false gives the shader text of before.
+ */
+export const BODY_UPDATE_GUARD = false;
+
+/** The largest move one primal iteration may make under the update guard (m): far past any correction a scene asks for. */
+export const MAX_ITERATION_MOVE = 1e3;
+
+/**
+ * Friction rows start at a share of the normal row's stiffness (STE-3702 part 3, docs/FINDINGS.md 2026-12-04 "Friction
+ * under massPenalty"). With massPenalty a contact's normal penalty starts at the lighter body's m/dt² but its friction
+ * rows at PENALTY_MIN, ramping per tangent axis, so friction is penalty-limited and how far a body slides depends on the
+ * slip's heading in the contact basis. On, the warm start floors the friction rows too, at FRICTION_PENALTY_SCALE of
+ * that m/dt² (the four sites: contact reuse, the narrowphase, staged geometry contacts and the SDF bridge). Off until
+ * the lead authorises re-recording what it changes: false gives the shader text and traces of before.
+ */
+export const FRICTION_MASS_PENALTY = false;
+
+/**
+ * The friction rows' share of the massPenalty floor under FRICTION_MASS_PENALTY. 1 (as stiff as the normal row) slides
+ * 9% too far and throws ragdoll elbows past their limits; 0.1 slides as the CPU reference does at every heading but
+ * fails other settling bounds (FINDINGS, same entry), as 0.3 and 0.5 do.
+ */
+export const FRICTION_PENALTY_SCALE = 0.1;
+
+/** WGSL: a contact's warm-started penalties `pen` floored at `floor` (massPenalty): the normal row, and with FRICTION_MASS_PENALTY the friction rows. */
+export const floorContactPenalty = (pen: string, floor: string): string =>
+  FRICTION_MASS_PENALTY ? `${pen} = max(${pen}, vec3f(1.0, ${FRICTION_PENALTY_SCALE}, ${FRICTION_PENALTY_SCALE}) * ${floor});` : `${pen}.x = max(${pen}.x, ${floor});`;
+
 /** WGSL for the contact basis of normal `n` (an expression) in a module with `params` bound. */
 export const contactBasis = (n: string): string => (UP_AWARE_CONTACT_BASIS ? `contactBasis(${n}, params.up.xyz)` : `orthonormal(${n})`);
 

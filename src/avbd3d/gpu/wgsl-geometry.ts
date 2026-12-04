@@ -32,7 +32,7 @@
 import { TRI_ACTIVE_EDGE_0, TRI_ACTIVE_VERTEX_0, TRI_DOUBLE_SIDED } from '../../queries/mesh-cook.ts';
 import { GEOMETRY_KIND, MESH_FLAG_DOUBLE_SIDED } from './geometry-buffer.ts';
 import { CAPSULE_PARALLEL } from '../ref/capsule.ts';
-import { C_GEOMETRY_PAIRS, C_STAGED, contactBasis, OVERFLOW_GEOMETRY, PRELUDE_3D, SHAPE_CAPSULE, SHAPE_GEOMETRY, SHAPE_PARTICLE } from './layout.ts';
+import { C_GEOMETRY_PAIRS, C_STAGED, contactBasis, floorContactPenalty, OVERFLOW_GEOMETRY, PRELUDE_3D, SHAPE_CAPSULE, SHAPE_GEOMETRY, SHAPE_PARTICLE } from './layout.ts';
 import { CLOSEST_SEGMENT_PARAMS_WGSL } from './wgsl-capsule.ts';
 import { GEOMETRY_OBB_WGSL, makePolyBranchWGSL, makePolyTriangleWGSL } from './wgsl-geometry-poly.ts';
 import { makeMeshWalkWGSL } from './wgsl-mesh.ts';
@@ -739,7 +739,7 @@ fn emitStaged(@builtin(global_invocation_id) gid: vec3u) {
     if (speculative && dot(basis[0], d) > 0.0) { c0.x = c0.x / (1.0 - params.alpha); }
     lam = lam * params.alpha * params.gamma;
     pen = clamp(pen * params.gamma, vec3f(PENALTY_MIN), vec3f(PENALTY_MAX));
-    pen.x = max(pen.x, penaltyMin);
+    ${floorContactPenalty('pen', 'penaltyMin')}
     contacts[base + i] = Contact(rA, key | stick, rB, c0.x, pen, c0.y, lam, c0.z);
   }
 }

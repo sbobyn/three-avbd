@@ -268,6 +268,14 @@ flowchart TD
   `ste-3701-bending-precision` branch (2026-12-04, source `main` at `f7a7491`) a solver with bending elements
   takes `'compensated'` unless `'f32'` is given: `enableBending` (and `enableAero`, through it) passes it to the
   recompile it already does, so a World without bending or aero compiles exactly what it did.
+  Since STE-3702 (2026-12-04, source `main` at `2e6641e` plus the `ste-3702-light-bodies-and-friction-1-nonfinite` branch) an opt-in
+  `stability.updateGuard` compiles every solve module (last, after the position-precision rewrite) through
+  [`wgsl-stability.ts`](../src/avbd3d/gpu/wgsl-stability.ts), a fourth text rewrite of named lines in `finishBody`;
+  its default is `layout.ts` `BODY_UPDATE_GUARD` (off). Without it every module, write, layout and dispatch is
+  unchanged ([Update guard](#update-guard-opt-in--2026-12-04-ste-3702)). The same rewrite (source: the
+  `ste-3702-light-bodies-and-friction-2-launch` branch, 2026-12-04) holds the opt-in `stability.trustRegion` (more lines
+  after `finishBody`'s update) and `stability.contactPenaltyMass` (`dualManifold`'s ramp capped per pair); neither adds
+  a buffer or binding ([Trust region](#trust-region-and-contact-penalty-cap-opt-in--2026-12-04-ste-3702)).
   Also since STE-3697 (2026-12-03) a ball joint with swing-twist limits is a `T_SWING_TWIST`
   record in the same table, solved by a second variant built the same way
   (`solveWGSLFor(distance, hinge, sensorProof, true)`; the angle helpers the hinge text shares are
@@ -1436,8 +1444,11 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
   0.12-0.2 m poured into a closed room lose 1 instead of 100-107 (`tests-gpu/small-fast-bodies.gpu.test.ts`).
   It does **not** fix 0.1 m hulls as light as a 0.1 m tetrahedron (1.7e-4 kg): those still launch at thousands of
   m/s at dt 1/120 (the WC-6 first-run pour through World: 87-178 lost; the 4,096-body pour seeded from the reference
-  lost 0-1, an earlier version of this note quoted that one), and no remedy measured so far does (FINDINGS
-  2026-12-04 "Friction anisotropy and deep-contact recovery"). `world.solver.params.alpha` (default 0.99, the share
+  lost 0-1, an earlier version of this note quoted that one), and no default does (FINDINGS
+  2026-12-04 "Friction anisotropy and deep-contact recovery"). Such a pour could also turn the World's buffers non-finite;
+  `stability.updateGuard` (opt-in) prevents that ([Update guard](#update-guard-opt-in--2026-12-04-ste-3702)), and
+  `stability.trustRegion` (opt-in) stops the launches: 0-1 lost of the tetrahedra at dt 1/60
+  ([Trust region](#trust-region-and-contact-penalty-cap-opt-in--2026-12-04-ste-3702)). `world.solver.params.alpha` (default 0.99, the share
   of a step's starting penetration left uncorrected) at 0.95 recovers a box that lands 2-3 cm deep within 1 s
   instead of several. The CPU reference has opt-in deep-contact recovery for measurement (`Solver.deepAlpha`,
   `deepDepth`, `depenetrationSpeed`; ../src/avbd3d/ref/solver.ts), not on the GPU. [FINDINGS](FINDINGS.md#2026-12-04--hull-and-box-contact-stability-small-fast-bodies-deep-landings-and-the-y-up-contact-basis-ste-3702);
@@ -1450,6 +1461,14 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
   per tangent axis from a penalty far below the normal row's, so a box at 3 m/s on a floor stops after 1.12-1.32 m
   depending on its heading (Coulomb: 0.90 m); see FINDINGS 2026-12-04 "Friction anisotropy and deep-contact
   recovery".
+- **Friction floor** (2026-12-04, STE-3702): `layout.ts` `FRICTION_MASS_PENALTY` (off) makes the `massPenalty`
+  warm start floor a contact's two friction rows too, at `FRICTION_PENALTY_SCALE` (0.1) of the normal row's m/dt², in
+  the four places contacts are warm-started (`floorContactPenalty`: contact reuse and the narrowphase in
+  `wgsl-collision.ts`, staged geometry contacts in `wgsl-geometry.ts`; the SDF bridge). With it and
+  `UP_AWARE_CONTACT_BASIS`, the box above stops at 0.8744 m at every heading, with y up or z up, on a fixed floor
+  or a dynamic slab: the reference's 0.8747 m. It also fails ten GPU settling tests (the chair pile, the tilted
+  cylinder and the stairs ragdolls among them), so it stays off; false gives the shader text and traces of before.
+  See FINDINGS 2026-12-04 "Friction under massPenalty".
 - **Experimental box witness** (`world.solver.params.deepestBoxWitness`, default `false`):
   protects the deepest fresh box-face contact from retained sticking-anchor replacement.
   Built-in contact shaders only; does not add contacts or change the reference solver.
@@ -1758,6 +1777,77 @@ ring 9k 1.49 → 1.64 ms, Box columns 100k 2.96 → 3.17 ms; the solve phase 0.2
 dispatches. On bending sheets it is more: 20% to 25% of the solve phase, which is +17% to +30% of a step at 40k
 particles and lost in dispatch overhead at 2.5k and 10k (FINDINGS "Bending Worlds default to compensated
 positions"). Not measured on the M1 or GTX 1080.
+
+### Update guard (opt-in) — 2026-12-04, STE-3702
+
+```ts
+const world = await World.create({ device, maxBodies, stability: { updateGuard: true } });
+// on the solver: new GpuSolver3D(device, ref, { stability: { updateGuard: true } })
+```
+
+Source: `main` at `2e6641e` plus the `ste-3702-light-bodies-and-friction-1-nonfinite` branch; measured on an M4 Max (Dawn/Metal) only.
+GPU buffers must never hold a non-finite value, but a launched light body could put one there. In a pour of 0.1 m
+tetrahedra (1.7e-4 kg) at dt 1/120 a body ran away by kilometres an iteration; once its rotation update passed
+about 1e19 rad, `qadd`'s `normalize` overflowed to the quaternion (0, 0, 0, 0), the next iteration's
+`normalize(0)` was NaN, and the contacts' dual carried NaN to every body it touched the next step (FINDINGS
+2026-12-04 "Non-finite positions").
+
+With `updateGuard`, `finishBody` writes the update as before, reads the stored pose back, and puts the body back to
+its previous iterate when the move is not finite, is larger than `MAX_ITERATION_MOVE` (1 km) on an axis, or the
+rotation is not unit. The test reads the float bits, because the compiler may assume floats are finite. It follows
+the writes, so the update's arithmetic compiles as before: a guarded World whose guard never fires runs the
+default's trajectory bit for bit (the scale showcase, hashed every 30 steps). A form that tested before writing did
+not: Metal compiled the solve differently, and two chaotic GPU tests changed outcome. With position precision the
+update goes partly into `inertialPos`, so there the guard tests before writing.
+
+Not covered: the particle primal (`finishParticle`), and `warmStartBodies` (a user-set angular velocity above about
+1e21 rad/s overflows the same way there). Nothing is counted. No counter fits: the solve module binds `counters`
+read-only, and a new binding would take the primal past eight storage buffers. Not with a custom solve module
+(refused). Absent (or `{}`, or `updateGuard: false`), every module is the default's
+(`tests/stability-variant.test.ts`); behaviour is in `tests-gpu/update-guard.gpu.test.ts`.
+
+Making it the default (`BODY_UPDATE_GUARD = true`) changes the text of every default solve module, so 28 CPU tests
+that pin module text fail and would be re-recorded (FINDINGS lists them); all 626 GPU tests pass with it on.
+
+### Trust region and contact penalty cap (opt-in) — 2026-12-04, STE-3702
+
+```ts
+const world = await World.create({ device, maxBodies, stability: { trustRegion: { rotation: 0.25, translation: 0.25 } } });
+// with the guard: stability: { updateGuard: true, trustRegion: { rotation: 0.25, translation: 0.25 } }
+// in the CPU reference: solver.trustRegion = { rotation: 0.25, translation: 0.25 }; solver.contactPenaltyMass = 10
+```
+
+Source: `main` at `2e6641e` plus the `ste-3702-light-bodies-and-friction-1-nonfinite` and `-2-launch` branches;
+measured on an M4 Max (Dawn/Metal) only. Light, sharp bodies (a 0.1 m tetrahedron, 1.7e-4 kg) squeezed in a crowd are
+launched at up to 1e7 m/s: their contacts' linearisation fails while they turn through radians in one iteration, and
+the dual keeps stiffening the rows (FINDINGS 2026-12-04 "Light-body launch").
+
+- `trustRegion: { rotation, translation }` scales each body's update in one solver iteration down, its direction
+  kept, so that it turns the body at most `rotation` rad and moves it at most `translation` times its bounding radius.
+  In the WC-6 pour of 4,096 bodies through World at 0.25 / 0.25 no body exceeded 44 m/s (default: 1e4-1e7), and
+  tetrahedra lost fell from 123-177 to 0-1 at dt 1/60. `finishBody` writes the update as before and reads it back, so a
+  World it never binds in runs the default's trajectory bit for bit (the scale showcase, hashed); with position
+  precision it scales the update before writing. Corrections larger than the bound take more iterations: joints that
+  start far apart and hard impacts converge more slowly. Not in the particle primal.
+- `contactPenaltyMass: κ` caps every contact row's penalty at κ m / dt², m the lighter dynamic body's mass. Measured
+  and not recommended: it does not stop the launches (FINDINGS).
+- Both are also opt-in fields of the CPU reference's `Solver` (`trustRegion`, `contactPenaltyMass`; null, the demo's
+  code, by default: `tests/launch-ref.test.ts`). The GPU's trust region uses the bounding radius `moment.w`, the
+  reference `Rigid.radius`.
+
+Absent, every module is the default's (`tests/stability-variant.test.ts`); behaviour is in
+`tests-gpu/launch.gpu.test.ts`. Not with a custom solve module (refused).
+
+With `positionPrecision: 'compensated'` or `'displacement'` (and in a World whose first bending or aero element turns
+compensated on, which recompiles the solve module with both: merged with `main` at `ec132e5`, 2026-12-04) the guard and
+the trust region test and scale the update before it is written. That form is not bit-identical to the precision
+variant alone even where it never acts: a 256-box pile at 1e4 m differs by at most 4.0e-9 m over 300 steps with a
+guard and a trust region of 1e30, where f32 positions are bit-identical. With 0.25 / 0.25 a pour of 1,024 tetrahedra
+with compensated positions loses none (fastest 9.0 m/s), and a bending World stays finite
+(`tests-gpu/stability-precision.gpu.test.ts`; the modules: `tests/position-precision-variant.test.ts`). As a default, the trust region would
+re-record the 28 CPU module-text pins the guard would, and change four GPU tests that compare one seeded step with the
+reference or a custom module in scenes it binds in; the showcase's chaotic ball bound passes 5 of 10 perturbed runs
+with it against 0 of 10 without (FINDINGS lists both). `scripts/chaotic-bounds.ts` measures such bounds' pass rates.
 
 ### Island sleeping (opt-in) — 2026-12-03, STE-3332
 
