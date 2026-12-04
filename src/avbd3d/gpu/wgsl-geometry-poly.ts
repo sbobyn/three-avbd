@@ -24,15 +24,19 @@
 //   shape's lowest vertex) by the triangle's side planes; the shape's face clips the triangle by its side planes;
 //   points on or below the reference plane kept (PLANE_EPSILON, as clipHull); an edge pair gives the closest
 //   points of its two edges; a face with no point falls back to the edge pair when its axis separates at least as
-//   much as the face's (a deeper edge axis is not this triangle's overlap: its neighbours hold the contact).
+//   much as the face's (a deeper edge axis is not this triangle's overlap: its neighbours hold the contact), and
+//   otherwise, for the triangle's face, to the shape's vertices behind the triangle and inside its side planes
+//   (smooth terrain: two vertices as deep, each under the other's triangle, left both triangles without a point).
 //
 // Reduction (per pair, GEOMETRY_SLOTS manifolds by normal as spheres' and capsules'): a slot keeps the normal of
 // its deepest point, that point, and its extreme points along four tangent directions of its first normal (ties
 // along one go to the next direction, so an aligned box keeps its four corners); at staging, points within
 // POLY_SAME_POINT of one kept before are dropped, and the deepest unless POLY_DEEPEST_MARGIN deeper than every
 // extreme kept (on a face lying flat f32 picks any point as deepest), so a slot stages at most 5 points. Keys: (triangle << 5) |
-// feature, feature POLY_TRI_FACE + clip index (1-15), POLY_SHAPE_FACE + clip index (16-29) or POLY_EDGE (30); not
-// rolling, so static friction can pin the anchors as box contacts do.
+// feature; not rolling, so static friction can pin the anchors as box contacts do, and so a key must stay with its
+// point: the triangle's face keys a shape vertex POLY_TRI_FACE + its index mod 15 and a clipped point one of
+// POLY_SHAPE_FACE's 14 by (incident face, clip index) (polyTriKey); the shape's face POLY_SHAPE_FACE + clip index
+// (16-29); an edge pair POLY_EDGE (30).
 
 /** Feature codes of a box or hull contact's key (bits 0-4): the triangle's face, the shape's face, an edge pair. */
 export const POLY_TRI_FACE = 1;
@@ -254,6 +258,26 @@ fn polyPoint(S: ptr<function, PolySlots>, i: u32, n: vec3f, nw: vec3f, q: vec3f,
   }
 }
 
+/**
+ * A triangle-face point's feature from its identity, the same from step to step: a shape vertex v POLY_TRI_FACE +
+ * v mod 15, a clipped point (incident face, clip index) one of POLY_SHAPE_FACE's 14 (free in this branch); the next
+ * free one in its range when taken (used: the triangle's values so far, by feature bit). Static friction pins a stuck
+ * contact's anchors to its key, so a key that moved to another point kept the first point's anchors and left the
+ * new one, however deep, without a contact (STE-3343, 2026-12-04: keyed by clip index, they moved whenever the
+ * incident face changed).
+ */
+fn polyTriKey(vertex: bool, id: u32, used: ptr<function, u32>) -> u32 {
+  let lo = select(POLY_SHAPE_FACE, POLY_TRI_FACE, vertex);
+  let span = select(14u, 15u, vertex);
+  var h = id % span;
+  for (var k = 0u; k < span; k++) {
+    if (((*used >> (lo + h)) & 1u) == 0u) { break; }
+    h = (h + 1u) % span;
+  }
+  *used |= 1u << (lo + h);
+  return lo + h;
+}
+
 /** The triangle's face as reference (normal nf): the shape's incident face clipped by the triangle's side planes. */
 fn polyTriFace(P: GeoPoly, tv: array<vec3f, 3>, nf: vec3f, deepest: u32, tri: u32, S: ptr<function, PolySlots>) -> bool {
   var cs = tv;
@@ -277,13 +301,54 @@ fn polyTriFace(P: GeoPoly, tv: array<vec3f, 3>, nf: vec3f, deepest: u32, tri: u3
   }
   let off = dot(cs[0], nf);
   var slot = 0xffffffffu;
-  for (var i = 0u; i < n; i++) {
-    let dist = dot(poly[i], nf) - off;
-    if (dist > POLY_PLANE_EPSILON) { continue; }
-    if (slot == 0xffffffffu) { slot = polySlotOf(S, nf); }
-    polyPoint(S, slot, nf, (*S).triWorld, poly[i], poly[i] - nf * dist, (tri << GEOMETRY_KEY_SHIFT) | (POLY_TRI_FACE + min(i, 14u)));
+  var used = 0u;
+  // Keyed by identity (polyTriKey): the shape's vertices first, then the clipped points
+  for (var round = 0u; round < 2u; round++) {
+    for (var i = 0u; i < n; i++) {
+      let dist = dot(poly[i], nf) - off;
+      if (dist > POLY_PLANE_EPSILON) { continue; }
+      var id = 0xffffffffu;
+      for (var j = 0u; j < polyFaceCount(P, inc); j++) {
+        let v = polyFaceVert(P, inc, j);
+        if (all(polyVertex(P, v) == poly[i])) { id = v; break; }
+      }
+      let vertex = id != 0xffffffffu;
+      if (vertex != (round == 0u)) { continue; }
+      if (!vertex) { id = inc * POLY_CLIP + i; }
+      if (slot == 0xffffffffu) { slot = polySlotOf(S, nf); }
+      polyPoint(S, slot, nf, (*S).triWorld, poly[i], poly[i] - nf * dist, (tri << GEOMETRY_KEY_SHIFT) | polyTriKey(vertex, id, &used));
+    }
   }
   return slot != 0xffffffffu;
+}
+
+/**
+ * The triangle's face found no point (the incident face clipped away): the shape's vertices behind its plane and
+ * inside its side planes. On smooth terrain two vertices can be as deep, each under the other's triangle, so each
+ * triangle's incident face is the other vertex's and neither finds a point (STE-3343, 2026-12-04).
+ */
+fn polyTriVertices(P: GeoPoly, tv: array<vec3f, 3>, nf: vec3f, tri: u32, S: ptr<function, PolySlots>) {
+  var cs = tv;
+  var side: array<vec4f, 3>;
+  for (var k = 0u; k < 3u; k++) {
+    let o = cs[k];
+    var m = normalize(cross(cs[(k + 1u) % 3u] - o, nf));
+    if (dot(m, cs[(k + 2u) % 3u] - o) > 0.0) { m = -m; }
+    side[k] = vec4f(m, dot(m, o));
+  }
+  let off = dot(cs[0], nf);
+  var slot = 0xffffffffu;
+  var used = 0u;
+  for (var v = 0u; v < P.nv; v++) {
+    let p = polyVertex(P, v);
+    let dist = dot(p, nf) - off;
+    if (dist > POLY_PLANE_EPSILON) { continue; }
+    var inside = true;
+    for (var k = 0u; k < 3u; k++) { if (dot(side[k].xyz, p) - side[k].w > POLY_PLANE_EPSILON) { inside = false; } }
+    if (!inside) { continue; }
+    if (slot == 0xffffffffu) { slot = polySlotOf(S, nf); }
+    polyPoint(S, slot, nf, (*S).triWorld, p, p - nf * dist, (tri << GEOMETRY_KEY_SHIFT) | polyTriKey(true, v, &used));
+  }
 }
 
 /** The shape's face as reference: the triangle clipped by the face's side planes. */
@@ -443,8 +508,10 @@ fn polyTriangle(P: GeoPoly, a: vec3f, b: vec3f, c: vec3f, flags: u32, meshDouble
   var made = false;
   if (shapeFace) { made = polyShapeFace(P, tv, face, tri, S); } else { made = polyTriFace(P, tv, nf, deepest, tri, S); }
   // A face with no point: the edge pair, only when its axis separates at least as much (else the shape's part over
-  // the triangle is clear of it, and its neighbours hold the contact)
+  // the triangle is clear of it, and its neighbours hold the contact); else the triangle's face takes the shape's
+  // vertices behind it and over it
   if (!made && edgeValid && edgeSep >= faceRef) { polyEdgeContact(P, tv, edgeShape, edgeTri, edgeN, tri, S); }
+  else if (!made && !shapeFace) { polyTriVertices(P, tv, nf, tri, S); }
 }
 
 /** A box's or hull's geometry pair (body o against mesh body m): the walk, polyTriangle per candidate, slots, staging. */

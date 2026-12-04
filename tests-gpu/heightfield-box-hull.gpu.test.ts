@@ -538,3 +538,96 @@ gpuTest('scale: 4,096 boxes and hulls dropped on a 513² heightfield settle as o
   assert.ok(field.percentiles[1] < mesh.percentiles[1] + 2e-3, `99th percentile ${field.percentiles[1]} m (mesh ${mesh.percentiles[1]} m)`);
   assert.ok(field.ms < 3 * mesh.ms + 0.5, `heightfield ${field.ms} ms against mesh ${mesh.ms} ms a step`);
 });
+
+// --- Smooth terrain: the vertex fallback and identity keys (2026-12-04) ------------------------------------------------
+
+/**
+ * Hulls dropped on smooth terrain (every edge inactive), as a heightfield or as the same triangles as a static mesh:
+ * per body whether it was lost at any read (not finite, or its centre below the surface under it by more than
+ * min(its least face distance, 10 cm)) and, of the others, how far its lowest vertex ends below the surface under it
+ * (vertically), less the margin.
+ */
+async function smoothDrop(device: GPUDevice, as: 'heightfield' | 'mesh', rows: number, size: number, bodies: { shape: HullShape; at: Vec3; rotation: Quat; velocity: Vec3 }[], reads: number) {
+  const heights = grid(rows, rows, [size, size], (x, z) => 2 * Math.sin(x / 9) * Math.cos(z / 13) + 0.3 * Math.sin(x / 1.7 + z / 2.3));
+  const hf = prepareHeightfield({ heights, rows, columns: rows, size: [size, size] });
+  const world = await World.create({ device, maxBodies: bodies.length + 4 });
+  try {
+    assert.ok(world.hullsEnabled, 'native hulls on this device');
+    if (as === 'heightfield') world.addHeightfield({ heights, rows, columns: rows, size: [size, size], friction: 0.5 });
+    else world.addStaticMesh(heightfieldTriangles(hf), { friction: 0.5 });
+    const placed = bodies.map(({ shape, at, rotation, velocity }) => ({
+      body: addHullAt(world, shape, [at[0], surfaceY(hf, at[0], at[2])! + hf.center[1] + at[1], at[2]], rotation, { velocity, friction: 0.5 }),
+      verts: hullPoly(shape).verts,
+      inner: Math.min(...shape.faces.map((f) => f.d)),
+    }));
+    const lost = new Set<number>();
+    for (let k = 0; k < reads; k++) {
+      steps(world, 100);
+      await world.read();
+      placed.forEach(({ body: b, inner }, i) => {
+        const [x, y, z] = b.position;
+        const s = surfaceY(hf, x, z);
+        if (![x, y, z].every(Number.isFinite) || (s !== null && y - hf.center[1] < s - Math.min(inner, 0.1))) lost.add(i);
+      });
+    }
+    const depths: number[] = [];
+    placed.forEach(({ body: b, verts }, i) => {
+      if (lost.has(i)) return;
+      let mine = -Infinity;
+      for (const v of verts) {
+        const p = sub(add(b.position, turn(b.rotation, v)), [0, hf.center[1], 0]);
+        const under = surfaceY(hf, p[0], p[2]);
+        if (under !== null) mine = Math.max(mine, under - p[1] - MARGIN);
+      }
+      if (mine > -Infinity) depths.push(mine);
+    });
+    depths.sort((a, b) => a - b);
+    return { lost: [...lost], depths, counters: await world.solver.readCounters() };
+  } finally {
+    world.destroy();
+  }
+}
+
+gpuTest('smooth terrain: the hull the scale case lost (no point on either triangle under it) lands and rests on a heightfield and on the same triangles as a mesh', async (device) => {
+  // Body 3973 of the scale case (seed 37): an irregular hull of 0.25 whose two lowest vertices land as deep, each under
+  // the other's triangle, so each triangle clipped the incident face of the vertex outside it and found no point. It
+  // fell at 8 cm a step on both surfaces, alone as in the pour (docs/FINDINGS.md "Heightfields: boxes and hulls")
+  const shape = hullOf(hullPoints().irregular, 0.25);
+  const body = { shape, at: [-101.19852138130227, 1.1416266178712249, 113.64949134542258] as Vec3, rotation: [-0.4630484670765944, 0.012633762153946659, 0.856752448279487, 0.22671953501839792] as Quat, velocity: [0.41868897643871605, 0, 0.4135718480683863] as Vec3 };
+  for (const as of ['heightfield', 'mesh'] as const) {
+    const r = await smoothDrop(device, as, 513, 256, [body], 5);
+    console.log(`smooth terrain, the scale case's lost hull alone on the ${as}: lost ${r.lost.length}, lowest vertex ${r.depths.map((d) => `${(100 * d).toFixed(3)} cm`)} past the margin at 500 steps`);
+    // Bounds stated before measuring: not lost, and at rest within 1 cm past the margin
+    assert.equal(r.lost.length, 0, `${as}: lost`);
+    assert.ok(r.depths[0] < 0.01, `${as}: ${r.depths[0]} m past the margin`);
+  }
+});
+
+gpuTest('smooth terrain: 2,304 irregular hulls and octahedra (0.2 and 0.25 m) dropped on a heightfield and on the same triangles as a mesh, none lost, resting within 2 cm of the margin', async (device) => {
+  const pts = hullPoints();
+  const kinds = ['irregular', 'octahedron'].flatMap((name) => [0.2, 0.25].map((s) => hullOf(pts[name], s)));
+  const rand = random(11);
+  const side = 48, span = 120;
+  const bodies = Array.from({ length: side * side }, (_, k) => {
+    const x = -span / 2 + span * ((k % side) + 0.2 + 0.6 * rand()) / side, z = -span / 2 + span * (Math.floor(k / side) + 0.2 + 0.6 * rand()) / side;
+    const rotation = axisAngle([rand() - 0.5, rand() - 0.5, rand() - 0.5], Math.PI * rand());
+    const at: Vec3 = [x, 0.6 + rand(), z];
+    const velocity: Vec3 = [rand() - 0.5, 0, rand() - 0.5];
+    return { shape: kinds[Math.floor(rand() * kinds.length)], at, rotation, velocity };
+  });
+  for (const as of ['heightfield', 'mesh'] as const) {
+    const r = await smoothDrop(device, as, 257, 128, bodies, 6);
+    const at = (f: number) => r.depths[Math.min(r.depths.length - 1, Math.floor(f * r.depths.length))];
+    const c = r.counters;
+    console.log(`smooth terrain, 2,304 hulls on the ${as}: lost ${r.lost.length} (${r.lost}), past the margin at 10 s: median ${(100 * at(0.5)).toFixed(3)} cm, 99th ${(100 * at(0.99)).toFixed(3)} cm, deepest ${(100 * at(1)).toFixed(3)} cm, ${r.depths.filter((d) => d > 0.01).length} past 1 cm; overflow ${c.overflow}, truncated ${c.geometryTruncated}`);
+    // Bounds stated before measuring this seed (after diagnostic runs at seed 5, where the shader as WC-6 left it lost
+    // 3 of 2,304 on each surface and left 11 and 13 more than 1 cm deep, the deepest 20 cm): none lost; the 99th
+    // percentile within 0.5 cm past the margin and the deepest within 2 cm; no overflow, no pair past the triangle cap
+    // and no walk cut short (slot merges, bit 1, allowed)
+    assert.deepEqual(r.lost, [], `${as}: lost`);
+    assert.ok(at(0.99) < 0.005, `${as}: 99th percentile ${at(0.99)} m`);
+    assert.ok(at(1) < 0.02, `${as}: deepest ${at(1)} m`);
+    assert.equal(c.overflow, 0, `${as}: overflow`);
+    assert.equal((c.geometryTruncated ?? 0) & ~2, 0, `${as}: truncated`);
+  }
+});
