@@ -1425,6 +1425,10 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
 - **Contact margin** (`world.solver.params.contactMargin`, default 0.01 m): a resting contact
   sits about this deep. 0.001 rests about 1.9 mm deep instead of 10.4 mm (one box on a floor,
   M4 Max); its effect on tall-wall stability is not yet re-measured, so the default is unchanged.
+  It is reached slowly (2026-12-04, STE-3700): each step closes (1 − α) of what is left of the margin, so a body
+  that arrives touching sinks 6 mm/s at first (α 0.99, 60 Hz), 2.6 mm deep at 0.5 s and 9.5 mm at 5 s, on a box,
+  a static mesh or a heightfield alike, as the CPU reference does. A body placed a margin deep (its lowest point
+  `contactMargin` into the surface) rests at once (`tests-gpu/resting-gap.gpu.test.ts`).
 - **Small, fast bodies** (2026-12-04, STE-3702): a body that travels more than its own thickness in a step (a
   0.1 m box or hull falling at 6-8 m/s at dt 1/60) can tunnel through the floor or, squeezed in a pile, leave at
   tens of m/s; the CPU reference does the same (contacts come from the step's start; there are no speculative
@@ -1709,8 +1713,9 @@ write paths need no change.
   more, so particles read back on the f32 grid, as before (1.2e-7 m at 1 m, 61 µm at 1 km). Carrying the low
   part would need a new f64 accessor; nothing here needs one.
 - **Rayleigh damping** (`damping` on distance and bending elements) reads a particle's displacement over the step
-  from hi, so a displacement under an ulp goes undamped. Its tests at 1 m are unchanged to 3e-7 J (FINDINGS
-  "Bending Worlds default to compensated positions").
+  as hi's change plus lo's (since the `ste-3700-resting-gap` branch, 2026-12-04; it read hi's alone before, and a
+  damped sheet 4 km out dissipated 40% less than at the origin). A damped sheet 4 km out now loses what it loses at
+  the origin to 0.05% (`tests-gpu/position-precision.gpu.test.ts`). Its tests at 1 m are unchanged to 1e-7 J.
 - **`querySnapshot()` and ray and shape queries** run on the GPU against hi. Their hits are f32 results, as
   before.
 - **Rendering** (`BodyMesh`, `ParticleMesh`, `ClothMesh`) reads hi from the GPU buffer in the vertex shader and

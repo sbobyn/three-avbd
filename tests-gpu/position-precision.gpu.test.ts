@@ -2,7 +2,12 @@
 // docs/FINDINGS.md "f32 position precision away from the origin"), against the same scene at the origin:
 // - the bending cantilever of scripts/f32-origin.ts (the cloth worker's strip) at 1 m and 100 m: by default it
 //   stalls short of its droop (−16% at 1 m, never moves at 100 m); with 'compensated' it droops as at 0 m;
-// - a rigid case: a 2 m ball-joint pendulum at 1,000 m in a World keeps the period and amplitude it has at 0 m.
+// - a rigid case: a 2 m ball-joint pendulum at 1,000 m in a World keeps the period and amplitude it has at 0 m;
+// - Rayleigh damping (D3-6) 4 km out (2026-12-04, STE-3700's follow-up): rayleigh-damping.gpu.test.ts's swinging sheet
+//   (bending, so compensated by default) at β 0 and 10 ms, at the origin and offset (4,000, 4,000, 4,000) m, for 2 s:
+//   its energy (hi + lo, relative to the offset) within 1e-5 J of the origin's at 1 and 2 s, and the damping's own
+//   dissipation (β 0 less β 10 ms) within 5% of the origin's. Measured before the fix (dampStep reading hi alone):
+//   4.40e-4 J against 7.32e-4 at 1 s (−40%).
 // Bounds are stated before measuring and measured on the M4 Max only.
 
 import assert from 'node:assert/strict';
@@ -13,6 +18,8 @@ import { Particle } from '../src/avbd3d/ref/body.ts';
 import { QuadraticBending } from '../src/avbd3d/ref/bending.ts';
 import { DistanceConstraint } from '../src/avbd3d/ref/forces.ts';
 import { Solver } from '../src/avbd3d/ref/solver.ts';
+import * as THREE from 'three/webgpu';
+import type { Cloth } from '../src/lib/cloth.ts';
 import { World } from '../src/lib/world.ts';
 import { gpuTest } from './device.ts';
 
@@ -137,4 +144,80 @@ gpuTest('position precision: Body.position reads the full position (f64 hi + lo)
   console.log(`position precision readback at 1,000 m after 1 s at 1 mm/s: compensated ${(1e6 * full).toFixed(3)} µm, f32 ${(1e6 * plain).toFixed(3)} µm`);
   assert.ok(Math.abs(full - 1e-3) < 1e-6, `compensated: ${full}`);
   assert.equal(Math.abs(plain / 2 ** -14 - Math.round(plain / 2 ** -14)) < 1e-9, true, `f32 reads a multiple of the ulp: ${plain}`);
+});
+
+/** ulp of x (an f32's spacing at x): the bound under which a lo is valid, as the shader's. */
+const ulpOf = (x: number) => Math.max(2 ** Math.floor(Math.log2(Math.abs(x) || 2 ** -126)), 2 ** -63) * 2 ** -23;
+
+/** The sheet's mechanical energy (J) from hi + lo positions less `off`: kinetic, gravity, its edges' and bending's. */
+async function sheetEnergy(world: World, cloth: Cloth, off: number): Promise<number> {
+  const rec = await world.solver.readParticles();
+  const n = cloth.set.count;
+  const x = new Float64Array(3 * n);
+  for (let i = 0; i < n; i++) {
+    const o = (cloth.set.offset + i) * BODY_FLOATS;
+    for (let c = 0; c < 3; c++) {
+      const [hi, lo] = [rec[o + B_POS + c], rec[o + B_INERTIAL_POS + c]];
+      x[3 * i + c] = hi + (Math.abs(lo) <= 2 * ulpOf(hi) ? lo : 0) - off;
+    }
+  }
+  const v = cloth.set.velocities;
+  const m = cloth.masses;
+  const g = world.gravity;
+  let e = 0;
+  for (let i = 0; i < m.length; i++) e += 0.5 * m[i] * (v[3 * i] ** 2 + v[3 * i + 1] ** 2 + v[3 * i + 2] ** 2) - m[i] * (g[0] * x[3 * i] + g[1] * x[3 * i + 1] + g[2] * x[3 * i + 2]);
+  for (const { constraints } of cloth.groups) {
+    if (constraints.stiffness === 'hard') continue;
+    constraints.ends.forEach(([a, b], k) => {
+      if (!('set' in a) || !('set' in b)) return;
+      const [p, q] = [3 * a.index, 3 * b.index];
+      e += 0.5 * (constraints.stiffness as number) * (Math.hypot(x[p] - x[q], x[p + 1] - x[q + 1], x[p + 2] - x[q + 2]) - constraints.rest[k]) ** 2;
+    });
+  }
+  for (const { bending } of cloth.bending) {
+    for (let h = 0; h < bending.count; h++) {
+      const q = bending.quads.subarray(4 * h, 4 * h + 4);
+      const K = bending.K.subarray(4 * h, 4 * h + 4);
+      let s2 = 0;
+      for (let c = 0; c < 3; c++) {
+        let sum = 0;
+        for (let l = 0; l < 4; l++) sum += K[l] * (x[3 * q[l] + c] - x[3 * q[0] + c]);
+        s2 += sum * sum;
+      }
+      e += 0.5 * bending.stiffness * bending.c[h] * s2;
+    }
+  }
+  return e;
+}
+
+gpuTest('position precision: Rayleigh damping 4 km from the origin dissipates as it does at the origin', async (device) => {
+  const D = 4000;
+  /** Energy at 1 s and 2 s of the swinging sheet offset by (off, off, off) with damping β. */
+  const run = async (off: number, beta: number) => {
+    const world = await World.create({ device, maxBodies: 1, maxParticles: 128, dt: 1 / 60, iterations: 320 });
+    try {
+      const matrix = new THREE.Matrix4().makeTranslation(off, 1 + off, off).multiply(new THREE.Matrix4().makeRotationX(-Math.PI / 2));
+      const cloth = world.addCloth(new THREE.PlaneGeometry(0.5, 0.5, 10, 10), { matrix, density: 0.1, stretch: 500, bending: 1e-3, pins: [110, 120], ...(beta > 0 ? { damping: beta } : {}) })!;
+      const out: number[] = [];
+      for (let step = 1; step <= 120; step++) {
+        world.step();
+        if (step % 60 === 0) {
+          await world.read();
+          out.push(await sheetEnergy(world, cloth, off));
+        }
+      }
+      assert.equal(world.solver.positionPrecision, 'compensated');
+      assert.equal(world.solver.dampingCode, beta > 0);
+      return out;
+    } finally {
+      world.destroy();
+    }
+  };
+  const [o0, o10, f0, f10] = [await run(0, 0), await run(0, 0.01), await run(D, 0), await run(D, 0.01)];
+  for (const k of [0, 1]) {
+    const [atOrigin, farOut] = [o0[k] - o10[k], f0[k] - f10[k]];
+    console.log(`damped sheet at ${k + 1} s: origin ${o10[k].toFixed(6)} J (damping took ${atOrigin.toExponential(3)}), 4 km ${f10[k].toFixed(6)} J (${farOut.toExponential(3)})`);
+    assert.ok(Math.abs(f10[k] - o10[k]) <= 1e-5 && Math.abs(f0[k] - o0[k]) <= 1e-5, `at ${k + 1} s: ${f10[k]} against ${o10[k]}, undamped ${f0[k]} against ${o0[k]}`);
+    assert.ok(Math.abs(farOut - atOrigin) <= 0.05 * atOrigin, `damping's dissipation at ${k + 1} s: ${farOut} against ${atOrigin}`);
+  }
 });

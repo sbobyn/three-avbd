@@ -2,6 +2,46 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — A body resting with a gap sinks through the contact margin, as the reference does; damping 4 km out reads lo too (STE-3700)
+
+Source: `main` at `ec132e5` plus the `ste-3700-resting-gap` branch. Measured with `tests-gpu/resting-gap.gpu.test.ts`,
+`tests-gpu/position-precision.gpu.test.ts` and two scratch scripts whose numbers are in
+`docs/measurements/resting-gap-2026-12-04.json`. M4 Max, Node, Dawn (`apple · metal-3`). Nothing here is for the M1
+or the GTX 1080.
+
+- **The issue (WC-8):** a ball set 5 cm above a heightfield "sinks to rest at about 3 mm/s". It is the method's contact
+  margin, on every surface and in the CPU reference. A contact row is C = (1 − α) C0 + J Δx (Eq. 18), with C0 the
+  step-start separation plus the margin (COLLISION_MARGIN 0.01 m, the demo's; `contactMargin`'s default). Rest needs
+  C = 0, so a body rests a margin deep; and C0 enters at (1 − α), so each step closes (1 − α) of what is left of the
+  margin. A body that arrives touching sinks (1 − α) · margin / dt = 6 mm/s at α 0.99 and 60 Hz, and is
+  margin (1 − αⁿ) deep after n steps: 2.6 mm at 0.5 s, 4.5 mm at 1 s, 9.5 mm at 5 s. The issue's 3 mm/s is that
+  sink about a second after touching.
+- **Reference and GPU, side by side** (a box of 0.4 m, a sphere of r 0.2, a lying capsule of r 0.1; dropped 5 cm; the
+  reference, z up, and the GPU seeded from the same scene with its defaults): depth below the floor 8.69 / 9.03 /
+  9.47 / 9.91 mm at 0.5 / 1 / 2 / 5 s for each shape, the GPU within 0.5 µm of the reference at every step. The
+  impact takes the body most of the way into the margin; the last millimetre goes at about 1 mm/s.
+- **World (y up, defaults), placed 0.1 mm deep** (every shape on a box floor, a static mesh and a heightfield): within
+  1.2 µm of −margin + (margin − 0.1 mm) αⁿ at every step. Placed a margin deep, every shape stays within 0.01 mm
+  for 5 s: that is the rest. The issue's sphere dropped 5 cm onto a heightfield is within 0.1 µm of the same drop
+  onto a box (8.39 mm deep at 1 s, 9.86 mm at 5 s). Placed exactly touching, a sphere on a static mesh and a lying
+  capsule on any floor find no contact at a zero gap and fall one step (2.7 mm, g dt²) first: a tie in detection,
+  not this behaviour.
+- **Outcome: a method property, recorded; nothing changed.** It would go with a smaller `contactMargin` (1.9 mm
+  instead of 10.4 deep, API.md) or a margin that enters at full weight rather than (1 − α) (not the paper's or the
+  demo's: every resting pin would move). Placing bodies a margin deep makes them rest at once.
+- **Rayleigh damping 4 km out, under compensated positions (the default with bending).** The D3-6 energy test's
+  swinging sheet (bending, 320 iterations) for 5 s, energy from hi + lo less the offset, at the origin and offset
+  (4,000, 4,000, 4,000) m. Undamped, the two agree to 2e-6 J. Damped, they did not: damping read the step's
+  displacement from hi alone (`dampStep`), which 4 km out moves in steps of 2.4e-4 m. At β 10 ms damping had taken
+  4.40e-4 J by 1 s there against 7.32e-4 J at the origin (−40%), and by 5 s the damped sheet held 3.4e-5 J more than
+  the undamped one (the origin's: 1.97e-4 J less). With `'f32'` the sheet 4 km out never moves at all. Fixed in the
+  compensated variant: `dampStep` adds lo's change over the step (`loMoved`), as the contact rows already did. After:
+  within 2e-6 J of the origin at every 0.5 s for β 0, 2 and 10 ms; damping's share within 0.05%. At 1 m, D3-6's
+  tests move by at most 1e-7 J (0.1905611 → 0.1905612 J at β 10 ms; ordering margins 9.127e-5 and 2.907e-4 J), and
+  its soft-edge parity improves from 1.18e-7 to 5.49e-8 m (it now reads what the f64 reference reads). This changes
+  the particle module of a World with bending and damping (compensated by default); no pin covers one. Worlds
+  without damping, and every `'f32'` World, compile what they did.
+
 ## 2026-12-04 — Bending Worlds default to compensated positions; readback; rigid bodies far out (STE-3701)
 
 Source: `main` at `f7a7491` (merged with `main` at `86a2a96`, the aero work, and `a294125`, Rayleigh damping; later `4235833`) plus the `ste-3701-bending-precision` branch. API:
