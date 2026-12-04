@@ -2,6 +2,43 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — Native hulls beside compounds: collided as hull pieces, bit-identical to one-part compounds, 6-14% slower in a pile (STE-3343 WC-10)
+
+World no longer refuses native hull bodies and compounds together. Measured on the M4 Max only (Dawn/Metal), branch
+`ste-wc10-native-hulls-compounds` from `main` at `f56a773`, merged with `ea46e4c`. Usage: API.md "Native hulls beside
+compounds". Lead decision (2026-12-04): lift the refusal by default and accept the cost.
+
+**The change.** A native hull body meeting a compound is a hull piece of the compound variant (`bodyPiece`, child 0),
+which reads its record from the geometry buffer (the hull buffer). Only the hull part variant's text changes: the
+96 of geometryContacts' 128 argument combinations without hull parts, and the compound raycast, hash as on `main`.
+
+**Correctness.** Twin worlds, a native hull or its one-part compound on a fixed compound slab, under a compound rock
+pair and a mallet, 3 s: bit-identical with the warm-start policies off (contacts every step and paths) and with the
+defaults (paths). Bounds stated before running were 1e-5 m (contacts) and 1 mm / 1 cm (paths).
+
+**Step time** (`scripts/compound-native-hulls.ts`): half the bodies native hulls (three rocks), half compounds (rock
+pairs, mallets, rock-and-ball), in a bin; 10 s settling, then 10 s timed with a read every 10 steps; against the same
+pile with each native hull a one-part compound (`parts`). Interleaved, on a GPU quiet of other jobs at each start.
+
+| campaign | bodies | native | parts | native over parts |
+|---|---|---|---|---|
+| 1 (3 rounds) | 1,000 | 3.27, 3.09, 3.04 ms (median 3.09) | 2.70, 2.87, 2.78 (median 2.78) | +11% (medians) |
+| 1 (3 rounds) | 4,000 | 5.44, 4.22, 5.14 (median 5.14) | 4.72, 4.46, 4.51 (median 4.51) | +14% (medians) |
+| 2 (5 rounds, paired) | 1,000 | 2.92, 3.09, 3.77, 3.10, 2.94 | 2.76, 2.89, 3.76, 2.75, (5.57) | +6, +7, 0, +13% (median +6.5%; round 5 overlapped other work) |
+| 2 (5 rounds, paired) | 4,000 | 3.56, 3.56, 5.19, 3.48, 4.11 | 3.47, 3.25, 4.50, 3.93, 3.33 | +3, +10, +15, -11, +23% (median +10%) |
+
+- Settling is the same: overflow 0, none out of the bin, lowest centre 0.0672 m in both, 0-6 above 2 cm/s in either.
+- **Third mode, `parts+1`** (the one-part pile with one native hull outside the bin: the contacts module is the hull
+  one, but no native hull meets the pile): 3.02, 2.92, 3.72, 2.79 ms at 1,000 (paired with `parts`: +9, +1, -1, +1%)
+  and 3.14, 3.23, 4.55, 4.20, 3.25 at 4,000 (-10, -1, +1, +7, -2%). Median about +1% and -1%: no measurable cost.
+- **Inference, not profiled:** the cost is not the hull contacts module being compiled, but the native hulls' own
+  pairs (with each other, the floor and the walls) going through the contacts module's hull narrowphase, which on this
+  pile costs more than the compound path's hull part narrowphase for the same pairs.
+- The GPU's own state moves these numbers by 30% between campaigns (`parts` at 4,000: 4.5-4.7 ms in the first, 3.3-4.5
+  in the second); only the paired comparisons are meaningful.
+
+**Unverified.** The M1 and GTX 1080.
+
 ## 2026-12-04 — A World described as a scene spec round-trips; what a spec version 4 should take first is gravity off z, then collision groups (STE-3346)
 
 Source: branch `ste-3346-world-describe` from `main` at `77db769`. Measured by the tests named below, on the

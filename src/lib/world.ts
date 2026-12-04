@@ -2082,7 +2082,9 @@ export class World {
 
   /**
    * Add a convex hull (of points, or a shape from convexHull); null when the world is full. It
-   * collides as a hull where the device allows (World.hullsEnabled), else as its bounding box.
+   * collides as a hull where the device allows (World.hullsEnabled), else as its bounding box. Beside compounds
+   * (since 2026-12-04) it collides with their parts as a hull part would; a one-part compound of the same hull
+   * behaves the same and steps faster in a big mixed pile (docs/API.md "Native hulls beside compounds").
    */
   addHull(options: HullOptions): Body | null {
     this.assertLive('addHull');

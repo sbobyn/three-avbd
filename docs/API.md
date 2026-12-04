@@ -3504,7 +3504,8 @@ world.capabilities.compounds; // true: standard backend, built-in shaders, adapt
   raycast compiles the compound raycast variant. A World that never adds a compound compiles nothing new.
 - **Refused (throwing before anything changes), not yet collided:** hull parts (collided since 2026-12-04: see
   [Compound hull parts](#compound-hull-parts-wc-10-2026-12-04-ste-3343)); compounds with native hulls live or
-  reserved (either order; box-fallback hulls collide as boxes); compounds with static meshes or heightfields (either
+  reserved (either order; box-fallback hulls collide as boxes; collided since 2026-12-04: see [Native hulls beside
+  compounds](#native-hulls-beside-compounds-wc-10-2026-12-04-ste-3343)); compounds with static meshes or heightfields (either
   order; slice 3); compounds in a World made with `maxParticles`. As meshes are: SDF collisions, a collision backend,
   custom shaders, fixed storage and sensors (a compound is never a sensor). `querySnapshot` throws for a World with a
   live compound ("no query kernel for the 'compound' shape"); `BodyMesh` does not draw compounds yet. (As of slice 2.
@@ -3562,7 +3563,7 @@ world.capabilities.compounds; // true: standard backend, built-in shaders, adapt
   were: every geometryContacts, emitStaged and raycast module without compounds hashes as on `e173375` (the SHA-256
   pins of `tests/mesh-variant.test.ts` and `tests/capsule-variant.test.ts`, unchanged, pass).
 - **No longer refused:** compounds with static meshes or heightfields (either order), and compounds in a World with
-  `maxParticles`. Still refused: hull parts (until 2026-12-04, [Compound hull parts](#compound-hull-parts-wc-10-2026-12-04-ste-3343)), native hulls, fixed storage, sensors, SDF collisions, a collision backend
+  `maxParticles`. Still refused: hull parts (until 2026-12-04, [Compound hull parts](#compound-hull-parts-wc-10-2026-12-04-ste-3343)), native hulls (until 2026-12-04, [Native hulls beside compounds](#native-hulls-beside-compounds-wc-10-2026-12-04-ste-3343)), fixed storage, sensors, SDF collisions, a collision backend
   and custom shaders. `querySnapshot` and `BodyMesh` still do not handle compounds (slice 3b; done since:
   [Compounds drawn and queried](#compounds-drawn-and-queried-wc-10-slice-3b-2026-12-04-ste-3343)).
 - **Checked:** `tests-gpu/compound-mesh.gpu.test.ts` (a one-part compound against the body of its shape on a mesh and
@@ -3681,8 +3682,8 @@ flowchart LR
   raycast variant gained the hull branch for every compound World (one comparison a part).
 - **Refused:** capsules and hull parts never meet (capsule-hull pairs are not collided, as for native hulls): a
   compound with both, with hull parts where capsule bodies or capsule parts are live, with capsule parts where hull
-  parts are, and `addCapsule` where hull parts are live. Native hull bodies alongside compounds are still refused
-  (the next WC-10 slice).
+  parts are, and `addCapsule` where hull parts are live. Native hull bodies alongside compounds were refused until
+  2026-12-04 ([Native hulls beside compounds](#native-hulls-beside-compounds-wc-10-2026-12-04-ste-3343)).
 - **Checked:** `tests-gpu/compound-hulls.gpu.test.ts` (a one-hull-part compound against the native hull body on a
   floor, a mesh and a heightfield, under a sphere, a box and a second hull: the same contacts every step and the same
   path, with the contacts module's own warm-start policies off; a constructed hashed-key repeat; rays; every variant
@@ -3724,6 +3725,47 @@ flowchart LR
 - **Checked:** `tests-gpu/compound-warm-start.gpu.test.ts` (box, sphere, capsule and hull parts, at rest and landing
   at 3 m/s, on a floor, a slab, a mesh and a heightfield, against the native body and the native body nudged 1 µm),
   `tests-gpu/compound-hulls.gpu.test.ts` with the defaults.
+
+### Native hulls beside compounds (WC-10, 2026-12-04, STE-3343)
+
+Source: the `ste-wc10-native-hulls-compounds` branch (from `main` at `f56a773`, merged with `ea46e4c`):
+[`wgsl-compound.ts`](../src/avbd3d/gpu/wgsl-compound.ts) (`bodyPiece`, `compoundContacts`),
+[`solver.ts`](../src/avbd3d/gpu/solver.ts) (`writeBodies`), [`world.ts`](../src/lib/world.ts) (`addHull`,
+`addCompound`), [`scripts/compound-native-hulls.ts`](../scripts/compound-native-hulls.ts). Measured on the M4 Max only
+([FINDINGS](FINDINGS.md) 2026-12-04 "Native hulls beside compounds").
+
+```ts
+world.addCompound({ parts: [{ shape: 'hull', hull: rock }, { shape: 'box', size: [0.06, 0.06, 0.5], position: [0, 0, -0.3] }] });
+world.addHull({ shape: rock, position: [1, 1, 0] });                       // no longer refused
+world.addCompound({ parts: [{ shape: 'hull', hull: rock }], position: [2, 1, 0] }); // the same rock, faster in a big pile
+```
+
+```mermaid
+flowchart LR
+  Pair[pair: native hull body and compound] --> Route[routing broadphase: geometry region, as every compound pair]
+  Route --> CC[compoundContacts, hull part variant]
+  CC --> BP[bodyPiece: SHAPE_HULL + offset -> a hull piece, child 0]
+  BP --> Same[collideHullPieces / collidePoly, keys compoundHullKey, as a one-part compound]
+  NN[native hull with native hull, box, sphere] --> CM[contacts module's hull narrowphase, unchanged]
+```
+
+- **What collides.** A native hull body against a compound's parts collides as a hull piece of the compound variant,
+  exactly as a one-part compound of its hull does (box, hull and sphere parts; capsule parts never meet hulls, as
+  before). Its pairs with non-compound bodies stay on the contacts module.
+- **What compiles.** The compound variant with hull parts, once, as soon as a native hull and a compound are both
+  present (either order), with hull vertex contacts and CCD as configured. Every other module is byte-identical; in
+  the hull part variant, `bodyPiece` gains the native hull branch and `compoundContacts` loses its early return for
+  native hulls.
+- **No longer refused:** `addHull` with live compounds and `addCompound` with live or reserved native hulls. Still
+  refused: capsule parts where native hulls are live or reserved, and native hulls where capsule parts are live.
+  Box-fallback hulls (8-buffer devices) collide as boxes, as before.
+- **Cost.** A pile of half native hulls and half compounds steps 6-14% slower than the same pile with each native hull
+  a one-part compound of its hull (1,000 and 4,000 bodies). **One-part compounds are the faster way to mix hulls with
+  compounds today**; the results are the same (the twin test below is bit-identical).
+- **Checked:** `tests-gpu/compound-hulls.gpu.test.ts` (a native hull, or its one-part compound, on a fixed compound
+  slab under a compound rock pair and a mallet: the same contacts and path every step, with the policies off and with
+  the defaults), `tests/compound-variant.test.ts` (fake device: accepted either order, the variant compiled once,
+  capsule parts refused both ways).
 
 ### Compound hull vertex contacts (WC-10, 2026-12-04, STE-3343)
 
