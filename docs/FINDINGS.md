@@ -38,6 +38,215 @@ and a probe on the same rig, on Dawn (`apple · metal-3`), M4 Max. Nothing here 
   With 500 kg the 1 m joint broke at 0.94 of its `breakTorque`, and so would a `breakForce` joint:
   this is convergence, not units. The test uses equal 1 kg masses to measure the units alone.
   It bears on the collapse building, whose joints break in the first second at 10 iterations.
+
+## 2026-12-04 — Why the collapse building needs 11 iterations: its wall courses hang on joints that start slack; at 10 iterations the solve diverges even with unbreakable joints; a faster joint ramp stands at 6 to 20 iterations but breaks more after the impulses (STE-3664)
+
+Source: branch `ste-3664-collapse-iterations` from `main` at `43bcb63` (update guard and hull vertex contacts on).
+Measured with `scripts/collapse-probe.ts` (new; it reads every step) and `scripts/collapse-bench.ts`, on the
+three-destruction `collapse-building.json` of the entry below. Dawn (`apple · metal-3`), M4 Max. Nothing here is
+for the M1 or the GTX 1080. No behaviour changed.
+
+Method:
+- The probe leaves the building standing, with no impulses, for 1 s or 10 s.
+- It reads each joint's end-of-step |λ_lin| / fracture and its anchor gap.
+- With `--scale Infinity` the joints cannot break, and their loads are still read. The run is identical to
+  the breakable one up to that one's first break, so its peak load is the margin: below 1 means no break.
+
+**Which rows break, and when.** At 10 iterations, 66 joints break in the first second. All are pull rows (a
+ball joint has no other):
+- 59 of the 66 join a column to a wall block; 53 are in storeys 1 and 2, and only 2 in the ground storey.
+- None breaks before step 20 (2 at step 20, 9 at step 59).
+- No joint carries over 0.2 of its fracture in the first 10 steps. So this is not a start-up spike.
+
+**Load path.** A jointed pair does not collide: the solver's no-collide list, as in their engine (their
+`docs/bench-scene.md`).
+- A wall's upper courses therefore do not rest on the course below. They hang on their vertical wall–wall
+  joints, which are sized to 4 times the weight above, and on the lateral column–wall joints (46–55 kN,
+  sized by area).
+- Only a wall's bottom course and the columns stand on contact.
+- Ground storey after 1 s, 11 iterations, unbreakable joints (median drop):
+
+  | Bottom course | Second course | Third course | Columns | First-floor slabs |
+  |---|---|---|---|---|
+  | 0.46 cm | 6.2 cm | 10.2 cm | 1.25 cm | 2.3 cm |
+
+**The joints start slack.** A ball joint's pull rows start at `PENALTY_MIN` (1 N/m) and ramp by
+β|C| an iteration (β = `betaLin`, 1e4). They have no mass floor; hinges do.
+- After 5 steps at 11 iterations, the ground storey's column–wall anchors are 31 mm apart, close to 5 steps
+  of free fall (34 mm). The courses fall before the joints catch them.
+- The catch is the load peak: 0.62 of fracture, at steps 10–24.
+- The joints then hold the courses where they caught them. The median column–wall gap is 3–4 cm at
+  11 iterations and 5–6 cm at 10. With α = 0.99, the stabilisation closes 1 % of it a step.
+
+**10 against 11 is non-convergence, not strength.** With unbreakable joints at 10 iterations, the largest
+load keeps growing and the building comes down with no joint broken:
+
+| Time | 0.33 s | 0.5 s | 1 s | 2 s | 5 s |
+|---|---|---|---|---|---|
+| Largest load / fracture | 0.65 | 1.27 | 2.54 | 4.3 | (fallen) |
+| Roof | | | | | 4.93 m |
+
+At 11 iterations it stands for 10 s:
+
+| Time | Peak (by step 24) | 1 s | 5 s | 10 s |
+|---|---|---|---|---|
+| Largest load / fracture | 0.62 | 0.30 | 0.39 | 0.35 |
+| Roof | | | | 18.944 m |
+
+That is a margin of 1.6 at the peak and about 2.6 after. Iterations are not monotone:
+- 8 and 9 break 60 and 62 joints in 1 s.
+- 12 and 16 peak at 0.60 and 0.57.
+- 20 creeps. At the file's thresholds, 5 ground and first-storey column–wall joints break between 1.7 s and
+  4 s, and two more reach 0.99 by 10 s.
+
+**Ruled out.**
+
+| Change (10 iterations) | Joints broken in 1 s |
+|---|---|
+| None | 66 |
+| Warm start: `gamma` 0.99 | 63 |
+| Warm start: `gamma` 0.9999 | 36 |
+| `contactMargin` 0.001 | 80 |
+| `contactMargin` 0.003 | 25 |
+
+- The update guard and hull vertex contacts make no difference. With them off (`--opt-out`), the 1 s
+  results at 10 and 11 iterations, and the 10 s run at 11, are identical.
+
+**Existing opt-ins give no margin.**
+
+| Opt-in (10 iterations) | Joints broken in 1 s | Unbreakable peak |
+|---|---|---|
+| `joints.alpha` 0.9 | 9 | 6.8 (at 2 s) |
+| `joints.alpha` 0.95 | 53 | |
+| `joints.loadPenalty` 0.5 | 31 | |
+| `joints.loadPenalty` 1 | 69 | |
+| `joints.loadPenalty` 2 | 351 | |
+
+- At 11 iterations, `loadPenalty` 1 breaks 66. It stiffens the rows already carrying load, so they take
+  more of it.
+
+**Cheap changes.**
+- **A faster ramp holds.**
+  - Global `betaLin` 1e5 (joints and contacts, set on `World.solver.params`): 0 broken; peak 0.51, 0.20
+    at 10 s.
+  - A prototype, not committed, changes only the pull rows of ball and fixed joints (one line of
+    `dualJoint`, as a joint-tuning rewrite). It does as well:
+
+    | Joint β | 3e4 | 1e5 | 1e6 |
+    |---|---|---|---|
+    | Peak load at 10 iterations | 0.53 | 0.525 | 0.68 |
+    | Load at 10 s | 0.21 | 0.197 | 0.22 |
+    | Storey-1 column–wall gap | | 13 mm | 3 mm |
+
+  - At 1e5, iteration counts from 6 to 20 all stand: peaks 0.50–0.71, about 0.2 at 10 s. 4 iterations still
+    falls.
+  - It swaps a constant, so the step cost should not change (not measured).
+- **A mass floor, as the hinge's, does worse.** Prototype, not committed:
+  - With the heavier end's m/dt², 257 joints break by step 9 (ground-storey column–wall and cornice–slab).
+    Stiff from the first step, the joints carry the building's settling on its contacts.
+  - With the lighter end's: 126.
+  - With 0.1 of the heavier end's: 19, all cornice–slab (270 kg cornices on 10 t slabs).
+- **The catch: stiffer joints break more after the impulses** (`collapse-bench.ts`, `main` at `43bcb63`):
+
+  | Setting | Broken at 1 s | Broken at 10 s |
+  |---|---|---|
+  | 10 iterations | 66 | 1,811 |
+  | 11 iterations | 0 | 1,814 |
+  | 10 iterations, joint β 3e4 | 0 | 2,381 |
+  | 10 iterations, joint β 1e5 | 0 | 2,957 |
+  | 11 iterations, joint β 1e5 | 0 | 3,105 |
+  | Theirs | 0 | 1,342 |
+
+  The entry below, at `878ff6b`, had 1,806 and 1,805 at 10 s.
+
+**Proposal (not made default):** an opt-in `joints.beta`.
+- It is the pull rows' ramp for ball and fixed joints, apart from the step's `betaLin`, as `joints.alpha` is
+  apart from α.
+- It is one rewrite in `wgsl-joint-tuning.ts`; without it the modules are unchanged.
+- At 3e4 it gives the building a margin of 1.9 at the peak and about 5 standing, at 10 iterations or fewer.
+- Their fracture numbers were set against their own engine's joints. Taking it means re-scaling those
+  thresholds for the collapse, or staying at 11 iterations: a real margin of 1.6, but 20 iterations creep.
+- Not measured: whether the same slow ramp causes the ringing of a heavy body on a fixed joint
+  (STE-3338, PR #237).
+
+## 2026-12-04 — Ragdolls on a cloth: no body passes through at 10 to 450 ragdolls once they start lying down and the World takes 30 iterations at 120 Hz; rigid CCD helps neither the cloth nor, under #236's defaults, the tablecloth's floor (STE-3653, §7 row 5)
+
+Source: branch `ste-3653-ragdoll-cloth` from `main` at `98fca7d`, then `main` at `43bcb63` (#236: the update guard and
+hull vertex contacts on by default) merged in and the page's runs, the cloth pile and the flung props re-measured.
+Measured with `scripts/ragdoll-cloth.ts`, `scripts/tablecloth.ts flung` and `scripts/cloth-pile.ts --profile`
+(`docs/measurements/ragdoll-cloth-2026-12-04.json`) on Dawn (`apple · metal-3`), M4 Max;
+nothing here is for the M1 or the GTX 1080. Scene: `examples/ragdoll-cloth-scene.ts`, the capsule ragdolls (11 bodies,
+10 limited joints each) dropped in layers onto a 10 m, 100 × 100 cloth pinned on its four edges (radius 'auto'
+5.05 cm, 0.5 kg/m², 3% strain limit) inside a rim of fixed walls, `particleMarginFraction` 0.1; 10 to 450 ragdolls
+(110 to 4,950 bodies), 10 s, read every 0.5 s.
+
+Bounds stated before the first run (§7 row 5, "bounded like the loaded-sheet bench; no body through the cloth"):
+every body and particle finite and within 50 m of the origin, no contact overflow (the loaded-sheet bench's), and no
+body centre over the cloth's plan below its surface less a particle radius at any read (`throughCloth`).
+
+| Ragdolls start | dt, iterations | Through (most at a read), 10 / 100 / 200 / 450 ragdolls |
+|---|---|---|
+| standing (feet first) | 1/60, 10 | 1 / 22 / — / — |
+| standing | 1/60, 20 | 1 / 5 / — / — |
+| standing | 1/120, 10 | 0 / 8 / — / — |
+| standing | 1/120, 20 | 0 / 0 / 2 / 19 |
+| standing | 1/240, 10 | 0 / 4 / — / — |
+| lying | 1/60, 10 | 1 / 2 / — / — |
+| lying | 1/120, 10 | — / 0 / 1 / 6 |
+| lying | 1/120, 20 | — / 0 / 0 / 2 |
+| lying | 1/240, 10 | — / — / — / 2 |
+| **lying (the page)** | **1/120, 30** | **0 / 0 / 0 / 0** (and 50: 0) |
+
+- Every run finite, within 50 m, no overflow. The page's settings meet every bound at every count, before and after
+  #236 (its rows reproduce to the last printed digit on the merged tree); 30 iterations at
+  120 Hz is 6× the 60 Hz, 10-iteration cost a second of simulation. The misses above are recorded, not moved.
+- How a body passes: a shin landing at 4.5–5 m/s (the sheet sagging away under the load) sinks between the
+  particles. A standing ragdoll puts its weight on two 4.5 cm shin caps over a 10.1 cm particle cell, and the
+  contact normals push the cell's particles apart sideways; no hole opens (the longest diagonal edge reaches 6.7%).
+  Not the margin (22 through without `particleMarginFraction` as with it), cloth stiffness (`stretch` 1e5: 22), the
+  strain limit (1%: 14), a heavier cloth (2 kg/m²: 62) or `stretch: 'hard'` (2 through, and the sheet sank to the
+  floor). A finer cell is worse: a 5 m sheet (5 cm cell, 2.5 cm particles) let 48 through at 100 standing, 30 lying.
+  Dropping from 5 cm in place of 40 cm: 3. So iterations and step decide it, and the dynamic limb has no speculative
+  contact against particles (`particleContactDistance` is for fixed bodies only).
+- `particleMarginFraction` 0.1 against the World's margin at the page's settings: none through either way; at 450
+  without it one body centre sat 46.9 mm below the surface and one body went over the rim (with it: 22.6 mm above,
+  none over). Kept on.
+- Rigid CCD (`ccd`, #221) at the page's settings, 450 ragdolls, `minSpeed` 10 and 2: unchanged (0 through, 0 over the
+  rim, so nothing reaches the floor). It does not cover dynamic–dynamic pairs, so it cannot stop a limb crossing the
+  cloth; not used on the page.
+- The cloth sags 1.1–1.3 m under any count: a 3% strain limit over a 5 m half-span allows √(5.15² − 5²) ≈ 1.2 m.
+
+Tablecloth, flung props and CCD (`scripts/tablecloth.ts flung`: the fast pull, 2 s, read every step), ccd off / on at
+`minSpeed` 10 (the recommended 0.08 m a step at 1/120) / on at 2:
+
+| Tables | Main | Most props sunk past margin + 2 mm at a read | Deepest centre below the floor's top | Ended through (> 10 cm) |
+|---|---|---|---|---|
+| 1 | `98fca7d` | 1 / 1 / 0 | 29.4 / 29.4 / 0.9 mm | 0 / 0 / 0 |
+| 4 | `98fca7d` | 4 / 4 / 0 | 116.2 / 116.2 / 10.4 mm | 0 / 0 / 0 |
+| 16 | `98fca7d` | 19 / 19 / 9 | 364.7 / 364.7 / 453.0 mm | 11 / 11 / 3 |
+| 1 | `43bcb63` | 0 / 0 / 0 | 2.1 / 2.1 / 5.1 mm | 0 / 0 / 0 |
+| 4 | `43bcb63` | 0 / 0 / 2 | 5.3 / 5.3 / 16.3 mm | 0 / 0 / 0 |
+| 16 | `43bcb63` | 1 / 1 / 0 | 12.8 / 12.8 / 9.0 mm | 0 / 0 / 0 |
+
+- The flung props' sinking was the hull props' face contacts, not tunnelling: #236's hull vertex contacts remove it
+  (the props are plate, cup and bowl hulls and boxes), and nothing ends through the floor at any count.
+- `ccd` at the recommended `minSpeed` changes nothing on either tree: props land slower than 10 m/s (the fastest,
+  11.8–15.0 m/s, is mid-flight). At 2 m/s it helped before #236 and does not after (16.3 mm at 4 tables against
+  5.3 off). The tablecloth page keeps ccd off.
+
+Cloth pile cost (the 64-sheet page, 65,536 self-colliding particles; `scripts/cloth-pile.ts 64 --profile`: after the
+10 s, the GPU phases of 8 single steps by timestamp query, median, and 120 unread 1/60 s frames): GPU 8.39 / 8.59 ms
+a step (`98fca7d` / `43bcb63`), of which the solve 6.62 / 6.49 (76–79%), collision (broadphase, narrowphase and
+self-collision pairs) 1.25 / 1.25 (15%), adjacency and colouring 0.5; a frame of two steps unread 28.3 / 15.6 ms
+wall (each the one run with no other GPU job beside; a second merged run overlapped another session's GPU tests and
+read 95.7 ms a step, discarded). The 61 ms a frame recorded for 64 sheets in "The cloth pile" was the script's: a
+readback and a CPU closest-pair search over 65k particles every 0.5 s, which the page does not do. So the page's
+step is solve-bound; a performance pass would target the particle solve (18 colours × 10 iterations of particle
+primal with self-collision rows), not the broadphase or readback.
+
+On the merged tree the cloth pile's 4 and 8 sheets reproduce; 16, 32 and 64 move (closest pair 17.7 → 18.4, 17.8 →
+17.2, 17.6 → 17.8 mm; height 1.09 → 1.12, 1.03 → 1.01, 1.04 → 1.04) and every bound still holds.
+
 ## 2026-12-04 — Update guard and hull vertex contacts on by default (STE-3702)
 
 Source: branch `ste-3702-default-guard-hull-vertices` from `ste-3703-guard-warm-start-and-particles` (`main` at
@@ -591,7 +800,10 @@ M4 Max. Nothing here is for the M1 or the GTX 1080.
     loader maps them. A ball joint has no angular row, so it breaks on its pull only. Its
     `torqueArm` is ignored: the World works out its own.
   - Impulses use `applyImpulse(impulse, point)` (N·s at a world point) before step `step`.
-- Worked around: the World loader (`src/scene/world3d.ts`) refuses hull bodies.
+- Worked around: the World loader (`src/scene/world3d.ts`) refuses hull bodies. Later (2026-12-04,
+  `ste-3664-loader-hulls`): the loader takes hulls and the script loads through it. Every per-second row
+  (joints broken, bodies down, drops, roof) is identical at 10 and 11 iterations, so the numbers below
+  stand.
   - The script checks the rest of the file with `worldUnsupported` (hulls relabelled as boxes).
   - It then makes the bodies itself in the loader's order, with `addHull`.
   - Suggested follow-up: hulls in the World loader. That would change two refusal assertions,
