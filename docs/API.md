@@ -3302,7 +3302,10 @@ world.capabilities.compounds; // true: standard backend, built-in shaders, adapt
   geometry region, where geometryContacts' compound variant (`compoundContacts`) loops over child pairs whose
   bounding spheres touch, collides each with the contacts module's own box SAT and clipping, sphere and capsule
   code (spheres as zero-length capsules, as in the reference compound), and stages one manifold a touching child
-  pair (at most `GEOMETRY_SLOTS` = 4 a body pair, in child order; more is reported as `STAGED_SLOTS`), flagged
+  pair (at most `GEOMETRY_SLOTS` = 4 a body pair, in child order; more is reported as `STAGED_SLOTS`. Since slice 5,
+  2026-12-04, `main` at `b6cc865` plus `ste-wc10-compound-deepest`: the 4 deepest, each touching part pair's depth
+  its deepest point along the normal, a deeper one past the budget overwriting the shallowest kept slot in place;
+  [FINDINGS](FINDINGS.md) "Compounds keep their 4 deepest part pairs"), flagged
   `STAGED_COMPOUND`, keys from `compound-keys.ts`. `emitStaged`'s compound variant finds a staged manifold's
   predecessor by its child pair (the first contact key's child bits) instead of its normal, so the warm start
   carries over per child pair.
