@@ -39,8 +39,10 @@ none lost, by case 4's measure).
 | shared factor (part 2) | 20 / 19 / 17; 40 | 0 / 1 / 2; 15 | 0 / 0 / 1; 15 | 1 / 2 / 1; 27 |
 | shared factor (re-run on this tree) | 22 / 11 / 14; 40 | 0 / 0 / 0; 14 | 0 / 0 / 1; 15 | 1 / 2 / 1; 27 |
 | **separate factors** | 15 / 13 / 24; 42 | 0 / 0 / 3; 43 | 1 / 1 / 3; 18 | 2 / 5 / 3; 19 |
+| separate factors + guard + `hullVertexContacts` (after merging `main` at `540f35a`) | 4 / 3 / 4; 19 | 0 / 1 / 1; 19 | 1 / 1 / 1; 16 | 10 / 5 / 9; 44 |
 
-No launches with either form. The pours are not bit-reproducible run to run (the same pour has given 17 and 23
+No launches with either form. In the last row (the `world` pour's code is unchanged by the merge) most of the drop in
+the mixed pours is irregular hulls no longer sinking; tetrahedra at dt 1/120 lose a few more (10 / 5 / 9). The pours are not bit-reproducible run to run (the same pour has given 17 and 23
 lost), so differences of a few bodies are within noise; the 43 m/s at dt 1/120 is one body.
 
 **Count-based chaotic bounds** (additional tests; `tests-gpu/showcase-scale.gpu.test.ts` and
@@ -60,42 +62,48 @@ Per run on the script, alone on the GPU: showcase 0.3 s, stairs 4.3-5.1 s. In `p
 share the GPU, a stairs run cost 14 s (ten runs: 144 s) in one gate and 35 s (three runs: 104 s) in another, and the
 ten showcase runs 11-23 s. Even three stairs runs exceed the ~60 s budget, so `tests-gpu/chaotic-counts.gpu.test.ts`
 (scenes in `tests-gpu/chaotic-counts.ts`, shared with the script) gates only the ten showcase runs k = 11..20, against
-the bounds above. The stairs counts stay in `scripts/chaotic-bounds.ts stairs --from 11` (ten runs, about 45 s alone).
+the bounds above. The stairs counts stay in `scripts/chaotic-bounds.ts stairs --from 11` (ten runs, about 45 s alone). In the final gate the
+showcase count test took 21.7 s (GPU suite 469 s, shared).
 
-**The proposed default set, re-stated: guard + trust region 0.25 / 0.25 (separate factors), forced on** through a
-temporary edit (`layout.ts` `BODY_UPDATE_GUARD = true` and a trust-region default in `checkStability`; reverted),
-on this tree. Nothing re-recorded.
-- *Module-text pins, 30 CPU tests* (origin/main fingerprints and compile-what-it-did comparisons; the same 30 as in
-  part 3).
-- *Default-off assertions, 5:* CPU `stability absent, {} or updateGuard false is the option's absence`, `updateGuard:
-  only the solve module texts change`, `trustRegion and contactPenaltyMass: only the solve module texts change`,
-  `stability composes with the precision the first bending element turns on`; GPU `stability with compensated
-  positions: within 1e-6 of compensated alone where it never acts` (its baseline gains the 0.25 trust region).
-- *Seeded-step and custom-module comparisons, 5 GPU tests* the trust region binds in: distance seeded step (rigid diff
-  2.3 mm), targets seeded step, pending colours ×2, proper colouring.
-- *Behavioural bounds, 2 GPU tests:*
-  - `showcase-scale` (single unperturbed trajectory): farthest 9.91 m (bound 6.5). Its counts over k = 11..20 pass
-    (mean 0.7 past, shipped 1.4), so this one is chance.
-  - `capsule-ragdolls-scene` (single trajectory): 2.68% moving over the 30th second (bound 2%; shipped 0.91%),
-    fastest 8.21 (shipped 2.16). **This one is a real regression.** Over 9 gravity-perturbed runs (k = 0..8):
+**The proposed default set, re-stated** on this branch merged with `main` at `540f35a` (which brings
+`hullVertexContacts`, FINDINGS "Hull face contacts drop vertices"), forced on through a temporary edit and reverted:
+`layout.ts` `BODY_UPDATE_GUARD = true`, a trust-region default of 0.25 / 0.25 in `checkStability`, and for set B
+`hullVertexContacts` defaulting to on wherever the contact shaders are built in. Nothing re-recorded.
+- **A: guard + trust region (separate factors).** CPU 34 of 1,172 fail, GPU 8 of 658.
+- **B: A + `hullVertexContacts`.** CPU 38 of 1,172 fail, GPU 8 of 658 (the same 8).
 
-    | Variant | Runs within 2% moving | Median moving | Fastest above 10 |
-    |---|---|---|---|
-    | shipped | 9 of 9 | 0.77% | 0 |
-    | guard alone | 9 of 9 | 0.77% (identical) | 0 |
-    | trust region 0.25 / 0.25, with or without the guard | 6 of 9 | 1.27% | 1 (11.6) |
-    | trust region 1 rad / 0.25 radii | 7 of 9 | 1.09% | |
-    | trust region 0.25 rad / 1 radius (guard too) | 9 of 9 | 1.00% | 0 |
+| Category | A | B adds |
+|---|---|---|
+| Module-text pins (origin/main fingerprints, compile-what-it-did comparisons) | 30 CPU (the same 30 as in part 3) | 3 CPU: `box-witness-variant` ×2 (a failed witness build; witness on), `particle-collision` (8 and 9 storage buffers). `hullVertexContacts`' other 4 pins are among A's 30 |
+| Default-off assertions | 4 CPU (`stability absent, {} or updateGuard false`; `updateGuard: only the solve module texts change`; `trustRegion and contactPenaltyMass: only the solve module texts change`; `stability composes with the precision the first bending element turns on`) and 1 GPU (`stability-precision`: its baseline gains the trust region) | 1 CPU (`hull-vertices-variant`: off, no module holds the variant) |
+| Seeded-step and custom-module comparisons | 5 GPU: distance seeded step (rigid diff 2.3 mm), targets seeded step, pending colours ×2, proper colouring | none |
+| Behavioural bounds | 2 GPU: `showcase-scale`, `capsule-ragdolls-scene` | none |
 
-    The translation bound of 0.25 radii slows the capsule ragdolls' settling. At 1 radius they settle, but the
-    launch protection is gone. With the guard, case 4 still loses 0 of 4,096, but the tetrahedron pours lose
-    103 / 106 / 123 at dt 1/60 (default 123-177) and 60 / 57 / 52 at dt 1/120, with the fastest at 79-118 m/s.
-- Passing with the set on: `static-mesh` case 4, the hinge ragdoll stairs (single trajectory), both new count tests
-  (showcase mean 0.7; stairs 0 hinges past 30°, median moving 1.45%), body-frame-inertia capsule ragdolls.
+The behavioural pair, identical in A and B (the showcase and the capsule ragdolls have no hulls):
+- `showcase-scale` (single unperturbed trajectory): farthest 9.91 m (bound 6.5). Its counts over k = 11..20 pass
+  (mean 0.7 past the half width, shipped 1.4), so this one is chance.
+- `capsule-ragdolls-scene` (single trajectory): 2.68% moving over the 30th second (bound 2%; shipped 0.91%), fastest
+  8.21 (shipped 2.16). **This one is a real regression.** Over 9 gravity-perturbed runs (k = 0..8; measured before the
+  merge, which changes nothing the capsules use):
 
-So no measured trust region meets every bound: 0.25 / 0.25 holds the launches and fails capsule-ragdoll settling,
-and 0.25 / 1 is the other way round. The guard alone left the capsule ragdolls identical to shipped. The full suites
-were not re-run with the guard alone in this part.
+  | Variant | Runs within 2% moving | Median moving | Fastest above 10 |
+  |---|---|---|---|
+  | shipped | 9 of 9 | 0.77% | 0 |
+  | guard alone | 9 of 9 | 0.77% (identical) | 0 |
+  | trust region 0.25 / 0.25, with or without the guard | 6 of 9 | 1.27% | 1 (11.6) |
+  | trust region 1 rad / 0.25 radii | 7 of 9 | 1.09% | |
+  | trust region 0.25 rad / 1 radius (guard too) | 9 of 9 | 1.00% | 0 |
+
+  The translation bound of 0.25 radii slows the capsule ragdolls' settling. At 1 radius they settle, but the launch
+  protection is gone: with the guard, case 4 still loses 0 of 4,096, but the tetrahedron pours lose 103 / 106 / 123 at
+  dt 1/60 (default 123-177) and 60 / 57 / 52 at dt 1/120, with the fastest at 79-118 m/s.
+
+Passing with either set on: `static-mesh` case 4 (0 lost), the hinge ragdoll stairs (single trajectory: 19.9° past at
+most, 1.18% moving), the update-guard and trust-region tetrahedron pours (0 past a wall), the showcase counts test.
+
+So no measured trust region meets every bound: 0.25 / 0.25 holds the launches and fails capsule-ragdoll settling, and
+0.25 / 1 is the other way round. The guard alone left the capsule ragdolls identical to shipped; the full suites were
+not re-run with the guard alone (or the guard with `hullVertexContacts`) in this part.
 
 
 ## 2026-12-04 — The cape crowd's particles inside limbs at 1/60 come at full stride, not from the standing start; the flag field test shortened (STE-3653)
