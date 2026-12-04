@@ -265,10 +265,14 @@ async function meshWorld(storage: number) {
  * SHA-256 and length of the mesh World's log on origin/main at 4726509 (no heightfield code), computed on a
  * checkout of that commit. (First pinned from 6eafcf6, the branch's base; re-pinned from main after merging it,
  * which added capsule-mesh contacts and sleeping, not from this branch.)
+ * Re-recorded 2026-12-04 (STE-3343), "capsule mesh query uses the capsule's own turned box, lead-authorised": the log
+ * carries geometryContacts' capsule module, one line of which changes. The old values, which the old capsule text
+ * still reproduces: 8: '969f31efb3f3ad17c3022de0e49da939bdfbf0c8deaec0ed5db52db255f4b90d',
+ * 9: '73a307ff1d593dd707e9aab0b23fa1ae0d3746fad180b07a1b60a1c6f0d1c734' (2585 entries each).
  */
 const MAIN_MESH_FINGERPRINTS: Record<number, [string, number]> = {
-  8: ['969f31efb3f3ad17c3022de0e49da939bdfbf0c8deaec0ed5db52db255f4b90d', 2585],
-  9: ['73a307ff1d593dd707e9aab0b23fa1ae0d3746fad180b07a1b60a1c6f0d1c734', 2585],
+  8: ['b91bf9bc772f84810800b8a8930fe70a202a838fe8cdcfe9ff37ffc05a6d7e4b', 2585],
+  9: ['7a65d73ec78c24ac78b63dd34643cb5db2a518f91347ba35a8ed04faecfb5fb0', 2585],
 };
 
 test('a World with static meshes and no heightfield makes, writes, compiles and dispatches what origin/main did (case 11)', async () => {
@@ -481,10 +485,13 @@ test('with capsules, geometryContacts is the capsule and heightfield variant in 
 });
 
 test('capsules against heightfields change only geometryContacts\' capsule and heightfield variant (the other three pinned from main at a53f888)', () => {
-  // SHA-256 of makeGeometryContactsWGSL(capsules, heightfields) on origin/main at a53f888, computed on a checkout of it
+  // SHA-256 of makeGeometryContactsWGSL(capsules, heightfields) on origin/main at a53f888, computed on a checkout of it.
+  // The capsule variant re-recorded 2026-12-04 (STE-3343), "capsule mesh query uses the capsule's own turned box,
+  // lead-authorised"; the old value, which the old capsule text still reproduces:
+  // '1bdb18720fdf0a8a3508a62a2393997946f4366fb14ce93eaff76f615ee0204a'
   const MAIN: [boolean, boolean, string][] = [
     [false, false, '695ce559a7739e2de015ee141c361c21426e2556d40eaebe035be2938e09dfb7'],
-    [true, false, '1bdb18720fdf0a8a3508a62a2393997946f4366fb14ce93eaff76f615ee0204a'],
+    [true, false, '96e565987b9bd5f081d60a25c11150091482c3f6ebd14dadd761cd5ae3cab1df'],
     [false, true, '5d9bebc36dca9cc688c2199290764914e440f7f592f5317e8b8546de15512922'],
   ];
   for (const [capsules, heightfields, hash] of MAIN) assert.equal(sha(makeGeometryContactsWGSL(capsules, heightfields)), hash, `capsules ${capsules}, heightfields ${heightfields}`);

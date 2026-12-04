@@ -24,15 +24,19 @@
 //   shape's lowest vertex) by the triangle's side planes; the shape's face clips the triangle by its side planes;
 //   points on or below the reference plane kept (PLANE_EPSILON, as clipHull); an edge pair gives the closest
 //   points of its two edges; a face with no point falls back to the edge pair when its axis separates at least as
-//   much as the face's (a deeper edge axis is not this triangle's overlap: its neighbours hold the contact).
+//   much as the face's (a deeper edge axis is not this triangle's overlap: its neighbours hold the contact), and
+//   otherwise, for the triangle's face, to the shape's vertices behind the triangle and inside its side planes
+//   (smooth terrain: two vertices as deep, each under the other's triangle, left both triangles without a point).
 //
 // Reduction (per pair, GEOMETRY_SLOTS manifolds by normal as spheres' and capsules'): a slot keeps the normal of
 // its deepest point, that point, and its extreme points along four tangent directions of its first normal (ties
 // along one go to the next direction, so an aligned box keeps its four corners); at staging, points within
 // POLY_SAME_POINT of one kept before are dropped, and the deepest unless POLY_DEEPEST_MARGIN deeper than every
 // extreme kept (on a face lying flat f32 picks any point as deepest), so a slot stages at most 5 points. Keys: (triangle << 5) |
-// feature, feature POLY_TRI_FACE + clip index (1-15), POLY_SHAPE_FACE + clip index (16-29) or POLY_EDGE (30); not
-// rolling, so static friction can pin the anchors as box contacts do.
+// feature; not rolling, so static friction can pin the anchors as box contacts do, and so a key must stay with its
+// point: the triangle's face keys a shape vertex POLY_TRI_FACE + its index mod 15 and a clipped point one of
+// POLY_SHAPE_FACE's 14 by (incident face, clip index) (polyTriKey); the shape's face POLY_SHAPE_FACE + clip index
+// (16-29); an edge pair POLY_EDGE (30).
 
 /** Feature codes of a box or hull contact's key (bits 0-4): the triangle's face, the shape's face, an edge pair. */
 export const POLY_TRI_FACE = 1;
@@ -74,6 +78,112 @@ export const makePolyBranchWGSL = (boxes: boolean, hulls: boolean): string => {
   }
 `;
 };
+
+/**
+ * polyContacts (a box or hull body against a mesh or heightfield), or with `child` (STE-3343 WC-10) childPolyContacts: the
+ * same for a compound's box child C (a Piece, ./wgsl-compound.ts) of body o, through geoBoxOf. Without `child` the text
+ * is WC-6's (and WC-8's), byte for byte.
+ */
+export const polyContactsText = (heightfields: boolean, child: boolean): string => /* wgsl */ `${child ? `/** Box child C of compound o against mesh body m (WC-10): as polyContacts, staged as the child's (compound-keys.ts compoundMeshKey), at most COMPOUND_MESH_SLOTS a body pair (*made). */
+fn childPolyContacts(pr: vec2u, m: u32, o: u32, C: Piece, made: ptr<function, u32>) {` : `/** A box's or hull's geometry pair (body o against mesh body m): the walk, polyTriangle per candidate, slots, staging. */
+fn polyContacts(pr: vec2u, m: u32, o: u32) {`}
+  let h = u32(SHAPE_GEOMETRY - bodies[m].angVel.w + 0.5);
+  let h1 = geometry[h + 1u];
+  if (geometry[h].x != MESH_KIND${heightfields ? ' && geometry[h].x != HEIGHTFIELD_KIND' : ''}) { return; }
+  let P = ${child ? 'geoBoxOf(C.b.h)' : 'geoPolyOf(o)'};
+  let qm = bodies[m].rot;
+  let cm = bodies[m].pos.xyz;
+  let qo = ${child ? 'C.q' : 'bodies[o].rot'};
+  let co = ${child ? 'C.b.c' : 'bodies[o].pos.xyz'};
+  // Mesh-local to the shape's frame: x = qrotate(qs, x_mesh) + ts
+  let qs = qmul(qconj(qo), qm);
+  let ts = qrotate(qconj(qo), cm - co);
+  // The walk's box: the shape's own box turned into the mesh's frame
+  let he = obbPad(P.h);
+  let toMesh = qconj(qs);
+  let ext = abs(qrotate(toMesh, vec3f(he.x, 0.0, 0.0))) + abs(qrotate(toMesh, vec3f(0.0, he.y, 0.0))) + abs(qrotate(toMesh, vec3f(0.0, 0.0, he.z)));
+  let centre = qrotate(qconj(qm), co - cm);
+  let thickness = min(min(min(P.h.x, P.h.y), P.h.z), GEOMETRY_THICKNESS);
+  let meshDouble = (h1.w & MESH_FLAG_DOUBLE_SIDED) != 0u;
+
+  var S: PolySlots;
+  var tested = 0u;
+  var walk = meshBoxWalk(h, centre - ext, centre + ext);
+  loop {
+    let t = meshNextInBox(&walk);
+    if (t == MESH_DONE) { break; }
+    let tv = meshTriangle(&walk, t);
+    let va = meshVertex(&walk, tv.x);
+    let vb = meshVertex(&walk, tv.y);
+    let vc = meshVertex(&walk, tv.z);
+    let a = qrotate(qs, va) + ts;
+    let b = qrotate(qs, vb) + ts;
+    let c = qrotate(qs, vc) + ts;
+    if (!obbTouches(a, b, c, he)) { continue; }
+    if (tested >= GEOMETRY_TRIANGLE_CAP) {
+      S.report |= STAGED_TRIANGLE_CAP;
+      break;
+    }
+    tested += 1u;
+    // The staged normal of a triangle's face: from its mesh-local corners, the same every step (the shape-frame
+    // one carries the shape's turn in f32, and emitStaged's tangent basis flips by the sign of that noise on an
+    // axis-aligned face, turning the warm-started friction by 90 degrees)
+    S.triWorld = qrotate(qm, normalize(cross(vb - va, vc - va)));
+    polyTriangle(P, a, b, c, tv.w, meshDouble, thickness, t, &S);
+  }
+  if (walk.flags != 0u) { S.report |= STAGED_WALK; }
+  if (S.report != 0u) { atomicOr(&counters[C_STAGED], S.report); }
+  if (S.count == 0u) { return; }
+
+  let capacity = arrayLength(&staging) / STAGED_VEC4S;
+  let ia = max(pr.x, pr.y);
+  let ib = min(pr.x, pr.y);
+  let shapeIsA = o == ia;
+  let friction = ${child ? 'sqrt(C.friction * bodies[m].pos.w)' : 'sqrt(bodies[ia].pos.w * bodies[ib].pos.w)'};
+  for (var i = 0u; i < S.count; i++) {${child ? `
+    if (*made >= COMPOUND_MESH_SLOTS) {
+      atomicOr(&counters[C_STAGED], STAGED_SLOTS);
+      return;
+    }
+    *made += 1u;` : ''}
+    let s = atomicAdd(&counters[C_STAGED], 1u) & STAGED_MASK;
+    if (s >= capacity) {
+      atomicOr(&counters[C_OVERFLOW], OVERFLOW_GEOMETRY);
+      return;
+    }
+    // The extremes, then the deepest, each unless within POLY_SAME_POINT of one kept; the deepest only when
+    // POLY_DEEPEST_MARGIN deeper than every extreme kept (a face lying flat has all as deep: f32 would pick any)
+    let nl = S.n[i];
+    let nw = S.nw[i];
+    var pick: array<u32, POLY_POINTS>;
+    var count = 0u;
+    var deepestKept = -3.0e38;
+    for (var k = 0u; k < POLY_POINTS; k++) {
+      let j = i * POLY_POINTS + k;
+      var same = k == 4u && dot(S.w[j] - S.q[j], nl) <= deepestKept + POLY_DEEPEST_MARGIN;
+      for (var c = 0u; c < count; c++) { if (length(S.q[j] - S.q[pick[c]]) <= POLY_SAME_POINT) { same = true; } }
+      if (!same) {
+        pick[count] = j;
+        count++;
+        deepestKept = max(deepestKept, dot(S.w[j] - S.q[j], nl));
+      }
+    }
+    let n = select(qrotate(qo, nl), nw, dot(nw, nw) > 0.5);
+    let at = s * STAGED_VEC4S;
+    staging[at] = vec4u(ia, ib, count, ${child ? 'STAGED_COMPOUND | STAGED_COMPOUND_MESH | select(0u, STAGED_COMPOUND_A, shapeIsA)' : '0u'});
+    staging[at + 1u] = bitcast<vec4u>(vec4f(select(-n, n, shapeIsA), friction));
+    for (var c = 0u; c < count; c++) {
+      let j = pick[c];
+      let q = S.q[j];
+      // The two points differ along the slot's normal only: the shape's point, and the triangle's side
+      let onShape = co + qrotate(qo, q);
+      let onMesh = co + qrotate(qo, q - nl * dot(q - S.w[j], nl));
+      staging[at + 2u + 2u * c] = vec4u(bitcast<vec3u>(select(onMesh, onShape, shapeIsA)), ${child ? 'compoundMeshKey(S.key[j], C.child)' : 'S.key[j]'});
+      staging[at + 3u + 2u * c] = vec4u(bitcast<vec3u>(select(onShape, onMesh, shapeIsA)), 0u);
+    }
+  }
+}
+`;
 
 /**
  * The box and hull code (see the file's comment). `hulls`: native hulls read from the geometry (hull) buffer as
@@ -254,6 +364,26 @@ fn polyPoint(S: ptr<function, PolySlots>, i: u32, n: vec3f, nw: vec3f, q: vec3f,
   }
 }
 
+/**
+ * A triangle-face point's feature from its identity, the same from step to step: a shape vertex v POLY_TRI_FACE +
+ * v mod 15, a clipped point (incident face, clip index) one of POLY_SHAPE_FACE's 14 (free in this branch); the next
+ * free one in its range when taken (used: the triangle's values so far, by feature bit). Static friction pins a stuck
+ * contact's anchors to its key, so a key that moved to another point kept the first point's anchors and left the
+ * new one, however deep, without a contact (STE-3343, 2026-12-04: keyed by clip index, they moved whenever the
+ * incident face changed).
+ */
+fn polyTriKey(vertex: bool, id: u32, used: ptr<function, u32>) -> u32 {
+  let lo = select(POLY_SHAPE_FACE, POLY_TRI_FACE, vertex);
+  let span = select(14u, 15u, vertex);
+  var h = id % span;
+  for (var k = 0u; k < span; k++) {
+    if (((*used >> (lo + h)) & 1u) == 0u) { break; }
+    h = (h + 1u) % span;
+  }
+  *used |= 1u << (lo + h);
+  return lo + h;
+}
+
 /** The triangle's face as reference (normal nf): the shape's incident face clipped by the triangle's side planes. */
 fn polyTriFace(P: GeoPoly, tv: array<vec3f, 3>, nf: vec3f, deepest: u32, tri: u32, S: ptr<function, PolySlots>) -> bool {
   var cs = tv;
@@ -277,13 +407,54 @@ fn polyTriFace(P: GeoPoly, tv: array<vec3f, 3>, nf: vec3f, deepest: u32, tri: u3
   }
   let off = dot(cs[0], nf);
   var slot = 0xffffffffu;
-  for (var i = 0u; i < n; i++) {
-    let dist = dot(poly[i], nf) - off;
-    if (dist > POLY_PLANE_EPSILON) { continue; }
-    if (slot == 0xffffffffu) { slot = polySlotOf(S, nf); }
-    polyPoint(S, slot, nf, (*S).triWorld, poly[i], poly[i] - nf * dist, (tri << GEOMETRY_KEY_SHIFT) | (POLY_TRI_FACE + min(i, 14u)));
+  var used = 0u;
+  // Keyed by identity (polyTriKey): the shape's vertices first, then the clipped points
+  for (var round = 0u; round < 2u; round++) {
+    for (var i = 0u; i < n; i++) {
+      let dist = dot(poly[i], nf) - off;
+      if (dist > POLY_PLANE_EPSILON) { continue; }
+      var id = 0xffffffffu;
+      for (var j = 0u; j < polyFaceCount(P, inc); j++) {
+        let v = polyFaceVert(P, inc, j);
+        if (all(polyVertex(P, v) == poly[i])) { id = v; break; }
+      }
+      let vertex = id != 0xffffffffu;
+      if (vertex != (round == 0u)) { continue; }
+      if (!vertex) { id = inc * POLY_CLIP + i; }
+      if (slot == 0xffffffffu) { slot = polySlotOf(S, nf); }
+      polyPoint(S, slot, nf, (*S).triWorld, poly[i], poly[i] - nf * dist, (tri << GEOMETRY_KEY_SHIFT) | polyTriKey(vertex, id, &used));
+    }
   }
   return slot != 0xffffffffu;
+}
+
+/**
+ * The triangle's face found no point (the incident face clipped away): the shape's vertices behind its plane and
+ * inside its side planes. On smooth terrain two vertices can be as deep, each under the other's triangle, so each
+ * triangle's incident face is the other vertex's and neither finds a point (STE-3343, 2026-12-04).
+ */
+fn polyTriVertices(P: GeoPoly, tv: array<vec3f, 3>, nf: vec3f, tri: u32, S: ptr<function, PolySlots>) {
+  var cs = tv;
+  var side: array<vec4f, 3>;
+  for (var k = 0u; k < 3u; k++) {
+    let o = cs[k];
+    var m = normalize(cross(cs[(k + 1u) % 3u] - o, nf));
+    if (dot(m, cs[(k + 2u) % 3u] - o) > 0.0) { m = -m; }
+    side[k] = vec4f(m, dot(m, o));
+  }
+  let off = dot(cs[0], nf);
+  var slot = 0xffffffffu;
+  var used = 0u;
+  for (var v = 0u; v < P.nv; v++) {
+    let p = polyVertex(P, v);
+    let dist = dot(p, nf) - off;
+    if (dist > POLY_PLANE_EPSILON) { continue; }
+    var inside = true;
+    for (var k = 0u; k < 3u; k++) { if (dot(side[k].xyz, p) - side[k].w > POLY_PLANE_EPSILON) { inside = false; } }
+    if (!inside) { continue; }
+    if (slot == 0xffffffffu) { slot = polySlotOf(S, nf); }
+    polyPoint(S, slot, nf, (*S).triWorld, p, p - nf * dist, (tri << GEOMETRY_KEY_SHIFT) | polyTriKey(true, v, &used));
+  }
 }
 
 /** The shape's face as reference: the triangle clipped by the face's side planes. */
@@ -443,101 +614,10 @@ fn polyTriangle(P: GeoPoly, a: vec3f, b: vec3f, c: vec3f, flags: u32, meshDouble
   var made = false;
   if (shapeFace) { made = polyShapeFace(P, tv, face, tri, S); } else { made = polyTriFace(P, tv, nf, deepest, tri, S); }
   // A face with no point: the edge pair, only when its axis separates at least as much (else the shape's part over
-  // the triangle is clear of it, and its neighbours hold the contact)
+  // the triangle is clear of it, and its neighbours hold the contact); else the triangle's face takes the shape's
+  // vertices behind it and over it
   if (!made && edgeValid && edgeSep >= faceRef) { polyEdgeContact(P, tv, edgeShape, edgeTri, edgeN, tri, S); }
+  else if (!made && !shapeFace) { polyTriVertices(P, tv, nf, tri, S); }
 }
 
-/** A box's or hull's geometry pair (body o against mesh body m): the walk, polyTriangle per candidate, slots, staging. */
-fn polyContacts(pr: vec2u, m: u32, o: u32) {
-  let h = u32(SHAPE_GEOMETRY - bodies[m].angVel.w + 0.5);
-  let h1 = geometry[h + 1u];
-  if (geometry[h].x != MESH_KIND${heightfields ? ' && geometry[h].x != HEIGHTFIELD_KIND' : ''}) { return; }
-  let P = geoPolyOf(o);
-  let qm = bodies[m].rot;
-  let cm = bodies[m].pos.xyz;
-  let qo = bodies[o].rot;
-  let co = bodies[o].pos.xyz;
-  // Mesh-local to the shape's frame: x = qrotate(qs, x_mesh) + ts
-  let qs = qmul(qconj(qo), qm);
-  let ts = qrotate(qconj(qo), cm - co);
-  // The walk's box: the shape's own box turned into the mesh's frame
-  let he = obbPad(P.h);
-  let toMesh = qconj(qs);
-  let ext = abs(qrotate(toMesh, vec3f(he.x, 0.0, 0.0))) + abs(qrotate(toMesh, vec3f(0.0, he.y, 0.0))) + abs(qrotate(toMesh, vec3f(0.0, 0.0, he.z)));
-  let centre = qrotate(qconj(qm), co - cm);
-  let thickness = min(min(min(P.h.x, P.h.y), P.h.z), GEOMETRY_THICKNESS);
-  let meshDouble = (h1.w & MESH_FLAG_DOUBLE_SIDED) != 0u;
-
-  var S: PolySlots;
-  var tested = 0u;
-  var walk = meshBoxWalk(h, centre - ext, centre + ext);
-  loop {
-    let t = meshNextInBox(&walk);
-    if (t == MESH_DONE) { break; }
-    let tv = meshTriangle(&walk, t);
-    let va = meshVertex(&walk, tv.x);
-    let vb = meshVertex(&walk, tv.y);
-    let vc = meshVertex(&walk, tv.z);
-    let a = qrotate(qs, va) + ts;
-    let b = qrotate(qs, vb) + ts;
-    let c = qrotate(qs, vc) + ts;
-    if (!obbTouches(a, b, c, he)) { continue; }
-    if (tested >= GEOMETRY_TRIANGLE_CAP) {
-      S.report |= STAGED_TRIANGLE_CAP;
-      break;
-    }
-    tested += 1u;
-    // The staged normal of a triangle's face: from its mesh-local corners, the same every step (the shape-frame
-    // one carries the shape's turn in f32, and emitStaged's tangent basis flips by the sign of that noise on an
-    // axis-aligned face, turning the warm-started friction by 90 degrees)
-    S.triWorld = qrotate(qm, normalize(cross(vb - va, vc - va)));
-    polyTriangle(P, a, b, c, tv.w, meshDouble, thickness, t, &S);
-  }
-  if (walk.flags != 0u) { S.report |= STAGED_WALK; }
-  if (S.report != 0u) { atomicOr(&counters[C_STAGED], S.report); }
-  if (S.count == 0u) { return; }
-
-  let capacity = arrayLength(&staging) / STAGED_VEC4S;
-  let ia = max(pr.x, pr.y);
-  let ib = min(pr.x, pr.y);
-  let shapeIsA = o == ia;
-  let friction = sqrt(bodies[ia].pos.w * bodies[ib].pos.w);
-  for (var i = 0u; i < S.count; i++) {
-    let s = atomicAdd(&counters[C_STAGED], 1u) & STAGED_MASK;
-    if (s >= capacity) {
-      atomicOr(&counters[C_OVERFLOW], OVERFLOW_GEOMETRY);
-      return;
-    }
-    // The extremes, then the deepest, each unless within POLY_SAME_POINT of one kept; the deepest only when
-    // POLY_DEEPEST_MARGIN deeper than every extreme kept (a face lying flat has all as deep: f32 would pick any)
-    let nl = S.n[i];
-    let nw = S.nw[i];
-    var pick: array<u32, POLY_POINTS>;
-    var count = 0u;
-    var deepestKept = -3.0e38;
-    for (var k = 0u; k < POLY_POINTS; k++) {
-      let j = i * POLY_POINTS + k;
-      var same = k == 4u && dot(S.w[j] - S.q[j], nl) <= deepestKept + POLY_DEEPEST_MARGIN;
-      for (var c = 0u; c < count; c++) { if (length(S.q[j] - S.q[pick[c]]) <= POLY_SAME_POINT) { same = true; } }
-      if (!same) {
-        pick[count] = j;
-        count++;
-        deepestKept = max(deepestKept, dot(S.w[j] - S.q[j], nl));
-      }
-    }
-    let n = select(qrotate(qo, nl), nw, dot(nw, nw) > 0.5);
-    let at = s * STAGED_VEC4S;
-    staging[at] = vec4u(ia, ib, count, 0u);
-    staging[at + 1u] = bitcast<vec4u>(vec4f(select(-n, n, shapeIsA), friction));
-    for (var c = 0u; c < count; c++) {
-      let j = pick[c];
-      let q = S.q[j];
-      // The two points differ along the slot's normal only: the shape's point, and the triangle's side
-      let onShape = co + qrotate(qo, q);
-      let onMesh = co + qrotate(qo, q - nl * dot(q - S.w[j], nl));
-      staging[at + 2u + 2u * c] = vec4u(bitcast<vec3u>(select(onMesh, onShape, shapeIsA)), S.key[j]);
-      staging[at + 3u + 2u * c] = vec4u(bitcast<vec3u>(select(onShape, onMesh, shapeIsA)), 0u);
-    }
-  }
-}
-`;
+${polyContactsText(heightfields, false)}`;

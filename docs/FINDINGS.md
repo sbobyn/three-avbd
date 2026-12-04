@@ -73,6 +73,167 @@ without tethers and 0.98 cm with.
 - **Limits.** A tether's two particles never collide with each other under `selfCollision` (distance pairs are
   on the no-collide list). Anchors and rests are fixed at `addCloth`. Only the distance from the anchors is held.
 
+## 2026-12-04 — Compounds on meshes and heightfields: a one-part compound takes its body's contacts and path exactly; particles land on compounds as on boxes (STE-3343 WC-10 slice 3)
+
+Measured on the M4 Max (Dawn through the `webgpu` package, Node 25), `main` at `e173375` plus
+`ste-wc10-compound-geometry`, then with `main` at `66b31bb` merged in (#201, #216: see "After merging main" below);
+`tests-gpu/compound-mesh.gpu.test.ts`. No M1 or GTX 1080 claim. The reference has no
+meshes, so a compound part is checked against the body of its shape, whose mesh and heightfield contacts WC-4 to WC-8
+validated.
+
+**One part against the body of its shape** (a box, a capsule and a sphere thrown at 1.9 m/s onto a bumpy mesh of
+3,200 triangles and the heightfield of the same vertices, 180 steps; bounds stated before measuring: contact points
+1e-5 m for the first 3 contact steps, path 1 mm over 3 s): every contact found under `compoundMeshKey(body key, 0)`,
+points and paths **equal** (0 m) for all six. The first run had the box 1.4 mm and the capsule 4.1 mm (mesh) and 10 mm
+(heightfield) apart after 3 s, points exact: at step 22 one contact had warm-started from a different previous
+contact. The box and capsule parts' manifolds did not say the compound was the pair's `a`, so emitStaged took the
+nearest-anchor distance (5 % of the smaller body's smallest side) from the mesh's box, about 0.8 m tall, instead of
+the part's body; the sphere routine already did. With `STAGED_COMPOUND_A` set by all three, all six are exact.
+
+**Folded triangle keys** (`compoundMeshKey` folds a triangle id of 2^17 or more onto 17 bits and sets bit 28). A
+mesh of 524,272 triangles was built so that the cook (BVH leaf order) puts a flat quad's two triangles at ids 262,134
+and 393,205, which fold together; a 0.8 × 0.2 × 0.6 m box lands across both, as a body and as a one-part compound.
+Between steps 9 and 10 the key `…ee3` passed from one triangle's contact to the other's. With emitStaged matching
+folded keys as it matches any key, the compound took that contact's warm start from the other triangle's point:
+the path ended 1.09 mm from the body's after 2 s, with 299 sticking contacts against the body's 262 (a sticking
+anchor pinned at the other triangle's point would be a wrong contact). Folded keys are now matched as nearest
+matching matches, within 5 % of the part's body's smallest side, the nearest: points and path equal the body's (0 m)
+and so does the sticking count. The cost: on a mesh past 2^17 triangles a contact moving more than that in one step
+loses its warm start. In a first construction (the quad at ids 262,150 and 262,151, no repeat) with the box sliding
+at 0.6 m/s, the path ended 0.32 mm from the body's. Below 2^17 triangles keys are the body's own, and nothing
+changes. On a heightfield (at most 1,024 cells a row) triangles 2^17 apart are 64 rows apart, and one part's walk
+stops at 64 triangles, so a repeat cannot happen there.
+
+**After merging main (`66b31bb`: #201's capsule walk by its own box, #216's vertex fallback and identity keys).** Both
+reach compound parts through the templates: the capsule part's filter turns by the part's rotation; the box part
+shares `polyTriangle` (fallback, `polyTriKey`), whose features stay in bits 0-4, beside the part bits and the folded
+flag. Every non-compound module hashes as on `66b31bb` (pins unchanged). Measured:
+- Diagonal capsule parts (2 m, turned 45° in their compound's frame) on 0.2 m cells: 144 triangles in a part's
+  axis-aligned box, no pair past the cap; with the filter taken out of the part's template only (a diagnostic,
+  reverted) the cap bit is set and the test fails.
+- 576 L-blocks on #216's smooth terrain (257², 0.5 m cells, seed 11), #216's bounds: none lost, 99th percentile 0.22
+  cm (heightfield) and 0.17 cm (mesh) past the margin, deepest 0.32 cm, no overflow or truncation. With the poly code
+  as before #216 (a diagnostic, reverted) the same pour also passes (deepest 0.37 cm): L-blocks do not meet #216's
+  failure (two hull vertices as deep, each under the other's triangle) at this seed; that a box part runs #216's code
+  is shown by the one-part box taking the box body's contacts and path exactly (above), post-merge.
+- Folded keys: with #216 a triangle-face point is keyed by the box vertex, so the clip-index coincidence above no longer
+  happens; a pass now comes from a corner crossing between the folded triangles. A box spinning at 3 rad/s on the
+  quad: 2 keys passed, points and path equal the body's (0 m), sticking contacts 396 against 396 (the body's nearest
+  matching makes the same match). The guard's cost, re-measured: a box sliding across the quad at 1.4 m/s (friction
+  0.1) ends 3.5 mm from the body's path, points within 8.2 mm, because a point clipped on the diagonal moves about
+  1.7 cm a step across the box's face and loses its warm start; no key passed in that run.
+
+**Pours** (300 L-blocks, dumbbells and chairs, density 500, three layers dropped from 1.2 to 4 m into a 12 m walled
+square, 6 s, a read every 10 steps), on a fixed box (slice 2's compound–box path: the baseline), the mesh and the
+heightfield; the depth is each part's lowest sampled point below the smooth surface:
+
+| ground | deepest while landing | deepest at 6 s | above 5 cm/s at 6 s | manifolds / contacts | overflow |
+|---|---|---|---|---|---|
+| box (baseline) | 0.169 m | 0.016 m | 3 | 886 / 1,548 | 0 |
+| mesh | 0.128 m | 0.037 m | 0 | 1,136 / 1,877 | 0 |
+| heightfield | 0.152 m | 0.039 m | 2 | 1,150 / 1,957 | 0 |
+
+The bound first written (no part centre more than 5 cm under its flat-ground rest height at any read) failed on the
+mesh (dumbbells 10 to 19 cm in while the upper layers landed). The same pour sank the same on a flat mesh and on a
+fixed box (0.20 m at the 60th step, recovering over seconds), and so did 300 plain spheres and boxes on a box (0.22 m,
+then 2 cm at 6 s): the pile is pressed in by the layers landing on it and climbs out at the solver's stabilisation
+rate. It is not compound or mesh behaviour, so the test was restated before re-measuring: the mesh and heightfield
+pours at most 3 cm deeper than the box's while landing (the triangles cut the smooth hills the depth is measured from
+by up to about 2 cm), at most 5 cm in at the end. `geometryTruncated` reports `STAGED_SLOTS` on all three grounds, the
+box's included: a chair on its side can have more than 4 touching part pairs with another chair (slice 2's limit
+of `GEOMETRY_SLOTS` a body pair).
+
+**Particles** (384 particles of 4.5 cm and 0.05 kg poured onto an L of 20 kg lying on a box, 2 s, against a box of
+the same mass over the L's footprint, poured the same way):
+
+| target | deepest particle | target moved |
+|---|---|---|
+| dynamic box | 0.052 m | 7.0 mm |
+| dynamic L | 0.052 m | 7.0 mm |
+| fixed box, speculative particles (2 cm) | 0.0125 m | 0 |
+| fixed L, speculative particles (2 cm) | 0.0125 m | 0 |
+
+A first bound (1 cm) failed on the dynamic L and the dynamic box alike: particles 1/400 of the body's mass, pressed
+by the layers above, sink some centimetres into any body. The fixed L first let particles 5.4 cm in against the fixed
+box's 1.25 cm: speculative particle contacts (Params.up.w) were detected against a fixed box but not against a fixed
+compound's parts. `compoundContacts` now grows a dynamic particle's sphere by Params.up.w against a fixed compound,
+moves its points back onto the particle and flags the manifold speculative, as the mesh path does; the fixed L then
+matches the fixed box. The test's bound: at most 1 cm deeper and 1 cm further moved than the box.
+
+## 2026-12-04 — Boxes and hulls on smooth terrain: a vertex fallback and identity keys (STE-3343)
+
+What was run: the scale case's lost hull alone (seed 37, body 3973), a sweep of 2,304 irregular hulls and octahedra
+(0.2 and 0.25 m, one per 2.5 m square, dropped 0.6-1.6 m) on a smooth 257² terrain of 0.5 m cells over 128 m as a
+heightfield and as the same triangles as a static mesh (diagnostics at seed 5; the test, `tests-gpu/heightfield-box-hull.gpu.test.ts`
+"smooth terrain", at seed 11, bounds stated before it ran), a per-body trace of the deepest bodies against the f64
+oracle, WC-6's and WC-8's box and hull suites, and the pour step time on a quiet GPU. Lowest vertex depth below the
+surface under it, vertically, less the 1 cm margin, at 10 s. Branch `ste-3343-poly-vertex-fallback` from `main` at
+`4235833`.
+
+- **Two defects, not one.** (1) The gap reported in the entry below: a triangle's face found no point (each
+  triangle's deepest vertex the one under the other) and, on smooth terrain, no active edge to fall back on, so the
+  hull fell through. (2) The deep rests had another cause: triangle-face points were keyed by clip index, so a key
+  moved to another point whenever the incident face changed, and `emitStaged` keeps a stuck contact's anchors by key
+  (static friction). Traced (seed 5, an octahedron of 0.2): key (triangle 16030, 3) was vertex (0.2, 0, 0), stuck;
+  when the downward vertex (0, 0, -0.2) became point 3 it inherited those anchors, so the GPU's contact list held
+  the old vertex twice and the deep one never, and the octahedron sank to 20 cm and stayed (the oracle at that pose:
+  a 20.04 cm contact). With poly contacts not pinning at all (a diagnostic, reverted): nothing lost, deepest 0.29 cm.
+- **The fix, in the shader and its oracle alike** (`polyTriVertices`, `polyTriKey`): (1) a triangle's face with no
+  point and no edge fallback takes the shape's vertices behind its plane and inside its side planes; (2) a
+  triangle-face point's key follows its identity: a shape vertex POLY_TRI_FACE + its index mod 15, a clipped point
+  (incident face, clip index) one of POLY_SHAPE_FACE's 14 values (otherwise unused in this branch), the next free one
+  in its range when taken. Tried first: all identities in 1-15 (a clipped point's key collided with a vertex's: one
+  hull 10 cm deep); vertices mod min(vertex count, 10) with clipped points in the rest (more vertex collisions on the
+  20-point hulls: deepest 4.35 cm, 6 past 1 cm).
+
+| Sweep (2,304 hulls) | lost (heightfield / mesh) | deepest | past 1 cm | 99th percentile |
+|---|---|---|---|---|
+| seed 5, WC-6's shader | 3 / 3 | 19.98 / 19.98 cm | 11 / 13 | 0.34 / 0.43 cm |
+| seed 5, fallback only | 0 / 0 | 19.98 / 19.98 cm | 21 / 27 | 0.83 / 1.48 cm |
+| seed 5, fallback and keys | 0 / 0 | 1.25 / 1.25 cm | 2 / 2 | 0.13 / 0.13 cm |
+| seed 11 (the test), WC-6's shader | 1 / - | 19.87 cm / - | 19 / - | 0.72 cm / - |
+| seed 11, keys only | 0 / 0 | 1.12 / 0.92 cm | 1 / 0 | 0.09 / 0.09 cm |
+| seed 11, fallback and keys | 0 / 0 | 1.12 / 0.92 cm | 1 / 0 | 0.13 / 0.12 cm |
+
+  (WC-6's shader at seed 11 stops at the heightfield: the test fails there.) The lone hull: lost on both surfaces with
+  WC-6's shader and with the keys only; with the fallback 0.028 cm past the margin on both. The remaining ~1 cm
+  (seed 5, an octahedron of 0.25): it rests on three vertices under three triangles of the curved terrain, in one
+  manifold of one normal, each contact stuck with its own vertex's anchors, the deepest 0.9 cm past the margin.
+- **The scale case (513², 4,096 boxes and hulls, seed 37):** lost 1 / 1 → 0 / 0; deepest 11.0 / 6.4 → 0.92 / 0.92
+  cm; 99.9th percentile 2.27 / 1.24 → 0.58 / 0.76 cm; 99th 0.45 / 0.44 → 0.37 / 0.40 cm. Its bounds are unchanged.
+- **Oracle and seams.** Case 2 against the changed oracle: mesh 20 feature mismatches of 11,894 matched contacts, 5
+  count mismatches of 2,234 bodies; heightfield 13 of 12,616 and 6 of 2,230; normals within 8.4e-6 rad, depths 1.8e-6
+  m, points 6.7e-6 m (bounds unchanged). The fallback makes no ghost contact on flat seams: run against WC-6's shader
+  on the same machine, the sliding, tumbling, resting and stacking cases (WC-6 cases 3 and 5, WC-8 cases 8 and 5,
+  both stacking cases) log the same values to the printed digit except three heightfield lines within 1e-5 (the
+  diagonal slide's heading 2.46e-6 → 2.49e-6 rad, the tumble's distance from its mesh run 1.72e-5 → 0 m, the diagonal
+  tumble's final height 0.19034 → 0.19029 m); WC-6's room pour: none lost, deepest 0.31 mm (0.29 before). The case 2 logs count a
+  feature of 16-29 as a shape face, which now includes clipped triangle-face points (log only).
+- **Pins.** None changed: no pin covers the box and hull variants' text (`tests/mesh-variant.test.ts` pins the
+  variant without them, `tests/heightfield.test.ts` the capsule and plain ones), so the authorised re-recording was
+  not needed. Capsule, sphere, default and non-geometry modules are byte-identical.
+- **Step time, WC-6's room pour** (4,096 boxes and hulls, 10,800 triangles; quiet GPU, each run discarded when other
+  GPU work started during it): WC-6's shader 5.08-5.17 ms GPU a step (collision 3.53-3.60 ms) against 5.43-5.51
+  (collision 4.04-4.08) with the fix, about +6%, all in the collision phase. The fallback alone measured collision
+  3.93-3.99 ms and the keys alone 4.01-4.04 (one outlier each left out); each part also changes how the pile settles
+  (staged manifolds 804 → 826-837), so the cost is not cleanly split between the code and the pile. Reading each
+  point's identity once instead of twice (fewer hull reads) measured the same (4.09-4.11) and was not kept.
+- **Not fixed:** the shape's-face branch still keys by clip index (POLY_SHAPE_FACE + index): where the shape's face is
+  the reference (walls, active edges) a key can move the same way. Not seen in the cases measured here.
+
+Not measured: the M1 and GTX 1080.
+
+## 2026-12-04 — The capsule walk's own box lands; WC-6's pour time is hull narrowphase (STE-3343)
+
+What was run: `tests/heightfield.test.ts`, WC-6's query-volume case and the capsule GPU suites, with the capsule
+walk filtering candidates by the capsule's own turned box (lead-authorised; measured in the entry below, where it was
+held). The capsule variant pin and the static-mesh World log fingerprints are re-recorded with dated comments keeping
+the old values; with the old capsule text put back the old values reproduce (12 of 12 tests). WC-6's query-volume
+case: capsules on 0.2 m cells 144 candidates in the axis-aligned box, 23 touching their own, 8 of 8 over the cap
+before and 0 after, GPU cap bit now clear (it asserted it set). No other pin changed. The pour time and its
+attribution are in the entry below ("WC-6's pour step time, re-taken quiet") and in
+[WORLD_COLLIDERS_DESIGN](WORLD_COLLIDERS_DESIGN.md) for a later performance pass. Not measured: the M1 and GTX 1080.
+
 ## 2026-12-04 — A pulled cloth overshoots its grip because the solve is iteration-limited, not from a defect; tethers remove it, but the tablecloth's props are carried mostly by its hanging far edge (STE-3653)
 
 Source: branch `ste-3653-pull-overshoot`, stacked on `ste-3653-tablecloth` (#212) at `4f46fbf`. Measured with

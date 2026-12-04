@@ -1,6 +1,8 @@
 // The f64 oracle of geometryContacts' box and hull code (STE-3343 WC-6, ../src/avbd3d/gpu/wgsl-geometry-poly.ts),
 // moved here from box-hull-mesh.gpu.test.ts unchanged so the heightfield cases (heightfield-box-hull.gpu.test.ts, WC-8)
 // use the same one; plus the hulls those tests drop. Not a test file (the GPU tests are *.gpu.test.ts).
+// Changed with the shader 2026-12-04 (STE-3343): a triangle face with no point takes the shape's vertices behind it
+// and inside its side planes, and triangle-face points are keyed by identity (triKey), not by clip index.
 
 import { convexHull, type HullShape } from '../src/avbd3d/hull.ts';
 import type { CookedMesh } from '../src/queries/mesh-cook.ts';
@@ -112,6 +114,15 @@ export const obbTouches = (a: V, b: V, c: V, h: V) => {
   const n = cross(sub(b, a), sub(c, a));
   return Math.abs(dot(n, a)) <= Math.abs(n[0]) * h[0] + Math.abs(n[1]) * h[1] + Math.abs(n[2]) * h[2];
 };
+
+/** polyTriKey: a shape vertex's feature TRI_FACE + v mod 15, a clipped point's one of SHAPE_FACE's 14, the next free one when taken. */
+export function triKey(vertex: boolean, id: number, used: Set<number>): number {
+  const lo = vertex ? TRI_FACE : SHAPE_FACE, span = vertex ? 15 : 14;
+  let h = id % span;
+  for (let k = 0; k < span && used.has(lo + h); k++) h = (h + 1) % span;
+  used.add(lo + h);
+  return lo + h;
+}
 
 /** One triangle (shape frame) against the shape: the rules of polyTriangle. */
 export function polyTriangle(P: Poly, a: Vec3, b: Vec3, c: Vec3, flags: number, meshDouble: boolean, thickness: number, tri: number, bias: boolean): TriHit | null {
@@ -240,14 +251,43 @@ export function polyTriangle(P: Poly, a: Vec3, b: Vec3, c: Vec3, flags: number, 
     }
     const off = dot(a, nf);
     const points: TriPoint[] = [];
-    poly.forEach((p, i) => {
-      const dist = dot(p, nf) - off;
-      close(dist - PLANE_EPS, 1e-6);
-      if (dist <= PLANE_EPS) points.push({ q: p, w: sub(p, scale(nf, dist)), key: (tri << 5) | (TRI_FACE + Math.min(i, 14)) });
-    });
+    // Keyed by identity (triKey): the shape's vertices first, then the clipped points
+    const used = new Set<number>();
+    const id = (p: Vec3) => P.faces[inc].verts.find((v) => P.verts[v][0] === p[0] && P.verts[v][1] === p[1] && P.verts[v][2] === p[2]);
+    for (const round of [0, 1]) {
+      poly.forEach((p, i) => {
+        const dist = dot(p, nf) - off;
+        if (round === 0) close(dist - PLANE_EPS, 1e-6);
+        if (dist > PLANE_EPS) return;
+        const v = id(p);
+        if ((v !== undefined) !== (round === 0)) return;
+        points.push({ q: p, w: sub(p, scale(nf, dist)), key: (tri << 5) | triKey(v !== undefined, v ?? inc * P.clip + i, used) });
+      });
+    }
     if (points.length) hit = { n: nf, points, near };
   }
   if (!hit && edgeValid && edgeSep >= faceRef) return edgeHit();
+  if (!hit && !shapeFace) {
+    // The triangle's face found no point: the shape's vertices behind it and inside its side planes (2026-12-04)
+    const sides = [0, 1, 2].map((k) => {
+      const o = tv[k];
+      let m = unit(cross(sub(tv[(k + 1) % 3], o), nf));
+      if (dot(m, sub(tv[(k + 2) % 3], o)) > 0) m = scale(m, -1);
+      return { m, d: dot(m, o) };
+    });
+    const off = dot(a, nf);
+    const points: TriPoint[] = [];
+    const used = new Set<number>();
+    for (const [v, p] of P.verts.entries()) {
+      const dist = dot(p, nf) - off;
+      close(dist - PLANE_EPS, 1e-6);
+      if (dist > PLANE_EPS) continue;
+      sides.forEach(({ m, d }) => close(dot(m, p) - d - PLANE_EPS, 1e-6));
+      if (sides.some(({ m, d }) => dot(m, p) - d > PLANE_EPS)) continue;
+      points.push({ q: p, w: sub(p, scale(nf, dist)), key: (tri << 5) | triKey(true, v, used) });
+    }
+    if (points.length) hit = { n: nf, points, near };
+  }
   if (hit) hit.near = near;
   return hit;
 }
