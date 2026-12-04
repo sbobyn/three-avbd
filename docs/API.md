@@ -233,7 +233,13 @@ flowchart TD
   rigid body is in the grid. No binding, layout, buffer, solve, particle or reference text changes, and a
   solver or World that never sets it compiles, makes, writes and dispatches what it did (fake-device
   fingerprints against `main` at `caf203c`, taken again at `2027347` when it was merged in,
-  `tests/speculative-variant.test.ts`).
+  `tests/speculative-variant.test.ts`). Since STE-3702 (2026-12-04, source branch `ste-3702-hull-contact` from
+  `main` at `b46c55f`, measured at `3d64f44`) opt-in `hullVertexContacts` (`GpuSolverOptions`, `WorldOptions`; default false) makes
+  `CollisionStage3D.contactsCode` pass every contacts module that holds the hull narrowphase (plain, native-sensor,
+  witness, particle and capsule compositions) through `hullVertexContactsWGSL`
+  ([`wgsl-hull-vertices.ts`](../src/avbd3d/gpu/wgsl-hull-vertices.ts)), which extends `hullFaceContact`'s kept
+  points in place; nothing else changes, and a solver or World without it compiles what it did (the contacts
+  modules' hashes pinned in `tests/box-witness-variant.test.ts`; `tests/hull-vertices-variant.test.ts`).
   Since STE-3690 (2026-12-03, D1 and D2 of
   [SLEEPING_AND_DISPATCH_DESIGN](SLEEPING_AND_DISPATCH_DESIGN.md) §7) two opt-in solver options
   change only the solve phase's primal encoding: `directPrimal` makes `SolveStage3D` compile a
@@ -424,15 +430,18 @@ flowchart TD
   (`makePolyTriangleWGSL`, `polyContacts`, `makePolyBranchWGSL`) adds box and native-hull triangles to
   `geometryContacts`: per pair, in the shape's own frame, SAT over the triangle's normal, the shape's faces and
   shape-edge × triangle-edge pairs whose Gauss-map arcs cross (every edge separates, only active edges are
-  contact features), the face bias rule, clipping, then up to 4 slots by normal of 4 extremes and the deepest
+  contact features), the face bias rule, clipping (a triangle face with no point takes the shape's vertices behind
+  it and inside its side planes; its points keyed by identity, a shape vertex by its index, so static friction never
+  pins one point's anchors on another: both 2026-12-04, branch `ste-3343-poly-vertex-fallback`), then up to 4 slots
+  by normal of 4 extremes and the deepest
   point. `makeGeometryContactsWGSL(capsules, heightfields, boxes, hulls)` compiles the variant the solver needs: the solver
   calls `CollisionStage.useGeometryShapes(boxes, hulls)` from `pack` when a dynamic box or hull is packed, which
   recompiles only the `geometryContacts` pipeline (same 5-buffer layout) once a mesh exists, either order
   (`prepareGeometry` calls `useGeometryMeshes`; a heightfield alone compiles none of it). The
   walk queries the shape's own box turned into the mesh's frame and `GEOMETRY_OBB_WGSL`'s `obbTouches` drops
-  candidates that miss the box before they count toward the 64-triangle cap (boxes and hulls only: the capsule
-  walk keeps its axis-aligned box, its module pinned by WC-8). Every variant without boxes or hulls is
-  byte-identical to `main`'s; `emitStaged`, the args kernels and the routing broadphase are unchanged. Boxes and
+  candidates that miss the box before they count toward the 64-triangle cap (capsules too since 2026-12-04, branch
+  `ste-3343-capsule-query-volume` from `4235833`, which changed the capsule variants; before, the capsule walk kept
+  its axis-aligned box). WC-6 left every variant without boxes or hulls byte-identical to its `main`; `emitStaged`, the args kernels and the routing broadphase are unchanged. Boxes and
   hulls collide with heightfields since WC-8's box and hull slice (below). GPU cases in
   [`tests-gpu/box-hull-mesh.gpu.test.ts`](../tests-gpu/box-hull-mesh.gpu.test.ts); the f64 oracle in
   [`tests-gpu/poly-oracle.ts`](../tests-gpu/poly-oracle.ts) (moved there unchanged, 2026-12-04, for the heightfield cases).
@@ -1469,6 +1478,20 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
   or a dynamic slab: the reference's 0.8747 m. It also fails ten GPU settling tests (the chair pile, the tilted
   cylinder and the stairs ragdolls among them), so it stays off; false gives the shader text and traces of before.
   See FINDINGS 2026-12-04 "Friction under massPenalty".
+- **Hull vertex contacts** (`hullVertexContacts`, 2026-12-04, STE-3702; `WorldOptions` and `GpuSolverOptions`,
+  default false). A hull's face contact clips one face of the other shape (the most anti-parallel of those holding
+  its deepest vertex) and keeps the clipped points behind the reference face. An irregular hull's lowest vertices
+  need not share a face, so the rest are dropped: a 20-point hull 2 mm or 3 cm into a box floor lost vertices in
+  167 of 400 poses, up to 3.0 cm deep, and in a pour of 4,096 boxes and hulls at dt 1/60, 48-76 slow irregular
+  hulls sank through the floor per seed. With the option, the other vertices behind the reference face and inside
+  its side planes are contacts too (at most 8, deepest first): every such vertex is found and none sank over 16
+  seeds. Tetrahedra, octahedra, prisms and box-shaped hulls already find every vertex. Launches from crowds (a
+  separate property) stay chaotic either way; with the trust region (`stability: { trustRegion }`) as well, 0-1
+  bodies of 4,096 were lost per seed, against 13-15 sinking with the trust region alone. Hulls against boxes, spheres
+  and hulls only: hull-triangle contacts (meshes, heightfields) are WC-6's code and unchanged. Off until a
+  default change is authorised (it re-records the hull settling tests listed in FINDINGS 2026-12-04 "Hull face
+  contacts drop vertices"). Measured on an M4 Max only. The CPU reference collides a hull as its bounding box, so
+  it is no oracle here; `tests-gpu/hull-vertices.gpu.test.ts` checks exact geometry.
 - **Experimental box witness** (`world.solver.params.deepestBoxWitness`, default `false`):
   protects the deepest fresh box-face contact from retained sticking-anchor replacement.
   Built-in contact shaders only; does not add contacts or change the reference solver.
@@ -1840,9 +1863,11 @@ measured on an M4 Max (Dawn/Metal) only. Light, sharp bodies (a 0.1 m tetrahedro
 launched at up to 1e7 m/s: their contacts' linearisation fails while they turn through radians in one iteration, and
 the dual keeps stiffening the rows (FINDINGS 2026-12-04 "Light-body launch").
 
-- `trustRegion: { rotation, translation }` scales each body's update in one solver iteration down, its direction
-  kept, so that it turns the body at most `rotation` rad and moves it at most `translation` times its bounding radius.
-  In the WC-6 pour of 4,096 bodies through World at 0.25 / 0.25 no body exceeded 44 m/s (default: 1e4-1e7), and
+- `trustRegion: { rotation, translation }` scales each body's update in one solver iteration down so that it turns
+  the body at most `rotation` rad and moves it at most `translation` times its bounding radius, the turn and the move
+  each by its own factor (`main` at `158607f` plus `ste-3702-light-bodies-and-friction-4-depenetration`, 2026-12-04:
+  one shared factor let a friction spin throttle a depenetration, and a sphere went through a mesh wall in
+  `static-mesh` case 4; FINDINGS "A ball through a mesh wall"). In the WC-6 pour of 4,096 bodies through World at 0.25 / 0.25 no body exceeded 44 m/s (default: 1e4-1e7), and
   tetrahedra lost fell from 123-177 to 0-1 at dt 1/60. `finishBody` writes the update as before and reads it back, so a
   World it never binds in runs the default's trajectory bit for bit (the scale showcase, hashed); with position
   precision it scales the update before writing. Corrections larger than the bound take more iterations: joints that
@@ -1854,7 +1879,8 @@ the dual keeps stiffening the rows (FINDINGS 2026-12-04 "Light-body launch").
   reference `Rigid.radius`.
 
 Absent, every module is the default's (`tests/stability-variant.test.ts`); behaviour is in
-`tests-gpu/launch.gpu.test.ts`. Not with a custom solve module (refused).
+`tests-gpu/launch.gpu.test.ts` (including case 4's mesh-room pour with the guard: none lost). Not with a custom solve
+module (refused).
 
 With `positionPrecision: 'compensated'` or `'displacement'` (and in a World whose first bending or aero element turns
 compensated on, which recompiles the solve module with both: merged with `main` at `ec132e5`, 2026-12-04) the guard and
@@ -1866,6 +1892,9 @@ with compensated positions loses none (fastest 9.0 m/s), and a bending World sta
 re-record the 28 CPU module-text pins the guard would, and change four GPU tests that compare one seeded step with the
 reference or a custom module in scenes it binds in; the showcase's chaotic ball bound passes 5 of 10 perturbed runs
 with it against 0 of 10 without (FINDINGS lists both). `scripts/chaotic-bounds.ts` measures such bounds' pass rates.
+`tests-gpu/chaotic-counts.gpu.test.ts` bounds counts over ten gravity-perturbed runs of the showcase, in addition to
+its single-trajectory test; the ragdoll stairs' counts are in the script only (a gate's budget; both scenes in
+`tests-gpu/chaotic-counts.ts`, 2026-12-04).
 
 ### Island sleeping (opt-in) — 2026-12-03, STE-3332
 
@@ -3126,9 +3155,10 @@ terrain.heightfield;   // { heightfield (the prepared grid), offset, vec4s, cent
   (borders, hole sides and convex creases sharper than 5°) computed from the neighbouring samples, up to four
   manifolds a pair. A ball or a capsule rolls across cell seams as over one box. Capsules use the static mesh's
   capsule-triangle test (WC-5: up to two points a manifold); boxes and hulls the static mesh's box and hull code (WC-6:
-  up to five points a manifold; since 2026-12-04). Hole cells have no triangles. A hull on smooth terrain can miss
-  its contact where two of its vertices are about as deep under neighbouring triangles (a gap in WC-6's code that
-  static meshes share: [FINDINGS](FINDINGS.md) "Heightfields: boxes and hulls").
+  up to five points a manifold; since 2026-12-04). Hole cells have no triangles. A hull on smooth terrain could miss
+  its contact where two of its vertices are about as deep under neighbouring triangles, and rest deep where a contact
+  key moved to another point (gaps in WC-6's code that static meshes shared, fixed 2026-12-04 on branch
+  `ste-3343-poly-vertex-fallback` from `4235833`: [FINDINGS](FINDINGS.md) "Boxes and hulls on smooth terrain").
 - **Queries:** raycasts walk the cells and hit both sides. Snapshot queries (rays, overlaps, sweeps, closest
   points) see the triangles one-sided, with `subshape` = 2 × cell (+ 1 for the cell's second triangle), cell =
   i × (columns - 1) + j. The snapshot builds its query mesh on first use (120 B a cell of CPU memory, kept with
@@ -3151,7 +3181,8 @@ terrain.heightfield;   // { heightfield (the prepared grid), offset, vec4s, cent
 
 Source: `main` at `543b069` (design note merged) plus the `ste-3341-compound-mass` branch. Design:
 [WORLD_COLLIDERS_DESIGN](WORLD_COLLIDERS_DESIGN.md) §3 and §10 (WC-9), with the WC-9 progress note at its
-end. **A compound cannot be added yet:** `world.addCompound(options)` validates everything, then throws
+end. (Historical, as of WC-9: since WC-10 slice 2, 2026-12-04, `addCompound` adds box, sphere and capsule compounds;
+see [Compounds on the GPU](#compounds-on-the-gpu-wc-10-slice-2-2026-12-04-ste-3343).) **A compound cannot be added yet:** `world.addCompound(options)` validates everything, then throws
 `addCompound: compound bodies are not yet supported (… WC-10 …)`; `capabilities.compounds` stays `false`.
 Nothing is allocated, queued, compiled or dispatched, no slot or ID is taken, and a World that never
 calls it is byte-for-byte what `main` makes.
@@ -3198,6 +3229,146 @@ calls it is byte-for-byte what `main` makes.
   exist, principal frame stability, record round trips, error messages, and `addCompound`'s refusal on a recording
   fake device. Measured bounds are in the WC-9 note of the design document. Not checked: anything on a GPU
   (there is none in this step).
+
+### Compounds: the reference compound and contact keys (WC-10 slice 1, 2026-12-04, STE-3343)
+
+Source: `main` at `540f35a` plus the `ste-wc10-compounds` branch. Design: [WORLD_COLLIDERS_DESIGN](WORLD_COLLIDERS_DESIGN.md)
+§3. **No GPU, WGSL-module, World or public-entry change:** `addCompound` still refuses and `capabilities.compounds`
+is still `false`; the GPU narrowphase is the next slice. Measured on the M4 Max (Node, CPU only).
+
+- **Reference compound, opt-in** ([`src/avbd3d/ref/compound.ts`](../src/avbd3d/ref/compound.ts)): `compoundShape(children)`
+  freezes 1 to 16 children (`box`, `sphere`, `capsule`; position and rotation in the body's principal frame, size as
+  a body of that shape records it, friction) with the body record's `size` and `radius` (equal to
+  `composeCompound`'s within 1e-9 m over 50 random compounds); `new Compound(solver, shape, mass, moments, friction,
+  position, rotation?, velocity?)` is a body whose pose is that principal frame. Hull children are not in the
+  reference (it collides hulls as their boxes); they are a later slice on the GPU too.
+- **One manifold a touching child pair.** The reference broadphase calls `compoundManifolds` (`manifold.ts`) for a
+  pair with a compound: a `Manifold` for each child pair whose bounding spheres touch (`childA`, `childB`; -1 for a
+  body that is not a compound), none when a joint links the bodies. A child pair's manifold has its own basis, warm
+  start and friction `√(μ_childA μ_childB)` (the design's per-child friction rule); it rolls (lever arms at the
+  step-start rotation, no kept anchors) when either child is a sphere or capsule. A child collides as a body of its
+  shape does: boxes by the demo's box narrowphase, capsules by `capsule.ts`, spheres as zero-length capsules.
+  Children of one compound never collide with each other.
+- **Default untouched.** A scene without a `Compound` takes exactly the ported code: `Manifold`'s new fields default
+  to -1 and select the old calls; `tests/fixtures/oracle3d` passes unchanged.
+- **Contact keys** ([`src/avbd3d/gpu/compound-keys.ts`](../src/avbd3d/gpu/compound-keys.ts), host and WGSL text, not
+  yet in any module): bits 22-25 child of A, 18-21 child of B, 0-17 the feature repacked (`repackFeature`: the box,
+  sphere and capsule narrowphases' 176 keys in 9 bits), bit 29 `SDF_ROLLING_BIT` for sphere or capsule children;
+  stick and sensor bits clear. One-to-one for every child pair (`tests/compound-keys.test.ts`).
+- **Checked** (`tests/compound-ref.test.ts`): one-child compounds equal the box, capsule and sphere bodies bit for
+  bit over 150 steps; the per-child-pair manifolds; an L and a dumbbell against their parts welded with fixed joints
+  (design case 7) within 0.05-2.8 mm over 2 s at rest and after a flat 3 m/s landing.
+
+### Compounds on the GPU (WC-10 slice 2, 2026-12-04, STE-3343)
+
+Source: `main` at `1053e31` plus the `ste-wc10-gpu-compounds` branch:
+[`wgsl-compound.ts`](../src/avbd3d/gpu/wgsl-compound.ts) (new), [`wgsl-geometry.ts`](../src/avbd3d/gpu/wgsl-geometry.ts)
+(`makeGeometryContactsWGSL`'s fifth argument `compounds`, `makeEmitStagedWGSL`), [`wgsl-collision.ts`](../src/avbd3d/gpu/wgsl-collision.ts)
+(the OBB SAT and clipping moved, unchanged, into `makeBoxNarrowphaseWGSL` so the compound code can include it),
+[`raycast.ts`](../src/avbd3d/gpu/raycast.ts), [`geometry-buffer.ts`](../src/avbd3d/gpu/geometry-buffer.ts)
+(`packCompoundShape`), [`collision-stage.ts`](../src/avbd3d/gpu/collision-stage.ts) (`useCompounds`),
+[`solver.ts`](../src/avbd3d/gpu/solver.ts), [`world.ts`](../src/lib/world.ts), [`capabilities.ts`](../src/lib/capabilities.ts).
+Design: [WORLD_COLLIDERS_DESIGN](WORLD_COLLIDERS_DESIGN.md) §3. Measured on the M4 Max only ([FINDINGS](FINDINGS.md)
+2026-12-04 "Compounds on the GPU").
+
+```ts
+const chair = world.addCompound({
+  parts: [
+    { shape: 'box', size: [0.5, 0.06, 0.5], position: [0, 0.45, 0] },              // seat
+    { shape: 'box', size: [0.5, 0.5, 0.06], position: [0, 0.7, -0.22], friction: 0.3 },
+    { shape: 'capsule', radius: 0.03, halfLength: 0.2, position: [0.2, 0.22, 0.2] }, // legs …
+  ],
+  position: [0, 2, 0], density: 600,
+});
+chair.shape;                  // 'compound'
+world.capabilities.compounds; // true: standard backend, built-in shaders, adaptive storage, no particles
+```
+
+- **What collides.** A compound's box, sphere and capsule parts against floors and boxes, spheres, capsules (as the
+  contacts module collides those bodies) and other compounds' parts, each part with its own friction (√(μ μ) with
+  the other side), fixed, kinematic or dynamic. Raycasts hit its parts (the nearest). Children of one compound never
+  collide with each other.
+- **Data flow.** The body record is a geometry body (`angVel.w = SHAPE_GEOMETRY − offset`) whose record is the WC-9
+  child record (one header vec4, 3 vec4 a child) in the geometry buffer, one record a `CompoundShape` (refcounted by
+  the solver; every `addCompound` makes its own shape). The routing broadphase sends every pair with one to the
+  geometry region, where geometryContacts' compound variant (`compoundContacts`) loops over child pairs whose
+  bounding spheres touch, collides each with the contacts module's own box SAT and clipping, sphere and capsule
+  code (spheres as zero-length capsules, as in the reference compound), and stages one manifold a touching child
+  pair (at most `GEOMETRY_SLOTS` = 4 a body pair, in child order; more is reported as `STAGED_SLOTS`), flagged
+  `STAGED_COMPOUND`, keys from `compound-keys.ts`. `emitStaged`'s compound variant finds a staged manifold's
+  predecessor by its child pair (the first contact key's child bits) instead of its normal, so the warm start
+  carries over per child pair.
+- **Bindings.** No layout or binding is added: geometryContacts keeps its 6 (5 storage), emitStaged the contacts
+  layout's 8. **Default modules byte-identical:** every geometryContacts, emitStaged and raycast variant without
+  compounds is the text it was (`tests/compound-variant.test.ts`; the SHA-256 pins of `tests/mesh-variant.test.ts`
+  and `tests/capsule-variant.test.ts`, unchanged, pass). The first compound compiles the geometry path directly as its
+  compound variants (or, with the path already compiled, recompiles geometryContacts and emitStaged once); the next
+  raycast compiles the compound raycast variant. A World that never adds a compound compiles nothing new.
+- **Refused (throwing before anything changes), not yet collided:** hull parts; compounds with native hulls live or
+  reserved (either order; box-fallback hulls collide as boxes); compounds with static meshes or heightfields (either
+  order; slice 3); compounds in a World made with `maxParticles`. As meshes are: SDF collisions, a collision backend,
+  custom shaders, fixed storage and sensors (a compound is never a sensor). `querySnapshot` throws for a World with a
+  live compound ("no query kernel for the 'compound' shape"); `BodyMesh` does not draw compounds yet. (As of slice 2.
+  Since slice 3, 2026-12-04, meshes, heightfields and particles are collided with compounds: see
+  [Compounds on meshes, heightfields and particles](#compounds-on-meshes-heightfields-and-particles-wc-10-slice-3-2026-12-04-ste-3343).)
+- **`seedFrom`** translates a reference compound manifold's keys with `compoundKey`, so single-step diffs can seed
+  compound contacts.
+- **Checked:** `tests/compound-variant.test.ts` (fake device: modules, layouts, placement, records, refusals),
+  `tests-gpu/compounds.gpu.test.ts` (seeded single steps against the reference compound, every variant compiling,
+  rays, a pile of 1,000).
+
+### Compounds on meshes, heightfields and particles (WC-10 slice 3, 2026-12-04, STE-3343)
+
+Source: `main` at `e173375` plus the `ste-wc10-compound-geometry` branch (`main` at `66b31bb` merged in):
+[`wgsl-compound.ts`](../src/avbd3d/gpu/wgsl-compound.ts) (`compoundGeometryContacts`, `childSphereContacts`, the
+particle pad in `compoundContacts`), [`wgsl-geometry.ts`](../src/avbd3d/gpu/wgsl-geometry.ts) (`capsuleContactsText`,
+`makeGeometryContactsWGSL`'s sixth argument `compoundMeshes`, emitStaged's `previousChildManifold`),
+[`wgsl-geometry-poly.ts`](../src/avbd3d/gpu/wgsl-geometry-poly.ts) (`polyContactsText`),
+[`compound-keys.ts`](../src/avbd3d/gpu/compound-keys.ts) (`compoundMeshKey`, `foldTriangle`),
+[`collision-stage.ts`](../src/avbd3d/gpu/collision-stage.ts), [`world.ts`](../src/lib/world.ts),
+[`capabilities.ts`](../src/lib/capabilities.ts). Measured on the M4 Max only ([FINDINGS](FINDINGS.md) 2026-12-04
+"Compounds on meshes and heightfields").
+
+```ts
+const ground = world.addHeightfield({ heights, rows, columns, size: [40, 40] });
+const chair = world.addCompound({ parts: chairParts, position: [0, 3, 0] }); // either order
+world.capabilities.compounds; // true: standard backend, built-in shaders, adaptive storage (particles or not)
+```
+
+- **What collides.** A compound's box, sphere and capsule parts against static meshes and heightfields, each part as
+  the body of its shape collides with them (a box part as a box: the poly–triangle code; a capsule part as a capsule;
+  a sphere part as a sphere), with its own friction. Particles collide with compound parts as spheres (slice 2's
+  `compoundContacts`); a dynamic particle against a *fixed* compound gets speculative contacts within
+  `particleContactDistance`, as against a fixed body or a mesh.
+- **Data flow.** A compound–mesh pair reaches `compoundContacts`, which hands it to `compoundGeometryContacts`: each
+  part whose bounding sphere reaches the mesh's runs that shape's mesh routine (`childPolyContacts`,
+  `childCapsuleContacts`: the body routines' own text, instantiated a second time from the same templates with the
+  part's pose, half extents and friction in place of the body's; `childSphereContacts`). Each stages one manifold a
+  normal as the body does (at most `GEOMETRY_SLOTS` a part, `COMPOUND_MESH_SLOTS` = 16 a body pair; more is
+  `STAGED_SLOTS`), flagged `STAGED_COMPOUND | STAGED_COMPOUND_MESH`, and `STAGED_COMPOUND_A` when the compound is the
+  pair's `a` (emitStaged then takes the nearest-anchor distance from the compound, not the mesh). emitStaged's
+  `previousChildManifold` finds a predecessor among the same part's manifolds by nearest normal within the merge angle
+  (mesh pairs) or by part pair alone (compound pairs). Main's collider fixes apply to parts through the same templates
+  (merged at `66b31bb`, 2026-12-04): a capsule part's walk is filtered by the part's own turned box (#201), and a box
+  part gets the triangle-face vertex fallback and identity keys (#216).
+- **Keys.** `compoundMeshKey(raw, part)`: the part in bits 22-25, the triangle id folded from 21 to 17 bits
+  (`(t & 0x1ffff) ^ (t >> 17)`, the identity below 131,072 triangles) in bits 5-21, the body path's feature in bits
+  0-4, bit 28 (`COMPOUND_MESH_FOLDED_BIT`) when the id was folded, the rolling bit kept. Below 2^17 triangles a
+  part-0 key is the body's own key. Above, two triangles touching one part can share a key (in one step or one after
+  the other); emitStaged matches a folded key only as nearest matching would (within `NEAREST_FRACTION` of the
+  smallest side, the nearest), so a shared key costs at most that contact's warm start, never a wrong contact.
+- **Bindings and defaults.** No layout or binding is added (geometryContacts 6, emitStaged 8). The mesh code is
+  compiled only in a World holding both a compound and a mesh or heightfield (`makeGeometryContactsWGSL(…, true,
+  true)`; adding the second recompiles geometryContacts once). The templates' default instantiations are the text they
+  were: every geometryContacts, emitStaged and raycast module without compounds hashes as on `e173375` (the SHA-256
+  pins of `tests/mesh-variant.test.ts` and `tests/capsule-variant.test.ts`, unchanged, pass).
+- **No longer refused:** compounds with static meshes or heightfields (either order), and compounds in a World with
+  `maxParticles`. Still refused: hull parts, native hulls, fixed storage, sensors, SDF collisions, a collision backend
+  and custom shaders. `querySnapshot` and `BodyMesh` still do not handle compounds (slice 3b).
+- **Checked:** `tests-gpu/compound-mesh.gpu.test.ts` (a one-part compound against the body of its shape on a mesh and
+  a heightfield: same keys, points and path; a constructed folded key passing between two triangles; pours on a box, mesh and heightfield; particles on a dynamic and a fixed
+  L against a box; every compound-mesh variant compiling), `tests/compound-variant.test.ts` (fake device: the variant,
+  either order, no wider layout; refusals), `tests/compound-keys.test.ts` (mesh keys).
 
 ### Speculative particle contacts (D2-5, 2026-12-03, STE-3655)
 
@@ -3686,7 +3857,7 @@ native hull SAT is running. SDF fields replace collision geometry only; mass,
 inertia and meshes remain caller-owned. `boxes`/`spheres` report built-in support
 and are false (unverified) for custom backends. `capsules` (2026-12-03, STE-3340) is true for
 the standard backend with built-in shaders; `capsuleHullCollisions` is false (capsule–hull
-pairs are refused, see [Capsules](#capsules)); `compounds` remains false (`addCompound` validates but refuses until the compound narrowphase, WC-10: [Compounds](#compounds-cpu-side-wc-9-2026-12-03-ste-3341)). `particles` and `targets` (2026-12-03, D1-7) are true only for a World made with
+pairs are refused, see [Capsules](#capsules)); `compounds` (since WC-10, 2026-12-04; particles allowed since slice 3) is true on the standard backend with built-in shaders and adaptive storage ([Compounds on the GPU](#compounds-on-the-gpu-wc-10-slice-2-2026-12-04-ste-3343)). `particles` and `targets` (2026-12-03, D1-7) are true only for a World made with
 `maxParticles` / `maxTargets` on adaptive storage, built-in shaders and the standard backend.
 `staticMeshes` (2026-12-03, STE-3343) is true on the standard backend with built-in shaders and adaptive
 storage ([Static meshes](#static-meshes-wc-4-2026-12-03-ste-3343)); `heightfields` (2026-12-03, STE-3343

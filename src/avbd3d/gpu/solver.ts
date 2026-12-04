@@ -41,6 +41,8 @@ import {
 } from './layout.ts';
 import { geometryOf, hullOf, isSail, isSphere, type HullShape } from '../shapes.ts';
 import { isCapsule } from '../ref/capsule.ts';
+import { childRolls, isCompound, type CompoundShape } from '../ref/compound.ts';
+import { compoundKey } from './compound-keys.ts';
 import { rotate, vec3 } from '../ref/math.ts';
 import { solveBodyAuxWGSL, sensorProofSolveWGSL, solveWGSLFor, type DistanceCode } from './wgsl-solve.ts';
 import { checkJointTuning, tuneJointsWGSL, type JointTuning } from './wgsl-joint-tuning.ts';
@@ -54,7 +56,7 @@ import { LARGE_FACTOR, largestSmall } from './radii.ts';
 import { estimateOverlaps } from './overlap-estimate.ts';
 import { IGNORE_SLOT, NoCollideTable } from './no-collide.ts';
 import { type FixedStoragePlan, hullVec4s as hullSize, StorageCapacityError } from './storage-budget.ts';
-import { GEOMETRY_OFFSET_LIMIT, GeometryAllocator, geometryShapeCode } from './geometry-buffer.ts';
+import { compoundRecordVec4s, GEOMETRY_OFFSET_LIMIT, GeometryAllocator, geometryShapeCode, packCompoundShape } from './geometry-buffer.ts';
 import { C_GEOMETRY_PAIRS, C_STAGED, OVERFLOW_GEOMETRY } from './layout.ts';
 import { STAGED_MASK } from './wgsl-geometry.ts';
 import { bodyBytes, BUFFER_DESCRIPTOR_VERSION, type SolverBuffers3D } from './buffer-descriptor.ts';
@@ -601,6 +603,14 @@ export interface GpuSolverOptions {
    */
   stability?: SolveStability;
   /**
+   * Opt-in, default false (STE-3702, ./wgsl-hull-vertices.ts, docs/API.md "Hulls"): a hull's face contact also
+   * keeps the incident shape's vertices behind the reference face that are not on the one incident face it clips
+   * (an irregular hull's lowest vertices need not share a face: 2 mm or 3 cm into a box floor, a 20-point hull lost
+   * such vertices in 167 of 400 poses, and slow irregular hulls sank through the floor of a mixed pour). Absent or
+   * false, every contacts module is exactly the default's. Not with a custom contacts module.
+   */
+  hullVertexContacts?: boolean;
+  /**
    * Opt-in island sleeping (docs/SLEEPING_AND_DISPATCH_DESIGN.md §4, S3; ./sleeping.ts), with the
    * reference's thresholds (../ref/sleep.ts SleepParams: defaultSleep() is the recommended rule).
    * Default: none, and nothing of it is made, compiled or encoded. Not with fixed storage, a custom
@@ -619,8 +629,10 @@ interface BodyInfo extends WorldAnchorMaterial {
   sphere: boolean;
   /** A capsule (../ref/capsule.ts): only the capsule contacts and raycast variants collide it. */
   capsule?: boolean;
-  /** A geometry body (a static mesh, ../shapes.ts geometryOf): only the geometry path collides it. */
+  /** A geometry body (a static mesh, ../shapes.ts geometryOf, or a compound): only the geometry path collides it. */
   geometry?: boolean;
+  /** A compound (../ref/compound.ts): the shape whose record it uses (compoundSlots). */
+  compound?: CompoundShape;
   size: [number, number, number];
   /** The hull it collides as (../shapes.ts hull), when hulls are on. */
   hull?: HullShape;
@@ -913,6 +925,8 @@ export class GpuSolver3D {
   private readonly jointTuning: Readonly<JointTuning> | null;
   /** GpuSolverOptions.bodyFrameInertia. */
   readonly bodyFrameInertia: boolean;
+  /** GpuSolverOptions.hullVertexContacts. */
+  readonly hullVertexContacts: boolean;
   /** GpuSolverOptions.positionPrecision as given (undefined: decided by bending, see there). */
   private readonly precisionOption: PositionPrecision | 'f32' | undefined;
   /** The precision variant the modules hold (null: plain f32); changes once, when bending turns 'compensated' on. */
@@ -942,6 +956,8 @@ export class GpuSolver3D {
   /** The geometry buffer's blocks (./geometry-buffer.ts): hull records and `allocateGeometry`'s, one address space. */
   private geometry = new GeometryAllocator();
   private readonly hullSlots = new Map<HullShape, HullSlot>();
+  /** Compound records (STE-3343 WC-10) in the geometry buffer, one a shape, kept while a body uses it. */
+  private readonly compoundSlots = new Map<CompoundShape, { offset: number; refs: number }>();
   /** @internal One past the last vec4 of the geometry buffer ever handed out (the hull buffer's `top`; tests read it). */
   get hullTop(): number {
     return this.geometry.top;
@@ -1189,6 +1205,9 @@ export class GpuSolver3D {
     // layout.ts BODY_UPDATE_GUARD's default applies to the built-in modules; a custom one refuses only an explicit option
     this.stability = options.shaders?.solve !== undefined && options.stability === undefined ? null : checkStability(options.stability, 'GpuSolver3D');
     if (this.stability && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: stability needs the built-in solve shaders');
+    if (options.hullVertexContacts !== undefined && typeof options.hullVertexContacts !== 'boolean') throw new Error('GpuSolver3D: hullVertexContacts must be boolean');
+    if (options.hullVertexContacts && options.shaders?.contacts !== undefined) throw new Error('GpuSolver3D: hullVertexContacts needs the built-in contact shaders');
+    this.hullVertexContacts = options.hullVertexContacts ?? false;
     this.distance = options.distanceElements ? 'rigid' : distanceCode(ref);
     this.hinge = ref.forces.some((f) => f instanceof Hinge);
     this.strainLimit = strainLimitCode(ref, 'GpuSolver3D');
@@ -1429,6 +1448,7 @@ export class GpuSolver3D {
       sensorProof: this.sensorProof,
       contacts: shaders.contacts,
       particles,
+      ...(this.hullVertexContacts ? { hullVertexContacts: true } : {}),
       argsCode: makeArgsWGSL(PRELUDE_3D, { ...ARGS_ITEMS_3D, colorThreads: ARGS_ITEMS_3D.colorThreads + (particles ? PARTICLE_BUCKET_WGSL : ''), colors: `
       let sparse = (params.flags & FLAG_SPARSE_COLORS) != 0u;
       let n = colorThreads(color[params.colorStartOffset + c + 1u] - color[params.colorStartOffset + c]);
@@ -1497,11 +1517,16 @@ ${particleArgs}    ` }),
     if (bodies.some(isCapsule)) this.useCapsules();
     // and a geometry body the geometry path (STE-3343 WC-4)
     if (bodies.some((b) => geometryOf(b) !== undefined)) this.useGeometry();
+    // and a compound the geometry path's compound variants (STE-3343 WC-10)
+    if (bodies.some(isCompound)) this.useCompounds();
     this.manifoldsValid = false;
     this.directEpoch++;
     const f = new Float32Array(Math.max(bodies.length, 1) * BODY_FLOATS);
     bodies.forEach((b, k) => {
       const info = this.pack(b, f, k * BODY_FLOATS, this.bodies[first + k]?.hull);
+      // The slot's old compound record goes when nothing else uses it (pack took the new one first)
+      const before = this.bodies[first + k]?.compound;
+      if (before) this.releaseCompound(before);
       if (!resetContacts) f[k * BODY_FLOATS + B_INITIAL_POS + 3] = this.nativeSensors ? BODY_DIRTY | this.lifecycle[first + k] : 0;
       else this.lifecycle[first + k] = 0;
       if (this.bodies[first + k]?.radius !== info.radius || this.bodies[first + k]?.dynamic !== info.dynamic) this.radiiDirty = true;
@@ -1700,6 +1725,7 @@ ${particleArgs}    ` }),
         if (was?.radius !== info.radius || was?.dynamic !== info.dynamic) this.radiiDirty = true;
         // Boxes now: a hull the slot collided as goes when nothing else uses it
         if (was?.hull) this.releaseHull(was.hull);
+        if (was?.compound) this.releaseCompound(was.compound);
         this.bodies[indices[i]] = { ...info, size: [...info.size] as [number, number, number] };
       }
       this.device.queue.writeBuffer(this.bodyBuffer, indices[k] * BODY_FLOATS * 4, f);
@@ -1741,6 +1767,12 @@ ${particleArgs}    ` }),
       // Masked commands upload no shape lane: retain the actual GPU geometry and hull lease.
       if (current) return this.noteMeshShape({ ...current, mass: Math.fround(b.mass), moments: Array.from(b.moment, Math.fround), dynamic: b.mass > 0 });
       const sphere = isSphere(b);
+      if (isCompound(b)) {
+        this.useCompounds();
+        f[o + B_ANGVEL + 3] = geometryShapeCode(this.acquireCompound(b.shape));
+        if (old) this.releaseHull(old);
+        return { mass: Math.fround(b.mass), moments: Array.from(b.moment, Math.fround), nativeShape: 'unsupported', sensorProofEligible: false, radius: b.radius, dynamic: b.mass > 0, sphere: false, geometry: true, compound: b.shape, size: [b.size[0], b.size[1], b.size[2]] };
+      }
       const geometry = geometryOf(b);
       if (geometry !== undefined) {
         this.useGeometry();
@@ -1989,10 +2021,14 @@ ${particleArgs}    ` }),
     manifolds.forEach((m, i) => {
       mu.set([index.get(m.bodyA!)!, index.get(m.bodyB)!, k, m.contacts.length], i * MANIFOLD_WORDS);
       mf.set([m.basis[0], m.basis[1], m.basis[2], m.friction], i * MANIFOLD_WORDS + M_GEO);
+      // A compound child pair's keys carry its children (./compound-keys.ts), as the GPU stages them
+      const children = m.childA >= 0 || m.childB >= 0;
+      const rolling = children && (childRolls(m.bodyA!, m.childA) || childRolls(m.bodyB, m.childB));
       for (const c of m.contacts) {
         const o = k++ * CONTACT_WORDS;
         cf.set(c.rA, o + K_RA);
-        cu[o + K_RA + 3] = (c.feature >>> 0) | (c.stick ? STICK_BIT : 0);
+        const feature = children ? compoundKey(c.feature >>> 0, Math.max(m.childA, 0), Math.max(m.childB, 0), rolling) : c.feature >>> 0;
+        cu[o + K_RA + 3] = feature | (c.stick ? STICK_BIT : 0);
         cf.set([...c.rB, c.C0[0]], o + K_RB);
         cf.set([...c.penalty, c.C0[1]], o + K_PEN);
         cf.set([...c.lambda, c.C0[2]], o + K_LAM);
@@ -2103,6 +2139,28 @@ ${particleArgs}    ` }),
     if (pins > 1) this.hullPins.set(shape, pins - 1);
     else this.hullPins.delete(shape);
     this.releaseHull(shape);
+  }
+
+  // --- Compounds (STE-3343 WC-10) ------------------------------------------------------------------
+
+  /** A compound shape's record offset in the geometry buffer, packed and uploaded on first use. */
+  private acquireCompound(shape: CompoundShape): number {
+    const slot = this.compoundSlots.get(shape);
+    if (slot) {
+      slot.refs++;
+      return slot.offset;
+    }
+    const offset = this.allocateGeometry(compoundRecordVec4s(shape.children.length));
+    this.writeGeometry(offset, packCompoundShape(shape.children));
+    this.compoundSlots.set(shape, { offset, refs: 1 });
+    return offset;
+  }
+
+  private releaseCompound(shape: CompoundShape): void {
+    const slot = this.compoundSlots.get(shape);
+    if (!slot || --slot.refs > 0) return;
+    this.compoundSlots.delete(shape);
+    this.freeGeometry(slot.offset);
   }
 
   /**
@@ -3154,7 +3212,7 @@ ${particleArgs}    ` }),
     this.useGeometry(true);
   }
 
-  private useGeometry(heightfields = false): void {
+  private useGeometry(heightfields = false, compounds = false): void {
     if (this.collision.geometry) {
       if (heightfields) this.collision.useGeometry(true);
       return;
@@ -3162,7 +3220,7 @@ ${particleArgs}    ` }),
     if (this.collisionBackend) throw new Error('GpuSolver3D: static meshes collide only through the built-in geometry path, not with a collision backend installed');
     if (this.fixed) throw new Error('GpuSolver3D: static meshes need adaptive storage (fixed storage plans no staging buffer for their contacts)');
     if (this.nativeSensors || this.sensorProof) throw new Error('GpuSolver3D: static meshes are not supported with sensors (their contacts are not prepared for sensors)');
-    this.collision.useGeometry(heightfields);
+    this.collision.useGeometry(heightfields, compounds);
     this.storage.allocateStaging(INITIAL_STAGING);
     if (this.storage.contactBuffers) this.collision.bind();
   }
@@ -3191,6 +3249,26 @@ ${particleArgs}    ` }),
     const manifolds = Math.max(4096, this.bodyCapacity) + floor;
     if (manifolds > this.manifoldCapacity) this.allocateContacts(this.contactCapacity, this.pairCapacity, Math.max(manifolds, 1.25 * this.manifoldCapacity));
     else this.collision.bind();
+  }
+
+  /**
+   * Whether geometryContacts, emitStaged and raycasts on this solver have their compound variants (sticky from the first
+   * compound, STE-3343 WC-10; ./wgsl-compound.ts).
+   */
+  get hasCompounds(): boolean {
+    return this.collision.compounds;
+  }
+
+  /** @internal prepareGeometry for a compound (World.addCompound): the geometry path and its compound variants, compiled before a slot is taken. */
+  prepareCompounds(): void {
+    this.useCompounds();
+  }
+
+  /** The geometry path (refused as for meshes: a collision backend, fixed storage, sensors) with its compound variants, once. */
+  private useCompounds(): void {
+    if (this.collision.compounds) return;
+    if (this.collision.geometry) this.collision.useCompounds();
+    else this.useGeometry(false, true);
   }
 
   private useCapsules(): void {

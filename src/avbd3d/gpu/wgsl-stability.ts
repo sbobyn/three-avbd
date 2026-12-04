@@ -11,9 +11,11 @@
 //   writes and reads the stored pose back, so the update's arithmetic compiles as before: a guarded solver whose guard
 //   never fires runs the default's trajectory bit for bit (an earlier form that tested before writing did not: Metal
 //   then compiled the solve differently, and two chaotic GPU tests changed outcome).
-// - `trustRegion` (opt-in, the reference's Solver.trustRegion): finishBody scales a body's update down, its direction
-//   kept, so that one iteration turns the body at most `rotation` radians and moves it at most `translation` times its
-//   bounding radius (moment.w). As with the guard, the update is written as before, read back, and rewritten scaled only
+// - `trustRegion` (opt-in, the reference's Solver.trustRegion): finishBody scales a body's update down so that one
+//   iteration turns the body at most `rotation` radians and moves it at most `translation` times its bounding radius
+//   (moment.w), the move and the turn each by its own factor: one shared factor let a contact's friction spin a ball
+//   so fast that the turn's bound throttled its depenetration too, and it sank through a mesh floor (FINDINGS
+//   2026-12-04 "A ball through a mesh wall"). As with the guard, the update is written as before, read back, and rewritten scaled only
 //   when over the bound: scaling it in place, or reading the update's registers or calling qmul or qadd after it,
 //   changed how Metal compiled the default's update, so a scene the trust region never bound in (bounds of 1e30) ran a
 //   different trajectory. With position precision it scales the update before writing.
@@ -79,8 +81,8 @@ const UPDATE = '  bodies[i].pos = vec4f(pos.xyz - vec3f(v1, v2, v3), pos.w);\n  
 const EQ4 = '  // dx = -A⁻¹ rhs (Eq. 4)\n';
 // The move and turn finishBody wrote, read back. qadd(rot, t) is rot + (t / 2, 0)·rot normalized, and that sum's dot
 // with rot is |rot|², so u below is the sum itself, |t| is 2 |u - rot| / |rot|, and the scaled update is
-// normalize(rot + k (u - rot)). Without qmul or qadd: either, here, changed how Metal compiled the default's update.
-const TRUST = '  let moved = bodies[i].pos.xyz - pos.xyz;\n  let q = bodies[i].rot;\n  let u = q * (dot(rot, rot) / max(dot(q, rot), 1e-30));\n  let trust = trustScale(moved, 2.0 * length(u - rot) * inverseSqrt(dot(rot, rot)), bodies[i].moment.w);\n  if (trust < 1.0) {\n    bodies[i].pos = vec4f(pos.xyz + moved * trust, pos.w);\n    bodies[i].rot = normalize(rot + (u - rot) * trust);\n  }\n';
+// normalize(rot + k (u - rot)), k the turn's factor. Without qmul or qadd: either, here, changed how Metal compiled the default's update.
+const TRUST = '  let moved = bodies[i].pos.xyz - pos.xyz;\n  let q = bodies[i].rot;\n  let u = q * (dot(rot, rot) / max(dot(q, rot), 1e-30));\n  let trust = trustScale(moved, 2.0 * length(u - rot) * inverseSqrt(dot(rot, rot)), bodies[i].moment.w);\n  if (min(trust.x, trust.y) < 1.0) {\n    bodies[i].pos = vec4f(pos.xyz + moved * trust.x, pos.w);\n    bodies[i].rot = normalize(rot + (u - rot) * trust.y);\n  }\n';
 const GUARD = '  if (!saneUpdate(bodies[i].pos.xyz - pos.xyz, bodies[i].rot)) {\n    bodies[i].pos = pos;\n    bodies[i].rot = rot;\n  }\n';
 
 /**
@@ -92,10 +94,10 @@ export function stabilityWGSL(code: string, s: Readonly<SolveStability> | null):
   let out = code;
   const trustFn = s.trustRegion
     ? `
-// Trust region (wgsl-stability.ts): the update's scale so it turns at most ${f32(s.trustRegion.rotation)} rad and moves at most
-// ${f32(s.trustRegion.translation)} bounding radii
-fn trustScale(d: vec3f, turn: f32, radius: f32) -> f32 {
-  return min(1.0, min(${f32(s.trustRegion.rotation)} / max(turn, 1e-30), ${f32(s.trustRegion.translation)} * radius / max(length(d), 1e-30)));
+// Trust region (wgsl-stability.ts): the update's scales, x for the move (at most ${f32(s.trustRegion.translation)} bounding radii) and y
+// for the turn (at most ${f32(s.trustRegion.rotation)} rad)
+fn trustScale(d: vec3f, turn: f32, radius: f32) -> vec2f {
+  return min(vec2f(1.0), vec2f(${f32(s.trustRegion.translation)} * radius / max(length(d), 1e-30), ${f32(s.trustRegion.rotation)} / max(turn, 1e-30)));
 }
 `
     : '';
@@ -115,7 +117,7 @@ fn trustScale(d: vec3f, turn: f32, radius: f32) -> f32 {
       const at = out.indexOf(EQ4);
       const end = out.indexOf('\n}\n', at);
       if (at < 0 || out.indexOf(EQ4, at + 1) >= 0 || end < 0) throw new Error("stabilityWGSL: the solve module no longer holds finishBody's update once; update ./wgsl-stability.ts");
-      const tail = out.slice(at + EQ4.length, end).split('vec3f(v1, v2, v3)').join('(vec3f(v1, v2, v3) * trust)').split('vec3f(w1, w2, w3)').join('(vec3f(w1, w2, w3) * trust)');
+      const tail = out.slice(at + EQ4.length, end).split('vec3f(v1, v2, v3)').join('(vec3f(v1, v2, v3) * trust.x)').split('vec3f(w1, w2, w3)').join('(vec3f(w1, w2, w3) * trust.y)');
       out = `${out.slice(0, at)}${EQ4}  let trust = trustScale(vec3f(v1, v2, v3), length(vec3f(w1, w2, w3)), bodies[i].moment.w);\n${tail}${out.slice(end)}`;
     }
   }

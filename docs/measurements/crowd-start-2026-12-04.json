@@ -1,0 +1,595 @@
+{
+ "script": "scripts/crowd-start.ts",
+ "started": "2026-12-04T12:25:06.244Z",
+ "adapter": "apple · metal-3 · Metal driver on macOS Version 26.6.2 (Build 25G83)",
+ "start": [
+  {
+   "crowd": "cape",
+   "gait": "walk",
+   "count": 16,
+   "capes": {
+    "overlap": -0.016979722210646864,
+    "inside": 0,
+    "figures": 0,
+    "bones": {}
+   },
+   "skirts": null
+  },
+  {
+   "crowd": "cape",
+   "gait": "walk",
+   "count": 64,
+   "capes": {
+    "overlap": -0.01697960202924903,
+    "inside": 0,
+    "figures": 0,
+    "bones": {}
+   },
+   "skirts": null
+  },
+  {
+   "crowd": "cape",
+   "gait": "walk",
+   "count": 256,
+   "capes": {
+    "overlap": -0.016979317544306288,
+    "inside": 0,
+    "figures": 0,
+    "bones": {}
+   },
+   "skirts": null
+  },
+  {
+   "crowd": "cape",
+   "gait": "walk",
+   "count": 640,
+   "capes": {
+    "overlap": -0.016978978068771106,
+    "inside": 0,
+    "figures": 0,
+    "bones": {}
+   },
+   "skirts": null
+  },
+  {
+   "crowd": "cape",
+   "gait": "run",
+   "count": 16,
+   "capes": {
+    "overlap": -0.016979722210646864,
+    "inside": 0,
+    "figures": 0,
+    "bones": {}
+   },
+   "skirts": null
+  },
+  {
+   "crowd": "cape",
+   "gait": "run",
+   "count": 64,
+   "capes": {
+    "overlap": -0.01697960202924903,
+    "inside": 0,
+    "figures": 0,
+    "bones": {}
+   },
+   "skirts": null
+  },
+  {
+   "crowd": "cape",
+   "gait": "run",
+   "count": 256,
+   "capes": {
+    "overlap": -0.016979317544306288,
+    "inside": 0,
+    "figures": 0,
+    "bones": {}
+   },
+   "skirts": null
+  },
+  {
+   "crowd": "cape",
+   "gait": "run",
+   "count": 640,
+   "capes": {
+    "overlap": -0.016978978068771106,
+    "inside": 0,
+    "figures": 0,
+    "bones": {}
+   },
+   "skirts": null
+  },
+  {
+   "crowd": "garment",
+   "gait": "walk",
+   "count": 16,
+   "capes": {
+    "overlap": -0.016979722210646864,
+    "inside": 0,
+    "figures": 0,
+    "bones": {}
+   },
+   "skirts": {
+    "overlap": -0.016118891458357418,
+    "inside": 0,
+    "figures": 0,
+    "bones": {}
+   }
+  },
+  {
+   "crowd": "garment",
+   "gait": "walk",
+   "count": 64,
+   "capes": {
+    "overlap": -0.01697960202924903,
+    "inside": 0,
+    "figures": 0,
+    "bones": {}
+   },
+   "skirts": {
+    "overlap": -0.016118873516490148,
+    "inside": 0,
+    "figures": 0,
+    "bones": {}
+   }
+  },
+  {
+   "crowd": "garment",
+   "gait": "walk",
+   "count": 256,
+   "capes": {
+    "overlap": -0.016979317544307593,
+    "inside": 0,
+    "figures": 0,
+    "bones": {}
+   },
+   "skirts": {
+    "overlap": -0.01611875219868024,
+    "inside": 0,
+    "figures": 0,
+    "bones": {}
+   }
+  },
+  {
+   "crowd": "garment",
+   "gait": "walk",
+   "count": 640,
+   "capes": {
+    "overlap": -0.016978978068771106,
+    "inside": 0,
+    "figures": 0,
+    "bones": {}
+   },
+   "skirts": {
+    "overlap": -0.016118597933260218,
+    "inside": 0,
+    "figures": 0,
+    "bones": {}
+   }
+  },
+  {
+   "crowd": "garment",
+   "gait": "run",
+   "count": 16,
+   "capes": {
+    "overlap": -0.016979722210646864,
+    "inside": 0,
+    "figures": 0,
+    "bones": {}
+   },
+   "skirts": {
+    "overlap": -0.016118891458357418,
+    "inside": 0,
+    "figures": 0,
+    "bones": {}
+   }
+  },
+  {
+   "crowd": "garment",
+   "gait": "run",
+   "count": 64,
+   "capes": {
+    "overlap": -0.01697960202924903,
+    "inside": 0,
+    "figures": 0,
+    "bones": {}
+   },
+   "skirts": {
+    "overlap": -0.016118873516490148,
+    "inside": 0,
+    "figures": 0,
+    "bones": {}
+   }
+  },
+  {
+   "crowd": "garment",
+   "gait": "run",
+   "count": 256,
+   "capes": {
+    "overlap": -0.016979317544307593,
+    "inside": 0,
+    "figures": 0,
+    "bones": {}
+   },
+   "skirts": {
+    "overlap": -0.01611875219868024,
+    "inside": 0,
+    "figures": 0,
+    "bones": {}
+   }
+  },
+  {
+   "crowd": "garment",
+   "gait": "run",
+   "count": 640,
+   "capes": {
+    "overlap": -0.016978978068771106,
+    "inside": 0,
+    "figures": 0,
+    "bones": {}
+   },
+   "skirts": {
+    "overlap": -0.016118597933260218,
+    "inside": 0,
+    "figures": 0,
+    "bones": {}
+   }
+  }
+ ],
+ "steps": [
+  {
+   "crowd": "garment",
+   "gait": "walk",
+   "count": 16,
+   "seconds": 4,
+   "atBuild": -0.026118891458357427,
+   "first": {
+    "depth": -0.002197788388092703,
+    "inside": 0,
+    "capeStrain": 0.024390826309781177,
+    "skirtStrain": 0.018080306932786616,
+    "depthStep": 119
+   },
+   "after": {
+    "depth": 0.000501915509364792,
+    "inside": 0,
+    "capeStrain": 0.026158688268027364,
+    "skirtStrain": 0.0232816312860884,
+    "depthStep": 138
+   },
+   "pin": 7.532892931509191e-7,
+   "bad": 0,
+   "overflowSteps": 0,
+   "heldSteps": 0
+  },
+  {
+   "crowd": "garment",
+   "gait": "run",
+   "count": 16,
+   "seconds": 2,
+   "atBuild": -0.026118891458357427,
+   "first": {
+    "depth": 0.004766796723912781,
+    "inside": 0,
+    "capeStrain": 0.046550228342123745,
+    "skirtStrain": 0.035449243934580155,
+    "depthStep": 74
+   },
+   "after": {
+    "depth": 0.01210585798519348,
+    "inside": 0,
+    "capeStrain": 0.07017648246049601,
+    "skirtStrain": 0.043471890367811516,
+    "depthStep": 196
+   },
+   "pin": 6.8963839023659e-7,
+   "bad": 0,
+   "overflowSteps": 0,
+   "heldSteps": 0
+  },
+  {
+   "crowd": "cape",
+   "gait": "walk",
+   "count": 16,
+   "seconds": 4,
+   "atBuild": -0.026979722210646845,
+   "first": {
+    "depth": -0.023226665237244537,
+    "inside": 0,
+    "capeStrain": 0.017248829133402754,
+    "skirtStrain": 0,
+    "depthStep": 120
+   },
+   "after": {
+    "depth": 0.00019651343650597258,
+    "inside": 0,
+    "capeStrain": 0.036597113108056245,
+    "skirtStrain": 0,
+    "depthStep": 168
+   },
+   "pin": 0,
+   "bad": 0,
+   "overflowSteps": 0,
+   "heldSteps": 0
+  },
+  {
+   "crowd": "cape",
+   "gait": "run",
+   "count": 16,
+   "seconds": 2,
+   "atBuild": -0.026979722210646845,
+   "first": {
+    "depth": -0.000630092737217966,
+    "inside": 0,
+    "capeStrain": 0.06287268848505145,
+    "skirtStrain": 0,
+    "depthStep": 120
+   },
+   "after": {
+    "depth": 0.003522241674660642,
+    "inside": 0,
+    "capeStrain": 0.12415944992941075,
+    "skirtStrain": 0,
+    "depthStep": 146
+   },
+   "pin": 0,
+   "bad": 0,
+   "overflowSteps": 0,
+   "heldSteps": 0
+  }
+ ],
+ "beforeFix": {
+  "note": "The start part before the crowds started standing (examples at d0d798d, figures built in mid-stride), from the first form of this script: capes and skirts together in the garment crowd; skirts alone, from its console: walking clear (−1.5 cm) at 16 to 256 figures and 5.99 cm (4 skirts, 26 centres inside) at 640; running 5.85 to 6.54 cm at every count.",
+  "started": "2026-12-04T12:04:33.498Z",
+  "rows": [
+   {
+    "crowd": "cape",
+    "gait": "walk",
+    "count": 16,
+    "overlap": 0.03657250411938255,
+    "inside": 8,
+    "figures": 12,
+    "bones": {
+     "forearmR": 0.03657250411938255,
+     "thighL": 0.013292635771008754,
+     "forearmL": 0.02827673727304543,
+     "thighR": 0.014695318343226405
+    }
+   },
+   {
+    "crowd": "cape",
+    "gait": "walk",
+    "count": 64,
+    "overlap": 0.04024282472721029,
+    "inside": 18,
+    "figures": 29,
+    "bones": {
+     "forearmR": 0.04024282472721029,
+     "thighL": 0.015012433556633065,
+     "forearmL": 0.027548339199857233,
+     "thighR": 0.014145665238047361
+    }
+   },
+   {
+    "crowd": "cape",
+    "gait": "walk",
+    "count": 256,
+    "overlap": 0.04024314755582779,
+    "inside": 100,
+    "figures": 118,
+    "bones": {
+     "forearmR": 0.04024314755582779,
+     "thighL": 0.015012645457868928,
+     "forearmL": 0.028684745862756558,
+     "thighR": 0.01501241817686165
+    }
+   },
+   {
+    "crowd": "cape",
+    "gait": "walk",
+    "count": 640,
+    "overlap": 0.04024387339035193,
+    "inside": 219,
+    "figures": 267,
+    "bones": {
+     "forearmL": 0.028679803621000262,
+     "thighR": 0.015008112908584878,
+     "forearmR": 0.04024387339035193,
+     "thighL": 0.015012721598357981
+    }
+   },
+   {
+    "crowd": "cape",
+    "gait": "run",
+    "count": 16,
+    "overlap": 0.07790288247377748,
+    "inside": 88,
+    "figures": 15,
+    "bones": {
+     "forearmR": 0.06224778444269369,
+     "thighL": 0.07729988580141793,
+     "armR": 0.007368495087462942,
+     "forearmL": 0.04922667445725036,
+     "thighR": 0.07790288247377748,
+     "armL": 0.006692019670645338
+    }
+   },
+   {
+    "crowd": "cape",
+    "gait": "run",
+    "count": 64,
+    "overlap": 0.0780149218106532,
+    "inside": 260,
+    "figures": 51,
+    "bones": {
+     "armR": 0.009713363183786003,
+     "forearmR": 0.06377900402314722,
+     "thighL": 0.0780149218106532,
+     "armL": 0.006005571074503294,
+     "forearmL": 0.050618957662054494,
+     "thighR": 0.07768731860646623
+    }
+   },
+   {
+    "crowd": "cape",
+    "gait": "run",
+    "count": 256,
+    "overlap": 0.078015013830921,
+    "inside": 979,
+    "figures": 181,
+    "bones": {
+     "forearmR": 0.06387390759002172,
+     "thighL": 0.078015013830921,
+     "armR": 0.00971354863287055,
+     "armL": 0.007086751124611254,
+     "forearmL": 0.05064693904074877,
+     "thighR": 0.07801465712495614
+    }
+   },
+   {
+    "crowd": "cape",
+    "gait": "run",
+    "count": 640,
+    "overlap": 0.07801514263017,
+    "inside": 2459,
+    "figures": 476,
+    "bones": {
+     "thighL": 0.07801514263017,
+     "armL": 0.007081703389098262,
+     "forearmL": 0.05064598464924257,
+     "thighR": 0.0780135045916856,
+     "forearmR": 0.06387490312991076,
+     "armR": 0.009714111746034537
+    }
+   },
+   {
+    "crowd": "garment",
+    "gait": "walk",
+    "count": 16,
+    "overlap": 0.034175000580009586,
+    "inside": 4,
+    "figures": 8,
+    "bones": {
+     "forearmR": 0.034175000580009586,
+     "thighL": 0.012173806255377104,
+     "forearmL": 0.02827673727304543,
+     "thighR": 0.014695318343226405
+    }
+   },
+   {
+    "crowd": "garment",
+    "gait": "walk",
+    "count": 64,
+    "overlap": 0.04024282472721029,
+    "inside": 12,
+    "figures": 20,
+    "bones": {
+     "forearmR": 0.04024282472721029,
+     "thighL": 0.015012433556633065,
+     "forearmL": 0.027548339199857233,
+     "thighR": 0.014145665238047361
+    }
+   },
+   {
+    "crowd": "garment",
+    "gait": "walk",
+    "count": 256,
+    "overlap": 0.04024145088913829,
+    "inside": 76,
+    "figures": 85,
+    "bones": {
+     "forearmL": 0.028684745862756558,
+     "thighR": 0.01501241817686165,
+     "forearmR": 0.04024145088913829,
+     "thighL": 0.015011864398121202
+    }
+   },
+   {
+    "crowd": "garment",
+    "gait": "walk",
+    "count": 640,
+    "overlap": 0.04024387339035193,
+    "inside": 170,
+    "figures": 203,
+    "bones": {
+     "forearmL": 0.028679803621000262,
+     "thighR": 0.015008112908584878,
+     "forearmR": 0.04024387339035193,
+     "thighL": 0.015012721598357981
+    }
+   },
+   {
+    "crowd": "garment",
+    "gait": "run",
+    "count": 16,
+    "overlap": 0.07790288247377748,
+    "inside": 86,
+    "figures": 15,
+    "bones": {
+     "forearmR": 0.06224778444269369,
+     "thighL": 0.07669857005648376,
+     "shinL": 0.059860392412785096,
+     "thighR": 0.07790288247377748,
+     "armR": 0.005841408563735551,
+     "forearmL": 0.04855983352376719,
+     "armL": 0.006692019670645338,
+     "shinR": 0.051760736540870905
+    }
+   },
+   {
+    "crowd": "garment",
+    "gait": "run",
+    "count": 64,
+    "overlap": 0.0780149218106532,
+    "inside": 241,
+    "figures": 51,
+    "bones": {
+     "armR": 0.009713363183786003,
+     "forearmR": 0.06377900402314722,
+     "thighL": 0.0780149218106532,
+     "armL": 0.006005571074503294,
+     "forearmL": 0.050618957662054494,
+     "thighR": 0.07768731860646623,
+     "shinR": 0.057684908429154726,
+     "shinL": 0.05852807882628029
+    }
+   },
+   {
+    "crowd": "garment",
+    "gait": "run",
+    "count": 256,
+    "overlap": 0.07801490261373639,
+    "inside": 940,
+    "figures": 180,
+    "bones": {
+     "forearmR": 0.06387390759002172,
+     "thighL": 0.07801490261373639,
+     "shinL": 0.06506689361315149,
+     "thighR": 0.07801465712495614,
+     "armL": 0.007086751124611254,
+     "forearmL": 0.05064693904074877,
+     "shinR": 0.06327233717775273,
+     "armR": 0.009712456843591774
+    }
+   },
+   {
+    "crowd": "garment",
+    "gait": "run",
+    "count": 640,
+    "overlap": 0.07801514263017,
+    "inside": 2339,
+    "figures": 463,
+    "bones": {
+     "thighL": 0.07801514263017,
+     "armL": 0.007081703389098262,
+     "forearmL": 0.05064598464924257,
+     "thighR": 0.0780135045916856,
+     "shinR": 0.06541872864647716,
+     "forearmR": 0.06387490312991076,
+     "shinL": 0.06541757207737298,
+     "armR": 0.009714111746034537
+    }
+   }
+  ]
+ }
+}
