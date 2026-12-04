@@ -2,6 +2,64 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — Ragdolls on a cloth: no body passes through at 10 to 450 ragdolls once they start lying down and the World takes 30 iterations at 120 Hz; rigid CCD does not help a cloth, and helps the tablecloth's floor only below its recommended speed (STE-3653, §7 row 5)
+
+Source: branch `ste-3653-ragdoll-cloth` from `main` at `98fca7d`. Measured with `scripts/ragdoll-cloth.ts` and
+`scripts/tablecloth.ts flung` (`docs/measurements/ragdoll-cloth-2026-12-04.json`) on Dawn (`apple · metal-3`), M4 Max;
+nothing here is for the M1 or the GTX 1080. Scene: `examples/ragdoll-cloth-scene.ts`, the capsule ragdolls (11 bodies,
+10 limited joints each) dropped in layers onto a 10 m, 100 × 100 cloth pinned on its four edges (radius 'auto'
+5.05 cm, 0.5 kg/m², 3% strain limit) inside a rim of fixed walls, `particleMarginFraction` 0.1; 10 to 450 ragdolls
+(110 to 4,950 bodies), 10 s, read every 0.5 s.
+
+Bounds stated before the first run (§7 row 5, "bounded like the loaded-sheet bench; no body through the cloth"):
+every body and particle finite and within 50 m of the origin, no contact overflow (the loaded-sheet bench's), and no
+body centre over the cloth's plan below its surface less a particle radius at any read (`throughCloth`).
+
+| Ragdolls start | dt, iterations | Through (most at a read), 10 / 100 / 200 / 450 ragdolls |
+|---|---|---|
+| standing (feet first) | 1/60, 10 | 1 / 22 / — / — |
+| standing | 1/60, 20 | 1 / 5 / — / — |
+| standing | 1/120, 10 | 0 / 8 / — / — |
+| standing | 1/120, 20 | 0 / 0 / 2 / 19 |
+| standing | 1/240, 10 | 0 / 4 / — / — |
+| lying | 1/60, 10 | 1 / 2 / — / — |
+| lying | 1/120, 10 | — / 0 / 1 / 6 |
+| lying | 1/120, 20 | — / 0 / 0 / 2 |
+| lying | 1/240, 10 | — / — / — / 2 |
+| **lying (the page)** | **1/120, 30** | **0 / 0 / 0 / 0** (and 50: 0) |
+
+- Every run finite, within 50 m, no overflow. The page's settings meet every bound at every count; 30 iterations at
+  120 Hz is 6× the 60 Hz, 10-iteration cost a second of simulation. The misses above are recorded, not moved.
+- How a body passes: a shin landing at 4.5–5 m/s (the sheet sagging away under the load) sinks between the
+  particles. A standing ragdoll puts its weight on two 4.5 cm shin caps over a 10.1 cm particle cell, and the
+  contact normals push the cell's particles apart sideways; no hole opens (the longest diagonal edge reaches 6.7%).
+  Not the margin (22 through without `particleMarginFraction` as with it), cloth stiffness (`stretch` 1e5: 22), the
+  strain limit (1%: 14), a heavier cloth (2 kg/m²: 62) or `stretch: 'hard'` (2 through, and the sheet sank to the
+  floor). A finer cell is worse: a 5 m sheet (5 cm cell, 2.5 cm particles) let 48 through at 100 standing, 30 lying.
+  Dropping from 5 cm in place of 40 cm: 3. So iterations and step decide it, and the dynamic limb has no speculative
+  contact against particles (`particleContactDistance` is for fixed bodies only).
+- `particleMarginFraction` 0.1 against the World's margin at the page's settings: none through either way; at 450
+  without it one body centre sat 46.9 mm below the surface and one body went over the rim (with it: 22.6 mm above,
+  none over). Kept on.
+- Rigid CCD (`ccd`, #221) at the page's settings, 450 ragdolls, `minSpeed` 10 and 2: unchanged (0 through, 0 over the
+  rim, so nothing reaches the floor). It does not cover dynamic–dynamic pairs, so it cannot stop a limb crossing the
+  cloth; not used on the page.
+- The cloth sags 1.1–1.3 m under any count: a 3% strain limit over a 5 m half-span allows √(5.15² − 5²) ≈ 1.2 m.
+
+Tablecloth, flung props and CCD (`scripts/tablecloth.ts flung`: the fast pull, 2 s, read every step):
+
+| Tables | ccd | Most props sunk past margin + 2 mm at a read | Deepest centre below the floor's top | Ended through (> 10 cm) |
+|---|---|---|---|---|
+| 1 | off / 10 / 2 m/s | 1 / 1 / 0 | 29.4 / 29.4 / 0.9 mm | 0 / 0 / 0 |
+| 4 | off / 10 / 2 m/s | 4 / 4 / 0 | 116.2 / 116.2 / 10.4 mm | 0 / 0 / 0 |
+| 16 | off / 10 / 2 m/s | 19 / 19 / 9 | 364.7 / 364.7 / 453.0 mm | 11 / 11 / 3 |
+
+- At the recommended `minSpeed` (0.08 m a step: 10 m/s at 1/120) nothing changes: props land slower than that
+  (the fastest prop, 11.8–15.0 m/s, is mid-flight). At 2 m/s the sinking stops at 1 and 4 tables; at 16, 3 props
+  still end through the floor (11 without); why was not measured (dynamic pairs, props on props or the cloth
+  pressing them, are not covered).
+  The tablecloth page keeps ccd off.
+
 ## 2026-12-04 — The cloth pile: at 120 Hz and 10 iterations every count from 4 to 64 sheets settles apart and stacks to height; at 60 Hz and 20, 32 and 64 sheets do not (STE-3653, §7 row 4)
 
 Source: branch `ste-3653-cloth-pile` from `main` at `56ad98d`. Measured with `scripts/cloth-pile.ts`

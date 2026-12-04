@@ -354,6 +354,13 @@ export const ENTRIES: Entry[] = [
     limits: 'Starts at 8 sheets. Self-collision is between particle spheres, so a fold rests about a particle diameter thick. Mid-fall, particles of two sheets can pass closer than their radius before they settle apart. 64 sheets take about 60 ms a frame headless on an M4 Max. Not yet checked in a browser.',
   },
   {
+    id: 'ragdoll-cloth', title: 'Ragdolls on cloth', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
+    description: 'Ragdolls dropped in layers onto a cloth pinned at its edges like a trampoline, 10 to 450 of them (110 to 4,950 bodies) on one 100 × 100 particle cloth.',
+    href: './ragdoll-cloth.html', source: 'examples/ragdoll-cloth.ts', thumb: 'ragdoll-cloth.svg', thumbKind: 'illustration',
+    thumbAlt: 'Red ragdolls lying in a heap on a green cloth that sags between four pinned edges',
+    limits: 'Starts at 100 ragdolls. They start lying down, and the World runs 30 iterations at 120 Hz: ragdolls landing feet first, or 10 to 20 iterations, let limbs pass between the cloth\'s particles. The cloth sags about 1.2 m at its 3% strain limit. Not yet checked in a browser.',
+  },
+  {
     id: 'body-lifecycle', title: 'Body lifecycle', group: 'library', kind: 'headless', engines: ['avbd'], requires: 'webgpu',
     description: 'Enable, disable, reset and remove bodies, and watch a freed slot get reused. Prints the result; nothing is drawn.',
     href: './body-lifecycle.html', source: 'examples/body-lifecycle.ts', thumb: 'body-lifecycle.svg', thumbKind: 'illustration',

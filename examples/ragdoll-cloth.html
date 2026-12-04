@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Ragdolls on cloth · three-avbd</title>
+    <link rel="stylesheet" href="./example.css" />
+    <link rel="stylesheet" href="./showcase.css" />
+  </head>
+  <body>
+    <aside class="note">
+      <h1><img src="/favicon.svg" width="28" height="28" alt="" style="vertical-align:middle;margin-right:8px">Ragdolls on cloth</h1>
+      <p>Ragdolls dropped in layers onto a cloth held along its four edges, like a trampoline, 10 to 450 of them
+      (110 to 4,950 bodies). The cloth is a 10 m, 100 × 100 particle <code>World.addCloth</code> with a 3% strain
+      limit, pinned at its edges; each ragdoll is 11 capsules and spheres joined by 10 limited joints. Rigid bodies
+      rest a tenth of a particle's radius into the cloth (<code>particleMarginFraction: 0.1</code>). The World
+      runs at 120 Hz with 30 iterations. Pick how many ragdolls; Drop again starts over.</p>
+      <div class="row" id="presets" role="group" aria-label="Ragdoll count"></div>
+      <div class="row"><button type="button" id="drop" disabled>Drop again</button></div>
+      <div class="status" id="status" aria-live="off">Starting…</div>
+      <p class="caption">The first step builds its shaders and buffers and can take a second. The public World API
+      has no GPU step timer, so the step cost is shown as steps per second and simulation speed (steps × dt ÷ time).
+      Measured headless on an M4 Max (docs/FINDINGS.md, "Ragdolls on a cloth"): at every count no body passes
+      through the cloth. The ragdolls start lying down and the World takes 30 iterations because standing ragdolls
+      landing feet first, or fewer iterations, let limbs through. 450 ragdolls take about 30 ms a frame there.</p>
+      <p><a href="./index.html">Demo gallery</a> · <a href="https://github.com/sbobyn/three-avbd/blob/main/examples/ragdoll-cloth.ts">Source</a></p>
+    </aside>
+    <script type="module" src="./ragdoll-cloth.ts"></script>
+  </body>
+</html>
