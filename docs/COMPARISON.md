@@ -39,7 +39,7 @@ out of frame budget.
 | Axis locks | has | missing | later |
 | Restitution | has, with combine rules | missing: contacts are inelastic | 0.5 if time |
 | Friction | coefficient + combine rules | partial: coefficient, cone friction, combined by geometric mean (not configurable) | doc |
-| Sleeping | has | **missing** (`world.capabilities.nativeSleeping` is `false`) | later |
+| Sleeping | has | opt-in (2026-12-03, STE-3332): `World.create({ sleep: true })`, `body.sleeping`, `body.wake()`, `body.allowSleep`; whole islands, warm wake, a quiescent World encodes no step; contact and sensor events hold across sleep (S4); not with fixed storage or SDF ([API.md](API.md#island-sleeping-opt-in--2026-12-03-ste-3332)) | 0.4 |
 | Enable / disable a body | has (`RigidBody.setEnabled`) | has: `body.setEnabled`, `body.reset`, same lifetime ID and slot ([BODY_LIFECYCLE.md](BODY_LIFECYCLE.md)) | 0.4 |
 | Fixed-storage pools | no equivalent | has: `three-avbd/pool`, `storage: { growth: 'fixed' }`; acquire/release/step create no GPU buffers or pipelines (asserted in `tests-gpu/pool.gpu.test.ts`). No speedup over add/remove is claimed | 0.4 |
 | Lifetime body IDs | handles | has: `body.id`, never reused; events and rays keep the handle they captured | 0.4 |

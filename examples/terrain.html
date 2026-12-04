@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Terrain · three-avbd</title>
+    <link rel="stylesheet" href="./example.css" />
+    <link rel="stylesheet" href="./showcase.css" />
+  </head>
+  <body>
+    <aside class="note">
+      <h1><img src="/favicon.svg" width="28" height="28" alt="" style="vertical-align:middle;margin-right:8px">Terrain</h1>
+      <p>Spheres and capsules poured over rolling hills, from 500 to 64,000, rolling into the valleys. The ground
+      is one <code>World.addHeightfield</code> body, 513 × 513 samples generated in code (524,288 triangles),
+      drawn from the same heights; the bodies are drawn straight from the GPU with <code>BodyMesh</code>. Pick how
+      many.</p>
+      <div class="row"><label for="count">Bodies</label><output id="countText" for="count"></output>
+        <input type="range" id="count" min="0" max="1000" step="1" disabled /></div>
+      <div class="row" id="presets" role="group" aria-label="Body count presets"></div>
+      <div class="row"><button type="button" id="pour" disabled>Pour again (R)</button></div>
+      <div class="status" id="status" aria-live="off">Starting…</div>
+      <p class="caption" id="caption"></p>
+      <p><a href="./index.html">Demo gallery</a> · <a href="https://github.com/sbobyn/three-avbd/blob/main/examples/terrain.ts">Source</a></p>
+    </aside>
+    <script type="module" src="./terrain.ts"></script>
+  </body>
+</html>

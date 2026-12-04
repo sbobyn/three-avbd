@@ -9,7 +9,11 @@ import { StorageCapacityError } from '../avbd3d/gpu/storage-budget.ts';
 /** Per pushed body: the linear impulse (N·s), the part of it applied off-centre, and its moment about the origin (plus any angular impulse). */
 const PUSH_FLOATS = 12;
 
-const WGSL = /* wgsl */ `
+/** Where a sleeping body's mass is kept (GpuSolver3D.sleepStateBinding): word offsets of the state and mass arrays. */
+export interface PushSleep { buffer: GPUBuffer; state: number; mass: number }
+
+/** The push module; with `sleep` (a sleeping World) a sleeping body's record holds mass 0, so its kept mass is read instead. */
+const pushWGSL = (sleep: PushSleep | null): string => /* wgsl */ `
 ${LIFECYCLE_FLAGS_WGSL}
 struct Push {
   lin: vec4f,      // xyz: the whole linear impulse, w: the body (bits)
@@ -19,7 +23,8 @@ struct Push {
 @group(0) @binding(0) var<storage, read_write> bodies: array<vec4f>;
 @group(0) @binding(1) var<storage, read> pushes: array<Push>;
 @group(0) @binding(2) var<uniform> count: vec4u;
-
+${sleep ? `@group(0) @binding(3) var<storage, read> sleep: array<u32>;
+` : ''}
 fn turn(q: vec4f, v: vec3f) -> vec3f {
   let t = 2.0 * cross(q.xyz, v);
   return v + q.w * t + cross(q.xyz, t);
@@ -31,7 +36,9 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   let p = pushes[id.x];
   let b = bitcast<u32>(p.lin.w) * ${BODY_FLOATS / 4}u;
   if ((lifecycleBits(bodies[b + 2u].w) & 2u) != 0u) { return; }
-  let mass = bodies[b + ${B_SIZE / 4}u].w;
+  ${sleep ? `var mass = bodies[b + ${B_SIZE / 4}u].w;
+  let slot = bitcast<u32>(p.lin.w);
+  if (mass <= 0.0 && (sleep[${sleep.state}u + slot] & 1u) != 0u) { mass = bitcast<f32>(sleep[${sleep.mass}u + slot]); }` : `let mass = bodies[b + ${B_SIZE / 4}u].w;`}
   if (mass <= 0.0) { return; }
   let v = bodies[b + ${B_VEL / 4}u];
   bodies[b + ${B_VEL / 4}u] = vec4f(v.xyz + p.lin.xyz / mass, v.w);
@@ -79,12 +86,15 @@ export class Pusher {
    * and its bind group are made now and never replaced, and more pushes than that throw
    * StorageCapacityError. Default: grown on demand.
    */
-  constructor(device: GPUDevice, bodies: GPUBuffer, capacity?: number) {
+  private readonly sleep: PushSleep | null;
+
+  constructor(device: GPUDevice, bodies: GPUBuffer, capacity?: number, sleep: PushSleep | null = null) {
     this.device = device;
     this.bodies = bodies;
+    this.sleep = sleep;
     this.fixed = capacity !== undefined;
     if (this.fixed && !(Number.isSafeInteger(capacity) && capacity! > 0)) throw new Error(`Pusher: capacity must be a positive safe integer, not ${capacity}`);
-    this.pipeline = device.createComputePipeline({ layout: 'auto', compute: { module: device.createShaderModule({ label: 'pushes', code: WGSL }), entryPoint: 'main' } });
+    this.pipeline = device.createComputePipeline({ layout: 'auto', compute: { module: device.createShaderModule({ label: 'pushes', code: pushWGSL(sleep) }), entryPoint: 'main' } });
     this.count = device.createBuffer({ label: 'push count', size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     if (this.fixed) {
       try {
@@ -106,6 +116,7 @@ export class Pusher {
         { binding: 0, resource: { buffer: this.bodies } },
         { binding: 1, resource: { buffer: this.buffer } },
         { binding: 2, resource: { buffer: this.count } },
+        ...(this.sleep ? [{ binding: 3, resource: { buffer: this.sleep.buffer } }] : []),
       ],
     });
   }

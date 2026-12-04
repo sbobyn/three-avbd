@@ -50,6 +50,7 @@ export default defineConfig({
         exampleShowcaseMassRatio: 'examples/showcase-mass-ratio.html',
         exampleCapeCrowd: 'examples/cape-crowd.html',
         exampleRagdollPile: 'examples/ragdoll-pile.html',
+        exampleTerrain: 'examples/terrain.html',
       },
     },
   },
