@@ -3642,7 +3642,43 @@ flowchart LR
   floor, a mesh and a heightfield, under a sphere, a box and a second hull: the same contacts every step and the same
   path, with the contacts module's own warm-start policies off; a constructed hashed-key repeat; rays; every variant
   compiling, with `particleMarginFraction` set too; a pile of 600), `tests/compound-variant.test.ts` (fake device:
-  variants, 8 buffers, records), `tests/compound-keys.test.ts`, `tests/compound-mass.test.ts`.
+  variants, 8 buffers, records), `tests/compound-keys.test.ts`, `tests/compound-mass.test.ts`. Since 2026-12-04 the
+  twin and cone tests also run with the defaults ([Compound warm start](#compound-warm-start-wc-10-2026-12-04-ste-3343)).
+
+### Compound warm start (WC-10, 2026-12-04, STE-3343)
+
+Source: `main` at `e377947` plus the `ste-wc10-compound-warmstart` branch (`main` at `43bcb63` merged in):
+[`wgsl-geometry.ts`](../src/avbd3d/gpu/wgsl-geometry.ts) `makeEmitStagedWGSL(true)` only. Measured on the M4 Max only
+([FINDINGS](FINDINGS.md) 2026-12-04 "Compound warm start").
+
+A compound's pairs go through the geometry path (geometryContacts stages, emitStaged emits), whose warm start used to
+differ from the contacts module's. emitStaged's compound variant now warm-starts a compound child pair against a body
+(`STAGED_COMPOUND` without `STAGED_COMPOUND_MESH`) as the contacts module's narrowphase does:
+
+```mermaid
+flowchart LR
+  Staged[staged child pair a-b, children k] --> Q{FLAG_REUSE_CONTACTS, not speculative, last step's manifold of a-b, k}
+  Q -->|generated no earlier than both bodies last moved: refsWGSL, inertialPos.w| Copy[copy it: points, keys, normal, step; C x- now; warm start decayed: as copyContacts]
+  Q -->|otherwise| Fresh[the staged points: same key, then nearest within NEAREST_FRACTION x the smaller of both bodies' smallest sides]
+```
+
+- **Reuse** (`GpuParams3D.reuseContacts`, default on): as `reuseContacts`/`copyContacts` in the contacts module, per
+  child pair: a staged child pair whose last manifold was generated no earlier than both bodies' last move (beyond
+  `REUSE_LIN_TOL`/`REUSE_ANG_TOL`) keeps that manifold. The narrowphase still runs (geometryContacts has no
+  previous-manifold binding); a child pair it stops staging is dropped, where the native pair would be copied.
+- **Nearest matching** (`matchNearest`): scaled by the smaller of both bodies' smallest sides, as the contacts
+  module's, not the non-geometry body's alone; and a lone contact no longer follows a lone contact (a rule of the mesh
+  path the native narrowphase lacks). A compound against a mesh or heightfield is unchanged: there the native body's
+  pair takes the same geometry path.
+- **Text.** Only emitStaged's compound variant changed; the non-compound emitStaged and every geometryContacts variant
+  are byte-identical, and the particle-margin rewrite still finds its one margin expression.
+- **Parity.** On meshes and heightfields a one-part compound's path is its native body's to the bit, with the
+  defaults. Against bodies (a floor, a dynamic slab) it is within 1 mm, or within the native body's own spread under a
+  1 µm nudge where that is larger. Exact parity there is blocked by f32 round-off: the reused contact's C(x-) is the
+  same expression in another shader module, and the reuse tolerance can tip on it.
+- **Checked:** `tests-gpu/compound-warm-start.gpu.test.ts` (box, sphere, capsule and hull parts, at rest and landing
+  at 3 m/s, on a floor, a slab, a mesh and a heightfield, against the native body and the native body nudged 1 µm),
+  `tests-gpu/compound-hulls.gpu.test.ts` with the defaults.
 
 ### Speculative particle contacts (D2-5, 2026-12-03, STE-3655)
 

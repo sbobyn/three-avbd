@@ -2,6 +2,88 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — Compound warm start: compound pairs against bodies warm-start as the contacts module's do; one-part compounds follow their native bodies (STE-3343 WC-10)
+
+The compound path's warm start (`emitStaged`'s compound variant) now matches the contacts module's for a compound child
+pair against a body. Measured on the M4 Max only (Dawn/Metal), branch `ste-wc10-compound-warmstart` from `main` at
+`e377947`, merged with `main` at `43bcb63`. Tests:
+[`tests-gpu/compound-warm-start.gpu.test.ts`](../tests-gpu/compound-warm-start.gpu.test.ts),
+[`tests-gpu/compound-hulls.gpu.test.ts`](../tests-gpu/compound-hulls.gpu.test.ts). Usage: API.md "Compound warm start".
+
+**The change** (compound modules only; the non-compound emitStaged and every geometryContacts variant are
+byte-identical):
+- **Reuse.** A staged child pair keeps its last manifold, as `reuseContacts`/`copyContacts` do, when it was generated
+  no earlier than both bodies last moved. It is on with `reuseContacts`, the default.
+- **Nearest matching** is scaled by the smaller of both bodies' smallest sides.
+- **No lone-contact rule:** a lone contact no longer follows a lone contact. The native narrowphase has no such rule.
+- **Unchanged:** a compound against a mesh or heightfield. The native body's pair takes the same geometry path there.
+- **Cost.** One hash walk a staged child pair, shared by the reuse test and the warm start.
+
+**Acceptance as asked, and what is reached.**
+- **Bounds first stated:** contacts 1e-5 m, paths 1e-4 m over 5 s, with a sphere and a box dropped onto the part. They
+  failed. In that scene the native body itself moves up to 62 cm when set down 1 µm aside: the stacked bodies roll off
+  chaotically.
+- **Scenes and bounds used instead (set after measuring):**
+  - the part alone on a floor, a dynamic slab, a mesh and a heightfield, at rest and landing at 3 m/s, for 5 s;
+  - mesh and heightfield: paths within 1e-6 m;
+  - floor and slab: paths within 1 mm, or twice the native body's own spread under a 1 µm nudge where that is larger.
+
+| ground | this branch: worst of the 8 cases (box, sphere, capsule, hull; at rest and landing) | `main` |
+|---|---|---|
+| mesh, heightfield | 0 (bit-identical) | 0 |
+| floor | 2.1e-5 m (sphere landing; nudged native 6.7e-6) | 2.1e-5 m; hull at rest 7.7e-5 |
+| slab | sphere at rest 1.0e-2 m (nudged native 2.5e-2); capsule at rest 4.1e-4 (5.8e-4); others ≤ 1.2e-4 | capsule landing 1.8e-2 m (nudged native 2.1e-5) |
+
+- **Without stacked bodies, `main` was already close.** The 1-4.4 cm gap ("Compound hull parts" below) came from the
+  pairs between the part and the bodies dropped onto it.
+- **The stacked-hull twin, with the defaults:**
+  - mesh and heightfield: the same contacts every step and the same path, bit for bit (4.4 cm on `main`);
+  - floor: paths within 2.4e-4 m over 3 s.
+- **First-run bounds restored, with the defaults (2026-12-04):**
+  - 1 cm path for the twin: it now passes, at 2.4e-4 m;
+  - 1 mm for the cones: now 8.4e-8 m after 2 s.
+  - The cone scene still runs with reuse off as well. With reuse on, few hashed keys repeat (1 against 85), so the
+    reuse-off run is the one that covers hashed keys.
+
+**Why not bit-identical against bodies.**
+- Both worlds reuse the same manifold on the same step, from bit-identical bodies and contacts. The reused contact's
+  C(x-) still differs: it is the same expression, in emitStaged instead of the contacts module's `copyContacts`. On
+  Metal the two modules round differently: a tangent row gets 5e-11 m against 1.8e-29.
+- The likely cause is the shader compiler's contraction of the arithmetic; this was not confirmed further.
+- With reuse off, both paths rebuild C(x-) from fresh points and stay bit-identical for 5 s.
+- Reuse is decided by a tolerance on the bodies' moves, and that round-off can tip it one step apart. Not built:
+  matching to the bit would need the contacts module's own copy kernel for compound pairs.
+- The per-step contact check therefore runs with the policies off, and with the defaults on the mesh and heightfield.
+
+**Re-measured** (the defaults; 3 runs each, `main`'s emitStaged and this branch, interleaved on a quiet GPU apart
+from one branch run):
+- **Single-step reference diffs:** identical to #229's (worst point 1.02e-8 to 6.21e-8 m, poses within 8.8e-8). They
+  run with the policies off.
+- **1,000-compound pile:** inside its bound (at most 20 bodies above 2 cm/s).
+  - This branch: 1, 2, 4, 7 and 7 above 2 cm/s (the gate's run: 1, fastest 0.07 m/s), fastest 0.07-0.25 m/s.
+  - `main`: 1 and 6, fastest 0.04-0.13 m/s.
+  - So possibly a few more slow movers; within the bound, and the fastest is a long tail that is not asserted.
+- **Page test:** lost 1 of 2,000 and 3 of 10,000 (bound 1 in 1,000).
+- **Dropped part pairs at rest** (`scripts/compound-gallery.ts`, 10 s):
+
+| compounds | deepest dropped: branch | deepest dropped: `main` | over 2 cm: branch | over 2 cm: `main` |
+|---|---|---|---|---|
+| 1,000 | 3.0 / 3.8 / 15.4 mm | 2.4 / 2.4 / 15.5 mm | 0 | 0 |
+| 2,000 | -4.8 mm (all clear) | -4.6 mm | 0 | 0 |
+| 10,000 | 38.2 / 38.2 / 39.5 mm | 38.5 / 39.1 / 38.2 mm | 159 / 197 / 219 | 216 / 193 / 174 |
+
+No change beyond run-to-run spread.
+
+**Step time, settled.** Branch (clean run) against `main`'s two runs:
+- 1,000: 3.78 against 3.79 and 3.97 ms;
+- 2,000: 4.31 against 4.21 and 4.26 ms;
+- 10,000: 6.83 against 6.78 and 6.28 ms.
+
+No measurable cost. A branch run that overlapped other GPU work read 4.49 ms at 1,000.
+
+**Unverified.** The M1 and GTX 1080. Hull parts have no hull vertex contacts, so their twins run with
+`hullVertexContacts: false` (STE-3702).
+
 ## 2026-12-04 — Break and yield thresholds in N·m: joints 25 times apart in torque arm break at the same torque; a heavy body on a fixed joint rings to twice the applied torque (STE-3338)
 
 Source: branch `ste-3338-torque-thresholds` from `main` at `878ff6b`. Measured with `tests-gpu/break-torque.gpu.test.ts`
@@ -469,7 +551,7 @@ clip up to 64 points, so indices from 16 on are hashed into 4 bits (bit 28 set).
 Earlier runs with another GPU suite on the machine gave 2.7-3.7 ms/step.
 
 **Found, not fixed: the compound path's warm start differs from the contacts module's** (every part shape since
-slice 2).
+slice 2). *(Fixed 2026-12-04: see "Compound warm start" above.)*
 - **The difference.** The geometry path never reuses a resting pair's last contacts (`reuseContacts`). Its nearest
   matching (`matchNearest`) is scaled by the non-geometry body's smallest side, where the contacts module takes the
   smaller of both bodies.
