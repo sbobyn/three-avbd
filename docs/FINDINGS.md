@@ -2,6 +2,37 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — The cloth pile script now paces each frame on the GPU, as a page does: held steps fall from up to 146 of 600 to 17 at most; every verdict stays the same (STE-3728)
+
+Source: branch `ste-3653-cloth-pile-yield` from `main` at `749b37a` (`contactOverflowGuard: 'rewind'` by default), rebased
+onto `6df1d1d`. M4 Max, Dawn (`apple · metal-3`) only. Numbers: `docs/measurements/cloth-pile-paced-2026-12-04.json`.
+
+**Why.** "The cloth pile at 60 Hz" found that `scripts/cloth-pile.ts` held a quarter of a 60 Hz run's steps.
+- The World grows contact storage only when its counter readback resolves. That needs the GPU to reach the readback
+  and the event loop to turn.
+- The script queued 30 frames back to back between reads, so the overflow guard held steps until the next await.
+- Yielding to the event loop alone (`setImmediate`) was not enough: the queue stayed ahead of the GPU, and the 32-sheet
+  run still held 133 of 600 steps (in the JSON as `yield-setImmediate`).
+- Each frame now waits for the GPU queue (`onSubmittedWorkDone`), as a page's frames are paced, and held steps are
+  recorded. `--no-yield` gives the old loop.
+
+**Before → after** (closest pair over 8–10 s, the bound r = 16.1 mm; median height over the box, the bound 0.8–1.2;
+steps held):
+
+| Sheets | 120 Hz × 10 (the page) | 60 Hz × 20 |
+|---|---|---|
+| 4 | 22.1 → 22.1 mm; 0.98 → 0.98; 0 → 0 | 19.7 → 19.8 mm; **1.32 → 1.32**; 0 → 0 |
+| 8 | 22.1 → 22.0; 0.93 → 0.93; 0 → 0 | 19.3 → 19.4; 1.15 → 1.18; 38 → 8 |
+| 16 | 18.1 → 18.1; 1.12 → 1.12; 72 → 4 | 16.0 → 17.1; 0.96 → 0.97; 93 → 14 |
+| 32 | 17.3 → 17.8; 1.01 → 1.00; 65 → 5 | **15.2 → 15.9**; **0.77 → 0.76**; 146 → 17 |
+| 64 | 17.2 → 18.0; 0.91 → 0.91; 139 → 0 | **14.4 → 15.8**; **0.70 → 0.72**; 133 → 7 |
+
+- **The page's rows hold either way**, and every verdict is the same as before. At 60 Hz, 32 and 64 sheets still miss
+  both bounds, and 4 sheets misses height. That is the landing tangle, which the speculative-contact work addresses.
+- The closest pairs at 60 Hz rise by 0.7 to 1.4 mm with fewer steps frozen.
+- Held-step counts depend on GPU timing (other agents' GPU work ran beside some runs), so they vary between runs.
+  The pile's physics does not.
+
 ## 2026-12-04 — Particle iterations apart from rigid ones (`particleIterations`): the running capes reach 2.68% at +77% instead of +106%; the ragdolls on cloth need the cloth's 30, and keep their bound with 10 rigid iterations up to 200 ragdolls at 63% of the cost (STE-3653)
 
 Source: branch `ste-3653-split-iterations` from `main` at `bfee84a`. Measured on Dawn (`apple · metal-3`), M4 Max;
