@@ -2,6 +2,78 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — Particle iterations apart from rigid ones (`particleIterations`): the running capes reach 2.68% at +77% instead of +106%; the ragdolls on cloth need the cloth's 30, and keep their bound with 10 rigid iterations up to 200 ragdolls at 63% of the cost (STE-3653)
+
+Source: branch `ste-3653-split-iterations` from `main` at `bfee84a`. Measured on Dawn (`apple · metal-3`), M4 Max;
+nothing here is for the M1 or the GTX 1080. Recorded: `docs/measurements/split-iterations-2026-12-04.json`.
+Code: [`wgsl-split-iterations.ts`](../src/avbd3d/gpu/wgsl-split-iterations.ts), `SolveStage3D.encode`; API:
+[API.md](API.md) "Particle iterations".
+
+What it is: `World.create({ particleIterations })` (opt-in) gives the particle solve its own iteration count;
+`iterations` then counts the rigid bodies'. One loop runs the larger count. An iteration past one kind's count runs that
+kind's primal passes only, and updates only the rows with a dynamic body of that kind (a row with neither keeps
+what the last full iteration left, so its multiplier does not keep growing on an unchanged constraint). Equal or absent
+counts encode the default calls, and the split duals compile only at the first unequal step
+(`tests/split-iterations-variant.test.ts`). A rigid stack apart from a cloth is bit for bit the same with 10 or 30
+particle iterations, and the cloth with 10 or 30 rigid ones (`tests-gpu/split-iterations.gpu.test.ts`).
+
+Bounds stated before running: each scene's own. Running capes: the peak cape strain after the first second ≤ 3%, with
+pins, depth and inside as the walking bounds (`scripts/running-capes.ts`). Ragdolls on cloth: finite, within 50 m, no
+overflow, no body through at any read (`scripts/ragdoll-cloth.ts`). Cost against the all-30 setting.
+
+Cost: `scripts/split-iterations.ts` takes the settings in turns on one World, in windows of 20 steps over 10 rounds.
+Other agents' GPU work ran beside it at times, but it slowed every setting alike. Each cost below is the median ms a
+step from two runs.
+
+Running garment crowd (16 running for strain, 64 for cost):
+
+| Rigid / particle iterations | Capes after 1 s (steps over 3% of 120) | Skirts | ms/step, 64 running | of 30/30 |
+|---|---|---|---|---|
+| 10 / 10 (the page) | 7.02% (83) | 4.35% | 3.49, 3.58 | 40% |
+| 24 / 24 | 2.68% (0) | 4.03% | 7.20, 7.37 | 82% |
+| 30 / 30 | 2.41% (0) | 4.46% | 8.80, 9.00 | 100% |
+| **10 / 24** | **2.68% (0)** | 4.03% | **6.19, 6.29** | 70% |
+| 10 / 30 | 2.41% (0) | 4.46% | 7.32, 7.37 | 82% |
+| 24 / 10, 30 / 10 | 7.02% (83) | 4.35% | 4.94–5.77 | 56–64% |
+
+- The strain depends only on the particle count: 10 / 24 equals 24 / 24, and 24 / 10 equals the page, to the last
+  printed digit. The figures are posed and the props never touch a cape, so rigid iterations do nothing for the capes.
+- Particles 24 with rigid 10 hold 3% at +77% over the page (6.19 ms against 3.49), against +106% for 24 uniform.
+  This reproduces the experiment patch's 6.29–6.30 ms and 2.68% (entry "Running capes inside 3%"); the
+  patch updated every row each iteration, and this updates only the moved kind's rows.
+- **The garment crowd page could use `iterations: 10, particleIterations: 24` when running.** Its default is
+  unchanged here.
+
+Ragdolls on cloth (the page's scene and settings, 120 Hz, lying; through = most at a read, 10 s; lowest = the lowest
+body centre less the surface under it; a body is through below −50.5 mm):
+
+| Rigid / particle | 10 | 50 | 100 | 200 | 450 | lowest at 450 | ms/step 100 / 450 | of 30/30 |
+|---|---|---|---|---|---|---|---|---|
+| 30 / 30 (the page) | 0 | 0 | 0 | 0 | 0 | +22.6 mm | 8.27, 8.39 / 9.27, 10.00 | 100% |
+| **10 / 30** | 0 | 0 | 0 | 0 | 0 | **−49.8 mm** | 5.24, 5.30 / 5.97, 6.81 | 63–68% |
+| 15 / 30 | — | — | 0 | — | 0 | −42.5 mm | — | — |
+| 20 / 30 | — | — | 0 | — | **1** | −53.1 mm | 6.82 / 8.13 (one run) | 81% |
+| 30 / 10 | 0 | 0 | **1** | 0 | **1** | −59.2 mm | 6.43, 6.50 / 7.21, 7.47 | 75–78% |
+| 10 / 10 | 0 | 0 | 0 | **1** | **6** | −126.4 mm | 3.35 / 3.97, 4.13 | 40–43% |
+
+- **The cloth needs its 30; the ragdolls do not.**
+  - Raising only the rigid count (30 / 10) misses at 100 and 450, as 10 / 10 does at 200 and 450.
+  - Raising only the particle count (10 / 30) meets every bound at every count, at 63–68% of the all-30 cost.
+  - The 10 / 10 and 30 / 30 rows reproduce the entry "Ragdolls on a cloth".
+- **At 450 that bound is marginal with fewer than 30 rigid iterations.** Lowest centres:
+  - 10 / 30: −49.8 mm, 0.7 mm short of through;
+  - 15 / 30: −42.5 mm;
+  - 20 / 30: one body through (−53.1 mm);
+  - all-30: +22.6 mm.
+
+  The lowest body sits on the stack, and the stack's rigid contacts and joints compress at fewer rigid iterations.
+  Recorded, not moved.
+- **For the page:** below 450, 10 / 30 holds with margin to spare at 64% of the cost; every lowest centre is 59–64 mm
+  above the surface. At 450 only all-30 has margin. The page default is unchanged here; the choice of a per-count
+  setting is the owner's.
+- These are ragdoll correctness runs on one trajectory each (deterministic per setting: the 10 / 30 and 30 / 10 rows
+  repeated to the last digit in the timing runs).
+
 ## 2026-12-04 — A mesh or heightfield's frame pose round trips to the bit except where the World normalizes its rotation twice (STE-3733, third PR)
 
 Source: branch `ste-3733-spec-assets` from `main` at `61aac12`. Measured on the fake device (CPU) by
@@ -20,6 +92,73 @@ was unreachable. Where that happens describe writes a frame position the load ma
 (changing it would move existing meshes and heightfields by up to an ulp). A World loaded from a spec still steps
 bit for bit as the same calls made by hand (`tests-gpu/world-load-assets.gpu.test.ts`, 480 steps, Dawn): both
 make the same calls.
+
+## 2026-12-04 — The cloth pile at 60 Hz: layers falling more than r + 2 × margin a step pass into the layer below before any contact exists, and the tangle stays; the script's tight loop also holds a quarter of the steps (STE-3728, cause only)
+
+Source: branch `ste-3728-self-collision-60hz` from `main` at `61aac12`. M4 Max, Dawn (`apple · metal-3`) only; nothing
+here is for the M1 or the GTX 1080. No behaviour changes; this finds the cause before a fix. Probe:
+`scripts/self-collision-probe.ts` (options in its header); numbers: `docs/measurements/cloth-pile-60hz-2026-12-04.json`.
+
+**Reproduced** with `scripts/cloth-pile.ts 32,64 --hz 60 --iterations 20` on `61aac12`: closest pair over 8–10 s 15.0 mm
+at 32 sheets and 14.1 mm at 64 (r 16.1 mm), and the height over the box 0.82 and 0.71 of the stacked height. These are
+the issue's numbers within 1.2 mm. Under the `'rewind'` default after merging `main` at `0618adf`: 15.2 and 14.4 mm, height
+0.77 and 0.70. Still missed.
+
+**Two causes; the second decides the bound.**
+
+1. **The measurement loop holds steps.**
+   - What happens: `World` checks its contact storage every 10 steps, asynchronously, and grows it only when that
+     readback resolves, which needs the event loop to turn. `scripts/cloth-pile.ts` runs 30 `update()` calls without
+     yielding between reads. While the pile's contacts grow (to about 88k at 32 sheets), storage overflows, and the
+     default guard holds every step until the next await: 144 of 600 steps at 32 sheets, 130 at 64. That is a quarter
+     of the run frozen.
+   - Read every step instead, the 32-sheet pile has no pair under r after 7 s.
+   - Yielding after each step, as a page's animation frame does, but still reading every 30: 84 steps held, and the
+     32-sheet pile meets its bound (none under r from 8 s).
+   - `contactOverflowGuard: 'rewind'` holds as many steps and does not change the outcome much. It is the default
+     since #255 (`74b7d01`, merged after these runs); the runs above used `'hold'`, the default at `61aac12`.
+   - So the 32-sheet miss is mostly this script's tight loop. The 64-sheet miss is not: yielding, it still ends with 5
+     pairs under r and a height of 0.74.
+2. **Layers pass into each other at the landing, before any contact exists.**
+   - What happens: sheets start 70 mm apart, between 0.75 and 5.2 m up, and land on the pile at up to about 9.5 m/s.
+     A particle pair is detected only once the two overlap (d < 2r), at the step's start.
+   - Measured: reading every step for the first 4 s at 64 sheets, 7,769 pairs first went deeper than r / 2 at 60 Hz.
+     7,706 of them (99.2%) were 2r or more apart at the start of that step, so no contact row could exist for them.
+     They closed by a median 108.5 mm in one step (10% above 143 mm, at most 155.5 mm). At 120 Hz there were 1,242 such
+     pairs (1,236 from apart), closing by a median 70 mm: the sheet spacing.
+   - This is CLOTH_DESIGN's fold finding ("The fold needs 120 Hz": a crease closing faster than r + 2 × margin, 36 mm
+     here, in the step before detection) at pile scale.
+   - **Landing decides the outcome; the rest does not:**
+
+     | Run (64 sheets) | Height at 2 s | Height at 10 s | Pairs under r at 10 s |
+     |---|---|---|---|
+     | Land at 120 Hz × 10, then 60 Hz × 20 from 5 s | — | 1.04–1.06 from 2.5 s | 0 |
+     | Land at 60 Hz × 20, then 120 Hz × 10 from 5 s | 0.50 | 0.70 | 80 |
+
+     Resting at 60 Hz × 20 is fine. A 60 Hz landing leaves a tangle that 120 Hz does not undo.
+   - What the knobs do (64 sheets, 60 Hz):
+     - 40 iterations: the closest pair is back above r by 7 s; height 0.72.
+     - α 0.95 (stronger per-step stabilisation): by 2 s; height 0.72.
+     - βLin 1e5: height 0.67.
+
+     None restores the height. Faster recovery only hides the tangle from the closest-pair bound.
+
+**What this means for a fix** (a decision; nothing is built):
+- **Speculative contacts for dynamic particle pairs**, with the pair found along each particle's motion over the step: a
+  velocity-swept broadphase test, and rows in D2-5's form, c0x = (gap + margin) / (1 − α), so a row pushes only once the
+  step closes the gap.
+  - A fixed pad does not suffice: it would have to reach 155 mm, about 5 particle spacings, and would pair every
+    particle with a hundred others.
+  - Swept along the motion, it pairs only the few particles in a falling particle's path.
+  - It is §4.4's "dynamic–dynamic speculative contacts", and the same mechanism the standing ragdolls need against the
+    cloth (particle–rigid). One opt-in design could cover both.
+- **The script** should yield each frame, as a page does, so held steps stop standing in for the physics. That is a
+  measurement fix; it does not meet the 64-sheet bound by itself.
+- **Not proposed:**
+  - raising α, which is a global stiffness change and hides the tangle;
+  - limiting particle speed (unphysical);
+  - per-iteration detection (§4.3: collision passes inside the loop).
+- **Until a fix lands:** 120 Hz for self-colliding cloth that lands fast, as the pile page does.
 
 ## 2026-12-04 — The rewinding overflow guard with sleep (STE-3729)
 
