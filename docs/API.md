@@ -1629,6 +1629,12 @@ fingerprint pinned before S3, with `sleep` absent, undefined or false).
   nothing measurable at 1,000 (docs/FINDINGS.md 2026-12-04 "defaultSleep adopts spinners").
 - **On heightfields** (2026-12-04): spheres and capsules resting on a `World.addHeightfield` floor sleep,
   stay frozen, warm-wake and wake on contact, as on static meshes (`tests-gpu/world-sleeping.gpu.test.ts`).
+- **Mostly asleep** (2026-12-04, `main` at `d6a03d8` plus the `ste-3332-s6-compaction` branch; measured,
+  no API change). A step with a few awake islands costs what its roughly 100 dispatches cost: 1 awake of
+  10,000 is 0.77× of the fully awake step with the default encoding. `World.create({ sleep: true,
+  dispatch: { directPrimal: true } })` gives the same results to the bit and takes it to 0.55× (host time
+  halves). 1 awake of 100,000 is 0.14× either way. M4 Max only. `scripts/sleep-profile.ts` measures it.
+  docs/FINDINGS.md 2026-12-04 "Where a mostly-asleep step's time goes". Data flow is unchanged.
 
 ### Experimental SDF mode (new in 0.4.0; API may change)
 

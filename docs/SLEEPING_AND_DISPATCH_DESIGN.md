@@ -1005,6 +1005,23 @@ in the reference, only the allowance leaves every no-false-sleep probe unchanged
 (opt-in, with a quorum) lets up to the quorum of members under `linear` turn at up to the cap. Whether
 `defaultSleep()` adopts it is a lead decision (recommended).
 
+**S6 measured first (2026-12-04, branch `ste-3332-s6-compaction`; `FINDINGS.md` 2026-12-04 "Where a
+mostly-asleep step's time goes"):** on the M4 Max a mostly-asleep step costs what its roughly 100
+dispatches cost, not what its slots cost.
+- With 1 awake of 10,000, the default step is 0.77× of the fully awake step, and 0.142× at 100,000.
+  The host's encoding is the floor: Dawn's indirect dispatch costs 7.3 µs to encode and 3.3 µs on the
+  GPU, against 1.1 and 1.3 for a direct one.
+- The cheaper step is the existing, bit-identical `dispatch: { directPrimal: true }`. It takes 1 awake
+  of 10,000 to 0.55×, and is now tested through a GPU-side wake between readbacks.
+- The remaining floor is the solve's 50 dependent dispatches (iterations × colour cap, plus dual), so
+  0.1× at 10,000 is out of reach by sizing.
+- §4.9's compaction would remove about 0.26 ms of GPU time at 100,000 (the per-slot passes) and under
+  0.03 ms at 10,000. It is not built.
+- Open for the lead:
+  - `directPrimal` as the default for Worlds made with sleep (its host trace pin would change);
+  - direct encodings for the 19 remaining indirect dispatches (dual, the sleep stage's park and unpark);
+  - compaction for worlds of 100,000 and more.
+
 **`defaultSleep()` adopts spinners (2026-12-04, lead decision; branch `ste-3332-default-spinners`;
 `FINDINGS.md` 2026-12-04 "defaultSleep adopts spinners"):** `defaultSleep()`, and so `sleep: true`, is
 now the S2b rule with `spinners: 0.5`; `s2Sleep()` is unchanged, and Worlds and solvers without sleep
