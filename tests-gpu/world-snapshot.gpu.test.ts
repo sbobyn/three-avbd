@@ -192,9 +192,10 @@ gpuTest('World snapshot: an unknown version, a truncated buffer or an altered se
   const undo = [wrap(queue, 'writeBuffer'), wrap(queue, 'submit'), wrap(dev, 'createBuffer'), wrap(dev, 'createCommandEncoder')];
   try {
     const version = new Uint8Array(bytes);
-    new DataView(version.buffer).setUint32(8, 2, true);
-    assert.throws(() => World.decodeSnapshot(version), (e: Error) => e instanceof World.SnapshotError && /version 2 is not supported/.test(e.message));
-    await assert.rejects(world.restore({ ...snapshot, version: 2 }), (e: Error) => e instanceof World.SnapshotError && /version 2/.test(e.message));
+    // Version 1 (every buffer whole; never shipped) is refused by number, as any other
+    new DataView(version.buffer).setUint32(8, 1, true);
+    assert.throws(() => World.decodeSnapshot(version), (e: Error) => e instanceof World.SnapshotError && /version 1 is not supported \(this build reads version 2 only/.test(e.message));
+    await assert.rejects(world.restore({ ...snapshot, version: 1 }), (e: Error) => e instanceof World.SnapshotError && /version 1/.test(e.message));
     for (const cut of [4, 12, 40, bytes.byteLength >> 1, bytes.byteLength - 4]) {
       assert.throws(() => World.decodeSnapshot(bytes.subarray(0, cut)), (e: Error) => e instanceof World.SnapshotError && /truncated|AVBDSNAP/.test(e.message), `cut at ${cut}`);
     }

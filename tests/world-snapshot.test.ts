@@ -15,7 +15,7 @@ function sample(): WorldSnapshot {
       structure: { slots: 2, bodies: 2, joints: 0, maxBodies: 8 },
       world: { steps: 3, params: { up: [-0, 1, -0], limit: Infinity, low: -Infinity, nan: NaN } } as never,
       solver: { tailBodies: null } as never,
-      sections: [{ name: 'a', bytes: a.byteLength }, { name: 'b', bytes: b.byteLength }, { name: 'empty', bytes: 0 }],
+      sections: [{ name: 'a', bytes: a.byteLength }, { name: 'b', bytes: b.byteLength, ranges: [[0, 8], [64, 8]] }, { name: 'empty', bytes: 0 }],
     },
     sections: { a, b, empty: new Uint8Array(0) },
   };
@@ -47,8 +47,11 @@ test('snapshot bytes: every truncation, a trailing byte, another version or no m
   longer.set(bytes);
   assert.throws(() => decodeSnapshot(longer), /bytes past the last section/);
   const other = bytes.slice();
-  new DataView(other.buffer).setUint32(8, SNAPSHOT_VERSION + 1, true);
-  assert.throws(() => decodeSnapshot(other), /version 2 is not supported/);
+  // Version 1 (every buffer whole, before 2026-12-04's ranges) and any later one are refused, by number
+  for (const v of [1, SNAPSHOT_VERSION + 1]) {
+    new DataView(other.buffer).setUint32(8, v, true);
+    assert.throws(() => decodeSnapshot(other), new RegExp(`version ${v} is not supported \\(this build reads version ${SNAPSHOT_VERSION} only`));
+  }
   const magic = bytes.slice();
   magic[0] = 0;
   assert.throws(() => decodeSnapshot(magic), /no AVBDSNAP header/);
@@ -68,6 +71,9 @@ test('snapshot check: format, version, a missing, resized or unlisted section ar
   bad((t) => { t.sections.a = t.sections.a.subarray(1); }, /truncated or altered/);
   bad((t) => { t.sections.extra = new Uint8Array(4); }, /section extra is not in the header/);
   bad((t) => { t.header.sections.push(t.header.sections[0]); }, /listed twice/);
+  bad((t) => { t.header.sections[1].ranges = [[0, 8], [4, 8]]; }, /not overlapping/);
+  bad((t) => { t.header.sections[1].ranges = [[0, 8], [66, 8]]; }, /4-byte aligned/);
+  bad((t) => { t.header.sections[1].ranges = [[0, 8], [64, 4]]; }, /ranges hold 12 bytes, not 16/);
   assert.throws(() => checkSnapshot(null), WorldSnapshotError);
 });
 

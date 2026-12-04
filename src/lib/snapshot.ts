@@ -7,8 +7,11 @@ import type { SolverSnapshotState } from '../avbd3d/gpu/solver.ts';
 
 /** The snapshot format's name, in every snapshot and at the start of its binary encoding. */
 export const SNAPSHOT_FORMAT = 'three-avbd/world-snapshot';
-/** The one version this build reads and writes. Any other is refused (no migration). */
-export const SNAPSHOT_VERSION = 1;
+/**
+ * The one version this build reads and writes. Any other is refused (no migration). 2 (2026-12-04): a
+ * section may hold only parts of its buffer (`ranges`); 1 held every buffer whole (never shipped).
+ */
+export const SNAPSHOT_VERSION = 2;
 
 /** A snapshot this build cannot use: unknown format or version, truncated, malformed, or saved from a different World. */
 export class WorldSnapshotError extends Error {
@@ -54,6 +57,12 @@ export interface WorldSnapshotState {
   frozen: { slot: number; state: unknown }[];
 }
 
+export interface SnapshotSection {
+  name: string;
+  bytes: number;
+  ranges?: [number, number][];
+}
+
 export interface WorldSnapshotHeader {
   /** A hash of the World's structure: options, every slot's body and every joint (see World.restore). */
   fingerprint: string;
@@ -63,8 +72,11 @@ export interface WorldSnapshotHeader {
   world: WorldSnapshotState;
   /** @internal */
   solver: SolverSnapshotState;
-  /** Every section's name and byte length, in order. */
-  sections: { name: string; bytes: number }[];
+  /**
+   * Every section's name and byte length, in order. `ranges`: the section holds only these parts of
+   * its buffer (byte offset, byte length), one after another; the rest is never read (absent: all of it).
+   */
+  sections: SnapshotSection[];
 }
 
 /**
@@ -112,6 +124,16 @@ export function checkSnapshot(value: unknown): WorldSnapshot {
     if (!entry || typeof entry.name !== 'string' || !Number.isSafeInteger(entry.bytes) || entry.bytes < 0) fail('a section entry is malformed');
     if (names.has(entry.name)) fail(`section ${entry.name} is listed twice`);
     names.add(entry.name);
+    if (entry.ranges !== undefined) {
+      if (!Array.isArray(entry.ranges)) fail(`section ${entry.name}'s ranges are malformed`);
+      let end = 0, total = 0;
+      for (const r of entry.ranges) {
+        if (!Array.isArray(r) || r.length !== 2 || !r.every((v) => Number.isSafeInteger(v) && v >= 0 && v % 4 === 0) || r[0] < end) fail(`section ${entry.name}'s ranges are malformed (4-byte aligned, in order, not overlapping)`);
+        end = r[0] + r[1];
+        total += r[1];
+      }
+      if (total !== entry.bytes) fail(`section ${entry.name}'s ranges hold ${total} bytes, not ${entry.bytes}`);
+    }
     const bytes = s.sections![entry.name];
     if (!(bytes instanceof Uint8Array)) fail(`section ${entry.name} is missing or not a Uint8Array`);
     if (bytes!.byteLength !== entry.bytes) fail(`section ${entry.name} holds ${bytes!.byteLength} bytes, not the ${entry.bytes} its header lists (truncated or altered)`);

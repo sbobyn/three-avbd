@@ -46,7 +46,7 @@ import { AnalyticField, type Field } from '../avbd3d/ref/sdf/shapes.ts';
 import { snapshotSdfField } from '../avbd3d/gpu/sdf-snapshot.ts';
 import type { CollisionParams } from '../avbd3d/ref/sdf/manifold.ts';
 import { packMatrices, packPoses } from './target-poses.ts';
-import { checkSnapshot, decodeSnapshot, encodeSnapshot, Fingerprint, SNAPSHOT_FORMAT, SNAPSHOT_VERSION, WorldSnapshotError, type JointSnapshot, type WorldSnapshot, type WorldSnapshotState } from './snapshot.ts';
+import { checkSnapshot, decodeSnapshot, encodeSnapshot, Fingerprint, SNAPSHOT_FORMAT, SNAPSHOT_VERSION, WorldSnapshotError, type JointSnapshot, type SnapshotSection, type WorldSnapshot, type WorldSnapshotState } from './snapshot.ts';
 import { SkeletonBinding, type SkeletonBindingOptions } from './skeleton-binding.ts';
 import { buildCloth, type Cloth, type ClothOptions } from './cloth.ts';
 import { AeroElements, Attachment, BendingElements, DistanceConstraints, ParticleSet, Target, TargetGroup, type AeroOptions, type AttachmentInfluence, type AttachOptions, type BendingOptions, type DistanceEnd, type DistanceOptions, type ParticleOptions, type PlacedEnd, type Skin, type TargetPose } from './particles.ts';
@@ -3784,10 +3784,10 @@ export class World {
       if (this.sleepStates) cpu.push(['world.sleepStates', new Uint8Array(this.sleepStates.slice().buffer)]);
       const gpu = await this.solver.readSnapshotBuffers();
       const sections: Record<string, Uint8Array> = {};
-      const list: { name: string; bytes: number }[] = [];
-      for (const [name, bytes] of [...gpu.map(({ name, bytes }) => [name, bytes] as [string, Uint8Array]), ...cpu]) {
+      const list: SnapshotSection[] = [];
+      for (const { name, bytes, ranges } of [...gpu, ...cpu.map(([name, bytes]) => ({ name, bytes, ranges: undefined }))]) {
         sections[name] = bytes;
-        list.push({ name, bytes: bytes.byteLength });
+        list.push(ranges ? { name, bytes: bytes.byteLength, ranges } : { name, bytes: bytes.byteLength });
       }
       return {
         format: SNAPSHOT_FORMAT, version: SNAPSHOT_VERSION,
@@ -3853,8 +3853,13 @@ export class World {
       this.brokenPlaced.push(...w.broken);
       Object.assign(this.solver.params, structuredClone(w.params));
       this.solver.prepareRestore(header.solver, need('statics', sections.get('statics')?.byteLength ?? 0).byteLength);
-      for (const { name, buffer } of this.solver.snapshotBuffers()) need(name, buffer.size);
-      this.solver.restoreBuffers(header.solver, sections);
+      const ranged = new Map(header.sections.filter((e) => e.ranges).map((e) => [e.name, e.ranges!]));
+      for (const { name, buffer } of this.solver.snapshotBuffers()) {
+        const ranges = ranged.get(name);
+        if (!ranges) need(name, buffer.size);
+        else if (ranges.some(([offset, n]) => offset + n > buffer.size)) throw new WorldSnapshotError(`World.restore: section ${name} reaches past this World's ${buffer.size}-byte buffer`);
+      }
+      this.solver.restoreBuffers(header.solver, new Map([...sections].map(([name, bytes]) => [name, { bytes, ranges: ranged.get(name) }])));
       this.solver.lifecycle.set(sections.get('world.lifecycle')!);
 
       // The World's side

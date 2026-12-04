@@ -13,9 +13,9 @@
 // Scenes are built with the 3D CPU reference (../ref) and loaded from it. The host keeps what
 // the CPU owns: body shapes (broadphase configuration), joint endpoints and no-collide pairs.
 
-import { makeArgsWGSL, ARGS_WORDS, BIG, C_CLASHES, C_CONTACTS, C_NUM_COLORS, C_OVERFLOW, C_PAIRS, COLOR_WG, COUNTER_WORDS, IA_COLOR, MAX_COLORS, NO_COLOR, T_NONE, WORKGROUP_SIZE } from '../../core/gpu-layout.ts';
+import { makeArgsWGSL, ARGS_WORDS, BIG, C_CLASHES, C_CONTACTS, C_PREV_CONTACTS, C_NUM_COLORS, C_OVERFLOW, C_PAIRS, COLOR_WG, COUNTER_WORDS, IA_COLOR, MAX_COLORS, NO_COLOR, T_NONE, WORKGROUP_SIZE } from '../../core/gpu-layout.ts';
 import { checkWorldAnchorPolicy, checkWorldAnchorCoordinates, worldAnchorFloor, type WorldAnchorPolicy, type WorldAnchorMaterial } from './world-anchor-policy.ts';
-import { WORLD_ANCHOR_INERTIAL_HARD } from './layout.ts';
+import { C_PREV_MANIFOLDS, WORLD_ANCHOR_INERTIAL_HARD } from './layout.ts';
 import type { BodyField } from './layout.ts';
 import { type GpuCounters, PHASES, type StepProfile } from '../../core/gpu-layout.ts';
 import { makeTopologyWGSL, PARTICLE_BUCKET_WGSL } from '../../core/wgsl-topology.ts';
@@ -4034,18 +4034,61 @@ ${particleArgs}    ` }),
   }
 
   /**
-   * @internal World.save: every snapshotBuffers() buffer read back in one submission, after the
-   * work already submitted (a step's), as bytes. One map-read staging buffer per section.
+   * @internal World.save: every snapshotBuffers() buffer read back after the work already submitted,
+   * as bytes. The counters and the sleep state come first (one submission and map): their counts
+   * bound what the contact and manifold buffers and the parked store hold, and only that is read in
+   * the second (`ranges`: byte offset and length in the buffer; absent, the whole buffer). A step
+   * reads those buffers only below the counts (a manifold below C_MANIFOLDS / C_PREV_MANIFOLDS, a
+   * contact below C_CONTACTS / C_PREV_CONTACTS, a parked record below its half's H_PARK_M /
+   * H_PARK_C), both counts taken for both parities, so what is left out is never read.
    */
-  async readSnapshotBuffers(): Promise<{ name: string; bytes: Uint8Array }[]> {
+  async readSnapshotBuffers(): Promise<{ name: string; bytes: Uint8Array; ranges?: [number, number][] }[]> {
     const list = this.snapshotBuffers();
-    const staging = list.map(({ buffer }) => this.device.createBuffer({ label: 'snapshot staging', size: buffer.size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }));
+    const head = list.filter(({ name }) => name === 'counters' || name === 'sleepState');
+    const first = await this.readRanges(head.map(({ buffer }) => ({ buffer, ranges: [[0, buffer.size] as [number, number]] })));
+    const counters = new Uint32Array(first[0].buffer, first[0].byteOffset, first[0].byteLength / 4);
+    const s = this.storage;
+    const contacts = Math.min(Math.max(counters[C_CONTACTS], counters[C_PREV_CONTACTS]), s.contactCapacity) * CONTACT_WORDS * 4;
+    const manifolds = Math.min(Math.max(counters[C_MANIFOLDS], counters[C_PREV_MANIFOLDS]), s.manifoldCapacity) * MANIFOLD_WORDS * 4;
+    const ranges = new Map<string, [number, number][]>([
+      ['contacts0', [[0, contacts]]], ['contacts1', [[0, contacts]]], ['manifolds0', [[0, manifolds]]], ['manifolds1', [[0, manifolds]]],
+    ]);
+    if (this.sleepStage) {
+      const sleep = new Uint32Array(first[1].buffer, first[1].byteOffset, first[1].byteLength / 4);
+      const pm = this.sleepStage.parkedManifolds, pc = this.sleepStage.parkedContacts;
+      const half = (pm * MANIFOLD_WORDS + pc * CONTACT_WORDS) * 4;
+      const parked: [number, number][] = [];
+      for (const h of [0, 1]) {
+        parked.push([h * half, Math.min(sleep[H_PARK_M + h], pm) * MANIFOLD_WORDS * 4]);
+        parked.push([h * half + pm * MANIFOLD_WORDS * 4, Math.min(sleep[H_PARK_C + h], pc) * CONTACT_WORDS * 4]);
+      }
+      ranges.set('parked', parked);
+    }
+    const rest = list.filter(({ name }) => name !== 'counters' && name !== 'sleepState');
+    const plan = rest.map(({ name, buffer }) => ({ name, buffer, ranges: (ranges.get(name) ?? [[0, buffer.size]]).filter(([, n]) => n > 0) }));
+    const second = await this.readRanges(plan);
+    const read = new Map<string, { bytes: Uint8Array; ranges?: [number, number][] }>();
+    head.forEach(({ name }, i) => read.set(name, { bytes: first[i] }));
+    plan.forEach(({ name, ranges: r }, i) => read.set(name, ranges.has(name) ? { bytes: second[i], ranges: r } : { bytes: second[i] }));
+    return list.map(({ name }) => ({ name, ...read.get(name)! }));
+  }
+
+  /** Each buffer's ranges, copied into one map-read staging buffer per buffer (one submission), as bytes. */
+  private async readRanges(list: { buffer: GPUBuffer; ranges: [number, number][] }[]): Promise<Uint8Array[]> {
+    const sizes = list.map(({ ranges }) => ranges.reduce((t, [, n]) => t + n, 0));
+    const staging = sizes.map((size) => this.device.createBuffer({ label: 'snapshot staging', size: Math.max(4, size), usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }));
     try {
       const encoder = this.device.createCommandEncoder({ label: 'snapshot read' });
-      list.forEach(({ buffer }, i) => encoder.copyBufferToBuffer(buffer, 0, staging[i], 0, buffer.size));
+      list.forEach(({ buffer, ranges }, i) => {
+        let at = 0;
+        for (const [offset, n] of ranges) {
+          encoder.copyBufferToBuffer(buffer, offset, staging[i], at, n);
+          at += n;
+        }
+      });
       this.device.queue.submit([encoder.finish()]);
       await Promise.all(staging.map((b) => b.mapAsync(GPUMapMode.READ)));
-      return list.map(({ name }, i) => ({ name, bytes: new Uint8Array(staging[i].getMappedRange().slice(0)) }));
+      return staging.map((b, i) => new Uint8Array(b.getMappedRange().slice(0, sizes[i])));
     } finally {
       for (const b of staging) b.destroy();
     }
@@ -4098,10 +4141,14 @@ ${particleArgs}    ` }),
    * names and sizes against snapshotBuffers()), then the CPU state. The direct encoding starts again
    * from the indirect one until the next counters readback sizes it (bit-identical either way).
    */
-  restoreBuffers(state: SolverSnapshotState, sections: ReadonlyMap<string, Uint8Array>): void {
+  restoreBuffers(state: SolverSnapshotState, sections: ReadonlyMap<string, { bytes: Uint8Array; ranges?: readonly (readonly [number, number])[] }>): void {
     for (const { name, buffer } of this.snapshotBuffers()) {
-      const bytes = sections.get(name)!;
-      this.device.queue.writeBuffer(buffer, 0, bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      const { bytes, ranges } = sections.get(name)!;
+      let at = 0;
+      for (const [offset, n] of ranges ?? [[0, bytes.byteLength]]) {
+        if (n > 0) this.device.queue.writeBuffer(buffer, offset, bytes.buffer, bytes.byteOffset + at, n);
+        at += n;
+      }
     }
     this.stepCount = state.stepCount;
     this.skippedSteps = state.skippedSteps;
