@@ -70,6 +70,76 @@ it is then 1.5 m or more inside the footprint, otherwise as "off".
 (0.67 m a step). A mesh wall, a 2 cm box wall and a 1 m box wall all behaved the same, with `ccd: true` or without
 it. The threshold is a step's travel against the body's size.
 
+## 2026-12-04 — Held steps leave nothing behind: a rewinding overflow guard, and the pour's rare mass loss (STE-3729)
+
+Source: branch `ste-3729-held-step-determinism` from `main` at `c207236`. M4 Max, Dawn/Metal only; nothing measured on
+the M1 or GTX 1080. New opt-in `World.create({ contactOverflowGuard: 'rewind' })` (`overflowGuard: 'rewind'` on the
+solver). **No default changes**: the lead decides.
+
+**What a held step left behind.** `'hold'` (the default since STE-3695) saves bodies and joints after collision and
+writes them back after the solve. Two more things carry from one step to the next, and a held step left both:
+- the contact half it wrote (contacts and manifolds, ping-pong by parity), which the next step reads as last step's:
+  for warm start (λ, penalty, stick), the nearest-point match and the reuse of a still pair's points;
+- each body's colour state (the first `maxBodies` words of the colour buffer), where the next colouring starts.
+Which records fit an overflowing step depends on thread timing, so both are timing-dependent. Ablation (each run twice
+at default storage, read every 10 steps): giving back only the colours, or only the contacts, still diverges where
+`'hold'` does (the ccd pour at step 50, the compound pile at 90); both together, the runs are identical.
+
+**The rewind.** `'rewind'` holds as `'hold'` does and also: saves the colour words with the bodies and writes them back;
+after the solve copies last step's manifolds and contacts over the half the held step wrote (a second module, one group
+per parity, dispatched indirectly with workgroups the latch writes: none unless held) and sets the manifold and contact
+counts back, so the next step reads last step's as its previous ones. The host takes the readback after a held step as
+its demand only where no storage upstream overflowed (otherwise the count depends on which records fit), and adapts no
+colours from it. A first version that took last step's counts as demand grew storage about 6% short and held 22 steps
+of the pour against 16; with the held step's own counts where they are timing-free it holds 16.
+
+**Measured** (bounds stated before measuring: bit-identical runs; the same steps held; step time within 2% when nothing
+is held):
+- Two runs at default storage, `tests-gpu/overflow-rewind.gpu.test.ts`: the ccd pour of 4,096 boxes (300 steps; 16 held,
+  capacities 29,036 / 25,256 / 57,220 both times) and the pile of 1,000 compounds (200 steps; 4 held) are identical at
+  every read. Under `'hold'` they differ from steps 50 and 90, with different capacities. Three runs of each by script:
+  the same.
+- A held step leaves nothing behind: a dense block held 3 steps, grown, then stepped 30 equals one held 1 step in every
+  pose and velocity word (`'hold'`: 22,732 differ).
+- With nothing held, `'rewind'` and `'hold'` give identical body and joint records (0 differing words on the small
+  bench scenes after 179 steps), and the `'hold'` and `'count'` modules are the text `main` compiles.
+- Step time with nothing held (`'rewind'` / `'hold'`, interleaved, 5 rounds, a scratch bench over `src/avbd3d/bench-cases.ts`
+  with no other GPU process running unless noted), three repeats on the small tier: Wall smash 2k 0.998 / 1.002 / 1.003,
+  Chain mail 1.6k 1.018 / 1.010 / 1.010, Brick ring 9k 0.983 / 0.952 / 1.018, Brick gables 6.7k 1.001 / 1.012 / 1.001,
+  Jointed drop 6k 1.012 / 0.981 / 1.007 (the second repeat's last three with another GPU process running); Brick ring 110k
+  1.008, Jointed drop 34k 0.972, Box columns 100k 0.994. A first version (colours in their own two passes, the contact
+  rewind in three dispatches) measured 1.027 on two small scenes; the colours now ride the body passes and the rewind is
+  one indirect dispatch of no workgroups unless held.
+
+**The pour's rare mass loss: mechanism.** Under `'hold'`, 2 of 200 runs of the default unperturbed pour lost 84 and 989
+boxes (2 more lost 7 and 22; 196 lost none), as 2 of 180 did before (457, 439). In every case the held steps 50-60 come
+first, storage grows at the step-60 readback, and the boxes go between steps 60 and 70; nothing overflows after step
+60, and pair storage stays at 16,416 only because the lost boxes no longer pair. A run was caught with a World.save at
+step 60 (on the 14th try; 250 runs read every step from 51 to 80 lost no more than 13, the reads change the timing) and replayed from the snapshot, which reproduces it on demand (264 lost by step 70, twice):
+- at step 60 both contact halves hold warm starts no step should leave: penalties up to 2.6e7 (3,265 and 3,551 contacts
+  above 1e5; a normal run peaks near 2e3 to 8e4) and |λ| up to 1.2e10;
+- step 61, the first not held, starts from them: the fastest box moves at 820 m/s and 145 leave the room in that step;
+- the same snapshot with only the contacts' λ and penalties cleared loses 1.
+Under `'hold'` a held step's solve, missing records, ramps the penalties and λ of the contacts it has against a violation
+that the restore puts back every step; the records keep them, the next held step warm-starts from them, and over ten
+held steps some timing subsets compound to this. Delaying growth to step 120 (75 held steps) ramped the largest penalty
+steadily (5.2e3 to 7.9e4) without a loss in 4 runs; under `'rewind'` it stayed at 2.0e3. `'rewind'` discards the held
+steps' records: 100 runs (k = 0-99) of the pour at default storage lost none.
+
+**What making it the default would change** (this branch at `0ad1c0d`, before the dispatch merging, with World's
+default forced to `'rewind'` and sleep Worlds kept on `'hold'`; CPU 1,219 / 1,239, GPU 724 / 725):
+
+| Category | Count | Which |
+|---|---|---|
+| Module-text pins and fingerprints | 18 CPU | the pinned log hashes and lengths of default Worlds ("makes, writes, compiles and dispatches what origin/main did"): no capsule, no geometry body, static meshes without heightfields, without particles or targets, particles and targets without pins, cloth without aero / bending / damping / selfCollision / tethers / strain limit, strainLimit 0, distance elements without a strain limit, without bodyFrameInertia, without particleContactDistance, particleContactDistance 0, without sleep, sleep undefined or false |
+| Default-off assertions | 2 CPU | a sleep World is the plain World plus the sleep stage ("everything it did without is still done", and its directPrimal form): a sleep World keeps `'hold'` (rewind refuses sleep), so it no longer contains the default World's guard |
+| Seeded-step comparisons | none | |
+| Behavioural bounds | none | every GPU test passes; the one failure was the forced default overriding an explicit `'rewind'` with sleep (my forcing, not a real default) |
+
+Limits: one machine; not with sleep (parked contacts are not rewound; a sleep World would keep `'hold'`); geometry
+staging counts after a pair overflow are not rewound into the demand (the pile's staging overflow is timing-free); the
+caught snapshot is 4.3 MB in the scratchpad, not committed.
+
 ## 2026-12-04 — A World described as a scene spec round-trips; what a spec version 4 should take first is gravity off z, then collision groups (STE-3346)
 
 Source: branch `ste-3346-world-describe` from `main` at `77db769`. Measured by the tests named below, on the
