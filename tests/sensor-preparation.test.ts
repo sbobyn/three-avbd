@@ -9,6 +9,7 @@ import { Rigid } from '../src/avbd3d/ref/body.ts';
 import { BODY_FLOATS, CONTACT_WORDS, MANIFOLD_WORDS, K_RA, B_INITIAL_POS, BODY_DIRTY, BODY_DISABLED, BODY_COLD, PRELUDE_3D, FLAG_REUSE_CONTACTS } from '../src/avbd3d/gpu/layout.ts';
 import { IA_CONTACTS } from '../src/core/gpu-layout.ts';
 import { solveWGSL, solveBodyAuxWGSL, sensorProofSolveWGSL } from '../src/avbd3d/gpu/wgsl-solve.ts';
+import { stabilityWGSL } from '../src/avbd3d/gpu/wgsl-stability.ts';
 import { contactsWGSL, contactsHullWGSL, sensorProofContactsWGSL } from '../src/avbd3d/gpu/wgsl-collision.ts';
 import { sensorPreparationWGSL } from '../src/avbd3d/gpu/sensor-preparation.ts';
 import { resolveFixedStorage, type StorageLimits } from '../src/avbd3d/gpu/storage-budget.ts';
@@ -237,11 +238,14 @@ test('decoder masks bit26 only for standard proof records; ordinary and SDF keep
     gpu.destroy();
   }
 });
+// 2026-12-04, lead-authorised: update guard and hull vertex contacts on by default, STE-3702. With the guard's
+// opt-out (OPT_OUT) the built-in primal is solveBodyAuxWGSL as this test asserted before; by default its guarded variant.
+const OPT_OUT = { stability: { updateGuard: false }, hullVertexContacts: false };
 test('default and custom modules select original source and create no preparation resources', () => {
-  for(const shaders of [undefined,{solve:solveWGSL},{contacts:contactsWGSL}]) {
-    const f=fakeDevice(),gpu=new GpuSolver3D(f.device,scene(),{hulls:false,shaders});
+  for(const optOut of [true,false]) for(const shaders of [undefined,{solve:solveWGSL},{contacts:contactsWGSL}]) {
+    const f=fakeDevice(),gpu=new GpuSolver3D(f.device,scene(),{hulls:false,shaders,...(optOut?OPT_OUT:{})});
     assert.equal(f.layouts.some(l=>l.label==='sensor preparation'),false);
-    assert.equal(f.pipelines.find(p=>p.label==='primal')!.module.code,shaders?.solve??solveBodyAuxWGSL);
+    assert.equal(f.pipelines.find(p=>p.label==='primal')!.module.code,shaders?.solve??(optOut?solveBodyAuxWGSL:stabilityWGSL(solveBodyAuxWGSL,{updateGuard:true})));
     assert.equal(f.pipelines.find(p=>p.label==='narrowphase')!.module.code,contactsWGSL);
     gpu.step();assert.equal(f.passes.flatMap(dispatches).some(d=>d.name==='prepareSensors'),false);gpu.destroy();
   }
@@ -314,7 +318,11 @@ test('native activation is lazy, per-instance, idempotent and replaces only affe
   const changed = ['narrowphase','primal','primalSparse','dual'];
   for (const key of Object.keys(old)) assert.equal(pipesOf(gpu)[key] === old[key], !changed.includes(key), key);
   assert.equal((other as Any).nativeSensors, false);
-  assert.equal(pipesOf(other).primal.module.code, solveBodyAuxWGSL);
+  assert.equal(pipesOf(other).primal.module.code, stabilityWGSL(solveBodyAuxWGSL, { updateGuard: true }));
+  // With the guard's opt-out, the primal this test asserted before 2026-12-04 (STE-3702, above)
+  const optedOut = new GpuSolver3D(f.device, scene(), { ...native, ...OPT_OUT });
+  assert.equal(pipesOf(optedOut).primal.module.code, solveBodyAuxWGSL);
+  optedOut.destroy();
   const after = [f.buffers.length, f.bindGroups.length, f.pipelines.length];
   gpu.ensureNativeSensors();
   gpu.setNativeSensorFlags([1,1,2], [true,false,true]);

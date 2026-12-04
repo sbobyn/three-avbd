@@ -1,6 +1,8 @@
-// Hull face contacts against exact geometry, and opt-in hull vertex contacts (STE-3702,
+// Hull face contacts against exact geometry, and hull vertex contacts (STE-3702,
 // ../src/avbd3d/gpu/wgsl-hull-vertices.ts, docs/FINDINGS.md 2026-12-04 "Hull face contacts drop vertices").
-// z up, a box floor with its top at 0.
+// z up, a box floor with its top at 0. Hull vertex contacts are on by default since 2026-12-04 (lead-authorised,
+// STE-3702); "default" below is `hullVertexContacts: false`, the default when these bounds were stated, which each
+// run here passes explicitly.
 //
 // The CPU reference has no hull narrowphase (it collides a hull as its bounding box, ../src/avbd3d/shapes.ts), so a
 // hull on a box floor is checked against exact geometry: its contacts are its vertices below the floor's top, at
@@ -109,7 +111,7 @@ gpuTest('hull face contacts on a box floor: every vertex behind it is a contact,
       else assert.equal(off.missedPoses, 0, `${name} ${depth} m by default`);
     }
   }
-  console.log(`hull vertex contacts, exact geometry (default / hullVertexContacts): ${rows.join('; ')}`);
+  console.log(`hull vertex contacts, exact geometry (off / hullVertexContacts): ${rows.join('; ')}`);
 });
 
 /** The 256-body mixed pour of scripts/contact-stability.ts (`pour --hulls --n 256`, z up): bodies lost (out of the room, or faster than 15 m/s). */
@@ -166,5 +168,5 @@ gpuTest('a mixed pour of boxes and hulls: with hullVertexContacts no irregular h
     rows.push(`seed ${seed}: ${off.lost} lost (${off.slow} sinking) / ${on.lost} (${on.slow})`);
     assert.equal(on.lost, 0, `seed ${seed}: with hullVertexContacts nothing leaves the room`);
   }
-  console.log(`hull vertex contacts, 256-body pour, 5 s (default / hullVertexContacts): ${rows.join('; ')}`);
+  console.log(`hull vertex contacts, 256-body pour, 5 s (off / hullVertexContacts): ${rows.join('; ')}`);
 });

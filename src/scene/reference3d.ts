@@ -142,6 +142,7 @@ export function specFromSolver3D(solver: Solver, name: string, seed: number | nu
       constraints.push({ type: 'ignoreCollision', a: at(f.bodyA), b: at(f.bodyB)! });
     } else if (f instanceof Hinge) {
       if (f.stiffnessLin !== Infinity || f.stiffnessAng !== Infinity) throw new Error('specFromSolver3D: a hinge with a finite stiffness is not supported (a spec hinge is hard)');
+      if (f.motorPosition && f.motorMaxTorque > 0) throw new Error('specFromSolver3D: a hinge position motor is not supported (a spec hinge motor is a velocity motor)');
       const hinge: HingeSpec3D = {
         type: 'hinge', a: at(f.bodyA), b: at(f.bodyB)!, anchorA: v3(f.rA), anchorB: v3(f.rB), axisA: v3(f.axisA), rest: q4(f.rest),
         fracture: bounded(f.fracture), fractureLinear: f.fractureLinear,

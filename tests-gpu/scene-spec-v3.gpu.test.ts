@@ -131,7 +131,7 @@ gpuTest('hinges: a spec World equals the World built with addJoint type hinge (l
     assert.deepEqual(scene.joints.map((j) => j.angle), joints.map((j) => j.angle));
     assert.ok(joints[0].angle > 0.4 && joints[0].angle < 0.55, `door angle ${joints[0].angle}`);
     assert.ok(joints[1].angle <= 0.75, `arm angle ${joints[1].angle}`);
-    assert.ok(joints[0].motor && joints[0].motor.speed === 1);
+    assert.ok(joints[0].motor?.type === 'velocity' && joints[0].motor.speed === 1);
   } finally {
     scene.world.destroy();
     world.destroy();

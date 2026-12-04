@@ -11,7 +11,11 @@
 //   - the record packed by the GPU side (geometry-buffer.ts packCompoundShape) is the one src/lib/compound.ts packs;
 //   - with a static mesh or heightfield (slice 3), either added first, geometryContacts is recompiled as the variant
 //     with the parts' triangle code, at the same layout; particles are accepted;
-//   - the refusals that remain (hull parts, native hulls, fixed storage, sensors) and capabilities.compounds.
+//   - hull parts (2026-12-04): the first compiles geometryContacts' hull part variant once, on 8 storage buffers too (no
+//     wider layout; without compounds the flag changes nothing), a mesh after it recompiles with the parts' hull
+//     triangle code, a part's hull record is one a HullShape, shared by the parts using it and released with the last,
+//     and the GPU packs the record src/lib/compound.ts packs with the hull's offset;
+//   - the refusals that remain (native hulls, capsule-hull meetings, fixed storage, sensors) and capabilities.compounds.
 // GPU behaviour is in tests-gpu/compounds.gpu.test.ts and tests-gpu/compound-mesh.gpu.test.ts.
 
 import assert from 'node:assert/strict';
@@ -20,6 +24,7 @@ import { World, type WorldOptions } from '../src/lib/world.ts';
 import { composeCompound, packCompoundRecord, placeCompound, type CompoundPart } from '../src/lib/compound.ts';
 import { makeRaycastWGSL } from '../src/avbd3d/gpu/raycast.ts';
 import { packCompoundShape } from '../src/avbd3d/gpu/geometry-buffer.ts';
+import { convexHull } from '../src/avbd3d/hull.ts';
 import { emitStagedWGSL, makeEmitStagedWGSL, makeGeometryContactsWGSL } from '../src/avbd3d/gpu/wgsl-geometry.ts';
 import { makeBroadphaseWGSL } from '../src/avbd3d/gpu/wgsl-collision.ts';
 import { geometryArgsWGSL } from '../src/avbd3d/gpu/wgsl-geometry.ts';
@@ -147,6 +152,73 @@ test('a compound with a static mesh or heightfield, either added first, recompil
   }
 });
 
+test('hull parts: the first compiles the hull part variant once, on 8 storage buffers, no wider; a mesh after it adds their triangle code', async () => {
+  for (let k = 0; k < 64; k++) {
+    const [capsules, heightfields, boxes, hulls, compounds, meshes] = [1, 2, 4, 8, 16, 32].map((b) => (k & b) !== 0);
+    const without = makeGeometryContactsWGSL(capsules, heightfields, boxes, hulls, compounds, meshes);
+    const withHulls = makeGeometryContactsWGSL(capsules, heightfields, boxes, hulls, compounds, meshes, true);
+    if (!compounds) assert.equal(withHulls, without, `variant ${k}: no compounds, nothing changed`);
+    else {
+      assert.ok(withHulls.includes('fn collideHullPieces(') && !without.includes('collideHullPieces'), `variant ${k}: the hull part code`);
+      assert.equal(withHulls.includes('fn geoPieceOf('), meshes, `variant ${k}: the parts' hull triangle code with meshes`);
+    }
+  }
+  const f = fakeDevice(8);
+  const world = await World.create({ device: f.device, maxBodies: 16 });
+  world.addBox({ size: [10, 1, 10], position: [0, -0.5, 0], fixed: true });
+  world.step();
+  const before = f.modules.length;
+  const rock = world.addCompound({ parts: [hullPart(), { shape: 'box', size: [0.2, 0.2, 0.6], position: [0, 0, 0.4] }], position: [0, 1, 0] })!;
+  assert.equal(rock.shape, 'compound');
+  assert.deepEqual(f.modules.slice(before), [makeBroadphaseWGSL(false, false, true), geometryArgsWGSL, makeGeometryContactsWGSL(false, false, false, false, true, false, true), makeEmitStagedWGSL(true)], 'the hull part variant, compiled once');
+  assert.ok(layouts(f.log).every((l) => l.storage <= 8), 'at most 8 storage buffers a layout');
+  assert.equal(world.solver.hasCompoundHulls, true);
+  world.step();
+  // A second one and one without hull parts compile nothing
+  const settled = f.modules.length;
+  world.addCompound({ parts: [hullPart()], position: [2, 1, 0] });
+  world.addCompound({ parts: L_PARTS, position: [-2, 1, 0] });
+  world.step();
+  assert.deepEqual(compoundCode(f.modules.slice(settled)), []);
+  // A mesh: geometryContacts again, with the parts' hull triangle code
+  world.addStaticMesh(gridMesh(2, 2, 1));
+  world.step();
+  assert.equal(f.modules.filter((code) => code.includes('fn geometryContacts(')).at(-1), makeGeometryContactsWGSL(false, false, false, false, true, true, true));
+  // Capsules never meet hull parts
+  assert.throws(() => world.addCapsule({ radius: 0.1, halfLength: 0.3 }), /live compounds with hull parts/);
+  assert.throws(() => world.addCompound({ parts: DUMBBELL_PARTS }), /capsule and hull parts cannot meet/);
+  world.destroy();
+  // A world whose compounds have no hull part keeps the variant it had
+  const g = fakeDevice(8);
+  const plain = await World.create({ device: g.device, maxBodies: 16 });
+  plain.addCompound({ parts: L_PARTS });
+  plain.step();
+  assert.ok(!g.modules.some((code) => code.includes('collideHullPieces')));
+  assert.equal(plain.solver.hasCompoundHulls, false);
+  plain.destroy();
+});
+
+test('a hull part\'s record is one a HullShape, shared by the parts using it and released with the last', async () => {
+  const f = fakeDevice(9);
+  const world = await World.create({ device: f.device, maxBodies: 16 });
+  const hull = convexHull([0, 0, 0, 0.4, 0, 0, 0, 0.4, 0, 0, 0, 0.4, 0.3, 0.3, 0.3])!;
+  const parts: CompoundPart[] = [{ shape: 'hull', hull }, { shape: 'hull', hull, position: [0.6, 0, 0] }];
+  const a = world.addCompound({ parts, position: [0, 1, 0] })!;
+  const b = world.addCompound({ parts, position: [0, 3, 0] })!;
+  world.step();
+  const hulls = (world.solver as Any).hullSlots as Map<unknown, { refs: number; offset: number }>;
+  assert.equal(hulls.size, 1, 'one hull record');
+  assert.equal(hulls.get(hull)!.refs, 4, 'one reference a part (each compound its own shape)');
+  assert.ok(!f.modules.some((code) => code.includes('fn collidePoly(') && code.includes('fn narrowphase(')), 'no native hull narrowphase compiled');
+  a.remove();
+  world.step();
+  assert.equal(hulls.get(hull)!.refs, 2);
+  b.remove();
+  world.step();
+  assert.equal(hulls.size, 0, 'released with the last');
+  world.destroy();
+});
+
 test('a compound body sits at its centre of mass on its principal axes; bodies of one shape share a record', async () => {
   const f = fakeDevice(8);
   const world = await World.create({ device: f.device, maxBodies: 32 });
@@ -184,6 +256,11 @@ test('the GPU packs the compound record src/lib/compound.ts packs', () => {
     const composed = composeCompound(p, { friction: 0.6 });
     assert.deepEqual(packCompoundShape(shapeOf(composed).children), packCompoundRecord(composed));
   }
+  // Hull parts: SHAPE_HULL + their record's offset, as the allocator gives it
+  const composed = composeCompound([hullPart(), { shape: 'box', size: [0.3, 0.3, 0.3], position: [0.5, 0, 0] }, hullPart()], {});
+  const offsets = [17, -1, 4242];
+  assert.deepEqual(packCompoundShape(shapeOf(composed).children, (i) => offsets[i]), packCompoundRecord(composed, (c) => offsets[c.index]));
+  assert.throws(() => packCompoundShape(shapeOf(composed).children), /child 0 is a hull; pass hullOffset/);
 });
 
 const hullPart = (): CompoundPart => ({ shape: 'hull', points: [0, 0, 0, 0.4, 0, 0, 0, 0.4, 0, 0, 0, 0.4] });
@@ -203,7 +280,7 @@ test('refusals that remain, each changing nothing; meshes, heightfields and part
   };
   {
     const { f, world } = await make();
-    await unchanged(world, f, () => world.addCompound({ parts: [{ shape: 'box', size: [1, 1, 1] }, hullPart()] }), /hull parts are not collided yet/);
+    await unchanged(world, f, () => world.addCompound({ parts: [{ shape: 'capsule', radius: 0.1, halfLength: 0.3 }, hullPart()] }), /capsule and hull parts cannot meet/);
     world.addStaticMesh(gridMesh(2, 2, 1));
     world.addHeightfield({ heights: new Array(9).fill(0), rows: 3, columns: 3, size: [2, 2] });
     assert.ok(world.addCompound({ parts: L_PARTS }), 'with a mesh and a heightfield');

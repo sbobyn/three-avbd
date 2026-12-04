@@ -169,7 +169,7 @@ export class QuerySnapshot {
 
   private readonly source: { readonly stepCount: number };
   /**
-   * Per entry. A compound is one entry per part (a box, sphere or capsule at the part's world pose), the
+   * Per entry. A compound is one entry per part (a box, sphere, capsule or hull at the part's world pose), the
    * entries of one body adjacent; every other body is one entry.
    */
   private handles: Body[];
@@ -276,7 +276,8 @@ export class QuerySnapshot {
       const part = entries.partOf[i] >= 0 ? h.compound!.shape.children[entries.partOf[i]] : null;
       const asBox = h.shape === 'hull' && !init.hullsCollide;
       // A static mesh's body pose is `cookedMeshPose`'s already (World.addStaticMesh puts the body at the box centre)
-      const source: SnapshotShapeSource = part ? { shape: part.shape, size: part.size, hull: null }
+      // (A hull part is a hull wherever: the geometry path collides it as one on every device)
+      const source: SnapshotShapeSource = part ? { shape: part.shape, size: part.size, hull: part.hull ?? null }
         : asBox ? { shape: 'box', size: h.size, hull: null }
         : { shape: h.shape, size: h.size, hull: h.hull, mesh: cookOf(h.mesh) ?? h.heightfield?.queryMesh() ?? null };
       const kind = KERNEL_INDEX.get(source.shape);
@@ -997,7 +998,7 @@ export class QuerySnapshot {
 }
 
 /**
- * The snapshot's entries: each body's handle and pose, but a compound's parts (box, sphere or capsule, in the
+ * The snapshot's entries: each body's handle and pose, but a compound's parts (box, sphere, capsule or hull, in the
  * compound's principal frame: `Body.compound`) each as an entry of its own at its world pose, adjacent.
  */
 function expandCompounds(init: SnapshotInit): { handles: Body[]; pose: Float64Array; partOf: Int8Array; owner: Int32Array } {

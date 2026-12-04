@@ -22,7 +22,7 @@ import { decodeHinge, decodeJoint, decodeSwingTwist, type HingeState, type Joint
 import { checkJointTuning } from '../avbd3d/gpu/wgsl-joint-tuning.ts';
 import { checkStability } from '../avbd3d/gpu/wgsl-stability.ts';
 import { checkParticleMarginFraction } from '../avbd3d/gpu/wgsl-particle-margin.ts';
-import { checkBreakBend, checkHingeLimits, checkHingeMotor, checkRayleighDamping, checkStrainLimit, checkSwingLimit, GpuSolver3D, gpuParams3D, unitRotation, type GpuCounters3D, type GpuSleep3D, type GpuStepOptions } from '../avbd3d/gpu/solver.ts';
+import { checkBreakBend, checkHingeLimits, checkHingeMotor, checkHingeServo, checkRayleighDamping, checkStrainLimit, checkSwingLimit, GpuSolver3D, gpuParams3D, unitRotation, type GpuCounters3D, type GpuSleep3D, type GpuStepOptions, type HingeServo, type HingeSpec } from '../avbd3d/gpu/solver.ts';
 import { checkSleepParams } from '../avbd3d/gpu/sleeping.ts';
 import { defaultSleep, type SleepParams } from '../avbd3d/ref/sleep.ts';
 import { Particle, Rigid } from '../avbd3d/ref/body.ts';
@@ -169,16 +169,19 @@ export interface WorldOptions {
   /**
    * Contact-stability variants of the solve (GpuSolverOptions.stability, docs/API.md "Update guard"; STE-3702).
    * `updateGuard: true`: a body whose solver update is not finite, moves it more than 1 km in one iteration or leaves
-   * its rotation degenerate is put back where it was, so a launched body cannot turn the World's buffers non-finite.
+   * its rotation degenerate is put back where it was (a body's step prediction and a particle's update likewise), so a
+   * launched body cannot turn the World's buffers non-finite. On by default since 2026-12-04 (STE-3702, layout.ts
+   * BODY_UPDATE_GUARD); `updateGuard: false` compiles exactly what the World did before.
    * `trustRegion: { rotation, translation }`: each solver iteration turns a body at most `rotation` rad and moves it
    * at most `translation` times its bounding radius, which stops light, sharp bodies being launched from a crowd
    * (0.25 and 0.25 measured; docs/API.md "Trust region"). `contactPenaltyMass`: contact penalties capped at that many
-   * times the lighter body's mass over dt² (measured, not recommended). Absent: the default (layout.ts BODY_UPDATE_GUARD, off), and the World compiles exactly what it did. Measured on an
-   * M4 Max only.
+   * times the lighter body's mass over dt² (measured, not recommended). Absent: the default (the update guard alone).
+   * Measured on an M4 Max only.
    */
   stability?: { updateGuard?: boolean; trustRegion?: { rotation: number; translation: number }; contactPenaltyMass?: number };
   /**
-   * Opt-in, default false (STE-3702; absent or false: the World compiles exactly what it did). A hull's face contact
+   * On by default since 2026-12-04 (STE-3702, layout.ts HULL_VERTEX_CONTACTS; false: the World compiles exactly what
+   * it did before). A hull's face contact
    * also keeps the other shape's vertices behind the face that the one clipped incident face leaves out, so an
    * irregular hull (one whose lowest vertices do not share a face) rests on all of them instead of sinking. Hulls
    * against boxes and hulls; not meshes or heightfields. Measured on an M4 Max only; docs/API.md "Hulls".
@@ -324,7 +327,7 @@ export interface HullOptions extends BodyOptions {
  * hull `parts`, each with a pose in the compound's own frame (`position` and `rotation` place that
  * frame, as for a hull) and optionally its own density and friction. Mass, centre of mass and inertia
  * are composed from the parts (overlaps count twice); `massProperties` overrides mass and moments only.
- * Hull parts are not collided yet: `World.addCompound` refuses them until a later WC-10 slice.
+ * Hull parts collide as hulls on every device (2026-12-04), but never with capsules (`World.addCompound`).
  */
 export interface CompoundOptions extends BodyOptions {
   parts: CompoundPart[];
@@ -390,7 +393,10 @@ export interface JointOptions {
   /**
    * A hinge's motor: `{ type: 'velocity', speed, maxTorque }` turns b relative to a about the axis
    * at `speed` (rad/s) with at most `maxTorque` (N·m, above 0); `Joint.setMotor` changes it later.
-   * Position motors are not supported yet.
+   * `{ type: 'position', targetAngle, maxTorque, stiffness?, damping? }` (STE-3338, 2026-12-04) holds
+   * the hinge angle at `targetAngle` (rad, as `Joint.angle`: unwrapped, it counts turns) with at most
+   * `maxTorque`: hard (no stiffness) it aims at the target every step; with `stiffness` (N·m/rad,
+   * above 0) and `damping` (N·m·s/rad, at least 0) it is a PD servo, -k(θ - target) - d·θ̇, capped.
    */
   motor?: HingeMotor | null;
   /**
@@ -480,13 +486,29 @@ export interface SwingTwistInfo {
   readonly twist: readonly [number, number] | null;
 }
 
-/** A hinge's velocity motor (JointOptions.motor). */
-export interface HingeMotor {
+/** A hinge's motor (JointOptions.motor): a velocity motor, or (STE-3338) a position motor. */
+export type HingeMotor = HingeVelocityMotor | HingePositionMotor;
+
+/** A hinge's velocity motor. */
+export interface HingeVelocityMotor {
   type: 'velocity';
   /** Target rate of the hinge angle (rad/s): b relative to a about the axis. */
   speed: number;
   /** The most torque it gives (N·m, above 0); stalled, it gives exactly this. */
   maxTorque: number;
+}
+
+/** A hinge's position motor (servo): holds the angle at `targetAngle`. */
+export interface HingePositionMotor {
+  type: 'position';
+  /** The hinge angle it holds (rad, as Joint.angle: b relative to a about the axis, unwrapped). */
+  targetAngle: number;
+  /** The most torque it gives (N·m, above 0). */
+  maxTorque: number;
+  /** A PD servo's stiffness (N·m/rad, above 0). Left out: hard, the target held every step. */
+  stiffness?: number;
+  /** A PD servo's damping (N·m·s/rad, at least 0; needs a stiffness). */
+  damping?: number;
 }
 
 export interface SpringOptions {
@@ -567,12 +589,21 @@ function shortestTurn(u: Vec3, v: Vec3): Quat {
   return normalised([p[0], p[1], p[2], 0]);
 }
 
-/** A copy of a hinge motor, checked (naming `what`): a velocity motor with a finite speed and a torque cap above 0. */
+/** A copy of a hinge motor, checked (naming `what`): a velocity motor with a finite speed and a torque cap above 0, or a position motor. */
 function checkMotor(motor: HingeMotor, what: string): HingeMotor {
-  if (motor === null || typeof motor !== 'object') throw new Error(`${what}: a motor is { type: 'velocity', speed, maxTorque }`);
-  if (motor.type !== 'velocity') throw new Error(`${what}: only velocity motors ({ type: 'velocity', speed, maxTorque }) are supported, not '${String(motor.type)}'`);
+  if (motor === null || typeof motor !== 'object') throw new Error(`${what}: a motor is { type: 'velocity', speed, maxTorque } or { type: 'position', targetAngle, maxTorque, stiffness?, damping? }`);
+  if (motor.type === 'position') {
+    checkHingeServo(motor, what);
+    return { type: 'position', targetAngle: motor.targetAngle, maxTorque: motor.maxTorque, ...(motor.stiffness !== undefined ? { stiffness: motor.stiffness } : {}), ...(motor.damping !== undefined ? { damping: motor.damping } : {}) };
+  }
+  if (motor.type !== 'velocity') throw new Error(`${what}: a motor's type is 'velocity' or 'position', not '${String((motor as { type?: unknown }).type)}'`);
   checkHingeMotor(motor.speed, motor.maxTorque, what);
   return { type: 'velocity', speed: motor.speed, maxTorque: motor.maxTorque };
+}
+
+/** A motor as GpuSolver3D's HingeSpec takes it. */
+function motorSpec(m: HingeMotor): HingeSpec['motor'] {
+  return m.type === 'position' ? { targetAngle: m.targetAngle, maxTorque: m.maxTorque, ...(m.stiffness !== undefined ? { stiffness: m.stiffness } : {}), ...(m.damping !== undefined ? { damping: m.damping } : {}) } : { speed: m.speed, maxTorque: m.maxTorque };
 }
 
 export interface ReadResult { step: number }
@@ -1209,16 +1240,19 @@ export class Joint {
   }
 
   /**
-   * Drive a hinge with a velocity motor from the next step (null: switch it off). Throws for other
-   * joints, a joint no longer held, or a motor it cannot take (see JointOptions.motor).
+   * Drive a hinge with a velocity or position motor from the next step (null: switch it off).
+   * Throws for other joints, a joint no longer held, or a motor it cannot take (see
+   * JointOptions.motor). A hard position motor given a new target or cap keeps its held force, so a
+   * target set every step is tracked; any other change starts the motor afresh.
    */
   setMotor(motor: HingeMotor | null): void {
     if (this.type !== 'hinge') throw new Error('Joint.setMotor: only a hinge has a motor');
     if (this.state !== 'held') throw new Error('Joint.setMotor: the joint is no longer held');
     this.world.assertLive('Joint.setMotor');
     const copy = motor ? checkMotor(motor, 'Joint.setMotor') : null;
+    const before = this.hingeMotor;
     this.hingeMotor = copy;
-    this.world.retargetMotor(this);
+    this.world.retargetMotor(this, before);
   }
 
   /** It broke (seen at a readback: World.read). */
@@ -1514,7 +1548,7 @@ export class World {
       ...(options.bodyFrameInertia ? { bodyFrameInertia: true } : {}),
       ...(options.positionPrecision ? { positionPrecision: options.positionPrecision } : {}),
       ...(options.stability ? { stability: options.stability } : {}),
-      ...(options.hullVertexContacts ? { hullVertexContacts: true } : {}),
+      ...(options.hullVertexContacts !== undefined ? { hullVertexContacts: options.hullVertexContacts } : {}),
       ...(options.particleMarginFraction !== undefined ? { particleMarginFraction: options.particleMarginFraction } : {}),
       ...(sleep ? { sleep } : {}),
     });
@@ -2023,15 +2057,18 @@ export class World {
 
   /**
    * Add a compound body (CompoundOptions, docs/WORLD_COLLIDERS_DESIGN.md §3, STE-3343 WC-10): one body of up to 16 box,
-   * sphere and capsule parts, its mass, centre of mass and principal moments composed from them (`massProperties`
+   * sphere, capsule and hull parts, its mass, centre of mass and principal moments composed from them (`massProperties`
    * overrides mass and moments), placed so its parts' frame sits at `position` turned by `rotation` (the body itself is
    * at the centre of mass, on the principal axes). Each part collides with its own friction against floors, boxes,
    * spheres, capsules, particles, other compounds' parts, static meshes and heightfields, through the geometry path's
    * compound variant, compiled here on the first compound (a World that never adds one compiles nothing new; with a mesh
    * or heightfield as well, the variant that has the parts' triangle code); raycasts hit its parts. Null when the world
-   * is full. Throws, changing nothing: on a bad part (naming it and the field), for a sensor, and, not yet collided (a
-   * later WC-10 slice): hull parts, and with native hulls live or reserved. Refused as meshes are: SDF collisions, a
-   * collision backend, custom shaders, fixed storage and sensors.
+   * is full. Hull parts (2026-12-04) collide as hulls on every device (their records ride the geometry buffer the
+   * geometry path binds already), but never with capsules: a compound with hull parts is refused where capsule bodies or
+   * capsule parts are live, and one with capsule parts where hull parts are. Throws, changing nothing: on a bad part
+   * (naming it and the field), for a sensor, for those capsule-hull meetings, and, not yet collided (a later WC-10
+   * slice), with native hulls live or reserved. Refused as meshes are: SDF collisions, a collision backend, custom
+   * shaders, fixed storage and sensors.
    */
   addCompound(options: CompoundOptions): Body | null {
     const what = 'addCompound';
@@ -2055,23 +2092,29 @@ export class World {
     const hasCapsule = compound.children.some((c) => c.shape === 'capsule');
     const hasHull = compound.children.some((c) => c.shape === 'hull');
     const nativeHulls = this.solver.hulls && (this.slots.some((b) => b?.alive && b.shape === 'hull') || [...this.reservations].some((r) => r.state === 'active' && r.hull));
-    if (this.solver.hulls && ((hasCapsule && (hasHull || nativeHulls)) || (hasHull && this.liveCapsules()))) {
+    // Hull parts collide as hulls on every device (2026-12-04), so they never meet capsules, as native hulls do not
+    const capsulesMeetHulls = (hasCapsule && (hasHull || this.liveParts('hull'))) || (hasHull && (this.liveCapsules() || this.liveParts('capsule')));
+    if (capsulesMeetHulls || (this.solver.hulls && hasCapsule && nativeHulls)) {
       throw new Error(`${what}: capsule and hull parts cannot meet on this World, because capsule-hull pairs are not collided where hulls are native (docs/API.md "Capsules")`);
     }
     if (this.fixed) throw new Error(`${what}: compounds need adaptive storage (fixed storage does not plan their contacts yet)`);
     if (this.solver.nativeSensorsActive) throw new Error(`${what}: compounds are not supported in a World with sensors`);
-    if (hasHull) throw new Error(`${what}: hull parts are not collided yet (a later WC-10 slice, docs/WORLD_COLLIDERS_DESIGN.md §10); use box, sphere and capsule parts`);
     if (nativeHulls) throw new Error(`${what}: compounds and native hulls are not collided yet (a later WC-10 slice); remove the hulls first`);
-    const shape = compoundShape(compound.children.map((c) => ({ shape: c.shape as 'box' | 'sphere' | 'capsule', position: c.position, rotation: c.rotation, size: c.size, friction: c.friction })));
+    const shape = compoundShape(compound.children.map((c) => ({ shape: c.shape, position: c.position, rotation: c.rotation, size: c.size, friction: c.friction, ...(c.hull ? { hull: c.hull } : {}) })));
     const place = placeCompound(compound, pose.position ?? [0, 0, 0], pose.rotation ?? [0, 0, 0, 1]);
     // Compiled before any slot is taken, so the flush that uploads the compound cannot fail on it
-    this.solver.prepareCompounds();
+    this.solver.prepareCompounds(hasHull);
     return this.add('compound', [...shape.size] as Vec3, { ...options, position: place.position, rotation: place.rotation }, null, null, null, { shape, mass: compound.mass, moments: compound.moments });
   }
 
   /** A live compound exists. */
   private liveCompounds(): boolean {
     return this.slots.some((b) => b?.alive && b.shape === 'compound');
+  }
+
+  /** A live compound has a part of this shape (capsule and hull parts are refused together). */
+  private liveParts(shape: 'capsule' | 'hull'): boolean {
+    return this.slots.some((b) => b?.alive && b.shape === 'compound' && b.compound!.shape.children.some((c) => c.shape === shape));
   }
 
   /** A live capsule exists (capsules and native hulls are refused together). */
@@ -2194,6 +2237,7 @@ export class World {
     if (this.solver.hulls && (this.slots.some((b) => b?.alive && b.shape === 'hull') || [...this.reservations].some((r) => r.state === 'active' && r.hull))) {
       throw new Error('addCapsule: this World has live or reserved native hulls, and capsule-hull pairs are not collided; remove them first (docs/API.md "Capsules")');
     }
+    if (this.liveParts('hull')) throw new Error('addCapsule: this World has live compounds with hull parts, and capsule-hull pairs are not collided; remove them first (docs/API.md "Capsules")');
     this.solver.prepareCapsules();
   }
 
@@ -2612,11 +2656,13 @@ export class World {
     return joint;
   }
 
-  /** @internal Joint.setMotor: a placed hinge's motor goes to the solver now; a queued one's with it. */
-  retargetMotor(joint: Joint): void {
+  /** @internal Joint.setMotor: a placed hinge's motor goes to the solver now; a queued one's with it. `before`: the motor it replaces. */
+  retargetMotor(joint: Joint, before: HingeMotor | null = null): void {
     if (joint.slot < 0 || this.destroyed || this.gpuError) return;
     const m = joint.motor;
-    this.solver.setHingeMotor(joint.slot, m?.speed ?? 0, m?.maxTorque ?? 0);
+    const hard = (x: HingeMotor | null) => x?.type === 'position' && x.stiffness === undefined;
+    if (m?.type === 'position') this.solver.setHingeServo(joint.slot, motorSpec(m) as HingeServo, hard(m) && hard(before));
+    else this.solver.setHingeMotor(joint.slot, m?.speed ?? 0, m?.maxTorque ?? 0, before?.type === 'position');
   }
 
   /** A spring between two bodies' anchors, pulling (or pushing) them towards its rest length. */
@@ -3981,6 +4027,8 @@ export class World {
       const states = sections.get('world.sleepStates');
       this.sleepStates = states ? new Uint32Array(states.slice().buffer) : null;
       for (const { placed, observed } of w.joints) byPlaced.get(placed)!.restoreObserved(observed);
+      // Position motors set since the build: their records come with the snapshot, and the rows with them
+      if ([...this.joints].some((j) => j.motor?.type === 'position')) this.solver.enableHingeServo();
       const worldJoints = new Map([...this.worldJoints].map((j) => [j.slot, j]));
       for (const { slot, anchorWorld } of w.worldJoints) worldJoints.get(slot)?.setTarget([...anchorWorld]);
       this.coldBodies.clear();
@@ -4497,7 +4545,7 @@ export class World {
                 linear: j.breakOnPull,
                 lower: j.limits![0],
                 upper: j.limits![1],
-                motor: j.motor ? { speed: j.motor.speed, maxTorque: j.motor.maxTorque } : undefined,
+                motor: j.motor ? motorSpec(j.motor) : undefined,
               })),
             ),
           );

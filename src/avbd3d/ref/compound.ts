@@ -13,9 +13,13 @@
 // and spheres as capsules of zero length (the reference has no sphere: capsuleBox and capsuleCapsule with h = 0 are
 // sphere-box, sphere-capsule and sphere-sphere). Children of one compound never collide with each other. Pairs with a
 // sphere or capsule child roll (lever arms at the step-start rotation, no kept anchors), as capsule pairs do.
+//
+// Hull children (2026-12-04) are collided as hulls on the GPU only (../hull.ts is a GPU shape); here a hull child is its
+// principal box, as this solver collides any body.
 
 import { Rigid } from './body.ts';
 import { Capsule, isCapsule } from './capsule.ts';
+import type { HullShape } from '../hull.ts';
 import { collide, type RawContact } from './collide.ts';
 import { qmul, rotate, transform, vec3, type M3, type V3 } from './math.ts';
 import type { Solver } from './solver.ts';
@@ -23,7 +27,7 @@ import type { Solver } from './solver.ts';
 /** Most children a compound holds (a child index is 4 bits of a GPU contact key). */
 export const MAX_COMPOUND_CHILDREN = 16;
 
-export type CompoundChildShape = 'box' | 'sphere' | 'capsule';
+export type CompoundChildShape = 'box' | 'sphere' | 'capsule' | 'hull';
 
 /** A child in its compound's (principal) frame. */
 export interface CompoundChild {
@@ -34,10 +38,12 @@ export interface CompoundChild {
   readonly rotation: readonly [number, number, number, number];
   /**
    * Full widths as a body of its shape records them: a box's sides; a sphere's diameter on each axis; a capsule's
-   * box (2r, 2(h + r), 2r), its axis the child's y.
+   * box (2r, 2(h + r), 2r), its axis the child's y; a hull's principal box (HullShape.size).
    */
   readonly size: readonly [number, number, number];
   readonly friction: number;
+  /** A hull child's hull, its vertices in the child's frame (the hull's principal frame); absent for other shapes. */
+  readonly hull?: HullShape;
 }
 
 /** A compound's children, frozen: bodies may share one (the GPU keeps one geometry record a shape). */
@@ -49,9 +55,19 @@ export interface CompoundShape {
   readonly radius: number;
 }
 
-/** The farthest point of a child from the compound's origin (a box's corners; a sphere's or a capsule's end spheres). */
+/** A hull child's vertices turned into the compound's frame (not yet moved to its position). */
+function hullVertices(child: CompoundChild): V3[] {
+  const v = child.hull!.vertices;
+  const out: V3[] = [];
+  for (let k = 0; k < v.length; k += 3) out.push(rotate(vec3(), child.rotation, [v[k], v[k + 1], v[k + 2]]));
+  return out;
+}
+
+/** The farthest point of a child from the compound's origin (a box's corners; a sphere's or a capsule's end spheres; a hull's vertices). */
 function childReach(child: CompoundChild): number {
   const [x, y, z] = child.size;
+  const p = child.position;
+  if (child.shape === 'hull') return Math.max(...hullVertices(child).map((v) => Math.hypot(p[0] + v[0], p[1] + v[1], p[2] + v[2])));
   if (child.shape === 'box') {
     let most = 0;
     for (let k = 0; k < 8; k++) {
@@ -62,21 +78,25 @@ function childReach(child: CompoundChild): number {
   }
   const r = x / 2;
   const end = rotate(vec3(), child.rotation, [0, Math.max(y / 2 - r, 0), 0]);
-  const p = child.position;
   return r + Math.max(Math.hypot(p[0] + end[0], p[1] + end[1], p[2] + end[2]), Math.hypot(p[0] - end[0], p[1] - end[1], p[2] - end[2]));
 }
 
 /** A child's own bounding radius about its centre. */
 export function childRadius(child: CompoundChild): number {
   const [x, y, z] = child.size;
+  if (child.shape === 'hull') return child.hull!.radius;
   if (child.shape === 'box') return Math.hypot(x, y, z) / 2;
   return Math.max(x, y) / 2; // a sphere's radius, a capsule's h + r
 }
 
-/** Half extents along the compound's axes of one child (exact: a box's corners, a capsule's end spheres). */
+/** Half extents along the compound's axes of one child (exact: a box's corners, a capsule's end spheres, a hull's vertices). */
 function childExtent(child: CompoundChild): V3 {
   const [x, y, z] = child.size;
   const out = vec3();
+  if (child.shape === 'hull') {
+    for (const v of hullVertices(child)) for (let k = 0; k < 3; k++) out[k] = Math.max(out[k], Math.abs(v[k]));
+    return out;
+  }
   for (let k = 0; k < 3; k++) {
     // The child's axes in the compound's frame, as columns: |R| h for a box; r + |R e_y| h for a capsule
     const cx = rotate(vec3(), child.rotation, [1, 0, 0])[k];
@@ -97,7 +117,7 @@ export function compoundShape(children: readonly CompoundChild[]): CompoundShape
   let radius = 0;
   const frozen = children.map((c, i) => {
     const at = `compoundShape: children[${i}]`;
-    if (!['box', 'sphere', 'capsule'].includes(c.shape)) throw new Error(`${at}.shape must be 'box', 'sphere' or 'capsule'`);
+    if (!['box', 'sphere', 'capsule', 'hull'].includes(c.shape) || (c.shape === 'hull') !== (c.hull !== undefined)) throw new Error(`${at}.shape must be 'box', 'sphere' or 'capsule', or 'hull' with its \`hull\` (and only a hull child has one)`);
     const numbers = [...c.position, ...c.rotation, ...c.size, c.friction];
     if (numbers.length !== 11 || !numbers.every(Number.isFinite)) throw new RangeError(`${at}: position (3), rotation (4), size (3) and friction must be finite`);
     if (!c.size.every((v) => v > 0)) throw new RangeError(`${at}.size must be positive`);
@@ -112,6 +132,7 @@ export function compoundShape(children: readonly CompoundChild[]): CompoundShape
       rotation: Object.freeze([c.rotation[0], c.rotation[1], c.rotation[2], c.rotation[3]] as const),
       size: Object.freeze([c.size[0], c.size[1], c.size[2]] as const),
       friction: c.friction,
+      ...(c.hull ? { hull: c.hull } : {}),
     });
     const e = childExtent(child);
     for (let k = 0; k < 3; k++) size[k] = Math.max(size[k], 2 * (Math.abs(child.position[k]) + e[k]));
@@ -153,7 +174,7 @@ export class Compound extends Rigid {
     // Proxies are made in a list of their own, so the solver never steps them
     const scratch = { bodies: [] as Rigid[] } as unknown as Solver;
     this.proxies = shape.children.map((c) => {
-      if (c.shape === 'box') return new Rigid(scratch, c.size, 0, c.friction, [0, 0, 0]);
+      if (c.shape === 'box' || c.shape === 'hull') return new Rigid(scratch, c.size, 0, c.friction, [0, 0, 0]);
       const r = c.size[0] / 2;
       return new Capsule(scratch, r, c.shape === 'sphere' ? 0 : Math.max(c.size[1] / 2 - r, 0), 0, c.friction, [0, 0, 0]);
     });
@@ -183,7 +204,11 @@ export const childCount = (body: Rigid): number => (isCompound(body) ? body.shap
 export const childFriction = (body: Rigid, i: number): number => (i >= 0 && isCompound(body) ? body.shape.children[i].friction : body.friction);
 
 /** Whether child `i` (a whole body when -1) rolls: a sphere or capsule child, or a capsule body. */
-export const childRolls = (body: Rigid, i: number): boolean => (i >= 0 && isCompound(body) ? body.shape.children[i].shape !== 'box' : isCapsule(body));
+export const childRolls = (body: Rigid, i: number): boolean => {
+  if (i < 0 || !isCompound(body)) return isCapsule(body);
+  const shape = body.shape.children[i].shape;
+  return shape === 'sphere' || shape === 'capsule';
+};
 
 /** Child `i`'s bounding sphere (a whole body's when -1). */
 export function childSphere(body: Rigid, i: number): { centre: ArrayLike<number>; radius: number } {

@@ -70,13 +70,14 @@ export interface BodyMeshOptions {
   includeDisabled?: boolean;
   /**
    * Which bodies to draw: a shape (every body of it, as they come and go, and every compound's
-   * parts of it), a hull shape (every body made from it), a list, or a test. Default: every box.
+   * parts of it), a hull shape (every body made from it, and every compound's parts made from it),
+   * a list, or a test. Default: every box.
    */
   bodies?: 'box' | 'sphere' | 'capsule' | HullShape | Body[] | ((body: Body) => boolean);
   /**
    * For a list or test: which parts of the compounds in it to draw (one instance each), and the
    * default geometry; a 'capsule' list draws as the 'capsule' shape does. Default 'box'. A shape
-   * `bodies` draws its own shape's parts (a different `parts` is an error); a hull shape none.
+   * `bodies` draws its own shape's parts (a different `parts` is an error); a hull shape its own.
    */
   parts?: PartShape;
   /**
@@ -105,7 +106,7 @@ export class BodyMesh extends THREE.Mesh<THREE.InstancedBufferGeometry, THREE.No
   private partPoses!: THREE.StorageInstancedBufferAttribute;
   private readonly colors: THREE.StorageInstancedBufferAttribute;
   private readonly which: BodyMeshOptions['bodies'];
-  /** The compound parts drawn (null: none, a hull mesh). */
+  /** The compound parts drawn (null: a hull mesh's, those made from its hull). */
   private readonly kind: PartShape | null;
   /** Instances the storage holds: the world's body count, grown (doubling) for compound parts. */
   private capacity = 0;
@@ -232,7 +233,7 @@ export class BodyMesh extends THREE.Mesh<THREE.InstancedBufferGeometry, THREE.No
     const selected =
       Array.isArray(w) ? w.filter((b) => b.world === this.world && b.alive)
       : typeof w === 'function' ? all.filter(w)
-      : isHull(w) ? all.filter((b) => b.hull === w)
+      : isHull(w) ? all.filter((b) => b.hull === w || b.shape === 'compound')
       : all.filter((b) => b.shape === w || b.shape === 'compound');
     const list = selected.filter(body => body.alive && (this.includeDisabled || body.enabled));
     const paint = this.colors.array as Float32Array;
@@ -241,11 +242,12 @@ export class BodyMesh extends THREE.Mesh<THREE.InstancedBufferGeometry, THREE.No
       this.colorIds[body.index] = body.id;
       this.colors.needsUpdate = true;
     }
-    // A compound is its parts of the mesh's shape, one instance each; every other body one instance
+    // A compound is its parts of the mesh's shape (a hull mesh's: made from its hull), one instance each; every other body one instance
+    const drawn = (child: { shape: string; hull?: HullShape }) => (kind ? child.shape === kind : child.hull === w);
     let count = 0;
     for (const body of list) {
       if (body.shape !== 'compound') count++;
-      else if (kind && body.compound) for (const child of body.compound.shape.children) if (child.shape === kind) count++;
+      else if (body.compound) for (const child of body.compound.shape.children) if (drawn(child)) count++;
     }
     if (count > this.capacity) this.bindInstances(Math.max(count, 2 * this.capacity));
     const ids = this.ids.array as Uint32Array;
@@ -259,9 +261,9 @@ export class BodyMesh extends THREE.Mesh<THREE.InstancedBufferGeometry, THREE.No
         k++;
         continue;
       }
-      if (!kind || !body.compound) continue;
+      if (!body.compound) continue;
       for (const child of body.compound.shape.children) {
-        if (child.shape !== kind) continue;
+        if (!drawn(child)) continue;
         ids[k] = body.index;
         poses.set(child.position, k * PART_FLOATS);
         poses[k * PART_FLOATS + 3] = 1;

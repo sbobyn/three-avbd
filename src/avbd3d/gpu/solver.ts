@@ -15,7 +15,7 @@
 
 import { makeArgsWGSL, ARGS_WORDS, BIG, C_CLASHES, C_CONTACTS, C_PREV_CONTACTS, C_NUM_COLORS, C_OVERFLOW, C_PAIRS, COLOR_WG, COUNTER_WORDS, IA_COLOR, MAX_COLORS, NO_COLOR, T_NONE, WORKGROUP_SIZE } from '../../core/gpu-layout.ts';
 import { checkWorldAnchorPolicy, checkWorldAnchorCoordinates, worldAnchorFloor, type WorldAnchorPolicy, type WorldAnchorMaterial } from './world-anchor-policy.ts';
-import { C_PREV_MANIFOLDS, WORLD_ANCHOR_INERTIAL_HARD } from './layout.ts';
+import { C_PREV_MANIFOLDS, HULL_VERTEX_CONTACTS, WORLD_ANCHOR_INERTIAL_HARD } from './layout.ts';
 import type { BodyField } from './layout.ts';
 import { type GpuCounters, PHASES, type StepProfile } from '../../core/gpu-layout.ts';
 import { makeTopologyWGSL, PARTICLE_BUCKET_WGSL } from '../../core/wgsl-topology.ts';
@@ -47,6 +47,7 @@ import { rotate, vec3 } from '../ref/math.ts';
 import { solveBodyAuxWGSL, sensorProofSolveWGSL, solveWGSLFor, type DistanceCode } from './wgsl-solve.ts';
 import { checkJointTuning, tuneJointsWGSL, type JointTuning } from './wgsl-joint-tuning.ts';
 import { limitSolveWGSL } from './wgsl-strain-limit.ts';
+import { servoSolveWGSL, servoWords } from './wgsl-hinge-servo.ts';
 import { aeroTopologyWGSL } from './wgsl-aero.ts';
 import { bendSolveWGSL, bendTopologyWGSL } from './wgsl-bending.ts';
 import { bodyFrameInertiaWGSL } from './wgsl-body-inertia.ts';
@@ -300,9 +301,16 @@ export interface HingeSpec {
   /** Angle limits (rad, inside (-π, π), lower <= upper); ±Infinity or left out: none on that side. */
   lower?: number;
   upper?: number;
-  /** Velocity motor: target speed (rad/s) and torque cap (N·m, > 0). */
-  motor?: { speed: number; maxTorque: number };
+  /**
+   * Velocity motor: target speed (rad/s) and torque cap (N·m, > 0). Or (STE-3338) a position motor:
+   * the angle it holds (rad), the cap, and for a soft (PD) one a stiffness (N·m/rad, > 0) and damping
+   * (N·m·s/rad, >= 0); no stiffness: hard.
+   */
+  motor?: { speed: number; maxTorque: number } | HingeServo;
 }
+
+/** A hinge's position motor (STE-3338; ../ref/hinge.ts `motorPosition`, ./wgsl-hinge-servo.ts). */
+export interface HingeServo { targetAngle: number; maxTorque: number; stiffness?: number; damping?: number }
 
 /** A ball joint with swing-twist limits for `GpuSolver3D.appendSwingTwists` (T_SWING_TWIST, ./layout.ts; ../ref/swing-twist.ts SwingTwist). */
 export interface SwingTwistSpec {
@@ -336,6 +344,16 @@ export function checkHingeLimits(lower: number, upper: number, what: string): vo
   if (!(lower === -Infinity || inside(lower)) || !(upper === Infinity || inside(upper)) || !(lower <= upper)) {
     throw new Error(`${what}: limits are angles inside (-π, π) (rad), lower <= upper, not [${lower}, ${upper}]`);
   }
+}
+
+/** Throws unless a position motor's settings are ones this solver takes (naming `what`). */
+export function checkHingeServo(m: HingeServo, what: string): void {
+  if (!Number.isFinite(m.targetAngle) || !(m.maxTorque > 0 && Number.isFinite(Math.fround(m.maxTorque)))) {
+    throw new Error(`${what}: a position motor has a finite targetAngle (rad) and a finite maxTorque above 0 (N·m), not ${m.targetAngle} and ${m.maxTorque}`);
+  }
+  if (m.stiffness !== undefined && !(m.stiffness > 0 && Number.isFinite(m.stiffness))) throw new Error(`${what}: a position motor's stiffness is finite and above 0 (N·m/rad; leave it out for a hard one), not ${m.stiffness}`);
+  if (m.damping !== undefined && !(m.damping >= 0 && Number.isFinite(m.damping))) throw new Error(`${what}: a position motor's damping is finite and at least 0 (N·m·s/rad), not ${m.damping}`);
+  if (m.damping !== undefined && m.damping > 0 && m.stiffness === undefined) throw new Error(`${what}: a position motor's damping needs a stiffness (a hard one has none)`);
 }
 
 /** Throws unless `motor` is a velocity motor this solver takes: a finite speed and a torque cap above 0. */
@@ -640,17 +658,20 @@ export interface GpuSolverOptions {
   /**
    * Contact-stability variants of the built-in solve module (STE-3702, ./wgsl-stability.ts, docs/API.md "Update
    * guard"). `updateGuard`: a body whose primal update is not finite, moves it more than layout.ts MAX_ITERATION_MOVE
-   * or leaves a rotation that is not unit is put back to its previous iterate; its default is layout.ts
-   * BODY_UPDATE_GUARD (false). `trustRegion` and `contactPenaltyMass`: opt-in, see SolveStability (docs/API.md
-   * "Trust region"). Absent (or false), the solve modules are exactly the default's. Not with a custom solve module.
+   * or leaves a rotation that is not unit is put back to its previous iterate (and likewise a body's step prediction
+   * and a particle's update, STE-3703); its default is layout.ts BODY_UPDATE_GUARD, on since 2026-12-04 (STE-3702),
+   * and `{ updateGuard: false }` compiles the solve and particle modules of before. `trustRegion` and
+   * `contactPenaltyMass`: opt-in, see SolveStability (docs/API.md "Trust region"). With a custom solve module only
+   * when absent (then nothing applies).
    */
   stability?: SolveStability;
   /**
-   * Opt-in, default false (STE-3702, ./wgsl-hull-vertices.ts, docs/API.md "Hulls"): a hull's face contact also
+   * Default layout.ts HULL_VERTEX_CONTACTS, on since 2026-12-04 (STE-3702, ./wgsl-hull-vertices.ts, docs/API.md
+   * "Hulls"); absent with a custom contacts module, off. A hull's face contact also
    * keeps the incident shape's vertices behind the reference face that are not on the one incident face it clips
    * (an irregular hull's lowest vertices need not share a face: 2 mm or 3 cm into a box floor, a 20-point hull lost
-   * such vertices in 167 of 400 poses, and slow irregular hulls sank through the floor of a mixed pour). Absent or
-   * false, every contacts module is exactly the default's. Not with a custom contacts module.
+   * such vertices in 167 of 400 poses, and slow irregular hulls sank through the floor of a mixed pour). False: every
+   * contacts module is exactly the one of before. True is refused with a custom contacts module.
    */
   hullVertexContacts?: boolean;
   /**
@@ -946,6 +967,12 @@ export class GpuSolver3D {
    * solver compiled before hinges.
    */
   private hinge = false;
+  /**
+   * Whether the hinge rows take position motors (./wgsl-hinge-servo.ts, STE-3338): from the
+   * reference at construction, or since the first one (enableHingeServo). Without one the modules
+   * are the hinge modules as before, byte for byte.
+   */
+  private servo = false;
   /**
    * Whether the solve and particle modules hold the distance elements' strain-limit rows
    * (./wgsl-strain-limit.ts): from the reference at construction, or since the first appendDistances
@@ -1262,11 +1289,13 @@ export class GpuSolver3D {
     if (this.stability && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: stability needs the built-in solve shaders');
     if (options.hullVertexContacts !== undefined && typeof options.hullVertexContacts !== 'boolean') throw new Error('GpuSolver3D: hullVertexContacts must be boolean');
     if (options.hullVertexContacts && options.shaders?.contacts !== undefined) throw new Error('GpuSolver3D: hullVertexContacts needs the built-in contact shaders');
-    this.hullVertexContacts = options.hullVertexContacts ?? false;
+    // layout.ts HULL_VERTEX_CONTACTS' default applies to the built-in contacts modules; a custom one refuses only an explicit option
+    this.hullVertexContacts = options.hullVertexContacts ?? (options.shaders?.contacts === undefined && HULL_VERTEX_CONTACTS);
     this.particleMarginFraction = checkParticleMarginFraction(options.particleMarginFraction, 'GpuSolver3D');
     if (this.particleMarginFraction !== undefined && options.shaders?.contacts !== undefined) throw new Error('GpuSolver3D: particleMarginFraction needs the built-in contact shaders');
     this.distance = options.distanceElements ? 'rigid' : distanceCode(ref);
     this.hinge = ref.forces.some((f) => f instanceof Hinge);
+    this.servo = ref.forces.some((f) => f instanceof Hinge && f.motorPosition && f.motorMaxTorque > 0);
     this.strainLimit = strainLimitCode(ref, 'GpuSolver3D');
     this.aero = ref.forces.some((f) => f instanceof Aero);
     this.bending = this.aero || ref.forces.some((f) => f instanceof QuadraticBending);
@@ -1527,7 +1556,8 @@ ${particleArgs}    ` }),
     });
     // Rigid-only solvers (no distance element) compile exactly the modules they did before D1-4
     const builtIn = this.distance === 'none' && !this.hinge && !this.swingTwist ? (this.sensorProof ? sensorProofSolveWGSL : solveBodyAuxWGSL) : solveWGSLFor(this.distance, this.hinge, this.sensorProof, this.swingTwist);
-    const limited = this.strainLimit ? limitSolveWGSL(builtIn) : builtIn;
+    const servoed = this.servo ? servoSolveWGSL(builtIn) : builtIn;
+    const limited = this.strainLimit ? limitSolveWGSL(servoed) : servoed;
     this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? stabilityWGSL(positionPrecisionWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), this.precision), this.stability), custom: !!shaders.solve, particles, distance: this.distance, hinge: this.hinge, ...(this.swingTwist ? { swingTwist: true } : {}), sensorProof: this.sensorProof, ...(this.directPrimal ? { directPrimal: true, ...(this.directDual ? { directDual: true } : {}) } : {}), ...(this.jointTuning ? { joints: this.jointTuning } : {}), ...(this.bodyFrameInertia ? { bodyFrameInertia: true } : {}), ...(this.precision ? { positionPrecision: this.precision } : {}), ...(this.stability ? { stability: this.stability } : {}), ...(this.strainLimit ? { strainLimit: true } : {}), ...(this.bending ? { bending: true } : {}), ...(this.aero ? { aero: true } : {}), ...(this.damping ? { damping: true } : {}) });
   }
 
@@ -1897,6 +1927,16 @@ ${particleArgs}    ` }),
       o[J_HINGE_MOTOR_PENALTY] = f.penaltyMotor;
       o[J_HINGE_MOTOR_SPEED] = f.motorSpeed;
       o[J_HINGE_MOTOR_MAX_TORQUE] = finite(f.motorMaxTorque);
+      if (f.motorPosition && f.motorMaxTorque > 0) {
+        const w = servoWords(f.motorTarget, f.motorMaxTorque, f.motorStiffness, f.motorDamping, f.torqueArm);
+        // A hard servo carries its multiplier and penalty; a soft one holds its gains there
+        if (f.motorStiffness !== Infinity) {
+          o[J_HINGE_MOTOR_LAMBDA] = w.lambda;
+          o[J_HINGE_MOTOR_PENALTY] = w.penalty;
+        }
+        o[J_HINGE_MOTOR_SPEED] = w.target;
+        o[J_HINGE_MOTOR_MAX_TORQUE] = finite(w.cap);
+      }
       o[J_HINGE_ANGLE] = f.angle;
       o.set(f.rA, J_RA);
       o[J_HINGE_LOWER] = finite(f.lower);
@@ -2044,6 +2084,7 @@ ${particleArgs}    ` }),
     // The solve module holds the distance code the construction's reference needed
     if (distanceCode(ref) !== this.distance) throw new Error('seedFrom: distance elements differ from the reference');
     if (ref.forces.some((f) => f instanceof Hinge) && !this.hinge) throw new Error('seedFrom: the reference has hinges this solver was not made with');
+    if (ref.forces.some((f) => f instanceof Hinge && f.motorPosition && f.motorMaxTorque > 0) && !this.servo) throw new Error('seedFrom: the reference has position motors this solver was not made with');
     if (ref.forces.some((f) => f instanceof SwingTwist) && !this.swingTwist) throw new Error('seedFrom: the reference has swing-twist joints this solver was not made with');
     if (strainLimitCode(ref, 'seedFrom') && !this.strainLimit) throw new Error('seedFrom: the reference has strain limits this solver was not made with');
     if (ref.forces.some((f) => f instanceof QuadraticBending) && !this.bending) throw new Error('seedFrom: the reference has bending elements this solver was not made with');
@@ -2131,12 +2172,16 @@ ${particleArgs}    ` }),
 
   // --- Hulls ----------------------------------------------------------------------------------
 
-  /** A hull's header offset in the hull buffer, uploading it on first use. */
-  private acquireHull(shape: HullShape): number {
+  /**
+   * A hull's header offset in the hull buffer, uploading it on first use. `native`: a hull body's (the contacts
+   * module's hull narrowphase compiled); false for a compound's hull part (2026-12-04), which only the geometry path
+   * reads.
+   */
+  private acquireHull(shape: HullShape, native = true): number {
     const slot = this.hullSlots.get(shape);
     // Fixed: refused before anything changes (the hull pipeline compiled, the allocator)
     if (!slot && this.fixed) this.fixedHullFit(this.geometry, hullSize(shape));
-    this.collision.useHullNarrowphase(this.nativeSensors);
+    if (native) this.collision.useHullNarrowphase(this.nativeSensors);
     if (slot) {
       slot.refs++;
       return slot.offset;
@@ -2202,17 +2247,33 @@ ${particleArgs}    ` }),
 
   // --- Compounds (STE-3343 WC-10) ------------------------------------------------------------------
 
-  /** A compound shape's record offset in the geometry buffer, packed and uploaded on first use. */
+  /**
+   * A compound shape's record offset in the geometry buffer, packed and uploaded on first use, with its hull parts'
+   * records (one reference each, shared with hull bodies of the same HullShape) and the hull part variant.
+   */
   private acquireCompound(shape: CompoundShape): number {
     const slot = this.compoundSlots.get(shape);
     if (slot) {
       slot.refs++;
       return slot.offset;
     }
-    const offset = this.allocateGeometry(compoundRecordVec4s(shape.children.length));
-    this.writeGeometry(offset, packCompoundShape(shape.children));
-    this.compoundSlots.set(shape, { offset, refs: 1 });
-    return offset;
+    const hulls = shape.children.flatMap((c) => (c.hull ? [c.hull] : []));
+    if (hulls.length > 0) this.collision.useCompoundHulls();
+    const taken: HullShape[] = [];
+    try {
+      const at = new Map<HullShape, number>();
+      for (const hull of hulls) {
+        at.set(hull, this.acquireHull(hull, false));
+        taken.push(hull);
+      }
+      const offset = this.allocateGeometry(compoundRecordVec4s(shape.children.length));
+      this.writeGeometry(offset, packCompoundShape(shape.children, (i) => at.get(shape.children[i].hull!)!));
+      this.compoundSlots.set(shape, { offset, refs: 1 });
+      return offset;
+    } catch (error) {
+      for (const hull of taken) this.releaseHull(hull);
+      throw error;
+    }
   }
 
   private releaseCompound(shape: CompoundShape): void {
@@ -2220,6 +2281,7 @@ ${particleArgs}    ` }),
     if (!slot || --slot.refs > 0) return;
     this.compoundSlots.delete(shape);
     this.freeGeometry(slot.offset);
+    for (const c of shape.children) if (c.hull) this.releaseHull(c.hull);
   }
 
   /**
@@ -2532,12 +2594,14 @@ ${particleArgs}    ` }),
       const limit = h.fracture ?? Infinity;
       if (!(limit >= 0)) throw new Error(`appendHinges: spec ${k}: fracture is a force of at least 0, not ${limit}`);
       checkHingeLimits(h.lower ?? -Infinity, h.upper ?? Infinity, `appendHinges: spec ${k}`);
-      if (h.motor) checkHingeMotor(h.motor.speed, h.motor.maxTorque, `appendHinges: spec ${k}`);
+      if (h.motor && 'targetAngle' in h.motor) checkHingeServo(h.motor, `appendHinges: spec ${k}`);
+      else if (h.motor) checkHingeMotor(h.motor.speed, h.motor.maxTorque, `appendHinges: spec ${k}`);
     }
     if (this.fixed && specs.length > this.freeSlots.length + this.storage.jointCapacity - this.jointCount) {
       throw new StorageCapacityError('joints', this.jointCount - this.freeSlots.length + specs.length, this.storage.jointCapacity);
     }
     if (specs.length) this.enableHinges();
+    if (specs.some((h) => h.motor && 'targetAngle' in h.motor)) this.enableHingeServo();
     return this.appendConstraints(specs.length, (k, o) => {
       const h = specs[k];
       const { a, b, rA, rB } = h;
@@ -2548,8 +2612,14 @@ ${particleArgs}    ` }),
       const sa = a >= 0 ? this.bodies[a].size : [0, 0, 0];
       const sb = this.bodies[b].size;
       o[J_LAM_ANG + 3] = (sa[0] + sb[0]) ** 2 + (sa[1] + sb[1]) ** 2 + (sa[2] + sb[2]) ** 2;
-      o[J_HINGE_MOTOR_SPEED] = h.motor?.speed ?? 0;
-      o[J_HINGE_MOTOR_MAX_TORQUE] = h.motor?.maxTorque ?? 0;
+      if (h.motor && 'targetAngle' in h.motor) {
+        const w = servoWords(h.motor.targetAngle, h.motor.maxTorque, h.motor.stiffness ?? Infinity, h.motor.damping ?? 0, o[J_LAM_ANG + 3]);
+        o.set([w.lambda], J_HINGE_MOTOR_LAMBDA);
+        o.set([w.penalty, w.target, w.cap], J_HINGE_MOTOR_PENALTY);
+      } else {
+        o[J_HINGE_MOTOR_SPEED] = h.motor?.speed ?? 0;
+        o[J_HINGE_MOTOR_MAX_TORQUE] = h.motor?.maxTorque ?? 0;
+      }
       o.set([rA[0], rA[1], rA[2], finite(h.lower ?? -Infinity)], J_RA);
       o.set([rB[0], rB[1], rB[2], finite(h.upper ?? Infinity)], J_RB);
       o.set(rests[k], J_REST);
@@ -2571,9 +2641,34 @@ ${particleArgs}    ` }),
     this.hinge = true;
   }
 
+  /**
+   * Compile the position-motor variant of the hinge rows (./wgsl-hinge-servo.ts), once (and the
+   * hinge variant first, if not yet); appendHinges and setHingeServo do on the first position motor.
+   * A failure leaves the solver as it was. Not with a custom solve module.
+   */
+  enableHingeServo(): void {
+    if (this.servo) return;
+    if (this.destroyed) throw new Error('Solver is destroyed');
+    if (this.solve.custom) throw new Error('GpuSolver3D: a custom solve module (shaders.solve) has no hinge rows: use the built-in solve shaders');
+    this.enableHinges();
+    this.servo = true;
+    try {
+      this.solve.recompile(this.builtInSolveCode(true, this.swingTwist, this.strainLimit), true, this.nativeSensors, this.swingTwist);
+    } catch (error) {
+      this.servo = false;
+      throw error;
+    }
+  }
+
+  /** Whether the hinge rows take position motors (enableHingeServo). */
+  get hingeServoCode(): boolean {
+    return this.servo;
+  }
+
   /** The built-in solve module with or without the hinge, swing-twist, strain-limit and bending rows, tuned. */
   private builtInSolveCode(hinge: boolean, swingTwist: boolean, strainLimit: boolean, bending = this.bending, precision = this.precision): string {
-    const code = this.distance === 'none' && !hinge && !swingTwist ? (this.sensorProof ? sensorProofSolveWGSL : solveBodyAuxWGSL) : solveWGSLFor(this.distance, hinge, this.sensorProof, swingTwist);
+    const built = this.distance === 'none' && !hinge && !swingTwist ? (this.sensorProof ? sensorProofSolveWGSL : solveBodyAuxWGSL) : solveWGSLFor(this.distance, hinge, this.sensorProof, swingTwist);
+    const code = this.servo && hinge ? servoSolveWGSL(built) : built;
     const limited = strainLimit ? limitSolveWGSL(code) : code;
     return stabilityWGSL(positionPrecisionWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), precision), this.stability);
   }
@@ -2943,13 +3038,40 @@ ${particleArgs}    ` }),
     return this.hinge;
   }
 
-  /** @internal A hinge's velocity motor (maxTorque 0: none) from the next step; its multiplier starts afresh. */
-  setHingeMotor(slot: number, speed: number, maxTorque: number): void {
+  /**
+   * @internal A hinge's velocity motor (maxTorque 0: none) from the next step; its multiplier starts
+   * afresh. `fresh`: its penalty too (after a soft position motor, whose gains it held).
+   */
+  setHingeMotor(slot: number, speed: number, maxTorque: number, fresh = false): void {
     if (!(Number.isInteger(slot) && slot >= 0 && slot < this.jointCount && this.info[slot * 4] === T_HINGE)) throw new Error(`setHingeMotor: joint slot ${slot} is not a hinge`);
     if (maxTorque !== 0) checkHingeMotor(speed, maxTorque, 'setHingeMotor');
     this.wakeJointEnds([slot]);
     this.device.queue.writeBuffer(this.storage.jointBuffer, (slot * JOINT_FLOATS + J_HINGE_MOTOR_LAMBDA) * 4, new Float32Array([0]));
+    if (fresh) this.device.queue.writeBuffer(this.storage.jointBuffer, (slot * JOINT_FLOATS + J_HINGE_MOTOR_PENALTY) * 4, new Float32Array([0]));
     this.device.queue.writeBuffer(this.storage.jointBuffer, (slot * JOINT_FLOATS + J_HINGE_MOTOR_SPEED) * 4, new Float32Array([maxTorque === 0 ? 0 : speed, maxTorque]));
+  }
+
+  /**
+   * @internal A hinge's position motor from the next step (STE-3338; enableHingeServo on the first).
+   * `keep`: only the target and cap change, a hard servo keeping its multiplier and penalty (a target
+   * that moves every step); otherwise its words start afresh (a soft one's gains written).
+   */
+  setHingeServo(slot: number, motor: HingeServo, keep = false): void {
+    if (!(Number.isInteger(slot) && slot >= 0 && slot < this.jointCount && this.info[slot * 4] === T_HINGE)) throw new Error(`setHingeServo: joint slot ${slot} is not a hinge`);
+    checkHingeServo(motor, 'setHingeServo');
+    this.enableHingeServo();
+    this.wakeJointEnds([slot]);
+    const a = this.info[slot * 4 + 1], b = this.info[slot * 4 + 2];
+    const sa = a >= 0 ? this.bodies[a].size : [0, 0, 0];
+    const sb = this.bodies[b].size;
+    const L = (sa[0] + sb[0]) ** 2 + (sa[1] + sb[1]) ** 2 + (sa[2] + sb[2]) ** 2;
+    const w = servoWords(motor.targetAngle, motor.maxTorque, motor.stiffness ?? Infinity, motor.damping ?? 0, L);
+    const at = (word: number) => (slot * JOINT_FLOATS + word) * 4;
+    if (!keep) {
+      this.device.queue.writeBuffer(this.storage.jointBuffer, at(J_HINGE_MOTOR_LAMBDA), new Float32Array([w.lambda]));
+      this.device.queue.writeBuffer(this.storage.jointBuffer, at(J_HINGE_MOTOR_PENALTY), new Float32Array([w.penalty]));
+    }
+    this.device.queue.writeBuffer(this.storage.jointBuffer, at(J_HINGE_MOTOR_SPEED), new Float32Array([w.target, w.cap]));
   }
 
   /** Whether slot `i` holds a block: a rigid body (below bodyCount) or a particle (in the region, below particleCount). */
@@ -3338,9 +3460,19 @@ ${particleArgs}    ` }),
     return this.collision.compounds;
   }
 
-  /** @internal prepareGeometry for a compound (World.addCompound): the geometry path and its compound variants, compiled before a slot is taken. */
-  prepareCompounds(): void {
+  /**
+   * @internal prepareGeometry for a compound (World.addCompound): the geometry path and its compound variants, compiled
+   * before a slot is taken; with `hulls` (the compound has a hull part), the variant that collides them as hulls.
+   */
+  prepareCompounds(hulls = false): void {
+    // (Recorded first, so a first compound compiles the hull part variant once)
+    if (hulls) this.collision.useCompoundHulls();
     this.useCompounds();
+  }
+
+  /** Whether geometryContacts' compound variant collides hull parts as hulls (sticky from the first compound with one). */
+  get hasCompoundHulls(): boolean {
+    return this.collision.compoundHulls;
   }
 
   /** The geometry path (refused as for meshes: a collision backend, fixed storage, sensors) with its compound variants, once. */

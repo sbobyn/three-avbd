@@ -40,7 +40,9 @@ gpuTest('stability with compensated positions: within 1e-6 of compensated alone 
     w.destroy();
     return samples;
   };
-  const plain = await run();
+  // Against the guard's opt-out (2026-12-04, lead-authorised: update guard and hull vertex contacts on by default,
+  // STE-3702; this was run(), the default, while the guard was off by default)
+  const plain = await run({ updateGuard: false });
   const both = await run({ updateGuard: true, trustRegion: { rotation: 1e30, translation: 1e30 } });
   let worst = 0;
   both.forEach((r, i) => r.forEach((x, k) => (worst = Math.max(worst, Math.abs(x - plain[i][k])))));

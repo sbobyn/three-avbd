@@ -1606,6 +1606,39 @@ warm start rotate its friction by 90° when a contact normal's noise crosses tha
 runs on the machine); shapes longer than the cap allows on 0.1 m cells (4 of 8 still truncated); tunnelling of thin
 shapes (WC-13); boxes and hulls on heightfields.
 
+### 2026-12-04, STE-3343: WC-10, the compound part-pair budget and its planned fix
+
+A compound pair stages at most `GEOMETRY_SLOTS` = 4 manifolds, one a touching part pair, the 4 deepest since slice 5
+(#229). Up to 2,000 compounds on the page scene the part pairs left over sit within 15 mm; at 10,000, jacks
+interlocked with each other touch through up to 27 part pairs and the leftovers sit up to 43 mm deep (FINDINGS
+"Compounds keep their 4 deepest part pairs"). **Planned fix (owner's choice, 2026-12-04; not built):** pack part
+pairs into shared manifolds. A manifold holds 8 points and a sphere or capsule part pair gives 1-2, so part pairs
+whose normals agree within the merge angle share a manifold (as the mesh path merges triangles): up to 32 points in
+the same 4 manifolds, no more storage. Each point's key already carries its child pair; emitStaged's compound variant
+finds a manifold's predecessor by its first key's child pair, so it would have to match per point. Rejected for now:
+8 slots for compound pairs (on the 10,000 poses it still leaves 42 mm and 129 part pairs over 2 cm) and a per-pair
+budget by depth (a second narrowphase pass for pairs over budget, or about 10 % more manifolds).
+
+### 2026-12-04, STE-3343: WC-10, hull parts
+
+Source: branch `ste-wc10-hull-children` from `main` at `ba29914`, merged with `main` at `578b71c`. Usage and data flow:
+API.md "Compound hull parts"; measured values: FINDINGS "Compound hull parts".
+
+**As built, against §3.**
+- **No ninth storage buffer.** A hull part's record goes into the geometry buffer, which geometryContacts already
+  binds, so hull parts collide as hulls on 8-buffer devices too. The box fallback planned for those devices is not
+  needed and is not built.
+- **Keys as decided:** 4 + 4 child bits and the hull feature in 18 bits. Clipped points from 16 on are hashed and
+  flagged with bit 28, which emitStaged's compound variant matches only as nearest. A repeated key costs a warm start
+  only, as the constructed test (two 31-sided cones) shows.
+- **Refused:** capsules and hull parts never meet, as for native hulls. Native hull bodies alongside compounds come
+  next, with step time on a mixed pile measured before the refusal is lifted.
+- **Found, not fixed (holds for every part shape since slice 2):** the compound path's warm start differs from the
+  contacts module's. It never reuses a resting pair's last contacts, and it scales nearest matching by the
+  non-geometry body's smallest side, not the smaller of both. A one-part compound therefore leaves its native twin's
+  path after about 50 resting steps, by 1-4.4 cm. With both policies off in both worlds, the paths match. A possible
+  fix is to take the smaller of both bodies' sides; it is not built.
+
 ### 2026-12-04, STE-3343: WC-12 (CCD first slice: speculative rigid contacts against fixed shapes)
 
 Source: branch `ste-3343-wc12-speculative`, from `main` at `66b31bb` and merged with `main` at `bff294c`.
