@@ -65,6 +65,17 @@ surface under it, vertically, less the 1 cm margin, at 10 s. Branch `ste-3343-po
 
 Not measured: the M1 and GTX 1080.
 
+## 2026-12-04 — The capsule walk's own box lands; WC-6's pour time is hull narrowphase (STE-3343)
+
+What was run: `tests/heightfield.test.ts`, WC-6's query-volume case and the capsule GPU suites, with the capsule
+walk filtering candidates by the capsule's own turned box (lead-authorised; measured in the entry below, where it was
+held). The capsule variant pin and the static-mesh World log fingerprints are re-recorded with dated comments keeping
+the old values; with the old capsule text put back the old values reproduce (12 of 12 tests). WC-6's query-volume
+case: capsules on 0.2 m cells 144 candidates in the axis-aligned box, 23 touching their own, 8 of 8 over the cap
+before and 0 after, GPU cap bit now clear (it asserted it set). No other pin changed. The pour time and its
+attribution are in the entry below ("WC-6's pour step time, re-taken quiet") and in
+[WORLD_COLLIDERS_DESIGN](WORLD_COLLIDERS_DESIGN.md) for a later performance pass. Not measured: the M1 and GTX 1080.
+
 ## 2026-12-04 — A pulled cloth overshoots its grip because the solve is iteration-limited, not from a defect; tethers remove it, but the tablecloth's props are carried mostly by its hanging far edge (STE-3653)
 
 Source: branch `ste-3653-pull-overshoot`, stacked on `ste-3653-tablecloth` (#212) at `4f46fbf`. Measured with

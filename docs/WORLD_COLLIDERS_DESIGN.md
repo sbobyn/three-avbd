@@ -1477,6 +1477,30 @@ Source: branch `ste-3343-poly-vertex-fallback` from `main` at `4235833`. Measure
 - **Not done:** identity keys for the shape's-face branch; a key wider than 5 bits (bits 26-28 are the sensor bit
   and SDF ids).
 
+### 2026-12-04, STE-3343: the capsule walk's own box; where WC-6's pour time goes
+
+Source: branch `ste-3343-capsule-query-volume` from `main` at `4235833`. Measured on the M4 Max only:
+[FINDINGS](FINDINGS.md) "Heightfields: boxes and hulls" (its "Capsule query volume" and "WC-6's pour step time"
+bullets).
+
+- **The capsule walk filters by the capsule's own box** (lead-authorised): as WC-6's boxes and hulls do, a candidate
+  of the walk's axis-aligned box that misses the capsule's box turned into the mesh's frame (`obbTouches`, padded by
+  `obbPad`) is neither tested nor counted toward the 64-triangle cap, on meshes and heightfields alike. The capsule
+  variant's pin and the static-mesh World log fingerprints in `tests/heightfield.test.ts` are re-recorded with dated
+  comments keeping the old values (which the old capsule text reproduces), and WC-6's query-volume case now asserts
+  the capsules' cap bit clear on 0.2 m cells (it asserted it set, pinning the defect). No other pin changed. Effect on
+  8 diagonal 2 m capsules: no cap hit on 0.2 m cells (every step before); on 0.1 m cells the cap still trips (92
+  touching triangles) but every capsule rests at its margin height, where before every one fell through.
+- **Where WC-6's pour time goes (for a later performance pass).** The 4,096-body pour into the 10,800-triangle room
+  costs about 2× the same pour against six box walls on a quiet GPU (5.12 against 2.55 ms a step), all of it in the
+  collision phase (3.54 against 1.08 ms; solve 1.43 against 1.29). It is the hull narrowphase in `geometryContacts`:
+  one thread per (body, mesh) pair walks up to 64 triangles, running the hull's SAT (its faces, then its edges
+  against each triangle's edges) and clipping for each, and the kernel waits on its slowest threads. Splitting the
+  room into six meshes cut the geometry pairs from 4,096 to 937 without reducing collision time, and with boxes only
+  the gap is 2.42 against 1.95 ms. Candidates for that pass: a thread per (pair, triangle) or per triangle batch,
+  a cheaper early-out before the edge axes, and per-kernel timestamps inside the collision phase (the profile splits
+  by phase only) to confirm.
+
 ### 2026-12-04, STE-3343: WC-8 (heightfields: boxes and hulls)
 
 Source: branch `ste-3343-heightfield-poly` from `main` at `2e6641e`. Measured on the M4 Max only:

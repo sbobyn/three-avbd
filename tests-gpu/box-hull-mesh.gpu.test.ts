@@ -230,7 +230,7 @@ gpuTest('case 2: box- and hull-triangle contacts agree with an f64 oracle on 3,0
 
 // --- The query volume and the triangle cap (WC-5 finding 1) -----------------------------------------------------------
 
-gpuTest('query volume: a box\'s own box keeps long diagonal boxes on fine meshes under the 64-triangle cap where its axis-aligned box did not (capsules: CPU count only)', async (device) => {
+gpuTest('query volume: a box\'s own box keeps long diagonal boxes on fine meshes under the 64-triangle cap where its axis-aligned box did not (capsules too)', async (device) => {
   // Long thin boxes (2 m × 6 cm × 6 cm) and capsules (2 m), lying at 45° on floors of 0.2 m and 0.1 m cells
   const rows: string[] = [];
   const results: Record<string, { before: number; after: number; capBit: number }> = {};
@@ -273,15 +273,17 @@ gpuTest('query volume: a box\'s own box keeps long diagonal boxes on fine meshes
   console.log(`query volume: ${rows.join('; ')}; bodies over the cap (of 8) before/after the filter, and the GPU's cap bit: ${JSON.stringify(results)}`);
   // Bounds stated before measuring: on 0.2 m cells every diagonal body was over the cap by its axis-aligned box and
   // none is by its own box, and the GPU reports no truncation there.
-  // Changed after the first run (which passed for both, capsules included): the capsule walk's filter is not in this
-  // change. Merging main brought WC-8's pin of the WC-5 capsule module (tests/heightfield.test.ts, SHA-256 from
-  // a53f888), which the filter changes; the pin stands, so capsules keep the axis-aligned walk here and the GPU still
-  // truncates them (cap bit set) while the CPU count shows what the filter would do
+  // Changed after the first run (which passed for both, capsules included): the capsule walk's filter was not in WC-6.
+  // Merging main brought WC-8's pin of the WC-5 capsule module (tests/heightfield.test.ts, SHA-256 from a53f888),
+  // which the filter changes, so capsules kept the axis-aligned walk and this asserted their cap bit set.
+  // Changed 2026-12-04 (STE-3343), "capsule mesh query uses the capsule's own turned box, lead-authorised": the pin is
+  // re-recorded and the capsule walk filters by its own box, so the cap bit is clear for both. The old assertion,
+  // which pinned the defect: assert.equal(r.capBit, kind === 'box' ? 0 : 1, ...)
   for (const kind of ['box', 'capsule']) {
     const r = results[`${kind} 0.2`];
     assert.equal(r.before, 8, `${kind}: over the cap before`);
     assert.equal(r.after, 0, `${kind}: under the cap after`);
-    assert.equal(r.capBit, kind === 'box' ? 0 : 1, `${kind}: GPU truncation`);
+    assert.equal(r.capBit, 0, `${kind}: GPU truncation`);
   }
 });
 
