@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180" role="img" aria-label="A table laid with plates, cups and bowls, its cloth pulled off sideways from the near edge">
+<title>A table laid with plates, cups and bowls, its cloth pulled off sideways from the near edge</title>
+<rect width="320" height="180" fill="#e9e4da"/>
+<rect x="0" y="150" width="320" height="30" fill="#b9ada0"/>
+<g fill="#8a5a3b" stroke="#1f3d52" stroke-width="0.8"><rect x="96" y="104" width="6" height="52"/><rect x="262" y="104" width="6" height="52"/><rect x="118" y="100" width="5" height="44"/><rect x="242" y="100" width="5" height="44"/></g>
+<path d="M104,92 L280,92 L270,104 L90,104 Z" fill="#8a5a3b" stroke="#1f3d52" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M150,90 L280,90 L270,102 L142,102 C120,103 96,104 76,108 C58,112 40,118 22,122 L18,108 C38,104 58,99 80,96 C104,93 128,91 150,90 Z" fill="#f2efe6" stroke="#1f3d52" stroke-width="0.8" stroke-linejoin="round"/>
+<g fill="none" stroke="#1f3d52" stroke-width="0.5" stroke-linecap="round"><path d="M40,113 C60,108 80,104 104,101"/><path d="M60,104 C84,99 108,96 132,95"/></g>
+<circle cx="14" cy="115" r="5" fill="#3d6fc8" stroke="#1f3d52" stroke-width="0.8"/>
+<g stroke="#1f3d52" stroke-width="0.8" stroke-linejoin="round">
+<ellipse cx="172" cy="94" rx="15" ry="3.5" fill="#f4f1ea"/>
+<path d="M196,80 L206,80 L206,94 L196,94 Z" fill="#f4f1ea"/><ellipse cx="201" cy="80" rx="5" ry="1.5" fill="#f4f1ea"/>
+<path d="M220,86 L240,86 L235,95 L225,95 Z" fill="#f4f1ea"/><ellipse cx="230" cy="86" rx="10" ry="2" fill="#f4f1ea"/>
+<rect x="250" y="84" width="11" height="11" fill="#3d6fc8"/>
+<ellipse cx="128" cy="86" rx="14" ry="3.2" fill="#f4f1ea" transform="rotate(-8 128 86)"/>
+<path d="M146,78 L155,79 L153,92 L144,91 Z" fill="#f4f1ea"/>
+</g>
+<g fill="none" stroke="#1f3d52" stroke-width="0.6" stroke-linecap="round"><path d="M4,96 L28,96"/><path d="M8,102 L30,102"/></g>
+</svg>
