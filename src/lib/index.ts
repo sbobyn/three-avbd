@@ -6,6 +6,7 @@ export type { ReadResult, ContactStorageStats, StepOptions, WorldOptions, SdfBod
 export type { SleepParams } from '../avbd3d/ref/sleep.ts';
 export type { CompoundPart, BoxPart, SpherePart, CapsulePart, HullPart } from './compound.ts';
 export type { StaticMeshGeometry, StaticMeshArrays, StaticMeshBufferGeometry, StaticMeshOptions, StaticMeshInfo } from './static-mesh.ts';
+export type { HeightfieldOptions, HeightfieldInfo } from './heightfield.ts';
 export type { CookReport } from '../queries/mesh-cook.ts';
 export { BodyMesh, ParticleMesh, ClothMesh, hullGeometry } from './mesh.ts';
 export { Cloth } from './cloth.ts';

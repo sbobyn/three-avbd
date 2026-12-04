@@ -29,7 +29,9 @@ import { Solver } from '../avbd3d/ref/solver.ts';
 import { swingTwistFrame } from '../avbd3d/ref/swing-twist.ts';
 import { convexHull, geometryBody, hull, type HullShape, sphere } from '../avbd3d/shapes.ts';
 import { cookTriangleMesh, type CookReport } from '../queries/mesh-cook.ts';
-import { meshRecordVec4s, packMeshRecord } from '../avbd3d/gpu/geometry-buffer.ts';
+import { heightfieldRecordVec4s, meshRecordVec4s, packHeightfieldRecord, packMeshRecord } from '../avbd3d/gpu/geometry-buffer.ts';
+import { HEIGHTFIELD_U16_QUANTUM, prepareHeightfield } from '../queries/heightfield.ts';
+import { checkHeightfieldOptions, heightfieldInfo, type HeightfieldInfo, type HeightfieldOptions } from './heightfield.ts';
 import { checkStaticMeshOptions, staticMeshInput, staticMeshSize, type StaticMeshGeometry, type StaticMeshInfo, type StaticMeshOptions } from './static-mesh.ts';
 import { BodyIds, RetiredBodies, assertOwner, sameReadStep, orderedEvents } from './identity.ts';
 import { BEGIN, ContactWatch } from './contacts.ts';
@@ -554,9 +556,11 @@ export class Body {
   readonly world: World;
   /** The body's slot in the GPU buffer (for custom shaders): stable for its life. */
   readonly index: number;
-  readonly shape: 'box' | 'sphere' | 'hull' | 'capsule' | 'mesh';
+  readonly shape: 'box' | 'sphere' | 'hull' | 'capsule' | 'mesh' | 'heightfield';
   /** A static mesh's cook report and record (World.addStaticMesh), else null. */
   mesh: StaticMeshInfo | null = null;
+  /** A heightfield's grid and record (World.addHeightfield), else null. */
+  heightfield: HeightfieldInfo | null = null;
   /** A hull body's shape (its vertices and faces in the body's own frame). */
   readonly hull: HullShape | null;
   /** Full widths (a sphere's: its diameter on every axis; a hull's: its bounds on its principal axes; a capsule's: its bounding box, [2r, 2(h + r), 2r]). */
@@ -591,7 +595,7 @@ export class Body {
   owner: Reservation | null = null;
 
   /** @internal Made by World.addBox / addSphere. */
-  constructor(world: World, index: number, shape: 'box' | 'sphere' | 'hull' | 'capsule' | 'mesh', size: Vec3, options: BodyOptions, hullShape: HullShape | null = null) {
+  constructor(world: World, index: number, shape: 'box' | 'sphere' | 'hull' | 'capsule' | 'mesh' | 'heightfield', size: Vec3, options: BodyOptions, hullShape: HullShape | null = null) {
     if (options.massProperties) {
       const { mass, moments } = options.massProperties;
       if (!Array.isArray(moments) || moments.length !== 3 || ![mass, ...moments].every(v => Math.fround(v) > 0 && Number.isFinite(Math.fround(v)))) throw new Error('Mass and principal moments must be finite and positive');
@@ -656,6 +660,7 @@ export class Body {
     checkSensor(sensor, 'Body.setSensor');
     if (sensor === this.senses) return;
     if (this.shape === 'mesh') throw new Error('Body.setSensor: static meshes are never sensors');
+    if (this.shape === 'heightfield') throw new Error('Body.setSensor: heightfields are never sensors');
     if (this.alive) this.world.prepareSensor(sensor, this.shape === 'hull');
     this.senses = sensor;
     this.world.reaux(this);
@@ -768,6 +773,7 @@ export class Body {
     this.world.assertLive('Body.moveTo');
     if (!this.isAlive) return;
     if (this.shape === 'mesh') throw new Error('Body.moveTo: static meshes do not move yet (kinematic meshes come with WC-6, docs/WORLD_COLLIDERS_DESIGN.md decision 7)');
+    if (this.shape === 'heightfield') throw new Error('Body.moveTo: heightfields do not move (docs/WORLD_COLLIDERS_DESIGN.md §2)');
     if (!this.isFixed) return this.set({ position, rotation });
     if (!this.enabled) throw new BodyDisabledError();
     const patch = copyBodyPatch({ position, rotation });
@@ -783,6 +789,7 @@ export class Body {
     this.world.assertLive('Body.setFixed');
     if (fixed === this.isFixed) return;
     if (this.shape === 'mesh') throw new Error('Body.setFixed: static meshes are fixed (dynamic meshes are not supported)');
+    if (this.shape === 'heightfield') throw new Error('Body.setFixed: heightfields are fixed (dynamic heightfields are not supported)');
     if (!this.alive) return;
     this.world.validateWorldAnchorBody(this, {}, fixed);
     this.isFixed = fixed;
@@ -867,6 +874,8 @@ const stiffnessValue = (stiffness: number | 'hard'): number => (stiffness === 'h
 
 /** Dynamic shapes static meshes do not collide yet (boxes and hulls: WC-6). */
 const passesThroughMeshes = (shape: Body['shape']): boolean => shape === 'box' || shape === 'hull';
+/** Dynamic shapes heightfields do not collide yet (WC-8 is spheres and particles). */
+const passesThroughHeightfields = (shape: Body['shape']): boolean => shape === 'box' || shape === 'hull' || shape === 'capsule';
 
 const distanceBetween = (a: Vec3, b: Vec3): number => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 
@@ -1256,8 +1265,8 @@ export class World {
   private raycaster: Raycaster | null = null;
   /** The capsule variant of the raycaster, made on the first raycast after a capsule (STE-3340). */
   private capsuleRaycaster: Raycaster | null = null;
-  /** The geometry variants of the raycaster (without and with capsules), made on the first raycast after a static mesh (STE-3343 WC-4). */
-  private readonly geometryRaycasters: (Raycaster | null)[] = [null, null];
+  /** The geometry variants of the raycaster (without and with capsules, then the same with heightfields), made on the first raycast after a static mesh or heightfield (STE-3343 WC-4, WC-8). */
+  private readonly geometryRaycasters: (Raycaster | null)[] = [null, null, null, null];
   /** The last readback of each body's record, and the write count it was issued at (-1: never read). */
   private readonly snapshot: Float32Array;
   private readonly readAt: Float64Array;
@@ -1560,6 +1569,7 @@ export class World {
     if (this.maxParticles > 0 || this.maxTargets > 0) throw new Error('SDF collisions are not available in a World with particles (maxParticles) or kinematic targets (maxTargets): particles collide through the built-in narrowphase only');
     if (this.liveCapsules()) throw new Error('SDF collisions do not collide capsules: remove them first (capsules collide through the built-in narrowphase only)');
     if (this.slots.some((b) => b?.alive && b.shape === 'mesh')) throw new Error('SDF collisions do not collide static meshes: remove them first (meshes collide through the built-in geometry path only)');
+    if (this.slots.some((b) => b?.alive && b.shape === 'heightfield')) throw new Error('SDF collisions do not collide heightfields: remove them first (heightfields collide through the built-in geometry path only)');
     this.solver.assertBackendSwitchAllowed();
     await this.installSdfCollisions(bindings,params,broadphase);
   }
@@ -1774,6 +1784,7 @@ export class World {
     } finally {
       if (!body) this.solver.freeGeometry(offset);
     }
+    this.hadStaticMesh ||= body !== null;
     if (body && this.slots.some((b) => b?.alive && !b.fixed && passesThroughMeshes(b.shape))) this.warnMeshShapes();
     return body;
   }
@@ -1781,6 +1792,65 @@ export class World {
   /** Once: dynamic boxes and hulls pass through static meshes until their narrowphase lands (WC-6). */
   private warnMeshShapes(): void {
     this.warnOnce('mesh-shapes', 'addStaticMesh: only spheres, capsules and particles collide with static meshes so far; dynamic boxes and hulls pass through them (docs/WORLD_COLLIDERS_DESIGN.md WC-6)');
+  }
+
+  /** A static mesh was added (the mesh warning stands for it; heightfields warn on their own). */
+  private hadStaticMesh = false;
+
+  /**
+   * Add a heightfield (docs/WORLD_COLLIDERS_DESIGN.md §2, §7.2, STE-3343 WC-8): `rows` × `columns` heights over
+   * `size` metres (row i along z, column j along x, centred on the heightfield's own origin, up +y), cells split
+   * on the diagonal from sample (i, j) to (i + 1, j + 1), optional hole cells, stored once in the geometry
+   * buffer as u16 quanta (or f32) with a hole bitset; no cook. A fixed body at its box's centre (the
+   * heightfield's own frame is placed by `position` and `rotation`). Spheres and particles collide with its
+   * triangles from above (one-sided, as a mesh's front), other shapes do not collide with it yet, raycasts hit
+   * it (both sides) and query snapshots answer for it. Null when the world is full. Throws, changing nothing, on
+   * a bad grid (rows or columns outside 2..1025, a heights length other than rows × columns, a non-finite height,
+   * a holes length other than the cells, every cell a hole) and with SDF collisions, a collision backend,
+   * custom shaders, fixed storage, sensors or sensor and mass options. Without `precision`, a height range whose
+   * u16 quanta would be coarser than 1 mm is stored as f32, with a warning. The first heightfield compiles the
+   * heightfield variants; a World that never adds one compiles nothing new.
+   */
+  addHeightfield(options: HeightfieldOptions): Body | null {
+    const what = 'addHeightfield';
+    this.assertLive(what);
+    this.assertMutableTopology();
+    checkHeightfieldOptions(options as HeightfieldOptions & Record<string, unknown>, what);
+    if (this.sdfState !== 'off') throw new Error(`${what}: SDF collisions do not collide heightfields; disable them first`);
+    if (this.solver.activeCollisionBackend) throw new Error(`${what}: heightfields collide only through the built-in geometry path, not a collision backend`);
+    if (this.solver.customShaders) throw new Error(`${what}: heightfields need the built-in shaders (this World was made with custom shaders)`);
+    if (this.fixed) throw new Error(`${what}: heightfields need adaptive storage (fixed storage does not plan their contacts yet)`);
+    if (this.solver.nativeSensorsActive) throw new Error(`${what}: heightfields are not supported in a World with sensors`);
+    const pose = copyBodyPatch({ position: options.position, rotation: options.rotation });
+    const hf = prepareHeightfield({ heights: options.heights, rows: options.rows, columns: options.columns, size: options.size, holes: options.holes, precision: options.precision }, what);
+    const vec4s = heightfieldRecordVec4s(hf.rows, hf.columns, hf.precision === 'f32', hf.holes !== null);
+    const q = pose.rotation ?? [0, 0, 0, 1];
+    const p = pose.position ?? [0, 0, 0];
+    const c = rotate(q, hf.center);
+    const position: Vec3 = [p[0] + c[0], p[1] + c[1], p[2] + c[2]];
+    const offset = this.solver.allocateGeometry(vec4s);
+    let body: Body | null = null;
+    try {
+      this.solver.prepareHeightfields();
+      this.solver.writeGeometry(offset, packHeightfieldRecord(hf));
+      body = this.add('heightfield', staticMeshSize(hf.boxMin, hf.boxMax), {
+        position, rotation: q as Quat, fixed: true,
+        ...(options.friction !== undefined ? { friction: options.friction } : {}),
+        ...(options.group !== undefined ? { group: options.group } : {}),
+        ...(options.collidesWith !== undefined ? { collidesWith: options.collidesWith } : {}),
+        ...(options.reportContacts !== undefined ? { reportContacts: options.reportContacts } : {}),
+      }, null, null, heightfieldInfo(hf, offset, vec4s));
+    } finally {
+      if (!body) this.solver.freeGeometry(offset);
+    }
+    if (body && hf.promoted) this.warnOnce('heightfield-precision', `${what}: a height range of ${(65535 * HEIGHTFIELD_U16_QUANTUM).toFixed(3)} m or more quantises coarser than 1 mm in u16; stored as f32 (pass precision: 'u16' to keep the quanta)`);
+    if (body && this.slots.some((b) => b?.alive && !b.fixed && passesThroughHeightfields(b.shape))) this.warnHeightfieldShapes();
+    return body;
+  }
+
+  /** Once: dynamic boxes, hulls and capsules pass through heightfields until their narrowphase lands (WC-5, WC-6, WC-8). */
+  private warnHeightfieldShapes(): void {
+    this.warnOnce('heightfield-shapes', 'addHeightfield: only spheres and particles collide with heightfields so far; dynamic boxes, hulls and capsules pass through them (docs/WORLD_COLLIDERS_DESIGN.md WC-8)');
   }
 
   /**
@@ -1881,12 +1951,12 @@ export class World {
     } else if (active && hull && !this.solver.hulls) throw new Error('Native sensors cannot mix with fallback hulls');
   }
 
-  private add(shape: 'box' | 'sphere' | 'hull' | 'capsule' | 'mesh', size: Vec3, options: BodyOptions, hullShape: HullShape | null = null, mesh: StaticMeshInfo | null = null): Body | null {
+  private add(shape: 'box' | 'sphere' | 'hull' | 'capsule' | 'mesh' | 'heightfield', size: Vec3, options: BodyOptions, hullShape: HullShape | null = null, mesh: StaticMeshInfo | null = null, heightfield: HeightfieldInfo | null = null): Body | null {
     this.assertMutableTopology();
     if (options.enabled !== undefined) checkEnabled(options.enabled);
     if (options.enabled === false) this.assertLifecycle();
     // Everything checked (and copied) before a slot, an ID or a hull pin is taken
-    const what = shape === 'box' ? 'addBox' : shape === 'sphere' ? 'addSphere' : shape === 'hull' ? 'addHull' : shape === 'mesh' ? 'addStaticMesh' : 'addCapsule';
+    const what = shape === 'box' ? 'addBox' : shape === 'sphere' ? 'addSphere' : shape === 'hull' ? 'addHull' : shape === 'mesh' ? 'addStaticMesh' : shape === 'heightfield' ? 'addHeightfield' : 'addCapsule';
     size = checkBodySize(size, what);
     checkBodyMaterial(options, what);
     if (options.gravityScale !== undefined) this.checkGravityScale(options.gravityScale, what);
@@ -1915,6 +1985,7 @@ export class World {
     try {
       body = new Body(this, index, shape, size, options, hullShape);
       body.mesh = mesh;
+      body.heightfield = heightfield;
     } catch (error) {
       if (pin) this.solver.unpinHull(pin);
       throw error;
@@ -1922,7 +1993,10 @@ export class World {
     if (pin) this.hullPins.set(body, pin);
     if (this.free.length) this.free.pop();
     this.occupy(body);
-    if (passesThroughMeshes(shape) && !body.fixed && this.solver.hasGeometry) this.warnMeshShapes();
+    if (!body.fixed && this.solver.hasGeometry) {
+      if (passesThroughMeshes(shape) && (this.hadStaticMesh || !this.solver.hasHeightfields)) this.warnMeshShapes();
+      if (passesThroughHeightfields(shape) && this.solver.hasHeightfields) this.warnHeightfieldShapes();
+    }
     return body;
   }
 
@@ -2194,6 +2268,7 @@ export class World {
     this.reauxes.add(body.index);
     // A static mesh's record: its block is free for the next one (the parking write below lands first)
     if (body.mesh) this.solver.freeGeometry(body.mesh.offset);
+    if (body.heightfield) this.solver.freeGeometry(body.heightfield.offset);
     const pin = this.hullPins.get(body);
     // Its record keeps the solver's reference until the parking write below is flushed
     if (pin) { this.hullPins.delete(body); this.solver.unpinHull(pin); }
@@ -3739,6 +3814,7 @@ export class World {
       : body.shape === 'sphere' ? sphere(this.scratch, body.size[0] / 2, density, body.friction, position, velocity)
       : body.shape === 'capsule' ? new Capsule(this.scratch, body.size[0] / 2, Math.max(body.size[1] / 2 - body.size[0] / 2, 0), density, body.friction, position, rotation, velocity)
       : body.mesh ? geometryBody(new Rigid(this.scratch, body.size, 0, body.friction, position), body.mesh.offset)
+      : body.heightfield ? geometryBody(new Rigid(this.scratch, body.size, 0, body.friction, position), body.heightfield.offset)
       : body.solverHull ? hull(this.scratch, body.solverHull, density, body.friction, position, rotation, velocity)
       : new Rigid(this.scratch, body.size, density, body.friction, position, velocity);
     if (!parked && !fixed && body.massProperties) {
@@ -3780,7 +3856,8 @@ export class World {
     let caster: Raycaster | null = null;
     if (!this.sdfBridge) {
       const capsules = this.solver.hasCapsules;
-      caster = this.solver.hasGeometry ? (this.geometryRaycasters[+capsules] ??= new Raycaster(this.device, makeRaycastWGSL(capsules, true)))
+      const heightfields = this.solver.hasHeightfields;
+      caster = this.solver.hasGeometry ? (this.geometryRaycasters[+capsules + 2 * +heightfields] ??= new Raycaster(this.device, makeRaycastWGSL(capsules, true, heightfields)))
         : capsules ? (this.capsuleRaycaster ??= new Raycaster(this.device, makeRaycastWGSL(true))) : (this.raycaster ??= new Raycaster(this.device));
     }
     const raw = await (this.sdfBridge ? this.sdfBridge.raycasts(rays, ignored, options.collidesWith ?? 0xffffffff) : caster!.cast(
