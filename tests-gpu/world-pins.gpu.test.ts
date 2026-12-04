@@ -3,7 +3,8 @@
 // so it lies on the target's pose applied to its point at the end of every step (no lag, where a
 // hard attachment trails by about a centimetre); a sheet hangs from a row of pins and follows it;
 // a teleport moves the pins with no velocity and the sheet with no spike; removing the pin gives
-// the particle its mass back and it falls freely; and a reused slot is never driven.
+// the particle its mass back and it falls freely; a reused slot is never driven; and pins on a
+// target group's members (D2-1) follow its poses.
 
 import assert from 'node:assert/strict';
 import { type ParticleSet, type Target, type Vec3, World } from '../src/lib/index.ts';
@@ -222,5 +223,26 @@ gpuTest('world pins: a reused particle slot carries no stale pin, whatever its o
   await world.read();
   const expected = [0 + again.local[0], 9 + again.local[1], again.local[2]];
   assert.ok(dist(particle(c, 1), expected) < 1e-6, 'the new pin holds');
+  world.destroy();
+});
+
+gpuTest('world pins: pins on the members of a target group (D2-1) follow the group\'s poses', async (device) => {
+  const world = await World.create({ device, maxBodies: 1, maxParticles: 4, maxTargets: 2, dt: 1 / 120 });
+  const group = world.addTargets(2, [0, 3, 0, 0, 0, 0, 1, 1, 3, 0, 0, 0, 0, 1])!;
+  const ps = world.addParticles({ positions: [0, 3, 0, 0, 2.5, 0, 1, 2.5, 0, 1, 2, 0], radius: 0.05 })!;
+  world.addDistanceConstraints(ps, [[0, 1], [2, 3]], { stiffness: 'hard' });
+  world.attach(ps, 0, group.target(0), { stiffness: 'pin' });
+  world.attach(ps, 2, group.target(1), { stiffness: 'pin' });
+  let error = 0;
+  for (let frame = 1; frame <= 60; frame++) {
+    const y = 3 + 0.5 * Math.sin((2 * Math.PI * frame) / 60);
+    group.setPoses([0, y, 0, 0, 0, 0, 1, 1, 3, frame / 60, 0, 0, 0, 1]);
+    world.update(1 / 60);
+    await world.read();
+    error = Math.max(error, dist(particle(ps, 0), [0, y, 0]), dist(particle(ps, 2), [1, 2.5, frame / 60]));
+  }
+  console.log(`World pins on target-group members: within ${error.toExponential(3)} m of their poses each frame`);
+  assert.ok(error < 1e-6, `pins on the group's poses (${error})`);
+  assert.ok(particle(ps, 1)[1] < particle(ps, 0)[1], 'the particle below hangs from its pin');
   world.destroy();
 });
