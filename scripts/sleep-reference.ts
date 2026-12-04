@@ -8,7 +8,7 @@
 //   3. false-sleep probes: a pendulum by amplitude, a ball from rest on slopes, leaning towers;
 //   4. the same pile woken by a falling box: the one-step wake latency, step by step.
 // Usage: node --experimental-transform-types --no-warnings scripts/sleep-reference.ts [--large]
-//   (--large adds a 1,000-box pile, about a minute)
+//   (--large adds a 1,000-box pile: 3,600 steps at about 75 ms each on the M4 Max)
 import { Rigid } from '../src/avbd3d/ref/body.ts';
 import { Capsule } from '../src/avbd3d/ref/capsule.ts';
 import { Joint } from '../src/avbd3d/ref/forces.ts';
