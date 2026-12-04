@@ -941,3 +941,96 @@ Source: `main` at `543b069` plus WC-1. Code: [`src/queries/mesh-cook.ts`](../src
   cook's own transients are the half-edge and centroid arrays, about 150 B a triangle, an estimate from the array list, not measured). The 2²¹-triangle
   boundary is tested and takes about 2 s under load. Not measured: a browser worker, an M1, or the f64-bounds
   variant for §6's CPU queries.
+
+### WC-9, compound mass composition and child records — 2026-12-03, STE-3341
+
+Source: `main` at `543b069` plus branch `ste-3341-compound-mass`. CPU only, no GPU, WGSL, solver or
+`ref/` change; M4 Max, Node 25. API summary: [API.md "Compounds, CPU side"](API.md#compounds-cpu-side-wc-9-2026-12-03-ste-3341).
+
+**Landed.** [`src/lib/compound.ts`](../src/lib/compound.ts): `composeCompound` (validation, mass, centre of
+mass, inertia tensor, principal frame, children re-expressed in it, bounds), `principalFrame`, `placeCompound`,
+`packCompoundRecord` / `unpackCompoundRecord` (the §3 child records as a `Uint32Array`, no geometry-buffer host
+code touched); `World.addCompound` and the types `CompoundOptions`, `CompoundPart` (and `BoxPart`, `SpherePart`,
+`CapsulePart`, `HullPart`) on the main entry; [`tests/compound-mass.test.ts`](../tests/compound-mass.test.ts).
+`addCompound` validates everything, runs the World's refusals, composes the mass properties, then throws
+`addCompound: compound bodies are not yet supported (… WC-10 …)`. `capabilities.compounds` stays the literal `false`.
+
+**What a compound needs from the solver (nothing changes there).** The solver applies principal moments about the
+**world** axes (Linear STE-3696; API.md "Capsules"). A compound's principal frame is generally rotated against the
+frame its parts were authored in, so the body's rotation **must be the principal frame** (`placeCompound`: the
+centre of mass, the placement turned by `ComposedCompound.rotation`), `moments[k]` is the moment about principal
+axis k, and every child is stored relative to that body frame (`ComposedChild.position/rotation`; what
+`packCompoundRecord` writes). A body made at the authored frame with the composed moments would silently get the
+wrong inertia. This is exactly how `addHull` already works; WC-10 must do the same and must not skip `placeCompound`.
+
+**Decisions where the design was silent or differed from the code on main** (smallest consistent choice):
+
+1. **Overlaps count twice.** Masses and tensors add; the compound weighs the sum of its parts, not the union.
+   Tested (two identical boxes weigh twice one; partly overlapping unit boxes weigh 2).
+2. **Field names follow the existing API, not §7.3's sketch:** capsule `halfLength` (as `addCapsule`; the sketch
+   said `halfHeight`), hull `points` or a prebuilt `hull` (as `addHull`; the sketch said `vertices`), with
+   `position`/`rotation` placing the points' frame as `addHull` does.
+3. **Per-part `density` and `friction`** (default: the compound's; density default 1, friction 0.5 as `DEFAULTS`).
+   Densities must be positive, a fixed compound's too (the sketch had `fixed?`; a centre of mass needs weights);
+   this is stricter than `addBox`, which allows density 0.
+4. **Tighter bounds than §3.** `size` is exact (support points of each child, inflated by radii), not the
+   per-axis twice-largest-|extent| of child boxes; `radius` is the farthest point of any child, not child distance
+   plus child radius. Both are still conservative for the broadphase's box test.
+5. **Header layout** (§3 left it open): word 0 kind (`COMPOUND_KIND = 3`), 1 child count, 2 flags (0), 3 reserved.
+   Child: vec4 position + shape code (an f32, as `angVel.w`: `SHAPE_BOX`, `SHAPE_SPHERE`, `SHAPE_CAPSULE`,
+   `SHAPE_HULL + offset`); vec4 rotation; vec4 size + friction. A sphere child's size is its diameter on each
+   axis and a capsule's its box `[2r, 2(h + r), 2r]`, as the body record. Hull offsets must be integers below
+   `2^24 − 16 − SHAPE_HULL` (`COMPOUND_HULL_OFFSET_LIMIT`). Per-child group and mask are not packed (decision 8:
+   later; 48 B a child).
+6. **`massProperties` override** replaces mass and moments only and is validated like `addBox`'s; the principal
+   axes remain the composed ones (the override is "about the composed principal axes").
+7. **Principal frame canonicalisation** (not in the design): products of inertia under 1e-12 of the largest
+   diagonal are zeroed before diagonalising, so round-off in a symmetric compound does not turn a repeated moment
+   into a 45° frame; each axis is signed to a positive dominant component, the third axis is the cross product,
+   `w ≥ 0`. The existing `eigenSymmetric` and `principalInertia` are reused unchanged.
+8. **Refusals in `addCompound`** (checked before the not-yet error, so they remain true after WC-10): sensor
+   compounds (§4.4), SDF collisions, collision backends and custom shaders (as `addCapsule`), and capsule parts with
+   hull parts where hulls are native. I read the last as: a compound with both a capsule and a hull part, a capsule
+   part while a hull body is live or reserved, a hull part while a capsule body is live; on an eight-buffer device
+   hulls are boxes and all are allowed. The not-yet check does **not** consult the World's capacity (`maxBodies`).
+9. **Not done here:** nested compounds are refused (as designed); the hull parts' records are not allocated (the
+   geometry buffer is WC-1): `packCompoundRecord` takes the hull header offsets from the caller.
+
+**Measured** (bounds were stated in the test file's header before the first run; all within):
+
+| Check | Bound | Measured |
+|---|---|---|
+| Single rotated box = the box's own mass, centre, tensor | 1e-12 relative | tensor 0 (same arithmetic path), principal moments 4.2e-16 |
+| L (two boxes) mass, centre, Izz, Ixy by hand | 1e-12 | within 1e-12 (Izz 0 relative) |
+| Dumbbell (two spheres, a capsule) Ixx, Iyy by hand | 1e-12 | within 1e-12 |
+| Voxel integration (midpoint, 100 cells per axis over each part's box), named cases and 50 random compounds together: mass | 1% | worst 8.7e-4 |
+| … centre of mass, as a share of the bounding diagonal | 1% | worst 9.4e-5 |
+| … tensor entries, as a share of the largest diagonal | 2% | worst 1.7e-3 |
+| Principal frame: recomposed `R diag(m) Rᵀ` against the tensor, 50 compounds and 300 random tensors with repeated moments and 4e-16 noise | 1e-12 | 1.5e-15 |
+| `|det R − 1|`, `|q| − 1` | 1e-12 | 8.9e-16 |
+| Same input, two runs | identical bits | identical (JSON of the whole result) |
+| Parts in reverse order | frame and moments within 1e-12 | within 1e-12 |
+| Symmetric table, cube: frame | identity exactly | `[0, 0, 0, 1]` |
+
+Disclosure: the first version of the voxel integrator used one shared cell (diagonal / 80) and failed on a thin
+capsule (mass 1.6% off) and a sliver hull (tensor 9% off): the integrator, not the composition, was under-resolved
+(each part's own box at 100 cells per axis gives the figures above). The bounds were not changed. The "exact"
+rows compare the formulas with themselves in part (same parallel-axis arithmetic written twice); the voxel rows
+are the independent check. Compose time: about 7 µs for a two-part compound (1,000 in 7 ms, M4 Max, one run).
+
+**Existing assertions edited:** none. `capabilities.compounds` is still `false`, so `tests/capabilities.test.ts` is
+unchanged; the main entry gained type exports only.
+
+**What WC-10 needs from this.** (a) Pin each hull part's `HullShape` in the geometry buffer first (WC-1's allocator),
+then `packCompoundRecord(composed, (child) => offsetOf(child.hull))`, and write the record at the compound's own
+header offset. (b) Create the body at `placeCompound(composed, position, rotation)` with `size = composed.size`,
+`moment.w = composed.radius`, mass and moments from `composed` (or `massProperties`), shape code
+`SHAPE_GEOMETRY − offset`. (c) `subshape` in events and queries is `ComposedChild.index`, the order the parts were
+given. (d) Per-child friction is in the record (`friction_pair = sqrt(μ_a μ_b)` per child pair is WC-10's rule to
+state). (e) Remove the not-yet throw and turn `capabilities.compounds` into a `boolean`, with the migration line the
+design calls for; `tests/capabilities.test.ts`'s `compounds === false` assertions then change on purpose.
+(f) Key repacking and the narrowphase are untouched by this step.
+
+**Unverified.** Nothing here runs on a GPU or on the M1 or GTX 1080. The fake-device test shows the refusal changes
+no recorded buffer, write, module or dispatch; it does not show the pinned fingerprints of other tests (those are
+the unedited existing tests in `pnpm check`).

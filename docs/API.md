@@ -38,6 +38,8 @@ flowchart TD
   Solver --> AnchorPrep[Optional world-anchor preparation after joint warm start]
   Commands --> HingeVariant[Hinge solve variant, compiled at the first hinge]
   HingeVariant --> Solve
+  Commands --> SwingTwistVariant[Swing-twist solve variant, compiled at the first limited ball joint]
+  SwingTwistVariant --> Solve
   AnchorPrep --> Solve
   Solver --> Collision[Built-in broadphase and narrowphase]
   Mesh[Input triangle mesh or analytic shape] --> Bake[CPU SDF bake / optional worker]
@@ -73,6 +75,9 @@ flowchart TD
   for body creation and step parameters (2026-11-09). [`body-commands.ts`](../src/lib/body-commands.ts),
   [`identity.ts`](../src/lib/identity.ts) and [lifecycle contracts](BODY_LIFECYCLE.md)
   define masked writes, slot reuse and lifetime identity.
+  [`compound.ts`](../src/lib/compound.ts) (2026-12-03, STE-3341, WC-9) is the pure CPU side of compound
+  bodies: part validation, composed mass properties and principal frame, and the packed child records.
+  `World.addCompound` calls it and then refuses ([Compounds](#compounds-cpu-side-wc-9-2026-12-03-ste-3341)).
 - **Compute:** [`GpuSolver3D.step`](../src/avbd3d/gpu/solver.ts) encodes collision,
   adjacency/coloring and iterative solve passes; [`layout.ts`](../src/avbd3d/gpu/layout.ts)
   is the buffer/parameter ABI. Since 2026-12-03 (STE-3648, PR 1 of the
@@ -158,7 +163,13 @@ flowchart TD
   writes as one range (one `writeTargets` call, one upload per step in which the group was set;
   packing of 7-number poses and column-major matrices in [`target-poses.ts`](../src/lib/target-poses.ts)),
   and `TargetStage3D.write` packs poses into its host copy with no allocation per pose; no WGSL
-  changed. Since D2-2 (2026-12-03, STE-3655, SKELETON_COUPLING_DESIGN §5.1) the target pass has a
+  changed. Since STE-3690 (2026-12-03, source on branch `ste-3690-host-cost`) a group's per-frame
+  writes (a set, and the hold in the step after one) are staged (`GpuSolver3D.stageTargets`,
+  internal) and `writeTargetPoses` ends with `uploadStagedTargets`: one `writeBuffer` per run of
+  adjacent staged records, so a crowd of skeletons in consecutive groups is one upload a step, not
+  one per group. A group's placement and single targets' writes still upload at once; `step()`
+  uploads anything still staged before it encodes. The records and GPU state are bit-identical
+  (`tests-gpu/target-uploads.gpu.test.ts`); a World with no group or one group writes what it did. Since D2-2 (2026-12-03, STE-3655, SKELETON_COUPLING_DESIGN §5.1) the target pass has a
   third link kind, `LINK_PARTICLE` (a pin): `applyTargets` gives a linked particle of mass 0 the
   velocity that lands it on the target's pose applied to its point at the end of the step (a
   teleport sets it there at rest), and `warmStartBodies` moves it as a kinematic body; only the
@@ -218,7 +229,17 @@ flowchart TD
   hinges. Since STE-3697 (2026-12-03) an opt-in `joints` tuning compiles every
   solve module the solver makes (the hinge variant and the native-sensor ones too) through
   [`wgsl-joint-tuning.ts`](../src/avbd3d/gpu/wgsl-joint-tuning.ts), a text rewrite of named joint
-  lines; without it the modules are byte-identical ([Joint tuning](#joint-tuning-opt-in--2026-12-03-ste-3697)). The 2D GPU solver (`GpuSolver2D`, not exported from the package) took the first
+  lines; without it the modules are byte-identical ([Joint tuning](#joint-tuning-opt-in--2026-12-03-ste-3697)).
+  Also since STE-3697 (2026-12-03) a ball joint with swing-twist limits is a `T_SWING_TWIST`
+  record in the same table, solved by a second variant built the same way
+  (`solveWGSLFor(distance, hinge, sensorProof, true)`; the angle helpers the hinge text shares are
+  inserted once when either is on): a reference holding a [`SwingTwist`](../src/avbd3d/ref/swing-twist.ts)
+  compiles it at construction, otherwise the first `appendSwingTwists` recompiles every pipeline
+  `appendHinges` does (through the joint tuning, when set), and a solver with both compiles one
+  module holding both. A World that never adds a limited ball joint compiles byte-identical modules
+  to `main` at `349c626` and makes, writes and dispatches what it did (`tests/world-swing-twist.test.ts`,
+  the fake-device fingerprints of `tests/world-particles.test.ts` unedited). A custom solve module
+  refuses them. The 2D GPU solver (`GpuSolver2D`, not exported from the package) took the first
   parts of the same shape in PR 7 (2026-12-03, see the structure map below): its buffers are rows of
   [`avbd2d/gpu/buffer-descriptor.ts`](../src/avbd2d/gpu/buffer-descriptor.ts), made and grown by a
   [`SolverStorage2D`](../src/avbd2d/gpu/solver-storage.ts), and it encodes adjacency and colouring
@@ -825,6 +846,7 @@ device, settings and provenance must accompany performance claims.
 | `src/lib/target-poses.ts` | Target groups' bulk poses (D2-1, STE-3655, 2026-12-03): validation and packing of 7-number poses and column-major 4x4 matrices into a group's preallocated `Float64Array`, with no allocation per target (since D2-6, 2026-12-03: lengths by `Math.sqrt` of the sum of squares, `Math.hypot` only on over- or underflow, as `Math.hypot` boxed its arguments, ~300 B a matrix) |
 | `src/lib/skeleton-binding.ts` | Skeleton binding (D2-6, STE-3655, 2026-12-03): `SkeletonBinding` (`World.bindSkeleton`), bound bones to a target group, capsule/sphere/box proxies driven by their bones, pins and attachments of particles to bones or to a SkinnedMesh's skin weights remapped to the bound targets; public World API only |
 | `src/avbd3d/ref/hinge.ts`, the hinge text of `src/avbd3d/gpu/wgsl-solve.ts` | Hinges (STE-3336/3337/3338, 2026-12-03): the reference `Hinge` (opt-in: the oracle's forces are untouched) and the GPU variant it validates; `examples/hinges-scene.ts` (20-link chain, 200 ragdolls on stairs) through `World` |
+| `src/avbd3d/ref/swing-twist.ts`, the swing-twist text of `src/avbd3d/gpu/wgsl-solve.ts` | Swing-twist limits on ball joints (STE-3697, 2026-12-03): the reference `SwingTwist` (opt-in: the oracle's forces are untouched) and the GPU variant it validates (`tests-gpu/swing-twist.gpu.test.ts`); `examples/capsule-ragdolls-scene.ts` (200 capsule ragdolls on the hinge scenes' stairs) through `World` |
 | `src/avbd3d/gpu/collision-stage.ts` | The 3D collision stage's host (broadphase, contacts, args, refs and sensor layouts, pipelines and groups, collision encode over a `CollisionStorage`, the backend's context built there; 2026-12-03) |
 | `src/core/` | Dimension-neutral GPU helpers shared by the 2D and 3D pipelines: shared layout constants and WGSL, prefix scan, topology kernels (2026-12-02); `topology-stage.ts`, the topology stage's host (layout, pipelines, bind groups, adjacency and colouring encode over a `TopologyStorage`; used by the 3D and 2D solvers, 2D since PR 7 part 1, 2026-12-03); `buffer-spec.ts`, the buffer descriptor's row type, record helpers and label, usage and scan-size functions that both dimensions' descriptor tables use (2026-12-03) |
 | `src/scene/` | Scene spec: plain versioned scene data, hash and JSON (`spec.ts`, no solver imports), and the reference snapshots and loaders (`reference3d.ts`, `reference2d.ts`). Not a package entry point (2026-12-02; see [SCENE_SPEC](SCENE_SPEC.md)). Version 2 adds optional 3D `particles`, `elements` (`distance`, `attachment`), `materials` and `targets`, built by the 3D reference loader only; the Rapier backend refuses them, and the GPU backend refuses `materials` and `targets` since D1-4 and only `materials` since D1-6 (2026-12-03, STE-3654); version 3 (D2-7, 2026-12-03, STE-3655) adds capsule bodies, hinges, `particleSets`, target `track`s, `targetGroups`, `drives`, `'pin'` and skinned attachments and `particleContactDistance`; `world3d.ts` (`createSceneWorld`, `loadSceneIntoWorld`) builds a spec into a `World` through the public API, and `reference3d.ts` builds capsules and hinges and refuses the rest, naming the entry |
@@ -958,6 +980,28 @@ preparation API also include the reference utilities they depend on.
   `{ a, b, rA, rB, axis, rest, fracture?, linear?, lower?, upper?, motor? }`) and
   `setHingeMotor(slot, speed, maxTorque)` write them. Version 2 already allowed joint types a
   version 1 reader does not know, so `BUFFER_DESCRIPTOR_VERSION` stays 2.
+  **Swing-twist limits (2026-12-03, STE-3697; additive, version stays 2):** a joint slot may hold
+  type `T_SWING_TWIST` (5), a ball joint whose turn is limited, read as `SWING_TWIST_RECORD`. Its
+  ball-socket lanes are a ball joint's (`J_PEN_LIN`, `J_LAM_LIN`, `J_C0_LIN` xyz, `J_RA` and `J_RB`
+  xyz, the fracture threshold at `J_LAM_LIN + 3`, the torque arm at `J_LAM_ANG + 3`); the limits
+  take the lanes a ball joint never uses:
+
+  | Lane | Constant | Holds |
+  |---|---|---|
+  | `J_PEN_ANG` x, y | `J_ST_SWING_PENALTY`, `J_ST_TWIST_PENALTY` | the swing and twist rows' penalties (z 0; w BIG, 0 once broken) |
+  | `J_LAM_ANG` x, y | `J_ST_SWING_LAMBDA`, `J_ST_TWIST_LAMBDA` | their multipliers (z 0): `atLimit` while either is not 0 |
+  | `J_C0_ANG` x, y | `J_ST_SWING_Y`, `J_ST_SWING_Z` | the cone's half-angles about the joint frame's y and z (rad; BIG: no swing limit) |
+  | `J_C0_ANG` z | `J_ST_SWING` | the swing (rad, 0 to π), written by the dual |
+  | `J_C0_ANG` w | `J_ST_TWIST` | the twist (rad, tracked across the ±π seam), written by the dual |
+  | `J_RA + 3`, `J_RB + 3` | `J_ST_TWIST_LOWER`, `J_ST_TWIST_UPPER` | the twist limits (rad; ∓BIG: none) |
+  | `J_REST` | — | b's orientation in a's frame with no swing and no twist |
+  | `J_REST_START` | `J_ST_FRAME` | the joint frame in a's frame (unit quaternion, x the twist axis, y the first swing axis) |
+  | `J_C0_LIN + 3` | `J_ST_TOUCH` | which limit rows are in contact this step (bit 1 swing, 2 twist, as a float), set by the warm start |
+
+  `decodeSwingTwist(joints, slot)` reads `{ swing, twist, atLimit }`; `decodeJoint` reads its
+  `linear` and `angular` (|λ| of the ball rows and of the two limit rows). `GpuSolver3D.appendSwingTwists(specs)`
+  (`SwingTwistSpec`: `{ a, b, rA, rB, frame, rest, fracture?, linear?, swing?: [y, z], lower?,
+  upper? }`) writes them; `swingTwistFrame(axis, swingAxis?)` makes the frame.
   **Pins (2026-12-03, STE-3655, D2-2; additive):** `linkTarget(target, { particle: k }, { position })`
   drives particle region slot `k` (mass 0 when linked: `setParticleMass(k, 0)` first) onto the
   target's pose applied to `position`, by its velocity (no rotation; a teleport sets it there at
@@ -1209,6 +1253,12 @@ custom solve module (`shaders.solve`: refused). `World.create` validates it befo
   ragdolls. 2 keeps a 10:1 cantilevered hinge within 0.70 mm and 0.19° at World defaults
   (4.57 mm and 3.59° without), 100:1 within 2.50 mm and 0.28°. It stiffens limits and ball
   joints on impact too: in the 200-ragdoll scene, 1 leaves 300 or more hinges past a limit by 10°.
+
+- **Swing-twist limits** (added after the tuning, same ticket): the swing-twist variant is
+  compiled through the same rewrite. `alpha` reaches its warm start, primal and dual alike (both
+  limit rows and the ball rows); `loadPenalty` floors its ball rows as a ball joint's, and its limit
+  rows keep their own floors, as a hinge's limit does (`tests/world-swing-twist.test.ts`; the cone
+  stop under `{ alpha: 0.9, loadPenalty: 0.5 }` in `tests-gpu/world-swing-twist.gpu.test.ts`).
 
 Measured only on the M4 Max (Dawn, Node), `tests-gpu/joint-tuning.gpu.test.ts` and
 [FINDINGS](FINDINGS.md#2026-12-03--joint-error-the-α-bias-the-carried-load-and-limits-ste-3697).
@@ -1641,6 +1691,51 @@ Do not pair a raw-buffer consumer with a different library artifact without comp
   0.11 λ/k at the defaults), not a slow ramp; see [Joint tuning](#joint-tuning-opt-in--2026-12-03-ste-3697)
   and FINDINGS for the measurements and the opt-in remedies.
 
+#### Swing-twist limits on ball joints (STE-3697, current source, 2026-12-03)
+
+```ts
+// A shoulder: the arm hangs along the torso's -y; it may swing 1.6 rad forward or back (about x)
+// and 1.3 sideways, and twist ±1.2 rad about its own axis
+const shoulder = world.addJoint(torso, upperArm, {
+  type: 'ball', anchorA: [0.19, 0.14, 0], anchorB: [0, 0.1, 0],
+  swingTwist: { axisA: [0, -1, 0], swingAxisA: [1, 0, 0], swing: [1.6, 1.3], twist: [-1.2, 1.2] },
+});
+await world.read();
+shoulder.swing; shoulder.twist; shoulder.atLimit; shoulder.swingTwist; // { axisA, swingAxisA, swing, twist }
+```
+
+- `swingTwist: { axisA, swingAxisA?, swing?, twist? }` on a ball joint (`type: 'ball'`; any other
+  type throws). `axisA` (a's frame, any length but 0) is the twist axis and the cone's centre;
+  `swingAxisA` the joint frame's y (made perpendicular to `axisA`; along it throws; default a
+  perpendicular). `swing` limits how far b's axis tips from a's: one half-angle (a circular cone)
+  or `[about y, about z]` (elliptical), each in (0, π). `twist: [lower, upper]` limits b's turn about
+  the axis, as a hinge's limits (each in (-π, π) or ±Infinity, lower ≤ upper). At least one of
+  `swing` and `twist` is required. The decomposition is from `rest` (default `'current'`, b's
+  orientation in a's frame): q = frame⁻¹·rotA⁻¹·rotB·rest⁻¹·frame, swing the angle between x̂ and
+  q·x̂, twist the turn about x̂ left over (tracked across steps, so limits by the ±π seam hold).
+- Read back with each `world.read()` (it reads joints while the world holds one): `joint.swing`,
+  `joint.twist` (rad), `joint.atLimit`; `joint.swingTwist` returns the limits (frozen). `breakForce`
+  limits the two limit rows' force together (`joint.force.angular`), with `breakOnPull` the pull
+  too; `yieldForce` and `breakBend` throw (a ball joint has no angle lock).
+- Rows: the ball rows are a ball joint's, so inside its limits a limited ball joint moves as an
+  unlimited one; the swing row is C = L(θ − θlim(φ)) with θlim = 1/√(cos²φ/ψy² + sin²φ/ψz²), the
+  twist row a hinge limit's. Both are one-sided hard rows stabilized on their violation only, with
+  penalty floors (the lighter dynamic end's moment over dt²L², as a hinge limit's). Two departures
+  from the hinge's limit row: a row in contact at step start stamps its stiffness even while clamped
+  to zero force (else a body light about the axis creeps through, as a hinge's limit does); and an
+  elliptical cone stamps its curvature in φ as lumped geometric stiffness (Sec. 3.5), without
+  which a hit along the ellipse's long axis kicked the limb about its own axis. Both are in the
+  reference too.
+- `world.capabilities.swingTwist` is true on the built-in standard backend without custom shaders.
+  SDF collisions refuse limited ball joints both ways, as hinges; custom shaders refuse them.
+- Measured (M4 Max, Dawn, 2026-12-03, `tests-gpu/world-swing-twist.gpu.test.ts`; docs/FINDINGS.md):
+  a 2 kg, 1 m rod swung at 4 rad/s into a circular or elliptical cone stops within 0.53°, losing
+  energy at the stop; spun at 6 rad/s into twist limits, it stops on them; corner (both limits held
+  by gravity) drift 0.02° over a second. The 200 capsule ragdolls of
+  `examples/capsule-ragdolls-scene.ts` stay finite with every joint holding (worst past a limit:
+  hinges 16.1°, swing-twist limits 9.6°; 0.59 % of bodies still moving at 30 s). Not measured on the
+  M1 or GTX 1080 targets.
+
 ### Particles, distance constraints and targets (D1-7, 2026-12-03, STE-3654)
 
 Additive and opt-in: a World made without `maxParticles` and `maxTargets` (both default 0) is
@@ -1941,6 +2036,55 @@ bones.setMatrices(boneMatrices);                                  // each frame,
   binding. (Query snapshots cover capsule bodies since 2026-12-03, STE-3344:
   [Query snapshots](#query-snapshots--2026-12-03-ste-3344); speculative particle contacts, D2-5:
   [Speculative particle contacts](#speculative-particle-contacts-d2-5-2026-12-03-ste-3655).)
+
+### Compounds, CPU side (WC-9, 2026-12-03, STE-3341)
+
+Source: `main` at `543b069` (design note merged) plus the `ste-3341-compound-mass` branch. Design:
+[WORLD_COLLIDERS_DESIGN](WORLD_COLLIDERS_DESIGN.md) §3 and §10 (WC-9), with the WC-9 progress note at its
+end. **A compound cannot be added yet:** `world.addCompound(options)` validates everything, then throws
+`addCompound: compound bodies are not yet supported (… WC-10 …)`; `capabilities.compounds` stays `false`.
+Nothing is allocated, queued, compiled or dispatched, no slot or ID is taken, and a World that never
+calls it is byte-for-byte what `main` makes.
+
+- **Input.** `CompoundOptions` is `BodyOptions` plus `parts: CompoundPart[]` (1 to 16): `{ shape: 'box', size }`,
+  `{ shape: 'sphere', radius }`, `{ shape: 'capsule', radius, halfLength }` (as `addCapsule`) or
+  `{ shape: 'hull', points | hull }` (as `addHull`: `position` and `rotation` place the points' frame), each with
+  optional `position`, `rotation`, `density` (default the compound's, default 1) and `friction` (default the
+  compound's, default 0.5). Nested compounds, a part count outside 1 to 16, non-positive sizes, radii or
+  densities (a fixed compound too: its centre of mass needs weights), a hull over the vertex limit and a
+  sensor compound are errors that name the part and field (`parts[3].size must be finite and positive`).
+- **Composition** (`composeCompound`, `src/lib/compound.ts`): each part's mass and principal moments come from the
+  existing per-shape code (box and sphere formulas as the solver's bodies use, `capsuleMassProperties`, the hull's
+  own `volume` and `moments`), are moved to the common centre of mass by the parallel-axis theorem and summed in
+  f64, then diagonalised (`principalFrame`). **Overlapping parts count twice**: masses and tensors add, the
+  compound weighs the sum of its parts, not the union. `massProperties: { mass, moments }` will override mass and
+  moments only (validated now); the principal axes stay the composed ones.
+- **Principal frame.** Products of inertia below 1e-12 of the largest diagonal entry are zeroed first, so a
+  symmetric compound (a table: repeated moments) gets the identity frame instead of a 45° turn from round-off;
+  Jacobi rotations (`principalInertia`) follow; each axis is signed so its largest component is positive, the third
+  axis is the cross product of the first two (right-handed), and the quaternion has `w ≥ 0`. The same input gives the
+  same bits.
+- **What the solver needs.** The solver applies principal moments about the world axes (see [Capsules](#capsules)),
+  so a compound's **body rotation must be its principal frame**: `placeCompound(composed, position, rotation)` returns
+  the body pose (the centre of mass, the placement turned by the principal frame, as `addHull` does for a hull), and
+  every child is stored relative to that body frame. Nothing in the solver changes; a body made any other way would
+  have its moments about the wrong axes silently.
+- **Bounds.** `size` is the smallest box centred on the centre of mass, along the principal axes, holding every
+  child (exact: corners, segment ends and hull vertices, inflated by radii); `radius` is the farthest point of any
+  child from the centre of mass. Both are at most the design's (child centre distance plus child radius), and still
+  conservative for the broadphase.
+- **Child records** (`packCompoundRecord`, `unpackCompoundRecord`): one header vec4 (kind `COMPOUND_KIND = 3`, child
+  count, flags 0, reserved 0), then 3 vec4 (48 B) a child: position xyz + shape code; rotation xyzw; size xyz + friction. The
+  shape code is the body's `angVel.w` code (`SHAPE_BOX`, `SHAPE_SPHERE`, `SHAPE_CAPSULE`, `SHAPE_HULL + offset`). A
+  hull child's header offset in the geometry buffer is supplied by the caller (`hullOffset(child)`; must be an
+  integer below `COMPOUND_HULL_OFFSET_LIMIT` so the code stays exact in an f32). Floats are stored as f32 bits;
+  unpacking validates kind, count, codes, positive sizes and finite values, naming the child and field. The
+  function returns a `Uint32Array`; writing it into the geometry buffer is WC-1 and WC-10.
+- **Checked** (`tests/compound-mass.test.ts`): against a voxel integration (L, dumbbell, table, hull plus offset
+  sphere, a rotated box that must equal the box's own properties, 50 random compounds), by hand where closed forms
+  exist, principal frame stability, record round trips, error messages, and `addCompound`'s refusal on a recording
+  fake device. Measured bounds are in the WC-9 note of the design document. Not checked: anything on a GPU
+  (there is none in this step).
 
 ### Speculative particle contacts (D2-5, 2026-12-03, STE-3655)
 
@@ -2285,10 +2429,12 @@ native hull SAT is running. SDF fields replace collision geometry only; mass,
 inertia and meshes remain caller-owned. `boxes`/`spheres` report built-in support
 and are false (unverified) for custom backends. `capsules` (2026-12-03, STE-3340) is true for
 the standard backend with built-in shaders; `capsuleHullCollisions` is false (capsule–hull
-pairs are refused, see [Capsules](#capsules)); `compounds` remains false. `particles` and `targets` (2026-12-03, D1-7) are true only for a World made with
+pairs are refused, see [Capsules](#capsules)); `compounds` remains false (`addCompound` validates but refuses until the compound narrowphase, WC-10: [Compounds](#compounds-cpu-side-wc-9-2026-12-03-ste-3341)). `particles` and `targets` (2026-12-03, D1-7) are true only for a World made with
 `maxParticles` / `maxTargets` on adaptive storage, built-in shaders and the standard backend.
 `hinges` (2026-12-03, STE-3336) is true on the standard backend without custom shaders: SDF
 and custom report false, and SDF collisions refuse hinges.
+`swingTwist` (2026-12-03, STE-3697) likewise: swing-twist limits on ball joints, refused by SDF
+collisions and custom shaders.
 `sensors` reports built-in standard native support as described above;
 SDF/custom are false and hull sensors require native hull collision. An
 analytic capsule SDF field does not provide a native capsule body API.

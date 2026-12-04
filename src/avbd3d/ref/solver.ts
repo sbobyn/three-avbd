@@ -80,7 +80,8 @@ export class Solver implements SolverParams {
   vbdStiffness = 1000000;
   /**
    * Island sleeping, not in the demo (./sleep.ts, docs/SLEEPING_AND_DISPATCH_DESIGN.md §6.1): null
-   * (the default) runs the ported code; thresholds (defaultSleep()) let still islands fall asleep.
+   * (the default) runs the ported code; a rule (defaultSleep(), S2b's recommended one, or s2Sleep())
+   * lets still islands fall asleep.
    * Not part of SolverParams. Not supported with a custom collision backend.
    */
   sleep: SleepParams | null = null;

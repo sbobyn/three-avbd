@@ -10,6 +10,7 @@ import type { SdfCollisionBridge } from '../avbd3d/gpu/sdf-bridge.ts';
 import * as THREE from 'three/webgpu';
 import { releaseStorageAttribute } from './storage.ts';
 import { bodyFields, copyBodyPatch, observedField, assignBodyPatch, type BodyField, type BodyPatch } from './body-commands.ts';
+import { composeCompound, type CompoundPart } from './compound.ts';
 import { checkBodyMaterial, checkBodySize, checkDamping, checkDelta, checkDt, checkEffectiveDamping, checkEffectiveGravity, checkGravity, checkGravityScale, checkIterations, checkHalfLength, checkMaxSubsteps, checkParticleContactDistance, checkRadius, checkSensor, type BodyDamping, type DampingOptions } from './world-validation.ts';
 import { deviceCapabilities, worldCapabilities, checkRequiredHulls, type WorldCapabilities } from './capabilities.ts';
 import { BodyReset } from '../avbd3d/gpu/body-reset.ts';
@@ -17,12 +18,13 @@ import { BodyDisabledError, BodyLifecycleError, UnsupportedLifecycleError, check
 import { BodyMover } from '../avbd3d/gpu/body-mover.ts';
 import { B_ANGVEL, B_POS, B_ROT, B_VEL, BODY_FLOATS, BODY_DISABLED, BODY_COLD } from '../avbd3d/gpu/layout.ts';
 import { COLOR_WG } from '../core/gpu-layout.ts';
-import { decodeHinge, decodeJoint, type HingeState, type JointState } from '../avbd3d/gpu/joints.ts';
+import { decodeHinge, decodeJoint, decodeSwingTwist, type HingeState, type JointState, type SwingTwistState } from '../avbd3d/gpu/joints.ts';
 import { checkJointTuning } from '../avbd3d/gpu/wgsl-joint-tuning.ts';
-import { checkBreakBend, checkHingeLimits, checkHingeMotor, GpuSolver3D, gpuParams3D, unitRotation, type GpuCounters3D, type GpuStepOptions } from '../avbd3d/gpu/solver.ts';
+import { checkBreakBend, checkHingeLimits, checkHingeMotor, checkSwingLimit, GpuSolver3D, gpuParams3D, unitRotation, type GpuCounters3D, type GpuStepOptions } from '../avbd3d/gpu/solver.ts';
 import { Particle, Rigid } from '../avbd3d/ref/body.ts';
 import { Capsule } from '../avbd3d/ref/capsule.ts';
 import { Solver } from '../avbd3d/ref/solver.ts';
+import { swingTwistFrame } from '../avbd3d/ref/swing-twist.ts';
 import { convexHull, hull, type HullShape, sphere } from '../avbd3d/shapes.ts';
 import { BodyIds, RetiredBodies, assertOwner, sameReadStep, orderedEvents } from './identity.ts';
 import { BEGIN, ContactWatch } from './contacts.ts';
@@ -199,6 +201,17 @@ export interface HullOptions extends BodyOptions {
   shape?: HullShape;
 }
 
+/**
+ * A compound body (STE-3341, docs/WORLD_COLLIDERS_DESIGN.md §3, §7.3): up to 16 box, sphere, capsule and
+ * hull `parts`, each with a pose in the compound's own frame (`position` and `rotation` place that
+ * frame, as for a hull) and optionally its own density and friction. Mass, centre of mass and inertia
+ * are composed from the parts (overlaps count twice); `massProperties` overrides mass and moments only.
+ * NOT YET COLLIDABLE: `World.addCompound` validates and throws until the compound narrowphase (WC-10).
+ */
+export interface CompoundOptions extends BodyOptions {
+  parts: CompoundPart[];
+}
+
 /** Where a ray first meets a body. */
 export interface RayHit {
   /** The original body at submission, possibly since removed/disabled. Check alive/enabled before acting. */
@@ -228,9 +241,17 @@ export interface JointOptions {
    * anchors but turn freely about them (ball and socket). 'hinge': they hold together at the
    * anchors and turn about one axis only (`axisA`), within `limits` if given, driven by `motor` if
    * given (a door, a wheel, an elbow). A hinge needs the built-in solve shaders and the standard
-   * collision backend (SDF collisions refuse it); it neither yields nor bends.
+   * collision backend (SDF collisions refuse it); it neither yields nor bends. A 'ball' joint may
+   * have swing-twist limits (`swingTwist`).
    */
   type?: 'fixed' | 'ball' | 'hinge';
+  /**
+   * A ball joint's swing-twist limits (STE-3697): a cone the twist axis may swing in and a range it
+   * may twist about it, from the rest pose (`rest`, default 'current': as the bodies are when
+   * added). Needs the built-in solve shaders and the standard collision backend (SDF collisions
+   * refuse it), as a hinge. Refused on other joint types.
+   */
+  swingTwist?: SwingTwistLimits;
   /**
    * A hinge's axis in a's frame (any length but 0). Required for a hinge, refused otherwise.
    */
@@ -275,6 +296,8 @@ export interface JointOptions {
   breakOnPull?: boolean;
   /**
    * The turn a fixed joint holds between its bodies: b's orientation in a's frame (x, y, z, w),
+   * (for a hinge: its angle-0 pose; for a ball joint with `swingTwist`: its pose with no swing and
+   * no twist, default 'current'),
    * so it holds b = a·rest, whatever frames the bodies have. Default: none, the bodies'
    * rotations held equal (which twists two bodies placed turned apart until they match).
    *
@@ -303,6 +326,40 @@ export interface JointOptions {
    * breaks on its bend.
    */
   breakBend?: number;
+}
+
+/**
+ * A ball joint's swing-twist limits (JointOptions.swingTwist), angles in radians from the rest pose.
+ * At least one of `swing` and `twist`.
+ */
+export interface SwingTwistLimits {
+  /** The twist axis in a's frame (any length but 0): the cone's axis, and the axis b twists about. */
+  axisA: Vec3;
+  /**
+   * The joint's y axis in a's frame (made perpendicular to `axisA`): the axis the first of two swing
+   * half-angles limits turning about (the second, about z = axisA × y). Default: a perpendicular of
+   * the solver's choosing (any will do for a circular cone).
+   */
+  swingAxisA?: Vec3;
+  /**
+   * The swing cone's half-angle (rad, in (0, π)): how far b's axis may tip from a's, any way; or
+   * [about y, about z], an elliptical cone (each in (0, π)). None: swing is free.
+   */
+  swing?: number | [number, number];
+  /**
+   * The twist limits [lower, upper] (rad, b turning about the axis the right-handed way counted
+   * up): each inside (-π, π), lower <= upper (equal: locked), or -Infinity / Infinity for none on that
+   * side. Tracked across the ±π seam, as a hinge's angle. None: twist is free.
+   */
+  twist?: [number, number];
+}
+
+/** A ball joint's swing-twist limits as read back (Joint.swingTwist): normalized, the swing as two half-angles. */
+export interface SwingTwistInfo {
+  readonly axisA: Vec3;
+  readonly swingAxisA: Vec3;
+  readonly swing: readonly [number, number] | null;
+  readonly twist: readonly [number, number] | null;
 }
 
 /** A hinge's velocity motor (JointOptions.motor). */
@@ -812,6 +869,9 @@ interface JointInit {
   axisB?: Vec3;
   limits?: [number, number];
   motor?: HingeMotor | null;
+  /** A ball joint's swing-twist limits, normalized, and its joint frame in a's frame. */
+  swingTwist?: SwingTwistInfo;
+  frame?: Quat;
   breakForce?: number;
   breakOnPull?: boolean;
   restRotation?: Quat;
@@ -834,6 +894,10 @@ export class Joint {
   readonly axisB: Vec3 | null;
   /** A hinge's limits (rad; ±Infinity: none on that side); null for other joints. */
   readonly limits: readonly [number, number] | null;
+  /** A ball joint's swing-twist limits (JointOptions.swingTwist), normalized; null for other joints. */
+  readonly swingTwist: SwingTwistInfo | null;
+  /** @internal The joint frame (x: the twist axis) in a's frame, of a ball joint with swing-twist limits. */
+  readonly frame: Quat | null;
   readonly breakForce: number;
   readonly breakOnPull: boolean;
   /** The turn a fixed joint holds when added (JointOptions.rest): b = a·restRotation. null: none. */
@@ -859,6 +923,7 @@ export class Joint {
   private bent = 0;
   private hingeMotor: HingeMotor | null = null;
   private readonly hingeState: HingeState = { angle: 0, angularVelocity: 0, atLimit: false, motorTorque: 0 };
+  private readonly swingTwistState: SwingTwistState = { swing: 0, twist: 0, atLimit: false };
 
   /** @internal Made by World.addJoint and addSpring. */
   constructor(world: World, a: Body, b: Body, options: JointInit) {
@@ -872,6 +937,8 @@ export class Joint {
     this.axisB = options.axisB ?? null;
     this.limits = this.type === 'hinge' ? Object.freeze([...(options.limits ?? [-Infinity, Infinity])] as [number, number]) : null;
     this.hingeMotor = options.motor ? { ...options.motor } : null;
+    this.swingTwist = options.swingTwist ?? null;
+    this.frame = options.frame ?? null;
     this.breakForce = options.spring ? Infinity : (options.breakForce ?? Infinity);
     this.breakOnPull = options.breakOnPull ?? false;
     this.restRotation = options.restRotation ?? null;
@@ -884,9 +951,10 @@ export class Joint {
   /**
    * What the joint carries, as of the last readback that read joints (World.readJoints; World.read
    * does when any joint can break or yield): `linear`, the force (N) holding its anchors together,
-   * and `angular`, the angular force of a fixed joint, the number `breakForce` and `yieldForce`
-   * limit. Zero before the first such readback, once it breaks, and for ball joints and springs
-   * (a ball joint has no angle lock; a spring's force is its stiffness times its stretch).
+   * and `angular`, the angular force of a fixed joint (of a ball joint's swing-twist limits, their
+   * rows' combined force), the number `breakForce` and `yieldForce` limit. Zero before the first
+   * such readback, once it breaks, and for ball joints without limits and springs (a ball joint
+   * has no angle lock; a spring's force is its stiffness times its stretch).
    */
   get force(): { linear: number; angular: number } {
     return { linear: this.pull, angular: this.torque };
@@ -910,8 +978,30 @@ export class Joint {
   update(state: JointState): void {
     this.pull = state.linear;
     this.torque = state.angular;
-    // A hinge's record holds its axis where a fixed joint's holds the rest it bends from
-    this.bent = this.type === 'hinge' ? 0 : state.bend;
+    // A hinge's record holds its axis (a limited ball joint's its frame) where a fixed joint's holds the rest it bends from
+    this.bent = this.type === 'hinge' || this.swingTwist ? 0 : state.bend;
+  }
+
+  /** @internal A limited ball joint's decoded record of a readback. */
+  updateSwingTwist(state: SwingTwistState): void {
+    Object.assign(this.swingTwistState, state);
+  }
+
+  /**
+   * A ball joint's swing (rad, 0 to π) with swing-twist limits: how far b's twist axis has tipped
+   * from a's, as of the last readback that read joints (World.read reads them while the world holds
+   * one). 0 for other joints.
+   */
+  get swing(): number {
+    return this.swingTwistState.swing;
+  }
+
+  /**
+   * A ball joint's twist (rad) with swing-twist limits: b's turn about the axis from the rest pose,
+   * the right-handed way counted up, as `swing`. It counts whole turns. 0 for other joints.
+   */
+  get twist(): number {
+    return this.swingTwistState.twist;
   }
 
   /** @internal A hinge's decoded record of a readback. */
@@ -933,9 +1023,12 @@ export class Joint {
     return this.hingeState.angularVelocity;
   }
 
-  /** A hinge's limit is holding it (it rests on, or is driven into, a limit), as of the last readback. */
+  /**
+   * A hinge's limit, or a ball joint's swing or twist limit, is holding it (it rests on, or is
+   * driven into, a limit), as of the last readback.
+   */
   get atLimit(): boolean {
-    return this.hingeState.atLimit;
+    return this.hingeState.atLimit || this.swingTwistState.atLimit;
   }
 
   /** The torque a hinge's motor gives b about the axis (N·m; + drives the angle up), as of the last readback. 0 without a motor. */
@@ -1361,6 +1454,7 @@ export class World {
     if(this.destroyed || this.sdfState!=='off') throw new Error('SDF collisions already enabled/preparing, or World destroyed');
     if (this.pendingWorldJoints.length || this.worldJoints.size) throw new Error('Remove world joints before enabling SDF collisions');
     if ([...this.joints, ...this.pendingJoints].some((j) => j.type === 'hinge')) throw new Error('Remove hinges before enabling SDF collisions: SDF collisions do not support hinges');
+    if ([...this.joints, ...this.pendingJoints].some((j) => j.swingTwist)) throw new Error('Remove ball joints with swing-twist limits before enabling SDF collisions: SDF collisions do not support them');
     if(this.fixed) throw new Error("SDF collisions need an adaptive-storage World: this one has storage.growth 'fixed'");
     if (this.maxParticles > 0 || this.maxTargets > 0) throw new Error('SDF collisions are not available in a World with particles (maxParticles) or kinematic targets (maxTargets): particles collide through the built-in narrowphase only');
     if (this.liveCapsules()) throw new Error('SDF collisions do not collide capsules: remove them first (capsules collide through the built-in narrowphase only)');
@@ -1526,6 +1620,41 @@ export class World {
     const body = this.add('hull', shape.size, { ...options, position, rotation }, shape);
     if (body && this.capabilities.hullCollisions === 'box-fallback') this.warnOnce('hull-fallback', 'addHull: this GPUDevice supports only bounding-box hull collisions; use requireHulls: true to reject this fallback at World.create');
     return body;
+  }
+
+  /**
+   * Add a compound body (CompoundOptions). **Not yet supported:** every input is validated (parts,
+   * limits, mass properties composed, the World's refusals) with an error naming the part and field, and
+   * then this throws the documented "not yet" error, because the narrowphase for compounds is the next
+   * step (docs/WORLD_COLLIDERS_DESIGN.md §10, WC-10); `capabilities.compounds` stays false. Nothing is
+   * allocated, queued or compiled, and a World that never calls it is unchanged.
+   */
+  addCompound(options: CompoundOptions): Body | null {
+    const what = 'addCompound';
+    this.assertMutableTopology();
+    if (options == null || typeof options !== 'object') throw new TypeError(`${what}: options must be an object`);
+    if (options.enabled !== undefined) checkEnabled(options.enabled);
+    checkBodyMaterial(options, what);
+    if (options.gravityScale !== undefined) this.checkGravityScale(options.gravityScale, what);
+    this.checkDamping(options.damping, what);
+    if (checkSensor(options.sensor, what, true)) throw new Error(`${what}: a compound cannot be a sensor (docs/WORLD_COLLIDERS_DESIGN.md §4.4)`);
+    copyBodyPatch(options);
+    if (options.massProperties) {
+      const { mass, moments } = options.massProperties;
+      if (!Array.isArray(moments) || moments.length !== 3 || ![mass, ...moments].every(v => Math.fround(v) > 0 && Number.isFinite(Math.fround(v)))) throw new Error('Mass and principal moments must be finite and positive');
+    }
+    // Parts checked and the mass properties composed, so a caller learns of a bad part before the World's refusals
+    const compound = composeCompound(options.parts, { density: options.density, friction: options.friction }, what);
+    if (this.sdfState !== 'off') throw new Error(`${what}: SDF collisions do not collide compounds; disable them first`);
+    if (this.solver.activeCollisionBackend) throw new Error(`${what}: compounds collide only through the built-in narrowphase, not a collision backend`);
+    if (this.solver.customShaders) throw new Error(`${what}: compounds need the built-in shaders (this World was made with custom shaders)`);
+    const hasCapsule = compound.children.some((c) => c.shape === 'capsule');
+    const hasHull = compound.children.some((c) => c.shape === 'hull');
+    if (this.solver.hulls && ((hasCapsule && (hasHull || this.slots.some((b) => b?.alive && b.shape === 'hull') || [...this.reservations].some((r) => r.state === 'active' && r.hull)))
+      || (hasHull && this.liveCapsules()))) {
+      throw new Error(`${what}: capsule and hull parts cannot meet on this World, because capsule-hull pairs are not collided where hulls are native (docs/API.md "Capsules")`);
+    }
+    throw new Error(`${what}: compound bodies are not yet supported (docs/WORLD_COLLIDERS_DESIGN.md §10, WC-10: the compound narrowphase has not landed); the options were valid (${compound.children.length} parts, mass ${compound.mass}), nothing was added, and capabilities.compounds is false`);
   }
 
   /** A live capsule exists (capsules and native hulls are refused together). */
@@ -1922,11 +2051,13 @@ export class World {
    */
   addJoint(a: Body, b: Body, options: JointOptions = {}): Joint {
     this.checkPair(a, b, 'addJoint');
+    if (options.swingTwist !== undefined && options.type !== 'ball') throw new Error("addJoint: 'swingTwist' is for ball joints (type: 'ball')");
     if (options.type === 'hinge') return this.addHinge(a, b, options);
     for (const key of ['axisA', 'axisB', 'limits', 'motor'] as const) {
       if (options[key] !== undefined) throw new Error(`addJoint: '${key}' is for hinges (type: 'hinge')`);
     }
-    const { rest, yieldForce, breakBend, ...others } = options;
+    if (options.swingTwist !== undefined) return this.addSwingTwist(a, b, options);
+    const { rest, yieldForce, breakBend, swingTwist: _none, ...others } = options;
     if (options.type === 'ball' && (rest !== undefined || yieldForce !== undefined || breakBend !== undefined)) {
       throw new Error("addJoint: a ball joint has no angle lock to hold a turn or to bend: 'rest', 'yieldForce' and 'breakBend' are for fixed joints");
     }
@@ -1989,6 +2120,61 @@ export class World {
     const joint = new Joint(this, a, b, {
       type: 'hinge', anchorA: options.anchorA, anchorB: options.anchorB, breakForce, breakOnPull: options.breakOnPull,
       restRotation: rest, axisA, axisB, limits: [lower, upper], motor,
+    });
+    this.pendingJoints.push(joint);
+    return joint;
+  }
+
+  /** addJoint for a ball joint with swing-twist limits: everything checked here, as addHinge. */
+  private addSwingTwist(a: Body, b: Body, options: JointOptions): Joint {
+    if (options.yieldForce !== undefined || options.breakBend !== undefined) {
+      throw new Error("addJoint: a ball joint has no angle lock to bend: 'yieldForce' and 'breakBend' are for fixed joints");
+    }
+    if (this.sdfState !== 'off' || this.solver.activeCollisionBackend || this.solver.customShaders) {
+      throw new Error('addJoint: swing-twist limits need the built-in solve shaders and the standard collision backend (not SDF collisions or custom shaders)');
+    }
+    const breakForce = options.breakForce ?? Infinity;
+    if (!(breakForce >= 0)) throw new Error(`addJoint: breakForce is a force of at least 0, not ${breakForce}`);
+    const limits = options.swingTwist;
+    if (limits === null || typeof limits !== 'object') throw new Error('addJoint: swingTwist is { axisA, swing?, twist?, swingAxisA? }');
+    const axisA = unitVector(limits.axisA, 'addJoint: swingTwist.axisA');
+    let swingAxisA: Vec3 | undefined;
+    if (limits.swingAxisA !== undefined) {
+      swingAxisA = unitVector(limits.swingAxisA, 'addJoint: swingTwist.swingAxisA');
+      const d = swingAxisA[0] * axisA[0] + swingAxisA[1] * axisA[1] + swingAxisA[2] * axisA[2];
+      if (Math.abs(d) > 1 - 1e-6) throw new Error('addJoint: swingTwist.swingAxisA lies along axisA: it must point off the twist axis');
+    }
+    let swing: [number, number] | null = null;
+    if (limits.swing !== undefined) {
+      const given = typeof limits.swing === 'number' ? [limits.swing, limits.swing] : limits.swing;
+      if (!Array.isArray(given) || given.length !== 2) throw new Error('addJoint: swingTwist.swing is a half-angle or [about y, about z] (rad)');
+      checkSwingLimit(given, 'addJoint: swingTwist.swing');
+      swing = [given[0], given[1]];
+    }
+    let twist: [number, number] | null = null;
+    if (limits.twist !== undefined) {
+      if (!Array.isArray(limits.twist) || limits.twist.length !== 2) throw new Error('addJoint: swingTwist.twist is [lower, upper] (rad)');
+      checkHingeLimits(limits.twist[0], limits.twist[1], 'addJoint: swingTwist.twist');
+      twist = [limits.twist[0], limits.twist[1]];
+    }
+    if (!swing && !twist) throw new Error('addJoint: swingTwist limits the swing, the twist or both: give swing or twist (without either, use a plain ball joint)');
+    const rest =
+      options.rest == null || options.rest === 'current'
+        ? unitRotation(relativeRotation(a.rotation, b.rotation), "addJoint: the ball joint's rest (from the bodies' rotations)")
+        : unitRotation(options.rest, 'addJoint: rest');
+    const frame = swingTwistFrame(axisA, swingAxisA);
+    // The y axis the frame took (swingAxisA made perpendicular, or the default)
+    const y = rotate([frame[0], frame[1], frame[2], frame[3]], [0, 1, 0]);
+    this.checkJointRoom();
+    const swingTwist: SwingTwistInfo = Object.freeze({
+      axisA: Object.freeze([...axisA]) as unknown as Vec3,
+      swingAxisA: Object.freeze([...y]) as unknown as Vec3,
+      swing: swing ? Object.freeze(swing) : null,
+      twist: twist ? Object.freeze(twist) : null,
+    });
+    const joint = new Joint(this, a, b, {
+      type: 'ball', anchorA: options.anchorA, anchorB: options.anchorB, breakForce, breakOnPull: options.breakOnPull,
+      restRotation: rest, swingTwist, frame: [frame[0], frame[1], frame[2], frame[3]],
     });
     this.pendingJoints.push(joint);
     return joint;
@@ -2716,8 +2902,16 @@ export class World {
   /** A target that drives a body moves this frame (a step reusing manifolds would not see the body arrive). */
   private drivenMoving(): boolean {
     if (!this.drivers.size && !this.pins) return false;
-    const driving = (t: Target) => t.drives.size > 0 || (this.pins > 0 && [...t.attachments].some((a) => a.stiffness === 'pin'));
-    for (const t of [...this.targetWrites.keys(), ...this.targetPlacements.keys(), ...this.framed]) if (driving(t)) return true;
+    // Called every step: no copies of the sets (STE-3690)
+    const pins = this.pins > 0;
+    const driving = (t: Target) => {
+      if (t.drives.size > 0) return true;
+      if (pins) for (const a of t.attachments) if (a.stiffness === 'pin') return true;
+      return false;
+    };
+    for (const t of this.targetWrites.keys()) if (driving(t)) return true;
+    for (const t of this.targetPlacements.keys()) if (driving(t)) return true;
+    for (const t of this.framed) if (driving(t)) return true;
     for (const g of this.targetGroups) if (g.dirty || g.placement || g.framed) for (const t of g.members) if (driving(t)) return true;
     return false;
   }
@@ -2737,22 +2931,26 @@ export class World {
       this.framed.add(t);
     }
     this.targetWrites.clear();
-    // Groups: one upload of the run when it was set; those moved in the last frame held still; a new one placed by a jump (before a set, which moves from there)
+    // Groups: their runs when set; those moved in the last frame held still; a new one placed by a
+    // jump (uploaded at once, before a set, which moves from there). The sets and holds are staged
+    // and uploaded together below, one write per run of adjacent records (STE-3690: a crowd's
+    // skeletons are one write a step, not one per skeleton; a single group's is its own run, as before)
     for (const g of this.targetGroups) {
-      if (g.settle && !g.dirty) this.solver.writeTargets(g.first, g.poses);
+      if (g.settle && !g.dirty) this.solver.stageTargets(g.first, g.poses, false);
       g.settle = false;
       if (g.placement) {
         this.solver.writeTargets(g.first, g.placement, { teleport: true });
         g.placement = null;
       }
       if (g.dirty) {
-        this.solver.writeTargets(g.first, g.poses, { teleport: g.teleport });
+        this.solver.stageTargets(g.first, g.poses, g.teleport);
         g.written.set(g.poses);
         g.dirty = false;
         g.teleport = false;
         g.framed = true;
       }
     }
+    this.solver.uploadStagedTargets();
   }
 
   /** Particle records, region count, masses, distance constraints and attachments, into the solver. */
@@ -3124,7 +3322,8 @@ export class World {
         // One upload for the joints, one for the springs: each joint carries its own thresholds
         const springs = pending.filter((j) => j.type === 'spring');
         const hinges = pending.filter((j) => j.type === 'hinge');
-        const joints = pending.filter((j) => j.type !== 'spring' && j.type !== 'hinge');
+        const limited = pending.filter((j) => j.swingTwist);
+        const joints = pending.filter((j) => j.type !== 'spring' && j.type !== 'hinge' && !j.swingTwist);
         const placed = (list: Joint[], slots: number[]) =>
           list.forEach((j, k) => {
             j.slot = slots[k];
@@ -3166,6 +3365,26 @@ export class World {
                 lower: j.limits![0],
                 upper: j.limits![1],
                 motor: j.motor ? { speed: j.motor.speed, maxTorque: j.motor.maxTorque } : undefined,
+              })),
+            ),
+          );
+        }
+        if (limited.length) {
+          placed(
+            limited,
+            this.solver.appendSwingTwists(
+              limited.map((j) => ({
+                a: j.a.index,
+                b: j.b.index,
+                rA: j.anchorA,
+                rB: j.anchorB,
+                frame: j.frame!,
+                rest: j.restRotation!,
+                fracture: j.breakForce,
+                linear: j.breakOnPull,
+                swing: j.swingTwist!.swing ?? undefined,
+                lower: j.swingTwist!.twist?.[0],
+                upper: j.swingTwist!.twist?.[1],
               })),
             ),
           );
@@ -3371,7 +3590,7 @@ export class World {
     this.readingWrites = writes;
     const step = this.readingStep = this.steps;
     // Joints whose state changes by itself (they break, they bend), or that were asked for
-    const watched = this.jointsWanted || [...this.joints].some((j) => j.breakable || j.yieldForce < Infinity || j.type === 'hinge');
+    const watched = this.jointsWanted || [...this.joints].some((j) => j.breakable || j.yieldForce < Infinity || j.type === 'hinge' || j.swingTwist);
     this.jointsWanted = false;
     // The joints this readback holds the records of: those placed by now
     const placed = this.placements;
@@ -3414,6 +3633,7 @@ export class World {
         const broken: Joint[] = [];
         const state: JointState = { linear: 0, angular: 0, broken: false, rest: [0, 0, 0, 1], bend: 0 };
         const hinge: HingeState = { angle: 0, angularVelocity: 0, atLimit: false, motorTorque: 0 };
+        const limits: SwingTwistState = { swing: 0, twist: 0, atLimit: false };
         // Of the joints still in the world: one removed meanwhile is gone, and one placed after the
         // readback began may hold the slot of a joint that was removed: not its record to judge by
         for (const j of this.joints) {
@@ -3421,6 +3641,7 @@ export class World {
           decodeJoint(joints, j.slot, state);
           j.update(state);
           if (j.type === 'hinge') j.updateHinge(decodeHinge(joints, j.slot, hinge));
+          else if (j.swingTwist) j.updateSwingTwist(decodeSwingTwist(joints, j.slot, limits));
           if (state.broken && j.breakable) broken.push(j);
         }
         if (broken.length) {
