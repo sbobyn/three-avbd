@@ -36,6 +36,7 @@ import { cookTriangleMesh, type CookReport } from '../queries/mesh-cook.ts';
 import { heightfieldRecordVec4s, meshRecordVec4s, packHeightfieldRecord, packMeshRecord } from '../avbd3d/gpu/geometry-buffer.ts';
 import { HEIGHTFIELD_U16_QUANTUM, prepareHeightfield } from '../queries/heightfield.ts';
 import { checkHeightfieldOptions, heightfieldInfo, type HeightfieldInfo, type HeightfieldOptions } from './heightfield.ts';
+import { sceneAssetHash } from '../scene/asset-hash.ts';
 import { checkStaticMeshOptions, staticMeshInput, staticMeshSize, type StaticMeshGeometry, type StaticMeshInfo, type StaticMeshOptions } from './static-mesh.ts';
 import { BodyIds, RetiredBodies, assertOwner, sameReadStep, orderedEvents } from './identity.ts';
 import { BEGIN, ContactWatch } from './contacts.ts';
@@ -223,6 +224,16 @@ export interface WorldOptions {
    * docs/API.md "Particle contact margin".
    */
   particleMarginFraction?: number;
+  /**
+   * Opt-in, absent by default (2026-12-04, STE-3653; absent, or equal to `iterations`: the World compiles and
+   * encodes exactly what it did). Iterations of the particle (cloth) solve a step, apart from `iterations`, which
+   * then counts the rigid bodies' only: cloth that needs more iterations than the rigid bodies beside it (or
+   * fewer) pays for them alone. One loop runs the larger count; an iteration past one kind's count solves the
+   * other kind only, and updates only the constraints it moved a body of. A nonnegative integer; needs
+   * `maxParticles`; also settable as `world.particleIterations` (null: as `iterations`). Not carried by
+   * snapshots. Measured on an M4 Max only; docs/API.md "Particle iterations".
+   */
+  particleIterations?: number;
   /**
    * Opt-in island sleeping (STE-3332, docs/SLEEPING_AND_DISPATCH_DESIGN.md §5; absent or false: the
    * World compiles and encodes exactly what it did). `true` is the recommended rule, defaultSleep();
@@ -740,6 +751,8 @@ export class Body {
   mesh: StaticMeshInfo | null = null;
   /** A heightfield's grid and record (World.addHeightfield), else null. */
   heightfield: HeightfieldInfo | null = null;
+  /** @internal A mesh's or heightfield's asset id and the hash of its source arrays (their `asset` option), else null. */
+  assetRef: Readonly<{ id: string; hash: string }> | null = null;
   /** @internal A compound's children (in its principal frame; one record the shape, shared by its bodies) and composed mass properties (World.addCompound), else null. */
   compound: { shape: CompoundShape; mass: number; moments: Vec3 } | null = null;
   /** A hull body's shape (its vertices and faces in the body's own frame). */
@@ -818,6 +831,13 @@ export class Body {
   /** A static mesh's cook report (what welding and cleaning removed, its edges and BVH), else null. */
   get cook(): Readonly<CookReport> | null {
     return this.mesh?.cook ?? null;
+  }
+  /**
+   * The asset id a static mesh or heightfield was added with (their `asset` option) and the hash of its source
+   * arrays (`sceneAssetHash`, computed when it was added): what `world.describe()` writes. Null otherwise.
+   */
+  get asset(): Readonly<{ id: string; hash: string }> | null {
+    return this.assetRef;
   }
   /** Its collision groups, and the groups it collides with (bitmasks). */
   get group(): number {
@@ -1659,6 +1679,7 @@ export class World {
     Object.assign(this.solver.params, gpuParams3D(), { dt: options.dt ?? 1 / 60, iterations: options.iterations ?? 10 });
     if (options.particleContactDistance) this.solver.params.particleContactDistance = options.particleContactDistance;
     if (options.ccd) this.setCcd(options.ccd === true ? true : options.ccd.minSpeed);
+    if (options.particleIterations !== undefined) this.solver.particleIterations = options.particleIterations;
     this.gravity = options.gravity ?? [0, -9.81, 0];
     this.contactOptions = { pairs: options.maxContactPairs ?? 8192, events: options.maxContactEvents ?? 4096 };
     let pusher: Pusher | undefined;
@@ -1752,6 +1773,7 @@ export class World {
       pools: [...this.reservations].filter((r) => r.state === 'active').length,
       gravity: this.gravity,
       particleContactDistance: this.particleContactDistance,
+      rotate,
     };
   }
 
@@ -1780,6 +1802,10 @@ export class World {
     if (options.positionPrecision !== undefined && options.positionPrecision !== 'compensated' && options.positionPrecision !== 'displacement' && options.positionPrecision !== 'f32') throw new TypeError(`World.create: positionPrecision must be 'compensated', 'displacement' or 'f32', not ${String(options.positionPrecision)}`);
     checkStability(options.stability, 'World.create');
     if (checkParticleMarginFraction(options.particleMarginFraction, 'World.create') !== undefined && !(options.maxParticles! > 0)) throw new Error('World.create: particleMarginFraction needs maxParticles');
+    if (options.particleIterations !== undefined) {
+      checkIterations(options.particleIterations, 'World.create: particleIterations');
+      if (!(options.maxParticles! > 0)) throw new Error('World.create: particleIterations needs maxParticles');
+    }
     worldSleep(options);
     for (const key of ['maxParticles', 'maxTargets'] as const) {
       const n = options[key];
@@ -1925,6 +1951,15 @@ export class World {
   }
   set iterations(n: number) {
     this.solver.params.iterations = checkIterations(n);
+  }
+  /** WorldOptions.particleIterations: the particle solve's own count, or null (as `iterations`). */
+  get particleIterations(): number | null {
+    return this.solver.particleIterations;
+  }
+  set particleIterations(n: number | null) {
+    if (n !== null) checkIterations(n, 'World.particleIterations');
+    if (n !== null && !(this.maxParticles > 0)) throw new Error('World.particleIterations needs maxParticles');
+    this.solver.particleIterations = n;
   }
   /** WorldOptions.particleContactDistance (m); set above 0, the speculative variants compile at the next step and stay. */
   get particleContactDistance(): number {
@@ -2162,11 +2197,14 @@ export class World {
     if (this.fixed) throw new Error(`${what}: static meshes need adaptive storage (fixed storage does not plan their contacts yet)`);
     if (this.solver.nativeSensorsActive) throw new Error(`${what}: static meshes are not supported in a World with sensors`);
     const pose = copyBodyPatch({ position: options.position, rotation: options.rotation });
-    const cooked = cookTriangleMesh(staticMeshInput(geometry, what), {
+    const input = staticMeshInput(geometry, what);
+    const cooked = cookTriangleMesh(input, {
       ...(options.weld !== undefined ? { weld: options.weld } : {}),
       ...(options.edgeAngle !== undefined ? { edgeAngle: options.edgeAngle } : {}),
       doubleSided: options.doubleSided ?? false,
     });
+    // The hash of the arrays as read (a BufferGeometry's attribute values), so describe can name them
+    const assetRef = options.asset === undefined ? null : Object.freeze({ id: options.asset, hash: sceneAssetHash({ type: 'mesh', positions: input.positions, ...(input.indices ? { indices: input.indices } : {}) }) });
     const vec4s = meshRecordVec4s(cooked.triangleCount, cooked.nodeCount, cooked.vertexCount);
     const q = pose.rotation ?? [0, 0, 0, 1];
     const p = pose.position ?? [0, 0, 0];
@@ -2179,7 +2217,8 @@ export class World {
       // Compiled before any slot is taken, so the flush that uploads the mesh cannot fail on it
       this.solver.prepareGeometry();
       this.solver.writeGeometry(offset, packMeshRecord(cooked));
-      const info: StaticMeshInfo = Object.freeze({ cook: Object.freeze({ ...cooked.report }), cooked, offset, vec4s, center: Object.freeze([...cooked.center]) as Readonly<Vec3> });
+      const given = Object.freeze({ doubleSided: options.doubleSided ?? false, ...(options.edgeAngle !== undefined ? { edgeAngle: options.edgeAngle } : {}), ...(options.weld !== undefined ? { weld: options.weld } : {}) });
+      const info: StaticMeshInfo = Object.freeze({ cook: Object.freeze({ ...cooked.report }), cooked, offset, vec4s, center: Object.freeze([...cooked.center]) as Readonly<Vec3>, options: given });
       body = this.add('mesh', staticMeshSize(cooked.boxMin, cooked.boxMax), {
         position, rotation: q as Quat, fixed: true,
         ...(options.friction !== undefined ? { friction: options.friction } : {}),
@@ -2187,6 +2226,7 @@ export class World {
         ...(options.collidesWith !== undefined ? { collidesWith: options.collidesWith } : {}),
         ...(options.reportContacts !== undefined ? { reportContacts: options.reportContacts } : {}),
       }, null, info);
+      if (body) body.assetRef = assetRef;
     } finally {
       if (!body) this.solver.freeGeometry(offset);
     }
@@ -2219,6 +2259,8 @@ export class World {
     if (this.solver.nativeSensorsActive) throw new Error(`${what}: heightfields are not supported in a World with sensors`);
     const pose = copyBodyPatch({ position: options.position, rotation: options.rotation });
     const hf = prepareHeightfield({ heights: options.heights, rows: options.rows, columns: options.columns, size: options.size, holes: options.holes, precision: options.precision }, what);
+    const { rows, columns, heights, holes } = options;
+    const assetRef = options.asset === undefined ? null : Object.freeze({ id: options.asset, hash: sceneAssetHash({ type: 'heightfield', rows, columns, heights, ...(holes != null ? { holes } : {}) }) });
     const vec4s = heightfieldRecordVec4s(hf.rows, hf.columns, hf.precision === 'f32', hf.holes !== null);
     const q = pose.rotation ?? [0, 0, 0, 1];
     const p = pose.position ?? [0, 0, 0];
@@ -2236,6 +2278,7 @@ export class World {
         ...(options.collidesWith !== undefined ? { collidesWith: options.collidesWith } : {}),
         ...(options.reportContacts !== undefined ? { reportContacts: options.reportContacts } : {}),
       }, null, null, heightfieldInfo(hf, offset, vec4s));
+      if (body) body.assetRef = assetRef;
     } finally {
       if (!body) this.solver.freeGeometry(offset);
     }

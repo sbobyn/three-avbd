@@ -3,15 +3,19 @@
 // and cost only, nothing built:
 //
 //   iterations   every body's iterations raised (the World option `iterations`; on main);
-//   particle     the particle primal run for P iterations, the rigid primal for 10 (the dual every iteration);
+//   particle     the particle primal run for P iterations, the rigid primal for 10: the World option
+//                `particleIterations` (on main since STE-3653's split; the iterations past 10 run the particle passes
+//                and the dual of the rows with a dynamic particle only. The experiment patch below ran the full
+//                dual every iteration instead);
+//   rigid        the reverse (`iterations` R, `particleIterations` 10): rigid iterations raised, particles at 10;
 //   projection   K passes, after the last dual, moving each over-limit edge's particles back to (1 + ε)·rest
 //                (by inverse mass, colour by colour, averaged over a particle's over-limit edges), before the
 //                velocities are taken: a final strain-limit projection;
 //   ramp         the strain-limit row's penalty ramp (LIMIT_RAMP, 100·β) raised, on every limited edge (the
 //                upper bound of a ramp raised only on edges touching a proxy).
 //
-// `particle`, `projection` and `ramp` need the local experiment patch in
-// docs/measurements/running-capes-2026-12-04.patch (on main they are ignored); `iterations` runs on main.
+// `projection` and `ramp` need the local experiment patch in docs/measurements/running-capes-2026-12-04.patch (on
+// main they are ignored); `iterations`, `particle` and `rigid` run on main.
 //
 // Measures (the crowd: 16 figures running, dt 1/120, page settings, posed and read every step for 2 s): the largest
 // cape and skirt edge strain after the first second, steps over 3% after it, the median; pins, depth past resting
@@ -32,7 +36,7 @@ const args = process.argv.slice(2);
 const oneAt = args.indexOf('--one');
 if (oneAt >= 0) {
   const c = JSON.parse(args[oneAt + 1]) as Config;
-  (globalThis as { __avbdExperiment?: unknown }).__avbdExperiment = { particleIterations: c.particleIterations, projection: c.projection, limitRamp: c.limitRamp };
+  (globalThis as { __avbdExperiment?: unknown }).__avbdExperiment = { projection: c.projection, limitRamp: c.limitRamp };
   const result = await measure(c);
   console.log(`RESULT ${JSON.stringify(result)}`);
   process.exit(0);
@@ -57,13 +61,14 @@ async function measure(c: Config) {
   if (!device) throw new Error(`no GPU: ${skip}`);
   const gpu: GPUDevice = device;
   const part = c.part ?? 'both';
+  const split = c.particleIterations !== undefined ? { particleIterations: c.particleIterations } : {};
   const strain = part === 'time' ? null : await strainOf();
   const time = part === 'strain' ? null : await timeOf();
   return { ...c, ...strain, ...time };
 
   async function strainOf() {
   // Strain and the other bounds: 16 running, 2 s, every step
-  const world = await World.create({ device: gpu, ...worldOptions(16, 'run'), iterations: c.iterations });
+  const world = await World.create({ device: gpu, ...worldOptions(16, 'run'), iterations: c.iterations, ...split });
   const crowd = buildGarmentCrowd(world, 16, 'run');
   const e = crowd.cloth.topology.edges;
   const r = crowd.cloth.topology.positions;
@@ -98,7 +103,7 @@ async function measure(c: Config) {
   const before = otherGpuWork();
   const times: number[] = [];
   for (let rep = 0; rep < 2; rep++) {
-    const w = await World.create({ device: gpu, ...worldOptions(64, 'run'), iterations: c.iterations });
+    const w = await World.create({ device: gpu, ...worldOptions(64, 'run'), iterations: c.iterations, ...split });
     const g = buildGarmentCrowd(w, 64, 'run');
     let start = 0;
     let steps = 0;
@@ -131,8 +136,9 @@ const onlyAt = args.indexOf('--only');
 const ONLY = onlyAt >= 0 ? args[onlyAt + 1].split(',') : null;
 const configs: Config[] = [
   { label: 'base', iterations: 10 },
-  ...[12, 14, 16, 20, 22, 24].map((n) => ({ label: `iterations ${n}`, iterations: n })),
-  ...[14, 16, 20, 22, 24].map((n) => ({ label: `particle ${n}`, iterations: 10, particleIterations: n })),
+  ...[12, 14, 16, 20, 22, 24, 30].map((n) => ({ label: `iterations ${n}`, iterations: n })),
+  ...[14, 16, 20, 22, 24, 30].map((n) => ({ label: `particle ${n}`, iterations: 10, particleIterations: n })),
+  ...[24, 30].map((n) => ({ label: `rigid ${n}`, iterations: n, particleIterations: 10 })),
   ...[2, 4, 8, 16].map((k) => ({ label: `projection ${k}`, iterations: 10, projection: k })),
   { label: 'particle 14, projection 4', iterations: 10, particleIterations: 14, projection: 4 },
   ...[300, 1000, 10000].map((ramp) => ({ label: `ramp ${ramp}`, iterations: 10, limitRamp: ramp })),
