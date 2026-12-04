@@ -7,8 +7,11 @@ import type { SolverSnapshotState } from '../avbd3d/gpu/solver.ts';
 
 /** The snapshot format's name, in every snapshot and at the start of its binary encoding. */
 export const SNAPSHOT_FORMAT = 'three-avbd/world-snapshot';
-/** The one version this build reads and writes. Any other is refused (no migration). */
-export const SNAPSHOT_VERSION = 1;
+/**
+ * The one version this build reads and writes. Any other is refused (no migration). 2 (2026-12-04): a
+ * section may hold only parts of its buffer (`ranges`); 1 held every buffer whole (never shipped).
+ */
+export const SNAPSHOT_VERSION = 2;
 
 /** A snapshot this build cannot use: unknown format or version, truncated, malformed, or saved from a different World. */
 export class WorldSnapshotError extends Error {
@@ -52,6 +55,51 @@ export interface WorldSnapshotState {
   cold: number[];
   /** Disabled bodies' last observed state, by slot. */
   frozen: { slot: number; state: unknown }[];
+  /**
+   * The geometry buffer's records in use (hulls, static meshes, heightfields, compounds), by
+   * reference: their byte length and hash. A World built the same way uploads the same bytes; restore
+   * reads its own back and compares.
+   */
+  geometry: { bytes: number; hash: string };
+  /** Kinematic targets' host side (null: maxTargets 0): poses, what the next step writes, which hold still. */
+  targets: TargetsSnapshot | null;
+  /** Standing forces and queued impulses, by slot, in the order they were first set (Body.applyForce, applyImpulse). */
+  pushes: { forces: PushSnapshot[]; impulses: PushSnapshot[] };
+  /** Body.moveTo: queued since the last step, and sliding (steps left), by slot. */
+  moves: { slot: number; position: number[]; rotation: number[] | null }[];
+  sliding: { slot: number; left: number; position: number[]; rotation: number[] | null }[];
+  /** Contact reporting's host side (null: no contact watch); its buffers are the contactWatch* sections. */
+  contacts: ContactsSnapshot | null;
+}
+
+/** @internal One body's pushes (push.ts Pushes). */
+export interface PushSnapshot { slot: number; lin: number[]; offLin: number[]; moment: number[] }
+
+/** @internal The contact watch's size and parity, the World's event counters and the removed bodies events may still name. */
+export interface ContactsSnapshot {
+  pairs: number;
+  capacity: number;
+  flip: number;
+  live: boolean;
+  overflows: number;
+  dropped: number;
+  growTo: number;
+  /** Removed bodies kept for events: lifetime ID and the step each was removed at. */
+  retired: [number, number][];
+}
+
+/** @internal Targets as the next step's writeTargetPoses finds them (World.addTarget, addTargets). */
+export interface TargetsSnapshot {
+  /** Targets outside groups, by record index: the pose set last, the pose last written, and what is queued. */
+  singles: { index: number; pose: number[]; stepped: number[]; framed: boolean; settle: boolean; write: boolean | null; placement: number[] | null }[];
+  /** Groups, by first record. */
+  groups: { first: number; poses: number[]; written: number[]; placement: number[] | null; dirty: boolean; teleport: boolean; framed: boolean; settle: boolean }[];
+}
+
+export interface SnapshotSection {
+  name: string;
+  bytes: number;
+  ranges?: [number, number][];
 }
 
 export interface WorldSnapshotHeader {
@@ -63,8 +111,11 @@ export interface WorldSnapshotHeader {
   world: WorldSnapshotState;
   /** @internal */
   solver: SolverSnapshotState;
-  /** Every section's name and byte length, in order. */
-  sections: { name: string; bytes: number }[];
+  /**
+   * Every section's name and byte length, in order. `ranges`: the section holds only these parts of
+   * its buffer (byte offset, byte length), one after another; the rest is never read (absent: all of it).
+   */
+  sections: SnapshotSection[];
 }
 
 /**
@@ -112,6 +163,16 @@ export function checkSnapshot(value: unknown): WorldSnapshot {
     if (!entry || typeof entry.name !== 'string' || !Number.isSafeInteger(entry.bytes) || entry.bytes < 0) fail('a section entry is malformed');
     if (names.has(entry.name)) fail(`section ${entry.name} is listed twice`);
     names.add(entry.name);
+    if (entry.ranges !== undefined) {
+      if (!Array.isArray(entry.ranges)) fail(`section ${entry.name}'s ranges are malformed`);
+      let end = 0, total = 0;
+      for (const r of entry.ranges) {
+        if (!Array.isArray(r) || r.length !== 2 || !r.every((v) => Number.isSafeInteger(v) && v >= 0 && v % 4 === 0) || r[0] < end) fail(`section ${entry.name}'s ranges are malformed (4-byte aligned, in order, not overlapping)`);
+        end = r[0] + r[1];
+        total += r[1];
+      }
+      if (total !== entry.bytes) fail(`section ${entry.name}'s ranges hold ${total} bytes, not ${entry.bytes}`);
+    }
     const bytes = s.sections![entry.name];
     if (!(bytes instanceof Uint8Array)) fail(`section ${entry.name} is missing or not a Uint8Array`);
     if (bytes!.byteLength !== entry.bytes) fail(`section ${entry.name} holds ${bytes!.byteLength} bytes, not the ${entry.bytes} its header lists (truncated or altered)`);

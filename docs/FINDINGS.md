@@ -2,6 +2,92 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — World snapshots, slice 4: forces, moveTo, body pools, sensors and contact reporting resume bit-identically, events included; 36.9 ms to save and 118 ms to restore at 100,000 bodies on a quiet GPU (STE-3347)
+
+Source: branch `ste-3347-snapshot-refusals` (stacked on slice 3 at `24a1f39`). Measured with
+`tests-gpu/world-snapshot.gpu.test.ts` and `tools/snapshot-measure.ts` on Dawn (`apple · metal-3`),
+M4 Max. Nothing here is for the M1 or the GTX 1080.
+
+- Scene: a sensor gate reporting contacts, a platform moved by `moveTo`, boxes with a standing force,
+  and either a body pool (fixed storage) or sleep (adaptive storage). Saved at step 61 with an
+  impulse and a `moveTo` queued (and, with the pool, a reporting box just removed). Then 300 more
+  steps with leases, a release, impulses, a move and `clearForces`.
+  - Every section is bit-identical, including the append-ordered ones and the four contact-watch
+    sections.
+  - The contact events after the save match as sorted lists: 16 with the pool and 21 with sleep,
+    including the sensor's events and the removed box's end event.
+- Mutation checks: leaving out the restored forces, the impulses, the queued move or the watch's
+  buffers fails the test. Leaving out the watch's set parity fails it only through the saved parity
+  (the events still matched: a scene at rest has the same pairs in both sets).
+- A first version diverged after the save. The cause was the test, not the snapshot: with no
+  readbacks, `Body.position` (an impulse's point) read the build-time pose in the saved World and
+  the restored pose in the rebuilt one. With a readback every step, both read the current pose.
+  A restore updates what bodies read, as a readback of every body would.
+- Quiet-GPU timing (first run with no other node test or bench job running), medians of 5 saves and
+  3 restores:
+  - 10,000 bodies: 9.6 MiB, save 4.2 ms, restore 12.1 ms (fingerprint 1.5).
+  - 100,000 bodies: 94.6 MiB, save 36.9 ms, restore 118 ms (fingerprint 21.7).
+
+  The busy-machine figures from slices 1 and 2 were 7.0 / 12.6 ms and 45.7 / 127 ms.
+- Still refused: SDF collisions (they need the bridge's pairs, warm-start and event buffers, and the
+  fields by hash), a queued wake (the sleep stage's requests are not saved), and an unread replaced
+  contact watch.
+
+## 2026-12-04 — World snapshots, slice 3: compounds on a heightfield resume bit-identically; geometry is kept by hash, not bytes (STE-3347)
+
+Source: branch `ste-3347-snapshot-colliders` (stacked on slice 2 at `fa0b174`, merged with `main` at
+`39786f1`). Measured with `tests-gpu/world-snapshot.gpu.test.ts` on Dawn (`apple · metal-3`), M4 Max.
+Sizes and bit comparisons are exact. Nothing here is for the M1 or the GTX 1080.
+
+- Scene: a 17 × 17 heightfield, a static 8 × 8 grid mesh, 18 compounds (three shapes) and 6 boxes,
+  with sleep; 26 bodies. Saved at step 90, then 600 more steps in the saved World and in a rebuilt,
+  restored one: every non-append-ordered section bit-identical.
+- Snapshot sections 186,796 bytes. The geometry region they refer to (hull, mesh, heightfield and
+  compound records) is 9,536 bytes, kept as a length and a 64-bit hash.
+- Decision: by reference. Only the host writes the geometry buffer (at adds), so a World rebuilt by
+  the same code holds the same bytes. A cooked mesh can be megabytes, and embedding would copy it
+  into every snapshot. Restore hashes the rebuilt World's region first.
+- Check: the same terrain with one interior height raised 0.01 m keeps its bounds, so its body records
+  and structure fingerprint are unchanged. Restore refuses it by the geometry hash, before any write.
+- The geometry staging capacity (adaptive storage grows it) is now saved and restored exactly, like the
+  contact capacities.
+
+## 2026-12-04 — World snapshots, slice 2: contact stores saved to their in-use extent (287 → 94.7 MiB at 100,000 bodies); a flag in the wind with three kinds of pin resumes bit-identically (STE-3347)
+
+Source: branch `ste-3347-snapshot-particles` from `main` at `3b31785`. Measured with
+`tools/snapshot-measure.ts` and `tests-gpu/world-snapshot.gpu.test.ts` on Dawn (`apple · metal-3`),
+M4 Max. Other agents' node processes ran at 70–130% CPU throughout, so milliseconds here are not
+quiet-GPU numbers; sizes and bit comparisons are exact. Nothing here is for the M1 or the GTX 1080.
+
+- **Size.** Slice 1 saved the parked store and the contact and manifold buffers whole, at capacity.
+  They are now read only to the counts a step reads them to:
+  - contacts and manifolds to the larger of the current and previous counts, in both parities;
+  - each parked half to its manifold and contact counts.
+
+  The counts come from a first read of the counters and the sleep state. The format records the
+  ranges, so it is version 2, and version 1 is refused.
+
+  | bodies | before | after | after, largest sections |
+  |---|---|---|---|
+  | 10,000 | 28.9 MiB | 9.7 MiB | contacts 2 × 2.4, bodies 1.5 MiB |
+  | 100,000 | 287 MiB | 94.7 MiB | contacts 2 × 24.4, bodies 15.3, sleep state 6.1 MiB |
+
+  The scene is 10-box columns with sleep, 60 steps. The pile with sleep in the tests went from
+  3.2 MB to 256 KB. All slice 1 resume tests stay bit-identical with what was left out zero-filled
+  on restore, which is the evidence that nothing past the counts is read.
+- **Time (busy machine, one run).**
+  - 10,000 bodies: save 7.0 ms, restore 12.6 ms.
+  - 100,000 bodies: save 45.7 ms, restore 127 ms, fingerprint 22 ms.
+  - The extra counters read is in these.
+- **Particles, cloth and targets.**
+  - A 25 × 17 flag in an 8 m/s gusting wind, with aero, bending, damping, a 2% strain limit,
+    tethers and compensated positions. One corner is pinned in the world, one to a target moved
+    every step, one held softly by a target-group member set every step. A sphere drops through it.
+  - Saved at step 120 and run 600 more steps: identical to the byte except the grid's append order.
+  - Mutation check: with the host copy of the target records not restored, the same test fails
+    (bodies, joints and refs differ). That copy is what the next `writeTargets` moves each target
+    from.
+
 ## 2026-12-04 — The tablecloth's props move at zero friction because they rest half a radius into the cloth's particles: the 1 cm contact margin, not friction or a contact defect (STE-3653)
 
 Source: branch `ste-3653-one-prop` from `main` at `6a24c43`. Measured with `scripts/one-prop.ts`
