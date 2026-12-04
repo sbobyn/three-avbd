@@ -30,6 +30,17 @@ export class Rigid {
   radius: number;
   /** A 3-DOF block (Particle), not in the demo: the solver updates its position only. */
   readonly particle: boolean = false;
+  /**
+   * A sensor, not in the demo (opt-in): its contacts are found but carry no force (the GPU's native
+   * sensors zero their λ and penalty), and they join no island for sleeping (./sleep.ts).
+   */
+  sensor = false;
+  /** Island sleeping (./sleep.ts, only with `solver.sleep` set): whether the body is asleep (frozen). */
+  sleeping = false;
+  /** Per-body opt-out of sleeping: false keeps the body's island awake. */
+  allowSleep = true;
+  /** Seconds the body has stayed below the sleep thresholds (kept only with `solver.sleep` set). */
+  stillTime = 0;
 
   constructor(
     solver: Solver,

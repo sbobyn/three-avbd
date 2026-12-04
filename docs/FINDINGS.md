@@ -2,6 +2,51 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-03 — Reference island sleeping (S2, STE-3332)
+
+`scripts/sleep-reference.ts` (CPU reference, f64, 10 iterations, dt 1/60, default thresholds
+0.05 m/s, 0.05 rad/s, 0.5 s; deterministic, only the ms columns depend on the machine, here the
+M4 Max). Design and departures: [SLEEPING_AND_DISPATCH_DESIGN §7, S2 progress](SLEEPING_AND_DISPATCH_DESIGN.md#7-migration-as-small-prs).
+
+| Scene | Dynamic bodies | All asleep at step | Islands | Awake ms/step | Asleep ms/step |
+|---|---|---|---|---|---|
+| Stack (10) | 10 | 263 | 1 | 0.47 | 0.01 |
+| Pyramid (16 rows) | 136 | 332 | 1 | 12.6 | 0.05 |
+| Soft Body | 192 | 788 (first 423) | 3 | 5.6 | 0.52 |
+| Bridge | 88 | 2489 | 1 | 5.9 | 0.04 |
+| Seeded pile 3×3×3 / 6×6×3 | 27 / 108 | 59 / 100 | 5 / 20 | 0.8 / 2.7 | 0.01 / 0.03 |
+| Seeded pile 10×10×10 | 1,000 | not by 3,600 (first 174) | 59 asleep | 74 | — |
+| Rope, Heavy Rope | 19 | never (springs swing at 0.3–28 m/s) | — | 0.2 | — |
+
+Asleep, a step does no body or force work (0 primal solves, dual updates, force initializations
+and velocity updates); what remains is the reference's O(n²) broadphase loop, which skips the
+asleep pairs without a distance test. The 1,000-box pile (10 layers of thin jittered boxes) does not all sleep in 60 s: small islands at the edge sleep from step 174, but about 900 bodies stay one island, and at any sample from 20 s to 30 s 38–46 of them are above the thresholds (median speed of the awake bodies 4 mm/s; peaks 0.1–0.15 m/s, with occasional bursts to 5 m/s at 30 s), so whole-island sleep never triggers. This is §8's "creep versus thresholds" risk, measured on the reference at 10 iterations: a large connected pile is held awake by its least settled few percent. S3 should measure the GPU piles before choosing thresholds; the probe was a scratch run (per 300 steps: awake count, count above thresholds, max and median speed), not part of the script's output.
+
+Wake with cold contacts (warm-start option (a)), 600 steps after the wake, against the same scene
+never slept:
+
+| | Max penetration | Max displacement | First step | Peak speed | Top body at the end | Asleep again |
+|---|---|---|---|---|---|---|
+| Stack, never slept | 11.0 mm | 1.3 mm | 0.0 mm | 0.001 m/s | −0.2 mm | — |
+| Stack, woken by `wake()` | 32.6 mm | 65.0 mm | 2.8 mm | 0.81 m/s | −2.3 mm | 68 steps |
+| Pyramid, never slept | 13.4 mm | 12.5 mm | 0.1 mm | 0.12 m/s | 0.0 mm | — |
+| Pyramid, woken by `wake()` | 22.7 mm | 43.4 mm | 2.8 mm | 0.66 m/s | −6.8 mm | 59 steps |
+
+The bound stated before measuring (penetration within 1 cm and displacement within 2 cm of the
+control) is not met: cold contacts start at λ = 0 and the penalty floor, so a loaded stack sags by
+2–3 cm and rebounds before it settles again. With a 0.1 m/s tap on the top body the woken runs are
+about the same (stack 33.4 mm, 86 mm; pyramid 22.7 mm, 44 mm); the tapped stack control itself
+moves 128 mm. Neither scene toppled. The GPU's cold penalty is m/dt² (Stage 8n), so the GPU jolt
+must be measured in S3; these numbers argue for parked warm starts (S5) for tall stacks.
+
+False-sleep probes: a thrown body never sleeps in the air; a ball from rest on a 0.5°, 1° or 5°
+slope never sleeps; leaning 10-box towers topple with sleeping on exactly when they do without
+(0.0675 m per box stands in both, 0.07 topples in both). A pendulum (L 1 m) sleeps once its swing,
+shrunk by AVBD's damping, stays under 0.05 m/s for 0.5 s at a turning point (from 0.3, 0.1, 0.05,
+0.02 rad: steps 1932, 1152, 614, 71, all at about 15 mm amplitude), and a ball from rest on a 0.25°
+slope sleeps at step 32 and stays: a velocity criterion cannot tell a start from rest under
+0.1 m/s² of acceleration from rest.
+
 ## 2026-12-03 — Capsules
 
 STE-3340 (D2-4 of [SKELETON_COUPLING_DESIGN](SKELETON_COUPLING_DESIGN.md)). M4 Max, headless Dawn on
