@@ -140,6 +140,15 @@ export interface WorldOptions {
    */
   bodyFrameInertia?: boolean;
   /**
+   * Opt-in position precision (GpuSolverOptions.positionPrecision, docs/API.md "Position precision"): 'compensated'
+   * keeps each dynamic body's position as its f32 plus the part below its ulp, so a stiff strip, sheet or resting
+   * stack far from the origin settles as it does at the origin (f32 rounds away updates under half an ulp: 7.6 µm
+   * at 100 m). No new buffer or dispatch. Absent, the World compiles exactly what it did. Measured on an M4 Max only.
+   * 'displacement' keeps that part within a step only; it is kept for comparison (docs/FINDINGS.md) and settles
+   * worse far out.
+   */
+  positionPrecision?: 'compensated' | 'displacement';
+  /**
    * Opt-in island sleeping (STE-3332, docs/SLEEPING_AND_DISPATCH_DESIGN.md §5; absent or false: the
    * World compiles and encodes exactly what it did). `true` is the recommended rule, defaultSleep();
    * or thresholds of your own (SleepParams: linear and angular speed limits, the time an island must
@@ -1342,7 +1351,11 @@ export class World {
   private pendingDistances: DistanceConstraints[] = [];
   private readonly distances = new Set<DistanceConstraints>();
   private pendingBends: BendingElements[] = [];
+  /** Particle pairs kept apart while a distance constraint holds (excludeWhileHeld, D3-7), placed with it. */
+  private pendingExclusions: { set: ParticleSet; d: DistanceConstraints; list: Uint32Array }[] = [];
   private readonly bends = new Set<BendingElements>();
+  /** Particle sets whose particles collide with each other and with other such sets (setSelfCollision, D3-7). */
+  private readonly selfColliding = new Set<ParticleSet>();
   private pendingAttachments: Attachment[] = [];
   private readonly attachments = new Set<Attachment>();
   /** Pin attachments held (placed or pending). */
@@ -1396,6 +1409,7 @@ export class World {
       ...(options.dispatch?.skipRigidPrimal ? { skipRigidPrimal: true } : {}),
       ...(jointTuning ? { joints: jointTuning } : {}),
       ...(options.bodyFrameInertia ? { bodyFrameInertia: true } : {}),
+      ...(options.positionPrecision ? { positionPrecision: options.positionPrecision } : {}),
       ...(sleep ? { sleep } : {}),
     });
     this.solver.lifecyclePending = () => this.resets.size > 0 || this.lifecycleDirty.size > 0;
@@ -1450,6 +1464,7 @@ export class World {
     }
     if (options.contactOverflowGuard !== undefined && typeof options.contactOverflowGuard !== 'boolean') throw new TypeError(`World.create: contactOverflowGuard must be true or false, not ${String(options.contactOverflowGuard)}`);
     if (options.bodyFrameInertia !== undefined && typeof options.bodyFrameInertia !== 'boolean') throw new TypeError(`World.create: bodyFrameInertia must be true or false, not ${String(options.bodyFrameInertia)}`);
+    if (options.positionPrecision !== undefined && options.positionPrecision !== 'compensated' && options.positionPrecision !== 'displacement') throw new TypeError(`World.create: positionPrecision must be 'compensated' or 'displacement', not ${String(options.positionPrecision)}`);
     worldSleep(options);
     for (const key of ['maxParticles', 'maxTargets'] as const) {
       const n = options[key];
@@ -2795,6 +2810,7 @@ export class World {
     for (const d of [...this.distances, ...this.pendingDistances]) if (d.ends.some(([a, b]) => touches(a) || touches(b))) d.remove();
     for (const b of [...this.bends, ...this.pendingBends]) if (b.set === set) b.remove();
     for (const a of [...this.attachments, ...this.pendingAttachments]) if (a.set === set) a.remove();
+    if (this.selfColliding.delete(set)) this.updateSelfRanges();
     set.markRemoved();
     this.liveSets.delete(set);
     this.particleWrites.delete(set);
@@ -2916,6 +2932,50 @@ export class World {
     const bending = new BendingElements(this, set, Uint32Array.from(flat), K, c, stiffness);
     this.pendingBends.push(bending);
     return bending;
+  }
+
+  /**
+   * @internal Cloth (STE-3653 D3-7, docs/CLOTH_DESIGN.md §4.3 C1): whether `set`'s particles collide
+   * with each other and with every other self-colliding set's, as spheres of their radii, from the next
+   * step. Pairs joined by a distance or bending element stay apart (the solver's no-collide list), and
+   * so do pairs given to excludeWhileHeld (a hinge's opposite vertices). The first set turned on compiles
+   * the self-collision broadphase; refused with sleep (and by the solver with islands or fixed storage).
+   */
+  setSelfCollision(set: ParticleSet, on: boolean): void {
+    const what = 'setSelfCollision';
+    this.assertLive(what);
+    if (!(set instanceof ParticleSet) || !this.liveSets.has(set)) throw new Error(`World.${what}: set is a live ParticleSet of this World`);
+    if (on === this.selfColliding.has(set)) return;
+    if (on) this.selfColliding.add(set);
+    else this.selfColliding.delete(set);
+    try {
+      this.updateSelfRanges();
+    } catch (error) {
+      if (on) this.selfColliding.delete(set);
+      throw error;
+    }
+  }
+
+  /**
+   * @internal Cloth (STE-3653 D3-7): particles a and b of `set` (the particle indices of `list`'s
+   * (k, a, b) triples) do not collide while constraint k of `d` holds (its record live, with a
+   * stiffness), from the step that places `d`: a hinge's two opposite vertices, kept apart by its
+   * interior edge. Gone with the constraint.
+   */
+  excludeWhileHeld(set: ParticleSet, d: DistanceConstraints, list: Uint32Array): void {
+    const what = 'excludeWhileHeld';
+    this.assertLive(what);
+    if (!(list.length % 3 === 0 && list.every((x, i) => (i % 3 === 0 ? x < d.count : x < set.count)))) throw new RangeError(`World.${what}: list is (constraint, particle, particle) triples within d and set`);
+    this.pendingExclusions.push({ set, d, list });
+  }
+
+  /** @internal Whether `set` is self-colliding (setSelfCollision). */
+  isSelfColliding(set: ParticleSet): boolean {
+    return this.selfColliding.has(set);
+  }
+
+  private updateSelfRanges(): void {
+    this.solver.setSelfCollisionRanges([...this.selfColliding].map((set) => ({ first: set.offset, count: set.count })));
   }
 
   /** @internal BendingElements.setEnabled. */
@@ -3413,6 +3473,17 @@ export class World {
         }));
         b.slots = this.solver.appendBends(specs);
         this.bends.add(b);
+      }
+    }
+    if (this.pendingExclusions.length) {
+      const pending = this.pendingExclusions;
+      this.pendingExclusions = [];
+      for (const { set, d, list } of pending) {
+        // A constraint removed before it was placed takes its pairs with it
+        if (!this.distances.has(d) || !this.liveSets.has(set)) continue;
+        const pairs = [];
+        for (let i = 0; i < list.length; i += 3) pairs.push({ a: set.offset + list[i + 1], b: set.offset + list[i + 2], slot: d.slots[list[i]] });
+        this.solver.excludeParticlePairs(pairs);
       }
     }
     if (this.pendingAttachments.length) {

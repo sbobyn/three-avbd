@@ -46,6 +46,7 @@ import { checkJointTuning, tuneJointsWGSL, type JointTuning } from './wgsl-joint
 import { limitSolveWGSL } from './wgsl-strain-limit.ts';
 import { bendSolveWGSL, bendTopologyWGSL } from './wgsl-bending.ts';
 import { bodyFrameInertiaWGSL } from './wgsl-body-inertia.ts';
+import { type PositionPrecision, positionPrecisionWGSL } from './wgsl-position-precision.ts';
 import { LARGE_FACTOR, largestSmall } from './radii.ts';
 import { estimateOverlaps } from './overlap-estimate.ts';
 import { IGNORE_SLOT, NoCollideTable } from './no-collide.ts';
@@ -537,6 +538,15 @@ export interface GpuSolverOptions {
    */
   bodyFrameInertia?: boolean;
   /**
+   * Opt-in, default none (2026-12-04, ./wgsl-position-precision.ts, docs/API.md "Position precision"): each
+   * dynamic body's position is kept as the f32 `pos` plus a part below its ulp, so primal updates smaller than
+   * half an ulp (which the default rounds away far from the origin, stalling stiff systems short of rest) are
+   * kept. 'compensated' carries that part from step to step; 'displacement' only within a step (compared in the
+   * findings). No new buffer or binding. Absent, the solve and particle modules are exactly the default's. Not
+   * with a custom solve module.
+   */
+  positionPrecision?: PositionPrecision;
+  /**
    * Opt-in island sleeping (docs/SLEEPING_AND_DISPATCH_DESIGN.md §4, S3; ./sleeping.ts), with the
    * reference's thresholds (../ref/sleep.ts SleepParams: defaultSleep() is the recommended rule).
    * Default: none, and nothing of it is made, compiled or encoded. Not with fixed storage, a custom
@@ -837,6 +847,8 @@ export class GpuSolver3D {
   private readonly jointTuning: Readonly<JointTuning> | null;
   /** GpuSolverOptions.bodyFrameInertia. */
   readonly bodyFrameInertia: boolean;
+  /** GpuSolverOptions.positionPrecision (null: the default). */
+  readonly positionPrecision: PositionPrecision | null;
   /** Whether the solve module holds the swing-twist limit rows (T_SWING_TWIST), as `hinge` (enableSwingTwist). */
   private swingTwist = false;
   /** @internal World command intent not submitted yet. */
@@ -1025,6 +1037,9 @@ export class GpuSolver3D {
   private large: number[] = [];
   /** No-collide entries (hi, lo, joint slot or IGNORE_SLOT for IgnoreCollision), sorted by (hi, lo). */
   private readonly noCollideTable = new NoCollideTable();
+  /** Self-colliding particle ranges as body indices, [first, end) pairs, sorted and disjoint (setSelfCollisionRanges). */
+  private selfRanges: number[] = [];
+  private selfRangesDirty = false;
   /** Joint slots released (releaseJoints), for appendJoints to fill before growing. */
   private freeSlots: number[] = [];
 
@@ -1082,6 +1097,9 @@ export class GpuSolver3D {
     if (options.bodyFrameInertia !== undefined && typeof options.bodyFrameInertia !== 'boolean') throw new Error('GpuSolver3D: bodyFrameInertia must be boolean');
     if (options.bodyFrameInertia && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: bodyFrameInertia needs the built-in solve shaders');
     this.bodyFrameInertia = options.bodyFrameInertia ?? false;
+    if (options.positionPrecision !== undefined && options.positionPrecision !== 'compensated' && options.positionPrecision !== 'displacement') throw new Error("GpuSolver3D: positionPrecision must be 'compensated' or 'displacement'");
+    if (options.positionPrecision && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: positionPrecision needs the built-in solve shaders');
+    this.positionPrecision = options.positionPrecision ?? null;
     this.distance = options.distanceElements ? 'rigid' : distanceCode(ref);
     this.hinge = ref.forces.some((f) => f instanceof Hinge);
     this.strainLimit = strainLimitCode(ref, 'GpuSolver3D');
@@ -1338,7 +1356,7 @@ ${particleArgs}    ` }),
     // Rigid-only solvers (no distance element) compile exactly the modules they did before D1-4
     const builtIn = this.distance === 'none' && !this.hinge && !this.swingTwist ? (this.sensorProof ? sensorProofSolveWGSL : solveBodyAuxWGSL) : solveWGSLFor(this.distance, this.hinge, this.sensorProof, this.swingTwist);
     const limited = this.strainLimit ? limitSolveWGSL(builtIn) : builtIn;
-    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), custom: !!shaders.solve, particles, distance: this.distance, hinge: this.hinge, ...(this.swingTwist ? { swingTwist: true } : {}), sensorProof: this.sensorProof, ...(this.directPrimal ? { directPrimal: true } : {}), ...(this.jointTuning ? { joints: this.jointTuning } : {}), ...(this.bodyFrameInertia ? { bodyFrameInertia: true } : {}), ...(this.strainLimit ? { strainLimit: true } : {}), ...(this.bending ? { bending: true } : {}) });
+    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? positionPrecisionWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), this.positionPrecision), custom: !!shaders.solve, particles, distance: this.distance, hinge: this.hinge, ...(this.swingTwist ? { swingTwist: true } : {}), sensorProof: this.sensorProof, ...(this.directPrimal ? { directPrimal: true } : {}), ...(this.jointTuning ? { joints: this.jointTuning } : {}), ...(this.bodyFrameInertia ? { bodyFrameInertia: true } : {}), ...(this.positionPrecision ? { positionPrecision: this.positionPrecision } : {}), ...(this.strainLimit ? { strainLimit: true } : {}), ...(this.bending ? { bending: true } : {}) });
   }
 
   private allocateJoints(capacity: number): void {
@@ -1808,9 +1826,13 @@ ${particleArgs}    ` }),
     const { large } = this;
     this.largeCount = large.length;
     this.noCollideCount = entries.length;
-    const data = new Uint32Array(Math.max(large.length + 3 * entries.length, 4));
+    // The self-collision broadphase reads its ranges after the list: their count, then [first, end) each
+    const self = this.collision.selfCollision ? [this.selfRanges.length / 2, ...this.selfRanges] : [];
+    const data = new Uint32Array(Math.max(large.length + 3 * entries.length + self.length, 4));
     data.set(large, 0);
     entries.forEach((e, k) => data.set(e, large.length + 3 * k));
+    data.set(self, large.length + 3 * entries.length);
+    this.selfRangesDirty = false;
     if (this.storage.staticBuffer!.size < data.byteLength) {
       // (A fixed plan holds every body as large and a triple per joint slot: unreachable unless
       // seedFrom, a validation hook, re-adds joints it already has)
@@ -2334,7 +2356,7 @@ ${particleArgs}    ` }),
   private builtInSolveCode(hinge: boolean, swingTwist: boolean, strainLimit: boolean, bending = this.bending): string {
     const code = this.distance === 'none' && !hinge && !swingTwist ? (this.sensorProof ? sensorProofSolveWGSL : solveBodyAuxWGSL) : solveWGSLFor(this.distance, hinge, this.sensorProof, swingTwist);
     const limited = strainLimit ? limitSolveWGSL(code) : code;
-    return bodyFrameInertiaWGSL(tuneJointsWGSL(bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia);
+    return positionPrecisionWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), this.positionPrecision);
   }
 
   /**
@@ -2395,6 +2417,65 @@ ${particleArgs}    ` }),
   /** Whether the solve, particle and topology modules hold the bending elements (enableBending). */
   get bendingCode(): boolean {
     return this.bending;
+  }
+
+  /** Whether the broadphase pairs self-colliding particles (setSelfCollisionRanges with a range, once). */
+  get selfCollisionCode(): boolean {
+    return this.collision.selfCollision;
+  }
+
+  /**
+   * @internal World (STE-3653 D3-7, docs/CLOTH_DESIGN.md §4.3 C1): the particle slots, as runs
+   * `{ first, count }` of the particle region, whose particles collide with each other as spheres of
+   * their radii (and with any other self-colliding particle), from the next step; the rest keep
+   * colliding with rigid bodies only. Replaces the previous ranges. The first non-empty call compiles
+   * the self-collision broadphase (./wgsl-self-collision.ts), once. Pairs joined by an element are
+   * kept apart by the no-collide list (every record's two info endpoints; excludeParticlePairs for
+   * more). Refused with fixed storage, islands or sleep, and without a particle region.
+   */
+  setSelfCollisionRanges(ranges: readonly { first: number; count: number }[]): void {
+    if (this.destroyed) throw new Error('Solver is destroyed');
+    const runs: [number, number][] = [];
+    for (const [k, { first, count }] of ranges.entries()) {
+      if (!(Number.isInteger(first) && Number.isInteger(count) && first >= 0 && count >= 0 && first + count <= this.particleCapacity)) {
+        throw new RangeError(`setSelfCollisionRanges: range ${k} (${first}, ${count}) is not within the ${this.particleCapacity} particle slots`);
+      }
+      if (count > 0) runs.push([this.particleBase + first, this.particleBase + first + count]);
+    }
+    if (runs.length) {
+      if (this.fixed) throw new Error('GpuSolver3D: fixed storage budgets no self-collision ranges: self-collision needs adaptive storage');
+      if (this.islands) throw new Error('GpuSolver3D: self-collision is refused with islands (not measured with particle–particle contacts)');
+      if (this.sleepStage) throw new Error('GpuSolver3D: self-collision is refused with sleep (not measured with particle–particle contacts)');
+      this.collision.useSelfCollision();
+    }
+    // Sorted, overlapping or touching runs merged
+    runs.sort((x, y) => x[0] - y[0]);
+    const merged: number[] = [];
+    for (const [a, b] of runs) {
+      const n = merged.length;
+      if (n && a <= merged[n - 1]) merged[n - 1] = Math.max(merged[n - 1], b);
+      else merged.push(a, b);
+    }
+    if (merged.length === this.selfRanges.length && merged.every((x, i) => x === this.selfRanges[i])) return;
+    this.selfRanges = merged;
+    this.selfRangesDirty = true;
+    this.manifoldsValid = false;
+  }
+
+  /**
+   * @internal World (D3-7): particle slot pairs `a`–`b` that do not collide while joint slot `slot`
+   * holds (its record live, with a stiffness), released with it: on a self-colliding cloth, the two
+   * vertices opposite an interior edge, kept apart by that edge's stretch record (World.excludeWhileHeld).
+   */
+  excludeParticlePairs(pairs: readonly { a: number; b: number; slot: number }[]): void {
+    if (this.destroyed) throw new Error('Solver is destroyed');
+    for (const [k, { a, b, slot }] of pairs.entries()) {
+      const ok = (i: number) => Number.isInteger(i) && i >= 0 && i < this.particleCapacity;
+      if (!(ok(a) && ok(b) && a !== b && Number.isInteger(slot) && slot >= 0 && slot < this.jointCount && this.info[slot * 4] !== T_NONE)) {
+        throw new Error(`excludeParticlePairs: pair ${k} is two different particle slots and a live joint slot`);
+      }
+    }
+    for (const { a, b, slot } of pairs) this.noCollide(this.particleBase + a, this.particleBase + b, slot);
   }
 
   /**
@@ -3426,7 +3507,7 @@ ${particleArgs}    ` }),
       this.anyDynamicRigid = false;
       for (let i = 0; i < this.bodyCount && !this.anyDynamicRigid; i++) if (this.bodies[i].dynamic) this.anyDynamicRigid = true;
     }
-    if (this.radiiDirty || this.noCollideTable.dirty) this.uploadStatics();
+    if (this.radiiDirty || this.noCollideTable.dirty || this.selfRangesDirty) this.uploadStatics();
     if (this.collision.geometry) this.fitStaging();
     const p = this.params;
     if (this.fixedColors) {
