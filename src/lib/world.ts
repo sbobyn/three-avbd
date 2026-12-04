@@ -3907,7 +3907,8 @@ export class World {
   /**
    * Read the bodies' poses and velocities back from the GPU (and see which joints broke): after
    * it resolves, Body.position and the rest reflect its submitted `{ step }` boundary, overlaid
-   * by newer field assignments. `bodies`: only these (a body's record
+   * by newer field assignments. `{ step }` is the last step submitted before the call; steps the
+   * overflow guard held (contactStorage.heldSteps) are counted in it but moved nothing. `bodies`: only these (a body's record
    * is 160 bytes; all of them, at 100k bodies, 16 MB), the rest keeping their last readback. One
    * read at a time: a call while one is running gets that read when it holds every body asked for
    * (as written by then, with no intervening step), else waits and reads them itself. The joints are read too,

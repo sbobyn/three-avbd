@@ -1622,6 +1622,13 @@ surfaces, with at most 256 rays per call. Field rotation maps into the body prin
   flight gets that read when it holds every body asked for as written by then; otherwise it
   waits for it and then reads them itself, so after it resolves those bodies are read. (Before
   the 2026-10-31 fix it returned the read in flight, which might not hold them.)
+  Which step a read shows (2026-12-04, STE-3332, `tests-gpu/world-read.gpu.test.ts`): `{ step }` is
+  the last step submitted before the call, and the data is the GPU's after that step, never older
+  (a read in flight is joined only when no step came between). A step the overflow guard held (see
+  contact storage above) is counted in `{ step }` but moved nothing, so in a loop that never yields
+  poses can read unchanged across hundreds of steps: `world.contactStorage.heldSteps` counts them
+  (a 10,000-body pour stepped 300 at a time without yielding held 254, 300, 266 and 300 of its first
+  four batches). Yield (await something) while a scene outgrows its storage, or size it up front.
   `world.track(bodies)` (null: all) points `readbackEvery` at a subset,
   the player and what's near it, say.
 - `body.gravityScale` reads its authored multiplier; `body.setGravityScale(s)` queues it for

@@ -2,6 +2,22 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — World.read after steps that never yield: honest, and held steps (STE-3332)
+
+`tests-gpu/world-read.gpu.test.ts`, M4 Max (Dawn/Metal). Reported in S4: a 10k-pile loop seemed to
+read values hundreds of steps old. Not a stale read. `{ step }` is the last step submitted before the
+call, and the data is the GPU's after it: a box and a sphere stepped 50 at a time without yielding
+read the same to the bit as twins that awaited the queue after every step, four batches running. A
+read in flight is joined only when no step came between (`readCovers`, the 2026-10-31 fix). What
+looked stale were steps the overflow guard held: contact storage grows from a counters readback that
+lands only when the application yields, so the 10,000-body showcase pour stepped 300 at a time held
+254, 300, 266 and 300 steps of its first four batches; the batches held whole read every pose
+unchanged to the bit, and every batch that ran a step moved all 10,000 bodies. Documented in API.md
+(Reading back). **Correction to the S4 entry below:** its showcase-pile numbers (settled by about
+step 3,600; 30 asleep at step 9,000; 68 spheres spinning at step 6,000) were taken in loops that
+awaited only every 600 or 1,200 steps, so their step counts include held steps; they are
+being remeasured (STE-3332, sleep payoff).
+
 ## 2026-12-03 — Contact and sensor events across sleep (S4, STE-3332)
 
 `tests-gpu/world-sleeping.gpu.test.ts` (the S4 cases) and `tests/sleeping-gpu-host.test.ts`;
