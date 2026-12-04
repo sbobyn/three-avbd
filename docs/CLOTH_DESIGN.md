@@ -1036,3 +1036,63 @@ measuring, with its revisions):
 
 Not done: rest curvature, damping (D3-6), aero (D3-5), the scene spec (D3-8), and switching
 `addCloth`'s default from cross springs to bending.
+
+## D3-7 progress note (2026-12-04, STE-3653)
+
+D3-7 is built: particle self-collision C1, opt-in per cloth (`addCloth({ selfCollision: true })`),
+compiled only into a solver that has a self-colliding range. Source: `wgsl-self-collision.ts` (the
+broadphase rewrite), `CollisionStage3D.useSelfCollision`, `GpuSolver3D.setSelfCollisionRanges` and
+`excludeParticlePairs`, `World.setSelfCollision` and `excludeWhileHeld` (internal), and `addCloth`;
+usage: [API.md](API.md) "Self-collision"; measurements: [FINDINGS](FINDINGS.md),
+`docs/measurements/cloth-self-collision-2026-12-04.json` (`scripts/cloth-self-collision.ts`). A cloth
+World without `selfCollision` (absent or false) makes, writes, compiles and dispatches what `main` did
+(the fake-device log pinned on `967ed50`, `tests/self-collision.test.ts`); the pinned fingerprints,
+hashes and `oracle3d` are unedited. One existing assertion changed: `tests/cloth.test.ts`'s refusal of
+`selfCollision: true` as "not available yet (D3-7)" became a refusal of `selfCollision: 1` as not a
+boolean (as D3-2 did for `strainLimit`). Every scene is near the origin (STE-3701 covers f32 far from
+it). Departures and choices:
+
+1. **Which particles collide is a list of ranges, not a flag a body.** The ranges (body-index runs,
+   sorted and disjoint) follow the no-collide list in the statics buffer, which the broadphase already
+   binds: no new buffer, binding or params word (both params pads are taken). A pair collides only when
+   **both** particles are in a range: a cloth without the option neither collides with itself nor with
+   a self-colliding cloth (§4.3 left "per cloth or World" open).
+2. **The particle broadphase skip is rewritten, not dropped.** The narrowphase already made a sphere of
+   a particle, so only the broadphase changes; the solve, colouring and storage take particle–particle
+   manifolds as any other (one contact each).
+3. **Exclusions.** Edges and cross springs exclude their pairs through the existing list (every record's
+   two endpoints) while the element holds; each hinge's two opposite vertices (§4.3's "bending pairs")
+   are excluded while the hinge's interior edge holds (`excludeWhileHeld`), unless `bend` springs already
+   join them. A disabled cloth (stiffness 0) collides with itself, since the list entries check the
+   joint's stiffness. The first version excluded the opposite vertices only with `bending`; the fold
+   found it (its closest pairs were exactly those vertices), and it was fixed before any number below.
+4. **Refused with sleep and islands** (neither was measured with particle–particle contacts) and with
+   fixed storage (its plan budgets no contacts between particles; a World with particles is adaptive);
+   the solver throws, and `addCloth` in a World made with `sleep` throws before taking a slot. Islands
+   are a solver option only. Bending and the strain limit compose (their variants are in the solve
+   module, the self-collision one in the broadphase): a crosswise pair with `strainLimit: 0.05` and
+   `bending: 1e-3` holds the same bound (17.1 mm against 14).
+5. **The fold needs 120 Hz.** A 1 m sheet dropped edge-on misses the bound at 60 Hz at 10, 20 and 40
+   iterations (closest 7.2 to 10.7 mm against 14): a crease closes faster than detection once a step
+   catches, the penetrating pairs are two edges apart, and AVBD's stabilisation then removes the
+   overlap at about 0.3 mm a step. At 120 Hz it holds at all three (33 to 40 mm). §4.3's tunnelling
+   bound (relative travel below 2r a step) is too loose for the acceptance bound: penetration deeper
+   than r + margin needs only a closing travel above about r + 2 × margin (46 mm here) in the step before a pair is detected.
+
+**Acceptance** (M4 Max only; `pnpm check`; bounds in `scripts/cloth-self-collision.ts`' header, stated
+before measuring, with its revisions; r 25 mm unless said, margin 1 cm):
+
+| Case | Bound | Measured |
+|---|---|---|
+| Crosswise sheets (D3-7), 10/20/40 iterations | closest non-excluded pair ≥ r − margin − 1 mm (14 mm) | 21.7 mm at all three; 39.3 mm at rest (sphere contact 39 mm); control 0.3 mm |
+| Crosswise with `strainLimit` 0.05 and `bending` 1e-3 | same | 17.1 mm |
+| Resting creep (20 iterations) | recorded | 1.93 mm in 4 s flat, 1.01 mm on 15° |
+| Fold onto itself, 10/20/40 iterations | same | 60 Hz: 10.0, 7.2, 10.7 mm (missed; item 5); 120 Hz: 35.3, 33.1, 40.0 mm |
+| Pile (demo 4's case), 16/32/64 sheets of 32 × 32, r 16.1 mm, 20 iterations, 10 s | ≥ 5.1 mm; finite; no overflow | 16.8, 12.1, 12.6 mm; finite; no overflow; not settled at 10 s; demo 4's "≥ r" only at 16 |
+| Defaults | the cloth fake-device log pinned on `967ed50` | equal, with `selfCollision` absent or false |
+| Cost, 10 iterations, 2.5k/10k/40k | hanging within 10% (expected, not a gate) | hanging 1.00×, 1.01×, 1.03× wall (GPU 1.07×, 1.06×, 1.14×); crumpled 1.44×, 1.77×, 1.95× wall |
+
+Iterations: 10 suffice for every case here; the fold needs the smaller step. Not done:
+vertex–triangle and edge–edge contacts (C2, D8), continuous detection (C3), a dynamic–dynamic
+speculative distance, self-collision with sleep or islands, and demo 4 as a page and headless test
+(D3-11). The pile's ≥ r after settling (demo 4) is not met at 32 and 64 sheets in 10 s.

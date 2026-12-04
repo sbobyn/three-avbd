@@ -1037,6 +1037,9 @@ export class GpuSolver3D {
   private large: number[] = [];
   /** No-collide entries (hi, lo, joint slot or IGNORE_SLOT for IgnoreCollision), sorted by (hi, lo). */
   private readonly noCollideTable = new NoCollideTable();
+  /** Self-colliding particle ranges as body indices, [first, end) pairs, sorted and disjoint (setSelfCollisionRanges). */
+  private selfRanges: number[] = [];
+  private selfRangesDirty = false;
   /** Joint slots released (releaseJoints), for appendJoints to fill before growing. */
   private freeSlots: number[] = [];
 
@@ -1643,7 +1646,7 @@ ${particleArgs}    ` }),
         return { mass: Math.fround(b.mass), moments: [0, 0, 0], nativeShape: 'unsupported', sensorProofEligible: false, radius: b.radius, dynamic: b.mass > 0, sphere: false, size: [b.size[0], b.size[1], b.size[2]] };
       }
       // Masked commands upload no shape lane: retain the actual GPU geometry and hull lease.
-      if (current) return { ...current, mass: Math.fround(b.mass), moments: Array.from(b.moment, Math.fround), dynamic: b.mass > 0 };
+      if (current) return this.noteMeshShape({ ...current, mass: Math.fround(b.mass), moments: Array.from(b.moment, Math.fround), dynamic: b.mass > 0 });
       const sphere = isSphere(b);
       const geometry = geometryOf(b);
       if (geometry !== undefined) {
@@ -1663,7 +1666,7 @@ ${particleArgs}    ` }),
       if (old && old !== shape) this.releaseHull(old);
       const hullAt = shape ? (old === shape ? this.hullSlots.get(shape)!.offset : this.acquireHull(shape)) : -1;
       f[o + B_ANGVEL + 3] = sphere ? SHAPE_SPHERE : hullAt >= 0 ? SHAPE_HULL + hullAt : isSail(b) ? SHAPE_SAIL : SHAPE_BOX;
-      return { mass: Math.fround(b.mass), moments: Array.from(b.moment, Math.fround), nativeShape: this.nativeShape(b), sensorProofEligible: this.sensorProof && b.mass === 0 && !sphere && !hullOf(b) && !isSail(b) && [...b.velocityLin, ...b.velocityAng].every(v => v === 0), radius: b.radius, dynamic: b.mass > 0, sphere, size: [b.size[0], b.size[1], b.size[2]], hull: shape };
+      return this.noteMeshShape({ mass: Math.fround(b.mass), moments: Array.from(b.moment, Math.fround), nativeShape: this.nativeShape(b), sensorProofEligible: this.sensorProof && b.mass === 0 && !sphere && !hullOf(b) && !isSail(b) && [...b.velocityLin, ...b.velocityAng].every(v => v === 0), radius: b.radius, dynamic: b.mass > 0, sphere, size: [b.size[0], b.size[1], b.size[2]], hull: shape });
     }
   }
 
@@ -1823,9 +1826,13 @@ ${particleArgs}    ` }),
     const { large } = this;
     this.largeCount = large.length;
     this.noCollideCount = entries.length;
-    const data = new Uint32Array(Math.max(large.length + 3 * entries.length, 4));
+    // The self-collision broadphase reads its ranges after the list: their count, then [first, end) each
+    const self = this.collision.selfCollision ? [this.selfRanges.length / 2, ...this.selfRanges] : [];
+    const data = new Uint32Array(Math.max(large.length + 3 * entries.length + self.length, 4));
     data.set(large, 0);
     entries.forEach((e, k) => data.set(e, large.length + 3 * k));
+    data.set(self, large.length + 3 * entries.length);
+    this.selfRangesDirty = false;
     if (this.storage.staticBuffer!.size < data.byteLength) {
       // (A fixed plan holds every body as large and a triple per joint slot: unreachable unless
       // seedFrom, a validation hook, re-adds joints it already has)
@@ -2412,6 +2419,65 @@ ${particleArgs}    ` }),
     return this.bending;
   }
 
+  /** Whether the broadphase pairs self-colliding particles (setSelfCollisionRanges with a range, once). */
+  get selfCollisionCode(): boolean {
+    return this.collision.selfCollision;
+  }
+
+  /**
+   * @internal World (STE-3653 D3-7, docs/CLOTH_DESIGN.md §4.3 C1): the particle slots, as runs
+   * `{ first, count }` of the particle region, whose particles collide with each other as spheres of
+   * their radii (and with any other self-colliding particle), from the next step; the rest keep
+   * colliding with rigid bodies only. Replaces the previous ranges. The first non-empty call compiles
+   * the self-collision broadphase (./wgsl-self-collision.ts), once. Pairs joined by an element are
+   * kept apart by the no-collide list (every record's two info endpoints; excludeParticlePairs for
+   * more). Refused with fixed storage, islands or sleep, and without a particle region.
+   */
+  setSelfCollisionRanges(ranges: readonly { first: number; count: number }[]): void {
+    if (this.destroyed) throw new Error('Solver is destroyed');
+    const runs: [number, number][] = [];
+    for (const [k, { first, count }] of ranges.entries()) {
+      if (!(Number.isInteger(first) && Number.isInteger(count) && first >= 0 && count >= 0 && first + count <= this.particleCapacity)) {
+        throw new RangeError(`setSelfCollisionRanges: range ${k} (${first}, ${count}) is not within the ${this.particleCapacity} particle slots`);
+      }
+      if (count > 0) runs.push([this.particleBase + first, this.particleBase + first + count]);
+    }
+    if (runs.length) {
+      if (this.fixed) throw new Error('GpuSolver3D: fixed storage budgets no self-collision ranges: self-collision needs adaptive storage');
+      if (this.islands) throw new Error('GpuSolver3D: self-collision is refused with islands (not measured with particle–particle contacts)');
+      if (this.sleepStage) throw new Error('GpuSolver3D: self-collision is refused with sleep (not measured with particle–particle contacts)');
+      this.collision.useSelfCollision();
+    }
+    // Sorted, overlapping or touching runs merged
+    runs.sort((x, y) => x[0] - y[0]);
+    const merged: number[] = [];
+    for (const [a, b] of runs) {
+      const n = merged.length;
+      if (n && a <= merged[n - 1]) merged[n - 1] = Math.max(merged[n - 1], b);
+      else merged.push(a, b);
+    }
+    if (merged.length === this.selfRanges.length && merged.every((x, i) => x === this.selfRanges[i])) return;
+    this.selfRanges = merged;
+    this.selfRangesDirty = true;
+    this.manifoldsValid = false;
+  }
+
+  /**
+   * @internal World (D3-7): particle slot pairs `a`–`b` that do not collide while joint slot `slot`
+   * holds (its record live, with a stiffness), released with it: on a self-colliding cloth, the two
+   * vertices opposite an interior edge, kept apart by that edge's stretch record (World.excludeWhileHeld).
+   */
+  excludeParticlePairs(pairs: readonly { a: number; b: number; slot: number }[]): void {
+    if (this.destroyed) throw new Error('Solver is destroyed');
+    for (const [k, { a, b, slot }] of pairs.entries()) {
+      const ok = (i: number) => Number.isInteger(i) && i >= 0 && i < this.particleCapacity;
+      if (!(ok(a) && ok(b) && a !== b && Number.isInteger(slot) && slot >= 0 && slot < this.jointCount && this.info[slot * 4] !== T_NONE)) {
+        throw new Error(`excludeParticlePairs: pair ${k} is two different particle slots and a live joint slot`);
+      }
+    }
+    for (const { a, b, slot } of pairs) this.noCollide(this.particleBase + a, this.particleBase + b, slot);
+  }
+
   /**
    * @internal World (STE-3653 D3-4): quadratic bending elements (T_BEND, ./layout.ts; ../ref/bending.ts
    * QuadraticBending) with fresh state, in one upload: each on four particle slots `x` (the shared
@@ -2844,6 +2910,8 @@ ${particleArgs}    ` }),
    * sensors; adding a geometry body does this anyway.
    */
   prepareGeometry(): void {
+    // A mesh (not a heightfield): dynamic boxes and hulls collide with it (WC-6), compiled with or before the path
+    this.collision.useGeometryMeshes();
     this.useGeometry();
   }
 
@@ -2871,6 +2939,16 @@ ${particleArgs}    ` }),
     this.collision.useGeometry(heightfields);
     this.storage.allocateStaging(INITIAL_STAGING);
     if (this.storage.contactBuffers) this.collision.bind();
+  }
+
+  /**
+   * A dynamic box (or sail) or native hull collides with static meshes through geometryContacts' WC-6 variants
+   * (STE-3343): recorded here, compiled once the solver also has a mesh (CollisionStage3D.useGeometryShapes).
+   * Fixed boxes (floors, walls) never need them.
+   */
+  private noteMeshShape(info: BodyInfo): BodyInfo {
+    if (info.dynamic && !info.sphere && !info.capsule && !info.geometry) this.collision.useGeometryShapes(!info.hull, !!info.hull);
+    return info;
   }
 
   /**
@@ -3429,7 +3507,7 @@ ${particleArgs}    ` }),
       this.anyDynamicRigid = false;
       for (let i = 0; i < this.bodyCount && !this.anyDynamicRigid; i++) if (this.bodies[i].dynamic) this.anyDynamicRigid = true;
     }
-    if (this.radiiDirty || this.noCollideTable.dirty) this.uploadStatics();
+    if (this.radiiDirty || this.noCollideTable.dirty || this.selfRangesDirty) this.uploadStatics();
     if (this.collision.geometry) this.fitStaging();
     const p = this.params;
     if (this.fixedColors) {

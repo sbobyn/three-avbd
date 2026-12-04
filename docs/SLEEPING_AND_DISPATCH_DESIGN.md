@@ -1005,6 +1005,13 @@ in the reference, only the allowance leaves every no-false-sleep probe unchanged
 (opt-in, with a quorum) lets up to the quorum of members under `linear` turn at up to the cap. Whether
 `defaultSleep()` adopts it is a lead decision (recommended).
 
+**`defaultSleep()` adopts spinners (2026-12-04, lead decision; branch `ste-3332-default-spinners`;
+`FINDINGS.md` 2026-12-04 "defaultSleep adopts spinners"):** `defaultSleep()`, and so `sleep: true`, is
+now the S2b rule with `spinners: 0.5`; `s2Sleep()` is unchanged, and Worlds and solvers without sleep
+are unchanged to the bit. The physical risk, plainly: in islands of 20 or more, up to 5% of members
+moving under 5 cm/s lose their spin (up to 0.5 rad/s) when the island falls asleep, and wake from rest.
+Islands under 20 members, and every no-false-sleep probe, sleep exactly as before.
+
 S1, D1 and D2 are independent and each ships alone. G5's other dependencies (K3 motors, G4 CCD,
 `FEATURE_PARITY_ROADMAP.md:597`) matter for S3 onward: a motor drives a body forever (keeps its
 island awake), and speculative contacts add pairs before contact, which the island graph should

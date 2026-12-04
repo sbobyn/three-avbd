@@ -122,6 +122,273 @@ for nothing. The target hardware (M1, GTX 1080) is unmeasured. A default change 
 pinned solve fingerprint. Revisit after measuring it there. Making it the default for Worlds with cloth or
 bending is the narrower option. `'displacement'` is kept only as the comparison above.
 
+## 2026-12-04 — Cloth self-collision C1: the crosswise acceptance holds at 10 iterations; fast folds need a smaller step (STE-3653, D3-7)
+
+Opt-in particle–particle sphere contacts between self-colliding cloths (API: [Self-collision](API.md#self-collision-d3-7-2026-12-04-ste-3653);
+departures and the acceptance table: [CLOTH_DESIGN](CLOTH_DESIGN.md) "D3-7 progress note"). Measured
+with `scripts/cloth-self-collision.ts` (record: `docs/measurements/cloth-self-collision-2026-12-04.json`)
+and `tests-gpu/self-collision.gpu.test.ts`. M4 Max, Node, Dawn (`apple · metal-3`), every scene near the
+origin (STE-3701 covers f32 far from it). Another agent's `scripts/f32-origin.ts` shared the GPU during
+part of the behaviour runs (seen with `pgrep`; the script's own check looks for bench and GPU-test
+processes and recorded none), so the pile's wall times are loose; the cost samples ran with no other
+GPU work seen. Nothing here is for the M1 or the GTX 1080. "Closest pair" is the closest two particles that no edge joins and that are not a hinge's
+two opposite vertices, sampled every 0.25 s; r is the particle radius, margin the contact margin (1 cm).
+
+- **Crosswise (D3-7's acceptance).** Two 1 × 0.5 m sheets (21 × 11, r 25 mm) dropped crosswise onto a
+  table: closest pair 21.7 mm at worst (bound r − margin − 1 mm = 14 mm) and 39.3 mm at rest, 6–8 s
+  (sphere contact 2r − margin − 1 mm = 39 mm), identical at 10, 20 and 40 iterations. Without
+  `selfCollision`: 0.3 mm (they pass through each other). With `strainLimit: 0.05` and `bending: 1e-3`
+  as well, 17.1 mm at worst (10 iterations, 5 s).
+- **Resting creep** (20 iterations): the top sheet slid 1.93 mm against the bottom one from 4 to 8 s on a
+  flat table (0.48 mm/s) and 1.01 mm on one tilted 15° (0.25 mm/s, friction 0.5): a sphere contact
+  keeps no sticking anchor (§4.3 expected slow creep).
+- **A sheet folding onto itself needs 120 Hz.** A 1 m sheet (21 × 21, r 25 mm) dropped edge-on: at
+  60 Hz the closest pair fell to 10.0, 7.2 and 10.7 mm at 10, 20 and 40 iterations (bound 14 mm),
+  settling to 39–39.5 mm by 6 s; at 120 Hz 35.3, 33.1 and 40.0 mm. Stepping every frame showed the
+  pairs: at 60 Hz, two particles two edges apart in a crease that closed in a step where particles
+  moved 41–84 mm, then separating at about 0.3 mm a step (AVBD's stabilisation removes an initial
+  overlap slowly). §4.3's tunnelling rule (relative travel below 2r a step) is not enough for this
+  bound: a closing travel above about r + 2 × margin before a pair is detected already breaks it.
+  The first version of the exclusions left out a hinge's two opposite vertices without `bending`, and
+  those were the fold's first closest pairs (6.2 mm at 10 iterations); fixed (the design's rule)
+  before every number here.
+- **Pile at the design's scale** (demo 4's case; 32 × 32 sheets, r 16.1 mm, onto a sphere and a box,
+  10 s, 20 iterations): closest pair 16.8, 12.1 and 12.6 mm for 16, 32 and 64 sheets (16k, 33k and 66k
+  particles; bound 5.1 mm: all held; demo 4's "≥ r" only at 16), finite, no overflow, 24k, 86k and 211k
+  contacts, 18, 19 and 22 colours. None settled at 10 s (KE 1.2e-5 to 4.4e-5 J/kg); the top at 922,
+  1060 and 1477 mm against a stacked thickness of 356, 712 and 1425 mm (the sphere props the small
+  piles up). Wall time with a readback every 0.25 s: 43, 85 and 185 ms a step.
+- **Cost against the same sheet without it** (10 iterations, interleaved, median; GPU time from
+  timestamps): a hanging sheet (no self-contacts) 1.00×, 1.01× and 1.03× wall (1.07×, 1.06×, 1.14× GPU)
+  at 2.5k, 10k and 40k particles; the same sheet crumpled on a floor 1.44×, 1.77× and 1.95× wall
+  (3.3, 4.0 and 7.2 ms a step against 2.3, 2.2 and 3.7), with 1.6k, 20k and 128k contacts against 0.6k,
+  2.1k and 8.6k, and 12, 16 and 20 colours against 7, 7 and 8. The broadphase adds no dispatch; the
+  extra dispatches (352, 432 and 512 against 252 and 272) follow the colour count. The 40k hanging
+  sheet also took 352 dispatches against 272 (10 colours against 8) with no contacts: not explained
+  here, recorded. **The
+  iteration count**: the acceptance cases measured the same at 10, 20 and 40 iterations; the step
+  size, not iterations, decides the fold.
+## 2026-12-04 — Hull and box contact stability: small fast bodies, deep landings and the y-up contact basis (STE-3702)
+
+What was run: `scripts/contact-stability.ts` (cases `pour`, `drop`, `hit`, `slap`, `slide`, `stack`), each scene
+built once in the 3D CPU reference (z up) and run there in f64, there with every body's state rounded to f32 after
+each step, and on `GpuSolver3D` seeded from it (World defaults; `--ref-options` turns the GPU-only rules off); and
+GPU test files with the change below on and off. M4 Max, Dawn/Metal, `main` at `5ae4d68`; GPU runs of piles are not
+bit-reproducible run to run (lost counts below vary by a few between identical runs, once 5 against 109).
+
+**1. Hull piles that explode** (WC-6's first pour: 234 of 4,096 lost against plain box walls). Not the hull
+narrowphase: the same pour with every hull replaced by a cuboid hull of a box's size loses none (as with boxes), and
+with the hulls collided as their boxes none. By shape (all hulls one shape, 0.1 m): irregular 171, tetrahedron 261
+(and 388 boxes beside them), octahedron 7, prism 3 lost; at 0.2 m only the tetrahedron (11, and 17 boxes). Plain
+0.1 m cubes do it too: 4-14 (once 109) of 4,096 per seed on the GPU, and **the reference does it** (f64 / f32-rounded: seed 37 2 / 5,
+seed 1 1 / 0, seed 2 3 / 4). One cube dropped at 8 m/s ends below the floor's top in 4 of 100 reference drops (5 of
+100 on the GPU); a 0.05 × 0.1 × 0.15 m box in 14 of 40 (GPU 20). Cause: a 0.1 m body falling at 6-8 m/s moves its
+own thickness in a step and contacts come only from the step's start (no speculative contacts), so it is found
+already deep; a vertex or edge landing then spins a light, small body at 60-130 rad/s (about what an inelastic vertex
+impact gives a 0.1 m tetrahedron), over a radian a step, and the step-start contact set stops describing the
+overlap (an irregular hull kept three zero-force contacts on its upper vertices while sinking 0.39 m into the floor);
+α = 0.99 keeps most of the depth; a body squeezed between two others with opposing normals takes penalties of 1e4-5e5
+in one step and leaves at 15-3,000 m/s. Hull shapes are worse because they are lighter, sharper and spin faster (the
+0.1 m tetrahedron: 1.7e-4 kg, radius of gyration 2.5 cm). A solver property shared with the reference, not a port
+bug. Opt-in remedies, measured on the GPU: halving dt (1/120, twice the steps for the same 5 s) lost **0** cubes on
+seeds 37, 1 and 2 (1/60: 5, 4, 109) and 1 of the hull pour (1/60: 104; 1/240: 0); α 0.95 lost 3, 2, 3. Speculative
+contacts for fast bodies against fixed boxes are WC-12 (STE-3331, not merged); they would answer the drops but not
+the squeezes between dynamic bodies.
+
+**2. A tetrahedron launched at 31 m/s in mid-air.** Not reproduced in isolation: a 0.18 m box at 3 m/s hitting a
+light body in zero gravity, 40 random orientations, gives it at most 3.07 m/s on the GPU (the 0.1 m tetrahedron hull;
+a 0.06 m and a 0.03 m box 2.82 and 3.04), as in the reference (2.81, 3.04; f32-rounded the same); the elastic limit is
+5.8 m/s. The launches seen were squeezes in the crowd (item 1): one traced box went from 1 m/s to 59 m/s in one step
+between two boxes whose normals opposed. Same cause and remedies as item 1.
+
+**3. A box landing face-down sinks 2.3 cm.** The reference does it: a 0.4 m cube pivoting on one edge slaps onto its
+face at 8 rad/s and sinks 2.58 cm below its own rest (f64 and f32-rounded alike), still 1.12 cm after 2 s (at 4 and
+12 rad/s: 0.48 and 1.93 cm). The step-start contacts are the pivot edge's; the far edge's are found the next step,
+already deep, and α = 0.99 removes 1% of a step's starting error a step. The GPU with the reference's options: 2.99
+cm, 1.09 cm after 2 s; with its defaults the 8 and 12 rad/s slaps do not land the same way (no sink). Opt-in, α 0.95:
+reference 0.90 cm at 8 rad/s (2.17 at 12), 0.01-0.02 cm left after 2 s; GPU 0.11 → 0.00 cm by 2 s at 4 rad/s. The
+older "two boxes fused 0.42-0.59 m deep in dense drops" (2026-12-03, CPU reference, 1,000 boxes) is most likely the
+same mechanism as items 1 and 3 (found deep, kept by α); not re-run here.
+
+**4. `orthonormal()` turning friction 90°.** It takes t1 from the larger of |n.x| and |n.z|. The reference is z up,
+where a resting normal (ε, ε', 1) is far from that boundary; a y-up World's (ε, 1, ε') sits on it, so when the normal
+comes from a turned dynamic body's face its f32 noise picks t1 at random step to step (a fixed floor's normal is exact
+or the same every step and never flips). A yawed 10-box stack: 64 branch changes in 45,600 contact samples with y up,
+0 with z up. Friction rows ramp their penalties per tangent axis and warm-start λ per axis, so a flip swaps them.
+Effect, a box sliding 1 s across a dynamic slab, the same scene with z up and with y up: 0.9747 m, 2.771° off heading,
+turned 5.781° (z) against 1.0341 m, -1.962°, -1.694° (y). This is a defect of the GPU path's y-up use against the
+reference's frame. Fix built: `contactBasis(n, up)` (layout.ts) is `orthonormal()` in a frame whose z is up's largest
+component (a cyclic permutation, exact), at every contact basis (collision, reuse, emitStaged, primal, dual,
+particles, SDF bridge); with z up it is `orthonormal()` bit for bit. With it on, y-up gives 0.9747 m, 2.771°, 5.781°
+(the z-up numbers) and 0 branch changes. **It ships off** (`UP_AWARE_CONTACT_BASIS = false`, the shader text of
+before): on, 24 CPU fingerprint tests fail (every default World's and solver's module text) and all pass again
+with it off (1,111 of 1,111); on, 4 GPU tests fail their bounds, deterministically (two runs each), and pass off:
+
+| Test (bound) | Off | On | On, x-permuted basis |
+|---|---|---|---|
+| hinge ragdolls on stairs, still moving (≤ 2%) | 1.77% | 2.41% | 1.73% |
+| SDF released chair pile, residual energy (< 0.01 J) | 0.0002 J | 0.0398 J | 0.0249 J |
+| SDF tilted cylinder, lowest centre (> 0.245 m) | 0.2470 | 0.2444 | 0.2444 |
+| showcase-scale 1,000 with the ball, farthest body (< 6.5 m) | 6.30 | 10.87 | 6.99 |
+
+The last column is another branch-stable basis for y up (x's slot as z): three of the four fail with any stable
+basis, so these scenes have passed with the old per-step flips, not because of this permutation. Elsewhere on is
+the same or better (92 of 92 pass both ways): 1,200-body pile at 25 s, 2 moving and fastest 0.027 m/s (off 7 and
+0.066); 1,000-capsule pile fastest 0.033 m/s (off 0.065); stack, pyramid and tower heights within 0.1 mm.
+
+## 2026-12-04 — Boxes and hulls against static meshes: oracle agreement, no ghost collisions, a 4,096-body pour (STE-3343 WC-6)
+
+What was run: `tests-gpu/box-hull-mesh.gpu.test.ts` through `World.addStaticMesh`, `addBox` and `addHull` (M4 Max,
+Dawn/Metal; branch `ste-3343-box-hull-mesh` from `main` at `9ec4ee3`, numbers below measured before merging `main`
+at `df95f4f` unless marked), meshes generated in code. Bounds were written in
+the test before its first run. The first run failed several of them; it found four bugs (fixed in the shader and the
+test's oracle alike) and three measures were changed afterwards, each with the first-run numbers and the reason in
+the test's comment and below.
+
+- **Case 2, narrowphase against an f64 oracle** (`polyTriangle`'s rules, slots and staging written again in the test,
+  every triangle in the walk's box in the cook's order): 3,000 boxes (0.06-0.5 m sides) and hulls (tetrahedron,
+  octahedron, hexagonal prism, irregular 20-point hull at three scales) around two turned, moved 200-triangle bumpy
+  patches (one double-sided), lying on a face, tilted 0.1 rad or any way, 6 cm into to 2 cm clear of a triangle.
+  2,380 touching, 2,234 compared, 11,895 contacts, 11,872 matched by key or by point and normal: normal within
+  1.7e-6 rad (bound 1e-3), depth 1.6e-6 m (bound 5e-5), point on the mesh 4.3e-6 m (bound 1e-3), deepest contact
+  within 1.1e-6 m for every compared body (bound: at most 1% off by 5e-5). 17 contacts (0.14%) on another feature,
+  5 bodies (0.2%) with another contact count (bounds 2%, 2%). Counted, not compared: 21 bodies with a decision within
+  f32 reach of its threshold, 129 that merged a fifth normal. Contacts: 10,686 triangle face, 2,143 shape face, 647
+  edge pair. **First run:** normal 0.76 rad, depth 0.109 m, 82 bodies' deepest off, 132 feature and 139 count
+  mismatches, a body the oracle touched and the GPU did not. Bugs found: (1) a face with no clipped point fell back
+  to the edge pair even when that edge axis was deeper than the face's (the shape's part over the triangle was clear
+  of it): now only when it separates at least as much; (2) only active triangle edges were tried as separating axes,
+  so a shape 8 cm clear of a triangle across an inactive edge got a 1.6 cm ghost contact (the GPU walk's box happened
+  to drop that triangle, the oracle did not): every edge now separates and active ones are features; (3) on a face
+  lying flat every point is as deep, and f32 picked any of them as the slot's fifth "deepest" point: it is now staged
+  only when 1e-4 m deeper than the four extremes. One measure changed: the coverage bound of 300 bodies with a
+  one-normal manifold of 4 points or more, now 120 (126 on the first run, 181 now): on that 0.4 m-amplitude terrain
+  most bodies touch triangles of several normals (manifolds by normal count 614/809/799/434/344 for 0-4+).
+- **Query volume (WC-5 finding 1):** a box's or hull's walk drops candidates that miss its own box (padded by 1e-4
+  of its size) before they count toward the 64-triangle cap. A 2 m × 6 cm box lying at 45° on a flat grid: 0.2 m
+  cells, 144 candidates in its axis-aligned box, 23 touching its own box, 8 of 8 bodies over the cap before, 0
+  after (GPU cap bit clear); 0.1 m cells, 512 and 92, 8 before, 4 after (cap bit set: a 2 m shape across 0.1 m
+  cells overlaps more than 64 triangles, reported, not measured for its effect). A 2 m capsule gives the same
+  counts on the CPU, and the same filter in the capsule walk cleared its cap bit on 0.2 m cells on the first run,
+  but it is **not in this change**: merging `main` brought WC-8's SHA-256 pin of the WC-5 capsule module, which
+  the filter changes; the pin was not edited, so capsules keep the axis-aligned walk (cap bit still set). The WC-5 entry's
+  "2 truncated pairs in case 2" was the slots bit (a fifth normal merged), not the cap: `geometryTruncated` is a
+  bitmask (cap 1, slots 2, walk 4); that test hit the cap on no pair before or after this change.
+- **Case 3, no ghost collisions** (a 0.5 × 0.3 × 0.5 box for 2 s over a 40 m × 8 m floor of 0.5 m cells split both
+  ways, against one box): at 1, 5 and 10 m/s along x and at 5 m/s diagonally turned 30°, height within 3e-8 m,
+  speed within 5.7e-4 m/s, vertical speed 0, heading within 2.5e-6 rad (bounds 1e-3 m, 1e-2 m/s, 2e-2 m/s, 1e-2
+  rad). **First run:** the diagonal run's speed 2.45e-2 m/s and heading 5.5e-2 rad off. Bug (4): the staged normal
+  of a triangle's face was the shape-frame normal turned back, (ε, 1, ε') with f32 noise, and `emitStaged`'s tangent
+  basis (`orthonormal`) takes its first axis from the sign of `|n.x| - |n.z|`, so the basis turned 90° between steps
+  and the warm-started friction pushed sideways (the box yawed). The face normal is now computed from the
+  triangle's mesh-local corners and the mesh's rotation, the same every step; `emitStaged` is unchanged.
+- **Case 3, tumbling** (a 0.4 m cube thrown at 4 m/s spinning at 12 rad/s, 5 s, μ 0.6): along x travelled 1.976 m
+  (box floor 2.015), at rest at 0.19065 m; diagonally 1.119 m (1.119), 0.19042 m (0.19018). Changed after the first
+  run (travelled 2.049, mean height 0.2075 against 0.1936, final 0.19096 against 0.18806): the mean height and final
+  height against the box floor were replaced by "centre never more than 1 cm below the margin rest" and the final
+  height against the margin rest. The reference was the outlier: on the box floor the cube lands a face with only
+  its edge's two contacts (the manifold from the step's start), drops 1.8 cm in that step and stays 2.3 cm deep for
+  seconds (0.188 m after 5 s, short of its own rest); on the mesh the seams split that edge into four contacts.
+- **Case 5, resting 10 s** (box, tetrahedron, octahedron, prism, irregular hull, each on a mesh and on a box floor):
+  heights equal to the box floor's to 1e-6 m (0.190000, 0.033301, 0.163205, 0.170000, 0.139926), drift at most 1e-7
+  m. **Stacking:** a 10-box stack and a pyramid stand as on a box (horizontal drift 3.3e-5 m against the box floor's
+  1.9e-5, bound 1 cm; top 4.64696 m and apex 1.71013 m on both). **Ramp:** a box holds on 20° with μ 0.5 (0 m) and slides 6.4656 m down 30° with μ 0.2 in 2 s (box ramp
+  6.4655, Coulomb 6.4117 m/s against 6.4117).
+- **Case 5, sides:** a one-sided floor holds a box and an octahedron from its front (0.1896, 0.2874 m) and lets both
+  through from its back; double-sided holds both. A box thrown up through the underside of an up-facing floor lands
+  on its front at 0.1879 m (bound 1e-2). Bug (5), found by this case: with its centre 3 cm behind the floor the
+  box's top face separated least, and that face's normal pushed it out through the back (it stopped dead and fell
+  to -117 m). A shape face or edge axis is now a contact normal only when it pushes towards the triangle's front
+  (`POLY_FRONT`); every axis still separates.
+- **Scale:** 4,096 bodies (half boxes of 0.2-0.3 m, half octahedra, prisms and irregular hulls of 0.25) poured into
+  a closed room of 10,800 inward triangles, against the same room of six boxes, 900 steps read every 10: none lost,
+  no centre past a wall plane at any read, deepest body 0.29 mm past its resting line at 15 s (box walls 0.28 mm), no
+  overflow, no truncated pair, no held step. 4,096 geometry pairs, 804 staged manifolds, 12,621 manifolds. Step time
+  over 200 settled steps 6.06 ms against 4.56 ms for the box room (bound 3×), **measured while two other worktrees
+  ran `pnpm check` on the same GPU**: read as a ratio, not as absolutes. After merging `main` at `df95f4f` (STE-3699
+  staging sizing): 5.20 ms against 2.54 ms (2.0×; one run, another worktree's GPU script running), same counts and
+  depths. The scenario was changed after the first
+  run (bounds not): with 0.1 m hulls of all four shapes, 0.12-0.2 m boxes 0.25 m apart thrown down at 2 m/s and read
+  every 100 steps, the mesh room lost 239 and **the box walls 234** (positions near 1e6 m; 3.68 and 3.01 ms a step).
+  The box room does not use this code: a pile of small native hulls blows up by itself (hulls only, box walls: 610
+  lost; boxes only: 4, briefly past the floor), and storage grown only every 100 steps let the overflow guard hold up
+  to 743 steps. With 0.25 m hulls the tetrahedron still made the mesh room's last two losses: one launched at 31 m/s
+  in mid-air by a body it met (a dynamic pair, not the mesh), one through the floor at 7 m/s (its centre past its
+  one-sided thickness, its smallest half extent, within one step: tunnelling, CCD against meshes is WC-13).
+
+Not measured: the M1 and GTX 1080; kinematic meshes (WC-11; `moveTo` on a mesh still throws); still-pair reuse
+(design §1.6) is not built; long shapes over 0.1 m cells still reach the cap; step times on an idle GPU.
+
+## 2026-12-04 — defaultSleep adopts spinners: what changes, the 10,000-body pile, and what sleep costs (STE-3332)
+
+Lead decision: `defaultSleep()`, and so `World.create({ sleep: true })`, is now the S2b rule with
+`spinners: 0.5`; `s2Sleep()` is unchanged. Measured on the M4 Max only (Dawn/Metal), `main` at `c766fe8`
+plus the `ste-3332-default-spinners` branch.
+
+- **The physical risk, plainly:** in islands of 20 or more, up to 5% of members moving under 5 cm/s
+  lose their spin (up to 0.5 rad/s) when the island sleeps, and wake from rest. Islands under 20
+  members sleep exactly as before.
+- **Unchanged:** Worlds and solvers without sleep (the host fingerprints of
+  `tests/sleeping-gpu-host.test.ts` pass unedited). The no-false-sleep probes are the same to the bit
+  under both rules (`scripts/sleep-payoff.ts probes base spin`): thrown ok; 5°, 1° and 0.5° slopes
+  roll at 5.188, 1.235 and 0.622 m/s; the pendulum sleeps at step 985 with x 3.9 mm; the tower top is
+  at z 0.99; the 5-stack sleeps at step 61, the 10-stack at 73, the 3×3×3 pile at 222. The reference
+  and GPU agreement case gives the same steps under both rules (`tests-gpu/sleeping.gpu.test.ts`,
+  GPU / reference): Stack (10) 337 / 369; Pyramid 364 / 366; pile 3×3×3 111, 112, 206 / 111, 112, 222;
+  chain on slabs 62 / 978 (the known miss); wall 118, 262 / 98, 242.
+- **Pins re-recorded** (authorised, this change only, old values kept in dated comments; each old
+  value reproduced first with `{ ...defaultSleep(), spinners: undefined }`): the spinning slab's
+  "without spinners" baselines (reference and GPU: awake after 300 steps), the 1,000-body showcase
+  pile's "without" run (5 asleep at step 2,400), and the probe-identity test, which now compares the
+  rule without spinners against the default. The agreement test is kept for both rules.
+- **The showcase pile through `sleep: true`** (World, the page's defaults, 10 steps then
+  `await world.readSleep()`, so at most 4 steps held): 1,000 bodies are 99% asleep at step 1,090 in
+  each of 5 runs. Without spinners, 7 are asleep at step 9,000. 10,000 bodies are **not
+  deterministic run to run** on these settings, where steps are held (next bullet). In 10 runs, 99% were asleep at steps 1,580, 1,990, 2,000,
+  4,030, 4,150 and 8,690. The other 4 were still awake at step 9,000, each held by a few spheres
+  inside the big island moving under 5 cm/s and turning at 0.69 to 1.00 rad/s, over the cap. In 7
+  earlier runs the steps were 1,360, 3,230, 3,410, 3,950 and 7,830, and twice still awake. Without
+  spinners, 46 were asleep at step 9,000. **Correction to the entry below:** its "99% asleep at step
+  3,660" was one run, and "Cap 0.5 rad/s covers every spinner seen (0.41 at most)" holds for the
+  spheres on the floor, not for those inside the pile. With `spinners: 2` (not adopted; a lead
+  decision), all 10 runs slept: 730 to 2,710, median 1,245. Its cost is that up to 5% of members lose
+  spin up to 2 rad/s.
+- **The page's own settings** (after merging `main` at `df95f4f`: the page passes STE-3699's
+  `storage: STORAGE`, 4 manifolds and 6 contacts a body from the start, so no step is held; the runs
+  above use `worldOptions` alone, as the GPU tests do, and hold 4 to 14 steps). 1,000 bodies: 99% asleep
+  at step 1,090 in 3 runs of 3. 10,000 bodies: 99% asleep at step **3,210 in all 10 runs**. Without
+  spinners (cap 0), neither slept by step 9,000. At 10,000 the slow spinners were at 1.02, 0.95 and 0.56
+  rad/s; at 1,000 at 0.38, 0.27 and 0.17. So the 10,000-body pile varies from run to run only when steps
+  are held: which steps are held depends on when the readbacks land. The page text gives these
+  numbers.
+- **Bodies on a heightfield** (`World.addHeightfield`, flat, 41 × 41 samples over 20 m): spheres
+  (mid-cell, on a vertex, on an edge) and capsules (lying across cells, along a grid line, standing)
+  sleep at step 40 with 3 manifolds parked. They stay frozen to the bit for 60 steps. Woken alone,
+  they move 0.000 mm in 60 steps (stated bound: 2 mm). A body dropped on one wakes it, and the far
+  one sleeps on (`tests-gpu/world-sleeping.gpu.test.ts`).
+- **Showcase:** `?sleep=1` is now the default rule (with spinners), and `?sleep=spinners` is kept as
+  an alias for old links. The page text carries the numbers from its own settings (1,090 and 3,210). Checked by
+  typecheck and build only, not in a browser.
+- **What sleep costs per step with nothing asleep** (`scripts/sleep-cost.ts`, the showcase pile
+  settled 1,200 steps, every body `allowSleep` false where sleep is on, 7 rounds of 3 batches of 30
+  steps interleaved, median and min–max of the batch means). This is one clean run per size: two
+  repeats overlapped other sessions' GPU test runs (5 to 12 ms a step) and are discarded.
+
+  | World | 1,000 bodies ms/step | 10,000 bodies ms/step | dispatches (1k / 10k) |
+  |---|---|---|---|
+  | off | 0.820 (0.790–2.346) | 1.162 (1.153–1.996) | 79 / 81 |
+  | off, every body `reportContacts` | 0.829 (0.811–2.099) | 1.198 (1.180–3.388) | 81 / 87 |
+  | sleep without spinners | 0.880 (0.852–0.997) | 1.255 (1.241–3.595) | 94 / 96 |
+  | `sleep: true` (spinners) | 0.891 (0.846–1.048) | 1.226 (1.220–3.339) | 94 / 96 |
+  | `sleep: true`, every body `reportContacts` | 0.884 (0.868–1.005) | 1.322 (1.297–2.923) | 98 / 104 |
+
+  - **Spinners** add no dispatch and cost nothing measurable. At 10,000 bodies the rule with them is
+    0.029 ms faster than without, which is noise.
+  - **Contact events with sleep:** S4's held-pairs pass is the 2 dispatches beyond what events add
+    without sleep (98 − 94 against 81 − 79; 104 − 96 against 87 − 81). With every body reporting, it
+    costs nothing measurable at 1,000 bodies. At 10,000 bodies, events add 0.096 ms a step with sleep
+    against 0.036 without, so about 0.06 ms (5% of a step) is held-pass bookkeeping.
+  - **The sleep stage** with nothing asleep costs 5 to 8% here, as in 2026-12-03's box-pile figures.
 ## 2026-12-04 — Quadratic bending: exact at rest at height 0, f32 stalls it at 1 m, and stiff sheets under-converge (STE-3653, D3-3 and D3-4)
 
 Opt-in bending elements on four particles (API: [Bending](API.md#bending-d3-3-and-d3-4-2026-12-03-ste-3653);
@@ -178,6 +445,7 @@ here is for the M1 or the GTX 1080.
   (clock state); the ratios within a sample are what is reported. The first sample, before the
   reference constructor started bending solvers at 32 rounds, had bending at 16 colours and 435
   dispatches, 1.02–1.10× cross springs.
+
 ## 2026-12-04 — Held steps in Worlds without geometry: manifolds start at one a body; opt-in `storage.perBody` holds none (STE-3699)
 
 What was run: the same `adapt` probe as the geometry entry below (every counters readback logged) on the scale

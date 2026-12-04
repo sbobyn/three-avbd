@@ -1453,3 +1453,74 @@ the M4 Max only: [FINDINGS](FINDINGS.md) "Heightfields: capsules".
 
 **Unverified.** The M1 and GTX 1080. The terrain page in a browser (drawing, frame time, controls). Capsules on
 heightfields together with WC-6's box and hull contacts on meshes (another branch).
+### 2026-12-04, STE-3343: WC-6 (boxes and hulls against triangles)
+
+Source: branch `ste-3343-box-hull-mesh` from `main` at `9ec4ee3`, merged with `main` at `df95f4f`. Code: [`wgsl-geometry-poly.ts`](../src/avbd3d/gpu/wgsl-geometry-poly.ts)
+(`GEOMETRY_OBB_WGSL`, `makePolyTriangleWGSL`: `polyTriangle`, the clips, slots and `polyContacts`;
+`makePolyBranchWGSL`), its inclusion in [`wgsl-geometry.ts`](../src/avbd3d/gpu/wgsl-geometry.ts)
+(`makeGeometryContactsWGSL(capsules, heightfields, boxes, hulls)`), `CollisionStage.useGeometryShapes` and
+`useGeometryMeshes`, the solver's `noteMeshShape` (from `pack`) and `prepareGeometry`, and the World's mesh
+pass-through warning removed. Tests:
+[`tests-gpu/box-hull-mesh.gpu.test.ts`](../tests-gpu/box-hull-mesh.gpu.test.ts) (cases 2, 3, 5, stacking, ramp,
+the query volume, a heightfield World, a 4,096-body pour), [`tests/mesh-variant.test.ts`](../tests/mesh-variant.test.ts)
+and one case in [`tests/heightfield.test.ts`](../tests/heightfield.test.ts). Measured
+values: FINDINGS "Boxes and hulls against static meshes".
+
+**Variants.** A dynamic box (or sail) and a native hull each add their part to `geometryContacts` once a static mesh
+exists (a heightfield is not one: `prepareGeometry` marks it), in either order; boxes only, hulls only or both, with or without capsules (six variants, all compiled on Dawn/Metal) and heightfields
+(boxes and hulls with the heightfield variant compiled and stepped in the heightfield World case).
+Only that pipeline is rebuilt, on the same 5-buffer layout; `emitStaged`, the args kernels and the routing broadphases
+are unchanged, and every variant without boxes or hulls is `main`'s text byte for byte (WC-4's and WC-8's pins pass
+unedited). Boxes and hulls do not collide with heightfields yet (their walk is mesh-only; the heightfield warning
+stands). On an 8-buffer device a hull collides as its box. Compounds are still refused (WC-10).
+
+**The rule as built** (§1.3's box and hull rows, made precise), in the shape's own frame:
+
+- **One-sided by the centre**, thickness min(smallest half extent, 10 cm); `doubleSided` flips by the centre's side.
+- **SAT:** the triangle's normal (the shape's lowest vertex), the shape's face normals (the triangle's lowest corner),
+  and shape edges × triangle edges where the Gauss-map arcs cross (the flat triangle's edge arc is the half circle
+  through its outward edge normal). Every axis separates; only active triangle edges are contact features, and a
+  shape face or edge axis is a contact normal only when it pushes the shape towards the triangle's front
+  (`POLY_FRONT`, cosine with the triangle's normal below 0.01).
+- **Choice:** the triangle's face unless the shape's face separates clearly more (`faceBias`, collide's rule) and
+  the part of the triangle it supports is an active edge or vertex or the whole face; an edge pair only when clearly
+  better than the chosen face; a face with no clipped point falls back to the edge pair only when that axis separates
+  at least as much as the face.
+- **Contacts:** triangle face: the shape's incident face clipped by the triangle's side planes; shape face: the
+  triangle clipped by the face's side planes; points at or below the reference plane kept; edge pair: closest points.
+- **Slots:** 4 a pair by normal (5°, as spheres and capsules); each keeps its deepest point's normal and its extreme
+  points along four tangent directions; at staging points within 1 mm of one kept are dropped, and the deepest only
+  staged when 1e-4 m deeper than those extremes. A triangle face's staged normal is computed from the mesh-local
+  corners and the mesh's rotation (the same every step).
+- **Keys:** `(triangle << 5) | feature`, features 1-15 (triangle face, clip index), 16-29 (shape face), 30 (edge
+  pair); not rolling, so static friction pins anchors as box contacts do. Warm start: WC-4's `emitStaged` unchanged.
+- **Query volume (WC-5 finding 1, boxes and hulls):** the walk's box is the shape's own box turned into the mesh's
+  frame, and a candidate that misses the shape's box (`obbTouches`: its three axes and the triangle's normal) is
+  neither tested nor counted toward the 64-triangle cap. The same filter on the capsule walk was built and measured
+  (8 of 8 diagonal 2 m capsules on 0.2 m cells over the cap before, 0 after) but is not in this change: merging
+  `main` brought WC-8's SHA-256 pin of the WC-5 capsule module (`tests/heightfield.test.ts`), which it changes, and
+  pins are not edited without the owner; it waits on that decision.
+
+**Where this departs from §1.3-§1.6, and why:**
+
+- **Every edge separates.** §1.3 tests the shape's edges against active triangle edges; separation must use all of
+  them, or a shape clear of a triangle across an inactive edge gets a ghost contact (found by case 2).
+- **Front-pushing normals only.** Not in §1.3: a box with its centre a little behind a one-sided floor was pushed out
+  through its back by its own top face (found by case 5's thrown box).
+- **Mesh-frame face normals.** `emitStaged`'s tangent basis flips by the sign of f32 noise on an axis-aligned normal,
+  which turned warm-started friction 90° (a sliding box yawed, case 3). Computing the face normal where it is exact
+  fixes it for this path without touching `emitStaged`; the basis flip itself remains (below).
+- **The deepest point is conditional.** "Deepest plus four extremes" made the count and position of the fifth
+  point f32-dependent on a face lying flat.
+- **Not built:** still-pair reuse (§1.6's "keyed warm start, still-pair reuse" row in §10): every pair runs the walk
+  and SAT every step. Kinematic meshes stay WC-11 (`moveTo` on a mesh still throws, now naming WC-11).
+
+**Bugs and surprises found.** (1)-(5) above and in FINDINGS. (6) The pour's first scenario blew up against box walls
+as much as against the mesh: a pile of 0.1 m native hulls is unstable with no mesh involved, and the corner
+tetrahedron was launched at 31 m/s by a body it met in mid-air. (7) A cube tumbling onto one box floor lands a face
+with two contacts and stays 2.3 cm deep for seconds. (8) `orthonormal`'s branch on `|n.x| > |n.z|` makes any keyed
+warm start rotate its friction by 90° when a contact normal's noise crosses that line (rotated meshes, other paths).
+
+**Unverified.** The M1 and GTX 1080; step times on an idle GPU (the pour's were taken with two other `pnpm check`
+runs on the machine); shapes longer than the cap allows on 0.1 m cells (4 of 8 still truncated); tunnelling of thin
+shapes (WC-13); boxes and hulls on heightfields.
