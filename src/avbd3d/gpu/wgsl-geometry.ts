@@ -395,8 +395,8 @@ const CAPSULE_BRANCH = `  // Capsules (WC-5): their own walk, triangle test and 
  * that has had a heightfield, STE-3343 WC-8), spheres, particles and (with `capsules`) capsules walk heightfield
  * records too (makeMeshWalkWGSL's heightfield variant: the same triangle tests, slots and staging); without, the
  * text is as without heightfields. With `boxes` (dynamic boxes or sails) or `hulls` (dynamic native hulls), those
- * collide with meshes too (WC-6, ./wgsl-geometry-poly.ts; not with heightfields yet); without, the text is as
- * without them.
+ * collide with meshes too (WC-6, ./wgsl-geometry-poly.ts), and with `heightfields` with heightfield records as
+ * well (WC-8); without, the text is as without them.
  */
 export const makeGeometryContactsWGSL = (capsules = false, heightfields = false, boxes = false, hulls = false): string => /* wgsl */ `
 ${PRELUDE_3D}${CONSTANTS}
@@ -506,7 +506,7 @@ fn sphereTriangle(p: vec3f, R: f32, thickness: f32, a: vec3f, b: vec3f, c: vec3f
   return out;
 }
 
-${boxes || hulls ? GEOMETRY_OBB_WGSL : ''}${capsules ? CAPSULE_TRIANGLE_WGSL(heightfields) : ''}${boxes || hulls ? makePolyTriangleWGSL(hulls, GEOMETRY_SLOTS) : ''}@compute @workgroup_size(64)
+${boxes || hulls ? GEOMETRY_OBB_WGSL : ''}${capsules ? CAPSULE_TRIANGLE_WGSL(heightfields) : ''}${boxes || hulls ? makePolyTriangleWGSL(hulls, GEOMETRY_SLOTS, heightfields) : ''}@compute @workgroup_size(64)
 fn geometryContacts(@builtin(global_invocation_id) gid: vec3u) {
   let cap = params.pairCapacity;
   let k = gid.x;

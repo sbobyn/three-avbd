@@ -3072,7 +3072,7 @@ ${particleArgs}    ` }),
    * sensors; adding a geometry body does this anyway.
    */
   prepareGeometry(): void {
-    // A mesh (not a heightfield): dynamic boxes and hulls collide with it (WC-6), compiled with or before the path
+    // A mesh: dynamic boxes and hulls collide with it (WC-6), compiled with or before the path (a heightfield: prepareHeightfields)
     this.collision.useGeometryMeshes();
     this.useGeometry();
   }
@@ -3105,7 +3105,8 @@ ${particleArgs}    ` }),
 
   /**
    * A dynamic box (or sail) or native hull collides with static meshes through geometryContacts' WC-6 variants
-   * (STE-3343): recorded here, compiled once the solver also has a mesh (CollisionStage3D.useGeometryShapes).
+   * (STE-3343), and with heightfields (WC-8): recorded here, compiled once the solver also has a mesh or a
+   * heightfield (CollisionStage3D.useGeometryShapes).
    * Fixed boxes (floors, walls) never need them.
    */
   private noteMeshShape(info: BodyInfo): BodyInfo {

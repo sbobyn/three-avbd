@@ -82,7 +82,7 @@ flowchart TD
   World -- "addHeightfield (WC-8)" --> HfPrep["prepareHeightfield: u16/f32 heights, holes"]
   HfPrep -- "packHeightfieldRecord (WC-8)" --> GeoBuf
   GeoBuf --> HfWalk["wgsl-heightfield.ts cell walk, on-the-fly edges (heightfields variant of the walk)"]
-  HfWalk -- "spheres, particles; capsules (capsule + heightfield variant, WC-8 2026-12-04)" --> GeoContacts
+  HfWalk -- "spheres, particles; capsules (capsule + heightfield variant, WC-8 2026-12-04); boxes, hulls (box/hull + heightfield variants, WC-8 2026-12-04, PR 2)" --> GeoContacts
   HfWalk --> MeshRays
   HfPrep -. "first snapshot: query mesh" .-> Snapshot
   Oracle[Upstream C++ oracle fixtures] --> Tests[Reference parity and metric envelopes]
@@ -422,8 +422,9 @@ flowchart TD
   candidates that miss the box before they count toward the 64-triangle cap (boxes and hulls only: the capsule
   walk keeps its axis-aligned box, its module pinned by WC-8). Every variant without boxes or hulls is
   byte-identical to `main`'s; `emitStaged`, the args kernels and the routing broadphase are unchanged. Boxes and
-  hulls do not collide with heightfields yet (they still warn there). GPU cases in
-  [`tests-gpu/box-hull-mesh.gpu.test.ts`](../tests-gpu/box-hull-mesh.gpu.test.ts).
+  hulls collide with heightfields since WC-8's box and hull slice (below). GPU cases in
+  [`tests-gpu/box-hull-mesh.gpu.test.ts`](../tests-gpu/box-hull-mesh.gpu.test.ts); the f64 oracle in
+  [`tests-gpu/poly-oracle.ts`](../tests-gpu/poly-oracle.ts) (moved there unchanged, 2026-12-04, for the heightfield cases).
 - **Heightfields (WC-8, 2026-12-03, STE-3343, §2, §7.2; source branch `ste-3343-heightfield`
   on `main` at `4726509`):** `World.addHeightfield(options)` ([`lib/heightfield.ts`](../src/lib/heightfield.ts),
   [`world.ts`](../src/lib/world.ts)) prepares the grid ([`queries/heightfield.ts`](../src/queries/heightfield.ts):
@@ -437,12 +438,18 @@ flowchart TD
   on the first snapshot (`HeightfieldInfo.queryMesh`). `capabilities.heightfields`. Spheres and particles;
   capsules since the second slice (2026-12-04, source branch `ste-3343-heightfield-capsules` from `main` at
   `a53f888`): WC-5's capsule-triangle test walks heightfield records in the capsule and heightfield variant of
-  `geometryContacts` only (`makeGeometryContactsWGSL(true, true)`). Boxes and hulls warn once. A World without a
-  heightfield compiles exactly what it did, with or without meshes, and every variant other than capsules with
-  heightfields is byte-identical to `a53f888`'s (SHA-256 pinned in
+  `geometryContacts` only (`makeGeometryContactsWGSL(true, true)`). Boxes and hulls since the third slice
+  (2026-12-04, source branch `ste-3343-heightfield-poly` from `main` at `2e6641e`): WC-6's box and hull code
+  (`polyContacts`) admits heightfield records in the box and hull variants with heightfields only
+  (`makePolyTriangleWGSL(hulls, slots, heightfields)`), and `CollisionStage.polyShapes` compiles them once the solver
+  has a mesh or a heightfield (`useGeometry(true)` with a dynamic box or hull, or `useGeometryShapes` after a
+  heightfield). The "passes through heightfields" warning is gone: every dynamic shape collides. A World without a
+  heightfield compiles exactly what it did, with or without meshes, and every variant other than capsules, boxes or
+  hulls with heightfields is byte-identical to `a53f888`'s (SHA-256 pinned in
   [`tests/heightfield.test.ts`](../tests/heightfield.test.ts)); GPU cases in
-  [`tests-gpu/heightfield.gpu.test.ts`](../tests-gpu/heightfield.gpu.test.ts) and
-  [`tests-gpu/heightfield-capsule.gpu.test.ts`](../tests-gpu/heightfield-capsule.gpu.test.ts).
+  [`tests-gpu/heightfield.gpu.test.ts`](../tests-gpu/heightfield.gpu.test.ts),
+  [`tests-gpu/heightfield-capsule.gpu.test.ts`](../tests-gpu/heightfield-capsule.gpu.test.ts) and
+  [`tests-gpu/heightfield-box-hull.gpu.test.ts`](../tests-gpu/heightfield-box-hull.gpu.test.ts).
 - **Rendering and observations:** [`BodyMesh`](../src/lib/mesh.ts) reads solver-backed
   storage with the same renderer/device; `ParticleMesh` and (D3-1, 2026-12-03) `ClothMesh` read
   the particle region's records the same way. Contact events and raycasts cross the asynchronous
@@ -2928,12 +2935,14 @@ terrain.shape;         // 'heightfield'; terrain.fixed is true
 terrain.heightfield;   // { heightfield (the prepared grid), offset, vec4s, center, queryMesh() }
 ```
 
-- **What collides:** spheres, capsules and particles, against the two triangles of each cell (diagonal from (i, j) to
+- **What collides:** spheres, capsules, boxes, hulls and particles, against the two triangles of each cell (diagonal from (i, j) to
   (i + 1, j + 1)), with the static mesh's rules: one-sided (up) with thickness min(radius, 10 cm), active edges
   (borders, hole sides and convex creases sharper than 5°) computed from the neighbouring samples, up to four
   manifolds a pair. A ball or a capsule rolls across cell seams as over one box. Capsules use the static mesh's
-  capsule-triangle test (WC-5: up to two points a manifold). Hole cells have no triangles. Boxes and hulls do
-  **not** collide with heightfields yet: adding one with a heightfield warns once.
+  capsule-triangle test (WC-5: up to two points a manifold); boxes and hulls the static mesh's box and hull code (WC-6:
+  up to five points a manifold; since 2026-12-04). Hole cells have no triangles. A hull on smooth terrain can miss
+  its contact where two of its vertices are about as deep under neighbouring triangles (a gap in WC-6's code that
+  static meshes share: [FINDINGS](FINDINGS.md) "Heightfields: boxes and hulls").
 - **Queries:** raycasts walk the cells and hit both sides. Snapshot queries (rays, overlaps, sweeps, closest
   points) see the triangles one-sided, with `subshape` = 2 × cell (+ 1 for the cell's second triangle), cell =
   i × (columns - 1) + j. The snapshot builds its query mesh on first use (120 B a cell of CPU memory, kept with
@@ -2945,8 +2954,9 @@ terrain.heightfield;   // { heightfield (the prepared grid), offset, vec4s, cent
   length that does not match, non-finite heights, a `size` that is not positive, every cell a hole.
 - **Cost:** a record of 64 B plus 2 B a sample (u16) or 4 B (f32), plus 1 bit a cell for holes (513²: 0.50 MiB,
   against 20 MiB for the same surface as a static mesh). The first heightfield compiles the heightfield variant of
-  the geometry path; nothing else is added; capsules with a heightfield recompile `geometryContacts` once more.
-  Measured on the M4 Max only: [FINDINGS](FINDINGS.md) "Heightfields" and "Heightfields: capsules".
+  the geometry path; nothing else is added; capsules, dynamic boxes or hulls with a heightfield recompile
+  `geometryContacts` once more each. Measured on the M4 Max only: [FINDINGS](FINDINGS.md) "Heightfields",
+  "Heightfields: capsules" and "Heightfields: boxes and hulls".
 - **Example:** [`examples/terrain.ts`](../examples/terrain.ts) (scene in `examples/terrain-scene.ts`): 500 to
   64,000 spheres and capsules poured over a 513² heightfield generated in code, the ground drawn as a three.js mesh
   from the body's own grid. Not yet viewed in a browser.
