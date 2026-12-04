@@ -310,6 +310,13 @@ export const ENTRIES: Entry[] = [
     limits: 'Starts at 200 ragdolls. Hinges go up to about 20° past their limits on hard landings, and about 1 % of the bodies keep jittering instead of coming to rest.',
   },
   {
+    id: 'terrain', title: 'Terrain', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
+    description: 'Spheres and capsules poured over a 513 × 513 heightfield of rolling hills made in code; 500 to 64,000 bodies roll into the valleys in one World.',
+    href: './terrain.html', source: 'examples/terrain.ts', thumb: 'terrain.svg', thumbKind: 'illustration',
+    thumbAlt: 'Layers of rolling green hills, coloured spheres and capsules resting on their slopes',
+    limits: 'Starts at 4,000 bodies. Boxes and hulls do not collide with heightfields yet, so the pour is spheres and capsules. Not yet checked in a browser.',
+  },
+  {
     id: 'body-lifecycle', title: 'Body lifecycle', group: 'library', kind: 'headless', engines: ['avbd'], requires: 'webgpu',
     description: 'Enable, disable, reset and remove bodies, and watch a freed slot get reused. Prints the result; nothing is drawn.',
     href: './body-lifecycle.html', source: 'examples/body-lifecycle.ts', thumb: 'body-lifecycle.svg', thumbKind: 'illustration',

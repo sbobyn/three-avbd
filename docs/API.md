@@ -81,7 +81,7 @@ flowchart TD
   World -- "addHeightfield (WC-8)" --> HfPrep["prepareHeightfield: u16/f32 heights, holes"]
   HfPrep -- "packHeightfieldRecord (WC-8)" --> GeoBuf
   GeoBuf --> HfWalk["wgsl-heightfield.ts cell walk, on-the-fly edges (heightfields variant of the walk)"]
-  HfWalk --> GeoContacts
+  HfWalk -- "spheres, particles; capsules (capsule + heightfield variant, WC-8 2026-12-04)" --> GeoContacts
   HfWalk --> MeshRays
   HfPrep -. "first snapshot: query mesh" .-> Snapshot
   Oracle[Upstream C++ oracle fixtures] --> Tests[Reference parity and metric envelopes]
@@ -357,10 +357,15 @@ flowchart TD
   in [`wgsl-heightfield.ts`](../src/avbd3d/gpu/wgsl-heightfield.ts), so `geometryContacts` and the geometry raycast
   (a cell DDA, both sides) serve both kinds; after a mesh only `geometryContacts` is recompiled. No layout,
   binding or buffer is added. Query snapshots answer it with the mesh kernel over a query mesh built from the grid
-  on the first snapshot (`HeightfieldInfo.queryMesh`). `capabilities.heightfields`. Spheres and particles only;
-  other dynamic shapes warn once. A World without a heightfield compiles exactly what it did, with or without
-  meshes ([`tests/heightfield.test.ts`](../tests/heightfield.test.ts)); GPU cases in
-  [`tests-gpu/heightfield.gpu.test.ts`](../tests-gpu/heightfield.gpu.test.ts).
+  on the first snapshot (`HeightfieldInfo.queryMesh`). `capabilities.heightfields`. Spheres and particles;
+  capsules since the second slice (2026-12-04, source branch `ste-3343-heightfield-capsules` from `main` at
+  `a53f888`): WC-5's capsule-triangle test walks heightfield records in the capsule and heightfield variant of
+  `geometryContacts` only (`makeGeometryContactsWGSL(true, true)`). Boxes and hulls warn once. A World without a
+  heightfield compiles exactly what it did, with or without meshes, and every variant other than capsules with
+  heightfields is byte-identical to `a53f888`'s (SHA-256 pinned in
+  [`tests/heightfield.test.ts`](../tests/heightfield.test.ts)); GPU cases in
+  [`tests-gpu/heightfield.gpu.test.ts`](../tests-gpu/heightfield.gpu.test.ts) and
+  [`tests-gpu/heightfield-capsule.gpu.test.ts`](../tests-gpu/heightfield-capsule.gpu.test.ts).
 - **Rendering and observations:** [`BodyMesh`](../src/lib/mesh.ts) reads solver-backed
   storage with the same renderer/device; `ParticleMesh` and (D3-1, 2026-12-03) `ClothMesh` read
   the particle region's records the same way. Contact events and raycasts cross the asynchronous
@@ -2209,8 +2214,8 @@ world.update(frameSeconds);
 world.addDistanceConstraints(sheet, warpAndWeft, { stiffness: 2e4, strainLimit: 0.02 }); // ≤ about 2% past rest
 ```
 
-Opt-in, absent or 0 everywhere (`addCloth` does not pass it yet: naming `strainLimit` there still
-throws "not available yet"; wiring its 2% default is a follow-up). Design and measurements:
+Opt-in, absent or 0 everywhere, `addCloth` included (it passes `strainLimit` to its stretch edges
+since the D3-2 follow-up, 2026-12-03; its proposed 2% default is deferred, see Cloth below). Design and measurements:
 [CLOTH_DESIGN](CLOTH_DESIGN.md) "D3-2 progress note"; [FINDINGS](FINDINGS.md).
 
 - `strainLimit` ε ≥ 0, a finite fraction (validated: negative, NaN, ±Infinity or an f32 overflow
@@ -2498,7 +2503,8 @@ level.cook;    // { triangles, welded, degenerate, duplicate, boundaryEdges, act
 
 ### Heightfields (WC-8, 2026-12-03, STE-3343)
 
-Source: branch `ste-3343-heightfield` on `main` at `4726509`. Design:
+Source: branch `ste-3343-heightfield` on `main` at `4726509`; capsules from branch `ste-3343-heightfield-capsules`
+(from `main` at `a53f888`, 2026-12-04). Design:
 [WORLD_COLLIDERS_DESIGN](WORLD_COLLIDERS_DESIGN.md) §2, §7.2, with the WC-8 progress note at its end.
 
 ```ts
@@ -2515,11 +2521,12 @@ terrain.shape;         // 'heightfield'; terrain.fixed is true
 terrain.heightfield;   // { heightfield (the prepared grid), offset, vec4s, center, queryMesh() }
 ```
 
-- **What collides:** spheres and particles, against the two triangles of each cell (diagonal from (i, j) to
+- **What collides:** spheres, capsules and particles, against the two triangles of each cell (diagonal from (i, j) to
   (i + 1, j + 1)), with the static mesh's rules: one-sided (up) with thickness min(radius, 10 cm), active edges
   (borders, hole sides and convex creases sharper than 5°) computed from the neighbouring samples, up to four
-  manifolds a pair. A ball rolls across cell seams as over one box. Hole cells have no triangles. Capsules, boxes
-  and hulls do **not** collide with heightfields yet: adding one with a heightfield warns once.
+  manifolds a pair. A ball or a capsule rolls across cell seams as over one box. Capsules use the static mesh's
+  capsule-triangle test (WC-5: up to two points a manifold). Hole cells have no triangles. Boxes and hulls do
+  **not** collide with heightfields yet: adding one with a heightfield warns once.
 - **Queries:** raycasts walk the cells and hit both sides. Snapshot queries (rays, overlaps, sweeps, closest
   points) see the triangles one-sided, with `subshape` = 2 × cell (+ 1 for the cell's second triangle), cell =
   i × (columns - 1) + j. The snapshot builds its query mesh on first use (120 B a cell of CPU memory, kept with
@@ -2531,7 +2538,11 @@ terrain.heightfield;   // { heightfield (the prepared grid), offset, vec4s, cent
   length that does not match, non-finite heights, a `size` that is not positive, every cell a hole.
 - **Cost:** a record of 64 B plus 2 B a sample (u16) or 4 B (f32), plus 1 bit a cell for holes (513²: 0.50 MiB,
   against 20 MiB for the same surface as a static mesh). The first heightfield compiles the heightfield variant of
-  the geometry path; nothing else is added. Measured on the M4 Max only: [FINDINGS](FINDINGS.md) "Heightfields".
+  the geometry path; nothing else is added; capsules with a heightfield recompile `geometryContacts` once more.
+  Measured on the M4 Max only: [FINDINGS](FINDINGS.md) "Heightfields" and "Heightfields: capsules".
+- **Example:** [`examples/terrain.ts`](../examples/terrain.ts) (scene in `examples/terrain-scene.ts`): 500 to
+  64,000 spheres and capsules poured over a 513² heightfield generated in code, the ground drawn as a three.js mesh
+  from the body's own grid. Not yet viewed in a browser.
 
 ### Compounds, CPU side (WC-9, 2026-12-03, STE-3341)
 
@@ -2830,11 +2841,17 @@ cloth.remove();                                                         // the s
 
 - `world.addCloth(geometry, options) → Cloth | null`. Everything is checked, and the masses and
   topology computed, before a particle slot is taken (null when the region has no run that long,
-  with nothing made). Options (a name not in this list throws; `strainLimit`, `damping`,
-  `selfCollision` and `aero` throw "not available yet" naming the step that adds them):
+  with nothing made). Options (a name not in this list throws; `damping`, `selfCollision` and
+  `aero` throw "not available yet" naming the step that adds them):
   `matrix` (Matrix4 or 16 numbers; default identity), `weld` (m, default `1e-5`; 0: equal positions
   only), `density` (kg/m², default 1) or `massPerVertex` (kg), `stretch` (N/m, ramped, default
-  `2e4`; or `'hard'`), `bend` (N/m of a cross spring between the two vertices opposite each
+  `2e4`; or `'hard'`), `strainLimit` (D3-2 follow-up, 2026-12-03, STE-3653: ε on every stretch
+  edge, as [Strain limits](#strain-limits-d3-2-2026-12-03-ste-3653); default 0: none, the design's 2%
+  default deferred, CLOTH_DESIGN "D3-2 follow-up"; validated as `addDistanceConstraints` validates
+  it, before a slot is taken; with `stretch: 'hard'` it throws, since a hard edge already holds its
+  length; every triangle edge takes it, so a grid's diagonals are limited too, which also bounds
+  shear; bend springs never take it; `repaint` keeps it; with it absent or 0 a cloth World makes,
+  writes and compiles what it did, `tests/cloth-strain-limit.test.ts`), `bend` (N/m of a cross spring between the two vertices opposite each
   interior edge, default 0: none; D3-4 replaces these with quadratic bending in N·m), `thickness`
   (particle radius in m, or `'auto'`: half the median edge length), `friction`, `paint`,
   `pins`, `followStiffness`, `skin`, `nonManifold` and `stiffnessLevels`.
@@ -3000,6 +3017,12 @@ cloth.remove();                                                         // the s
   step time and counts at 1 to 200 ragdolls (`RAGDOLL_PILE_SCALE=1` goes further). `FINDINGS.md`
   (2026-12-03, "Ragdoll pile") has the limit violations and the scale table. The page was not viewed
   in a browser when added.
+- The terrain page's scene through `World` only (STE-3343 WC-8, 2026-12-04;
+  `tests-gpu/terrain.gpu.test.ts`, with the count slider, lattice and generated ground in
+  `tests/terrain.test.ts`): 4,000 spheres and capsules for 10 s and 64,000 for 3 s poured over a 513²
+  heightfield, none lost (non-finite, under the ground or off it at any read), every overflowing step held,
+  "pour again" restacks them; step time reported. `FINDINGS.md` (2026-12-04, "Heightfields: capsules") has
+  the numbers. The page was not viewed in a browser when added.
 - `pnpm build:lib` then `pnpm pack`: installed into a blank Vite project, it typechecks with
   full library checking on TypeScript 5.9 (with `@webgpu/types`) and 7, and builds. The first
   publish is `0.1.0`, with the README's section on using it.

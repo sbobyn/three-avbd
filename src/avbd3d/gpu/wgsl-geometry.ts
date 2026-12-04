@@ -126,9 +126,11 @@ export const GEOMETRY_SAME_POINT = 1e-3;
  * (CAPSULE_PARALLEL), else that one point. On an active vertex: that one point. Up to GEOMETRY_SLOTS manifolds a
  * pair by normal, as spheres'; a slot keeps the normal of its deepest point and two points, those nearest each
  * end of the segment (a capsule lying across many triangles keeps its two extreme contacts). Keys:
- * (triangle << 5) | feature (| GEOMETRY_SECOND_END) | SDF_ROLLING_BIT, as capsules' own contacts roll.
+ * (triangle << 5) | feature (| GEOMETRY_SECOND_END) | SDF_ROLLING_BIT, as capsules' own contacts roll. With
+ * `heightfields` (STE-3343 WC-8), capsules walk heightfield records too, through the walk's heightfield variant
+ * (the same triangle test and slots); without, the text is WC-5's, byte for byte.
  */
-const CAPSULE_TRIANGLE_WGSL = /* wgsl */ `
+const CAPSULE_TRIANGLE_WGSL = (heightfields = false): string => /* wgsl */ `
 // --- Capsules against triangles (WC-5) ---------------------------------------------------------------------
 const SHAPE_CAPSULE = ${SHAPE_CAPSULE}.0;
 const CAPSULE_PARALLEL = ${CAPSULE_PARALLEL};
@@ -277,7 +279,7 @@ fn capsuleTriangle(p0: vec3f, d: vec3f, r: f32, thickness: f32, a: vec3f, b: vec
 fn capsuleContacts(pr: vec2u, m: u32, o: u32) {
   let h = u32(SHAPE_GEOMETRY - bodies[m].angVel.w + 0.5);
   let h1 = geometry[h + 1u];
-  if (geometry[h].x != MESH_KIND) { return; }
+  if (geometry[h].x != MESH_KIND${heightfields ? ' && geometry[h].x != HEIGHTFIELD_KIND' : ''}) { return; }
   let r = bodies[o].size.x * 0.5;
   let halfLength = max(bodies[o].size.y * 0.5 - r, 0.0);
   let qm = bodies[m].rot;
@@ -388,9 +390,9 @@ const CAPSULE_BRANCH = `  // Capsules (WC-5): their own walk, triangle test and 
  * geometryContacts: params (uniform), bodies, pairs, geometry (read), staging, counters (read-write). With
  * `capsules` (a solver that has capsules as well as a mesh, STE-3343 WC-5), capsules collide too
  * (CAPSULE_TRIANGLE_WGSL); without, the text is the WC-4 module's, byte for byte. With `heightfields` (a solver
- * that has had a heightfield, STE-3343 WC-8), spheres and particles walk heightfield records too
- * (makeMeshWalkWGSL's heightfield variant: the same triangle tests, slots and staging; capsules still return
- * for them); without, the text is as without heightfields.
+ * that has had a heightfield, STE-3343 WC-8), spheres, particles and (with `capsules`) capsules walk heightfield
+ * records too (makeMeshWalkWGSL's heightfield variant: the same triangle tests, slots and staging); without, the
+ * text is as without heightfields.
  */
 export const makeGeometryContactsWGSL = (capsules = false, heightfields = false): string => /* wgsl */ `
 ${PRELUDE_3D}${CONSTANTS}
@@ -500,7 +502,7 @@ fn sphereTriangle(p: vec3f, R: f32, thickness: f32, a: vec3f, b: vec3f, c: vec3f
   return out;
 }
 
-${capsules ? CAPSULE_TRIANGLE_WGSL : ''}@compute @workgroup_size(64)
+${capsules ? CAPSULE_TRIANGLE_WGSL(heightfields) : ''}@compute @workgroup_size(64)
 fn geometryContacts(@builtin(global_invocation_id) gid: vec3u) {
   let cap = params.pairCapacity;
   let k = gid.x;

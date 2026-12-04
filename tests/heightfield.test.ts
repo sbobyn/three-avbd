@@ -387,7 +387,8 @@ test('other dynamic shapes warn once that they pass through heightfields; a prom
     world.addCapsule({ radius: 0.1, halfLength: 0.3, position: [1, 2, 0] });
     world.addBox({ size: [1, 1, 1], position: [5, 0, 0], fixed: true });
     assert.equal(warned.length, 1, warned.join('\n'));
-    assert.match(warned[0], /addHeightfield: only spheres and particles collide with heightfields/);
+    // (Capsules collide with heightfields since WC-8's capsule slice: the box warns)
+    assert.match(warned[0], /addHeightfield: only spheres, capsules and particles collide with heightfields so far; dynamic boxes and hulls pass through/);
     // (No static mesh: the mesh warning does not stand for heightfields)
     assert.ok(!warned.some((m) => m.includes('static meshes')));
     // A box first, then a heightfield: the same warning, once
@@ -406,7 +407,7 @@ test('other dynamic shapes warn once that they pass through heightfields; a prom
   }
 });
 
-test('with capsules, geometryContacts is the capsule and heightfield variant in either order; capsules warn for heightfields, not meshes', async () => {
+test('with capsules, geometryContacts is the capsule and heightfield variant in either order; capsules warn for neither', async () => {
   const warned: string[] = [];
   const warn = console.warn;
   console.warn = (m: string) => warned.push(m);
@@ -433,9 +434,24 @@ test('with capsules, geometryContacts is the capsule and heightfield variant in 
     assert.ok(h.modules.slice(n).includes(makeGeometryContactsWGSL(true, true)));
     other.step();
     other.destroy();
-    assert.equal(warned.filter((m) => m.includes('addHeightfield: only spheres and particles')).length, 2, warned.join('\n'));
+    // (Capsules collide with heightfields since WC-8's capsule slice: neither World warns)
+    assert.equal(warned.filter((m) => m.includes('addHeightfield: only')).length, 0, warned.join('\n'));
     assert.ok(!warned.some((m) => m.includes('addStaticMesh: only')), warned.join('\n'));
   } finally {
     console.warn = warn;
   }
+});
+
+test('capsules against heightfields change only geometryContacts\' capsule and heightfield variant (the other three pinned from main at a53f888)', () => {
+  // SHA-256 of makeGeometryContactsWGSL(capsules, heightfields) on origin/main at a53f888, computed on a checkout of it
+  const MAIN: [boolean, boolean, string][] = [
+    [false, false, '695ce559a7739e2de015ee141c361c21426e2556d40eaebe035be2938e09dfb7'],
+    [true, false, '1bdb18720fdf0a8a3508a62a2393997946f4366fb14ce93eaff76f615ee0204a'],
+    [false, true, '5d9bebc36dca9cc688c2199290764914e440f7f592f5317e8b8546de15512922'],
+  ];
+  for (const [capsules, heightfields, hash] of MAIN) assert.equal(sha(makeGeometryContactsWGSL(capsules, heightfields)), hash, `capsules ${capsules}, heightfields ${heightfields}`);
+  const both = makeGeometryContactsWGSL(true, true);
+  assert.ok(both.includes('fn capsuleContacts(') && both.includes('fn hfNextInBox('));
+  // capsuleContacts admits heightfield records (as geometryContacts does for spheres): both kind checks name it
+  assert.equal(both.split('geometry[h].x != MESH_KIND && geometry[h].x != HEIGHTFIELD_KIND').length - 1, 2);
 });
