@@ -6,7 +6,8 @@
 //   geometryPairArgs  (args layout below, 1 thread): the geometry pairs' dispatch, and C_PAIRS clamped so the
 //                     ordinary narrowphase never reads a geometry slot (the two regions met: pairs overflow);
 //   geometryContacts  (geometry layout, one thread a geometry pair): the BVH walk (wgsl-mesh.ts), sphere and
-//                     particle against each candidate triangle (other shapes: WC-5, WC-6), one-sided triangles,
+//                     particle against each candidate triangle (capsules in the variant compiled once the solver
+//                     has them, WC-5; boxes and hulls: WC-6), one-sided triangles,
 //                     active edges, up to GEOMETRY_SLOTS manifolds a pair by normal, written to the staging
 //                     buffer as world-space points;
 //   stagedArgs        (args layout, 1 thread): the staged manifolds' dispatch;
@@ -20,7 +21,8 @@
 // Staged manifold, STAGED_VEC4S vec4 (u32, floats bitcast): a, b (a > b), count, flags (bit 0: speculative);
 // normal B to A xyz, friction; then per point: point on A (world) xyz, key; point on B (world) xyz, 0.
 // Keys: (triangle << 5) | feature | SDF_ROLLING_BIT (sphere and particle contacts roll, as capsules' do),
-// feature 1 face, 2 + k edge k (corner k to k + 1), 5 + k vertex k. Bits 0-25 hold it (2^21 triangles).
+// feature 1 face, 2 + k edge k (corner k to k + 1), 5 + k vertex k, | 8 for the second point of a capsule's
+// two-point contact (GEOMETRY_SECOND_END). Bits 0-25 hold it (2^21 triangles).
 // C_STAGED counts staged manifolds in bits 0-23; bits 24-26 report truncated work (STAGED_TRIANGLE_CAP, the
 // pair tested GEOMETRY_TRIANGLE_CAP triangles and dropped the rest; STAGED_SLOTS, a fifth normal merged into
 // the nearest slot; STAGED_WALK, a walk flag) without marking the step as an overflow; a full staging buffer
@@ -28,7 +30,9 @@
 
 import { TRI_ACTIVE_EDGE_0, TRI_ACTIVE_VERTEX_0, TRI_DOUBLE_SIDED } from '../../queries/mesh-cook.ts';
 import { GEOMETRY_KIND, MESH_FLAG_DOUBLE_SIDED } from './geometry-buffer.ts';
-import { C_GEOMETRY_PAIRS, C_STAGED, OVERFLOW_GEOMETRY, PRELUDE_3D, SHAPE_GEOMETRY, SHAPE_PARTICLE } from './layout.ts';
+import { CAPSULE_PARALLEL } from '../ref/capsule.ts';
+import { C_GEOMETRY_PAIRS, C_STAGED, OVERFLOW_GEOMETRY, PRELUDE_3D, SHAPE_CAPSULE, SHAPE_GEOMETRY, SHAPE_PARTICLE } from './layout.ts';
+import { CLOSEST_SEGMENT_PARAMS_WGSL } from './wgsl-capsule.ts';
 import { makeMeshWalkWGSL } from './wgsl-mesh.ts';
 
 /** Vec4s a staged manifold takes: two of header, two per point. */
@@ -96,8 +100,296 @@ fn stagedArgs() {
 }
 `;
 
-/** geometryContacts: params (uniform), bodies, pairs, geometry (read), staging, counters (read-write). */
-export const geometryContactsWGSL = /* wgsl */ `
+/** Capsule contacts (WC-5): the second end of a two-point contact sets this bit of the feature (bits 0-4). */
+export const GEOMETRY_SECOND_END = 8;
+/**
+ * Past an active edge or vertex, a capsule takes the face when the part of its segment over the triangle comes
+ * within this fraction of its radius of the least distance (as capsule-box's CAPSULE_FACE_TIE): a segment lying
+ * level across a boundary edge is as near the face as the edge, and without the tie its contacts would flip
+ * between two face points and one edge point with f32 noise.
+ */
+export const GEOMETRY_FACE_TIE = 1e-3;
+/** Two contact points of one triangle or one manifold closer than this (m) are one point. */
+export const GEOMETRY_SAME_POINT = 1e-3;
+
+/**
+ * Capsules against triangles (STE-3343 WC-5, WORLD_COLLIDERS_DESIGN §1.3-§1.5), in the geometry module of a solver
+ * that has both (makeGeometryContactsWGSL(true)). Mesh-local, f32; the f64 oracle is in
+ * tests-gpu/static-mesh.gpu.test.ts. Per triangle: one-sided by the capsule's centre (thickness min(r, 10 cm));
+ * the segment's point of least distance to the triangle (where it crosses the face, an end, or nearest an edge)
+ * and that point's region. On the face, or on an inactive edge or vertex (or an active one the part over the face
+ * ties with, GEOMETRY_FACE_TIE): the face normal, and each end of the part of the segment over the triangle (its
+ * side planes) within reach, depth along the normal (separation is linear along the segment there, so the ends
+ * bound it), and past an inactive edge or vertex (or when no part is over it) the point of least distance with the
+ * face normal, the two farthest apart along the segment kept. On an active edge: the
+ * normal from the edge to the segment, and each end of their common extent when they are parallel
+ * (CAPSULE_PARALLEL), else that one point. On an active vertex: that one point. Up to GEOMETRY_SLOTS manifolds a
+ * pair by normal, as spheres'; a slot keeps the normal of its deepest point and two points, those nearest each
+ * end of the segment (a capsule lying across many triangles keeps its two extreme contacts). Keys:
+ * (triangle << 5) | feature (| GEOMETRY_SECOND_END) | SDF_ROLLING_BIT, as capsules' own contacts roll.
+ */
+const CAPSULE_TRIANGLE_WGSL = /* wgsl */ `
+// --- Capsules against triangles (WC-5) ---------------------------------------------------------------------
+const SHAPE_CAPSULE = ${SHAPE_CAPSULE}.0;
+const CAPSULE_PARALLEL = ${CAPSULE_PARALLEL};
+const GEOMETRY_SECOND_END = ${GEOMETRY_SECOND_END}u;
+const GEOMETRY_FACE_TIE = ${GEOMETRY_FACE_TIE};
+const GEOMETRY_SAME_POINT = ${GEOMETRY_SAME_POINT};
+${CLOSEST_SEGMENT_PARAMS_WGSL}
+/** A capsule's contacts with one triangle, mesh-local: n from the triangle towards the segment; q on the segment, w on the triangle's side, t q's segment parameter. */
+struct SegmentHit {
+  count: u32,
+  n: vec3f,
+  q: array<vec3f, 2>,
+  w: array<vec3f, 2>,
+  t: array<f32, 2>,
+  feature: array<u32, 2>,
+}
+
+/** Add a point; past two, keep the two farthest apart along the segment (least and greatest t). */
+fn segmentHitAdd(h: ptr<function, SegmentHit>, q: vec3f, w: vec3f, t: f32, feature: u32) {
+  var i = (*h).count;
+  if (i == 2u) {
+    let lo = select(1u, 0u, (*h).t[0] <= (*h).t[1]);
+    if (t < (*h).t[lo]) { i = lo; } else if (t > (*h).t[1u - lo]) { i = 1u - lo; } else { return; }
+  } else {
+    (*h).count = i + 1u;
+  }
+  (*h).q[i] = q;
+  (*h).w[i] = w;
+  (*h).t[i] = t;
+  (*h).feature[i] = feature;
+}
+
+/** The part [t0, t1] of the segment p0 + t d (t in [0, 1]) between the triangle's side planes (cr its unnormalised normal); t0 > t1 when none. */
+fn prismClip(p0: vec3f, d: vec3f, corners: array<vec3f, 3>, cr: vec3f) -> vec2f {
+  var cs = corners;
+  var t0 = 0.0;
+  var t1 = 1.0;
+  for (var k = 0u; k < 3u; k++) {
+    let o = cs[k];
+    let m = cross(cr, cs[(k + 1u) % 3u] - o);
+    let f0 = dot(p0 - o, m);
+    let fd = dot(d, m);
+    if (fd == 0.0) {
+      if (f0 < 0.0) { t0 = 2.0; }
+      continue;
+    }
+    let t = -f0 / fd;
+    if (fd > 0.0) { t0 = max(t0, t); } else { t1 = min(t1, t); }
+  }
+  return vec2f(t0, t1);
+}
+
+/** Capsule (segment p0 + t d, t in [0, 1], radius r) against one triangle (see CAPSULE_TRIANGLE_WGSL's comment). */
+fn capsuleTriangle(p0: vec3f, d: vec3f, r: f32, thickness: f32, a: vec3f, b: vec3f, c: vec3f, flags: u32, meshDouble: bool) -> SegmentHit {
+  var out: SegmentHit;
+  let cr = cross(b - a, c - a);
+  let len = length(cr);
+  if (!(len > 0.0)) { return out; }
+  var nf = cr / len;
+  var s0 = dot(p0 - a, nf);
+  var sd = dot(d, nf);
+  if ((meshDouble || (flags & TRI_DOUBLE_SIDED) != 0u) && s0 + 0.5 * sd < 0.0) {
+    nf = -nf;
+    s0 = -s0;
+    sd = -sd;
+  }
+  if (s0 + 0.5 * sd < -thickness || min(s0, s0 + sd) > r) { return out; }
+  var corners = array<vec3f, 3>(a, b, c);
+  // The segment's point of least distance: where it crosses the face, an end, or nearest an edge
+  var tBest = 0.0;
+  var best = 3.0e38;
+  if (s0 * (s0 + sd) <= 0.0 && sd != 0.0) {
+    let x = p0 + d * (-s0 / sd);
+    best = length(x - closestOnTriangle(x, a, b, c).xyz);
+    tBest = -s0 / sd;
+  }
+  for (var e = 0u; e < 2u; e++) {
+    let x = p0 + d * f32(e);
+    let dist = length(x - closestOnTriangle(x, a, b, c).xyz);
+    if (dist < best) { best = dist; tBest = f32(e); }
+  }
+  for (var k = 0u; k < 3u; k++) {
+    let o = corners[k];
+    let e = corners[(k + 1u) % 3u] - o;
+    let st = closestSegmentParams(p0, d, o, e);
+    let dist = length(p0 + d * st.x - (o + e * st.y));
+    if (dist < best) { best = dist; tBest = st.x; }
+  }
+  let qs = p0 + d * tBest;
+  let closest = closestOnTriangle(qs, a, b, c);
+  let feature = u32(closest.w + 0.5);
+  let diff = qs - closest.xyz;
+  let dist = length(diff);
+  if (dist > r) { return out; }
+  var isActive = false;
+  if (feature >= GEOMETRY_VERTEX_0) { isActive = (flags & (TRI_ACTIVE_VERTEX_0 << (feature - GEOMETRY_VERTEX_0))) != 0u; }
+  else if (feature >= GEOMETRY_EDGE_0) { isActive = (flags & (TRI_ACTIVE_EDGE_0 << (feature - GEOMETRY_EDGE_0))) != 0u; }
+  let clip = prismClip(p0, d, corners, cr);
+  let overFace = clip.x <= clip.y;
+  var face = !isActive || dist <= 1.0e-6 * r;
+  if (!face && overFace) { face = min(s0 + sd * clip.x, s0 + sd * clip.y) <= dist + GEOMETRY_FACE_TIE * r; }
+  let dl = length(d);
+  if (face) {
+    out.n = nf;
+    if (overFace) {
+      let onePoint = dl * (clip.y - clip.x) <= GEOMETRY_SAME_POINT;
+      for (var e = 0u; e < 2u; e++) {
+        let t = select(clip.y, clip.x, e == 0u);
+        let s = s0 + sd * t;
+        if (s <= r && !(e == 1u && onePoint)) {
+          let q = p0 + d * t;
+          segmentHitAdd(&out, q, q - nf * s, t, GEOMETRY_FACE | select(0u, GEOMETRY_SECOND_END, e == 1u));
+        }
+      }
+    }
+    // Past an inactive edge or vertex the point of least distance stands too (its depth along the face normal), so
+    // the depth does not jump where the part over the triangle appears or vanishes; with no part over it, alone
+    if (out.count == 0u || (!isActive && feature != GEOMETRY_FACE)) { segmentHitAdd(&out, qs, qs - nf * (s0 + sd * tBest), tBest, feature); }
+    return out;
+  }
+  out.n = diff / dist;
+  if (feature < GEOMETRY_VERTEX_0) {
+    // Along an active edge: each end of the part of the segment beside it, when they are parallel
+    let o = corners[feature - GEOMETRY_EDGE_0];
+    let e = corners[(feature - GEOMETRY_EDGE_0 + 1u) % 3u] - o;
+    let ee = dot(e, e);
+    if (dl > 0.0 && abs(dot(d, e)) > CAPSULE_PARALLEL * dl * sqrt(ee)) {
+      let ta = dot(o - p0, d) / (dl * dl);
+      let tb = dot(o + e - p0, d) / (dl * dl);
+      let t0 = max(0.0, min(ta, tb));
+      let t1 = min(1.0, max(ta, tb));
+      let onePoint = dl * (t1 - t0) <= GEOMETRY_SAME_POINT;
+      for (var j = 0u; j < 2u; j++) {
+        let t = select(t1, t0, j == 0u);
+        let q = p0 + d * t;
+        let y = o + e * clamp(dot(q - o, e) / ee, 0.0, 1.0);
+        if (t0 <= t1 && length(q - y) <= r && !(j == 1u && onePoint)) { segmentHitAdd(&out, q, y, t, feature | select(0u, GEOMETRY_SECOND_END, j == 1u)); }
+      }
+    }
+  }
+  if (out.count == 0u) { segmentHitAdd(&out, qs, closest.xyz, tBest, feature); }
+  return out;
+}
+
+/** A capsule's geometry pair (body o against mesh body m): the walk, capsuleTriangle per candidate, slots, staging. */
+fn capsuleContacts(pr: vec2u, m: u32, o: u32) {
+  let h = u32(SHAPE_GEOMETRY - bodies[m].angVel.w + 0.5);
+  let h1 = geometry[h + 1u];
+  if (geometry[h].x != MESH_KIND) { return; }
+  let r = bodies[o].size.x * 0.5;
+  let halfLength = max(bodies[o].size.y * 0.5 - r, 0.0);
+  let qm = bodies[m].rot;
+  let cm = bodies[m].pos.xyz;
+  let u = qrotate(qconj(qm), qrotate(bodies[o].rot, vec3f(0.0, 1.0, 0.0)));
+  let p0 = qrotate(qconj(qm), bodies[o].pos.xyz - cm) - u * halfLength;
+  let d = u * (2.0 * halfLength);
+  let thickness = min(r, GEOMETRY_THICKNESS);
+  let meshDouble = (h1.w & MESH_FLAG_DOUBLE_SIDED) != 0u;
+
+  // Per slot: the normal of its deepest point and that depth; its points nearest each end (lo, hi)
+  var sn: array<vec3f, ${GEOMETRY_SLOTS}>;
+  var sd: array<f32, ${GEOMETRY_SLOTS}>;
+  var lq: array<vec3f, ${GEOMETRY_SLOTS}>;
+  var lw: array<vec3f, ${GEOMETRY_SLOTS}>;
+  var lt: array<f32, ${GEOMETRY_SLOTS}>;
+  var lk: array<u32, ${GEOMETRY_SLOTS}>;
+  var hq: array<vec3f, ${GEOMETRY_SLOTS}>;
+  var hw: array<vec3f, ${GEOMETRY_SLOTS}>;
+  var ht: array<f32, ${GEOMETRY_SLOTS}>;
+  var hk: array<u32, ${GEOMETRY_SLOTS}>;
+  var slots = 0u;
+  var report = 0u;
+  var tested = 0u;
+  var walk = meshBoxWalk(h, min(p0, p0 + d) - vec3f(r), max(p0, p0 + d) + vec3f(r));
+  loop {
+    let t = meshNextInBox(&walk);
+    if (t == MESH_DONE) { break; }
+    if (tested >= GEOMETRY_TRIANGLE_CAP) {
+      report |= STAGED_TRIANGLE_CAP;
+      break;
+    }
+    tested += 1u;
+    let tv = meshTriangle(&walk, t);
+    let hit = capsuleTriangle(p0, d, r, thickness, meshVertex(&walk, tv.x), meshVertex(&walk, tv.y), meshVertex(&walk, tv.z), tv.w, meshDouble);
+    if (hit.count == 0u) { continue; }
+    // The slot of the nearest normal; a new one past the merge angle while there is room
+    var best = 0u;
+    var bestDot = -2.0;
+    for (var i = 0u; i < slots; i++) {
+      let dn = dot(sn[i], hit.n);
+      if (dn > bestDot) { bestDot = dn; best = i; }
+    }
+    var fresh = false;
+    if (slots == 0u || (bestDot < GEOMETRY_MERGE_COS && slots < GEOMETRY_SLOTS)) {
+      best = slots;
+      slots += 1u;
+      fresh = true;
+      sd[best] = -3.0e38;
+    } else if (bestDot < GEOMETRY_MERGE_COS) {
+      report |= STAGED_SLOTS;
+    }
+    for (var i = 0u; i < hit.count; i++) {
+      let key = (t << GEOMETRY_KEY_SHIFT) | hit.feature[i] | SDF_ROLLING_BIT;
+      let depth = r - dot(hit.q[i] - hit.w[i], hit.n);
+      // The deepest point's normal speaks for the slot (ties: the first)
+      if (depth > sd[best]) { sd[best] = depth; sn[best] = hit.n; }
+      let ti = hit.t[i];
+      if (fresh || ti < lt[best] || (ti == lt[best] && key < lk[best])) { lq[best] = hit.q[i]; lw[best] = hit.w[i]; lt[best] = ti; lk[best] = key; }
+      if (fresh || ti > ht[best] || (ti == ht[best] && key < hk[best])) { hq[best] = hit.q[i]; hw[best] = hit.w[i]; ht[best] = ti; hk[best] = key; }
+      fresh = false;
+    }
+  }
+  if (walk.flags != 0u) { report |= STAGED_WALK; }
+  if (report != 0u) { atomicOr(&counters[C_STAGED], report); }
+  if (slots == 0u) { return; }
+
+  let capacity = arrayLength(&staging) / STAGED_VEC4S;
+  let a = max(pr.x, pr.y);
+  let b = min(pr.x, pr.y);
+  let capsuleIsA = o == a;
+  let friction = sqrt(bodies[a].pos.w * bodies[b].pos.w);
+  for (var i = 0u; i < slots; i++) {
+    let s = atomicAdd(&counters[C_STAGED], 1u) & STAGED_MASK;
+    if (s >= capacity) {
+      atomicOr(&counters[C_OVERFLOW], OVERFLOW_GEOMETRY);
+      return;
+    }
+    let count = select(1u, 2u, length(hq[i] - lq[i]) > GEOMETRY_SAME_POINT);
+    let nl = sn[i];
+    let n = qrotate(qm, nl);
+    let at = s * STAGED_VEC4S;
+    staging[at] = vec4u(a, b, count, 0u);
+    staging[at + 1u] = bitcast<vec4u>(vec4f(select(-n, n, capsuleIsA), friction));
+    for (var j = 0u; j < count; j++) {
+      let q = select(lq[i], hq[i], j == 1u);
+      let w = select(lw[i], hw[i], j == 1u);
+      // The two points differ along the slot's normal only: the capsule's surface, and the triangle's side
+      let onCapsule = cm + qrotate(qm, q - nl * r);
+      let onMesh = cm + qrotate(qm, q - nl * dot(q - w, nl));
+      let key = select(lk[i], hk[i], j == 1u);
+      staging[at + 2u + 2u * j] = vec4u(bitcast<vec3u>(select(onMesh, onCapsule, capsuleIsA)), key);
+      staging[at + 3u + 2u * j] = vec4u(bitcast<vec3u>(select(onCapsule, onMesh, capsuleIsA)), 0u);
+    }
+  }
+}
+
+`;
+
+const CAPSULE_BRANCH = `  // Capsules (WC-5): their own walk, triangle test and slots
+  if (shape == SHAPE_CAPSULE) {
+    capsuleContacts(pr, m, o);
+    return;
+  }
+`;
+
+/**
+ * geometryContacts: params (uniform), bodies, pairs, geometry (read), staging, counters (read-write). With
+ * `capsules` (a solver that has capsules as well as a mesh, STE-3343 WC-5), capsules collide too
+ * (CAPSULE_TRIANGLE_WGSL); without, the text is the WC-4 module's, byte for byte.
+ */
+export const makeGeometryContactsWGSL = (capsules = false): string => /* wgsl */ `
 ${PRELUDE_3D}${CONSTANTS}
 const MESH_KIND = ${GEOMETRY_KIND.MESH}u;
 const MESH_FLAG_DOUBLE_SIDED = ${MESH_FLAG_DOUBLE_SIDED}u;
@@ -205,7 +497,7 @@ fn sphereTriangle(p: vec3f, R: f32, thickness: f32, a: vec3f, b: vec3f, c: vec3f
   return out;
 }
 
-@compute @workgroup_size(64)
+${capsules ? CAPSULE_TRIANGLE_WGSL : ''}@compute @workgroup_size(64)
 fn geometryContacts(@builtin(global_invocation_id) gid: vec3u) {
   let cap = params.pairCapacity;
   let k = gid.x;
@@ -218,7 +510,7 @@ fn geometryContacts(@builtin(global_invocation_id) gid: vec3u) {
   let o = select(pr.x, pr.y, ga);
   let shape = bodies[o].angVel.w;
   let particle = shape == SHAPE_PARTICLE;
-  // Spheres and particles only (capsules, boxes and hulls against meshes: WC-5, WC-6)
+${capsules ? CAPSULE_BRANCH : ''}  // Spheres and particles only (capsules, boxes and hulls against meshes: WC-5, WC-6)
   if (!(shape == SHAPE_SPHERE || particle)) { return; }
   let h = u32(SHAPE_GEOMETRY - bodies[m].angVel.w + 0.5);
   let h1 = geometry[h + 1u];
@@ -298,6 +590,8 @@ fn geometryContacts(@builtin(global_invocation_id) gid: vec3u) {
   }
 }
 `;
+
+export const geometryContactsWGSL = makeGeometryContactsWGSL(false);
 
 /**
  * emitStaged, on the contacts layout (bindings as the contacts module's, the staging buffer at binding 2 in

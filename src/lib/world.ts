@@ -865,6 +865,9 @@ function constraintStiffness(value: unknown, what: string, attachment: boolean):
 /** The solver's stiffness: Infinity for hard. */
 const stiffnessValue = (stiffness: number | 'hard'): number => (stiffness === 'hard' ? Infinity : stiffness);
 
+/** Dynamic shapes static meshes do not collide yet (boxes and hulls: WC-6). */
+const passesThroughMeshes = (shape: Body['shape']): boolean => shape === 'box' || shape === 'hull';
+
 const distanceBetween = (a: Vec3, b: Vec3): number => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 
 /** A pose checked and copied: position finite f32, rotation (default none) normalised. */
@@ -1725,9 +1728,9 @@ export class World {
    * Add a static triangle mesh (docs/WORLD_COLLIDERS_DESIGN.md §7.1, STE-3343 WC-4): a three.js BufferGeometry
    * (its position attribute and index) or { positions, indices? }, cooked here (welded, cleaned, active edges
    * flagged, a BVH built: `body.cook` reports it) and uploaded to the geometry buffer. A fixed body whose
-   * position is its box's centre (the geometry's own frame is placed by `position` and `rotation`); spheres
-   * and particles collide with its triangles from their front side (or both, `doubleSided`), other shapes do
-   * not collide with it yet, and raycasts hit both sides. Null when the world is full (maxBodies). Throws,
+   * position is its box's centre (the geometry's own frame is placed by `position` and `rotation`); spheres,
+   * capsules (WC-5) and particles collide with its triangles from their front side (or both, `doubleSided`),
+   * boxes and hulls do not collide with it yet (WC-6), and raycasts hit both sides. Null when the world is full (maxBodies). Throws,
    * changing nothing: on bad geometry (non-finite positions, no triangles left, more than 2^21), with SDF
    * collisions, a collision backend, custom shaders, fixed storage or sensors, and for sensor or mass options.
    * The first mesh compiles the geometry variants; a World that never adds one compiles nothing new.
@@ -1771,13 +1774,13 @@ export class World {
     } finally {
       if (!body) this.solver.freeGeometry(offset);
     }
-    if (body && this.slots.some((b) => b?.alive && !b.fixed && b.shape !== 'sphere' && b.shape !== 'mesh')) this.warnMeshShapes();
+    if (body && this.slots.some((b) => b?.alive && !b.fixed && passesThroughMeshes(b.shape))) this.warnMeshShapes();
     return body;
   }
 
-  /** Once: dynamic boxes, hulls and capsules pass through static meshes until their narrowphase lands (WC-5, WC-6). */
+  /** Once: dynamic boxes and hulls pass through static meshes until their narrowphase lands (WC-6). */
   private warnMeshShapes(): void {
-    this.warnOnce('mesh-shapes', 'addStaticMesh: only spheres and particles collide with static meshes so far; dynamic boxes, hulls and capsules pass through them (docs/WORLD_COLLIDERS_DESIGN.md WC-5, WC-6)');
+    this.warnOnce('mesh-shapes', 'addStaticMesh: only spheres, capsules and particles collide with static meshes so far; dynamic boxes and hulls pass through them (docs/WORLD_COLLIDERS_DESIGN.md WC-6)');
   }
 
   /**
@@ -1919,7 +1922,7 @@ export class World {
     if (pin) this.hullPins.set(body, pin);
     if (this.free.length) this.free.pop();
     this.occupy(body);
-    if (shape !== 'sphere' && shape !== 'mesh' && !body.fixed && this.solver.hasGeometry) this.warnMeshShapes();
+    if (passesThroughMeshes(shape) && !body.fixed && this.solver.hasGeometry) this.warnMeshShapes();
     return body;
   }
 
