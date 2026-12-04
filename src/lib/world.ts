@@ -20,7 +20,9 @@ import { B_ANGVEL, B_POS, B_ROT, B_VEL, BODY_FLOATS, BODY_DISABLED, BODY_COLD } 
 import { COLOR_WG } from '../core/gpu-layout.ts';
 import { decodeHinge, decodeJoint, decodeSwingTwist, type HingeState, type JointState, type SwingTwistState } from '../avbd3d/gpu/joints.ts';
 import { checkJointTuning } from '../avbd3d/gpu/wgsl-joint-tuning.ts';
-import { checkBreakBend, checkHingeLimits, checkHingeMotor, checkStrainLimit, checkSwingLimit, GpuSolver3D, gpuParams3D, unitRotation, type GpuCounters3D, type GpuStepOptions } from '../avbd3d/gpu/solver.ts';
+import { checkBreakBend, checkHingeLimits, checkHingeMotor, checkStrainLimit, checkSwingLimit, GpuSolver3D, gpuParams3D, unitRotation, type GpuCounters3D, type GpuSleep3D, type GpuStepOptions } from '../avbd3d/gpu/solver.ts';
+import { checkSleepParams } from '../avbd3d/gpu/sleeping.ts';
+import { defaultSleep, type SleepParams } from '../avbd3d/ref/sleep.ts';
 import { Particle, Rigid } from '../avbd3d/ref/body.ts';
 import { Capsule } from '../avbd3d/ref/capsule.ts';
 import { Solver } from '../avbd3d/ref/solver.ts';
@@ -28,7 +30,9 @@ import { QuadraticBending } from '../avbd3d/ref/bending.ts';
 import { swingTwistFrame } from '../avbd3d/ref/swing-twist.ts';
 import { convexHull, geometryBody, hull, type HullShape, sphere } from '../avbd3d/shapes.ts';
 import { cookTriangleMesh, type CookReport } from '../queries/mesh-cook.ts';
-import { meshRecordVec4s, packMeshRecord } from '../avbd3d/gpu/geometry-buffer.ts';
+import { heightfieldRecordVec4s, meshRecordVec4s, packHeightfieldRecord, packMeshRecord } from '../avbd3d/gpu/geometry-buffer.ts';
+import { HEIGHTFIELD_U16_QUANTUM, prepareHeightfield } from '../queries/heightfield.ts';
+import { checkHeightfieldOptions, heightfieldInfo, type HeightfieldInfo, type HeightfieldOptions } from './heightfield.ts';
 import { checkStaticMeshOptions, staticMeshInput, staticMeshSize, type StaticMeshGeometry, type StaticMeshInfo, type StaticMeshOptions } from './static-mesh.ts';
 import { BodyIds, RetiredBodies, assertOwner, sameReadStep, orderedEvents } from './identity.ts';
 import { BEGIN, ContactWatch } from './contacts.ts';
@@ -133,6 +137,29 @@ export interface WorldOptions {
    * moments are bit-identical either way. Measured on an M4 Max only; docs/API.md "Body-frame inertia".
    */
   bodyFrameInertia?: boolean;
+  /**
+   * Opt-in island sleeping (STE-3332, docs/SLEEPING_AND_DISPATCH_DESIGN.md §5; absent or false: the
+   * World compiles and encodes exactly what it did). `true` is the recommended rule, defaultSleep();
+   * or thresholds of your own (SleepParams: linear and angular speed limits, the time an island must
+   * stay under them, and the S2b options). An island whose bodies all stay still that long falls
+   * asleep whole: it is not integrated, collided or solved, and its poses do not change, until a
+   * contact, a write, a joint, a push or a moving fixed body wakes it (Body.sleeping, Body.wake,
+   * Body.allowSleep). Refused with fixed storage and SDF collisions. Measured on an M4 Max only.
+   */
+  sleep?: boolean | SleepParams;
+}
+
+/** The World's sleep counts as of its last sleep readback (World.sleepStats, World.readSleep). */
+export type SleepStats = Readonly<Omit<GpuSleep3D, 'states'>>;
+
+/** WorldOptions.sleep as the solver takes it (null: off), checked; refused with fixed storage. */
+function worldSleep(options: WorldOptions): SleepParams | null {
+  const s = options.sleep;
+  if (s === undefined || s === false) return null;
+  const params = s === true ? defaultSleep() : s;
+  checkSleepParams(params, 'World.create');
+  if (options.storage?.growth === 'fixed') throw new Error("World.create: sleep is refused with storage.growth 'fixed' (fixed storage budgets no sleep state)");
+  return params;
 }
 
 /** Body slots the buffer holds: `maxBodies`, and with particles room up to a multiple of 256, then the particle region. */
@@ -530,9 +557,11 @@ export class Body {
   readonly world: World;
   /** The body's slot in the GPU buffer (for custom shaders): stable for its life. */
   readonly index: number;
-  readonly shape: 'box' | 'sphere' | 'hull' | 'capsule' | 'mesh';
+  readonly shape: 'box' | 'sphere' | 'hull' | 'capsule' | 'mesh' | 'heightfield';
   /** A static mesh's cook report and record (World.addStaticMesh), else null. */
   mesh: StaticMeshInfo | null = null;
+  /** A heightfield's grid and record (World.addHeightfield), else null. */
+  heightfield: HeightfieldInfo | null = null;
   /** A hull body's shape (its vertices and faces in the body's own frame). */
   readonly hull: HullShape | null;
   /** Full widths (a sphere's: its diameter on every axis; a hull's: its bounds on its principal axes; a capsule's: its bounding box, [2r, 2(h + r), 2r]). */
@@ -556,6 +585,7 @@ export class Body {
   private mask: number;
   private isFixed: boolean;
   private isAlive = true;
+  private sleepAllowed = true;
   /** @internal CPU desired state, never a cached GPU pose. */
   enabledState = true;
   /** @internal Last known own observation, frozen before parking/reuse. */
@@ -566,7 +596,7 @@ export class Body {
   owner: Reservation | null = null;
 
   /** @internal Made by World.addBox / addSphere. */
-  constructor(world: World, index: number, shape: 'box' | 'sphere' | 'hull' | 'capsule' | 'mesh', size: Vec3, options: BodyOptions, hullShape: HullShape | null = null) {
+  constructor(world: World, index: number, shape: 'box' | 'sphere' | 'hull' | 'capsule' | 'mesh' | 'heightfield', size: Vec3, options: BodyOptions, hullShape: HullShape | null = null) {
     if (options.massProperties) {
       const { mass, moments } = options.massProperties;
       if (!Array.isArray(moments) || moments.length !== 3 || ![mass, ...moments].every(v => Math.fround(v) > 0 && Number.isFinite(Math.fround(v)))) throw new Error('Mass and principal moments must be finite and positive');
@@ -631,6 +661,7 @@ export class Body {
     checkSensor(sensor, 'Body.setSensor');
     if (sensor === this.senses) return;
     if (this.shape === 'mesh') throw new Error('Body.setSensor: static meshes are never sensors');
+    if (this.shape === 'heightfield') throw new Error('Body.setSensor: heightfields are never sensors');
     if (this.alive) this.world.prepareSensor(sensor, this.shape === 'hull');
     this.senses = sensor;
     this.world.reaux(this);
@@ -677,6 +708,37 @@ export class Body {
     return this.isAlive;
   }
 
+  /**
+   * Whether it was asleep at the World's last sleep readback (every 10 steps, or World.readSleep):
+   * the GPU's state as of that step, never a guess, so a body woken or written since still reads
+   * true until the next one. False in a World made without `sleep`, and for a body added since.
+   */
+  get sleeping(): boolean {
+    return this.world.sleepingOf(this);
+  }
+
+  /**
+   * Whether it may fall asleep (default true). false keeps it, and so its island, awake (and wakes
+   * them at the next step). Kept while it is disabled and across reset; without `sleep` it is kept
+   * and has no effect.
+   */
+  get allowSleep(): boolean {
+    return this.sleepAllowed;
+  }
+  set allowSleep(allow: boolean) {
+    this.world.assertLive('Body.allowSleep');
+    if (typeof allow !== 'boolean') throw new TypeError(`Body.allowSleep is true or false, not ${String(allow)}`);
+    if (allow === this.sleepAllowed) return;
+    this.sleepAllowed = allow;
+    this.world.resleep(this);
+  }
+
+  /** Wake its island at the next step (queued like other commands). Without `sleep` nothing sleeps, and it does nothing. */
+  wake(): void {
+    this.world.assertLive('Body.wake');
+    this.world.wakeBody(this);
+  }
+
   /** As of the last readback (World.read), or as last set if set since. */
   get position(): Vec3 {
     return this.world.stateOf(this, B_POS, 3) as Vec3;
@@ -712,6 +774,7 @@ export class Body {
     this.world.assertLive('Body.moveTo');
     if (!this.isAlive) return;
     if (this.shape === 'mesh') throw new Error('Body.moveTo: static meshes do not move yet (kinematic meshes come with WC-6, docs/WORLD_COLLIDERS_DESIGN.md decision 7)');
+    if (this.shape === 'heightfield') throw new Error('Body.moveTo: heightfields do not move (docs/WORLD_COLLIDERS_DESIGN.md §2)');
     if (!this.isFixed) return this.set({ position, rotation });
     if (!this.enabled) throw new BodyDisabledError();
     const patch = copyBodyPatch({ position, rotation });
@@ -727,6 +790,7 @@ export class Body {
     this.world.assertLive('Body.setFixed');
     if (fixed === this.isFixed) return;
     if (this.shape === 'mesh') throw new Error('Body.setFixed: static meshes are fixed (dynamic meshes are not supported)');
+    if (this.shape === 'heightfield') throw new Error('Body.setFixed: heightfields are fixed (dynamic heightfields are not supported)');
     if (!this.alive) return;
     this.world.validateWorldAnchorBody(this, {}, fixed);
     this.isFixed = fixed;
@@ -811,6 +875,8 @@ const stiffnessValue = (stiffness: number | 'hard'): number => (stiffness === 'h
 
 /** Dynamic shapes static meshes do not collide yet (boxes and hulls: WC-6). */
 const passesThroughMeshes = (shape: Body['shape']): boolean => shape === 'box' || shape === 'hull';
+/** Dynamic shapes heightfields do not collide yet (WC-8: spheres, particles and capsules collide). */
+const passesThroughHeightfields = (shape: Body['shape']): boolean => shape === 'box' || shape === 'hull';
 
 const distanceBetween = (a: Vec3, b: Vec3): number => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 
@@ -1200,8 +1266,8 @@ export class World {
   private raycaster: Raycaster | null = null;
   /** The capsule variant of the raycaster, made on the first raycast after a capsule (STE-3340). */
   private capsuleRaycaster: Raycaster | null = null;
-  /** The geometry variants of the raycaster (without and with capsules), made on the first raycast after a static mesh (STE-3343 WC-4). */
-  private readonly geometryRaycasters: (Raycaster | null)[] = [null, null];
+  /** The geometry variants of the raycaster (without and with capsules, then the same with heightfields), made on the first raycast after a static mesh or heightfield (STE-3343 WC-4, WC-8). */
+  private readonly geometryRaycasters: (Raycaster | null)[] = [null, null, null, null];
   /** The last readback of each body's record, and the write count it was issued at (-1: never read). */
   private readonly snapshot: Float32Array;
   private readonly readAt: Float64Array;
@@ -1275,6 +1341,16 @@ export class World {
   /** The target driving each body, and drives not yet linked in the solver. */
   private readonly drivers = new Map<Body, Target>();
   private readonly pendingDrives = new Set<Body>();
+  /** Bodies to wake, and whose allowSleep goes to the solver, at the next flush (WorldOptions.sleep). */
+  private readonly wakes = new Set<Body>();
+  private readonly resleeps = new Set<Body>();
+  /** Slots the solver keeps awake for the World (Body.allowSleep false), so a reused slot is let go. */
+  private readonly sleepless = new Set<number>();
+  /** The last sleep readback: each slot's state word, the step it describes, its counts. */
+  private sleepStates: Uint32Array | null = null;
+  private sleepStep = -1;
+  private sleepCounts: SleepStats | null = null;
+  private sleepReading: Promise<SleepStats> | null = null;
 
   /** Make a world: `World.create` (async, it may need the renderer's device). */
   private constructor(device: GPUDevice, options: WorldOptions, attribute: THREE.StorageInstancedBufferAttribute | null, buffer: GPUBuffer | undefined, fixed: FixedStoragePlan | null) {
@@ -1287,6 +1363,7 @@ export class World {
     this.maxTargets = options.maxTargets ?? 0;
     // Particles and targets add options only when asked for: a World without them makes the solver it did
     const jointTuning = checkJointTuning(options.joints, 'World.create');
+    const sleep = worldSleep(options);
     this.solver = new GpuSolver3D(device, this.scratch, {
       bodyBuffer: buffer, bodyCapacity: bodySlots(options.maxBodies, this.maxParticles), ...(fixed ? { fixed } : {}),
       // An overflowing step is never silent: adaptive storage holds it until storage grows, fixed counts it (STE-3695)
@@ -1297,6 +1374,7 @@ export class World {
       ...(options.dispatch?.skipRigidPrimal ? { skipRigidPrimal: true } : {}),
       ...(jointTuning ? { joints: jointTuning } : {}),
       ...(options.bodyFrameInertia ? { bodyFrameInertia: true } : {}),
+      ...(sleep ? { sleep } : {}),
     });
     this.solver.lifecyclePending = () => this.resets.size > 0 || this.lifecycleDirty.size > 0;
     Object.assign(this.solver.params, gpuParams3D(), { dt: options.dt ?? 1 / 60, iterations: options.iterations ?? 10 });
@@ -1305,14 +1383,14 @@ export class World {
     this.contactOptions = { pairs: options.maxContactPairs ?? 8192, events: options.maxContactEvents ?? 4096 };
     let pusher: Pusher | undefined;
     try {
-      this.pusher = pusher = new Pusher(device, this.solver.bodyBuffer, fixed ? fixed.bodies : undefined);
+      this.pusher = pusher = new Pusher(device, this.solver.bodyBuffer, fixed ? fixed.bodies : undefined, this.solver.sleepStateBinding);
       // Fixed: every helper made now, at full size, so no step or command allocates later
       // (the ray pipeline too; each raycast still makes its own buffers and bind group)
       if (fixed) {
         this.raycaster = new Raycaster(device);
         this.mover = new BodyMover(device, this.solver.bodyBuffer, this.maxBodies);
         this.resetter = new BodyReset(device, this.solver.bodyBuffer, this.maxBodies);
-        this.contactWatch = new ContactWatch(device, this.solver.bodyBuffer, this.watchSlots, this.contactOptions.pairs, this.contactOptions.events);
+        this.contactWatch = new ContactWatch(device, this.solver.bodyBuffer, this.watchSlots, this.contactOptions.pairs, this.contactOptions.events, this.solver.sleepStateBinding);
         this.contactWatch.prewarm(this.solver.contactStorages());
       }
     } catch (error) {
@@ -1349,6 +1427,7 @@ export class World {
     }
     if (options.contactOverflowGuard !== undefined && typeof options.contactOverflowGuard !== 'boolean') throw new TypeError(`World.create: contactOverflowGuard must be true or false, not ${String(options.contactOverflowGuard)}`);
     if (options.bodyFrameInertia !== undefined && typeof options.bodyFrameInertia !== 'boolean') throw new TypeError(`World.create: bodyFrameInertia must be true or false, not ${String(options.bodyFrameInertia)}`);
+    worldSleep(options);
     for (const key of ['maxParticles', 'maxTargets'] as const) {
       const n = options[key];
       if (n !== undefined && !(Number.isSafeInteger(n) && n >= 0)) throw new Error(`World.create: ${key} must be a nonnegative safe integer`);
@@ -1400,7 +1479,7 @@ export class World {
    * Advanced custom backends have unknown shape support. */
   get capabilities(): Readonly<WorldCapabilities> {
     const backend = this.solver.activeCollisionBackend;
-    return worldCapabilities(deviceCapabilities(this.device), backend ? backend === this.sdfBridge ? 'sdf' : 'custom' : 'standard', this.solver.hulls, this.solver.customShaders, this.fixed !== null && !this.destroyed && !this.gpuError, this.solver.supportsBodyAux, this.solver.supportsNativeSensors, this.maxParticles > 0, this.maxTargets > 0);
+    return worldCapabilities(deviceCapabilities(this.device), backend ? backend === this.sdfBridge ? 'sdf' : 'custom' : 'standard', this.solver.hulls, this.solver.customShaders, this.fixed !== null && !this.destroyed && !this.gpuError, this.solver.supportsBodyAux, this.solver.supportsNativeSensors, this.maxParticles > 0, this.maxTargets > 0, this.solver.sleeping);
   }
 
   /** The resolved storage plan: every fixed capacity and buffer size, or adaptive growth. */
@@ -1485,6 +1564,7 @@ export class World {
    */
   async enableSdfCollisions(bindings: readonly SdfBodyBinding[] = [], params: Partial<CollisionParams> = {}, broadphase: SdfBroadphaseOptions = {}): Promise<void> {
     if(this.destroyed || this.sdfState!=='off') throw new Error('SDF collisions already enabled/preparing, or World destroyed');
+    if (this.solver.sleeping) throw new Error('SDF collisions are refused in a World made with sleep (WorldOptions.sleep): sleeping relies on the built-in broadphase and narrowphase');
     if (this.pendingWorldJoints.length || this.worldJoints.size) throw new Error('Remove world joints before enabling SDF collisions');
     if ([...this.joints, ...this.pendingJoints].some((j) => j.type === 'hinge')) throw new Error('Remove hinges before enabling SDF collisions: SDF collisions do not support hinges');
     if ([...this.joints, ...this.pendingJoints].some((j) => j.swingTwist)) throw new Error('Remove ball joints with swing-twist limits before enabling SDF collisions: SDF collisions do not support them');
@@ -1492,6 +1572,7 @@ export class World {
     if (this.maxParticles > 0 || this.maxTargets > 0) throw new Error('SDF collisions are not available in a World with particles (maxParticles) or kinematic targets (maxTargets): particles collide through the built-in narrowphase only');
     if (this.liveCapsules()) throw new Error('SDF collisions do not collide capsules: remove them first (capsules collide through the built-in narrowphase only)');
     if (this.slots.some((b) => b?.alive && b.shape === 'mesh')) throw new Error('SDF collisions do not collide static meshes: remove them first (meshes collide through the built-in geometry path only)');
+    if (this.slots.some((b) => b?.alive && b.shape === 'heightfield')) throw new Error('SDF collisions do not collide heightfields: remove them first (heightfields collide through the built-in geometry path only)');
     this.solver.assertBackendSwitchAllowed();
     await this.installSdfCollisions(bindings,params,broadphase);
   }
@@ -1706,6 +1787,7 @@ export class World {
     } finally {
       if (!body) this.solver.freeGeometry(offset);
     }
+    this.hadStaticMesh ||= body !== null;
     if (body && this.slots.some((b) => b?.alive && !b.fixed && passesThroughMeshes(b.shape))) this.warnMeshShapes();
     return body;
   }
@@ -1713,6 +1795,65 @@ export class World {
   /** Once: dynamic boxes and hulls pass through static meshes until their narrowphase lands (WC-6). */
   private warnMeshShapes(): void {
     this.warnOnce('mesh-shapes', 'addStaticMesh: only spheres, capsules and particles collide with static meshes so far; dynamic boxes and hulls pass through them (docs/WORLD_COLLIDERS_DESIGN.md WC-6)');
+  }
+
+  /** A static mesh was added (the mesh warning stands for it; heightfields warn on their own). */
+  private hadStaticMesh = false;
+
+  /**
+   * Add a heightfield (docs/WORLD_COLLIDERS_DESIGN.md §2, §7.2, STE-3343 WC-8): `rows` × `columns` heights over
+   * `size` metres (row i along z, column j along x, centred on the heightfield's own origin, up +y), cells split
+   * on the diagonal from sample (i, j) to (i + 1, j + 1), optional hole cells, stored once in the geometry
+   * buffer as u16 quanta (or f32) with a hole bitset; no cook. A fixed body at its box's centre (the
+   * heightfield's own frame is placed by `position` and `rotation`). Spheres, capsules and particles collide with its
+   * triangles from above (one-sided, as a mesh's front), other shapes do not collide with it yet, raycasts hit
+   * it (both sides) and query snapshots answer for it. Null when the world is full. Throws, changing nothing, on
+   * a bad grid (rows or columns outside 2..1025, a heights length other than rows × columns, a non-finite height,
+   * a holes length other than the cells, every cell a hole) and with SDF collisions, a collision backend,
+   * custom shaders, fixed storage, sensors or sensor and mass options. Without `precision`, a height range whose
+   * u16 quanta would be coarser than 1 mm is stored as f32, with a warning. The first heightfield compiles the
+   * heightfield variants; a World that never adds one compiles nothing new.
+   */
+  addHeightfield(options: HeightfieldOptions): Body | null {
+    const what = 'addHeightfield';
+    this.assertLive(what);
+    this.assertMutableTopology();
+    checkHeightfieldOptions(options as HeightfieldOptions & Record<string, unknown>, what);
+    if (this.sdfState !== 'off') throw new Error(`${what}: SDF collisions do not collide heightfields; disable them first`);
+    if (this.solver.activeCollisionBackend) throw new Error(`${what}: heightfields collide only through the built-in geometry path, not a collision backend`);
+    if (this.solver.customShaders) throw new Error(`${what}: heightfields need the built-in shaders (this World was made with custom shaders)`);
+    if (this.fixed) throw new Error(`${what}: heightfields need adaptive storage (fixed storage does not plan their contacts yet)`);
+    if (this.solver.nativeSensorsActive) throw new Error(`${what}: heightfields are not supported in a World with sensors`);
+    const pose = copyBodyPatch({ position: options.position, rotation: options.rotation });
+    const hf = prepareHeightfield({ heights: options.heights, rows: options.rows, columns: options.columns, size: options.size, holes: options.holes, precision: options.precision }, what);
+    const vec4s = heightfieldRecordVec4s(hf.rows, hf.columns, hf.precision === 'f32', hf.holes !== null);
+    const q = pose.rotation ?? [0, 0, 0, 1];
+    const p = pose.position ?? [0, 0, 0];
+    const c = rotate(q, hf.center);
+    const position: Vec3 = [p[0] + c[0], p[1] + c[1], p[2] + c[2]];
+    const offset = this.solver.allocateGeometry(vec4s);
+    let body: Body | null = null;
+    try {
+      this.solver.prepareHeightfields();
+      this.solver.writeGeometry(offset, packHeightfieldRecord(hf));
+      body = this.add('heightfield', staticMeshSize(hf.boxMin, hf.boxMax), {
+        position, rotation: q as Quat, fixed: true,
+        ...(options.friction !== undefined ? { friction: options.friction } : {}),
+        ...(options.group !== undefined ? { group: options.group } : {}),
+        ...(options.collidesWith !== undefined ? { collidesWith: options.collidesWith } : {}),
+        ...(options.reportContacts !== undefined ? { reportContacts: options.reportContacts } : {}),
+      }, null, null, heightfieldInfo(hf, offset, vec4s));
+    } finally {
+      if (!body) this.solver.freeGeometry(offset);
+    }
+    if (body && hf.promoted) this.warnOnce('heightfield-precision', `${what}: a height range of ${(65535 * HEIGHTFIELD_U16_QUANTUM).toFixed(3)} m or more quantises coarser than 1 mm in u16; stored as f32 (pass precision: 'u16' to keep the quanta)`);
+    if (body && this.slots.some((b) => b?.alive && !b.fixed && passesThroughHeightfields(b.shape))) this.warnHeightfieldShapes();
+    return body;
+  }
+
+  /** Once: dynamic boxes, hulls and capsules pass through heightfields until their narrowphase lands (WC-5, WC-6, WC-8). */
+  private warnHeightfieldShapes(): void {
+    this.warnOnce('heightfield-shapes', 'addHeightfield: only spheres, capsules and particles collide with heightfields so far; dynamic boxes and hulls pass through them (docs/WORLD_COLLIDERS_DESIGN.md WC-8)');
   }
 
   /**
@@ -1813,12 +1954,12 @@ export class World {
     } else if (active && hull && !this.solver.hulls) throw new Error('Native sensors cannot mix with fallback hulls');
   }
 
-  private add(shape: 'box' | 'sphere' | 'hull' | 'capsule' | 'mesh', size: Vec3, options: BodyOptions, hullShape: HullShape | null = null, mesh: StaticMeshInfo | null = null): Body | null {
+  private add(shape: 'box' | 'sphere' | 'hull' | 'capsule' | 'mesh' | 'heightfield', size: Vec3, options: BodyOptions, hullShape: HullShape | null = null, mesh: StaticMeshInfo | null = null, heightfield: HeightfieldInfo | null = null): Body | null {
     this.assertMutableTopology();
     if (options.enabled !== undefined) checkEnabled(options.enabled);
     if (options.enabled === false) this.assertLifecycle();
     // Everything checked (and copied) before a slot, an ID or a hull pin is taken
-    const what = shape === 'box' ? 'addBox' : shape === 'sphere' ? 'addSphere' : shape === 'hull' ? 'addHull' : shape === 'mesh' ? 'addStaticMesh' : 'addCapsule';
+    const what = shape === 'box' ? 'addBox' : shape === 'sphere' ? 'addSphere' : shape === 'hull' ? 'addHull' : shape === 'mesh' ? 'addStaticMesh' : shape === 'heightfield' ? 'addHeightfield' : 'addCapsule';
     size = checkBodySize(size, what);
     checkBodyMaterial(options, what);
     if (options.gravityScale !== undefined) this.checkGravityScale(options.gravityScale, what);
@@ -1847,6 +1988,7 @@ export class World {
     try {
       body = new Body(this, index, shape, size, options, hullShape);
       body.mesh = mesh;
+      body.heightfield = heightfield;
     } catch (error) {
       if (pin) this.solver.unpinHull(pin);
       throw error;
@@ -1854,7 +1996,10 @@ export class World {
     if (pin) this.hullPins.set(body, pin);
     if (this.free.length) this.free.pop();
     this.occupy(body);
-    if (passesThroughMeshes(shape) && !body.fixed && this.solver.hasGeometry) this.warnMeshShapes();
+    if (!body.fixed && this.solver.hasGeometry) {
+      if (passesThroughMeshes(shape) && (this.hadStaticMesh || !this.solver.hasHeightfields)) this.warnMeshShapes();
+      if (passesThroughHeightfields(shape) && this.solver.hasHeightfields) this.warnHeightfieldShapes();
+    }
     return body;
   }
 
@@ -2082,6 +2227,9 @@ export class World {
     body.target = null;
     body.written = ++this.writes;
     assignBodyPatch(body.state, body.revisions, patch, body.written);
+    // A fixed body set somewhere else: what slept on it may have lost its support, and the GPU's
+    // probe sees only where it lands (moveTo slides it instead, and the sleep passes follow it)
+    if (this.solver.sleeping && body.fixed && !fixed && (patch.position || patch.rotation)) this.solver.wakeAll();
     if (this.staged(body)) return;
     const pending = this.patches.get(body) ?? { fields: new Set<BodyField>(), fixed: false };
     for (const field of bodyFields) if (patch[field]) pending.fields.add(field);
@@ -2110,6 +2258,12 @@ export class World {
     this.impulses.delete(body);
     this.forces.delete(body);
     this.slots[body.index] = null;
+    // A slot the World kept awake for it is let go (the next occupant's allowSleep is its own)
+    this.wakes.delete(body);
+    this.resleeps.delete(body);
+    if (this.sleepless.delete(body.index)) this.solver.setAllowSleep([body.index], true);
+    // A fixed body removed: what slept on it wakes (its record is parked far off, where no probe finds them)
+    if (this.solver.sleeping && body.fixed) this.solver.wakeAll();
     this.retiredBodies.retire(body, this.steps);
     this.reporting.delete(body);
     this.rewatches.add(body.index);
@@ -2117,6 +2271,7 @@ export class World {
     this.reauxes.add(body.index);
     // A static mesh's record: its block is free for the next one (the parking write below lands first)
     if (body.mesh) this.solver.freeGeometry(body.mesh.offset);
+    if (body.heightfield) this.solver.freeGeometry(body.heightfield.offset);
     const pin = this.hullPins.get(body);
     // Its record keeps the solver's reference until the parking write below is flushed
     if (pin) { this.hullPins.delete(body); this.solver.unpinHull(pin); }
@@ -2423,7 +2578,74 @@ export class World {
   /** @internal Body.reportContacts. */
   rewatch(body: Body): void {
     assertOwner(this, body);
-    if (body.alive) this.rewatches.add(body.index);
+    if (!body.alive) return;
+    this.rewatches.add(body.index);
+    // Asleep, its pairs are not in the step's contacts: it wakes, so they are reported from the next step
+    if (this.solver.sleeping) this.wakes.add(body);
+  }
+
+  // --- Sleeping (WorldOptions.sleep) -------------------------------------------------------------
+
+  /** @internal Body.sleeping: its slot's state at the last sleep readback, if that read covered it. */
+  sleepingOf(body: Body): boolean {
+    const states = this.sleepStates;
+    if (!states || !body.alive || body.addedAt > this.sleepStep || body.index >= states.length) return false;
+    return GpuSolver3D.asleep(states, body.index);
+  }
+
+  /** @internal Body.wake. */
+  wakeBody(body: Body): void {
+    assertOwner(this, body);
+    if (this.solver.sleeping && body.alive) this.wakes.add(body);
+  }
+
+  /** @internal Body.allowSleep. */
+  resleep(body: Body): void {
+    assertOwner(this, body);
+    if (this.solver.sleeping && body.alive) this.resleeps.add(body);
+  }
+
+  /** The sleep counts of the last sleep readback (every 10 steps, or readSleep); null before one, or without sleep. */
+  get sleepStats(): SleepStats | null {
+    return this.sleepCounts;
+  }
+
+  /**
+   * Read the sleep state now (after the steps submitted so far): Body.sleeping and sleepStats then
+   * describe it. The World also reads it with the counters every 10 steps; a read that finds every
+   * body asleep and nothing changed lets the next steps go unencoded until something changes.
+   */
+  async readSleep(): Promise<SleepStats> {
+    this.assertLive('readSleep');
+    if (!this.solver.sleeping) throw new Error('World.readSleep: made without sleep (WorldOptions.sleep)');
+    const issued = this.steps;
+    const read = await this.solver.readSleep({ states: true });
+    const { states, ...rest } = read;
+    const counts: SleepStats = Object.freeze(rest);
+    // A read issued before one already landed never replaces it
+    if (!this.destroyed && issued >= this.sleepStep) {
+      this.sleepStates = states!;
+      this.sleepStep = issued;
+      this.sleepCounts = counts;
+    }
+    return counts;
+  }
+
+  /** Queued wakes and allowSleep changes, into the solver (after the bodies are in it). */
+  private flushSleep(): void {
+    const wake = [...this.wakes].filter((b) => b.alive).map((b) => b.index);
+    this.wakes.clear();
+    if (wake.length) this.solver.wake(wake);
+    for (const b of this.resleeps) {
+      if (!b.alive) continue;
+      if (b.allowSleep) {
+        if (this.sleepless.delete(b.index)) this.solver.setAllowSleep([b.index], true);
+      } else if (!this.sleepless.has(b.index)) {
+        this.sleepless.add(b.index);
+        this.solver.setAllowSleep([b.index], false);
+      }
+    }
+    this.resleeps.clear();
   }
 
   /** @internal Joint.remove. */
@@ -3336,6 +3558,15 @@ export class World {
       });
       void settled.finally(()=>{this.adapting=false;});
     }
+    if (this.solver.sleeping && this.steps % ADAPT_EVERY === 0 && !this.sleepReading) {
+      // Sleep states with the counters (ADAPT_EVERY steps): Body.sleeping, and quiescence engages
+      const reading = this.readSleep();
+      this.sleepReading = reading;
+      void reading.then(() => { this.sleepReading = null; }, (error) => {
+        this.sleepReading = null;
+        if (!this.destroyed) this.gpuError ??= error instanceof Error ? error : new Error(String(error));
+      });
+    }
     if (this.readbackEvery > 0 && this.steps % this.readbackEvery === 0 && !this.reading) {
       // A listener's error is the application's, not the GPU's: reported, and the world goes on
       void this.beginRead(this.tracked ?? undefined).then((outcome) => {
@@ -3354,7 +3585,7 @@ export class World {
     const old = this.contactWatch!;
     const pairs = this.contactGrowTo;
     this.contactGrowTo = 0;
-    const next = new ContactWatch(this.device, this.solver.bodyBuffer, this.watchSlots, pairs, this.contactOptions.events);
+    const next = new ContactWatch(this.device, this.solver.bodyBuffer, this.watchSlots, pairs, this.contactOptions.events, this.solver.sleepStateBinding);
     const bodies = this.bodies;
     next.setWatched(bodies.map(b => b.index), bodies.map(b => b.id), bodies.map(b => b.reportContacts));
     this.retiredWatch = old;
@@ -3427,6 +3658,8 @@ export class World {
       all.set(body.index, p);
     }
     this.pusher.apply(all);
+    // A pushed body wakes at this step's start (the pushes read a sleeping body's kept mass)
+    if (this.solver.sleeping) this.solver.wake([...all.keys()]);
     for (const body of this.impulses.keys()) if (body.enabled) this.impulses.delete(body);
   }
 
@@ -3482,7 +3715,7 @@ export class World {
         else if (b) this.reporting.delete(b);
       }
       const creating = !this.contactWatch && this.reporting.size > 0;
-      if (creating) this.contactWatch = new ContactWatch(this.device, this.solver.bodyBuffer, this.watchSlots, this.contactOptions.pairs, this.contactOptions.events);
+      if (creating) this.contactWatch = new ContactWatch(this.device, this.solver.bodyBuffer, this.watchSlots, this.contactOptions.pairs, this.contactOptions.events, this.solver.sleepStateBinding);
       if (this.contactWatch) {
         // Every partner needs an ID, including bodies that do not themselves report.
         const indices = creating ? this.bodies.map(b => b.index) : list;
@@ -3619,6 +3852,7 @@ export class World {
       this.solver.linkTarget(target.index, { body: body.index }, target.drives.get(body));
       this.pendingDrives.delete(body);
     }
+    if (this.wakes.size || this.resleeps.size) this.flushSleep();
   }
 
   /**
@@ -3632,7 +3866,10 @@ export class World {
     }
     if (!this.sliding.size) return;
     this.mover ??= new BodyMover(this.device, this.solver.bodyBuffer, this.maxBodies);
-    this.mover.apply([...this.sliding].filter(([body]) => body.enabled).map(([body, left]) => ({ index: body.index, ...body.target!, left, dt: this.dt })));
+    const sliding = [...this.sliding].filter(([body]) => body.enabled);
+    this.mover.apply(sliding.map(([body, left]) => ({ index: body.index, ...body.target!, left, dt: this.dt })));
+    // (The sleep passes find a fixed body moving by its velocity; this marks the step as changing something)
+    if (this.solver.sleeping && sliding.length) this.solver.wake(sliding.map(([body]) => body.index));
   }
 
   /** Cleanup is queued after the arrival step, never before its contact response. */
@@ -3664,6 +3901,7 @@ export class World {
       : body.shape === 'sphere' ? sphere(this.scratch, body.size[0] / 2, density, body.friction, position, velocity)
       : body.shape === 'capsule' ? new Capsule(this.scratch, body.size[0] / 2, Math.max(body.size[1] / 2 - body.size[0] / 2, 0), density, body.friction, position, rotation, velocity)
       : body.mesh ? geometryBody(new Rigid(this.scratch, body.size, 0, body.friction, position), body.mesh.offset)
+      : body.heightfield ? geometryBody(new Rigid(this.scratch, body.size, 0, body.friction, position), body.heightfield.offset)
       : body.solverHull ? hull(this.scratch, body.solverHull, density, body.friction, position, rotation, velocity)
       : new Rigid(this.scratch, body.size, density, body.friction, position, velocity);
     if (!parked && !fixed && body.massProperties) {
@@ -3705,7 +3943,8 @@ export class World {
     let caster: Raycaster | null = null;
     if (!this.sdfBridge) {
       const capsules = this.solver.hasCapsules;
-      caster = this.solver.hasGeometry ? (this.geometryRaycasters[+capsules] ??= new Raycaster(this.device, makeRaycastWGSL(capsules, true)))
+      const heightfields = this.solver.hasHeightfields;
+      caster = this.solver.hasGeometry ? (this.geometryRaycasters[+capsules + 2 * +heightfields] ??= new Raycaster(this.device, makeRaycastWGSL(capsules, true, heightfields)))
         : capsules ? (this.capsuleRaycaster ??= new Raycaster(this.device, makeRaycastWGSL(true))) : (this.raycaster ??= new Raycaster(this.device));
     }
     const raw = await (this.sdfBridge ? this.sdfBridge.raycasts(rays, ignored, options.collidesWith ?? 0xffffffff) : caster!.cast(
@@ -3755,7 +3994,8 @@ export class World {
   /**
    * Read the bodies' poses and velocities back from the GPU (and see which joints broke): after
    * it resolves, Body.position and the rest reflect its submitted `{ step }` boundary, overlaid
-   * by newer field assignments. `bodies`: only these (a body's record
+   * by newer field assignments. `{ step }` is the last step submitted before the call; steps the
+   * overflow guard held (contactStorage.heldSteps) are counted in it but moved nothing. `bodies`: only these (a body's record
    * is 160 bytes; all of them, at 100k bodies, 16 MB), the rest keeping their last readback. One
    * read at a time: a call while one is running gets that read when it holds every body asked for
    * (as written by then, with no intervening step), else waits and reads them itself. The joints are read too,

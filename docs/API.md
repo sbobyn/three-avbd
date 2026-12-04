@@ -54,6 +54,8 @@ flowchart TD
   Solver -. opt-in GpuSolverOptions.sleep, 2026-12-03 S3 .-> Sleep[Island sleeping: wake, park and probe passes; readSleep, wake, setAllowSleep]
   Sleep --> Collision
   Solve --> Sleep
+  Commands -. "WorldOptions.sleep, 2026-12-03 S3 part 2: wakes, allowSleep, sleeping pushes, readSleep every 10 steps" .-> Sleep
+  Sleep -. "sleep state, 2026-12-03 S4: contact events hold pairs across sleep (holdNote, holdCarry)" .-> Events[ContactWatch event pass]
   SDF --> Solve
   Solve --> Buffers[GPU body, joint and contact buffers]
   Buffers --> Draw[BodyMesh / ParticleMesh / ClothMesh / Three.js zero-copy drawing]
@@ -76,6 +78,12 @@ flowchart TD
   GeoContacts --> Emit["emitStaged on the contacts layout: manifolds, warm start"]
   Emit --> Guard
   Walk --> MeshRays["Raycast geometry variant (WC-4)"]
+  World -- "addHeightfield (WC-8)" --> HfPrep["prepareHeightfield: u16/f32 heights, holes"]
+  HfPrep -- "packHeightfieldRecord (WC-8)" --> GeoBuf
+  GeoBuf --> HfWalk["wgsl-heightfield.ts cell walk, on-the-fly edges (heightfields variant of the walk)"]
+  HfWalk -- "spheres, particles; capsules (capsule + heightfield variant, WC-8 2026-12-04)" --> GeoContacts
+  HfWalk --> MeshRays
+  HfPrep -. "first snapshot: query mesh" .-> Snapshot
   Oracle[Upstream C++ oracle fixtures] --> Tests[Reference parity and metric envelopes]
   Solver -. validation .-> Tests
   Fields -. validation .-> Tests
@@ -353,6 +361,25 @@ flowchart TD
   unchanged, and a mesh World without capsules compiles WC-4's modules byte for byte (SHA-256 pinned in
   [`tests/mesh-variant.test.ts`](../tests/mesh-variant.test.ts)). GPU cases in
   [`tests-gpu/capsule-mesh.gpu.test.ts`](../tests-gpu/capsule-mesh.gpu.test.ts).
+- **Heightfields (WC-8, 2026-12-03, STE-3343, §2, §7.2; source branch `ste-3343-heightfield`
+  on `main` at `4726509`):** `World.addHeightfield(options)` ([`lib/heightfield.ts`](../src/lib/heightfield.ts),
+  [`world.ts`](../src/lib/world.ts)) prepares the grid ([`queries/heightfield.ts`](../src/queries/heightfield.ts):
+  u16 or f32 heights, holes, on-the-fly active edges), writes one geometry record (`packHeightfieldRecord`, kind 2,
+  in [`geometry-buffer.ts`](../src/avbd3d/gpu/geometry-buffer.ts)) and adds a fixed `Body` of shape
+  `'heightfield'` marked with a geometry code, as a mesh. The first heightfield compiles the `heightfields`
+  variant of the geometry path (`useGeometry(true)`): the mesh walk dispatches on the record's kind to the cell walk
+  in [`wgsl-heightfield.ts`](../src/avbd3d/gpu/wgsl-heightfield.ts), so `geometryContacts` and the geometry raycast
+  (a cell DDA, both sides) serve both kinds; after a mesh only `geometryContacts` is recompiled. No layout,
+  binding or buffer is added. Query snapshots answer it with the mesh kernel over a query mesh built from the grid
+  on the first snapshot (`HeightfieldInfo.queryMesh`). `capabilities.heightfields`. Spheres and particles;
+  capsules since the second slice (2026-12-04, source branch `ste-3343-heightfield-capsules` from `main` at
+  `a53f888`): WC-5's capsule-triangle test walks heightfield records in the capsule and heightfield variant of
+  `geometryContacts` only (`makeGeometryContactsWGSL(true, true)`). Boxes and hulls warn once. A World without a
+  heightfield compiles exactly what it did, with or without meshes, and every variant other than capsules with
+  heightfields is byte-identical to `a53f888`'s (SHA-256 pinned in
+  [`tests/heightfield.test.ts`](../tests/heightfield.test.ts)); GPU cases in
+  [`tests-gpu/heightfield.gpu.test.ts`](../tests-gpu/heightfield.gpu.test.ts) and
+  [`tests-gpu/heightfield-capsule.gpu.test.ts`](../tests-gpu/heightfield-capsule.gpu.test.ts).
 - **Rendering and observations:** [`BodyMesh`](../src/lib/mesh.ts) reads solver-backed
   storage with the same renderer/device; `ParticleMesh` and (D3-1, 2026-12-03) `ClothMesh` read
   the particle region's records the same way. Contact events and raycasts cross the asynchronous
@@ -1157,6 +1184,7 @@ preparation API also include the reference utilities they depend on.
   ([`sleeping.ts`](../src/avbd3d/gpu/sleeping.ts)). Without the option nothing is made,
   compiled, bound or dispatched (fake-device fingerprints pinned from `main` 6613509 in
   `tests/sleeping-gpu-host.test.ts`). The dispatch counter reports these as stage `sleep`.
+  The public `World` API came with S3 part 2 ([Island sleeping](#island-sleeping-opt-in--2026-12-03-ste-3332)).
   **Breaking in 0.3:** a joint record is `JOINT_FLOATS` = 40 floats, not 32 (it gained the rest
   rotation, `J_REST`, the rest it started with, `J_REST_START`, a yield word, `J_YIELD`, and a bend
   limit, `J_BREAK_BEND`): code reading the raw joint buffer (`readJoints`) must stride by the
@@ -1463,6 +1491,85 @@ existing rare elbow-limit burst in the 200 box ragdolls on stairs (a body at res
 rad/s in one step) occurred in 3 of 11 trajectories, against 1 of 11 without. FINDINGS gives the
 recommendation on the World default and the pinned tests a change of default would touch.
 
+### Island sleeping (opt-in) — 2026-12-03, STE-3332
+
+```ts
+import { World } from 'three-avbd';
+const world = await World.create({ device, maxBodies, sleep: true }); // or SleepParams: { linear, angular, time, ... }
+world.capabilities.nativeSleeping;   // true
+body.sleeping;                       // as of the World's last sleep read (every 10 steps, or readSleep)
+body.wake();                         // its island wakes at the next step
+body.allowSleep = false;             // keeps it, and its island, awake
+const stats = await world.readSleep(); // counts now; world.sleepStats: the last read's
+```
+
+Source: `main` at `4f90688` plus the `ste-3332-s3-world-sleep` branch (S3 part 2,
+docs/SLEEPING_AND_DISPATCH_DESIGN.md §5). An island of bodies that all stay under the thresholds for
+`time` falls asleep whole: it is not integrated, collided or solved, and its poses stay the same to
+the bit, until something wakes it. `sleep: true` is `defaultSleep()` (S2's 0.05 m/s, 0.05 rad/s and
+0.5 s on velocities smoothed over 16 steps, at most 1 cm deeper than the margin, a 5% quorum, warm
+wake); `SleepParams` of your own are checked as the solver checks them. Absent or false, the World
+compiles, writes and dispatches exactly what it did (`tests/sleeping-gpu-host.test.ts`: the World
+fingerprint pinned before S3, with `sleep` absent, undefined or false).
+
+- **New:** `WorldOptions.sleep` (`boolean | SleepParams`), `Body.sleeping`, `Body.wake()`,
+  `Body.allowSleep`, `World.readSleep()` and `World.sleepStats` (type `SleepStats`: the solver's
+  `GpuSleep3D` counts), `capabilities.nativeSleeping` (now `boolean`: true for a World made with
+  `sleep`, on the standard backend; a type change from the literal `false`), and the type
+  `SleepParams` (`true` is the recommended rule; `defaultSleep()` itself stays in
+  `src/avbd3d/ref/sleep.ts`: the entry's pinned list of runtime exports is unchanged). Not added: `world.wakeAll()`, `world.awake` and
+  `onSleep`/`onWake` of the design sketch (`readSleep` and `Body.sleeping` answer which bodies are
+  awake; the solver keeps `wakeAll`).
+- **Body.sleeping is a readback, never a guess.** The World reads every slot's state word with
+  its counters every 10 steps (one 4-byte word per body slot: 40 KB at 10k bodies; nothing is
+  mapped without `sleep`), or on `readSleep()`. A body woken or written since still reads true until
+  the next read; a body added since reads false. Without `sleep`: false.
+- **Quiescence.** A read that finds every body asleep, nothing moving and nothing changed lets
+  `World.step` encode no solver step until a command changes something (`world.solver.skippedSteps`
+  counts them). The World's own readbacks go on.
+- **What wakes an island** (each tested in `tests-gpu/world-sleeping.gpu.test.ts`): contact with
+  an awake body; `wake`; impulses, forces and torques (a sleeping body's record holds mass 0, so the
+  pushes read its kept mass and the push is not lost; a body under a standing force stays awake);
+  `set`, `reset`, `setFixed`, `setEnabled`, `remove`; collision groups, gravity scale, damping,
+  sensor flag and `reportContacts` of the body or of a fixed body it rests on (`wake()` on a fixed
+  body wakes what rests on it); joints and world
+  joints made, changed or removed; `allowSleep = false`; the World's gravity, dt or iterations
+  (every island); a fixed body moved with `moveTo` (its velocity) or added where they are. A fixed
+  body set somewhere else (`set({ position })`) or removed wakes every island: the GPU's probe sees
+  only where a record lands, so what rested on it is not otherwise found (moveTo is the way to
+  animate a fixed body in a sleeping World).
+- **What reads see.** `read()`: a sleeping body's pose is where it fell asleep, its velocities 0.
+  `querySnapshot()`: the same poses, so rays, overlaps, sweeps and closest points find sleeping
+  bodies where they sleep. Custom readers of the body buffer see mass 0 (`size.w`) on a sleeping
+  body, as on a fixed one.
+- **Static meshes:** bodies resting on a mesh sleep, stay frozen, warm-wake (their mesh manifolds
+  are parked with the rest) and wake on contact. **Particles and cloth** never sleep, and a body a
+  particle touches or is attached to stays awake with them; other islands sleep.
+- **Contact and sensor events across sleep** (S4, 2026-12-03, `main` at `4726509` plus the
+  `ste-3332-s4-sleep-events` branch). A pair touching when its island falls asleep stays touching
+  while asleep: `onContact` reports no end, and a warm wake still touching reports no begin; it ends
+  when the bodies part (or one is removed or disabled). A sensor overlapping a body asleep in it holds
+  the overlap the same way. A body landing on a sleeping one begins and wakes it; a dynamic sensor
+  passing through a sleeping body begins and ends and leaves it asleep (sensor contacts wake nothing).
+  A moving fixed sensor (`moveTo`) reaching a sleeping body wakes it, then begins: the mover probe
+  does not tell sensors apart, and a sleeping body, fixed-like, would make no pair with a fixed one.
+  How: with `sleep`, the contact watch's event pass runs two more kernels between `touching` and
+  `ended` (`src/lib/contacts.ts` `heldWGSL`): `holdNote` keeps beside each pair of the step's set the
+  body slots it came from, and `holdCarry` carries a pair of last step's set into this step's while
+  both bodies are the same lifetime IDs, enabled, with mass 0 (sleeping or fixed), at least one
+  sleeping and one reporting. Layout `contact events held`: 7 storage buffers and a uniform (bodies,
+  manifolds, counters, watch, sets, `contact slots`, sleep state; params); the event module, its
+  layout and its 8 bindings are unchanged, and without `sleep` the World's trace is the pinned one.
+  Setting `reportContacts` wakes the body. A watch that grows (sets full) starts empty, as before:
+  those steps' events are unreliable, held pairs included.
+- **Refused (throws):** `sleep` with `storage.growth: 'fixed'` (at `World.create`, before anything
+  is allocated), and `enableSdfCollisions` in a World made with `sleep`.
+- **Cost and payoff** (`scripts/sleep-world.ts`, M4 Max only, World defaults, the World's own
+  readbacks every 10 steps, interleaved, median of 15 batches of 30 steps): 10,000-box pile 1.749 ms
+  a step without sleep, 1.857 (1.062×) with sleep and nothing allowed to sleep, 0.006 asleep (no step
+  encoded); 1,000 boxes 1.147, 1.206 (1.051×), 0.006. docs/FINDINGS.md 2026-12-03 "GPU sleeping
+  through the World".
+
 ### Experimental SDF mode (new in 0.4.0; API may change)
 
 `await world.enableSdfCollisions([{ body, field, scale?, rotation? }], params?, broadphase?)` installs SDF
@@ -1542,6 +1649,13 @@ surfaces, with at most 256 rays per call. Field rotation maps into the body prin
   flight gets that read when it holds every body asked for as written by then; otherwise it
   waits for it and then reads them itself, so after it resolves those bodies are read. (Before
   the 2026-10-31 fix it returned the read in flight, which might not hold them.)
+  Which step a read shows (2026-12-04, STE-3332, `tests-gpu/world-read.gpu.test.ts`): `{ step }` is
+  the last step submitted before the call, and the data is the GPU's after that step, never older
+  (a read in flight is joined only when no step came between). A step the overflow guard held (see
+  contact storage above) is counted in `{ step }` but moved nothing, so in a loop that never yields
+  poses can read unchanged across hundreds of steps: `world.contactStorage.heldSteps` counts them
+  (a 10,000-body pour stepped 300 at a time without yielding held 254, 300, 266 and 300 of its first
+  four batches). Yield (await something) while a scene outgrows its storage, or size it up front.
   `world.track(bodies)` (null: all) points `readbackEvery` at a subset,
   the player and what's near it, say.
 - `body.gravityScale` reads its authored multiplier; `body.setGravityScale(s)` queues it for
@@ -2122,8 +2236,8 @@ world.update(frameSeconds);
 world.addDistanceConstraints(sheet, warpAndWeft, { stiffness: 2e4, strainLimit: 0.02 }); // ≤ about 2% past rest
 ```
 
-Opt-in, absent or 0 everywhere (`addCloth` does not pass it yet: naming `strainLimit` there still
-throws "not available yet"; wiring its 2% default is a follow-up). Design and measurements:
+Opt-in, absent or 0 everywhere, `addCloth` included (it passes `strainLimit` to its stretch edges
+since the D3-2 follow-up, 2026-12-03; its proposed 2% default is deferred, see Cloth below). Design and measurements:
 [CLOTH_DESIGN](CLOTH_DESIGN.md) "D3-2 progress note"; [FINDINGS](FINDINGS.md).
 
 - `strainLimit` ε ≥ 0, a finite fraction (validated: negative, NaN, ±Infinity or an f32 overflow
@@ -2446,6 +2560,49 @@ level.cook;    // { triangles, welded, degenerate, duplicate, boundaryEdges, act
   mesh World without capsules compiles exactly WC-4's.
   Measured on the M4 Max only: [FINDINGS](FINDINGS.md) "Static meshes".
 
+### Heightfields (WC-8, 2026-12-03, STE-3343)
+
+Source: branch `ste-3343-heightfield` on `main` at `4726509`; capsules from branch `ste-3343-heightfield-capsules`
+(from `main` at `a53f888`, 2026-12-04). Design:
+[WORLD_COLLIDERS_DESIGN](WORLD_COLLIDERS_DESIGN.md) §2, §7.2, with the WC-8 progress note at its end.
+
+```ts
+const terrain = world.addHeightfield({
+  heights,                    // rows × columns metres, row-major: row i along z, column j along x
+  rows: 513, columns: 513,    // 2 to 1025 each
+  size: [256, 256],           // [x, z] metres, centred on the heightfield's own origin; local up is +y
+  position, rotation,         // where that origin goes
+  holes,                      // optional, one per cell ((rows - 1) × (columns - 1)), nonzero = hole
+  precision: 'u16',           // or 'f32'; default u16 unless its quantum would exceed 1 mm (then f32, one warning)
+  friction: 0.6, group, collidesWith, reportContacts,
+});
+terrain.shape;         // 'heightfield'; terrain.fixed is true
+terrain.heightfield;   // { heightfield (the prepared grid), offset, vec4s, center, queryMesh() }
+```
+
+- **What collides:** spheres, capsules and particles, against the two triangles of each cell (diagonal from (i, j) to
+  (i + 1, j + 1)), with the static mesh's rules: one-sided (up) with thickness min(radius, 10 cm), active edges
+  (borders, hole sides and convex creases sharper than 5°) computed from the neighbouring samples, up to four
+  manifolds a pair. A ball or a capsule rolls across cell seams as over one box. Capsules use the static mesh's
+  capsule-triangle test (WC-5: up to two points a manifold). Hole cells have no triangles. Boxes and hulls do
+  **not** collide with heightfields yet: adding one with a heightfield warns once.
+- **Queries:** raycasts walk the cells and hit both sides. Snapshot queries (rays, overlaps, sweeps, closest
+  points) see the triangles one-sided, with `subshape` = 2 × cell (+ 1 for the cell's second triangle), cell =
+  i × (columns - 1) + j. The snapshot builds its query mesh on first use (120 B a cell of CPU memory, kept with
+  the body).
+- **The body** sits at its box centre, `position + rotation · terrain.heightfield.center`. `moveTo`, `setFixed`,
+  `setSensor(true)`, `density`, `velocity` and similar options throw; `remove()` frees its record.
+- **Refused (throws, changing nothing):** as static meshes (fixed storage, SDF collisions, a collision backend,
+  custom contact shaders, sensors), and invalid grids: rows or columns outside 2-1025, a `heights` or `holes`
+  length that does not match, non-finite heights, a `size` that is not positive, every cell a hole.
+- **Cost:** a record of 64 B plus 2 B a sample (u16) or 4 B (f32), plus 1 bit a cell for holes (513²: 0.50 MiB,
+  against 20 MiB for the same surface as a static mesh). The first heightfield compiles the heightfield variant of
+  the geometry path; nothing else is added; capsules with a heightfield recompile `geometryContacts` once more.
+  Measured on the M4 Max only: [FINDINGS](FINDINGS.md) "Heightfields" and "Heightfields: capsules".
+- **Example:** [`examples/terrain.ts`](../examples/terrain.ts) (scene in `examples/terrain-scene.ts`): 500 to
+  64,000 spheres and capsules poured over a 513² heightfield generated in code, the ground drawn as a three.js mesh
+  from the body's own grid. Not yet viewed in a browser.
+
 ### Compounds, CPU side (WC-9, 2026-12-03, STE-3341)
 
 Source: `main` at `543b069` (design note merged) plus the `ste-3341-compound-mass` branch. Design:
@@ -2743,11 +2900,17 @@ cloth.remove();                                                         // the s
 
 - `world.addCloth(geometry, options) → Cloth | null`. Everything is checked, and the masses and
   topology computed, before a particle slot is taken (null when the region has no run that long,
-  with nothing made). Options (a name not in this list throws; `strainLimit`, `damping`,
-  `selfCollision` and `aero` throw "not available yet" naming the step that adds them):
+  with nothing made). Options (a name not in this list throws; `damping`, `selfCollision` and
+  `aero` throw "not available yet" naming the step that adds them):
   `matrix` (Matrix4 or 16 numbers; default identity), `weld` (m, default `1e-5`; 0: equal positions
   only), `density` (kg/m², default 1) or `massPerVertex` (kg), `stretch` (N/m, ramped, default
-  `2e4`; or `'hard'`), `bend` (N/m of a cross spring between the two vertices opposite each
+  `2e4`; or `'hard'`), `strainLimit` (D3-2 follow-up, 2026-12-03, STE-3653: ε on every stretch
+  edge, as [Strain limits](#strain-limits-d3-2-2026-12-03-ste-3653); default 0: none, the design's 2%
+  default deferred, CLOTH_DESIGN "D3-2 follow-up"; validated as `addDistanceConstraints` validates
+  it, before a slot is taken; with `stretch: 'hard'` it throws, since a hard edge already holds its
+  length; every triangle edge takes it, so a grid's diagonals are limited too, which also bounds
+  shear; bend springs never take it; `repaint` keeps it; with it absent or 0 a cloth World makes,
+  writes and compiles what it did, `tests/cloth-strain-limit.test.ts`), `bend` (N/m of a cross spring between the two vertices opposite each
   interior edge, default 0: none), `bending` (N·m of quadratic bending on every hinge, default 0:
   none; D3-4, [Bending](#bending-d3-3-and-d3-4-2026-12-03-ste-3653)), `thickness`
   (particle radius in m, or `'auto'`: half the median edge length), `friction`, `paint`,
@@ -2914,6 +3077,12 @@ cloth.remove();                                                         // the s
   step time and counts at 1 to 200 ragdolls (`RAGDOLL_PILE_SCALE=1` goes further). `FINDINGS.md`
   (2026-12-03, "Ragdoll pile") has the limit violations and the scale table. The page was not viewed
   in a browser when added.
+- The terrain page's scene through `World` only (STE-3343 WC-8, 2026-12-04;
+  `tests-gpu/terrain.gpu.test.ts`, with the count slider, lattice and generated ground in
+  `tests/terrain.test.ts`): 4,000 spheres and capsules for 10 s and 64,000 for 3 s poured over a 513²
+  heightfield, none lost (non-finite, under the ground or off it at any read), every overflowing step held,
+  "pour again" restacks them; step time reported. `FINDINGS.md` (2026-12-04, "Heightfields: capsules") has
+  the numbers. The page was not viewed in a browser when added.
 - `pnpm build:lib` then `pnpm pack`: installed into a blank Vite project, it typechecks with
   full library checking on TypeScript 5.9 (with `@webgpu/types`) and 7, and builds. The first
   publish is `0.1.0`, with the README's section on using it.
@@ -2964,7 +3133,8 @@ the standard backend with built-in shaders; `capsuleHullCollisions` is false (ca
 pairs are refused, see [Capsules](#capsules)); `compounds` remains false (`addCompound` validates but refuses until the compound narrowphase, WC-10: [Compounds](#compounds-cpu-side-wc-9-2026-12-03-ste-3341)). `particles` and `targets` (2026-12-03, D1-7) are true only for a World made with
 `maxParticles` / `maxTargets` on adaptive storage, built-in shaders and the standard backend.
 `staticMeshes` (2026-12-03, STE-3343) is true on the standard backend with built-in shaders and adaptive
-storage ([Static meshes](#static-meshes-wc-4-2026-12-03-ste-3343)).
+storage ([Static meshes](#static-meshes-wc-4-2026-12-03-ste-3343)); `heightfields` (2026-12-03, STE-3343
+WC-8) likewise ([Heightfields](#heightfields-wc-8-2026-12-03-ste-3343)).
 `hinges` (2026-12-03, STE-3336) is true on the standard backend without custom shaders: SDF
 and custom report false, and SDF collisions refuse hinges.
 `swingTwist` (2026-12-03, STE-3697) likewise: swing-twist limits on ball joints, refused by SDF

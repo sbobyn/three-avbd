@@ -5,6 +5,7 @@
 // come back with an async read.
 
 import { LIFECYCLE_FLAGS_WGSL, B_ANGVEL, B_POS, B_ROT, B_SIZE, BODY_FLOATS, SHAPE_CAPSULE, SHAPE_GEOMETRY, SHAPE_HULL, SHAPE_SPHERE } from './layout.ts';
+import { makeHeightfieldRayWGSL } from './wgsl-heightfield.ts';
 import { makeMeshRayWGSL, makeMeshWalkWGSL } from './wgsl-mesh.ts';
 
 /** Bodies a cast can skip (the caster's own body, say). */
@@ -50,9 +51,11 @@ fn finish(@builtin(global_invocation_id) id: vec3u) {
  * code SHAPE_CAPSULE is traced as a capsule, where the plain module's particle test (any code below
  * -0.5) would skip it. Without, the text is what every solver without capsules used before. With
  * `geometry` (a solver that has had a geometry body, STE-3343 WC-4), static meshes are traced through their
- * BVH (wgsl-mesh.ts meshRayHit, both sides) and only particles are skipped, as with capsules.
+ * BVH (wgsl-mesh.ts meshRayHit, both sides) and only particles are skipped, as with capsules. With
+ * `heightfields` too (a solver that has had a heightfield, STE-3343 WC-8), a heightfield record is traced
+ * through its cells (wgsl-heightfield.ts hfRayHit, both sides).
  */
-export const makeRaycastWGSL = (capsules: boolean, geometry = false): string => /* wgsl */ `
+export const makeRaycastWGSL = (capsules: boolean, geometry = false, heightfields = false): string => /* wgsl */ `
 struct Ray { o: vec4f, d: vec4f }   // o.w: the most distance, d: unit direction
 struct Params { bodies: u32, rays: u32, ignored: u32, mask: u32, ignore: array<vec4u, ${MAX_IGNORED / 4}> }
 struct Hit { t: f32, n: vec3f }
@@ -68,7 +71,7 @@ struct Hit { t: f32, n: vec3f }
 const STRIDE = ${BODY_FLOATS / 4}u;
 const NONE = 0xffffffffu;
 const MISS = Hit(-1.0, vec3f(0.0));
-${geometry ? makeMeshWalkWGSL('hulls') + makeMeshRayWGSL('hulls') : ''}
+${geometry ? makeMeshWalkWGSL('hulls', heightfields) + makeMeshRayWGSL('hulls') : ''}${geometry && heightfields ? makeHeightfieldRayWGSL() : ''}
 fn turn(q: vec4f, v: vec3f) -> vec3f {
   let t = 2.0 * cross(q.xyz, v);
   return v + q.w * t + cross(q.xyz, t);
@@ -142,7 +145,10 @@ fn trace(b: u32, r: Ray) -> Hit {
     }
   }` : ''}${geometry ? /* wgsl */ ` else if (shape < ${SHAPE_GEOMETRY}.0 + 0.5) {
     // A static mesh (STE-3343 WC-4): its BVH in the geometry buffer (the hull buffer), both sides of its triangles
-    let hit = meshRayHit(u32(${SHAPE_GEOMETRY}.0 - shape + 0.5), o, d, r.o.w);
+${heightfields ? /* wgsl */ `    let g = u32(${SHAPE_GEOMETRY}.0 - shape + 0.5);
+    var hit: MeshRayHit;
+    // A heightfield (STE-3343 WC-8): its cells, both sides
+    if (hulls[g].x == HEIGHTFIELD_KIND) { hit = hfRayHit(g, o, d, r.o.w); } else { hit = meshRayHit(g, o, d, r.o.w); }` : /* wgsl */ `    let hit = meshRayHit(u32(${SHAPE_GEOMETRY}.0 - shape + 0.5), o, d, r.o.w);`}
     if (hit.t < 0.0) { return MISS; }
     t = hit.t;
     n = hit.n;

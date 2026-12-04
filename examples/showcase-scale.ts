@@ -17,6 +17,8 @@ const countText = document.getElementById('countText') as HTMLOutputElement;
 const presetBox = document.getElementById('presets')!;
 const fireButton = document.getElementById('fire') as HTMLButtonElement;
 const startup = startExample(status);
+/** Opt-in island sleeping (`?sleep=1`, off by default): settled bodies sleep, and a pile entirely asleep is not stepped. */
+const SLEEP = new URLSearchParams(location.search).get('sleep') === '1';
 
 /** Bodies added to the world per frame while pouring, so a large count never freezes the page. */
 const CHUNK = 25_000;
@@ -87,7 +89,7 @@ try {
     holder.run = null;
     const clamp = clampCount(requested, limits as { maxStorageBufferBindingSize: number; maxBufferSize: number });
     const layout = scaleLayout(clamp.count);
-    const world = await World.create({ renderer, ...worldOptions(layout) });
+    const world = await World.create({ renderer, ...worldOptions(layout), ...(SLEEP ? { sleep: true } : {}) });
     if (startup.stopped) { world.destroy(); return; }
     // One step a frame at most: slower than 60 fps the simulation slows down instead of spiralling
     world.maxSubsteps = 1;
@@ -212,6 +214,7 @@ try {
       done ? `Frame time:   ${shown.frameMs.toFixed(1)} ms (${(shown.frameMs > 0 ? 1000 / shown.frameMs : 0).toFixed(0)} fps), drawing included` : 'Frame time:   waiting for the pour',
       done ? `Steps/s:      ${shown.stepsPerSecond.toFixed(0)} of ${(1 / world.dt).toFixed(0)}: simulation at ×${shown.speed.toFixed(2)} real time` : '',
       done ? `update() CPU: ${shown.cpuMs.toFixed(2)} ms (encode and submit)` : '',
+      SLEEP ? `Sleeping:     ${world.sleepStats ? `${fmt(world.sleepStats.sleeping)} asleep, ${fmt(world.sleepStats.awake)} awake` : 'on, read every 10 steps'} (?sleep=1)` : '',
       `Balls fired:  ${pour.balls.length}, each about ${fmt(BALL_MASS_RATIO)}× a box's mass`,
     ].filter(Boolean).join('\n');
   };

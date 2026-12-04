@@ -8,6 +8,7 @@
 
 import type * as THREE from 'three/webgpu';
 import { buildClothTopology, type ClothTopology } from './cloth-topology.ts';
+import { checkStrainLimit } from '../avbd3d/gpu/solver.ts';
 import type { Attachment, BendingElements, DistanceConstraints, ParticleSet } from './particles.ts';
 import type { SkeletonBinding } from './skeleton-binding.ts';
 import type { Vec3, World } from './world.ts';
@@ -47,6 +48,15 @@ export interface ClothOptions {
   /** N/m per edge, ramped (AVBD Eq. 16; default 2e4), or 'hard'. */
   stretch?: number | 'hard';
   /**
+   * Opt-in strain limit ε on every stretch edge (D3-2, DistanceOptions.strainLimit): a fraction of the
+   * rest length past which a one-sided row pulls the ends together. Default 0: none (the 2% default the
+   * design proposed is deferred, docs/CLOTH_DESIGN.md "D3-2 follow-up"). Validated as
+   * `addDistanceConstraints` validates it; not with `stretch: 'hard'` (a hard edge already holds its
+   * length; throws). Every triangle edge is a stretch edge, so on a triangulated grid the diagonals are
+   * limited too, which also bounds shear; bend springs never take it.
+   */
+  strainLimit?: number;
+  /**
    * N/m of a cross spring between the two vertices opposite each interior edge (today's bend
    * elements, zero to first order when the cloth is flat); 0 or left out: none. `bending` is the
    * quadratic bending of D3-4; the two may be combined.
@@ -82,12 +92,11 @@ export interface ClothOptions {
 
 /** Options named in docs/CLOTH_DESIGN.md §5.1 that a later step adds; naming one now throws. */
 const LATER = new Map<string, string>([
-  ['strainLimit', 'D3-2'],
   ['damping', 'D3-6'],
   ['selfCollision', 'D3-7'],
   ['aero', 'D3-5'],
 ]);
-const KNOWN = new Set(['matrix', 'weld', 'density', 'massPerVertex', 'stretch', 'bend', 'bending', 'thickness', 'friction', 'paint', 'pins', 'followStiffness', 'skin', 'nonManifold', 'stiffnessLevels']);
+const KNOWN = new Set(['matrix', 'weld', 'density', 'massPerVertex', 'stretch', 'strainLimit', 'bend', 'bending', 'thickness', 'friction', 'paint', 'pins', 'followStiffness', 'skin', 'nonManifold', 'stiffnessLevels']);
 
 /** One DistanceConstraints the cloth made, and what its pairs are. */
 export interface ClothConstraints {
@@ -127,7 +136,7 @@ export class Cloth {
     return this.madeBending;
   }
   private madeBending: readonly ClothBending[];
-  private readonly build: { stretch: number | 'hard'; bend: number; bending: number; levels: number };
+  private readonly build: { stretch: number | 'hard'; strainLimit: number; bend: number; bending: number; levels: number };
   /** The attachments of pinned and soft-followed particles made with it (skin attachments belong to the binding too). */
   readonly attachments: readonly Attachment[];
   /** Each particle's mass (kg) before f32: their sum is density × total area (within f64 rounding) when unpainted. */
@@ -138,7 +147,7 @@ export class Cloth {
   readonly radius: number;
 
   /** @internal Made by World.addCloth. */
-  constructor(world: World, set: ParticleSet, topology: ClothTopology, geometry: THREE.BufferGeometry, groups: ClothConstraints[], attachments: Attachment[], masses: Float64Array, build: { stretch: number | 'hard'; bend: number; bending: number; levels: number }, bending: ClothBending[] = []) {
+  constructor(world: World, set: ParticleSet, topology: ClothTopology, geometry: THREE.BufferGeometry, groups: ClothConstraints[], attachments: Attachment[], masses: Float64Array, build: { stretch: number | 'hard'; strainLimit: number; bend: number; bending: number; levels: number }, bending: ClothBending[] = []) {
     this.world = world;
     this.set = set;
     this.topology = topology;
@@ -178,7 +187,7 @@ export class Cloth {
     const values = paintValues(this.geometry, paint.stiffness, this.topology.vertexCount, 'stiffness', 0, Infinity, false);
     const stiffnessOf = particleValues(this.topology, values, 1, false);
     const enabled = this.made.length ? this.made[0].constraints.enabled : true;
-    const next = makeGroups(this.world, this.set, this.topology, stiffnessOf, this.build.stretch, this.build.bend, this.build.levels);
+    const next = makeGroups(this.world, this.set, this.topology, stiffnessOf, this.build.stretch, this.build.strainLimit, this.build.bend, this.build.levels);
     let nextBending: ClothBending[];
     try {
       nextBending = makeBending(this.world, this.set, this.topology, stiffnessOf, this.build.bending, this.build.levels);
@@ -322,6 +331,9 @@ export function buildCloth(world: World, geometry: THREE.BufferGeometry, options
   }
   const stretch = options.stretch ?? 2e4;
   if (!(stretch === 'hard' || (typeof stretch === 'number' && stretch > 0 && Number.isFinite(Math.fround(stretch))))) throw new RangeError(`${what}: stretch is 'hard' or a finite stiffness above 0 (N/m)`);
+  const strainLimit = options.strainLimit ?? 0;
+  checkStrainLimit(strainLimit, what);
+  if (strainLimit > 0 && stretch === 'hard') throw new Error(`${what}: a strainLimit is for finite stretch stiffness; a hard edge already holds its length`);
   const bend = options.bend ?? 0;
   if (!(typeof bend === 'number' && bend >= 0 && Number.isFinite(Math.fround(bend)))) throw new RangeError(`${what}: bend is a finite stiffness of at least 0 (N/m; 0: none)`);
   const bending = options.bending ?? 0;
@@ -405,7 +417,7 @@ export function buildCloth(world: World, geometry: THREE.BufferGeometry, options
   const bendingGroups: ClothBending[] = [];
   const attachments: Attachment[] = [];
   try {
-    groups.push(...makeGroups(world, set, topology, stiffnessOf, stretch, bend, levels));
+    groups.push(...makeGroups(world, set, topology, stiffnessOf, stretch, strainLimit, bend, levels));
     bendingGroups.push(...makeBending(world, set, topology, stiffnessOf, bending, levels));
     // Pins: weight 1 holds the particle (in place, or on the skin); a weight between is a soft follow
     const full: number[] = [];
@@ -430,7 +442,7 @@ export function buildCloth(world: World, geometry: THREE.BufferGeometry, options
     set.remove();
     throw error;
   }
-  return new Cloth(world, set, topology, geometry, groups, attachments, masses, { stretch, bend, bending, levels }, bendingGroups);
+  return new Cloth(world, set, topology, geometry, groups, attachments, masses, { stretch, strainLimit, bend, bending, levels }, bendingGroups);
 }
 
 /**
@@ -457,7 +469,7 @@ function pairsOf(list: number[], source: Uint32Array, p: Float32Array): { pairs:
  * their stiffnesses the options' times the mean of their ends' painted scale, one DistanceConstraints
  * for each distinct stiffness.
  */
-function makeGroups(world: World, set: ParticleSet, topology: ClothTopology, stiffnessOf: Float64Array, stretch: number | 'hard', bend: number, levels: number): ClothConstraints[] {
+function makeGroups(world: World, set: ParticleSet, topology: ClothTopology, stiffnessOf: Float64Array, stretch: number | 'hard', strainLimit: number, bend: number, levels: number): ClothConstraints[] {
   const at = set.initial.positions;
   const E = topology.edges.length / 2;
   const stretchScales = new Float64Array(E);
@@ -466,10 +478,11 @@ function makeGroups(world: World, set: ParticleSet, topology: ClothTopology, sti
   for (let h = 0; h < bendScales.length; h++) bendScales[h] = 0.5 * (stiffnessOf[topology.bendPairs[2 * h]] + stiffnessOf[topology.bendPairs[2 * h + 1]]);
   const groups: ClothConstraints[] = [];
   try {
-    // D3-2: the strain limit (docs/CLOTH_DESIGN.md §1.2 E, default 2%) is passed here, in the stretch groups' options, once DistanceOptions has it
+    // The strain limit (D3-2, opt-in) on the stretch groups only; without one their options are what they were
+    const limit = strainLimit > 0 ? { strainLimit } : {};
     for (const g of stretch === 'hard' ? hardGroup(stretchScales) : groupByScale(stretchScales, levels)) {
       const { pairs, rest } = pairsOf(g.elements, topology.edges, at);
-      const constraints = world.addDistanceConstraints(set, pairs, { stiffness: stretch === 'hard' ? 'hard' : stretch * g.scale, rest });
+      const constraints = world.addDistanceConstraints(set, pairs, { stiffness: stretch === 'hard' ? 'hard' : stretch * g.scale, rest, ...limit });
       groups.push({ constraints, kind: 'stretch', scale: g.scale, elements: Uint32Array.from(g.elements) });
     }
     for (const g of groupByScale(bendScales, levels)) {

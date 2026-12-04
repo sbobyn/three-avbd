@@ -2,6 +2,224 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — World.read after steps that never yield: honest, and held steps (STE-3332)
+
+`tests-gpu/world-read.gpu.test.ts`, M4 Max (Dawn/Metal). Reported in S4: a 10k-pile loop seemed to
+read values hundreds of steps old. Not a stale read. `{ step }` is the last step submitted before the
+call, and the data is the GPU's after it: a box and a sphere stepped 50 at a time without yielding
+read the same to the bit as twins that awaited the queue after every step, four batches running. A
+read in flight is joined only when no step came between (`readCovers`, the 2026-10-31 fix). What
+looked stale were steps the overflow guard held: contact storage grows from a counters readback that
+lands only when the application yields, so the 10,000-body showcase pour stepped 300 at a time held
+254, 300, 266 and 300 steps of its first four batches; the batches held whole read every pose
+unchanged to the bit, and every batch that ran a step moved all 10,000 bodies. Documented in API.md
+(Reading back). **Correction to the S4 entry below:** its showcase-pile numbers (settled by about
+step 3,600; 30 asleep at step 9,000; 68 spheres spinning at step 6,000) were taken in loops that
+awaited only every 600 or 1,200 steps, so their step counts include held steps; they are
+being remeasured (STE-3332, sleep payoff).
+
+## 2026-12-04 — Heightfields: capsules, as on the same surface as a mesh; a terrain of 64,000 bodies (STE-3343 WC-8)
+
+What was run: `tests-gpu/heightfield-capsule.gpu.test.ts` and `tests-gpu/terrain.gpu.test.ts` through
+`World.addHeightfield` and `World.addCapsule` (M4 Max, Dawn/Metal; step times re-taken with no other GPU work
+running), heights generated in code. Bounds were written in the tests before their first runs. Where a first run
+broke a bound, the first result and the reason are recorded in the test and below; nothing was loosened silently.
+
+- **Contacts against an f64 oracle** (WC-5's capsule-triangle rules over every heightfield triangle in the walk's
+  id order, on a turned, moved, bumpy 21 × 17 field with 5% holes; 3,000 capsules placed on faces, edges and
+  corners, lying, along an edge or any way): 2,844 touching, 2,673 with a two-point manifold, 7,612 of 14,551
+  contacts compared (slots that merged a fifth normal, 1,094 capsules, and 729 tied normals are counted, as in WC-5).
+  On all but 4 capsules: normal 2.9e-5 rad, a lateral offset of 2.8e-6 m near features, depth 4.8e-5 m, point
+  0.54 mm; deepest contact off by more than 5e-5 m on 3 capsules; 38 other features, 17 other contact counts. The
+  4 outliers (0.075 rad and 8.8 mm depth at worst) are buried capsules placed on an edge or corner: f32 takes the
+  other of two tied closest points, or moves a clip end of a segment grazing a side plane (WC-5's first run found
+  the same). The first run bounded every capsule; the test now counts such capsules (at most 0.5%).
+- **Against the same triangles as a static mesh** (one step, the same capsules): touching alike on every capsule.
+  The cooked mesh's flags equal the heightfield's on all 604 triangles. The deepest contact differs by more than
+  5e-5 m on 145 capsules (5.1%; 5.4 cm at worst), and on every one of them the heightfield's deepest contact is the
+  oracle's and the mesh's is not: 92 merged a fifth normal (which points a merged slot keeps follows the walk order,
+  id order against BVH order), and the rest are face-or-edge ties that f32 breaks differently with the mesh's corner
+  order. 109 of 1,697 otherwise comparable capsules have a contact on one surface only, for the same reasons. The
+  first run's bounds (1% and 2%) failed on these; the test now requires none off the oracle on the heightfield
+  where the mesh is on it (0 measured).
+- **Seams, resting, slope** (bounds WC-5's): a capsule sliding along and across its axis, rolling, and sliding and
+  rolling diagonally across 0.5 m cells for 4 s keeps within 1.3e-6 m of a box floor's height, 7.9e-3 m/s of its
+  speed, |vy| ≤ 4.5e-6 m/s, axis tilt within 2.3e-5. Lying across seams, along a seam and standing on a vertex rest
+  at 0.19000, 0.19000 and 0.69000 m (box floor the same to 1e-5), drifting 1.2e-6 m over 10 s. Rolling 2 s down a
+  10° u16 slope (107 µm quanta): 2.2829 m and 2.2084 m/s, against 2.2829 m and 2.2083 m/s on a box ramp.
+- **Scale: 4,096 capsules (r 0.2 m, half segment 0.3 m) dropped on a 513² terrain** (0.5 m cells, rolling hills and
+  bumps), against the same surface as a static mesh: none lost on either, no overflow once grown, all 371
+  overflowing steps held. 1.14 ms a step against 1.04 ms on the mesh (two idle runs). Depth inside the resting line
+  at 10 s, median, 99th and 99.9th percentile: 0.09 mm, 1.73-1.76 cm, 2.66-2.95 cm against 0.08 mm, 1.66-1.73 cm,
+  2.62-2.65 cm over four runs. The single deepest capsule: 3.51-4.66 cm on the heightfield against 3.31-3.43 cm on
+  the mesh at seed 37 (five runs), 3.28 against 3.29 cm at seed 41, 3.26 against 3.74 cm at seed 43. These deepest
+  capsules are single capsules rolling down slopes (0.3-1.5 m/s, one manifold, no merged slot, at most one
+  neighbour), mostly the same capsules on both surfaces at about the same depth; which one ends deepest varies
+  from run to run (GPU ordering). `geometryTruncated` 2 (bit 1, a fifth normal merged) appears on both surfaces;
+  the other bits stay clear. The first run's bounds ("no truncated pair", "deepest within 1 mm of the mesh's")
+  failed on these; the test now allows bit 1 and bounds the 99th (2 mm) and 99.9th (5 mm) percentiles against the
+  mesh, and the deepest below 0.1 m.
+- **The terrain page's scene** (`examples/terrain-scene.ts`: 513² heightfield over 256 m with a 16 m rim, spheres
+  and capsules half each, four iterations at 60 Hz, a wait for the GPU every 10 steps): 4,000 bodies for 10 s, 0
+  lost, 31 overflowing steps all held, 1.65-1.69 ms a step; 64,000 bodies for 3 s, 0 lost, 72 overflowing steps
+  all held, 4.31-4.34 ms a step (112,000 manifolds, 128,000 contacts). Pour again restacks every body. The page
+  itself was not viewed in a browser; its drawing and frame time are unmeasured.
+
+Not measured: the M1 and GTX 1080; the page in a browser; capsules on heightfields together with WC-6's box and
+hull mesh contacts.
+## 2026-12-03 — Contact and sensor events across sleep (S4, STE-3332)
+
+`tests-gpu/world-sleeping.gpu.test.ts` (the S4 cases) and `tests/sleeping-gpu-host.test.ts`;
+`World.create({ sleep: true })`, World defaults; M4 Max only (Dawn/Metal), other sessions' GPU work
+running at times.
+
+- **Held across sleep:** a reporting ground, a reporting box on it and a box on that: two begins at
+  landing, nothing when the island falls asleep, nothing in 60 asleep steps, nothing on a warm wake
+  still touching (30 steps), nothing on falling asleep again; the top box set elsewhere: one end, its
+  pair only. With the held pass disabled (the World passing no sleep state to the watch), this and
+  the next two cases fail as S3 part 2's interim contract did (end on falling asleep).
+- **Entering a sleeping body:** a box dropped on a sleeping reporting box begins and wakes it; the
+  sleeping box removed: both its pairs end. **Sensors:** a fixed sensor zone with a box asleep in it
+  holds the overlap (one begin, no end, across 60 asleep steps and a warm wake); a dynamic sensor
+  (gravity scale 0, 4 m/s) passing through a sleeping box begins and ends and the box stays asleep
+  throughout; a fixed sensor moved with `moveTo` up to a sleeping box wakes it (the mover probe) and
+  begins: the contract stated, not changed (a sleeping body and a fixed sensor make no pair, so
+  without the wake there would be no begin).
+- **Binding budget:** the held-pairs layout has 7 storage buffers and a uniform; the event module,
+  its layout (7 storage buffers and a uniform) and its dispatches are byte-identical with and
+  without sleep, and the World without `sleep` matches the pinned trace. Cost: two dispatches more a
+  reporting step with `sleep` (`holdNote` over the step's pair capacity, `holdCarry` over a set's
+  slots) and a `contact slots` buffer the size of the sets; not timed.
+- **Capsules on a static mesh:** lying across seams, lying along a seam and standing on a vertex on
+  a 20 × 20 cell mesh floor: asleep at step 40, 3 mesh manifolds parked, frozen to the bit for 60
+  steps, one woken with `wake` moved 0.000 mm in 60 steps (stated: under 2 mm), a capsule dropped on
+  the standing one wakes it and not the far one. Placed 1 cm above their rest height instead, they
+  fall asleep while still sinking toward it (about 0.08 mm a step, slowing) and, woken, resume the
+  no-sleep run's trajectory step for step (0.19739, 0.19668, 0.19604 m at the same steps): the
+  1.9 mm then measured was the settle, not a wake jolt.
+- **The showcase pile does not sleep** (`examples/showcase-scale`'s scene through World, 10,000
+  bodies, 4 iterations, `?sleep=1`'s `sleep: true`): settled by about step 3,600 (median speed
+  0.000 m/s), yet at step 9,000 only 30 bodies asleep (lone ones). At step 6,000, 68 of its 4,951
+  spheres still spin above the 0.05 rad/s limit (one box); an island sleeps only when all its members
+  are under the limits, so a few rolling spheres keep the one pile island awake. `depth: 1`,
+  `quorum: 0.2` or 10 iterations change nothing by step 3,600. A box pile sleeps (S3: 10k boxes).
+  Follow-up candidates: rolling resistance, or excluding spinning-in-place spheres from the rule.
+- **`tests/mesh-queries.test.ts` flake** (once, in a full gate on the S3 part 2 branch: "Promise
+  resolution is still pending but the event loop has already resolved" after 30.6 s): the failure is
+  the runner's per-file test (`tests/mesh-queries.test.ts:1:1`), not one of the file's tests, which
+  are all synchronous (no `async`, `await`, timers or handles). In Node 25.2.1 that message comes
+  from the test harness's `beforeExit` handler (`internal/test_runner/harness`), which cancels tests
+  still pending when the process's event loop empties. Not reproduced: four full CPU suites in a row
+  passed (1,077 of 1,077, 25 to 29 s each, the file included). The file took 30.6 s that time against
+  about 25 to 29 s for the whole suite now, so the machine was heavily loaded then. No test-harness
+  fix in this repository: nothing in the file can leave a promise pending, and the test is unchanged.
+
+## 2026-12-03 — Heightfields: spheres and particles as on the same surface as a mesh, a 40th of its record (STE-3343 WC-8)
+
+What was run: `tests-gpu/heightfield.gpu.test.ts` through `World.addHeightfield` (M4 Max, Dawn/Metal, other
+sessions sharing the GPU), heights generated in code. Bounds were written in the test before its first run; where
+a first run showed a bound or scenario was wrong, the correction and the first result are recorded in the test
+and below, and none was loosened to pass without saying so.
+
+- **Contacts against an f64 oracle** (every triangle, the §1.3-§1.5 rules and the on-the-fly active edges in f64):
+  2,000 spheres (r 0.05-0.3 m) around a turned, moved 21 × 17 bumpy heightfield with 5% holes: 1,910 touching,
+  5,699 contacts, every one the oracle's triangle and feature. Depth 8.3e-7 m, point 1.2e-6 m, deepest 5.5e-7 m
+  (bounds 2e-5). Normal within 2.5e-3 rad: over the 1e-3 rad bound, for edge and corner contacts whose centre is
+  24 µm from the feature, where the normal is the f32 direction of a 24 µm offset. Bounded instead through its
+  lateral error (angle × distance): 4.5e-7 m (bound 2e-5 m, the point bound).
+- **Against the same triangles as a static mesh** (`addStaticMesh(heightfieldTriangles(...))`): touching alike
+  for all 2,000 spheres, deepest contact within 3.0e-7 m, the 5,494 contacts both name within 6.3e-7 m in depth
+  and 3.4e-7 m laterally. Keys differ for 207 spheres: a contact at a shared edge or vertex is named by the
+  triangle the walk met first (cell order against BVH order), and 872 spheres with four normals keep a different
+  four of the oracle's. Of spheres with fewer than four contacts, 12 (0.6%, bound 1%) have a contact on one
+  surface only.
+- **Case 8, no ghost collisions:** a 0.25 m ball sliding and rolling for 4 s, along x and diagonally, over a flat
+  41 × 13 heightfield (0.5 m cells) against one box: height, speed and x **identical to the box's** in all four
+  runs, vertical speed at most 8.9e-7 m/s (bounds 1e-3 m, 1e-2 m/s, 2e-2 m/s). Down a 10° slope stored as u16
+  (quanta break coplanarity by up to 27 µm): 2.4121 m in 2 s against 2.4129 m on one box ramp, |v · n| at most
+  3.7e-4 m/s, within 4.7e-5 m of the plane (bounds 1%, 1e-3 m/s, 1e-3 m).
+- **Case 5, resting:** spheres on flat u16 and f32 heightfields and on the flat middle of a u16 field rest within
+  1.8e-6 m of r less the margin, and drift 3.8e-7 m over 10 s (bounds 1e-3 m, 1e-4 m). Three balls in a
+  heightfield bowl and three in the same bowl as a mesh rest 0.20-0.26 m from the bottom below 1.2e-4 m/s
+  (bound 0.5 m, 0.2 m/s; a lone ball first written there rolls on, with nothing to stop it).
+- **Holes:** a ball over a hole falls through, one beside it rests at 0.19000 m, one rolling at 3 m/s drops into
+  a 1.5 m × 1 m slot.
+- **Scale:** 4,096 spheres (r 0.25, dropped 1-2 m) on a 513² heightfield (256 m, 524,288 triangles, rolling
+  hills), against the same surface as a static mesh, 800 steps: none lost on either, no overflow and no truncated
+  pair once grown, all 369 overflowing steps held. Record **0.50 MiB against 20.02 MiB** for the mesh; added in
+  5-45 ms against 418-775 ms to cook and add the mesh. Deepest sphere at 10 s: 2.15-2.24 cm past its resting line
+  against 2.48 cm on the mesh (spheres pile up in the valleys); the bound written first, 2 cm, failed on both and
+  is now "no deeper than the mesh + 1 mm". Step time, wall clock over 200 settled steps, run alone: 2.2-2.7 ms
+  against 2.8-5.2 ms on the mesh (three runs); inside `pnpm check` (other test files share the GPU) 8.35 against
+  8.30 ms and 6.09 against 5.25 ms (two gates): within 1.2× of the mesh, noisy (bound 3×). Before the `adapt` fix in this change,
+  steps that overflowed only geometry staging were not held, and about 1,400 spheres fell through, on both.
+- **A particle sheet:** 20 × 20 hard-linked particles of 5 cm set down on a 1 m Gaussian hill (σ 0.5 m, flanks
+  up to 50°): the closest any centre came is 11.4 mm below the surface (bound 12 mm), the centre one rests
+  39.9 mm above the top (40 expected), lowest particle at 0.092 m. Identical on the same hill as a mesh. With
+  3 cm particles (first written, dropped from 0.3 m) the falling corners pass 5-8 cm into the flank, on the mesh
+  alike (7.89 against 7.91 cm): particles have no CCD.
+- **Rays:** 4,000 rays at a turned, moved 65 × 49 heightfield with 4% holes, against a brute-force f64 ray over
+  every triangle (both sides): 3,352 hits, no hit/miss difference, distance within 4.3e-5 m, normal 6.7e-7 rad,
+  no neighbour's normal (bounds 1e-4 m, 1e-3 rad, 0.5%). Snapshot rays from above: 382 hits of 400, within
+  4.0e-6 m of the GPU's, every `subshape` the reference's triangle.
+- **Case 10, snapshot queries** against the same triangles as a mesh: 1,500 sphere overlaps and sweeps with no
+  difference (778 sweep hits, distance within 9.5e-6 m), closest points within 1.5e-6 m (bounds 0.5%, 1e-5 m).
+- **CPU:** `prepareHeightfield` 10 ms at 513², 148 ms at 1025²; the snapshot's query mesh 120 B a cell, built in
+  0.2 s at 513² and 0.76 s at 1025² (on the first snapshot that has the body).
+
+Not measured: the M1 and GTX 1080; capsules, boxes and hulls on heightfields (not collided yet).
+
+## 2026-12-03 — GPU sleeping through the World (S3 part 2, STE-3332)
+
+`tests-gpu/world-sleeping.gpu.test.ts` (bounds stated in each case before measuring) and
+`scripts/sleep-world.ts` (payoff); `World.create({ sleep: true })` (defaultSleep()), World defaults
+(dt 1/60, 10 iterations, y up); M4 Max only (Dawn/Metal; no claim for the M1 or GTX 1080), with
+other sessions' GPU work running at times.
+
+- **Through the World:** a 5-box column asleep at step 50 (stated: within 300); `Body.sleeping`
+  true for all; 60 further steps leave every pose the same to the bit and every velocity 0, and at
+  least 50 of them are not encoded (the World's own sleep read makes it quiescent); a query
+  snapshot's ray and overlap find the sleeping boxes where `read()` has them.
+- **Every World command wakes the island and takes effect** (22 commands on a sleeping column; the
+  island awake two steps later, the command's effect checked): `wake`, impulse (2 N·s on a 1 kg box:
+  vx > 1 m/s, not lost to the sleeping record's zero mass), angular impulse, force, `set` velocity
+  and position, `reset`, the bottom box removed or disabled, the ground's collision groups, the
+  ground removed, set elsewhere or made dynamic, gravity scale, damping, sensor, `reportContacts` (on
+  a box and on the ground), `wake` on the ground, `allowSleep = false` (still awake 4 s later, asleep
+  again once allowed), a joint or a world joint to a sleeping box, the World's gravity, a fixed paddle
+  moved in with `moveTo`, a box dropped on it. Found and fixed on the way: a fixed body's filter
+  change (and its removal, and a teleport) left what slept on it asleep in mid-air.
+- **Warm wake and determinism:** a column woken by an impulse after 1 or 40 asleep steps follows
+  the same 90 steps to the bit; two Worlds of the same commands give the same sleep step and poses.
+- **Static meshes:** three spheres on a 20 × 20 cell mesh floor asleep at step 40 with their 3 mesh
+  manifolds parked; frozen to the bit for 60 steps; one woken with `wake` moved 0.000 mm in 60
+  steps (stated: under 2 mm); a sphere dropped on another wakes it and not the third; a rolled sphere
+  woken after 1 or 40 asleep steps follows the same 120 steps to the bit.
+- **Particles and cloth:** after 600 steps a box with a particle resting on it and a box draped
+  by a 9 × 9-vertex cloth are awake and the lone box asleep: 84 awake (the 81 cloth particles, the
+  particle and the two boxes), 1 asleep.
+- **Contact events (S4 not done):** a reporting ground and a box: begin at landing, end when the
+  box falls asleep, begin again when it is woken still touching.
+
+**Payoff** (`scripts/sleep-world.ts`: three Worlds of the seeded pile, y up, stepped by
+`World.step` with their own readbacks every 10 steps; 3,600 steps of lead-in, then 5 rounds of 3
+batches of 30 steps interleaved, queue drained around each; median of the 15 batch means, spread
+min–max; dispatches of one step ten steps into a batch):
+
+| Pile | World | ms/step | spread | of off | dispatches (indirect, empty) |
+|---|---|---|---|---|---|
+| 10,000 boxes (asleep at step 2,910) | off | 1.749 | 1.736–1.759 | 1.000 | 137 (104, 20) |
+| | on, nothing asleep (allowSleep false) | 1.857 | 1.846–1.905 | 1.062 | 152 (109, 24) |
+| | on, all asleep | 0.006 | 0.005–0.010 | 0.003 | 0 |
+| 1,000 boxes (asleep at step 690) | off | 1.147 | 1.140–1.156 | 1.000 | 125 (94, 20) |
+| | on, nothing asleep | 1.206 | 1.190–1.374 | 1.051 | 140 (99, 24) |
+| | on, all asleep | 0.006 | 0.005–0.007 | 0.005 | 0 |
+
+The asleep Worlds encoded none of their 450 timed steps: what is left is `World.step`'s host work
+and its readbacks every 10 steps. With nothing asleep the stage costs 5–6 % (15 dispatches a step).
+Part 1's "asleep but encoded" case (one body awake elsewhere: 0.27–0.31× at 10k) is what a World
+pays while anything at all is awake or changing.
+
 ## 2026-12-03 — Capsules against static meshes: oracle agreement, no ghost bumps, a 4,096-capsule pour (STE-3343 WC-5)
 
 What was run: `tests-gpu/capsule-mesh.gpu.test.ts` through `World.addStaticMesh` and `World.addCapsule` (M4 Max,
@@ -96,6 +314,7 @@ saw). Nothing here is for the M1 or the GTX 1080.
   makes the same 435 dispatches, and the interleaved wall time is equal within 1% at 2.5k, 10k and
   40k particles (3.85, 3.90, 5.13 ms); isolated-step GPU time at 40k 4.72 → 4.78 ms. The first limited
   element recompiles the solve and particle pipelines once.
+
 ## 2026-12-03 — Static meshes: sphere and particle contacts match an f64 oracle, no ghost bumps (STE-3343 WC-4)
 
 What was run: `tests-gpu/static-mesh.gpu.test.ts` through `World.addStaticMesh` (M4 Max, Dawn/Metal, other

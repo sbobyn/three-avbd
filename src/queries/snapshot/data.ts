@@ -14,7 +14,7 @@ export interface SnapshotShapeSource {
   /** Full widths, as `Body.size`. */
   readonly size: ArrayLike<number>;
   readonly hull: HullSource | null;
-  /** A 'mesh' body's cooked triangle mesh (`cookTriangleMesh`), shared by every snapshot and never copied; its pose is `cookedMeshPose`'s. */
+  /** A 'mesh' body's cooked triangle mesh (`cookTriangleMesh`), shared by every snapshot and never copied; its pose is `cookedMeshPose`'s. A 'heightfield' body's grid as one (`heightfieldQueryMesh`), at the body's pose. */
   readonly mesh?: CookedMesh | null;
 }
 

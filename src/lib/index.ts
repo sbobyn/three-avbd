@@ -2,9 +2,11 @@
 // (Giles, Diaz and Yuksel, SIGGRAPH 2025). See docs/API.md.
 
 export { World, Body, Joint, WorldJoint, recommendedLimits } from './world.ts';
-export type { ReadResult, ContactStorageStats, StepOptions, WorldOptions, SdfBodyBinding, BodyState, BodyOptions, BoxOptions, SphereOptions, CapsuleOptions, HullOptions, CompoundOptions, RayHit, RaycastOptions, JointOptions, HingeMotor, SwingTwistLimits, SwingTwistInfo, WorldJointOptions, SpringOptions, ContactEvent, Vec3, Quat } from './world.ts';
+export type { ReadResult, ContactStorageStats, StepOptions, WorldOptions, SdfBodyBinding, BodyState, BodyOptions, BoxOptions, SphereOptions, CapsuleOptions, HullOptions, CompoundOptions, RayHit, RaycastOptions, JointOptions, HingeMotor, SwingTwistLimits, SwingTwistInfo, WorldJointOptions, SpringOptions, ContactEvent, SleepStats, Vec3, Quat } from './world.ts';
+export type { SleepParams } from '../avbd3d/ref/sleep.ts';
 export type { CompoundPart, BoxPart, SpherePart, CapsulePart, HullPart } from './compound.ts';
 export type { StaticMeshGeometry, StaticMeshArrays, StaticMeshBufferGeometry, StaticMeshOptions, StaticMeshInfo } from './static-mesh.ts';
+export type { HeightfieldOptions, HeightfieldInfo } from './heightfield.ts';
 export type { CookReport } from '../queries/mesh-cook.ts';
 export { BodyMesh, ParticleMesh, ClothMesh, hullGeometry } from './mesh.ts';
 export { Cloth } from './cloth.ts';

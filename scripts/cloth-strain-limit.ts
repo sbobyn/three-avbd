@@ -72,7 +72,7 @@ interface Sheet {
 /**
  * A sheet nx × ny at `spacing` in the World, vertex (i, j) at at(i, j); structural and shear elements
  * at `stiffness`, bend elements (two apart) at `bend`; the limit (if any) on the structural ones only
- * (a 2% limit on shear diagonals would hold shear to about 4°).
+ * (a 2% limit on shear diagonals would hold shear to about 0.04 rad, 2.3°: the long diagonal stretches by half the shear angle).
  */
 async function sheet(o: {
   nx: number; ny: number; spacing: number; dt: number; iterations: number; at: (i: number, j: number) => number[];
