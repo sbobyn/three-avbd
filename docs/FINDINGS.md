@@ -2,6 +2,54 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — Running capes inside 3%: 24 particle iterations do it (2.68%) at +80% step time; a final projection and a faster limit ramp do not (STE-3653, §7 row 3)
+
+Source: branch `ste-3653-running-capes` from `main` at `4341df1`. Measured with `scripts/running-capes.ts`
+(`docs/measurements/running-capes-2026-12-04.json`) on Dawn (`apple · metal-3`), M4 Max; nothing here is for the M1
+or the GTX 1080. Numbers and cost only: nothing was built. The particle-only iterations, the projection and the ramp
+were run with a local patch, kept as `docs/measurements/running-capes-2026-12-04.patch` and reverted; uniform
+iterations run on main, and main without the patch reproduced the base and 22/24-iteration rows to the last digit.
+
+The crowd: 16 garment figures running (dt 1/120, the page's settings), posed and read every step for 2 s; the largest
+cape edge strain after the first second (the entry "Cloth tethers": 7.02% at 10 iterations, one forearm-struck edge).
+Bound stated before running: the cape peak after the first second ≤ 3%, with pins within 1e-6 m and no particle
+centre inside a proxy. Step time: 64 running figures, 60 frames after 60, unread, the fastest of 2 worlds; two runs,
+each after checking that no GPU test, bench or script was running.
+
+| Candidate | Capes after 1 s (steps over 3% of 120) | Skirts after 1 s | ms/step, 64 running (2 runs) |
+|---|---|---|---|
+| 10 iterations (the page) | 7.02% (83) | 4.35% | 3.48, 3.52 |
+| 16 iterations | 4.46% (9) | 5.07% | 5.08, 5.11 |
+| 20 iterations | 3.02% (1) | 3.23% | 6.24, 6.27 |
+| 22 iterations | 3.01% (1) | 4.20% | — |
+| **24 iterations** | **2.68% (0)** | 4.03% | 7.36, 8.13 |
+| Particle primal 20, rigid 10 (patch) | 3.02% (1) | 3.23% | 6.12, 5.48 |
+| **Particle primal 24, rigid 10 (patch)** | **2.68% (0)** | 4.03% | 6.30, 6.29 |
+| Projection after the solve, 4 passes (patch) | 4.88% (66) | 3.26% | 4.29, 4.92 |
+| Projection, 16 passes (patch) | 4.65% (63) | 2.93% | 6.55, 6.52 |
+| Limit ramp 300·β / 1000·β (100 today; patch) | 7.67% / 8.40% | 4.16% / 6.24% | — |
+| Limit ramp 10000·β (patch) | 53.58% (120); 955 samples inside a proxy | 15.68% | — |
+
+- **Only iterations reach 3%, and only from 24.** 20 and 22 stop at 3.02% and 3.01% (one step over). Particle-only
+  iterations give the same strain as uniform ones, to the last digit at 14, 16, 20, 22 and 24 (the props' rigid
+  primal does not touch the capes), and cost less: 24 particle iterations at 6.3 ms against 7.4–8.1 ms for 24 uniform
+  (+80% over the page's 3.5 ms, against +111–131%). That is the cheapest way measured, and it needs an opt-in split
+  of the iteration count (not built; the patch's loop runs the rigid primal for `iterations` and the particle primal
+  and dual for the larger count).
+- **The projection plateaus at 4.3–4.9%.** Four passes cost +23–41% and lower the median (3.07%, against 3.31%) but
+  not the peak, and 16 passes do no better than 8. The peak edge is one a forearm proxy is pushing into: the
+  projection moves its particles back toward each other (ignoring contacts), and the contact pushes them out again on
+  the next step. The patch's projection is Jacobi within a particle's own edges (averaged), Gauss–Seidel across
+  colours, before the velocities are taken, so it also damps.
+- **A faster ramp makes it worse.** 300·β and 1000·β raise the peak (7.67%, 8.40%) and the skirts (6.24%); 10000·β
+  diverges. The ramp raised everywhere is the upper bound of raising it on proxy-contact edges only, so that
+  variant was not built.
+- **The skirts stay outside 3% everywhere** except 16 projection passes (2.93%): 3.2–5.7% with iterations, not
+  monotonic. Only the capes were the question; the skirts' bound would need its own look.
+- Every row kept the pins within 6.9e-7 m and had no contact overflow. Particle centres inside a proxy: none, except
+  at 12 iterations (7 samples, deepest 1.72 cm past resting contact) and the diverging ramp; elsewhere the deepest was
+  0.55–1.26 cm (1.21 cm at the base).
+
 ## 2026-12-04 — Compounds keep their 4 deepest part pairs: dropped pairs at rest within 15 mm up to 2,000 compounds; at 10,000 interlocked jacks still 43 mm (STE-3343 WC-10 slice 5)
 
 Measured on the M4 Max (Dawn through the `webgpu` package, Node 25), `main` at `b6cc865` plus
