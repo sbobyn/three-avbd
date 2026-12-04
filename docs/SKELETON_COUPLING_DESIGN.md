@@ -767,6 +767,15 @@ influences)`; a skinned variant of the targets module; `world.attach(set, index 
   by 0.8 sin(2πt) rad, 1 step a frame, was 3.5e-6 m from `target ⊗ local` at worst, above D2-2's
   1e-6 m bound for pins, which its tests measured on translating targets only. Normalising it would
   change the D2-2 module text; left for a follow-up.
+- **Resolved, 2026-12-03 (STE-3655):** the plain path's interpolated rotation is now normalised
+  (`normalize(slerp(...))`, as the skinned path's is), in `drive` in `wgsl-targets.ts`, which serves
+  plain pins, plain attachment anchors and driven bodies alike; no other use of `slerp` existed.
+  `tests-gpu/world-pins.gpu.test.ts` now holds a pin, a hard anchor and a driven body 0.4 m from a
+  target turning 4° to 30° a frame while it moves, at 1, 2 and 4 steps a frame, against the pose
+  computed in f64 in the test. On the M4 Max (Dawn), before: up to 7.3e-6 m (pin), 6.4e-6 m
+  (anchor), 4.4e-6 m (body), all at 6° a frame (the error is largest for steps of 4° to 6°; at 10°
+  and 30° it was at the f32 floor); after: up to 1.6e-7, 2.4e-7 and 4.6e-7 m, inside the 1e-6 m
+  bound. The pinned SHA-256 of `targetsWGSL` in `tests/gpu-targets.test.ts` changed, once, for this.
 - **Not done here:** `bindSkeleton` (D2-6), scene-spec skins (D2-7), a bench row, and the collar on
   a walking skeleton (case 9).
 
@@ -804,7 +813,7 @@ fingerprints taken at `46a00a8`, `tests/capsule-variant.test.ts`). Reference: [A
   box pushed by a kinematic capsule within 1.6e-5 m of one pushed by the equivalent driven box over
   2 s, and a sphere carried off a rising capsule with no NaN; case 12, the fingerprints above.
 - **Remaining:** scene spec capsules and harness support (D2-7); speculative contacts and the capsule
-  sweep (D2-5, case 6); a query-snapshot kernel (`querySnapshot` refuses a World holding a capsule);
+  sweep (D2-5, case 6); a query-snapshot kernel (`querySnapshot` refused a World holding a capsule; done 2026-12-03, STE-3344);
   `BodyMesh` capsules were not viewed (no browser on this machine); nothing measured on the M1 or
   GTX 1080.
 

@@ -237,21 +237,31 @@ export class QuerySnapshot {
       const ql = Math.hypot(q[0], q[1], q[2], q[3]) || 1;
       for (let k = 0; k < 3; k++) data.pose[7 * i + k] = init.pose[7 * i + k];
       for (let k = 0; k < 4; k++) data.pose[7 * i + 3 + k] = q[k] / ql;
-      KERNELS[kind].encode(source, data, i, ctx);
-      KERNELS[kind].localBounds(data, i, local);
+      const kernel = KERNELS[kind];
+      kernel.encode(source, data, i, ctx);
       rotationMatrix(data.pose[7 * i + 3], data.pose[7 * i + 4], data.pose[7 * i + 5], data.pose[7 * i + 6], m);
-      // The local box (centre c, half e) turned: centre R c, half |R| e
-      for (let k = 0; k < 3; k++) {
-        let centre = data.pose[7 * i + k];
-        let half = BOUND_PAD;
-        for (let j = 0; j < 3; j++) {
-          const c = 0.5 * (local[j] + local[3 + j]);
-          const e = 0.5 * (local[3 + j] - local[j]);
-          centre += m[3 * k + j] * c;
-          half += Math.abs(m[3 * k + j]) * e;
+      if (kernel.worldBounds) {
+        // The kernel's own world bounds (about the body's position)
+        kernel.worldBounds(data, i, m, local);
+        for (let k = 0; k < 3; k++) {
+          boxes[6 * i + k] = data.pose[7 * i + k] + local[k] - BOUND_PAD;
+          boxes[6 * i + 3 + k] = data.pose[7 * i + k] + local[3 + k] + BOUND_PAD;
         }
-        boxes[6 * i + k] = centre - half;
-        boxes[6 * i + 3 + k] = centre + half;
+      } else {
+        kernel.localBounds(data, i, local);
+        // The local box (centre c, half e) turned: centre R c, half |R| e
+        for (let k = 0; k < 3; k++) {
+          let centre = data.pose[7 * i + k];
+          let half = BOUND_PAD;
+          for (let j = 0; j < 3; j++) {
+            const c = 0.5 * (local[j] + local[3 + j]);
+            const e = 0.5 * (local[3 + j] - local[j]);
+            centre += m[3 * k + j] * c;
+            half += Math.abs(m[3 * k + j]) * e;
+          }
+          boxes[6 * i + k] = centre - half;
+          boxes[6 * i + 3 + k] = centre + half;
+        }
       }
       ids[i] = h.id;
       groups[i] = h.group | 0;

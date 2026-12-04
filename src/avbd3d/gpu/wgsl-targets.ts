@@ -16,7 +16,9 @@
 // Skinned links (2026-12-03, D2-3, docs/SKELETON_COUPLING_DESIGN.md §5.2): a pin or a world anchor
 // on the linear blend of up to four targets, each interpolated before blending. They are a
 // variant of the module (makeTargetsWGSL(true)), compiled only once a skinned link exists:
-// targetsWGSL, the module every other solver with targets compiles, is the D2-2 text unchanged.
+// targetsWGSL, the module every other solver with targets compiles, is the D2-2 text with one
+// change (2026-12-03, STE-3655): the plain path's interpolated rotation is normalised, as the
+// skinned path's is.
 
 import { BODY_LIFECYCLE_WGSL, LINK_ATTACHMENT, LINK_BODY, LINK_PARTICLE, LINK_SKINNED_ANCHOR, LINK_SKINNED_PIN, PRELUDE_3D, TARGET_TELEPORT, TARGET_VALID } from './layout.ts';
 
@@ -132,7 +134,8 @@ ${skinned ? `  if (link.ids.x == ${LINK_SKINNED_PIN} || link.ids.x == ${LINK_SKI
   if (late != (link.ids.x == ${LINK_ATTACHMENT} && !teleport)) { return; }
   // The target at the end of this step: the frame's pose when teleported (no interpolation)
   let t = select(clamp(params.pad1, 0.0, 1.0), 1.0, teleport);
-  let rot = select(slerp(tg.prevRot, tg.rot, t), tg.rot, teleport);
+  // Normalised: slerp is not exactly unit length on every GPU, and qrotate scales by |q|²
+  let rot = select(normalize(slerp(tg.prevRot, tg.rot, t)), tg.rot, teleport);
   let pos = mix(tg.prevPos.xyz, tg.pos.xyz, t);
   let p = pos + qrotate(rot, link.local.xyz);
   let item = u32(link.ids.z);

@@ -42,7 +42,9 @@ flowchart TD
   Bake --> Fields[Fields, seeds, mass and inertia]
   Fields --> SDF[Opt-in SDF backend: atlas, candidates, contacts]
   Solver --> SDF
-  Collision --> Solve[GPU adjacency, coloring, primal / dual iterations]
+  Collision --> Guard[Overflow guard: count, or hold the step until storage grows]
+  Guard --> Solve[GPU adjacency, coloring, primal / dual iterations]
+  Solve -. opt-in GpuSolverOptions.islands .-> Islands[Island labels diagnostic: union-find passes, readIslands]
   SDF --> Solve
   Solve --> Buffers[GPU body, joint and contact buffers]
   Buffers --> Draw[BodyMesh / ParticleMesh / Three.js zero-copy drawing]
@@ -95,7 +97,14 @@ flowchart TD
   include `argsColors`, which the topology encode takes from it. The remaining CPU scene, the
   broadphase configuration and statics upload, `writeParams`, the phase passes, the installed
   backend's ownership and the capacity policy (colour cap, rounds, fixed colours) stay in
-  `GpuSolver3D`. Since D1-3 (2026-12-03, STE-3654, [DEFORMABLES_DESIGN](DEFORMABLES_DESIGN.md)
+  `GpuSolver3D`. Since STE-3695 (2026-12-03) an opt-in
+  [`OverflowGuard3D`](../src/avbd3d/gpu/overflow-guard.ts) (`overflowGuard: 'count' | 'hold'`, its
+  own module and five-binding group) runs after the collision phase and after the solve: it counts
+  steps whose collision overflowed pair, manifold or contact storage in counter words 11 to 13 and,
+  holding, writes the bodies' and joints' records back as the step found them. `addBodies` on
+  adaptive storage sizes pairs, manifolds and contacts from the batch's overlapping pairs
+  ([`overlap-estimate.ts`](../src/avbd3d/gpu/overlap-estimate.ts)); `adapt` scales the demand an
+  upstream overflow hid. The World turns the guard on (`'hold'` adaptive, `'count'` fixed). Since D1-3 (2026-12-03, STE-3654, [DEFORMABLES_DESIGN](DEFORMABLES_DESIGN.md)
   §2) a `GpuSolver3D` built from a reference holding `Particle`s reserves a particle region in
   the body buffer (`maxParticles` slots from `particleBase`, a multiple of 256, at the top of
   `bodyCapacity`; rigid bodies keep `0 .. bodyCount`); its `TopologyStage` compiles a
@@ -157,7 +166,7 @@ flowchart TD
   row), and the stage switches both passes to a skinned variant of the targets module
   (`makeTargetsWGSL(true)`) at the first; the pass blends up to four interpolated targets for a pin
   or a world anchor and skips influence records. A solver without a skinned link compiles the D2-2
-  module text byte for byte (`targetsWGSL`, hash pinned in `tests/gpu-targets.test.ts`); `World.attach`
+  module text (`targetsWGSL`; changed once, STE-3655, 2026-12-03, to normalise its interpolated rotation; hash pinned in `tests/gpu-targets.test.ts`); `World.attach`
   takes a `Skin` and calls `linkSkin`. Since D2-6 (2026-12-03, STE-3655, SKELETON_COUPLING_DESIGN §7.2)
   `World.bindSkeleton` returns a [`SkeletonBinding`](../src/lib/skeleton-binding.ts), a host-only
   composition of the public calls above (`addTargets`, `TargetGroup.setMatrices`, `addCapsule`/`addSphere`/
@@ -882,6 +891,26 @@ preparation API also include the reference utilities they depend on.
   b, 0; `local`: a's point and weight; `localRot`: b's), all exported from `three-avbd/advanced`
   with `SKIN_INFLUENCES`. `unlinkTarget` frees every record of a skinned link; the same refusals and
   slot rules as `linkTarget` (a body is refused).
+  **Island labels (2026-12-03, STE-3332 S1, source at this change; additive, an opt-in
+  diagnostic, not the public `World` API):** `new GpuSolver3D(device, ref, { islands: true })`
+  labels every dynamic block slot with its island at the end of each step, and
+  `await solver.readIslands()` returns `{ step, labels, islands, retries }` (type `GpuIslands3D`):
+  `labels` has one `u32` per block slot (`blockSlots` at that step), the smallest slot of the
+  slot's island, or `0xffffffff` for a slot in no island (fixed, kinematic, disabled, an empty
+  slot below `particleBase`); `islands` counts them; `step` is the step they belong to (0 before
+  the first); `retries` counts hooks retried after a lost compare-and-swap race (contention only).
+  An island is a connected set of dynamic blocks under the constraints the colouring adjacency
+  uses: active joints, springs and distance elements, and the step's contact manifolds (a
+  sensor's manifolds included, as in the adjacency today). Fixed and kinematic bodies join
+  nothing. Three dispatches per step (`islandInit`, `islandHook` indirect over the constraint
+  arguments, `islandFlatten`), after `updateVelocities` in the step's pass, on their own layout
+  (7 bindings, 6 storage) and a label buffer of body capacity + 1 words
+  ([`islands.ts`](../src/avbd3d/gpu/islands.ts)); the CPU union-find they are tested against is
+  [`ref/islands.ts`](../src/avbd3d/ref/islands.ts). Without the option nothing is made, compiled,
+  bound or dispatched (fake-device fingerprints pinned in `tests/islands.test.ts`).
+  `islands: true` with fixed storage throws. Nothing sleeps: the labels are a readout for the
+  sleeping work (docs/SLEEPING_AND_DISPATCH_DESIGN.md §7). The dispatch counter
+  (`src/avbd3d/dispatch-count.ts`) reports these as stage `islands`.
   **Breaking in 0.3:** a joint record is `JOINT_FLOATS` = 40 floats, not 32 (it gained the rest
   rotation, `J_REST`, the rest it started with, `J_REST_START`, a yield word, `J_YIELD`, and a bend
   limit, `J_BREAK_BEND`): code reading the raw joint buffer (`readJoints`) must stride by the
@@ -931,6 +960,28 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
   runs headless (Node with Dawn, tests, workers).
 - `maxBodies` fixes the body buffer's size; adds past it fail and return `null`. Contacts,
   pairs, joints and colours grow on their own, through the existing `adapt()` readbacks.
+- Contact storage (STE-3695, 2026-12-03): bodies added before a step size pair, manifold and contact
+  storage from their overlapping pairs; after that it grows from a counters readback every 10
+  steps, which lands only when the application yields to the event loop. A step whose collision
+  finds more than storage holds is **held** on the GPU (adaptive storage): its bodies and joints are
+  left exactly as the step found them, so no contact is lost, and steps keep being held until a
+  readback has grown the storage (the World reads again at the next step once it has seen an
+  overflow). The cost: simulation time pauses for those steps (in a loop that awaits every step,
+  usually one to ten steps of a scene that outgrows its storage at once, such as a pour landing; a
+  loop that never yields holds until it does), plus a second copy of the body buffer (160 bytes a
+  `maxBodies` slot) and of the joint buffer, and four early-exit dispatches a step. Contact events
+  of a held step come from its incomplete contact set. Fixed storage, SDF collisions, and adaptive
+  storage that has reached the device's storage-binding limit are not held: those steps are solved
+  with the records that fit, as before, and counted (`overflowSteps` above `heldSteps`).
+  `World.create({ contactOverflowGuard: false })` turns the guard off: no guard module, passes or
+  copies are made (the World makes, writes and dispatches exactly what it did before STE-3695), the
+  sizing from added bodies and the one-readback growth still apply, and what is lost is the guarantee
+  and the count: an overflowing step is solved with the records that fit, so bodies can sink into or
+  pass through each other until a readback grows storage, and `overflowSteps` / `heldSteps` are null.
+  `world.contactStorage` gives `{ growth, capacity: { pairs, manifolds, contacts }, demand, overflowSteps,
+  heldSteps, step }` as of the last readback (`demand`: what that step asked for, records that did
+  not fit included); `await world.readContactStorage()` reads it now. The counts are kept on the
+  GPU every step, so no overflow between readbacks is missed.
 - `step()` advances one fixed step. `update(seconds)` runs the steps that time is owed, at
   most `maxSubsteps` (default 4). A non-finite `seconds` (`NaN`, `undefined`, ±Infinity) throws
   before the time owed changes; a negative one still counts as no time. Time owed beyond
@@ -999,16 +1050,17 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
 - **`maxBodies`**: the body buffer's fixed size (160 bytes a body). Adds past it return `null`;
   disabled bodies still hold slots, and every step traverses up to the highest slot used, so size
   it near the real peak rather than far above it.
-  The solver sizes its first contact and manifold storage from it (at least four contacts and one
-  manifold a body) and grows both from a counters readback every few steps, so a scene that starts
-  in dense contact (a field of stacks) needs headroom: with `maxBodies` equal to the body count,
-  towers of a heavy slab on piers collapsed; at eight times it, they held
-  ([FINDINGS](FINDINGS.md#2026-12-03--showcase-pages-what-held-and-the-maxbodies-gap)).
+  Contact storage starts at four contacts and one manifold a `maxBodies` slot at least, and grows to
+  fit the bodies added before each step (see Contact storage above), so a scene that starts in
+  dense contact needs no headroom in `maxBodies` (before STE-3695 a field of towers with
+  `maxBodies` equal to its body count collapsed;
+  [FINDINGS](FINDINGS.md#2026-12-03--showcase-pages-what-held-and-the-maxbodies-gap)).
 - **`dt` and `maxSubsteps`**: there is no CCD, so a fast body moves `v·dt` a step unchecked; a
   smaller `dt` (e.g. 1/240 with `maxSubsteps = 8`) is the remedy for thin walls and fast shots.
 - **Fixed storage** (`storage: { growth: 'fixed', ... }`): every capacity explicit, checked
   against the device before allocation and never grown. Needed for `three-avbd/pool`; no growth
-  readbacks; overflow is dropped and counted rather than repaired, so size for the worst case. The
+  readbacks; overflow is dropped and counted (`world.contactStorage.overflowSteps`) rather than
+  repaired or held, so size for the worst case. The
   default adaptive storage grows contacts, pairs and joints on its own and suits most scenes. See
   [Body pools](BODY_LIFECYCLE.md#body-pools).
 
@@ -1150,7 +1202,8 @@ flowchart LR
   GJK --> Others[overlap / sweep / closestPoint]
 ```
 
-- **What it covers.** Boxes, spheres and hulls, fixed (including bodies moved with `moveTo`: the
+- **What it covers.** Boxes, spheres, capsules (2026-12-03, STE-3344: the capsule kernel; before
+  it a World holding a capsule threw) and hulls, fixed (including bodies moved with `moveTo`: the
   read has their pose), kinematic and dynamic, enabled bodies only, with the same collision-group
   filter as `World.raycast` (`collidesWith` against the body's group; `ignore` by handle). Hulls
   are their bounding box when the device collides them that way (`World.hullsEnabled` false), as
@@ -1188,10 +1241,21 @@ flowchart LR
   a capsule a segment, grown by their radius), sweeps by conservative advancement along the
   closest-point normal (at most 64 steps; a grazing sweep that has not converged is a hit if the
   gap is under 1e-6, else a miss). Everything is f64 over the f32 read; touch tolerance 1e-9.
+  A capsule body ([`capsule.ts`](../src/queries/snapshot/capsule.ts), STE-3344) is its segment
+  (`params[0]` the half segment `h`, from `size = [2r, 2(h + r), 2r]`) grown by its radius `r`, so
+  it needs nothing of GJK beyond a segment's support point; its ray is the first valid root of the
+  cylinder's side (`|y| <= h`) and the two end balls (their outer halves), starting inside when
+  within `r` of the segment (distance 0, normal `-direction`); its closest-point normal from
+  inside points away from the segment; and its world box is the exact `|R_k,y| h + r` about its
+  position (a kernel's optional `worldBounds`: the turned bounding box of the cylinder is looser
+  on almost every axis once the capsule leans, measured 1,470 of 1,500 axes by more than 1e-3).
+  Capsules and native hulls cannot share a World (see [Capsules](#capsules)), so a snapshot with
+  both exists only for hulls that collide as their box, or in the CPU tests; the query shapes are
+  still sphere, box and capsule (there is no hull query shape).
 - **A new world shape needs its snapshot kernel before it counts as supported.** Add one file
   beside [`box.ts`](../src/queries/snapshot/box.ts) implementing `ShapeKernel`
   ([`data.ts`](../src/queries/snapshot/data.ts): `encode`, `localBounds`, `support`, `ray`,
-  `exitNormal`) and one entry in the table in [`kernels.ts`](../src/queries/snapshot/kernels.ts);
+  `exitNormal`, and optionally `worldBounds` for a shape tighter than its turned local box) and one entry in the table in [`kernels.ts`](../src/queries/snapshot/kernels.ts);
   until then `querySnapshot` throws for a world holding that shape rather than leave it out. Add
   the shape to the random worlds in `tests/helpers/query-worlds.ts` so every query kind is checked
   against the brute-force reference.
@@ -1203,12 +1267,23 @@ flowchart LR
   the read was 0.4 ms on an idle device (it also waits for steps still queued). The read is
   160 B a body today (1.6 MB for 10,000); the roadmap's compact pose read (B2) would cut it. A
   query that finds nothing allocates nothing; a hit allocates its frozen result and two vectors
-  (about 320 B). See [FINDINGS](FINDINGS.md#2026-12-03--query-snapshot-costs-ste-3344).
+  (about 320 B). Worlds of one shape, 10,000 bodies, the same queries (µs, box / sphere / capsule,
+  2026-12-03): build per body 0.45 / 0.46 / 0.52; closest ray 2.89 / 3.02 / 2.94; `raycastAll`
+  5.12 / 4.17 / 4.17; overlap sphere 1.55 / 1.30 / 1.20, capsule 1.26 / 0.94 / 0.89; sweep sphere
+  2.99 / 1.96 / 2.03, capsule 4.51 / 2.86 / 3.06; closest point 3.11 / 2.06 / 2.24 (other workers
+  were using the machine: load average about 6). See [FINDINGS](FINDINGS.md#2026-12-03--query-snapshot-costs-ste-3344).
 - **Agreement.** `tests/query-snapshot.test.ts` checks every query kind against independent
   brute-force code (`tests/helpers/query-reference.ts`: triangle meshes, Möller-Trumbore, the
   separating axis theorem, exact point and segment to triangle distances, sampled and bisected
   sweeps) on random worlds, and `tests-gpu/query-snapshot.gpu.test.ts` checks a settled pile
   against the GPU's own `raycasts` at the same step. Counts and tolerances are in the test output.
+  Capsule bodies have their own f64 oracles (`tests/helpers/capsule-reference.ts`: point and
+  segment-segment distances, segment-box distance by convex search, rays and sweeps as the first
+  time a convex distance falls to the radius sum; no GJK) in `tests/query-snapshot-capsule.test.ts`:
+  over 700 rays (random, along the axis, from inside, tangent, at the cap junction, across), over
+  300 overlaps and 300 sweeps per query shape, 780 closest points, parallel capsules, `h = 0`
+  against the sphere kernel, and a 1,500-body world; the GPU test steps dynamic capsules, boxes and
+  spheres and checks the snapshot against a body readback and the GPU's rays.
 
 ### Contact events (0.2)
 
@@ -1670,8 +1745,8 @@ bones.setMatrices(boneMatrices);                                  // each frame,
   field, whose note now says so) with the sphere tag `3 << 24`; capsule–sphere and capsule–particle
   contacts are `SPHERE_FEATURE`. The descriptor's masks, layout and version are unchanged.
 - **Not yet:** scene spec capsules (version 2, D2-7), the harness's backends, speculative particle
-  contacts (D2-5), a capsule SDF body binding, and a query-snapshot kernel: `world.querySnapshot()`
-  refuses a World holding a capsule body (capsule query shapes already work against other bodies).
+  contacts (D2-5) and a capsule SDF body binding. (Query snapshots cover capsule bodies since
+  2026-12-03, STE-3344: [Query snapshots](#query-snapshots--2026-12-03-ste-3344).)
 
 ### Skeleton binding (D2-6, 2026-12-03, STE-3655)
 

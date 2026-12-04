@@ -121,12 +121,29 @@ const MAIN_FINGERPRINTS: Record<string, [string, number]> = {
   fixed: ['24dd4b8dee0d217fca3149ba5cfe7770bda4763d99459b1dcee3deab0d7c33e4', 2656],
 };
 
+/**
+ * 2026-12-03, STE-3695: a default World's log now includes the contact overflow guard (its module,
+ * layout, pipelines, held copies, bind group and passes); with contactOverflowGuard: false it still
+ * equals the origin/main baseline above, asserted beside these. Recorded on the STE-3695 branch.
+ */
+const GUARDED_FINGERPRINTS: Record<string, [string, number]> = {
+  adaptive: ['65b3a0d033ce7d5341c5753c3f6d3ab237649465f8e23754acde0389db28afcc', 2766],
+  fixed: ['b6eead95c53fc92645f331bcadd1f8a89bb61b432b6b6a739c056b3525ee74b9', 2681],
+};
+
 test('a World without particles or targets makes, writes, compiles and dispatches what origin/main did', async () => {
   for (const [name, storage] of [['adaptive', {}], ['fixed', { storage: FIXED }]] as const) {
-    const log = await rigidWorld(storage);
-    assert.deepEqual(await rigidWorld(storage), log, `${name}: deterministic`);
+    // Without the overflow guard: origin/main's log exactly
+    const off = { ...storage, contactOverflowGuard: false };
+    const log = await rigidWorld(off);
+    assert.deepEqual(await rigidWorld(off), log, `${name}: deterministic`);
     assert.deepEqual([sha(log.join('\n')), log.length], MAIN_FINGERPRINTS[name], name);
-    assert.deepEqual(await rigidWorld({ ...storage, maxParticles: 0, maxTargets: 0 }), log, `${name}: maxParticles and maxTargets 0 are their absence`);
+    assert.deepEqual(await rigidWorld({ ...off, maxParticles: 0, maxTargets: 0 }), log, `${name}: maxParticles and maxTargets 0 are their absence`);
+    // The default World: the same, with the guard
+    const guarded = await rigidWorld(storage);
+    assert.deepEqual(await rigidWorld(storage), guarded, `${name}, guarded: deterministic`);
+    assert.deepEqual([sha(guarded.join('\n')), guarded.length], GUARDED_FINGERPRINTS[name], `${name}, guarded`);
+    assert.deepEqual(await rigidWorld({ ...storage, maxParticles: 0, maxTargets: 0 }), guarded, `${name}, guarded: maxParticles and maxTargets 0 are their absence`);
   }
 });
 
@@ -270,9 +287,9 @@ test('targets reuse freed records, are null when every record is in use, and ref
  * world-point attachments, a target's ordinary and teleporting sets, a drive, pin and unpin, and
  * removals, over adds, steps and updates.
  */
-async function particleWorld(): Promise<string[]> {
+async function particleWorld(contactOverflowGuard?: boolean): Promise<string[]> {
   const f = fakeDevice();
-  const world = await World.create({ device: f.device, maxBodies: 8, maxParticles: 8, maxTargets: 2, dt: 1 / 120 });
+  const world = await World.create({ device: f.device, maxBodies: 8, maxParticles: 8, maxTargets: 2, dt: 1 / 120, ...(contactOverflowGuard === undefined ? {} : { contactOverflowGuard }) });
   world.addBox({ size: [10, 1, 10], position: [0, -0.5, 0], fixed: true });
   const hook = world.addBox({ size: [0.2, 0.2, 0.2], position: [1, 3, 0], fixed: true })!;
   const paddle = world.addBox({ size: [0.5, 0.5, 0.5], position: [3, 0.3, 0], fixed: true })!;
@@ -306,11 +323,17 @@ async function particleWorld(): Promise<string[]> {
 }
 
 test('a World with particles and targets but no pins makes, writes and dispatches what origin/main (46a00a8) did, apart from the targets module text', async () => {
-  const log = await particleWorld();
-  assert.deepEqual(await particleWorld(), log, 'deterministic');
+  // Without the overflow guard: origin/main's log exactly
+  const log = await particleWorld(false);
+  assert.deepEqual(await particleWorld(false), log, 'deterministic');
   assert.equal(log.filter((l) => l === 'module <targets>').length, 1);
   // Taken on origin/main at 46a00a8 with the same scenario
   assert.deepEqual([sha(log.join('\n')), log.length], ['14ac37f6dfb17bbea795e84a867e552c85d07979cabc204fe146fbf00dc435fa', 7244]);
+  // 2026-12-03, STE-3695: the default World's log now includes the contact overflow guard; without
+  // it (above) it still equals the origin/main baseline. Recorded on the STE-3695 branch.
+  const guarded = await particleWorld();
+  assert.deepEqual(await particleWorld(), guarded, 'guarded: deterministic');
+  assert.deepEqual([sha(guarded.join('\n')), guarded.length], ['e12e28d57b97a1dc0eff23f99d58280462215f0d3e49cfbbff00d6a8eb4448c9', 7399]);
 });
 
 /** The `w <label> @<offset> <bytes>` lines of the log for one buffer, as offsets and 32-bit words. */
