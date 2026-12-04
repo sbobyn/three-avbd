@@ -3424,6 +3424,13 @@ flowchart LR
   `tests-gpu/compound-draw.gpu.test.ts` (BodyMesh instance data places box corners, sphere centres and capsule ends
   where `addCompound` put the parts, within 1e-5 m; growth past `maxBodies`; lists, tests and `parts`; a snapshot of a
   settled pile of 96 compounds answers 400 rays as `World.raycast` does on the GPU, within 1e-4 m).
+- **Example (WC-10 slice 4, 2026-12-04; `main` at `39786f1` plus the `ste-wc10-compound-gallery` branch):**
+  [`examples/compounds.ts`](../examples/compounds.ts) (scene in `examples/compounds-scene.ts`): 250 to 10,000 chairs,
+  tables, jacks and L-blocks, each one compound, poured onto a 257² heightfield generated in code and drawn by three
+  shape `BodyMesh`es. No interface changes: the page reads back only the World's own contact counters (every 10
+  steps, `ADAPT_EVERY`), never poses. Not render-verified: nobody has viewed it in a browser. Measurements, the
+  4-part-pair truncation and the thin-part tunnelling the furniture is sized around: [FINDINGS](FINDINGS.md)
+  "Compounds page".
 
 ### Speculative particle contacts (D2-5, 2026-12-03, STE-3655)
 
@@ -3995,6 +4002,12 @@ Source: [`cloth-tethers.ts`](../src/lib/cloth-tethers.ts) (the generator, host s
   heightfield, none lost (non-finite, under the ground or off it at any read), every overflowing step held,
   "pour again" restacks them; step time reported. `FINDINGS.md` (2026-12-04, "Heightfields: capsules") has
   the numbers. The page was not viewed in a browser when added.
+- The compounds page's scene through `World` only (STE-3343 WC-10 slice 4, 2026-12-04;
+  `tests-gpu/compounds-page.gpu.test.ts`, with the slider, lattice, furniture radii and generated ground in
+  `tests/compounds-page.test.ts`): 2,000 compounds for 10 s and 10,000 for 3 s on a 257² heightfield, at most 1 in
+  1,000 lost (a part's lowest point more than 0.2 m under the ground, non-finite or off it at any read), every
+  overflowing step held, "pour again" restacks them; step time reported. `FINDINGS.md` (2026-12-04, "Compounds
+  page") has the numbers. The page was not viewed in a browser when added.
 - `pnpm build:lib` then `pnpm pack`: installed into a blank Vite project, it typechecks with
   full library checking on TypeScript 5.9 (with `@webgpu/types`) and 7, and builds. The first
   publish is `0.1.0`, with the README's section on using it.
