@@ -1,9 +1,9 @@
 // Two chaotic scenes measured as counts over perturbed runs (STE-3702; docs/FINDINGS.md 2026-12-04 "Friction under
-// massPenalty", "Count-based chaotic bounds"). A single trajectory of either scene is re-rolled by any change to the
+// massPenalty" and "A ball through a mesh wall ...; count-based chaotic bounds"). A single trajectory of either scene is re-rolled by any change to the
 // solve or contact arithmetic, so its single-run bounds (tests-gpu/showcase-scale.gpu.test.ts,
 // tests-gpu/hinges-scene.gpu.test.ts) pass or fail by chance; counts over runs k = 1, 2, ... with gravity scaled by
-// 1 + (-1)^k k·1e-6 move only when the behaviour does. Used by tests-gpu/chaotic-counts.gpu.test.ts and
-// scripts/chaotic-bounds.ts.
+// 1 + (-1)^k k·1e-6 move only when the behaviour does. Used by tests-gpu/chaotic-counts.gpu.test.ts (the
+// showcase) and scripts/chaotic-bounds.ts (both).
 
 import { buildScale, scaleLayout, worldOptions } from '../examples/showcase-scale-scene.ts';
 import { buildRagdollStairs, WORLD } from '../examples/hinges-scene.ts';
