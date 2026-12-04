@@ -70,6 +70,11 @@ h2 { font-size: 20px; margin: 0; letter-spacing: -0.005em; }
 .thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .thumb-label { position: absolute; right: 8px; bottom: 8px; padding: 1px 7px; font-size: 11px; border-radius: 999px;
   background: rgb(255 253 249 / 0.85); color: #5b6168; }
+/* A captured loop sits over its still and shows only while it plays (hover or focus, never with reduced motion) */
+.thumb video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity .2s; }
+.thumb video { pointer-events: none; }
+.card:hover .thumb video, .card:focus-within .thumb video, .feature:hover .thumb video, .feature:focus-visible .thumb video { opacity: 1; }
+.captured .thumb-label { background: rgb(18 22 27 / 0.72); color: #e8eaed; }
 
 /* Toolbar */
 .toolbar { position: sticky; top: 0; z-index: 5; margin: 16px -16px 0; padding: 10px 16px;
@@ -83,7 +88,7 @@ h2 { font-size: 20px; margin: 0; letter-spacing: -0.005em; }
 .count { flex: none; color: var(--muted); font-size: 14px; font-variant-numeric: tabular-nums; }
 .filter-rows { display: grid; gap: 6px; margin: 10px 0 8px; }
 .filter-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-.filter-label { width: 56px; flex: none; font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
+.filter-label { width: 76px; flex: none; font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
 .fchip { font: inherit; font-size: 13px; padding: 4px 11px; border-radius: 999px; border: 1px solid var(--line-strong);
   background: var(--surface); color: var(--ink); cursor: pointer; }
 .fchip:hover { border-color: var(--accent); }
@@ -101,6 +106,9 @@ h2 { font-size: 20px; margin: 0; letter-spacing: -0.005em; }
 .grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); }
 .card { display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
   overflow: hidden; box-shadow: var(--shadow); scroll-margin-top: 72px; }
+/* Diagnostic tools follow a section's showpieces under their own heading, quieter */
+.tools-head { margin: 22px 0 10px; font-size: 13px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); }
+.card.diagnostic { box-shadow: none; background: color-mix(in srgb, var(--surface) 60%, var(--paper)); }
 .card-body { display: flex; flex-direction: column; gap: 8px; padding: 14px 16px 14px; flex: 1; }
 .card h3 { margin: 0; font-size: 17px; line-height: 1.3; }
 .card-link { color: inherit; text-decoration: none; }
@@ -114,6 +122,7 @@ h2 { font-size: 20px; margin: 0; letter-spacing: -0.005em; }
 .badge.kind-benchmark { background: var(--b-bench); color: var(--badge-ink); }
 .badge.kind-command { background: var(--b-cmd); color: var(--badge-ink); }
 .badge.experimental { background: var(--b-exp); color: var(--badge-ink); }
+.badge.paper { background: transparent; border: 1px solid var(--accent); color: var(--ink); line-height: 18px; }
 .badge.engine-rapier { background: transparent; border: 1px solid var(--line-strong); color: var(--ink); line-height: 18px; }
 
 .pair { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -129,6 +138,7 @@ h2 { font-size: 20px; margin: 0; letter-spacing: -0.005em; }
   background: var(--paper); color: var(--ink); text-decoration: none; }
 a.chip:hover { border-color: var(--accent); color: var(--accent); }
 .chip.static { color: var(--muted); }
+.chip .fig { margin-left: 6px; font-size: 11px; color: var(--muted); }
 .chip.hit { background: var(--accent-soft); border-color: var(--accent); font-weight: 600; }
 .chip .heavy { margin-left: 6px; padding: 0 5px; border-radius: 4px; font-size: 11px; line-height: 16px; display: inline-block;
   background: var(--b-bench); color: var(--badge-ink); text-transform: uppercase; letter-spacing: 0.04em; }
@@ -155,4 +165,7 @@ a.chip:hover { border-color: var(--accent); color: var(--accent); }
   .fchip { flex: none; }
   .toolbar { position: static; }
 }
-@media (prefers-reduced-motion: reduce) { .feature { transition: none; } .feature:hover { transform: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .feature { transition: none; } .feature:hover { transform: none; }
+  .thumb video { display: none; }
+}

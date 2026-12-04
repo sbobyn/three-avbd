@@ -147,11 +147,13 @@ async function main() {
     if (comparison.checked && frame >= 360) { void load(); return; }
     setPaused(!paused);
   });
-  if (qualificationOptions(new URLSearchParams(location.search))) {
+  {
+    // ?scene= (an option value, 0-10) opens that scene from gallery and navigation-bar links; the contact
+    // profile is still chosen by URL only in qualification mode
     const query = new URLSearchParams(location.search);
     const id = query.get('scene'), requestedProfile = query.get('profile');
     if (id && [...select.options].some(option => option.value === id)) select.value = id;
-    if (requestedProfile === 'reference' || requestedProfile === 'mesh-quality') profile.value = requestedProfile;
+    if (qualificationOptions(query) && (requestedProfile === 'reference' || requestedProfile === 'mesh-quality')) profile.value = requestedProfile;
   }
   await load();
   renderer.setAnimationLoop((time: number) => {

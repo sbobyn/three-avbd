@@ -658,6 +658,28 @@ flowchart LR
   Page -->|links only| Demos[Existing demo pages]
 ```
 
+### Gallery sections, demo navigation and captures — 2026-12-03, STE-3288
+
+Source base `bc525ce` plus branch `ste-3288-gallery-audit`. The catalogue stays the single data source and still
+imports nothing. [`nav.ts`](../src/gallery/nav.ts) derives page → entry, sections, previous/next and the way back;
+[`demo-nav.ts`](../src/gallery/demo-nav.ts) renders it as a bar on every demo page (first module script, so capture
+mode can pin `devicePixelRatio`). [`capture.ts`](../src/gallery/capture.ts) holds the capture protocol: URL
+parameters, readiness signal, the viewers' step hook (`captureStepper`, null on ordinary visits), recipe hashing,
+manifest validation and the software-renderer check used by
+[`tools/capture-gallery.ts`](../tools/capture-gallery.ts), a manual CDP tool outside `pnpm check` and CI. No library,
+solver or simulation default changed; `sdf.html`, `sdf-released.html` and `examples/paper-cases.html` gained
+deep-link parameters that only preselect their existing menus.
+
+```mermaid
+flowchart LR
+  Catalog[catalog.ts entries + recipes] --> Nav[nav.ts] --> Bar[demo-nav.ts bar on every demo page]
+  Catalog --> Gallery[gallery main.ts]
+  Nav --> Gallery
+  Tool[tools/capture-gallery.ts on a hardware GPU] -->|capture=…| Pages[Demo pages + capture.ts hook]
+  Pages -->|ready signal| Tool --> Manifest[public/gallery/captures/manifest.json + assets]
+  Manifest -->|recipe hash matches| Gallery
+```
+
 ### Demo UI consistency overlay — 2026-11-09, STE-3288
 
 Based on gallery head `da7c6197189ae69f1970b2381219e594ea50d801`, the shared

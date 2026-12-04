@@ -1,8 +1,8 @@
 <!doctype html>
-<html lang="en"><head>
+<html lang="en" data-demo-nav="flow"><head>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" /><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Rendered workflow benchmark · three-avbd</title>
 <link rel="stylesheet" href="/src/comparison/compare.css">
-</head><body>
+<script type="module" src="/src/gallery/demo-nav.ts"></script></head><body>
 <nav aria-label="Related pages"><a href="/examples/">Demo gallery</a><a href="/compare.html">Physics quality comparison</a><a href="/compare-side.html">Live side-by-side view</a></nav><h1><img src="/favicon.svg" width="24" height="24" alt="">Rendered workflow comparison</h1>
 <p>Same scene, camera, geometry and renderer. AVBD draws from its solver buffer; Rapier poses are copied into the same rendering layout. Reports include completed work time and animation-frame intervals. This is one integration workflow, not a universal engine benchmark. Keep the tab visible.</p>
 <label>Scene <select id="case"><option value="rest-grid-1k">Resting grid · 1k</option><option value="rest-grid-10k">Resting grid · 10k</option><option value="pile-1k">Box pile · 1k</option><option value="sphere-pile-100">Sphere pile</option></select></label>

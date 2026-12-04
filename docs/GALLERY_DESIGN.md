@@ -190,3 +190,23 @@ G23 remains a working native confirmation with an in-page version proposed; G24
 needs actual touch evidence. The mobile gear legend stays visible in the scrollable
 panel, so its load colours retain a readable key. No finding is treated as physical
 or human acceptance, and no unbounded industry feature-parity build is implied.
+
+
+## Sections, shared navigation and captures — 2026-12-03
+
+Structural change after the owner's review; findings and reasons are in [GALLERY_AUDIT_2026-12](GALLERY_AUDIT_2026-12.md).
+**Status: implemented source candidate on branch `ste-3288-gallery-audit`; nothing viewed in a browser.** It supersedes
+the *Structure*, *Filters* and *Thumbnails* parts above where they differ:
+
+- **Sections** replace the seven topic groups: AVBD paper (one card per figure), VBD comparison, SDF collisions, Rigid
+  bodies, Particles and cloth-like sheets, Scale, Build with the library, Comparisons with Rapier, Benchmarks and
+  results. Diagnostic entries follow each section's showpieces under *Diagnostic tools*.
+- **Filters**: search, Section, Solver (AVBD / VBD comparison / Rapier, "includes"), Type (Playable, Headless,
+  Benchmark, Guide) and Dimension; URL `?q=&section=&solver=&kind=&dim=`. *Diagnostic* and *Command* are badges now.
+- **Navigation**: every demo page includes `src/gallery/demo-nav.ts`, a fixed 40 px bar built from the catalogue
+  (back to the gallery card with saved filters, section and title, scene menu, previous/next in the section). Each page
+  declares its layout family on `<html data-demo-nav>` and `demo-nav.css` moves only that family's top-anchored panels.
+- **Thumbnails**: a capture from the demo when the manifest matches the entry's recipe (labelled *Captured*, loops
+  play on hover or focus, never with reduced motion), else the illustration labelled *Illustration*, or for the new
+  figure cards a neutral *No picture yet* placeholder. See [MEDIA.md](MEDIA.md#gallery-captures).
+- The Paper design file was not updated for this change.
