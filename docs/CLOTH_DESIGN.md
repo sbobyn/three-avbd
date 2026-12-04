@@ -1451,6 +1451,36 @@ met at 32 and 64 sheets in 10 s"). Likely the same cause as D3-7's fold onto its
 (0.9 mm at 32, 120 Hz): recorded, not bounded, and they part again by 8 s.
 
 Frame time (a 1/60 s frame, with a readback every 0.5 s; not a gate): 5.5, 6.8, 11.1, 31.8 and 61.0 ms at 4 to 64
-sheets, 120 Hz. The 60 Hz rows ran beside another agent's GPU test suite and are not comparable.
+sheets, 120 Hz. The 60 Hz rows ran beside another agent's GPU test suite and are not comparable. (Later the same
+day: those times include the script's CPU closest-pair search; the page's 64 sheets take 8.4–8.6 ms of GPU a step,
+76–79% of it the solve, and 15.6–28.3 ms a frame unread: FINDINGS "Ragdolls on a cloth".)
 
 Not done: the M1 / GTX 1080 frame time (§6.5 item 4); vertex–triangle contacts (C2, D8).
+
+## D3-11 progress note: ragdolls on a cloth (2026-12-04, STE-3653)
+
+§7 row 5 is built as a new page: `examples/ragdoll-cloth` (scene in `ragdoll-cloth-scene.ts`), built (vite inputs) and
+listed in the gallery catalog; its World setup runs headless in `tests-gpu/ragdoll-cloth.gpu.test.ts` (the page's
+100 ragdolls for 3 s), with the counts, room and start placement in `tests/ragdoll-cloth.test.ts`; measurements:
+`scripts/ragdoll-cloth.ts`, `docs/measurements/ragdoll-cloth-2026-12-04.json`. Public API only; no library change. The
+page has not been seen in a browser (no browser automation here): it is checked by typecheck, build and the headless
+scene test.
+
+The scene: the capsule ragdolls (11 bodies, 10 limited joints) dropped in layers onto a 10 m, 100 × 100 cloth pinned
+on its four edges (10k particles, radius 5.05 cm, 0.5 kg/m², 3% strain limit), a rim of fixed walls around it as the
+loaded-sheet bench's, a floor below; 10, 50, 100, 200 or 450 ragdolls (110 to 4,950 bodies; §7 asks 1k to 5k bodies);
+`particleMarginFraction` 0.1. The ragdolls start lying on their backs, and the World runs dt 1/120 with 30 iterations.
+
+**Acceptance** (M4 Max; bounds in `scripts/ragdoll-cloth.ts`' header, stated before its first run; 10 s, read every
+0.5 s): every body and particle finite and within 50 m, no contact overflow, no body through the cloth. At the page's
+settings all hold at every count. Standing ragdolls (feet first) at dt 1/60 and 10 iterations, the first runs, let
+1 to 22 bodies through (10 and 100 ragdolls); every other setting tried missed at 200 or 450 (FINDINGS "Ragdolls on a
+cloth"). Recorded, not moved; the page's settings are the ones that hold.
+
+Frame time (a 1/60 s frame with a readback every 0.5 s; not a gate; on `98fca7d`, the GPU otherwise idle): 16.2,
+16.2, 15.7, 19.7 and 18.1 ms at 10 to 450 ragdolls. Re-run on `main` at `43bcb63` (#236's defaults): every bound and
+reading the same to the last printed digit.
+
+Rigid CCD (`ccd`): no effect here (nothing reaches the floor, and a limb crossing the cloth is a dynamic pair, which
+it does not cover). Not done: a speculative contact between a dynamic body and particles (the analogue of
+`particleContactDistance`, which covers fixed bodies only; whether it removes the misses above is not measured); the M1 / GTX 1080 frame time (§6.5 item 7).

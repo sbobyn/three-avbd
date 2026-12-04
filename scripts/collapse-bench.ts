@@ -1,18 +1,22 @@
 // The three-destruction collapse bench on our World (STE-3664): their `bench/collapse-building.json`
 // (a scene spec, version 1, z up, with a `destruction` sidecar: run length and timed impulses; read
-// it in place, it is not copied here). Loads it into a World through the public calls in the scene
-// loader's order (src/scene/world3d.ts), runs it headless and prints, each second: joints broken,
+// it in place, it is not copied here). Loads it into a World through the scene loader
+// (src/scene/world3d.ts `loadSceneIntoWorld`), runs it headless and prints, each second: joints broken,
 // bodies fallen 0.5 m or more, the roof slabs' mean height; then step time (each step waited for:
 // median and worst; and the 600 steps pipelined, waited for every 10). Run from the repo root:
 //   node --experimental-transform-types --no-warnings scripts/collapse-bench.ts <collapse-building.json>
-//     [--iterations N] [--alpha A] [--load-penalty S] [--steps N] [--json out.json]
-// (--alpha and --load-penalty: the opt-in joint tuning, World.create({ joints }), STE-3697; --steps: stop early)
+//     [--iterations N] [--alpha A] [--load-penalty S] [--initial-penalty P] [--steps N] [--json out.json]
+//     [--assert-standing]
+// (--alpha and --load-penalty: the opt-in joint tuning, World.create({ joints }), STE-3697; --initial-penalty:
+// joints.initialPenalty, STE-3664; --steps: stop early)
+// --assert-standing (STE-3664): run only up to the first impulse (the first second), then exit 1 unless no joint
+// broke and no body fell 0.5 m or more. It is a check of the building standing, kept out of `pnpm check` because
+// the file is another repo's; the path may come from COLLAPSE_BUILDING instead of the argument.
 // What is mapped and how (docs/FINDINGS.md 2026-12-04, STE-3664):
 // - bodies: boxes as boxes, hulls as native hulls (`requireHulls`: a box fallback is refused), each
 //   with the file's mass and principal inertia; a hull's points are already in its principal frame,
-//   so its shape is placed with no centre or rotation offset. The World loader refuses hulls, so the
-//   script makes the bodies itself, in spec order, as the loader does, after checking with
-//   `worldUnsupported` that nothing else in the file would be refused.
+//   so its shape is placed with no centre or rotation offset (the loader's rule for spec hulls; until
+//   2026-12-04 the loader refused hulls and this script made the bodies itself, in the same order).
 // - joints: `fracture` (N) is `breakForce` and `fractureLinear` is `breakOnPull`, as the loader maps
 //   them; ball joints (`stiffnessAng: 0`), hard (`stiffnessLin: null`). `torqueArm` is ignored (the
 //   World works out its own; a ball joint's angular break does not apply).
@@ -20,14 +24,14 @@
 // Numbers are this machine's (the M4 Max's) only.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { type Body, type Joint, World } from '../src/lib/index.ts';
-import type { HullShape } from '../src/avbd3d/hull.ts';
-import { sceneWorldOptions, worldUnsupported } from '../src/scene/world3d.ts';
+import { loadSceneIntoWorld, sceneWorldOptions, worldUnsupported } from '../src/scene/world3d.ts';
 import { type SceneSpec3D, validateSceneSpec } from '../src/scene/spec.ts';
 import { device, skip } from '../tests-gpu/device.ts';
 
 if (!device) {
+  // A standing check that cannot run does not pass
   console.log(`skipped: ${skip}`);
-  process.exit(0);
+  process.exit(process.argv.includes('--assert-standing') ? 2 : 0);
 }
 const gpu: GPUDevice = device;
 const args = process.argv.slice(2);
@@ -38,21 +42,24 @@ const option = (name: string): string | null => {
 const iterations = option('--iterations');
 const alpha = option('--alpha');
 const loadPenalty = option('--load-penalty');
+const initialPenalty = option('--initial-penalty');
 const stepsArg = option('--steps');
 const jsonPath = option('--json');
-const tuning = alpha || loadPenalty ? { joints: { ...(alpha ? { alpha: Number(alpha) } : {}), ...(loadPenalty ? { loadPenalty: Number(loadPenalty) } : {}) } } : {};
+const at = args.indexOf('--assert-standing');
+const assertStanding = at >= 0;
+if (assertStanding) args.splice(at, 1);
+const tuning = alpha || loadPenalty || initialPenalty ? { joints: { ...(alpha ? { alpha: Number(alpha) } : {}), ...(loadPenalty ? { loadPenalty: Number(loadPenalty) } : {}), ...(initialPenalty ? { initialPenalty: Number(initialPenalty) } : {}) } } : {};
 const settings = { requireHulls: true, ...(iterations ? { iterations: Number(iterations) } : {}), ...tuning };
-const path = args[0];
-if (!path) throw new Error('usage: collapse-bench.ts <collapse-building.json> [--iterations N] [--alpha A] [--load-penalty S] [--steps N] [--json out.json]');
+const path = args[0] ?? process.env.COLLAPSE_BUILDING;
+if (!path) throw new Error('usage: collapse-bench.ts <collapse-building.json, or COLLAPSE_BUILDING set> [--iterations N] [--alpha A] [--load-penalty S] [--initial-penalty P] [--steps N] [--json out.json] [--assert-standing]');
 
 type Vec3 = [number, number, number];
 interface Sidecar { steps: number; dt: number; breakForce: number[]; impulses: { step: number; body: number; impulse: Vec3; point: Vec3 }[] }
 const file = JSON.parse(readFileSync(path, 'utf8')) as SceneSpec3D & { destruction: Sidecar };
 const { destruction, ...rest } = file;
 const spec = validateSceneSpec(rest) as SceneSpec3D;
-// Nothing but the hulls would be refused by the World loader
-const unsupported = worldUnsupported({ ...spec, bodies: spec.bodies.map((b) => (b.shape === 'hull' ? { ...b, shape: 'box' as const, hull: undefined } : b)) });
-if (unsupported) throw new Error(`the World loader would refuse ${unsupported.at}: ${unsupported.why}`);
+const unsupported = worldUnsupported(spec);
+if (unsupported) throw new Error(`the World loader refuses ${unsupported.at}: ${unsupported.why}`);
 
 const info = gpu.adapterInfo;
 const adapter = [info?.vendor, info?.architecture, info?.description].filter(Boolean).join(' · ') || 'unknown';
@@ -61,30 +68,14 @@ const hullCount = spec.bodies.filter((b) => b.shape === 'hull').length;
 console.log(`${spec.name}: ${spec.bodies.length} bodies (${spec.bodies.filter((b) => b.mass === 0).length} fixed, ${hullCount} hulls in ${spec.hulls.length} shapes), ${spec.constraints.length} joints, ${destruction.impulses.length} impulses, ${destruction.steps} steps of ${destruction.dt.toFixed(5)} s`);
 
 const world = await World.create({ device: gpu, ...sceneWorldOptions(spec), ...settings });
-const steps = stepsArg ? Number(stepsArg) : destruction.steps;
+const firstImpulse = Math.min(destruction.steps, ...destruction.impulses.map((p) => p.step));
+const steps = assertStanding ? firstImpulse : stepsArg ? Number(stepsArg) : destruction.steps;
 world.dt = destruction.dt;
 console.log(`World: iterations ${world.solver.params.iterations}, dt ${world.dt.toFixed(5)}, hull collisions ${world.capabilities.hullCollisions}, joint tuning ${JSON.stringify(tuning.joints ?? 'none')}`);
 
-// Each spec hull once, in its own principal frame (the file's poses are the principal frames)
-const shapes = spec.hulls.map((h): HullShape => ({
-  vertices: Float32Array.from(h.vertices),
-  faces: h.faces.map((f) => ({ normal: [...f.normal], d: f.d, verts: [...f.verts] })),
-  edges: h.edges.map((e) => [...e]),
-  volume: h.volume, moments: [...h.moments], size: [...h.size], radius: h.radius, center: [0, 0, 0], rotation: [0, 0, 0, 1],
-}));
-const bodies = spec.bodies.map((b, i): Body => {
-  const options = {
-    position: b.position, rotation: b.rotation, velocity: b.velocity, angularVelocity: b.angularVelocity, friction: b.friction,
-    ...(b.mass > 0 ? { massProperties: { mass: b.mass, moments: b.inertia } } : { fixed: true }),
-  };
-  const body = b.shape === 'hull' ? world.addHull({ ...options, shape: shapes[b.hull!] }) : world.addBox({ ...options, size: b.size });
-  if (!body) throw new Error(`bodies[${i}]: no free slot`);
-  return body;
-});
-const joints = spec.constraints.map((c, i): Joint => {
-  if (c.type !== 'joint' || c.stiffnessAng !== 0 || c.a === null) throw new Error(`constraints[${i}]: only ball joints between bodies are mapped here`);
-  return world.addJoint(bodies[c.a], bodies[c.b], { type: 'ball', anchorA: c.anchorA, anchorB: c.anchorB, ...(c.fracture !== null ? { breakForce: c.fracture } : {}), ...(c.fractureLinear ? { breakOnPull: true } : {}) });
-});
+const scene = loadSceneIntoWorld(world, spec);
+const bodies: readonly Body[] = scene.bodies;
+const joints: readonly Joint[] = scene.joints;
 world.flushCommands();
 await gpu.queue.onSubmittedWorkDone();
 
@@ -134,6 +125,14 @@ for (let s = 0; s < steps; s++) {
   per.push(performance.now() - t0);
   if ((s + 1) % perSecond === 0) await report((s + 1) / perSecond);
 }
+if (assertStanding) {
+  if (steps % perSecond !== 0) await report(steps / perSecond);
+  const last = rows[rows.length - 1];
+  const standing = last.broken === 0 && last.fallen === 0 && last.finite;
+  console.log(`assert standing, up to step ${steps} (before the first impulse): ${standing ? 'PASS' : 'FAIL'} (${last.broken} joints broken, ${last.fallen} bodies fallen 0.5 m or more${last.finite ? '' : ', non-finite'})`);
+  world.destroy();
+  process.exit(standing ? 0 : 1);
+}
 const sorted = [...per].sort((a, b) => a - b);
 const median = sorted[Math.floor(sorted.length / 2)];
 const worst = sorted[sorted.length - 1];
@@ -146,11 +145,7 @@ world.destroy();
 if (steps < destruction.steps) process.exit(0);
 const again = await World.create({ device: gpu, ...sceneWorldOptions(spec), ...settings });
 again.dt = destruction.dt;
-const bodies2 = spec.bodies.map((b) => {
-  const options = { position: b.position, rotation: b.rotation, velocity: b.velocity, angularVelocity: b.angularVelocity, friction: b.friction, ...(b.mass > 0 ? { massProperties: { mass: b.mass, moments: b.inertia } } : { fixed: true }) };
-  return (b.shape === 'hull' ? again.addHull({ ...options, shape: shapes[b.hull!] }) : again.addBox({ ...options, size: b.size }))!;
-});
-for (const c of spec.constraints) if (c.type === 'joint' && c.a !== null) again.addJoint(bodies2[c.a], bodies2[c.b], { type: 'ball', anchorA: c.anchorA, anchorB: c.anchorB, ...(c.fracture !== null ? { breakForce: c.fracture } : {}), ...(c.fractureLinear ? { breakOnPull: true } : {}) });
+const bodies2 = loadSceneIntoWorld(again, spec).bodies;
 again.flushCommands();
 await gpu.queue.onSubmittedWorkDone();
 const t1 = performance.now();

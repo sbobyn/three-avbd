@@ -111,7 +111,9 @@ flowchart TD
   one size formula, usage, ping-pong, growth, stage access, stability), and both the solver's
   allocations and [`storage-budget.ts`](../src/avbd3d/gpu/storage-budget.ts) size from it.
   `WorldOptions.storage` (typed there) reaches the solver as its `fixed` plan or, with adaptive `perBody`
-  (opt-in, STE-3699, 2026-12-04), as its starting `capacity` (per body slot × slots), which `World` computes.
+  (opt-in, STE-3699, 2026-12-04), as its starting `capacity` (per body slot × slots), which `World` computes;
+  `perBody.staged` (2026-12-04, STE-3702) becomes `capacity.staging`, the floor `fitStaging` keeps the geometry
+  staging buffer at once a static mesh, heightfield or compound stages.
   `GpuSolver3D.buffers()` (PR 2) hands out the live stable buffers with a `generation`; the
   table, records, flag and key bits and the live-view type are exported from `advanced`. Since
   PR 3 (2026-12-03) the solver holds a [`SolverStorage3D`](../src/avbd3d/gpu/solver-storage.ts)
@@ -1422,7 +1424,11 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
   `storage: { growth: 'adaptive', perBody: { pairs?, manifolds?, contacts? } }` starts each count at that many a body
   slot (`maxBodies`, plus `maxParticles`) where that is more than the above (World passes it as the solver's
   `capacity`; manifolds are capped at the pairs). It is a starting size only: `adapt` still grows storage past it, and
-  absent, the World allocates and runs exactly as before. The scale showcase page uses `{ manifolds: 4, contacts: 6 }`
+  absent, the World allocates and runs exactly as before. `perBody.staged` (2026-12-04, STE-3702) does the same for the
+  geometry staging buffer (manifolds staged a step by static meshes, heightfields and compounds; default 1,024, or 1.5 a
+  body in use). A run in which no step overflows holds none, and is then the same every time on a device: a held
+  step keeps the contact records that fitted, which depend on thread timing (FINDINGS 2026-12-04 "Two chaotic tests
+  made deterministic"). The scale showcase page uses `{ manifolds: 4, contacts: 6 }`
   (its `STORAGE`): no step held at 10,000 or 100,000 in any of the three loops, and no reallocation. Cost against
   the default's start: nothing at 1,000 bodies (the minimums cover it), +4.9 MiB at 10,000, +48 MiB at 100,000; against
   the default after it has grown in the pour, 1.2 MiB and 13 MiB less (10.9 against 12.1 MiB, 107.8 against 121.2).
@@ -1574,10 +1580,11 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
   repaired or held, so size for the worst case. The
   default adaptive storage grows contacts, pairs and joints on its own and suits most scenes. See
   [Body pools](BODY_LIFECYCLE.md#body-pools).
-- **Starting contact storage** (`storage: { growth: 'adaptive', perBody: { manifolds, contacts, pairs } }`, opt-in,
-  STE-3699): adaptive storage sized from the start for a pile, per body slot, then grown as usual. For scenes that
-  pour or pile many bodies at once between yields (see Contact storage above); `{ manifolds: 4, contacts: 6 }` held
-  no step of the scale showcase's pour.
+- **Starting contact storage** (`storage: { growth: 'adaptive', perBody: { manifolds, contacts, pairs, staged } }`,
+  opt-in, STE-3699; `staged` 2026-12-04, STE-3702): adaptive storage sized from the start for a pile, per body slot,
+  then grown as usual. For scenes that pour or pile many bodies at once between yields (see Contact storage above);
+  `{ manifolds: 4, contacts: 6 }` held no step of the scale showcase's pour. Sized so that no step is held, a run is
+  repeatable (the ccd pour and compound pile tests rely on it).
 
 How these compare with Rapier's defaults: [three-avbd vs Rapier](COMPARISON.md).
 
@@ -1662,7 +1669,7 @@ const world = await World.create({ device, maxBodies, joints: { alpha: 0.9, load
 // or on the solver: new GpuSolver3D(device, ref, { joints: { alpha: 0.9 } })
 ```
 
-Absent, `{}` or `{ loadPenalty: 0 }`, a World or solver compiles exactly the module it did
+Absent, `{}`, `{ loadPenalty: 0 }` or `{ limitFloor: 0 }`, a World or solver compiles exactly the module it did
 (byte for byte, `tests/joint-tuning.test.ts`; fake-device logs in `tests/world-hinge.test.ts`).
 Given, the solve module (and the hinge variant, and the native-sensor modules) is compiled through
 [`wgsl-joint-tuning.ts`](../src/avbd3d/gpu/wgsl-joint-tuning.ts), which rewrites named lines and
@@ -1680,12 +1687,36 @@ custom solve module (`shaders.solve`: refused). `World.create` validates it befo
   ragdolls. 2 keeps a 10:1 cantilevered hinge within 0.70 mm and 0.19° at World defaults
   (4.57 mm and 3.59° without), 100:1 within 2.50 mm and 0.28°. It stiffens limits and ball
   joints on impact too: in the 200-ragdoll scene, 1 leaves 300 or more hinges past a limit by 10°.
+- **`limitFloor`** s ≥ 0 (2026-12-04, STE-3702; source `main` at `43bcb63` plus the
+  `ste-3702-pinched-limb-hinge` branch): a hinge limit row's penalty is floored at s·m/dt², m the
+  lighter end's mass (a fixed end does not count), at the warm start, cold and carried (the dual
+  update ramps it from there as before), as a contact row is floored at m/dt² (`FLAG_MASS_PENALTY`). The default floor is the lighter end's moment about
+  the axis over (dt L)², L the limit's torque arm, which a torso hanging from a forearm on a stair
+  pulls through: 66.3° past the elbow's limit in the 200 ragdolls on stairs, run 2. 0.25 holds
+  every hinge there within 6.8° over 30 s (runs 0–11); 0.5 and 1 overrun worse than the default
+  (FINDINGS 2026-12-04 "A hinge limit gives under its ragdoll's weight";
+  `tests-gpu/hinge-limit-floor.gpu.test.ts`). Hinge modules only; it changes no other row.
 
 - **Swing-twist limits** (added after the tuning, same ticket): the swing-twist variant is
   compiled through the same rewrite. `alpha` reaches its warm start, primal and dual alike (both
   limit rows and the ball rows); `loadPenalty` floors its ball rows as a ball joint's, and its limit
   rows keep their own floors, as a hinge's limit does (`tests/world-swing-twist.test.ts`; the cone
   stop under `{ alpha: 0.9, loadPenalty: 0.5 }` in `tests-gpu/world-swing-twist.gpu.test.ts`).
+
+- **`initialPenalty`** (N/m, 0 to 1e10; added 2026-12-04, STE-3664): fixed and ball joints are
+  placed with their pull rows at this penalty instead of 0, which the first warm start lifts to the
+  demo's 1 N/m. Hinges, springs and swing-twist limits are not touched. A load hanging on a joint made at
+  rest is then caught at once instead of falling for a few steps while the β|C| ramp catches up;
+  afterwards the rows decay by γ and ramp as before. It is written by the host
+  (`JointSpec.initialPenalty` in `GpuSolver3D.appendJoints`), so unlike `alpha` and `loadPenalty` it
+  compiles nothing: `{ initialPenalty }` alone leaves every module the default's (`tests/joint-initial-penalty.test.ts`).
+  The CPU reference takes it too: `new Joint(solver, a, b, rA, rB, stiffnessLin, stiffnessAng, fracture,
+  initialPenalty)`, compared over one seeded step in `tests-gpu/joint-initial-penalty.gpu.test.ts`.
+  `Joint.initialPenalty` reads what a joint was placed with, and a joint's fingerprint takes it only
+  when set. A body made cold again (`setEnabled`, a reset) restarts its joints at 1 N/m, as before.
+  On the three-destruction collapse building, 3e4 holds it at 10 to 20 iterations; at 6 iterations it
+  takes 1e5, which breaks more joints after the impulses. Break forces tuned against the default start
+  may need re-scaling ([FINDINGS](FINDINGS.md), 2026-12-04, STE-3664 "initial penalty").
 
 Measured only on the M4 Max (Dawn, Node), `tests-gpu/joint-tuning.gpu.test.ts` and
 [FINDINGS](FINDINGS.md#2026-12-03--joint-error-the-α-bias-the-carried-load-and-limits-ste-3697).
@@ -2567,6 +2598,31 @@ Do not pair a raw-buffer consumer with a different library artifact without comp
   solver anyway lets go of the joints it did not place rather than leaving them to throw again at
   every later flush) and says once per world, with `console.warn`, when `yieldForce` is not below
   `breakForce`: the joint breaks before it can yield, so it never bends.
+- Thresholds as torques (opt-in, STE-3338, 2026-12-04; source `main` at `878ff6b` plus the
+  `ste-3338-torque-thresholds` branch): `breakTorque` and `yieldTorque` (N·m, at least 0) on
+  `addJoint`. `breakForce` and `yieldForce` are |λ_ang|, the torque over the joint's torque arm
+  L = |size_a + size_b|², so one number is a 25 times bigger torque on bodies 5 times bigger;
+  these are divided by L as the solver writes it (f32, `J_LAM_ANG + 3`) when the joint is placed, so
+  the joint breaks or yields when its angle lock carries that torque, whatever the bodies' size.
+  - `breakTorque`: fixed joints, hinges (off-axis and limit rows) and ball joints with `swingTwist`
+    (limit rows). Not with `breakForce` (the same word), nor `breakOnPull` (the record holds one
+    threshold; a pull needs newtons, a second word, so a shader change), nor a plain ball joint
+    (no angle lock, no torque).
+  - `yieldTorque`: fixed joints, not with `yieldForce` nor with a `breakForce` (mixed units: give
+    `breakTorque`); `breakBend` takes it as it takes `yieldForce`; the yield-above-break warning
+    compares like with like.
+  - `joint.breakTorque`, `joint.yieldTorque` (Infinity: not set). `joint.force.angular` stays |λ_ang|;
+    times the arm it is the torque. In the solver: `JointSpec.breakTorque` / `yieldTorque`,
+    `HingeSpec.breakTorque`, `SwingTwistSpec.breakTorque`, checked by `checkTorqueThresholds`.
+  - No shader change, no new word: the same threshold words, written differently. A World without
+    them writes what it did (the fake-device fingerprints pass unedited).
+  - Chosen over a readable `Joint.torqueArm`: the arm is a solver scaling (a squared size sum, m²),
+    not a lever arm; a threshold in N·m is what a caller has, and the conversion stays where the
+    arm is written.
+  - Measured (Dawn, M4 Max; `tests-gpu/break-torque.gpu.test.ts`): 0.2 m and 1 m cubes (arms 25 times
+    apart, both 1 kg) with breakTorque 2 N·m break at an applied torque of 2.02 and 2.00 N·m (bound
+    3 %); with the same breakForce, at 2.02 and 49.8 N·m (24.6 times); yieldTorque 2 N·m first
+    bends them at 2.02 and 2.04 N·m.
 
 #### Hinges, limits and velocity and position motors (STE-3336/3337/3338, current source, 2026-12-03; position motors 2026-12-04)
 
@@ -3622,7 +3678,43 @@ flowchart LR
   floor, a mesh and a heightfield, under a sphere, a box and a second hull: the same contacts every step and the same
   path, with the contacts module's own warm-start policies off; a constructed hashed-key repeat; rays; every variant
   compiling, with `particleMarginFraction` set too; a pile of 600), `tests/compound-variant.test.ts` (fake device:
-  variants, 8 buffers, records), `tests/compound-keys.test.ts`, `tests/compound-mass.test.ts`.
+  variants, 8 buffers, records), `tests/compound-keys.test.ts`, `tests/compound-mass.test.ts`. Since 2026-12-04 the
+  twin and cone tests also run with the defaults ([Compound warm start](#compound-warm-start-wc-10-2026-12-04-ste-3343)).
+
+### Compound warm start (WC-10, 2026-12-04, STE-3343)
+
+Source: `main` at `e377947` plus the `ste-wc10-compound-warmstart` branch (`main` at `43bcb63` merged in):
+[`wgsl-geometry.ts`](../src/avbd3d/gpu/wgsl-geometry.ts) `makeEmitStagedWGSL(true)` only. Measured on the M4 Max only
+([FINDINGS](FINDINGS.md) 2026-12-04 "Compound warm start").
+
+A compound's pairs go through the geometry path (geometryContacts stages, emitStaged emits), whose warm start used to
+differ from the contacts module's. emitStaged's compound variant now warm-starts a compound child pair against a body
+(`STAGED_COMPOUND` without `STAGED_COMPOUND_MESH`) as the contacts module's narrowphase does:
+
+```mermaid
+flowchart LR
+  Staged[staged child pair a-b, children k] --> Q{FLAG_REUSE_CONTACTS, not speculative, last step's manifold of a-b, k}
+  Q -->|generated no earlier than both bodies last moved: refsWGSL, inertialPos.w| Copy[copy it: points, keys, normal, step; C x- now; warm start decayed: as copyContacts]
+  Q -->|otherwise| Fresh[the staged points: same key, then nearest within NEAREST_FRACTION x the smaller of both bodies' smallest sides]
+```
+
+- **Reuse** (`GpuParams3D.reuseContacts`, default on): as `reuseContacts`/`copyContacts` in the contacts module, per
+  child pair: a staged child pair whose last manifold was generated no earlier than both bodies' last move (beyond
+  `REUSE_LIN_TOL`/`REUSE_ANG_TOL`) keeps that manifold. The narrowphase still runs (geometryContacts has no
+  previous-manifold binding); a child pair it stops staging is dropped, where the native pair would be copied.
+- **Nearest matching** (`matchNearest`): scaled by the smaller of both bodies' smallest sides, as the contacts
+  module's, not the non-geometry body's alone; and a lone contact no longer follows a lone contact (a rule of the mesh
+  path the native narrowphase lacks). A compound against a mesh or heightfield is unchanged: there the native body's
+  pair takes the same geometry path.
+- **Text.** Only emitStaged's compound variant changed; the non-compound emitStaged and every geometryContacts variant
+  are byte-identical, and the particle-margin rewrite still finds its one margin expression.
+- **Parity.** On meshes and heightfields a one-part compound's path is its native body's to the bit, with the
+  defaults. Against bodies (a floor, a dynamic slab) it is within 1 mm, or within the native body's own spread under a
+  1 µm nudge where that is larger. Exact parity there is blocked by f32 round-off: the reused contact's C(x-) is the
+  same expression in another shader module, and the reuse tolerance can tip on it.
+- **Checked:** `tests-gpu/compound-warm-start.gpu.test.ts` (box, sphere, capsule and hull parts, at rest and landing
+  at 3 m/s, on a floor, a slab, a mesh and a heightfield, against the native body and the native body nudged 1 µm),
+  `tests-gpu/compound-hulls.gpu.test.ts` with the defaults.
 
 ### Speculative particle contacts (D2-5, 2026-12-03, STE-3655)
 
@@ -3970,9 +4062,16 @@ scene.world.destroy();
   Both return a `SceneWorld`: `world`, `bodies`, `particleSets`, `particle(i)`, `targets`, `groups`,
   `steps`, `step()`, `snapshot()`. Creation order: bodies, particle sets, targets, drives, constraints,
   elements. `worldUnsupported(spec)` names the first entry the loader cannot build.
-- Refused, naming the entry: SDF, materials, spawns, hull and sail bodies, `ignoreCollision`,
-  constraints attached to the world, hard springs, soft joints, a distance element on a target,
-  distance elements between rigid bodies, attachments between particles.
+- Hull bodies (since 2026-12-04, STE-3664; source `main` at `878ff6b` plus the `ste-3664-loader-hulls`
+  branch): `addHull` at the spec's pose, which is the hull's principal frame (the spec's vertices are in
+  it, as the reference's), so each spec hull is one shape with no centre or rotation offset, shared by
+  its bodies. Native where the device allows, else boxes, as `addHull` everywhere (`requireHulls` refuses
+  the fallback). Matches a scene built with `addHull({ points, position, rotation })` bit for bit over 120
+  steps on Dawn (`tests-gpu/scene-world-hulls.gpu.test.ts`); `scripts/collapse-bench.ts` loads through it.
+- Refused, naming the entry: SDF, materials, spawns, sail bodies, hulls and capsules in one spec
+  (capsule-hull pairs are not collided where hulls are native), `ignoreCollision`, constraints attached
+  to the world, hard springs, soft joints, a distance element on a target, distance elements between
+  rigid bodies, attachments between particles.
 - **Matches the call-by-call World bit for bit** on Dawn (M4 Max): capsules, hinges, particle sets
   with distance constraints, targets, groups, tracks, teleports, pins, skinned pins, drives,
   `particleContactDistance` and the example document (`tests-gpu/scene-spec-v3.gpu.test.ts`). A
