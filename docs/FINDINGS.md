@@ -2,6 +2,76 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — Where a mostly-asleep step's time goes: dispatch count, not slots; direct primal halves the 10k step (STE-3332 S6)
+
+`scripts/sleep-profile.ts`. The scene: `count` unit boxes in columns of 5, each column its own island,
+asleep within about 60 steps, and `k` lone boxes kept awake (`setAllowSleep` false). Solver level
+(`GpuSolver3D`). For each case:
+- wall time: interleaved batches of 30 steps, median and min–max, 5 rounds;
+- host time: how long `step()` takes to encode and submit;
+- GPU time: the solver's own timestamps around its four phases, mean of 10 steps;
+- dispatches.
+
+Also `scripts/dispatch-floor.ts` (what one dispatch costs) and `scripts/dispatch-timer.ts` (kernel-level
+attribution: each dispatch in a timed pass of its own, an upper bound). M4 Max (Dawn/Metal, Node) only,
+with no other GPU work running (checked before and after each run).
+
+- **The floor is the number of dispatches, not the slots.** With the default encoding, 1 awake of
+  10,000 runs 0.634 ms a step (0.77× of the 0.828 ms fully awake step; the bound asked for was 0.1×).
+  The host spends 0.615 ms of that in `step()`, and the GPU 0.413. At 1, 10, 100 and 1,000 awake the
+  wall time barely moves (0.632–0.641 ms), and the dispatch count stays at 103 throughout.
+  At 100,000 bodies, 1 awake is 0.729 ms (0.142× of 5.152), with host 0.688 and GPU 0.701.
+- **What a dispatch costs:** host time to encode, GPU time to run, 100 in one pass of a kernel that does
+  nothing.
+  - Direct (1 workgroup): 1.1 µs host, 1.3 µs GPU.
+  - Indirect (0 workgroups): 7.3 µs host, 3.3 µs GPU. This is Dawn's validation of indirect
+    arguments, the "about 8 µs" of STE-3690.
+  - A "1 awake" step encodes 59 indirect dispatches. 40 of them are primal (10 iterations × colour
+    cap 4; 30 empty, which are the cap's 3 spare colours) and 10 are dual. In the host profile
+    (`--cpu-prof`), the solve's encode is 60% of `step()`.
+- **The remedy already exists and is bit-identical:** `dispatch: { directPrimal: true }` (STE-3690 D1)
+  encodes the primal directly. `primalDirect` loops over its colour's chunks by the number of
+  workgroups launched, so a stale count from the last readback costs time, never work. A GPU-side
+  wake between readbacks changes nothing:
+  - New test (`tests-gpu/world-sleeping.gpu.test.ts`, mostly asleep): 120 boxes asleep in 40 columns
+    and a lone box awake, with a box dropped on one column at step 150. Same poses to the bit and same
+    sleep counts at every read (120 → 117 → 121 asleep) as the default encoding.
+  - The existing composition test (`tests-gpu/sleeping.gpu.test.ts`) covers the solver.
+  - The showcase on its page settings sleeps at the same steps: 1,000 bodies at 1,090, 10,000 at 3,210.
+
+  Measured with `SLEEP_OPTIONS='{"directPrimal":true}'` on the solvers made with sleep (ms/step,
+  of fully awake, host ms, GPU ms):
+
+  | Case | 10,000, default | 10,000, direct primal | 100,000, default | 100,000, direct primal |
+  |---|---|---|---|---|
+  | fully awake, no sleep (default encoding in both runs) | 0.828 (host 0.762, GPU 0.780) | 0.820 (0.750, 0.767) | 5.152 (0.895, 4.928) | 4.848 (0.820, 4.797) |
+  | sleep, nothing allowed | 0.881, 1.063× (0.829, 0.826) | 0.812, 0.990× (0.377, 0.826) | 5.325, 1.034× (0.995, 5.158) | 5.130, 1.058× (0.416, 5.125) |
+  | 1 awake | 0.634, 0.766× (0.615, 0.413) | **0.450, 0.549×** (0.343, 0.433) | 0.729, 0.142× (0.688, 0.701) | 0.694, 0.143× (0.377, 0.668) |
+  | 10 awake | 0.632, 0.763× (0.612, 0.446) | 0.480, 0.586× (0.344, 0.465) | 0.743, 0.144× (0.687, 0.688) | 0.717, 0.148× (0.367, 0.701) |
+  | 100 awake | 0.641, 0.774× (0.620, 0.492) | 0.505, 0.616× (0.342, 0.518) | 0.795, 0.154× (0.697, 0.747) | 0.755, 0.156× (0.362, 0.780) |
+  | 1,000 awake | 0.640, 0.773× (0.618, 0.524) | 0.535, 0.653× (0.340, 0.518) | 0.827, 0.161× (0.696, 0.800) | 0.777, 0.160× (0.363, 0.760) |
+  | all asleep, encoded | 0.552, 0.667× (0.540, 0.249) | 0.333, 0.406× (0.319, 0.256) | 0.600, 0.116× (0.580, 0.524) | 0.519, 0.107× (0.345, 0.511) |
+
+  - **Dispatches:** 103 at 10,000 and 105 at 100,000 when mostly asleep, either way. Indirect ones drop
+    from 59 (34 empty) to 19 (4 empty).
+  - **Nothing asleep:** with sleep and nothing allowed to sleep, direct primal is 8% faster at 10,000
+    and 4% at 100,000 (no regression). The direct case's "of off" figures use its own fully awake run.
+  - **The host halves**, so the 10,000-body step becomes GPU-bound.
+- **The remaining floor is the solve's dependency chain.** 10 iterations × the colour cap of primal
+  dispatches, plus 10 dual, each waits for the one before it. At 1 awake of 10,000 the solve phase
+  takes 0.29 ms on the GPU, against 0.13 with everything asleep, where only the 3 spare colours run.
+  0.1× of the fully awake 10,000 step (0.08 ms) is below the cost of encoding those 50 dispatches,
+  so it cannot be reached by sizing work.
+- **What compaction (§4.9) would buy:** the per-slot passes, 25–30 dispatches over every block slot.
+  They show only at large counts: the all-asleep step's GPU time is 0.25 ms at 10,000 against 0.51 at
+  100,000, so about 0.26 ms at 100,000 (40% of the 1-awake step there), and ten times that at a
+  million. At 10,000 it would save under 0.03 ms.
+- **Not changed:** the default encoding. Making `directPrimal` the default for Worlds made with sleep
+  would change the sleep World's trace, which `tests/sleeping-gpu-host.test.ts` pins equal to the
+  no-sleep trace. That is a lead decision.
+
+Not measured: the M1 and GTX 1080, and browsers. Chrome's per-call encode cost differs from Dawn's in
+Node, and the GPU floor would then dominate. No browser automation was used.
 ## 2026-12-04 — Rayleigh damping matches backward Euler's ratio; slow sheets are iteration-limited; a garment at 60 Hz needs 20–40 iterations, not damping (STE-3653, D3-6)
 
 Opt-in stiffness-proportional damping β on distance and bending elements (API: [Rayleigh damping](API.md#rayleigh-damping-d3-6-2026-12-04-ste-3653);

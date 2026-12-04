@@ -398,6 +398,41 @@ gpuTest('World sleep on a heightfield: capsules resting on it (lying across cell
   world.destroy();
 });
 
+// --- Mostly asleep, direct primal (S6) -----------------------------------------------------------
+
+gpuTest('World sleep, mostly asleep: dispatch.directPrimal gives the same poses and sleep counts to the bit, through a wake by contact between readbacks', async (device) => {
+  // 40 columns of 3 asleep, a lone box kept awake; at step 150 a box dropped on one column wakes it on
+  // the GPU, so its colours grow past the direct primal's counts from the last readback (every 10 steps)
+  const run = async (direct: boolean) => {
+    const world = await World.create({ device, maxBodies: 160, sleep: true, ...(direct ? { dispatch: { directPrimal: true } } : {}) });
+    world.addBox({ size: [60, 1, 60], position: [0, -0.5, 0], fixed: true });
+    const all: Body[] = [];
+    for (let c = 0; c < 40; c++) for (let k = 0; k < 3; k++) all.push(world.addBox({ size: [1, 1, 1], position: [(c % 8) * 2.5 - 10, 0.5 + k, Math.floor(c / 8) * 2.5 - 5] })!);
+    const lone = world.addBox({ size: [1, 1, 1], position: [20, 0.5, 20] })!;
+    lone.allowSleep = false;
+    all.push(lone);
+    const trace: string[] = [];
+    for (let i = 1; i <= 400; i++) {
+      if (i === 150) all.push(world.addBox({ size: [1, 1, 1], position: [-10, 5, -5], velocity: [0, -3, 0] })!);
+      world.step();
+      if (i % 10 === 0) {
+        const r = await world.readSleep();
+        trace.push(`${i}:${r.sleeping}/${r.awake}`);
+      }
+    }
+    await world.read();
+    const out = { trace, bits: all.flatMap((b) => bits([...b.position, ...b.rotation])) };
+    world.destroy();
+    return out;
+  };
+  const plain = await run(false);
+  const direct = await run(true);
+  console.log(`mostly asleep: ${plain.trace.filter((_, i) => i % 5 === 4).join(' ')}`);
+  assert.ok(plain.trace.some((t) => t.endsWith('/1')) && plain.trace.some((t) => !t.endsWith('/1')), 'asleep but the lone box, and woken by the drop');
+  assert.deepEqual(direct.trace, plain.trace, 'the same sleep counts at every read');
+  assert.deepEqual(direct.bits, plain.bits, 'the same poses to the bit');
+});
+
 // --- Particles and cloth -----------------------------------------------------------------------
 
 gpuTest('World sleep with particles and cloth: they never sleep, and keep what they rest on awake; other islands sleep', async (device) => {
