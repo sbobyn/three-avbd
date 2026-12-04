@@ -1451,7 +1451,9 @@ met at 32 and 64 sheets in 10 s"). Likely the same cause as D3-7's fold onto its
 (0.9 mm at 32, 120 Hz): recorded, not bounded, and they part again by 8 s.
 
 Frame time (a 1/60 s frame, with a readback every 0.5 s; not a gate): 5.5, 6.8, 11.1, 31.8 and 61.0 ms at 4 to 64
-sheets, 120 Hz. The 60 Hz rows ran beside another agent's GPU test suite and are not comparable.
+sheets, 120 Hz. The 60 Hz rows ran beside another agent's GPU test suite and are not comparable. (Later the same
+day: those times include the script's CPU closest-pair search; the page's 64 sheets take 8.4–8.6 ms of GPU a step,
+76–79% of it the solve, and 15.6–28.3 ms a frame unread: FINDINGS "Ragdolls on a cloth".)
 
 Not done: the M1 / GTX 1080 frame time (§6.5 item 4); vertex–triangle contacts (C2, D8).
 
@@ -1475,8 +1477,9 @@ settings all hold at every count. Standing ragdolls (feet first) at dt 1/60 and 
 1 to 22 bodies through (10 and 100 ragdolls); every other setting tried missed at 200 or 450 (FINDINGS "Ragdolls on a
 cloth"). Recorded, not moved; the page's settings are the ones that hold.
 
-Frame time (a 1/60 s frame with a readback every 0.5 s; not a gate): 16.2, 16.2, 15.7, 19.7 and 18.1 ms at 10 to 450
-ragdolls.
+Frame time (a 1/60 s frame with a readback every 0.5 s; not a gate; on `98fca7d`, the GPU otherwise idle): 16.2,
+16.2, 15.7, 19.7 and 18.1 ms at 10 to 450 ragdolls. Re-run on `main` at `43bcb63` (#236's defaults): every bound and
+reading the same to the last printed digit.
 
 Rigid CCD (`ccd`): no effect here (nothing reaches the floor, and a limb crossing the cloth is a dynamic pair, which
 it does not cover). Not done: a speculative contact between a dynamic body and particles (the analogue of

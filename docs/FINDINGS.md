@@ -2,10 +2,12 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
-## 2026-12-04 — Ragdolls on a cloth: no body passes through at 10 to 450 ragdolls once they start lying down and the World takes 30 iterations at 120 Hz; rigid CCD does not help a cloth, and helps the tablecloth's floor only below its recommended speed (STE-3653, §7 row 5)
+## 2026-12-04 — Ragdolls on a cloth: no body passes through at 10 to 450 ragdolls once they start lying down and the World takes 30 iterations at 120 Hz; rigid CCD helps neither the cloth nor, under #236's defaults, the tablecloth's floor (STE-3653, §7 row 5)
 
-Source: branch `ste-3653-ragdoll-cloth` from `main` at `98fca7d`. Measured with `scripts/ragdoll-cloth.ts` and
-`scripts/tablecloth.ts flung` (`docs/measurements/ragdoll-cloth-2026-12-04.json`) on Dawn (`apple · metal-3`), M4 Max;
+Source: branch `ste-3653-ragdoll-cloth` from `main` at `98fca7d`, then `main` at `43bcb63` (#236: the update guard and
+hull vertex contacts on by default) merged in and the page's runs, the cloth pile and the flung props re-measured.
+Measured with `scripts/ragdoll-cloth.ts`, `scripts/tablecloth.ts flung` and `scripts/cloth-pile.ts --profile`
+(`docs/measurements/ragdoll-cloth-2026-12-04.json`) on Dawn (`apple · metal-3`), M4 Max;
 nothing here is for the M1 or the GTX 1080. Scene: `examples/ragdoll-cloth-scene.ts`, the capsule ragdolls (11 bodies,
 10 limited joints each) dropped in layers onto a 10 m, 100 × 100 cloth pinned on its four edges (radius 'auto'
 5.05 cm, 0.5 kg/m², 3% strain limit) inside a rim of fixed walls, `particleMarginFraction` 0.1; 10 to 450 ragdolls
@@ -28,7 +30,8 @@ body centre over the cloth's plan below its surface less a particle radius at an
 | lying | 1/240, 10 | — / — / — / 2 |
 | **lying (the page)** | **1/120, 30** | **0 / 0 / 0 / 0** (and 50: 0) |
 
-- Every run finite, within 50 m, no overflow. The page's settings meet every bound at every count; 30 iterations at
+- Every run finite, within 50 m, no overflow. The page's settings meet every bound at every count, before and after
+  #236 (its rows reproduce to the last printed digit on the merged tree); 30 iterations at
   120 Hz is 6× the 60 Hz, 10-iteration cost a second of simulation. The misses above are recorded, not moved.
 - How a body passes: a shin landing at 4.5–5 m/s (the sheet sagging away under the load) sinks between the
   particles. A standing ragdoll puts its weight on two 4.5 cm shin caps over a 10.1 cm particle cell, and the
@@ -46,19 +49,36 @@ body centre over the cloth's plan below its surface less a particle radius at an
   cloth; not used on the page.
 - The cloth sags 1.1–1.3 m under any count: a 3% strain limit over a 5 m half-span allows √(5.15² − 5²) ≈ 1.2 m.
 
-Tablecloth, flung props and CCD (`scripts/tablecloth.ts flung`: the fast pull, 2 s, read every step):
+Tablecloth, flung props and CCD (`scripts/tablecloth.ts flung`: the fast pull, 2 s, read every step), ccd off / on at
+`minSpeed` 10 (the recommended 0.08 m a step at 1/120) / on at 2:
 
-| Tables | ccd | Most props sunk past margin + 2 mm at a read | Deepest centre below the floor's top | Ended through (> 10 cm) |
+| Tables | Main | Most props sunk past margin + 2 mm at a read | Deepest centre below the floor's top | Ended through (> 10 cm) |
 |---|---|---|---|---|
-| 1 | off / 10 / 2 m/s | 1 / 1 / 0 | 29.4 / 29.4 / 0.9 mm | 0 / 0 / 0 |
-| 4 | off / 10 / 2 m/s | 4 / 4 / 0 | 116.2 / 116.2 / 10.4 mm | 0 / 0 / 0 |
-| 16 | off / 10 / 2 m/s | 19 / 19 / 9 | 364.7 / 364.7 / 453.0 mm | 11 / 11 / 3 |
+| 1 | `98fca7d` | 1 / 1 / 0 | 29.4 / 29.4 / 0.9 mm | 0 / 0 / 0 |
+| 4 | `98fca7d` | 4 / 4 / 0 | 116.2 / 116.2 / 10.4 mm | 0 / 0 / 0 |
+| 16 | `98fca7d` | 19 / 19 / 9 | 364.7 / 364.7 / 453.0 mm | 11 / 11 / 3 |
+| 1 | `43bcb63` | 0 / 0 / 0 | 2.1 / 2.1 / 5.1 mm | 0 / 0 / 0 |
+| 4 | `43bcb63` | 0 / 0 / 2 | 5.3 / 5.3 / 16.3 mm | 0 / 0 / 0 |
+| 16 | `43bcb63` | 1 / 1 / 0 | 12.8 / 12.8 / 9.0 mm | 0 / 0 / 0 |
 
-- At the recommended `minSpeed` (0.08 m a step: 10 m/s at 1/120) nothing changes: props land slower than that
-  (the fastest prop, 11.8–15.0 m/s, is mid-flight). At 2 m/s the sinking stops at 1 and 4 tables; at 16, 3 props
-  still end through the floor (11 without); why was not measured (dynamic pairs, props on props or the cloth
-  pressing them, are not covered).
-  The tablecloth page keeps ccd off.
+- The flung props' sinking was the hull props' face contacts, not tunnelling: #236's hull vertex contacts remove it
+  (the props are plate, cup and bowl hulls and boxes), and nothing ends through the floor at any count.
+- `ccd` at the recommended `minSpeed` changes nothing on either tree: props land slower than 10 m/s (the fastest,
+  11.8–15.0 m/s, is mid-flight). At 2 m/s it helped before #236 and does not after (16.3 mm at 4 tables against
+  5.3 off). The tablecloth page keeps ccd off.
+
+Cloth pile cost (the 64-sheet page, 65,536 self-colliding particles; `scripts/cloth-pile.ts 64 --profile`: after the
+10 s, the GPU phases of 8 single steps by timestamp query, median, and 120 unread 1/60 s frames): GPU 8.39 / 8.59 ms
+a step (`98fca7d` / `43bcb63`), of which the solve 6.62 / 6.49 (76–79%), collision (broadphase, narrowphase and
+self-collision pairs) 1.25 / 1.25 (15%), adjacency and colouring 0.5; a frame of two steps unread 28.3 / 15.6 ms
+wall (each the one run with no other GPU job beside; a second merged run overlapped another session's GPU tests and
+read 95.7 ms a step, discarded). The 61 ms a frame recorded for 64 sheets in "The cloth pile" was the script's: a
+readback and a CPU closest-pair search over 65k particles every 0.5 s, which the page does not do. So the page's
+step is solve-bound; a performance pass would target the particle solve (18 colours × 10 iterations of particle
+primal with self-collision rows), not the broadphase or readback.
+
+On the merged tree the cloth pile's 4 and 8 sheets reproduce; 16, 32 and 64 move (closest pair 17.7 → 18.4, 17.8 →
+17.2, 17.6 → 17.8 mm; height 1.09 → 1.12, 1.03 → 1.01, 1.04 → 1.04) and every bound still holds.
 
 ## 2026-12-04 — Update guard and hull vertex contacts on by default (STE-3702)
 

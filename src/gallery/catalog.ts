@@ -351,7 +351,7 @@ export const ENTRIES: Entry[] = [
     description: 'Sheets of cloth dropped in a column onto a sphere and a box, 4 to 64 of them: 32 × 32 particle sheets with selfCollision, folding and stacking without passing through.',
     href: './cloth-pile.html', source: 'examples/cloth-pile.ts', thumb: 'cloth-pile.svg', thumbKind: 'illustration',
     thumbAlt: 'Coloured sheets of cloth folded in a heap over a blue sphere and a brown box',
-    limits: 'Starts at 8 sheets. Self-collision is between particle spheres, so a fold rests about a particle diameter thick. Mid-fall, particles of two sheets can pass closer than their radius before they settle apart. 64 sheets take about 60 ms a frame headless on an M4 Max. Not yet checked in a browser.',
+    limits: 'Starts at 8 sheets. Self-collision is between particle spheres, so a fold rests about a particle diameter thick. Mid-fall, particles of two sheets can pass closer than their radius before they settle apart. At 64 sheets a step takes about 8.5 ms of GPU time on an M4 Max, two steps a frame. Not yet checked in a browser.',
   },
   {
     id: 'ragdoll-cloth', title: 'Ragdolls on cloth', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
