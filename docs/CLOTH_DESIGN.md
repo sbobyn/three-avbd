@@ -843,7 +843,8 @@ reference), `src/avbd3d/gpu/wgsl-strain-limit.ts` (the GPU variant), `strainLimi
 (`scripts/cloth-strain-limit.ts`). With no limited element a World or solver compiles byte-identical
 modules and makes, writes and dispatches what `main` did: the fake-device fingerprints of `main` at
 `21b1526` were pinned before the first source change (`tests/strain-limit.test.ts`) and still match
-after merging `main`; no existing fingerprint, pinned hash, fixture or assertion was edited, and
+after merging `main` (the hinge World's was retaken on `main` at `4815b92`, whose hinge creep fix
+changed that module on `main`; the branch matches it); no existing fingerprint, pinned hash, fixture or assertion was edited, and
 `oracle3d` is unchanged (`limit` defaults to 0). Departures and choices, where the design was silent
 or turned out wrong:
 

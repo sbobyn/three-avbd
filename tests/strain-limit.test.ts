@@ -164,10 +164,12 @@ function solverScenario(rigidEnd: boolean): string[] {
   return f.log;
 }
 
-// Taken on origin/main (21b1526) before any source change of STE-3653 D3-2.
+// Taken on origin/main (21b1526) before any source change of STE-3653 D3-2. worldHinge retaken on
+// origin/main at 4815b92 (the hinge limit creep fix, STE-3697, changed the hinge module's text on main);
+// the other four are unchanged there.
 const MAIN = {
   worldAdaptive: '82cb2b2c7febaba333998bc0f793749c63e8996a43613e9fe848dd963469a5ea',
-  worldHinge: '070369d8534953fc65f32a949dcca33e099444495f56d2aa1ee2bc2f9650c4fb',
+  worldHinge: '1973e1cc9f55c8b0a693f46eb00aacc96512fc3ce33e41917260ee28094df2ca',
   worldDirect: '61c1cab6ac1c9a7f38ada479250bc9235a7692c9032448f89147d13c889b0faa',
   solverParticles: 'a87ace700cf07b8c9d2c081c63c6004de54365c72a33bdfefa47650546b9e8e4',
   solverRigid: 'eb4b27fe649b764e9fffa00afd98e4f38878f5b361129c50f95ed2b6f59fae3a',
