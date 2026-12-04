@@ -30,6 +30,9 @@
 //   still test uses velocities averaged over `smooth` steps; a body with a contact deeper than the
 //   margin by `depth` is not still; and with a `quorum` an island whose members are all under the
 //   limits sleeps once at most floor(quorum × members) of them have been still for less than `time`.
+// - Spinners (opt-in, sleep payoff): with a quorum, a member under `linear` turning at most `spinners`
+//   rad/s counts against the quorum instead of keeping its island awake (no rolling or spinning
+//   resistance slows a sphere turning about its contact normal, so without it mixed piles never sleep).
 // - Warm wake (`warm`, S2b): the parked manifolds (contacts with their feature keys, anchors, λ,
 //   penalties and stick flags) stay in the force lists, skipped like a sleeping joint, so a woken
 //   island's first step starts from exactly the state it fell asleep with: woken by wake() alone, it
@@ -77,6 +80,12 @@ export interface SleepParams {
    * step's own, so step-to-step solver jitter does not reset the still time.
    */
   smooth?: number;
+  /**
+   * Spinners (STE-3332 sleep payoff, with `quorum`): a member under `linear` but over `angular`, with
+   * its angular speed at most this (rad/s), counts against the quorum (as a member still for less
+   * than `time`) instead of keeping its island awake. Absent: every member must be under both limits.
+   */
+  spinners?: number;
 }
 
 /**
@@ -424,17 +433,24 @@ export class SleepState {
     // Penetration criterion (opt-in): a body with a contact deeper than the margin by `depth` is not still
     const deep = params.depth === undefined ? null : this.deepBodies(solver, index, awake, params.depth);
     const slow = new Uint8Array(n);
+    const spinning = new Uint8Array(n);
     for (let i = 0; i < n; i++) {
       if (!awake[i]) continue;
       const b = bodies[i];
       const v = b.velocityLin;
       const w = b.velocityAng;
-      let under: boolean;
+      let lin2: number, ang2: number;
       if (params.smooth !== undefined) {
         const e = this.smoothed(b, params.smooth);
-        under = e[0] * e[0] + e[1] * e[1] + e[2] * e[2] <= params.linear * params.linear && e[3] * e[3] + e[4] * e[4] + e[5] * e[5] <= params.angular * params.angular;
-      } else under = dot(v, v) <= params.linear * params.linear && dot(w, w) <= params.angular * params.angular;
+        lin2 = e[0] * e[0] + e[1] * e[1] + e[2] * e[2];
+        ang2 = e[3] * e[3] + e[4] * e[4] + e[5] * e[5];
+      } else {
+        lin2 = dot(v, v);
+        ang2 = dot(w, w);
+      }
+      const under = lin2 <= params.linear * params.linear && ang2 <= params.angular * params.angular;
       slow[i] = under ? 1 : 0;
+      if (!under && params.spinners !== undefined && lin2 <= params.linear * params.linear && ang2 <= params.spinners * params.spinners) spinning[i] = 1;
       const still = b.allowSleep && under && !deep?.[i];
       b.stillTime = still ? b.stillTime + dt : 0;
     }
@@ -463,7 +479,7 @@ export class SleepState {
       for (let i = 0; i < n; i++) {
         if (!awake[i]) continue;
         members[labels[i]]++;
-        if (held[i] || !bodies[i].allowSleep || !slow[i]) keep[labels[i]] = 1;
+        if (held[i] || !bodies[i].allowSleep || (!slow[i] && !spinning[i])) keep[labels[i]] = 1;
         else if (bodies[i].stillTime < params.time) restless[labels[i]]++;
       }
       for (let i = 0; i < n; i++) if (awake[i] && labels[i] === i && restless[i] > Math.floor(params.quorum * members[i])) keep[i] = 1;

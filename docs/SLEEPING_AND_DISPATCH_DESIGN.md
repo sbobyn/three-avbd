@@ -997,6 +997,14 @@ nothing, as in part 1). A moving fixed sensor still wakes a sleeping body throug
 the sensor flag is not in the probe's bindings, and a fixed sensor and a sleeping (fixed-like) body
 make no pair, so a non-waking probe would also lose the begin. **Remaining:** compaction (§4.9, S6).
 
+**Sleep payoff (2026-12-04, branch `ste-3332-sleep-payoff`; `FINDINGS.md` 2026-12-04 "Why piles do not
+sleep"):** mixed box and sphere piles never slept: spheres left spinning about their contact normal or
+rolling slowly keep their spin (no rolling or spinning resistance), and §4.3's rule needs every member
+under both limits. Of rolling resistance, low-speed angular damping and a spinner allowance, measured
+in the reference, only the allowance leaves every no-false-sleep probe unchanged: `SleepParams.spinners`
+(opt-in, with a quorum) lets up to the quorum of members under `linear` turn at up to the cap. Whether
+`defaultSleep()` adopts it is a lead decision (recommended).
+
 S1, D1 and D2 are independent and each ships alone. G5's other dependencies (K3 motors, G4 CCD,
 `FEATURE_PARITY_ROADMAP.md:597`) matter for S3 onward: a motor drives a body forever (keeps its
 island awake), and speculative contacts add pairs before contact, which the island graph should

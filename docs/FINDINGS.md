@@ -2,6 +2,56 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — Why piles do not sleep, and spinners (STE-3332 sleep payoff)
+
+`scripts/sleep-payoff.ts` (reference, z up, 4 iterations as the scale showcase), `tests/sleeping-spinners.test.ts`,
+`tests-gpu/world-sleeping.gpu.test.ts` (spinners) and GPU runs of the scale showcase's scene through World
+(`examples/showcase-scale-scene.ts`, defaults of the page: dt 1/60, 4 iterations), stepped 10 at a time with
+`await world.readSleep()` between (so storage grows: at most 4 steps held), M4 Max only.
+
+- **What keeps them awake.** On the 10,000-body pile, settled, the bodies over the limits are spheres
+  on the floor (centres at 0.26 m, radius 0.275): most turn about the vertical (|ω_y| / |ω| 0.93 to
+  1.00, |v| / (|ω| r) about 0.2), a few roll (|v| / (|ω| r) about 1), at 0.05 to 0.41 rad/s; tracked,
+  several held 0.120 rad/s for thousands of steps and others were set spinning again by neighbours.
+  The reference does the same alone: a sphere on a floor spun about the normal at 0.12 rad/s is at
+  0.1199 after 1,800 steps (1 rad/s: 0.943, the quaternion step's known loss, which goes with ω²), and
+  one rolling at 0.03 m/s rolls on at 0.0300. A resting neighbour adds no spin. So not solver noise
+  and not the spin-decay bug: nothing in the model (no rolling or spinning resistance; a sphere's one
+  contact has no torsional friction) takes out the spin the pour put in, and an island sleeps only when
+  every member is under both limits.
+- **Candidates** (reference, the 1,000-body showcase pile, 9,000 steps at most; probes: the thrown
+  body, a ball on 5°, 1° and 0.5° slopes for 600 steps, the slow pendulum, the leaning tower, and the
+  5- and 10-box stacks and 3 × 3 × 3 pile):
+
+  | Candidate | Half asleep | All asleep | Probes |
+  |---|---|---|---|
+  | defaultSleep() | step 7,530 | never (one lone spinner) | all hold |
+  | rolling and spinning resistance 0.02 (prototype) | 743 | 743 | 1° and 0.5° balls asleep at step 43 (stopped) |
+  | rolling and spinning resistance 0.005 (prototype) | 1,437 | 1,437 | 0.5° ball asleep at step 43 |
+  | angular damping 2/s below 0.25 rad/s, in contact (prototype) | 3,488 | 6,188 (woke between) | hold, but the 0.5° ball rolls 0.111 m/s at step 600 against 0.622 (−82 %), 1° −5 % |
+  | `spinners: 0.5` | 2,147 | 2,462 | identical to the bit |
+
+  Resistance stops a ball on a slope shallower than its coefficient: what it is for, and what the
+  slope probes forbid. Damping below a speed swallows gentle accelerations (a dead zone). The spinner
+  rule changes only islands of at least 1 / quorum members, so every probe, the stacks and the 27-box
+  pile are the same to the bit; its physical risk: up to floor(quorum × members) members moving under
+  `linear` and turning at most the cap lose that spin when the island falls asleep (a sphere spinning
+  in place stops; one rolling under 5 cm/s stops), and wake from rest.
+- **Adopted, opt-in:** `SleepParams.spinners` (reference first, then the GPU's `sleepTally`: one
+  header word, 0 when absent, so every existing configuration writes and runs exactly as before).
+  On the GPU, the showcase pile: 1,000 bodies 99 % asleep at step 1,090 with `spinners: 0.5`, against
+  at most 7 asleep by step 9,000 with `sleep: true`; 10,000 bodies 99 % asleep at step 3,660, against
+  at most 40 by step 9,000. A 5 × 5 slab with a sphere spun at 0.3 rad/s on it: asleep at step 40
+  with spinners, as the slab not spun (40); awake 300 steps without them, with the sphere at 0.8 rad/s
+  (over the cap), or as a 3 × 3 slab (10 members, none excused). The reference agrees (step 37).
+- **Recommendation for `defaultSleep()`** (a lead decision; not changed here): adopt `spinners: 0.5`.
+  It changes nothing for islands under 20 members or for any probe, and it is what makes mixed piles
+  sleep at all; its cost is bounded spin lost at sleep in large islands. Cap 0.5 rad/s covers every
+  spinner seen (0.41 at most). Cost on the GPU: one more header read per awake body in `sleepTally`;
+  not timed.
+- **Showcase:** `?sleep=spinners` added beside `?sleep=1`, with these numbers in its text (typecheck
+  and build only, not browser-verified).
+
 ## 2026-12-04 — World.read after steps that never yield: honest, and held steps (STE-3332)
 
 `tests-gpu/world-read.gpu.test.ts`, M4 Max (Dawn/Metal). Reported in S4: a 10k-pile loop seemed to
