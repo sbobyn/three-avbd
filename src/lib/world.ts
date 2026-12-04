@@ -4768,8 +4768,8 @@ export class World {
       parked ? new Rigid(this.scratch, [0.1, 0.1, 0.1], 0, 0, position)
       : body.shape === 'sphere' ? sphere(this.scratch, body.size[0] / 2, density, body.friction, position, velocity)
       : body.shape === 'capsule' ? new Capsule(this.scratch, body.size[0] / 2, Math.max(body.size[1] / 2 - body.size[0] / 2, 0), density, body.friction, position, rotation, velocity)
-      : body.mesh ? geometryBody(new Rigid(this.scratch, body.size, 0, body.friction, position), body.mesh.offset)
-      : body.heightfield ? geometryBody(new Rigid(this.scratch, body.size, 0, body.friction, position), body.heightfield.offset)
+      : body.mesh ? geometryBody(new Rigid(this.scratch, body.size, 0, body.friction, position, velocity), body.mesh.offset)
+      : body.heightfield ? geometryBody(new Rigid(this.scratch, body.size, 0, body.friction, position, velocity), body.heightfield.offset)
       : body.compound ? new Compound(this.scratch, body.compound.shape, density === 0 ? 0 : body.compound.mass, body.compound.moments, body.friction, position, rotation, velocity)
       : body.solverHull ? hull(this.scratch, body.solverHull, density, body.friction, position, rotation, velocity)
       : new Rigid(this.scratch, body.size, density, body.friction, position, velocity);
