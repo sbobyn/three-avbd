@@ -204,31 +204,54 @@ function turn(bone: THREE.Object3D, pitch: number, yaw = 0, roll = 0): void {
   if (roll) bone.quaternion.multiply(qb.setFromAxisAngle(Z, roll));
 }
 
-/** Where a figure on `path` is at `time` (s), its heading angle about y, and its gait phase (rad). */
-export function placeAt(path: Path, gait: Gait, time: number): { x: number; z: number; yaw: number; phase: number } {
-  const theta = path.angle + (path.direction * gait.speed * time) / path.radius;
+/**
+ * How long the crowds take to break into stride from standing (s). Their garments are shaped on the
+ * rest pose (arms and legs hanging), so a figure built in mid-stride starts with its limbs through its
+ * cape or skirt (up to 4 cm walking and 7.8 cm running, scripts/crowd-start.ts): each starts standing
+ * and its stride's amplitude, cadence and speed rise together over START (smoothstep).
+ */
+export const START = 0.5;
+
+/** Over a start of `start` s from standing: the stride's amplitude (0 to 1) at `time`, and the time walked at full pace by then. */
+export function started(time: number, start: number): { amount: number; walked: number } {
+  if (!(start > 0) || time >= start) return { amount: 1, walked: start > 0 ? time - start / 2 : time };
+  const u = Math.max(time, 0) / start;
+  return { amount: u * u * (3 - 2 * u), walked: start * u * u * u * (1 - u / 2) };
+}
+
+/**
+ * Where a figure on `path` is at `time` (s), its heading angle about y, and its gait phase (rad); after
+ * a start from standing of `start` s (default none: at full pace from time 0).
+ */
+export function placeAt(path: Path, gait: Gait, time: number, start = 0): { x: number; z: number; yaw: number; phase: number } {
+  const { walked } = started(time, start);
+  const theta = path.angle + (path.direction * gait.speed * walked) / path.radius;
   const x = path.radius * Math.cos(theta);
   const z = path.radius * Math.sin(theta);
   // Facing along the path: +z of the figure turned onto the tangent (counter-clockwise from above for +1)
   const yaw = path.direction > 0 ? -theta : Math.PI - theta;
-  return { x, z, yaw, phase: 2 * Math.PI * gait.stride * time + path.phase };
+  return { x, z, yaw, phase: 2 * Math.PI * gait.stride * walked + path.phase };
 }
 
 /**
  * Pose one skeleton at `time`: a pure function of path, gait and time (no state carried between
  * calls), then `root.updateMatrixWorld(true)`. The legs swing about the hips, the knees bend on the
- * back swing, the arms swing against the legs and the shoulders and spine turn with them.
+ * back swing, the arms swing against the legs and the shoulders and spine turn with them. With
+ * `start` (s; the crowds pass START) the figure stands in the rest pose at time 0 and breaks into
+ * its stride over `start`; without, it is in full stride from time 0.
  */
-export function poseSkeleton(root: THREE.Object3D, bones: readonly THREE.Bone[], path: Path, gait: Gait, time: number): void {
-  const { x, z, yaw, phase: p } = placeAt(path, gait, time);
+export function poseSkeleton(root: THREE.Object3D, bones: readonly THREE.Bone[], path: Path, full: Gait, time: number, start = 0): void {
+  const { x, z, yaw, phase: p } = placeAt(path, full, time, start);
   root.position.set(x, 0, z);
   root.quaternion.setFromAxisAngle(Y, yaw);
   const [hips, spine, neck, head, shoulderL, armL, forearmL, shoulderR, armR, forearmR, thighL, shinL, thighR, shinR] = bones;
+  const { amount } = started(time, start);
+  const gait = amount === 1 ? full : { ...full, thigh: amount * full.thigh, arm: amount * full.arm, knee: amount * full.knee, elbow: amount * full.elbow, bob: amount * full.bob, lean: amount * full.lean };
   const s = Math.sin(p);
   hips.position.y = BONE_OFFSETS.hips[1] - gait.bob * (0.5 - 0.5 * Math.cos(2 * p));
-  turn(hips, gait.lean * 0.5, 0.08 * s);
-  turn(spine, gait.lean * 0.5, -0.14 * s);
-  turn(neck, -gait.lean * 0.5, 0.06 * s);
+  turn(hips, gait.lean * 0.5, 0.08 * amount * s);
+  turn(spine, gait.lean * 0.5, -0.14 * amount * s);
+  turn(neck, -gait.lean * 0.5, 0.06 * amount * s);
   turn(head, 0, 0);
   // Positive pitch swings a hanging limb backwards (its -y towards -z)
   turn(thighL, -gait.thigh * s, 0, 0);
@@ -237,8 +260,8 @@ export function poseSkeleton(root: THREE.Object3D, bones: readonly THREE.Bone[],
   const knee = (q: number) => gait.knee * (0.5 - 0.5 * Math.cos(q)) ** 2;
   turn(shinL, knee(p + 0.6 + Math.PI), 0, 0);
   turn(shinR, knee(p + 0.6), 0, 0);
-  turn(shoulderL, 0.12 * gait.arm * s, 0, 0.02 * s);
-  turn(shoulderR, -0.12 * gait.arm * s, 0, -0.02 * s);
+  turn(shoulderL, 0.12 * gait.arm * s, 0, 0.02 * amount * s);
+  turn(shoulderR, -0.12 * gait.arm * s, 0, -0.02 * amount * s);
   // Arms against the legs, a little out from the body; elbows bend forwards (negative pitch)
   turn(armL, gait.arm * s, 0, 0.07);
   turn(armR, -gait.arm * s, 0, -0.07);
@@ -328,9 +351,9 @@ export function buildCrowd(world: World, count: number, gaitOrName: GaitName | G
       // Every other ring starts half a spacing round, so neighbours on adjacent rings do not line up
       const path: Path = { radius: ring.radius, angle: (2 * Math.PI * (n + 0.5 * (j % 2))) / ring.count, direction: ring.direction, phase: 2 * Math.PI * rand() };
       const { root, bones, skeleton } = makeSkeleton();
-      poseSkeleton(root, bones, path, gait, 0);
-      // The cape where the rest-pose sheet lands under the root (the bones' small turns at t = 0 are
-      // clear of it); the collar is pinned where it is now in the spine's, shoulders' and neck's frames
+      poseSkeleton(root, bones, path, gait, 0, START);
+      // The cape where the rest-pose sheet lands under the root (the figure stands in the rest pose
+      // at t = 0: START); the collar is pinned where it is now in the spine's, shoulders' and neck's frames
       const positions = new Float32Array(3 * CAPE_PARTICLES);
       for (let i = 0; i < CAPE_PARTICLES; i++) {
         point.set(local[3 * i], local[3 * i + 1], local[3 * i + 2]).applyMatrix4(root.matrixWorld);
@@ -360,11 +383,11 @@ export function buildCrowd(world: World, count: number, gaitOrName: GaitName | G
     layout, figures, props, ground, walls, gait,
     counts: { figures: count, bodies: proxies + props.length + EXTRA_BODIES, proxies, props: props.length, particles: count * CAPE_PARTICLES, constraints: count * CAPE_CONSTRAINTS, targets: count * BONES.length },
     pose(time) {
-      for (const f of figures) poseSkeleton(f.root, f.bones, f.path, gait, time);
+      for (const f of figures) poseSkeleton(f.root, f.bones, f.path, gait, time, START);
     },
     frame(time) {
       for (const f of figures) {
-        poseSkeleton(f.root, f.bones, f.path, gait, time);
+        poseSkeleton(f.root, f.bones, f.path, gait, time, START);
         f.binding.update();
       }
     },

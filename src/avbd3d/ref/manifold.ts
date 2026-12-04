@@ -5,6 +5,7 @@
 import { COLLISION_MARGIN, Force, PENALTY_MAX, PENALTY_MIN, STICK_THRESH, type BodySystem, type Rigid } from './body.ts';
 import { isCapsule } from './capsule.ts';
 import { collide } from './collide.ts';
+import { childCount, childFriction, childRolls, childSphere, collideChildren, isCompound } from './compound.ts';
 import {
   addm,
   addScaled3,
@@ -38,6 +39,8 @@ export interface Contact {
   penalty: V3;
   lambda: V3;
   stick: boolean;
+  /** The rows' penalty cap with Solver.contactPenaltyMass (not in the demo); absent otherwise. */
+  cap?: number;
 }
 
 // Scratch shared by the (single-threaded) primal/dual updates
@@ -92,8 +95,17 @@ export class Manifold extends Force {
   /** A pair with a sensor (body.ts `sensor`, not in the demo): contacts found, no force. False for every pair of the demo's. */
   private sensor = false;
 
-  constructor(solver: Solver, bodyA: Rigid, bodyB: Rigid) {
+  /**
+   * Compound pairs (./compound.ts, not in the demo): the child of each body this manifold is between, -1 for a
+   * whole body. Both -1 for every pair of the demo's.
+   */
+  readonly childA: number;
+  readonly childB: number;
+
+  constructor(solver: Solver, bodyA: Rigid, bodyB: Rigid, childA = -1, childB = -1) {
     super(solver, bodyA, bodyB);
+    this.childA = childA;
+    this.childB = childB;
   }
 
   get numContacts(): number {
@@ -104,14 +116,16 @@ export class Manifold extends Force {
     const bodyA = this.bodyA!;
     const bodyB = this.bodyB;
     const { solver } = this;
-    this.friction = Math.sqrt(bodyA.friction * bodyB.friction);
-    this.rolling = isCapsule(bodyA) || isCapsule(bodyB);
+    // A compound's child pair (./compound.ts): the children's friction and shapes, and their contacts alone
+    const children = this.childA >= 0 || this.childB >= 0;
+    this.friction = children ? Math.sqrt(childFriction(bodyA, this.childA) * childFriction(bodyB, this.childB)) : Math.sqrt(bodyA.friction * bodyB.friction);
+    this.rolling = children ? childRolls(bodyA, this.childA) || childRolls(bodyB, this.childB) : isCapsule(bodyA) || isCapsule(bodyB);
     this.sensor = bodyA.sensor || bodyB.sensor;
     const keep = !this.rolling;
 
     // New contacts; carry over state from the previous step by matching feature keys
     const old = this.contacts;
-    this.contacts = collide(bodyA, bodyB, this.basis).map((c) => {
+    this.contacts = (children ? collideChildren(bodyA, this.childA, bodyB, this.childB, this.basis) : collide(bodyA, bodyB, this.basis)).map((c) => {
       const prev = old.find((o) => o.feature === c.feature);
       if (!prev) return { feature: c.feature, rA: c.rA, rB: c.rB, C0: vec3(), penalty: vec3(), lambda: vec3(), stick: false };
       // Keep the old anchors only while static friction held them in place
@@ -152,6 +166,12 @@ export class Manifold extends Force {
       for (let i = 0; i < 3; i++) {
         c.lambda[i] = c.lambda[i] * solver.alpha * solver.gamma;
         c.penalty[i] = clamp(c.penalty[i] * solver.gamma, PENALTY_MIN, PENALTY_MAX);
+      }
+      // Opt-in (Solver.contactPenaltyMass): each row's penalty at most κ times its effective mass over dt²
+      if (solver.contactPenaltyMass !== null) {
+        const light = Math.min(bodyA.mass > 0 ? bodyA.mass : Infinity, bodyB.mass > 0 ? bodyB.mass : Infinity);
+        c.cap = clamp((solver.contactPenaltyMass * light) / (solver.dt * solver.dt), PENALTY_MIN, PENALTY_MAX);
+        for (let i = 0; i < 3; i++) c.penalty[i] = min(c.penalty[i], c.cap);
       }
     }
 
@@ -251,6 +271,35 @@ export class Manifold extends Force {
         c.penalty[2] = min(c.penalty[2] + solver.betaLin * Math.abs(C[2]), PENALTY_MAX);
         c.stick = Math.sqrt(C[1] * C[1] + C[2] * C[2]) < STICK_THRESH;
       }
+      if (c.cap !== undefined) for (let i = 0; i < 3; i++) c.penalty[i] = min(c.penalty[i], c.cap);
+    }
+  }
+}
+
+/**
+ * The broadphase of a body pair with a compound (./compound.ts; solver.ts calls it only then, after the bodies'
+ * bounding spheres touched): a manifold for each child pair whose bounding spheres touch and that has none yet.
+ * Nothing when a force other than a manifold (a joint) links the bodies, as constrainedTo keeps jointed bodies apart.
+ */
+export function compoundManifolds(solver: Solver, bodyA: Rigid, bodyB: Rigid): void {
+  const have = new Set<number>();
+  for (const f of bodyA.forces) {
+    if (!((f.bodyA === bodyA && f.bodyB === bodyB) || (f.bodyA === bodyB && f.bodyB === bodyA))) continue;
+    if (!(f instanceof Manifold)) return;
+    have.add(f.bodyA === bodyA ? (f.childA + 1) * 32 + f.childB + 1 : (f.childB + 1) * 32 + f.childA + 1);
+  }
+  const nA = childCount(bodyA);
+  const nB = childCount(bodyB);
+  for (let i = 0; i < nA; i++) {
+    const ca = isCompound(bodyA) ? i : -1;
+    const a = childSphere(bodyA, ca);
+    for (let j = 0; j < nB; j++) {
+      const cb = isCompound(bodyB) ? j : -1;
+      if (have.has((ca + 1) * 32 + cb + 1)) continue;
+      const b = childSphere(bodyB, cb);
+      const dx = a.centre[0] - b.centre[0], dy = a.centre[1] - b.centre[1], dz = a.centre[2] - b.centre[2];
+      const r = a.radius + b.radius;
+      if (dx * dx + dy * dy + dz * dz <= r * r) new Manifold(solver, bodyA, bodyB, ca, cb);
     }
   }
 }

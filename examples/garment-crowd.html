@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Garment crowd · three-avbd</title>
+    <link rel="stylesheet" href="./example.css" />
+    <link rel="stylesheet" href="./showcase.css" />
+  </head>
+  <body>
+    <aside class="note">
+      <h1><img src="/favicon.svg" width="28" height="28" alt="" style="vertical-align:middle;margin-right:8px">Garment crowd</h1>
+      <p>The cape crowd's figures in garments made as triangle meshes: capes, and on every fourth figure a skirt,
+      all one cloth from <code>addCloth</code> with quadratic bending and a 2% strain limit. Each garment is pinned
+      through skin weights (a cape at the collar, a skirt at the waistband) and collides with every figure's capsule
+      and sphere proxies, among crates and balls, in one solve. Pick how many.</p>
+      <div class="row"><label for="count">Figures</label><output id="countText" for="count"></output>
+        <input type="range" id="count" min="0" max="64" step="1" disabled /></div>
+      <div class="row" id="presets" role="group" aria-label="Figure count presets"></div>
+      <div class="row"><button type="button" id="gait" aria-pressed="false" disabled>Run (G)</button>
+        <button type="button" id="pause" aria-pressed="false" disabled>Pause (P)</button>
+        <button type="button" id="reset" disabled>Reset (R)</button></div>
+      <div class="status" id="status" aria-live="off">Starting…</div>
+      <p class="caption" id="caption"></p>
+      <p><a href="./index.html">Demo gallery</a> · <a href="https://github.com/sbobyn/three-avbd/blob/main/examples/garment-crowd.ts">Source</a></p>
+    </aside>
+    <script type="module" src="./garment-crowd.ts"></script>
+  </body>
+</html>

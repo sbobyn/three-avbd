@@ -32,10 +32,12 @@
 import { TRI_ACTIVE_EDGE_0, TRI_ACTIVE_VERTEX_0, TRI_DOUBLE_SIDED } from '../../queries/mesh-cook.ts';
 import { GEOMETRY_KIND, MESH_FLAG_DOUBLE_SIDED } from './geometry-buffer.ts';
 import { CAPSULE_PARALLEL } from '../ref/capsule.ts';
-import { C_GEOMETRY_PAIRS, C_STAGED, contactBasis, OVERFLOW_GEOMETRY, PRELUDE_3D, SHAPE_CAPSULE, SHAPE_GEOMETRY, SHAPE_PARTICLE } from './layout.ts';
+import { C_GEOMETRY_PAIRS, C_STAGED, contactBasis, floorContactPenalty, OVERFLOW_GEOMETRY, PRELUDE_3D, SHAPE_CAPSULE, SHAPE_GEOMETRY, SHAPE_PARTICLE } from './layout.ts';
 import { CLOSEST_SEGMENT_PARAMS_WGSL } from './wgsl-capsule.ts';
 import { GEOMETRY_OBB_WGSL, makePolyBranchWGSL, makePolyTriangleWGSL } from './wgsl-geometry-poly.ts';
 import { makeMeshWalkWGSL } from './wgsl-mesh.ts';
+import { COMPOUND_BRANCH, makeCompoundWGSL, STAGED_COMPOUND } from './wgsl-compound.ts';
+import { COMPOUND_CHILD_MASK } from './compound-keys.ts';
 
 /** Vec4s a staged manifold takes: two of header, two per point. */
 export const STAGED_POINTS = 8;
@@ -405,9 +407,10 @@ const CAPSULE_BRANCH = `  // Capsules (WC-5): their own walk, triangle test and 
  * records too (makeMeshWalkWGSL's heightfield variant: the same triangle tests, slots and staging); without, the
  * text is as without heightfields. With `boxes` (dynamic boxes or sails) or `hulls` (dynamic native hulls), those
  * collide with meshes too (WC-6, ./wgsl-geometry-poly.ts), and with `heightfields` with heightfield records as
- * well (WC-8); without, the text is as without them.
+ * well (WC-8); without, the text is as without them. With `compounds` (a solver that has had a compound, STE-3343
+ * WC-10), pairs with a compound go to compoundContacts (./wgsl-compound.ts) first; without, the text is as without it.
  */
-export const makeGeometryContactsWGSL = (capsules = false, heightfields = false, boxes = false, hulls = false): string => /* wgsl */ `
+export const makeGeometryContactsWGSL = (capsules = false, heightfields = false, boxes = false, hulls = false, compounds = false): string => /* wgsl */ `
 ${PRELUDE_3D}${CONSTANTS}
 const MESH_KIND = ${GEOMETRY_KIND.MESH}u;
 const MESH_FLAG_DOUBLE_SIDED = ${MESH_FLAG_DOUBLE_SIDED}u;
@@ -515,13 +518,13 @@ fn sphereTriangle(p: vec3f, R: f32, thickness: f32, a: vec3f, b: vec3f, c: vec3f
   return out;
 }
 
-${capsules || boxes || hulls ? GEOMETRY_OBB_WGSL : ''}${capsules ? CAPSULE_TRIANGLE_WGSL(heightfields) : ''}${boxes || hulls ? makePolyTriangleWGSL(hulls, GEOMETRY_SLOTS, heightfields) : ''}@compute @workgroup_size(64)
+${capsules || boxes || hulls ? GEOMETRY_OBB_WGSL : ''}${capsules ? CAPSULE_TRIANGLE_WGSL(heightfields) : ''}${boxes || hulls ? makePolyTriangleWGSL(hulls, GEOMETRY_SLOTS, heightfields) : ''}${compounds ? makeCompoundWGSL(capsules) : ''}@compute @workgroup_size(64)
 fn geometryContacts(@builtin(global_invocation_id) gid: vec3u) {
   let cap = params.pairCapacity;
   let k = gid.x;
   if (k >= min(atomicLoad(&counters[C_GEOMETRY_PAIRS]), cap)) { return; }
   let pr = pairs[cap - 1u - k];
-  let ga = isGeometry(pr.x);
+${compounds ? COMPOUND_BRANCH : ''}  let ga = isGeometry(pr.x);
   // (An ordinary pair that took this slot when the regions met, or no geometry body at all: not ours)
   if (ga == isGeometry(pr.y)) { return; }
   let m = select(pr.y, pr.x, ga);
@@ -613,9 +616,12 @@ export const geometryContactsWGSL = makeGeometryContactsWGSL(false);
 
 /**
  * emitStaged, on the contacts layout (bindings as the contacts module's, the staging buffer at binding 2 in
- * place of the pairs, read-only). The text of the contacts module is not touched: this is its own module.
+ * place of the pairs, read-only). The text of the contacts module is not touched: this is its own module. With
+ * `compounds` (STE-3343 WC-10), a manifold staged as a compound child pair's (STAGED_COMPOUND) warm-starts from last
+ * step's manifold of the same pair and child pair (its first contact's key, compound-keys.ts), whatever its normal;
+ * without, the text is WC-4's.
  */
-export const emitStagedWGSL = /* wgsl */ `
+export const makeEmitStagedWGSL = (compounds = false): string => /* wgsl */ `
 ${PRELUDE_3D}${CONSTANTS}
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var<storage, read> bodies: array<Body>;
@@ -663,7 +669,23 @@ fn previousManifold(a: u32, b: u32, n: vec3f) -> i32 {
   }
   return found;
 }
+${compounds ? /* wgsl */ `
+const STAGED_COMPOUND = ${STAGED_COMPOUND}u;
+const COMPOUND_CHILD_MASK = ${COMPOUND_CHILD_MASK >>> 0}u;
 
+/** Last step's manifold of (a, b) whose first contact has these children (a compound child pair's), or -1. */
+fn previousChildManifold(a: u32, b: u32, children: u32) -> i32 {
+  var h = pairHash(a, b) & params.hashMask;
+  for (var probe = 0u; probe <= params.hashMask; probe++) {
+    let v = atomicLoad(&table[h]);
+    if (v == 0u) { break; }
+    let prev = prevManifolds[v - 1u];
+    if (prev.ids.x == a && prev.ids.y == b && pairCount(prev) > 0u && (prevContacts[prev.ids.z].key & COMPOUND_CHILD_MASK) == children) { return i32(v - 1u); }
+    h = (h + 1u) & params.hashMask;
+  }
+  return -1;
+}
+` : ''}
 @compute @workgroup_size(64)
 fn emitStaged(@builtin(global_invocation_id) gid: vec3u) {
   let s = gid.x;
@@ -696,7 +718,9 @@ fn emitStaged(@builtin(global_invocation_id) gid: vec3u) {
   let basis = ${contactBasis('n')};
   var prevFirst = 0u;
   var prevCount = 0u;
-  let pm = previousManifold(a, b, n);
+  ${compounds ? /* wgsl */ `var pm = -1;
+  if ((head.w & STAGED_COMPOUND) != 0u) { pm = previousChildManifold(a, b, staging[at + 2u].w & COMPOUND_CHILD_MASK); }
+  else { pm = previousManifold(a, b, n); }` : 'let pm = previousManifold(a, b, n);'}
   if (pm >= 0) {
     prevFirst = prevManifolds[pm].ids.z;
     prevCount = pairCount(prevManifolds[pm]);
@@ -748,8 +772,10 @@ fn emitStaged(@builtin(global_invocation_id) gid: vec3u) {
     if (speculative && dot(basis[0], d) > 0.0) { c0.x = c0.x / (1.0 - params.alpha); }
     lam = lam * params.alpha * params.gamma;
     pen = clamp(pen * params.gamma, vec3f(PENALTY_MIN), vec3f(PENALTY_MAX));
-    pen.x = max(pen.x, penaltyMin);
+    ${floorContactPenalty('pen', 'penaltyMin')}
     contacts[base + i] = Contact(rA, key | stick, rB, c0.x, pen, c0.y, lam, c0.z);
   }
 }
 `;
+
+export const emitStagedWGSL = makeEmitStagedWGSL(false);

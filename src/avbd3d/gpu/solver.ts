@@ -13,7 +13,7 @@
 // Scenes are built with the 3D CPU reference (../ref) and loaded from it. The host keeps what
 // the CPU owns: body shapes (broadphase configuration), joint endpoints and no-collide pairs.
 
-import { makeArgsWGSL, ARGS_WORDS, BIG, C_CLASHES, C_CONTACTS, C_NUM_COLORS, C_OVERFLOW, C_PAIRS, COLOR_WG, COUNTER_WORDS, IA_COLOR, MAX_COLORS, NO_COLOR, T_NONE } from '../../core/gpu-layout.ts';
+import { makeArgsWGSL, ARGS_WORDS, BIG, C_CLASHES, C_CONTACTS, C_NUM_COLORS, C_OVERFLOW, C_PAIRS, COLOR_WG, COUNTER_WORDS, IA_COLOR, MAX_COLORS, NO_COLOR, T_NONE, WORKGROUP_SIZE } from '../../core/gpu-layout.ts';
 import { checkWorldAnchorPolicy, checkWorldAnchorCoordinates, worldAnchorFloor, type WorldAnchorPolicy, type WorldAnchorMaterial } from './world-anchor-policy.ts';
 import { WORLD_ANCHOR_INERTIAL_HARD } from './layout.ts';
 import type { BodyField } from './layout.ts';
@@ -41,6 +41,8 @@ import {
 } from './layout.ts';
 import { geometryOf, hullOf, isSail, isSphere, type HullShape } from '../shapes.ts';
 import { isCapsule } from '../ref/capsule.ts';
+import { childRolls, isCompound, type CompoundShape } from '../ref/compound.ts';
+import { compoundKey } from './compound-keys.ts';
 import { rotate, vec3 } from '../ref/math.ts';
 import { solveBodyAuxWGSL, sensorProofSolveWGSL, solveWGSLFor, type DistanceCode } from './wgsl-solve.ts';
 import { checkJointTuning, tuneJointsWGSL, type JointTuning } from './wgsl-joint-tuning.ts';
@@ -49,11 +51,12 @@ import { aeroTopologyWGSL } from './wgsl-aero.ts';
 import { bendSolveWGSL, bendTopologyWGSL } from './wgsl-bending.ts';
 import { bodyFrameInertiaWGSL } from './wgsl-body-inertia.ts';
 import { type PositionPrecision, positionPrecisionWGSL } from './wgsl-position-precision.ts';
+import { checkStability, type SolveStability, stabilityWGSL } from './wgsl-stability.ts';
 import { LARGE_FACTOR, largestSmall } from './radii.ts';
 import { estimateOverlaps } from './overlap-estimate.ts';
 import { IGNORE_SLOT, NoCollideTable } from './no-collide.ts';
 import { type FixedStoragePlan, hullVec4s as hullSize, StorageCapacityError } from './storage-budget.ts';
-import { GEOMETRY_OFFSET_LIMIT, GeometryAllocator, geometryShapeCode } from './geometry-buffer.ts';
+import { compoundRecordVec4s, GEOMETRY_OFFSET_LIMIT, GeometryAllocator, geometryShapeCode, packCompoundShape } from './geometry-buffer.ts';
 import { C_GEOMETRY_PAIRS, C_STAGED, OVERFLOW_GEOMETRY } from './layout.ts';
 import { STAGED_MASK } from './wgsl-geometry.ts';
 import { bodyBytes, BUFFER_DESCRIPTOR_VERSION, type SolverBuffers3D } from './buffer-descriptor.ts';
@@ -62,7 +65,7 @@ import { OverflowGuard3D, type OverflowGuardMode } from './overflow-guard.ts';
 import { itemName, TargetStage3D, type SkinInfluence, type TargetItem, type TargetOffset } from './targets.ts';
 import { STANDARD_SENSOR_BIT } from './sensor-preparation.ts';
 import { IslandStage3D, ISLAND_NONE } from './islands.ts';
-import { checkSleepParams, H_AWAKE, H_DROPPED, H_FELL, H_MOVERS, H_PARK_C, H_PARK_M, H_PARK_OVERFLOW, H_RESTORE_OVERFLOW, H_RESTORED, H_RETRIES, H_SKIPPED, H_SLEEPING, H_STORE, H_WOKE, HEADER_WORDS, R_ALLOW, R_COLD, R_FORBID, R_KEEP_MASS, R_PROBE, R_RESET, R_WAKE, S_SLEEPING, SleepStage3D, sleepArrays, type GpuSleep3D, type GpuSleepParams } from './sleeping.ts';
+import { checkSleepParams, H_AWAKE, H_DROPPED, H_FELL, H_MOVERS, H_PARK_C, H_PARK_M, H_PARK_OVERFLOW, H_RESTORE_OVERFLOW, H_RESTORED, H_RETRIES, H_SKIPPED, H_SLEEPING, H_STORE, H_WOKE, HEADER_WORDS, R_ALLOW, R_COLD, R_FORBID, R_KEEP_MASS, R_PROBE, R_RESET, R_WAKE, S_SLEEPING, SleepStage3D, sleepArrays, type GpuSleep3D, type SleepDirect, type GpuSleepParams } from './sleeping.ts';
 export type { GpuSleep3D, GpuSleepParams } from './sleeping.ts';
 import type { SleepParams } from '../ref/sleep.ts';
 
@@ -519,7 +522,10 @@ export interface GpuSolverOptions {
    * back to the default indirect encoding while no valid counts are known: before the first
    * readback, after bodies, particles, joints or a lifecycle change, storage growth, a colour-cap
    * or primalLanes change since that readback, or when it reported pending (clashing) bodies.
-   * Unmeasured on the M1 and GTX 1080, hence opt-in. Not with a custom solve module.
+   * Unmeasured on the M1 and GTX 1080, hence opt-in. Not with a custom solve module. With `sleep`
+   * (STE-3332) the dual, the sleep stage's sleepEdges, park and unpark passes and the rigid primal's
+   * spare colours (one primalTail dispatch) are encoded directly too, once a readback has sized them;
+   * their kernels loop over every item whatever they launch, so the results stay bit-identical.
    */
   directPrimal?: boolean;
   /**
@@ -562,14 +568,32 @@ export interface GpuSolverOptions {
    */
   bodyFrameInertia?: boolean;
   /**
-   * Opt-in, default none (2026-12-04, ./wgsl-position-precision.ts, docs/API.md "Position precision"): each
-   * dynamic body's position is kept as the f32 `pos` plus a part below its ulp, so primal updates smaller than
-   * half an ulp (which the default rounds away far from the origin, stalling stiff systems short of rest) are
-   * kept. 'compensated' carries that part from step to step; 'displacement' only within a step (compared in the
-   * findings). No new buffer or binding. Absent, the solve and particle modules are exactly the default's. Not
-   * with a custom solve module.
+   * 2026-12-04, ./wgsl-position-precision.ts, docs/API.md "Position precision": each dynamic body's position
+   * kept as the f32 `pos` plus a part below its ulp, so primal updates smaller than half an ulp (which plain f32
+   * rounds away away from the origin, stalling stiff systems short of rest) are kept. 'compensated' carries that
+   * part from step to step; 'displacement' only within a step (compared in the findings); 'f32' never. Absent:
+   * 'f32' until the solver holds bending elements (from the reference, or at the first appendBends or appendAeros), then
+   * 'compensated' (a bending strip 1 m from the origin otherwise stops 16% short; lead decision, 2026-12-04).
+   * No new buffer or binding. Without bending and the option, the modules are exactly the f32 ones. Not with a
+   * custom solve module.
    */
-  positionPrecision?: PositionPrecision;
+  positionPrecision?: PositionPrecision | 'f32';
+  /**
+   * Contact-stability variants of the built-in solve module (STE-3702, ./wgsl-stability.ts, docs/API.md "Update
+   * guard"). `updateGuard`: a body whose primal update is not finite, moves it more than layout.ts MAX_ITERATION_MOVE
+   * or leaves a rotation that is not unit is put back to its previous iterate; its default is layout.ts
+   * BODY_UPDATE_GUARD (false). `trustRegion` and `contactPenaltyMass`: opt-in, see SolveStability (docs/API.md
+   * "Trust region"). Absent (or false), the solve modules are exactly the default's. Not with a custom solve module.
+   */
+  stability?: SolveStability;
+  /**
+   * Opt-in, default false (STE-3702, ./wgsl-hull-vertices.ts, docs/API.md "Hulls"): a hull's face contact also
+   * keeps the incident shape's vertices behind the reference face that are not on the one incident face it clips
+   * (an irregular hull's lowest vertices need not share a face: 2 mm or 3 cm into a box floor, a 20-point hull lost
+   * such vertices in 167 of 400 poses, and slow irregular hulls sank through the floor of a mixed pour). Absent or
+   * false, every contacts module is exactly the default's. Not with a custom contacts module.
+   */
+  hullVertexContacts?: boolean;
   /**
    * Opt-in island sleeping (docs/SLEEPING_AND_DISPATCH_DESIGN.md §4, S3; ./sleeping.ts), with the
    * reference's thresholds (../ref/sleep.ts SleepParams: defaultSleep() is the recommended rule).
@@ -589,8 +613,10 @@ interface BodyInfo extends WorldAnchorMaterial {
   sphere: boolean;
   /** A capsule (../ref/capsule.ts): only the capsule contacts and raycast variants collide it. */
   capsule?: boolean;
-  /** A geometry body (a static mesh, ../shapes.ts geometryOf): only the geometry path collides it. */
+  /** A geometry body (a static mesh, ../shapes.ts geometryOf, or a compound): only the geometry path collides it. */
   geometry?: boolean;
+  /** A compound (../ref/compound.ts): the shape whose record it uses (compoundSlots). */
+  compound?: CompoundShape;
   size: [number, number, number];
   /** The hull it collides as (../shapes.ts hull), when hulls are on. */
   hull?: HullShape;
@@ -883,8 +909,17 @@ export class GpuSolver3D {
   private readonly jointTuning: Readonly<JointTuning> | null;
   /** GpuSolverOptions.bodyFrameInertia. */
   readonly bodyFrameInertia: boolean;
-  /** GpuSolverOptions.positionPrecision (null: the default). */
-  readonly positionPrecision: PositionPrecision | null;
+  /** GpuSolverOptions.hullVertexContacts. */
+  readonly hullVertexContacts: boolean;
+  /** GpuSolverOptions.positionPrecision as given (undefined: decided by bending, see there). */
+  private readonly precisionOption: PositionPrecision | 'f32' | undefined;
+  /** The precision variant the modules hold (null: plain f32); changes once, when bending turns 'compensated' on. */
+  get positionPrecision(): PositionPrecision | null {
+    return this.precision;
+  }
+  private precision: PositionPrecision | null;
+  /** GpuSolverOptions.stability, its defaults resolved (null: none of it). */
+  readonly stability: Readonly<SolveStability> | null;
   /** Whether the solve module holds the swing-twist limit rows (T_SWING_TWIST), as `hinge` (enableSwingTwist). */
   private swingTwist = false;
   /** @internal World command intent not submitted yet. */
@@ -905,6 +940,8 @@ export class GpuSolver3D {
   /** The geometry buffer's blocks (./geometry-buffer.ts): hull records and `allocateGeometry`'s, one address space. */
   private geometry = new GeometryAllocator();
   private readonly hullSlots = new Map<HullShape, HullSlot>();
+  /** Compound records (STE-3343 WC-10) in the geometry buffer, one a shape, kept while a body uses it. */
+  private readonly compoundSlots = new Map<CompoundShape, { offset: number; refs: number }>();
   /** @internal One past the last vec4 of the geometry buffer ever handed out (the hull buffer's `top`; tests read it). */
   get hullTop(): number {
     return this.geometry.top;
@@ -965,10 +1002,19 @@ export class GpuSolver3D {
   directHeadroom = 1;
   /** Bumped by every change after which the last readback's colour sizes are stale. */
   private directEpoch = 0;
+  /**
+   * Direct dual (directPrimal with sleep, STE-3332): workgroups for every joint and contact pair at
+   * the last counters readback; null (the indirect dual) until the first.
+   */
+  private dualWorkgroups: number | null = null;
+  /** forceDualWorkgroups' gated count (tests only), until the next readCounters. */
+  private forcedGated: number | null = null;
+  /** Whether the dual has its direct variant: directPrimal with sleep (STE-3332). */
+  private readonly directDual: boolean;
   /** The epoch, colour cap and lanes rule the last encoded step ran with (readCounters takes them). */
   private stepDirect = { epoch: -1, cap: 0, lanes: '' };
   /** The colour sizes from the last valid readback, as workgroups (k * MAX_COLORS + colour), with what they are valid for. */
-  private directSizes: { epoch: number; cap: number; lanes: string; workgroups: Uint32Array; forced?: boolean } | null = null;
+  private directSizes: { epoch: number; cap: number; lanes: string; workgroups: Uint32Array; forced?: boolean; colors?: number } | null = null;
   /** Whether a rigid slot holds a body with mass (D2), refreshed when radiiDirty says bodies changed. */
   private anyDynamicRigid = true;
   private tailBodies = Infinity;
@@ -1050,7 +1096,7 @@ export class GpuSolver3D {
   /** The collision's host scalars, rewritten each step */
   private readonly collisionInput: CollisionInput = { parity: 0, bodyCount: 0, backend: null, updateRefs: false, reuseManifolds: false, fixedLarge: false, prepareSensors: false };
   /** The solve's host scalars, rewritten each step */
-  private readonly solveInput: SolveInput = { parity: 0, bodyCount: 0, jointCount: 0, iterations: 0, colorCap: 0, sparseTail: false, liveWorldAnchors: false, direct: null, rigidPrimal: true };
+  private readonly solveInput: SolveInput = { parity: 0, bodyCount: 0, jointCount: 0, iterations: 0, colorCap: 0, sparseTail: false, liveWorldAnchors: false, direct: null, dualWorkgroups: null, tailFrom: null, rigidPrimal: true };
 
   private cellSize = 1;
   /** The particle contact distance this step uses (Params.up.w), and the one the grid cells were sized with. */
@@ -1124,6 +1170,7 @@ export class GpuSolver3D {
     }
     if (options.directPrimal && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: directPrimal needs the built-in solve shaders (a custom solve module has no direct primal)');
     this.directPrimal = options.directPrimal ?? false;
+    this.directDual = this.directPrimal && options.sleep !== undefined;
     this.skipRigidPrimal = options.skipRigidPrimal ?? false;
     if (options.shaders?.solve !== undefined && !/\bfn\s+primalChunks\s*\(/.test(options.shaders.solve)) {
       throw new Error('GpuSolver3D shaders.solve must retain primalChunks and serialize clashing colours in primal/primalSparse; derive the module from the current solveWGSL.');
@@ -1133,15 +1180,22 @@ export class GpuSolver3D {
     if (options.bodyFrameInertia !== undefined && typeof options.bodyFrameInertia !== 'boolean') throw new Error('GpuSolver3D: bodyFrameInertia must be boolean');
     if (options.bodyFrameInertia && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: bodyFrameInertia needs the built-in solve shaders');
     this.bodyFrameInertia = options.bodyFrameInertia ?? false;
-    if (options.positionPrecision !== undefined && options.positionPrecision !== 'compensated' && options.positionPrecision !== 'displacement') throw new Error("GpuSolver3D: positionPrecision must be 'compensated' or 'displacement'");
-    if (options.positionPrecision && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: positionPrecision needs the built-in solve shaders');
-    this.positionPrecision = options.positionPrecision ?? null;
+    if (options.positionPrecision !== undefined && options.positionPrecision !== 'compensated' && options.positionPrecision !== 'displacement' && options.positionPrecision !== 'f32') throw new Error("GpuSolver3D: positionPrecision must be 'compensated', 'displacement' or 'f32'");
+    if ((options.positionPrecision === 'compensated' || options.positionPrecision === 'displacement') && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: positionPrecision needs the built-in solve shaders');
+    this.precisionOption = options.positionPrecision;
+    // layout.ts BODY_UPDATE_GUARD's default applies to the built-in modules; a custom one refuses only an explicit option
+    this.stability = options.shaders?.solve !== undefined && options.stability === undefined ? null : checkStability(options.stability, 'GpuSolver3D');
+    if (this.stability && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: stability needs the built-in solve shaders');
+    if (options.hullVertexContacts !== undefined && typeof options.hullVertexContacts !== 'boolean') throw new Error('GpuSolver3D: hullVertexContacts must be boolean');
+    if (options.hullVertexContacts && options.shaders?.contacts !== undefined) throw new Error('GpuSolver3D: hullVertexContacts needs the built-in contact shaders');
+    this.hullVertexContacts = options.hullVertexContacts ?? false;
     this.distance = options.distanceElements ? 'rigid' : distanceCode(ref);
     this.hinge = ref.forces.some((f) => f instanceof Hinge);
     this.strainLimit = strainLimitCode(ref, 'GpuSolver3D');
     this.aero = ref.forces.some((f) => f instanceof Aero);
     this.bending = this.aero || ref.forces.some((f) => f instanceof QuadraticBending);
     if (this.bending) GpuSolver3D.checkBendingOptions(options, 'GpuSolver3D');
+    this.precision = this.precisionFor(this.bending);
     this.damping = dampingCode(ref, 'GpuSolver3D');
     if (this.damping && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: a custom solve module (shaders.solve) has no damping rows: use the built-in solve shaders');
     if (this.hinge && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: a custom solve module (shaders.solve) has no hinge rows: use the built-in solve shaders, or no Hinge');
@@ -1303,7 +1357,7 @@ export class GpuSolver3D {
       }
       if (sleep) {
         // Its own buffers, modules and layouts; the parked store starts at the contact storage's size
-        this.sleepStage = new SleepStage3D(device, this.storage, this.bodyCapacity, sleep, this.manifoldCapacity, this.contactCapacity);
+        this.sleepStage = new SleepStage3D(device, this.storage, this.bodyCapacity, sleep, this.manifoldCapacity, this.contactCapacity, this.directDual);
         this.sleepStage.bind();
       }
     } catch (error) {
@@ -1375,6 +1429,7 @@ export class GpuSolver3D {
       sensorProof: this.sensorProof,
       contacts: shaders.contacts,
       particles,
+      ...(this.hullVertexContacts ? { hullVertexContacts: true } : {}),
       argsCode: makeArgsWGSL(PRELUDE_3D, { ...ARGS_ITEMS_3D, colorThreads: ARGS_ITEMS_3D.colorThreads + (particles ? PARTICLE_BUCKET_WGSL : ''), colors: `
       let sparse = (params.flags & FLAG_SPARSE_COLORS) != 0u;
       let n = colorThreads(color[params.colorStartOffset + c + 1u] - color[params.colorStartOffset + c]);
@@ -1395,7 +1450,7 @@ ${particleArgs}    ` }),
     // Rigid-only solvers (no distance element) compile exactly the modules they did before D1-4
     const builtIn = this.distance === 'none' && !this.hinge && !this.swingTwist ? (this.sensorProof ? sensorProofSolveWGSL : solveBodyAuxWGSL) : solveWGSLFor(this.distance, this.hinge, this.sensorProof, this.swingTwist);
     const limited = this.strainLimit ? limitSolveWGSL(builtIn) : builtIn;
-    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? positionPrecisionWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), this.positionPrecision), custom: !!shaders.solve, particles, distance: this.distance, hinge: this.hinge, ...(this.swingTwist ? { swingTwist: true } : {}), sensorProof: this.sensorProof, ...(this.directPrimal ? { directPrimal: true } : {}), ...(this.jointTuning ? { joints: this.jointTuning } : {}), ...(this.bodyFrameInertia ? { bodyFrameInertia: true } : {}), ...(this.positionPrecision ? { positionPrecision: this.positionPrecision } : {}), ...(this.strainLimit ? { strainLimit: true } : {}), ...(this.bending ? { bending: true } : {}), ...(this.aero ? { aero: true } : {}), ...(this.damping ? { damping: true } : {}) });
+    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? stabilityWGSL(positionPrecisionWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), this.precision), this.stability), custom: !!shaders.solve, particles, distance: this.distance, hinge: this.hinge, ...(this.swingTwist ? { swingTwist: true } : {}), sensorProof: this.sensorProof, ...(this.directPrimal ? { directPrimal: true, ...(this.directDual ? { directDual: true } : {}) } : {}), ...(this.jointTuning ? { joints: this.jointTuning } : {}), ...(this.bodyFrameInertia ? { bodyFrameInertia: true } : {}), ...(this.precision ? { positionPrecision: this.precision } : {}), ...(this.stability ? { stability: this.stability } : {}), ...(this.strainLimit ? { strainLimit: true } : {}), ...(this.bending ? { bending: true } : {}), ...(this.aero ? { aero: true } : {}), ...(this.damping ? { damping: true } : {}) });
   }
 
   private allocateJoints(capacity: number): void {
@@ -1443,11 +1498,16 @@ ${particleArgs}    ` }),
     if (bodies.some(isCapsule)) this.useCapsules();
     // and a geometry body the geometry path (STE-3343 WC-4)
     if (bodies.some((b) => geometryOf(b) !== undefined)) this.useGeometry();
+    // and a compound the geometry path's compound variants (STE-3343 WC-10)
+    if (bodies.some(isCompound)) this.useCompounds();
     this.manifoldsValid = false;
     this.directEpoch++;
     const f = new Float32Array(Math.max(bodies.length, 1) * BODY_FLOATS);
     bodies.forEach((b, k) => {
       const info = this.pack(b, f, k * BODY_FLOATS, this.bodies[first + k]?.hull);
+      // The slot's old compound record goes when nothing else uses it (pack took the new one first)
+      const before = this.bodies[first + k]?.compound;
+      if (before) this.releaseCompound(before);
       if (!resetContacts) f[k * BODY_FLOATS + B_INITIAL_POS + 3] = this.nativeSensors ? BODY_DIRTY | this.lifecycle[first + k] : 0;
       else this.lifecycle[first + k] = 0;
       if (this.bodies[first + k]?.radius !== info.radius || this.bodies[first + k]?.dynamic !== info.dynamic) this.radiiDirty = true;
@@ -1646,6 +1706,7 @@ ${particleArgs}    ` }),
         if (was?.radius !== info.radius || was?.dynamic !== info.dynamic) this.radiiDirty = true;
         // Boxes now: a hull the slot collided as goes when nothing else uses it
         if (was?.hull) this.releaseHull(was.hull);
+        if (was?.compound) this.releaseCompound(was.compound);
         this.bodies[indices[i]] = { ...info, size: [...info.size] as [number, number, number] };
       }
       this.device.queue.writeBuffer(this.bodyBuffer, indices[k] * BODY_FLOATS * 4, f);
@@ -1687,6 +1748,12 @@ ${particleArgs}    ` }),
       // Masked commands upload no shape lane: retain the actual GPU geometry and hull lease.
       if (current) return this.noteMeshShape({ ...current, mass: Math.fround(b.mass), moments: Array.from(b.moment, Math.fround), dynamic: b.mass > 0 });
       const sphere = isSphere(b);
+      if (isCompound(b)) {
+        this.useCompounds();
+        f[o + B_ANGVEL + 3] = geometryShapeCode(this.acquireCompound(b.shape));
+        if (old) this.releaseHull(old);
+        return { mass: Math.fround(b.mass), moments: Array.from(b.moment, Math.fround), nativeShape: 'unsupported', sensorProofEligible: false, radius: b.radius, dynamic: b.mass > 0, sphere: false, geometry: true, compound: b.shape, size: [b.size[0], b.size[1], b.size[2]] };
+      }
       const geometry = geometryOf(b);
       if (geometry !== undefined) {
         this.useGeometry();
@@ -1935,10 +2002,14 @@ ${particleArgs}    ` }),
     manifolds.forEach((m, i) => {
       mu.set([index.get(m.bodyA!)!, index.get(m.bodyB)!, k, m.contacts.length], i * MANIFOLD_WORDS);
       mf.set([m.basis[0], m.basis[1], m.basis[2], m.friction], i * MANIFOLD_WORDS + M_GEO);
+      // A compound child pair's keys carry its children (./compound-keys.ts), as the GPU stages them
+      const children = m.childA >= 0 || m.childB >= 0;
+      const rolling = children && (childRolls(m.bodyA!, m.childA) || childRolls(m.bodyB, m.childB));
       for (const c of m.contacts) {
         const o = k++ * CONTACT_WORDS;
         cf.set(c.rA, o + K_RA);
-        cu[o + K_RA + 3] = (c.feature >>> 0) | (c.stick ? STICK_BIT : 0);
+        const feature = children ? compoundKey(c.feature >>> 0, Math.max(m.childA, 0), Math.max(m.childB, 0), rolling) : c.feature >>> 0;
+        cu[o + K_RA + 3] = feature | (c.stick ? STICK_BIT : 0);
         cf.set([...c.rB, c.C0[0]], o + K_RB);
         cf.set([...c.penalty, c.C0[1]], o + K_PEN);
         cf.set([...c.lambda, c.C0[2]], o + K_LAM);
@@ -2049,6 +2120,28 @@ ${particleArgs}    ` }),
     if (pins > 1) this.hullPins.set(shape, pins - 1);
     else this.hullPins.delete(shape);
     this.releaseHull(shape);
+  }
+
+  // --- Compounds (STE-3343 WC-10) ------------------------------------------------------------------
+
+  /** A compound shape's record offset in the geometry buffer, packed and uploaded on first use. */
+  private acquireCompound(shape: CompoundShape): number {
+    const slot = this.compoundSlots.get(shape);
+    if (slot) {
+      slot.refs++;
+      return slot.offset;
+    }
+    const offset = this.allocateGeometry(compoundRecordVec4s(shape.children.length));
+    this.writeGeometry(offset, packCompoundShape(shape.children));
+    this.compoundSlots.set(shape, { offset, refs: 1 });
+    return offset;
+  }
+
+  private releaseCompound(shape: CompoundShape): void {
+    const slot = this.compoundSlots.get(shape);
+    if (!slot || --slot.refs > 0) return;
+    this.compoundSlots.delete(shape);
+    this.freeGeometry(slot.offset);
   }
 
   /**
@@ -2401,10 +2494,16 @@ ${particleArgs}    ` }),
   }
 
   /** The built-in solve module with or without the hinge, swing-twist, strain-limit and bending rows, tuned. */
-  private builtInSolveCode(hinge: boolean, swingTwist: boolean, strainLimit: boolean, bending = this.bending): string {
+  private builtInSolveCode(hinge: boolean, swingTwist: boolean, strainLimit: boolean, bending = this.bending, precision = this.precision): string {
     const code = this.distance === 'none' && !hinge && !swingTwist ? (this.sensorProof ? sensorProofSolveWGSL : solveBodyAuxWGSL) : solveWGSLFor(this.distance, hinge, this.sensorProof, swingTwist);
     const limited = strainLimit ? limitSolveWGSL(code) : code;
-    return positionPrecisionWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), this.positionPrecision);
+    return stabilityWGSL(positionPrecisionWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), precision), this.stability);
+  }
+
+  /** The precision variant for GpuSolverOptions.positionPrecision with or without bending elements. */
+  private precisionFor(bending: boolean): PositionPrecision | null {
+    if (this.precisionOption === 'f32') return null;
+    return this.precisionOption ?? (bending ? 'compensated' : null);
   }
 
   /**
@@ -2454,9 +2553,13 @@ ${particleArgs}    ` }),
     if (this.sleepStage) throw new Error('GpuSolver3D: bending elements are refused with sleep (its kernels read two endpoints a joint)');
     // Every text first (a rewrite that misses throws before anything changes)
     const topology = this.topologyCode(true, this.aero);
-    const solve = this.builtInSolveCode(this.hinge, this.swingTwist, this.strainLimit, true);
-    this.solve.recompile(solve, this.hinge, this.nativeSensors, this.swingTwist, this.strainLimit, true, this.aero);
+    // With the option absent the modules turn compensated here too (no other work: between steps every lo
+    // field still holds the f32 solver's inertial target, which the variant reads as lo = 0)
+    const precision = this.precisionFor(true);
+    const solve = this.builtInSolveCode(this.hinge, this.swingTwist, this.strainLimit, true, precision);
+    this.solve.recompile(solve, this.hinge, this.nativeSensors, this.swingTwist, this.strainLimit, true, this.aero, this.damping, precision);
     this.topology.recompile(topology);
+    this.precision = precision;
     this.bending = true;
     this.storage.jointArity = 4;
     this.rebuildBindings();
@@ -3090,7 +3193,7 @@ ${particleArgs}    ` }),
     this.useGeometry(true);
   }
 
-  private useGeometry(heightfields = false): void {
+  private useGeometry(heightfields = false, compounds = false): void {
     if (this.collision.geometry) {
       if (heightfields) this.collision.useGeometry(true);
       return;
@@ -3098,7 +3201,7 @@ ${particleArgs}    ` }),
     if (this.collisionBackend) throw new Error('GpuSolver3D: static meshes collide only through the built-in geometry path, not with a collision backend installed');
     if (this.fixed) throw new Error('GpuSolver3D: static meshes need adaptive storage (fixed storage plans no staging buffer for their contacts)');
     if (this.nativeSensors || this.sensorProof) throw new Error('GpuSolver3D: static meshes are not supported with sensors (their contacts are not prepared for sensors)');
-    this.collision.useGeometry(heightfields);
+    this.collision.useGeometry(heightfields, compounds);
     this.storage.allocateStaging(INITIAL_STAGING);
     if (this.storage.contactBuffers) this.collision.bind();
   }
@@ -3127,6 +3230,26 @@ ${particleArgs}    ` }),
     const manifolds = Math.max(4096, this.bodyCapacity) + floor;
     if (manifolds > this.manifoldCapacity) this.allocateContacts(this.contactCapacity, this.pairCapacity, Math.max(manifolds, 1.25 * this.manifoldCapacity));
     else this.collision.bind();
+  }
+
+  /**
+   * Whether geometryContacts, emitStaged and raycasts on this solver have their compound variants (sticky from the first
+   * compound, STE-3343 WC-10; ./wgsl-compound.ts).
+   */
+  get hasCompounds(): boolean {
+    return this.collision.compounds;
+  }
+
+  /** @internal prepareGeometry for a compound (World.addCompound): the geometry path and its compound variants, compiled before a slot is taken. */
+  prepareCompounds(): void {
+    this.useCompounds();
+  }
+
+  /** The geometry path (refused as for meshes: a collision backend, fixed storage, sensors) with its compound variants, once. */
+  private useCompounds(): void {
+    if (this.collision.compounds) return;
+    if (this.collision.geometry) this.collision.useCompounds();
+    else this.useGeometry(false, true);
   }
 
   private useCapsules(): void {
@@ -3727,7 +3850,8 @@ ${particleArgs}    ` }),
 
     // Collision (with sleep, the wake passes first: woken islands' parked contacts become last step's)
     beginPhase();
-    this.sleepStage?.encodeStart(pass, cur, B);
+    const sleepDirect = this.sleepDirect();
+    this.sleepStage?.encodeStart(pass, cur, B, sleepDirect);
     const collide = this.collisionInput;
     collide.parity = cur;
     // Every block slot: particles collide with rigid bodies (D1-5, DEFORMABLES_DESIGN §5), and the
@@ -3763,6 +3887,9 @@ ${particleArgs}    ` }),
     input.sparseTail = this.useSparseColors;
     input.liveWorldAnchors = liveWorldAnchors;
     input.direct = this.directPrimal ? this.directWorkgroups() : null;
+    input.dualWorkgroups = this.directDual ? this.dualWorkgroups : null;
+    // The spare colours above those the last readback saw used run as one tail (directPrimal with sleep)
+    input.tailFrom = this.directDual && input.direct && this.directSizes?.colors !== undefined ? Math.max(1, this.directSizes.colors) : null;
     input.rigidPrimal = !(this.skipRigidPrimal && this.particleCapacity > 0 && !this.anyDynamicRigid);
     this.solve.encode(pass, input);
     if (hold) this.guard!.encodeRestore(pass, B, J);
@@ -3774,7 +3901,7 @@ ${particleArgs}    ` }),
     }
     // Sleep: the criterion over this step's constraints and velocities, then what falls asleep parks
     if (this.sleepStage) {
-      this.sleepStage.encodeEnd(pass, cur, B);
+      this.sleepStage.encodeEnd(pass, cur, B, sleepDirect);
       this.sleepStep = this.stepCount;
       this.encodedEpoch = this.sleepEpoch;
     }
@@ -3830,6 +3957,11 @@ ${particleArgs}    ` }),
 
   async readCounters(): Promise<GpuCounters3D> {
     const c = this.directPrimal ? await this.readCountersAndSizes() : new Uint32Array(await this.read(this.storage.counterBuffer, COUNTER_WORDS * 4));
+    if (this.directDual) {
+      this.forcedGated = null;
+      const constraints = this.jointCount + Math.min(c[C_MANIFOLDS], this.manifoldCapacity) * this.directHeadroom;
+      this.dualWorkgroups = Math.min(this.device.limits.maxComputeWorkgroupsPerDimension, Math.max(1, Math.ceil(constraints / WORKGROUP_SIZE)));
+    }
     const counters: GpuCounters3D = { tailBodies: c[C_TAIL_BODIES], pairs: c[C_PAIRS], contacts: c[C_CONTACTS], manifolds: c[C_MANIFOLDS], overflow: c[C_OVERFLOW], clashes: c[C_CLASHES], colors: c[C_NUM_COLORS] };
     if (this.guard) {
       counters.overflowSteps = c[C_OVERFLOW_STEPS];
@@ -3965,19 +4097,40 @@ ${particleArgs}    ` }),
         workgroups[k * MAX_COLORS + col] = Math.min(limit, Math.max(1, Math.ceil(words[base + 3 * col] * this.directHeadroom)));
       }
     }
-    this.directSizes = { epoch: step.epoch, cap: step.cap, lanes: step.lanes, workgroups };
+    this.directSizes = { epoch: step.epoch, cap: step.cap, lanes: step.lanes, workgroups, colors: c[C_NUM_COLORS] };
     return c;
   }
 
   /**
    * @internal Tests only: use `workgroups` (k * MAX_COLORS + colour, each at least 1) as the direct
    * primal's counts from the next step until the next readCounters, whatever the scene, cap, lanes
-   * or clash state (the kernels' own guard is what keeps clashing colours exact).
+   * or clash state (the kernels' own guard is what keeps clashing colours exact). With `tailFrom`
+   * (directPrimal with sleep), the rigid colours from it run as the primal tail.
    */
-  forceDirectWorkgroups(workgroups: ArrayLike<number>): void {
+  forceDirectWorkgroups(workgroups: ArrayLike<number>, tailFrom?: number): void {
     if (!this.directPrimal) throw new Error('forceDirectWorkgroups: directPrimal is off');
     const w = Uint32Array.from({ length: 2 * MAX_COLORS }, (_, i) => Math.max(1, workgroups[i] ?? 1));
-    this.directSizes = { epoch: this.directEpoch, cap: this.colorCap, lanes: this.lanesKey(), workgroups: w, forced: true };
+    this.directSizes = { epoch: this.directEpoch, cap: this.colorCap, lanes: this.lanesKey(), workgroups: w, forced: true, ...(tailFrom !== undefined ? { colors: tailFrom } : {}) };
+  }
+
+  /**
+   * The sleep stage's direct counts (directPrimal with sleep): with the direct dual's, once a readback
+   * has sized it; null (its indirect passes) until then.
+   */
+  private sleepDirect(): SleepDirect | null {
+    if (!this.directDual || !this.sleepStage || this.dualWorkgroups === null) return null;
+    return { edges: this.dualWorkgroups, gated: this.forcedGated ?? this.sleepStage.gatedWorkgroups(this.jointCount, this.manifoldCapacity) };
+  }
+
+  /**
+   * @internal Tests only: launch the direct dual and sleepEdges (directPrimal with sleep) with
+   * `workgroups`, and the sleep stage's gated direct passes with `gated` (default: their own count),
+   * from the next step until the next readCounters, whatever the scene (their loops cover the rest).
+   */
+  forceDualWorkgroups(workgroups: number, gated?: number): void {
+    if (!this.directDual) throw new Error('forceDualWorkgroups: the direct dual needs directPrimal and sleep');
+    this.dualWorkgroups = Math.max(1, Math.floor(workgroups));
+    this.forcedGated = gated === undefined ? null : Math.max(1, Math.floor(gated));
   }
 
   /** Bodies per colour below which two threads per body pay off (measured, docs/FINDINGS.md). */
