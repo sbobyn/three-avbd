@@ -19,6 +19,7 @@ import { worldAnchorPolicyWGSL } from './wgsl-world-anchor-policy.ts';
 import { DIRECT_PRIMAL_WGSL, nativeSensorSolveWGSL, solveWGSLFor, type DistanceCode } from './wgsl-solve.ts';
 import { tuneJointsWGSL, type JointTuning } from './wgsl-joint-tuning.ts';
 import { bodyFrameInertiaWGSL } from './wgsl-body-inertia.ts';
+import { type PositionPrecision, positionPrecisionParticlesWGSL, positionPrecisionWGSL } from './wgsl-position-precision.ts';
 import { DIRECT_PRIMAL_PARTICLES_WGSL, makeParticleSolveWGSL } from './wgsl-particles.ts';
 import { limitParticlesWGSL, limitSolveWGSL } from './wgsl-strain-limit.ts';
 import { bendParticlesWGSL, bendSolveWGSL } from './wgsl-bending.ts';
@@ -140,6 +141,8 @@ export interface SolveStageOptions {
   bending?: boolean;
   /** Whether `code` was made with body-frame inertia (./wgsl-body-inertia.ts), which the native-sensor variant gets too. Default false. */
   bodyFrameInertia?: boolean;
+  /** The position-precision variant `code` was made with (./wgsl-position-precision.ts), which primalParticles and the native-sensor variant get too. Default none. */
+  positionPrecision?: PositionPrecision;
 }
 
 export class SolveStage3D {
@@ -181,6 +184,7 @@ export class SolveStage3D {
   private strainLimit: boolean;
   private bending: boolean;
   private readonly bodyFrameInertia: boolean;
+  private readonly positionPrecision: PositionPrecision | null;
 
   constructor(device: GPUDevice, storage: SolveStorage, options: SolveStageOptions) {
     this.device = device;
@@ -196,6 +200,7 @@ export class SolveStage3D {
     this.strainLimit = options.strainLimit ?? false;
     this.bending = options.bending ?? false;
     this.bodyFrameInertia = options.bodyFrameInertia ?? false;
+    this.positionPrecision = options.positionPrecision ?? null;
     if (this.directPrimal && options.custom) throw new Error('SolveStage3D: a custom solve module has no direct primal');
     const R: GPUBufferBindingType = 'read-only-storage';
     const W: GPUBufferBindingType = 'storage';
@@ -267,7 +272,7 @@ export class SolveStage3D {
   private particleCode(sensors: boolean): string {
     const code = makeParticleSolveWGSL(sensors);
     const limited = this.strainLimit ? limitParticlesWGSL(code) : code;
-    return this.bending ? bendParticlesWGSL(limited) : limited;
+    return positionPrecisionParticlesWGSL(this.bending ? bendParticlesWGSL(limited) : limited, this.positionPrecision);
   }
 
   /** The world-anchor preparation's pipeline (null until prepareWorldAnchors). */
@@ -298,7 +303,7 @@ export class SolveStage3D {
     const d = this.device;
     const builtIn = this.distance === 'none' && !this.hinge && !this.swingTwist ? nativeSensorSolveWGSL : solveWGSLFor(this.distance, this.hinge, true, this.swingTwist);
     const limited = this.strainLimit ? limitSolveWGSL(builtIn) : builtIn;
-    const code = bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.joints), this.bodyFrameInertia);
+    const code = positionPrecisionWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.joints), this.bodyFrameInertia), this.positionPrecision);
     const module = d.createShaderModule({ code });
     const layout = d.createPipelineLayout({ bindGroupLayouts: [this.solveLayout, this.passLayout] });
     const make = (entryPoint: string, m = module) => d.createComputePipeline({ label: entryPoint, layout, compute: { module: m, entryPoint } });

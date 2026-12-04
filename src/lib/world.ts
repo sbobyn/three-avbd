@@ -140,6 +140,15 @@ export interface WorldOptions {
    */
   bodyFrameInertia?: boolean;
   /**
+   * Opt-in position precision (GpuSolverOptions.positionPrecision, docs/API.md "Position precision"): 'compensated'
+   * keeps each dynamic body's position as its f32 plus the part below its ulp, so a stiff strip, sheet or resting
+   * stack far from the origin settles as it does at the origin (f32 rounds away updates under half an ulp: 7.6 µm
+   * at 100 m). No new buffer or dispatch. Absent, the World compiles exactly what it did. Measured on an M4 Max only.
+   * 'displacement' keeps that part within a step only; it is kept for comparison (docs/FINDINGS.md) and settles
+   * worse far out.
+   */
+  positionPrecision?: 'compensated' | 'displacement';
+  /**
    * Opt-in island sleeping (STE-3332, docs/SLEEPING_AND_DISPATCH_DESIGN.md §5; absent or false: the
    * World compiles and encodes exactly what it did). `true` is the recommended rule, defaultSleep();
    * or thresholds of your own (SleepParams: linear and angular speed limits, the time an island must
@@ -1398,6 +1407,7 @@ export class World {
       ...(options.dispatch?.skipRigidPrimal ? { skipRigidPrimal: true } : {}),
       ...(jointTuning ? { joints: jointTuning } : {}),
       ...(options.bodyFrameInertia ? { bodyFrameInertia: true } : {}),
+      ...(options.positionPrecision ? { positionPrecision: options.positionPrecision } : {}),
       ...(sleep ? { sleep } : {}),
     });
     this.solver.lifecyclePending = () => this.resets.size > 0 || this.lifecycleDirty.size > 0;
@@ -1452,6 +1462,7 @@ export class World {
     }
     if (options.contactOverflowGuard !== undefined && typeof options.contactOverflowGuard !== 'boolean') throw new TypeError(`World.create: contactOverflowGuard must be true or false, not ${String(options.contactOverflowGuard)}`);
     if (options.bodyFrameInertia !== undefined && typeof options.bodyFrameInertia !== 'boolean') throw new TypeError(`World.create: bodyFrameInertia must be true or false, not ${String(options.bodyFrameInertia)}`);
+    if (options.positionPrecision !== undefined && options.positionPrecision !== 'compensated' && options.positionPrecision !== 'displacement') throw new TypeError(`World.create: positionPrecision must be 'compensated' or 'displacement', not ${String(options.positionPrecision)}`);
     worldSleep(options);
     for (const key of ['maxParticles', 'maxTargets'] as const) {
       const n = options[key];

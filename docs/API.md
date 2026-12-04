@@ -258,6 +258,12 @@ flowchart TD
   and direct variants, after the joint tuning) through [`wgsl-body-inertia.ts`](../src/avbd3d/gpu/wgsl-body-inertia.ts),
   a second text rewrite of named lines in `accumulate` and `warmStartBodies`; without it every module, write,
   layout and dispatch is what `9c8c62b` made ([Body-frame inertia](#body-frame-inertia-opt-in--2026-12-03-ste-3696)).
+  Since STE-3701 (2026-12-04, source `main` at `e3e305c` plus the `f32-origin-precision` branch) an opt-in
+  `positionPrecision` compiles every solve module (after the body-frame inertia rewrite) and the particle primal
+  through [`wgsl-position-precision.ts`](../src/avbd3d/gpu/wgsl-position-precision.ts), a third text rewrite of
+  named lines. Dynamic bodies' sub-ulp position part lives in `inertialPos.xyz`, and during a step in `vel.xyz` and
+  `angVel.xyz` (restored by `updateVelocities`), so no buffer, binding or dispatch is added. Without it every
+  module is unchanged ([Position precision](#position-precision-opt-in--2026-12-04-ste-3701)).
   Also since STE-3697 (2026-12-03) a ball joint with swing-twist limits is a `T_SWING_TWIST`
   record in the same table, solved by a second variant built the same way
   (`solveWGSLFor(distance, hinge, sensorProof, true)`; the angle helpers the hinge text shares are
@@ -1525,6 +1531,63 @@ times): Wall smash 2k 2.439 → 2.475 ms a step (+1.5 %; GPU solve 1.704 → 1.8
 existing rare elbow-limit burst in the 200 box ragdolls on stairs (a body at rest reaching 20 to 100
 rad/s in one step) occurred in 3 of 11 trajectories, against 1 of 11 without. FINDINGS gives the
 recommendation on the World default and the pinned tests a change of default would touch.
+
+### Position precision (opt-in) — 2026-12-04, STE-3701
+
+```ts
+const world = await World.create({ device, maxBodies, positionPrecision: 'compensated' });
+// on the solver: new GpuSolver3D(device, ref, { positionPrecision: 'compensated' })
+```
+
+Source: `main` at `e3e305c` plus the `f32-origin-precision` branch. Positions on the GPU are one f32 per
+axis, which resolves `ulp(x)`: 1.2e-7 m at 1 m, 7.6e-6 m at 100 m, 6.1e-5 m at 1 km. The primal moves a
+body by `pos − dx` each iteration, and a `dx` under half an ulp is rounded away. A system that converges
+slowly near rest (a stiff bending strip moves micrometres a step) therefore stops short of equilibrium
+away from the origin: the cloth worker's cantilever strip droops 0.657 mm at height 0, 16% less at 1 m,
+and not at all at 10 m. Rigid scenes degrade more gently (a resting stack jitters 6× more at 100 m; a slow
+pendulum loses 4.7% more amplitude over 20 s at 1 km). Measured cases and the mechanism: docs/FINDINGS.md
+"f32 position precision away from the origin".
+
+With `'compensated'` each dynamic body's position is `pos + lo`: `pos` (hi) is what every other stage
+reads, as before, and lo is the part below its ulp, so no update is lost and the next step starts where
+this one ended. Inside the solve:
+
+- **Updates** go into lo, and whole ulps move to hi (`transferLo`: `q = round(lo / u)·u` with `u` the
+  power-of-two ulp of hi read from its exponent bits; exact without relying on cancellation, which Dawn's
+  Metal backend reassociates away).
+- **Inertia and velocity** are formed from `hi − x⁻` (exact for nearby values) plus the small parts:
+  `x − x̃ = (hi − hi⁻) + lo − (x̃ − hi⁻)`, `v = ((hi − hi⁻) + (lo − lo⁻)) / h`.
+- **Constraints** are evaluated at hi + lo: a joint's or distance element's separation as
+  `(hi_a − hi_b) + lever arms + (lo_a − lo_b)` instead of the difference of two absolute anchors (each
+  rounded to ulp(x), 61 µm at 1 km); a contact's displacement since `x⁻` with lo's change; bending's
+  edge vectors with lo's differences. With hi alone in the constraints and hi + lo in the inertia, a resting
+  stack far out jittered more than by default (measured), so both read the same position.
+- **Compiler barrier.** Every hi difference passes through `opaque3` (a `select` on a uniform) before lo
+  is added. Without it the compiler regrouped `(hi_a − hi_b) + (lo_a − lo_b)` and lo was rounded away
+  again: the cantilever at 1 km settled 4.9% off its droop at the origin, against 0.01% with it.
+
+Storage: no new buffer, binding or record field. The primal entry points stay at eight storage buffers,
+and every `.w` of the body record is taken, so the option uses fields the default leaves idle during the
+iterations. `inertialPos.xyz` holds lo, at all times (its `.w`, the collision step stamp, is kept);
+`vel.xyz` holds `x̃ − x⁻` during the step; `angVel.xyz` holds lo at the step's start. `updateVelocities`
+restores `vel` and `angVel` as the default does, so readbacks, sleeping and collision see what they did.
+Only dynamic bodies take it; fixed, kinematic and sleeping bodies keep lo = 0. A pose write puts `x` into
+`inertialPos` (`body-reset.ts`). A value larger than two ulps of hi is not a lo any transfer could leave, so it is read as 0, and the
+write paths need no change. `World.read` returns hi: positions read back are rounded to the f32 grid
+exactly as before (the sub-ulp part is in the GPU's `inertialPos.xyz` for a tool that needs it).
+
+Composition: the rewrite (`src/avbd3d/gpu/wgsl-position-precision.ts`, named lines, failing loudly if one
+moved) applies to every built-in solve module the solver compiles (hinge, swing-twist, native-sensor,
+tuned, body-frame-inertia, bending and direct variants) and to the particle primal (strain-limit and
+bending rows included). Not with a custom solve module (`shaders.solve`: refused). Absent, every module,
+buffer, write and dispatch is the default's (`tests/position-precision-variant.test.ts`; the default's
+fingerprints stay pinned in `tests/body-frame-inertia-variant.test.ts`).
+
+`'displacement'` keeps lo within a step only and rounds it into hi at the step's end. It is kept for
+comparison and settles worse far out (FINDINGS). Cost on the M4 Max: 7% to 10% a step (Brick ring 9k
+1.49 → 1.64 ms, Box columns 100k 2.96 → 3.17 ms; the solve phase 0.20 to 0.26 ms more), with the same
+dispatches. Not measured on the M1 or GTX 1080. It stays opt-in. FINDINGS gives the recommendation on the
+default.
 
 ### Island sleeping (opt-in) — 2026-12-03, STE-3332
 
