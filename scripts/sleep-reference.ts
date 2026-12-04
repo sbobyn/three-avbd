@@ -15,7 +15,7 @@ import { Joint } from '../src/avbd3d/ref/forces.ts';
 import { Manifold } from '../src/avbd3d/ref/manifold.ts';
 import { transform, vec3 } from '../src/avbd3d/ref/math.ts';
 import { sceneByName } from '../src/avbd3d/ref/scenes.ts';
-import { defaultSleep } from '../src/avbd3d/ref/sleep.ts';
+import { s2Sleep } from '../src/avbd3d/ref/sleep.ts';
 import { Solver } from '../src/avbd3d/ref/solver.ts';
 
 const large = process.argv.includes('--large');
@@ -23,7 +23,7 @@ const mm = (m: number): string => (m * 1000).toFixed(1);
 
 function solver(sleep: boolean): Solver {
   const s = new Solver();
-  if (sleep) s.sleep = defaultSleep();
+  if (sleep) s.sleep = s2Sleep(); // S2's rule: these are S2's measurements (scripts/sleep-s2b.ts measures S2b's)
   return s;
 }
 
