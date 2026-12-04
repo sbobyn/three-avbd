@@ -10,6 +10,7 @@ import type { SdfCollisionBridge } from '../avbd3d/gpu/sdf-bridge.ts';
 import * as THREE from 'three/webgpu';
 import { releaseStorageAttribute } from './storage.ts';
 import { bodyFields, copyBodyPatch, observedField, assignBodyPatch, type BodyField, type BodyPatch } from './body-commands.ts';
+import { composeCompound, type CompoundPart } from './compound.ts';
 import { checkBodyMaterial, checkBodySize, checkDamping, checkDelta, checkDt, checkEffectiveDamping, checkEffectiveGravity, checkGravity, checkGravityScale, checkIterations, checkHalfLength, checkMaxSubsteps, checkParticleContactDistance, checkRadius, checkSensor, type BodyDamping, type DampingOptions } from './world-validation.ts';
 import { deviceCapabilities, worldCapabilities, checkRequiredHulls, type WorldCapabilities } from './capabilities.ts';
 import { BodyReset } from '../avbd3d/gpu/body-reset.ts';
@@ -197,6 +198,17 @@ export interface CapsuleOptions extends BodyOptions {
 export interface HullOptions extends BodyOptions {
   points?: ArrayLike<number>;
   shape?: HullShape;
+}
+
+/**
+ * A compound body (STE-3341, docs/WORLD_COLLIDERS_DESIGN.md §3, §7.3): up to 16 box, sphere, capsule and
+ * hull `parts`, each with a pose in the compound's own frame (`position` and `rotation` place that
+ * frame, as for a hull) and optionally its own density and friction. Mass, centre of mass and inertia
+ * are composed from the parts (overlaps count twice); `massProperties` overrides mass and moments only.
+ * NOT YET COLLIDABLE: `World.addCompound` validates and throws until the compound narrowphase (WC-10).
+ */
+export interface CompoundOptions extends BodyOptions {
+  parts: CompoundPart[];
 }
 
 /** Where a ray first meets a body. */
@@ -1526,6 +1538,41 @@ export class World {
     const body = this.add('hull', shape.size, { ...options, position, rotation }, shape);
     if (body && this.capabilities.hullCollisions === 'box-fallback') this.warnOnce('hull-fallback', 'addHull: this GPUDevice supports only bounding-box hull collisions; use requireHulls: true to reject this fallback at World.create');
     return body;
+  }
+
+  /**
+   * Add a compound body (CompoundOptions). **Not yet supported:** every input is validated (parts,
+   * limits, mass properties composed, the World's refusals) with an error naming the part and field, and
+   * then this throws the documented "not yet" error, because the narrowphase for compounds is the next
+   * step (docs/WORLD_COLLIDERS_DESIGN.md §10, WC-10); `capabilities.compounds` stays false. Nothing is
+   * allocated, queued or compiled, and a World that never calls it is unchanged.
+   */
+  addCompound(options: CompoundOptions): Body | null {
+    const what = 'addCompound';
+    this.assertMutableTopology();
+    if (options == null || typeof options !== 'object') throw new TypeError(`${what}: options must be an object`);
+    if (options.enabled !== undefined) checkEnabled(options.enabled);
+    checkBodyMaterial(options, what);
+    if (options.gravityScale !== undefined) this.checkGravityScale(options.gravityScale, what);
+    this.checkDamping(options.damping, what);
+    if (checkSensor(options.sensor, what, true)) throw new Error(`${what}: a compound cannot be a sensor (docs/WORLD_COLLIDERS_DESIGN.md §4.4)`);
+    copyBodyPatch(options);
+    if (options.massProperties) {
+      const { mass, moments } = options.massProperties;
+      if (!Array.isArray(moments) || moments.length !== 3 || ![mass, ...moments].every(v => Math.fround(v) > 0 && Number.isFinite(Math.fround(v)))) throw new Error('Mass and principal moments must be finite and positive');
+    }
+    // Parts checked and the mass properties composed, so a caller learns of a bad part before the World's refusals
+    const compound = composeCompound(options.parts, { density: options.density, friction: options.friction }, what);
+    if (this.sdfState !== 'off') throw new Error(`${what}: SDF collisions do not collide compounds; disable them first`);
+    if (this.solver.activeCollisionBackend) throw new Error(`${what}: compounds collide only through the built-in narrowphase, not a collision backend`);
+    if (this.solver.customShaders) throw new Error(`${what}: compounds need the built-in shaders (this World was made with custom shaders)`);
+    const hasCapsule = compound.children.some((c) => c.shape === 'capsule');
+    const hasHull = compound.children.some((c) => c.shape === 'hull');
+    if (this.solver.hulls && ((hasCapsule && (hasHull || this.slots.some((b) => b?.alive && b.shape === 'hull') || [...this.reservations].some((r) => r.state === 'active' && r.hull)))
+      || (hasHull && this.liveCapsules()))) {
+      throw new Error(`${what}: capsule and hull parts cannot meet on this World, because capsule-hull pairs are not collided where hulls are native (docs/API.md "Capsules")`);
+    }
+    throw new Error(`${what}: compound bodies are not yet supported (docs/WORLD_COLLIDERS_DESIGN.md §10, WC-10: the compound narrowphase has not landed); the options were valid (${compound.children.length} parts, mass ${compound.mass}), nothing was added, and capabilities.compounds is false`);
   }
 
   /** A live capsule exists (capsules and native hulls are refused together). */
