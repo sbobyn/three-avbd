@@ -38,10 +38,10 @@ export interface WorldCapabilities extends DeviceCapabilities {
    */
   readonly capsuleHullCollisions: false;
   /**
-   * Compound bodies (World.addCompound, STE-3343 WC-10): box, sphere and capsule parts, collided against floors,
-   * boxes, spheres, capsules, particles, other compounds, static meshes and heightfields and hit by raycasts. The
-   * standard backend with built-in shaders on adaptive storage; hull parts and native hulls are refused alongside them
-   * until a later WC-10 slice, and sensors as for meshes.
+   * Compound bodies (World.addCompound, STE-3343 WC-10): box, sphere, capsule and hull parts (hull parts as hulls on
+   * every device, never meeting capsules), collided against floors, boxes, spheres, capsules, particles, other
+   * compounds, static meshes and heightfields and hit by raycasts. The standard backend with built-in shaders on
+   * adaptive storage; native hulls are refused alongside them until a later WC-10 slice, and sensors as for meshes.
    */
   readonly compounds: boolean;
   /**

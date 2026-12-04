@@ -1605,3 +1605,16 @@ warm start rotate its friction by 90° when a contact normal's noise crosses tha
 **Unverified.** The M1 and GTX 1080; step times on an idle GPU (the pour's were taken with two other `pnpm check`
 runs on the machine); shapes longer than the cap allows on 0.1 m cells (4 of 8 still truncated); tunnelling of thin
 shapes (WC-13); boxes and hulls on heightfields.
+
+### 2026-12-04, STE-3343: WC-10, the compound part-pair budget and its planned fix
+
+A compound pair stages at most `GEOMETRY_SLOTS` = 4 manifolds, one a touching part pair, the 4 deepest since slice 5
+(#229). Up to 2,000 compounds on the page scene the part pairs left over sit within 15 mm; at 10,000, jacks
+interlocked with each other touch through up to 27 part pairs and the leftovers sit up to 43 mm deep (FINDINGS
+"Compounds keep their 4 deepest part pairs"). **Planned fix (owner's choice, 2026-12-04; not built):** pack part
+pairs into shared manifolds. A manifold holds 8 points and a sphere or capsule part pair gives 1-2, so part pairs
+whose normals agree within the merge angle share a manifold (as the mesh path merges triangles): up to 32 points in
+the same 4 manifolds, no more storage. Each point's key already carries its child pair; emitStaged's compound variant
+finds a manifold's predecessor by its first key's child pair, so it would have to match per point. Rejected for now:
+8 slots for compound pairs (on the 10,000 poses it still leaves 42 mm and 129 part pairs over 2 cm) and a per-pair
+budget by depth (a second narrowphase pass for pairs over budget, or about 10 % more manifolds).
