@@ -1713,3 +1713,37 @@ Forced on across every World GPU test, other results changed (FINDINGS):
 5. **Two dynamic bodies.** Both pads add, and the pair is emitted once.
 6. **A follow-up outside CCD: boxes creeping down a wall** after a firm impact. This is existing friction behaviour,
    seen without CCD at 3 m/s.
+
+### 2026-12-04, STE-3343: WC-13 slice 2 (CCD against meshes and heightfields; compounds as movers)
+
+Source: branch `ste-3343-wc13-ccd-geometry`, from `main` at `578b71c` and merged with `main` at `e377947`.
+- Code: `ccdGeometryWGSL` and `ccdEmitStagedWGSL` in [`wgsl-ccd.ts`](../src/avbd3d/gpu/wgsl-ccd.ts);
+  `CollisionStage3D.useCcd` also remakes `geometryContacts` and `emitStaged`.
+- Tests: [`tests-gpu/ccd-geometry.gpu.test.ts`](../tests-gpu/ccd-geometry.gpu.test.ts) (case 9 against mesh walls and
+  a heightfield, edge misses, compounds against box and mesh walls, the compounds page's chairs and tables) and
+  [`tests/ccd-variant.test.ts`](../tests/ccd-variant.test.ts).
+- Measured values: FINDINGS "Continuous collision, second slice"; usage: API.md "Continuous collision, first slice"
+  (its "Meshes, heightfields and compounds" item).
+
+**As built, against §5 and WC-13 item 1.**
+- **No swept BVH or cell query of its own.** The existing triangle walks take a box from the start to the end of the
+  sweep; growing them in every direction reached the 64-triangle cap at 50 m/s.
+- **The pad is per triangle,** the approach along its normal plus the turn, and only where the swept bounding sphere
+  reaches the triangle. This keeps bodies passing an edge undeflected, as the swept-box test did in WC-12.
+- **Boxes and hulls** clip the triangle face where the sweep meets its plane, with no SAT while clear of the plane.
+- **Compounds sweep** (they were never movers in WC-12). A hull part (#233) against a fixed hull part gets no pad,
+  as hull against hull.
+
+**Acceptance as asked.**
+
+| Acceptance | Result |
+|---|---|
+| Bullets against a mesh wall (one-sided, double-sided, closed) | Met: none passes, all at the 10 mm margin |
+| Bullets against a heightfield | None passes; spheres at 200 m/s sink up to 38 mm on a slope in the step after impact, then recover |
+| Edge misses | Met: 0.000°, 100.00% of the speed |
+| The compounds page's thin legs through terrain | Met for fast drops (19 and 25 of 32 lost at 20 and 40 m/s without CCD, none with it) |
+| `ccd` on in the compounds page if it removes the lost bodies | Not done: its losses are slow sinkers (under 4.2 m/s) that CCD does not reach; 2,000: 1 lost off, 0 on; 10,000: 2-3 off, 2-4 on |
+| The tablecloth's flung props re-measured | 8 through the floor off, 7 with `ccd: true`, 3 with `minSpeed` 2; slice 2 does not touch its fixed boxes |
+
+**Next (WC-13, in order):** contact events ignore speculative manifolds until they push (slice 3); hull against
+fixed hull; rotation; two dynamic bodies.

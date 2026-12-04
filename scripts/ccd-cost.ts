@@ -7,11 +7,16 @@
 //   mesh pour     tests-gpu/box-hull-mesh.gpu.test.ts' scale case: 2,048 boxes and 2,048 hulls poured into a closed
 //                 room of 10,800 triangles, timed while falling (from step 30) and settled (after 900 steps)
 //   box pour      the same in a room of six fixed boxes (where this slice's speculative contacts act)
+//   compounds     the compounds page's pour (examples/compounds-scene.ts) of 2,000 or 10,000 on its terrain, timed
+//                 while falling (from step 30) and settled (after 600 steps; WC-13 slice 2, compounds as movers)
 //
 // Wall time on a shared GPU: run alone (pgrep -fl "bench3d|bench2d|tests-gpu" first).
 //
-//   node --experimental-transform-types --no-warnings scripts/ccd-cost.ts [minSpeed] [rounds]
+//   node --experimental-transform-types --no-warnings scripts/ccd-cost.ts [minSpeed] [rounds] [scenes]
+//
+// `scenes` is a comma list of pile, mesh, box, compounds2k and compounds10k (default: pile, mesh, box).
 
+import { buildCompounds, groundHeights, pileLayout, worldOptions } from '../examples/compounds-scene.ts';
 import { type Body, type Quat, type Vec3, World } from '../src/lib/index.ts';
 import { device, skip } from '../tests-gpu/device.ts';
 import { addHullAt, hullOf, hullPoints } from '../tests-gpu/poly-oracle.ts';
@@ -24,6 +29,7 @@ if (skip || !device) {
 const gpu = device;
 const minSpeed = Number(process.argv[2] ?? 2);
 const rounds = Number(process.argv[3] ?? 5);
+const scenes = (process.argv[4] ?? 'pile,mesh,box').split(',');
 const per = 30;
 
 async function pile(ccd: boolean): Promise<World> {
@@ -75,6 +81,12 @@ async function pour(walls: 'mesh' | 'box', ccd: boolean): Promise<World> {
   return world;
 }
 
+async function compounds(count: number, ccd: boolean): Promise<World> {
+  const world = await World.create({ device: gpu, ...worldOptions(pileLayout(count)), ...(ccd ? { ccd: { minSpeed } } : {}) });
+  buildCompounds(world, count, groundHeights()).fill();
+  return world;
+}
+
 const median = (v: number[]) => [...v].sort((a, b) => a - b)[v.length >> 1];
 
 /** Lockstep to `lead`, then interleaved timed batches; returns [median, min, max] per World. */
@@ -104,17 +116,24 @@ async function time(worlds: [string, World][], lead: number, batches = 3): Promi
 console.log(`minSpeed ${minSpeed} m/s, ${rounds} rounds of 3 batches of ${per} steps per World\n`);
 console.log('| scene, World | ms/step median | spread (min-max) | of off | manifolds | contacts | reach capped |');
 console.log('|---|---|---|---|---|---|---|');
-{
+if (scenes.includes('pile')) {
   const worlds: [string, World][] = [['pile 10k settled, off', await pile(false)], ['pile 10k settled, ccd', await pile(true)]];
   await time(worlds, 600);
   for (const [, w] of worlds) w.destroy();
 }
-for (const walls of ['mesh', 'box'] as const) {
+for (const walls of (['mesh', 'box'] as const).filter((w) => scenes.includes(w))) {
   // Falling: a short window from step 30 (one round, so both Worlds see the same phase of the pour)
   const falling: [string, World][] = [[`${walls} pour falling, off`, await pour(walls, false)], [`${walls} pour falling, ccd`, await pour(walls, true)]];
   const keep = rounds;
   await time(falling, 30, 1);
   const settled: [string, World][] = falling.map(([name, w]) => [name.replace('falling', 'settled'), w]);
   await time(settled, 900 - 30 - keep * per);
+  for (const [, w] of falling) w.destroy();
+}
+for (const count of [2000, 10000].filter((n) => scenes.includes(`compounds${n / 1000}k`))) {
+  const falling: [string, World][] = [[`compounds ${count} falling, off`, await compounds(count, false)], [`compounds ${count} falling, ccd`, await compounds(count, true)]];
+  await time(falling, 30, 1);
+  const settled: [string, World][] = falling.map(([name, w]) => [name.replace('falling', 'settled'), w]);
+  await time(settled, 600 - 30 - rounds * per);
   for (const [, w] of falling) w.destroy();
 }

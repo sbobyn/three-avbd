@@ -130,7 +130,7 @@ gpuTest('ccd with particleMarginFraction: both variants compile together, and a 
   assert.equal(await device.popErrorScope(), null, 'no validation error');
 });
 
-gpuTest('ccd: a snapshot carries it (in the solver\'s params; the structure fingerprint ignores it) and the restored World continues bit for bit', async (device) => {
+gpuTest('ccd: a snapshot restores only into a World with CCD on or off as saved, and continues bit for bit', async (device) => {
   const build = async (ccd: boolean) => {
     const world = await wallWorld(device, ccd, 16);
     const shots = [0, 1, 2].map((k) => addShot(world, (['sphere', 'box', 'capsule'] as Kind[])[k], [3 + k, 2, -1 + k], [-100, 0, 0]));
@@ -138,25 +138,32 @@ gpuTest('ccd: a snapshot carries it (in the solver\'s params; the structure fing
   };
   const a = await build(true);
   const b = await build(false);
+  const c = await build(true);
   try {
     for (let s = 0; s < 2; s++) a.world.step();
-    const snapshot = await a.world.save();
-    await b.world.restore(World.decodeSnapshot(World.encodeSnapshot(snapshot)));
-    assert.deepEqual(b.world.ccd, { minSpeed: 2 });
+    const snapshot = World.decodeSnapshot(World.encodeSnapshot(await a.world.save()));
+    // Saved on, restored into a World made without it: refused, nothing switched
+    await assert.rejects(b.world.restore(snapshot), (e: Error) => e instanceof World.SnapshotError && /saved with ccd on and this World has it off/.test(e.message));
+    assert.equal(b.world.ccd, null);
+    // And the other way
+    const off = World.decodeSnapshot(World.encodeSnapshot(await b.world.save()));
+    await assert.rejects(c.world.restore(off), (e: Error) => e instanceof World.SnapshotError && /saved with ccd off and this World has it on/.test(e.message));
+    await c.world.restore(snapshot);
+    assert.deepEqual(c.world.ccd, { minSpeed: 2 });
     for (let s = 0; s < 40; s++) {
       a.world.step();
-      b.world.step();
+      c.world.step();
     }
     await a.world.read();
-    await b.world.read();
-    assert.equal(b.world.solver.hasCcd, true);
+    await c.world.read();
     for (let k = 0; k < 3; k++) {
       assert.ok(a.shots[k].position[0] > 0, `shot ${k} crossed`);
-      assert.deepEqual([...b.shots[k].position, ...b.shots[k].velocity], [...a.shots[k].position, ...a.shots[k].velocity], `shot ${k}`);
+      assert.deepEqual([...c.shots[k].position, ...c.shots[k].velocity], [...a.shots[k].position, ...a.shots[k].velocity], `shot ${k}`);
     }
   } finally {
     a.world.destroy();
     b.world.destroy();
+    c.world.destroy();
   }
 });
 

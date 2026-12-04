@@ -11,7 +11,7 @@ import * as THREE from 'three/webgpu';
 import { releaseStorageAttribute } from './storage.ts';
 import { bodyFields, copyBodyPatch, observedField, assignBodyPatch, type BodyField, type BodyPatch } from './body-commands.ts';
 import { composeCompound, placeCompound, type CompoundPart } from './compound.ts';
-import { checkBodyMaterial, checkBodySize, checkDamping, checkDelta, checkDt, checkEffectiveDamping, checkEffectiveGravity, checkGravity, checkGravityScale, checkIterations, checkHalfLength, checkMaxSubsteps, checkParticleContactDistance, checkCcd, checkRadius, checkSensor, type BodyDamping, type DampingOptions } from './world-validation.ts';
+import { checkBodyMaterial, checkBodySize, checkDamping, checkDelta, checkDt, checkEffectiveDamping, checkEffectiveGravity, checkGravity, checkGravityScale, checkIterations, checkHalfLength, checkMaxSubsteps, checkParticleContactDistance, checkCcd, CCD_SWEEP, checkRadius, checkSensor, type BodyDamping, type DampingOptions } from './world-validation.ts';
 import { deviceCapabilities, worldCapabilities, checkRequiredHulls, type WorldCapabilities } from './capabilities.ts';
 import { BodyReset } from '../avbd3d/gpu/body-reset.ts';
 import { BodyDisabledError, BodyLifecycleError, UnsupportedLifecycleError, checkEnabled, resetBodyPatch } from './lifecycle.ts';
@@ -111,8 +111,10 @@ export interface WorldOptions {
    * step. Default: off, and the World compiles what it did before; once on, the variants stay compiled (also
    * settable as `world.ccd`; `null` or `minSpeed: 0` turns it off). Not covered yet: two dynamic bodies, hull
    * against a fixed hull, rotation, static meshes and heightfields. Built-in collisions only (no SDF).
+   * `true` is the recommended speed, a sweep of CCD_SWEEP (8 cm) a step: 0.08 / dt, 4.8 m/s at 1/60, following
+   * `dt` when it changes. A snapshot restores only into a World with CCD on or off as the saved one had it.
    */
-  ccd?: { minSpeed: number } | null;
+  ccd?: true | { minSpeed: number } | null;
   /**
    * Opt-in dispatch reductions (STE-3690; both default false, and absent the World encodes exactly
    * what it did). `directPrimal`: per-colour primal passes as direct dispatches sized from the
@@ -1617,7 +1619,7 @@ export class World {
     this.solver.lifecyclePending = () => this.resets.size > 0 || this.lifecycleDirty.size > 0;
     Object.assign(this.solver.params, gpuParams3D(), { dt: options.dt ?? 1 / 60, iterations: options.iterations ?? 10 });
     if (options.particleContactDistance) this.solver.params.particleContactDistance = options.particleContactDistance;
-    if (options.ccd) this.solver.params.ccdMinSpeed = options.ccd.minSpeed;
+    if (options.ccd) this.setCcd(options.ccd === true ? true : options.ccd.minSpeed);
     this.gravity = options.gravity ?? [0, -9.81, 0];
     this.contactOptions = { pairs: options.maxContactPairs ?? 8192, events: options.maxContactEvents ?? 4096 };
     let pusher: Pusher | undefined;
@@ -1810,6 +1812,7 @@ export class World {
     checkEffectiveDamping(this.maxDampingRate(), dt, 'World.dt');
     for (const j of [...this.worldJoints, ...this.pendingWorldJoints]) if (j.policy === 'inertial-hard') this.validateWorldAnchor(j.body, j.anchorWorld, j.anchorBody, dt);
     this.solver.params.dt = dt;
+    if (this.ccdRecommended) this.solver.params.ccdMinSpeed = CCD_SWEEP / dt;
   }
   get iterations(): number {
     return this.solver.params.iterations;
@@ -1825,13 +1828,22 @@ export class World {
     this.solver.params.particleContactDistance = checkParticleContactDistance(distance, this.maxParticles, 'World.particleContactDistance');
   }
 
-  /** WorldOptions.ccd: `{ minSpeed }` while on, else null; set on, the CCD variants compile at the next step and stay. */
+  /**
+   * WorldOptions.ccd: `{ minSpeed }` while on (true reads as the speed it stands for at this `dt`), else null; set
+   * on, the CCD variants compile at the next step and stay.
+   */
   get ccd(): { minSpeed: number } | null {
     const minSpeed = this.solver.params.ccdMinSpeed;
     return minSpeed > 0 ? { minSpeed } : null;
   }
-  set ccd(ccd: { minSpeed: number } | null) {
-    this.solver.params.ccdMinSpeed = checkCcd(ccd, 'World.ccd');
+  set ccd(ccd: true | { minSpeed: number } | null) {
+    this.setCcd(checkCcd(ccd, 'World.ccd'));
+  }
+  /** `ccd: true`: minSpeed follows dt (CCD_SWEEP / dt). */
+  private ccdRecommended = false;
+  private setCcd(minSpeed: number | true): void {
+    this.ccdRecommended = minSpeed === true;
+    this.solver.params.ccdMinSpeed = minSpeed === true ? CCD_SWEEP / this.solver.params.dt : minSpeed;
   }
 
   /** Experimental spatial SDF collisions. Unassigned boxes/spheres
@@ -3996,6 +4008,9 @@ export class World {
         return new WorldSnapshotError(`World.restore: this World is not built as the saved one was (${why}; saved: ${saved.bodies} bodies in ${saved.slots} slots, ${saved.joints} joints, maxBodies ${saved.maxBodies}; here: ${here.bodies} in ${here.slots}, ${here.joints}, ${here.maxBodies}). Build it with the same options, bodies, joints and commands in the same order, then restore`);
       };
       if (this.fingerprint(broken) !== header.fingerprint) throw mismatch('structure fingerprint differs');
+      // CCD on or off is part of what the World was built as: restoring the saved params must not switch it (WC-12)
+      const savedCcd = Number(w.params.ccdMinSpeed ?? 0) > 0, hereCcd = this.solver.params.ccdMinSpeed > 0;
+      if (savedCcd !== hereCcd) throw new WorldSnapshotError(`World.restore: the snapshot was saved with ccd ${savedCcd ? 'on' : 'off'} and this World has it ${hereCcd ? 'on' : 'off'}; set world.ccd as the saved World had it, then restore`);
       if (this.solver.bodyCount !== header.solver.bodyCount || this.solver.jointCount !== header.solver.jointCount) throw mismatch('solver counts differ');
       // Hulls, static meshes, heightfields and compounds: this World's own upload, by hash (only the host writes them)
       const geometry = geometryDigest(await this.solver.readGeometry());

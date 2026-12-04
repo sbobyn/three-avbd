@@ -8,6 +8,9 @@
 //
 // Thin parts landing fast pass through the ground (one-sided by the part's centre, within its smallest half extent;
 // no continuous collision yet, WC-13): the bound is at most 1 in 1,000 lost (docs/FINDINGS.md, WC-10 slice 4).
+// Since WC-13 slice 2 (2026-12-04) `ccd` covers compounds against terrain, but the page leaves it off: the pour's
+// losses, read every 5 steps, are compounds sinking at under 4.2 m/s under the pile, below CCD's threshold, with or
+// without it (docs/FINDINGS.md, "Continuous collision, second slice").
 //
 // The loop waits for the GPU only every AWAIT steps (as tests-gpu/terrain.gpu.test.ts), so the World's own counter
 // readback (every 10 steps) lands and contact storage grows.
