@@ -1,5 +1,5 @@
 {
- "note": "STE-3701 follow-up, 2026-12-04: bending Worlds default to compensated positions (lead decision). M4 Max only. Bending acceptance at heights 0, 1, 2 m with the new default, the cantilever at 1 m with positionPrecision f32 (the old behaviour), the cost part (bending f32 vs bending, the default), and the rigid stack and sleep at 0, 10, 100, 1000 m both ways (scripts/f32-origin.ts stack,sleep).",
+ "note": "STE-3701 follow-up, 2026-12-04: bending Worlds default to compensated positions (lead decision). M4 Max only. Bending acceptance at heights 0, 1, 2 m with the new default, the cantilever at 1 m with positionPrecision f32 (the old behaviour), the aero flag and 16-flag field (cloth-bending.ts flag,field) at 0, 1, 2 m and with f32 at 0 and 1 m, the cost part (bending f32 vs bending, the default), and the rigid stack and sleep at 0, 10, 100, 1000 m both ways (scripts/f32-origin.ts stack,sleep).",
  "bending": {
   "0m": {
    "script": "scripts/cloth-bending.ts",
@@ -2671,6 +2671,173 @@
      "28919 node --experimental-transform-types --test avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bendi",
      "28920 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-tra",
      "28921 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-tra"
+    ]
+   }
+  }
+ },
+ "aero": {
+  "h0": {
+   "script": "scripts/cloth-bending.ts",
+   "started": "2026-12-04T10:37:33.066Z",
+   "adapter": "apple \u00b7 metal-3 \u00b7 Metal driver on macOS Version 26.6.2 (Build 25G83)",
+   "height": 0,
+   "positionPrecision": "default",
+   "flag": {
+    "finite": true,
+    "overflow": 0,
+    "worstStrain": 0.028617899435476435,
+    "centroidDownwindMean": 0.5956683628899776,
+    "centroidDownwindLeast": 0.5841537625362192,
+    "meanDropFromHoistTop": 0.40148897291717256,
+    "solverPrecision": "compensated"
+   },
+   "field": {
+    "finite": true,
+    "overflow": 0,
+    "worstStrain": 0.021078592049097455,
+    "centroidDownwindMean": 0.4743535024572238,
+    "centroidDownwindLeast": 0.4720472831792325,
+    "meanDropFromHoistTop": 0.30137874779263235,
+    "solverPrecision": "compensated"
+   },
+   "otherGpuWork": {
+    "processes": 29,
+    "first": [
+     "42474 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.",
+     "42475 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-tra",
+     "42476 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-tra"
+    ]
+   }
+  },
+  "h1": {
+   "script": "scripts/cloth-bending.ts",
+   "started": "2026-12-04T10:38:20.890Z",
+   "adapter": "apple \u00b7 metal-3 \u00b7 Metal driver on macOS Version 26.6.2 (Build 25G83)",
+   "height": 1,
+   "positionPrecision": "default",
+   "flag": {
+    "finite": true,
+    "overflow": 0,
+    "worstStrain": 0.0210910804069262,
+    "centroidDownwindMean": 0.5951838657769386,
+    "centroidDownwindLeast": 0.5871041716048511,
+    "meanDropFromHoistTop": 0.40153192951929984,
+    "solverPrecision": "compensated"
+   },
+   "field": {
+    "finite": true,
+    "overflow": 0,
+    "worstStrain": 0.02142075990364689,
+    "centroidDownwindMean": 0.474498006487945,
+    "centroidDownwindLeast": 0.47183313096122054,
+    "meanDropFromHoistTop": 0.30141357829481286,
+    "solverPrecision": "compensated"
+   },
+   "otherGpuWork": {
+    "processes": 49,
+    "first": [
+     "42474 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.",
+     "42475 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-tra",
+     "42477 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-tra"
+    ]
+   }
+  },
+  "h2": {
+   "script": "scripts/cloth-bending.ts",
+   "started": "2026-12-04T10:39:04.703Z",
+   "adapter": "apple \u00b7 metal-3 \u00b7 Metal driver on macOS Version 26.6.2 (Build 25G83)",
+   "height": 2,
+   "positionPrecision": "default",
+   "flag": {
+    "finite": true,
+    "overflow": 0,
+    "worstStrain": 0.02202799790020271,
+    "centroidDownwindMean": 0.5948181016719332,
+    "centroidDownwindLeast": 0.5830821692627608,
+    "meanDropFromHoistTop": 0.4014591103144083,
+    "solverPrecision": "compensated"
+   },
+   "field": {
+    "finite": true,
+    "overflow": 0,
+    "worstStrain": 0.02075308472740467,
+    "centroidDownwindMean": 0.47423709031589234,
+    "centroidDownwindLeast": 0.4724209658743348,
+    "meanDropFromHoistTop": 0.3013562158360745,
+    "solverPrecision": "compensated"
+   },
+   "otherGpuWork": {
+    "processes": 56,
+    "first": [
+     "42474 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.",
+     "45224 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-tra",
+     "45266 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-tra"
+    ]
+   }
+  },
+  "h1-f32": {
+   "script": "scripts/cloth-bending.ts",
+   "started": "2026-12-04T10:40:04.090Z",
+   "adapter": "apple \u00b7 metal-3 \u00b7 Metal driver on macOS Version 26.6.2 (Build 25G83)",
+   "height": 1,
+   "positionPrecision": "f32",
+   "flag": {
+    "finite": true,
+    "overflow": 0,
+    "worstStrain": 0.021231841539875118,
+    "centroidDownwindMean": 0.595151226046858,
+    "centroidDownwindLeast": 0.5870759076845339,
+    "meanDropFromHoistTop": 0.4014802294406449,
+    "solverPrecision": null
+   },
+   "field": {
+    "finite": true,
+    "overflow": 0,
+    "worstStrain": 0.021414151021746264,
+    "centroidDownwindMean": 0.474410772863753,
+    "centroidDownwindLeast": 0.4716612056971909,
+    "meanDropFromHoistTop": 0.30142511441821324,
+    "solverPrecision": null
+   },
+   "otherGpuWork": {
+    "processes": 62,
+    "first": [
+     "42474 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.",
+     "45224 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-tra",
+     "45267 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-tra"
+    ]
+   }
+  },
+  "h0-f32": {
+   "script": "scripts/cloth-bending.ts",
+   "started": "2026-12-04T10:40:54.589Z",
+   "adapter": "apple \u00b7 metal-3 \u00b7 Metal driver on macOS Version 26.6.2 (Build 25G83)",
+   "height": 0,
+   "positionPrecision": "f32",
+   "flag": {
+    "finite": true,
+    "overflow": 0,
+    "worstStrain": 0.021163739594716846,
+    "centroidDownwindMean": 0.5957098231226711,
+    "centroidDownwindLeast": 0.5841279923180803,
+    "meanDropFromHoistTop": 0.401441378695442,
+    "solverPrecision": null
+   },
+   "field": {
+    "finite": true,
+    "overflow": 0,
+    "worstStrain": 0.021078576369689017,
+    "centroidDownwindMean": 0.4743843302226109,
+    "centroidDownwindLeast": 0.47204898988076655,
+    "meanDropFromHoistTop": 0.30141714282036247,
+    "solverPrecision": null
+   },
+   "otherGpuWork": {
+    "processes": 53,
+    "first": [
+     "42474 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.",
+     "45224 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-tra",
+     "45267 node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-tra"
     ]
    }
   }

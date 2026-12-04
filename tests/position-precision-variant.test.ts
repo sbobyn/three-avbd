@@ -188,15 +188,15 @@ test('positionPrecision refusals', async () => {
   gpu.destroy();
 });
 
-/** A World stepped with a box, then a cloth (bending `bend` N·m, 0: none) added and stepped. */
-async function clothWorld(bend: number, positionPrecision?: 'compensated' | 'f32') {
+/** A World stepped with a box, then a cloth (bending `bend` N·m, 0: none; `more`: other cloth options) added and stepped. */
+async function clothWorld(bend: number, positionPrecision?: 'compensated' | 'f32', more: object = {}) {
   const f = fakeDevice(8);
   const w = await World.create({ device: f.device, maxBodies: 8, maxParticles: 64, ...(positionPrecision ? { positionPrecision } : {}) });
   w.addBox({ size: [4, 0.2, 4], position: [0, -1, 0], fixed: true });
   w.addBox({ size: [0.2, 0.2, 0.2], position: [0, 0.5, 0] });
   w.step();
   const modulesBefore = f.modules.length;
-  w.addCloth(new THREE.PlaneGeometry(1, 1, 3, 3), { stretch: 2e3, pins: [0, 3], ...(bend ? { bending: bend } : {}) });
+  w.addCloth(new THREE.PlaneGeometry(1, 1, 3, 3), { stretch: 2e3, pins: [0, 3], ...(bend ? { bending: bend } : {}), ...more });
   w.step();
   w.step();
   w.destroy();
@@ -228,6 +228,12 @@ test('absent, positionPrecision turns compensated on with the first bending elem
   // 'compensated' given: from creation, so the bending World compiles the same bending modules as when absent
   const given = await clothWorld(2e-3, 'compensated');
   assert.deepEqual(given.modules.slice(given.modulesBefore), auto.modules.slice(auto.modulesBefore));
+  // Aero elements compile the bending variant, so an aero cloth (without bending) turns it on too
+  const aero = await clothWorld(0, undefined, { aero: true });
+  assert.ok(!aero.modules.slice(0, aero.modulesBefore).some((m) => m.includes(VARIANT)), 'f32 before aero');
+  const last = (pick: (m: string) => boolean) => aero.modules.filter(pick).at(-1)!;
+  assert.equal(last(solveModule).split(VARIANT).length, 2, 'the aero World solves compensated');
+  assert.equal(last(particleModule).split(VARIANT).length, 2, 'and its particle primal');
 });
 
 test('a GpuSolver3D made from a reference with bending elements is compensated unless f32 is given', () => {

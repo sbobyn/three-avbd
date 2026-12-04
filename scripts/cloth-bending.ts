@@ -54,12 +54,15 @@
 //     `--height h` lifts the strip (along its up axis), the sweep's sheet and the drape (sphere and cloth) by
 //     h; `--precision f32|compensated` passes positionPrecision (absent: the default, compensated with
 //     bending). The strip's droop reads pos + lo when compensated. The cost part adds `bending f32` (the
-//     same sheet with positionPrecision 'f32') beside `bending` (the default).
+//     same sheet with positionPrecision 'f32') beside `bending` (the default). `flag` and `field` (after the aero
+//     work merged): tests-gpu/aero.gpu.test.ts's flag in gusty wind and tests-gpu/flag-field.gpu.test.ts's 16 flags at
+//     9 m/s, lifted by h: finite, overflow, largest strain, the centroid downwind and its drop, from 2 s (gusts are
+//     chaotic: compared by these statistics, not traces).
 //
 // Wall times are tracking numbers on the M4 Max only (nothing here is a claim for an M1 or a GTX 1080),
 // taken while other agents may use the GPU: the script records any bench or GPU-test process it sees.
 //
-// Run: node --experimental-transform-types --no-warnings scripts/cloth-bending.ts [colours,cantilever,sweep,drape,cost] [--height h] [--precision f32|compensated] [--json <file>]
+// Run: node --experimental-transform-types --no-warnings scripts/cloth-bending.ts [colours,cantilever,sweep,drape,cost,flag,field] [--height h] [--precision f32|compensated] [--json <file>]
 import { execSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import * as THREE from 'three/webgpu';
@@ -71,6 +74,8 @@ import { Particle } from '../src/avbd3d/ref/body.ts';
 import { QuadraticBending } from '../src/avbd3d/ref/bending.ts';
 import { DistanceConstraint } from '../src/avbd3d/ref/forces.ts';
 import { Solver } from '../src/avbd3d/ref/solver.ts';
+import { CLOTH as FIELD_CLOTH, COUNTS, fieldGeometry, fieldLayout, POLE, WIND, windVelocity, worldOptions } from '../examples/flag-field-scene.ts';
+import type { Cloth } from '../src/lib/index.ts';
 import { World } from '../src/lib/world.ts';
 import { device, skip } from '../tests-gpu/device.ts';
 
@@ -471,6 +476,78 @@ if (parts.includes('cost')) {
     }
   }
   out.cost = rows;
+}
+
+// ---------------------------------------------------------------- flag, field (STE-3653 D3-5's aero flags, at --height)
+
+/** Largest stretch-edge strain of a cloth (tests-gpu/aero.gpu.test.ts's measure). */
+function worstStrain(cloth: Cloth): number {
+  const p = cloth.set.positions;
+  const e = cloth.topology.edges;
+  const r = cloth.topology.positions;
+  let worst = 0;
+  for (let k = 0; k < e.length; k += 2) {
+    const [a, b] = [e[k], e[k + 1]];
+    const now = Math.hypot(p[3 * a] - p[3 * b], p[3 * a + 1] - p[3 * b + 1], p[3 * a + 2] - p[3 * b + 2]);
+    const rest = Math.hypot(r[3 * a] - r[3 * b], r[3 * a + 1] - r[3 * b + 1], r[3 * a + 2] - r[3 * b + 2]);
+    worst = Math.max(worst, now / rest - 1);
+  }
+  return worst;
+}
+/** Mean over reads from 2 s, and the least, of a cloth's centroid along x (downwind) and its mean height under `top`. */
+async function flagRun(world: World, cloth: Cloth, frames: number, top: number, hz: number) {
+  let worst = 0;
+  let least = Infinity;
+  const along: number[] = [];
+  const drop: number[] = [];
+  let ok = true;
+  for (let f = 1; f <= frames; f++) {
+    world.update(1 / hz);
+    if (f % Math.round(hz / 4)) continue;
+    await world.read();
+    const p = cloth.set.positions;
+    ok &&= finite(p);
+    worst = Math.max(worst, worstStrain(cloth));
+    if (f >= 2 * hz) {
+      let x = 0;
+      let y = 0;
+      for (let i = 0; i < p.length; i += 3) [x, y] = [x + p[i], y + p[i + 1]];
+      along.push(x / (p.length / 3));
+      drop.push(top - y / (p.length / 3));
+      least = Math.min(least, x / (p.length / 3));
+    }
+  }
+  const mean = (a: number[]) => a.reduce((t, v) => t + v, 0) / a.length;
+  const counters = await world.solver.readCounters();
+  return { finite: ok, overflow: counters.overflow, worstStrain: worst, centroidDownwindMean: mean(along), centroidDownwindLeast: least, meanDropFromHoistTop: mean(drop) };
+}
+
+if (parts.includes('flag')) {
+  // tests-gpu/aero.gpu.test.ts's flag in gusty wind: 1.2 × 0.8 m, hoist top and bottom pinned, strainLimit 0.02, 120 Hz, 20 iterations, 10 s; lifted by `height`
+  const world = await World.create({ device: gpu, maxBodies: 4, maxParticles: 512, dt: 1 / 120, iterations: 20, ...precisionOption });
+  world.wind = { velocity: [12, 0, 1.5], gust: 0.4 };
+  const cloth = world.addCloth(new THREE.PlaneGeometry(1.2, 0.8, 24, 16), { matrix: new THREE.Matrix4().makeTranslation(0.6, 1.6 + height, 0), density: 0.15, stretch: 2e4, bending: 1e-4, pins: [0, 16 * 25], aero: true, strainLimit: 0.02 })!;
+  note();
+  const r = { ...(await flagRun(world, cloth, 600, 2 + height, 60)), solverPrecision: world.solver.positionPrecision };
+  world.destroy();
+  console.log(`flag (1.2 × 0.8 m, 12 m/s gust 0.4) at +${height} m: finite ${r.finite}, overflow ${r.overflow}, largest strain ${(100 * r.worstStrain).toFixed(2)}%, centroid downwind ${r.centroidDownwindMean.toFixed(3)} m (least ${r.centroidDownwindLeast.toFixed(3)}), mean drop from the hoist's top ${r.meanDropFromHoistTop.toFixed(3)} m, solver ${r.solverPrecision ?? 'f32'}`);
+  out.flag = r;
+}
+
+if (parts.includes('field')) {
+  // tests-gpu/flag-field.gpu.test.ts's start: 16 flags at 9 m/s for 10 s (examples/flag-field-scene.ts), the geometry lifted by `height`
+  const count = COUNTS.start;
+  const world = await World.create({ device: gpu, ...worldOptions(count), ...precisionOption });
+  const { geometry, pins } = fieldGeometry(fieldLayout(count));
+  geometry.translate(0, height, 0);
+  const cloth = world.addCloth(geometry, { ...FIELD_CLOTH, pins, aero: true })!;
+  world.wind = { velocity: windVelocity(WIND.speed), gust: WIND.gust };
+  note();
+  // The centroid along x is the whole field's (its poles are centred on x = 0)
+  const r = { ...(await flagRun(world, cloth, Math.round(10 / world.dt), POLE.height - POLE.below + height, 1 / world.dt)), solverPrecision: world.solver.positionPrecision };
+  world.destroy();
+  console.log(`field (${count} flags, ${WIND.speed} m/s gust ${WIND.gust}) at +${height} m: finite ${r.finite}, overflow ${r.overflow}, largest strain ${(100 * r.worstStrain).toFixed(2)}%, centroid x ${r.centroidDownwindMean.toFixed(3)} m (least ${r.centroidDownwindLeast.toFixed(3)}), mean drop from the hoists' top ${r.meanDropFromHoistTop.toFixed(3)} m, solver ${r.solverPrecision ?? 'f32'}`);
+  out.field = r;
 }
 
 note();
