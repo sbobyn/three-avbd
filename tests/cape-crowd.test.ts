@@ -1,0 +1,66 @@
+// The cape crowd's CPU side (examples/cape-crowd-scene.ts): the ring layout and World sizing a count
+// gets, the count slider, the collar's skin weights and cape elements, and the animation being a pure
+// function of time. The scene itself runs through World in tests-gpu/cape-crowd.gpu.test.ts.
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { BONES, CAPE, CAPE_CONSTRAINTS, CAPE_PARTICLES, capePairs, collarSkin, COUNTS, countAt, crowdLayout, EXTRA_BODIES, GAITS, gaitAt, makeSkeleton, type Path, peakLimbSpeed, positionOf, poseSkeleton, PRESETS, PROXIES, RINGS, SLIDER_STEPS, worldOptions } from '../examples/cape-crowd-scene.ts';
+
+test('cape crowd: rings hold every figure at least a spacing apart, and the World is sized for exactly what is built', () => {
+  for (const count of [1, 2, 9, 10, 16, 64, 256, 1000, 4096]) {
+    const layout = crowdLayout(count);
+    assert.equal(layout.rings.reduce((n, r) => n + r.count, 0), count, `${count}: every figure on a ring`);
+    for (const r of layout.rings) if (r.count > 1) assert.ok((2 * Math.PI * r.radius) / r.count >= RINGS.spacing - 1e-9, `${count}: ring ${r.radius} too crowded`);
+    assert.ok(layout.half > layout.rings[layout.rings.length - 1].radius + 1, 'walls clear of the outer ring');
+    const options = worldOptions(count);
+    assert.equal(options.maxBodies, count * (PROXIES.length + 1) + EXTRA_BODIES);
+    assert.equal(options.maxParticles, count * CAPE_PARTICLES);
+    assert.equal(options.maxTargets, count * BONES.length);
+  }
+  assert.throws(() => crowdLayout(0), RangeError);
+});
+
+test('cape crowd: the slider runs from 1 to 4,096 figures, each preset within a notch of its position', () => {
+  assert.equal(countAt(0), COUNTS.min);
+  assert.equal(countAt(SLIDER_STEPS), COUNTS.max);
+  let last = 0;
+  for (let p = 0; p <= SLIDER_STEPS; p++) {
+    assert.ok(countAt(p) >= last, `non-decreasing at ${p}`);
+    last = countAt(p);
+  }
+  for (const preset of PRESETS) assert.ok(Math.abs(countAt(positionOf(preset)) / preset - 1) < 0.08, `preset ${preset}: ${countAt(positionOf(preset))}`);
+  assert.ok(PRESETS.includes(COUNTS.start) && COUNTS.start < COUNTS.max);
+});
+
+test('cape crowd: collar weights are a partition of unity on the spine, a shoulder and the neck; the cape\'s elements are as counted', () => {
+  const { bones, weights } = collarSkin();
+  assert.equal(bones.length, 4 * CAPE.nx);
+  for (let i = 0; i < CAPE.nx; i++) {
+    const w = weights.slice(4 * i, 4 * i + 4);
+    assert.ok(w.every((x) => x >= 0));
+    assert.ok(Math.abs(w.reduce((a, b) => a + b) - 1) < 1e-12);
+    assert.ok(bones.slice(4 * i, 4 * i + 4).every((b) => b >= 0 && b < BONES.length));
+  }
+  const { cloth, bend } = capePairs();
+  assert.equal(cloth.length + bend.length, CAPE_CONSTRAINTS);
+});
+
+test('cape crowd: a skeleton\'s pose is a pure function of time (posing at t after other times gives the same matrices as a fresh skeleton)', () => {
+  const path: Path = { radius: 3.7, angle: 0.4, direction: -1, phase: 1.3 };
+  for (const gait of [GAITS.walk, GAITS.run]) {
+    const a = makeSkeleton();
+    const b = makeSkeleton();
+    for (const t of [0.3, 5.1, 0.02]) poseSkeleton(a.root, a.bones, path, gait, t);
+    poseSkeleton(b.root, b.bones, path, gait, 2.75);
+    poseSkeleton(b.root, b.bones, path, gait, 0.02);
+    a.bones.forEach((bone, k) => assert.deepEqual(bone.matrixWorld.elements, b.bones[k].matrixWorld.elements, BONES[k]));
+    // On its ring, facing along it
+    const hips = a.bones[0].matrixWorld.elements;
+    assert.ok(Math.abs(Math.hypot(hips[12], hips[14]) - path.radius) < 0.05);
+  }
+  // The run's limbs are faster than the walk's, and the interpolated gaits lie between
+  const walk = peakLimbSpeed(gaitAt(0));
+  const half = peakLimbSpeed(gaitAt(0.5));
+  const run = peakLimbSpeed(gaitAt(1));
+  assert.ok(walk.relative < half.relative && half.relative < run.relative);
+  assert.deepEqual(gaitAt(1), { ...GAITS.run });
+});

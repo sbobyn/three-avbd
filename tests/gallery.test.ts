@@ -173,7 +173,7 @@ test('deployed-link check rejects repository-only targets and accepts built page
 });
 
 test('no built page links to a file the deployed site does not serve', () => {
-  assert.equal(PAGES.length, 26);
+  assert.equal(PAGES.length, 27);
   assert.deepEqual(PAGES.flatMap(page => deployedLinkProblems(page, read(page))), []);
 });
 
