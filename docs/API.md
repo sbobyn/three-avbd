@@ -1432,7 +1432,10 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
   where `'hold'` ramps it about 7e3 every 10 held steps; the rare run-away that lost hundreds of boxes
   held 2.6e7). `contactOverflowGuard: 'hold'` is the opt-out (the default with sleep; `true` is the
   default for the World's storage and sleep). Its readback reports the held step's manifold and contact counts
-  only where no storage upstream overflowed (last step's otherwise) and adapts no colours. FINDINGS
+  where no storage upstream overflowed, and otherwise bounds that do not depend on thread timing (one
+  manifold a pair at most, at the points a manifold the storage was sized for; since the
+  `ste-3729-rewind-default` branch, where it was last step's counts, which took three readbacks to
+  grow a woken pile), and adapts no colours. FINDINGS
   2026-12-04 "Held steps leave nothing behind"; M4 Max only.
   Geometry Worlds (STE-3699, 2026-12-04, source branch `ste-3699-held-steps` from `main` at `dd337c8`): with a
   static mesh or heightfield, each step first keeps the geometry staging buffer at 1.5 staged manifolds a body slot

@@ -143,7 +143,7 @@ export interface WorldOptions {
    * steps repeats bit for bit, and a held step's contact penalties and λ do not carry over (under
    * 'hold', which records fit a held step depends on thread timing, the run diverges from it on, and
    * in rare runs the penalties held steps ramp throw bodies out: docs/FINDINGS.md 2026-12-04). Its
-   * counters report last step's contact counts on a held step. Refused with fixed storage and with
+   * counters report the held step's contact counts where they are exact and a bound otherwise. Refused with fixed storage and with
    * sleep. 'hold': the guard as it was before (bodies and joints restored only); the default with sleep;
    * on fixed storage it counts, as true does. true: the default for the World's storage and sleep.
    */
