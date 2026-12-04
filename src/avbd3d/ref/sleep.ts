@@ -98,9 +98,11 @@ export const s2Sleep = (): SleepParams => ({ linear: 0.05, angular: 0.05, time: 
 /**
  * The recommended rule (S2b, docs/SLEEPING_AND_DISPATCH_DESIGN.md §7): S2's thresholds on velocities
  * smoothed over 16 steps, no contact more than 1 cm deeper than the margin, a 5% quorum of members
- * still for less than `time`, and warm wake. What S3 reproduces.
+ * still for less than `time`, warm wake, and (since 2026-12-04, lead decision) spinners up to 0.5 rad/s:
+ * in islands of 20 or more, up to 5% of members moving under 5 cm/s lose their spin when the island
+ * sleeps. What S3 reproduces.
  */
-export const defaultSleep = (): SleepParams => ({ ...s2Sleep(), smooth: 16, depth: 0.01, quorum: 0.05, warm: true });
+export const defaultSleep = (): SleepParams => ({ ...s2Sleep(), smooth: 16, depth: 0.01, quorum: 0.05, warm: true, spinners: 0.5 });
 
 /** Work and state of the last step with sleeping on; each count is for that step only. */
 export interface SleepCounters {

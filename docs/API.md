@@ -1498,7 +1498,7 @@ docs/SLEEPING_AND_DISPATCH_DESIGN.md §5). An island of bodies that all stay und
 `time` falls asleep whole: it is not integrated, collided or solved, and its poses stay the same to
 the bit, until something wakes it. `sleep: true` is `defaultSleep()` (S2's 0.05 m/s, 0.05 rad/s and
 0.5 s on velocities smoothed over 16 steps, at most 1 cm deeper than the margin, a 5% quorum, warm
-wake); `SleepParams` of your own are checked as the solver checks them. Absent or false, the World
+wake, and since 2026-12-04 spinners up to 0.5 rad/s, below); `SleepParams` of your own are checked as the solver checks them. Absent or false, the World
 compiles, writes and dispatches exactly what it did (`tests/sleeping-gpu-host.test.ts`: the World
 fingerprint pinned before S3, with `sleep` absent, undefined or false).
 
@@ -1552,14 +1552,18 @@ fingerprint pinned before S3, with `sleep` absent, undefined or false).
   layout and its 8 bindings are unchanged, and without `sleep` the World's trace is the pinned one.
   Setting `reportContacts` wakes the body. A watch that grows (sets full) starts empty, as before:
   those steps' events are unreliable, held pairs included.
-- **Spinners** (opt-in, 2026-12-04, `main` at `d27ddde` plus the `ste-3332-sleep-payoff` branch):
-  `sleep: { ...rule, spinners: 0.5 }` (with a `quorum`; `true` does not include it). A member under
+- **Spinners** (2026-12-04, `main` at `d27ddde` plus the `ste-3332-sleep-payoff` branch; in
+  `defaultSleep()`, and so `sleep: true`, since `main` at `c766fe8` plus the `ste-3332-default-spinners`
+  branch, lead decision): `sleep: { ...rule, spinners: 0.5 }` (with a `quorum`; `{ ...defaultSleep(),
+  spinners: undefined }` is the rule without them). A member under
   `linear` but over `angular`, turning at most `spinners` rad/s, counts against the quorum (as a member
   still for less than `time`) instead of keeping its island awake. Why: no rolling or spinning
   resistance takes spin out of a sphere turning about its contact normal or rolling slowly on a level
   floor, so a few such spheres kept whole piles awake for good (the scale showcase's 10,000 bodies:
-  about 40 asleep by step 9,000 with `true`, 99% asleep at step 3,660 with `spinners: 0.5`). The
-  physical cost: in an island of at least 1 / quorum members (20 at 5%), up to that quorum of members
+  about 40 asleep by step 9,000 without spinners; with them 99% asleep by step 9,000 in 6 runs of 10,
+  the other 4 held by a sphere over the cap; the 1,000-body pile 99% asleep at step 1,090 every run). The
+  physical cost, plainly: in islands of 20 or more, up to 5% of members moving under 5 cm/s lose their
+  spin when the island sleeps. In general: in an island of at least 1 / quorum members (20 at 5%), up to that quorum of members
   moving under `linear` lose their spin (at most `spinners` rad/s) when it falls asleep, and wake from
   rest. Smaller islands, and every no-false-sleep probe, are unchanged to the bit
   (`tests/sleeping-spinners.test.ts`). One more header word (`H_SPINNERS`, 0 when absent: the rule
@@ -1571,6 +1575,12 @@ fingerprint pinned before S3, with `sleep` absent, undefined or false).
   a step without sleep, 1.857 (1.062×) with sleep and nothing allowed to sleep, 0.006 asleep (no step
   encoded); 1,000 boxes 1.147, 1.206 (1.051×), 0.006. docs/FINDINGS.md 2026-12-03 "GPU sleeping
   through the World".
+  With spinners and contact events (2026-12-04, `scripts/sleep-cost.ts`, the showcase pile, nothing
+  asleep, one clean run per size): spinners add no dispatch and nothing measurable. With every body
+  reporting contacts, S4's held-pairs pass adds 2 dispatches and about 0.06 ms a step at 10,000 bodies,
+  nothing measurable at 1,000 (docs/FINDINGS.md 2026-12-04 "defaultSleep adopts spinners").
+- **On heightfields** (2026-12-04): spheres and capsules resting on a `World.addHeightfield` floor sleep,
+  stay frozen, warm-wake and wake on contact, as on static meshes (`tests-gpu/world-sleeping.gpu.test.ts`).
 
 ### Experimental SDF mode (new in 0.4.0; API may change)
 

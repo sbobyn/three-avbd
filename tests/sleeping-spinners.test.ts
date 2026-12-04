@@ -19,6 +19,9 @@ const solver = (sleep: SleepParams): Solver => {
   return s;
 };
 const withSpinners = (cap = 0.5): SleepParams => ({ ...defaultSleep(), spinners: cap });
+// 2026-12-04, "defaultSleep adopts spinners: 0.5, lead decision": the no-spinners baseline here was
+// defaultSleep(); it is now defaultSleep() without them (the same rule as before, the same values).
+const noSpinners = (): SleepParams => ({ ...defaultSleep(), spinners: undefined });
 
 /**
  * An n × n slab of unit boxes on the ground, side by side with 1 mm of overlap (one island), and a
@@ -41,10 +44,10 @@ function slab(sleep: SleepParams, n: number, spin: number, limit = 300): { at: n
 }
 
 test('spinners: a sphere spinning about its contact normal keeps a 26-body island awake without them, and sleeps with it under the cap', () => {
-  const without = slab(defaultSleep(), 5, 0.3);
-  assert.equal(without.at, -1, 'defaultSleep: awake after 300 steps (not spun, the island sleeps at step 37)');
+  const without = slab(noSpinners(), 5, 0.3);
+  assert.equal(without.at, -1, 'without spinners: awake after 300 steps (not spun, the island sleeps at step 37)');
   assert.ok(Math.abs(Math.hypot(...without.ball.velocityAng) - 0.3) < 0.002, `still spinning: ${Math.hypot(...without.ball.velocityAng)}`);
-  const still = slab(defaultSleep(), 5, 0);
+  const still = slab(noSpinners(), 5, 0);
   const spun = slab(withSpinners(), 5, 0.3);
   assert.ok(spun.at > 0 && spun.at === still.at, `with spinners asleep at ${spun.at}, as the same island not spun (${still.at})`);
   assert.deepEqual([...spun.ball.velocityAng], [0, 0, 0], 'the spin is frozen out');
@@ -96,7 +99,7 @@ test('spinners: the no-false-sleep probes run the same to the bit with and witho
     }
     return out;
   };
-  const a = run(defaultSleep());
+  const a = run(noSpinners());
   const b = run(withSpinners());
   assert.equal(a.length, b.length);
   assert.ok(a.every((v, i) => Object.is(v, b[i])), 'thrown body, 5°, 1° and 0.5° slopes, slow pendulum, leaning tower: identical');
