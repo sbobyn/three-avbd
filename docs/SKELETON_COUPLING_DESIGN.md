@@ -410,6 +410,26 @@ computed once at bind time in world units. Up to four influences, as Three.js sk
   position of the given bind data; whether that matches the application's rendered skin depends on
   it using the same weights and bind pose.
 
+*Correction, 2026-12-03 (D2-3, as built; the source wins where this section and it differ):*
+- **Head record words.** `ids` = (kind, first influence record, item slot, influence count), not
+  (kind, item, count, first): the item stays in `ids.z`, where every other kind keeps it. `local` and
+  `localRot` are 0. The influence records follow the head in **one run** (head at `l`, influences
+  at `l + 1` on), placed first-fit over free records and grown by doubling as single links are; the
+  head still names its first influence record. Influence records as designed: `ids` = (kind, target
+  a, target b or 0, 0), `local` = a's point and weight, `localRot` = b's.
+- **A module variant, not a text change.** The skinned branch is in a variant of the targets module
+  (`makeTargetsWGSL(true)`), compiled when the first skinned link is made; a solver with targets but
+  no skinned link compiles the D2-2 text byte for byte (`targetsWGSL`, SHA-256 pinned).
+- **Weights.** Influences of weight 0 are left out on the host (Three.js `skinWeight` holds zeros), so
+  a link has as many influence records as it needs. The pass divides by the sum of the f32 weights it
+  reads, so the blend is affine to round-off.
+- **The interpolated rotation is normalised** in the skinned branch. Measured on the M4 Max (Dawn):
+  without it, `slerp`'s acos branch returned rotations a few parts in 10⁶ from unit length even at
+  t = 1, which `qrotate` turns into point errors of about 2.5e-6 m at 0.44 m. The D2-2 branch has the
+  same `slerp` and was left unchanged (see the D2-3 progress note).
+- **Teleport.** If any influence's target teleports, a skinned pin is set on the blend at rest and a
+  skinned anchor is written before `warmStartJoints`; the others' poses are still interpolated.
+
 ### 5.3 A soft "follow the skinned position" constraint
 
 D3 (cloth worn on a body) and flesh (D6) need a particle drawn towards its skinned position with a
@@ -421,7 +441,9 @@ things are missing or need care:
 2. **The ramp's equilibrium.** A ramped row much stiffer than its load needs settles below its
    material stiffness, because the per-step decay of Eq. 19 balances the Eq. 16 ramp (DEFORMABLES
    §3.3 note; API.md D1-7 limits). A painted follow stiffness would therefore not be the stiffness
-   the solver applies at rest. D2 records the effective stiffness in an acceptance case; changing it
+   the solver applies at rest. D2 records the effective stiffness in an acceptance case (D2-3,
+   measured: 999.9 N/m at 1e3 N/m and 8.28e3 N/m at 1e5 N/m for a 0.1 kg particle at rest, equal to a
+   plain ramped attachment's; §10); changing it
    (for example, no decay for ramped attachment rows, opt-in) belongs to D6, where painted
    stiffness is the feature.
 3. **Damping.** Attachment rows have no damping term; particles have per-slot damping (body aux,
@@ -700,9 +722,92 @@ rest on a teleport, skipped for a particle with mass); `linkTarget`/`unlinkTarge
   moves only the pins; D2-6's `ParticleSet.transform`); a pin's lag on a walking skeleton (case 9,
   D2-6). No bench: the solve path is unchanged and the bench cases have no targets.
 
+**D2-3 progress, 2026-12-03 (STE-3655; branch `ste-3655-d2-3-skinned-links`, from `main` at
+`bc525ce`).** Implemented as §5.2, §5.3 and §7.1 describe, with the corrections recorded at the end
+of §5.2: `LINK_SKINNED_PIN` (4), `LINK_SKINNED_ANCHOR` (5), `LINK_INFLUENCE` (6) and `SKIN_INFLUENCES`
+(4) in `layout.ts` and `three-avbd/advanced`; `GpuSolver3D.linkSkin({ joint } | { particle },
+influences)`; a skinned variant of the targets module; `world.attach(set, index | indices, skin,
+{ local?, stiffness })` with `skin` = `{ targets: TargetGroup | Target[], weights, bones? }` and
+`Attachment.skin`. Reference: [API.md](API.md) "Skinned pins and anchors".
+- **Defaults unchanged.** No solve, collision, particle or reference module changed, and the
+  oracles' fixtures are untouched. A solver without targets is as before (`tests/gpu-targets.test.ts`,
+  unedited); a solver or World with targets but no skinned link compiles the D2-2 module text (hash
+  pinned) and the D2-2 World fingerprint (`tests/world-particles.test.ts`) passes unedited.
+- **Case 8 (§9.2), measured on the M4 Max (Dawn; other GPU jobs running):** pins on two and four
+  influences of a group posed by Three.js `Matrix4` matrices, bones moving and turning differently,
+  weights summing to 4 and 3.5, compared after every step with the blend computed in the test:
+  3.6e-7 / 2.7e-7 m at 1 and 2 steps a frame, 4.8e-7 / 2.7e-7 m at 4 (bound 1e-6 m). A strip pinned
+  across an elbow turning 90°: pins within 4.8e-8 m, the pinned row's turning within 1.9e-6 rad of the
+  blend's. Hard skinned anchor against a plain hard attachment on the same path (0.5 m circle, π m/s):
+  identical lag, 1.148e-2 m at 2 steps a frame and 9.32e-3 m at 4. Soft follow at rest (0.1 kg):
+  999.9 N/m effective at 1e3 N/m, 8.28e3 N/m at 1e5 N/m (8.3%), each as a plain ramped attachment of
+  that stiffness. One influence teleported 0.5 m: pins at 0 m/s on the new blend, sheet peak 0.76 m/s
+  (an ordinary set: 54 m/s). Removal of a target, the group or the set, reused particle and link
+  slots: free fall within 5.5e-5 m of implicit Euler.
+- **Departures.** `bind` (§7.1) became `local`, the points in each bone's frame (computed from the
+  current poses by default), as for single-target attachments; a bind pose with its own bone
+  matrices is not taken. A skin without `bones` gives every particle the same 1 to 4 targets and
+  weights. `Attachment.to` is null for a skin, which is in `Attachment.skin`. The reference's
+  `TargetAnchor` (§9.1) was **not** promoted: the anchors were checked against a plain target
+  attachment on the same path and by reading back `rA`, so no reference change was needed. The design
+  said "100 random poses" for case 8; the test uses 60 frames of four continuously moving bones at
+  1, 2 and 4 steps a frame (60 to 240 compared steps).
+- **Found, not fixed:** the D2-2 targets module's `slerp` is not normalised, and on this GPU its acos
+  branch (consecutive poses more than about 3.6° apart) returned rotations a few parts in 10⁶ from
+  unit length, so plain attachment anchors and pins with an offset are off by about 2ε|local|.
+  Measured with a throwaway probe (not committed): a plain pin 0.4 m from a target turning about z
+  by 0.8 sin(2πt) rad, 1 step a frame, was 3.5e-6 m from `target ⊗ local` at worst, above D2-2's
+  1e-6 m bound for pins, which its tests measured on translating targets only. Normalising it would
+  change the D2-2 module text; left for a follow-up.
+- **Resolved, 2026-12-03 (STE-3655):** the plain path's interpolated rotation is now normalised
+  (`normalize(slerp(...))`, as the skinned path's is), in `drive` in `wgsl-targets.ts`, which serves
+  plain pins, plain attachment anchors and driven bodies alike; no other use of `slerp` existed.
+  `tests-gpu/world-pins.gpu.test.ts` now holds a pin, a hard anchor and a driven body 0.4 m from a
+  target turning 4° to 30° a frame while it moves, at 1, 2 and 4 steps a frame, against the pose
+  computed in f64 in the test. On the M4 Max (Dawn), before: up to 7.3e-6 m (pin), 6.4e-6 m
+  (anchor), 4.4e-6 m (body), all at 6° a frame (the error is largest for steps of 4° to 6°; at 10°
+  and 30° it was at the f32 floor); after: up to 1.6e-7, 2.4e-7 and 4.6e-7 m, inside the 1e-6 m
+  bound. The pinned SHA-256 of `targetsWGSL` in `tests/gpu-targets.test.ts` changed, once, for this.
+- **Not done here:** `bindSkeleton` (D2-6), scene-spec skins (D2-7), a bench row, and the collar on
+  a walking skeleton (case 9).
+
 D2-1, D2-2 and D2-4 can proceed in parallel. Until D2-4 lands, D2-6 and the demo can use sphere
 chains, which need nothing new. Not in the sequence: lifting the fixed-storage or SDF refusals (§6)
 and particle–SDF contact, each only on the owner's decision.
+
+**D2-4 progress, 2026-12-03 (STE-3340; branch `ste-3340-capsule`, from `main` at `46a00a8`, with
+`main` at `8a6532f` merged in).** Delivered: `SHAPE_CAPSULE = -2` with the §3.3 record; fixed,
+kinematic and dynamic capsules with analytic mass and inertia; capsule pairs with spheres, particles,
+boxes and capsules in a contacts variant ([`wgsl-capsule.ts`](../src/avbd3d/gpu/wgsl-capsule.ts))
+compiled only from a solver's first capsule (plain, witness, hull, sensor and particle compositions),
+and a raycast variant; `World.addCapsule`, `BodyMesh` `bodies: 'capsule'`, `capabilities.capsules`
+and `capabilities.capsuleHullCollisions: false`. No binding, buffer, layout or solve text changes; a
+World without capsules makes, compiles, writes and dispatches what `main` did (fake-device
+fingerprints taken at `46a00a8`, `tests/capsule-variant.test.ts`). Reference: [API.md](API.md)
+"Capsules", [FINDINGS](FINDINGS.md) 2026-12-03 "Capsules". Departures and corrections:
+- **Departure: dynamic capsules** (the brief asked for them beyond §3.3's fixed and kinematic), with
+  capsule–box and capsule–capsule contacts; capsule–hull pairs are refused both ways where hulls are
+  native (no capsule–hull narrowphase), and SDF collisions, collision backends and custom contact
+  shaders refuse capsules.
+- **Departure: the CPU closest-point code is an opt-in part of the reference** (`ref/capsule.ts`, used
+  by `collide()` only when a body is a `Capsule`), not a separate `src/avbd3d/capsule.ts` (§9.1). The
+  default scenes and `oracle3d` are unchanged. The GPU tests also check against closest-point oracles
+  written in the test by dense sampling.
+- **Departure: capsule contacts set bit 29** (`SDF_ROLLING_BIT`) with the sphere tag, so the unchanged
+  solve evaluates them at the step-start rotation and keeps no sticking anchors; the buffer
+  descriptor's `sdfRolling` note says so (masks, layout and version unchanged).
+- **Correction (§3.3, inertia):** the solver applies principal moments about the world axes (upstream
+  avbd-demo3d's model, `ref/solver.ts`, `wgsl-solve.ts`), so a capsule lying on its side rolls with its
+  transverse moment; measured 0.466 m/s² down 10° where the axial moment would give 1.155.
+- **Measured (§9.2, M4 Max):** case 2, 815 of 1,000 particle pairs touching, normal 8.8e-7 rad, depth
+  1.1e-7 m (bounds 1e-5, 1e-6); case 3, side -3.7e-6 m and cap -5.9e-6 m (bound 2e-5); case 4,
+  deceleration within 9.3e-4 (μ 0.1), 2.1e-4 (0.3) and 2.2e-4 (0.6) of μg (bound 1e-3); case 5, the
+  box pushed by a kinematic capsule within 1.6e-5 m of one pushed by the equivalent driven box over
+  2 s, and a sphere carried off a rising capsule with no NaN; case 12, the fingerprints above.
+- **Remaining:** scene spec capsules and harness support (D2-7); speculative contacts and the capsule
+  sweep (D2-5, case 6); a query-snapshot kernel (`querySnapshot` refuses a World holding a capsule);
+  `BodyMesh` capsules were not viewed (no browser on this machine); nothing measured on the M1 or
+  GTX 1080.
 
 ## 11. Risks, and what I could not determine
 

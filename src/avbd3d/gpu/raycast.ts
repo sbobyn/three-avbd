@@ -4,7 +4,7 @@
 // distance (ties), then per ray the hit's normal. The rays and hits are small buffers; the hits
 // come back with an async read.
 
-import { LIFECYCLE_FLAGS_WGSL, B_ANGVEL, B_POS, B_ROT, B_SIZE, BODY_FLOATS, SHAPE_HULL, SHAPE_SPHERE } from './layout.ts';
+import { LIFECYCLE_FLAGS_WGSL, B_ANGVEL, B_POS, B_ROT, B_SIZE, BODY_FLOATS, SHAPE_CAPSULE, SHAPE_HULL, SHAPE_SPHERE } from './layout.ts';
 
 /** Bodies a cast can skip (the caster's own body, say). */
 export const MAX_IGNORED = 16;
@@ -44,7 +44,12 @@ fn finish(@builtin(global_invocation_id) id: vec3u) {
 }
 `;
 
-const WGSL = /* wgsl */ `
+/**
+ * The raycast module. With `capsules` (a solver that has had a capsule, GpuSolver3D.hasCapsules), shape
+ * code SHAPE_CAPSULE is traced as a capsule, where the plain module's particle test (any code below
+ * -0.5) would skip it. Without, the text is what every solver without capsules used before.
+ */
+export const makeRaycastWGSL = (capsules: boolean): string => /* wgsl */ `
 struct Ray { o: vec4f, d: vec4f }   // o.w: the most distance, d: unit direction
 struct Params { bodies: u32, rays: u32, ignored: u32, mask: u32, ignore: array<vec4u, ${MAX_IGNORED / 4}> }
 struct Hit { t: f32, n: vec3f }
@@ -71,7 +76,7 @@ fn ignored(b: u32) -> bool {
   if ((lifecycleBits(bodies[b * STRIDE + 2u].w) & 2u) != 0u) { return true; }
   // Particles (shape code SHAPE_PARTICLE, -1) are never hit: a ray finds rigid bodies only, even
   // though particles collide with them (D1-5); a particle query would be its own call
-  if (bodies[b * STRIDE + ${B_ANGVEL / 4}u].w < -0.5) { return true; }
+  if (${capsules ? `abs(bodies[b * STRIDE + ${B_ANGVEL / 4}u].w + 1.0) < 0.5` : `bodies[b * STRIDE + ${B_ANGVEL / 4}u].w < -0.5`}) { return true; }
   if ((filters[b].x & params.mask) == 0u) { return true; }
   for (var i = 0u; i < params.ignored; i++) {
     if (params.ignore[i / 4u][i % 4u] == b) { return true; }
@@ -99,7 +104,40 @@ fn trace(b: u32, r: Ray) -> Hit {
     t = -bh - sqrt(disc);
     if (c <= 0.0) { t = 0.0; } else if (t < 0.0) { return MISS; }
     n = select(normalize(o + d * t), -d, c <= 0.0);
-  } else {
+  }${capsules ? /* wgsl */ ` else if (abs(shape - ${SHAPE_CAPSULE}.0) < 0.5) {
+    // A capsule along local y: radius size.x / 2, half segment size.y / 2 - radius. Entering the union
+    // of the side (|y| <= h) and the two end balls is entering whichever comes first.
+    let radius = size.x * 0.5;
+    let h = max(size.y * 0.5 - radius, 0.0);
+    let axis = vec3f(0.0, clamp(o.y, -h, h), 0.0);
+    if (dot(o - axis, o - axis) <= radius * radius) {
+      t = 0.0;
+      n = -d;
+    } else {
+      t = 3.0e38;
+      let a = d.x * d.x + d.z * d.z;
+      if (a > 1.0e-12) {
+        let bh = o.x * d.x + o.z * d.z;
+        let disc = bh * bh - a * (o.x * o.x + o.z * o.z - radius * radius);
+        if (disc >= 0.0) {
+          let s = (-bh - sqrt(disc)) / a;
+          if (s >= 0.0 && abs(o.y + d.y * s) <= h) { t = s; }
+        }
+      }
+      for (var k = 0u; k < 2u; k++) {
+        let oc = o - vec3f(0.0, select(-h, h, k == 1u), 0.0);
+        let bh = dot(oc, d);
+        let disc = bh * bh - (dot(oc, oc) - radius * radius);
+        if (disc >= 0.0) {
+          let s = -bh - sqrt(disc);
+          if (s >= 0.0) { t = min(t, s); }
+        }
+      }
+      if (t >= 3.0e38) { return MISS; }
+      let p = o + d * t;
+      n = normalize(p - vec3f(0.0, clamp(p.y, -h, h), 0.0));
+    }
+  }` : ''} else {
     // A convex shape as planes: entering through the last plane crossed inwards, out at the first crossed outwards
     var tin = -3.0e38;
     var tout = 3.0e38;
@@ -149,6 +187,8 @@ fn worldNormal(b: u32, n: vec3f) -> vec3f {
 }
 ${RAYCAST_DISPATCH_WGSL}
 `;
+
+const WGSL = makeRaycastWGSL(false);
 
 export interface Ray {
   origin: ArrayLike<number>;

@@ -6,6 +6,7 @@
 //   → narrowphase (+ warm start) → adjacency (degree / scan / fill)
 //   → colouring (compact, mark, rounds, count, scan, scatter) → joint and body warm start
 //   → iterations × (primal per colour, dual) → velocities
+//   → island labels (opt-in diagnostic, GpuSolverOptions.islands: ./islands.ts)
 //
 // Scenes are built with the 3D CPU reference (../ref) and loaded from it. The host keeps what
 // the CPU owns: body shapes (broadphase configuration), joint endpoints and no-collide pairs.
@@ -25,21 +26,25 @@ import { Manifold } from '../ref/manifold.ts';
 import { defaultParams, type Solver, type SolverParams } from '../ref/solver.ts';
 import {
   BODY_DIRTY, BODY_DISABLED, BODY_COLD, ARGS_ITEMS_3D, B_ANGVEL, B_INERTIAL_POS, B_INERTIAL_ROT, B_INITIAL_POS, B_INITIAL_ROT, B_MOMENT, B_POS, B_ROT, B_SIZE, B_VEL, BODY_FLOATS,
-  C_CLASHING_COLORS, C_MANIFOLDS, C_TAIL_BODIES, CONTACT_WORDS, FLAG_DEEPEST_BOX_WITNESS, FLAG_FACE_BIAS, FLAG_SPARSE_COLORS, FLAG_MASS_PENALTY, FLAG_MATCH_NEAREST, FLAG_REUSE_CONTACTS, FLAG_REUSE_MANIFOLDS, FLAG_START_AT_REST, J_C0_ANG, J_C0_LIN, J_LAM_ANG, K_LAM, K_PEN, K_RA, K_RB, M_GEO, MANIFOLD_WORDS, SDF_ROLLING_BIT, SPARSE_COLOR_START, STICK_BIT,
-  J_BREAK_BEND, J_DIST_C0, J_DIST_LAMBDA, J_DIST_PENALTY, J_DIST_REST, J_DIST_STIFFNESS, J_LAM_LIN, J_PEN_ANG, J_PEN_LIN, J_RA, J_RB, J_REST, J_REST_START, J_YIELD, JOINT_FLOATS, PARAM_WORDS, PRELUDE_3D, SHAPE_BOX, SHAPE_HULL, SHAPE_PARTICLE, SHAPE_SAIL, SHAPE_SPHERE, T_DISTANCE, T_JOINT, T_SPRING,
+  C_CLASHING_COLORS, C_HELD_STEPS, C_MANIFOLDS, C_OVERFLOW_STEPS, C_TAIL_BODIES, CONTACT_WORDS, FLAG_DEEPEST_BOX_WITNESS, FLAG_FACE_BIAS, FLAG_SPARSE_COLORS, FLAG_MASS_PENALTY, FLAG_MATCH_NEAREST, FLAG_REUSE_CONTACTS, FLAG_REUSE_MANIFOLDS, FLAG_START_AT_REST, J_C0_ANG, J_C0_LIN, J_LAM_ANG, K_LAM, K_PEN, K_RA, K_RB, M_GEO, MANIFOLD_WORDS, SDF_ROLLING_BIT, SPARSE_COLOR_START, STICK_BIT,
+  J_BREAK_BEND, J_DIST_C0, J_DIST_LAMBDA, J_DIST_PENALTY, J_DIST_REST, J_DIST_STIFFNESS, J_LAM_LIN, J_PEN_ANG, J_PEN_LIN, J_RA, J_RB, J_REST, J_REST_START, J_YIELD, JOINT_FLOATS, PARAM_WORDS, PRELUDE_3D, SHAPE_BOX, SHAPE_CAPSULE, SHAPE_HULL, SHAPE_PARTICLE, SHAPE_SAIL, SHAPE_SPHERE, T_DISTANCE, T_JOINT, T_SPRING,
   IA_PCOLOR,
   TOPOLOGY_ACCESSORS_3D, A_ANGULAR_DAMPING, A_GRAVITY_SCALE, A_LINEAR_DAMPING, BODY_AUX_DEFAULT, BODY_AUX_FLOATS,
 } from './layout.ts';
 import { hullOf, isSail, isSphere, type HullShape } from '../shapes.ts';
+import { isCapsule } from '../ref/capsule.ts';
 import { rotate, vec3 } from '../ref/math.ts';
 import { solveBodyAuxWGSL, sensorProofSolveWGSL, solveWGSLWithDistance, type DistanceCode } from './wgsl-solve.ts';
 import { LARGE_FACTOR, largestSmall } from './radii.ts';
+import { estimateOverlaps } from './overlap-estimate.ts';
 import { IGNORE_SLOT, NoCollideTable } from './no-collide.ts';
 import { type FixedStoragePlan, hullVec4s as hullSize, StorageCapacityError } from './storage-budget.ts';
 import { bodyBytes, BUFFER_DESCRIPTOR_VERSION, type SolverBuffers3D } from './buffer-descriptor.ts';
 import { SolverStorage3D } from './solver-storage.ts';
-import { itemName, TargetStage3D, type TargetItem, type TargetOffset } from './targets.ts';
+import { OverflowGuard3D, type OverflowGuardMode } from './overflow-guard.ts';
+import { itemName, TargetStage3D, type SkinInfluence, type TargetItem, type TargetOffset } from './targets.ts';
 import { STANDARD_SENSOR_BIT } from './sensor-preparation.ts';
+import { IslandStage3D, ISLAND_NONE } from './islands.ts';
 
 export { PHASES, type StepProfile };
 
@@ -69,6 +74,31 @@ export interface GpuCounters3D extends GpuCounters {
   tailBodies?: number;
   /** Contact pairs (manifolds) written by the last step. */
   manifolds: number;
+  /** With an overflow guard (GpuSolverOptions.overflowGuard): steps that overflowed contact storage, since creation. */
+  overflowSteps?: number;
+  /** With a holding guard: of those, steps held (bodies and joints left as found). */
+  heldSteps?: number;
+}
+
+/**
+ * Island labels as read back (GpuSolver3D.readIslands; GpuSolverOptions.islands), an opt-in
+ * diagnostic (docs/SLEEPING_AND_DISPATCH_DESIGN.md §4.2, S1).
+ */
+export interface GpuIslands3D {
+  /** The step the labels were made at (GpuSolver3D steps since creation, from 1); 0: none yet. */
+  step: number;
+  /**
+   * Per block slot (rigid bodies, then with particles the empty slots and the particle region, as
+   * `blockSlots` at that step): the smallest slot of the body's island, or 0xffffffff for a slot in
+   * no island (fixed, kinematic, disabled or empty). Two bodies share a label exactly when the
+   * step's constraints between dynamic bodies (active joints, springs and distance elements, and
+   * contact manifolds) connect them.
+   */
+  labels: Uint32Array;
+  /** Islands: distinct labels other than 0xffffffff. */
+  islands: number;
+  /** Hooks retried after losing a compare-and-swap race (or failing spuriously) in that step: contention, not correctness. */
+  retries: number;
 }
 
 /** One contact point as read back (`readContactList`). */
@@ -348,15 +378,33 @@ export interface GpuSolverOptions {
    * whatever its lifecycle): those dispatches can launch nothing. No effect without particles.
    */
   skipRigidPrimal?: boolean;
+  /**
+   * What a step does when its collision overflows pair, manifold or contact storage
+   * (./overflow-guard.ts): 'count' counts it (readCounters().overflowSteps); 'hold' also leaves
+   * the bodies and joints as the step found them (heldSteps) until adapt grows the storage, at the
+   * cost of a second copy of the body and joint buffers. Not with fixed storage ('count' only);
+   * counted, not held, while a collision backend is installed or once adapt finds storage at the
+   * device's binding limit (`holding`). Default: none (dropped, as before).
+   */
+  overflowGuard?: OverflowGuardMode;
+  /**
+   * Label each dynamic block with its island at the end of every step (three more dispatches, one
+   * indirect; docs/SLEEPING_AND_DISPATCH_DESIGN.md §4.2, S1), read with readIslands. A diagnostic:
+   * nothing the solver does depends on it. Default false: no island module, layout, buffer or pass
+   * is made. Not with fixed storage (its buffers are budgeted once, without labels).
+   */
+  islands?: boolean;
 }
 
 /** Per-body static data the host needs: broadphase radius and whether the body moves. */
 interface BodyInfo extends WorldAnchorMaterial {
   sensorProofEligible: boolean;
-  nativeShape: 'box' | 'sphere' | 'hull' | 'unsupported';
+  nativeShape: 'box' | 'sphere' | 'hull' | 'capsule' | 'unsupported';
   radius: number;
   dynamic: boolean;
   sphere: boolean;
+  /** A capsule (../ref/capsule.ts): only the capsule contacts and raycast variants collide it. */
+  capsule?: boolean;
   size: [number, number, number];
   /** The hull it collides as (../shapes.ts hull), when hulls are on. */
   hull?: HullShape;
@@ -586,6 +634,22 @@ export class GpuSolver3D {
   /** Hull references held by pins (pinHull), so an unpin can never release a body's reference. */
   private readonly hullPins = new Map<HullShape, number>();
   private collisionBackend: GpuCollisionBackend3D | null = null;
+  /** Counts (and, holding, holds) steps that overflow contact storage; null without the option. */
+  private readonly guard: OverflowGuard3D | null = null;
+  /** The overflow guard's mode (GpuSolverOptions.overflowGuard), or null. */
+  get overflowGuard(): OverflowGuardMode | null { return this.guard?.mode ?? null; }
+  /** adapt() found storage overflowing and unable to grow past the device's binding limit. */
+  private storageAtLimit = false;
+  /**
+   * Whether the next step holds if it overflows: a holding guard, the built-in narrowphase (a
+   * backend's frames stay as it documents them) and storage that can still grow.
+   */
+  get holding(): boolean { return this.guard?.mode === 'hold' && !this.collisionBackend && !this.storageAtLimit; }
+  /**
+   * Pairs, touching pairs and contact points the last adapt() found the scene needs (what did not
+   * fit upstream extrapolated downstream), the base addBodies adds a batch's estimate to.
+   */
+  private demand = { pairs: 0, manifolds: 0, contacts: 0 };
   /** Currently installed advanced backend, or null for the standard narrowphase. */
   get activeCollisionBackend(): GpuCollisionBackend3D | null { return this.collisionBackend; }
   readonly params: GpuParams3D = gpuParams3D();
@@ -797,6 +861,11 @@ export class GpuSolver3D {
   private topology!: TopologyStage;
   /** Warm starts, primal, dual and velocities (./solve-stage.ts); made with the pipelines. */
   private solve!: SolveStage3D;
+  /** The island passes (./islands.ts), only with GpuSolverOptions.islands. */
+  private islands: IslandStage3D | null = null;
+  /** The step the island labels were last made at, and the block slots they cover. */
+  private islandStep = 0;
+  private islandSlots = 0;
   private timingCallback: ((profile: StepProfile) => void) | null = null;
   private timingBusy = false;
   private destroyed = false;
@@ -837,6 +906,10 @@ export class GpuSolver3D {
     const maxTargets = options.maxTargets ?? 0;
     if (!(Number.isInteger(maxTargets) && maxTargets >= 0)) throw new Error(`GpuSolver3D: maxTargets is a whole number of target records, not ${maxTargets}`);
     if (maxTargets > 0 && options.fixed) throw new Error('GpuSolver3D: fixed storage budgets no kinematic targets yet: targets (maxTargets) need adaptive storage');
+    if (options.overflowGuard !== undefined && options.overflowGuard !== 'count' && options.overflowGuard !== 'hold') throw new Error(`GpuSolver3D: overflowGuard is 'count' or 'hold', not ${String(options.overflowGuard)}`);
+    if (options.overflowGuard === 'hold' && options.fixed) throw new Error("GpuSolver3D: fixed storage budgets no held copies: overflowGuard 'hold' needs adaptive storage ('count' counts)");
+    if (options.islands !== undefined && typeof options.islands !== 'boolean') throw new TypeError(`GpuSolver3D: islands is true or false, not ${String(options.islands)}`);
+    if (options.islands && options.fixed) throw new Error('GpuSolver3D: fixed storage budgets no island labels: islands need adaptive storage');
     this.targetCapacity = maxTargets;
     this.device = device;
     this.customShaders = options.shaders !== undefined;
@@ -875,6 +948,9 @@ export class GpuSolver3D {
     // From here on a throw releases what this solver made (never a caller's body buffer or device)
     try {
       this.createPipelines(options.shaders ?? {});
+      if (options.overflowGuard) this.guard = new OverflowGuard3D(device, options.overflowGuard);
+      // Their own layout, module and label buffer; bound with the other stages (rebuildBindings)
+      if (options.islands) this.islands = new IslandStage3D(device, this.storage, this.bodyCapacity);
       this.storage.makeScans();
       if (maxTargets > 0) {
         // Their own layout and group (DEFORMABLES_DESIGN §6): applyTargets first among the pre-passes,
@@ -1076,6 +1152,8 @@ ${particleArgs}    ` }),
     this.topology.bind([m0, m1], [[c0], [c1]]);
     this.solve.bind([c0, c1], [m0, m1]);
     this.targets?.bind();
+    this.guard?.bind(this.storage.counterBuffer, this.bodyBuffer, this.storage.jointBuffer);
+    this.islands?.bind();
   }
 
   // --- CPU-owned data ------------------------------------------------------------------------
@@ -1083,6 +1161,8 @@ ${particleArgs}    ` }),
   /** Pack reference bodies into GPU records and upload them in one write, starting at `first`. */
   private writeBodies(first: number, bodies: Rigid[], resetContacts = true): void {
     if (this.nativeSensors) for (const b of bodies) this.assertNativeShape(this.nativeShape(b));
+    // Before anything changes: a capsule needs the capsule narrowphase (compiled once, or refused)
+    if (bodies.some(isCapsule)) this.useCapsules();
     this.manifoldsValid = false;
     this.directEpoch++;
     const f = new Float32Array(Math.max(bodies.length, 1) * BODY_FLOATS);
@@ -1320,6 +1400,12 @@ ${particleArgs}    ` }),
       // Masked commands upload no shape lane: retain the actual GPU geometry and hull lease.
       if (current) return { ...current, mass: Math.fround(b.mass), moments: Array.from(b.moment, Math.fround), dynamic: b.mass > 0 };
       const sphere = isSphere(b);
+      if (isCapsule(b)) {
+        this.useCapsules();
+        f[o + B_ANGVEL + 3] = SHAPE_CAPSULE;
+        if (old) this.releaseHull(old);
+        return { mass: Math.fround(b.mass), moments: Array.from(b.moment, Math.fround), nativeShape: 'capsule', sensorProofEligible: false, radius: b.radius, dynamic: b.mass > 0, sphere: false, capsule: true, size: [b.size[0], b.size[1], b.size[2]] };
+      }
       const shape = this.hulls ? hullOf(b) : undefined;
       // A slot's old hull goes when nothing else uses it
       if (old && old !== shape) this.releaseHull(old);
@@ -1680,9 +1766,11 @@ ${particleArgs}    ` }),
     const first = this.bodyCount;
     this.preflightHulls(n, (k) => first + k, (k) => bodies[k]);
     this.bodyCount += n;
-    this.writeBodies(first, bodies.slice(0, n));
+    const batch = bodies.slice(0, n);
+    this.writeBodies(first, batch);
     this.device.queue.writeBuffer(this.storage.colorBuffer, first * 4, new Uint32Array(n).fill(NO_COLOR));
     if (this.fixed) return first;
+    this.reserveFor(batch);
     this.storage.rescanAdjacency(this.blockSlots);
     return first;
   }
@@ -2046,9 +2134,33 @@ ${particleArgs}    ` }),
     }
   }
 
+  /**
+   * Whether the capsule variants are compiled (sticky from the first capsule, STE-3340): the contacts
+   * module is the capsule one, and raycasts on this solver's buffers need the capsule raycast
+   * variant (raycast.ts makeRaycastWGSL), which a solver without capsules never needs.
+   */
+  get hasCapsules(): boolean {
+    return this.collision.capsules;
+  }
+
+  /**
+   * @internal Compile the capsule narrowphase now (once), before a capsule is added, so its upload
+   * cannot fail on it; refused over a caller's contacts module or a collision backend. Adding a
+   * capsule does this anyway.
+   */
+  prepareCapsules(): void {
+    this.useCapsules();
+  }
+
+  private useCapsules(): void {
+    if (this.collisionBackend) throw new Error('GpuSolver3D: capsules collide only through the built-in narrowphase, not with a collision backend installed');
+    this.collision.useCapsuleNarrowphase();
+  }
+
   private nativeShape(body: Rigid): BodyInfo['nativeShape'] {
     if (isSail(body)) return 'unsupported';
     if (hullOf(body)) return this.hulls ? 'hull' : 'unsupported';
+    if (isCapsule(body)) return 'capsule';
     return isSphere(body) ? 'sphere' : 'box';
   }
 
@@ -2165,25 +2277,46 @@ ${particleArgs}    ` }),
    */
   linkTarget(target: number, item: TargetItem, offset?: TargetOffset): void {
     const targets = this.targetStage('linkTarget');
-    if ('joint' in item) {
-      const j = item.joint;
-      if (!(Number.isInteger(j) && j >= 0 && j < this.jointCount)) throw new RangeError(`linkTarget: no joint slot ${j}`);
-      const [type, a] = [this.info[j * 4], this.info[j * 4 + 1]];
-      if ((type !== T_JOINT && type !== T_DISTANCE) || a !== -1) throw new Error(`linkTarget: joint slot ${j} is not a world joint or world-point distance element (an anchor in the world)`);
-    } else if ('body' in item) {
-      const b = item.body;
-      if (!(Number.isInteger(b) && b >= 0 && b < this.bodyCount)) throw new RangeError(`linkTarget: no rigid body slot ${b} (a particle is linked as { particle }, its region slot)`);
-      if (this.bodies[b].dynamic) throw new Error(`linkTarget: body ${b} moves under forces; a target drives a fixed body`);
-    } else if ('particle' in item) {
-      const k = item.particle;
-      if (!(Number.isInteger(k) && k >= 0 && k < this.particleCount && this.particleInfo[k] && this.lifecycle[this.particleBase + k] !== BODY_DISABLED)) throw new RangeError(`linkTarget: no particle in region slot ${k}`);
-      if (this.particleInfo[k].mass > 0) throw new Error(`linkTarget: particle ${k} has mass; a target drives a pinned particle (setParticleMass(${k}, 0) first)`);
-    } else throw new TypeError('linkTarget: the item is { joint } or { body }, or { particle }');
+    this.checkLinkItem(item, 'linkTarget');
     targets.link(target, item, offset);
   }
 
   /**
-   * Stop driving an item. A body or pinned particle stops where the last step left it (its
+   * Drive an item from a skin (2026-12-03, D2-3, docs/SKELETON_COUPLING_DESIGN.md §5.2), until
+   * unlinkTarget: the linear blend Σ wᵢ Tᵢ(positionᵢ) of 1 to 4 targets, each interpolated
+   * across the frame's steps before blending (its frame's pose when teleported). `{ joint }`: a
+   * world anchor, as linkTarget's, moved to the blend; `{ particle }`: a pin (mass 0), as
+   * linkTarget's, landing exactly on the blend at the end of every step, set there at rest when
+   * any of its targets teleported. Weights: finite, at least 0, normalised here (a sum of 0
+   * throws); influences of weight 0 are left out. A body is not skinned. An item has one link.
+   */
+  linkSkin(item: { joint: number } | { particle: number }, influences: ArrayLike<SkinInfluence>): void {
+    const targets = this.targetStage('linkSkin');
+    if (item !== null && typeof item === 'object' && 'body' in item) throw new TypeError('linkSkin: the item is { joint } or { particle } (a body follows one target: linkTarget)');
+    this.checkLinkItem(item, 'linkSkin');
+    targets.linkSkin(item, influences);
+  }
+
+  /** linkTarget's and linkSkin's checks of the item (a world anchor, a fixed body, a pinned particle). */
+  private checkLinkItem(item: TargetItem, what: string): void {
+    if ('joint' in item) {
+      const j = item.joint;
+      if (!(Number.isInteger(j) && j >= 0 && j < this.jointCount)) throw new RangeError(`${what}: no joint slot ${j}`);
+      const [type, a] = [this.info[j * 4], this.info[j * 4 + 1]];
+      if ((type !== T_JOINT && type !== T_DISTANCE) || a !== -1) throw new Error(`${what}: joint slot ${j} is not a world joint or world-point distance element (an anchor in the world)`);
+    } else if ('body' in item) {
+      const b = item.body;
+      if (!(Number.isInteger(b) && b >= 0 && b < this.bodyCount)) throw new RangeError(`${what}: no rigid body slot ${b} (a particle is linked as { particle }, its region slot)`);
+      if (this.bodies[b].dynamic) throw new Error(`${what}: body ${b} moves under forces; a target drives a fixed body`);
+    } else if ('particle' in item) {
+      const k = item.particle;
+      if (!(Number.isInteger(k) && k >= 0 && k < this.particleCount && this.particleInfo[k] && this.lifecycle[this.particleBase + k] !== BODY_DISABLED)) throw new RangeError(`${what}: no particle in region slot ${k}`);
+      if (this.particleInfo[k].mass > 0) throw new Error(`${what}: particle ${k} has mass; a target drives a pinned particle (setParticleMass(${k}, 0) first)`);
+    } else throw new TypeError(`${what}: the item is { joint } or { body }, or { particle }`);
+  }
+
+  /**
+   * Stop driving an item (linked by linkTarget or linkSkin). A body or pinned particle stops where the last step left it (its
    * velocity is zeroed; a particle given its mass back then starts from rest). Throws if it has no
    * target.
    */
@@ -2314,6 +2447,7 @@ ${particleArgs}    ` }),
   setCollisionBackend(backend: GpuCollisionBackend3D | null): void {
     if (this.destroyed) throw new Error('Solver is destroyed');
     if (backend === this.collisionBackend) return;
+    if (backend && this.bodies.some((b) => b?.capsule)) throw new Error('GpuSolver3D: capsules collide only through the built-in narrowphase; remove them before installing a collision backend');
     // (Fixed storage refuses here, before the backend prepares or the old one goes)
     this.assertBackendSwitchAllowed();
     backend?.prepare(this);
@@ -2412,6 +2546,10 @@ ${particleArgs}    ` }),
     collide.fixedLarge = !this.collisionBackend && !reuseManifolds && (this.coarseDynamic || this.large.some(i => (i >= this.particleBase && this.particleCount > 0 ? this.particleInfo[i - this.particleBase] : this.bodies[i])?.dynamic));
     collide.prepareSensors = this.sensorProof || this.nativeSensors;
     this.collision.encode(pass, collide);
+    // Overflow guard: count an overflowing step and, holding (the built-in narrowphase only: a
+    // backend's frames stay as it documents them), save what the solve would change
+    const hold = this.holding;
+    this.guard?.encodeLatch(pass, hold, B, J);
 
     // Adjacency
     beginPhase();
@@ -2434,6 +2572,13 @@ ${particleArgs}    ` }),
     input.direct = this.directPrimal ? this.directWorkgroups() : null;
     input.rigidPrimal = !(this.skipRigidPrimal && this.particleCapacity > 0 && !this.anyDynamicRigid);
     this.solve.encode(pass, input);
+    if (hold) this.guard!.encodeRestore(pass, B, J);
+    // Island labels from this step's constraints (opt-in diagnostic): after the solve, in its pass
+    if (this.islands) {
+      this.islands.encode(pass, cur, B);
+      this.islandStep = this.stepCount;
+      this.islandSlots = B;
+    }
     pass.end();
 
     const stamps = 2 * PHASES.length;
@@ -2486,7 +2631,29 @@ ${particleArgs}    ` }),
 
   async readCounters(): Promise<GpuCounters3D> {
     const c = this.directPrimal ? await this.readCountersAndSizes() : new Uint32Array(await this.read(this.storage.counterBuffer, COUNTER_WORDS * 4));
-    return { tailBodies: c[C_TAIL_BODIES], pairs: c[C_PAIRS], contacts: c[C_CONTACTS], manifolds: c[C_MANIFOLDS], overflow: c[C_OVERFLOW], clashes: c[C_CLASHES], colors: c[C_NUM_COLORS] };
+    const counters: GpuCounters3D = { tailBodies: c[C_TAIL_BODIES], pairs: c[C_PAIRS], contacts: c[C_CONTACTS], manifolds: c[C_MANIFOLDS], overflow: c[C_OVERFLOW], clashes: c[C_CLASHES], colors: c[C_NUM_COLORS] };
+    if (this.guard) {
+      counters.overflowSteps = c[C_OVERFLOW_STEPS];
+      if (this.guard.mode === 'hold') counters.heldSteps = c[C_HELD_STEPS];
+    }
+    return counters;
+  }
+
+  /**
+   * The island labels the last step made (GpuSolverOptions.islands; throws without it): one per
+   * block slot, the smallest slot of each dynamic block's island. A readback, so at most as fresh
+   * as the last submitted step.
+   */
+  async readIslands(): Promise<GpuIslands3D> {
+    if (!this.islands) throw new Error('GpuSolver3D.readIslands: made without islands (GpuSolverOptions.islands)');
+    const step = this.islandStep;
+    const slots = this.islandSlots;
+    const words = new Uint32Array(await this.read(this.islands.labelBuffer, (this.bodyCapacity + 1) * 4));
+    const labels = words.slice(0, slots);
+    let islands = 0;
+    for (let i = 0; i < slots; i++) if (labels[i] === i) islands++;
+    if (step === 0) labels.fill(ISLAND_NONE);
+    return { step, labels, islands: step === 0 ? 0 : islands, retries: step === 0 ? 0 : words[this.bodyCapacity] };
   }
 
   /** Contact points written by the last step, with their pair's bodies and normal. */
@@ -2618,12 +2785,64 @@ ${particleArgs}    ` }),
     if (this.fixedColors || this.fixed) return;
     // Grow before overflowing (a falling pile's contacts can jump between readbacks), to the
     // demand with headroom. Overflow bits: 1 pairs, 2 contacts, 4 manifolds.
+    const demand = this.extrapolatedDemand(counters);
+    this.demand = demand;
     const want = (demand: number, capacity: number, bit: number) =>
       (counters.overflow & bit) !== 0 || demand > GROW_AT * capacity ? Math.max(GROW_TO * demand, 1.25 * capacity) : capacity;
-    const contacts = want(counters.contacts, this.contactCapacity, 2);
-    const pairs = want(counters.pairs, this.pairCapacity, 1);
-    const manifolds = want(counters.manifolds, this.manifoldCapacity, 4);
-    if (this.capacityCanGrow(contacts, pairs, manifolds)) this.allocateContacts(contacts, pairs, manifolds);
+    const contacts = want(demand.contacts, this.contactCapacity, 2);
+    const pairs = want(demand.pairs, this.pairCapacity, 1);
+    const manifolds = want(demand.manifolds, this.manifoldCapacity, 4);
+    if (this.capacityCanGrow(contacts, pairs, manifolds)) {
+      this.allocateContacts(contacts, pairs, manifolds);
+      this.storageAtLimit = false;
+    } else if (counters.overflow !== 0) {
+      // Overflowing at the device's binding limit: holding would stop the simulation for good, so
+      // such steps are solved with what fits again (and still counted)
+      this.storageAtLimit = true;
+    }
+  }
+
+  /**
+   * The counters' demand, with what an upstream overflow hid: the narrowphase tests only the pairs
+   * that fit, and finds points only for the touching pairs that fit, so their counts cover that
+   * share alone (the counters still count every record that did not fit). Scaled by the share
+   * left out, so one readback grows all three (it took one readback a stage before: a dense field
+   * overflowed for two or three readbacks, STE-3695).
+   */
+  private extrapolatedDemand(c: GpuCounters3D): { pairs: number; manifolds: number; contacts: number } {
+    let { pairs, manifolds, contacts } = c;
+    if (c.overflow & 1 && pairs > this.pairCapacity && this.pairCapacity > 0) {
+      const scale = pairs / this.pairCapacity;
+      manifolds = Math.ceil(manifolds * scale);
+      contacts = Math.ceil(contacts * scale);
+    }
+    if (c.overflow & 4 && c.manifolds > this.manifoldCapacity && this.manifoldCapacity > 0) contacts = Math.ceil(contacts * (c.manifolds / this.manifoldCapacity));
+    return { pairs, manifolds, contacts };
+  }
+
+  /**
+   * Adaptive storage, before a batch of bodies first steps: grow pair, manifold and contact storage
+   * to the demand known from the last adapt() plus the batch's own (pairs among the batch only;
+   * pairs with bodies already in the world wait for adapt, and the overflow guard). Only grows
+   * when that exceeds what is allocated, so a world whose storage already fits keeps the
+   * capacities, and so the results, it had (STE-3695: a field built in contact with maxBodies
+   * equal to its body count overflowed from the first step and lost most of its towers).
+   */
+  private reserveFor(bodies: Rigid[]): void {
+    if (this.fixed || this.fixedColors || this.collisionBackend || bodies.length < 2) return;
+    // Overlapping pairs (./overlap-estimate.ts), each taken as touching: in a field placed at rest
+    // the two counts were equal. With adapt's headroom (GROW_TO): the narrowphase keeps pairs
+    // within its contact margin, and there were 1.6 to 1.8 manifolds a pair estimated; the GPU's
+    // broadphase reports about twice the CPU's pairs, as the constructor allows. Contacts: the
+    // most a manifold holds.
+    const pairs = estimateOverlaps(bodies, (b) => b.particle || isSphere(b));
+    const d = this.demand;
+    const contacts = d.contacts + MAX_MANIFOLD_POINTS * pairs;
+    const pairCount = d.pairs + GROW_TO * 2 * pairs;
+    const manifolds = d.manifolds + GROW_TO * pairs;
+    if (contacts <= this.contactCapacity && pairCount <= this.pairCapacity && manifolds <= this.manifoldCapacity) return;
+    const grow = { contacts: Math.max(contacts, this.contactCapacity), pairs: Math.max(pairCount, this.pairCapacity), manifolds: Math.max(manifolds, this.manifoldCapacity) };
+    if (this.capacityCanGrow(grow.contacts, grow.pairs, grow.manifolds)) this.allocateContacts(grow.contacts, grow.pairs, grow.manifolds);
   }
 
   /** The colouring half of adapt: colour cap, Jones-Plassmann rounds and the serial-tail hint.
@@ -2684,8 +2903,10 @@ ${particleArgs}    ` }),
   destroy(): void {
     this.worldAnchorRows.clear();
     this.solve?.release();
+    this.islands?.destroy();
     this.collisionBackend?.destroy();
     this.collisionBackend = null;
+    this.guard?.destroy();
     // A timing read still mapping keeps its buffers until it settles: destroying a buffer mid-map
     // crashed Dawn under Node (the GPU tests' intermittent crash, docs/FINDINGS.md)
     this.destroyed = true;

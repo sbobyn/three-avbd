@@ -28,7 +28,7 @@ test('capabilities: backend snapshots never advertise future shapes or native hu
   assert.equal(custom.boxes, false);
   for (const caps of [standard, sdf, custom]) {
     assert.ok(Object.isFrozen(caps));
-    assert.equal(caps.capsules, false);
+    assert.equal(caps.capsules, caps.backend === 'standard');
     assert.equal(caps.compounds, false);
     assert.equal(caps.sensors, caps.backend === 'standard');
   }

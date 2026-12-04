@@ -9,6 +9,9 @@
 //   - (D2-2, 2026-12-03) a World with particles and targets but no pins makes, writes and
 //     dispatches what origin/main (46a00a8) did apart from the targets module's text; batch
 //     attach; pins' mass writes, links and refusals;
+//   - (D2-3, 2026-12-03) attach to a skin: influences, normalised weights and default locals, the
+//     records at the step, refusals, cleanup with any target, the group or the set; and a World
+//     without a skinned link compiles the D2-2 targets module text.
 //   - (STE-3690, 2026-12-03) the opt-in dispatch options: off they are their absence; directPrimal
 //     adds only its own modules and pipelines while no readback has given sizes (the fake device's
 //     maps never resolve); skipRigidPrimal leaves out only the rigid primal's encoding.
@@ -17,7 +20,8 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
-import { B_SIZE, B_VEL, BODY_FLOATS, LINK_ATTACHMENT, LINK_PARTICLE, TARGET_LINK_WORDS, TL_IDS, TL_LOCAL } from '../src/avbd3d/gpu/layout.ts';
+import { B_SIZE, B_VEL, BODY_FLOATS, J_RA, JOINT_FLOATS, LINK_ATTACHMENT, LINK_INFLUENCE, LINK_PARTICLE, LINK_SKINNED_ANCHOR, LINK_SKINNED_PIN, TARGET_LINK_WORDS, TL_IDS, TL_LOCAL } from '../src/avbd3d/gpu/layout.ts';
+import { targetsWGSL } from '../src/avbd3d/gpu/wgsl-targets.ts';
 import { deviceCapabilities, worldCapabilities } from '../src/lib/capabilities.ts';
 import * as lib from '../src/lib/index.ts';
 import { World, type WorldOptions } from '../src/lib/world.ts';
@@ -120,12 +124,29 @@ const MAIN_FINGERPRINTS: Record<string, [string, number]> = {
   fixed: ['24dd4b8dee0d217fca3149ba5cfe7770bda4763d99459b1dcee3deab0d7c33e4', 2656],
 };
 
+/**
+ * 2026-12-03, STE-3695: a default World's log now includes the contact overflow guard (its module,
+ * layout, pipelines, held copies, bind group and passes); with contactOverflowGuard: false it still
+ * equals the origin/main baseline above, asserted beside these. Recorded on the STE-3695 branch.
+ */
+const GUARDED_FINGERPRINTS: Record<string, [string, number]> = {
+  adaptive: ['65b3a0d033ce7d5341c5753c3f6d3ab237649465f8e23754acde0389db28afcc', 2766],
+  fixed: ['b6eead95c53fc92645f331bcadd1f8a89bb61b432b6b6a739c056b3525ee74b9', 2681],
+};
+
 test('a World without particles or targets makes, writes, compiles and dispatches what origin/main did', async () => {
   for (const [name, storage] of [['adaptive', {}], ['fixed', { storage: FIXED }]] as const) {
-    const log = await rigidWorld(storage);
-    assert.deepEqual(await rigidWorld(storage), log, `${name}: deterministic`);
+    // Without the overflow guard: origin/main's log exactly
+    const off = { ...storage, contactOverflowGuard: false };
+    const log = await rigidWorld(off);
+    assert.deepEqual(await rigidWorld(off), log, `${name}: deterministic`);
     assert.deepEqual([sha(log.join('\n')), log.length], MAIN_FINGERPRINTS[name], name);
-    assert.deepEqual(await rigidWorld({ ...storage, maxParticles: 0, maxTargets: 0 }), log, `${name}: maxParticles and maxTargets 0 are their absence`);
+    assert.deepEqual(await rigidWorld({ ...off, maxParticles: 0, maxTargets: 0 }), log, `${name}: maxParticles and maxTargets 0 are their absence`);
+    // The default World: the same, with the guard
+    const guarded = await rigidWorld(storage);
+    assert.deepEqual(await rigidWorld(storage), guarded, `${name}, guarded: deterministic`);
+    assert.deepEqual([sha(guarded.join('\n')), guarded.length], GUARDED_FINGERPRINTS[name], `${name}, guarded`);
+    assert.deepEqual(await rigidWorld({ ...storage, maxParticles: 0, maxTargets: 0 }), guarded, `${name}, guarded: maxParticles and maxTargets 0 are their absence`);
   }
 });
 
@@ -269,9 +290,9 @@ test('targets reuse freed records, are null when every record is in use, and ref
  * world-point attachments, a target's ordinary and teleporting sets, a drive, pin and unpin, and
  * removals, over adds, steps and updates.
  */
-async function particleWorld(extra: Partial<WorldOptions> = {}): Promise<string[]> {
+async function particleWorld(contactOverflowGuard?: boolean, extra: Partial<WorldOptions> = {}): Promise<string[]> {
   const f = fakeDevice();
-  const world = await World.create({ device: f.device, maxBodies: 8, maxParticles: 8, maxTargets: 2, dt: 1 / 120, ...extra });
+  const world = await World.create({ device: f.device, maxBodies: 8, maxParticles: 8, maxTargets: 2, dt: 1 / 120, ...(contactOverflowGuard === undefined ? {} : { contactOverflowGuard }), ...extra });
   world.addBox({ size: [10, 1, 10], position: [0, -0.5, 0], fixed: true });
   const hook = world.addBox({ size: [0.2, 0.2, 0.2], position: [1, 3, 0], fixed: true })!;
   const paddle = world.addBox({ size: [0.5, 0.5, 0.5], position: [3, 0.3, 0], fixed: true })!;
@@ -305,11 +326,17 @@ async function particleWorld(extra: Partial<WorldOptions> = {}): Promise<string[
 }
 
 test('a World with particles and targets but no pins makes, writes and dispatches what origin/main (46a00a8) did, apart from the targets module text', async () => {
-  const log = await particleWorld();
-  assert.deepEqual(await particleWorld(), log, 'deterministic');
+  // Without the overflow guard: origin/main's log exactly
+  const log = await particleWorld(false);
+  assert.deepEqual(await particleWorld(false), log, 'deterministic');
   assert.equal(log.filter((l) => l === 'module <targets>').length, 1);
   // Taken on origin/main at 46a00a8 with the same scenario
   assert.deepEqual([sha(log.join('\n')), log.length], ['14ac37f6dfb17bbea795e84a867e552c85d07979cabc204fe146fbf00dc435fa', 7244]);
+  // 2026-12-03, STE-3695: the default World's log now includes the contact overflow guard; without
+  // it (above) it still equals the origin/main baseline. Recorded on the STE-3695 branch.
+  const guarded = await particleWorld();
+  assert.deepEqual(await particleWorld(), guarded, 'guarded: deterministic');
+  assert.deepEqual([sha(guarded.join('\n')), guarded.length], ['e12e28d57b97a1dc0eff23f99d58280462215f0d3e49cfbbff00d6a8eb4448c9', 7399]);
 });
 
 /** The `w <label> @<offset> <bytes>` lines of the log for one buffer, as offsets and 32-bit words. */
@@ -457,6 +484,130 @@ test('pins: mass 0 and a particle link (no joint) at the step, the mass back and
   world.destroy();
 });
 
+test('a World with particles, targets and attachments but no skinned link compiles the D2-2 targets module, text for text', async () => {
+  const f = fakeDevice();
+  const world = await World.create({ device: f.device, maxBodies: 4, maxParticles: 4, maxTargets: 2 });
+  const set = world.addParticles({ positions: [0, 1, 0, 1, 1, 0], radius: 0.05 })!;
+  const t = world.addTarget({ position: [0, 2, 0] })!;
+  world.attach(set, 0, t, { stiffness: 'pin' });
+  world.attach(set, 1, t);
+  world.step();
+  world.destroy();
+  const modules = f.log.filter((l) => l.startsWith('module ') && l.includes('fn applyTargets'));
+  assert.deepEqual(modules, [`module ${targetsWGSL}`]);
+});
+
+test('skin attach (D2-3): Three.js-style bones and weights four per particle or shared targets; weights normalised, zero weights left out, locals where each particle is; a head and influence records at the step', async () => {
+  const f = fakeDevice();
+  const world = await World.create({ device: f.device, maxBodies: 4, maxParticles: 8, maxTargets: 4 });
+  const set = world.addParticles({ positions: [0, 1, 0, 1, 1, 0, 2, 1, 0, 3, 1, 0], masses: [0.5, 0.25, 2, 1], radius: 0.05 })!;
+  const bones = world.addTargets(3, [0, 2, 0, 0, 0, 0, 1, 1, 2, 0, 0, 0, 0, 1, 2, 2, 0, 0, Math.SQRT1_2, 0, Math.SQRT1_2])!;
+  const loose = world.addTarget({ position: [5, 0, 0] })!;
+  world.step();
+  const base = world.solver.particleBase + set.offset;
+  // Refused, before anything is taken
+  const skin = { targets: bones, bones: [0, 1, 0, 0, 2, 0, 0, 0], weights: [1, 3, 0, 0, 2, 0, 0, 0] };
+  assert.throws(() => world.attach(set, [0, 1], { ...skin, weights: [1, 3, 0, 0, 0, 0, 0, 0] }), /particle 1's skin weights sum to 0/);
+  assert.throws(() => world.attach(set, [0, 1], { ...skin, weights: [1, -3, 0, 0, 2, 0, 0, 0] }), /particle 0's skin weights are finite numbers at least 0/);
+  assert.throws(() => world.attach(set, [0, 1], { ...skin, bones: [0, 3, 0, 0, 2, 0, 0, 0] }), /particle 0's bone 3 is not an index into the skin's 3 targets/);
+  assert.throws(() => world.attach(set, [0, 1], { ...skin, bones: [0, 1, 0, 0] }), /4 indices into its targets per particle \(8\)/);
+  assert.throws(() => world.attach(set, [0, 1], { ...skin, weights: [1, 3, 0, 0] }), /4 per particle \(8\)/);
+  assert.throws(() => world.attach(set, 0, { targets: [bones.target(0), bones.target(1), bones.target(2), loose, loose], weights: [1, 1, 1, 1, 1] }), /1 to 4 targets/);
+  assert.throws(() => world.attach(set, 0, { targets: [bones.target(0)], weights: [1, 1] }), /one per target \(1\)/);
+  assert.throws(() => world.attach(set, 0, { targets: [], weights: [] }), /a TargetGroup or a list of at least one Target/);
+  assert.throws(() => world.attach(set, [0, 1], skin, { local: [0, 0, 0] }), /3 slots|4 slots per particle/);
+  assert.throws(() => world.attach(set, [0, 1], skin, { stiffness: 0 }), /stiffness/);
+  world.step();
+  assert.equal(world.solver.jointCount, 0, 'nothing taken by the refusals');
+
+  // Pins with bones (Three.js skinIndex / skinWeight): particle 0 on bones 0 and 1 (1 : 3), particle 1 on bone 2 alone
+  const pins = world.attach(set, [0, 1], skin, { stiffness: 'pin' });
+  assert.equal(pins.to, null);
+  assert.deepEqual(pins.skin!.targets, bones.targets);
+  const near = (a: ArrayLike<number>, b: ArrayLike<number>) => Math.max(...[0, 1, 2].map((c) => Math.abs(a[c] - b[c]))) < 1e-12;
+  const [p0, p1] = pins.skin!.influences;
+  assert.deepEqual(p0.map((i) => [i.target, i.weight]), [[0, 0.25], [1, 0.75]]);
+  assert.ok(near(p0[0].local, [0, -1, 0]) && near(p0[1].local, [-1, -1, 0]), 'where particle 0 is in bones 0 and 1');
+  assert.deepEqual(p1.map((i) => [i.target, i.weight]), [[2, 1]]);
+  // Bone 2 is turned a quarter about y: particle 1 at (1, 1, 0) is (0, -1, 1) from (2, 2, 0) turned back
+  assert.ok(near(p1[0].local, [0, -1, -1]), `particle 1 in bone 2: ${p1[0].local}`);
+  assert.ok(near(pins.locals[0], [0, 1, 0]) && near(pins.locals[1], [1, 1, 0]), 'the blend starts on each particle');
+  // A soft follow on shared targets with given points (3 per target), ramped
+  const follow = world.attach(set, 2, { targets: [bones.target(1), loose], weights: [1, 1] }, { stiffness: 2e3, local: [0, 0, 0, 0, 1, 0] });
+  assert.deepEqual(follow.skin!.influences[0].map((i) => [i.target, i.weight, [...i.local]]), [[0, 0.5, [0, 0, 0]], [1, 0.5, [0, 1, 0]]]);
+  assert.deepEqual(follow.locals, [[3, 1.5, 0]], 'its blend: midway between (1, 2, 0) and (5, 1, 0)');
+  f.log.length = 0;
+  world.step();
+  assert.deepEqual([pins.slots, follow.slots], [[], [0]], 'a joint for the follow, none for the pins');
+  const masses = new Map(writesTo(f.log, 'bodies 3d').filter((w) => (w.offset / 4 - B_SIZE - 3) % BODY_FLOATS === 0 && w.f.length === 1).map((w) => [(w.offset / 4 - B_SIZE - 3) / BODY_FLOATS - base, w.f[0]]));
+  assert.deepEqual([masses.get(0), masses.get(1), masses.has(2)], [0, 0, false]);
+  // The records: the follow's anchor first (joints are linked before pins), then each pin
+  const words = new Int32Array(1 << 12);
+  for (const w of writesTo(f.log, 'target links')) words.set(w.i, w.offset / 4);
+  const fl = new Float32Array(words.buffer);
+  const rec = (r: number) => [...words.slice(r * TARGET_LINK_WORDS, r * TARGET_LINK_WORDS + 4)];
+  const W = TARGET_LINK_WORDS;
+  assert.deepEqual([rec(0), rec(1)], [[LINK_SKINNED_ANCHOR, 1, 0, 2], [LINK_INFLUENCE, bones.first + 1, loose.index, 0]]);
+  assert.deepEqual([rec(2), rec(3)], [[LINK_SKINNED_PIN, 3, base, 2], [LINK_INFLUENCE, bones.first, bones.first + 1, 0]]);
+  assert.deepEqual([...fl.slice(3 * W + 4, 4 * W)].map((x) => Math.round(x * 1e6) / 1e6), [0, -1, 0, 0.25, -1, -1, 0, 0.75]);
+  assert.deepEqual([rec(4), rec(5)], [[LINK_SKINNED_PIN, 5, base + 1, 1], [LINK_INFLUENCE, bones.first + 2, 0, 0]]);
+  // The follow's world joint starts on its blend at the step's start
+  const joint = writesTo(f.log, 'joints 3d').find((w) => w.offset === 0 && w.f.length >= JOINT_FLOATS)!;
+  assert.deepEqual([...joint.f.slice(J_RA, J_RA + 3)], [3, 1.5, 0]);
+  assert.ok(f.log.some((l) => l.startsWith('module ') && l.includes('fn skinPoint')), 'the skinned variant compiled');
+  assert.ok(world.attach(set, 3, bones.target(0), { stiffness: 'pin' }));
+  assert.throws(() => world.attach(set, 0, { targets: [loose], weights: [1] }, { stiffness: 'pin' }), /particle 0 is already held by a pin/);
+  world.destroy();
+});
+
+test('skin attach (D2-3): removing any target it uses, its group or its set removes it, frees its records and gives pins their mass back', async () => {
+  const f = fakeDevice();
+  const world = await World.create({ device: f.device, maxBodies: 4, maxParticles: 8, maxTargets: 6 });
+  const set = world.addParticles({ positions: [0, 1, 0, 1, 1, 0, 2, 1, 0, 3, 1, 0], masses: [0.5, 0.25, 2, 1], radius: 0.05 })!;
+  const group = world.addTargets(3)!;
+  const [a, b] = [world.addTarget({ position: [0, 3, 0] })!, world.addTarget({ position: [1, 3, 0] })!];
+  const base = world.solver.particleBase + set.offset;
+  const masses = () => new Map(writesTo(f.log, 'bodies 3d').filter((w) => (w.offset / 4 - B_SIZE - 3) % BODY_FLOATS === 0 && w.f.length === 1).map((w) => [(w.offset / 4 - B_SIZE - 3) / BODY_FLOATS - base, w.f[0]]));
+  const inUse = () => {
+    const words = new Int32Array(1 << 12);
+    for (const w of writesTo(f.log, 'target links')) words.set(w.i, w.offset / 4);
+    return Array.from({ length: 16 }, (_, r) => words[r * TARGET_LINK_WORDS]).filter((k) => k !== 0).length;
+  };
+  // Bone 2 of the group carries no weight for either particle
+  const onGroup = world.attach(set, [0, 1], { targets: group, bones: [0, 1, 2, 0, 1, 0, 0, 0], weights: [0.5, 0.5, 0, 0, 1, 0, 0, 0] }, { stiffness: 'pin' });
+  const onTwo = world.attach(set, 2, { targets: [a, b], weights: [0.3, 0.7] }, { stiffness: 'pin' });
+  const anchor = world.attach(set, 3, { targets: [a, b], weights: [1, 1] });
+  world.step();
+  assert.equal(inUse(), 2 + 2 + 2 + 2, 'three pins and an anchor, a head and one influence record each');
+  assert.deepEqual([0, 1, 2, 3].map((i) => masses().get(i)), [0, 0, 0, undefined]);
+  b.remove();
+  assert.deepEqual([onTwo.holding, anchor.holding, onGroup.holding], [false, false, true], 'removing b removes both skins that use it');
+  world.step();
+  assert.equal(inUse(), 4);
+  assert.equal(masses().get(2), 2, 'its mass back');
+  assert.equal(world.solver.jointCount > 0 && anchor.slots.length, 1);
+  group.remove();
+  assert.equal(onGroup.holding, false);
+  world.step();
+  assert.equal(inUse(), 0, 'no record left');
+  assert.deepEqual([masses().get(0), masses().get(1)], [0.5, 0.25]);
+  // The set's removal removes a skin too; one removed before its step never links
+  const g2 = world.addTargets(2)!;
+  const late = world.attach(set, 0, { targets: g2, weights: [1, 1] }, { stiffness: 'pin' });
+  const mark = f.log.length;
+  late.remove();
+  world.step();
+  assert.equal(writesTo(f.log.slice(mark), 'target links').length, 0, 'never linked');
+  const last = world.attach(set, [0, 1], { targets: [a, g2.target(1)], weights: [1, 2] });
+  world.step();
+  assert.equal(inUse(), 4);
+  set.remove();
+  assert.equal(last.holding, false);
+  world.step();
+  assert.equal(inUse(), 0);
+  world.destroy();
+});
+
 test('the public entry exports the particle, constraint, target, target group and mesh classes beside the rigid ones', () => {
   assert.deepEqual(Object.keys(lib).sort(), ['Attachment', 'Body', 'BodyDisabledError', 'BodyLifecycleError', 'BodyMesh', 'DistanceConstraints', 'Joint', 'ParticleMesh', 'ParticleSet', 'QuerySnapshot', 'QuerySnapshotDisposedError', 'QuerySnapshotStaleError', 'STORAGE_FLOORS', 'StorageCapacityError', 'StorageLimitError', 'Target', 'TargetGroup', 'UnsupportedLifecycleError', 'World', 'WorldJoint', 'convexHull', 'deviceCapabilities', 'hullGeometry', 'recommendedLimits']);
 });
@@ -477,15 +628,15 @@ test('STE-3690: dispatch options off are their absence; directPrimal before a re
     assert.deepEqual(counters(on.filter((l) => !direct(l)), 204 - 12), log);
   }
   const log = await particleWorld();
-  for (const dispatch of [{}, { directPrimal: false, skipRigidPrimal: false }]) assert.deepEqual(await particleWorld({ dispatch }), log);
-  const on = await particleWorld({ dispatch: { directPrimal: true } });
+  for (const dispatch of [{}, { directPrimal: false, skipRigidPrimal: false }]) assert.deepEqual(await particleWorld(undefined, { dispatch }), log);
+  const on = await particleWorld(undefined, { dispatch: { directPrimal: true } });
   assert.equal(on.filter(direct).length, 4, 'direct modules and pipelines for the rigid and particle primal');
   assert.deepEqual(counters(on.filter((l) => !direct(l)), 399 - 12), log);
 });
 
 test('STE-3690: skipRigidPrimal in a World whose rigid bodies are all fixed encodes no rigid primal, and nothing else changes', async () => {
   const log = await particleWorld();
-  const skip = await particleWorld({ dispatch: { skipRigidPrimal: true } });
+  const skip = await particleWorld(undefined, { dispatch: { skipRigidPrimal: true } });
   assert.ok(log.includes('pipe primal'), 'the default encodes the rigid primal');
   assert.ok(!skip.includes('pipe primal') && skip.includes('pipe primalParticles'));
   // Buffers, writes, modules, pipelines and groups made are the same; only the pass commands differ

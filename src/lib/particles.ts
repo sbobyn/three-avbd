@@ -38,16 +38,51 @@ export interface AttachOptions {
    * (body-local). Default: where the particle is now in that frame (as the World knows both; a
    * target's frame as its last step left it, so a pose set this frame then carries the particle),
    * so attaching moves nothing. Not for a world point. With a list of particles (2026-12-03,
-   * D2-2), one per particle: a list of points or x, y, z each, flat.
+   * D2-2), one per particle: a list of points or x, y, z each, flat. With a skin (2026-12-03,
+   * D2-3): the particle's point in each influence's frame, x, y, z per influence slot (4 per
+   * particle with `bones`, else one per target), flat; default where it is now in each.
    */
   local?: Vec3 | readonly Vec3[] | ArrayLike<number>;
   /**
    * N/m, ramped up to, 'hard' (default), or 'pin' (2026-12-03, D2-2; a target only): the particle
    * has mass 0 while pinned and the target moves it, landing exactly on the target's pose applied to
    * `local` at the end of every step; a teleport puts it there at rest. Removing the attachment
-   * gives it back its mass (from rest).
+   * gives it back its mass (from rest). With a skin (2026-12-03, D2-3), a pin lands on the blend
+   * (set there at rest when any of its targets teleports), and 'hard' or a stiffness holds the
+   * particle to a world anchor that the blend moves.
    */
   stiffness?: number | 'hard' | 'pin';
+}
+
+/**
+ * What `World.attach` holds particles to when they follow several targets (2026-12-03, D2-3,
+ * docs/SKELETON_COUPLING_DESIGN.md §5.2): linear blend skinning, each particle at Σ wᵢ Tᵢ(localᵢ)
+ * over up to four targets, each target interpolated across the frame's steps before blending.
+ * - Without `bones`: `targets` (1 to 4) are every particle's influences, `weights` one per target.
+ * - With `bones`: four bone indices into `targets` per particle and `weights` four per particle,
+ *   as a Three.js geometry's `skinIndex` and `skinWeight` attributes hold them (`.array`).
+ * Weights are finite and at least 0; each particle's are normalised (a sum of 0 throws), and
+ * influences of weight 0 are left out (their bone index is not read).
+ */
+export interface Skin {
+  /** The targets the influences name: a target group (a skeleton's bones) or a list. */
+  targets: TargetGroup | readonly Target[];
+  weights: ArrayLike<number>;
+  /** Four indices into `targets` per particle. */
+  bones?: ArrayLike<number>;
+}
+
+/** One influence of a skinned particle, as an Attachment holds it: an index into `skin.targets`, its normalised weight and the particle's point in that target's frame. */
+export interface AttachmentInfluence {
+  readonly target: number;
+  readonly weight: number;
+  readonly local: Vec3;
+}
+
+/** A skinned attachment's skin (Attachment.skin): its targets, and each particle's influences (weight above 0 only). */
+export interface AttachmentSkin {
+  readonly targets: readonly Target[];
+  readonly influences: readonly (readonly AttachmentInfluence[])[];
 }
 
 /** A target's pose: position, and a rotation (x, y, z, w; default none). */
@@ -200,12 +235,16 @@ export class Attachment {
   readonly index: number;
   /** The particles held, in the order given (2026-12-03, D2-2: one for `attach(set, index, ...)`). */
   readonly indices: readonly number[];
-  /** What it holds the particle to: a target, a rigid body, or (null) a point in the world. */
+  /** What it holds the particle to: a target, a rigid body, or (null) a point in the world or a skin (`skin`). */
   readonly to: Target | Body | null;
-  /** The point held: in the target's or body's frame, or in the world (the first particle's, for several: `locals`). */
+  /** The point held: in the target's or body's frame, or in the world (the first particle's, for several: `locals`); for a skin, where the blend put it when attached (world). */
   readonly local: Vec3;
   /** The points held, one per particle of `indices`. */
   readonly locals: readonly Vec3[];
+  /** Its skin when it follows several targets (2026-12-03, D2-3; `to` is then null), else null. */
+  readonly skin: AttachmentSkin | null;
+  /** @internal The targets its influences use (each holds it, so removing any lets go). */
+  readonly held: readonly Target[];
   readonly stiffness: number | 'hard' | 'pin';
   /** @internal Solver joint slots, one per particle, once placed (none until the next step, and none for a pin). */
   slots: number[] = [];
@@ -214,7 +253,7 @@ export class Attachment {
   private state: 'held' | 'removed' = 'held';
 
   /** @internal Made by World.attach. */
-  constructor(world: World, set: ParticleSet, indices: readonly number[], to: Target | Body | null, locals: readonly Vec3[], stiffness: number | 'hard' | 'pin') {
+  constructor(world: World, set: ParticleSet, indices: readonly number[], to: Target | Body | null, locals: readonly Vec3[], stiffness: number | 'hard' | 'pin', skin: AttachmentSkin | null = null) {
     this.world = world;
     this.set = set;
     this.indices = Object.freeze([...indices]);
@@ -223,6 +262,11 @@ export class Attachment {
     this.locals = Object.freeze(locals.map((l) => Object.freeze([...l]) as Vec3));
     this.local = [...this.locals[0]] as Vec3;
     this.stiffness = stiffness;
+    this.skin = skin && Object.freeze({
+      targets: Object.freeze([...skin.targets]),
+      influences: Object.freeze(skin.influences.map((p) => Object.freeze(p.map((i) => Object.freeze({ target: i.target, weight: i.weight, local: Object.freeze([...i.local]) as Vec3 }))))),
+    });
+    this.held = Object.freeze(skin ? [...new Set(skin.influences.flatMap((p) => p.map((i) => skin.targets[i.target])))] : to instanceof Target ? [to] : []);
   }
 
   /** How many particles it holds. */
