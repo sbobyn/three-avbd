@@ -1,0 +1,222 @@
+// Compound bodies through World.addCompound (STE-3343 WC-10 slice 2, docs/WORLD_COLLIDERS_DESIGN.md §3) on a recording
+// fake device (the pattern of tests/mesh-variant.test.ts; no GPU, no shader compilation):
+//   - the default modules are byte-identical with the compound code present: every geometryContacts, emitStaged and
+//     raycast variant without compounds is the text it was (the SHA-256 pins of tests/mesh-variant.test.ts and
+//     tests/capsule-variant.test.ts hold the rest, unchanged);
+//   - a World without a compound compiles no compound code; the first compound compiles the geometry path with the
+//     compound variants of geometryContacts and emitStaged (once, no layout beyond the geometry path's two, none wider
+//     than 8 storage buffers), and the next raycast the compound raycast variant; a second compound compiles nothing;
+//   - its body: shape 'compound', placed at the centre of mass on the principal axes, one geometry record a shape,
+//     released with the last body using it;
+//   - the record packed by the GPU side (geometry-buffer.ts packCompoundShape) is the one src/lib/compound.ts packs;
+//   - the refusals of this slice (hull parts, native hulls, static meshes and heightfields, particles, fixed storage,
+//     sensors) and capabilities.compounds.
+// GPU behaviour is in tests-gpu/compounds.gpu.test.ts.
+
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { World, type WorldOptions } from '../src/lib/world.ts';
+import { composeCompound, packCompoundRecord, placeCompound, type CompoundPart } from '../src/lib/compound.ts';
+import { makeRaycastWGSL } from '../src/avbd3d/gpu/raycast.ts';
+import { packCompoundShape } from '../src/avbd3d/gpu/geometry-buffer.ts';
+import { emitStagedWGSL, makeEmitStagedWGSL, makeGeometryContactsWGSL } from '../src/avbd3d/gpu/wgsl-geometry.ts';
+import { makeBroadphaseWGSL } from '../src/avbd3d/gpu/wgsl-collision.ts';
+import { geometryArgsWGSL } from '../src/avbd3d/gpu/wgsl-geometry.ts';
+import { DUMBBELL_PARTS, L_PARTS, shapeOf } from './helpers/compounds.ts';
+import { gridMesh } from './helpers/meshes.ts';
+
+type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
+
+const g = globalThis as Any;
+g.GPUBufferUsage ??= { MAP_READ: 1, MAP_WRITE: 2, COPY_SRC: 4, COPY_DST: 8, INDEX: 16, VERTEX: 32, UNIFORM: 64, STORAGE: 128, INDIRECT: 256, QUERY_RESOLVE: 512 };
+g.GPUShaderStage ??= { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
+g.GPUMapMode ??= { READ: 1, WRITE: 2 };
+const LIMITS = { maxBufferSize: 2 ** 30, maxStorageBufferBindingSize: 2 ** 30, maxComputeWorkgroupsPerDimension: 65535, minUniformBufferOffsetAlignment: 256, maxUniformBufferBindingSize: 65536 };
+
+/** Logs every buffer, layout, module, pipeline and dispatch. */
+function fakeDevice(storage = 8) {
+  const log: string[] = [];
+  const modules: string[] = [];
+  const pass = { setPipeline: (p: Any) => log.push(`pipe ${p.entryPoint}`), setBindGroup() {}, dispatchWorkgroups() {}, dispatchWorkgroupsIndirect() {}, writeTimestamp() {}, end() {} };
+  const device: Any = {
+    limits: { maxStorageBuffersPerShaderStage: storage, ...LIMITS },
+    features: new Set<string>(),
+    lost: new Promise(() => undefined),
+    queue: { writeBuffer: (b: Any) => log.push(`w ${b.label}`), submit() {}, onSubmittedWorkDone: () => Promise.resolve() },
+    createBuffer: (d: GPUBufferDescriptor) => (log.push(`buf ${d.label}`), { label: d.label ?? '', size: d.size, usage: d.usage, destroy() {}, getMappedRange: () => new ArrayBuffer(d.size), unmap() {}, mapAsync: () => new Promise(() => undefined) }),
+    createBindGroupLayout: (d: Any) => (log.push(`layout ${d.label} ${JSON.stringify(d.entries)}`), { label: d.label ?? '', entries: [...d.entries] }),
+    createPipelineLayout: (d: Any) => ({ bindGroupLayouts: [...d.bindGroupLayouts] }),
+    createShaderModule: (d: Any) => (modules.push(d.code), { code: d.code }),
+    createComputePipeline: (d: Any) => (log.push(`pipeline ${d.compute.entryPoint}`), { label: d.label, entryPoint: d.compute.entryPoint, module: d.compute.module, getBindGroupLayout: () => ({}) }),
+    createBindGroup: () => ({}),
+    createQuerySet: () => ({ destroy() {} }),
+    createCommandEncoder: () => ({ clearBuffer() {}, copyBufferToBuffer() {}, resolveQuerySet() {}, finish: () => ({}), beginComputePass: () => pass }),
+    pushErrorScope() {},
+    popErrorScope: () => Promise.resolve(null),
+  };
+  return { device: device as GPUDevice, log, modules };
+}
+
+/** Storage buffers (not uniforms) of each layout logged. */
+const layouts = (log: string[]) => log.filter((l) => l.startsWith('layout ')).map((l) => ({ label: l.slice(7, l.indexOf(' [')), storage: (JSON.parse(l.slice(l.indexOf('['))) as Any[]).filter((e) => e.buffer.type !== 'uniform').length }));
+const compoundCode = (modules: string[]) => modules.filter((code) => code.includes('compoundContacts') || code.includes('previousChildManifold') || code.includes('compoundRayHit'));
+const traceModules = (modules: string[]) => modules.filter((code) => code.includes('fn trace('));
+
+test('without compounds every geometry, emit and raycast module is the text it was', () => {
+  assert.equal(makeEmitStagedWGSL(false), emitStagedWGSL);
+  assert.notEqual(makeEmitStagedWGSL(true), emitStagedWGSL);
+  for (let k = 0; k < 16; k++) {
+    const [capsules, heightfields, boxes, hulls] = [k & 1, k & 2, k & 4, k & 8].map(Boolean);
+    const plain = makeGeometryContactsWGSL(capsules, heightfields, boxes, hulls);
+    assert.equal(makeGeometryContactsWGSL(capsules, heightfields, boxes, hulls, false), plain);
+    assert.ok(!plain.includes('compound') && !plain.includes('COMPOUND'), `variant ${k}: no compound code`);
+    const variant = makeGeometryContactsWGSL(capsules, heightfields, boxes, hulls, true);
+    assert.ok(variant.includes('fn compoundContacts('), `variant ${k}: compound code`);
+    // The compound variant is the plain module with the compound block and branch added, nothing else changed
+    assert.ok(variant.length > plain.length);
+  }
+  for (let k = 0; k < 8; k++) {
+    const [capsules, geometry, heightfields] = [k & 1, k & 2, k & 4].map(Boolean);
+    const plain = makeRaycastWGSL(capsules, geometry, heightfields);
+    assert.equal(makeRaycastWGSL(capsules, geometry, heightfields, false), plain);
+    assert.ok(!plain.includes('compound'));
+  }
+});
+
+test('the first compound compiles the geometry path with its compound variants, once, and no wider layout', async () => {
+  for (const [storage, capsule] of [[8, false], [8, true], [9, false]] as const) {
+    const f = fakeDevice(storage);
+    const world = await World.create({ device: f.device, maxBodies: 32 });
+    world.addBox({ size: [10, 1, 10], position: [0, -0.5, 0], fixed: true });
+    world.addSphere({ radius: 0.2, position: [0, 1, 0] });
+    if (capsule) world.addCapsule({ radius: 0.1, halfLength: 0.3, position: [1, 1, 0] });
+    world.step();
+    void world.raycast([0, 5, 0], [0, -1, 0]);
+    assert.equal(world.capabilities.compounds, true);
+    assert.deepEqual(compoundCode(f.modules), [], 'no compound code before a compound');
+    const before = f.modules.length;
+    const layoutsBefore = layouts(f.log).length;
+    const L = world.addCompound({ parts: L_PARTS, position: [0, 1, 2], density: 300 })!;
+    assert.equal(L.shape, 'compound');
+    assert.deepEqual(f.modules.slice(before), [makeBroadphaseWGSL(false, false, true), geometryArgsWGSL, makeGeometryContactsWGSL(capsule, false, false, false, true), makeEmitStagedWGSL(true)],
+      `${storage}${capsule ? ', capsules' : ''}: the geometry path, compiled as its compound variants`);
+    assert.deepEqual(layouts(f.log).slice(layoutsBefore), [{ label: 'geometry contacts 3d', storage: 5 }, { label: 'geometry args 3d', storage: 2 }]);
+    assert.ok(layouts(f.log).every((l) => l.storage <= storage), `at most ${storage} storage buffers a layout`);
+    world.step();
+    const step = f.log.slice(f.log.lastIndexOf('pipe beginFrame')).filter((l) => l.startsWith('pipe '));
+    assert.ok(step.indexOf('pipe geometryContacts') >= 0 && step.indexOf('pipe emitStaged') > step.indexOf('pipe geometryContacts'));
+    void world.raycast([0, 5, 0], [0, -1, 0]);
+    assert.equal(traceModules(f.modules).at(-1), makeRaycastWGSL(capsule, true, false, true));
+    // A second compound, of another shape, compiles nothing (beyond what any new body compiles) and no raycaster
+    const settled = f.modules.length;
+    world.addCompound({ parts: DUMBBELL_PARTS, position: [2, 1, 2] });
+    world.step();
+    void world.raycast([0, 5, 0], [0, -1, 0]);
+    assert.deepEqual(compoundCode(f.modules.slice(settled)), []);
+    assert.ok(!f.modules.slice(settled).some((code) => code.includes('fn trace(') || code.includes('fn geometryContacts(')));
+    world.destroy();
+  }
+});
+
+test('a compound body sits at its centre of mass on its principal axes; bodies of one shape share a record', async () => {
+  const f = fakeDevice(8);
+  const world = await World.create({ device: f.device, maxBodies: 32 });
+  const rotation: [number, number, number, number] = [0, Math.sin(0.3), 0, Math.cos(0.3)];
+  const L = world.addCompound({ parts: L_PARTS, position: [1, 2, 3], rotation, density: 300, friction: 0.7 })!;
+  const composed = composeCompound(L_PARTS, { density: 300, friction: 0.7 });
+  const place = placeCompound(composed, [1, 2, 3], rotation);
+  L.position.forEach((v, k) => assert.ok(Math.abs(v - place.position[k]) < 1e-12));
+  L.rotation.forEach((v, k) => assert.ok(Math.abs(v - place.rotation[k]) < 1e-12));
+  assert.deepEqual([...L.size], [...shapeOf(composed).size]);
+  assert.equal(L.compound!.mass, composed.mass);
+  world.step();
+  const slots = (world.solver as Any).compoundSlots as Map<unknown, { refs: number }>;
+  assert.equal(slots.size, 1);
+  // One record a shape (a body's own): another L is a second shape, released with its body
+  const other = world.addCompound({ parts: L_PARTS, position: [3, 2, 3] })!;
+  world.step();
+  assert.equal(slots.size, 2);
+  other.remove();
+  world.step();
+  assert.equal(slots.size, 1);
+  L.remove();
+  world.step();
+  assert.equal(slots.size, 0);
+  world.destroy();
+});
+
+test('the GPU packs the compound record src/lib/compound.ts packs', () => {
+  const parts: CompoundPart[][] = [L_PARTS, DUMBBELL_PARTS, [
+    { shape: 'box', size: [2, 0.4, 1], position: [0, 0.5, 0], friction: 0.2 },
+    { shape: 'sphere', radius: 0.3, position: [0.8, 1, 0], density: 3 },
+    { shape: 'capsule', radius: 0.1, halfLength: 0.5, position: [-0.8, 1, 0], rotation: [0.1, 0.2, 0.3, 0.927] },
+  ]];
+  for (const p of parts) {
+    const composed = composeCompound(p, { friction: 0.6 });
+    assert.deepEqual(packCompoundShape(shapeOf(composed).children), packCompoundRecord(composed));
+  }
+});
+
+const hullPart = (): CompoundPart => ({ shape: 'hull', points: [0, 0, 0, 0.4, 0, 0, 0, 0.4, 0, 0, 0, 0.4] });
+
+test('refusals of this slice, each changing nothing; capabilities.compounds', async () => {
+  const make = async (options: Partial<WorldOptions> = {}, storage = 8) => {
+    const f = fakeDevice(storage);
+    return { f, world: await World.create({ device: f.device, maxBodies: 16, ...options }) };
+  };
+  const unchanged = async (world: World, f: ReturnType<typeof fakeDevice>, add: () => unknown, pattern: RegExp) => {
+    const modules = f.modules.length;
+    const slot = world.addBox({ size: [1, 1, 1] })!;
+    assert.throws(add, pattern);
+    assert.equal(f.modules.length, modules, 'nothing compiled');
+    const next = world.addBox({ size: [1, 1, 1] })!;
+    assert.equal(next.id, slot.id + 1, 'no ID taken');
+  };
+  {
+    const { f, world } = await make();
+    await unchanged(world, f, () => world.addCompound({ parts: [{ shape: 'box', size: [1, 1, 1] }, hullPart()] }), /hull parts are not collided yet/);
+    world.addStaticMesh(gridMesh(2, 2, 1));
+    await unchanged(world, f, () => world.addCompound({ parts: L_PARTS }), /static meshes or heightfields are not collided yet/);
+  }
+  {
+    const { f, world } = await make();
+    world.addHeightfield({ heights: new Array(9).fill(0), rows: 3, columns: 3, size: [2, 2] });
+    await unchanged(world, f, () => world.addCompound({ parts: L_PARTS }), /static meshes or heightfields are not collided yet/);
+  }
+  {
+    // A compound first: meshes, heightfields and native hulls are refused after it; box-fallback hulls are boxes
+    const { world } = await make({}, 9);
+    const L = world.addCompound({ parts: L_PARTS })!;
+    assert.throws(() => world.addStaticMesh(gridMesh(2, 2, 1)), /static meshes and compounds are not collided yet/);
+    assert.throws(() => world.addHeightfield({ heights: new Array(9).fill(0), rows: 3, columns: 3, size: [2, 2] }), /heightfields and compounds are not collided yet/);
+    assert.throws(() => world.addHull({ points: [0, 0, 0, 0.4, 0, 0, 0, 0.4, 0, 0, 0, 0.4] }), /native hulls are not collided with them yet/);
+    assert.throws(() => L.setSensor(true), /a compound cannot be a sensor/);
+    L.remove();
+    assert.ok(world.addStaticMesh(gridMesh(2, 2, 1)));
+  }
+  {
+    const { world } = await make({}, 8);
+    world.addCompound({ parts: L_PARTS });
+    assert.ok(world.addHull({ points: [0, 0, 0, 0.4, 0, 0, 0, 0.4, 0, 0, 0, 0.4] }), 'a box-fallback hull collides as its box');
+  }
+  {
+    const { f, world } = await make({}, 9);
+    world.addHull({ points: [0, 0, 0, 0.4, 0, 0, 0, 0.4, 0, 0, 0, 0.4] });
+    await unchanged(world, f, () => world.addCompound({ parts: L_PARTS }), /compounds and native hulls are not collided yet/);
+  }
+  {
+    const { f, world } = await make({ maxParticles: 16 });
+    assert.equal(world.capabilities.compounds, false);
+    await unchanged(world, f, () => world.addCompound({ parts: L_PARTS }), /not collided with particles yet/);
+  }
+  {
+    const { world } = await make({ storage: { growth: 'fixed', pairs: 4096, contacts: 8192, manifolds: 4096, joints: 256, hullVec4s: 4096 } });
+    assert.equal(world.capabilities.compounds, false);
+    assert.throws(() => world.addCompound({ parts: L_PARTS }), /compounds need adaptive storage/);
+  }
+  {
+    const { f, world } = await make();
+    world.addBox({ size: [1, 1, 1], sensor: true });
+    await unchanged(world, f, () => world.addCompound({ parts: L_PARTS }), /not supported in a World with sensors/);
+  }
+});

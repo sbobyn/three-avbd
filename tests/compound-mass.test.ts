@@ -1,7 +1,7 @@
 // Compound bodies, CPU side (STE-3341, docs/WORLD_COLLIDERS_DESIGN.md §3 and §10 WC-9): mass, centre of
 // mass, inertia tensor and principal frame composed from parts, checked against an independent numerical
-// (voxel) integration; the packed child records; validation errors; and World.addCompound refusing with
-// the documented "not yet" error. No GPU: World tests use a recording fake device.
+// (voxel) integration; the packed child records; validation errors; and World.addCompound's validation (it
+// adds compounds since WC-10 slice 2: tests/compound-variant.test.ts). No GPU: World tests use a recording fake device.
 //
 // Bounds, stated before the first measurement (the measured values are in docs/WORLD_COLLIDERS_DESIGN.md's
 // WC-9 progress note and printed by this file's last test):
@@ -619,24 +619,18 @@ const goodParts: CompoundPart[] = [
   { shape: 'capsule', radius: 0.1, halfLength: 0.5, position: [-0.8, 1, 0] },
 ];
 
-test('World.addCompound validates, then throws the documented not-yet error; nothing changes', async () => {
+test('World.addCompound adds a compound body (WC-10 slice 2; it threw a not-yet error until then)', async () => {
   const f = fakeDevice(8);
   const world = await World.create({ device: f.device, maxBodies: 16 });
   const first = world.addBox({ size: [1, 1, 1] })!;
-  const caps = world.capabilities;
-  const before = f.log.length;
-  assert.throws(() => world.addCompound({ parts: goodParts, position: [0, 3, 0], density: 400 }), /addCompound: compound bodies are not yet supported \(docs\/WORLD_COLLIDERS_DESIGN\.md §10, WC-10/);
-  assert.throws(() => world.addCompound({ parts: goodParts, massProperties: { mass: 5, moments: [1, 2, 3] }, fixed: true }), /not yet supported/);
-  assert.equal(f.log.length, before, 'no buffer, write, module or dispatch');
-  assert.equal(world.capabilities.compounds, false);
-  assert.deepEqual(world.capabilities, caps);
-  // No slot or ID was taken
-  const second = world.addBox({ size: [1, 1, 1] })!;
-  assert.equal(second.index, first.index + 1);
-  assert.equal(second.id, first.id + 1);
+  assert.equal(world.capabilities.compounds, true);
+  const a = world.addCompound({ parts: goodParts, position: [0, 3, 0], density: 400 })!;
+  const b = world.addCompound({ parts: goodParts, massProperties: { mass: 5, moments: [1, 2, 3] }, fixed: true })!;
+  assert.deepEqual([a.shape, b.shape, a.index, b.index], ['compound', 'compound', first.index + 1, first.index + 2]);
+  assert.equal(b.fixed, true);
 });
 
-test('World.addCompound: invalid input fails with the specific error, not the not-yet one', async () => {
+test('World.addCompound: invalid input fails with the specific error, changing nothing', async () => {
   const f = fakeDevice(8);
   const world = await World.create({ device: f.device, maxBodies: 16 });
   const bad = (options: Any, pattern: RegExp) => assert.throws(() => world.addCompound(options), pattern);
@@ -659,14 +653,16 @@ test('World.addCompound: capsule and hull parts are refused together where hulls
   for (const [storage, refused] of [[9, true], [8, false]] as const) {
     const f = fakeDevice(storage);
     const world = await World.create({ device: f.device, maxBodies: 16 });
-    assert.throws(() => world.addCompound({ parts: hullParts }), refused ? /capsule and hull parts cannot meet/ : /not yet supported/);
+    // (Where hulls fall back to boxes, hull parts are refused as not collided yet: WC-10's hull slice)
+    assert.throws(() => world.addCompound({ parts: hullParts }), refused ? /capsule and hull parts cannot meet/ : /hull parts are not collided yet/);
     // A live hull and a capsule part, and a live capsule and a hull part
     world.addHull({ points: [0, 0, 0, 0.4, 0, 0, 0, 0.4, 0, 0, 0, 0.4] });
-    assert.throws(() => world.addCompound({ parts: [{ shape: 'capsule', radius: 0.1, halfLength: 0.4 }] }), refused ? /capsule and hull parts cannot meet/ : /not yet supported/);
+    if (refused) assert.throws(() => world.addCompound({ parts: [{ shape: 'capsule', radius: 0.1, halfLength: 0.4 }] }), /capsule and hull parts cannot meet/);
+    else assert.equal(world.addCompound({ parts: [{ shape: 'capsule', radius: 0.1, halfLength: 0.4 }] })!.shape, 'compound');
   }
   const f = fakeDevice(9);
   const world = await World.create({ device: f.device, maxBodies: 16 });
   world.addCapsule({ radius: 0.1, halfLength: 0.3 });
   assert.throws(() => world.addCompound({ parts: [hullPart()] }), /capsule and hull parts cannot meet/);
-  assert.throws(() => world.addCompound({ parts: [{ shape: 'box', size: [1, 1, 1] }, { shape: 'capsule', radius: 0.1, halfLength: 0.3 }] }), /not yet supported/);
+  assert.equal(world.addCompound({ parts: [{ shape: 'box', size: [1, 1, 1] }, { shape: 'capsule', radius: 0.1, halfLength: 0.3 }] })!.shape, 'compound');
 });

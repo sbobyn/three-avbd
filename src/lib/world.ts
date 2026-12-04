@@ -10,7 +10,7 @@ import type { SdfCollisionBridge } from '../avbd3d/gpu/sdf-bridge.ts';
 import * as THREE from 'three/webgpu';
 import { releaseStorageAttribute } from './storage.ts';
 import { bodyFields, copyBodyPatch, observedField, assignBodyPatch, type BodyField, type BodyPatch } from './body-commands.ts';
-import { composeCompound, type CompoundPart } from './compound.ts';
+import { composeCompound, placeCompound, type CompoundPart } from './compound.ts';
 import { checkBodyMaterial, checkBodySize, checkDamping, checkDelta, checkDt, checkEffectiveDamping, checkEffectiveGravity, checkGravity, checkGravityScale, checkIterations, checkHalfLength, checkMaxSubsteps, checkParticleContactDistance, checkRadius, checkSensor, type BodyDamping, type DampingOptions } from './world-validation.ts';
 import { deviceCapabilities, worldCapabilities, checkRequiredHulls, type WorldCapabilities } from './capabilities.ts';
 import { BodyReset } from '../avbd3d/gpu/body-reset.ts';
@@ -26,6 +26,7 @@ import { checkSleepParams } from '../avbd3d/gpu/sleeping.ts';
 import { defaultSleep, type SleepParams } from '../avbd3d/ref/sleep.ts';
 import { Particle, Rigid } from '../avbd3d/ref/body.ts';
 import { Capsule } from '../avbd3d/ref/capsule.ts';
+import { Compound, compoundShape, type CompoundShape } from '../avbd3d/ref/compound.ts';
 import { Solver } from '../avbd3d/ref/solver.ts';
 import { QuadraticBending } from '../avbd3d/ref/bending.ts';
 import { swingTwistFrame } from '../avbd3d/ref/swing-twist.ts';
@@ -609,11 +610,13 @@ export class Body {
   readonly world: World;
   /** The body's slot in the GPU buffer (for custom shaders): stable for its life. */
   readonly index: number;
-  readonly shape: 'box' | 'sphere' | 'hull' | 'capsule' | 'mesh' | 'heightfield';
+  readonly shape: 'box' | 'sphere' | 'hull' | 'capsule' | 'mesh' | 'heightfield' | 'compound';
   /** A static mesh's cook report and record (World.addStaticMesh), else null. */
   mesh: StaticMeshInfo | null = null;
   /** A heightfield's grid and record (World.addHeightfield), else null. */
   heightfield: HeightfieldInfo | null = null;
+  /** @internal A compound's children (in its principal frame; one record the shape, shared by its bodies) and composed mass properties (World.addCompound), else null. */
+  compound: { shape: CompoundShape; mass: number; moments: Vec3 } | null = null;
   /** A hull body's shape (its vertices and faces in the body's own frame). */
   readonly hull: HullShape | null;
   /** Full widths (a sphere's: its diameter on every axis; a hull's: its bounds on its principal axes; a capsule's: its bounding box, [2r, 2(h + r), 2r]). */
@@ -648,7 +651,7 @@ export class Body {
   owner: Reservation | null = null;
 
   /** @internal Made by World.addBox / addSphere. */
-  constructor(world: World, index: number, shape: 'box' | 'sphere' | 'hull' | 'capsule' | 'mesh' | 'heightfield', size: Vec3, options: BodyOptions, hullShape: HullShape | null = null) {
+  constructor(world: World, index: number, shape: 'box' | 'sphere' | 'hull' | 'capsule' | 'mesh' | 'heightfield' | 'compound', size: Vec3, options: BodyOptions, hullShape: HullShape | null = null) {
     if (options.massProperties) {
       const { mass, moments } = options.massProperties;
       if (!Array.isArray(moments) || moments.length !== 3 || ![mass, ...moments].every(v => Math.fround(v) > 0 && Number.isFinite(Math.fround(v)))) throw new Error('Mass and principal moments must be finite and positive');
@@ -714,6 +717,7 @@ export class Body {
     if (sensor === this.senses) return;
     if (this.shape === 'mesh') throw new Error('Body.setSensor: static meshes are never sensors');
     if (this.shape === 'heightfield') throw new Error('Body.setSensor: heightfields are never sensors');
+    if (this.shape === 'compound') throw new Error('Body.setSensor: a compound cannot be a sensor (docs/WORLD_COLLIDERS_DESIGN.md §4.4)');
     if (this.alive) this.world.prepareSensor(sensor, this.shape === 'hull');
     this.senses = sensor;
     this.world.reaux(this);
@@ -1329,8 +1333,8 @@ export class World {
   private raycaster: Raycaster | null = null;
   /** The capsule variant of the raycaster, made on the first raycast after a capsule (STE-3340). */
   private capsuleRaycaster: Raycaster | null = null;
-  /** The geometry variants of the raycaster (without and with capsules, then the same with heightfields), made on the first raycast after a static mesh or heightfield (STE-3343 WC-4, WC-8). */
-  private readonly geometryRaycasters: (Raycaster | null)[] = [null, null, null, null];
+  /** The geometry variants of the raycaster (without and with capsules, then the same with heightfields, then all four with compounds), made on the first raycast after a static mesh, heightfield or compound (STE-3343 WC-4, WC-8, WC-10). */
+  private readonly geometryRaycasters: (Raycaster | null)[] = new Array(8).fill(null);
   /** The last readback of each body's record, and the write count it was issued at (-1: never read). */
   private readonly snapshot: Float32Array;
   private readonly readAt: Float64Array;
@@ -1827,6 +1831,7 @@ export class World {
     const shape = options.shape ?? (options.points ? convexHull(options.points) : null);
     if (!shape) throw new Error('addHull: no hull (pass a shape, or points that aren\'t flat or all in one place)');
     if (this.solver.hulls && this.liveCapsules()) throw new Error('addHull: this World has live capsules, and capsule-hull pairs are not collided; remove the capsules first (docs/API.md "Capsules")');
+    if (this.solver.hulls && this.liveCompounds()) throw new Error('addHull: this World has live compounds, and native hulls are not collided with them yet (a later WC-10 slice); remove the compounds first');
     // The points' frame placed as asked (checked first); the body at the centre of mass, on the principal axes
     const pose = copyBodyPatch({ position: options.position, rotation: options.rotation });
     const q = pose.rotation ?? [0, 0, 0, 1];
@@ -1860,6 +1865,7 @@ export class World {
     if (this.solver.customShaders) throw new Error(`${what}: static meshes need the built-in shaders (this World was made with custom shaders)`);
     if (this.fixed) throw new Error(`${what}: static meshes need adaptive storage (fixed storage does not plan their contacts yet)`);
     if (this.solver.nativeSensorsActive) throw new Error(`${what}: static meshes are not supported in a World with sensors`);
+    if (this.liveCompounds()) throw new Error(`${what}: static meshes and compounds are not collided yet (a later WC-10 slice); remove the compounds first`);
     const pose = copyBodyPatch({ position: options.position, rotation: options.rotation });
     const cooked = cookTriangleMesh(staticMeshInput(geometry, what), {
       ...(options.weld !== undefined ? { weld: options.weld } : {}),
@@ -1916,6 +1922,7 @@ export class World {
     if (this.solver.customShaders) throw new Error(`${what}: heightfields need the built-in shaders (this World was made with custom shaders)`);
     if (this.fixed) throw new Error(`${what}: heightfields need adaptive storage (fixed storage does not plan their contacts yet)`);
     if (this.solver.nativeSensorsActive) throw new Error(`${what}: heightfields are not supported in a World with sensors`);
+    if (this.liveCompounds()) throw new Error(`${what}: heightfields and compounds are not collided yet (a later WC-10 slice); remove the compounds first`);
     const pose = copyBodyPatch({ position: options.position, rotation: options.rotation });
     const hf = prepareHeightfield({ heights: options.heights, rows: options.rows, columns: options.columns, size: options.size, holes: options.holes, precision: options.precision }, what);
     const vec4s = heightfieldRecordVec4s(hf.rows, hf.columns, hf.precision === 'f32', hf.holes !== null);
@@ -1943,11 +1950,15 @@ export class World {
   }
 
   /**
-   * Add a compound body (CompoundOptions). **Not yet supported:** every input is validated (parts,
-   * limits, mass properties composed, the World's refusals) with an error naming the part and field, and
-   * then this throws the documented "not yet" error, because the narrowphase for compounds is the next
-   * step (docs/WORLD_COLLIDERS_DESIGN.md §10, WC-10); `capabilities.compounds` stays false. Nothing is
-   * allocated, queued or compiled, and a World that never calls it is unchanged.
+   * Add a compound body (CompoundOptions, docs/WORLD_COLLIDERS_DESIGN.md §3, STE-3343 WC-10): one body of up to 16 box,
+   * sphere and capsule parts, its mass, centre of mass and principal moments composed from them (`massProperties`
+   * overrides mass and moments), placed so its parts' frame sits at `position` turned by `rotation` (the body itself is
+   * at the centre of mass, on the principal axes). Each part collides with its own friction against floors, boxes,
+   * spheres, capsules and other compounds' parts, through the geometry path's compound variant, compiled here on the first
+   * compound (a World that never adds one compiles nothing new); raycasts hit its parts. Null when the world is full.
+   * Throws, changing nothing: on a bad part (naming it and the field), for a sensor, and, not yet collided (later WC-10
+   * slices): hull parts, with native hulls live or reserved, with static meshes or heightfields, and in a World with
+   * particles. Refused as meshes are: SDF collisions, a collision backend, custom shaders, fixed storage and sensors.
    */
   addCompound(options: CompoundOptions): Body | null {
     const what = 'addCompound';
@@ -1958,7 +1969,7 @@ export class World {
     if (options.gravityScale !== undefined) this.checkGravityScale(options.gravityScale, what);
     this.checkDamping(options.damping, what);
     if (checkSensor(options.sensor, what, true)) throw new Error(`${what}: a compound cannot be a sensor (docs/WORLD_COLLIDERS_DESIGN.md §4.4)`);
-    copyBodyPatch(options);
+    const pose = copyBodyPatch(options);
     if (options.massProperties) {
       const { mass, moments } = options.massProperties;
       if (!Array.isArray(moments) || moments.length !== 3 || ![mass, ...moments].every(v => Math.fround(v) > 0 && Number.isFinite(Math.fround(v)))) throw new Error('Mass and principal moments must be finite and positive');
@@ -1970,11 +1981,31 @@ export class World {
     if (this.solver.customShaders) throw new Error(`${what}: compounds need the built-in shaders (this World was made with custom shaders)`);
     const hasCapsule = compound.children.some((c) => c.shape === 'capsule');
     const hasHull = compound.children.some((c) => c.shape === 'hull');
-    if (this.solver.hulls && ((hasCapsule && (hasHull || this.slots.some((b) => b?.alive && b.shape === 'hull') || [...this.reservations].some((r) => r.state === 'active' && r.hull)))
-      || (hasHull && this.liveCapsules()))) {
+    const nativeHulls = this.solver.hulls && (this.slots.some((b) => b?.alive && b.shape === 'hull') || [...this.reservations].some((r) => r.state === 'active' && r.hull));
+    if (this.solver.hulls && ((hasCapsule && (hasHull || nativeHulls)) || (hasHull && this.liveCapsules()))) {
       throw new Error(`${what}: capsule and hull parts cannot meet on this World, because capsule-hull pairs are not collided where hulls are native (docs/API.md "Capsules")`);
     }
-    throw new Error(`${what}: compound bodies are not yet supported (docs/WORLD_COLLIDERS_DESIGN.md §10, WC-10: the compound narrowphase has not landed); the options were valid (${compound.children.length} parts, mass ${compound.mass}), nothing was added, and capabilities.compounds is false`);
+    if (this.fixed) throw new Error(`${what}: compounds need adaptive storage (fixed storage does not plan their contacts yet)`);
+    if (this.solver.nativeSensorsActive) throw new Error(`${what}: compounds are not supported in a World with sensors`);
+    if (hasHull) throw new Error(`${what}: hull parts are not collided yet (a later WC-10 slice, docs/WORLD_COLLIDERS_DESIGN.md §10); use box, sphere and capsule parts`);
+    if (nativeHulls) throw new Error(`${what}: compounds and native hulls are not collided yet (a later WC-10 slice); remove the hulls first`);
+    if (this.liveGeometry()) throw new Error(`${what}: compounds and static meshes or heightfields are not collided yet (a later WC-10 slice); remove them first`);
+    if (this.maxParticles > 0) throw new Error(`${what}: compounds are not collided with particles yet (a later WC-10 slice): this World was made with maxParticles`);
+    const shape = compoundShape(compound.children.map((c) => ({ shape: c.shape as 'box' | 'sphere' | 'capsule', position: c.position, rotation: c.rotation, size: c.size, friction: c.friction })));
+    const place = placeCompound(compound, pose.position ?? [0, 0, 0], pose.rotation ?? [0, 0, 0, 1]);
+    // Compiled before any slot is taken, so the flush that uploads the compound cannot fail on it
+    this.solver.prepareCompounds();
+    return this.add('compound', [...shape.size] as Vec3, { ...options, position: place.position, rotation: place.rotation }, null, null, null, { shape, mass: compound.mass, moments: compound.moments });
+  }
+
+  /** A live static mesh or heightfield exists (compounds and those are refused together until WC-10 slice 3). */
+  private liveGeometry(): boolean {
+    return this.slots.some((b) => b?.alive && (b.shape === 'mesh' || b.shape === 'heightfield'));
+  }
+
+  /** A live compound exists. */
+  private liveCompounds(): boolean {
+    return this.slots.some((b) => b?.alive && b.shape === 'compound');
   }
 
   /** A live capsule exists (capsules and native hulls are refused together). */
@@ -2040,12 +2071,12 @@ export class World {
     } else if (active && hull && !this.solver.hulls) throw new Error('Native sensors cannot mix with fallback hulls');
   }
 
-  private add(shape: 'box' | 'sphere' | 'hull' | 'capsule' | 'mesh' | 'heightfield', size: Vec3, options: BodyOptions, hullShape: HullShape | null = null, mesh: StaticMeshInfo | null = null, heightfield: HeightfieldInfo | null = null): Body | null {
+  private add(shape: 'box' | 'sphere' | 'hull' | 'capsule' | 'mesh' | 'heightfield' | 'compound', size: Vec3, options: BodyOptions, hullShape: HullShape | null = null, mesh: StaticMeshInfo | null = null, heightfield: HeightfieldInfo | null = null, compound: Body['compound'] = null): Body | null {
     this.assertMutableTopology();
     if (options.enabled !== undefined) checkEnabled(options.enabled);
     if (options.enabled === false) this.assertLifecycle();
     // Everything checked (and copied) before a slot, an ID or a hull pin is taken
-    const what = shape === 'box' ? 'addBox' : shape === 'sphere' ? 'addSphere' : shape === 'hull' ? 'addHull' : shape === 'mesh' ? 'addStaticMesh' : shape === 'heightfield' ? 'addHeightfield' : 'addCapsule';
+    const what = shape === 'box' ? 'addBox' : shape === 'sphere' ? 'addSphere' : shape === 'hull' ? 'addHull' : shape === 'mesh' ? 'addStaticMesh' : shape === 'heightfield' ? 'addHeightfield' : shape === 'compound' ? 'addCompound' : 'addCapsule';
     size = checkBodySize(size, what);
     checkBodyMaterial(options, what);
     if (options.gravityScale !== undefined) this.checkGravityScale(options.gravityScale, what);
@@ -2075,6 +2106,7 @@ export class World {
       body = new Body(this, index, shape, size, options, hullShape);
       body.mesh = mesh;
       body.heightfield = heightfield;
+      body.compound = compound;
     } catch (error) {
       if (pin) this.solver.unpinHull(pin);
       throw error;
@@ -4116,6 +4148,7 @@ export class World {
       : body.shape === 'capsule' ? new Capsule(this.scratch, body.size[0] / 2, Math.max(body.size[1] / 2 - body.size[0] / 2, 0), density, body.friction, position, rotation, velocity)
       : body.mesh ? geometryBody(new Rigid(this.scratch, body.size, 0, body.friction, position), body.mesh.offset)
       : body.heightfield ? geometryBody(new Rigid(this.scratch, body.size, 0, body.friction, position), body.heightfield.offset)
+      : body.compound ? new Compound(this.scratch, body.compound.shape, density === 0 ? 0 : body.compound.mass, body.compound.moments, body.friction, position, rotation, velocity)
       : body.solverHull ? hull(this.scratch, body.solverHull, density, body.friction, position, rotation, velocity)
       : new Rigid(this.scratch, body.size, density, body.friction, position, velocity);
     if (!parked && !fixed && body.massProperties) {
@@ -4158,7 +4191,8 @@ export class World {
     if (!this.sdfBridge) {
       const capsules = this.solver.hasCapsules;
       const heightfields = this.solver.hasHeightfields;
-      caster = this.solver.hasGeometry ? (this.geometryRaycasters[+capsules + 2 * +heightfields] ??= new Raycaster(this.device, makeRaycastWGSL(capsules, true, heightfields)))
+      const compounds = this.solver.hasCompounds;
+      caster = this.solver.hasGeometry ? (this.geometryRaycasters[+capsules + 2 * +heightfields + 4 * +compounds] ??= new Raycaster(this.device, makeRaycastWGSL(capsules, true, heightfields, compounds)))
         : capsules ? (this.capsuleRaycaster ??= new Raycaster(this.device, makeRaycastWGSL(true))) : (this.raycaster ??= new Raycaster(this.device));
     }
     const raw = await (this.sdfBridge ? this.sdfBridge.raycasts(rays, ignored, options.collidesWith ?? 0xffffffff) : caster!.cast(
