@@ -154,11 +154,12 @@ flowchart TD
   writes, none unless held; its first thread sets the counts back). Eight bindings in the guard group,
   five in the rewind group; `'hold'` and `'count'` compile the text they did. Since 2026-12-04 (lead
   decision, STE-3729, source `main` at `587bd24` plus the `ste-3729-rewind-default` branch) the World's
-  default on adaptive storage without sleep is `'rewind'`; a World with sleep keeps `'hold'` (it takes
-  `'rewind'` when asked for since the `ste-3729-rewind-sleep` branch: the sleep stage's end module then
-  keeps S_FELL through a held step, and its island-edge passes return on one; `'hold'` compiles the text
-  it did), fixed storage `'count'`, and `contactOverflowGuard: 'hold'`
-  makes what the default made before. Since D1-3 (2026-12-03, STE-3654, [DEFORMABLES_DESIGN](DEFORMABLES_DESIGN.md)
+  default on adaptive storage without sleep is `'rewind'`; with sleep it took `'rewind'` when asked for
+  since the `ste-3729-rewind-sleep` branch (the sleep stage's end module then keeps S_FELL through a held
+  step, and its island-edge passes return on one; `'hold'` compiles the text it did), and since the
+  `ste-3729-sleep-rewind-default` branch (2026-12-04, lead decision, source `main` at `0618adf`) it is
+  the sleep World's default too. Fixed storage keeps `'count'`, and `contactOverflowGuard: 'hold'` makes
+  what the default made before. Since D1-3 (2026-12-03, STE-3654, [DEFORMABLES_DESIGN](DEFORMABLES_DESIGN.md)
   §2) a `GpuSolver3D` built from a reference holding `Particle`s reserves a particle region in
   the body buffer (`maxParticles` slots from `particleBase`, a multiple of 256, at the top of
   `bodyCapacity`; rigid bodies keep `0 .. bodyCount`); its `TopologyStage` compiles a
@@ -1439,7 +1440,7 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
   `contactOverflowGuard: 'rewind'` (STE-3729, 2026-12-04: opt-in at `587bd24`, the default on adaptive
   storage without sleep since the `ste-3729-rewind-default` branch; not with fixed storage; with sleep
   when asked for since the `ste-3729-rewind-sleep` branch, FINDINGS 2026-12-04 "The rewinding overflow
-  guard with sleep"):
+  guard with sleep", and by default since the `ste-3729-sleep-rewind-default` branch):
   which records fit an overflowing step depends on thread timing, and a held step leaves the next step
   its contact half (read as last step's: warm start and reuse) and its colours, so under `'hold'` a run
   with a held step diverges from another of the same scene from that step on. `'rewind'` gives both
@@ -1447,8 +1448,8 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
   storage, `tests-gpu/overflow-rewind.gpu.test.ts`), and a held step's contacts no longer carry its
   incomplete solve's penalties forward (with growth withheld, the pour's largest penalty stays at 2.0e3
   where `'hold'` ramps it about 7e3 every 10 held steps; the rare run-away that lost hundreds of boxes
-  held 2.6e7). `contactOverflowGuard: 'hold'` is the opt-out (the default with sleep; `true` is the
-  default for the World's storage and sleep). Its readback reports the held step's manifold and contact counts
+  held 2.6e7). `contactOverflowGuard: 'hold'` is the opt-out (the default with sleep until the
+  `ste-3729-sleep-rewind-default` branch; `true` is the default for the World's storage). Its readback reports the held step's manifold and contact counts
   where no storage upstream overflowed, and otherwise bounds that do not depend on thread timing (one
   manifold a pair at most, at the points a manifold the storage was sized for; since the
   `ste-3729-rewind-default` branch, where it was last step's counts, which took three readbacks to

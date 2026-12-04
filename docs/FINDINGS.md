@@ -2,6 +2,84 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — The rewinding overflow guard by default for sleep Worlds too (STE-3729)
+
+Source: branch `ste-3729-sleep-rewind-default` from `main` at `0618adf`. M4 Max, Dawn/Metal only; nothing measured on
+the M1 or GTX 1080. Lead decision: `World.create` on adaptive storage now makes `contactOverflowGuard: 'rewind'` with
+sleep too. `contactOverflowGuard: 'hold'` is the opt-out and compiles what a sleep World compiled before. Fixed storage
+keeps `'count'`. **Behaviour changes only for steps that overflow contact storage**, as for the World without sleep
+(the entry "The rewinding overflow guard by default, for Worlds without sleep" below).
+
+**Cost** (bound stated before measuring: within 2% of `'hold'` where no step is held). An adapted scratch bench (not
+committed): one World per variant made with `sleep: true`, stepped with the same calls and interleaved.
+- Scenes: `scripts/sleep-world.ts`'s pile, which falls asleep whole, at 10,000 and 99,856 boxes. Both Worlds start with
+  room for 6 pairs, 4 manifolds and 12 contacts a body, so that neither holds a step and both take the same steps.
+- **Settle**: every step from the build until the whole pile is asleep (step 3,750 and 3,120), each timed to the
+  queue's completion. Islands fall asleep throughout, so the last third is the mostly-asleep regime.
+- **Wake**: every body woken from the pile asleep whole (`solver.wakeAll`), and the wake step and the 9 after it timed.
+- Ratios are paired step by step, then the median is taken, which resists load spikes. Each scene ran in both orders
+  (`'hold'` first, then `'rewind'` first), because which World runs first changes repeated wakes (below).
+- Run on the M4 Max with no other GPU test process at either run's start, and at most 3 by its end.
+
+| Scene | default / `'hold'`, settle | last third | wake step (one each) | 9 steps after the wake | held | differing words |
+|---|---|---|---|---|---|---|
+| Sleeping pile 10,000 | 1.005, 1.007 | 1.004, 1.006 | 0.937, 1.047 | 1.012, 1.012 | 0 | 0 |
+| Sleeping pile 99,856 | 1.004, 1.006 | 1.003, 1.005 | 0.499, 1.020 | 1.000, 1.002 | 0 | 0 |
+
+Median ms a step: settle last third 2.80-2.84 (10k) and 9.69-10.14 (100k); after the wake 22.3-23.0 and 178-183. A pile
+asleep whole is not stepped at all, in either mode: host time only, 0.02-0.09 ms. The wake step is one sample per World,
+and so ranges widely: 25-27 ms (10k), and 194-199 ms (100k) apart from one 390 ms step under `'hold'`.
+
+Earlier, with the showcase piles made with `sleep: true` (mostly awake after 600 steps; blocks of 10 steps, interleaved)
+and the ragdoll pile (88% asleep): 1.010 (pile 10k), 1.002 (pile 100k), 1.001 (ragdolls), with no step held.
+
+**Held steps through a wake.** None in any scene, in either mode. Contact storage never shrinks (`adapt` only grows it;
+only the colour cap shrinks), so a pile that slept in its storage wakes in it. A wake can be held only when something
+else overflows at the same time. That is the case `tests-gpu/overflow-rewind.gpu.test.ts` builds: 3 steps held in either
+mode, runs repeating bit for bit under `'rewind'` and not under `'hold'`.
+
+**Contact storage on the largest sleep scene** (the 14.5 MB against 8.4 MB of the dense block in the entry below). The
+sleeping pile of 99,856 boxes at default storage held 3 steps while built, in either mode, and grew to the same
+capacities in both: 399,428 pairs, 194,964 manifolds, 815,644 contacts (49.8 MB at 64 bytes a contact). So the bound
+that overshot on the dense block did not overshoot here. I did not read which overflow bits those steps set. With room to
+start (6 pairs, 4 manifolds and 12 contacts a body) it held none: 1,198,284 contacts, 73.1 MB, in both. The ragdoll pile
+of 1,000 (sleep): 64,288 contacts, 3.9 MB, in both. None of these shrinks back.
+
+**At default storage, the two modes' runs differ**: each held 3 steps while building the sleeping pile, and from there
+`'hold'`'s run depends on which records fit those steps (283,789 differing body words at the 10k pile's end, 2,196,637
+at the 100k's). In that run the 100k pile under `'rewind'` was asleep whole at step 4,000, while under `'hold'` 1,223 bodies
+were still awake. That is one run each, of a chaotic pile, so it is not a measured difference between the modes.
+
+**Re-recorded** (as the lead set out): no hash pin changes. A sleep World's guard is not in any pinned fingerprint. Two
+composition cases in `tests/sleeping-gpu-host.test.ts` (each compares a sleep World's host log with the World without
+sleep) now run under `'hold'` as before and again with each World's default. Asking for `'rewind'` reproduces the default
+sleep World exactly. One row of the modes case in `tests-gpu/overflow-rewind.gpu.test.ts` (`{ sleep: true }`) now
+expects `'rewind'`, with the old row in a dated comment. No fixture regenerated, no behavioural bound edited.
+
+**The island-edge return is still reasoned, not measured.** It is the second sleep fix (the entry "The rewinding overflow
+guard with sleep" below). Its case needs a held step whose own manifold count (which sizes the indirect edge pass) is
+below last step's list length. That requires a pair overflow in which the pairs that fit make fewer manifolds than last
+step had. I did not reach it:
+- In the wake test the held count exceeds last step's.
+- I tried a scene with a large sleeping block and then a grid of boxes written far away, so that the grid's broadphase
+  pairs would make no manifolds. At 0.53 m spacing every grid pair touched (0.03 m gaps are within the contact margin).
+  At 0.6 and 0.7 m the grid made no pairs. Writing so many bodies also woke the whole scene.
+- Reading the pass: on a held step its only effect that lasts is a wake (`flagWake`). Island unions and the S_HELD and
+  S_DEEP flags feed only the sleep criterion, which a held step skips. Every wake a rewound record could raise was
+  raised at the last step that was not held, or is raised again by `probeMovers`. So I expect its coverage to depend on
+  timing while the state does not.
+The return stays, with that stated.
+
+**Not the guard: repeated wakes depend on which World runs first.** Let the piles fall asleep again after a wake (30 to
+570 steps) and wake them again, and two Worlds made alike diverge. This happens with `'hold'` against `'hold'` and with
+`'rewind'` against `'rewind'`, in the same way: 232,875 differing body words at the 10k pile's end in both. It also
+happens with one body kept awake, so the quiet skip is not the cause. The World stepped first pays 16 to 29 ms a step for
+the 10 steps after each such wake, the other about 3.5 ms. Their counters (pairs, manifolds, contacts, colours, sleep
+counts) were equal at every round. Cause not found; it predates this branch. The wake rows above use only the first
+wake, before any re-sleep.
+
+Limits: one machine. The 10k and 100k piles are one seeded scene each. The wake step is a single sample per run.
+
 ## 2026-12-04 — The cloth pile script now paces each frame on the GPU, as a page does: held steps fall from up to 146 of 600 to 17 at most; every verdict stays the same (STE-3728)
 
 Source: branch `ste-3653-cloth-pile-yield` from `main` at `749b37a` (`contactOverflowGuard: 'rewind'` by default), rebased
