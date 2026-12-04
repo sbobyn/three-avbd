@@ -3780,6 +3780,41 @@ The slice 1 refusal list above is superseded by the one here.
   - a `moveTo` in progress;
   - a queued wake or `allowSleep` change.
 
+#### Slice 3: static meshes, heightfields and compounds (2026-12-04, STE-3347)
+
+Source: branch `ste-3347-snapshot-colliders`, stacked on slice 2 (`fa0b174`), merged with `main`
+at `39786f1`; `readGeometry` and the `staging` capacity in [`solver.ts`](../src/avbd3d/gpu/solver.ts),
+`geometryDigest` in [`world.ts`](../src/lib/world.ts). Still no WGSL or bind-group change, and the
+format stays version 2 (a header field and one section fewer; version 2 has not shipped either).
+
+- **Geometry by reference, not embedded.** The geometry buffer holds hull planes and vertices,
+  static-mesh triangles and BVH nodes, heightfield samples and compound parts. Only the host writes
+  it, when a body is added; no step does. A World rebuilt by the same code uploads the same bytes. So
+  the snapshot keeps the geometry region's byte length and a 64-bit FNV-1a hash (`world.geometry`)
+  instead of the bytes (the `hulls` section of slices 1 and 2 is gone). `restore` reads the rebuilt
+  World's region back, hashes it and throws `World.SnapshotError` ("its hulls, static meshes,
+  heightfields or compounds differ") before writing anything. Embedding was the other choice: the
+  test terrain's region is 9.5 KB, but a cooked static mesh's triangles and BVH reach megabytes, and
+  every copy of the snapshot would carry them. The hash is over what the GPU holds, so a heightfield
+  one sample different is caught even where the body records, and so the structure fingerprint,
+  are the same.
+- **Staging capacity.** Static-mesh, heightfield and compound contacts are staged before they join
+  the manifolds, in a buffer adaptive storage grows. Its capacity is now in `capacities.staging` and
+  restored exactly, like the contact capacities.
+- **Resume test:** a 17 × 17 heightfield, a static 8 × 8 grid mesh beside it, 18 compounds (an L, a
+  dumbbell, a chair) dropped onto the heightfield and 6 boxes onto the mesh, with sleep (26 bodies).
+  Saved at 90 and run 600 more steps: bit-identical except the append-ordered sections. The
+  snapshot is 186,796 bytes of sections; the geometry it refers to is 9,536 bytes. The same terrain
+  with one interior height 0.01 m higher (same bounds, so the same body records and fingerprint) is
+  refused by the geometry hash. The slice 1 pile now carries four hulls, which slices 1 and 2 saved
+  as a section.
+- **Refused, by name** (supersedes the slice 2 list):
+  - SDF collisions;
+  - contact reporting, native sensors and body pools;
+  - forces or impulses set;
+  - a `moveTo` in progress;
+  - a queued wake or `allowSleep` change.
+
 ### Cloth: `addCloth` and `ClothMesh` (D3-1, 2026-12-03, STE-3653)
 
 Additive and host-side: built from today's particles and distance constraints through the public

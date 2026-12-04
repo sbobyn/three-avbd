@@ -2,6 +2,25 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — World snapshots, slice 3: compounds on a heightfield resume bit-identically; geometry is kept by hash, not bytes (STE-3347)
+
+Source: branch `ste-3347-snapshot-colliders` (stacked on slice 2 at `fa0b174`, merged with `main` at
+`39786f1`). Measured with `tests-gpu/world-snapshot.gpu.test.ts` on Dawn (`apple · metal-3`), M4 Max.
+Sizes and bit comparisons are exact. Nothing here is for the M1 or the GTX 1080.
+
+- Scene: a 17 × 17 heightfield, a static 8 × 8 grid mesh, 18 compounds (three shapes) and 6 boxes,
+  with sleep; 26 bodies. Saved at step 90, then 600 more steps in the saved World and in a rebuilt,
+  restored one: every non-append-ordered section bit-identical.
+- Snapshot sections 186,796 bytes. The geometry region they refer to (hull, mesh, heightfield and
+  compound records) is 9,536 bytes, kept as a length and a 64-bit hash.
+- Decision: by reference. Only the host writes the geometry buffer (at adds), so a World rebuilt by
+  the same code holds the same bytes. A cooked mesh can be megabytes, and embedding would copy it
+  into every snapshot. Restore hashes the rebuilt World's region first.
+- Check: the same terrain with one interior height raised 0.01 m keeps its bounds, so its body records
+  and structure fingerprint are unchanged. Restore refuses it by the geometry hash, before any write.
+- The geometry staging capacity (adaptive storage grows it) is now saved and restored exactly, like the
+  contact capacities.
+
 ## 2026-12-04 — World snapshots, slice 2: contact stores saved to their in-use extent (287 → 94.7 MiB at 100,000 bodies); a flag in the wind with three kinds of pin resumes bit-identically (STE-3347)
 
 Source: branch `ste-3347-snapshot-particles` from `main` at `3b31785`. Measured with
