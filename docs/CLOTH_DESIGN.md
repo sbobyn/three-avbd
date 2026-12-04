@@ -1381,3 +1381,15 @@ another agent's 100,000-body script ran throughout): 3.84 ms at 1 table, 7.58 ms
 and 82.1 ms at 64 (262,144 particles, 1,985 bodies).
 
 Not done: capsule props; a fast pull that leaves the props standing.
+
+## Tablecloth follow-up: the pull's overshoot (2026-12-04, STE-3653)
+
+Investigated with `scripts/cloth-pull.ts` (FINDINGS "A pulled cloth overshoots its grip"). A strip pulled in free
+space overshoots its grip (2.2× its speed at 10 iterations) because Gauss–Seidel leaves a stiff chain far from
+converged in a step and BDF1 turns the leftover stretch into speed; it falls to 1.01× at 10,000 iterations. Not a
+physical whip, the penalty ramp, a late grip or the multiplier's warm start. Tethers (a 1 N/m element with a 2%
+strain limit from the grip to every particle, public API) bring it to 1.06–1.11×. In the tablecloth the props are
+carried mostly by the hanging far edge's sweep, with a residual 0.37 m at zero friction still unexplained.
+`buildTablecloth` gained opt-in measurement options (`clothFriction`, `tethers`, `shift`); the page uses none.
+Proposed for §7 row 2: the fast pull recorded, not bounded, until that residual is understood.
+

@@ -100,7 +100,7 @@ export const CLOTH_Y = TABLE.top + CLOTH_RADIUS;
 export const COLORS: readonly number[] = [0xf2efe6, 0xc8553d, 0x3d6fc8, 0x6aa86b, 0xe0b44a, 0x9b6bb5];
 
 /** Every tablecloth as one geometry of separate sheets, flat on its table, with a uv and colour a sheet; the grip column of each. */
-export function clothGeometry(layout: TableLayout): { geometry: THREE.BufferGeometry; grips: Uint32Array[] } {
+export function clothGeometry(layout: TableLayout, shift = 0): { geometry: THREE.BufferGeometry; grips: Uint32Array[] } {
   const { n, size } = CLOTH;
   const total = layout.count * CLOTH_PARTICLES;
   const positions = new Float32Array(3 * total);
@@ -118,7 +118,7 @@ export function clothGeometry(layout: TableLayout): { geometry: THREE.BufferGeom
       grip[j] = vertexAt(k, 0, j);
       for (let i = 0; i < n; i++) {
         const v = vertexAt(k, i, j);
-        positions.set([cx - size / 2 + (i * size) / (n - 1), CLOTH_Y, cz - size / 2 + (j * size) / (n - 1)], 3 * v);
+        positions.set([cx + shift - size / 2 + (i * size) / (n - 1), CLOTH_Y, cz - size / 2 + (j * size) / (n - 1)], 3 * v);
         uvs.set([i / (n - 1), j / (n - 1)], 2 * v);
         color.toArray(colors, 3 * v);
         if (i < n - 1 && j < n - 1) {
@@ -220,8 +220,22 @@ export interface Tablecloth {
   frame(time: number, pull: Pull | null): void;
 }
 
+/** Opt-in variations of the scene (measurement only; the page uses neither). */
+export interface TableclothOptions {
+  /** The cloth's friction coefficient (default CLOTH.friction); the props' and table's stay 0.4. */
+  clothFriction?: number;
+  /**
+   * Tethers (long-range attachments, scripts/cloth-pull.ts): from each grip particle to every particle of
+   * its row, a 1 N/m element of their starting distance with this strain limit, a one-sided pull past
+   * (1 + ε) times it. 0 (the default): none.
+   */
+  tethers?: number;
+  /** Move every cloth (and its grip) this far along x (m; default 0, centred on its table). */
+  shift?: number;
+}
+
 /** Build `count` laid tables in `world` (made with worldOptions(count)). Throws if the World runs out of room. */
-export function buildTablecloth(world: World, count: number): Tablecloth {
+export function buildTablecloth(world: World, count: number, options: TableclothOptions = {}): Tablecloth {
   const layout = tableLayout(count);
   const [hx, hz] = layout.half;
   const floor = world.addBox({ size: [2 * hx + SPACING.x + 4, 1, 2 * hz + SPACING.z + 4], position: [0, -0.5, 0], fixed: true, friction: 0.6 });
@@ -236,9 +250,9 @@ export function buildTablecloth(world: World, count: number): Tablecloth {
     if (!top) throw new Error(`buildTablecloth: the World has no room for table ${k}`);
     tables.push(top);
   }
-  const { geometry, grips: gripParticles } = clothGeometry(layout);
+  const { geometry, grips: gripParticles } = clothGeometry(layout, options.shift ?? 0);
   const cloth = world.addCloth(geometry, {
-    density: CLOTH.density, stretch: CLOTH.stretch, bending: CLOTH.bending, strainLimit: CLOTH.strainLimit, friction: CLOTH.friction,
+    density: CLOTH.density, stretch: CLOTH.stretch, bending: CLOTH.bending, strainLimit: CLOTH.strainLimit, friction: options.clothFriction ?? CLOTH.friction,
   });
   if (!cloth) throw new Error(`buildTablecloth: the World has no room for ${count} tablecloths`);
   if (cloth.set.count !== count * CLOTH_PARTICLES) throw new Error('buildTablecloth: tablecloths must not weld');
@@ -259,7 +273,7 @@ export function buildTablecloth(world: World, count: number): Tablecloth {
   // The grips: one target a table at the middle of its cloth's −x edge, the edge pinned to it where it lies
   const gripStart = Array.from({ length: count }, (_, k): Vec3 => {
     const [cx, , cz] = tableAt(layout, k);
-    return [cx - CLOTH.size / 2, CLOTH_Y, cz];
+    return [cx + (options.shift ?? 0) - CLOTH.size / 2, CLOTH_Y, cz];
   });
   const poses = new Float32Array(7 * count);
   const pose = (time: number, pull: Pull | null) => {
@@ -270,6 +284,22 @@ export function buildTablecloth(world: World, count: number): Tablecloth {
   const grips = world.addTargets(count, pose(0, null));
   if (!grips) throw new Error(`buildTablecloth: the World has no room for ${count} grip targets`);
   gripParticles.forEach((indices, k) => world.attach(cloth.set, Array.from(indices, (v) => cloth.topology.renderToParticle[v]), grips.target(k), { stiffness: 'pin' }));
+  if (options.tethers) {
+    const map = cloth.topology.renderToParticle;
+    const p = cloth.set.positions;
+    const pairs: number[] = [];
+    const rest: number[] = [];
+    for (let k = 0; k < count; k++) {
+      for (let j = 0; j < CLOTH.n; j++) {
+        for (let i = 2; i < CLOTH.n; i++) {
+          const [a, b] = [map[vertexAt(k, 0, j)], map[vertexAt(k, i, j)]];
+          pairs.push(a, b);
+          rest.push(Math.hypot(p[3 * b] - p[3 * a], p[3 * b + 1] - p[3 * a + 1], p[3 * b + 2] - p[3 * a + 2]));
+        }
+      }
+    }
+    world.addDistanceConstraints(cloth.set, pairs, { stiffness: 1, rest, strainLimit: options.tethers });
+  }
   return {
     layout, cloth, geometry, tables, props, kinds, shapes, floor, grips, gripStart, gripParticles,
     counts: { tables: count, props: props.length, particles: cloth.set.count, triangles: CLOTH_TRIANGLES * count, bodies: EXTRA_BODIES + tables.length + props.length },

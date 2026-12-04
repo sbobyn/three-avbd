@@ -2,6 +2,63 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — A pulled cloth overshoots its grip because the solve is iteration-limited, not from a defect; tethers remove it, but the tablecloth's props are carried mostly by its hanging far edge (STE-3653)
+
+Source: branch `ste-3653-pull-overshoot`, stacked on `ste-3653-tablecloth` (#212) at `4f46fbf`. Measured with
+`scripts/cloth-pull.ts` (`docs/measurements/cloth-pull-2026-12-04.json`): CPU reference (f64) and the public World on
+Dawn (`apple · metal-3`), M4 Max; another agent's GPU work shared the machine (no timings are reported). Nothing here
+is for the M1 or the GTX 1080.
+
+The reproduction: one row of the tablecloth as a strip (64 particles 2 cm apart, 7.75e-5 kg each, 2e4 N/m edges),
+no gravity and no contact, its first particle a kinematic grip ramping to 6 m/s over 0.05 s (dt 1/120). Measured:
+the far end's peak speed over the grip's (1: no overshoot). Then the 64 × 64 sheet the same way, then the
+tablecloth scene.
+
+- **The overshoot needs no contact, no gravity and no bending.** Strip, 2% strain limit, 10 iterations: far end at
+  2.23× the grip's speed in the reference (sequential Gauss–Seidel), 2.07× on the GPU (coloured); the 64 × 64 sheet
+  2.09×. Hard edges: 1.54× (reference), 1.63× (GPU strip), 1.61× (sheet). Distance with or without the strain limit
+  behaves the same (2e4 N/m alone, 10 iterations: 2.27×).
+- **Cause: the solve is far from converged.** In the reference the overshoot falls with iterations: 2e4 N/m 2.27×
+  at 10, 1.82× at 40, 1.44× at 200, 1.067× at 1,000, 1.017× at 3,000, 1.011× at 10,000; hard 1.54× at 10, 1.026× at
+  1,000, 1.000× at 10,000. Gauss–Seidel removes a stiff chain's slowest mode slowly (roughly π²/N² of it a sweep for
+  N = 64), so after a step the strip is still stretched, and BDF1's velocity (x − x⁻)/dt turns the next steps'
+  recovery of that stretch into speed. Body order hardly matters: a sweep that carries the pull down the strip in
+  one pass (reference, grip first) overshoots as one that moves it one edge an iteration (2.23× and 1.95× at 10).
+- **Ruled out, by measurement:**
+  - *A physical whip.* A converged solve shows none (above). A real strip of this stiffness carries tension at
+    about 320 m/s (2 cm × √(2e4 / 7.75e-5)), the length of the cloth in 4 ms, under a step; the tension that
+    accelerates a row at 120 m/s² stretches its edges 0.15%.
+  - *The penalty ramp.* Penalties floored at the material stiffness from the start (a VBD spring) overshoot as
+    much or more: 2.00× at 10 iterations, 1.62× at 200, 1.14× at 1,000.
+  - *A late grip.* On the GPU the grip column sits on its target every step (0.00 mm). In the reference the grip
+    must move after the step's start error is taken: moved before it, Eq. 18 kept α of its motion as error and a
+    hard strip's edges reached 10,786% strain (a harness error, corrected; the World does not do this).
+  - *The warm-started multiplier, as the cause.* Hard rows with γ = 0 (λ and penalty reset each step): 1.005× at 200
+    iterations against 1.144× warm-started, so λ adds some overshoot when nearly converged, but at 10 iterations
+    without it the strip does not follow (0.88×, 254% strain). Not a defect to remove.
+- **Remedy: tethers (long-range attachments)**, through the public API, no library change: from each grip particle
+  to every particle of its row, a 1 N/m element of their starting distance with a 2% strain limit (a one-sided
+  pull past 1.02 times it). At 10 iterations: reference strip 1.078×, 2.2% strain; GPU strip 1.057×, 2.2%; sheet
+  1.113×, 16.4% (73.9% without). At 40: sheet 1.115×, 4.3%. They change nothing by default, so the standing cloth
+  bounds (flags, flag field, cape and garment crowds) are not affected; a pinned-cloth `tethers` option on
+  `addCloth` would be the library form (not built).
+- **The tablecloth's props are not carried by the overshoot.** With tethers (one table, 6 m/s, 2 s) the cloth's
+  strain falls from 175% to 61%, but the props still go: median 1.67 m at combined friction 0.4, 2.61 m at 0.15,
+  3.52 m at 0 (the coefficient is the geometric mean, so 0 is none). At 1/240 and 1/480 (combined 0.15): 2.02 m and
+  1.94 m. A smaller contact margin helps only at zero friction (0.005, 0.002, 0.001: 2.70, 1.44, 1.22 m).
+- **What carries them: the cloth's far edge hanging over the table.** It hangs 3 cm over the far side; pulled, it
+  is dragged up over the corner and slides along the top 2–3 cm high, above the props' bases, sweeping them. With
+  the cloth moved 4 cm toward the grip so its far edge ends on the table: median 0.37 m at zero friction (with or
+  without tethers; 3.52 m hanging), 0.60 m at 0.15 with tethers, 1.29 m at 0.4. **Not explained:** what still
+  moves them 0.37 m at zero friction (normal contacts between particles sliding under the hull bases is the
+  candidate; a one-prop reproduction is the next step).
+- **Proposal for §7 row 2.** The 5 cm is out of reach for three separate reasons: friction (a converged cloth at
+  0.4 moves the nearest props about 17 cm; a combined 0.15 brings that to 5 cm, so a cloth friction of 0.056 with
+  the props' 0.4), the solver's overshoot (tethers), and the hanging far edge's sweep plus the unexplained residual
+  carry. Proposed: the fast pull is recorded, not bounded, until the residual is understood; the scene's fast
+  variant uses a combined 0.15, tethers and a far edge on the table; the eventual bound stays median ≤ 5 cm (today
+  0.60 m in that variant). The slow pull's bound and the tabletop's stand.
+
 ## 2026-12-04 — The tablecloth pull: a slow pull carries the props off; at 6 m/s the cloth overshoots its grip and drags them, missing §7's 5 cm (STE-3653, D3-10)
 
 Source: branch `ste-3653-tablecloth` from `main` at `b46c55f`, merged with `1053e31`. Page `examples/tablecloth`,

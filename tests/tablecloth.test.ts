@@ -73,6 +73,11 @@ test('tablecloth: one geometry of separate sheets, each flat on its table with i
   }
   // The cloth overhangs its table on every side
   assert.ok(CLOTH.size > TABLE.width && CLOTH.size > TABLE.depth);
+  // shift (a measurement option) moves every sheet along x and nothing else
+  const shifted = clothGeometry(layout, -0.04).geometry.getAttribute('position').array;
+  for (let v = 0; v < p.length / 3; v++) {
+    assert.ok(Math.abs(shifted[3 * v] - (p[3 * v] - 0.04)) < 1e-6 && shifted[3 * v + 1] === p[3 * v + 1] && shifted[3 * v + 2] === p[3 * v + 2]);
+  }
 });
 
 test('tablecloth: the props stand inside the table, clear of each other, all four kinds', () => {
