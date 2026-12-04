@@ -271,7 +271,8 @@ World's bounds, so a valid document does not fail at load on them.
   turn of its angle-0 pose, and its target would be whole turns off.
 - **Gravity, exactly.** describe writes a vector gravity as the World holds it (a direction and a size,
   read back as their product), settled as axes are, and a zero read back as −0 (zero gravity is) as 0.
-  A World set to zero gravity keeps the previous direction for its aero gusts (STE-3736); the spec writes 0.
+  A World with zero gravity takes the wind's up (`World.wind.up`, default +y) for its aero gusts since
+  STE-3736 (before, it kept the previous gravity's direction); the spec writes 0.
 - **Not in version 4 yet:** sensors, world joints, and the cloth and particle options describe still refuses.
 
 ### Meshes and heightfields by asset (2026-12-04, STE-3733 slice 3)
