@@ -351,6 +351,13 @@ export const bodyBufferSize = (n: number): number => bodyBytes(n);
 const MAX_MANIFOLD_POINTS = 8;
 /** Colours kept free above those in use (see adapt), and the least the cap starts at. */
 const COLOR_SPARE = 3;
+/**
+ * With directPrimal and sleep, the fewest workgroups a direct primal colour or the direct dual launches
+ * (STE-3332). Their counts come from the last readback; a large island waking between readbacks would
+ * otherwise run its colours on the few workgroups a mostly-asleep step needed (measured: up to twice
+ * the indirect step until the next readback; docs/FINDINGS.md 2026-12-04 "A wake between readbacks").
+ */
+const DIRECT_FLOOR = 64;
 const MIN_START_COLORS = 8;
 /** Headroom over the touching pairs the scene starts with, for manifold storage. */
 const START_HEADROOM = 1.6;
@@ -539,11 +546,20 @@ export interface GpuSolverOptions {
    * readback, after bodies, particles, joints or a lifecycle change, storage growth, a colour-cap
    * or primalLanes change since that readback, or when it reported pending (clashing) bodies.
    * Unmeasured on the M1 and GTX 1080, hence opt-in. Not with a custom solve module. With `sleep`
-   * (STE-3332) the dual, the sleep stage's sleepEdges, park and unpark passes and the rigid primal's
-   * spare colours (one primalTail dispatch) are encoded directly too, once a readback has sized them;
-   * their kernels loop over every item whatever they launch, so the results stay bit-identical.
+   * (STE-3332) the dual and the sleep stage's sleepEdges, park and unpark passes are encoded directly
+   * too, once a readback has sized them; their kernels loop over every item whatever they launch, so
+   * the results stay bit-identical. With sleep, the primal colours and the dual launch at least
+   * DIRECT_FLOOR workgroups: an island waking between readbacks then costs no more than indirect.
    */
   directPrimal?: boolean;
+  /**
+   * With directPrimal, whether the dual is encoded directly too (`dualDirect`, workgroups from the last
+   * counters readback, at least DIRECT_FLOOR with sleep; bit-identical: its kernel loops over every joint
+   * and manifold whatever it launches). Default: with `sleep` (STE-3332). `true` without sleep is
+   * opt-in (2026-12-04, measured for a default flip); `false` with sleep keeps the indirect dual and
+   * the sleep stage's indirect sleepEdges, park and unpark passes. Ignored without directPrimal.
+   */
+  directDual?: boolean;
   /**
    * Opt-in, default false (STE-3690 D2): a particle solver encodes no rigid primal (and no sparse
    * tail) while none of its rigid bodies has mass, as the host knows exactly (a body counts
@@ -1025,12 +1041,14 @@ export class GpuSolver3D {
   private dualWorkgroups: number | null = null;
   /** forceDualWorkgroups' gated count (tests only), until the next readCounters. */
   private forcedGated: number | null = null;
-  /** Whether the dual has its direct variant: directPrimal with sleep (STE-3332). */
+  /** Whether the dual has its direct variant: directPrimal with directDual (default: with sleep; STE-3332). */
   private readonly directDual: boolean;
+  /** The fewest workgroups a direct primal colour or the direct dual launches: DIRECT_FLOOR with sleep, else 1. */
+  private readonly directFloor: number;
   /** The epoch, colour cap and lanes rule the last encoded step ran with (readCounters takes them). */
   private stepDirect = { epoch: -1, cap: 0, lanes: '' };
   /** The colour sizes from the last valid readback, as workgroups (k * MAX_COLORS + colour), with what they are valid for. */
-  private directSizes: { epoch: number; cap: number; lanes: string; workgroups: Uint32Array; forced?: boolean; colors?: number } | null = null;
+  private directSizes: { epoch: number; cap: number; lanes: string; workgroups: Uint32Array; forced?: boolean } | null = null;
   /** Whether a rigid slot holds a body with mass (D2), refreshed when radiiDirty says bodies changed. */
   private anyDynamicRigid = true;
   private tailBodies = Infinity;
@@ -1112,7 +1130,7 @@ export class GpuSolver3D {
   /** The collision's host scalars, rewritten each step */
   private readonly collisionInput: CollisionInput = { parity: 0, bodyCount: 0, backend: null, updateRefs: false, reuseManifolds: false, fixedLarge: false, prepareSensors: false };
   /** The solve's host scalars, rewritten each step */
-  private readonly solveInput: SolveInput = { parity: 0, bodyCount: 0, jointCount: 0, iterations: 0, colorCap: 0, sparseTail: false, liveWorldAnchors: false, direct: null, dualWorkgroups: null, tailFrom: null, rigidPrimal: true };
+  private readonly solveInput: SolveInput = { parity: 0, bodyCount: 0, jointCount: 0, iterations: 0, colorCap: 0, sparseTail: false, liveWorldAnchors: false, direct: null, dualWorkgroups: null, rigidPrimal: true };
 
   private cellSize = 1;
   /** The particle contact distance this step uses (Params.up.w), and the one the grid cells were sized with. */
@@ -1183,12 +1201,13 @@ export class GpuSolver3D {
     if (options.sensorProof !== undefined && typeof options.sensorProof !== 'boolean') throw new Error('sensorProof must be boolean');
     if (options.sensorProof && (options.hulls !== false || options.shaders !== undefined)) throw new Error('sensorProof requires explicit hulls:false and built-in shaders');
     this.sensorProof = options.sensorProof ?? false;
-    for (const key of ['directPrimal', 'skipRigidPrimal'] as const) {
+    for (const key of ['directPrimal', 'directDual', 'skipRigidPrimal'] as const) {
       if (options[key] !== undefined && typeof options[key] !== 'boolean') throw new Error(`GpuSolver3D: ${key} must be boolean`);
     }
     if (options.directPrimal && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: directPrimal needs the built-in solve shaders (a custom solve module has no direct primal)');
     this.directPrimal = options.directPrimal ?? false;
-    this.directDual = this.directPrimal && options.sleep !== undefined;
+    this.directDual = this.directPrimal && (options.directDual ?? options.sleep !== undefined);
+    this.directFloor = this.directPrimal && options.sleep !== undefined ? DIRECT_FLOOR : 1;
     this.skipRigidPrimal = options.skipRigidPrimal ?? false;
     if (options.shaders?.solve !== undefined && !/\bfn\s+primalChunks\s*\(/.test(options.shaders.solve)) {
       throw new Error('GpuSolver3D shaders.solve must retain primalChunks and serialize clashing colours in primal/primalSparse; derive the module from the current solveWGSL.');
@@ -3928,8 +3947,6 @@ ${particleArgs}    ` }),
     input.liveWorldAnchors = liveWorldAnchors;
     input.direct = this.directPrimal ? this.directWorkgroups() : null;
     input.dualWorkgroups = this.directDual ? this.dualWorkgroups : null;
-    // The spare colours above those the last readback saw used run as one tail (directPrimal with sleep)
-    input.tailFrom = this.directDual && input.direct && this.directSizes?.colors !== undefined ? Math.max(1, this.directSizes.colors) : null;
     input.rigidPrimal = !(this.skipRigidPrimal && this.particleCapacity > 0 && !this.anyDynamicRigid);
     this.solve.encode(pass, input);
     if (hold) this.guard!.encodeRestore(pass, B, J);
@@ -4000,7 +4017,7 @@ ${particleArgs}    ` }),
     if (this.directDual) {
       this.forcedGated = null;
       const constraints = this.jointCount + Math.min(c[C_MANIFOLDS], this.manifoldCapacity) * this.directHeadroom;
-      this.dualWorkgroups = Math.min(this.device.limits.maxComputeWorkgroupsPerDimension, Math.max(1, Math.ceil(constraints / WORKGROUP_SIZE)));
+      this.dualWorkgroups = Math.min(this.device.limits.maxComputeWorkgroupsPerDimension, Math.max(this.directFloor, Math.ceil(constraints / WORKGROUP_SIZE)));
     }
     const counters: GpuCounters3D = { tailBodies: c[C_TAIL_BODIES], pairs: c[C_PAIRS], contacts: c[C_CONTACTS], manifolds: c[C_MANIFOLDS], overflow: c[C_OVERFLOW], clashes: c[C_CLASHES], colors: c[C_NUM_COLORS] };
     if (this.guard) {
@@ -4131,27 +4148,27 @@ ${particleArgs}    ` }),
       return c;
     }
     const limit = this.device.limits.maxComputeWorkgroupsPerDimension;
+    const floor = this.directFloor;
     const workgroups = new Uint32Array(2 * MAX_COLORS);
     for (let k = 0; k < kinds; k++) {
       const base = COUNTER_WORDS + (k === 0 ? 0 : IA_PCOLOR - IA_COLOR);
       for (let col = 0; col < MAX_COLORS; col++) {
-        workgroups[k * MAX_COLORS + col] = Math.min(limit, Math.max(1, Math.ceil(words[base + 3 * col] * this.directHeadroom)));
+        workgroups[k * MAX_COLORS + col] = Math.min(limit, Math.max(floor, Math.ceil(words[base + 3 * col] * this.directHeadroom)));
       }
     }
-    this.directSizes = { epoch: step.epoch, cap: step.cap, lanes: step.lanes, workgroups, colors: c[C_NUM_COLORS] };
+    this.directSizes = { epoch: step.epoch, cap: step.cap, lanes: step.lanes, workgroups };
     return c;
   }
 
   /**
    * @internal Tests only: use `workgroups` (k * MAX_COLORS + colour, each at least 1) as the direct
    * primal's counts from the next step until the next readCounters, whatever the scene, cap, lanes
-   * or clash state (the kernels' own guard is what keeps clashing colours exact). With `tailFrom`
-   * (directPrimal with sleep), the rigid colours from it run as the primal tail.
+   * or clash state (the kernels' own guard is what keeps clashing colours exact).
    */
-  forceDirectWorkgroups(workgroups: ArrayLike<number>, tailFrom?: number): void {
+  forceDirectWorkgroups(workgroups: ArrayLike<number>): void {
     if (!this.directPrimal) throw new Error('forceDirectWorkgroups: directPrimal is off');
     const w = Uint32Array.from({ length: 2 * MAX_COLORS }, (_, i) => Math.max(1, workgroups[i] ?? 1));
-    this.directSizes = { epoch: this.directEpoch, cap: this.colorCap, lanes: this.lanesKey(), workgroups: w, forced: true, ...(tailFrom !== undefined ? { colors: tailFrom } : {}) };
+    this.directSizes = { epoch: this.directEpoch, cap: this.colorCap, lanes: this.lanesKey(), workgroups: w, forced: true };
   }
 
   /**
@@ -4169,7 +4186,7 @@ ${particleArgs}    ` }),
    * from the next step until the next readCounters, whatever the scene (their loops cover the rest).
    */
   forceDualWorkgroups(workgroups: number, gated?: number): void {
-    if (!this.directDual) throw new Error('forceDualWorkgroups: the direct dual needs directPrimal and sleep');
+    if (!this.directDual) throw new Error('forceDualWorkgroups: the direct dual needs directPrimal and directDual (default with sleep)');
     this.dualWorkgroups = Math.max(1, Math.floor(workgroups));
     this.forcedGated = gated === undefined ? null : Math.max(1, Math.floor(gated));
   }

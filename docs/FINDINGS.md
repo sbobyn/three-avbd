@@ -2,6 +2,302 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — Direct dispatch for Worlds without sleep: 0.90-0.95× up to 34,000 bodies, level at 100,000 (STE-3690)
+
+The lead asked whether a World without sleep should encode as a sleep World now does: the per-colour primal and
+the dual as direct dispatches. Measured against the shipped indirect encoding, through the World and at solver
+level. Branch `ste-3332-wake-direct`. #206's `primalTail` is not in it: it is removed on this branch ("A wake between
+readbacks", below).
+
+**Built:** the solver option `directDual`, and `dispatch.directDual` on the World. It is the direct dual of #206,
+which until now came only with sleep. It is off by default without sleep, so defaults are unchanged.
+
+Three variants, all bit-identical in every run of every scene below: 0 differing body, joint or particle words
+against indirect after the same steps.
+- **indirect:** the shipped default.
+- **direct:** `dispatch: { directPrimal: true }`, the existing opt-in, with the dual still indirect.
+- **direct+dual:** `dispatch: { directPrimal: true, directDual: true }`.
+
+**Through the World** (`scripts/world-dispatch-bench.ts`). Six example scenes as their pages build them:
+- the showcase pile at 1,000, 10,000 and 100,000 bodies (page storage), stepped by `World.step`;
+- 1,000 ragdolls (11,000 bodies), stepped by `World.step`;
+- the cape crowd and the garment crowd at 256 figures (41,000 particles), posed every frame and run by
+  `World.update(1/60)` at their 1/120 step.
+
+Two phases per scene:
+- **Drop:** steps 1-300 from the build, every frame timed to completion and interleaved across variants. The
+  World reads its counters every 10 steps, so this is where contacts grow between readbacks.
+- **Held:** blocks of 10 steps without waiting, interleaved, over 5 rounds of 3 blocks.
+
+Three runs, 08:01-08:10, M4 Max (Dawn/Metal, Node). The GPU was quiet before and after each run. A process
+logger during the third run saw only another session's CPU test runner, and the scripts' own "other GPU work"
+flags matched that (the solver-level flags below were not checked by the logger).
+
+Medians of the 3 runs; ms per step:
+
+| Scene | held: indirect | direct | direct+dual (of indirect) | drop steps 11-120: indirect / direct / direct+dual | dispatches a step, indirect ones |
+|---|---|---|---|---|---|
+| Showcase pile 1k | 0.862 | 0.804 | 0.793 (0.921) | 1.905 / 1.774 / 1.725 | 79: 48 / 8 / 4 |
+| Showcase pile 10k | 1.252 | 1.186 | 1.167 (0.932) | 1.688 / 1.546 / 1.491 | 85: 52 / 8 / 4 |
+| Showcase pile 100k | 6.336 | 6.424 | 6.372 (**1.007**) | 4.981 / 4.984 / 4.866 | 91: 56 / 8 / 4 |
+| Ragdoll pile 1,000 | 2.233 | 2.053 | 1.995 (0.899) | 2.974 / 2.651 / 2.547 | 152: 114 / 14 / 4 |
+| Cape crowd 256 | 6.207 | 5.901 | 5.798 (0.930) | 7.595 / 6.650 / 6.515 | 314: 274 / 14 / 4 |
+| Garment crowd 256 | 8.040 | 7.701 | 7.674 (0.945) | 9.826 / 8.709 / 8.520 | 314: 274 / 14 / 4 |
+
+- **Pile 100k is level, not a win.** direct+dual is 1.006-1.012× in each of the 3 runs, and direct alone
+  1.012-1.016×. That step is GPU-bound: host savings cannot show, and the direct primal launches its readback
+  count with headroom.
+- **Stale counts during growth.** No scene is slower with direct counts in the drop's first two seconds
+  (steps 11-120). The drop's worst steps are dominated by noise. The outliers were 23 ms (pile 1k, direct), 26 ms
+  (pile 10k, direct+dual) and 62 ms (pile 100k, direct+dual). Each fell on a different variant at a different
+  step in each run, while the simulation is the same to the bit, so none of them is a stale count.
+- **Worst drop step,** median of the 3 runs (indirect / direct / direct+dual): pile 1k 8.6 / 6.5 / 3.5; 10k
+  3.0 / 2.5 / 2.8; 100k 12.3 / 11.3 / 13.4; ragdolls 5.1 / 5.9 / 7.4; cape 8.9 / 7.7 / 8.1; garment
+  12.3 / 11.0 / 9.9.
+
+**Solver level** (`scripts/direct-primal-bench.ts --dual`): the bench's own method, with a readback every 10
+steps, not waited for. One run; the three 100k-class cases ran 3 times. Wall ms, then direct+dual of default:
+
+| Case | default | direct | direct+dual |
+|---|---|---|---|
+| Wall smash 2k | 2.554 | 2.201 | 2.159 (0.845) |
+| Chain mail 1.6k | 1.017 | 0.856 | 0.804 (0.791) |
+| Brick ring 9k | 1.510 | 1.473 | 1.458 (0.966) |
+| Brick gables 6.7k | 0.850 | 0.831 | 0.831 (0.978) |
+| Jointed drop 6k | 2.835 | 2.659 | 2.611 (0.921) |
+| Jointed drop 34k (3 runs) | 6.114, 6.486, 6.120 | 5.812, 6.370, 5.899 | 0.951, 0.931, 0.959 |
+| Box columns 100k (3 runs) | 3.126, 3.227, 3.257 | 3.117, 3.239, 3.244 | 0.999, 1.000, 1.003 |
+| Brick ring 110k (3 runs) | 8.801, 9.021, 8.924 | 8.903, 9.022, 9.005 | **1.024, 1.012, 1.016** |
+| Hanging sheet 2.5k | 3.981 | 1.601 | 1.574 (0.395) |
+| Hanging sheet 10k | 4.074 | 2.031 | 1.970 (0.484) |
+| Hanging sheet 40k | 4.793 | 4.413 | 4.230 (0.883) |
+| Draped sheet 10k | 4.036 | 2.187 | 2.138 (0.530) |
+| Loaded sheet 10k + 2.6k boxes | 5.399 | 5.010 | 4.928 (0.913) |
+| Flag 1.5k on a jointed pole | 3.994 | 2.003 | 1.967 (0.492) |
+
+- The direct dual alone (direct+dual against direct) saves 0-0.06 ms a step.
+- Most of the gain is `directPrimal`, which a World without sleep already offers as an opt-in.
+- Brick ring 110k is the one case slower in every run: 1.2-2.4%, GPU-bound (GPU 8.65-8.85 ms default, 8.78-9.37
+  direct+dual).
+
+**What flipping the default for every World would re-record.** The flip was tried in the worktree and reverted:
+`directPrimal` and `directDual` default true in `World.create`, with `GpuSolver3D` unchanged.
+- **GPU suite:** 656/656 pass. No result pin, envelope or GPU-side dispatch count moves.
+- **CPU suite:** 29 tests fail in 17 files. All of them are host-trace checks on fake devices; no result changes.
+  Before the first readback, a World then compiles two more modules and pipelines (`primalDirect` and
+  `dualDirect`, recompiled whenever its solve text changes) and stages a larger counters readback.
+
+The failing tests fall into four groups:
+- **Recorded fingerprints of a World without the option**: re-record the sha or log, keeping the old one in a
+  dated comment.
+  - `tests/world-particles.test.ts`: a World without particles or targets, and with particles and targets but
+    no pins;
+  - `tests/strain-limit.test.ts`: without a strain limit; strainLimit 0 is its absence;
+  - `tests/capsule-variant.test.ts`, `tests/mesh-variant.test.ts`, `tests/heightfield.test.ts` (case 11);
+  - `tests/aero.test.ts`, `tests/bending.test.ts`, `tests/rayleigh-damping.test.ts`,
+    `tests/self-collision.test.ts`, `tests/cloth-strain-limit.test.ts`: addCloth without the option;
+  - `tests/speculative-variant.test.ts` (2 tests);
+  - `tests/sleeping-gpu-host.test.ts`: without sleep, a World does what main did.
+- **Module counts and module-text diffs of a World**: the expected counts and filters gain the direct modules.
+  - `tests/world-hinge.test.ts` (2), `tests/world-swing-twist.test.ts` (3), `tests/strain-limit.test.ts`
+    (compiles the strain-limit modules only at its first limited element);
+  - `tests/stability-variant.test.ts` (2), `tests/position-precision-variant.test.ts` (stability with
+    bending's precision).
+- **A World compared with a default `GpuSolver3D`**: the solver side takes `directPrimal` and `directDual`, or
+  the World takes them off.
+  - `tests/body-frame-inertia-variant.test.ts`; `tests/speculative-variant.test.ts` and
+    `tests/strain-limit.test.ts` (Worlds and solvers).
+- **Statements of the dispatch defaults themselves**: rewritten, not re-recorded.
+  - `tests/world-particles.test.ts`: dispatch options off are their absence; directDual false is its absence;
+  - `tests/sleeping-gpu-host.test.ts`: sleep undefined or false is the World without it; a sleep World is the
+    World without sleep with directPrimal, plus the sleep stage; everything it did without is still done.
+
+So the flip is not only module-text and trace pins: the last two groups restate relations between Worlds and
+solvers. Every change is still to a host trace.
+
+**The four indirect dispatches left** (`narrowphase`, `hashInsert`, `degreeContacts`, `fillContacts`; 7.3 µs host
+each against 1.1 µs direct on this machine). Each kernel runs one thread per item, with a guard reading a count
+the GPU wrote this step:
+- `hashInsert` reads the previous manifolds (`C_PREV_MANIFOLDS`) and `narrowphase` the pairs found this step
+  (`C_PAIRS`), both in `src/avbd3d/gpu/wgsl-collision.ts`. `reuseManifolds` takes `hashInsert`'s place on reuse
+  steps.
+- `degreeContacts` and `fillContacts` read this step's contacts (`topoCount()`, `src/core/wgsl-topology.ts`,
+  shared with 2D).
+
+To go direct, each needs a looping variant (`for id = gid; id < count; id += launched`) appended in its own module,
+as `dualDirect` is, and a workgroup count from the last readback (pairs, manifolds, contacts with headroom).
+- `degreeContacts` and `fillContacts` are small: two 3-line kernels, sized as the dual is.
+- `narrowphase` is not small. Its module is built from many variants (hulls, speculative distances, geometry
+  routing, capsules, reuse), so every variant compiles a second module. A stale count also hurts most here: one
+  thread would test several pairs in turn, the slowest work of the step, and pairs grow fastest in a drop. It
+  would need a floor, like the sleep step's.
+- At best the four save about 25 µs of host time a step (4 × 6.2) and about 8 µs of GPU time (4 × 2).
+  - A mostly-asleep sleep World's host time is 0.24 ms against a GPU time of 0.37 ms: the step is GPU-bound, and
+    the host saving would not show.
+  - Awake Worlds above 10,000 bodies are GPU-bound too.
+  - Only small awake Worlds whose step is about a millisecond (Chain mail 1.6k at 0.80 ms) could gain, at most
+    about 3%.
+
+Recommendation: not worth building now (not built). If anything, `degreeContacts` and `fillContacts` first, as one
+small change.
+
+M4 Max only; not measured on the M1 or GTX 1080, or in a browser.
+
+## 2026-12-04 — A wake between readbacks: direct counts floored at 64 workgroups, the primal tail removed (STE-3332)
+
+The lead asked: what does the step cost on which a large island of a mostly-asleep 100,000-body World wakes, with the
+gated park/unpark passes at their 64-workgroup cap and with it raised? Report the worst step. Branch
+`ste-3332-wake-direct`, from `main` `3d64f44` (#206).
+
+**Method.** `scripts/wake-spike.ts`, solver level: `GpuSolver3D` with `defaultSleep()`, 100,000 unit boxes on a fixed
+ground, `readCounters` and `adapt` every 10 steps (the World's cadence), every step timed to the queue's completion.
+Two ways to wake about n bodies:
+- `drop`: n boxes lie side by side as one carpet (one island), the rest in columns of 5. A box falling from 30 m
+  lands on the carpet at step 143-144, and the GPU wakes the whole island by contact between the host's readbacks.
+  The stale window is steps 141-150.
+- `wake`: all boxes are in columns, and the host calls `wake()` on n of them at step 150. The window is 150-160.
+
+**The cap is not the cause.** With the gated cap raised from 64 to 4,096 workgroups (`direct@4096`), the
+wake step did not change measurably (the cap stays at 64). The cause is the counts the direct passes take from the
+last readback, which was sized for a mostly-asleep World:
+- each direct primal colour and the direct dual launched as few as 1 workgroup, and the island that woke before the
+  next readback ran on them (each kernel loops over its whole colour, so nothing is lost, only time);
+- #206's `primalTail` ran every colour above those the readback saw used in a single workgroup.
+
+A single workgroup cannot be widened: WebGPU has no barrier across workgroups, so colours that must run in turn
+cannot share one dispatch any other way.
+
+**Fix.** With `directPrimal` and sleep, every direct primal colour and the direct dual launch at least
+`DIRECT_FLOOR` = 64 workgroups (`src/avbd3d/gpu/solver.ts`). The primal tail is removed: its module text,
+pipeline and dispatch-count line are gone. Results stay bit-identical: the pose hashes match across all configs
+in every row. The floor is checked by
+`tests-gpu/direct-primal.gpu.test.ts` ("launch at least 64 workgroups after a readback").
+
+**Measured** on an M4 Max (Dawn/Metal, Node), with no other GPU work before or after any run (07:54-07:57).
+`indirect` and this branch's `direct` come from one process; #206 (`3d64f44`, its own worktree) ran right after.
+Each cell is one run; a single worst step is a noisy number.
+
+Worst step after the wake / mean ms over the stale window:
+
+| Mode | n waking (awake after) | indirect | #206 direct | this branch direct |
+|---|---|---|---|---|
+| drop | 1 (2) | 1.70 / 1.40 | 1.19 / 0.98 | 1.24 / 1.05 |
+| drop | 1,000 (1,001) | 7.09 / 4.79 | **11.54 / 8.29** | 6.75 / 4.48 |
+| drop | 50,000 (49,778) | 268.9 / 56.9 | 272.5 / **73.5** | 275.0 / 57.5 |
+| wake | 1 (5: its column) | 2.02 / 1.90 | 1.77 / 1.71 | 1.81 / 1.75 |
+| wake | 1,000 | 3.53 / 2.12 | **9.17** / 2.50 | 2.96 / 1.98 |
+| wake | 50,000 | 35.1 / 6.76 | **243.0 / 25.6** | 37.5 / 7.11 |
+
+- The drop of 50,000 costs about 270 ms in every encoding on the step the carpet lands (step 144). That cost is the
+  island's collision and wake, not the dispatch encoding.
+- Earlier runs of the same session agree: in the drop of 1,000, #206's direct step was 17.8 ms against 13.8 ms
+  indirect. Floors with the tail kept still reached 10.6 / 7.5, and 80.9 ms window in the drop of 50,000; only
+  floors with the tail removed were level with indirect.
+
+**What it costs a mostly-asleep step** (`scripts/sleep-profile.ts`, `SLEEP_OPTIONS='{"directPrimal":true}'`):
+3 runs per configuration, interleaved; medians of the runs' medians; ms/step.
+
+| Case | 10,000 #206 | 10,000 this branch | 100,000 #206 | 100,000 this branch |
+|---|---|---|---|---|
+| 1 awake | 0.355 | 0.389 | 0.587 | 0.623 |
+| 1,000 awake | 0.440 | 0.480 | 0.673 | 0.711 |
+| all asleep, encoded | 0.227 | 0.243 | 0.453 | 0.473 |
+| sleep, nothing allowed | 0.716 | 0.757 | 4.794 | 4.847 |
+
+- The extra +0.035 ms is mostly host time: 20 more direct dispatches, the colours the tail had folded into one
+  (83 → 103 at 10,000; 85 → 105 at 100,000). Host time per step goes 0.214 → 0.241 ms.
+- The cost stays under the indirect sleep World (#206's "before": 1 awake at 0.623 and 0.687 ms) and under the
+  fully awake step (0.813 and 4.59 ms).
+
+M4 Max only; not measured on the M1 or GTX 1080.
+
+## 2026-12-04 — Compounds on meshes and heightfields: a one-part compound takes its body's contacts and path exactly; particles land on compounds as on boxes (STE-3343 WC-10 slice 3)
+
+Measured on the M4 Max (Dawn through the `webgpu` package, Node 25), `main` at `e173375` plus
+`ste-wc10-compound-geometry`, then with `main` at `66b31bb` merged in (#201, #216: see "After merging main" below);
+`tests-gpu/compound-mesh.gpu.test.ts`. No M1 or GTX 1080 claim. The reference has no
+meshes, so a compound part is checked against the body of its shape, whose mesh and heightfield contacts WC-4 to WC-8
+validated.
+
+**One part against the body of its shape** (a box, a capsule and a sphere thrown at 1.9 m/s onto a bumpy mesh of
+3,200 triangles and the heightfield of the same vertices, 180 steps; bounds stated before measuring: contact points
+1e-5 m for the first 3 contact steps, path 1 mm over 3 s): every contact found under `compoundMeshKey(body key, 0)`,
+points and paths **equal** (0 m) for all six. The first run had the box 1.4 mm and the capsule 4.1 mm (mesh) and 10 mm
+(heightfield) apart after 3 s, points exact: at step 22 one contact had warm-started from a different previous
+contact. The box and capsule parts' manifolds did not say the compound was the pair's `a`, so emitStaged took the
+nearest-anchor distance (5 % of the smaller body's smallest side) from the mesh's box, about 0.8 m tall, instead of
+the part's body; the sphere routine already did. With `STAGED_COMPOUND_A` set by all three, all six are exact.
+
+**Folded triangle keys** (`compoundMeshKey` folds a triangle id of 2^17 or more onto 17 bits and sets bit 28). A
+mesh of 524,272 triangles was built so that the cook (BVH leaf order) puts a flat quad's two triangles at ids 262,134
+and 393,205, which fold together; a 0.8 × 0.2 × 0.6 m box lands across both, as a body and as a one-part compound.
+Between steps 9 and 10 the key `…ee3` passed from one triangle's contact to the other's. With emitStaged matching
+folded keys as it matches any key, the compound took that contact's warm start from the other triangle's point:
+the path ended 1.09 mm from the body's after 2 s, with 299 sticking contacts against the body's 262 (a sticking
+anchor pinned at the other triangle's point would be a wrong contact). Folded keys are now matched as nearest
+matching matches, within 5 % of the part's body's smallest side, the nearest: points and path equal the body's (0 m)
+and so does the sticking count. The cost: on a mesh past 2^17 triangles a contact moving more than that in one step
+loses its warm start. In a first construction (the quad at ids 262,150 and 262,151, no repeat) with the box sliding
+at 0.6 m/s, the path ended 0.32 mm from the body's. Below 2^17 triangles keys are the body's own, and nothing
+changes. On a heightfield (at most 1,024 cells a row) triangles 2^17 apart are 64 rows apart, and one part's walk
+stops at 64 triangles, so a repeat cannot happen there.
+
+**After merging main (`66b31bb`: #201's capsule walk by its own box, #216's vertex fallback and identity keys).** Both
+reach compound parts through the templates: the capsule part's filter turns by the part's rotation; the box part
+shares `polyTriangle` (fallback, `polyTriKey`), whose features stay in bits 0-4, beside the part bits and the folded
+flag. Every non-compound module hashes as on `66b31bb` (pins unchanged). Measured:
+- Diagonal capsule parts (2 m, turned 45° in their compound's frame) on 0.2 m cells: 144 triangles in a part's
+  axis-aligned box, no pair past the cap; with the filter taken out of the part's template only (a diagnostic,
+  reverted) the cap bit is set and the test fails.
+- 576 L-blocks on #216's smooth terrain (257², 0.5 m cells, seed 11), #216's bounds: none lost, 99th percentile 0.22
+  cm (heightfield) and 0.17 cm (mesh) past the margin, deepest 0.32 cm, no overflow or truncation. With the poly code
+  as before #216 (a diagnostic, reverted) the same pour also passes (deepest 0.37 cm): L-blocks do not meet #216's
+  failure (two hull vertices as deep, each under the other's triangle) at this seed; that a box part runs #216's code
+  is shown by the one-part box taking the box body's contacts and path exactly (above), post-merge.
+- Folded keys: with #216 a triangle-face point is keyed by the box vertex, so the clip-index coincidence above no longer
+  happens; a pass now comes from a corner crossing between the folded triangles. A box spinning at 3 rad/s on the
+  quad: 2 keys passed, points and path equal the body's (0 m), sticking contacts 396 against 396 (the body's nearest
+  matching makes the same match). The guard's cost, re-measured: a box sliding across the quad at 1.4 m/s (friction
+  0.1) ends 3.5 mm from the body's path, points within 8.2 mm, because a point clipped on the diagonal moves about
+  1.7 cm a step across the box's face and loses its warm start; no key passed in that run.
+
+**Pours** (300 L-blocks, dumbbells and chairs, density 500, three layers dropped from 1.2 to 4 m into a 12 m walled
+square, 6 s, a read every 10 steps), on a fixed box (slice 2's compound–box path: the baseline), the mesh and the
+heightfield; the depth is each part's lowest sampled point below the smooth surface:
+
+| ground | deepest while landing | deepest at 6 s | above 5 cm/s at 6 s | manifolds / contacts | overflow |
+|---|---|---|---|---|---|
+| box (baseline) | 0.169 m | 0.016 m | 3 | 886 / 1,548 | 0 |
+| mesh | 0.128 m | 0.037 m | 0 | 1,136 / 1,877 | 0 |
+| heightfield | 0.152 m | 0.039 m | 2 | 1,150 / 1,957 | 0 |
+
+The bound first written (no part centre more than 5 cm under its flat-ground rest height at any read) failed on the
+mesh (dumbbells 10 to 19 cm in while the upper layers landed). The same pour sank the same on a flat mesh and on a
+fixed box (0.20 m at the 60th step, recovering over seconds), and so did 300 plain spheres and boxes on a box (0.22 m,
+then 2 cm at 6 s): the pile is pressed in by the layers landing on it and climbs out at the solver's stabilisation
+rate. It is not compound or mesh behaviour, so the test was restated before re-measuring: the mesh and heightfield
+pours at most 3 cm deeper than the box's while landing (the triangles cut the smooth hills the depth is measured from
+by up to about 2 cm), at most 5 cm in at the end. `geometryTruncated` reports `STAGED_SLOTS` on all three grounds, the
+box's included: a chair on its side can have more than 4 touching part pairs with another chair (slice 2's limit
+of `GEOMETRY_SLOTS` a body pair).
+
+**Particles** (384 particles of 4.5 cm and 0.05 kg poured onto an L of 20 kg lying on a box, 2 s, against a box of
+the same mass over the L's footprint, poured the same way):
+
+| target | deepest particle | target moved |
+|---|---|---|
+| dynamic box | 0.052 m | 7.0 mm |
+| dynamic L | 0.052 m | 7.0 mm |
+| fixed box, speculative particles (2 cm) | 0.0125 m | 0 |
+| fixed L, speculative particles (2 cm) | 0.0125 m | 0 |
+
+A first bound (1 cm) failed on the dynamic L and the dynamic box alike: particles 1/400 of the body's mass, pressed
+by the layers above, sink some centimetres into any body. The fixed L first let particles 5.4 cm in against the fixed
+box's 1.25 cm: speculative particle contacts (Params.up.w) were detected against a fixed box but not against a fixed
+compound's parts. `compoundContacts` now grows a dynamic particle's sphere by Params.up.w against a fixed compound,
+moves its points back onto the particle and flags the manifold speculative, as the mesh path does; the fixed L then
+matches the fixed box. The test's bound: at most 1 cm deeper and 1 cm further moved than the box.
+
 ## 2026-12-04 — Boxes and hulls on smooth terrain: a vertex fallback and identity keys (STE-3343)
 
 What was run: the scale case's lost hull alone (seed 37, body 3973), a sweep of 2,304 irregular hulls and octahedra

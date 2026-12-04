@@ -34,10 +34,10 @@ import { GEOMETRY_KIND, MESH_FLAG_DOUBLE_SIDED } from './geometry-buffer.ts';
 import { CAPSULE_PARALLEL } from '../ref/capsule.ts';
 import { C_GEOMETRY_PAIRS, C_STAGED, contactBasis, floorContactPenalty, OVERFLOW_GEOMETRY, PRELUDE_3D, SHAPE_CAPSULE, SHAPE_GEOMETRY, SHAPE_PARTICLE } from './layout.ts';
 import { CLOSEST_SEGMENT_PARAMS_WGSL } from './wgsl-capsule.ts';
-import { GEOMETRY_OBB_WGSL, makePolyBranchWGSL, makePolyTriangleWGSL } from './wgsl-geometry-poly.ts';
+import { GEOMETRY_OBB_WGSL, makePolyBranchWGSL, makePolyTriangleWGSL, polyContactsText } from './wgsl-geometry-poly.ts';
 import { makeMeshWalkWGSL } from './wgsl-mesh.ts';
-import { COMPOUND_BRANCH, makeCompoundWGSL, STAGED_COMPOUND } from './wgsl-compound.ts';
-import { COMPOUND_CHILD_MASK } from './compound-keys.ts';
+import { COMPOUND_BRANCH, makeCompoundWGSL, STAGED_COMPOUND, STAGED_COMPOUND_A, STAGED_COMPOUND_MESH } from './wgsl-compound.ts';
+import { COMPOUND_CHILD_MASK, COMPOUND_MESH_CHILD_MASK, COMPOUND_MESH_FOLDED_BIT } from './compound-keys.ts';
 
 /** Vec4s a staged manifold takes: two of header, two per point. */
 export const STAGED_POINTS = 8;
@@ -115,6 +115,129 @@ export const GEOMETRY_SECOND_END = 8;
 export const GEOMETRY_FACE_TIE = 1e-3;
 /** Two contact points of one triangle or one manifold closer than this (m) are one point. */
 export const GEOMETRY_SAME_POINT = 1e-3;
+
+/**
+ * capsuleContacts (a capsule body against a mesh or heightfield), or with `child` (STE-3343 WC-10) childCapsuleContacts:
+ * the same for a compound's capsule child C (a Piece, ./wgsl-compound.ts) of body o. Without `child` the text is WC-5's
+ * (and WC-8's), byte for byte.
+ */
+export const capsuleContactsText = (heightfields: boolean, child: boolean): string => /* wgsl */ `${child ? `/** Capsule child C of compound o against mesh body m (WC-10): as capsuleContacts, staged as the child's (compound-keys.ts compoundMeshKey), at most COMPOUND_MESH_SLOTS a body pair (*made). */
+fn childCapsuleContacts(pr: vec2u, m: u32, o: u32, C: Piece, made: ptr<function, u32>) {` : `/** A capsule's geometry pair (body o against mesh body m): the walk, capsuleTriangle per candidate, slots, staging. */
+fn capsuleContacts(pr: vec2u, m: u32, o: u32) {`}
+  let h = u32(SHAPE_GEOMETRY - bodies[m].angVel.w + 0.5);
+  let h1 = geometry[h + 1u];
+  if (geometry[h].x != MESH_KIND${heightfields ? ' && geometry[h].x != HEIGHTFIELD_KIND' : ''}) { return; }
+  let r = ${child ? 'C.b.h.x' : 'bodies[o].size.x * 0.5'};
+  let halfLength = max(${child ? 'C.b.h.y' : 'bodies[o].size.y * 0.5'} - r, 0.0);
+  let qm = bodies[m].rot;
+  let cm = bodies[m].pos.xyz;
+  let u = qrotate(qconj(qm), qrotate(${child ? 'C.q' : 'bodies[o].rot'}, vec3f(0.0, 1.0, 0.0)));
+  let p0 = qrotate(qconj(qm), ${child ? 'C.b.c' : 'bodies[o].pos.xyz'} - cm) - u * halfLength;
+  let d = u * (2.0 * halfLength);
+  let thickness = min(r, GEOMETRY_THICKNESS);
+  let meshDouble = (h1.w & MESH_FLAG_DOUBLE_SIDED) != 0u;
+
+  // Per slot: the normal of its deepest point and that depth; its points nearest each end (lo, hi)
+  var sn: array<vec3f, ${GEOMETRY_SLOTS}>;
+  var sd: array<f32, ${GEOMETRY_SLOTS}>;
+  var lq: array<vec3f, ${GEOMETRY_SLOTS}>;
+  var lw: array<vec3f, ${GEOMETRY_SLOTS}>;
+  var lt: array<f32, ${GEOMETRY_SLOTS}>;
+  var lk: array<u32, ${GEOMETRY_SLOTS}>;
+  var hq: array<vec3f, ${GEOMETRY_SLOTS}>;
+  var hw: array<vec3f, ${GEOMETRY_SLOTS}>;
+  var ht: array<f32, ${GEOMETRY_SLOTS}>;
+  var hk: array<u32, ${GEOMETRY_SLOTS}>;
+  var slots = 0u;
+  var report = 0u;
+  var tested = 0u;
+  // The capsule's own box (as WC-6's shapes): candidates of the walk's axis-aligned box that miss it are neither
+  // tested nor counted toward GEOMETRY_TRIANGLE_CAP
+  let toCapsule = qconj(qmul(qconj(qm), ${child ? 'C.q' : 'bodies[o].rot'}));
+  let pc = p0 + d * 0.5;
+  let he = obbPad(vec3f(r, halfLength + r, r));
+  var walk = meshBoxWalk(h, min(p0, p0 + d) - vec3f(r), max(p0, p0 + d) + vec3f(r));
+  loop {
+    let t = meshNextInBox(&walk);
+    if (t == MESH_DONE) { break; }
+    let tv = meshTriangle(&walk, t);
+    let ta = meshVertex(&walk, tv.x);
+    let tb = meshVertex(&walk, tv.y);
+    let tc = meshVertex(&walk, tv.z);
+    if (!obbTouches(qrotate(toCapsule, ta - pc), qrotate(toCapsule, tb - pc), qrotate(toCapsule, tc - pc), he)) { continue; }
+    if (tested >= GEOMETRY_TRIANGLE_CAP) {
+      report |= STAGED_TRIANGLE_CAP;
+      break;
+    }
+    tested += 1u;
+    let hit = capsuleTriangle(p0, d, r, thickness, ta, tb, tc, tv.w, meshDouble);
+    if (hit.count == 0u) { continue; }
+    // The slot of the nearest normal; a new one past the merge angle while there is room
+    var best = 0u;
+    var bestDot = -2.0;
+    for (var i = 0u; i < slots; i++) {
+      let dn = dot(sn[i], hit.n);
+      if (dn > bestDot) { bestDot = dn; best = i; }
+    }
+    var fresh = false;
+    if (slots == 0u || (bestDot < GEOMETRY_MERGE_COS && slots < GEOMETRY_SLOTS)) {
+      best = slots;
+      slots += 1u;
+      fresh = true;
+      sd[best] = -3.0e38;
+    } else if (bestDot < GEOMETRY_MERGE_COS) {
+      report |= STAGED_SLOTS;
+    }
+    for (var i = 0u; i < hit.count; i++) {
+      let key = (t << GEOMETRY_KEY_SHIFT) | hit.feature[i] | SDF_ROLLING_BIT;
+      let depth = r - dot(hit.q[i] - hit.w[i], hit.n);
+      // The deepest point's normal speaks for the slot (ties: the first)
+      if (depth > sd[best]) { sd[best] = depth; sn[best] = hit.n; }
+      let ti = hit.t[i];
+      if (fresh || ti < lt[best] || (ti == lt[best] && key < lk[best])) { lq[best] = hit.q[i]; lw[best] = hit.w[i]; lt[best] = ti; lk[best] = key; }
+      if (fresh || ti > ht[best] || (ti == ht[best] && key < hk[best])) { hq[best] = hit.q[i]; hw[best] = hit.w[i]; ht[best] = ti; hk[best] = key; }
+      fresh = false;
+    }
+  }
+  if (walk.flags != 0u) { report |= STAGED_WALK; }
+  if (report != 0u) { atomicOr(&counters[C_STAGED], report); }
+  if (slots == 0u) { return; }
+
+  let capacity = arrayLength(&staging) / STAGED_VEC4S;
+  let a = max(pr.x, pr.y);
+  let b = min(pr.x, pr.y);
+  let capsuleIsA = o == a;
+  let friction = ${child ? 'sqrt(C.friction * bodies[m].pos.w)' : 'sqrt(bodies[a].pos.w * bodies[b].pos.w)'};
+  for (var i = 0u; i < slots; i++) {${child ? `
+    if (*made >= COMPOUND_MESH_SLOTS) {
+      atomicOr(&counters[C_STAGED], STAGED_SLOTS);
+      return;
+    }
+    *made += 1u;` : ''}
+    let s = atomicAdd(&counters[C_STAGED], 1u) & STAGED_MASK;
+    if (s >= capacity) {
+      atomicOr(&counters[C_OVERFLOW], OVERFLOW_GEOMETRY);
+      return;
+    }
+    let count = select(1u, 2u, length(hq[i] - lq[i]) > GEOMETRY_SAME_POINT);
+    let nl = sn[i];
+    let n = qrotate(qm, nl);
+    let at = s * STAGED_VEC4S;
+    staging[at] = vec4u(a, b, count, ${child ? 'STAGED_COMPOUND | STAGED_COMPOUND_MESH | select(0u, STAGED_COMPOUND_A, capsuleIsA)' : '0u'});
+    staging[at + 1u] = bitcast<vec4u>(vec4f(select(-n, n, capsuleIsA), friction));
+    for (var j = 0u; j < count; j++) {
+      let q = select(lq[i], hq[i], j == 1u);
+      let w = select(lw[i], hw[i], j == 1u);
+      // The two points differ along the slot's normal only: the capsule's surface, and the triangle's side
+      let onCapsule = cm + qrotate(qm, q - nl * r);
+      let onMesh = cm + qrotate(qm, q - nl * dot(q - w, nl));
+      let key = ${child ? 'compoundMeshKey(select(lk[i], hk[i], j == 1u), C.child)' : 'select(lk[i], hk[i], j == 1u)'};
+      staging[at + 2u + 2u * j] = vec4u(bitcast<vec3u>(select(onMesh, onCapsule, capsuleIsA)), key);
+      staging[at + 3u + 2u * j] = vec4u(bitcast<vec3u>(select(onCapsule, onMesh, capsuleIsA)), 0u);
+    }
+  }
+}
+`;
 
 /**
  * Capsules against triangles (STE-3343 WC-5, WORLD_COLLIDERS_DESIGN §1.3-§1.5), in the geometry module of a solver
@@ -279,117 +402,7 @@ fn capsuleTriangle(p0: vec3f, d: vec3f, r: f32, thickness: f32, a: vec3f, b: vec
   return out;
 }
 
-/** A capsule's geometry pair (body o against mesh body m): the walk, capsuleTriangle per candidate, slots, staging. */
-fn capsuleContacts(pr: vec2u, m: u32, o: u32) {
-  let h = u32(SHAPE_GEOMETRY - bodies[m].angVel.w + 0.5);
-  let h1 = geometry[h + 1u];
-  if (geometry[h].x != MESH_KIND${heightfields ? ' && geometry[h].x != HEIGHTFIELD_KIND' : ''}) { return; }
-  let r = bodies[o].size.x * 0.5;
-  let halfLength = max(bodies[o].size.y * 0.5 - r, 0.0);
-  let qm = bodies[m].rot;
-  let cm = bodies[m].pos.xyz;
-  let u = qrotate(qconj(qm), qrotate(bodies[o].rot, vec3f(0.0, 1.0, 0.0)));
-  let p0 = qrotate(qconj(qm), bodies[o].pos.xyz - cm) - u * halfLength;
-  let d = u * (2.0 * halfLength);
-  let thickness = min(r, GEOMETRY_THICKNESS);
-  let meshDouble = (h1.w & MESH_FLAG_DOUBLE_SIDED) != 0u;
-
-  // Per slot: the normal of its deepest point and that depth; its points nearest each end (lo, hi)
-  var sn: array<vec3f, ${GEOMETRY_SLOTS}>;
-  var sd: array<f32, ${GEOMETRY_SLOTS}>;
-  var lq: array<vec3f, ${GEOMETRY_SLOTS}>;
-  var lw: array<vec3f, ${GEOMETRY_SLOTS}>;
-  var lt: array<f32, ${GEOMETRY_SLOTS}>;
-  var lk: array<u32, ${GEOMETRY_SLOTS}>;
-  var hq: array<vec3f, ${GEOMETRY_SLOTS}>;
-  var hw: array<vec3f, ${GEOMETRY_SLOTS}>;
-  var ht: array<f32, ${GEOMETRY_SLOTS}>;
-  var hk: array<u32, ${GEOMETRY_SLOTS}>;
-  var slots = 0u;
-  var report = 0u;
-  var tested = 0u;
-  // The capsule's own box (as WC-6's shapes): candidates of the walk's axis-aligned box that miss it are neither
-  // tested nor counted toward GEOMETRY_TRIANGLE_CAP
-  let toCapsule = qconj(qmul(qconj(qm), bodies[o].rot));
-  let pc = p0 + d * 0.5;
-  let he = obbPad(vec3f(r, halfLength + r, r));
-  var walk = meshBoxWalk(h, min(p0, p0 + d) - vec3f(r), max(p0, p0 + d) + vec3f(r));
-  loop {
-    let t = meshNextInBox(&walk);
-    if (t == MESH_DONE) { break; }
-    let tv = meshTriangle(&walk, t);
-    let ta = meshVertex(&walk, tv.x);
-    let tb = meshVertex(&walk, tv.y);
-    let tc = meshVertex(&walk, tv.z);
-    if (!obbTouches(qrotate(toCapsule, ta - pc), qrotate(toCapsule, tb - pc), qrotate(toCapsule, tc - pc), he)) { continue; }
-    if (tested >= GEOMETRY_TRIANGLE_CAP) {
-      report |= STAGED_TRIANGLE_CAP;
-      break;
-    }
-    tested += 1u;
-    let hit = capsuleTriangle(p0, d, r, thickness, ta, tb, tc, tv.w, meshDouble);
-    if (hit.count == 0u) { continue; }
-    // The slot of the nearest normal; a new one past the merge angle while there is room
-    var best = 0u;
-    var bestDot = -2.0;
-    for (var i = 0u; i < slots; i++) {
-      let dn = dot(sn[i], hit.n);
-      if (dn > bestDot) { bestDot = dn; best = i; }
-    }
-    var fresh = false;
-    if (slots == 0u || (bestDot < GEOMETRY_MERGE_COS && slots < GEOMETRY_SLOTS)) {
-      best = slots;
-      slots += 1u;
-      fresh = true;
-      sd[best] = -3.0e38;
-    } else if (bestDot < GEOMETRY_MERGE_COS) {
-      report |= STAGED_SLOTS;
-    }
-    for (var i = 0u; i < hit.count; i++) {
-      let key = (t << GEOMETRY_KEY_SHIFT) | hit.feature[i] | SDF_ROLLING_BIT;
-      let depth = r - dot(hit.q[i] - hit.w[i], hit.n);
-      // The deepest point's normal speaks for the slot (ties: the first)
-      if (depth > sd[best]) { sd[best] = depth; sn[best] = hit.n; }
-      let ti = hit.t[i];
-      if (fresh || ti < lt[best] || (ti == lt[best] && key < lk[best])) { lq[best] = hit.q[i]; lw[best] = hit.w[i]; lt[best] = ti; lk[best] = key; }
-      if (fresh || ti > ht[best] || (ti == ht[best] && key < hk[best])) { hq[best] = hit.q[i]; hw[best] = hit.w[i]; ht[best] = ti; hk[best] = key; }
-      fresh = false;
-    }
-  }
-  if (walk.flags != 0u) { report |= STAGED_WALK; }
-  if (report != 0u) { atomicOr(&counters[C_STAGED], report); }
-  if (slots == 0u) { return; }
-
-  let capacity = arrayLength(&staging) / STAGED_VEC4S;
-  let a = max(pr.x, pr.y);
-  let b = min(pr.x, pr.y);
-  let capsuleIsA = o == a;
-  let friction = sqrt(bodies[a].pos.w * bodies[b].pos.w);
-  for (var i = 0u; i < slots; i++) {
-    let s = atomicAdd(&counters[C_STAGED], 1u) & STAGED_MASK;
-    if (s >= capacity) {
-      atomicOr(&counters[C_OVERFLOW], OVERFLOW_GEOMETRY);
-      return;
-    }
-    let count = select(1u, 2u, length(hq[i] - lq[i]) > GEOMETRY_SAME_POINT);
-    let nl = sn[i];
-    let n = qrotate(qm, nl);
-    let at = s * STAGED_VEC4S;
-    staging[at] = vec4u(a, b, count, 0u);
-    staging[at + 1u] = bitcast<vec4u>(vec4f(select(-n, n, capsuleIsA), friction));
-    for (var j = 0u; j < count; j++) {
-      let q = select(lq[i], hq[i], j == 1u);
-      let w = select(lw[i], hw[i], j == 1u);
-      // The two points differ along the slot's normal only: the capsule's surface, and the triangle's side
-      let onCapsule = cm + qrotate(qm, q - nl * r);
-      let onMesh = cm + qrotate(qm, q - nl * dot(q - w, nl));
-      let key = select(lk[i], hk[i], j == 1u);
-      staging[at + 2u + 2u * j] = vec4u(bitcast<vec3u>(select(onMesh, onCapsule, capsuleIsA)), key);
-      staging[at + 3u + 2u * j] = vec4u(bitcast<vec3u>(select(onCapsule, onMesh, capsuleIsA)), 0u);
-    }
-  }
-}
-
+${capsuleContactsText(heightfields, false)}
 `;
 
 const CAPSULE_BRANCH = `  // Capsules (WC-5): their own walk, triangle test and slots
@@ -409,8 +422,14 @@ const CAPSULE_BRANCH = `  // Capsules (WC-5): their own walk, triangle test and 
  * collide with meshes too (WC-6, ./wgsl-geometry-poly.ts), and with `heightfields` with heightfield records as
  * well (WC-8); without, the text is as without them. With `compounds` (a solver that has had a compound, STE-3343
  * WC-10), pairs with a compound go to compoundContacts (./wgsl-compound.ts) first; without, the text is as without it.
+ * With `compoundMeshes` too (a solver that has had a compound and a mesh or heightfield, WC-10 slice 3), a compound's
+ * children collide with meshes and heightfields (the capsule and box triangle code is then compiled whatever bodies
+ * the solver has).
  */
-export const makeGeometryContactsWGSL = (capsules = false, heightfields = false, boxes = false, hulls = false, compounds = false): string => /* wgsl */ `
+export const makeGeometryContactsWGSL = (capsules = false, heightfields = false, boxes = false, hulls = false, compounds = false, compoundMeshes = false): string => {
+  // A compound's children against meshes and heightfields need the capsule and box triangle code whatever bodies the solver has
+  const mesh = compounds && compoundMeshes;
+  return /* wgsl */ `
 ${PRELUDE_3D}${CONSTANTS}
 const MESH_KIND = ${GEOMETRY_KIND.MESH}u;
 const MESH_FLAG_DOUBLE_SIDED = ${MESH_FLAG_DOUBLE_SIDED}u;
@@ -518,7 +537,7 @@ fn sphereTriangle(p: vec3f, R: f32, thickness: f32, a: vec3f, b: vec3f, c: vec3f
   return out;
 }
 
-${capsules || boxes || hulls ? GEOMETRY_OBB_WGSL : ''}${capsules ? CAPSULE_TRIANGLE_WGSL(heightfields) : ''}${boxes || hulls ? makePolyTriangleWGSL(hulls, GEOMETRY_SLOTS, heightfields) : ''}${compounds ? makeCompoundWGSL(capsules) : ''}@compute @workgroup_size(64)
+${capsules || boxes || hulls || mesh ? GEOMETRY_OBB_WGSL : ''}${capsules || mesh ? CAPSULE_TRIANGLE_WGSL(heightfields) : ''}${boxes || hulls || mesh ? makePolyTriangleWGSL(hulls, GEOMETRY_SLOTS, heightfields) : ''}${compounds ? makeCompoundWGSL(capsules || mesh, mesh ? capsuleContactsText(heightfields, true) + polyContactsText(heightfields, true) : null, heightfields) : ''}@compute @workgroup_size(64)
 fn geometryContacts(@builtin(global_invocation_id) gid: vec3u) {
   let cap = params.pairCapacity;
   let k = gid.x;
@@ -611,6 +630,7 @@ ${capsules ? CAPSULE_BRANCH : ''}${boxes || hulls ? makePolyBranchWGSL(boxes, hu
   }
 }
 `;
+};
 
 export const geometryContactsWGSL = makeGeometryContactsWGSL(false);
 
@@ -671,19 +691,32 @@ fn previousManifold(a: u32, b: u32, n: vec3f) -> i32 {
 }
 ${compounds ? /* wgsl */ `
 const STAGED_COMPOUND = ${STAGED_COMPOUND}u;
+const STAGED_COMPOUND_MESH = ${STAGED_COMPOUND_MESH}u;
+const STAGED_COMPOUND_A = ${STAGED_COMPOUND_A}u;
 const COMPOUND_CHILD_MASK = ${COMPOUND_CHILD_MASK >>> 0}u;
+const COMPOUND_MESH_CHILD_MASK = ${COMPOUND_MESH_CHILD_MASK >>> 0}u;
+const COMPOUND_MESH_FOLDED_BIT = ${COMPOUND_MESH_FOLDED_BIT >>> 0}u;
 
-/** Last step's manifold of (a, b) whose first contact has these children (a compound child pair's), or -1. */
-fn previousChildManifold(a: u32, b: u32, children: u32) -> i32 {
+/**
+ * Last step's manifold of (a, b) whose first contact has these children (key & mask), the one whose normal is nearest
+ * n, or -1. A compound child pair has one manifold, whatever its normal; a child against a mesh (STAGED_COMPOUND_MESH)
+ * has one a normal, matched within the merge angle as previousManifold matches.
+ */
+fn previousChildManifold(a: u32, b: u32, mask: u32, children: u32, n: vec3f, mesh: bool) -> i32 {
+  var found = -1;
+  var best = select(-2.0, GEOMETRY_MERGE_COS, mesh);
   var h = pairHash(a, b) & params.hashMask;
   for (var probe = 0u; probe <= params.hashMask; probe++) {
     let v = atomicLoad(&table[h]);
     if (v == 0u) { break; }
     let prev = prevManifolds[v - 1u];
-    if (prev.ids.x == a && prev.ids.y == b && pairCount(prev) > 0u && (prevContacts[prev.ids.z].key & COMPOUND_CHILD_MASK) == children) { return i32(v - 1u); }
+    if (prev.ids.x == a && prev.ids.y == b && pairCount(prev) > 0u && (prevContacts[prev.ids.z].key & mask) == children) {
+      let d = dot(prev.geo.xyz, n);
+      if (d >= best) { best = d; found = i32(v - 1u); }
+    }
     h = (h + 1u) & params.hashMask;
   }
-  return -1;
+  return found;
 }
 ` : ''}
 @compute @workgroup_size(64)
@@ -719,15 +752,19 @@ fn emitStaged(@builtin(global_invocation_id) gid: vec3u) {
   var prevFirst = 0u;
   var prevCount = 0u;
   ${compounds ? /* wgsl */ `var pm = -1;
-  if ((head.w & STAGED_COMPOUND) != 0u) { pm = previousChildManifold(a, b, staging[at + 2u].w & COMPOUND_CHILD_MASK); }
+  if ((head.w & STAGED_COMPOUND) != 0u) {
+    let mesh = (head.w & STAGED_COMPOUND_MESH) != 0u;
+    let mask = select(COMPOUND_CHILD_MASK, COMPOUND_MESH_CHILD_MASK, mesh);
+    pm = previousChildManifold(a, b, mask, staging[at + 2u].w & mask, n, mesh);
+  }
   else { pm = previousManifold(a, b, n); }` : 'let pm = previousManifold(a, b, n);'}
   if (pm >= 0) {
     prevFirst = prevManifolds[pm].ids.z;
     prevCount = pairCount(prevManifolds[pm]);
   }
   let matchNearest = (params.flags & FLAG_MATCH_NEAREST) != 0u;
-  // The non-geometry body's smallest side (a mesh's box can be flat)
-  let other = select(a, b, isGeometry(a));
+  // The non-geometry body's smallest side (a mesh's box can be flat)${compounds ? ' (a compound against a mesh: the compound\'s)' : ''}
+  let other = ${compounds ? 'select(select(a, b, isGeometry(a)), a, (head.w & STAGED_COMPOUND_A) != 0u)' : 'select(a, b, isGeometry(a))'};
   let minSide = min(min(bodies[other].size.x, bodies[other].size.y), bodies[other].size.z);
   let penaltyMin = contactPenaltyMin(a, b);
   let speculative = (head.w & 1u) != 0u;
@@ -745,7 +782,13 @@ fn emitStaged(@builtin(global_invocation_id) gid: vec3u) {
     // rolling onto the next triangle); with matchNearest, the nearest A-local anchor
     var j = -1;
     for (var c = prevFirst; c < prevFirst + prevCount; c++) {
-      if ((prevContacts[c].key & ~STICK_BIT) == key) { j = i32(c); break; }
+      ${compounds ? `if ((prevContacts[c].key & ~STICK_BIT) == key) {
+        if ((key & COMPOUND_MESH_FOLDED_BIT) == 0u) { j = i32(c); break; }
+        // A folded compound-mesh key may be another triangle's (compound-keys.ts): matched as nearest matching
+        // matches, within NEAREST_FRACTION of the smallest side, the nearest
+        let dist = length(prevContacts[c].rA - rA);
+        if (dist <= NEAREST_FRACTION * minSide && (j < 0 || dist < length(prevContacts[j].rA - rA))) { j = i32(c); }
+      }` : `if ((prevContacts[c].key & ~STICK_BIT) == key) { j = i32(c); break; }`}
     }
     if (j < 0 && prevCount == 1u && kept == 1u) { j = i32(prevFirst); }
     if (j < 0 && matchNearest) {

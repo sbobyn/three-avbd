@@ -1557,21 +1557,39 @@ exactly what it did (fake-device logs in `tests/world-particles.test.ts`). Resul
   solver with both `directPrimal` and `sleep` also encodes directly, once a readback has sized them:
   - the dual (`dualDirect`, workgroups from the last readback's joints and manifolds);
   - the sleep stage's `sleepEdges` (the dual's count) and its gated park and unpark passes (a fixed
-    count, at most 64 workgroups; each reads its own woke or fell gate, as `wakeArgs` and `parkArgs` do);
-  - the rigid primal's colours above those the last readback saw used, as one single-workgroup
-    `primalTail` dispatch (rigid-only solvers, not with the sparse tail).
+    count, at most 64 workgroups; each reads its own woke or fell gate, as `wakeArgs` and `parkArgs` do).
+
+  With sleep, every direct primal colour and the direct dual launch at least 64 workgroups
+  (`DIRECT_FLOOR`, 2026-12-04, branch `ste-3332-wake-direct`): their counts come from the last
+  readback, and an island waking between readbacks would otherwise run on the few workgroups a
+  mostly-asleep step needed. The single-workgroup `primalTail` (#206: the rigid primal's colours above
+  those the last readback saw used) is removed on that branch for the same reason: a wake filled its
+  one workgroup (at 100,000 with 50,000 woken by the host, the worst step was 243 ms against 35 ms indirect; now 37.5;
+  docs/FINDINGS.md 2026-12-04 "A wake between readbacks").
 
   Each direct kernel loops over its items by the number of threads launched, so a stale count
   costs time, never an item; results stay bit-identical to the indirect encoding
   (`tests-gpu/direct-primal.gpu.test.ts`, `tests-gpu/sleeping.gpu.test.ts`, and the World's wake
   between readbacks in `tests-gpu/world-sleeping.gpu.test.ts`). Their WGSL is appended in modules of
-  their own (`DIRECT_DUAL_WGSL` + `DIRECT_TAIL_WGSL` on the solve module, `makeSleepDirectWGSL` on
+  their own (`DIRECT_DUAL_WGSL` on the solve module, `makeSleepDirectWGSL` on
   the sleep start and end modules), on the same layouts: no module, binding or layout of a solver
   without sleep changes, and the sleep modules' own text is unchanged. Collision and adjacency
   dispatches (`narrowphase`, `hashInsert`, `degreeContacts`, `fillContacts`) stay indirect.
   Measured (M4 Max only): 1 awake of 10,000 goes from 0.623 to 0.354 ms a step (0.43× of the fully
   awake step), 103 dispatches (59 indirect) to 83 (4); nothing asleep is 18% faster at 10,000 and
-  level at 100,000. docs/FINDINGS.md 2026-12-04 "Sleep Worlds encode directly".
+  level at 100,000. docs/FINDINGS.md 2026-12-04 "Sleep Worlds encode directly". (Those are #206's numbers,
+  with the primal tail; with the floors and no tail, 1 awake of 10,000 is 0.389 ms and 103 dispatches, 4 of them
+  indirect.)
+
+- **`directDual`** (2026-12-04, STE-3690, branch `ste-3332-wake-direct`; opt-in without sleep): with
+  `directPrimal`, the dual is a direct dispatch too (`dualDirect`, DIRECT_DUAL_WGSL in a module of its own,
+  workgroups from the last readback's joints and manifolds; its loop covers every constraint whatever it
+  launches, so it is bit-identical). Default: on with `sleep`, as before; `dispatch: { directPrimal: true,
+  directDual: true }` turns it on in a World without sleep, `directDual: false` turns it off in one with sleep
+  (and with it the sleep stage's direct passes). Without directPrimal it is ignored. Without sleep there is no
+  floor: a direct pass launches what the last readback sized. Measured through the World on the example scenes
+  (3 runs; docs/FINDINGS.md 2026-12-04 "Direct dispatch for Worlds without sleep"): 0.90-0.95× of the indirect
+  step up to 34,000 bodies, 1.007× for the 100,000-body showcase pile. Not the default: the lead decides the flip.
 
 Measured only on the M4 Max (Dawn, Node):
 [`measurements/direct-primal-2026-12-03.md`](measurements/direct-primal-2026-12-03.md). **Not
@@ -3290,12 +3308,67 @@ world.capabilities.compounds; // true: standard backend, built-in shaders, adapt
   reserved (either order; box-fallback hulls collide as boxes); compounds with static meshes or heightfields (either
   order; slice 3); compounds in a World made with `maxParticles`. As meshes are: SDF collisions, a collision backend,
   custom shaders, fixed storage and sensors (a compound is never a sensor). `querySnapshot` throws for a World with a
-  live compound ("no query kernel for the 'compound' shape"); `BodyMesh` does not draw compounds yet.
+  live compound ("no query kernel for the 'compound' shape"); `BodyMesh` does not draw compounds yet. (As of slice 2.
+  Since slice 3, 2026-12-04, meshes, heightfields and particles are collided with compounds: see
+  [Compounds on meshes, heightfields and particles](#compounds-on-meshes-heightfields-and-particles-wc-10-slice-3-2026-12-04-ste-3343).)
 - **`seedFrom`** translates a reference compound manifold's keys with `compoundKey`, so single-step diffs can seed
   compound contacts.
 - **Checked:** `tests/compound-variant.test.ts` (fake device: modules, layouts, placement, records, refusals),
   `tests-gpu/compounds.gpu.test.ts` (seeded single steps against the reference compound, every variant compiling,
   rays, a pile of 1,000).
+
+### Compounds on meshes, heightfields and particles (WC-10 slice 3, 2026-12-04, STE-3343)
+
+Source: `main` at `e173375` plus the `ste-wc10-compound-geometry` branch (`main` at `66b31bb` merged in):
+[`wgsl-compound.ts`](../src/avbd3d/gpu/wgsl-compound.ts) (`compoundGeometryContacts`, `childSphereContacts`, the
+particle pad in `compoundContacts`), [`wgsl-geometry.ts`](../src/avbd3d/gpu/wgsl-geometry.ts) (`capsuleContactsText`,
+`makeGeometryContactsWGSL`'s sixth argument `compoundMeshes`, emitStaged's `previousChildManifold`),
+[`wgsl-geometry-poly.ts`](../src/avbd3d/gpu/wgsl-geometry-poly.ts) (`polyContactsText`),
+[`compound-keys.ts`](../src/avbd3d/gpu/compound-keys.ts) (`compoundMeshKey`, `foldTriangle`),
+[`collision-stage.ts`](../src/avbd3d/gpu/collision-stage.ts), [`world.ts`](../src/lib/world.ts),
+[`capabilities.ts`](../src/lib/capabilities.ts). Measured on the M4 Max only ([FINDINGS](FINDINGS.md) 2026-12-04
+"Compounds on meshes and heightfields").
+
+```ts
+const ground = world.addHeightfield({ heights, rows, columns, size: [40, 40] });
+const chair = world.addCompound({ parts: chairParts, position: [0, 3, 0] }); // either order
+world.capabilities.compounds; // true: standard backend, built-in shaders, adaptive storage (particles or not)
+```
+
+- **What collides.** A compound's box, sphere and capsule parts against static meshes and heightfields, each part as
+  the body of its shape collides with them (a box part as a box: the poly–triangle code; a capsule part as a capsule;
+  a sphere part as a sphere), with its own friction. Particles collide with compound parts as spheres (slice 2's
+  `compoundContacts`); a dynamic particle against a *fixed* compound gets speculative contacts within
+  `particleContactDistance`, as against a fixed body or a mesh.
+- **Data flow.** A compound–mesh pair reaches `compoundContacts`, which hands it to `compoundGeometryContacts`: each
+  part whose bounding sphere reaches the mesh's runs that shape's mesh routine (`childPolyContacts`,
+  `childCapsuleContacts`: the body routines' own text, instantiated a second time from the same templates with the
+  part's pose, half extents and friction in place of the body's; `childSphereContacts`). Each stages one manifold a
+  normal as the body does (at most `GEOMETRY_SLOTS` a part, `COMPOUND_MESH_SLOTS` = 16 a body pair; more is
+  `STAGED_SLOTS`), flagged `STAGED_COMPOUND | STAGED_COMPOUND_MESH`, and `STAGED_COMPOUND_A` when the compound is the
+  pair's `a` (emitStaged then takes the nearest-anchor distance from the compound, not the mesh). emitStaged's
+  `previousChildManifold` finds a predecessor among the same part's manifolds by nearest normal within the merge angle
+  (mesh pairs) or by part pair alone (compound pairs). Main's collider fixes apply to parts through the same templates
+  (merged at `66b31bb`, 2026-12-04): a capsule part's walk is filtered by the part's own turned box (#201), and a box
+  part gets the triangle-face vertex fallback and identity keys (#216).
+- **Keys.** `compoundMeshKey(raw, part)`: the part in bits 22-25, the triangle id folded from 21 to 17 bits
+  (`(t & 0x1ffff) ^ (t >> 17)`, the identity below 131,072 triangles) in bits 5-21, the body path's feature in bits
+  0-4, bit 28 (`COMPOUND_MESH_FOLDED_BIT`) when the id was folded, the rolling bit kept. Below 2^17 triangles a
+  part-0 key is the body's own key. Above, two triangles touching one part can share a key (in one step or one after
+  the other); emitStaged matches a folded key only as nearest matching would (within `NEAREST_FRACTION` of the
+  smallest side, the nearest), so a shared key costs at most that contact's warm start, never a wrong contact.
+- **Bindings and defaults.** No layout or binding is added (geometryContacts 6, emitStaged 8). The mesh code is
+  compiled only in a World holding both a compound and a mesh or heightfield (`makeGeometryContactsWGSL(…, true,
+  true)`; adding the second recompiles geometryContacts once). The templates' default instantiations are the text they
+  were: every geometryContacts, emitStaged and raycast module without compounds hashes as on `e173375` (the SHA-256
+  pins of `tests/mesh-variant.test.ts` and `tests/capsule-variant.test.ts`, unchanged, pass).
+- **No longer refused:** compounds with static meshes or heightfields (either order), and compounds in a World with
+  `maxParticles`. Still refused: hull parts, native hulls, fixed storage, sensors, SDF collisions, a collision backend
+  and custom shaders. `querySnapshot` and `BodyMesh` still do not handle compounds (slice 3b).
+- **Checked:** `tests-gpu/compound-mesh.gpu.test.ts` (a one-part compound against the body of its shape on a mesh and
+  a heightfield: same keys, points and path; a constructed folded key passing between two triangles; pours on a box, mesh and heightfield; particles on a dynamic and a fixed
+  L against a box; every compound-mesh variant compiling), `tests/compound-variant.test.ts` (fake device: the variant,
+  either order, no wider layout; refusals), `tests/compound-keys.test.ts` (mesh keys).
 
 ### Speculative particle contacts (D2-5, 2026-12-03, STE-3655)
 
@@ -3784,7 +3857,7 @@ native hull SAT is running. SDF fields replace collision geometry only; mass,
 inertia and meshes remain caller-owned. `boxes`/`spheres` report built-in support
 and are false (unverified) for custom backends. `capsules` (2026-12-03, STE-3340) is true for
 the standard backend with built-in shaders; `capsuleHullCollisions` is false (capsule–hull
-pairs are refused, see [Capsules](#capsules)); `compounds` remains false (`addCompound` validates but refuses until the compound narrowphase, WC-10: [Compounds](#compounds-cpu-side-wc-9-2026-12-03-ste-3341)). `particles` and `targets` (2026-12-03, D1-7) are true only for a World made with
+pairs are refused, see [Capsules](#capsules)); `compounds` (since WC-10, 2026-12-04; particles allowed since slice 3) is true on the standard backend with built-in shaders and adaptive storage ([Compounds on the GPU](#compounds-on-the-gpu-wc-10-slice-2-2026-12-04-ste-3343)). `particles` and `targets` (2026-12-03, D1-7) are true only for a World made with
 `maxParticles` / `maxTargets` on adaptive storage, built-in shaders and the standard backend.
 `staticMeshes` (2026-12-03, STE-3343) is true on the standard backend with built-in shaders and adaptive
 storage ([Static meshes](#static-meshes-wc-4-2026-12-03-ste-3343)); `heightfields` (2026-12-03, STE-3343

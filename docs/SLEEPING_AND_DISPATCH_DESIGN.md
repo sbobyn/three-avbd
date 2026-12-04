@@ -1048,6 +1048,14 @@ dispatches cost, not what its slots cost.
   before.
 - §4.9's compaction is deferred (lead decision): worth building at 100,000 bodies and more.
 
+**A wake between readbacks (2026-12-04, branch `ste-3332-wake-direct`; `FINDINGS.md` 2026-12-04 "A wake between
+readbacks"):** a large island that wakes between readbacks ran its colours on the few workgroups the last readback sized
+for a mostly-asleep World, and the `primalTail` above (S6, item 3) ran every colour above the last-seen count in one
+workgroup. At 100,000 bodies with 50,000 woken by the host, the worst step was 243 ms against 35 ms indirect. The
+gated cap was not the cause. With sleep, direct primal colours and the direct dual now launch at least 64 workgroups,
+and the primal tail is removed (this supersedes the spare-colours answer above). Wake steps are level with indirect;
+a mostly-asleep step costs about 0.035 ms more than with the tail.
+
 **`defaultSleep()` adopts spinners (2026-12-04, lead decision; branch `ste-3332-default-spinners`;
 `FINDINGS.md` 2026-12-04 "defaultSleep adopts spinners"):** `defaultSleep()`, and so `sleep: true`, is
 now the S2b rule with `spinners: 0.5`; `s2Sleep()` is unchanged, and Worlds and solvers without sleep

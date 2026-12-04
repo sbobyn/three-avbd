@@ -80,6 +80,112 @@ export const makePolyBranchWGSL = (boxes: boolean, hulls: boolean): string => {
 };
 
 /**
+ * polyContacts (a box or hull body against a mesh or heightfield), or with `child` (STE-3343 WC-10) childPolyContacts: the
+ * same for a compound's box child C (a Piece, ./wgsl-compound.ts) of body o, through geoBoxOf. Without `child` the text
+ * is WC-6's (and WC-8's), byte for byte.
+ */
+export const polyContactsText = (heightfields: boolean, child: boolean): string => /* wgsl */ `${child ? `/** Box child C of compound o against mesh body m (WC-10): as polyContacts, staged as the child's (compound-keys.ts compoundMeshKey), at most COMPOUND_MESH_SLOTS a body pair (*made). */
+fn childPolyContacts(pr: vec2u, m: u32, o: u32, C: Piece, made: ptr<function, u32>) {` : `/** A box's or hull's geometry pair (body o against mesh body m): the walk, polyTriangle per candidate, slots, staging. */
+fn polyContacts(pr: vec2u, m: u32, o: u32) {`}
+  let h = u32(SHAPE_GEOMETRY - bodies[m].angVel.w + 0.5);
+  let h1 = geometry[h + 1u];
+  if (geometry[h].x != MESH_KIND${heightfields ? ' && geometry[h].x != HEIGHTFIELD_KIND' : ''}) { return; }
+  let P = ${child ? 'geoBoxOf(C.b.h)' : 'geoPolyOf(o)'};
+  let qm = bodies[m].rot;
+  let cm = bodies[m].pos.xyz;
+  let qo = ${child ? 'C.q' : 'bodies[o].rot'};
+  let co = ${child ? 'C.b.c' : 'bodies[o].pos.xyz'};
+  // Mesh-local to the shape's frame: x = qrotate(qs, x_mesh) + ts
+  let qs = qmul(qconj(qo), qm);
+  let ts = qrotate(qconj(qo), cm - co);
+  // The walk's box: the shape's own box turned into the mesh's frame
+  let he = obbPad(P.h);
+  let toMesh = qconj(qs);
+  let ext = abs(qrotate(toMesh, vec3f(he.x, 0.0, 0.0))) + abs(qrotate(toMesh, vec3f(0.0, he.y, 0.0))) + abs(qrotate(toMesh, vec3f(0.0, 0.0, he.z)));
+  let centre = qrotate(qconj(qm), co - cm);
+  let thickness = min(min(min(P.h.x, P.h.y), P.h.z), GEOMETRY_THICKNESS);
+  let meshDouble = (h1.w & MESH_FLAG_DOUBLE_SIDED) != 0u;
+
+  var S: PolySlots;
+  var tested = 0u;
+  var walk = meshBoxWalk(h, centre - ext, centre + ext);
+  loop {
+    let t = meshNextInBox(&walk);
+    if (t == MESH_DONE) { break; }
+    let tv = meshTriangle(&walk, t);
+    let va = meshVertex(&walk, tv.x);
+    let vb = meshVertex(&walk, tv.y);
+    let vc = meshVertex(&walk, tv.z);
+    let a = qrotate(qs, va) + ts;
+    let b = qrotate(qs, vb) + ts;
+    let c = qrotate(qs, vc) + ts;
+    if (!obbTouches(a, b, c, he)) { continue; }
+    if (tested >= GEOMETRY_TRIANGLE_CAP) {
+      S.report |= STAGED_TRIANGLE_CAP;
+      break;
+    }
+    tested += 1u;
+    // The staged normal of a triangle's face: from its mesh-local corners, the same every step (the shape-frame
+    // one carries the shape's turn in f32, and emitStaged's tangent basis flips by the sign of that noise on an
+    // axis-aligned face, turning the warm-started friction by 90 degrees)
+    S.triWorld = qrotate(qm, normalize(cross(vb - va, vc - va)));
+    polyTriangle(P, a, b, c, tv.w, meshDouble, thickness, t, &S);
+  }
+  if (walk.flags != 0u) { S.report |= STAGED_WALK; }
+  if (S.report != 0u) { atomicOr(&counters[C_STAGED], S.report); }
+  if (S.count == 0u) { return; }
+
+  let capacity = arrayLength(&staging) / STAGED_VEC4S;
+  let ia = max(pr.x, pr.y);
+  let ib = min(pr.x, pr.y);
+  let shapeIsA = o == ia;
+  let friction = ${child ? 'sqrt(C.friction * bodies[m].pos.w)' : 'sqrt(bodies[ia].pos.w * bodies[ib].pos.w)'};
+  for (var i = 0u; i < S.count; i++) {${child ? `
+    if (*made >= COMPOUND_MESH_SLOTS) {
+      atomicOr(&counters[C_STAGED], STAGED_SLOTS);
+      return;
+    }
+    *made += 1u;` : ''}
+    let s = atomicAdd(&counters[C_STAGED], 1u) & STAGED_MASK;
+    if (s >= capacity) {
+      atomicOr(&counters[C_OVERFLOW], OVERFLOW_GEOMETRY);
+      return;
+    }
+    // The extremes, then the deepest, each unless within POLY_SAME_POINT of one kept; the deepest only when
+    // POLY_DEEPEST_MARGIN deeper than every extreme kept (a face lying flat has all as deep: f32 would pick any)
+    let nl = S.n[i];
+    let nw = S.nw[i];
+    var pick: array<u32, POLY_POINTS>;
+    var count = 0u;
+    var deepestKept = -3.0e38;
+    for (var k = 0u; k < POLY_POINTS; k++) {
+      let j = i * POLY_POINTS + k;
+      var same = k == 4u && dot(S.w[j] - S.q[j], nl) <= deepestKept + POLY_DEEPEST_MARGIN;
+      for (var c = 0u; c < count; c++) { if (length(S.q[j] - S.q[pick[c]]) <= POLY_SAME_POINT) { same = true; } }
+      if (!same) {
+        pick[count] = j;
+        count++;
+        deepestKept = max(deepestKept, dot(S.w[j] - S.q[j], nl));
+      }
+    }
+    let n = select(qrotate(qo, nl), nw, dot(nw, nw) > 0.5);
+    let at = s * STAGED_VEC4S;
+    staging[at] = vec4u(ia, ib, count, ${child ? 'STAGED_COMPOUND | STAGED_COMPOUND_MESH | select(0u, STAGED_COMPOUND_A, shapeIsA)' : '0u'});
+    staging[at + 1u] = bitcast<vec4u>(vec4f(select(-n, n, shapeIsA), friction));
+    for (var c = 0u; c < count; c++) {
+      let j = pick[c];
+      let q = S.q[j];
+      // The two points differ along the slot's normal only: the shape's point, and the triangle's side
+      let onShape = co + qrotate(qo, q);
+      let onMesh = co + qrotate(qo, q - nl * dot(q - S.w[j], nl));
+      staging[at + 2u + 2u * c] = vec4u(bitcast<vec3u>(select(onMesh, onShape, shapeIsA)), ${child ? 'compoundMeshKey(S.key[j], C.child)' : 'S.key[j]'});
+      staging[at + 3u + 2u * c] = vec4u(bitcast<vec3u>(select(onShape, onMesh, shapeIsA)), 0u);
+    }
+  }
+}
+`;
+
+/**
  * The box and hull code (see the file's comment). `hulls`: native hulls read from the geometry (hull) buffer as
  * well as boxes; without, the accessors know boxes only and the clip arrays hold a box face's 8 points.
  * `heightfields`: polyContacts admits heightfield records too (STE-3343 WC-8), whose cells the walk turns into
@@ -514,97 +620,4 @@ fn polyTriangle(P: GeoPoly, a: vec3f, b: vec3f, c: vec3f, flags: u32, meshDouble
   else if (!made && !shapeFace) { polyTriVertices(P, tv, nf, tri, S); }
 }
 
-/** A box's or hull's geometry pair (body o against mesh body m): the walk, polyTriangle per candidate, slots, staging. */
-fn polyContacts(pr: vec2u, m: u32, o: u32) {
-  let h = u32(SHAPE_GEOMETRY - bodies[m].angVel.w + 0.5);
-  let h1 = geometry[h + 1u];
-  if (geometry[h].x != MESH_KIND${heightfields ? ' && geometry[h].x != HEIGHTFIELD_KIND' : ''}) { return; }
-  let P = geoPolyOf(o);
-  let qm = bodies[m].rot;
-  let cm = bodies[m].pos.xyz;
-  let qo = bodies[o].rot;
-  let co = bodies[o].pos.xyz;
-  // Mesh-local to the shape's frame: x = qrotate(qs, x_mesh) + ts
-  let qs = qmul(qconj(qo), qm);
-  let ts = qrotate(qconj(qo), cm - co);
-  // The walk's box: the shape's own box turned into the mesh's frame
-  let he = obbPad(P.h);
-  let toMesh = qconj(qs);
-  let ext = abs(qrotate(toMesh, vec3f(he.x, 0.0, 0.0))) + abs(qrotate(toMesh, vec3f(0.0, he.y, 0.0))) + abs(qrotate(toMesh, vec3f(0.0, 0.0, he.z)));
-  let centre = qrotate(qconj(qm), co - cm);
-  let thickness = min(min(min(P.h.x, P.h.y), P.h.z), GEOMETRY_THICKNESS);
-  let meshDouble = (h1.w & MESH_FLAG_DOUBLE_SIDED) != 0u;
-
-  var S: PolySlots;
-  var tested = 0u;
-  var walk = meshBoxWalk(h, centre - ext, centre + ext);
-  loop {
-    let t = meshNextInBox(&walk);
-    if (t == MESH_DONE) { break; }
-    let tv = meshTriangle(&walk, t);
-    let va = meshVertex(&walk, tv.x);
-    let vb = meshVertex(&walk, tv.y);
-    let vc = meshVertex(&walk, tv.z);
-    let a = qrotate(qs, va) + ts;
-    let b = qrotate(qs, vb) + ts;
-    let c = qrotate(qs, vc) + ts;
-    if (!obbTouches(a, b, c, he)) { continue; }
-    if (tested >= GEOMETRY_TRIANGLE_CAP) {
-      S.report |= STAGED_TRIANGLE_CAP;
-      break;
-    }
-    tested += 1u;
-    // The staged normal of a triangle's face: from its mesh-local corners, the same every step (the shape-frame
-    // one carries the shape's turn in f32, and emitStaged's tangent basis flips by the sign of that noise on an
-    // axis-aligned face, turning the warm-started friction by 90 degrees)
-    S.triWorld = qrotate(qm, normalize(cross(vb - va, vc - va)));
-    polyTriangle(P, a, b, c, tv.w, meshDouble, thickness, t, &S);
-  }
-  if (walk.flags != 0u) { S.report |= STAGED_WALK; }
-  if (S.report != 0u) { atomicOr(&counters[C_STAGED], S.report); }
-  if (S.count == 0u) { return; }
-
-  let capacity = arrayLength(&staging) / STAGED_VEC4S;
-  let ia = max(pr.x, pr.y);
-  let ib = min(pr.x, pr.y);
-  let shapeIsA = o == ia;
-  let friction = sqrt(bodies[ia].pos.w * bodies[ib].pos.w);
-  for (var i = 0u; i < S.count; i++) {
-    let s = atomicAdd(&counters[C_STAGED], 1u) & STAGED_MASK;
-    if (s >= capacity) {
-      atomicOr(&counters[C_OVERFLOW], OVERFLOW_GEOMETRY);
-      return;
-    }
-    // The extremes, then the deepest, each unless within POLY_SAME_POINT of one kept; the deepest only when
-    // POLY_DEEPEST_MARGIN deeper than every extreme kept (a face lying flat has all as deep: f32 would pick any)
-    let nl = S.n[i];
-    let nw = S.nw[i];
-    var pick: array<u32, POLY_POINTS>;
-    var count = 0u;
-    var deepestKept = -3.0e38;
-    for (var k = 0u; k < POLY_POINTS; k++) {
-      let j = i * POLY_POINTS + k;
-      var same = k == 4u && dot(S.w[j] - S.q[j], nl) <= deepestKept + POLY_DEEPEST_MARGIN;
-      for (var c = 0u; c < count; c++) { if (length(S.q[j] - S.q[pick[c]]) <= POLY_SAME_POINT) { same = true; } }
-      if (!same) {
-        pick[count] = j;
-        count++;
-        deepestKept = max(deepestKept, dot(S.w[j] - S.q[j], nl));
-      }
-    }
-    let n = select(qrotate(qo, nl), nw, dot(nw, nw) > 0.5);
-    let at = s * STAGED_VEC4S;
-    staging[at] = vec4u(ia, ib, count, 0u);
-    staging[at + 1u] = bitcast<vec4u>(vec4f(select(-n, n, shapeIsA), friction));
-    for (var c = 0u; c < count; c++) {
-      let j = pick[c];
-      let q = S.q[j];
-      // The two points differ along the slot's normal only: the shape's point, and the triangle's side
-      let onShape = co + qrotate(qo, q);
-      let onMesh = co + qrotate(qo, q - nl * dot(q - S.w[j], nl));
-      staging[at + 2u + 2u * c] = vec4u(bitcast<vec3u>(select(onMesh, onShape, shapeIsA)), S.key[j]);
-      staging[at + 3u + 2u * c] = vec4u(bitcast<vec3u>(select(onShape, onMesh, shapeIsA)), 0u);
-    }
-  }
-}
-`;
+${polyContactsText(heightfields, false)}`;

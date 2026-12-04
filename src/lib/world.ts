@@ -118,8 +118,10 @@ export interface WorldOptions {
    * with `sleep` (2026-12-04), where `false` keeps the indirect encoding; `skipRigidPrimal`: with
    * particles, no rigid primal while no rigid body has mass. Measured only on an M4 Max (Dawn);
    * unmeasured on the M1 and GTX 1080. See GpuSolverOptions.directPrimal / skipRigidPrimal.
+   * `directDual`: with directPrimal, the dual as a direct dispatch too; default: with `sleep`
+   * (GpuSolverOptions.directDual).
    */
-  dispatch?: { directPrimal?: boolean; skipRigidPrimal?: boolean };
+  dispatch?: { directPrimal?: boolean; directDual?: boolean; skipRigidPrimal?: boolean };
   /**
    * The contact overflow guard (default true, STE-3695): every step whose collision finds more than
    * contact storage holds is counted on the GPU, and on adaptive storage held (bodies and joints
@@ -311,7 +313,7 @@ export interface HullOptions extends BodyOptions {
  * hull `parts`, each with a pose in the compound's own frame (`position` and `rotation` place that
  * frame, as for a hull) and optionally its own density and friction. Mass, centre of mass and inertia
  * are composed from the parts (overlaps count twice); `massProperties` overrides mass and moments only.
- * NOT YET COLLIDABLE: `World.addCompound` validates and throws until the compound narrowphase (WC-10).
+ * Hull parts are not collided yet: `World.addCompound` refuses them until a later WC-10 slice.
  */
 export interface CompoundOptions extends BodyOptions {
   parts: CompoundPart[];
@@ -1458,6 +1460,7 @@ export class World {
       // A World made with sleep defaults to the direct primal (2026-12-04, lead decision; bit-identical, and
       // a mostly-asleep step's indirect dispatches are most of its cost: docs/FINDINGS.md)
       ...((options.dispatch?.directPrimal ?? sleep !== null) ? { directPrimal: true } : {}),
+      ...(options.dispatch?.directDual !== undefined ? { directDual: options.dispatch.directDual } : {}),
       ...(options.dispatch?.skipRigidPrimal ? { skipRigidPrimal: true } : {}),
       ...(jointTuning ? { joints: jointTuning } : {}),
       ...(options.bodyFrameInertia ? { bodyFrameInertia: true } : {}),
@@ -1512,7 +1515,7 @@ export class World {
     storagePerBody(options);
     if (options.dispatch !== undefined) {
       if (options.dispatch === null || typeof options.dispatch !== 'object') throw new Error('World.create: dispatch must be an object');
-      for (const key of ['directPrimal', 'skipRigidPrimal'] as const) {
+      for (const key of ['directPrimal', 'directDual', 'skipRigidPrimal'] as const) {
         const v = options.dispatch[key];
         if (v !== undefined && typeof v !== 'boolean') throw new Error(`World.create: dispatch.${key} must be boolean`);
       }
@@ -1886,7 +1889,6 @@ export class World {
     if (this.solver.customShaders) throw new Error(`${what}: static meshes need the built-in shaders (this World was made with custom shaders)`);
     if (this.fixed) throw new Error(`${what}: static meshes need adaptive storage (fixed storage does not plan their contacts yet)`);
     if (this.solver.nativeSensorsActive) throw new Error(`${what}: static meshes are not supported in a World with sensors`);
-    if (this.liveCompounds()) throw new Error(`${what}: static meshes and compounds are not collided yet (a later WC-10 slice); remove the compounds first`);
     const pose = copyBodyPatch({ position: options.position, rotation: options.rotation });
     const cooked = cookTriangleMesh(staticMeshInput(geometry, what), {
       ...(options.weld !== undefined ? { weld: options.weld } : {}),
@@ -1943,7 +1945,6 @@ export class World {
     if (this.solver.customShaders) throw new Error(`${what}: heightfields need the built-in shaders (this World was made with custom shaders)`);
     if (this.fixed) throw new Error(`${what}: heightfields need adaptive storage (fixed storage does not plan their contacts yet)`);
     if (this.solver.nativeSensorsActive) throw new Error(`${what}: heightfields are not supported in a World with sensors`);
-    if (this.liveCompounds()) throw new Error(`${what}: heightfields and compounds are not collided yet (a later WC-10 slice); remove the compounds first`);
     const pose = copyBodyPatch({ position: options.position, rotation: options.rotation });
     const hf = prepareHeightfield({ heights: options.heights, rows: options.rows, columns: options.columns, size: options.size, holes: options.holes, precision: options.precision }, what);
     const vec4s = heightfieldRecordVec4s(hf.rows, hf.columns, hf.precision === 'f32', hf.holes !== null);
@@ -1975,11 +1976,12 @@ export class World {
    * sphere and capsule parts, its mass, centre of mass and principal moments composed from them (`massProperties`
    * overrides mass and moments), placed so its parts' frame sits at `position` turned by `rotation` (the body itself is
    * at the centre of mass, on the principal axes). Each part collides with its own friction against floors, boxes,
-   * spheres, capsules and other compounds' parts, through the geometry path's compound variant, compiled here on the first
-   * compound (a World that never adds one compiles nothing new); raycasts hit its parts. Null when the world is full.
-   * Throws, changing nothing: on a bad part (naming it and the field), for a sensor, and, not yet collided (later WC-10
-   * slices): hull parts, with native hulls live or reserved, with static meshes or heightfields, and in a World with
-   * particles. Refused as meshes are: SDF collisions, a collision backend, custom shaders, fixed storage and sensors.
+   * spheres, capsules, particles, other compounds' parts, static meshes and heightfields, through the geometry path's
+   * compound variant, compiled here on the first compound (a World that never adds one compiles nothing new; with a mesh
+   * or heightfield as well, the variant that has the parts' triangle code); raycasts hit its parts. Null when the world
+   * is full. Throws, changing nothing: on a bad part (naming it and the field), for a sensor, and, not yet collided (a
+   * later WC-10 slice): hull parts, and with native hulls live or reserved. Refused as meshes are: SDF collisions, a
+   * collision backend, custom shaders, fixed storage and sensors.
    */
   addCompound(options: CompoundOptions): Body | null {
     const what = 'addCompound';
@@ -2010,18 +2012,11 @@ export class World {
     if (this.solver.nativeSensorsActive) throw new Error(`${what}: compounds are not supported in a World with sensors`);
     if (hasHull) throw new Error(`${what}: hull parts are not collided yet (a later WC-10 slice, docs/WORLD_COLLIDERS_DESIGN.md §10); use box, sphere and capsule parts`);
     if (nativeHulls) throw new Error(`${what}: compounds and native hulls are not collided yet (a later WC-10 slice); remove the hulls first`);
-    if (this.liveGeometry()) throw new Error(`${what}: compounds and static meshes or heightfields are not collided yet (a later WC-10 slice); remove them first`);
-    if (this.maxParticles > 0) throw new Error(`${what}: compounds are not collided with particles yet (a later WC-10 slice): this World was made with maxParticles`);
     const shape = compoundShape(compound.children.map((c) => ({ shape: c.shape as 'box' | 'sphere' | 'capsule', position: c.position, rotation: c.rotation, size: c.size, friction: c.friction })));
     const place = placeCompound(compound, pose.position ?? [0, 0, 0], pose.rotation ?? [0, 0, 0, 1]);
     // Compiled before any slot is taken, so the flush that uploads the compound cannot fail on it
     this.solver.prepareCompounds();
     return this.add('compound', [...shape.size] as Vec3, { ...options, position: place.position, rotation: place.rotation }, null, null, null, { shape, mass: compound.mass, moments: compound.moments });
-  }
-
-  /** A live static mesh or heightfield exists (compounds and those are refused together until WC-10 slice 3). */
-  private liveGeometry(): boolean {
-    return this.slots.some((b) => b?.alive && (b.shape === 'mesh' || b.shape === 'heightfield'));
   }
 
   /** A live compound exists. */
