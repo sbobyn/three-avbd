@@ -40,6 +40,7 @@ flowchart TD
   Fields --> SDF[Opt-in SDF backend: atlas, candidates, contacts]
   Solver --> SDF
   Collision --> Solve[GPU adjacency, coloring, primal / dual iterations]
+  Solve -. opt-in GpuSolverOptions.islands .-> Islands[Island labels diagnostic: union-find passes, readIslands]
   SDF --> Solve
   Solve --> Buffers[GPU body, joint and contact buffers]
   Buffers --> Draw[BodyMesh / ParticleMesh / Three.js zero-copy drawing]
@@ -874,6 +875,26 @@ preparation API also include the reference utilities they depend on.
   b, 0; `local`: a's point and weight; `localRot`: b's), all exported from `three-avbd/advanced`
   with `SKIN_INFLUENCES`. `unlinkTarget` frees every record of a skinned link; the same refusals and
   slot rules as `linkTarget` (a body is refused).
+  **Island labels (2026-12-03, STE-3332 S1, source at this change; additive, an opt-in
+  diagnostic, not the public `World` API):** `new GpuSolver3D(device, ref, { islands: true })`
+  labels every dynamic block slot with its island at the end of each step, and
+  `await solver.readIslands()` returns `{ step, labels, islands, retries }` (type `GpuIslands3D`):
+  `labels` has one `u32` per block slot (`blockSlots` at that step), the smallest slot of the
+  slot's island, or `0xffffffff` for a slot in no island (fixed, kinematic, disabled, an empty
+  slot below `particleBase`); `islands` counts them; `step` is the step they belong to (0 before
+  the first); `retries` counts hooks retried after a lost compare-and-swap race (contention only).
+  An island is a connected set of dynamic blocks under the constraints the colouring adjacency
+  uses: active joints, springs and distance elements, and the step's contact manifolds (a
+  sensor's manifolds included, as in the adjacency today). Fixed and kinematic bodies join
+  nothing. Three dispatches per step (`islandInit`, `islandHook` indirect over the constraint
+  arguments, `islandFlatten`), after `updateVelocities` in the step's pass, on their own layout
+  (7 bindings, 6 storage) and a label buffer of body capacity + 1 words
+  ([`islands.ts`](../src/avbd3d/gpu/islands.ts)); the CPU union-find they are tested against is
+  [`ref/islands.ts`](../src/avbd3d/ref/islands.ts). Without the option nothing is made, compiled,
+  bound or dispatched (fake-device fingerprints pinned in `tests/islands.test.ts`).
+  `islands: true` with fixed storage throws. Nothing sleeps: the labels are a readout for the
+  sleeping work (docs/SLEEPING_AND_DISPATCH_DESIGN.md §7). The dispatch counter
+  (`src/avbd3d/dispatch-count.ts`) reports these as stage `islands`.
   **Breaking in 0.3:** a joint record is `JOINT_FLOATS` = 40 floats, not 32 (it gained the rest
   rotation, `J_REST`, the rest it started with, `J_REST_START`, a yield word, `J_YIELD`, and a bend
   limit, `J_BREAK_BEND`): code reading the raw joint buffer (`readJoints`) must stride by the
