@@ -874,8 +874,8 @@ const stiffnessValue = (stiffness: number | 'hard'): number => (stiffness === 'h
 
 /** Dynamic shapes static meshes do not collide yet (boxes and hulls: WC-6). */
 const passesThroughMeshes = (shape: Body['shape']): boolean => shape === 'box' || shape === 'hull';
-/** Dynamic shapes heightfields do not collide yet (WC-8 is spheres and particles). */
-const passesThroughHeightfields = (shape: Body['shape']): boolean => shape === 'box' || shape === 'hull' || shape === 'capsule';
+/** Dynamic shapes heightfields do not collide yet (WC-8: spheres, particles and capsules collide). */
+const passesThroughHeightfields = (shape: Body['shape']): boolean => shape === 'box' || shape === 'hull';
 
 const distanceBetween = (a: Vec3, b: Vec3): number => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 
@@ -1802,7 +1802,7 @@ export class World {
    * `size` metres (row i along z, column j along x, centred on the heightfield's own origin, up +y), cells split
    * on the diagonal from sample (i, j) to (i + 1, j + 1), optional hole cells, stored once in the geometry
    * buffer as u16 quanta (or f32) with a hole bitset; no cook. A fixed body at its box's centre (the
-   * heightfield's own frame is placed by `position` and `rotation`). Spheres and particles collide with its
+   * heightfield's own frame is placed by `position` and `rotation`). Spheres, capsules and particles collide with its
    * triangles from above (one-sided, as a mesh's front), other shapes do not collide with it yet, raycasts hit
    * it (both sides) and query snapshots answer for it. Null when the world is full. Throws, changing nothing, on
    * a bad grid (rows or columns outside 2..1025, a heights length other than rows × columns, a non-finite height,
@@ -1850,7 +1850,7 @@ export class World {
 
   /** Once: dynamic boxes, hulls and capsules pass through heightfields until their narrowphase lands (WC-5, WC-6, WC-8). */
   private warnHeightfieldShapes(): void {
-    this.warnOnce('heightfield-shapes', 'addHeightfield: only spheres and particles collide with heightfields so far; dynamic boxes, hulls and capsules pass through them (docs/WORLD_COLLIDERS_DESIGN.md WC-8)');
+    this.warnOnce('heightfield-shapes', 'addHeightfield: only spheres, capsules and particles collide with heightfields so far; dynamic boxes and hulls pass through them (docs/WORLD_COLLIDERS_DESIGN.md WC-8)');
   }
 
   /**
