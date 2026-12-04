@@ -81,16 +81,16 @@ export const makePolyBranchWGSL = (boxes: boolean, hulls: boolean): string => {
 
 /**
  * polyContacts (a box or hull body against a mesh or heightfield), or with `child` (STE-3343 WC-10) childPolyContacts: the
- * same for a compound's box child C (a Piece, ./wgsl-compound.ts) of body o, through geoBoxOf. Without `child` the text
- * is WC-6's (and WC-8's), byte for byte.
+ * same for a compound's box child C (a Piece, ./wgsl-compound.ts) of body o, through geoBoxOf (with `childHulls`,
+ * 2026-12-04: a box or hull child, through geoPieceOf). Without `child` the text is WC-6's (and WC-8's), byte for byte.
  */
-export const polyContactsText = (heightfields: boolean, child: boolean): string => /* wgsl */ `${child ? `/** Box child C of compound o against mesh body m (WC-10): as polyContacts, staged as the child's (compound-keys.ts compoundMeshKey), at most COMPOUND_MESH_SLOTS a body pair (*made). */
+export const polyContactsText = (heightfields: boolean, child: boolean, childHulls = false): string => /* wgsl */ `${child ? `/** Box${childHulls ? ' or hull' : ''} child C of compound o against mesh body m (WC-10): as polyContacts, staged as the child's (compound-keys.ts compoundMeshKey), at most COMPOUND_MESH_SLOTS a body pair (*made). */
 fn childPolyContacts(pr: vec2u, m: u32, o: u32, C: Piece, made: ptr<function, u32>) {` : `/** A box's or hull's geometry pair (body o against mesh body m): the walk, polyTriangle per candidate, slots, staging. */
 fn polyContacts(pr: vec2u, m: u32, o: u32) {`}
   let h = u32(SHAPE_GEOMETRY - bodies[m].angVel.w + 0.5);
   let h1 = geometry[h + 1u];
   if (geometry[h].x != MESH_KIND${heightfields ? ' && geometry[h].x != HEIGHTFIELD_KIND' : ''}) { return; }
-  let P = ${child ? 'geoBoxOf(C.b.h)' : 'geoPolyOf(o)'};
+  let P = ${child ? (childHulls ? 'geoPieceOf(C)' : 'geoBoxOf(C.b.h)') : 'geoPolyOf(o)'};
   let qm = bodies[m].rot;
   let cm = bodies[m].pos.xyz;
   let qo = ${child ? 'C.q' : 'bodies[o].rot'};

@@ -8,13 +8,14 @@
 //   truncation at the reads listed in TRUNCATION_AT, every pair of compounds whose bounding spheres overlap is collided
 //            part pair by part pair with the reference narrowphase (src/avbd3d/ref/compound.ts collideChildren, the
 //            GPU's own algorithm in f64) in the GPU's order (the higher-slotted body's parts outer, the other's
-//            inner: wgsl-compound.ts compoundContacts). The GPU stages the first GEOMETRY_SLOTS (4) touching part
-//            pairs a body pair and drops the rest (reported only as the STAGED_SLOTS bit, for the whole step). Per
-//            read: pairs with more than 4, the part pairs dropped, and how deep the dropped and the kept part pairs
-//            are (the deepest point of each, from the read poses, past the 1 cm collision margin contacts rest at:
-//            0 is resting, positive is in further), how many touching part pairs the pairs over 4 have, and how
-//            deep the dropped part pairs would be if the 4 deepest were kept instead (the proposed fix, estimated on
-//            the same poses). The GPU's STAGED_SLOTS bit is sampled too; the bodies lost at the end are listed.
+//            inner: wgsl-compound.ts compoundContacts). The GPU stages the GEOMETRY_SLOTS (4) deepest touching part
+//            pairs a body pair (since WC-10 slice 5; the first 4 in that order before) and drops the rest (reported
+//            only as the STAGED_SLOTS bit, for the whole step). Per read: pairs with more than 4, the part pairs
+//            dropped, and how deep the dropped and the kept part pairs are (the deepest point of each, from the read
+//            poses, past the 1 cm collision margin contacts rest at: 0 is resting, positive is in further), how many
+//            touching part pairs the pairs over 4 have, and, on the same poses, what keeping the first 4 (the old
+//            rule) or the 8 deepest would drop. The GPU's STAGED_SLOTS bit is sampled too; the bodies lost at the
+//            end are listed.
 //
 // Wall time on a shared GPU: run alone (pgrep -fl "bench3d|bench2d|gpu.test" first). M4 Max numbers only.
 //
@@ -88,8 +89,9 @@ interface Truncation {
   byKinds: Map<string, number>;
   /** Touching part pairs of each compound pair with more than GEOMETRY_SLOTS. */
   sizes: number[];
-  /** The part pairs dropped if the GEOMETRY_SLOTS deepest were kept instead of the first (the proposed fix). */
-  droppedIfDeepest: number[];
+  /** On the same poses, the part pairs the first GEOMETRY_SLOTS would drop (the rule before slice 5), and the 8 deepest. */
+  droppedIfFirst: number[];
+  droppedIf8: number[];
 }
 
 /** Every compound pair the bounding spheres say may touch, collided part pair by part pair in the GPU's order. */
@@ -104,7 +106,7 @@ function truncation(pile: Body[], kinds: Kind[]): Truncation {
     list.push(k);
     grid.set(key(c[0], c[1], c[2]), list);
   });
-  const out: Truncation = { touching: 0, over: 0, kept: [], dropped: [], byKinds: new Map(), sizes: [], droppedIfDeepest: [] };
+  const out: Truncation = { touching: 0, over: 0, kept: [], dropped: [], byKinds: new Map(), sizes: [], droppedIfFirst: [], droppedIf8: [] };
   const basis = mat3();
   const pA = vec3(), pB = vec3();
   for (let p = 0; p < pile.length; p++) {
@@ -142,10 +144,13 @@ function truncation(pile: Body[], kinds: Kind[]): Truncation {
           const name = [kinds[a], kinds[b]].sort().join('-');
           out.byKinds.set(name, (out.byKinds.get(name) ?? 0) + depths.length - GEOMETRY_SLOTS);
           out.sizes.push(depths.length);
-          out.droppedIfDeepest.push(...[...depths].sort((x, y) => y - x).slice(GEOMETRY_SLOTS));
+          out.droppedIfFirst.push(...depths.slice(GEOMETRY_SLOTS));
         }
-        out.kept.push(...depths.slice(0, GEOMETRY_SLOTS));
-        out.dropped.push(...depths.slice(GEOMETRY_SLOTS));
+        // The GPU keeps the deepest (ties: the earlier, as its strict comparison does)
+        const deepestFirst = depths.map((d, k) => [d, k]).sort((x, y) => y[0] - x[0] || x[1] - y[1]).map(([d]) => d);
+        out.kept.push(...deepestFirst.slice(0, GEOMETRY_SLOTS));
+        out.dropped.push(...deepestFirst.slice(GEOMETRY_SLOTS));
+        out.droppedIf8.push(...deepestFirst.slice(8));
       }
     }
   }
@@ -251,8 +256,9 @@ for (const count of counts) {
       console.log(`  kept depth:    median ${mm(quantile(t.kept, 0.5))}, 90th ${mm(quantile(t.kept, 0.9))}, deepest ${mm(Math.max(...t.kept, -Infinity))}`);
       const sizes = [5, 6, 7, 8].map((n) => `${n}: ${t.sizes.filter((v) => v === n).length}`).join(', ');
       console.log(`  part pairs of the pairs over ${GEOMETRY_SLOTS}: ${sizes}, more than 8: ${t.sizes.filter((v) => v > 8).length} (most ${Math.max(...t.sizes, 0)})`);
-      const d = t.droppedIfDeepest;
-      console.log(`  if the ${GEOMETRY_SLOTS} deepest were kept, dropped depth: median ${mm(quantile(d, 0.5))}, 90th ${mm(quantile(d, 0.9))}, deepest ${mm(Math.max(...d, -Infinity))}, over 5 mm ${d.filter((v) => v > 0.005).length}, over 2 cm ${d.filter((v) => v > 0.02).length}`);
+      for (const [label, d] of [[`the first ${GEOMETRY_SLOTS}`, t.droppedIfFirst], ['the 8 deepest', t.droppedIf8]] as const) {
+        console.log(`  had ${label} been kept on these poses, dropped depth: median ${mm(quantile(d, 0.5))}, 90th ${mm(quantile(d, 0.9))}, deepest ${mm(Math.max(...d, -Infinity))}, over 5 mm ${d.filter((v) => v > 0.005).length}, over 2 cm ${d.filter((v) => v > 0.02).length}`);
+      }
     }
     console.log(`reads: ${reads.join(' | ')}`);
     console.log(`other GPU work before: ${before || 'none'}; after: ${after || 'none'}`);

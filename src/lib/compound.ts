@@ -13,6 +13,7 @@
 
 import { capsuleMassProperties } from '../avbd3d/ref/capsule.ts';
 import { convexHull, MAX_HULL_VERTICES, type HullShape } from '../avbd3d/hull.ts';
+import { HULL_MAX_EDGES, HULL_MAX_FACES } from '../avbd3d/gpu/compound-keys.ts';
 import { SHAPE_BOX, SHAPE_CAPSULE, SHAPE_HULL, SHAPE_SPHERE } from '../avbd3d/gpu/layout.ts';
 import { principalInertia } from './inertia.ts';
 import type { Quat, Vec3 } from './world.ts';
@@ -176,8 +177,10 @@ function checkHull(part: HullPart, at: string): HullShape {
   const hull = part.hull ?? (part.points ? convexHull(part.points) : null);
   if (!hull) throw new Error(`${at}: no hull (pass \`hull\`, or \`points\` that are not flat or all in one place)`);
   const vertices = hull.vertices.length / 3;
-  if (!Number.isInteger(vertices) || vertices > MAX_HULL_VERTICES || hull.faces.length > 255 || hull.edges.length > 255) {
-    throw new RangeError(`${at}: hull has ${vertices} vertices, ${hull.faces.length} faces, ${hull.edges.length} edges (at most ${MAX_HULL_VERTICES} vertices, 255 faces and edges)`);
+  // A convex hull of MAX_HULL_VERTICES vertices has at most HULL_MAX_FACES faces and HULL_MAX_EDGES edges, which a part's
+  // contact keys hold exactly (../avbd3d/gpu/compound-keys.ts repackHullFeature)
+  if (!Number.isInteger(vertices) || vertices > MAX_HULL_VERTICES || hull.faces.length > HULL_MAX_FACES || hull.edges.length > HULL_MAX_EDGES) {
+    throw new RangeError(`${at}: hull has ${vertices} vertices, ${hull.faces.length} faces, ${hull.edges.length} edges (at most ${MAX_HULL_VERTICES} vertices, ${HULL_MAX_FACES} faces and ${HULL_MAX_EDGES} edges)`);
   }
   if (!(f32Positive(hull.volume) && hull.moments.every(f32Positive) && hull.size.every(f32Positive) && f32Positive(hull.radius))) throw new RangeError(`${at}: hull volume, moments, size and radius must be finite and positive`);
   if (!Array.from(hull.vertices).every(Number.isFinite) || !hull.center.every(Number.isFinite) || !hull.rotation.every(Number.isFinite)) throw new RangeError(`${at}: hull vertices, center and rotation must be finite`);

@@ -330,7 +330,7 @@ export const ENTRIES: Entry[] = [
     description: 'Chairs, tables, jacks and L-blocks, each one compound body of boxes, capsules and spheres, poured onto a heightfield of hills; 250 to 10,000 in one World.',
     href: './compounds.html', source: 'examples/compounds.ts', thumb: 'compounds.svg', thumbKind: 'illustration',
     thumbAlt: 'Wooden chairs and tables, red jacks and blue L-shaped blocks heaped on green hills',
-    limits: 'Starts at 2,000 compounds. A pair of compounds collides at most 4 pairs of parts; 1 to 4 % of touching pairs have more and sink in, some by centimetres. Thin parts landing fast can pass through the ground, so the furniture is chunky and the pour two layers deep; a few in 10,000 still end with a leg through it. Not yet checked in a browser.',
+    limits: 'Starts at 2,000 compounds. A pair of compounds collides its 4 deepest pairs of parts; 1 to 5 % of touching pairs have more. Up to 2,000 the parts left over stay within 1.5 cm; at 10,000, jacks interlocked with each other sink up to about 4 cm. Thin parts landing fast can pass through the ground, so the furniture is chunky and the pour two layers deep; a few in 10,000 still end with a leg through it. Not yet checked in a browser.',
   },
   {
     id: 'flag-field', title: 'Flag field', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
@@ -345,6 +345,13 @@ export const ENTRIES: Entry[] = [
     href: './tablecloth.html', source: 'examples/tablecloth.ts', thumb: 'tablecloth.svg', thumbKind: 'illustration',
     thumbAlt: 'A table laid with plates, cups and bowls, its cloth pulled off sideways from the near edge',
     limits: 'Unlisted: the fast pull misses (docs/FINDINGS.md, "The tablecloth pull"). Starts at 4 tables and a slow pull, which carries the props off; at 6 m/s the cloth overshoots its grip and drags most props too, where a real one would slide out from under them. Rigid friction runs weak. Not yet checked in a browser.',
+  },
+  {
+    id: 'cloth-pile', title: 'Cloth pile', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
+    description: 'Sheets of cloth dropped in a column onto a sphere and a box, 4 to 64 of them: 32 × 32 particle sheets with selfCollision, folding and stacking without passing through.',
+    href: './cloth-pile.html', source: 'examples/cloth-pile.ts', thumb: 'cloth-pile.svg', thumbKind: 'illustration',
+    thumbAlt: 'Coloured sheets of cloth folded in a heap over a blue sphere and a brown box',
+    limits: 'Starts at 8 sheets. Self-collision is between particle spheres, so a fold rests about a particle diameter thick. Mid-fall, particles of two sheets can pass closer than their radius before they settle apart. 64 sheets take about 60 ms a frame headless on an M4 Max. Not yet checked in a browser.',
   },
   {
     id: 'body-lifecycle', title: 'Body lifecycle', group: 'library', kind: 'headless', engines: ['avbd'], requires: 'webgpu',
