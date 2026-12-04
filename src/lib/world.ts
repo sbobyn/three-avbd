@@ -20,6 +20,7 @@ import { B_ANGVEL, B_POS, B_ROT, B_VEL, BODY_FLOATS, BODY_DISABLED, BODY_COLD } 
 import { COLOR_WG } from '../core/gpu-layout.ts';
 import { decodeHinge, decodeJoint, decodeSwingTwist, type HingeState, type JointState, type SwingTwistState } from '../avbd3d/gpu/joints.ts';
 import { checkJointTuning } from '../avbd3d/gpu/wgsl-joint-tuning.ts';
+import { checkStability } from '../avbd3d/gpu/wgsl-stability.ts';
 import { checkBreakBend, checkHingeLimits, checkHingeMotor, checkStrainLimit, checkSwingLimit, GpuSolver3D, gpuParams3D, unitRotation, type GpuCounters3D, type GpuSleep3D, type GpuStepOptions } from '../avbd3d/gpu/solver.ts';
 import { checkSleepParams } from '../avbd3d/gpu/sleeping.ts';
 import { defaultSleep, type SleepParams } from '../avbd3d/ref/sleep.ts';
@@ -148,6 +149,14 @@ export interface WorldOptions {
    * worse far out.
    */
   positionPrecision?: 'compensated' | 'displacement';
+  /**
+   * Contact-stability variants of the solve (GpuSolverOptions.stability, docs/API.md "Update guard"; STE-3702).
+   * `updateGuard: true`: a body whose solver update is not finite, moves it more than 1 km in one iteration or leaves
+   * its rotation degenerate is put back where it was, so a launched body cannot turn the World's buffers non-finite.
+   * Absent: the default (layout.ts BODY_UPDATE_GUARD, off), and the World compiles exactly what it did. Measured on an
+   * M4 Max only.
+   */
+  stability?: { updateGuard?: boolean };
   /**
    * Opt-in island sleeping (STE-3332, docs/SLEEPING_AND_DISPATCH_DESIGN.md §5; absent or false: the
    * World compiles and encodes exactly what it did). `true` is the recommended rule, defaultSleep();
@@ -1410,6 +1419,7 @@ export class World {
       ...(jointTuning ? { joints: jointTuning } : {}),
       ...(options.bodyFrameInertia ? { bodyFrameInertia: true } : {}),
       ...(options.positionPrecision ? { positionPrecision: options.positionPrecision } : {}),
+      ...(options.stability ? { stability: options.stability } : {}),
       ...(sleep ? { sleep } : {}),
     });
     this.solver.lifecyclePending = () => this.resets.size > 0 || this.lifecycleDirty.size > 0;
@@ -1465,6 +1475,7 @@ export class World {
     if (options.contactOverflowGuard !== undefined && typeof options.contactOverflowGuard !== 'boolean') throw new TypeError(`World.create: contactOverflowGuard must be true or false, not ${String(options.contactOverflowGuard)}`);
     if (options.bodyFrameInertia !== undefined && typeof options.bodyFrameInertia !== 'boolean') throw new TypeError(`World.create: bodyFrameInertia must be true or false, not ${String(options.bodyFrameInertia)}`);
     if (options.positionPrecision !== undefined && options.positionPrecision !== 'compensated' && options.positionPrecision !== 'displacement') throw new TypeError(`World.create: positionPrecision must be 'compensated' or 'displacement', not ${String(options.positionPrecision)}`);
+    checkStability(options.stability, 'World.create');
     worldSleep(options);
     for (const key of ['maxParticles', 'maxTargets'] as const) {
       const n = options[key];

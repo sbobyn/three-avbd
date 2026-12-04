@@ -265,6 +265,11 @@ flowchart TD
   named lines. Dynamic bodies' sub-ulp position part lives in `inertialPos.xyz`, and during a step in `vel.xyz` and
   `angVel.xyz` (restored by `updateVelocities`), so no buffer, binding or dispatch is added. Without it every
   module is unchanged ([Position precision](#position-precision-opt-in--2026-12-04-ste-3701)).
+  Since STE-3702 (2026-12-04, source `main` at `2e6641e` plus the `ste-3702-light-bodies-and-friction-1-nonfinite` branch) an opt-in
+  `stability.updateGuard` compiles every solve module (last, after the position-precision rewrite) through
+  [`wgsl-stability.ts`](../src/avbd3d/gpu/wgsl-stability.ts), a fourth text rewrite of named lines in `finishBody`;
+  its default is `layout.ts` `BODY_UPDATE_GUARD` (off). Without it every module, write, layout and dispatch is
+  unchanged ([Update guard](#update-guard-opt-in--2026-12-04-ste-3702)).
   Also since STE-3697 (2026-12-03) a ball joint with swing-twist limits is a `T_SWING_TWIST`
   record in the same table, solved by a second variant built the same way
   (`solveWGSLFor(distance, hinge, sensorProof, true)`; the angle helpers the hinge text shares are
@@ -1391,7 +1396,8 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
   It does **not** fix 0.1 m hulls as light as a 0.1 m tetrahedron (1.7e-4 kg): those still launch at thousands of
   m/s at dt 1/120 (the WC-6 first-run pour through World: 87-178 lost; the 4,096-body pour seeded from the reference
   lost 0-1, an earlier version of this note quoted that one), and no remedy measured so far does (FINDINGS
-  2026-12-04 "Friction anisotropy and deep-contact recovery"). `world.solver.params.alpha` (default 0.99, the share
+  2026-12-04 "Friction anisotropy and deep-contact recovery"). Such a pour could also turn the World's buffers non-finite;
+  `stability.updateGuard` (opt-in) prevents that ([Update guard](#update-guard-opt-in--2026-12-04-ste-3702)). `world.solver.params.alpha` (default 0.99, the share
   of a step's starting penetration left uncorrected) at 0.95 recovers a box that lands 2-3 cm deep within 1 s
   instead of several. The CPU reference has opt-in deep-contact recovery for measurement (`Solver.deepAlpha`,
   `deepDepth`, `depenetrationSpeed`; ../src/avbd3d/ref/solver.ts), not on the GPU. [FINDINGS](FINDINGS.md#2026-12-04--hull-and-box-contact-stability-small-fast-bodies-deep-landings-and-the-y-up-contact-basis-ste-3702);
@@ -1641,6 +1647,37 @@ comparison and settles worse far out (FINDINGS). Cost on the M4 Max: 7% to 10% a
 1.49 → 1.64 ms, Box columns 100k 2.96 → 3.17 ms; the solve phase 0.20 to 0.26 ms more), with the same
 dispatches. Not measured on the M1 or GTX 1080. It stays opt-in. FINDINGS gives the recommendation on the
 default.
+
+### Update guard (opt-in) — 2026-12-04, STE-3702
+
+```ts
+const world = await World.create({ device, maxBodies, stability: { updateGuard: true } });
+// on the solver: new GpuSolver3D(device, ref, { stability: { updateGuard: true } })
+```
+
+Source: `main` at `2e6641e` plus the `ste-3702-light-bodies-and-friction-1-nonfinite` branch; measured on an M4 Max (Dawn/Metal) only.
+GPU buffers must never hold a non-finite value, but a launched light body could put one there. In a pour of 0.1 m
+tetrahedra (1.7e-4 kg) at dt 1/120 a body ran away by kilometres an iteration; once its rotation update passed
+about 1e19 rad, `qadd`'s `normalize` overflowed to the quaternion (0, 0, 0, 0), the next iteration's
+`normalize(0)` was NaN, and the contacts' dual carried NaN to every body it touched the next step (FINDINGS
+2026-12-04 "Non-finite positions").
+
+With `updateGuard`, `finishBody` writes the update as before, reads the stored pose back, and puts the body back to
+its previous iterate when the move is not finite, is larger than `MAX_ITERATION_MOVE` (1 km) on an axis, or the
+rotation is not unit. The test reads the float bits, because the compiler may assume floats are finite. It follows
+the writes, so the update's arithmetic compiles as before: a guarded World whose guard never fires runs the
+default's trajectory bit for bit (the scale showcase, hashed every 30 steps). A form that tested before writing did
+not: Metal compiled the solve differently, and two chaotic GPU tests changed outcome. With position precision the
+update goes partly into `inertialPos`, so there the guard tests before writing.
+
+Not covered: the particle primal (`finishParticle`), and `warmStartBodies` (a user-set angular velocity above about
+1e21 rad/s overflows the same way there). Nothing is counted. No counter fits: the solve module binds `counters`
+read-only, and a new binding would take the primal past eight storage buffers. Not with a custom solve module
+(refused). Absent (or `{}`, or `updateGuard: false`), every module is the default's
+(`tests/stability-variant.test.ts`); behaviour is in `tests-gpu/update-guard.gpu.test.ts`.
+
+Making it the default (`BODY_UPDATE_GUARD = true`) changes the text of every default solve module, so 20 CPU tests
+that pin module text fail and would be re-recorded (FINDINGS lists them); all 626 GPU tests pass with it on.
 
 ### Island sleeping (opt-in) — 2026-12-03, STE-3332
 

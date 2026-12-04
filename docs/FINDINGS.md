@@ -2,6 +2,63 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — Non-finite positions in a tetrahedron pour (STE-3702)
+
+What was run: `scripts/contact-stability.ts world` (new: the WC-6 first-run pour through `World`, y up, at any dt; `--only-hulls`,
+`--hull <shape>`, `--per` steps a read), a solve module instrumented by hand to record the first non-finite value and
+where it was made (not committed), the CPU and GPU suites with the fix on and off, and the scale showcase hashed every 30
+steps. M4 Max, Dawn/Metal, `main` at `2e6641e`; GPU pours are not bit-reproducible run to run.
+
+**Reproduction.** 4,096 tetrahedra of 0.1 m (1.7e-4 kg) through World at dt 1/120, y up, seed 1, read every 20 steps
+(`world --hz 120 --seed 1 --per 20 --only-hulls --hull tetrahedron --seconds 2`): non-finite bodies by step 140-180 in 4 of
+6 runs (and in 1 of 3, and 1 of 1 at 5 s, in earlier sets). The mixed pour (half boxes) went non-finite in none of 15 runs
+here (seeds 37 and 1-7); the earlier single y-up case was that pour.
+
+**The first non-finite value.** Recorded on the GPU, the same body (1529) both times:
+1. A tetrahedron starting at (-0.98, -4.01, -1.29) is launched in one step. Within the step an iteration moves it from 505 m
+   to 2,882 m from the origin (update 1.7e3 m, rotation update 7.9e4 rad), and the iterations then grow without bound.
+2. At 2e18 m its rotation update is (4.3e19, 1.6e19, -4.6e19) rad. `qadd` returns `normalize(q + ½ w q)`, whose |·|²
+   overflows f32, and Metal's `normalize` then returns (0, 0, 0, 0): a finite, zero quaternion.
+3. The next iteration's `qadd(0, w)` is `normalize(0)`, which is NaN. The body is NaN from there.
+4. The dual evaluates the body's contacts with that NaN rotation. The floor contact's C is NaN, its λ was −2.8e28 N on a
+   penalty of 1e10, and F becomes (0, NaN, NaN). Every contact of the body carries NaN λ into the next step's warm start,
+   and every body touching it turns NaN in that step's primal (the first trace showed four partners going NaN together).
+
+So the cause is the launch (part 2 of STE-3702), and the defect is that nothing stops a runaway update from overflowing.
+
+**Fix: an update guard, opt-in.** `stability.updateGuard` (`src/avbd3d/gpu/wgsl-stability.ts`, a text rewrite of
+`finishBody`). It puts a body back to its previous iterate when its update is not finite, moves it more than 1 km on an
+axis in one iteration, or leaves a rotation that is not unit. Finiteness is tested on the bits.
+
+- *Placement matters.* A first form tested the update before writing it. The guard never fired in calm scenes, but the
+  scale showcase's hashes differed from step 30, and two chaotic GPU tests changed outcome (624 of 626 pass): the scale
+  showcase with the ball, farthest 10.93 m (bound 6.5), and the released bunny pile, residual energy 0.082 J. The same
+  happened with a never-true condition, so this came from how Metal compiled the solve, not from the guard firing.
+- *The shipped form* writes as before, reads the stored pose back, and restores it when it is not sane. As a default, its
+  showcase hashes equal the default's at every sample, and all 626 GPU tests pass.
+
+| Guard | Tetrahedron pours non-finite (2 s each) | Past a wall at 2 s (finite runs) | Fastest |
+|---|---|---|---|
+| off | 4 of 6 | 10, 16 | 1.4e3-1.6e5 m/s |
+| on (`world` case) | 0 of 16 | 20-34 | 1.0e5-2.0e5 m/s |
+| on (`tests-gpu/update-guard.gpu.test.ts`, three runs of 2 s) | 0 of 3 | 14, 15, 20 | |
+
+The same test with the guard off fails 3 of 3 times. The guard does not stop launches: a runaway body is held to 1 km an
+iteration (about 1e5 m/s) and is lost either way. Rejected bodies' contacts keep their λ, and that may account for the
+higher counts past a wall. Not covered: the particle primal, and `warmStartBodies` (a user-set angular velocity above
+about 1e21 rad/s overflows the same way there). Nothing is counted: the solve module binds `counters` read-only, and the
+primal is at eight storage buffers.
+
+**Why it ships off.** Any guard changes the text of every default solve module. Turned on as the default
+(`layout.ts BODY_UPDATE_GUARD = true`), 20 CPU tests fail (21 assertions), each pinning the module text of a default
+World or solver. The recorded log of one World differs in the solve module's text only: no buffer, write, layout,
+binding or dispatch changes. All pass again with it off (1,124 of 1,124 before this work's new test). The tests, by file:
+`bending` 141, `body-frame-inertia-variant` 187, `capsule-variant` 143, `cloth-strain-limit` 79, `damping` 79,
+`heightfield` 274, `islands` 151, `mesh-variant` 142, `particle-collision` 158, `self-collision` 113,
+`sensor-preparation` 205, `sleeping-gpu-host` 29, 38 and 43, `speculative-variant` 167 and 180, `strain-limit` 178 and 190,
+`world-anchors` 365, `world-particles` 137 and 328. Flipping it re-records those pins and changes nothing measured on
+the GPU.
+
 ## 2026-12-04 — Friction anisotropy and deep-contact recovery (STE-3702)
 
 What was run: `scripts/contact-stability.ts` (new cases `stop` and `fused`, pour traces and top speeds, every case

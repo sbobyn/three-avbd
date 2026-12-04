@@ -47,6 +47,7 @@ import { limitSolveWGSL } from './wgsl-strain-limit.ts';
 import { bendSolveWGSL, bendTopologyWGSL } from './wgsl-bending.ts';
 import { bodyFrameInertiaWGSL } from './wgsl-body-inertia.ts';
 import { type PositionPrecision, positionPrecisionWGSL } from './wgsl-position-precision.ts';
+import { checkStability, type SolveStability, stabilityWGSL } from './wgsl-stability.ts';
 import { LARGE_FACTOR, largestSmall } from './radii.ts';
 import { estimateOverlaps } from './overlap-estimate.ts';
 import { IGNORE_SLOT, NoCollideTable } from './no-collide.ts';
@@ -547,6 +548,14 @@ export interface GpuSolverOptions {
    */
   positionPrecision?: PositionPrecision;
   /**
+   * Contact-stability variants of the built-in solve module (STE-3702, ./wgsl-stability.ts, docs/API.md "Update
+   * guard"). `updateGuard`: a body whose primal update is not finite, moves it more than layout.ts MAX_ITERATION_MOVE
+   * or leaves a rotation that is not unit is put back to its previous iterate; its default is layout.ts
+   * BODY_UPDATE_GUARD (false). Absent (or false), the solve modules are exactly the default's. Not with a custom solve
+   * module.
+   */
+  stability?: SolveStability;
+  /**
    * Opt-in island sleeping (docs/SLEEPING_AND_DISPATCH_DESIGN.md §4, S3; ./sleeping.ts), with the
    * reference's thresholds (../ref/sleep.ts SleepParams: defaultSleep() is the recommended rule).
    * Default: none, and nothing of it is made, compiled or encoded. Not with fixed storage, a custom
@@ -849,6 +858,8 @@ export class GpuSolver3D {
   readonly bodyFrameInertia: boolean;
   /** GpuSolverOptions.positionPrecision (null: the default). */
   readonly positionPrecision: PositionPrecision | null;
+  /** GpuSolverOptions.stability, its defaults resolved (null: none of it). */
+  readonly stability: Readonly<SolveStability> | null;
   /** Whether the solve module holds the swing-twist limit rows (T_SWING_TWIST), as `hinge` (enableSwingTwist). */
   private swingTwist = false;
   /** @internal World command intent not submitted yet. */
@@ -1100,6 +1111,9 @@ export class GpuSolver3D {
     if (options.positionPrecision !== undefined && options.positionPrecision !== 'compensated' && options.positionPrecision !== 'displacement') throw new Error("GpuSolver3D: positionPrecision must be 'compensated' or 'displacement'");
     if (options.positionPrecision && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: positionPrecision needs the built-in solve shaders');
     this.positionPrecision = options.positionPrecision ?? null;
+    // layout.ts BODY_UPDATE_GUARD's default applies to the built-in modules; a custom one refuses only an explicit option
+    this.stability = options.shaders?.solve !== undefined && options.stability === undefined ? null : checkStability(options.stability, 'GpuSolver3D');
+    if (this.stability && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: stability needs the built-in solve shaders');
     this.distance = options.distanceElements ? 'rigid' : distanceCode(ref);
     this.hinge = ref.forces.some((f) => f instanceof Hinge);
     this.strainLimit = strainLimitCode(ref, 'GpuSolver3D');
@@ -1356,7 +1370,7 @@ ${particleArgs}    ` }),
     // Rigid-only solvers (no distance element) compile exactly the modules they did before D1-4
     const builtIn = this.distance === 'none' && !this.hinge && !this.swingTwist ? (this.sensorProof ? sensorProofSolveWGSL : solveBodyAuxWGSL) : solveWGSLFor(this.distance, this.hinge, this.sensorProof, this.swingTwist);
     const limited = this.strainLimit ? limitSolveWGSL(builtIn) : builtIn;
-    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? positionPrecisionWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), this.positionPrecision), custom: !!shaders.solve, particles, distance: this.distance, hinge: this.hinge, ...(this.swingTwist ? { swingTwist: true } : {}), sensorProof: this.sensorProof, ...(this.directPrimal ? { directPrimal: true } : {}), ...(this.jointTuning ? { joints: this.jointTuning } : {}), ...(this.bodyFrameInertia ? { bodyFrameInertia: true } : {}), ...(this.positionPrecision ? { positionPrecision: this.positionPrecision } : {}), ...(this.strainLimit ? { strainLimit: true } : {}), ...(this.bending ? { bending: true } : {}) });
+    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? stabilityWGSL(positionPrecisionWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), this.positionPrecision), this.stability), custom: !!shaders.solve, particles, distance: this.distance, hinge: this.hinge, ...(this.swingTwist ? { swingTwist: true } : {}), sensorProof: this.sensorProof, ...(this.directPrimal ? { directPrimal: true } : {}), ...(this.jointTuning ? { joints: this.jointTuning } : {}), ...(this.bodyFrameInertia ? { bodyFrameInertia: true } : {}), ...(this.positionPrecision ? { positionPrecision: this.positionPrecision } : {}), ...(this.stability ? { stability: this.stability } : {}), ...(this.strainLimit ? { strainLimit: true } : {}), ...(this.bending ? { bending: true } : {}) });
   }
 
   private allocateJoints(capacity: number): void {
@@ -2356,7 +2370,7 @@ ${particleArgs}    ` }),
   private builtInSolveCode(hinge: boolean, swingTwist: boolean, strainLimit: boolean, bending = this.bending): string {
     const code = this.distance === 'none' && !hinge && !swingTwist ? (this.sensorProof ? sensorProofSolveWGSL : solveBodyAuxWGSL) : solveWGSLFor(this.distance, hinge, this.sensorProof, swingTwist);
     const limited = strainLimit ? limitSolveWGSL(code) : code;
-    return positionPrecisionWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), this.positionPrecision);
+    return stabilityWGSL(positionPrecisionWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), this.positionPrecision), this.stability);
   }
 
   /**

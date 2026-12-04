@@ -7,8 +7,9 @@
 //
 //   pour   4,096 bodies (0.1 m cubes, or `--hulls` 0.1 m hulls of four shapes, `--hull-scale`) thrown into a closed room
 //          of six fixed boxes; counts bodies lost (faster than 15 m/s or past a wall), the fastest seen (every 10th
-//          step) and prints the first ones. `--n`, `--seed`, `--steps`; `--trace i` prints body i (and on the GPU its
-//          contacts) every step from `--trace-from` until it is lost. Slow in the reference (minutes).
+//          step) and prints the first ones. `--hull <shape>` only that shape, `--only-hulls` no boxes. `--n`, `--seed`,
+//          `--steps`; `--trace i` prints body i (and on the GPU its contacts) every step from `--trace-from` until it is
+//          lost. Slow in the reference (minutes).
 //   drop   one body (`--box '[x,y,z]'` or `--hull <shape>`) dropped turned at random onto a floor at `--v` m/s,
 //          `--trials` times: how many end below the floor's top or leave faster than they came.
 //   hit    a 0.18 m box at `--v` m/s hits a light body (`--light box|tetrahedron`) in zero gravity: its top speed.
@@ -37,6 +38,7 @@ import { convexHull, type HullShape } from '../src/avbd3d/hull.ts';
 import { GpuSolver3D, gpuParams3D, REF_UP } from '../src/avbd3d/gpu/solver.ts';
 import { BODY_FLOATS, B_ANGVEL, B_VEL, UP_AWARE_CONTACT_BASIS } from '../src/avbd3d/gpu/layout.ts';
 import { random } from '../tests/helpers/meshes.ts';
+import type { Body } from '../src/lib/index.ts';
 
 type V = number[];
 const which = process.argv[2] ?? '';
@@ -99,7 +101,8 @@ const spin = (d: Float32Array, i: number) => Math.hypot(d[i * BODY_FLOATS + B_AN
 
 async function pour() {
   const N = +arg('--n', '4096'), hulls = flag('--hulls'), scale = +arg('--hull-scale', '0.1');
-  const names = Object.keys(hullPoints());
+  const names = Object.keys(hullPoints()).filter((n) => !flag('--hull') || n === arg('--hull', ''));
+  const onlyHulls = flag('--only-hulls');
   const shapes = names.map((n) => hullOf(n, scale));
   const ref = new Solver();
   const half = 4;
@@ -116,8 +119,8 @@ async function pour() {
     const rotation = axisAngle([rand() - 0.5, rand() - 0.5, rand() - 0.5], Math.PI * rand());
     const position = [-1.9 + 0.25 * i + 0.02 * rand(), -1.9 + 0.25 * j + 0.02 * rand(), -1.9 + 0.36 * l];
     const velocity = [3 * (rand() - 0.5), 3 * (rand() - 0.5), -2];
-    if (hulls && k % 2 === 1) {
-      const si = (k >> 1) % shapes.length;
+    if (hulls && (onlyHulls || k % 2 === 1)) {
+      const si = (onlyHulls ? k : k >> 1) % shapes.length;
       hull(ref, shapes[si], 1, 0.4, position, rotation, velocity);
       kinds.push(`${names[si]} hull`);
     } else {
@@ -156,7 +159,7 @@ async function drop() {
   const shape = flag('--hull') ? hullOf(arg('--hull', 'tetrahedron'), +arg('--hull-scale', '0.1')) : null;
   const size = JSON.parse(arg('--box', '[0.1,0.1,0.1]'));
   const rand = random(3);
-  let through = 0, launched = 0, deepest = 0;
+  let through = 0, launched = 0, deepest = 0, top = 0;
   for (let t = 0; t < trials; t++) {
     const rotation = axisAngle([rand() - 0.5, rand() - 0.5, rand() - 0.5], Math.PI * rand());
     const ref = new Solver();
@@ -166,10 +169,11 @@ async function drop() {
     let low = 1, fast = 0, last = 0;
     await run(ref, 90 * per60, (d, step) => { low = Math.min(low, d![BODY_FLOATS + 2]); last = d![BODY_FLOATS + 2]; if (step > 4 * per60) fast = Math.max(fast, speed(d!, 1)); });
     deepest = Math.min(deepest, low);
+    top = Math.max(top, fast);
     if (last < 0) through++;
     else if (fast > v + 1) launched++;
   }
-  console.log(`drop (${mode}${flag('--ref-options') ? ', reference options' : ''}${arg('--refopts', '') || arg('--params', '')}): ${shape ? `${arg('--hull', 'tetrahedron')} hull of ${arg('--hull-scale', '0.1')}` : `box ${size}`} at ${v} m/s, ${trials} drops: ${through} end below the floor's top, ${launched} launched; lowest centre ${deepest.toFixed(3)} m`);
+  console.log(`drop (${mode}${flag('--ref-options') ? ', reference options' : ''}${arg('--refopts', '') || arg('--params', '')}): ${shape ? `${arg('--hull', 'tetrahedron')} hull of ${arg('--hull-scale', '0.1')}` : `box ${size}`} at ${v} m/s, ${trials} drops: ${through} end below the floor's top, ${launched} launched (fastest after landing ${top.toFixed(2)} m/s); lowest centre ${deepest.toFixed(3)} m`);
 }
 
 async function hit() {
@@ -343,6 +347,62 @@ async function stack() {
   }
 }
 
-const cases: Record<string, () => Promise<void>> = { pour, drop, hit, slap, slide, stack, stop, fused };
+/** The WC-6 first-run pour through World (y up, or `--z-up`): `--n` bodies, half 0.1 m hulls of four shapes (`--hull`
+ *  only that shape, `--only-hulls` no boxes), half 0.12-0.2 m boxes, at dt 1 / `--hz` (default 60) for `--seconds`, read
+ *  every 1/6 s (or `--per` steps). Lost (as \`pour\`): at any read, a centre 0.2 m past a wall's plane, faster than
+ *  15 m/s or not finite. Prints the first non-finite read. */
+async function world() {
+  if (!device) throw new Error(`GPU unavailable: ${skip}`);
+  const N = +arg('--n', '4096'), half = 4, dt = 1 / +arg('--hz', '60'), zUp = flag('--z-up');
+  const only = arg('--hull', ''), onlyHulls = flag('--only-hulls');
+  const up = (v: V): [number, number, number] => (zUp ? [v[0], v[1], v[2]] : [v[0], v[2], -v[1]]);
+  const upq = (q: V): [number, number, number, number] => (zUp ? [q[0], q[1], q[2], q[3]] : [q[0], q[2], -q[1], q[3]]);
+  const { World } = await import('../src/lib/index.ts');
+  const w = await World.create({ device, maxBodies: N + 8, dt, gravity: up([0, 0, -9.81]), ...JSON.parse(arg('--world', '{}')) });
+  Object.assign(w.solver.params, JSON.parse(arg('--params', '{}')));
+  try {
+    for (const a of [0, 1, 2]) for (const s of [-1, 1]) {
+      const size: [number, number, number] = [2 * half + 2, 2 * half + 2, 2 * half + 2]; size[a] = 1;
+      const position: [number, number, number] = [0, 0, 0]; position[a] = s * (half + 0.5);
+      w.addBox({ size, position, fixed: true, friction: 0.4 });
+    }
+    const names = Object.keys(hullPoints()).filter((n) => !only || n === only);
+    const shapes = names.map((n) => hullOf(n, +arg('--hull-scale', '0.1')));
+    const rand = random(+arg('--seed', '37'));
+    const bodies: { body: Body; kind: string }[] = [];
+    for (let k = 0; k < N; k++) {
+      const i = k % 16, j = Math.floor(k / 16) % 16, l = Math.floor(k / 256);
+      const rotation = upq(axisAngle([rand() - 0.5, rand() - 0.5, rand() - 0.5], Math.PI * rand()));
+      const position = up([-1.9 + 0.25 * i + 0.02 * rand(), -1.9 + 0.25 * j + 0.02 * rand(), -1.9 + 0.36 * l]);
+      const velocity = up([3 * (rand() - 0.5), 3 * (rand() - 0.5), -2]);
+      if (onlyHulls || k % 2 === 1) {
+        const si = (onlyHulls ? k : k >> 1) % shapes.length;
+        bodies.push({ body: w.addHull({ shape: shapes[si], position, rotation, velocity, friction: 0.4 })!, kind: `${names[si]} hull` });
+      } else {
+        const size = up([0.12 + 0.08 * rand(), 0.12 + 0.08 * rand(), 0.12 + 0.08 * rand()]).map(Math.abs) as [number, number, number];
+        bodies.push({ body: w.addBox({ size, position, rotation, velocity, friction: 0.4 })!, kind: 'box' });
+      }
+    }
+    const per = +arg('--per', String(Math.round(1 / 6 / dt))), reads = Math.round((+arg('--seconds', '5') / dt) / per);
+    const lost = new Map<number, string>();
+    let top = 0, firstNonFinite = '';
+    for (let r = 1; r <= reads; r++) {
+      for (let k = 0; k < per; k++) w.step();
+      await w.read();
+      bodies.forEach(({ body, kind }, i) => {
+        const out = Math.max(...body.position.map(Math.abs)), v = Math.hypot(...body.velocity);
+        if ((!(out < half + 0.2) || !(v < 15)) && !lost.has(i)) lost.set(i, `read ${r}: body ${i} (${kind}) at ${body.position.map((x) => x.toFixed(2))}, ${v.toFixed(1)} m/s`);
+        if (!firstNonFinite && ![...body.position, ...body.velocity].every(Number.isFinite)) firstNonFinite = `read ${r} (step ${r * per}): body ${i} (${kind}) at ${body.position.map((x) => x.toFixed(2))}`;
+        if (Number.isFinite(v)) top = Math.max(top, v);
+      });
+    }
+    console.log(`world pour (${zUp ? 'z' : 'y'} up, dt 1/${Math.round(1 / dt)}, seed ${arg('--seed', '37')}${only ? `, ${only} only` : ''}${onlyHulls ? ', hulls only' : ''}${arg('--params', '')}${arg('--world', '')}): ${lost.size} of ${N} lost, fastest ${top.toExponential(2)} m/s${firstNonFinite ? `; first non-finite at ${firstNonFinite}` : ''}`);
+    for (const line of [...lost.values()].slice(0, +arg('--show', '0'))) console.log(`  ${line}`);
+  } finally {
+    w.destroy();
+  }
+}
+
+const cases: Record<string, () => Promise<void>> = { pour, drop, hit, slap, slide, stack, stop, fused, world };
 if (!cases[which]) throw new Error(`contact-stability: one of ${Object.keys(cases).join(', ')}`);
 await cases[which]();
