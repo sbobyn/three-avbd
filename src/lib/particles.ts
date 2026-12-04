@@ -44,6 +44,15 @@ export interface DistanceOptions {
   strainLimit?: number;
 }
 
+export interface BendingOptions {
+  /**
+   * k (N·m): each element's bending stiffness, its energy ½ k c |s|² (Bergou et al. 2006's quadratic
+   * bending; docs/CLOTH_DESIGN.md §1.3). Finite and above 0. Its penalty ramps up to k (AVBD Eq. 16)
+   * with no multiplier, as a finite distance constraint's.
+   */
+  stiffness: number;
+}
+
 export interface AttachOptions {
   /**
    * Where the particle is held, in the frame of what it is attached to: a target's or a body's
@@ -236,6 +245,65 @@ export class DistanceConstraints {
   remove(): void {
     if (this.state !== 'held') return;
     this.world.removeDistances(this);
+  }
+  /** @internal */
+  markRemoved(): void {
+    this.state = 'removed';
+  }
+}
+
+/**
+ * Bending elements on a particle set (World.addBending, 2026-12-03, STE-3653 D3-4): one per hinge
+ * (an interior edge of a triangle mesh), four particles each.
+ */
+export class BendingElements {
+  readonly world: World;
+  readonly set: ParticleSet;
+  readonly count: number;
+  /** k (N·m). */
+  readonly stiffness: number;
+  /** @internal Each element's particles in the set: the edge, then the two vertices opposite it (4 a hinge). */
+  readonly quads: Uint32Array;
+  /** @internal Each element's cotangent weights (4 a hinge) and c = 3 / (A0 + A1), of the shape it was added in. */
+  readonly K: Float32Array;
+  readonly c: Float32Array;
+  /** @internal Solver slots once placed (empty until the next step). */
+  slots: number[] = [];
+  private state: 'held' | 'removed' = 'held';
+  private on = true;
+
+  /** @internal Made by World.addBending. */
+  constructor(world: World, set: ParticleSet, quads: Uint32Array, K: Float32Array, c: Float32Array, stiffness: number) {
+    this.world = world;
+    this.set = set;
+    this.quads = quads;
+    this.count = quads.length / 4;
+    this.K = K;
+    this.c = c;
+    this.stiffness = stiffness;
+  }
+
+  /** Still in the world (not removed, nor its particles). */
+  get holding(): boolean {
+    return this.state === 'held' && !this.world.isDestroyed;
+  }
+  /** Acting (holding and not disabled). */
+  get enabled(): boolean {
+    return this.holding && this.on;
+  }
+  /** Stop them acting (they stay in place, at no stiffness) or start them again, ramping afresh, from the next step. */
+  setEnabled(enabled: boolean): void {
+    if (typeof enabled !== 'boolean') throw new TypeError('BendingElements.setEnabled: enabled must be boolean');
+    this.world.enableBending(this, enabled);
+  }
+  /** @internal */
+  setOn(on: boolean): void {
+    this.on = on;
+  }
+  /** Take them out of the world. */
+  remove(): void {
+    if (this.state !== 'held') return;
+    this.world.removeBending(this);
   }
   /** @internal */
   markRemoved(): void {

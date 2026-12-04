@@ -25,13 +25,14 @@ import { CollisionStage3D, type CollisionInput } from './collision-stage.ts';
 import type { Rigid } from '../ref/body.ts';
 import { DistanceConstraint, IgnoreCollision, Joint, Spring } from '../ref/forces.ts';
 import { Hinge } from '../ref/hinge.ts';
+import { QuadraticBending } from '../ref/bending.ts';
 import { SwingTwist } from '../ref/swing-twist.ts';
 import { Manifold } from '../ref/manifold.ts';
 import { defaultParams, type Solver, type SolverParams } from '../ref/solver.ts';
 import {
   BODY_DIRTY, BODY_DISABLED, BODY_COLD, ARGS_ITEMS_3D, B_ANGVEL, B_INERTIAL_POS, B_INERTIAL_ROT, B_INITIAL_POS, B_INITIAL_ROT, B_MOMENT, B_POS, B_ROT, B_SIZE, B_VEL, BODY_FLOATS,
   C_CLASHING_COLORS, C_HELD_STEPS, C_MANIFOLDS, C_OVERFLOW_STEPS, C_TAIL_BODIES, CONTACT_WORDS, FLAG_DEEPEST_BOX_WITNESS, FLAG_FACE_BIAS, FLAG_SPARSE_COLORS, FLAG_MASS_PENALTY, FLAG_MATCH_NEAREST, FLAG_REUSE_CONTACTS, FLAG_REUSE_MANIFOLDS, FLAG_START_AT_REST, J_C0_ANG, J_C0_LIN, J_LAM_ANG, K_LAM, K_PEN, K_RA, K_RB, M_GEO, MANIFOLD_WORDS, SDF_ROLLING_BIT, SPARSE_COLOR_START, STICK_BIT,
-  J_BREAK_BEND, J_DIST_C0, J_DIST_LAMBDA, J_DIST_LIMIT, J_DIST_LIMIT_PENALTY, J_DIST_PENALTY, J_DIST_REST, J_DIST_STIFFNESS, J_LAM_LIN, J_PEN_ANG, J_PEN_LIN, J_RA, J_RB, J_REST, J_REST_START, J_YIELD, JOINT_FLOATS, PARAM_WORDS, PRELUDE_3D, SHAPE_BOX, SHAPE_CAPSULE, SHAPE_HULL, SHAPE_PARTICLE, SHAPE_SAIL, SHAPE_SPHERE, T_DISTANCE, T_JOINT, T_SPRING,
+  J_BEND_C, J_BEND_ENDS, J_BEND_K, J_BEND_PENALTY, J_BEND_STIFFNESS, J_BREAK_BEND, J_DIST_C0, J_DIST_LAMBDA, J_DIST_LIMIT, J_DIST_LIMIT_PENALTY, J_DIST_PENALTY, J_DIST_REST, J_DIST_STIFFNESS, J_LAM_LIN, J_PEN_ANG, J_PEN_LIN, J_RA, J_RB, J_REST, J_REST_START, J_YIELD, JOINT_FLOATS, PARAM_WORDS, PRELUDE_3D, SHAPE_BOX, SHAPE_CAPSULE, SHAPE_HULL, SHAPE_PARTICLE, SHAPE_SAIL, SHAPE_SPHERE, T_BEND, T_DISTANCE, T_JOINT, T_SPRING,
   T_SWING_TWIST, J_ST_FRAME, J_ST_SWING, J_ST_SWING_LAMBDA, J_ST_SWING_PENALTY, J_ST_SWING_Y, J_ST_SWING_Z, J_ST_TWIST, J_ST_TWIST_LAMBDA, J_ST_TWIST_LOWER, J_ST_TWIST_PENALTY, J_ST_TWIST_UPPER,
   T_HINGE, J_HINGE_ANGLE, J_HINGE_AXIS, J_HINGE_LIMIT_LAMBDA, J_HINGE_LIMIT_PENALTY, J_HINGE_LOWER, J_HINGE_MOTOR_LAMBDA, J_HINGE_MOTOR_MAX_TORQUE, J_HINGE_MOTOR_PENALTY, J_HINGE_MOTOR_SPEED, J_HINGE_UPPER, J_HINGE_ANGULAR_VELOCITY,
   IA_PCOLOR,
@@ -43,6 +44,7 @@ import { rotate, vec3 } from '../ref/math.ts';
 import { solveBodyAuxWGSL, sensorProofSolveWGSL, solveWGSLFor, type DistanceCode } from './wgsl-solve.ts';
 import { checkJointTuning, tuneJointsWGSL, type JointTuning } from './wgsl-joint-tuning.ts';
 import { limitSolveWGSL } from './wgsl-strain-limit.ts';
+import { bendSolveWGSL, bendTopologyWGSL } from './wgsl-bending.ts';
 import { bodyFrameInertiaWGSL } from './wgsl-body-inertia.ts';
 import { LARGE_FACTOR, largestSmall } from './radii.ts';
 import { estimateOverlaps } from './overlap-estimate.ts';
@@ -222,9 +224,10 @@ export function checkBreakBend(angle: number, what: string): void {
   if (angle !== Infinity && !(angle >= 0 && angle <= Math.PI)) throw new Error(`${what}: breakBend is an angle from 0 to π (rad), not ${angle}`);
 }
 
-/** The reference's forces the joint table holds (T_JOINT, T_SPRING, T_DISTANCE, T_HINGE, T_SWING_TWIST), in creation order. */
-type TableForce = Joint | Spring | DistanceConstraint | Hinge | SwingTwist;
-const tableForce = (f: unknown): f is TableForce => f instanceof Joint || f instanceof Spring || f instanceof DistanceConstraint || f instanceof Hinge || f instanceof SwingTwist;
+/** The reference's forces the joint table holds (T_JOINT, T_SPRING, T_DISTANCE, T_HINGE, T_SWING_TWIST, T_BEND), in creation order. */
+type TableForce = Joint | Spring | DistanceConstraint | Hinge | SwingTwist | QuadraticBending;
+const tableForce = (f: unknown): f is TableForce =>
+  f instanceof Joint || f instanceof Spring || f instanceof DistanceConstraint || f instanceof Hinge || f instanceof SwingTwist || f instanceof QuadraticBending;
 
 /**
  * The distance-element code the solve module needs for `ref` (./wgsl-solve.ts DistanceCode): the
@@ -822,6 +825,14 @@ export class GpuSolver3D {
    * with a limit (enableStrainLimits). Without one the modules are the ones solvers compiled before.
    */
   private strainLimit = false;
+  /**
+   * Whether the solve, particle and topology modules hold the bending elements (T_BEND,
+   * ./wgsl-bending.ts, STE-3653 D3-3/D3-4): from the reference at construction, or since the first
+   * appendBends (enableBending). Without one every module and buffer size is as before.
+   */
+  private bending = false;
+  /** The topology kernels without the bending variant (enableBending rewrites them). */
+  private topologyBase = '';
   /** GpuSolverOptions.joints, checked; null: the default modules. */
   private readonly jointTuning: Readonly<JointTuning> | null;
   /** GpuSolverOptions.bodyFrameInertia. */
@@ -1074,6 +1085,8 @@ export class GpuSolver3D {
     this.distance = options.distanceElements ? 'rigid' : distanceCode(ref);
     this.hinge = ref.forces.some((f) => f instanceof Hinge);
     this.strainLimit = strainLimitCode(ref, 'GpuSolver3D');
+    this.bending = ref.forces.some((f) => f instanceof QuadraticBending);
+    if (this.bending) GpuSolver3D.checkBendingOptions(options, 'GpuSolver3D');
     if (this.hinge && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: a custom solve module (shaders.solve) has no hinge rows: use the built-in solve shaders, or no Hinge');
     this.swingTwist = ref.forces.some((f) => f instanceof SwingTwist);
     if (this.swingTwist && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: a custom solve module (shaders.solve) has no swing-twist rows: use the built-in solve shaders, or no SwingTwist');
@@ -1113,7 +1126,9 @@ export class GpuSolver3D {
     const { dt, gravity, iterations, alpha, betaLin, betaAng, gamma } = ref;
     Object.assign(this.params, { dt, gravity, iterations, alpha, betaLin, betaAng, gamma, up: REF_UP });
     this.bodyCount = rigid.length;
-    this.colorRounds = options.colorRounds ?? 16;
+    // A reference with bending elements: 32 rounds, as appendBends sets them (their first colouring
+    // left stragglers on the cap's last colour at 16)
+    this.colorRounds = options.colorRounds ?? (this.bending ? 32 : 16);
     const plan = (this.fixed = options.fixed ?? null);
     // Only where the device can bind them, whatever the option says (else layouts are invalid)
     this.hulls = (options.hulls ?? true) && device.limits.maxStorageBuffersPerShaderStage >= 9;
@@ -1141,6 +1156,7 @@ export class GpuSolver3D {
     if (this.bodyCapacity < this.bodyCount) throw new Error('body buffer too small');
     // The body buffer and the buffers that never grow (a throw there releases what it made)
     this.storage = new SolverStorage3D(device, plan, this.bodyCapacity, options.bodyBuffer, this.particleCapacity);
+    if (this.bending) this.storage.jointArity = 4;
     this.bodyBuffer = this.storage.bodyBuffer;
     // From here on a throw releases what this solver made (never a caller's body buffer or device)
     try {
@@ -1313,14 +1329,16 @@ export class GpuSolver3D {
       }
 ${particleArgs}    ` }),
     });
+    this.topologyBase = makeTopologyWGSL(PRELUDE_3D, TOPOLOGY_ACCESSORS_3D, `atomicStore(&counters[${C_TAIL_BODIES}u], atomicLoad(&color[params.colorHistOffset + MAX_COLORS * ${histRow}]) - atomicLoad(&color[params.colorHistOffset + ${SPARSE_COLOR_START}u * ${histRow}]));`, C_CLASHING_COLORS, particles);
     this.topology = new TopologyStage(d, this.storage, {
       label: 'topology 3d',
-      code: makeTopologyWGSL(PRELUDE_3D, TOPOLOGY_ACCESSORS_3D, `atomicStore(&counters[${C_TAIL_BODIES}u], atomicLoad(&color[params.colorHistOffset + MAX_COLORS * ${histRow}]) - atomicLoad(&color[params.colorHistOffset + ${SPARSE_COLOR_START}u * ${histRow}]));`, C_CLASHING_COLORS, particles),
+      code: this.bending ? bendTopologyWGSL(this.topologyBase) : this.topologyBase,
       extra: ['read-only-storage'],
     });
     // Rigid-only solvers (no distance element) compile exactly the modules they did before D1-4
     const builtIn = this.distance === 'none' && !this.hinge && !this.swingTwist ? (this.sensorProof ? sensorProofSolveWGSL : solveBodyAuxWGSL) : solveWGSLFor(this.distance, this.hinge, this.sensorProof, this.swingTwist);
-    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? bodyFrameInertiaWGSL(tuneJointsWGSL(this.strainLimit ? limitSolveWGSL(builtIn) : builtIn, this.jointTuning), this.bodyFrameInertia), custom: !!shaders.solve, particles, distance: this.distance, hinge: this.hinge, ...(this.swingTwist ? { swingTwist: true } : {}), sensorProof: this.sensorProof, ...(this.directPrimal ? { directPrimal: true } : {}), ...(this.jointTuning ? { joints: this.jointTuning } : {}), ...(this.bodyFrameInertia ? { bodyFrameInertia: true } : {}), ...(this.strainLimit ? { strainLimit: true } : {}) });
+    const limited = this.strainLimit ? limitSolveWGSL(builtIn) : builtIn;
+    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), custom: !!shaders.solve, particles, distance: this.distance, hinge: this.hinge, ...(this.swingTwist ? { swingTwist: true } : {}), sensorProof: this.sensorProof, ...(this.directPrimal ? { directPrimal: true } : {}), ...(this.jointTuning ? { joints: this.jointTuning } : {}), ...(this.bodyFrameInertia ? { bodyFrameInertia: true } : {}), ...(this.strainLimit ? { strainLimit: true } : {}), ...(this.bending ? { bending: true } : {}) });
   }
 
   private allocateJoints(capacity: number): void {
@@ -1716,13 +1734,21 @@ ${particleArgs}    ` }),
         o[J_DIST_LIMIT] = f.limit;
         o[J_DIST_LIMIT_PENALTY] = f.penaltyLimit;
       }
+    } else if (f instanceof QuadraticBending) {
+      // T_BEND (layout.ts): the third and fourth particles as floats of their slots
+      o[J_BEND_PENALTY] = f.penalty;
+      o[J_BEND_STIFFNESS] = f.stiffness;
+      o.set(f.K, J_BEND_K);
+      o[J_BEND_C] = f.c;
+      o[J_BEND_ENDS] = index.get(f.bodyC)!;
+      o[J_BEND_ENDS + 1] = index.get(f.bodyD)!;
     } else {
       o[J_PEN_LIN + 3] = f.stiffness;
       o.set(f.rA, J_RA);
       o[J_RA + 3] = f.rest;
       o.set(f.rB, J_RB);
     }
-    this.info.set([f instanceof Joint ? T_JOINT : f instanceof DistanceConstraint ? T_DISTANCE : f instanceof Hinge ? T_HINGE : f instanceof SwingTwist ? T_SWING_TWIST : T_SPRING, a, b, 0], slot * 4);
+    this.info.set([f instanceof Joint ? T_JOINT : f instanceof DistanceConstraint ? T_DISTANCE : f instanceof Hinge ? T_HINGE : f instanceof SwingTwist ? T_SWING_TWIST : f instanceof QuadraticBending ? T_BEND : T_SPRING, a, b, 0], slot * 4);
     this.device.queue.writeBuffer(this.storage.jointBuffer, slot * JOINT_FLOATS * 4, o);
     this.device.queue.writeBuffer(this.storage.infoBuffer, slot * 16, this.info, slot * 4, 4);
     this.noCollide(a, b, slot);
@@ -1807,6 +1833,7 @@ ${particleArgs}    ` }),
     if (ref.forces.some((f) => f instanceof Hinge) && !this.hinge) throw new Error('seedFrom: the reference has hinges this solver was not made with');
     if (ref.forces.some((f) => f instanceof SwingTwist) && !this.swingTwist) throw new Error('seedFrom: the reference has swing-twist joints this solver was not made with');
     if (strainLimitCode(ref, 'seedFrom') && !this.strainLimit) throw new Error('seedFrom: the reference has strain limits this solver was not made with');
+    if (ref.forces.some((f) => f instanceof QuadraticBending) && !this.bending) throw new Error('seedFrom: the reference has bending elements this solver was not made with');
     const rigid = ref.bodies.filter((b) => !b.particle);
     const particles = ref.bodies.filter((b) => b.particle);
     // Unsorted: rigid bodies in the reference's order from 0, particles from particleBase
@@ -2303,10 +2330,11 @@ ${particleArgs}    ` }),
     this.hinge = true;
   }
 
-  /** The built-in solve module with or without the hinge, swing-twist and strain-limit rows, tuned. */
-  private builtInSolveCode(hinge: boolean, swingTwist: boolean, strainLimit: boolean): string {
-    const code = solveWGSLFor(this.distance, hinge, this.sensorProof, swingTwist);
-    return bodyFrameInertiaWGSL(tuneJointsWGSL(strainLimit ? limitSolveWGSL(code) : code, this.jointTuning), this.bodyFrameInertia);
+  /** The built-in solve module with or without the hinge, swing-twist, strain-limit and bending rows, tuned. */
+  private builtInSolveCode(hinge: boolean, swingTwist: boolean, strainLimit: boolean, bending = this.bending): string {
+    const code = this.distance === 'none' && !hinge && !swingTwist ? (this.sensorProof ? sensorProofSolveWGSL : solveBodyAuxWGSL) : solveWGSLFor(this.distance, hinge, this.sensorProof, swingTwist);
+    const limited = strainLimit ? limitSolveWGSL(code) : code;
+    return bodyFrameInertiaWGSL(tuneJointsWGSL(bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia);
   }
 
   /**
@@ -2326,6 +2354,107 @@ ${particleArgs}    ` }),
   /** Whether the solve modules hold the strain-limit rows (enableStrainLimits). */
   get strainLimitCode(): boolean {
     return this.strainLimit;
+  }
+
+  /**
+   * Throws (naming `what`) unless a solver with `options` can hold bending elements: built-in solve
+   * shaders and adaptive storage (the adjacency grows to four entries a joint slot), and neither
+   * island labels nor sleep, whose kernels read two endpoints a joint (STE-3653 D3-3).
+   */
+  private static checkBendingOptions(options: GpuSolverOptions, what: string): void {
+    if (options.shaders?.solve !== undefined) throw new Error(`${what}: a custom solve module (shaders.solve) has no bending rows: use the built-in solve shaders`);
+    if (options.fixed) throw new Error(`${what}: fixed storage budgets no bending elements: they need adaptive storage`);
+    if (options.islands) throw new Error(`${what}: bending elements are refused with islands (island labels read two endpoints a joint)`);
+    if (options.sleep !== undefined) throw new Error(`${what}: bending elements are refused with sleep (its kernels read two endpoints a joint)`);
+  }
+
+  /**
+   * Compile the bending variants of the solve, particle and topology modules (and of the
+   * native-sensor ones, when sensors are on) and size the adjacency for four endpoints a joint slot,
+   * once; appendBends does on its first element. Needs a particle region and the built-in solve
+   * shaders; refused with fixed storage, islands or sleep.
+   */
+  enableBending(): void {
+    if (this.bending) return;
+    if (this.destroyed) throw new Error('Solver is destroyed');
+    if (!this.particleCapacity) throw new Error('GpuSolver3D: bending elements need a particle region (maxParticles)');
+    if (this.solve.custom) throw new Error('GpuSolver3D: a custom solve module (shaders.solve) has no bending rows: use the built-in solve shaders');
+    if (this.fixed) throw new Error('GpuSolver3D: fixed storage budgets no bending elements: they need adaptive storage');
+    if (this.islands) throw new Error('GpuSolver3D: bending elements are refused with islands (island labels read two endpoints a joint)');
+    if (this.sleepStage) throw new Error('GpuSolver3D: bending elements are refused with sleep (its kernels read two endpoints a joint)');
+    // Every text first (a rewrite that misses throws before anything changes)
+    const topology = bendTopologyWGSL(this.topologyBase);
+    const solve = this.builtInSolveCode(this.hinge, this.swingTwist, this.strainLimit, true);
+    this.solve.recompile(solve, this.hinge, this.nativeSensors, this.swingTwist, this.strainLimit, true);
+    this.topology.recompile(topology);
+    this.bending = true;
+    this.storage.jointArity = 4;
+    this.rebuildBindings();
+  }
+
+  /** Whether the solve, particle and topology modules hold the bending elements (enableBending). */
+  get bendingCode(): boolean {
+    return this.bending;
+  }
+
+  /**
+   * @internal World (STE-3653 D3-4): quadratic bending elements (T_BEND, ./layout.ts; ../ref/bending.ts
+   * QuadraticBending) with fresh state, in one upload: each on four particle slots `x` (the shared
+   * edge x[0]–x[1], then the vertices opposite it), with the rest shape's cotangent weights `K`
+   * (QuadraticBending.weights), `c` = 3 / (A0 + A1) and `stiffness` k (N·m; 0: off). The first one
+   * compiles the bending variants (enableBending). Checked before any slot is taken. Returns their slots.
+   */
+  appendBends(specs: { x: ArrayLike<number>; K: ArrayLike<number>; c: number; stiffness: number }[]): number[] {
+    if (this.destroyed) throw new Error('Solver is destroyed');
+    for (const [k, { x, K, c, stiffness }] of specs.entries()) {
+      const ends = Array.from(x ?? []);
+      if (ends.length !== 4 || new Set(ends).size !== 4 || !ends.every((i) => this.particleCapacity > 0 && i >= this.particleBase && this.isBlock(i) && i < 2 ** 24)) {
+        throw new Error(`appendBends: spec ${k}: x is four different particle slots`);
+      }
+      const weights = Array.from(K ?? []);
+      if (weights.length !== 4 || !weights.every((w) => Number.isFinite(Math.fround(w)))) throw new Error(`appendBends: spec ${k}: K is four finite weights`);
+      if (!(c > 0 && Number.isFinite(Math.fround(c)))) throw new Error(`appendBends: spec ${k}: c is finite and above 0 (1/m²), not ${c}`);
+      if (!(stiffness >= 0 && Number.isFinite(Math.fround(stiffness)))) throw new RangeError(`appendBends: spec ${k}: stiffness is finite and at least 0 (N·m), not ${stiffness}`);
+    }
+    if (specs.length) this.enableBending();
+    // Colour cap for the elements' graph, as the constructor sizes it (max degree + 1 + spares):
+    // the cap otherwise grows only once a counters readback resolves, and a host that steps
+    // without yielding meanwhile solved a sheet needing 10 colours under 8, its clashing hard
+    // edges side by side, until it was non-finite (docs/FINDINGS.md, 2026-12-04). Only raises.
+    // Jones-Plassmann rounds as adapt's most (32), as after a clash: 16 left 29 of a 21 × 21
+    // sheet's particles uncoloured on its first step, and they kept the cap's last colour (16
+    // in use, not 10). adapt lowers both after quiet readbacks.
+    if (specs.length && !this.fixedColors) {
+      this.colorRounds = Math.max(this.colorRounds, 32);
+      const neighbours = new Map<number, Set<number>>();
+      for (const { x } of specs) {
+        for (let a = 0; a < 4; a++) {
+          let set = neighbours.get(x[a]);
+          if (!set) neighbours.set(x[a], (set = new Set()));
+          for (let b = 0; b < 4; b++) if (b !== a) set.add(x[b]);
+        }
+      }
+      let maxDegree = 0;
+      for (const set of neighbours.values()) maxDegree = Math.max(maxDegree, set.size);
+      this.colorCap = Math.max(this.colorCap, Math.min(MAX_COLORS, maxDegree + 1 + COLOR_SPARE));
+    }
+    return this.appendConstraints(specs.length, (k, o) => {
+      const { x, K, c, stiffness } = specs[k];
+      o[J_BEND_STIFFNESS] = stiffness;
+      o.set([K[0], K[1], K[2], K[3]], J_BEND_K);
+      o[J_BEND_C] = c;
+      o[J_BEND_ENDS] = x[2];
+      o[J_BEND_ENDS + 1] = x[3];
+      return [T_BEND, x[0], x[1]];
+    });
+  }
+
+  /** @internal World: bending elements' stiffness k (N·m; 0: off) from the next step; their penalties start afresh. */
+  setBendStiffness(slots: readonly number[], stiffness: number): void {
+    for (const slot of slots) if (!(Number.isInteger(slot) && slot >= 0 && slot < this.jointCount && this.info[slot * 4] === T_BEND)) throw new Error(`setBendStiffness: joint slot ${slot} is not a bending element`);
+    if (!(stiffness >= 0 && Number.isFinite(Math.fround(stiffness)))) throw new RangeError(`setBendStiffness: stiffness is finite and at least 0 (N·m), not ${stiffness}`);
+    const penalty = new Float32Array([0, 0, 0, stiffness]);
+    for (const slot of slots) this.device.queue.writeBuffer(this.storage.jointBuffer, (slot * JOINT_FLOATS + J_BEND_PENALTY) * 4, penalty);
   }
 
   /**

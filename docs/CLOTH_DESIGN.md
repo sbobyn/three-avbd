@@ -956,3 +956,83 @@ pass-through D3-1 left in `makeGroups`); the "not available yet" refusal is gone
   (largest edge strain 2.89% against 5.73% without; `tests-gpu/cloth.gpu.test.ts`). One existing
   assertion changed: `tests/cloth.test.ts` expected `strainLimit` to throw "not available yet"; it now
   expects a negative one to be refused.
+
+## D3-3/D3-4 progress note (2026-12-04, STE-3653)
+
+D3-3 and D3-4 are built: four-endpoint records in the 3D topology, and the quadratic bending element
+`T_BEND`, opt-in and compiled only into solvers that hold one. Source: `QuadraticBending` in
+`src/avbd3d/ref/bending.ts` (CPU reference), `src/avbd3d/gpu/wgsl-bending.ts` (the solve, particle and
+topology variants), `T_BEND` and `J_BEND_*` in `src/avbd3d/gpu/layout.ts`, `GpuSolver3D.appendBends`,
+`world.addBending` and `addCloth({ bending })`; usage: [API.md](API.md) "Bending"; measurements:
+[FINDINGS](FINDINGS.md), `docs/measurements/cloth-bending-2026-12-04.json` and
+`cloth-bending-cost-2026-12-04.json` (`scripts/cloth-bending.ts`). With no bending element a World or
+solver compiles byte-identical modules and makes, writes and dispatches what `main` did: a cloth World
+without `bending` (absent or 0) matches the fake-device log pinned on `967ed50` in
+`tests/cloth-strain-limit.test.ts` (`tests/bending.test.ts`), the pinned fingerprints and hashes are
+unedited, `oracle3d` is unchanged, and no existing assertion was edited. Departures and choices:
+
+1. **Endpoints 3 and 4 are floats in `restStart.xy`, not u32 words.** A bending record has no rest
+   anchor, and particle slots are below 2^24 (checked), so they are exact in f32. No new buffer, binding
+   or record size; solve and topology bind groups stay at 8 storage buffers.
+2. **Arity is a topology variant, not a generic `arity`/`endpoint(id, s)` with host
+   `endpointEntries`.** `endpoints4` reads a `T_BEND` record's four particles (−1 for a two-endpoint
+   record's last two); a body's neighbour index `e` covers adjacency entry `e / 3` and the `(e % 3)`-th
+   other endpoint, so the neighbour loops run three times as long only in this variant. The adjacency is
+   sized for four entries a joint slot (`BufferCapacities3D.jointArity`, absent by default). §1.6's
+   colours with real records equal the stand-ins' (10 and 10 on the 100 × 100 plane and the 9.6k
+   icosphere, no clashes).
+3. **`bend` stays and `bending` is added, not "replaces cross springs".** Replacing would change the
+   meaning and unit of an existing option; both may be combined. Decision 5's switch of the default is
+   left to the owner.
+4. **Flat rest only** (Bergou et al. 2006's constant Hessian `k c K_i² I`); no rest-curvature word and
+   no damping word (D3-6). An element added on a folded hinge pulls it flat.
+5. **The GPU sums edge vectors, `s = Σ_{l>0} K_l (x_l − x_0)`.** Summing positions cancelled metre-scale
+   f32 terms and missed the penalty bound (1.5e-3 relative); edge vectors give 6.5e-4.
+6. **Refused with islands, sleep, fixed storage and custom solve shaders** (the variants are not
+   composed with them); throws naming the option.
+7. **Colour cap and rounds on append.** `appendBends` raises the colour cap to the elements' largest
+   degree + 1 + 3 and the colouring rounds to 32 (a solver built from a reference with bending starts at
+   32 rounds). Without it a sheet stepped without a readback clashed under the starting cap of 8 and
+   went non-finite; with 16 rounds its first colouring left stragglers on the cap's last colour (16 in
+   use for 10). `adapt` lowers both after quiet readbacks.
+8. **§8.2 at the GPU's own sheet sizes:** an 8 × 8 corner-hung sheet (not 6 × 6), soft (1e-4 N·m) and
+   stiff (50 N·m, its penalty ramping), four seeds each: poses ≤ 3.2e-7 m over two steps (bound 1e-6 a
+   step); penalties within 6.5e-4 relative (bound 1e-3).
+9. **§8.3, CPU:** rigid-motion invariance as energy within 1e-9 relative under translation and
+   rotation, and zero energy on any flat placement; the stamped Hessian is exactly `k c K_i² I` (1e-9)
+   and the gradient matches finite differences within 1e-6; the finite-difference Hessian within 1e-5
+   (the bound 1e-6 is below the differencing noise at a 1e-6 step).
+10. **The cantilever bound is restated.** "δ·k/L⁴ within 5% over 3 lengths" cannot hold for the discrete
+    strip: the exact solution of the same elements (a dense linear solve) spreads 18.2% over L 0.3–0.5 m,
+    because two pinned columns clamp it about 3.4 cm inside (δ ∝ (L + 0.034)⁴). Measured instead, at
+    100 iterations, 30 s, GPU defaults: tip droop against the exact discrete droop, all nine cases within
+    0.09% (bound 2%), δ·k at one L constant within 0.06%. Two conditions: **the strip at height 0**
+    (at 1 m the same strips stopped 2% to 42% short, barely moved by iterations, 400 taking L 0.3,
+    k 1 from −14% to −10%; at 100 m it did not move: f32 positions near 1 m resolve 1.2e-7 m, below a stiff strip's per-step progress near rest),
+    and **the GPU's `startAtRest`** (the CPU reference's adaptive warm start pumps this light, stiff strip
+    into swinging, and the GPU at the reference's parameters does exactly the same). `k = ∞` is not
+    offered: the element is soft only.
+11. **Sheets under-converge at practical iterations.** The clamped 21 × 21 sheet's droop follows 1/k
+    (δ·k within 2.5% at 20 iterations and 0.4% at 80 for k 1–10 N·m), but after 20 s it has reached
+    only 13% of the exact droop at 20 iterations and 45% at 80, still creeping, while its kinetic energy
+    reads settled (≤ 1e-6 J/kg). On the drape, k ≥ 1e-3 N·m stays near flat at 20 iterations and
+    drapes at 80. A KE threshold is not a settling test for stiff bending.
+
+**Acceptance** (M4 Max only; `pnpm check`; bounds in `scripts/cloth-bending.ts`' header, stated before
+measuring, with its revisions):
+
+| Case | Bound | Measured |
+|---|---|---|
+| D3-3 colours (§1.6 graphs, real records against stand-ins) | ±2, no clashes | 10 against 10 on both, no clashes |
+| `tests-gpu/pending-colors.gpu.test.ts` | bit-exact | unchanged, passes |
+| §8.2 parity | poses 1e-6 m a step; penalties 1e-3 | 3.2e-7 m over two steps; 6.5e-4 |
+| FD Hessian, rigid motion | as item 9 | held |
+| Cantilever (height 0, against the exact discrete droop) | 2% | worst 0.09%; L⁴ spread 18.3% (exact 18.2%) |
+| Sweep trend (clamped sheet) | droop falls with k | at 20 iterations yes; at 80 yes from 1e-2 (1e-4 and 1e-3 still swinging and folding at 20 s) |
+| Drape trend (41 × 41 over a sphere) | folds do not increase with k | at 80 iterations 16, 8, 6, 5, 0 folds for k 0–1e-2, drape coefficient 0.115 → 1.016; at 20 iterations not monotone (13 folds at 1e-5 against 9) and k ≥ 1e-3 not yet draped |
+| Settling | KE ≤ 1e-6 J/kg | met for k ≥ 1 N·m (but under-converged, item 11); soft sheets 2.6e-6 to 7.1e-5 at 20 s |
+| Finite, no overflow | everywhere | every run finite after item 7's fix; no overflow |
+| Cost (hanging sheet, 10 iterations) | bending within 1.5× of edges only (not a gate) | wall 1.35×, 1.53×, 2.25× at 2.5k, 10k, 40k; 331–351 dispatches against cross springs' 435 (10–11 colours against 16); GPU time 0.96–1.18× cross springs' |
+
+Not done: rest curvature, damping (D3-6), aero (D3-5), the scene spec (D3-8), and switching
+`addCloth`'s default from cross springs to bending.

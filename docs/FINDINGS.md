@@ -2,6 +2,62 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — Quadratic bending: exact at rest at height 0, f32 stalls it at 1 m, and stiff sheets under-converge (STE-3653, D3-3 and D3-4)
+
+Opt-in bending elements on four particles (API: [Bending](API.md#bending-d3-3-and-d3-4-2026-12-03-ste-3653);
+design, departures and the acceptance table: [CLOTH_DESIGN](CLOTH_DESIGN.md) "D3-3/D3-4 progress
+note"). Measured with `scripts/cloth-bending.ts` (records in `docs/measurements/cloth-bending-2026-12-04.json`
+and `cloth-bending-cost-2026-12-04.json`) and `tests/bending-ref.test.ts`, `tests/bending.test.ts`,
+`tests-gpu/bending.gpu.test.ts`. M4 Max, Node, Dawn (`apple · metal-3`); other agents' GPU tests shared
+the machine during the behaviour runs (listed in the record), not during the cost samples. Nothing
+here is for the M1 or the GTX 1080.
+
+- **Parity.** Seeded single steps on an 8 × 8 corner-hung sheet: poses within 3.2e-7 m over two
+  steps, penalties within 6.5e-4 relative. The first GPU version summed `Σ K_l x_l` over positions and
+  missed (1.5e-3: f32 cancelled metre-scale terms to leave micrometres); it sums edge vectors.
+- **Cantilever: exact at height 0, short at 1 m.** A 2-wide strip clamped by two pinned columns, GPU
+  defaults, 100 iterations, 30 s, against the exact linear droop of the same elements (dense solve, f64):
+  at height 0 all nine cases (L 0.3, 0.4, 0.5 m × k 0.3, 1, 3 N·m) are within 0.09% (e.g. L 0.3, k 1:
+  0.657 mm against 0.657). At height 1 m the same strips settled 2.4% to 42.1% short (k 1: 0.553 mm,
+  −15.9%; k 3: −40% to −42%), unchanged by stiffer edges, the mass penalty or α 0, and only to −10.3% at 400 iterations;
+  L 0.3, k 1 at heights 0, 1 and 100 m: +1.8% (100 iterations, 10 s), −14.4%, −100% (it never moves).
+  f32 resolves 1.2e-7 m at 1 m, and a stiff strip's per-step progress near rest falls below it, so
+  it freezes short of equilibrium. Any scene whose stiff bending rests far from the origin will stop
+  short; not addressed here (a local origin per cloth would be the fix).
+- **δ·k/L⁴ is not constant for this strip**, so §8.3's 5% ratio bound cannot hold: the exact discrete
+  solution spreads 18.2% over the three lengths (two pinned columns clamp it about 3.4 cm inside); the
+  GPU spreads 18.3%. δ·k at one length: within 0.06%.
+- **The CPU reference's adaptive warm start pumps the light, stiff strip** into swinging (tip between
+  −0.2 and +0.45 m over 10 s); the GPU at the reference's parameters does the same; at its defaults
+  (`startAtRest`) it is stable.
+- **A NaN from the colour cap, fixed.** A World cloth with bending stepped 120 frames between reads
+  (the script's sweep at 1e-4 N·m, hard edges) went non-finite by frame 120; read every frame it did
+  not. The starting cap (8) was sized before the records existed; the sheet needs 10 colours, clashed
+  from its first step (30 clashes), and its clashing hard edges solved side by side diverged. The cap
+  grows only when a counters readback resolves, which a host that never yields does not let happen.
+  `appendBends` now raises the cap to the elements' degree + 1 + 3 and the rounds to 32; regression
+  test in `tests-gpu/bending.gpu.test.ts` (it fails without the fix: 30 clashes, 8 colours).
+  Distance elements appended through the World have the same dependence on readbacks; a sheet of
+  them needs 6–7 colours, under the starting 8, so it did not show.
+- **Stiff sheets under-converge.** A 21 × 21 sheet (5 cm, hard edges, two rows clamped, 0.1 kg/m²) at
+  k 1, 3, 10 N·m: droop ∝ 1/k (δ·k within 2.5% at 20 iterations, 0.4% at 80), but at 20 s it has reached
+  13.2–13.5% of the exact droop at 20 iterations and 45.3–45.5% at 80, creeping steadily, with KE
+  1e-10 to 6e-8 J/kg: "settled" by a KE threshold while far from rest. Softer sheets (≤ 1e-3 N·m) swing
+  through the clamp line and fold for several seconds.
+- **Drape** (41 × 41 at 2.5 cm, 2e4 N/m edges, onto a 0.25 m sphere, 10 s): at 80 iterations folds
+  16, 8, 6, 5, 0 and drape coefficient 0.115, 0.155, 0.204, 0.375, 1.016 for k 0, 1e-5, 1e-4, 1e-3,
+  1e-2 N·m, the textile trend. At 20 iterations k ≥ 1e-3 had not draped by 10 s (near flat, sinking),
+  and 1e-5 made 13 folds against 9 without bending.
+- **Cost** (a hanging sheet, top row pinned, 2e4 N/m edges, 10 iterations; interleaved wall time,
+  then isolated-step GPU time, third sample, no other GPU work seen): edges only 2.24 / 2.01 / 2.56 ms
+  at 2.5k / 10k / 40k particles; with cross springs (today's `bend`) 4.07 / 4.03 / 5.17; with bending
+  3.01 / 3.07 / 5.74, so bending is 1.35×, 1.53×, 2.25× edges only and 0.74×, 0.76×, 1.11× cross springs.
+  Dispatches: 255 / 235 / 255, 435, and 331 / 351 / 331; colours 7 / 6 / 7, 16, and 10 / 11 / 10 (the
+  cross-spring graph has the same neighbours; that its solvers sit at 16 colours, as bending's did at 16
+  rounds, is likely the same first-colouring stragglers: not checked, cross springs unchanged here). The three samples differed by up to 2× in absolute time
+  (clock state); the ratios within a sample are what is reported. The first sample, before the
+  reference constructor started bending solvers at 32 rounds, had bending at 16 colours and 435
+  dispatches, 1.02–1.10× cross springs.
 ## 2026-12-04 — Held steps in Worlds without geometry: manifolds start at one a body; opt-in `storage.perBody` holds none (STE-3699)
 
 What was run: the same `adapt` probe as the geometry entry below (every counters readback logged) on the scale
