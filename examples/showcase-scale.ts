@@ -7,7 +7,7 @@
 import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { BodyMesh, type Body, recommendedLimits, type Vec3, World } from '../src/lib/index.ts';
-import { BALL, buildScale, type Clamp, clampCount, COUNTS, countAt, positionOf, PRESETS, type ScaleScene, scaleLayout, SLIDER_STEPS, worldOptions } from './showcase-scale-scene.ts';
+import { BALL, buildScale, type Clamp, clampCount, COUNTS, countAt, positionOf, PRESETS, type ScaleScene, scaleLayout, SLIDER_STEPS, STORAGE, worldOptions } from './showcase-scale-scene.ts';
 import { releaseRenderer, requireWebGpu, startExample } from './startup.ts';
 
 const status = document.getElementById('status')!;
@@ -95,7 +95,7 @@ try {
     holder.run = null;
     const clamp = clampCount(requested, limits as { maxStorageBufferBindingSize: number; maxBufferSize: number });
     const layout = scaleLayout(clamp.count);
-    const world = await World.create({ renderer, ...worldOptions(layout), ...(SLEEP ? { sleep: true } : {}) });
+    const world = await World.create({ renderer, ...worldOptions(layout), storage: STORAGE, ...(SLEEP ? { sleep: true } : {}) });
     if (startup.stopped) { world.destroy(); return; }
     // One step a frame at most: slower than 60 fps the simulation slows down instead of spiralling
     world.maxSubsteps = 1;

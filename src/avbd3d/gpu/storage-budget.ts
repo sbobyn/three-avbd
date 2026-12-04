@@ -14,8 +14,17 @@ export { scanBytes } from './buffer-descriptor.ts';
 
 /** How a World's solver storage behaves: grows on demand (the default), or fixed at creation. */
 export type WorldStorageOptions =
-  | { growth: 'adaptive' }
+  | { growth: 'adaptive'; perBody?: AdaptiveStoragePerBody }
   | (FixedStorageCounts & GeometryStorageSize);
+
+/**
+ * Adaptive storage's starting pair, manifold and contact capacities per body slot (maxBodies, plus
+ * maxParticles), used where they exceed the defaults (STORAGE_FLOORS.perBody, and the 4096/8192
+ * minimums); manifolds are capped at the pairs. Opt-in (STE-3699): storage still grows from readbacks
+ * past it, but a pour that would outgrow the defaults between readbacks is not held while they grow.
+ * Absent, the World allocates as before.
+ */
+export type AdaptiveStoragePerBody = { pairs?: number; manifolds?: number; contacts?: number };
 
 /** The geometry buffer's size in vec4s (the hull buffer, docs/WORLD_COLLIDERS_DESIGN.md §4.2) under either of its names; one of the two, not both. */
 export type GeometryStorageSize =
