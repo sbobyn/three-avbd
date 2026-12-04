@@ -1,0 +1,120 @@
+// What continuous collision's first slice costs a step (STE-3343 WC-12, src/avbd3d/gpu/wgsl-ccd.ts; FINDINGS
+// 2026-12-04 "Continuous collision, first slice"): the same scene made twice, without `ccd` and with
+// `ccd: { minSpeed }`, stepped in lockstep, then timed in batches of `per` steps with the queue drained, interleaved
+// over `rounds` rounds; per World the median ms per step and the spread (min-max of the batch means).
+//
+//   pile 10k      the 10,000-box pile of scripts/sleep-world.ts (no sleep), timed settled after `lead` steps
+//   mesh pour     tests-gpu/box-hull-mesh.gpu.test.ts' scale case: 2,048 boxes and 2,048 hulls poured into a closed
+//                 room of 10,800 triangles, timed while falling (from step 30) and settled (after 900 steps)
+//   box pour      the same in a room of six fixed boxes (where this slice's speculative contacts act)
+//
+// Wall time on a shared GPU: run alone (pgrep -fl "bench3d|bench2d|tests-gpu" first).
+//
+//   node --experimental-transform-types --no-warnings scripts/ccd-cost.ts [minSpeed] [rounds]
+
+import { type Body, type Quat, type Vec3, World } from '../src/lib/index.ts';
+import { device, skip } from '../tests-gpu/device.ts';
+import { addHullAt, hullOf, hullPoints } from '../tests-gpu/poly-oracle.ts';
+import { random, roomMesh } from '../tests/helpers/meshes.ts';
+
+if (skip || !device) {
+  console.log(`skipped: ${skip}`);
+  process.exit(0);
+}
+const gpu = device;
+const minSpeed = Number(process.argv[2] ?? 2);
+const rounds = Number(process.argv[3] ?? 5);
+const per = 30;
+
+async function pile(ccd: boolean): Promise<World> {
+  const [n, layers] = [25, 16];
+  const world = await World.create({ device: gpu, maxBodies: n * n * layers + 1, ...(ccd ? { ccd: { minSpeed } } : {}) });
+  world.addBox({ size: [400, 1, 400], position: [0, 0, 0], fixed: true });
+  let state = 1;
+  const rnd = (): number => ((state = (state * 1664525 + 1013904223) >>> 0) / 2 ** 32) * 2 - 1;
+  for (let k = 0; k < layers; k++) for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+    const size: Vec3 = [0.8 + 0.2 * rnd(), 0.6, 0.8 + 0.2 * rnd()];
+    const position: Vec3 = [i * 1.2 + 0.2 * rnd(), 1 + k * 0.9, j * 1.2 + 0.2 * rnd()];
+    const a = 0.3 * rnd();
+    const rotation: Quat = [0, Math.sin(a / 2), 0, Math.cos(a / 2)];
+    world.addBox({ size, position, rotation });
+  }
+  return world;
+}
+
+const axisAngle = (axis: number[], a: number): Quat => {
+  const l = Math.hypot(axis[0], axis[1], axis[2]);
+  const s = Math.sin(a / 2) / l;
+  return [axis[0] * s, axis[1] * s, axis[2] * s, Math.cos(a / 2)];
+};
+
+async function pour(walls: 'mesh' | 'box', ccd: boolean): Promise<World> {
+  const N = 4096, half = 4;
+  const world = await World.create({ device: gpu, maxBodies: N + 8, ...(ccd ? { ccd: { minSpeed } } : {}) });
+  if (walls === 'mesh') world.addStaticMesh(roomMesh([2 * half, 2 * half, 2 * half], 30), { friction: 0.4 });
+  else {
+    for (const a of [0, 1, 2]) for (const s of [-1, 1]) {
+      const size: Vec3 = [2 * half + 2, 2 * half + 2, 2 * half + 2];
+      size[a] = 1;
+      const position: Vec3 = [0, 0, 0];
+      position[a] = s * (half + 0.5);
+      world.addBox({ size, position, fixed: true, friction: 0.4 });
+    }
+  }
+  const shapes = Object.entries(hullPoints()).filter(([name]) => name !== 'tetrahedron').map(([, p]) => hullOf(p, 0.25));
+  const rand = random(37);
+  const bodies: Body[] = [];
+  for (let k = 0; k < N; k++) {
+    const i = k % 16, j = Math.floor(k / 16) % 16, l = Math.floor(k / 256);
+    const rotation = axisAngle([rand() - 0.5, rand() - 0.5, rand() - 0.5], Math.PI * rand());
+    const position: Vec3 = [-3.375 + 0.45 * i + 0.02 * rand(), -3.6 + 0.45 * l, -3.375 + 0.45 * j + 0.02 * rand()];
+    const velocity: Vec3 = [3 * (rand() - 0.5), 0, 3 * (rand() - 0.5)];
+    if (k % 2 === 0) bodies.push(world.addBox({ size: [0.2 + 0.1 * rand(), 0.2 + 0.1 * rand(), 0.2 + 0.1 * rand()], position, rotation, velocity, friction: 0.4 })!);
+    else bodies.push(addHullAt(world, shapes[(k >> 1) % shapes.length], position, rotation, { velocity, friction: 0.4 }));
+  }
+  return world;
+}
+
+const median = (v: number[]) => [...v].sort((a, b) => a - b)[v.length >> 1];
+
+/** Lockstep to `lead`, then interleaved timed batches; returns [median, min, max] per World. */
+async function time(worlds: [string, World][], lead: number, batches = 3): Promise<void> {
+  for (let i = 0; i < lead; i++) for (const [, w] of worlds) w.step();
+  await gpu.queue.onSubmittedWorkDone();
+  const samples: Record<string, number[]> = Object.fromEntries(worlds.map(([name]) => [name, []]));
+  for (let r = 0; r < rounds; r++) {
+    for (const [name, w] of worlds) {
+      for (let b = 0; b < batches; b++) {
+        await gpu.queue.onSubmittedWorkDone();
+        const t = performance.now();
+        for (let i = 0; i < per; i++) w.step();
+        await gpu.queue.onSubmittedWorkDone();
+        samples[name].push((performance.now() - t) / per);
+      }
+    }
+  }
+  const base = median(samples[worlds[0][0]]);
+  for (const [name, w] of worlds) {
+    const v = samples[name];
+    const c = await w.solver.readCounters();
+    console.log(`| ${name} | ${median(v).toFixed(3)} | ${Math.min(...v).toFixed(3)}-${Math.max(...v).toFixed(3)} | ${(median(v) / base).toFixed(3)} | ${c.manifolds} | ${c.contacts} | ${c.ccdReachCapped ?? '-'} |`);
+  }
+}
+
+console.log(`minSpeed ${minSpeed} m/s, ${rounds} rounds of 3 batches of ${per} steps per World\n`);
+console.log('| scene, World | ms/step median | spread (min-max) | of off | manifolds | contacts | reach capped |');
+console.log('|---|---|---|---|---|---|---|');
+{
+  const worlds: [string, World][] = [['pile 10k settled, off', await pile(false)], ['pile 10k settled, ccd', await pile(true)]];
+  await time(worlds, 600);
+  for (const [, w] of worlds) w.destroy();
+}
+for (const walls of ['mesh', 'box'] as const) {
+  // Falling: a short window from step 30 (one round, so both Worlds see the same phase of the pour)
+  const falling: [string, World][] = [[`${walls} pour falling, off`, await pour(walls, false)], [`${walls} pour falling, ccd`, await pour(walls, true)]];
+  const keep = rounds;
+  await time(falling, 30, 1);
+  const settled: [string, World][] = falling.map(([name, w]) => [name.replace('falling', 'settled'), w]);
+  await time(settled, 900 - 30 - keep * per);
+  for (const [, w] of falling) w.destroy();
+}

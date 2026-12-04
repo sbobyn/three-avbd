@@ -65,6 +65,15 @@ export function checkParticleContactDistance(distance: unknown, maxParticles: nu
   return distance;
 }
 
+/** WorldOptions.ccd: null (off) or `{ minSpeed }`, a finite speed of at least 0 (m/s; 0: off). Returns the speed. */
+export function checkCcd(ccd: unknown, what = 'World.ccd'): number {
+  if (ccd === null) return 0;
+  if (typeof ccd !== 'object') throw new TypeError(`${what} must be { minSpeed } or null, not ${String(ccd)}`);
+  const minSpeed = (ccd as { minSpeed?: unknown }).minSpeed;
+  if (!(typeof minSpeed === 'number' && minSpeed >= 0 && Number.isFinite(Math.fround(minSpeed)))) throw new RangeError(`${what}: minSpeed must be a finite speed of at least 0 (m/s), not ${String(minSpeed)}`);
+  return minSpeed;
+}
+
 /** The most fixed steps one update runs: an integer, at least 1. */
 export function checkMaxSubsteps(n: unknown, what = 'World.maxSubsteps'): number {
   if (!Number.isSafeInteger(n) || (n as number) < 1) throw new RangeError(`${what} must be a positive integer, not ${String(n)}`);
