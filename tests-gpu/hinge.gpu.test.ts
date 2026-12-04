@@ -170,3 +170,56 @@ gpuTest('hinge: multipliers, penalties and the tracked angle carry across steps 
     gpu.destroy();
   }
 });
+
+/** A 1 kg 0.1 x 0.1 x 1 rod hanging along -z from a static block, hinged about its own long axis, spun at w rad/s into ±0.5 rad, no gravity. */
+function spunRod(w: number): { ref: Solver; hinge: Hinge } {
+  const ref = new Solver();
+  ref.gravity = 0;
+  const top = new Rigid(ref, [0.2, 0.2, 0.2], 0, 0.5, [0, 0, 5]);
+  const rod = new Rigid(ref, [0.1, 0.1, 1], 100, 0.5, [0, 0, 4.5]);
+  rod.velocityAng.set([0, 0, w]);
+  const hinge = new Hinge(ref, top, rod, [0, 0, 0], [0, 0, 0.5], [0, 0, -1]);
+  hinge.lower = -0.5;
+  hinge.upper = 0.5;
+  return { ref, hinge };
+}
+
+gpuTest('hinge: a rod spun about its own long axis holds its limit, and matches the reference at the limit (STE-3697)', async (device) => {
+  // Its moment about the axis is 1/50 of the others. Before the fix the limit row flipped between
+  // acting and not from one iteration to the next and the rod crept through at about 0.1 rad/s,
+  // on the GPU as in the reference. Bound: under 1° past over 4 s.
+  for (const w of [2, 6, -6]) {
+    const { ref } = spunRod(w);
+    const gpu = seeded(device, ref);
+    let past = 0;
+    for (let s = 0; s < 240; s++) {
+      gpu.step();
+      if (s % 10 === 9) {
+        const angle = (await gpu.readJoints())[J_HINGE_ANGLE];
+        past = Math.max(past, angle - 0.5, -0.5 - angle);
+      }
+    }
+    console.log(`spun at ${w} rad/s: ${((past * 180) / Math.PI).toFixed(3)}° past the limit (GPU, 240 steps)`);
+    assert.ok(past < Math.PI / 180, `spun at ${w} rad/s: ${(past * 180) / Math.PI}° past the limit`);
+    gpu.destroy();
+  }
+  // Single steps from the reference's state at and after the impact (the row in contact)
+  const { ref, hinge } = spunRod(6);
+  let frame = 0;
+  let worst = 0;
+  for (const at of [3, 6, 20, 60, 120]) {
+    while (frame < at) {
+      ref.step();
+      frame++;
+    }
+    const gpu = seeded(device, ref);
+    gpu.step();
+    ref.step();
+    frame++;
+    const d = await poseDiff(gpu, ref);
+    worst = Math.max(worst, d);
+    assert.ok(d < 2e-5, `spun frame ${at}: pose diff ${d} (angle ${hinge.angle})`);
+    gpu.destroy();
+  }
+  console.log(`spun: pose ${worst.toExponential(2)} over single steps`);
+});

@@ -166,13 +166,20 @@ function solveModules(): [string, string][] {
   return out;
 }
 
-/** SHA-256 of each log joined by newlines and its length; of the solve modules, named and joined, and their count. Taken on origin/main at 9c8c62b. */
+/**
+ * SHA-256 of each log joined by newlines and its length; of the solve modules, named and joined, and their count. Taken on
+ * origin/main at 9c8c62b. Re-recorded once by the lead (2026-12-03, STE-3697) for the three Worlds and the module list,
+ * which all hold a hinge: the hinge-limit creep fix changed the hinge code in wgsl-solve.ts on purpose. With main's
+ * wgsl-solve.ts the 9c8c62b values below still hold (checked before re-recording); `solver`, which has no hinge, is unchanged.
+ * 9c8c62b values: joints and capsule fbf9cb10…deef47; joint tuning and native hull 1cda664a…b4c054; particles and direct
+ * primal 3cd9b790…f78ca5; modules db279830…7dad91.
+ */
 const MAIN_FINGERPRINTS: Record<string, [string, number]> = {
-  'joints and capsule, 8 storage buffers': ['fbf9cb1055443ca32da81396350ecc21442620503c98423a82340f12d8deef47', 2643],
-  'joint tuning and native hull, fixed storage, 9 storage buffers': ['1cda664ab3905db0ed0af4fd6ba04f7b909c3fc85c1195af0af6367422b4c054', 2579],
-  'particles and direct primal, 8 storage buffers': ['3cd9b790fbfe6017f61d8ba83567cbbfe941f7779fbbc405cf75032b71f78ca5', 4302],
+  'joints and capsule, 8 storage buffers': ['8abf1fb6cabe71d601e37fb76932e475658bff728b3e7e47faaea40ab71fb144', 2643],
+  'joint tuning and native hull, fixed storage, 9 storage buffers': ['c38fc62a6e8cd8d2c8433e5e57a933528db92f5b1e4cd5f31afacc34d8b55930', 2579],
+  'particles and direct primal, 8 storage buffers': ['6c792e0364971c7c8173c2115e1530f9817631c7aaa492a6e90b15c70512a0c4', 4302],
   solver: ['63cfc79cb34196f9349e3508d85762fda9f7ae64529ae4f10de36e5f172d7b7e', 1285],
-  modules: ['db27983008d4e3d2dab38017188625053971a9f4c659d7900844e75e2a7dad91', 53],
+  modules: ['3a271a18be31ac2e2b6e273e3cb9c7d3dfc735ee089cf3415d1babc403354879', 53],
 };
 
 const fingerprint = (log: string[]): [string, number] => [sha(log.join('\n')), log.length];

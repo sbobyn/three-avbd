@@ -389,8 +389,9 @@ fn warmStartHinge(j: u32) {
 
 /**
  * The hinge's angular rows on body i (sg: +1 on A): the off-axis pair, gradient sg L (nA x u), then
- * the limit (only while it acts: clamped to 0 it adds nothing) and the motor (at its cap a constant
- * torque: its force and no stiffness), gradient -sg L nA.
+ * the limit (while it acts, or while it carries force: clamped to 0 it then adds its stiffness with
+ * no force, otherwise nothing) and the motor (at its cap a constant torque: its force and no
+ * stiffness), gradient -sg L nA.
  */
 fn addHingeRows(acc: ptr<function, Acc>, k: Joint, a: i32, b: i32, sg: f32, alpha: f32) {
   let L = k.lamAng.w;
@@ -414,7 +415,8 @@ fn addHingeRows(acc: ptr<function, Acc>, k: Joint, a: i32, b: i32, sg: f32, alph
   if (limited) {
     let lim = hingeLimit(k, ang.x, ang.z, alpha);
     let f = k.penAng.z * lim.x + k.lamAng.z;
-    if (clampLimit(lim.y, f) == f) { addRow(acc, vec3f(0.0), ja, k.penAng.z, f); }
+    let fc = clampLimit(lim.y, f);
+    if (fc == f || k.lamAng.z != 0.0) { addRow(acc, vec3f(0.0), ja, k.penAng.z, fc); }
   }
   if (motor) {
     let cap = k.c0Ang.z / L;
