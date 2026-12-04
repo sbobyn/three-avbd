@@ -2,6 +2,36 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — Compounds on the GPU: single steps match the reference compound to 1e-7; a pile of 1,000 settles (STE-3343 WC-10)
+
+Measured on the M4 Max (Dawn through the `webgpu` package, Node 25), `main` at `1053e31` plus `ste-wc10-gpu-compounds`;
+`tests-gpu/compounds.gpu.test.ts`. No M1 or GTX 1080 claim.
+
+**Seeded single steps** (the GPU given the reference's bodies and contacts, compound keys translated by `compoundKey`,
+one colour a body in the reference's order; the reference's exact rules: no nearest matching, face bias, contact
+reuse, start at rest or mass penalty). Every reference contact was found under the same key; bounds stated before
+measuring were the box parity test's, 1e-4 m points and 1e-5 poses:
+
+| scene (frame) | contacts | compound-compound child pairs | worst point | worst pose |
+|---|---|---|---|---|
+| L at rest on a floor (120) | 4 | 0 | 1.0e-8 m | 8.9e-9 |
+| dumbbell at rest (120) | 2 | 0 | 3.6e-8 m | 1.2e-9 |
+| L falling at 3 m/s onto a resting L (3, first contact) | 4 | 1 | 4.1e-8 m | 8.8e-8 |
+| dumbbell falling at 3 m/s onto the floor (7) | 2 | 0 | 6.2e-8 m | 1.2e-8 |
+| dumbbell onto a dumbbell and a box (7) | 8 | 2 | 6.1e-8 m | 3.7e-8 |
+
+The first run found the dumbbell's keys different: the GPU collided sphere children with the sphere-box code
+(`SPHERE_FEATURE`), the reference as zero-length capsules (capsule features). Same points, but the warm start would
+not carry across a seeded step. Sphere children now collide as zero-length capsules on the GPU too; sphere *bodies*
+meeting a compound still collide as the contacts module collides them (the reference has no sphere body of its own).
+
+**A pile of 1,000** (500 L-blocks and 500 dumbbells, density 500, dropped in a 12 m bin from 10 layers, 20 s at 1/60,
+`World.addCompound`, a read every 10 steps): none escaped, nothing above 2 cm/s, fastest 1.3 cm/s, lowest centre
+0.0898 m (bound: above 0.08, at most 2 cm sunk), 4,184 manifolds and 6,381 contacts at the end, no overflow at the end;
+4 steps were held while the staging buffer grew from its initial 1.5 manifolds a body. Without any read in the 1,200
+steps (the first attempt), adaptive storage never learned of the overflow, staged manifolds were dropped every step
+and the pile blew apart (998 bodies moving, up to 10 m/s): a World holding many compounds must read back, as every
+adaptive World must; slice 4's page reads each frame. ms/step at 1k and 10k compounds are slice 4's.
 ## 2026-12-04 — A ball through a mesh wall: the trust region bounds the move and the turn separately; count-based chaotic bounds (STE-3702)
 
 What was run: static-mesh case 4's pour (4,096 spheres of 0.1 m into a room of 10,800 triangles, seed 29, read every

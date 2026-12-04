@@ -3159,7 +3159,8 @@ terrain.heightfield;   // { heightfield (the prepared grid), offset, vec4s, cent
 
 Source: `main` at `543b069` (design note merged) plus the `ste-3341-compound-mass` branch. Design:
 [WORLD_COLLIDERS_DESIGN](WORLD_COLLIDERS_DESIGN.md) §3 and §10 (WC-9), with the WC-9 progress note at its
-end. **A compound cannot be added yet:** `world.addCompound(options)` validates everything, then throws
+end. (Historical, as of WC-9: since WC-10 slice 2, 2026-12-04, `addCompound` adds box, sphere and capsule compounds;
+see [Compounds on the GPU](#compounds-on-the-gpu-wc-10-slice-2-2026-12-04-ste-3343).) **A compound cannot be added yet:** `world.addCompound(options)` validates everything, then throws
 `addCompound: compound bodies are not yet supported (… WC-10 …)`; `capabilities.compounds` stays `false`.
 Nothing is allocated, queued, compiled or dispatched, no slot or ID is taken, and a World that never
 calls it is byte-for-byte what `main` makes.
@@ -3235,6 +3236,62 @@ is still `false`; the GPU narrowphase is the next slice. Measured on the M4 Max 
 - **Checked** (`tests/compound-ref.test.ts`): one-child compounds equal the box, capsule and sphere bodies bit for
   bit over 150 steps; the per-child-pair manifolds; an L and a dumbbell against their parts welded with fixed joints
   (design case 7) within 0.05-2.8 mm over 2 s at rest and after a flat 3 m/s landing.
+
+### Compounds on the GPU (WC-10 slice 2, 2026-12-04, STE-3343)
+
+Source: `main` at `1053e31` plus the `ste-wc10-gpu-compounds` branch:
+[`wgsl-compound.ts`](../src/avbd3d/gpu/wgsl-compound.ts) (new), [`wgsl-geometry.ts`](../src/avbd3d/gpu/wgsl-geometry.ts)
+(`makeGeometryContactsWGSL`'s fifth argument `compounds`, `makeEmitStagedWGSL`), [`wgsl-collision.ts`](../src/avbd3d/gpu/wgsl-collision.ts)
+(the OBB SAT and clipping moved, unchanged, into `makeBoxNarrowphaseWGSL` so the compound code can include it),
+[`raycast.ts`](../src/avbd3d/gpu/raycast.ts), [`geometry-buffer.ts`](../src/avbd3d/gpu/geometry-buffer.ts)
+(`packCompoundShape`), [`collision-stage.ts`](../src/avbd3d/gpu/collision-stage.ts) (`useCompounds`),
+[`solver.ts`](../src/avbd3d/gpu/solver.ts), [`world.ts`](../src/lib/world.ts), [`capabilities.ts`](../src/lib/capabilities.ts).
+Design: [WORLD_COLLIDERS_DESIGN](WORLD_COLLIDERS_DESIGN.md) §3. Measured on the M4 Max only ([FINDINGS](FINDINGS.md)
+2026-12-04 "Compounds on the GPU").
+
+```ts
+const chair = world.addCompound({
+  parts: [
+    { shape: 'box', size: [0.5, 0.06, 0.5], position: [0, 0.45, 0] },              // seat
+    { shape: 'box', size: [0.5, 0.5, 0.06], position: [0, 0.7, -0.22], friction: 0.3 },
+    { shape: 'capsule', radius: 0.03, halfLength: 0.2, position: [0.2, 0.22, 0.2] }, // legs …
+  ],
+  position: [0, 2, 0], density: 600,
+});
+chair.shape;                  // 'compound'
+world.capabilities.compounds; // true: standard backend, built-in shaders, adaptive storage, no particles
+```
+
+- **What collides.** A compound's box, sphere and capsule parts against floors and boxes, spheres, capsules (as the
+  contacts module collides those bodies) and other compounds' parts, each part with its own friction (√(μ μ) with
+  the other side), fixed, kinematic or dynamic. Raycasts hit its parts (the nearest). Children of one compound never
+  collide with each other.
+- **Data flow.** The body record is a geometry body (`angVel.w = SHAPE_GEOMETRY − offset`) whose record is the WC-9
+  child record (one header vec4, 3 vec4 a child) in the geometry buffer, one record a `CompoundShape` (refcounted by
+  the solver; every `addCompound` makes its own shape). The routing broadphase sends every pair with one to the
+  geometry region, where geometryContacts' compound variant (`compoundContacts`) loops over child pairs whose
+  bounding spheres touch, collides each with the contacts module's own box SAT and clipping, sphere and capsule
+  code (spheres as zero-length capsules, as in the reference compound), and stages one manifold a touching child
+  pair (at most `GEOMETRY_SLOTS` = 4 a body pair, in child order; more is reported as `STAGED_SLOTS`), flagged
+  `STAGED_COMPOUND`, keys from `compound-keys.ts`. `emitStaged`'s compound variant finds a staged manifold's
+  predecessor by its child pair (the first contact key's child bits) instead of its normal, so the warm start
+  carries over per child pair.
+- **Bindings.** No layout or binding is added: geometryContacts keeps its 6 (5 storage), emitStaged the contacts
+  layout's 8. **Default modules byte-identical:** every geometryContacts, emitStaged and raycast variant without
+  compounds is the text it was (`tests/compound-variant.test.ts`; the SHA-256 pins of `tests/mesh-variant.test.ts`
+  and `tests/capsule-variant.test.ts`, unchanged, pass). The first compound compiles the geometry path directly as its
+  compound variants (or, with the path already compiled, recompiles geometryContacts and emitStaged once); the next
+  raycast compiles the compound raycast variant. A World that never adds a compound compiles nothing new.
+- **Refused (throwing before anything changes), not yet collided:** hull parts; compounds with native hulls live or
+  reserved (either order; box-fallback hulls collide as boxes); compounds with static meshes or heightfields (either
+  order; slice 3); compounds in a World made with `maxParticles`. As meshes are: SDF collisions, a collision backend,
+  custom shaders, fixed storage and sensors (a compound is never a sensor). `querySnapshot` throws for a World with a
+  live compound ("no query kernel for the 'compound' shape"); `BodyMesh` does not draw compounds yet.
+- **`seedFrom`** translates a reference compound manifold's keys with `compoundKey`, so single-step diffs can seed
+  compound contacts.
+- **Checked:** `tests/compound-variant.test.ts` (fake device: modules, layouts, placement, records, refusals),
+  `tests-gpu/compounds.gpu.test.ts` (seeded single steps against the reference compound, every variant compiling,
+  rays, a pile of 1,000).
 
 ### Speculative particle contacts (D2-5, 2026-12-03, STE-3655)
 
