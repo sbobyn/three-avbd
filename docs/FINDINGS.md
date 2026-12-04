@@ -49,6 +49,61 @@ running at times.
   about 25 to 29 s for the whole suite now, so the machine was heavily loaded then. No test-harness
   fix in this repository: nothing in the file can leave a promise pending, and the test is unchanged.
 
+## 2026-12-03 — Heightfields: spheres and particles as on the same surface as a mesh, a 40th of its record (STE-3343 WC-8)
+
+What was run: `tests-gpu/heightfield.gpu.test.ts` through `World.addHeightfield` (M4 Max, Dawn/Metal, other
+sessions sharing the GPU), heights generated in code. Bounds were written in the test before its first run; where
+a first run showed a bound or scenario was wrong, the correction and the first result are recorded in the test
+and below, and none was loosened to pass without saying so.
+
+- **Contacts against an f64 oracle** (every triangle, the §1.3-§1.5 rules and the on-the-fly active edges in f64):
+  2,000 spheres (r 0.05-0.3 m) around a turned, moved 21 × 17 bumpy heightfield with 5% holes: 1,910 touching,
+  5,699 contacts, every one the oracle's triangle and feature. Depth 8.3e-7 m, point 1.2e-6 m, deepest 5.5e-7 m
+  (bounds 2e-5). Normal within 2.5e-3 rad: over the 1e-3 rad bound, for edge and corner contacts whose centre is
+  24 µm from the feature, where the normal is the f32 direction of a 24 µm offset. Bounded instead through its
+  lateral error (angle × distance): 4.5e-7 m (bound 2e-5 m, the point bound).
+- **Against the same triangles as a static mesh** (`addStaticMesh(heightfieldTriangles(...))`): touching alike
+  for all 2,000 spheres, deepest contact within 3.0e-7 m, the 5,494 contacts both name within 6.3e-7 m in depth
+  and 3.4e-7 m laterally. Keys differ for 207 spheres: a contact at a shared edge or vertex is named by the
+  triangle the walk met first (cell order against BVH order), and 872 spheres with four normals keep a different
+  four of the oracle's. Of spheres with fewer than four contacts, 12 (0.6%, bound 1%) have a contact on one
+  surface only.
+- **Case 8, no ghost collisions:** a 0.25 m ball sliding and rolling for 4 s, along x and diagonally, over a flat
+  41 × 13 heightfield (0.5 m cells) against one box: height, speed and x **identical to the box's** in all four
+  runs, vertical speed at most 8.9e-7 m/s (bounds 1e-3 m, 1e-2 m/s, 2e-2 m/s). Down a 10° slope stored as u16
+  (quanta break coplanarity by up to 27 µm): 2.4121 m in 2 s against 2.4129 m on one box ramp, |v · n| at most
+  3.7e-4 m/s, within 4.7e-5 m of the plane (bounds 1%, 1e-3 m/s, 1e-3 m).
+- **Case 5, resting:** spheres on flat u16 and f32 heightfields and on the flat middle of a u16 field rest within
+  1.8e-6 m of r less the margin, and drift 3.8e-7 m over 10 s (bounds 1e-3 m, 1e-4 m). Three balls in a
+  heightfield bowl and three in the same bowl as a mesh rest 0.20-0.26 m from the bottom below 1.2e-4 m/s
+  (bound 0.5 m, 0.2 m/s; a lone ball first written there rolls on, with nothing to stop it).
+- **Holes:** a ball over a hole falls through, one beside it rests at 0.19000 m, one rolling at 3 m/s drops into
+  a 1.5 m × 1 m slot.
+- **Scale:** 4,096 spheres (r 0.25, dropped 1-2 m) on a 513² heightfield (256 m, 524,288 triangles, rolling
+  hills), against the same surface as a static mesh, 800 steps: none lost on either, no overflow and no truncated
+  pair once grown, all 369 overflowing steps held. Record **0.50 MiB against 20.02 MiB** for the mesh; added in
+  5-45 ms against 418-775 ms to cook and add the mesh. Deepest sphere at 10 s: 2.15-2.24 cm past its resting line
+  against 2.48 cm on the mesh (spheres pile up in the valleys); the bound written first, 2 cm, failed on both and
+  is now "no deeper than the mesh + 1 mm". Step time, wall clock over 200 settled steps, run alone: 2.2-2.7 ms
+  against 2.8-5.2 ms on the mesh (three runs); inside `pnpm check` (other test files share the GPU) 8.35 against
+  8.30 ms and 6.09 against 5.25 ms (two gates): within 1.2× of the mesh, noisy (bound 3×). Before the `adapt` fix in this change,
+  steps that overflowed only geometry staging were not held, and about 1,400 spheres fell through, on both.
+- **A particle sheet:** 20 × 20 hard-linked particles of 5 cm set down on a 1 m Gaussian hill (σ 0.5 m, flanks
+  up to 50°): the closest any centre came is 11.4 mm below the surface (bound 12 mm), the centre one rests
+  39.9 mm above the top (40 expected), lowest particle at 0.092 m. Identical on the same hill as a mesh. With
+  3 cm particles (first written, dropped from 0.3 m) the falling corners pass 5-8 cm into the flank, on the mesh
+  alike (7.89 against 7.91 cm): particles have no CCD.
+- **Rays:** 4,000 rays at a turned, moved 65 × 49 heightfield with 4% holes, against a brute-force f64 ray over
+  every triangle (both sides): 3,352 hits, no hit/miss difference, distance within 4.3e-5 m, normal 6.7e-7 rad,
+  no neighbour's normal (bounds 1e-4 m, 1e-3 rad, 0.5%). Snapshot rays from above: 382 hits of 400, within
+  4.0e-6 m of the GPU's, every `subshape` the reference's triangle.
+- **Case 10, snapshot queries** against the same triangles as a mesh: 1,500 sphere overlaps and sweeps with no
+  difference (778 sweep hits, distance within 9.5e-6 m), closest points within 1.5e-6 m (bounds 0.5%, 1e-5 m).
+- **CPU:** `prepareHeightfield` 10 ms at 513², 148 ms at 1025²; the snapshot's query mesh 120 B a cell, built in
+  0.2 s at 513² and 0.76 s at 1025² (on the first snapshot that has the body).
+
+Not measured: the M1 and GTX 1080; capsules, boxes and hulls on heightfields (not collided yet).
+
 ## 2026-12-03 — GPU sleeping through the World (S3 part 2, STE-3332)
 
 `tests-gpu/world-sleeping.gpu.test.ts` (bounds stated in each case before measuring) and

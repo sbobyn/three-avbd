@@ -45,6 +45,12 @@ export interface WorldCapabilities extends DeviceCapabilities {
    * storage and sensors refuse them.
    */
   readonly staticMeshes: boolean;
+  /**
+   * Heightfields (World.addHeightfield, STE-3343 WC-8): fixed, collided against spheres and particles (other
+   * shapes do not collide with them yet), hit by raycasts and answered by query snapshots. Where
+   * `staticMeshes` is: they share the geometry path and its refusals.
+   */
+  readonly heightfields: boolean;
   readonly sensors: boolean;
   /** Body gravityScale on built-in solve shaders, independent of the collision backend. */
   readonly gravityScale: boolean;
@@ -72,7 +78,8 @@ export function worldCapabilities(device: DeviceCapabilities, backend: WorldCapa
     hullCollisions: backend === 'sdf' ? 'explicit-sdf-field' : backend === 'custom' ? 'unknown' : hulls ? 'native' : 'box-fallback',
     boxes: backend !== 'custom', spheres: backend !== 'custom', sdfFields: backend === 'sdf',
     capsules: backend === 'standard' && !customShaders, capsuleHullCollisions: false, compounds: false,
-    staticMeshes: backend === 'standard' && !customShaders && !fixedStorage, sensors: backend === 'standard' && !customShaders && nativeSensors,
+    staticMeshes: backend === 'standard' && !customShaders && !fixedStorage,
+    heightfields: backend === 'standard' && !customShaders && !fixedStorage, sensors: backend === 'standard' && !customShaders && nativeSensors,
     gravityScale: !customShaders && bodyAux,
     damping: !customShaders && bodyAux,
     particles: particles && backend === 'standard' && !customShaders && !fixedStorage,

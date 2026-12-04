@@ -16,6 +16,13 @@
 //
 // Not included in any module unless asked: no default shader changes. The buffer's variable name is a
 // parameter (`geometry` in the geometry modules, `hulls` where an existing layout binds the same buffer).
+//
+// Heightfields (STE-3343 WC-8): with `heightfields`, the walk also answers for a heightfield record (its header's
+// kind), through ./wgsl-heightfield.ts: meshBoxWalk starts a cell walk, meshNextInBox returns its candidates,
+// meshTriangle gives a triangle's corner ids and flags computed from the grid, meshVertex a sample. Without it
+// the text is exactly what it was.
+
+import { makeHeightfieldWGSL } from './wgsl-heightfield.ts';
 
 /** The walk's stack, in node indices: the deepest tree it walks whole (the cook refuses deeper ones). */
 export const MESH_STACK = 32;
@@ -23,8 +30,8 @@ export const MESH_STACK = 32;
 export const MESH_WALK_STACK = 1;
 export const MESH_WALK_BAD = 2;
 
-/** The walk's WGSL over the `array<vec4u>` named `buffer` (declared by the including module). */
-export const makeMeshWalkWGSL = (buffer = 'geometry'): string => /* wgsl */ `
+/** The walk's WGSL over the `array<vec4u>` named `buffer` (declared by the including module); `heightfields` adds the heightfield records' walk. */
+export const makeMeshWalkWGSL = (buffer = 'geometry', heightfields = false): string => /* wgsl */ `
 const MESH_STACK = ${MESH_STACK}u;
 const MESH_DONE = 0xffffffffu;
 const MESH_WALK_STACK = ${MESH_WALK_STACK}u;
@@ -52,9 +59,11 @@ struct MeshWalk {
   triCount: u32,
   vertCount: u32,
   lo: vec3f,
-  hi: vec3f,
+  hi: vec3f,${heightfields ? `
+  /** A heightfield record's walk (on: the record is one). */
+  hf: HfWalk,` : ''}
 }
-
+${heightfields ? makeHeightfieldWGSL(buffer) : ''}
 /** A walk over the mesh whose header is at vec4 \`h\`, for the closed box [lo, hi] (mesh-local). */
 fn meshBoxWalk(h: u32, lo: vec3f, hi: vec3f) -> MeshWalk {
   let h0 = ${buffer}[h];
@@ -74,7 +83,13 @@ fn meshBoxWalk(h: u32, lo: vec3f, hi: vec3f) -> MeshWalk {
   w.triCount = h0.y;
   w.vertCount = h0.w;
   w.lo = lo;
-  w.hi = hi;
+  w.hi = hi;${heightfields ? `
+  w.hf.on = false;
+  if (h0.x == HEIGHTFIELD_KIND) {
+    w.node = MESH_DONE;
+    w.hf = hfBoxWalk(h, lo, hi);
+    w.flags = hfWalkFlags(w.hf);
+  }` : ''}
   return w;
 }
 
@@ -83,17 +98,20 @@ fn meshBoxesTouch(a0: vec3f, a1: vec3f, b0: vec3f, b1: vec3f) -> bool {
 }
 
 /** Triangle \`t\` of the walk's mesh: vertex indices and flags (mesh-cook.ts TRI_*). */
-fn meshTriangle(w: ptr<function, MeshWalk>, t: u32) -> vec4u {
+fn meshTriangle(w: ptr<function, MeshWalk>, t: u32) -> vec4u {${heightfields ? `
+  if ((*w).hf.on) { return hfTriangle(w, t); }` : ''}
   return ${buffer}[(*w).tris + t];
 }
 
 /** Vertex \`v\` of the walk's mesh (mesh-local). */
-fn meshVertex(w: ptr<function, MeshWalk>, v: u32) -> vec3f {
+fn meshVertex(w: ptr<function, MeshWalk>, v: u32) -> vec3f {${heightfields ? `
+  if ((*w).hf.on) { return hfVertex(w, v); }` : ''}
   return bitcast<vec3f>(${buffer}[(*w).verts + v].xyz);
 }
 
 /** The next triangle whose own box touches the walk's box, or MESH_DONE. */
-fn meshNextInBox(w: ptr<function, MeshWalk>) -> u32 {
+fn meshNextInBox(w: ptr<function, MeshWalk>) -> u32 {${heightfields ? `
+  if ((*w).hf.on) { return hfNextInBox(w); }` : ''}
   loop {
     if ((*w).tri < (*w).triEnd) {
       let t = (*w).tri;

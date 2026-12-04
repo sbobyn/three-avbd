@@ -2697,12 +2697,28 @@ ${particleArgs}    ` }),
     this.useGeometry();
   }
 
-  private useGeometry(): void {
-    if (this.collision.geometry) return;
+  /**
+   * Whether geometryContacts and raycasts on this solver walk heightfield records too (sticky from the first
+   * heightfield, STE-3343 WC-8): raycasts then need makeRaycastWGSL's heightfield variant.
+   */
+  get hasHeightfields(): boolean {
+    return this.collision.heightfields;
+  }
+
+  /** @internal prepareGeometry for a heightfield: the geometry path with geometryContacts' heightfield variant (once). */
+  prepareHeightfields(): void {
+    this.useGeometry(true);
+  }
+
+  private useGeometry(heightfields = false): void {
+    if (this.collision.geometry) {
+      if (heightfields) this.collision.useGeometry(true);
+      return;
+    }
     if (this.collisionBackend) throw new Error('GpuSolver3D: static meshes collide only through the built-in geometry path, not with a collision backend installed');
     if (this.fixed) throw new Error('GpuSolver3D: static meshes need adaptive storage (fixed storage plans no staging buffer for their contacts)');
     if (this.nativeSensors || this.sensorProof) throw new Error('GpuSolver3D: static meshes are not supported with sensors (their contacts are not prepared for sensors)');
-    this.collision.useGeometry();
+    this.collision.useGeometry(heightfields);
     this.storage.allocateStaging(INITIAL_STAGING);
     if (this.storage.contactBuffers) this.collision.bind();
   }
@@ -3568,12 +3584,15 @@ ${particleArgs}    ` }),
     // demand with headroom. Overflow bits: 1 pairs, 2 contacts, 4 manifolds.
     const demand = this.extrapolatedDemand(counters);
     // Geometry pairs share the pair buffer (from its top); staged manifolds have their own buffer
+    let stagingGrew = false;
     if (this.hasGeometry) {
       demand.pairs += counters.geometryPairs ?? 0;
       const staged = counters.staged ?? 0;
       if ((counters.overflow & OVERFLOW_GEOMETRY) !== 0 || staged > GROW_AT * this.storage.stagingCapacity) {
+        const before = this.storage.stagingCapacity;
         this.storage.allocateStaging(Math.max(GROW_TO * staged, 1.25 * this.storage.stagingCapacity));
         this.collision.bind();
+        stagingGrew = this.storage.stagingCapacity > before;
       }
     }
     this.demand = demand;
@@ -3585,9 +3604,10 @@ ${particleArgs}    ` }),
     if (this.capacityCanGrow(contacts, pairs, manifolds)) {
       this.allocateContacts(contacts, pairs, manifolds);
       this.storageAtLimit = false;
-    } else if (counters.overflow !== 0) {
+    } else if ((counters.overflow & ~(stagingGrew ? OVERFLOW_GEOMETRY : 0)) !== 0) {
       // Overflowing at the device's binding limit: holding would stop the simulation for good, so
-      // such steps are solved with what fits again (and still counted)
+      // such steps are solved with what fits again (and still counted). A staging overflow the
+      // staging buffer just grew for is not at the limit: steps go on holding until it lands
       this.storageAtLimit = true;
     }
   }
