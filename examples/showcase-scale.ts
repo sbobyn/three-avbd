@@ -18,14 +18,13 @@ const presetBox = document.getElementById('presets')!;
 const fireButton = document.getElementById('fire') as HTMLButtonElement;
 const startup = startExample(status);
 /**
- * Opt-in island sleeping, off by default: `?sleep=1` is the recommended rule (`sleep: true`), and
- * `?sleep=spinners` adds `spinners: 0.5`, so the few spheres left spinning in place on the floor do
- * not keep the whole pile awake (docs/FINDINGS.md 2026-12-04). A pile entirely asleep is not stepped.
+ * Opt-in island sleeping, off by default: `?sleep=1` is the recommended rule (`sleep: true`), which
+ * since 2026-12-04 excuses spinners up to 0.5 rad/s, so a few spheres left spinning in place do not
+ * keep the whole pile awake (docs/FINDINGS.md 2026-12-04). A pile entirely asleep is not stepped.
+ * `?sleep=spinners` (from before the default included them) means the same.
  */
 const SLEEP_MODE = new URLSearchParams(location.search).get('sleep');
 const SLEEP = SLEEP_MODE === '1' || SLEEP_MODE === 'spinners';
-/** The recommended rule (defaultSleep(), which `sleep: true` means) with spinners up to 0.5 rad/s excused. */
-const SPINNERS = { linear: 0.05, angular: 0.05, time: 0.5, smooth: 16, depth: 0.01, quorum: 0.05, warm: true, spinners: 0.5 };
 
 /** Bodies added to the world per frame while pouring, so a large count never freezes the page. */
 const CHUNK = 25_000;
@@ -96,7 +95,7 @@ try {
     holder.run = null;
     const clamp = clampCount(requested, limits as { maxStorageBufferBindingSize: number; maxBufferSize: number });
     const layout = scaleLayout(clamp.count);
-    const world = await World.create({ renderer, ...worldOptions(layout), storage: STORAGE, ...(SLEEP ? { sleep: SLEEP_MODE === 'spinners' ? SPINNERS : true } : {}) });
+    const world = await World.create({ renderer, ...worldOptions(layout), storage: STORAGE, ...(SLEEP ? { sleep: true } : {}) });
     if (startup.stopped) { world.destroy(); return; }
     // One step a frame at most: slower than 60 fps the simulation slows down instead of spiralling
     world.maxSubsteps = 1;

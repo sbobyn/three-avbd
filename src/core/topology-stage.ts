@@ -66,9 +66,21 @@ export class TopologyStage {
       label: options.label,
       entries: types.map((type, binding) => ({ binding, visibility: GPUShaderStage.COMPUTE, buffer: { type } })),
     });
-    const module = device.createShaderModule({ code: options.code });
-    const layout = device.createPipelineLayout({ bindGroupLayouts: [this.layout] });
-    for (const entryPoint of ENTRIES) this.pipes[entryPoint] = device.createComputePipeline({ label: entryPoint, layout, compute: { module, entryPoint } });
+    this.compile(options.code);
+  }
+
+  private compile(code: string): void {
+    const module = this.device.createShaderModule({ code });
+    const layout = this.device.createPipelineLayout({ bindGroupLayouts: [this.layout] });
+    for (const entryPoint of ENTRIES) this.pipes[entryPoint] = this.device.createComputePipeline({ label: entryPoint, layout, compute: { module, entryPoint } });
+  }
+
+  /**
+   * The pipelines again from `code`, a variant of the kernels over the same bindings (3D bending's
+   * four-endpoint adjacency, avbd3d/gpu/wgsl-bending.ts): the layout and bind groups stay.
+   */
+  recompile(code: string): void {
+    this.compile(code);
   }
 
   /**

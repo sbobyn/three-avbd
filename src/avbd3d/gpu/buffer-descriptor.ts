@@ -45,6 +45,11 @@ export interface BufferCapacities3D {
   readonly particles?: number;
   readonly targets?: number;
   readonly targetLinks?: number;
+  /**
+   * Adjacency entries a joint slot may make: 4 once a solver holds bending elements (T_BEND, four
+   * particles a record; STE-3653 D3-3), else absent (2).
+   */
+  readonly jointArity?: number;
 }
 export type CapacityName = keyof BufferCapacities3D;
 
@@ -257,7 +262,7 @@ export const SOLVER_BUFFERS_3D = Object.freeze({
     note: 'Ping-pong with contacts; both halves copied on growth. A pair may name a particle slot (as its higher slot, ids.x) with a rigid body; never two particles.',
   }),
   adjacency: spec({
-    name: 'adjacency', label: 'adjacency', capacity: ['bodies', 'joints', 'manifolds'], bytes: (c) => (2 * c.bodies + 1 + 2 * (c.joints + c.manifolds)) * 4,
+    name: 'adjacency', label: 'adjacency', capacity: ['bodies', 'joints', 'manifolds', 'jointArity'], bytes: (c) => (2 * c.bodies + 1 + (c.jointArity ?? 2) * c.joints + 2 * c.manifolds) * 4,
     usage: 'storage', pingPong: false, replacedOnGrowth: true, access: { topology: 'write', solve: 'read' }, stability: 'internal',
     note: 'Made again whenever any bind group is (joint, contact, hull or statics growth).',
   }),

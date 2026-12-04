@@ -6,9 +6,9 @@
 //   node --experimental-transform-types scripts/sleep-payoff.ts probes <variant>...
 //       the no-false-sleep probes of tests/sleeping-warm.test.ts, and the stack and pile scenes' sleep steps
 //
-// Variants: base (defaultSleep), roll and roll5 (rolling and spinning resistance, coefficient 0.02 and
+// Variants: base (defaultSleep without spinners, the rule before 2026-12-04), roll and roll5 (rolling and spinning resistance, coefficient 0.02 and
 // 0.005), damp (angular damping at 2/s below 0.25 rad/s, bodies in contact), spin (SleepParams.spinners
-// 0.5, the remedy adopted). roll, roll5 and damp are measurement prototypes applied after each step,
+// 0.5, the remedy adopted: defaultSleep() since 2026-12-04). roll, roll5 and damp are measurement prototypes applied after each step,
 // not solver features: they were measured and not adopted.
 
 import { Solver } from '../src/avbd3d/ref/solver.ts';
@@ -78,12 +78,13 @@ function lowSpeedDamping(s: Solver, below: number, rate: number) {
 }
 
 type Variant = { name: string; sleep: SleepParams; hook?: (s: Solver) => void };
+const noSpinners: SleepParams = { ...defaultSleep(), spinners: undefined };
 const VARIANTS: Record<string, Variant> = {
-  base: { name: 'defaultSleep', sleep: defaultSleep() },
-  roll: { name: 'rolling resistance 0.02', sleep: defaultSleep(), hook: (s) => rollingResistance(s, 0.02) },
-  roll5: { name: 'rolling resistance 0.005', sleep: defaultSleep(), hook: (s) => rollingResistance(s, 0.005) },
-  damp: { name: 'damping < 0.25 rad/s at 2/s', sleep: defaultSleep() , hook: (s) => lowSpeedDamping(s, 0.25, 2) },
-  spin: { name: 'spinner quorum (cap 0.5 rad/s)', sleep: { ...defaultSleep(), spinners: 0.5 } },
+  base: { name: 'defaultSleep without spinners', sleep: noSpinners },
+  roll: { name: 'rolling resistance 0.02', sleep: noSpinners, hook: (s) => rollingResistance(s, 0.02) },
+  roll5: { name: 'rolling resistance 0.005', sleep: noSpinners, hook: (s) => rollingResistance(s, 0.005) },
+  damp: { name: 'damping < 0.25 rad/s at 2/s', sleep: noSpinners, hook: (s) => lowSpeedDamping(s, 0.25, 2) },
+  spin: { name: 'defaultSleep (spinner quorum, cap 0.5 rad/s)', sleep: defaultSleep() },
 };
 
 function pileRun(count: number, variant: string, steps: number) {

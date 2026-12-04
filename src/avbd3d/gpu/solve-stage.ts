@@ -21,6 +21,7 @@ import { tuneJointsWGSL, type JointTuning } from './wgsl-joint-tuning.ts';
 import { bodyFrameInertiaWGSL } from './wgsl-body-inertia.ts';
 import { DIRECT_PRIMAL_PARTICLES_WGSL, makeParticleSolveWGSL } from './wgsl-particles.ts';
 import { limitParticlesWGSL, limitSolveWGSL } from './wgsl-strain-limit.ts';
+import { bendParticlesWGSL, bendSolveWGSL } from './wgsl-bending.ts';
 
 const groups = (n: number): number => Math.ceil(n / WORKGROUP_SIZE);
 
@@ -132,6 +133,11 @@ export interface SolveStageOptions {
    * are as before.
    */
   strainLimit?: boolean;
+  /**
+   * Whether `code` holds the bending elements' warm start and dual (./wgsl-bending.ts, STE-3653
+   * D3-4): primalParticles and the native-sensor variant get their rows too. Default false.
+   */
+  bending?: boolean;
   /** Whether `code` was made with body-frame inertia (./wgsl-body-inertia.ts), which the native-sensor variant gets too. Default false. */
   bodyFrameInertia?: boolean;
 }
@@ -173,6 +179,7 @@ export class SolveStage3D {
   private readonly sensorProof: boolean;
   private readonly joints: Readonly<JointTuning> | null;
   private strainLimit: boolean;
+  private bending: boolean;
   private readonly bodyFrameInertia: boolean;
 
   constructor(device: GPUDevice, storage: SolveStorage, options: SolveStageOptions) {
@@ -187,6 +194,7 @@ export class SolveStage3D {
     this.sensorProof = options.sensorProof ?? false;
     this.joints = options.joints ?? null;
     this.strainLimit = options.strainLimit ?? false;
+    this.bending = options.bending ?? false;
     this.bodyFrameInertia = options.bodyFrameInertia ?? false;
     if (this.directPrimal && options.custom) throw new Error('SolveStage3D: a custom solve module has no direct primal');
     const R: GPUBufferBindingType = 'read-only-storage';
@@ -255,10 +263,11 @@ export class SolveStage3D {
     ];
   }
 
-  /** The particle primal's module text (with `sensors`: skipping marked contacts), with the strain-limit rows when the stage has them. */
+  /** The particle primal's module text (with `sensors`: skipping marked contacts), with the strain-limit and bending rows when the stage has them. */
   private particleCode(sensors: boolean): string {
     const code = makeParticleSolveWGSL(sensors);
-    return this.strainLimit ? limitParticlesWGSL(code) : code;
+    const limited = this.strainLimit ? limitParticlesWGSL(code) : code;
+    return this.bending ? bendParticlesWGSL(limited) : limited;
   }
 
   /** The world-anchor preparation's pipeline (null until prepareWorldAnchors). */
@@ -288,7 +297,8 @@ export class SolveStage3D {
   makeNativeSensorPipelines(): NativeSensorSolve {
     const d = this.device;
     const builtIn = this.distance === 'none' && !this.hinge && !this.swingTwist ? nativeSensorSolveWGSL : solveWGSLFor(this.distance, this.hinge, true, this.swingTwist);
-    const code = bodyFrameInertiaWGSL(tuneJointsWGSL(this.strainLimit ? limitSolveWGSL(builtIn) : builtIn, this.joints), this.bodyFrameInertia);
+    const limited = this.strainLimit ? limitSolveWGSL(builtIn) : builtIn;
+    const code = bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.joints), this.bodyFrameInertia);
     const module = d.createShaderModule({ code });
     const layout = d.createPipelineLayout({ bindGroupLayouts: [this.solveLayout, this.passLayout] });
     const make = (entryPoint: string, m = module) => d.createComputePipeline({ label: entryPoint, layout, compute: { module: m, entryPoint } });
@@ -308,11 +318,12 @@ export class SolveStage3D {
    * native-sensor variants are remade from the new code too, and with directPrimal the direct
    * variant (its own module, the new code with DIRECT_PRIMAL_WGSL). `strainLimit` (default: as the
    * stage has it) says whether `code` holds the strain-limit rows (GpuSolver3D.enableStrainLimits);
-   * when it changes, primalParticles (and its direct variant) is remade with or without them. Every
+   * when it changes, primalParticles (and its direct variant) is remade with or without them; and
+   * `bending` likewise for the bending elements' rows (GpuSolver3D.enableBending). Every
    * pipeline is made before any is adopted, so a failure leaves the stage as it was. Not for a
    * custom solve module.
    */
-  recompile(code: string, hinge: boolean, native: boolean, swingTwist = this.swingTwist, strainLimit = this.strainLimit): void {
+  recompile(code: string, hinge: boolean, native: boolean, swingTwist = this.swingTwist, strainLimit = this.strainLimit, bending = this.bending): void {
     if (this.custom) throw new Error('SolveStage3D: a custom solve module is not recompiled');
     const d = this.device;
     const module = d.createShaderModule({ code });
@@ -326,11 +337,12 @@ export class SolveStage3D {
     const primalSparse = make(solveLayout, 'primalSparse');
     const warmStartBodies = make(integrateLayout, 'warmStartBodies');
     const primalDirect = this.directPrimal ? d.createComputePipeline({ label: 'primalDirect', layout: solveLayout, compute: { module: d.createShaderModule({ code: code + DIRECT_PRIMAL_WGSL }), entryPoint: 'primalDirect' } }) : null;
-    const was = { hinge: this.hinge, swingTwist: this.swingTwist, strainLimit: this.strainLimit };
-    const remakeParticles = this.particles && strainLimit !== this.strainLimit;
+    const was = { hinge: this.hinge, swingTwist: this.swingTwist, strainLimit: this.strainLimit, bending: this.bending };
+    const remakeParticles = this.particles && (strainLimit !== this.strainLimit || bending !== this.bending);
     this.hinge = hinge;
     this.swingTwist = swingTwist;
     this.strainLimit = strainLimit;
+    this.bending = bending;
     let pipes: NativeSensorSolve | null = null;
     let particles: PrimalPass | null = null;
     try {
@@ -348,6 +360,7 @@ export class SolveStage3D {
         this.hinge = was.hinge;
         this.swingTwist = was.swingTwist;
         this.strainLimit = was.strainLimit;
+        this.bending = was.bending;
       }
     }
     this.prePasses.find((p) => p.label === 'warmStartJoints')!.pipeline = warmStartJoints;

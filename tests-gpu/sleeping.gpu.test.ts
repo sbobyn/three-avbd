@@ -18,7 +18,7 @@ import { Capsule } from '../src/avbd3d/ref/capsule.ts';
 import { DistanceConstraint, Joint } from '../src/avbd3d/ref/forces.ts';
 import { Hinge } from '../src/avbd3d/ref/hinge.ts';
 import { SwingTwist } from '../src/avbd3d/ref/swing-twist.ts';
-import { defaultSleep } from '../src/avbd3d/ref/sleep.ts';
+import { defaultSleep, type SleepParams } from '../src/avbd3d/ref/sleep.ts';
 import { Solver } from '../src/avbd3d/ref/solver.ts';
 import { sceneByName } from '../src/avbd3d/ref/scenes.ts';
 import { chainOnSlabs, column, ground, pile, sleepScenes, wall } from '../tests/helpers/sleep-scenes.ts';
@@ -64,11 +64,12 @@ async function poseBits(gpu: GpuSolver3D, slots: number[]): Promise<number[]> {
 }
 const asleep = (r: GpuSleep3D, i: number): boolean => ((r.states![i] ?? 0) & S_SLEEPING) !== 0;
 
-gpuTest('sleeping: the same islands as the reference fall asleep, within 25% or 60 steps of its step', async (device) => {
+/** The agreement case below under the rule `sleep` (the reference and the GPU both). */
+async function agreement(device: GPUDevice, sleep: SleepParams, label: string): Promise<void> {
   for (const [name, build] of sleepScenes) {
     // Reference: the step each dynamic body fell asleep
     const ref = new Solver();
-    ref.sleep = defaultSleep();
+    ref.sleep = sleep;
     build(ref);
     const dyn = ref.bodies.map((b, i) => [b, i] as const).filter(([b]) => b.mass > 0);
     const refFell = new Map<number, number>();
@@ -78,7 +79,7 @@ gpuTest('sleeping: the same islands as the reference fall asleep, within 25% or 
     }
     assert.equal(refFell.size, dyn.length, `${name}: the reference sleeps`);
 
-    const { gpu } = make(device, build);
+    const { gpu } = make(device, build, { sleep });
     const fell = new Map<number, number>();
     for (let i = 1; i <= 2400 && fell.size < dyn.length; i++) {
       gpu.step();
@@ -86,7 +87,7 @@ gpuTest('sleeping: the same islands as the reference fall asleep, within 25% or 
       for (const [, k] of dyn) if (asleep(r, gpu.gpuIndex(k)) && !fell.has(k)) fell.set(k, i);
     }
     assert.equal(fell.size, dyn.length, `${name}: every body sleeps on the GPU (${fell.size} of ${dyn.length})`);
-    console.log(`${name}: GPU ${[...new Set(fell.values())].sort((a, b) => a - b)}, reference ${[...new Set(refFell.values())].sort((a, b) => a - b)}`);
+    console.log(`${label}, ${name}: GPU ${[...new Set(fell.values())].sort((a, b) => a - b)}, reference ${[...new Set(refFell.values())].sort((a, b) => a - b)}`);
     // Each of the reference's islands (as it fell asleep) falls asleep whole on the GPU, within the tolerance
     for (const [b, k] of dyn) {
       const members = ref.sleepState!.islandOf(b)!.members.map((m) => ref.bodies.indexOf(m));
@@ -101,7 +102,15 @@ gpuTest('sleeping: the same islands as the reference fall asleep, within 25% or 
     }
     gpu.destroy();
   }
-});
+}
+
+gpuTest('sleeping: the same islands as the reference fall asleep, within 25% or 60 steps of its step', (device) => agreement(device, defaultSleep(), 'defaultSleep'));
+
+// 2026-12-04, "defaultSleep adopts spinners: 0.5, lead decision": the case above ran the rule before it
+// (no spinners); kept here as it was
+gpuTest('sleeping: the same islands as the reference fall asleep, within 25% or 60 steps of its step (no spinners)', (device) =>
+  agreement(device, { ...defaultSleep(), spinners: undefined }, 'no spinners'),
+);
 
 gpuTest('sleeping: asleep, poses are bit-identical, velocities zero, and contacts and joints take no solver work', async (device) => {
   // A lone box kept awake (setAllowSleep) so the steps are encoded, not skipped as quiescent

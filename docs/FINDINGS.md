@@ -84,6 +84,134 @@ the test's comment and below.
 
 Not measured: the M1 and GTX 1080; kinematic meshes (WC-11; `moveTo` on a mesh still throws); still-pair reuse
 (design §1.6) is not built; long shapes over 0.1 m cells still reach the cap; step times on an idle GPU.
+
+## 2026-12-04 — defaultSleep adopts spinners: what changes, the 10,000-body pile, and what sleep costs (STE-3332)
+
+Lead decision: `defaultSleep()`, and so `World.create({ sleep: true })`, is now the S2b rule with
+`spinners: 0.5`; `s2Sleep()` is unchanged. Measured on the M4 Max only (Dawn/Metal), `main` at `c766fe8`
+plus the `ste-3332-default-spinners` branch.
+
+- **The physical risk, plainly:** in islands of 20 or more, up to 5% of members moving under 5 cm/s
+  lose their spin (up to 0.5 rad/s) when the island sleeps, and wake from rest. Islands under 20
+  members sleep exactly as before.
+- **Unchanged:** Worlds and solvers without sleep (the host fingerprints of
+  `tests/sleeping-gpu-host.test.ts` pass unedited). The no-false-sleep probes are the same to the bit
+  under both rules (`scripts/sleep-payoff.ts probes base spin`): thrown ok; 5°, 1° and 0.5° slopes
+  roll at 5.188, 1.235 and 0.622 m/s; the pendulum sleeps at step 985 with x 3.9 mm; the tower top is
+  at z 0.99; the 5-stack sleeps at step 61, the 10-stack at 73, the 3×3×3 pile at 222. The reference
+  and GPU agreement case gives the same steps under both rules (`tests-gpu/sleeping.gpu.test.ts`,
+  GPU / reference): Stack (10) 337 / 369; Pyramid 364 / 366; pile 3×3×3 111, 112, 206 / 111, 112, 222;
+  chain on slabs 62 / 978 (the known miss); wall 118, 262 / 98, 242.
+- **Pins re-recorded** (authorised, this change only, old values kept in dated comments; each old
+  value reproduced first with `{ ...defaultSleep(), spinners: undefined }`): the spinning slab's
+  "without spinners" baselines (reference and GPU: awake after 300 steps), the 1,000-body showcase
+  pile's "without" run (5 asleep at step 2,400), and the probe-identity test, which now compares the
+  rule without spinners against the default. The agreement test is kept for both rules.
+- **The showcase pile through `sleep: true`** (World, the page's defaults, 10 steps then
+  `await world.readSleep()`, so at most 4 steps held): 1,000 bodies are 99% asleep at step 1,090 in
+  each of 5 runs. Without spinners, 7 are asleep at step 9,000. 10,000 bodies are **not
+  deterministic run to run** on these settings, where steps are held (next bullet). In 10 runs, 99% were asleep at steps 1,580, 1,990, 2,000,
+  4,030, 4,150 and 8,690. The other 4 were still awake at step 9,000, each held by a few spheres
+  inside the big island moving under 5 cm/s and turning at 0.69 to 1.00 rad/s, over the cap. In 7
+  earlier runs the steps were 1,360, 3,230, 3,410, 3,950 and 7,830, and twice still awake. Without
+  spinners, 46 were asleep at step 9,000. **Correction to the entry below:** its "99% asleep at step
+  3,660" was one run, and "Cap 0.5 rad/s covers every spinner seen (0.41 at most)" holds for the
+  spheres on the floor, not for those inside the pile. With `spinners: 2` (not adopted; a lead
+  decision), all 10 runs slept: 730 to 2,710, median 1,245. Its cost is that up to 5% of members lose
+  spin up to 2 rad/s.
+- **The page's own settings** (after merging `main` at `df95f4f`: the page passes STE-3699's
+  `storage: STORAGE`, 4 manifolds and 6 contacts a body from the start, so no step is held; the runs
+  above use `worldOptions` alone, as the GPU tests do, and hold 4 to 14 steps). 1,000 bodies: 99% asleep
+  at step 1,090 in 3 runs of 3. 10,000 bodies: 99% asleep at step **3,210 in all 10 runs**. Without
+  spinners (cap 0), neither slept by step 9,000. At 10,000 the slow spinners were at 1.02, 0.95 and 0.56
+  rad/s; at 1,000 at 0.38, 0.27 and 0.17. So the 10,000-body pile varies from run to run only when steps
+  are held: which steps are held depends on when the readbacks land. The page text gives these
+  numbers.
+- **Bodies on a heightfield** (`World.addHeightfield`, flat, 41 × 41 samples over 20 m): spheres
+  (mid-cell, on a vertex, on an edge) and capsules (lying across cells, along a grid line, standing)
+  sleep at step 40 with 3 manifolds parked. They stay frozen to the bit for 60 steps. Woken alone,
+  they move 0.000 mm in 60 steps (stated bound: 2 mm). A body dropped on one wakes it, and the far
+  one sleeps on (`tests-gpu/world-sleeping.gpu.test.ts`).
+- **Showcase:** `?sleep=1` is now the default rule (with spinners), and `?sleep=spinners` is kept as
+  an alias for old links. The page text carries the numbers from its own settings (1,090 and 3,210). Checked by
+  typecheck and build only, not in a browser.
+- **What sleep costs per step with nothing asleep** (`scripts/sleep-cost.ts`, the showcase pile
+  settled 1,200 steps, every body `allowSleep` false where sleep is on, 7 rounds of 3 batches of 30
+  steps interleaved, median and min–max of the batch means). This is one clean run per size: two
+  repeats overlapped other sessions' GPU test runs (5 to 12 ms a step) and are discarded.
+
+  | World | 1,000 bodies ms/step | 10,000 bodies ms/step | dispatches (1k / 10k) |
+  |---|---|---|---|
+  | off | 0.820 (0.790–2.346) | 1.162 (1.153–1.996) | 79 / 81 |
+  | off, every body `reportContacts` | 0.829 (0.811–2.099) | 1.198 (1.180–3.388) | 81 / 87 |
+  | sleep without spinners | 0.880 (0.852–0.997) | 1.255 (1.241–3.595) | 94 / 96 |
+  | `sleep: true` (spinners) | 0.891 (0.846–1.048) | 1.226 (1.220–3.339) | 94 / 96 |
+  | `sleep: true`, every body `reportContacts` | 0.884 (0.868–1.005) | 1.322 (1.297–2.923) | 98 / 104 |
+
+  - **Spinners** add no dispatch and cost nothing measurable. At 10,000 bodies the rule with them is
+    0.029 ms faster than without, which is noise.
+  - **Contact events with sleep:** S4's held-pairs pass is the 2 dispatches beyond what events add
+    without sleep (98 − 94 against 81 − 79; 104 − 96 against 87 − 81). With every body reporting, it
+    costs nothing measurable at 1,000 bodies. At 10,000 bodies, events add 0.096 ms a step with sleep
+    against 0.036 without, so about 0.06 ms (5% of a step) is held-pass bookkeeping.
+  - **The sleep stage** with nothing asleep costs 5 to 8% here, as in 2026-12-03's box-pile figures.
+## 2026-12-04 — Quadratic bending: exact at rest at height 0, f32 stalls it at 1 m, and stiff sheets under-converge (STE-3653, D3-3 and D3-4)
+
+Opt-in bending elements on four particles (API: [Bending](API.md#bending-d3-3-and-d3-4-2026-12-03-ste-3653);
+design, departures and the acceptance table: [CLOTH_DESIGN](CLOTH_DESIGN.md) "D3-3/D3-4 progress
+note"). Measured with `scripts/cloth-bending.ts` (records in `docs/measurements/cloth-bending-2026-12-04.json`
+and `cloth-bending-cost-2026-12-04.json`) and `tests/bending-ref.test.ts`, `tests/bending.test.ts`,
+`tests-gpu/bending.gpu.test.ts`. M4 Max, Node, Dawn (`apple · metal-3`); other agents' GPU tests shared
+the machine during the behaviour runs (listed in the record), not during the cost samples. Nothing
+here is for the M1 or the GTX 1080.
+
+- **Parity.** Seeded single steps on an 8 × 8 corner-hung sheet: poses within 3.2e-7 m over two
+  steps, penalties within 6.5e-4 relative. The first GPU version summed `Σ K_l x_l` over positions and
+  missed (1.5e-3: f32 cancelled metre-scale terms to leave micrometres); it sums edge vectors.
+- **Cantilever: exact at height 0, short at 1 m.** A 2-wide strip clamped by two pinned columns, GPU
+  defaults, 100 iterations, 30 s, against the exact linear droop of the same elements (dense solve, f64):
+  at height 0 all nine cases (L 0.3, 0.4, 0.5 m × k 0.3, 1, 3 N·m) are within 0.09% (e.g. L 0.3, k 1:
+  0.657 mm against 0.657). At height 1 m the same strips settled 2.4% to 42.1% short (k 1: 0.553 mm,
+  −15.9%; k 3: −40% to −42%), unchanged by stiffer edges, the mass penalty or α 0, and only to −10.3% at 400 iterations;
+  L 0.3, k 1 at heights 0, 1 and 100 m: +1.8% (100 iterations, 10 s), −14.4%, −100% (it never moves).
+  f32 resolves 1.2e-7 m at 1 m, and a stiff strip's per-step progress near rest falls below it, so
+  it freezes short of equilibrium. Any scene whose stiff bending rests far from the origin will stop
+  short; not addressed here (a local origin per cloth would be the fix).
+- **δ·k/L⁴ is not constant for this strip**, so §8.3's 5% ratio bound cannot hold: the exact discrete
+  solution spreads 18.2% over the three lengths (two pinned columns clamp it about 3.4 cm inside); the
+  GPU spreads 18.3%. δ·k at one length: within 0.06%.
+- **The CPU reference's adaptive warm start pumps the light, stiff strip** into swinging (tip between
+  −0.2 and +0.45 m over 10 s); the GPU at the reference's parameters does the same; at its defaults
+  (`startAtRest`) it is stable.
+- **A NaN from the colour cap, fixed.** A World cloth with bending stepped 120 frames between reads
+  (the script's sweep at 1e-4 N·m, hard edges) went non-finite by frame 120; read every frame it did
+  not. The starting cap (8) was sized before the records existed; the sheet needs 10 colours, clashed
+  from its first step (30 clashes), and its clashing hard edges solved side by side diverged. The cap
+  grows only when a counters readback resolves, which a host that never yields does not let happen.
+  `appendBends` now raises the cap to the elements' degree + 1 + 3 and the rounds to 32; regression
+  test in `tests-gpu/bending.gpu.test.ts` (it fails without the fix: 30 clashes, 8 colours).
+  Distance elements appended through the World have the same dependence on readbacks; a sheet of
+  them needs 6–7 colours, under the starting 8, so it did not show.
+- **Stiff sheets under-converge.** A 21 × 21 sheet (5 cm, hard edges, two rows clamped, 0.1 kg/m²) at
+  k 1, 3, 10 N·m: droop ∝ 1/k (δ·k within 2.5% at 20 iterations, 0.4% at 80), but at 20 s it has reached
+  13.2–13.5% of the exact droop at 20 iterations and 45.3–45.5% at 80, creeping steadily, with KE
+  1e-10 to 6e-8 J/kg: "settled" by a KE threshold while far from rest. Softer sheets (≤ 1e-3 N·m) swing
+  through the clamp line and fold for several seconds.
+- **Drape** (41 × 41 at 2.5 cm, 2e4 N/m edges, onto a 0.25 m sphere, 10 s): at 80 iterations folds
+  16, 8, 6, 5, 0 and drape coefficient 0.115, 0.155, 0.204, 0.375, 1.016 for k 0, 1e-5, 1e-4, 1e-3,
+  1e-2 N·m, the textile trend. At 20 iterations k ≥ 1e-3 had not draped by 10 s (near flat, sinking),
+  and 1e-5 made 13 folds against 9 without bending.
+- **Cost** (a hanging sheet, top row pinned, 2e4 N/m edges, 10 iterations; interleaved wall time,
+  then isolated-step GPU time, third sample, no other GPU work seen): edges only 2.24 / 2.01 / 2.56 ms
+  at 2.5k / 10k / 40k particles; with cross springs (today's `bend`) 4.07 / 4.03 / 5.17; with bending
+  3.01 / 3.07 / 5.74, so bending is 1.35×, 1.53×, 2.25× edges only and 0.74×, 0.76×, 1.11× cross springs.
+  Dispatches: 255 / 235 / 255, 435, and 331 / 351 / 331; colours 7 / 6 / 7, 16, and 10 / 11 / 10 (the
+  cross-spring graph has the same neighbours; that its solvers sit at 16 colours, as bending's did at 16
+  rounds, is likely the same first-colouring stragglers: not checked, cross springs unchanged here). The three samples differed by up to 2× in absolute time
+  (clock state); the ratios within a sample are what is reported. The first sample, before the
+  reference constructor started bending solvers at 32 rounds, had bending at 16 colours and 435
+  dispatches, 1.02–1.10× cross springs.
+
 ## 2026-12-04 — Held steps in Worlds without geometry: manifolds start at one a body; opt-in `storage.perBody` holds none (STE-3699)
 
 What was run: the same `adapt` probe as the geometry entry below (every counters readback logged) on the scale

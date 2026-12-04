@@ -278,6 +278,20 @@ flowchart TD
   bind groups stay at 8 storage buffers. A World or solver with no limited element compiles
   byte-identical modules and makes, writes and dispatches what `main` at `21b1526` did
   (`tests/strain-limit.test.ts` pins those fingerprints; [Strain limits](#strain-limits-d3-2-2026-12-03-ste-3653)).
+  Since STE-3653 D3-3/D3-4 (2026-12-03) a joint-table record may have **four endpoints**: a quadratic
+  bending element (`T_BEND`) on four particles, its third and fourth particles in `restStart.xy`
+  (no new buffer, binding or stride). A solver whose reference holds a `QuadraticBending`, or at its
+  first `appendBends` (`enableBending`), compiles three rewrites of named lines from
+  [`wgsl-bending.ts`](../src/avbd3d/gpu/wgsl-bending.ts): the solve module (warm start and dual, after
+  the strain limit, before the joint tuning), the particle primal (the element's rows), and the 3D
+  topology kernels (`endpoints4`: count, fill and colour over every endpoint of a record; a body's
+  neighbour index covers entry e / 3 and its (e % 3)-th other endpoint), which `TopologyStage.recompile`
+  adopts; the adjacency buffer is then sized for four entries a joint slot (the descriptor's optional
+  `jointArity` capacity, absent: 2). Refused with fixed storage, islands, sleep (their kernels read two
+  endpoints a joint) or a custom solve module. Solve and topology bind groups stay at 8 storage
+  buffers. With no bending element every module and buffer size is byte-identical to `main` at
+  `967ed50` (`tests/bending.test.ts` checks the cloth fingerprint pinned there; the existing
+  fingerprints are unedited) ([Bending](#bending-d3-3-and-d3-4-2026-12-03-ste-3653)).
   The 2D GPU solver (`GpuSolver2D`, not exported from the package) took the first
   parts of the same shape in PR 7 (2026-12-03, see the structure map below): its buffers are rows of
   [`avbd2d/gpu/buffer-descriptor.ts`](../src/avbd2d/gpu/buffer-descriptor.ts), made and grown by a
@@ -959,7 +973,7 @@ device, settings and provenance must accompany performance claims.
 | `src/avbd3d/gpu/targets.ts`, `wgsl-targets.ts` | Kinematic targets (D1-6, STE-3654, 2026-12-03): the `applyTargets` (before `warmStartJoints`) and `moveTargetAnchors` (after it) pre-passes, their layout and group, and the host copies of the target and link records; link kinds world anchor, fixed body, (D2-2, STE-3655, 2026-12-03) pinned particle and (D2-3, 2026-12-03) skinned pin and anchor, a head and influence records, driven by a skinned variant of the module compiled at the first; made only with `maxTargets > 0` |
 | `src/lib/target-poses.ts` | Target groups' bulk poses (D2-1, STE-3655, 2026-12-03): validation and packing of 7-number poses and column-major 4x4 matrices into a group's preallocated `Float64Array`, with no allocation per target (since D2-6, 2026-12-03: lengths by `Math.sqrt` of the sum of squares, `Math.hypot` only on over- or underflow, as `Math.hypot` boxed its arguments, ~300 B a matrix) |
 | `src/lib/skeleton-binding.ts` | Skeleton binding (D2-6, STE-3655, 2026-12-03): `SkeletonBinding` (`World.bindSkeleton`), bound bones to a target group, capsule/sphere/box proxies driven by their bones, pins and attachments of particles to bones or to a SkinnedMesh's skin weights remapped to the bound targets; public World API only |
-| `src/lib/cloth.ts`, `cloth-topology.ts` | Cloth (D3-1, STE-3653, 2026-12-03): `World.addCloth` and the `Cloth` handle (`cloth.ts`: option checks, painted attributes, masses, constraint groups, pins, `repaint`), and the pure host extraction behind it (`cloth-topology.ts`: weld, degenerate triangles, edges, hinges and bend pairs, area, one-rings for normals); public World API only, no solver, WGSL, buffer or descriptor row |
+| `src/lib/cloth.ts`, `cloth-topology.ts` | Cloth (D3-1, STE-3653, 2026-12-03): `World.addCloth` and the `Cloth` handle (`cloth.ts`: option checks, painted attributes, masses, constraint groups, pins, `repaint`), and the pure host extraction behind it (`cloth-topology.ts`: weld, degenerate triangles, edges, hinges and bend pairs, area, one-rings for normals); public World API only, no solver, WGSL, buffer or descriptor row. Since D3-4 (2026-12-03) `bending` makes `World.addBending` elements on the hinges (`ClothBending` groups); the bending record, its WGSL variants (`avbd3d/gpu/wgsl-bending.ts`) and the CPU reference (`avbd3d/ref/bending.ts`) are the solver's |
 | `src/avbd3d/ref/hinge.ts`, the hinge text of `src/avbd3d/gpu/wgsl-solve.ts` | Hinges (STE-3336/3337/3338, 2026-12-03): the reference `Hinge` (opt-in: the oracle's forces are untouched) and the GPU variant it validates; `examples/hinges-scene.ts` (20-link chain, 200 ragdolls on stairs) through `World` |
 | `src/avbd3d/ref/swing-twist.ts`, the swing-twist text of `src/avbd3d/gpu/wgsl-solve.ts` | Swing-twist limits on ball joints (STE-3697, 2026-12-03): the reference `SwingTwist` (opt-in: the oracle's forces are untouched) and the GPU variant it validates (`tests-gpu/swing-twist.gpu.test.ts`); `examples/capsule-ragdolls-scene.ts` (200 capsule ragdolls on the hinge scenes' stairs) through `World` |
 | `src/avbd3d/gpu/collision-stage.ts` | The 3D collision stage's host (broadphase, contacts, args, refs and sensor layouts, pipelines and groups, collision encode over a `CollisionStorage`, the backend's context built there; 2026-12-03) |
@@ -1064,6 +1078,14 @@ preparation API also include the reference utilities they depend on.
   (`penLin.y`, the limit row's penalty). The row keeps no multiplier and no C0 (`lamLin.y` and
   `c0Lin.y` stay 0). `DISTANCE_RECORD` gains `limit` and `limitPenalty`; both constants are exported
   from `advanced`.
+  **Bending elements (2026-12-03, STE-3653, D3-3/D3-4; additive, version stays 2):** joint type
+  `T_BEND` (6): info `(T_BEND, x0, x1, 0)` (the shared edge), `J_BEND_ENDS` (`restStart.x`, `.y`) the
+  opposite vertices x2 and x3 as floats of their slots (exact below 2^24, checked on the host),
+  `J_BEND_K` (`rA`) the cotangent weights, `J_BEND_C` (`rB.x`) c = 3 / (A0 + A1), `J_BEND_PENALTY`
+  (`penLin.x`) the penalty and `J_BEND_STIFFNESS` (`penLin.w`) k in N·m (0: off); every other word 0.
+  The constants are in `avbd3d/gpu/layout.ts`, not yet exported from `advanced`. A reader that does
+  not know `T_BEND` must not take its record for a two-endpoint joint: `restStart.xy` are endpoints.
+  The adjacency row takes an optional `jointArity` capacity (4 with bending elements).
   **Particle contacts (2026-12-03, STE-3654, D1-5; version stays 2):** a manifold may name a
   particle slot, always as its higher slot (`ids.x`, since `particleBase` is above every rigid
   body), with a rigid body as `ids.y`, and one `SPHERE_FEATURE` contact point; never two
@@ -1538,7 +1560,7 @@ docs/SLEEPING_AND_DISPATCH_DESIGN.md §5). An island of bodies that all stay und
 `time` falls asleep whole: it is not integrated, collided or solved, and its poses stay the same to
 the bit, until something wakes it. `sleep: true` is `defaultSleep()` (S2's 0.05 m/s, 0.05 rad/s and
 0.5 s on velocities smoothed over 16 steps, at most 1 cm deeper than the margin, a 5% quorum, warm
-wake); `SleepParams` of your own are checked as the solver checks them. Absent or false, the World
+wake, and since 2026-12-04 spinners up to 0.5 rad/s, below); `SleepParams` of your own are checked as the solver checks them. Absent or false, the World
 compiles, writes and dispatches exactly what it did (`tests/sleeping-gpu-host.test.ts`: the World
 fingerprint pinned before S3, with `sleep` absent, undefined or false).
 
@@ -1592,14 +1614,21 @@ fingerprint pinned before S3, with `sleep` absent, undefined or false).
   layout and its 8 bindings are unchanged, and without `sleep` the World's trace is the pinned one.
   Setting `reportContacts` wakes the body. A watch that grows (sets full) starts empty, as before:
   those steps' events are unreliable, held pairs included.
-- **Spinners** (opt-in, 2026-12-04, `main` at `d27ddde` plus the `ste-3332-sleep-payoff` branch):
-  `sleep: { ...rule, spinners: 0.5 }` (with a `quorum`; `true` does not include it). A member under
+- **Spinners** (2026-12-04, `main` at `d27ddde` plus the `ste-3332-sleep-payoff` branch; in
+  `defaultSleep()`, and so `sleep: true`, since `main` at `c766fe8` plus the `ste-3332-default-spinners`
+  branch, lead decision): `sleep: { ...rule, spinners: 0.5 }` (with a `quorum`; `{ ...defaultSleep(),
+  spinners: undefined }` is the rule without them). A member under
   `linear` but over `angular`, turning at most `spinners` rad/s, counts against the quorum (as a member
   still for less than `time`) instead of keeping its island awake. Why: no rolling or spinning
   resistance takes spin out of a sphere turning about its contact normal or rolling slowly on a level
   floor, so a few such spheres kept whole piles awake for good (the scale showcase's 10,000 bodies:
-  about 40 asleep by step 9,000 with `true`, 99% asleep at step 3,660 with `spinners: 0.5`). The
-  physical cost: in an island of at least 1 / quorum members (20 at 5%), up to that quorum of members
+  under 50 asleep by step 9,000 without spinners; with them, on the page's settings (`storage: STORAGE`),
+  99% asleep at step 3,210 in every run, and the 1,000-body pile at step 1,090. With steps held, as in
+  World defaults that do not yield often, 10,000 varies by run and 4 runs of 10 stayed awake past
+  step 9,000, held by a sphere turning faster than the cap: docs/FINDINGS.md 2026-12-04 "defaultSleep
+  adopts spinners"). The
+  physical cost, plainly: in islands of 20 or more, up to 5% of members moving under 5 cm/s lose their
+  spin when the island sleeps. In general: in an island of at least 1 / quorum members (20 at 5%), up to that quorum of members
   moving under `linear` lose their spin (at most `spinners` rad/s) when it falls asleep, and wake from
   rest. Smaller islands, and every no-false-sleep probe, are unchanged to the bit
   (`tests/sleeping-spinners.test.ts`). One more header word (`H_SPINNERS`, 0 when absent: the rule
@@ -1611,6 +1640,12 @@ fingerprint pinned before S3, with `sleep` absent, undefined or false).
   a step without sleep, 1.857 (1.062×) with sleep and nothing allowed to sleep, 0.006 asleep (no step
   encoded); 1,000 boxes 1.147, 1.206 (1.051×), 0.006. docs/FINDINGS.md 2026-12-03 "GPU sleeping
   through the World".
+  With spinners and contact events (2026-12-04, `scripts/sleep-cost.ts`, the showcase pile, nothing
+  asleep, one clean run per size): spinners add no dispatch and nothing measurable. With every body
+  reporting contacts, S4's held-pairs pass adds 2 dispatches and about 0.06 ms a step at 10,000 bodies,
+  nothing measurable at 1,000 (docs/FINDINGS.md 2026-12-04 "defaultSleep adopts spinners").
+- **On heightfields** (2026-12-04): spheres and capsules resting on a `World.addHeightfield` floor sleep,
+  stay frozen, warm-wake and wake on contact, as on static meshes (`tests-gpu/world-sleeping.gpu.test.ts`).
 
 ### Experimental SDF mode (new in 0.4.0; API may change)
 
@@ -2304,6 +2339,53 @@ since the D3-2 follow-up, 2026-12-03; its proposed 2% default is deferred, see C
   is validated against (`tests-gpu/strain-limit.gpu.test.ts`). VBD mode (`solver.vbd`) ignores the
   limit.
 
+#### Bending (D3-3 and D3-4, 2026-12-03, STE-3653)
+
+```ts
+const bending = world.addBending(sheet, cloth.topology.hinges, { stiffness: 1e-3 }); // N·m
+const cloth2 = world.addCloth(geometry, { stretch: 2e4, bending: 1e-3 });            // on every hinge
+```
+
+Opt-in, absent everywhere by default. Design and measurements: [CLOTH_DESIGN](CLOTH_DESIGN.md)
+"D3-3/D3-4 progress note"; [FINDINGS](FINDINGS.md).
+
+- `world.addBending(set, quads, { stiffness }) → BendingElements`: one element per hinge of a triangle
+  mesh on `set`, four particle indices each (flat, or `[i, j, k, l]` each): the shared edge i–j, then
+  the vertices k and l opposite it (`ClothTopology.hinges`' order). Energy `½ k c |s|²`,
+  `s = Σ K_l x_l` (Bergou et al. 2006's quadratic bending; its constants as published, not checked
+  against their code), the cotangent weights `K` and `c` from where the particles are when added (as
+  the World knows them), so the **rest shape is flat**: an element added on a folded hinge pulls it
+  flat (no curved rest yet). `stiffness` k is finite and above 0 (N·m); its penalty ramps to k with no
+  multiplier (Eq. 16), as a finite distance constraint's, so below 1 N·m it is k from the first step.
+  Throws on a repeated particle, an index outside the set, or a degenerate triangle (area below 1e-9
+  of its longest edge squared, as `addCloth` drops). Placed at the next step.
+- The first call compiles the bending variants of the solve, particle and topology pipelines (once);
+  a World with no particle region throws. After that no extra dispatch, buffer or binding; the
+  adjacency holds four entries a record. Appending elements raises the colour cap to their graph's
+  largest degree + 1 + 3 spares (as the solver's constructor sizes it) and the colouring rounds to 32,
+  never lowering either; `adapt` lowers both after quiet readbacks (2026-12-04: without this a sheet
+  stepped 120 frames between reads clashed from its first step under the starting cap of 8 and went
+  non-finite; `tests-gpu/bending.gpu.test.ts`).
+- `BendingElements`: `count`, `stiffness`, `holding`, `enabled`, `setEnabled(on)` (off: stiffness 0,
+  on: ramping afresh) and `remove()`; removed with its set. Exported as a type only (instances come
+  from `addBending`).
+- `addCloth({ bending })` (N·m): an element on every hinge, times the mean painted stiffness scale of
+  its four particles, grouped by stiffness as the distance groups are (`cloth.bending`: `bending`,
+  `scale`, `hinges`); `repaint` and `setEnabled` cover them. `bend` (cross springs, N/m) is unchanged
+  and may be combined; 0 or left out makes nothing.
+- Solver level: `GpuSolver3D.appendBends([{ x, K, c, stiffness }])`, `setBendStiffness`,
+  `enableBending`, `bendingCode`; the CPU reference is `QuadraticBending` in
+  [`ref/bending.ts`](../src/avbd3d/ref/bending.ts) (opt-in, not in the oracle's scenes), which the GPU
+  is validated against (`tests-gpu/bending.gpu.test.ts`). In VBD mode it is a spring of
+  `min(k, vbdStiffness)`.
+- Cost and behaviour (M4 Max only, [FINDINGS](FINDINGS.md) 2026-12-04): at 10 iterations a hanging
+  sheet with bending takes 1.35×, 1.53× and 2.25× the step time of edges only at 2.5k, 10k and 40k
+  particles (10–11 colours, 331–351 dispatches; cross springs 16 and 435). At rest a strip at height 0
+  matches the exact discrete droop within 0.09%; **far from the origin f32 positions stall stiff
+  bending short of rest** (a strip 1 m up stopped up to 42% short), and stiff sheets converge slowly (a
+  21 × 21 sheet at 20 iterations reaches 13% of its droop in 20 s while its kinetic energy reads
+  settled).
+
 ### Target groups (D2-1, 2026-12-03, STE-3655)
 
 Additive and opt-in on a World made with `maxTargets`; nothing changes for one made without it
@@ -2919,7 +3001,8 @@ cloth.remove();                                                         // the s
   length; every triangle edge takes it, so a grid's diagonals are limited too, which also bounds
   shear; bend springs never take it; `repaint` keeps it; with it absent or 0 a cloth World makes,
   writes and compiles what it did, `tests/cloth-strain-limit.test.ts`), `bend` (N/m of a cross spring between the two vertices opposite each
-  interior edge, default 0: none; D3-4 replaces these with quadratic bending in N·m), `thickness`
+  interior edge, default 0: none), `bending` (N·m of quadratic bending on every hinge, default 0:
+  none; D3-4, [Bending](#bending-d3-3-and-d3-4-2026-12-03-ste-3653)), `thickness`
   (particle radius in m, or `'auto'`: half the median edge length), `friction`, `paint`,
   `pins`, `followStiffness`, `skin`, `nonManifold` and `stiffnessLevels`.
 - **Extraction** (host, once, f64): positions go through `matrix`; render vertices within `weld` of
