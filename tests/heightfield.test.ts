@@ -13,7 +13,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
-import { World, type WorldOptions } from '../src/lib/world.ts';
+import { World, type BodyState, type WorldOptions } from '../src/lib/world.ts';
 import { makeRaycastWGSL } from '../src/avbd3d/gpu/raycast.ts';
 import { makeBroadphaseWGSL } from '../src/avbd3d/gpu/wgsl-collision.ts';
 import { emitStagedWGSL, geometryArgsWGSL, geometryContactsWGSL, makeGeometryContactsWGSL } from '../src/avbd3d/gpu/wgsl-geometry.ts';
@@ -371,7 +371,12 @@ test('addHeightfield refuses what static meshes refuse, checks its grid changing
   // Its body sits at its box's centre: (0, yc, 0) in its own frame
   const heights = field().heights;
   assert.deepEqual(hf.position, [1, 2 + (Math.min(...heights) + Math.max(...heights)) / 2, 3]);
-  assert.throws(() => hf.moveTo([0, 0, 0]), /do not move/);
+  assert.throws(() => hf.moveTo([0, 0, 0]), /heightfields are immovable/);
+  for (const state of [{ position: [0, 0, 0] }, { rotation: [0, 0, 0, 1] }, { velocity: [0, 1, 0] }, { angularVelocity: [0, 0, 1] }] as BodyState[]) {
+    assert.throws(() => hf.set(state), /Body.set: heightfields are immovable/, JSON.stringify(state));
+    assert.throws(() => hf.reset(state), /Body.reset: heightfields are immovable/, JSON.stringify(state));
+  }
+  hf.set({ velocity: [0, 0, 0] });
   assert.throws(() => hf.setFixed(false), /fixed/);
   assert.throws(() => hf.setSensor(true), /never sensors/);
   world.step();

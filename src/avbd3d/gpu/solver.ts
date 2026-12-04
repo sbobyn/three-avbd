@@ -32,7 +32,7 @@ import { Manifold } from '../ref/manifold.ts';
 import { defaultParams, type Solver, type SolverParams } from '../ref/solver.ts';
 import {
   BODY_DIRTY, BODY_DISABLED, BODY_COLD, ARGS_ITEMS_3D, B_ANGVEL, B_INERTIAL_POS, B_INERTIAL_ROT, B_INITIAL_POS, B_INITIAL_ROT, B_MOMENT, B_POS, B_ROT, B_SIZE, B_VEL, BODY_FLOATS,
-  C_CLASHING_COLORS, C_HELD_STEPS, C_MANIFOLDS, C_OVERFLOW_STEPS, C_TAIL_BODIES, CONTACT_WORDS, FLAG_DEEPEST_BOX_WITNESS, FLAG_FACE_BIAS, FLAG_SPARSE_COLORS, FLAG_MASS_PENALTY, FLAG_MATCH_NEAREST, FLAG_REUSE_CONTACTS, FLAG_REUSE_MANIFOLDS, FLAG_START_AT_REST, J_C0_ANG, J_C0_LIN, J_LAM_ANG, K_LAM, K_PEN, K_RA, K_RB, M_GEO, MANIFOLD_WORDS, SDF_ROLLING_BIT, SPARSE_COLOR_START, STICK_BIT,
+  C_CLASHING_COLORS, C_HELD_STEPS, C_MANIFOLDS, C_OVERFLOW_STEPS, C_STEP_HELD, C_TAIL_BODIES, CONTACT_WORDS, FLAG_DEEPEST_BOX_WITNESS, FLAG_FACE_BIAS, FLAG_SPARSE_COLORS, FLAG_MASS_PENALTY, FLAG_MATCH_NEAREST, FLAG_REUSE_CONTACTS, FLAG_REUSE_MANIFOLDS, FLAG_START_AT_REST, J_C0_ANG, J_C0_LIN, J_LAM_ANG, K_LAM, K_PEN, K_RA, K_RB, M_GEO, MANIFOLD_WORDS, SDF_ROLLING_BIT, SPARSE_COLOR_START, STICK_BIT,
   J_AERO_DRAG, J_AERO_ENDS, J_BEND_C, J_BEND_DAMPING, J_BEND_ENDS, J_BEND_K, J_BEND_PENALTY, J_BEND_STIFFNESS, J_BREAK_BEND, J_DIST_C0, J_DIST_DAMPING, J_DIST_LAMBDA, J_DIST_LIMIT, J_DIST_LIMIT_PENALTY, J_DIST_PENALTY, J_DIST_REST, J_DIST_STIFFNESS, J_LAM_LIN, J_PEN_ANG, J_PEN_LIN, J_RA, J_RB, J_REST, J_REST_START, J_YIELD, JOINT_FLOATS, PARAM_WORDS, PRELUDE_3D, SHAPE_BOX, SHAPE_CAPSULE, SHAPE_HULL, SHAPE_PARTICLE, SHAPE_SAIL, SHAPE_SPHERE, T_AERO, T_BEND, T_DISTANCE, T_JOINT, T_SPRING,
   T_SWING_TWIST, J_ST_FRAME, J_ST_SWING, J_ST_SWING_LAMBDA, J_ST_SWING_PENALTY, J_ST_SWING_Y, J_ST_SWING_Z, J_ST_TWIST, J_ST_TWIST_LAMBDA, J_ST_TWIST_LOWER, J_ST_TWIST_PENALTY, J_ST_TWIST_UPPER,
   T_HINGE, J_HINGE_ANGLE, J_HINGE_AXIS, J_HINGE_LIMIT_LAMBDA, J_HINGE_LIMIT_PENALTY, J_HINGE_LOWER, J_HINGE_MOTOR_LAMBDA, J_HINGE_MOTOR_MAX_TORQUE, J_HINGE_MOTOR_PENALTY, J_HINGE_MOTOR_SPEED, J_HINGE_UPPER, J_HINGE_ANGULAR_VELOCITY,
@@ -103,6 +103,12 @@ export interface GpuCounters3D extends GpuCounters {
   overflowSteps?: number;
   /** With a holding guard: of those, steps held (bodies and joints left as found). */
   heldSteps?: number;
+  /**
+   * With overflowGuard 'rewind': 1 when the step this readback followed was held, else 0. Its
+   * `manifolds` and `contacts` are then what it found where no storage upstream overflowed, last
+   * step's otherwise; `clashes` and `colors` are 0.
+   */
+  stepHeld?: number;
   /** A solver with static meshes (hasGeometry; STE-3343 WC-4): geometry pairs the last detecting step found. */
   geometryPairs?: number;
   /** With static meshes: manifolds geometryContacts staged (wanted, if more than the staging buffer holds). */
@@ -664,7 +670,9 @@ export interface GpuSolverOptions {
    * the bodies and joints as the step found them (heldSteps) until adapt grows the storage, at the
    * cost of a second copy of the body and joint buffers. Not with fixed storage ('count' only);
    * counted, not held, while a collision backend is installed or once adapt finds storage at the
-   * device's binding limit (`holding`). Default: none (dropped, as before).
+   * device's binding limit (`holding`). Default: none (dropped, as before). 'rewind' (opt-in,
+   * 2026-12-04, STE-3729; not with sleep) holds and also gives back the colours and the contact half
+   * a held step wrote, so a run with held steps is repeatable (`GpuCounters3D.stepHeld`).
    */
   overflowGuard?: OverflowGuardMode;
   /**
@@ -976,7 +984,7 @@ export class GpuSolver3D {
    * Whether the next step holds if it overflows: a holding guard, the built-in narrowphase (a
    * backend's frames stay as it documents them) and storage that can still grow.
    */
-  get holding(): boolean { return this.guard?.mode === 'hold' && !this.collisionBackend && !this.storageAtLimit; }
+  get holding(): boolean { return (this.guard?.mode === 'hold' || this.guard?.mode === 'rewind') && !this.collisionBackend && !this.storageAtLimit; }
   /**
    * Pairs, touching pairs and contact points the last adapt() found the scene needs (what did not
    * fit upstream extrapolated downstream), the base addBodies adds a batch's estimate to.
@@ -1087,6 +1095,8 @@ export class GpuSolver3D {
   private readonly hullSlots = new Map<HullShape, HullSlot>();
   /** Compound records (STE-3343 WC-10) in the geometry buffer, one a shape, kept while a body uses it. */
   private readonly compoundSlots = new Map<CompoundShape, { offset: number; refs: number }>();
+  /** A native hull body has been uploaded (sticky): with compounds too, their variant collides it as a hull. */
+  private nativeHullsSeen = false;
   /** @internal One past the last vec4 of the geometry buffer ever handed out (the hull buffer's `top`; tests read it). */
   get hullTop(): number {
     return this.geometry.top;
@@ -1378,8 +1388,9 @@ export class GpuSolver3D {
     const maxTargets = options.maxTargets ?? 0;
     if (!(Number.isInteger(maxTargets) && maxTargets >= 0)) throw new Error(`GpuSolver3D: maxTargets is a whole number of target records, not ${maxTargets}`);
     if (maxTargets > 0 && options.fixed) throw new Error('GpuSolver3D: fixed storage budgets no kinematic targets yet: targets (maxTargets) need adaptive storage');
-    if (options.overflowGuard !== undefined && options.overflowGuard !== 'count' && options.overflowGuard !== 'hold') throw new Error(`GpuSolver3D: overflowGuard is 'count' or 'hold', not ${String(options.overflowGuard)}`);
-    if (options.overflowGuard === 'hold' && options.fixed) throw new Error("GpuSolver3D: fixed storage budgets no held copies: overflowGuard 'hold' needs adaptive storage ('count' counts)");
+    if (options.overflowGuard !== undefined && options.overflowGuard !== 'count' && options.overflowGuard !== 'hold' && options.overflowGuard !== 'rewind') throw new Error(`GpuSolver3D: overflowGuard is 'count', 'hold' or 'rewind', not ${String(options.overflowGuard)}`);
+    if ((options.overflowGuard === 'hold' || options.overflowGuard === 'rewind') && options.fixed) throw new Error(`GpuSolver3D: fixed storage budgets no held copies: overflowGuard '${options.overflowGuard}' needs adaptive storage ('count' counts)`);
+    if (options.overflowGuard === 'rewind' && options.sleep !== undefined) throw new Error("GpuSolver3D: overflowGuard 'rewind' is refused with sleep (its parked contacts are not rewound): use 'hold'");
     if (options.islands !== undefined && typeof options.islands !== 'boolean') throw new TypeError(`GpuSolver3D: islands is true or false, not ${String(options.islands)}`);
     if (options.islands && options.fixed) throw new Error('GpuSolver3D: fixed storage budgets no island labels: islands need adaptive storage');
     const sleep = options.sleep === undefined ? null : checkSleepParams(options.sleep, 'GpuSolver3D');
@@ -1644,7 +1655,7 @@ ${particleArgs}    ` }),
     this.topology.bind([m0, m1], [[c0], [c1]]);
     this.solve.bind([c0, c1], [m0, m1]);
     this.targets?.bind();
-    this.guard?.bind(this.storage.counterBuffer, this.bodyBuffer, this.storage.jointBuffer);
+    this.guard?.bind(this.storage.counterBuffer, this.bodyBuffer, this.storage.jointBuffer, this.guard.rewinds ? { colors: this.storage.colorBuffer, bodySlots: this.bodyCapacity, contacts: [c0, c1], manifolds: [m0, m1] } : undefined);
     this.islands?.bind();
     this.sleepStage?.bind();
   }
@@ -1658,8 +1669,11 @@ ${particleArgs}    ` }),
     if (bodies.some(isCapsule)) this.useCapsules();
     // and a geometry body the geometry path (STE-3343 WC-4)
     if (bodies.some((b) => geometryOf(b) !== undefined)) this.useGeometry();
-    // and a compound the geometry path's compound variants (STE-3343 WC-10)
-    if (bodies.some(isCompound)) this.useCompounds();
+    // and a compound the geometry path's compound variants (STE-3343 WC-10), the one that collides hulls as hulls when
+    // native hulls and compounds meet (2026-12-04; recorded first, so a first compound compiles it once)
+    const compounds = bodies.some(isCompound);
+    if (this.hulls && (compounds || this.collision.compounds) && (this.nativeHullsSeen || bodies.some((b) => hullOf(b) !== undefined))) this.collision.useCompoundHulls();
+    if (compounds) this.useCompounds();
     this.manifoldsValid = false;
     this.directEpoch++;
     const f = new Float32Array(Math.max(bodies.length, 1) * BODY_FLOATS);
@@ -1931,6 +1945,7 @@ ${particleArgs}    ` }),
       // A slot's old hull goes when nothing else uses it
       if (old && old !== shape) this.releaseHull(old);
       const hullAt = shape ? (old === shape ? this.hullSlots.get(shape)!.offset : this.acquireHull(shape)) : -1;
+      if (hullAt >= 0) this.nativeHullsSeen = true;
       f[o + B_ANGVEL + 3] = sphere ? SHAPE_SPHERE : hullAt >= 0 ? SHAPE_HULL + hullAt : isSail(b) ? SHAPE_SAIL : SHAPE_BOX;
       return this.noteMeshShape({ mass: Math.fround(b.mass), moments: Array.from(b.moment, Math.fround), nativeShape: this.nativeShape(b), sensorProofEligible: this.sensorProof && b.mass === 0 && !sphere && !hullOf(b) && !isSail(b) && [...b.velocityLin, ...b.velocityAng].every(v => v === 0), radius: b.radius, dynamic: b.mass > 0, sphere, size: [b.size[0], b.size[1], b.size[2]], hull: shape });
     }
@@ -4184,7 +4199,7 @@ ${particleArgs}    ` }),
     input.dualWorkgroups = this.directDual ? this.dualWorkgroups : null;
     input.rigidPrimal = !(this.skipRigidPrimal && this.particleCapacity > 0 && !this.anyDynamicRigid);
     this.solve.encode(pass, input);
-    if (hold) this.guard!.encodeRestore(pass, B, J);
+    if (hold) this.guard!.encodeRestore(pass, B, J, cur);
     // Island labels from this step's constraints (opt-in diagnostic): after the solve, in its pass
     if (this.islands) {
       this.islands.encode(pass, cur, B);
@@ -4480,7 +4495,20 @@ ${particleArgs}    ` }),
     const counters: GpuCounters3D = { tailBodies: c[C_TAIL_BODIES], pairs: c[C_PAIRS], contacts: c[C_CONTACTS], manifolds: c[C_MANIFOLDS], overflow: c[C_OVERFLOW], clashes: c[C_CLASHES], colors: c[C_NUM_COLORS] };
     if (this.guard) {
       counters.overflowSteps = c[C_OVERFLOW_STEPS];
-      if (this.guard.mode === 'hold') counters.heldSteps = c[C_HELD_STEPS];
+      if (this.guard.mode !== 'count') counters.heldSteps = c[C_HELD_STEPS];
+      if (this.guard.rewinds) {
+        counters.stepHeld = c[C_STEP_HELD];
+        if (c[C_STEP_HELD]) {
+          // A rewound step: C_MANIFOLDS and C_CONTACTS are last step's again, and C_CLASHES and
+          // C_NUM_COLORS what this step found (overflow-guard.ts rewindCounts). Its own count is taken
+          // only where every record upstream fit (which records fit depends on thread timing, so the
+          // count would too); otherwise last step's, scaled as usual (extrapolatedDemand). No colours.
+          if (!(c[C_OVERFLOW] & (1 | OVERFLOW_GEOMETRY))) counters.manifolds = c[C_CLASHES];
+          if (!(c[C_OVERFLOW] & (1 | 4 | OVERFLOW_GEOMETRY))) counters.contacts = c[C_NUM_COLORS];
+          counters.clashes = 0;
+          counters.colors = 0;
+        }
+      }
     }
     if (this.hasGeometry) {
       counters.geometryPairs = c[C_GEOMETRY_PAIRS];
@@ -4734,6 +4762,8 @@ ${particleArgs}    ` }),
   /** The colouring half of adapt: colour cap, Jones-Plassmann rounds and the serial-tail hint.
    * An installed collision backend reserves its own contact capacity, so it adapts colours only. */
   adaptColors(counters: GpuCounters3D): void {
+    // A rewound step's colouring was over the records that happened to fit (thread timing): it adapts nothing
+    if (counters.stepHeld) return;
     // Only a scheduling hint. A stale readback can cost time, never omit a colour or body.
     this.tailBodies = counters.tailBodies ?? Infinity;
     if (this.fixedColors) return;

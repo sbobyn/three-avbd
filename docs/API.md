@@ -143,7 +143,14 @@ flowchart TD
   holding, writes the bodies' and joints' records back as the step found them. `addBodies` on
   adaptive storage sizes pairs, manifolds and contacts from the batch's overlapping pairs
   ([`overlap-estimate.ts`](../src/avbd3d/gpu/overlap-estimate.ts)); `adapt` scales the demand an
-  upstream overflow hid. The World turns the guard on (`'hold'` adaptive, `'count'` fixed). Since D1-3 (2026-12-03, STE-3654, [DEFORMABLES_DESIGN](DEFORMABLES_DESIGN.md)
+  upstream overflow hid. The World turns the guard on (`'hold'` adaptive, `'count'` fixed). Since
+  STE-3729 (2026-12-04, source `main` at `c207236` plus the `ste-3729-held-step-determinism` branch) an
+  opt-in `'rewind'` (`World.create({ contactOverflowGuard: 'rewind' })`; adaptive storage, not with sleep)
+  holds as `'hold'` does and also gives back the colour state (saved after collision, before the
+  colouring that starts from it) and the contact half the held step wrote (last step's half copied over
+  it by a second module with one group per parity, one dispatch made indirectly with workgroups the latch
+  writes, none unless held; its first thread sets the counts back). Eight bindings in the guard group,
+  five in the rewind group; `'hold'` and `'count'` compile the text they did. Since D1-3 (2026-12-03, STE-3654, [DEFORMABLES_DESIGN](DEFORMABLES_DESIGN.md)
   §2) a `GpuSolver3D` built from a reference holding `Particle`s reserves a particle region in
   the body buffer (`maxParticles` slots from `particleBase`, a multiple of 256, at the top of
   `bodyCapacity`; rigid bodies keep `0 .. bodyCount`); its `TopologyStage` compiles a
@@ -1412,6 +1419,15 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
   sizing from added bodies and the one-readback growth still apply, and what is lost is the guarantee
   and the count: an overflowing step is solved with the records that fit, so bodies can sink into or
   pass through each other until a readback grows storage, and `overflowSteps` / `heldSteps` are null.
+  `contactOverflowGuard: 'rewind'` (opt-in, STE-3729, 2026-12-04; adaptive storage, not with sleep):
+  which records fit an overflowing step depends on thread timing, and a held step leaves the next step
+  its contact half (read as last step's: warm start and reuse) and its colours, so under `true` a run
+  with a held step diverges from another of the same scene from that step on. `'rewind'` gives both
+  back: a run repeats bit for bit through held steps (the ccd pour and the compound pile at default
+  storage, `tests-gpu/overflow-rewind.gpu.test.ts`), and a held step's contacts no longer carry its
+  incomplete solve's penalties forward. Its readback reports the held step's manifold and contact counts
+  only where no storage upstream overflowed (last step's otherwise) and adapts no colours. FINDINGS
+  2026-12-04 "Held steps leave nothing behind"; M4 Max only.
   Geometry Worlds (STE-3699, 2026-12-04, source branch `ste-3699-held-steps` from `main` at `dd337c8`): with a
   static mesh or heightfield, each step first keeps the geometry staging buffer at 1.5 staged manifolds a body slot
   and particle in use (`STAGING_PER_BODY` in [`solver.ts`](../src/avbd3d/gpu/solver.ts) `fitStaging`), and manifold
@@ -3314,8 +3330,9 @@ level.cook;    // { triangles, welded, degenerate, duplicate, boundaryEdges, act
 - **One-sided:** a sphere or capsule whose centre is behind a triangle by more than min(radius, 10 cm), or a box
   or hull whose centre is behind it by more than min(smallest half extent, 10 cm), passes through it, and lands on its front if it rises past it; `doubleSided` collides from both sides.
 - **The body** is fixed and sits at the centre of the mesh's box (`level.position`), not at the geometry's own
-  origin. `moveTo` (kinematic meshes are WC-11), `setFixed`, `setSensor(true)` and the sensor and mass options
-  throw; `remove()` frees its record.
+  origin. It moves as any fixed body does (since WC-11, 2026-12-04:
+  [Kinematic meshes](#kinematic-meshes-wc-11-2026-12-04-ste-3343)). `setFixed`, `setSensor(true)` and the sensor,
+  mass and `velocity` options of `addStaticMesh` throw; `remove()` frees its record.
 - **Refused (throws, changing nothing):** fixed storage (`capabilities.staticMeshes` is false there), SDF
   collisions, a collision backend, custom contact shaders, a World with sensors, non-finite positions, no
   triangles left after cleaning, more than 2²¹ triangles.
@@ -3324,6 +3341,35 @@ level.cook;    // { triangles, welded, degenerate, duplicate, boundaryEdges, act
   and a dynamic capsule, box or hull together compile one more module (a variant of `geometryContacts`, either
   order, again when another of those kinds arrives); a mesh World without them compiles exactly WC-4's.
   Measured on the M4 Max only: [FINDINGS](FINDINGS.md) "Static meshes".
+
+### Kinematic meshes (WC-11, 2026-12-04, STE-3343)
+
+Source: branch `ste-3343-wc11-kinematic-meshes`, from `main` at `971a0ef`. Design:
+[WORLD_COLLIDERS_DESIGN](WORLD_COLLIDERS_DESIGN.md) decision 7, with the WC-11 progress note at its end. Tests:
+`tests-gpu/kinematic-mesh.gpu.test.ts`.
+
+```ts
+const deck = world.addStaticMesh(geometry, { position: [0, 1, 0] });
+deck.moveTo([x, 1, 0]);                         // slides there over the next update's steps, carrying what rests on it
+target.drive(deck);                             // or follows a kinematic target
+deck.set({ angularVelocity: [0, 0.5, 0] });     // or keeps moving: a turntable, a conveyor
+```
+
+- **A static mesh moves as any fixed body does.** `moveTo`, `Target.drive` and `set({ position, rotation,
+  velocity, angularVelocity })` work on it as on a fixed box. What rests on it is pushed and carried, with the same
+  static friction and warm starts as on a box. Its pose is its box centre's (as `position` reads), so a turntable
+  spins about that centre.
+- **Nothing on the GPU changed.** Triangles stay in the mesh's own frame. The geometry path, the broadphase, rays,
+  sleep probes and `querySnapshot` read its pose from its body record every step or read, as for any body. A box
+  carried on a moving mesh platform matched one on a box platform to round-off in the tests. The one fix: a
+  mesh's record now keeps its linear velocity, which `set({ velocity })` had lost.
+- **Heightfields never move.** `moveTo`, `Target.drive`, and `set` or `reset` with a pose or a nonzero velocity
+  throw "heightfields are immovable".
+- **Continuous collision treats a moving mesh as still**, as it does every moving fixed body. The mesh is never a
+  mover, so even moving faster than `minSpeed` it meets bodies discretely, and a fast mover's pad against it is
+  sized from the mover's own sweep, as if the mesh were still. A pad from the relative velocity is follow-up work.
+- **Cost:** none when no mesh moves. Measured with 1,000 and 10,000 boxes on a moving mesh, M4 Max only:
+  [FINDINGS](FINDINGS.md) "Kinematic meshes".
 
 ### Heightfields (WC-8, 2026-12-03, STE-3343)
 
@@ -3358,8 +3404,10 @@ terrain.heightfield;   // { heightfield (the prepared grid), offset, vec4s, cent
   points) see the triangles one-sided, with `subshape` = 2 × cell (+ 1 for the cell's second triangle), cell =
   i × (columns - 1) + j. The snapshot builds its query mesh on first use (120 B a cell of CPU memory, kept with
   the body).
-- **The body** sits at its box centre, `position + rotation · terrain.heightfield.center`. `moveTo`, `setFixed`,
-  `setSensor(true)`, `density`, `velocity` and similar options throw; `remove()` frees its record.
+- **The body** sits at its box centre, `position + rotation · terrain.heightfield.center`. It never moves: `moveTo`,
+  `Target.drive`, and `set` or `reset` with a position, a rotation or a nonzero velocity throw ("heightfields are
+  immovable", since WC-11, 2026-12-04), as do `setFixed`, `setSensor(true)`, and `density`, `velocity` and similar
+  options; `remove()` frees its record.
 - **Refused (throws, changing nothing):** as static meshes (fixed storage, SDF collisions, a collision backend,
   custom contact shaders, sensors), and invalid grids: rows or columns outside 2-1025, a `heights` or `holes`
   length that does not match, non-finite heights, a `size` that is not positive, every cell a hole.
@@ -3506,7 +3554,8 @@ world.capabilities.compounds; // true: standard backend, built-in shaders, adapt
   raycast compiles the compound raycast variant. A World that never adds a compound compiles nothing new.
 - **Refused (throwing before anything changes), not yet collided:** hull parts (collided since 2026-12-04: see
   [Compound hull parts](#compound-hull-parts-wc-10-2026-12-04-ste-3343)); compounds with native hulls live or
-  reserved (either order; box-fallback hulls collide as boxes); compounds with static meshes or heightfields (either
+  reserved (either order; box-fallback hulls collide as boxes; collided since 2026-12-04: see [Native hulls beside
+  compounds](#native-hulls-beside-compounds-wc-10-2026-12-04-ste-3343)); compounds with static meshes or heightfields (either
   order; slice 3); compounds in a World made with `maxParticles`. As meshes are: SDF collisions, a collision backend,
   custom shaders, fixed storage and sensors (a compound is never a sensor). `querySnapshot` throws for a World with a
   live compound ("no query kernel for the 'compound' shape"); `BodyMesh` does not draw compounds yet. (As of slice 2.
@@ -3564,7 +3613,7 @@ world.capabilities.compounds; // true: standard backend, built-in shaders, adapt
   were: every geometryContacts, emitStaged and raycast module without compounds hashes as on `e173375` (the SHA-256
   pins of `tests/mesh-variant.test.ts` and `tests/capsule-variant.test.ts`, unchanged, pass).
 - **No longer refused:** compounds with static meshes or heightfields (either order), and compounds in a World with
-  `maxParticles`. Still refused: hull parts (until 2026-12-04, [Compound hull parts](#compound-hull-parts-wc-10-2026-12-04-ste-3343)), native hulls, fixed storage, sensors, SDF collisions, a collision backend
+  `maxParticles`. Still refused: hull parts (until 2026-12-04, [Compound hull parts](#compound-hull-parts-wc-10-2026-12-04-ste-3343)), native hulls (until 2026-12-04, [Native hulls beside compounds](#native-hulls-beside-compounds-wc-10-2026-12-04-ste-3343)), fixed storage, sensors, SDF collisions, a collision backend
   and custom shaders. `querySnapshot` and `BodyMesh` still do not handle compounds (slice 3b; done since:
   [Compounds drawn and queried](#compounds-drawn-and-queried-wc-10-slice-3b-2026-12-04-ste-3343)).
 - **Checked:** `tests-gpu/compound-mesh.gpu.test.ts` (a one-part compound against the body of its shape on a mesh and
@@ -3683,8 +3732,8 @@ flowchart LR
   raycast variant gained the hull branch for every compound World (one comparison a part).
 - **Refused:** capsules and hull parts never meet (capsule-hull pairs are not collided, as for native hulls): a
   compound with both, with hull parts where capsule bodies or capsule parts are live, with capsule parts where hull
-  parts are, and `addCapsule` where hull parts are live. Native hull bodies alongside compounds are still refused
-  (the next WC-10 slice).
+  parts are, and `addCapsule` where hull parts are live. Native hull bodies alongside compounds were refused until
+  2026-12-04 ([Native hulls beside compounds](#native-hulls-beside-compounds-wc-10-2026-12-04-ste-3343)).
 - **Checked:** `tests-gpu/compound-hulls.gpu.test.ts` (a one-hull-part compound against the native hull body on a
   floor, a mesh and a heightfield, under a sphere, a box and a second hull: the same contacts every step and the same
   path, with the contacts module's own warm-start policies off; a constructed hashed-key repeat; rays; every variant
@@ -3726,6 +3775,47 @@ flowchart LR
 - **Checked:** `tests-gpu/compound-warm-start.gpu.test.ts` (box, sphere, capsule and hull parts, at rest and landing
   at 3 m/s, on a floor, a slab, a mesh and a heightfield, against the native body and the native body nudged 1 µm),
   `tests-gpu/compound-hulls.gpu.test.ts` with the defaults.
+
+### Native hulls beside compounds (WC-10, 2026-12-04, STE-3343)
+
+Source: the `ste-wc10-native-hulls-compounds` branch (from `main` at `f56a773`, merged with `ea46e4c`):
+[`wgsl-compound.ts`](../src/avbd3d/gpu/wgsl-compound.ts) (`bodyPiece`, `compoundContacts`),
+[`solver.ts`](../src/avbd3d/gpu/solver.ts) (`writeBodies`), [`world.ts`](../src/lib/world.ts) (`addHull`,
+`addCompound`), [`scripts/compound-native-hulls.ts`](../scripts/compound-native-hulls.ts). Measured on the M4 Max only
+([FINDINGS](FINDINGS.md) 2026-12-04 "Native hulls beside compounds").
+
+```ts
+world.addCompound({ parts: [{ shape: 'hull', hull: rock }, { shape: 'box', size: [0.06, 0.06, 0.5], position: [0, 0, -0.3] }] });
+world.addHull({ shape: rock, position: [1, 1, 0] });                       // no longer refused
+world.addCompound({ parts: [{ shape: 'hull', hull: rock }], position: [2, 1, 0] }); // the same rock, faster in a big pile
+```
+
+```mermaid
+flowchart LR
+  Pair[pair: native hull body and compound] --> Route[routing broadphase: geometry region, as every compound pair]
+  Route --> CC[compoundContacts, hull part variant]
+  CC --> BP[bodyPiece: SHAPE_HULL + offset -> a hull piece, child 0]
+  BP --> Same[collideHullPieces / collidePoly, keys compoundHullKey, as a one-part compound]
+  NN[native hull with native hull, box, sphere] --> CM[contacts module's hull narrowphase, unchanged]
+```
+
+- **What collides.** A native hull body against a compound's parts collides as a hull piece of the compound variant,
+  exactly as a one-part compound of its hull does (box, hull and sphere parts; capsule parts never meet hulls, as
+  before). Its pairs with non-compound bodies stay on the contacts module.
+- **What compiles.** The compound variant with hull parts, once, as soon as a native hull and a compound are both
+  present (either order), with hull vertex contacts and CCD as configured. Every other module is byte-identical; in
+  the hull part variant, `bodyPiece` gains the native hull branch and `compoundContacts` loses its early return for
+  native hulls.
+- **No longer refused:** `addHull` with live compounds and `addCompound` with live or reserved native hulls. Still
+  refused: capsule parts where native hulls are live or reserved, and native hulls where capsule parts are live.
+  Box-fallback hulls (8-buffer devices) collide as boxes, as before.
+- **Cost.** A pile of half native hulls and half compounds steps 6-14% slower than the same pile with each native hull
+  a one-part compound of its hull (1,000 and 4,000 bodies). **One-part compounds are the faster way to mix hulls with
+  compounds today**; the results are the same (the twin test below is bit-identical).
+- **Checked:** `tests-gpu/compound-hulls.gpu.test.ts` (a native hull, or its one-part compound, on a fixed compound
+  slab under a compound rock pair and a mallet: the same contacts and path every step, with the policies off and with
+  the defaults), `tests/compound-variant.test.ts` (fake device: accepted either order, the variant compiled once,
+  capsule parts refused both ways).
 
 ### Compound hull vertex contacts (WC-10, 2026-12-04, STE-3343)
 
