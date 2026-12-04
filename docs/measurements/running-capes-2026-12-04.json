@@ -1,0 +1,728 @@
+{
+ "ticket": "STE-3653",
+ "script": "scripts/running-capes.ts",
+ "adapter": "apple · metal-3 (Dawn), M4 Max",
+ "patch": "docs/measurements/running-capes-2026-12-04.patch: the particle, projection and ramp rows were run with it applied to main at 4341df1 (reverted after); iterations rows need none. The second strain run (base, 22, 24) was on main without the patch.",
+ "particleRows2224": "particle 22 and 24 (patch) read identically to iterations 22 and 24, as 14, 16 and 20 do: values in the strain rows labelled iterations",
+ "strain": {
+  "script": "scripts/running-capes.ts",
+  "part": "strain",
+  "started": "2026-12-04T17:10:10.585Z",
+  "rows": [
+   {
+    "label": "base",
+    "iterations": 10,
+    "part": "strain",
+    "first": {
+     "capeStrain": 0.046550228342123745,
+     "skirtStrain": 0.035449243934580155,
+     "pin": 6.8963839023659e-7,
+     "depth": 0.004766796723912781,
+     "inside": 0,
+     "bad": 0
+    },
+    "after": {
+     "capeStrain": 0.07017648246049601,
+     "skirtStrain": 0.043471890367811516,
+     "pin": 6.740209256593005e-7,
+     "depth": 0.01210585798519348,
+     "inside": 0,
+     "bad": 0
+    },
+    "stepsOver3": 83,
+    "of": 120,
+    "median": 0.033093261346057945,
+    "overflowSteps": 0,
+    "ms64": null
+   },
+   {
+    "label": "iterations 12",
+    "iterations": 12,
+    "part": "strain",
+    "first": {
+     "capeStrain": 0.037994389583182686,
+     "skirtStrain": 0.03339742970333992,
+     "pin": 6.8963839023659e-7,
+     "depth": 0.005578271239421423,
+     "inside": 0,
+     "bad": 0
+    },
+    "after": {
+     "capeStrain": 0.051323247597462984,
+     "skirtStrain": 0.05651430158191828,
+     "pin": 6.740209256593005e-7,
+     "depth": 0.017172315381188713,
+     "inside": 7,
+     "bad": 0
+    },
+    "stepsOver3": 53,
+    "of": 120,
+    "median": 0.029018325653776156,
+    "overflowSteps": 0,
+    "ms64": null
+   },
+   {
+    "label": "iterations 14",
+    "iterations": 14,
+    "part": "strain",
+    "first": {
+     "capeStrain": 0.032091247426000225,
+     "skirtStrain": 0.035325908427989106,
+     "pin": 6.8963839023659e-7,
+     "depth": 0.006172010137208986,
+     "inside": 0,
+     "bad": 0
+    },
+    "after": {
+     "capeStrain": 0.04801085003931482,
+     "skirtStrain": 0.03576056178941234,
+     "pin": 6.740209256593005e-7,
+     "depth": 0.006153850755451468,
+     "inside": 0,
+     "bad": 0
+    },
+    "stepsOver3": 28,
+    "of": 120,
+    "median": 0.02606729586344536,
+    "overflowSteps": 0,
+    "ms64": null
+   },
+   {
+    "label": "iterations 16",
+    "iterations": 16,
+    "part": "strain",
+    "first": {
+     "capeStrain": 0.028509871421549704,
+     "skirtStrain": 0.035558852757128,
+     "pin": 6.8963839023659e-7,
+     "depth": 0.0037836388465197907,
+     "inside": 0,
+     "bad": 0
+    },
+    "after": {
+     "capeStrain": 0.04457635700975415,
+     "skirtStrain": 0.05073014556311062,
+     "pin": 6.740209256593005e-7,
+     "depth": 0.010572680882454721,
+     "inside": 0,
+     "bad": 0
+    },
+    "stepsOver3": 9,
+    "of": 120,
+    "median": 0.02408221238290542,
+    "overflowSteps": 0,
+    "ms64": null
+   },
+   {
+    "label": "iterations 20",
+    "iterations": 20,
+    "part": "strain",
+    "first": {
+     "capeStrain": 0.024248047906329173,
+     "skirtStrain": 0.033510547088861475,
+     "pin": 6.8963839023659e-7,
+     "depth": 0.0051365538172259695,
+     "inside": 0,
+     "bad": 0
+    },
+    "after": {
+     "capeStrain": 0.030195595368860184,
+     "skirtStrain": 0.032271023738591254,
+     "pin": 6.740209256593005e-7,
+     "depth": 0.010597204256340906,
+     "inside": 0,
+     "bad": 0
+    },
+    "stepsOver3": 1,
+    "of": 120,
+    "median": 0.023765341375590943,
+    "overflowSteps": 0,
+    "ms64": null
+   },
+   {
+    "label": "particle 14",
+    "iterations": 10,
+    "particleIterations": 14,
+    "part": "strain",
+    "first": {
+     "capeStrain": 0.032091247426000225,
+     "skirtStrain": 0.035325908427989106,
+     "pin": 6.8963839023659e-7,
+     "depth": 0.006172010137208986,
+     "inside": 0,
+     "bad": 0
+    },
+    "after": {
+     "capeStrain": 0.04801085003931482,
+     "skirtStrain": 0.03576056178941234,
+     "pin": 6.740209256593005e-7,
+     "depth": 0.006153850755451468,
+     "inside": 0,
+     "bad": 0
+    },
+    "stepsOver3": 28,
+    "of": 120,
+    "median": 0.02606729586344536,
+    "overflowSteps": 0,
+    "ms64": null
+   },
+   {
+    "label": "particle 16",
+    "iterations": 10,
+    "particleIterations": 16,
+    "part": "strain",
+    "first": {
+     "capeStrain": 0.028509871421549704,
+     "skirtStrain": 0.035558852757128,
+     "pin": 6.8963839023659e-7,
+     "depth": 0.0037836388465197907,
+     "inside": 0,
+     "bad": 0
+    },
+    "after": {
+     "capeStrain": 0.04457635700975415,
+     "skirtStrain": 0.05073014556311062,
+     "pin": 6.740209256593005e-7,
+     "depth": 0.010572680882454721,
+     "inside": 0,
+     "bad": 0
+    },
+    "stepsOver3": 9,
+    "of": 120,
+    "median": 0.02408221238290542,
+    "overflowSteps": 0,
+    "ms64": null
+   },
+   {
+    "label": "particle 20",
+    "iterations": 10,
+    "particleIterations": 20,
+    "part": "strain",
+    "first": {
+     "capeStrain": 0.024248047906329173,
+     "skirtStrain": 0.033510547088861475,
+     "pin": 6.8963839023659e-7,
+     "depth": 0.0051365538172259695,
+     "inside": 0,
+     "bad": 0
+    },
+    "after": {
+     "capeStrain": 0.030195595368860184,
+     "skirtStrain": 0.032271023738591254,
+     "pin": 6.740209256593005e-7,
+     "depth": 0.010597204256340906,
+     "inside": 0,
+     "bad": 0
+    },
+    "stepsOver3": 1,
+    "of": 120,
+    "median": 0.023765341375590943,
+    "overflowSteps": 0,
+    "ms64": null
+   },
+   {
+    "label": "projection 2",
+    "iterations": 10,
+    "projection": 2,
+    "part": "strain",
+    "first": {
+     "capeStrain": 0.04914222371141208,
+     "skirtStrain": 0.03685186536935725,
+     "pin": 6.8963839023659e-7,
+     "depth": 0.004718644170807501,
+     "inside": 0,
+     "bad": 0
+    },
+    "after": {
+     "capeStrain": 0.053066732094505076,
+     "skirtStrain": 0.03587468844522834,
+     "pin": 6.740209256593005e-7,
+     "depth": 0.01015506228829223,
+     "inside": 0,
+     "bad": 0
+    },
+    "stepsOver3": 69,
+    "of": 120,
+    "median": 0.030979589924331696,
+    "overflowSteps": 0,
+    "ms64": null
+   },
+   {
+    "label": "projection 4",
+    "iterations": 10,
+    "projection": 4,
+    "part": "strain",
+    "first": {
+     "capeStrain": 0.04918555749854292,
+     "skirtStrain": 0.03608498962355111,
+     "pin": 6.8963839023659e-7,
+     "depth": 0.004672383223261176,
+     "inside": 0,
+     "bad": 0
+    },
+    "after": {
+     "capeStrain": 0.048805039530174676,
+     "skirtStrain": 0.03264997040853945,
+     "pin": 6.740209256593005e-7,
+     "depth": 0.0106550140165705,
+     "inside": 0,
+     "bad": 0
+    },
+    "stepsOver3": 66,
+    "of": 120,
+    "median": 0.030711637483638032,
+    "overflowSteps": 0,
+    "ms64": null
+   },
+   {
+    "label": "projection 8",
+    "iterations": 10,
+    "projection": 8,
+    "part": "strain",
+    "first": {
+     "capeStrain": 0.04752707400873768,
+     "skirtStrain": 0.03294058148207002,
+     "pin": 6.8963839023659e-7,
+     "depth": 0.004565670139311348,
+     "inside": 0,
+     "bad": 0
+    },
+    "after": {
+     "capeStrain": 0.043516001458733244,
+     "skirtStrain": 0.036322763981097905,
+     "pin": 6.740209256593005e-7,
+     "depth": 0.01158969419534632,
+     "inside": 0,
+     "bad": 0
+    },
+    "stepsOver3": 60,
+    "of": 120,
+    "median": 0.030250594852941015,
+    "overflowSteps": 0,
+    "ms64": null
+   },
+   {
+    "label": "projection 16",
+    "iterations": 10,
+    "projection": 16,
+    "part": "strain",
+    "first": {
+     "capeStrain": 0.043697292756065265,
+     "skirtStrain": 0.029111322227839853,
+     "pin": 6.8963839023659e-7,
+     "depth": 0.005720940298346383,
+     "inside": 0,
+     "bad": 0
+    },
+    "after": {
+     "capeStrain": 0.046500492969782314,
+     "skirtStrain": 0.02927656962523084,
+     "pin": 6.740209256593005e-7,
+     "depth": 0.009718431578062278,
+     "inside": 0,
+     "bad": 0
+    },
+    "stepsOver3": 63,
+    "of": 120,
+    "median": 0.030274301990117936,
+    "overflowSteps": 0,
+    "ms64": null
+   },
+   {
+    "label": "particle 14, projection 4",
+    "iterations": 10,
+    "particleIterations": 14,
+    "projection": 4,
+    "part": "strain",
+    "first": {
+     "capeStrain": 0.03279518931947867,
+     "skirtStrain": 0.03712523670637591,
+     "pin": 6.8963839023659e-7,
+     "depth": 0.006695113881366829,
+     "inside": 0,
+     "bad": 0
+    },
+    "after": {
+     "capeStrain": 0.0428034159198869,
+     "skirtStrain": 0.03550379649494384,
+     "pin": 6.740209256593005e-7,
+     "depth": 0.01129608622863866,
+     "inside": 0,
+     "bad": 0
+    },
+    "stepsOver3": 29,
+    "of": 120,
+    "median": 0.02677381847787985,
+    "overflowSteps": 0,
+    "ms64": null
+   },
+   {
+    "label": "ramp 300",
+    "iterations": 10,
+    "limitRamp": 300,
+    "part": "strain",
+    "first": {
+     "capeStrain": 0.04165850988661046,
+     "skirtStrain": 0.04339862765103297,
+     "pin": 6.8963839023659e-7,
+     "depth": 0.0051994086862349465,
+     "inside": 0,
+     "bad": 0
+    },
+    "after": {
+     "capeStrain": 0.07671642028256609,
+     "skirtStrain": 0.04156538166613721,
+     "pin": 6.740209256593005e-7,
+     "depth": 0.012554755119344133,
+     "inside": 0,
+     "bad": 0
+    },
+    "stepsOver3": 73,
+    "of": 120,
+    "median": 0.031222636067344878,
+    "overflowSteps": 0,
+    "ms64": null
+   },
+   {
+    "label": "ramp 1000",
+    "iterations": 10,
+    "limitRamp": 1000,
+    "part": "strain",
+    "first": {
+     "capeStrain": 0.04521855641630346,
+     "skirtStrain": 0.08307941523884099,
+     "pin": 6.8963839023659e-7,
+     "depth": 0.00777775299058471,
+     "inside": 0,
+     "bad": 0
+    },
+    "after": {
+     "capeStrain": 0.08403669150859594,
+     "skirtStrain": 0.06236814974581728,
+     "pin": 6.740209256593005e-7,
+     "depth": 0.013109231796737383,
+     "inside": 0,
+     "bad": 0
+    },
+    "stepsOver3": 84,
+    "of": 120,
+    "median": 0.03306931203684704,
+    "overflowSteps": 0,
+    "ms64": null
+   },
+   {
+    "label": "ramp 10000",
+    "iterations": 10,
+    "limitRamp": 10000,
+    "part": "strain",
+    "first": {
+     "capeStrain": 0.1104597552633384,
+     "skirtStrain": 0.2833102910123346,
+     "pin": 6.8963839023659e-7,
+     "depth": 0.018196384257868237,
+     "inside": 5,
+     "bad": 0
+    },
+    "after": {
+     "capeStrain": 0.5357666303401574,
+     "skirtStrain": 0.15675326543640677,
+     "pin": 6.740209256593005e-7,
+     "depth": 0.07635809214537352,
+     "inside": 950,
+     "bad": 0
+    },
+    "stepsOver3": 120,
+    "of": 120,
+    "median": 0.11909851374647995,
+    "overflowSteps": 0,
+    "ms64": null
+   }
+  ]
+ },
+ "strainOnMain": {
+  "script": "scripts/running-capes.ts",
+  "part": "strain",
+  "started": "2026-12-04T17:12:37.030Z",
+  "rows": [
+   {
+    "label": "base",
+    "iterations": 10,
+    "part": "strain",
+    "first": {
+     "capeStrain": 0.046550228342123745,
+     "skirtStrain": 0.035449243934580155,
+     "pin": 6.8963839023659e-7,
+     "depth": 0.004766796723912781,
+     "inside": 0,
+     "bad": 0
+    },
+    "after": {
+     "capeStrain": 0.07017648246049601,
+     "skirtStrain": 0.043471890367811516,
+     "pin": 6.740209256593005e-7,
+     "depth": 0.01210585798519348,
+     "inside": 0,
+     "bad": 0
+    },
+    "stepsOver3": 83,
+    "of": 120,
+    "median": 0.033093261346057945,
+    "overflowSteps": 0,
+    "ms64": null
+   },
+   {
+    "label": "iterations 22",
+    "iterations": 22,
+    "part": "strain",
+    "first": {
+     "capeStrain": 0.024081455567462884,
+     "skirtStrain": 0.03706187887113299,
+     "pin": 6.8963839023659e-7,
+     "depth": 0.004132258039309125,
+     "inside": 0,
+     "bad": 0
+    },
+    "after": {
+     "capeStrain": 0.03006439345333023,
+     "skirtStrain": 0.04199970375545936,
+     "pin": 6.740209256593005e-7,
+     "depth": 0.005462340818464237,
+     "inside": 0,
+     "bad": 0
+    },
+    "stepsOver3": 1,
+    "of": 120,
+    "median": 0.022755083390797237,
+    "overflowSteps": 0,
+    "ms64": null
+   },
+   {
+    "label": "iterations 24",
+    "iterations": 24,
+    "part": "strain",
+    "first": {
+     "capeStrain": 0.02366619453026164,
+     "skirtStrain": 0.03650007563556268,
+     "pin": 6.8963839023659e-7,
+     "depth": 0.00931854654903029,
+     "inside": 0,
+     "bad": 0
+    },
+    "after": {
+     "capeStrain": 0.026777064871538192,
+     "skirtStrain": 0.04029695796417898,
+     "pin": 6.740209256593005e-7,
+     "depth": 0.007477471460082749,
+     "inside": 0,
+     "bad": 0
+    },
+    "stepsOver3": 0,
+    "of": 120,
+    "median": 0.021708677011835986,
+    "overflowSteps": 0,
+    "ms64": null
+   }
+  ]
+ },
+ "time": [
+  {
+   "script": "scripts/running-capes.ts",
+   "part": "time",
+   "started": "2026-12-04T17:11:29.151Z",
+   "rows": [
+    {
+     "label": "base",
+     "iterations": 10,
+     "part": "time",
+     "ms64": 3.484534724999999,
+     "runs": [
+      3.484534724999999,
+      3.5178086749999995
+     ],
+     "otherGpuWork": []
+    },
+    {
+     "label": "iterations 16",
+     "iterations": 16,
+     "part": "time",
+     "ms64": 5.07750035,
+     "runs": [
+      5.07750035,
+      5.804937849999999
+     ],
+     "otherGpuWork": []
+    },
+    {
+     "label": "iterations 20",
+     "iterations": 20,
+     "part": "time",
+     "ms64": 6.244153475,
+     "runs": [
+      6.772304516666668,
+      6.244153475
+     ],
+     "otherGpuWork": []
+    },
+    {
+     "label": "iterations 24",
+     "iterations": 24,
+     "part": "time",
+     "ms64": 7.364355899999998,
+     "runs": [
+      8.323763191666666,
+      7.364355899999998
+     ],
+     "otherGpuWork": []
+    },
+    {
+     "label": "particle 20",
+     "iterations": 10,
+     "particleIterations": 20,
+     "part": "time",
+     "ms64": 6.1244604166666665,
+     "runs": [
+      6.1244604166666665,
+      6.248754166666667
+     ],
+     "otherGpuWork": []
+    },
+    {
+     "label": "particle 24",
+     "iterations": 10,
+     "particleIterations": 24,
+     "part": "time",
+     "ms64": 6.296300691666667,
+     "runs": [
+      6.296300691666667,
+      6.908226733333334
+     ],
+     "otherGpuWork": []
+    },
+    {
+     "label": "projection 4",
+     "iterations": 10,
+     "projection": 4,
+     "part": "time",
+     "ms64": 4.290837499999999,
+     "runs": [
+      4.290837499999999,
+      4.297328474999999
+     ],
+     "otherGpuWork": []
+    },
+    {
+     "label": "projection 16",
+     "iterations": 10,
+     "projection": 16,
+     "part": "time",
+     "ms64": 6.554661808333333,
+     "runs": [
+      8.059288891666666,
+      6.554661808333333
+     ],
+     "otherGpuWork": []
+    }
+   ]
+  },
+  {
+   "script": "scripts/running-capes.ts",
+   "part": "time",
+   "started": "2026-12-04T17:12:04.081Z",
+   "rows": [
+    {
+     "label": "base",
+     "iterations": 10,
+     "part": "time",
+     "ms64": 3.5226611083333332,
+     "runs": [
+      3.5226611083333332,
+      3.917027083333335
+     ],
+     "otherGpuWork": []
+    },
+    {
+     "label": "iterations 16",
+     "iterations": 16,
+     "part": "time",
+     "ms64": 5.1103868,
+     "runs": [
+      5.545284375,
+      5.1103868
+     ],
+     "otherGpuWork": []
+    },
+    {
+     "label": "iterations 20",
+     "iterations": 20,
+     "part": "time",
+     "ms64": 6.266794791666663,
+     "runs": [
+      6.872363541666668,
+      6.266794791666663
+     ],
+     "otherGpuWork": []
+    },
+    {
+     "label": "iterations 24",
+     "iterations": 24,
+     "part": "time",
+     "ms64": 8.132117016666665,
+     "runs": [
+      8.132117016666665,
+      8.366765625000001
+     ],
+     "otherGpuWork": []
+    },
+    {
+     "label": "particle 20",
+     "iterations": 10,
+     "particleIterations": 20,
+     "part": "time",
+     "ms64": 5.483993408333333,
+     "runs": [
+      5.483993408333333,
+      6.1056732583333355
+     ],
+     "otherGpuWork": []
+    },
+    {
+     "label": "particle 24",
+     "iterations": 10,
+     "particleIterations": 24,
+     "part": "time",
+     "ms64": 6.290625350000001,
+     "runs": [
+      6.410873958333336,
+      6.290625350000001
+     ],
+     "otherGpuWork": []
+    },
+    {
+     "label": "projection 4",
+     "iterations": 10,
+     "projection": 4,
+     "part": "time",
+     "ms64": 4.917156941666667,
+     "runs": [
+      4.917156941666667,
+      4.951790275
+     ],
+     "otherGpuWork": []
+    },
+    {
+     "label": "projection 16",
+     "iterations": 10,
+     "projection": 16,
+     "part": "time",
+     "ms64": 6.5165420166666665,
+     "runs": [
+      6.5165420166666665,
+      8.009901383333336
+     ],
+     "otherGpuWork": []
+    }
+   ]
+  }
+ ],
+ "timeNote": "GPU checked quiet (no GPU tests, benches or scripts) before each timing run; 64 running figures, 60 frames after 60, unread, two worlds a run, fastest kept"
+}
