@@ -6,7 +6,7 @@
 //   - with updateGuard on, the log differs in solve module texts only, each the default's with the guard's lines added
 //     after finishBody's update (or before it with position precision), and nothing else;
 //   - trustRegion and contactPenaltyMass likewise change only the solve module texts: every use of finishBody's update
-//     scaled by the trust region's factor, and dualManifold's ramp capped per pair;
+//     scaled by the trust region's factors (the move's and the turn's), and dualManifold's ramp capped per pair;
 //   - what the option refuses.
 // GPU behaviour is in tests-gpu/update-guard.gpu.test.ts and tests-gpu/launch.gpu.test.ts.
 
@@ -88,9 +88,9 @@ test('trustRegion and contactPenaltyMass: only the solve module texts change, by
   // Written as before, then read back and rewritten scaled only when over the bound
   const trust = stabilityWGSL(solveBodyAuxWGSL, { trustRegion: { rotation: 0.25, translation: 0.5 } });
   const UPDATE = '  bodies[i].pos = vec4f(pos.xyz - vec3f(v1, v2, v3), pos.w);\n  bodies[i].rot = qadd(rot, -vec3f(w1, w2, w3));\n';
-  assert.ok(trust.includes(`${UPDATE}  let moved = bodies[i].pos.xyz - pos.xyz;\n`) && trust.includes('  if (trust < 1.0) {\n    bodies[i].pos = vec4f(pos.xyz + moved * trust, pos.w);\n    bodies[i].rot = normalize(rot + (u - rot) * trust);\n  }\n}\n'));
+  assert.ok(trust.includes(`${UPDATE}  let moved = bodies[i].pos.xyz - pos.xyz;\n`) && trust.includes('  if (min(trust.x, trust.y) < 1.0) {\n    bodies[i].pos = vec4f(pos.xyz + moved * trust.x, pos.w);\n    bodies[i].rot = normalize(rot + (u - rot) * trust.y);\n  }\n}\n'));
   assert.equal(trust.split('\n// Trust region (wgsl-stability.ts)')[0].replace(/  let moved = [^]*?  }\n(?=}\n)/, ''), solveBodyAuxWGSL);
-  assert.ok(trust.includes('min(0.25 / max(turn, 1e-30), 0.5 * radius / max(length(d), 1e-30))'));
+  assert.ok(trust.includes('min(vec2f(1.0), vec2f(0.5 * radius / max(length(d), 1e-30), 0.25 / max(turn, 1e-30)))'));
   // With the guard too: the trust region's lines, then the guard's
   const both = stabilityWGSL(solveBodyAuxWGSL, { updateGuard: true, trustRegion: { rotation: 0.25, translation: 0.5 } });
   assert.ok(both.includes(`  }\n${GUARD_LINES}}\n`) && both.indexOf('let moved') < both.indexOf('if (!saneUpdate('));
@@ -98,8 +98,8 @@ test('trustRegion and contactPenaltyMass: only the solve module texts change, by
   const precise = stabilityWGSL(positionPrecisionWGSL(solveBodyAuxWGSL, 'compensated'), { trustRegion: { rotation: 0.25, translation: 0.5 } });
   const at = precise.indexOf('  let trust = trustScale(');
   const tail = precise.slice(precise.indexOf('\n', at), precise.indexOf('\n}\n', at));
-  for (const u of ['vec3f(v1, v2, v3)', 'vec3f(w1, w2, w3)']) {
-    assert.ok(tail.split(u).length > 1 && tail.split(u).length === tail.split(`(${u} * trust)`).length, `every ${u} scaled`);
+  for (const [u, k] of [['vec3f(v1, v2, v3)', 'x'], ['vec3f(w1, w2, w3)', 'y']]) {
+    assert.ok(tail.split(u).length > 1 && tail.split(u).length === tail.split(`(${u} * trust.${k})`).length, `every ${u} scaled`);
   }
   const capped = stabilityWGSL(solveBodyAuxWGSL, { contactPenaltyMass: 10 });
   assert.equal(capped.split('PENALTY_MAX').length, solveBodyAuxWGSL.split('PENALTY_MAX').length - 3 + 1);

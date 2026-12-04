@@ -2,6 +2,109 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — A ball through a mesh wall: the trust region bounds the move and the turn separately; count-based chaotic bounds (STE-3702)
+
+What was run: static-mesh case 4's pour (4,096 spheres of 0.1 m into a room of 10,800 triangles, seed 29, read every
+100 steps as the test does; the read cadence paces contact-storage growth, and at every 10 steps the loss did not
+reproduce) through a scratch script that also traced one sphere every step (pose, contacts, depth, λ);
+`scripts/contact-stability.ts world` (the part 2 launch pours); `scripts/chaotic-bounds.ts` (gravity ×(1 ± k·1e-6));
+the CPU and GPU suites. M4 Max, Dawn/Metal, source `main` at `158607f` plus
+`ste-3702-light-bodies-and-friction-4-depenetration`. Other sessions shared the GPU at times: no timing claims beyond
+the gate's own seconds.
+
+**The mechanism** (guard + trust region 0.25 / 0.25, the shared-factor form; sphere 2576, the floor's top at
+y = -4). At step 52 the sphere falls at 10.5 m/s with its bottom 12 mm above the floor: beyond the 1 cm margin, so it
+gets no floor contact, and in one step it moves 0.175 m. At step 53 its centre is at -4.045, below the floor's top.
+At step 54 the floor contact is found deep (λ -6.0e3 N normal, -2.4e3 friction) and friction spins it at 109 rad/s.
+With one factor `k = min(1, R / turn, T·r / |move|)`, the turn's bound scaled the depenetration down with it: the
+centre went to -4.133 and the sphere was lost through the mesh. With the move and the turn each scaled by its own
+factor (translation by `T·r / |move|`, rotation by `R / turn`) the same sphere goes -4.024 → -3.970 → -3.939 and stays
+in. Default: no trust region, no loss.
+
+**The change.** `stability.trustRegion` (and the reference's `Solver.trustRegion`) now limit the move and the turn
+separately. Still opt-in; defaults bit-identical (CPU module-text pins pass unchanged); the trust region's own
+text-form assertions in `tests/stability-variant.test.ts` and `tests/position-precision-variant.test.ts` follow the
+new form. A trust region of 1e30 (with or without the guard) still hashes equal to the default at all ten samples of
+the scale showcase; 0.25 / 0.25 equal until the ball fires at step 180.
+
+**Case 4, 4,096 spheres:** lost with guard + trust region 0 (shared factor: 1); with the trust region alone 0. New
+test: `tests-gpu/launch.gpu.test.ts` "trust region with the update guard: ... stay in" (bound stated before the run:
+none lost, by case 4's measure).
+
+**The part 2 launch pours hold** (lost of 4,096 for seeds 37 / 1 / 2; fastest m/s; trust region 0.25 / 0.25 alone):
+
+| Variant | Mixed, dt 1/60 | Mixed, dt 1/120 | Tetrahedra, dt 1/60 | Tetrahedra, dt 1/120 |
+|---|---|---|---|---|
+| default (part 2) | 78 / 56 / 59; 1.2e4 | 0 / 1 / 0; 16 | 123 / 177 / 171; 1.0e7 | 19 / 15 / 39; 3.4e4 |
+| shared factor (part 2) | 20 / 19 / 17; 40 | 0 / 1 / 2; 15 | 0 / 0 / 1; 15 | 1 / 2 / 1; 27 |
+| shared factor (re-run on this tree) | 22 / 11 / 14; 40 | 0 / 0 / 0; 14 | 0 / 0 / 1; 15 | 1 / 2 / 1; 27 |
+| **separate factors** | 15 / 13 / 24; 42 | 0 / 0 / 3; 43 | 1 / 1 / 3; 18 | 2 / 5 / 3; 19 |
+| separate factors + guard + `hullVertexContacts` (after merging `main` at `540f35a`) | 4 / 3 / 4; 19 | 0 / 1 / 1; 19 | 1 / 1 / 1; 16 | 10 / 5 / 9; 44 |
+
+No launches with either form. In the last row (the `world` pour's code is unchanged by the merge) most of the drop in
+the mixed pours is irregular hulls no longer sinking; tetrahedra at dt 1/120 lose a few more (10 / 5 / 9). The pours are not bit-reproducible run to run (the same pour has given 17 and 23
+lost), so differences of a few bodies are within noise; the 43 m/s at dt 1/120 is one body.
+
+**Count-based chaotic bounds** (additional tests; `tests-gpu/showcase-scale.gpu.test.ts` and
+`tests-gpu/hinges-scene.gpu.test.ts` unchanged). Thresholds set on runs k = 1..10 (part 3), then confirmed before
+writing the test on ten fresh runs k = 11..20:
+
+| | Shipped, k = 1..10 | Shipped, k = 11..20 | Guard + trust region (separate), k = 11..20 | Bound |
+|---|---|---|---|---|
+| Showcase: past the half width, mean / most | 2.7 / 5 | 1.4 / 5 | 0.7 / 2 | ≤ 4 / ≤ 8 |
+| Showcase: fewest stirred; all finite | ≥ 20; yes | 43; yes | 37; yes | ≥ 20; yes |
+| Stairs: hinges ever 30° past, summed | 5 | 5 | 0 | ≤ 10 |
+| Stairs: joints ever 0.1 m apart, summed | 0 | 0 | 0 | ≤ 3 |
+| Stairs: median moving / median fastest | 2.05% / 8.0 | 2.05% / 3.27 | 1.77% / 3.74 | ≤ 2.5% / < 10 |
+| Stairs: all holding and finite | yes | yes | yes | yes |
+
+Per run on the script, alone on the GPU: showcase 0.3 s, stairs 4.3-5.1 s. In `pnpm check`, where the GPU test files and other sessions
+share the GPU, a stairs run cost 14 s (ten runs: 144 s) in one gate and 35 s (three runs: 104 s) in another, and the
+ten showcase runs 11-23 s. Even three stairs runs exceed the ~60 s budget, so `tests-gpu/chaotic-counts.gpu.test.ts`
+(scenes in `tests-gpu/chaotic-counts.ts`, shared with the script) gates only the ten showcase runs k = 11..20, against
+the bounds above. The stairs counts stay in `scripts/chaotic-bounds.ts stairs --from 11` (ten runs, about 45 s alone). In the final gate the
+showcase count test took 21.7 s (GPU suite 469 s, shared).
+
+**The proposed default set, re-stated** on this branch merged with `main` at `540f35a` (which brings
+`hullVertexContacts`, FINDINGS "Hull face contacts drop vertices"), forced on through a temporary edit and reverted:
+`layout.ts` `BODY_UPDATE_GUARD = true`, a trust-region default of 0.25 / 0.25 in `checkStability`, and for set B
+`hullVertexContacts` defaulting to on wherever the contact shaders are built in. Nothing re-recorded.
+- **A: guard + trust region (separate factors).** CPU 34 of 1,172 fail, GPU 8 of 658.
+- **B: A + `hullVertexContacts`.** CPU 38 of 1,172 fail, GPU 8 of 658 (the same 8).
+
+| Category | A | B adds |
+|---|---|---|
+| Module-text pins (origin/main fingerprints, compile-what-it-did comparisons) | 30 CPU (the same 30 as in part 3) | 3 CPU: `box-witness-variant` ×2 (a failed witness build; witness on), `particle-collision` (8 and 9 storage buffers). `hullVertexContacts`' other 4 pins are among A's 30 |
+| Default-off assertions | 4 CPU (`stability absent, {} or updateGuard false`; `updateGuard: only the solve module texts change`; `trustRegion and contactPenaltyMass: only the solve module texts change`; `stability composes with the precision the first bending element turns on`) and 1 GPU (`stability-precision`: its baseline gains the trust region) | 1 CPU (`hull-vertices-variant`: off, no module holds the variant) |
+| Seeded-step and custom-module comparisons | 5 GPU: distance seeded step (rigid diff 2.3 mm), targets seeded step, pending colours ×2, proper colouring | none |
+| Behavioural bounds | 2 GPU: `showcase-scale`, `capsule-ragdolls-scene` | none |
+
+The behavioural pair, identical in A and B (the showcase and the capsule ragdolls have no hulls):
+- `showcase-scale` (single unperturbed trajectory): farthest 9.91 m (bound 6.5). Its counts over k = 11..20 pass
+  (mean 0.7 past the half width, shipped 1.4), so this one is chance.
+- `capsule-ragdolls-scene` (single trajectory): 2.68% moving over the 30th second (bound 2%; shipped 0.91%), fastest
+  8.21 (shipped 2.16). **This one is a real regression.** Over 9 gravity-perturbed runs (k = 0..8; measured before the
+  merge, which changes nothing the capsules use):
+
+  | Variant | Runs within 2% moving | Median moving | Fastest above 10 |
+  |---|---|---|---|
+  | shipped | 9 of 9 | 0.77% | 0 |
+  | guard alone | 9 of 9 | 0.77% (identical) | 0 |
+  | trust region 0.25 / 0.25, with or without the guard | 6 of 9 | 1.27% | 1 (11.6) |
+  | trust region 1 rad / 0.25 radii | 7 of 9 | 1.09% | |
+  | trust region 0.25 rad / 1 radius (guard too) | 9 of 9 | 1.00% | 0 |
+
+  The translation bound of 0.25 radii slows the capsule ragdolls' settling. At 1 radius they settle, but the launch
+  protection is gone: with the guard, case 4 still loses 0 of 4,096, but the tetrahedron pours lose 103 / 106 / 123 at
+  dt 1/60 (default 123-177) and 60 / 57 / 52 at dt 1/120, with the fastest at 79-118 m/s.
+
+Passing with either set on: `static-mesh` case 4 (0 lost), the hinge ragdoll stairs (single trajectory: 19.9° past at
+most, 1.18% moving), the update-guard and trust-region tetrahedron pours (0 past a wall), the showcase counts test.
+
+So no measured trust region meets every bound: 0.25 / 0.25 holds the launches and fails capsule-ragdoll settling, and
+0.25 / 1 is the other way round. The guard alone left the capsule ragdolls identical to shipped; the full suites were
+not re-run with the guard alone (or the guard with `hullVertexContacts`) in this part.
+
 ## 2026-12-04 — Compounds, reference side: a compound matches its welded parts within 3 mm; hull keys do not fit the design's 18 bits (STE-3343 WC-10)
 
 Measured on the M4 Max (Node 25, CPU only), `main` at `540f35a` plus `ste-wc10-compounds`; `tests/compound-ref.test.ts`

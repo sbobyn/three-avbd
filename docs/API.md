@@ -1842,9 +1842,11 @@ measured on an M4 Max (Dawn/Metal) only. Light, sharp bodies (a 0.1 m tetrahedro
 launched at up to 1e7 m/s: their contacts' linearisation fails while they turn through radians in one iteration, and
 the dual keeps stiffening the rows (FINDINGS 2026-12-04 "Light-body launch").
 
-- `trustRegion: { rotation, translation }` scales each body's update in one solver iteration down, its direction
-  kept, so that it turns the body at most `rotation` rad and moves it at most `translation` times its bounding radius.
-  In the WC-6 pour of 4,096 bodies through World at 0.25 / 0.25 no body exceeded 44 m/s (default: 1e4-1e7), and
+- `trustRegion: { rotation, translation }` scales each body's update in one solver iteration down so that it turns
+  the body at most `rotation` rad and moves it at most `translation` times its bounding radius, the turn and the move
+  each by its own factor (`main` at `158607f` plus `ste-3702-light-bodies-and-friction-4-depenetration`, 2026-12-04:
+  one shared factor let a friction spin throttle a depenetration, and a sphere went through a mesh wall in
+  `static-mesh` case 4; FINDINGS "A ball through a mesh wall"). In the WC-6 pour of 4,096 bodies through World at 0.25 / 0.25 no body exceeded 44 m/s (default: 1e4-1e7), and
   tetrahedra lost fell from 123-177 to 0-1 at dt 1/60. `finishBody` writes the update as before and reads it back, so a
   World it never binds in runs the default's trajectory bit for bit (the scale showcase, hashed); with position
   precision it scales the update before writing. Corrections larger than the bound take more iterations: joints that
@@ -1856,7 +1858,8 @@ the dual keeps stiffening the rows (FINDINGS 2026-12-04 "Light-body launch").
   reference `Rigid.radius`.
 
 Absent, every module is the default's (`tests/stability-variant.test.ts`); behaviour is in
-`tests-gpu/launch.gpu.test.ts`. Not with a custom solve module (refused).
+`tests-gpu/launch.gpu.test.ts` (including case 4's mesh-room pour with the guard: none lost). Not with a custom solve
+module (refused).
 
 With `positionPrecision: 'compensated'` or `'displacement'` (and in a World whose first bending or aero element turns
 compensated on, which recompiles the solve module with both: merged with `main` at `ec132e5`, 2026-12-04) the guard and
@@ -1868,6 +1871,9 @@ with compensated positions loses none (fastest 9.0 m/s), and a bending World sta
 re-record the 28 CPU module-text pins the guard would, and change four GPU tests that compare one seeded step with the
 reference or a custom module in scenes it binds in; the showcase's chaotic ball bound passes 5 of 10 perturbed runs
 with it against 0 of 10 without (FINDINGS lists both). `scripts/chaotic-bounds.ts` measures such bounds' pass rates.
+`tests-gpu/chaotic-counts.gpu.test.ts` bounds counts over ten gravity-perturbed runs of the showcase, in addition to
+its single-trajectory test; the ragdoll stairs' counts are in the script only (a gate's budget; both scenes in
+`tests-gpu/chaotic-counts.ts`, 2026-12-04).
 
 ### Island sleeping (opt-in) — 2026-12-03, STE-3332
 
