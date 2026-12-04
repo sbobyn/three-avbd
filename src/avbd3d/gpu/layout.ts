@@ -208,6 +208,10 @@ export const T_SPRING = 2;
  * - J_DIST_LIMIT (rB.w): ε, the limit row holds |pA - pB| <= (1 + ε)·rest; 0: none
  * - J_DIST_LIMIT_PENALTY (penLin.y): the one-sided row's penalty (it keeps no multiplier and has no
  *   stabilization, so lamLin.y and c0Lin.y stay 0)
+ *
+ * Opt-in Rayleigh damping (STE-3653, D3-6, 2026-12-04; ./wgsl-damping.ts, ../ref/forces.ts
+ * DistanceConstraint `damping`): J_DIST_DAMPING (restStart.z), β in seconds; 0: none. It acts on a
+ * finite stiffness only, and on particles and world points (the World refuses a rigid end).
  */
 export const T_DISTANCE = 3;
 export const J_DIST_PENALTY = J_PEN_LIN;
@@ -217,6 +221,7 @@ export const J_DIST_C0 = J_C0_LIN;
 export const J_DIST_REST = J_RA + 3;
 export const J_DIST_LIMIT_PENALTY = J_PEN_LIN + 1;
 export const J_DIST_LIMIT = J_RB + 3;
+export const J_DIST_DAMPING = J_REST_START + 2;
 
 /**
  * A hinge (STE-3336; ../ref/hinge.ts Hinge): the Joint record, its stride and its linear lanes
@@ -307,6 +312,23 @@ export const J_BEND_STIFFNESS = J_PEN_LIN + 3;
 export const J_BEND_K = J_RA;
 export const J_BEND_C = J_RB;
 export const J_BEND_ENDS = J_REST_START;
+/** Opt-in Rayleigh damping (STE-3653, D3-6, 2026-12-04; ./wgsl-damping.ts): β in seconds (restStart.z); 0: none. */
+export const J_BEND_DAMPING = J_REST_START + 2;
+
+/**
+ * Aerodynamic triangles (STE-3653, D3-5, docs/CLOTH_DESIGN.md §5.5; ../ref/aero.ts Aero;
+ * ./wgsl-aero.ts): one element per triangle of a cloth, on three particles, pushed by the wind
+ * (Params.wind, gust) with pressure drag along its normal and skin friction along it. Its record is
+ * the Joint record:
+ * - info (T_AERO, x0, x1, 0): the first two endpoints as any element's
+ * - J_AERO_ENDS (restStart.x, .y): x2 as a float of its slot (as T_BEND's), then -1 (no fourth)
+ * - J_AERO_DRAG (penLin.w): the drag scale on the wind's pressure coefficient; 0: off
+ * Every other word is 0. An external force: no λ and no penalty, only the particle primal reads it.
+ * A solver holding one compiles the four-endpoint (bending) variants and the aero rows.
+ */
+export const T_AERO = 7;
+export const J_AERO_DRAG = J_PEN_LIN + 3;
+export const J_AERO_ENDS = J_REST_START;
 
 /**
  * Kinematic targets (docs/DEFORMABLES_DESIGN.md §4, D1-6): one 16-float record per target, written

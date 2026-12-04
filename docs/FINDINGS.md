@@ -83,6 +83,142 @@ bound the first result and the reason are recorded in the test and below.
 
 Not measured: the M1 and GTX 1080; boxes and hulls on the terrain page.
 
+## 2026-12-04 — Where a mostly-asleep step's time goes: dispatch count, not slots; direct primal halves the 10k step (STE-3332 S6)
+
+`scripts/sleep-profile.ts`. The scene: `count` unit boxes in columns of 5, each column its own island,
+asleep within about 60 steps, and `k` lone boxes kept awake (`setAllowSleep` false). Solver level
+(`GpuSolver3D`). For each case:
+- wall time: interleaved batches of 30 steps, median and min–max, 5 rounds;
+- host time: how long `step()` takes to encode and submit;
+- GPU time: the solver's own timestamps around its four phases, mean of 10 steps;
+- dispatches.
+
+Also `scripts/dispatch-floor.ts` (what one dispatch costs) and `scripts/dispatch-timer.ts` (kernel-level
+attribution: each dispatch in a timed pass of its own, an upper bound). M4 Max (Dawn/Metal, Node) only,
+with no other GPU work running (checked before and after each run).
+
+- **The floor is the number of dispatches, not the slots.** With the default encoding, 1 awake of
+  10,000 runs 0.634 ms a step (0.77× of the 0.828 ms fully awake step; the bound asked for was 0.1×).
+  The host spends 0.615 ms of that in `step()`, and the GPU 0.413. At 1, 10, 100 and 1,000 awake the
+  wall time barely moves (0.632–0.641 ms), and the dispatch count stays at 103 throughout.
+  At 100,000 bodies, 1 awake is 0.729 ms (0.142× of 5.152), with host 0.688 and GPU 0.701.
+- **What a dispatch costs:** host time to encode, GPU time to run, 100 in one pass of a kernel that does
+  nothing.
+  - Direct (1 workgroup): 1.1 µs host, 1.3 µs GPU.
+  - Indirect (0 workgroups): 7.3 µs host, 3.3 µs GPU. This is Dawn's validation of indirect
+    arguments, the "about 8 µs" of STE-3690.
+  - A "1 awake" step encodes 59 indirect dispatches. 40 of them are primal (10 iterations × colour
+    cap 4; 30 empty, which are the cap's 3 spare colours) and 10 are dual. In the host profile
+    (`--cpu-prof`), the solve's encode is 60% of `step()`.
+- **The remedy already exists and is bit-identical:** `dispatch: { directPrimal: true }` (STE-3690 D1)
+  encodes the primal directly. `primalDirect` loops over its colour's chunks by the number of
+  workgroups launched, so a stale count from the last readback costs time, never work. A GPU-side
+  wake between readbacks changes nothing:
+  - New test (`tests-gpu/world-sleeping.gpu.test.ts`, mostly asleep): 120 boxes asleep in 40 columns
+    and a lone box awake, with a box dropped on one column at step 150. Same poses to the bit and same
+    sleep counts at every read (120 → 117 → 121 asleep) as the default encoding.
+  - The existing composition test (`tests-gpu/sleeping.gpu.test.ts`) covers the solver.
+  - The showcase on its page settings sleeps at the same steps: 1,000 bodies at 1,090, 10,000 at 3,210.
+
+  Measured with `SLEEP_OPTIONS='{"directPrimal":true}'` on the solvers made with sleep (ms/step,
+  of fully awake, host ms, GPU ms):
+
+  | Case | 10,000, default | 10,000, direct primal | 100,000, default | 100,000, direct primal |
+  |---|---|---|---|---|
+  | fully awake, no sleep (default encoding in both runs) | 0.828 (host 0.762, GPU 0.780) | 0.820 (0.750, 0.767) | 5.152 (0.895, 4.928) | 4.848 (0.820, 4.797) |
+  | sleep, nothing allowed | 0.881, 1.063× (0.829, 0.826) | 0.812, 0.990× (0.377, 0.826) | 5.325, 1.034× (0.995, 5.158) | 5.130, 1.058× (0.416, 5.125) |
+  | 1 awake | 0.634, 0.766× (0.615, 0.413) | **0.450, 0.549×** (0.343, 0.433) | 0.729, 0.142× (0.688, 0.701) | 0.694, 0.143× (0.377, 0.668) |
+  | 10 awake | 0.632, 0.763× (0.612, 0.446) | 0.480, 0.586× (0.344, 0.465) | 0.743, 0.144× (0.687, 0.688) | 0.717, 0.148× (0.367, 0.701) |
+  | 100 awake | 0.641, 0.774× (0.620, 0.492) | 0.505, 0.616× (0.342, 0.518) | 0.795, 0.154× (0.697, 0.747) | 0.755, 0.156× (0.362, 0.780) |
+  | 1,000 awake | 0.640, 0.773× (0.618, 0.524) | 0.535, 0.653× (0.340, 0.518) | 0.827, 0.161× (0.696, 0.800) | 0.777, 0.160× (0.363, 0.760) |
+  | all asleep, encoded | 0.552, 0.667× (0.540, 0.249) | 0.333, 0.406× (0.319, 0.256) | 0.600, 0.116× (0.580, 0.524) | 0.519, 0.107× (0.345, 0.511) |
+
+  - **Dispatches:** 103 at 10,000 and 105 at 100,000 when mostly asleep, either way. Indirect ones drop
+    from 59 (34 empty) to 19 (4 empty).
+  - **Nothing asleep:** with sleep and nothing allowed to sleep, direct primal is 8% faster at 10,000
+    and 4% at 100,000 (no regression). The direct case's "of off" figures use its own fully awake run.
+  - **The host halves**, so the 10,000-body step becomes GPU-bound.
+- **The remaining floor is the solve's dependency chain.** 10 iterations × the colour cap of primal
+  dispatches, plus 10 dual, each waits for the one before it. At 1 awake of 10,000 the solve phase
+  takes 0.29 ms on the GPU, against 0.13 with everything asleep, where only the 3 spare colours run.
+  0.1× of the fully awake 10,000 step (0.08 ms) is below the cost of encoding those 50 dispatches,
+  so it cannot be reached by sizing work.
+- **What compaction (§4.9) would buy:** the per-slot passes, 25–30 dispatches over every block slot.
+  They show only at large counts: the all-asleep step's GPU time is 0.25 ms at 10,000 against 0.51 at
+  100,000, so about 0.26 ms at 100,000 (40% of the 1-awake step there), and ten times that at a
+  million. At 10,000 it would save under 0.03 ms.
+- **Not changed:** the default encoding. Making `directPrimal` the default for Worlds made with sleep
+  would change the sleep World's trace, which `tests/sleeping-gpu-host.test.ts` pins equal to the
+  no-sleep trace. That is a lead decision.
+
+Not measured: the M1 and GTX 1080, and browsers. Chrome's per-call encode cost differs from Dawn's in
+Node, and the GPU floor would then dominate. No browser automation was used.
+## 2026-12-04 — Rayleigh damping matches backward Euler's ratio; slow sheets are iteration-limited; a garment at 60 Hz needs 20–40 iterations, not damping (STE-3653, D3-6)
+
+Opt-in stiffness-proportional damping β on distance and bending elements (API: [Rayleigh damping](API.md#rayleigh-damping-d3-6-2026-12-04-ste-3653);
+design, departures and the acceptance table: [CLOTH_DESIGN](CLOTH_DESIGN.md) "D3-6 progress note"). Measured with
+`tests/rayleigh-damping-ref.test.ts`, `tests/rayleigh-damping.test.ts`, `tests-gpu/rayleigh-damping.gpu.test.ts` and
+`scripts/cloth-damping.ts` (`docs/measurements/cloth-damping-2026-12-04.json`). M4 Max, Node, Dawn (`apple · metal-3`),
+near the origin. Nothing here is for the M1 or the GTX 1080.
+
+- **Damping ratio.** A mode gains the ratio backward Euler predicts for β: a CPU spring–mass oscillator to three
+  figures (0.0098, 0.0246, 0.0491 at β 2, 5, 10 ms); a GPU sheet's first mode (ω 21.3, 240 Hz, 60 iterations)
+  0.0057, 0.0114, 0.0231 at β 0.5, 1, 2 ms against 0.0053, 0.0106, 0.0212 (7–9% above; bound 15%). β ≈ 2ζ/ω.
+  Measuring it needed the mode's own coordinate (inverse iteration, φᵀM(x − x₀)): a point's height mixed a fast
+  stretch mode with a slow gravity sway and read 0.060 against 0.017.
+- **Energy.** A sheet released from two corners never gains energy over a step at 320 iterations and ends lower the
+  larger β (0.19094, 0.19085, 0.19056 J at β 0, 2, 10 ms). At 20 iterations it gained up to 2.1e-2 J a step with no
+  damping at all (unconverged Gauss–Seidel), so a per-step energy check is only meaningful when converged.
+- **A damped stiff edge needs its damping force in the geometric stiffness.** Without it, damping a 2e4 N/m garment
+  raised its peak strain from 5.1% to 33% (20 iterations, β 1 ms) and diverged at 240 Hz with β 10 ms (kinetic
+  energy 470 J/kg at 6 s); with it, 6.3% and a stable 2.3%.
+- **The D3-4 creep is the iteration count.** The clamped 21 × 21 sheet's droop e-folds in 130, 32 and 8 s at 20, 80
+  and 320 iterations at 60 Hz (13.2%, 45.3%, 91.4% of exact at 20 s), the same for k 1 and 10 N·m; 20 iterations at
+  120 Hz and 40 at 60 Hz both reach 25.6%. Damping slows it (8.0% at β 10 ms, 1.5% at 100 ms); switching the
+  penalty ramp off is worse (2.6%) though not a clean test of the bending ramp (the hard edges then start at the
+  penalty cap). Kinetic energy reads ≤ 1e-7 J/kg throughout: it is not a settling test.
+- **A garment-like cloth at 60 Hz** (1 m at 2.5 cm, 0.2 kg/m², 2e4 N/m, `strainLimit` 0.02, bending 2e-5 N·m, onto a
+  sphere; reference 160 iterations at 240 Hz: drape coefficient 0.195, 6 folds, peak strain 1.0%): 20 iterations
+  settle at 0.200 (end strain 0.3%) with a 5.1% peak on landing; 40 iterations or 20 at 120 Hz hold the peak to
+  3.3% and 3.1%; 10 iterations peak at 29%. All practical settings fold finer (9–11 folds). Damping did not help:
+  β 1 ms raised the peak to 6.3% and 3.9% at 20 and 40 iterations and moved the drape by up to 0.06. Frame times
+  (5.9 ms at 20 iterations, 12.2 at 40 in the first run; about 3× that in a rerun beside other GPU work) are
+  tracking numbers only.
+
+## 2026-12-04 — Aerodynamic triangles: parity in steady wind, flags hold a 2% strain limit in gusts, 1,024 flags at 34 ms a step (STE-3653, D3-5)
+
+Opt-in aero elements on cloth triangles in the World's wind (API: [Aerodynamics](API.md#aerodynamics-d3-5-2026-12-04-ste-3653);
+design, departures and the acceptance table: [CLOTH_DESIGN](CLOTH_DESIGN.md) "D3-5 progress note"). Measured with
+`tests/aero-ref.test.ts`, `tests/aero.test.ts`, `tests-gpu/aero.gpu.test.ts`, `tests-gpu/flag-field.gpu.test.ts` and a
+scratch timing script (not committed; its numbers are in `docs/measurements/cloth-aero-2026-12-04.json`). M4 Max, Node,
+Dawn (`apple · metal-3`), branch `ste-3653-aero` from `main` at `5ae4d68`. Every scene is within 40 m of the origin
+(STE-3701 covers f32 far from it). Nothing here is for the M1 or the GTX 1080.
+
+- **Parity.** Seeded single steps on an 8 × 8 corner-hung sheet of hard edges with an element on every triangle, in
+  steady wind ([0, 4, 1] and [3, −6, 0] m/s): poses within 6.2e-7 and 5.0e-7 m over two steps (bound 1e-6 a step).
+  Gusts are not in the parity runs: their phases follow the GPU's step count, which a seeded solver does not share
+  with the reference.
+- **A flag in gusty wind holds its strain limit.** A 1.2 × 0.8 m flag of 0.15 kg/m² (bending 1e-4 N·m, two hoist
+  corners pinned) in 12 m/s with gusts of 40%, 120 Hz, 20 iterations, 10 s: finite, no overflow, largest edge
+  strain 2.12% with `strainLimit` 0.02 (2.61% without), centroid at least 0.58 m downwind from 2 s.
+- **A sheet in the plane of gravity does not fold by itself.** The still-air control first kept its centroid at
+  0.60 m (where it started): stiff in its plane and with nothing out of it, it had nothing to fold it. Tilted 0.05 rad
+  it hangs, 0.38 m at 10 s (bound 0.45). The same holds for the flag field's flags, pinned along the whole hoist: their
+  mean centroid stayed at 0.479 m along the wind at every speed and count, so that measure shows the flags stream
+  but not how hard the wind pushes.
+- **The flag field at scale.** 16 × 11 flags (0.9 × 0.6 m), whole hoist pinned, 2% strain limit, bending 1e-4 N·m,
+  120 Hz, 10 iterations: 16 flags at 9 m/s for 10 s and at 20 m/s for 5 s, and 1,024 flags (180,224 particles,
+  307,200 aero triangles) for 2 s: all finite, no overflow, largest strain 1.51%, 2.11% and 2.65% (bound 3%). Step
+  time 2.91 ms at 16 flags and 33.6 ms at 1,024 (wall clock, a wait for the GPU every 10 steps, no other GPU work
+  seen). An earlier run of the same test beside another worker's GPU suite read 216 ms a step at 1,024 flags.
+- **What a step costs.** On the same field at 10 iterations, the same flags without aero take 3.2, 5.9 and 26.1 ms
+  at 16, 256 and 1,024 flags, with it 3.2, 7.6 and 32.5 (1.0×, 1.29×, 1.24×); quadratic bending is the larger cost
+  (aero without bending: 2.1, 4.2 and 19.5 ms); the strain limit costs nothing measurable here. Stretch alone: 1.8,
+  2.8 and 12.8 ms. Either variant raises the colouring to 28 rounds after warm-up, against 12 for stretch alone.
+- **With self-collision (D3-7).** Two self-colliding flags 55 mm apart across a crosswind, the near one at three times
+  the drag, 120 Hz, 20 iterations, 10 s: closest unjoined pair 42.7 mm (r 25 mm, bound 14 mm), strain 2.16%; without
+  self-collision they pass through each other (1.1 mm, strain 3.20%).
+
 ## 2026-12-04 — Friction anisotropy and deep-contact recovery (STE-3702)
 
 What was run: `scripts/contact-stability.ts` (new cases `stop` and `fused`, pour traces and top speeds, every case
