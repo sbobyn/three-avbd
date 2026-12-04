@@ -54,6 +54,7 @@ import { bodyFrameInertiaWGSL } from './wgsl-body-inertia.ts';
 import { type PositionPrecision, positionPrecisionWGSL } from './wgsl-position-precision.ts';
 import { checkStability, type SolveStability, stabilityWGSL } from './wgsl-stability.ts';
 import { checkParticleMarginFraction } from './wgsl-particle-margin.ts';
+import { C_PCCD_REACH, PCCD_COUNTER_WORDS } from './wgsl-particle-ccd.ts';
 import { LARGE_FACTOR, largestSmall } from './radii.ts';
 import { estimateOverlaps } from './overlap-estimate.ts';
 import { IGNORE_SLOT, NoCollideTable } from './no-collide.ts';
@@ -124,6 +125,12 @@ export interface GpuCounters3D extends GpuCounters {
    * more grid cells than the broadphase walks (wgsl-ccd.ts CCD_MAX_REACH) in the last detecting step, else 0.
    */
   ccdReachCapped?: number;
+  /**
+   * With GpuSolverOptions.particleCcd (STE-3728, wgsl-particle-ccd.ts), cumulative since creation: probes whose sweep
+   * reached past PCCD_TUBE tube layers and was cut short, and padded, still-apart pairs dropped past PCCD_CAP a probe.
+   */
+  particleCcdReachCapped?: number;
+  particleCcdCapped?: number;
 }
 
 /**
@@ -742,6 +749,17 @@ export interface GpuSolverOptions {
    */
   particleMarginFraction?: number;
   /**
+   * Opt-in, off by default (STE-3728, ./wgsl-particle-ccd.ts, docs/API.md "Particle CCD"): speculative contacts for
+   * moving particle pairs. A pair with a dynamic particle whose relative travel this step is more than half the
+   * particle's radius (another particle of any self-colliding set, or a rigid body, dynamic or fixed) is paired
+   * within that travel when closing, and its contacts whose surfaces are apart push only if the step would close the
+   * gap. Bounded: a probe walks at most PCCD_TUBE tube layers past its 27 cells and keeps at most PCCD_CAP such
+   * pairs a step; readCounters counts what each bound cut (particleCcdReachCapped, particleCcdCapped). Needs a
+   * particle region; compiles the speculative particle modules, rewritten, from the start, and the counter buffer
+   * holds two more words. Off, every module and buffer is exactly the default's. Not with a custom contacts module.
+   */
+  particleCcd?: boolean;
+  /**
    * Opt-in island sleeping (docs/SLEEPING_AND_DISPATCH_DESIGN.md §4, S3; ./sleeping.ts), with the
    * reference's thresholds (../ref/sleep.ts SleepParams: defaultSleep() is the recommended rule).
    * Default: none, and nothing of it is made, compiled or encoded. Not with fixed storage, a custom
@@ -1066,6 +1084,8 @@ export class GpuSolver3D {
   readonly hullVertexContacts: boolean;
   /** GpuSolverOptions.particleMarginFraction (undefined: off). */
   readonly particleMarginFraction: number | undefined;
+  /** GpuSolverOptions.particleCcd. */
+  readonly particleCcd: boolean;
   /** GpuSolverOptions.positionPrecision as given (undefined: decided by bending, see there). */
   private readonly precisionOption: PositionPrecision | 'f32' | undefined;
   /** The precision variant the modules hold (null: plain f32); changes once, when bending turns 'compensated' on. */
@@ -1379,6 +1399,9 @@ export class GpuSolver3D {
     this.hullVertexContacts = options.hullVertexContacts ?? (options.shaders?.contacts === undefined && HULL_VERTEX_CONTACTS);
     this.particleMarginFraction = checkParticleMarginFraction(options.particleMarginFraction, 'GpuSolver3D');
     if (this.particleMarginFraction !== undefined && options.shaders?.contacts !== undefined) throw new Error('GpuSolver3D: particleMarginFraction needs the built-in contact shaders');
+    if (options.particleCcd !== undefined && typeof options.particleCcd !== 'boolean') throw new Error('GpuSolver3D: particleCcd must be boolean');
+    this.particleCcd = options.particleCcd ?? false;
+    if (this.particleCcd && options.shaders?.contacts !== undefined) throw new Error('GpuSolver3D: particleCcd needs the built-in contact shaders');
     this.distance = options.distanceElements ? 'rigid' : distanceCode(ref);
     this.hinge = ref.forces.some((f) => f instanceof Hinge);
     this.servo = ref.forces.some((f) => f instanceof Hinge && f.motorPosition && f.motorMaxTorque > 0);
@@ -1444,6 +1467,7 @@ export class GpuSolver3D {
           ? Math.ceil((this.bodyCount + 1024) / COLOR_WG) * COLOR_WG + maxParticles
           : Math.max(options.bodyCapacity ?? this.bodyCount + 1024, this.bodyCount, 1);
     if (this.particleMarginFraction !== undefined && maxParticles === 0) throw new Error('GpuSolver3D: particleMarginFraction needs a particle region (maxParticles)');
+    if (this.particleCcd && maxParticles === 0) throw new Error('GpuSolver3D: particleCcd needs a particle region (maxParticles)');
     if (maxParticles > 0) {
       // At the top of the capacity, from a multiple of COLOR_WG: each colour's particles are then
       // whole colouring workgroups, the second half of the histogram (wgsl-topology.ts)
@@ -1458,7 +1482,7 @@ export class GpuSolver3D {
     this.sensorFlags = new Uint8Array(this.sensorProof ? this.bodyCapacity : 0);
     if (this.bodyCapacity < this.bodyCount) throw new Error('body buffer too small');
     // The body buffer and the buffers that never grow (a throw there releases what it made)
-    this.storage = new SolverStorage3D(device, plan, this.bodyCapacity, options.bodyBuffer, this.particleCapacity);
+    this.storage = new SolverStorage3D(device, plan, this.bodyCapacity, options.bodyBuffer, this.particleCapacity, this.particleCcd ? PCCD_COUNTER_WORDS : COUNTER_WORDS);
     if (this.bending) this.storage.jointArity = 4;
     this.bodyBuffer = this.storage.bodyBuffer;
     // From here on a throw releases what this solver made (never a caller's body buffer or device)
@@ -1623,6 +1647,7 @@ export class GpuSolver3D {
       particles,
       ...(this.hullVertexContacts ? { hullVertexContacts: true } : {}),
       ...(this.particleMarginFraction !== undefined ? { particleMarginFraction: this.particleMarginFraction } : {}),
+      ...(this.particleCcd ? { particleCcd: true } : {}),
       argsCode: makeArgsWGSL(PRELUDE_3D, { ...ARGS_ITEMS_3D, colorThreads: ARGS_ITEMS_3D.colorThreads + (particles ? PARTICLE_BUCKET_WGSL : ''), colors: `
       let sparse = (params.flags & FLAG_SPARSE_COLORS) != 0u;
       let n = colorThreads(color[params.colorStartOffset + c + 1u] - color[params.colorStartOffset + c]);
@@ -4106,6 +4131,8 @@ ${particleArgs}    ` }),
       }
     }
     // (Checked, and its variants compiled, before anything of this step is written)
+    // particleCcd: c0 = (gap + margin) / (1 − α) for an open contact (wgsl-particle-ccd.ts)
+    if (this.particleCcd && !(this.params.alpha <= 0.999)) throw new RangeError(`particleCcd needs alpha at most 0.999 (the gap is stored over 1 - alpha), not ${this.params.alpha}`);
     this.particleSpeculation = this.speculativeDistance();
     this.ccdSpeed = this.ccdThreshold();
     let liveWorldAnchors = false;
@@ -4548,6 +4575,11 @@ ${particleArgs}    ` }),
       counters.geometryTruncated = (c[C_STAGED] >>> 24) & 7;
     }
     if (this.collision.ccd) counters.ccdReachCapped = c[C_STAGED] >>> 31;
+    if (this.particleCcd) {
+      const p = new Uint32Array(await this.read(this.storage.counterBuffer, 8, C_PCCD_REACH * 4));
+      counters.particleCcdReachCapped = p[0];
+      counters.particleCcdCapped = p[1];
+    }
     return counters;
   }
 
