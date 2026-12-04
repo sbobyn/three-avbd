@@ -183,3 +183,71 @@ export function packMeshRecord(mesh: MeshRecordSource): Uint32Array<ArrayBuffer>
   words.set(new Uint32Array(mesh.vertices.buffer, mesh.vertices.byteOffset, mesh.vertices.length), 4 * vertexOffset);
   return words;
 }
+
+/**
+ * The header of a heightfield record (§2, STE-3343 WC-8), 4 vec4s = 16 words, floats bitcast:
+ *   vec4 0: kind, rows, columns, heights offset (vec4s from the header)
+ *   vec4 1: holes offset (vec4s from the header; 0: no holes), height offset (f32), height scale (f32), flags
+ *   vec4 2: local box min xyz, cell size x (f32)
+ *   vec4 3: local box max xyz, cell size z (f32)
+ * then the heights (u16 quanta, two to a word, the even sample in the low half; or f32, one to a word) and the
+ * hole bitset (bit c of word c / 32: cell c is a hole). Word 7 is where a mesh keeps its flags, so
+ * MESH_FLAG_DOUBLE_SIDED (bit 0) reads clear: heightfields are one-sided (up). Sample (i, j) is at local
+ * x = box min x + j · cell x, z = box min z + i · cell z (src/queries/heightfield.ts has the grid).
+ */
+export const HEIGHTFIELD_HEADER_VEC4S = 4;
+export const HEIGHTFIELD_HEADER = Object.freeze({
+  kind: 0, rows: 1, columns: 2, heightsOffset: 3,
+  holesOffset: 4, heightOffset: 5, heightScale: 6, flags: 7,
+  boxMin: 8, cellX: 11, boxMax: 12, cellZ: 15,
+} as const);
+/** Heightfield header flag bit 1: heights are f32 (else u16 quanta). */
+export const HEIGHTFIELD_FLAG_F32 = 2;
+
+/** What a heightfield record is packed from (src/queries/heightfield.ts Heightfield has every field). */
+export interface HeightfieldRecordSource {
+  readonly rows: number;
+  readonly columns: number;
+  readonly quanta: Uint16Array | null;
+  readonly heightOffset: number;
+  readonly heightScale: number;
+  /** f32 heights (used when `quanta` is null). */
+  readonly local: Float32Array;
+  readonly lo: readonly [number, number];
+  readonly cell: readonly [number, number];
+  readonly holes: Uint8Array | null;
+  readonly boxMin: readonly [number, number, number];
+  readonly boxMax: readonly [number, number, number];
+}
+
+/** The vec4s of a heightfield record: header, heights (u16: 8 a vec4; f32: 4), holes (128 cells a vec4) if any. */
+export function heightfieldRecordVec4s(rows: number, columns: number, f32: boolean, holes: boolean): number {
+  const samples = rows * columns;
+  return HEIGHTFIELD_HEADER_VEC4S + Math.ceil(samples / (f32 ? 4 : 8)) + (holes ? Math.ceil(((rows - 1) * (columns - 1)) / 128) : 0);
+}
+
+/** A heightfield as one geometry record, ready for writeGeometry at its header offset (offsets relative to it). */
+export function packHeightfieldRecord(hf: HeightfieldRecordSource): Uint32Array<ArrayBuffer> {
+  const { rows, columns, quanta } = hf;
+  const samples = rows * columns;
+  const f32 = quanta === null;
+  if (f32 ? hf.local.length !== samples : quanta.length !== samples) throw new RangeError(`packHeightfieldRecord: ${samples} heights expected`);
+  const words = new Uint32Array(4 * heightfieldRecordVec4s(rows, columns, f32, hf.holes !== null));
+  const floats = new Float32Array(words.buffer);
+  const heights = HEIGHTFIELD_HEADER_VEC4S;
+  const holes = hf.holes ? heights + Math.ceil(samples / (f32 ? 4 : 8)) : 0;
+  words.set([GEOMETRY_KIND.HEIGHTFIELD, rows, columns, heights, holes]);
+  floats[HEIGHTFIELD_HEADER.heightOffset] = hf.heightOffset;
+  floats[HEIGHTFIELD_HEADER.heightScale] = hf.heightScale;
+  words[HEIGHTFIELD_HEADER.flags] = f32 ? HEIGHTFIELD_FLAG_F32 : 0;
+  floats.set(hf.boxMin, HEIGHTFIELD_HEADER.boxMin);
+  floats[HEIGHTFIELD_HEADER.cellX] = hf.cell[0];
+  floats.set(hf.boxMax, HEIGHTFIELD_HEADER.boxMax);
+  floats[HEIGHTFIELD_HEADER.cellZ] = hf.cell[1];
+  // (The grid starts at the box's x and z: lo is the box's min there)
+  if (Math.fround(hf.lo[0]) !== floats[HEIGHTFIELD_HEADER.boxMin] || Math.fround(hf.lo[1]) !== floats[HEIGHTFIELD_HEADER.boxMin + 2]) throw new RangeError('packHeightfieldRecord: the box must start at the grid');
+  if (f32) floats.set(hf.local, 4 * heights);
+  else for (let s = 0; s < samples; s++) words[4 * heights + (s >> 1)] |= quanta[s] << ((s & 1) * 16);
+  if (hf.holes) for (let c = 0; c < hf.holes.length; c++) if (hf.holes[c]) words[4 * holes + (c >> 5)] |= 1 << (c & 31);
+  return words;
+}

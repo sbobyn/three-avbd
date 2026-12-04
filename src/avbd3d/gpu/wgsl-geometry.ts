@@ -96,8 +96,13 @@ fn stagedArgs() {
 }
 `;
 
-/** geometryContacts: params (uniform), bodies, pairs, geometry (read), staging, counters (read-write). */
-export const geometryContactsWGSL = /* wgsl */ `
+/**
+ * geometryContacts: params (uniform), bodies, pairs, geometry (read), staging, counters (read-write). With
+ * `heightfields` (a solver that has had a heightfield, STE-3343 WC-8), heightfield records are walked too
+ * (makeMeshWalkWGSL's heightfield variant: the same triangle tests, slots and staging); without, the text is
+ * the static meshes' module as it was.
+ */
+export const makeGeometryContactsWGSL = (heightfields = false): string => /* wgsl */ `
 ${PRELUDE_3D}${CONSTANTS}
 const MESH_KIND = ${GEOMETRY_KIND.MESH}u;
 const MESH_FLAG_DOUBLE_SIDED = ${MESH_FLAG_DOUBLE_SIDED}u;
@@ -121,7 +126,7 @@ const STAGED_WALK = ${STAGED_WALK}u;
 @group(0) @binding(3) var<storage, read> geometry: array<vec4u>;
 @group(0) @binding(4) var<storage, read_write> staging: array<vec4u>;
 @group(0) @binding(5) var<storage, read_write> counters: array<atomic<u32>>;
-${makeMeshWalkWGSL('geometry')}
+${makeMeshWalkWGSL('geometry', heightfields)}
 fn isGeometry(i: u32) -> bool {
   return bodies[i].angVel.w < SHAPE_GEOMETRY + 0.5;
 }
@@ -222,7 +227,7 @@ fn geometryContacts(@builtin(global_invocation_id) gid: vec3u) {
   if (!(shape == SHAPE_SPHERE || particle)) { return; }
   let h = u32(SHAPE_GEOMETRY - bodies[m].angVel.w + 0.5);
   let h1 = geometry[h + 1u];
-  if (geometry[h].x != MESH_KIND) { return; }
+  if (geometry[h].x != MESH_KIND${heightfields ? ' && geometry[h].x != HEIGHTFIELD_KIND' : ''}) { return; }
   let r = bodies[o].size.x * 0.5;
   // A speculative particle (Params.up.w, particles only) is detected with its radius grown by the distance
   let pad = select(0.0, params.up.w, particle && params.up.w > 0.0 && bodies[o].size.w > 0.0);
@@ -298,6 +303,9 @@ fn geometryContacts(@builtin(global_invocation_id) gid: vec3u) {
   }
 }
 `;
+
+/** The static meshes' geometryContacts module (no heightfields). */
+export const geometryContactsWGSL = makeGeometryContactsWGSL();
 
 /**
  * emitStaged, on the contacts layout (bindings as the contacts module's, the staging buffer at binding 2 in

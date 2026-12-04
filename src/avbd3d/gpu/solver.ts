@@ -2567,12 +2567,28 @@ ${particleArgs}    ` }),
     this.useGeometry();
   }
 
-  private useGeometry(): void {
-    if (this.collision.geometry) return;
+  /**
+   * Whether geometryContacts and raycasts on this solver walk heightfield records too (sticky from the first
+   * heightfield, STE-3343 WC-8): raycasts then need makeRaycastWGSL's heightfield variant.
+   */
+  get hasHeightfields(): boolean {
+    return this.collision.heightfields;
+  }
+
+  /** @internal prepareGeometry for a heightfield: the geometry path with geometryContacts' heightfield variant (once). */
+  prepareHeightfields(): void {
+    this.useGeometry(true);
+  }
+
+  private useGeometry(heightfields = false): void {
+    if (this.collision.geometry) {
+      if (heightfields) this.collision.useGeometry(true);
+      return;
+    }
     if (this.collisionBackend) throw new Error('GpuSolver3D: static meshes collide only through the built-in geometry path, not with a collision backend installed');
     if (this.fixed) throw new Error('GpuSolver3D: static meshes need adaptive storage (fixed storage plans no staging buffer for their contacts)');
     if (this.nativeSensors || this.sensorProof) throw new Error('GpuSolver3D: static meshes are not supported with sensors (their contacts are not prepared for sensors)');
-    this.collision.useGeometry();
+    this.collision.useGeometry(heightfields);
     this.storage.allocateStaging(INITIAL_STAGING);
     if (this.storage.contactBuffers) this.collision.bind();
   }

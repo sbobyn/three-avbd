@@ -13,7 +13,7 @@ import { IA_CONTACTS, IA_PAIRS, IA_PREV, WORKGROUP_SIZE } from '../../core/gpu-l
 import type { PrefixScan } from '../../core/scan.ts';
 import { broadphaseWGSL, contactsHullWGSL, contactsWGSL, makeBoxWitnessContactsWGSL, makeBroadphaseWGSL, makeCapsuleContactsWGSL, makeParticleContactsWGSL, nativeSensorContactsHullWGSL, nativeSensorContactsWGSL, refsWGSL, sensorProofContactsWGSL } from './wgsl-collision.ts';
 import { sensorPreparationWGSL } from './sensor-preparation.ts';
-import { emitStagedWGSL, geometryArgsWGSL, geometryContactsWGSL } from './wgsl-geometry.ts';
+import { emitStagedWGSL, geometryArgsWGSL, geometryContactsWGSL, makeGeometryContactsWGSL } from './wgsl-geometry.ts';
 import type { GpuCollisionBackend3D } from './solver.ts';
 
 const groups = (n: number): number => Math.ceil(n / WORKGROUP_SIZE);
@@ -121,6 +121,8 @@ export class CollisionStage3D {
   private witness = false;
   /** The geometry path is compiled (useGeometry): the routing broadphase, geometryContacts, its args and emitStaged. */
   private geometryShaders = false;
+  /** geometryContacts is its heightfield variant (useGeometry(true); sticky). */
+  private heightfieldShaders = false;
   /** The geometry layouts (geometryContacts; the two args kernels), made by useGeometry. */
   private geometryLayouts: { geometry: GPUBindGroupLayout; args: GPUBindGroupLayout } | null = null;
   /** Their groups, and emitStaged's per contact parity on the contacts layout; remade by bind. */
@@ -297,16 +299,30 @@ export class CollisionStage3D {
     return this.geometryShaders;
   }
 
+  /** Whether geometryContacts walks heightfield records too (from the first heightfield on). */
+  get heightfields(): boolean {
+    return this.heightfieldShaders;
+  }
+
   /**
    * Compile the geometry path on the first geometry body (STE-3343 WC-4, ./wgsl-geometry.ts): the routing
    * broadphase variant (over the current particle and speculative choices), geometryContacts and the
    * geometry args kernels on two new layouts, and emitStaged on the contacts layout. The contacts module
    * is not touched. Made before anything is adopted, so a throw leaves the stage as it was; follow with
-   * bind once the storage has its staging buffer. A caller's contacts module refuses it.
+   * bind once the storage has its staging buffer. A caller's contacts module refuses it. With `heightfields`
+   * (STE-3343 WC-8), geometryContacts is its heightfield variant; asked for later, only that module is compiled
+   * again (on the same layout, so the bind groups stand).
    */
-  useGeometry(): void {
-    if (this.geometryShaders) return;
+  useGeometry(heightfields = false): void {
+    if (this.geometryShaders && (this.heightfieldShaders || !heightfields)) return;
     if (this.customContacts) throw new Error('Static meshes need the built-in contact shaders: a caller\'s contacts module (shaders.contacts) does not collide them');
+    if (this.geometryShaders) {
+      const module = this.device.createShaderModule({ code: makeGeometryContactsWGSL(true) });
+      const layout = this.device.createPipelineLayout({ bindGroupLayouts: [this.geometryLayouts!.geometry] });
+      this.pipes.geometryContacts = this.device.createComputePipeline({ label: 'geometryContacts', layout, compute: { module, entryPoint: 'geometryContacts' } });
+      this.heightfieldShaders = true;
+      return;
+    }
     const d = this.device;
     const pipes: Record<string, GPUComputePipeline> = {};
     const make = (code: string, layout: GPUBindGroupLayout, entries: string[]) => {
@@ -322,11 +338,12 @@ export class CollisionStage3D {
     const layouts = { geometry: layout('geometry contacts 3d', [U, R, R, R, W, W]), args: layout('geometry args 3d', [U, W, W]) };
     make(makeBroadphaseWGSL(this.particles, this.speculativeShaders, true), this.layouts.broad, ['beginFrame', 'gridCount', 'gridScatter', 'findPairs', 'findFixedLarge']);
     make(geometryArgsWGSL, layouts.args, ['geometryPairArgs', 'stagedArgs']);
-    make(geometryContactsWGSL, layouts.geometry, ['geometryContacts']);
+    make(heightfields ? makeGeometryContactsWGSL(true) : geometryContactsWGSL, layouts.geometry, ['geometryContacts']);
     make(emitStagedWGSL, this.layouts.contacts, ['emitStaged']);
     Object.assign(this.pipes, pipes);
     this.geometryLayouts = layouts;
     this.geometryShaders = true;
+    this.heightfieldShaders = heightfields;
   }
 
   /** Compile the hull narrowphase on the first hull (never over a caller's contacts module). */

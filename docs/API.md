@@ -73,6 +73,12 @@ flowchart TD
   GeoContacts --> Emit["emitStaged on the contacts layout: manifolds, warm start"]
   Emit --> Guard
   Walk --> MeshRays["Raycast geometry variant (WC-4)"]
+  World -- "addHeightfield (WC-8)" --> HfPrep["prepareHeightfield: u16/f32 heights, holes"]
+  HfPrep -- "packHeightfieldRecord (WC-8)" --> GeoBuf
+  GeoBuf --> HfWalk["wgsl-heightfield.ts cell walk, on-the-fly edges (heightfields variant of the walk)"]
+  HfWalk --> GeoContacts
+  HfWalk --> MeshRays
+  HfPrep -. "first snapshot: query mesh" .-> Snapshot
   Oracle[Upstream C++ oracle fixtures] --> Tests[Reference parity and metric envelopes]
   Solver -. validation .-> Tests
   Fields -. validation .-> Tests
@@ -314,6 +320,20 @@ flowchart TD
   do not collide with meshes yet (one warning). A World without a mesh compiles, writes and dispatches what it
   did ([`tests/mesh-variant.test.ts`](../tests/mesh-variant.test.ts)); GPU cases 2-6 in
   [`tests-gpu/static-mesh.gpu.test.ts`](../tests-gpu/static-mesh.gpu.test.ts).
+- **Heightfields (WC-8, 2026-12-03, STE-3343, §2, §7.2; source `main` at `6eafcf6` plus branch
+  `ste-3343-heightfield`):** `World.addHeightfield(options)` ([`lib/heightfield.ts`](../src/lib/heightfield.ts),
+  [`world.ts`](../src/lib/world.ts)) prepares the grid ([`queries/heightfield.ts`](../src/queries/heightfield.ts):
+  u16 or f32 heights, holes, on-the-fly active edges), writes one geometry record (`packHeightfieldRecord`, kind 2,
+  in [`geometry-buffer.ts`](../src/avbd3d/gpu/geometry-buffer.ts)) and adds a fixed `Body` of shape
+  `'heightfield'` marked with a geometry code, as a mesh. The first heightfield compiles the `heightfields`
+  variant of the geometry path (`useGeometry(true)`): the mesh walk dispatches on the record's kind to the cell walk
+  in [`wgsl-heightfield.ts`](../src/avbd3d/gpu/wgsl-heightfield.ts), so `geometryContacts` and the geometry raycast
+  (a cell DDA, both sides) serve both kinds; after a mesh only `geometryContacts` is recompiled. No layout,
+  binding or buffer is added. Query snapshots answer it with the mesh kernel over a query mesh built from the grid
+  on the first snapshot (`HeightfieldInfo.queryMesh`). `capabilities.heightfields`. Spheres and particles only;
+  other dynamic shapes warn once. A World without a heightfield compiles exactly what it did, with or without
+  meshes ([`tests/heightfield.test.ts`](../tests/heightfield.test.ts)); GPU cases in
+  [`tests-gpu/heightfield.gpu.test.ts`](../tests-gpu/heightfield.gpu.test.ts).
 - **Rendering and observations:** [`BodyMesh`](../src/lib/mesh.ts) reads solver-backed
   storage with the same renderer/device; `ParticleMesh` and (D3-1, 2026-12-03) `ClothMesh` read
   the particle region's records the same way. Contact events and raycasts cross the asynchronous
@@ -2294,6 +2314,43 @@ level.cook;    // { triangles, welded, degenerate, duplicate, boundaryEdges, act
   like contact storage); a World that never adds one compiles, writes and dispatches exactly what it did.
   Measured on the M4 Max only: [FINDINGS](FINDINGS.md) "Static meshes".
 
+### Heightfields (WC-8, 2026-12-03, STE-3343)
+
+Source: `main` at `6eafcf6` (WC-4) plus branch `ste-3343-heightfield`. Design:
+[WORLD_COLLIDERS_DESIGN](WORLD_COLLIDERS_DESIGN.md) §2, §7.2, with the WC-8 progress note at its end.
+
+```ts
+const terrain = world.addHeightfield({
+  heights,                    // rows × columns metres, row-major: row i along z, column j along x
+  rows: 513, columns: 513,    // 2 to 1025 each
+  size: [256, 256],           // [x, z] metres, centred on the heightfield's own origin; local up is +y
+  position, rotation,         // where that origin goes
+  holes,                      // optional, one per cell ((rows - 1) × (columns - 1)), nonzero = hole
+  precision: 'u16',           // or 'f32'; default u16 unless its quantum would exceed 1 mm (then f32, one warning)
+  friction: 0.6, group, collidesWith, reportContacts,
+});
+terrain.shape;         // 'heightfield'; terrain.fixed is true
+terrain.heightfield;   // { heightfield (the prepared grid), offset, vec4s, center, queryMesh() }
+```
+
+- **What collides:** spheres and particles, against the two triangles of each cell (diagonal from (i, j) to
+  (i + 1, j + 1)), with the static mesh's rules: one-sided (up) with thickness min(radius, 10 cm), active edges
+  (borders, hole sides and convex creases sharper than 5°) computed from the neighbouring samples, up to four
+  manifolds a pair. A ball rolls across cell seams as over one box. Hole cells have no triangles. Capsules, boxes
+  and hulls do **not** collide with heightfields yet: adding one with a heightfield warns once.
+- **Queries:** raycasts walk the cells and hit both sides. Snapshot queries (rays, overlaps, sweeps, closest
+  points) see the triangles one-sided, with `subshape` = 2 × cell (+ 1 for the cell's second triangle), cell =
+  i × (columns - 1) + j. The snapshot builds its query mesh on first use (120 B a cell of CPU memory, kept with
+  the body).
+- **The body** sits at its box centre, `position + rotation · terrain.heightfield.center`. `moveTo`, `setFixed`,
+  `setSensor(true)`, `density`, `velocity` and similar options throw; `remove()` frees its record.
+- **Refused (throws, changing nothing):** as static meshes (fixed storage, SDF collisions, a collision backend,
+  custom contact shaders, sensors), and invalid grids: rows or columns outside 2-1025, a `heights` or `holes`
+  length that does not match, non-finite heights, a `size` that is not positive, every cell a hole.
+- **Cost:** a record of 64 B plus 2 B a sample (u16) or 4 B (f32), plus 1 bit a cell for holes (513²: 0.50 MiB,
+  against 20 MiB for the same surface as a static mesh). The first heightfield compiles the heightfield variant of
+  the geometry path; nothing else is added. Measured on the M4 Max only: [FINDINGS](FINDINGS.md) "Heightfields".
+
 ### Compounds, CPU side (WC-9, 2026-12-03, STE-3341)
 
 Source: `main` at `543b069` (design note merged) plus the `ste-3341-compound-mass` branch. Design:
@@ -2811,7 +2868,8 @@ the standard backend with built-in shaders; `capsuleHullCollisions` is false (ca
 pairs are refused, see [Capsules](#capsules)); `compounds` remains false (`addCompound` validates but refuses until the compound narrowphase, WC-10: [Compounds](#compounds-cpu-side-wc-9-2026-12-03-ste-3341)). `particles` and `targets` (2026-12-03, D1-7) are true only for a World made with
 `maxParticles` / `maxTargets` on adaptive storage, built-in shaders and the standard backend.
 `staticMeshes` (2026-12-03, STE-3343) is true on the standard backend with built-in shaders and adaptive
-storage ([Static meshes](#static-meshes-wc-4-2026-12-03-ste-3343)).
+storage ([Static meshes](#static-meshes-wc-4-2026-12-03-ste-3343)); `heightfields` (2026-12-03, STE-3343
+WC-8) likewise ([Heightfields](#heightfields-wc-8-2026-12-03-ste-3343)).
 `hinges` (2026-12-03, STE-3336) is true on the standard backend without custom shaders: SDF
 and custom report false, and SDF collisions refuse hinges.
 `swingTwist` (2026-12-03, STE-3697) likewise: swing-twist limits on ball joints, refused by SDF
