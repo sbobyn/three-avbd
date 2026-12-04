@@ -6,16 +6,20 @@
 // - a cantilever strip from one seed (the GPU not reseeded) against the reference: tip droop for
 //   three stiffnesses, a metric envelope;
 // - the GPU's own colouring with four-endpoint records: no two particles of an element share a
-//   colour, and every one is coloured below the cap.
+//   colour, and every one is coloured below the cap;
+// - a World cloth with bending stepped without yielding to the event loop (so no counters readback
+//   adapts the colour cap meanwhile) colours without clashes from its first step and stays finite.
 // Bounds were stated before measuring; measured values are printed.
 
 import assert from 'node:assert/strict';
+import * as THREE from 'three/webgpu';
 import { B_POS, BODY_FLOATS, J_BEND_PENALTY, JOINT_FLOATS } from '../src/avbd3d/gpu/layout.ts';
 import { GpuSolver3D } from '../src/avbd3d/gpu/solver.ts';
 import { Particle, type Rigid } from '../src/avbd3d/ref/body.ts';
 import { QuadraticBending } from '../src/avbd3d/ref/bending.ts';
 import { DistanceConstraint } from '../src/avbd3d/ref/forces.ts';
 import { Solver } from '../src/avbd3d/ref/solver.ts';
+import { World } from '../src/lib/world.ts';
 import { gpuTest } from './device.ts';
 
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -146,7 +150,10 @@ gpuTest('bending: seeded single steps and two-step penalties match the CPU refer
 
 gpuTest('bending: a cantilever strip droops as the reference does, from one seed (metric envelope)', async (device) => {
   // Bound (stated before measuring): GPU tip droop within 5% or 1 mm of the reference's after 1 s
-  // (60 steps) for k = 1e-4, 1e-3 and 1e-2 N·m, and the same order (stiffer droops less)
+  // (60 steps) for k = 1e-4, 1e-3 and 1e-2 N·m, and the same order (stiffer droops less). A transient
+  // envelope, not the static droop: at rest a stiff strip 1 m up stops short of its exact droop (f32
+  // positions; 0.5627 against 0.657 mm for L 0.3 m, k 1 N·m, and nothing at 100 m), so the §8.3
+  // cantilever ratios are measured at height 0 in scripts/cloth-bending.ts (docs/FINDINGS.md).
   const droops: [number, number][] = [];
   for (const k of [1e-4, 1e-3, 1e-2]) {
     const { ref, grid } = cantilever(9, k);
@@ -192,4 +199,25 @@ gpuTest('bending: the GPU colouring keeps an element\'s four particles in differ
   }
   console.log(`bending colouring: ${bends.length} elements on ${gpu.particleCount} particles, ${used} colours, counters ${JSON.stringify(counters).slice(0, 120)}`);
   gpu.destroy();
+});
+
+gpuTest('bending: a cloth stepped without readbacks colours without clashes and stays finite', async (device) => {
+  // Before appendBends raised the colour cap, a 21 × 21 sheet (hard edges, k 1e-4, two rows pinned)
+  // stepped 120 frames between reads clashed from its first step (8 colours for 10) and was non-finite
+  // by frame 120; read every frame, the cap adapted in time and it stayed finite (docs/FINDINGS.md).
+  const n = 21;
+  const world = await World.create({ device, maxBodies: 4, maxParticles: n * n, dt: 1 / 60, iterations: 20 });
+  const horizontal = new THREE.Matrix4().makeRotationX(-Math.PI / 2);
+  const pins = Array.from({ length: 2 * n }, (_, v) => v);
+  const cloth = world.addCloth(new THREE.PlaneGeometry(1, 1, n - 1, n - 1), { matrix: horizontal, stretch: 'hard', density: 0.1, pins, bending: 1e-4 })!;
+  world.step();
+  const first = await world.solver.readCounters();
+  assert.equal(first.clashes, 0, `first step: ${JSON.stringify(first)}`);
+  for (let f = 1; f < 120; f++) world.update(1 / 60);
+  await world.read();
+  assert.ok(cloth.set.positions.every(Number.isFinite) && cloth.set.velocities.every(Number.isFinite), 'finite after 120 frames without a readback');
+  const counters = await world.solver.readCounters();
+  assert.equal(counters.clashes, 0);
+  console.log(`bending colour cap: first step ${first.colors} colours, 0 clashes; after 120 frames ${counters.colors} colours`);
+  world.destroy();
 });

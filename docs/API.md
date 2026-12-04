@@ -2284,7 +2284,11 @@ Opt-in, absent everywhere by default. Design and measurements: [CLOTH_DESIGN](CL
   of its longest edge squared, as `addCloth` drops). Placed at the next step.
 - The first call compiles the bending variants of the solve, particle and topology pipelines (once);
   a World with no particle region throws. After that no extra dispatch, buffer or binding; the
-  adjacency holds four entries a record.
+  adjacency holds four entries a record. Appending elements raises the colour cap to their graph's
+  largest degree + 1 + 3 spares (as the solver's constructor sizes it) and the colouring rounds to 32,
+  never lowering either; `adapt` lowers both after quiet readbacks (2026-12-04: without this a sheet
+  stepped 120 frames between reads clashed from its first step under the starting cap of 8 and went
+  non-finite; `tests-gpu/bending.gpu.test.ts`).
 - `BendingElements`: `count`, `stiffness`, `holding`, `enabled`, `setEnabled(on)` (off: stiffness 0,
   on: ramping afresh) and `remove()`; removed with its set. Exported as a type only (instances come
   from `addBending`).
@@ -2297,7 +2301,13 @@ Opt-in, absent everywhere by default. Design and measurements: [CLOTH_DESIGN](CL
   [`ref/bending.ts`](../src/avbd3d/ref/bending.ts) (opt-in, not in the oracle's scenes), which the GPU
   is validated against (`tests-gpu/bending.gpu.test.ts`). In VBD mode it is a spring of
   `min(k, vbdStiffness)`.
-- Cost and behaviour (M4 Max only): [FINDINGS](FINDINGS.md).
+- Cost and behaviour (M4 Max only, [FINDINGS](FINDINGS.md) 2026-12-04): at 10 iterations a hanging
+  sheet with bending takes 1.35×, 1.53× and 2.25× the step time of edges only at 2.5k, 10k and 40k
+  particles (10–11 colours, 331–351 dispatches; cross springs 16 and 435). At rest a strip at height 0
+  matches the exact discrete droop within 0.09%; **far from the origin f32 positions stall stiff
+  bending short of rest** (a strip 1 m up stopped up to 42% short), and stiff sheets converge slowly (a
+  21 × 21 sheet at 20 iterations reaches 13% of its droop in 20 s while its kinetic energy reads
+  settled).
 
 ### Target groups (D2-1, 2026-12-03, STE-3655)
 

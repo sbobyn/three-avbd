@@ -43,6 +43,9 @@
 //     (no change 20→30 s) and independent of iterations, stretch and mass penalty; the same strip
 //     (L 0.3, k 1) at heights 0, 1 and 100 m stopped at +1.8%, −14% and −100% of exact: per-step progress
 //     fell below f32's resolution of the position (1.2e-7 m at 1 m). So the strip runs at height 0.
+//   - third run: the sweep's sheet at height 0 too, after appendBends' colour-cap fix (the second run's
+//     sweep at 1e-4 N·m went non-finite: docs/FINDINGS.md); the cost part after a solver built from a
+//     reference with bending started at 32 colouring rounds.
 //   - sweep and drape: at 20 iterations a sheet with k ≥ 1e-3 N·m creeps for seconds (stiff elements
 //     slow Gauss–Seidel; the drape at 1e-3 stayed near flat at 6 s and drapes at 80 iterations), so both
 //     run at 20 and 80 iterations, the sweep for 20 s with the exact linear droop beside it.
@@ -82,7 +85,9 @@ console.log(`adapter: ${adapter}`);
 function otherGpuWork(): string[] {
   try {
     return execSync('pgrep -fl "bench3d|bench2d|gpu.test|dispatch-isolation|direct-primal-bench|cloth-stretch|cloth-strain|scaling"', { encoding: 'utf8' })
-      .split('\n').filter((l) => l && !l.startsWith(`${process.pid} `) && /^\d+ \S*node /.test(l)).map((l) => l.slice(0, 160));
+      .split('\n').filter((l) => l && !l.startsWith(`${process.pid} `) && /^\d+ \S*node /.test(l))
+      // File names only: no machine paths in the records
+      .map((l) => l.replace(/\S*\/(\S+)/g, '$1').slice(0, 160));
   } catch {
     return [];
   }

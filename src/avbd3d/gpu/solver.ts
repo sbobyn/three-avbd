@@ -1120,7 +1120,9 @@ export class GpuSolver3D {
     const { dt, gravity, iterations, alpha, betaLin, betaAng, gamma } = ref;
     Object.assign(this.params, { dt, gravity, iterations, alpha, betaLin, betaAng, gamma, up: REF_UP });
     this.bodyCount = rigid.length;
-    this.colorRounds = options.colorRounds ?? 16;
+    // A reference with bending elements: 32 rounds, as appendBends sets them (their first colouring
+    // left stragglers on the cap's last colour at 16)
+    this.colorRounds = options.colorRounds ?? (this.bending ? 32 : 16);
     const plan = (this.fixed = options.fixed ?? null);
     // Only where the device can bind them, whatever the option says (else layouts are invalid)
     this.hulls = (options.hulls ?? true) && device.limits.maxStorageBuffersPerShaderStage >= 9;
