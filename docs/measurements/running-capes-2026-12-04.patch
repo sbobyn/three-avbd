@@ -1,0 +1,123 @@
+diff --git a/src/avbd3d/gpu/solve-stage.ts b/src/avbd3d/gpu/solve-stage.ts
+index 1e657fb..2637541 100644
+--- a/src/avbd3d/gpu/solve-stage.ts
++++ b/src/avbd3d/gpu/solve-stage.ts
+@@ -221,6 +221,7 @@ export class SolveStage3D {
+   private readonly stability: Readonly<SolveStability> | null;
+ 
+   constructor(device: GPUDevice, storage: SolveStorage, options: SolveStageOptions) {
++    this.expDevice = device;
+     this.device = device;
+     this.storage = storage;
+     this.distance = options.distance ?? 'none';
+@@ -309,6 +310,10 @@ export class SolveStage3D {
+   }
+ 
+   /** The particle primal's module text (with `sensors`: skipping marked contacts), with the strain-limit, bending, damping and aero rows when the stage has them. */
++  /** EXPERIMENT (STE-3653 running capes; local only): the projection pipeline, keyed by its code. */
++  private expProject: { code: string; pipeline: GPUComputePipeline } | null = null;
++  private expDevice: GPUDevice | null = null;
++
+   private particleCode(sensors: boolean): string {
+     const code = makeParticleSolveWGSL(sensors);
+     const limited = this.strainLimit ? limitParticlesWGSL(code) : code;
+@@ -527,9 +532,12 @@ export class SolveStage3D {
+     const primals = this.primalPasses;
+     const direct = s.direct;
+     // D2: the rigid primal (pass 0) and the rigid-only sparse tail are left out
+-    const first = s.rigidPrimal || primals.length < 2 ? 0 : 1;
++    const first0 = s.rigidPrimal || primals.length < 2 ? 0 : 1;
+     const dense = s.sparseTail ? SPARSE_COLOR_START : s.colorCap;
+-    for (let it = 0; it < s.iterations; it++) {
++    const exp = (globalThis as { __avbdExperiment?: { particleIterations?: number; projection?: number } }).__avbdExperiment;
++    const total = Math.max(s.iterations, exp?.particleIterations ?? 0);
++    for (let it = 0; it < total; it++) {
++      const first = it < s.iterations ? first0 : Math.min(1, primals.length - 1);
+       let bound = direct ? primals[first].direct! : primals[first].pipeline;
+       pass.setPipeline(bound);
+       for (let col = 0; col < dense; col++) {
+@@ -546,7 +554,7 @@ export class SolveStage3D {
+         }
+       }
+       if (s.sparseTail) {
+-        if (s.rigidPrimal) {
++        if (s.rigidPrimal && first === 0) {
+           pass.setPipeline(this.primalSparse!);
+           pass.dispatchWorkgroupsIndirect(this.storage.argsBuffer, ARGS_WORDS * 4);
+         }
+@@ -569,6 +577,21 @@ export class SolveStage3D {
+         pass.dispatchWorkgroupsIndirect(this.storage.argsBuffer, IA_CONSTRAINTS * 4);
+       }
+     }
++    if (exp?.projection && this.particles && primals.length > 1) {
++      const code = this.particleCode(this.sensorProof) + EXP_PROJECT_WGSL;
++      if (this.expProject?.code !== code) {
++        const d = this.expDevice!;
++        this.expProject = { code, pipeline: d.createComputePipeline({ label: 'projectParticles', layout: d.createPipelineLayout({ bindGroupLayouts: [this.solveLayout, this.passLayout] }), compute: { module: d.createShaderModule({ code }), entryPoint: 'projectParticles' } }) };
++      }
++      pass.setPipeline(this.expProject.pipeline);
++      for (let k = 0; k < exp.projection; k++) {
++        for (let col = 0; col < s.colorCap; col++) {
++          this.setPass(pass, col);
++          pass.dispatchWorkgroupsIndirect(this.storage.argsBuffer, (primals[1].argsSlot + 3 * col) * 4);
++        }
++      }
++      this.setPass(pass, s.colorCap);
++    }
+     pass.setPipeline(this.updateVelocities);
+     pass.dispatchWorkgroups(groups(s.bodyCount));
+   }
+@@ -578,3 +601,40 @@ export class SolveStage3D {
+     this.prePasses.find((p) => p.label === 'prepareWorldAnchors')!.pipeline = null;
+   }
+ }
++
++/** EXPERIMENT (local only): a strain-limit projection over colour pc.color's particles, one thread a particle. */
++const EXP_PROJECT_WGSL = /* wgsl */ `
++@compute @workgroup_size(64)
++fn projectParticles(@builtin(local_invocation_id) lid: vec3u, @builtin(workgroup_id) wid: vec3u) {
++  let bucket = particleBucket(pc.color);
++  let k = wid.x * 64u + lid.x;
++  if (k >= bucket.y) { return; }
++  let i = color[params.colorBodiesOffset + bucket.x + k];
++  if (!bodyEnabled(i) || bodies[i].size.w <= 0.0) { return; }
++  let wi = 1.0 / bodies[i].size.w;
++  var delta = vec3f(0.0);
++  var n = 0.0;
++  for (var e = adj[i]; e < adj[i + 1u]; e++) {
++    let id = adj[params.adjListOffset + e];
++    if (id >= params.jointCount || info[id].x != T_DISTANCE) { continue; }
++    let kj = joints[id];
++    if (kj.rB.w <= 0.0 || kj.penLin.w >= HARD) { continue; }
++    let a = info[id].y;
++    let b = info[id].z;
++    let d = jointLinC(kj, a, b);
++    let len = length(d);
++    let excess = len - kj.rA.w * (1.0 + kj.rB.w);
++    if (excess <= 0.0 || len <= 1.0e-6) { continue; }
++    let other = u32(select(a, b, i32(i) == a));
++    let wj = select(0.0, 1.0 / bodies[other].size.w, bodies[other].size.w > 0.0 && other < arrayLength(&bodies));
++    let sg = select(-1.0, 1.0, i32(i) == a);
++    delta += -sg * (d / len) * excess * wi / (wi + wj);
++    n += 1.0;
++  }
++  if (n == 0.0) { return; }
++  var acc: PAcc;
++  acc.lin = mat3x3f(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 1.0, 0.0), vec3f(0.0, 0.0, 1.0));
++  acc.r = -delta / n;
++  finishParticle(i, acc);
++}
++`;
+diff --git a/src/avbd3d/gpu/wgsl-strain-limit.ts b/src/avbd3d/gpu/wgsl-strain-limit.ts
+index ecc33ed..a46f1c7 100644
+--- a/src/avbd3d/gpu/wgsl-strain-limit.ts
++++ b/src/avbd3d/gpu/wgsl-strain-limit.ts
+@@ -38,7 +38,7 @@ const LIMIT_DUAL_WGSL = /* wgsl */ `
+ fn limitPenalty(k: Joint, len: f32) -> f32 {
+   let c = limitC(k, len);
+   if (c <= 0.0 || k.penLin.w >= HARD) { return k.penLin.y; }
+-  return min(k.penLin.y + ${LIMIT_RAMP.toFixed(1)} * params.betaLin * c, PENALTY_MAX);
++  return min(k.penLin.y + ${(((globalThis as { __avbdExperiment?: { limitRamp?: number } }).__avbdExperiment?.limitRamp) ?? LIMIT_RAMP).toFixed(1)} * params.betaLin * c, PENALTY_MAX);
+ }
+ `;
+ 
