@@ -18,11 +18,17 @@
 //           FINDINGS.md "Friction under massPenalty"), which helps a fast pull and could fail a slow one;
 //           nothing here is tuned against that.
 //   cost    Step time (wall, GPU waited every 10 steps) at 1, 4, 16 and 64 tables during a fast pull.
+//   flung   (2026-12-04, after rigid CCD landed, #221) The fast pull at 1, 4 and 16 tables for 2 s, read every step,
+//           with World ccd off and on ({ minSpeed: 10 }: 0.08 m a step at dt 1/120, docs/API.md "Continuous
+//           collision"; and { minSpeed: 2 }, below that, since props land slower than 10 m/s): props over the floor whose centre is more than margin + 2 mm below its surface at any
+//           read (sinking in), the deepest, and props ending with their centre more than 10 cm below it (through:
+//           every prop is under 9 cm from its centre to its farthest point), props off the floor, the fastest prop.
+//           Recorded, not bounded: the question is whether ccd stops flung props passing through the floor.
 //
 // M4 Max numbers only (nothing here is a claim for the M1 or the GTX 1080); other GPU work seen on the
 // machine is recorded with the results.
 //
-// Run: node --experimental-transform-types --no-warnings scripts/tablecloth.ts [accept,cost] [--json <file>]
+// Run: node --experimental-transform-types --no-warnings scripts/tablecloth.ts [accept,cost,flung] [--json <file>]
 import { execSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { buildTablecloth, CLOTH_RADIUS, PROPS_PER_TABLE, PULL, type Pull, TABLE, tableAt, type Tablecloth, worldOptions } from '../examples/tablecloth-scene.ts';
@@ -146,6 +152,40 @@ async function pullRun(count: number, speed: number, seconds: number, every = 1)
   }
 }
 
+/** The fast pull with ccd off or on, read every step: how deep props sink into the floor and whether any end through it. */
+async function flungRun(count: number, ccd: { minSpeed: number } | null) {
+  const world = await World.create({ device: gpu, ...worldOptions(count), ...(ccd ? { ccd } : {}) });
+  try {
+    const scene = buildTablecloth(world, count);
+    const pull: Pull = { start: PULL.settle, speed: PULL.fast };
+    const steps = Math.round(2 * 120);
+    const onFloor = (b: Body) => Math.abs(b.position[0] - scene.floor.position[0]) <= scene.floor.size[0] / 2 && Math.abs(b.position[2] - scene.floor.position[2]) <= scene.floor.size[2] / 2;
+    let sinking = 0;
+    let deepest = -Infinity;
+    let fastest = 0;
+    let finite = true;
+    for (let s = 1; s <= steps; s++) {
+      scene.frame(s / 120, pull);
+      world.step();
+      await world.read();
+      const under = scene.props.filter((b) => onFloor(b) && b.position[1] < -(MARGIN + 0.002));
+      sinking = Math.max(sinking, under.length);
+      for (const b of scene.props) {
+        finite &&= b.position.every(Number.isFinite);
+        fastest = Math.max(fastest, Math.hypot(...b.velocity));
+        if (onFloor(b)) deepest = Math.max(deepest, -b.position[1]);
+      }
+    }
+    const through = scene.props.filter((b) => onFloor(b) && b.position[1] < -0.1).length;
+    const offFloor = scene.props.filter((b) => !onFloor(b)).length;
+    const { overflowSteps } = await world.readContactStorage();
+    if (world.error) throw world.error;
+    return { count, ccd, sinking, deepest, through, offFloor, fastest, finite, overflow: overflowSteps };
+  } finally {
+    world.destroy();
+  }
+}
+
 const record: Record<string, unknown> = { script: 'scripts/tablecloth.ts', started: new Date().toISOString(), adapter, otherGpuWork: otherGpuWork() };
 const cm = (m: number) => `${(100 * m).toFixed(2)} cm`;
 const mm = (m: number) => `${(1000 * m).toFixed(2)} mm`;
@@ -186,5 +226,16 @@ if (parts.includes('cost')) {
     console.log(`${count} tables (${scene.counts.particles.toLocaleString('en-US')} particles, ${scene.counts.bodies} bodies): ${(timed / 90).toFixed(2)} ms a step over 90 steps of a fast pull; overflow ${overflowSteps}; other GPU processes ${otherGpuWork().length}`);
   }
   record.cost = rows;
+}
+if (parts.includes('flung')) {
+  const rows = [];
+  for (const count of [1, 4, 16]) {
+    for (const ccd of [null, { minSpeed: 10 }, { minSpeed: 2 }]) {
+      const r = await flungRun(count, ccd);
+      rows.push(r);
+      console.log(`flung, ${count} table${count > 1 ? 's' : ''}, fast pull, ccd ${ccd ? `minSpeed ${ccd.minSpeed}` : 'off'}: most props sunk past margin + 2 mm at one read ${r.sinking}, deepest centre ${mm(r.deepest)} below the floor's top; ended through ${r.through}; off the floor ${r.offFloor}; fastest prop ${r.fastest.toFixed(2)} m/s; finite ${r.finite}; overflow ${r.overflow}`);
+    }
+  }
+  record.flung = rows;
 }
 if (jsonPath) writeFileSync(jsonPath, JSON.stringify(record, null, 1));
