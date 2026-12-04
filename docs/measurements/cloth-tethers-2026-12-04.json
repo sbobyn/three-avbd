@@ -1,6 +1,6 @@
 {
  "script": "scripts/cloth-tethers.ts",
- "started": "2026-12-04T15:19:07.296Z",
+ "started": "2026-12-04T16:16:40.667Z",
  "adapter": "apple \u00b7 metal-3 \u00b7 Metal driver on macOS Version 26.6.2 (Build 25G83)",
  "tetherStiffness": 0.001,
  "jointBytes": 160,
@@ -364,16 +364,7 @@
    "bad": 0
   }
  ],
- "otherGpuWork": [
-  "63467 node --experimental-transform-types --test zzccd-aero.gpu.test.ts zzccd-bending.gpu.test.ts zzccd-body-activation.gpu.test.ts zzccd-body-commands.gpu.test",
-  "63999 node --experimental-transform-types --test ccd.gpu.test.ts",
-  "64368 node --experimental-transform-types --test --test-name-pattern=bullets at 50 ccd.gpu.test.ts",
-  "64697 node --experimental-transform-types --test advanced-exports.test.ts aero-ref.test.ts aero.test.ts avbd2d-behavior.test.ts avbd2d-ref.test.ts avbd2d-soa.te",
-  "67218 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-activation.gpu.test.ts ",
-  "67259 node --experimental-transform-types --test --test-name-pattern=bullets at 50 ccd.gpu.test.ts",
-  "68420 node --experimental-transform-types --test advanced-exports.test.ts aero-ref.test.ts aero.test.ts avbd2d-behavior.test.ts avbd2d-ref.test.ts avbd2d-soa.te",
-  "68670 node --experimental-transform-types --test --test-name-pattern=bullets at 50 ccd.gpu.test.ts"
- ],
+ "otherGpuWork": [],
  "disturbedCost": [
   {
    "started": "2026-12-04T14:30:26.745Z",
@@ -790,6 +781,110 @@
      }
     }
    ]
+  },
+  {
+   "started": "2026-12-04T16:16:40.667Z",
+   "rows": [
+    {
+     "count": 64,
+     "particles": 10240,
+     "best": {
+      "none": 3.439692016666665,
+      "geodesic 1": 3.5585482583333334,
+      "geodesic 2": 3.7115996500000015
+     },
+     "runs": {
+      "none": [
+       3.439692016666665,
+       3.816776391666667
+      ],
+      "geodesic 1": [
+       3.5585482583333334,
+       6.36569618333333
+      ],
+      "geodesic 2": [
+       3.7115996500000015,
+       6.609505550000002
+      ]
+     },
+     "tethers": {
+      "none": 0,
+      "geodesic 1": 9440,
+      "geodesic 2": 18880
+     },
+     "bytes": {
+      "none": 0,
+      "geodesic 1": 1510400,
+      "geodesic 2": 3020800
+     }
+    },
+    {
+     "count": 256,
+     "particles": 40960,
+     "best": {
+      "none": 12.435445833333324,
+      "geodesic 1": 9.584329516666669,
+      "geodesic 2": 11.03792361666665
+     },
+     "runs": {
+      "none": [
+       12.435445833333324,
+       13.001168058333345
+      ],
+      "geodesic 1": [
+       11.088135766666664,
+       9.584329516666669
+      ],
+      "geodesic 2": [
+       12.491228816666656,
+       11.03792361666665
+      ]
+     },
+     "tethers": {
+      "none": 0,
+      "geodesic 1": 37760,
+      "geodesic 2": 75520
+     },
+     "bytes": {
+      "none": 0,
+      "geodesic 1": 6041600,
+      "geodesic 2": 12083200
+     }
+    },
+    {
+     "count": 640,
+     "particles": 102400,
+     "best": {
+      "none": 21.53485764166665,
+      "geodesic 1": 23.146709375000015,
+      "geodesic 2": 23.984033674999957
+     },
+     "runs": {
+      "none": [
+       24.135866666666697,
+       21.53485764166665
+      ],
+      "geodesic 1": [
+       25.75541597499996,
+       23.146709375000015
+      ],
+      "geodesic 2": [
+       24.40733090833334,
+       23.984033674999957
+      ]
+     },
+     "tethers": {
+      "none": 0,
+      "geodesic 1": 94400,
+      "geodesic 2": 188800
+     },
+     "bytes": {
+      "none": 0,
+      "geodesic 1": 15104000,
+      "geodesic 2": 30208000
+     }
+    }
+   ]
   }
  ],
  "runs": [
@@ -863,6 +958,14 @@
     "68670 node --experimental-transform-types --test --test-name-pattern=bullets at 50 ccd.gpu.test.ts"
    ],
    "note": "other agents' GPU test suites (ccd, full suites) started after the 60 s quiet window: kept in disturbedCost, not reported"
+  },
+  {
+   "parts": [
+    "cost"
+   ],
+   "started": "2026-12-04T16:16:40.667Z",
+   "otherGpuWork": [],
+   "note": "2026-12-04, branch ste-3653-one-prop: 60 s with no matching process first, yet another GPU user (not matched by the process patterns; a node process of another project was seen just before) disturbed it: 256 figures read 12.4 ms without tethers and 9.6 ms with. Kept in disturbedCost, not reported"
   }
  ],
  "peak": [
