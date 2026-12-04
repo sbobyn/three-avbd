@@ -296,6 +296,13 @@ export const ENTRIES: Entry[] = [
     limits: 'The ratio is the slab to ONE light block; each slab rests on sixteen piers, so each pier carries a sixteenth of it. A single column of blocks does not hold as much.',
   },
   {
+    id: 'cape-crowd', title: 'Cape crowd', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
+    description: 'Figures on code-built Three.js skeletons, bound with bindSkeleton, march round rings in particle capes pinned through skin weights, kicking crates and balls; 1 to 4,096 figures.',
+    href: './cape-crowd.html', source: 'examples/cape-crowd.ts', thumb: 'cape-crowd.svg', thumbKind: 'illustration',
+    thumbAlt: 'Three capsule figures walking in a row, each with a cape trailing from its shoulders, a crate and a ball ahead of them',
+    limits: 'Starts at 16 figures. Figures are drawn as their collision proxies. Particles touch shapes at their centres only, never each other; fast limbs can push cape particles into a proxy.',
+  },
+  {
     id: 'body-lifecycle', title: 'Body lifecycle', group: 'library', kind: 'headless', engines: ['avbd'], requires: 'webgpu',
     description: 'Enable, disable, reset and remove bodies, and watch a freed slot get reused. Prints the result; nothing is drawn.',
     href: './body-lifecycle.html', source: 'examples/body-lifecycle.ts', thumb: 'body-lifecycle.svg', thumbKind: 'illustration',

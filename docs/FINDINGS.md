@@ -2,6 +2,74 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-03 — Cape crowd: skeletons, capes and props at scale
+
+STE-3655 (D2-8 of [SKELETON_COUPLING_DESIGN](SKELETON_COUPLING_DESIGN.md)). `examples/cape-crowd-scene.ts`
+on the public `World` API: per figure a 14-bone Three.js skeleton bound with `bindSkeleton` (11 proxies:
+10 capsules and a sphere), a 10 × 16 particle cape (832 distance elements, collar of 10 skinned pins) and
+one crate or ball; walk unless stated, dt 1/120 (two steps a 60 Hz frame), 10 iterations,
+`particleContactDistance` 0.031 m. M4 Max, headless Dawn, Node 25, one device; nothing for the M1 or
+GTX 1080. The page was not viewed in a browser.
+
+**Scale** (`tests-gpu/cape-crowd.gpu.test.ts` loop as a script, 60 frames to settle then 60 timed, the
+GPU waited for every 10 steps; the GPU otherwise idle except for 2 s around 128 and 256). "ms a step" is
+wall time per step including the frame's host work, as a page would see it; host columns are per
+frame (two steps).
+
+| Figures | Bodies | Particles | Distance elements | Targets | ms a step | Pose | `binding.update` | `world.update` |
+|---|---|---|---|---|---|---|---|---|
+| 1 | 17 | 160 | 832 | 14 | 3.00 | 0.02 | 0.01 | 5.6 |
+| 16 | 197 | 2,560 | 13,312 | 224 | 3.41 | 0.09 | 0.02 | 6.3 |
+| 64 | 773 | 10,240 | 53,248 | 896 | 3.68 | 0.29 | 0.08 | 6.5 |
+| 128 | 1,541 | 20,480 | 106,496 | 1,792 | 4.33 | 0.55 | 0.20 | 6.9 |
+| 256 | 3,077 | 40,960 | 212,992 | 3,584 | 6.24 | 1.24 | 0.69 | 7.6 |
+| **320** | 3,845 | 51,200 | 266,240 | 4,480 | **7.75** | 1.61 | 0.95 | 7.8 |
+| 384 | 4,613 | 61,440 | 319,488 | 5,376 | 9.55 | 2.10 | 1.23 | 8.3 |
+| 512 | 6,149 | 81,920 | 425,984 | 7,168 | 12.68 | 2.93 | 2.65 | 8.4 |
+| **640** | 7,685 | 102,400 | 532,480 | 8,960 | **15.92** | 4.05 | 3.58 | 8.9 |
+| 768 | 9,221 | 122,880 | 638,976 | 10,752 | 19.00 | 4.91 | 4.65 | 9.2 |
+| 1,024 | 12,293 | 163,840 | 851,968 | 14,336 | 26.06 | 6.52 | 6.65 | 10.9 |
+| 2,048 | 24,581 | 327,680 | 1,703,936 | 28,672 | 52.14 | 12.36 | 12.13 | 14.4 |
+
+The largest count under 8.3 ms a step is 320 figures, and under 16.6 ms it is 640. At two steps a frame,
+60 frames a second needs the first. No step overflowed contact storage or was held at any count. Building
+the World and figures took 0.4 s at 256 figures and 5 to 18 s at 2,048 in different runs (host, before the first step). The page
+starts at 16 figures (3.4 ms a step here) and offers 1 to 4,096.
+
+**Host cost.** Posing every skeleton (Three.js `Bone` rotations and `updateMatrixWorld`) and
+`binding.update` grow linearly: 24.5 ms a frame at 2,048 figures (28,672 bones), 7.6 ms at 640, 1.9 ms
+at 256. `world.update` (encoding and submitting two steps) costs about 5.5 ms a frame even at one figure
+in Node with Dawn, and 14.4 ms at 2,048, where each of 2,048 target groups is uploaded with its own
+`writeBuffer` every step. Not measured in a browser.
+
+**Speculative contacts on and off** (2,048 figures, dt 1/120): walking with `s` 0.031 m 52.1 ms a step
+against 48.1 off on an idle GPU (+8%); in two runs alongside other GPU jobs 51.3 and 52.2 against 49.3
+and 49.5 (+4 to +5%), and once more 49.9 (+4%). Running with `s` 0.074 m: 54.0 and 56.2 against 51.2
+and 50.2 (+5 to +12%, alongside other jobs). 384 and 768 figures off: 8.95 and 18.0 ms (on: 9.55, 19.0).
+
+**Depth against limb speed** (`tests-gpu/cape-crowd.gpu.test.ts`, 4 figures for 2 s, read every 2
+frames; gaits interpolated from walk (0) to run (1) and beyond; peak speed of the forearm and shin
+proxies' ends, in the world and relative to the spine). Cells: deepest past resting contact, samples
+with a particle centre inside a proxy, largest structural stretch.
+
+| Step | Pace | Peak limb speed m/s | `s` = 0 | `s` (m) | With `s` |
+|---|---|---|---|---|---|
+| 1/120 | 0 (walk) | 3.7 / 2.5 | 0.09 cm, 0, 2.9% | 0.031 | 0.01 cm, 0, 2.9% |
+| 1/120 | 1 (run) | 8.8 / 6.0 | 0.95 cm, 0, 11.9% | 0.074 | −0.01 cm, 0, 12.0% |
+| 1/120 | 1.5 | 11.8 / 8.3 | 2.40 cm, 2, 19.2% | 0.099 | 0.23 cm, 0, 19.4% |
+| 1/120 | 2 | 15.1 / 10.7 | 3.20 cm, 13, 36.2% | 0.126 | 1.19 cm, 0, 37.2% |
+| 1/60 | 0 (walk) | 3.7 / 2.5 | 1.42 cm, 0, 6.2% | 0.062 | 0.02 cm, 0, 9.5% |
+| 1/60 | 1 (run) | 8.8 / 6.0 | 1.26 cm, 0, 32.4% | 0.147 | 0.45 cm, 0, 31.8% |
+| 1/60 | 1.5 | 11.8 / 8.3 | 4.46 cm, 57, 44.0% | 0.197 | 1.29 cm, 0, 45.4% |
+| 1/60 | 2 | 15.1 / 10.7 | 5.82 cm, 319, 95.4% | 0.251 | 1.58 cm, 1, 64.2% |
+
+Without `s`, particle centres first enter a proxy at 1.5 times the run (limb ends 11.8 m/s in the
+world) at 1/120. With 16 running figures at 1/60 one centre passed half a proxy radius, the cape
+stretched 66% and, with `s` 0.147 m, steps overflowed and were held: the run needs 1/120 whatever `s`
+is. 16 walking figures for 4 s with the page's settings: collar pins within 6.6e-7 m of the skin, 0.02 cm
+deepest past resting contact (0.78 cm without `s`), 3.3% stretch, props pushed 2.9 m (median), none off
+the ground or out of the walls.
+
 ## 2026-12-03 — Speculative particle contacts
 
 STE-3655 (D2-5 of [SKELETON_COUPLING_DESIGN](SKELETON_COUPLING_DESIGN.md), `particleContactDistance`).
