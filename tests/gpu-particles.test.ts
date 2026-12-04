@@ -16,6 +16,7 @@ import { BUFFER_DESCRIPTOR_VERSION, SOLVER_BUFFERS_3D } from '../src/avbd3d/gpu/
 import { BODY_FLOATS, B_ANGVEL, J_DIST_C0, J_DIST_LAMBDA, J_DIST_PENALTY, J_DIST_REST, J_DIST_STIFFNESS, J_RA, J_RB, JOINT_FLOATS, SHAPE_PARTICLE, T_DISTANCE } from '../src/avbd3d/gpu/layout.ts';
 import { GpuSolver3D } from '../src/avbd3d/gpu/solver.ts';
 import { sensorProofSolveWGSL, solveBodyAuxWGSL, solveWGSL, solveWGSLWithDistance } from '../src/avbd3d/gpu/wgsl-solve.ts';
+import { stabilityWGSL } from '../src/avbd3d/gpu/wgsl-stability.ts';
 import { resolveFixedStorage } from '../src/avbd3d/gpu/storage-budget.ts';
 import { Particle, Rigid } from '../src/avbd3d/ref/body.ts';
 import { DistanceConstraint, Joint, Spring } from '../src/avbd3d/ref/forces.ts';
@@ -294,33 +295,38 @@ test('distance: a rigid-only solver compiles the modules it did; the rigid prima
   assert.equal(solveWGSLWithDistance('none'), solveBodyAuxWGSL);
   assert.equal(solveWGSLWithDistance('none', true), sensorProofSolveWGSL);
   assert.ok(!solveWGSL.includes('T_DISTANCE') && !solveBodyAuxWGSL.includes('T_DISTANCE'));
-  const modules = (ref: Solver) => {
-    const fake = fakeDevice();
-    const gpu = new GpuSolver3D(fake.device, ref, { spatialSort: false });
-    steps(gpu);
-    return fake.log.filter((l) => l.startsWith('module ')).map((l) => l.slice(7));
-  };
-  const solveModule = (codes: string[]) => codes.find((c) => c.includes('fn primalSparse('))!;
-  const rigid = modules(rigidScene());
-  assert.equal(solveModule(rigid), solveBodyAuxWGSL, 'rigid-only: the built-in module as before');
-  assert.ok(!rigid.some((c) => c.includes('T_DISTANCE')), 'no distance code in any module');
-  // Elements on particles and the world only: warm start and dual, and the rigid primal unchanged
-  const particleOnly = solveModule(modules(distanceScene(false).ref));
-  assert.equal(particleOnly, solveWGSLWithDistance('particles'));
-  assert.ok(particleOnly.includes('fn warmStartDistance(') && particleOnly.includes('fn dualDistance('));
-  assert.ok(!particleOnly.includes('addDistance('), 'the rigid primal has no distance rows');
-  const addJoint = (code: string) => code.slice(code.indexOf('fn addJoint('), code.indexOf('// --- Contacts'));
-  assert.equal(addJoint(particleOnly), addJoint(solveBodyAuxWGSL));
-  // An element on a rigid body: addJoint's first branch, to a function of its own
-  const withRigid = solveModule(modules(distanceScene(true).ref));
-  assert.equal(withRigid, solveWGSLWithDistance('rigid'));
-  assert.match(addJoint(withRigid), /let t = info\[j\]\.x;\n  if \(t == T_DISTANCE\) \{\n    addDistance\(acc, j, alpha, i\);\n    return;\n  \}\n  let a = info\[j\]\.y;/);
-  // Two rigid bodies, no particle: the same, and no particle pipeline
-  const twoRigid = rigidScene();
-  new DistanceConstraint(twoRigid, twoRigid.bodies[1], twoRigid.bodies[3], [0, 0, 0], [0, 0, 0], 500);
-  const rigidCodes = modules(twoRigid);
-  assert.equal(solveModule(rigidCodes), solveWGSLWithDistance('rigid'));
-  assert.ok(!rigidCodes.some((c) => c.includes('fn primalParticles(')));
+  // 2026-12-04, lead-authorised: update guard and hull vertex contacts on by default, STE-3702.
+  // With the opt-outs the modules this test asserted before; by default their guarded variants
+  for (const optOut of [true, false]) {
+    const guard = optOut ? (code: string) => code : (code: string) => stabilityWGSL(code, { updateGuard: true });
+    const modules = (ref: Solver) => {
+      const fake = fakeDevice();
+      const gpu = new GpuSolver3D(fake.device, ref, { spatialSort: false, ...(optOut ? { stability: { updateGuard: false }, hullVertexContacts: false } : {}) });
+      steps(gpu);
+      return fake.log.filter((l) => l.startsWith('module ')).map((l) => l.slice(7));
+    };
+    const solveModule = (codes: string[]) => codes.find((c) => c.includes('fn primalSparse('))!;
+    const rigid = modules(rigidScene());
+    assert.equal(solveModule(rigid), guard(solveBodyAuxWGSL), 'rigid-only: the built-in module as before');
+    assert.ok(!rigid.some((c) => c.includes('T_DISTANCE')), 'no distance code in any module');
+    // Elements on particles and the world only: warm start and dual, and the rigid primal unchanged
+    const particleOnly = solveModule(modules(distanceScene(false).ref));
+    assert.equal(particleOnly, guard(solveWGSLWithDistance('particles')));
+    assert.ok(particleOnly.includes('fn warmStartDistance(') && particleOnly.includes('fn dualDistance('));
+    assert.ok(!particleOnly.includes('addDistance('), 'the rigid primal has no distance rows');
+    const addJoint = (code: string) => code.slice(code.indexOf('fn addJoint('), code.indexOf('// --- Contacts'));
+    assert.equal(addJoint(particleOnly), addJoint(solveBodyAuxWGSL));
+    // An element on a rigid body: addJoint's first branch, to a function of its own
+    const withRigid = solveModule(modules(distanceScene(true).ref));
+    assert.equal(withRigid, guard(solveWGSLWithDistance('rigid')));
+    assert.match(addJoint(withRigid), /let t = info\[j\]\.x;\n  if \(t == T_DISTANCE\) \{\n    addDistance\(acc, j, alpha, i\);\n    return;\n  \}\n  let a = info\[j\]\.y;/);
+    // Two rigid bodies, no particle: the same, and no particle pipeline
+    const twoRigid = rigidScene();
+    new DistanceConstraint(twoRigid, twoRigid.bodies[1], twoRigid.bodies[3], [0, 0, 0], [0, 0, 0], 500);
+    const rigidCodes = modules(twoRigid);
+    assert.equal(solveModule(rigidCodes), guard(solveWGSLWithDistance('rigid')));
+    assert.ok(!rigidCodes.some((c) => c.includes('fn primalParticles(')));
+  }
 });
 
 test('distance: refused with a custom solve module, and when seeding from a reference that needs other distance code', () => {

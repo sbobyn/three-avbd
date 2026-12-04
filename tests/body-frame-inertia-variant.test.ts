@@ -127,7 +127,7 @@ const WORLDS: Record<string, [number, Partial<WorldOptions>]> = {
 };
 
 /** A GpuSolver3D over a reference scene with a rigid distance element and a joint, stepped twice. */
-function solverLog(bodyFrameInertia?: boolean) {
+function solverLog(bodyFrameInertia?: boolean, options: object = {}) {
   const f = fakeDevice(8);
   const scene = new Solver();
   const ground = new Rigid(scene, [10, 10, 1], 0, 0.5, [0, 0, -0.5]);
@@ -136,7 +136,7 @@ function solverLog(bodyFrameInertia?: boolean) {
   new Joint(scene, ground, a, [0, 0, 2], [0, 0.4, 0]);
   new DistanceConstraint(scene, a, b, [0, -0.4, 0], [0.4, 0, 0], Infinity);
   new Particle(scene, 0.1, 0.05, [0, 2, 2]);
-  const gpu = new GpuSolver3D(f.device, scene, { spatialSort: false, bodyCapacity: 512, hulls: false, directPrimal: true, ...(bodyFrameInertia === undefined ? {} : { bodyFrameInertia }) });
+  const gpu = new GpuSolver3D(f.device, scene, { spatialSort: false, bodyCapacity: 512, hulls: false, directPrimal: true, ...(bodyFrameInertia === undefined ? {} : { bodyFrameInertia }), ...options });
   gpu.step();
   gpu.step();
   gpu.destroy();
@@ -182,18 +182,39 @@ const MAIN_FINGERPRINTS: Record<string, [string, number]> = {
   modules: ['3a271a18be31ac2e2b6e273e3cb9c7d3dfc735ee089cf3415d1babc403354879', 53],
 };
 
+
+/**
+ * 2026-12-04, lead-authorised: update guard and hull vertex contacts on by default, STE-3702. MAIN_FINGERPRINTS (the
+ * Worlds and the solver) are now those of their opt-outs (OPT_OUT, asserted to reproduce them exactly); these are the
+ * defaults', whose solve and particle modules hold the guard's lines and whose hull contacts modules the vertex rows.
+ */
+const OPT_OUT = { stability: { updateGuard: false }, hullVertexContacts: false };
+const DEFAULT_FINGERPRINTS: Record<string, [string, number]> = {
+  'joints and capsule, 8 storage buffers': ['a24eac2b27491a13ff9acf69d72ce8fd5051f46c211b40227acc10592a6fa153', 2643],
+  'joint tuning and native hull, fixed storage, 9 storage buffers': ['1cec627c58b344d1cea6f039b69c5c5ad1b562097b60aeebaaac5326f6d8c971', 2579],
+  'particles and direct primal, 8 storage buffers': ['93df634190ffc9938e098634156f80ddb7db0dc5ae5a38bbd4b5ff84598ae55c', 4302],
+  solver: ['7f5c3650ef72340db428e082d7621694a8a72a1df7f9618ea749afbde2f704f7', 1285],
+};
+
 const fingerprint = (log: string[]): [string, number] => [sha(log.join('\n')), log.length];
 
 test('without bodyFrameInertia (absent or false) a World and a GpuSolver3D do exactly what origin/main did', async () => {
-  for (const [name, [storage, extra]] of Object.entries(WORLDS)) {
+  for (const [name, [storage, defaults]] of Object.entries(WORLDS)) {
+    const extra = { ...defaults, ...OPT_OUT };
     const { log, modules } = await world(storage, extra);
     assert.deepEqual((await world(storage, extra)).log, log, `${name}: deterministic`);
     assert.deepEqual(fingerprint(log), MAIN_FINGERPRINTS[name], name);
     assert.deepEqual(fingerprint((await world(storage, { ...extra, bodyFrameInertia: false })).log), MAIN_FINGERPRINTS[name], `${name}, false`);
     assert.ok(!modules.some((code) => code.includes('worldInertia')), `${name}: no body-frame inertia code`);
+    const { log: plain, modules: plainModules } = await world(storage, defaults);
+    assert.deepEqual(fingerprint(plain), DEFAULT_FINGERPRINTS[name], `${name}, default`);
+    assert.deepEqual(fingerprint((await world(storage, { ...defaults, bodyFrameInertia: false })).log), DEFAULT_FINGERPRINTS[name], `${name}, default, false`);
+    assert.ok(!plainModules.some((code) => code.includes('worldInertia')), `${name}, default: no body-frame inertia code`);
   }
-  assert.deepEqual(fingerprint(solverLog().log), MAIN_FINGERPRINTS.solver);
-  assert.deepEqual(fingerprint(solverLog(false).log), MAIN_FINGERPRINTS.solver);
+  assert.deepEqual(fingerprint(solverLog(undefined, OPT_OUT).log), MAIN_FINGERPRINTS.solver);
+  assert.deepEqual(fingerprint(solverLog(false, OPT_OUT).log), MAIN_FINGERPRINTS.solver);
+  assert.deepEqual(fingerprint(solverLog().log), DEFAULT_FINGERPRINTS.solver);
+  assert.deepEqual(fingerprint(solverLog(false).log), DEFAULT_FINGERPRINTS.solver);
   const mods = solveModules();
   assert.deepEqual([sha(mods.map(([n, c]) => `${n}\n${c}`).join('\n')), mods.length], MAIN_FINGERPRINTS.modules);
   for (const [name, code] of mods) assert.equal(bodyFrameInertiaWGSL(code, false), code, name);

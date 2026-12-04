@@ -14,6 +14,7 @@ import { test } from 'node:test';
 import { World } from '../src/lib/world.ts';
 import { solveBodyAuxWGSL, solveWGSLFor } from '../src/avbd3d/gpu/wgsl-solve.ts';
 import { checkJointTuning, tuneJointsWGSL } from '../src/avbd3d/gpu/wgsl-joint-tuning.ts';
+import { stabilityWGSL } from '../src/avbd3d/gpu/wgsl-stability.ts';
 
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -116,12 +117,18 @@ async function scenario(second: 'hinge' | 'ball', extra: object) {
   return [f.log.slice(0, marks[0]), f.log.slice(marks[0], marks[1]), f.log.slice(marks[1])];
 }
 
+// 2026-12-04, lead-authorised: update guard and hull vertex contacts on by default, STE-3702. Each test below
+// asserts, with the opt-outs (OPT_OUT), the module texts it asserted before, and by default their guarded variants.
+const OPT_OUT = { stability: { updateGuard: false }, hullVertexContacts: false };
+const guarded = (code: string) => stabilityWGSL(code, { updateGuard: true });
 test('a World compiles the hinge module only once its first hinge is added', async () => {
-  const hinge = solveWGSLFor('none', true);
-  for (const storage of [{}, { storage: FIXED }]) {
+  for (const optOut of [true, false]) for (const defaults of [{}, { storage: FIXED }]) {
+    const guard = optOut ? (code: string) => code : guarded;
+    const hinge = guard(solveWGSLFor('none', true));
+    const storage = optOut ? { ...defaults, ...OPT_OUT } : defaults;
     const [before, first, second] = await scenario('hinge', storage);
     const [, controlFirst, controlSecond] = await scenario('ball', storage);
-    assert.ok(modules(before).includes(solveBodyAuxWGSL) && modules(before).every((m) => !m.includes('T_HINGE')));
+    assert.ok(modules(before).includes(guard(solveBodyAuxWGSL)) && modules(before).every((m) => !m.includes('T_HINGE')));
     // The first hinge compiles the hinge module, once, and rebuilds the solve pipelines on it
     assert.deepEqual(modules(first).filter((m) => m.includes('T_HINGE')), [hinge]);
     assert.deepEqual(modules(second).filter((m) => m.includes('T_HINGE')), []);

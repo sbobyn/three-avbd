@@ -13,6 +13,7 @@ import { World } from '../src/lib/world.ts';
 import { solveBodyAuxWGSL, solveWGSL, solveWGSLFor } from '../src/avbd3d/gpu/wgsl-solve.ts';
 import { GpuSolver3D } from '../src/avbd3d/gpu/solver.ts';
 import { checkJointTuning, tuneJointsWGSL } from '../src/avbd3d/gpu/wgsl-joint-tuning.ts';
+import { stabilityWGSL } from '../src/avbd3d/gpu/wgsl-stability.ts';
 import { Rigid } from '../src/avbd3d/ref/body.ts';
 import { Solver } from '../src/avbd3d/ref/solver.ts';
 import { SwingTwist, swingTwistFrame } from '../src/avbd3d/ref/swing-twist.ts';
@@ -128,12 +129,18 @@ const limitedBall = { type: 'ball', ...cone };
 const plainBall = { type: 'ball' };
 const hinge = { type: 'hinge', axisA: [0, 0, 1], limits: [-1, 1] };
 
+// 2026-12-04, lead-authorised: update guard and hull vertex contacts on by default, STE-3702. Each test below
+// asserts, with the opt-outs (OPT_OUT), the module texts it asserted before, and by default their guarded variants.
+const OPT_OUT = { stability: { updateGuard: false }, hullVertexContacts: false };
+const guarded = (code: string) => stabilityWGSL(code, { updateGuard: true });
 test('a World compiles the swing-twist module only once its first limited ball joint is added', async () => {
-  const variant = solveWGSLFor('none', false, false, true);
-  for (const storage of [{}, { storage: FIXED }]) {
+  for (const optOut of [true, false]) for (const defaults of [{}, { storage: FIXED }]) {
+    const guard = optOut ? (code: string) => code : guarded;
+    const variant = guard(solveWGSLFor('none', false, false, true));
+    const storage = optOut ? { ...defaults, ...OPT_OUT } : defaults;
     const [before, first, second] = await scenario(limitedBall, limitedBall, storage);
     const [, controlFirst, controlSecond] = await scenario(plainBall, limitedBall, storage);
-    assert.ok(modules(before).includes(solveBodyAuxWGSL) && modules(before).every((m) => !m.includes('T_SWING_TWIST')));
+    assert.ok(modules(before).includes(guard(solveBodyAuxWGSL)) && modules(before).every((m) => !m.includes('T_SWING_TWIST')));
     // The first limited ball joint compiles the variant, once, and rebuilds the solve pipelines on it
     assert.deepEqual(modules(first).filter((m) => m.includes('T_SWING_TWIST')), [variant]);
     assert.deepEqual(modules(second).filter((m) => m.includes('T_SWING_TWIST')), []);
@@ -151,30 +158,38 @@ test('a World compiles the swing-twist module only once its first limited ball j
 });
 
 test('hinges and swing-twist limits together: the module holds both, whichever comes first', async () => {
-  const both = solveWGSLFor('none', true, false, true);
-  const [, hingeFirst, thenLimited] = await scenario(hinge, limitedBall);
-  assert.deepEqual(modules(hingeFirst).filter((m) => m.includes('T_HINGE') || m.includes('T_SWING_TWIST')), [solveWGSLFor('none', true)]);
-  assert.deepEqual(modules(thenLimited).filter((m) => m.includes('T_SWING_TWIST')), [both]);
-  const [, limitedFirst, thenHinge] = await scenario(limitedBall, hinge);
-  assert.deepEqual(modules(limitedFirst).filter((m) => m.includes('T_HINGE') || m.includes('T_SWING_TWIST')), [solveWGSLFor('none', false, false, true)]);
-  assert.deepEqual(modules(thenHinge).filter((m) => m.includes('T_HINGE')), [both]);
+  for (const optOut of [true, false]) {
+    const guard = optOut ? (code: string) => code : guarded;
+    const extra = optOut ? OPT_OUT : {};
+    const both = guard(solveWGSLFor('none', true, false, true));
+    const [, hingeFirst, thenLimited] = await scenario(hinge, limitedBall, extra);
+    assert.deepEqual(modules(hingeFirst).filter((m) => m.includes('T_HINGE') || m.includes('T_SWING_TWIST')), [guard(solveWGSLFor('none', true))]);
+    assert.deepEqual(modules(thenLimited).filter((m) => m.includes('T_SWING_TWIST')), [both]);
+    const [, limitedFirst, thenHinge] = await scenario(limitedBall, hinge, extra);
+    assert.deepEqual(modules(limitedFirst).filter((m) => m.includes('T_HINGE') || m.includes('T_SWING_TWIST')), [guard(solveWGSLFor('none', false, false, true))]);
+    assert.deepEqual(modules(thenHinge).filter((m) => m.includes('T_HINGE')), [both]);
+  }
 });
 
 test('direct primal dispatch recompiles on the variant too', async () => {
-  const [, first] = await scenario(limitedBall, plainBall, { dispatch: { directPrimal: true } });
-  const variant = solveWGSLFor('none', false, false, true);
-  const direct = modules(first).filter((m) => m.includes('fn primalDirect'));
-  assert.equal(direct.length, 1);
-  assert.ok(direct[0].startsWith(variant), 'the direct variant is the swing-twist module with the direct primal');
+  for (const optOut of [true, false]) {
+    const [, first] = await scenario(limitedBall, plainBall, { dispatch: { directPrimal: true }, ...(optOut ? OPT_OUT : {}) });
+    const variant = solveWGSLFor('none', false, false, true);
+    const direct = modules(first).filter((m) => m.includes('fn primalDirect'));
+    assert.equal(direct.length, 1);
+    assert.ok(direct[0].startsWith(optOut ? variant : guarded(variant)), 'the direct variant is the swing-twist module with the direct primal');
+  }
 });
 
 test('joint tuning (WorldOptions.joints) tunes the swing-twist variant as it does the others', async () => {
   // α in the warm start, the primal (through addJoint) and the dual alike; the load floor on the ball rows
   const joints = { alpha: 0.9, loadPenalty: 0.5 };
   const tuned = tuneJointsWGSL(solveWGSLFor('none', false, false, true), checkJointTuning(joints, 'test'));
-  const [before, first] = await scenario(limitedBall, hinge, { joints });
+  const [before, first] = await scenario(limitedBall, hinge, { joints, ...OPT_OUT });
   assert.ok(modules(before).every((m) => !m.includes('T_SWING_TWIST')));
   assert.deepEqual(modules(first).filter((m) => m.includes('T_SWING_TWIST')), [tuned]);
+  const [, plain] = await scenario(limitedBall, hinge, { joints });
+  assert.deepEqual(modules(plain).filter((m) => m.includes('T_SWING_TWIST')), [guarded(tuned)], 'default: the guarded variant');
   const part = (from: string, to: string) => tuned.slice(tuned.indexOf(from), tuned.indexOf(to));
   assert.ok(part('fn warmStartSwingTwist', 'fn addSwingTwistRows').includes('let decay = JOINT_ALPHA * params.gamma;'));
   assert.ok(part('fn warmStartSwingTwist', 'fn addSwingTwistRows').includes('jointLoadFloor(k.lamLin.xyz * decay)'));

@@ -22,6 +22,7 @@ import { bodyFrameInertiaWGSL } from '../src/avbd3d/gpu/wgsl-body-inertia.ts';
 import { checkJointTuning, tuneJointsWGSL } from '../src/avbd3d/gpu/wgsl-joint-tuning.ts';
 import { makeParticleSolveWGSL } from '../src/avbd3d/gpu/wgsl-particles.ts';
 import { solveBodyAuxWGSL, solveWGSLFor } from '../src/avbd3d/gpu/wgsl-solve.ts';
+import { stabilityParticlesWGSL, stabilityWGSL } from '../src/avbd3d/gpu/wgsl-stability.ts';
 import { limitParticlesWGSL, limitSolveWGSL } from '../src/avbd3d/gpu/wgsl-strain-limit.ts';
 
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -141,7 +142,7 @@ async function worldScenario(extra: Partial<WorldOptions>, limit: object = {}, h
 }
 
 /** A GpuSolver3D made from a reference holding a particle sheet with ramped and hard distance elements, a particle on a box, stepped. */
-function solverScenario(rigidEnd: boolean): string[] {
+function solverScenario(rigidEnd: boolean, options: object = {}): string[] {
   const f = fakeDevice();
   const ref = new Solver();
   new Rigid(ref, [4, 0.2, 4], 0, 0.5, [0, 0, -1]);
@@ -155,7 +156,7 @@ function solverScenario(rigidEnd: boolean): string[] {
   new DistanceConstraint(ref, null, ps[n * n - 1], [0.5, 0.5, 0.6], [0, 0, 0], 500);
   if (rigidEnd) new DistanceConstraint(ref, box, ps[n - 1], [0, 0, 0.1], [0, 0, 0], 1e3);
   for (let k = 0; k < 3; k++) ref.step();
-  const gpu = new GpuSolver3D(f.device, ref);
+  const gpu = new GpuSolver3D(f.device, ref, options);
   gpu.step();
   gpu.step();
   gpu.fixedColors = gpu.sequentialColors();
@@ -175,21 +176,39 @@ const MAIN = {
   solverRigid: 'eb4b27fe649b764e9fffa00afd98e4f38878f5b361129c50f95ed2b6f59fae3a',
 };
 
+// 2026-12-04, lead-authorised: update guard and hull vertex contacts on by default, STE-3702. MAIN is now the
+// opt-outs' (OPT_OUT, asserted to reproduce it exactly); DEFAULT is the default World's and solver's, whose solve and
+// particle modules hold the guard's lines. The first-use test asserts the opt-out's module texts as before and the
+// default's as their guarded variants.
+const OPT_OUT = { stability: { updateGuard: false }, hullVertexContacts: false };
+const DEFAULT = {
+  worldAdaptive: '5aa708be2aa1716265b61b517ce256b597b0231a95c22abe4124321be19c8719',
+  worldHinge: '9ea9d5c92e25770b00047a1f739041704e12ff564552589d3381dad27fc0a4c8',
+  worldDirect: 'ef7796a496444cef593de50c74661a7f7769b001a175858121de62a738c95c8f',
+  solverParticles: '7022a42b8a1ff44b0954cde8c44d9cbc3068348796ba511cb5ed855bbbb16e7a',
+  solverRigid: 'c33625134375abbb568162753bd9e9647a162d0f7f1eefc70a3db9ed79257807',
+};
+
 test('without a strain limit, Worlds and solvers with distance elements make, write, compile and dispatch what origin/main did', async () => {
-  const got = {
-    worldAdaptive: sha((await worldScenario({})).join('\n')),
-    worldHinge: sha((await worldScenario({ joints: { alpha: 0.95 } }, {}, true)).join('\n')),
-    worldDirect: sha((await worldScenario({ dispatch: { directPrimal: true, skipRigidPrimal: true } })).join('\n')),
-    solverParticles: sha(solverScenario(false).join('\n')),
-    solverRigid: sha(solverScenario(true).join('\n')),
-  };
-  if (process.env.PRINT_FINGERPRINTS) console.log(JSON.stringify(got, null, 2));
+  const fingerprints = async (o: object) => ({
+    worldAdaptive: sha((await worldScenario({ ...o })).join('\n')),
+    worldHinge: sha((await worldScenario({ joints: { alpha: 0.95 }, ...o }, {}, true)).join('\n')),
+    worldDirect: sha((await worldScenario({ dispatch: { directPrimal: true, skipRigidPrimal: true }, ...o })).join('\n')),
+    solverParticles: sha(solverScenario(false, o).join('\n')),
+    solverRigid: sha(solverScenario(true, o).join('\n')),
+  });
+  const got = await fingerprints(OPT_OUT);
+  const plain = await fingerprints({});
+  if (process.env.PRINT_FINGERPRINTS) console.log(JSON.stringify({ got, plain }, null, 2));
   assert.deepEqual(got, MAIN);
+  assert.deepEqual(plain, DEFAULT);
 });
 
 test('strainLimit 0 is the option\'s absence: the same fingerprints as origin/main', async () => {
-  assert.equal(sha((await worldScenario({}, { strainLimit: 0 })).join('\n')), MAIN.worldAdaptive);
-  assert.equal(sha((await worldScenario({ joints: { alpha: 0.95 } }, { strainLimit: 0 }, true)).join('\n')), MAIN.worldHinge);
+  assert.equal(sha((await worldScenario(OPT_OUT, { strainLimit: 0 })).join('\n')), MAIN.worldAdaptive);
+  assert.equal(sha((await worldScenario({ joints: { alpha: 0.95 }, ...OPT_OUT }, { strainLimit: 0 }, true)).join('\n')), MAIN.worldHinge);
+  assert.equal(sha((await worldScenario({}, { strainLimit: 0 })).join('\n')), DEFAULT.worldAdaptive);
+  assert.equal(sha((await worldScenario({ joints: { alpha: 0.95 } }, { strainLimit: 0 }, true)).join('\n')), DEFAULT.worldHinge);
 });
 
 test('the strain limit is a variant: the default modules hold none of it; the rewrites apply once to every distance module', () => {
@@ -243,13 +262,15 @@ async function firstUse(extra: Partial<WorldOptions>) {
 }
 
 test('a World compiles the strain-limit modules only at its first limited element, and keeps them through a hinge', async () => {
-  for (const extra of [{}, { dispatch: { directPrimal: true } }, { joints: { alpha: 0.95 } }] as Partial<WorldOptions>[]) {
-    const { before, first, after, limited } = await firstUse(extra);
+  // With OPT_OUT the module texts this test asserted before 2026-12-04 (STE-3702, above); by default their guarded variants
+  for (const optOut of [true, false]) for (const extra of [{}, { dispatch: { directPrimal: true } }, { joints: { alpha: 0.95 } }] as Partial<WorldOptions>[]) {
+    const guard = (code: string) => (optOut ? code : stabilityWGSL(code, { updateGuard: true }));
+    const { before, first, after, limited } = await firstUse(optOut ? { ...extra, ...OPT_OUT } : extra);
     assert.equal(limited.strainLimit, 0.02);
     const tuning = checkJointTuning((extra as { joints?: object }).joints as never, 't');
     assert.ok(modules(before).every((m) => !m.includes('limitForce')));
-    const solve = tuneJointsWGSL(limitSolveWGSL(solveWGSLFor('rigid', false)), tuning);
-    const particles = limitParticlesWGSL(makeParticleSolveWGSL(false));
+    const solve = guard(tuneJointsWGSL(limitSolveWGSL(solveWGSLFor('rigid', false)), tuning));
+    const particles = optOut ? limitParticlesWGSL(makeParticleSolveWGSL(false)) : stabilityParticlesWGSL(limitParticlesWGSL(makeParticleSolveWGSL(false)), { updateGuard: true });
     const limitModules = modules(first).filter((m) => m.includes('limitForce'));
     assert.ok(limitModules.includes(solve), 'the limit solve module');
     assert.ok(limitModules.includes(particles), 'the limit particle module');
@@ -258,7 +279,7 @@ test('a World compiles the strain-limit modules only at its first limited elemen
     for (const entry of ['warmStartJoints', 'warmStartBodies', 'primal', 'dual', 'updateVelocities', 'primalParticles']) assert.ok(pipelines.includes(entry), `${entry} rebuilt`);
     // The hinge recompiles the solve module with the limit kept; the particle module is not remade
     const hinged = modules(after).filter((m) => m.includes('T_HINGE'));
-    assert.ok(hinged.includes(tuneJointsWGSL(limitSolveWGSL(solveWGSLFor('rigid', true)), tuning)) && hinged.every((m) => m.includes('limitForce')));
+    assert.ok(hinged.includes(guard(tuneJointsWGSL(limitSolveWGSL(solveWGSLFor('rigid', true)), tuning))) && hinged.every((m) => m.includes('limitForce')));
     assert.ok(!modules(after).some((m) => m.includes('fn primalParticles')));
     // Disabling a limited set zeroes its penalties, the limit's (lane y) with the element's, and its λ, as on main
     const zeros = (bytes: number) => after.filter((l) => l.startsWith('w joints 3d @') && l.split(' ')[4] === new Array(bytes).fill(0).join(',')).length;
