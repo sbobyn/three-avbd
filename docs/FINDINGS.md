@@ -2,6 +2,76 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — defaultSleep adopts spinners: what changes, the 10,000-body pile, and what sleep costs (STE-3332)
+
+Lead decision: `defaultSleep()`, and so `World.create({ sleep: true })`, is now the S2b rule with
+`spinners: 0.5`; `s2Sleep()` is unchanged. Measured on the M4 Max only (Dawn/Metal), `main` at `c766fe8`
+plus the `ste-3332-default-spinners` branch.
+
+- **The physical risk, plainly:** in islands of 20 or more, up to 5% of members moving under 5 cm/s
+  lose their spin (up to 0.5 rad/s) when the island sleeps, and wake from rest. Islands under 20
+  members sleep exactly as before.
+- **Unchanged:** Worlds and solvers without sleep (the host fingerprints of
+  `tests/sleeping-gpu-host.test.ts` pass unedited). The no-false-sleep probes are the same to the bit
+  under both rules (`scripts/sleep-payoff.ts probes base spin`): thrown ok; 5°, 1° and 0.5° slopes
+  roll at 5.188, 1.235 and 0.622 m/s; the pendulum sleeps at step 985 with x 3.9 mm; the tower top is
+  at z 0.99; the 5-stack sleeps at step 61, the 10-stack at 73, the 3×3×3 pile at 222. The reference
+  and GPU agreement case gives the same steps under both rules (`tests-gpu/sleeping.gpu.test.ts`,
+  GPU / reference): Stack (10) 337 / 369; Pyramid 364 / 366; pile 3×3×3 111, 112, 206 / 111, 112, 222;
+  chain on slabs 62 / 978 (the known miss); wall 118, 262 / 98, 242.
+- **Pins re-recorded** (authorised, this change only, old values kept in dated comments; each old
+  value reproduced first with `{ ...defaultSleep(), spinners: undefined }`): the spinning slab's
+  "without spinners" baselines (reference and GPU: awake after 300 steps), the 1,000-body showcase
+  pile's "without" run (5 asleep at step 2,400), and the probe-identity test, which now compares the
+  rule without spinners against the default. The agreement test is kept for both rules.
+- **The showcase pile through `sleep: true`** (World, the page's defaults, 10 steps then
+  `await world.readSleep()`, so at most 4 steps held): 1,000 bodies are 99% asleep at step 1,090 in
+  each of 5 runs. Without spinners, 7 are asleep at step 9,000. 10,000 bodies are **not
+  deterministic run to run** on these settings, where steps are held (next bullet). In 10 runs, 99% were asleep at steps 1,580, 1,990, 2,000,
+  4,030, 4,150 and 8,690. The other 4 were still awake at step 9,000, each held by a few spheres
+  inside the big island moving under 5 cm/s and turning at 0.69 to 1.00 rad/s, over the cap. In 7
+  earlier runs the steps were 1,360, 3,230, 3,410, 3,950 and 7,830, and twice still awake. Without
+  spinners, 46 were asleep at step 9,000. **Correction to the entry below:** its "99% asleep at step
+  3,660" was one run, and "Cap 0.5 rad/s covers every spinner seen (0.41 at most)" holds for the
+  spheres on the floor, not for those inside the pile. With `spinners: 2` (not adopted; a lead
+  decision), all 10 runs slept: 730 to 2,710, median 1,245. Its cost is that up to 5% of members lose
+  spin up to 2 rad/s.
+- **The page's own settings** (after merging `main` at `df95f4f`: the page passes STE-3699's
+  `storage: STORAGE`, 4 manifolds and 6 contacts a body from the start, so no step is held; the runs
+  above use `worldOptions` alone, as the GPU tests do, and hold 4 to 14 steps). 1,000 bodies: 99% asleep
+  at step 1,090 in 3 runs of 3. 10,000 bodies: 99% asleep at step **3,210 in all 10 runs**. Without
+  spinners (cap 0), neither slept by step 9,000. At 10,000 the slow spinners were at 1.02, 0.95 and 0.56
+  rad/s; at 1,000 at 0.38, 0.27 and 0.17. So the 10,000-body pile varies from run to run only when steps
+  are held: which steps are held depends on when the readbacks land. The page text gives these
+  numbers.
+- **Bodies on a heightfield** (`World.addHeightfield`, flat, 41 × 41 samples over 20 m): spheres
+  (mid-cell, on a vertex, on an edge) and capsules (lying across cells, along a grid line, standing)
+  sleep at step 40 with 3 manifolds parked. They stay frozen to the bit for 60 steps. Woken alone,
+  they move 0.000 mm in 60 steps (stated bound: 2 mm). A body dropped on one wakes it, and the far
+  one sleeps on (`tests-gpu/world-sleeping.gpu.test.ts`).
+- **Showcase:** `?sleep=1` is now the default rule (with spinners), and `?sleep=spinners` is kept as
+  an alias for old links. The page text carries the numbers from its own settings (1,090 and 3,210). Checked by
+  typecheck and build only, not in a browser.
+- **What sleep costs per step with nothing asleep** (`scripts/sleep-cost.ts`, the showcase pile
+  settled 1,200 steps, every body `allowSleep` false where sleep is on, 7 rounds of 3 batches of 30
+  steps interleaved, median and min–max of the batch means). This is one clean run per size: two
+  repeats overlapped other sessions' GPU test runs (5 to 12 ms a step) and are discarded.
+
+  | World | 1,000 bodies ms/step | 10,000 bodies ms/step | dispatches (1k / 10k) |
+  |---|---|---|---|
+  | off | 0.820 (0.790–2.346) | 1.162 (1.153–1.996) | 79 / 81 |
+  | off, every body `reportContacts` | 0.829 (0.811–2.099) | 1.198 (1.180–3.388) | 81 / 87 |
+  | sleep without spinners | 0.880 (0.852–0.997) | 1.255 (1.241–3.595) | 94 / 96 |
+  | `sleep: true` (spinners) | 0.891 (0.846–1.048) | 1.226 (1.220–3.339) | 94 / 96 |
+  | `sleep: true`, every body `reportContacts` | 0.884 (0.868–1.005) | 1.322 (1.297–2.923) | 98 / 104 |
+
+  - **Spinners** add no dispatch and cost nothing measurable. At 10,000 bodies the rule with them is
+    0.029 ms faster than without, which is noise.
+  - **Contact events with sleep:** S4's held-pairs pass is the 2 dispatches beyond what events add
+    without sleep (98 − 94 against 81 − 79; 104 − 96 against 87 − 81). With every body reporting, it
+    costs nothing measurable at 1,000 bodies. At 10,000 bodies, events add 0.096 ms a step with sleep
+    against 0.036 without, so about 0.06 ms (5% of a step) is held-pass bookkeeping.
+  - **The sleep stage** with nothing asleep costs 5 to 8% here, as in 2026-12-03's box-pile figures.
 ## 2026-12-04 — Quadratic bending: exact at rest at height 0, f32 stalls it at 1 m, and stiff sheets under-converge (STE-3653, D3-3 and D3-4)
 
 Opt-in bending elements on four particles (API: [Bending](API.md#bending-d3-3-and-d3-4-2026-12-03-ste-3653);

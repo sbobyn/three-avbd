@@ -321,6 +321,83 @@ gpuTest('World sleep on a static mesh: capsules resting on it (lying across seam
   world.destroy();
 });
 
+// --- Heightfields ------------------------------------------------------------------------------
+
+/** A flat heightfield floor (41 × 41 samples over 20 m, cells 0.5 m split into triangles; World.addHeightfield, WC-8). */
+async function heightfieldWorld(device: GPUDevice): Promise<World> {
+  const world = await World.create({ device, maxBodies: 32, sleep: true });
+  world.addHeightfield({ heights: new Array(41 * 41).fill(0), rows: 41, columns: 41, size: [20, 20], friction: 0.6 });
+  return world;
+}
+
+gpuTest('World sleep on a heightfield: spheres resting on it (mid-cell, on a vertex, on an edge) sleep, stay frozen, warm-wake and wake on contact', async (device) => {
+  const world = await heightfieldWorld(device);
+  const balls = [[-2.1, 0.15], [0, 0], [2, 0.25]].map(([x, z]) => world.addSphere({ radius: 0.25, position: [x, 0.24, z], friction: 0.6 })!);
+  const at = await settle(world, 1200);
+  console.log(`spheres on a heightfield: asleep at step ${at}, ${world.sleepStats!.parkedManifolds} manifolds parked`);
+  assert.ok(at > 0, 'asleep');
+  assert.ok(world.sleepStats!.parkedManifolds >= 3, 'their heightfield manifolds parked (warm wake)');
+  await world.read();
+  const slept = balls.map((b) => b.position);
+  steps(world, 60);
+  await world.read();
+  assert.deepEqual(balls.map((b) => bits(b.position)), slept.map(bits), 'frozen on the heightfield');
+  // Warm wake: the ball on the vertex, woken and left alone, stays where it slept (no sink, no jolt)
+  balls[1].wake();
+  steps(world, 60);
+  await world.read();
+  const moved = dist(balls[1].position, slept[1]);
+  console.log(`woken on the heightfield: moved ${(moved * 1000).toFixed(3)} mm in 60 steps, height ${balls[1].position[1].toFixed(5)}`);
+  assert.ok(moved < 0.002, `woken ball moved ${moved} (stated: under 2 mm, as on a static mesh)`);
+  // Contact: a ball dropped onto the left one wakes it; the far one sleeps on
+  assert.ok((await settle(world)) > 0, 'asleep again');
+  world.addSphere({ radius: 0.25, position: [-2.1, 1.2, 0.15], velocity: [0, -2, 0] });
+  steps(world, 12);
+  await world.readSleep();
+  assert.equal(balls[0].sleeping, false, 'woken by the dropped ball');
+  assert.equal(balls[2].sleeping, true, 'the far ball sleeps on');
+  world.destroy();
+});
+
+gpuTest('World sleep on a heightfield: capsules resting on it (lying across cells, along a grid line, standing) sleep, stay frozen, warm-wake and wake on contact', async (device) => {
+  const world = await heightfieldWorld(device);
+  const s = Math.SQRT1_2;
+  const lying: [number, number, number, number] = [0, 0, s, s];
+  // Lying turned 0.7 about y (across cell edges and diagonals): yaw ∘ lying
+  const [c, n] = [Math.cos(0.35), Math.sin(0.35)];
+  const across: [number, number, number, number] = [n * s, n * s, c * s, c * s];
+  // At their rest heights (the radius less the 0.01 m margin)
+  const caps = [
+    world.addCapsule({ radius: 0.2, halfLength: 0.4, position: [-2, 0.19, 0.1], rotation: across, friction: 0.6 })!,
+    world.addCapsule({ radius: 0.2, halfLength: 0.4, position: [0, 0.19, 0], rotation: lying, friction: 0.6 })!,
+    world.addCapsule({ radius: 0.2, halfLength: 0.4, position: [2, 0.59, 0], friction: 0.6 })!,
+  ];
+  const at = await settle(world, 1200);
+  console.log(`capsules on a heightfield: asleep at step ${at}, ${world.sleepStats!.parkedManifolds} manifolds parked`);
+  assert.ok(at > 0, 'asleep');
+  assert.ok(world.sleepStats!.parkedManifolds >= 3, 'their heightfield manifolds parked (warm wake)');
+  await world.read();
+  const slept = caps.map((b) => [...b.position, ...b.rotation]);
+  steps(world, 60);
+  await world.read();
+  assert.deepEqual(caps.map((b) => bits([...b.position, ...b.rotation])), slept.map(bits), 'frozen on the heightfield');
+  // Warm wake: the capsule lying along the grid line z = 0, woken and left alone, stays where it slept
+  caps[1].wake();
+  steps(world, 60);
+  await world.read();
+  const moved = dist(caps[1].position, slept[1]);
+  console.log(`woken capsule on the heightfield: moved ${(moved * 1000).toFixed(3)} mm in 60 steps, height ${caps[1].position[1].toFixed(5)}`);
+  assert.ok(moved < 0.002, `woken capsule moved ${moved} (stated: under 2 mm, as on a static mesh)`);
+  // Contact: a capsule dropped onto the standing one wakes it; the far one sleeps on
+  assert.ok((await settle(world)) > 0, 'asleep again');
+  world.addCapsule({ radius: 0.1, halfLength: 0.2, position: [2, 1.6, 0], rotation: lying, velocity: [0, -2, 0] });
+  steps(world, 12);
+  await world.readSleep();
+  assert.equal(caps[2].sleeping, false, 'woken by the dropped capsule');
+  assert.equal(caps[0].sleeping, true, 'the far capsule sleeps on');
+  world.destroy();
+});
+
 // --- Particles and cloth -----------------------------------------------------------------------
 
 gpuTest('World sleep with particles and cloth: they never sleep, and keep what they rest on awake; other islands sleep', async (device) => {
@@ -491,13 +568,16 @@ async function spinningSlab(device: GPUDevice, sleep: unknown, n: number, spin: 
 
 gpuTest('World sleep, spinners: a spinning sphere keeps its 26-body island awake without them; with them it sleeps as if still; over the cap or under 20 members it does not', async (device) => {
   const spinners = { ...defaultSleep(), spinners: 0.5 };
-  const still = await spinningSlab(device, true, 5, 0);
-  const without = await spinningSlab(device, true, 5, 0.3);
+  // 2026-12-04, "defaultSleep adopts spinners: 0.5, lead decision": the baseline was `true`; it is now
+  // defaultSleep() without spinners (the rule `true` was, with the same values)
+  const noSpinners = { ...defaultSleep(), spinners: undefined };
+  const still = await spinningSlab(device, noSpinners, 5, 0);
+  const without = await spinningSlab(device, noSpinners, 5, 0.3);
   const spun = await spinningSlab(device, spinners, 5, 0.3);
   const over = await spinningSlab(device, spinners, 5, 0.8);
   const small = await spinningSlab(device, spinners, 3, 0.3);
   console.log(`spinning slab: not spun asleep at ${still}; spun 0.3 rad/s: ${without} without spinners, ${spun} with; 0.8 rad/s: ${over}; 3 × 3: ${small}`);
-  assert.ok(still > 0 && without === -1, 'not spun it sleeps; spun, defaultSleep keeps it awake 300 steps');
+  assert.ok(still > 0 && without === -1, 'not spun it sleeps; spun, the rule without spinners keeps it awake 300 steps');
   assert.ok(spun > 0 && spun <= still + 10, `with spinners asleep at ${spun} (stated: within 10 steps of the not-spun ${still})`);
   assert.equal(over, -1, 'over the cap');
   assert.equal(small, -1, '10 members: none excused');
@@ -517,10 +597,14 @@ gpuTest('World sleep, spinners: the 1,000-body showcase pile sleeps with them, n
     return { at, asleep };
   };
   const spun = await run({ ...defaultSleep(), spinners: 0.5 }, 2400);
-  const plain = await run(true, 2400);
-  console.log(`1,000-body showcase pile: 99% asleep at ${spun.at} with spinners 0.5; defaultSleep ${plain.asleep} asleep at step 2,400`);
+  // Since 2026-12-04 (lead decision) `true` is defaultSleep() with spinners 0.5: the same rule
+  const viaTrue = await run(true, 2400);
+  // 2026-12-04, "defaultSleep adopts spinners: 0.5, lead decision": was `true`, now its old rule
+  const plain = await run({ ...defaultSleep(), spinners: undefined }, 2400);
+  console.log(`1,000-body showcase pile: 99% asleep at ${spun.at} with spinners 0.5, ${viaTrue.at} through sleep: true; without spinners ${plain.asleep} asleep at step 2,400`);
+  assert.ok(viaTrue.at > 0 && viaTrue.at <= 2400, `sleep: true: 99% asleep at ${viaTrue.at} (stated: by 2,400)`);
   assert.ok(spun.at > 0 && spun.at <= 2400, `with spinners: 99% asleep at ${spun.at} (stated: by 2,400; measured 1,090 before)`);
-  assert.ok(plain.asleep < 100, `defaultSleep: ${plain.asleep} asleep at 2,400`);
+  assert.ok(plain.asleep < 100, `without spinners: ${plain.asleep} asleep at 2,400`);
 });
 
 gpuTest('World sleep, spinners: refused unless a finite number at least 0', async (device) => {
