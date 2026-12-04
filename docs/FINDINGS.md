@@ -2,6 +2,48 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-03 — Showcase pages: what held and the maxBodies gap
+
+STE-3691. `examples/showcase-scale.*` and `examples/showcase-mass-ratio.*` on the public `World` API.
+M4 Max, headless Dawn, one device; tracking numbers for that machine, nothing for an M1 or GTX 1080.
+The pages were not viewed in a browser.
+
+**Scale.** 500,000 boxes and spheres (a loose lattice poured into an arena three times as wide as the
+lattice is tall), 1 step of 1/60 s, 4 iterations: built in about 0.6 s, the first step (buffers and
+shaders) about 1.5 s, then 34 to 41 ms a step settled and up to 70 ms while landing, measured with
+the wait for the GPU after each step. 100,000: about 7 ms; 20,000: about 2.8 ms. All stayed finite and inside
+the arena; a ball of about 670 times a box's mass fired in stirred 605 of 100,000 bodies within 6 m
+(0 without it). The public API has no GPU step timer, so the page shows frame time, steps per
+second and simulation speed.
+
+**A loop that submits steps without yielding loses contacts.** The solver grows contact storage
+from a counters readback that lands between frames. Stepping 20,000 bodies in a loop that awaited
+the GPU every 10 steps lost contacts at the first landing: 9 bodies outside the arena and 4 below
+the floor at step 60, 1 outside for good; awaiting every step or every 3 steps lost none. A browser
+frame is the awaited case; the tests await every step.
+
+**Heavy on light.** Single columns first (a 0.55 m heavy block over 0.4 m light blocks, dt 1/60, 600
+steps, one run each, 20 iterations unless said): 1,000:1 held up to 3 blocks tall (sideways at most
+28 mm), drifted up to 139 mm sideways at 5 to 9 blocks (and fell at 9 with 0.4 m heavy blocks); at 10
+iterations it held only 1 to 2 blocks. 2,000:1 held 1 block; 3,000:1 did not hold even 1, and one block under 10,000:1 sank 410 mm
+and was thrown 437 mm sideways. A slab over a 3 × 3 or 4 × 4 cluster of piers held 10,000:1 at pier
+heights of 1 to 5 blocks (sideways at most 13 mm for 3 × 3, 16 mm for 4 × 4 over 64 towers), so the
+page's ratio is the slab's mass over ONE light block and each of 16 piers carries a sixteenth.
+The page's field, 64 towers of 3 to 5 blocks a pier (3,984 light blocks), placed already at the
+resting depth of 1 cm a contact, 20 iterations, 480 steps, identical in three runs: at 10,000:1
+the worst slab sank 38.5 mm in the first second (12.0 mm from step 240, 8.3 mm by step 480) and
+moved 6.2 mm sideways; at 1,000:1, 7.3 mm and 3.2 mm. Placed just touching instead, each tower
+first settled about 10 mm a contact (the contact margin), so the page places them at that depth.
+
+**`maxBodies` gap.** The first contact and manifold storage is sized from `maxBodies` (the floors in
+`GpuSolver3D`'s constructor: contacts `max(8192, 4 · slots)`, manifolds `max(4096, slots)`) for a
+scene that starts apart, and grows from a readback some steps later. The same field of 4,049 bodies
+lost towers when `maxBodies` was close to it: at 4,049 to 5,000, 32 to 56 of 64 (slabs sunk and
+thrown metres); at 6,000, 21 and 22; at 8,000, 3 and 3; at 16,000, 1 and 0; at 20,000, none in
+about a dozen runs. The page asks for 8 times the body count (32,392), where unused slots cost 160
+bytes each and no step time. A library gap, reported and not worked round in the library: a World
+could size its first contact storage from the bodies added so far, or take an initial capacity.
+
 ## 2026-11-03 — Retained sticking anchors can hide a fresh box contact's depth
 
 A two-box, zero-iteration GPU regression isolates warm-start anchor replacement:
@@ -3186,6 +3228,32 @@ unavailable fields, cleanup/failure fixtures and private raw evidence. It does n
 measure compiler time or expose browser cache hits. See [protocol, exact candidate,
 hardware observations and limits](STARTUP_PROFILING.md#14-hardware-attribution-and-decision--2026-11-10).
 Other devices, production bundles and large-scene startup remain unqualified.
+
+## 2026-12-03 — query snapshot costs (STE-3344)
+
+`scripts/bench-query-snapshot.ts` on the M4 Max (Apple Silicon, one JS thread, Node, no GPU
+involved except the last row), random worlds of boxes, spheres and hulls, 10,000 queries a kind,
+median of 5 runs. These are tracking numbers for a CPU-side view of GPU state; they say nothing
+about an M1 or a GTX 1080.
+
+| | 1,000 bodies | 10,000 bodies |
+|---|---|---|
+| build, per body | 1.5 µs | 0.88 µs (8.8 ms) |
+| `raycast` (closest) | 2.6 µs | 3.7 µs |
+| `raycastAll` | 3.5 µs | 6.0 µs |
+| `overlap` sphere r 1.5 / box 2×1×3 / capsule r .5 h 2 | 1.2 / 1.7 / 0.9 µs | 1.6 / 2.2 / 1.2 µs |
+| `sweep` sphere / capsule, 5 m | 2.5 / 3.8 µs | 3.0 / 4.6 µs |
+| `closestPoint` | 3.7 µs | 3.5 µs |
+
+The BVH is why 10,000 queries on 10,000 bodies (a hundred million body tests by brute force) take
+tens of milliseconds. A query that finds nothing allocated 0.2 B averaged over 20,000 calls, and
+a closest ray hit about 320 B (its frozen result and two vectors); kernel and GJK calls pass their
+arguments in scratch arrays because numeric arguments to polymorphic calls were boxed (a hit
+allocated 2.2 KB before). `World.querySnapshot` of 10,000 boxes and spheres on Dawn took 5.1 ms
+with the read alone 0.4 ms on an idle device; a busy device adds the queued steps. Agreement with
+brute force (a separate, independent implementation) is in `tests/query-snapshot.test.ts`; the one
+tolerance that is not f64 round-off is a hull's: its face planes are f32-built and sit up to
+5e-8 off its vertices, so ray distances to hulls agree to 5e-7.
 
 ## 2026-12-03 — hinge penalty floors (STE-3336)
 
