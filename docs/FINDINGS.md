@@ -2,6 +2,54 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-03 — Capsules against static meshes: oracle agreement, no ghost bumps, a 4,096-capsule pour (STE-3343 WC-5)
+
+What was run: `tests-gpu/capsule-mesh.gpu.test.ts` through `World.addStaticMesh` and `World.addCapsule` (M4 Max,
+Dawn/Metal, run alone; branch `ste-3343-capsule-mesh` on `main` at `4f90688`), meshes generated in code. Bounds were
+written in the test before its first run. Two of case 2's were rewritten after it (below, and in the test's comment):
+the first measure, a maximum over every contact, was dominated by f32 decisions at the rule's own ties.
+
+- **Case 2, narrowphase against an f64 oracle** (every triangle in the cook's order, which is the GPU walk's; the
+  rules, slots and staging of `capsuleContacts` written again in the test): 3,000 capsules (r 0.05-0.25 m, h
+  0.05-0.4 m) around two turned, moved 200-triangle bumpy patches (one double-sided), lying along a face, along an
+  edge or any way, often buried through the patch. 2,897 touching, 14,830 contacts, 2,718 capsules with a two-point
+  manifold. 8,404 contacts compared with the oracle's same key, 439 more with the same point and normal through
+  another triangle sharing the vertex or edge (f32 picks between equal segment parameters): normal within 5.6e-5
+  rad (bound 1e-3), depth 3.6e-5 m (bound 5e-5), point on the mesh 2.7e-4 m (bound 1e-3; a clip end of a segment
+  nearly parallel to a side plane moves along the segment). 27 contacts (0.3%) on another feature than the
+  oracle's, 11 capsules (0.4%) with another contact count (bounds 1%, 2%). Not compared, counted: 997 capsules
+  whose slots merged a fifth normal (the jammed half of the population: 1,591 capsules touch with 4 manifolds) and
+  739 contacts whose slot's deepest points tie within 1e-4 m with different normals (f32 takes either normal, up to
+  5° apart). Edge and vertex normals of segments buried to within 1 cm of the feature: lateral offset (angle times
+  distance) at most 4.1e-6 m (bound 1e-5). The deepest contact differs by more than 5e-5 m for 7 capsules (0.24%,
+  bound 1%), by up to 3.3 mm, where f32 and f64 disagree on whether a grazing segment enters a triangle's prism.
+  The first run (before the rewrite) reported 0.61 rad and 0.2 m: a merged slot's contents, and an inactive-edge
+  rule that took the nearest point only when no part of the segment was over the triangle; the rule now keeps it
+  with the clipped ends (WORLD_COLLIDERS_DESIGN, WC-5 note), which took that case to 3.3 mm.
+- **Case 3, no ghost collisions:** a capsule (r 0.2, h 0.4) sliding along and across its axis, rolling, and both
+  diagonally, for 4 s over a 20 m × 6 m floor of 960 triangles with alternating diagonals, against the same run on
+  one box: height within 1.2e-6 m, speed within 8.8e-3 m/s (rolling) and 8.0e-4 m/s (sliding), vertical speed at
+  most 5.4e-6 m/s, axis tilt within 5.0e-5 (bounds 1e-3 m, 1e-2 m/s, 2e-2 m/s, 1e-2). Rolling runs differ from the
+  box floor by up to 8 mm in x after 4 s (warm start lost where keys change across triangles; the speed bound holds).
+- **Case 3, resting and ramp:** lying across seams, lying along a seam and standing on a vertex: 0.19000, 0.19000,
+  0.69000 m, the box floor's and the margin rest exactly, at rest. Down a triangulated 10° ramp with
+  `bodyFrameInertia`, 2.2829 m in 2 s (closed form 2.3037, -0.9%), speed -4.1% (the sphere ramp's -4%), the same
+  ramp as one box 2.2830 m. With the default inertia a capsule lying along z rolls with its transverse moment: 0.738
+  m on a box ramp as on a mesh (API.md "Capsules").
+- **Case 5:** a one-sided floor holds a dropped lying capsule from its front (0.1895 m, 0.5 mm under the margin
+  rest after 5 s) and lets it through from its back; double-sided holds it (0.1895 m); a capsule thrown up through
+  the underside of an up-facing floor lands on its front (0.188 m).
+- **Scale:** 4,096 capsules (r 0.08, h 0.1, random orientations, thrown) poured into a closed room of 10,800
+  inward triangles, against the same room of six boxes, 900 steps: none lost, no overflow and no truncated pair
+  once storage grew, deepest capsule 0.10 mm past its resting line at 15 s (boxes 0.13 mm). 4,096 geometry pairs,
+  1,347 staged manifolds, 14,069 manifolds. The overflow guard held 118 steps while the staging buffer grew (boxes:
+  none; spheres in WC-4's pour: 326), during which centres went up to 1.4 cm past a wall plane and came back. Step
+  time, wall clock over 200 settled steps: run alone 1.78 ms against 1.60 ms for the box room; inside `pnpm check`
+  (other test files share the GPU) 6.63 against 6.17 ms. Bound: 3× the box room's, holds in both.
+
+Not measured: the M1 and GTX 1080; boxes and hulls against meshes (WC-6); the effect of truncation on long capsules
+over fine meshes (2 truncated pairs in case 2; the walk queries the segment's axis-aligned box).
+
 ## 2026-12-03 — Strain limits on distance elements: a hard limit row diverges, a fast-ramped penalty row settles (STE-3653, D3-2)
 
 An opt-in one-sided strain limit on distance elements (API: [Strain limits](API.md#strain-limits-d3-2-2026-12-03-ste-3653);

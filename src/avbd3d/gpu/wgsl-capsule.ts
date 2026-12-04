@@ -12,6 +12,34 @@ import {
 } from '../ref/capsule.ts';
 import { SHAPE_CAPSULE } from './layout.ts';
 
+/** closestSegmentParams, shared with the capsule-triangle narrowphase (wgsl-geometry.ts). */
+export const CLOSEST_SEGMENT_PARAMS_WGSL = /* wgsl */ `/** Closest points of p0 + s·d1 and q0 + t·d2 (s, t in [0, 1]); parallel relative to the lengths (../ref/capsule.ts). */
+fn closestSegmentParams(p0: vec3f, d1: vec3f, q0: vec3f, d2: vec3f) -> vec2f {
+  let r = p0 - q0;
+  let a = dot(d1, d1);
+  let e = dot(d2, d2);
+  let f = dot(d2, r);
+  if (a <= 1e-12 && e <= 1e-12) { return vec2f(0.0); }
+  if (a <= 1e-12) { return vec2f(0.0, clamp(f / e, 0.0, 1.0)); }
+  let c = dot(d1, r);
+  if (e <= 1e-12) { return vec2f(clamp(-c / a, 0.0, 1.0), 0.0); }
+  let b = dot(d1, d2);
+  let denom = a * e - b * b;
+  var s = 0.0;
+  if (denom > 1e-6 * a * e) { s = clamp((b * f - c * e) / denom, 0.0, 1.0); }
+  var t = (b * s + f) / e;
+  if (t < 0.0) {
+    t = 0.0;
+    s = clamp(-c / a, 0.0, 1.0);
+  } else if (t > 1.0) {
+    t = 1.0;
+    s = clamp((b - c) / a, 0.0, 1.0);
+  }
+  return vec2f(s, t);
+}
+
+`;
+
 export const CAPSULE_WGSL = /* wgsl */ `
 // --- Capsules (STE-3340, ../ref/capsule.ts) -------------------------------------------------------
 
@@ -221,32 +249,7 @@ fn capsuleBox(S: Segment, X: Box, qX: vec4f) -> CapsuleHit {
   return hit;
 }
 
-/** Closest points of p0 + s·d1 and q0 + t·d2 (s, t in [0, 1]); parallel relative to the lengths (../ref/capsule.ts). */
-fn closestSegmentParams(p0: vec3f, d1: vec3f, q0: vec3f, d2: vec3f) -> vec2f {
-  let r = p0 - q0;
-  let a = dot(d1, d1);
-  let e = dot(d2, d2);
-  let f = dot(d2, r);
-  if (a <= 1e-12 && e <= 1e-12) { return vec2f(0.0); }
-  if (a <= 1e-12) { return vec2f(0.0, clamp(f / e, 0.0, 1.0)); }
-  let c = dot(d1, r);
-  if (e <= 1e-12) { return vec2f(clamp(-c / a, 0.0, 1.0), 0.0); }
-  let b = dot(d1, d2);
-  let denom = a * e - b * b;
-  var s = 0.0;
-  if (denom > 1e-6 * a * e) { s = clamp((b * f - c * e) / denom, 0.0, 1.0); }
-  var t = (b * s + f) / e;
-  if (t < 0.0) {
-    t = 0.0;
-    s = clamp(-c / a, 0.0, 1.0);
-  } else if (t > 1.0) {
-    t = 1.0;
-    s = clamp((b - c) / a, 0.0, 1.0);
-  }
-  return vec2f(s, t);
-}
-
-/** Capsule and capsule: the closest points, and each end of a near-parallel overlap where the surfaces overlap. */
+${CLOSEST_SEGMENT_PARAMS_WGSL}/** Capsule and capsule: the closest points, and each end of a near-parallel overlap where the surfaces overlap. */
 fn capsuleCapsule(A: Segment, B: Segment) -> CapsuleHit {
   var hit: CapsuleHit;
   let p0 = A.c - A.u * A.h;
