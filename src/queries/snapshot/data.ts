@@ -1,11 +1,11 @@
 // The CPU-side copy of the bodies a query snapshot answers from, as flat typed arrays (no object per
 // body), and the contract a per-shape kernel fulfils. Every shape lives in its own file (box.ts,
-// sphere.ts, hull.ts) with one entry in the table in kernels.ts: adding a world shape is a new
+// sphere.ts, capsule.ts, hull.ts) with one entry in the table in kernels.ts: adding a world shape is a new
 // file and that entry, nothing else (docs/API.md "Queries").
 
 /** What the snapshot needs of a body handle to copy its shape (a structural subset of `Body`). */
 export interface SnapshotShapeSource {
-  /** The shape's name: 'box', 'sphere', 'hull' (and later shapes: their kernel's `shape`). */
+  /** The shape's name: 'box', 'sphere', 'capsule', 'hull' (and later shapes: their kernel's `shape`). */
   readonly shape: string;
   /** Full widths, as `Body.size`. */
   readonly size: ArrayLike<number>;
@@ -36,9 +36,9 @@ export interface SnapshotData {
   kinds: Uint8Array;
   /** Position (xyz) and unit rotation (xyzw) per body. */
   pose: Float64Array;
-  /** Three numbers per body, the kernel's own (a box's half extents; a hull's index into `hulls`). */
+  /** Three numbers per body, the kernel's own (a box's half extents; a capsule's half segment; a hull's index into `hulls`). */
   params: Float64Array;
-  /** Radius around the body's core: a sphere's; 0 for polytopes. */
+  /** Radius around the body's core: a sphere's or capsule's; 0 for polytopes. */
   radius: Float64Array;
   hulls: HullData[];
 }
@@ -51,8 +51,15 @@ export interface ShapeKernel {
   /** The shape's bounds in its own frame: min xyz, max xyz into out[0..6]. */
   localBounds(d: SnapshotData, i: number, out: Float64Array): void;
   /**
+   * Optional: the shape's bounds in world axes about the body's position, for the body turned by
+   * the row-major rotation m: min xyz, max xyz into out[0..6]. Without it the snapshot turns
+   * `localBounds`' box, which is exact only for a box; a shape that is tighter than its local box
+   * once turned (a capsule) gives its own.
+   */
+  worldBounds?(d: SnapshotData, i: number, m: Float64Array, out: Float64Array): void;
+  /**
    * The point of the convex core farthest along dir[0..3], in the body's frame (out[0..3]). The core
-   * is the shape less its `radius`: a sphere's is its centre, a box's the box.
+   * is the shape less its `radius`: a sphere's is its centre, a capsule's its segment, a box's the box.
    */
   support(d: SnapshotData, i: number, dir: Float64Array, out: Float64Array): void;
   /**

@@ -25,6 +25,9 @@ The diagram is editable Mermaid; arrows describe source-inspected responsibiliti
 flowchart TD
   App[Consumer or examples] --> World[World / Body / Joint / WorldJoint]
   App --> Deformable[ParticleSet / DistanceConstraints / Attachment / Target / TargetGroup]
+  App --> Skeleton[SkeletonBinding: Three.js Skeleton / SkinnedMesh]
+  Skeleton --> Deformable
+  Skeleton --> World
   Deformable --> World
   World --> Commands[Masked commands, lifetime identity, capacity checks]
   World --> TimeDebt[CPU time debt / droppedTime; not GPU timing]
@@ -39,7 +42,9 @@ flowchart TD
   Bake --> Fields[Fields, seeds, mass and inertia]
   Fields --> SDF[Opt-in SDF backend: atlas, candidates, contacts]
   Solver --> SDF
-  Collision --> Solve[GPU adjacency, coloring, primal / dual iterations]
+  Collision --> Guard[Overflow guard: count, or hold the step until storage grows]
+  Guard --> Solve[GPU adjacency, coloring, primal / dual iterations]
+  Solve -. opt-in GpuSolverOptions.islands .-> Islands[Island labels diagnostic: union-find passes, readIslands]
   SDF --> Solve
   Solve --> Buffers[GPU body, joint and contact buffers]
   Buffers --> Draw[BodyMesh / ParticleMesh / Three.js zero-copy drawing]
@@ -92,7 +97,14 @@ flowchart TD
   include `argsColors`, which the topology encode takes from it. The remaining CPU scene, the
   broadphase configuration and statics upload, `writeParams`, the phase passes, the installed
   backend's ownership and the capacity policy (colour cap, rounds, fixed colours) stay in
-  `GpuSolver3D`. Since D1-3 (2026-12-03, STE-3654, [DEFORMABLES_DESIGN](DEFORMABLES_DESIGN.md)
+  `GpuSolver3D`. Since STE-3695 (2026-12-03) an opt-in
+  [`OverflowGuard3D`](../src/avbd3d/gpu/overflow-guard.ts) (`overflowGuard: 'count' | 'hold'`, its
+  own module and five-binding group) runs after the collision phase and after the solve: it counts
+  steps whose collision overflowed pair, manifold or contact storage in counter words 11 to 13 and,
+  holding, writes the bodies' and joints' records back as the step found them. `addBodies` on
+  adaptive storage sizes pairs, manifolds and contacts from the batch's overlapping pairs
+  ([`overlap-estimate.ts`](../src/avbd3d/gpu/overlap-estimate.ts)); `adapt` scales the demand an
+  upstream overflow hid. The World turns the guard on (`'hold'` adaptive, `'count'` fixed). Since D1-3 (2026-12-03, STE-3654, [DEFORMABLES_DESIGN](DEFORMABLES_DESIGN.md)
   §2) a `GpuSolver3D` built from a reference holding `Particle`s reserves a particle region in
   the body buffer (`maxParticles` slots from `particleBase`, a multiple of 256, at the top of
   `bodyCapacity`; rigid bodies keep `0 .. bodyCount`); its `TopologyStage` compiles a
@@ -154,8 +166,12 @@ flowchart TD
   row), and the stage switches both passes to a skinned variant of the targets module
   (`makeTargetsWGSL(true)`) at the first; the pass blends up to four interpolated targets for a pin
   or a world anchor and skips influence records. A solver without a skinned link compiles the D2-2
-  module text byte for byte (`targetsWGSL`, hash pinned in `tests/gpu-targets.test.ts`); `World.attach`
-  takes a `Skin` and calls `linkSkin`. [`ParticleMesh`](../src/lib/mesh.ts)
+  module text (`targetsWGSL`; changed once, STE-3655, 2026-12-03, to normalise its interpolated rotation; hash pinned in `tests/gpu-targets.test.ts`); `World.attach`
+  takes a `Skin` and calls `linkSkin`. Since D2-6 (2026-12-03, STE-3655, SKELETON_COUPLING_DESIGN §7.2)
+  `World.bindSkeleton` returns a [`SkeletonBinding`](../src/lib/skeleton-binding.ts), a host-only
+  composition of the public calls above (`addTargets`, `TargetGroup.setMatrices`, `addCapsule`/`addSphere`/
+  `addBox` with `Target.drive`, `attach` with a target or a `Skin`) over a Three.js `Skeleton`; it adds
+  no solver call, WGSL, buffer or descriptor row. [`ParticleMesh`](../src/lib/mesh.ts)
   draws the region from the body buffer. A World made without either option makes, compiles,
   writes and dispatches what it did before (fake-device fingerprint against `main`,
   `tests/world-particles.test.ts`). Since STE-3340 (2026-12-03, [SKELETON_COUPLING_DESIGN](SKELETON_COUPLING_DESIGN.md)
@@ -176,7 +192,16 @@ flowchart TD
   `Params.up.w` (written 0 before), and `uploadStatics` widens the grid cells by it while a small fixed
   rigid body is in the grid. No binding, layout, buffer, solve, particle or reference text changes, and a
   solver or World that never sets it compiles, makes, writes and dispatches what it did (fake-device
-  fingerprints against `main` at `caf203c`, `tests/speculative-variant.test.ts`).
+  fingerprints against `main` at `caf203c`, taken again at `2027347` when it was merged in,
+  `tests/speculative-variant.test.ts`).
+  Since STE-3690 (2026-12-03, D1 and D2 of
+  [SLEEPING_AND_DISPATCH_DESIGN](SLEEPING_AND_DISPATCH_DESIGN.md) §7) two opt-in solver options
+  change only the solve phase's primal encoding: `directPrimal` makes `SolveStage3D` compile a
+  direct variant of each primal pass (`primalDirect`, `primalParticlesDirect`, in their own
+  modules) and `GpuSolver3D.readCounters` also read the colours' dispatch arguments, from which
+  later steps dispatch those variants directly; `skipRigidPrimal` leaves the rigid primal out of a
+  particle solver none of whose rigid bodies has mass. Both are off by default, and off, nothing is
+  compiled, written, read or encoded differently ([Dispatch options](#dispatch-options-opt-in--2026-12-03-ste-3690)).
   The 2D GPU solver (`GpuSolver2D`, not exported from the package) took the first
   parts of the same shape in PR 7 (2026-12-03, see the structure map below): its buffers are rows of
   [`avbd2d/gpu/buffer-descriptor.ts`](../src/avbd2d/gpu/buffer-descriptor.ts), made and grown by a
@@ -756,7 +781,8 @@ device, settings and provenance must accompany performance claims.
 | `src/avbd3d/gpu/`, `src/avbd2d/gpu/`, `src/avbd2d/soa/` | GPU kernels/layouts and 2D CPU SoA validation path (test and benchmark only: the 2D playground offers the reference and the WebGPU solver, 2026-12-03) |
 | `src/avbd3d/gpu/solve-stage.ts` | The 3D solve stage's host (layouts, pipelines, solve, integrate and pass-constant groups, pre-pass and primal-pass lists, solve encode and pass-constant upload over a `SolveStorage`; 2026-12-03) |
 | `src/avbd3d/gpu/targets.ts`, `wgsl-targets.ts` | Kinematic targets (D1-6, STE-3654, 2026-12-03): the `applyTargets` (before `warmStartJoints`) and `moveTargetAnchors` (after it) pre-passes, their layout and group, and the host copies of the target and link records; link kinds world anchor, fixed body, (D2-2, STE-3655, 2026-12-03) pinned particle and (D2-3, 2026-12-03) skinned pin and anchor, a head and influence records, driven by a skinned variant of the module compiled at the first; made only with `maxTargets > 0` |
-| `src/lib/target-poses.ts` | Target groups' bulk poses (D2-1, STE-3655, 2026-12-03): validation and packing of 7-number poses and column-major 4x4 matrices into a group's preallocated `Float64Array`, with no allocation per target |
+| `src/lib/target-poses.ts` | Target groups' bulk poses (D2-1, STE-3655, 2026-12-03): validation and packing of 7-number poses and column-major 4x4 matrices into a group's preallocated `Float64Array`, with no allocation per target (since D2-6, 2026-12-03: lengths by `Math.sqrt` of the sum of squares, `Math.hypot` only on over- or underflow, as `Math.hypot` boxed its arguments, ~300 B a matrix) |
+| `src/lib/skeleton-binding.ts` | Skeleton binding (D2-6, STE-3655, 2026-12-03): `SkeletonBinding` (`World.bindSkeleton`), bound bones to a target group, capsule/sphere/box proxies driven by their bones, pins and attachments of particles to bones or to a SkinnedMesh's skin weights remapped to the bound targets; public World API only |
 | `src/avbd3d/gpu/collision-stage.ts` | The 3D collision stage's host (broadphase, contacts, args, refs and sensor layouts, pipelines and groups, collision encode over a `CollisionStorage`, the backend's context built there; 2026-12-03) |
 | `src/core/` | Dimension-neutral GPU helpers shared by the 2D and 3D pipelines: shared layout constants and WGSL, prefix scan, topology kernels (2026-12-02); `topology-stage.ts`, the topology stage's host (layout, pipelines, bind groups, adjacency and colouring encode over a `TopologyStorage`; used by the 3D and 2D solvers, 2D since PR 7 part 1, 2026-12-03); `buffer-spec.ts`, the buffer descriptor's row type, record helpers and label, usage and scan-size functions that both dimensions' descriptor tables use (2026-12-03) |
 | `src/scene/` | Scene spec: plain versioned scene data, hash and JSON (`spec.ts`, no solver imports), and the reference snapshots and loaders (`reference3d.ts`, `reference2d.ts`). Not a package entry point (2026-12-02; see [SCENE_SPEC](SCENE_SPEC.md)). Version 2 adds optional 3D `particles`, `elements` (`distance`, `attachment`), `materials` and `targets`, built by the 3D reference loader only; the Rapier backend refuses them, and the GPU backend refuses `materials` and `targets` since D1-4 and only `materials` since D1-6 (2026-12-03, STE-3654) |
@@ -886,6 +912,26 @@ preparation API also include the reference utilities they depend on.
   b, 0; `local`: a's point and weight; `localRot`: b's), all exported from `three-avbd/advanced`
   with `SKIN_INFLUENCES`. `unlinkTarget` frees every record of a skinned link; the same refusals and
   slot rules as `linkTarget` (a body is refused).
+  **Island labels (2026-12-03, STE-3332 S1, source at this change; additive, an opt-in
+  diagnostic, not the public `World` API):** `new GpuSolver3D(device, ref, { islands: true })`
+  labels every dynamic block slot with its island at the end of each step, and
+  `await solver.readIslands()` returns `{ step, labels, islands, retries }` (type `GpuIslands3D`):
+  `labels` has one `u32` per block slot (`blockSlots` at that step), the smallest slot of the
+  slot's island, or `0xffffffff` for a slot in no island (fixed, kinematic, disabled, an empty
+  slot below `particleBase`); `islands` counts them; `step` is the step they belong to (0 before
+  the first); `retries` counts hooks retried after a lost compare-and-swap race (contention only).
+  An island is a connected set of dynamic blocks under the constraints the colouring adjacency
+  uses: active joints, springs and distance elements, and the step's contact manifolds (a
+  sensor's manifolds included, as in the adjacency today). Fixed and kinematic bodies join
+  nothing. Three dispatches per step (`islandInit`, `islandHook` indirect over the constraint
+  arguments, `islandFlatten`), after `updateVelocities` in the step's pass, on their own layout
+  (7 bindings, 6 storage) and a label buffer of body capacity + 1 words
+  ([`islands.ts`](../src/avbd3d/gpu/islands.ts)); the CPU union-find they are tested against is
+  [`ref/islands.ts`](../src/avbd3d/ref/islands.ts). Without the option nothing is made, compiled,
+  bound or dispatched (fake-device fingerprints pinned in `tests/islands.test.ts`).
+  `islands: true` with fixed storage throws. Nothing sleeps: the labels are a readout for the
+  sleeping work (docs/SLEEPING_AND_DISPATCH_DESIGN.md §7). The dispatch counter
+  (`src/avbd3d/dispatch-count.ts`) reports these as stage `islands`.
   **Breaking in 0.3:** a joint record is `JOINT_FLOATS` = 40 floats, not 32 (it gained the rest
   rotation, `J_REST`, the rest it started with, `J_REST_START`, a yield word, `J_YIELD`, and a bend
   limit, `J_BREAK_BEND`): code reading the raw joint buffer (`readJoints`) must stride by the
@@ -935,6 +981,28 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
   runs headless (Node with Dawn, tests, workers).
 - `maxBodies` fixes the body buffer's size; adds past it fail and return `null`. Contacts,
   pairs, joints and colours grow on their own, through the existing `adapt()` readbacks.
+- Contact storage (STE-3695, 2026-12-03): bodies added before a step size pair, manifold and contact
+  storage from their overlapping pairs; after that it grows from a counters readback every 10
+  steps, which lands only when the application yields to the event loop. A step whose collision
+  finds more than storage holds is **held** on the GPU (adaptive storage): its bodies and joints are
+  left exactly as the step found them, so no contact is lost, and steps keep being held until a
+  readback has grown the storage (the World reads again at the next step once it has seen an
+  overflow). The cost: simulation time pauses for those steps (in a loop that awaits every step,
+  usually one to ten steps of a scene that outgrows its storage at once, such as a pour landing; a
+  loop that never yields holds until it does), plus a second copy of the body buffer (160 bytes a
+  `maxBodies` slot) and of the joint buffer, and four early-exit dispatches a step. Contact events
+  of a held step come from its incomplete contact set. Fixed storage, SDF collisions, and adaptive
+  storage that has reached the device's storage-binding limit are not held: those steps are solved
+  with the records that fit, as before, and counted (`overflowSteps` above `heldSteps`).
+  `World.create({ contactOverflowGuard: false })` turns the guard off: no guard module, passes or
+  copies are made (the World makes, writes and dispatches exactly what it did before STE-3695), the
+  sizing from added bodies and the one-readback growth still apply, and what is lost is the guarantee
+  and the count: an overflowing step is solved with the records that fit, so bodies can sink into or
+  pass through each other until a readback grows storage, and `overflowSteps` / `heldSteps` are null.
+  `world.contactStorage` gives `{ growth, capacity: { pairs, manifolds, contacts }, demand, overflowSteps,
+  heldSteps, step }` as of the last readback (`demand`: what that step asked for, records that did
+  not fit included); `await world.readContactStorage()` reads it now. The counts are kept on the
+  GPU every step, so no overflow between readbacks is missed.
 - `step()` advances one fixed step. `update(seconds)` runs the steps that time is owed, at
   most `maxSubsteps` (default 4). A non-finite `seconds` (`NaN`, `undefined`, ±Infinity) throws
   before the time owed changes; a negative one still counts as no time. Time owed beyond
@@ -1003,20 +1071,56 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
 - **`maxBodies`**: the body buffer's fixed size (160 bytes a body). Adds past it return `null`;
   disabled bodies still hold slots, and every step traverses up to the highest slot used, so size
   it near the real peak rather than far above it.
-  The solver sizes its first contact and manifold storage from it (at least four contacts and one
-  manifold a body) and grows both from a counters readback every few steps, so a scene that starts
-  in dense contact (a field of stacks) needs headroom: with `maxBodies` equal to the body count,
-  towers of a heavy slab on piers collapsed; at eight times it, they held
-  ([FINDINGS](FINDINGS.md#2026-12-03--showcase-pages-what-held-and-the-maxbodies-gap)).
+  Contact storage starts at four contacts and one manifold a `maxBodies` slot at least, and grows to
+  fit the bodies added before each step (see Contact storage above), so a scene that starts in
+  dense contact needs no headroom in `maxBodies` (before STE-3695 a field of towers with
+  `maxBodies` equal to its body count collapsed;
+  [FINDINGS](FINDINGS.md#2026-12-03--showcase-pages-what-held-and-the-maxbodies-gap)).
 - **`dt` and `maxSubsteps`**: there is no CCD, so a fast body moves `v·dt` a step unchecked; a
   smaller `dt` (e.g. 1/240 with `maxSubsteps = 8`) is the remedy for thin walls and fast shots.
 - **Fixed storage** (`storage: { growth: 'fixed', ... }`): every capacity explicit, checked
   against the device before allocation and never grown. Needed for `three-avbd/pool`; no growth
-  readbacks; overflow is dropped and counted rather than repaired, so size for the worst case. The
+  readbacks; overflow is dropped and counted (`world.contactStorage.overflowSteps`) rather than
+  repaired or held, so size for the worst case. The
   default adaptive storage grows contacts, pairs and joints on its own and suits most scenes. See
   [Body pools](BODY_LIFECYCLE.md#body-pools).
 
 How these compare with Rapier's defaults: [three-avbd vs Rapier](COMPARISON.md).
+
+### Dispatch options (opt-in) — 2026-12-03, STE-3690
+
+```ts
+const world = await World.create({ device, maxBodies, dispatch: { directPrimal: true, skipRigidPrimal: true } });
+// or on the solver: new GpuSolver3D(device, ref, { directPrimal: true, skipRigidPrimal: true })
+```
+
+Both default to `false`; absent or false, a World or solver compiles, writes, reads and encodes
+exactly what it did (fake-device logs in `tests/world-particles.test.ts`). Results with them are
+**bit-identical** to results without (`tests-gpu/direct-primal.gpu.test.ts`, and every case of
+`scripts/direct-primal-bench.ts`). They save host and Dawn work per step, not GPU work.
+
+- **`directPrimal`** (D1): each colour's primal pass becomes a direct dispatch whose workgroup
+  count comes from the last counters readback (`readCounters`, which World runs every 10 steps;
+  with the option it also copies the colours' dispatch arguments, 0.8 to 1.6 KB) instead of an
+  indirect dispatch, whose argument validation costs Dawn about 8 µs each on the M4 Max
+  (design §2.1). The direct kernels never do more than the indirect dispatch would: a workgroup
+  past the colour's chunks exits, and a clashing colour (pending bodies, solved serially) runs in
+  workgroup 0 only, so a stale count costs time, never correctness. A step uses the indirect
+  encoding (the default, exactly) while no valid counts are known: before the first readback;
+  after bodies, particles, joints or a body's lifecycle or mass change, contact or joint storage
+  growth, or a collision-backend switch; when the colour cap or `primalLanes` changed since the
+  readback, or with `fixedColors`; and after a readback that reported pending bodies. The dual,
+  the sparse tail and the collision and adjacency dispatches stay indirect. Not with a custom
+  solve module (`shaders.solve`: refused).
+- **`skipRigidPrimal`** (D2): a particle solver whose rigid bodies all have no mass (any
+  lifecycle state counts, so a disabled dynamic body keeps the rigid primal) encodes no rigid
+  `primal` per colour and no sparse tail: those dispatches launch nothing. Known on the host
+  exactly; no readback. No effect in a rigid-only solver or once any rigid body has mass.
+
+Measured only on the M4 Max (Dawn, Node):
+[`measurements/direct-primal-2026-12-03.md`](measurements/direct-primal-2026-12-03.md). **Not
+measured on the M1, M1 Pro or GTX 1080, or in any browser**, which is why both stay opt-in: the
+indirect validation they avoid may cost differently there (design §2.7).
 
 ### Experimental SDF mode (new in 0.4.0; API may change)
 
@@ -1154,7 +1258,8 @@ flowchart LR
   GJK --> Others[overlap / sweep / closestPoint]
 ```
 
-- **What it covers.** Boxes, spheres and hulls, fixed (including bodies moved with `moveTo`: the
+- **What it covers.** Boxes, spheres, capsules (2026-12-03, STE-3344: the capsule kernel; before
+  it a World holding a capsule threw) and hulls, fixed (including bodies moved with `moveTo`: the
   read has their pose), kinematic and dynamic, enabled bodies only, with the same collision-group
   filter as `World.raycast` (`collidesWith` against the body's group; `ignore` by handle). Hulls
   are their bounding box when the device collides them that way (`World.hullsEnabled` false), as
@@ -1192,10 +1297,21 @@ flowchart LR
   a capsule a segment, grown by their radius), sweeps by conservative advancement along the
   closest-point normal (at most 64 steps; a grazing sweep that has not converged is a hit if the
   gap is under 1e-6, else a miss). Everything is f64 over the f32 read; touch tolerance 1e-9.
+  A capsule body ([`capsule.ts`](../src/queries/snapshot/capsule.ts), STE-3344) is its segment
+  (`params[0]` the half segment `h`, from `size = [2r, 2(h + r), 2r]`) grown by its radius `r`, so
+  it needs nothing of GJK beyond a segment's support point; its ray is the first valid root of the
+  cylinder's side (`|y| <= h`) and the two end balls (their outer halves), starting inside when
+  within `r` of the segment (distance 0, normal `-direction`); its closest-point normal from
+  inside points away from the segment; and its world box is the exact `|R_k,y| h + r` about its
+  position (a kernel's optional `worldBounds`: the turned bounding box of the cylinder is looser
+  on almost every axis once the capsule leans, measured 1,470 of 1,500 axes by more than 1e-3).
+  Capsules and native hulls cannot share a World (see [Capsules](#capsules)), so a snapshot with
+  both exists only for hulls that collide as their box, or in the CPU tests; the query shapes are
+  still sphere, box and capsule (there is no hull query shape).
 - **A new world shape needs its snapshot kernel before it counts as supported.** Add one file
   beside [`box.ts`](../src/queries/snapshot/box.ts) implementing `ShapeKernel`
   ([`data.ts`](../src/queries/snapshot/data.ts): `encode`, `localBounds`, `support`, `ray`,
-  `exitNormal`) and one entry in the table in [`kernels.ts`](../src/queries/snapshot/kernels.ts);
+  `exitNormal`, and optionally `worldBounds` for a shape tighter than its turned local box) and one entry in the table in [`kernels.ts`](../src/queries/snapshot/kernels.ts);
   until then `querySnapshot` throws for a world holding that shape rather than leave it out. Add
   the shape to the random worlds in `tests/helpers/query-worlds.ts` so every query kind is checked
   against the brute-force reference.
@@ -1207,12 +1323,23 @@ flowchart LR
   the read was 0.4 ms on an idle device (it also waits for steps still queued). The read is
   160 B a body today (1.6 MB for 10,000); the roadmap's compact pose read (B2) would cut it. A
   query that finds nothing allocates nothing; a hit allocates its frozen result and two vectors
-  (about 320 B). See [FINDINGS](FINDINGS.md#2026-12-03--query-snapshot-costs-ste-3344).
+  (about 320 B). Worlds of one shape, 10,000 bodies, the same queries (µs, box / sphere / capsule,
+  2026-12-03): build per body 0.45 / 0.46 / 0.52; closest ray 2.89 / 3.02 / 2.94; `raycastAll`
+  5.12 / 4.17 / 4.17; overlap sphere 1.55 / 1.30 / 1.20, capsule 1.26 / 0.94 / 0.89; sweep sphere
+  2.99 / 1.96 / 2.03, capsule 4.51 / 2.86 / 3.06; closest point 3.11 / 2.06 / 2.24 (other workers
+  were using the machine: load average about 6). See [FINDINGS](FINDINGS.md#2026-12-03--query-snapshot-costs-ste-3344).
 - **Agreement.** `tests/query-snapshot.test.ts` checks every query kind against independent
   brute-force code (`tests/helpers/query-reference.ts`: triangle meshes, Möller-Trumbore, the
   separating axis theorem, exact point and segment to triangle distances, sampled and bisected
   sweeps) on random worlds, and `tests-gpu/query-snapshot.gpu.test.ts` checks a settled pile
   against the GPU's own `raycasts` at the same step. Counts and tolerances are in the test output.
+  Capsule bodies have their own f64 oracles (`tests/helpers/capsule-reference.ts`: point and
+  segment-segment distances, segment-box distance by convex search, rays and sweeps as the first
+  time a convex distance falls to the radius sum; no GJK) in `tests/query-snapshot-capsule.test.ts`:
+  over 700 rays (random, along the axis, from inside, tangent, at the cap junction, across), over
+  300 overlaps and 300 sweeps per query shape, 780 closest points, parallel capsules, `h = 0`
+  against the sphere kernel, and a 1,500-body world; the GPU test steps dynamic capsules, boxes and
+  spheres and checks the snapshot against a body readback and the GPU's rays.
 
 ### Contact events (0.2)
 
@@ -1673,14 +1800,15 @@ bones.setMatrices(boneMatrices);                                  // each frame,
 - **Contact keys.** Capsule–box and capsule–capsule contacts set bit 29 (the descriptor's `sdfRolling`
   field, whose note now says so) with the sphere tag `3 << 24`; capsule–sphere and capsule–particle
   contacts are `SPHERE_FEATURE`. The descriptor's masks, layout and version are unchanged.
-- **Not yet:** scene spec capsules (version 2, D2-7), the harness's backends, a capsule SDF body
-  binding, and a query-snapshot kernel: `world.querySnapshot()` refuses a World holding a capsule body
-  (capsule query shapes already work against other bodies). Speculative particle contacts against
-  capsules (D2-5) landed later: [Speculative particle contacts](#speculative-particle-contacts-d2-5-2026-12-03-ste-3655).
+- **Not yet:** scene spec capsules (version 2, D2-7), the harness's backends and a capsule SDF body
+  binding. (Query snapshots cover capsule bodies since 2026-12-03, STE-3344:
+  [Query snapshots](#query-snapshots--2026-12-03-ste-3344); speculative particle contacts, D2-5:
+  [Speculative particle contacts](#speculative-particle-contacts-d2-5-2026-12-03-ste-3655).)
 
 ### Speculative particle contacts (D2-5, 2026-12-03, STE-3655)
 
-Opt-in, default 0 (off). Source: `main` at `caf203c` plus the `ste-3655-speculative-contacts` branch:
+Opt-in, default 0 (off). Source: the `ste-3655-speculative-contacts` branch (from `main` at `caf203c`,
+`main` at `2027347` merged in):
 [`wgsl-collision.ts`](../src/avbd3d/gpu/wgsl-collision.ts) (`speculativePad`, `speculativeParticle`),
 [`collision-stage.ts`](../src/avbd3d/gpu/collision-stage.ts) (`useSpeculativeParticles`),
 [`solver.ts`](../src/avbd3d/gpu/solver.ts) (`GpuParams3D.particleContactDistance`), [`world.ts`](../src/lib/world.ts);
@@ -1721,6 +1849,114 @@ world.particleContactDistance = 0.1;   // or later; 0 turns it off (the variants
 - **Not covered:** the normal is fixed at the step's start (rotation and grazing within the step),
   particles against dynamic bodies, rigid bodies against each other (`docs/FEATURE_PARITY_ROADMAP.md`
   G4), and full continuous detection.
+
+### Skeleton binding (D2-6, 2026-12-03, STE-3655)
+
+Additive: a World that never calls `bindSkeleton` is unchanged (the binding is a composition of the
+public calls in the three sections above and "Capsules"; no solver call, WGSL, buffer or descriptor
+row was added). Source: [`skeleton-binding.ts`](../src/lib/skeleton-binding.ts) (and a one-method
+forward in [`world.ts`](../src/lib/world.ts)), `main` at `caf203c` plus the `ste-3655-skeleton-binding`
+branch; design: [SKELETON_COUPLING_DESIGN](SKELETON_COUPLING_DESIGN.md) §7.2 (with its D2-6 progress
+note in §10).
+
+```ts
+const world = await World.create({ renderer, maxBodies: 64, maxParticles: 1200, maxTargets: 32, dt: 1 / 120 });
+root.updateMatrixWorld(true);                            // the bones' matrixWorld, current
+const body = world.bindSkeleton({
+  skeleton: character.skeleton,                          // a Three.js Skeleton (or a bone count, with pose)
+  bones: ['Hips', 'Spine', 'Chest', 'Neck', 'LeftArm', 'LeftForeArm'], // default: every bone
+  proxies: [                                             // in each bone's frame, world units
+    { bone: 'Chest', capsule: { from: [0, -0.1, 0], to: [0, 0.15, 0], radius: 0.14 } },
+    { bone: 'LeftForeArm', capsule: { from: [0, 0, 0], to: [0, 0.25, 0], radius: 0.04 } },
+  ],
+  group: 2, collidesWith: ~0,                            // the proxies' collision groups
+})!;                                                     // null when target records or body slots run out
+body.pin(cape, collar, { mesh: capeMesh });              // skinned pins from the mesh's skinIndex/skinWeight
+body.attach(cape, hem, { bone: 'Hips' }, { stiffness: 2e3 }); // a soft follow of one bone
+// each frame: animate, root.updateMatrixWorld(true), then
+body.update();                                           // reads bound bones' matrixWorld; allocates nothing
+world.update(frameSeconds);
+body.update({ teleport: true });                         // on an animation cut or a respawn
+body.remove();                                           // targets, proxies and attachments go
+```
+
+- `world.bindSkeleton({ skeleton, bones?, pose?, proxies?, group?, collidesWith?, friction? }) →
+  SkeletonBinding | null`. `skeleton` is a Three.js `Skeleton` (poses read from `bone.matrixWorld`) or a
+  bone count (then `pose`, 16 numbers per bone, is required). `bones` (indices or names; a name held
+  by two bones throws) picks the bones that get a target, in target order; default all. The starting
+  pose is the bones' `matrixWorld` (or `pose`) checked as `setMatrices` checks it. Everything is
+  checked before anything is made; if a record or body slot runs out, what was made is taken back and
+  the result is null; a proxy the World refuses (a bad radius, a capsule under SDF) throws, likewise
+  leaving nothing.
+- `SkeletonBinding`: `skeleton`, `boneCount`, `bound` (skeleton indices, in target order), `targets`
+  (its `TargetGroup`), `proxies` (`Body[]`, in the order given), `attachments` (those made through it
+  that still hold), `alive`, `bone(index | name) → Target | null` (null for an unbound bone).
+- Per frame: `update({ teleport? })` reads the bound bones' `matrixWorld` into the binding's own
+  buffer and calls `TargetGroup.setMatrices`; `setMatrices(m, { teleport? })` (16 numbers per
+  **skeleton** bone, only bound bones' read) and `setPoses(p, { teleport? })` (7 per skeleton bone) for
+  a skeleton without Three.js; `SkeletonBinding.matricesOf(skeleton, out)` fills `out` with every
+  bone's `matrixWorld`. Read the matrices after the animation and `root.updateMatrixWorld(true)`, or
+  they are a frame old.
+- **Scale.** A target has a position and a rotation only (D2-1): a uniform bone scale, including
+  one inherited from a scaled parent, is dropped from the targets, so proxy offsets and radii are in
+  world units, not bone units. Non-uniform scale, shear and mirrors throw (as `setMatrices`). Skinned
+  points from a mesh carry the bone's scale **as it is when attached**, so pins stay on Three.js's skin
+  while each bone keeps that scale; an animated scale is not reproduced.
+- **Proxies**: `{ bone, capsule: { from, to, radius } | sphere: { center?, radius } | box: { size,
+  position?, rotation? }, friction? }`, each on a bound bone (else it throws), the shape's pose in the
+  bone's frame: a capsule is centred on its segment with its axis along it. Each is a fixed body made
+  at its bone's pose times the offset and driven by the bone's target (`Target.drive`), so it moves by
+  velocity, pushes and carries what it touches, and a teleport sets it there at rest. `group`,
+  `collidesWith` and `friction` apply to every proxy (a proxy's own `friction` wins).
+- **Particles**: `attach(set, indices, skin, { stiffness?, local?, unbound? })` and `pin(set,
+  indices, skin, options)` (`stiffness: 'pin'`), returning the `World.attach` `Attachment`:
+  - `{ bone }`: one bone's target, as `World.attach` with a target (`local` as there).
+  - `{ bones, weights }`: four **skeleton** bone indices and four weights per particle (a geometry's
+    `skinIndex.array` and `skinWeight.array` for those vertices), remapped to the bound targets; `local`
+    as `World.attach` takes it with a skin (default where each particle is now in each bone's frame).
+  - `{ mesh, vertices? }`: a `SkinnedMesh` on this skeleton; particle `indices[k]` takes vertex
+    `vertices[k]` (default the particle's own index: a set made from the geometry's vertices in
+    order), its `skinIndex`/`skinWeight`, and its point in each bone's frame from the geometry's bind
+    position, so the pin lands where Three.js skins the vertex (`applyBoneTransform`, then
+    `matrixWorld`); a particle placed elsewhere jumps there at its first step. Exact in Three.js's
+    default attached bind mode; in detached mode, while the mesh's `matrixWorld · bindMatrixInverse`
+    stays as it was when attached. Morph targets are not read; weights are normalised (Three.js
+    applies them as stored, the same when they sum to 1).
+  - `unbound: 'throw'` (default) throws for an influence of weight above 0 on an unbound bone, naming
+    the particle and bone; `'drop'` leaves such influences out and renormalises the rest (a particle
+    left with none throws).
+- `remove()`: its attachments, its proxies (bodies removed, slots freed) and its target group
+  (records freed) go; the particle set stays (pins get their mass back from rest). A rebind reuses the
+  records and slots. Removing the group or a proxy by hand also works; `remove` skips what is gone.
+- Measured (M4 Max; GPU on Dawn with other GPU jobs on the machine; 2026-12-03,
+  `tests-gpu/skeleton-binding.gpu.test.ts`, `tests/skeleton-binding.test.ts`; no claim for the M1 or
+  GTX 1080):
+  - A 24-bone chain with a branch (non-identity bind pose), 30 animated frames at 2 steps a frame, a
+    5 mm proxy on every bone read back against Three.js's `matrixWorld.decompose`: within 7.3e-8 m and
+    2.9e-7 rad, and 7.9e-8 m and 2.9e-7 rad under a parent scaled 1.3 (bound 1e-5 m, 1e-5 rad). The
+    uploaded target records against the same decomposition (fake device): 1.1e-7 m, 7.2e-8 rad.
+  - A capsule proxy (offset 0.15 m from its bone, across the push) moved 1.2 m at 0.6 m/s follows its
+    bone within 7.2e-8 m and pushes a 0.3 m dynamic box to x 0.92 m, their centres never closer than
+    0.2215 m (touching at the margin: 0.22). Particles resting on box, sphere and capsule proxies of
+    turned bones for 3 s: 3.9e-6, 6.1e-6 and 3.7e-6 m from surface plus radius less the margin (bound
+    2e-5 m, D2-4's case 3).
+  - Pins through a `SkinnedMesh` (72 vertices, 2 to 4 influences, 24 bones), 60 animated frames:
+    largest distance from Three.js's skinned vertex 2.2e-7 m at 1 and 2 steps a frame, 2.6e-7 m under a
+    parent scaled 1.3 (bound 1e-5 m). Soft follows at 2e3 N/m: within 1.1 to 1.4 cm (sag and lag; no
+    bound beyond 5 cm).
+  - An animation cut of 0.54 m written with `teleport`: proxy and pins at exactly 0 m/s, 1.4e-7 m
+    (pins) and 1.7e-7 (proxy, m plus rad) from the new pose; written as motion: proxy 47.9 m/s, pins
+    72.5 m/s. After `remove`, a pin falls as a free particle (1.4306e-2 m in 6 steps, implicit Euler's
+    value); a rebind takes the same records and its pins land within 1.3e-7 m of the skin.
+  - Host JavaScript, `update()` (fake device, Node 25, median of 15 runs of 2,000; three runs, other
+    jobs on the machine): 2.6 to 3.5 µs at 60 bones, 9.5 to 12.8 µs at 200. Allocation, by V8's
+    `total_allocated_bytes` over 100,000 updates: 3.6 to 9.0 B per update on average, the measurement's
+    own noise (an empty call measured the same way: 1.8 to 5.6 B; one object would be 16 B or more). Before this change the matrix packing (`target-poses.ts`, D2-1) allocated about 300 B
+    per bone (17.7 kB per update at 60 bones), all from `Math.hypot` boxing its arguments.
+- Limits: linear blend skinning only, as D2-3; no bone scale; proxies are fixed (kinematic), never
+  dynamic; fast proxies can still push particles through (speculative contacts are D2-5); a hard
+  attachment to a moving bone trails it (use `pin` for collars). Not built: `ParticleSet.transform`
+  (moving a whole cloth on a respawn, §2.4) and a headless example.
 
 ### Drawing: `BodyMesh`
 

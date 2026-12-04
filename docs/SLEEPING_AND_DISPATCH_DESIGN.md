@@ -413,6 +413,22 @@ awake bodies only, because the contacts inside a sleeping island are no longer g
 Waking then works through that frozen label (§4.5). An optimisation for later: skip the union-find
 on steps where no constraint appeared or disappeared, which the collision stage could flag.
 
+**Corrections from building S1 (2026-12-03, source at the S1 branch, based on `main` `a1a6557`):**
+
+- *Bindings.* The island passes need the joint records as well as the joint info (an active joint
+  is told by its stiffness words, `jointActive` in `layout.ts` `TOPOLOGY_ACCESSORS_3D`) and the
+  counters (the manifold count), so S1's layout is the uniform plus 6 storage buffers (bodies,
+  joints, joint info, manifolds, counters, labels), not 5; S3's island flags make 7, still within 8.
+- *Path compression must be monotone.* With plain stores, a thread halving its path can write an
+  older ancestor over the root another thread's flatten has just stored: measured, a 1,000-link
+  chain left a dozen slots labelled one or two links short of the root in each of three runs
+  (every slot had a single root, so the island count was right and the labels were not). Every
+  value a non-root slot ever holds is an ancestor, and ancestors' slots decrease towards the root,
+  so S1 writes compressions with `atomicMin`; the root is then the minimum and the flatten is exact.
+- *The hook pass is indirect over `IA_CONSTRAINTS`* (joints then manifolds, the arguments the dual
+  uses, written by `argsContacts`), so "three dispatches" holds: two direct over the block slots,
+  one indirect.
+
 ### 4.3 Sleep criteria
 
 Per body, a still-time counter: reset to 0 when `|v| > linear` or `|ω| > angular`, else advanced by
@@ -620,6 +636,147 @@ recorded command log as in `tests/particle-collision.test.ts` and `tests/world-p
 | D3 | Structured colouring for lattices (§3 C), opt-in | — | Cloth quality matched per iteration; bench |
 | M1 | Target-hardware measurements (§2.7) in the browser bench page | the micro-benchmark | Numbers from the M1, M1 Pro and GTX 1080; decides D1's default |
 
+**S1 progress (2026-12-03, branch `ste-3332-s1-island-labels` from `main` `a1a6557`; M4 Max,
+Dawn in Node 25.2.1, other agents' GPU tests running on the same GPU during the timings):**
+built as specified: `GpuSolverOptions.islands`, `GpuSolver3D.readIslands()` (labels, island count,
+hook retries), the passes in `src/avbd3d/gpu/islands.ts` encoded after `updateVelocities` in the
+step's pass, and the CPU union-find in `src/avbd3d/ref/islands.ts` (not called by the reference
+solver, so its default behaviour is unchanged). Measured:
+
+- *Agreement.* GPU partitions equal the CPU union-find over the edges read back from the GPU in
+  every case of `tests-gpu/islands.gpu.test.ts`: two piles on a fixed floor, two piles joined by
+  one joint, a 19-link and a 1,000-link rope, a kinematic box touching two piles, a chain after a
+  body is disabled and after a joint is disabled, particles on distance elements with a pinned
+  particle, and the 1k (1,001 bodies) and 10k (10,241) box piles after 1, 60 and 300 steps and a
+  manifold-reuse step (the settled 10k pile: 278–291 islands, the largest 9,901 bodies). Labels
+  are bit-identical over two runs and the same partition in another slot order (1k pile, one step).
+- *Rounds.* None: one hook pass whatever the diameter (the 1,000-link rope is one island after it).
+  Contention shows as retried hooks instead: 0 on the rope, 1,642–2,069 on the settled 1k pile and
+  20,923–24,171 on the settled 10k pile, about one per manifold, since most hooks land on the same
+  big root.
+- *Cost.* +3 dispatches per step (1 indirect, none empty), no other dispatch changed, the same
+  compute pass (dispatch counter). Wall time, settled piles, 5 × 100-step windows each, with the
+  colour cap and rounds made equal between the two solvers (each had adapted its own): 1k
+  0.95–0.96 → 0.97 ms per step (+0.008 to +0.019 ms); 10k 1.21–1.27 → 1.27–1.34 ms (+0.055 to
+  +0.082 ms). Tracking numbers for this machine only; nothing is claimed for the M1 or GTX 1080.
+- *Departures.* `islands: true` with fixed storage is refused (its buffers are budgeted once); the
+  SDF backend is not refused and is untested (its one-point manifolds are read like built-in
+  ones). Manifolds of a sensor are island edges in S1, as they are adjacency edges; §4.7 says
+  they must not be once bodies sleep, so S3 must exclude them (the sensor flag is in the aux
+  buffer, not bound by these passes). Under step profiling the passes are timed with `solve`.
+- *For S2/S3.* The rule is the adjacency's (dynamic = mass above zero and enabled; a joint counts
+  unless released or switched off); a disabled joint whose bodies then touch still joins them
+  through their contact. The retry count and the 10k cost make §4.2's later optimisation (skip the
+  union-find on steps where no constraint appeared or disappeared) worth measuring with S3, not
+  before.
+
+**Progress, 2026-12-03 (STE-3690, branch `ste-3690-direct-dispatch`, draft PR):**
+
+- **D1 built, opt-in** (`GpuSolverOptions.directPrimal`, `World.create({ dispatch: { directPrimal } })`).
+  It departs from row B above in one way: the guard is in the kernels, not only on the host.
+  `primalDirect` and `primalParticlesDirect` (in modules of their own, so the default modules' text
+  is unchanged) take chunks `wid, wid + W, …` of the chunks the indirect arguments would launch, and
+  a clashing colour runs in workgroup 0 only. So whatever count the host launches, no workgroup does
+  more than the indirect dispatch would, and a stale count costs time, never a bit. W per colour is
+  the last `readCounters`' argument word (which also copies the colour arguments with the option),
+  at least 1, with no ×1.25 headroom (measured unnecessary). Host fallback to the default indirect
+  encoding: before the first readback; after bodies, particles, joints, a lifecycle or mass change,
+  storage growth or a backend switch; on a colour-cap or `primalLanes` change; with `fixedColors`;
+  and after a readback that reported pending bodies. Bit-identical to the default on all 13 small,
+  paper and deformable bench cases (three runs) and in `tests-gpu/direct-primal.gpu.test.ts`,
+  including the wall smash's step 1 with every colour forced to 300 and to 1 workgroups (removing
+  the workgroup-0 guard makes that test fail). Measured:
+  [`measurements/direct-primal-2026-12-03.md`](measurements/direct-primal-2026-12-03.md): cloth
+  3.8–4.6 → 1.6–2.2 ms, jointed drop 6k 2.9–3.0 → 2.6 ms, GPU-bound cases neutral, none slower. §2.4's
+  40k slowdown was the over-provisioned bound (25× the workgroups: GPU 4.65 → 6.29 ms); with
+  readback counts the 40k sheet is 4.9–5.2 → 4.6–4.7 ms.
+- **D2 built, opt-in** (`skipRigidPrimal`): exact, host-only; cloth GPU time −0.4 to −0.5 ms, and
+  with D1 the 2.5k sheet is 1.13 ms (from 3.8–4.3).
+- Both are M4 Max only; M1 (row M1) decides their defaults.
+
+**S2 progress (2026-12-03, branch `ste-3332-s2-reference-sleeping` from `main` `32d0f0f`, `main` `7ef7dfc` merged in; CPU
+only, deterministic):** built as specified in §6.1 with warm-start option (a): `Solver.sleep`
+(`null` by default; `defaultSleep()` is §4.3's 0.05 m/s, 0.05 rad/s, 0.5 s) in
+`src/avbd3d/ref/sleep.ts`, with `Rigid.sleeping`, `allowSleep`, `stillTime`, `Solver.wake`,
+`removeBody`, `removeForce`, `sleepState.islandOf` and per-step `sleepCounters`. With `sleep` null
+every loop is the port's (fixtures and trajectory tests unchanged); with it on, a scene matches the
+port to the bit until the first body sleeps (`tests/sleeping.test.ts`). Measured with
+`scripts/sleep-reference.ts` (numbers in `FINDINGS.md`, 2026-12-03 "Reference island sleeping"):
+
+- *Sleep.* Demo Stack asleep at step 263 (bound stated first: within 600), Pyramid 332, seeded
+  3×3×3 and 6×6×3 piles 59 and 100 (5 and 20 islands). Asleep, every pose is bit-identical step to
+  step and the step does no body or force work: 0 primal solves, 0 dual updates, 0 forces
+  initialized, 0 velocity updates (fixed bodies are still visited by the warm-start loop, and
+  fixed–fixed manifolds, which the demo also updates, still are: Static Friction's ramp on the
+  ground). Rope and Heavy Rope never sleep (their springs keep swinging above 0.3 m/s). **A
+  1,000-box pile does not all sleep in 60 s**: about 900 bodies stay one island and 38–46 of them
+  are above the thresholds at any sample from 20 s to 30 s, so §8's creep risk is real on the
+  reference; S3 must set thresholds from its own piles.
+- *Wake latency.* As §4.5: a contact found with an awake body, or with a moving fixed body, holds the
+  sleeping island as fixed in that step and wakes it at the next step's start (pile: drop touches at
+  step 24, the touched 12-body island is solved from step 25). Writes and commands wake at the
+  start of the step that follows them, so the body moves in that step.
+- *Wake quality, cold start.* Bound stated before measuring: a woken stack within 1 cm of the
+  never-slept control's penetration and 2 cm of its displacement. **Not met.** Woken by `wake()`
+  alone (no tap), over 10 s: the 10-box Stack reaches 32.6 mm penetration (control 11.0 mm, the
+  margin) and moves up to 65 mm, peak speed 0.81 m/s, top 2.3 mm lower at the end, asleep again
+  after 68 steps; the Pyramid 22.7 mm (control 13.4), 43 mm (control 12.5), 0.66 m/s, top 6.8 mm
+  lower, asleep again after 59. The first step moves no body more than 3.2 mm (§6.2 case 4 asks
+  1 mm: not met either). Cause: a re-detected contact starts at λ = 0 and the reference's penalty
+  floor (`PENALTY_MIN` 1), so a loaded stack sags until the penalty ramps, then rebounds. The GPU's
+  cold penalty is `m/dt²` (Stage 8n), so S3 must measure its own jolt; on these numbers option (c)
+  (S5) is likely needed for tall stacks.
+- *False sleep.* Not observed for: a body at the apex of a throw; a ball from rest on a 0.5°–5°
+  slope; leaning 10-box towers from the slowest offset that topples (0.07 m per box) up, which topple
+  with sleeping exactly as without. Sleeps, as stated: a pendulum (L 1 m) only once AVBD's damping
+  has shrunk its swing until it stays under `linear` for `time` at a turning point, which needs a
+  peak speed under `linear / sin(ω·time/2)` ≈ 0.07 m/s (a 0.1 rad swing: at step 1152, amplitude
+  15 mm); a ball from rest on a slope whose acceleration is under `linear / time` = 0.1 m/s²
+  (about 0.8° for a ball; measured: 0.25° asleep at step 32 and stays there), and any stack creeping
+  slower than the thresholds (by design, §4.3). Both follow from a velocity criterion; a scene that
+  needs them awake raises the thresholds' strictness or sets `allowSleep = false`.
+- *Determinism.* Two runs of a seeded pile with a wake at step 400: identical sleep flags and poses
+  every step.
+- *Departures (smallest consistent choice where the design is silent).*
+  1. *Held islands.* An awake island with an island edge to a sleeping body (a wake is pending) or
+     to a moving fixed body does not fall asleep that step. Without it an island touching a pending
+     wake sleeps and is woken one step later, and an island on a slow kinematic platform alternates.
+  2. *A removed fixed support.* §4.5 assumes an awake support's contact woke the island; a *fixed*
+     support's contacts with sleeping bodies are dropped at sleep, so nothing would notice its
+     removal. `removeBody` wakes the removed body's island, its force partners' islands, and every
+     sleeping body whose bounding sphere overlaps the removed body's (the broadphase test). S3 needs
+     the same (a removed or disabled fixed body searched once against sleeping bodies).
+  3. *Moving fixed body* is one whose pose differs from its pose at the end of the previous step,
+     or a new one (the reference moves kinematic bodies by their pose; the GPU knows a velocity).
+  4. *User writes* are found by comparing a sleeping body's pose, velocity, mass, `allowSleep` and
+     `sensor`, and its count of non-contact forces (joint added or removed, also by a direct
+     `destroy()`), with what it had when it fell asleep; the reference has no command queue. Edits
+     to a force's parameters (stiffness, fracture) are not found: call `wake`. A change to any
+     `SolverParams` field or `vbd`/`vbdStiffness` wakes everything; a change of thresholds does not.
+  5. *Velocities* are zeroed when an island falls asleep, and its start pose set to its pose, so a
+     sleeping endpoint's displacement is exactly 0 in its awake partners' rows.
+  6. *Sensors.* The reference had none; `Rigid.sensor` (opt-in) gives the GPU's sensor contacts:
+     found, but no λ, penalty or stick, so no force. Their manifolds are not island edges, so they
+     neither join nor wake islands nor hold one awake (unlike S1's GPU labels, which count them).
+  7. *Switched-off joints.* A joint is an edge unless broken or both stiffnesses are 0. In the
+     reference a jointed pair never collides (`constrainedTo`, the demo's rule), so "still touching"
+     is through a third body (one island) or after the joint is removed (then they collide).
+  8. `sleep` with a custom collision backend (the SDF adapter) throws; switching `sleep` to null
+     wakes everything.
+- *What S3 must reproduce, with its oracle.* The still-time rule and the island-edge rule
+  (`islandEdge`: sensor contacts excluded); whole islands falling asleep on one step with the held
+  rule (1); velocities zeroed; contacts between sleeping and sleeping-or-resting-fixed bodies
+  dropped and not searched; skipped warm start, primal, velocity update, and force initialize and
+  dual for forces with no awake dynamic endpoint (joint λ and penalty untouched); contact- and
+  joint-triggered wakes one step late, commands in the next step; parameter changes wake all;
+  removal per (2); moving fixed bodies searched against sleeping ones. Oracle tests, all in
+  `tests/sleeping.test.ts`: bit-identity until the first sleep; stack and pile asleep (exact poses,
+  zero work, labels = smallest index); each wake trigger (contact, moving fixed body, writes and
+  `wake`, joint made, parameter change, fixed support removed, joint removed/destroyed/broken, body
+  added in contact); `allowSleep`; the false-sleep probes; the wake-quality envelope; determinism;
+  sensor and switched-off-joint islands. S3 compares per-step sleep flags and sleeping islands
+  exactly on these scenes, and poses within the existing f32 envelopes.
+
 S1, D1 and D2 are independent and each ships alone. G5's other dependencies (K3 motors, G4 CCD,
 `FEATURE_PARITY_ROADMAP.md:597`) matter for S3 onward: a motor drives a body forever (keeps its
 island awake), and speculative contacts add pairs before contact, which the island graph should
@@ -637,7 +794,8 @@ include; neither blocks S1 or D1–D2.
   colours** (§1.3): seen, not investigated. It costs one more mostly-idle colour every iteration.
 - **Clash-dependent correctness of direct dispatch.** The first version of the experiment diverged
   because of it (§2.4); D1's guard must be tested with forced clashes (the existing pending-colour
-  tests do this).
+  tests do this). (2026-12-03, STE-3690: done, with forced counts on the wall smash's
+  step 1 and a 65-body clique that clashes every step; §7 progress.)
 - **Island size.** Whole-island wake means a wrecking ball wakes whole buildings, not single
   blocks. If buildings are one island each, the city demo's awake count is buildings touched ×
   blocks per building; a city built as one connected slab would wake entirely.

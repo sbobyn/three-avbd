@@ -72,6 +72,51 @@ margin; a near miss within `s` moves particles ≤ 1e-4 m from the `s = 0` run a
   2,500 particles the option lowers the pair count: without it the sheet partly crosses the capsule at
   3 m/s (the threshold) and wraps it. Nothing measured on the M1 or GTX 1080.
 
+## 2026-12-03 — Reference island sleeping (S2, STE-3332)
+
+`scripts/sleep-reference.ts` (CPU reference, f64, 10 iterations, dt 1/60, default thresholds
+0.05 m/s, 0.05 rad/s, 0.5 s; deterministic, only the ms columns depend on the machine, here the
+M4 Max). Design and departures: [SLEEPING_AND_DISPATCH_DESIGN §7, S2 progress](SLEEPING_AND_DISPATCH_DESIGN.md#7-migration-as-small-prs).
+
+| Scene | Dynamic bodies | All asleep at step | Islands | Awake ms/step | Asleep ms/step |
+|---|---|---|---|---|---|
+| Stack (10) | 10 | 263 | 1 | 0.47 | 0.01 |
+| Pyramid (16 rows) | 136 | 332 | 1 | 12.6 | 0.05 |
+| Soft Body | 192 | 788 (first 423) | 3 | 5.6 | 0.52 |
+| Bridge | 88 | 2489 | 1 | 5.9 | 0.04 |
+| Seeded pile 3×3×3 / 6×6×3 | 27 / 108 | 59 / 100 | 5 / 20 | 0.8 / 2.7 | 0.01 / 0.03 |
+| Seeded pile 10×10×10 | 1,000 | not by 3,600 (first 174) | 59 asleep | 74 | — |
+| Rope, Heavy Rope | 19 | never (springs swing at 0.3–28 m/s) | — | 0.2 | — |
+
+Asleep, a step does no body or force work (0 primal solves, dual updates, force initializations
+and velocity updates); what remains is the reference's O(n²) broadphase loop, which skips the
+asleep pairs without a distance test. The 1,000-box pile (10 layers of thin jittered boxes) does not all sleep in 60 s: small islands at the edge sleep from step 174, but about 900 bodies stay one island, and at any sample from 20 s to 30 s 38–46 of them are above the thresholds (median speed of the awake bodies 4 mm/s; peaks 0.1–0.15 m/s, with occasional bursts to 5 m/s at 30 s), so whole-island sleep never triggers. This is §8's "creep versus thresholds" risk, measured on the reference at 10 iterations: a large connected pile is held awake by its least settled few percent. S3 should measure the GPU piles before choosing thresholds; the probe was a scratch run (per 300 steps: awake count, count above thresholds, max and median speed), not part of the script's output.
+
+Wake with cold contacts (warm-start option (a)), 600 steps after the wake, against the same scene
+never slept:
+
+| | Max penetration | Max displacement | First step | Peak speed | Top body at the end | Asleep again |
+|---|---|---|---|---|---|---|
+| Stack, never slept | 11.0 mm | 1.3 mm | 0.0 mm | 0.001 m/s | −0.2 mm | — |
+| Stack, woken by `wake()` | 32.6 mm | 65.0 mm | 2.8 mm | 0.81 m/s | −2.3 mm | 68 steps |
+| Pyramid, never slept | 13.4 mm | 12.5 mm | 0.1 mm | 0.12 m/s | 0.0 mm | — |
+| Pyramid, woken by `wake()` | 22.7 mm | 43.4 mm | 2.8 mm | 0.66 m/s | −6.8 mm | 59 steps |
+
+The bound stated before measuring (penetration within 1 cm and displacement within 2 cm of the
+control) is not met: cold contacts start at λ = 0 and the penalty floor, so a loaded stack sags by
+2–3 cm and rebounds before it settles again. With a 0.1 m/s tap on the top body the woken runs are
+about the same (stack 33.4 mm, 86 mm; pyramid 22.7 mm, 44 mm); the tapped stack control itself
+moves 128 mm. Neither scene toppled. The GPU's cold penalty is m/dt² (Stage 8n), so the GPU jolt
+must be measured in S3; these numbers argue for parked warm starts (S5) for tall stacks.
+
+False-sleep probes: a thrown body never sleeps in the air; a ball from rest on a 0.5°, 1° or 5°
+slope never sleeps; leaning 10-box towers topple with sleeping on exactly when they do without
+(0.0675 m per box stands in both, 0.07 topples in both). A pendulum (L 1 m) sleeps once its swing,
+shrunk by AVBD's damping, stays under 0.05 m/s for 0.5 s at a turning point (from 0.3, 0.1, 0.05,
+0.02 rad: steps 1932, 1152, 614, 71, all at about 15 mm amplitude), and a ball from rest on a 0.25°
+slope sleeps at step 32 and stays: a velocity criterion cannot tell a start from rest under
+0.1 m/s² of acceleration from rest.
+
 ## 2026-12-03 — Capsules
 
 STE-3340 (D2-4 of [SKELETON_COUPLING_DESIGN](SKELETON_COUPLING_DESIGN.md)). M4 Max, headless Dawn on
@@ -174,6 +219,30 @@ thrown metres); at 6,000, 21 and 22; at 8,000, 3 and 3; at 16,000, 1 and 0; at 2
 about a dozen runs. The page asks for 8 times the body count (32,392), where unused slots cost 160
 bytes each and no step time. A library gap, reported and not worked round in the library: a World
 could size its first contact storage from the bodies added so far, or take an initial capacity.
+
+**Resolved 2026-12-03 (STE-3695).** Diagnosis, same machine: with `maxBodies` 4,049 the field's
+first step found 31,006 broadphase pairs for 16,196 pair slots, so the narrowphase never saw the rest;
+of the pairs it saw, 9,902 touched for 4,096 manifold slots. At capacity the pair kernel drops the
+pair, the narrowphase drops the manifold, and a manifold whose points do not fit is kept with none:
+each sets an overflow bit, and the counters go on counting what did not fit. Growth followed the
+counters readback at step 10, which only measured what the overflowing stage let through, so each
+readback grew one stage (manifolds to 18,344, then 18,680 needed; contacts to 26,818, then 63,911
+needed): 20 steps or more with contacts missing, and 64 of 64 towers gave way by step 120. The pour
+of 20,000 awaited every 10 steps grew at steps 61, 81 and 101 (a readback lands only at the second
+wait after it is made, and the next one waits for it), each still short: 15 to 28 bodies outside the
+arena and 18 to 31 below the floor at step 180; never awaited, 1,749 and 14,878.
+
+Fix: bodies added before a step size storage from their overlapping pairs (sphere and AABB, as the
+broadphase tests them; exact up to 16,384 bodies, sampled above, about 0.1 to 0.3 s on 500,000 loose
+bodies where the constructor's estimate took 3 s); `adapt` scales the demand an upstream overflow
+hid; and an overflow guard counts every overflowing step on the GPU and, on adaptive storage, holds
+it (bodies and joints written back as the step found them) until a readback has grown the storage.
+Default shader modules unchanged. After: the field at `maxBodies` 4,049 never overflows and keeps
+all 64 towers (the showcase test now runs at the body count without waiting on every step); the pour
+loses no body awaited every 10 steps (34 steps held) or never (130 held: the pile pauses where it is
+until the loop yields). A World that never overflows gave the same body and joint bits as before
+(three scenes, 120 to 240 steps). The 2D GPU solver has the same lag and silent drop, but no World
+uses it; not changed.
 
 ## 2026-11-03 — Retained sticking anchors can hide a fresh box contact's depth
 
@@ -3385,3 +3454,31 @@ with the read alone 0.4 ms on an idle device; a busy device adds the queued step
 brute force (a separate, independent implementation) is in `tests/query-snapshot.test.ts`; the one
 tolerance that is not f64 round-off is a hull's: its face planes are f32-built and sit up to
 5e-8 off its vertices, so ray distances to hulls agree to 5e-7.
+
+### Capsule kernel (2026-12-03, STE-3344)
+
+Measured on the M4 Max, one JS thread, while other workers used the machine (load average about 6),
+so the per-query figures are noisy to roughly 10%. The same queries against a world of 10,000
+bodies of one shape (the shapes' own size ranges, so hit counts differ), median of 5 runs:
+
+| µs per query | boxes | spheres | capsules |
+|---|---|---|---|
+| build, per body | 0.45 | 0.46 | 0.52 |
+| `raycast` (closest) | 2.89 | 3.02 | 2.94 |
+| `raycastAll` | 5.12 | 4.17 | 4.17 |
+| `overlap` sphere r 1.5 / box 2×1×3 / capsule r .5 h 2 | 1.55 / 2.13 / 1.26 | 1.30 / 1.55 / 0.94 | 1.20 / 1.58 / 0.89 |
+| `sweep` sphere / capsule, 5 m | 2.99 / 4.51 | 1.96 / 2.86 | 2.03 / 3.06 |
+| `closestPoint` | 3.11 | 2.06 | 2.24 |
+
+A capsule costs what a sphere does: the core is a segment, and the ray is a cylinder side and two
+balls (about the cost of a sphere's one quadratic). Bounds against the independent f64 oracles
+(`tests/query-snapshot-capsule.test.ts`, bounds fixed before measuring): ray distance 2.0e-12 (bound
+1e-8; 6.6e-11 within 1e-6 of tangent, bound 1e-6; a hull's 2.4e-8, bound 5e-7), normal 1.1e-15 (1e-9),
+overlap sets exact on 1,260 queries, time of impact 1.5e-9 (1e-6), touch point 6.1e-10 off a surface
+(1e-5), closest point 1.8e-15 (1e-8), world box 1.0e-9 over the exact one (2e-9, the snapshot's own pad).
+A World holding capsules and one holding none build identical snapshot data and answer identically
+for the existing shapes: a SHA-256 of the boxes and every query result over five random worlds of
+boxes, spheres and hulls is the same on `main` and on this branch. Through a real World on Dawn,
+dynamic capsules, boxes and spheres after 200 steps: snapshot poses within 3.5e-8 of the readback, and
+425 rays agree with the GPU's within 6.5e-4 (the GPU's f32 quadratic: its sphere hits are as far off
+at 16 m; the snapshot is f64).
