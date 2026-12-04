@@ -62,6 +62,9 @@ flowchart TD
   Queries2 --> App
   Static[Static triangle geometry] --> Queries[CPU StaticQueryScene BVH queries]
   Queries --> App
+  Static --> Cook["cookTriangleMesh: weld, active edges, BVH, flat arrays (WC-2, not yet used by World)"]
+  Cook -. "later: WC-4 upload" .-> GeoBuf["Geometry buffer = hull buffer (WC-1)"]
+  Solver --> GeoBuf
   Oracle[Upstream C++ oracle fixtures] --> Tests[Reference parity and metric envelopes]
   Solver -. validation .-> Tests
   Fields -. validation .-> Tests
@@ -247,6 +250,31 @@ flowchart TD
   contract. Device capability validation lives in [`capabilities.ts`](../src/lib/capabilities.ts);
   optional timestamp/subgroup features cannot become mandatory. GPU buffers use finite
   sentinels, not infinity.
+- **Geometry buffer (WC-1, 2026-12-03, STE-3343, [WORLD_COLLIDERS_DESIGN](WORLD_COLLIDERS_DESIGN.md) §4.2;
+  source `main` at `543b069`, host only):** the hull buffer (`hulls`, `hullStorage`, `hullVec4s`) is also the
+  *geometry buffer* that later static meshes, heightfields and compounds will share, so no layout needs a
+  binding. [`geometry-buffer.ts`](../src/avbd3d/gpu/geometry-buffer.ts) holds the record kinds (word 0 of a
+  new record's header: `MESH` 1, `HEIGHTFIELD` 2, `COMPOUND` 3; hull records are unchanged and keep
+  `SHAPE_HULL + offset`), the body code `SHAPE_GEOMETRY − offset` (`SHAPE_GEOMETRY = −16`, exact in f32 below
+  offset 2²⁴ − 16), the mesh header's word layout and the `GeometryAllocator` (first-fit free list, then the
+  top) that `GpuSolver3D` now uses for hulls too. The solver gains `@internal` `allocateGeometry`,
+  `writeGeometry`, `freeGeometry`, `canAllocateGeometry` and `geometryUsage`: blocks share the hull buffer's
+  address space, growth (adaptive) and fixed-plan accounting (`StorageCapacityError('geometryVec4s')`). The fixed
+  plan option `geometryVec4s` is an alias of `hullVec4s` (one of the two, not both; the plan reports both).
+  No shader, layout, buffer, descriptor row or pinned hash changed, and no body has a geometry code yet: a
+  World or solver without a geometry block makes, writes and dispatches what it did (the unedited fake-device
+  fingerprint tests; a hull pin/unpin churn log hashes identically on `main` and here).
+- **Mesh cook (WC-2, 2026-12-03, STE-3343, §1.1, §1.4; same source, CPU only, not exported from the package
+  yet):** [`cookTriangleMesh`](../src/queries/mesh-cook.ts) turns `{ positions, indices? }` into typed arrays
+  laid out as the geometry buffer's mesh records (nodes, triangles, vertices; header kind and word layout in
+  `geometry-buffer.ts`): weld by a hash grid, drop degenerate and duplicate triangles, adjacency by sorted
+  half-edges, active-edge and active-vertex flags (boundary, non-manifold, inconsistent and convex creases above
+  `edgeAngle` only), a median-split BVH with a leaf-size option and f32 bounds rounded outward, vertices stored
+  relative to the box centre. Pure and deterministic. Nothing calls it yet: `World`, `StaticQueryScene`
+  (which keeps its own `TriangleBvh`) and the solver are unchanged; WC-3 (GPU traversal), WC-4 (`addStaticMesh`)
+  and WC-7 (shared CPU queries) consume it. Reference traversals (`meshBoxCandidates`, `meshRayCandidates`,
+  `meshRayClosest`) are the oracle for the GPU kernel. Cook times and memory:
+  [`mesh-cook-2026-12-03.json`](measurements/mesh-cook-2026-12-03.json).
 - **Rendering and observations:** [`BodyMesh`](../src/lib/mesh.ts) reads solver-backed
   storage with the same renderer/device; `ParticleMesh` and (D3-1, 2026-12-03) `ClothMesh` read
   the particle region's records the same way. Contact events and raycasts cross the asynchronous

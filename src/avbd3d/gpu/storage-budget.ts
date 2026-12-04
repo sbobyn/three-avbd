@@ -15,7 +15,14 @@ export { scanBytes } from './buffer-descriptor.ts';
 /** How a World's solver storage behaves: grows on demand (the default), or fixed at creation. */
 export type WorldStorageOptions =
   | { growth: 'adaptive' }
-  | {
+  | (FixedStorageCounts & GeometryStorageSize);
+
+/** The geometry buffer's size in vec4s (the hull buffer, docs/WORLD_COLLIDERS_DESIGN.md §4.2) under either of its names; one of the two, not both. */
+export type GeometryStorageSize =
+  | { /** Hull geometry storage in vec4s (at least 4096). */ hullVec4s: number; geometryVec4s?: undefined }
+  | { /** The same, under its new name (at least 4096): one buffer holds hulls and, later, meshes, heightfields and compounds. */ geometryVec4s: number; hullVec4s?: undefined };
+
+type FixedStorageCounts = {
       growth: 'fixed';
       /** Broadphase pairs per step (at least max(4096, 4 × maxBodies)). */
       pairs: number;
@@ -25,11 +32,9 @@ export type WorldStorageOptions =
       manifolds: number;
       /** Joint and spring slots, placed and pending together (at least 256). */
       joints: number;
-      /** Hull geometry storage in vec4s (at least 4096). */
-      hullVec4s: number;
     };
 
-export type StorageResource = 'bodies' | 'pairs' | 'contacts' | 'manifolds' | 'joints' | 'hullVec4s' | 'statics' | 'watchPairs' | 'watchEvents' | 'buffer' | 'binding' | 'dispatch' | 'alignment' | 'hullOffset';
+export type StorageResource = 'bodies' | 'pairs' | 'contacts' | 'manifolds' | 'joints' | 'hullVec4s' | 'geometryVec4s' | 'statics' | 'watchPairs' | 'watchEvents' | 'buffer' | 'binding' | 'dispatch' | 'alignment' | 'hullOffset' | 'geometryOffset';
 
 /** A fixed World was asked to hold more than its plan (it is left as it was). */
 export class StorageCapacityError extends Error {
@@ -75,6 +80,8 @@ export interface FixedStoragePlan {
   readonly manifolds: number;
   readonly joints: number;
   readonly hullVec4s: number;
+  /** The same count, under the geometry buffer's name (an alias of hullVec4s). */
+  readonly geometryVec4s: number;
   /** Contact-event pair sets (maxContactPairs) and events between reads (maxContactEvents). */
   readonly watchPairs: number;
   readonly watchEvents: number;
@@ -121,8 +128,12 @@ export function resolveFixedStorage(
   const M = count('manifolds', storage.manifolds, Math.max(F.manifolds, F.perBody.manifolds * N));
   if (M > P) throw new StorageLimitError('manifolds', M, P, 'every manifold comes from a broadphase pair');
   const J = count('joints', storage.joints, F.joints);
-  const H = count('hullVec4s', storage.hullVec4s, F.hullVec4s);
-  if (H > HULL_OFFSET_LIMIT) throw new StorageLimitError('hullOffset', H, HULL_OFFSET_LIMIT, 'hull offsets are stored in f32');
+  const named: { hullVec4s?: number; geometryVec4s?: number } = storage;
+  if (named.hullVec4s !== undefined && named.geometryVec4s !== undefined) throw new StorageLimitError('geometryVec4s', Number(named.geometryVec4s), Number(named.hullVec4s), 'hullVec4s and geometryVec4s are one setting: pass one of them');
+  // (The name the caller used is the one an error reports)
+  const heldAs = storage.geometryVec4s !== undefined ? 'geometryVec4s' : 'hullVec4s';
+  const H = count(heldAs, storage.geometryVec4s ?? storage.hullVec4s, F.hullVec4s);
+  if (H > HULL_OFFSET_LIMIT) throw new StorageLimitError(heldAs === 'hullVec4s' ? 'hullOffset' : 'geometryOffset', H, HULL_OFFSET_LIMIT, 'hull and geometry offsets are stored in f32');
   const W = count('watchPairs', world.maxContactPairs ?? 8192, 1);
   const E = count('watchEvents', world.maxContactEvents ?? 4096, 1);
   const S = watchSlots(W);
@@ -193,7 +204,7 @@ export function resolveFixedStorage(
     if (groups > maxGroups) throw new StorageLimitError('dispatch', groups, maxGroups, `${name} workgroups`);
   }
   return Object.freeze({
-    growth: 'fixed', bodies: N, pairs: P, contacts: K, manifolds: M, joints: J, hullVec4s: H,
+    growth: 'fixed', bodies: N, pairs: P, contacts: K, manifolds: M, joints: J, hullVec4s: H, geometryVec4s: H,
     watchPairs: W, watchEvents: E, watchSlots: S, retiredPerSlot: RETIRED_PER_SLOT,
     colors: MAX_COLORS, passEntries: MAX_COLORS + 1, staticWords, gridTable: T, manifoldHash: hash,
     buffers: Object.freeze(buffers), totalBytes,
