@@ -1043,7 +1043,7 @@ device, settings and provenance must accompany performance claims.
 | `src/avbd3d/gpu/targets.ts`, `wgsl-targets.ts` | Kinematic targets (D1-6, STE-3654, 2026-12-03): the `applyTargets` (before `warmStartJoints`) and `moveTargetAnchors` (after it) pre-passes, their layout and group, and the host copies of the target and link records; link kinds world anchor, fixed body, (D2-2, STE-3655, 2026-12-03) pinned particle and (D2-3, 2026-12-03) skinned pin and anchor, a head and influence records, driven by a skinned variant of the module compiled at the first; made only with `maxTargets > 0` |
 | `src/lib/target-poses.ts` | Target groups' bulk poses (D2-1, STE-3655, 2026-12-03): validation and packing of 7-number poses and column-major 4x4 matrices into a group's preallocated `Float64Array`, with no allocation per target (since D2-6, 2026-12-03: lengths by `Math.sqrt` of the sum of squares, `Math.hypot` only on over- or underflow, as `Math.hypot` boxed its arguments, ~300 B a matrix) |
 | `src/lib/skeleton-binding.ts` | Skeleton binding (D2-6, STE-3655, 2026-12-03): `SkeletonBinding` (`World.bindSkeleton`), bound bones to a target group, capsule/sphere/box proxies driven by their bones, pins and attachments of particles to bones or to a SkinnedMesh's skin weights remapped to the bound targets; public World API only |
-| `src/lib/cloth.ts`, `cloth-topology.ts` | Cloth (D3-1, STE-3653, 2026-12-03): `World.addCloth` and the `Cloth` handle (`cloth.ts`: option checks, painted attributes, masses, constraint groups, pins, `repaint`), and the pure host extraction behind it (`cloth-topology.ts`: weld, degenerate triangles, edges, hinges and bend pairs, area, one-rings for normals); public World API only, no solver, WGSL, buffer or descriptor row. Since D3-4 (2026-12-03) `bending` makes `World.addBending` elements on the hinges (`ClothBending` groups); the bending record, its WGSL variants (`avbd3d/gpu/wgsl-bending.ts`) and the CPU reference (`avbd3d/ref/bending.ts`) are the solver's. Since D3-5 (2026-12-04) `aero` makes `World.addAero` elements on the triangles (`cloth.aero`); the record, `avbd3d/gpu/wgsl-aero.ts` and `avbd3d/ref/aero.ts` are the solver's. Since D3-6 (2026-12-04) `damping` passes Rayleigh damping to its finite distance groups and bending groups; the record word, `avbd3d/gpu/wgsl-damping.ts` and the reference's `damping` fields are the solver's |
+| `src/lib/cloth.ts`, `cloth-topology.ts` | Cloth (D3-1, STE-3653, 2026-12-03): `World.addCloth` and the `Cloth` handle (`cloth.ts`: option checks, painted attributes, masses, constraint groups, pins, `repaint`), and the pure host extraction behind it (`cloth-topology.ts`: weld, degenerate triangles, edges, hinges and bend pairs, area, one-rings for normals); public World API only, no solver, WGSL, buffer or descriptor row. Since D3-4 (2026-12-03) `bending` makes `World.addBending` elements on the hinges (`ClothBending` groups); the bending record, its WGSL variants (`avbd3d/gpu/wgsl-bending.ts`) and the CPU reference (`avbd3d/ref/bending.ts`) are the solver's. Since D3-5 (2026-12-04) `aero` makes `World.addAero` elements on the triangles (`cloth.aero`); the record, `avbd3d/gpu/wgsl-aero.ts` and `avbd3d/ref/aero.ts` are the solver's. Since D3-6 (2026-12-04) `damping` passes Rayleigh damping to its finite distance groups and bending groups; the record word, `avbd3d/gpu/wgsl-damping.ts` and the reference's `damping` fields are the solver's. Since 2026-12-04 (STE-3653) `tethers` makes one strain-limited `addDistanceConstraints` group from the anchors (`cloth.tethers`), its pairs from `cloth-tethers.ts` (a multi-source shortest path over the edges, host side, plain arrays); no solver change |
 | `src/avbd3d/ref/hinge.ts`, the hinge text of `src/avbd3d/gpu/wgsl-solve.ts` | Hinges (STE-3336/3337/3338, 2026-12-03): the reference `Hinge` (opt-in: the oracle's forces are untouched) and the GPU variant it validates; `examples/hinges-scene.ts` (20-link chain, 200 ragdolls on stairs) through `World` |
 | `src/avbd3d/ref/swing-twist.ts`, the swing-twist text of `src/avbd3d/gpu/wgsl-solve.ts` | Swing-twist limits on ball joints (STE-3697, 2026-12-03): the reference `SwingTwist` (opt-in: the oracle's forces are untouched) and the GPU variant it validates (`tests-gpu/swing-twist.gpu.test.ts`); `examples/capsule-ragdolls-scene.ts` (200 capsule ragdolls on the hinge scenes' stairs) through `World` |
 | `src/avbd3d/gpu/collision-stage.ts` | The 3D collision stage's host (broadphase, contacts, args, refs and sensor layouts, pipelines and groups, collision encode over a `CollisionStorage`, the backend's context built there; 2026-12-03) |
@@ -3630,7 +3630,9 @@ cloth.remove();                                                         // the s
   damping on every finite stretch edge, cross spring and bending element, default 0: none; a hard
   stretch edge takes none; D3-6, [Damping](#rayleigh-damping-d3-6-2026-12-04-ste-3653)), `aero` (`true` or
   `{ drag }`: aerodynamic triangles in the World's wind, default none; D3-5,
-  [Aerodynamics](#aerodynamics-d3-5-2026-12-04-ste-3653)), `selfCollision` (true or
+  [Aerodynamics](#aerodynamics-d3-5-2026-12-04-ste-3653)), `tethers` (`true` or `{ anchors, limit,
+  rest, perParticle }`: one-sided long-range distances from the held particles, default none;
+  2026-12-04, [Tethers](#tethers-2026-12-04-ste-3653)), `selfCollision` (true or
   false, default false; D3-7, [Self-collision](#self-collision-d3-7-2026-12-04-ste-3653)), `thickness`
   (particle radius in m, or `'auto'`: half the median edge length), `friction`, `paint`,
   `pins`, `followStiffness`, `skin`, `nonManifold` and `stiffnessLevels`.
@@ -3710,6 +3712,53 @@ cloth.remove();                                                         // the s
   stiffness over many distinct values is rounded to `stiffnessLevels`; no scene-spec form of a
   cloth (D3-8); `ClothMesh` has no thickness offset or tangents. Cloth wants more iterations than
   the World's default 10 (CLOTH_DESIGN §3.5: 20 for 1 m pieces); `addCloth` does not change them.
+
+#### Tethers (2026-12-04, STE-3653)
+
+```ts
+const flag = world.addCloth(plane, { pins: [0, 16 * 25], strainLimit: 0.02, tethers: true })!;   // from the pins
+const capes = world.addCloth(garments, { strainLimit: 0.02, tethers: { anchors: collars } })!;   // held by a binding made after it
+for (const f of figures) f.binding.pin(capes.set, f.pinned, f.skin);
+capes.tethers;   // DistanceConstraints: [anchor, particle] pairs, rest lengths, strainLimit
+```
+
+Opt-in, absent by default: a cloth World without it makes, writes, compiles and dispatches what it did
+(`tests/cloth-tethers.test.ts`, the fake-device log of `tests/cloth-strain-limit.test.ts`' scenario).
+Source: [`cloth-tethers.ts`](../src/lib/cloth-tethers.ts) (the generator, host side, plain arrays) and
+`buildCloth` in [`cloth.ts`](../src/lib/cloth.ts); why and what it buys: [FINDINGS](FINDINGS.md)
+"Cloth tethers" and "A pulled cloth overshoots its grip".
+
+- `addCloth({ tethers })`: `true` is `{}`. Each particle that is not an anchor is tethered to its
+  `perParticle` (default 1) nearest anchors along the mesh's edges (a multi-source shortest path; of
+  anchors at equal distance the lower-numbered particle wins; a particle no anchor reaches gets none).
+  A tether is one `World.addDistanceConstraints` pair at `TETHER_STIFFNESS` (1e-3 N/m: at most 1 mN
+  for a tether a metre short of its rest) with a strain limit `limit`, so it acts only while the
+  particle is more than (1 + `limit`) times its rest from the anchor. `cloth.tethers` is that
+  `DistanceConstraints` (null without the option).
+- `anchors`: render vertices (through the weld map); default the particles pinned with weight 1
+  (`pins`, `paint.pin`). List them when the cloth is held by something made after it (`binding.pin`,
+  `world.attach` to a target). No anchors throws, before a slot is taken.
+- `limit`: ε, default the cloth's `strainLimit` if above 0, else 0.02. `rest`: `'geodesic'` (default:
+  the shortest path along the edges at rest: exact along a grid's rows and columns, up to √2 times
+  the cloth's own distance across the diagonal its triangles do not cut (the aero flag's: 1.41 at most,
+  1.09 on average), and never shorter than the distance of any later shape the unstretched cloth can
+  take) or `'straight'` (the distance at rest: exact on a cloth flat at rest, too short once a
+  cloth curved at rest flattens, so it would pull an unstretched cape).
+- Composes with `strainLimit`, `bending`, `damping`, `aero`, `selfCollision` and skins. `setEnabled`
+  switches them with the rest; `repaint` keeps them. The strain-limit shader variant compiles for them
+  if the cloth has no `strainLimit` of its own.
+- **Limits:** a tether's anchor and particle do not collide with each other under `selfCollision` (every
+  distance pair is on the no-collide list), so a self-colliding cloth folding back onto its anchors
+  passes through them. Rest lengths and anchors are fixed at `addCloth` (a pin added later is not an
+  anchor unless listed). They hold the distance from the anchors only: a limb striking the cloth
+  stretches it locally while every tether is slack (FINDINGS: the running garment crowd).
+- Cost (M4 Max only, FINDINGS "Cloth tethers"): one `DistanceConstraints` record (160 B) a tether, plus
+  the solver's adjacency for it; the garment crowd's step time with one tether a particle is in FINDINGS.
+- The generator, `clothTethers(particleCount, edges, positions, anchors, { rest, perParticle })` in
+  `src/lib/cloth-tethers.ts`, works on plain arrays and is not in the public entry (only the
+  `TetherRest` type is); the measurements use it for the cape crowd's hand-built sheets, passing its pairs
+  and rests to `addDistanceConstraints` with `{ stiffness: TETHER_STIFFNESS, rest, strainLimit }` as
+  `addCloth` does.
 
 ### Drawing: `BodyMesh`
 
