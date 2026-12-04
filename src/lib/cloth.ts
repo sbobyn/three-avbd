@@ -8,6 +8,7 @@
 
 import type * as THREE from 'three/webgpu';
 import { buildClothTopology, type ClothTopology } from './cloth-topology.ts';
+import { clothTethers, type TetherRest } from './cloth-tethers.ts';
 import { checkRayleighDamping, checkStrainLimit } from '../avbd3d/gpu/solver.ts';
 import type { AeroElements, Attachment, BendingElements, DistanceConstraints, ParticleSet } from './particles.ts';
 import type { SkeletonBinding } from './skeleton-binding.ts';
@@ -99,6 +100,23 @@ export interface ClothOptions {
    * World made with `sleep`. Measured on the M4 Max only (docs/FINDINGS.md).
    */
   selfCollision?: boolean;
+  /**
+   * Opt-in tethers (long-range attachments; 2026-12-04, STE-3653, docs/FINDINGS.md "Cloth tethers";
+   * default none): one-sided distances from the cloth's anchors to the particles they hold, made by
+   * World.addDistanceConstraints at a negligible stiffness (TETHER_STIFFNESS) with a strain limit, so
+   * each particle stays within (1 + `limit`) times its rest distance from its `perParticle` nearest
+   * anchors and is otherwise free. A pinned or swung cloth then follows its anchors within the step
+   * instead of stretching and overshooting (Gauss-Seidel at 10 iterations leaves a long chain far from
+   * converged). `true` is `{}`. `anchors`: render vertices (default the pinned ones, pin weight 1;
+   * give them when the cloth is held by something made after it, such as Binding.pin); `limit`: ε
+   * (default `strainLimit` if above 0, else 0.02); `rest`: 'geodesic' (default: the shortest path
+   * along the edges at rest, never shorter than any later shape of an unstretched cloth) or 'straight'
+   * (the distance at rest: exact on a flat cloth, too short once a curved one flattens); `perParticle`:
+   * at most this many anchors a particle (default 1). A tether's two particles do not collide with
+   * each other under `selfCollision` (every distance pair is excluded). Not touched by `repaint`;
+   * Cloth.setEnabled turns them off and on with the rest. Measured on the M4 Max only.
+   */
+  tethers?: boolean | { anchors?: ArrayLike<number>; limit?: number; rest?: TetherRest; perParticle?: number };
   /** m, every particle's collision radius, or 'auto' (default): half the median edge length. */
   thickness?: number | 'auto';
   /** Every particle's friction (default the World's particle default). */
@@ -118,9 +136,15 @@ export interface ClothOptions {
   stiffnessLevels?: number;
 }
 
+/**
+ * N/m, a tether element's stiffness: negligible (at most 1 mN for a tether a metre short of its rest,
+ * folded), so a tether only acts through its strain limit, a one-sided pull past (1 + ε) times its rest.
+ */
+export const TETHER_STIFFNESS = 1e-3;
+
 /** Options named in docs/CLOTH_DESIGN.md §5.1 that a later step adds; naming one now throws. */
 const LATER = new Map<string, string>([]);
-const KNOWN = new Set(['matrix', 'weld', 'density', 'massPerVertex', 'stretch', 'strainLimit', 'bend', 'bending', 'damping', 'aero', 'selfCollision', 'thickness', 'friction', 'paint', 'pins', 'followStiffness', 'skin', 'nonManifold', 'stiffnessLevels']);
+const KNOWN = new Set(['matrix', 'weld', 'density', 'massPerVertex', 'stretch', 'strainLimit', 'bend', 'bending', 'damping', 'aero', 'tethers', 'selfCollision', 'thickness', 'friction', 'paint', 'pins', 'followStiffness', 'skin', 'nonManifold', 'stiffnessLevels']);
 
 /** One DistanceConstraints the cloth made, and what its pairs are. */
 export interface ClothConstraints {
@@ -165,6 +189,8 @@ export class Cloth {
   }
   private madeBending: readonly ClothBending[];
   private readonly build: { stretch: number | 'hard'; strainLimit: number; bend: number; bending: number; damping: number; levels: number };
+  /** Its tethers (`tethers`; null without): one per (anchor, particle) pair, [anchor, particle] in `tethers.pairs`. */
+  readonly tethers: DistanceConstraints | null;
   /** The attachments of pinned and soft-followed particles made with it (skin attachments belong to the binding too). */
   readonly attachments: readonly Attachment[];
   /** Each particle's mass (kg) before f32: their sum is density × total area (within f64 rounding) when unpainted. */
@@ -177,9 +203,10 @@ export class Cloth {
   /** @internal Made by World.addCloth. */
   /** Its aero elements (`aero`; null without): `setEnabled` on them turns the wind on it off and on. Not touched by Cloth.setEnabled or repaint. */
   readonly aero: AeroElements | null;
-  constructor(world: World, set: ParticleSet, topology: ClothTopology, geometry: THREE.BufferGeometry, groups: ClothConstraints[], attachments: Attachment[], masses: Float64Array, build: { stretch: number | 'hard'; strainLimit: number; bend: number; bending: number; damping: number; levels: number }, bending: ClothBending[] = [], aero: AeroElements | null = null) {
+  constructor(world: World, set: ParticleSet, topology: ClothTopology, geometry: THREE.BufferGeometry, groups: ClothConstraints[], attachments: Attachment[], masses: Float64Array, build: { stretch: number | 'hard'; strainLimit: number; bend: number; bending: number; damping: number; levels: number }, bending: ClothBending[] = [], aero: AeroElements | null = null, tethers: DistanceConstraints | null = null) {
     this.world = world;
     this.aero = aero;
+    this.tethers = tethers;
     this.set = set;
     this.topology = topology;
     this.geometry = geometry;
@@ -237,6 +264,7 @@ export class Cloth {
   setEnabled(enabled: boolean): void {
     for (const g of this.groups) g.constraints.setEnabled(enabled);
     for (const g of this.madeBending) g.bending.setEnabled(enabled);
+    this.tethers?.setEnabled(enabled);
   }
   /** Take it out of the world: its particles, constraints and attachments. */
   remove(): void {
@@ -382,6 +410,21 @@ export function buildCloth(world: World, geometry: THREE.BufferGeometry, options
     aeroDrag = aeroOption.drag ?? 1;
     if (!(typeof aeroDrag === 'number' && aeroDrag > 0 && Number.isFinite(Math.fround(aeroDrag)))) throw new RangeError(`${what}: aero.drag is finite and above 0`);
   }
+  const tetherOption = options.tethers ?? false;
+  let tethers: { anchors?: ArrayLike<number>; limit: number; rest: TetherRest; perParticle: number } | null = null;
+  if (tetherOption !== false) {
+    const t = tetherOption === true ? {} : tetherOption;
+    if (t === null || typeof t !== 'object') throw new TypeError(`${what}: tethers is true, false or { anchors?, limit?, rest?, perParticle? }`);
+    for (const key of Object.keys(t)) if (!['anchors', 'limit', 'rest', 'perParticle'].includes(key)) throw new TypeError(`${what}: tethers has no option '${key}' (anchors, limit, rest, perParticle)`);
+    const limit = t.limit ?? (strainLimit > 0 ? strainLimit : 0.02);
+    if (!(typeof limit === 'number' && limit > 0 && Number.isFinite(Math.fround(limit)))) throw new RangeError(`${what}: tethers.limit is a finite fraction above 0`);
+    const rest = t.rest ?? 'geodesic';
+    if (rest !== 'geodesic' && rest !== 'straight') throw new TypeError(`${what}: tethers.rest is 'geodesic' or 'straight'`);
+    const perParticle = t.perParticle ?? 1;
+    if (!(Number.isInteger(perParticle) && perParticle >= 1)) throw new RangeError(`${what}: tethers.perParticle is a whole number of at least 1`);
+    if (t.anchors !== undefined && (t.anchors === null || typeof t.anchors.length !== 'number')) throw new TypeError(`${what}: tethers.anchors is a list of vertex indices`);
+    tethers = { anchors: t.anchors, limit, rest, perParticle };
+  }
   const selfCollision = options.selfCollision ?? false;
   if (typeof selfCollision !== 'boolean') throw new TypeError(`${what}: selfCollision is true or false`);
   const levels = options.stiffnessLevels ?? 16;
@@ -452,6 +495,22 @@ export function buildCloth(world: World, geometry: THREE.BufferGeometry, options
     radius = 0.5 * (E % 2 ? lengths[(E - 1) / 2] : 0.5 * (lengths[E / 2 - 1] + lengths[E / 2]));
   } else radius = thickness;
 
+  // Tether anchors: the listed render vertices' particles, else the fully pinned ones
+  const tetherAnchors: number[] = [];
+  if (tethers) {
+    if (tethers.anchors !== undefined) {
+      const list = tethers.anchors;
+      for (let k = 0; k < list.length; k++) {
+        const v = list[k];
+        if (!(Number.isInteger(v) && v >= 0 && v < vertexCount)) throw new RangeError(`${what}: tethers.anchors[${k}] is ${String(v)}, not one of the ${vertexCount} vertices`);
+        const p = topology.renderToParticle[v];
+        if (p < 0) throw new RangeError(`${what}: tethers.anchors[${k}] is vertex ${v}, which is in no kept triangle`);
+        tetherAnchors.push(p);
+      }
+    } else for (let p = 0; p < P; p++) if (pinOf[p] >= 1) tetherAnchors.push(p);
+    if (!tetherAnchors.length) throw new Error(`${what}: tethers need anchors: pin some vertices (weight 1) or list tethers.anchors`);
+  }
+
   const set = world.addParticles({
     positions: Float32Array.from(topology.positions),
     masses: Float32Array.from(masses),
@@ -463,10 +522,16 @@ export function buildCloth(world: World, geometry: THREE.BufferGeometry, options
   const bendingGroups: ClothBending[] = [];
   const attachments: Attachment[] = [];
   let aero: AeroElements | null = null;
+  let tetherConstraints: DistanceConstraints | null = null;
   try {
     groups.push(...makeGroups(world, set, topology, stiffnessOf, stretch, strainLimit, bend, levels, damping));
     bendingGroups.push(...makeBending(world, set, topology, stiffnessOf, bending, levels, damping));
     if (aeroDrag > 0) aero = world.addAero(set, topology.triangles, { drag: aeroDrag });
+    if (tethers) {
+      // Rest lengths from the f32 positions the set holds, as the stretch edges' are
+      const made = clothTethers(P, topology.edges, set.initial.positions, tetherAnchors, tethers);
+      if (made.pairs.length) tetherConstraints = world.addDistanceConstraints(set, made.pairs, { stiffness: TETHER_STIFFNESS, rest: made.rest, strainLimit: tethers.limit });
+    }
     // Pins: weight 1 holds the particle (in place, or on the skin); a weight between is a soft follow
     const full: number[] = [];
     const weights = new Float64Array(P);
@@ -494,7 +559,7 @@ export function buildCloth(world: World, geometry: THREE.BufferGeometry, options
     set.remove();
     throw error;
   }
-  return new Cloth(world, set, topology, geometry, groups, attachments, masses, { stretch, strainLimit, bend, bending, damping, levels }, bendingGroups, aero);
+  return new Cloth(world, set, topology, geometry, groups, attachments, masses, { stretch, strainLimit, bend, bending, damping, levels }, bendingGroups, aero, tetherConstraints);
 }
 
 /**
