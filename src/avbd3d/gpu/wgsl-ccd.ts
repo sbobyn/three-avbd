@@ -23,21 +23,29 @@
 //               no static-friction anchors (their points are found afresh each step). copyContacts (manifold
 //               reuse) applies the same c0 rule.
 //
-// Not covered: two dynamic bodies, hull against hull, rotation (the sweep is the centre's), and meshes and
-// heightfields (their pairs are padded by the broadphase but geometryContacts does not use it: the next slice).
+// Meshes, heightfields and compounds (WC-13 slice 2, ccdGeometryWGSL): the geometryContacts module's sweeping
+// bodies (dynamic compounds sweep too, from then on) are padded per triangle by their approach along its normal
+// (on the centre's side of a double-sided one) plus their turn, when their swept bounding sphere comes within
+// reach of it (ccdTriPad): spheres and capsules grow by it (their points stay on their own surfaces), boxes and
+// hulls meet the triangle lifted towards them by it, no further than just past their lowest vertex (polyPoint
+// puts the triangle's points back). A compound's children do as bodies of their shape against meshes; against a
+// fixed body (compoundContacts) a round piece of the mover grows, else the fixed piece it meets, as above. Every
+// such manifold is staged speculative (header bit 0), and emitStaged pins no static-friction anchors for them.
+//
+// Not covered: two dynamic bodies, hull against hull, and rotation (the sweep is the centre's).
 
-import { C_STAGED, SHAPE_CAPSULE } from './layout.ts';
+import { C_STAGED, SHAPE_CAPSULE, SHAPE_GEOMETRY } from './layout.ts';
 
 /** More grid cells than the 27 a swept body probes along each axis it moves on, at the most. */
 export const CCD_MAX_REACH = 2;
 /** C_STAGED bit: a sweep reached past CCD_MAX_REACH cells and was cut short (cleared each step by beginFrame). */
 export const CCD_REACH_CAPPED = 2 ** 31;
 
-/** Replace `from` (a string, or a pattern matched once) in `code` by `to`, exactly once (`what` names the site). */
-function rewrite(code: string, from: string | RegExp, to: string, what: string, module: string): string {
+/** Replace `from` (a string, or a pattern) in `code` by `to`, exactly `times` times (`what` names the site). */
+function rewrite(code: string, from: string | RegExp, to: string, what: string, module: string, times = 1): string {
   const count = typeof from === 'string' ? code.split(from).length - 1 : (code.match(new RegExp(from.source, 'g')) ?? []).length;
-  if (count !== 1) throw new Error(`CCD: the ${module} module holds ${what} ${count} times, not once; update ./wgsl-ccd.ts`);
-  return typeof from === 'string' ? code.split(from).join(to) : code.replace(from, to);
+  if (count !== times) throw new Error(`CCD: the ${module} module holds ${what} ${count} times, not ${times}; update ./wgsl-ccd.ts`);
+  return typeof from === 'string' ? code.split(from).join(to) : code.replace(new RegExp(from.source, 'g'), to);
 }
 
 /** Shared by both modules: who sweeps, and how far. */
@@ -52,11 +60,11 @@ fn ccdTurn(i: u32) -> f32 {
   return length(bodies[i].angVel.xyz) * bodies[i].moment.w * params.dt;
 }
 
-/** Whether body i sweeps: dynamic, a box, sail, sphere, capsule or hull, faster than Params.fineGrid.w (> 0). */
+/** Whether body i sweeps: dynamic, a box, sail, sphere, capsule, hull or compound (WC-13), faster than Params.fineGrid.w (> 0). */
 fn ccdMover(i: u32) -> bool {
   let v = bodies[i].vel.xyz;
   let shape = bodies[i].angVel.w;
-  return params.fineGrid.w > 0.0 && bodies[i].size.w > 0.0 && (shape == ${SHAPE_CAPSULE}.0 || shape > -0.5) && dot(v, v) > params.fineGrid.w * params.fineGrid.w;
+  return params.fineGrid.w > 0.0 && bodies[i].size.w > 0.0 && (shape == ${SHAPE_CAPSULE}.0 || shape > -0.5 || shape < ${SHAPE_GEOMETRY}.5) && dot(v, v) > params.fineGrid.w * params.fineGrid.w;
 }
 `;
 
@@ -240,4 +248,311 @@ export function ccdContactsWGSL(code: string): string {
     m,
   );
   return s;
+}
+
+/** How far past its lowest vertex a box's or hull's triangle is lifted (m): its points then clip as touching. */
+export const CCD_LIFT_OVER = 1e-4;
+
+/** The geometry module's CCD functions (WC-13): who sweeps, and per triangle by how much. */
+const GEOMETRY_WGSL = /* wgsl */ `${CCD_BODY_WGSL}
+/** The squared distance between segments p1 + s d1 and p2 + t d2 (s, t in [0, 1]; Ericson 5.1.9). */
+fn ccdSegments(p1: vec3f, d1: vec3f, p2: vec3f, d2: vec3f) -> f32 {
+  let r = p1 - p2;
+  let a = dot(d1, d1);
+  let e = dot(d2, d2);
+  let f = dot(d2, r);
+  var s = 0.0;
+  var t = 0.0;
+  if (a <= 1e-12 && e <= 1e-12) { return dot(r, r); }
+  if (a <= 1e-12) {
+    t = clamp(f / e, 0.0, 1.0);
+  } else {
+    let c = dot(d1, r);
+    if (e <= 1e-12) {
+      s = clamp(-c / a, 0.0, 1.0);
+    } else {
+      let b = dot(d1, d2);
+      let denom = a * e - b * b;
+      if (denom > 0.0) { s = clamp((b * f - c * e) / denom, 0.0, 1.0); }
+      t = (b * s + f) / e;
+      if (t < 0.0) { t = 0.0; s = clamp(-c / a, 0.0, 1.0); }
+      else if (t > 1.0) { t = 1.0; s = clamp((b - c) / a, 0.0, 1.0); }
+    }
+  }
+  let x = p1 + d1 * s - (p2 + d2 * t);
+  return dot(x, x);
+}
+
+/** Whether a sphere of radius e (0.1 mm for round-off) moving from p by w comes within reach of triangle (a, b, c): its ends, its crossing of the plane, its nearest points to the edges. */
+fn ccdTriReach(p: vec3f, w: vec3f, e: f32, a: vec3f, b: vec3f, c: vec3f) -> bool {
+  let r2 = (e + 1e-4) * (e + 1e-4);
+  let x0 = p - closestOnTriangle(p, a, b, c).xyz;
+  let x1 = p + w - closestOnTriangle(p + w, a, b, c).xyz;
+  if (dot(x0, x0) <= r2 || dot(x1, x1) <= r2) { return true; }
+  let n = cross(b - a, c - a);
+  let s0 = dot(p - a, n);
+  let s1 = dot(p + w - a, n);
+  if (s0 * s1 < 0.0) {
+    let x = p + w * (s0 / (s0 - s1));
+    let y = x - closestOnTriangle(x, a, b, c).xyz;
+    if (dot(y, y) <= r2) { return true; }
+  }
+  var cs = array<vec3f, 3>(a, b, c);
+  for (var k = 0u; k < 3u; k++) {
+    if (ccdSegments(p, w, cs[k], cs[(k + 1u) % 3u] - cs[k]) <= r2) { return true; }
+  }
+  return false;
+}
+
+/**
+ * A sweeping shape's pad against triangle (a, b, c), all in one frame: centre p, bounding radius e, sweep w, turn
+ * (0 and 0: not sweeping). Its approach along the triangle's normal (on the centre's side when \`twoSided\`) plus the
+ * turn, when its swept bounding sphere (grown by the turn) comes within reach of the triangle; else 0 (a triangle
+ * beside the sweep gets no speculative contact: its fixed normal would stop a body passing it).
+ */
+fn ccdTriPad(p: vec3f, w: vec3f, turn: f32, e: f32, a: vec3f, b: vec3f, c: vec3f, twoSided: bool) -> f32 {
+  let cr = cross(b - a, c - a);
+  let len = length(cr);
+  if (!(len > 0.0)) { return 0.0; }
+  var n = cr / len;
+  if (twoSided && dot(p - a, n) < 0.0) { n = -n; }
+  let pad = max(-dot(w, n), 0.0) + turn;
+  if (!(pad > 0.0) || !ccdTriReach(p, w, e + turn, a, b, c)) { return 0.0; }
+  return pad;
+}
+`;
+
+/** Boxes and hulls against triangles: the sweep in the shape's frame (set per pair by polyContacts) and this triangle's lift. */
+const GEOMETRY_POLY_WGSL = /* wgsl */ `
+var<private> ccdSweepS: vec3f;
+var<private> ccdTurnS: f32;
+var<private> ccdShift: vec3f;
+const CCD_LIFT_OVER = ${CCD_LIFT_OVER};
+`;
+
+/** Compound pieces against a fixed body's piece (compoundContacts). */
+const GEOMETRY_PIECES_WGSL = /* wgsl */ `
+/** Whether mover piece M's box, swept by w (grown by turn), meets fixed piece F's box (0.1 mm for round-off): a slab test along F's axes, as ccdSweepHits. */
+fn ccdPiecesMeet(M: Piece, F: Piece, w: vec3f, turn: f32) -> bool {
+  var t0 = 0.0;
+  var t1 = 1.0;
+  for (var k = 0; k < 3; k++) {
+    let ax = F.b.ax[k];
+    let e = abs(dot(M.b.ax[0], ax)) * M.b.h.x + abs(dot(M.b.ax[1], ax)) * M.b.h.y + abs(dot(M.b.ax[2], ax)) * M.b.h.z;
+    let h = F.b.h[k] + e + turn + 1e-4;
+    let p = dot(M.b.c - F.b.c, ax);
+    let v = dot(w, ax);
+    if (abs(v) <= 1e-9 * h) {
+      if (abs(p) > h) { return false; }
+    } else {
+      let a = (-h - p) / v;
+      let b = (h - p) / v;
+      t0 = max(t0, min(a, b));
+      t1 = min(t1, max(a, b));
+    }
+  }
+  return t0 <= t1;
+}
+
+/** A point x found on piece P grown by \`pad\`, back on P itself: a round piece's along n (from P outwards), a box's to its closest point. */
+fn ccdPieceBack(P: Piece, x: vec3f, n: vec3f, pad: f32) -> vec3f {
+  if (P.kind != PIECE_BOX) { return x - n * pad; }
+  var y = P.b.c;
+  for (var k = 0; k < 3; k++) { y += P.b.ax[k] * clamp(dot(x - P.b.c, P.b.ax[k]), -P.b.h[k], P.b.h[k]); }
+  return y;
+}
+`;
+
+/**
+ * A geometryContacts module `code` (makeGeometryContactsWGSL, any variant) with CCD's per-triangle pads (WC-13, see
+ * the file's comment) for each routine it holds: spheres, capsules, boxes and hulls, and compounds' children.
+ */
+export function ccdGeometryWGSL(code: string): string {
+  const m = 'geometryContacts';
+  const has = (name: string) => code.includes(`fn ${name}(`);
+  const capsules = Number(has('capsuleContacts')) + Number(has('childCapsuleContacts'));
+  const polys = Number(has('polyContacts')) + Number(has('childPolyContacts'));
+  const spheres = 1 + Number(has('childSphereContacts'));
+  const compounds = has('compoundContacts');
+  const meshChildren = has('compoundGeometryContacts');
+  const twoSided = 'meshDouble || (tv.w & TRI_DOUBLE_SIDED) != 0u';
+  const sweep = (frame: string, on: string) =>
+    `  // CCD (WC-13): the sweep (${frame}) and turn, when it sweeps\n  let ccdOn = ccdMover(o);\n  let ccdW = select(vec3f(0.0), qrotate(qconj(${on}), ccdSweep(o)), ccdOn);\n  let ccdR = select(0.0, ccdTurn(o), ccdOn);\n`;
+  let s = rewrite(
+    code,
+    '@compute @workgroup_size(64)\nfn geometryContacts(',
+    GEOMETRY_WGSL + (polys > 0 ? GEOMETRY_POLY_WGSL : '') + (compounds ? GEOMETRY_PIECES_WGSL : '') + '@compute @workgroup_size(64)\nfn geometryContacts(',
+    'geometryContacts',
+    m,
+  );
+
+  // Spheres (bodies, compounds' sphere children): the walk covers the sweep; per triangle the radius grows by the pad,
+  // the depth is the true one (its points: the sphere's own surface and the triangle)
+  s = rewrite(
+    s,
+    /  var walk = meshBoxWalk\(h, p - vec3f\((R|r)\), p \+ vec3f\((R|r)\)\);\n/,
+    sweep('mesh-local', 'qm') + '  var walk = meshBoxWalk(h, min(p, p + ccdW) - vec3f($1 + ccdR), max(p, p + ccdW) + vec3f($1 + ccdR));\n',
+    'the sphere walk',
+    m,
+    spheres,
+  );
+  s = rewrite(
+    s,
+    /    let hit = sphereTriangle\(p, (R|r), thickness, meshVertex\(&walk, tv\.x\), meshVertex\(&walk, tv\.y\), meshVertex\(&walk, tv\.z\), tv\.w, meshDouble\);\n/,
+    '    let ccdTa = meshVertex(&walk, tv.x);\n    let ccdTb = meshVertex(&walk, tv.y);\n    let ccdTc = meshVertex(&walk, tv.z);\n' +
+      `    let ccdT = ccdTriPad(p, ccdW, ccdR, $1, ccdTa, ccdTb, ccdTc, ${twoSided});\n` +
+      '    var hit = sphereTriangle(p, $1 + ccdT, thickness, ccdTa, ccdTb, ccdTc, tv.w, meshDouble);\n    hit.depth -= ccdT;\n',
+    'the sphere-triangle test',
+    m,
+    spheres,
+  );
+  s = rewrite(s, '    staging[at] = vec4u(a, b, 1u, select(0u, 1u, pad > 0.0));\n', '    staging[at] = vec4u(a, b, 1u, select(0u, 1u, pad > 0.0 || ccdOn));\n', 'the sphere header', m);
+  if (spheres > 1) s = rewrite(s, 'select(0u, STAGED_COMPOUND_A, sphereIsA)', 'select(0u, STAGED_COMPOUND_A, sphereIsA) | select(0u, 1u, ccdOn)', 'the sphere child\'s header', m);
+
+  // Capsules (bodies, compounds' capsule children): the capsule's box and the walk cover the sweep; per triangle
+  // the radius grows by the pad (the slot's depth and the staged points use the capsule's own)
+  if (capsules > 0) {
+    s = rewrite(
+      s,
+      '  let he = obbPad(vec3f(r, halfLength + r, r));\n',
+      sweep('mesh-local', 'qm') + '  let he = obbPad(vec3f(r, halfLength + r, r)) + vec3f(length(ccdW) + ccdR);\n',
+      'the capsule\'s box',
+      m,
+      capsules,
+    );
+    s = rewrite(
+      s,
+      '  var walk = meshBoxWalk(h, min(p0, p0 + d) - vec3f(r), max(p0, p0 + d) + vec3f(r));\n',
+      '  var walk = meshBoxWalk(h, min(min(p0, p0 + d), min(p0, p0 + d) + ccdW) - vec3f(r + ccdR), max(max(p0, p0 + d), max(p0, p0 + d) + ccdW) + vec3f(r + ccdR));\n',
+      'the capsule walk',
+      m,
+      capsules,
+    );
+    s = rewrite(
+      s,
+      '    let hit = capsuleTriangle(p0, d, r, thickness, ta, tb, tc, tv.w, meshDouble);\n',
+      `    let ccdT = ccdTriPad(pc, ccdW, ccdR, halfLength + r, ta, tb, tc, ${twoSided});\n    let hit = capsuleTriangle(p0, d, r + ccdT, thickness, ta, tb, tc, tv.w, meshDouble);\n`,
+      'the capsule-triangle test',
+      m,
+      capsules,
+    );
+    if (has('capsuleContacts')) s = rewrite(s, '    staging[at] = vec4u(a, b, count, 0u);\n', '    staging[at] = vec4u(a, b, count, select(0u, 1u, ccdOn));\n', 'the capsule header', m);
+    if (has('childCapsuleContacts')) s = rewrite(s, 'select(0u, STAGED_COMPOUND_A, capsuleIsA)', 'select(0u, STAGED_COMPOUND_A, capsuleIsA) | select(0u, 1u, ccdOn)', 'the capsule child\'s header', m);
+  }
+
+  // Boxes and hulls (bodies, compounds' box children): the shape's box covers the sweep; polyTriangle lifts a
+  // triangle the sweep approaches towards the shape, polyPoint puts its points back
+  if (polys > 0) {
+    s = rewrite(
+      s,
+      '  let he = obbPad(P.h);\n',
+      '  // CCD (WC-13): the sweep (the shape\'s frame) and turn, when it sweeps (polyTriangle reads them)\n  let ccdOn = ccdMover(o);\n' +
+        '  ccdSweepS = select(vec3f(0.0), qrotate(qconj(qo), ccdSweep(o)), ccdOn);\n  ccdTurnS = select(0.0, ccdTurn(o), ccdOn);\n' +
+        '  let he = obbPad(P.h) + vec3f(length(ccdSweepS) + ccdTurnS);\n',
+      'the shape\'s box',
+      m,
+      polys,
+    );
+    s = rewrite(
+      s,
+      'fn polyTriangle(P: GeoPoly, a: vec3f, b: vec3f, c: vec3f, flags: u32, meshDouble: bool, thickness: f32, tri: u32, S: ptr<function, PolySlots>) {\n',
+      'fn polyTriangle(P: GeoPoly, a0: vec3f, b0: vec3f, c0: vec3f, flags: u32, meshDouble: bool, thickness: f32, tri: u32, S: ptr<function, PolySlots>) {\n' +
+        '  // CCD (WC-13): the corners, lifted below\n  var a = a0;\n  var b = b0;\n  var c = c0;\n  ccdShift = vec3f(0.0);\n',
+      'polyTriangle',
+      m,
+    );
+    s = rewrite(
+      s,
+      '  let triSep = low - dot(a, nf);\n  if (triSep > 0.0) { return; }\n',
+      '  var triSep = low - dot(a, nf);\n' +
+        '  // CCD (WC-13): a shape clear of the triangle that sweeps towards it meets it lifted along nf by its pad\n' +
+        '  // (ccdTriPad), no further than CCD_LIFT_OVER past its lowest vertex; polyPoint puts the points back\n' +
+        '  if (triSep > 0.0) {\n' +
+        '    let lift = min(ccdTriPad(vec3f(0.0), ccdSweepS, ccdTurnS, length(P.h), a, b, c, meshDouble || (flags & TRI_DOUBLE_SIDED) != 0u), triSep + CCD_LIFT_OVER);\n' +
+        '    if (lift > 0.0) {\n      ccdShift = nf * lift;\n      a += ccdShift;\n      b += ccdShift;\n      c += ccdShift;\n      tv = array<vec3f, 3>(a, b, c);\n      triSep -= lift;\n    }\n  }\n' +
+        '  if (triSep > 0.0) { return; }\n',
+      'the triangle\'s separation',
+      m,
+    );
+    s = rewrite(
+      s,
+      'fn polyPoint(S: ptr<function, PolySlots>, i: u32, n: vec3f, nw: vec3f, q: vec3f, w: vec3f, key: u32) {\n',
+      'fn polyPoint(S: ptr<function, PolySlots>, i: u32, n: vec3f, nw: vec3f, q: vec3f, w0: vec3f, key: u32) {\n  // CCD (WC-13): the point on the triangle itself, not on the lifted one\n  let w = w0 - ccdShift;\n',
+      'polyPoint',
+      m,
+    );
+    if (has('polyContacts')) s = rewrite(s, '    staging[at] = vec4u(ia, ib, count, 0u);\n', '    staging[at] = vec4u(ia, ib, count, select(0u, 1u, ccdOn));\n', 'the box header', m);
+    if (has('childPolyContacts')) s = rewrite(s, 'select(0u, STAGED_COMPOUND_A, shapeIsA)', 'select(0u, STAGED_COMPOUND_A, shapeIsA) | select(0u, 1u, ccdOn)', 'the box child\'s header', m);
+  }
+
+  // Compounds: against a mesh, a child within reach of the mesh's sphere and the sweep; against a fixed body, the
+  // mover's round piece grows by its pad, else the fixed piece it meets, when the piece's sweep reaches it
+  if (meshChildren) {
+    s = rewrite(
+      s,
+      '    if (dot(d, d) > (C.reach + reach) * (C.reach + reach)) { continue; }\n',
+      '    if (dot(d, d) > (C.reach + reach + ccdP) * (C.reach + reach + ccdP)) { continue; }\n',
+      'the child reach',
+      m,
+    );
+    s = rewrite(
+      s,
+      '  let reach = bodies[m].moment.w;\n  var made = 0u;\n',
+      '  let reach = bodies[m].moment.w;\n  // CCD (WC-13): the sweep\'s reach\n  let ccdP = select(0.0, length(ccdSweep(o)) + ccdTurn(o), ccdMover(o));\n  var made = 0u;\n',
+      'the compound\'s reach',
+      m,
+    );
+  }
+  if (compounds) {
+    s = rewrite(
+      s,
+      '  let capacity = arrayLength(&staging) / STAGED_VEC4S;\n  let centreB = bodies[b].pos.xyz;\n',
+      '  // CCD (WC-13): a sweeping body against a fixed one (not a particle), its pad\n' +
+        '  let ccdA = select(0.0, length(ccdSweep(a)) + ccdTurn(a), ccdMover(a) && bodies[b].size.w <= 0.0 && bodies[b].angVel.w != SHAPE_PARTICLE);\n' +
+        '  let ccdB = select(0.0, length(ccdSweep(b)) + ccdTurn(b), ccdMover(b) && bodies[a].size.w <= 0.0 && bodies[a].angVel.w != SHAPE_PARTICLE);\n' +
+        '  let capacity = arrayLength(&staging) / STAGED_VEC4S;\n  let centreB = bodies[b].pos.xyz;\n',
+      'the pair\'s pads',
+      m,
+    );
+    s = rewrite(s, '(A.reach + reachB) * (A.reach + reachB)', '(A.reach + reachB + ccdA + ccdB) * (A.reach + reachB + ccdA + ccdB)', 'the reach of B', m);
+    s = rewrite(
+      s,
+      '      let d = A.b.c - B.b.c;\n      if (dot(d, d) > (A.reach + B.reach) * (A.reach + B.reach)) { continue; }\n      var sat: Sat;\n      var found = collidePieces(A, B, &sat);\n',
+      '      // CCD (WC-13): the mover\'s round piece grown by its pad, else the fixed piece, when its sweep reaches it\n' +
+        '      var ccd = 0.0;\n      var ccdGrowA = false;\n' +
+        '      if (ccdA > 0.0 && ccdPiecesMeet(A, B, ccdSweep(a), ccdTurn(a))) { ccd = ccdA; ccdGrowA = A.kind != PIECE_BOX; }\n' +
+        '      if (ccdB > 0.0 && ccdPiecesMeet(B, A, ccdSweep(b), ccdTurn(b))) { ccd = ccdB; ccdGrowA = B.kind == PIECE_BOX; }\n' +
+        '      var ccdPA = A;\n      var ccdPB = B;\n' +
+        '      if (ccd > 0.0) {\n        if (ccdGrowA) { ccdPA.b.h += vec3f(ccd); ccdPA.reach += ccd; } else { ccdPB.b.h += vec3f(ccd); ccdPB.reach += ccd; }\n      }\n' +
+        '      let d = A.b.c - B.b.c;\n      if (dot(d, d) > (ccdPA.reach + ccdPB.reach) * (ccdPA.reach + ccdPB.reach)) { continue; }\n      var sat: Sat;\n      var found = collidePieces(ccdPA, ccdPB, &sat);\n',
+      'the piece pair',
+      m,
+    );
+    s = rewrite(
+      s,
+      '        if (particleB) { found.xB[k] += sat.n * pad; }\n',
+      '        if (particleB) { found.xB[k] += sat.n * pad; }\n' +
+        '        // CCD (WC-13): the grown piece\'s point back on it, the other on the plane through the mover\'s across the normal\n' +
+        '        if (ccd > 0.0) {\n' +
+        '          if (ccdGrowA) { found.xA[k] = ccdPieceBack(A, found.xA[k], sat.n, ccd); } else { found.xB[k] = ccdPieceBack(B, found.xB[k], -sat.n, ccd); }\n' +
+        '          let gap = dot(found.xA[k] - found.xB[k], sat.n);\n' +
+        '          if (ccdA > 0.0) { found.xB[k] = found.xA[k] - sat.n * gap; } else { found.xA[k] = found.xB[k] + sat.n * gap; }\n' +
+        '        }\n',
+      'the points moved back',
+      m,
+    );
+    s = rewrite(s, 'STAGED_COMPOUND | select(0u, 1u, pad > 0.0));', 'STAGED_COMPOUND | select(0u, 1u, pad > 0.0 || ccd > 0.0));', 'the compound header', m);
+  }
+  return s;
+}
+
+/** An emitStaged module `code` (makeEmitStagedWGSL, any variant): a speculative manifold's contacts pin no static-friction anchors (WC-13). */
+export function ccdEmitStagedWGSL(code: string): string {
+  return rewrite(
+    code,
+    '      if (stick != 0u && (key & SDF_ROLLING_BIT) == 0u) {\n',
+    '      // CCD (WC-13): a speculative contact\'s points are found afresh each step\n      if (stick != 0u && !speculative && (key & SDF_ROLLING_BIT) == 0u) {\n',
+    'the static-friction anchors',
+    'emitStaged',
+  );
 }
