@@ -28,7 +28,7 @@ import { defaultParams, type Solver, type SolverParams } from '../ref/solver.ts'
 import {
   BODY_DIRTY, BODY_DISABLED, BODY_COLD, ARGS_ITEMS_3D, B_ANGVEL, B_INERTIAL_POS, B_INERTIAL_ROT, B_INITIAL_POS, B_INITIAL_ROT, B_MOMENT, B_POS, B_ROT, B_SIZE, B_VEL, BODY_FLOATS,
   C_CLASHING_COLORS, C_HELD_STEPS, C_MANIFOLDS, C_OVERFLOW_STEPS, C_TAIL_BODIES, CONTACT_WORDS, FLAG_DEEPEST_BOX_WITNESS, FLAG_FACE_BIAS, FLAG_SPARSE_COLORS, FLAG_MASS_PENALTY, FLAG_MATCH_NEAREST, FLAG_REUSE_CONTACTS, FLAG_REUSE_MANIFOLDS, FLAG_START_AT_REST, J_C0_ANG, J_C0_LIN, J_LAM_ANG, K_LAM, K_PEN, K_RA, K_RB, M_GEO, MANIFOLD_WORDS, SDF_ROLLING_BIT, SPARSE_COLOR_START, STICK_BIT,
-  J_BREAK_BEND, J_DIST_C0, J_DIST_LAMBDA, J_DIST_LIMIT, J_DIST_LIMIT_LAMBDA, J_DIST_LIMIT_PENALTY, J_DIST_PENALTY, J_DIST_REST, J_DIST_STIFFNESS, J_LAM_LIN, J_PEN_ANG, J_PEN_LIN, J_RA, J_RB, J_REST, J_REST_START, J_YIELD, JOINT_FLOATS, PARAM_WORDS, PRELUDE_3D, SHAPE_BOX, SHAPE_CAPSULE, SHAPE_HULL, SHAPE_PARTICLE, SHAPE_SAIL, SHAPE_SPHERE, T_DISTANCE, T_JOINT, T_SPRING,
+  J_BREAK_BEND, J_DIST_C0, J_DIST_LAMBDA, J_DIST_LIMIT, J_DIST_LIMIT_PENALTY, J_DIST_PENALTY, J_DIST_REST, J_DIST_STIFFNESS, J_LAM_LIN, J_PEN_ANG, J_PEN_LIN, J_RA, J_RB, J_REST, J_REST_START, J_YIELD, JOINT_FLOATS, PARAM_WORDS, PRELUDE_3D, SHAPE_BOX, SHAPE_CAPSULE, SHAPE_HULL, SHAPE_PARTICLE, SHAPE_SAIL, SHAPE_SPHERE, T_DISTANCE, T_JOINT, T_SPRING,
   T_HINGE, J_HINGE_ANGLE, J_HINGE_AXIS, J_HINGE_LIMIT_LAMBDA, J_HINGE_LIMIT_PENALTY, J_HINGE_LOWER, J_HINGE_MOTOR_LAMBDA, J_HINGE_MOTOR_MAX_TORQUE, J_HINGE_MOTOR_PENALTY, J_HINGE_MOTOR_SPEED, J_HINGE_UPPER, J_HINGE_ANGULAR_VELOCITY,
   IA_PCOLOR,
   TOPOLOGY_ACCESSORS_3D, A_ANGULAR_DAMPING, A_GRAVITY_SCALE, A_LINEAR_DAMPING, BODY_AUX_DEFAULT, BODY_AUX_FLOATS,
@@ -1572,7 +1572,6 @@ ${particleArgs}    ` }),
         // The strain limit (lane y; ./wgsl-strain-limit.ts)
         o[J_DIST_LIMIT] = f.limit;
         o[J_DIST_LIMIT_PENALTY] = f.penaltyLimit;
-        o[J_DIST_LIMIT_LAMBDA] = f.lambdaLimit;
       }
     } else {
       o[J_PEN_LIN + 3] = f.stiffness;
@@ -2196,11 +2195,9 @@ ${particleArgs}    ` }),
     for (const slot of slots) if (!(Number.isInteger(slot) && slot >= 0 && slot < this.jointCount && this.info[slot * 4] === T_DISTANCE)) throw new Error(`setDistanceStiffness: joint slot ${slot} is not a distance element`);
     if (!(stiffness >= 0)) throw new RangeError(`setDistanceStiffness: stiffness is at least 0, not ${stiffness}`);
     const penalty = new Float32Array([0, 0, 0, finite(stiffness)]);
-    // With the strain-limit code the limit row's λ (lane y) starts afresh too (its penalty is in `penalty`)
-    const lambda = new Float32Array(this.strainLimit ? 2 : 1);
     for (const slot of slots) {
       this.device.queue.writeBuffer(this.storage.jointBuffer, (slot * JOINT_FLOATS + J_DIST_PENALTY) * 4, penalty);
-      this.device.queue.writeBuffer(this.storage.jointBuffer, (slot * JOINT_FLOATS + J_DIST_LAMBDA) * 4, lambda);
+      this.device.queue.writeBuffer(this.storage.jointBuffer, (slot * JOINT_FLOATS + J_DIST_LAMBDA) * 4, new Float32Array(1));
     }
   }
 

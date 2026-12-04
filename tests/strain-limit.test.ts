@@ -17,7 +17,7 @@ import { DistanceConstraint } from '../src/avbd3d/ref/forces.ts';
 import { Solver } from '../src/avbd3d/ref/solver.ts';
 import { GpuSolver3D } from '../src/avbd3d/gpu/solver.ts';
 import { World, type WorldOptions } from '../src/lib/world.ts';
-import { JOINT_FLOATS, J_DIST_LIMIT, J_DIST_LIMIT_LAMBDA, J_DIST_LIMIT_PENALTY } from '../src/avbd3d/gpu/layout.ts';
+import { JOINT_FLOATS, J_DIST_LIMIT, J_DIST_LIMIT_PENALTY, J_LAM_LIN } from '../src/avbd3d/gpu/layout.ts';
 import { checkJointTuning, tuneJointsWGSL } from '../src/avbd3d/gpu/wgsl-joint-tuning.ts';
 import { makeParticleSolveWGSL } from '../src/avbd3d/gpu/wgsl-particles.ts';
 import { solveBodyAuxWGSL, solveWGSLFor } from '../src/avbd3d/gpu/wgsl-solve.ts';
@@ -197,7 +197,7 @@ test('the strain limit is a variant: the default modules hold none of it; the re
         const base = solveWGSLFor(distance, hinge, sensorProof);
         assert.ok(!base.includes('limitForce'));
         const on = limitSolveWGSL(base);
-        for (const fn of ['fn limitC(', 'fn limitForce(', 'fn limitDual(', 'limitDual(k, len)']) assert.ok(on.includes(fn), `${distance} ${hinge} ${sensorProof}: ${fn}`);
+        for (const fn of ['fn limitC(', 'fn limitForce(', 'fn limitPenalty(', 'limitPenalty(k, length(']) assert.ok(on.includes(fn), `${distance} ${hinge} ${sensorProof}: ${fn}`);
         // Joint tuning still applies on top (its rewrites touch joint rows only)
         assert.ok(tuneJointsWGSL(on, checkJointTuning({ alpha: 0.9, loadPenalty: 1 }, 't')).includes('JOINT_ALPHA'));
       }
@@ -229,7 +229,7 @@ async function firstUse(extra: Partial<WorldOptions>) {
   world.step();
   marks.push(f.log.length);
   world.addJoint(a, b, { type: 'hinge', axisA: [0, 0, 1] });
-  world.addDistanceConstraints([[{ set, index: 8 }, { point: [1, 1, 0] }]], { stiffness: 'hard', strainLimit: 0.1 });
+  world.addDistanceConstraints([[{ set, index: 8 }, { point: [1, 1, 0] }]], { stiffness: 300, strainLimit: 0.1 });
   limited.setEnabled(false);
   world.step();
   world.destroy();
@@ -254,9 +254,9 @@ test('a World compiles the strain-limit modules only at its first limited elemen
     const hinged = modules(after).filter((m) => m.includes('T_HINGE'));
     assert.ok(hinged.includes(tuneJointsWGSL(limitSolveWGSL(solveWGSLFor('rigid', true)), tuning)) && hinged.every((m) => m.includes('limitForce')));
     assert.ok(!modules(after).some((m) => m.includes('fn primalParticles')));
-    // Disabling a limited set zeroes both lanes' λ (two floats) as well as the penalties
-    const lambdaWrites = after.filter((l) => l.startsWith('w joints 3d @') && l.split(' ')[4] === '0,0,0,0,0,0,0,0');
-    assert.ok(lambdaWrites.length >= 2, 'λ x and y cleared');
+    // Disabling a limited set zeroes its penalties, the limit's (lane y) with the element's, and its λ, as on main
+    const zeros = (bytes: number) => after.filter((l) => l.startsWith('w joints 3d @') && l.split(' ')[4] === new Array(bytes).fill(0).join(',')).length;
+    assert.ok(zeros(16) >= 2 && zeros(4) >= 2, 'penalties and λ cleared');
   }
 });
 
@@ -269,6 +269,9 @@ test('strainLimit: refused unless a finite fraction >= 0, and on a rigid-body en
     assert.throws(() => world.addDistanceConstraints(set, [0, 1], { stiffness: 100, strainLimit: bad as never }), /strainLimit is a finite fraction of at least 0/, String(bad));
   }
   assert.throws(() => world.addDistanceConstraints([[{ set, index: 0 }, { body: box }]], { stiffness: 100, strainLimit: 0.02 }), /strainLimit needs particles or world points/);
+  // A hard element already holds its length (its limit would be ignored): refused
+  assert.throws(() => world.addDistanceConstraints(set, [0, 1], { stiffness: 'hard', strainLimit: 0.02 }), /strainLimit is for finite stiffness/);
+  world.addDistanceConstraints(set, [0, 1], { stiffness: 'hard', strainLimit: 0 });
   // ...without a limit the same pair is fine; a world point end is fine with one
   world.addDistanceConstraints([[{ set, index: 0 }, { body: box }]], { stiffness: 100 });
   world.addDistanceConstraints([[{ set, index: 1 }, { point: [0, 1, 0] }]], { stiffness: 100, strainLimit: 0.02 });
@@ -284,7 +287,7 @@ test('strainLimit: refused unless a finite fraction >= 0, and on a rigid-body en
   assert.throws(() => new GpuSolver3D(fakeDevice().device, ref), /strain limit needs particles or a world point at its ends, not a rigid body/);
 });
 
-test('GpuSolver3D from a reference: a limited element\'s record holds ε, its penalty and λ in lane y; other records are unchanged', () => {
+test('GpuSolver3D from a reference: a limited element\'s record holds ε and its penalty in lane y (λ stays 0); other records are unchanged', () => {
   const f = fakeDevice();
   const ref = new Solver();
   const a = new Particle(ref, 0, 0.04, [0, 0, 1]);
@@ -294,7 +297,6 @@ test('GpuSolver3D from a reference: a limited element\'s record holds ε, its pe
   const limited = new DistanceConstraint(ref, b, c, [0, 0, 0], [0, 0, 0], 2e4);
   limited.limit = 0.05;
   limited.penaltyLimit = 123;
-  limited.lambdaLimit = 4.5;
   const gpu = new GpuSolver3D(f.device, ref);
   assert.equal(gpu.strainLimitCode, true);
   // The last write of each slot's whole record
@@ -302,8 +304,8 @@ test('GpuSolver3D from a reference: a limited element\'s record holds ε, its pe
     const line = f.log.filter((l) => l.startsWith(`w joints 3d @${k * JOINT_FLOATS * 4} `)).map((l) => l.split(' ')[4].split(',').map(Number)).filter((b) => b.length === JOINT_FLOATS * 4).at(-1)!;
     return new Float32Array(new Uint8Array(line).buffer);
   };
-  assert.deepEqual([rec(1)[J_DIST_LIMIT], rec(1)[J_DIST_LIMIT_PENALTY], rec(1)[J_DIST_LIMIT_LAMBDA]], [Math.fround(0.05), 123, 4.5]);
-  assert.deepEqual([rec(0)[J_DIST_LIMIT], rec(0)[J_DIST_LIMIT_PENALTY], rec(0)[J_DIST_LIMIT_LAMBDA]], [0, 0, 0]);
+  assert.deepEqual([rec(1)[J_DIST_LIMIT], rec(1)[J_DIST_LIMIT_PENALTY], rec(1)[J_LAM_LIN + 1]], [Math.fround(0.05), 123, 0]);
+  assert.deepEqual([rec(0)[J_DIST_LIMIT], rec(0)[J_DIST_LIMIT_PENALTY], rec(0)[J_LAM_LIN + 1]], [0, 0, 0]);
   assert.equal(plain.limit, 0);
   gpu.destroy();
 });
@@ -351,15 +353,16 @@ test('reference: a limit that never acts changes nothing, bit for bit', () => {
     loose.ref.step();
   }
   plain.particles.forEach((p, i) => assert.deepEqual([...loose.particles[i].positionLin], [...p.positionLin], `particle ${i}`));
-  assert.ok(loose.structural.every((e) => e.lambdaLimit === 0));
+  // Its penalty never ramped: each warm start leaves it at PENALTY_MIN
+  assert.ok(loose.structural.every((e) => e.penaltyLimit === 1));
 });
 
 test('reference: a heavy strip of soft elements rests at its limit, and the limit only pulls', () => {
   // CLOTH_DESIGN §8.3: material 2e3 N/m, limit 2%. A 12-particle column of 0.05 kg each at 5 cm,
   // pinned at the top: unlimited, the top element would rest 27% stretched (0.55 kg × g / (2e3 N/m × 5 cm)).
-  // Bound (stated before measuring): largest strain at rest <= 2% + 0.2%; λ >= 0 always; at rest (the
-  // last 100 steps) a row more than 0.2% below the limit holds no λ. While the strip first bounces, a row
-  // can keep λ > 0 below the limit (kC + λ > 0 with C < 0 after a shock); measured and reported.
+  // Bound (stated before measuring): largest strain at rest (the last 100 steps) <= 2% + 0.2%. The
+  // limit row only pulls: its force k_l·C is applied only while C > 0, so the lower elements, which
+  // carry less than the material holds at 2%, rest below the limit while the top ones are at it.
   const ref = new Solver();
   ref.iterations = 20;
   let prev = new Particle(ref, 0, 0.02, [0, 0, 1]);
@@ -371,22 +374,17 @@ test('reference: a heavy strip of soft elements rests at its limit, and the limi
     column.push(e);
     prev = p;
   }
-  let negative = 0;
-  let pullingWhileSlack = 0;
-  let deepest = 0;
+  let worst = 0;
   for (let f = 0; f < 600; f++) {
     ref.step();
-    for (const e of column) {
-      if (e.lambdaLimit < 0) negative++;
-      if (e.lambdaLimit > 0) deepest = Math.max(deepest, 0.02 - strainOf(e));
-      if (f >= 500 && strainOf(e) < 0.018 && e.lambdaLimit > 0) pullingWhileSlack++;
-    }
+    if (f >= 500) worst = Math.max(worst, ...column.map(strainOf));
   }
-  const worst = Math.max(...column.map(strainOf));
-  console.log(`heavy strip at rest: largest strain ${(100 * worst).toFixed(3)}%, rows active ${column.filter((e) => e.lambdaLimit > 0).length} of ${column.length}; λ > 0 at most ${(100 * deepest).toFixed(4)}% below the limit`);
+  const atLimit = column.filter((e) => strainOf(e) > 0.0199).length;
+  console.log(`heavy strip at rest: largest strain ${(100 * worst).toFixed(3)}%, ${atLimit} of ${column.length} elements at the limit; limit penalties ${column.map((e) => e.penaltyLimit.toExponential(1)).join(' ')}`);
   assert.ok(worst <= 0.022, `largest strain ${worst}`);
-  assert.equal(negative, 0);
-  assert.equal(pullingWhileSlack, 0);
-  // The lower elements carry less than the limit's load: slack, with no multiplier
-  assert.ok(column.some((e) => e.lambdaLimit === 0 && strainOf(e) < 0.02));
+  assert.ok(atLimit > 0, 'the top elements rest at the limit');
+  // The lowest element carries one particle (0.49 N, 0.5% at 2e3 N/m): slack, so its limit row adds
+  // nothing, although its penalty ramped while the strip first fell (and decays by γ a step)
+  const last = column[column.length - 1];
+  assert.ok(strainOf(last) < 0.02, `the lowest element: strain ${strainOf(last)}`);
 });

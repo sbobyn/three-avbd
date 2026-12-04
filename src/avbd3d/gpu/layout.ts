@@ -190,8 +190,8 @@ export const T_SPRING = 2;
  * Opt-in strain limit (STE-3653, D3-2, 2026-12-03; ./wgsl-strain-limit.ts, ../ref/forces.ts
  * DistanceConstraint `limit`), lane y of the same record, all 0 without one:
  * - J_DIST_LIMIT (rB.w): ε, the limit row holds |pA - pB| <= (1 + ε)·rest; 0: none
- * - J_DIST_LIMIT_PENALTY (penLin.y), J_DIST_LIMIT_LAMBDA (lamLin.y, >= 0): the hard one-sided row's
- *   (it has no stabilization, so no C(x-))
+ * - J_DIST_LIMIT_PENALTY (penLin.y): the one-sided row's penalty (it keeps no multiplier and has no
+ *   stabilization, so lamLin.y and c0Lin.y stay 0)
  */
 export const T_DISTANCE = 3;
 export const J_DIST_PENALTY = J_PEN_LIN;
@@ -200,7 +200,6 @@ export const J_DIST_LAMBDA = J_LAM_LIN;
 export const J_DIST_C0 = J_C0_LIN;
 export const J_DIST_REST = J_RA + 3;
 export const J_DIST_LIMIT_PENALTY = J_PEN_LIN + 1;
-export const J_DIST_LIMIT_LAMBDA = J_LAM_LIN + 1;
 export const J_DIST_LIMIT = J_RB + 3;
 
 /**

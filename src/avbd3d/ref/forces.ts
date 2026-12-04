@@ -391,6 +391,13 @@ export class Spring extends Force {
 }
 
 /**
+ * A distance element's strain-limit ramp, as a multiple of β (Eq. 12): the limit row ramps 100 times
+ * faster than a finite element (measured: at 10 sheets stretched up to twice as far, and 1000 stretched
+ * the 4 m curtain more at 20 iterations; docs/CLOTH_DESIGN.md "D3-2 progress"). The GPU variant reads it here.
+ */
+export const LIMIT_RAMP = 100;
+
+/**
  * Distance element, not in the demo: one row, C = |pA − pB| − rest, between two blocks, each a
  * particle or a rigid body (anchors rA, rB in the body frame; 0 on a particle). When bodyA is
  * null, rA is a world point. Stiffness Infinity (or null) makes the row hard: a multiplier λ
@@ -399,14 +406,15 @@ export class Spring extends Force {
  * (Eq. 16), unlike `Spring`, the demo's, which applies its full stiffness at once. 0 disables it.
  * rest < 0 takes the current distance.
  *
- * Opt-in strain limit (`limit` ε > 0; STE-3653, D3-2, docs/CLOTH_DESIGN.md §1.2 E): a second, hard,
- * one-sided row on the same Jacobian, C = |pA − pB| − (1 + ε)·rest, that only pulls: its force
- * k_l·C + λ_l acts while it is above 0 and is skipped (adding nothing to either side) while it is
- * not, λ_l ≥ 0 (a contact's normal turned inside out), and its penalty ramps (Eq. 12) only while it
- * acts. Unlike a hard row it has no stabilization (Eq. 18): an excess at the step's start is
- * corrected within the step (at α = 0.99 it was carried, and sheets stretched twice as far; measured
- * in docs/CLOTH_DESIGN.md "D3-2 progress"). Default 0: none, and every result is what it was without
- * the field. Not in the VBD comparison mode.
+ * Opt-in strain limit (`limit` ε > 0; STE-3653, D3-2, docs/CLOTH_DESIGN.md §1.2 E): a second,
+ * one-sided row on the same Jacobian, C = |pA − pB| − (1 + ε)·rest, that only pulls: its force k_l·C
+ * acts while C > 0 and is skipped (adding nothing to either side) while it is not. It keeps no
+ * multiplier: its penalty is warm-started as any (Eq. 19), from PENALTY_MIN, and ramps (Eq. 12) at
+ * LIMIT_RAMP·β, only while the row acts, up to PENALTY_MAX. A hard row (λ, with or without Eq. 18's
+ * stabilization) was measured first: unstabilized it diverged at 10 iterations, stabilized it barely
+ * limited (docs/CLOTH_DESIGN.md "D3-2 progress"). A hard element ignores its limit (it already holds
+ * its length). Default 0: none, and every result is what it was without the field. Not in the VBD
+ * comparison mode.
  */
 export class DistanceConstraint extends Force {
   readonly rA: V3;
@@ -419,9 +427,8 @@ export class DistanceConstraint extends Force {
   lambda = 0;
   /** Strain limit ε (fraction of rest; 0: none): the limit row holds |pA − pB| ≤ (1 + ε)·rest. */
   limit = 0;
-  /** The limit row's penalty and multiplier (≥ 0). */
+  /** The limit row's penalty. */
   penaltyLimit = 0;
-  lambdaLimit = 0;
 
   constructor(
     solver: Solver,
@@ -451,11 +458,8 @@ export class DistanceConstraint extends Force {
   initialize(): boolean {
     const { solver } = this;
     this.C0 = this.evaluate() - this.rest;
-    if (this.limit > 0) {
-      // The limit row's warm start (Eq. 19), as a hard row's
-      this.lambdaLimit = solver.vbd ? 0 : Math.max(this.lambdaLimit * solver.alpha * solver.gamma, 0);
-      this.penaltyLimit = solver.vbd ? 0 : clamp(this.penaltyLimit * solver.gamma, PENALTY_MIN, PENALTY_MAX);
-    }
+    // The limit row's warm start (Eq. 19)
+    if (this.limit > 0) this.penaltyLimit = solver.vbd ? 0 : clamp(this.penaltyLimit * solver.gamma, PENALTY_MIN, PENALTY_MAX);
 
     // VBD comparison mode: a hard row becomes a spring of vbdStiffness, with no dual variable
     if (solver.vbd) {
@@ -544,16 +548,10 @@ export class DistanceConstraint extends Force {
     // Ramp the penalty (Eq. 12), clamped to material stiffness (Eq. 16)
     this.penalty = min(this.penalty + solver.betaLin * Math.abs(c), min(this.stiffness, PENALTY_MAX));
 
-    if (this.limit > 0) {
-      // The limit row: λ ≥ 0 (Eq. 11 clamped as a contact's), and it ramps only while it pulls
+    // The limit row ramps (Eq. 12, LIMIT_RAMP·β) only while it pulls
+    if (this.limit > 0 && this.stiffness !== Infinity) {
       const cl = len - this.limitLength;
-      const fl = this.penaltyLimit * cl + this.lambdaLimit;
-      if (fl > 0) {
-        this.lambdaLimit = fl;
-        this.penaltyLimit = min(this.penaltyLimit + solver.betaLin * Math.abs(cl), PENALTY_MAX);
-      } else {
-        this.lambdaLimit = 0;
-      }
+      if (cl > 0) this.penaltyLimit = min(this.penaltyLimit + LIMIT_RAMP * solver.betaLin * cl, PENALTY_MAX);
     }
   }
 
@@ -562,9 +560,10 @@ export class DistanceConstraint extends Force {
     return this.rest * (1 + this.limit);
   }
 
-  /** The limit row's force at separation `len`, or 0 while it would not pull. */
+  /** The limit row's force at separation `len`: 0 while it would not pull, and on a hard element. */
   private limitForce(len: number): number {
-    const f = this.penaltyLimit * (len - this.limitLength) + this.lambdaLimit;
+    if (this.stiffness === Infinity) return 0;
+    const f = this.penaltyLimit * (len - this.limitLength);
     return f > 0 ? f : 0;
   }
 }

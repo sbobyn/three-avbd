@@ -32,12 +32,14 @@ export interface DistanceOptions {
   rest?: number | ArrayLike<number>;
   /**
    * Opt-in strain limit ε (2026-12-03, STE-3653 D3-2, docs/CLOTH_DESIGN.md §1.2 E): a fraction of
-   * the rest length. Each pair also gets a hard, one-sided row that pulls its ends together only while
-   * they are more than (1 + ε)·rest apart (held by a multiplier, as 'hard' is), and adds nothing while
-   * they are not, so a soft cloth edge stays soft in its working range and stops stretching at the
-   * limit. Ends must be particles or world points (a rigid-body end throws). The World compiles the
-   * limit's shader variant at the first such call. Default 0: none (exactly as without the option).
-   * Measured on the M4 Max only (docs/FINDINGS.md, STE-3653 D3-2).
+   * the rest length. Each pair also gets a one-sided row that pulls its ends together only while
+   * they are more than (1 + ε)·rest apart, with a penalty that ramps 100 times faster than the
+   * element's own, and adds nothing while they are not, so a soft cloth edge stays soft in its working
+   * range and stretches little past the limit (how little depends on iterations and step rate:
+   * docs/FINDINGS.md). Not with `stiffness: 'hard'` (a hard element already holds its length: throws).
+   * Ends must be particles or world points (a rigid-body end throws). The World compiles the limit's
+   * shader variant at the first such call. Default 0: none (exactly as without the option). Measured
+   * on the M4 Max only (docs/FINDINGS.md, STE-3653 D3-2).
    */
   strainLimit?: number;
 }

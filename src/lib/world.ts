@@ -2313,6 +2313,7 @@ export class World {
     const stiffness = constraintStiffness(options?.stiffness, what, false);
     const strainLimit = options!.strainLimit ?? 0;
     checkStrainLimit(strainLimit, what);
+    if (strainLimit > 0 && stiffness === 'hard') throw new Error(`${what}: a strainLimit is for finite stiffness; a hard element already holds its length`);
     const ends = pairs.map((pair, k): [PlacedEnd, PlacedEnd] => {
       if (!Array.isArray(pair) || pair.length !== 2) throw new TypeError(`${what}: pair ${k} has two ends`);
       const [a, b] = [this.distanceEnd(pair[0], what), this.distanceEnd(pair[1], what)];

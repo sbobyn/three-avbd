@@ -5,15 +5,19 @@
 // for byte. Each rewrite names the exact text it replaces and fails loudly if a later edit of
 // ./wgsl-solve.ts or ./wgsl-particles.ts moved it, so the limit is never dropped silently.
 //
-// The limit is a second, hard, one-sided row in the element's own record (layout.ts T_DISTANCE,
-// lane y): C = |pA - pB| - (1 + ε)·rest with ε in J_DIST_LIMIT (rB.w; 0: none), penalty
-// J_DIST_LIMIT_PENALTY (penLin.y) and multiplier J_DIST_LIMIT_LAMBDA (lamLin.y, >= 0). Its force
-// k_l C + λ_l acts only while it is above 0 (it pulls the ends together); while slack the row adds
-// nothing to the particle's system and its penalty does not ramp. Unlike a hard element it has no
-// stabilization (Eq. 18): a step-start excess is corrected within the step, not carried at α (measured,
-// docs/CLOTH_DESIGN.md "D3-2 progress"). Only the particle primal holds the row: a limited element has
+// The limit is a second, one-sided row in the element's own record (layout.ts T_DISTANCE, lane y):
+// C = |pA - pB| - (1 + ε)·rest with ε in J_DIST_LIMIT (rB.w; 0: none) and penalty
+// J_DIST_LIMIT_PENALTY (penLin.y). Its force k_l·C acts only while C > 0 (it pulls the ends
+// together); while slack the row adds nothing to the particle's system. It is a ramped row with no
+// multiplier and no ceiling below PENALTY_MAX: its penalty ramps (Eq. 12) only while it acts, at
+// LIMIT_RAMP times β, and is warm-started as any penalty (Eq. 19). A hard row (with λ, unstabilized
+// or stabilized) was measured first and diverged at 10 iterations or was weak
+// (docs/CLOTH_DESIGN.md "D3-2 progress"). A hard element ignores its limit (it already holds its
+// length; World refuses the pair). Only the particle primal holds the row: a limited element has
 // particles or world points at its ends (GpuSolver3D refuses one on a rigid body), so the rigid primal
 // is untouched.
+
+import { LIMIT_RAMP } from '../ref/forces.ts';
 
 /** The limit's helpers, after DISTANCE_WGSL's distanceGeometric (in the solve and particle modules). */
 const LIMIT_HELPERS_WGSL = /* wgsl */ `
@@ -22,20 +26,19 @@ fn limitC(k: Joint, len: f32) -> f32 {
   return len - k.rA.w * (1.0 + k.rB.w);
 }
 
-/** The limit row's force at separation len, or 0 while it would not pull or there is no limit. */
+/** The limit row's force at separation len: 0 while slack, without a limit, or on a hard element. */
 fn limitForce(k: Joint, len: f32) -> f32 {
-  if (k.rB.w <= 0.0) { return 0.0; }
-  return max(k.penLin.y * limitC(k, len) + k.lamLin.y, 0.0);
+  if (k.rB.w <= 0.0 || k.penLin.w >= HARD) { return 0.0; }
+  return max(k.penLin.y * limitC(k, len), 0.0);
 }
 `;
 
-/** The limit row's dual update: x, λ (Eq. 11, at least 0); y, the penalty, ramped (Eq. 12) only while it pulls. */
+/** The limit row's penalty after the dual update: ramped (Eq. 12, LIMIT_RAMP·β) only while it pulls. */
 const LIMIT_DUAL_WGSL = /* wgsl */ `
-fn limitDual(k: Joint, len: f32) -> vec2f {
+fn limitPenalty(k: Joint, len: f32) -> f32 {
   let c = limitC(k, len);
-  let f = k.penLin.y * c + k.lamLin.y;
-  if (f <= 0.0) { return vec2f(0.0, k.penLin.y); }
-  return vec2f(f, min(k.penLin.y + params.betaLin * abs(c), PENALTY_MAX));
+  if (c <= 0.0 || k.penLin.w >= HARD) { return k.penLin.y; }
+  return min(k.penLin.y + ${LIMIT_RAMP.toFixed(1)} * params.betaLin * c, PENALTY_MAX);
 }
 `;
 
@@ -54,7 +57,7 @@ function rewrite(code: string, from: string, to: string, what: string): string {
  */
 export function limitSolveWGSL(code: string): string {
   let s = rewrite(code, HELPERS_AFTER, HELPERS_AFTER + LIMIT_HELPERS_WGSL + LIMIT_DUAL_WGSL, "distanceGeometric's end");
-  // warmStartDistance: the row's warm start (Eq. 19) as a hard row's, from PENALTY_MIN when cold
+  // warmStartDistance: the row's penalty from PENALTY_MIN when cold, else decayed (Eq. 19)
   s = rewrite(
     s,
     '    joints[j].penLin = vec4f(min(PENALTY_MIN, k.penLin.w), 0.0, 0.0, k.penLin.w);\n',
@@ -63,22 +66,18 @@ export function limitSolveWGSL(code: string): string {
   );
   s = rewrite(
     s,
-    '  joints[j].lamLin = vec4f(k.lamLin.x * (params.alpha * params.gamma), 0.0, 0.0, k.lamLin.w);\n',
-    '  joints[j].lamLin = vec4f(k.lamLin.x * (params.alpha * params.gamma), k.lamLin.y * (params.alpha * params.gamma), 0.0, k.lamLin.w);\n',
-    "warmStartDistance's λ decay",
-  );
-  s = rewrite(
-    s,
     '  joints[j].penLin = vec4f(min(clamp(k.penLin.x * params.gamma, PENALTY_MIN, PENALTY_MAX), k.penLin.w), 0.0, 0.0, k.penLin.w);\n',
     '  joints[j].penLin = vec4f(min(clamp(k.penLin.x * params.gamma, PENALTY_MIN, PENALTY_MAX), k.penLin.w), select(0.0, clamp(k.penLin.y * params.gamma, PENALTY_MIN, PENALTY_MAX), k.rB.w > 0.0), 0.0, k.penLin.w);\n',
     "warmStartDistance's penalty decay",
   );
-  // dualDistance: the limit row after the element's own (whose writes zero lane y)
+  // dualDistance: the limit row after the element's own (whose write zeroes lane y). The length is
+  // computed again rather than shared with the line above: sharing it changed the compiled round-off of
+  // rows with no limit (measured, tests-gpu/strain-limit.gpu.test.ts bit-identity).
   const ramp = '  joints[j].penLin = vec4f(min(pen + params.betaLin * abs(c), min(k.penLin.w, PENALTY_MAX)), 0.0, 0.0, k.penLin.w);\n';
   s = rewrite(
     s,
     ramp,
-    ramp + '  if (k.rB.w > 0.0) {\n    let l = limitDual(k, length(jointLinC(k, a, b)));\n    joints[j].lamLin.y = l.x;\n    joints[j].penLin.y = l.y;\n  }\n',
+    ramp + '  if (k.rB.w > 0.0) {\n    joints[j].penLin.y = limitPenalty(k, length(jointLinC(k, a, b)));\n  }\n',
     "dualDistance's ramp",
   );
   return s;

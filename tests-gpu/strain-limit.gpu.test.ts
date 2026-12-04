@@ -2,14 +2,14 @@
 // §8.3), against the CPU reference's DistanceConstraint `limit`:
 // - seeded single steps with fixed sequential colours (the method of distance.gpu.test.ts) on a
 //   corner-hung sheet whose limits are active, and on a world-point element: poses, and over two
-//   steps the limit row's λ and penalty;
+//   steps the limit row's penalty (it keeps no λ: lane y's λ stays 0);
 // - a short run from one seed (GPU not reseeded) against the reference;
 // - a sheet that never reaches its limit is bit-identical to the same sheet without the option;
-// - a heavy strip of soft elements rests at its limit; λ is never negative.
+// - a heavy strip of soft elements rests at its limit, its lowest element slack.
 // Bounds were stated before measuring; measured values are printed.
 
 import assert from 'node:assert/strict';
-import { B_POS, BODY_FLOATS, J_DIST_LIMIT_LAMBDA, J_DIST_LIMIT_PENALTY, JOINT_FLOATS } from '../src/avbd3d/gpu/layout.ts';
+import { B_POS, BODY_FLOATS, J_DIST_LIMIT_PENALTY, J_LAM_LIN, JOINT_FLOATS } from '../src/avbd3d/gpu/layout.ts';
 import { GpuSolver3D } from '../src/avbd3d/gpu/solver.ts';
 import { Particle } from '../src/avbd3d/ref/body.ts';
 import { DistanceConstraint } from '../src/avbd3d/ref/forces.ts';
@@ -85,14 +85,16 @@ async function particleDiff(gpu: GpuSolver3D, ref: Solver): Promise<number> {
 }
 
 const slotOf = (ref: Solver, e: DistanceConstraint) => ref.forces.filter((f) => f instanceof DistanceConstraint).indexOf(e);
-const active = (es: DistanceConstraint[]) => es.filter((e) => e.lambdaLimit > 0).length;
+const lengthOf = (e: DistanceConstraint) => Math.hypot(...[0, 1, 2].map((k) => (e.bodyA ? e.bodyA.positionLin[k] : e.rA[k]) - e.bodyB.positionLin[k]));
+/** Limited elements past their limit on the reference (the rows that act). */
+const active = (es: DistanceConstraint[]) => es.filter((e) => lengthOf(e) > e.limitLength).length;
 
-gpuTest('strain limit: seeded single steps and two-step λ match the CPU reference with limits active', async (device) => {
+gpuTest('strain limit: seeded single steps and two-step limit penalties match the CPU reference with limits active', async (device) => {
   // Bounds (stated before measuring, as distance.gpu.test.ts's): poses < 1e-5 m on a single step and
-  // < 2e-5 m over two; the limit row's λ within 2e-3 relative to max(1 N, λ); its penalty within 1e-4
-  // relative. Measured, the penalty missed that bound (4.5e-4): a row just past its limit ramps by β|C|
-  // with C = len - (1 + ε)·rest a difference of nearly equal f32 lengths (a few ulps of 0.05 m are ~1e-8 m),
-  // so its penalty's relative error is C's. Asserted at λ's 2e-3, reported as a miss (docs/FINDINGS.md).
+  // < 2e-5 m over two; the limit row's penalty within 1e-4 relative. Measured on the first (λ-carrying)
+  // version, the penalty missed that bound (4.5e-4): a row just past its limit ramps by its β times C,
+  // C = len - (1 + ε)·rest a difference of nearly equal f32 lengths (a few ulps of 0.05 m are ~1e-8 m),
+  // so its penalty's relative error is C's. Asserted at 2e-3, reported as a miss (docs/FINDINGS.md).
   for (const [name, build] of [['corner-hung 6 × 6, 2e3 N/m, 40 kg/m², 2%', () => refSheet(6, 2e3, 0.02, 40)], ['world point, 5%', worldPointScene]] as const) {
     const { ref, structural } = build();
     let frame = 0;
@@ -103,7 +105,6 @@ gpuTest('strain limit: seeded single steps and two-step λ match the CPU referen
       }
       let on = active(structural);
       const gpu = seeded(device, ref);
-      let lambda = 0;
       let penalty = 0;
       let pose = 0;
       for (let s = 0; s < 2; s++) {
@@ -116,15 +117,13 @@ gpuTest('strain limit: seeded single steps and two-step λ match the CPU referen
         const joints = await gpu.readJoints();
         for (const e of structural) {
           const o = slotOf(ref, e) * JOINT_FLOATS;
-          assert.ok(joints[o + J_DIST_LIMIT_LAMBDA] >= 0, 'λ >= 0');
-          lambda = Math.max(lambda, Math.abs(joints[o + J_DIST_LIMIT_LAMBDA] - e.lambdaLimit) / Math.max(1, e.lambdaLimit));
+          assert.equal(joints[o + J_LAM_LIN + 1], 0, 'no λ in lane y');
           if (e.penaltyLimit > 0) penalty = Math.max(penalty, Math.abs(joints[o + J_DIST_LIMIT_PENALTY] - e.penaltyLimit) / e.penaltyLimit);
         }
       }
-      console.log(`${name}, from frame ${at} (at most ${on} of ${structural.length} limits active): pose ${pose.toExponential(2)} m, λ ${lambda.toExponential(2)}, penalty ${penalty.toExponential(2)} (relative)`);
+      console.log(`${name}, from frame ${at} (at most ${on} of ${structural.length} limits active): pose ${pose.toExponential(2)} m, penalty ${penalty.toExponential(2)} (relative)`);
       assert.ok(on > 0, `${name} frame ${at}: some limit active`);
       assert.ok(pose < 2e-5, `${name} frame ${at}: two-step pose diff ${pose}`);
-      assert.ok(lambda < 2e-3, `${name} frame ${at}: λ ${lambda}`);
       assert.ok(penalty < 2e-3, `${name} frame ${at}: penalty ${penalty}`);
       gpu.destroy();
     }
@@ -199,7 +198,7 @@ async function worldSheet(device: GPUDevice, limit: number | undefined, iteratio
   world.addDistanceConstraints(set, bend, { stiffness: 5e3 });
   // The largest structural strain, read every 4 frames
   let peak = 0;
-  let p = new Float32Array(0);
+  let p: Float32Array = new Float32Array(0);
   for (let f = 1; f <= frames; f++) {
     world.step();
     if (f % 4 !== 0 && f !== frames) continue;
@@ -248,7 +247,8 @@ gpuTest('strain limit: a sheet that never reaches its limit is bit-identical to 
 gpuTest('strain limit: a heavy strip of soft elements rests at its limit on the GPU, and the limit only pulls', async (device) => {
   // CLOTH_DESIGN §8.3: material 2e3 N/m, limit 2%; a 12-particle column of 0.05 kg at 5 cm, top pinned
   // (unlimited it would rest 27% stretched at the top). Bounds (stated before measuring): largest strain
-  // at rest <= 2.2%; λ >= 0 on every row; a row more than 0.2% below its limit holds no λ at rest.
+  // at rest <= 2.2%; the top elements at the limit and the lowest (one particle's weight, 0.5%) slack;
+  // no λ in lane y.
   const world = await World.create({ device, maxBodies: 4, maxParticles: 16, iterations: 20 });
   const positions: number[] = [];
   const masses: number[] = [];
@@ -264,10 +264,10 @@ gpuTest('strain limit: a heavy strip of soft elements rests at its limit on the 
   const joints = await world.solver.readJoints();
   const p = set.positions;
   const strains = pairs.map(([a, b]) => Math.hypot(p[3 * a] - p[3 * b], p[3 * a + 1] - p[3 * b + 1], p[3 * a + 2] - p[3 * b + 2]) / 0.05 - 1);
-  const lambdas = strip.slots.map((slot) => joints[slot * JOINT_FLOATS + J_DIST_LIMIT_LAMBDA]);
-  console.log(`GPU heavy strip at rest: largest strain ${(100 * Math.max(...strains)).toFixed(3)}%, ${lambdas.filter((l) => l > 0).length} of 12 limits active, λ ${lambdas.map((l) => l.toFixed(3)).join(' ')}`);
+  const atLimit = strains.filter((e) => e > 0.0199).length;
+  console.log(`GPU heavy strip at rest: largest strain ${(100 * Math.max(...strains)).toFixed(3)}%, ${atLimit} of 12 at the limit; strains ${strains.map((e) => (100 * e).toFixed(2)).join(' ')}%`);
   assert.ok(Math.max(...strains) <= 0.022, `largest strain ${Math.max(...strains)}`);
-  assert.ok(lambdas.every((l) => l >= 0));
-  strains.forEach((e, k) => assert.ok(!(e < 0.018 && lambdas[k] > 0), `row ${k}: ${e} with λ ${lambdas[k]}`));
+  assert.ok(atLimit > 0 && strains[11] < 0.02, 'top elements at the limit, the lowest slack');
+  assert.ok(strip.slots.every((slot) => joints[slot * JOINT_FLOATS + J_LAM_LIN + 1] === 0), 'no λ in lane y');
   world.destroy();
 });
