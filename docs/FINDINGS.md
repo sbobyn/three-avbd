@@ -36,6 +36,126 @@ Dawn (`apple · metal-3`), branch `ste-3653-aero` from `main` at `5ae4d68`. Ever
   the drag, 120 Hz, 20 iterations, 10 s: closest unjoined pair 42.7 mm (r 25 mm, bound 14 mm), strain 2.16%; without
   self-collision they pass through each other (1.1 mm, strain 3.20%).
 
+## 2026-12-04 — f32 position precision away from the origin (STE-3701)
+
+Source: `main` at `e3e305c` plus the `f32-origin-precision` branch. API:
+[API.md "Position precision"](API.md#position-precision-opt-in--2026-12-04-ste-3701). Measured with
+`scripts/f32-origin.ts` (record: `docs/measurements/f32-origin-2026-12-04.json`), `scripts/f32-origin-lab.ts`,
+`scripts/position-precision-bench.ts`, `tests-gpu/position-precision.gpu.test.ts` and
+`tests/position-precision-variant.test.ts`. M4 Max, Node, Dawn (`apple · metal-3`). Another session's GPU
+tests shared the machine during the variant behaviour runs (not during the cost samples). Nothing here is
+for the M1 or the GTX 1080.
+
+**Reach.** Each case was run with every position offset by (d, d, d) and compared with the same case at
+d = 0. Default solver, World defaults unless stated:
+
+| Case (measure at 0 m) | 1 m | 10 m | 100 m | 1,000 m |
+|---|---|---|---|---|
+| Bending cantilever, the cloth worker's strip (droop 0.657 mm, exact 0.657) | −15.8% | −100% (never moves) | −100% | −100% |
+| Hanging 1 m sheet, distance elements only: sag (0.325 mm) / mean stretch (1.11e-4) | +0.04% / +0.07% | +6.9% / +6.6% | −13.1% / +4.5% | −12.2% / −14.9% |
+| Chain of 12 boxes on ball joints, released 10° from hanging: end's distance from the 0 m run's at 4 s / largest anchor gap (0.557 mm) | 6 µm / +0.02% | 2.9 mm / +0.8% | 143 mm / +0.7% | 1.40 m / +364% |
+| Stack of 10 boxes: mean speed over the 10th second (0.024 mm/s) / top's drop | −4% / 0 | +62% / +0.02% | +536% / +0.05% | +811% / +0.34% |
+| Box sliding down 10° at friction 0.15 for 3 s (1.161 m) | 0 | +0.01% | −1.19% | +1.55% |
+| 2 m pendulum at 5°, 20 s: period (2.841 s) / amplitude kept (0.499) | 0 / 0 | +0.01% / +0.08% | +0.10% / −0.12% | −0.53% / −4.68% |
+| Sphere rolling at 0.1 m/s for 5 s (500 mm) | 0 | +0.03% | −0.20% | −1.12% |
+| 64 boxes dropped with sleeping on: steps to sleep (220) | 0 | 0 | 0 | −13.6% (190) |
+
+Past 1%: the cantilever from 1 m, the sheet from 10 m, the stack's jitter from 10 m, the chain (its end
+4.0% of its length off at 100 m) and the slide from 100 m, the pendulum's amplitude, the roll and the
+sleep time at 1,000 m. Past 10%: the cantilever from 1 m, the stack's jitter from 10 m, the sheet from
+100 m, the chain (38.8% of its length) and the sleep time at 1,000 m. Stiff, slowly converging soft
+elements go first, at metres. Rigid bodies keep their gross motion to 100 m, and jitter and lose energy
+past that.
+
+**Mechanism: the primal update `x ← x − dx` loses the bits.** In a CPU model of the AVBD primal
+(`scripts/f32-origin-lab.ts`: a 10-particle vertical chain, k 3e3 N/m, 20 iterations, 30 s; f64 with f32
+rounding switched on at one site at a time), the stretch against the exact 179.85 µm:
+
+| f32 at | 0 m | 1 m | 10 m | 100 m | 1,000 m |
+|---|---|---|---|---|---|
+| the update `x − dx` | −0.51% | −1.19% | −11.45% | −83.03% | −100% |
+| the inertial target `x + v h + g h²` | 0 | 0 | 0 | 0 | +0.07% |
+| the constraint evaluation `x_a − x_b` | +0.01% | +0.01% | +0.13% | −2.16% | +16.0% |
+| the velocity `(x − x⁻) / h` | 0 | 0 | 0 | 0 | 0 |
+| all of them (as the GPU does) | as the update | | | | |
+
+A Newton step near rest moves a particle by less than half an ulp of its position (7.6 µm at 100 m),
+so the step is rounded away and the system stops where it is. More iterations do not help: each one
+rounds away again (the cloth worker measured −10.3% at 400 iterations at 1 m). Constraint evaluation from
+absolute positions is the second loss: a joint's error is the difference of two anchors, each rounded to
+ulp(x). That is noise of 61 µm a row at 1 km in the chain's hard rows, and the anchor gap there was 2.6 mm.
+The inertial target and the velocity recovery cost nothing measurable.
+
+**A second mechanism, found on the way: the compiler.** The fix keeps a sub-ulp part lo beside each
+position (below). Dawn's Metal backend reassociates float arithmetic: a two-sum's error term folds to 0,
+and `(hi_a − hi_b) + (lo_a − lo_b)` was regrouped so lo was rounded away again. With every hi difference
+behind an opaque `select` on a uniform, the cantilever's residual at 10 m, 100 m and 1 km went from
++0.24%, −0.74% and +4.9% to 0.00%, 0.00% and +0.01%. Two other suspects were measured and ruled out first:
+readback resolution (the droop read as hi + lo: unchanged) and rest geometry from unrounded positions
+(the strip built from f32-rounded positions: unchanged, `--f32-rest`).
+
+**Remedies compared.** Each was prototyped as an opt-in variant of the solve and particle modules, compiled
+only when asked for (the variants share the hi + lo evaluation and the barrier):
+
+| Remedy | Cantilever 100 m / 1 km | Sheet sag 1 km | Stack jitter 100 m / 1 km | Chain end at 4 s, 1 km | Pendulum amplitude 1 km |
+|---|---|---|---|---|---|
+| default | −100% / −100% | −12.2% | +536% / +811% | 1.40 m | −4.68% |
+| (i) displacement from the step's start (`'displacement'`) | −7.7% / −54% | −5.6% | +711% / +6,966% | 0.2 mm | +0.02% |
+| (iii) compensated two-float position (`'compensated'`) | 0.00% / +0.01% | +1.6% (readback) | +0.3% / +26% | 0.03 mm | +0.02% |
+| (ii) a local origin, clustered scene | = the 0 m run, by construction | | | | |
+
+- **(i) Displacement.** The step is solved in displacement from x⁻ and added to the f32 position once, at
+  its end. It removes the in-step loss, but the end-of-step add rounds again, so motion under half an ulp
+  a step is still lost: the cantilever stalls short. A resting stack's tiny corrections are rounded every
+  step: its jitter is worse than by default.
+- **(iii) Compensated.** lo is carried between steps, so nothing is ever rounded away. Within 0.02% of the
+  0 m run in every case through 100 m (stack jitter +0.26%). At 1,000 m: stack jitter +26% (0.026 against
+  0.021 mm/s), the slide −0.47%, everything else within 0.02%, apart from measures read from World
+  positions (f32 hi, 61 µm resolution: sheet sag +1.6%, stretch +1.0%, chain gap +3.7%). Sleep at 220
+  steps at every offset.
+- **(ii) A local origin.** API sketch: `World.create({ origin: [x, y, z] })` and `world.setOrigin(p)` (a
+  rebase), with every position in and out of the World offset on the host in f64: body and particle poses,
+  world anchors, static meshes and heightfields, targets and pins, queries and their hits, contact events,
+  `BodyMesh` and `ClothMesh` placement. A scene clustered within a few metres of its origin then runs as at
+  0 m, which is exact by construction, with no GPU cost; a rebase rewrites every record once. It cannot help
+  bodies spread across a large world (say, two piles 2 km apart): one origin leaves one of them far away.
+  An origin per particle set or body group needs a per-body origin index and an origin table. Contacts and
+  joints between groups would then need the origins' exact difference (f64, or a two-float pair) in every
+  evaluation. There is no free field in the body record and no binding left in the primal (eight storage
+  buffers), so that version is a layout change. A single World origin is a sound feature for scenes that
+  move as a whole (a vehicle, a level streamed around the camera). It is not a substitute for (iii).
+  Not prototyped, so it has no cost row.
+
+**Cost** (`scripts/position-precision-bench.ts`; one solver per variant from the same scene, step times
+interleaved, the GPU time per phase from timestamp queries, median of 10 isolated steps). No other GPU work
+ran during this sample (the bench checks before and after). A first sample that overlapped other sessions'
+tests gave deltas within 0.07 ms of these.
+
+| Scene | Default: step / GPU / solve | `'compensated'` | `'displacement'` | Dispatches |
+|---|---|---|---|---|
+| Brick ring 9k (9,132 bodies, 4 iterations) | 1.486 / 1.442 / 0.655 ms | 1.638 / 1.573 / 0.852 ms (+10.2% a step) | 1.664 / 1.638 / 0.852 ms | 119, unchanged |
+| Box columns 100k (100,001 bodies, 4 iterations) | 2.959 / 2.884 / 1.442 ms | 3.171 / 3.080 / 1.704 ms (+7.2% a step) | 3.167 / 3.080 / 1.704 ms | 68, unchanged |
+
+The solve phase costs 0.20 to 0.26 ms more: each primal pass reads lo and the step-start fields as well,
+and each update does a transfer. No pass, dispatch, buffer or binding is added; the primal stays at eight
+storage buffers. The particle primal takes the same rewrite and was not benched separately.
+
+**What making `'compensated'` the default would change.** Every dynamic body's trajectory, by rounding
+(bodies near the origin by an ulp-scale amount a step; the stack at 0 m rests at 0.021 against 0.024
+mm/s). So every pinned trace fingerprint, GPU parity envelope and module digest that covers the solve
+modules would need re-recording. The fake-device fingerprints in `tests/body-frame-inertia-variant.test.ts`
+and the module texts are the first to fail. Fixtures of the CPU reference are untouched (the reference is
+f64). `World.read` is unchanged (hi). A custom `shaders.solve` would not take it. No buffer, binding or
+dispatch changes. (i) as the default would make resting stacks far out worse, and should not be used.
+(ii) is an API addition, not a default.
+
+**Recommendation.** Use `'compensated'` for any scene with stiff soft elements (bending, stiff sheets,
+strain-limited cloth) or slow rigid motion more than a metre or so from the origin. Do not make it the
+default yet. It costs 7% to 10% a step on the M4 Max (above), which every scene near the origin would pay
+for nothing. The target hardware (M1, GTX 1080) is unmeasured. A default change also re-records every
+pinned solve fingerprint. Revisit after measuring it there. Making it the default for Worlds with cloth or
+bending is the narrower option. `'displacement'` is kept only as the comparison above.
+
 ## 2026-12-04 — Cloth self-collision C1: the crosswise acceptance holds at 10 iterations; fast folds need a smaller step (STE-3653, D3-7)
 
 Opt-in particle–particle sphere contacts between self-colliding cloths (API: [Self-collision](API.md#self-collision-d3-7-2026-12-04-ste-3653);

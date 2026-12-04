@@ -18,6 +18,7 @@ import { aeroParticlesWGSL, aeroTopologyWGSL } from '../src/avbd3d/gpu/wgsl-aero
 import { bendParticlesWGSL, bendTopologyWGSL } from '../src/avbd3d/gpu/wgsl-bending.ts';
 import { makeParticleSolveWGSL } from '../src/avbd3d/gpu/wgsl-particles.ts';
 import { solveBodyAuxWGSL, solveWGSLFor } from '../src/avbd3d/gpu/wgsl-solve.ts';
+import { positionPrecisionParticlesWGSL } from '../src/avbd3d/gpu/wgsl-position-precision.ts';
 import { limitParticlesWGSL } from '../src/avbd3d/gpu/wgsl-strain-limit.ts';
 import { Aero, type AeroWind } from '../src/avbd3d/ref/aero.ts';
 import { Particle } from '../src/avbd3d/ref/body.ts';
@@ -239,4 +240,12 @@ test('addCloth with aero and selfCollision: both variants compile together, and 
   assert.ok(mods.some((m) => m.includes('fn endpoints4(') && m.includes('info[id].x == T_AERO')), 'the aero topology');
   assert.equal(cloth.selfCollision, true);
   assert.equal(cloth.aero!.count, cloth.topology.triangles.length / 3);
+});
+
+test('aero composes with the position-precision variant (STE-3701): its rewrites apply on top, once', () => {
+  for (const mode of ['compensated', 'displacement'] as const) {
+    const code = positionPrecisionParticlesWGSL(aeroParticlesWGSL(bendParticlesWGSL(limitParticlesWGSL(makeParticleSolveWGSL(false)))), mode);
+    assert.equal(code.split('fn addAeroRows(').length, 2);
+    assert.ok(code.includes('fn transferLo('));
+  }
 });
