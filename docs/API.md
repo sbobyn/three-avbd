@@ -1664,7 +1664,7 @@ const world = await World.create({ device, maxBodies, joints: { alpha: 0.9, load
 // or on the solver: new GpuSolver3D(device, ref, { joints: { alpha: 0.9 } })
 ```
 
-Absent, `{}` or `{ loadPenalty: 0 }`, a World or solver compiles exactly the module it did
+Absent, `{}`, `{ loadPenalty: 0 }` or `{ limitFloor: 0 }`, a World or solver compiles exactly the module it did
 (byte for byte, `tests/joint-tuning.test.ts`; fake-device logs in `tests/world-hinge.test.ts`).
 Given, the solve module (and the hinge variant, and the native-sensor modules) is compiled through
 [`wgsl-joint-tuning.ts`](../src/avbd3d/gpu/wgsl-joint-tuning.ts), which rewrites named lines and
@@ -1682,6 +1682,15 @@ custom solve module (`shaders.solve`: refused). `World.create` validates it befo
   ragdolls. 2 keeps a 10:1 cantilevered hinge within 0.70 mm and 0.19° at World defaults
   (4.57 mm and 3.59° without), 100:1 within 2.50 mm and 0.28°. It stiffens limits and ball
   joints on impact too: in the 200-ragdoll scene, 1 leaves 300 or more hinges past a limit by 10°.
+- **`limitFloor`** s ≥ 0 (2026-12-04, STE-3702; source `main` at `43bcb63` plus the
+  `ste-3702-pinched-limb-hinge` branch): a hinge limit row's penalty is floored at s·m/dt², m the
+  lighter end's mass (a fixed end does not count), at the warm start, cold and carried (the dual
+  update ramps it from there as before), as a contact row is floored at m/dt² (`FLAG_MASS_PENALTY`). The default floor is the lighter end's moment about
+  the axis over (dt L)², L the limit's torque arm, which a torso hanging from a forearm on a stair
+  pulls through: 66.3° past the elbow's limit in the 200 ragdolls on stairs, run 2. 0.25 holds
+  every hinge there within 6.8° over 30 s (runs 0–11); 0.5 and 1 overrun worse than the default
+  (FINDINGS 2026-12-04 "A hinge limit gives under its ragdoll's weight";
+  `tests-gpu/hinge-limit-floor.gpu.test.ts`). Hinge modules only; it changes no other row.
 
 - **Swing-twist limits** (added after the tuning, same ticket): the swing-twist variant is
   compiled through the same rewrite. `alpha` reaches its warm start, primal and dual alike (both

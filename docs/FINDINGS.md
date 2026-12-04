@@ -396,6 +396,59 @@ primal with self-collision rows), not the broadphase or readback.
 On the merged tree the cloth pile's 4 and 8 sheets reproduce; 16, 32 and 64 move (closest pair 17.7 → 18.4, 17.8 →
 17.2, 17.6 → 17.8 mm; height 1.09 → 1.12, 1.03 → 1.01, 1.04 → 1.04) and every bound still holds.
 
+## 2026-12-04 — A hinge limit gives under its ragdoll's weight (STE-3702)
+
+Source: branch `ste-3702-pinched-limb-hinge` from `main` at `43bcb63`. M4 Max, Dawn/Metal only; nothing measured on
+the M1 or GTX 1080. The shipped 66.3° hinge overrun in the 200 ragdolls on stairs (`examples/hinges-scene.ts`) is
+reproduced, explained, and closed behind a new opt-in, `World.create({ joints: { limitFloor: 0.25 } })`. **No default
+changes**: the lead decides.
+
+**Reproduced, seeded.** With storage sized so that no step overflows (`perBody { pairs: 6, manifolds: 4, contacts:
+12 }`), the stairs run is bit-repeatable (FINDINGS 2026-12-04 "Two chaotic tests made deterministic"). Over 30 s,
+read every 10 steps, perturbed runs k = 0–11 (`perturbedGravity(k)`): every even k puts joint 1313 (ragdoll 131,
+left elbow, limits [−2.4, 0]) 66.3° past its limit at step 40; every odd k's worst is 19.9° (a knee). Spine ≤ 7.0°,
+neck ≤ 6.1°. `tests-gpu/hinge-limit-floor.gpu.test.ts` pins run 2 over 60 steps.
+
+**Cause: a load path, not a pinch.** A per-step trace of run 2 (contacts read through the solver): the forearm
+lands on a stair at step 36, its contact rows at about −565 N a point with penalty about 5.7e3. The upper arm has
+no contacts. The torso's weight then goes through the elbow's limit row, whose penalty starts at `hingeFloor`, the
+forearm's moment about the axis over (dt L)², about 245, and ramps 245 → 277 → 381 → 618 while λ climbs 80 → 417 →
+565. It never catches up: the angle runs 5.1°, 17.9°, 77.6° past the limit over three steps and the upper arm
+reaches 117 rad/s. The limit is floored by the lighter end's inertia, but it carries the heavier end's load.
+
+**The fix tried: floor the limit row as a contact row is floored.** At the warm start (cold and carried; the dual
+update ramps from there unchanged), the limit penalty is floored at s·m/dt², m the lighter dynamic end's mass
+(`wgsl-joint-tuning.ts` `hingeLimitMassFloor`). Same runs, 30 s, worst past a limit (a global probe for the scan,
+then the opt-in, which reproduced the probe's 0.25 to the 0.1°):
+
+| s | runs | worst | per slot (worst) |
+|---|---|---|---|
+| none (main) | 0–11 | 66.3° even k, 19.9° odd k | spine 7.0°, neck 6.1° |
+| 0.1 | 0–5 | ≤ 11.2° | |
+| **0.25** | 0–11 | **≤ 6.8°**, none ≥ 17° | spine 4.7°, neck ≤ 5.9°, elbows ≤ 6.5°, knees ≤ 6.8° |
+| 0.5 | 0–5 | 312° at k = 2, 38° at k = 4 | ragdoll 82's elbow |
+| 1.0 | 0–11 | 71–99° | neck up to 47.5°, spine up to 39.6° |
+
+Not monotonic: past about 0.25 a stiff limit meets a stiff contact within one step and the solve overshoots (the
+spine and neck regression seen before). 0.25 is a measured sweet spot on one scene, not a derived constant.
+
+**The existing alternative.** The body trust region (`stability: { trustRegion: { rotation: 0.25, translation:
+0.25 } }`, already opt-in) on `main`, runs 0–5: elbows ≤ 12.4°, worst 19.9° (the knees, as `main`), spine and neck
+unchanged (7.0–7.1°, 3.5–6.2°). It also closes the elbow without a spine/neck regression; it stays opt-in for its
+known capsule-settling and mesh issues.
+
+**What `limitFloor: 0.25` would change as a default** (the global probe on the GPU test subset: 121 pass, 8 fail):
+- 7 reference comparisons (the seeded hinge, servo and swing-twist-carry steps, the spun rod) fail because the
+  reference has no such floor. As an opt-in they are unaffected; as a default each would need the reference to
+  gain the same opt-in or a re-recorded pin.
+- The capsule ragdolls fail their settle bound: 2.36% of bodies moving over the last second (bound 2%), fastest
+  10.2 (bound 10); `main` gives 0.91% and 2.16. Their hinge overrun improves: worst 16.13° → 2.72°, median 4.83° →
+  0.91°.
+- The box stairs test passes (worst past a limit 6.79°, 1.64% moving).
+
+Cost: one extra function call per hinge at the warm start; not timed. The CPU reference is unchanged. Limits: one
+scene family, one machine; the settle regression on capsules is unexplained.
+
 ## 2026-12-04 — Update guard and hull vertex contacts on by default (STE-3702)
 
 Source: branch `ste-3702-default-guard-hull-vertices` from `ste-3703-guard-warm-start-and-particles` (`main` at

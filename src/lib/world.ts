@@ -144,8 +144,13 @@ export interface WorldOptions {
    * dt²), the mass it carried over dt² (a hinge carrying a 10× heavier body opens 1.2 mm instead of
    * 4.6 mm), but stiffer joints let limits and contacts give more on impact: for loaded
    * mechanisms, not ragdolls. Measured on an M4 Max only; docs/FINDINGS.md (2026-12-03, STE-3697).
+   * `limitFloor` >= 0 (2026-12-04, STE-3702): a hinge limit's penalty starts each step at no less than
+   * limitFloor times its lighter end's mass over dt² (a contact's floor, scaled), so a limit carrying a
+   * ragdoll's weight does not give on impact; 0.25 held every box-ragdoll hinge on the stairs within 7° of
+   * its limit (66° without), but capsule ragdolls settle slower (FINDINGS 2026-12-04 "A hinge limit gives
+   * under its ragdoll's weight").
    */
-  joints?: { alpha?: number; loadPenalty?: number };
+  joints?: { alpha?: number; loadPenalty?: number; limitFloor?: number };
   /**
    * Opt-in, default false (STE-3696; absent or false: the World compiles exactly what it did). The
    * solver then applies each body's principal moments about the body's own axes (R diag(I) Rᵀ at
