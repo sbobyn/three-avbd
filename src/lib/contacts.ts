@@ -4,17 +4,17 @@
 // step's set missing from this one's stopped. So only the changes come back, a few bytes each,
 // with the next readback; pair keys are lifetime IDs, independent of reusable solver slots.
 //
-// With CCD on (STE-3343 WC-13 slice 3) a speculative contact, found with its surfaces apart, is not touching: a
-// contact counts when its c0x is at most `open`, the margin over (1 − α) (an open contact stores
-// (gap + margin)/(1 − α), above it for any gap > 0; a closed one at most the margin). A fast body's begin then comes
-// at the step after the speculative contact stopped it, as without CCD, with that step's impulse, the impact's: in
-// the step that closes the gap the speculative contact pushes only the overshoot (0.43 of a 5 N·s landing).
-// Without CCD `open` is BIG and every contact counts, as before.
+// With CCD on (STE-3343 WC-13 slice 3) a speculative contact, found with its surfaces apart, is not touching: the
+// `touching` pass of OPEN_WGSL (a rewrite of WGSL, compiled the first time a step passes `open`) counts a contact
+// when its c0x is at most `open`, the margin over (1 − α). An open contact stores (gap + margin)/(1 − α), above it
+// for any gap > 0; a closed one at most the margin. A fast body's begin then comes at the step after the speculative
+// contact stopped it, as without CCD, with that step's impulse, the impact's: in the step that closes the gap the
+// speculative contact pushes only the overshoot (0.43 of a 5 N·s landing). Without CCD nothing of it is compiled or
+// written: the module and its params are what they were.
 
 import { BindGroupCache } from '../avbd3d/gpu/bind-group-cache.ts';
 import { B_INITIAL_POS, B_POS, B_ROT, B_SIZE, BODY_FLOATS, C_MANIFOLDS, LIFECYCLE_FLAGS_WGSL } from '../avbd3d/gpu/layout.ts';
 import { S_SLEEPING } from '../avbd3d/gpu/sleeping.ts';
-import { BIG } from '../core/gpu-layout.ts';
 
 /** Words at the start of the table buffer: events written (may pass the capacity), set full. */
 const HEAD_WORDS = 4;
@@ -67,8 +67,7 @@ fn has(base: u32, a: u32, b: u32) -> bool {
 const WGSL = /* wgsl */ `
 struct Manifold { ids: vec4u, geo: vec4f }   // a, b (a > b), first contact, count (low 4 bits); normal (b to a)
 struct Contact { rA: vec3f, key: u32, rB: vec3f, c0x: f32, pen: vec3f, c0y: f32, lam: vec3f, c0z: f32 }
-// open: a contact with c0x above it is a speculative one, found with its surfaces apart (BIG: none)
-struct Params { prev: u32, now: u32, mask: u32, capacity: u32, pairs: u32, step: u32, dt: f32, open: f32 }
+struct Params { prev: u32, now: u32, mask: u32, capacity: u32, pairs: u32, step: u32, dt: f32, pad: u32 }
 
 @group(0) @binding(0) var<storage, read> bodies: array<vec4f>;
 @group(0) @binding(1) var<storage, read> manifolds: array<Manifold>;
@@ -108,12 +107,6 @@ fn touching(@builtin(global_invocation_id) id: vec3u) {
   let idA = watch[a] & 0x7fffffffu;
   let idB = watch[b] & 0x7fffffffu;
   if (count == 0u || ((watch[a] | watch[b]) & 0x80000000u) == 0u || idA == 0u || idB == 0u) { return; }
-  // Speculative contacts (CCD) touch once a step finds their gap closed
-  var closed = false;
-  for (var i = 0u; i < count; i++) {
-    if (contacts[mf.ids.z + i].c0x <= params.open) { closed = true; }
-  }
-  if (!closed) { return; }
   insert(params.now, idA, idB);
   if (has(params.prev, idA, idB)) { return; }
   // Where (the points' average, on a) and how hard (the normal force over the step)
@@ -140,6 +133,27 @@ fn ended(@builtin(global_invocation_id) id: vec3u) {
   if (!has(params.now, k - 1u, b)) { emit(${END}u, k - 1u, b, vec3f(0.0), 0.0, vec3f(0.0)); }
 }
 `;
+
+/** WGSL with CCD's rule (WC-13 slice 3): params' last word is `open`, and a pair touches once a contact is closed. */
+function openWGSL(code: string): string {
+  const rewrite = (from: string, to: string) => {
+    if (code.split(from).length !== 2) throw new Error('contact events: the touching pass changed; update openWGSL in ./contacts.ts');
+    code = code.replace(from, to);
+  };
+  rewrite('struct Params { prev: u32, now: u32, mask: u32, capacity: u32, pairs: u32, step: u32, dt: f32, pad: u32 }',
+    '// open: a contact with c0x above it is a speculative one, found with its surfaces apart (CCD, WC-13 slice 3)\n' +
+    'struct Params { prev: u32, now: u32, mask: u32, capacity: u32, pairs: u32, step: u32, dt: f32, open: f32 }');
+  rewrite('  insert(params.now, idA, idB);\n  if (has(params.prev, idA, idB)) { return; }',
+    '  // Speculative contacts touch once a step finds their gap closed\n' +
+    '  var closed = false;\n' +
+    '  for (var i = 0u; i < count; i++) {\n' +
+    '    if (contacts[mf.ids.z + i].c0x <= params.open) { closed = true; }\n' +
+    '  }\n' +
+    '  if (!closed) { return; }\n' +
+    '  insert(params.now, idA, idB);\n  if (has(params.prev, idA, idB)) { return; }');
+  return code;
+}
+export const OPEN_WGSL = openWGSL(WGSL);
 
 /** Where a sleeping World keeps its sleep states (GpuSolver3D.sleepStateBinding): the buffer and the state words' offset. */
 export interface ContactSleep { buffer: GPUBuffer; state: number }
@@ -243,6 +257,8 @@ export interface RawContactEvent {
 export class ContactWatch {
   private readonly device: GPUDevice;
   private readonly pipelines: Record<'touching' | 'ended', GPUComputePipeline>;
+  /** CCD's touching pass (OPEN_WGSL), made the first time a step passes `open`. */
+  private touchingOpen: GPUComputePipeline | null = null;
   private readonly layout: GPUBindGroupLayout;
   /** Per slot: lifetime ID in bits 0..30, reporting in bit 31. */
   private readonly watch: GPUBuffer;
@@ -332,11 +348,11 @@ export class ContactWatch {
   }
 
   /**
-   * After a step: its pairs against the last step's. `open`: with CCD on, the contact margin over (1 − α); a contact
-   * whose c0x is above it is speculative (found with its surfaces apart) and does not touch (BIG, the default: every
-   * contact does).
+   * After a step: its pairs against the last step's. `open` (CCD on, WC-13 slice 3): the contact margin over
+   * (1 − α); a contact whose c0x is above it is speculative (found with its surfaces apart) and does not touch.
+   * Without it every contact touches, as before.
    */
-  run(storage: { manifolds: GPUBuffer; contacts: GPUBuffer; counters: GPUBuffer }, pairs: number, step: number, dt: number, open = BIG): void {
+  run(storage: { manifolds: GPUBuffer; contacts: GPUBuffer; counters: GPUBuffer }, pairs: number, step: number, dt: number, open?: number): void {
     const d = this.device;
     const group = this.group(storage);
     const held = this.held ? this.heldGroup(storage) : null;
@@ -344,13 +360,19 @@ export class ContactWatch {
     const [old, now] = this.flip ? [0, this.setSlots] : [this.setSlots, 0];
     const params = new Uint32Array([old, now, this.setSlots - 1, this.capacity, pairs, step, 0, 0]);
     new Float32Array(params.buffer)[6] = dt;
-    new Float32Array(params.buffer)[7] = open;
+    if (open !== undefined) {
+      new Float32Array(params.buffer)[7] = open;
+      if (!this.touchingOpen) {
+        const module = d.createShaderModule({ label: 'contact events (ccd)', code: OPEN_WGSL });
+        this.touchingOpen = d.createComputePipeline({ label: 'contact events touching (ccd)', layout: d.createPipelineLayout({ bindGroupLayouts: [this.layout] }), compute: { module, entryPoint: 'touching' } });
+      }
+    }
     d.queue.writeBuffer(this.params, 0, params);
     const encoder = d.createCommandEncoder({ label: 'contact events' });
     encoder.clearBuffer(this.table, (HEAD_WORDS + 2 * now) * 4, 2 * this.setSlots * 4);
     const pass = encoder.beginComputePass({ label: 'contact events' });
     pass.setBindGroup(0, group);
-    pass.setPipeline(this.pipelines.touching);
+    pass.setPipeline(open !== undefined ? this.touchingOpen! : this.pipelines.touching);
     pass.dispatchWorkgroups(Math.max(1, Math.ceil(pairs / 64)));
     if (held) {
       pass.setPipeline(this.held!.pipelines.holdNote);

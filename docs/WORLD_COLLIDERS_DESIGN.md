@@ -1764,7 +1764,9 @@ closes"):
 - **The test** is that the contact's `c0x` is at most margin/(1 − α). An open contact stores (gap + margin)/(1 − α),
   so it is above that for any gap > 0, and a closed one is at most the margin. No new buffer or binding: the value
   rides in the events' uniform, in its unused last word.
-- **Without CCD** the value is BIG, and every module and event is as before.
+- **A separate pass.** It runs in its own touching pass (`OPEN_WGSL`), compiled at the first step with CCD on.
+  Without CCD, every module, write and event is as before, and the fake-device fingerprints are unchanged. A first
+  version that changed the default module's text failed six of them.
 
 **Acceptance.**
 

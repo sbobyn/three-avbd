@@ -3851,8 +3851,10 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
   - **Contact events** (since WC-13 slice 3, 2026-12-04; branch `ste-3343-wc13-ccd-events` from `main` at
     `aeb2557`). With CCD on, a contact found with its surfaces apart (a speculative one) does not touch: a pair
     begins at the first step that finds one of its contacts closed. `ContactWatch.run` takes `open`, the margin over
-    `(1 − α)`, and the World passes it while `ccdMinSpeed > 0`; otherwise it is BIG and every contact counts, as
-    before.
+    `(1 − α)`, and the World passes it while `ccdMinSpeed > 0`.
+    - The first such step compiles a second touching pass, `OPEN_WGSL`, a rewrite of the events module.
+    - Without `open`, the module, its params and its dispatch are what they were. The fake-device World
+      fingerprints are unchanged.
     - A fast body's begin comes at the step after the speculative contact stopped it, the step a World without CCD
       reports it at. In the events test's landing (5 m/s) it is step 31 at 4.64 N·s, against step 31 at 5.07 without
       CCD. Before this slice, with CCD it was step 30 at 0.43 N·s.
