@@ -2,6 +2,59 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — Compound hull parts: they collide as native hulls do, on 8 storage buffers too (STE-3343 WC-10)
+
+`addCompound` takes `{ shape: 'hull', hull }` parts. A hull part collides through the native hull narrowphase
+(`collidePoly`, `sphereHull`, and the WC-6 poly-triangle code for meshes and heightfields), reading its record from
+the geometry buffer. Measured on the M4 Max only (Dawn/Metal), branch `ste-wc10-hull-children` from `main` at
+`ba29914`, merged with `main` at `578b71c`, on a quiet GPU. Tests:
+[`tests-gpu/compound-hulls.gpu.test.ts`](../tests-gpu/compound-hulls.gpu.test.ts) (bounds stated in its header before
+the first run, with the corrections below), [`tests/compound-keys.test.ts`](../tests/compound-keys.test.ts),
+[`tests/compound-variant.test.ts`](../tests/compound-variant.test.ts). Usage: API.md "Compound hull parts".
+
+**Storage buffers, checked first.** geometryContacts binds 6 buffers, 5 of them storage, and the geometry buffer is
+one of them. Hull records go there, so no binding is added and hull parts are hulls on 8-buffer devices too. The box
+fallback planned for those devices is not needed.
+
+**A one-hull-part compound against the native hull body.** The same shape, dropped onto a floor, a bumpy mesh and a
+heightfield, with a sphere, a box and a second hull dropped onto it, 3 s at dt 1/60:
+- **Mesh and heightfield:** the same contact points and path, bit for bit.
+- **Floor:** contact points within 6.75e-6 m, paths within 1.73e-5 m. The floor is a box body, so the floor pair
+  takes the compound path on one side and the contacts module on the other.
+- **Condition:** both worlds turn off the contacts module's own warm-start policies (below).
+
+**Hashed keys cost no contact.** Two 31-sided cones sit base to base, and the top one is turned. Their face contacts
+clip up to 64 points, so indices from 16 on are hashed into 4 bits (bit 28 set).
+- Over 2 s: 672 contacts with hashed keys, 85 keys repeated within a step, and 90 contacts passed from one clipped
+  point to another between steps.
+- The contacts match the native hulls' exactly until step 42. The counts are equal every step, and sticking
+  contacts are 520 against 520.
+- After 2 s the top cone is 1.02e-4 m and 3.97e-4 rad from its twin; both turned 0.244 rad.
+- Bounds: 1 mm and 1e-3 rad. A first bound on the spin rate was degenerate (both cones stop) and was replaced by the
+  turn bound after the first run.
+
+**Pile.** 600 compounds with hull parts (rock pairs, mallets, rock and ball) in a bin, after 20 s:
+- 2.66 ms/step over the last 10 s, reads included;
+- 0 bodies above 2 cm/s, lowest centre at 0.084 m, none outside the bin;
+- 1,759 manifolds, 3,123 contacts, 0 overflow.
+
+Earlier runs with another GPU suite on the machine gave 2.7-3.7 ms/step.
+
+**Found, not fixed: the compound path's warm start differs from the contacts module's** (every part shape since
+slice 2).
+- **The difference.** The geometry path never reuses a resting pair's last contacts (`reuseContacts`). Its nearest
+  matching (`matchNearest`) is scaled by the non-geometry body's smallest side, where the contacts module takes the
+  smaller of both bodies.
+- **With the defaults:** a one-part compound and its native twin part after about 50 resting steps, by 1 cm on the
+  floor and up to 4.4 cm on the heightfield. The native hull's own spread under a 1 µm nudge is about 1e-4 m.
+- **With both policies off in both worlds,** the results are those above.
+- **Disclosed:** the first stated bounds (1 cm path; 1 mm for the cones) were set with the defaults. They failed on
+  the heightfield (4.4 cm) and the cones (1.36 mm), and both pass with the policies off.
+- **Possible fix (not built):** scale by the smaller of both bodies' sides in emitStaged's compound variant.
+
+**Unverified.** The M1 and GTX 1080. Native hull bodies alongside compounds stay refused, as do capsules alongside
+hull parts.
+
 ## 2026-12-04 — Continuous collision, first slice: fast rigid bodies against fixed boxes, spheres, capsules and hulls (STE-3343 WC-12)
 
 `World.create({ ccd: { minSpeed } })` (opt-in; off by default) gives every dynamic body faster than `minSpeed`
