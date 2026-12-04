@@ -19,7 +19,7 @@
 import { World, type Body, type Joint, type Quat, type Vec3, type WorldOptions } from '../lib/world.ts';
 import type { HullShape } from '../avbd3d/hull.ts';
 import type { Attachment, DistanceConstraints, DistanceEnd, ParticleSet, Target, TargetGroup } from '../lib/particles.ts';
-import { validateSceneSpec, type BlockRef, type ElementSpec, type SceneSpec3D, type TargetSpec } from './spec.ts';
+import { sceneSpecFromJSON, validateSceneSpec, type BlockRef, type ElementSpec, type SceneSpec, type SceneSpec3D, type TargetSpec } from './spec.ts';
 
 /** The World options a spec determines: capacities and the collision setting it carries. Add a device or renderer, `dt` and `iterations`. */
 export type SceneWorldOptions = Pick<WorldOptions, 'maxBodies' | 'maxParticles' | 'maxTargets' | 'gravity' | 'particleContactDistance'>;
@@ -68,8 +68,11 @@ export function sceneWorldOptions(spec: SceneSpec3D, headroom = 0): SceneWorldOp
   };
 }
 
+/** What `World.load` and `createSceneWorld` take besides the spec: every World option but those the spec sets (`SceneWorldOptions`), and `headroom`, body slots beyond the spec's. */
+export type SceneLoadOptions = Omit<WorldOptions, keyof SceneWorldOptions> & { headroom?: number };
+
 /** Creates the World a spec needs (`options`: a device or renderer, dt, iterations, ...) and loads the spec into it. */
-export async function createSceneWorld(spec: SceneSpec3D, options: Omit<WorldOptions, keyof SceneWorldOptions> & { headroom?: number }): Promise<SceneWorld> {
+export async function createSceneWorld(spec: SceneSpec3D, options: SceneLoadOptions): Promise<SceneWorld> {
   validateSceneSpec(spec);
   const { headroom, ...rest } = options;
   const world = await World.create({ ...rest, ...sceneWorldOptions(spec, headroom) });
@@ -82,6 +85,33 @@ export async function createSceneWorld(spec: SceneSpec3D, options: Omit<WorldOpt
 }
 
 const refuse = (what: string, why: string): never => { throw new Error(`loadSceneIntoWorld: ${what} ${why}`); };
+
+/** The World options a spec sets, refused in `World.load`'s options rather than overridden. */
+const SPEC_SETS: readonly (keyof SceneWorldOptions)[] = ['maxBodies', 'maxParticles', 'maxTargets', 'gravity', 'particleContactDistance'];
+
+/**
+ * `World.load` (STE-3346, 2026-12-04): a spec (an object, or its JSON) into a new World, through the public
+ * calls `createSceneWorld` makes. Everything is checked before the World is made, and each refusal says why:
+ * a spec this build does not read (`validateSceneSpec`: version, dimension, numbers, indices), a 2D spec, an
+ * option the spec sets, a headroom that is not a count, and the first entry a World cannot hold
+ * (`worldUnsupported`). A load that fails
+ * part way after that destroys its World.
+ */
+export async function loadWorld(input: SceneSpec3D | string, options: SceneLoadOptions): Promise<SceneWorld> {
+  let spec: SceneSpec;
+  try {
+    spec = typeof input === 'string' ? sceneSpecFromJSON(input) : validateSceneSpec(input);
+  } catch (error) {
+    throw new Error(`World.load: ${(error as Error).message}`, { cause: error });
+  }
+  if (spec.dimension !== '3d') throw new Error('World.load: a 2D spec (dimension "2d"); the World is 3D');
+  const set = SPEC_SETS.filter((k) => (options as Record<string, unknown>)[k] !== undefined);
+  if (set.length) throw new Error(`World.load: ${set.join(', ')} ${set.length > 1 ? 'come' : 'comes'} from the spec, not the options (headroom adds body slots)`);
+  if (options.headroom !== undefined && !(Number.isInteger(options.headroom) && options.headroom >= 0)) throw new Error(`World.load: headroom is a count of body slots (an integer, 0 or more), not ${String(options.headroom)}`);
+  const unsupported = worldUnsupported(spec);
+  if (unsupported) throw new Error(`World.load: ${unsupported.at} ${unsupported.why}`);
+  return createSceneWorld(spec, options);
+}
 
 /**
  * The first thing in `spec` that a World cannot hold, as the entry and why, or null: checked before the
