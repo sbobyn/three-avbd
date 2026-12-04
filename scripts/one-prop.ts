@@ -18,7 +18,12 @@
 // Bound stated before running: if one prop at zero combined friction moves ≤ 5 cm at 6 m/s, the scene's 0.37 m
 // median is a many-prop effect (props striking each other or the bunched cloth), not a contact defect.
 //
-// Run: node --experimental-transform-types --no-warnings scripts/one-prop.ts [cases,mechanism,step,slow0,sink,scene] [--json <file>]
+// STE-3723 (World `particleMarginFraction`, a particle pair's margin capped at a fraction of the particle's radius):
+// `fraction` sweeps it on the slow frictionless case (acceptance: carried at under 10% of the cloth's speed), and
+// `fscene` re-measures the whole scene's medians at combined friction 0, 0.15 and 0.4, with and without the scene's
+// tethers, off and at `--fraction f` (default 0.1).
+//
+// Run: node --experimental-transform-types --no-warnings scripts/one-prop.ts [cases,mechanism,step,slow0,sink,scene,fraction,fscene] [--fraction f] [--json <file>]
 import { writeFileSync } from 'node:fs';
 import * as THREE from 'three/webgpu';
 import {
@@ -35,6 +40,8 @@ const gpu: GPUDevice = device;
 const args = process.argv.slice(2);
 const jsonAt = args.indexOf('--json');
 const jsonPath = jsonAt >= 0 ? args.splice(jsonAt, 2)[1] : null;
+const fractionAt = args.indexOf('--fraction');
+const FRACTION = fractionAt >= 0 ? Number(args.splice(fractionAt, 2)[1]) : 0.1;
 const info = gpu.adapterInfo;
 const adapter = [info?.vendor, info?.architecture, info?.description].filter(Boolean).join(' · ') || 'unknown';
 console.log(`adapter: ${adapter}`);
@@ -66,6 +73,8 @@ interface Case {
   dt?: number;
   /** The table's friction (default TABLE.friction). */
   tableFriction?: number;
+  /** World particleMarginFraction (STE-3723; default absent). */
+  fraction?: number;
 }
 
 /** PULL's profile (pullDistance) with the ramp to speed set apart. */
@@ -82,7 +91,7 @@ function gripDistance(time: number, speed: number, ramp: number): number {
 
 async function run(c: Case) {
   const DT = c.dt ?? STEP;
-  const world = await World.create({ device: gpu, maxBodies: 4, maxParticles: CLOTH.n * CLOTH.n, maxTargets: 1, dt: DT, iterations: c.iterations ?? 10, storage: { growth: 'adaptive', perBody: { manifolds: 2 } } });
+  const world = await World.create({ device: gpu, maxBodies: 4, maxParticles: CLOTH.n * CLOTH.n, maxTargets: 1, dt: DT, iterations: c.iterations ?? 10, ...(c.fraction !== undefined ? { particleMarginFraction: c.fraction } : {}), storage: { growth: 'adaptive', perBody: { manifolds: 2 } } });
   if (c.margin !== undefined) world.solver.params.contactMargin = c.margin;
   try {
     world.addBox({ size: [8, 1, 8], position: [0, -0.5, 0], fixed: true, friction: 0.6 });
@@ -229,6 +238,16 @@ if (parts.includes('sink')) {
   for (const kind of ['plate', 'cup', 'bowl', 'box'] as const) cases.push({ ...zero, kind });
   for (const kind of ['plate', 'box'] as const) cases.push({ ...zero, kind, margin: 0.002 }, { ...zero, kind, thickness: 0.005, margin: 0.002 });
 }
+// The particle margin (STE-3723): the slow frictionless case at each fraction of the particle's radius
+if (parts.includes('fraction')) {
+  const zero = { ...base, speed: 0.5, propFriction: 0, tableFriction: 0, tethers: true };
+  for (const fraction of [undefined, 0.5, 0.2, 0.1, 0.05, 0.02]) for (const kind of ['plate', 'cup', 'bowl', 'box'] as const) cases.push({ ...zero, kind, fraction });
+}
+// What carries the heavier props at a small fraction: iterations, mass and the step, at FRACTION
+if (parts.includes('fmech')) {
+  const zero = { ...base, speed: 0.5, propFriction: 0, tableFriction: 0, tethers: true, fraction: FRACTION };
+  for (const kind of ['plate', 'cup', 'box'] as const) cases.push({ ...zero, kind, iterations: 40 }, { ...zero, kind, heavier: 0.25 }, { ...zero, kind, heavier: 4 }, { ...zero, kind, dt: 1 / 480 });
+}
 // The whole scene (30 props, far edge on the table, 6 m/s, 2 s) at the default margin and 0.002, combined friction 0 and 0.15
 const scene: unknown[] = [];
 if (parts.includes('scene')) {
@@ -257,10 +276,47 @@ if (parts.includes('scene')) {
     }
   }
 }
+// The whole scene (30 props, far edge on the table, 6 m/s, 2 s) with the particle margin off and at FRACTION: combined
+// friction 0, 0.15 and 0.4, without and with the scene's tethers (1 N/m, limit 2%)
+if (parts.includes('fscene')) {
+  for (const fraction of [undefined, FRACTION]) {
+    for (const tethers of [0, 0.02]) {
+      for (const clothFriction of [0, 0.05625, 0.4]) {
+        const world = await World.create({ device: gpu, ...worldOptions(1), ...(fraction !== undefined ? { particleMarginFraction: fraction } : {}) });
+        try {
+          const t = buildTablecloth(world, 1, { clothFriction, shift: SHIFT, tethers });
+          let start: number[][] = [];
+          const settle = Math.round(SETTLE / STEP);
+          let sink = 0;
+          for (let k = 1; k <= Math.round(2 / STEP); k++) {
+            t.frame(k * STEP, { start: SETTLE, speed: 6 });
+            world.step();
+            await world.read();
+            if (k === settle) {
+              start = t.props.map((b) => [...b.position]);
+              // The cloth on the table: its particles' mean height above the top, against the radius
+              const q = t.cloth.set.positions;
+              let [sum, n] = [0, 0];
+              for (let i = 0; i < t.cloth.set.count; i++) if (Math.abs(q[3 * i]) < 0.5 && Math.abs(q[3 * i + 2]) < 0.5) [sum, n] = [sum + q[3 * i + 1] - TABLE.top, n + 1];
+              sink = CLOTH.size / (CLOTH.n - 1) / 2 - sum / n;
+            }
+          }
+          const moved = t.props.map((b, k) => Math.hypot(b.position[0] - start[k][0], b.position[2] - start[k][2])).sort((x, y) => x - y);
+          const row = { fraction: fraction ?? null, tethers, clothFriction, combined: Math.sqrt(clothFriction * 0.4), median: moved[15], largest: moved[29], within5cm: moved.filter((m) => m <= 0.05).length, clothIntoTable: sink };
+          scene.push(row);
+          console.log(`scene fraction ${fraction ?? 'off'}, tethers ${tethers}, combined ${row.combined.toFixed(2)}: props moved median ${cm(row.median)}, largest ${cm(row.largest)}, ${row.within5cm}/30 within 5 cm; cloth particles ${(1000 * sink).toFixed(2)} mm into the table at rest`);
+          if (world.error) throw world.error;
+        } finally {
+          world.destroy();
+        }
+      }
+    }
+  }
+}
 for (const c of cases) {
   const r = await run(c);
   rows.push({ ...c, ...r });
-  const label = `${c.kind.padEnd(5)} ${c.speed} m/s${c.propFriction ? '' : ' prop μ 0'}${c.thickness === 'auto' ? '' : ` r ${c.thickness}`}${c.margin !== undefined ? ` margin ${c.margin}` : ''}${c.tethers ? ' tethers' : ''}${c.z ? ` z ${c.z.toFixed(3)}` : ''}${c.ramp ? ` ramp ${c.ramp}` : ''}${c.iterations ? ` ${c.iterations} it` : ''}${c.heavier ? ` mass ×${c.heavier}` : ''}${c.dt ? ` dt 1/${Math.round(1 / c.dt)}` : ''}${c.tableFriction !== undefined ? ` table μ ${c.tableFriction}` : ''}`;
+  const label = `${c.kind.padEnd(5)} ${c.speed} m/s${c.propFriction ? '' : ' prop μ 0'}${c.thickness === 'auto' ? '' : ` r ${c.thickness}`}${c.margin !== undefined ? ` margin ${c.margin}` : ''}${c.tethers ? ' tethers' : ''}${c.z ? ` z ${c.z.toFixed(3)}` : ''}${c.ramp ? ` ramp ${c.ramp}` : ''}${c.iterations ? ` ${c.iterations} it` : ''}${c.heavier ? ` mass ×${c.heavier}` : ''}${c.dt ? ` dt 1/${Math.round(1 / c.dt)}` : ''}${c.tableFriction !== undefined ? ` table μ ${c.tableFriction}` : ''}${c.fraction !== undefined ? ` fraction ${c.fraction}` : ''}`;
   console.log(`${label}: base ${(1000 * r.dimple.sink).toFixed(1)} mm below the particles' tops, dimple ${(1000 * r.dimple.depth).toFixed(1)} mm (under ${(1000 * r.dimple.under).toFixed(1)}, around ${(1000 * r.dimple.around).toFixed(1)} mm above the top); while under: prop v_x ${r.carry.prop.toFixed(3)}, cloth under it ${r.carry.cloth.toFixed(3)} m/s (${r.carry.steps} steps); moved ${cm(r.moved.total)} (x ${cm(r.moved.x)}, z ${cm(r.moved.z)})${r.onTable ? '' : ' OFF THE TABLE'}; Δv_x net/abs beyond ${r.phase.beyond.toFixed(2)}/${r.phaseAbs.beyond.toFixed(2)}, under ${r.phase.under.toFixed(2)}/${r.phaseAbs.under.toFixed(2)}, past ${r.phase.past.toFixed(2)}/${r.phaseAbs.past.toFixed(2)} m/s; largest kick ${r.largestKick.dv.toFixed(2)} m/s at step ${r.largestKick.step} (grip ${r.largestKick.gripSpeed.toFixed(2)} m/s, far edge ${cm(r.largestKick.edge)} from the prop, v_y ${r.largestKick.vy.toFixed(2)}); lift ${cm(r.lift)}, drop ${cm(r.drop)}, tilt ${r.tiltDeg.toFixed(1)}°`);
 }
-if (jsonPath) writeFileSync(jsonPath, JSON.stringify({ script: 'scripts/one-prop.ts', started: new Date().toISOString(), adapter, rows, scene }, null, 1));
+if (jsonPath) writeFileSync(jsonPath, JSON.stringify({ script: 'scripts/one-prop.ts', parts, fraction: FRACTION, started: new Date().toISOString(), adapter, rows, scene }, null, 1));
