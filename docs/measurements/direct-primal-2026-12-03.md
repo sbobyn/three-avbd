@@ -117,3 +117,12 @@ Turn both on by default only if the M1 and GTX 1080 (in Chrome) show the same pa
 saving where indirect validation dominates and no regression where the GPU does. D2 is exact and
 host-only, so it is the safer first candidate; D1 needs the micro-benchmark of design §2.7 there
 first, because its value is the indirect validation cost, which those devices may not share.
+
+## After merging `main` (2026-12-03)
+
+The branch then merged `main` at `c99301b` (capsules, island labels, the contact overflow guard,
+skinned pins; none touches the solve stage or the primal kernels). One more pass of the same
+command (without `--bound`) on the merged source: every variant of all 13 cases again bit-identical
+to the default after 220–310 steps, no overflow. Its timings are not used: several default rows
+read 1.5–3× the three runs above (wall smash 6.3 ms, brick ring 110k 25 ms), which points to GPU
+load that the process check did not see.
