@@ -21,6 +21,7 @@ export type { QuerySnapshotOptions, QueryShape, QuerySphere, QueryBox, QueryCaps
 export { convexHull, type HullShape } from '../avbd3d/shapes.ts';
 export type { BodyMeshOptions, ParticleMeshOptions, ClothMeshOptions } from './mesh.ts';
 export type { ClothOptions, ClothPaintOptions, ClothPaint, ClothSkin, ClothMatrix, ClothConstraints, ClothBending } from './cloth.ts';
+export type { TetherRest } from './cloth-tethers.ts';
 export type { ClothTopology } from './cloth-topology.ts';
 
 export type { SdfBroadphaseOptions } from '../avbd3d/gpu/sdf-broadphase.ts';
