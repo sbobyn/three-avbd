@@ -934,6 +934,11 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
 - **`maxBodies`**: the body buffer's fixed size (160 bytes a body). Adds past it return `null`;
   disabled bodies still hold slots, and every step traverses up to the highest slot used, so size
   it near the real peak rather than far above it.
+  The solver sizes its first contact and manifold storage from it (at least four contacts and one
+  manifold a body) and grows both from a counters readback every few steps, so a scene that starts
+  in dense contact (a field of stacks) needs headroom: with `maxBodies` equal to the body count,
+  towers of a heavy slab on piers collapsed; at eight times it, they held
+  ([FINDINGS](FINDINGS.md#2026-12-03--showcase-pages-what-held-and-the-maxbodies-gap)).
 - **`dt` and `maxSubsteps`**: there is no CCD, so a fast body moves `v·dt` a step unchecked; a
   smaller `dt` (e.g. 1/240 with `maxSubsteps = 8`) is the remedy for thin walls and fast shots.
 - **Fixed storage** (`storage: { growth: 'fixed', ... }`): every capacity explicit, checked
@@ -1354,6 +1359,13 @@ world.update(frameSeconds);
   ball moving the pole through the flag and the flag through the pole (against a ball thrown wide).
   The paper-cases page runs on the CPU reference, not the library; its numbers are checked by
   `tests/paper-cases.test.ts`. Neither page was viewed in a browser when added.
+- The two showcase pages' scenes through `World` only (STE-3691, 2026-12-03;
+  `tests-gpu/showcase-scale.gpu.test.ts`, `tests-gpu/showcase-mass-ratio.gpu.test.ts`, with the
+  slider and clamp arithmetic in `tests/showcase-scale.test.ts`): 1,000, 100,000 and 500,000
+  boxes and spheres poured into an arena stay finite and inside it and a fired ball stirs the pile;
+  64 towers of a heavy slab on 16 piers of light blocks hold at 10:1 to 10,000:1 within stated
+  drifts and a pulled tower falls without disturbing the rest. `FINDINGS.md` (2026-12-03) has the
+  numbers and the `maxBodies` finding. Neither page was viewed in a browser when added.
 - `pnpm build:lib` then `pnpm pack`: installed into a blank Vite project, it typechecks with
   full library checking on TypeScript 5.9 (with `@webgpu/types`) and 7, and builds. The first
   publish is `0.1.0`, with the README's section on using it.
