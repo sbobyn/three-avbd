@@ -2,6 +2,67 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-03 — Capsules
+
+STE-3340 (D2-4 of [SKELETON_COUPLING_DESIGN](SKELETON_COUPLING_DESIGN.md)). M4 Max, headless Dawn on
+the Metal adapter (`apple-m4-max`), `tests-gpu/capsules.gpu.test.ts`; nothing for an M1 or GTX 1080.
+
+- **Narrowphase, 300 random pairs per kind** (a grid centred on the origin: at 380 m from it, f32
+  positions alone were 4e-5 m off), against the f64 reference and closest-point oracles by dense
+  sampling. Contact counts equal in every pair.
+
+  | Pair | Touching | Gap vs reference | Gap vs oracle | Normal |
+  |---|---|---|---|---|
+  | capsule–sphere | 181 | 1.7e-6 m | 1.7e-6 m | 1.3e-4 rad |
+  | capsule–box | 233 (354 contacts) | 3.4e-6 m | 3.7e-6 m | 7.7e-4 rad |
+  | capsule–capsule | 194 | 2.3e-6 m | 2.3e-6 m | 1.6e-4 rad |
+
+  Particles: 815 of 1,000 touching, normal 8.8e-7 rad, depth 1.1e-7 m.
+- **Three bugs found while measuring, fixed in both the reference and the WGSL:**
+  - The capsule–box normal flipped in 18 pairs whose core entered the box: the deepest point's
+    nearest face is a tie that f32 and f64 broke differently. Now the face whose plane the whole
+    segment is least past, the box's face axes as separating axes.
+  - Short capsule pairs were taken as parallel by an absolute epsilon (0.9 mm oracle error). The
+    parallel test is now relative to the lengths.
+  - A capsule lying across a box face and longer than the face is wide has a plateau of least
+    distance ending at the face's edge. The search stopped on either side, so the contacts flipped
+    between face and edge features and lost their warm start: a box pushed by a kinematic capsule
+    sat 3.9 cm into it. Now an edge or corner point whose face clip reaches the same distance is
+    that face (`CAPSULE_FACE_TIE`). The push is within 1.6e-5 m of an equivalent driven box over 2 s.
+- **Resting and stacking.** On its side, y 0.240007 against r − margin 0.24; on its end, 0.740005
+  against 0.74, with no tilt after 10 s. A 4-3-2-1 pyramid of logs between chocks: top 1.4983 against
+  1.5131 packed at the margin; centred within 3.3e-5 m. A bin of 1,000 capsules with 100 boxes and
+  100 spheres after 20 s: finite, none escaped, no overflow (3,230 pairs, 3,982 contacts), 3 of 1,200
+  bodies above 2 cm/s; the fastest, at 0.137 m/s, is a capsule rolling freely on the floor (ω r ≈ v),
+  since nothing resists rolling.
+- **Rolling uses the transverse moment.** A capsule (r 0.2, h 0.4) rolls down 10° without slipping
+  (ω r / v = 1.0000) at 0.466 m/s², the value for its transverse moment; its axial moment would give
+  1.155. The solver applies principal moments about the world axes, unrotated (`ref/solver.ts:206`,
+  `wgsl-solve.ts:554`, as upstream avbd-demo3d), which shows wherever a body's principal moments
+  differ and it turns about a world axis other than its own. It is a solver property, not capsule
+  code, and is left alone: the reference must stay bit-identical.
+- **Particles.** Resting on a fixed capsule: side −3.7e-6 m, cap −5.9e-6 m from r_c + r_p − margin.
+  Sliding along its top line: deceleration within 9.3e-4 (μ 0.1), 2.1e-4 (0.3) and 2.2e-4 (0.6) of
+  μg, drifting off the ridge by at most 5.1e-4 m in 1.5 s.
+- **Rays.** 108 of 200 rays hit (40 on a cap), within 2.1e-5 m and 5.3e-5 rad of an f64
+  sphere-traced oracle. From inside, distance 0 with the normal −direction.
+- **Bench** (`pnpm bench3d:gpu small,paper`; no bench case has a capsule, and the module text is
+  unchanged). The branch and `main` at `8a6532f` were run interleaved, three pairs twice. Other
+  workers' GPU test suites ran during most of the pairs. In the only pair that started on an idle
+  GPU, main and branch wall times per step were:
+
+  | Case | main | branch |
+  |---|---|---|
+  | Wall smash 2k | 2.48 ms | 2.47 ms |
+  | Chain mail 1.6k | 1.00 ms | 0.99 ms |
+  | Brick ring 9k | 1.45 ms | 1.45 ms |
+  | Brick gables 6.7k | 0.80 ms | 0.81 ms |
+  | Jointed drop 6k | 2.93 ms | 2.92 ms |
+  | Brick ring 110k | 8.61 ms | 8.71 ms |
+  | Jointed drop 34k | 6.00 ms | 5.97 ms |
+
+  Under load, both sides spread from −17% to +13%.
+
 ## 2026-12-03 — Showcase pages: what held and the maxBodies gap
 
 STE-3691. `examples/showcase-scale.*` and `examples/showcase-mass-ratio.*` on the public `World` API.
@@ -43,6 +104,30 @@ thrown metres); at 6,000, 21 and 22; at 8,000, 3 and 3; at 16,000, 1 and 0; at 2
 about a dozen runs. The page asks for 8 times the body count (32,392), where unused slots cost 160
 bytes each and no step time. A library gap, reported and not worked round in the library: a World
 could size its first contact storage from the bodies added so far, or take an initial capacity.
+
+**Resolved 2026-12-03 (STE-3695).** Diagnosis, same machine: with `maxBodies` 4,049 the field's
+first step found 31,006 broadphase pairs for 16,196 pair slots, so the narrowphase never saw the rest;
+of the pairs it saw, 9,902 touched for 4,096 manifold slots. At capacity the pair kernel drops the
+pair, the narrowphase drops the manifold, and a manifold whose points do not fit is kept with none:
+each sets an overflow bit, and the counters go on counting what did not fit. Growth followed the
+counters readback at step 10, which only measured what the overflowing stage let through, so each
+readback grew one stage (manifolds to 18,344, then 18,680 needed; contacts to 26,818, then 63,911
+needed): 20 steps or more with contacts missing, and 64 of 64 towers gave way by step 120. The pour
+of 20,000 awaited every 10 steps grew at steps 61, 81 and 101 (a readback lands only at the second
+wait after it is made, and the next one waits for it), each still short: 15 to 28 bodies outside the
+arena and 18 to 31 below the floor at step 180; never awaited, 1,749 and 14,878.
+
+Fix: bodies added before a step size storage from their overlapping pairs (sphere and AABB, as the
+broadphase tests them; exact up to 16,384 bodies, sampled above, about 0.1 to 0.3 s on 500,000 loose
+bodies where the constructor's estimate took 3 s); `adapt` scales the demand an upstream overflow
+hid; and an overflow guard counts every overflowing step on the GPU and, on adaptive storage, holds
+it (bodies and joints written back as the step found them) until a readback has grown the storage.
+Default shader modules unchanged. After: the field at `maxBodies` 4,049 never overflows and keeps
+all 64 towers (the showcase test now runs at the body count without waiting on every step); the pour
+loses no body awaited every 10 steps (34 steps held) or never (130 held: the pile pauses where it is
+until the loop yields). A World that never overflows gave the same body and joint bits as before
+(three scenes, 120 to 240 steps). The 2D GPU solver has the same lag and silent drop, but no World
+uses it; not changed.
 
 ## 2026-11-03 — Retained sticking anchors can hide a fresh box contact's depth
 
@@ -3254,6 +3339,34 @@ with the read alone 0.4 ms on an idle device; a busy device adds the queued step
 brute force (a separate, independent implementation) is in `tests/query-snapshot.test.ts`; the one
 tolerance that is not f64 round-off is a hull's: its face planes are f32-built and sit up to
 5e-8 off its vertices, so ray distances to hulls agree to 5e-7.
+
+### Capsule kernel (2026-12-03, STE-3344)
+
+Measured on the M4 Max, one JS thread, while other workers used the machine (load average about 6),
+so the per-query figures are noisy to roughly 10%. The same queries against a world of 10,000
+bodies of one shape (the shapes' own size ranges, so hit counts differ), median of 5 runs:
+
+| µs per query | boxes | spheres | capsules |
+|---|---|---|---|
+| build, per body | 0.45 | 0.46 | 0.52 |
+| `raycast` (closest) | 2.89 | 3.02 | 2.94 |
+| `raycastAll` | 5.12 | 4.17 | 4.17 |
+| `overlap` sphere r 1.5 / box 2×1×3 / capsule r .5 h 2 | 1.55 / 2.13 / 1.26 | 1.30 / 1.55 / 0.94 | 1.20 / 1.58 / 0.89 |
+| `sweep` sphere / capsule, 5 m | 2.99 / 4.51 | 1.96 / 2.86 | 2.03 / 3.06 |
+| `closestPoint` | 3.11 | 2.06 | 2.24 |
+
+A capsule costs what a sphere does: the core is a segment, and the ray is a cylinder side and two
+balls (about the cost of a sphere's one quadratic). Bounds against the independent f64 oracles
+(`tests/query-snapshot-capsule.test.ts`, bounds fixed before measuring): ray distance 2.0e-12 (bound
+1e-8; 6.6e-11 within 1e-6 of tangent, bound 1e-6; a hull's 2.4e-8, bound 5e-7), normal 1.1e-15 (1e-9),
+overlap sets exact on 1,260 queries, time of impact 1.5e-9 (1e-6), touch point 6.1e-10 off a surface
+(1e-5), closest point 1.8e-15 (1e-8), world box 1.0e-9 over the exact one (2e-9, the snapshot's own pad).
+A World holding capsules and one holding none build identical snapshot data and answer identically
+for the existing shapes: a SHA-256 of the boxes and every query result over five random worlds of
+boxes, spheres and hulls is the same on `main` and on this branch. Through a real World on Dawn,
+dynamic capsules, boxes and spheres after 200 steps: snapshot poses within 3.5e-8 of the readback, and
+425 rays agree with the GPU's within 6.5e-4 (the GPU's f32 quadratic: its sphere hits are as far off
+at 16 m; the snapshot is f64).
 
 ## 2026-12-03 — hinge penalty floors (STE-3336)
 

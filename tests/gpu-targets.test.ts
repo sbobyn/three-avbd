@@ -5,14 +5,20 @@
 // target records writeTargets uploads (previous pose, flags); the interpolation factor in
 // Params.pad1; links and their growth; and what is refused. Pins (LINK_PARTICLE, D2-2): the record
 // at the particle's body slot, what is refused, and that unlinking, writing or releasing the slot
-// lets it go. GPU behaviour is in tests-gpu/targets.gpu.test.ts and tests-gpu/world-pins.gpu.test.ts.
+// lets it go. Skinned links (D2-3, 2026-12-03): a head record and its influence records in one run,
+// weights normalised, the skinned variant of the module compiled only at the first (the D2-2 text,
+// pinned by hash, otherwise), runs that do not fit grown, and every record freed on unlink. GPU
+// behaviour is in tests-gpu/targets.gpu.test.ts, tests-gpu/world-pins.gpu.test.ts and
+// tests-gpu/world-skinned-links.gpu.test.ts.
 
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { SOLVER_BUFFERS_3D } from '../src/avbd3d/gpu/buffer-descriptor.ts';
-import { B_ANGVEL, B_SIZE, B_VEL, BODY_FLOATS, LINK_ATTACHMENT, LINK_BODY, LINK_PARTICLE, TARGET_FLOATS, TARGET_LINK_WORDS, TARGET_TELEPORT, TARGET_VALID, TG_POS, TG_PREV_POS, TG_PREV_ROT, TG_ROT, TL_IDS, TL_LOCAL, TL_LOCAL_ROT } from '../src/avbd3d/gpu/layout.ts';
+import { B_ANGVEL, B_SIZE, B_VEL, BODY_FLOATS, LINK_ATTACHMENT, LINK_BODY, LINK_INFLUENCE, LINK_PARTICLE, LINK_SKINNED_ANCHOR, LINK_SKINNED_PIN, TARGET_FLOATS, TARGET_LINK_WORDS, TARGET_TELEPORT, TARGET_VALID, TG_POS, TG_PREV_POS, TG_PREV_ROT, TG_ROT, TL_IDS, TL_LOCAL, TL_LOCAL_ROT } from '../src/avbd3d/gpu/layout.ts';
 import { GpuSolver3D } from '../src/avbd3d/gpu/solver.ts';
 import { resolveFixedStorage } from '../src/avbd3d/gpu/storage-budget.ts';
+import { makeTargetsWGSL, targetsWGSL } from '../src/avbd3d/gpu/wgsl-targets.ts';
 import { Particle, Rigid } from '../src/avbd3d/ref/body.ts';
 import { DistanceConstraint, Joint, Spring } from '../src/avbd3d/ref/forces.ts';
 import { Solver } from '../src/avbd3d/ref/solver.ts';
@@ -354,6 +360,104 @@ test('pins: a particle region slot of mass 0 is linked at its body slot; refused
   gpu.step();
   assert.ok(!fake.log.some((x) => /pipe (applyTargets|moveTargetAnchors)/.test(x)));
   gpu.destroy();
+});
+
+test('skinned links: a head and its influence records in one run, weights normalised and zero weights left out; the skinned module compiled once, at the first; growth, refusals and unlink', () => {
+  // The module a solver compiles until a skinned link exists is the D2-2 text plus one change: SHA-256
+  // of wgsl-targets.ts targetsWGSL as of STE-3655 (2026-12-03), which normalises the plain path's
+  // interpolated rotation (a bug fix; the D2-2 baseline at bc525ce was 73161b2e…aa22be). The skinned
+  // variant must not change it, as the assertions below keep
+  assert.equal(createHash('sha256').update(targetsWGSL).digest('hex'), 'f1b85fae4eeca159c857af0709bbd7a86619df7417f9b074d76b28f16f3a1979');
+  assert.ok(makeTargetsWGSL(true).includes('fn skinPoint') && !targetsWGSL.includes('skin'));
+  const fake = fakeDevice();
+  const gpu = new GpuSolver3D(fake.device, scene(), { spatialSort: false, maxTargets: 4 });
+  const modules = () => fake.log.filter((l) => l.startsWith('module ') && l.includes('fn applyTargets')).map((l) => l.slice(7));
+  assert.deepEqual(modules(), [targetsWGSL], 'the D2-2 module, once');
+  const base = gpu.particleBase;
+  const upload = () => {
+    const w = fake.writes.filter((x) => x.label === 'target links').at(-1)!;
+    return { offset: w.offset, f: [...floats(w.bytes)], i: [...new Int32Array(w.bytes.buffer, w.bytes.byteOffset, w.bytes.byteLength / 4)] };
+  };
+  const W = TARGET_LINK_WORDS;
+  gpu.linkTarget(0, { joint: 2 });
+  gpu.setParticleMass(0, 0);
+  // Refused, with nothing uploaded and no module made
+  const before = fake.writes.length;
+  const one = [{ target: 0, weight: 1 }];
+  assert.throws(() => gpu.linkSkin({ particle: 0 }, []), /1 to 4 influences/);
+  assert.throws(() => gpu.linkSkin({ particle: 0 }, [0, 1, 2, 3, 0].map((target) => ({ target, weight: 1 }))), /1 to 4 influences/);
+  assert.throws(() => gpu.linkSkin({ particle: 0 }, [{ target: 0, weight: 0 }, { target: 1, weight: 0 }]), /weights sum to 0/);
+  assert.throws(() => gpu.linkSkin({ particle: 0 }, [{ target: 0, weight: -0.5 }, { target: 1, weight: 1 }]), /influence 0's weight is a finite number at least 0/);
+  assert.throws(() => gpu.linkSkin({ particle: 0 }, [{ target: 1, weight: NaN }]), /finite number/);
+  assert.throws(() => gpu.linkSkin({ particle: 0 }, [{ target: 4, weight: 1 }]), /no target 4 \(maxTargets 4\)/);
+  assert.throws(() => gpu.linkSkin({ particle: 0 }, [{ target: 0, weight: 1, position: [0, 0] }]), /influence 0's position: 3 finite f32/);
+  assert.throws(() => gpu.linkSkin({ particle: 0 }, [null as Any]), /influence 0 is \{ target, weight, position\? \}/);
+  assert.throws(() => gpu.linkSkin({ body: 1 } as Any, one), /the item is \{ joint \} or \{ particle \}/);
+  assert.throws(() => gpu.linkSkin({ joint: 2 }, one), /joint 2 is already linked/);
+  assert.throws(() => gpu.linkSkin({ joint: 0 }, one), /linkSkin: joint slot 0 is not a world joint/);
+  assert.throws(() => gpu.linkSkin({ particle: 1 }, one), /linkSkin: no particle in region slot 1/);
+  gpu.setParticleMass(0, 1);
+  assert.throws(() => gpu.linkSkin({ particle: 0 }, one), /linkSkin: particle 0 has mass/);
+  gpu.setParticleMass(0, 0);
+  assert.equal(fake.writes.filter((w) => w.label === 'target links').length, fake.writes.slice(0, before).filter((w) => w.label === 'target links').length);
+  assert.equal(modules().length, 1);
+
+  // A pin on three influences (one of weight 0 is left out): head 1, influences 2 and 3, one upload
+  const made = fake.log.length;
+  gpu.linkSkin({ particle: 0 }, [{ target: 0, weight: 2, position: [1, 0, 0] }, { target: 1, weight: 0, position: [9, 9, 9] }, { target: 2, weight: 6, position: [0, 1, 0] }, { target: 3, weight: 2 }]);
+  let l = upload();
+  assert.equal(l.offset, W * 4);
+  assert.equal(l.i.length, 3 * W);
+  assert.deepEqual(l.i.slice(0, 4), [LINK_SKINNED_PIN, 2, base, 3], 'head: kind, first influence record, the body slot, 3 influences');
+  assert.deepEqual(l.f.slice(4, 12), new Array(8).fill(0));
+  assert.deepEqual(l.i.slice(W, W + 4), [LINK_INFLUENCE, 0, 2, 0]);
+  assert.deepEqual(l.f.slice(W + 4, W + 12), [1, 0, 0, Math.fround(0.2), 0, 1, 0, Math.fround(0.6)], 'weights over their sum, 10');
+  assert.deepEqual(l.i.slice(2 * W, 2 * W + 4), [LINK_INFLUENCE, 3, 0, 0]);
+  assert.deepEqual(l.f.slice(2 * W + 4, 3 * W), [0, 0, 0, Math.fround(0.2), 0, 0, 0, 0], 'an odd count: the second half empty');
+  // The skinned variant: one new module and both pipelines on it; the layout and group stay
+  const switched = fake.log.slice(made);
+  assert.deepEqual(switched.filter((x) => x.startsWith('module ')).map((x) => x.slice(7)), [makeTargetsWGSL(true)]);
+  assert.deepEqual(switched.filter((x) => /^(pipeline|layout|bind|buf) /.test(x)), ['pipeline applyTargets applyTargets', 'pipeline moveTargetAnchors moveTargetAnchors']);
+  assert.throws(() => gpu.linkSkin({ particle: 0 }, one), /particle 0 is already linked/);
+  assert.throws(() => gpu.linkTarget(0, { particle: 0 }), /particle 0 is already linked/);
+
+  // An anchor on two influences: no run of 2 free records below 4, so the records double to 8 (every record uploaded, a new group)
+  const grown = fake.log.length;
+  gpu.linkSkin({ joint: 3 }, [{ target: 1, weight: 1, position: [0, 0, 1] }, { target: 2, weight: 3 }]);
+  assert.ok(fake.log.slice(grown).some((x) => x.startsWith(`buf target links ${8 * W * 4} `)));
+  assert.ok(fake.log.slice(grown).includes('bind targets 3d'));
+  assert.equal(fake.log.slice(grown).filter((x) => x.startsWith('module ')).length, 0, 'the variant is made once');
+  l = upload();
+  assert.deepEqual([l.offset, l.i.length], [0, 8 * W]);
+  assert.deepEqual(l.i.slice(4 * W, 4 * W + 4), [LINK_SKINNED_ANCHOR, 5, 3, 2]);
+  assert.deepEqual(l.i.slice(5 * W, 5 * W + 4), [LINK_INFLUENCE, 1, 2, 0]);
+  assert.deepEqual(l.f.slice(5 * W + 4, 6 * W), [0, 0, 1, 0.25, 0, 0, 0, 0.75]);
+  assert.deepEqual(l.i[TL_IDS], LINK_ATTACHMENT, 'the plain link carried over');
+  assert.equal((gpu as Any).storage.bufferCapacities().targetLinks, 8);
+
+  // Unlinked: its three records zeroed in one write; a plain link takes the first, a skinned one of two the next run
+  gpu.unlinkTarget({ particle: 0 });
+  const freed = fake.writes.filter((w) => w.label === 'target links').at(-1)!;
+  assert.deepEqual([freed.offset, [...floats(freed.bytes)]], [W * 4, new Array(3 * W).fill(0)]);
+  gpu.linkTarget(1, { body: 1 });
+  assert.equal(upload().offset, W * 4);
+  gpu.linkSkin({ particle: 0 }, [{ target: 3, weight: 0.5, position: [0, 2, 0] }]);
+  l = upload();
+  assert.equal(l.offset, 2 * W * 4, 'records 2 and 3');
+  assert.deepEqual(l.i.slice(0, 4), [LINK_SKINNED_PIN, 3, base, 1]);
+  assert.deepEqual([...l.i.slice(W, W + 4), ...l.f.slice(W + 4, 2 * W)], [LINK_INFLUENCE, 3, 0, 0, 0, 2, 0, 1, 0, 0, 0, 0], 'normalised to 1; nothing stale from the records\' last use');
+  // A released joint drops its skinned link (both records); writing the particle's slot drops the pin's
+  gpu.releaseJoints([3]);
+  assert.deepEqual([fake.writes.filter((w) => w.label === 'target links').at(-1)!.offset, fake.writes.filter((w) => w.label === 'target links').at(-1)!.bytes.length], [4 * W * 4, 2 * W * 4]);
+  assert.throws(() => gpu.unlinkTarget({ joint: 3 }), /not linked/);
+  gpu.writeParticleSlots(0, [new Particle(new Solver(), 0, 0.05, [0, 1, 0])]);
+  assert.throws(() => gpu.unlinkTarget({ particle: 0 }), /not linked/);
+  // Encoded as before: both passes while something is linked, on the variant's pipelines
+  fake.log.length = 0;
+  gpu.step();
+  assert.ok(fake.log.includes('pipe applyTargets') && fake.log.includes('pipe moveTargetAnchors'));
+  gpu.destroy();
+  assert.throws(() => gpu.linkSkin({ particle: 0 }, one), /destroyed/);
 });
 
 test('refused: maxTargets that is not a whole number, targets with fixed storage, a targetFraction outside 0 to 1', () => {

@@ -15,7 +15,7 @@ import {
   J_HINGE_MOTOR_MAX_TORQUE, J_HINGE_MOTOR_PENALTY, J_HINGE_MOTOR_SPEED, J_HINGE_UPPER,
   A_ANGULAR_DAMPING, A_GRAVITY_SCALE, A_LINEAR_DAMPING, BODY_AUX_FLOATS, BODY_FLOATS,
   B_ANGVEL, B_INERTIAL_POS, B_INERTIAL_ROT, B_INITIAL_POS, B_INITIAL_ROT, B_MOMENT, B_POS, B_ROT, B_SIZE, B_VEL,
-  CONTACT_WORDS, C_CLASHING_COLORS, C_MANIFOLDS, C_PREV_MANIFOLDS, C_TAIL_BODIES,
+  CONTACT_WORDS, C_CLASHING_COLORS, C_HELD_STEPS, C_MANIFOLDS, C_OVERFLOW_STEPS, C_PREV_MANIFOLDS, C_STEP_HELD, C_TAIL_BODIES,
   JOINT_FLOATS, J_C0_ANG, J_C0_LIN, J_LAM_ANG, J_LAM_LIN, J_PEN_ANG, J_PEN_LIN, J_RA, J_RB, J_REST, J_REST_START,
   J_DIST_C0, J_DIST_LAMBDA, J_DIST_PENALTY, J_DIST_REST, J_DIST_STIFFNESS,
   K_LAM, K_PEN, K_RA, K_RB, MANIFOLD_WORDS, M_GEO, M_IDS, PARAM_WORDS,
@@ -114,6 +114,8 @@ export const COUNTER_RECORD = record(COUNTER_WORDS, {
   pairs: u32(C_PAIRS), contacts: u32(C_CONTACTS), prevContacts: u32(C_PREV_CONTACTS), overflow: u32(C_OVERFLOW),
   clashes: u32(C_CLASHES), numColors: u32(C_NUM_COLORS), manifolds: u32(C_MANIFOLDS), prevManifolds: u32(C_PREV_MANIFOLDS),
   tailBodies: u32(C_TAIL_BODIES), clashingColors: u32(C_CLASHING_COLORS, 2),
+  // Overflow guard (overflow-guard.ts): steps that overflowed and were held since creation, and whether this one is
+  overflowSteps: u32(C_OVERFLOW_STEPS), heldSteps: u32(C_HELD_STEPS), stepHeld: u32(C_STEP_HELD),
 });
 /** Kinematic targets (layout.ts TARGET_FLOATS): the frame's previous and current pose; prevPos.w the flags, pos.w the scalar lane (unused until D7). */
 export const TARGET_RECORD = record(TARGET_FLOATS, { prevPos: f32(TG_PREV_POS), prevRot: f32(TG_PREV_ROT), pos: f32(TG_POS), rot: f32(TG_ROT) });
@@ -352,11 +354,15 @@ export const PARAMS_FLAG_BITS_3D = Object.freeze({
  * or edge indices in 0-15. SDF point ids are another namespace: bits 0-28, vertex and support
  * contacts also 27 and 30 (layout.ts). With `deepestBoxWitness` on (PR #70, STE-3649) the built-in
  * narrowphase also sets bit 7 (BOX_DEPTH_WITNESS_FEATURE = 128) inside the incident-index byte, on one
- * face contact per manifold; it is part of `feature`, not a separate field.
+ * face contact per manifold; it is part of `feature`, not a separate field. Capsule contacts (STE-3340,
+ * only in a solver that has had a capsule: ref/capsule.ts) other than capsule–sphere and
+ * capsule–particle, which are SPHERE_FEATURE, set `sdfRolling` (bit 29) with the sphere tag 3 << 24
+ * and their own low bits (16-63: capsule–box face, edge and point; 64-66: capsule–capsule), so the
+ * solve evaluates them at the step-start rotation; a solver without capsules never sets bit 29 itself.
  */
 export const CONTACT_KEY_BITS_3D = bits([
   { name: 'feature', mask: STANDARD_CONTACT_FEATURE_MASK, note: 'Built-in feature id (bits 0-25).' },
   { name: 'standardSensor', mask: STANDARD_SENSOR_BIT, note: 'Built-in contacts only, with native sensors or sensorProof on; an SDF id bit otherwise.' },
-  { name: 'sdfRolling', mask: SDF_ROLLING_BIT, note: 'SDF contact on a rolling analytic body; built-in features never set it.' },
+  { name: 'sdfRolling', mask: SDF_ROLLING_BIT, note: 'SDF contact on a rolling analytic body, or a built-in capsule contact (capsule with box or capsule); other built-in features never set it.' },
   { name: 'stick', mask: STICK_BIT, note: 'Static friction held last step.' },
 ]);
