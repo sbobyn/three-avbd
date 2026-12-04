@@ -55,6 +55,8 @@ flowchart TD
   Sleep --> Collision
   Solve --> Sleep
   Commands -. "WorldOptions.sleep, 2026-12-03 S3 part 2: wakes, allowSleep, sleeping pushes, readSleep every 10 steps" .-> Sleep
+  App -. "World.save / restore, 2026-12-04 STE-3347 slice 1: every carried buffer + CPU state, fingerprinted" .-> Snapshot[WorldSnapshot: JSON header + byte sections]
+  Snapshot -. restore into a World rebuilt the same way .-> Buffers
   Sleep -. "sleep state, 2026-12-03 S4: contact events hold pairs across sleep (holdNote, holdCarry)" .-> Events[ContactWatch event pass]
   SDF --> Solve
   Solve --> Buffers[GPU body, joint and contact buffers]
@@ -1411,6 +1413,9 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
   terms (`alpha`, `betaLin`, `betaAng`, `gamma`), with the paper's defaults.
 - `wind` (2026-12-04, STE-3653 D3-5): `{ velocity, gust, pressure }`, felt only by aero elements
   ([Aerodynamics](#aerodynamics-d3-5-2026-12-04-ste-3653)); default still air.
+- `save()` / `restore(snapshot)` (2026-12-04, STE-3347 slice 1): the simulation's state as plain data,
+  restored into a World built the same way ([Save and restore](#save-and-restore-l2-slice-1-2026-12-04-ste-3347));
+  `World.encodeSnapshot` / `World.decodeSnapshot` turn it into bytes and back; `World.SnapshotError`.
 - `destroy()` releases the GPU buffers. After it, `step`, `update`, adding or removing bodies and
   joints (also through retained `Body`/`Joint` handles), `read`, `readJoints` and `raycasts`
   throw or reject with "World destroyed"; a read in flight at `destroy()` rejects without
@@ -2157,6 +2162,8 @@ flowchart LR
   the GPU does. **Particles are excluded** (rays pass through them, as `World.raycast` does).
   Sensors are included, as in `World.raycast`. SDF worlds throw: their collision shapes are not
   these. Compound shapes do not exist yet; `subshape` exists for cooked meshes only ([below](#cooked-meshes-in-queries--2026-12-03-ste-3343-wc-7)).
+  (Since 2026-12-04, WC-10 slice 3b: compounds are answered through their parts, with `subshape` the part: see
+  [Compounds drawn and queried](#compounds-drawn-and-queried-wc-10-slice-3b-2026-12-04-ste-3343).)
 - **Reading.** `querySnapshot` calls `read()` (all bodies, or `{ bodies }`: only those), so
   `snap.step` is that read's `{ step }` stamp, a read in flight with the same coverage is shared,
   and the poses are the GPU's at that step, not CPU assignments made since. A body added or
@@ -3364,11 +3371,59 @@ world.capabilities.compounds; // true: standard backend, built-in shaders, adapt
   pins of `tests/mesh-variant.test.ts` and `tests/capsule-variant.test.ts`, unchanged, pass).
 - **No longer refused:** compounds with static meshes or heightfields (either order), and compounds in a World with
   `maxParticles`. Still refused: hull parts, native hulls, fixed storage, sensors, SDF collisions, a collision backend
-  and custom shaders. `querySnapshot` and `BodyMesh` still do not handle compounds (slice 3b).
+  and custom shaders. `querySnapshot` and `BodyMesh` still do not handle compounds (slice 3b; done since:
+  [Compounds drawn and queried](#compounds-drawn-and-queried-wc-10-slice-3b-2026-12-04-ste-3343)).
 - **Checked:** `tests-gpu/compound-mesh.gpu.test.ts` (a one-part compound against the body of its shape on a mesh and
   a heightfield: same keys, points and path; a constructed folded key passing between two triangles; pours on a box, mesh and heightfield; particles on a dynamic and a fixed
   L against a box; every compound-mesh variant compiling), `tests/compound-variant.test.ts` (fake device: the variant,
   either order, no wider layout; refusals), `tests/compound-keys.test.ts` (mesh keys).
+
+### Compounds drawn and queried (WC-10 slice 3b, 2026-12-04, STE-3343)
+
+Source: `main` at `ed8b277` plus the `ste-wc10-compound-draw` branch: [`mesh.ts`](../src/lib/mesh.ts) (`BodyMesh`),
+[`query-snapshot.ts`](../src/lib/query-snapshot.ts) (`expandCompounds`, the per-entry `partOf`/`owner`). No shader of
+the solver, no binding and no default changes; the snapshot kernels are the existing box, sphere and capsule ones.
+
+```ts
+const boxes = new BodyMesh(world);                               // boxes, and every compound's box parts
+const legs = new BodyMesh(world, { bodies: 'capsule' });         // capsules, and every compound's capsule parts
+const seats = new BodyMesh(world, { bodies: [chair], parts: 'box' }); // a list: its compounds' box parts
+const hit = (await world.querySnapshot()).raycast(ray);          // hit.body: the compound; hit.subshape: its part
+```
+
+```mermaid
+flowchart LR
+  Body[compound body: pose in the solver buffer] --> Inst[BodyMesh instance per part of the mesh's shape]
+  Shape[Body.compound.shape.children: part pose and size in the body frame] --> Inst
+  Inst --> VS[vertex shader: body pose ∘ part pose ∘ unit geometry × part size]
+  Read[querySnapshot read: body pose] --> Expand[expandCompounds: one entry per part at its world pose]
+  Shape --> Expand
+  Expand --> Kernels[box / sphere / capsule kernels, BVH over entries]
+  Kernels --> Result[results per body: nearest part, listed once, subshape = part]
+```
+
+- **Drawing.** A `BodyMesh` of a shape (`'box'`, `'sphere'`, `'capsule'`) draws every body of that shape and every
+  compound's parts of that shape, one instance a part; a hull-shape mesh draws no parts. A list or test draws the
+  compounds in it as their `parts` (`'box'` by default; `'capsule'` also draws its capsule bodies as capsules, as the
+  `'capsule'` shape does); naming `parts` with a shape or hull `bodies` throws. Each instance carries the part's
+  centre, turn and size in the body's frame (12 floats, `partPoses`, written on `refresh`); a whole body's are the
+  identity and its own record's size, so its vertex is placed by the same arithmetic as before (the identity turn
+  and zero offset change no bits). A compound's parts share its `setColor`. The instance storage starts at
+  `maxBodies` and doubles when the parts need more (new storage and nodes, so Three rebuilds the mesh's pipeline
+  once); `geometry.dispose()` releases it as before. **Not render-verified:** the tests mirror the vertex shader's
+  placement in f64 on the instance data; nothing was drawn or viewed.
+- **Queries.** `QuerySnapshot` expands a compound into one entry per part (its box, sphere or capsule at the part's
+  world pose: the read pose composed with `Body.compound`'s part pose), the entries of a body adjacent, and answers
+  with the existing kernels: rays, sweeps and closest points take the nearest part; `raycastAll` lists a compound
+  once, at its nearest part, and `maxResults`/`complete` count compounds; `overlap` lists it once (a part it touches);
+  `ignore` and `collidesWith` apply to every part. Results on a compound carry `subshape`: the part's index in
+  `CompoundOptions.parts` (results on other bodies are unchanged). `bodyCount` counts a compound once. Parts may
+  overlap: a point inside one part is inside the compound, with that part's exit normal.
+- **Checked:** `tests/query-snapshot-compound.test.ts` (every query on random worlds of compounds equals the same
+  query on their parts as separate bodies, mapped back, to 1e-12 m; dedup, capacity, ignore), and
+  `tests-gpu/compound-draw.gpu.test.ts` (BodyMesh instance data places box corners, sphere centres and capsule ends
+  where `addCompound` put the parts, within 1e-5 m; growth past `maxBodies`; lists, tests and `parts`; a snapshot of a
+  settled pile of 96 compounds answers 400 rays as `World.raycast` does on the GPU, within 1e-4 m).
 
 ### Speculative particle contacts (D2-5, 2026-12-03, STE-3655)
 
@@ -3589,6 +3644,86 @@ scene.world.destroy();
   frame): wall time within ±1.5% of the sheet alone, GPU 0.1 to 0.2 ms a step more (M4 Max, other jobs
   running; SKELETON_COUPLING_DESIGN §10 D2-7).
 
+### Save and restore (L2 slice 1, 2026-12-04, STE-3347)
+
+Source: [`snapshot.ts`](../src/lib/snapshot.ts) (new), `World.save` / `World.restore` in
+[`world.ts`](../src/lib/world.ts), `GpuSolver3D.snapshotBuffers` / `snapshotState` / `readSnapshotBuffers` /
+`prepareSave` / `prepareRestore` / `restoreBuffers` in [`solver.ts`](../src/avbd3d/gpu/solver.ts),
+`SleepStage3D.restoreTo` in [`sleeping.ts`](../src/avbd3d/gpu/sleeping.ts); branch `ste-3347-world-save`
+from `main` at `bff294c`, merged with `6a24c43`. Additive: no WGSL, bind group, buffer usage or default
+result changed. Slice 1 covers rigid bodies, joints and sleep; particles and cloth, then static
+geometry and compounds, are the next slices.
+
+```ts
+const snapshot = await world.save();              // after the steps submitted so far; about a frame
+const bytes = World.encodeSnapshot(snapshot);     // one Uint8Array: a file, a Blob, IndexedDB
+// later, or elsewhere on the same device and build:
+const again = await buildMyWorld(device);         // the same options, bodies, joints and commands, in order
+await again.restore(World.decodeSnapshot(bytes)); // continues where `world` was at the save
+```
+
+**Why restore into a rebuilt World, not `World.load(device, snapshot)`:** what a World is built from is
+partly not data (Three.js geometry, skeleton bindings, listeners, handles the app holds), and the
+scene description that would make it data is L1 (scene spec, STE-3346). So a snapshot holds the
+*state* (every buffer a step carries to the next, and the CPU state that steps and readbacks change),
+and the app rebuilds the *structure* with its own build code. A structure fingerprint (the World's
+options, every slot's body, every joint's definition and slot, world joints) is compared on the CPU
+before anything is written; a World built differently throws `World.SnapshotError`. `World.load` can
+come later as L1 build + restore.
+
+```mermaid
+flowchart LR
+  subgraph Save[world.save]
+    Drain1[wait: readbacks, adaptation, sleep read] --> Flush1[flush queued commands; statics upload]
+    Flush1 --> CPU1[CPU state: World clock, joints, sleep read, params, solver counters]
+    Flush1 --> Copy[one copy submission + mapAsync: 19 solver buffers + sleep state + parked store]
+  end
+  CPU1 --> Snap[WorldSnapshot: format, version, JSON header + named Uint8Array sections]
+  Copy --> Snap
+  Snap -- structuredClone / postMessage --> Snap2[WorldSnapshot]
+  Snap -- encodeSnapshot --> Bytes[AVBDSNAP, version, header JSON, 4-aligned sections] -- decodeSnapshot --> Snap2
+  subgraph Restore[rebuilt.restore]
+    Check[checkSnapshot: format, version, sizes, before any GPU call] --> Drain2[wait; flush the build]
+    Drain2 --> Print[fingerprint and slot checks] --> Breaks[joints the save saw break let go]
+    Breaks --> Prep[exact contact capacities, parked store, statics] --> Write[writeBuffer every section; CPU state]
+  end
+  Snap2 --> Check
+```
+
+- **State covered:** every storage buffer a step carries forward (bodies with pose, velocity, inertial
+  state and flags; filters; aux; hulls; statics; joints with λ, penalties and plastic rest; joint
+  info; colours and their adaptation; contact and manifold records of both parities with their
+  warm-start λ and penalties; the manifold hash; pairs; adjacency; grid; counters; sleep state words
+  and parked manifolds); the solver's step count, colour cap and votes, demand and storage flags,
+  parity, free joint slots, sleep epochs and the exact contact, pair, manifold and parked capacities;
+  the World's step count, time owed and dropped, `maxSubsteps`, `readbackEvery`, the last sleep read
+  (`Body.sleeping`, `sleepStats`), the counters read (`contactStorage`), cold and frozen bodies,
+  `addedAt`, every joint's readings (`force`, `bend`, hinge and swing-twist state) and motor, broken
+  joints, world-joint anchors, and the solver parameters (gravity, dt, iterations, wind and the rest:
+  restored, not compared). Left out, as each step writes them whole first: uniforms, scan sums, the
+  sleep stage's dispatch arguments, the overflow guard's latch, staging and command buffers.
+- **Determinism:** on the same device and build, a restored World's steps give what the saved
+  World's would have, **bit for bit**, given the same awaits: the World's counters and sleep reads
+  land asynchronously, and where one lands changes adaptation and sleep from then on (as between any
+  two runs, [WORLD_DETERMINISM](WORLD_DETERMINISM.md)). `save` waits for the ones in flight; the tests
+  drain after every step in both runs. The sections atomic appends fill (pairs, grid, adjacency,
+  contacts, manifolds, manifold hash, parked store) differ in record order between any two runs, a
+  restore or not, and the steps sort what they read (FINDINGS Stage 8o). Another device or build: not
+  claimed (no `exact: false` mode yet).
+- **Refused, by name** (save and restore throw): particles, cloth and targets (`maxParticles`,
+  `maxTargets`), static meshes, heightfields and compounds, SDF collisions, contact reporting, native
+  sensors, body pools, forces or impulses set, a `moveTo` in progress, a queued wake or `allowSleep`
+  change (step once first), and a save or restore already running (`step` throws meanwhile).
+  Commands queued since the last step are flushed by `save`, as that step would.
+- **Not done (out of scope):** rollback networking, partial or delta snapshots, migration from another
+  version (any other version throws), `World.load` without the build code, other devices.
+- **Size and time** (`tools/snapshot-measure.ts`, M4 Max, other agents' jobs on the machine, 60 steps
+  of 10-box columns with sleep): 10,000 bodies 28.9 MiB, save 8.5 ms, restore 15.9 ms (into a World
+  built and flushed; its structure fingerprint 2.2 ms); 100,000 bodies 287 MiB, save 73 ms, restore
+  172 ms (fingerprint 23 ms); `encodeSnapshot` 29 ms and `decodeSnapshot` 8 ms at 100,000. The parked
+  store and the two contact buffers are 82% of it: sections are whole buffers at capacity (adaptive
+  storage holds headroom), not compacted to what is in use.
+
 ### Cloth: `addCloth` and `ClothMesh` (D3-1, 2026-12-03, STE-3653)
 
 Additive and host-side: built from today's particles and distance constraints through the public
@@ -3766,7 +3901,8 @@ Source: [`cloth-tethers.ts`](../src/lib/cloth-tethers.ts) (the generator, host s
   `app3d/gpu-bodies3d.ts` technique): a storage attribute over the solver's GPUBuffer, and a TSL
   `positionNode` that places and rotates each instance. No copies, no readback.
 - Options: `bodies?` (a shape, `'box'` by default, or a list, or a test; the mesh follows
-  bodies as they come and go), `geometry?` (default: a unit box, a sphere for `'sphere'`, or
+  bodies as they come and go; since 2026-12-04 a compound is drawn as its parts of the mesh's shape, `parts?`
+  choosing them for a list or test: [Compounds drawn and queried](#compounds-drawn-and-queried-wc-10-slice-3b-2026-12-04-ste-3343)), `geometry?` (default: a unit box, a sphere for `'sphere'`, or
   `CapsuleGeometry(0.5, 1)` for `'capsule'`, whose straight part `|y| ≤ 0.5` is stretched over the
   segment and whose caps are scaled by the diameter and moved to its ends, not scaled along y;
   2026-12-03, STE-3340, not viewed on the development machine),

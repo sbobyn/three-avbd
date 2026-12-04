@@ -52,6 +52,80 @@ iterations), and some flip or leave the table (bowl 4.8 m, box 1.3 m without tet
   option on the cloth. Ticket text is in the report. Today a cloth-and-props scene can set
   `world.solver.params.contactMargin` (0.002 here), at its own risk for stacked rigid bodies.
 
+## 2026-12-04 — Compounds drawn and queried: a snapshot of compounds answers as their parts as separate bodies; BodyMesh puts parts where they were given (STE-3343 WC-10 slice 3b)
+
+Measured on the M4 Max (Dawn through the `webgpu` package, Node 25), `main` at `ed8b277` plus `ste-wc10-compound-draw`.
+No M1 or GTX 1080 claim. Bounds were stated before the first run.
+
+**Queries.** `QuerySnapshot` expands a compound into an entry per part and reuses the box, sphere and capsule kernels,
+so the check is against those kernels on the parts as separate bodies (`tests/query-snapshot-compound.test.ts`, CPU:
+4 seeds, 24 compounds of 1 to 5 random parts and 12 boxes and spheres each, 300 rays, overlaps, sweeps and closest
+points a seed). Every answer matched the split world's, mapped back to the compound, to within 1e-12 m (distances)
+and 1e-9 (points, normals): 524 ray hits on compounds, 182 `raycastAll` lists where a compound was hit through more
+than one part (listed once, at the nearest), 675 overlaps, 482 sweeps, 1,101 closest points (43 inside). The first
+run missed by 1.9e-12 m on a grazing ray at 17 m because the test composed the split poses in another order; the
+test now composes them as the snapshot does (the same numbers), the bound unchanged. Through a real World
+(`tests-gpu/compound-draw.gpu.test.ts`): 96 L-blocks, dumbbells and tables settled for 120 steps, 400 rays down onto
+them, the snapshot against `World.raycast` on the GPU: the same body every time, distances within 3.0e-5 m (bound
+1e-4 m: f32 poses and ray maths), 210 of the 400 on compounds, each with its part as `subshape`.
+
+**Drawing.** BodyMesh's instance data for an L, a five-box table and a dumbbell placed as the vertex shader places a
+vertex (mirrored in f64; the shader is not run, nothing was drawn or viewed): box corners, sphere centres and radii
+and capsule ends within 2.0e-8 m of where `addCompound` was given the parts (bound 1e-5 m). The box mesh needed 8
+instances in a World of `maxBodies` 4, and grew.
+
+## 2026-12-04 — World save and restore, slice 1: 600 resumed steps bit-identical on the same device given the same awaits; 287 MiB, 73 ms to save and 172 ms to restore at 100,000 bodies (STE-3347)
+
+Source: branch `ste-3347-world-save` from `main` at `bff294c`, merged with `6a24c43`. Measured with
+`tests-gpu/world-snapshot.gpu.test.ts` and `tools/snapshot-measure.ts` on Dawn (`apple · metal-3`), M4 Max.
+The GPU was not quiet: other agents' node processes ran at about 100% CPU during every run, so the
+milliseconds are upper-side and noisy (save at 100,000 ranged 57 to 90 ms in one run, 124 to 180 in an
+earlier one); sizes and the bit comparisons are exact. Nothing here is for the M1 or the GTX 1080.
+
+What was built: `world.save()` and `world.restore(snapshot)` into a World rebuilt by the same build code
+(docs/API.md "Save and restore"). Bounds were stated before running: after 600 steps past the save,
+every snapshot section identical to the byte, except those atomic appends fill, and the World's and
+solver's CPU state equal.
+
+| scene (saved at, then 600 steps) | resumed vs uninterrupted |
+|---|---|
+| 45 boxes in 9 columns with sleep, all asleep at 300; one woken at +30, one kicked at +60 | identical: bodies, joints, joint info, colours, counters, sleep state, statics, CPU state |
+| ragdoll pile, 12 ragdolls (152 bodies, 120 hinge and swing-twist joints), saved mid-drop at 90 | identical, as above |
+| 5-link chain, joints break past 25 N pull: 1 broken at the save (step 60), 5 by the end | identical; the same joints broken in both |
+| control: the pile twice, no restore | differs only in pairs, grid, adjacency, contacts, manifolds, the manifold hash and the parked store |
+
+- **The append-ordered sections.** Their records are written by atomic appends, so their order
+  differs between any two runs (the control); steps sort what they read (Stage 8o), so results do
+  not. The tests exempt exactly those sections; bodies and joints after 600 chaotic steps are the
+  result check.
+- **What it took to be exact:**
+  - waiting for the World's readbacks in flight before saving, and draining after every step in
+    both runs of a comparison. A counters or sleep read landing a step later changes adaptation and
+    sleep from then on, as in any two runs;
+  - restoring the contact, pair, manifold and parked capacities exactly, not at least;
+  - restoring the solver's free joint slots, so a later joint takes the same slot;
+  - saving the statics the next step would upload. A released joint's no-collide entry changes the
+    table; it is uploaded at the next step;
+  - growing the restored statics buffer to the saved size, since it only grows;
+  - keeping `-0` through JSON (`params.up` is `[-0, 1, -0]` for gravity along −y). A test failed
+    on that until the encoding wrote it as `{"$number": "-0"}`.
+- **Size and time:**
+
+  | bodies | encoded | save | restore | fingerprint (in restore) | encode / decode |
+  |---|---|---|---|---|---|
+  | 10,000 | 28.9 MiB | 8.5 ms | 15.9 ms | 2.2 ms | 2.1 / 1.1 ms |
+  | 100,000 | 287 MiB | 72.8 ms | 171.5 ms | 23.3 ms | 29.4 / 8.2 ms |
+
+  - The rows are medians of 5 saves and of 3 restores.
+  - The restore column counts a World already built and flushed; building it and its first flush
+    are not counted.
+  - The parked store (48%) and the two contact buffers (34%) dominate. Sections are whole buffers
+    at capacity, not compacted to what is in use.
+  - A first version of the fingerprint built a string per body and took 219 ms at 100,000; hashing
+    each body's numbers as words takes 23 ms.
+- **Not covered by slice 1, refused by name:** particles, cloth, targets, static meshes, heightfields,
+  compounds, SDF, contact reporting, sensors, pools, forces, moves in progress, queued wakes.
+
 ## 2026-12-04 — Cloth tethers (`addCloth({ tethers })`): the pulled sheet, the flag's release and the crowds' start-up strain fall; the running garment crowd's 7.02% does not, since a forearm stretches the cape locally (STE-3653)
 
 Source: branch `ste-3653-cloth-tethers` from `main` at `4896831`. Measured with `scripts/cloth-tethers.ts`
