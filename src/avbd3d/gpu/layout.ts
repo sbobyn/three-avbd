@@ -409,6 +409,36 @@ export const IA_PCOLOR = ARGS_WORDS + 3;
  */
 export const PARAM_WORDS = 48;
 
+/**
+ * The contact basis follows the solver's up (STE-3702). orthonormal() takes t1 from the larger of |n.x| and |n.z|:
+ * with z up (the reference's scenes) a resting normal (ε, ε', 1) is far from that boundary, but with y up (World)
+ * its (ε, 1, ε') sits on it, and the f32 noise of a normal from a turned body's face picks t1 at random each step,
+ * turning the warm-started friction 90°. contactBasis(n, up) is orthonormal() in a frame whose third axis is up's
+ * largest component (a cyclic permutation, exact): with z up it is orthonormal(n), bit for bit.
+ * Off until the lead authorises re-recording the fingerprints it changes (docs/FINDINGS.md 2026-12-04 "Hull and box
+ * contact stability"): false gives the shader text and traces of before, every contact basis orthonormal(n).
+ */
+export const UP_AWARE_CONTACT_BASIS = false;
+
+/** WGSL for the contact basis of normal `n` (an expression) in a module with `params` bound. */
+export const contactBasis = (n: string): string => (UP_AWARE_CONTACT_BASIS ? `contactBasis(${n}, params.up.xyz)` : `orthonormal(${n})`);
+
+const CONTACT_BASIS_WGSL = /* wgsl */ `
+/** Contact basis rows (n, t1, t2): orthonormal() with up's largest component as its z (layout.ts UP_AWARE_CONTACT_BASIS). */
+fn contactBasis(n: vec3f, up: vec3f) -> mat3x3f {
+  let u = abs(up);
+  if (u.z >= u.x && u.z >= u.y) { return orthonormal(n); }
+  if (u.y >= u.x) {
+    // y up: (x, y, z) -> (z, x, y), and back
+    let b = orthonormal(n.zxy);
+    return mat3x3f(n, b[1].yzx, b[2].yzx);
+  }
+  // x up: (x, y, z) -> (y, z, x), and back
+  let b = orthonormal(n.yzx);
+  return mat3x3f(n, b[1].zxy, b[2].zxy);
+}
+`;
+
 export const PRELUDE_3D = /* wgsl */ `
 ${LIFECYCLE_FLAGS_WGSL}
 // Shared by every 3D module (avbd3d/gpu/layout.ts)
@@ -568,7 +598,7 @@ fn orthonormal(n: vec3f) -> mat3x3f {
   // Columns of the WGSL matrix are the basis rows
   return mat3x3f(n, t1, cross(n, t1));
 }
-`;
+${UP_AWARE_CONTACT_BASIS ? CONTACT_BASIS_WGSL : ''}`;
 
 /** 3D record accessors for the shared topology kernels (../../core/wgsl-topology.ts). */
 export const TOPOLOGY_ACCESSORS_3D = /* wgsl */ `
