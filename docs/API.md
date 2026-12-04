@@ -46,6 +46,9 @@ flowchart TD
   Buffers --> Read[Explicit asynchronous readback]
   Read --> World
   World --> App
+  Read --> Snapshot[QuerySnapshot: CPU copy of poses and shapes at a stated step]
+  Snapshot --> Queries2[Synchronous ray, overlap, sweep and closest-point queries]
+  Queries2 --> App
   Static[Static triangle geometry] --> Queries[CPU StaticQueryScene BVH queries]
   Queries --> App
   Oracle[Upstream C++ oracle fixtures] --> Tests[Reference parity and metric envelopes]
@@ -169,7 +172,12 @@ flowchart TD
   solver. [SDF_WORLD](SDF_WORLD.md) documents integration limits.
 - **Independent CPU queries:** [`StaticQueryScene`](../src/queries/scene.ts), exported
   through [`queries`](../src/lib/queries.ts), owns a static triangle BVH. Rays and
-  sphere/capsule sweeps do not automatically query dynamic GPU bodies. [`BodyPool`](../src/lib/pool.ts)
+  sphere/capsule sweeps do not automatically query dynamic GPU bodies. Since 2026-12-03
+  (STE-3344) [`World.querySnapshot`](../src/lib/world.ts) reads the bodies' poses once and
+  returns a [`QuerySnapshot`](../src/lib/query-snapshot.ts): a CPU copy, with a body BVH and one
+  kernel per shape in [`src/queries/snapshot/`](../src/queries/snapshot), that answers rays,
+  overlaps, sweeps and closest-point queries synchronously as of a stated step (see
+  [Query snapshots](#query-snapshots--2026-12-03-ste-3344)). It does not touch a shader. [`BodyPool`](../src/lib/pool.ts)
   instead manages reusable body slots in a fixed-storage World.
 
 ### Target architecture — 2026-12-01, STE-3648 (plan, not yet implemented)
@@ -1066,6 +1074,94 @@ All World methods accepting body handles reject handles from another World.
   force, so the cost grows with rays × bodies; a pass through the broadphase grid can come later.
   `ignore` (up to 16 bodies) lets a ray start inside its caster.
 - Rays pass through particles (`addParticles`): they hit rigid bodies only (2026-12-03, D1-7).
+
+### Query snapshots — 2026-12-03, STE-3344
+
+Source: `src/lib/query-snapshot.ts`, `src/queries/snapshot/`, `World.querySnapshot`
+(this branch, 2026-12-03). Resolves roadmap AD-6 option A ([FEATURE_PARITY_ROADMAP](FEATURE_PARITY_ROADMAP.md#ad-6-query-contract-the-requested-decision));
+option B (batched GPU queries, Q2) is not built. Gameplay and character-controller code needs
+answers now; the GPU cannot give them synchronously, so the contract is a **snapshot**, never
+called current:
+
+```ts
+const snap = await world.querySnapshot({ maxAge: 4 });   // one read(), then a CPU copy
+const hit = snap.raycast({ origin, direction, maxDistance: 20 });          // closest, or null
+const all = snap.raycastAll(ray, { maxResults: 16 });                      // { hits, complete }
+const near = snap.overlap({ type: 'capsule', radius: 0.4, height: 1 }, { position, rotation });
+const toi = snap.sweep({ type: 'sphere', radius: 0.3 }, { position }, direction, 5);
+const nearest = snap.closestPoint(point, { maxDistance: 3 });
+snap.step; snap.age(world); snap.dispose();
+```
+
+```mermaid
+flowchart LR
+  World -->|read: 160 B a body, stamped step| Poses[Poses and shapes]
+  Poses --> Build[Per body: kernel encode, world box]
+  Build --> BVH[Body BVH, built once]
+  BVH --> Rays[raycast / raycastAll]
+  BVH --> GJK[GJK on convex cores]
+  GJK --> Others[overlap / sweep / closestPoint]
+```
+
+- **What it covers.** Boxes, spheres and hulls, fixed (including bodies moved with `moveTo`: the
+  read has their pose), kinematic and dynamic, enabled bodies only, with the same collision-group
+  filter as `World.raycast` (`collidesWith` against the body's group; `ignore` by handle). Hulls
+  are their bounding box when the device collides them that way (`World.hullsEnabled` false), as
+  the GPU does. **Particles are excluded** (rays pass through them, as `World.raycast` does).
+  Sensors are included, as in `World.raycast`. SDF worlds throw: their collision shapes are not
+  these. Compound shapes and `subshape` indices do not exist yet.
+- **Reading.** `querySnapshot` calls `read()` (all bodies, or `{ bodies }`: only those), so
+  `snap.step` is that read's `{ step }` stamp, a read in flight with the same coverage is shared,
+  and the poses are the GPU's at that step, not CPU assignments made since. A body added or
+  written after the read began is not in it. The result is a copy: later steps change nothing in it.
+- **Staleness.** `snap.age(world)` is the steps run since `snap.step`. `maxAge` (steps, default
+  never) makes every query throw `QuerySnapshotStaleError` once the world is more than that far
+  past. Take a new snapshot when it does; there is no automatic refresh (the roadmap's
+  `querySnapshotEvery` is not built) and no region read (`{ bodies }` only).
+- **Results** are frozen plain values: `body` (the handle as captured, so it resolves after
+  removal: check `body.alive`), `bodyId` (never reused), `step`, then per query: `distance`,
+  `point`, `normal` (a ray from inside a body: distance 0, normal `-direction`); sweeps add
+  `fraction` and `startedOverlapping`; closest points add `inside` (then `point` is the query
+  point, `distance` 0, `normal` the nearest surface's outward normal). Lists are
+  `{ hits, complete }`.
+- **Capacity.** `maxResults` (default 256, at most 65,536) is fixed at creation; a call may ask for
+  fewer. A list that would be longer is cut and `complete` is `false`: `raycastAll` keeps the
+  nearest, `overlap` keeps an unspecified but deterministic few (it stops early; hits come back
+  in slot order).
+- **Query shapes.** Overlap takes `sphere`, `box` (full widths, as `addBox`) and `capsule`
+  (`radius`, `height` = distance between the cap centres, along local y) at a pose (`position`,
+  `rotation` x y z w); sweep takes sphere and capsule, translation only, `direction` of any
+  length, `maxDistance` finite. A sweep returns the first body, the touch point on its surface
+  and its normal toward the shape; a shape that already touches or overlaps a body hits it at
+  distance 0 with `startedOverlapping` (normal `-direction` when the shape's core is inside).
+  Touching counts as overlapping.
+- **How.** A BVH over the bodies' world boxes (median splits, built once); rays use per-shape
+  kernels (slabs, quadratic, face planes: the planes of the GPU raycast, so a hull's result is
+  as the GPU's); overlap, sweep and closest point run GJK on the convex cores (a sphere is a point,
+  a capsule a segment, grown by their radius), sweeps by conservative advancement along the
+  closest-point normal (at most 64 steps; a grazing sweep that has not converged is a hit if the
+  gap is under 1e-6, else a miss). Everything is f64 over the f32 read; touch tolerance 1e-9.
+- **A new world shape needs its snapshot kernel before it counts as supported.** Add one file
+  beside [`box.ts`](../src/queries/snapshot/box.ts) implementing `ShapeKernel`
+  ([`data.ts`](../src/queries/snapshot/data.ts): `encode`, `localBounds`, `support`, `ray`,
+  `exitNormal`) and one entry in the table in [`kernels.ts`](../src/queries/snapshot/kernels.ts);
+  until then `querySnapshot` throws for a world holding that shape rather than leave it out. Add
+  the shape to the random worlds in `tests/helpers/query-worlds.ts` so every query kind is checked
+  against the brute-force reference.
+- **Costs** (2026-12-03, `scripts/bench-query-snapshot.ts`, M4 Max, one thread; tracking numbers,
+  no claim for an M1 or a GTX 1080). 10,000 random boxes, spheres and hulls: building the snapshot
+  0.88 µs a body (8.8 ms; 1.5 µs a body at 1,000); a query 1.2 to 6.0 µs (closest ray 3.7,
+  `raycastAll` 6.0, overlap 1.2 to 2.2, sweep 3.0 to 4.6, closest point 3.5), so 10,000 queries
+  take 12 to 60 ms. `World.querySnapshot` of 10,000 boxes and spheres on Dawn: 5.1 ms, of which
+  the read was 0.4 ms on an idle device (it also waits for steps still queued). The read is
+  160 B a body today (1.6 MB for 10,000); the roadmap's compact pose read (B2) would cut it. A
+  query that finds nothing allocates nothing; a hit allocates its frozen result and two vectors
+  (about 320 B). See [FINDINGS](FINDINGS.md#2026-12-03--query-snapshot-costs-ste-3344).
+- **Agreement.** `tests/query-snapshot.test.ts` checks every query kind against independent
+  brute-force code (`tests/helpers/query-reference.ts`: triangle meshes, Möller-Trumbore, the
+  separating axis theorem, exact point and segment to triangle distances, sampled and bisected
+  sweeps) on random worlds, and `tests-gpu/query-snapshot.gpu.test.ts` checks a settled pile
+  against the GPU's own `raycasts` at the same step. Counts and tolerances are in the test output.
 
 ### Contact events (0.2)
 

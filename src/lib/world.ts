@@ -26,6 +26,7 @@ import { BodyIds, RetiredBodies, assertOwner, sameReadStep, orderedEvents } from
 import { BEGIN, ContactWatch } from './contacts.ts';
 import { addImpulse, noPush, Pusher, type Pushes } from './push.ts';
 import { type Ray, Raycaster } from '../avbd3d/gpu/raycast.ts';
+import { QuerySnapshot, checkSnapshotOptions, type QuerySnapshotOptions } from './query-snapshot.ts';
 import { resolveFixedStorage, StorageCapacityError, type FixedStoragePlan, type WorldStorageOptions } from '../avbd3d/gpu/storage-budget.ts';
 import { AnalyticField, type Field } from '../avbd3d/ref/sdf/shapes.ts';
 import { snapshotSdfField } from '../avbd3d/gpu/sdf-snapshot.ts';
@@ -2813,6 +2814,36 @@ export class World {
       options.collidesWith ?? 0xffffffff,
     ));
     return raw.map((h) => (h ? { body: queriedBodies[h.index] ?? null, distance: h.distance, point: h.point, normal: h.normal } : null));
+  }
+
+  /**
+   * Read the bodies' poses back once (`read`) and return a CPU copy that answers ray, overlap,
+   * sweep and closest-point queries synchronously, as of the read's `step`, until disposed. The
+   * GPU cannot answer synchronously, so the snapshot is never current: `snapshot.age(world)` says
+   * how many steps have run since, and `maxAge` makes it throw rather than answer when too old.
+   * Boxes, spheres and hulls (fixed, kinematic or dynamic, enabled); particles are not in it.
+   * Bodies removed later keep the handles it captured. See docs/API.md "Queries".
+   */
+  async querySnapshot(options: QuerySnapshotOptions = {}): Promise<QuerySnapshot> {
+    this.assertLive('querySnapshot');
+    checkSnapshotOptions(options);
+    if (this.sdfBridge) throw new Error('querySnapshot: SDF collisions are not covered by query snapshots');
+    const subset = options.bodies?.slice();
+    for (const body of subset ?? []) assertOwner(this, body);
+    const { step } = await this.read(subset as Body[] | undefined);
+    this.assertLive('querySnapshot');
+    const wanted = subset ? new Set<Body>(subset) : null;
+    const handles: Body[] = [];
+    const pose: number[] = [];
+    for (let index = 0; index < this.solver.bodyCount; index++) {
+      const body = this.slots[index];
+      // Only bodies this read covered: one added or written since is not in its data
+      if (!body || !body.alive || !body.enabled || (wanted && !wanted.has(body)) || this.readAt[index] < body.written) continue;
+      const o = index * BODY_FLOATS;
+      handles.push(body);
+      pose.push(this.snapshot[o + B_POS], this.snapshot[o + B_POS + 1], this.snapshot[o + B_POS + 2], this.snapshot[o + B_ROT], this.snapshot[o + B_ROT + 1], this.snapshot[o + B_ROT + 2], this.snapshot[o + B_ROT + 3]);
+    }
+    return QuerySnapshot.create({ source: this, step, handles, pose, hullsCollide: this.solver.hulls, options });
   }
 
   // --- Reading back ------------------------------------------------------------------------------
