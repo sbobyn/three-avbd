@@ -6,6 +6,10 @@ Current source map (2026-11-05): [architecture, data flow and repository boundar
 Older paths and checkpoints below are retained history. See that map's source qualification and [0.4 release notes](RELEASE_0.4.md)
 before treating an earlier stage as current publication or acceptance status.
 
+World colliders (static triangle meshes, heightfields, compounds, continuous collision; STE-3343,
+STE-3342, STE-3341, STE-3331): design proposal of 2026-12-03, awaiting approval, in
+[WORLD_COLLIDERS_DESIGN](WORLD_COLLIDERS_DESIGN.md).
+
 | Stage | State |
 |---|---|
 | 0 Scaffold | done 2026-09-23 |
