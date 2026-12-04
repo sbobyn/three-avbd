@@ -60,7 +60,7 @@ from one branch run):
 - **Single-step reference diffs:** identical to #229's (worst point 1.02e-8 to 6.21e-8 m, poses within 8.8e-8). They
   run with the policies off.
 - **1,000-compound pile:** inside its bound (at most 20 bodies above 2 cm/s).
-  - This branch: 2, 4, 7 and 7 above 2 cm/s, fastest 0.15-0.25 m/s.
+  - This branch: 1, 2, 4, 7 and 7 above 2 cm/s (the gate's run: 1, fastest 0.07 m/s), fastest 0.07-0.25 m/s.
   - `main`: 1 and 6, fastest 0.04-0.13 m/s.
   - So possibly a few more slow movers; within the bound, and the fastest is a long tail that is not asserted.
 - **Page test:** lost 1 of 2,000 and 3 of 10,000 (bound 1 in 1,000).
