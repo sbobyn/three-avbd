@@ -3279,7 +3279,9 @@ is still `false`; the GPU narrowphase is the next slice. Measured on the M4 Max 
   a body of that shape records it, friction) with the body record's `size` and `radius` (equal to
   `composeCompound`'s within 1e-9 m over 50 random compounds); `new Compound(solver, shape, mass, moments, friction,
   position, rotation?, velocity?)` is a body whose pose is that principal frame. Hull children are not in the
-  reference (it collides hulls as their boxes); they are a later slice on the GPU too.
+  reference (it collides hulls as their boxes); they are a later slice on the GPU too. (Since 2026-12-04 the
+  reference takes `hull` children, collided as their principal boxes, and the GPU collides them as hulls: see
+  [Compound hull parts](#compound-hull-parts-wc-10-2026-12-04-ste-3343).)
 - **One manifold a touching child pair.** The reference broadphase calls `compoundManifolds` (`manifold.ts`) for a
   pair with a compound: a `Manifold` for each child pair whose bounding spheres touch (`childA`, `childB`; -1 for a
   body that is not a compound), none when a joint links the bodies. A child pair's manifold has its own basis, warm
@@ -3345,7 +3347,8 @@ world.capabilities.compounds; // true: standard backend, built-in shaders, adapt
   and `tests/capsule-variant.test.ts`, unchanged, pass). The first compound compiles the geometry path directly as its
   compound variants (or, with the path already compiled, recompiles geometryContacts and emitStaged once); the next
   raycast compiles the compound raycast variant. A World that never adds a compound compiles nothing new.
-- **Refused (throwing before anything changes), not yet collided:** hull parts; compounds with native hulls live or
+- **Refused (throwing before anything changes), not yet collided:** hull parts (collided since 2026-12-04: see
+  [Compound hull parts](#compound-hull-parts-wc-10-2026-12-04-ste-3343)); compounds with native hulls live or
   reserved (either order; box-fallback hulls collide as boxes); compounds with static meshes or heightfields (either
   order; slice 3); compounds in a World made with `maxParticles`. As meshes are: SDF collisions, a collision backend,
   custom shaders, fixed storage and sensors (a compound is never a sensor). `querySnapshot` throws for a World with a
@@ -3404,7 +3407,7 @@ world.capabilities.compounds; // true: standard backend, built-in shaders, adapt
   were: every geometryContacts, emitStaged and raycast module without compounds hashes as on `e173375` (the SHA-256
   pins of `tests/mesh-variant.test.ts` and `tests/capsule-variant.test.ts`, unchanged, pass).
 - **No longer refused:** compounds with static meshes or heightfields (either order), and compounds in a World with
-  `maxParticles`. Still refused: hull parts, native hulls, fixed storage, sensors, SDF collisions, a collision backend
+  `maxParticles`. Still refused: hull parts (until 2026-12-04, [Compound hull parts](#compound-hull-parts-wc-10-2026-12-04-ste-3343)), native hulls, fixed storage, sensors, SDF collisions, a collision backend
   and custom shaders. `querySnapshot` and `BodyMesh` still do not handle compounds (slice 3b; done since:
   [Compounds drawn and queried](#compounds-drawn-and-queried-wc-10-slice-3b-2026-12-04-ste-3343)).
 - **Checked:** `tests-gpu/compound-mesh.gpu.test.ts` (a one-part compound against the body of its shape on a mesh and
@@ -3437,7 +3440,8 @@ flowchart LR
 ```
 
 - **Drawing.** A `BodyMesh` of a shape (`'box'`, `'sphere'`, `'capsule'`) draws every body of that shape and every
-  compound's parts of that shape, one instance a part; a hull-shape mesh draws no parts. A list or test draws the
+  compound's parts of that shape, one instance a part; a hull-shape mesh draws no parts (since 2026-12-04, the parts
+  made from its hull). A list or test draws the
   compounds in it as their `parts` (`'box'` by default; `'capsule'` also draws its capsule bodies as capsules, as the
   `'capsule'` shape does); naming `parts` with a shape or hull `bodies` throws. Each instance carries the part's
   centre, turn and size in the body's frame (12 floats, `partPoses`, written on `refresh`); a whole body's are the
@@ -3465,6 +3469,70 @@ flowchart LR
   steps, `ADAPT_EVERY`), never poses. Not render-verified: nobody has viewed it in a browser. Measurements, the
   4-part-pair truncation and the thin-part tunnelling the furniture is sized around: [FINDINGS](FINDINGS.md)
   "Compounds page".
+
+### Compound hull parts (WC-10, 2026-12-04, STE-3343)
+
+Source: `main` at `ba29914` plus the `ste-wc10-hull-children` branch (`main` at `578b71c` merged in):
+[`wgsl-compound.ts`](../src/avbd3d/gpu/wgsl-compound.ts) (hull pieces, `collideHullPieces`, `pieceKey`, `geoPieceOf`,
+`compoundRayHull`), [`compound-keys.ts`](../src/avbd3d/gpu/compound-keys.ts) (`repackHullFeature`, `compoundHullKey`),
+[`wgsl-geometry.ts`](../src/avbd3d/gpu/wgsl-geometry.ts) (`makeGeometryContactsWGSL`'s seventh argument
+`compoundHulls`), [`wgsl-geometry-poly.ts`](../src/avbd3d/gpu/wgsl-geometry-poly.ts) (`polyContactsText`'s
+`childHulls`), [`collision-stage.ts`](../src/avbd3d/gpu/collision-stage.ts) (`useCompoundHulls`),
+[`geometry-buffer.ts`](../src/avbd3d/gpu/geometry-buffer.ts) (`packCompoundShape`'s `hullOffset`),
+[`solver.ts`](../src/avbd3d/gpu/solver.ts), [`ref/compound.ts`](../src/avbd3d/ref/compound.ts) (`hull` children),
+[`world.ts`](../src/lib/world.ts), [`mesh.ts`](../src/lib/mesh.ts), [`query-snapshot.ts`](../src/lib/query-snapshot.ts).
+Measured on the M4 Max only ([FINDINGS](FINDINGS.md) 2026-12-04 "Compound hull parts").
+
+```ts
+const rock = convexHull(points)!;                 // or { shape: 'hull', points }
+const mallet = world.addCompound({
+  parts: [{ shape: 'box', size: [0.06, 0.06, 0.5] }, { shape: 'hull', hull: rock, position: [0, 0, 0.3] }],
+  position: [0, 2, 0], density: 500,
+});
+new BodyMesh(world, { bodies: rock });            // hull bodies of `rock` and every part made from it
+```
+
+```mermaid
+flowchart LR
+  Part[hull part: HullShape] --> Rec[hull record in the geometry buffer, one a HullShape, refcounted with hull bodies']
+  Rec --> Code[compound record: part code SHAPE_HULL + header offset]
+  Code --> CC[geometryContacts, hull part variant: compoundContacts]
+  CC -->|box or hull piece| Poly[collidePoly from wgsl-hull.ts, reading the geometry buffer]
+  CC -->|sphere piece| SH[sphereHull]
+  CC -->|mesh or heightfield| CP[childPolyContacts with geoPieceOf: the WC-6 hull code]
+  Poly --> Key[compoundHullKey: 18-bit feature, bit 28 when a clip index is hashed]
+  SH --> Key
+  CP --> MK[compoundMeshKey]
+  Key --> ES[emitStaged compound variant: bit 28 matched as nearest only]
+  MK --> ES
+```
+
+- **What collides.** A hull part collides as a native hull body does: against boxes, box parts and other hull parts
+  by `collidePoly` (SAT and clipping, `wgsl-hull.ts`), against spheres, particles and sphere parts by `sphereHull`,
+  against static meshes and heightfields by the WC-6 poly–triangle code with the part's hull. Raycasts trace its face
+  planes; `QuerySnapshot` answers through the hull kernel; a hull-shape `BodyMesh` draws parts made from its hull.
+- **On every device.** A part's hull record goes into the geometry buffer, which geometryContacts already binds
+  (binding 3; 5 storage buffers of its 6), so no ninth storage buffer is needed: hull parts are hulls on 8-buffer
+  devices too, where native hulls fall back to boxes. No layout or binding is added.
+- **Keys** (`compoundHullKey`): children as `compoundKey`; the feature in 18 bits, kind in 16-17, a face contact's
+  reference face (10-15), incident face (4-9) and clipped point (0-3), an edge contact's two edges (7-13, 0-6), a
+  sphere's kind 3. A hull of at most 32 vertices has at most 60 faces and 90 edges (now checked by `composeCompound`),
+  so those are exact. A clipped point's index of 16 or more (`MAX_CLIP` is 64) is hashed into 4 bits,
+  `(p & 15) ^ (p >> 4)`, and sets bit 28 (`COMPOUND_MESH_FOLDED_BIT`): only such keys can repeat, and emitStaged's
+  compound variant (unchanged) matches them only as nearest matching does, so a repeat costs at most a warm start.
+- **Variants.** The hull part code compiles from the first compound with a hull part (`useCompoundHulls`, sticky;
+  recorded before the compound variant compiles, so a first compound with a hull part compiles once). Without it,
+  every geometryContacts variant, compound or not, and every emitStaged variant is the text it was. The compound
+  raycast variant gained the hull branch for every compound World (one comparison a part).
+- **Refused:** capsules and hull parts never meet (capsule-hull pairs are not collided, as for native hulls): a
+  compound with both, with hull parts where capsule bodies or capsule parts are live, with capsule parts where hull
+  parts are, and `addCapsule` where hull parts are live. Native hull bodies alongside compounds are still refused
+  (the next WC-10 slice).
+- **Checked:** `tests-gpu/compound-hulls.gpu.test.ts` (a one-hull-part compound against the native hull body on a
+  floor, a mesh and a heightfield, under a sphere, a box and a second hull: the same contacts every step and the same
+  path, with the contacts module's own warm-start policies off; a constructed hashed-key repeat; rays; every variant
+  compiling, with `particleMarginFraction` set too; a pile of 600), `tests/compound-variant.test.ts` (fake device:
+  variants, 8 buffers, records), `tests/compound-keys.test.ts`, `tests/compound-mass.test.ts`.
 
 ### Speculative particle contacts (D2-5, 2026-12-03, STE-3655)
 

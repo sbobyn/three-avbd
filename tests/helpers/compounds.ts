@@ -44,10 +44,7 @@ export const DUMBBELL_PARTS: CompoundPart[] = [
 
 /** The reference shape of a composed compound (its children in the principal frame). */
 export function shapeOf(composed: ComposedCompound): CompoundShape {
-  return compoundShape(composed.children.map((c) => {
-    if (c.shape === 'hull') throw new Error('shapeOf: hull children are not in the reference compound');
-    return { shape: c.shape, position: c.position, rotation: c.rotation, size: c.size, friction: c.friction };
-  }));
+  return compoundShape(composed.children.map((c) => ({ shape: c.shape, position: c.position, rotation: c.rotation, size: c.size, friction: c.friction, ...(c.hull ? { hull: c.hull } : {}) })));
 }
 
 export interface CompoundOptions {
