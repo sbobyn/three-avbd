@@ -3,10 +3,18 @@
 // from last step's set began touching (with where, the normal and how hard), and one in last
 // step's set missing from this one's stopped. So only the changes come back, a few bytes each,
 // with the next readback; pair keys are lifetime IDs, independent of reusable solver slots.
+//
+// With CCD on (STE-3343 WC-13 slice 3) a speculative contact, found with its surfaces apart, is not touching: a
+// contact counts when its c0x is at most `open`, the margin over (1 − α) (an open contact stores
+// (gap + margin)/(1 − α), above it for any gap > 0; a closed one at most the margin). A fast body's begin then comes
+// at the step after the speculative contact stopped it, as without CCD, with that step's impulse, the impact's: in
+// the step that closes the gap the speculative contact pushes only the overshoot (0.43 of a 5 N·s landing).
+// Without CCD `open` is BIG and every contact counts, as before.
 
 import { BindGroupCache } from '../avbd3d/gpu/bind-group-cache.ts';
 import { B_INITIAL_POS, B_POS, B_ROT, B_SIZE, BODY_FLOATS, C_MANIFOLDS, LIFECYCLE_FLAGS_WGSL } from '../avbd3d/gpu/layout.ts';
 import { S_SLEEPING } from '../avbd3d/gpu/sleeping.ts';
+import { BIG } from '../core/gpu-layout.ts';
 
 /** Words at the start of the table buffer: events written (may pass the capacity), set full. */
 const HEAD_WORDS = 4;
@@ -59,7 +67,8 @@ fn has(base: u32, a: u32, b: u32) -> bool {
 const WGSL = /* wgsl */ `
 struct Manifold { ids: vec4u, geo: vec4f }   // a, b (a > b), first contact, count (low 4 bits); normal (b to a)
 struct Contact { rA: vec3f, key: u32, rB: vec3f, c0x: f32, pen: vec3f, c0y: f32, lam: vec3f, c0z: f32 }
-struct Params { prev: u32, now: u32, mask: u32, capacity: u32, pairs: u32, step: u32, dt: f32, pad: u32 }
+// open: a contact with c0x above it is a speculative one, found with its surfaces apart (BIG: none)
+struct Params { prev: u32, now: u32, mask: u32, capacity: u32, pairs: u32, step: u32, dt: f32, open: f32 }
 
 @group(0) @binding(0) var<storage, read> bodies: array<vec4f>;
 @group(0) @binding(1) var<storage, read> manifolds: array<Manifold>;
@@ -99,6 +108,12 @@ fn touching(@builtin(global_invocation_id) id: vec3u) {
   let idA = watch[a] & 0x7fffffffu;
   let idB = watch[b] & 0x7fffffffu;
   if (count == 0u || ((watch[a] | watch[b]) & 0x80000000u) == 0u || idA == 0u || idB == 0u) { return; }
+  // Speculative contacts (CCD) touch once a step finds their gap closed
+  var closed = false;
+  for (var i = 0u; i < count; i++) {
+    if (contacts[mf.ids.z + i].c0x <= params.open) { closed = true; }
+  }
+  if (!closed) { return; }
   insert(params.now, idA, idB);
   if (has(params.prev, idA, idB)) { return; }
   // Where (the points' average, on a) and how hard (the normal force over the step)
@@ -316,8 +331,12 @@ export class ContactWatch {
     indices.forEach((index, k) => this.device.queue.writeBuffer(this.watch, index * 4, new Uint32Array([ids[k] | (on[k] ? 0x80000000 : 0)])));
   }
 
-  /** After a step: its pairs against the last step's. */
-  run(storage: { manifolds: GPUBuffer; contacts: GPUBuffer; counters: GPUBuffer }, pairs: number, step: number, dt: number): void {
+  /**
+   * After a step: its pairs against the last step's. `open`: with CCD on, the contact margin over (1 − α); a contact
+   * whose c0x is above it is speculative (found with its surfaces apart) and does not touch (BIG, the default: every
+   * contact does).
+   */
+  run(storage: { manifolds: GPUBuffer; contacts: GPUBuffer; counters: GPUBuffer }, pairs: number, step: number, dt: number, open = BIG): void {
     const d = this.device;
     const group = this.group(storage);
     const held = this.held ? this.heldGroup(storage) : null;
@@ -325,6 +344,7 @@ export class ContactWatch {
     const [old, now] = this.flip ? [0, this.setSlots] : [this.setSlots, 0];
     const params = new Uint32Array([old, now, this.setSlots - 1, this.capacity, pairs, step, 0, 0]);
     new Float32Array(params.buffer)[6] = dt;
+    new Float32Array(params.buffer)[7] = open;
     d.queue.writeBuffer(this.params, 0, params);
     const encoder = d.createCommandEncoder({ label: 'contact events' });
     encoder.clearBuffer(this.table, (HEAD_WORDS + 2 * now) * 4, 2 * this.setSlots * 4);

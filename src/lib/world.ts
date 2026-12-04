@@ -4358,7 +4358,10 @@ export class World {
     this.steps++;
     if (this.contactGrowTo && !this.reading && !this.retiredWatch) this.growContactWatch();
     if (this.contactWatch && (this.reporting.size || this.contactsLive)) {
-      this.contactWatch.run(this.sdfBridge?.contactEventStorage() ?? this.solver.contactStorage, this.solver.manifoldCapacity, this.steps, this.dt);
+      // With CCD on, a speculative contact touches once a step finds its gap closed (WC-13 slice 3)
+      const p = this.solver.params;
+      const open = p.ccdMinSpeed > 0 ? p.contactMargin / (1 - p.alpha) : undefined;
+      this.contactWatch.run(this.sdfBridge?.contactEventStorage() ?? this.solver.contactStorage, this.solver.manifoldCapacity, this.steps, this.dt, open);
       this.contactsLive = this.reporting.size > 0;
     }
     if ((this.steps % ADAPT_EVERY === 0 || this.adaptSoon) && !this.adapting) {
