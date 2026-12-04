@@ -99,6 +99,7 @@ export const H_QUORUM = 37; // < 0: the all-members rule
 export const H_WARM = 38; // u32 0/1
 export const H_PM_CAP = 39; // u32: parked manifolds per store half
 export const H_PC_CAP = 40; // u32: parked contacts per store half
+export const H_SPINNERS = 41; // f32: SleepParams.spinners; 0: none (no member is excused)
 export const HEADER_WORDS = 64;
 
 /** Offsets (words) of the per-slot arrays for a body capacity n. */
@@ -169,6 +170,7 @@ const H_TIME = ${H_TIME}u;
 const H_SMOOTH = ${H_SMOOTH}u;
 const H_DEPTH = ${H_DEPTH}u;
 const H_QUORUM = ${H_QUORUM}u;
+const H_SPINNERS = ${H_SPINNERS}u;
 const H_WARM = ${H_WARM}u;
 const H_PM_CAP = ${H_PM_CAP}u;
 const H_PC_CAP = ${H_PC_CAP}u;
@@ -533,6 +535,9 @@ fn sleepTally(@builtin(global_invocation_id) gid: vec3u) {
     st(O_STATE + i, s);
   }
   let slow = dot(ev, ev) <= lin * lin && dot(ew, ew) <= ang * ang;
+  // Spinners (opt-in, with a quorum): under the linear limit, over the angular one by at most the cap
+  let spin = ldf(H_SPINNERS);
+  let spinning = !slow && dot(ev, ev) <= lin * lin && dot(ew, ew) <= spin * spin;
   let allow = (s & S_NOSLEEP) == 0u && bodies[i].angVel.w != SHAPE_PARTICLE;
   let still = allow && slow && (s & S_DEEP) == 0u;
   var t = 0.0;
@@ -541,7 +546,7 @@ fn sleepTally(@builtin(global_invocation_id) gid: vec3u) {
   let time = ldf(H_TIME);
   if (ldf(H_QUORUM) < 0.0) {
     if ((s & S_HELD) != 0u || t < time) { st(O_KEEP + root, 1u); }
-  } else if ((s & S_HELD) != 0u || !allow || !slow) {
+  } else if ((s & S_HELD) != 0u || !allow || (!slow && !spinning)) {
     st(O_KEEP + root, 1u);
   } else if (t < time) {
     atomicAdd(&sleep[O_RESTLESS + root], 1u);
@@ -756,6 +761,8 @@ export interface GpuSleepParams {
   smooth?: number;
   depth?: number;
   quorum?: number;
+  /** With `quorum`: the angular speed (rad/s) up to which a member under `linear` counts against the quorum. */
+  spinners?: number;
   warm?: boolean;
 }
 
@@ -789,7 +796,7 @@ export interface GpuSleep3D {
 }
 
 export function checkSleepParams(p: unknown, what: string): GpuSleepParams {
-  if (typeof p !== 'object' || p === null) throw new TypeError(`${what}: sleep is an object { linear, angular, time, smooth?, depth?, quorum?, warm? }`);
+  if (typeof p !== 'object' || p === null) throw new TypeError(`${what}: sleep is an object { linear, angular, time, smooth?, depth?, quorum?, spinners?, warm? }`);
   const s = p as Record<string, unknown>;
   const positive = (k: string, optional: boolean, min = 0, strict = false): void => {
     const v = s[k];
@@ -802,10 +809,11 @@ export function checkSleepParams(p: unknown, what: string): GpuSleepParams {
   positive('smooth', true, 1);
   positive('depth', true);
   positive('quorum', true);
+  positive('spinners', true);
   if (s.quorum !== undefined && (s.quorum as number) > 1) throw new RangeError(`${what}: sleep.quorum is at most 1, not ${String(s.quorum)}`);
   if (s.warm !== undefined && typeof s.warm !== 'boolean') throw new TypeError(`${what}: sleep.warm is true or false`);
-  for (const k of Object.keys(s)) if (!['linear', 'angular', 'time', 'smooth', 'depth', 'quorum', 'warm'].includes(k)) throw new TypeError(`${what}: sleep has no option ${k}`);
-  return { linear: s.linear as number, angular: s.angular as number, time: s.time as number, smooth: s.smooth as number | undefined, depth: s.depth as number | undefined, quorum: s.quorum as number | undefined, warm: s.warm as boolean | undefined };
+  for (const k of Object.keys(s)) if (!['linear', 'angular', 'time', 'smooth', 'depth', 'quorum', 'spinners', 'warm'].includes(k)) throw new TypeError(`${what}: sleep has no option ${k}`);
+  return { linear: s.linear as number, angular: s.angular as number, time: s.time as number, smooth: s.smooth as number | undefined, depth: s.depth as number | undefined, quorum: s.quorum as number | undefined, ...(s.spinners !== undefined ? { spinners: s.spinners as number } : {}), warm: s.warm as boolean | undefined };
 }
 
 /** The GPU sleep stage: its buffers, modules, layouts, pipelines and groups, and the host's request queue. */
@@ -875,6 +883,7 @@ export class SleepStage3D {
     f[H_SMOOTH - H_LINEAR] = p.smooth === undefined ? 0 : 1 / Math.max(1, p.smooth);
     f[H_DEPTH - H_LINEAR] = p.depth === undefined ? BIG : p.depth;
     f[H_QUORUM - H_LINEAR] = p.quorum === undefined ? -1 : p.quorum;
+    f[H_SPINNERS - H_LINEAR] = p.spinners ?? 0;
     words[H_WARM - H_LINEAR] = p.warm ? 1 : 0;
     words[H_PM_CAP - H_LINEAR] = this.parkedManifolds;
     words[H_PC_CAP - H_LINEAR] = this.parkedContacts;

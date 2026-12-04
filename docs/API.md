@@ -1485,7 +1485,7 @@ recommendation on the World default and the pinned tests a change of default wou
 
 ```ts
 import { World } from 'three-avbd';
-const world = await World.create({ device, maxBodies, sleep: true }); // or SleepParams: { linear, angular, time, ... }
+const world = await World.create({ device, maxBodies, sleep: true }); // or SleepParams: { linear, angular, time, ..., spinners? }
 world.capabilities.nativeSleeping;   // true
 body.sleeping;                       // as of the World's last sleep read (every 10 steps, or readSleep)
 body.wake();                         // its island wakes at the next step
@@ -1552,6 +1552,18 @@ fingerprint pinned before S3, with `sleep` absent, undefined or false).
   layout and its 8 bindings are unchanged, and without `sleep` the World's trace is the pinned one.
   Setting `reportContacts` wakes the body. A watch that grows (sets full) starts empty, as before:
   those steps' events are unreliable, held pairs included.
+- **Spinners** (opt-in, 2026-12-04, `main` at `d27ddde` plus the `ste-3332-sleep-payoff` branch):
+  `sleep: { ...rule, spinners: 0.5 }` (with a `quorum`; `true` does not include it). A member under
+  `linear` but over `angular`, turning at most `spinners` rad/s, counts against the quorum (as a member
+  still for less than `time`) instead of keeping its island awake. Why: no rolling or spinning
+  resistance takes spin out of a sphere turning about its contact normal or rolling slowly on a level
+  floor, so a few such spheres kept whole piles awake for good (the scale showcase's 10,000 bodies:
+  about 40 asleep by step 9,000 with `true`, 99% asleep at step 3,660 with `spinners: 0.5`). The
+  physical cost: in an island of at least 1 / quorum members (20 at 5%), up to that quorum of members
+  moving under `linear` lose their spin (at most `spinners` rad/s) when it falls asleep, and wake from
+  rest. Smaller islands, and every no-false-sleep probe, are unchanged to the bit
+  (`tests/sleeping-spinners.test.ts`). One more header word (`H_SPINNERS`, 0 when absent: the rule
+  as before); no binding change.
 - **Refused (throws):** `sleep` with `storage.growth: 'fixed'` (at `World.create`, before anything
   is allocated), and `enableSdfCollisions` in a World made with `sleep`.
 - **Cost and payoff** (`scripts/sleep-world.ts`, M4 Max only, World defaults, the World's own
