@@ -264,15 +264,15 @@ flowchart TD
   No shader, layout, buffer, descriptor row or pinned hash changed, and no body has a geometry code yet: a
   World or solver without a geometry block makes, writes and dispatches what it did (the unedited fake-device
   fingerprint tests; a hull pin/unpin churn log hashes identically on `main` and here).
-- **Mesh cook (WC-2, 2026-12-03, STE-3343, §1.1, §1.4; same source, CPU only, not exported from the package
-  yet):** [`cookTriangleMesh`](../src/queries/mesh-cook.ts) turns `{ positions, indices? }` into typed arrays
+- **Mesh cook (WC-2, 2026-12-03, STE-3343, §1.1, §1.4; same source, CPU only; exported from
+  `three-avbd/queries` since WC-7):** [`cookTriangleMesh`](../src/queries/mesh-cook.ts) turns `{ positions, indices? }` into typed arrays
   laid out as the geometry buffer's mesh records (nodes, triangles, vertices; header kind and word layout in
   `geometry-buffer.ts`): weld by a hash grid, drop degenerate and duplicate triangles, adjacency by sorted
   half-edges, active-edge and active-vertex flags (boundary, non-manifold, inconsistent and convex creases above
   `edgeAngle` only), a median-split BVH with a leaf-size option and f32 bounds rounded outward, vertices stored
-  relative to the box centre. Pure and deterministic. Nothing calls it yet: `World`, `StaticQueryScene`
-  (which keeps its own `TriangleBvh`) and the solver are unchanged; WC-3 (GPU traversal), WC-4 (`addStaticMesh`)
-  and WC-7 (shared CPU queries) consume it. Reference traversals (`meshBoxCandidates`, `meshRayCandidates`,
+  relative to the box centre. Pure and deterministic. Consumers: the snapshot's mesh kernel and
+  `StaticQueryScene.addCookedMesh` (WC-7, [below](#cooked-meshes-in-queries--2026-12-03-ste-3343-wc-7)); `World`
+  and the solver are unchanged, and WC-3 (GPU traversal) and WC-4 (`addStaticMesh`) are still to come. Reference traversals (`meshBoxCandidates`, `meshRayCandidates`,
   `meshRayClosest`) are the oracle for the GPU kernel. Cook times and memory:
   [`mesh-cook-2026-12-03.json`](measurements/mesh-cook-2026-12-03.json).
 - **Rendering and observations:** [`BodyMesh`](../src/lib/mesh.ts) reads solver-backed
@@ -1412,7 +1412,7 @@ flowchart LR
   are their bounding box when the device collides them that way (`World.hullsEnabled` false), as
   the GPU does. **Particles are excluded** (rays pass through them, as `World.raycast` does).
   Sensors are included, as in `World.raycast`. SDF worlds throw: their collision shapes are not
-  these. Compound shapes and `subshape` indices do not exist yet.
+  these. Compound shapes do not exist yet; `subshape` exists for cooked meshes only ([below](#cooked-meshes-in-queries--2026-12-03-ste-3343-wc-7)).
 - **Reading.** `querySnapshot` calls `read()` (all bodies, or `{ bodies }`: only those), so
   `snap.step` is that read's `{ step }` stamp, a read in flight with the same coverage is shared,
   and the poses are the GPU's at that step, not CPU assignments made since. A body added or
@@ -1487,6 +1487,99 @@ flowchart LR
   300 overlaps and 300 sweeps per query shape, 780 closest points, parallel capsules, `h = 0`
   against the sphere kernel, and a 1,500-body world; the GPU test steps dynamic capsules, boxes and
   spheres and checks the snapshot against a body readback and the GPU's rays.
+
+### Cooked meshes in queries — 2026-12-03, STE-3343 (WC-7)
+
+Source: `main` at `9c8c62b` plus this branch. CPU only: no shader, solver, buffer or `ref/` change, and the
+existing snapshot and `StaticQueryScene` results are unchanged (their tests pass unedited). The design is
+[WORLD_COLLIDERS_DESIGN](WORLD_COLLIDERS_DESIGN.md) §6 and §10 (WC-7); departures are in its progress notes.
+
+```mermaid
+flowchart LR
+  Input[positions, indices] -->|cookTriangleMesh, once| Cook[CookedMesh: typed arrays + BVH]
+  Cook -.->|WC-4: copy into the geometry buffer| GPU[GPU geometry path, not built yet]
+  Cook -->|referenced, never copied| Kernel[snapshot mesh kernel: mesh.ts]
+  Cook -->|addCookedMesh: world vertices only| Scene[StaticQueryScene: cooked-geometry.ts]
+  Kernel --> Snap[QuerySnapshot: one body BVH entry per mesh]
+  Snap --> Q1[raycast / raycastAll / overlap / sweep / closestPoint]
+```
+
+- **Snapshot kernel** ([`mesh.ts`](../src/queries/snapshot/mesh.ts)). A body whose handle has `shape: 'mesh'` and
+  `mesh: CookedMesh` is a snapshot body like any other; the snapshot's body BVH holds the mesh's world box once and
+  the kernel turns each query into the cook's frame and walks the cook's BVH (f32 boxes rounded outward, so nothing
+  is culled that touches), in f64 on the f32 vertices as stored. Overlap, sweep and closest point run the
+  snapshot's own GJK between the query shape and each candidate triangle (a three-point support set), sweeps by the
+  same conservative advancement. A mesh has no convex core: `ShapeKernel` gains the optional `concave` operations
+  (`overlap`, `sweep`, `closest`) and `subshapes`, which the snapshot calls instead of `support` and GJK; a mesh's
+  `support` throws. Every other kernel is untouched.
+- **Registering a mesh body (what `addStaticMesh` must do).** Put the handle in `handles` with `shape: 'mesh'`,
+  `mesh: <the CookedMesh>` (one cook may serve many bodies and snapshots), `group`, `id` as for any body; its pose is
+  the cook's frame, `cookedMeshPose(cook, position, rotation)` = the geometry origin's `position` and `rotation`
+  turned into the body at the box centre (`position + R · cook.center`, then `rotation`): exactly the pose the GPU
+  body must have, so `read()`'s pose is already that. `SnapshotShapeSource.mesh` carries the cook; `size` is not read.
+  The cook is never modified or copied by a snapshot.
+- **Results** gain `subshape` on a mesh body only (absent, not `null`, on every other body, so existing results are
+  byte-identical): the **input** triangle index (`CookedMesh.sourceTriangle`, the index into the geometry the cook was
+  given). Overlap reports a touched triangle (the first the walk finds, not the lowest); ray, sweep and closest point the
+  triangle of the nearest hit, ties (exactly equal distance) to the lower input index.
+- **Sides** (a mesh is a surface and has no inside):
+
+  | Query | Back faces | Notes |
+  |---|---|---|
+  | `raycast`, `raycastAll` | not hit (one-sided), unless the cook was `doubleSided` | normal = the face normal, flipped toward the ray on a double-sided hit; never "from inside" (no `-direction` normal); a ray starting on a front face hits it at distance 0; a ray in a triangle's plane, or within 1e-14 (of the angle) of it, passes it; a hit counts when the point is within 1e-9 (barycentric) of the triangle, so no ray leaks through a seam; `raycastAll` lists a mesh once (its nearest hit), as for every body |
+  | `sweep` | a triangle is skipped when `direction · normal > 1e-9` (leaving a face, or crossing it from behind), unless double-sided | every other triangle is hit from whichever side the shape reaches it; a shape already touching or overlapping one hits it at distance 0 with `startedOverlapping`, from either side; normal = from the touched point to the shape (`-direction` only if the shape's core lies on a triangle) |
+  | `overlap` | side-independent | touching counts |
+  | `closestPoint` | side-independent | `inside` is always `false`; `distance` 0 on the surface (normal: the face normal); otherwise the normal runs from the nearest point to the query point, whichever side |
+
+- **`StaticQueryScene.addCookedMesh(cook, { position?, rotation?, group?, collidesWith? })`** adopts a cooked mesh
+  instead of building a `TriangleBvh` of its own ([`cooked-geometry.ts`](../src/queries/cooked-geometry.ts)): the
+  cook's arrays and tree are referenced, only the world-space f64 vertices (24 B each, about half a triangle's
+  worth) are made. `placement` is the one `addMesh` takes (a point `p` of the cook's input frame lands at
+  `position + rotate(rotation, p)`). Surfaces stay double-sided and `triangle` is the input index, as for `addMesh`.
+  `cookTriangleMesh`, `CookedMesh` and the cook's option and report types are exported from `three-avbd/queries`
+  for it.
+  **"Identical" means** (tested, `tests/cooked-scene.test.ts`): for the same triangles, a scene that adopted the
+  cook and one that built them itself return `deepStrictEqual` results for `raycast`, `overlapSphere`,
+  `overlapCapsule`, `sweepSphere` and `sweepCapsule`, bit for bit, same hit order, same `complete`, and exact ties
+  (equal distances, rays through shared vertices and edges, `maxResults` cut-offs) go to the same lower input
+  triangle, because every query already orders by (mesh id, triangle id). `stats` (nodes visited, triangles tested)
+  differs: the trees differ. Not promised: a capsule sweep that ends `indeterminate` could depend on the tree (none
+  occurred). "The same triangles" needs input the cook reproduces exactly (the tests use multiples of 1/64 with
+  `weld: 0`): a cook welds, drops degenerates and duplicates, and stores f32 vertices relative to its box centre,
+  so for arbitrary input it holds the triangles the GPU will see, to f32 rounding.
+- **Costs** (2026-12-03, [`mesh-queries-2026-12-03.json`](measurements/mesh-queries-2026-12-03.json), from
+  [`scripts/mesh-queries-measure.ts`](../scripts/mesh-queries-measure.ts); M4 Max, Node 25, one thread; **other
+  sessions were using the machine: load average 4.8 over the previous minute at the start (15.6 and 18.4 over 5 and 15
+  minutes), so the minimum of the runs is the better figure**; tracking numbers, no claim for an M1 or a GTX 1080).
+  Terrain-like grids, builds the best of 3, queries the mean of 3,000 (best of three passes):
+
+  | Triangles | Own `addMesh` | `cookTriangleMesh` + `addCookedMesh` | Heap a triangle, own / cooked |
+  |---|---|---|---|
+  | 20,000 | 58 ms | 40 + 2 = 42 ms | (noise at this size) |
+  | 199,712 | 591 ms | 97 + 11 = 108 ms | 154 B / 56 B |
+  | 999,698 | 3,275 ms | 570 + 39 = 609 ms | 150 B / 56 B |
+
+  | Query, µs | 20k own / cooked | 200k own / cooked | 1M own / cooked | snapshot kernel at 1M |
+  |---|---|---|---|---|
+  | downward ray | 5.5 / 2.9 | 7.7 / 3.6 | 9.4 / 3.8 | 1.2 |
+  | 0.5 m sphere overlap | 17 / 10.3 | 20.8 / 11.8 | 23.1 / 11.9 | 0.9 |
+  | 0.3 m sphere sweep of 4 m | 26 / 15.8 | 31 / 18.1 | 36 / 18.6 | 3.1 |
+
+  The snapshot's mesh kernel at 1M triangles: box overlap 0.86, capsule overlap 0.82, capsule sweep 5.2, closest
+  point 1.7 µs. Not profiled: the scene's queries are slower than the snapshot's probably because each candidate
+  allocates its world triangle and runs the scene's own triangle code, and the adopted path is faster than the scene's
+  own probably because the cook's leaves hold at most 4 triangles (the scene's own, 8).
+- **Agreement** (`tests/mesh-queries.test.ts`, `tests/mesh-queries-mixed.test.ts`; independent f64 brute force over
+  every triangle, `tests/helpers/mesh-reference.ts`): a flat grid, bumpy terrain, a closed room, a rough sphere and
+  the sphere double-sided (five meshes), each at three rigid poses (none, translated, turned and 480 m away): 300
+  rays per pose and mesh (4,500 drawn, 4,297 compared: the 203 near-parallel rays at 480 m are numerically
+  undecidable and skipped; degenerate ones through vertices, along edges, in a face plane, from inside, 750 of each
+  kind), 4,500 overlaps each of sphere, box and capsule, 1,500 sweeps each of sphere and capsule (100 per pose and
+  mesh: the budget of the oracle's convex-function search), and 4,500 closest points; and in a snapshot of boxes,
+  spheres, capsules, hulls and a mesh, 420 rays, 1,200 overlaps, 1,200 sweeps and 1,200 closest points against the
+  nearest across kinds. Worst measured: ray distance 6.95e-12 (bound 1e-9), sweep time of impact 3.2e-9 (bound
+  1e-6), closest distance 4.7e-14 and point 6.3e-13 (bounds 1e-9, 1e-8), overlap sets exact outside a 1e-7 touching
+  band. Bounds were stated before the first run; the full list is in the test headers and the design note.
 
 ### Contact events (0.2)
 
