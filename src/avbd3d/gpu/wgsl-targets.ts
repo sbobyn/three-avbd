@@ -3,15 +3,17 @@
 // takes the target's pose at the end of this step, between the frame's previous and current pose by
 // the fraction in Params.pad1, and writes it where the host paths would: a world anchor's rA (as
 // setWorldAnchor), or a fixed body's velocity that moves it onto the pose over the step (as
-// World.moveTo's BodyMover with one step left), which warmStartBodies then applies.
+// World.moveTo's BodyMover with one step left), which warmStartBodies then applies. A pinned
+// particle (LINK_PARTICLE, 2026-12-03, D2-2) is moved as a driven body is, without rotation: mass
+// 0 makes it kinematic there, so it lands on the target's pose applied to its point.
 //
-// - applyTargets runs first, before warmStartJoints: the bodies, and the anchors of teleported
+// - applyTargets runs first, before warmStartJoints: the bodies and pins, and the anchors of teleported
 //   targets, so a jump lands in C(x-) and the Eq. 18 stabilization recovers it gradually.
 // - moveTargetAnchors runs just after warmStartJoints has taken C(x-): the anchors of targets that
 //   moved by an ordinary write, so the motion is a prescribed change the step closes, not error.
 // Nothing here is bound in the iterations, and nothing is read back.
 
-import { BODY_LIFECYCLE_WGSL, LINK_ATTACHMENT, LINK_BODY, PRELUDE_3D, TARGET_TELEPORT, TARGET_VALID } from './layout.ts';
+import { BODY_LIFECYCLE_WGSL, LINK_ATTACHMENT, LINK_BODY, LINK_PARTICLE, PRELUDE_3D, TARGET_TELEPORT, TARGET_VALID } from './layout.ts';
 
 export const targetsWGSL = /* wgsl */ `
 ${PRELUDE_3D}
@@ -24,7 +26,7 @@ struct Target {
 }
 struct TargetLink {
   ids: vec4i,      // kind (0 free), target, item slot, 0
-  local: vec4f,    // xyz: the anchor or body position in the target's frame
+  local: vec4f,    // xyz: the anchor, body position or pinned particle's position in the target's frame
   localRot: vec4f, // the body's rotation in the target's frame
 }
 @group(0) @binding(0) var<uniform> params: Params;
@@ -47,7 +49,7 @@ fn slerp(a: vec4f, b: vec4f, t: f32) -> vec4f {
 fn drive(l: u32, late: bool) {
   if (l >= arrayLength(&links)) { return; }
   let link = links[l];
-  if (link.ids.x != ${LINK_ATTACHMENT} && link.ids.x != ${LINK_BODY}) { return; }
+  if (link.ids.x != ${LINK_ATTACHMENT} && link.ids.x != ${LINK_BODY} && link.ids.x != ${LINK_PARTICLE}) { return; }
   let tg = targets[u32(link.ids.y)];
   let flags = u32(tg.prevPos.w);
   if ((flags & ${TARGET_VALID}u) == 0u) { return; }
@@ -65,10 +67,20 @@ fn drive(l: u32, late: bool) {
     joints[item].rA = vec4f(p, joints[item].rA.w);
     return;
   }
-  // A fixed body only: one made dynamic or disabled since it was linked is left alone
+  // A fixed body or pinned particle only: one given a mass or disabled since it was linked is left alone
   if (!bodyEnabled(item) || bodies[item].size.w > 0.0) { return; }
-  let q = qmul(rot, link.localRot);
   let b = bodies[item];
+  if (link.ids.x == ${LINK_PARTICLE}) {
+    // No rotation (a particle's stays identity): its position, as a body's below
+    if (teleport) {
+      bodies[item].pos = vec4f(p, b.pos.w);
+      bodies[item].vel = vec4f(vec3f(0.0), b.vel.w);
+    } else {
+      bodies[item].vel = vec4f((p - b.pos.xyz) / params.dt, b.vel.w);
+    }
+    return;
+  }
+  let q = qmul(rot, link.localRot);
   if (teleport) {
     bodies[item].pos = vec4f(p, b.pos.w);
     bodies[item].rot = q;
@@ -90,7 +102,7 @@ fn drive(l: u32, late: bool) {
   bodies[item].angVel = vec4f(omega, b.angVel.w);
 }
 
-/** Before warmStartJoints: driven bodies, and the anchors of teleported targets. */
+/** Before warmStartJoints: driven bodies and pins, and the anchors of teleported targets. */
 @compute @workgroup_size(64)
 fn applyTargets(@builtin(global_invocation_id) gid: vec3u) {
   drive(gid.x, false);

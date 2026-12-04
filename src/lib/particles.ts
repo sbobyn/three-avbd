@@ -37,11 +37,17 @@ export interface AttachOptions {
    * Where the particle is held, in the frame of what it is attached to: a target's or a body's
    * (body-local). Default: where the particle is now in that frame (as the World knows both; a
    * target's frame as its last step left it, so a pose set this frame then carries the particle),
-   * so attaching moves nothing. Not for a world point.
+   * so attaching moves nothing. Not for a world point. With a list of particles (2026-12-03,
+   * D2-2), one per particle: a list of points or x, y, z each, flat.
    */
-  local?: Vec3;
-  /** N/m, ramped up to, or 'hard' (default). */
-  stiffness?: number | 'hard';
+  local?: Vec3 | readonly Vec3[] | ArrayLike<number>;
+  /**
+   * N/m, ramped up to, 'hard' (default), or 'pin' (2026-12-03, D2-2; a target only): the particle
+   * has mass 0 while pinned and the target moves it, landing exactly on the target's pose applied to
+   * `local` at the end of every step; a teleport puts it there at rest. Removing the attachment
+   * gives it back its mass (from rest).
+   */
+  stiffness?: number | 'hard' | 'pin';
 }
 
 /** A target's pose: position, and a rotation (x, y, z, w; default none). */
@@ -61,6 +67,8 @@ export class ParticleSet {
   readonly masses: Float32Array;
   /** @internal Pinned (mass 0 on the GPU) per particle. */
   readonly pinned: Uint8Array;
+  /** @internal Held by a pin attachment per particle (mass 0 on the GPU while it lasts, whatever `pinned` says). */
+  readonly pinHeld: Uint8Array;
   /** @internal Positions and velocities as added. */
   readonly initial: { positions: Float32Array; velocities: Float32Array };
   /** @internal The world's write count when it was added. */
@@ -76,6 +84,7 @@ export class ParticleSet {
     this.count = masses.length;
     this.masses = masses;
     this.pinned = Uint8Array.from(masses, (m) => (m === 0 ? 1 : 0));
+    this.pinHeld = new Uint8Array(masses.length);
     this.initial = { positions, velocities };
     this.radius = radius;
     this.friction = friction;
@@ -102,7 +111,11 @@ export class ParticleSet {
     return this.world.particleState(this, 'velocities');
   }
 
-  /** Whether particle `i` is pinned (mass 0). */
+  /**
+   * Whether particle `i` is pinned (mass 0) by pin/unpin or by being added with mass 0. A pin
+   * attachment (`world.attach(..., { stiffness: 'pin' })`) holds it at mass 0 as well, while it
+   * lasts, without changing this.
+   */
   isPinned(i: number): boolean {
     this.world.checkParticle(this, i, 'ParticleSet.isPinned');
     return this.pinned[i] === 1;
@@ -183,24 +196,42 @@ export class DistanceConstraints {
 export class Attachment {
   readonly world: World;
   readonly set: ParticleSet;
+  /** The particle held (the first, for an attachment of several: `indices`). */
   readonly index: number;
+  /** The particles held, in the order given (2026-12-03, D2-2: one for `attach(set, index, ...)`). */
+  readonly indices: readonly number[];
   /** What it holds the particle to: a target, a rigid body, or (null) a point in the world. */
   readonly to: Target | Body | null;
-  /** The point held: in the target's or body's frame, or in the world. */
+  /** The point held: in the target's or body's frame, or in the world (the first particle's, for several: `locals`). */
   readonly local: Vec3;
-  readonly stiffness: number | 'hard';
-  /** @internal Solver slot once placed (-1 until the next step). */
-  slot = -1;
+  /** The points held, one per particle of `indices`. */
+  readonly locals: readonly Vec3[];
+  readonly stiffness: number | 'hard' | 'pin';
+  /** @internal Solver joint slots, one per particle, once placed (none until the next step, and none for a pin). */
+  slots: number[] = [];
+  /** @internal Whether its pins are linked in the solver. */
+  linked = false;
   private state: 'held' | 'removed' = 'held';
 
   /** @internal Made by World.attach. */
-  constructor(world: World, set: ParticleSet, index: number, to: Target | Body | null, local: Vec3, stiffness: number | 'hard') {
+  constructor(world: World, set: ParticleSet, indices: readonly number[], to: Target | Body | null, locals: readonly Vec3[], stiffness: number | 'hard' | 'pin') {
     this.world = world;
     this.set = set;
-    this.index = index;
+    this.indices = Object.freeze([...indices]);
+    this.index = indices[0];
     this.to = to;
-    this.local = local;
+    this.locals = Object.freeze(locals.map((l) => Object.freeze([...l]) as Vec3));
+    this.local = [...this.locals[0]] as Vec3;
     this.stiffness = stiffness;
+  }
+
+  /** How many particles it holds. */
+  get count(): number {
+    return this.indices.length;
+  }
+  /** @internal Solver slot of its first particle's joint once placed (-1 until the next step, and for a pin). */
+  get slot(): number {
+    return this.slots[0] ?? -1;
   }
 
   get holding(): boolean {

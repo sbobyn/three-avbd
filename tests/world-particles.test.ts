@@ -5,12 +5,16 @@
 //     and dispatches exactly what origin/main (b42e0d5) did: SHA-256 fingerprints of the whole
 //     recorded log of two scenarios (adaptive and fixed storage), taken there;
 //   - what World.create, the capabilities and the new calls refuse, and where;
-//   - the particle region's slot allocation and the target records' reuse.
-// GPU behaviour is in tests-gpu/world-particles.gpu.test.ts.
+//   - the particle region's slot allocation and the target records' reuse;
+//   - (D2-2, 2026-12-03) a World with particles and targets but no pins makes, writes and
+//     dispatches what origin/main (46a00a8) did apart from the targets module's text; batch
+//     attach; pins' mass writes, links and refusals.
+// GPU behaviour is in tests-gpu/world-particles.gpu.test.ts and tests-gpu/world-pins.gpu.test.ts.
 
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
+import { B_SIZE, B_VEL, BODY_FLOATS, LINK_ATTACHMENT, LINK_PARTICLE, TARGET_LINK_WORDS, TL_IDS, TL_LOCAL } from '../src/avbd3d/gpu/layout.ts';
 import { deviceCapabilities, worldCapabilities } from '../src/lib/capabilities.ts';
 import * as lib from '../src/lib/index.ts';
 import { World, type WorldOptions } from '../src/lib/world.ts';
@@ -254,6 +258,199 @@ test('targets reuse freed records, are null when every record is in use, and ref
   paddle.moveTo([1, 0, 0]);
   assert.throws(() => t0.set({ position: [0, 0, 0] }), /the target was removed/);
   assert.equal(world.addTarget({ position: [2, 0, 0] })!.index, t0.index, 'the freed record');
+  world.destroy();
+});
+
+/**
+ * A World with particles and targets, without pins: distance constraints, hard, ramped and
+ * world-point attachments, a target's ordinary and teleporting sets, a drive, pin and unpin, and
+ * removals, over adds, steps and updates.
+ */
+async function particleWorld(): Promise<string[]> {
+  const f = fakeDevice();
+  const world = await World.create({ device: f.device, maxBodies: 8, maxParticles: 8, maxTargets: 2, dt: 1 / 120 });
+  world.addBox({ size: [10, 1, 10], position: [0, -0.5, 0], fixed: true });
+  const hook = world.addBox({ size: [0.2, 0.2, 0.2], position: [1, 3, 0], fixed: true })!;
+  const paddle = world.addBox({ size: [0.5, 0.5, 0.5], position: [3, 0.3, 0], fixed: true })!;
+  const sheet = world.addParticles({ positions: [0, 2, 0, 0.25, 2, 0, 0.5, 2, 0, 0.75, 2, 0, 1, 2, 0], mass: 0.1, radius: 0.03 })!;
+  world.addDistanceConstraints(sheet, [[0, 1], [1, 2], [2, 3], [3, 4]], { stiffness: 'hard' });
+  const target = world.addTarget({ position: [0, 2, 0] })!;
+  const held = world.attach(sheet, 0, target);
+  world.attach(sheet, 4, hook, { stiffness: 1e3 });
+  world.attach(sheet, 2, [0.5, 2.5, 0]);
+  world.step();
+  target.set({ position: [0.1, 2, 0], rotation: [0, 0, 0.1, 1] });
+  world.update(2 / 60);
+  sheet.pin(3);
+  const second = world.addTarget({ position: [3, 0.3, 0] })!;
+  second.drive(paddle);
+  world.attach(sheet, 1, target, { local: [0.25, 0, 0] });
+  target.set({ position: [0.2, 2.1, 0] }, { teleport: true });
+  second.set({ position: [3.2, 0.3, 0] });
+  world.update(2 / 60);
+  held.remove();
+  sheet.unpin(3);
+  world.step();
+  target.remove();
+  world.step();
+  sheet.remove();
+  world.addParticles({ positions: [0, 1, 0, 1, 1, 0], radius: 0.05 });
+  world.step();
+  world.destroy();
+  // The targets module's text gains the pin branch (D2-2); it is compiled only in a World with targets
+  return f.log.map((l) => (l.startsWith('module ') && l.includes('fn applyTargets') ? 'module <targets>' : l));
+}
+
+test('a World with particles and targets but no pins makes, writes and dispatches what origin/main (46a00a8) did, apart from the targets module text', async () => {
+  const log = await particleWorld();
+  assert.deepEqual(await particleWorld(), log, 'deterministic');
+  assert.equal(log.filter((l) => l === 'module <targets>').length, 1);
+  // Taken on origin/main at 46a00a8 with the same scenario
+  assert.deepEqual([sha(log.join('\n')), log.length], ['14ac37f6dfb17bbea795e84a867e552c85d07979cabc204fe146fbf00dc435fa', 7244]);
+});
+
+/** The `w <label> @<offset> <bytes>` lines of the log for one buffer, as offsets and 32-bit words. */
+function writesTo(log: string[], label: string) {
+  const out: { offset: number; f: Float32Array; i: Int32Array }[] = [];
+  for (const l of log) {
+    if (!l.startsWith(`w ${label} @`)) continue;
+    const rest = l.slice(`w ${label} @`.length);
+    const space = rest.indexOf(' ');
+    const bytes = Uint8Array.from(rest.slice(space + 1).split(',').map(Number));
+    if (bytes.length % 4) continue;
+    out.push({ offset: Number(rest.slice(0, space)), f: new Float32Array(bytes.buffer), i: new Int32Array(bytes.buffer) });
+  }
+  return out;
+}
+
+/** The link records in use after the log's writes to the target links buffer (each record: index, kind, target, item, local xyz). */
+function linkRecords(log: string[]) {
+  const words = new Int32Array(1 << 12);
+  for (const w of writesTo(log, 'target links')) words.set(w.i, w.offset / 4);
+  const f = new Float32Array(words.buffer);
+  const out: number[][] = [];
+  for (let o = 0; o < words.length; o += TARGET_LINK_WORDS) if (words[o + TL_IDS]) out.push([o / TARGET_LINK_WORDS, words[o + TL_IDS], words[o + TL_IDS + 1], words[o + TL_IDS + 2], ...f.slice(o + TL_LOCAL, o + TL_LOCAL + 3)]);
+  return out;
+}
+
+test('attach takes a list of particles as one Attachment: points one per particle (listed or flat) or where each is, checked before anything is taken', async () => {
+  const f = fakeDevice();
+  const world = await World.create({ device: f.device, maxBodies: 8, maxParticles: 8, maxTargets: 1 });
+  const set = world.addParticles({ positions: [0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0], radius: 0.1 })!;
+  const box = world.addBox({ size: [1, 1, 1], position: [0, 3, 0], fixed: true })!;
+  const target = world.addTarget({ position: [0, 1, 0] })!;
+  // Refused
+  assert.throws(() => world.attach(set, [], target), /a list of at least one/);
+  assert.throws(() => world.attach(set, [0, 4], target), /particle 4 is not one of the set's 4/);
+  assert.throws(() => world.attach(set, [1, 0, 1], target), /a particle is listed twice/);
+  assert.throws(() => world.attach(set, [0, 1], target, { local: [0, 0, 0] }), /per particle \(2\)/);
+  assert.throws(() => world.attach(set, [0, 1], target, { local: [[0, 0, 0]] }), /one per particle/);
+  assert.throws(() => world.attach(set, [0, 1], target, { local: [[0, 0, 0], [0, NaN, 0]] }), /finite/);
+  assert.throws(() => world.attach(set, [0, 1], [0, 0, 0], { local: [[0, 0, 0], [0, 0, 0]] }), /a world point takes no local/);
+  assert.throws(() => world.attach(set, [0, 1], box, { stiffness: 0 }), /stiffness/);
+  world.step();
+  assert.equal(world.solver.jointCount, 0, 'nothing taken by the refusals');
+
+  // Each where it is in the target's frame by default; listed points or a flat list
+  const a = world.attach(set, [2, 0], target);
+  assert.deepEqual([a.count, a.indices, a.index], [2, [2, 0], 2]);
+  assert.deepEqual(a.locals, [[2, -1, 0], [0, -1, 0]]);
+  assert.deepEqual(a.local, [2, -1, 0], 'local: the first particle\'s');
+  const b = world.attach(set, Uint32Array.of(1, 3), box, { local: [0, 0, 0, 0, -0.5, 0], stiffness: 1e3 });
+  assert.deepEqual(b.locals, [[0, 0, 0], [0, -0.5, 0]]);
+  const c = world.attach(set, [1, 3], [5, 5, 5]);
+  assert.deepEqual(c.locals, [[5, 5, 5], [5, 5, 5]], 'a world point for each');
+  const d = world.attach(set, [3], target, { local: [[0.5, 0, 0]] });
+  assert.deepEqual([d.count, d.locals], [1, [[0.5, 0, 0]]]);
+  assert.equal(a.slot, -1, 'placed at the step');
+  f.log.length = 0;
+  world.step();
+  // One ball joint per particle, in the order attached; the target's anchors linked one each
+  assert.equal(world.solver.jointCount, 7);
+  assert.deepEqual([a.slots, b.slots, c.slots, d.slots], [[0, 1], [2, 3], [4, 5], [6]]);
+  assert.equal(a.slot, 0);
+  assert.deepEqual(linkRecords(f.log), [[0, LINK_ATTACHMENT, 0, 0, 2, -1, 0], [1, LINK_ATTACHMENT, 0, 1, 0, -1, 0], [2, LINK_ATTACHMENT, 0, 6, 0.5, 0, 0]]);
+  // Removing the handle releases all its joints and links
+  a.remove();
+  assert.equal(a.holding, false);
+  world.step();
+  assert.equal(world.attach(set, [0, 2], box).slots.length, 0);
+  world.step();
+  assert.deepEqual(world.solver.jointCount, 7, 'the freed slots reused');
+  world.destroy();
+});
+
+test('pins: mass 0 and a particle link (no joint) at the step, the mass back and the link freed on removal; refused for anything but a target and for a particle already pinned', async () => {
+  const f = fakeDevice();
+  const world = await World.create({ device: f.device, maxBodies: 8, maxParticles: 8, maxTargets: 2 });
+  const box = world.addBox({ size: [1, 1, 1], position: [0, 3, 0], fixed: true })!;
+  const sheet = world.addParticles({ positions: [0, 2, 0, 1, 2, 0, 2, 2, 0, 3, 2, 0], masses: [0.5, 0.25, 2, 1], radius: 0.05 })!;
+  const target = world.addTarget({ position: [0, 3, 0] })!;
+  world.step();
+  const base = world.solver.particleBase + sheet.offset;
+  const massAt = (i: number) => (base + i) * BODY_FLOATS + B_SIZE + 3;
+  const masses = () => new Map(writesTo(f.log, 'bodies 3d').filter((w) => (w.offset / 4 - B_SIZE - 3) % BODY_FLOATS === 0 && w.f.length === 1).map((w) => [(w.offset / 4 - B_SIZE - 3) / BODY_FLOATS - base, w.f[0]]));
+  // Refused, before anything changes
+  assert.throws(() => world.attach(sheet, 0, box, { stiffness: 'pin' }), /a pin is held by a target/);
+  assert.throws(() => world.attach(sheet, 0, [0, 0, 0], { stiffness: 'pin' }), /a pin is held by a target/);
+  assert.throws(() => world.attach(sheet, 0, target, { stiffness: 'pinned' as Any }), /stiffness/);
+  const pins = world.attach(sheet, [1, 3], target, { stiffness: 'pin' });
+  assert.deepEqual([pins.stiffness, pins.locals], ['pin', [[1, -1, 0], [3, -1, 0]]]);
+  assert.throws(() => world.attach(sheet, [0, 3], target, { stiffness: 'pin' }), /particle 3 is already held by a pin/);
+  const other = world.addTarget({ position: [0, 0, 0] })!;
+  assert.throws(() => world.attach(sheet, 1, other, { stiffness: 'pin' }), /particle 1 is already held by a pin/);
+  // A pinned particle may still hold hard attachments
+  const extra = world.attach(sheet, 3, other);
+  world.step();
+  assert.deepEqual(pins.slots, [], 'no joint for a pin');
+  assert.equal(extra.slot, 0, 'the hard attachment\'s joint');
+  assert.equal(world.solver.jointCount, 1);
+  let m = masses();
+  assert.deepEqual([m.get(1), m.get(3), m.has(0), m.has(2)], [0, 0, false, false], 'the pinned two at mass 0');
+  assert.deepEqual(linkRecords(f.log), [
+    [0, LINK_ATTACHMENT, other.index, 0, 3, 2, 0],
+    [1, LINK_PARTICLE, target.index, base + 1, 1, -1, 0],
+    [2, LINK_PARTICLE, target.index, base + 3, 3, -1, 0],
+  ]);
+  assert.equal(sheet.isPinned(1), false, 'isPinned is the set\'s own pin');
+
+  // The set's own pin and unpin leave a held particle at mass 0
+  sheet.pin(1);
+  sheet.unpin(1);
+  world.step();
+  assert.equal(masses().get(1), 0, 'unpinned but still held: mass 0');
+
+  // Removal: each link freed and its particle stopped, then its mass back from the next step
+  const mark = f.log.length;
+  pins.remove();
+  assert.deepEqual(linkRecords(f.log).map((r) => r[0]), [0], 'only the hard attachment\'s link is left');
+  const stopped = writesTo(f.log.slice(mark), 'bodies 3d').map((w) => [w.offset, [...w.f]]);
+  assert.deepEqual(stopped, [[((base + 1) * BODY_FLOATS + B_VEL) * 4, [0, 0, 0]], [((base + 3) * BODY_FLOATS + B_VEL) * 4, [0, 0, 0]]]);
+  world.step();
+  m = masses();
+  assert.deepEqual([m.get(1), m.get(3)], [0.25, 1], 'their masses as added');
+  assert.ok(f.log.some((l) => l.startsWith(`w bodies 3d @${massAt(1) * 4} `)));
+  // Pinned again, a removed target lets go of its pins too; a set's own pin survives a pin's removal
+  sheet.pin(0);
+  const again = world.attach(sheet, [0, 2], target, { stiffness: 'pin' });
+  world.step();
+  target.remove();
+  assert.equal(again.holding, false);
+  world.step();
+  m = masses();
+  assert.deepEqual([m.get(0), m.get(2)], [0, 2], 'the set\'s own pin stays; the other gets its mass back');
+  // A pin removed before its step leaves nothing behind
+  const t2 = world.addTarget({ position: [0, 0, 0] })!;
+  const pending = world.attach(sheet, 2, t2, { stiffness: 'pin' });
+  const before = f.log.length;
+  pending.remove();
+  world.step();
+  assert.ok(!writesTo(f.log.slice(before), 'target links').length, 'never linked');
+  world.attach(sheet, 2, t2, { stiffness: 'pin' });
+  // Removing the set removes its pins with it
+  sheet.remove();
+  assert.deepEqual(linkRecords(f.log), [], 'no link left');
+  world.step();
   world.destroy();
 });
 
