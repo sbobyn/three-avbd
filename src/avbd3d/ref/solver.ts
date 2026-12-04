@@ -9,6 +9,7 @@ import { SleepState, type SleepCounters, type SleepParams } from './sleep.ts';
 import {
   addScaled3,
   clamp,
+  cross,
   diagonal,
   div3,
   dot,
@@ -16,13 +17,16 @@ import {
   neg3,
   qaddv,
   qsub,
+  rotate,
   rotateInv,
   scale3,
+  set3,
   sign,
   sub3,
   vec3,
   solve3,
   solve6,
+  type M3,
   type V3,
 } from './math.ts';
 
@@ -85,6 +89,23 @@ export class Solver implements SolverParams {
    * Not part of SolverParams. Not supported with a custom collision backend.
    */
   sleep: SleepParams | null = null;
+  /**
+   * Body-frame inertia (STE-3696), not in the demo: false (the default) applies each body's
+   * principal moments about the world axes, as the demo does; true uses the body-frame principal
+   * inertia turned into the world, R diag(I) Rᵀ with R the step-start rotation, in the primal's
+   * inertial block, and predicts the rotation with an implicit gyroscopic step (`gyroscopic`).
+   * A body whose three moments are equal (cube, sphere, particle) takes the default arithmetic, bit
+   * for bit. Not part of SolverParams: the GPU solver takes it as GpuSolverOptions.bodyFrameInertia.
+   * See docs/API.md "Body-frame inertia".
+   */
+  bodyFrameInertia = false;
+  /**
+   * With `bodyFrameInertia` only: true (the default) predicts the angular velocity with one Newton
+   * step of implicit Euler on the body-frame Euler equations, I ω' + h ω' × I ω' = I ω (the GPU's
+   * only mode); false keeps ω (a comparison mode, CPU only: torque-free bodies then spin about a
+   * fixed world axis at constant ω, so the tennis-racket flip never shows).
+   */
+  gyroscopic = true;
   private sleepBook: SleepState | null = null;
 
   /** In creation order; iterated newest-first to match the C++ linked lists. */
@@ -184,6 +205,7 @@ export class Solver implements SolverParams {
   private readonly dxAng = vec3();
   private readonly dp = vec3();
   private readonly accel = vec3();
+  private readonly spin = vec3();
 
   step(): void {
     const { dt, gravity, bodies, sys, dp } = this;
@@ -234,10 +256,12 @@ export class Solver implements SolverParams {
       if (body.sleeping) continue; // frozen: its start pose is its pose (sleep.ts)
       if (counters) counters.integrated++;
 
-      // Inertial position (Eq. 2)
+      // Inertial position (Eq. 2); with body-frame inertia, the angular velocity predicted with the
+      // gyroscopic term (the same velocity extrapolates the warm start below)
       addScaled3(body.inertialLin, body.positionLin, body.velocityLin, dt);
       if (body.mass > 0) body.inertialLin[2] += gravity * (dt * dt);
-      qaddv(body.inertialAng, body.positionAng, scaleTmp(body.velocityAng, dt));
+      const spin = this.bodyFrameInertia && this.gyroscopic && body.mass > 0 ? gyroscopicSpin(this.spin, body.positionAng, body.moment, body.velocityAng, dt) : body.velocityAng;
+      qaddv(body.inertialAng, body.positionAng, scaleTmp(spin, dt));
 
       // Adaptive warm start (see the original VBD paper)
       div3(this.accel, sub3(this.accel, body.velocityLin, body.prevVelocityLin), dt);
@@ -251,7 +275,7 @@ export class Solver implements SolverParams {
       if (body.mass > 0) {
         addScaled3(body.positionLin, body.positionLin, body.velocityLin, dt);
         body.positionLin[2] += gravity * (accelWeight * dt * dt);
-        qaddv(body.positionAng, body.positionAng, scaleTmp(body.velocityAng, dt));
+        qaddv(body.positionAng, body.positionAng, scaleTmp(spin, dt));
       }
     }
 
@@ -272,6 +296,11 @@ export class Solver implements SolverParams {
         sys.lhsCross.fill(0);
         mulv(sys.rhsLin, sys.lhsLin, sub3(dp, body.positionLin, body.inertialLin));
         mulv(sys.rhsAng, sys.lhsAng, qsub(dp, body.positionAng, body.inertialAng));
+        // Body-frame inertia: R diag(I) Rᵀ at the step-start rotation (x-), constant over the iterations
+        if (this.bodyFrameInertia && !(I[0] === I[1] && I[1] === I[2])) {
+          worldInertia(sys.lhsAng, body.initialAng, I, dt * dt);
+          mulv(sys.rhsAng, sys.lhsAng, qsub(dp, body.positionAng, body.inertialAng));
+        }
 
         // Stamp every force acting on the body
         const forces = body.forces;
@@ -318,3 +347,64 @@ export class Solver implements SolverParams {
 
 const st = vec3();
 const scaleTmp = (v: V3, s: number): V3 => scale3(st, v, s);
+
+const axes = [vec3(1, 0, 0), vec3(0, 1, 0), vec3(0, 0, 1)];
+const col = [vec3(), vec3(), vec3()];
+
+/**
+ * out = R diag(I) Rᵀ / h2 = Σ_k (I_k / h2) c_k c_kᵀ (c_k = R e_k, R the unit quaternion q's rotation):
+ * the body-frame principal inertia in the world, over h2. Exactly symmetric (c_i c_j = c_j c_i).
+ */
+export function worldInertia(out: M3, q: ArrayLike<number>, I: ArrayLike<number>, h2: number): M3 {
+  out.fill(0);
+  for (let k = 0; k < 3; k++) {
+    const c = rotate(col[k], q, axes[k]);
+    const w = I[k] / h2;
+    for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) out[i * 3 + j] += w * (c[i] * c[j]);
+  }
+  return out;
+}
+
+const wb = vec3();
+const Lb = vec3();
+const fb = vec3();
+const j0 = vec3();
+const j1 = vec3();
+const j2 = vec3();
+const tmp = vec3();
+
+/**
+ * The angular velocity (world) a torque-free body of principal moments I at rotation q turns at
+ * after dt from ω: one Newton step from ω of implicit Euler on the body-frame Euler equations,
+ * I ω' + dt ω' × I ω' = I ω (Catto, GDC 2015), so the solver's rotation keeps the body-frame
+ * angular momentum instead of ω. Equal moments (no gyroscopic torque), a singular Jacobian or a
+ * non-finite result give ω back; a step that would grow |I ω| is scaled back to it (implicit Euler
+ * never grows it), so the term cannot add energy.
+ */
+export function gyroscopicSpin(out: V3, q: ArrayLike<number>, I: ArrayLike<number>, w: V3, dt: number): V3 {
+  if (I[0] === I[1] && I[1] === I[2]) return w;
+  rotateInv(wb, q, w);
+  set3(Lb, I[0] * wb[0], I[1] * wb[1], I[2] * wb[2]);
+  scale3(fb, cross(fb, wb, Lb), dt);
+  // Jacobian columns: J e_k = I_k e_k + dt (ω × I_k e_k − L × e_k)
+  const cols = [j0, j1, j2];
+  for (let k = 0; k < 3; k++) {
+    const c = cols[k];
+    scale3(c, axes[k], I[k]);
+    const a = cross(tmp, wb, c);
+    addScaled3(c, c, a, dt);
+    addScaled3(c, c, cross(tmp, Lb, axes[k]), -dt);
+  }
+  const det = dot(j0, cross(tmp, j1, j2));
+  if (!(Math.abs(det) > 0)) return w;
+  // J⁻¹ f: rows (j1 × j2, j2 × j0, j0 × j1) / det
+  const x0 = dot(cross(tmp, j1, j2), fb) / det;
+  const x1 = dot(cross(tmp, j2, j0), fb) / det;
+  const x2 = dot(cross(tmp, j0, j1), fb) / det;
+  set3(tmp, wb[0] - x0, wb[1] - x1, wb[2] - x2);
+  if (!(Number.isFinite(tmp[0]) && Number.isFinite(tmp[1]) && Number.isFinite(tmp[2]))) return w;
+  const before = Math.hypot(Lb[0], Lb[1], Lb[2]);
+  const after = Math.hypot(I[0] * tmp[0], I[1] * tmp[1], I[2] * tmp[2]);
+  if (after > before) scale3(tmp, tmp, before / after);
+  return rotate(out, q, tmp);
+}

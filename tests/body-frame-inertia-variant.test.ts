@@ -1,0 +1,264 @@
+// Body-frame inertia (STE-3696, docs/API.md "Body-frame inertia") on a recording fake device (the pattern of
+// tests/capsule-variant.test.ts; no GPU, no shader compilation):
+//   - a World or GpuSolver3D without the option (or with it false) makes, writes, compiles and dispatches
+//     exactly what origin/main (9c8c62b) did: SHA-256 fingerprints of the whole recorded log of scenarios
+//     with hinges, swing-twist limits, joint tuning, capsules, hulls, particles, rigid distance elements and
+//     the direct primal, and of every built-in solve module text, taken there before any body-frame
+//     inertia code existed;
+//   - with the option on, the log differs from the default's in solve module texts only (no buffer, write,
+//     layout, binding, pipeline or dispatch added), and every solve module compiled (native-sensor, hinge,
+//     swing-twist, tuned and direct variants included) holds the rewritten lines; particle modules none;
+//   - what the option refuses.
+// GPU behaviour is in tests-gpu/body-frame-inertia.gpu.test.ts, the reference's in tests/body-frame-inertia-ref.test.ts.
+
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { test } from 'node:test';
+import { GpuSolver3D } from '../src/avbd3d/gpu/solver.ts';
+import { bodyFrameInertiaWGSL } from '../src/avbd3d/gpu/wgsl-body-inertia.ts';
+import { tuneJointsWGSL } from '../src/avbd3d/gpu/wgsl-joint-tuning.ts';
+import { DIRECT_PRIMAL_WGSL, nativeSensorSolveWGSL, sensorProofSolveWGSL, solveBodyAuxWGSL, solveWGSL, solveWGSLFor } from '../src/avbd3d/gpu/wgsl-solve.ts';
+import { Particle, Rigid } from '../src/avbd3d/ref/body.ts';
+import { DistanceConstraint, Joint } from '../src/avbd3d/ref/forces.ts';
+import { Solver } from '../src/avbd3d/ref/solver.ts';
+import { World, type WorldOptions } from '../src/lib/world.ts';
+
+type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
+
+const g = globalThis as Any;
+g.GPUBufferUsage ??= { MAP_READ: 1, MAP_WRITE: 2, COPY_SRC: 4, COPY_DST: 8, INDEX: 16, VERTEX: 32, UNIFORM: 64, STORAGE: 128, INDIRECT: 256, QUERY_RESOLVE: 512 };
+g.GPUShaderStage ??= { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
+g.GPUMapMode ??= { READ: 1, WRITE: 2 };
+
+const LIMITS = { maxBufferSize: 2 ** 30, maxStorageBufferBindingSize: 2 ** 30, maxComputeWorkgroupsPerDimension: 65535, minUniformBufferOffsetAlignment: 256, maxUniformBufferBindingSize: 65536 };
+const sha = (text: string): string => createHash('sha256').update(text).digest('hex');
+
+/** Logs every buffer, write (with its bytes), module, layout, pipeline, bind group, clear and dispatch. */
+function fakeDevice(storage = 8) {
+  const log: string[] = [];
+  const modules: string[] = [];
+  const bytes = (data: Any, dOff = 0, size?: number) => {
+    const unit = ArrayBuffer.isView(data) ? (data as Any).BYTES_PER_ELEMENT ?? 1 : 1;
+    const u = ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : new Uint8Array(data);
+    return u.slice(dOff * unit, size === undefined ? undefined : (dOff + size) * unit);
+  };
+  const pass = {
+    setPipeline: (p: Any) => log.push(`pipe ${p.entryPoint}`),
+    setBindGroup: (i: number) => log.push(`group ${i}`),
+    dispatchWorkgroups: (x: number, y?: number) => log.push(`d ${x}${y === undefined ? '' : ` ${y}`}`),
+    dispatchWorkgroupsIndirect: (_b: unknown, o: number) => log.push(`i ${o}`),
+    writeTimestamp() {},
+    end() {},
+  };
+  const device: Any = {
+    limits: { maxStorageBuffersPerShaderStage: storage, ...LIMITS },
+    features: new Set<string>(),
+    lost: new Promise(() => undefined),
+    queue: {
+      writeBuffer(b: Any, off: number, data: Any, dOff?: number, size?: number) {
+        log.push(`w ${b.label} @${off} ${[...bytes(data, dOff, size)].join(',')}`);
+      },
+      submit() {},
+      onSubmittedWorkDone: () => Promise.resolve(),
+    },
+    createBuffer(d: GPUBufferDescriptor) {
+      log.push(`buf ${d.label} ${d.size} ${d.usage}`);
+      return { label: d.label ?? '', size: d.size, usage: d.usage, destroy() {}, getMappedRange: () => new ArrayBuffer(d.size), unmap() {}, mapAsync: () => new Promise(() => undefined) };
+    },
+    createBindGroupLayout: (d: Any) => (log.push(`layout ${d.label} ${JSON.stringify(d.entries)}`), { label: d.label ?? '', entries: [...d.entries] }),
+    createPipelineLayout: (d: Any) => ({ bindGroupLayouts: [...d.bindGroupLayouts] }),
+    createShaderModule: (d: Any) => (log.push(`module ${d.code}`), modules.push(d.code), { code: d.code }),
+    createComputePipeline: (d: Any) => {
+      log.push(`pipeline ${d.label} ${d.compute.entryPoint}`);
+      return { label: d.label, entryPoint: d.compute.entryPoint, module: d.compute.module, getBindGroupLayout: () => ({}) };
+    },
+    createBindGroup: (d: Any) => (log.push(`bind ${d.label ?? ''}`), {}),
+    createQuerySet: () => ({ destroy() {} }),
+    createCommandEncoder: () => ({
+      clearBuffer: (b: Any, o?: number, s?: number) => log.push(`clear ${b.label} ${o} ${s}`),
+      copyBufferToBuffer() {},
+      resolveQuerySet() {},
+      finish: () => ({}),
+      beginComputePass: (d: Any) => (log.push(`begin ${d?.label}`), pass),
+    }),
+    pushErrorScope() {},
+    popErrorScope: () => Promise.resolve(null),
+  };
+  return { device: device as GPUDevice, log, modules };
+}
+
+const FIXED = { growth: 'fixed', pairs: 4096, contacts: 8192, manifolds: 4096, joints: 256, hullVec4s: 4096 } as const;
+
+/**
+ * A World with every rotation-bearing feature the option touches: boxes, a sphere, a hull or a capsule,
+ * a ball joint, a hinge with limits, a ball joint with swing-twist limits, particles with distance
+ * elements to a body when it has a region, raycasts, bare and reusing steps, a removal and a reuse.
+ */
+async function world(storage: number, extra: Partial<WorldOptions>) {
+  const f = fakeDevice(storage);
+  const w = await World.create({ device: f.device, maxBodies: 64, ...extra });
+  w.addBox({ size: [10, 1, 10], position: [0, -0.5, 0], fixed: true });
+  const boxes = [0, 1, 2, 3].map((i) => w.addBox({ size: [0.2, 0.2, 0.8], position: [i * 0.6, 0.5, 0], rotation: [0, Math.sin(0.3), 0, Math.cos(0.3)] })!);
+  w.addSphere({ radius: 0.2, position: [0, 1, 1] });
+  if (storage === 9) w.addHull({ points: [0, 0, 0, 0.4, 0, 0, 0, 0.4, 0, 0, 0, 0.4], position: [2, 1, 0] });
+  else w.addCapsule({ radius: 0.1, halfLength: 0.3, position: [2, 1, 0] });
+  w.addJoint(boxes[0], boxes[1], { anchorA: [0.3, 0, 0], anchorB: [-0.3, 0, 0] });
+  w.addJoint(boxes[1], boxes[2], { type: 'hinge', axisA: [0, 0, 1], anchorA: [0.3, 0, 0], anchorB: [-0.3, 0, 0], limits: [-1, 1] });
+  w.addJoint(boxes[2], boxes[3], { type: 'ball', anchorA: [0.3, 0, 0], anchorB: [-0.3, 0, 0], swingTwist: { axisA: [1, 0, 0], swing: 0.6, twist: [-0.4, 0.4] } });
+  if (extra.maxParticles) {
+    const set = w.addParticles({ positions: [0, 2, 0, 0.1, 2, 0], radius: 0.02 })!;
+    w.addDistanceConstraints([[{ set, index: 0 }, { body: boxes[3], anchor: [0, 0, 0.4] }]], { stiffness: 'hard' });
+  }
+  w.step();
+  void w.raycasts([{ origin: [0, 5, 0], direction: [0, -1, 0] }]);
+  w.update(3 / 60);
+  w.step({ reuseManifolds: true });
+  boxes[0].remove();
+  w.addBox({ size: [0.5, 0.5, 0.5], position: [0, 2, 0] });
+  w.update(2 / 60);
+  w.destroy();
+  return f;
+}
+
+const WORLDS: Record<string, [number, Partial<WorldOptions>]> = {
+  'joints and capsule, 8 storage buffers': [8, {}],
+  'joint tuning and native hull, fixed storage, 9 storage buffers': [9, { storage: FIXED, joints: { alpha: 0.9, loadPenalty: 1 } }],
+  'particles and direct primal, 8 storage buffers': [8, { maxParticles: 16, dispatch: { directPrimal: true } }],
+};
+
+/** A GpuSolver3D over a reference scene with a rigid distance element and a joint, stepped twice. */
+function solverLog(bodyFrameInertia?: boolean) {
+  const f = fakeDevice(8);
+  const scene = new Solver();
+  const ground = new Rigid(scene, [10, 10, 1], 0, 0.5, [0, 0, -0.5]);
+  const a = new Rigid(scene, [0.2, 0.8, 0.2], 1, 0.5, [0, 0, 1]);
+  const b = new Rigid(scene, [0.8, 0.2, 0.2], 1, 0.5, [1, 0, 1]);
+  new Joint(scene, ground, a, [0, 0, 2], [0, 0.4, 0]);
+  new DistanceConstraint(scene, a, b, [0, -0.4, 0], [0.4, 0, 0], Infinity);
+  new Particle(scene, 0.1, 0.05, [0, 2, 2]);
+  const gpu = new GpuSolver3D(f.device, scene, { spatialSort: false, bodyCapacity: 512, hulls: false, directPrimal: true, ...(bodyFrameInertia === undefined ? {} : { bodyFrameInertia }) });
+  gpu.step();
+  gpu.step();
+  gpu.destroy();
+  return f;
+}
+
+/** Every built-in solve module's text, as named. */
+function solveModules(): [string, string][] {
+  const out: [string, string][] = [
+    ['solveWGSL', solveWGSL],
+    ['solveBodyAuxWGSL', solveBodyAuxWGSL],
+    ['sensorProofSolveWGSL', sensorProofSolveWGSL],
+    ['nativeSensorSolveWGSL', nativeSensorSolveWGSL],
+    ['DIRECT_PRIMAL_WGSL', DIRECT_PRIMAL_WGSL],
+  ];
+  for (const distance of ['none', 'particles', 'rigid'] as const) {
+    for (const sensorProof of [false, true]) {
+      for (const hinge of [false, true]) {
+        for (const swingTwist of [false, true]) {
+          const code = solveWGSLFor(distance, hinge, sensorProof, swingTwist);
+          out.push([`solveWGSLFor(${distance}, ${hinge}, ${sensorProof}, ${swingTwist})`, code]);
+          out.push([`tuned ${distance} ${hinge} ${sensorProof} ${swingTwist}`, tuneJointsWGSL(code, { alpha: 0.9, loadPenalty: 1 })]);
+        }
+      }
+    }
+  }
+  return out;
+}
+
+/** SHA-256 of each log joined by newlines and its length; of the solve modules, named and joined, and their count. Taken on origin/main at 9c8c62b. */
+const MAIN_FINGERPRINTS: Record<string, [string, number]> = {
+  'joints and capsule, 8 storage buffers': ['fbf9cb1055443ca32da81396350ecc21442620503c98423a82340f12d8deef47', 2643],
+  'joint tuning and native hull, fixed storage, 9 storage buffers': ['1cda664ab3905db0ed0af4fd6ba04f7b909c3fc85c1195af0af6367422b4c054', 2579],
+  'particles and direct primal, 8 storage buffers': ['3cd9b790fbfe6017f61d8ba83567cbbfe941f7779fbbc405cf75032b71f78ca5', 4302],
+  solver: ['63cfc79cb34196f9349e3508d85762fda9f7ae64529ae4f10de36e5f172d7b7e', 1285],
+  modules: ['db27983008d4e3d2dab38017188625053971a9f4c659d7900844e75e2a7dad91', 53],
+};
+
+const fingerprint = (log: string[]): [string, number] => [sha(log.join('\n')), log.length];
+
+test('without bodyFrameInertia (absent or false) a World and a GpuSolver3D do exactly what origin/main did', async () => {
+  for (const [name, [storage, extra]] of Object.entries(WORLDS)) {
+    const { log, modules } = await world(storage, extra);
+    assert.deepEqual((await world(storage, extra)).log, log, `${name}: deterministic`);
+    assert.deepEqual(fingerprint(log), MAIN_FINGERPRINTS[name], name);
+    assert.deepEqual(fingerprint((await world(storage, { ...extra, bodyFrameInertia: false })).log), MAIN_FINGERPRINTS[name], `${name}, false`);
+    assert.ok(!modules.some((code) => code.includes('worldInertia')), `${name}: no body-frame inertia code`);
+  }
+  assert.deepEqual(fingerprint(solverLog().log), MAIN_FINGERPRINTS.solver);
+  assert.deepEqual(fingerprint(solverLog(false).log), MAIN_FINGERPRINTS.solver);
+  const mods = solveModules();
+  assert.deepEqual([sha(mods.map(([n, c]) => `${n}\n${c}`).join('\n')), mods.length], MAIN_FINGERPRINTS.modules);
+  for (const [name, code] of mods) assert.equal(bodyFrameInertiaWGSL(code, false), code, name);
+});
+
+const INERTIA_CODE = 'fn worldInertia(';
+/** The log with every module's text replaced by whether it holds the body-frame inertia code. */
+const shape = (log: string[]) => log.map((l) => (l.startsWith('module ') ? `module ${l.includes(INERTIA_CODE)}` : l));
+const solveModule = (code: string) => code.includes('fn updateVelocities(');
+
+test('with bodyFrameInertia the log differs in solve module texts only, and every solve module holds the variant', async () => {
+  const scenarios: [string, () => Promise<ReturnType<typeof fakeDevice>>, () => Promise<ReturnType<typeof fakeDevice>>][] = [
+    ...Object.entries(WORLDS).map(([name, [storage, extra]]) => [name, () => world(storage, extra), () => world(storage, { ...extra, bodyFrameInertia: true })] as [string, () => Promise<ReturnType<typeof fakeDevice>>, () => Promise<ReturnType<typeof fakeDevice>>]),
+    ['solver', async () => solverLog(), async () => solverLog(true)],
+  ];
+  for (const [name, off, on] of scenarios) {
+    const a = await off();
+    const b = await on();
+    // The same lines but for the module texts: solve modules now hold the variant, nothing else does
+    const offShape = shape(a.log);
+    const onShape = shape(b.log);
+    assert.equal(onShape.length, offShape.length, name);
+    for (let k = 0; k < offShape.length; k++) {
+      if (offShape[k].startsWith('module ')) continue;
+      assert.equal(onShape[k], offShape[k], `${name}: line ${k}`);
+    }
+    const offModules = a.modules;
+    const onModules = b.modules;
+    assert.equal(onModules.length, offModules.length, name);
+    let solves = 0;
+    for (const [k, code] of onModules.entries()) {
+      if (solveModule(offModules[k])) {
+        solves++;
+        // The variant of exactly the module the default World compiled there
+        const base = offModules[k].endsWith(DIRECT_PRIMAL_WGSL) ? offModules[k].slice(0, -DIRECT_PRIMAL_WGSL.length) : offModules[k];
+        const expected = bodyFrameInertiaWGSL(base, true) + (base === offModules[k] ? '' : DIRECT_PRIMAL_WGSL);
+        assert.equal(code, expected, `${name}: solve module ${k}`);
+        assert.equal(code.split(INERTIA_CODE).length, 2, `${name}: module ${k} holds worldInertia once`);
+        assert.equal(code.split('worldInertia(bodies[i].initialRot, I)').length, 2);
+        assert.equal(code.split('gyroscopicSpin(rot, bodies[i].moment.xyz, angVel, dt, dynamic)').length, 2);
+      } else {
+        assert.equal(code, offModules[k], `${name}: module ${k} (not a solve module) is unchanged`);
+      }
+    }
+    assert.ok(solves >= 2, `${name}: ${solves} solve modules`);
+  }
+});
+
+test('the variant rewrites every built-in solve module, tuned and direct ones included, and refuses one it cannot', () => {
+  for (const [name, code] of solveModules()) {
+    if (!solveModule(code)) continue;
+    const on = bodyFrameInertiaWGSL(code, true);
+    assert.ok(on.startsWith('// Body-frame inertia (wgsl-body-inertia.ts)'), name);
+    assert.equal(on.split('qadd(rot, spin * dt)').length, 3, `${name}: inertial target and warm start`);
+    assert.equal(on.split('qadd(rot, angVel * dt)').length, 2, `${name}: a kinematic body keeps its own spin`);
+    assert.equal(on.split('acc.ang = worldInertia(').length, 2, name);
+    assert.equal(on.split('fn gyroscopicSpin(').length, 2, name);
+  }
+  // Applied after joint tuning, as the solver does, it composes with it
+  const tuned = tuneJointsWGSL(solveWGSLFor('rigid', true, true, true), { alpha: 0.9, loadPenalty: 1 });
+  assert.ok(bodyFrameInertiaWGSL(tuned, true).includes('JOINT_ALPHA'));
+  assert.throws(() => bodyFrameInertiaWGSL(solveBodyAuxWGSL.replace('  bodies[i].inertialRot = qadd(rot, angVel * dt);\n', ''), true), /no longer holds warmStartBodies' inertial rotation/);
+  assert.throws(() => bodyFrameInertiaWGSL(solveBodyAuxWGSL.replace('    acc.rAng = I * qsub(rot, bodies[i].inertialRot);\n', ''), true), /no longer holds accumulate's inertial rows/);
+});
+
+test('bodyFrameInertia refusals', async () => {
+  const scene = new Solver();
+  new Rigid(scene, [1, 1, 1], 1, 0.5, [0, 0, 0]);
+  assert.throws(() => new GpuSolver3D(fakeDevice().device, scene, { spatialSort: false, bodyCapacity: 8, hulls: false, bodyFrameInertia: 1 as Any }), /bodyFrameInertia must be boolean/);
+  assert.throws(() => new GpuSolver3D(fakeDevice().device, scene, { spatialSort: false, bodyCapacity: 8, hulls: false, bodyFrameInertia: true, shaders: { solve: solveWGSL } }), /bodyFrameInertia needs the built-in solve shaders/);
+  await assert.rejects(World.create({ device: fakeDevice().device, maxBodies: 8, bodyFrameInertia: 'yes' as Any }), /bodyFrameInertia must be true or false/);
+  const gpu = new GpuSolver3D(fakeDevice().device, scene, { spatialSort: false, bodyCapacity: 8, hulls: false, bodyFrameInertia: true });
+  assert.equal(gpu.bodyFrameInertia, true);
+  gpu.destroy();
+});

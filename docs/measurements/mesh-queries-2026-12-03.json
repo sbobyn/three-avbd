@@ -1,0 +1,146 @@
+{
+  "date": "2026-12-04",
+  "node": "v25.2.1",
+  "cpu": "Apple M4 Max",
+  "loadAverageAtStart": [
+    4.78,
+    15.6,
+    18.42
+  ],
+  "runs": 3,
+  "queries": 3000,
+  "gc": true,
+  "rows": [
+    {
+      "triangles": 20000,
+      "oldBuildMs": {
+        "min": 58,
+        "median": 59
+      },
+      "cookMs": {
+        "min": 40,
+        "median": 41
+      },
+      "adoptMs": {
+        "min": 2,
+        "median": 5
+      },
+      "cookedTotalMs": 42,
+      "heapBytesPerTriangle": {
+        "old": 159.4,
+        "cooked": -54.8
+      },
+      "queryMicroseconds": {
+        "old": {
+          "raycast": 5.49,
+          "overlapSphere": 17,
+          "sweepSphere": 26.35
+        },
+        "cooked": {
+          "raycast": 2.85,
+          "overlapSphere": 10.3,
+          "sweepSphere": 15.8
+        },
+        "snapshot": {
+          "raycast": 0.96,
+          "overlapSphere": 0.78,
+          "overlapBox": 0.87,
+          "overlapCapsule": 0.67,
+          "sweepSphere": 2.33,
+          "sweepCapsule": 4.71,
+          "closestPoint": 1.33
+        }
+      },
+      "sink": true
+    },
+    {
+      "triangles": 199712,
+      "oldBuildMs": {
+        "min": 591,
+        "median": 593
+      },
+      "cookMs": {
+        "min": 97,
+        "median": 98
+      },
+      "adoptMs": {
+        "min": 11,
+        "median": 11
+      },
+      "cookedTotalMs": 108,
+      "heapBytesPerTriangle": {
+        "old": 153.8,
+        "cooked": 56.1
+      },
+      "queryMicroseconds": {
+        "old": {
+          "raycast": 7.66,
+          "overlapSphere": 20.84,
+          "sweepSphere": 31.35
+        },
+        "cooked": {
+          "raycast": 3.58,
+          "overlapSphere": 11.78,
+          "sweepSphere": 18.1
+        },
+        "snapshot": {
+          "raycast": 1.67,
+          "overlapSphere": 1.11,
+          "overlapBox": 0.91,
+          "overlapCapsule": 0.82,
+          "sweepSphere": 2.81,
+          "sweepCapsule": 5.21,
+          "closestPoint": 1.56
+        }
+      },
+      "sink": true
+    },
+    {
+      "triangles": 999698,
+      "oldBuildMs": {
+        "min": 3275,
+        "median": 3522
+      },
+      "cookMs": {
+        "min": 570,
+        "median": 601
+      },
+      "adoptMs": {
+        "min": 39,
+        "median": 40
+      },
+      "cookedTotalMs": 609,
+      "heapBytesPerTriangle": {
+        "old": 149.7,
+        "cooked": 56.2
+      },
+      "queryMicroseconds": {
+        "old": {
+          "raycast": 9.4,
+          "overlapSphere": 23.13,
+          "sweepSphere": 36.03
+        },
+        "cooked": {
+          "raycast": 3.79,
+          "overlapSphere": 11.87,
+          "sweepSphere": 18.64
+        },
+        "snapshot": {
+          "raycast": 1.18,
+          "overlapSphere": 0.9,
+          "overlapBox": 0.86,
+          "overlapCapsule": 0.82,
+          "sweepSphere": 3.08,
+          "sweepCapsule": 5.19,
+          "closestPoint": 1.69
+        }
+      },
+      "sink": true
+    }
+  ],
+  "loadAverageAtEnd": [
+    5.31,
+    15.19,
+    18.23
+  ]
+}

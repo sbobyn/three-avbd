@@ -10,6 +10,7 @@ import type { SdfCollisionBridge } from '../avbd3d/gpu/sdf-bridge.ts';
 import * as THREE from 'three/webgpu';
 import { releaseStorageAttribute } from './storage.ts';
 import { bodyFields, copyBodyPatch, observedField, assignBodyPatch, type BodyField, type BodyPatch } from './body-commands.ts';
+import { composeCompound, type CompoundPart } from './compound.ts';
 import { checkBodyMaterial, checkBodySize, checkDamping, checkDelta, checkDt, checkEffectiveDamping, checkEffectiveGravity, checkGravity, checkGravityScale, checkIterations, checkHalfLength, checkMaxSubsteps, checkParticleContactDistance, checkRadius, checkSensor, type BodyDamping, type DampingOptions } from './world-validation.ts';
 import { deviceCapabilities, worldCapabilities, checkRequiredHulls, type WorldCapabilities } from './capabilities.ts';
 import { BodyReset } from '../avbd3d/gpu/body-reset.ts';
@@ -36,6 +37,7 @@ import { snapshotSdfField } from '../avbd3d/gpu/sdf-snapshot.ts';
 import type { CollisionParams } from '../avbd3d/ref/sdf/manifold.ts';
 import { packMatrices, packPoses } from './target-poses.ts';
 import { SkeletonBinding, type SkeletonBindingOptions } from './skeleton-binding.ts';
+import { buildCloth, type Cloth, type ClothOptions } from './cloth.ts';
 import { Attachment, DistanceConstraints, ParticleSet, Target, TargetGroup, type AttachmentInfluence, type AttachOptions, type DistanceEnd, type DistanceOptions, type ParticleOptions, type PlacedEnd, type Skin, type TargetPose } from './particles.ts';
 
 export type Vec3 = [number, number, number];
@@ -117,6 +119,16 @@ export interface WorldOptions {
    * mechanisms, not ragdolls. Measured on an M4 Max only; docs/FINDINGS.md (2026-12-03, STE-3697).
    */
   joints?: { alpha?: number; loadPenalty?: number };
+  /**
+   * Opt-in, default false (STE-3696; absent or false: the World compiles exactly what it did). The
+   * solver then applies each body's principal moments about the body's own axes (R diag(I) Rᵀ at
+   * the step-start rotation) and predicts rotations with an implicit gyroscopic term. Without it the
+   * moments act about the world axes, as upstream avbd-demo3d does: right for cubes and spheres and
+   * for any body still in its creation pose, wrong for a rotated long box, capsule, hull or compound
+   * (a capsule on its side rolls at 0.466 m/s² down 10° where 1.155 is right). Bodies with three equal
+   * moments are bit-identical either way. Measured on an M4 Max only; docs/API.md "Body-frame inertia".
+   */
+  bodyFrameInertia?: boolean;
 }
 
 /** Body slots the buffer holds: `maxBodies`, and with particles room up to a multiple of 256, then the particle region. */
@@ -198,6 +210,17 @@ export interface CapsuleOptions extends BodyOptions {
 export interface HullOptions extends BodyOptions {
   points?: ArrayLike<number>;
   shape?: HullShape;
+}
+
+/**
+ * A compound body (STE-3341, docs/WORLD_COLLIDERS_DESIGN.md §3, §7.3): up to 16 box, sphere, capsule and
+ * hull `parts`, each with a pose in the compound's own frame (`position` and `rotation` place that
+ * frame, as for a hull) and optionally its own density and friction. Mass, centre of mass and inertia
+ * are composed from the parts (overlaps count twice); `massProperties` overrides mass and moments only.
+ * NOT YET COLLIDABLE: `World.addCompound` validates and throws until the compound narrowphase (WC-10).
+ */
+export interface CompoundOptions extends BodyOptions {
+  parts: CompoundPart[];
 }
 
 /** Where a ray first meets a body. */
@@ -1253,6 +1276,7 @@ export class World {
       ...(options.dispatch?.directPrimal ? { directPrimal: true } : {}),
       ...(options.dispatch?.skipRigidPrimal ? { skipRigidPrimal: true } : {}),
       ...(jointTuning ? { joints: jointTuning } : {}),
+      ...(options.bodyFrameInertia ? { bodyFrameInertia: true } : {}),
     });
     this.solver.lifecyclePending = () => this.resets.size > 0 || this.lifecycleDirty.size > 0;
     Object.assign(this.solver.params, gpuParams3D(), { dt: options.dt ?? 1 / 60, iterations: options.iterations ?? 10 });
@@ -1304,6 +1328,7 @@ export class World {
       }
     }
     if (options.contactOverflowGuard !== undefined && typeof options.contactOverflowGuard !== 'boolean') throw new TypeError(`World.create: contactOverflowGuard must be true or false, not ${String(options.contactOverflowGuard)}`);
+    if (options.bodyFrameInertia !== undefined && typeof options.bodyFrameInertia !== 'boolean') throw new TypeError(`World.create: bodyFrameInertia must be true or false, not ${String(options.bodyFrameInertia)}`);
     for (const key of ['maxParticles', 'maxTargets'] as const) {
       const n = options[key];
       if (n !== undefined && !(Number.isSafeInteger(n) && n >= 0)) throw new Error(`World.create: ${key} must be a nonnegative safe integer`);
@@ -1608,6 +1633,41 @@ export class World {
     const body = this.add('hull', shape.size, { ...options, position, rotation }, shape);
     if (body && this.capabilities.hullCollisions === 'box-fallback') this.warnOnce('hull-fallback', 'addHull: this GPUDevice supports only bounding-box hull collisions; use requireHulls: true to reject this fallback at World.create');
     return body;
+  }
+
+  /**
+   * Add a compound body (CompoundOptions). **Not yet supported:** every input is validated (parts,
+   * limits, mass properties composed, the World's refusals) with an error naming the part and field, and
+   * then this throws the documented "not yet" error, because the narrowphase for compounds is the next
+   * step (docs/WORLD_COLLIDERS_DESIGN.md §10, WC-10); `capabilities.compounds` stays false. Nothing is
+   * allocated, queued or compiled, and a World that never calls it is unchanged.
+   */
+  addCompound(options: CompoundOptions): Body | null {
+    const what = 'addCompound';
+    this.assertMutableTopology();
+    if (options == null || typeof options !== 'object') throw new TypeError(`${what}: options must be an object`);
+    if (options.enabled !== undefined) checkEnabled(options.enabled);
+    checkBodyMaterial(options, what);
+    if (options.gravityScale !== undefined) this.checkGravityScale(options.gravityScale, what);
+    this.checkDamping(options.damping, what);
+    if (checkSensor(options.sensor, what, true)) throw new Error(`${what}: a compound cannot be a sensor (docs/WORLD_COLLIDERS_DESIGN.md §4.4)`);
+    copyBodyPatch(options);
+    if (options.massProperties) {
+      const { mass, moments } = options.massProperties;
+      if (!Array.isArray(moments) || moments.length !== 3 || ![mass, ...moments].every(v => Math.fround(v) > 0 && Number.isFinite(Math.fround(v)))) throw new Error('Mass and principal moments must be finite and positive');
+    }
+    // Parts checked and the mass properties composed, so a caller learns of a bad part before the World's refusals
+    const compound = composeCompound(options.parts, { density: options.density, friction: options.friction }, what);
+    if (this.sdfState !== 'off') throw new Error(`${what}: SDF collisions do not collide compounds; disable them first`);
+    if (this.solver.activeCollisionBackend) throw new Error(`${what}: compounds collide only through the built-in narrowphase, not a collision backend`);
+    if (this.solver.customShaders) throw new Error(`${what}: compounds need the built-in shaders (this World was made with custom shaders)`);
+    const hasCapsule = compound.children.some((c) => c.shape === 'capsule');
+    const hasHull = compound.children.some((c) => c.shape === 'hull');
+    if (this.solver.hulls && ((hasCapsule && (hasHull || this.slots.some((b) => b?.alive && b.shape === 'hull') || [...this.reservations].some((r) => r.state === 'active' && r.hull)))
+      || (hasHull && this.liveCapsules()))) {
+      throw new Error(`${what}: capsule and hull parts cannot meet on this World, because capsule-hull pairs are not collided where hulls are native (docs/API.md "Capsules")`);
+    }
+    throw new Error(`${what}: compound bodies are not yet supported (docs/WORLD_COLLIDERS_DESIGN.md §10, WC-10: the compound narrowphase has not landed); the options were valid (${compound.children.length} parts, mass ${compound.mass}), nothing was added, and capabilities.compounds is false`);
   }
 
   /** A live capsule exists (capsules and native hulls are refused together). */
@@ -2328,6 +2388,20 @@ export class World {
     return set;
   }
 
+  /**
+   * Add a cloth (D3-1, 2026-12-03, STE-3653, docs/CLOTH_DESIGN.md §5): a Three.js triangle mesh
+   * (indexed or not) welded into particles of area-density mass, with a distance constraint on each
+   * edge (and, with `bend`, a cross spring across each interior edge), painted stiffness, pin and
+   * mass per vertex, and pins in place or on a skeleton's skin. Built from today's particles and
+   * distance constraints through this World's own methods, so a World that never calls it is
+   * unchanged. Returns a `Cloth` (its set, constraints, topology and the render-vertex map), or null
+   * when the particle region has no run of free slots that long (nothing is then made). Inputs are
+   * checked before a slot is taken. Draw it with `ClothMesh`.
+   */
+  addCloth(geometry: THREE.BufferGeometry, options: ClothOptions = {}): Cloth | null {
+    return buildCloth(this, geometry, options);
+  }
+
   /** The particle sets in the world. */
   get particleSets(): ParticleSet[] {
     return [...this.liveSets];
@@ -2855,8 +2929,16 @@ export class World {
   /** A target that drives a body moves this frame (a step reusing manifolds would not see the body arrive). */
   private drivenMoving(): boolean {
     if (!this.drivers.size && !this.pins) return false;
-    const driving = (t: Target) => t.drives.size > 0 || (this.pins > 0 && [...t.attachments].some((a) => a.stiffness === 'pin'));
-    for (const t of [...this.targetWrites.keys(), ...this.targetPlacements.keys(), ...this.framed]) if (driving(t)) return true;
+    // Called every step: no copies of the sets (STE-3690)
+    const pins = this.pins > 0;
+    const driving = (t: Target) => {
+      if (t.drives.size > 0) return true;
+      if (pins) for (const a of t.attachments) if (a.stiffness === 'pin') return true;
+      return false;
+    };
+    for (const t of this.targetWrites.keys()) if (driving(t)) return true;
+    for (const t of this.targetPlacements.keys()) if (driving(t)) return true;
+    for (const t of this.framed) if (driving(t)) return true;
     for (const g of this.targetGroups) if (g.dirty || g.placement || g.framed) for (const t of g.members) if (driving(t)) return true;
     return false;
   }
@@ -2876,22 +2958,26 @@ export class World {
       this.framed.add(t);
     }
     this.targetWrites.clear();
-    // Groups: one upload of the run when it was set; those moved in the last frame held still; a new one placed by a jump (before a set, which moves from there)
+    // Groups: their runs when set; those moved in the last frame held still; a new one placed by a
+    // jump (uploaded at once, before a set, which moves from there). The sets and holds are staged
+    // and uploaded together below, one write per run of adjacent records (STE-3690: a crowd's
+    // skeletons are one write a step, not one per skeleton; a single group's is its own run, as before)
     for (const g of this.targetGroups) {
-      if (g.settle && !g.dirty) this.solver.writeTargets(g.first, g.poses);
+      if (g.settle && !g.dirty) this.solver.stageTargets(g.first, g.poses, false);
       g.settle = false;
       if (g.placement) {
         this.solver.writeTargets(g.first, g.placement, { teleport: true });
         g.placement = null;
       }
       if (g.dirty) {
-        this.solver.writeTargets(g.first, g.poses, { teleport: g.teleport });
+        this.solver.stageTargets(g.first, g.poses, g.teleport);
         g.written.set(g.poses);
         g.dirty = false;
         g.teleport = false;
         g.framed = true;
       }
     }
+    this.solver.uploadStagedTargets();
   }
 
   /** Particle records, region count, masses, distance constraints and attachments, into the solver. */

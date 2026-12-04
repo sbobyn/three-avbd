@@ -173,6 +173,13 @@ export const SHAPE_PARTICLE = -1;
  * PRELUDE_3D, so modules of solvers without capsules are unchanged.
  */
 export const SHAPE_CAPSULE = -2;
+/**
+ * A geometry body (docs/WORLD_COLLIDERS_DESIGN.md §4.2): a static mesh, heightfield or compound.
+ * angVel.w = SHAPE_GEOMETRY - offset, the offset being its header's vec4 offset in the geometry buffer
+ * (the hull buffer, ./geometry-buffer.ts), so -3 to -15 stay free. Host-side only so far: no shader
+ * knows it, and it is not in PRELUDE_3D, so every module is the text it was.
+ */
+export const SHAPE_GEOMETRY = -16;
 
 export const T_JOINT = 1;
 export const T_SPRING = 2;

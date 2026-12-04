@@ -2,6 +2,247 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-03 — Body-frame inertia (STE-3696)
+
+Source: `main` at `9c8c62b` plus the `ste-3696-body-frame-inertia` branch. Design and API:
+[API.md "Body-frame inertia"](API.md#body-frame-inertia-opt-in--2026-12-03-ste-3696). Measured on the M4 Max
+only (Dawn through Node; the GPU was shared with other workers' test runs part of the time), in
+`tests/body-frame-inertia-ref.test.ts`, `tests-gpu/body-frame-inertia.gpu.test.ts`,
+`tests-gpu/body-frame-inertia-stability.gpu.test.ts` and `scripts/body-frame-inertia-bench.ts`. Bounds were
+stated before measuring unless marked.
+
+**The defect.** The demo, the reference and the GPU solver apply `diag(I)` about the world axes. Any
+body with unequal moments that has turned from its creation pose has its moments on the wrong axes:
+a capsule on its side rolls down 10° at 0.466 m/s² (its transverse moment) instead of 1.155; a 1 m
+plank hung on a hinge or a ball joint swings with a period 12.7 % to 13.1 % short; a 16-sided prism
+swinging about its axis 14.1 % long. Cubes, spheres, particles and unturned bodies are unaffected.
+
+**The option** (opt-in in the reference, the GPU solve module and World): `R diag(I) Rᵀ` at the
+step-start rotation in the primal's inertial block, and the predicted rotation (inertial target and warm
+start) turned by an angular velocity given one Newton step of implicit Euler on the body-frame Euler
+equations (the gyroscopic term). The velocity update is unchanged. Why these choices: API.md.
+
+- **Rolling.** Capsule (r 0.2, h 0.4) across 10°, World: 1.1444 m/s² from 2 s of travel (−0.9 %, bound
+  2 %), 1.1484 from the speed at 1 s (−0.6 %), 1.1071 from the speed at 2 s (−4.1 %, the spin decay
+  below), ω r / v 1.0000; without, 0.4660 (transverse 0.4651). Reference (g 10): 1.1660 against 1.1773.
+- **Pendulums** (5°, period from zero crossings over 10 s, bound 1 %): a 1 × 0.1 × 0.2 box hanging with
+  local x down, hinged about world x (its local z): +0.106 % (without −12.66 %); the same box on a ball
+  joint with local y on world x: +0.097 % (−13.06 %); a 16-sided prism (r 0.15, 1 m, 32 vertices: a
+  cylinder-like hull) lying on world x, turned 0.4 rad about it, hung 0.5 m below a ball joint so it swings
+  on its axial moment: −0.002 % (+14.13 %). Reference hinge pendulum (g 10, 20 s): +0.61 % (−12.61 %). A
+  cylinder-like hull rolling down a slope was not used: a 16-sided prism cannot start rolling below 11.25°
+  and loses about 10 % of its energy at each edge, so it has no clean analytic acceleration.
+- **Torque-free spin** (World, no gravity, a 0.2 × 0.5 × 1 box turned and spun at 2 rad/s about one body
+  axis with 1 % about the other two, 10 s). Major axis (x): the axis stays within 0.70° of L (the
+  torque-free polhode's largest angle is 0.72°), L turns 0.036°. Minor axis (z): within 3.21° (polhode
+  3.27°), L turns 0.183°. A first bound of 2° on the axis-to-L angle was wrong physics (a 1 % perturbation
+  about the minor axis nutates up to 3.27°); the test now holds the angle within 10 % of the polhode's.
+  Intermediate axis (y): the tennis-racket flip shows, first at 4.367 s against 4.307 s from an RK4
+  integration of Euler's equations (+1.4 %; the 5 % bound was set after this measurement). Without the
+  option the body turns about a fixed world axis: no flip, L turns 0.167° (major), 0.900° (minor). In the
+  reference the same with the gyroscopic term off (`gyroscopic = false`): no flip, as off.
+- **The spin decay (a pre-existing bug, not this option's).** In every mode |L| ends at ×0.9258 and the
+  energy at ×0.8571 (×0.9039 and ×0.8170 about the intermediate axis with the option). The quaternion
+  step `qaddv(q, ωh)` and the velocity update `qsub / h` are not inverses: the update reads back
+  `ω / √(1 + (ωh)²/4)`, so |ω| obeys 1/ω² − 1/ω₀² = n h²/4, ×0.9258 after 600 steps at 2 rad/s (the
+  measured value to four digits), ×0.125 at 10 rad/s, for a cube as for a plank. Rolling feels it as a drag
+  rising with speed (the −4.1 % at 2 s above). With ω re-derived after each step as `2 vec(Δq) / (Δq.w h)`
+  (the step's exact inverse; done in the reference test, not in the solver), |L| and the energy of the
+  stable spins hold to 1e-4 in every mode, the capsule rolls at 1.1762 against 1.1773 from v over 1-2 s,
+  and the intermediate spin keeps ×0.9785 of |L| and ×0.9575 of its energy: that 4.3 % over 10 s is the
+  gyroscopic term's implicit-Euler dissipation, the cost of including it. A fix changes every spinning
+  body's trajectory (and the reference's fixtures), so it belongs to its own opt-in ticket.
+- **Equal moments.** Bit-identical on and off: the reference's demo scenes whose bodies all have equal
+  moments (Ground, Static Friction, Stack, Stack Ratio, Soft Body; 200 steps), and a World of six stacked
+  cubes, five spheres, a tumbling cube and a ball-jointed pair (300 steps, 0 of 600 body floats differ).
+- **GPU against the reference** with the option (seeded single steps at frames 1, 20, 60, 120; bound 2e-5):
+  tumbling plank 5.4e-8, hinge pendulum 1.7e-7, swing-twist and hinge chain of turned links 4.9e-7, turned
+  planks dropped on the ground 1.0e-7, capsule on a slope 1.1e-7; the default module from the same seeds is
+  off by up to 5.6e-4. After 60 free steps (bound 1e-3): 2.8e-6 to 7.4e-6. A cube resting flat was dropped
+  from the planks scene: it hits the face-face feature tie that `avbd3d-gpu.gpu.test.ts` skips (1.9 mm with
+  or without the option). Direct primal against indirect with the option (Wall smash 2k, Jointed drop 6k,
+  100 steps): 0 words differ.
+- **Stability**, on (off), World defaults. Pyramid of 136 bricks, 10 s: top 7.5880 (7.5882), fastest
+  7.2e-4 m/s (1.2e-3). Tower of 12 layers of three 0.5 × 0.3 × 1.5 planks in alternating 90° layers: top
+  3.3279 (3.3279), fastest 4.7e-5 (5.8e-5). Both start unturned, so the option barely acts. Pile of 1,000
+  capsules, 100 boxes and 100 spheres in a bin: at 20 s 6 (3) bodies above 2 cm/s, the fastest 0.544 m/s
+  (0.065), **missing the stated 0.5 m/s bound at 20 s**: a capsule on the floor beside another, ω r 0.40
+  m/s against v 0.54 (rolling and sliding), quiet by 25 s; at 25 s 7 (2) above 2 cm/s, fastest 0.066
+  (0.032); from 25 to 60 s 3 to 7 slow rollers (1 to 4 off), fastest at most 0.084. The test asserts the
+  settle bounds at 25 s, set after the miss. Lowest centre 0.0701 (0.0700), none outside, no overflow.
+  200 capsule ragdolls on stairs, 30 s: finite, every joint holding, anchors within 65.6 mm (59.7), each
+  joint's worst past-limit (sampled every 5th step) at most 15.37° (16.12°), 99th percentile 11.92°
+  (13.13°), median 1.755° (1.162°); over the 30th second 0.32 % (0.59 %) of bodies faster than 0.1, the
+  fastest 0.61 (0.20).
+- **Cost** (interleaved, `scripts/body-frame-inertia-bench.ts`): Wall smash 2k 2.439 → 2.475 ms a step
+  (+1.5 %; GPU 2.097 → 2.228 ms, solve 1.704 → 1.835); Brick ring 110k 8.475 → 8.595 ms (+1.4 %; GPU
+  8.389 → 8.454). A second pair: 2.473 → 2.592 and 10.441 → 10.097 ms, the second overlapping other GPU
+  work. The extra work is a quaternion-to-matrix and three outer products in lane 0 of each primal, and
+  the gyroscopic step once per body per step.
+
+- **The World default flipped** (measured by setting it on locally, `main` + this branch at `d7df916`; GPU
+  suite 513 tests, 507 pass): six GPU tests fail. The follow-ups below were scratch GPU runs that are
+  not committed. Two are expected: `capsules.gpu.test.ts`'s slope test
+  asserts the transverse-moment acceleration, and its 1,000-capsule pile misses at 20 s as above. The
+  other four were followed up. The box ragdolls (`hinges-scene.gpu.test.ts`, 200 ragdolls on stairs,
+  World defaults) are a real stability loss, the other three not:
+  - *Box ragdolls*: worst past a hinge limit 46.7° on against 20.0° off (guard 30°). It is a one-step
+    burst: a ragdoll at rest, its left elbow at −0.025 rad (limits −2.4, 0), reaches 27.7 rad/s (upper
+    arm) and 68 rad/s (forearm) in one step at 9.8 s. The ω was about 0, so the gyroscopic term is
+    the identity and plays no part. Over 11 trajectories (iterations 6 to 16), bursts (a body going
+    from below 2 to above 20 rad/s in one step after 4 s) occurred in 3 runs on, always the left
+    elbow pair, up to 104 rad/s. Off, 1 run had one, a right forearm at 22.9 rad/s. So the burst exists
+    without the option, and the option makes it more frequent. The suspect is a turned forearm's
+    light long-axis moment (its moments are 7.4 : 1) under the hinge's stiff rows near the 0 limit.
+    The cause was not isolated. Apart from bursts the statistics match: at 30 s, the 99th percentile
+    past a limit is 3.67° (3.34° off) and the maximum is 6.58° (7.89°).
+  - *Showcase scale 1,000 with a ball fired*: one box ends 21.3 m out against the 6.5 m half-width. The
+    84 kg ball hits it at 3.4 s and it leaves at 15 m/s, 40° up, then flies freely over the 4 m wall.
+    Off, the peak speeds are similar (27.8 m/s against 24.4 on) and the farthest body ends at 6.43 m.
+    The test is marginal with the option off, and this is not an instability.
+  - *SDF dense pile*: the bunny reaches 10 contacts on and 11 off, against a bound of more than 10. It
+    settles at the same height in both. The test is marginal.
+  - *SDF tilted cylinder*: lowest 0.2401 (bound 0.245) and still moving after landing (0.025 J,
+    bound 0.02). It lands upright on its cap and takes rocking kicks at rest. The kicks are not the
+    option's: over 34 drop angles (14° to 46°, two headings), 14 runs off and 11 on keep more than
+    5e-3 J after 2 s. The test's 30° drop happens to settle when the option is off.
+
+**Recommendation.** Do not make it the World default yet. Keep it opt-in everywhere. The option gives
+the correct dynamics for every turned body with unequal moments: capsules, planks, limbs, hulls and
+compounds, whose body frame is their principal frame by design. It costs about 1.5 % of a step and
+leaves cubes and spheres bit-identical. It held every stability scene but the pile's 20 s snapshot.
+But flipping it makes the existing rare elbow-limit burst in box ragdolls about three times as
+frequent (3 runs in 11 against 1). Re-measure the bursts once the hinge-limit work lands, then flip
+it. Separately, the spin decay is not caused or fixed by the option.
+
+Flipping the World default would change these existing CPU tests (measured by flipping it locally):
+- `tests/capsule-variant.test.ts`: "a World that never adds a capsule makes, writes, compiles and
+  dispatches what origin/main did".
+- `tests/speculative-variant.test.ts`: "a World or solver without particleContactDistance …" and
+  "particleContactDistance set to 0 … is the same as not setting it".
+- `tests/world-particles.test.ts`: "a World without particles or targets …" and "a World with
+  particles and targets but no pins …".
+- `tests/world-hinge.test.ts`: "a World compiles the hinge module only once …" and "joint tuning: a
+  World without it … does what it did".
+- `tests/world-swing-twist.test.ts`: "… the swing-twist module only once …", "direct primal dispatch
+  recompiles on the variant too", "hinges and swing-twist limits together …" and "joint tuning
+  (WorldOptions.joints) tunes the swing-twist variant …".
+- This change's own `tests/body-frame-inertia-variant.test.ts`.
+
+It would also change four GPU tests: the two capsule tests above, and the box-ragdoll guard
+(`hinges-scene.gpu.test.ts`) until the burst is understood. Three marginal tests may change with
+any change of trajectory: showcase-scale 1,000, the SDF dense pile and the SDF tilted cylinder. The
+reference's fixtures and every `GpuSolver3D` default stay unchanged.
+
+## 2026-12-03 — Cape crowd host cost: where a frame's JavaScript goes, coalesced target uploads, and the dispatch floor
+
+STE-3690. The cape crowd (entry below; `examples/cape-crowd-scene.ts` at the page's settings: walk, dt
+1/120, two steps a 60 Hz frame, 10 iterations, `particleContactDistance` 0.031 m) profiled on the host with
+`scripts/cape-crowd-host-profile.ts`: per count, 60 frames to settle and 60 timed, the GPU waited for every
+10 steps as `tests-gpu/cape-crowd.gpu.test.ts` does. *Bare* mode times pose, `binding.update` and
+`world.update` (plus one inclusive timer on `World.writeTargetPoses`); *detail* mode charges each
+microsecond to the innermost of the World's and solver's step methods and the device's queue, encoder and
+pass calls (its wrappers add their own cost, so its totals run 5–40% above bare; it attributes, bare
+measures). M4 Max, Node 25.2.1, Dawn (`webgpu` 0.6.1), one device. **Browser cost is unmeasured**; nothing
+here is for the M1 or GTX 1080. Other agents' scripts (`cloth-stretch`, `cloth-ramp-ref`,
+`world-colliders-measure`, `sleep-s2b`, a GPU test suite and `bench3d-gpu` runs) shared the machine for
+most of the session; I waited for `bench3d`/`bench2d` to finish before each run and list contaminated runs
+below.
+
+**Attribution** (detail mode, ms a frame of two steps, before this change; the bare `world.update` for
+scale):
+
+| Figures | Pose skeletons | `binding.update` copy | Pack and validate (`setTargetGroup`) | Target records (`writeTargets`, `writeTargetPoses`) | `writeBuffer` (calls) | Encoding (of it: indirect dispatch calls) | `submit` | Readbacks started | Everything else | Bare `world.update` |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | 0.01 | 0.00 | 0.01 | 0.01 | 0.02 (3) | 4.51 (3.67, 508 calls) | 0.65 | 0.005 | 0.05 | 5.0 |
+| 16 | 0.06 | 0.01 | 0.01 | 0.03 | 0.05 (18) | 5.15 (4.26, 548) | 0.73 | 0.004 | 0.05 | 5.6 |
+| 256 | 1.08 | 0.42 | 0.16 | 0.36 | 0.52 (258) | 5.55 (4.56, 548) | 0.86 | 0.004 | 0.12 | 6.8 |
+| 2,048 | 9.42 | 6.11 | 1.32 | 4.22 | 3.99 (2,050) | 5.75 (4.70, 548) | 0.89 | 0.005 | 0.27 | 13.1 |
+
+- **The 5 ms floor is Dawn's per-call cost of indirect dispatches on the host.** A step of this scene
+  encodes 307 to 334 dispatches, 254 to 274 of them indirect (the dispatch counter: a particle solver has a
+  rigid and a particle primal per colour, 12 colours × 10 iterations × 2 = 240 primal, 130 to 140 of them
+  empty), and each `dispatchWorkgroupsIndirect` call returns after about 7.2 µs on the host (3.67 ms for 508
+  calls), against 0.67 µs for a direct one: the argument validation [SLEEPING_AND_DISPATCH_DESIGN
+  §2.1](SLEEPING_AND_DISPATCH_DESIGN.md) measured (7.8 µs), here paid in the encoding call. With
+  `setPipeline`/`setBindGroup` and `submit` (0.3 ms a step) it is 5 ms of a frame whatever the figure count.
+  Nothing else is: no readback is awaited in `world.update` (the counters' read every 10 steps is started,
+  5 µs, and lands later), validation and the overflow guard's latch cost microseconds, and no bind group is
+  made in steady state. Not specific to particles or targets: a rigid-only World of 17 to 3,077 boxes at the
+  same dt and iterations (74 indirect dispatches a step) costs 1.45 to 1.9 ms a frame; at 2.68 ms a step for
+  one figure the frame's host time is most of the wall time.
+- **What grows with figures:** posing (Three.js) and the binding's matrix copy, linear in bones; and, before
+  this change, the target groups' uploads: 2,048 `writeBuffer` calls a frame at 2,048 figures, and each
+  group's poses checked twice with two `Math.hypot` per pose in `TargetStage3D.write`.
+- **Host code runs 2–3× slower inside this loop than alone.** At 2,048 figures, posing takes 6.0 ms and
+  `binding.update` 3.4 ms when timed without stepping (median of 30 frames; of the binding's, the matrix
+  copy 1.7 and packing 0.7), against about 11 and 11 ms in the loop, where the host waits about 100 ms for
+  the GPU every 10 steps. Not investigated; the cause is not established.
+- Node only: Dawn's event polling (`processImmediate`) was 8% of a CPU profile at 2,048 figures, outside
+  `world.update`. A browser has its own event loop; unmeasured.
+
+**Fixed (bit-identical):** `World.writeTargetPoses` stages each group's per-frame write (a set, and the hold
+in the step after one; `GpuSolver3D.stageTargets`, internal) and uploads the staged records once per run of
+adjacent records (`uploadStagedTargets`; `step()` uploads anything left staged before encoding). A crowd's
+consecutive groups are one `writeBuffer` a step. Placements and single targets still upload at once, so a
+World with no group or one group writes exactly what it did (the fake-device fingerprints in
+`tests/world-particles.test.ts`, `tests/particle-collision.test.ts` and the upload assertions of
+`tests/world-target-groups.test.ts` pass unedited). `TargetStage3D.write` keeps each quaternion's length
+from its check for the write (one `Math.hypot` per pose instead of two; the same value, so the same bits),
+and `World.drivenMoving` no longer copies sets into arrays every step. `tests-gpu/target-uploads.gpu.test.ts`
+steps the 16-figure crowd (sets, holds, alternate figures only, teleports, a figure bound again) and a
+target-group scene with runs out of order beside a World whose solver uploads per group as before, and
+compares body, joint, particle and target records word for word; perturbing the staged write by one part in
+a million or shortening an upload makes it fail. Separately, body, joint, particle and target records after
+120 frames hashed the same on `origin/main` (fa5a3d1) and this branch for the 16-figure walk, a 64-figure
+run, the flag pole, the particle sheet and the ragdoll stairs, twice each.
+
+Before → after, bare mode, interleaved (main, branch, three rounds; median [range], ms a frame):
+
+| Figures | `writeTargetPoses` | `world.update` | ms a step (wall) |
+|---|---|---|---|
+| 1 | 0.02 → 0.01 | 5.00 [5.00–15.1] → 5.10 [4.91–5.40] | 2.68 → 2.73 |
+| 16 | 0.06 → 0.02 | 5.61 [5.47–15.2] → 5.48 [5.38–6.05] | 3.05 → 2.98 |
+| 256 | 0.77 [0.76–0.95] → 0.25 [0.23–0.25] | 6.76 [6.55–8.78] → 6.50 [5.98–6.59] | 6.52 → 6.45 |
+| 2,048 | 6.86 [6.82–7.26] → 3.03 [2.86–6.50] | 13.06 [12.77–13.82] → 9.28 [8.85–25.2] | 51.1 → 50.7 |
+
+Main's third round at 1 and 16 figures (15 ms) and the branch's second at 2,048 (posing itself 70% slower)
+were disturbed by other jobs; the medians stand without them. Three more rounds of the branch alone: 2,048
+figures `writeTargetPoses` 3.04–3.25, `world.update` 9.4–11.4. What is left at 2,048 figures is about 100 ns
+a pose (the check, one `Math.hypot`, the record writes): replacing `Math.hypot` with a sum of squares could
+change bits on engines whose `Math.hypot` rounds differently, so it stays.
+
+**Structural, and the existing options** (branch, `World.create({ dispatch })`, three interleaved rounds;
+median [range]; dispatch counts from one counted step after each run):
+
+| Figures | Default `world.update` | `directPrimal` | `directPrimal` + `skipRigidPrimal` | Default step (wall) | `directPrimal` step |
+|---|---|---|---|---|---|
+| 1 | 5.0 ¹ | 1.35 [1.31–1.37] | 1.37 [1.35–2.48] | 2.68 ¹ | 1.40 [1.32–2.30] |
+| 16 | 5.5 ¹ | 1.46 [1.40–1.49] | 1.60 [1.45–2.21] | 3.0 ¹ | 1.86 [1.67–4.46] |
+| 256 | 6.5 [6.0–6.7] ¹ | 1.81 [1.69–1.89] | 1.97 [1.71–2.50] | 6.4–7.1 ¹ | 5.89 [5.36–9.29] |
+| 2,048 | 9.3–9.7 ¹ | 4.91 [4.77–7.27] | 4.83 [4.61–8.24] | 47–55 ¹ | 49.3 [47.0–52.3] |
+
+¹ From the clean default rounds (the six branch rounds above and in the before/after); this session's
+interleaved default rounds ran beside another agent's GPU work (5.0–10.6 ms at one figure) and are not used.
+`directPrimal` encodes 14 indirect dispatches a step instead of 254–274 (only the collision and adjacency
+stages' and the duals stay indirect), and takes the floor from about 5 ms to 1.35 ms a frame; at one figure
+the step's wall time halves (2.68 → 1.40 ms), at 2,048 it is GPU-bound and unchanged. `skipRigidPrimal` does
+nothing here: the props are dynamic rigid bodies, so the World has a rigid body with mass and the encoding
+equals `directPrimal`'s (same counts). The rigid-only World: 1.46–1.88 → 0.63–0.94 ms with `directPrimal`.
+Two `directPrimal` + `skipRigidPrimal` rounds at 2,048 figures had 221 and 262 ms steps; their encoding is
+`directPrimal`'s, whose three rounds were 47–52 ms, and other GPU work was running, so I read them as
+contention, not the option.
+
+**Recommendation** (defaults unchanged here): for this demo the floor is the indirect primal dispatches, and
+`dispatch: { directPrimal: true }` is the existing remedy (bit-identical by D1's tests; the cape crowd page
+could opt in, after a look in a browser on the target machines). Its default stays with row M1 of
+[SLEEPING_AND_DISPATCH_DESIGN §7](SLEEPING_AND_DISPATCH_DESIGN.md): Dawn's validation cost, and so this
+floor, is unmeasured on the M1 and GTX 1080 and in browsers (Safari and Firefox implement WebGPU without
+Dawn). `skipRigidPrimal` would help only a crowd without dynamic props. Posing and the binding's copy are the
+application's and Three.js's, linear in bones, and not touched. Building 2,048 figures spent most of its time
+in `TargetStage3D.place` (a linear scan for free link records, quadratic over many links): a build-time cost,
+not per frame, left for a follow-up.
+
 ## 2026-12-03 — Warm wake and large piles in the reference (S2b, STE-3332)
 
 `scripts/sleep-s2b.ts` (`wake`, `settle`, `probes`, `pile`; CPU reference, f64, dt 1/60, 10 iterations
