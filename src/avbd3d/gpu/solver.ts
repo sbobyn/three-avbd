@@ -31,7 +31,7 @@ import { defaultParams, type Solver, type SolverParams } from '../ref/solver.ts'
 import {
   BODY_DIRTY, BODY_DISABLED, BODY_COLD, ARGS_ITEMS_3D, B_ANGVEL, B_INERTIAL_POS, B_INERTIAL_ROT, B_INITIAL_POS, B_INITIAL_ROT, B_MOMENT, B_POS, B_ROT, B_SIZE, B_VEL, BODY_FLOATS,
   C_CLASHING_COLORS, C_HELD_STEPS, C_MANIFOLDS, C_OVERFLOW_STEPS, C_TAIL_BODIES, CONTACT_WORDS, FLAG_DEEPEST_BOX_WITNESS, FLAG_FACE_BIAS, FLAG_SPARSE_COLORS, FLAG_MASS_PENALTY, FLAG_MATCH_NEAREST, FLAG_REUSE_CONTACTS, FLAG_REUSE_MANIFOLDS, FLAG_START_AT_REST, J_C0_ANG, J_C0_LIN, J_LAM_ANG, K_LAM, K_PEN, K_RA, K_RB, M_GEO, MANIFOLD_WORDS, SDF_ROLLING_BIT, SPARSE_COLOR_START, STICK_BIT,
-  J_BREAK_BEND, J_DIST_C0, J_DIST_LAMBDA, J_DIST_PENALTY, J_DIST_REST, J_DIST_STIFFNESS, J_LAM_LIN, J_PEN_ANG, J_PEN_LIN, J_RA, J_RB, J_REST, J_REST_START, J_YIELD, JOINT_FLOATS, PARAM_WORDS, PRELUDE_3D, SHAPE_BOX, SHAPE_CAPSULE, SHAPE_HULL, SHAPE_PARTICLE, SHAPE_SAIL, SHAPE_SPHERE, T_DISTANCE, T_JOINT, T_SPRING,
+  J_BREAK_BEND, J_DIST_C0, J_DIST_LAMBDA, J_DIST_LIMIT, J_DIST_LIMIT_PENALTY, J_DIST_PENALTY, J_DIST_REST, J_DIST_STIFFNESS, J_LAM_LIN, J_PEN_ANG, J_PEN_LIN, J_RA, J_RB, J_REST, J_REST_START, J_YIELD, JOINT_FLOATS, PARAM_WORDS, PRELUDE_3D, SHAPE_BOX, SHAPE_CAPSULE, SHAPE_HULL, SHAPE_PARTICLE, SHAPE_SAIL, SHAPE_SPHERE, T_DISTANCE, T_JOINT, T_SPRING,
   T_SWING_TWIST, J_ST_FRAME, J_ST_SWING, J_ST_SWING_LAMBDA, J_ST_SWING_PENALTY, J_ST_SWING_Y, J_ST_SWING_Z, J_ST_TWIST, J_ST_TWIST_LAMBDA, J_ST_TWIST_LOWER, J_ST_TWIST_PENALTY, J_ST_TWIST_UPPER,
   T_HINGE, J_HINGE_ANGLE, J_HINGE_AXIS, J_HINGE_LIMIT_LAMBDA, J_HINGE_LIMIT_PENALTY, J_HINGE_LOWER, J_HINGE_MOTOR_LAMBDA, J_HINGE_MOTOR_MAX_TORQUE, J_HINGE_MOTOR_PENALTY, J_HINGE_MOTOR_SPEED, J_HINGE_UPPER, J_HINGE_ANGULAR_VELOCITY,
   IA_PCOLOR,
@@ -42,6 +42,7 @@ import { isCapsule } from '../ref/capsule.ts';
 import { rotate, vec3 } from '../ref/math.ts';
 import { solveBodyAuxWGSL, sensorProofSolveWGSL, solveWGSLFor, type DistanceCode } from './wgsl-solve.ts';
 import { checkJointTuning, tuneJointsWGSL, type JointTuning } from './wgsl-joint-tuning.ts';
+import { limitSolveWGSL } from './wgsl-strain-limit.ts';
 import { bodyFrameInertiaWGSL } from './wgsl-body-inertia.ts';
 import { LARGE_FACTOR, largestSmall } from './radii.ts';
 import { estimateOverlaps } from './overlap-estimate.ts';
@@ -233,6 +234,22 @@ function distanceCode(ref: Solver): DistanceCode {
   const elements = ref.forces.filter((f) => f instanceof DistanceConstraint);
   if (!elements.length) return 'none';
   return elements.some((f) => (f.bodyA !== null && !f.bodyA.particle) || !f.bodyB.particle) ? 'rigid' : 'particles';
+}
+
+/**
+ * Whether `ref` holds a distance element with a strain limit (../ref/forces.ts DistanceConstraint
+ * `limit`, ./wgsl-strain-limit.ts); throws (naming `what`) if one has an end on a rigid body: only the
+ * particle primal holds the limit row.
+ */
+function strainLimitCode(ref: Solver, what: string): boolean {
+  const limited = ref.forces.filter((f): f is DistanceConstraint => f instanceof DistanceConstraint && f.limit > 0);
+  if (limited.some((f) => (f.bodyA !== null && !f.bodyA.particle) || !f.bodyB.particle)) throw new Error(`${what}: a distance element's strain limit needs particles or a world point at its ends, not a rigid body`);
+  return limited.length > 0;
+}
+
+/** Throws unless `limit` (naming `what`) is a strain limit ε: a finite number of at least 0 (as f32; 0: none). */
+export function checkStrainLimit(limit: unknown, what: string): void {
+  if (typeof limit !== 'number' || !(limit >= 0) || !Number.isFinite(Math.fround(limit))) throw new RangeError(`${what}: strainLimit is a finite fraction of at least 0 (0: none), not ${String(limit)}`);
 }
 
 /** A hinge for `GpuSolver3D.appendHinges` (T_HINGE, ./layout.ts; ../ref/hinge.ts Hinge). */
@@ -793,6 +810,12 @@ export class GpuSolver3D {
    * solver compiled before hinges.
    */
   private hinge = false;
+  /**
+   * Whether the solve and particle modules hold the distance elements' strain-limit rows
+   * (./wgsl-strain-limit.ts): from the reference at construction, or since the first appendDistances
+   * with a limit (enableStrainLimits). Without one the modules are the ones solvers compiled before.
+   */
+  private strainLimit = false;
   /** GpuSolverOptions.joints, checked; null: the default modules. */
   private readonly jointTuning: Readonly<JointTuning> | null;
   /** GpuSolverOptions.bodyFrameInertia. */
@@ -1044,6 +1067,7 @@ export class GpuSolver3D {
     this.bodyFrameInertia = options.bodyFrameInertia ?? false;
     this.distance = options.distanceElements ? 'rigid' : distanceCode(ref);
     this.hinge = ref.forces.some((f) => f instanceof Hinge);
+    this.strainLimit = strainLimitCode(ref, 'GpuSolver3D');
     if (this.hinge && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: a custom solve module (shaders.solve) has no hinge rows: use the built-in solve shaders, or no Hinge');
     this.swingTwist = ref.forces.some((f) => f instanceof SwingTwist);
     if (this.swingTwist && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: a custom solve module (shaders.solve) has no swing-twist rows: use the built-in solve shaders, or no SwingTwist');
@@ -1290,7 +1314,7 @@ ${particleArgs}    ` }),
     });
     // Rigid-only solvers (no distance element) compile exactly the modules they did before D1-4
     const builtIn = this.distance === 'none' && !this.hinge && !this.swingTwist ? (this.sensorProof ? sensorProofSolveWGSL : solveBodyAuxWGSL) : solveWGSLFor(this.distance, this.hinge, this.sensorProof, this.swingTwist);
-    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? bodyFrameInertiaWGSL(tuneJointsWGSL(builtIn, this.jointTuning), this.bodyFrameInertia), custom: !!shaders.solve, particles, distance: this.distance, hinge: this.hinge, ...(this.swingTwist ? { swingTwist: true } : {}), sensorProof: this.sensorProof, ...(this.directPrimal ? { directPrimal: true } : {}), ...(this.jointTuning ? { joints: this.jointTuning } : {}), ...(this.bodyFrameInertia ? { bodyFrameInertia: true } : {}) });
+    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? bodyFrameInertiaWGSL(tuneJointsWGSL(this.strainLimit ? limitSolveWGSL(builtIn) : builtIn, this.jointTuning), this.bodyFrameInertia), custom: !!shaders.solve, particles, distance: this.distance, hinge: this.hinge, ...(this.swingTwist ? { swingTwist: true } : {}), sensorProof: this.sensorProof, ...(this.directPrimal ? { directPrimal: true } : {}), ...(this.jointTuning ? { joints: this.jointTuning } : {}), ...(this.bodyFrameInertia ? { bodyFrameInertia: true } : {}), ...(this.strainLimit ? { strainLimit: true } : {}) });
   }
 
   private allocateJoints(capacity: number): void {
@@ -1681,6 +1705,11 @@ ${particleArgs}    ` }),
       o.set(f.rA, J_RA);
       o[J_DIST_REST] = f.rest;
       o.set(f.rB, J_RB);
+      if (f.limit > 0) {
+        // The strain limit (lane y; ./wgsl-strain-limit.ts)
+        o[J_DIST_LIMIT] = f.limit;
+        o[J_DIST_LIMIT_PENALTY] = f.penaltyLimit;
+      }
     } else {
       o[J_PEN_LIN + 3] = f.stiffness;
       o.set(f.rA, J_RA);
@@ -1771,6 +1800,7 @@ ${particleArgs}    ` }),
     if (distanceCode(ref) !== this.distance) throw new Error('seedFrom: distance elements differ from the reference');
     if (ref.forces.some((f) => f instanceof Hinge) && !this.hinge) throw new Error('seedFrom: the reference has hinges this solver was not made with');
     if (ref.forces.some((f) => f instanceof SwingTwist) && !this.swingTwist) throw new Error('seedFrom: the reference has swing-twist joints this solver was not made with');
+    if (strainLimitCode(ref, 'seedFrom') && !this.strainLimit) throw new Error('seedFrom: the reference has strain limits this solver was not made with');
     const rigid = ref.bodies.filter((b) => !b.particle);
     const particles = ref.bodies.filter((b) => b.particle);
     // Unsorted: rigid bodies in the reference's order from 0, particles from particleBase
@@ -2263,8 +2293,33 @@ ${particleArgs}    ` }),
     if (this.hinge) return;
     if (this.destroyed) throw new Error('Solver is destroyed');
     if (this.solve.custom) throw new Error('GpuSolver3D: a custom solve module (shaders.solve) has no hinge rows: use the built-in solve shaders');
-    this.solve.recompile(bodyFrameInertiaWGSL(tuneJointsWGSL(solveWGSLFor(this.distance, true, this.sensorProof, this.swingTwist), this.jointTuning), this.bodyFrameInertia), true, this.nativeSensors, this.swingTwist);
+    this.solve.recompile(this.builtInSolveCode(true, this.swingTwist, this.strainLimit), true, this.nativeSensors, this.swingTwist);
     this.hinge = true;
+  }
+
+  /** The built-in solve module with or without the hinge, swing-twist and strain-limit rows, tuned. */
+  private builtInSolveCode(hinge: boolean, swingTwist: boolean, strainLimit: boolean): string {
+    const code = solveWGSLFor(this.distance, hinge, this.sensorProof, swingTwist);
+    return bodyFrameInertiaWGSL(tuneJointsWGSL(strainLimit ? limitSolveWGSL(code) : code, this.jointTuning), this.bodyFrameInertia);
+  }
+
+  /**
+   * Compile the strain-limit variant of the solve and particle modules (and of the native-sensor
+   * ones, when sensors are on), once; appendDistances does on its first limited element. A failure
+   * leaves the solver as it was. Needs the distance code and particles.
+   */
+  enableStrainLimits(): void {
+    if (this.strainLimit) return;
+    if (this.destroyed) throw new Error('Solver is destroyed');
+    if (this.distance === 'none' || this.solve.custom) throw new Error('GpuSolver3D: strain limits need the distance-element code (GpuSolverOptions.distanceElements) and the built-in solve shaders');
+    if (!this.particleCapacity) throw new Error('GpuSolver3D: strain limits need a particle region (maxParticles)');
+    this.solve.recompile(this.builtInSolveCode(this.hinge, this.swingTwist, true), this.hinge, this.nativeSensors, this.swingTwist, true);
+    this.strainLimit = true;
+  }
+
+  /** Whether the solve modules hold the strain-limit rows (enableStrainLimits). */
+  get strainLimitCode(): boolean {
+    return this.strainLimit;
   }
 
   /**
@@ -2321,7 +2376,7 @@ ${particleArgs}    ` }),
     if (this.swingTwist) return;
     if (this.destroyed) throw new Error('Solver is destroyed');
     if (this.solve.custom) throw new Error('GpuSolver3D: a custom solve module (shaders.solve) has no swing-twist rows: use the built-in solve shaders');
-    this.solve.recompile(bodyFrameInertiaWGSL(tuneJointsWGSL(solveWGSLFor(this.distance, this.hinge, this.sensorProof, true), this.jointTuning), this.bodyFrameInertia), this.hinge, this.nativeSensors, true);
+    this.solve.recompile(this.builtInSolveCode(this.hinge, true, this.strainLimit), this.hinge, this.nativeSensors, true);
     this.swingTwist = true;
   }
 
@@ -2359,20 +2414,30 @@ ${particleArgs}    ` }),
    * block slots, `a` = -1 for the world point `rA`: each holds its anchors `rest` apart, hard
    * (`stiffness` Infinity: λ) or ramped to `stiffness` (N/m), anchors body-local (0 on a particle).
    * Needs the distance code (distanceElements, or one in the reference; an element on a rigid
-   * body the rigid rows). Checked before any slot is taken. Returns their slots.
+   * body the rigid rows). `limit` (opt-in, STE-3653 D3-2; default 0: none) is a strain limit ε on
+   * an element between particles or a particle and the world: the first such element compiles the
+   * strain-limit variant (enableStrainLimits). Checked before any slot is taken. Returns their slots.
    */
-  appendDistances(specs: { a: number; b: number; rA: ArrayLike<number>; rB: ArrayLike<number>; stiffness: number; rest: number }[]): number[] {
+  appendDistances(specs: { a: number; b: number; rA: ArrayLike<number>; rB: ArrayLike<number>; stiffness: number; rest: number; limit?: number }[]): number[] {
     if (this.distance === 'none') throw new Error('appendDistances: this solver has no distance-element code (GpuSolverOptions.distanceElements)');
-    for (const [k, { a, b, stiffness, rest }] of specs.entries()) {
+    let limited = false;
+    for (const [k, { a, b, stiffness, rest, limit }] of specs.entries()) {
       if (!((a === -1 || this.isBlock(a)) && this.isBlock(b) && a !== b)) throw new Error(`appendDistances: spec ${k}: ${a} and ${b} are not two blocks in the solver (a may be -1, the world)`);
       if (this.distance !== 'rigid' && ((a >= 0 && a < this.bodyCount) || b < this.bodyCount)) throw new Error(`appendDistances: spec ${k}: this solver has no distance rows on rigid bodies`);
       if (!(stiffness > 0) || !(rest >= 0 && Number.isFinite(Math.fround(rest)))) throw new Error(`appendDistances: spec ${k}: stiffness is above 0 (Infinity: hard) and rest a finite length of at least 0`);
+      if (limit !== undefined) {
+        checkStrainLimit(limit, `appendDistances: spec ${k}`);
+        if (limit > 0 && ((a >= 0 && a < this.bodyCount) || b < this.bodyCount)) throw new Error(`appendDistances: spec ${k}: a strain limit needs particles or a world point at its ends, not a rigid body`);
+        if (limit > 0) limited = true;
+      }
     }
+    if (limited) this.enableStrainLimits();
     return this.appendConstraints(specs.length, (k, o) => {
-      const { a, b, rA, rB, stiffness, rest } = specs[k];
+      const { a, b, rA, rB, stiffness, rest, limit } = specs[k];
       o[J_DIST_STIFFNESS] = finite(stiffness);
       o.set([rA[0], rA[1], rA[2], rest], J_RA);
       o.set([rB[0], rB[1], rB[2]], J_RB);
+      if (limit) o[J_DIST_LIMIT] = limit;
       return [T_DISTANCE, a, b];
     });
   }

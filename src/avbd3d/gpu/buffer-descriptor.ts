@@ -19,7 +19,7 @@ import {
   B_ANGVEL, B_INERTIAL_POS, B_INERTIAL_ROT, B_INITIAL_POS, B_INITIAL_ROT, B_MOMENT, B_POS, B_ROT, B_SIZE, B_VEL,
   CONTACT_WORDS, C_CLASHING_COLORS, C_HELD_STEPS, C_MANIFOLDS, C_OVERFLOW_STEPS, C_PREV_MANIFOLDS, C_STEP_HELD, C_TAIL_BODIES,
   JOINT_FLOATS, J_C0_ANG, J_C0_LIN, J_LAM_ANG, J_LAM_LIN, J_PEN_ANG, J_PEN_LIN, J_RA, J_RB, J_REST, J_REST_START,
-  J_DIST_C0, J_DIST_LAMBDA, J_DIST_PENALTY, J_DIST_REST, J_DIST_STIFFNESS,
+  J_DIST_C0, J_DIST_LAMBDA, J_DIST_LIMIT, J_DIST_LIMIT_PENALTY, J_DIST_PENALTY, J_DIST_REST, J_DIST_STIFFNESS,
   K_LAM, K_PEN, K_RA, K_RB, MANIFOLD_WORDS, M_GEO, M_IDS, PARAM_WORDS,
   TARGET_FLOATS, TARGET_LINK_WORDS, TG_POS, TG_PREV_POS, TG_PREV_ROT, TG_ROT, TL_IDS, TL_LOCAL, TL_LOCAL_ROT,
 } from './layout.ts';
@@ -85,11 +85,13 @@ export const JOINT_RECORD = record(JOINT_FLOATS, {
 });
 /**
  * A distance element's view of its joint record (type T_DISTANCE, layout.ts): single lanes, every
- * other word 0. Stiffness BIG (>= HARD) is a hard row with a multiplier, 0 is off.
+ * other word 0. Stiffness BIG (>= HARD) is a hard row with a multiplier, 0 is off. The strain-limit
+ * fields (STE-3653, D3-2, additive) are 0 on an element without one.
  */
 export const DISTANCE_RECORD = record(JOINT_FLOATS, {
   penalty: f32(J_DIST_PENALTY, 1), stiffness: f32(J_DIST_STIFFNESS, 1), lambda: f32(J_DIST_LAMBDA, 1), c0: f32(J_DIST_C0, 1),
   rA: f32(J_RA, 3), rest: f32(J_DIST_REST, 1), rB: f32(J_RB, 3),
+  limit: f32(J_DIST_LIMIT, 1), limitPenalty: f32(J_DIST_LIMIT_PENALTY, 1),
 });
 /**
  * A hinge's view of its joint record (type T_HINGE, layout.ts): the joint's linear fields and torque
