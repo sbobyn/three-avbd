@@ -73,7 +73,8 @@ flowchart TD
   GeoBuf --> Walk["wgsl-mesh.ts BVH walk (WC-3)"]
   Solver --> GeoBuf
   Collision -. "first static mesh: routing broadphase (WC-4)" .-> GeoPairs["Geometry pairs, top of the pair buffer"]
-  GeoPairs --> GeoContacts["geometryContacts: walk + sphere/particle-triangle (+ capsule-triangle variant, WC-5), staging buffer"]
+  GeoPairs --> GeoContacts["geometryContacts: walk + sphere/particle-triangle (+ capsule-triangle variant, WC-5; box/hull-triangle variants, WC-6), staging buffer"]
+  Poly["wgsl-geometry-poly.ts: shape-box filter, box/hull SAT and slots (WC-6)"] --> GeoContacts
   Walk --> GeoContacts
   GeoContacts --> Emit["emitStaged on the contacts layout: manifolds, warm start"]
   Emit --> Guard
@@ -258,6 +259,12 @@ flowchart TD
   and direct variants, after the joint tuning) through [`wgsl-body-inertia.ts`](../src/avbd3d/gpu/wgsl-body-inertia.ts),
   a second text rewrite of named lines in `accumulate` and `warmStartBodies`; without it every module, write,
   layout and dispatch is what `9c8c62b` made ([Body-frame inertia](#body-frame-inertia-opt-in--2026-12-03-ste-3696)).
+  Since STE-3701 (2026-12-04, source `main` at `e3e305c` plus the `f32-origin-precision` branch) an opt-in
+  `positionPrecision` compiles every solve module (after the body-frame inertia rewrite) and the particle primal
+  through [`wgsl-position-precision.ts`](../src/avbd3d/gpu/wgsl-position-precision.ts), a third text rewrite of
+  named lines. Dynamic bodies' sub-ulp position part lives in `inertialPos.xyz`, and during a step in `vel.xyz` and
+  `angVel.xyz` (restored by `updateVelocities`), so no buffer, binding or dispatch is added. Without it every
+  module is unchanged ([Position precision](#position-precision-opt-in--2026-12-04-ste-3701)).
   Also since STE-3697 (2026-12-03) a ball joint with swing-twist limits is a `T_SWING_TWIST`
   record in the same table, solved by a second variant built the same way
   (`solveWGSLFor(distance, hinge, sensorProof, true)`; the angle helpers the hinge text shares are
@@ -291,6 +298,43 @@ flowchart TD
   buffers. With no bending element every module and buffer size is byte-identical to `main` at
   `967ed50` (`tests/bending.test.ts` checks the cloth fingerprint pinned there; the existing
   fingerprints are unedited) ([Bending](#bending-d3-3-and-d3-4-2026-12-03-ste-3653)).
+  Since STE-3653 D3-5 (2026-12-04, branch `ste-3653-aero` from `main` at `5ae4d68`) a record may have
+  **three endpoints**: an aerodynamic triangle (`T_AERO`), its third particle in `restStart.x`
+  (`restStart.y` −1). It is an external force, not a constraint: no λ, no penalty; warm start and dual
+  skip it. A solver whose reference holds an `Aero`, or at its first `appendAeros` (`enableAero`),
+  compiles the bending variants (for the four-endpoint topology) and two more rewrites of named lines
+  from [`wgsl-aero.ts`](../src/avbd3d/gpu/wgsl-aero.ts): the particle primal (the element's rows, with the
+  wind and gusts at its centroid) and the topology's `endpoints4` (a `T_AERO` record's three particles).
+  The wind is the solver's existing `wind`/`gust` parameters plus a new `windZ` (default 0, written to a
+  word that was already 0). Solve and topology bind groups stay at 8 storage buffers. With no aero
+  element every module and buffer is byte-identical to `main` (`tests/aero.test.ts` checks the cloth
+  fingerprint pinned on `967ed50`) ([Aerodynamics](#aerodynamics-d3-5-2026-12-04-ste-3653)).
+  Since STE-3653 D3-6 (2026-12-04, branch `ste-3653-damping` on `main` at `86a2a96`) a
+  distance or bending record may carry **Rayleigh damping** β (s) in `restStart.z`, a word both left 0.
+  A solver whose reference holds a damped element, or at its first damped `appendDistances` or
+  `appendBends` (`enableDamping`), compiles one more rewrite of named lines from
+  [`wgsl-damping.ts`](../src/avbd3d/gpu/wgsl-damping.ts): the particle primal only (each damped row adds
+  (β/dt) k to its Hessian and (β/dt) k ∂C·Δx to its gradient, Δx = x − x⁻, and a distance row's
+  damping force joins its geometric stiffness), after the strain-limit and
+  bending rewrites and before aero and position precision. No state, buffer, binding or dispatch; the
+  solve and topology modules are unchanged. With no damped element every module and buffer is
+  byte-identical (`tests/rayleigh-damping.test.ts` checks the cloth fingerprint pinned on `967ed50`)
+  ([Damping](#rayleigh-damping-d3-6-2026-12-04-ste-3653)).
+  Since STE-3653 D3-7 (2026-12-04, source: branch `ste-3653-self-collision` on `main` at `e3e305c`)
+  particles may collide with each other (self-collision C1): `CollisionStage3D.useSelfCollision`
+  compiles the particle broadphase (any of its speculative and geometry variants) through
+  [`wgsl-self-collision.ts`](../src/avbd3d/gpu/wgsl-self-collision.ts), a rewrite of the
+  particle–particle skip, and the narrowphase, solve and colouring take the particle–particle
+  manifold as any other. Which particles are **self-colliding ranges** in the statics buffer, after
+  the no-collide list (at `largeCount + 3 × noCollideCount`: their count, then `[first, end)` body
+  indices a range, sorted and disjoint; `GpuSolver3D.setSelfCollisionRanges`, uploaded with the
+  statics); a pair collides only when both particles are in a range. Element-joined pairs stay apart
+  through the existing no-collide list (every record's two endpoints), plus each hinge's two opposite
+  vertices held by its interior edge's record (`GpuSolver3D.excludeParticlePairs`,
+  `World.excludeWhileHeld`). No new buffer, binding, record stride or dispatch. Refused with fixed
+  storage, islands and sleep. With no self-colliding range the broadphase and every other module are
+  byte-identical and the statics hold what they did (`tests/self-collision.test.ts`, the cloth
+  fingerprint pinned on `967ed50`) ([Self-collision](#self-collision-d3-7-2026-12-04-ste-3653)).
   The 2D GPU solver (`GpuSolver2D`, not exported from the package) took the first
   parts of the same shape in PR 7 (2026-12-03, see the structure map below): its buffers are rows of
   [`avbd2d/gpu/buffer-descriptor.ts`](../src/avbd2d/gpu/buffer-descriptor.ts), made and grown by a
@@ -349,7 +393,7 @@ flowchart TD
   [`solver-storage.ts`](../src/avbd3d/gpu/solver-storage.ts), outside the buffer descriptor. Raycasts use the
   geometry variant of [`raycast.ts`](../src/avbd3d/gpu/raycast.ts) (both sides). `capabilities.staticMeshes`.
   Refused: fixed storage, sensors, SDF, a collision backend, custom contact shaders; boxes, hulls and capsules
-  do not collide with meshes yet (one warning). A World without a mesh compiles, writes and dispatches what it
+  did not collide with meshes yet (one warning; capsules since WC-5, boxes and hulls since WC-6, warning removed). A World without a mesh compiles, writes and dispatches what it
   did ([`tests/mesh-variant.test.ts`](../tests/mesh-variant.test.ts)); GPU cases 2-6 in
   [`tests-gpu/static-mesh.gpu.test.ts`](../tests-gpu/static-mesh.gpu.test.ts).
 - **Capsules against static meshes (WC-5, 2026-12-03, STE-3343, §1.3-§1.5; source branch `ste-3343-capsule-mesh`
@@ -364,6 +408,22 @@ flowchart TD
   unchanged, and a mesh World without capsules compiles WC-4's modules byte for byte (SHA-256 pinned in
   [`tests/mesh-variant.test.ts`](../tests/mesh-variant.test.ts)). GPU cases in
   [`tests-gpu/capsule-mesh.gpu.test.ts`](../tests-gpu/capsule-mesh.gpu.test.ts).
+- **Boxes and hulls against static meshes (WC-6, 2026-12-04, STE-3343, §1.3-§1.6; source branch
+  `ste-3343-box-hull-mesh` from `main` at `9ec4ee3`, merged with `main` at `df95f4f`):** [`wgsl-geometry-poly.ts`](../src/avbd3d/gpu/wgsl-geometry-poly.ts)
+  (`makePolyTriangleWGSL`, `polyContacts`, `makePolyBranchWGSL`) adds box and native-hull triangles to
+  `geometryContacts`: per pair, in the shape's own frame, SAT over the triangle's normal, the shape's faces and
+  shape-edge × triangle-edge pairs whose Gauss-map arcs cross (every edge separates, only active edges are
+  contact features), the face bias rule, clipping, then up to 4 slots by normal of 4 extremes and the deepest
+  point. `makeGeometryContactsWGSL(capsules, heightfields, boxes, hulls)` compiles the variant the solver needs: the solver
+  calls `CollisionStage.useGeometryShapes(boxes, hulls)` from `pack` when a dynamic box or hull is packed, which
+  recompiles only the `geometryContacts` pipeline (same 5-buffer layout) once a mesh exists, either order
+  (`prepareGeometry` calls `useGeometryMeshes`; a heightfield alone compiles none of it). The
+  walk queries the shape's own box turned into the mesh's frame and `GEOMETRY_OBB_WGSL`'s `obbTouches` drops
+  candidates that miss the box before they count toward the 64-triangle cap (boxes and hulls only: the capsule
+  walk keeps its axis-aligned box, its module pinned by WC-8). Every variant without boxes or hulls is
+  byte-identical to `main`'s; `emitStaged`, the args kernels and the routing broadphase are unchanged. Boxes and
+  hulls do not collide with heightfields yet (they still warn there). GPU cases in
+  [`tests-gpu/box-hull-mesh.gpu.test.ts`](../tests-gpu/box-hull-mesh.gpu.test.ts).
 - **Heightfields (WC-8, 2026-12-03, STE-3343, §2, §7.2; source branch `ste-3343-heightfield`
   on `main` at `4726509`):** `World.addHeightfield(options)` ([`lib/heightfield.ts`](../src/lib/heightfield.ts),
   [`world.ts`](../src/lib/world.ts)) prepares the grid ([`queries/heightfield.ts`](../src/queries/heightfield.ts):
@@ -956,7 +1016,7 @@ device, settings and provenance must accompany performance claims.
 | `src/avbd3d/gpu/targets.ts`, `wgsl-targets.ts` | Kinematic targets (D1-6, STE-3654, 2026-12-03): the `applyTargets` (before `warmStartJoints`) and `moveTargetAnchors` (after it) pre-passes, their layout and group, and the host copies of the target and link records; link kinds world anchor, fixed body, (D2-2, STE-3655, 2026-12-03) pinned particle and (D2-3, 2026-12-03) skinned pin and anchor, a head and influence records, driven by a skinned variant of the module compiled at the first; made only with `maxTargets > 0` |
 | `src/lib/target-poses.ts` | Target groups' bulk poses (D2-1, STE-3655, 2026-12-03): validation and packing of 7-number poses and column-major 4x4 matrices into a group's preallocated `Float64Array`, with no allocation per target (since D2-6, 2026-12-03: lengths by `Math.sqrt` of the sum of squares, `Math.hypot` only on over- or underflow, as `Math.hypot` boxed its arguments, ~300 B a matrix) |
 | `src/lib/skeleton-binding.ts` | Skeleton binding (D2-6, STE-3655, 2026-12-03): `SkeletonBinding` (`World.bindSkeleton`), bound bones to a target group, capsule/sphere/box proxies driven by their bones, pins and attachments of particles to bones or to a SkinnedMesh's skin weights remapped to the bound targets; public World API only |
-| `src/lib/cloth.ts`, `cloth-topology.ts` | Cloth (D3-1, STE-3653, 2026-12-03): `World.addCloth` and the `Cloth` handle (`cloth.ts`: option checks, painted attributes, masses, constraint groups, pins, `repaint`), and the pure host extraction behind it (`cloth-topology.ts`: weld, degenerate triangles, edges, hinges and bend pairs, area, one-rings for normals); public World API only, no solver, WGSL, buffer or descriptor row. Since D3-4 (2026-12-03) `bending` makes `World.addBending` elements on the hinges (`ClothBending` groups); the bending record, its WGSL variants (`avbd3d/gpu/wgsl-bending.ts`) and the CPU reference (`avbd3d/ref/bending.ts`) are the solver's |
+| `src/lib/cloth.ts`, `cloth-topology.ts` | Cloth (D3-1, STE-3653, 2026-12-03): `World.addCloth` and the `Cloth` handle (`cloth.ts`: option checks, painted attributes, masses, constraint groups, pins, `repaint`), and the pure host extraction behind it (`cloth-topology.ts`: weld, degenerate triangles, edges, hinges and bend pairs, area, one-rings for normals); public World API only, no solver, WGSL, buffer or descriptor row. Since D3-4 (2026-12-03) `bending` makes `World.addBending` elements on the hinges (`ClothBending` groups); the bending record, its WGSL variants (`avbd3d/gpu/wgsl-bending.ts`) and the CPU reference (`avbd3d/ref/bending.ts`) are the solver's. Since D3-5 (2026-12-04) `aero` makes `World.addAero` elements on the triangles (`cloth.aero`); the record, `avbd3d/gpu/wgsl-aero.ts` and `avbd3d/ref/aero.ts` are the solver's. Since D3-6 (2026-12-04) `damping` passes Rayleigh damping to its finite distance groups and bending groups; the record word, `avbd3d/gpu/wgsl-damping.ts` and the reference's `damping` fields are the solver's |
 | `src/avbd3d/ref/hinge.ts`, the hinge text of `src/avbd3d/gpu/wgsl-solve.ts` | Hinges (STE-3336/3337/3338, 2026-12-03): the reference `Hinge` (opt-in: the oracle's forces are untouched) and the GPU variant it validates; `examples/hinges-scene.ts` (20-link chain, 200 ragdolls on stairs) through `World` |
 | `src/avbd3d/ref/swing-twist.ts`, the swing-twist text of `src/avbd3d/gpu/wgsl-solve.ts` | Swing-twist limits on ball joints (STE-3697, 2026-12-03): the reference `SwingTwist` (opt-in: the oracle's forces are untouched) and the GPU variant it validates (`tests-gpu/swing-twist.gpu.test.ts`); `examples/capsule-ragdolls-scene.ts` (200 capsule ragdolls on the hinge scenes' stairs) through `World` |
 | `src/avbd3d/gpu/collision-stage.ts` | The 3D collision stage's host (broadphase, contacts, args, refs and sensor layouts, pipelines and groups, collision encode over a `CollisionStorage`, the backend's context built there; 2026-12-03) |
@@ -1069,6 +1129,14 @@ preparation API also include the reference utilities they depend on.
   The constants are in `avbd3d/gpu/layout.ts`, not yet exported from `advanced`. A reader that does
   not know `T_BEND` must not take its record for a two-endpoint joint: `restStart.xy` are endpoints.
   The adjacency row takes an optional `jointArity` capacity (4 with bending elements).
+  **Aero elements (2026-12-04, STE-3653, D3-5; additive, version stays 2):** joint type `T_AERO` (7):
+  info `(T_AERO, x0, x1, 0)`, `J_AERO_ENDS` (`restStart.x`) the third particle x2 as a float of its slot
+  and `restStart.y` −1, `J_AERO_DRAG` (`penLin.w`) the scale on the wind's pressure coefficient (0:
+  off); every other word 0. Constants in `avbd3d/gpu/layout.ts`, not yet exported from `advanced`.
+  **Rayleigh damping (2026-12-04, STE-3653, D3-6; additive, version stays 2):** `J_DIST_DAMPING` on a
+  `T_DISTANCE` record and `J_BEND_DAMPING` on a `T_BEND` record, both `restStart.z`: β in seconds, 0
+  none (the word every existing record holds). Acts on a distance record only while its stiffness is
+  below HARD. Constants in `avbd3d/gpu/layout.ts`, not yet exported from `advanced`.
   **Particle contacts (2026-12-03, STE-3654, D1-5; version stays 2):** a manifold may name a
   particle slot, always as its higher slot (`ids.x`, since `particleBase` is above every rigid
   body), with a rigid body as `ids.y`, and one `SPHERE_FEATURE` contact point; never two
@@ -1314,6 +1382,8 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
   retain the last detecting step's broadphase results; contact counts describe the current step.
 - `params`: `gravity` (a vector, default `[0, -9.81, 0]`), `dt`, `iterations`, and the solver's stiffness
   terms (`alpha`, `betaLin`, `betaAng`, `gamma`), with the paper's defaults.
+- `wind` (2026-12-04, STE-3653 D3-5): `{ velocity, gust, pressure }`, felt only by aero elements
+  ([Aerodynamics](#aerodynamics-d3-5-2026-12-04-ste-3653)); default still air.
 - `destroy()` releases the GPU buffers. After it, `step`, `update`, adding or removing bodies and
   joints (also through retained `Body`/`Joint` handles), `read`, `readJoints` and `raycasts`
   throw or reject with "World destroyed"; a read in flight at `destroy()` rejects without
@@ -1345,6 +1415,27 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
 - **Contact margin** (`world.solver.params.contactMargin`, default 0.01 m): a resting contact
   sits about this deep. 0.001 rests about 1.9 mm deep instead of 10.4 mm (one box on a floor,
   M4 Max); its effect on tall-wall stability is not yet re-measured, so the default is unchanged.
+- **Small, fast bodies** (2026-12-04, STE-3702): a body that travels more than its own thickness in a step (a
+  0.1 m box or hull falling at 6-8 m/s at dt 1/60) can tunnel through the floor or, squeezed in a pile, leave at
+  tens of m/s; the CPU reference does the same (contacts come from the step's start; there are no speculative
+  contacts yet, WC-12). For boxes, `World.create({ dt: 1 / 120 })` (twice the steps) is the remedy: 4,096 boxes of
+  0.12-0.2 m poured into a closed room lose 1 instead of 100-107 (`tests-gpu/small-fast-bodies.gpu.test.ts`).
+  It does **not** fix 0.1 m hulls as light as a 0.1 m tetrahedron (1.7e-4 kg): those still launch at thousands of
+  m/s at dt 1/120 (the WC-6 first-run pour through World: 87-178 lost; the 4,096-body pour seeded from the reference
+  lost 0-1, an earlier version of this note quoted that one), and no remedy measured so far does (FINDINGS
+  2026-12-04 "Friction anisotropy and deep-contact recovery"). `world.solver.params.alpha` (default 0.99, the share
+  of a step's starting penetration left uncorrected) at 0.95 recovers a box that lands 2-3 cm deep within 1 s
+  instead of several. The CPU reference has opt-in deep-contact recovery for measurement (`Solver.deepAlpha`,
+  `deepDepth`, `depenetrationSpeed`; ../src/avbd3d/ref/solver.ts), not on the GPU. [FINDINGS](FINDINGS.md#2026-12-04--hull-and-box-contact-stability-small-fast-bodies-deep-landings-and-the-y-up-contact-basis-ste-3702);
+  `scripts/contact-stability.ts` reproduces each case.
+- **Contact basis** (2026-12-04, STE-3702): `layout.ts` `UP_AWARE_CONTACT_BASIS` (off) builds every contact's
+  tangent basis in a frame whose z is the solver's up (`params.up`), so a y-up World's resting normals are not on
+  `orthonormal()`'s branch boundary; with z up (reference-seeded scenes) it is `orthonormal()` bit for bit. Off
+  until its fingerprint changes are authorised (same FINDINGS entry). On its own it makes sliding friction
+  direction-dependent in a y-up World as it already is with z up: with `massPenalty` (default on) friction rows ramp
+  per tangent axis from a penalty far below the normal row's, so a box at 3 m/s on a floor stops after 1.12-1.32 m
+  depending on its heading (Coulomb: 0.90 m); see FINDINGS 2026-12-04 "Friction anisotropy and deep-contact
+  recovery".
 - **Experimental box witness** (`world.solver.params.deepestBoxWitness`, default `false`):
   protects the deepest fresh box-face contact from retained sticking-anchor replacement.
   Built-in contact shaders only; does not add contacts or change the reference solver.
@@ -1525,6 +1616,63 @@ times): Wall smash 2k 2.439 → 2.475 ms a step (+1.5 %; GPU solve 1.704 → 1.8
 existing rare elbow-limit burst in the 200 box ragdolls on stairs (a body at rest reaching 20 to 100
 rad/s in one step) occurred in 3 of 11 trajectories, against 1 of 11 without. FINDINGS gives the
 recommendation on the World default and the pinned tests a change of default would touch.
+
+### Position precision (opt-in) — 2026-12-04, STE-3701
+
+```ts
+const world = await World.create({ device, maxBodies, positionPrecision: 'compensated' });
+// on the solver: new GpuSolver3D(device, ref, { positionPrecision: 'compensated' })
+```
+
+Source: `main` at `e3e305c` plus the `f32-origin-precision` branch. Positions on the GPU are one f32 per
+axis, which resolves `ulp(x)`: 1.2e-7 m at 1 m, 7.6e-6 m at 100 m, 6.1e-5 m at 1 km. The primal moves a
+body by `pos − dx` each iteration, and a `dx` under half an ulp is rounded away. A system that converges
+slowly near rest (a stiff bending strip moves micrometres a step) therefore stops short of equilibrium
+away from the origin: the cloth worker's cantilever strip droops 0.657 mm at height 0, 16% less at 1 m,
+and not at all at 10 m. Rigid scenes degrade more gently (a resting stack jitters 6× more at 100 m; a slow
+pendulum loses 4.7% more amplitude over 20 s at 1 km). Measured cases and the mechanism: docs/FINDINGS.md
+"f32 position precision away from the origin".
+
+With `'compensated'` each dynamic body's position is `pos + lo`: `pos` (hi) is what every other stage
+reads, as before, and lo is the part below its ulp, so no update is lost and the next step starts where
+this one ended. Inside the solve:
+
+- **Updates** go into lo, and whole ulps move to hi (`transferLo`: `q = round(lo / u)·u` with `u` the
+  power-of-two ulp of hi read from its exponent bits; exact without relying on cancellation, which Dawn's
+  Metal backend reassociates away).
+- **Inertia and velocity** are formed from `hi − x⁻` (exact for nearby values) plus the small parts:
+  `x − x̃ = (hi − hi⁻) + lo − (x̃ − hi⁻)`, `v = ((hi − hi⁻) + (lo − lo⁻)) / h`.
+- **Constraints** are evaluated at hi + lo: a joint's or distance element's separation as
+  `(hi_a − hi_b) + lever arms + (lo_a − lo_b)` instead of the difference of two absolute anchors (each
+  rounded to ulp(x), 61 µm at 1 km); a contact's displacement since `x⁻` with lo's change; bending's
+  edge vectors with lo's differences. With hi alone in the constraints and hi + lo in the inertia, a resting
+  stack far out jittered more than by default (measured), so both read the same position.
+- **Compiler barrier.** Every hi difference passes through `opaque3` (a `select` on a uniform) before lo
+  is added. Without it the compiler regrouped `(hi_a − hi_b) + (lo_a − lo_b)` and lo was rounded away
+  again: the cantilever at 1 km settled 4.9% off its droop at the origin, against 0.01% with it.
+
+Storage: no new buffer, binding or record field. The primal entry points stay at eight storage buffers,
+and every `.w` of the body record is taken, so the option uses fields the default leaves idle during the
+iterations. `inertialPos.xyz` holds lo, at all times (its `.w`, the collision step stamp, is kept);
+`vel.xyz` holds `x̃ − x⁻` during the step; `angVel.xyz` holds lo at the step's start. `updateVelocities`
+restores `vel` and `angVel` as the default does, so readbacks, sleeping and collision see what they did.
+Only dynamic bodies take it; fixed, kinematic and sleeping bodies keep lo = 0. A pose write puts `x` into
+`inertialPos` (`body-reset.ts`). A value larger than two ulps of hi is not a lo any transfer could leave, so it is read as 0, and the
+write paths need no change. `World.read` returns hi: positions read back are rounded to the f32 grid
+exactly as before (the sub-ulp part is in the GPU's `inertialPos.xyz` for a tool that needs it).
+
+Composition: the rewrite (`src/avbd3d/gpu/wgsl-position-precision.ts`, named lines, failing loudly if one
+moved) applies to every built-in solve module the solver compiles (hinge, swing-twist, native-sensor,
+tuned, body-frame-inertia, bending and direct variants) and to the particle primal (strain-limit and
+bending rows included). Not with a custom solve module (`shaders.solve`: refused). Absent, every module,
+buffer, write and dispatch is the default's (`tests/position-precision-variant.test.ts`; the default's
+fingerprints stay pinned in `tests/body-frame-inertia-variant.test.ts`).
+
+`'displacement'` keeps lo within a step only and rounds it into hi at the step's end. It is kept for
+comparison and settles worse far out (FINDINGS). Cost on the M4 Max: 7% to 10% a step (Brick ring 9k
+1.49 → 1.64 ms, Box columns 100k 2.96 → 3.17 ms; the solve phase 0.20 to 0.26 ms more), with the same
+dispatches. Not measured on the M1 or GTX 1080. It stays opt-in. FINDINGS gives the recommendation on the
+default.
 
 ### Island sleeping (opt-in) — 2026-12-03, STE-3332
 
@@ -2373,7 +2521,128 @@ Opt-in, absent everywhere by default. Design and measurements: [CLOTH_DESIGN](CL
   matches the exact discrete droop within 0.09%; **far from the origin f32 positions stall stiff
   bending short of rest** (a strip 1 m up stopped up to 42% short), and stiff sheets converge slowly (a
   21 × 21 sheet at 20 iterations reaches 13% of its droop in 20 s while its kinetic energy reads
-  settled).
+  settled; the limiter is the iterations per simulated second, not the ramp or damping: D3-6 below).
+
+#### Aerodynamics (D3-5, 2026-12-04, STE-3653)
+
+```ts
+world.wind = { velocity: [9, 0, 1.4], gust: 0.4 };                          // m/s, world axes; gusts ±40%
+const cloth = world.addCloth(geometry, { stretch: 2e4, strainLimit: 0.02, aero: true });
+const aero = world.addAero(sheet, cloth.topology.triangles, { drag: 1.5 }); // or on any particle triangles
+```
+
+Opt-in, absent everywhere by default. Design, departures and acceptance: [CLOTH_DESIGN](CLOTH_DESIGN.md)
+"D3-5 progress note"; measurements: [FINDINGS](FINDINGS.md) (M4 Max only); the page: `examples/flag-field`.
+
+- `world.wind` (get/set): `velocity` (three finite numbers, m/s, world axes), `gust` (≥ 0, a fraction of
+  the speed; 0 steady) and `pressure` (½ρC_d, kg/m³, ≥ 0; default 0.72, a flat plate in air); a set may
+  give any of them and changes the rest not; a refused value changes nothing. Gusts are the sail's few
+  travelling sines, along the wind, across it and along up (from `gravity`); their phases follow the
+  step count. Only aero elements feel it in a World (the internal sail bodies of the viewer's scenes
+  read the same parameters, `windZ` included; no World shape is a sail).
+- `world.addAero(set, triangles, { drag }) → AeroElements`: one element per triangle of particles on
+  `set` (flat, or `[i, j, k]` each). Each feels the wind at its centroid less its own mean velocity over
+  the step, `u`: pressure drag `k (n·u)|n·u|` along its normal and skin friction `0.06 k |u_t| u_t`
+  along it, `k = pressure × drag × area`, a third on each vertex, with the implicit damping block
+  `∂F/∂u / (9 dt)` on each (so strong wind on light cloth stays stable). No lift. `drag` is finite and
+  above 0 (default 1). Throws on a repeated particle or an index outside the set; refused where
+  bending is (sleep, islands, fixed storage, a custom solve module; the first call compiles both
+  variants). Placed at the next step; a degenerate triangle feels nothing.
+- `AeroElements`: `count`, `drag`, `holding`, `enabled`, `setEnabled(on)` (off: drag 0 written),
+  `remove()`; removed with its set. Exported as a type only.
+- `addCloth({ aero })`: `true` or `{ drag }`: elements on every triangle (`cloth.aero`); `lift` other
+  than 0 throws (not built); absent or `false` makes nothing and compiles nothing.
+- With `selfCollision` (D3-7): supported (2026-12-04). Both variants compile together; at 120 Hz two
+  self-colliding flags blown into each other keep every unjoined pair 42.7 mm apart (r 25 mm; bound
+  r − margin − 1 mm) and within 2.16% strain, where without `selfCollision` they pass through each
+  other (`tests-gpu/aero.gpu.test.ts`). Fast folds need 120 Hz, as for self-collision alone.
+- Solver level: `GpuSolver3D.appendAeros([{ x, drag }])`, `setAeroDrag`, `enableAero`, `aeroCode`,
+  `params.windZ`; the CPU reference `Aero` and `aeroForce` in [`ref/aero.ts`](../src/avbd3d/ref/aero.ts)
+  (opt-in, not in the oracle's scenes), against which the GPU is validated
+  (`tests-gpu/aero.gpu.test.ts`, at gust 0: the reference takes the gusts' time from its own clock).
+- Cost (M4 Max only, [FINDINGS](FINDINGS.md) 2026-12-04): on the flag field at 10 iterations, aero adds
+  1.0×, 1.29× and 1.24× the step time of the same flags without it at 16, 256 and 1,024 flags (3.2,
+  7.6 and 32.5 ms a step for 2.8k, 45k and 180k particles); quadratic bending costs more than aero.
+
+#### Rayleigh damping (D3-6, 2026-12-04, STE-3653)
+
+```ts
+world.addDistanceConstraints(sheet, edges, { stiffness: 2e4, damping: 0.002 }); // β = 2 ms
+world.addBending(sheet, cloth.topology.hinges, { stiffness: 1e-3, damping: 0.002 });
+const cloth2 = world.addCloth(geometry, { stretch: 2e4, bending: 1e-3, damping: 0.002 });
+```
+
+Opt-in, absent or 0 everywhere. Design, acceptance and the convergence answer: [CLOTH_DESIGN](CLOTH_DESIGN.md)
+"D3-6 progress note"; measurements: [FINDINGS](FINDINGS.md) (M4 Max only).
+
+- `damping` β (seconds, finite, ≥ 0; negative, NaN, ±Infinity or an f32 overflow throws a
+  `RangeError`; `null`/`undefined` are absent) on `DistanceOptions` and `BendingOptions`:
+  stiffness-proportional (Rayleigh) damping. Each element resists its own rate of stretch (a distance
+  pair: the force −β k (n·(v_a − v_b)) along it) or of fold (bending: −β k c K_i Σ K_l v_l), v the
+  displacement over the step / dt, solved implicitly in the same Newton step: each row adds (β/dt) k to
+  its Hessian; a distance row's damping force also joins its geometric stiffness (without it a stiff
+  damped edge diverged). A rigid translation is never damped (nor a rigid turn of a pair). For a mode
+  of angular frequency ω it adds about βω/2 to the damping ratio, on top of backward Euler's own
+  (measured: a CPU oscillator's added ratio equal to backward Euler's exact prediction to three
+  figures, a GPU sheet's first mode 7–9% above it; `tests/rayleigh-damping-ref.test.ts`,
+  `tests-gpu/rayleigh-damping.gpu.test.ts`). So β ≈ 2ζ/ω for an added ratio ζ.
+- k is the material stiffness, not the ramping penalty: the damping coefficient β k is the same from
+  the first step, as a material's would be.
+- Throws on a distance with `stiffness: 'hard'` (a hard element already holds its length) and on a
+  rigid-body end (`{ body }`; the rows are in the particle primal only: particles and `{ point }`s). A
+  world point does not move. `DistanceConstraints.damping` and `BendingElements.damping` report it;
+  `setEnabled(false)` (stiffness 0) stops it with the element.
+- `addCloth({ damping })`: β on every finite stretch edge, cross spring (`bend`) and bending element
+  (`bending`); a hard stretch edge takes none; `repaint` keeps it.
+- Cost: the first damped element in a World recompiles the particle pipelines once; then no extra
+  dispatch, buffer or binding (each damped row is a few multiply-adds where its element is already
+  evaluated).
+- Solver level: `GpuSolver3D.appendDistances` and `appendBends` specs take `damping`;
+  `enableDamping`, `dampingCode`, `checkRayleighDamping`; the CPU reference's
+  `DistanceConstraint.damping` and `QuadraticBending.damping` (opt-in, the oracle unchanged at 0), which
+  the GPU is validated against. VBD mode (`solver.vbd`) ignores them.
+- What it does not do: it does not speed a creeping sheet to rest (that is the iterations per
+  simulated second, and damping slows it), and it does not damp a swing, a fall or a sway, which are
+  gravity's and rigid motions; it damps stretch and fold vibrations. It does not improve a
+  garment-like drape at 60 Hz (more peak strain, the drape moved by up to 0.06); there, 20 iterations
+  without damping settle near a 240 Hz reference and 40 (or 120 Hz × 20) hold the landing's peak strain
+  near 3% ([CLOTH_DESIGN](CLOTH_DESIGN.md) "D3-6 progress note").
+
+#### Self-collision (D3-7, 2026-12-04, STE-3653)
+
+```ts
+const world = await World.create({ renderer, maxBodies: 16, maxParticles: 8192, iterations: 10 });
+const a = world.addCloth(sheet, { matrix: m1, selfCollision: true })!;  // collides with itself
+const b = world.addCloth(sheet, { matrix: m2, selfCollision: true })!;  // and with a
+const c = world.addCloth(sheet, { matrix: m3 })!;                       // neither: passes through both
+```
+
+Opt-in, absent by default (C1 of [CLOTH_DESIGN](CLOTH_DESIGN.md) §4.3; departures and acceptance in its
+"D3-7 progress note"; [FINDINGS](FINDINGS.md) 2026-12-04).
+
+- `addCloth({ selfCollision: true })`: the cloth's particles collide with each other and with every
+  other self-colliding cloth's, as spheres of `thickness`, vertex against vertex, with the contacts'
+  friction. A pair collides only when **both** particles are self-colliding. `cloth.selfCollision`
+  reads it; it is fixed at `addCloth`. Not a boolean: throws.
+- **Excluded pairs:** two particles joined by an edge or a cross spring (`bend`), while that element
+  holds; the two vertices opposite each interior edge (`topology.bendPairs`), while that edge holds. A
+  disabled cloth (`setEnabled(false)`) collides with itself. `repaint` keeps the exclusions.
+- **Limits:** vertex–vertex only (no vertex–triangle or edge–edge, D8): a vertex passes between another
+  layer's spheres where they leave a gap (`thickness` ≥ 0.36 × spacing closes it at rest; 'auto' is
+  0.5). Detected once a step, so a pair closing by more than about `thickness + 2 × margin` in one step
+  can overlap and recovers slowly, and layers passing by more than 2 × `thickness` a step can tunnel:
+  pick `dt` for the speeds (a 1 m sheet folding onto itself needed 120 Hz). Refused in a World made with
+  `sleep` (throws, before a slot is taken), and by a solver with `islands` or fixed storage (a World
+  with particles is adaptive already).
+- Composes with `strainLimit` and `bending`. The first self-colliding cloth compiles the self-collision
+  broadphase (once; no extra dispatch, buffer or binding).
+- Solver level (`three-avbd/advanced`): `GpuSolver3D.setSelfCollisionRanges([{ first, count }])` (particle
+  slot runs, replacing the previous ones), `excludeParticlePairs([{ a, b, slot }])`, `selfCollisionCode`.
+- Cost and behaviour (M4 Max only, [FINDINGS](FINDINGS.md) 2026-12-04, near the origin): at 10
+  iterations a hanging sheet costs 1.00× to 1.03× the wall time of the same sheet without it (2.5k to
+  40k particles), a crumpled one 1.44× to 1.95× (its contacts and colours). Two sheets dropped crosswise
+  keep every non-excluded pair 21.7 mm apart or more (r 25 mm) at 10, 20 and 40 iterations; piles of
+  16 to 64 sheets of 32 × 32 stay finite with no pair under 12 mm (r 16.1 mm).
 
 ### Target groups (D2-1, 2026-12-03, STE-3655)
 
@@ -2614,26 +2883,29 @@ level.cook;    // { triangles, welded, degenerate, duplicate, boundaryEdges, act
 ```
 
 - **What collides:** spheres, capsules (since WC-5, 2026-12-03, branch `ste-3343-capsule-mesh` on `main` at
-  `4f90688`) and particles, against every triangle (face, edge and vertex regions; seams between flat triangles
+  `4f90688`), boxes and hulls (since WC-6, 2026-12-04, branch `ste-3343-box-hull-mesh` on `main` at `9ec4ee3`)
+  and particles, against every triangle (face, edge and vertex regions; seams between flat triangles
   never tilt a contact, so a ball or a capsule rolls and slides over a triangulated floor as over one box). A
   capsule lying on a face has two contacts (the ends of its part over the triangle), along an active edge it is
   parallel to, two; else one; a capsule across many triangles keeps its two extreme points per normal.
-  Boxes and hulls do **not** collide with meshes yet (WC-6): adding a dynamic one with a mesh warns once.
+  A box or hull keeps up to 4 points per normal (its extremes, and its deepest point when that is 1e-4 m
+  deeper than them); on an 8-buffer device a hull collides as its box, as everywhere else. Compounds are refused
+  (WC-10).
   Raycasts hit meshes from both sides. Query snapshots refuse a World with a mesh (no query kernel yet).
   A ball can touch a mesh with up to four manifolds (one per normal); contact events still report one `begin`
   per pair and step.
-- **One-sided:** a sphere or capsule whose centre is behind a triangle by more than min(radius, 10 cm) passes
-  through it, and lands on its front if it rises past it; `doubleSided` collides from both sides.
+- **One-sided:** a sphere or capsule whose centre is behind a triangle by more than min(radius, 10 cm), or a box
+  or hull whose centre is behind it by more than min(smallest half extent, 10 cm), passes through it, and lands on its front if it rises past it; `doubleSided` collides from both sides.
 - **The body** is fixed and sits at the centre of the mesh's box (`level.position`), not at the geometry's own
-  origin. `moveTo`, `setFixed`, `setSensor(true)` and the sensor and mass options throw; `remove()` frees its
-  record.
+  origin. `moveTo` (kinematic meshes are WC-11), `setFixed`, `setSensor(true)` and the sensor and mass options
+  throw; `remove()` frees its record.
 - **Refused (throws, changing nothing):** fixed storage (`capabilities.staticMeshes` is false there), SDF
   collisions, a collision backend, custom contact shaders, a World with sensors, non-finite positions, no
   triangles left after cleaning, more than 2²¹ triangles.
 - **Cost:** the first mesh compiles four small modules and a staging buffer (288 B a geometry manifold, sized
   from the bodies in use before each step and grown like contact storage, STE-3699); a World that never adds one compiles, writes and dispatches exactly what it did. A mesh
-  and a capsule together compile one more module (the capsule variant of `geometryContacts`, either order); a
-  mesh World without capsules compiles exactly WC-4's.
+  and a dynamic capsule, box or hull together compile one more module (a variant of `geometryContacts`, either
+  order, again when another of those kinds arrives); a mesh World without them compiles exactly WC-4's.
   Measured on the M4 Max only: [FINDINGS](FINDINGS.md) "Static meshes".
 
 ### Heightfields (WC-8, 2026-12-03, STE-3343)
@@ -2976,8 +3248,7 @@ cloth.remove();                                                         // the s
 
 - `world.addCloth(geometry, options) → Cloth | null`. Everything is checked, and the masses and
   topology computed, before a particle slot is taken (null when the region has no run that long,
-  with nothing made). Options (a name not in this list throws; `damping`, `selfCollision` and
-  `aero` throw "not available yet" naming the step that adds them):
+  with nothing made). Options (a name not in this list throws):
   `matrix` (Matrix4 or 16 numbers; default identity), `weld` (m, default `1e-5`; 0: equal positions
   only), `density` (kg/m², default 1) or `massPerVertex` (kg), `stretch` (N/m, ramped, default
   `2e4`; or `'hard'`), `strainLimit` (D3-2 follow-up, 2026-12-03, STE-3653: ε on every stretch
@@ -2988,7 +3259,12 @@ cloth.remove();                                                         // the s
   shear; bend springs never take it; `repaint` keeps it; with it absent or 0 a cloth World makes,
   writes and compiles what it did, `tests/cloth-strain-limit.test.ts`), `bend` (N/m of a cross spring between the two vertices opposite each
   interior edge, default 0: none), `bending` (N·m of quadratic bending on every hinge, default 0:
-  none; D3-4, [Bending](#bending-d3-3-and-d3-4-2026-12-03-ste-3653)), `thickness`
+  none; D3-4, [Bending](#bending-d3-3-and-d3-4-2026-12-03-ste-3653)), `damping` (β in s of Rayleigh
+  damping on every finite stretch edge, cross spring and bending element, default 0: none; a hard
+  stretch edge takes none; D3-6, [Damping](#rayleigh-damping-d3-6-2026-12-04-ste-3653)), `aero` (`true` or
+  `{ drag }`: aerodynamic triangles in the World's wind, default none; D3-5,
+  [Aerodynamics](#aerodynamics-d3-5-2026-12-04-ste-3653)), `selfCollision` (true or
+  false, default false; D3-7, [Self-collision](#self-collision-d3-7-2026-12-04-ste-3653)), `thickness`
   (particle radius in m, or `'auto'`: half the median edge length), `friction`, `paint`,
   `pins`, `followStiffness`, `skin`, `nonManifold` and `stiffnessLevels`.
 - **Extraction** (host, once, f64): positions go through `matrix`; render vertices within `weld` of
@@ -3061,7 +3337,8 @@ cloth.remove();                                                         // the s
   constraint handles dominate); the figures carry the other jobs' load and the first row of each
   size its JIT warm-up. The cost is linear in triangles; nothing is quadratic.
 - Limits: contact is per particle (vertex-only, as for any particle set); no strain limit (D3-2),
-  quadratic bending (D3-4), aerodynamics (D3-5), damping (D3-6) or self-collision (D3-7); a painted
+  quadratic bending (D3-4), damping (D3-6) or self-collision (D3-7) (strain limits, bending,
+  aerodynamics, self-collision and damping have since been added: see their sections); a painted
   `pin` or `mass` cannot be repainted; a soft follow is one `Attachment` a particle; a painted
   stiffness over many distinct values is rounded to `stiffnessLevels`; no scene-spec form of a
   cloth (D3-8); `ClothMesh` has no thickness offset or tangents. Cloth wants more iterations than

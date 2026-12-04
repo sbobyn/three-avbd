@@ -20,7 +20,7 @@ import { B_ANGVEL, B_POS, B_ROT, B_VEL, BODY_FLOATS, BODY_DISABLED, BODY_COLD } 
 import { COLOR_WG } from '../core/gpu-layout.ts';
 import { decodeHinge, decodeJoint, decodeSwingTwist, type HingeState, type JointState, type SwingTwistState } from '../avbd3d/gpu/joints.ts';
 import { checkJointTuning } from '../avbd3d/gpu/wgsl-joint-tuning.ts';
-import { checkBreakBend, checkHingeLimits, checkHingeMotor, checkStrainLimit, checkSwingLimit, GpuSolver3D, gpuParams3D, unitRotation, type GpuCounters3D, type GpuSleep3D, type GpuStepOptions } from '../avbd3d/gpu/solver.ts';
+import { checkBreakBend, checkHingeLimits, checkHingeMotor, checkRayleighDamping, checkStrainLimit, checkSwingLimit, GpuSolver3D, gpuParams3D, unitRotation, type GpuCounters3D, type GpuSleep3D, type GpuStepOptions } from '../avbd3d/gpu/solver.ts';
 import { checkSleepParams } from '../avbd3d/gpu/sleeping.ts';
 import { defaultSleep, type SleepParams } from '../avbd3d/ref/sleep.ts';
 import { Particle, Rigid } from '../avbd3d/ref/body.ts';
@@ -46,7 +46,7 @@ import type { CollisionParams } from '../avbd3d/ref/sdf/manifold.ts';
 import { packMatrices, packPoses } from './target-poses.ts';
 import { SkeletonBinding, type SkeletonBindingOptions } from './skeleton-binding.ts';
 import { buildCloth, type Cloth, type ClothOptions } from './cloth.ts';
-import { Attachment, BendingElements, DistanceConstraints, ParticleSet, Target, TargetGroup, type AttachmentInfluence, type AttachOptions, type BendingOptions, type DistanceEnd, type DistanceOptions, type ParticleOptions, type PlacedEnd, type Skin, type TargetPose } from './particles.ts';
+import { AeroElements, Attachment, BendingElements, DistanceConstraints, ParticleSet, Target, TargetGroup, type AeroOptions, type AttachmentInfluence, type AttachOptions, type BendingOptions, type DistanceEnd, type DistanceOptions, type ParticleOptions, type PlacedEnd, type Skin, type TargetPose } from './particles.ts';
 
 export type Vec3 = [number, number, number];
 /** A unit quaternion, x y z w (as THREE.Quaternion's toArray). */
@@ -139,6 +139,15 @@ export interface WorldOptions {
    * moments are bit-identical either way. Measured on an M4 Max only; docs/API.md "Body-frame inertia".
    */
   bodyFrameInertia?: boolean;
+  /**
+   * Opt-in position precision (GpuSolverOptions.positionPrecision, docs/API.md "Position precision"): 'compensated'
+   * keeps each dynamic body's position as its f32 plus the part below its ulp, so a stiff strip, sheet or resting
+   * stack far from the origin settles as it does at the origin (f32 rounds away updates under half an ulp: 7.6 µm
+   * at 100 m). No new buffer or dispatch. Absent, the World compiles exactly what it did. Measured on an M4 Max only.
+   * 'displacement' keeps that part within a step only; it is kept for comparison (docs/FINDINGS.md) and settles
+   * worse far out.
+   */
+  positionPrecision?: 'compensated' | 'displacement';
   /**
    * Opt-in island sleeping (STE-3332, docs/SLEEPING_AND_DISPATCH_DESIGN.md §5; absent or false: the
    * World compiles and encodes exactly what it did). `true` is the recommended rule, defaultSleep();
@@ -795,7 +804,7 @@ export class Body {
   moveTo(position: Vec3, rotation?: Quat): void {
     this.world.assertLive('Body.moveTo');
     if (!this.isAlive) return;
-    if (this.shape === 'mesh') throw new Error('Body.moveTo: static meshes do not move yet (kinematic meshes come with WC-6, docs/WORLD_COLLIDERS_DESIGN.md decision 7)');
+    if (this.shape === 'mesh') throw new Error('Body.moveTo: static meshes do not move yet (kinematic meshes are WC-11, docs/WORLD_COLLIDERS_DESIGN.md §10 and decision 7)');
     if (this.shape === 'heightfield') throw new Error('Body.moveTo: heightfields do not move (docs/WORLD_COLLIDERS_DESIGN.md §2)');
     if (!this.isFixed) return this.set({ position, rotation });
     if (!this.enabled) throw new BodyDisabledError();
@@ -895,8 +904,6 @@ function constraintStiffness(value: unknown, what: string, attachment: boolean):
 /** The solver's stiffness: Infinity for hard. */
 const stiffnessValue = (stiffness: number | 'hard'): number => (stiffness === 'hard' ? Infinity : stiffness);
 
-/** Dynamic shapes static meshes do not collide yet (boxes and hulls: WC-6). */
-const passesThroughMeshes = (shape: Body['shape']): boolean => shape === 'box' || shape === 'hull';
 /** Dynamic shapes heightfields do not collide yet (WC-8: spheres, particles and capsules collide). */
 const passesThroughHeightfields = (shape: Body['shape']): boolean => shape === 'box' || shape === 'hull';
 
@@ -1344,7 +1351,13 @@ export class World {
   private pendingDistances: DistanceConstraints[] = [];
   private readonly distances = new Set<DistanceConstraints>();
   private pendingBends: BendingElements[] = [];
+  private pendingAeros: AeroElements[] = [];
+  private readonly aeros = new Set<AeroElements>();
+  /** Particle pairs kept apart while a distance constraint holds (excludeWhileHeld, D3-7), placed with it. */
+  private pendingExclusions: { set: ParticleSet; d: DistanceConstraints; list: Uint32Array }[] = [];
   private readonly bends = new Set<BendingElements>();
+  /** Particle sets whose particles collide with each other and with other such sets (setSelfCollision, D3-7). */
+  private readonly selfColliding = new Set<ParticleSet>();
   private pendingAttachments: Attachment[] = [];
   private readonly attachments = new Set<Attachment>();
   /** Pin attachments held (placed or pending). */
@@ -1398,6 +1411,7 @@ export class World {
       ...(options.dispatch?.skipRigidPrimal ? { skipRigidPrimal: true } : {}),
       ...(jointTuning ? { joints: jointTuning } : {}),
       ...(options.bodyFrameInertia ? { bodyFrameInertia: true } : {}),
+      ...(options.positionPrecision ? { positionPrecision: options.positionPrecision } : {}),
       ...(sleep ? { sleep } : {}),
     });
     this.solver.lifecyclePending = () => this.resets.size > 0 || this.lifecycleDirty.size > 0;
@@ -1452,6 +1466,7 @@ export class World {
     }
     if (options.contactOverflowGuard !== undefined && typeof options.contactOverflowGuard !== 'boolean') throw new TypeError(`World.create: contactOverflowGuard must be true or false, not ${String(options.contactOverflowGuard)}`);
     if (options.bodyFrameInertia !== undefined && typeof options.bodyFrameInertia !== 'boolean') throw new TypeError(`World.create: bodyFrameInertia must be true or false, not ${String(options.bodyFrameInertia)}`);
+    if (options.positionPrecision !== undefined && options.positionPrecision !== 'compensated' && options.positionPrecision !== 'displacement') throw new TypeError(`World.create: positionPrecision must be 'compensated' or 'displacement', not ${String(options.positionPrecision)}`);
     worldSleep(options);
     for (const key of ['maxParticles', 'maxTargets'] as const) {
       const n = options[key];
@@ -1557,6 +1572,28 @@ export class World {
     const p = this.solver.params;
     p.gravity = -size;
     if (size > 0) p.up = [-g[0] / size, -g[1] / size, -g[2] / size];
+  }
+  /**
+   * The wind (2026-12-04, STE-3653 D3-5): `velocity` (m/s, world axes), `gust` (a fraction of its
+   * speed: travelling gusts along, across and up, default 0.4) and `pressure` (½ρC_d of the air,
+   * kg/m³, default 0.72, a flat plate in air). Felt by aero elements (addAero, addCloth's `aero`)
+   * only. Default still air. Setting merges the fields given; each is checked (finite; gust and
+   * pressure at least 0).
+   */
+  get wind(): { velocity: Vec3; gust: number; pressure: number } {
+    const p = this.solver.params;
+    return { velocity: [p.windSpeed * Math.cos(p.windAngle), p.windSpeed * Math.sin(p.windAngle), p.windZ], gust: p.windGust, pressure: p.windPressure };
+  }
+  set wind(value: { velocity?: Vec3; gust?: number; pressure?: number }) {
+    if (value === null || typeof value !== 'object') throw new TypeError('World.wind: { velocity?, gust?, pressure? }');
+    const { velocity, gust, pressure } = value;
+    if (velocity !== undefined && !(Array.isArray(velocity) && velocity.length === 3 && velocity.every((v) => typeof v === 'number' && Number.isFinite(Math.fround(v))))) throw new TypeError('World.wind: velocity is three finite numbers (m/s)');
+    if (gust !== undefined && !(typeof gust === 'number' && gust >= 0 && Number.isFinite(Math.fround(gust)))) throw new RangeError('World.wind: gust is finite and at least 0');
+    if (pressure !== undefined && !(typeof pressure === 'number' && pressure >= 0 && Number.isFinite(Math.fround(pressure)))) throw new RangeError('World.wind: pressure is finite and at least 0 (kg/m³)');
+    const p = this.solver.params;
+    if (velocity) Object.assign(p, { windSpeed: Math.hypot(velocity[0], velocity[1]), windAngle: Math.atan2(velocity[1], velocity[0]), windZ: velocity[2] });
+    if (gust !== undefined) p.windGust = gust;
+    if (pressure !== undefined) p.windPressure = pressure;
   }
   get dt(): number {
     return this.solver.params.dt;
@@ -1766,9 +1803,9 @@ export class World {
    * Add a static triangle mesh (docs/WORLD_COLLIDERS_DESIGN.md §7.1, STE-3343 WC-4): a three.js BufferGeometry
    * (its position attribute and index) or { positions, indices? }, cooked here (welded, cleaned, active edges
    * flagged, a BVH built: `body.cook` reports it) and uploaded to the geometry buffer. A fixed body whose
-   * position is its box's centre (the geometry's own frame is placed by `position` and `rotation`); spheres,
-   * capsules (WC-5) and particles collide with its triangles from their front side (or both, `doubleSided`),
-   * boxes and hulls do not collide with it yet (WC-6), and raycasts hit both sides. Null when the world is full (maxBodies). Throws,
+   * position is its box's centre (the geometry's own frame is placed by `position` and `rotation`); every dynamic
+   * shape (spheres, particles, capsules from WC-5, boxes and hulls from WC-6) collides with its triangles from their
+   * front side (or both, `doubleSided`), and raycasts hit both sides. Null when the world is full (maxBodies). Throws,
    * changing nothing: on bad geometry (non-finite positions, no triangles left, more than 2^21), with SDF
    * collisions, a collision backend, custom shaders, fixed storage or sensors, and for sensor or mass options.
    * The first mesh compiles the geometry variants; a World that never adds one compiles nothing new.
@@ -1812,18 +1849,8 @@ export class World {
     } finally {
       if (!body) this.solver.freeGeometry(offset);
     }
-    this.hadStaticMesh ||= body !== null;
-    if (body && this.slots.some((b) => b?.alive && !b.fixed && passesThroughMeshes(b.shape))) this.warnMeshShapes();
     return body;
   }
-
-  /** Once: dynamic boxes and hulls pass through static meshes until their narrowphase lands (WC-6). */
-  private warnMeshShapes(): void {
-    this.warnOnce('mesh-shapes', 'addStaticMesh: only spheres, capsules and particles collide with static meshes so far; dynamic boxes and hulls pass through them (docs/WORLD_COLLIDERS_DESIGN.md WC-6)');
-  }
-
-  /** A static mesh was added (the mesh warning stands for it; heightfields warn on their own). */
-  private hadStaticMesh = false;
 
   /**
    * Add a heightfield (docs/WORLD_COLLIDERS_DESIGN.md §2, §7.2, STE-3343 WC-8): `rows` × `columns` heights over
@@ -2021,10 +2048,7 @@ export class World {
     if (pin) this.hullPins.set(body, pin);
     if (this.free.length) this.free.pop();
     this.occupy(body);
-    if (!body.fixed && this.solver.hasGeometry) {
-      if (passesThroughMeshes(shape) && (this.hadStaticMesh || !this.solver.hasHeightfields)) this.warnMeshShapes();
-      if (passesThroughHeightfields(shape) && this.solver.hasHeightfields) this.warnHeightfieldShapes();
-    }
+    if (!body.fixed && this.solver.hasHeightfields && passesThroughHeightfields(shape)) this.warnHeightfieldShapes();
     return body;
   }
 
@@ -2809,7 +2833,9 @@ export class World {
     const touches = (e: PlacedEnd) => 'set' in e && e.set === set;
     for (const d of [...this.distances, ...this.pendingDistances]) if (d.ends.some(([a, b]) => touches(a) || touches(b))) d.remove();
     for (const b of [...this.bends, ...this.pendingBends]) if (b.set === set) b.remove();
+    for (const e of [...this.aeros, ...this.pendingAeros]) if (e.set === set) e.remove();
     for (const a of [...this.attachments, ...this.pendingAttachments]) if (a.set === set) a.remove();
+    if (this.selfColliding.delete(set)) this.updateSelfRanges();
     set.markRemoved();
     this.liveSets.delete(set);
     this.particleWrites.delete(set);
@@ -2826,7 +2852,8 @@ export class World {
    * `anchor`) and world points, at least one end of each a particle. A particle tied to a rigid
    * body like a rope is a distance constraint (or an attachment at the particle), never a ball
    * joint with an offset on the particle: a particle has no rotation to carry an offset. Opt-in
-   * `strainLimit` (2026-12-03, STE-3653 D3-2): see DistanceOptions.strainLimit.
+   * `strainLimit` (2026-12-03, STE-3653 D3-2): see DistanceOptions.strainLimit. Opt-in `damping`
+   * (2026-12-04, STE-3653 D3-6): see DistanceOptions.damping.
    */
   addDistanceConstraints(set: ParticleSet, pairs: ArrayLike<number> | readonly (readonly [number, number])[], options: DistanceOptions): DistanceConstraints;
   addDistanceConstraints(pairs: readonly (readonly [DistanceEnd, DistanceEnd])[], options: DistanceOptions): DistanceConstraints;
@@ -2859,6 +2886,9 @@ export class World {
     const strainLimit = options!.strainLimit ?? 0;
     checkStrainLimit(strainLimit, what);
     if (strainLimit > 0 && stiffness === 'hard') throw new Error(`${what}: a strainLimit is for finite stiffness; a hard element already holds its length`);
+    const damping = options!.damping ?? 0;
+    checkRayleighDamping(damping, what);
+    if (damping > 0 && stiffness === 'hard') throw new Error(`${what}: damping is for finite stiffness; a hard element already holds its length`);
     const ends = pairs.map((pair, k): [PlacedEnd, PlacedEnd] => {
       if (!Array.isArray(pair) || pair.length !== 2) throw new TypeError(`${what}: pair ${k} has two ends`);
       const [a, b] = [this.distanceEnd(pair[0], what), this.distanceEnd(pair[1], what)];
@@ -2866,6 +2896,7 @@ export class World {
       if ('set' in a && 'set' in b && a.set === b.set && a.index === b.index) throw new Error(`${what}: pair ${k}: a particle to itself`);
       if ('body' in a && 'body' in b) throw new Error(`${what}: pair ${k}: at least one end is a particle`);
       if (strainLimit > 0 && ('body' in a || 'body' in b)) throw new Error(`${what}: pair ${k}: a strainLimit needs particles or world points at both ends, not a rigid body`);
+      if (damping > 0 && ('body' in a || 'body' in b)) throw new Error(`${what}: pair ${k}: damping needs particles or world points at both ends, not a rigid body`);
       return [a, b];
     });
     const rest = new Float32Array(ends.length);
@@ -2875,7 +2906,9 @@ export class World {
       if (!(r >= 0 && Number.isFinite(Math.fround(r)))) throw new RangeError(`${what}: rest is a finite length of at least 0 (one, or one per pair)`);
       rest[k] = r;
     }
-    const constraints = new DistanceConstraints(this, ends, stiffness, rest, strainLimit);
+    // The damping variant now, so a World that cannot hold it says so at the call
+    if (damping > 0) this.solver.enableDamping();
+    const constraints = new DistanceConstraints(this, ends, stiffness, rest, strainLimit, damping);
     this.pendingDistances.push(constraints);
     return constraints;
   }
@@ -2888,8 +2921,8 @@ export class World {
    * from where the particles are now (as the World knows them). The rest shape is flat: an element
    * added on a folded hinge pulls it flat (no curved rest yet). Opt-in: the World compiles the
    * bending variant of its solve, particle and topology modules at the first call. Placed at the
-   * next step. Measured on the M4 Max only
-   * (docs/FINDINGS.md, STE-3653 D3-4).
+   * next step. Opt-in `damping` (2026-12-04, STE-3653 D3-6): see BendingOptions.damping. Measured on
+   * the M4 Max only (docs/FINDINGS.md, STE-3653 D3-4, D3-6).
    */
   addBending(set: ParticleSet, quads: ArrayLike<number> | readonly (readonly [number, number, number, number])[], options: BendingOptions): BendingElements {
     const what = 'addBending';
@@ -2907,6 +2940,8 @@ export class World {
     if (!flat.length || flat.length % 4) throw new RangeError(`${what}: at least one element, four indices each`);
     const stiffness = options?.stiffness;
     if (typeof stiffness !== 'number' || !(stiffness > 0) || !Number.isFinite(Math.fround(stiffness))) throw new RangeError(`${what}: stiffness is finite and above 0 (N·m), not ${String(stiffness)}`);
+    const damping = options.damping ?? 0;
+    checkRayleighDamping(damping, what);
     for (const i of flat) this.checkParticle(set, i, what);
     const positions = this.particleState(set, 'positions');
     const at = (i: number) => positions.subarray(3 * i, 3 * i + 3);
@@ -2928,9 +2963,106 @@ export class World {
     }
     // The variant now, so a World that cannot hold bending says so at the call
     this.solver.enableBending();
-    const bending = new BendingElements(this, set, Uint32Array.from(flat), K, c, stiffness);
+    if (damping > 0) this.solver.enableDamping();
+    const bending = new BendingElements(this, set, Uint32Array.from(flat), K, c, stiffness, damping);
     this.pendingBends.push(bending);
     return bending;
+  }
+
+  /**
+   * Aerodynamic triangles (2026-12-04, STE-3653 D3-5, docs/CLOTH_DESIGN.md §5.5): one per triangle of
+   * a mesh on `set`, three particle indices each (flat, or [i, j, k] each). Each is pushed by the
+   * World's wind (World.wind) less its own mean velocity: pressure drag ½ρC_d A (n·u)|n·u| along its
+   * normal and 6% skin friction along it (the sail's model), a third on each vertex, with an implicit
+   * damping block so strong wind on light cloth stays stable. `drag` scales the wind's pressure
+   * coefficient. Opt-in: the World compiles the aero variants (with the four-endpoint ones) at the
+   * first call; refused where bending is (sleep, fixed storage). Placed at the next step. Measured on
+   * the M4 Max only (docs/FINDINGS.md).
+   */
+  addAero(set: ParticleSet, triangles: ArrayLike<number> | readonly (readonly [number, number, number])[], options: AeroOptions = {}): AeroElements {
+    const what = 'addAero';
+    this.assertLive(what);
+    if (!this.maxParticles) throw new Error(`World.${what}: this World has no particle region: create it with maxParticles`);
+    if (!(set instanceof ParticleSet)) throw new TypeError(`${what}: set is a ParticleSet`);
+    const flat: number[] = [];
+    if (triangles == null || typeof triangles.length !== 'number') throw new TypeError(`${what}: triangles are particle indices, [i, j, k] each or flat`);
+    for (let n = 0; n < triangles.length; n++) {
+      const item = triangles[n];
+      if (typeof item === 'number') flat.push(item);
+      else if (Array.isArray(item) && item.length === 3) flat.push(...(item as number[]));
+      else throw new TypeError(`${what}: triangles are particle indices, [i, j, k] each or flat`);
+    }
+    if (!flat.length || flat.length % 3) throw new RangeError(`${what}: at least one triangle, three indices each`);
+    if (options === null || typeof options !== 'object') throw new TypeError(`${what}: options are { drag? }`);
+    const drag = options.drag ?? 1;
+    if (typeof drag !== 'number' || !(drag > 0) || !Number.isFinite(Math.fround(drag))) throw new RangeError(`${what}: drag is finite and above 0, not ${String(drag)}`);
+    for (const i of flat) this.checkParticle(set, i, what);
+    for (let e = 0; e < flat.length / 3; e++) if (new Set(flat.slice(3 * e, 3 * e + 3)).size !== 3) throw new Error(`${what}: triangle ${e}: three different particles`);
+    // The variant now, so a World that cannot hold it says so at the call
+    this.solver.enableAero();
+    const aero = new AeroElements(this, set, Uint32Array.from(flat), drag);
+    this.pendingAeros.push(aero);
+    return aero;
+  }
+
+  /** @internal AeroElements.setEnabled. */
+  enableAero(aero: AeroElements, on: boolean): void {
+    this.assertLive('AeroElements.setEnabled');
+    if (!aero.holding || aero.world !== this) throw new Error('AeroElements.setEnabled: they were removed');
+    aero.setOn(on);
+    if (aero.slots.length) this.solver.setAeroDrag(aero.slots, on ? aero.drag : 0);
+  }
+
+  /** @internal AeroElements.remove. */
+  removeAero(aero: AeroElements): void {
+    this.assertLive('AeroElements.remove');
+    aero.markRemoved();
+    this.pendingAeros = this.pendingAeros.filter((e) => e !== aero);
+    if (this.aeros.delete(aero)) this.solver.releaseJoints(aero.slots);
+  }
+
+  /**
+   * @internal Cloth (STE-3653 D3-7, docs/CLOTH_DESIGN.md §4.3 C1): whether `set`'s particles collide
+   * with each other and with every other self-colliding set's, as spheres of their radii, from the next
+   * step. Pairs joined by a distance or bending element stay apart (the solver's no-collide list), and
+   * so do pairs given to excludeWhileHeld (a hinge's opposite vertices). The first set turned on compiles
+   * the self-collision broadphase; refused with sleep (and by the solver with islands or fixed storage).
+   */
+  setSelfCollision(set: ParticleSet, on: boolean): void {
+    const what = 'setSelfCollision';
+    this.assertLive(what);
+    if (!(set instanceof ParticleSet) || !this.liveSets.has(set)) throw new Error(`World.${what}: set is a live ParticleSet of this World`);
+    if (on === this.selfColliding.has(set)) return;
+    if (on) this.selfColliding.add(set);
+    else this.selfColliding.delete(set);
+    try {
+      this.updateSelfRanges();
+    } catch (error) {
+      if (on) this.selfColliding.delete(set);
+      throw error;
+    }
+  }
+
+  /**
+   * @internal Cloth (STE-3653 D3-7): particles a and b of `set` (the particle indices of `list`'s
+   * (k, a, b) triples) do not collide while constraint k of `d` holds (its record live, with a
+   * stiffness), from the step that places `d`: a hinge's two opposite vertices, kept apart by its
+   * interior edge. Gone with the constraint.
+   */
+  excludeWhileHeld(set: ParticleSet, d: DistanceConstraints, list: Uint32Array): void {
+    const what = 'excludeWhileHeld';
+    this.assertLive(what);
+    if (!(list.length % 3 === 0 && list.every((x, i) => (i % 3 === 0 ? x < d.count : x < set.count)))) throw new RangeError(`World.${what}: list is (constraint, particle, particle) triples within d and set`);
+    this.pendingExclusions.push({ set, d, list });
+  }
+
+  /** @internal Whether `set` is self-colliding (setSelfCollision). */
+  isSelfColliding(set: ParticleSet): boolean {
+    return this.selfColliding.has(set);
+  }
+
+  private updateSelfRanges(): void {
+    this.solver.setSelfCollisionRanges([...this.selfColliding].map((set) => ({ first: set.offset, count: set.count })));
   }
 
   /** @internal BendingElements.setEnabled. */
@@ -3409,7 +3541,7 @@ export class World {
           const [a, b] = 'point' in y ? [y, x] : [x, y];
           const index = (e: PlacedEnd) => ('point' in e ? -1 : 'body' in e ? e.body.index : slot(e.set, e.index));
           const anchor = (e: PlacedEnd) => ('point' in e ? e.point : 'body' in e ? e.anchor : [0, 0, 0]);
-          return { a: index(a), b: index(b), rA: anchor(a), rB: anchor(b), stiffness: stiffnessValue(d.stiffness), rest: d.rest[k], ...(d.strainLimit > 0 ? { limit: d.strainLimit } : {}) };
+          return { a: index(a), b: index(b), rA: anchor(a), rB: anchor(b), stiffness: stiffnessValue(d.stiffness), rest: d.rest[k], ...(d.strainLimit > 0 ? { limit: d.strainLimit } : {}), ...(d.damping > 0 ? { damping: d.damping } : {}) };
         });
         d.slots = this.solver.appendDistances(specs);
         this.distances.add(d);
@@ -3425,9 +3557,33 @@ export class World {
           K: b.K.subarray(4 * e, 4 * e + 4),
           c: b.c[e],
           stiffness: b.enabled ? b.stiffness : 0,
+          ...(b.damping > 0 ? { damping: b.damping } : {}),
         }));
         b.slots = this.solver.appendBends(specs);
         this.bends.add(b);
+      }
+    }
+    if (this.pendingAeros.length) {
+      const pending = this.pendingAeros;
+      this.pendingAeros = [];
+      for (const e of pending) {
+        const specs = Array.from({ length: e.count }, (_, t) => ({
+          x: Array.from(e.triangles.subarray(3 * t, 3 * t + 3), (i) => slot(e.set, i)),
+          drag: e.enabled ? e.drag : 0,
+        }));
+        e.slots = this.solver.appendAeros(specs);
+        this.aeros.add(e);
+      }
+    }
+    if (this.pendingExclusions.length) {
+      const pending = this.pendingExclusions;
+      this.pendingExclusions = [];
+      for (const { set, d, list } of pending) {
+        // A constraint removed before it was placed takes its pairs with it
+        if (!this.distances.has(d) || !this.liveSets.has(set)) continue;
+        const pairs = [];
+        for (let i = 0; i < list.length; i += 3) pairs.push({ a: set.offset + list[i + 1], b: set.offset + list[i + 2], slot: d.slots[list[i]] });
+        this.solver.excludeParticlePairs(pairs);
       }
     }
     if (this.pendingAttachments.length) {
@@ -4233,6 +4389,7 @@ export class World {
     this.worldRetargets.clear();
     this.pendingDistances = [];
     this.pendingBends = [];
+    this.pendingAeros = [];
     this.pendingAttachments = [];
     this.particleWrites.clear();
     this.targetWrites.clear();

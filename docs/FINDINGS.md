@@ -72,6 +72,476 @@ with no other GPU work running (checked before and after each run).
 
 Not measured: the M1 and GTX 1080, and browsers. Chrome's per-call encode cost differs from Dawn's in
 Node, and the GPU floor would then dominate. No browser automation was used.
+## 2026-12-04 — Rayleigh damping matches backward Euler's ratio; slow sheets are iteration-limited; a garment at 60 Hz needs 20–40 iterations, not damping (STE-3653, D3-6)
+
+Opt-in stiffness-proportional damping β on distance and bending elements (API: [Rayleigh damping](API.md#rayleigh-damping-d3-6-2026-12-04-ste-3653);
+design, departures and the acceptance table: [CLOTH_DESIGN](CLOTH_DESIGN.md) "D3-6 progress note"). Measured with
+`tests/rayleigh-damping-ref.test.ts`, `tests/rayleigh-damping.test.ts`, `tests-gpu/rayleigh-damping.gpu.test.ts` and
+`scripts/cloth-damping.ts` (`docs/measurements/cloth-damping-2026-12-04.json`). M4 Max, Node, Dawn (`apple · metal-3`),
+near the origin. Nothing here is for the M1 or the GTX 1080.
+
+- **Damping ratio.** A mode gains the ratio backward Euler predicts for β: a CPU spring–mass oscillator to three
+  figures (0.0098, 0.0246, 0.0491 at β 2, 5, 10 ms); a GPU sheet's first mode (ω 21.3, 240 Hz, 60 iterations)
+  0.0057, 0.0114, 0.0231 at β 0.5, 1, 2 ms against 0.0053, 0.0106, 0.0212 (7–9% above; bound 15%). β ≈ 2ζ/ω.
+  Measuring it needed the mode's own coordinate (inverse iteration, φᵀM(x − x₀)): a point's height mixed a fast
+  stretch mode with a slow gravity sway and read 0.060 against 0.017.
+- **Energy.** A sheet released from two corners never gains energy over a step at 320 iterations and ends lower the
+  larger β (0.19094, 0.19085, 0.19056 J at β 0, 2, 10 ms). At 20 iterations it gained up to 2.1e-2 J a step with no
+  damping at all (unconverged Gauss–Seidel), so a per-step energy check is only meaningful when converged.
+- **A damped stiff edge needs its damping force in the geometric stiffness.** Without it, damping a 2e4 N/m garment
+  raised its peak strain from 5.1% to 33% (20 iterations, β 1 ms) and diverged at 240 Hz with β 10 ms (kinetic
+  energy 470 J/kg at 6 s); with it, 6.3% and a stable 2.3%.
+- **The D3-4 creep is the iteration count.** The clamped 21 × 21 sheet's droop e-folds in 130, 32 and 8 s at 20, 80
+  and 320 iterations at 60 Hz (13.2%, 45.3%, 91.4% of exact at 20 s), the same for k 1 and 10 N·m; 20 iterations at
+  120 Hz and 40 at 60 Hz both reach 25.6%. Damping slows it (8.0% at β 10 ms, 1.5% at 100 ms); switching the
+  penalty ramp off is worse (2.6%) though not a clean test of the bending ramp (the hard edges then start at the
+  penalty cap). Kinetic energy reads ≤ 1e-7 J/kg throughout: it is not a settling test.
+- **A garment-like cloth at 60 Hz** (1 m at 2.5 cm, 0.2 kg/m², 2e4 N/m, `strainLimit` 0.02, bending 2e-5 N·m, onto a
+  sphere; reference 160 iterations at 240 Hz: drape coefficient 0.195, 6 folds, peak strain 1.0%): 20 iterations
+  settle at 0.200 (end strain 0.3%) with a 5.1% peak on landing; 40 iterations or 20 at 120 Hz hold the peak to
+  3.3% and 3.1%; 10 iterations peak at 29%. All practical settings fold finer (9–11 folds). Damping did not help:
+  β 1 ms raised the peak to 6.3% and 3.9% at 20 and 40 iterations and moved the drape by up to 0.06. Frame times
+  (5.9 ms at 20 iterations, 12.2 at 40 in the first run; about 3× that in a rerun beside other GPU work) are
+  tracking numbers only.
+
+## 2026-12-04 — Aerodynamic triangles: parity in steady wind, flags hold a 2% strain limit in gusts, 1,024 flags at 34 ms a step (STE-3653, D3-5)
+
+Opt-in aero elements on cloth triangles in the World's wind (API: [Aerodynamics](API.md#aerodynamics-d3-5-2026-12-04-ste-3653);
+design, departures and the acceptance table: [CLOTH_DESIGN](CLOTH_DESIGN.md) "D3-5 progress note"). Measured with
+`tests/aero-ref.test.ts`, `tests/aero.test.ts`, `tests-gpu/aero.gpu.test.ts`, `tests-gpu/flag-field.gpu.test.ts` and a
+scratch timing script (not committed; its numbers are in `docs/measurements/cloth-aero-2026-12-04.json`). M4 Max, Node,
+Dawn (`apple · metal-3`), branch `ste-3653-aero` from `main` at `5ae4d68`. Every scene is within 40 m of the origin
+(STE-3701 covers f32 far from it). Nothing here is for the M1 or the GTX 1080.
+
+- **Parity.** Seeded single steps on an 8 × 8 corner-hung sheet of hard edges with an element on every triangle, in
+  steady wind ([0, 4, 1] and [3, −6, 0] m/s): poses within 6.2e-7 and 5.0e-7 m over two steps (bound 1e-6 a step).
+  Gusts are not in the parity runs: their phases follow the GPU's step count, which a seeded solver does not share
+  with the reference.
+- **A flag in gusty wind holds its strain limit.** A 1.2 × 0.8 m flag of 0.15 kg/m² (bending 1e-4 N·m, two hoist
+  corners pinned) in 12 m/s with gusts of 40%, 120 Hz, 20 iterations, 10 s: finite, no overflow, largest edge
+  strain 2.12% with `strainLimit` 0.02 (2.61% without), centroid at least 0.58 m downwind from 2 s.
+- **A sheet in the plane of gravity does not fold by itself.** The still-air control first kept its centroid at
+  0.60 m (where it started): stiff in its plane and with nothing out of it, it had nothing to fold it. Tilted 0.05 rad
+  it hangs, 0.38 m at 10 s (bound 0.45). The same holds for the flag field's flags, pinned along the whole hoist: their
+  mean centroid stayed at 0.479 m along the wind at every speed and count, so that measure shows the flags stream
+  but not how hard the wind pushes.
+- **The flag field at scale.** 16 × 11 flags (0.9 × 0.6 m), whole hoist pinned, 2% strain limit, bending 1e-4 N·m,
+  120 Hz, 10 iterations: 16 flags at 9 m/s for 10 s and at 20 m/s for 5 s, and 1,024 flags (180,224 particles,
+  307,200 aero triangles) for 2 s: all finite, no overflow, largest strain 1.51%, 2.11% and 2.65% (bound 3%). Step
+  time 2.91 ms at 16 flags and 33.6 ms at 1,024 (wall clock, a wait for the GPU every 10 steps, no other GPU work
+  seen). An earlier run of the same test beside another worker's GPU suite read 216 ms a step at 1,024 flags.
+- **What a step costs.** On the same field at 10 iterations, the same flags without aero take 3.2, 5.9 and 26.1 ms
+  at 16, 256 and 1,024 flags, with it 3.2, 7.6 and 32.5 (1.0×, 1.29×, 1.24×); quadratic bending is the larger cost
+  (aero without bending: 2.1, 4.2 and 19.5 ms); the strain limit costs nothing measurable here. Stretch alone: 1.8,
+  2.8 and 12.8 ms. Either variant raises the colouring to 28 rounds after warm-up, against 12 for stretch alone.
+- **With self-collision (D3-7).** Two self-colliding flags 55 mm apart across a crosswind, the near one at three times
+  the drag, 120 Hz, 20 iterations, 10 s: closest unjoined pair 42.7 mm (r 25 mm, bound 14 mm), strain 2.16%; without
+  self-collision they pass through each other (1.1 mm, strain 3.20%).
+## 2026-12-04 — Friction anisotropy and deep-contact recovery (STE-3702)
+
+What was run: `scripts/contact-stability.ts` (new cases `stop` and `fused`, pour traces and top speeds, every case
+keeping its duration at another dt), the four GPU tests the up-aware contact basis failed ("Hull and box contact stability", below), the
+settling suites (`avbd3d-gpu`, `body-frame-inertia-stability`, `capsules`, `ragdoll-pile`, `box-hull-mesh`, `hulls`,
+`showcase-mass-ratio`), with prototype shader changes switched by hand and reverted (none of them is in the shaders).
+M4 Max, Dawn/Metal, `main` at `02da7fd`; GPU shared with other runs, so no timings. GPU pours are not bit-reproducible.
+
+**A. Why a stable friction basis made four scenes worse.**
+
+- *Not a square clamp.* Friction is clamped to a circle in both the reference (`manifold.ts` evaluate) and the
+  shader (`evalContact`): |F_t| ≤ μ|F_n| on the two tangent rows together.
+- *The anisotropy is `massPenalty`'s.* A 0.4 m box set down sliding at 3 m/s (μ 0.5; Coulomb 0.900 m) on a fixed
+  floor: the reference stops at 0.8747 m at every heading. The GPU with World defaults: 1.3240 m at 0° to the
+  basis, 1.2625 m at 22.5° (ending 5.6° off its heading), 1.1263 m at 45°, the same with z up and y up (a fixed
+  floor's normal never flips). Turning the GPU-only rules off one at a time, only `massPenalty: false` restores
+  0.874 m at every heading. With it, a contact's normal row starts at the lighter body's m/dt² but the friction rows
+  still start at PENALTY_MIN and ramp per axis (β|C_y|, β|C_z|): friction stays inside the cone, penalty-limited,
+  F_t = (k_y C_y, k_z C_z) is not along the slip, and how strong it is depends on the heading in the basis.
+- *What the flips did.* On a dynamic slab (a turned face: a noisy normal) with y up, the old basis's random flips
+  mix the two axes: +17.8 / +19.4 / +22.5 / +22.8% at 0 / 22.5 / 45 / 67.5°; the up-aware basis gives the z-up
+  numbers, +12.5 / +23.9 / +14.0 / +23.9% (5.47° off heading at 22.5° and 67.5°); `massPenalty` off: +1.1% at every
+  heading with either basis. A flip also turns the warm-started tangential λ by 90°, which releases static friction:
+  with the up-aware basis and tangential λ not warm-started, the chair pile settles (0.000028 J) but the cylinder
+  dips further (0.2403).
+- *Two of the four bounds are inside the scenes' chaos.* Shipped code (old basis), gravity scaled by 1 ± 1e-6 to
+  1e-5 (ten runs): the showcase 1,000-body pile with the ball passes 1 of 10 (farthest 6.30 m unperturbed, 8.76-15.38
+  m otherwise, bound 6.5), the 200 ragdolls 6 of 10 (past a limit 19.9° or 66.3°, bound 30°; still moving up to
+  4.3%, bound 2%). The chair pile and the tilted cylinder do not move with these perturbations (0.00021 J, 0.24703 m).
+  So the showcase and ragdoll bounds pass on one trajectory; any change to contact arithmetic re-rolls them.
+- *Remedies prototyped (GPU only: the reference has no `massPenalty` and is already isotropic).*
+  V1, friction rows start at the same m/dt² as the normal row (at the four warm-start sites: contact reuse,
+  narrowphase, staged geometry contacts, SDF bridge): 0.9808 m at every heading (+9.0%), z up and y up, both bases,
+  fixed floor and slab, under 0.001° off heading. V2, both tangent penalties ramped together by β|C_t|: isotropic on
+  the fixed floor but still +47%, and 12.5-28.7% by heading on the slab.
+
+| Test (bound) | Shipped | Up-aware | V1 | Up-aware + V1 | V2 | Up-aware + V2 |
+|---|---|---|---|---|---|---|
+| ragdolls, past a limit (< 30°) / moving (≤ 2%) | 19.9° / 1.77% | pass / 2.41% | 155.9° | 198.0° | 16.0° / 1.45% | 16.0° / 1.05% |
+| chair pile, energy (< 0.01 J) | 0.0002 | 0.0398 | 0.0000066 | 0.0000034 | pass | 0.0101 |
+| cylinder, lowest centre (> 0.245 m) | 0.2470 | 0.2444 | 0.2503 | 0.2503 | 0.2386 | 0.2386 |
+| showcase with the ball, farthest (< 6.5 m) | 6.30 | 10.87 | 9.45 | 6.29 | 6.30 | 11.87 |
+
+  Over the same ten gravity perturbations, up-aware + V1 passes the showcase bound 10 of 10 (6.27-6.30 m; shipped 1)
+  and the ragdoll bound 1 of 10 (past a limit 11.5-227.7°, separation up to 250 mm against 72.6; shipped 6 of 10).
+- *Outcome.* No combination meets all four bounds. Up-aware + V1 meets three with margin (chair and cylinder better
+  than shipped, the showcase on every perturbation) and makes Coulomb friction direction- and up-independent, but with
+  friction at full strength the ragdolls' joints are overrun: what that needs (joint rows' own penalties, limb
+  masses, the ragdoll bounds) is a separate question. Both stay off; nothing in this entry changes a default.
+
+**B. Deep-contact recovery.** Two opt-ins in the reference (`Solver.depenetrationSpeed`, `deepAlpha`, `deepDepth`;
+off by default, the oracle unchanged; `tests/contact-recovery-ref.test.ts`): the correction a normal row asks for in a
+step is at most `depenetrationSpeed · dt` (a first version cut a row's force when the bodies separated faster than
+that beyond the correction; it changed nothing anywhere and was replaced), and the depth past `deepDepth` is corrected
+at `deepAlpha` instead of α. GPU numbers from a prototype of the same two lines in `evalContact` (reverted).
+
+| Case | Shipped | Cap 1 m/s | deepAlpha 0.9 (5 mm) + cap 1 | α 0.95 | dt 1/120 |
+|---|---|---|---|---|---|
+| reference, 0.1 m cube at 8 m/s ×100: below the floor | 4 | 4 | 4 | 6 | 0 |
+| reference slap at 8 rad/s: deepest / left at 2 s | 2.58 / 1.12 cm | same | 1.41 / 0.48 cm | 0.90 / 0.01 cm | 0.45 / 0.08 cm |
+| reference 1,000-box drop: contacts deeper than 0.1 m at 2 / 4 s (deepest at 4 s) | 12 / 5 (0.568 m) | 12 / 5 (0.568 m) | 0 / 0 (0.031 m) | 0 / 0 (0.075 m) | 0 / 0 (0.037 m) |
+| GPU cube pour, lost per seed 37 / 1 / 2 (fastest m/s) | 1 / 6 / 2 (119) | - | 2 / 1 / 1 (26) | 2 / 3 / 4 (108) | 0 / 0 / 0 (12) |
+| GPU hull pour, lost (fastest m/s) | 67 / 55 / 67 (23,186) | - | 35 / 39 / 103 (2.3e6) | 39 / 71 / 49 (19,489) | 1 / 0 / 0 (12) |
+| GPU 0.1 m tetrahedron at 8 m/s ×100: below the floor | 55 | - | 10 | - | 26 |
+
+- *Why neither opt-in stops the launches.* Traced (pour, seed 2, hulls; `--trace 207`): a 0.1 m tetrahedron
+  (1.7e-4 kg) falling at 6.8 m/s meets the floor; in that one step its normal penalty ramps to 4.7e5 and λ to -5.6e6
+  N (stopping it takes about 0.07 N), λ/k ≈ 12 m, and it leaves at 2,315 m/s. The rows' Taylor error stays negative
+  while the body, whose inertia is ~1e-7 kg m², turns through radians an iteration, so the dual keeps adding k·C. The
+  correction target is not what launches it (at α 0.99 the target is 1% of the depth), so a cap on it cannot help; a
+  faster correction feeds the same ramp (hull launches up to 6.9e5 m/s with deepAlpha alone).
+- *Settling with deepAlpha 0.9 (5 mm) on the GPU, with or without the cap:* the 1,200 and 1,000-capsule piles settle
+  as well or better (2 moving, fastest 0.026 against 7 and 0.066); regressions: 10,000:1 slabs drift 20.6 mm sideways
+  (bound exceeded; shipped 6.5), the ragdoll pile's sweep separates a joint 176 mm (shipped 62), a box tumbling over a
+  mesh travels 1.388 m against 1.127 on a box. It also fails the tests that compare with the reference's defaults, as
+  expected.
+- *dt 1/120 through World.* A pour of 4,096 boxes of 0.12-0.2 m: 1 lost (dt 1/60: 100-107), held by the new
+  `tests-gpu/small-fast-bodies.gpu.test.ts`. The WC-6 first-run pour (half 0.1 m hulls) through World at 1/120:
+  87-178 lost, launches up to 4.6e13 m/s, and one y-up run went non-finite at its sixth read (a defect of its own:
+  buffers must stay finite); tetrahedra only: 377 of 4,096 (seeded from the reference: 52). The earlier note that
+  `World.create({ dt: 1 / 120 })` lost 1 of the WC-6 hull pour came from the reference-seeded solver; API.md is
+  corrected.
+- *Recommendation.* For boxes and cube-like hulls: dt 1/120 (already an option; twice the steps). For bodies as light
+  and sharp as a 0.1 m tetrahedron nothing measured here is enough; the next candidates are a per-iteration limit on a
+  body's rotation (the linearisation is what fails) or penalties ramped relative to the pair's mass, and WC-12's
+  speculative contacts for tunnelling. `deepAlpha` with the cap (reference only) is the tool for bodies that stay
+  fused; making it a GPU default would change every resting contact deeper than 5 mm past the margin, so every
+  fingerprint and pin that has one, the stack-height comparison with the reference, and the four regressions above.
+
+## 2026-12-04 — f32 position precision away from the origin (STE-3701)
+
+Source: `main` at `e3e305c` plus the `f32-origin-precision` branch. API:
+[API.md "Position precision"](API.md#position-precision-opt-in--2026-12-04-ste-3701). Measured with
+`scripts/f32-origin.ts` (record: `docs/measurements/f32-origin-2026-12-04.json`), `scripts/f32-origin-lab.ts`,
+`scripts/position-precision-bench.ts`, `tests-gpu/position-precision.gpu.test.ts` and
+`tests/position-precision-variant.test.ts`. M4 Max, Node, Dawn (`apple · metal-3`). Another session's GPU
+tests shared the machine during the variant behaviour runs (not during the cost samples). Nothing here is
+for the M1 or the GTX 1080.
+
+**Reach.** Each case was run with every position offset by (d, d, d) and compared with the same case at
+d = 0. Default solver, World defaults unless stated:
+
+| Case (measure at 0 m) | 1 m | 10 m | 100 m | 1,000 m |
+|---|---|---|---|---|
+| Bending cantilever, the cloth worker's strip (droop 0.657 mm, exact 0.657) | −15.8% | −100% (never moves) | −100% | −100% |
+| Hanging 1 m sheet, distance elements only: sag (0.325 mm) / mean stretch (1.11e-4) | +0.04% / +0.07% | +6.9% / +6.6% | −13.1% / +4.5% | −12.2% / −14.9% |
+| Chain of 12 boxes on ball joints, released 10° from hanging: end's distance from the 0 m run's at 4 s / largest anchor gap (0.557 mm) | 6 µm / +0.02% | 2.9 mm / +0.8% | 143 mm / +0.7% | 1.40 m / +364% |
+| Stack of 10 boxes: mean speed over the 10th second (0.024 mm/s) / top's drop | −4% / 0 | +62% / +0.02% | +536% / +0.05% | +811% / +0.34% |
+| Box sliding down 10° at friction 0.15 for 3 s (1.161 m) | 0 | +0.01% | −1.19% | +1.55% |
+| 2 m pendulum at 5°, 20 s: period (2.841 s) / amplitude kept (0.499) | 0 / 0 | +0.01% / +0.08% | +0.10% / −0.12% | −0.53% / −4.68% |
+| Sphere rolling at 0.1 m/s for 5 s (500 mm) | 0 | +0.03% | −0.20% | −1.12% |
+| 64 boxes dropped with sleeping on: steps to sleep (220) | 0 | 0 | 0 | −13.6% (190) |
+
+Past 1%: the cantilever from 1 m, the sheet from 10 m, the stack's jitter from 10 m, the chain (its end
+4.0% of its length off at 100 m) and the slide from 100 m, the pendulum's amplitude, the roll and the
+sleep time at 1,000 m. Past 10%: the cantilever from 1 m, the stack's jitter from 10 m, the sheet from
+100 m, the chain (38.8% of its length) and the sleep time at 1,000 m. Stiff, slowly converging soft
+elements go first, at metres. Rigid bodies keep their gross motion to 100 m, and jitter and lose energy
+past that.
+
+**Mechanism: the primal update `x ← x − dx` loses the bits.** In a CPU model of the AVBD primal
+(`scripts/f32-origin-lab.ts`: a 10-particle vertical chain, k 3e3 N/m, 20 iterations, 30 s; f64 with f32
+rounding switched on at one site at a time), the stretch against the exact 179.85 µm:
+
+| f32 at | 0 m | 1 m | 10 m | 100 m | 1,000 m |
+|---|---|---|---|---|---|
+| the update `x − dx` | −0.51% | −1.19% | −11.45% | −83.03% | −100% |
+| the inertial target `x + v h + g h²` | 0 | 0 | 0 | 0 | +0.07% |
+| the constraint evaluation `x_a − x_b` | +0.01% | +0.01% | +0.13% | −2.16% | +16.0% |
+| the velocity `(x − x⁻) / h` | 0 | 0 | 0 | 0 | 0 |
+| all of them (as the GPU does) | as the update | | | | |
+
+A Newton step near rest moves a particle by less than half an ulp of its position (7.6 µm at 100 m),
+so the step is rounded away and the system stops where it is. More iterations do not help: each one
+rounds away again (the cloth worker measured −10.3% at 400 iterations at 1 m). Constraint evaluation from
+absolute positions is the second loss: a joint's error is the difference of two anchors, each rounded to
+ulp(x). That is noise of 61 µm a row at 1 km in the chain's hard rows, and the anchor gap there was 2.6 mm.
+The inertial target and the velocity recovery cost nothing measurable.
+
+**A second mechanism, found on the way: the compiler.** The fix keeps a sub-ulp part lo beside each
+position (below). Dawn's Metal backend reassociates float arithmetic: a two-sum's error term folds to 0,
+and `(hi_a − hi_b) + (lo_a − lo_b)` was regrouped so lo was rounded away again. With every hi difference
+behind an opaque `select` on a uniform, the cantilever's residual at 10 m, 100 m and 1 km went from
++0.24%, −0.74% and +4.9% to 0.00%, 0.00% and +0.01%. Two other suspects were measured and ruled out first:
+readback resolution (the droop read as hi + lo: unchanged) and rest geometry from unrounded positions
+(the strip built from f32-rounded positions: unchanged, `--f32-rest`).
+
+**Remedies compared.** Each was prototyped as an opt-in variant of the solve and particle modules, compiled
+only when asked for (the variants share the hi + lo evaluation and the barrier):
+
+| Remedy | Cantilever 100 m / 1 km | Sheet sag 1 km | Stack jitter 100 m / 1 km | Chain end at 4 s, 1 km | Pendulum amplitude 1 km |
+|---|---|---|---|---|---|
+| default | −100% / −100% | −12.2% | +536% / +811% | 1.40 m | −4.68% |
+| (i) displacement from the step's start (`'displacement'`) | −7.7% / −54% | −5.6% | +711% / +6,966% | 0.2 mm | +0.02% |
+| (iii) compensated two-float position (`'compensated'`) | 0.00% / +0.01% | +1.6% (readback) | +0.3% / +26% | 0.03 mm | +0.02% |
+| (ii) a local origin, clustered scene | = the 0 m run, by construction | | | | |
+
+- **(i) Displacement.** The step is solved in displacement from x⁻ and added to the f32 position once, at
+  its end. It removes the in-step loss, but the end-of-step add rounds again, so motion under half an ulp
+  a step is still lost: the cantilever stalls short. A resting stack's tiny corrections are rounded every
+  step: its jitter is worse than by default.
+- **(iii) Compensated.** lo is carried between steps, so nothing is ever rounded away. Within 0.02% of the
+  0 m run in every case through 100 m (stack jitter +0.26%). At 1,000 m: stack jitter +26% (0.026 against
+  0.021 mm/s), the slide −0.47%, everything else within 0.02%, apart from measures read from World
+  positions (f32 hi, 61 µm resolution: sheet sag +1.6%, stretch +1.0%, chain gap +3.7%). Sleep at 220
+  steps at every offset.
+- **(ii) A local origin.** API sketch: `World.create({ origin: [x, y, z] })` and `world.setOrigin(p)` (a
+  rebase), with every position in and out of the World offset on the host in f64: body and particle poses,
+  world anchors, static meshes and heightfields, targets and pins, queries and their hits, contact events,
+  `BodyMesh` and `ClothMesh` placement. A scene clustered within a few metres of its origin then runs as at
+  0 m, which is exact by construction, with no GPU cost; a rebase rewrites every record once. It cannot help
+  bodies spread across a large world (say, two piles 2 km apart): one origin leaves one of them far away.
+  An origin per particle set or body group needs a per-body origin index and an origin table. Contacts and
+  joints between groups would then need the origins' exact difference (f64, or a two-float pair) in every
+  evaluation. There is no free field in the body record and no binding left in the primal (eight storage
+  buffers), so that version is a layout change. A single World origin is a sound feature for scenes that
+  move as a whole (a vehicle, a level streamed around the camera). It is not a substitute for (iii).
+  Not prototyped, so it has no cost row.
+
+**Cost** (`scripts/position-precision-bench.ts`; one solver per variant from the same scene, step times
+interleaved, the GPU time per phase from timestamp queries, median of 10 isolated steps). No other GPU work
+ran during this sample (the bench checks before and after). A first sample that overlapped other sessions'
+tests gave deltas within 0.07 ms of these.
+
+| Scene | Default: step / GPU / solve | `'compensated'` | `'displacement'` | Dispatches |
+|---|---|---|---|---|
+| Brick ring 9k (9,132 bodies, 4 iterations) | 1.486 / 1.442 / 0.655 ms | 1.638 / 1.573 / 0.852 ms (+10.2% a step) | 1.664 / 1.638 / 0.852 ms | 119, unchanged |
+| Box columns 100k (100,001 bodies, 4 iterations) | 2.959 / 2.884 / 1.442 ms | 3.171 / 3.080 / 1.704 ms (+7.2% a step) | 3.167 / 3.080 / 1.704 ms | 68, unchanged |
+
+The solve phase costs 0.20 to 0.26 ms more: each primal pass reads lo and the step-start fields as well,
+and each update does a transfer. No pass, dispatch, buffer or binding is added; the primal stays at eight
+storage buffers. The particle primal takes the same rewrite and was not benched separately.
+
+**What making `'compensated'` the default would change.** Every dynamic body's trajectory, by rounding
+(bodies near the origin by an ulp-scale amount a step; the stack at 0 m rests at 0.021 against 0.024
+mm/s). So every pinned trace fingerprint, GPU parity envelope and module digest that covers the solve
+modules would need re-recording. The fake-device fingerprints in `tests/body-frame-inertia-variant.test.ts`
+and the module texts are the first to fail. Fixtures of the CPU reference are untouched (the reference is
+f64). `World.read` is unchanged (hi). A custom `shaders.solve` would not take it. No buffer, binding or
+dispatch changes. (i) as the default would make resting stacks far out worse, and should not be used.
+(ii) is an API addition, not a default.
+
+**Recommendation.** Use `'compensated'` for any scene with stiff soft elements (bending, stiff sheets,
+strain-limited cloth) or slow rigid motion more than a metre or so from the origin. Do not make it the
+default yet. It costs 7% to 10% a step on the M4 Max (above), which every scene near the origin would pay
+for nothing. The target hardware (M1, GTX 1080) is unmeasured. A default change also re-records every
+pinned solve fingerprint. Revisit after measuring it there. Making it the default for Worlds with cloth or
+bending is the narrower option. `'displacement'` is kept only as the comparison above.
+
+## 2026-12-04 — Cloth self-collision C1: the crosswise acceptance holds at 10 iterations; fast folds need a smaller step (STE-3653, D3-7)
+
+Opt-in particle–particle sphere contacts between self-colliding cloths (API: [Self-collision](API.md#self-collision-d3-7-2026-12-04-ste-3653);
+departures and the acceptance table: [CLOTH_DESIGN](CLOTH_DESIGN.md) "D3-7 progress note"). Measured
+with `scripts/cloth-self-collision.ts` (record: `docs/measurements/cloth-self-collision-2026-12-04.json`)
+and `tests-gpu/self-collision.gpu.test.ts`. M4 Max, Node, Dawn (`apple · metal-3`), every scene near the
+origin (STE-3701 covers f32 far from it). Another agent's `scripts/f32-origin.ts` shared the GPU during
+part of the behaviour runs (seen with `pgrep`; the script's own check looks for bench and GPU-test
+processes and recorded none), so the pile's wall times are loose; the cost samples ran with no other
+GPU work seen. Nothing here is for the M1 or the GTX 1080. "Closest pair" is the closest two particles that no edge joins and that are not a hinge's
+two opposite vertices, sampled every 0.25 s; r is the particle radius, margin the contact margin (1 cm).
+
+- **Crosswise (D3-7's acceptance).** Two 1 × 0.5 m sheets (21 × 11, r 25 mm) dropped crosswise onto a
+  table: closest pair 21.7 mm at worst (bound r − margin − 1 mm = 14 mm) and 39.3 mm at rest, 6–8 s
+  (sphere contact 2r − margin − 1 mm = 39 mm), identical at 10, 20 and 40 iterations. Without
+  `selfCollision`: 0.3 mm (they pass through each other). With `strainLimit: 0.05` and `bending: 1e-3`
+  as well, 17.1 mm at worst (10 iterations, 5 s).
+- **Resting creep** (20 iterations): the top sheet slid 1.93 mm against the bottom one from 4 to 8 s on a
+  flat table (0.48 mm/s) and 1.01 mm on one tilted 15° (0.25 mm/s, friction 0.5): a sphere contact
+  keeps no sticking anchor (§4.3 expected slow creep).
+- **A sheet folding onto itself needs 120 Hz.** A 1 m sheet (21 × 21, r 25 mm) dropped edge-on: at
+  60 Hz the closest pair fell to 10.0, 7.2 and 10.7 mm at 10, 20 and 40 iterations (bound 14 mm),
+  settling to 39–39.5 mm by 6 s; at 120 Hz 35.3, 33.1 and 40.0 mm. Stepping every frame showed the
+  pairs: at 60 Hz, two particles two edges apart in a crease that closed in a step where particles
+  moved 41–84 mm, then separating at about 0.3 mm a step (AVBD's stabilisation removes an initial
+  overlap slowly). §4.3's tunnelling rule (relative travel below 2r a step) is not enough for this
+  bound: a closing travel above about r + 2 × margin before a pair is detected already breaks it.
+  The first version of the exclusions left out a hinge's two opposite vertices without `bending`, and
+  those were the fold's first closest pairs (6.2 mm at 10 iterations); fixed (the design's rule)
+  before every number here.
+- **Pile at the design's scale** (demo 4's case; 32 × 32 sheets, r 16.1 mm, onto a sphere and a box,
+  10 s, 20 iterations): closest pair 16.8, 12.1 and 12.6 mm for 16, 32 and 64 sheets (16k, 33k and 66k
+  particles; bound 5.1 mm: all held; demo 4's "≥ r" only at 16), finite, no overflow, 24k, 86k and 211k
+  contacts, 18, 19 and 22 colours. None settled at 10 s (KE 1.2e-5 to 4.4e-5 J/kg); the top at 922,
+  1060 and 1477 mm against a stacked thickness of 356, 712 and 1425 mm (the sphere props the small
+  piles up). Wall time with a readback every 0.25 s: 43, 85 and 185 ms a step.
+- **Cost against the same sheet without it** (10 iterations, interleaved, median; GPU time from
+  timestamps): a hanging sheet (no self-contacts) 1.00×, 1.01× and 1.03× wall (1.07×, 1.06×, 1.14× GPU)
+  at 2.5k, 10k and 40k particles; the same sheet crumpled on a floor 1.44×, 1.77× and 1.95× wall
+  (3.3, 4.0 and 7.2 ms a step against 2.3, 2.2 and 3.7), with 1.6k, 20k and 128k contacts against 0.6k,
+  2.1k and 8.6k, and 12, 16 and 20 colours against 7, 7 and 8. The broadphase adds no dispatch; the
+  extra dispatches (352, 432 and 512 against 252 and 272) follow the colour count. The 40k hanging
+  sheet also took 352 dispatches against 272 (10 colours against 8) with no contacts: not explained
+  here, recorded. **The
+  iteration count**: the acceptance cases measured the same at 10, 20 and 40 iterations; the step
+  size, not iterations, decides the fold.
+## 2026-12-04 — Hull and box contact stability: small fast bodies, deep landings and the y-up contact basis (STE-3702)
+
+What was run: `scripts/contact-stability.ts` (cases `pour`, `drop`, `hit`, `slap`, `slide`, `stack`), each scene
+built once in the 3D CPU reference (z up) and run there in f64, there with every body's state rounded to f32 after
+each step, and on `GpuSolver3D` seeded from it (World defaults; `--ref-options` turns the GPU-only rules off); and
+GPU test files with the change below on and off. M4 Max, Dawn/Metal, `main` at `5ae4d68`; GPU runs of piles are not
+bit-reproducible run to run (lost counts below vary by a few between identical runs, once 5 against 109).
+
+**1. Hull piles that explode** (WC-6's first pour: 234 of 4,096 lost against plain box walls). Not the hull
+narrowphase: the same pour with every hull replaced by a cuboid hull of a box's size loses none (as with boxes), and
+with the hulls collided as their boxes none. By shape (all hulls one shape, 0.1 m): irregular 171, tetrahedron 261
+(and 388 boxes beside them), octahedron 7, prism 3 lost; at 0.2 m only the tetrahedron (11, and 17 boxes). Plain
+0.1 m cubes do it too: 4-14 (once 109) of 4,096 per seed on the GPU, and **the reference does it** (f64 / f32-rounded: seed 37 2 / 5,
+seed 1 1 / 0, seed 2 3 / 4). One cube dropped at 8 m/s ends below the floor's top in 4 of 100 reference drops (5 of
+100 on the GPU); a 0.05 × 0.1 × 0.15 m box in 14 of 40 (GPU 20). Cause: a 0.1 m body falling at 6-8 m/s moves its
+own thickness in a step and contacts come only from the step's start (no speculative contacts), so it is found
+already deep; a vertex or edge landing then spins a light, small body at 60-130 rad/s (about what an inelastic vertex
+impact gives a 0.1 m tetrahedron), over a radian a step, and the step-start contact set stops describing the
+overlap (an irregular hull kept three zero-force contacts on its upper vertices while sinking 0.39 m into the floor);
+α = 0.99 keeps most of the depth; a body squeezed between two others with opposing normals takes penalties of 1e4-5e5
+in one step and leaves at 15-3,000 m/s. Hull shapes are worse because they are lighter, sharper and spin faster (the
+0.1 m tetrahedron: 1.7e-4 kg, radius of gyration 2.5 cm). A solver property shared with the reference, not a port
+bug. Opt-in remedies, measured on the GPU: halving dt (1/120, twice the steps for the same 5 s) lost **0** cubes on
+seeds 37, 1 and 2 (1/60: 5, 4, 109) and 1 of the hull pour (1/60: 104; 1/240: 0); α 0.95 lost 3, 2, 3. Speculative
+contacts for fast bodies against fixed boxes are WC-12 (STE-3331, not merged); they would answer the drops but not
+the squeezes between dynamic bodies.
+
+**2. A tetrahedron launched at 31 m/s in mid-air.** Not reproduced in isolation: a 0.18 m box at 3 m/s hitting a
+light body in zero gravity, 40 random orientations, gives it at most 3.07 m/s on the GPU (the 0.1 m tetrahedron hull;
+a 0.06 m and a 0.03 m box 2.82 and 3.04), as in the reference (2.81, 3.04; f32-rounded the same); the elastic limit is
+5.8 m/s. The launches seen were squeezes in the crowd (item 1): one traced box went from 1 m/s to 59 m/s in one step
+between two boxes whose normals opposed. Same cause and remedies as item 1.
+
+**3. A box landing face-down sinks 2.3 cm.** The reference does it: a 0.4 m cube pivoting on one edge slaps onto its
+face at 8 rad/s and sinks 2.58 cm below its own rest (f64 and f32-rounded alike), still 1.12 cm after 2 s (at 4 and
+12 rad/s: 0.48 and 1.93 cm). The step-start contacts are the pivot edge's; the far edge's are found the next step,
+already deep, and α = 0.99 removes 1% of a step's starting error a step. The GPU with the reference's options: 2.99
+cm, 1.09 cm after 2 s; with its defaults the 8 and 12 rad/s slaps do not land the same way (no sink). Opt-in, α 0.95:
+reference 0.90 cm at 8 rad/s (2.17 at 12), 0.01-0.02 cm left after 2 s; GPU 0.11 → 0.00 cm by 2 s at 4 rad/s. The
+older "two boxes fused 0.42-0.59 m deep in dense drops" (2026-12-03, CPU reference, 1,000 boxes) is most likely the
+same mechanism as items 1 and 3 (found deep, kept by α); not re-run here.
+
+**4. `orthonormal()` turning friction 90°.** It takes t1 from the larger of |n.x| and |n.z|. The reference is z up,
+where a resting normal (ε, ε', 1) is far from that boundary; a y-up World's (ε, 1, ε') sits on it, so when the normal
+comes from a turned dynamic body's face its f32 noise picks t1 at random step to step (a fixed floor's normal is exact
+or the same every step and never flips). A yawed 10-box stack: 64 branch changes in 45,600 contact samples with y up,
+0 with z up. Friction rows ramp their penalties per tangent axis and warm-start λ per axis, so a flip swaps them.
+Effect, a box sliding 1 s across a dynamic slab, the same scene with z up and with y up: 0.9747 m, 2.771° off heading,
+turned 5.781° (z) against 1.0341 m, -1.962°, -1.694° (y). This is a defect of the GPU path's y-up use against the
+reference's frame. Fix built: `contactBasis(n, up)` (layout.ts) is `orthonormal()` in a frame whose z is up's largest
+component (a cyclic permutation, exact), at every contact basis (collision, reuse, emitStaged, primal, dual,
+particles, SDF bridge); with z up it is `orthonormal()` bit for bit. With it on, y-up gives 0.9747 m, 2.771°, 5.781°
+(the z-up numbers) and 0 branch changes. **It ships off** (`UP_AWARE_CONTACT_BASIS = false`, the shader text of
+before): on, 24 CPU fingerprint tests fail (every default World's and solver's module text) and all pass again
+with it off (1,111 of 1,111); on, 4 GPU tests fail their bounds, deterministically (two runs each), and pass off:
+
+| Test (bound) | Off | On | On, x-permuted basis |
+|---|---|---|---|
+| hinge ragdolls on stairs, still moving (≤ 2%) | 1.77% | 2.41% | 1.73% |
+| SDF released chair pile, residual energy (< 0.01 J) | 0.0002 J | 0.0398 J | 0.0249 J |
+| SDF tilted cylinder, lowest centre (> 0.245 m) | 0.2470 | 0.2444 | 0.2444 |
+| showcase-scale 1,000 with the ball, farthest body (< 6.5 m) | 6.30 | 10.87 | 6.99 |
+
+The last column is another branch-stable basis for y up (x's slot as z): three of the four fail with any stable
+basis, so these scenes have passed with the old per-step flips, not because of this permutation. Elsewhere on is
+the same or better (92 of 92 pass both ways): 1,200-body pile at 25 s, 2 moving and fastest 0.027 m/s (off 7 and
+0.066); 1,000-capsule pile fastest 0.033 m/s (off 0.065); stack, pyramid and tower heights within 0.1 mm.
+
+## 2026-12-04 — Boxes and hulls against static meshes: oracle agreement, no ghost collisions, a 4,096-body pour (STE-3343 WC-6)
+
+What was run: `tests-gpu/box-hull-mesh.gpu.test.ts` through `World.addStaticMesh`, `addBox` and `addHull` (M4 Max,
+Dawn/Metal; branch `ste-3343-box-hull-mesh` from `main` at `9ec4ee3`, numbers below measured before merging `main`
+at `df95f4f` unless marked), meshes generated in code. Bounds were written in
+the test before its first run. The first run failed several of them; it found four bugs (fixed in the shader and the
+test's oracle alike) and three measures were changed afterwards, each with the first-run numbers and the reason in
+the test's comment and below.
+
+- **Case 2, narrowphase against an f64 oracle** (`polyTriangle`'s rules, slots and staging written again in the test,
+  every triangle in the walk's box in the cook's order): 3,000 boxes (0.06-0.5 m sides) and hulls (tetrahedron,
+  octahedron, hexagonal prism, irregular 20-point hull at three scales) around two turned, moved 200-triangle bumpy
+  patches (one double-sided), lying on a face, tilted 0.1 rad or any way, 6 cm into to 2 cm clear of a triangle.
+  2,380 touching, 2,234 compared, 11,895 contacts, 11,872 matched by key or by point and normal: normal within
+  1.7e-6 rad (bound 1e-3), depth 1.6e-6 m (bound 5e-5), point on the mesh 4.3e-6 m (bound 1e-3), deepest contact
+  within 1.1e-6 m for every compared body (bound: at most 1% off by 5e-5). 17 contacts (0.14%) on another feature,
+  5 bodies (0.2%) with another contact count (bounds 2%, 2%). Counted, not compared: 21 bodies with a decision within
+  f32 reach of its threshold, 129 that merged a fifth normal. Contacts: 10,686 triangle face, 2,143 shape face, 647
+  edge pair. **First run:** normal 0.76 rad, depth 0.109 m, 82 bodies' deepest off, 132 feature and 139 count
+  mismatches, a body the oracle touched and the GPU did not. Bugs found: (1) a face with no clipped point fell back
+  to the edge pair even when that edge axis was deeper than the face's (the shape's part over the triangle was clear
+  of it): now only when it separates at least as much; (2) only active triangle edges were tried as separating axes,
+  so a shape 8 cm clear of a triangle across an inactive edge got a 1.6 cm ghost contact (the GPU walk's box happened
+  to drop that triangle, the oracle did not): every edge now separates and active ones are features; (3) on a face
+  lying flat every point is as deep, and f32 picked any of them as the slot's fifth "deepest" point: it is now staged
+  only when 1e-4 m deeper than the four extremes. One measure changed: the coverage bound of 300 bodies with a
+  one-normal manifold of 4 points or more, now 120 (126 on the first run, 181 now): on that 0.4 m-amplitude terrain
+  most bodies touch triangles of several normals (manifolds by normal count 614/809/799/434/344 for 0-4+).
+- **Query volume (WC-5 finding 1):** a box's or hull's walk drops candidates that miss its own box (padded by 1e-4
+  of its size) before they count toward the 64-triangle cap. A 2 m × 6 cm box lying at 45° on a flat grid: 0.2 m
+  cells, 144 candidates in its axis-aligned box, 23 touching its own box, 8 of 8 bodies over the cap before, 0
+  after (GPU cap bit clear); 0.1 m cells, 512 and 92, 8 before, 4 after (cap bit set: a 2 m shape across 0.1 m
+  cells overlaps more than 64 triangles, reported, not measured for its effect). A 2 m capsule gives the same
+  counts on the CPU, and the same filter in the capsule walk cleared its cap bit on 0.2 m cells on the first run,
+  but it is **not in this change**: merging `main` brought WC-8's SHA-256 pin of the WC-5 capsule module, which
+  the filter changes; the pin was not edited, so capsules keep the axis-aligned walk (cap bit still set). The WC-5 entry's
+  "2 truncated pairs in case 2" was the slots bit (a fifth normal merged), not the cap: `geometryTruncated` is a
+  bitmask (cap 1, slots 2, walk 4); that test hit the cap on no pair before or after this change.
+- **Case 3, no ghost collisions** (a 0.5 × 0.3 × 0.5 box for 2 s over a 40 m × 8 m floor of 0.5 m cells split both
+  ways, against one box): at 1, 5 and 10 m/s along x and at 5 m/s diagonally turned 30°, height within 3e-8 m,
+  speed within 5.7e-4 m/s, vertical speed 0, heading within 2.5e-6 rad (bounds 1e-3 m, 1e-2 m/s, 2e-2 m/s, 1e-2
+  rad). **First run:** the diagonal run's speed 2.45e-2 m/s and heading 5.5e-2 rad off. Bug (4): the staged normal
+  of a triangle's face was the shape-frame normal turned back, (ε, 1, ε') with f32 noise, and `emitStaged`'s tangent
+  basis (`orthonormal`) takes its first axis from the sign of `|n.x| - |n.z|`, so the basis turned 90° between steps
+  and the warm-started friction pushed sideways (the box yawed). The face normal is now computed from the
+  triangle's mesh-local corners and the mesh's rotation, the same every step; `emitStaged` is unchanged.
+- **Case 3, tumbling** (a 0.4 m cube thrown at 4 m/s spinning at 12 rad/s, 5 s, μ 0.6): along x travelled 1.976 m
+  (box floor 2.015), at rest at 0.19065 m; diagonally 1.119 m (1.119), 0.19042 m (0.19018). Changed after the first
+  run (travelled 2.049, mean height 0.2075 against 0.1936, final 0.19096 against 0.18806): the mean height and final
+  height against the box floor were replaced by "centre never more than 1 cm below the margin rest" and the final
+  height against the margin rest. The reference was the outlier: on the box floor the cube lands a face with only
+  its edge's two contacts (the manifold from the step's start), drops 1.8 cm in that step and stays 2.3 cm deep for
+  seconds (0.188 m after 5 s, short of its own rest); on the mesh the seams split that edge into four contacts.
+- **Case 5, resting 10 s** (box, tetrahedron, octahedron, prism, irregular hull, each on a mesh and on a box floor):
+  heights equal to the box floor's to 1e-6 m (0.190000, 0.033301, 0.163205, 0.170000, 0.139926), drift at most 1e-7
+  m. **Stacking:** a 10-box stack and a pyramid stand as on a box (horizontal drift 3.3e-5 m against the box floor's
+  1.9e-5, bound 1 cm; top 4.64696 m and apex 1.71013 m on both). **Ramp:** a box holds on 20° with μ 0.5 (0 m) and slides 6.4656 m down 30° with μ 0.2 in 2 s (box ramp
+  6.4655, Coulomb 6.4117 m/s against 6.4117).
+- **Case 5, sides:** a one-sided floor holds a box and an octahedron from its front (0.1896, 0.2874 m) and lets both
+  through from its back; double-sided holds both. A box thrown up through the underside of an up-facing floor lands
+  on its front at 0.1879 m (bound 1e-2). Bug (5), found by this case: with its centre 3 cm behind the floor the
+  box's top face separated least, and that face's normal pushed it out through the back (it stopped dead and fell
+  to -117 m). A shape face or edge axis is now a contact normal only when it pushes towards the triangle's front
+  (`POLY_FRONT`); every axis still separates.
+- **Scale:** 4,096 bodies (half boxes of 0.2-0.3 m, half octahedra, prisms and irregular hulls of 0.25) poured into
+  a closed room of 10,800 inward triangles, against the same room of six boxes, 900 steps read every 10: none lost,
+  no centre past a wall plane at any read, deepest body 0.29 mm past its resting line at 15 s (box walls 0.28 mm), no
+  overflow, no truncated pair, no held step. 4,096 geometry pairs, 804 staged manifolds, 12,621 manifolds. Step time
+  over 200 settled steps 6.06 ms against 4.56 ms for the box room (bound 3×), **measured while two other worktrees
+  ran `pnpm check` on the same GPU**: read as a ratio, not as absolutes. After merging `main` at `df95f4f` (STE-3699
+  staging sizing): 5.20 ms against 2.54 ms (2.0×; one run, another worktree's GPU script running), same counts and
+  depths. The scenario was changed after the first
+  run (bounds not): with 0.1 m hulls of all four shapes, 0.12-0.2 m boxes 0.25 m apart thrown down at 2 m/s and read
+  every 100 steps, the mesh room lost 239 and **the box walls 234** (positions near 1e6 m; 3.68 and 3.01 ms a step).
+  The box room does not use this code: a pile of small native hulls blows up by itself (hulls only, box walls: 610
+  lost; boxes only: 4, briefly past the floor), and storage grown only every 100 steps let the overflow guard hold up
+  to 743 steps. With 0.25 m hulls the tetrahedron still made the mesh room's last two losses: one launched at 31 m/s
+  in mid-air by a body it met (a dynamic pair, not the mesh), one through the floor at 7 m/s (its centre past its
+  one-sided thickness, its smallest half extent, within one step: tunnelling, CCD against meshes is WC-13).
+
+Not measured: the M1 and GTX 1080; kinematic meshes (WC-11; `moveTo` on a mesh still throws); still-pair reuse
+(design §1.6) is not built; long shapes over 0.1 m cells still reach the cap; step times on an idle GPU.
 
 ## 2026-12-04 — defaultSleep adopts spinners: what changes, the 10,000-body pile, and what sleep costs (STE-3332)
 
@@ -199,6 +669,7 @@ here is for the M1 or the GTX 1080.
   (clock state); the ratios within a sample are what is reported. The first sample, before the
   reference constructor started bending solvers at 32 rounds, had bending at 16 colours and 435
   dispatches, 1.02–1.10× cross springs.
+
 ## 2026-12-04 — Held steps in Worlds without geometry: manifolds start at one a body; opt-in `storage.perBody` holds none (STE-3699)
 
 What was run: the same `adapt` probe as the geometry entry below (every counters readback logged) on the scale

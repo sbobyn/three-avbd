@@ -8,8 +8,8 @@
 
 import type * as THREE from 'three/webgpu';
 import { buildClothTopology, type ClothTopology } from './cloth-topology.ts';
-import { checkStrainLimit } from '../avbd3d/gpu/solver.ts';
-import type { Attachment, BendingElements, DistanceConstraints, ParticleSet } from './particles.ts';
+import { checkRayleighDamping, checkStrainLimit } from '../avbd3d/gpu/solver.ts';
+import type { AeroElements, Attachment, BendingElements, DistanceConstraints, ParticleSet } from './particles.ts';
 import type { SkeletonBinding } from './skeleton-binding.ts';
 import type { Vec3, World } from './world.ts';
 
@@ -71,6 +71,34 @@ export interface ClothOptions {
    * Measured on the M4 Max only (docs/FINDINGS.md).
    */
   bending?: number;
+  /**
+   * Opt-in Rayleigh damping β (2026-12-04, STE-3653 D3-6, docs/CLOTH_DESIGN.md §1.4), in seconds, on
+   * every finite stretch edge, cross spring (`bend`) and bending element (`bending`): each resists its
+   * own rate of stretch or fold by β times its stiffness (DistanceOptions.damping,
+   * BendingOptions.damping), so ripples and swinging folds settle sooner while the cloth still falls
+   * and swings as a whole. A hard stretch edge takes none (it already holds its length). 0 or left
+   * out: none, and nothing is compiled. Measured on the M4 Max only (docs/FINDINGS.md).
+   */
+  damping?: number;
+  /**
+   * Opt-in aerodynamics (2026-12-04, STE-3653 D3-5, docs/CLOTH_DESIGN.md §5.5; default none): an aero
+   * element on every triangle (World.addAero), pushed by the World's wind (World.wind) with pressure
+   * drag along its normal and skin friction along it. `true` or `{ drag }` (the scale on the wind's
+   * pressure coefficient, default 1); `lift` other than 0 throws (not built). `cloth.aero` holds the
+   * elements. Measured on the M4 Max only (docs/FINDINGS.md).
+   */
+  aero?: boolean | { drag?: number; lift?: number };
+  /**
+   * Opt-in particle self-collision (2026-12-04, STE-3653 D3-7, docs/CLOTH_DESIGN.md §4.3 C1; default
+   * false): its particles collide with each other and with every other self-colliding cloth's, as
+   * spheres of `thickness`, vertex against vertex. Pairs joined by an edge or a cross spring stay apart
+   * while it holds, and so do the two vertices opposite each interior edge, while that edge holds (a disabled
+   * cloth's do collide). No vertex–triangle or edge–edge contact: a vertex passes between the spheres of
+   * another layer where they leave a gap (`thickness` ≥ 0.36 × spacing closes it at rest). Detected
+   * once a step, so layers moving apart by more than 2 × `thickness` a step can pass. Refused in a
+   * World made with `sleep`. Measured on the M4 Max only (docs/FINDINGS.md).
+   */
+  selfCollision?: boolean;
   /** m, every particle's collision radius, or 'auto' (default): half the median edge length. */
   thickness?: number | 'auto';
   /** Every particle's friction (default the World's particle default). */
@@ -91,12 +119,8 @@ export interface ClothOptions {
 }
 
 /** Options named in docs/CLOTH_DESIGN.md §5.1 that a later step adds; naming one now throws. */
-const LATER = new Map<string, string>([
-  ['damping', 'D3-6'],
-  ['selfCollision', 'D3-7'],
-  ['aero', 'D3-5'],
-]);
-const KNOWN = new Set(['matrix', 'weld', 'density', 'massPerVertex', 'stretch', 'strainLimit', 'bend', 'bending', 'thickness', 'friction', 'paint', 'pins', 'followStiffness', 'skin', 'nonManifold', 'stiffnessLevels']);
+const LATER = new Map<string, string>([]);
+const KNOWN = new Set(['matrix', 'weld', 'density', 'massPerVertex', 'stretch', 'strainLimit', 'bend', 'bending', 'damping', 'aero', 'selfCollision', 'thickness', 'friction', 'paint', 'pins', 'followStiffness', 'skin', 'nonManifold', 'stiffnessLevels']);
 
 /** One DistanceConstraints the cloth made, and what its pairs are. */
 export interface ClothConstraints {
@@ -135,8 +159,12 @@ export class Cloth {
   get bending(): readonly ClothBending[] {
     return this.madeBending;
   }
+  /** Whether its particles collide with each other (`selfCollision`, D3-7). */
+  get selfCollision(): boolean {
+    return this.world.isSelfColliding(this.set);
+  }
   private madeBending: readonly ClothBending[];
-  private readonly build: { stretch: number | 'hard'; strainLimit: number; bend: number; bending: number; levels: number };
+  private readonly build: { stretch: number | 'hard'; strainLimit: number; bend: number; bending: number; damping: number; levels: number };
   /** The attachments of pinned and soft-followed particles made with it (skin attachments belong to the binding too). */
   readonly attachments: readonly Attachment[];
   /** Each particle's mass (kg) before f32: their sum is density × total area (within f64 rounding) when unpainted. */
@@ -147,8 +175,11 @@ export class Cloth {
   readonly radius: number;
 
   /** @internal Made by World.addCloth. */
-  constructor(world: World, set: ParticleSet, topology: ClothTopology, geometry: THREE.BufferGeometry, groups: ClothConstraints[], attachments: Attachment[], masses: Float64Array, build: { stretch: number | 'hard'; strainLimit: number; bend: number; bending: number; levels: number }, bending: ClothBending[] = []) {
+  /** Its aero elements (`aero`; null without): `setEnabled` on them turns the wind on it off and on. Not touched by Cloth.setEnabled or repaint. */
+  readonly aero: AeroElements | null;
+  constructor(world: World, set: ParticleSet, topology: ClothTopology, geometry: THREE.BufferGeometry, groups: ClothConstraints[], attachments: Attachment[], masses: Float64Array, build: { stretch: number | 'hard'; strainLimit: number; bend: number; bending: number; damping: number; levels: number }, bending: ClothBending[] = [], aero: AeroElements | null = null) {
     this.world = world;
+    this.aero = aero;
     this.set = set;
     this.topology = topology;
     this.geometry = geometry;
@@ -187,16 +218,17 @@ export class Cloth {
     const values = paintValues(this.geometry, paint.stiffness, this.topology.vertexCount, 'stiffness', 0, Infinity, false);
     const stiffnessOf = particleValues(this.topology, values, 1, false);
     const enabled = this.made.length ? this.made[0].constraints.enabled : true;
-    const next = makeGroups(this.world, this.set, this.topology, stiffnessOf, this.build.stretch, this.build.strainLimit, this.build.bend, this.build.levels);
+    const next = makeGroups(this.world, this.set, this.topology, stiffnessOf, this.build.stretch, this.build.strainLimit, this.build.bend, this.build.levels, this.build.damping);
     let nextBending: ClothBending[];
     try {
-      nextBending = makeBending(this.world, this.set, this.topology, stiffnessOf, this.build.bending, this.build.levels);
+      nextBending = makeBending(this.world, this.set, this.topology, stiffnessOf, this.build.bending, this.build.levels, this.build.damping);
     } catch (error) {
       for (const g of next) g.constraints.remove();
       throw error;
     }
     for (const g of this.made) g.constraints.remove();
     for (const g of this.madeBending) g.bending.remove();
+    if (this.selfCollision && this.build.bend === 0) excludeHingePairs(this.world, this.set, this.topology, next);
     this.made = Object.freeze(next);
     this.madeBending = Object.freeze(nextBending);
     if (!enabled) this.setEnabled(false);
@@ -338,6 +370,20 @@ export function buildCloth(world: World, geometry: THREE.BufferGeometry, options
   if (!(typeof bend === 'number' && bend >= 0 && Number.isFinite(Math.fround(bend)))) throw new RangeError(`${what}: bend is a finite stiffness of at least 0 (N/m; 0: none)`);
   const bending = options.bending ?? 0;
   if (!(typeof bending === 'number' && bending >= 0 && Number.isFinite(Math.fround(bending)))) throw new RangeError(`${what}: bending is a finite stiffness of at least 0 (N·m; 0: none)`);
+  const damping = options.damping ?? 0;
+  checkRayleighDamping(damping, what);
+  const aeroOption = options.aero ?? false;
+  let aeroDrag = 0;
+  if (aeroOption === true) aeroDrag = 1;
+  else if (aeroOption !== false) {
+    if (aeroOption === null || typeof aeroOption !== 'object') throw new TypeError(`${what}: aero is true, false or { drag? }`);
+    for (const key of Object.keys(aeroOption)) if (key !== 'drag' && key !== 'lift') throw new TypeError(`${what}: aero has no option '${key}' (drag)`);
+    if (aeroOption.lift !== undefined && aeroOption.lift !== 0) throw new Error(`${what}: aero.lift is not built (D3-5 makes pressure drag and skin friction only)`);
+    aeroDrag = aeroOption.drag ?? 1;
+    if (!(typeof aeroDrag === 'number' && aeroDrag > 0 && Number.isFinite(Math.fround(aeroDrag)))) throw new RangeError(`${what}: aero.drag is finite and above 0`);
+  }
+  const selfCollision = options.selfCollision ?? false;
+  if (typeof selfCollision !== 'boolean') throw new TypeError(`${what}: selfCollision is true or false`);
   const levels = options.stiffnessLevels ?? 16;
   if (!(Number.isInteger(levels) && levels >= 1)) throw new RangeError(`${what}: stiffnessLevels is a whole number of at least 1`);
   if (options.density !== undefined && options.massPerVertex !== undefined) throw new TypeError(`${what}: density or massPerVertex, not both`);
@@ -416,9 +462,11 @@ export function buildCloth(world: World, geometry: THREE.BufferGeometry, options
   const groups: ClothConstraints[] = [];
   const bendingGroups: ClothBending[] = [];
   const attachments: Attachment[] = [];
+  let aero: AeroElements | null = null;
   try {
-    groups.push(...makeGroups(world, set, topology, stiffnessOf, stretch, strainLimit, bend, levels));
-    bendingGroups.push(...makeBending(world, set, topology, stiffnessOf, bending, levels));
+    groups.push(...makeGroups(world, set, topology, stiffnessOf, stretch, strainLimit, bend, levels, damping));
+    bendingGroups.push(...makeBending(world, set, topology, stiffnessOf, bending, levels, damping));
+    if (aeroDrag > 0) aero = world.addAero(set, topology.triangles, { drag: aeroDrag });
     // Pins: weight 1 holds the particle (in place, or on the skin); a weight between is a soft follow
     const full: number[] = [];
     const weights = new Float64Array(P);
@@ -438,11 +486,15 @@ export function buildCloth(world: World, geometry: THREE.BufferGeometry, options
         attachments.push(world.attach(set, p, at, { stiffness }));
       }
     }
+    if (selfCollision) {
+      world.setSelfCollision(set, true);
+      if (bend === 0) excludeHingePairs(world, set, topology, groups);
+    }
   } catch (error) {
     set.remove();
     throw error;
   }
-  return new Cloth(world, set, topology, geometry, groups, attachments, masses, { stretch, strainLimit, bend, bending, levels }, bendingGroups);
+  return new Cloth(world, set, topology, geometry, groups, attachments, masses, { stretch, strainLimit, bend, bending, damping, levels }, bendingGroups, aero);
 }
 
 /**
@@ -467,9 +519,9 @@ function pairsOf(list: number[], source: Uint32Array, p: Float32Array): { pairs:
 /**
  * Make the stretch constraints (the topology's edges) and the bend constraints (its cross springs),
  * their stiffnesses the options' times the mean of their ends' painted scale, one DistanceConstraints
- * for each distinct stiffness.
+ * for each distinct stiffness; `damping` (D3-6, opt-in) on each finite one.
  */
-function makeGroups(world: World, set: ParticleSet, topology: ClothTopology, stiffnessOf: Float64Array, stretch: number | 'hard', strainLimit: number, bend: number, levels: number): ClothConstraints[] {
+function makeGroups(world: World, set: ParticleSet, topology: ClothTopology, stiffnessOf: Float64Array, stretch: number | 'hard', strainLimit: number, bend: number, levels: number, damping = 0): ClothConstraints[] {
   const at = set.initial.positions;
   const E = topology.edges.length / 2;
   const stretchScales = new Float64Array(E);
@@ -480,14 +532,16 @@ function makeGroups(world: World, set: ParticleSet, topology: ClothTopology, sti
   try {
     // The strain limit (D3-2, opt-in) on the stretch groups only; without one their options are what they were
     const limit = strainLimit > 0 ? { strainLimit } : {};
+    // Damping (D3-6, opt-in) likewise, on the finite groups; without it their options are what they were
+    const damped = damping > 0 ? { damping } : {};
     for (const g of stretch === 'hard' ? hardGroup(stretchScales) : groupByScale(stretchScales, levels)) {
       const { pairs, rest } = pairsOf(g.elements, topology.edges, at);
-      const constraints = world.addDistanceConstraints(set, pairs, { stiffness: stretch === 'hard' ? 'hard' : stretch * g.scale, rest, ...limit });
+      const constraints = world.addDistanceConstraints(set, pairs, { stiffness: stretch === 'hard' ? 'hard' : stretch * g.scale, rest, ...limit, ...(stretch === 'hard' ? {} : damped) });
       groups.push({ constraints, kind: 'stretch', scale: g.scale, elements: Uint32Array.from(g.elements) });
     }
     for (const g of groupByScale(bendScales, levels)) {
       const { pairs, rest } = pairsOf(g.elements, topology.bendPairs, at);
-      const constraints = world.addDistanceConstraints(set, pairs, { stiffness: bend * g.scale, rest });
+      const constraints = world.addDistanceConstraints(set, pairs, { stiffness: bend * g.scale, rest, ...damped });
       groups.push({ constraints, kind: 'bend', scale: g.scale, elements: Uint32Array.from(g.elements) });
     }
   } catch (error) {
@@ -498,11 +552,31 @@ function makeGroups(world: World, set: ParticleSet, topology: ClothTopology, sti
 }
 
 /**
+ * With self-collision (D3-7, docs/CLOTH_DESIGN.md §4.3: "edges and bending pairs"), each hinge's two
+ * opposite vertices do not collide while its interior edge's stretch constraint holds, so a fold
+ * along one edge is not pushed open by its own triangles. With `bend` its cross springs already join
+ * them (the no-collide list takes every distance constraint's pair).
+ */
+function excludeHingePairs(world: World, set: ParticleSet, topology: ClothTopology, groups: readonly ClothConstraints[]): void {
+  const at = new Map<number, [DistanceConstraints, number]>();
+  for (const g of groups) if (g.kind === 'stretch') g.elements.forEach((e, k) => at.set(e, [g.constraints, k]));
+  const lists = new Map<DistanceConstraints, number[]>();
+  const q = topology.hinges;
+  for (let h = 0; h < q.length / 4; h++) {
+    const [d, k] = at.get(topology.hingeEdges[h])!;
+    let list = lists.get(d);
+    if (!list) lists.set(d, (list = []));
+    list.push(k, q[4 * h + 2], q[4 * h + 3]);
+  }
+  for (const [d, list] of lists) world.excludeWhileHeld(set, d, Uint32Array.from(list));
+}
+
+/**
  * Make the bending elements (`bending`, N·m) on the topology's hinges, their stiffnesses the option's
  * times the mean of their four particles' painted scale, one BendingElements for each distinct
- * stiffness. None (and nothing compiled) for 0.
+ * stiffness, with `damping` (D3-6, opt-in). None (and nothing compiled) for 0.
  */
-function makeBending(world: World, set: ParticleSet, topology: ClothTopology, stiffnessOf: Float64Array, bending: number, levels: number): ClothBending[] {
+function makeBending(world: World, set: ParticleSet, topology: ClothTopology, stiffnessOf: Float64Array, bending: number, levels: number, damping = 0): ClothBending[] {
   const H = bending > 0 ? topology.hinges.length / 4 : 0;
   const scales = new Float64Array(H);
   const q = topology.hinges;
@@ -512,7 +586,7 @@ function makeBending(world: World, set: ParticleSet, topology: ClothTopology, st
     for (const g of groupByScale(scales, levels)) {
       const quads = new Uint32Array(4 * g.elements.length);
       g.elements.forEach((h, k) => quads.set(q.subarray(4 * h, 4 * h + 4), 4 * k));
-      groups.push({ bending: world.addBending(set, quads, { stiffness: bending * g.scale }), scale: g.scale, hinges: Uint32Array.from(g.elements) });
+      groups.push({ bending: world.addBending(set, quads, { stiffness: bending * g.scale, ...(damping > 0 ? { damping } : {}) }), scale: g.scale, hinges: Uint32Array.from(g.elements) });
     }
   } catch (error) {
     for (const g of groups) g.bending.remove();

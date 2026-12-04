@@ -208,6 +208,10 @@ export const T_SPRING = 2;
  * - J_DIST_LIMIT (rB.w): ε, the limit row holds |pA - pB| <= (1 + ε)·rest; 0: none
  * - J_DIST_LIMIT_PENALTY (penLin.y): the one-sided row's penalty (it keeps no multiplier and has no
  *   stabilization, so lamLin.y and c0Lin.y stay 0)
+ *
+ * Opt-in Rayleigh damping (STE-3653, D3-6, 2026-12-04; ./wgsl-damping.ts, ../ref/forces.ts
+ * DistanceConstraint `damping`): J_DIST_DAMPING (restStart.z), β in seconds; 0: none. It acts on a
+ * finite stiffness only, and on particles and world points (the World refuses a rigid end).
  */
 export const T_DISTANCE = 3;
 export const J_DIST_PENALTY = J_PEN_LIN;
@@ -217,6 +221,7 @@ export const J_DIST_C0 = J_C0_LIN;
 export const J_DIST_REST = J_RA + 3;
 export const J_DIST_LIMIT_PENALTY = J_PEN_LIN + 1;
 export const J_DIST_LIMIT = J_RB + 3;
+export const J_DIST_DAMPING = J_REST_START + 2;
 
 /**
  * A hinge (STE-3336; ../ref/hinge.ts Hinge): the Joint record, its stride and its linear lanes
@@ -307,6 +312,23 @@ export const J_BEND_STIFFNESS = J_PEN_LIN + 3;
 export const J_BEND_K = J_RA;
 export const J_BEND_C = J_RB;
 export const J_BEND_ENDS = J_REST_START;
+/** Opt-in Rayleigh damping (STE-3653, D3-6, 2026-12-04; ./wgsl-damping.ts): β in seconds (restStart.z); 0: none. */
+export const J_BEND_DAMPING = J_REST_START + 2;
+
+/**
+ * Aerodynamic triangles (STE-3653, D3-5, docs/CLOTH_DESIGN.md §5.5; ../ref/aero.ts Aero;
+ * ./wgsl-aero.ts): one element per triangle of a cloth, on three particles, pushed by the wind
+ * (Params.wind, gust) with pressure drag along its normal and skin friction along it. Its record is
+ * the Joint record:
+ * - info (T_AERO, x0, x1, 0): the first two endpoints as any element's
+ * - J_AERO_ENDS (restStart.x, .y): x2 as a float of its slot (as T_BEND's), then -1 (no fourth)
+ * - J_AERO_DRAG (penLin.w): the drag scale on the wind's pressure coefficient; 0: off
+ * Every other word is 0. An external force: no λ and no penalty, only the particle primal reads it.
+ * A solver holding one compiles the four-endpoint (bending) variants and the aero rows.
+ */
+export const T_AERO = 7;
+export const J_AERO_DRAG = J_PEN_LIN + 3;
+export const J_AERO_ENDS = J_REST_START;
 
 /**
  * Kinematic targets (docs/DEFORMABLES_DESIGN.md §4, D1-6): one 16-float record per target, written
@@ -408,6 +430,36 @@ export const IA_PCOLOR = ARGS_WORDS + 3;
  * solver's particleBase as an f32 (exact: body slots stay below 2^24), 0 otherwise.
  */
 export const PARAM_WORDS = 48;
+
+/**
+ * The contact basis follows the solver's up (STE-3702). orthonormal() takes t1 from the larger of |n.x| and |n.z|:
+ * with z up (the reference's scenes) a resting normal (ε, ε', 1) is far from that boundary, but with y up (World)
+ * its (ε, 1, ε') sits on it, and the f32 noise of a normal from a turned body's face picks t1 at random each step,
+ * turning the warm-started friction 90°. contactBasis(n, up) is orthonormal() in a frame whose third axis is up's
+ * largest component (a cyclic permutation, exact): with z up it is orthonormal(n), bit for bit.
+ * Off until the lead authorises re-recording the fingerprints it changes (docs/FINDINGS.md 2026-12-04 "Hull and box
+ * contact stability"): false gives the shader text and traces of before, every contact basis orthonormal(n).
+ */
+export const UP_AWARE_CONTACT_BASIS = false;
+
+/** WGSL for the contact basis of normal `n` (an expression) in a module with `params` bound. */
+export const contactBasis = (n: string): string => (UP_AWARE_CONTACT_BASIS ? `contactBasis(${n}, params.up.xyz)` : `orthonormal(${n})`);
+
+const CONTACT_BASIS_WGSL = /* wgsl */ `
+/** Contact basis rows (n, t1, t2): orthonormal() with up's largest component as its z (layout.ts UP_AWARE_CONTACT_BASIS). */
+fn contactBasis(n: vec3f, up: vec3f) -> mat3x3f {
+  let u = abs(up);
+  if (u.z >= u.x && u.z >= u.y) { return orthonormal(n); }
+  if (u.y >= u.x) {
+    // y up: (x, y, z) -> (z, x, y), and back
+    let b = orthonormal(n.zxy);
+    return mat3x3f(n, b[1].yzx, b[2].yzx);
+  }
+  // x up: (x, y, z) -> (y, z, x), and back
+  let b = orthonormal(n.yzx);
+  return mat3x3f(n, b[1].zxy, b[2].zxy);
+}
+`;
 
 export const PRELUDE_3D = /* wgsl */ `
 ${LIFECYCLE_FLAGS_WGSL}
@@ -568,7 +620,7 @@ fn orthonormal(n: vec3f) -> mat3x3f {
   // Columns of the WGSL matrix are the basis rows
   return mat3x3f(n, t1, cross(n, t1));
 }
-`;
+${UP_AWARE_CONTACT_BASIS ? CONTACT_BASIS_WGSL : ''}`;
 
 /** 3D record accessors for the shared topology kernels (../../core/wgsl-topology.ts). */
 export const TOPOLOGY_ACCESSORS_3D = /* wgsl */ `

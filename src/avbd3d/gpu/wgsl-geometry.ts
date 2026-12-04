@@ -7,7 +7,8 @@
 //                     ordinary narrowphase never reads a geometry slot (the two regions met: pairs overflow);
 //   geometryContacts  (geometry layout, one thread a geometry pair): the BVH walk (wgsl-mesh.ts), sphere and
 //                     particle against each candidate triangle (capsules in the variant compiled once the solver
-//                     has them, WC-5; boxes and hulls: WC-6), one-sided triangles,
+//                     has them, WC-5; dynamic boxes and hulls in theirs, WC-6, ./wgsl-geometry-poly.ts),
+//                     one-sided triangles,
 //                     active edges, up to GEOMETRY_SLOTS manifolds a pair by normal, written to the staging
 //                     buffer as world-space points;
 //   stagedArgs        (args layout, 1 thread): the staged manifolds' dispatch;
@@ -31,8 +32,9 @@
 import { TRI_ACTIVE_EDGE_0, TRI_ACTIVE_VERTEX_0, TRI_DOUBLE_SIDED } from '../../queries/mesh-cook.ts';
 import { GEOMETRY_KIND, MESH_FLAG_DOUBLE_SIDED } from './geometry-buffer.ts';
 import { CAPSULE_PARALLEL } from '../ref/capsule.ts';
-import { C_GEOMETRY_PAIRS, C_STAGED, OVERFLOW_GEOMETRY, PRELUDE_3D, SHAPE_CAPSULE, SHAPE_GEOMETRY, SHAPE_PARTICLE } from './layout.ts';
+import { C_GEOMETRY_PAIRS, C_STAGED, contactBasis, OVERFLOW_GEOMETRY, PRELUDE_3D, SHAPE_CAPSULE, SHAPE_GEOMETRY, SHAPE_PARTICLE } from './layout.ts';
 import { CLOSEST_SEGMENT_PARAMS_WGSL } from './wgsl-capsule.ts';
+import { GEOMETRY_OBB_WGSL, makePolyBranchWGSL, makePolyTriangleWGSL } from './wgsl-geometry-poly.ts';
 import { makeMeshWalkWGSL } from './wgsl-mesh.ts';
 
 /** Vec4s a staged manifold takes: two of header, two per point. */
@@ -392,9 +394,11 @@ const CAPSULE_BRANCH = `  // Capsules (WC-5): their own walk, triangle test and 
  * (CAPSULE_TRIANGLE_WGSL); without, the text is the WC-4 module's, byte for byte. With `heightfields` (a solver
  * that has had a heightfield, STE-3343 WC-8), spheres, particles and (with `capsules`) capsules walk heightfield
  * records too (makeMeshWalkWGSL's heightfield variant: the same triangle tests, slots and staging); without, the
- * text is as without heightfields.
+ * text is as without heightfields. With `boxes` (dynamic boxes or sails) or `hulls` (dynamic native hulls), those
+ * collide with meshes too (WC-6, ./wgsl-geometry-poly.ts; not with heightfields yet); without, the text is as
+ * without them.
  */
-export const makeGeometryContactsWGSL = (capsules = false, heightfields = false): string => /* wgsl */ `
+export const makeGeometryContactsWGSL = (capsules = false, heightfields = false, boxes = false, hulls = false): string => /* wgsl */ `
 ${PRELUDE_3D}${CONSTANTS}
 const MESH_KIND = ${GEOMETRY_KIND.MESH}u;
 const MESH_FLAG_DOUBLE_SIDED = ${MESH_FLAG_DOUBLE_SIDED}u;
@@ -502,7 +506,7 @@ fn sphereTriangle(p: vec3f, R: f32, thickness: f32, a: vec3f, b: vec3f, c: vec3f
   return out;
 }
 
-${capsules ? CAPSULE_TRIANGLE_WGSL(heightfields) : ''}@compute @workgroup_size(64)
+${boxes || hulls ? GEOMETRY_OBB_WGSL : ''}${capsules ? CAPSULE_TRIANGLE_WGSL(heightfields) : ''}${boxes || hulls ? makePolyTriangleWGSL(hulls, GEOMETRY_SLOTS) : ''}@compute @workgroup_size(64)
 fn geometryContacts(@builtin(global_invocation_id) gid: vec3u) {
   let cap = params.pairCapacity;
   let k = gid.x;
@@ -515,7 +519,7 @@ fn geometryContacts(@builtin(global_invocation_id) gid: vec3u) {
   let o = select(pr.x, pr.y, ga);
   let shape = bodies[o].angVel.w;
   let particle = shape == SHAPE_PARTICLE;
-${capsules ? CAPSULE_BRANCH : ''}  // Spheres and particles only (capsules, boxes and hulls against meshes: WC-5, WC-6)
+${capsules ? CAPSULE_BRANCH : ''}${boxes || hulls ? makePolyBranchWGSL(boxes, hulls) : ''}  // Spheres and particles only (capsules, boxes and hulls against meshes: WC-5, WC-6)
   if (!(shape == SHAPE_SPHERE || particle)) { return; }
   let h = u32(SHAPE_GEOMETRY - bodies[m].angVel.w + 0.5);
   let h1 = geometry[h + 1u];
@@ -680,7 +684,7 @@ fn emitStaged(@builtin(global_invocation_id) gid: vec3u) {
   let qA = bodies[a].rot;
   let pB = bodies[b].pos.xyz;
   let qB = bodies[b].rot;
-  let basis = orthonormal(n);
+  let basis = ${contactBasis('n')};
   var prevFirst = 0u;
   var prevCount = 0u;
   let pm = previousManifold(a, b, n);

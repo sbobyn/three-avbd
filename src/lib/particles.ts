@@ -42,6 +42,17 @@ export interface DistanceOptions {
    * on the M4 Max only (docs/FINDINGS.md, STE-3653 D3-2).
    */
   strainLimit?: number;
+  /**
+   * Opt-in Rayleigh damping β (2026-12-04, STE-3653 D3-6, docs/CLOTH_DESIGN.md §1.4), in seconds: each
+   * pair's stretch rate is resisted by β times its stiffness, a force −β k (n·(v_a − v_b)) along the
+   * pair (v over the step, solved implicitly with it), so a mode of angular frequency ω loses about a
+   * damping ratio βω/2 more than the step's own (docs/FINDINGS.md). It damps stretching only, never a
+   * rigid motion or a swing. Not with `stiffness: 'hard'` (throws: a hard element already holds its
+   * length). Ends must be particles or world points (a rigid-body end throws). The World compiles the
+   * damping variant at the first such call. Default 0: none (exactly as without the option). Measured
+   * on the M4 Max only.
+   */
+  damping?: number;
 }
 
 export interface BendingOptions {
@@ -51,6 +62,21 @@ export interface BendingOptions {
    * with no multiplier, as a finite distance constraint's.
    */
   stiffness: number;
+  /**
+   * Opt-in Rayleigh damping β (2026-12-04, STE-3653 D3-6), in seconds: each element's bending rate is
+   * resisted by β times its stiffness (the force −β k c K_i Σ K_l v_l, solved implicitly), so a fold
+   * swings out less; a rigid motion is not damped. The World compiles the damping variant at the first
+   * such call. Default 0: none (exactly as without the option).
+   */
+  damping?: number;
+}
+
+export interface AeroOptions {
+  /**
+   * The scale on the World's air pressure coefficient (World.wind.pressure, ½ρC_d) for each triangle:
+   * 1 (default) is a flat plate's. Finite and above 0.
+   */
+  drag?: number;
 }
 
 export interface AttachOptions {
@@ -207,6 +233,8 @@ export class DistanceConstraints {
   readonly rest: Float32Array;
   /** The strain limit ε (DistanceOptions.strainLimit; 0: none). */
   readonly strainLimit: number;
+  /** Rayleigh damping β (s; DistanceOptions.damping; 0: none). */
+  readonly damping: number;
   /** @internal Each pair's ends. */
   readonly ends: [PlacedEnd, PlacedEnd][];
   /** @internal Solver slots once placed (empty until the next step). */
@@ -215,13 +243,14 @@ export class DistanceConstraints {
   private on = true;
 
   /** @internal Made by World.addDistanceConstraints. */
-  constructor(world: World, ends: [PlacedEnd, PlacedEnd][], stiffness: number | 'hard', rest: Float32Array, strainLimit = 0) {
+  constructor(world: World, ends: [PlacedEnd, PlacedEnd][], stiffness: number | 'hard', rest: Float32Array, strainLimit = 0, damping = 0) {
     this.world = world;
     this.ends = ends;
     this.count = ends.length;
     this.stiffness = stiffness;
     this.rest = rest;
     this.strainLimit = strainLimit;
+    this.damping = damping;
   }
 
   /** Still in the world (not removed, nor its particles or bodies). */
@@ -262,6 +291,8 @@ export class BendingElements {
   readonly count: number;
   /** k (N·m). */
   readonly stiffness: number;
+  /** Rayleigh damping β (s; BendingOptions.damping; 0: none). */
+  readonly damping: number;
   /** @internal Each element's particles in the set: the edge, then the two vertices opposite it (4 a hinge). */
   readonly quads: Uint32Array;
   /** @internal Each element's cotangent weights (4 a hinge) and c = 3 / (A0 + A1), of the shape it was added in. */
@@ -273,7 +304,7 @@ export class BendingElements {
   private on = true;
 
   /** @internal Made by World.addBending. */
-  constructor(world: World, set: ParticleSet, quads: Uint32Array, K: Float32Array, c: Float32Array, stiffness: number) {
+  constructor(world: World, set: ParticleSet, quads: Uint32Array, K: Float32Array, c: Float32Array, stiffness: number, damping = 0) {
     this.world = world;
     this.set = set;
     this.quads = quads;
@@ -281,6 +312,7 @@ export class BendingElements {
     this.K = K;
     this.c = c;
     this.stiffness = stiffness;
+    this.damping = damping;
   }
 
   /** Still in the world (not removed, nor its particles). */
@@ -304,6 +336,60 @@ export class BendingElements {
   remove(): void {
     if (this.state !== 'held') return;
     this.world.removeBending(this);
+  }
+  /** @internal */
+  markRemoved(): void {
+    this.state = 'removed';
+  }
+}
+
+/**
+ * Aerodynamic triangles (World.addAero, STE-3653 D3-5): each pushed by the World's wind with pressure
+ * drag along its normal and skin friction along it, a third on each vertex.
+ */
+export class AeroElements {
+  readonly world: World;
+  readonly set: ParticleSet;
+  readonly count: number;
+  /** The scale on the wind's pressure coefficient. */
+  readonly drag: number;
+  /** @internal Each triangle's particles in the set (3 a triangle). */
+  readonly triangles: Uint32Array;
+  /** @internal Solver slots once placed (empty until the next step). */
+  slots: number[] = [];
+  private state: 'held' | 'removed' = 'held';
+  private on = true;
+
+  /** @internal Made by World.addAero. */
+  constructor(world: World, set: ParticleSet, triangles: Uint32Array, drag: number) {
+    this.world = world;
+    this.set = set;
+    this.triangles = triangles;
+    this.count = triangles.length / 3;
+    this.drag = drag;
+  }
+
+  /** Still in the world (not removed, nor its particles). */
+  get holding(): boolean {
+    return this.state === 'held' && !this.world.isDestroyed;
+  }
+  /** Acting (holding and not disabled). */
+  get enabled(): boolean {
+    return this.holding && this.on;
+  }
+  /** Stop them acting (they stay in place) or start them again, from the next step. */
+  setEnabled(enabled: boolean): void {
+    if (typeof enabled !== 'boolean') throw new TypeError('AeroElements.setEnabled: enabled must be boolean');
+    this.world.enableAero(this, enabled);
+  }
+  /** @internal */
+  setOn(on: boolean): void {
+    this.on = on;
+  }
+  /** Take them out of the world. */
+  remove(): void {
+    if (this.state !== 'held') return;
+    this.world.removeAero(this);
   }
   /** @internal */
   markRemoved(): void {

@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Flag field · three-avbd</title>
+    <link rel="stylesheet" href="./example.css" />
+    <link rel="stylesheet" href="./showcase.css" />
+  </head>
+  <body>
+    <aside class="note">
+      <h1><img src="/favicon.svg" width="28" height="28" alt="" style="vertical-align:middle;margin-right:8px">Flag field</h1>
+      <p>A field of flags in gusty wind, from 1 to 1,024. Every flag is a triangulated sheet hoisted along its
+      pole; together they are one <code>World.addCloth</code> with <code>aero</code>: each triangle feels the
+      World's wind (<code>World.wind</code>) less its own motion, as pressure drag along its normal and skin
+      friction along it. A 2% strain limit keeps the cloth from stretching in the gusts; the flags are drawn
+      straight from the GPU with <code>ClothMesh</code>. Pick how many, and how hard it blows.</p>
+      <div class="row"><label for="count">Flags</label><output id="countText" for="count"></output>
+        <input type="range" id="count" min="0" max="100" step="1" disabled /></div>
+      <div class="row" id="presets" role="group" aria-label="Flag count presets"></div>
+      <div class="row"><label for="wind">Wind</label><output id="windText" for="wind"></output>
+        <input type="range" id="wind" min="0" max="20" step="0.5" disabled /></div>
+      <div class="status" id="status" aria-live="off">Starting…</div>
+      <p class="caption" id="caption"></p>
+      <p><a href="./index.html">Demo gallery</a> · <a href="https://github.com/sbobyn/three-avbd/blob/main/examples/flag-field.ts">Source</a></p>
+    </aside>
+    <script type="module" src="./flag-field.ts"></script>
+  </body>
+</html>

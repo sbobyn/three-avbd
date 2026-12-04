@@ -10,7 +10,7 @@
 // primal does, for solvers with the proof or native sensors.
 
 import { PARTICLE_BUCKET_WGSL } from '../../core/wgsl-topology.ts';
-import { BODY_LIFECYCLE_WGSL, PRELUDE_3D, PRIMAL_LANES_WGSL } from './layout.ts';
+import { BODY_LIFECYCLE_WGSL, contactBasis, PRELUDE_3D, PRIMAL_LANES_WGSL } from './layout.ts';
 import { CONTACT_EVAL_WGSL, DISTANCE_WGSL, JOINT_ERRORS_WGSL } from './wgsl-solve.ts';
 
 export const makeParticleSolveWGSL = (sensors: boolean): string => /* wgsl */ `
@@ -109,7 +109,7 @@ ${sensors ? `  if (count == 0u || mf.ids.z >= params.contactCapacity || count > 
   if ((contacts[mf.ids.z].key & 0x04000000u) != 0u) { return; }
 ` : ''}  let A = pairBody(mf.ids.x);
   let B = pairBody(mf.ids.y);
-  let basis = orthonormal(mf.geo.xyz);
+  let basis = ${contactBasis('mf.geo.xyz')};
   let sg = select(-1.0, 1.0, i == mf.ids.x);
   for (var c = mf.ids.z; c < mf.ids.z + count; c++) {
     let k = contacts[c];

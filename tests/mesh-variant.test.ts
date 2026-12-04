@@ -157,6 +157,8 @@ const storageOf = (log: string[], label: string) => {
 };
 const traceModules = (modules: string[]) => modules.filter((code) => code.includes('fn trace('));
 const floor = () => gridMesh(4, 4, 1);
+/** The geometryContacts modules among those compiled (a new dynamic body also compiles unrelated ones, such as the colouring scan). */
+const geometryModules = (modules: string[]) => modules.filter((code) => code.includes('fn geometryContacts('));
 
 test('the geometry variants are compiled only once a static mesh arrives, with no layout grown (case 11)', async () => {
   for (const [storage, extra] of [[8, {}], [9, {}], [8, { maxParticles: 16 }]] as [number, Partial<WorldOptions>][]) {
@@ -241,12 +243,13 @@ test('capsules (WC-5): a mesh World without them compiles WC-4\'s geometry modul
       void world.raycast([0, 5, 0], [0, -1, 0]);
       assert.deepEqual(traceModules(f.modules), [makeRaycastWGSL(true, true)]);
       assert.equal(warnings.length, 0, `no pass-through warning for capsules: ${warnings}`);
-      // A dynamic box still passes through: warned once
+      // (Until WC-6 a dynamic box passed through and was warned of once; now it collides: the box variant, no warning)
+      const boxesBefore = f.modules.length;
       world.addBox({ size: [0.3, 0.3, 0.3], position: [2, 1, 0] });
       world.addBox({ size: [0.3, 0.3, 0.3], position: [3, 1, 0] });
-      assert.equal(warnings.length, 1);
-      assert.match(warnings[0], /dynamic boxes and hulls pass through/);
-      warnings.length = 0;
+      world.step();
+      assert.deepEqual(geometryModules(f.modules.slice(boxesBefore)), [makeGeometryContactsWGSL(true, false, true, false)], 'the box variant over the capsule one');
+      assert.equal(warnings.length, 0);
       world.destroy();
 
       // A capsule, then a mesh: the geometry modules with the capsule variant in place of the plain one
@@ -263,6 +266,87 @@ test('capsules (WC-5): a mesh World without them compiles WC-4\'s geometry modul
       assert.equal(warnings.length, 0);
       other.destroy();
     }
+  } finally {
+    console.warn = warn;
+  }
+});
+
+test('boxes and hulls (WC-6): only a dynamic one with a mesh compiles their geometryContacts variant, in either order, with no layout added', async () => {
+  assert.equal(makeGeometryContactsWGSL(false, false, false, false), geometryContactsWGSL);
+  const boxes = makeGeometryContactsWGSL(false, false, true, false);
+  const both = makeGeometryContactsWGSL(false, false, true, true);
+  assert.ok(boxes.includes('fn polyContacts(') && !boxes.includes('geometry[P.vs + v]') && both.includes('geometry[P.vs + v]'));
+  assert.ok(!geometryContactsWGSL.includes('fn polyContacts(') && !makeGeometryContactsWGSL(true).includes('fn polyContacts('));
+  // (Labelled layouts: a new dynamic body also makes the colouring scan's unlabelled ones)
+  const layouts = (log: string[]) => log.filter((l) => l.startsWith('layout ') && !l.startsWith('layout undefined ')).length;
+  const warnings: string[] = [];
+  const warn = console.warn;
+  console.warn = (message: string) => void warnings.push(message);
+  const hull = { points: [0, 0, 0, 0.4, 0, 0, 0, 0.4, 0, 0, 0, 0.4] };
+  try {
+    for (const [storage, extra] of [[8, {}], [9, {}], [8, { maxParticles: 16 }]] as [number, Partial<WorldOptions>][]) {
+      const particles = Boolean(extra.maxParticles);
+      const native = storage >= 9;
+      const label = `${storage}, ${JSON.stringify(extra)}`;
+      // A mesh with a fixed box: the plain module; a dynamic box: its variant; a hull: the hull variant where hulls are native
+      const f = fakeDevice(storage);
+      const world = await World.create({ device: f.device, maxBodies: 32, ...extra });
+      world.addBox({ size: [10, 1, 10], position: [0, -2, 0], fixed: true });
+      world.addStaticMesh(floor());
+      world.step();
+      assert.ok(f.modules.includes(geometryContactsWGSL), `${label}: plain with a fixed box`);
+      const layoutsBefore = layouts(f.log);
+      let before = f.modules.length;
+      const box = world.addBox({ size: [0.3, 0.3, 0.3], position: [1, 1, 0] })!;
+      world.step();
+      assert.deepEqual(geometryModules(f.modules.slice(before)), [boxes], `${label}: mesh then box`);
+      before = f.modules.length;
+      world.addBox({ size: [0.3, 0.3, 0.3], position: [2, 1, 0] });
+      box.remove();
+      world.step();
+      assert.deepEqual(geometryModules(f.modules.slice(before)), [], `${label}: a second box compiles no geometry module`);
+      world.addHull({ ...hull, position: [3, 1, 0] });
+      world.step();
+      assert.deepEqual(geometryModules(f.modules.slice(before)), native ? [both] : [], `${label}: a hull`);
+      assert.equal(layouts(f.log), layoutsBefore, 'no layout added');
+      assert.ok(widestLayout(f.log) <= storage, `at most ${storage} storage buffers per layout`);
+      world.destroy();
+
+      // A box, then a mesh: the geometry modules with the box variant in place of the plain one
+      const g = fakeDevice(storage);
+      const other = await World.create({ device: g.device, maxBodies: 32, ...extra });
+      other.addBox({ size: [0.3, 0.3, 0.3], position: [1, 1, 0] });
+      other.step();
+      const settled = g.modules.length;
+      other.addStaticMesh(floor());
+      assert.deepEqual(g.modules.slice(settled), [makeBroadphaseWGSL(particles, false, true), geometryArgsWGSL, boxes, emitStagedWGSL], `${label}: box then mesh`);
+      assert.equal(storageOf(g.log, 'geometry contacts 3d'), 5);
+      other.destroy();
+
+      // A fixed box made dynamic beside a mesh, and a hull alone (no box)
+      const h = fakeDevice(storage);
+      const third = await World.create({ device: h.device, maxBodies: 32, ...extra });
+      const crate = third.addBox({ size: [0.3, 0.3, 0.3], position: [1, 1, 0], fixed: true })!;
+      third.addStaticMesh(floor());
+      third.step();
+      before = h.modules.length;
+      crate.setFixed(false);
+      third.step();
+      assert.deepEqual(geometryModules(h.modules.slice(before)), [boxes], `${label}: setFixed(false)`);
+      third.destroy();
+      if (native) {
+        const k = fakeDevice(storage);
+        const fourth = await World.create({ device: k.device, maxBodies: 32, ...extra });
+        fourth.addHull({ ...hull, position: [3, 1, 0] });
+        fourth.step();
+        const settledHull = k.modules.length;
+        fourth.addStaticMesh(floor());
+        assert.deepEqual(geometryModules(k.modules.slice(settledHull)), [makeGeometryContactsWGSL(false, false, false, true)], `${label}: hull then mesh`);
+        fourth.destroy();
+      }
+    }
+    // (8-buffer devices warn that hulls collide as boxes there, as before)
+    assert.deepEqual(warnings.filter((w) => !/bounding-box hull collisions/.test(w)), [], 'no mesh warning');
   } finally {
     console.warn = warn;
   }
