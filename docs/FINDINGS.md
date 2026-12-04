@@ -105,6 +105,39 @@ So no measured trust region meets every bound: 0.25 / 0.25 holds the launches an
 0.25 / 1 is the other way round. The guard alone left the capsule ragdolls identical to shipped; the full suites were
 not re-run with the guard alone (or the guard with `hullVertexContacts`) in this part.
 
+## 2026-12-04 — Compounds, reference side: a compound matches its welded parts within 3 mm; hull keys do not fit the design's 18 bits (STE-3343 WC-10)
+
+Measured on the M4 Max (Node 25, CPU only), `main` at `540f35a` plus `ste-wc10-compounds`; `tests/compound-ref.test.ts`
+and `tests/compound-keys.test.ts`. Nothing here runs on a GPU, the M1 or the GTX 1080.
+
+**The reference now has an opt-in compound** (`src/avbd3d/ref/compound.ts`, API.md "Compounds: the reference compound
+and contact keys"): one body, one `Manifold` a touching child pair, a child colliding exactly as a body of its shape
+(spheres as zero-length capsules). It is what the GPU narrowphase's single-step diffs will be taken against. A
+one-child compound equals the box, capsule or sphere body it stands for, bit for bit over 150 steps of a drop onto a
+floor and a resting box. (A capsule child's radius and half length are read back from its size, `h = size.y / 2 - r`,
+so the test uses dyadic sizes: 0.1 and 0.2 give `h = 0.19999999999999998`.)
+
+**Design case 7 on the reference** (compound against the same parts welded from the first part with fixed joints,
+infinite linear and angular stiffness, the parts not colliding with each other; worst distance of the first part's
+centre over 2 s at 1/60, 10 iterations):
+
+| | at rest on a floor | flat landing at 3 m/s |
+|---|---|---|
+| L (two boxes) | 0.047 mm | 0.819 mm |
+| dumbbell (two spheres on a capsule bar) | 0.112 mm | 2.797 mm |
+
+A tilted landing (3 m/s down, 0.5 m/s across, turned 0.7 rad about (1, 2, 0.5)) diverges: 7.4 cm for the L and 46 cm
+for the dumbbell, which rolls away along a different line. Those are chaotic contact sequences of two different
+constraint systems, not a defect; the 1 cm bound is stated for the rest pose and a flat impact.
+
+**Hull keys do not fit 18 bits.** The design (§3) gives a child pair's feature 18 bits and counts hull keys as
+2 + 6 + 6 + 3 bits. The hull narrowphase's face key carries the clipped point's index in the clip polygon (up to 63;
+128 + vertex with `hullVertexContacts`), not its slot among the 8 kept, because that index is what keeps a point's
+key stable from step to step (`wgsl-hull.ts` hullFaceContact). So a hull face key needs 2 + 6 + 6 + 6 (or 7) = 20-21
+bits. Box, sphere and capsule keys need 9 (`repackFeature`). Hull children and hull bodies against compounds are left
+for the next slice, with this to decide there: hash the hull feature into 18 bits (relying on nearest-anchor
+matching on a collision, as the design already does for compound-mesh triangle ids), or give hull child pairs fewer
+child bits.
 
 ## 2026-12-04 — The cape crowd's particles inside limbs at 1/60 come at full stride, not from the standing start; the flag field test shortened (STE-3653)
 

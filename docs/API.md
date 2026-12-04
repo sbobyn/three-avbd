@@ -3207,6 +3207,35 @@ calls it is byte-for-byte what `main` makes.
   fake device. Measured bounds are in the WC-9 note of the design document. Not checked: anything on a GPU
   (there is none in this step).
 
+### Compounds: the reference compound and contact keys (WC-10 slice 1, 2026-12-04, STE-3343)
+
+Source: `main` at `540f35a` plus the `ste-wc10-compounds` branch. Design: [WORLD_COLLIDERS_DESIGN](WORLD_COLLIDERS_DESIGN.md)
+§3. **No GPU, WGSL-module, World or public-entry change:** `addCompound` still refuses and `capabilities.compounds`
+is still `false`; the GPU narrowphase is the next slice. Measured on the M4 Max (Node, CPU only).
+
+- **Reference compound, opt-in** ([`src/avbd3d/ref/compound.ts`](../src/avbd3d/ref/compound.ts)): `compoundShape(children)`
+  freezes 1 to 16 children (`box`, `sphere`, `capsule`; position and rotation in the body's principal frame, size as
+  a body of that shape records it, friction) with the body record's `size` and `radius` (equal to
+  `composeCompound`'s within 1e-9 m over 50 random compounds); `new Compound(solver, shape, mass, moments, friction,
+  position, rotation?, velocity?)` is a body whose pose is that principal frame. Hull children are not in the
+  reference (it collides hulls as their boxes); they are a later slice on the GPU too.
+- **One manifold a touching child pair.** The reference broadphase calls `compoundManifolds` (`manifold.ts`) for a
+  pair with a compound: a `Manifold` for each child pair whose bounding spheres touch (`childA`, `childB`; -1 for a
+  body that is not a compound), none when a joint links the bodies. A child pair's manifold has its own basis, warm
+  start and friction `√(μ_childA μ_childB)` (the design's per-child friction rule); it rolls (lever arms at the
+  step-start rotation, no kept anchors) when either child is a sphere or capsule. A child collides as a body of its
+  shape does: boxes by the demo's box narrowphase, capsules by `capsule.ts`, spheres as zero-length capsules.
+  Children of one compound never collide with each other.
+- **Default untouched.** A scene without a `Compound` takes exactly the ported code: `Manifold`'s new fields default
+  to -1 and select the old calls; `tests/fixtures/oracle3d` passes unchanged.
+- **Contact keys** ([`src/avbd3d/gpu/compound-keys.ts`](../src/avbd3d/gpu/compound-keys.ts), host and WGSL text, not
+  yet in any module): bits 22-25 child of A, 18-21 child of B, 0-17 the feature repacked (`repackFeature`: the box,
+  sphere and capsule narrowphases' 176 keys in 9 bits), bit 29 `SDF_ROLLING_BIT` for sphere or capsule children;
+  stick and sensor bits clear. One-to-one for every child pair (`tests/compound-keys.test.ts`).
+- **Checked** (`tests/compound-ref.test.ts`): one-child compounds equal the box, capsule and sphere bodies bit for
+  bit over 150 steps; the per-child-pair manifolds; an L and a dumbbell against their parts welded with fixed joints
+  (design case 7) within 0.05-2.8 mm over 2 s at rest and after a flat 3 m/s landing.
+
 ### Speculative particle contacts (D2-5, 2026-12-03, STE-3655)
 
 Opt-in, default 0 (off). Source: the `ste-3655-speculative-contacts` branch (from `main` at `caf203c`,
