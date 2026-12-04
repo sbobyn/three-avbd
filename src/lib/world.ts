@@ -235,6 +235,17 @@ export interface WorldOptions {
    */
   particleIterations?: number;
   /**
+   * Opt-in, off by default (2026-12-04, STE-3728; off: the World compiles and allocates exactly what it did).
+   * Speculative contacts for moving particle pairs: a pair with a dynamic particle (cloth against cloth of the same
+   * or another self-colliding set, or a particle against a rigid body) whose relative travel this step is more than
+   * half the particle's radius is found within that travel when closing, and its contacts push only if the step
+   * would close the gap; so a fast pair meets a contact row during the step instead of passing it. Slower pairs,
+   * and pairs already touching, are as without. Bounded per particle a step (a sweep longer than the cells walked is
+   * cut short, and at most 8 such pairs are kept); `solver.readCounters()` counts both (particleCcdReachCapped,
+   * particleCcdCapped). Needs `maxParticles`. Measured on an M4 Max only; docs/API.md "Particle CCD".
+   */
+  particleCcd?: boolean;
+  /**
    * Opt-in island sleeping (STE-3332, docs/SLEEPING_AND_DISPATCH_DESIGN.md §5; absent or false: the
    * World compiles and encodes exactly what it did). `true` is the recommended rule, defaultSleep();
    * or thresholds of your own (SleepParams: linear and angular speed limits, the time an island must
@@ -1705,6 +1716,7 @@ export class World {
       ...(options.stability ? { stability: options.stability } : {}),
       ...(options.hullVertexContacts !== undefined ? { hullVertexContacts: options.hullVertexContacts } : {}),
       ...(options.particleMarginFraction !== undefined ? { particleMarginFraction: options.particleMarginFraction } : {}),
+      ...(options.particleCcd ? { particleCcd: true } : {}),
       ...(sleep ? { sleep } : {}),
     });
     this.solver.lifecyclePending = () => this.resets.size > 0 || this.lifecycleDirty.size > 0;
@@ -1835,6 +1847,8 @@ export class World {
     if (options.positionPrecision !== undefined && options.positionPrecision !== 'compensated' && options.positionPrecision !== 'displacement' && options.positionPrecision !== 'f32') throw new TypeError(`World.create: positionPrecision must be 'compensated', 'displacement' or 'f32', not ${String(options.positionPrecision)}`);
     checkStability(options.stability, 'World.create');
     if (checkParticleMarginFraction(options.particleMarginFraction, 'World.create') !== undefined && !(options.maxParticles! > 0)) throw new Error('World.create: particleMarginFraction needs maxParticles');
+    if (options.particleCcd !== undefined && typeof options.particleCcd !== 'boolean') throw new TypeError(`World.create: particleCcd must be true or false, not ${String(options.particleCcd)}`);
+    if (options.particleCcd && !(options.maxParticles! > 0)) throw new Error('World.create: particleCcd needs maxParticles');
     if (options.particleIterations !== undefined) {
       checkIterations(options.particleIterations, 'World.create: particleIterations');
       if (!(options.maxParticles! > 0)) throw new Error('World.create: particleIterations needs maxParticles');
