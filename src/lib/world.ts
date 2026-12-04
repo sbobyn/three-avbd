@@ -18,6 +18,7 @@ import { BodyMover } from '../avbd3d/gpu/body-mover.ts';
 import { B_ANGVEL, B_POS, B_ROT, B_VEL, BODY_FLOATS, BODY_DISABLED, BODY_COLD } from '../avbd3d/gpu/layout.ts';
 import { COLOR_WG } from '../core/gpu-layout.ts';
 import { decodeHinge, decodeJoint, type HingeState, type JointState } from '../avbd3d/gpu/joints.ts';
+import { checkJointTuning } from '../avbd3d/gpu/wgsl-joint-tuning.ts';
 import { checkBreakBend, checkHingeLimits, checkHingeMotor, GpuSolver3D, gpuParams3D, unitRotation, type GpuCounters3D, type GpuStepOptions } from '../avbd3d/gpu/solver.ts';
 import { Particle, Rigid } from '../avbd3d/ref/body.ts';
 import { Capsule } from '../avbd3d/ref/capsule.ts';
@@ -96,6 +97,17 @@ export interface WorldOptions {
    * Storage is still sized from the bodies added and grown from readbacks either way.
    */
   contactOverflowGuard?: boolean;
+  /**
+   * Opt-in joint tuning (STE-3697; absent: the World compiles exactly what it did). `alpha` in
+   * [0, 1]: the error correction of joints and hinges (their limits and motors too) apart from
+   * contacts', which keep 0.99: each step removes 1 − alpha of what was left open, and the error
+   * a loaded joint rests at shrinks with it (0.9 halves the anchor separation of ragdolls landing).
+   * `loadPenalty` >= 0: each step a hard joint's penalty starts at no less than loadPenalty·|λ|/(|g|
+   * dt²), the mass it carried over dt² (a hinge carrying a 10× heavier body opens 1.2 mm instead of
+   * 4.6 mm), but stiffer joints let limits and contacts give more on impact: for loaded
+   * mechanisms, not ragdolls. Measured on an M4 Max only; docs/FINDINGS.md (2026-12-03, STE-3697).
+   */
+  joints?: { alpha?: number; loadPenalty?: number };
 }
 
 /** Body slots the buffer holds: `maxBodies`, and with particles room up to a multiple of 256, then the particle region. */
@@ -1142,6 +1154,7 @@ export class World {
     this.maxParticles = options.maxParticles ?? 0;
     this.maxTargets = options.maxTargets ?? 0;
     // Particles and targets add options only when asked for: a World without them makes the solver it did
+    const jointTuning = checkJointTuning(options.joints, 'World.create');
     this.solver = new GpuSolver3D(device, this.scratch, {
       bodyBuffer: buffer, bodyCapacity: bodySlots(options.maxBodies, this.maxParticles), ...(fixed ? { fixed } : {}),
       // An overflowing step is never silent: adaptive storage holds it until storage grows, fixed counts it (STE-3695)
@@ -1150,6 +1163,7 @@ export class World {
       ...(this.maxTargets > 0 ? { maxTargets: this.maxTargets } : {}),
       ...(options.dispatch?.directPrimal ? { directPrimal: true } : {}),
       ...(options.dispatch?.skipRigidPrimal ? { skipRigidPrimal: true } : {}),
+      ...(jointTuning ? { joints: jointTuning } : {}),
     });
     this.solver.lifecyclePending = () => this.resets.size > 0 || this.lifecycleDirty.size > 0;
     Object.assign(this.solver.params, gpuParams3D(), { dt: options.dt ?? 1 / 60, iterations: options.iterations ?? 10 });
@@ -1188,6 +1202,7 @@ export class World {
     // Checked before the renderer, the device or any allocation is touched
     if (options.dt !== undefined) checkDt(options.dt, 'World.create: dt');
     if (options.iterations !== undefined) checkIterations(options.iterations, 'World.create: iterations');
+    checkJointTuning(options.joints, 'World.create');
     if (options.gravity !== undefined) checkGravity(options.gravity, 'World.create: gravity');
     const growth = options.storage?.growth ?? 'adaptive';
     if (growth !== 'adaptive' && growth !== 'fixed') throw new Error(`World.create: storage.growth must be 'adaptive' or 'fixed', not ${String(growth)}`);

@@ -17,6 +17,7 @@ import { ARGS_WORDS, IA_COLOR, IA_CONSTRAINTS, MAX_COLORS, PASS_STRIDE, WORKGROU
 import { BODY_AUX_BINDING, IA_PCOLOR, SPARSE_COLOR_START } from './layout.ts';
 import { worldAnchorPolicyWGSL } from './wgsl-world-anchor-policy.ts';
 import { DIRECT_PRIMAL_WGSL, nativeSensorSolveWGSL, solveWGSLFor, type DistanceCode } from './wgsl-solve.ts';
+import { tuneJointsWGSL, type JointTuning } from './wgsl-joint-tuning.ts';
 import { DIRECT_PRIMAL_PARTICLES_WGSL, makeParticleSolveWGSL } from './wgsl-particles.ts';
 
 const groups = (n: number): number => Math.ceil(n / WORKGROUP_SIZE);
@@ -119,6 +120,8 @@ export interface SolveStageOptions {
   sensorProof?: boolean;
   /** Also compile the primal passes' direct variants (STE-3690 D1). Not with `custom`. */
   directPrimal?: boolean;
+  /** The joint tuning `code` was made with (./wgsl-joint-tuning.ts), which the native-sensor variant gets too. Default none. */
+  joints?: Readonly<JointTuning> | null;
 }
 
 export class SolveStage3D {
@@ -155,6 +158,7 @@ export class SolveStage3D {
   readonly custom: boolean;
   private readonly directPrimal: boolean;
   private readonly sensorProof: boolean;
+  private readonly joints: Readonly<JointTuning> | null;
 
   constructor(device: GPUDevice, storage: SolveStorage, options: SolveStageOptions) {
     this.device = device;
@@ -165,6 +169,7 @@ export class SolveStage3D {
     this.custom = options.custom;
     this.directPrimal = options.directPrimal ?? false;
     this.sensorProof = options.sensorProof ?? false;
+    this.joints = options.joints ?? null;
     if (this.directPrimal && options.custom) throw new Error('SolveStage3D: a custom solve module has no direct primal');
     const R: GPUBufferBindingType = 'read-only-storage';
     const W: GPUBufferBindingType = 'storage';
@@ -258,7 +263,7 @@ export class SolveStage3D {
    */
   makeNativeSensorPipelines(): NativeSensorSolve {
     const d = this.device;
-    const code = this.distance === 'none' && !this.hinge ? nativeSensorSolveWGSL : solveWGSLFor(this.distance, this.hinge, true);
+    const code = tuneJointsWGSL(this.distance === 'none' && !this.hinge ? nativeSensorSolveWGSL : solveWGSLFor(this.distance, this.hinge, true), this.joints);
     const module = d.createShaderModule({ code });
     const layout = d.createPipelineLayout({ bindGroupLayouts: [this.solveLayout, this.passLayout] });
     const make = (entryPoint: string, m = module) => d.createComputePipeline({ label: entryPoint, layout, compute: { module: m, entryPoint } });

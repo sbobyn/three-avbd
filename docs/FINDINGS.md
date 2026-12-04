@@ -2,6 +2,151 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-03 — Joint error: the α bias, the carried load, and limits (STE-3697)
+
+GPU World on the M4 Max (Dawn), World defaults unless said: 60 Hz, 10 iterations, α 0.99, γ 0.999,
+β 1e4 (linear) and 100 (angular), `massPenalty`. Runs are deterministic (a repeat gives the same
+bits). Probes were scratch scripts reading the joint records (`solver.readJoints`) every step; the
+kept evidence is `tests-gpu/joint-tuning.gpu.test.ts`. The CPU reference was not used: the rig's
+behaviour depends on the hinge's `massPenalty` floors, which only the GPU has. Nothing measured
+on the M1 or GTX 1080.
+
+**A loaded hinge has two errors, not one.** The 10:1 door rig of `tests-gpu/world-hinge.gpu.test.ts`
+(a 1 kg arm hinged to a post, a 10 kg leaf hinged to the arm):
+
+- *Start-up.* Over steps 1–13 the post's hinge opens from 0.14 to 4.57 mm while its linear λ climbs
+  from 12 to 190 N at a penalty of 3.6e3 (the floor: the arm's 1 kg over dt²; off-axis 120, the
+  arm's moment over (dt L)²). A hard row's λ grows by n·k·(the error added this step), so the joint
+  gives until n·k·C reaches the load: 190 / (10 × 3.6e3) ≈ 5 mm. The floor counts the arm; the
+  hinge carries the leaf through it.
+- *Steady state.* After that the error does not shrink: 2.90 mm and 1.18° over the last second
+  (step 60: 2.42 mm, step 300: 2.90 mm). Each warm start multiplies λ by αγ (Eq. 19), and a hard
+  row rebuilds λ only from the error it sees, the stabilized C − αC(x⁻) ≈ (1 − α)C*. In
+  equilibrium λ(1 − αγ) ≈ n·k·(1 − α)·C*, so **C* ≈ λ(1 − αγ) / (n k (1 − α)) = 0.11 λ/k** at the
+  defaults. From the records: off-axis λ 93.7 N, k 330, L 1.62 → 0.031 → 1.1° (measured 1.18°);
+  linear λ 108 N, k 4.4e3 → 2.7 mm (measured 2.9 mm). The β ramp does not close it: it also sees
+  only (1 − α)C*, so k settles where γ's decay balances it, k² ≈ βλ(1 − αγ)/(1 − γ): 321
+  predicted, 330 measured.
+- *The "1 % a step"* is α doing what it is designed to do (keep most of the old error so a violated
+  row does not fire a large corrective force). Once λ carries the load (the load floor below), the
+  error left falls 1.200, 1.194, 1.183, 1.171 mm in steps 4–7: 1 % a step.
+
+Sensitivity on the 10:1 rig (one parameter at a time, every row; 5 s):
+
+| Change | Worst separation, off-axis | Last second |
+|---|---|---|
+| defaults | 4.57 mm, 3.59° | 2.90 mm, 1.18° |
+| γ 0.9999 / 1 | 4.54 mm, 3.58° / 4.54 mm, 3.57° | 2.44 mm, 1.01° / 2.40 mm, 0.99° |
+| γ 0.99 | 5.38 mm, 4.31° | 5.36 mm, 4.31° |
+| α 0.95 / 0.9 / 0 | 4.71, 3.45° / 4.83, 3.27° / 4.66, 2.08° | 1.78, 0.70° / 1.38, 0.53° / 0.39, 0.16° |
+| β angular 1e3 / 1e4 | 4.93, 1.66° / 4.62, 0.53° | 2.89, 0.45° / 3.13, 0.14° |
+| β linear 1e5 | 3.14, 3.60° | 1.51, 1.18° |
+| joint λ kept (λ ← γλ, not αγλ) | 4.43, 3.51° | 1.72, 0.35° |
+| ramp on the raw error, not the stabilized | 4.66, 2.70° | 0.92, 0.27° |
+
+Two remedies follow, both opt-in (`WorldOptions.joints`, [API](API.md#joint-tuning-opt-in--2026-12-03-ste-3697)):
+`alpha`, the joints' own α (contacts keep 0.99), for the steady state; `loadPenalty` s, a
+warm-start floor of s·|λ|/(|g| dt²) on hard joint and hinge rows (the mass the row carried, |λ|/|g|,
+over dt², as `massPenalty` floors a row at its end bodies' m/dt²), for the start-up. Bound stated
+before measuring: 1 mm and 0.5° at 10:1 at World defaults.
+
+| joints | 10:1 worst | 10:1 last second | 100:1 worst | fixed joint 10:1 worst |
+|---|---|---|---|---|
+| none (defaults) | 4.57 mm, 3.59° | 2.90 mm, 1.18° | 30.5 mm, 19.6° | 20.1 mm |
+| alpha 0.9 | 4.83 mm, 3.27° | 1.38 mm, 0.53° | 31.5 mm, 15.0° | — |
+| loadPenalty 1 | 1.20 mm, 0.23° | 0.10 mm, 0.02° | 3.11 mm, 0.38° | 5.2 mm (step 1) |
+| **loadPenalty 2** | **0.70 mm, 0.19°** | 0.10 mm, 0.02° | 2.50 mm, 0.28° | 5.2 mm (step 1) |
+| loadPenalty 2, alpha 0.9 | 0.75 mm, 0.19° | 0.03 mm, 0.00° | 2.34 mm, 0.28° | 5.2 mm (step 1) |
+| (not shipped) load floor in the dual update too, s 1 | 0.83 mm, 0.04° | 0.08 mm, 0.00° | 2.10 mm, 0.04° | 1.19 mm |
+
+A fixed joint's worst is still its first step: ball and fixed joints start at PENALTY_MIN with
+λ = 0, so no floor acts until a λ exists. The in-step version reacts within that step, but its
+λ → k feedback is a multiplicative ramp: the 20-link chain then never settled (every link above
+0.1 m/s at 30 s, the fastest 2.5) and the ragdolls flew apart (88 % moving, a spine 800° past its
+limit), so it is not shipped.
+
+**Ragdolls (200 on the stairs, 30 s).** The worst value of 1,000 hinges is one event and moves
+with any change, so distributions are reported over three push phases (seed 0 is the scene as
+built; seeds 1–3 shift the pushes' phases): hinges more than 10° past a limit at any readback,
+the 90th percentile of each joint's worst anchor separation, joints ever open more than 10 mm,
+bodies above 0.1 m/s or rad/s in the last second, and "pops" (a body going above 0.1 from below
+0.03 in one step, over 120 steps read every step after 30 s).
+
+| joints | >10° past a limit | separation p90 | >10 mm | moving | pops |
+|---|---|---|---|---|---|
+| none (defaults), 4 seeds | 4–25 | 30.6–33.5 mm | 1,010–1,114 of 2,000 | 1.09–2.32 % | 52–159 |
+| alpha 0.95 | 6–14 | 23.6–24.8 mm | 733–781 | 1.27–2.36 % | 132–212 |
+| alpha 0.9 | 2–6 | 17.3–19.0 mm | 472–515 | 1.64–3.09 % | 155–208 |
+| alpha 0.8 | 1–2 | 10.2–12.9 mm | 204–255 | 2.23–2.91 % | 151–213 |
+| loadPenalty 1 | 308–336 | 34.7–34.9 mm | 823–834 | 0.68–2.18 % | 50–102 |
+| loadPenalty 1, alpha 0.9 | 251–270 | 16.3–16.4 mm | 434–470 | 1.00–2.36 % | 48–163 |
+| loadPenalty 0.3 | 60–81 | 31.6–32.0 mm | 849–877 | 1.59–2.59 % | 42–198 |
+
+- *Separation* is mostly the ball joints: at seed 0, read every second step through the landing,
+  the median worst opening was 37 mm at the hips and 23–25 mm at the shoulders (elbows 14, knees
+  9–11, spine 3.8, neck 1.4 mm). Ball joints keep the demo's ramp from PENALTY_MIN, so after about
+  20 load-free steps of falling they land at a penalty near 1. Flooring them as hinges are (heavier
+  end's m/dt², largest moment over (dt L)²; a scratch variant) took the hips to 7.7 mm and the
+  shoulders to 1.0 mm, but the landing load then went into the limits: knees more than 5° past from
+  278 to 347 of 400, the worst elbow to 41°. Not shipped.
+- *Limits.* Twenty ragdolls dropped feet first on a floor: the knees go 15.3° past at landing
+  (step 33) and are back within 1° in 8 steps, so the overshoot is the peak, not a slow recovery.
+  The limit row's floor (the shin's moment about the axis over (dt L)², about 344) is near a
+  hundredth of what the upper body folding onto it needs (about 4 kg m² over (dt L)², 4e4), and
+  β 100 adds about 10 an iteration. A stiffer limit fails elsewhere: β 1e3 on the limit row, knees
+  10.3°; β 1e4, knees 3.3° but spine and neck 82–83° past; β 1e5 diverged; the off-axis floor on
+  the limit, the neck 103° past (as STE-3336 found). A lower joint α helps every limit at once
+  (table).
+- *The worst events.* STE-3336's "up to 20°" was seed 0. With the pushes shifted (seed 2) the
+  defaults force an elbow 125° past its limit at 28.5 s, with 0.9 one 182° at step 440 and with
+  0.95 one 123°; at step 162 of seed 2 an elbow sat 58° past with its axes 10° apart, a real
+  hyperextension, not an angle-tracking wrap.
+- *Jitter* is two things. Pops: a resting jointed pair (thigh and shin, upper arm and forearm) gets a
+  kick of 0.1–0.5 rad/s for 1–4 steps and is quiet again; slow creep: an upper arm turning at
+  0.07–0.18 rad/s as it sinks, tipping off a step edge. None of the 52 pops at seed 0 came within
+  2 steps of a contact beginning or ending (contact events on every body). Some sat at a limit
+  (knees at −0.15° and −1.87°, a spine at its bound), some mid-range (a knee at 111°, an elbow at
+  −8°). Every hinge a ball joint: 18 pops (the earlier "same jitter" counted heads rolling: without
+  joints the heads roll at ω r = v, 0.12 rad/s × 0.11 m, since nothing resists rolling).
+  `reuseContacts`, `matchNearest` and `startAtRest` off and a 2 mm contact margin left 1.09–2.41 %
+  moving. **Not fixed and not explained**: contact regeneration and contact begin/end are ruled out;
+  the next probe is a per-row trace of a popping hinge (limit, off-axis and linear λ and penalty at
+  the pop step). Every remedy above raises the pop count over seed 0's 52, inside or near the
+  defaults' own 52–159.
+
+**Other scenes.** The 20-link chain (30 s) settles with every shipped option (fastest link over the
+last second 8.2e-4 at alpha 0.9, 1.6e-2 at loadPenalty 2, against 1.1e-3; bound 0.05) and holds closer at alpha 0.9
+(worst separation 5.06 mm against 6.80; loadPenalty 2: 5.71; both: 1.81). A hinged pendulum gains
+no energy with either option (largest step-to-step rise 0 J, anchors within 0.0032 mm). Contacts
+are untouched: a joint-free stack, pyramid and ball step bit for bit with `{ alpha: 0.5,
+loadPenalty: 2 }` and without. On `Jointed drop 34k` the options change the scene itself
+(after 60 + 200 steps, 106k contacts by default, 88k with alpha 0.9, 223k and 1,285 bodies in the
+sparse tail with loadPenalty 2): the stiffer joints change how the drop lands. Cost: the variant
+replaces a constant (alpha) and adds a length and a division to each joint's warm start
+(loadPenalty); A/B wall time was not resolvable, other workers' GPU tests running throughout
+(the default alone spread from 9 to 65 ms a step in one run against 6.0 ms on an idle GPU).
+
+**Recommendation (for the lead).** `joints: { alpha: 0.9 }` as the World default: it halves the
+ragdolls' joint separation, cuts the hinges past a limit by 10° three- to tenfold, halves the
+loaded hinge's steady error and narrows the chain, with no energy gain and contacts unchanged. Its
+cost is more residual motion, which the paper names (correction injects energy): 1.64–3.09 %
+moving against 1.09–2.32 %, more pops. `loadPenalty` stays opt-in for loaded mechanisms without
+limits or impacts (doors, cranes, booms): 2 meets the 10:1 bound at World defaults, but at 1 the
+ragdolls' limits fail (308–336 hinges past 10°). Making alpha 0.9 the default changes these pinned
+fake-device logs (a default World compiles the tuned module whether or not it has joints):
+`MAIN_FINGERPRINTS` and `GUARDED_FINGERPRINTS` (adaptive and fixed) and the D2-2 log in
+`tests/world-particles.test.ts`, the no-capsule log in `tests/capsule-variant.test.ts`, the hinge
+module text in `tests/world-hinge.test.ts` (`a World compiles the hinge module only once`), and this
+change's own equivalence test (CPU: those fail, the other 901 pass). On the GPU, 466 of 468 pass
+with the flip: this change's alpha test fails by construction (its "default" is already tuned),
+and so does `world targets: a teleport moves an attached particle across without a spike` in
+`tests-gpu/world-particles.gpu.test.ts` (peak speed 5.72 m/s against its D1-6 bound of 1.5). A
+particle attached to a target holds joint slots and takes the joint α, and the teleport's 0.5 m jump is recovered at
+(1 − α) a step: 0.5 × 0.1 × 120 Hz = 6 m/s at α 0.9, against 0.6 m/s at 0.99. So a default flip
+must either keep the step α for particle attachments or
+revisit that bound; it is not made here. The hinge scenes under the flip match the option runs
+(chain 5.06 mm, ragdolls 1.68 % moving, 11.27° worst).
+
 ## 2026-12-03 — Reference island sleeping (S2, STE-3332)
 
 `scripts/sleep-reference.ts` (CPU reference, f64, 10 iterations, dt 1/60, default thresholds

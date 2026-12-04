@@ -37,6 +37,7 @@ import { hullOf, isSail, isSphere, type HullShape } from '../shapes.ts';
 import { isCapsule } from '../ref/capsule.ts';
 import { rotate, vec3 } from '../ref/math.ts';
 import { solveBodyAuxWGSL, sensorProofSolveWGSL, solveWGSLFor, type DistanceCode } from './wgsl-solve.ts';
+import { checkJointTuning, tuneJointsWGSL, type JointTuning } from './wgsl-joint-tuning.ts';
 import { LARGE_FACTOR, largestSmall } from './radii.ts';
 import { estimateOverlaps } from './overlap-estimate.ts';
 import { IGNORE_SLOT, NoCollideTable } from './no-collide.ts';
@@ -432,6 +433,14 @@ export interface GpuSolverOptions {
    * is made. Not with fixed storage (its buffers are budgeted once, without labels).
    */
   islands?: boolean;
+  /**
+   * Opt-in joint tuning (STE-3697, ./wgsl-joint-tuning.ts): `alpha`, the stabilization of joint and
+   * hinge rows apart from the step's α (contacts, springs and distance elements keep that);
+   * `loadPenalty`, a warm-start penalty floor of s·|λ|/(|g| dt²) on hard joint and hinge rows. Absent
+   * (or changing nothing), the solve modules are exactly the default's. Not with a custom solve
+   * module. Measured on an M4 Max only (docs/FINDINGS.md, 2026-12-03, STE-3697).
+   */
+  joints?: JointTuning;
 }
 
 /** Per-body static data the host needs: broadphase radius and whether the body moves. */
@@ -722,6 +731,8 @@ export class GpuSolver3D {
    * solver compiled before hinges.
    */
   private hinge = false;
+  /** GpuSolverOptions.joints, checked; null: the default modules. */
+  private readonly jointTuning: Readonly<JointTuning> | null;
   /** @internal World command intent not submitted yet. */
   lifecyclePending: (() => boolean) | null = null;
   readonly bodies: BodyInfo[] = [];
@@ -929,6 +940,8 @@ export class GpuSolver3D {
     if (options.shaders?.solve !== undefined && !/\bfn\s+primalChunks\s*\(/.test(options.shaders.solve)) {
       throw new Error('GpuSolver3D shaders.solve must retain primalChunks and serialize clashing colours in primal/primalSparse; derive the module from the current solveWGSL.');
     }
+    this.jointTuning = checkJointTuning(options.joints, 'GpuSolver3D');
+    if (this.jointTuning && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: joints (joint tuning) needs the built-in solve shaders');
     this.distance = options.distanceElements ? 'rigid' : distanceCode(ref);
     this.hinge = ref.forces.some((f) => f instanceof Hinge);
     if (this.hinge && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: a custom solve module (shaders.solve) has no hinge rows: use the built-in solve shaders, or no Hinge');
@@ -1164,7 +1177,7 @@ ${particleArgs}    ` }),
     });
     // Rigid-only solvers (no distance element) compile exactly the modules they did before D1-4
     const builtIn = this.distance === 'none' && !this.hinge ? (this.sensorProof ? sensorProofSolveWGSL : solveBodyAuxWGSL) : solveWGSLFor(this.distance, this.hinge, this.sensorProof);
-    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? builtIn, custom: !!shaders.solve, particles, distance: this.distance, hinge: this.hinge, sensorProof: this.sensorProof, ...(this.directPrimal ? { directPrimal: true } : {}) });
+    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? tuneJointsWGSL(builtIn, this.jointTuning), custom: !!shaders.solve, particles, distance: this.distance, hinge: this.hinge, sensorProof: this.sensorProof, ...(this.directPrimal ? { directPrimal: true } : {}), ...(this.jointTuning ? { joints: this.jointTuning } : {}) });
   }
 
   private allocateJoints(capacity: number): void {
@@ -2041,8 +2054,13 @@ ${particleArgs}    ` }),
     if (this.hinge) return;
     if (this.destroyed) throw new Error('Solver is destroyed');
     if (this.solve.custom) throw new Error('GpuSolver3D: a custom solve module (shaders.solve) has no hinge rows: use the built-in solve shaders');
-    this.solve.recompile(solveWGSLFor(this.distance, true, this.sensorProof), true, this.nativeSensors);
+    this.solve.recompile(tuneJointsWGSL(solveWGSLFor(this.distance, true, this.sensorProof), this.jointTuning), true, this.nativeSensors);
     this.hinge = true;
+  }
+
+  /** The joint tuning the solve modules were made with (GpuSolverOptions.joints), or null: none. */
+  get joints(): Readonly<JointTuning> | null {
+    return this.jointTuning;
   }
 
   /** Whether the solve module holds the hinge rows (enableHinges). */
