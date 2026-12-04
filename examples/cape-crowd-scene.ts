@@ -76,11 +76,9 @@ export const COUNTS = { min: 1, max: 4096, start: 16 } as const;
 export const PRESETS: readonly number[] = [1, 4, 16, 64, 256, 1024, 4096];
 
 /**
- * Two steps per 60 Hz frame, 10 iterations. At dt 1/60 the run's forearms and shins move more than
- * a capsule radius plus a particle radius a step and can carry cape particles through
- * (tests-gpu/cape-crowd.gpu.test.ts measures it). D2-5's speculative particle contacts
- * (`particleContactDistance`, not on main yet) are the other lever: when they land, add
- * `particleContactDistance` here and re-measure the sweep before changing dt.
+ * Two steps per 60 Hz frame, 10 iterations. At dt 1/60 the run's cape stretches by more than half
+ * and its particles are carried into the forearms and shins, with or without speculative contacts
+ * (tests-gpu/cape-crowd.gpu.test.ts measures it), so both gaits use 1/120.
  */
 export const WORLD = { dt: 1 / 120, iterations: 10 } as const;
 
@@ -109,12 +107,25 @@ export const EXTRA_BODIES = 5;
 export const bodiesFor = (count: number) => count * (PROXIES.length + 1) + EXTRA_BODIES;
 
 /** The World options for `count` figures. */
-export const worldOptions = (count: number) => ({
+export const worldOptions = (count: number, gait: GaitName | Gait = 'walk', dt: number = WORLD.dt) => ({
   maxBodies: bodiesFor(count),
   maxParticles: count * CAPE_PARTICLES,
   maxTargets: count * BONES.length,
   ...WORLD,
-}) as const;
+  dt,
+  particleContactDistance: contactDistanceFor(typeof gait === 'string' ? GAITS[gait] : gait, dt),
+});
+
+/**
+ * The speculative contact distance (World particleContactDistance, D2-5) for a gait at a step: the
+ * fastest limb end's travel in one step (peakLimbSpeed's world speed times dt), rounded up to the
+ * millimetre, and no larger. While proxies sit in the broadphase grid (more than 64 large bodies:
+ * from about six figures up), every grid cell grows by it, which is its cost. Walk at 1/120:
+ * 0.031 m; run: 0.074 m.
+ */
+export function contactDistanceFor(gait: Gait, dt: number): number {
+  return Math.ceil(peakLimbSpeed(gait).world * dt * 1000) / 1000;
+}
 
 /** Where a figure walks: ring radius, starting angle, direction, and its gait's phase offset. */
 export interface Path { radius: number; angle: number; direction: 1 | -1; phase: number }

@@ -131,7 +131,7 @@ try {
   async function build(count: number) {
     if (holder.run) teardown(holder.run);
     holder.run = null;
-    const world = await World.create({ renderer, ...worldOptions(count) });
+    const world = await World.create({ renderer, ...worldOptions(count, gait) });
     if (startup.stopped) { world.destroy(); return; }
     world.maxSubsteps = MAX_STEPS;
     const crowd = buildCrowd(world, count, gait);
@@ -244,7 +244,8 @@ try {
   caption.textContent = `Figures are drawn as their collision proxies. Each cape is ${CAPE.nx} × ${CAPE.ny} particles; ` +
     `its collar is pinned to the spine and shoulder bones through skin weights. Two steps of 1/120 s a 60 Hz frame, at most ${MAX_STEPS} a frame: a slower frame plays in slow motion. ` +
     'The public World API has no GPU step timer: frame time includes drawing, update() is encoding and submitting only, and "pose" is posing every skeleton and handing it to its binding. ' +
-    'Fast limbs can still push cape particles into a proxy (no continuous collision); the run stays clear at this step size on the development machine.';
+    `Speculative particle contacts (particleContactDistance) are sized to the fastest limb's travel in one step: ${worldOptions(1, 'walk').particleContactDistance} m walking, ${worldOptions(1, 'run').particleContactDistance} m running. ` +
+    'There is no full continuous collision, and particles touch shapes at their centres only, never each other.';
 
   const lines = (run: Run): string => {
     const c = run.crowd.counts;

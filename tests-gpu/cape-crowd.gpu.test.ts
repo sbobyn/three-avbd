@@ -14,7 +14,7 @@
 
 import assert from 'node:assert/strict';
 import { Matrix4, Quaternion, Vector3 } from 'three/webgpu';
-import { buildCrowd, CAPE, CAPE_PARTICLES, type CapeCrowd, capeAt, type Gait, GAITS, gaitAt, PROPS, peakLimbSpeed, WORLD, worldOptions } from '../examples/cape-crowd-scene.ts';
+import { buildCrowd, CAPE, CAPE_PARTICLES, type CapeCrowd, capeAt, contactDistanceFor, type Gait, GAITS, gaitAt, PROPS, peakLimbSpeed, WORLD, worldOptions } from '../examples/cape-crowd-scene.ts';
 import { type Body, World } from '../src/lib/index.ts';
 import { gpuTest } from './device.ts';
 
@@ -121,9 +121,13 @@ function check(crowd: CapeCrowd, collars: Collar[][] | null, worst: Worst): void
 
 interface Run { worst: Worst; moved: number[]; overflow: number | null; held: number | null; crowd: CapeCrowd }
 
-/** `count` figures in `gait` for `frames` 60 Hz frames, read back every `every` frames. */
-async function run(device: GPUDevice, count: number, gait: Gait, frames: number, options: { dt?: number; every?: number; pins?: boolean } = {}): Promise<Run> {
-  const world = await World.create({ device, ...worldOptions(count), dt: options.dt ?? WORLD.dt });
+/**
+ * `count` figures in `gait` for `frames` 60 Hz frames, read back every `every` frames; with the
+ * page's speculative contact distance for that gait and step (worldOptions), or none.
+ */
+async function run(device: GPUDevice, count: number, gait: Gait, frames: number, options: { dt?: number; every?: number; pins?: boolean; speculative?: boolean } = {}): Promise<Run> {
+  const sized = worldOptions(count, gait, options.dt ?? WORLD.dt);
+  const world = await World.create({ device, ...sized, particleContactDistance: options.speculative === false ? 0 : sized.particleContactDistance });
   const crowd = buildCrowd(world, count, gait);
   const collars = options.pins ? collarLocals(crowd) : null;
   const start = crowd.props.map((b) => [...b.position]);
@@ -158,11 +162,12 @@ gpuTest('cape crowd: 16 walking figures for 4 s keep collars on the skin, capes 
     `largest structural stretch ${(100 * worst.stretch).toFixed(1)}%; lowest cape particle ${worst.lowestCape.toFixed(3)} m above resting on the ground; ` +
     `props: lowest centre ${worst.lowestProp.toFixed(3)} m, farthest ${worst.farthestProp.toFixed(2)} of ${r.crowd.layout.half.toFixed(2)} m, pushed ${median.toFixed(2)} m (median), ${sorted[sorted.length - 1].toFixed(2)} m (most); overflow steps ${r.overflow}, held ${r.held}`);
   assert.equal(worst.bad, 0, 'non-finite state');
-  // Bounds stated before the run (D2-8 brief): pins on the skin within 1e-5 m (f32 poses about 10 m
-  // from the origin); vertex-only contact and no CCD: within 2 cm of resting depth (the flag-pole's
-  // bound) and no particle centre inside a proxy; structural stretch under 10%
+  // Bounds (D2-8 brief): pins on the skin within 1e-5 m (f32 poses about 10 m from the origin);
+  // vertex-only contact: no particle centre inside a proxy, and with the speculative distance sized
+  // to the limbs' travel per step within 5 mm of resting depth (stated before this test's first run
+  // with it; 2 cm, the flag-pole's bound, before D2-5 landed); structural stretch under 10%
   assert.ok(worst.pin < 1e-5, `collar pins ${worst.pin} m off the skin`);
-  assert.ok(worst.depth < 0.02, `deepest past resting contact ${worst.depth} m`);
+  assert.ok(worst.depth < 0.005, `deepest past resting contact ${worst.depth} m`);
   assert.equal(worst.inside, 0, 'cape particle centres inside a proxy');
   assert.ok(worst.stretch < 0.1, `structural stretch ${worst.stretch}`);
   // Nothing through the ground or out of the arena: capes clear of the ground, props on it (a ball's
@@ -176,26 +181,36 @@ gpuTest('cape crowd: 16 walking figures for 4 s keep collars on the skin, capes 
   assert.equal(r.held, 0, 'held steps');
 });
 
-gpuTest('cape crowd: gaits from walk to twice the run, at dt 1/120 and 1/60: how deep cape particles get into the proxies against the limbs\' speed', async (device) => {
+gpuTest('cape crowd: gaits from walk to twice the run, at dt 1/120 and 1/60, with and without speculative contacts: how deep cape particles get into the proxies against the limbs\' speed', async (device) => {
   const rows: string[] = [];
   const results = new Map<string, Worst>();
   for (const dt of [1 / 120, 1 / 60]) {
     for (const pace of [0, 0.5, 1, 1.5, 2]) {
       const gait = gaitAt(pace);
       const speed = peakLimbSpeed(gait);
-      const { worst } = await run(device, 4, gait, 180, { dt, every: 2 });
-      results.set(`${pace}@${Math.round(1 / dt)}`, worst);
-      rows.push(`| ${Math.round(1 / dt)} Hz | ${pace} | ${speed.world.toFixed(1)} / ${speed.relative.toFixed(1)} | ${cm(worst.depth)} | ${worst.inside} | ${(100 * worst.stretch).toFixed(1)}% |`);
-      assert.equal(worst.bad, 0, `non-finite state at pace ${pace}, dt 1/${Math.round(1 / dt)}`);
+      const s = contactDistanceFor(gait, dt);
+      const cells: string[] = [];
+      for (const speculative of [false, true]) {
+        const { worst } = await run(device, 4, gait, 120, { dt, every: 2, speculative });
+        results.set(`${pace}@${Math.round(1 / dt)}${speculative ? '+s' : ''}`, worst);
+        cells.push(`${cm(worst.depth)}, ${worst.inside}, ${(100 * worst.stretch).toFixed(1)}%`);
+        assert.equal(worst.bad, 0, `non-finite state at pace ${pace}, dt 1/${Math.round(1 / dt)}, s ${speculative ? s : 0}`);
+      }
+      rows.push(`| ${Math.round(1 / dt)} Hz | ${pace} | ${speed.world.toFixed(1)} / ${speed.relative.toFixed(1)} | ${cells[0]} | ${s.toFixed(3)} | ${cells[1]} |`);
     }
   }
-  console.log(['cape crowd gait sweep, 4 figures, 3 s, read every 2 frames: step rate | pace (0 walk, 1 run) | peak forearm/shin end speed m/s (world / relative to the spine) | deepest past resting contact | samples with a particle centre inside a proxy | largest structural stretch', ...rows].join('\n'));
-  // The page's settings (dt 1/120): the walk and the run keep every cape particle centre outside
-  // the proxies, within 2 cm (walk) and 3 cm (run) of resting depth (bounds stated before the run)
-  const walk = results.get('0@120')!;
-  const runGait = results.get('1@120')!;
-  assert.ok(walk.inside === 0 && walk.depth < 0.02, `walk at dt 1/120: ${walk.inside} inside, ${walk.depth} m`);
-  assert.ok(runGait.inside === 0 && runGait.depth < 0.03, `run at dt 1/120: ${runGait.inside} inside, ${runGait.depth} m`);
+  console.log(['cape crowd gait sweep, 4 figures, 2 s, read every 2 frames: step rate | pace (0 walk, 1 run) | peak forearm/shin end speed m/s (world / relative to the spine) | s = 0: deepest past resting contact, samples with a particle centre inside a proxy, largest structural stretch | s (m) | with s: the same', ...rows].join('\n'));
+  // The page's settings (dt 1/120, s sized to the gait): walk and run keep every particle centre
+  // outside the proxies, within 5 mm (walk) and 1 cm (run) of resting depth; without s, within 2 cm
+  // and 3 cm (bounds stated before the first runs of each)
+  const bound = (key: string, depth: number) => {
+    const w = results.get(key)!;
+    assert.ok(w.inside === 0 && w.depth < depth, `${key}: ${w.inside} inside, ${w.depth} m`);
+  };
+  bound('0@120+s', 0.005);
+  bound('1@120+s', 0.01);
+  bound('0@120', 0.02);
+  bound('1@120', 0.03);
 });
 
 const SCALE_COUNTS = [1, 16, 64, 256];
@@ -206,7 +221,7 @@ gpuTest(`cape crowd: step time and counts at ${SCALE_COUNTS.join(', ')} figures$
   const counts = [...SCALE_COUNTS];
   for (let k = 0; k < counts.length; k++) {
     const count = counts[k];
-    const world = await World.create({ device, ...worldOptions(count) });
+    const world = await World.create({ device, ...worldOptions(count) }); // the page's settings: walk, dt 1/120, s 0.031 m
     const crowd = buildCrowd(world, count);
     let frame = 0;
     // 60 frames to settle (and compile), then 60 timed: each block of AWAIT steps ends with a wait for the GPU
@@ -246,5 +261,5 @@ gpuTest(`cape crowd: step time and counts at ${SCALE_COUNTS.join(', ')} figures$
     rows.push(`| ${count} | ${c.bodies} | ${c.particles} | ${c.constraints} | ${c.targets} | ${step.toFixed(2)} | ${(pose / 60).toFixed(2)} | ${(bind / 60).toFixed(2)} | ${(encode / 60).toFixed(2)} | ${overflowSteps}/${heldSteps} |`);
     if (process.env.CAPE_CROWD_SCALE && k === counts.length - 1 && step < 16.6 && count < 16384) counts.push(2 * count);
   }
-  console.log(['cape crowd scale (walk, dt 1/120, 10 iterations): figures | bodies | particles | distance elements | targets | ms a step (GPU waited every 10 steps) | host ms a frame: pose skeletons | binding.update | world.update (encode, 2 steps) | overflow/held steps', ...rows].join('\n'));
+  console.log([`cape crowd scale (walk, dt 1/120, 10 iterations, particleContactDistance ${worldOptions(1).particleContactDistance} m): figures | bodies | particles | distance elements | targets | ms a step (GPU waited every 10 steps) | host ms a frame: pose skeletons | binding.update | world.update (encode, 2 steps) | overflow/held steps`, ...rows].join('\n'));
 });

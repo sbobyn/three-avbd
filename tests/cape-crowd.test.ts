@@ -3,7 +3,7 @@
 // function of time. The scene itself runs through World in tests-gpu/cape-crowd.gpu.test.ts.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { BONES, CAPE, CAPE_CONSTRAINTS, CAPE_PARTICLES, capePairs, collarSkin, COUNTS, countAt, crowdLayout, EXTRA_BODIES, GAITS, gaitAt, makeSkeleton, type Path, peakLimbSpeed, positionOf, poseSkeleton, PRESETS, PROXIES, RINGS, SLIDER_STEPS, worldOptions } from '../examples/cape-crowd-scene.ts';
+import { BONES, CAPE, contactDistanceFor, CAPE_CONSTRAINTS, CAPE_PARTICLES, capePairs, collarSkin, COUNTS, countAt, crowdLayout, EXTRA_BODIES, GAITS, gaitAt, makeSkeleton, type Path, peakLimbSpeed, positionOf, poseSkeleton, PRESETS, PROXIES, RINGS, SLIDER_STEPS, worldOptions } from '../examples/cape-crowd-scene.ts';
 
 test('cape crowd: rings hold every figure at least a spacing apart, and the World is sized for exactly what is built', () => {
   for (const count of [1, 2, 9, 10, 16, 64, 256, 1000, 4096]) {
@@ -63,4 +63,11 @@ test('cape crowd: a skeleton\'s pose is a pure function of time (posing at t aft
   const run = peakLimbSpeed(gaitAt(1));
   assert.ok(walk.relative < half.relative && half.relative < run.relative);
   assert.deepEqual(gaitAt(1), { ...GAITS.run });
+  // The speculative contact distance is the fastest limb end's travel in one step, rounded up to the millimetre
+  for (const [gait, dt] of [[GAITS.walk, 1 / 120], [GAITS.run, 1 / 120], [GAITS.walk, 1 / 60]] as const) {
+    const s = contactDistanceFor(gait, dt);
+    const travel = peakLimbSpeed(gait).world * dt;
+    assert.ok(s >= travel && s < travel + 0.001, `${s} for ${travel}`);
+  }
+  assert.equal(worldOptions(16, 'run').particleContactDistance, contactDistanceFor(GAITS.run, 1 / 120));
 });
