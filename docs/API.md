@@ -1558,6 +1558,16 @@ exactly what it did (fake-device logs in `tests/world-particles.test.ts`). Resul
   with the primal tail; with the floors and no tail, 1 awake of 10,000 is 0.389 ms and 103 dispatches, 4 of them
   indirect.)
 
+- **`directDual`** (2026-12-04, STE-3690, branch `ste-3332-wake-direct`; opt-in without sleep): with
+  `directPrimal`, the dual is a direct dispatch too (`dualDirect`, DIRECT_DUAL_WGSL in a module of its own,
+  workgroups from the last readback's joints and manifolds; its loop covers every constraint whatever it
+  launches, so it is bit-identical). Default: on with `sleep`, as before; `dispatch: { directPrimal: true,
+  directDual: true }` turns it on in a World without sleep, `directDual: false` turns it off in one with sleep
+  (and with it the sleep stage's direct passes). Without directPrimal it is ignored. Without sleep there is no
+  floor: a direct pass launches what the last readback sized. Measured through the World on the example scenes
+  (3 runs; docs/FINDINGS.md 2026-12-04 "Direct dispatch for Worlds without sleep"): 0.90-0.95× of the indirect
+  step up to 34,000 bodies, 1.007× for the 100,000-body showcase pile. Not the default: the lead decides the flip.
+
 Measured only on the M4 Max (Dawn, Node):
 [`measurements/direct-primal-2026-12-03.md`](measurements/direct-primal-2026-12-03.md). **Not
 measured on the M1, M1 Pro or GTX 1080, or in any browser**, which is why both stay opt-in: the

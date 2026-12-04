@@ -107,8 +107,10 @@ export interface WorldOptions {
    * with `sleep` (2026-12-04), where `false` keeps the indirect encoding; `skipRigidPrimal`: with
    * particles, no rigid primal while no rigid body has mass. Measured only on an M4 Max (Dawn);
    * unmeasured on the M1 and GTX 1080. See GpuSolverOptions.directPrimal / skipRigidPrimal.
+   * `directDual`: with directPrimal, the dual as a direct dispatch too; default: with `sleep`
+   * (GpuSolverOptions.directDual).
    */
-  dispatch?: { directPrimal?: boolean; skipRigidPrimal?: boolean };
+  dispatch?: { directPrimal?: boolean; directDual?: boolean; skipRigidPrimal?: boolean };
   /**
    * The contact overflow guard (default true, STE-3695): every step whose collision finds more than
    * contact storage holds is counted on the GPU, and on adaptive storage held (bodies and joints
@@ -1437,6 +1439,7 @@ export class World {
       // A World made with sleep defaults to the direct primal (2026-12-04, lead decision; bit-identical, and
       // a mostly-asleep step's indirect dispatches are most of its cost: docs/FINDINGS.md)
       ...((options.dispatch?.directPrimal ?? sleep !== null) ? { directPrimal: true } : {}),
+      ...(options.dispatch?.directDual !== undefined ? { directDual: options.dispatch.directDual } : {}),
       ...(options.dispatch?.skipRigidPrimal ? { skipRigidPrimal: true } : {}),
       ...(jointTuning ? { joints: jointTuning } : {}),
       ...(options.bodyFrameInertia ? { bodyFrameInertia: true } : {}),
@@ -1489,7 +1492,7 @@ export class World {
     storagePerBody(options);
     if (options.dispatch !== undefined) {
       if (options.dispatch === null || typeof options.dispatch !== 'object') throw new Error('World.create: dispatch must be an object');
-      for (const key of ['directPrimal', 'skipRigidPrimal'] as const) {
+      for (const key of ['directPrimal', 'directDual', 'skipRigidPrimal'] as const) {
         const v = options.dispatch[key];
         if (v !== undefined && typeof v !== 'boolean') throw new Error(`World.create: dispatch.${key} must be boolean`);
       }

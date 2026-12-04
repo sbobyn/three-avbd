@@ -535,6 +535,14 @@ export interface GpuSolverOptions {
    */
   directPrimal?: boolean;
   /**
+   * With directPrimal, whether the dual is encoded directly too (`dualDirect`, workgroups from the last
+   * counters readback, at least DIRECT_FLOOR with sleep; bit-identical: its kernel loops over every joint
+   * and manifold whatever it launches). Default: with `sleep` (STE-3332). `true` without sleep is
+   * opt-in (2026-12-04, measured for a default flip); `false` with sleep keeps the indirect dual and
+   * the sleep stage's indirect sleepEdges, park and unpark passes. Ignored without directPrimal.
+   */
+  directDual?: boolean;
+  /**
    * Opt-in, default false (STE-3690 D2): a particle solver encodes no rigid primal (and no sparse
    * tail) while none of its rigid bodies has mass, as the host knows exactly (a body counts
    * whatever its lifecycle): those dispatches can launch nothing. No effect without particles.
@@ -1001,7 +1009,7 @@ export class GpuSolver3D {
   private dualWorkgroups: number | null = null;
   /** forceDualWorkgroups' gated count (tests only), until the next readCounters. */
   private forcedGated: number | null = null;
-  /** Whether the dual has its direct variant: directPrimal with sleep (STE-3332). */
+  /** Whether the dual has its direct variant: directPrimal with directDual (default: with sleep; STE-3332). */
   private readonly directDual: boolean;
   /** The fewest workgroups a direct primal colour or the direct dual launches: DIRECT_FLOOR with sleep, else 1. */
   private readonly directFloor: number;
@@ -1159,12 +1167,12 @@ export class GpuSolver3D {
     if (options.sensorProof !== undefined && typeof options.sensorProof !== 'boolean') throw new Error('sensorProof must be boolean');
     if (options.sensorProof && (options.hulls !== false || options.shaders !== undefined)) throw new Error('sensorProof requires explicit hulls:false and built-in shaders');
     this.sensorProof = options.sensorProof ?? false;
-    for (const key of ['directPrimal', 'skipRigidPrimal'] as const) {
+    for (const key of ['directPrimal', 'directDual', 'skipRigidPrimal'] as const) {
       if (options[key] !== undefined && typeof options[key] !== 'boolean') throw new Error(`GpuSolver3D: ${key} must be boolean`);
     }
     if (options.directPrimal && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: directPrimal needs the built-in solve shaders (a custom solve module has no direct primal)');
     this.directPrimal = options.directPrimal ?? false;
-    this.directDual = this.directPrimal && options.sleep !== undefined;
+    this.directDual = this.directPrimal && (options.directDual ?? options.sleep !== undefined);
     this.directFloor = this.directPrimal && options.sleep !== undefined ? DIRECT_FLOOR : 1;
     this.skipRigidPrimal = options.skipRigidPrimal ?? false;
     if (options.shaders?.solve !== undefined && !/\bfn\s+primalChunks\s*\(/.test(options.shaders.solve)) {
@@ -4059,7 +4067,7 @@ ${particleArgs}    ` }),
    * from the next step until the next readCounters, whatever the scene (their loops cover the rest).
    */
   forceDualWorkgroups(workgroups: number, gated?: number): void {
-    if (!this.directDual) throw new Error('forceDualWorkgroups: the direct dual needs directPrimal and sleep');
+    if (!this.directDual) throw new Error('forceDualWorkgroups: the direct dual needs directPrimal and directDual (default with sleep)');
     this.dualWorkgroups = Math.max(1, Math.floor(workgroups));
     this.forcedGated = gated === undefined ? null : Math.max(1, Math.floor(gated));
   }

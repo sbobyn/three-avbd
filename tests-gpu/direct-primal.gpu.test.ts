@@ -167,6 +167,31 @@ gpuTest('direct dual and sleep passes (directPrimal with sleep, STE-3332) stay e
   }
 });
 
+gpuTest('direct dual without sleep (directDual, opt-in, STE-3690) stays exact whatever it launches', async (device) => {
+  for (const w of [1, 300]) {
+    const c = byName('Wall smash 2k');
+    const a = build(device, c, {});
+    const b = build(device, c, { directPrimal: true, directDual: true });
+    try {
+      b.forceDualWorkgroups(w);
+      const d = await countStep(device, b);
+      const dual = d.records.filter((r) => r.stage === 'dual');
+      assert.ok(dual.length > 0 && dual.every((r) => r.pipeline === 'dualDirect' && !r.indirect && r.workgroups === w), `forced direct dual: ${w} workgroups`);
+      assert.ok(!d.records.some((r) => r.stage === 'sleep'), 'no sleep stage');
+      a.step();
+      await assertSame(a, b, `no sleep, ${w} dual workgroups, step 1`);
+      for (let i = 0; i < 9; i++) {
+        a.step();
+        b.step();
+      }
+      await assertSame(a, b, `no sleep, ${w} dual workgroups, step 10`);
+    } finally {
+      a.destroy();
+      b.destroy();
+    }
+  }
+});
+
 gpuTest('direct primal and dual with sleep launch at least 64 workgroups after a readback, so an island waking between readbacks is not left to a few (STE-3332)', async (device) => {
   const c = byName('Chain mail 1.6k');
   const b = build(device, c, { sleep: defaultSleep(), directPrimal: true });

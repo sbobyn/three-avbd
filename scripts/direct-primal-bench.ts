@@ -11,9 +11,10 @@
 // marked. The bench's adaptive capacities are used, so an overflowing step would make the
 // comparison meaningless: overflow is reported with it.
 // Usage: node --experimental-transform-types --no-warnings scripts/direct-primal-bench.ts
-//   [tier,tier,...|case name,...] [--json file] [--bound] [--wait]
+//   [tier,tier,...|case name,...] [--json file] [--bound] [--wait] [--dual]
 //   (default tiers small,paper,deformable; --bound adds, for particle cases, the isolation
-//   experiment's over-provisioned direct count, for every colour, as a measurement-only variant)
+//   experiment's over-provisioned direct count, for every colour, as a measurement-only variant;
+//   --dual adds `direct+dual`, directPrimal with directDual: the dual encoded directly too, STE-3690)
 import { execSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { compare } from '../src/avbd2d/gpu/timing.ts';
@@ -38,6 +39,8 @@ const waitAt = args.indexOf('--wait');
 const wait = waitAt >= 0 && args.splice(waitAt, 1).length > 0;
 const boundAt = args.indexOf('--bound');
 const bound = boundAt >= 0 && args.splice(boundAt, 1).length > 0;
+const dualAt = args.indexOf('--dual');
+const dual = dualAt >= 0 && args.splice(dualAt, 1).length > 0;
 const only = (args[0] ?? 'small,paper,deformable').split(',');
 const info = gpu.adapterInfo;
 const adapter = [info?.vendor, info?.architecture, info?.device, info?.description].filter(Boolean).join(' · ') || 'unknown adapter';
@@ -84,6 +87,7 @@ for (const c of [...BENCH_CASES, ...DEFORMABLE_CASES]) {
   const particles = ref.bodies.filter((b) => b.particle).length;
   const n = ref.bodies.length;
   const variants: Variant[] = [{ name: 'default', options: {} }, { name: 'direct', options: { directPrimal: true } }];
+  if (dual) variants.push({ name: 'direct+dual', options: { directPrimal: true, directDual: true } });
   if (particles) {
     variants.push({ name: 'skipRigid', options: { skipRigidPrimal: true } }, { name: 'direct+skipRigid', options: { directPrimal: true, skipRigidPrimal: true } });
     if (bound) {
