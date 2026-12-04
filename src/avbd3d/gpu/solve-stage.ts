@@ -117,6 +117,8 @@ export interface SolveStageOptions {
   distance?: DistanceCode;
   /** Whether `code` holds the hinge rows (./wgsl-solve.ts solveWGSLFor), which the native-sensor variant must hold too. Default false. */
   hinge?: boolean;
+  /** Whether `code` holds the swing-twist limit rows (solveWGSLFor's `swingTwist`, STE-3697), as `hinge`. Default false. */
+  swingTwist?: boolean;
   /** `code` is the sensor proof's: primalParticles skips the contacts it marks as well. */
   sensorProof?: boolean;
   /** Also compile the primal passes' direct variants (STE-3690 D1). Not with `custom`. */
@@ -160,6 +162,7 @@ export class SolveStage3D {
   private readonly storage: SolveStorage;
   private readonly distance: DistanceCode;
   private hinge: boolean;
+  private swingTwist: boolean;
   private readonly particles: boolean;
   /** The solve kernels are a caller's module (SolveStageOptions.custom). */
   readonly custom: boolean;
@@ -173,6 +176,7 @@ export class SolveStage3D {
     this.storage = storage;
     this.distance = options.distance ?? 'none';
     this.hinge = options.hinge ?? false;
+    this.swingTwist = options.swingTwist ?? false;
     this.particles = options.particles ?? false;
     this.custom = options.custom;
     this.directPrimal = options.directPrimal ?? false;
@@ -278,7 +282,7 @@ export class SolveStage3D {
    */
   makeNativeSensorPipelines(): NativeSensorSolve {
     const d = this.device;
-    const builtIn = this.distance === 'none' && !this.hinge ? nativeSensorSolveWGSL : solveWGSLFor(this.distance, this.hinge, true);
+    const builtIn = this.distance === 'none' && !this.hinge && !this.swingTwist ? nativeSensorSolveWGSL : solveWGSLFor(this.distance, this.hinge, true, this.swingTwist);
     const code = tuneJointsWGSL(this.strainLimit ? limitSolveWGSL(builtIn) : builtIn, this.joints);
     const module = d.createShaderModule({ code });
     const layout = d.createPipelineLayout({ bindGroupLayouts: [this.solveLayout, this.passLayout] });
@@ -294,7 +298,8 @@ export class SolveStage3D {
 
   /**
    * Switch the built-in solve kernels to `code` (the same layouts and groups), with `hinge` saying
-   * whether it holds the hinge rows: GpuSolver3D.enableHinges. With `native` (native sensors on) the
+   * whether it holds the hinge rows (GpuSolver3D.enableHinges) and `swingTwist` the swing-twist
+   * limit rows (GpuSolver3D.enableSwingTwist). With `native` (native sensors on) the
    * native-sensor variants are remade from the new code too, and with directPrimal the direct
    * variant (its own module, the new code with DIRECT_PRIMAL_WGSL). `strainLimit` (default: as the
    * stage has it) says whether `code` holds the strain-limit rows (GpuSolver3D.enableStrainLimits);
@@ -302,7 +307,7 @@ export class SolveStage3D {
    * pipeline is made before any is adopted, so a failure leaves the stage as it was. Not for a
    * custom solve module.
    */
-  recompile(code: string, hinge: boolean, native: boolean, strainLimit = this.strainLimit): void {
+  recompile(code: string, hinge: boolean, native: boolean, swingTwist = this.swingTwist, strainLimit = this.strainLimit): void {
     if (this.custom) throw new Error('SolveStage3D: a custom solve module is not recompiled');
     const d = this.device;
     const module = d.createShaderModule({ code });
@@ -316,9 +321,10 @@ export class SolveStage3D {
     const primalSparse = make(solveLayout, 'primalSparse');
     const warmStartBodies = make(integrateLayout, 'warmStartBodies');
     const primalDirect = this.directPrimal ? d.createComputePipeline({ label: 'primalDirect', layout: solveLayout, compute: { module: d.createShaderModule({ code: code + DIRECT_PRIMAL_WGSL }), entryPoint: 'primalDirect' } }) : null;
-    const was = { hinge: this.hinge, strainLimit: this.strainLimit };
+    const was = { hinge: this.hinge, swingTwist: this.swingTwist, strainLimit: this.strainLimit };
     const remakeParticles = this.particles && strainLimit !== this.strainLimit;
     this.hinge = hinge;
+    this.swingTwist = swingTwist;
     this.strainLimit = strainLimit;
     let pipes: NativeSensorSolve | null = null;
     let particles: PrimalPass | null = null;
@@ -335,6 +341,7 @@ export class SolveStage3D {
     } finally {
       if ((native && !pipes) || (remakeParticles && !particles)) {
         this.hinge = was.hinge;
+        this.swingTwist = was.swingTwist;
         this.strainLimit = was.strainLimit;
       }
     }

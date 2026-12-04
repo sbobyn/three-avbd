@@ -52,6 +52,8 @@ export interface WorldCapabilities extends DeviceCapabilities {
   readonly targets: boolean;
   /** Hinge joints with limits and velocity motors (addJoint type 'hinge'): built-in shaders and the standard backend; SDF refuses them. */
   readonly hinges: boolean;
+  /** Ball joints with swing-twist limits (addJoint type 'ball', `swingTwist`, STE-3697): as `hinges`. */
+  readonly swingTwist: boolean;
 }
 
 /** @internal Pure backend decision, also used for CPU limit-boundary tests. */
@@ -67,6 +69,7 @@ export function worldCapabilities(device: DeviceCapabilities, backend: WorldCapa
     particles: particles && backend === 'standard' && !customShaders && !fixedStorage,
     targets: targets && backend === 'standard' && !customShaders && !fixedStorage,
     hinges: backend === 'standard' && !customShaders,
+    swingTwist: backend === 'standard' && !customShaders,
   });
 }
 

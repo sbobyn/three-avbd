@@ -25,6 +25,8 @@ The diagram is editable Mermaid; arrows describe source-inspected responsibiliti
 flowchart TD
   App[Consumer or examples] --> World[World / Body / Joint / WorldJoint]
   App --> Deformable[ParticleSet / DistanceConstraints / Attachment / Target / TargetGroup]
+  App --> Cloth[World.addCloth: weld, edges, area mass, painted attributes]
+  Cloth --> Deformable
   App --> Skeleton[SkeletonBinding: Three.js Skeleton / SkinnedMesh]
   Skeleton --> Deformable
   Skeleton --> World
@@ -38,6 +40,8 @@ flowchart TD
   Solver --> AnchorPrep[Optional world-anchor preparation after joint warm start]
   Commands --> HingeVariant[Hinge solve variant, compiled at the first hinge]
   HingeVariant --> Solve
+  Commands --> SwingTwistVariant[Swing-twist solve variant, compiled at the first limited ball joint]
+  SwingTwistVariant --> Solve
   AnchorPrep --> Solve
   Solver --> Collision[Built-in broadphase and narrowphase]
   Mesh[Input triangle mesh or analytic shape] --> Bake[CPU SDF bake / optional worker]
@@ -49,7 +53,7 @@ flowchart TD
   Solve -. opt-in GpuSolverOptions.islands .-> Islands[Island labels diagnostic: union-find passes, readIslands]
   SDF --> Solve
   Solve --> Buffers[GPU body, joint and contact buffers]
-  Buffers --> Draw[BodyMesh / ParticleMesh / Three.js zero-copy drawing]
+  Buffers --> Draw[BodyMesh / ParticleMesh / ClothMesh / Three.js zero-copy drawing]
   Buffers --> Read[Explicit asynchronous readback]
   Read --> World
   World --> App
@@ -58,6 +62,9 @@ flowchart TD
   Queries2 --> App
   Static[Static triangle geometry] --> Queries[CPU StaticQueryScene BVH queries]
   Queries --> App
+  Static --> Cook["cookTriangleMesh: weld, active edges, BVH, flat arrays (WC-2, not yet used by World)"]
+  Cook -. "later: WC-4 upload" .-> GeoBuf["Geometry buffer = hull buffer (WC-1)"]
+  Solver --> GeoBuf
   Oracle[Upstream C++ oracle fixtures] --> Tests[Reference parity and metric envelopes]
   Solver -. validation .-> Tests
   Fields -. validation .-> Tests
@@ -70,6 +77,9 @@ flowchart TD
   for body creation and step parameters (2026-11-09). [`body-commands.ts`](../src/lib/body-commands.ts),
   [`identity.ts`](../src/lib/identity.ts) and [lifecycle contracts](BODY_LIFECYCLE.md)
   define masked writes, slot reuse and lifetime identity.
+  [`compound.ts`](../src/lib/compound.ts) (2026-12-03, STE-3341, WC-9) is the pure CPU side of compound
+  bodies: part validation, composed mass properties and principal frame, and the packed child records.
+  `World.addCompound` calls it and then refuses ([Compounds](#compounds-cpu-side-wc-9-2026-12-03-ste-3341)).
 - **Compute:** [`GpuSolver3D.step`](../src/avbd3d/gpu/solver.ts) encodes collision,
   adjacency/coloring and iterative solve passes; [`layout.ts`](../src/avbd3d/gpu/layout.ts)
   is the buffer/parameter ABI. Since 2026-12-03 (STE-3648, PR 1 of the
@@ -155,7 +165,13 @@ flowchart TD
   writes as one range (one `writeTargets` call, one upload per step in which the group was set;
   packing of 7-number poses and column-major matrices in [`target-poses.ts`](../src/lib/target-poses.ts)),
   and `TargetStage3D.write` packs poses into its host copy with no allocation per pose; no WGSL
-  changed. Since D2-2 (2026-12-03, STE-3655, SKELETON_COUPLING_DESIGN §5.1) the target pass has a
+  changed. Since STE-3690 (2026-12-03, source on branch `ste-3690-host-cost`) a group's per-frame
+  writes (a set, and the hold in the step after one) are staged (`GpuSolver3D.stageTargets`,
+  internal) and `writeTargetPoses` ends with `uploadStagedTargets`: one `writeBuffer` per run of
+  adjacent staged records, so a crowd of skeletons in consecutive groups is one upload a step, not
+  one per group. A group's placement and single targets' writes still upload at once; `step()`
+  uploads anything still staged before it encodes. The records and GPU state are bit-identical
+  (`tests-gpu/target-uploads.gpu.test.ts`); a World with no group or one group writes what it did. Since D2-2 (2026-12-03, STE-3655, SKELETON_COUPLING_DESIGN §5.1) the target pass has a
   third link kind, `LINK_PARTICLE` (a pin): `applyTargets` gives a linked particle of mass 0 the
   velocity that lands it on the target's pose applied to its point at the end of the step (a
   teleport sets it there at rest), and `warmStartBodies` moves it as a kinematic body; only the
@@ -215,7 +231,17 @@ flowchart TD
   hinges. Since STE-3697 (2026-12-03) an opt-in `joints` tuning compiles every
   solve module the solver makes (the hinge variant and the native-sensor ones too) through
   [`wgsl-joint-tuning.ts`](../src/avbd3d/gpu/wgsl-joint-tuning.ts), a text rewrite of named joint
-  lines; without it the modules are byte-identical ([Joint tuning](#joint-tuning-opt-in--2026-12-03-ste-3697)). The 2D GPU solver (`GpuSolver2D`, not exported from the package) took the first
+  lines; without it the modules are byte-identical ([Joint tuning](#joint-tuning-opt-in--2026-12-03-ste-3697)).
+  Also since STE-3697 (2026-12-03) a ball joint with swing-twist limits is a `T_SWING_TWIST`
+  record in the same table, solved by a second variant built the same way
+  (`solveWGSLFor(distance, hinge, sensorProof, true)`; the angle helpers the hinge text shares are
+  inserted once when either is on): a reference holding a [`SwingTwist`](../src/avbd3d/ref/swing-twist.ts)
+  compiles it at construction, otherwise the first `appendSwingTwists` recompiles every pipeline
+  `appendHinges` does (through the joint tuning, when set), and a solver with both compiles one
+  module holding both. A World that never adds a limited ball joint compiles byte-identical modules
+  to `main` at `349c626` and makes, writes and dispatches what it did (`tests/world-swing-twist.test.ts`,
+  the fake-device fingerprints of `tests/world-particles.test.ts` unedited). A custom solve module
+  refuses them. The 2D GPU solver (`GpuSolver2D`, not exported from the package) took the first
   parts of the same shape in PR 7 (2026-12-03, see the structure map below): its buffers are rows of
   [`avbd2d/gpu/buffer-descriptor.ts`](../src/avbd2d/gpu/buffer-descriptor.ts), made and grown by a
   [`SolverStorage2D`](../src/avbd2d/gpu/solver-storage.ts), and it encodes adjacency and colouring
@@ -224,8 +250,34 @@ flowchart TD
   contract. Device capability validation lives in [`capabilities.ts`](../src/lib/capabilities.ts);
   optional timestamp/subgroup features cannot become mandatory. GPU buffers use finite
   sentinels, not infinity.
+- **Geometry buffer (WC-1, 2026-12-03, STE-3343, [WORLD_COLLIDERS_DESIGN](WORLD_COLLIDERS_DESIGN.md) §4.2;
+  source `main` at `543b069`, host only):** the hull buffer (`hulls`, `hullStorage`, `hullVec4s`) is also the
+  *geometry buffer* that later static meshes, heightfields and compounds will share, so no layout needs a
+  binding. [`geometry-buffer.ts`](../src/avbd3d/gpu/geometry-buffer.ts) holds the record kinds (word 0 of a
+  new record's header: `MESH` 1, `HEIGHTFIELD` 2, `COMPOUND` 3; hull records are unchanged and keep
+  `SHAPE_HULL + offset`), the body code `SHAPE_GEOMETRY − offset` (`SHAPE_GEOMETRY = −16`, exact in f32 below
+  offset 2²⁴ − 16), the mesh header's word layout and the `GeometryAllocator` (first-fit free list, then the
+  top) that `GpuSolver3D` now uses for hulls too. The solver gains `@internal` `allocateGeometry`,
+  `writeGeometry`, `freeGeometry`, `canAllocateGeometry` and `geometryUsage`: blocks share the hull buffer's
+  address space, growth (adaptive) and fixed-plan accounting (`StorageCapacityError('geometryVec4s')`). The fixed
+  plan option `geometryVec4s` is an alias of `hullVec4s` (one of the two, not both; the plan reports both).
+  No shader, layout, buffer, descriptor row or pinned hash changed, and no body has a geometry code yet: a
+  World or solver without a geometry block makes, writes and dispatches what it did (the unedited fake-device
+  fingerprint tests; a hull pin/unpin churn log hashes identically on `main` and here).
+- **Mesh cook (WC-2, 2026-12-03, STE-3343, §1.1, §1.4; same source, CPU only, not exported from the package
+  yet):** [`cookTriangleMesh`](../src/queries/mesh-cook.ts) turns `{ positions, indices? }` into typed arrays
+  laid out as the geometry buffer's mesh records (nodes, triangles, vertices; header kind and word layout in
+  `geometry-buffer.ts`): weld by a hash grid, drop degenerate and duplicate triangles, adjacency by sorted
+  half-edges, active-edge and active-vertex flags (boundary, non-manifold, inconsistent and convex creases above
+  `edgeAngle` only), a median-split BVH with a leaf-size option and f32 bounds rounded outward, vertices stored
+  relative to the box centre. Pure and deterministic. Nothing calls it yet: `World`, `StaticQueryScene`
+  (which keeps its own `TriangleBvh`) and the solver are unchanged; WC-3 (GPU traversal), WC-4 (`addStaticMesh`)
+  and WC-7 (shared CPU queries) consume it. Reference traversals (`meshBoxCandidates`, `meshRayCandidates`,
+  `meshRayClosest`) are the oracle for the GPU kernel. Cook times and memory:
+  [`mesh-cook-2026-12-03.json`](measurements/mesh-cook-2026-12-03.json).
 - **Rendering and observations:** [`BodyMesh`](../src/lib/mesh.ts) reads solver-backed
-  storage with the same renderer/device. Contact events and raycasts cross the asynchronous
+  storage with the same renderer/device; `ParticleMesh` and (D3-1, 2026-12-03) `ClothMesh` read
+  the particle region's records the same way. Contact events and raycasts cross the asynchronous
   observation boundary through [`contacts.ts`](../src/lib/contacts.ts) and
   [`raycast.ts`](../src/avbd3d/gpu/raycast.ts). Caller-owned renderer/materials remain separate
   from World-owned storage; see the destruction contract below.
@@ -796,7 +848,9 @@ device, settings and provenance must accompany performance claims.
 | `src/avbd3d/gpu/targets.ts`, `wgsl-targets.ts` | Kinematic targets (D1-6, STE-3654, 2026-12-03): the `applyTargets` (before `warmStartJoints`) and `moveTargetAnchors` (after it) pre-passes, their layout and group, and the host copies of the target and link records; link kinds world anchor, fixed body, (D2-2, STE-3655, 2026-12-03) pinned particle and (D2-3, 2026-12-03) skinned pin and anchor, a head and influence records, driven by a skinned variant of the module compiled at the first; made only with `maxTargets > 0` |
 | `src/lib/target-poses.ts` | Target groups' bulk poses (D2-1, STE-3655, 2026-12-03): validation and packing of 7-number poses and column-major 4x4 matrices into a group's preallocated `Float64Array`, with no allocation per target (since D2-6, 2026-12-03: lengths by `Math.sqrt` of the sum of squares, `Math.hypot` only on over- or underflow, as `Math.hypot` boxed its arguments, ~300 B a matrix) |
 | `src/lib/skeleton-binding.ts` | Skeleton binding (D2-6, STE-3655, 2026-12-03): `SkeletonBinding` (`World.bindSkeleton`), bound bones to a target group, capsule/sphere/box proxies driven by their bones, pins and attachments of particles to bones or to a SkinnedMesh's skin weights remapped to the bound targets; public World API only |
+| `src/lib/cloth.ts`, `cloth-topology.ts` | Cloth (D3-1, STE-3653, 2026-12-03): `World.addCloth` and the `Cloth` handle (`cloth.ts`: option checks, painted attributes, masses, constraint groups, pins, `repaint`), and the pure host extraction behind it (`cloth-topology.ts`: weld, degenerate triangles, edges, hinges and bend pairs, area, one-rings for normals); public World API only, no solver, WGSL, buffer or descriptor row |
 | `src/avbd3d/ref/hinge.ts`, the hinge text of `src/avbd3d/gpu/wgsl-solve.ts` | Hinges (STE-3336/3337/3338, 2026-12-03): the reference `Hinge` (opt-in: the oracle's forces are untouched) and the GPU variant it validates; `examples/hinges-scene.ts` (20-link chain, 200 ragdolls on stairs) through `World` |
+| `src/avbd3d/ref/swing-twist.ts`, the swing-twist text of `src/avbd3d/gpu/wgsl-solve.ts` | Swing-twist limits on ball joints (STE-3697, 2026-12-03): the reference `SwingTwist` (opt-in: the oracle's forces are untouched) and the GPU variant it validates (`tests-gpu/swing-twist.gpu.test.ts`); `examples/capsule-ragdolls-scene.ts` (200 capsule ragdolls on the hinge scenes' stairs) through `World` |
 | `src/avbd3d/gpu/collision-stage.ts` | The 3D collision stage's host (broadphase, contacts, args, refs and sensor layouts, pipelines and groups, collision encode over a `CollisionStorage`, the backend's context built there; 2026-12-03) |
 | `src/core/` | Dimension-neutral GPU helpers shared by the 2D and 3D pipelines: shared layout constants and WGSL, prefix scan, topology kernels (2026-12-02); `topology-stage.ts`, the topology stage's host (layout, pipelines, bind groups, adjacency and colouring encode over a `TopologyStorage`; used by the 3D and 2D solvers, 2D since PR 7 part 1, 2026-12-03); `buffer-spec.ts`, the buffer descriptor's row type, record helpers and label, usage and scan-size functions that both dimensions' descriptor tables use (2026-12-03) |
 | `src/scene/` | Scene spec: plain versioned scene data, hash and JSON (`spec.ts`, no solver imports), and the reference snapshots and loaders (`reference3d.ts`, `reference2d.ts`). Not a package entry point (2026-12-02; see [SCENE_SPEC](SCENE_SPEC.md)). Version 2 adds optional 3D `particles`, `elements` (`distance`, `attachment`), `materials` and `targets`, built by the 3D reference loader only; the Rapier backend refuses them, and the GPU backend refuses `materials` and `targets` since D1-4 and only `materials` since D1-6 (2026-12-03, STE-3654); version 3 (D2-7, 2026-12-03, STE-3655) adds capsule bodies, hinges, `particleSets`, target `track`s, `targetGroups`, `drives`, `'pin'` and skinned attachments and `particleContactDistance`; `world3d.ts` (`createSceneWorld`, `loadSceneIntoWorld`) builds a spec into a `World` through the public API, and `reference3d.ts` builds capsules and hinges and refuses the rest, naming the entry |
@@ -930,6 +984,28 @@ preparation API also include the reference utilities they depend on.
   `{ a, b, rA, rB, axis, rest, fracture?, linear?, lower?, upper?, motor? }`) and
   `setHingeMotor(slot, speed, maxTorque)` write them. Version 2 already allowed joint types a
   version 1 reader does not know, so `BUFFER_DESCRIPTOR_VERSION` stays 2.
+  **Swing-twist limits (2026-12-03, STE-3697; additive, version stays 2):** a joint slot may hold
+  type `T_SWING_TWIST` (5), a ball joint whose turn is limited, read as `SWING_TWIST_RECORD`. Its
+  ball-socket lanes are a ball joint's (`J_PEN_LIN`, `J_LAM_LIN`, `J_C0_LIN` xyz, `J_RA` and `J_RB`
+  xyz, the fracture threshold at `J_LAM_LIN + 3`, the torque arm at `J_LAM_ANG + 3`); the limits
+  take the lanes a ball joint never uses:
+
+  | Lane | Constant | Holds |
+  |---|---|---|
+  | `J_PEN_ANG` x, y | `J_ST_SWING_PENALTY`, `J_ST_TWIST_PENALTY` | the swing and twist rows' penalties (z 0; w BIG, 0 once broken) |
+  | `J_LAM_ANG` x, y | `J_ST_SWING_LAMBDA`, `J_ST_TWIST_LAMBDA` | their multipliers (z 0): `atLimit` while either is not 0 |
+  | `J_C0_ANG` x, y | `J_ST_SWING_Y`, `J_ST_SWING_Z` | the cone's half-angles about the joint frame's y and z (rad; BIG: no swing limit) |
+  | `J_C0_ANG` z | `J_ST_SWING` | the swing (rad, 0 to π), written by the dual |
+  | `J_C0_ANG` w | `J_ST_TWIST` | the twist (rad, tracked across the ±π seam), written by the dual |
+  | `J_RA + 3`, `J_RB + 3` | `J_ST_TWIST_LOWER`, `J_ST_TWIST_UPPER` | the twist limits (rad; ∓BIG: none) |
+  | `J_REST` | — | b's orientation in a's frame with no swing and no twist |
+  | `J_REST_START` | `J_ST_FRAME` | the joint frame in a's frame (unit quaternion, x the twist axis, y the first swing axis) |
+  | `J_C0_LIN + 3` | `J_ST_TOUCH` | which limit rows are in contact this step (bit 1 swing, 2 twist, as a float), set by the warm start |
+
+  `decodeSwingTwist(joints, slot)` reads `{ swing, twist, atLimit }`; `decodeJoint` reads its
+  `linear` and `angular` (|λ| of the ball rows and of the two limit rows). `GpuSolver3D.appendSwingTwists(specs)`
+  (`SwingTwistSpec`: `{ a, b, rA, rB, frame, rest, fracture?, linear?, swing?: [y, z], lower?,
+  upper? }`) writes them; `swingTwistFrame(axis, swingAxis?)` makes the frame.
   **Pins (2026-12-03, STE-3655, D2-2; additive):** `linkTarget(target, { particle: k }, { position })`
   drives particle region slot `k` (mass 0 when linked: `setParticleMass(k, 0)` first) onto the
   target's pose applied to `position`, by its velocity (no rotation; a teleport sets it there at
@@ -1181,6 +1257,12 @@ custom solve module (`shaders.solve`: refused). `World.create` validates it befo
   ragdolls. 2 keeps a 10:1 cantilevered hinge within 0.70 mm and 0.19° at World defaults
   (4.57 mm and 3.59° without), 100:1 within 2.50 mm and 0.28°. It stiffens limits and ball
   joints on impact too: in the 200-ragdoll scene, 1 leaves 300 or more hinges past a limit by 10°.
+
+- **Swing-twist limits** (added after the tuning, same ticket): the swing-twist variant is
+  compiled through the same rewrite. `alpha` reaches its warm start, primal and dual alike (both
+  limit rows and the ball rows); `loadPenalty` floors its ball rows as a ball joint's, and its limit
+  rows keep their own floors, as a hinge's limit does (`tests/world-swing-twist.test.ts`; the cone
+  stop under `{ alpha: 0.9, loadPenalty: 0.5 }` in `tests-gpu/world-swing-twist.gpu.test.ts`).
 
 Measured only on the M4 Max (Dawn, Node), `tests-gpu/joint-tuning.gpu.test.ts` and
 [FINDINGS](FINDINGS.md#2026-12-03--joint-error-the-α-bias-the-carried-load-and-limits-ste-3697).
@@ -1613,6 +1695,51 @@ Do not pair a raw-buffer consumer with a different library artifact without comp
   0.11 λ/k at the defaults), not a slow ramp; see [Joint tuning](#joint-tuning-opt-in--2026-12-03-ste-3697)
   and FINDINGS for the measurements and the opt-in remedies.
 
+#### Swing-twist limits on ball joints (STE-3697, current source, 2026-12-03)
+
+```ts
+// A shoulder: the arm hangs along the torso's -y; it may swing 1.6 rad forward or back (about x)
+// and 1.3 sideways, and twist ±1.2 rad about its own axis
+const shoulder = world.addJoint(torso, upperArm, {
+  type: 'ball', anchorA: [0.19, 0.14, 0], anchorB: [0, 0.1, 0],
+  swingTwist: { axisA: [0, -1, 0], swingAxisA: [1, 0, 0], swing: [1.6, 1.3], twist: [-1.2, 1.2] },
+});
+await world.read();
+shoulder.swing; shoulder.twist; shoulder.atLimit; shoulder.swingTwist; // { axisA, swingAxisA, swing, twist }
+```
+
+- `swingTwist: { axisA, swingAxisA?, swing?, twist? }` on a ball joint (`type: 'ball'`; any other
+  type throws). `axisA` (a's frame, any length but 0) is the twist axis and the cone's centre;
+  `swingAxisA` the joint frame's y (made perpendicular to `axisA`; along it throws; default a
+  perpendicular). `swing` limits how far b's axis tips from a's: one half-angle (a circular cone)
+  or `[about y, about z]` (elliptical), each in (0, π). `twist: [lower, upper]` limits b's turn about
+  the axis, as a hinge's limits (each in (-π, π) or ±Infinity, lower ≤ upper). At least one of
+  `swing` and `twist` is required. The decomposition is from `rest` (default `'current'`, b's
+  orientation in a's frame): q = frame⁻¹·rotA⁻¹·rotB·rest⁻¹·frame, swing the angle between x̂ and
+  q·x̂, twist the turn about x̂ left over (tracked across steps, so limits by the ±π seam hold).
+- Read back with each `world.read()` (it reads joints while the world holds one): `joint.swing`,
+  `joint.twist` (rad), `joint.atLimit`; `joint.swingTwist` returns the limits (frozen). `breakForce`
+  limits the two limit rows' force together (`joint.force.angular`), with `breakOnPull` the pull
+  too; `yieldForce` and `breakBend` throw (a ball joint has no angle lock).
+- Rows: the ball rows are a ball joint's, so inside its limits a limited ball joint moves as an
+  unlimited one; the swing row is C = L(θ − θlim(φ)) with θlim = 1/√(cos²φ/ψy² + sin²φ/ψz²), the
+  twist row a hinge limit's. Both are one-sided hard rows stabilized on their violation only, with
+  penalty floors (the lighter dynamic end's moment over dt²L², as a hinge limit's). Two departures
+  from the hinge's limit row: a row in contact at step start stamps its stiffness even while clamped
+  to zero force (else a body light about the axis creeps through, as a hinge's limit does); and an
+  elliptical cone stamps its curvature in φ as lumped geometric stiffness (Sec. 3.5), without
+  which a hit along the ellipse's long axis kicked the limb about its own axis. Both are in the
+  reference too.
+- `world.capabilities.swingTwist` is true on the built-in standard backend without custom shaders.
+  SDF collisions refuse limited ball joints both ways, as hinges; custom shaders refuse them.
+- Measured (M4 Max, Dawn, 2026-12-03, `tests-gpu/world-swing-twist.gpu.test.ts`; docs/FINDINGS.md):
+  a 2 kg, 1 m rod swung at 4 rad/s into a circular or elliptical cone stops within 0.53°, losing
+  energy at the stop; spun at 6 rad/s into twist limits, it stops on them; corner (both limits held
+  by gravity) drift 0.02° over a second. The 200 capsule ragdolls of
+  `examples/capsule-ragdolls-scene.ts` stay finite with every joint holding (worst past a limit:
+  hinges 16.1°, swing-twist limits 9.6°; 0.59 % of bodies still moving at 30 s). Not measured on the
+  M1 or GTX 1080 targets.
+
 ### Particles, distance constraints and targets (D1-7, 2026-12-03, STE-3654)
 
 Additive and opt-in: a World made without `maxParticles` and `maxTargets` (both default 0) is
@@ -1914,6 +2041,55 @@ bones.setMatrices(boneMatrices);                                  // each frame,
   [Query snapshots](#query-snapshots--2026-12-03-ste-3344); speculative particle contacts, D2-5:
   [Speculative particle contacts](#speculative-particle-contacts-d2-5-2026-12-03-ste-3655).)
 
+### Compounds, CPU side (WC-9, 2026-12-03, STE-3341)
+
+Source: `main` at `543b069` (design note merged) plus the `ste-3341-compound-mass` branch. Design:
+[WORLD_COLLIDERS_DESIGN](WORLD_COLLIDERS_DESIGN.md) §3 and §10 (WC-9), with the WC-9 progress note at its
+end. **A compound cannot be added yet:** `world.addCompound(options)` validates everything, then throws
+`addCompound: compound bodies are not yet supported (… WC-10 …)`; `capabilities.compounds` stays `false`.
+Nothing is allocated, queued, compiled or dispatched, no slot or ID is taken, and a World that never
+calls it is byte-for-byte what `main` makes.
+
+- **Input.** `CompoundOptions` is `BodyOptions` plus `parts: CompoundPart[]` (1 to 16): `{ shape: 'box', size }`,
+  `{ shape: 'sphere', radius }`, `{ shape: 'capsule', radius, halfLength }` (as `addCapsule`) or
+  `{ shape: 'hull', points | hull }` (as `addHull`: `position` and `rotation` place the points' frame), each with
+  optional `position`, `rotation`, `density` (default the compound's, default 1) and `friction` (default the
+  compound's, default 0.5). Nested compounds, a part count outside 1 to 16, non-positive sizes, radii or
+  densities (a fixed compound too: its centre of mass needs weights), a hull over the vertex limit and a
+  sensor compound are errors that name the part and field (`parts[3].size must be finite and positive`).
+- **Composition** (`composeCompound`, `src/lib/compound.ts`): each part's mass and principal moments come from the
+  existing per-shape code (box and sphere formulas as the solver's bodies use, `capsuleMassProperties`, the hull's
+  own `volume` and `moments`), are moved to the common centre of mass by the parallel-axis theorem and summed in
+  f64, then diagonalised (`principalFrame`). **Overlapping parts count twice**: masses and tensors add, the
+  compound weighs the sum of its parts, not the union. `massProperties: { mass, moments }` will override mass and
+  moments only (validated now); the principal axes stay the composed ones.
+- **Principal frame.** Products of inertia below 1e-12 of the largest diagonal entry are zeroed first, so a
+  symmetric compound (a table: repeated moments) gets the identity frame instead of a 45° turn from round-off;
+  Jacobi rotations (`principalInertia`) follow; each axis is signed so its largest component is positive, the third
+  axis is the cross product of the first two (right-handed), and the quaternion has `w ≥ 0`. The same input gives the
+  same bits.
+- **What the solver needs.** The solver applies principal moments about the world axes (see [Capsules](#capsules)),
+  so a compound's **body rotation must be its principal frame**: `placeCompound(composed, position, rotation)` returns
+  the body pose (the centre of mass, the placement turned by the principal frame, as `addHull` does for a hull), and
+  every child is stored relative to that body frame. Nothing in the solver changes; a body made any other way would
+  have its moments about the wrong axes silently.
+- **Bounds.** `size` is the smallest box centred on the centre of mass, along the principal axes, holding every
+  child (exact: corners, segment ends and hull vertices, inflated by radii); `radius` is the farthest point of any
+  child from the centre of mass. Both are at most the design's (child centre distance plus child radius), and still
+  conservative for the broadphase.
+- **Child records** (`packCompoundRecord`, `unpackCompoundRecord`): one header vec4 (kind `COMPOUND_KIND = 3`, child
+  count, flags 0, reserved 0), then 3 vec4 (48 B) a child: position xyz + shape code; rotation xyzw; size xyz + friction. The
+  shape code is the body's `angVel.w` code (`SHAPE_BOX`, `SHAPE_SPHERE`, `SHAPE_CAPSULE`, `SHAPE_HULL + offset`). A
+  hull child's header offset in the geometry buffer is supplied by the caller (`hullOffset(child)`; must be an
+  integer below `COMPOUND_HULL_OFFSET_LIMIT` so the code stays exact in an f32). Floats are stored as f32 bits;
+  unpacking validates kind, count, codes, positive sizes and finite values, naming the child and field. The
+  function returns a `Uint32Array`; writing it into the geometry buffer is WC-1 and WC-10.
+- **Checked** (`tests/compound-mass.test.ts`): against a voxel integration (L, dumbbell, table, hull plus offset
+  sphere, a rotated box that must equal the box's own properties, 50 random compounds), by hand where closed forms
+  exist, principal frame stability, record round trips, error messages, and `addCompound`'s refusal on a recording
+  fake device. Measured bounds are in the WC-9 note of the design document. Not checked: anything on a GPU
+  (there is none in this step).
+
 ### Speculative particle contacts (D2-5, 2026-12-03, STE-3655)
 
 Opt-in, default 0 (off). Source: the `ste-3655-speculative-contacts` branch (from `main` at `caf203c`,
@@ -2133,6 +2309,116 @@ scene.world.destroy();
   frame): wall time within ±1.5% of the sheet alone, GPU 0.1 to 0.2 ms a step more (M4 Max, other jobs
   running; SKELETON_COUPLING_DESIGN §10 D2-7).
 
+### Cloth: `addCloth` and `ClothMesh` (D3-1, 2026-12-03, STE-3653)
+
+Additive and host-side: built from today's particles and distance constraints through the public
+World methods, so no solver call, WGSL, buffer layout, descriptor row or `src/avbd*/ref/` file
+changed, and a World that never calls `addCloth` is the World it was (fake-device fingerprints and
+pinned hashes unedited). Source: [`cloth.ts`](../src/lib/cloth.ts),
+[`cloth-topology.ts`](../src/lib/cloth-topology.ts), `ClothMesh` in [`mesh.ts`](../src/lib/mesh.ts);
+design, and what later steps add: [CLOTH_DESIGN](CLOTH_DESIGN.md) §5 and §9 (D3-1 progress note at its end).
+
+```ts
+const world = await World.create({ renderer, maxBodies: 16, maxParticles: 4096, iterations: 20 });
+const geometry = new THREE.PlaneGeometry(1.5, 1, 30, 20);               // any BufferGeometry, indexed or not
+geometry.setAttribute('pin', new THREE.Float32BufferAttribute(pinWeights, 1)); // painted, one float a vertex
+const cloth = world.addCloth(geometry, {
+  matrix: new THREE.Matrix4().makeRotationX(-Math.PI / 2).setPosition(0, 2, 0),  // geometry to world
+  density: 0.3,                       // kg/m²: a particle's mass is density × a third of its triangles' area
+  stretch: 2e4, bend: 200,            // N/m per edge (or 'hard'), N/m cross spring over each interior edge (0: none)
+  paint: { pin: 'pin' },              // 1 pins in place, 0 < w < 1 follows softly at w × followStiffness
+})!;                                   // null when the particle region has no room
+scene.add(new ClothMesh(world, cloth, { material }));                   // drawn from the GPU, no readback
+cloth.repaint({ stiffness: newScales });                                // later: new stiffnesses, constraints ramp afresh
+cloth.remove();                                                         // the set, its constraints and attachments
+```
+
+- `world.addCloth(geometry, options) → Cloth | null`. Everything is checked, and the masses and
+  topology computed, before a particle slot is taken (null when the region has no run that long,
+  with nothing made). Options (a name not in this list throws; `strainLimit`, `damping`,
+  `selfCollision` and `aero` throw "not available yet" naming the step that adds them):
+  `matrix` (Matrix4 or 16 numbers; default identity), `weld` (m, default `1e-5`; 0: equal positions
+  only), `density` (kg/m², default 1) or `massPerVertex` (kg), `stretch` (N/m, ramped, default
+  `2e4`; or `'hard'`), `bend` (N/m of a cross spring between the two vertices opposite each
+  interior edge, default 0: none; D3-4 replaces these with quadratic bending in N·m), `thickness`
+  (particle radius in m, or `'auto'`: half the median edge length), `friction`, `paint`,
+  `pins`, `followStiffness`, `skin`, `nonManifold` and `stiffnessLevels`.
+- **Extraction** (host, once, f64): positions go through `matrix`; render vertices within `weld` of
+  each other become one particle (cells of twice the tolerance, a vertex joining the lowest earlier
+  one within it), so a UV seam shares a particle; triangles with a repeated particle or area below
+  `1e-9` of their longest edge squared are dropped (`topology.droppedTriangles` lists them; a vertex
+  only they use has no particle: `renderToParticle` is -1); unique edges, hinges (interior edges with
+  two triangles) and bend pairs (a hinge's two opposite vertices) are numbered by first appearance.
+  An edge of three or more triangles throws, naming it, unless `nonManifold: 'allow'` (one structural
+  edge, no bend pair). Splitting non-manifold edges into new particles is not built (D9). The
+  geometry's index is used whole; groups, draw range and morph targets are ignored.
+- **Mass:** a particle's is `density × Σ(area of its triangles)/3` times its painted mass scale (the
+  mean over its render vertices), so the total is `density × area`. `cloth.masses` is the f64;
+  the set holds the f32 (`cloth.set.masses`), which sums to within rounding (about 6e-8 relative).
+- **Painted attributes** (`paint.stiffness | pin | mass`: the name of a one-component geometry
+  attribute, or one number per render vertex; checked with the vertex named): a particle takes the
+  mean over its render vertices (the pin: the largest). `stiffness` (at least 0) scales stretch and
+  bend, an element taking the mean of its two ends' (0 on both ends: no element). A DistanceConstraints
+  has one stiffness, so each distinct value is a group (`cloth.groups`: kind, scale, elements);
+  more than `stiffnessLevels` (16) distinct values are rounded to that many geometric levels. `pin`
+  (0 to 1; `pins: [vertices]` is weight 1): 1 pins (`ParticleSet.pin`, or the skin's pin with
+  `skin`); between, a soft follow of `weight × followStiffness` (default `stretch`, else 2e4), one
+  `Attachment` per particle to its start position (or, with `skin`, a skinned attachment). `mass`
+  (above 0) scales the mass.
+- **Skeleton path:** `skin: { binding, mesh }` (a `SkinnedMesh` drawing this geometry) holds the
+  pinned particles to the skin through the weld map: each is attached at its first render vertex's
+  `skinIndex` and `skinWeight` (`binding.pin` / `binding.attach` with `{ mesh, vertices }`), so a
+  garment authored as a skinned mesh needs no index bookkeeping. Pass the mesh's `matrixWorld` as
+  `matrix` so the cloth starts on the bind pose.
+- `Cloth`: `set` (the `ParticleSet`: a particle per welded group, in order of its first render
+  vertex), `topology` (`renderToParticle`, `particleVertex`, `positions`, `triangles`, `edges`,
+  `triangleEdges`, `hinges`, `bendPairs`, `triangleAreas`, `vertexArea`, counts), `groups` and
+  `constraints`, `attachments`, `masses`, `totalMass`, `radius`, `alive`, `setEnabled`, `remove`
+  and `repaint({ stiffness })`, which replaces the stretch and bend constraints (a finite
+  constraint's stiffness is fixed once made, and there is no per-element rewrite through the public
+  World), so they ramp up afresh; it is checked first, and leaves pins, masses and attachments.
+- Rest lengths are the edges' and cross pairs' distances at build, in the set's f32 positions,
+  worked out as `addDistanceConstraints` works out its default: the same constraints bit for bit
+  as a hand-built sheet, without that default's copy of the set at each end of each pair (which
+  made the first version of `addCloth` take 127 ms for 10k triangles instead of 9).
+- **`ClothMesh(world, cloth, { material? })`:** a `THREE.Mesh` drawing the source geometry's own
+  vertices, UVs, other attributes and triangles (less the dropped ones; UV seams are kept), each
+  vertex placed in the vertex shader at its welded particle's slot in the body buffer: no readback,
+  and a seam's two vertices follow one particle. The normal is the area-weighted normal of the
+  particle's one-ring: up to 8 neighbours in fan order read at their slots (two `vec4` attributes,
+  `clothRing0` and `clothRing1`, and `clothSlot`), the sum of `cross(x_i − x_p, x_{i+1} − x_p)`
+  over consecutive pairs, normalised and turned to face the viewer (`faceDirection`; `side:
+  DoubleSide`). Fans broken by a boundary or non-manifold edge are runs joined by the vertex itself;
+  a fan too long for 8 entries keeps evenly spaced spokes (`mesh.droppedRingTriangles` counts the
+  triangles beyond; a UV sphere's two 24-triangle poles, 34 in all, give a pole normal on its axis).
+  Normals use the welded fan, so they are smooth across a UV seam. Leave the mesh at the identity
+  transform (positions are world positions) and the cloth's geometry unchanged while it is drawn;
+  a removed cloth draws nothing; a material already used by another mesh is copied.
+  `geometry.dispose()` ends it as for `BodyMesh`. Needs a renderer and `maxParticles`.
+  **Not viewed:** no browser exists on the development machine, so what is built and checked is the
+  geometry, its attributes and the shader nodes (position and normal nodes set, two-sided), and the
+  normals are checked on the CPU with the shader's own formula, not rendered.
+- Measured on the M4 Max (2026-12-03; other agents' jobs were running, 4 node jobs at the start;
+  [`cloth-add-cost-2026-12-03.json`](measurements/cloth-add-cost-2026-12-03.json), `scripts/cloth-add-cost.ts`,
+  a plane, host JavaScript with a Dawn device behind the World, nothing stepped), median of 3 to 7
+  runs, `addCloth` with stretch only / with cross springs (constraints made):
+
+  | Triangles | Particles | Edges | `addCloth`, ms | V8 heap allocated, MB | Topology alone, ms | One-rings + draw geometry, ms | `repaint`, ms |
+  |---|---|---|---|---|---|---|---|
+  | 10,082 | 5,184 | 15,265 | 9.0 / 8.5 (15,265 / 30,246) | 15 / 26 | 3.8 / 1.3 | 4.4 / 1.4 | 4.6 / 5.5 |
+  | 100,352 | 50,625 | 150,976 | 46 / 59 (150,976 / 301,056) | 111 / 175 | 15 / 16 | 13 / 13 | 23 / 43 |
+  | 999,698 | 501,264 | 1,500,961 | 638 / 1,116 (1,500,961 / 2,999,094) | 959 / 1,632 | 344 / 197 | 128 / 134 | 252 / 449 |
+
+  The array buffers and heap left alive by a 1M-triangle cloth were 730 to 780 MB (the World's
+  constraint handles dominate); the figures carry the other jobs' load and the first row of each
+  size its JIT warm-up. The cost is linear in triangles; nothing is quadratic.
+- Limits: contact is per particle (vertex-only, as for any particle set); no strain limit (D3-2),
+  quadratic bending (D3-4), aerodynamics (D3-5), damping (D3-6) or self-collision (D3-7); a painted
+  `pin` or `mass` cannot be repainted; a soft follow is one `Attachment` a particle; a painted
+  stiffness over many distinct values is rounded to `stiffnessLevels`; no scene-spec form of a
+  cloth (D3-8); `ClothMesh` has no thickness offset or tangents. Cloth wants more iterations than
+  the World's default 10 (CLOTH_DESIGN §3.5: 20 for 1 m pieces); `addCloth` does not change them.
+
 ### Drawing: `BodyMesh`
 
 - A `THREE.Mesh` that draws bodies straight from the solver's buffer (the existing
@@ -2149,7 +2435,8 @@ scene.world.destroy();
 - `ParticleMesh(world, { set?, geometry?, material? })` (2026-12-03, D1-7): instanced, reading
   each particle's position and diameter from the body buffer at its slot in the particle region
   (one set's slots, or every slot in use); default geometry a sphere of diameter 1, scaled by the
-  particle's. Needs a renderer and `maxParticles`; no readback. A cloth surface mesh is later work.
+  particle's. Needs a renderer and `maxParticles`; no readback. A cloth surface is `ClothMesh` (see
+  [Cloth](#cloth-addcloth-and-clothmesh-d3-1-2026-12-03-ste-3653)).
 
 ## Decisions made (historical)
 
@@ -2257,10 +2544,12 @@ native hull SAT is running. SDF fields replace collision geometry only; mass,
 inertia and meshes remain caller-owned. `boxes`/`spheres` report built-in support
 and are false (unverified) for custom backends. `capsules` (2026-12-03, STE-3340) is true for
 the standard backend with built-in shaders; `capsuleHullCollisions` is false (capsule–hull
-pairs are refused, see [Capsules](#capsules)); `compounds` remains false. `particles` and `targets` (2026-12-03, D1-7) are true only for a World made with
+pairs are refused, see [Capsules](#capsules)); `compounds` remains false (`addCompound` validates but refuses until the compound narrowphase, WC-10: [Compounds](#compounds-cpu-side-wc-9-2026-12-03-ste-3341)). `particles` and `targets` (2026-12-03, D1-7) are true only for a World made with
 `maxParticles` / `maxTargets` on adaptive storage, built-in shaders and the standard backend.
 `hinges` (2026-12-03, STE-3336) is true on the standard backend without custom shaders: SDF
 and custom report false, and SDF collisions refuse hinges.
+`swingTwist` (2026-12-03, STE-3697) likewise: swing-twist limits on ball joints, refused by SDF
+collisions and custom shaders.
 `sensors` reports built-in standard native support as described above;
 SDF/custom are false and hull sensors require native hull collision. An
 analytic capsule SDF field does not provide a native capsule body API.

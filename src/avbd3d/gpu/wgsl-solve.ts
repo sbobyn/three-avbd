@@ -3,7 +3,7 @@
 // ../ref (forces.ts, manifold.ts, solver.ts); rows are folded into a register accumulator as
 // outer products instead of the reference's 3x3 matrix products.
 
-import { BODY_LIFECYCLE_WGSL, PRELUDE_3D, PRIMAL_LANES_WGSL, T_DISTANCE, T_HINGE } from './layout.ts';
+import { BODY_LIFECYCLE_WGSL, PRELUDE_3D, PRIMAL_LANES_WGSL, T_DISTANCE, T_HINGE, T_SWING_TWIST } from './layout.ts';
 
 /**
  * Built-in aux variant only: a dynamic body's incoming velocities decay by exp(-rate dt) (aux.y
@@ -236,8 +236,14 @@ fn evalContact(k: Contact, basis: mat3x3f, friction: f32, A: PairBody, B: PairBo
  * update. Only in the solve module of a solver that has a hinge (GpuSolver3D.enableHinges): every
  * other solver compiles the modules it did before.
  */
-const HINGE_WGSL = /* wgsl */ `const T_HINGE = ${T_HINGE};
-const TAU = 6.283185307179586;
+const HINGE_TYPE_WGSL = /* wgsl */ `const T_HINGE = ${T_HINGE};
+`;
+
+/**
+ * The angle helpers the hinge and the swing-twist rows share: emitted once, after the hinge's type
+ * constant when the module holds hinges (so a hinge module's text is what it was before STE-3697).
+ */
+const ANGLE_WGSL = /* wgsl */ `const TAU = 6.283185307179586;
 
 /** x wrapped into [-pi, pi). */
 fn wrapAngle(x: f32) -> f32 {
@@ -249,7 +255,9 @@ fn rotA0(a: i32) -> vec4f {
   return bodies[a].initialRot;
 }
 
-/** The axis as B holds it, in B's frame: rest^-1 axisA. */
+`;
+
+const HINGE_ROWS_WGSL = /* wgsl */ `/** The axis as B holds it, in B's frame: rest^-1 axisA. */
 fn hingeAxisB(k: Joint) -> vec3f {
   return qrotate(qconj(k.rest), k.restStart.xyz);
 }
@@ -481,7 +489,249 @@ fn dualHinge(j: u32) {
 }
 `;
 
-function makeSolveWGSL(bodyAux: boolean, sensorProof = false, distance: DistanceCode = 'none', hinge = false): string {
+const HINGE_WGSL = HINGE_TYPE_WGSL + ANGLE_WGSL + HINGE_ROWS_WGSL;
+
+/**
+ * The swing-twist limited ball joint (T_SWING_TWIST, layout.ts; ../ref/swing-twist.ts SwingTwist,
+ * operation for operation): its warm start (a ball joint's for the ball-socket rows), its limit rows
+ * on the primal (after the ball-socket rows it shares with T_JOINT) and its dual update. Only in the
+ * solve module of a solver that has one (GpuSolver3D.enableSwingTwist), after ANGLE_WGSL: every
+ * other solver compiles the modules it did before.
+ */
+const SWING_TWIST_WGSL = /* wgsl */ `const T_SWING_TWIST = ${T_SWING_TWIST};
+
+/** The relative rotation in the joint frame F (restStart): F^-1 qa^-1 qb rest^-1 F, x the twist axis. */
+fn stRelative(k: Joint, qa: vec4f, qb: vec4f) -> vec4f {
+  let d = qmul(qmul(qconj(qa), qb), qconj(k.rest));
+  return qmul(qmul(qconj(k.restStart), d), k.restStart);
+}
+
+/**
+ * Swing and twist at rotations qa, qb: the swing, the swing row's error over L (theta - its cone's
+ * half-angle in the swing's direction), the wrapped twist, and both rows' gradients w.r.t. a world
+ * turn of B over L, in the world (0 where undefined). See ../ref/swing-twist.ts for the derivation.
+ */
+struct SwingTwistEval {
+  swing: f32,
+  swingC: f32,
+  twist: f32,
+  swingGrad: vec3f,
+  twistGrad: vec3f,
+  curvature: f32,
+  phiGrad: vec3f,
+}
+
+fn stEval(k: Joint, qa: vec4f, qb: vec4f) -> SwingTwistEval {
+  let q = stRelative(k, qa, qb);
+  let bx = 1.0 - 2.0 * (q.y * q.y + q.z * q.z);
+  let by = 2.0 * (q.x * q.y + q.w * q.z);
+  let bz = 2.0 * (q.x * q.z - q.w * q.y);
+  let r = sqrt(by * by + bz * bz);
+  var e: SwingTwistEval;
+  e.swing = atan2(r, bx);
+  let toWorld = qmul(qa, k.restStart);
+  if (k.c0Ang.x < HARD && r > 1.0e-6) {
+    let c = -bz / r;
+    let s = by / r;
+    let iy = 1.0 / (k.c0Ang.x * k.c0Ang.x);
+    let iz = 1.0 / (k.c0Ang.y * k.c0Ang.y);
+    let lim = 1.0 / sqrt(c * c * iy + s * s * iz);
+    let dlim = -lim * lim * lim * c * s * (iz - iy);
+    let cot = bx / r;
+    e.swingC = e.swing - lim;
+    e.swingGrad = qrotate(toWorld, vec3f(-dlim, c - dlim * cot * (-by / r), s - dlim * cot * (-bz / r)));
+    let d = iz - iy;
+    e.curvature = -lim * lim * lim * d * (c * c - s * s) + 3.0 * lim * lim * lim * lim * lim * d * d * c * c * s * s;
+    e.phiGrad = qrotate(toWorld, vec3f(1.0, cot * (-by / r), cot * (-bz / r)));
+  } else {
+    e.swingC = e.swing - min(k.c0Ang.x, k.c0Ang.y);
+    e.swingGrad = vec3f(0.0);
+    e.curvature = 0.0;
+    e.phiGrad = vec3f(0.0);
+  }
+  let m = q.x * q.x + q.w * q.w;
+  e.twist = wrapAngle(2.0 * atan2(q.x, q.w));
+  e.twistGrad = vec3f(0.0);
+  if (m > 1.0e-12) { e.twistGrad = qrotate(toWorld, vec3f(1.0, (q.w * q.z + q.x * q.y) / m, (q.x * q.z - q.w * q.y) / m)); }
+  return e;
+}
+
+/**
+ * The twist row at angle theta (the hinge's limit row on rA.w, rB.w): x its error, stabilized on
+ * its violation at the step start only (Eq. 18), y its side: 0 none, 1 lower, 2 upper, 3 locked.
+ */
+fn stTwistLimit(k: Joint, theta: f32, theta0: f32, alpha: f32) -> vec2f {
+  let lower = k.rA.w;
+  let upper = k.rB.w;
+  let lo = lower > -HARD;
+  let hi = upper < HARD;
+  var side = 0.0;
+  if (lo && hi && lower == upper) { side = 3.0; }
+  else if (hi && (!lo || theta > 0.5 * (lower + upper))) { side = 2.0; }
+  else if (lo) { side = 1.0; }
+  if (side == 0.0) { return vec2f(0.0); }
+  let bound = select(upper, lower, side == 1.0);
+  let L = k.lamAng.w;
+  let c0 = L * (theta0 - bound);
+  var err = c0;
+  if (side == 2.0) { err = max(c0, 0.0); }
+  else if (side == 1.0) { err = min(c0, 0.0); }
+  return vec2f(L * (theta - bound) - alpha * err, side);
+}
+
+fn stClampTwist(side: f32, f: f32) -> f32 {
+  if (side == 2.0) { return max(f, 0.0); }
+  if (side == 1.0) { return min(f, 0.0); }
+  return f;
+}
+
+/** A body's moment about the joint frame's axes (qf: the frame as the body holds it): x about the twist axis, y the smaller about the swing axes. */
+fn stMoments(i: i32, qf: vec4f) -> vec2f {
+  let I = bodies[i].moment.xyz;
+  let x = qrotate(qf, vec3f(1.0, 0.0, 0.0));
+  let y = qrotate(qf, vec3f(0.0, 1.0, 0.0));
+  let z = qrotate(qf, vec3f(0.0, 0.0, 1.0));
+  return vec2f(dot(I, x * x), min(dot(I, y * y), dot(I, z * z)));
+}
+
+/** The limit rows' penalty floors (SwingTwist.penaltyFloors): the lighter dynamic end's moment over dt^2 L^2; x swing, y twist. */
+fn stFloors(k: Joint, a: i32, b: i32) -> vec2f {
+  var It = BIG;
+  var Is = BIG;
+  if (a >= 0 && bodies[a].size.w > 0.0) {
+    let m = stMoments(a, k.restStart);
+    It = m.x;
+    Is = m.y;
+  }
+  if (bodies[b].size.w > 0.0) {
+    let m = stMoments(b, qmul(qconj(k.rest), k.restStart));
+    It = min(It, m.x);
+    Is = min(Is, m.y);
+  }
+  let L = k.lamAng.w;
+  let d = params.dt * params.dt * L * L;
+  return vec2f(select(max(PENALTY_MIN, Is / d), PENALTY_MIN, Is >= BIG), select(max(PENALTY_MIN, It / d), PENALTY_MIN, It >= BIG));
+}
+
+fn warmStartSwingTwist(j: u32) {
+  let k = joints[j];
+  let a = info[j].y;
+  let b = info[j].z;
+  if ((a >= 0 && !bodyEnabled(u32(a))) || !bodyEnabled(u32(b))) { return; }
+  // Broken or switched off: the limits stop with the rest
+  if (k.penLin.w == 0.0 && k.penAng.w == 0.0) { return; }
+  let floors = stFloors(k, a, b);
+  // In contact this step (c0Lin.w bits 1 swing, 2 twist): it carried force, or is at or past its bound now
+  let e0 = stEval(k, rotA(a), bodies[b].rot);
+  var touch = select(0.0, 1.0, k.lamAng.x != 0.0 || e0.swingC >= 0.0);
+  let theta0 = k.c0Ang.w + wrapAngle(e0.twist - k.c0Ang.w);
+  let t0 = stTwistLimit(k, theta0, theta0, 0.0);
+  if (k.lamAng.y != 0.0 || t0.y == 3.0 || (t0.y == 2.0 && t0.x >= 0.0) || (t0.y == 1.0 && t0.x <= 0.0)) { touch += 2.0; }
+  // The ball-socket rows as warmStartJoints's
+  joints[j].c0Lin = vec4f(jointLinC(k, a, b), touch);
+  if ((a >= 0 && bodyCold(u32(a))) || bodyCold(u32(b))) {
+    joints[j].lamLin = vec4f(vec3f(0.0), k.lamLin.w);
+    joints[j].lamAng = vec4f(vec3f(0.0), k.lamAng.w);
+    joints[j].penLin = vec4f(vec3f(min(PENALTY_MIN, k.penLin.w)), k.penLin.w);
+    joints[j].penAng = vec4f(floors, 0.0, k.penAng.w);
+    return;
+  }
+  let decay = params.alpha * params.gamma;
+  joints[j].lamLin = vec4f(k.lamLin.xyz * decay, k.lamLin.w);
+  joints[j].lamAng = vec4f(k.lamAng.xy * decay, 0.0, k.lamAng.w);
+  joints[j].penLin = vec4f(min(clamp(k.penLin.xyz * params.gamma, vec3f(PENALTY_MIN), vec3f(PENALTY_MAX)), vec3f(k.penLin.w)), k.penLin.w);
+  joints[j].penAng = vec4f(min(max(max(k.penAng.xy * params.gamma, vec2f(PENALTY_MIN)), floors), vec2f(PENALTY_MAX)), 0.0, k.penAng.w);
+}
+
+/**
+ * The swing and twist rows on body i (sg: +1 on A), gradient -sg L g, each while it acts; clamped
+ * to 0 it adds nothing unless it is in contact this step (c0Lin.w), when it adds its stiffness
+ * with no force (SwingTwist.updatePrimal).
+ */
+fn addSwingTwistRows(acc: ptr<function, Acc>, k: Joint, a: i32, b: i32, sg: f32, alpha: f32) {
+  let swingOn = k.c0Ang.x < HARD;
+  let twistOn = k.rA.w > -HARD || k.rB.w < HARD;
+  if (!swingOn && !twistOn) { return; }
+  let L = k.lamAng.w;
+  let e = stEval(k, rotA(a), bodies[b].rot);
+  let e0 = stEval(k, rotA0(a), bodies[b].initialRot);
+  if (swingOn) {
+    let c = L * e.swingC - alpha * max(L * e0.swingC, 0.0);
+    let f = k.penAng.x * c + k.lamAng.x;
+    let touch = (u32(k.c0Lin.w) & 1u) != 0u;
+    if (max(f, 0.0) == f || touch) { addRow(acc, vec3f(0.0), e.swingGrad * (-sg * L), k.penAng.x, max(f, 0.0)); }
+    // An elliptical cone's geometric stiffness, lumped on the diagonal (SwingTwist.updatePrimal)
+    if (f > 0.0 && e.curvature != 0.0) {
+      let g = abs(e.phiGrad) * (f * L * abs(e.curvature) * length(e.phiGrad));
+      (*acc).ang += mat3x3f(vec3f(g.x, 0.0, 0.0), vec3f(0.0, g.y, 0.0), vec3f(0.0, 0.0, g.z));
+    }
+  }
+  if (twistOn) {
+    let theta0 = k.c0Ang.w + wrapAngle(e0.twist - k.c0Ang.w);
+    let lim = stTwistLimit(k, theta0 + wrapAngle(e.twist - e0.twist), theta0, alpha);
+    let f = k.penAng.y * lim.x + k.lamAng.y;
+    let touch = (u32(k.c0Lin.w) & 2u) != 0u;
+    let fc = stClampTwist(lim.y, f);
+    if (fc == f || touch) { addRow(acc, vec3f(0.0), e.twistGrad * (-sg * L), k.penAng.y, fc); }
+  }
+}
+
+fn dualSwingTwist(j: u32) {
+  let a = info[j].y;
+  let b = info[j].z;
+  if ((a >= 0 && !bodyEnabled(u32(a))) || !bodyEnabled(u32(b))) { return; }
+  let k = joints[j];
+  if (k.penLin.w == 0.0 && k.penAng.w == 0.0) { return; }
+  let alpha = pc.alpha;
+  var penLin = k.penLin;
+  var penAng = k.penAng;
+  var lamLin = k.lamLin;
+  var lamAng = k.lamAng;
+  var c0Ang = k.c0Ang;
+  // Ball-socket rows, as dualJoint's
+  if (dot(penLin.xyz, penLin.xyz) > 0.0) {
+    let C = jointLinRows(k, a, b, alpha);
+    if (penLin.w >= HARD) { lamLin = vec4f(penLin.xyz * C + lamLin.xyz, lamLin.w); }
+    penLin = vec4f(min(penLin.xyz + abs(C) * params.betaLin, vec3f(min(penLin.w, PENALTY_MAX))), penLin.w);
+  }
+  // The limits: Eq. 11 clamped to their side, ramped only while they act
+  let L = k.lamAng.w;
+  let e = stEval(k, rotA(a), bodies[b].rot);
+  let e0 = stEval(k, rotA0(a), bodies[b].initialRot);
+  if (k.c0Ang.x < HARD) {
+    let c = L * e.swingC - alpha * max(L * e0.swingC, 0.0);
+    let lambda = max(penAng.x * c + lamAng.x, 0.0);
+    lamAng.x = lambda;
+    if (lambda != 0.0) { penAng.x = min(penAng.x + abs(c) * params.betaAng, PENALTY_MAX); }
+  }
+  let theta0 = k.c0Ang.w + wrapAngle(e0.twist - k.c0Ang.w);
+  let theta = theta0 + wrapAngle(e.twist - e0.twist);
+  if (k.rA.w > -HARD || k.rB.w < HARD) {
+    let lim = stTwistLimit(k, theta, theta0, alpha);
+    let lambda = stClampTwist(lim.y, penAng.y * lim.x + lamAng.y);
+    lamAng.y = lambda;
+    if (lambda != 0.0 || lim.y == 3.0) { penAng.y = min(penAng.y + abs(lim.x) * params.betaAng, PENALTY_MAX); }
+  }
+  c0Ang = vec4f(c0Ang.xy, e.swing, theta);
+  // Fracture on the limits' force, with a negative threshold the linear too
+  let frac = lamLin.w;
+  let limit = abs(frac);
+  let linear = frac < 0.0 && dot(lamLin.xyz, lamLin.xyz) > limit * limit;
+  if (limit < BIG && (dot(lamAng.xyz, lamAng.xyz) > limit * limit || linear)) {
+    penLin = vec4f(0.0);
+    penAng = vec4f(0.0);
+    lamLin = vec4f(0.0, 0.0, 0.0, frac);
+    lamAng = vec4f(0.0, 0.0, 0.0, lamAng.w);
+  }
+  joints[j].penLin = penLin;
+  joints[j].penAng = penAng;
+  joints[j].lamLin = lamLin;
+  joints[j].lamAng = lamAng;
+  joints[j].c0Ang = c0Ang;
+}
+`;
+
+function makeSolveWGSL(bodyAux: boolean, sensorProof = false, distance: DistanceCode = 'none', hinge = false, swingTwist = false): string {
   return /* wgsl */ `
 ${PRELUDE_3D}
 ${PRIMAL_LANES_WGSL}
@@ -539,7 +789,7 @@ fn addRow(acc: ptr<function, Acc>, l: vec3f, a: vec3f, k: f32, f: f32) {
 // --- Joints and springs -----------------------------------------------------------------------
 
 ${JOINT_ERRORS_WGSL}
-${distance === 'none' ? '' : DISTANCE_MODULE_WGSL}${distance === 'rigid' ? RIGID_DISTANCE_WGSL : ''}${hinge ? HINGE_WGSL : ''}fn addJoint(acc: ptr<function, Acc>, j: u32, alpha: f32, i: u32) {
+${distance === 'none' ? '' : DISTANCE_MODULE_WGSL}${distance === 'rigid' ? RIGID_DISTANCE_WGSL : ''}${hinge ? HINGE_WGSL : swingTwist ? ANGLE_WGSL : ''}${swingTwist ? SWING_TWIST_WGSL : ''}fn addJoint(acc: ptr<function, Acc>, j: u32, alpha: f32, i: u32) {
   let t = info[j].x;
 ${distance === 'rigid' ? '  if (t == T_DISTANCE) {\n    addDistance(acc, j, alpha, i);\n    return;\n  }\n' : ''}  let a = info[j].y;
   let b = info[j].z;
@@ -580,7 +830,7 @@ ${distance === 'rigid' ? '  if (t == T_DISTANCE) {\n    addDistance(acc, j, alph
       length(r * F.z - vec3f(0.0, 0.0, rf)));
     (*acc).ang += mat3x3f(vec3f(g.x, 0.0, 0.0), vec3f(0.0, g.y, 0.0), vec3f(0.0, 0.0, g.z));
   }
-${hinge ? '  if (t == T_HINGE) {\n    addHingeRows(acc, k, a, b, sg, alpha);\n    return;\n  }\n' : ''}
+${hinge ? '  if (t == T_HINGE) {\n    addHingeRows(acc, k, a, b, sg, alpha);\n    return;\n  }\n' : ''}${swingTwist ? '  if (t == T_SWING_TWIST) {\n    addSwingTwistRows(acc, k, a, b, sg, alpha);\n    return;\n  }\n' : ''}
   // Angle-lock rows: Jacobian sg·torqueArm·I on the angular part
   if (dot(k.penAng.xyz, k.penAng.xyz) > 0.0) {
     let F = k.penAng.xyz * jointAngRows(k, a, b, alpha) + k.lamAng.xyz;
@@ -599,7 +849,7 @@ ${CONTACT_EVAL_WGSL}
 @compute @workgroup_size(64)
 fn warmStartJoints(@builtin(global_invocation_id) gid: vec3u) {
   let j = gid.x;
-${distance === 'none' ? '' : '  if (j < params.jointCount && info[j].x == T_DISTANCE) {\n    warmStartDistance(j);\n    return;\n  }\n'}${hinge ? '  if (j < params.jointCount && info[j].x == T_HINGE) {\n    warmStartHinge(j);\n    return;\n  }\n' : ''}  if (j >= params.jointCount || info[j].x != T_JOINT) { return; }
+${distance === 'none' ? '' : '  if (j < params.jointCount && info[j].x == T_DISTANCE) {\n    warmStartDistance(j);\n    return;\n  }\n'}${hinge ? '  if (j < params.jointCount && info[j].x == T_HINGE) {\n    warmStartHinge(j);\n    return;\n  }\n' : ''}${swingTwist ? '  if (j < params.jointCount && info[j].x == T_SWING_TWIST) {\n    warmStartSwingTwist(j);\n    return;\n  }\n' : ''}  if (j >= params.jointCount || info[j].x != T_JOINT) { return; }
   let k = joints[j];
   let a = info[j].y;
   let b = info[j].z;
@@ -925,7 +1175,7 @@ fn finishBody(i: u32, acc: Acc) {
 
 fn dualJoint(j: u32) {
   let t = info[j].x;
-${distance === 'none' ? '' : '  if (t == T_DISTANCE) {\n    dualDistance(j);\n    return;\n  }\n'}${hinge ? '  if (t == T_HINGE) {\n    dualHinge(j);\n    return;\n  }\n' : ''}  if (t != T_JOINT) { return; }
+${distance === 'none' ? '' : '  if (t == T_DISTANCE) {\n    dualDistance(j);\n    return;\n  }\n'}${hinge ? '  if (t == T_HINGE) {\n    dualHinge(j);\n    return;\n  }\n' : ''}${swingTwist ? '  if (t == T_SWING_TWIST) {\n    dualSwingTwist(j);\n    return;\n  }\n' : ''}  if (t != T_JOINT) { return; }
   let a = info[j].y;
   let b = info[j].z;
   if ((a >= 0 && !bodyEnabled(u32(a))) || !bodyEnabled(u32(b))) { return; }
@@ -1068,10 +1318,12 @@ export const solveWGSLWithDistance = (distance: DistanceCode, sensorProof = fals
 
 /**
  * @internal The built-in solve module holding a solver's distance-element code and, with `hinge`,
- * the hinge rows (T_HINGE): what GpuSolver3D compiles once it holds a hinge. Without `hinge`, the
- * text of solveWGSLWithDistance (and with distance 'none', of the default built-in module).
+ * the hinge rows (T_HINGE): what GpuSolver3D compiles once it holds a hinge; with `swingTwist`
+ * (STE-3697), the swing-twist limit rows (T_SWING_TWIST), once it holds a limited ball joint.
+ * Without either, the text of solveWGSLWithDistance (and with distance 'none', of the default
+ * built-in module); with `hinge` alone, the hinge module as it was before swing-twist limits.
  */
-export const solveWGSLFor = (distance: DistanceCode, hinge: boolean, sensorProof = false): string => makeSolveWGSL(true, sensorProof, distance, hinge);
+export const solveWGSLFor = (distance: DistanceCode, hinge: boolean, sensorProof = false, swingTwist = false): string => makeSolveWGSL(true, sensorProof, distance, hinge, swingTwist);
 
 /**
  * @internal Opt-in direct primal (GpuSolverOptions.directPrimal, STE-3690 D1,

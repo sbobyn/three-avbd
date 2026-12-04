@@ -629,6 +629,7 @@ recorded command log as in `tests/particle-collision.test.ts` and `tests/world-p
 | **D1** | Direct grid-stride primal (§3 B) behind `GpuSolverOptions.directPrimal`, W per colour from the readback, the clash guard | — | Bit-identical to the indirect primal over the bench cases after their lead-in (§2.4 method); clashing-colour tests (`tests-gpu/pending-colors.gpu.test.ts`, `sparse-colors.gpu.test.ts`); bench small/paper/deformable interleaved with and without |
 | **D2** | Particle solvers with no enabled dynamic rigid body encode no rigid `primal` (§3 A, part 1; host-known exactly, no readback) | — | Particle tests and seeded parity bit-identical; rigid-only fingerprints unchanged; deformable bench |
 | S2 | CPU reference sleeping (opt-in), cases 1–4 on the CPU | S1 (labels' rule) | CPU tests; fixtures unchanged |
+| S2b | CPU reference: warm wake (§4.6 c, pulled forward from S5) and a sleep rule that settles large piles, opt-in, `defaultSleep()` | S2 | CPU tests; fixtures unchanged; wake bounds and the 1,000-box pile measured |
 | S3 | GPU sleeping, correctness first (§4.4, warm start option (a)), `World.create({ sleep })`, `body.sleeping`, `wake`, `allowSleep`, `capabilities.nativeSleeping`, refusals | S1, S2 | §6.2 cases 1–8 on the GPU; no speedup claimed |
 | S4 | Contact and sensor events across sleep (§4.7) | S3 | Case 5 |
 | S5 | Parked warm starts (§4.6 c), if case 2 shows a jolt | S3 | Case 2 bound met |
@@ -777,6 +778,84 @@ port to the bit until the first body sleeps (`tests/sleeping.test.ts`). Measured
   sensor and switched-off-joint islands. S3 compares per-step sleep flags and sleeping islands
   exactly on these scenes, and poses within the existing f32 envelopes.
 
+**S2b progress (2026-12-03, branch `ste-3332-s2b-warm-wake` from `main` `2027347`; CPU only,
+deterministic; numbers in `FINDINGS.md`, 2026-12-03 "Warm wake and large piles", from
+`scripts/sleep-s2b.ts`):** S2's two misses are settled in the reference, both opt-in in
+`SleepParams` (`src/avbd3d/ref/sleep.ts`); `defaultSleep()` is now the recommended rule below and
+`s2Sleep()` is S2's, which `tests/sleeping.test.ts` keeps pinning (its import and three call sites
+changed from `defaultSleep()` to `s2Sleep()`; no assertion edited). With `sleep` null nothing
+changed: fixtures and trajectory tests pass unchanged.
+
+- *Recommended rule* (`defaultSleep()`): S2's limits (0.05 m/s, 0.05 rad/s, 0.5 s) and
+  1. `smooth: 16`: the still test reads each body's velocities averaged over 16 steps (exponential,
+     weight 1/16 a step, started from the body's first awake step), not the step's own;
+  2. `depth: 0.01`: a body is not still while one of its non-sensor contacts is deeper than the
+     collision margin by more than 1 cm at the step start (C0 normal below −0.01);
+  3. `quorum: 0.05`: an island falls asleep when every member is under the limits (averaged) and
+     allows sleep, none is held, and at most floor(0.05 × members) have been still for less than
+     0.5 s. Islands under 20 bodies keep the all-members rule, so every S2 probe on small islands is
+     unchanged. Whole islands still fall asleep and wake together: the quorum changes the criterion,
+     not §9 decision 2's granularity, and the evidence does not call for splitting islands;
+  4. `warm: true`: contacts parked, below.
+- *Warm wake* (§4.6 c pulled forward from S5). When an island falls asleep its manifolds with
+  sleeping or fixed bodies are kept, untouched (no warm-start decay, no dual), instead of dropped;
+  joints already were. Woken by `wake()` alone, an island continues **to the bit** as a solver that
+  had kept simulating from its frozen state (`tests/sleeping-warm.test.ts`, Stack and a chain on
+  slabs; the reference keeps parked manifolds in place in its force lists, so their order, and the
+  sums, are unchanged). Invalidation: a sleeping body whose position, rotation or size was written
+  loses its parked manifolds when its island wakes (those pairs are found again cold); so do the
+  sleeping force partners of a removed body (their load changed). A velocity, mass, `allowSleep` or
+  `sensor` write, or `wake()`, keeps them. Measured against the never-slept control, woken by
+  `wake()` and by a 0.1 m/s tap: the 10- and 20-box stacks, the Pyramid, a 6×10 wall and a chain on
+  slabs all meet the bounds (penetration within 1 cm, displacement within 2 cm, first step under
+  1 mm or within 1 mm of the tapped control's, no topple); with `wake()` the first step moves at most
+  0.2 mm and the peak speed is 0.015–0.03 m/s (the chain, restless in the control too, 0.42).
+- *Why depth.* Warm wake alone left the 10-box stack at 30.6 mm penetration against the control's
+  11.0: S2's rule puts it to sleep with 21 mm past the margin still being recovered (α = 0.99
+  corrects 1% a step, 13 mm/s, under the limit), frozen, and resumed on wake. With depth 1 cm it
+  sleeps at step 369 (from 263) with 7.4 mm. 5 mm and 2 mm were tried: the chain (5 mm) and the
+  Pyramid (2 mm) did not sleep within 30 s.
+- *Large piles.* The 1,000-box pile did not sleep because of step-to-step solver jitter (about 270
+  bodies cross the limits within any 0.5 s, about 10 move 25 mm in it), 3–4 box pairs fused in the
+  drop that vibrate forever in place, and late avalanches: not creep. Neither 20 iterations, a
+  quorum alone, nor smoothing alone sleeps it in 60 s; smoothing with a quorum does, and the
+  recommended rule sleeps it at step 1507 (25 s; 17 s at 20 iterations), putting to sleep 36 members
+  that had dipped over the limits in the last 0.5 s (up to 0.15 m/s at that step, averaged under the
+  limits). Cost at 1,000 awake bodies: 0.34 against 0.18 ms per step of end-of-step bookkeeping.
+- *What the rule gives up.* A slow oscillation sleeps at any phase once its averaged speed stays
+  under the limits (a pendulum with a swing under about 2 cm, not only at a turning point), with up
+  to about 0.066 m/s zeroed; in an island of 20 or more, up to 5% of members may be frozen while
+  they were over the limits within the last 0.5 s; time to sleep rises where penetration recovers
+  slowly (small piles 59 → 222 steps, the chain 210 → 978). A ball from rest on 0.5°–5° still never
+  sleeps; 0.25° sleeps at step 43.
+- *Departures and fixes.* A write to a sleeping body's size now wakes it (S2 compared pose,
+  velocity, mass and flags only: a bug); a removed sleeping body is no longer counted in `woke`.
+  Switching `warm` off drops the parked manifolds at the next step's end. The reference walks
+  parked manifolds in its force list each step (a skip test, no work counted); the GPU's parked
+  store must cost nothing per step.
+- *What S3 must reproduce and hold.* The rule above with these parameters, as defaults of
+  `World.create({ sleep })` once S3 ships warm wake; or, if S3 ships cold first as planned, the
+  smoothing, depth and quorum with `warm` off, and S5 then adds the parking. Memory: per body the
+  averaged linear and angular velocity (6 × f32, 24 bytes) beside the still time; per island root a
+  member count and a restless count (2 × u32) and the keep flag; the depth test reads the contact's
+  C0 normal already stored (`K_RB.w`) and sets a not-still bit per body. Parked per contact: feature
+  key with the stick bit, anchors rA and rB, λ and penalty (3 × f32 each): 52 bytes of the
+  64-byte contact record (the C0 words are recomputed), and per manifold its pair (8 bytes of the
+  32-byte record; normal and friction are recomputed); per joint nothing more than S2 (λ and
+  penalty stay in the joint record, untouched). On wake the GPU inserts the woken islands' parked
+  records so the narrowphase matches features as from last step, and skips the records of bodies
+  flagged stale (a pose or size write, a removed partner: the existing `BODY_COLD` bit fits).
+  Exactness is not expected on the GPU (f32, colour order); its check is the wake bounds and
+  first-step movement against its own never-slept control.
+- *Oracle tests* (`tests/sleeping-warm.test.ts`): parked manifolds untouched and no work while
+  asleep; bit-exact resume after `wake()`; pose, rotation and size writes invalidate only that
+  body's pairs, velocity writes and `wake()` none; a removed body's sleeping partners and a removed
+  fixed support invalidate; `warm` switched off drops them; depth holds the Stack until 1 cm;
+  smoothing ignores ±0.08 m/s jitter but not steady 0.08 m/s; quorum sleeps with 2 of 40 restless,
+  waits with 3, never with one over the limits, keeps the all-members rule at 19; the no-false-sleep
+  probes and the wake bounds under `defaultSleep()`. `tests/sleeping.test.ts` stays S2's oracle. The
+  1,000-box pile is measured by the script, not the gate (about 90 s).
+
 S1, D1 and D2 are independent and each ships alone. G5's other dependencies (K3 motors, G4 CCD,
 `FEATURE_PARITY_ROADMAP.md:597`) matter for S3 onward: a motor drives a body forever (keeps its
 island awake), and speculative contacts add pairs before contact, which the island graph should
@@ -800,8 +879,11 @@ include; neither blocks S1 or D1–D2.
   blocks. If buildings are one island each, the city demo's awake count is buildings touched ×
   blocks per building; a city built as one connected slab would wake entirely.
 - **Creep versus thresholds.** If AVBD at 4 iterations creeps above any useful threshold, stacks
-  never sleep; the thresholds must come from case 1.
-- **Wake jolt with cold contacts** (§4.6 a): unmeasured.
+  never sleep; the thresholds must come from case 1. (2026-12-03: on the reference the 1,000-box
+  pile was held awake by solver jitter and a few fused pairs, not creep; S2b's averaged, quorum rule
+  sleeps it in 25 s; §7.)
+- **Wake jolt with cold contacts** (§4.6 a): unmeasured. (2026-12-03: measured on the reference in
+  S2, a 2–3 cm sag; warm wake removes it, S2b progress in §7.)
 - **Union-find on Metal/D3D12 atomics:** compare-and-swap loops are standard, but forward progress
   under contention on old GPUs is unmeasured.
 - **Memory:** labels, still-time and flags add 12 bytes per slot (2.4 MB at 200k); parked
