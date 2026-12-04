@@ -66,7 +66,8 @@ from the first landing) is the same family: a limb pinched by contacts that join
   particle-collision 158, self-collision 113, sensor-preparation 205, sleeping-gpu-host 29 / 38 / 43,
   speculative-variant 167 / 180, strain-limit 178 / 190, world-particles 137 / 328. With the up-aware basis on too:
   the same 25 tests the basis alone changes (those 21 plus damping 79, gpu-targets 365, heightfield 465,
-  world-anchors 365).
+  world-anchors 365). Re-measured after merging `main` at `ec132e5`: 27 of 1,166, the same plus aero 126 and
+  rayleigh-damping 139 (heightfield's second pin now at line 483).
 - GPU, share 0.1 + up-aware (618 of 628 pass): the chair pile (final penetration 5.1 mm), the tilted cylinder (lowest
   centre 0.2395 m, bound 0.245), the 200 ragdolls on stairs (separation 189 mm, 33.3° past a limit), the bunny pile
   (0.0121 J), SDF gears (spindle drift 0.040), a box tumbling over a mesh (case 3), 4,096 spheres on a heightfield
@@ -116,7 +117,7 @@ reference's: a ticket of its own.
 each fail 6 to 10 tests, among them the chair pile and the tilted cylinder at 0.1 and the tower and ragdoll pile at
 0.3 to 0.5. The hinge rows' floors made it worse, and the trust region contains the friction mechanism but not limbs
 pinched by contacts. Nothing here changes a default; `FRICTION_MASS_PENALTY` and `UP_AWARE_CONTACT_BASIS` stay off.
-Flipping the friction switch (share 0.1, with the basis) would re-record the 25 CPU tests above and fail the ten GPU
+Flipping the friction switch (share 0.1, with the basis) would re-record the 27 CPU tests above and fail the ten GPU
 tests listed. The ragdoll problem (a joint whose rows are softer than the contacts that pinch its limbs) needs its
 own work before friction can be exact.
 
