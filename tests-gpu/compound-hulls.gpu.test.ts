@@ -103,7 +103,10 @@ gpuTest('a one-hull-part compound takes the native hull body\'s contacts and pat
   const upper = rock(19, 12, [0.2, 0.15, 0.2]);
   const tilt = axisAngle([0.3, 0.2, 0.93], 0.6) as Quat;
   for (const surface of ['floor', 'mesh', 'heightfield'] as const) {
-    const worlds = await Promise.all([World.create({ device, maxBodies: 8 }), World.create({ device, maxBodies: 8 })]);
+    // 2026-12-04, lead-authorised: update guard and hull vertex contacts on by default, STE-3702. A hull part takes
+    // geometryContacts' hull narrowphase, which has no hull vertex contacts, so its twin is the native hull without
+    // them (these Worlds were made without the option while it was off by default)
+    const worlds = await Promise.all([World.create({ device, maxBodies: 8, hullVertexContacts: false }), World.create({ device, maxBodies: 8, hullVertexContacts: false })]);
     try {
       assert.ok(worlds[0].hullsEnabled, 'the native twin needs hulls as hulls');
       // The two warm-start policies that differ between the contacts module and the geometry path, off (above)

@@ -148,12 +148,26 @@ const MAIN_FINGERPRINTS: Record<string, [string, number]> = {
   particles: ['31a234b8b6b00e05a4bfeefc3f32dce8fc6b46cd8f6a185f8f979e189b65b020', 1307],
 };
 
+/**
+ * 2026-12-04, lead-authorised: update guard and hull vertex contacts on by default, STE-3702. MAIN_FINGERPRINTS are
+ * now those of the update guard's and hull vertex contacts' opt-outs (OPT_OUT, asserted to reproduce them exactly);
+ * these are the default solver's, whose solve and particle modules hold the guard's lines.
+ */
+const OPT_OUT: GpuSolverOptions = { stability: { updateGuard: false }, hullVertexContacts: false };
+const DEFAULT_FINGERPRINTS: Record<string, [string, number]> = {
+  rigid: ['6291f680a626dbad9555f4cf9d052f33b150fc1ea5a489b87cd9dfb99151e565', 1406],
+  particles: ['53d97e0a82decc33e3a0c36e7a9146f613f0997702f00452ccbde761957473cc', 1307],
+};
+
 test('a solver without islands makes, writes, compiles, binds and dispatches what origin/main did', () => {
   for (const [name, run] of Object.entries(scenarios)) {
     for (const extra of [{}, { islands: false }] as GpuSolverOptions[]) {
-      const log = run(extra);
-      assert.deepEqual(run(extra), log, `${name}: deterministic`);
+      const log = run({ ...extra, ...OPT_OUT });
+      assert.deepEqual(run({ ...extra, ...OPT_OUT }), log, `${name}: deterministic`);
       assert.deepEqual([sha(log.join('\n')), log.length], MAIN_FINGERPRINTS[name], `${name} ${JSON.stringify(extra)}`);
+      const plain = run(extra);
+      assert.deepEqual(run(extra), plain, `${name}, default: deterministic`);
+      assert.deepEqual([sha(plain.join('\n')), plain.length], DEFAULT_FINGERPRINTS[name], `${name} ${JSON.stringify(extra)}, default`);
     }
   }
 });

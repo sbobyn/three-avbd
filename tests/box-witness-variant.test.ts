@@ -8,6 +8,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
+import { hullVertexContactsWGSL } from '../src/avbd3d/gpu/wgsl-hull-vertices.ts';
 import { GpuSolver3D } from '../src/avbd3d/gpu/solver.ts';
 import { Rigid } from '../src/avbd3d/ref/body.ts';
 import { Solver } from '../src/avbd3d/ref/solver.ts';
@@ -151,49 +152,56 @@ test('witness on: one narrowphase pipeline of the witness module, built once, at
   }
 });
 
+// 2026-12-04, lead-authorised: update guard and hull vertex contacts on by default, STE-3702. This test ran without
+// the option; `hullVertexContacts: false` reproduces its module texts exactly, and the default's hull modules are
+// those texts' hull vertex contacts variants (box modules unchanged).
 test('witness on: the hull module, whether hulls arrive before or after the enable, and native sensors in either order', () => {
   const shape = tetra();
   const code = (gpu: GpuSolver3D): string => narrowphase(gpu).module.code;
-  // Enabled, then a hull arrives (the witness hull module replaces the witness box module)
-  {
-    const f = fakeDevice({ storage: 9 });
-    const gpu = new GpuSolver3D(f.device, scene(), { ...base, hulls: true });
-    gpu.params.deepestBoxWitness = true;
-    gpu.step();
-    assert.equal(code(gpu), makeBoxWitnessContactsWGSL(false, false));
-    gpu.addBody(hull(new Solver(), shape, 1, 0.5, [0, 3, 0]));
-    assert.equal(code(gpu), makeBoxWitnessContactsWGSL(true, false));
-    gpu.params.deepestBoxWitness = false;
-    gpu.step();
-    assert.equal(code(gpu), contactsHullWGSL, 'off: the plain hull module');
-    gpu.destroy();
-  }
-  // A hull first, off while it arrives, then enabled: the witness is made over the hull module
-  {
-    const f = fakeDevice({ storage: 9 });
-    const gpu = new GpuSolver3D(f.device, scene(), { ...base, hulls: true });
-    gpu.addBody(hull(new Solver(), shape, 1, 0.5, [0, 3, 0]));
-    assert.equal(code(gpu), contactsHullWGSL);
-    gpu.params.deepestBoxWitness = true;
-    gpu.step();
-    assert.equal(code(gpu), makeBoxWitnessContactsWGSL(true, false));
-    gpu.destroy();
-  }
-  // Native sensors, with and without hulls, activated before and after the enable
-  for (const early of [true, false]) for (const hulls of [false, true]) {
-    const f = fakeDevice({ storage: hulls ? 9 : 8 });
-    const ref = scene();
-    if (hulls) hull(ref, shape, 1, 0.5, [0, 3, 0]);
-    const gpu = new GpuSolver3D(f.device, ref, { ...base, hulls });
-    if (!early) gpu.ensureNativeSensors();
-    gpu.params.deepestBoxWitness = true;
-    gpu.step();
-    if (early) gpu.ensureNativeSensors();
-    assert.equal(code(gpu), makeBoxWitnessContactsWGSL(hulls, true), `${early ? 'enabled first' : 'sensors first'}, hulls ${hulls}`);
-    gpu.params.deepestBoxWitness = false;
-    gpu.step();
-    assert.equal(code(gpu), hulls ? nativeSensorContactsHullWGSL : nativeSensorContactsWGSL, 'off: the plain native module');
-    gpu.destroy();
+  for (const vertices of [false, true]) {
+    const opts = vertices ? {} : { hullVertexContacts: false };
+    const hv = (c: string, hulls = true) => (vertices && hulls ? hullVertexContactsWGSL(c, true) : c);
+    // Enabled, then a hull arrives (the witness hull module replaces the witness box module)
+    {
+      const f = fakeDevice({ storage: 9 });
+      const gpu = new GpuSolver3D(f.device, scene(), { ...base, hulls: true, ...opts });
+      gpu.params.deepestBoxWitness = true;
+      gpu.step();
+      assert.equal(code(gpu), makeBoxWitnessContactsWGSL(false, false));
+      gpu.addBody(hull(new Solver(), shape, 1, 0.5, [0, 3, 0]));
+      assert.equal(code(gpu), hv(makeBoxWitnessContactsWGSL(true, false)));
+      gpu.params.deepestBoxWitness = false;
+      gpu.step();
+      assert.equal(code(gpu), hv(contactsHullWGSL), 'off: the plain hull module');
+      gpu.destroy();
+    }
+    // A hull first, off while it arrives, then enabled: the witness is made over the hull module
+    {
+      const f = fakeDevice({ storage: 9 });
+      const gpu = new GpuSolver3D(f.device, scene(), { ...base, hulls: true, ...opts });
+      gpu.addBody(hull(new Solver(), shape, 1, 0.5, [0, 3, 0]));
+      assert.equal(code(gpu), hv(contactsHullWGSL));
+      gpu.params.deepestBoxWitness = true;
+      gpu.step();
+      assert.equal(code(gpu), hv(makeBoxWitnessContactsWGSL(true, false)));
+      gpu.destroy();
+    }
+    // Native sensors, with and without hulls, activated before and after the enable
+    for (const early of [true, false]) for (const hulls of [false, true]) {
+      const f = fakeDevice({ storage: hulls ? 9 : 8 });
+      const ref = scene();
+      if (hulls) hull(ref, shape, 1, 0.5, [0, 3, 0]);
+      const gpu = new GpuSolver3D(f.device, ref, { ...base, hulls, ...opts });
+      if (!early) gpu.ensureNativeSensors();
+      gpu.params.deepestBoxWitness = true;
+      gpu.step();
+      if (early) gpu.ensureNativeSensors();
+      assert.equal(code(gpu), hv(makeBoxWitnessContactsWGSL(hulls, true), hulls), `${early ? 'enabled first' : 'sensors first'}, hulls ${hulls}`);
+      gpu.params.deepestBoxWitness = false;
+      gpu.step();
+      assert.equal(code(gpu), hulls ? hv(nativeSensorContactsHullWGSL) : nativeSensorContactsWGSL, 'off: the plain native module');
+      gpu.destroy();
+    }
   }
 });
 
@@ -206,31 +214,35 @@ test('witness on with the sensor proof compiles the proof contact key into the w
   gpu.destroy();
 });
 
+// 2026-12-04, STE-3702 (as above): with `hullVertexContacts: false` the module texts this test made without the option;
+// by default the hull witness module is its hull vertex contacts variant.
 test('a failed witness build, or a caller\'s contacts module, refuses the step and leaves the solver as it was', () => {
-  const f = fakeDevice({ storage: 9 });
-  const gpu = new GpuSolver3D(f.device, scene(), { ...base, hulls: true });
-  const stage = (gpu as Any).collision;
-  const plain = narrowphase(gpu);
-  gpu.step();
-  f.state.refuse = (code) => code.includes(MARK);
-  gpu.params.deepestBoxWitness = true;
-  assert.throws(() => gpu.step(), /refused/);
-  assert.equal(narrowphase(gpu), plain);
-  assert.equal(stage.witness, false);
-  // A hull arriving while the witness is off is unaffected by the refusal
-  gpu.params.deepestBoxWitness = false;
-  gpu.addBody(hull(new Solver(), tetra(), 1, 0.5, [0, 3, 0]));
-  // Once the device accepts it, the next enabled step succeeds
-  f.state.refuse = () => false;
-  gpu.params.deepestBoxWitness = true;
-  gpu.step();
-  assert.equal(narrowphase(gpu).module.code, makeBoxWitnessContactsWGSL(true, false));
-  // A failure while a hull or native module replaces the active witness one leaves the active pipeline alone
-  const active = narrowphase(gpu);
-  f.state.refuse = (code) => code.includes(MARK) && code.includes('0x04000000u');
-  assert.throws(() => gpu.ensureNativeSensors(), /refused/);
-  assert.equal(narrowphase(gpu), active);
-  gpu.destroy();
+  for (const vertices of [false, true]) {
+    const f = fakeDevice({ storage: 9 });
+    const gpu = new GpuSolver3D(f.device, scene(), { ...base, hulls: true, ...(vertices ? {} : { hullVertexContacts: false }) });
+    const stage = (gpu as Any).collision;
+    const plain = narrowphase(gpu);
+    gpu.step();
+    f.state.refuse = (code) => code.includes(MARK);
+    gpu.params.deepestBoxWitness = true;
+    assert.throws(() => gpu.step(), /refused/);
+    assert.equal(narrowphase(gpu), plain);
+    assert.equal(stage.witness, false);
+    // A hull arriving while the witness is off is unaffected by the refusal
+    gpu.params.deepestBoxWitness = false;
+    gpu.addBody(hull(new Solver(), tetra(), 1, 0.5, [0, 3, 0]));
+    // Once the device accepts it, the next enabled step succeeds
+    f.state.refuse = () => false;
+    gpu.params.deepestBoxWitness = true;
+    gpu.step();
+    assert.equal(narrowphase(gpu).module.code, vertices ? hullVertexContactsWGSL(makeBoxWitnessContactsWGSL(true, false), true) : makeBoxWitnessContactsWGSL(true, false));
+    // A failure while a hull or native module replaces the active witness one leaves the active pipeline alone
+    const active = narrowphase(gpu);
+    f.state.refuse = (code) => code.includes(MARK) && code.includes('0x04000000u');
+    assert.throws(() => gpu.ensureNativeSensors(), /refused/);
+    assert.equal(narrowphase(gpu), active);
+    gpu.destroy();
+  }
 
   const custom = new GpuSolver3D(fakeDevice().device, scene(), { ...base, hulls: false, shaders: { contacts: contactsWGSL } });
   custom.params.deepestBoxWitness = true;
