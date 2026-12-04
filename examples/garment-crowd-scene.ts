@@ -13,7 +13,7 @@ import * as THREE from 'three/webgpu';
 import type { Body, Cloth, SkeletonBinding, Vec3, World } from '../src/lib/index.ts';
 import {
   BONES, CAPE, CAPE_PARTICLES, capeAt, capeLocal, collarSkin, contactDistanceFor, crowdLayout, type CrowdLayout,
-  EXTRA_BODIES, type Gait, type GaitName, GAITS, makeSkeleton, type Path, poseSkeleton, PROPS, PROXIES, PROXY_FRICTION, WALL,
+  EXTRA_BODIES, type Gait, type GaitName, GAITS, makeSkeleton, type Path, poseSkeleton, PROPS, PROXIES, PROXY_FRICTION, START, WALL,
 } from './cape-crowd-scene.ts';
 
 export { GAITS, gaitAt, type GaitName } from './cape-crowd-scene.ts';
@@ -196,7 +196,7 @@ export function buildGarmentCrowd(world: World, count: number, gaitOrName: GaitN
     for (let m = 0; m < ring.count; m++, k++) {
       const path: Path = { radius: ring.radius, angle: (2 * Math.PI * (m + 0.5 * (j % 2))) / ring.count, direction: ring.direction, phase: 2 * Math.PI * rand() };
       const { root, bones, skeleton } = makeSkeleton();
-      poseSkeleton(root, bones, path, gait, 0);
+      poseSkeleton(root, bones, path, gait, 0, START);
       const skirt = wearsSkirt(k);
       const local = skirt ? locals.skirt : locals.cape;
       const first = k * GARMENT_PARTICLES;
@@ -243,11 +243,11 @@ export function buildGarmentCrowd(world: World, count: number, gaitOrName: GaitN
       particles: n, edges: garments.topology.edges.length / 2, hinges: garments.topology.hinges.length / 4, targets: count * BONES.length,
     },
     pose(time) {
-      for (const f of figures) poseSkeleton(f.root, f.bones, f.path, gait, time);
+      for (const f of figures) poseSkeleton(f.root, f.bones, f.path, gait, time, START);
     },
     frame(time) {
       for (const f of figures) {
-        poseSkeleton(f.root, f.bones, f.path, gait, time);
+        poseSkeleton(f.root, f.bones, f.path, gait, time, START);
         f.binding.update();
       }
     },

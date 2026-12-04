@@ -3,7 +3,7 @@
 // function of time. The scene itself runs through World in tests-gpu/cape-crowd.gpu.test.ts.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { BONES, CAPE, contactDistanceFor, CAPE_CONSTRAINTS, CAPE_PARTICLES, capePairs, collarSkin, COUNTS, countAt, crowdLayout, EXTRA_BODIES, GAITS, gaitAt, makeSkeleton, type Path, peakLimbSpeed, positionOf, poseSkeleton, PRESETS, PROXIES, RINGS, SLIDER_STEPS, worldOptions } from '../examples/cape-crowd-scene.ts';
+import { BONES, CAPE, contactDistanceFor, CAPE_CONSTRAINTS, CAPE_PARTICLES, capePairs, collarSkin, COUNTS, countAt, crowdLayout, EXTRA_BODIES, GAITS, gaitAt, makeSkeleton, type Path, peakLimbSpeed, positionOf, poseSkeleton, PRESETS, PROXIES, RINGS, SLIDER_STEPS, START, started, worldOptions } from '../examples/cape-crowd-scene.ts';
 
 test('cape crowd: rings hold every figure at least a spacing apart, and the World is sized for exactly what is built', () => {
   for (const count of [1, 2, 9, 10, 16, 64, 256, 1000, 4096]) {
@@ -70,4 +70,32 @@ test('cape crowd: a skeleton\'s pose is a pure function of time (posing at t aft
     assert.ok(s >= travel && s < travel + 0.001, `${s} for ${travel}`);
   }
   assert.equal(worldOptions(16, 'run').particleContactDistance, contactDistanceFor(GAITS.run, 1 / 120));
+});
+
+test('cape crowd: figures start standing (the rest pose their garments hang from) and break into stride over START, then walk as in full stride half START behind', () => {
+  const path: Path = { radius: 3.7, angle: 0.4, direction: -1, phase: 1.3 };
+  for (const gait of [GAITS.walk, GAITS.run]) {
+    const rest = makeSkeleton();
+    rest.root.updateMatrixWorld(true);
+    const a = makeSkeleton();
+    poseSkeleton(a.root, a.bones, path, gait, 0, START);
+    // At time 0 every bone is turned as at rest (the arms' small roll aside) and the hips at their rest height
+    a.bones.forEach((bone, k) => {
+      const turned = /^arm[LR]$/.test(BONES[k]) ? 0.07 : 0;
+      assert.ok(Math.abs(2 * Math.acos(Math.min(1, Math.abs(bone.quaternion.w))) - turned) < 1e-12, `${BONES[k]} at rest`);
+      assert.deepEqual(bone.position.toArray(), rest.bones[k].position.toArray(), `${BONES[k]} at rest`);
+    });
+    // Smooth into stride, then the full stride delayed by START / 2
+    assert.deepEqual(started(0, START), { amount: 0, walked: 0 });
+    assert.deepEqual(started(START, START), { amount: 1, walked: START / 2 });
+    const h = 1e-6;
+    assert.ok(Math.abs((started(START - h, START).walked - started(START - 2 * h, START).walked) / h - 1) < 1e-5, 'pace reaches full at START');
+    for (const t of [START, 1.7, 4.2]) {
+      const b = makeSkeleton();
+      const c = makeSkeleton();
+      poseSkeleton(b.root, b.bones, path, gait, t, START);
+      poseSkeleton(c.root, c.bones, path, gait, t - START / 2);
+      b.bones.forEach((bone, k) => bone.matrixWorld.elements.forEach((e, i) => assert.ok(Math.abs(e - c.bones[k].matrixWorld.elements[i]) < 1e-12, `${BONES[k]} at ${t}`)));
+    }
+  }
 });

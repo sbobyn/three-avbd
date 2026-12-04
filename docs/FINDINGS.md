@@ -2,6 +2,74 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — Crowds built in mid-stride started with limbs through their garments; they now start standing. Flag field and garment crowd strain read every step (STE-3653)
+
+Source: branch `ste-3653-sampled-strain` from `main` at `d0d798d`, merged with `3d64f44`. Measured with
+`scripts/crowd-start.ts` (record: `docs/measurements/crowd-start-2026-12-04.json`, with the numbers from before the fix
+under `beforeFix`), `scripts/flag-strain.ts` (the entry "The aero flag's strain, read every step" below) and the GPU
+tests named. M4 Max, Node, Dawn (`apple · metal-3`); other agents' GPU suites ran during most runs, which affects step
+times only. Nothing here is for the M1 or the GTX 1080.
+
+- **Garments built through the figures (a scene defect, fixed).** Both crowds built each figure at its gait's pose at
+  t = 0, a random phase of its stride, and hung its garment from the rest pose (arms and legs straight down) under it.
+  Before the first step, the largest overlap of a free particle with its own figure's proxies (proxy radius + particle
+  radius − distance; resting contact is the 1 cm contact margin) was:
+
+  | As built, before the fix | Walking | Running |
+  |---|---|---|
+  | Cape crowd capes (16 to 640 figures) | 3.66–4.02 cm; forearms, thighs | 7.79–7.80 cm; thighs, forearms, upper arms |
+  | Garment crowd capes | 3.42–4.02 cm | 7.79–7.80 cm |
+  | Garment crowd skirts | clear (−1.5 cm) up to 256 figures; 5.99 cm at 640 (4 skirts) | 5.85–6.54 cm at every count; shins, thighs |
+
+  The solver pushed the particles out over the first three steps (garment crowd, 16 walking, read every step: 1.81,
+  1.17, 0.51 cm past resting contact, then 0.03 cm). The tests read every 5 frames and missed it. A tilt of each cape
+  about its collar would have cleared the capes, but not a skirt round the legs. So the crowds now **start standing**:
+  `poseSkeleton(…, start)` and `START` = 0.5 s in `examples/cape-crowd-scene.ts`. At time 0 a figure stands in the rest
+  pose. Its stride's amplitude, cadence and speed then rise together (smoothstep) to full by 0.5 s, after which it walks as
+  in full stride 0.25 s behind. Pose is still a pure function of time, and without `start` `poseSkeleton` is unchanged,
+  so `peakLimbSpeed` and the speculative contact distances are unchanged. As built now, every free particle is clear of
+  touching at every count and gait: capes 1.70 cm, skirts 1.61 cm (2.70 and 2.61 cm short of resting contact). Both crowd
+  tests assert that before the first step (depth past resting contact ≤ 0, no centre inside).
+- **Garment crowd, read every step** (`tests-gpu/garment-crowd.gpu.test.ts`, 16 walking, 2 s, posed every step:
+  `frame(s / 120)`, `update(1 / 120)`). First second: strain capes 2.44%, skirts 1.81%; deepest −0.22 cm. After it:
+  capes 2.25%, skirts 2.33%; deepest 0.05 cm, none inside. Bounds, each at the measured value plus about 10%: first
+  second ≤ 2.7% and 2.0%, after ≤ 2.5% and 2.6%; depth < 5 mm, none inside, pins ≤ 1e-6 m (6.9e-7). The script's 4 s
+  run: after the first second capes 2.62%, skirts 2.33%, deepest 0.05 cm.
+- **Running, read every step** (the script, 16 figures, 2 s; recorded, not bounded). Garment crowd: first second capes
+  4.66%, skirts 3.54%, deepest 0.48 cm; after it 7.02% and 4.35%, deepest 1.21 cm, none inside. That compares with
+  4.46%, 3.62%, 4.6 cm and 7 inside when sampled every 5 frames and built through the legs (the garment entry below),
+  so running still misses §7 row 3's 3%. Cape crowd: 6.29% then 12.42% structural stretch, deepest 0.35 cm, none
+  inside.
+- **Cape crowd, old against new** (`tests-gpu/cape-crowd.gpu.test.ts`; the 16-walking test still reads every 5 frames,
+  and read every step the script finds the same: 0.02 cm deepest, 3.66% stretch, none inside). 16 walking for 4 s: pins
+  6.6e-7 → 6.4e-7 m, deepest 0.02 → 0.02 cm, stretch 3.3% → 2.7%, props pushed 2.9 → 2.73 m (median). The gait sweep
+  (4 figures, 2 s; cells as in the cape crowd entry below: without `s`; with `s`):
+
+  | Step | Pace | Before | Now |
+  |---|---|---|---|
+  | 1/120 | 0 (walk) | 0.09 cm, 0, 2.9%; 0.01 cm, 0, 2.9% | 0.15 cm, 0, 2.9%; −0.02 cm, 0, 3.3% |
+  | 1/120 | 1 (run) | 0.95 cm, 0, 11.9%; −0.01 cm, 0, 12.0% | 0.96 cm, 0, 8.8%; 0.29 cm, 0, 8.5% |
+  | 1/120 | 1.5 | 2.40 cm, 2, 19.2%; 0.23 cm, 0, 19.4% | 1.54 cm, 1, 19.0%; 0.68 cm, 0, 18.4% |
+  | 1/120 | 2 | 3.20 cm, 13, 36.2%; 1.19 cm, 0, 37.2% | 2.20 cm, 3, 22.9%; 0.87 cm, 0, 22.1% |
+  | 1/60 | 0 (walk) | 1.42 cm, 0, 6.2%; 0.02 cm, 0, 9.5% | 1.27 cm, 0, 5.7%; 0.05 cm, 0, 5.7% |
+  | 1/60 | 1 (run) | 1.26 cm, 0, 32.4%; 0.45 cm, 0, 31.8% | 2.00 cm, 5, 26.8%; 0.65 cm, 0, 26.3% |
+  | 1/60 | 1.5 | 4.46 cm, 57, 44.0%; 1.29 cm, 0, 45.4% | 2.67 cm, 19, 39.9%; 0.62 cm, 0, 41.1% |
+  | 1/60 | 2 | 5.82 cm, 319, 95.4%; 1.58 cm, 1, 64.2% | 3.98 cm, 19, 52.1%; 1.77 cm, 5, 48.4% |
+
+  The page's settings (1/120 with `s`) stay within the test's bounds: walk −0.02 cm and run 0.29 cm against 5 mm and
+  1 cm, none inside. The run with `s` moved from −0.01 to 0.29 cm, and 1/60 runs now put centres inside proxies (5 at
+  the run, 5 at twice the run with `s`). Those rows show what 1/60 does, and the page does not use 1/60.
+  `tests-gpu/strain-limit-scenes.gpu.test.ts`' cape crowd, without → with the 2% limit: 16 walking 2.7% → 2.2% (was
+  3.3% → 2.4%), 4 running 8.6% → 4.3% (was 11.6% → 3.6%), none inside, no overflow.
+- **Flag field, read every step** (`tests-gpu/flag-field.gpu.test.ts`, numbers as in the aero entry below). Release
+  (the first second) and after it, each bounded at the measured value plus about 10%: 16 flags at 9 m/s, 2.68% and
+  0.95% (≤ 2.95% and 1.05%); 16 at 20 m/s, 4.83% and 2.64% (≤ 5.3% and 2.9%); 1,024 at 9 m/s, 3.60% and 1.57%
+  (≤ 3.95% and 1.75%). So the 3% the test asserted holds at every step only for 16 flags at 9 m/s. The step time is
+  now taken over 120 more steps that are not read. Run on its own, the test took 34 s against 25.8 s for its old form
+  (one run each, other agents' GPU work not ruled out); a later run beside another agent's suite took 130 s.
+- **Cost.** The garment crowd test takes about 3 s (3.6 s before), and the cape crowd tests' timings are unchanged
+  within noise. The crowd pages are not browser-verified (no browser automation on this machine).
+
 ## 2026-12-04 — Sleep Worlds encode directly: 1 awake of 10,000 at 0.43× of the fully awake step (STE-3332 S6)
 
 Lead decisions after S6's measurement (2026-12-04 "Where a mostly-asleep step's time goes"), on branch `ste-3332-sleep-direct`:

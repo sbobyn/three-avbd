@@ -119,7 +119,8 @@ function check(crowd: CapeCrowd, collars: Collar[][] | null, worst: Worst): void
   }
 }
 
-interface Run { worst: Worst; moved: number[]; overflow: number | null; held: number | null; crowd: CapeCrowd }
+interface Run { worst: Worst; built: Worst; moved: number[]; overflow: number | null; held: number | null; crowd: CapeCrowd }
+const worstStart = (): Worst => ({ pin: 0, depth: -Infinity, inside: 0, stretch: 0, lowestCape: Infinity, lowestProp: Infinity, farthestProp: 0, bad: 0 });
 
 /**
  * `count` figures in `gait` for `frames` 60 Hz frames, read back every `every` frames; with the
@@ -131,7 +132,10 @@ async function run(device: GPUDevice, count: number, gait: Gait, frames: number,
   const crowd = buildCrowd(world, count, gait);
   const collars = options.pins ? collarLocals(crowd) : null;
   const start = crowd.props.map((b) => [...b.position]);
-  const worst: Worst = { pin: 0, depth: -Infinity, inside: 0, stretch: 0, lowestCape: Infinity, lowestProp: Infinity, farthestProp: 0, bad: 0 };
+  // As built, before the first step (the figures stand in the rest pose the capes hang from: START)
+  const built = worstStart();
+  check(crowd, null, built);
+  const worst = worstStart();
   const every = options.every ?? 5;
   for (let frame = 1; frame <= frames; frame++) {
     crowd.frame(frame / 60);
@@ -144,7 +148,7 @@ async function run(device: GPUDevice, count: number, gait: Gait, frames: number,
   const moved = crowd.props.map((b, k) => Math.hypot(b.position[0] - start[k][0], b.position[2] - start[k][2]));
   const { overflowSteps: overflow, heldSteps: held } = await world.readContactStorage();
   world.destroy();
-  return { worst, moved, overflow, held, crowd };
+  return { worst, built, moved, overflow, held, crowd };
 }
 
 const cm = (m: number) => `${(100 * m).toFixed(2)} cm`;
@@ -162,6 +166,12 @@ gpuTest('cape crowd: 16 walking figures for 4 s keep collars on the skin, capes 
     `largest structural stretch ${(100 * worst.stretch).toFixed(1)}%; lowest cape particle ${worst.lowestCape.toFixed(3)} m above resting on the ground; ` +
     `props: lowest centre ${worst.lowestProp.toFixed(3)} m, farthest ${worst.farthestProp.toFixed(2)} of ${r.crowd.layout.half.toFixed(2)} m, pushed ${median.toFixed(2)} m (median), ${sorted[sorted.length - 1].toFixed(2)} m (most); overflow steps ${r.overflow}, held ${r.held}`);
   assert.equal(worst.bad, 0, 'non-finite state');
+  // As built, no free cape particle past resting contact (any overlap within the 1 cm contact margin):
+  // added 2026-12-04, when figures built in mid-stride were found with arms and legs through their
+  // capes (up to 4.02 cm walking, 7.80 cm running; scripts/crowd-start.ts) and the crowds were made to
+  // start standing (START). Measured: −2.70 cm (1.7 cm clear of touching), none inside
+  console.log(`cape crowd ${count} walking as built: deepest past resting contact ${cm(r.built.depth)}, centres inside ${r.built.inside}`);
+  assert.ok(r.built.depth <= 0 && r.built.inside === 0, `as built, ${r.built.depth} m past resting contact (${r.built.inside} inside)`);
   // Bounds (D2-8 brief): pins on the skin within 1e-5 m (f32 poses about 10 m from the origin);
   // vertex-only contact: no particle centre inside a proxy, and with the speculative distance sized
   // to the limbs' travel per step within 5 mm of resting depth (stated before this test's first run
