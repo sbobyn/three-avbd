@@ -2,6 +2,73 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — Compounds on meshes and heightfields: a one-part compound takes its body's contacts and path exactly; particles land on compounds as on boxes (STE-3343 WC-10 slice 3)
+
+Measured on the M4 Max (Dawn through the `webgpu` package, Node 25), `main` at `e173375` plus
+`ste-wc10-compound-geometry`; `tests-gpu/compound-mesh.gpu.test.ts`. No M1 or GTX 1080 claim. The reference has no
+meshes, so a compound part is checked against the body of its shape, whose mesh and heightfield contacts WC-4 to WC-8
+validated.
+
+**One part against the body of its shape** (a box, a capsule and a sphere thrown at 1.9 m/s onto a bumpy mesh of
+3,200 triangles and the heightfield of the same vertices, 180 steps; bounds stated before measuring: contact points
+1e-5 m for the first 3 contact steps, path 1 mm over 3 s): every contact found under `compoundMeshKey(body key, 0)`,
+points and paths **equal** (0 m) for all six. The first run had the box 1.4 mm and the capsule 4.1 mm (mesh) and 10 mm
+(heightfield) apart after 3 s, points exact: at step 22 one contact had warm-started from a different previous
+contact. The box and capsule parts' manifolds did not say the compound was the pair's `a`, so emitStaged took the
+nearest-anchor distance (5 % of the smaller body's smallest side) from the mesh's box, about 0.8 m tall, instead of
+the part's body; the sphere routine already did. With `STAGED_COMPOUND_A` set by all three, all six are exact.
+
+**Folded triangle keys** (`compoundMeshKey` folds a triangle id of 2^17 or more onto 17 bits and sets bit 28). A
+mesh of 524,272 triangles was built so that the cook (BVH leaf order) puts a flat quad's two triangles at ids 262,134
+and 393,205, which fold together; a 0.8 × 0.2 × 0.6 m box lands across both, as a body and as a one-part compound.
+Between steps 9 and 10 the key `…ee3` passed from one triangle's contact to the other's. With emitStaged matching
+folded keys as it matches any key, the compound took that contact's warm start from the other triangle's point:
+the path ended 1.09 mm from the body's after 2 s, with 299 sticking contacts against the body's 262 (a sticking
+anchor pinned at the other triangle's point would be a wrong contact). Folded keys are now matched as nearest
+matching matches, within 5 % of the part's body's smallest side, the nearest: points and path equal the body's (0 m)
+and so does the sticking count. The cost: on a mesh past 2^17 triangles a contact moving more than that in one step
+loses its warm start. In a first construction (the quad at ids 262,150 and 262,151, no repeat) with the box sliding
+at 0.6 m/s, the path ended 0.32 mm from the body's. Below 2^17 triangles keys are the body's own, and nothing
+changes. On a heightfield (at most 1,024 cells a row) triangles 2^17 apart are 64 rows apart, and one part's walk
+stops at 64 triangles, so a repeat cannot happen there.
+
+**Pours** (300 L-blocks, dumbbells and chairs, density 500, three layers dropped from 1.2 to 4 m into a 12 m walled
+square, 6 s, a read every 10 steps), on a fixed box (slice 2's compound–box path: the baseline), the mesh and the
+heightfield; the depth is each part's lowest sampled point below the smooth surface:
+
+| ground | deepest while landing | deepest at 6 s | above 5 cm/s at 6 s | manifolds / contacts | overflow |
+|---|---|---|---|---|---|
+| box (baseline) | 0.169 m | 0.016 m | 3 | 886 / 1,548 | 0 |
+| mesh | 0.128 m | 0.037 m | 0 | 1,136 / 1,877 | 0 |
+| heightfield | 0.152 m | 0.039 m | 2 | 1,150 / 1,957 | 0 |
+
+The bound first written (no part centre more than 5 cm under its flat-ground rest height at any read) failed on the
+mesh (dumbbells 10 to 19 cm in while the upper layers landed). The same pour sank the same on a flat mesh and on a
+fixed box (0.20 m at the 60th step, recovering over seconds), and so did 300 plain spheres and boxes on a box (0.22 m,
+then 2 cm at 6 s): the pile is pressed in by the layers landing on it and climbs out at the solver's stabilisation
+rate. It is not compound or mesh behaviour, so the test was restated before re-measuring: the mesh and heightfield
+pours at most 3 cm deeper than the box's while landing (the triangles cut the smooth hills the depth is measured from
+by up to about 2 cm), at most 5 cm in at the end. `geometryTruncated` reports `STAGED_SLOTS` on all three grounds, the
+box's included: a chair on its side can have more than 4 touching part pairs with another chair (slice 2's limit
+of `GEOMETRY_SLOTS` a body pair).
+
+**Particles** (384 particles of 4.5 cm and 0.05 kg poured onto an L of 20 kg lying on a box, 2 s, against a box of
+the same mass over the L's footprint, poured the same way):
+
+| target | deepest particle | target moved |
+|---|---|---|
+| dynamic box | 0.052 m | 7.0 mm |
+| dynamic L | 0.052 m | 7.0 mm |
+| fixed box, speculative particles (2 cm) | 0.0125 m | 0 |
+| fixed L, speculative particles (2 cm) | 0.0125 m | 0 |
+
+A first bound (1 cm) failed on the dynamic L and the dynamic box alike: particles 1/400 of the body's mass, pressed
+by the layers above, sink some centimetres into any body. The fixed L first let particles 5.4 cm in against the fixed
+box's 1.25 cm: speculative particle contacts (Params.up.w) were detected against a fixed box but not against a fixed
+compound's parts. `compoundContacts` now grows a dynamic particle's sphere by Params.up.w against a fixed compound,
+moves its points back onto the particle and flags the manifold speculative, as the mesh path does; the fixed L then
+matches the fixed box. The test's bound: at most 1 cm deeper and 1 cm further moved than the box.
+
 ## 2026-12-04 — Compounds on the GPU: single steps match the reference compound to 1e-7; a pile of 1,000 settles (STE-3343 WC-10)
 
 Measured on the M4 Max (Dawn through the `webgpu` package, Node 25), `main` at `1053e31` plus `ste-wc10-gpu-compounds`;

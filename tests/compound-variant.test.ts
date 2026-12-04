@@ -9,9 +9,10 @@
 //   - its body: shape 'compound', placed at the centre of mass on the principal axes, one geometry record a shape,
 //     released with the last body using it;
 //   - the record packed by the GPU side (geometry-buffer.ts packCompoundShape) is the one src/lib/compound.ts packs;
-//   - the refusals of this slice (hull parts, native hulls, static meshes and heightfields, particles, fixed storage,
-//     sensors) and capabilities.compounds.
-// GPU behaviour is in tests-gpu/compounds.gpu.test.ts.
+//   - with a static mesh or heightfield (slice 3), either added first, geometryContacts is recompiled as the variant
+//     with the parts' triangle code, at the same layout; particles are accepted;
+//   - the refusals that remain (hull parts, native hulls, fixed storage, sensors) and capabilities.compounds.
+// GPU behaviour is in tests-gpu/compounds.gpu.test.ts and tests-gpu/compound-mesh.gpu.test.ts.
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -69,11 +70,15 @@ test('without compounds every geometry, emit and raycast module is the text it w
     const [capsules, heightfields, boxes, hulls] = [k & 1, k & 2, k & 4, k & 8].map(Boolean);
     const plain = makeGeometryContactsWGSL(capsules, heightfields, boxes, hulls);
     assert.equal(makeGeometryContactsWGSL(capsules, heightfields, boxes, hulls, false), plain);
+    assert.equal(makeGeometryContactsWGSL(capsules, heightfields, boxes, hulls, false, true), plain, 'meshes alone: no compound code');
     assert.ok(!plain.includes('compound') && !plain.includes('COMPOUND'), `variant ${k}: no compound code`);
     const variant = makeGeometryContactsWGSL(capsules, heightfields, boxes, hulls, true);
     assert.ok(variant.includes('fn compoundContacts('), `variant ${k}: compound code`);
     // The compound variant is the plain module with the compound block and branch added, nothing else changed
     assert.ok(variant.length > plain.length);
+    assert.ok(!variant.includes('compoundGeometryContacts'), `variant ${k}: no mesh code without meshes`);
+    const meshes = makeGeometryContactsWGSL(capsules, heightfields, boxes, hulls, true, true);
+    assert.ok(meshes.includes('fn compoundGeometryContacts(') && meshes.includes('fn childPolyContacts(') && meshes.includes('fn childCapsuleContacts('), `variant ${k}: the parts' triangle code`);
   }
   for (let k = 0; k < 8; k++) {
     const [capsules, geometry, heightfields] = [k & 1, k & 2, k & 4].map(Boolean);
@@ -118,6 +123,30 @@ test('the first compound compiles the geometry path with its compound variants, 
   }
 });
 
+test('a compound with a static mesh or heightfield, either added first, recompiles geometryContacts with the parts\' triangle code, no wider', async () => {
+  const adds: [string, (w: World) => unknown, boolean][] = [
+    ['mesh', (w) => w.addStaticMesh(gridMesh(2, 2, 1)), false],
+    ['heightfield', (w) => w.addHeightfield({ heights: new Array(9).fill(0), rows: 3, columns: 3, size: [2, 2] }), true],
+  ];
+  for (const [name, add, heightfields] of adds) {
+    for (const compoundFirst of [true, false]) {
+      const f = fakeDevice(8);
+      const world = await World.create({ device: f.device, maxBodies: 16 });
+      if (compoundFirst) world.addCompound({ parts: L_PARTS, position: [0, 1, 0] });
+      else add(world);
+      world.step();
+      if (compoundFirst) add(world);
+      else world.addCompound({ parts: L_PARTS, position: [0, 1, 0] });
+      world.step();
+      const geometry = f.modules.filter((code) => code.includes('fn geometryContacts('));
+      assert.equal(geometry.at(-1), makeGeometryContactsWGSL(false, heightfields, false, false, true, true), `${name}, ${compoundFirst ? 'the compound first' : 'the compound second'}`);
+      assert.ok(layouts(f.log).every((l) => l.storage <= 8), 'at most 8 storage buffers a layout');
+      assert.equal(world.capabilities.compounds, true);
+      world.destroy();
+    }
+  }
+});
+
 test('a compound body sits at its centre of mass on its principal axes; bodies of one shape share a record', async () => {
   const f = fakeDevice(8);
   const world = await World.create({ device: f.device, maxBodies: 32 });
@@ -159,7 +188,7 @@ test('the GPU packs the compound record src/lib/compound.ts packs', () => {
 
 const hullPart = (): CompoundPart => ({ shape: 'hull', points: [0, 0, 0, 0.4, 0, 0, 0, 0.4, 0, 0, 0, 0.4] });
 
-test('refusals of this slice, each changing nothing; capabilities.compounds', async () => {
+test('refusals that remain, each changing nothing; meshes, heightfields and particles accepted; capabilities.compounds', async () => {
   const make = async (options: Partial<WorldOptions> = {}, storage = 8) => {
     const f = fakeDevice(storage);
     return { f, world: await World.create({ device: f.device, maxBodies: 16, ...options }) };
@@ -176,23 +205,19 @@ test('refusals of this slice, each changing nothing; capabilities.compounds', as
     const { f, world } = await make();
     await unchanged(world, f, () => world.addCompound({ parts: [{ shape: 'box', size: [1, 1, 1] }, hullPart()] }), /hull parts are not collided yet/);
     world.addStaticMesh(gridMesh(2, 2, 1));
-    await unchanged(world, f, () => world.addCompound({ parts: L_PARTS }), /static meshes or heightfields are not collided yet/);
-  }
-  {
-    const { f, world } = await make();
     world.addHeightfield({ heights: new Array(9).fill(0), rows: 3, columns: 3, size: [2, 2] });
-    await unchanged(world, f, () => world.addCompound({ parts: L_PARTS }), /static meshes or heightfields are not collided yet/);
+    assert.ok(world.addCompound({ parts: L_PARTS }), 'with a mesh and a heightfield');
   }
   {
-    // A compound first: meshes, heightfields and native hulls are refused after it; box-fallback hulls are boxes
+    // A compound first: meshes and heightfields are accepted after it, native hulls refused; box-fallback hulls are boxes
     const { world } = await make({}, 9);
     const L = world.addCompound({ parts: L_PARTS })!;
-    assert.throws(() => world.addStaticMesh(gridMesh(2, 2, 1)), /static meshes and compounds are not collided yet/);
-    assert.throws(() => world.addHeightfield({ heights: new Array(9).fill(0), rows: 3, columns: 3, size: [2, 2] }), /heightfields and compounds are not collided yet/);
+    assert.ok(world.addStaticMesh(gridMesh(2, 2, 1)));
+    assert.ok(world.addHeightfield({ heights: new Array(9).fill(0), rows: 3, columns: 3, size: [2, 2] }));
     assert.throws(() => world.addHull({ points: [0, 0, 0, 0.4, 0, 0, 0, 0.4, 0, 0, 0, 0.4] }), /native hulls are not collided with them yet/);
     assert.throws(() => L.setSensor(true), /a compound cannot be a sensor/);
     L.remove();
-    assert.ok(world.addStaticMesh(gridMesh(2, 2, 1)));
+    assert.ok(world.addHull({ points: [0, 0, 0, 0.4, 0, 0, 0, 0.4, 0, 0, 0, 0.4] }), 'native hulls once no compound is left');
   }
   {
     const { world } = await make({}, 8);
@@ -205,9 +230,9 @@ test('refusals of this slice, each changing nothing; capabilities.compounds', as
     await unchanged(world, f, () => world.addCompound({ parts: L_PARTS }), /compounds and native hulls are not collided yet/);
   }
   {
-    const { f, world } = await make({ maxParticles: 16 });
-    assert.equal(world.capabilities.compounds, false);
-    await unchanged(world, f, () => world.addCompound({ parts: L_PARTS }), /not collided with particles yet/);
+    const { world } = await make({ maxParticles: 16 });
+    assert.equal(world.capabilities.compounds, true);
+    assert.ok(world.addCompound({ parts: L_PARTS }), 'in a World with particles');
   }
   {
     const { world } = await make({ storage: { growth: 'fixed', pairs: 4096, contacts: 8192, manifolds: 4096, joints: 256, hullVec4s: 4096 } });

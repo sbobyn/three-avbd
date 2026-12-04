@@ -16,18 +16,31 @@
 //   - keys carry both children (compound-keys.ts), and emitStaged's compound variant finds a manifold's predecessor by
 //     its child pair rather than by its normal.
 //
-// Not here yet: compounds against static meshes and heightfields (no contact; World refuses the combination) and
-// hull children or native hull bodies (World refuses them; compound-keys.ts says why the keys wait).
+// Against static meshes and heightfields (slice 3, makeGeometryContactsWGSL `compoundMeshes`): compoundGeometryContacts
+// walks the mesh once a child whose bounding sphere touches the mesh's, with the code a body of the child's shape uses
+// (childPolyContacts and childCapsuleContacts, instantiated from polyContactsText and capsuleContactsText with
+// `child`; sphere children through sphereTriangle in childSphereContacts, as sphere bodies), up to GEOMETRY_SLOTS
+// manifolds a child by normal and COMPOUND_MESH_SLOTS a body pair, flagged STAGED_COMPOUND | STAGED_COMPOUND_MESH (and
+// STAGED_COMPOUND_A when the compound is the pair's a), keys compoundMeshKey (the child, a 17-bit folded triangle id).
+// emitStaged's compound variant matches such a manifold's predecessor by its child and nearest normal.
+//
+// Not here yet: hull children or native hull bodies (World refuses them; compound-keys.ts says why the keys wait).
 
 import { CAPSULE_WGSL, CLOSEST_SEGMENT_PARAMS_WGSL } from './wgsl-capsule.ts';
 import { makeBoxNarrowphaseWGSL } from './wgsl-collision.ts';
-import { COMPOUND_KEYS_WGSL } from './compound-keys.ts';
+import { COMPOUND_KEYS_WGSL, COMPOUND_MESH_KEYS_WGSL } from './compound-keys.ts';
 import { GEOMETRY_KIND } from './geometry-buffer.ts';
 import { CAPSULE_PARALLEL } from '../ref/capsule.ts';
 import { SHAPE_CAPSULE, SHAPE_SPHERE } from './layout.ts';
 
 /** Staged manifold flag (header w, bit 1): a compound child pair's, keys as compound-keys.ts. */
 export const STAGED_COMPOUND = 2;
+/** With STAGED_COMPOUND (bit 2): a compound child against a mesh or heightfield (keys compoundMeshKey). */
+export const STAGED_COMPOUND_MESH = 4;
+/** With STAGED_COMPOUND_MESH (bit 3): the compound is the pair's a (emitStaged's nearest-anchor scale is its size). */
+export const STAGED_COMPOUND_A = 8;
+/** Manifolds a compound stages against one mesh or heightfield (each child up to GEOMETRY_SLOTS); more is STAGED_SLOTS. */
+export const COMPOUND_MESH_SLOTS = 16;
 
 /** `text` without each of `parts` (each must occur exactly once). */
 function without(text: string, parts: string[], what: string): string {
@@ -51,8 +64,129 @@ const capsuleText = (capsuleTriangles: boolean): string => {
   return `fn isHull(i: u32) -> bool { return false; }\n${text}`;
 };
 
-/** compoundContacts and what it needs, for makeGeometryContactsWGSL's compound variant. */
-export const makeCompoundWGSL = (capsuleTriangles: boolean): string => /* wgsl */ `
+/**
+ * A compound's children against a mesh or heightfield (body m): the sphere-child routine, the capsule and box children's
+ * (`children`: childCapsuleContacts and childPolyContacts, the bodies' own templates instantiated by the geometry
+ * module, wgsl-geometry.ts) and the dispatcher. `heightfields`: the module walks heightfield records too.
+ */
+const compoundMeshWGSL = (children: string, heightfields: boolean): string => /* wgsl */ `
+${COMPOUND_MESH_KEYS_WGSL}
+const STAGED_COMPOUND_MESH = ${STAGED_COMPOUND_MESH}u;
+const STAGED_COMPOUND_A = ${STAGED_COMPOUND_A}u;
+const COMPOUND_MESH_SLOTS = ${COMPOUND_MESH_SLOTS}u;
+
+/** A box child's GeoPoly (its half extents; the box accessors of ./wgsl-geometry-poly.ts). */
+fn geoBoxOf(h: vec3f) -> GeoPoly {
+  var P: GeoPoly;
+  P.h = h;
+  P.hull = POLY_BOX;
+  P.nv = 8u; P.nf = 6u; P.ne = 12u;
+  return P;
+}
+
+/** Sphere child C (radius C.b.h.x) of compound o against mesh body m: sphereTriangle per candidate, one slot a normal, as a sphere body's. */
+fn childSphereContacts(pr: vec2u, m: u32, o: u32, C: Piece, made: ptr<function, u32>) {
+  let h = u32(SHAPE_GEOMETRY - bodies[m].angVel.w + 0.5);
+  let h1 = geometry[h + 1u];
+  if (geometry[h].x != MESH_KIND${heightfields ? ' && geometry[h].x != HEIGHTFIELD_KIND' : ''}) { return; }
+  let r = C.b.h.x;
+  let qm = bodies[m].rot;
+  let cm = bodies[m].pos.xyz;
+  let p = qrotate(qconj(qm), C.b.c - cm);
+  let thickness = min(r, GEOMETRY_THICKNESS);
+  let meshDouble = (h1.w & MESH_FLAG_DOUBLE_SIDED) != 0u;
+  var sn: array<vec3f, GEOMETRY_SLOTS>;
+  var sd: array<f32, GEOMETRY_SLOTS>;
+  var sp: array<vec3f, GEOMETRY_SLOTS>;
+  var sk: array<u32, GEOMETRY_SLOTS>;
+  var slots = 0u;
+  var report = 0u;
+  var tested = 0u;
+  var walk = meshBoxWalk(h, p - vec3f(r), p + vec3f(r));
+  loop {
+    let t = meshNextInBox(&walk);
+    if (t == MESH_DONE) { break; }
+    if (tested >= GEOMETRY_TRIANGLE_CAP) {
+      report |= STAGED_TRIANGLE_CAP;
+      break;
+    }
+    tested += 1u;
+    let tv = meshTriangle(&walk, t);
+    let hit = sphereTriangle(p, r, thickness, meshVertex(&walk, tv.x), meshVertex(&walk, tv.y), meshVertex(&walk, tv.z), tv.w, meshDouble);
+    if (!hit.hit) { continue; }
+    let key = (t << GEOMETRY_KEY_SHIFT) | hit.feature | SDF_ROLLING_BIT;
+    var best = 0u;
+    var bestDot = -2.0;
+    for (var i = 0u; i < slots; i++) {
+      let d = dot(sn[i], hit.n);
+      if (d > bestDot) { bestDot = d; best = i; }
+    }
+    if (slots == 0u || (bestDot < GEOMETRY_MERGE_COS && slots < GEOMETRY_SLOTS)) {
+      sn[slots] = hit.n; sd[slots] = hit.depth; sp[slots] = hit.onTri; sk[slots] = key;
+      slots += 1u;
+      continue;
+    }
+    if (bestDot < GEOMETRY_MERGE_COS) { report |= STAGED_SLOTS; }
+    if (hit.depth > sd[best] || (hit.depth == sd[best] && key < sk[best])) {
+      sn[best] = hit.n; sd[best] = hit.depth; sp[best] = hit.onTri; sk[best] = key;
+    }
+  }
+  if (walk.flags != 0u) { report |= STAGED_WALK; }
+  if (report != 0u) { atomicOr(&counters[C_STAGED], report); }
+  let capacity = arrayLength(&staging) / STAGED_VEC4S;
+  let a = max(pr.x, pr.y);
+  let b = min(pr.x, pr.y);
+  let sphereIsA = o == a;
+  let friction = sqrt(C.friction * bodies[m].pos.w);
+  for (var i = 0u; i < slots; i++) {
+    if (*made >= COMPOUND_MESH_SLOTS) {
+      atomicOr(&counters[C_STAGED], STAGED_SLOTS);
+      return;
+    }
+    *made += 1u;
+    let s = atomicAdd(&counters[C_STAGED], 1u) & STAGED_MASK;
+    if (s >= capacity) {
+      atomicOr(&counters[C_OVERFLOW], OVERFLOW_GEOMETRY);
+      return;
+    }
+    let n = qrotate(qm, sn[i]);
+    let onSphere = C.b.c - n * r;
+    let onMesh = cm + qrotate(qm, sp[i]);
+    let at = s * STAGED_VEC4S;
+    staging[at] = vec4u(a, b, 1u, STAGED_COMPOUND | STAGED_COMPOUND_MESH | select(0u, STAGED_COMPOUND_A, sphereIsA));
+    staging[at + 1u] = bitcast<vec4u>(vec4f(select(-n, n, sphereIsA), friction));
+    staging[at + 2u] = vec4u(bitcast<vec3u>(select(onMesh, onSphere, sphereIsA)), compoundMeshKey(sk[i], C.child));
+    staging[at + 3u] = vec4u(bitcast<vec3u>(select(onSphere, onMesh, sphereIsA)), 0u);
+  }
+}
+${children}
+/** Compound o against mesh or heightfield body m: each child whose bounding sphere reaches the mesh's, by its shape. */
+fn compoundGeometryContacts(pr: vec2u, m: u32, o: u32) {
+  let hc = u32(SHAPE_GEOMETRY - bodies[o].angVel.w + 0.5);
+  let n = geometry[hc].y;
+  let centre = bodies[m].pos.xyz;
+  let reach = bodies[m].moment.w;
+  var made = 0u;
+  for (var k = 0u; k < n; k++) {
+    let C = childPiece(o, hc, k);
+    let d = C.b.c - centre;
+    if (dot(d, d) > (C.reach + reach) * (C.reach + reach)) { continue; }
+    if (C.kind == PIECE_BOX) { childPolyContacts(pr, m, o, C, &made); }
+    else if (C.b.h.y <= C.b.h.x) { childSphereContacts(pr, m, o, C, &made); }
+    else { childCapsuleContacts(pr, m, o, C, &made); }
+  }
+}
+`;
+
+/**
+ * compoundContacts and what it needs, for makeGeometryContactsWGSL's compound variant. `capsuleTriangles`: the module has
+ * the capsule-triangle code (its capsule constants are not repeated); `meshChildren` (the child capsule and box
+ * routines, see compoundMeshWGSL): compounds collide with meshes and heightfields (over the module's `heightfields`);
+ * null: such pairs are skipped.
+ */
+export const makeCompoundWGSL = (capsuleTriangles: boolean, meshChildren: string | null = null, heightfields = false): string => {
+  const meshes = meshChildren !== null;
+  return /* wgsl */ `
 // --- Compounds (WC-10, ./wgsl-compound.ts) -------------------------------------------------------------------
 ${makeBoxNarrowphaseWGSL(false)}
 ${capsuleText(capsuleTriangles)}
@@ -170,8 +304,18 @@ fn compoundContacts(pr: vec2u) {
   let b = min(pr.x, pr.y);
   let ca = isCompound(a);
   let cb = isCompound(b);
-  // Static meshes, heightfields and native hulls are not collided with compounds yet (World refuses them together)
-  if ((!ca && isGeometry(a)) || (!cb && isGeometry(b)) || bodies[a].angVel.w >= SHAPE_HULL || bodies[b].angVel.w >= SHAPE_HULL) { return; }
+${meshes ? `  // A static mesh or heightfield: the children against its triangles
+  if (!ca && isGeometry(a)) {
+    compoundGeometryContacts(pr, a, b);
+    return;
+  }
+  if (!cb && isGeometry(b)) {
+    compoundGeometryContacts(pr, b, a);
+    return;
+  }
+  // Native hulls are not collided with compounds yet (World refuses them together)
+  if (bodies[a].angVel.w >= SHAPE_HULL || bodies[b].angVel.w >= SHAPE_HULL) { return; }` : `  // Static meshes, heightfields and native hulls are not collided with compounds here (World refuses them together)
+  if ((!ca && isGeometry(a)) || (!cb && isGeometry(b)) || bodies[a].angVel.w >= SHAPE_HULL || bodies[b].angVel.w >= SHAPE_HULL) { return; }`}
   var ha = 0u;
   var hb = 0u;
   var na = 1u;
@@ -184,6 +328,11 @@ fn compoundContacts(pr: vec2u) {
     hb = u32(SHAPE_GEOMETRY - bodies[b].angVel.w + 0.5);
     nb = geometry[hb].y;
   }
+  // A dynamic particle against a fixed compound is detected within Params.up.w (speculative contacts, as against a fixed
+  // body or a mesh): its sphere grown by that, its points moved back onto it
+  let particleA = bodies[a].angVel.w == SHAPE_PARTICLE && bodies[a].size.w > 0.0 && bodies[b].size.w <= 0.0;
+  let particleB = bodies[b].angVel.w == SHAPE_PARTICLE && bodies[b].size.w > 0.0 && bodies[a].size.w <= 0.0;
+  let pad = select(0.0, params.up.w, (particleA || particleB) && params.up.w > 0.0);
   let capacity = arrayLength(&staging) / STAGED_VEC4S;
   let centreB = bodies[b].pos.xyz;
   let reachB = bodies[b].moment.w;
@@ -192,17 +341,23 @@ fn compoundContacts(pr: vec2u) {
   for (var i = 0u; i < na; i++) {
     var A: Piece;
     if (ca) { A = childPiece(a, ha, i); } else { A = bodyPiece(a); }
+    if (particleA) { A.b.h.x += pad; A.reach += pad; }
     // Against B's bounding sphere first
     let dB = A.b.c - centreB;
     if (dot(dB, dB) > (A.reach + reachB) * (A.reach + reachB)) { continue; }
     for (var j = 0u; j < nb; j++) {
       var B: Piece;
       if (cb) { B = childPiece(b, hb, j); } else { B = bodyPiece(b); }
+      if (particleB) { B.b.h.x += pad; B.reach += pad; }
       let d = A.b.c - B.b.c;
       if (dot(d, d) > (A.reach + B.reach) * (A.reach + B.reach)) { continue; }
       var sat: Sat;
-      let found = collidePieces(A, B, &sat);
+      var found = collidePieces(A, B, &sat);
       if (found.count == 0u) { continue; }
+      for (var k = 0u; k < found.count; k++) {
+        if (particleA) { found.xA[k] -= sat.n * pad; }
+        if (particleB) { found.xB[k] += sat.n * pad; }
+      }
       if (made == GEOMETRY_SLOTS) {
         report |= STAGED_SLOTS;
         continue;
@@ -215,7 +370,7 @@ fn compoundContacts(pr: vec2u) {
       }
       let rolling = A.kind != PIECE_BOX || B.kind != PIECE_BOX;
       let at = s * STAGED_VEC4S;
-      staging[at] = vec4u(a, b, found.count, STAGED_COMPOUND);
+      staging[at] = vec4u(a, b, found.count, STAGED_COMPOUND | select(0u, 1u, pad > 0.0));
       staging[at + 1u] = bitcast<vec4u>(vec4f(-sat.n, sqrt(A.friction * B.friction)));
       for (var k = 0u; k < found.count; k++) {
         staging[at + 2u + 2u * k] = vec4u(bitcast<vec3u>(found.xA[k]), compoundKey(found.feature[k], A.child, B.child, rolling));
@@ -225,8 +380,9 @@ fn compoundContacts(pr: vec2u) {
   }
   if (report != 0u) { atomicOr(&counters[C_STAGED], report); }
 }
-
+${meshes ? compoundMeshWGSL(meshChildren, heightfields) : ''}
 `;
+};
 
 /** geometryContacts' compound branch, first thing for every geometry pair. */
 export const COMPOUND_BRANCH = `  // Compounds (WC-10): their own child loop and staging (./wgsl-compound.ts)
