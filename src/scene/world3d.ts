@@ -1,0 +1,288 @@
+// The scene spec loaded into a World (D2-7, docs/SCENE_SPEC.md "Version 3"; docs/SKELETON_COUPLING_DESIGN.md §8):
+// every entity is made with the World's public calls and nothing else, so a spec document and the same
+// World written out call by call are the same World. This file imports no solver code.
+//
+// Creation order (documented because slot and record order follow it): bodies in spec order, particle
+// sets in order, targets in spec order (a group's run at its first target), drives, constraints in order,
+// then elements in order. Per element and per constraint, one World call each.
+//
+// What it refuses, naming the entry: SDF fields, materials, spawns, hulls and sails (the World loads
+// boxes, spheres and capsules); a joint, hinge or distance end on the world as a body (`a: null`: a World
+// joint holds a body to a point, `addWorldJoint`, which a spec does not describe), soft or plastic joints
+// beyond what `addJoint` takes, springs with no stiffness, ignoreCollision (groups are the World's way),
+// and elements the World's `attach` and `addDistanceConstraints` have no form for.
+
+import { World, type Body, type Joint, type Quat, type Vec3, type WorldOptions } from '../lib/world.ts';
+import type { Attachment, DistanceConstraints, DistanceEnd, ParticleSet, Target, TargetGroup } from '../lib/particles.ts';
+import { validateSceneSpec, type BlockRef, type ElementSpec, type SceneSpec3D, type TargetSpec } from './spec.ts';
+
+/** The World options a spec determines: capacities and the collision setting it carries. Add a device or renderer, `dt` and `iterations`. */
+export type SceneWorldOptions = Pick<WorldOptions, 'maxBodies' | 'maxParticles' | 'maxTargets' | 'gravity' | 'particleContactDistance'>;
+
+/** What `loadSceneIntoWorld` made, in the spec's orders, and the clock that plays its tracks. */
+export interface SceneWorld {
+  readonly world: World;
+  readonly spec: SceneSpec3D;
+  /** `spec.bodies[i]`. */
+  readonly bodies: readonly Body[];
+  /** The sets (`spec.particleSets`, else runs of particles sharing a radius and friction), in order. */
+  readonly particleSets: readonly ParticleSet[];
+  /** `spec.targets[i]`; a group's members are its run. */
+  readonly targets: readonly Target[];
+  /** `spec.targetGroups[i]`. */
+  readonly groups: readonly TargetGroup[];
+  /** `spec.constraints[i]` (a joint, a hinge or a spring). */
+  readonly joints: readonly Joint[];
+  /** `spec.elements[i]` that is a distance element (its handle holds that one), else null. */
+  readonly distances: readonly (DistanceConstraints | null)[];
+  /** `spec.elements[i]` that is an attachment, else null. */
+  readonly attachments: readonly (Attachment | null)[];
+  /** Where `spec.particles[i]` is: its set and its index in it. */
+  particle(i: number): { set: ParticleSet; index: number };
+  /** Steps taken through `step`. */
+  readonly steps: number;
+  /**
+   * One fixed step of the spec's clock. With tracks, frame f's poses are written before step
+   * f·stepsPerFrame and step k of a frame ends (k + 1)/stepsPerFrame of the way (`targetFraction`); a
+   * track that has run out holds still. Without tracks it is `world.step()`.
+   */
+  step(): void;
+  /** Reads the World and returns every body then every particle: position, rotation xyzw, velocity, angular velocity (13 numbers each; a particle's rotation is the identity and its angular velocity 0). */
+  snapshot(): Promise<Float64Array>;
+}
+
+/** What the capacities, gravity and collision setting of a spec are, with `headroom` more bodies than the spec's. */
+export function sceneWorldOptions(spec: SceneSpec3D, headroom = 0): SceneWorldOptions {
+  const particles = spec.particles?.length ?? 0, targets = spec.targets?.length ?? 0;
+  return {
+    maxBodies: Math.max(1, spec.bodies.length + headroom),
+    ...(particles ? { maxParticles: particles } : {}),
+    ...(targets ? { maxTargets: targets } : {}),
+    gravity: [0, 0, spec.gravity],
+    ...(spec.particleContactDistance !== undefined ? { particleContactDistance: spec.particleContactDistance } : {}),
+  };
+}
+
+/** Creates the World a spec needs (`options`: a device or renderer, dt, iterations, ...) and loads the spec into it. */
+export async function createSceneWorld(spec: SceneSpec3D, options: Omit<WorldOptions, keyof SceneWorldOptions> & { headroom?: number }): Promise<SceneWorld> {
+  validateSceneSpec(spec);
+  const { headroom, ...rest } = options;
+  const world = await World.create({ ...rest, ...sceneWorldOptions(spec, headroom) });
+  try {
+    return loadSceneIntoWorld(world, spec);
+  } catch (error) {
+    world.destroy();
+    throw error;
+  }
+}
+
+const refuse = (what: string, why: string): never => { throw new Error(`loadSceneIntoWorld: ${what} ${why}`); };
+
+/**
+ * The first thing in `spec` that a World cannot hold, as the entry and why, or null: checked before the
+ * World is touched, so a refused spec leaves nothing behind. (A World without room for the spec still
+ * fails part way: see `loadSceneIntoWorld`.)
+ */
+export function worldUnsupported(spec: SceneSpec3D): { at: string; why: string } | null {
+  if (spec.sdf) return { at: 'sdf', why: 'the World loads standard collisions; SDF fields are not supported through the scene spec yet' };
+  if (spec.materials?.length) return { at: 'materials', why: 'are not supported through the scene spec yet' };
+  if (spec.spawns?.length) return { at: 'spawns', why: 'are not supported by the World loader (bodies are added with the World)' };
+  for (const [i, b] of spec.bodies.entries()) {
+    if (b.shape === 'hull' || b.sail) return { at: `bodies[${i}]`, why: `is a ${b.sail ? 'sail' : 'hull'}; the World loader makes boxes, spheres and capsules` };
+  }
+  for (const [i, c] of spec.constraints.entries()) {
+    const at = `constraints[${i}]`;
+    if (c.type === 'ignoreCollision') return { at, why: 'is ignoreCollision; the World uses collision groups' };
+    if (c.a === null) return { at, why: 'is attached to the world (a: null); the World holds a body to a point with addWorldJoint, which a spec does not describe' };
+    if (c.type === 'spring' && c.stiffness === null) return { at, why: 'is a hard spring; the World takes a stiffness' };
+    if (c.type === 'joint') {
+      if (c.stiffnessLin !== null) return { at, why: 'is a soft joint (stiffnessLin); the World takes hard joints' };
+      if (c.restStart) return { at, why: 'has restStart (a plastic joint that has already yielded); the World cannot start one' };
+      if (c.stiffnessAng !== null && c.stiffnessAng !== 0) return { at, why: `has stiffnessAng ${c.stiffnessAng}; the World takes a ball joint (0) or a fixed one (null)` };
+    }
+  }
+  const isParticle = (r: BlockRef | null) => r !== null && 'particle' in r;
+  for (const [i, e] of (spec.elements ?? []).entries()) {
+    const at = `elements[${i}]`;
+    if (e.type === 'distance') {
+      if (e.target !== undefined) return { at, why: 'is a distance element on a target; the World has no target end for a distance constraint' };
+      if (!isParticle(e.blocks[0]) && !isParticle(e.blocks[1])) return { at, why: 'is a distance element between rigid bodies; the World needs a particle at one end' };
+    } else if (isParticle(e.blocks[0]) && isParticle(e.blocks[1])) return { at, why: 'is an attachment between two particles; the World attaches a particle to a target, a body or a point' };
+  }
+  return null;
+}
+
+/**
+ * Loads `spec` into `world`, which has the capacities `sceneWorldOptions` names (and no bodies, particles
+ * or targets yet: the spec's indices are slots of an empty World). Sets the World's gravity and
+ * particleContactDistance from the spec. Throws, naming the entry, for what a World cannot hold (see
+ * the top of this file); the World is then partly loaded, so destroy it.
+ */
+export function loadSceneIntoWorld(world: World, spec: SceneSpec3D): SceneWorld {
+  validateSceneSpec(spec);
+  const unsupported = worldUnsupported(spec);
+  if (unsupported) refuse(unsupported.at, unsupported.why);
+  world.gravity = [0, 0, spec.gravity];
+  if (spec.particleContactDistance !== undefined) world.particleContactDistance = spec.particleContactDistance;
+
+  const bodies = spec.bodies.map((b, i): Body => {
+    const options = {
+      position: b.position, rotation: b.rotation, velocity: b.velocity, angularVelocity: b.angularVelocity, friction: b.friction,
+      ...(b.mass > 0 ? { massProperties: { mass: b.mass, moments: b.inertia } } : { fixed: true }),
+    };
+    const radius = b.size[0] / 2;
+    const body = b.shape === 'capsule' ? world.addCapsule({ ...options, radius, halfLength: b.size[1] / 2 - radius })
+      : b.shape === 'sphere' ? world.addSphere({ ...options, radius })
+        : world.addBox({ ...options, size: b.size });
+    return body ?? refuse(`bodies[${i}]`, 'does not fit: the World has no free body slot (maxBodies)');
+  });
+
+  // Particle sets: the spec's, else maximal runs of particles that share a radius and friction
+  const particles = spec.particles ?? [];
+  const runs = spec.particleSets ?? (() => {
+    const out: { first: number; count: number }[] = [];
+    particles.forEach((p, i) => {
+      const last = out[out.length - 1];
+      if (last && particles[last.first].radius === p.radius && particles[last.first].friction === p.friction) last.count++;
+      else out.push({ first: i, count: 1 });
+    });
+    return out;
+  })();
+  const setOf = new Int32Array(particles.length), indexIn = new Int32Array(particles.length);
+  const particleSets = runs.map((run, s): ParticleSet => {
+    const own = particles.slice(run.first, run.first + run.count);
+    own.forEach((_, k) => { setOf[run.first + k] = s; indexIn[run.first + k] = k; });
+    const set = world.addParticles({
+      positions: own.flatMap((p) => p.position), masses: own.map((p) => p.mass), velocities: own.flatMap((p) => p.velocity),
+      radius: own[0].radius, friction: own[0].friction,
+    });
+    return set ?? refuse(`particles[${run.first}]`, 'do not fit: the World has no free run of particle slots (maxParticles)');
+  });
+  const particle = (i: number) => ({ set: particleSets[setOf[i]], index: indexIn[i] });
+
+  // Targets: a group's run through addTargets (at its first target), the rest one by one, in spec order
+  const specTargets = spec.targets ?? [];
+  const targets: Target[] = new Array(specTargets.length);
+  const groupAt = new Map((spec.targetGroups ?? []).map((g, i) => [g.first, i]));
+  const groups: TargetGroup[] = [];
+  const pose = (t: TargetSpec) => [...t.position, ...t.rotation];
+  for (let i = 0; i < specTargets.length; i++) {
+    if (targets[i]) continue;
+    const g = groupAt.get(i);
+    if (g === undefined) {
+      const t = world.addTarget({ position: specTargets[i].position, rotation: specTargets[i].rotation });
+      targets[i] = t ?? refuse(`targets[${i}]`, 'does not fit: the World has no free target record (maxTargets)');
+      continue;
+    }
+    const { first, count } = spec.targetGroups![g];
+    const group = world.addTargets(count, specTargets.slice(first, first + count).flatMap(pose));
+    if (!group) refuse(`targetGroups[${g}]`, 'does not fit: the World has no free run of target records (maxTargets)');
+    groups[g] = group!;
+    for (let k = 0; k < count; k++) targets[first + k] = group!.target(k);
+  }
+
+  for (const d of spec.drives ?? []) targets[d.target].drive(bodies[d.body], d.offset ? { position: d.offset.position, rotation: d.offset.rotation } : undefined);
+
+  const joints = spec.constraints.map((c): Joint => {
+    if (c.type === 'ignoreCollision') throw new Error('unreachable: refused by worldUnsupported');
+    const a = bodies[c.a!], b = bodies[c.b];
+    if (c.type === 'spring') return world.addSpring(a, b, { anchorA: c.anchorA, anchorB: c.anchorB, stiffness: c.stiffness!, rest: c.rest });
+    const common = { anchorA: c.anchorA, anchorB: c.anchorB, ...(c.fracture !== null ? { breakForce: c.fracture } : {}), ...(c.fractureLinear ? { breakOnPull: true } : {}) };
+    if (c.type === 'hinge') {
+      return world.addJoint(a, b, {
+        ...common, type: 'hinge', axisA: c.axisA, rest: c.rest,
+        ...(c.limits ? { limits: [c.limits[0] ?? -Infinity, c.limits[1] ?? Infinity] as [number, number] } : {}),
+        ...(c.motor ? { motor: { type: 'velocity' as const, speed: c.motor.speed, maxTorque: c.motor.maxTorque } } : {}),
+      });
+    }
+    if (c.stiffnessAng === 0) return world.addJoint(a, b, { ...common, type: 'ball' });
+    return world.addJoint(a, b, {
+      ...common, type: 'fixed', ...(c.rest ? { rest: c.rest } : {}),
+      ...(c.yield !== null ? { yieldForce: c.yield } : {}), ...(c.breakBend !== null ? { breakBend: c.breakBend } : {}),
+    });
+  });
+
+  const distances: (DistanceConstraints | null)[] = [], attachments: (Attachment | null)[] = [];
+  const stiffnessOf = (e: ElementSpec): number | 'hard' | 'pin' => (e.stiffness === null ? 'hard' : e.stiffness);
+  (spec.elements ?? []).forEach((e) => {
+    const [rA, rB] = e.blocks;
+    const zero: Vec3 = [0, 0, 0];
+    const anchors = e.anchors ?? [zero, zero];
+    if (e.type === 'distance') {
+      const end = (r: BlockRef | null, anchor: Vec3): DistanceEnd => {
+        if (r === null) return { point: anchor };
+        if ('body' in r) return { body: bodies[r.body], anchor };
+        return particle(r.particle);
+      };
+      distances.push(world.addDistanceConstraints([[end(rA, anchors[0]), end(rB, anchors[1])]], { stiffness: stiffnessOf(e) as number | 'hard', ...(e.rest !== undefined ? { rest: e.rest } : {}) }));
+      attachments.push(null);
+      return;
+    }
+    // An attachment holds one particle: the one end that is a particle (the second end for a skin, a target or the world)
+    const pB = 'particle' in rB;
+    const held = pB ? rB : rA;
+    const { set, index } = particle((held as { particle: number }).particle);
+    const other = pB ? rA : rB, local = anchors[pB ? 0 : 1];
+    let handle: Attachment;
+    if (e.skin) {
+      handle = world.attach(set, index, { targets: e.skin.targets.map((t) => targets[t]), weights: e.skin.weights }, { stiffness: stiffnessOf(e), local: e.skin.anchors.flat() });
+    } else if (other === null) {
+      handle = e.target !== undefined ? world.attach(set, index, targets[e.target], { stiffness: stiffnessOf(e), local }) : world.attach(set, index, local, { stiffness: stiffnessOf(e) });
+    } else {
+      handle = world.attach(set, index, bodies[(other as { body: number }).body], { stiffness: stiffnessOf(e), local });
+    }
+    distances.push(null);
+    attachments.push(handle);
+  });
+
+  // The clock: one frame clock for every track (the validator requires it)
+  const tracked = specTargets.map((t, i) => (t.track ? i : -1)).filter((i) => i >= 0);
+  const clock = tracked.length ? specTargets[tracked[0]].track!.stepsPerFrame : 0;
+  const groupOf = new Map<number, number>();
+  (spec.targetGroups ?? []).forEach((g, gi) => { for (let k = 0; k < g.count; k++) groupOf.set(g.first + k, gi); });
+  const scratch = (spec.targetGroups ?? []).map((g) => new Float64Array(7 * g.count));
+  /** Frame f's poses, written before its first step. */
+  const writeFrame = (f: number): void => {
+    for (const i of tracked) {
+      const track = specTargets[i].track!;
+      if (f >= track.poses.length / 7) continue;
+      const teleport = track.teleport?.includes(f) ?? false;
+      const g = groupOf.get(i);
+      if (g === undefined) {
+        const p = track.poses.slice(7 * f, 7 * f + 7);
+        targets[i].set({ position: [p[0], p[1], p[2]], rotation: [p[3], p[4], p[5], p[6]] as Quat }, { teleport });
+      } else {
+        const first = spec.targetGroups![g].first;
+        scratch[g].set(track.poses.slice(7 * f, 7 * f + 7), 7 * (i - first));
+        // The group's last member to be copied writes the whole run (members have equal frames and teleports)
+        if (i === first + spec.targetGroups![g].count - 1) groups[g].setPoses(scratch[g], { teleport });
+      }
+    }
+  };
+
+  let steps = 0;
+  return {
+    world, spec, bodies, particleSets, targets, groups, joints, distances, attachments, particle,
+    get steps() { return steps; },
+    step() {
+      if (!clock) world.step();
+      else {
+        const k = steps % clock;
+        if (k === 0) writeFrame((steps - k) / clock);
+        world.step({ targetFraction: (k + 1) / clock });
+      }
+      steps++;
+    },
+    async snapshot() {
+      await world.read();
+      const out = new Float64Array((bodies.length + particles.length) * 13);
+      bodies.forEach((b, i) => out.set([...b.position, ...b.rotation, ...b.velocity, ...b.angularVelocity], 13 * i));
+      const positions = particleSets.map((s) => s.positions), velocities = particleSets.map((s) => s.velocities);
+      for (let i = 0; i < particles.length; i++) {
+        const o = 13 * (bodies.length + i), s = setOf[i], k = 3 * indexIn[i];
+        out.set([positions[s][k], positions[s][k + 1], positions[s][k + 2], 0, 0, 0, 1, velocities[s][k], velocities[s][k + 1], velocities[s][k + 2], 0, 0, 0], o);
+      }
+      return out;
+    },
+  };
+}

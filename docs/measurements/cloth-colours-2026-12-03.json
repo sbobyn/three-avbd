@@ -1,0 +1,65 @@
+{
+  "script": "scripts/cloth-colours.ts",
+  "started": "2026-12-04T04:41:05.260Z",
+  "adapter": "apple · metal-3 · Metal driver on macOS Version 26.6.2 (Build 25G83)",
+  "otherWork": [
+    "54211 node --experimental-transform-types --test tests-gpu/avbd2d-gpu.gpu.test.ts tests-gpu/avbd3d-gpu.gpu.test.ts tests"
+  ],
+  "rows": [
+    {
+      "graph": "grid stencil 100x100",
+      "particles": 10000,
+      "elements": 59002,
+      "adjacencyMean": 11.8004,
+      "adjacencyMax": 12,
+      "colors": 10,
+      "clashes": 0,
+      "msPerStep": 3.074587500000007,
+      "msPerStepDirect": 1.3813624999999774
+    },
+    {
+      "graph": "plane 100x100 (19602 triangles, 29601 edges)",
+      "particles": 10000,
+      "elements": 29601,
+      "adjacencyMean": 5.9202,
+      "adjacencyMax": 6,
+      "colors": 7,
+      "clashes": 0,
+      "msPerStep": 2.4798625000001264,
+      "msPerStepDirect": 0.8244584000000031
+    },
+    {
+      "graph": "plane 100x100 + 29205 hinge pairs (19602 triangles, 29601 edges)",
+      "particles": 10000,
+      "elements": 58806,
+      "adjacencyMean": 11.7612,
+      "adjacencyMax": 12,
+      "colors": 10,
+      "clashes": 0,
+      "msPerStep": 3.204320800000096,
+      "msPerStepDirect": 11.00304159999978
+    },
+    {
+      "graph": "icosphere 9.6k (19220 triangles, 28830 edges)",
+      "particles": 9612,
+      "elements": 28830,
+      "adjacencyMean": 5.998751560549313,
+      "adjacencyMax": 6,
+      "colors": 7,
+      "clashes": 0,
+      "msPerStep": 10.252462500000183,
+      "msPerStepDirect": 1.1056625000001077
+    },
+    {
+      "graph": "icosphere 9.6k + 28830 hinge pairs (19220 triangles, 28830 edges)",
+      "particles": 9612,
+      "elements": 57660,
+      "adjacencyMean": 11.997503121098626,
+      "adjacencyMax": 12,
+      "colors": 10,
+      "clashes": 0,
+      "msPerStep": 3.4643083000002663,
+      "msPerStepDirect": 11.090316700000404
+    }
+  ]
+}

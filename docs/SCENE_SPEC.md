@@ -178,3 +178,42 @@ its bytes and hash (`tests/scene-spec-v2.test.ts` pins 57 of them as they were o
 `sceneHash`, so a version 2 spec hashes the same through JSON. Typed-array storage with a hash
 over canonical bytes (planned above for very large scenes) is not introduced; it is still to do
 when a scene's size needs it.
+
+## Version 3: skeleton coupling (2026-12-03, STE-3655, D2-7)
+
+Types in [`src/scene/spec.ts`](../src/scene/spec.ts); 3D only; everything is optional and read by
+version 3 documents only. Design: [SKELETON_COUPLING_DESIGN](SKELETON_COUPLING_DESIGN.md) §8, with
+the departures in its D2-7 note (§10). An example document that uses every entity is
+[`examples/skeleton-sheet.scene.json`](../examples/skeleton-sheet.scene.json), built by
+[`examples/skeleton-sheet-scene.ts`](../examples/skeleton-sheet-scene.ts) (a test checks they agree).
+
+| Entity | Holds |
+|---|---|
+| `bodies[].shape: 'capsule'` | `size = [2r, 2(h + r), 2r]`, axis along local y; fixed, kinematic (driven) or dynamic. `radius` is not used by the World |
+| `constraints[]` `type: 'hinge'` | `a`, `b`, `anchorA`, `anchorB`, `axisA`, `rest` (always explicit), `limits?: [lower or null, upper or null]` (rad), `motor?: { type: 'velocity', speed, maxTorque }`, `fracture`, `fractureLinear` |
+| `particleSets` | `{ first, count }` runs of `particles` sharing a radius and friction; absent, the loader makes one set per run of equal radius and friction |
+| `targets[].track` | `{ stepsPerFrame, poses (7 per frame), teleport?: frame indices }`; absent, the target is static |
+| `targetGroups` | `{ first, count }` runs of `targets` posed whole each frame (equal frame counts and teleports; one `stepsPerFrame` for every track) |
+| `drives` | `{ target, body, offset?: { position, rotation } }`: the target drives a fixed body |
+| attachments | `stiffness: number or null or 'pin'` (a pin: mass 0, on its anchor at the end of every step); `skin?: { targets, weights, anchors }` (1 to 4 influences, replaces `target`) |
+| distance elements | `stiffness: number or null` |
+| `particleContactDistance` | `World` option (D2-5): speculative particle contacts against fixed bodies, metres, 0 or absent for off |
+
+- **Version and hash rule.** A writer gives a spec the highest version whose features it uses
+  (`sceneSpecVersion`: 3, then 2, then 1), so every existing document keeps its bytes and hash
+  (`tests/scene-spec-v2.test.ts` still pins 57 of them). The validator reads 1, 2 and 3, refuses a
+  version 3 feature in a document of version 1 or 2 listing which (`skeletonFeatures`), and a version 3
+  document that uses none. An empty `particleSets`, `targetGroups` or `drives` is refused. Unknown
+  fields are ignored, as in version 2. Errors name the entry and field (`targetGroups[0].count`).
+- **Timing.** Frame f's poses are written before step f·n; step k of n ends (k + 1)/n of the way
+  (`targetFraction`); a target past its track holds still.
+- **Loaders.** `createSceneWorld` / `loadSceneIntoWorld` ([`world3d.ts`](../src/scene/world3d.ts))
+  build a World through the public API and run everything above, with the `avbd-world-3d` backend.
+  `toReference3D` and the `avbd-gpu-3d` backend (built from the reference) run capsules and hinges and
+  refuse tracks, pins, skins, drives and `particleContactDistance`, naming the entry; the Rapier
+  backend refuses version 3 features. A capsule's `halfLength` is `size[1]/2 − r`, exact for binary
+  fractions and otherwise off by an ulp.
+- **Not described:** skeleton structure (a skeleton is targets with tracks), `ParticleSet.transform`,
+  looping tracks, per-track clocks, and, in the World loader, SDF, materials, spawns, hull and sail
+  bodies, `ignoreCollision`, world-attached constraints, hard springs, soft joints, distance elements
+  on a target, rigid–rigid distance elements and particle–particle attachments.

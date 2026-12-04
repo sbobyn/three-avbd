@@ -23,12 +23,14 @@ import { CollisionStage3D, type CollisionInput } from './collision-stage.ts';
 import type { Rigid } from '../ref/body.ts';
 import { DistanceConstraint, IgnoreCollision, Joint, Spring } from '../ref/forces.ts';
 import { Hinge } from '../ref/hinge.ts';
+import { SwingTwist } from '../ref/swing-twist.ts';
 import { Manifold } from '../ref/manifold.ts';
 import { defaultParams, type Solver, type SolverParams } from '../ref/solver.ts';
 import {
   BODY_DIRTY, BODY_DISABLED, BODY_COLD, ARGS_ITEMS_3D, B_ANGVEL, B_INERTIAL_POS, B_INERTIAL_ROT, B_INITIAL_POS, B_INITIAL_ROT, B_MOMENT, B_POS, B_ROT, B_SIZE, B_VEL, BODY_FLOATS,
   C_CLASHING_COLORS, C_HELD_STEPS, C_MANIFOLDS, C_OVERFLOW_STEPS, C_TAIL_BODIES, CONTACT_WORDS, FLAG_DEEPEST_BOX_WITNESS, FLAG_FACE_BIAS, FLAG_SPARSE_COLORS, FLAG_MASS_PENALTY, FLAG_MATCH_NEAREST, FLAG_REUSE_CONTACTS, FLAG_REUSE_MANIFOLDS, FLAG_START_AT_REST, J_C0_ANG, J_C0_LIN, J_LAM_ANG, K_LAM, K_PEN, K_RA, K_RB, M_GEO, MANIFOLD_WORDS, SDF_ROLLING_BIT, SPARSE_COLOR_START, STICK_BIT,
   J_BREAK_BEND, J_DIST_C0, J_DIST_LAMBDA, J_DIST_PENALTY, J_DIST_REST, J_DIST_STIFFNESS, J_LAM_LIN, J_PEN_ANG, J_PEN_LIN, J_RA, J_RB, J_REST, J_REST_START, J_YIELD, JOINT_FLOATS, PARAM_WORDS, PRELUDE_3D, SHAPE_BOX, SHAPE_CAPSULE, SHAPE_HULL, SHAPE_PARTICLE, SHAPE_SAIL, SHAPE_SPHERE, T_DISTANCE, T_JOINT, T_SPRING,
+  T_SWING_TWIST, J_ST_FRAME, J_ST_SWING, J_ST_SWING_LAMBDA, J_ST_SWING_PENALTY, J_ST_SWING_Y, J_ST_SWING_Z, J_ST_TWIST, J_ST_TWIST_LAMBDA, J_ST_TWIST_LOWER, J_ST_TWIST_PENALTY, J_ST_TWIST_UPPER,
   T_HINGE, J_HINGE_ANGLE, J_HINGE_AXIS, J_HINGE_LIMIT_LAMBDA, J_HINGE_LIMIT_PENALTY, J_HINGE_LOWER, J_HINGE_MOTOR_LAMBDA, J_HINGE_MOTOR_MAX_TORQUE, J_HINGE_MOTOR_PENALTY, J_HINGE_MOTOR_SPEED, J_HINGE_UPPER, J_HINGE_ANGULAR_VELOCITY,
   IA_PCOLOR,
   TOPOLOGY_ACCESSORS_3D, A_ANGULAR_DAMPING, A_GRAVITY_SCALE, A_LINEAR_DAMPING, BODY_AUX_DEFAULT, BODY_AUX_FLOATS,
@@ -37,6 +39,7 @@ import { hullOf, isSail, isSphere, type HullShape } from '../shapes.ts';
 import { isCapsule } from '../ref/capsule.ts';
 import { rotate, vec3 } from '../ref/math.ts';
 import { solveBodyAuxWGSL, sensorProofSolveWGSL, solveWGSLFor, type DistanceCode } from './wgsl-solve.ts';
+import { checkJointTuning, tuneJointsWGSL, type JointTuning } from './wgsl-joint-tuning.ts';
 import { LARGE_FACTOR, largestSmall } from './radii.ts';
 import { estimateOverlaps } from './overlap-estimate.ts';
 import { IGNORE_SLOT, NoCollideTable } from './no-collide.ts';
@@ -200,9 +203,9 @@ export function checkBreakBend(angle: number, what: string): void {
   if (angle !== Infinity && !(angle >= 0 && angle <= Math.PI)) throw new Error(`${what}: breakBend is an angle from 0 to π (rad), not ${angle}`);
 }
 
-/** The reference's forces the joint table holds (T_JOINT, T_SPRING, T_DISTANCE, T_HINGE), in creation order. */
-type TableForce = Joint | Spring | DistanceConstraint | Hinge;
-const tableForce = (f: unknown): f is TableForce => f instanceof Joint || f instanceof Spring || f instanceof DistanceConstraint || f instanceof Hinge;
+/** The reference's forces the joint table holds (T_JOINT, T_SPRING, T_DISTANCE, T_HINGE, T_SWING_TWIST), in creation order. */
+type TableForce = Joint | Spring | DistanceConstraint | Hinge | SwingTwist;
+const tableForce = (f: unknown): f is TableForce => f instanceof Joint || f instanceof Spring || f instanceof DistanceConstraint || f instanceof Hinge || f instanceof SwingTwist;
 
 /**
  * The distance-element code the solve module needs for `ref` (./wgsl-solve.ts DistanceCode): the
@@ -233,6 +236,32 @@ export interface HingeSpec {
   upper?: number;
   /** Velocity motor: target speed (rad/s) and torque cap (N·m, > 0). */
   motor?: { speed: number; maxTorque: number };
+}
+
+/** A ball joint with swing-twist limits for `GpuSolver3D.appendSwingTwists` (T_SWING_TWIST, ./layout.ts; ../ref/swing-twist.ts SwingTwist). */
+export interface SwingTwistSpec {
+  /** The two bodies (indices; a = -1: the world, rA then a world point), joined at rA in a's frame and rB in b's. */
+  a: number;
+  b: number;
+  rA: ArrayLike<number>;
+  rB: ArrayLike<number>;
+  /** The joint frame in a's frame, a unit quaternion whose x is the twist axis (y, z: the swing axes). */
+  frame: ArrayLike<number>;
+  /** B's orientation in a's frame with no swing and no twist (rotB = rotA·rest there), a unit quaternion. */
+  rest: ArrayLike<number>;
+  /** Breaks past this angular force (|λ| of the limit rows); with `linear` the pull too. Default: never. */
+  fracture?: number;
+  linear?: boolean;
+  /** The swing cone's half-angles about the joint's y and z (rad, each in (0, π)); left out: no swing limit. */
+  swing?: readonly [number, number];
+  /** Twist limits (rad, inside (-π, π), lower <= upper); ±Infinity or left out: none on that side. */
+  lower?: number;
+  upper?: number;
+}
+
+/** Throws unless `swing` (half-angles about the joint's y and z) can be a swing cone's: each in (0, π) rad. */
+export function checkSwingLimit(swing: readonly number[], what: string): void {
+  if (swing.length !== 2 || !swing.every((x) => x > 0 && x < Math.PI)) throw new Error(`${what}: a swing cone's half-angles are in (0, π) (rad), not [${swing.join(', ')}]`);
 }
 
 /** Throws unless `limits` (lower, upper) can be a hinge's: each inside (-π, π) or ±Infinity on its side, lower <= upper. */
@@ -444,6 +473,14 @@ export interface GpuSolverOptions {
    * is made. Not with fixed storage (its buffers are budgeted once, without labels).
    */
   islands?: boolean;
+  /**
+   * Opt-in joint tuning (STE-3697, ./wgsl-joint-tuning.ts): `alpha`, the stabilization of joint and
+   * hinge rows apart from the step's α (contacts, springs and distance elements keep that);
+   * `loadPenalty`, a warm-start penalty floor of s·|λ|/(|g| dt²) on hard joint and hinge rows. Absent
+   * (or changing nothing), the solve modules are exactly the default's. Not with a custom solve
+   * module. Measured on an M4 Max only (docs/FINDINGS.md, 2026-12-03, STE-3697).
+   */
+  joints?: JointTuning;
 }
 
 /** Per-body static data the host needs: broadphase radius and whether the body moves. */
@@ -734,6 +771,10 @@ export class GpuSolver3D {
    * solver compiled before hinges.
    */
   private hinge = false;
+  /** GpuSolverOptions.joints, checked; null: the default modules. */
+  private readonly jointTuning: Readonly<JointTuning> | null;
+  /** Whether the solve module holds the swing-twist limit rows (T_SWING_TWIST), as `hinge` (enableSwingTwist). */
+  private swingTwist = false;
   /** @internal World command intent not submitted yet. */
   lifecyclePending: (() => boolean) | null = null;
   readonly bodies: BodyInfo[] = [];
@@ -944,9 +985,13 @@ export class GpuSolver3D {
     if (options.shaders?.solve !== undefined && !/\bfn\s+primalChunks\s*\(/.test(options.shaders.solve)) {
       throw new Error('GpuSolver3D shaders.solve must retain primalChunks and serialize clashing colours in primal/primalSparse; derive the module from the current solveWGSL.');
     }
+    this.jointTuning = checkJointTuning(options.joints, 'GpuSolver3D');
+    if (this.jointTuning && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: joints (joint tuning) needs the built-in solve shaders');
     this.distance = options.distanceElements ? 'rigid' : distanceCode(ref);
     this.hinge = ref.forces.some((f) => f instanceof Hinge);
     if (this.hinge && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: a custom solve module (shaders.solve) has no hinge rows: use the built-in solve shaders, or no Hinge');
+    this.swingTwist = ref.forces.some((f) => f instanceof SwingTwist);
+    if (this.swingTwist && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: a custom solve module (shaders.solve) has no swing-twist rows: use the built-in solve shaders, or no SwingTwist');
     if (this.distance !== 'none' && options.shaders?.solve !== undefined) {
       throw new Error('GpuSolver3D: a custom solve module (shaders.solve) has no distance elements: use the built-in solve shaders, or no DistanceConstraint');
     }
@@ -1178,8 +1223,8 @@ ${particleArgs}    ` }),
       extra: ['read-only-storage'],
     });
     // Rigid-only solvers (no distance element) compile exactly the modules they did before D1-4
-    const builtIn = this.distance === 'none' && !this.hinge ? (this.sensorProof ? sensorProofSolveWGSL : solveBodyAuxWGSL) : solveWGSLFor(this.distance, this.hinge, this.sensorProof);
-    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? builtIn, custom: !!shaders.solve, particles, distance: this.distance, hinge: this.hinge, sensorProof: this.sensorProof, ...(this.directPrimal ? { directPrimal: true } : {}) });
+    const builtIn = this.distance === 'none' && !this.hinge && !this.swingTwist ? (this.sensorProof ? sensorProofSolveWGSL : solveBodyAuxWGSL) : solveWGSLFor(this.distance, this.hinge, this.sensorProof, this.swingTwist);
+    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? tuneJointsWGSL(builtIn, this.jointTuning), custom: !!shaders.solve, particles, distance: this.distance, hinge: this.hinge, ...(this.swingTwist ? { swingTwist: true } : {}), sensorProof: this.sensorProof, ...(this.directPrimal ? { directPrimal: true } : {}), ...(this.jointTuning ? { joints: this.jointTuning } : {}) });
   }
 
   private allocateJoints(capacity: number): void {
@@ -1481,7 +1526,29 @@ ${particleArgs}    ` }),
     const o = new Float32Array(JOINT_FLOATS);
     const a = f.bodyA ? index.get(f.bodyA)! : -1;
     const b = index.get(f.bodyB)!;
-    if (f instanceof Hinge) {
+    if (f instanceof SwingTwist) {
+      o.set(f.penaltyLin, J_PEN_LIN);
+      o[J_PEN_LIN + 3] = finite(f.broken ? 0 : f.stiffnessLin);
+      o[J_ST_SWING_PENALTY] = f.penaltySwing;
+      o[J_ST_TWIST_PENALTY] = f.penaltyTwist;
+      o[J_PEN_ANG + 3] = f.broken ? 0 : BIG;
+      o.set(f.lambdaLin, J_LAM_LIN);
+      o[J_LAM_LIN + 3] = f.fractureLinear ? -finite(f.fracture) : finite(f.fracture);
+      o[J_ST_SWING_LAMBDA] = f.lambdaSwing;
+      o[J_ST_TWIST_LAMBDA] = f.lambdaTwist;
+      o[J_LAM_ANG + 3] = f.torqueArm;
+      o.set(f.C0Lin, J_C0_LIN);
+      o[J_ST_SWING_Y] = finite(f.swingY);
+      o[J_ST_SWING_Z] = finite(f.swingZ);
+      o[J_ST_SWING] = f.swing;
+      o[J_ST_TWIST] = f.twist;
+      o.set(f.rA, J_RA);
+      o[J_ST_TWIST_LOWER] = finite(f.lower);
+      o.set(f.rB, J_RB);
+      o[J_ST_TWIST_UPPER] = finite(f.upper);
+      o.set(f.rest, J_REST);
+      o.set(f.frame, J_ST_FRAME);
+    } else if (f instanceof Hinge) {
       o.set(f.penaltyLin, J_PEN_LIN);
       o[J_PEN_LIN + 3] = finite(f.broken ? 0 : f.stiffnessLin);
       o.set(f.penaltyAng.subarray(0, 2), J_PEN_ANG);
@@ -1537,7 +1604,7 @@ ${particleArgs}    ` }),
       o[J_RA + 3] = f.rest;
       o.set(f.rB, J_RB);
     }
-    this.info.set([f instanceof Joint ? T_JOINT : f instanceof DistanceConstraint ? T_DISTANCE : f instanceof Hinge ? T_HINGE : T_SPRING, a, b, 0], slot * 4);
+    this.info.set([f instanceof Joint ? T_JOINT : f instanceof DistanceConstraint ? T_DISTANCE : f instanceof Hinge ? T_HINGE : f instanceof SwingTwist ? T_SWING_TWIST : T_SPRING, a, b, 0], slot * 4);
     this.device.queue.writeBuffer(this.storage.jointBuffer, slot * JOINT_FLOATS * 4, o);
     this.device.queue.writeBuffer(this.storage.infoBuffer, slot * 16, this.info, slot * 4, 4);
     this.noCollide(a, b, slot);
@@ -1620,6 +1687,7 @@ ${particleArgs}    ` }),
     // The solve module holds the distance code the construction's reference needed
     if (distanceCode(ref) !== this.distance) throw new Error('seedFrom: distance elements differ from the reference');
     if (ref.forces.some((f) => f instanceof Hinge) && !this.hinge) throw new Error('seedFrom: the reference has hinges this solver was not made with');
+    if (ref.forces.some((f) => f instanceof SwingTwist) && !this.swingTwist) throw new Error('seedFrom: the reference has swing-twist joints this solver was not made with');
     const rigid = ref.bodies.filter((b) => !b.particle);
     const particles = ref.bodies.filter((b) => b.particle);
     // Unsorted: rigid bodies in the reference's order from 0, particles from particleBase
@@ -2062,8 +2130,76 @@ ${particleArgs}    ` }),
     if (this.hinge) return;
     if (this.destroyed) throw new Error('Solver is destroyed');
     if (this.solve.custom) throw new Error('GpuSolver3D: a custom solve module (shaders.solve) has no hinge rows: use the built-in solve shaders');
-    this.solve.recompile(solveWGSLFor(this.distance, true, this.sensorProof), true, this.nativeSensors);
+    this.solve.recompile(tuneJointsWGSL(solveWGSLFor(this.distance, true, this.sensorProof, this.swingTwist), this.jointTuning), true, this.nativeSensors, this.swingTwist);
     this.hinge = true;
+  }
+
+  /**
+   * Ball joints with swing-twist limits between bodies (T_SWING_TWIST, ./layout.ts) with fresh
+   * state, in one upload: each holds rA on a (-1: the world point rA) to rB on b, free to turn but
+   * for its swing cone about the twist axis and its twist range. The first one a solver holds
+   * switches its solve module to the swing-twist variant (enableSwingTwist). Every spec is checked
+   * before any slot is taken. Returns their slots.
+   */
+  appendSwingTwists(specs: SwingTwistSpec[]): number[] {
+    if (this.destroyed) throw new Error('Solver is destroyed');
+    const rests = specs.map((h) => unitRotation(h.rest, 'appendSwingTwists: rest'));
+    const frames = specs.map((h) => unitRotation(h.frame, 'appendSwingTwists: frame'));
+    const bodies = this.bodyCount;
+    for (const [k, h] of specs.entries()) {
+      if (!((h.a === -1 || (Number.isInteger(h.a) && h.a >= 0 && h.a < bodies)) && Number.isInteger(h.b) && h.b >= 0 && h.b < bodies && h.a !== h.b)) {
+        throw new Error(`appendSwingTwists: spec ${k}: ${h.a} and ${h.b} are not two bodies in the solver (a may be -1, the world)`);
+      }
+      const limit = h.fracture ?? Infinity;
+      if (!(limit >= 0)) throw new Error(`appendSwingTwists: spec ${k}: fracture is a force of at least 0, not ${limit}`);
+      if (h.swing) checkSwingLimit(h.swing, `appendSwingTwists: spec ${k}`);
+      checkHingeLimits(h.lower ?? -Infinity, h.upper ?? Infinity, `appendSwingTwists: spec ${k}`);
+    }
+    if (this.fixed && specs.length > this.freeSlots.length + this.storage.jointCapacity - this.jointCount) {
+      throw new StorageCapacityError('joints', this.jointCount - this.freeSlots.length + specs.length, this.storage.jointCapacity);
+    }
+    if (specs.length) this.enableSwingTwist();
+    return this.appendConstraints(specs.length, (k, o) => {
+      const h = specs[k];
+      const { a, b, rA, rB } = h;
+      o[J_PEN_LIN + 3] = BIG;
+      o[J_PEN_ANG + 3] = BIG;
+      const limit = finite(h.fracture ?? Infinity);
+      o[J_LAM_LIN + 3] = h.linear ? -limit : limit;
+      const sa = a >= 0 ? this.bodies[a].size : [0, 0, 0];
+      const sb = this.bodies[b].size;
+      o[J_LAM_ANG + 3] = (sa[0] + sb[0]) ** 2 + (sa[1] + sb[1]) ** 2 + (sa[2] + sb[2]) ** 2;
+      o[J_ST_SWING_Y] = h.swing ? h.swing[0] : BIG;
+      o[J_ST_SWING_Z] = h.swing ? h.swing[1] : BIG;
+      o.set([rA[0], rA[1], rA[2], finite(h.lower ?? -Infinity)], J_RA);
+      o.set([rB[0], rB[1], rB[2], finite(h.upper ?? Infinity)], J_RB);
+      o.set(rests[k], J_REST);
+      o.set(frames[k], J_ST_FRAME);
+      return [T_SWING_TWIST, a, b];
+    });
+  }
+
+  /**
+   * Compile the swing-twist variant of the solve module (with the hinge rows too if it holds them,
+   * and of the native-sensor one when sensors are on), once; appendSwingTwists does on its first. A
+   * failure leaves the solver as it was. Not with a custom solve module.
+   */
+  enableSwingTwist(): void {
+    if (this.swingTwist) return;
+    if (this.destroyed) throw new Error('Solver is destroyed');
+    if (this.solve.custom) throw new Error('GpuSolver3D: a custom solve module (shaders.solve) has no swing-twist rows: use the built-in solve shaders');
+    this.solve.recompile(tuneJointsWGSL(solveWGSLFor(this.distance, this.hinge, this.sensorProof, true), this.jointTuning), this.hinge, this.nativeSensors, true);
+    this.swingTwist = true;
+  }
+
+  /** Whether the solve module holds the swing-twist limit rows (enableSwingTwist). */
+  get swingTwistCode(): boolean {
+    return this.swingTwist;
+  }
+
+  /** The joint tuning the solve modules were made with (GpuSolverOptions.joints), or null: none. */
+  get joints(): Readonly<JointTuning> | null {
+    return this.jointTuning;
   }
 
   /** Whether the solve module holds the hinge rows (enableHinges). */
