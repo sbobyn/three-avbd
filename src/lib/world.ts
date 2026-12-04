@@ -49,6 +49,8 @@ import type { CollisionParams } from '../avbd3d/ref/sdf/manifold.ts';
 import { packMatrices, packPoses } from './target-poses.ts';
 import { checkSnapshot, decodeSnapshot, encodeSnapshot, Fingerprint, SNAPSHOT_FORMAT, SNAPSHOT_VERSION, WorldSnapshotError, type JointSnapshot, type PushSnapshot, type SnapshotSection, type TargetsSnapshot, type WorldSnapshot, type WorldSnapshotState } from './snapshot.ts';
 import { SkeletonBinding, type SkeletonBindingOptions } from './skeleton-binding.ts';
+import { loadWorld, type SceneLoadOptions, type SceneWorld } from '../scene/world3d.ts';
+import type { SceneSpec3D } from '../scene/spec.ts';
 import { buildCloth, type Cloth, type ClothOptions } from './cloth.ts';
 import { AeroElements, Attachment, BendingElements, DistanceConstraints, ParticleSet, Target, TargetGroup, type AeroOptions, type AttachmentInfluence, type AttachOptions, type BendingOptions, type DistanceEnd, type DistanceOptions, type ParticleOptions, type PlacedEnd, type Skin, type TargetPose } from './particles.ts';
 
@@ -1649,6 +1651,19 @@ export class World {
       const world = weak.deref();
       if (world && !world.destroyed) world.gpuError ??= new Error(`WebGPU device lost (${info.reason}): ${info.message}. Recreate the device and World.`);
     });
+  }
+
+  /**
+   * A new World holding a scene spec (STE-3346; docs/API.md "Loading a scene"): `spec` is a `SceneSpec3D`
+   * or its JSON, `options` the World options the spec does not set (a device or renderer, dt, iterations,
+   * tuning; `headroom` for body slots beyond the spec's). Capacities, gravity and particleContactDistance
+   * come from the spec. Returns the World and its handles in the spec's orders (`bodies[i]` is
+   * `spec.bodies[i]`). Throws, before any World is made, for a spec this build does not read, a 2D spec,
+   * an option the spec sets, or the first entry a World cannot hold, naming it. A spec is authored
+   * content, not a checkpoint: for a saved run, load the spec with the same options and `restore`.
+   */
+  static load(spec: SceneSpec3D | string, options: SceneLoadOptions): Promise<SceneWorld> {
+    return loadWorld(spec, options);
   }
 
   static async create(options: WorldOptions): Promise<World> {

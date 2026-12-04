@@ -127,6 +127,10 @@ The exact field names, the 2D and 3D record differences, and how visuals key ont
 - 2026-12-03 (D1-4): the GPU backend (`avbd-gpu-3d`) runs version 2 specs with particles,
   distance elements and attachments; it still refuses `materials` and `targets`. Rapier refuses
   version 2 as before. See the [backend contract](BACKEND_CONTRACT.md#progress).
+- 2026-12-04 (STE-3346, slice 1): the public entry point is `World.load(spec, options)` (the
+  "Later" of the decision on `world.load` above, approved by the lead on 2026-12-04), exported with this
+  file's API from the package root. It refuses, before any World is made, what the World loader
+  refuses, a 2D spec and the World options a spec sets. See [API](API.md#loading-a-scene-worldload-l1-slice-1-2026-12-04-ste-3346).
 - 2026-12-03 (D1-6): the GPU backend runs `targets` too, as kinematic targets at their spec
   poses (`GpuSolverOptions.maxTargets`), each element with a `target` linked to it, so its anchor
   is written on the GPU each step. It still refuses `materials`. A spec's targets stay static: the
