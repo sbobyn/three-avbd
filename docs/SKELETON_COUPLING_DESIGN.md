@@ -618,6 +618,43 @@ solve compare fake-device fingerprints and module hashes with `main`, as D1-3 to
 | D2-7 | Scene spec additions (§8), harness support and the three bench rows. | D2-3, D2-4 | v1 hashes unchanged; v2 round trip; two bench runs recorded |
 | D2-8 | Demo: a cape pinned to a walking character; the bone-driven flag paper case; gallery entries. | D2-6, D2-7 | Case 11 headless; page not viewed on this machine (remote QA only); target-hardware times owner-run |
 
+**D2-1 progress, 2026-12-03 (STE-3655; branch `ste-3655-d2-1-target-groups`, on `main` at `46a00a8`).**
+Implemented as §2.2 and §7.1 describe: `World.addTargets(count, poses?) → TargetGroup | null`,
+`group.setPoses` / `setMatrices` (teleport per call), `group.target(i)` members that work with
+`attach` and `drive`, `group.remove()`, one upload of the run per step in which the group was set.
+Host side only; no WGSL, no solver change beyond `TargetStage3D.write` (below), default shaders and a
+World without targets unchanged (the fake-device fingerprints of `tests/world-particles.test.ts` are
+untouched). Reference: [API.md](API.md) "Target groups". Corrections and departures, recorded where
+the source and the design differ:
+- **Correction (§2.2).** "The solver keeps `writeTargets` and gains an internal typed-array path":
+  `TargetStage3D.write` already took any `ArrayLike<number>`; its cost was the arrays it built per
+  pose. It is now allocation-free per pose and writes and throws what it did (same bytes, same
+  messages), so there is one path for single targets and groups and no new solver method.
+- **Departure: members take their poses from the group alone.** `member.set` and `member.remove`
+  throw. A member written alone would be overwritten by the group's next whole-run write, and
+  `Target.remove` would free a record inside a run that the group still writes over a later owner.
+  The design left this unsaid. Teleport stays per call, so per-member teleport is not available.
+- **Departure: two uploads in a group's first step** when poses were set before it (the placement
+  jump, then the poses), as for a single target; one per step after that.
+- **Departure: `setMatrices` refuses more than §2.2 listed**: a zero column, a mirror (negative
+  determinant) and a skew (columns not orthogonal, |cos| > 1e-3), beside non-uniform scale (1e-4
+  relative, as designed). Each has no rigid pose, and a quaternion taken from one would be wrong
+  silently. The 1e-3 skew tolerance is mine, not measured against real skeleton matrices.
+- **Measured (host JavaScript, stub device, Node 25, M4 Max, other jobs running; supersedes the §2.2
+  table's cost of the write, not its comparison):** the stage write over a range, 150 / 1,500 targets,
+  0.011 / 0.091 ms a frame (was 0.133 / 1.27 on the same stub, per-pose arrays); `setPoses` 0.007 /
+  0.039 ms, `setMatrices` 0.015 / 0.134 ms, `setMatrices` plus a `World.step` 0.024 / 0.245 ms, and
+  one `Target.set` per target plus a step 0.075 / 0.624 ms with 150 / 1,500 uploads. No GPU,
+  `writeBuffer` or decomposition-in-a-browser cost was measured, and nothing for the M1 or GTX 1080.
+- **Case 1** (§9.2): buffer bytes equal per-target writes at 150 and 1,500 targets over three frames
+  including a teleport (`tests/world-target-groups.test.ts`); `setMatrices` agrees with the same poses
+  through `setPoses` (positions bit-equal, rotations within 1e-6 of unit dot product, four 180-degree
+  rotations and four scales included). A GPU case, a group of 100 targets each driving a fixed box
+  set with Three.js `Matrix4.compose` matrices (scale 0.5 to 2): within 1.2e-6 m and 2.7e-7 rad of the
+  interpolated poses mid-frame and 6.6e-7 m and 2.2e-7 rad at the frame's end at 4 steps a frame
+  (D1-6 bound 1e-5), the same at 2 steps a frame over 30 frames, a teleport leaving the boxes at rest
+  where an ordinary 3 m write is 181 m/s (`tests-gpu/world-target-groups.gpu.test.ts`).
+
 D2-1, D2-2 and D2-4 can proceed in parallel. Until D2-4 lands, D2-6 and the demo can use sphere
 chains, which need nothing new. Not in the sequence: lifting the fixed-storage or SDF refusals (§6)
 and particle–SDF contact, each only on the owner's decision.

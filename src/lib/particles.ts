@@ -252,22 +252,43 @@ export class Target {
   readonly world: World;
   /** Its record in the GPU targets buffer (world.solver.buffers().targets): stable for its life. */
   readonly index: number;
-  /** @internal The pose last set. */
-  pose: { position: Vec3; rotation: Quat };
+  /** The group it belongs to (World.addTargets), else null. A member is posed by its group alone. */
+  readonly group: TargetGroup | null;
+  /** @internal The pose last set (a member's is its group's). */
+  private lastPose: { position: Vec3; rotation: Quat } | null;
   /** @internal The pose its GPU record holds when the next step starts (before the motion set this frame). */
-  stepped: { position: Vec3; rotation: Quat };
+  private steppedPose: { position: Vec3; rotation: Quat } | null;
+  /** @internal Its place in its group. */
+  private readonly slot: number;
   /** @internal Fixed bodies it drives, and their poses in its frame. */
   readonly drives = new Map<Body, { position: Vec3; rotation: Quat }>();
   /** @internal Attachments held to it. */
   readonly attachments = new Set<Attachment>();
   private live = true;
 
-  /** @internal Made by World.addTarget. */
-  constructor(world: World, index: number, pose: { position: Vec3; rotation: Quat }) {
+  /** @internal Made by World.addTarget, and World.addTargets (with `group`: its pose is the group's, so `pose` is null). */
+  constructor(world: World, index: number, pose: { position: Vec3; rotation: Quat } | null, group: TargetGroup | null = null, slot = 0) {
     this.world = world;
     this.index = index;
-    this.pose = pose;
-    this.stepped = pose;
+    this.lastPose = pose;
+    this.steppedPose = pose;
+    this.group = group;
+    this.slot = slot;
+  }
+
+  /** @internal The pose last set. */
+  get pose(): { position: Vec3; rotation: Quat } {
+    return this.group ? this.group.poseOf(this.slot, false) : this.lastPose!;
+  }
+  set pose(pose: { position: Vec3; rotation: Quat }) {
+    this.lastPose = pose;
+  }
+  /** @internal The pose its GPU record holds when the next step starts (before the motion set this frame). */
+  get stepped(): { position: Vec3; rotation: Quat } {
+    return this.group ? this.group.poseOf(this.slot, true) : this.steppedPose!;
+  }
+  set stepped(pose: { position: Vec3; rotation: Quat }) {
+    this.steppedPose = pose;
   }
 
   get alive(): boolean {
@@ -289,7 +310,8 @@ export class Target {
    * This frame's pose: the next `update`'s steps carry what it drives there from the last pose,
    * step by step. Call it once per frame (the last call before a step wins). `teleport`: a real
    * discontinuity (a respawn), not motion: driven bodies are set there at rest, and attached
-   * particles are pulled across the jump over a few steps rather than in one.
+   * particles are pulled across the jump over a few steps rather than in one. A member of a target
+   * group is set through its group (TargetGroup.setPoses / setMatrices) and refuses this.
    */
   set(pose: TargetPose, options: { teleport?: boolean } = {}): void {
     this.world.setTarget(this, pose, options.teleport === true);
@@ -309,10 +331,105 @@ export class Target {
     this.world.releaseBody(this, body);
   }
 
-  /** Take it out of the world: its attachments go, and the bodies it drives stop where they are. Its record is reused by later targets. */
+  /** Take it out of the world: its attachments go, and the bodies it drives stop where they are. Its record is reused by later targets. A member of a group is removed with its group. */
   remove(): void {
     if (!this.live) return;
     this.world.removeTarget(this);
+  }
+  /** @internal */
+  markRemoved(): void {
+    this.live = false;
+  }
+}
+
+/**
+ * A run of contiguous target records made together (World.addTargets), posed with one call a
+ * frame: `setPoses` or `setMatrices` (one validation loop over typed arrays, no allocation per
+ * target) and one buffer upload of the whole run at the next step. Its members are ordinary
+ * `Target`s for `attach` and `drive`, but they take their poses from the group only.
+ */
+export class TargetGroup {
+  readonly world: World;
+  /** The record of its first member; the members' records follow it. */
+  readonly first: number;
+  readonly count: number;
+  /** @internal Its members, in order. */
+  readonly members: Target[] = [];
+  /** @internal The poses last set, 7 per member (position xyz, normalised rotation xyzw). */
+  readonly poses: Float64Array;
+  /** @internal The poses its records hold as the next step starts (those last written). */
+  readonly written: Float64Array;
+  /** @internal A call's poses are packed here first, so a refused call changes nothing. */
+  readonly scratch: Float64Array;
+  /** @internal Set since the last step, a teleport among them. */
+  dirty = false;
+  teleport = false;
+  /** @internal The poses it was made with, until the first step places them (by a jump). */
+  placement: Float64Array | null;
+  /** @internal Written in the frame last begun, and so held still by the next step unless set again. */
+  framed = false;
+  settle = false;
+  private live = true;
+
+  /** @internal Made by World.addTargets. */
+  constructor(world: World, first: number, count: number, poses: Float64Array) {
+    this.world = world;
+    this.first = first;
+    this.count = count;
+    this.poses = poses;
+    this.written = poses.slice();
+    this.scratch = new Float64Array(poses.length);
+    this.placement = poses.slice();
+  }
+
+  get alive(): boolean {
+    return this.live && !this.world.isDestroyed;
+  }
+
+  /** @internal Member `slot`'s pose as last set (or, `written`, as last written). */
+  poseOf(slot: number, written: boolean): { position: Vec3; rotation: Quat } {
+    const a = written ? this.written : this.poses;
+    const o = 7 * slot;
+    return { position: [a[o], a[o + 1], a[o + 2]], rotation: [a[o + 3], a[o + 4], a[o + 5], a[o + 6]] };
+  }
+
+  /** Member `i` (0 to count - 1). */
+  target(i: number): Target {
+    if (!(Number.isInteger(i) && i >= 0 && i < this.count)) throw new RangeError(`TargetGroup.target: no member ${i} (${this.count} targets)`);
+    return this.members[i];
+  }
+  /** The members, in order. */
+  get targets(): Target[] {
+    return [...this.members];
+  }
+
+  /**
+   * This frame's poses: 7 numbers per member (position xyz, rotation xyzw, normalised), `count`
+   * members long; the next `update`'s steps move what the members hold and drive from the last
+   * poses to these, as Target.set does. All or nothing: a pose that is not finite f32, or a zero
+   * quaternion, throws and changes nothing. `teleport` jumps every member (a respawn); the flag of
+   * several calls before a step is their OR. One upload of the whole run at the next step.
+   */
+  setPoses(poses: ArrayLike<number>, options: { teleport?: boolean } = {}): void {
+    this.world.setTargetGroup(this, poses, options.teleport === true, false);
+  }
+
+  /**
+   * This frame's poses from world matrices: 16 numbers per member, column-major 4x4 (a Three.js
+   * `Object3D.matrixWorld.elements`, or `Skeleton.bones[i].matrixWorld`, `count` of them in a
+   * row). The position is elements 12 to 14 and the rotation that of the upper 3x3 with each
+   * column divided by its length: a uniform scale is dropped (a target has none: what it holds is
+   * given in world units), a non-uniform scale, a skew, a zero column or a mirror throws. The last
+   * row is not read. Otherwise as setPoses.
+   */
+  setMatrices(matrices: ArrayLike<number>, options: { teleport?: boolean } = {}): void {
+    this.world.setTargetGroup(this, matrices, options.teleport === true, true);
+  }
+
+  /** Take every member out of the world (as Target.remove does each): their attachments go, the bodies they drive stop where they are, and their records are reused by later targets. */
+  remove(): void {
+    if (!this.live) return;
+    this.world.removeTargetGroup(this);
   }
   /** @internal */
   markRemoved(): void {

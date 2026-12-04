@@ -24,7 +24,7 @@ The diagram is editable Mermaid; arrows describe source-inspected responsibiliti
 ```mermaid
 flowchart TD
   App[Consumer or examples] --> World[World / Body / Joint / WorldJoint]
-  App --> Deformable[ParticleSet / DistanceConstraints / Attachment / Target]
+  App --> Deformable[ParticleSet / DistanceConstraints / Attachment / Target / TargetGroup]
   Deformable --> World
   World --> Commands[Masked commands, lifetime identity, capacity checks]
   World --> TimeDebt[CPU time debt / droppedTime; not GPU timing]
@@ -133,7 +133,12 @@ flowchart TD
   `DistanceConstraints`, `Attachment` and `Target` handles, which `World.flush` turns into the
   solver's host-side writes (`writeParticleSlots`, `releaseParticleSlots`, `setParticleCount`,
   `setParticleMass`, `appendDistances`, `setDistanceStiffness`, `appendParticleJoints`,
-  `writeTargets`, `linkTarget`, `unlinkTarget`); no WGSL changed. [`ParticleMesh`](../src/lib/mesh.ts)
+  `writeTargets`, `linkTarget`, `unlinkTarget`); no WGSL changed. Since D2-1 (2026-12-03, STE-3655)
+  `World.addTargets` makes a `TargetGroup` of contiguous target records that `World.writeTargetPoses`
+  writes as one range (one `writeTargets` call, one upload per step in which the group was set;
+  packing of 7-number poses and column-major matrices in [`target-poses.ts`](../src/lib/target-poses.ts)),
+  and `TargetStage3D.write` packs poses into its host copy with no allocation per pose; no WGSL
+  changed. [`ParticleMesh`](../src/lib/mesh.ts)
   draws the region from the body buffer. A World made without either option makes, compiles,
   writes and dispatches what it did before (fake-device fingerprint against `main`,
   `tests/world-particles.test.ts`). The 2D GPU solver (`GpuSolver2D`, not exported from the package) took the first
@@ -704,6 +709,7 @@ device, settings and provenance must accompany performance claims.
 | `src/avbd3d/gpu/`, `src/avbd2d/gpu/`, `src/avbd2d/soa/` | GPU kernels/layouts and 2D CPU SoA validation path (test and benchmark only: the 2D playground offers the reference and the WebGPU solver, 2026-12-03) |
 | `src/avbd3d/gpu/solve-stage.ts` | The 3D solve stage's host (layouts, pipelines, solve, integrate and pass-constant groups, pre-pass and primal-pass lists, solve encode and pass-constant upload over a `SolveStorage`; 2026-12-03) |
 | `src/avbd3d/gpu/targets.ts`, `wgsl-targets.ts` | Kinematic targets (D1-6, STE-3654, 2026-12-03): the `applyTargets` (before `warmStartJoints`) and `moveTargetAnchors` (after it) pre-passes, their layout and group, and the host copies of the target and link records; made only with `maxTargets > 0` |
+| `src/lib/target-poses.ts` | Target groups' bulk poses (D2-1, STE-3655, 2026-12-03): validation and packing of 7-number poses and column-major 4x4 matrices into a group's preallocated `Float64Array`, with no allocation per target |
 | `src/avbd3d/gpu/collision-stage.ts` | The 3D collision stage's host (broadphase, contacts, args, refs and sensor layouts, pipelines and groups, collision encode over a `CollisionStorage`, the backend's context built there; 2026-12-03) |
 | `src/core/` | Dimension-neutral GPU helpers shared by the 2D and 3D pipelines: shared layout constants and WGSL, prefix scan, topology kernels (2026-12-02); `topology-stage.ts`, the topology stage's host (layout, pipelines, bind groups, adjacency and colouring encode over a `TopologyStorage`; used by the 3D and 2D solvers, 2D since PR 7 part 1, 2026-12-03); `buffer-spec.ts`, the buffer descriptor's row type, record helpers and label, usage and scan-size functions that both dimensions' descriptor tables use (2026-12-03) |
 | `src/scene/` | Scene spec: plain versioned scene data, hash and JSON (`spec.ts`, no solver imports), and the reference snapshots and loaders (`reference3d.ts`, `reference2d.ts`). Not a package entry point (2026-12-02; see [SCENE_SPEC](SCENE_SPEC.md)). Version 2 adds optional 3D `particles`, `elements` (`distance`, `attachment`), `materials` and `targets`, built by the 3D reference loader only; the Rapier backend refuses them, and the GPU backend refuses `materials` and `targets` since D1-4 and only `materials` since D1-6 (2026-12-03, STE-3654) |
@@ -1293,6 +1299,73 @@ world.update(frameSeconds);
     stiffness in steady state (the Eq. 19 decay balances the Eq. 16 ramp; DEFORMABLES_DESIGN §3).
   - Hard constraints build their multipliers over steps: a hard chain sags millimetres in its
     first steps.
+
+### Target groups (D2-1, 2026-12-03, STE-3655)
+
+Additive and opt-in on a World made with `maxTargets`; nothing changes for one made without it
+(fake-device fingerprint unchanged, `tests/world-particles.test.ts`). Source:
+[`particles.ts`](../src/lib/particles.ts), [`world.ts`](../src/lib/world.ts),
+[`target-poses.ts`](../src/lib/target-poses.ts); design: [SKELETON_COUPLING_DESIGN](SKELETON_COUPLING_DESIGN.md)
+§2.2 and §7.1. A skeleton's bones are one range of target records, posed with one call a frame.
+
+```ts
+const world = await World.create({ renderer, maxBodies: 64, maxTargets: 32, dt: 1 / 120 });
+const bones = world.addTargets(20)!;                  // null when no run of 20 free records is left
+bones.target(3).drive(forearmProxy);                  // each member is an ordinary Target
+world.attach(cape, 0, bones.target(7));
+const matrices = new Float32Array(16 * 20);           // reused: nothing is allocated per frame
+// each frame, after the animation and root.updateMatrixWorld(true):
+for (let i = 0; i < 20; i++) matrices.set(boneObjects[i].matrixWorld.elements, 16 * i);
+bones.setMatrices(matrices);                          // one validation loop; one upload at the next step
+world.update(frameSeconds);
+```
+
+- `world.addTargets(count, poses?) → TargetGroup | null`: `count` contiguous target records, first
+  fit into the free records (freed ones, then the unused tail); `poses` is 7 numbers per target
+  (position xyz, rotation xyzw), default every target at the origin with no rotation. A new group
+  is placed by a jump at its first step (as `addTarget`); a set before that step moves from there.
+  Null when no run fits. Throws without `maxTargets` and for a `count` that is not a positive integer.
+- `TargetGroup`: `count`, `first` (the first member's record), `alive`, `target(i)` (the same
+  `Target` handle each time), `targets`, `remove()`.
+- `group.setPoses(poses, { teleport? })`: 7 numbers per member, `count` members, a `Float32Array`
+  or any array. `group.setMatrices(matrices, { teleport? })`: 16 numbers per member, column-major
+  4x4 world matrices (`Object3D.matrixWorld.elements`, one after another). Both are all or nothing:
+  a call that throws changes nothing and writes nothing. The host path allocates nothing per
+  target: validation and packing run over typed arrays into the group's own buffer, and at the
+  next step the World writes the whole run with **one** `writeBuffer` (the first step after
+  `addTargets` is two: the placement, then the poses). A step with nothing set writes nothing;
+  the step after a frame that was set, with no new set, writes the run once more to hold it still
+  (as for a single target). Several calls before a step: the last one's poses, and a `teleport` in
+  any of them makes the step's write a teleport of every member (a respawn; an ordinary call is
+  motion, and driven bodies get a velocity). Interpolation across the steps of an `update` is
+  the single target's: step `k` of `n` is `(k + 1)/n` of the way from the last frame's poses.
+- **`setMatrices` and scale.** The position is elements 12 to 14. The rotation is that of the
+  upper 3x3 with each column divided by its length (a quaternion from the matrix by the usual
+  four-branch extraction, normalised). **A uniform scale is dropped**: a target has a position and
+  a rotation only, so the offsets of what it drives and holds are in world units, not bone units.
+  The bottom row is not read. Refused, with `TypeError` or `RangeError` naming the target: column
+  lengths differing by more than 1e-4 relative (non-uniform scale), a zero column, columns not
+  orthogonal (|cos| above 1e-3: shear), a mirror (negative determinant), a non-finite element read, a
+  translation that is not finite f32.
+- A member is a `Target`: `attach` and `drive` work on it (`world.attach(set, i, group.target(k))`,
+  `group.target(k).drive(body)`), `target.position`/`rotation` read the group's poses as last set,
+  and `world.targets` lists it. Its pose is the group's: **`member.set` and `member.remove` throw**
+  (a member written alone would be overwritten by the group's next write, and a freed record inside
+  a run would be written over a later owner's). `group.remove()` removes every member as
+  `Target.remove` does (attachments go, driven bodies stop where they are) and gives the run back.
+- `three-avbd` exports `TargetGroup`; `TargetStage3D.write` (reached by `GpuSolver3D.writeTargets`)
+  is allocation-free per pose and unchanged in what it writes and throws.
+- Measured (host JavaScript only, stub device, Node 25, M4 Max, 500 frames after 200 warm-up, 2026-12-03,
+  other jobs running on the machine; not GPU time, and no claim for the M1 or GTX 1080): the stage
+  write at 150 / 1,500 targets 0.011 / 0.091 ms a frame (the design's per-pose-array path: 0.133 /
+  1.27); `setPoses` 0.007 / 0.039 ms; `setMatrices` 0.015 / 0.134 ms; `setMatrices` plus a
+  `World.step` 0.024 / 0.245 ms against 0.075 / 0.624 ms for one `Target.set` per target and a
+  step (150 / 1,500 uploads a frame against one). Heap growth over 3,000 `setPoses` calls at 1,500
+  targets was 4.3 MB (about 1.4 kB a call, a few boxed numbers; no object per pose).
+- Limits: a group is written whole (every member's record each time any is set; one call poses
+  all of them), and a skeleton under a non-uniformly scaled parent has no rigid pose to give.
+  Three.js updates `matrixWorld` in `updateMatrixWorld` (which `render` also calls): read the
+  matrices after the animation update and `root.updateMatrixWorld(true)`, or they are a frame old.
 
 ### Drawing: `BodyMesh`
 
