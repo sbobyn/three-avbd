@@ -1344,23 +1344,135 @@ worker's step). Docs/API.md has the dated map and the contract.
   finds the first touch of each triangle (checked by a mutation of the kernel, not by a second oracle); the 20k
   heap row is noise; timings are from a loaded machine.
 
+### 2026-12-03, STE-3343: WC-8 (heightfields: spheres and particles)
+
+Source: branch `ste-3343-heightfield` from `main` at `6eafcf6` (WC-4), merged with `main` at `4726509` (WC-5 and
+sleeping). Code: the grid, quantisation, on-the-fly
+active edges and the snapshot's mesh in [`src/queries/heightfield.ts`](../src/queries/heightfield.ts); the record in
+[`geometry-buffer.ts`](../src/avbd3d/gpu/geometry-buffer.ts) (`packHeightfieldRecord`, `HEIGHTFIELD_HEADER`); the
+cell walk and the cell DDA ray in [`wgsl-heightfield.ts`](../src/avbd3d/gpu/wgsl-heightfield.ts); the
+`heightfields` variants of `makeMeshWalkWGSL` ([`wgsl-mesh.ts`](../src/avbd3d/gpu/wgsl-mesh.ts)),
+`makeGeometryContactsWGSL` ([`wgsl-geometry.ts`](../src/avbd3d/gpu/wgsl-geometry.ts)) and `makeRaycastWGSL`
+([`raycast.ts`](../src/avbd3d/gpu/raycast.ts)); `useGeometry(heightfields)` in
+[`collision-stage.ts`](../src/avbd3d/gpu/collision-stage.ts) and `prepareHeightfields` in
+[`solver.ts`](../src/avbd3d/gpu/solver.ts); `World.addHeightfield` in [`world.ts`](../src/lib/world.ts) with
+[`heightfield.ts`](../src/lib/heightfield.ts); `capabilities.heightfields`; the snapshot's `heightfield` kernel in
+[`kernels.ts`](../src/queries/snapshot/kernels.ts). Tests: [`tests/heightfield.test.ts`](../tests/heightfield.test.ts)
+(the record, edges against `cookTriangleMesh`, case 11 and the compile order, refusals, warnings; fake device) and
+[`tests-gpu/heightfield.gpu.test.ts`](../tests-gpu/heightfield.gpu.test.ts) (cases 2 for spheres, 5, 8, 10, scale,
+a sheet, rays). Measured values: FINDINGS "Heightfields".
+
+**Unchanged without a heightfield.** The heightfield code is a variant of three modules (the mesh walk inside
+`geometryContacts`, `geometryContacts` and the geometry raycast), compiled only when a World adds a heightfield;
+the defaults' text (the mesh walk, both `geometryContacts` of WC-5, the four geometry raycasts) is byte-identical
+to `main` at `4726509`. A World with a static mesh and no heightfield logs the same fake-device fingerprint (two
+configurations, pinned from a checkout of `4726509` in `tests/heightfield.test.ts`). With capsules,
+`geometryContacts` is `makeGeometryContactsWGSL(true, true)`, in either order; capsules still return for a
+heightfield record. The first
+heightfield in a World that already has a mesh recompiles `geometryContacts` alone, on its existing layout; as the
+first geometry it compiles the same four modules a mesh does, with the variant in place of `geometryContacts`.
+No layout, binding, buffer or descriptor row is added: `geometryContacts` keeps 5 storage buffers and the raycast 6;
+solve and topology stay at 8.
+
+**Where this departs from §2 and §7.2, or settles what they left open, and why:**
+
+- **Grid.** Row i runs along z, column j along x, centred on the heightfield's own origin; local up is +y. Fixed
+  diagonal from (i, j) to (i + 1, j + 1): triangle 2c is (v00, v11, v01), 2c + 1 is (v00, v10, v11), c = i(columns
+  - 1) + j. There is no diagonal flag (§2 proposed one; nothing needs the other diagonal yet). Triangle ids are the
+  contact keys' triangle and the snapshot's `subshape`.
+- **Record.** A 4-vec4 header (kind 2, rows, columns, heights and holes offsets, height offset and scale as f32,
+  flags, box min and max, cell size), then u16 heights two to a word (the even sample in the low half) or f32
+  heights, then the hole bitset if any hole. Flag bit 1 is f32; bit 0 (double-sided) is never set.
+- **Heights.** u16 by default: the quantum is the range over 65,535 (a flat field has every sample at 0). Without `precision`, a range above 65.535 m (a quantum coarser than 1 mm) is stored as f32 with one
+  warning; `precision: 'u16'` keeps u16 anyway. Every CPU path (the edges, the snapshot's mesh, the tests'
+  oracles) uses the f32 heights the GPU decodes, so they agree to round-off.
+- **Placement.** `position` is where the heightfield's own origin goes (its grid centre at height 0); the body
+  sits at its box centre, as a mesh body does, with the offset kept as `body.heightfield.center`.
+- **Active edges** on the fly, with the cook's rule and its fixed 5° (no option): a boundary or hole-side edge is
+  active, an interior edge active when its convex crease is sharper than 5°; a vertex is active when one of its
+  six edges is. Checked equal to `cookTriangleMesh` (weld 0) of the same triangles, edge by edge.
+- **Cell cap.** At most 256 cells a pair (`HEIGHTFIELD_CELL_CAP`); a larger box reports the walk flag
+  (`geometryTruncated` bit 2, `STAGED_WALK`), as a mesh walk does, not the "bit 3" §2 named. The cell range is
+  widened by 1 mm (`HEIGHTFIELD_CELL_SLACK`) so a sphere on a seam tests both cells.
+- **Rays.** GPU rays walk the cells under the ray (a 2D DDA inside the box slab) and hit both sides, as GPU mesh
+  rays do. Snapshot queries (rays, overlaps, sweeps, closest points) use the mesh kernel over a query mesh built
+  from the grid on the first snapshot that has the body (an unsorted BVH, leaves of 4, by halving the cell
+  rectangle) instead of a cell walk of their own: one kernel to keep exact, at 120 B a cell of CPU heap (30 MiB
+  for 513², built in 0.2 s; 1025²: 120 MiB, 0.76 s). They are one-sided, as the mesh kernel is.
+- **Refusals** are the mesh's: fixed storage, sensors, SDF collisions, a collision backend, custom contact
+  shaders; `moveTo`, `setFixed`, `setSensor(true)` and the dynamic options throw. Other dynamic shapes warn once
+  (their own warning, `heightfield-shapes`) that they pass through.
+- **Not done:** capsules, boxes and hulls against heightfields (WC-5 and WC-6 first, then their cell walk),
+  heightfields in compounds (WC-10), CCD against heightfields (WC-13), the scene spec (WC-14), still-pair reuse,
+  editing heights in place, tiling helpers.
+
+**Bug found and fixed (pre-existing, WC-4).** `adapt` grew the staging buffer on a staging-only overflow
+(`OVERFLOW_GEOMETRY`), then, finding no contact capacity to grow, marked storage as at the device's limit, which
+switches the holding guard off: later steps that overflowed staging were solved with manifolds dropped. With 4,096
+spheres landing on a 513² heightfield at once, 16 of 19 overflowing steps went unheld and about 1,400 spheres fell
+through; the same surface as a static mesh lost as many. `adapt` now marks the limit only for an overflow it could
+not grow for (a few lines in [`solver.ts`](../src/avbd3d/gpu/solver.ts)); now all 369 overflowing steps are held
+and none is lost. No shader changed. A World without geometry never sets that bit.
+
+**Surprises.** A contact at a shared edge or vertex is named by whichever triangle the walk met first (cell order
+here, BVH order on a mesh), and a sphere touching more than four normals keeps a different four; both surfaces'
+contacts are subsets of the oracle's. Particles of 3 cm draped from 0.3 m pass 5-8 cm into a steep hill's flanks on
+the heightfield and on the same surface as a mesh alike (no CCD for particles); the test uses 5 cm particles.
+
+**Unverified.** The M1 and GTX 1080. A heightfield's record freed and reused in one flush. Heightfields together
+with capsule, box or hull contacts on meshes (other branches). Heights near the 1025 limit on the GPU (513² measured).
+
+### 2026-12-04, STE-3343: WC-8 (heightfields: capsules) and a terrain page
+
+Source: branch `ste-3343-heightfield-capsules` from `main` at `a53f888` (the first WC-8 slice, PR #180). Measured on
+the M4 Max only: [FINDINGS](FINDINGS.md) "Heightfields: capsules".
+
+- **Capsules collide with heightfields** through WC-5's capsule-triangle test unchanged: `capsuleContacts` accepts a
+  heightfield record as well as a mesh record, and the walk API it already calls (`meshBoxWalk`, `meshNextInBox`,
+  `meshTriangle`, `meshVertex`) dispatches to the cell walk in the heightfields variant. The cell walk's triangle
+  flags use the cook's bits and a heightfield's flags word never has the double-sided bit, so nothing else was
+  needed. Only the capsule and heightfield variant of `geometryContacts` changes
+  (`makeGeometryContactsWGSL(true, true)`); the other three variants are byte-identical to `a53f888`'s (SHA-256
+  pinned in `tests/heightfield.test.ts`). The "passes through" warning now names boxes and hulls only.
+- **Acceptance**, mirroring WC-5 (`tests-gpu/heightfield-capsule.gpu.test.ts`): an f64 oracle of the WC-5 rules over
+  the heightfield's triangles in the walk's order; agreement with the same triangles as a static mesh; five seam
+  runs against a box floor; resting lying across seams, along a seam and standing, and rolling down a quantised 10°
+  slope against a box ramp (`bodyFrameInertia`); 4,096 capsules on a 513² terrain against the same surface as a
+  mesh. Two first-run bounds were restated with reasons recorded in the test and FINDINGS: a few edge- and
+  corner-placed buried capsules in the oracle case (f32 ties, as in WC-5's first run), and the scale case's
+  single deepest capsule (run-to-run variation) and slot-merge "truncation" (bit 1, by design).
+- **Walk order matters only where WC-5 said it would.** Against the mesh the deepest contact differs on 5.1% of
+  touching capsules in the oracle case: slots that merged a fifth normal keep different points in id order and BVH
+  order, and f32 breaks face-or-edge ties differently with the mesh's corner order. In each of those the
+  heightfield's deepest contact is the oracle's.
+- **Terrain page** (`examples/terrain.ts`, scene `examples/terrain-scene.ts`, gallery entry): 500 to 64,000 spheres
+  and capsules over a 513² heightfield generated in code, the ground drawn from the body's own grid. Checked
+  headless (`tests-gpu/terrain.gpu.test.ts`, `tests/terrain.test.ts`); **not yet viewed in a browser**.
+- **Not done:** boxes and hulls against heightfields (after WC-6), heightfields in compounds (WC-10), CCD against
+  heightfields (WC-13), the scene spec and its bench rows (WC-14).
+
+**Unverified.** The M1 and GTX 1080. The terrain page in a browser (drawing, frame time, controls). Capsules on
+heightfields together with WC-6's box and hull contacts on meshes (another branch).
 ### 2026-12-04, STE-3343: WC-6 (boxes and hulls against triangles)
 
-Source: branch `ste-3343-box-hull-mesh` on `main` at `9ec4ee3`. Code: [`wgsl-geometry-poly.ts`](../src/avbd3d/gpu/wgsl-geometry-poly.ts)
+Source: branch `ste-3343-box-hull-mesh` from `main` at `9ec4ee3`, merged with `main` at `df95f4f`. Code: [`wgsl-geometry-poly.ts`](../src/avbd3d/gpu/wgsl-geometry-poly.ts)
 (`GEOMETRY_OBB_WGSL`, `makePolyTriangleWGSL`: `polyTriangle`, the clips, slots and `polyContacts`;
-`makePolyBranchWGSL`), its inclusion and the capsule walk's filter in [`wgsl-geometry.ts`](../src/avbd3d/gpu/wgsl-geometry.ts)
-(`makeGeometryContactsWGSL(capsules, boxes, hulls)`), `CollisionStage.useGeometryShapes` and the solver's
-`noteMeshShape` (from `pack`), and the World's pass-through warning removed. Tests:
+`makePolyBranchWGSL`), its inclusion in [`wgsl-geometry.ts`](../src/avbd3d/gpu/wgsl-geometry.ts)
+(`makeGeometryContactsWGSL(capsules, heightfields, boxes, hulls)`), `CollisionStage.useGeometryShapes` and
+`useGeometryMeshes`, the solver's `noteMeshShape` (from `pack`) and `prepareGeometry`, and the World's mesh
+pass-through warning removed. Tests:
 [`tests-gpu/box-hull-mesh.gpu.test.ts`](../tests-gpu/box-hull-mesh.gpu.test.ts) (cases 2, 3, 5, stacking, ramp,
-the query volume, a 4,096-body pour) and [`tests/mesh-variant.test.ts`](../tests/mesh-variant.test.ts). Measured
+the query volume, a heightfield World, a 4,096-body pour), [`tests/mesh-variant.test.ts`](../tests/mesh-variant.test.ts)
+and one case in [`tests/heightfield.test.ts`](../tests/heightfield.test.ts). Measured
 values: FINDINGS "Boxes and hulls against static meshes".
 
-**Variants.** A dynamic box (or sail) and a native hull each add their part to `geometryContacts` once a mesh exists,
-in either order; boxes only, hulls only or both, with or without capsules (six variants, all compiled on Dawn/Metal).
+**Variants.** A dynamic box (or sail) and a native hull each add their part to `geometryContacts` once a static mesh
+exists (a heightfield is not one: `prepareGeometry` marks it), in either order; boxes only, hulls only or both, with or without capsules (six variants, all compiled on Dawn/Metal) and heightfields
+(boxes and hulls with the heightfield variant compiled and stepped in the heightfield World case).
 Only that pipeline is rebuilt, on the same 5-buffer layout; `emitStaged`, the args kernels and the routing broadphases
-are unchanged, and a mesh World without dynamic capsules, boxes or hulls compiles WC-4's modules byte for byte
-(pinned). The capsule variant's text changed (the query-volume filter below). On an 8-buffer device a hull collides
-as its box. Compounds are still refused (WC-10).
+are unchanged, and every variant without boxes or hulls is `main`'s text byte for byte (WC-4's and WC-8's pins pass
+unedited). Boxes and hulls do not collide with heightfields yet (their walk is mesh-only; the heightfield warning
+stands). On an 8-buffer device a hull collides as its box. Compounds are still refused (WC-10).
 
 **The rule as built** (§1.3's box and hull rows, made precise), in the shape's own frame:
 
@@ -1382,9 +1494,12 @@ as its box. Compounds are still refused (WC-10).
   corners and the mesh's rotation (the same every step).
 - **Keys:** `(triangle << 5) | feature`, features 1-15 (triangle face, clip index), 16-29 (shape face), 30 (edge
   pair); not rolling, so static friction pins anchors as box contacts do. Warm start: WC-4's `emitStaged` unchanged.
-- **Query volume (WC-5 finding 1, capsules too):** the walk's box is the shape's own box turned into the mesh's frame,
-  and a candidate that misses the shape's box (`obbTouches`: its three axes and the triangle's normal) is neither
-  tested nor counted toward the 64-triangle cap.
+- **Query volume (WC-5 finding 1, boxes and hulls):** the walk's box is the shape's own box turned into the mesh's
+  frame, and a candidate that misses the shape's box (`obbTouches`: its three axes and the triangle's normal) is
+  neither tested nor counted toward the 64-triangle cap. The same filter on the capsule walk was built and measured
+  (8 of 8 diagonal 2 m capsules on 0.2 m cells over the cap before, 0 after) but is not in this change: merging
+  `main` brought WC-8's SHA-256 pin of the WC-5 capsule module (`tests/heightfield.test.ts`), which it changes, and
+  pins are not edited without the owner; it waits on that decision.
 
 **Where this departs from §1.3-§1.6, and why:**
 
@@ -1408,4 +1523,4 @@ warm start rotate its friction by 90° when a contact normal's noise crosses tha
 
 **Unverified.** The M1 and GTX 1080; step times on an idle GPU (the pour's were taken with two other `pnpm check`
 runs on the machine); shapes longer than the cap allows on 0.1 m cells (4 of 8 still truncated); tunnelling of thin
-shapes (WC-13).
+shapes (WC-13); boxes and hulls on heightfields.

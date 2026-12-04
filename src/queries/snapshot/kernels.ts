@@ -9,6 +9,12 @@ import { hullKernel } from './hull.ts';
 import { meshKernel } from './mesh.ts';
 import { sphereKernel } from './sphere.ts';
 
-export const KERNELS: readonly ShapeKernel[] = [boxKernel, sphereKernel, hullKernel, capsuleKernel, meshKernel];
+/**
+ * A heightfield (STE-3343 WC-8) is answered by the mesh kernel over its grid's triangles
+ * (src/queries/heightfield.ts heightfieldQueryMesh, the source's `mesh`): one-sided, `subshape` its triangle id.
+ */
+const heightfieldKernel: ShapeKernel = { ...meshKernel, shape: 'heightfield' };
+
+export const KERNELS: readonly ShapeKernel[] = [boxKernel, sphereKernel, hullKernel, capsuleKernel, meshKernel, heightfieldKernel];
 
 export const KERNEL_INDEX: ReadonlyMap<string, number> = new Map(KERNELS.map((k, i) => [k.shape, i]));

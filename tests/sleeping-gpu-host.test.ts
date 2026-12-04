@@ -40,9 +40,18 @@ test('without sleep, a World makes, writes, compiles, binds and dispatches exact
   assert.deepEqual([sha(log), log.length], PINNED.world);
 });
 
-const SLEEP_ENTRIES = new Set(['sleepBegin', 'wakeRequests', 'probeMovers', 'wakeApply', 'wakeArgs', 'unparkContacts', 'unparkJoints', 'sleepFlip', 'sleepInit', 'sleepEdges', 'sleepFlatten', 'sleepTally', 'sleepDecide', 'parkArgs', 'parkContacts', 'parkJoints']);
-const SLEEP_BUFFERS = new Set(['sleep state', 'sleep args', 'parked contacts']);
-const SLEEP_LAYOUTS = new Set(['sleep start 3d', 'sleep end 3d', 'sleep probe 3d', 'sleep args 3d']);
+test('a World made with sleep undefined or false is the World made without it (S3 part 2)', async () => {
+  for (const extra of [{ sleep: undefined }, { sleep: false }]) {
+    const log = await rigidWorld(extra);
+    assert.deepEqual([sha(log), log.length], PINNED.world, JSON.stringify(extra));
+  }
+});
+
+const SLEEP_ENTRIES = new Set(['sleepBegin', 'wakeRequests', 'probeMovers', 'wakeApply', 'wakeArgs', 'unparkContacts', 'unparkJoints', 'sleepFlip', 'sleepInit', 'sleepEdges', 'sleepFlatten', 'sleepTally', 'sleepDecide', 'parkArgs', 'parkContacts', 'parkJoints',
+  // S4: a sleeping World's contact watch holds pairs across sleep (src/lib/contacts.ts heldWGSL)
+  'holdNote', 'holdCarry']);
+const SLEEP_BUFFERS = new Set(['sleep state', 'sleep args', 'parked contacts', 'contact slots']);
+const SLEEP_LAYOUTS = new Set(['sleep start 3d', 'sleep end 3d', 'sleep probe 3d', 'sleep args 3d', 'contact events held']);
 
 /** The log without the sleep stage's own lines (and the dispatches of its pipelines, and its request pass). */
 function withoutSleep(log: string[]): { rest: string[]; sleep: string[] } {
@@ -62,7 +71,7 @@ function withoutSleep(log: string[]): { rest: string[]; sleep: string[] } {
       inSleepPipe = SLEEP_ENTRIES.has(label);
       mine = inSleepPipe || inSleepPass;
     } else if (kind === 'group' || kind === 'd' || kind === 'i') mine = inSleepPipe || inSleepPass;
-    else if (kind === 'module') mine = /fn (sleepBegin|wakeApply|sleepInit|probeMovers)\(/.test(line);
+    else if (kind === 'module') mine = /fn (sleepBegin|wakeApply|sleepInit|probeMovers|holdCarry)\(/.test(line);
     else if (kind === 'pipeline') mine = SLEEP_ENTRIES.has(words[1]);
     else if (kind === 'layout') mine = [...SLEEP_LAYOUTS].some((l) => line.startsWith(`layout ${l} `));
     else if (kind === 'bind') mine = [...SLEEP_LAYOUTS].some((l) => line.startsWith(`bind ${l} `));
@@ -81,6 +90,43 @@ test('with sleep, everything a solver did without it is still done, in order; wh
     assert.deepEqual(rest, plain, `${name}: the default's lines`);
     assert.ok(sleep.some((l) => l.startsWith('pipe sleepDecide')) && sleep.some((l) => l.startsWith('buf parked contacts')), `${name}: the sleep stage ran`);
   }
+});
+
+test('a World with sleep: everything it did without is still done, in order; the pushes read a sleeping body\'s kept mass', async () => {
+  const plain = await rigidWorld({});
+  const { rest, sleep } = withoutSleep(await rigidWorld({ sleep: true }));
+  // The one default module that changes with sleep: the pushes, which bind the sleep state (a fourth
+  // binding) and read a sleeping body's kept mass in place of the 0 its record holds; nothing else
+  const isPush = (l: string) => l.startsWith('module') && l.includes('struct Push');
+  const pushPlain = plain.find(isPush)!.split('\n');
+  const pushSleep = rest.find(isPush)!.split('\n');
+  assert.deepEqual(pushPlain.filter((l) => !pushSleep.includes(l)), ['  let mass = bodies[b + 4u].w;']);
+  assert.deepEqual(pushSleep.filter((l) => !pushPlain.includes(l)).map((l) => l.replace(/\d+u \+ slot/g, 'Nu + slot')), [
+    '@group(0) @binding(3) var<storage, read> sleep: array<u32>;',
+    '  var mass = bodies[b + 4u].w;',
+    '  let slot = bitcast<u32>(p.lin.w);',
+    '  if (mass <= 0.0 && (sleep[Nu + slot] & 1u) != 0u) { mass = bitcast<f32>(sleep[Nu + slot]); }',
+  ]);
+  const normal = (log: string[]) => log.map((l) => (isPush(l) ? 'module pushes' : l === 'bind auto bodies 3d,pushes,push count,sleep state' ? 'bind auto bodies 3d,pushes,push count' : l));
+  assert.deepEqual(normal(rest), normal(plain));
+  assert.ok(sleep.some((l) => l.startsWith('pipe sleepDecide')), 'the sleep stage ran');
+});
+
+test('S4: a sleeping World\'s contact watch is the same watch (its module, layout and dispatches) plus its held-pairs pass, at 7 storage buffers', async () => {
+  const plain = await rigidWorld({});
+  const slept = await rigidWorld({ sleep: true });
+  const watch = (log: string[]) => log.filter((l) => l.startsWith('module') && l.includes('fn touching('));
+  assert.equal(watch(plain).length, 1);
+  assert.deepEqual(watch(slept), watch(plain), 'the event module is byte-identical');
+  const { sleep } = withoutSleep(slept);
+  const held = sleep.find((l) => l.startsWith('layout contact events held '))!;
+  const entries: GPUBindGroupLayoutEntry[] = JSON.parse(held.slice('layout contact events held '.length));
+  assert.deepEqual(entries.map((e) => e.buffer!.type), ['read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'storage', 'storage', 'read-only-storage', 'uniform']);
+  // In the events pass, between touching and ended, every step that reports
+  const order = slept.filter((l) => /^pipe (touching|holdNote|holdCarry|ended)$/.test(l));
+  assert.ok(order.length >= 4);
+  for (let k = 0; k < order.length; k += 4) assert.deepEqual(order.slice(k, k + 4), ['pipe touching', 'pipe holdNote', 'pipe holdCarry', 'pipe ended']);
+  assert.ok(sleep.some((l) => l.startsWith('buf contact slots ')));
 });
 
 test('with sleep, its layouts stay within 8 storage buffers, and the solve and topology layouts are unchanged', () => {

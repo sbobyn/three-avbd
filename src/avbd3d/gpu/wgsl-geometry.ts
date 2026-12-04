@@ -128,9 +128,11 @@ export const GEOMETRY_SAME_POINT = 1e-3;
  * (CAPSULE_PARALLEL), else that one point. On an active vertex: that one point. Up to GEOMETRY_SLOTS manifolds a
  * pair by normal, as spheres'; a slot keeps the normal of its deepest point and two points, those nearest each
  * end of the segment (a capsule lying across many triangles keeps its two extreme contacts). Keys:
- * (triangle << 5) | feature (| GEOMETRY_SECOND_END) | SDF_ROLLING_BIT, as capsules' own contacts roll.
+ * (triangle << 5) | feature (| GEOMETRY_SECOND_END) | SDF_ROLLING_BIT, as capsules' own contacts roll. With
+ * `heightfields` (STE-3343 WC-8), capsules walk heightfield records too, through the walk's heightfield variant
+ * (the same triangle test and slots); without, the text is WC-5's, byte for byte.
  */
-const CAPSULE_TRIANGLE_WGSL = /* wgsl */ `
+const CAPSULE_TRIANGLE_WGSL = (heightfields = false): string => /* wgsl */ `
 // --- Capsules against triangles (WC-5) ---------------------------------------------------------------------
 const SHAPE_CAPSULE = ${SHAPE_CAPSULE}.0;
 const CAPSULE_PARALLEL = ${CAPSULE_PARALLEL};
@@ -279,7 +281,7 @@ fn capsuleTriangle(p0: vec3f, d: vec3f, r: f32, thickness: f32, a: vec3f, b: vec
 fn capsuleContacts(pr: vec2u, m: u32, o: u32) {
   let h = u32(SHAPE_GEOMETRY - bodies[m].angVel.w + 0.5);
   let h1 = geometry[h + 1u];
-  if (geometry[h].x != MESH_KIND) { return; }
+  if (geometry[h].x != MESH_KIND${heightfields ? ' && geometry[h].x != HEIGHTFIELD_KIND' : ''}) { return; }
   let r = bodies[o].size.x * 0.5;
   let halfLength = max(bodies[o].size.y * 0.5 - r, 0.0);
   let qm = bodies[m].rot;
@@ -304,25 +306,17 @@ fn capsuleContacts(pr: vec2u, m: u32, o: u32) {
   var slots = 0u;
   var report = 0u;
   var tested = 0u;
-  // The capsule's own box (WC-6): candidates of the walk's axis-aligned box that miss it are neither tested nor counted
-  let toCapsule = qconj(qmul(qconj(qm), bodies[o].rot));
-  let pc = p0 + d * 0.5;
-  let he = obbPad(vec3f(r, halfLength + r, r));
   var walk = meshBoxWalk(h, min(p0, p0 + d) - vec3f(r), max(p0, p0 + d) + vec3f(r));
   loop {
     let t = meshNextInBox(&walk);
     if (t == MESH_DONE) { break; }
-    let tv = meshTriangle(&walk, t);
-    let ta = meshVertex(&walk, tv.x);
-    let tb = meshVertex(&walk, tv.y);
-    let tc = meshVertex(&walk, tv.z);
-    if (!obbTouches(qrotate(toCapsule, ta - pc), qrotate(toCapsule, tb - pc), qrotate(toCapsule, tc - pc), he)) { continue; }
     if (tested >= GEOMETRY_TRIANGLE_CAP) {
       report |= STAGED_TRIANGLE_CAP;
       break;
     }
     tested += 1u;
-    let hit = capsuleTriangle(p0, d, r, thickness, ta, tb, tc, tv.w, meshDouble);
+    let tv = meshTriangle(&walk, t);
+    let hit = capsuleTriangle(p0, d, r, thickness, meshVertex(&walk, tv.x), meshVertex(&walk, tv.y), meshVertex(&walk, tv.z), tv.w, meshDouble);
     if (hit.count == 0u) { continue; }
     // The slot of the nearest normal; a new one past the merge angle while there is room
     var best = 0u;
@@ -397,10 +391,14 @@ const CAPSULE_BRANCH = `  // Capsules (WC-5): their own walk, triangle test and 
 /**
  * geometryContacts: params (uniform), bodies, pairs, geometry (read), staging, counters (read-write). With
  * `capsules` (a solver that has capsules as well as a mesh, STE-3343 WC-5), capsules collide too
- * (CAPSULE_TRIANGLE_WGSL); with `boxes` (dynamic boxes or sails) or `hulls` (dynamic native hulls), those do
- * (WC-6, ./wgsl-geometry-poly.ts). Without any, the text is the WC-4 module's, byte for byte.
+ * (CAPSULE_TRIANGLE_WGSL); without, the text is the WC-4 module's, byte for byte. With `heightfields` (a solver
+ * that has had a heightfield, STE-3343 WC-8), spheres, particles and (with `capsules`) capsules walk heightfield
+ * records too (makeMeshWalkWGSL's heightfield variant: the same triangle tests, slots and staging); without, the
+ * text is as without heightfields. With `boxes` (dynamic boxes or sails) or `hulls` (dynamic native hulls), those
+ * collide with meshes too (WC-6, ./wgsl-geometry-poly.ts; not with heightfields yet); without, the text is as
+ * without them.
  */
-export const makeGeometryContactsWGSL = (capsules = false, boxes = false, hulls = false): string => /* wgsl */ `
+export const makeGeometryContactsWGSL = (capsules = false, heightfields = false, boxes = false, hulls = false): string => /* wgsl */ `
 ${PRELUDE_3D}${CONSTANTS}
 const MESH_KIND = ${GEOMETRY_KIND.MESH}u;
 const MESH_FLAG_DOUBLE_SIDED = ${MESH_FLAG_DOUBLE_SIDED}u;
@@ -424,7 +422,7 @@ const STAGED_WALK = ${STAGED_WALK}u;
 @group(0) @binding(3) var<storage, read> geometry: array<vec4u>;
 @group(0) @binding(4) var<storage, read_write> staging: array<vec4u>;
 @group(0) @binding(5) var<storage, read_write> counters: array<atomic<u32>>;
-${makeMeshWalkWGSL('geometry')}
+${makeMeshWalkWGSL('geometry', heightfields)}
 fn isGeometry(i: u32) -> bool {
   return bodies[i].angVel.w < SHAPE_GEOMETRY + 0.5;
 }
@@ -508,7 +506,7 @@ fn sphereTriangle(p: vec3f, R: f32, thickness: f32, a: vec3f, b: vec3f, c: vec3f
   return out;
 }
 
-${capsules || boxes || hulls ? GEOMETRY_OBB_WGSL : ''}${capsules ? CAPSULE_TRIANGLE_WGSL : ''}${boxes || hulls ? makePolyTriangleWGSL(hulls, GEOMETRY_SLOTS) : ''}@compute @workgroup_size(64)
+${boxes || hulls ? GEOMETRY_OBB_WGSL : ''}${capsules ? CAPSULE_TRIANGLE_WGSL(heightfields) : ''}${boxes || hulls ? makePolyTriangleWGSL(hulls, GEOMETRY_SLOTS) : ''}@compute @workgroup_size(64)
 fn geometryContacts(@builtin(global_invocation_id) gid: vec3u) {
   let cap = params.pairCapacity;
   let k = gid.x;
@@ -525,7 +523,7 @@ ${capsules ? CAPSULE_BRANCH : ''}${boxes || hulls ? makePolyBranchWGSL(boxes, hu
   if (!(shape == SHAPE_SPHERE || particle)) { return; }
   let h = u32(SHAPE_GEOMETRY - bodies[m].angVel.w + 0.5);
   let h1 = geometry[h + 1u];
-  if (geometry[h].x != MESH_KIND) { return; }
+  if (geometry[h].x != MESH_KIND${heightfields ? ' && geometry[h].x != HEIGHTFIELD_KIND' : ''}) { return; }
   let r = bodies[o].size.x * 0.5;
   // A speculative particle (Params.up.w, particles only) is detected with its radius grown by the distance
   let pad = select(0.0, params.up.w, particle && params.up.w > 0.0 && bodies[o].size.w > 0.0);

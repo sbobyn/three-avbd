@@ -93,6 +93,53 @@ gpuTest('cloth: a plane built by addCloth is bit for bit the sheet built by hand
   handWorld.destroy();
 });
 
+gpuTest('cloth: a plane built by addCloth with strainLimit 0.02 is bit for bit the hand-built sheet with the limit on its edges, and the limit acts', async (device) => {
+  // STE-3653 D3-2 follow-up. Bound (stated before measuring): identical positions and velocities after
+  // 120 steps; the largest edge strain with the limit below the same cloth's without it.
+  const grid = new THREE.PlaneGeometry(1, 1, 11, 11);
+  const matrix = new THREE.Matrix4().makeRotationX(-Math.PI / 2).setPosition(0, 1, 0);
+  const base = { matrix, stretch: 2e3, bend: 200, density: 2, thickness: 0.02, friction: 0.4, pins: [0, 11] };
+  const create = () => World.create({ device, maxBodies: 4, maxParticles: 1024, gravity: [0, -9.81, 0], iterations: 10 });
+  const run = async (strainLimit: number) => {
+    const world = await create();
+    const cloth = world.addCloth(grid, { ...base, ...(strainLimit ? { strainLimit } : {}) })!;
+    for (let k = 0; k < 120; k++) world.step();
+    await world.read();
+    return { world, cloth };
+  };
+  const limited = await run(0.02);
+  const free = await run(0);
+  const { edges, bends } = reference(grid.index!.array);
+  const handWorld = await create();
+  const source = grid.getAttribute('position');
+  const positions: number[] = [];
+  const v = new THREE.Vector3();
+  for (let i = 0; i < source.count; i++) positions.push(...v.fromBufferAttribute(source, i).applyMatrix4(matrix).toArray());
+  const hand = handWorld.addParticles({ positions, masses: limited.cloth.set.masses, radius: 0.02, friction: 0.4 })!;
+  hand.pin(0);
+  hand.pin(11);
+  handWorld.addDistanceConstraints(hand, edges.flat(), { stiffness: 2e3, strainLimit: 0.02 });
+  handWorld.addDistanceConstraints(hand, bends.flat(), { stiffness: 200 });
+  for (let k = 0; k < 120; k++) handWorld.step();
+  await handWorld.read();
+  assert.deepEqual(limited.cloth.set.positions, hand.positions, 'positions identical to the bit');
+  assert.deepEqual(limited.cloth.set.velocities, hand.velocities, 'velocities identical to the bit');
+  const strain = (p: Float32Array) => {
+    let worst = 0;
+    for (let e = 0; e < edges.length; e++) {
+      const [a, b] = edges[e];
+      const rest = dist(at(positions, a), at(positions, b));
+      worst = Math.max(worst, dist(at(p, a), at(p, b)) / rest - 1);
+    }
+    return worst;
+  };
+  const [withLimit, without] = [strain(limited.cloth.set.positions), strain(free.cloth.set.positions)];
+  console.log(`cloth strain limit: identical to the hand-built sheet after 120 steps; largest edge strain ${(100 * withLimit).toFixed(2)}% with the limit, ${(100 * without).toFixed(2)}% without`);
+  assert.ok(withLimit < without, 'the limit acted');
+  assert.ok(limited.cloth.set.positions.every(Number.isFinite));
+  for (const w of [limited.world, free.world, handWorld]) w.destroy();
+});
+
 gpuTest('cloth: painted stiffness changes how far a hanging sheet stretches, and pin weights pin and soft-follow', async (device) => {
   // A 2 m × 0.5 m strip hung by its top row, left half soft (0.05 of the stiffness), right half stiff
   const run = async (stiffnessOf: (i: number, j: number) => number) => {

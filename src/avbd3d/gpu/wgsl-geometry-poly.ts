@@ -1,5 +1,5 @@
 // Boxes and hulls against static triangle meshes (STE-3343 WC-6, docs/WORLD_COLLIDERS_DESIGN.md §1.3-§1.6), and
-// the shape-box filter every non-sphere geometry walk uses. Text for wgsl-geometry.ts's geometryContacts module,
+// the shape-box filter of their walk. Text for wgsl-geometry.ts's geometryContacts module,
 // included only in the variants of a solver that has a static mesh and such a shape (makeGeometryContactsWGSL);
 // kept in its own file so the other geometry kinds' code (heightfields, WC-8) can grow beside it.
 //

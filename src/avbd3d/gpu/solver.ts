@@ -333,6 +333,12 @@ const GROW_AT = 0.8;
 /** Staged geometry manifolds the staging buffer starts with (STE-3343 WC-4); adapt grows it as contacts storage. */
 const INITIAL_STAGING = 1024;
 const GROW_TO = 2;
+/**
+ * Staged manifolds a body or particle gets before any readback (STE-3699): each step with geometry keeps the staging
+ * buffer at least this many per body slot and particle in use, so a pour landing between readbacks does not overflow
+ * it while adapt catches up (settled pours stage 0.2 to 1.2 a body; adapt still grows past it).
+ */
+const STAGING_PER_BODY = 1.5;
 
 /** GPU solver parameters: the reference's, plus nearest-anchor warm starts (see 2D findings). */
 export interface GpuParams3D extends SolverParams {
@@ -2584,7 +2590,7 @@ ${particleArgs}    ` }),
    */
   setFilters(indices: ArrayLike<number>, groups: ArrayLike<number>, collidesWith: ArrayLike<number>): void {
     this.manifoldsValid = false;
-    for (let k = 0; k < indices.length; k++) this.sleepRequest(indices[k], R_WAKE);
+    for (let k = 0; k < indices.length; k++) this.sleepRequest(indices[k], this.wakeBits(indices[k]));
     for (let k = 0; k < indices.length; ) {
       let e = k + 1;
       while (e < indices.length && indices[e] === indices[e - 1] + 1) e++;
@@ -2620,7 +2626,7 @@ ${particleArgs}    ` }),
       if (rates && !(rate(linear[k]) && rate(angular[k]))) throw new Error('GpuSolver3D.setBodyAux: damping rates must be finite (as f32) and at least 0');
     }
     const stride = BODY_AUX_FLOATS * 4;
-    for (let k = 0; k < indices.length; k++) this.sleepRequest(indices[k], R_WAKE);
+    for (let k = 0; k < indices.length; k++) this.sleepRequest(indices[k], this.wakeBits(indices[k]));
     for (let k = 0; k < indices.length; ) {
       let e = k + 1;
       while (e < indices.length && indices[e] === indices[e - 1] + 1) e++;
@@ -2694,15 +2700,33 @@ ${particleArgs}    ` }),
    * sensors; adding a geometry body does this anyway.
    */
   prepareGeometry(): void {
+    // A mesh (not a heightfield): dynamic boxes and hulls collide with it (WC-6), compiled with or before the path
+    this.collision.useGeometryMeshes();
     this.useGeometry();
   }
 
-  private useGeometry(): void {
-    if (this.collision.geometry) return;
+  /**
+   * Whether geometryContacts and raycasts on this solver walk heightfield records too (sticky from the first
+   * heightfield, STE-3343 WC-8): raycasts then need makeRaycastWGSL's heightfield variant.
+   */
+  get hasHeightfields(): boolean {
+    return this.collision.heightfields;
+  }
+
+  /** @internal prepareGeometry for a heightfield: the geometry path with geometryContacts' heightfield variant (once). */
+  prepareHeightfields(): void {
+    this.useGeometry(true);
+  }
+
+  private useGeometry(heightfields = false): void {
+    if (this.collision.geometry) {
+      if (heightfields) this.collision.useGeometry(true);
+      return;
+    }
     if (this.collisionBackend) throw new Error('GpuSolver3D: static meshes collide only through the built-in geometry path, not with a collision backend installed');
     if (this.fixed) throw new Error('GpuSolver3D: static meshes need adaptive storage (fixed storage plans no staging buffer for their contacts)');
     if (this.nativeSensors || this.sensorProof) throw new Error('GpuSolver3D: static meshes are not supported with sensors (their contacts are not prepared for sensors)');
-    this.collision.useGeometry();
+    this.collision.useGeometry(heightfields);
     this.storage.allocateStaging(INITIAL_STAGING);
     if (this.storage.contactBuffers) this.collision.bind();
   }
@@ -2715,6 +2739,21 @@ ${particleArgs}    ` }),
   private noteMeshShape(info: BodyInfo): BodyInfo {
     if (info.dynamic && !info.sphere && !info.capsule && !info.geometry) this.collision.useGeometryShapes(!info.hull, !!info.hull);
     return info;
+  }
+
+  /**
+   * Grow the staging buffer to STAGING_PER_BODY a body slot and particle in use, before encoding a step (STE-3699),
+   * and manifold storage with it: staged manifolds are emitted there, beside the body pairs' (the constructor's
+   * floor). Below INITIAL_STAGING / STAGING_PER_BODY bodies nothing changes.
+   */
+  private fitStaging(): void {
+    const floor = Math.ceil(STAGING_PER_BODY * (this.bodyCount + this.particleCount));
+    if (floor <= this.storage.stagingCapacity) return;
+    this.storage.allocateStaging(Math.max(floor, 1.25 * this.storage.stagingCapacity));
+    if (!this.storage.contactBuffers) return;
+    const manifolds = Math.max(4096, this.bodyCapacity) + floor;
+    if (manifolds > this.manifoldCapacity) this.allocateContacts(this.contactCapacity, this.pairCapacity, Math.max(manifolds, 1.25 * this.manifoldCapacity));
+    else this.collision.bind();
   }
 
   private useCapsules(): void {
@@ -2772,7 +2811,7 @@ ${particleArgs}    ` }),
     }
     const batch = new Map(slots.map((i, k) => [i, values[k]]));
     if (!this.nativeSensors && ![...batch.values()].some(Boolean)) return;
-    for (const i of batch.keys()) this.sleepRequest(i, R_WAKE);
+    for (const i of batch.keys()) this.sleepRequest(i, this.wakeBits(i));
     this.ensureNativeSensors();
     for (const [i, flag] of batch) this.writeNativeFlag(i, flag);
   }
@@ -2947,6 +2986,16 @@ ${particleArgs}    ` }),
     return this.sleepStage?.params ?? null;
   }
 
+  /**
+   * @internal The sleep state buffer and the word offsets of its per-slot state and kept-mass arrays
+   * (null without sleep), for host passes that need a sleeping body's mass (the World's pushes).
+   */
+  get sleepStateBinding(): { buffer: GPUBuffer; state: number; mass: number } | null {
+    if (!this.sleepStage) return null;
+    const o = sleepArrays(this.bodyCapacity);
+    return { buffer: this.sleepStage.sleepBuffer, state: o.state, mass: o.mass };
+  }
+
   private sleepRequest(slot: number, bits: number): void {
     if (!this.sleepStage) return;
     this.sleepStage.request(slot, bits);
@@ -2956,6 +3005,14 @@ ${particleArgs}    ` }),
   /** R_FORBID for a slot the user or a target keeps awake (a reset clears the GPU's flag; this sets it again). */
   private forbidden(slot: number): number {
     return this.userNoSleep.has(slot) || this.targetNoSleep.has(slot) ? R_FORBID : 0;
+  }
+
+  /**
+   * A change to body slot i that sleeping bodies may rest on (filters, aux, sensor flag): it wakes its
+   * island, and a fixed body probes the sleeping bodies it touches (they rest on it, it has no island).
+   */
+  private wakeBits(i: number): number {
+    return R_WAKE | (this.bodies[i] && !this.bodies[i].dynamic ? R_PROBE : 0);
   }
 
   /** Wake the islands of both endpoints of each joint slot (made, removed or changed). */
@@ -2989,14 +3046,17 @@ ${particleArgs}    ` }),
     }
   }
 
-  /** Wake the islands of block slots `slots` at the next step (an awake body's still time restarts). */
+  /**
+   * Wake the islands of block slots `slots` at the next step (an awake body's still time restarts); a
+   * fixed slot wakes the sleeping bodies it touches (it has no island of its own).
+   */
   wake(slots: ArrayLike<number>): void {
     if (!this.sleepStage) throw new Error('GpuSolver3D.wake: made without sleep (GpuSolverOptions.sleep)');
     for (let k = 0; k < slots.length; k++) {
       const i = slots[k];
       if (!(Number.isInteger(i) && i >= 0 && i < this.blockSlots)) throw new RangeError(`GpuSolver3D.wake: slot ${i} is not a block slot`);
     }
-    for (let k = 0; k < slots.length; k++) this.sleepRequest(slots[k], R_WAKE);
+    for (let k = 0; k < slots.length; k++) this.sleepRequest(slots[k], this.wakeBits(slots[k]));
   }
 
   /** Wake every island at the next step. */
@@ -3238,6 +3298,7 @@ ${particleArgs}    ` }),
       for (let i = 0; i < this.bodyCount && !this.anyDynamicRigid; i++) if (this.bodies[i].dynamic) this.anyDynamicRigid = true;
     }
     if (this.radiiDirty || this.noCollideTable.dirty) this.uploadStatics();
+    if (this.collision.geometry) this.fitStaging();
     const p = this.params;
     if (this.fixedColors) {
       const colors = this.fixedColors.map((color, index) => (this.lifecycle[index] & BODY_DISABLED) ? NO_COLOR : color);
@@ -3557,12 +3618,15 @@ ${particleArgs}    ` }),
     // demand with headroom. Overflow bits: 1 pairs, 2 contacts, 4 manifolds.
     const demand = this.extrapolatedDemand(counters);
     // Geometry pairs share the pair buffer (from its top); staged manifolds have their own buffer
+    let stagingGrew = false;
     if (this.hasGeometry) {
       demand.pairs += counters.geometryPairs ?? 0;
       const staged = counters.staged ?? 0;
       if ((counters.overflow & OVERFLOW_GEOMETRY) !== 0 || staged > GROW_AT * this.storage.stagingCapacity) {
+        const before = this.storage.stagingCapacity;
         this.storage.allocateStaging(Math.max(GROW_TO * staged, 1.25 * this.storage.stagingCapacity));
         this.collision.bind();
+        stagingGrew = this.storage.stagingCapacity > before;
       }
     }
     this.demand = demand;
@@ -3574,9 +3638,10 @@ ${particleArgs}    ` }),
     if (this.capacityCanGrow(contacts, pairs, manifolds)) {
       this.allocateContacts(contacts, pairs, manifolds);
       this.storageAtLimit = false;
-    } else if (counters.overflow !== 0) {
+    } else if ((counters.overflow & ~(stagingGrew ? OVERFLOW_GEOMETRY : 0)) !== 0) {
       // Overflowing at the device's binding limit: holding would stop the simulation for good, so
-      // such steps are solved with what fits again (and still counted)
+      // such steps are solved with what fits again (and still counted). A staging overflow the
+      // staging buffer just grew for is not at the limit: steps go on holding until it lands
       this.storageAtLimit = true;
     }
   }

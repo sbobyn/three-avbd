@@ -248,7 +248,7 @@ test('capsules (WC-5): a mesh World without them compiles WC-4\'s geometry modul
       world.addBox({ size: [0.3, 0.3, 0.3], position: [2, 1, 0] });
       world.addBox({ size: [0.3, 0.3, 0.3], position: [3, 1, 0] });
       world.step();
-      assert.deepEqual(geometryModules(f.modules.slice(boxesBefore)), [makeGeometryContactsWGSL(true, true, false)], 'the box variant over the capsule one');
+      assert.deepEqual(geometryModules(f.modules.slice(boxesBefore)), [makeGeometryContactsWGSL(true, false, true, false)], 'the box variant over the capsule one');
       assert.equal(warnings.length, 0);
       world.destroy();
 
@@ -272,9 +272,9 @@ test('capsules (WC-5): a mesh World without them compiles WC-4\'s geometry modul
 });
 
 test('boxes and hulls (WC-6): only a dynamic one with a mesh compiles their geometryContacts variant, in either order, with no layout added', async () => {
-  assert.equal(makeGeometryContactsWGSL(false, false, false), geometryContactsWGSL);
-  const boxes = makeGeometryContactsWGSL(false, true, false);
-  const both = makeGeometryContactsWGSL(false, true, true);
+  assert.equal(makeGeometryContactsWGSL(false, false, false, false), geometryContactsWGSL);
+  const boxes = makeGeometryContactsWGSL(false, false, true, false);
+  const both = makeGeometryContactsWGSL(false, false, true, true);
   assert.ok(boxes.includes('fn polyContacts(') && !boxes.includes('geometry[P.vs + v]') && both.includes('geometry[P.vs + v]'));
   assert.ok(!geometryContactsWGSL.includes('fn polyContacts(') && !makeGeometryContactsWGSL(true).includes('fn polyContacts('));
   // (Labelled layouts: a new dynamic body also makes the colouring scan's unlabelled ones)
@@ -341,7 +341,7 @@ test('boxes and hulls (WC-6): only a dynamic one with a mesh compiles their geom
         fourth.step();
         const settledHull = k.modules.length;
         fourth.addStaticMesh(floor());
-        assert.deepEqual(geometryModules(k.modules.slice(settledHull)), [makeGeometryContactsWGSL(false, false, true)], `${label}: hull then mesh`);
+        assert.deepEqual(geometryModules(k.modules.slice(settledHull)), [makeGeometryContactsWGSL(false, false, false, true)], `${label}: hull then mesh`);
         fourth.destroy();
       }
     }
