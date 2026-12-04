@@ -642,18 +642,22 @@ gpuTest('scale: 4,096 capsules dropped on a 513² heightfield settle without los
   // The first run broke two: truncated 2 on both surfaces, and the deepest capsule 4.58 cm on the heightfield against
   // 3.43 cm on the mesh. Truncated 2 is bit 1 (wgsl-geometry.ts STAGED_SLOTS): a capsule lying across the 0.5 m
   // cells of a bump met a fifth normal, merged into the nearest slot by design (decision 11); bits 0 and 2 (a pair
-  // past GEOMETRY_TRIANGLE_CAP triangles, a walk cut short) stayed clear. The deepest capsule is one capsule in a pile
-  // and moves between runs of the same seed (GPU ordering): 4.66, 3.51 and 4.58 cm on the heightfield, 3.38-3.43 on the
-  // mesh at seed 37; 3.28 against 3.29 cm at seed 41; 3.26 against 3.74 cm at seed 43. Below it the two depth
-  // distributions are alike (median 0.09 against 0.08 mm, 99th 1.73 against 1.71 cm, 99.9th 2.66 against 2.64 cm at
-  // seed 37). So: slot merges allowed, other truncation not; the 99th and 99.9th percentiles within 2 mm of the
-  // mesh's, and the deepest below 0.1 m (the loss threshold, half the radius)
+  // past GEOMETRY_TRIANGLE_CAP triangles, a walk cut short) stayed clear. The deepest capsules (past 2.5 cm) are
+  // single capsules rolling down slopes at 0.3-1.5 m/s (one manifold, no merged slot, at most one neighbour within
+  // 1.2 m), mostly the same capsules on both surfaces at about the same depth (566: 3.22 against 3.28 cm, 1314: 2.66
+  // against 2.64 cm); which one ends deepest varies between runs of the seed (GPU ordering): 4.66, 4.58, 4.51, 4.08
+  // and 3.51 cm on the heightfield against 3.31-3.43 cm on the mesh at seed 37; 3.28 against 3.29 cm at seed 41;
+  // 3.26 against 3.74 cm at seed 43. The distributions are alike: median 0.09 against 0.08 mm, 99th percentile
+  // 1.73-1.76 against 1.66-1.73 cm, 99.9th (four capsules) 2.66-2.95 against 2.62-2.65 cm over four runs. So: slot
+  // merges allowed, other truncation not; the 99th percentile within 2 mm of the mesh's and the 99.9th within 5 mm;
+  // the deepest below 0.1 m (the loss threshold, half the radius)
   assert.equal(field.lost, 0);
   assert.equal(mesh.lost, 0);
   assert.equal(c.overflow, 0);
   assert.equal((c.geometryTruncated ?? 0) & ~2, 0, 'no pair past the triangle cap, no walk cut short');
   assert.equal(field.overflowSteps, field.heldSteps, 'every overflowing step held');
-  for (const k of [1, 2]) assert.ok(field.percentiles[k] < mesh.percentiles[k] + 2e-3, `percentile ${k}: ${field.percentiles[k]} m (mesh ${mesh.percentiles[k]} m)`);
+  assert.ok(field.percentiles[1] < mesh.percentiles[1] + 2e-3, `99th percentile ${field.percentiles[1]} m (mesh ${mesh.percentiles[1]} m)`);
+  assert.ok(field.percentiles[2] < mesh.percentiles[2] + 5e-3, `99.9th percentile ${field.percentiles[2]} m (mesh ${mesh.percentiles[2]} m)`);
   assert.ok(field.deepest < 0.1, `deepest ${field.deepest} m (mesh ${mesh.deepest} m)`);
   assert.ok(field.ms < 3 * mesh.ms + 0.5, `heightfield ${field.ms} ms against mesh ${mesh.ms} ms a step`);
 });

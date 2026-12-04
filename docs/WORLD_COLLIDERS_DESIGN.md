@@ -1421,3 +1421,35 @@ the heightfield and on the same surface as a mesh alike (no CCD for particles); 
 
 **Unverified.** The M1 and GTX 1080. A heightfield's record freed and reused in one flush. Heightfields together
 with capsule, box or hull contacts on meshes (other branches). Heights near the 1025 limit on the GPU (513² measured).
+
+### 2026-12-04, STE-3343: WC-8 (heightfields: capsules) and a terrain page
+
+Source: branch `ste-3343-heightfield-capsules` from `main` at `a53f888` (the first WC-8 slice, PR #180). Measured on
+the M4 Max only: [FINDINGS](FINDINGS.md) "Heightfields: capsules".
+
+- **Capsules collide with heightfields** through WC-5's capsule-triangle test unchanged: `capsuleContacts` accepts a
+  heightfield record as well as a mesh record, and the walk API it already calls (`meshBoxWalk`, `meshNextInBox`,
+  `meshTriangle`, `meshVertex`) dispatches to the cell walk in the heightfields variant. The cell walk's triangle
+  flags use the cook's bits and a heightfield's flags word never has the double-sided bit, so nothing else was
+  needed. Only the capsule and heightfield variant of `geometryContacts` changes
+  (`makeGeometryContactsWGSL(true, true)`); the other three variants are byte-identical to `a53f888`'s (SHA-256
+  pinned in `tests/heightfield.test.ts`). The "passes through" warning now names boxes and hulls only.
+- **Acceptance**, mirroring WC-5 (`tests-gpu/heightfield-capsule.gpu.test.ts`): an f64 oracle of the WC-5 rules over
+  the heightfield's triangles in the walk's order; agreement with the same triangles as a static mesh; five seam
+  runs against a box floor; resting lying across seams, along a seam and standing, and rolling down a quantised 10°
+  slope against a box ramp (`bodyFrameInertia`); 4,096 capsules on a 513² terrain against the same surface as a
+  mesh. Two first-run bounds were restated with reasons recorded in the test and FINDINGS: a few edge- and
+  corner-placed buried capsules in the oracle case (f32 ties, as in WC-5's first run), and the scale case's
+  single deepest capsule (run-to-run variation) and slot-merge "truncation" (bit 1, by design).
+- **Walk order matters only where WC-5 said it would.** Against the mesh the deepest contact differs on 5.1% of
+  touching capsules in the oracle case: slots that merged a fifth normal keep different points in id order and BVH
+  order, and f32 breaks face-or-edge ties differently with the mesh's corner order. In each of those the
+  heightfield's deepest contact is the oracle's.
+- **Terrain page** (`examples/terrain.ts`, scene `examples/terrain-scene.ts`, gallery entry): 500 to 64,000 spheres
+  and capsules over a 513² heightfield generated in code, the ground drawn from the body's own grid. Checked
+  headless (`tests-gpu/terrain.gpu.test.ts`, `tests/terrain.test.ts`); **not yet viewed in a browser**.
+- **Not done:** boxes and hulls against heightfields (after WC-6), heightfields in compounds (WC-10), CCD against
+  heightfields (WC-13), the scene spec and its bench rows (WC-14).
+
+**Unverified.** The M1 and GTX 1080. The terrain page in a browser (drawing, frame time, controls). Capsules on
+heightfields together with WC-6's box and hull contacts on meshes (another branch).
