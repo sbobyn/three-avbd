@@ -22,7 +22,7 @@ import { makeTopologyWGSL, PARTICLE_BUCKET_WGSL } from '../../core/wgsl-topology
 import { TopologyStage } from '../../core/topology-stage.ts';
 import { SolveStage3D, type SolveInput } from './solve-stage.ts';
 import { CollisionStage3D, type CollisionInput } from './collision-stage.ts';
-import type { Rigid } from '../ref/body.ts';
+import { PENALTY_MAX, type Rigid } from '../ref/body.ts';
 import { DistanceConstraint, IgnoreCollision, Joint, Spring } from '../ref/forces.ts';
 import { Hinge } from '../ref/hinge.ts';
 import { Aero } from '../ref/aero.ts';
@@ -216,6 +216,15 @@ export interface JointSpec {
   breakTorque?: number;
   /** Opt-in (STE-3338): `yield` as a torque (N·m): yieldTorque / L is written. Not with `yield` or `fracture` (force units). */
   yieldTorque?: number;
+  /**
+   * Opt-in (STE-3664, 2026-12-04; absent: 0, as before): the penalty (N/m) the linear rows hold as placed,
+   * from 0 to PENALTY_MAX, as the reference Joint's `initialPenalty`. The first step's warm start starts
+   * them at γ times it instead of PENALTY_MIN (1 N/m), and they decay and ramp from there as any
+   * penalty, so a joint placed under a hanging load catches it at once instead of letting it fall while
+   * the ramp catches up; it is no stiffer later than the ramp makes it. Written by the host: no shader
+   * change. A body made cold (enabled again or reset) restarts its joints at PENALTY_MIN, as before.
+   */
+  initialPenalty?: number;
 }
 
 /**
@@ -2561,6 +2570,7 @@ ${particleArgs}    ` }),
       if (!(limit >= 0)) throw new Error(`appendJoints: fracture is a force of at least 0 (a pull is limited with linear), not ${limit}`);
       if (j.rest && j.angular === 0) throw new Error('appendJoints: rest needs an angle lock to hold it: a ball joint (angular: 0) has none');
       checkTorqueThresholds(j, 'appendJoints');
+      if (j.initialPenalty !== undefined && !(j.initialPenalty >= 0 && j.initialPenalty <= PENALTY_MAX)) throw new Error(`appendJoints: initialPenalty is a penalty from 0 to ${PENALTY_MAX} (N/m), not ${j.initialPenalty}`);
       if (j.breakTorque !== undefined && j.angular !== undefined) throw new Error('appendJoints: breakTorque needs a rigid angle lock (leave angular out): a ball joint carries no torque');
       const yieldAt = j.yield ?? j.yieldTorque;
       if (j.breakBend !== undefined) {
@@ -2577,6 +2587,7 @@ ${particleArgs}    ` }),
       freshJoint(o);
       o[J_PEN_LIN + 3] = BIG;
       o[J_PEN_ANG + 3] = angular === undefined ? BIG : finite(angular);
+      if (spec.initialPenalty) o.fill(spec.initialPenalty, J_PEN_LIN, J_PEN_LIN + 3);
       const [sa, sb] = [this.bodies[a].size, this.bodies[b].size];
       o[J_LAM_ANG + 3] = (sa[0] + sb[0]) ** 2 + (sa[1] + sb[1]) ** 2 + (sa[2] + sb[2]) ** 2;
       // A torque threshold over the torque arm as written (f32), the one the dual's |λ_ang| answers to

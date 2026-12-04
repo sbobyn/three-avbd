@@ -5,8 +5,9 @@
 // bodies fallen 0.5 m or more, the roof slabs' mean height; then step time (each step waited for:
 // median and worst; and the 600 steps pipelined, waited for every 10). Run from the repo root:
 //   node --experimental-transform-types --no-warnings scripts/collapse-bench.ts <collapse-building.json>
-//     [--iterations N] [--alpha A] [--load-penalty S] [--steps N] [--json out.json]
-// (--alpha and --load-penalty: the opt-in joint tuning, World.create({ joints }), STE-3697; --steps: stop early)
+//     [--iterations N] [--alpha A] [--load-penalty S] [--initial-penalty P] [--steps N] [--json out.json]
+// (--alpha and --load-penalty: the opt-in joint tuning, World.create({ joints }), STE-3697; --initial-penalty:
+// joints.initialPenalty, STE-3664; --steps: stop early)
 // What is mapped and how (docs/FINDINGS.md 2026-12-04, STE-3664):
 // - bodies: boxes as boxes, hulls as native hulls (`requireHulls`: a box fallback is refused), each
 //   with the file's mass and principal inertia; a hull's points are already in its principal frame,
@@ -38,12 +39,13 @@ const option = (name: string): string | null => {
 const iterations = option('--iterations');
 const alpha = option('--alpha');
 const loadPenalty = option('--load-penalty');
+const initialPenalty = option('--initial-penalty');
 const stepsArg = option('--steps');
 const jsonPath = option('--json');
-const tuning = alpha || loadPenalty ? { joints: { ...(alpha ? { alpha: Number(alpha) } : {}), ...(loadPenalty ? { loadPenalty: Number(loadPenalty) } : {}) } } : {};
+const tuning = alpha || loadPenalty || initialPenalty ? { joints: { ...(alpha ? { alpha: Number(alpha) } : {}), ...(loadPenalty ? { loadPenalty: Number(loadPenalty) } : {}), ...(initialPenalty ? { initialPenalty: Number(initialPenalty) } : {}) } } : {};
 const settings = { requireHulls: true, ...(iterations ? { iterations: Number(iterations) } : {}), ...tuning };
 const path = args[0];
-if (!path) throw new Error('usage: collapse-bench.ts <collapse-building.json> [--iterations N] [--alpha A] [--load-penalty S] [--steps N] [--json out.json]');
+if (!path) throw new Error('usage: collapse-bench.ts <collapse-building.json> [--iterations N] [--alpha A] [--load-penalty S] [--initial-penalty P] [--steps N] [--json out.json]');
 
 type Vec3 = [number, number, number];
 interface Sidecar { steps: number; dt: number; breakForce: number[]; impulses: { step: number; body: number; impulse: Vec3; point: Vec3 }[] }
