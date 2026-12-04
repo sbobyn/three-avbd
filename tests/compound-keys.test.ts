@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   boxFamilyKeys, COMPOUND_CHILD_A_SHIFT, COMPOUND_CHILD_B_SHIFT, COMPOUND_CHILD_MASK, COMPOUND_FEATURE_MASK, COMPOUND_MESH_CHILD_MASK,
-  COMPOUND_MESH_FOLDED_BIT, COMPOUND_MESH_TRIANGLE_BITS, compoundHullKey, compoundKey, compoundMeshKey, foldTriangle, HULL_EXACT_CLIP,
+  COMPOUND_HULL_VERTEX_BIT, COMPOUND_MESH_FOLDED_BIT, COMPOUND_MESH_TRIANGLE_BITS, compoundHullKey, compoundHullVertexKeysWGSL, HULL_VERTEX_INDEX, hullVertexKeys, compoundKey, compoundMeshKey, foldTriangle, HULL_EXACT_CLIP,
   HULL_MAX_EDGES, HULL_MAX_FACES, hullFamilyKeys, repackFeature, repackHullFeature,
 } from '../src/avbd3d/gpu/compound-keys.ts';
 import { GEOMETRY_KEY_SHIFT } from '../src/avbd3d/gpu/wgsl-geometry.ts';
@@ -126,4 +126,31 @@ test('hull keys: one-to-one but for clipped points from 16 on, which are hashed 
       assert.equal(key & (STICK_BIT | STANDARD_SENSOR_BIT), 0);
     }
   }
+});
+
+test('hull vertex contacts (2026-12-04): a hull part pair\'s vertex contacts keep their feature exactly, under bit 27, never meeting another key', () => {
+  // The variant's index is HULL_VERTEX_INDEX + a vertex, above every clipped point's (MAX_CLIP 64) and within 5 bits
+  assert.ok(HULL_VERTEX_INDEX >= 64 && MAX_HULL_VERTICES <= 32 && HULL_VERTEX_INDEX + MAX_HULL_VERTICES <= 255);
+  const raw = hullVertexKeys();
+  const exact = new Set<number>();
+  for (const k of raw) {
+    const f = repackHullFeature(k);
+    assert.equal(f & ~(COMPOUND_FEATURE_MASK | COMPOUND_HULL_VERTEX_BIT), 0, `key ${k.toString(16)}: 18 bits and the flag`);
+    assert.ok((f & COMPOUND_HULL_VERTEX_BIT) !== 0);
+    assert.ok(!exact.has(f), `key ${k.toString(16)} repeats`);
+    exact.add(f);
+  }
+  assert.equal(exact.size, raw.length);
+  // Never another hull, box-family or mesh feature (none sets bit 27), and the stick, sensor and folded bits clear
+  for (const k of hullFamilyKeys()) assert.equal(repackHullFeature(k) & COMPOUND_HULL_VERTEX_BIT, 0);
+  for (const k of boxFamilyKeys()) assert.equal(compoundKey(k, 15, 15, true) & COMPOUND_HULL_VERTEX_BIT, 0);
+  assert.equal(compoundMeshKey(0xffffffff, 15) & COMPOUND_HULL_VERTEX_BIT, 0);
+  for (const k of [raw[0], raw.at(-1)!]) assert.equal(compoundHullKey(k, 15, 15, true) & (STICK_BIT | STANDARD_SENSOR_BIT | COMPOUND_MESH_FOLDED_BIT), 0);
+  // The WGSL rewrite keys them as repackHullFeature does: its one new line, checked against the CPU for a sample
+  const text = compoundHullVertexKeysWGSL(`  let p = raw & 0xffu;\n  let exact = p < ${HULL_EXACT_CLIP}u;\n`);
+  const line = text.split('\n').find((l) => l.includes('if (p >= '))!;
+  assert.equal(line.trim(), `if (p >= ${HULL_VERTEX_INDEX}u) { return ${COMPOUND_HULL_VERTEX_BIT}u | (kind << 17u) | (((raw >> 16u) & 0x3fu) << 11u) | (((raw >> 8u) & 0x3fu) << 5u) | (p - ${HULL_VERTEX_INDEX}u); }`);
+  const kind = 1, ref = 59, inc = 37, v = 31;
+  assert.equal(repackHullFeature((kind << 24) | (ref << 16) | (inc << 8) | (HULL_VERTEX_INDEX + v)), (COMPOUND_HULL_VERTEX_BIT | (kind << 17) | (ref << 11) | (inc << 5) | v) >>> 0);
+  assert.throws(() => compoundHullVertexKeysWGSL('fn repackHullFeature() {}'), /no longer holds repackHullFeature's clipped point \(0 found, 1 expected\)/);
 });
