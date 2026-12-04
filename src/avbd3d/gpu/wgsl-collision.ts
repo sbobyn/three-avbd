@@ -8,7 +8,7 @@
 //   warm-started from last step's point with the same feature in the same pair, found
 //   through a hash table of last step's pairs.
 
-import { BODY_LIFECYCLE_WGSL, BOX_DEPTH_WITNESS_FEATURE, PRELUDE_3D, REUSE_ANG_TOL, REUSE_LIN_TOL, SHAPE_PARTICLE } from './layout.ts';
+import { BODY_LIFECYCLE_WGSL, BOX_DEPTH_WITNESS_FEATURE, C_GEOMETRY_PAIRS, C_STAGED, PRELUDE_3D, REUSE_ANG_TOL, REUSE_LIN_TOL, SHAPE_GEOMETRY, SHAPE_PARTICLE } from './layout.ts';
 import { CAPSULE_WGSL } from './wgsl-capsule.ts';
 import { HULL_WGSL } from './wgsl-hull.ts';
 
@@ -78,17 +78,38 @@ fn ignored(hi: u32, lo: u32) -> bool {
 
 `;
 
+/** The routing variant's constants (WORLD_COLLIDERS_DESIGN §4.3, STE-3343 WC-4; ./wgsl-geometry.ts). */
+const GEOMETRY_ROUTING_CONSTANTS = /* wgsl */ `
+const SHAPE_GEOMETRY = ${SHAPE_GEOMETRY}.0;
+const C_GEOMETRY_PAIRS = ${C_GEOMETRY_PAIRS}u;
+const C_STAGED = ${C_STAGED}u;`;
+
+/** A pair with a geometry body goes to the top of the pair buffer, counted in C_GEOMETRY_PAIRS. */
+const GEOMETRY_ROUTING = /* wgsl */ `
+  // A geometry pair (a static mesh): geometryContacts' region, from the top of the pair buffer down
+  if (bodies[a].angVel.w < SHAPE_GEOMETRY + 0.5 || bodies[b].angVel.w < SHAPE_GEOMETRY + 0.5) {
+    let k = atomicAdd(&counters[C_GEOMETRY_PAIRS], 1u);
+    if (k >= params.pairCapacity) {
+      atomicOr(&counters[C_OVERFLOW], 1u);
+      return;
+    }
+    pairs[params.pairCapacity - 1u - k] = vec2u(a, b);
+    return;
+  }`;
+
 /**
  * The broadphase module; with `particles` (a solver with a particle region, DEFORMABLES_DESIGN §5),
  * a particle is a sphere of its radius and no pair of two particles is emitted. Without, the text
  * is what every rigid-only solver compiled before. With `speculative` (particles only; STE-3655,
  * SKELETON_COUPLING_DESIGN §3.4) a dynamic particle and a fixed body are paired within
  * Params.up.w (GpuParams3D.particleContactDistance) of touching; the host pads the grid cells by it.
+ * With `geometry` (a solver that has had a geometry body, STE-3343 WC-4) pairs with one go to the
+ * geometry region instead (GEOMETRY_ROUTING); without, the text is what it was.
  */
-export const makeBroadphaseWGSL = (particles: boolean, speculative = false): string => /* wgsl */ `
+export const makeBroadphaseWGSL = (particles: boolean, speculative = false, geometry = false): string => /* wgsl */ `
 ${PRELUDE_3D}
 ${BODY_LIFECYCLE_WGSL}${particles ? `
-const SHAPE_PARTICLE = ${SHAPE_PARTICLE}.0;` : ''}
+const SHAPE_PARTICLE = ${SHAPE_PARTICLE}.0;` : ''}${geometry ? GEOMETRY_ROUTING_CONSTANTS : ''}
 
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var<storage, read> bodies: array<Body>;
@@ -112,7 +133,9 @@ fn beginFrame() {
   if ((params.flags & FLAG_REUSE_MANIFOLDS) == 0u) { atomicStore(&counters[C_PAIRS], 0u); }
   atomicStore(&counters[C_OVERFLOW], 0u);
   atomicStore(&counters[C_CLASHES], 0u);
-  atomicStore(&counters[C_NUM_COLORS], 0u);
+  atomicStore(&counters[C_NUM_COLORS], 0u);${geometry ? `
+  atomicStore(&counters[C_GEOMETRY_PAIRS], 0u);
+  atomicStore(&counters[C_STAGED], 0u);` : ''}
 }
 
 fn radius(i: u32) -> f32 {
@@ -245,7 +268,7 @@ fn speculativePad(i: u32, dynamicI: bool, j: u32) -> f32 {
   if (faceSeparated(P.shape, B, d${speculative ? ', pad' : ''})) { return; }
   let a = max(P.index, j);
   let b = min(P.index, j);
-  if (ignored(a, b)) { return; }
+  if (ignored(a, b)) { return; }${geometry ? GEOMETRY_ROUTING : ''}
   let slot = atomicAdd(&counters[C_PAIRS], 1u);
   if (slot >= params.pairCapacity) {
     atomicOr(&counters[C_OVERFLOW], 1u);
