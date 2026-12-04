@@ -9,7 +9,7 @@
 //   difference ε moves it by k·ε; the bound is 1e-3 relative plus k·1e-6 (k the row's penalty).
 // - The three-destruction collapse building (its bench/collapse-building.json, read from the path in
 //   COLLAPSE_BUILDING: the file is theirs and is not copied here; without it this test is skipped and says
-//   so), made as scripts/collapse-bench.ts makes it, its first second (before the first impulse): at 10
+//   so), loaded as scripts/collapse-bench.ts loads it (loadSceneIntoWorld), its first second (before the first impulse): at 10
 //   iterations 66 joints break without the option (docs/FINDINGS.md 2026-12-04, STE-3664); with 3e4 none
 //   break and no body drops 0.5 m at 10 and at 20 iterations; at 6 iterations 3e4 is not enough (the solve
 //   diverges there: FINDINGS), and 1e5 holds it.
@@ -19,12 +19,11 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { BODY_FLOATS, J_LAM_LIN, J_PEN_LIN, JOINT_FLOATS } from '../src/avbd3d/gpu/layout.ts';
 import { GpuSolver3D } from '../src/avbd3d/gpu/solver.ts';
-import type { HullShape } from '../src/avbd3d/hull.ts';
 import { Rigid } from '../src/avbd3d/ref/body.ts';
 import { Joint } from '../src/avbd3d/ref/forces.ts';
 import { Solver } from '../src/avbd3d/ref/solver.ts';
-import { type Body, World } from '../src/lib/index.ts';
-import { sceneWorldOptions } from '../src/scene/world3d.ts';
+import { World } from '../src/lib/index.ts';
+import { loadSceneIntoWorld, sceneWorldOptions } from '../src/scene/world3d.ts';
 import { type SceneSpec3D, validateSceneSpec } from '../src/scene/spec.ts';
 import { device, gpuTest, skip } from './device.ts';
 
@@ -90,20 +89,7 @@ async function firstSecond(gpu: GPUDevice, spec: SceneSpec3D, dt: number, iterat
   const world = await World.create({ device: gpu, ...sceneWorldOptions(spec), requireHulls: true, iterations, ...(initialPenalty ? { joints: { initialPenalty } } : {}) });
   try {
     world.dt = dt;
-    const shapes = spec.hulls.map((h): HullShape => ({
-      vertices: Float32Array.from(h.vertices),
-      faces: h.faces.map((f) => ({ normal: [...f.normal], d: f.d, verts: [...f.verts] })),
-      edges: h.edges.map((e) => [...e]),
-      volume: h.volume, moments: [...h.moments], size: [...h.size], radius: h.radius, center: [0, 0, 0], rotation: [0, 0, 0, 1],
-    }));
-    const bodies = spec.bodies.map((b): Body => {
-      const options = { position: b.position, rotation: b.rotation, velocity: b.velocity, angularVelocity: b.angularVelocity, friction: b.friction, ...(b.mass > 0 ? { massProperties: { mass: b.mass, moments: b.inertia } } : { fixed: true }) };
-      return (b.shape === 'hull' ? world.addHull({ ...options, shape: shapes[b.hull!] }) : world.addBox({ ...options, size: b.size }))!;
-    });
-    const joints = spec.constraints.map((c) => {
-      if (c.type !== 'joint' || c.a === null) throw new Error('only joints between bodies');
-      return world.addJoint(bodies[c.a], bodies[c.b], { type: 'ball', anchorA: c.anchorA, anchorB: c.anchorB, ...(c.fracture !== null ? { breakForce: c.fracture } : {}), ...(c.fractureLinear ? { breakOnPull: true } : {}) });
-    });
+    const { bodies, joints } = loadSceneIntoWorld(world, spec);
     for (let s = 0; s < Math.round(1 / dt); s++) world.step();
     await world.read();
     const broken = joints.filter((j) => j.broken).length;
