@@ -178,5 +178,14 @@ export function positionPrecisionParticlesWGSL(code: string, mode: PositionPreci
       '  bodies[i].pos = vec4f(hi, pos.w);\n  bodies[i].inertialPos = vec4f(lo, bodies[i].inertialPos.w);\n',
     "finishParticle's update",
   );
+  // Rayleigh damping (./wgsl-damping.ts, when compiled in): the step's displacement with lo's change, not hi's alone
+  // (at 4 km hi moves in steps of 2.4e-4 m, so a damped sheet there dissipated nothing like one at the origin)
+  s = rewrite(
+    s,
+    '  return bodies[x].pos.xyz - bodies[x].initialPos.xyz;\n',
+    '  return opaque3(bodies[x].pos.xyz - bodies[x].initialPos.xyz) + loMoved(u32(x));\n',
+    "dampStep's displacement",
+    -1,
+  );
   return `${HELPERS_WGSL}\n${s}`;
 }

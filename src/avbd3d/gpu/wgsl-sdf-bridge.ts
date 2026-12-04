@@ -1,5 +1,5 @@
 // Internal bridge: preserve the production contact ABI with one manifold per SDF point.
-import { contactBasis, PRELUDE_3D } from './layout.ts';
+import { contactBasis, FRICTION_MASS_PENALTY, FRICTION_PENALTY_SCALE, PRELUDE_3D } from './layout.ts';
 import { IGNORE_PAIRS_WGSL } from './wgsl-collision.ts';
 import { SDF_MAX_POINTS } from './sdf-layout.ts';
 
@@ -87,7 +87,7 @@ struct BridgeParams { counts: vec4u, distances: vec4f }
     if((params.flags&FLAG_MASS_PENALTY)!=0u) {
       let mA=select(bodies[a].size.w,3.4e38,bodies[a].size.w<=0.0);
       let mB=select(bodies[b].size.w,3.4e38,bodies[b].size.w<=0.0);
-      pen.x=max(pen.x,clamp(min(mA,mB)/(params.dt*params.dt),PENALTY_MIN,PENALTY_MAX));
+      ${FRICTION_MASS_PENALTY ? `pen=max(pen,vec3f(1.0,${FRICTION_PENALTY_SCALE},${FRICTION_PENALTY_SCALE})*clamp(min(mA,mB)/(params.dt*params.dt),PENALTY_MIN,PENALTY_MAX));` : 'pen.x=max(pen.x,clamp(min(mA,mB)/(params.dt*params.dt),PENALTY_MIN,PENALTY_MAX));'}
     }
     let m=atomicAdd(&counters[C_MANIFOLDS],1u);
     if(m>=params.manifoldCapacity) { atomicOr(&counters[C_OVERFLOW],4u); continue; }

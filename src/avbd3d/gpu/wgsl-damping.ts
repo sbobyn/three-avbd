@@ -11,9 +11,10 @@
 // (a finite stiffness only; a world point's end does not move), whose damping force's magnitude also
 // joins its geometric stiffness (n turns with x), and a bending element's K_i √c I rows (exactly
 // quadratic: nothing more).
-// It has no state, so the solve module (warm start, dual) is unchanged. Under the opt-in position
-// precision (./wgsl-position-precision.ts) it reads the high words of x and x⁻, as the default
-// mode reads its only words.
+// It has no state, so the solve module (warm start, dual) is unchanged. Under position precision
+// (./wgsl-position-precision.ts; the default with bending) dampStep's line is rewritten there to add
+// the low words' change over the step (2026-12-04, STE-3700 follow-up: with the high words alone a
+// damped sheet 4 km out dissipated nothing like the same sheet at the origin).
 
 /** The displacement over the step of particle (or world point, x < 0) x. */
 const DAMPING_HELPERS_WGSL = /* wgsl */ `

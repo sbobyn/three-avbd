@@ -8,7 +8,7 @@
 //   warm-started from last step's point with the same feature in the same pair, found
 //   through a hash table of last step's pairs.
 
-import { BODY_LIFECYCLE_WGSL, BOX_DEPTH_WITNESS_FEATURE, C_GEOMETRY_PAIRS, C_STAGED, contactBasis, PRELUDE_3D, REUSE_ANG_TOL, REUSE_LIN_TOL, SHAPE_GEOMETRY, SHAPE_PARTICLE } from './layout.ts';
+import { BODY_LIFECYCLE_WGSL, BOX_DEPTH_WITNESS_FEATURE, C_GEOMETRY_PAIRS, C_STAGED, contactBasis, floorContactPenalty, PRELUDE_3D, REUSE_ANG_TOL, REUSE_LIN_TOL, SHAPE_GEOMETRY, SHAPE_PARTICLE } from './layout.ts';
 import { CAPSULE_WGSL } from './wgsl-capsule.ts';
 import { HULL_WGSL } from './wgsl-hull.ts';
 
@@ -806,7 +806,7 @@ fn copyContacts(prev: Manifold) {
     k.c0z = dot(basis[2], d);
     k.lam = k.lam * params.alpha * params.gamma;
     k.pen = clamp(k.pen * params.gamma, vec3f(PENALTY_MIN), vec3f(PENALTY_MAX));
-    k.pen.x = max(k.pen.x, contactPenaltyMin(a, b));
+    ${floorContactPenalty('k.pen', 'contactPenaltyMin(a, b)')}
     contacts[base + i] = k;
   }
 }
@@ -974,7 +974,7 @@ fn narrowphase(@builtin(global_invocation_id) gid: vec3u) {
     // Warm start the dual variables and penalty parameters (Eq. 19)
     lam = lam * params.alpha * params.gamma;
     pen = clamp(pen * params.gamma, vec3f(PENALTY_MIN), vec3f(PENALTY_MAX));
-    pen.x = max(pen.x, penaltyMin);
+    ${floorContactPenalty('pen', 'penaltyMin')}
 
     contacts[base + i] = Contact(rA, found.feature[i] | stick, rB, c0.x, pen, c0.y, lam, c0.z);
   }

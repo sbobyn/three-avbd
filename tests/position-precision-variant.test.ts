@@ -17,6 +17,7 @@ import { bendParticlesWGSL, bendSolveWGSL } from '../src/avbd3d/gpu/wgsl-bending
 import { makeParticleSolveWGSL } from '../src/avbd3d/gpu/wgsl-particles.ts';
 import { positionPrecisionParticlesWGSL, positionPrecisionWGSL } from '../src/avbd3d/gpu/wgsl-position-precision.ts';
 import { DIRECT_PRIMAL_WGSL, nativeSensorSolveWGSL, sensorProofSolveWGSL, solveBodyAuxWGSL, solveWGSL, solveWGSLFor } from '../src/avbd3d/gpu/wgsl-solve.ts';
+import { stabilityWGSL } from '../src/avbd3d/gpu/wgsl-stability.ts';
 import { Particle, Rigid } from '../src/avbd3d/ref/body.ts';
 import { QuadraticBending } from '../src/avbd3d/ref/bending.ts';
 import { Solver } from '../src/avbd3d/ref/solver.ts';
@@ -189,9 +190,9 @@ test('positionPrecision refusals', async () => {
 });
 
 /** A World stepped with a box, then a cloth (bending `bend` N·m, 0: none; `more`: other cloth options) added and stepped. */
-async function clothWorld(bend: number, positionPrecision?: 'compensated' | 'f32', more: object = {}) {
+async function clothWorld(bend: number, positionPrecision?: 'compensated' | 'f32', more: object = {}, options: Partial<WorldOptions> = {}) {
   const f = fakeDevice(8);
-  const w = await World.create({ device: f.device, maxBodies: 8, maxParticles: 64, ...(positionPrecision ? { positionPrecision } : {}) });
+  const w = await World.create({ device: f.device, maxBodies: 8, maxParticles: 64, ...(positionPrecision ? { positionPrecision } : {}), ...options });
   w.addBox({ size: [4, 0.2, 4], position: [0, -1, 0], fixed: true });
   w.addBox({ size: [0.2, 0.2, 0.2], position: [0, 0.5, 0] });
   w.step();
@@ -234,6 +235,36 @@ test('absent, positionPrecision turns compensated on with the first bending elem
   const last = (pick: (m: string) => boolean) => aero.modules.filter(pick).at(-1)!;
   assert.equal(last(solveModule).split(VARIANT).length, 2, 'the aero World solves compensated');
   assert.equal(last(particleModule).split(VARIANT).length, 2, 'and its particle primal');
+  // Damping under it reads the step's displacement with lo's change (dampStep); 'f32' keeps the damping module's line
+  const DAMP_LO = '  return opaque3(bodies[x].pos.xyz - bodies[x].initialPos.xyz) + loMoved(u32(x));\n';
+  const damped = await clothWorld(2e-3, undefined, { damping: 0.01 });
+  const dampedParticles = damped.modules.filter(particleModule).at(-1)!;
+  assert.equal(dampedParticles.split(DAMP_LO).length, 2, 'compensated damping reads hi + lo');
+  const dampedF32 = await clothWorld(2e-3, 'f32', { damping: 0.01 });
+  const f32Particles = dampedF32.modules.filter(particleModule).at(-1)!;
+  assert.ok(!f32Particles.includes(DAMP_LO) && f32Particles.includes('  return bodies[x].pos.xyz - bodies[x].initialPos.xyz;\n'), "'f32' damping as D3-6 wrote it");
+});
+
+test('stability composes with the precision the first bending element turns on (STE-3702)', async () => {
+  // Every solve module of a World with stability is its stability-less twin's through stabilityWGSL: before the
+  // first bending element the f32 form (the update written, then read back), after it the compensated form (the
+  // update tested and scaled before anything is written); every other module is the same
+  const stability = { updateGuard: true, trustRegion: { rotation: 0.25, translation: 0.25 } };
+  for (const positionPrecision of [undefined, 'f32'] as const) {
+    const plain = await clothWorld(2e-3, positionPrecision);
+    const both = await clothWorld(2e-3, positionPrecision, {}, { stability });
+    assert.equal(both.modules.length, plain.modules.length);
+    let changed = 0;
+    both.modules.forEach((m, k) => {
+      if (!solveModule(plain.modules[k])) return assert.equal(m, plain.modules[k], `module ${k}`);
+      assert.equal(m, stabilityWGSL(plain.modules[k], stability), `module ${k}`);
+      changed++;
+    });
+    const bent = both.modules.slice(both.modulesBefore).filter((m) => solveModule(m) && m.includes('fn bendS(')).at(-1)!;
+    assert.ok(changed >= 2 && bent.includes('fn trustScale(') && bent.includes('fn saneUpdate('));
+    assert.equal(bent.includes(VARIANT), positionPrecision === undefined, `${positionPrecision}: the bending solve module's precision`);
+    assert.equal(bent.includes('  if (!saneUpdate((vec3f(v1, v2, v3) * trust), qadd(rot, -(vec3f(w1, w2, w3) * trust)))) { return; }\n'), positionPrecision === undefined);
+  }
 });
 
 test('a GpuSolver3D made from a reference with bending elements is compensated unless f32 is given', () => {
