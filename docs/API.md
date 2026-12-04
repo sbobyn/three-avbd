@@ -4364,7 +4364,8 @@ const again = await World.load(spec, { device, dt }); // starts afresh where the
   version 4 vector instead), SDF
   collisions, body pools, world joints, bending and aero elements, self-colliding sets; empty slots
   before a live body and disabled bodies (a spec numbers bodies from 0 with no gap), static meshes and
-  heightfields (since STE-3733's third PR, only those added without an `asset` id), compounds, collision groups, sensors, gravity scales, damping, `allowSleep` false,
+  heightfields (since STE-3733's third PR, only those added without an `asset` id), compounds (since its fourth
+  PR, none), collision groups, sensors, gravity scales, damping, `allowSleep` false,
   standing forces, impulses not yet applied, `moveTo`; `breakTorque`, `yieldTorque`, swing-twist limits,
   position motors, a fixed joint that has yielded; distance constraints that are disabled, have a strain
   limit or damping, or have no particle end. The ranked list for a spec version 4 is in
@@ -4472,7 +4473,34 @@ HingePositionMotor              -> hinge motor { type: 'position' }  both (refus
     a spec written by hand naming a terrain mesh and a heightfield by hash, loaded from JSON, equals the same
     World written call by call bit for bit after 480 steps on Dawn (M4 Max), with spheres and boxes at rest on
     both, and describes after stepping to the spec's assets and frames.
-- **Not yet:** compounds (primitive parts inline, hull parts through `hulls[]`: next).
+- **Compounds (STE-3733, fourth PR, 2026-12-04):** branch `ste-3733-spec-compounds` from `main` at `749b37a`.
+  Additive: no solver call, WGSL, buffer or default result changed. New: `compound` bodies, `CompoundSpec` and
+  `CompoundPartSpec` (root type exports) in [`spec.ts`](../src/scene/spec.ts); the loader's compound branch and the
+  capsule-hull rule over parts in [`world3d.ts`](../src/scene/world3d.ts); `compoundPose` and `hullOf` in
+  [`describe.ts`](../src/lib/describe.ts); `compoundGiven` / `CompoundGiven` and `compoundFrame` in
+  [`compound.ts`](../src/lib/compound.ts), recorded by `addCompound` on `Body.compound.given` (internal).
+  Format: [SCENE_SPEC](SCENE_SPEC.md#compounds-2026-12-04-ste-3733-slice-4).
+
+  ```
+  World.addCompound({ parts, position, rotation, density?, friction?, massProperties?, ... })
+    -> Body.compound.given (internal): the parts (density and friction resolved; a hull part's hull, built
+       from points if given points), the pose as given, the centre of mass and principal turn, the body as added
+  world.describe() -> bodies[i] { shape: 'compound', position/rotation (the parts' frame), mass/inertia,
+                                  compound: { parts: [{ shape, position, rotation, density, friction, size | radius |
+                                  radius + halfLength | hull (index into hulls, with its centre and rotation) }] } }
+  World.load -> addCompound({ parts as written, pose, massProperties: { mass, inertia } or fixed, ... })
+  ```
+
+  - **Exactly:** a compound that has not moved since it was added describes by the pose it was given, so the
+    loaded one composes and places identically; one that has moved describes by its parts' frame there and loads
+    within an ulp. Stated mass properties load the same body as composition from densities (bit for bit on Dawn).
+  - **Tests:** `tests/scene-spec-compounds.test.ts` (validation of each part field; the reference, `avbd-gpu-3d`
+    and Rapier refusals; capsules meeting hulls as parts refused before any World; primitive compounds with
+    per-part density and friction, version 4 options, fixed and stated mass round-tripped to the bit; hull parts
+    from points and a shared prebuilt hull beside a native hull body; 50 moved poses).
+    `tests-gpu/world-load-compounds.gpu.test.ts`: two Worlds built by hand (hull parts with a native hull body;
+    capsule, sphere and box parts with a hinge), described and loaded from JSON, step bit for bit as the
+    originals for 480 steps on Dawn (M4 Max). `tests/world-describe.test.ts`: a compound is no longer a gap (9).
 
 ### Save and restore (L2 slice 1, 2026-12-04, STE-3347)
 

@@ -272,8 +272,7 @@ World's bounds, so a valid document does not fail at load on them.
 - **Gravity, exactly.** describe writes a vector gravity as the World holds it (a direction and a size,
   read back as their product), settled as axes are, and a zero read back as −0 (zero gravity is) as 0.
   A World set to zero gravity keeps the previous direction for its aero gusts (STE-3736); the spec writes 0.
-- **Not in version 4 yet:** compounds (item 6), sensors, world joints, and the cloth and particle options
-  describe still refuses.
+- **Not in version 4 yet:** sensors, world joints, and the cloth and particle options describe still refuses.
 
 ### Meshes and heightfields by asset (2026-12-04, STE-3733 slice 3)
 
@@ -323,3 +322,35 @@ position does (the World normalizes a given rotation twice, in `addStaticMesh` a
 place the frame with a rotation an ulp off the one the original was placed with), one the load maps to itself,
 so describe → load → describe is the same document (200 random poses: 195 loaded both bodies bit for bit, the rest
 within an ulp; `tests/scene-spec-assets.test.ts`).
+
+### Compounds (2026-12-04, STE-3733 slice 4)
+
+A compound body (`World.addCompound`) is a body of `shape: 'compound'` in a version 4 document, its parts written
+inline: a box, sphere or capsule part is a few numbers, and a hull part names an entry of `hulls`, as a hull body
+does.
+
+| Field | Holds |
+|---|---|
+| `bodies[].shape` | `'compound'` (a version 4 feature, `bodies[i].shape (compound)`) |
+| `bodies[].position`, `rotation` | the pose of the parts' frame, as `addCompound` takes it (not the body's centre of mass and principal axes, which `Body.position` and `rotation` read) |
+| `velocity`, `angularVelocity` | the body's (at its centre of mass) |
+| `mass`, `inertia` | its mass and principal moments, stated as for any body (0 when fixed); the loader passes them as `massProperties`, the parts' densities still placing the centre of mass and principal axes |
+| `size`, `radius` | the body's box and its half diagonal, for reading only |
+| `friction`, `group`, `collidesWith`, `gravityScale`, `damping`, `allowSleep` | as for any body; no `hull`, `sail` or `field` |
+| `bodies[].compound` | `{ parts }`, 1 to 16 parts, each `{ shape, position, rotation, density, friction }` (the part's own frame in the parts' frame; its density and friction resolved) and its shape's fields: a box's `size` (full widths), a sphere's `radius`, a capsule's `radius` and `halfLength` (along its local y), a hull's `hull` (an index into `hulls`) |
+
+- **Hull parts.** A hull part's `hulls` entry keeps the hull's `center` and `rotation`, which place its principal
+  frame in the points' frame (as `convexHull` gives them); the part's `position` and `rotation` place that
+  points' frame. A hull body's entry has none (its pose is the principal frame), so a hull shared by a hull body
+  and a compound part is written twice unless its centre and rotation are none. Parts that share a hull in the
+  World share one entry, and the loaded parts share one hull again.
+- **Capsules and hulls never meet.** As bodies or as parts, a spec with both is refused by the World loader,
+  naming the later entry (`bodies[1] is a compound with capsule parts in a spec with hulls`), as `addCompound`
+  refuses them.
+- **Loaders.** The CPU reference, `avbd-gpu-3d` and Rapier refuse compound bodies, naming them.
+- **Describing.** `world.describe()` writes the parts and pose a compound was given (`addCompound` records them).
+  While the body is where it was added, the pose is the one given, so a load composes and places it as the
+  original was, to the bit. Once it has moved, the pose is its parts' frame there: the body's turn less the
+  principal frame's, and per axis a frame position whose sum with the centre-of-mass offset is the body's
+  position. Such a load is within an ulp of the body (46 of 50 random moves load the position to the bit), and
+  is where it was added, so describe → load → describe repeats (`tests/scene-spec-compounds.test.ts`).

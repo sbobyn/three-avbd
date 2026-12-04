@@ -21,7 +21,8 @@
 import { Target, type Attachment, type DistanceConstraints, type ParticleSet, type PlacedEnd } from './particles.ts';
 import type { Body, Joint, Vec3 } from './world.ts';
 import type { HullShape } from '../avbd3d/hull.ts';
-import { sceneSpecVersion, validateSceneSpec, type BlockRef, type BodySpec3D, type ConstraintSpec3D, type ElementSpec, type HullSpec, type ParticleSpec, type SceneSpec3D, type SwingTwistSpec, type TargetSpec } from '../scene/spec.ts';
+import { compoundFrame, type CompoundGiven } from './compound.ts';
+import { sceneSpecVersion, validateSceneSpec, type BlockRef, type BodySpec3D, type CompoundPartSpec, type ConstraintSpec3D, type ElementSpec, type HullSpec, type ParticleSpec, type SceneSpec3D, type SwingTwistSpec, type TargetSpec } from '../scene/spec.ts';
 import { worldUnsupported } from '../scene/world3d.ts';
 
 /** World.describe's options: the spec's header. */
@@ -178,6 +179,22 @@ function geometrySpec(b: Body, parts: DescribeParts): BodySpec3D {
   return spec;
 }
 
+/**
+ * A compound's parts-frame pose (what addCompound takes). While the body is where it was added, the pose it was
+ * given, so a load composes and places it as the original was, to the bit. Once it has moved, the body's turn less
+ * the principal frame's and, per axis, a frame position whose sum with the centre-of-mass offset is the body's
+ * position (as for a mesh's frame); a load of that is where it was added, so the next describe repeats it.
+ */
+function compoundPose(b: Body, given: CompoundGiven): { position: Vec3; rotation: [number, number, number, number] } {
+  const same = (x: readonly number[], y: readonly number[]) => x.every((v, k) => Object.is(v, y[k]));
+  if (given.at && same(b.position, given.at.position) && same(b.rotation, given.at.rotation)) {
+    return { position: given.position ? vec(given.position) : [0, 0, 0], rotation: given.rotation ? quat(given.rotation) : [0, 0, 0, 1] };
+  }
+  const { rotation, offset } = compoundFrame({ centerOfMass: given.centerOfMass, rotation: given.principal }, b.rotation);
+  const position = vec(b.position).map((x, k) => (preimage(x, offset[k]) ?? preimage((x - offset[k]) + offset[k], offset[k]) ?? x - offset[k]) + 0) as Vec3;
+  return { position, rotation: quat(rotation) };
+}
+
 /** @internal The spec of a World's parts, or WorldDescribeError listing every gap. */
 export function describeWorld(parts: DescribeParts, options: DescribeOptions): SceneSpec3D {
   const gaps: DescribeGap[] = [];
@@ -200,6 +217,26 @@ export function describeWorld(parts: DescribeParts, options: DescribeOptions): S
   const bodies: BodySpec3D[] = [];
   const hulls: HullSpec[] = [];
   const hullIndex = new Map<HullShape, number>();
+  const partHullIndex = new Map<HullShape, number>();
+  /**
+   * A hull's index in `hulls`, written once per shape. A hull body's pose is the hull's principal frame, as the
+   * loader places it, so its entry has no offset; a compound's hull part keeps the hull's centre and rotation
+   * (they place its principal frame in the part's points' frame), in an entry of its own unless they are none.
+   */
+  const hullOf = (shape: HullShape, part: boolean): number => {
+    const offset = part && !(shape.center.every((x) => x === 0) && shape.rotation[0] === 0 && shape.rotation[1] === 0 && shape.rotation[2] === 0 && shape.rotation[3] === 1);
+    const index = offset ? partHullIndex : hullIndex;
+    let k = index.get(shape);
+    if (k === undefined) {
+      index.set(shape, (k = hulls.length));
+      hulls.push({
+        vertices: Array.from(shape.vertices), faces: shape.faces.map((f) => ({ normal: vec(f.normal), d: f.d, verts: [...f.verts] })),
+        edges: shape.edges.map((e) => [e[0], e[1], e[2], e[3]]), volume: shape.volume, moments: vec(shape.moments), size: vec(shape.size),
+        radius: shape.radius, center: offset ? vec(shape.center) : [0, 0, 0], rotation: offset ? quat(shape.rotation) : [0, 0, 0, 1],
+      });
+    }
+    return k;
+  };
   for (let i = 0; i <= last; i++) {
     const b = parts.slots[i];
     const at = `bodies[${i}]`;
@@ -209,13 +246,12 @@ export function describeWorld(parts: DescribeParts, options: DescribeOptions): S
     }
     if (!b.enabled) gap(at, 'is disabled (setEnabled(false))');
     if ((b.shape === 'mesh' || b.shape === 'heightfield') && !b.asset) gap(at, `is a ${b.shape === 'mesh' ? 'static mesh' : 'heightfield'} added without an asset id (the \`asset\` option: a spec names geometry by asset and hash)`);
-    else if (b.shape === 'compound') gap(at, 'is a compound');
     if (b.sensor) gap(at, 'is a sensor');
     if (b.shape === 'mesh' || b.shape === 'heightfield') {
       if (b.asset) bodies.push(geometrySpec(b, parts));
       continue;
     }
-    if (b.shape !== 'box' && b.shape !== 'sphere' && b.shape !== 'capsule' && b.shape !== 'hull') continue;
+    if (b.shape !== 'box' && b.shape !== 'sphere' && b.shape !== 'capsule' && b.shape !== 'hull' && b.shape !== 'compound') continue;
     const { mass, moments } = parts.massOf(b);
     const size = vec(b.size);
     const spec: BodySpec3D = {
@@ -229,19 +265,22 @@ export function describeWorld(parts: DescribeParts, options: DescribeOptions): S
       ...(b.damping.linear !== 0 || b.damping.angular !== 0 ? { damping: { linear: b.damping.linear, angular: b.damping.angular } } : {}),
       ...(!b.allowSleep ? { allowSleep: false as const } : {}),
     };
-    if (b.shape === 'hull') {
-      const shape = b.hull!;
-      let k = hullIndex.get(shape);
-      if (k === undefined) {
-        hullIndex.set(shape, (k = hulls.length));
-        // The body's pose is the hull's principal frame, as the loader places it: no offset
-        hulls.push({
-          vertices: Array.from(shape.vertices), faces: shape.faces.map((f) => ({ normal: vec(f.normal), d: f.d, verts: [...f.verts] })),
-          edges: shape.edges.map((e) => [e[0], e[1], e[2], e[3]]), volume: shape.volume, moments: vec(shape.moments), size: vec(shape.size),
-          radius: shape.radius, center: [0, 0, 0], rotation: [0, 0, 0, 1],
-        });
+    if (b.shape === 'hull') spec.hull = hullOf(b.hull!, false);
+    if (b.shape === 'compound') {
+      const given = b.compound!.given;
+      if (!given) {
+        gap(at, 'is a compound whose parts were not recorded (made other than by addCompound)');
+        continue;
       }
-      spec.hull = k;
+      Object.assign(spec, compoundPose(b, given));
+      spec.compound = {
+        parts: given.parts.map((p): CompoundPartSpec => ({
+          shape: p.shape, position: vec(p.position), rotation: quat(p.rotation),
+          ...(p.size ? { size: vec(p.size) } : {}), ...(p.radius !== undefined ? { radius: p.radius } : {}),
+          ...(p.halfLength !== undefined ? { halfLength: p.halfLength } : {}), ...(p.hull ? { hull: hullOf(p.hull, true) } : {}),
+          density: p.density, friction: p.friction,
+        })),
+      };
     }
     bodies.push(spec);
   }

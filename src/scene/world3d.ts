@@ -21,6 +21,11 @@
 // and checked against its hash before the World is made, and one SceneAssetError lists every missing,
 // mismatched or malformed one. A mesh or heightfield is then `addStaticMesh` / `addHeightfield` with the spec's
 // pose (its own frame's), cook options or grid, and its asset id, so the World describes it again.
+//
+// Compounds (version 4, STE-3733, 2026-12-04) are `addCompound` with the spec's parts as written (each with its
+// density and friction; a hull part's hull is the spec hull with its own centre and rotation), the parts' frame
+// pose, and the stated mass and inertia (as for any body). Capsules and hulls, as bodies or parts, are refused
+// together.
 
 import { World, type Body, type Joint, type Quat, type Vec3, type WorldOptions } from '../lib/world.ts';
 import type { HullShape } from '../avbd3d/hull.ts';
@@ -219,11 +224,17 @@ export function worldUnsupported(spec: SceneSpec3D): { at: string; why: string }
   if (spec.materials?.length) return { at: 'materials', why: 'are not supported through the scene spec yet' };
   if (spec.spawns?.length) return { at: 'spawns', why: 'are not supported by the World loader (bodies are added with the World)' };
   for (const [i, b] of spec.bodies.entries()) {
-    if (b.sail) return { at: `bodies[${i}]`, why: 'is a sail; the World loader makes boxes, spheres, capsules, hulls, meshes and heightfields' };
+    if (b.sail) return { at: `bodies[${i}]`, why: 'is a sail; the World loader makes boxes, spheres, capsules, hulls, meshes, heightfields and compounds' };
   }
-  const hullAt = spec.bodies.findIndex((b) => b.shape === 'hull');
-  const capsuleAt = spec.bodies.findIndex((b) => b.shape === 'capsule');
-  if (hullAt >= 0 && capsuleAt >= 0) return { at: `bodies[${Math.max(hullAt, capsuleAt)}]`, why: `is a ${hullAt > capsuleAt ? 'hull' : 'capsule'} in a spec with ${hullAt > capsuleAt ? 'capsules' : 'hulls'}; a World with native hulls does not collide capsule-hull pairs` };
+  // Capsules and hulls, as bodies or compound parts, never meet in a World (addHull and addCompound refuse them together)
+  const has = (b: SceneSpec3D['bodies'][number], shape: 'hull' | 'capsule') => b.shape === shape || (b.shape === 'compound' && !!b.compound?.parts.some((p) => p.shape === shape));
+  const hullAt = spec.bodies.findIndex((b) => has(b, 'hull'));
+  const capsuleAt = spec.bodies.findIndex((b) => has(b, 'capsule'));
+  if (hullAt >= 0 && capsuleAt >= 0) {
+    const later = hullAt > capsuleAt ? 'hull' : 'capsule', at = Math.max(hullAt, capsuleAt);
+    const what = spec.bodies[at].shape === 'compound' ? `compound with ${later} parts` : later;
+    return { at: `bodies[${at}]`, why: `is a ${what} in a spec with ${later === 'hull' ? 'capsules' : 'hulls'}; a World with native hulls does not collide capsule-hull pairs` };
+  }
   for (const [i, c] of spec.constraints.entries()) {
     const at = `constraints[${i}]`;
     if (c.type === 'ignoreCollision') return { at, why: 'is ignoreCollision; the World uses collision groups' };
@@ -270,6 +281,14 @@ export function loadSceneIntoWorld(world: World, spec: SceneSpec3D, assets?: Res
     edges: edges.map((e) => [...e] as [number, number, number, number]),
     volume, moments: [...moments] as Vec3, size: [...size] as Vec3, radius, center: [0, 0, 0], rotation: [0, 0, 0, 1],
   }))(spec.hulls[k]);
+  // A compound's hull part: the spec hull with its own centre and rotation (they place its principal frame in the
+  // part's points' frame, as convexHull gives them); the body's shape when those are none
+  const partHulls: (HullShape | undefined)[] = [];
+  const partHull = (k: number): HullShape => partHulls[k] ??= (() => {
+    const h = spec.hulls[k];
+    if (h.center.every((x) => x === 0) && h.rotation[0] === 0 && h.rotation[1] === 0 && h.rotation[2] === 0 && h.rotation[3] === 1) return hullShape(k);
+    return { ...hullShape(k), center: [...h.center] as Vec3, rotation: [...h.rotation] as Quat };
+  })();
 
   const bodies = spec.bodies.map((b, i): Body => {
     const options = {
@@ -288,6 +307,14 @@ export function loadSceneIntoWorld(world: World, spec: SceneSpec3D, assets?: Res
         ...placed, asset, ...(doubleSided ? { doubleSided } : {}), ...(edgeAngle !== undefined ? { edgeAngle } : {}), ...(weld !== undefined ? { weld } : {}),
       });
     })(b.mesh!)
+      : b.shape === 'compound' ? world.addCompound({
+        ...options,
+        parts: b.compound!.parts.map(({ shape, position, rotation, size, radius, halfLength, hull, density, friction }) => {
+          const part = { position, rotation, density, friction };
+          return shape === 'box' ? { ...part, shape, size: size! } : shape === 'sphere' ? { ...part, shape, radius: radius! }
+            : shape === 'capsule' ? { ...part, shape, radius: radius!, halfLength: halfLength! } : { ...part, shape, hull: partHull(hull!) };
+        }),
+      })
       : b.shape === 'heightfield' ? (({ asset, rows, columns, size, precision }) => {
         const a = lookup(assets, asset) as Extract<SceneAsset, { type: 'heightfield' }>;
         return world.addHeightfield({ ...placed, asset, heights: a.heights, rows, columns, size, ...(a.holes !== undefined ? { holes: a.holes } : {}), ...(precision ? { precision } : {}) });
