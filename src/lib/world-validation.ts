@@ -25,6 +25,12 @@ export function checkRadius(radius: unknown, what: string): number {
   return 2 * radius;
 }
 
+/** A capsule's half segment: finite and at least 0 (as f32), its full length too. */
+export function checkHalfLength(halfLength: unknown, what: string): number {
+  if (!f32NonNegative(halfLength) || !f32Finite(2 * halfLength)) throw new RangeError(`${what}: halfLength must be finite and at least 0 (as f32)`);
+  return halfLength;
+}
+
 export interface BodyMaterialInput { density?: unknown; friction?: unknown; group?: unknown; collidesWith?: unknown }
 
 /** Density and friction finite and at least 0; masks include signed JavaScript bitwise results. */
