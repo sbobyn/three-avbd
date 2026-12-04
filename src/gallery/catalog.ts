@@ -43,6 +43,8 @@ export interface Entry {
   requires: Requirement;
   /** Under active development; behaviour and API may change. */
   experimental?: boolean;
+  /** Built and reachable by its URL, but not shown in the gallery (its headline behaviour falls short). */
+  unlisted?: boolean;
   /** 2D or 3D, where it matters. */
   dimension?: '2D' | '3D';
   /** Primary action. Absent for commands, which show `command` instead. */
@@ -331,11 +333,11 @@ export const ENTRIES: Entry[] = [
     limits: 'Starts at 16 flags. Flags do not collide with each other or their poles, and there is no lift. The largest counts are slow. Not yet checked in a browser.',
   },
   {
-    id: 'tablecloth', title: 'Tablecloth pull', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
+    id: 'tablecloth', title: 'Tablecloth pull', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', unlisted: true, dimension: '3D',
     description: 'Tables laid with plates, cups, bowls and boxes, the cloth pulled off by a target, 1 to 64 tables: one 64 × 64 cloth a table with a 2% strain limit, hull and box props.',
     href: './tablecloth.html', source: 'examples/tablecloth.ts', thumb: 'tablecloth.svg', thumbKind: 'illustration',
     thumbAlt: 'A table laid with plates, cups and bowls, its cloth pulled off sideways from the near edge',
-    limits: 'Starts at 4 tables. A slow pull carries the props off; at 6 m/s the cloth overshoots its grip and drags most props too, where a real one would slide out from under them. Rigid friction runs weak. Not yet checked in a browser.',
+    limits: 'Unlisted: the fast pull misses (docs/FINDINGS.md, "The tablecloth pull"). Starts at 4 tables and a slow pull, which carries the props off; at 6 m/s the cloth overshoots its grip and drags most props too, where a real one would slide out from under them. Rigid friction runs weak. Not yet checked in a browser.',
   },
   {
     id: 'body-lifecycle', title: 'Body lifecycle', group: 'library', kind: 'headless', engines: ['avbd'], requires: 'webgpu',
@@ -397,6 +399,9 @@ export const ENTRIES: Entry[] = [
     thumbAlt: 'Stacked timing bars split into solver phases',
   },
 ];
+
+/** The entries the gallery shows: every entry but the unlisted. */
+export const LISTED: Entry[] = ENTRIES.filter(e => !e.unlisted);
 
 /** The first row: a useful first pick of each sort. Ids of ENTRIES. */
 export const FEATURED: { id: string; why: string }[] = [

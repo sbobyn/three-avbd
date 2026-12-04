@@ -1335,8 +1335,9 @@ Not done: garments other than capes and skirts; skirts that hold at a run; a che
 
 ## D3-10 progress note: tablecloth pull (2026-12-04, STE-3653)
 
-§7 row 2 is built as a new page: `examples/tablecloth` (scene in `tablecloth-scene.ts`), registered in
-the gallery catalog and the vite inputs; its World setup runs headless in
+§7 row 2 is built as a new page: `examples/tablecloth` (scene in `tablecloth-scene.ts`), built (vite
+inputs) and in the gallery catalog but marked `unlisted` (a catalog flag: the gallery does not show it
+while the fast pull misses; reachable by its URL), starting at the slow pull; its World setup runs headless in
 `tests-gpu/tablecloth.gpu.test.ts`, with the slider, layout, pull profile, geometry and prop placement
 in `tests/tablecloth.test.ts`; measurements: `scripts/tablecloth.ts`,
 `docs/measurements/tablecloth-2026-12-04.json`. Public API only; no library change. The page has not

@@ -68,7 +68,7 @@ try {
 
   /** The one world on show (null while rebuilding); released before the renderer at shutdown. */
   const holder = startup.own({ run: null as Run | null }, h => { if (h.run) teardown(h.run); h.run = null; });
-  let speed: number = PULL.fast;
+  let speed: number = PULL.slow;
 
   function teardown(run: Run) {
     for (const mesh of run.meshes) {
