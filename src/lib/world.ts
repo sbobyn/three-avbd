@@ -2098,14 +2098,19 @@ export class World {
 
   /**
    * Add a convex hull (of points, or a shape from convexHull); null when the world is full. It
-   * collides as a hull where the device allows (World.hullsEnabled), else as its bounding box.
+   * collides as a hull where the device allows (World.hullsEnabled), else as its bounding box. Beside compounds
+   * (since 2026-12-04) it collides with their parts as a hull part would; a one-part compound of the same hull
+   * behaves the same and steps faster in a big mixed pile (docs/API.md "Native hulls beside compounds").
    */
   addHull(options: HullOptions): Body | null {
     this.assertLive('addHull');
     const shape = options.shape ?? (options.points ? convexHull(options.points) : null);
     if (!shape) throw new Error('addHull: no hull (pass a shape, or points that aren\'t flat or all in one place)');
     if (this.solver.hulls && this.liveCapsules()) throw new Error('addHull: this World has live capsules, and capsule-hull pairs are not collided; remove the capsules first (docs/API.md "Capsules")');
-    if (this.solver.hulls && this.liveCompounds()) throw new Error('addHull: this World has live compounds, and native hulls are not collided with them yet (a later WC-10 slice); remove the compounds first');
+    if (this.solver.hulls && this.liveParts('capsule')) throw new Error('addHull: this World has live compounds with capsule parts, and capsule-hull pairs are not collided; remove them first (docs/API.md "Capsules")');
+    // Native hulls beside compounds (2026-12-04, STE-3343 WC-10): the compound variant that collides hulls as hulls,
+    // compiled before a slot is taken
+    if (this.solver.hulls && this.liveCompounds()) this.solver.prepareCompounds(true);
     // The points' frame placed as asked (checked first); the body at the centre of mass, on the principal axes
     const pose = copyBodyPatch({ position: options.position, rotation: options.rotation });
     const q = pose.rotation ?? [0, 0, 0, 1];
@@ -2234,8 +2239,9 @@ export class World {
    * is full. Hull parts (2026-12-04) collide as hulls on every device (their records ride the geometry buffer the
    * geometry path binds already), but never with capsules: a compound with hull parts is refused where capsule bodies or
    * capsule parts are live, and one with capsule parts where hull parts are. Throws, changing nothing: on a bad part
-   * (naming it and the field), for a sensor, for those capsule-hull meetings, and, not yet collided (a later WC-10
-   * slice), with native hulls live or reserved. Refused as meshes are: SDF collisions, a collision backend, custom
+   * (naming it and the field), for a sensor, and for those capsule-hull meetings (capsule parts where native hulls are
+   * live or reserved, too). Native hull bodies collide with its parts as hulls (2026-12-04), through the same variant
+   * as hull parts. Refused as meshes are: SDF collisions, a collision backend, custom
    * shaders, fixed storage and sensors.
    */
   addCompound(options: CompoundOptions): Body | null {
@@ -2267,11 +2273,10 @@ export class World {
     }
     if (this.fixed) throw new Error(`${what}: compounds need adaptive storage (fixed storage does not plan their contacts yet)`);
     if (this.solver.nativeSensorsActive) throw new Error(`${what}: compounds are not supported in a World with sensors`);
-    if (nativeHulls) throw new Error(`${what}: compounds and native hulls are not collided yet (a later WC-10 slice); remove the hulls first`);
     const shape = compoundShape(compound.children.map((c) => ({ shape: c.shape, position: c.position, rotation: c.rotation, size: c.size, friction: c.friction, ...(c.hull ? { hull: c.hull } : {}) })));
     const place = placeCompound(compound, pose.position ?? [0, 0, 0], pose.rotation ?? [0, 0, 0, 1]);
     // Compiled before any slot is taken, so the flush that uploads the compound cannot fail on it
-    this.solver.prepareCompounds(hasHull);
+    this.solver.prepareCompounds(hasHull || nativeHulls);
     return this.add('compound', [...shape.size] as Vec3, { ...options, position: place.position, rotation: place.rotation }, null, null, null, { shape, mass: compound.mass, moments: compound.moments });
   }
 

@@ -1095,6 +1095,8 @@ export class GpuSolver3D {
   private readonly hullSlots = new Map<HullShape, HullSlot>();
   /** Compound records (STE-3343 WC-10) in the geometry buffer, one a shape, kept while a body uses it. */
   private readonly compoundSlots = new Map<CompoundShape, { offset: number; refs: number }>();
+  /** A native hull body has been uploaded (sticky): with compounds too, their variant collides it as a hull. */
+  private nativeHullsSeen = false;
   /** @internal One past the last vec4 of the geometry buffer ever handed out (the hull buffer's `top`; tests read it). */
   get hullTop(): number {
     return this.geometry.top;
@@ -1667,8 +1669,11 @@ ${particleArgs}    ` }),
     if (bodies.some(isCapsule)) this.useCapsules();
     // and a geometry body the geometry path (STE-3343 WC-4)
     if (bodies.some((b) => geometryOf(b) !== undefined)) this.useGeometry();
-    // and a compound the geometry path's compound variants (STE-3343 WC-10)
-    if (bodies.some(isCompound)) this.useCompounds();
+    // and a compound the geometry path's compound variants (STE-3343 WC-10), the one that collides hulls as hulls when
+    // native hulls and compounds meet (2026-12-04; recorded first, so a first compound compiles it once)
+    const compounds = bodies.some(isCompound);
+    if (this.hulls && (compounds || this.collision.compounds) && (this.nativeHullsSeen || bodies.some((b) => hullOf(b) !== undefined))) this.collision.useCompoundHulls();
+    if (compounds) this.useCompounds();
     this.manifoldsValid = false;
     this.directEpoch++;
     const f = new Float32Array(Math.max(bodies.length, 1) * BODY_FLOATS);
@@ -1940,6 +1945,7 @@ ${particleArgs}    ` }),
       // A slot's old hull goes when nothing else uses it
       if (old && old !== shape) this.releaseHull(old);
       const hullAt = shape ? (old === shape ? this.hullSlots.get(shape)!.offset : this.acquireHull(shape)) : -1;
+      if (hullAt >= 0) this.nativeHullsSeen = true;
       f[o + B_ANGVEL + 3] = sphere ? SHAPE_SPHERE : hullAt >= 0 ? SHAPE_HULL + hullAt : isSail(b) ? SHAPE_SAIL : SHAPE_BOX;
       return this.noteMeshShape({ mass: Math.fround(b.mass), moments: Array.from(b.moment, Math.fround), nativeShape: this.nativeShape(b), sensorProofEligible: this.sensorProof && b.mass === 0 && !sphere && !hullOf(b) && !isSail(b) && [...b.velocityLin, ...b.velocityAng].every(v => v === 0), radius: b.radius, dynamic: b.mass > 0, sphere, size: [b.size[0], b.size[1], b.size[2]], hull: shape });
     }

@@ -1669,6 +1669,18 @@ FINDINGS "Compound hull vertex contacts"; usage: API.md "Compound hull vertex co
 - **Next in WC-10:** native hull bodies alongside compounds, with the mixed pile's step time measured before the
   refusal is lifted.
 
+### 2026-12-04, STE-3343: WC-10, native hulls beside compounds
+
+Source: branch `ste-wc10-native-hulls-compounds` (`main` at `f56a773`, merged with `ea46e4c`). Measured values:
+FINDINGS "Native hulls beside compounds"; usage: API.md "Native hulls beside compounds".
+
+- **Built.** A native hull body meeting a compound collides as a hull piece of the hull part variant (§3's "the other
+  body whole", now as its hull); World no longer refuses them together. Capsule parts still never meet hulls.
+- **Parity.** Bit-identical to the one-part compound of the same hull, with the policies off and with the defaults.
+- **Cost, accepted (lead, 2026-12-04).** A half-native pile steps 6-14% slower than the all-compound form; one-part
+  compounds are the faster way to mix hulls with compounds today. Not built: routing native hulls through the compound
+  path whenever compounds are present (see the PR's follow-ups).
+
 ### 2026-12-04, STE-3343: WC-12 (CCD first slice: speculative rigid contacts against fixed shapes)
 
 Source: branch `ste-3343-wc12-speculative`, from `main` at `66b31bb` and merged with `main` at `bff294c`.
