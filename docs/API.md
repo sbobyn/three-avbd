@@ -49,6 +49,9 @@ flowchart TD
   Collision --> Guard[Overflow guard: count, or hold the step until storage grows]
   Guard --> Solve[GPU adjacency, coloring, primal / dual iterations]
   Solve -. opt-in GpuSolverOptions.islands .-> Islands[Island labels diagnostic: union-find passes, readIslands]
+  Solver -. opt-in GpuSolverOptions.sleep, 2026-12-03 S3 .-> Sleep[Island sleeping: wake, park and probe passes; readSleep, wake, setAllowSleep]
+  Sleep --> Collision
+  Solve --> Sleep
   SDF --> Solve
   Solve --> Buffers[GPU body, joint and contact buffers]
   Buffers --> Draw[BodyMesh / ParticleMesh / Three.js zero-copy drawing]
@@ -1001,6 +1004,30 @@ preparation API also include the reference utilities they depend on.
   `islands: true` with fixed storage throws. Nothing sleeps: the labels are a readout for the
   sleeping work (docs/SLEEPING_AND_DISPATCH_DESIGN.md §7). The dispatch counter
   (`src/avbd3d/dispatch-count.ts`) reports these as stage `islands`.
+  **Island sleeping on the solver (2026-12-03, STE-3332 S3, source at this change; additive,
+  opt-in, not yet the public `World` API):** `new GpuSolver3D(device, ref, { sleep: defaultSleep() })`
+  (or any `SleepParams` of [`ref/sleep.ts`](../src/avbd3d/ref/sleep.ts): `linear`, `angular`,
+  `time`, optional `smooth`, `depth`, `quorum`, `warm`) puts whole islands of resting dynamic
+  bodies to sleep by the reference's rule and wakes them as it does. New on `GpuSolver3D`:
+  `sleeping` and `sleepParams`; `wake(slots)` and `wakeAll()` (the islands of those block slots
+  wake at the next step); `setAllowSleep(slots, allow)` (false keeps the slots' islands awake);
+  `await readSleep({ states? })`, type `GpuSleep3D` (`step`, `awake`, `sleeping`, `woke`,
+  `fellAsleep`, parked manifolds and contacts, `restored`, `dropped`, park and restore overflows,
+  `movers`, `retries`, `skipped`, and with `states` one state word per block slot:
+  `GpuSolver3D.asleep(states, i)`); `skippedSteps`. A read that finds every block asleep and
+  nothing moving makes the solver quiescent: `step()` then encodes nothing until the host changes
+  anything (any write, wake, target, joint, parameter). While a body sleeps its record holds mass 0
+  (`size.w`; its mass is kept by the sleep stage and put back when it wakes), zero velocity and its
+  frozen pose, so readers of `buffers().bodies` see it as a fixed body; its joints carry
+  `JOINT_PARKED` (0x100) in their info type word. Refused (throws): with fixed storage, custom
+  shaders, `sensorProof`, fixed colours (at `step`), and installing a collision backend (SDF).
+  Ignored: `reuseManifolds` (every step detects). Particles never sleep, and an island with a
+  particle stays awake; a body on a target-driven world anchor never sleeps while linked. Own
+  layouts (storage buffers: start 7, end 8, probe 4, args 3) and buffers (`sleep state`,
+  `sleep args`, `parked contacts`); the solve and topology layouts are unchanged
+  ([`sleeping.ts`](../src/avbd3d/gpu/sleeping.ts)). Without the option nothing is made,
+  compiled, bound or dispatched (fake-device fingerprints pinned from `main` 6613509 in
+  `tests/sleeping-gpu-host.test.ts`). The dispatch counter reports these as stage `sleep`.
   **Breaking in 0.3:** a joint record is `JOINT_FLOATS` = 40 floats, not 32 (it gained the rest
   rotation, `J_REST`, the rest it started with, `J_REST_START`, a yield word, `J_YIELD`, and a bend
   limit, `J_BREAK_BEND`): code reading the raw joint buffer (`readJoints`) must stride by the

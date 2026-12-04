@@ -1,0 +1,117 @@
+// GPU sleeping (S3, STE-3332), host side, on a recording fake device (no GPU).
+//
+// Without `sleep` a solver or World must make, write, compile, bind and dispatch exactly what it
+// did before S3: each scenario's whole log is fingerprinted, and the fingerprints were recorded on
+// origin/main 6613509 before any S3 source change (tests/helpers/sleep-scenarios.ts). With `sleep`,
+// what is added is the sleep stage's own (buffers, modules, layouts, pipelines, bind groups, writes
+// and dispatches) and nothing of the default changes; its layouts stay within 8 storage buffers.
+
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { test } from 'node:test';
+import { GpuSolver3D } from '../src/avbd3d/gpu/solver.ts';
+import { defaultSleep } from '../src/avbd3d/ref/sleep.ts';
+import { fakeDevice } from './helpers/fake-gpu-log.ts';
+import { jointScene, rigidScene, rigidWorld, solverScenarios } from './helpers/sleep-scenarios.ts';
+
+const sha = (log: string[]): string => createHash('sha256').update(log.join('\n')).digest('hex');
+
+// Recorded on origin/main 6613509 (before any S3 change): [sha256 of the log joined by newlines, lines]
+const PINNED: Record<string, [string, number]> = {
+  rigid: ['9a505c13a0ab64eb161bcb33b56672ec1f662796772b23dc70211a12253d693c', 1406],
+  particles: ['31a234b8b6b00e05a4bfeefc3f32dce8fc6b46cd8f6a185f8f979e189b65b020', 1307],
+  joints: ['3d9b90e63e13a8529256734fe889bc18e8b9be4ca22e8e5cf4cde26345e5ad86', 1246],
+  world: ['ebcbc381c4824a4555e143e0601511dd96db3422af4d7fa99744252eafb43304', 2766],
+};
+
+test('without sleep, a solver makes, writes, compiles, binds and dispatches exactly what main did', () => {
+  for (const [name, run] of Object.entries(solverScenarios)) {
+    for (const extra of [{}, { sleep: undefined }]) {
+      const log = run(extra);
+      assert.deepEqual([sha(log), log.length], PINNED[name], `${name} with ${JSON.stringify(extra)}`);
+    }
+  }
+});
+
+test('without sleep, a World makes, writes, compiles, binds and dispatches exactly what main did', async () => {
+  const log = await rigidWorld({});
+  assert.deepEqual([sha(log), log.length], PINNED.world);
+});
+
+const SLEEP_ENTRIES = new Set(['sleepBegin', 'wakeRequests', 'probeMovers', 'wakeApply', 'wakeArgs', 'unparkContacts', 'unparkJoints', 'sleepFlip', 'sleepInit', 'sleepEdges', 'sleepFlatten', 'sleepTally', 'sleepDecide', 'parkArgs', 'parkContacts', 'parkJoints']);
+const SLEEP_BUFFERS = new Set(['sleep state', 'sleep args', 'parked contacts']);
+const SLEEP_LAYOUTS = new Set(['sleep start 3d', 'sleep end 3d', 'sleep probe 3d', 'sleep args 3d']);
+
+/** The log without the sleep stage's own lines (and the dispatches of its pipelines, and its request pass). */
+function withoutSleep(log: string[]): { rest: string[]; sleep: string[] } {
+  const rest: string[] = [];
+  const sleep: string[] = [];
+  let inSleepPipe = false;
+  let inSleepPass = false;
+  for (const line of log) {
+    const [kind, ...words] = line.split(' ');
+    const label = words.join(' ');
+    let mine = false;
+    if (kind === 'begin') {
+      inSleepPass = label === 'sleep requests 3d';
+      inSleepPipe = false;
+      mine = inSleepPass;
+    } else if (kind === 'pipe') {
+      inSleepPipe = SLEEP_ENTRIES.has(label);
+      mine = inSleepPipe || inSleepPass;
+    } else if (kind === 'group' || kind === 'd' || kind === 'i') mine = inSleepPipe || inSleepPass;
+    else if (kind === 'module') mine = /fn (sleepBegin|wakeApply|sleepInit|probeMovers)\(/.test(line);
+    else if (kind === 'pipeline') mine = SLEEP_ENTRIES.has(words[1]);
+    else if (kind === 'layout') mine = [...SLEEP_LAYOUTS].some((l) => line.startsWith(`layout ${l} `));
+    else if (kind === 'bind') mine = [...SLEEP_LAYOUTS].some((l) => line.startsWith(`bind ${l} `));
+    else if (kind === 'buf' || kind === 'w' || kind === 'clear') mine = [...SLEEP_BUFFERS].some((b) => label.startsWith(`${b} `));
+    else if (kind === 'copy') mine = [...SLEEP_BUFFERS].some((b) => label.includes(`${b} @`));
+    (mine ? sleep : rest).push(line);
+  }
+  return { rest, sleep };
+}
+
+test('with sleep, everything a solver did without it is still done, in order; what is added is the sleep stage\'s', () => {
+  // (The rigid scenario steps with manifold reuse, which sleep ignores, and fixed colours, which it refuses)
+  for (const name of ['particles', 'joints']) {
+    const plain = solverScenarios[name]({});
+    const { rest, sleep } = withoutSleep(solverScenarios[name]({ sleep: defaultSleep() }));
+    assert.deepEqual(rest, plain, `${name}: the default's lines`);
+    assert.ok(sleep.some((l) => l.startsWith('pipe sleepDecide')) && sleep.some((l) => l.startsWith('buf parked contacts')), `${name}: the sleep stage ran`);
+  }
+});
+
+test('with sleep, its layouts stay within 8 storage buffers, and the solve and topology layouts are unchanged', () => {
+  const plain = fakeDevice(8);
+  new GpuSolver3D(plain.device, jointScene(), { spatialSort: false }).step();
+  const f = fakeDevice(8);
+  new GpuSolver3D(f.device, jointScene(), { spatialSort: false, sleep: defaultSleep() }).step();
+  const storage = (l: { entries: GPUBindGroupLayoutEntry[] }) => l.entries.filter((e) => e.buffer && e.buffer.type !== 'uniform').length;
+  const sleepLayouts = f.layouts.filter((l) => SLEEP_LAYOUTS.has(l.label));
+  assert.deepEqual(sleepLayouts.map((l) => [l.label, storage(l)]), [['sleep start 3d', 7], ['sleep end 3d', 8], ['sleep probe 3d', 4], ['sleep args 3d', 3]]);
+  assert.deepEqual(f.layouts.filter((l) => !SLEEP_LAYOUTS.has(l.label)), plain.layouts);
+});
+
+test('refusals: fixed storage, custom shaders, sensorProof, fixed colours, a collision backend, bad thresholds; sleep calls without sleep', async () => {
+  const make = (options: object) => new GpuSolver3D(fakeDevice().device, rigidScene(), { spatialSort: false, ...options });
+  const fixed = { growth: 'fixed', pairs: 4096, contacts: 8192, manifolds: 4096, joints: 256, hullVec4s: 4096 } as const;
+  assert.throws(() => make({ sleep: defaultSleep(), fixed }), /sleep is refused with fixed storage/);
+  assert.throws(() => make({ sleep: defaultSleep(), shaders: {} }), /sleep needs the built-in shaders/);
+  assert.throws(() => make({ sleep: defaultSleep(), sensorProof: true, hulls: false }), /sleep is refused with sensorProof/);
+  const gpu = make({ sleep: defaultSleep() });
+  gpu.fixedColors = gpu.sequentialColors();
+  assert.throws(() => gpu.step(), /fixed colours are refused with sleep/);
+  gpu.fixedColors = null;
+  assert.throws(() => gpu.setCollisionBackend({} as never), /collision backends \(SDF\) are refused with sleep/);
+  for (const bad of [{ linear: -1, angular: 0.05, time: 0.5 }, { linear: 0.05, angular: 0.05 }, { ...defaultSleep(), smooth: 0.5 }, { ...defaultSleep(), quorum: 2 }, { ...defaultSleep(), warm: 1 }, { ...defaultSleep(), extra: 1 }, null]) {
+    assert.throws(() => make({ sleep: bad }), /sleep/, JSON.stringify(bad));
+  }
+  const plain = make({});
+  for (const call of [() => plain.wake([1]), () => plain.wakeAll(), () => plain.setAllowSleep([1], false)]) assert.throws(call, /made without sleep/);
+  await assert.rejects(plain.readSleep(), /made without sleep/);
+  assert.equal(plain.sleeping, false);
+  assert.equal(plain.sleepParams, null);
+  // Out-of-range slots
+  assert.throws(() => gpu.wake([10_000]), RangeError);
+  assert.throws(() => gpu.setAllowSleep([-1], true), RangeError);
+});
