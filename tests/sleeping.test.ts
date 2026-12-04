@@ -10,12 +10,12 @@ import { Capsule } from '../src/avbd3d/ref/capsule.ts';
 import { Joint } from '../src/avbd3d/ref/forces.ts';
 import { Manifold } from '../src/avbd3d/ref/manifold.ts';
 import { sceneByName } from '../src/avbd3d/ref/scenes.ts';
-import { defaultSleep } from '../src/avbd3d/ref/sleep.ts';
+import { s2Sleep } from '../src/avbd3d/ref/sleep.ts';
 import { Solver } from '../src/avbd3d/ref/solver.ts';
 
 const sleepy = (): Solver => {
   const s = new Solver();
-  s.sleep = defaultSleep();
+  s.sleep = s2Sleep();
   return s;
 };
 const ground = (s: Solver): Rigid => new Rigid(s, [100, 100, 1], 0, 0.5, [0, 0, 0]);
@@ -211,7 +211,7 @@ test('wake: a gravity or solver parameter change wakes every island', () => {
   ground(s);
   column(s, 2);
   assert.ok(settle(s) > 0);
-  s.sleep = { ...defaultSleep(), linear: 0.01 };
+  s.sleep = { ...s2Sleep(), linear: 0.01 };
   s.step();
   assert.equal(s.sleepCounters!.woke, 0);
 });
@@ -443,7 +443,7 @@ test('switching sleep off wakes everything; a custom collision backend is refuse
   s.step();
   assert.ok(stack.every((b) => !b.sleeping && b.stillTime === 0));
   assert.equal(s.sleepCounters, null);
-  s.sleep = defaultSleep();
+  s.sleep = s2Sleep();
   s.collisionDetection = () => {};
   assert.throws(() => s.step(), /custom collision backend/);
 });

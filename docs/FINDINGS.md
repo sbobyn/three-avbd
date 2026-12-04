@@ -111,6 +111,88 @@ application's and Three.js's, linear in bones, and not touched. Building 2,048 f
 in `TargetStage3D.place` (a linear scan for free link records, quadratic over many links): a build-time cost,
 not per frame, left for a follow-up.
 
+## 2026-12-03 — Warm wake and large piles in the reference (S2b, STE-3332)
+
+`scripts/sleep-s2b.ts` (`wake`, `settle`, `probes`, `pile`; CPU reference, f64, dt 1/60, 10 iterations
+unless stated; deterministic except ms, which are from the M4 Max with other sessions' jobs running).
+Rule and departures: [SLEEPING_AND_DISPATCH_DESIGN §7, S2b progress](SLEEPING_AND_DISPATCH_DESIGN.md#7-migration-as-small-prs).
+`s2Sleep()` is S2's rule; `defaultSleep()` is now the recommended one: S2's limits (0.05 m/s,
+0.05 rad/s, 0.5 s) on velocities averaged over 16 steps, no contact deeper than the margin by more
+than 1 cm, a 5% quorum, and warm wake.
+
+**Wake.** 1,200 steps settled, then `wake()` on the top body with or without a 0.1 m/s tap along x;
+600 steps measured; control: the same scene never slept, same tap at the same step. Bounds stated
+before measuring, read one-sided (no worse than the control by more than): penetration +1 cm,
+displacement +2 cm, first step under 1 mm (with a tap, within 1 mm of the control's), no body
+dropping 0.25 m.
+
+| Scene, tap | Control: pen / disp / first mm | S2 (cold) | S2 + warm | Recommended | Recommended: peak m/s, asleep again |
+|---|---|---|---|---|---|
+| Stack (10), 0 | 11.0 / 2.3 / 0.0 | 32.6 / 65.0 / 2.8 | 30.6 / 16.3 / 0.5 | 17.3 / 5.5 / 0.2 | 0.015, 31 steps |
+| Stack (10), 0.1 | 61.9 / 109.2 / 1.2 | 33.4 / 86.1 / 3.2 | 31.3 / 82.8 / 1.3 | 21.4 / 61.2 / 1.2 | 0.766, 62 |
+| Pyramid, 0 | 13.9 / 11.6 / 0.0 | 22.7 / 43.4 / 2.8 | 20.3 / 17.3 / 0.3 | 18.1 / 8.8 / 0.2 | 0.029, 31 |
+| Pyramid, 0.1 | 13.7 / 11.6 / 0.4 | 22.7 / 44.2 / 3.2 | 20.3 / 16.9 / 0.4 | 17.5 / 8.6 / 0.4 | 0.045, 31 |
+| Stack (20), 0 | 12.1 / 0.6 / 0.0 | 24.9 / 205.9 / 2.8 | 11.6 / 8.0 / 0.1 | 11.6 / 8.3 / 0.1 | 0.030, 31 |
+| Stack (20), 0.1 | 65.2 / 241.5 / 1.2 | 50.5 / 352.0 / 3.2 | 33.2 / 225.9 / 1.2 | 32.9 / 199.5 / 1.2 | 1.565, 201 |
+| Wall 6×10, 0 | 14.3 / 13.9 / 0.1 | 13.3 / 29.8 / 2.8 | 9.5 / 7.3 / 0.2 | 9.4 / 8.0 / 0.2 | 0.029, 31 |
+| Wall 6×10, 0.1 | 15.3 / 13.1 / 0.4 | 13.3 / 29.8 / 3.2 | 9.6 / 7.2 / 0.4 | 9.4 / 8.0 / 0.4 | 0.029, 31 |
+| Chain on stack, 0 | 60.9 / 84.7 / 0.3 | 53.9 / 76.3 / 2.8 | 32.5 / 16.4 / 0.2 | 48.9 / 66.8 / 0.0 | 0.418, 488 |
+| Chain on stack, 0.1 | 80.9 / 121.0 / 0.3 | 83.3 / 142.6 / 2.8 | 50.5 / 51.1 / 0.2 | 37.4 / 43.1 / 0.1 | 0.448, 230 |
+
+The recommended rule meets every bound; nothing topples (largest drop 65 mm, the tapped 20-stack,
+whose control drops 31 mm). Warm wake alone fixes the jolt (first step ≤ 0.5 mm, peak ≤ 0.05 m/s
+woken by `wake()`) but not the 10-box stack's penetration (30.6 mm against 11.0): S2's velocity rule
+puts it to sleep at step 263 with 21 mm past the margin still being recovered (α = 0.99 corrects 1%
+of it a step, 13 mm/s, under the limit), and a warm wake resumes that recovery (the top rises 16 mm).
+The depth criterion holds it awake to step 369 with 7.4 mm. Woken by `wake()` alone, a warm island
+continues to the bit as a solver that had kept simulating from its frozen state (tested). The chain
+on the slabs never settles in the control (0.3–0.6 m/s at any time); its numbers are within the
+bounds only because the control moves as much.
+
+**Why the 1,000-box pile never slept** (sleep off, 10 iterations, 20–40 s): not creep. In any 0.5 s,
+a median of 264–272 bodies (max 359) exceed the limits for at least one step, but only 9–11 move
+more than 25 mm in it (net speed over 0.5 s above 0.05 m/s; net rotation none): step-to-step solver
+jitter. Averaging each velocity over k steps leaves, per 0.5 s window (median): k 1: 264, 2: 215,
+4: 144, 8: 70, 12: 41, 30: 15. The ones that never stop are 3–4 pairs of boxes fused during the drop
+(contacts 0.42–0.59 m deep: two 0.6 m-thick boxes almost coincident, formed in the first 2 s),
+vibrating at about 0.1 m/s and 0.2–0.8 rad/s with less than 4 cm net drift in 50 s; and 16 edge
+boxes avalanche at 1–4 m/s at 20–25 s and 35 s. At 20 iterations no pair stays fused past 5 s and
+7–22 bodies are above the limits at any sample. Under whole-island max, any one of them holds the
+880–920-body island awake. (Diagnosis from scratch runs with sleeping off: per 0.5 s window
+counts, per-body path against net displacement, per-step traces of the persistent movers; not part
+of the script's output.)
+
+| Rule (1,000 boxes, 3,600 steps) | Iterations | All asleep at step | Awake at 10/20/30/40/50/60 s | Put to sleep while still < 0.5 s (max speed / smoothed m/s) |
+|---|---|---|---|---|
+| S2 | 10 | never | 934, 897, 896, 894, 913, 916 | — |
+| S2 | 20 | never | 910, 898, 888, 888, 889, 889 | — |
+| quorum 5% | 10 | never | as S2 | — |
+| smooth 8 | 10 | never | 941, 918, 912, 884, 898, 895 | — |
+| smooth 16 | 10 | never | 943, 915, 915, 926, 916, 916 | — |
+| smooth 16, quorum 2% | 10 | 2483 (41 s) | 930, 921, 923, 919 | 6 (0.195 / 0.036) |
+| smooth 16, quorum 5% | 10 | 1943 (32 s) | 954, 920, 898 | 13 (0.102 / 0.052) |
+| **recommended** (+ depth 1 cm, warm) | 10 | **1507 (25 s)** | 950, 874 | 36 (0.151 / 0.032) |
+| recommended | 20 | 1025 (17 s) | 910 | 13 (0.086 / 0.054) |
+
+Bound stated before the rule runs: all asleep within 60 s; met at 25 s. The quorum puts to sleep
+members that dipped over the limits in the last 0.5 s (instantaneously up to 0.15 m/s), never one
+whose averaged velocity is over them; islands under 20 bodies keep the all-members rule. The smoothed
+column is the average before the step's update. Cost (1,000 awake bodies, 900 steps): the sleep
+bookkeeping at the step's end 0.18 ms/step with S2's rule, 0.34 with the recommended one, against a
+56 ms step. Rejected: a displacement test (still while within 0.5 or 1 × the limits × 0.5 s of an
+anchor pose; never slept the pile, and slept a 0.1 rad pendulum mid-swing at step 437, 32 mm, and
+77, 55 mm), and a quorum capped at 4 × the limits (slept the pile at step 1077, but froze a ball
+rolling at 0.057 m/s across a 31-body floor); both were scratch variants, not kept in the code.
+
+**Time to sleep, S2 → recommended** (`settle`): Stack (10) 263 → 369; Pyramid 332 → 366; Stack (20)
+98 → 86; Wall 194 → 242; chain on a stack 210 → 978; Soft Body 788 → 734; Bridge 2489 → 2342; piles
+3×3×3 and 6×6×3 59 → 222 and 100 → 265 (the depth criterion waits for recovered penetration: 7.3–8 mm
+left when asleep); Rope never. **False-sleep probes** (`probes`), the same as S2's except the
+pendulum: a throw never sleeps in the air; balls on 0.5°–5° never sleep (0.25°: step 43); leaning
+towers topple as without sleeping; a pendulum sleeps once its peak speed is under about 0.066 m/s
+(0.3, 0.1, 0.05, 0.02 rad: steps 1765, 985, 447, 45), now at any phase of the swing rather than a
+turning point (x 3–13 mm), its last ≤ 0.066 m/s zeroed.
+
 ## 2026-12-03 — Joint error: the α bias, the carried load, and limits (STE-3697)
 
 GPU World on the M4 Max (Dawn), World defaults unless said: 60 Hz, 10 iterations, α 0.99, γ 0.999,
