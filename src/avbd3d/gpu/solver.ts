@@ -704,8 +704,9 @@ export interface GpuSolverOptions {
    * "Hulls"); absent with a custom contacts module, off. A hull's face contact also
    * keeps the incident shape's vertices behind the reference face that are not on the one incident face it clips
    * (an irregular hull's lowest vertices need not share a face: 2 mm or 3 cm into a box floor, a 20-point hull lost
-   * such vertices in 167 of 400 poses, and slow irregular hulls sank through the floor of a mixed pour). False: every
-   * contacts module is exactly the one of before. True is refused with a custom contacts module.
+   * such vertices in 167 of 400 poses, and slow irregular hulls sank through the floor of a mixed pour). Compound hull
+   * parts take it too (the geometry module's compound variant, since 2026-12-04, STE-3343). False: every contacts and
+   * geometry module is exactly the one of before. True is refused with a custom contacts module.
    */
   hullVertexContacts?: boolean;
   /**

@@ -184,7 +184,8 @@ export interface WorldOptions {
    * it did before). A hull's face contact
    * also keeps the other shape's vertices behind the face that the one clipped incident face leaves out, so an
    * irregular hull (one whose lowest vertices do not share a face) rests on all of them instead of sinking. Hulls
-   * against boxes and hulls; not meshes or heightfields. Measured on an M4 Max only; docs/API.md "Hulls".
+   * against boxes and hulls, and compound hull parts against bodies and parts (since 2026-12-04, STE-3343); not meshes
+   * or heightfields. Measured on an M4 Max only; docs/API.md "Hulls".
    */
   hullVertexContacts?: boolean;
   /**

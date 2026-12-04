@@ -1541,8 +1541,10 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
   seeds. Tetrahedra, octahedra, prisms and box-shaped hulls already find every vertex. Launches from crowds (a
   separate property) stay chaotic either way; with the trust region (`stability: { trustRegion }`) as well, 0-1
   bodies of 4,096 were lost per seed, against 13-15 sinking with the trust region alone. Hulls against boxes, spheres
-  and hulls only: hull-triangle contacts (meshes, heightfields) are WC-6's code and unchanged, and so are compound hull
-  parts (WC-10, `geometryContacts`' own hull narrowphase, which the variant does not rewrite). **This changed the
+  and hulls only: hull-triangle contacts (meshes, heightfields) are WC-6's code and unchanged. Compound hull parts
+  (WC-10, `geometryContacts`' own hull narrowphase) were left out when this was written; since 2026-12-04 (STE-3343)
+  the same option rewrites that narrowphase too ([Compound hull vertex
+  contacts](#compound-hull-vertex-contacts-wc-10-2026-12-04-ste-3343)). **This changed the
   default behaviour of hull bodies** on 2026-12-04: a default World's hulls rest on their lowest vertices instead of
   sinking (FINDINGS 2026-12-04 "Update guard and hull vertex contacts on by default"). Measured on an M4 Max only.
   The CPU reference collides a hull as its bounding box, so it is no oracle here; `tests-gpu/hull-vertices.gpu.test.ts` checks exact geometry.
@@ -3679,6 +3681,42 @@ flowchart LR
 - **Checked:** `tests-gpu/compound-warm-start.gpu.test.ts` (box, sphere, capsule and hull parts, at rest and landing
   at 3 m/s, on a floor, a slab, a mesh and a heightfield, against the native body and the native body nudged 1 µm),
   `tests-gpu/compound-hulls.gpu.test.ts` with the defaults.
+
+### Compound hull vertex contacts (WC-10, 2026-12-04, STE-3343)
+
+Source: `main` at `bfee84a` plus the `ste-wc10-hull-part-vertices` branch (stacked on `ste-wc10-compound-warmstart`,
+#241): [`wgsl-hull-vertices.ts`](../src/avbd3d/gpu/wgsl-hull-vertices.ts) (`compoundHullVertexContactsWGSL`),
+[`compound-keys.ts`](../src/avbd3d/gpu/compound-keys.ts) (`HULL_VERTEX_INDEX`, `COMPOUND_HULL_VERTEX_BIT`,
+`compoundHullVertexKeysWGSL`, `hullVertexKeys`), [`collision-stage.ts`](../src/avbd3d/gpu/collision-stage.ts)
+(`geometryCode`). Measured on the M4 Max only ([FINDINGS](FINDINGS.md) 2026-12-04 "Compound hull vertex contacts").
+
+`hullVertexContacts` (on by default) now reaches compound hull parts. No new option: the one that rewrites the contacts
+modules' hull narrowphase rewrites the geometry module's too.
+
+```mermaid
+flowchart LR
+  Opt[hullVertexContacts, default on] --> CM[contacts modules: hullVertexContactsWGSL, as before]
+  Opt --> GC{geometryContacts with compounds and hull parts?}
+  GC -->|yes| R1[hullVertexContactsWGSL on its hullFaceContact: vertex contacts at index 128 + v]
+  R1 --> R2[compoundHullVertexKeysWGSL: repackHullFeature keys them exactly, bit 27]
+  GC -->|no, or the option false| Same[the module of before, byte for byte]
+```
+
+- **What changes.** A hull part's face contact against a box, a box part or another hull part keeps the incident
+  shape's vertices behind the reference face, as a native hull's does (Hull vertex contacts above). Spheres, meshes
+  and heightfields are unchanged, as for native hulls.
+- **Keys.** The narrowphase keys a vertex contact `HULL_VERTEX_INDEX` (128) + the vertex. `repackHullFeature` keeps it
+  exactly under `COMPOUND_HULL_VERTEX_BIT` (bit 27, clear in every other compound key): kind (0 or 1) at bit 17,
+  reference face 11-16, incident face 5-10, vertex 0-4 (a hull has at most 32 vertices). Without the variant,
+  index 128 + v would have been hashed and flagged folded, so it could only warm-start by nearest matching.
+- **Text.** `CollisionStage3D.geometryCode` applies the rewrite wherever it compiles geometryContacts with compounds
+  and hull parts. Every other geometryContacts variant, every emitStaged variant and, with `hullVertexContacts:
+  false`, the hull part variant too, are the text they were. Both rewrites throw if their anchor is not found exactly
+  once.
+- **Checked:** `tests-gpu/compound-hulls.gpu.test.ts` and `tests-gpu/compound-warm-start.gpu.test.ts` with the default
+  `hullVertexContacts` in both twins (until now the hull twins turned it off), every hull part variant compiling with
+  the rewrite; `tests/compound-keys.test.ts` (vertex keys one-to-one, never another key), `tests/compound-variant.test.ts`
+  (the compiled module, with and without the option).
 
 ### Speculative particle contacts (D2-5, 2026-12-03, STE-3655)
 
