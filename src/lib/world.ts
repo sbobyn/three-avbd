@@ -46,6 +46,7 @@ import { AnalyticField, type Field } from '../avbd3d/ref/sdf/shapes.ts';
 import { snapshotSdfField } from '../avbd3d/gpu/sdf-snapshot.ts';
 import type { CollisionParams } from '../avbd3d/ref/sdf/manifold.ts';
 import { packMatrices, packPoses } from './target-poses.ts';
+import { checkSnapshot, decodeSnapshot, encodeSnapshot, Fingerprint, SNAPSHOT_FORMAT, SNAPSHOT_VERSION, WorldSnapshotError, type JointSnapshot, type WorldSnapshot, type WorldSnapshotState } from './snapshot.ts';
 import { SkeletonBinding, type SkeletonBindingOptions } from './skeleton-binding.ts';
 import { buildCloth, type Cloth, type ClothOptions } from './cloth.ts';
 import { AeroElements, Attachment, BendingElements, DistanceConstraints, ParticleSet, Target, TargetGroup, type AeroOptions, type AttachmentInfluence, type AttachOptions, type BendingOptions, type DistanceEnd, type DistanceOptions, type ParticleOptions, type PlacedEnd, type Skin, type TargetPose } from './particles.ts';
@@ -1223,6 +1224,27 @@ export class Joint {
   markBroken(): void {
     this.state = 'broken';
   }
+
+  /** @internal World.save: its CPU side (a held or broken joint's). */
+  observed(): JointSnapshot {
+    if (this.state === 'removed') throw new Error('three-avbd: a removed joint has no snapshot');
+    return {
+      state: this.state, pull: this.pull, torque: this.torque, bent: this.bent,
+      hinge: { ...this.hingeState }, swingTwist: { ...this.swingTwistState },
+      motor: this.hingeMotor ? { ...this.hingeMotor } : null,
+    };
+  }
+
+  /** @internal World.restore: the saved CPU side (its GPU record comes with the snapshot's buffers). */
+  restoreObserved(o: JointSnapshot): void {
+    this.state = o.state;
+    this.pull = o.pull;
+    this.torque = o.torque;
+    this.bent = o.bent;
+    Object.assign(this.hingeState, o.hinge);
+    Object.assign(this.swingTwistState, o.swingTwist);
+    this.hingeMotor = o.motor ? { ...o.motor } : null;
+  }
 }
 
 /**
@@ -1356,6 +1378,12 @@ export class World {
   /** The next read reads the joints (readJoints). */
   private jointsWanted = false;
   private adapting = false;
+  /** The adaptation in flight (counters read, storage and colours adapted), for World.save to wait on. */
+  private adaptation: Promise<unknown> | null = null;
+  /** Placement ordinals of the joints readbacks saw break, in order (World.save). */
+  private readonly brokenPlaced: number[] = [];
+  /** A save or restore is waiting on the GPU: stepping would change what it reads or writes. */
+  private snapshotting = false;
   /** The last counters readback, for contactStorage. */
   private storageStats: Pick<ContactStorageStats, 'demand' | 'overflowSteps' | 'heldSteps' | 'step'> | null = null;
   /** A readback found storage overflowing: read again at the next step rather than ADAPT_EVERY on. */
@@ -3699,6 +3727,238 @@ export class World {
     return this.maxParticles > 0 ? this.solver.bodyCapacity : this.maxBodies;
   }
 
+  // --- Save and restore (STE-3347) --------------------------------------------------------------
+
+  /** One byte array holding a snapshot (a file, a Blob): see WorldSnapshot. */
+  static encodeSnapshot(snapshot: WorldSnapshot): Uint8Array<ArrayBuffer> {
+    return encodeSnapshot(snapshot);
+  }
+  /** encodeSnapshot's bytes back into a snapshot. Throws World.SnapshotError for anything else (no GPU involved). */
+  static decodeSnapshot(bytes: ArrayBuffer | ArrayBufferView): WorldSnapshot {
+    return decodeSnapshot(bytes);
+  }
+  /** What save, restore, encodeSnapshot and decodeSnapshot throw for a snapshot they cannot use. */
+  static readonly SnapshotError = WorldSnapshotError;
+
+  /**
+   * Save the simulation as it stands after the steps submitted so far: a WorldSnapshot to restore
+   * into a World built the same way (restore). It waits for the readbacks in flight, then reads
+   * the solver's state back from the GPU (one copy submission and a map: about a frame), so it is
+   * async; don't step until it resolves (step throws meanwhile). Rigid bodies, joints and sleep
+   * only so far: it throws for a World holding particles, targets, static meshes, heightfields,
+   * compounds, SDF collisions, contact reporting, sensors, body pools, forces or impulses, or a
+   * moveTo in progress, and for a queued wake or allowSleep change (step once first).
+   */
+  async save(): Promise<WorldSnapshot> {
+    this.assertLive('save');
+    if (this.snapshotting) throw new Error('World.save: a save or restore is already running');
+    this.assertSnapshotable('save');
+    this.snapshotting = true;
+    try {
+      await this.drain();
+      this.assertLive('save');
+      this.assertSnapshotable('save');
+      // Commands queued since the last step go to the GPU now, as the next step would send them
+      this.flush();
+      if (this.solver.sleepRequestsPending) throw new Error('World.save: a wake or allowSleep change is queued for the next step; step once, then save');
+      this.solver.prepareSave();
+      const world: WorldSnapshotState = {
+        steps: this.steps, owed: this.owed, dropped: this.dropped, maxSubsteps: this.substeps, readbackEvery: this.readbackEvery,
+        adaptSoon: this.adaptSoon, storageStats: this.storageStats ? structuredClone(this.storageStats) : null,
+        params: structuredClone(this.solver.params) as unknown as Record<string, unknown>,
+        sleepStep: this.sleepStep, sleepCounts: this.sleepCounts ? { ...this.sleepCounts } : null,
+        broken: [...this.brokenPlaced],
+        joints: [...this.joints].sort((x, y) => x.placed - y.placed).map((j) => ({ placed: j.placed, slot: j.slot, observed: j.observed() })),
+        worldJoints: [...this.worldJoints].sort((x, y) => x.slot - y.slot).map((j) => ({ slot: j.slot, anchorWorld: j.anchorWorld })),
+        cold: [...this.coldBodies].filter((b) => b.alive).map((b) => b.index).sort((x, y) => x - y),
+        frozen: this.slots.flatMap((b) => (b?.alive && b.frozen ? [{ slot: b.index, state: structuredClone(b.frozen) }] : [])),
+      };
+      const solver = this.solver.snapshotState();
+      const fingerprint = this.fingerprint(new Set(this.brokenPlaced));
+      const addedAt = new Int32Array(this.slots.length);
+      this.slots.forEach((b, i) => { addedAt[i] = b?.alive ? b.addedAt : 0; });
+      const cpu: [string, Uint8Array][] = [
+        ['world.addedAt', new Uint8Array(addedAt.buffer)],
+        ['world.lifecycle', this.solver.lifecycle.slice()],
+      ];
+      if (this.sleepStates) cpu.push(['world.sleepStates', new Uint8Array(this.sleepStates.slice().buffer)]);
+      const gpu = await this.solver.readSnapshotBuffers();
+      const sections: Record<string, Uint8Array> = {};
+      const list: { name: string; bytes: number }[] = [];
+      for (const [name, bytes] of [...gpu.map(({ name, bytes }) => [name, bytes] as [string, Uint8Array]), ...cpu]) {
+        sections[name] = bytes;
+        list.push({ name, bytes: bytes.byteLength });
+      }
+      return {
+        format: SNAPSHOT_FORMAT, version: SNAPSHOT_VERSION,
+        header: { fingerprint, structure: this.structureCounts(), world, solver, sections: list },
+        sections,
+      };
+    } finally {
+      this.snapshotting = false;
+    }
+  }
+
+  /**
+   * Continue a saved simulation in this World. Build it as the saved one was built (the same
+   * options, the same bodies, joints and commands in the same order, as fresh build code would),
+   * then restore: the solver's buffers, its step and storage state, sleep, joint breaks and
+   * readings, and the World's clock come from the snapshot, and steps after it give what the saved
+   * World's would have (bit-identical on the same device and build, given the same awaits:
+   * docs/API.md "Save and restore"). The snapshot is checked before anything else (format, version,
+   * sizes: World.SnapshotError, no GPU touched), then this World's structure against the saved one.
+   */
+  async restore(snapshot: WorldSnapshot): Promise<void> {
+    const s = checkSnapshot(snapshot);
+    this.assertLive('restore');
+    if (this.snapshotting) throw new Error('World.restore: a save or restore is already running');
+    this.assertSnapshotable('restore');
+    this.snapshotting = true;
+    try {
+      await this.drain();
+      this.assertLive('restore');
+      this.assertSnapshotable('restore');
+      this.flush();
+      const { header } = s;
+      const w = header.world;
+      const broken = new Set(w.broken);
+      const mismatch = (why: string) => {
+        const saved = header.structure, here = this.structureCounts();
+        return new WorldSnapshotError(`World.restore: this World is not built as the saved one was (${why}; saved: ${saved.bodies} bodies in ${saved.slots} slots, ${saved.joints} joints, maxBodies ${saved.maxBodies}; here: ${here.bodies} in ${here.slots}, ${here.joints}, ${here.maxBodies}). Build it with the same options, bodies, joints and commands in the same order, then restore`);
+      };
+      if (this.fingerprint(broken) !== header.fingerprint) throw mismatch('structure fingerprint differs');
+      if (this.solver.bodyCount !== header.solver.bodyCount || this.solver.jointCount !== header.solver.jointCount) throw mismatch('solver counts differ');
+      const byPlaced = new Map([...this.joints].map((j) => [j.placed, j]));
+      for (const placed of broken) if (!byPlaced.has(placed)) throw mismatch(`no held joint placed ${placed}th to break`);
+      for (const { placed, slot } of w.joints) if (byPlaced.get(placed)?.slot !== slot) throw mismatch(`joint ${placed} is not in slot ${slot}`);
+      const sections = new Map(Object.entries(s.sections));
+      const need = (name: string, bytes: number) => {
+        const got = sections.get(name);
+        if (!got || got.byteLength !== bytes) throw new WorldSnapshotError(`World.restore: section ${name} holds ${got?.byteLength ?? 'no'} bytes, this World needs ${bytes}`);
+        return got;
+      };
+      need('world.addedAt', this.slots.length * 4);
+      need('world.lifecycle', this.solver.lifecycle.byteLength);
+      for (const { name } of this.solver.snapshotBuffers()) if (!sections.has(name)) throw new WorldSnapshotError(`World.restore: the snapshot has no ${name} section`);
+      if ((w.sleepCounts === null) !== !sections.has('world.sleepStates')) throw new WorldSnapshotError('World.restore: sleep states and counts disagree');
+
+      // Joints the saved World saw break let go here too (their records come with the snapshot)
+      const breaking = [...broken].map((placed) => byPlaced.get(placed)!);
+      for (const j of breaking) {
+        this.joints.delete(j);
+        j.markBroken();
+      }
+      if (breaking.length) this.solver.releaseJoints(breaking.map((j) => j.slot));
+      this.brokenPlaced.length = 0;
+      this.brokenPlaced.push(...w.broken);
+      Object.assign(this.solver.params, structuredClone(w.params));
+      this.solver.prepareRestore(header.solver, need('statics', sections.get('statics')?.byteLength ?? 0).byteLength);
+      for (const { name, buffer } of this.solver.snapshotBuffers()) need(name, buffer.size);
+      this.solver.restoreBuffers(header.solver, sections);
+      this.solver.lifecycle.set(sections.get('world.lifecycle')!);
+
+      // The World's side
+      this.steps = w.steps;
+      this.owed = w.owed;
+      this.dropped = w.dropped;
+      this.substeps = w.maxSubsteps;
+      this.readbackEvery = w.readbackEvery;
+      this.adaptSoon = w.adaptSoon;
+      this.storageStats = w.storageStats ? structuredClone(w.storageStats) as typeof this.storageStats : null;
+      this.sleepStep = w.sleepStep;
+      this.sleepCounts = w.sleepCounts ? Object.freeze({ ...(w.sleepCounts as SleepStats) }) : null;
+      const states = sections.get('world.sleepStates');
+      this.sleepStates = states ? new Uint32Array(states.slice().buffer) : null;
+      for (const { placed, observed } of w.joints) byPlaced.get(placed)!.restoreObserved(observed);
+      const worldJoints = new Map([...this.worldJoints].map((j) => [j.slot, j]));
+      for (const { slot, anchorWorld } of w.worldJoints) worldJoints.get(slot)?.setTarget([...anchorWorld]);
+      this.coldBodies.clear();
+      for (const slot of w.cold) this.coldBodies.add(this.slots[slot]!);
+      const addedAt = new Int32Array(sections.get('world.addedAt')!.slice().buffer);
+      const frozen = new Map(w.frozen.map(({ slot, state }) => [slot, state as Required<BodyState>]));
+      // Body.position and the rest read the restored records, as after a readback of every body
+      const records = new Float32Array(sections.get('bodies')!.slice().buffer);
+      const n = Math.min(this.snapshot.length, records.length);
+      this.snapshot.set(records.subarray(0, n));
+      this.readAt.fill(this.writes, 0, n / BODY_FLOATS);
+      for (const b of this.slots) {
+        if (!b?.alive) continue;
+        b.addedAt = addedAt[b.index];
+        b.frozen = frozen.get(b.index) ?? null;
+        if (!b.frozen) b.state = { position: this.stateOf(b, B_POS, 3) as Vec3, rotation: this.stateOf(b, B_ROT, 4) as Quat, velocity: this.stateOf(b, B_VEL, 3) as Vec3, angularVelocity: this.stateOf(b, B_ANGVEL, 3) as Vec3 };
+      }
+    } finally {
+      this.snapshotting = false;
+    }
+  }
+
+  /** Wait until no readback or adaptation is in flight (each one landing changes CPU state a step reads). */
+  private async drain(): Promise<void> {
+    for (;;) {
+      const waits = [this.reading, this.adaptation, this.sleepReading].filter((p) => p !== null);
+      if (!waits.length) return;
+      await Promise.allSettled(waits);
+    }
+  }
+
+  /** What snapshots do not cover yet, refused by name. */
+  private assertSnapshotable(what: 'save' | 'restore'): void {
+    const fail = (why: string): never => {
+      throw new Error(`World.${what}: ${why} (snapshots cover rigid bodies, joints and sleep so far: docs/API.md "Save and restore")`);
+    };
+    if (this.maxParticles > 0 || this.maxTargets > 0) fail('particles and targets (maxParticles, maxTargets) are not saved yet');
+    if (this.sdfState !== 'off') fail('SDF collisions are not saved');
+    if (this.slots.some((b) => b?.alive && (b.shape === 'mesh' || b.shape === 'heightfield' || b.shape === 'compound'))) fail('static meshes, heightfields and compounds are not saved yet');
+    if (this.contactWatch || this.reporting.size || [...this.rewatches].some((i) => this.slots[i]?.reportContacts)) fail('contact reporting (reportContacts) is not saved');
+    if (this.solver.nativeSensorsActive) fail('sensors are not saved');
+    if (this.reservations.size) fail('body pools (reserveBodies) are not saved');
+    if (this.forces.size || this.impulses.size) fail('forces and impulses are not saved (clear them, or save between steps without them)');
+    if (this.moves.size || this.sliding.size) fail('a moveTo in progress is not saved (save once it has arrived)');
+  }
+
+  /** Counts for a mismatch's message. */
+  private structureCounts(): { slots: number; bodies: number; joints: number; maxBodies: number } {
+    return { slots: this.slots.length, bodies: this.slots.filter((b) => b?.alive).length, joints: this.joints.size, maxBodies: this.maxBodies };
+  }
+
+  /**
+   * A hash of what the snapshot's buffers assume of the World and the host doesn't restore: its
+   * options, every slot's body (shape, mass, material, flags), every held joint (definition and
+   * slot) and world joint. The joints placed `broken` are left out (a readback saw them break).
+   */
+  private fingerprint(broken: ReadonlySet<number>): string {
+    const f = new Fingerprint();
+    f.add(`world ${this.maxBodies} ${this.maxParticles} ${this.maxTargets} ${JSON.stringify(this.fixed)} ${this.solver.positionPrecision} ${this.solver.sleeping} ${this.solver.bodyCount} ${this.solver.jointCount}`);
+    // Every slot as 20 numbers (its body's shape, size, mass, material and flags; NaN: empty), hashed as bits
+    const SHAPES = ['box', 'sphere', 'hull', 'capsule', 'mesh', 'heightfield', 'compound'];
+    const hulls = new Map<HullShape, number>();
+    const record = new Float64Array(this.slots.length * 20);
+    this.slots.forEach((b, i) => {
+      const o = i * 20;
+      if (!b?.alive) {
+        record[o] = NaN;
+        return;
+      }
+      const m = b.massProperties;
+      let hull = -1;
+      if (b.solverHull) {
+        hull = hulls.get(b.solverHull) ?? hulls.size;
+        if (hull === hulls.size) hulls.set(b.solverHull, hull);
+      }
+      const flags = (b.fixed ? 1 : 0) | (b.sensor ? 2 : 0) | (b.enabledState ? 4 : 0) | (b.allowSleep ? 8 : 0);
+      record.set([SHAPES.indexOf(b.shape), ...b.size, b.density, b.friction, m?.mass ?? -1, ...(m?.moments ?? [-1, -1, -1]), flags, b.group, b.collidesWith, b.gravityScale, b.damping.linear, b.damping.angular, hull], o);
+    });
+    f.addWords(new Uint32Array(record.buffer));
+    for (const shape of hulls.keys()) f.add(JSON.stringify(shape));
+    const joints = [...this.joints].filter((j) => !broken.has(j.placed)).sort((x, y) => x.placed - y.placed);
+    for (const j of joints) {
+      f.add(JSON.stringify([j.placed, j.slot, j.type, j.a.index, j.b.index, j.anchorA, j.anchorB, j.axisA, j.axisB, j.limits?.map(String), j.swingTwist, j.frame, String(j.breakForce), j.breakOnPull, j.restRotation, String(j.yieldForce), String(j.breakBend), String(j.stiffness), j.rest]));
+    }
+    f.add(`broken ${[...broken].sort((x, y) => x - y).join(',')}`);
+    for (const j of [...this.worldJoints].sort((x, y) => x.slot - y.slot)) f.add(JSON.stringify([j.slot, j.body.index, j.anchorBody, j.policy]));
+    return f.digest();
+  }
+
   // --- Stepping ----------------------------------------------------------------------------------
 
   /** Steps taken so far. */
@@ -3744,6 +4004,7 @@ export class World {
   /** One fixed step (dt). Detect contacts by default; optionally reuse within a frame. */
   step(options: StepOptions = {}): void {
     this.assertLive('step');
+    if (this.snapshotting) throw new Error('World.step: a save or restore is running (await it first)');
     this.assertSdfReady();
     const movingKinematics = [...this.moves, ...this.sliding.keys()].some(body => body.enabled) || this.drivenMoving();
     this.flush();
@@ -3797,7 +4058,8 @@ export class World {
         if(bridge)this.sdfError=failure;
         else this.gpuError ??= failure;
       });
-      void settled.finally(()=>{this.adapting=false;});
+      const done = settled.finally(()=>{this.adapting=false;this.adaptation=null;});
+      this.adaptation = done;
     }
     if (this.solver.sleeping && this.steps % ADAPT_EVERY === 0 && !this.sleepReading) {
       // Sleep states with the counters (ADAPT_EVERY steps): Body.sleeping, and quiescence engages
@@ -4336,6 +4598,7 @@ export class World {
           for (const j of broken) {
             this.joints.delete(j);
             j.markBroken();
+            this.brokenPlaced.push(j.placed);
           }
           this.solver.releaseJoints(broken.map((j) => j.slot));
           for (const j of broken) for (const listener of breakListeners) call(listener, j);
