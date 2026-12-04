@@ -73,18 +73,12 @@ export function limitSolveWGSL(code: string): string {
     '  joints[j].penLin = vec4f(min(clamp(k.penLin.x * params.gamma, PENALTY_MIN, PENALTY_MAX), k.penLin.w), select(0.0, clamp(k.penLin.y * params.gamma, PENALTY_MIN, PENALTY_MAX), k.rB.w > 0.0), 0.0, k.penLin.w);\n',
     "warmStartDistance's penalty decay",
   );
-  // dualDistance: the separation once, then the limit row after the element's own (whose writes zero lane y)
-  s = rewrite(
-    s,
-    '  let c = distanceC(k, length(jointLinC(k, a, b)), pc.alpha);\n',
-    '  let len = length(jointLinC(k, a, b));\n  let c = distanceC(k, len, pc.alpha);\n',
-    "dualDistance's C",
-  );
+  // dualDistance: the limit row after the element's own (whose writes zero lane y)
   const ramp = '  joints[j].penLin = vec4f(min(pen + params.betaLin * abs(c), min(k.penLin.w, PENALTY_MAX)), 0.0, 0.0, k.penLin.w);\n';
   s = rewrite(
     s,
     ramp,
-    ramp + '  if (k.rB.w > 0.0) {\n    let l = limitDual(k, len);\n    joints[j].lamLin.y = l.x;\n    joints[j].penLin.y = l.y;\n  }\n',
+    ramp + '  if (k.rB.w > 0.0) {\n    let l = limitDual(k, length(jointLinC(k, a, b)));\n    joints[j].lamLin.y = l.x;\n    joints[j].penLin.y = l.y;\n  }\n',
     "dualDistance's ramp",
   );
   return s;
