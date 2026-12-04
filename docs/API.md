@@ -73,7 +73,8 @@ flowchart TD
   GeoBuf --> Walk["wgsl-mesh.ts BVH walk (WC-3)"]
   Solver --> GeoBuf
   Collision -. "first static mesh: routing broadphase (WC-4)" .-> GeoPairs["Geometry pairs, top of the pair buffer"]
-  GeoPairs --> GeoContacts["geometryContacts: walk + sphere/particle-triangle (+ capsule-triangle variant, WC-5), staging buffer"]
+  GeoPairs --> GeoContacts["geometryContacts: walk + sphere/particle-triangle (+ capsule-triangle variant, WC-5; box/hull-triangle variants, WC-6), staging buffer"]
+  Poly["wgsl-geometry-poly.ts: shape-box filter, box/hull SAT and slots (WC-6)"] --> GeoContacts
   Walk --> GeoContacts
   GeoContacts --> Emit["emitStaged on the contacts layout: manifolds, warm start"]
   Emit --> Guard
@@ -364,7 +365,7 @@ flowchart TD
   [`solver-storage.ts`](../src/avbd3d/gpu/solver-storage.ts), outside the buffer descriptor. Raycasts use the
   geometry variant of [`raycast.ts`](../src/avbd3d/gpu/raycast.ts) (both sides). `capabilities.staticMeshes`.
   Refused: fixed storage, sensors, SDF, a collision backend, custom contact shaders; boxes, hulls and capsules
-  do not collide with meshes yet (one warning). A World without a mesh compiles, writes and dispatches what it
+  did not collide with meshes yet (one warning; capsules since WC-5, boxes and hulls since WC-6, warning removed). A World without a mesh compiles, writes and dispatches what it
   did ([`tests/mesh-variant.test.ts`](../tests/mesh-variant.test.ts)); GPU cases 2-6 in
   [`tests-gpu/static-mesh.gpu.test.ts`](../tests-gpu/static-mesh.gpu.test.ts).
 - **Capsules against static meshes (WC-5, 2026-12-03, STE-3343, §1.3-§1.5; source branch `ste-3343-capsule-mesh`
@@ -379,6 +380,22 @@ flowchart TD
   unchanged, and a mesh World without capsules compiles WC-4's modules byte for byte (SHA-256 pinned in
   [`tests/mesh-variant.test.ts`](../tests/mesh-variant.test.ts)). GPU cases in
   [`tests-gpu/capsule-mesh.gpu.test.ts`](../tests-gpu/capsule-mesh.gpu.test.ts).
+- **Boxes and hulls against static meshes (WC-6, 2026-12-04, STE-3343, §1.3-§1.6; source branch
+  `ste-3343-box-hull-mesh` from `main` at `9ec4ee3`, merged with `main` at `df95f4f`):** [`wgsl-geometry-poly.ts`](../src/avbd3d/gpu/wgsl-geometry-poly.ts)
+  (`makePolyTriangleWGSL`, `polyContacts`, `makePolyBranchWGSL`) adds box and native-hull triangles to
+  `geometryContacts`: per pair, in the shape's own frame, SAT over the triangle's normal, the shape's faces and
+  shape-edge × triangle-edge pairs whose Gauss-map arcs cross (every edge separates, only active edges are
+  contact features), the face bias rule, clipping, then up to 4 slots by normal of 4 extremes and the deepest
+  point. `makeGeometryContactsWGSL(capsules, heightfields, boxes, hulls)` compiles the variant the solver needs: the solver
+  calls `CollisionStage.useGeometryShapes(boxes, hulls)` from `pack` when a dynamic box or hull is packed, which
+  recompiles only the `geometryContacts` pipeline (same 5-buffer layout) once a mesh exists, either order
+  (`prepareGeometry` calls `useGeometryMeshes`; a heightfield alone compiles none of it). The
+  walk queries the shape's own box turned into the mesh's frame and `GEOMETRY_OBB_WGSL`'s `obbTouches` drops
+  candidates that miss the box before they count toward the 64-triangle cap (boxes and hulls only: the capsule
+  walk keeps its axis-aligned box, its module pinned by WC-8). Every variant without boxes or hulls is
+  byte-identical to `main`'s; `emitStaged`, the args kernels and the routing broadphase are unchanged. Boxes and
+  hulls do not collide with heightfields yet (they still warn there). GPU cases in
+  [`tests-gpu/box-hull-mesh.gpu.test.ts`](../tests-gpu/box-hull-mesh.gpu.test.ts).
 - **Heightfields (WC-8, 2026-12-03, STE-3343, §2, §7.2; source branch `ste-3343-heightfield`
   on `main` at `4726509`):** `World.addHeightfield(options)` ([`lib/heightfield.ts`](../src/lib/heightfield.ts),
   [`world.ts`](../src/lib/world.ts)) prepares the grid ([`queries/heightfield.ts`](../src/queries/heightfield.ts):
@@ -1558,7 +1575,7 @@ docs/SLEEPING_AND_DISPATCH_DESIGN.md §5). An island of bodies that all stay und
 `time` falls asleep whole: it is not integrated, collided or solved, and its poses stay the same to
 the bit, until something wakes it. `sleep: true` is `defaultSleep()` (S2's 0.05 m/s, 0.05 rad/s and
 0.5 s on velocities smoothed over 16 steps, at most 1 cm deeper than the margin, a 5% quorum, warm
-wake); `SleepParams` of your own are checked as the solver checks them. Absent or false, the World
+wake, and since 2026-12-04 spinners up to 0.5 rad/s, below); `SleepParams` of your own are checked as the solver checks them. Absent or false, the World
 compiles, writes and dispatches exactly what it did (`tests/sleeping-gpu-host.test.ts`: the World
 fingerprint pinned before S3, with `sleep` absent, undefined or false).
 
@@ -1612,14 +1629,21 @@ fingerprint pinned before S3, with `sleep` absent, undefined or false).
   layout and its 8 bindings are unchanged, and without `sleep` the World's trace is the pinned one.
   Setting `reportContacts` wakes the body. A watch that grows (sets full) starts empty, as before:
   those steps' events are unreliable, held pairs included.
-- **Spinners** (opt-in, 2026-12-04, `main` at `d27ddde` plus the `ste-3332-sleep-payoff` branch):
-  `sleep: { ...rule, spinners: 0.5 }` (with a `quorum`; `true` does not include it). A member under
+- **Spinners** (2026-12-04, `main` at `d27ddde` plus the `ste-3332-sleep-payoff` branch; in
+  `defaultSleep()`, and so `sleep: true`, since `main` at `c766fe8` plus the `ste-3332-default-spinners`
+  branch, lead decision): `sleep: { ...rule, spinners: 0.5 }` (with a `quorum`; `{ ...defaultSleep(),
+  spinners: undefined }` is the rule without them). A member under
   `linear` but over `angular`, turning at most `spinners` rad/s, counts against the quorum (as a member
   still for less than `time`) instead of keeping its island awake. Why: no rolling or spinning
   resistance takes spin out of a sphere turning about its contact normal or rolling slowly on a level
   floor, so a few such spheres kept whole piles awake for good (the scale showcase's 10,000 bodies:
-  about 40 asleep by step 9,000 with `true`, 99% asleep at step 3,660 with `spinners: 0.5`). The
-  physical cost: in an island of at least 1 / quorum members (20 at 5%), up to that quorum of members
+  under 50 asleep by step 9,000 without spinners; with them, on the page's settings (`storage: STORAGE`),
+  99% asleep at step 3,210 in every run, and the 1,000-body pile at step 1,090. With steps held, as in
+  World defaults that do not yield often, 10,000 varies by run and 4 runs of 10 stayed awake past
+  step 9,000, held by a sphere turning faster than the cap: docs/FINDINGS.md 2026-12-04 "defaultSleep
+  adopts spinners"). The
+  physical cost, plainly: in islands of 20 or more, up to 5% of members moving under 5 cm/s lose their
+  spin when the island sleeps. In general: in an island of at least 1 / quorum members (20 at 5%), up to that quorum of members
   moving under `linear` lose their spin (at most `spinners` rad/s) when it falls asleep, and wake from
   rest. Smaller islands, and every no-false-sleep probe, are unchanged to the bit
   (`tests/sleeping-spinners.test.ts`). One more header word (`H_SPINNERS`, 0 when absent: the rule
@@ -1631,6 +1655,12 @@ fingerprint pinned before S3, with `sleep` absent, undefined or false).
   a step without sleep, 1.857 (1.062×) with sleep and nothing allowed to sleep, 0.006 asleep (no step
   encoded); 1,000 boxes 1.147, 1.206 (1.051×), 0.006. docs/FINDINGS.md 2026-12-03 "GPU sleeping
   through the World".
+  With spinners and contact events (2026-12-04, `scripts/sleep-cost.ts`, the showcase pile, nothing
+  asleep, one clean run per size): spinners add no dispatch and nothing measurable. With every body
+  reporting contacts, S4's held-pairs pass adds 2 dispatches and about 0.06 ms a step at 10,000 bodies,
+  nothing measurable at 1,000 (docs/FINDINGS.md 2026-12-04 "defaultSleep adopts spinners").
+- **On heightfields** (2026-12-04): spheres and capsules resting on a `World.addHeightfield` floor sleep,
+  stay frozen, warm-wake and wake on contact, as on static meshes (`tests-gpu/world-sleeping.gpu.test.ts`).
 
 ### Experimental SDF mode (new in 0.4.0; API may change)
 
@@ -2646,26 +2676,29 @@ level.cook;    // { triangles, welded, degenerate, duplicate, boundaryEdges, act
 ```
 
 - **What collides:** spheres, capsules (since WC-5, 2026-12-03, branch `ste-3343-capsule-mesh` on `main` at
-  `4f90688`) and particles, against every triangle (face, edge and vertex regions; seams between flat triangles
+  `4f90688`), boxes and hulls (since WC-6, 2026-12-04, branch `ste-3343-box-hull-mesh` on `main` at `9ec4ee3`)
+  and particles, against every triangle (face, edge and vertex regions; seams between flat triangles
   never tilt a contact, so a ball or a capsule rolls and slides over a triangulated floor as over one box). A
   capsule lying on a face has two contacts (the ends of its part over the triangle), along an active edge it is
   parallel to, two; else one; a capsule across many triangles keeps its two extreme points per normal.
-  Boxes and hulls do **not** collide with meshes yet (WC-6): adding a dynamic one with a mesh warns once.
+  A box or hull keeps up to 4 points per normal (its extremes, and its deepest point when that is 1e-4 m
+  deeper than them); on an 8-buffer device a hull collides as its box, as everywhere else. Compounds are refused
+  (WC-10).
   Raycasts hit meshes from both sides. Query snapshots refuse a World with a mesh (no query kernel yet).
   A ball can touch a mesh with up to four manifolds (one per normal); contact events still report one `begin`
   per pair and step.
-- **One-sided:** a sphere or capsule whose centre is behind a triangle by more than min(radius, 10 cm) passes
-  through it, and lands on its front if it rises past it; `doubleSided` collides from both sides.
+- **One-sided:** a sphere or capsule whose centre is behind a triangle by more than min(radius, 10 cm), or a box
+  or hull whose centre is behind it by more than min(smallest half extent, 10 cm), passes through it, and lands on its front if it rises past it; `doubleSided` collides from both sides.
 - **The body** is fixed and sits at the centre of the mesh's box (`level.position`), not at the geometry's own
-  origin. `moveTo`, `setFixed`, `setSensor(true)` and the sensor and mass options throw; `remove()` frees its
-  record.
+  origin. `moveTo` (kinematic meshes are WC-11), `setFixed`, `setSensor(true)` and the sensor and mass options
+  throw; `remove()` frees its record.
 - **Refused (throws, changing nothing):** fixed storage (`capabilities.staticMeshes` is false there), SDF
   collisions, a collision backend, custom contact shaders, a World with sensors, non-finite positions, no
   triangles left after cleaning, more than 2²¹ triangles.
 - **Cost:** the first mesh compiles four small modules and a staging buffer (288 B a geometry manifold, sized
   from the bodies in use before each step and grown like contact storage, STE-3699); a World that never adds one compiles, writes and dispatches exactly what it did. A mesh
-  and a capsule together compile one more module (the capsule variant of `geometryContacts`, either order); a
-  mesh World without capsules compiles exactly WC-4's.
+  and a dynamic capsule, box or hull together compile one more module (a variant of `geometryContacts`, either
+  order, again when another of those kinds arrives); a mesh World without them compiles exactly WC-4's.
   Measured on the M4 Max only: [FINDINGS](FINDINGS.md) "Static meshes".
 
 ### Heightfields (WC-8, 2026-12-03, STE-3343)

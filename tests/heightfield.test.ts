@@ -407,6 +407,26 @@ test('other dynamic shapes warn once that they pass through heightfields; a prom
   }
 });
 
+test('boxes and hulls (WC-6): a heightfield is not a mesh; their variant compiles only with a static mesh, beside the heightfield one', async () => {
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    const f = fakeDevice(8);
+    const world = await World.create({ device: f.device, maxBodies: 32 });
+    world.addBox({ size: [0.5, 0.5, 0.5], position: [0, 2, 0] });
+    world.addHeightfield(field());
+    world.step();
+    assert.ok(!f.modules.some((code) => code.includes('fn polyContacts(')), 'no box variant without a mesh');
+    const before = f.modules.length;
+    world.addStaticMesh(floor(), { position: [0, 5, 0] });
+    world.step();
+    assert.deepEqual(f.modules.slice(before).filter((code) => code.includes('C_GEOMETRY_PAIRS')), [makeGeometryContactsWGSL(false, true, true, false)]);
+    world.destroy();
+  } finally {
+    console.warn = warn;
+  }
+});
+
 test('with capsules, geometryContacts is the capsule and heightfield variant in either order; capsules warn for neither', async () => {
   const warned: string[] = [];
   const warn = console.warn;
