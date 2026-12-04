@@ -930,3 +930,29 @@ iterations and 60 Hz is the one case where the limit makes things worse (its KE 
 in the second second, against 8e-5 without). Not investigated; its top rows carry the whole 4 m
 sheet, and the λ formulation diverged on the same case. **Steady on the GPU: yes** for
 every limited case at 20 iterations or 120 Hz, and at 10 iterations, 60 Hz except that curtain.
+
+## D3-2 follow-up: `strainLimit` on `addCloth` (2026-12-03, STE-3653)
+
+`addCloth` takes `strainLimit` and passes it to its stretch edges' `addDistanceConstraints` (the
+pass-through D3-1 left in `makeGroups`); the "not available yet" refusal is gone. Usage:
+[API.md](API.md) "Cloth".
+
+- **The 2% default (decision 2) is deferred: `strainLimit` is opt-in, default 0.** Lead decision on
+  D3-2's measurements: the limit missed ε + 1% at 20 iterations and 60 Hz on the 2.5 cm and 4 m
+  corner-hung sheets (6.23%, 6.61%), and made the 4 m curtain worse at 10 iterations and 60 Hz (11.8%
+  against 6.9%, not settled at 6 s; D3-2 progress note). A default that can make a common scene worse
+  waits until that case is understood.
+- **Validation** is `addDistanceConstraints`' (a finite fraction of at least 0; `null` is absent),
+  before a particle slot is taken. **With `stretch: 'hard'` it throws**, as the World does: a hard
+  edge already holds its length, and the solver ignores a limit on one.
+- **Every triangle edge is a stretch edge**, so on a triangulated grid the diagonals take the limit
+  too. That also bounds shear (a quad's long diagonal stretches by about half the shear angle, so a 2% limit pulls past about
+  0.04 rad, 2.3°, of shear), which D3-2's measurements did not include (they limited warp and weft only). Bend springs
+  never take it. `repaint` keeps it.
+- **Checks:** with `strainLimit` absent, 0 or `null`, a painted, repainted cloth World's fake-device
+  log equals the one taken on `main` at `967ed50` before the change, and no strain-limit code is
+  compiled (`tests/cloth-strain-limit.test.ts`). On the GPU, a 12 × 12 plane with `strainLimit: 0.02`
+  is bit for bit the hand-built sheet with the limit on its edges after 120 steps, and the limit acts
+  (largest edge strain 2.89% against 5.73% without; `tests-gpu/cloth.gpu.test.ts`). One existing
+  assertion changed: `tests/cloth.test.ts` expected `strainLimit` to throw "not available yet"; it now
+  expects a negative one to be refused.
