@@ -14,6 +14,7 @@ import { GpuSolver3D, type GpuSolverOptions } from '../src/avbd3d/gpu/solver.ts'
 import { Rigid } from '../src/avbd3d/ref/body.ts';
 import { Joint } from '../src/avbd3d/ref/forces.ts';
 import { Solver } from '../src/avbd3d/ref/solver.ts';
+import { defaultSleep } from '../src/avbd3d/ref/sleep.ts';
 import { gpuTest } from './device.ts';
 
 const byName = (name: string): BenchCase => [...BENCH_CASES, ...DEFORMABLE_CASES].find((c) => c.name === name)!;
@@ -129,6 +130,39 @@ gpuTest('direct primal kernels stay exact with clashing colours whatever they la
         a.destroy();
         b.destroy();
       }
+    }
+  }
+});
+
+gpuTest('direct dual and sleep passes (directPrimal with sleep, STE-3332) stay exact whatever they launch', async (device) => {
+  // dualDirect loops over every constraint, so one workgroup (fewer than the contacts need) and many
+  // (more) both leave every bit as the indirect dual does; the counts are forced, as a stale readback's.
+  // The primal tail takes every colour from 1 (step 1 has a clashing colour), as a wake between
+  // readbacks would leave it.
+  for (const w of [1, 300]) {
+    const c = byName('Wall smash 2k');
+    const a = build(device, c, { sleep: defaultSleep() });
+    const b = build(device, c, { sleep: defaultSleep(), directPrimal: true });
+    try {
+      b.forceDualWorkgroups(w);
+      b.forceDirectWorkgroups(new Array(2 * MAX_COLORS).fill(w), 1);
+      const d = await countStep(device, b);
+      const primal = d.records.filter((r) => r.stage === 'primal');
+      assert.ok(primal.some((r) => r.pipeline === 'primalTail') && primal.every((r) => !r.indirect && (r.pipeline === 'primalTail' || r.pipeline === 'primalDirect')), 'forced direct primal with its tail');
+      const dual = d.records.filter((r) => r.stage === 'dual');
+      assert.ok(dual.length > 0 && dual.every((r) => r.pipeline === 'dualDirect' && !r.indirect && r.workgroups === w), `forced direct dual: ${w} workgroups`);
+      const sleep = d.records.filter((r) => r.stage === 'sleep');
+      assert.ok(sleep.some((r) => r.pipeline === 'sleepEdgesDirect') && sleep.every((r) => !r.indirect), 'the sleep stage\'s passes direct');
+      a.step();
+      await assertSame(a, b, `${w} dual workgroups, step 1`);
+      for (let i = 0; i < 9; i++) {
+        a.step();
+        b.step();
+      }
+      await assertSame(a, b, `${w} dual workgroups, step 10`);
+    } finally {
+      a.destroy();
+      b.destroy();
     }
   }
 });

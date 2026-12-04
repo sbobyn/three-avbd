@@ -16,7 +16,7 @@
 import { ARGS_WORDS, IA_COLOR, IA_CONSTRAINTS, MAX_COLORS, PASS_STRIDE, WORKGROUP_SIZE } from '../../core/gpu-layout.ts';
 import { BODY_AUX_BINDING, IA_PCOLOR, SPARSE_COLOR_START } from './layout.ts';
 import { worldAnchorPolicyWGSL } from './wgsl-world-anchor-policy.ts';
-import { DIRECT_PRIMAL_WGSL, nativeSensorSolveWGSL, solveWGSLFor, type DistanceCode } from './wgsl-solve.ts';
+import { DIRECT_DUAL_WGSL, DIRECT_PRIMAL_WGSL, DIRECT_TAIL_WGSL, nativeSensorSolveWGSL, solveWGSLFor, type DistanceCode } from './wgsl-solve.ts';
 import { tuneJointsWGSL, type JointTuning } from './wgsl-joint-tuning.ts';
 import { bodyFrameInertiaWGSL } from './wgsl-body-inertia.ts';
 import { type PositionPrecision, positionPrecisionParticlesWGSL, positionPrecisionWGSL } from './wgsl-position-precision.ts';
@@ -64,6 +64,17 @@ export interface SolveInput {
    * variants; null: the indirect dispatches of the default encoding.
    */
   direct: Uint32Array | null;
+  /**
+   * Direct dual (directDual solvers only): workgroups for `dualDirect`, which loops over every
+   * constraint whatever the count (so a stale one costs time, never a constraint); null: the
+   * indirect dual.
+   */
+  dualWorkgroups: number | null;
+  /**
+   * Primal tail (directDual solvers with `direct`, rigid bodies only): the colours from this one up to
+   * the cap run as one primalTail dispatch instead of one dispatch each; null: every colour its own.
+   */
+  tailFrom: number | null;
   /** False: no rigid primal and no sparse tail are encoded (a particle solver with no dynamic rigid body, D2). */
   rigidPrimal: boolean;
 }
@@ -106,9 +117,11 @@ export interface NativeSensorSolve {
   dual: GPUComputePipeline;
   primalSparse: GPUComputePipeline;
   primalParticles?: GPUComputePipeline;
-  /** The direct variants (directPrimal only). */
+  /** The direct variants (directPrimal only; dualDirect and primalTail with directDual). */
   primalDirect?: GPUComputePipeline;
   primalParticlesDirect?: GPUComputePipeline;
+  dualDirect?: GPUComputePipeline;
+  primalTail?: GPUComputePipeline;
 }
 
 export interface SolveStageOptions {
@@ -128,6 +141,11 @@ export interface SolveStageOptions {
   sensorProof?: boolean;
   /** Also compile the primal passes' direct variants (STE-3690 D1). Not with `custom`. */
   directPrimal?: boolean;
+  /**
+   * With directPrimal, also the dual's direct variant and the primal tail (DIRECT_DUAL_WGSL and
+   * DIRECT_TAIL_WGSL, a module of their own; the solver sets it with sleep, STE-3332).
+   */
+  directDual?: boolean;
   /** The joint tuning `code` was made with (./wgsl-joint-tuning.ts), which the native-sensor variant gets too. Default none. */
   joints?: Readonly<JointTuning> | null;
   /**
@@ -192,6 +210,11 @@ export class SolveStage3D {
   /** The solve kernels are a caller's module (SolveStageOptions.custom). */
   readonly custom: boolean;
   private readonly directPrimal: boolean;
+  private readonly directDual: boolean;
+  /** The dual's direct variant (directDual only), dispatched instead when SolveInput.dualWorkgroups is set. */
+  private dualDirect: GPUComputePipeline | null = null;
+  /** The rigid primal's tail (directDual only), dispatched for the colours from SolveInput.tailFrom. */
+  private primalTail: GPUComputePipeline | null = null;
   private readonly sensorProof: boolean;
   private readonly joints: Readonly<JointTuning> | null;
   private strainLimit: boolean;
@@ -210,6 +233,7 @@ export class SolveStage3D {
     this.particles = options.particles ?? false;
     this.custom = options.custom;
     this.directPrimal = options.directPrimal ?? false;
+    this.directDual = this.directPrimal && (options.directDual ?? false);
     this.sensorProof = options.sensorProof ?? false;
     this.joints = options.joints ?? null;
     this.strainLimit = options.strainLimit ?? false;
@@ -270,6 +294,9 @@ export class SolveStage3D {
     this.primalSparse = pipes.primalSparse ?? null;
     // The direct variants come from their own modules (the default modules' text is untouched)
     if (this.directPrimal) make([this.solveLayout, this.passLayout], ['primalDirect'], device.createShaderModule({ code: options.code + DIRECT_PRIMAL_WGSL }));
+    if (this.directDual) make([this.solveLayout, this.passLayout], ['dualDirect', 'primalTail'], device.createShaderModule({ code: options.code + DIRECT_DUAL_WGSL + DIRECT_TAIL_WGSL }));
+    this.dualDirect = pipes.dualDirect ?? null;
+    this.primalTail = pipes.primalTail ?? null;
     this.primalPasses = [{ pipeline: pipes.primal, argsSlot: IA_COLOR, direct: pipes.primalDirect ?? null }];
     if (options.particles) {
       if (options.custom) throw new Error('SolveStage3D: a custom solve module has no primalParticles');
@@ -332,6 +359,11 @@ export class SolveStage3D {
       pipes.primalDirect = make('primalDirect', d.createShaderModule({ code: code + DIRECT_PRIMAL_WGSL }));
       if (this.particles) pipes.primalParticlesDirect = make('primalParticlesDirect', d.createShaderModule({ code: this.particleCode(true) + DIRECT_PRIMAL_PARTICLES_WGSL }));
     }
+    if (this.directDual) {
+      const directModule = d.createShaderModule({ code: code + DIRECT_DUAL_WGSL + DIRECT_TAIL_WGSL });
+      pipes.dualDirect = make('dualDirect', directModule);
+      pipes.primalTail = make('primalTail', directModule);
+    }
     return pipes;
   }
 
@@ -363,6 +395,9 @@ export class SolveStage3D {
     const primalSparse = make(solveLayout, 'primalSparse');
     const warmStartBodies = make(integrateLayout, 'warmStartBodies');
     const primalDirect = this.directPrimal ? d.createComputePipeline({ label: 'primalDirect', layout: solveLayout, compute: { module: d.createShaderModule({ code: code + DIRECT_PRIMAL_WGSL }), entryPoint: 'primalDirect' } }) : null;
+    const directModule = this.directDual ? d.createShaderModule({ code: code + DIRECT_DUAL_WGSL + DIRECT_TAIL_WGSL }) : null;
+    const dualDirect = directModule ? d.createComputePipeline({ label: 'dualDirect', layout: solveLayout, compute: { module: directModule, entryPoint: 'dualDirect' } }) : null;
+    const primalTail = directModule ? d.createComputePipeline({ label: 'primalTail', layout: solveLayout, compute: { module: directModule, entryPoint: 'primalTail' } }) : null;
     const was = { hinge: this.hinge, swingTwist: this.swingTwist, strainLimit: this.strainLimit, bending: this.bending, aero: this.aero, damping: this.damping };
     const remakeParticles = this.particles && (strainLimit !== this.strainLimit || bending !== this.bending || aero !== this.aero || damping !== this.damping);
     this.hinge = hinge;
@@ -398,6 +433,8 @@ export class SolveStage3D {
     this.primalPasses[0] = { pipeline: primal, argsSlot: IA_COLOR, direct: primalDirect };
     if (particles) this.primalPasses[1] = particles;
     this.dual = dual;
+    this.dualDirect = dualDirect;
+    this.primalTail = primalTail;
     this.updateVelocities = updateVelocities;
     this.primalSparse = primalSparse;
     if (pipes) this.useNativeSensorPipelines(pipes);
@@ -407,6 +444,8 @@ export class SolveStage3D {
     this.primalPasses[0] = { pipeline: pipes.primal, argsSlot: IA_COLOR, direct: pipes.primalDirect ?? null };
     if (pipes.primalParticles) this.primalPasses[1] = { pipeline: pipes.primalParticles, argsSlot: IA_PCOLOR, direct: pipes.primalParticlesDirect ?? null };
     this.dual = pipes.dual;
+    this.dualDirect = pipes.dualDirect ?? null;
+    this.primalTail = pipes.primalTail ?? null;
     this.primalSparse = pipes.primalSparse;
   }
 
@@ -492,11 +531,13 @@ export class SolveStage3D {
         this.setPass(pass, 0);
       }
     }
-    const dense = s.sparseTail ? SPARSE_COLOR_START : s.colorCap;
     const primals = this.primalPasses;
     const direct = s.direct;
     // D2: the rigid primal (pass 0) and the rigid-only sparse tail are left out
     const first = s.rigidPrimal || primals.length < 2 ? 0 : 1;
+    // The direct primal tail: rigid bodies only, colours tailFrom..cap in one dispatch (STE-3332)
+    const tail = direct && this.primalTail && s.tailFrom !== null && !s.sparseTail && primals.length === 1 && s.tailFrom < s.colorCap ? s.tailFrom : null;
+    const dense = s.sparseTail ? SPARSE_COLOR_START : tail ?? s.colorCap;
     for (let it = 0; it < s.iterations; it++) {
       let bound = direct ? primals[first].direct! : primals[first].pipeline;
       pass.setPipeline(bound);
@@ -512,6 +553,11 @@ export class SolveStage3D {
           if (direct) pass.dispatchWorkgroups(direct[p * MAX_COLORS + col]);
           else pass.dispatchWorkgroupsIndirect(this.storage.argsBuffer, (primal.argsSlot + 3 * col) * 4);
         }
+      }
+      if (tail !== null) {
+        this.setPass(pass, tail);
+        pass.setPipeline(this.primalTail!);
+        pass.dispatchWorkgroups(1);
       }
       if (s.sparseTail) {
         if (s.rigidPrimal) {
@@ -529,8 +575,13 @@ export class SolveStage3D {
         }
       }
       this.setPass(pass, s.colorCap);
-      pass.setPipeline(this.dual);
-      pass.dispatchWorkgroupsIndirect(this.storage.argsBuffer, IA_CONSTRAINTS * 4);
+      if (s.dualWorkgroups !== null && this.dualDirect) {
+        pass.setPipeline(this.dualDirect);
+        pass.dispatchWorkgroups(s.dualWorkgroups);
+      } else {
+        pass.setPipeline(this.dual);
+        pass.dispatchWorkgroupsIndirect(this.storage.argsBuffer, IA_CONSTRAINTS * 4);
+      }
     }
     pass.setPipeline(this.updateVelocities);
     pass.dispatchWorkgroups(groups(s.bodyCount));
