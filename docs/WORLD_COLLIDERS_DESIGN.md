@@ -1034,3 +1034,55 @@ design calls for; `tests/capabilities.test.ts`'s `compounds === false` assertion
 **Unverified.** Nothing here runs on a GPU or on the M1 or GTX 1080. The fake-device test shows the refusal changes
 no recorded buffer, write, module or dispatch; it does not show the pinned fingerprints of other tests (those are
 the unedited existing tests in `pnpm check`).
+
+### 2026-12-03, STE-3343: WC-3 (GPU BVH traversal)
+
+Source: `main` at `9c8c62b` (WC-1, WC-2, WC-9), branch `ste-3343-mesh-traversal`. Code:
+[`wgsl-mesh.ts`](../src/avbd3d/gpu/wgsl-mesh.ts) (the walk and the test-only dump module), `packMeshRecord` in
+[`geometry-buffer.ts`](../src/avbd3d/gpu/geometry-buffer.ts); tests in
+[`tests-gpu/mesh-traversal.gpu.test.ts`](../tests-gpu/mesh-traversal.gpu.test.ts),
+[`tests/mesh-record.test.ts`](../tests/mesh-record.test.ts) and the fingerprint pin
+[`tests/mesh-variant.test.ts`](../tests/mesh-variant.test.ts); generated meshes in
+[`tests/helpers/meshes.ts`](../tests/helpers/meshes.ts). No module, layout, buffer, dispatch or pinned hash of the
+library changed: the walk is included in no default shader, and five fake-device fingerprints taken on `9c8c62b`
+before the first source change (rigid 8 and 9 storage buffers, fixed storage, particles, capsules with particles)
+are asserted unchanged.
+
+- **The record is packed by `packMeshRecord`** (§1.1 named the parts, not the order): header, nodes, triangles,
+  vertices, each offset relative to the header, the cook's arrays copied byte for byte. WC-4 writes it with
+  `writeGeometry`.
+- **The walk is an iterator, not a callback** (WGSL has no function pointers): `meshBoxWalk(header, lo, hi)` then
+  `meshNextInBox(&walk)` until `MESH_DONE`, so the geometry contacts kernel (WC-4) tests each candidate with its
+  own narrowphase and can stop at its per-pair cap. The buffer's WGSL name is a parameter (`geometry` in new
+  modules, `hulls` where an existing layout already binds the buffer, e.g. raycast).
+- **Candidates are triangles whose own box touches the query box** (closed boxes), the same criterion as WC-2's
+  `meshBoxCandidates`, so the GPU set equals a brute-force scan exactly: node bounds are outward-rounded f32 that
+  contain their triangles, and every comparison is between f32 values on both sides.
+- **Stack: right children only.** The left child is visited at once, so a tree of depth d holds at most d entries;
+  32 entries cover the cook's 32-level limit exactly (the design's "push both children" would need 33). A deeper
+  (hand-made) tree loses the subtrees whose push did not fit and sets `MESH_WALK_STACK`; a node index past the
+  record, a leaf past the triangles, a vertex index past the vertices, or more visits than nodes (a cycle) set
+  `MESH_WALK_BAD` and stop. The walk also counts nodes visited and its deepest stack, for the tests.
+- **Subnormal coordinates.** WGSL may flush f32 subnormals to zero; a query box coordinate below 2⁻¹²⁶ in magnitude
+  can therefore differ from the CPU by touching a face at 0. The test makes such coordinates zero (as the GPU reads
+  them); real queries are padded by the contact margin and never sit there.
+
+**Measured** (bounds stated in the test's header before the first run; M4 Max, Dawn/Metal, other sessions' GPU jobs
+running, load average 4 to 16):
+
+| Case 1 mesh | Triangles | Depth | Queries | Equal to brute force | Deepest stack | Walk flags |
+|---|---|---|---|---|---|---|
+| flat grid 2 × 32 × 32 | 2,048 | 9 | 4,000 | all | 9 | none |
+| flat grid, alternating diagonals, 2 × 100 × 100 | 20,000 | 13 | 4,000 | all | 13 | none |
+| closed room (12 × 24² inward quads) | 6,912 | 11 | 4,000 | all | 11 | none |
+| rough sphere 40 × 64 | 4,992 | 11 | 4,000 | all | 11 | none |
+| bumpy terrain | 2,048 | 9 | 10,000 | all | 9 | none |
+| bumpy terrain | 199,712 | 16 | 10,000 | all | 15 | none |
+
+Queries mix boxes from 1e-4 to 2-30% of the diagonal, points, flat boxes, boxes whose faces are vertex coordinates
+(exact touching) and boxes outside; 7.8M candidates on the 200k terrain alone. Overflow: a 40-level chain sets
+`MESH_WALK_STACK` and loses exactly the 8 leaves whose push was refused; a 32-level chain loses none. **Cost per
+query**, `meshCount` over body-sized boxes (0.5 to 1 m on the 400 m, 200k-triangle terrain, 1.3 candidates and 39
+nodes visited a query), median of 7 batches of 10 dispatches, empty dispatch subtracted, three runs: 10,000
+queries 0.115 to 0.169 ms a dispatch (10 to 15 ns a query, dominated by the dispatch floor), 100,000 queries 0.416
+to 0.437 ms (3.7 to 4.2 ns a query). Nothing here is measured on the M1 or the GTX 1080.

@@ -61,7 +61,8 @@ flowchart TD
   Static[Static triangle geometry] --> Queries[CPU StaticQueryScene BVH queries]
   Queries --> App
   Static --> Cook["cookTriangleMesh: weld, active edges, BVH, flat arrays (WC-2, not yet used by World)"]
-  Cook -. "later: WC-4 upload" .-> GeoBuf["Geometry buffer = hull buffer (WC-1)"]
+  Cook -- "packMeshRecord (WC-3)" --> GeoBuf["Geometry buffer = hull buffer (WC-1)"]
+  GeoBuf --> Walk["wgsl-mesh.ts BVH walk (WC-3; test dump only, no default module)"]
   Solver --> GeoBuf
   Oracle[Upstream C++ oracle fixtures] --> Tests[Reference parity and metric envelopes]
   Solver -. validation .-> Tests
@@ -273,6 +274,14 @@ flowchart TD
   and WC-7 (shared CPU queries) consume it. Reference traversals (`meshBoxCandidates`, `meshRayCandidates`,
   `meshRayClosest`) are the oracle for the GPU kernel. Cook times and memory:
   [`mesh-cook-2026-12-03.json`](measurements/mesh-cook-2026-12-03.json).
+- **GPU mesh traversal (WC-3, 2026-12-03, STE-3343, §1.1; source `main` at `9c8c62b`):**
+  [`packMeshRecord`](../src/avbd3d/gpu/geometry-buffer.ts) turns a cooked mesh into one geometry record (header,
+  nodes, triangles, vertices, offsets relative to the header) for `writeGeometry`;
+  [`wgsl-mesh.ts`](../src/avbd3d/gpu/wgsl-mesh.ts) holds the WGSL walk (`meshBoxWalk` / `meshNextInBox`, a
+  32-entry stack of right children, `MESH_WALK_STACK` and `MESH_WALK_BAD` flags instead of silent loss) and a
+  test-only candidate dump module. No library module includes it yet: WC-4's geometry contacts and raycast variants
+  will. Case 1 (GPU candidate sets equal a brute-force scan) is
+  [`tests-gpu/mesh-traversal.gpu.test.ts`](../tests-gpu/mesh-traversal.gpu.test.ts).
 - **Rendering and observations:** [`BodyMesh`](../src/lib/mesh.ts) reads solver-backed
   storage with the same renderer/device. Contact events and raycasts cross the asynchronous
   observation boundary through [`contacts.ts`](../src/lib/contacts.ts) and

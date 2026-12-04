@@ -2,6 +2,27 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-03 — GPU mesh BVH traversal: exact against brute force, a few ns a query (STE-3343 WC-3)
+
+What was run: `tests-gpu/mesh-traversal.gpu.test.ts` (M4 Max, Dawn/Metal, other sessions' GPU jobs running, load
+average 4 to 16). Cooked meshes (WC-2) packed into the solver's geometry buffer behind an unrelated block, walked by
+the WGSL BVH walk of `src/avbd3d/gpu/wgsl-mesh.ts` through a test-only two-pass dump (count, then candidates), and
+compared with a CPU linear scan over every triangle's box.
+
+- **Exact.** Flat grids (2k and 20k triangles, both diagonal directions), a closed room (6.9k), a rough sphere (5k)
+  and bumpy terrains (2k and 199,712): 4,000 to 10,000 random boxes each, from points and flat boxes to 30% of the
+  diagonal, including boxes whose faces are vertex coordinates: every GPU candidate set equals the brute-force set
+  (7.8M candidates on the 200k terrain). One discrepancy appeared on the first run and was a test-input issue: a
+  subnormal query coordinate (−5e-39), which the GPU may flush to zero, touched a flat floor at y = 0 on the GPU
+  and not on the CPU. Such coordinates are now zero in the test's queries; real queries carry the contact margin.
+- **Stack bounded, overflow visible.** Deepest stack equals the tree depth (≤ 16 here; at most 32, the cook's
+  limit). A hand-made 40-level chain sets `MESH_WALK_STACK` and loses exactly the 8 leaves whose push was refused.
+- **Cost.** Body-sized boxes (0.5 to 1 m) on the 400 m, 200k-triangle terrain: 1.3 candidates and 39 nodes visited
+  a query; 100,000 queries take 0.416 to 0.437 ms a dispatch (3.7 to 4.2 ns a query, three runs), 10,000 take
+  0.115 to 0.169 ms (10 to 15 ns, near the dispatch floor; an empty dispatch is 0.016 to 0.046 ms). One thread per
+  query with no narrowphase: the geometry contacts kernel (WC-4) adds the triangle tests and staging to this.
+- **Not measured:** the M1 and the GTX 1080 (divergence on 32-wide warps), meshes above 200k triangles on the GPU.
+
 ## 2026-12-03 — Cape crowd host cost: where a frame's JavaScript goes, coalesced target uploads, and the dispatch floor
 
 STE-3690. The cape crowd (entry below; `examples/cape-crowd-scene.ts` at the page's settings: walk, dt
