@@ -6,8 +6,12 @@
 // median and worst; and the 600 steps pipelined, waited for every 10). Run from the repo root:
 //   node --experimental-transform-types --no-warnings scripts/collapse-bench.ts <collapse-building.json>
 //     [--iterations N] [--alpha A] [--load-penalty S] [--initial-penalty P] [--steps N] [--json out.json]
+//     [--assert-standing]
 // (--alpha and --load-penalty: the opt-in joint tuning, World.create({ joints }), STE-3697; --initial-penalty:
 // joints.initialPenalty, STE-3664; --steps: stop early)
+// --assert-standing (STE-3664): run only up to the first impulse (the first second), then exit 1 unless no joint
+// broke and no body fell 0.5 m or more. It is a check of the building standing, kept out of `pnpm check` because
+// the file is another repo's; the path may come from COLLAPSE_BUILDING instead of the argument.
 // What is mapped and how (docs/FINDINGS.md 2026-12-04, STE-3664):
 // - bodies: boxes as boxes, hulls as native hulls (`requireHulls`: a box fallback is refused), each
 //   with the file's mass and principal inertia; a hull's points are already in its principal frame,
@@ -25,8 +29,9 @@ import { type SceneSpec3D, validateSceneSpec } from '../src/scene/spec.ts';
 import { device, skip } from '../tests-gpu/device.ts';
 
 if (!device) {
+  // A standing check that cannot run does not pass
   console.log(`skipped: ${skip}`);
-  process.exit(0);
+  process.exit(process.argv.includes('--assert-standing') ? 2 : 0);
 }
 const gpu: GPUDevice = device;
 const args = process.argv.slice(2);
@@ -40,10 +45,13 @@ const loadPenalty = option('--load-penalty');
 const initialPenalty = option('--initial-penalty');
 const stepsArg = option('--steps');
 const jsonPath = option('--json');
+const at = args.indexOf('--assert-standing');
+const assertStanding = at >= 0;
+if (assertStanding) args.splice(at, 1);
 const tuning = alpha || loadPenalty || initialPenalty ? { joints: { ...(alpha ? { alpha: Number(alpha) } : {}), ...(loadPenalty ? { loadPenalty: Number(loadPenalty) } : {}), ...(initialPenalty ? { initialPenalty: Number(initialPenalty) } : {}) } } : {};
 const settings = { requireHulls: true, ...(iterations ? { iterations: Number(iterations) } : {}), ...tuning };
-const path = args[0];
-if (!path) throw new Error('usage: collapse-bench.ts <collapse-building.json> [--iterations N] [--alpha A] [--load-penalty S] [--initial-penalty P] [--steps N] [--json out.json]');
+const path = args[0] ?? process.env.COLLAPSE_BUILDING;
+if (!path) throw new Error('usage: collapse-bench.ts <collapse-building.json, or COLLAPSE_BUILDING set> [--iterations N] [--alpha A] [--load-penalty S] [--initial-penalty P] [--steps N] [--json out.json] [--assert-standing]');
 
 type Vec3 = [number, number, number];
 interface Sidecar { steps: number; dt: number; breakForce: number[]; impulses: { step: number; body: number; impulse: Vec3; point: Vec3 }[] }
@@ -60,7 +68,8 @@ const hullCount = spec.bodies.filter((b) => b.shape === 'hull').length;
 console.log(`${spec.name}: ${spec.bodies.length} bodies (${spec.bodies.filter((b) => b.mass === 0).length} fixed, ${hullCount} hulls in ${spec.hulls.length} shapes), ${spec.constraints.length} joints, ${destruction.impulses.length} impulses, ${destruction.steps} steps of ${destruction.dt.toFixed(5)} s`);
 
 const world = await World.create({ device: gpu, ...sceneWorldOptions(spec), ...settings });
-const steps = stepsArg ? Number(stepsArg) : destruction.steps;
+const firstImpulse = Math.min(destruction.steps, ...destruction.impulses.map((p) => p.step));
+const steps = assertStanding ? firstImpulse : stepsArg ? Number(stepsArg) : destruction.steps;
 world.dt = destruction.dt;
 console.log(`World: iterations ${world.solver.params.iterations}, dt ${world.dt.toFixed(5)}, hull collisions ${world.capabilities.hullCollisions}, joint tuning ${JSON.stringify(tuning.joints ?? 'none')}`);
 
@@ -115,6 +124,14 @@ for (let s = 0; s < steps; s++) {
   await gpu.queue.onSubmittedWorkDone();
   per.push(performance.now() - t0);
   if ((s + 1) % perSecond === 0) await report((s + 1) / perSecond);
+}
+if (assertStanding) {
+  if (steps % perSecond !== 0) await report(steps / perSecond);
+  const last = rows[rows.length - 1];
+  const standing = last.broken === 0 && last.fallen === 0 && last.finite;
+  console.log(`assert standing, up to step ${steps} (before the first impulse): ${standing ? 'PASS' : 'FAIL'} (${last.broken} joints broken, ${last.fallen} bodies fallen 0.5 m or more${last.finite ? '' : ', non-finite'})`);
+  world.destroy();
+  process.exit(standing ? 0 : 1);
 }
 const sorted = [...per].sort((a, b) => a - b);
 const median = sorted[Math.floor(sorted.length / 2)];

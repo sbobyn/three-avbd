@@ -7,25 +7,24 @@
 //   from the same scene without the penalties, so the comparison sees them. |λ_lin| was first bounded at
 //   1e-3 relative, which a 2.36 N force on a stiff row missed by 5.4e-3 N: λ is k·C, so an f32 pose
 //   difference ε moves it by k·ε; the bound is 1e-3 relative plus k·1e-6 (k the row's penalty).
-// - The three-destruction collapse building (its bench/collapse-building.json, read from the path in
-//   COLLAPSE_BUILDING: the file is theirs and is not copied here; without it this test is skipped and says
-//   so), loaded as scripts/collapse-bench.ts loads it (loadSceneIntoWorld), its first second (before the first impulse): at 10
-//   iterations 66 joints break without the option (docs/FINDINGS.md 2026-12-04, STE-3664); with 3e4 none
-//   break and no body drops 0.5 m at 10 and at 20 iterations; at 6 iterations 3e4 is not enough (the solve
-//   diverges there: FINDINGS), and 1e5 holds it.
+// - A wall hanging on joints, built here (the collapse building's load path, docs/FINDINGS.md 2026-12-04, STE-3664,
+//   without its file): two columns standing on the ground and between them three courses, the bottom one on the
+//   ground, each joined to both columns and to the course below by ball joints that break on their pull. Jointed pairs do not collide, so the
+//   upper courses hang on the joints. Unbreakable, at 10 iterations, the largest joint force in the first second was
+//   8,395 N from the default start and 4,735 N from 3e4 (8,890 and 5,022 at 6 iterations; 7,659 and 4,303 at 20).
+//   The bound, stated from those runs before this test was: joints break at 6,500 N; at 10 iterations from the
+//   default start at least one breaks; from 3e4, at 6, 10 and 20 iterations, none breaks and no course drops 3 cm.
+//   The collapse building itself is checked by `scripts/collapse-bench.ts --assert-standing`, outside the gate
+//   (its file is another repo's).
 
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { test } from 'node:test';
 import { BODY_FLOATS, J_LAM_LIN, J_PEN_LIN, JOINT_FLOATS } from '../src/avbd3d/gpu/layout.ts';
 import { GpuSolver3D } from '../src/avbd3d/gpu/solver.ts';
 import { Rigid } from '../src/avbd3d/ref/body.ts';
 import { Joint } from '../src/avbd3d/ref/forces.ts';
 import { Solver } from '../src/avbd3d/ref/solver.ts';
-import { World } from '../src/lib/index.ts';
-import { loadSceneIntoWorld, sceneWorldOptions } from '../src/scene/world3d.ts';
-import { type SceneSpec3D, validateSceneSpec } from '../src/scene/spec.ts';
-import { device, gpuTest, skip } from './device.ts';
+import { type Body, type Joint as WorldJoint, World } from '../src/lib/index.ts';
+import { gpuTest } from './device.ts';
 
 /** A fixed box and `n` boxes hanging off it sideways, 1 m apart, joined by ball or fixed joints at rest; masses (10 to 1,000 kg) and initial penalties (1e4 to 1e5) from the seed. */
 function hanging(seed: number, n: number, withPenalty: boolean): { ref: Solver; joints: Joint[] } {
@@ -82,35 +81,45 @@ gpuTest('initialPenalty: a seeded single step matches the CPU reference', async 
   }
 });
 
-const BUILDING = process.env.COLLAPSE_BUILDING;
+const BREAK = 6500;
 
-/** The collapse building's first second at `iterations`, with `initialPenalty` (or none): joints broken and bodies down 0.5 m or more. */
-async function firstSecond(gpu: GPUDevice, spec: SceneSpec3D, dt: number, iterations: number, initialPenalty?: number) {
-  const world = await World.create({ device: gpu, ...sceneWorldOptions(spec), requireHulls: true, iterations, ...(initialPenalty ? { joints: { initialPenalty } } : {}) });
+/** The hanging wall's first second at `iterations`, with `initialPenalty` (or none): joints broken and the largest course drop (m). */
+async function hangingWall(gpu: GPUDevice, iterations: number, initialPenalty?: number) {
+  const world = await World.create({ device: gpu, maxBodies: 8, gravity: [0, 0, -9.81], iterations, ...(initialPenalty ? { joints: { initialPenalty } } : {}) });
   try {
-    world.dt = dt;
-    const { bodies, joints } = loadSceneIntoWorld(world, spec);
-    for (let s = 0; s < Math.round(1 / dt); s++) world.step();
+    world.dt = 1 / 60;
+    world.addBox({ size: [8, 4, 1], position: [0, 0, -0.5], fixed: true });
+    const courses = 3, H = courses;
+    const cm = 2400 * 0.45 * 0.45 * H, m = 2400 * 2 * 0.3;
+    const column = (x: number) => world.addBox({ size: [0.45, 0.45, H], position: [x, 0, H / 2], friction: 0.8, massProperties: { mass: cm, moments: [cm * (0.45 ** 2 + H * H) / 12, cm * (0.45 ** 2 + H * H) / 12, cm * 2 * 0.45 ** 2 / 12] } })!;
+    const left = column(-1.225), right = column(1.225);
+    const blocks: Body[] = [];
+    const joints: WorldJoint[] = [];
+    for (let k = 0; k < courses; k++) {
+      const block = world.addBox({ size: [2, 0.3, 1], position: [0, 0, 0.5 + k], friction: 0.8, massProperties: { mass: m, moments: [m * (0.09 + 1) / 12, m * (4 + 1) / 12, m * (4 + 0.09) / 12] } })!;
+      for (const z of [-0.3, 0.3]) {
+        joints.push(world.addJoint(left, block, { type: 'ball', anchorA: [0.225, 0, 0.5 + k + z - H / 2], anchorB: [-1, 0, z], breakForce: BREAK, breakOnPull: true }));
+        joints.push(world.addJoint(block, right, { type: 'ball', anchorA: [1, 0, z], anchorB: [-0.225, 0, 0.5 + k + z - H / 2], breakForce: BREAK, breakOnPull: true }));
+      }
+      if (k > 0) for (const x of [-0.6, 0.6]) joints.push(world.addJoint(blocks[k - 1], block, { type: 'ball', anchorA: [x, 0, 0.5], anchorB: [x, 0, -0.5], breakForce: BREAK, breakOnPull: true }));
+      blocks.push(block);
+    }
+    for (let s = 0; s < 60; s++) world.step();
     await world.read();
     const broken = joints.filter((j) => j.broken).length;
-    const down = bodies.filter((b, i) => spec.bodies[i].mass > 0 && spec.bodies[i].position[2] - b.position[2] >= 0.5).length;
-    console.log(`collapse building, first second at ${iterations} iterations, initialPenalty ${initialPenalty ?? 'none'}: ${broken} joints broken, ${down} bodies down 0.5 m or more`);
-    return { broken, down };
+    const drop = Math.max(...blocks.map((b, k) => 0.5 + k - b.position[2]));
+    console.log(`hanging wall, first second at ${iterations} iterations, initialPenalty ${initialPenalty ?? 'none'}: ${broken} of ${joints.length} joints broken, largest course drop ${(100 * drop).toFixed(2)} cm`);
+    return { broken, drop };
   } finally {
     world.destroy();
   }
 }
 
-test('initialPenalty: the collapse building stands its first second at 6, 10 and 20 iterations', { skip: skip || (!BUILDING && 'COLLAPSE_BUILDING (the path of three-destruction\'s bench/collapse-building.json) is not set') }, async () => {
-  const file = JSON.parse(readFileSync(BUILDING!, 'utf8')) as SceneSpec3D & { destruction: { dt: number } };
-  const { destruction, ...rest } = file;
-  const spec = validateSceneSpec(rest) as SceneSpec3D;
-  const gpu = device!;
-  // Without it the building does not stand at 10 iterations
-  const plain = await firstSecond(gpu, spec, destruction.dt, 10);
-  assert.ok(plain.broken > 0 && plain.down > 0, `the default: ${JSON.stringify(plain)}`);
-  for (const iterations of [10, 20]) assert.deepEqual(await firstSecond(gpu, spec, destruction.dt, iterations, 3e4), { broken: 0, down: 0 }, `3e4 at ${iterations} iterations`);
-  // 6 iterations needs a stiffer start
-  assert.ok((await firstSecond(gpu, spec, destruction.dt, 6, 3e4)).broken > 0, '3e4 at 6 iterations');
-  assert.deepEqual(await firstSecond(gpu, spec, destruction.dt, 6, 1e5), { broken: 0, down: 0 }, '1e5 at 6 iterations');
+gpuTest('initialPenalty: a wall hanging on joints holds its first second from 3e4 and breaks from the default start', async (device) => {
+  assert.ok((await hangingWall(device, 10)).broken > 0, 'the default start at 10 iterations');
+  for (const iterations of [6, 10, 20]) {
+    const { broken, drop } = await hangingWall(device, iterations, 3e4);
+    assert.equal(broken, 0, `3e4 at ${iterations} iterations: joints broken`);
+    assert.ok(drop < 0.03, `3e4 at ${iterations} iterations: a course dropped ${drop} m`);
+  }
 });

@@ -77,14 +77,33 @@ run's first break, so a peak below 1 means no break. Table entries are the peak 
 - `tests-gpu/joint-initial-penalty.gpu.test.ts`:
   - A seeded single step against the reference, 5 seeds, 4 joints each, penalties 1e4–1e5. Poses agree to
     6.6e-7 or better; the penalties move the step by 3.2e-4 to 1.2e-3 m.
-  - The building's first second (with `COLLAPSE_BUILDING` set to their file; skipped without it):
+  - A wall hanging on joints, built in the test: the building's load path without its file. Two columns stand on
+    the ground, with three courses between them, the bottom one on the ground. Each course is joined to both columns
+    and to the course below by ball joints that break on their pull. Jointed pairs do not collide, so the upper
+    courses hang.
+    - Unbreakable, the largest joint force in the first second was 8,395 N from the default start and 4,735 N from
+      3e4 at 10 iterations. At 6 iterations it was 8,890 and 5,022 N; at 20 iterations, 7,659 and 4,303 N.
+    - The bound, stated before the test ran: joints break at 6,500 N. At 10 iterations from the default start, at
+      least one breaks. From 3e4, at 6, 10 and 20 iterations, none breaks and no course drops 3 cm.
+    - Result: 12 of 16 broken from the default start. From 3e4, 0 broken, with course drops of 2.17, 1.44 and
+      0.88 cm.
+- The building's first second is outside `pnpm check`, because the file is another repo's. It is checked by
+  `scripts/collapse-bench.ts --assert-standing`, which reads the path from the argument or `COLLAPSE_BUILDING`. The
+  check runs up to the first impulse (step 60) and exits 1 unless no joint broke and no body fell 0.5 m. Without a
+  GPU it exits 2. Run with
+  `COLLAPSE_BUILDING=<collapse-building.json> node --experimental-transform-types --no-warnings scripts/collapse-bench.ts --iterations N [--initial-penalty P] --assert-standing`:
 
-    | Setting | Joints broken | Bodies down 0.5 m |
-    |---|---|---|
-    | Default, 10 iterations | 66 | 436 |
-    | 3e4, 10 and 20 iterations | 0 | 0 |
-    | 3e4, 6 iterations | 18 | 235 |
-    | 1e5, 6 iterations | 0 | 0 |
+  | Setting | Last line of output | Exit |
+  |---|---|---|
+  | Default, 10 iterations | `assert standing, up to step 60 (before the first impulse): FAIL (66 joints broken, 436 bodies fallen 0.5 m or more)` | 1 |
+  | 3e4, 10 iterations | `... PASS (0 joints broken, 0 bodies fallen 0.5 m or more)` | 0 |
+  | 3e4, 20 iterations | `... PASS (0 joints broken, 0 bodies fallen 0.5 m or more)` | 0 |
+  | 3e4, 6 iterations | `... FAIL (18 joints broken, 235 bodies fallen 0.5 m or more)` | 1 |
+  | 1e5, 6 iterations | `... PASS (0 joints broken, 0 bodies fallen 0.5 m or more)` | 0 |
+
+  For 3e4 at 10 iterations, the line before it reads: `1 s: 0 joints broken, 0 bodies fallen 0.5 m+ (none),
+  median drop column 5.2 cm, slab 5.4 cm, wall 5.9 cm, crate 5.1 cm, cornice 9.9 cm, roof slabs at 18.992 m (from
+  19.075)`. Every exit code above was checked.
 
 **Not done.** `joints.beta` (the ramp) stays a prototype: the initial penalty does what it did at 10 iterations or
 more, at no cost after the impulses. `breakTorque` with `breakOnPull` still needs a second threshold word (a
