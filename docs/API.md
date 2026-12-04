@@ -3455,7 +3455,8 @@ terrain.heightfield;   // { heightfield (the prepared grid), offset, vec4s, cent
 ```
 
 - **What collides:** spheres, capsules, boxes, hulls and particles, against the two triangles of each cell (diagonal from (i, j) to
-  (i + 1, j + 1)), with the static mesh's rules: one-sided (up) with thickness min(radius, 10 cm), active edges
+  (i + 1, j + 1)), with the static mesh's rules: one-sided (up) with thickness min(radius, 10 cm) (for boxes, hulls and
+  capsules since 2026-12-04 their extent: [Solid heightfields](#solid-heightfields-2026-12-04-ste-3730)), active edges
   (borders, hole sides and convex creases sharper than 5°) computed from the neighbouring samples, up to four
   manifolds a pair. A ball or a capsule rolls across cell seams as over one box. Capsules use the static mesh's
   capsule-triangle test (WC-5: up to two points a manifold); boxes and hulls the static mesh's box and hull code (WC-6:
@@ -3629,6 +3630,45 @@ world.capabilities.compounds; // true: standard backend, built-in shaders, adapt
 - **Checked:** `tests/compound-variant.test.ts` (fake device: modules, layouts, placement, records, refusals),
   `tests-gpu/compounds.gpu.test.ts` (seeded single steps against the reference compound, every variant compiling,
   rays, a pile of 1,000).
+
+### Solid heightfields (2026-12-04, STE-3730)
+
+Source: branch `ste-3730-compound-sinking` from `main` at `ea61d28`:
+[`wgsl-solid-heightfields.ts`](../src/avbd3d/gpu/wgsl-solid-heightfields.ts) (`solidHeightfieldsWGSL`),
+[`collision-stage.ts`](../src/avbd3d/gpu/collision-stage.ts) (`geometryCode`), [`layout.ts`](../src/avbd3d/gpu/layout.ts)
+(`SOLID_HEIGHTFIELDS`), [`solver.ts`](../src/avbd3d/gpu/solver.ts) and [`world.ts`](../src/lib/world.ts)
+(`solidHeightfields`). Measured on the M4 Max only ([FINDINGS](FINDINGS.md) 2026-12-04 "Compounds sink through terrain").
+
+```ts
+World.create({ solidHeightfields: false }); // default true since 2026-12-04: the rule of before, byte for byte
+```
+
+- **What changed (default behaviour, for bodies on heightfields).** A triangle is one-sided: it lets a body go once
+  the body's centre is more than `thickness` behind its plane, so a body that has passed through is not pushed back
+  out of the wrong face. `thickness` was the shape's smallest half extent capped at 10 cm (a capsule's radius), and
+  meshes keep that. A heightfield has no back to approach (it is the ground), so against heightfield triangles a box
+  or hull now keeps its contact until its centre is past its half diagonal (of its box), and a capsule until past its
+  half length plus radius: a part still crossing the surface is pushed back up instead of let go. Spheres and
+  particles are unchanged (their radius is their extent). A part wholly under the surface meets no triangle (they
+  have no thickness) and still falls, as before. Bodies and compound parts alike.
+- **Why.** A part landing at 3-7.5 m/s (5-12 cm a step at 1/60) could put its centre past its old 4-5 cm in one
+  step; it was let go for good, and its body tipped about its other parts and carried it slowly through the ground.
+  That was every loss of the compounds page's pour, with or without CCD (whose threshold is the centre's speed,
+  4.8 m/s at 1/60, and which does not see turning). Three runs each of the page test at `ea61d28`: 1 of 2,000 and 5 of
+  10,000 lost with `solidHeightfields: false`; 0 and 2 with the default. The 2 are kept but land 0.2 m deep and come
+  back slowly (below); the page's bound stays 1 in 1,000.
+- **Data flow.** The geometry module's text gains one `select` in each box, hull and capsule routine
+  (`polyContacts`, `childPolyContacts`, `capsuleContacts`, `childCapsuleContacts`), choosing the thickness by the
+  record's kind: one module serves meshes and heightfields, and mesh records take the old value. It is applied after
+  CCD's and hull vertex contacts' rewrites (they commute), only to the modules with heightfields; every other module
+  is byte for byte as before, and `solidHeightfields: false` compiles exactly the modules of before
+  (`tests/solid-heightfields-variant.test.ts`, the World tests of `tests/heightfield.test.ts`).
+- **Checked.** The f64 oracles of the box, hull and capsule heightfield contacts follow the rule (and the old rule
+  with the opt-out); bodies by holes, across a hole's rim, at the foot and on the top of 1 m and 0.3 m cliffs, and a
+  4 m slab on hills behave bit for bit the same under both rules; tilted thin parts 5 cm under the surface are pushed back up
+  with the default and fall through without it (`tests-gpu/solid-heightfields.gpu.test.ts`).
+- **Not changed.** Static meshes, spheres, particles; the slow push-out of a deep contact (about 1.5 mm a step; a
+  part landing deep stays up to 0.2 m in for a while). Step time: within ±1.3% on the heightfield pours.
 
 ### Compounds on meshes, heightfields and particles (WC-10 slice 3, 2026-12-04, STE-3343)
 

@@ -27,6 +27,7 @@ import { packCompoundShape } from '../src/avbd3d/gpu/geometry-buffer.ts';
 import { convexHull } from '../src/avbd3d/hull.ts';
 import { emitStagedWGSL, makeEmitStagedWGSL, makeGeometryContactsWGSL } from '../src/avbd3d/gpu/wgsl-geometry.ts';
 import { compoundHullVertexContactsWGSL } from '../src/avbd3d/gpu/wgsl-hull-vertices.ts';
+import { solidHeightfieldsWGSL } from '../src/avbd3d/gpu/wgsl-solid-heightfields.ts';
 import { ccdGeometryWGSL } from '../src/avbd3d/gpu/wgsl-ccd.ts';
 import { makeBroadphaseWGSL } from '../src/avbd3d/gpu/wgsl-collision.ts';
 import { geometryArgsWGSL } from '../src/avbd3d/gpu/wgsl-geometry.ts';
@@ -135,10 +136,12 @@ test('a compound with a static mesh or heightfield, either added first, recompil
     ['mesh', (w) => w.addStaticMesh(gridMesh(2, 2, 1)), false],
     ['heightfield', (w) => w.addHeightfield({ heights: new Array(9).fill(0), rows: 3, columns: 3, size: [2, 2] }), true],
   ];
-  for (const [name, add, heightfields] of adds) {
+  // 2026-12-04 (STE-3730): with a heightfield the module is solidHeightfieldsWGSL's by default (layout.ts
+  // SOLID_HEIGHTFIELDS); `solidHeightfields: false` compiles the module of before, as this test pinned it then
+  for (const [name, add, heightfields] of adds) for (const solid of [false, true]) {
     for (const compoundFirst of [true, false]) {
       const f = fakeDevice(8);
-      const world = await World.create({ device: f.device, maxBodies: 16 });
+      const world = await World.create({ device: f.device, maxBodies: 16, ...(solid ? {} : { solidHeightfields: false }) });
       if (compoundFirst) world.addCompound({ parts: L_PARTS, position: [0, 1, 0] });
       else add(world);
       world.step();
@@ -146,7 +149,7 @@ test('a compound with a static mesh or heightfield, either added first, recompil
       else world.addCompound({ parts: L_PARTS, position: [0, 1, 0] });
       world.step();
       const geometry = f.modules.filter((code) => code.includes('fn geometryContacts('));
-      assert.equal(geometry.at(-1), makeGeometryContactsWGSL(false, heightfields, false, false, true, true), `${name}, ${compoundFirst ? 'the compound first' : 'the compound second'}`);
+      assert.equal(geometry.at(-1), solidHeightfieldsWGSL(makeGeometryContactsWGSL(false, heightfields, false, false, true, true), heightfields && solid), `${name}, ${compoundFirst ? 'the compound first' : 'the compound second'}${solid ? '' : ', solidHeightfields false'}`);
       assert.ok(layouts(f.log).every((l) => l.storage <= 8), 'at most 8 storage buffers a layout');
       assert.equal(world.capabilities.compounds, true);
       world.destroy();

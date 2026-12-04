@@ -460,6 +460,15 @@ export const BODY_UPDATE_GUARD = true;
  */
 export const HULL_VERTEX_CONTACTS = true;
 
+/**
+ * The default of GpuSolverOptions.solidHeightfields (STE-3730, ./wgsl-solid-heightfields.ts): a heightfield triangle
+ * lets a box, hull or capsule go only once all of it can be behind the triangle's plane (its extent, not its smallest
+ * half extent capped at 10 cm), so a part landing past its thickness in one step is pushed back up instead of let go
+ * (docs/FINDINGS.md 2026-12-04 "Compounds sink through terrain"). On by default since 2026-12-04 (lead-authorised,
+ * STE-3730); `solidHeightfields: false` compiles the geometry modules of before.
+ */
+export const SOLID_HEIGHTFIELDS = true;
+
 /** The largest move one primal iteration may make under the update guard (m): far past any correction a scene asks for. */
 export const MAX_ITERATION_MOVE = 1e3;
 
