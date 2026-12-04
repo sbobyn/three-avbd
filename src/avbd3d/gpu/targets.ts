@@ -167,6 +167,13 @@ export class TargetStage3D {
     else d.push(first, first + n);
   }
 
+  /** @internal World.restore (STE-3347): the host's copy of the records, as the snapshot's targets buffer holds them. */
+  restoreRecords(bytes: Uint8Array): void {
+    if (bytes.byteLength !== this.records.byteLength) throw new Error(`TargetStage3D: ${bytes.byteLength} bytes of target records, ${this.records.byteLength} expected`);
+    new Uint8Array(this.records.buffer, this.records.byteOffset, this.records.byteLength).set(bytes);
+    this.deferred.length = 0;
+  }
+
   /**
    * Upload the records written with `defer` since the last call: one write per run of adjacent
    * records (runs sorted by first record, touching or overlapping ones merged; records no deferred

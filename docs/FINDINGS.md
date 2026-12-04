@@ -69,6 +69,142 @@ the maximum over 1,000 bodies is the tail of a long-tailed distribution (one bod
 about 1 run in 40 with no code change and is not an honest gate. Bodies above 2 cm/s: at most 9 in the 30 runs
 (bound 20). The bound is unchanged here; the replacement proposed is to drop the maximum and keep the moving count.
 
+## 2026-12-04 — World snapshots, slice 4: forces, moveTo, body pools, sensors and contact reporting resume bit-identically, events included; 36.9 ms to save and 118 ms to restore at 100,000 bodies on a quiet GPU (STE-3347)
+
+Source: branch `ste-3347-snapshot-refusals` (stacked on slice 3 at `24a1f39`). Measured with
+`tests-gpu/world-snapshot.gpu.test.ts` and `tools/snapshot-measure.ts` on Dawn (`apple · metal-3`),
+M4 Max. Nothing here is for the M1 or the GTX 1080.
+
+- Scene: a sensor gate reporting contacts, a platform moved by `moveTo`, boxes with a standing force,
+  and either a body pool (fixed storage) or sleep (adaptive storage). Saved at step 61 with an
+  impulse and a `moveTo` queued (and, with the pool, a reporting box just removed). Then 300 more
+  steps with leases, a release, impulses, a move and `clearForces`.
+  - Every section is bit-identical, including the append-ordered ones and the four contact-watch
+    sections.
+  - The contact events after the save match as sorted lists: 16 with the pool and 21 with sleep,
+    including the sensor's events and the removed box's end event.
+- Mutation checks: leaving out the restored forces, the impulses, the queued move or the watch's
+  buffers fails the test. Leaving out the watch's set parity fails it only through the saved parity
+  (the events still matched: a scene at rest has the same pairs in both sets).
+- A first version diverged after the save. The cause was the test, not the snapshot: with no
+  readbacks, `Body.position` (an impulse's point) read the build-time pose in the saved World and
+  the restored pose in the rebuilt one. With a readback every step, both read the current pose.
+  A restore updates what bodies read, as a readback of every body would.
+- Quiet-GPU timing (first run with no other node test or bench job running), medians of 5 saves and
+  3 restores:
+  - 10,000 bodies: 9.6 MiB, save 4.2 ms, restore 12.1 ms (fingerprint 1.5).
+  - 100,000 bodies: 94.6 MiB, save 36.9 ms, restore 118 ms (fingerprint 21.7).
+
+  The busy-machine figures from slices 1 and 2 were 7.0 / 12.6 ms and 45.7 / 127 ms.
+- Still refused: SDF collisions (they need the bridge's pairs, warm-start and event buffers, and the
+  fields by hash), a queued wake (the sleep stage's requests are not saved), and an unread replaced
+  contact watch.
+
+## 2026-12-04 — World snapshots, slice 3: compounds on a heightfield resume bit-identically; geometry is kept by hash, not bytes (STE-3347)
+
+Source: branch `ste-3347-snapshot-colliders` (stacked on slice 2 at `fa0b174`, merged with `main` at
+`39786f1`). Measured with `tests-gpu/world-snapshot.gpu.test.ts` on Dawn (`apple · metal-3`), M4 Max.
+Sizes and bit comparisons are exact. Nothing here is for the M1 or the GTX 1080.
+
+- Scene: a 17 × 17 heightfield, a static 8 × 8 grid mesh, 18 compounds (three shapes) and 6 boxes,
+  with sleep; 26 bodies. Saved at step 90, then 600 more steps in the saved World and in a rebuilt,
+  restored one: every non-append-ordered section bit-identical.
+- Snapshot sections 186,796 bytes. The geometry region they refer to (hull, mesh, heightfield and
+  compound records) is 9,536 bytes, kept as a length and a 64-bit hash.
+- Decision: by reference. Only the host writes the geometry buffer (at adds), so a World rebuilt by
+  the same code holds the same bytes. A cooked mesh can be megabytes, and embedding would copy it
+  into every snapshot. Restore hashes the rebuilt World's region first.
+- Check: the same terrain with one interior height raised 0.01 m keeps its bounds, so its body records
+  and structure fingerprint are unchanged. Restore refuses it by the geometry hash, before any write.
+- The geometry staging capacity (adaptive storage grows it) is now saved and restored exactly, like the
+  contact capacities.
+
+## 2026-12-04 — World snapshots, slice 2: contact stores saved to their in-use extent (287 → 94.7 MiB at 100,000 bodies); a flag in the wind with three kinds of pin resumes bit-identically (STE-3347)
+
+Source: branch `ste-3347-snapshot-particles` from `main` at `3b31785`. Measured with
+`tools/snapshot-measure.ts` and `tests-gpu/world-snapshot.gpu.test.ts` on Dawn (`apple · metal-3`),
+M4 Max. Other agents' node processes ran at 70–130% CPU throughout, so milliseconds here are not
+quiet-GPU numbers; sizes and bit comparisons are exact. Nothing here is for the M1 or the GTX 1080.
+
+- **Size.** Slice 1 saved the parked store and the contact and manifold buffers whole, at capacity.
+  They are now read only to the counts a step reads them to:
+  - contacts and manifolds to the larger of the current and previous counts, in both parities;
+  - each parked half to its manifold and contact counts.
+
+  The counts come from a first read of the counters and the sleep state. The format records the
+  ranges, so it is version 2, and version 1 is refused.
+
+  | bodies | before | after | after, largest sections |
+  |---|---|---|---|
+  | 10,000 | 28.9 MiB | 9.7 MiB | contacts 2 × 2.4, bodies 1.5 MiB |
+  | 100,000 | 287 MiB | 94.7 MiB | contacts 2 × 24.4, bodies 15.3, sleep state 6.1 MiB |
+
+  The scene is 10-box columns with sleep, 60 steps. The pile with sleep in the tests went from
+  3.2 MB to 256 KB. All slice 1 resume tests stay bit-identical with what was left out zero-filled
+  on restore, which is the evidence that nothing past the counts is read.
+- **Time (busy machine, one run).**
+  - 10,000 bodies: save 7.0 ms, restore 12.6 ms.
+  - 100,000 bodies: save 45.7 ms, restore 127 ms, fingerprint 22 ms.
+  - The extra counters read is in these.
+- **Particles, cloth and targets.**
+  - A 25 × 17 flag in an 8 m/s gusting wind, with aero, bending, damping, a 2% strain limit,
+    tethers and compensated positions. One corner is pinned in the world, one to a target moved
+    every step, one held softly by a target-group member set every step. A sphere drops through it.
+  - Saved at step 120 and run 600 more steps: identical to the byte except the grid's append order.
+  - Mutation check: with the host copy of the target records not restored, the same test fails
+    (bodies, joints and refs differ). That copy is what the next `writeTargets` moves each target
+    from.
+
+## 2026-12-04 — The tablecloth's props move at zero friction because they rest half a radius into the cloth's particles: the 1 cm contact margin, not friction or a contact defect (STE-3653)
+
+Source: branch `ste-3653-one-prop` from `main` at `6a24c43`. Measured with `scripts/one-prop.ts`
+(`docs/measurements/one-prop-2026-12-04.json`), every step read, on Dawn (`apple · metal-3`), M4 Max. Two runs of
+every case: the tethered, slow and whole-scene cases repeated exactly; the two that leave the table without
+tethers did not (bowl 4.54 / 4.77 m, box 1.45 / 1.31 m: chaotic, GPU ordering), and the record holds the second. Nothing here is for the M1 or the GTX 1080.
+
+The question (the entry "A pulled cloth overshoots its grip"): with the cloth's far edge on the table, the 30 props
+still moved a median 0.37 m at zero combined friction. The reproduction: the tablecloth's table and cloth (64 × 64,
+far edge on the table) with **one** prop at the table's centre, the cloth's friction 0 (combined 0). At zero friction
+a horizontal change in the prop's velocity can come only from a contact normal with a horizontal part (or a leak),
+so it is split by where the cloth's far edge is: still beyond the prop, under its footprint, or past it.
+
+**Bound, stated before running:** one prop at zero friction moving ≤ 5 cm at 6 m/s would make the 0.37 m a
+many-prop effect. **Missed:** one prop moves 3–21 cm with tethers at 6 m/s (2.8 cm, the cup, to 21.1 cm, the box at 40
+iterations), and some flip or leave the table (bowl 4.8 m, box 1.3 m without tethers). It is the single prop.
+
+| Candidate (the lead's three, and three more) | Test | Result |
+|---|---|---|
+| (b) The far edge's passage lifting and dropping the prop | Δv_x while the far edge is under the footprint | 0.00 m/s in 20 of 22 cases; the prop drops 1.8 cm onto the table without a kick. Ruled out |
+| A dimple (loaded particles pressed lower) | particle centres under the footprint against 10–30 cm away, after settling | 0.0–0.7 mm. Ruled out |
+| Per-step travel (a stale normal) | dt 1/240, 1/480; pulls of 3 and 1.5 m/s | net Δv_x 0.55–1.11 m/s in every case (0.69 at 1/120, 6 m/s): does not fall. Ruled out |
+| Iterations | 10, 20, 40 | plate 15.5 / 19.8 / 16.4 cm, box 14.2 / 20.7 / 21.1 cm. Ruled out |
+| (c) Friction leaking (the prop's own friction basis) | every coefficient 0 (cloth, prop, table), a slow 0.5 m/s pull; then the particle side's friction rows removed (a local shader edit, reverted) | the props ride the cloth at 60–96% of its speed (v_x 0.44–0.82 against 0.72–0.86 m/s, no lift; 10 and 40 iterations), and still at 82% with no friction rows at all. Not friction |
+| (a) Normals from particles at the prop's base, with the base **sunk into the particles** | the base's lowest point against the particles' tops under it, after 0.5 s settling | 4.7–4.9 mm below them (the particles' radius is 10 mm) for all four kinds; 4.5–4.6 mm at 40 iterations. **The cause** |
+
+- **Mechanism.** `contactMargin` (World default 0.01 m) is the overlap a resting contact settles to, reached over
+  a few steps to seconds (API.md "Contact margin"). The cloth's particles have a 1 cm radius, so a prop settled for
+  0.5 s rests 4.7–4.9 mm (half a radius) into the bed of spheres, and keeps sinking. The particles round its footprint
+  then press on its sides: the bed holds the prop like a marble bed, and pulling the bed drags it through normal
+  forces alone. Slow (0.5 m/s, everything frictionless), every prop rides along at 60–96% of the cloth's speed and is
+  carried off the table. Fast (6 m/s), the same nesting is struck at once: the largest kick mostly comes in the
+  pull's first 3–10 steps, along the pull and **upward** (v_y up to 0.9 m/s), which lifts the prop 1–9 cm and often tilts it.
+  The particles rest the same way on the table (centres 5.5 mm above it, radius 10 mm).
+- **A smaller margin makes the bed shallower and the carry smaller.** At 0.002 the base rests 1.0–1.5 mm into the
+  particles, and slow and frictionless the props ride at 9–21% of the cloth's speed (a box on 5 mm particles at
+  71%). The full scene (30 props, far edge on the table, 6 m/s, 2 s, no tethers):
+
+  | Contact margin | Combined friction 0 | Combined 0.15 |
+  |---|---|---|
+  | 0.01 (default) | median 36.8 cm, 3/30 within 5 cm | median 50.3 cm, 0/30 |
+  | 0.002 | median 21.0 cm, 9/30 | median 15.7 cm, 10/30 |
+
+  The rest at 0.002 is the start-of-pull kick (one prop thrown 12 m). §7 row 2's 5 cm stays out of reach.
+- **Not fixed here: not local.** The margin is World-wide (every contact, rigid and particle), and its effect on tall
+  walls is not re-measured (API.md). The local fix would be a per-pair margin, so that a particle contact rests at
+  a fraction of the particle's radius; that is a change to the collision shaders' contact rows, not an opt-in
+  option on the cloth. Ticket text is in the report. Today a cloth-and-props scene can set
+  `world.solver.params.contactMargin` (0.002 here), at its own risk for stacked rigid bodies.
+
 ## 2026-12-04 — Compounds drawn and queried: a snapshot of compounds answers as their parts as separate bodies; BodyMesh puts parts where they were given (STE-3343 WC-10 slice 3b)
 
 Measured on the M4 Max (Dawn through the `webgpu` package, Node 25), `main` at `ed8b277` plus `ste-wc10-compound-draw`.
@@ -205,7 +341,9 @@ without tethers and 0.98 cm with.
 - **Cost.** Memory: one distance record (160 B) a tether, plus the solver's adjacency for it, which this does not
   count; one a free particle: the garment crowd's 148 a garment, 1.4 MiB of records at 64 figures, 14.4 MiB at
   640. Step time **was not measured cleanly**: in four attempts (the last after 60 s with no other GPU work) other
-  agents' GPU test suites ran beside it. The fastest of every recorded run (the JSON's
+  agents' GPU test suites ran beside it, and a fifth (later, on `ste-3653-one-prop`) was disturbed by a GPU user the
+  process check does not match (256 figures read 12.4 ms without tethers and 9.6 ms with; kept in the JSON's
+  `disturbedCost`). The fastest of every recorded run (the JSON's
   `costFastestOfDisturbedRuns`, garment crowd walking, two steps a frame): 64 / 256 / 640 figures 3.29 / 8.19 /
   20.73 ms without, 3.39 / 10.02 / 22.23 ms with one tether a particle (+3%, +22%, +7%), 3.41 / 9.16 / 23.21 ms with
   two (+4%, +12%, +12%). The 256 row's one-tether figure is above its two-tether one, so it is noise. An earlier
