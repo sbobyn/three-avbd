@@ -27,6 +27,157 @@ during the cost runs (each step time is the faster of two alternating runs). Not
   damping (ζ 0.0459, 0.051, 0.058 for the first three of identical undamped sheets), so an unconverged solve's
   numerical damping depends on the order other sets give it.
 
+## 2026-12-04 — Heightfields: boxes and hulls, as on the same triangles as a mesh; a gap in WC-6's box and hull code (STE-3343 WC-8)
+
+What was run: `tests-gpu/heightfield-box-hull.gpu.test.ts` through `World.addHeightfield`, `addBox` and `addHull`
+(M4 Max, Dawn/Metal), heights generated in code, WC-6's f64 oracle (moved unchanged to `tests-gpu/poly-oracle.ts`),
+and scratch scripts (not committed) that replay the scale case's bodies one at a time with the oracle beside them.
+Bounds were written in the test before its first run, WC-6's where a case mirrors one; where a first run broke a
+bound the first result and the reason are recorded in the test and below.
+
+- **Contacts against the f64 oracle** (two turned, moved, bumpy 21 × 17 fields of 0.5 × 0.3 m cells with 5% holes;
+  3,000 boxes and hulls on faces, edges and corners, lying, tilted or any way; WC-6's pose generator): 2,404
+  touching, 2,231 compared (48 near an f32 threshold, 136 with a merged fifth normal: counted, not compared), 167
+  one-normal manifolds of four points or more. Normal 8.4e-6 rad, depth 1.8e-6 m, point 6.7e-6 m, deepest contact
+  off by more than 5e-5 m on none; 11 other features among 12,604 matched contacts, 6 other contact counts. Within
+  WC-6's bounds, unchanged.
+- **Seams** (0.5 m cells, every cell split on the same diagonal): a 0.5 × 0.3 × 0.5 m box sliding at 1, 5 and 10 m/s
+  along x and at 5 m/s diagonally for 2 s keeps within 3e-8 m of a box floor's height, 5.7e-4 m/s of its speed,
+  |vy| 0, heading within 2.5e-6 rad (WC-6's bounds). A tumbling 0.4 m cube travels 1.973 m along x (box floor
+  2.015) and 1.375 m diagonally (box floor 1.119, **23% more**: WC-6's bound was 10%). The heightfield's own
+  triangles added as a static mesh give 1.973 and 1.375 m, the diagonal run equal at every sample (along x within
+  1.7e-5 m): a tumble is sensitive to the triangulation, and a heightfield's cells all split one way where WC-6's
+  floor alternated them. The test now bounds the tumble against the same triangles as a mesh (1 mm) and the box
+  floor within 25%; the rest bounds are unchanged (final heights 0.19098 and 0.19034 m, at rest).
+- **Resting and stacking**: a box and four hulls (tetrahedron, octahedron, prism, irregular) on a flat heightfield
+  rest at the box floor's heights to the printed 1e-6 m and drift at most 1.0e-7 m over 10 s. A 10-box stack and a
+  4-3-2-1 pyramid: top 4.646964 m (box floor 4.646962), apex 1.710127 (1.710127), drift 3.3e-5 m, at rest.
+- **Scale: 4,096 boxes (0.2-0.5 m) and hulls dropped on a 513² terrain**, against the same surface as a static mesh
+  (seed 37). First run, with hulls of all four shapes at 0.2 and 0.3 m and a body counted lost when its centre was
+  below the surface under it at all: 23 lost on the heightfield, 21 on the mesh. 21 of each were small tetrahedra
+  a few millimetres below the surface height under their centre on slopes and crests (resting, not lost: the
+  capsule and WC-6 pours allow the one-sided thickness). Two tetrahedra fell through the heightfield, none the mesh;
+  over seeds 41-53, 0.2 m tetrahedra and irregular hulls fell through both (heightfield 3, 5, 4, 4; mesh 4, 3, 3, 3),
+  mostly the same bodies. The test now uses WC-6's pour hulls (octahedra, prisms, irregular at 0.25, no
+  tetrahedron) and the thickness for loss: one irregular hull is lost on each surface, the same one on the same
+  trajectory (seeds 41, 43 and 47 lose none; 53 one, again the same on both). Median, 99th and 99.9th percentile of
+  the lowest corner's depth below the surface less the margin, at 10 s: 0.02 cm, 0.45 cm, 2.27 cm on the
+  heightfield against 0.02 cm, 0.44 cm, 1.24 cm on the mesh; deepest 11.0 against 6.4 cm. No overflow, no
+  truncation. The tail is the gap below: the deep bodies rest there, mostly the same ones at the same depths on
+  both surfaces (6.36, 2.7, 2.27 cm), and which others join them changes with the surface, because the walk meets
+  contacts in another order and trajectories part after the first touch (the five deepest over seeds 41-53: 19.3,
+  13.3, 19.9, 10.0 cm on the heightfield; 19.3, 9.7, 18.0, 10.0 cm on the mesh; an octahedron 19.3 cm deep on both at
+  seed 41). The test bounds the lost bodies by the mesh's (none lost that the mesh keeps) and the 99th percentile
+  (2 mm of the mesh's), and logs the 99.9th and the deepest.
+- **The gap (WC-6's, in the shader and its oracle alike).** The lost irregular hull (seed 37, body 3973) lands with
+  no contact at any step and falls at 8 cm a step; alone in an empty World on the same terrain it does the same.
+  At the step its lowest vertex is 7.8 cm below the surface, the oracle finds no contact either: every candidate
+  triangle has flags 0 (smooth terrain: no edge or vertex is active); three triangles overlap the hull on every
+  SAT axis and take the triangle face as reference; vertex 13 is 7.76 cm under triangle 494698 and vertex 14 7.75
+  cm under its neighbour 494701, so each triangle's deepest vertex along its own normal is the one under the other
+  triangle, the incident face clipped by the triangle's side planes has no point behind the plane, and with no
+  active edge there is no edge-pair fallback. The same rule leaves bodies resting deep where it drops part of a
+  manifold. No box was lost in any seed, though one rested 13.3 cm deep once (seed 43, heightfield); the lost and
+  deepest bodies are mostly irregular hulls (20 points, many small faces) and octahedra. Not fixed here (it changes WC-6's shader text, every box and
+  hull variant). Candidate: when the triangle-face clip finds no point, use the shape's vertices behind the plane
+  and inside the triangle's side planes as points (the shader and oracle together, then WC-6's and this file's
+  cases re-run).
+- **Capsule query volume (held, not in this change).** The capsule walk filtering candidates by the capsule's own
+  turned box (as WC-6's boxes and hulls do; WC-6 wrote it, then took it out for WC-8's pin) changes the capsule
+  variant's SHA-256 (`1bdb1872…` → `96e56598…`, authorised) and also the static-mesh World log fingerprints in
+  `tests/heightfield.test.ts` (`969f31ef…`, `73a307ff…`), whose log carries that module's text: one line differs, and
+  with the old capsule text put back the log hashes to both pins exactly. Not authorised, so held on a local branch.
+  Its effect on 2 m diagonal capsules (8, at rest on flat 0.2 m and 0.1 m cell meshes and heightfields, 60 steps):
+  before, the triangle cap trips every step on 0.2 m cells (r 0.03 and 0.1), and on 0.1 m cells **every capsule falls
+  through** (to -4.3 to -5.0 m; the cap bit then clears once they have left); after, no cap hit on 0.2 m cells, and
+  on 0.1 m cells the cap still trips every step (92 triangles touch the box, past 64) but every capsule rests at its
+  margin height (0.0200 m for r 0.03; 0.0891-0.0900 for r 0.1). WC-6's query-volume test would then see the
+  capsule cap bit clear on 0.2 m cells (it asserts it set, because of the pin); every other capsule GPU case passes.
+- **WC-6's pour step time, re-taken quiet.** The WC-6 entry's 5.20 against 2.54 ms (mesh room against box room) was
+  taken with another worktree's GPU script running. Re-taken with no other GPU process (same scene: 4,096 boxes
+  and hulls in the 8 m room of 10,800 triangles, 200 settled steps after 900): **5.12 against 2.55 ms a step, 2.0×**.
+  By phase (`profileNextStep`): collision 3.54 against 1.08 ms, solve 1.43 against 1.29, adjacency and colouring
+  under 0.07 each; same manifold and contact counts (12,621 against 12,609; 27,433 against 27,175), 9 colours each.
+  The whole difference is the collision phase. Not the pair count: six separate wall meshes (one per wall) cut the
+  geometry pairs from 4,096 to 937 and left collision at 3.35-3.68 ms (that run partly under load; the mesh and box
+  rooms repeated at 5.18 and 2.59 ms in it). Not boxes: with boxes only (no hulls), 2.42 and 2.48 against 1.95 and
+  1.95 ms a step, collision 0.94 against 0.43 ms. So the extra time is `geometryContacts`' hull work: one thread per
+  pair runs the hull's SAT (faces, then hull edges against triangle edges) and clips, over up to 64 triangles, and
+  the kernel waits on its slowest threads, not on how many pairs there are. Finer attribution needs timestamps
+  inside the collision phase, which the profile does not split.
+
+Not measured: the M1 and GTX 1080; boxes and hulls on the terrain page.
+
+## 2026-12-04 — Where a mostly-asleep step's time goes: dispatch count, not slots; direct primal halves the 10k step (STE-3332 S6)
+
+`scripts/sleep-profile.ts`. The scene: `count` unit boxes in columns of 5, each column its own island,
+asleep within about 60 steps, and `k` lone boxes kept awake (`setAllowSleep` false). Solver level
+(`GpuSolver3D`). For each case:
+- wall time: interleaved batches of 30 steps, median and min–max, 5 rounds;
+- host time: how long `step()` takes to encode and submit;
+- GPU time: the solver's own timestamps around its four phases, mean of 10 steps;
+- dispatches.
+
+Also `scripts/dispatch-floor.ts` (what one dispatch costs) and `scripts/dispatch-timer.ts` (kernel-level
+attribution: each dispatch in a timed pass of its own, an upper bound). M4 Max (Dawn/Metal, Node) only,
+with no other GPU work running (checked before and after each run).
+
+- **The floor is the number of dispatches, not the slots.** With the default encoding, 1 awake of
+  10,000 runs 0.634 ms a step (0.77× of the 0.828 ms fully awake step; the bound asked for was 0.1×).
+  The host spends 0.615 ms of that in `step()`, and the GPU 0.413. At 1, 10, 100 and 1,000 awake the
+  wall time barely moves (0.632–0.641 ms), and the dispatch count stays at 103 throughout.
+  At 100,000 bodies, 1 awake is 0.729 ms (0.142× of 5.152), with host 0.688 and GPU 0.701.
+- **What a dispatch costs:** host time to encode, GPU time to run, 100 in one pass of a kernel that does
+  nothing.
+  - Direct (1 workgroup): 1.1 µs host, 1.3 µs GPU.
+  - Indirect (0 workgroups): 7.3 µs host, 3.3 µs GPU. This is Dawn's validation of indirect
+    arguments, the "about 8 µs" of STE-3690.
+  - A "1 awake" step encodes 59 indirect dispatches. 40 of them are primal (10 iterations × colour
+    cap 4; 30 empty, which are the cap's 3 spare colours) and 10 are dual. In the host profile
+    (`--cpu-prof`), the solve's encode is 60% of `step()`.
+- **The remedy already exists and is bit-identical:** `dispatch: { directPrimal: true }` (STE-3690 D1)
+  encodes the primal directly. `primalDirect` loops over its colour's chunks by the number of
+  workgroups launched, so a stale count from the last readback costs time, never work. A GPU-side
+  wake between readbacks changes nothing:
+  - New test (`tests-gpu/world-sleeping.gpu.test.ts`, mostly asleep): 120 boxes asleep in 40 columns
+    and a lone box awake, with a box dropped on one column at step 150. Same poses to the bit and same
+    sleep counts at every read (120 → 117 → 121 asleep) as the default encoding.
+  - The existing composition test (`tests-gpu/sleeping.gpu.test.ts`) covers the solver.
+  - The showcase on its page settings sleeps at the same steps: 1,000 bodies at 1,090, 10,000 at 3,210.
+
+  Measured with `SLEEP_OPTIONS='{"directPrimal":true}'` on the solvers made with sleep (ms/step,
+  of fully awake, host ms, GPU ms):
+
+  | Case | 10,000, default | 10,000, direct primal | 100,000, default | 100,000, direct primal |
+  |---|---|---|---|---|
+  | fully awake, no sleep (default encoding in both runs) | 0.828 (host 0.762, GPU 0.780) | 0.820 (0.750, 0.767) | 5.152 (0.895, 4.928) | 4.848 (0.820, 4.797) |
+  | sleep, nothing allowed | 0.881, 1.063× (0.829, 0.826) | 0.812, 0.990× (0.377, 0.826) | 5.325, 1.034× (0.995, 5.158) | 5.130, 1.058× (0.416, 5.125) |
+  | 1 awake | 0.634, 0.766× (0.615, 0.413) | **0.450, 0.549×** (0.343, 0.433) | 0.729, 0.142× (0.688, 0.701) | 0.694, 0.143× (0.377, 0.668) |
+  | 10 awake | 0.632, 0.763× (0.612, 0.446) | 0.480, 0.586× (0.344, 0.465) | 0.743, 0.144× (0.687, 0.688) | 0.717, 0.148× (0.367, 0.701) |
+  | 100 awake | 0.641, 0.774× (0.620, 0.492) | 0.505, 0.616× (0.342, 0.518) | 0.795, 0.154× (0.697, 0.747) | 0.755, 0.156× (0.362, 0.780) |
+  | 1,000 awake | 0.640, 0.773× (0.618, 0.524) | 0.535, 0.653× (0.340, 0.518) | 0.827, 0.161× (0.696, 0.800) | 0.777, 0.160× (0.363, 0.760) |
+  | all asleep, encoded | 0.552, 0.667× (0.540, 0.249) | 0.333, 0.406× (0.319, 0.256) | 0.600, 0.116× (0.580, 0.524) | 0.519, 0.107× (0.345, 0.511) |
+
+  - **Dispatches:** 103 at 10,000 and 105 at 100,000 when mostly asleep, either way. Indirect ones drop
+    from 59 (34 empty) to 19 (4 empty).
+  - **Nothing asleep:** with sleep and nothing allowed to sleep, direct primal is 8% faster at 10,000
+    and 4% at 100,000 (no regression). The direct case's "of off" figures use its own fully awake run.
+  - **The host halves**, so the 10,000-body step becomes GPU-bound.
+- **The remaining floor is the solve's dependency chain.** 10 iterations × the colour cap of primal
+  dispatches, plus 10 dual, each waits for the one before it. At 1 awake of 10,000 the solve phase
+  takes 0.29 ms on the GPU, against 0.13 with everything asleep, where only the 3 spare colours run.
+  0.1× of the fully awake 10,000 step (0.08 ms) is below the cost of encoding those 50 dispatches,
+  so it cannot be reached by sizing work.
+- **What compaction (§4.9) would buy:** the per-slot passes, 25–30 dispatches over every block slot.
+  They show only at large counts: the all-asleep step's GPU time is 0.25 ms at 10,000 against 0.51 at
+  100,000, so about 0.26 ms at 100,000 (40% of the 1-awake step there), and ten times that at a
+  million. At 10,000 it would save under 0.03 ms.
+- **Not changed:** the default encoding. Making `directPrimal` the default for Worlds made with sleep
+  would change the sleep World's trace, which `tests/sleeping-gpu-host.test.ts` pins equal to the
+  no-sleep trace. That is a lead decision.
+
+Not measured: the M1 and GTX 1080, and browsers. Chrome's per-call encode cost differs from Dawn's in
+Node, and the GPU floor would then dominate. No browser automation was used.
 ## 2026-12-04 — Rayleigh damping matches backward Euler's ratio; slow sheets are iteration-limited; a garment at 60 Hz needs 20–40 iterations, not damping (STE-3653, D3-6)
 
 Opt-in stiffness-proportional damping β on distance and bending elements (API: [Rayleigh damping](API.md#rayleigh-damping-d3-6-2026-12-04-ste-3653);
@@ -92,6 +243,7 @@ Dawn (`apple · metal-3`), branch `ste-3653-aero` from `main` at `5ae4d68`. Ever
 - **With self-collision (D3-7).** Two self-colliding flags 55 mm apart across a crosswind, the near one at three times
   the drag, 120 Hz, 20 iterations, 10 s: closest unjoined pair 42.7 mm (r 25 mm, bound 14 mm), strain 2.16%; without
   self-collision they pass through each other (1.1 mm, strain 3.20%).
+
 ## 2026-12-04 — Friction anisotropy and deep-contact recovery (STE-3702)
 
 What was run: `scripts/contact-stability.ts` (new cases `stop` and `fused`, pour traces and top speeds, every case

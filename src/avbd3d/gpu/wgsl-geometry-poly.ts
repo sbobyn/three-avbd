@@ -78,8 +78,10 @@ export const makePolyBranchWGSL = (boxes: boolean, hulls: boolean): string => {
 /**
  * The box and hull code (see the file's comment). `hulls`: native hulls read from the geometry (hull) buffer as
  * well as boxes; without, the accessors know boxes only and the clip arrays hold a box face's 8 points.
+ * `heightfields`: polyContacts admits heightfield records too (STE-3343 WC-8), whose cells the walk turns into
+ * triangles as a mesh's (as capsuleContacts does); without, the text is WC-6's.
  */
-export const makePolyTriangleWGSL = (hulls: boolean, slots: number): string => /* wgsl */ `
+export const makePolyTriangleWGSL = (hulls: boolean, slots: number, heightfields = false): string => /* wgsl */ `
 // --- Boxes and hulls against triangles (WC-6) --------------------------------------------------------------
 const POLY_BOX = 0xffffffffu;
 const POLY_CLIP = ${hulls ? 40 : 8}u;
@@ -449,7 +451,7 @@ fn polyTriangle(P: GeoPoly, a: vec3f, b: vec3f, c: vec3f, flags: u32, meshDouble
 fn polyContacts(pr: vec2u, m: u32, o: u32) {
   let h = u32(SHAPE_GEOMETRY - bodies[m].angVel.w + 0.5);
   let h1 = geometry[h + 1u];
-  if (geometry[h].x != MESH_KIND) { return; }
+  if (geometry[h].x != MESH_KIND${heightfields ? ' && geometry[h].x != HEIGHTFIELD_KIND' : ''}) { return; }
   let P = geoPolyOf(o);
   let qm = bodies[m].rot;
   let cm = bodies[m].pos.xyz;

@@ -129,7 +129,7 @@ export class CollisionStage3D {
   /** Dynamic boxes (and sails) and native hulls collide with meshes: geometryContacts' WC-6 variants (useGeometryShapes). */
   private geometryBoxes = false;
   private geometryHulls = false;
-  /** The solver has had a static mesh (useGeometryMeshes): only then do those variants compile (a heightfield is not one). */
+  /** The solver has had a static mesh (useGeometryMeshes): only then, or with a heightfield (heightfieldShaders), do those variants compile. */
   private geometryMeshes = false;
   /** The geometry layouts (geometryContacts; the two args kernels), made by useGeometry. */
   private geometryLayouts: { geometry: GPUBindGroupLayout; args: GPUBindGroupLayout } | null = null;
@@ -361,7 +361,7 @@ export class CollisionStage3D {
     if (this.geometryShaders && (this.heightfieldShaders || !heightfields)) return;
     if (this.customContacts) throw new Error('Static meshes need the built-in contact shaders: a caller\'s contacts module (shaders.contacts) does not collide them');
     if (this.geometryShaders) {
-      const module = this.device.createShaderModule({ code: makeGeometryContactsWGSL(this.capsuleShaders, true, ...this.polyShapes()) });
+      const module = this.device.createShaderModule({ code: makeGeometryContactsWGSL(this.capsuleShaders, true, ...this.polyShapes(this.geometryMeshes, this.geometryBoxes, this.geometryHulls, true)) });
       const layout = this.device.createPipelineLayout({ bindGroupLayouts: [this.geometryLayouts!.geometry] });
       this.pipes.geometryContacts = this.device.createComputePipeline({ label: 'geometryContacts', layout, compute: { module, entryPoint: 'geometryContacts' } });
       this.heightfieldShaders = true;
@@ -382,7 +382,7 @@ export class CollisionStage3D {
     const layouts = { geometry: layout('geometry contacts 3d', [U, R, R, R, W, W]), args: layout('geometry args 3d', [U, W, W]) };
     make(this.broadphaseCode(this.particles, this.speculativeShaders, true), this.layouts.broad, ['beginFrame', 'gridCount', 'gridScatter', 'findPairs', 'findFixedLarge']);
     make(geometryArgsWGSL, layouts.args, ['geometryPairArgs', 'stagedArgs']);
-    make(makeGeometryContactsWGSL(this.capsuleShaders, heightfields, ...this.polyShapes()), layouts.geometry, ['geometryContacts']);
+    make(makeGeometryContactsWGSL(this.capsuleShaders, heightfields, ...this.polyShapes(this.geometryMeshes, this.geometryBoxes, this.geometryHulls, heightfields)), layouts.geometry, ['geometryContacts']);
     make(emitStagedWGSL, this.layouts.contacts, ['emitStaged']);
     Object.assign(this.pipes, pipes);
     this.geometryLayouts = layouts;
@@ -390,20 +390,22 @@ export class CollisionStage3D {
     this.heightfieldShaders = heightfields;
   }
 
-  /** Whether geometryContacts collides dynamic boxes and native hulls with meshes (from a mesh and the first of each on). */
+  /** Whether geometryContacts collides dynamic boxes and native hulls with meshes and heightfields (from a mesh or heightfield and the first of each on). */
   get geometryShapes(): { boxes: boolean; hulls: boolean } {
     const [boxes, hulls] = this.polyShapes();
     return { boxes, hulls };
   }
 
-  /** The box and hull flags geometryContacts is compiled with: only once the solver has a mesh. */
-  private polyShapes(meshes = this.geometryMeshes, boxes = this.geometryBoxes, hulls = this.geometryHulls): [boolean, boolean] {
-    return [meshes && boxes, meshes && hulls];
+  /** The box and hull flags geometryContacts is compiled with: only once the solver has a mesh or a heightfield. */
+  private polyShapes(meshes = this.geometryMeshes, boxes = this.geometryBoxes, hulls = this.geometryHulls, heightfields = this.heightfieldShaders): [boolean, boolean] {
+    const geometry = meshes || heightfields;
+    return [geometry && boxes, geometry && hulls];
   }
 
   /**
    * Record that the solver has dynamic boxes (or sails) or native hulls (STE-3343 WC-6, ./wgsl-geometry-poly.ts),
-   * or (useGeometryMeshes) a static mesh. Once both, with the geometry path compiled, geometryContacts is remade
+   * or (useGeometryMeshes) a static mesh. Once both (or such a shape and a heightfield, WC-8: useGeometry(true)
+   * compiles them then), with the geometry path compiled, geometryContacts is remade
    * with their code (made before it is adopted, so a throw leaves the stage as it was); without the path, nothing
    * is compiled now and useGeometry includes it. Never undone.
    */
