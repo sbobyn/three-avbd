@@ -1701,6 +1701,9 @@ write paths need no change.
 - **`particleSet.positions`** (and `ClothMesh`'s readback) stays a `Float32Array` of hi: the type cannot hold
   more, so particles read back on the f32 grid, as before (1.2e-7 m at 1 m, 61 µm at 1 km). Carrying the low
   part would need a new f64 accessor; nothing here needs one.
+- **Rayleigh damping** (`damping` on distance and bending elements) reads a particle's displacement over the step
+  from hi, so a displacement under an ulp goes undamped. Its tests at 1 m are unchanged to 3e-7 J (FINDINGS
+  "Bending Worlds default to compensated positions").
 - **`querySnapshot()` and ray and shape queries** run on the GPU against hi. Their hits are f32 results, as
   before.
 - **Rendering** (`BodyMesh`, `ParticleMesh`, `ClothMesh`) reads hi from the GPU buffer in the vertex shader and

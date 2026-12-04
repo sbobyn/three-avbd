@@ -4,7 +4,7 @@ Measured results that drive design decisions. Newest first. Each entry says how 
 
 ## 2026-12-04 — Bending Worlds default to compensated positions; readback; rigid bodies far out (STE-3701)
 
-Source: `main` at `f7a7491` (merged with `main` at `86a2a96`, the aero work) plus the `ste-3701-bending-precision` branch. API:
+Source: `main` at `f7a7491` (merged with `main` at `86a2a96`, the aero work, and `a294125`, Rayleigh damping) plus the `ste-3701-bending-precision` branch. API:
 [API.md "Position precision"](API.md#position-precision--2026-12-04-ste-3701). Lead decision: a World or solver with
 bending elements (or aero elements, which compile the bending variant) uses `positionPrecision: 'compensated'`
 unless `'f32'` is given; every other World is unchanged.
@@ -37,6 +37,32 @@ record). Nothing here is for the M1 or the GTX 1080.
   strain 2.08% to 2.14% at every height and both ways. Gusty flags are chaotic and strained near the limit for
   moments, so the largest strain is a draw (the 2.86% is one gust at 0 m), and a soft flag's bending is too weak
   for the 1 m loss to show: these scenes are unchanged within their own spread.
+- **Rayleigh damping (D3-6) under the default.** Damping reads a particle's displacement over the step from the f32
+  part of its position (`dampStep` in `wgsl-damping.ts`), as its author wrote it for the opt-in. Under the default it
+  still does: a displacement below an ulp goes undamped, which matters only far out (an ulp is 1.2e-7 m at 1 m).
+  `tests-gpu/rayleigh-damping.gpu.test.ts` passes. Its energy test's sheet (bending, at 1 m) is now compensated, and
+  ends at 0.1909431 / 0.1908519 / 0.1905611 J for β 0 / 2 / 10 ms, against 0.1909432 / 0.1908517 / 0.1905608 J with
+  `'f32'`. Its ordering margins are 9.13e-5 and 2.907e-4 J (`'f32'`: 9.15e-5 and 2.909e-4). Its largest rise in a step is
+  −4.2e-5 J (it never rose; bound 1e-6). Its parity test (seeded from references with bending, so compensated) reads
+  poses within 1.18e-7 m (bound 2e-6 and 2e-5); its damping-ratio test has no bending and stays f32.
+- **The aero flag's 3% bound is met by when it samples, under either setting.** The scene of
+  `tests-gpu/aero.gpu.test.ts`'s strain-limited flag, reading the strain every 15 frames as the test does, and every
+  frame. Gravity scaled by 1 + ε (ε 1, 2.5, 5, 7.5, 10 ppm) does not reach plain f32 at all: g·dt²·ε is under 7e-9 m,
+  below an ulp of the flag's positions (1.2e-7 m), so every f32 run is bit-identical (sampled peak 2.116%). Under the
+  default the perturbation is kept and the sampled peak spreads 2.13% to 2.86%. So the start was moved by
+  1 to 10 µm instead, which both resolve:
+
+  | Measure (six runs: unmoved, then 1, 2.5, 5, 7.5, 10 µm) | `'f32'` | default |
+  |---|---|---|
+  | Sampled peak (the test's measure; bound 3%) | 2.115–2.116%, always frame 15 | 2.13–2.92%, frame 15 or 45 |
+  | Read every frame: peak | 3.77% at frame 4, every run | 3.77% at frame 4, every run |
+  | Read every frame, after frame 15 | 2.72–2.94% | 2.70–3.75% |
+
+  The release's first frames overshoot the 2% limit to 3.77% under both settings, and the test's reads every 15
+  frames step over it. After that, gusts take the flag to 2.7–2.9% in either setting, at frames 18–19 (between the
+  test's reads), and in one default run to 3.75% at frame 48. Under the default the gust near frame 45 lands on a
+  read more often (4 of 6 runs against none), which is why the test's value moved from 2.12% to 2.86%. The bound
+  is close in both and not a property of the precision. The test is unchanged (its bound is the lead's to decide).
 - **Cost of the default on bending sheets.** The cost part's hanging sheet (2e4 N/m edges, bending at 1e-3 N·m, 10
   iterations), `'f32'` against the default; four samples, two of them with no other GPU work seen (both reported).
   Interleaved wall time a step: 2.75 → 2.72 ms and 2.85 → 2.81 at 2.5k particles (−1%); 2.93 → 3.00 and
