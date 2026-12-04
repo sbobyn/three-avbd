@@ -63,6 +63,13 @@ export class TargetStage3D {
   private readonly records: Float32Array<ArrayBuffer>;
   private links: Float32Array<ArrayBuffer>;
   private linkIds: Int32Array<ArrayBuffer>;
+  /** Each pose's quaternion length, from the check to the write (one Math.hypot per pose; made with the first write). */
+  private norms: Float64Array | null = null;
+  /**
+   * Runs of records written with `defer` and not yet uploaded (first, end pairs, in the order
+   * written; the array is reused, so a frame allocates nothing once it has held its most runs).
+   */
+  private readonly deferred: number[] = [];
   /** First link record of each linked item (key) and how many records it has (1, or a skinned link's head and influences), and the records dispatched (one past the highest in use). */
   private readonly byItem = new Map<string, { at: number; records: number }>();
   private linkTop = 0;
@@ -116,24 +123,29 @@ export class TargetStage3D {
   /**
    * Targets `first` on take the poses in `poses` (x, y, z, qx, qy, qz, qw each) as this frame's: the
    * pose each held becomes its previous one, unless it was never written or `teleport` is set (then
-   * both are the new pose, and the frame's steps jump to it). One upload.
+   * both are the new pose, and the frame's steps jump to it). One upload; with `defer` (STE-3690)
+   * none yet: the records join the runs uploadDeferred writes, adjacent runs as one.
    */
-  write(first: number, poses: ArrayLike<number>, teleport: boolean): void {
+  write(first: number, poses: ArrayLike<number>, teleport: boolean, defer = false): void {
     const n = poses.length / 7;
     const capacity = this.storage.targetCapacity;
     if (!(Number.isInteger(n) && n > 0)) throw new TypeError('writeTargets: poses hold 7 numbers per target (position xyz, rotation xyzw)');
     if (!(Number.isInteger(first) && first >= 0 && first + n <= capacity)) throw new RangeError(`writeTargets: targets ${first} to ${first + n - 1} are not all within the ${capacity} target records (maxTargets)`);
-    // Every pose is checked before any record changes (no allocation per pose)
+    // Every pose is checked before any record changes (no allocation per pose); its quaternion's
+    // length is kept for the write, which divides by the same value it would compute again
+    const norms = (this.norms ??= new Float64Array(capacity));
     for (let k = 0; k < n; k++) {
       const o = 7 * k;
       for (let i = 0; i < 7; i++) if (typeof poses[o + i] !== 'number' || !Number.isFinite(Math.fround(poses[o + i]))) throw new TypeError('writeTargets: a pose: 7 finite f32 numbers');
-      if (!(Math.hypot(poses[o + 3], poses[o + 4], poses[o + 5], poses[o + 6]) > 1e-12)) throw new RangeError('writeTargets: a rotation quaternion is not zero');
+      const norm = Math.hypot(poses[o + 3], poses[o + 4], poses[o + 5], poses[o + 6]);
+      if (!(norm > 1e-12)) throw new RangeError('writeTargets: a rotation quaternion is not zero');
+      norms[k] = norm;
     }
     const r = this.records;
     for (let k = 0; k < n; k++) {
       const p = 7 * k;
       const o = (first + k) * TARGET_FLOATS;
-      const norm = Math.hypot(poses[p + 3], poses[p + 4], poses[p + 5], poses[p + 6]);
+      const norm = norms[k];
       const jump = teleport || (r[o + TG_PREV_POS + 3] & TARGET_VALID) === 0;
       if (jump) {
         for (let i = 0; i < 3; i++) r[o + TG_PREV_POS + i] = poses[p + i];
@@ -146,7 +158,50 @@ export class TargetStage3D {
       for (let i = 0; i < 3; i++) r[o + TG_POS + i] = poses[p + i];
       for (let i = 0; i < 4; i++) r[o + TG_ROT + i] = poses[p + 3 + i] / norm;
     }
-    this.device.queue.writeBuffer(this.storage.targetBuffer!, first * TARGET_FLOATS * 4, r, first * TARGET_FLOATS, n * TARGET_FLOATS);
+    if (!defer) {
+      this.device.queue.writeBuffer(this.storage.targetBuffer!, first * TARGET_FLOATS * 4, r, first * TARGET_FLOATS, n * TARGET_FLOATS);
+      return;
+    }
+    const d = this.deferred;
+    if (d.length && d[d.length - 1] === first) d[d.length - 1] = first + n;
+    else d.push(first, first + n);
+  }
+
+  /**
+   * Upload the records written with `defer` since the last call: one write per run of adjacent
+   * records (runs sorted by first record, touching or overlapping ones merged; records no deferred
+   * write touched are not uploaded, so a pass of the application's own keeps the others). The
+   * records hold their last write, so the GPU ends as it would after each write's own upload.
+   */
+  uploadDeferred(): void {
+    const d = this.deferred;
+    if (!d.length) return;
+    // Insertion sort of the (first, end) pairs: in order already when the writes were (no allocation)
+    for (let i = 2; i < d.length; i += 2) {
+      const a = d[i];
+      const b = d[i + 1];
+      let j = i - 2;
+      for (; j >= 0 && d[j] > a; j -= 2) {
+        d[j + 2] = d[j];
+        d[j + 3] = d[j + 1];
+      }
+      d[j + 2] = a;
+      d[j + 3] = b;
+    }
+    let first = d[0];
+    let end = d[1];
+    for (let i = 2; i <= d.length; i += 2) {
+      if (i < d.length && d[i] <= end) {
+        end = Math.max(end, d[i + 1]);
+        continue;
+      }
+      this.device.queue.writeBuffer(this.storage.targetBuffer!, first * TARGET_FLOATS * 4, this.records, first * TARGET_FLOATS, (end - first) * TARGET_FLOATS);
+      if (i < d.length) {
+        first = d[i];
+        end = d[i + 1];
+      }
+    }
+    d.length = 0;
   }
 
   /** Whether the item has a link. */

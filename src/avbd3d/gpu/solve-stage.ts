@@ -116,6 +116,8 @@ export interface SolveStageOptions {
   distance?: DistanceCode;
   /** Whether `code` holds the hinge rows (./wgsl-solve.ts solveWGSLFor), which the native-sensor variant must hold too. Default false. */
   hinge?: boolean;
+  /** Whether `code` holds the swing-twist limit rows (solveWGSLFor's `swingTwist`, STE-3697), as `hinge`. Default false. */
+  swingTwist?: boolean;
   /** `code` is the sensor proof's: primalParticles skips the contacts it marks as well. */
   sensorProof?: boolean;
   /** Also compile the primal passes' direct variants (STE-3690 D1). Not with `custom`. */
@@ -153,6 +155,7 @@ export class SolveStage3D {
   private readonly storage: SolveStorage;
   private readonly distance: DistanceCode;
   private hinge: boolean;
+  private swingTwist: boolean;
   private readonly particles: boolean;
   /** The solve kernels are a caller's module (SolveStageOptions.custom). */
   readonly custom: boolean;
@@ -165,6 +168,7 @@ export class SolveStage3D {
     this.storage = storage;
     this.distance = options.distance ?? 'none';
     this.hinge = options.hinge ?? false;
+    this.swingTwist = options.swingTwist ?? false;
     this.particles = options.particles ?? false;
     this.custom = options.custom;
     this.directPrimal = options.directPrimal ?? false;
@@ -263,7 +267,7 @@ export class SolveStage3D {
    */
   makeNativeSensorPipelines(): NativeSensorSolve {
     const d = this.device;
-    const code = tuneJointsWGSL(this.distance === 'none' && !this.hinge ? nativeSensorSolveWGSL : solveWGSLFor(this.distance, this.hinge, true), this.joints);
+    const code = tuneJointsWGSL(this.distance === 'none' && !this.hinge && !this.swingTwist ? nativeSensorSolveWGSL : solveWGSLFor(this.distance, this.hinge, true, this.swingTwist), this.joints);
     const module = d.createShaderModule({ code });
     const layout = d.createPipelineLayout({ bindGroupLayouts: [this.solveLayout, this.passLayout] });
     const make = (entryPoint: string, m = module) => d.createComputePipeline({ label: entryPoint, layout, compute: { module: m, entryPoint } });
@@ -278,12 +282,13 @@ export class SolveStage3D {
 
   /**
    * Switch the built-in solve kernels to `code` (the same layouts and groups), with `hinge` saying
-   * whether it holds the hinge rows: GpuSolver3D.enableHinges. With `native` (native sensors on) the
+   * whether it holds the hinge rows (GpuSolver3D.enableHinges) and `swingTwist` the swing-twist
+   * limit rows (GpuSolver3D.enableSwingTwist). With `native` (native sensors on) the
    * native-sensor variants are remade from the new code too, and with directPrimal the direct
    * variant (its own module, the new code with DIRECT_PRIMAL_WGSL). Every pipeline is made before any is
    * adopted, so a failure leaves the stage as it was. Not for a custom solve module.
    */
-  recompile(code: string, hinge: boolean, native: boolean): void {
+  recompile(code: string, hinge: boolean, native: boolean, swingTwist = this.swingTwist): void {
     if (this.custom) throw new Error('SolveStage3D: a custom solve module is not recompiled');
     const d = this.device;
     const module = d.createShaderModule({ code });
@@ -297,13 +302,14 @@ export class SolveStage3D {
     const primalSparse = make(solveLayout, 'primalSparse');
     const warmStartBodies = make(integrateLayout, 'warmStartBodies');
     const primalDirect = this.directPrimal ? d.createComputePipeline({ label: 'primalDirect', layout: solveLayout, compute: { module: d.createShaderModule({ code: code + DIRECT_PRIMAL_WGSL }), entryPoint: 'primalDirect' } }) : null;
-    const was = this.hinge;
+    const was = [this.hinge, this.swingTwist];
     this.hinge = hinge;
+    this.swingTwist = swingTwist;
     let pipes: NativeSensorSolve | null = null;
     try {
       if (native) pipes = this.makeNativeSensorPipelines();
     } finally {
-      if (native && !pipes) this.hinge = was;
+      if (native && !pipes) [this.hinge, this.swingTwist] = was;
     }
     this.prePasses.find((p) => p.label === 'warmStartJoints')!.pipeline = warmStartJoints;
     this.prePasses.find((p) => p.label === 'warmStartBodies')!.pipeline = warmStartBodies;
