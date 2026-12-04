@@ -1,0 +1,202 @@
+{
+  "script": "scripts/garment-crowd.ts",
+  "started": "2026-12-04T11:04:31.695Z",
+  "adapter": "apple \u00b7 metal-3 \u00b7 Metal driver on macOS Version 26.6.2 (Build 25G83)",
+  "acceptance": [
+    {
+      "count": 16,
+      "gait": "walk",
+      "seconds": 4,
+      "compensated": true,
+      "counts": {
+        "figures": 16,
+        "capes": 12,
+        "skirts": 4,
+        "bodies": 197,
+        "proxies": 176,
+        "props": 16,
+        "particles": 2560,
+        "edges": 6908,
+        "hinges": 6172,
+        "targets": 224
+      },
+      "pin": 6.630614257932257e-07,
+      "depth": 0.000804636227076147,
+      "inside": 0,
+      "skirtDepth": 0.000804636227076147,
+      "skirtInside": 0,
+      "capeStrain": 0.024226264939189113,
+      "skirtStrain": 0.021780998592469736,
+      "lowest": 0.4364125883579254,
+      "bad": 0,
+      "overflowSteps": 0,
+      "heldSteps": 0,
+      "error": null
+    },
+    {
+      "count": 16,
+      "gait": "run",
+      "seconds": 2,
+      "compensated": true,
+      "counts": {
+        "figures": 16,
+        "capes": 12,
+        "skirts": 4,
+        "bodies": 197,
+        "proxies": 176,
+        "props": 16,
+        "particles": 2560,
+        "edges": 6908,
+        "hinges": 6172,
+        "targets": 224
+      },
+      "pin": 5.824868240076289e-07,
+      "depth": 0.046013085723797656,
+      "inside": 7,
+      "skirtDepth": 0.046013085723797656,
+      "skirtInside": 6,
+      "capeStrain": 0.044622305799150164,
+      "skirtStrain": 0.03619256591643771,
+      "lowest": 0.4204840815067291,
+      "bad": 0,
+      "overflowSteps": 0,
+      "heldSteps": 0,
+      "error": null
+    },
+    {
+      "count": 16,
+      "gait": "walk",
+      "seconds": 4,
+      "compensated": false,
+      "counts": {
+        "figures": 16,
+        "capes": 12,
+        "skirts": 4,
+        "bodies": 197,
+        "proxies": 176,
+        "props": 16,
+        "particles": 2560,
+        "edges": 6908,
+        "hinges": 6172,
+        "targets": 224
+      },
+      "pin": 6.630614257932257e-07,
+      "depth": 0.0017373436948995014,
+      "inside": 0,
+      "skirtDepth": 0.0011577064518845936,
+      "skirtInside": 0,
+      "capeStrain": 0.02422444080132835,
+      "skirtStrain": 0.023329570098725938,
+      "lowest": 0.4369766867160797,
+      "bad": 0,
+      "overflowSteps": 0,
+      "heldSteps": 0,
+      "error": null
+    },
+    {
+      "count": 16,
+      "gait": "run",
+      "seconds": 2,
+      "compensated": false,
+      "counts": {
+        "figures": 16,
+        "capes": 12,
+        "skirts": 4,
+        "bodies": 197,
+        "proxies": 176,
+        "props": 16,
+        "particles": 2560,
+        "edges": 6908,
+        "hinges": 6172,
+        "targets": 224
+      },
+      "pin": 5.824868240076289e-07,
+      "depth": 0.04601291018463191,
+      "inside": 6,
+      "skirtDepth": 0.04601291018463191,
+      "skirtInside": 6,
+      "capeStrain": 0.07014894168658659,
+      "skirtStrain": 0.04267213211411858,
+      "lowest": 0.4225905096530914,
+      "bad": 0,
+      "overflowSteps": 0,
+      "heldSteps": 0,
+      "error": null
+    }
+  ],
+  "cost": [
+    {
+      "count": 16,
+      "particles": 2560,
+      "capeMs": 3.107621183333337,
+      "garmentMs": 3.2421548666666693,
+      "capeRuns": [
+        3.156427775000005,
+        3.107621183333337
+      ],
+      "garmentRuns": [
+        3.252144441666663,
+        3.2421548666666693
+      ],
+      "ratio": 1.0432915324605385,
+      "garmentF32Ms": 3.111700350000001,
+      "garmentNoBendingMs": 2.1274972250000093
+    },
+    {
+      "count": 64,
+      "particles": 10240,
+      "capeMs": 3.228577083333327,
+      "garmentMs": 3.519306941666673,
+      "capeRuns": [
+        3.228577083333327,
+        3.2341552083333225
+      ],
+      "garmentRuns": [
+        3.519306941666673,
+        3.7478399250000014
+      ],
+      "ratio": 1.090048913446782,
+      "garmentF32Ms": 3.2899465249999897,
+      "garmentNoBendingMs": 2.390921525000006
+    },
+    {
+      "count": 256,
+      "particles": 40960,
+      "capeMs": 6.213722916666696,
+      "garmentMs": 8.181684033333324,
+      "capeRuns": [
+        6.213722916666696,
+        6.305035416666669
+      ],
+      "garmentRuns": [
+        8.181684033333324,
+        9.142364583333347
+      ],
+      "ratio": 1.3167120811563844,
+      "garmentF32Ms": 7.978723258333351,
+      "garmentNoBendingMs": 5.429509025000001
+    },
+    {
+      "count": 640,
+      "particles": 102400,
+      "capeMs": 21.581259724999956,
+      "garmentMs": 25.83369652499993,
+      "capeRuns": [
+        23.35938194999999,
+        21.581259724999956
+      ],
+      "garmentRuns": [
+        37.555955899999994,
+        25.83369652499993
+      ],
+      "ratio": 1.1970430296556742,
+      "garmentF32Ms": 23.511953124999977,
+      "garmentNoBendingMs": 18.001537841666625
+    }
+  ],
+  "otherGpuWork": [
+    "81372 node --experimental-transform-types --test garment-crowd.test.ts gallery.test.ts",
+    "82294 node --experimental-transform-types --test direct-primal.gpu.test.ts world-sleeping.gpu.test.ts sleeping.gpu.test.ts"
+  ],
+  "note": "M4 Max only. other GPU work: 81372 was a CPU test run (garment-crowd.test.ts, gallery.test.ts), not GPU work; 82294 another agent's GPU tests seen at one sample. Step times are the faster of two alternating runs; the f32 and no-bending splits are one run each."
+}

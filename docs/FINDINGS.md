@@ -75,7 +75,10 @@ form writes the update as before, then reads the stored pose back: the move is `
 recovered from `u = stored · |rot|² / (stored · rot)`, which equals rot + ½(t, 0)·rot. Only when the update is over
 the bound does it rewrite `pos + k·move` and `normalize(rot + k (u − rot))`. With bounds of 1e30 the showcase's
 hashes equal the default's at all ten samples. With 0.25 / 0.25 they are equal until the ball is fired at step 180,
-where it binds. The position-precision form still scales in place (not measured for bit-identity).
+where it binds. The position-precision form scales the update before writing it. Measured after merging `main` at
+`ec132e5` (bending Worlds default to compensated positions): with compensated positions, the guard and a trust region
+of 1e30 differ from compensated alone by at most 3.2e-9 m (pile at the origin) and 4.0e-9 m (at 1e4 m) over 300 steps
+of a 256-box pile, where f32 positions are bit-identical (`tests-gpu/stability-precision.gpu.test.ts`).
 
 **With the trust region (0.25 / 0.25) forced on as the default.**
 - *CPU:* 31 of 1,132 fail.
@@ -173,6 +176,347 @@ with it off. The 28, by file and line: `bending` 141, `body-frame-inertia-varian
 119, `world-particles` 137 and 328, `world-swing-twist` 131, 153, 163 and 171. (A first version of this entry said 20
 and listed a different set, from a run of an earlier form of the guard; re-measured 2026-12-04 on this branch.)
 Flipping it re-records those pins and changes nothing measured on the GPU.
+## 2026-12-04 — Bending Worlds default to compensated positions; readback; rigid bodies far out (STE-3701)
+
+Source: `main` at `f7a7491` (merged with `main` at `86a2a96`, the aero work, and `a294125`, Rayleigh damping; later `4235833`) plus the `ste-3701-bending-precision` branch. API:
+[API.md "Position precision"](API.md#position-precision--2026-12-04-ste-3701). Lead decision: a World or solver with
+bending elements (or aero elements, which compile the bending variant) uses `positionPrecision: 'compensated'`
+unless `'f32'` is given; every other World is unchanged.
+Measured with `scripts/cloth-bending.ts --height h [--precision f32]`, `scripts/f32-origin.ts stack,sleep` and
+`tests-gpu/position-precision.gpu.test.ts` (record: `docs/measurements/bending-precision-2026-12-04.json`). M4 Max,
+Node, Dawn (`apple · metal-3`). Other agents' GPU tests shared the machine during the behaviour runs (listed in the
+record). Nothing here is for the M1 or the GTX 1080.
+
+- **The switch.** Without the option the solver compiles plain f32 until bending is compiled, then compensated. A
+  reference with `QuadraticBending` compiles it at construction; a World compiles it at its first bending element,
+  in `enableBending`, the recompile of every solve and particle module that bending already did. Nothing more is
+  compiled, written or dispatched at the switch. The low part's field (`inertialPos.xyz`) then still holds the plain
+  solver's inertial target, which is many ulps from the position, so the variant reads it as zero.
+- **Bending at height, the new default.** The nine-case cantilever at 1 m and at 2 m is within 4.8e-9 m of its
+  0 m droop in every case. All nine are within 0.06% of the exact droop, as at 0 m. With `'f32'` at 1 m it settles
+  2.4% to 42.1% short (L 0.3, k 1: 0.553 mm, −15.9%), the result before this change. The sweep's sheets that settle
+  (k ≥ 0.1 N·m, and 0.01 at 20 iterations) and the stiff drapes, which stay near flat (k ≥ 1e-3 at 20 iterations, 1e-2 at 80),
+  are within 2.3e-5 of their 0 m results at 1 m and 2 m. The soft sheets that swing through the clamp line for
+  seconds (k ≤ 1e-3 N·m, and 0.01 at 80 iterations) and the soft drapes fold differently at each height: at 80
+  iterations the drape folds 16 / 16 / 14 times at 0 / 1 / 2 m without bending, and 6 / 6 / 10 times at 1e-3 N·m
+  (drape coefficient 0.453 / 0.546 / 0.494). Those runs are chaotic, so any change of rounding sends them
+  elsewhere. Without bending a sheet stays plain f32 and is not compared here. The textile trend (folds and drape
+  coefficient against k) holds at each height as at 0 m.
+- **Aero flags at height** (the aero work merged during this branch; aero elements compile the bending variant, so
+  aero Worlds take the default too). `cloth-bending.ts flag,field`: the single flag of `tests-gpu/aero.gpu.test.ts`
+  (12 m/s, gust 0.4, strain limit 2%, 10 s) and the flag field's 16 flags at 9 m/s, lifted 0, 1 and 2 m; from 2 s,
+  the centroid downwind and its drop below the hoist's top. All finite, no overflow. Single flag: centroid
+  0.596 / 0.595 / 0.595 m, drop 0.401 / 0.402 / 0.401 m, largest strain 2.86% / 2.11% / 2.20% (bound 3%). With
+  `'f32'` at 0 and 1 m: 0.596 and 0.595 m, 0.401 m, strain 2.12%. Field: centroid 0.474 m, drop 0.301 m and
+  strain 2.08% to 2.14% at every height and both ways. Gusty flags are chaotic and strained near the limit for
+  moments, so the largest strain is a draw (the 2.86% is one gust at 0 m), and a soft flag's bending is too weak
+  for the 1 m loss to show: these scenes are unchanged within their own spread.
+- **Rayleigh damping (D3-6) under the default.** Damping reads a particle's displacement over the step from the f32
+  part of its position (`dampStep` in `wgsl-damping.ts`), as its author wrote it for the opt-in. Under the default it
+  still does: a displacement below an ulp goes undamped, which matters only far out (an ulp is 1.2e-7 m at 1 m).
+  `tests-gpu/rayleigh-damping.gpu.test.ts` passes. Its energy test's sheet (bending, at 1 m) is now compensated, and
+  ends at 0.1909431 / 0.1908519 / 0.1905611 J for β 0 / 2 / 10 ms, against 0.1909432 / 0.1908517 / 0.1905608 J with
+  `'f32'`. Its ordering margins are 9.13e-5 and 2.907e-4 J (`'f32'`: 9.15e-5 and 2.909e-4). Its largest rise in a step is
+  −4.2e-5 J (it never rose; bound 1e-6). Its parity test (seeded from references with bending, so compensated) reads
+  poses within 1.18e-7 m (bound 2e-6 and 2e-5); its damping-ratio test has no bending and stays f32.
+- **The aero flag's 3% bound is met by when it samples, under either setting.** The scene of
+  `tests-gpu/aero.gpu.test.ts`'s strain-limited flag, reading the strain every 15 frames as the test does, and every
+  frame. Gravity scaled by 1 + ε (ε 1, 2.5, 5, 7.5, 10 ppm) does not reach plain f32 at all: g·dt²·ε is under 7e-9 m,
+  below an ulp of the flag's positions (1.2e-7 m), so every f32 run is bit-identical (sampled peak 2.116%). Under the
+  default the perturbation is kept and the sampled peak spreads 2.13% to 2.86%. So the start was moved by
+  1 to 10 µm instead, which both resolve:
+
+  | Measure (six runs: unmoved, then 1, 2.5, 5, 7.5, 10 µm) | `'f32'` | default |
+  |---|---|---|
+  | Sampled peak (the test's measure; bound 3%) | 2.115–2.116%, always frame 15 | 2.13–2.92%, frame 15 or 45 |
+  | Read every frame: peak | 3.77% at frame 4, every run | 3.77% at frame 4, every run |
+  | Read every frame, after frame 15 | 2.72–2.94% | 2.70–3.75% |
+
+  The release's first frames overshoot the 2% limit to 3.77% under both settings, and the test's reads every 15
+  frames step over it. After that, gusts take the flag to 2.7–2.9% in either setting, at frames 18–19 (between the
+  test's reads), and in one default run to 3.75% at frame 48. Under the default the gust near frame 45 lands on a
+  read more often (4 of 6 runs against none), which is why the test's value moved from 2.12% to 2.86%. The bound
+  is close in both and not a property of the precision. The test is unchanged (its bound is the lead's to decide).
+- **Cost of the default on bending sheets.** The cost part's hanging sheet (2e4 N/m edges, bending at 1e-3 N·m, 10
+  iterations), `'f32'` against the default; four samples, two of them with no other GPU work seen (both reported).
+  Interleaved wall time a step: 2.75 → 2.72 ms and 2.85 → 2.81 at 2.5k particles (−1%); 2.93 → 3.00 and
+  2.97 → 3.07 at 10k (+2% to +3%); 5.71 → 6.69 and 5.97 → 7.75 at 40k (+17% to +30%). The solve phase's isolated
+  GPU time is 20% to 25% more at 10k and 40k (1.70 → 2.10 ms, 4.72 → 5.77). That is more than the variant's 7% to
+  10% on rigid scenes, since the bending records read four endpoints each. At 2.5k and 10k the step is bound by
+  its 331 to 351 dispatches, which the variant leaves unchanged, along with colours and records. Against edges
+  only, bending is now 1.28×, 1.55× and 2.59× at the three sizes (it was 1.35×, 1.53×, 2.25×), and against cross
+  springs 0.72×, 0.77×, 1.29× (it was 0.74×, 0.76×, 1.11×), from the cleaner sample. On a sheet of 40k particles
+  the default buys exact bending anywhere for about 1 ms a step; `'f32'` gets it back at the origin.
+- **Readback.** With compensated positions `Body.position` (after `world.read()`) is now the full position, hi + lo
+  summed in f64. A box at 1 km drifting at 1 mm/s reads 1,000.000 µm of travel after 1 s; in plain f32 it reads 0,
+  because it never moved. Particle positions stay a `Float32Array` of hi, `querySnapshot` and the ray and shape
+  queries run on the GPU against hi, and `BodyMesh`, `ParticleMesh` and `ClothMesh` draw hi, all as before.
+  Rendering needs nothing: leaving out lo moves a vertex by half an ulp at most, and the vertex path already
+  works at one ulp in f32 world space. A 0.1 mm detail blurs past about 800 m. A body seen from 2 m at 1080p
+  (a 2 mm pixel) jitters by a pixel past about 17 km. The fix there would be camera-relative rendering.
+- **Rigid bodies far out, absolute.** A stack of 10 boxes over its 10th second; mean speed and peak speed across the
+  boxes, and the mean and largest peak-to-peak wander of a box. Sleep is 64 boxes dropped with sleeping on: the steps
+  to sleep, then the most bodies awake over 600 more steps.
+
+  | Offset | plain f32: speed mean / peak (mm/s) | wander mean / peak (µm) | sleep | compensated: speed | wander | sleep |
+  |---|---|---|---|---|---|---|
+  | 0 m | 0.024 / 0.114 | 20.4 / 68.7 | 220, none woke | 0.021 / 0.100 | 20.0 / 71.0 | 220, none woke |
+  | 10 m | 0.039 / 0.229 | 25.7 / 83.9 | 220, none woke | 0.021 / 0.101 | 20.0 / 71.0 | 220, none woke |
+  | 100 m | 0.153 / 0.916 | 69.4 / 137 | 220, none woke | 0.021 / 0.101 | 20.0 / 71.0 | 220, none woke |
+  | 1,000 m | 0.220 / 3.66 | 97.7 / 122 | 190, none woke | 0.026 / 0.116 | 19.7 / 72.0 | 220, none woke |
+
+  The wander at 0 m is the stack still settling (its top keeps sinking), not noise. In plain f32 the jitter grows
+  9× by 1 km but stays a tenth of a millimetre. Piles sleep as at the origin (sooner at 1 km, where motion below an
+  ulp reads as rest), and none wakes on its own. So resting rigid bodies do not need the option. What does go wrong
+  far out is slow motion, which stops below half an ulp a step (0.23 mm/s at 100 m, 1.8 mm/s at 1 km, at 60 Hz),
+  and joints: a chain's end 143 mm off at 100 m and 1.4 m off at 1 km (the entry below). The recommendation in
+  API.md: on for joints and chains past about 100 m, for slow motion that matters past about 100 m, and for
+  distance-element soft bodies past about 5 m.
+- **Pins.** No pinned fingerprint covers a World or solver with bending (the bending parity tests compare against
+  the CPU reference, and now agree to 1.06e-7 m where they agreed to 3.2e-7 m), so none was re-recorded. Two of this
+  ticket's own assertions changed: `tests-gpu/position-precision.gpu.test.ts`'s stalled-default check now passes
+  `'f32'`, and `tests/position-precision-variant.test.ts`'s refusal messages name `'f32'`.
+## 2026-12-04 — Garment crowd: triangle-mesh capes and skirts hold 2.4% strain walking; bending makes them 1.2–1.3× the capes' cost at scale (STE-3653, D3-10)
+
+The cape crowd's figures in garments made with `addCloth` (quadratic bending 1e-4 N·m, 2% strain limit, compensated
+positions): page `examples/garment-crowd`, design note [CLOTH_DESIGN](CLOTH_DESIGN.md) "D3-10 progress note: garment
+crowd". Measured with `scripts/garment-crowd.ts` (`docs/measurements/garment-crowd-2026-12-04.json`) and
+`tests-gpu/garment-crowd.gpu.test.ts`. M4 Max, Node, Dawn (`apple · metal-3`); another agent's GPU tests were seen once
+during the cost runs (each step time is the faster of two alternating runs). Nothing here is for the M1 or the GTX 1080.
+
+- **Walking (the page's default), 16 figures, dt 1/120, 10 iterations, 4 s:** largest edge strain 2.42% (capes) and
+  2.18% (skirts) against 12% for today's capes (D2-8); pins 6.6e-7 m from the skin; no particle centre inside a proxy,
+  the deepest 0.8 mm past resting contact; no overflow.
+- **Running misses the bounds:** capes 4.46%, skirts 3.62%, particles up to 4.6 cm into the legs (skirt hems) and a
+  forearm (a cape). Compensated positions matter there: 7.01% for capes in f32. 15 iterations held capes to 3.10%
+  (one 2 s run).
+- **A skirt must clear the hands.** At the hips (waist radius 0.24 m) the swinging forearms went 4.2 cm through it: the
+  figures' arms hang at their hips' width. Below the hips proxy it passes.
+- **Cost against the cape crowd at the same particles** (160 a figure): 1.04×, 1.09×, 1.32× and 1.20× at 16, 64, 256 and
+  640 figures (3.24, 3.52, 8.18 and 25.8 ms a step). Bending is the whole difference: without it the garments are
+  cheaper than the capes (2.13 to 18.0 ms; three edges a quad against six springs). Compensated positions add 2–10%.
+- **D3-6's GPU tests take about half the gate time** (about 48 s, from about 95): the energy test's three sheets share
+  one World (same numbers to five figures at 320 iterations) and the mode test stops once its swings are read. Sheets
+  sharing a World were tried for the mode test too and rejected: at 60 iterations a sheet added later read more
+  damping (ζ 0.0459, 0.051, 0.058 for the first three of identical undamped sheets), so an unconverged solve's
+  numerical damping depends on the order other sets give it.
+
+## 2026-12-04 — Heightfields: boxes and hulls, as on the same triangles as a mesh; a gap in WC-6's box and hull code (STE-3343 WC-8)
+
+What was run: `tests-gpu/heightfield-box-hull.gpu.test.ts` through `World.addHeightfield`, `addBox` and `addHull`
+(M4 Max, Dawn/Metal), heights generated in code, WC-6's f64 oracle (moved unchanged to `tests-gpu/poly-oracle.ts`),
+and scratch scripts (not committed) that replay the scale case's bodies one at a time with the oracle beside them.
+Bounds were written in the test before its first run, WC-6's where a case mirrors one; where a first run broke a
+bound the first result and the reason are recorded in the test and below.
+
+- **Contacts against the f64 oracle** (two turned, moved, bumpy 21 × 17 fields of 0.5 × 0.3 m cells with 5% holes;
+  3,000 boxes and hulls on faces, edges and corners, lying, tilted or any way; WC-6's pose generator): 2,404
+  touching, 2,231 compared (48 near an f32 threshold, 136 with a merged fifth normal: counted, not compared), 167
+  one-normal manifolds of four points or more. Normal 8.4e-6 rad, depth 1.8e-6 m, point 6.7e-6 m, deepest contact
+  off by more than 5e-5 m on none; 11 other features among 12,604 matched contacts, 6 other contact counts. Within
+  WC-6's bounds, unchanged.
+- **Seams** (0.5 m cells, every cell split on the same diagonal): a 0.5 × 0.3 × 0.5 m box sliding at 1, 5 and 10 m/s
+  along x and at 5 m/s diagonally for 2 s keeps within 3e-8 m of a box floor's height, 5.7e-4 m/s of its speed,
+  |vy| 0, heading within 2.5e-6 rad (WC-6's bounds). A tumbling 0.4 m cube travels 1.973 m along x (box floor
+  2.015) and 1.375 m diagonally (box floor 1.119, **23% more**: WC-6's bound was 10%). The heightfield's own
+  triangles added as a static mesh give 1.973 and 1.375 m, the diagonal run equal at every sample (along x within
+  1.7e-5 m): a tumble is sensitive to the triangulation, and a heightfield's cells all split one way where WC-6's
+  floor alternated them. The test now bounds the tumble against the same triangles as a mesh (1 mm) and the box
+  floor within 25%; the rest bounds are unchanged (final heights 0.19098 and 0.19034 m, at rest).
+- **Resting and stacking**: a box and four hulls (tetrahedron, octahedron, prism, irregular) on a flat heightfield
+  rest at the box floor's heights to the printed 1e-6 m and drift at most 1.0e-7 m over 10 s. A 10-box stack and a
+  4-3-2-1 pyramid: top 4.646964 m (box floor 4.646962), apex 1.710127 (1.710127), drift 3.3e-5 m, at rest.
+- **Scale: 4,096 boxes (0.2-0.5 m) and hulls dropped on a 513² terrain**, against the same surface as a static mesh
+  (seed 37). First run, with hulls of all four shapes at 0.2 and 0.3 m and a body counted lost when its centre was
+  below the surface under it at all: 23 lost on the heightfield, 21 on the mesh. 21 of each were small tetrahedra
+  a few millimetres below the surface height under their centre on slopes and crests (resting, not lost: the
+  capsule and WC-6 pours allow the one-sided thickness). Two tetrahedra fell through the heightfield, none the mesh;
+  over seeds 41-53, 0.2 m tetrahedra and irregular hulls fell through both (heightfield 3, 5, 4, 4; mesh 4, 3, 3, 3),
+  mostly the same bodies. The test now uses WC-6's pour hulls (octahedra, prisms, irregular at 0.25, no
+  tetrahedron) and the thickness for loss: one irregular hull is lost on each surface, the same one on the same
+  trajectory (seeds 41, 43 and 47 lose none; 53 one, again the same on both). Median, 99th and 99.9th percentile of
+  the lowest corner's depth below the surface less the margin, at 10 s: 0.02 cm, 0.45 cm, 2.27 cm on the
+  heightfield against 0.02 cm, 0.44 cm, 1.24 cm on the mesh; deepest 11.0 against 6.4 cm. No overflow, no
+  truncation. The tail is the gap below: the deep bodies rest there, mostly the same ones at the same depths on
+  both surfaces (6.36, 2.7, 2.27 cm), and which others join them changes with the surface, because the walk meets
+  contacts in another order and trajectories part after the first touch (the five deepest over seeds 41-53: 19.3,
+  13.3, 19.9, 10.0 cm on the heightfield; 19.3, 9.7, 18.0, 10.0 cm on the mesh; an octahedron 19.3 cm deep on both at
+  seed 41). The test bounds the lost bodies by the mesh's (none lost that the mesh keeps) and the 99th percentile
+  (2 mm of the mesh's), and logs the 99.9th and the deepest.
+- **The gap (WC-6's, in the shader and its oracle alike).** The lost irregular hull (seed 37, body 3973) lands with
+  no contact at any step and falls at 8 cm a step; alone in an empty World on the same terrain it does the same.
+  At the step its lowest vertex is 7.8 cm below the surface, the oracle finds no contact either: every candidate
+  triangle has flags 0 (smooth terrain: no edge or vertex is active); three triangles overlap the hull on every
+  SAT axis and take the triangle face as reference; vertex 13 is 7.76 cm under triangle 494698 and vertex 14 7.75
+  cm under its neighbour 494701, so each triangle's deepest vertex along its own normal is the one under the other
+  triangle, the incident face clipped by the triangle's side planes has no point behind the plane, and with no
+  active edge there is no edge-pair fallback. The same rule leaves bodies resting deep where it drops part of a
+  manifold. No box was lost in any seed, though one rested 13.3 cm deep once (seed 43, heightfield); the lost and
+  deepest bodies are mostly irregular hulls (20 points, many small faces) and octahedra. Not fixed here (it changes WC-6's shader text, every box and
+  hull variant). Candidate: when the triangle-face clip finds no point, use the shape's vertices behind the plane
+  and inside the triangle's side planes as points (the shader and oracle together, then WC-6's and this file's
+  cases re-run).
+- **Capsule query volume (held, not in this change).** The capsule walk filtering candidates by the capsule's own
+  turned box (as WC-6's boxes and hulls do; WC-6 wrote it, then took it out for WC-8's pin) changes the capsule
+  variant's SHA-256 (`1bdb1872…` → `96e56598…`, authorised) and also the static-mesh World log fingerprints in
+  `tests/heightfield.test.ts` (`969f31ef…`, `73a307ff…`), whose log carries that module's text: one line differs, and
+  with the old capsule text put back the log hashes to both pins exactly. Not authorised, so held on a local branch.
+  Its effect on 2 m diagonal capsules (8, at rest on flat 0.2 m and 0.1 m cell meshes and heightfields, 60 steps):
+  before, the triangle cap trips every step on 0.2 m cells (r 0.03 and 0.1), and on 0.1 m cells **every capsule falls
+  through** (to -4.3 to -5.0 m; the cap bit then clears once they have left); after, no cap hit on 0.2 m cells, and
+  on 0.1 m cells the cap still trips every step (92 triangles touch the box, past 64) but every capsule rests at its
+  margin height (0.0200 m for r 0.03; 0.0891-0.0900 for r 0.1). WC-6's query-volume test would then see the
+  capsule cap bit clear on 0.2 m cells (it asserts it set, because of the pin); every other capsule GPU case passes.
+- **WC-6's pour step time, re-taken quiet.** The WC-6 entry's 5.20 against 2.54 ms (mesh room against box room) was
+  taken with another worktree's GPU script running. Re-taken with no other GPU process (same scene: 4,096 boxes
+  and hulls in the 8 m room of 10,800 triangles, 200 settled steps after 900): **5.12 against 2.55 ms a step, 2.0×**.
+  By phase (`profileNextStep`): collision 3.54 against 1.08 ms, solve 1.43 against 1.29, adjacency and colouring
+  under 0.07 each; same manifold and contact counts (12,621 against 12,609; 27,433 against 27,175), 9 colours each.
+  The whole difference is the collision phase. Not the pair count: six separate wall meshes (one per wall) cut the
+  geometry pairs from 4,096 to 937 and left collision at 3.35-3.68 ms (that run partly under load; the mesh and box
+  rooms repeated at 5.18 and 2.59 ms in it). Not boxes: with boxes only (no hulls), 2.42 and 2.48 against 1.95 and
+  1.95 ms a step, collision 0.94 against 0.43 ms. So the extra time is `geometryContacts`' hull work: one thread per
+  pair runs the hull's SAT (faces, then hull edges against triangle edges) and clips, over up to 64 triangles, and
+  the kernel waits on its slowest threads, not on how many pairs there are. Finer attribution needs timestamps
+  inside the collision phase, which the profile does not split.
+
+Not measured: the M1 and GTX 1080; boxes and hulls on the terrain page.
+
+## 2026-12-04 — Where a mostly-asleep step's time goes: dispatch count, not slots; direct primal halves the 10k step (STE-3332 S6)
+
+`scripts/sleep-profile.ts`. The scene: `count` unit boxes in columns of 5, each column its own island,
+asleep within about 60 steps, and `k` lone boxes kept awake (`setAllowSleep` false). Solver level
+(`GpuSolver3D`). For each case:
+- wall time: interleaved batches of 30 steps, median and min–max, 5 rounds;
+- host time: how long `step()` takes to encode and submit;
+- GPU time: the solver's own timestamps around its four phases, mean of 10 steps;
+- dispatches.
+
+Also `scripts/dispatch-floor.ts` (what one dispatch costs) and `scripts/dispatch-timer.ts` (kernel-level
+attribution: each dispatch in a timed pass of its own, an upper bound). M4 Max (Dawn/Metal, Node) only,
+with no other GPU work running (checked before and after each run).
+
+- **The floor is the number of dispatches, not the slots.** With the default encoding, 1 awake of
+  10,000 runs 0.634 ms a step (0.77× of the 0.828 ms fully awake step; the bound asked for was 0.1×).
+  The host spends 0.615 ms of that in `step()`, and the GPU 0.413. At 1, 10, 100 and 1,000 awake the
+  wall time barely moves (0.632–0.641 ms), and the dispatch count stays at 103 throughout.
+  At 100,000 bodies, 1 awake is 0.729 ms (0.142× of 5.152), with host 0.688 and GPU 0.701.
+- **What a dispatch costs:** host time to encode, GPU time to run, 100 in one pass of a kernel that does
+  nothing.
+  - Direct (1 workgroup): 1.1 µs host, 1.3 µs GPU.
+  - Indirect (0 workgroups): 7.3 µs host, 3.3 µs GPU. This is Dawn's validation of indirect
+    arguments, the "about 8 µs" of STE-3690.
+  - A "1 awake" step encodes 59 indirect dispatches. 40 of them are primal (10 iterations × colour
+    cap 4; 30 empty, which are the cap's 3 spare colours) and 10 are dual. In the host profile
+    (`--cpu-prof`), the solve's encode is 60% of `step()`.
+- **The remedy already exists and is bit-identical:** `dispatch: { directPrimal: true }` (STE-3690 D1)
+  encodes the primal directly. `primalDirect` loops over its colour's chunks by the number of
+  workgroups launched, so a stale count from the last readback costs time, never work. A GPU-side
+  wake between readbacks changes nothing:
+  - New test (`tests-gpu/world-sleeping.gpu.test.ts`, mostly asleep): 120 boxes asleep in 40 columns
+    and a lone box awake, with a box dropped on one column at step 150. Same poses to the bit and same
+    sleep counts at every read (120 → 117 → 121 asleep) as the default encoding.
+  - The existing composition test (`tests-gpu/sleeping.gpu.test.ts`) covers the solver.
+  - The showcase on its page settings sleeps at the same steps: 1,000 bodies at 1,090, 10,000 at 3,210.
+
+  Measured with `SLEEP_OPTIONS='{"directPrimal":true}'` on the solvers made with sleep (ms/step,
+  of fully awake, host ms, GPU ms):
+
+  | Case | 10,000, default | 10,000, direct primal | 100,000, default | 100,000, direct primal |
+  |---|---|---|---|---|
+  | fully awake, no sleep (default encoding in both runs) | 0.828 (host 0.762, GPU 0.780) | 0.820 (0.750, 0.767) | 5.152 (0.895, 4.928) | 4.848 (0.820, 4.797) |
+  | sleep, nothing allowed | 0.881, 1.063× (0.829, 0.826) | 0.812, 0.990× (0.377, 0.826) | 5.325, 1.034× (0.995, 5.158) | 5.130, 1.058× (0.416, 5.125) |
+  | 1 awake | 0.634, 0.766× (0.615, 0.413) | **0.450, 0.549×** (0.343, 0.433) | 0.729, 0.142× (0.688, 0.701) | 0.694, 0.143× (0.377, 0.668) |
+  | 10 awake | 0.632, 0.763× (0.612, 0.446) | 0.480, 0.586× (0.344, 0.465) | 0.743, 0.144× (0.687, 0.688) | 0.717, 0.148× (0.367, 0.701) |
+  | 100 awake | 0.641, 0.774× (0.620, 0.492) | 0.505, 0.616× (0.342, 0.518) | 0.795, 0.154× (0.697, 0.747) | 0.755, 0.156× (0.362, 0.780) |
+  | 1,000 awake | 0.640, 0.773× (0.618, 0.524) | 0.535, 0.653× (0.340, 0.518) | 0.827, 0.161× (0.696, 0.800) | 0.777, 0.160× (0.363, 0.760) |
+  | all asleep, encoded | 0.552, 0.667× (0.540, 0.249) | 0.333, 0.406× (0.319, 0.256) | 0.600, 0.116× (0.580, 0.524) | 0.519, 0.107× (0.345, 0.511) |
+
+  - **Dispatches:** 103 at 10,000 and 105 at 100,000 when mostly asleep, either way. Indirect ones drop
+    from 59 (34 empty) to 19 (4 empty).
+  - **Nothing asleep:** with sleep and nothing allowed to sleep, direct primal is 8% faster at 10,000
+    and 4% at 100,000 (no regression). The direct case's "of off" figures use its own fully awake run.
+  - **The host halves**, so the 10,000-body step becomes GPU-bound.
+- **The remaining floor is the solve's dependency chain.** 10 iterations × the colour cap of primal
+  dispatches, plus 10 dual, each waits for the one before it. At 1 awake of 10,000 the solve phase
+  takes 0.29 ms on the GPU, against 0.13 with everything asleep, where only the 3 spare colours run.
+  0.1× of the fully awake 10,000 step (0.08 ms) is below the cost of encoding those 50 dispatches,
+  so it cannot be reached by sizing work.
+- **What compaction (§4.9) would buy:** the per-slot passes, 25–30 dispatches over every block slot.
+  They show only at large counts: the all-asleep step's GPU time is 0.25 ms at 10,000 against 0.51 at
+  100,000, so about 0.26 ms at 100,000 (40% of the 1-awake step there), and ten times that at a
+  million. At 10,000 it would save under 0.03 ms.
+- **Not changed:** the default encoding. Making `directPrimal` the default for Worlds made with sleep
+  would change the sleep World's trace, which `tests/sleeping-gpu-host.test.ts` pins equal to the
+  no-sleep trace. That is a lead decision.
+
+Not measured: the M1 and GTX 1080, and browsers. Chrome's per-call encode cost differs from Dawn's in
+Node, and the GPU floor would then dominate. No browser automation was used.
+## 2026-12-04 — Rayleigh damping matches backward Euler's ratio; slow sheets are iteration-limited; a garment at 60 Hz needs 20–40 iterations, not damping (STE-3653, D3-6)
+
+Opt-in stiffness-proportional damping β on distance and bending elements (API: [Rayleigh damping](API.md#rayleigh-damping-d3-6-2026-12-04-ste-3653);
+design, departures and the acceptance table: [CLOTH_DESIGN](CLOTH_DESIGN.md) "D3-6 progress note"). Measured with
+`tests/rayleigh-damping-ref.test.ts`, `tests/rayleigh-damping.test.ts`, `tests-gpu/rayleigh-damping.gpu.test.ts` and
+`scripts/cloth-damping.ts` (`docs/measurements/cloth-damping-2026-12-04.json`). M4 Max, Node, Dawn (`apple · metal-3`),
+near the origin. Nothing here is for the M1 or the GTX 1080.
+
+- **Damping ratio.** A mode gains the ratio backward Euler predicts for β: a CPU spring–mass oscillator to three
+  figures (0.0098, 0.0246, 0.0491 at β 2, 5, 10 ms); a GPU sheet's first mode (ω 21.3, 240 Hz, 60 iterations)
+  0.0057, 0.0114, 0.0231 at β 0.5, 1, 2 ms against 0.0053, 0.0106, 0.0212 (7–9% above; bound 15%). β ≈ 2ζ/ω.
+  Measuring it needed the mode's own coordinate (inverse iteration, φᵀM(x − x₀)): a point's height mixed a fast
+  stretch mode with a slow gravity sway and read 0.060 against 0.017.
+- **Energy.** A sheet released from two corners never gains energy over a step at 320 iterations and ends lower the
+  larger β (0.19094, 0.19085, 0.19056 J at β 0, 2, 10 ms). At 20 iterations it gained up to 2.1e-2 J a step with no
+  damping at all (unconverged Gauss–Seidel), so a per-step energy check is only meaningful when converged.
+- **A damped stiff edge needs its damping force in the geometric stiffness.** Without it, damping a 2e4 N/m garment
+  raised its peak strain from 5.1% to 33% (20 iterations, β 1 ms) and diverged at 240 Hz with β 10 ms (kinetic
+  energy 470 J/kg at 6 s); with it, 6.3% and a stable 2.3%.
+- **The D3-4 creep is the iteration count.** The clamped 21 × 21 sheet's droop e-folds in 130, 32 and 8 s at 20, 80
+  and 320 iterations at 60 Hz (13.2%, 45.3%, 91.4% of exact at 20 s), the same for k 1 and 10 N·m; 20 iterations at
+  120 Hz and 40 at 60 Hz both reach 25.6%. Damping slows it (8.0% at β 10 ms, 1.5% at 100 ms); switching the
+  penalty ramp off is worse (2.6%) though not a clean test of the bending ramp (the hard edges then start at the
+  penalty cap). Kinetic energy reads ≤ 1e-7 J/kg throughout: it is not a settling test.
+- **A garment-like cloth at 60 Hz** (1 m at 2.5 cm, 0.2 kg/m², 2e4 N/m, `strainLimit` 0.02, bending 2e-5 N·m, onto a
+  sphere; reference 160 iterations at 240 Hz: drape coefficient 0.195, 6 folds, peak strain 1.0%): 20 iterations
+  settle at 0.200 (end strain 0.3%) with a 5.1% peak on landing; 40 iterations or 20 at 120 Hz hold the peak to
+  3.3% and 3.1%; 10 iterations peak at 29%. All practical settings fold finer (9–11 folds). Damping did not help:
+  β 1 ms raised the peak to 6.3% and 3.9% at 20 and 40 iterations and moved the drape by up to 0.06. Frame times
+  (5.9 ms at 20 iterations, 12.2 at 40 in the first run; about 3× that in a rerun beside other GPU work) are
+  tracking numbers only.
+
+## 2026-12-04 — Aerodynamic triangles: parity in steady wind, flags hold a 2% strain limit in gusts, 1,024 flags at 34 ms a step (STE-3653, D3-5)
+
+Opt-in aero elements on cloth triangles in the World's wind (API: [Aerodynamics](API.md#aerodynamics-d3-5-2026-12-04-ste-3653);
+design, departures and the acceptance table: [CLOTH_DESIGN](CLOTH_DESIGN.md) "D3-5 progress note"). Measured with
+`tests/aero-ref.test.ts`, `tests/aero.test.ts`, `tests-gpu/aero.gpu.test.ts`, `tests-gpu/flag-field.gpu.test.ts` and a
+scratch timing script (not committed; its numbers are in `docs/measurements/cloth-aero-2026-12-04.json`). M4 Max, Node,
+Dawn (`apple · metal-3`), branch `ste-3653-aero` from `main` at `5ae4d68`. Every scene is within 40 m of the origin
+(STE-3701 covers f32 far from it). Nothing here is for the M1 or the GTX 1080.
+
+- **Parity.** Seeded single steps on an 8 × 8 corner-hung sheet of hard edges with an element on every triangle, in
+  steady wind ([0, 4, 1] and [3, −6, 0] m/s): poses within 6.2e-7 and 5.0e-7 m over two steps (bound 1e-6 a step).
+  Gusts are not in the parity runs: their phases follow the GPU's step count, which a seeded solver does not share
+  with the reference.
+- **A flag in gusty wind holds its strain limit.** A 1.2 × 0.8 m flag of 0.15 kg/m² (bending 1e-4 N·m, two hoist
+  corners pinned) in 12 m/s with gusts of 40%, 120 Hz, 20 iterations, 10 s: finite, no overflow, largest edge
+  strain 2.12% with `strainLimit` 0.02 (2.61% without), centroid at least 0.58 m downwind from 2 s.
+- **A sheet in the plane of gravity does not fold by itself.** The still-air control first kept its centroid at
+  0.60 m (where it started): stiff in its plane and with nothing out of it, it had nothing to fold it. Tilted 0.05 rad
+  it hangs, 0.38 m at 10 s (bound 0.45). The same holds for the flag field's flags, pinned along the whole hoist: their
+  mean centroid stayed at 0.479 m along the wind at every speed and count, so that measure shows the flags stream
+  but not how hard the wind pushes.
+- **The flag field at scale.** 16 × 11 flags (0.9 × 0.6 m), whole hoist pinned, 2% strain limit, bending 1e-4 N·m,
+  120 Hz, 10 iterations: 16 flags at 9 m/s for 10 s and at 20 m/s for 5 s, and 1,024 flags (180,224 particles,
+  307,200 aero triangles) for 2 s: all finite, no overflow, largest strain 1.51%, 2.11% and 2.65% (bound 3%). Step
+  time 2.91 ms at 16 flags and 33.6 ms at 1,024 (wall clock, a wait for the GPU every 10 steps, no other GPU work
+  seen). An earlier run of the same test beside another worker's GPU suite read 216 ms a step at 1,024 flags.
+- **What a step costs.** On the same field at 10 iterations, the same flags without aero take 3.2, 5.9 and 26.1 ms
+  at 16, 256 and 1,024 flags, with it 3.2, 7.6 and 32.5 (1.0×, 1.29×, 1.24×); quadratic bending is the larger cost
+  (aero without bending: 2.1, 4.2 and 19.5 ms); the strain limit costs nothing measurable here. Stretch alone: 1.8,
+  2.8 and 12.8 ms. Either variant raises the colouring to 28 rounds after warm-up, against 12 for stretch alone.
+- **With self-collision (D3-7).** Two self-colliding flags 55 mm apart across a crosswind, the near one at three times
+  the drag, 120 Hz, 20 iterations, 10 s: closest unjoined pair 42.7 mm (r 25 mm, bound 14 mm), strain 2.16%; without
+  self-collision they pass through each other (1.1 mm, strain 3.20%).
 
 ## 2026-12-04 — Friction anisotropy and deep-contact recovery (STE-3702)
 
@@ -266,7 +610,7 @@ at `deepAlpha` instead of α. GPU numbers from a prototype of the same two lines
 ## 2026-12-04 — f32 position precision away from the origin (STE-3701)
 
 Source: `main` at `e3e305c` plus the `f32-origin-precision` branch. API:
-[API.md "Position precision"](API.md#position-precision-opt-in--2026-12-04-ste-3701). Measured with
+[API.md "Position precision"](API.md#position-precision--2026-12-04-ste-3701). Measured with
 `scripts/f32-origin.ts` (record: `docs/measurements/f32-origin-2026-12-04.json`), `scripts/f32-origin-lab.ts`,
 `scripts/position-precision-bench.ts`, `tests-gpu/position-precision.gpu.test.ts` and
 `tests/position-precision-variant.test.ts`. M4 Max, Node, Dawn (`apple · metal-3`). Another session's GPU
