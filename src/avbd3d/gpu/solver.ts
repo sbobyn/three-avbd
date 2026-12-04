@@ -2447,6 +2447,20 @@ ${particleArgs}    ` }),
   }
 
   /**
+   * @internal As writeTargets, without the upload (STE-3690): the records are uploaded by
+   * uploadStagedTargets, or by the next step before it encodes anything, one write per run of
+   * adjacent records staged. For a caller writing many short runs a frame (World's target groups).
+   */
+  stageTargets(first: number, poses: ArrayLike<number>, teleport: boolean): void {
+    this.targetStage('writeTargets').write(first, poses, teleport, true);
+  }
+
+  /** @internal Upload the records stageTargets wrote since the last upload (none: nothing). */
+  uploadStagedTargets(): void {
+    this.targets?.uploadDeferred();
+  }
+
+  /**
    * Drive an item from a target, until unlinkTarget. `{ joint }`: a world anchor, the slot of a
    * world joint or of a world-point distance element (from the reference, appendWorldJoint or
    * appendJoints); its anchor becomes the target's pose applied to `offset.position` (the anchor in
@@ -2693,6 +2707,8 @@ ${particleArgs}    ` }),
       }
       this.useSparseColors = active <= 128 || (active <= 1024 && tail <= 128);
     }
+    // Target records staged and not yet uploaded (stageTargets) go before the step that reads them
+    this.targets?.uploadDeferred();
     this.stepCount++;
     this.writeParams(reuseManifolds, witnessChanged);
     this.solve.writePassConstants(p.alpha, this.colorCap);

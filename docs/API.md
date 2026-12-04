@@ -155,7 +155,13 @@ flowchart TD
   writes as one range (one `writeTargets` call, one upload per step in which the group was set;
   packing of 7-number poses and column-major matrices in [`target-poses.ts`](../src/lib/target-poses.ts)),
   and `TargetStage3D.write` packs poses into its host copy with no allocation per pose; no WGSL
-  changed. Since D2-2 (2026-12-03, STE-3655, SKELETON_COUPLING_DESIGN §5.1) the target pass has a
+  changed. Since STE-3690 (2026-12-03, source on branch `ste-3690-host-cost`) a group's per-frame
+  writes (a set, and the hold in the step after one) are staged (`GpuSolver3D.stageTargets`,
+  internal) and `writeTargetPoses` ends with `uploadStagedTargets`: one `writeBuffer` per run of
+  adjacent staged records, so a crowd of skeletons in consecutive groups is one upload a step, not
+  one per group. A group's placement and single targets' writes still upload at once; `step()`
+  uploads anything still staged before it encodes. The records and GPU state are bit-identical
+  (`tests-gpu/target-uploads.gpu.test.ts`); a World with no group or one group writes what it did. Since D2-2 (2026-12-03, STE-3655, SKELETON_COUPLING_DESIGN §5.1) the target pass has a
   third link kind, `LINK_PARTICLE` (a pin): `applyTargets` gives a linked particle of mass 0 the
   velocity that lands it on the target's pose applied to its point at the end of the step (a
   teleport sets it there at rest), and `warmStartBodies` moves it as a kinematic body; only the

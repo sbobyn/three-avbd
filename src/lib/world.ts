@@ -2701,8 +2701,16 @@ export class World {
   /** A target that drives a body moves this frame (a step reusing manifolds would not see the body arrive). */
   private drivenMoving(): boolean {
     if (!this.drivers.size && !this.pins) return false;
-    const driving = (t: Target) => t.drives.size > 0 || (this.pins > 0 && [...t.attachments].some((a) => a.stiffness === 'pin'));
-    for (const t of [...this.targetWrites.keys(), ...this.targetPlacements.keys(), ...this.framed]) if (driving(t)) return true;
+    // Called every step: no copies of the sets (STE-3690)
+    const pins = this.pins > 0;
+    const driving = (t: Target) => {
+      if (t.drives.size > 0) return true;
+      if (pins) for (const a of t.attachments) if (a.stiffness === 'pin') return true;
+      return false;
+    };
+    for (const t of this.targetWrites.keys()) if (driving(t)) return true;
+    for (const t of this.targetPlacements.keys()) if (driving(t)) return true;
+    for (const t of this.framed) if (driving(t)) return true;
     for (const g of this.targetGroups) if (g.dirty || g.placement || g.framed) for (const t of g.members) if (driving(t)) return true;
     return false;
   }
@@ -2722,22 +2730,26 @@ export class World {
       this.framed.add(t);
     }
     this.targetWrites.clear();
-    // Groups: one upload of the run when it was set; those moved in the last frame held still; a new one placed by a jump (before a set, which moves from there)
+    // Groups: their runs when set; those moved in the last frame held still; a new one placed by a
+    // jump (uploaded at once, before a set, which moves from there). The sets and holds are staged
+    // and uploaded together below, one write per run of adjacent records (STE-3690: a crowd's
+    // skeletons are one write a step, not one per skeleton; a single group's is its own run, as before)
     for (const g of this.targetGroups) {
-      if (g.settle && !g.dirty) this.solver.writeTargets(g.first, g.poses);
+      if (g.settle && !g.dirty) this.solver.stageTargets(g.first, g.poses, false);
       g.settle = false;
       if (g.placement) {
         this.solver.writeTargets(g.first, g.placement, { teleport: true });
         g.placement = null;
       }
       if (g.dirty) {
-        this.solver.writeTargets(g.first, g.poses, { teleport: g.teleport });
+        this.solver.stageTargets(g.first, g.poses, g.teleport);
         g.written.set(g.poses);
         g.dirty = false;
         g.teleport = false;
         g.framed = true;
       }
     }
+    this.solver.uploadStagedTargets();
   }
 
   /** Particle records, region count, masses, distance constraints and attachments, into the solver. */
