@@ -136,7 +136,17 @@ flowchart TD
   `writeTargets`, `linkTarget`, `unlinkTarget`); no WGSL changed. [`ParticleMesh`](../src/lib/mesh.ts)
   draws the region from the body buffer. A World made without either option makes, compiles,
   writes and dispatches what it did before (fake-device fingerprint against `main`,
-  `tests/world-particles.test.ts`). The 2D GPU solver (`GpuSolver2D`, not exported from the package) took the first
+  `tests/world-particles.test.ts`). Since STE-3340 (2026-12-03, [SKELETON_COUPLING_DESIGN](SKELETON_COUPLING_DESIGN.md)
+  §3.3, D2-4) a body may be a capsule (`SHAPE_CAPSULE = -2` in `angVel.w`; see [Capsules](#capsules)):
+  the first capsule makes `CollisionStage3D` recompile its contacts modules with
+  [`wgsl-capsule.ts`](../src/avbd3d/gpu/wgsl-capsule.ts) compiled in (`makeCapsuleContactsWGSL(hulls,
+  sensors, witness, particles)`, the same composition as the box witness and particle variants), and
+  the World's raycasts switch to `makeRaycastWGSL(true)`; the broadphase, the solve module, the
+  layouts and the buffers are unchanged (a capsule is its bounding box to the broadphase), and a
+  solver or World that never has a capsule compiles, makes, writes and dispatches what it did before
+  (fake-device fingerprints against `main` at `46a00a8`, `tests/capsule-variant.test.ts`). The CPU
+  reference gains [`ref/capsule.ts`](../src/avbd3d/ref/capsule.ts), used only by scenes that make a
+  `Capsule`. The 2D GPU solver (`GpuSolver2D`, not exported from the package) took the first
   parts of the same shape in PR 7 (2026-12-03, see the structure map below): its buffers are rows of
   [`avbd2d/gpu/buffer-descriptor.ts`](../src/avbd2d/gpu/buffer-descriptor.ts), made and grown by a
   [`SolverStorage2D`](../src/avbd2d/gpu/solver-storage.ts), and it encodes adjacency and colouring
@@ -224,6 +234,8 @@ flowchart TD
     Sv3 --> P3[primal per colour, then<br/>primalParticles if a particle region]
     G3 -->|"particle region"| C3[broadphase and contacts:<br/>particle variants]
     C3 --> Sv3
+    G3 -->|"first capsule"| Cc[contacts with wgsl-capsule.ts;<br/>raycast makeRaycastWGSL true]
+    Cc --> Sv3
     G3 -->|"distance code from the reference"| M3[solve module:<br/>none, particles or rigid]
     M3 --> Sv3
     G3 -->|"maxTargets > 0"| Tg[TargetStage3D<br/>applyTargets, moveTargetAnchors]
@@ -237,7 +249,8 @@ flowchart TD
   plus the D1-3 branch (STE-3654), 2026-12-03. The solve-module node: `main` at `90745a7` plus
   the D1-4 branch (STE-3654), 2026-12-03. The collision-variant node: `main` at `1ec39b9` plus the
   D1-5 branch (STE-3654), 2026-12-03. The `TargetStage3D` node: `main` at `1ec39b9` plus the
-  D1-6 branch (STE-3654) with its two passes, 2026-12-03.
+  D1-6 branch (STE-3654) with its two passes, 2026-12-03. The capsule node: `main` at `46a00a8` plus
+  the `ste-3340-capsule` branch (STE-3340), 2026-12-03.
 - **One `SceneSpec`** (plain data, hashed, dimension-tagged) replaces the separate reference,
   bench, comparison and SDF scene registries. 2D and 3D both use it.
 - **One backend contract** in the harness replaces the comparison `Adapter`. Revised
@@ -974,6 +987,10 @@ surfaces, with at most 256 rays per call. Field rotation maps into the body prin
   principal axes. Hulls collide as hulls where the device allows a ninth storage buffer per stage
   (`world.hullsEnabled`), else as their bounding box: `recommendedLimits()` gives the renderer the
   limits to ask for. `BodyMesh` draws a shape's bodies with `bodies: shape` (`hullGeometry`).
+- `addCapsule({ radius, halfLength, ... })` (2026-12-03, STE-3340): a capsule along its local y,
+  `halfLength` (≥ 0, the half segment) plus `radius` at each end; fixed, kinematic or dynamic, with
+  analytic mass and inertia. `body.size` is its bounding box `[2r, 2(halfLength + r), 2r]`. See
+  [Capsules](#capsules) for what it collides with and what refuses it.
 - A handle's `index` is its slot in the GPU buffer, for custom shaders. It's stable for the
   body's life (bodies are added at runtime, into a world that starts empty, so the solver's
   spatial reordering of an initial scene never applies).
@@ -1037,7 +1054,7 @@ All World methods accepting body handles reject handles from another World.
 
 - `await world.raycast(origin, direction, { maxDistance?, ignore? })` gives the first body along
   a ray and where: `{ body, distance, point, normal }`, or null. `world.raycasts(rays)` casts many
-  at once (up to 65,535). Against boxes, spheres and hulls (as they collide), where the GPU has
+  at once (up to 65,535). Against boxes, spheres, capsules and hulls (as they collide), where the GPU has
   them after the steps taken so far; the answer comes back a frame or two later, like a readback.
 - Ray results retain the queried body handle even if its slot is reused or the world is
   destroyed while the query is pending; they never resolve to its replacement. `ignore`
@@ -1294,13 +1311,46 @@ world.update(frameSeconds);
   - Hard constraints build their multipliers over steps: a hard chain sags millimetres in its
     first steps.
 
+### Capsules
+
+2026-12-03, STE-3340 ([SKELETON_COUPLING_DESIGN](SKELETON_COUPLING_DESIGN.md) §3.3, D2-4); source
+`main` at `46a00a8` plus the `ste-3340-capsule` branch. Measured on the M4 Max only.
+
+- **Record.** Shape code `SHAPE_CAPSULE = -2` (`angVel.w`, exported from `avbd3d/gpu/layout.ts`),
+  `size = [2r, 2(h + r), 2r]`, axis local y, bounding radius `h + r` in `moment.w`. Mass and principal
+  moments are a solid cylinder's plus two half balls' (`capsuleMassProperties`, checked against a
+  slice integration). The solver applies principal moments about the world axes (as upstream
+  avbd-demo3d does for every body), so a capsule lying on its side rolls with its transverse moment:
+  2.7 times its axial one for r = 0.2, h = 0.4.
+- **Pairs.** Capsule with box (face: two clipped ends; edge parallel within `|cos| > 0.99`: two;
+  else one point), sphere (one), particle (one), capsule (one, or up to three when nearly parallel).
+  Checked against the f64 reference and a closest-point oracle on 300 random pairs per kind
+  (`tests-gpu/capsules.gpu.test.ts`). Capsule contacts are evaluated at the step-start rotation, like
+  sphere contacts, and keep no sticking anchors.
+- **Refused, with an error naming the reason:** capsule–hull pairs where hulls are native (adding a
+  capsule while a hull is live or reserved, or a hull or hull pool while a capsule is live; on an
+  eight-buffer device a hull collides as its box and capsules are allowed); SDF collisions
+  (`enableSdfCollisions` with a live capsule, `addCapsule` under SDF); collision backends; custom
+  contact shaders. `capabilities.capsules` and `capabilities.capsuleHullCollisions` report this.
+- **Variants.** The first capsule recompiles the contacts modules with the capsule code; no storage
+  binding is added (the contacts layout stays at eight, nine with native hulls). Rays use the capsule
+  raycast variant from then on. A World without capsules is unchanged.
+- **Contact keys.** Capsule–box and capsule–capsule contacts set bit 29 (the descriptor's `sdfRolling`
+  field, whose note now says so) with the sphere tag `3 << 24`; capsule–sphere and capsule–particle
+  contacts are `SPHERE_FEATURE`. The descriptor's masks, layout and version are unchanged.
+- **Not yet:** scene spec capsules (version 2, D2-7), the harness's backends, speculative particle
+  contacts (D2-5), a capsule SDF body binding.
+
 ### Drawing: `BodyMesh`
 
 - A `THREE.Mesh` that draws bodies straight from the solver's buffer (the existing
   `app3d/gpu-bodies3d.ts` technique): a storage attribute over the solver's GPUBuffer, and a TSL
   `positionNode` that places and rotates each instance. No copies, no readback.
 - Options: `bodies?` (a shape, `'box'` by default, or a list, or a test; the mesh follows
-  bodies as they come and go), `geometry?` (default: a unit box, or a sphere for `'sphere'`),
+  bodies as they come and go), `geometry?` (default: a unit box, a sphere for `'sphere'`, or
+  `CapsuleGeometry(0.5, 1)` for `'capsule'`, whose straight part `|y| ≤ 0.5` is stretched over the
+  segment and whose caps are scaled by the diameter and moved to its ends, not scaled along y;
+  2026-12-03, STE-3340, not viewed on the development machine),
   and `material` (any node material; one already drawing another `BodyMesh` is copied, since each
   mesh sets its own nodes on it). A colour per body: `bodyMesh.setColor(body, color)`.
 - Several `BodyMesh`es can share one world, for different materials per group of bodies.
@@ -1392,15 +1442,16 @@ option checks initial standard support, and does not prohibit later backend swit
 
 | backend | hullCollisions | geometry |
 |---|---|---|
-| standard | native or box-fallback | Boxes, spheres and device-dependent convex hulls |
+| standard | native or box-fallback | Boxes, spheres, capsules (2026-12-03) and device-dependent convex hulls |
 | sdf | explicit-sdf-field | Analytic boxes/spheres; hull bodies need explicit SDF bindings |
 | custom | unknown | Advanced caller backend; shape support is not inferred |
 
 `sdfFields` means the experimental SDF collision backend is installed, not that
 native hull SAT is running. SDF fields replace collision geometry only; mass,
 inertia and meshes remain caller-owned. `boxes`/`spheres` report built-in support
-and are false (unverified) for custom backends. `capsules` and `compounds`
-remain false. `particles` and `targets` (2026-12-03, D1-7) are true only for a World made with
+and are false (unverified) for custom backends. `capsules` (2026-12-03, STE-3340) is true for
+the standard backend with built-in shaders; `capsuleHullCollisions` is false (capsule–hull
+pairs are refused, see [Capsules](#capsules)); `compounds` remains false. `particles` and `targets` (2026-12-03, D1-7) are true only for a World made with
 `maxParticles` / `maxTargets` on adaptive storage, built-in shaders and the standard backend.
 `sensors` reports built-in standard native support as described above;
 SDF/custom are false and hull sensors require native hull collision. An
