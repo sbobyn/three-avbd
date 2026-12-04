@@ -13,7 +13,7 @@ import { IA_CONTACTS, IA_PAIRS, IA_PREV, WORKGROUP_SIZE } from '../../core/gpu-l
 import type { PrefixScan } from '../../core/scan.ts';
 import { broadphaseWGSL, contactsHullWGSL, contactsWGSL, makeBoxWitnessContactsWGSL, makeBroadphaseWGSL, makeCapsuleContactsWGSL, makeParticleContactsWGSL, nativeSensorContactsHullWGSL, nativeSensorContactsWGSL, refsWGSL, sensorProofContactsWGSL } from './wgsl-collision.ts';
 import { sensorPreparationWGSL } from './sensor-preparation.ts';
-import { emitStagedWGSL, geometryArgsWGSL, geometryContactsWGSL, makeGeometryContactsWGSL } from './wgsl-geometry.ts';
+import { emitStagedWGSL, geometryArgsWGSL, makeGeometryContactsWGSL } from './wgsl-geometry.ts';
 import type { GpuCollisionBackend3D } from './solver.ts';
 
 const groups = (n: number): number => Math.ceil(n / WORKGROUP_SIZE);
@@ -231,8 +231,9 @@ export class CollisionStage3D {
   /**
    * Compile the capsule narrowphase on the first capsule (STE-3340): the contacts module's kernels, and
    * the witness narrowphase if it is on, are remade with the capsule code over the current hull and
-   * sensor choices. Everything is made before anything is adopted, so a throw leaves the stage as it
-   * was. A caller's contacts module refuses capsules.
+   * sensor choices; with the geometry path compiled, geometryContacts too (its capsule variant, WC-5).
+   * Everything is made before anything is adopted, so a throw leaves the stage as it was. A caller's
+   * contacts module refuses capsules.
    */
   useCapsuleNarrowphase(): void {
     if (this.capsuleShaders) return;
@@ -245,6 +246,12 @@ export class CollisionStage3D {
       const pipes: Record<string, GPUComputePipeline> = {};
       for (const entryPoint of this.contactEntries) pipes[entryPoint] = d.createComputePipeline({ label: entryPoint, layout, compute: { module, entryPoint } });
       const witnessNarrowphase = this.witness ? this.makeNarrowphase(this.contactsCode(this.hullShaders, this.sensorContacts, true)) : null;
+      // With static meshes, geometryContacts' capsule variant too (STE-3343 WC-5)
+      if (this.geometryLayouts) {
+        const geometry = d.createShaderModule({ code: makeGeometryContactsWGSL(true, this.heightfieldShaders) });
+        const geometryLayout = d.createPipelineLayout({ bindGroupLayouts: [this.geometryLayouts.geometry] });
+        pipes.geometryContacts = d.createComputePipeline({ label: 'geometryContacts', layout: geometryLayout, compute: { module: geometry, entryPoint: 'geometryContacts' } });
+      }
       Object.assign(this.pipes, pipes);
       this.plainNarrowphase = pipes.narrowphase;
       // (A witness pipeline made while off belonged to the module without capsules)
@@ -306,7 +313,8 @@ export class CollisionStage3D {
 
   /**
    * Compile the geometry path on the first geometry body (STE-3343 WC-4, ./wgsl-geometry.ts): the routing
-   * broadphase variant (over the current particle and speculative choices), geometryContacts and the
+   * broadphase variant (over the current particle and speculative choices), geometryContacts (its capsule
+   * variant once the solver has capsules, WC-5) and the
    * geometry args kernels on two new layouts, and emitStaged on the contacts layout. The contacts module
    * is not touched. Made before anything is adopted, so a throw leaves the stage as it was; follow with
    * bind once the storage has its staging buffer. A caller's contacts module refuses it. With `heightfields`
@@ -317,7 +325,7 @@ export class CollisionStage3D {
     if (this.geometryShaders && (this.heightfieldShaders || !heightfields)) return;
     if (this.customContacts) throw new Error('Static meshes need the built-in contact shaders: a caller\'s contacts module (shaders.contacts) does not collide them');
     if (this.geometryShaders) {
-      const module = this.device.createShaderModule({ code: makeGeometryContactsWGSL(true) });
+      const module = this.device.createShaderModule({ code: makeGeometryContactsWGSL(this.capsuleShaders, true) });
       const layout = this.device.createPipelineLayout({ bindGroupLayouts: [this.geometryLayouts!.geometry] });
       this.pipes.geometryContacts = this.device.createComputePipeline({ label: 'geometryContacts', layout, compute: { module, entryPoint: 'geometryContacts' } });
       this.heightfieldShaders = true;
@@ -338,7 +346,7 @@ export class CollisionStage3D {
     const layouts = { geometry: layout('geometry contacts 3d', [U, R, R, R, W, W]), args: layout('geometry args 3d', [U, W, W]) };
     make(makeBroadphaseWGSL(this.particles, this.speculativeShaders, true), this.layouts.broad, ['beginFrame', 'gridCount', 'gridScatter', 'findPairs', 'findFixedLarge']);
     make(geometryArgsWGSL, layouts.args, ['geometryPairArgs', 'stagedArgs']);
-    make(heightfields ? makeGeometryContactsWGSL(true) : geometryContactsWGSL, layouts.geometry, ['geometryContacts']);
+    make(makeGeometryContactsWGSL(this.capsuleShaders, heightfields), layouts.geometry, ['geometryContacts']);
     make(emitStagedWGSL, this.layouts.contacts, ['emitStaged']);
     Object.assign(this.pipes, pipes);
     this.geometryLayouts = layouts;

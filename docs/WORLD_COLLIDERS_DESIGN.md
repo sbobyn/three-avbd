@@ -1172,6 +1172,74 @@ with the reason in the test.
 mesh whose record was freed and reused in the same flush (the World frees the block on `remove` and the parking
 write lands before the next step; not tested on a GPU).
 
+### 2026-12-03, STE-3343: WC-5 (capsules against triangles) — done
+
+Source: branch `ste-3343-capsule-mesh` on `main` at `4f90688`. Code: `CAPSULE_TRIANGLE_WGSL` (`capsuleTriangle`,
+`prismClip`, `capsuleContacts`) and `makeGeometryContactsWGSL` in [`wgsl-geometry.ts`](../src/avbd3d/gpu/wgsl-geometry.ts),
+the variant's compilation in [`collision-stage.ts`](../src/avbd3d/gpu/collision-stage.ts) (`useGeometry`,
+`useCapsuleNarrowphase`), `CLOSEST_SEGMENT_PARAMS_WGSL` split out of [`wgsl-capsule.ts`](../src/avbd3d/gpu/wgsl-capsule.ts)
+(the capsule module's text unchanged), the World's pass-through warning (boxes and hulls only). Tests:
+[`tests-gpu/capsule-mesh.gpu.test.ts`](../tests-gpu/capsule-mesh.gpu.test.ts) (cases 2, 3, 5 for capsules and a
+4,096-capsule pour) and [`tests/mesh-variant.test.ts`](../tests/mesh-variant.test.ts) (case 11). Measured values:
+FINDINGS "Capsules against static meshes".
+
+**Unchanged without capsules.** A mesh World without capsules compiles WC-4's four geometry modules byte for byte
+(SHA-256 of `geometryContacts`, `emitStaged`, the args kernels and both routing broadphases pinned from `6eafcf6`);
+the five no-mesh fingerprints and every pinned hash pass unedited. A mesh and a capsule, in either order, add only
+the capsule variant of `geometryContacts` (with a capsule already present, it takes the plain one's place in the
+first mesh's four modules); no layout or binding is added (geometry contacts stays at 5 storage buffers).
+
+**The rule as built** (§1.3's capsule row, made precise):
+
+- **One-sided by the centre**, thickness min(r, 10 cm), as spheres; `doubleSided` flips by the centre's side.
+- **The point of least distance** of the segment to the triangle (where the segment crosses the face, an end, or
+  the closest points to an edge, `closestSegmentParams`) and its region from `closestOnTriangle`.
+- **Face** (the region is the face, an inactive edge or vertex, or an active one that the part of the segment over
+  the triangle ties with: `GEOMETRY_FACE_TIE`, 1e-3 r, the role of capsule-box's `CAPSULE_FACE_TIE`): the face
+  normal; the segment clipped to the triangle's three side planes and each clipped end within reach (depth along
+  the normal) a contact; past an inactive edge or vertex the point of least distance too (its depth along the face
+  normal); of three, the two farthest apart along the segment. There is no parallel threshold for the face: the
+  clipped ends bound a linear separation, as capsule-box's face clip.
+- **Active edge:** the normal from the edge's closest point; two points (each end of their common extent) when the
+  segment is parallel to the edge (`CAPSULE_PARALLEL`, `|cos| > 0.99`), else one. **Active vertex:** one point.
+- **Slots:** as spheres (4 a pair, a new one past 5°), each keeping the normal of its deepest point and two points,
+  those with the least and greatest segment parameter; the two points are staged differing along the slot normal
+  only. One or two points a manifold, so `STAGED_POINTS` (8) is far from used.
+- **Keys:** `(triangle << 5) | feature | SDF_ROLLING_BIT`, the second end of a two-point contact adding
+  `GEOMETRY_SECOND_END` (8); features stay in bits 0-4.
+
+**Where this departs from §1.3-§1.5, and why:**
+
+- **The parallel test is for edges only.** §1.3 asked for two face contacts "when the segment lies nearly in the
+  face's plane" with capsule-box's threshold. Clipping to the triangle's prism always and keeping the clipped ends
+  within reach gives that, and one contact when the segment is steep (the far end is out of reach), with no
+  threshold to flip; capsule-box's face path does the same.
+- **The deepest feature is the nearest, not the deepest of several.** The region comes from the point of least
+  distance (as capsule-box); "the deepest feature wins" is the slot's normal rule.
+- **Past an inactive edge the nearest point stands with the clipped ends.** A first version used it only when no
+  part of the segment was over the triangle: an f32 clip that found a sliver the f64 oracle did not moved that
+  triangle's contact by 0.2 m. Keeping it (with the face normal, as a sphere's inactive-edge contact) makes the
+  depth continuous where the part over the triangle appears or vanishes.
+- **Two points a slot, not "the deepest, then the farthest".** A capsule's contacts with one normal lie along its
+  segment, and separation along a flat face is linear there, so the extremes include the deepest; with depth
+  ties, "deepest first" could pick a seam point in the middle and drop an end.
+- **Warm start unchanged.** `emitStaged` is WC-4's: key, then lone to lone, then nearest anchor (`matchNearest`, on
+  by default). A capsule sliding or rolling across seams changes keys; measured, it keeps the box floor's
+  height and speed (FINDINGS), so no capsule variant of `emitStaged` was made.
+
+**Bugs and surprises found.** (1) The first oracle comparison failed on buried capsules in creases: a slot whose
+deepest points tie within 1e-4 m takes either normal in f32, and a slot that merged a fifth normal holds whatever
+the order gave it (the GPU walk's order is the triangle order, checked); the comparison now counts these and
+compares the rest (FINDINGS). (2) A capsule rolls down a 10° box ramp a third as far as the closed form with the
+default inertia (0.738 m against 2.30 in 2 s; the transverse moment, as API.md "Capsules" says) and within 1% with
+`bodyFrameInertia`; the mesh ramp test uses the option, and mesh and box ramps agree either way. (3) One of my test
+poses (a rotation about y) left a "lying" capsule standing; corrected.
+
+**Unverified.** The M1 and GTX 1080. Capsules under `bodyFrameInertia` on a mesh beyond the ramp case. A
+capsule whose box meets more than 64 triangles (long capsules on fine meshes) is truncated and reported, not
+measured for its effect; the walk queries the segment's axis-aligned box, which for a diagonal capsule covers
+far more triangles than it can touch.
+
 ### 2026-12-03, STE-3343: WC-7 (mesh query kernels, `StaticQueryScene` adopting a cook)
 
 Source: `main` at `9c8c62b` (WC-1, WC-2). Code: [`src/queries/snapshot/mesh.ts`](../src/queries/snapshot/mesh.ts) (the

@@ -57,6 +57,100 @@ and below, and none was loosened to pass without saying so.
 
 Not measured: the M1 and GTX 1080; capsules, boxes and hulls on heightfields (not collided yet).
 
+## 2026-12-03 — Capsules against static meshes: oracle agreement, no ghost bumps, a 4,096-capsule pour (STE-3343 WC-5)
+
+What was run: `tests-gpu/capsule-mesh.gpu.test.ts` through `World.addStaticMesh` and `World.addCapsule` (M4 Max,
+Dawn/Metal, run alone; branch `ste-3343-capsule-mesh` on `main` at `4f90688`), meshes generated in code. Bounds were
+written in the test before its first run. Two of case 2's were rewritten after it (below, and in the test's comment):
+the first measure, a maximum over every contact, was dominated by f32 decisions at the rule's own ties.
+
+- **Case 2, narrowphase against an f64 oracle** (every triangle in the cook's order, which is the GPU walk's; the
+  rules, slots and staging of `capsuleContacts` written again in the test): 3,000 capsules (r 0.05-0.25 m, h
+  0.05-0.4 m) around two turned, moved 200-triangle bumpy patches (one double-sided), lying along a face, along an
+  edge or any way, often buried through the patch. 2,897 touching, 14,830 contacts, 2,718 capsules with a two-point
+  manifold. 8,404 contacts compared with the oracle's same key, 439 more with the same point and normal through
+  another triangle sharing the vertex or edge (f32 picks between equal segment parameters): normal within 5.6e-5
+  rad (bound 1e-3), depth 3.6e-5 m (bound 5e-5), point on the mesh 2.7e-4 m (bound 1e-3; a clip end of a segment
+  nearly parallel to a side plane moves along the segment). 27 contacts (0.3%) on another feature than the
+  oracle's, 11 capsules (0.4%) with another contact count (bounds 1%, 2%). Not compared, counted: 997 capsules
+  whose slots merged a fifth normal (the jammed half of the population: 1,591 capsules touch with 4 manifolds) and
+  739 contacts whose slot's deepest points tie within 1e-4 m with different normals (f32 takes either normal, up to
+  5° apart). Edge and vertex normals of segments buried to within 1 cm of the feature: lateral offset (angle times
+  distance) at most 4.1e-6 m (bound 1e-5). The deepest contact differs by more than 5e-5 m for 7 capsules (0.24%,
+  bound 1%), by up to 3.3 mm, where f32 and f64 disagree on whether a grazing segment enters a triangle's prism.
+  The first run (before the rewrite) reported 0.61 rad and 0.2 m: a merged slot's contents, and an inactive-edge
+  rule that took the nearest point only when no part of the segment was over the triangle; the rule now keeps it
+  with the clipped ends (WORLD_COLLIDERS_DESIGN, WC-5 note), which took that case to 3.3 mm.
+- **Case 3, no ghost collisions:** a capsule (r 0.2, h 0.4) sliding along and across its axis, rolling, and both
+  diagonally, for 4 s over a 20 m × 6 m floor of 960 triangles with alternating diagonals, against the same run on
+  one box: height within 1.2e-6 m, speed within 8.8e-3 m/s (rolling) and 8.0e-4 m/s (sliding), vertical speed at
+  most 5.4e-6 m/s, axis tilt within 5.0e-5 (bounds 1e-3 m, 1e-2 m/s, 2e-2 m/s, 1e-2). Rolling runs differ from the
+  box floor by up to 8 mm in x after 4 s (warm start lost where keys change across triangles; the speed bound holds).
+- **Case 3, resting and ramp:** lying across seams, lying along a seam and standing on a vertex: 0.19000, 0.19000,
+  0.69000 m, the box floor's and the margin rest exactly, at rest. Down a triangulated 10° ramp with
+  `bodyFrameInertia`, 2.2829 m in 2 s (closed form 2.3037, -0.9%), speed -4.1% (the sphere ramp's -4%), the same
+  ramp as one box 2.2830 m. With the default inertia a capsule lying along z rolls with its transverse moment: 0.738
+  m on a box ramp as on a mesh (API.md "Capsules").
+- **Case 5:** a one-sided floor holds a dropped lying capsule from its front (0.1895 m, 0.5 mm under the margin
+  rest after 5 s) and lets it through from its back; double-sided holds it (0.1895 m); a capsule thrown up through
+  the underside of an up-facing floor lands on its front (0.188 m).
+- **Scale:** 4,096 capsules (r 0.08, h 0.1, random orientations, thrown) poured into a closed room of 10,800
+  inward triangles, against the same room of six boxes, 900 steps: none lost, no overflow and no truncated pair
+  once storage grew, deepest capsule 0.10 mm past its resting line at 15 s (boxes 0.13 mm). 4,096 geometry pairs,
+  1,347 staged manifolds, 14,069 manifolds. The overflow guard held 118 steps while the staging buffer grew (boxes:
+  none; spheres in WC-4's pour: 326), during which centres went up to 1.4 cm past a wall plane and came back. Step
+  time, wall clock over 200 settled steps: run alone 1.78 ms against 1.60 ms for the box room; inside `pnpm check`
+  (other test files share the GPU) 6.63 against 6.17 ms. Bound: 3× the box room's, holds in both.
+
+Not measured: the M1 and GTX 1080; boxes and hulls against meshes (WC-6); the effect of truncation on long capsules
+over fine meshes (2 truncated pairs in case 2; the walk queries the segment's axis-aligned box).
+
+## 2026-12-03 — Strain limits on distance elements: a hard limit row diverges, a fast-ramped penalty row settles (STE-3653, D3-2)
+
+An opt-in one-sided strain limit on distance elements (API: [Strain limits](API.md#strain-limits-d3-2-2026-12-03-ste-3653);
+design and the full acceptance table: [CLOTH_DESIGN](CLOTH_DESIGN.md) "D3-2 progress note"). Measured
+with `scripts/cloth-strain-limit.ts` (records in `docs/measurements/cloth-strain-limit-2026-12-03.json`
+and `cloth-strain-limit-cost-2026-12-03.json`) and the tests `tests/strain-limit.test.ts`,
+`tests-gpu/strain-limit.gpu.test.ts` and `tests-gpu/strain-limit-scenes.gpu.test.ts`. M4 Max, Node,
+Dawn (adapter `apple · metal-3`); other agents' GPU work shared the machine (the script lists what it
+saw). Nothing here is for the M1 or the GTX 1080.
+
+- **The design's hard limit row (λ that only pulls, Eq. 11, no stabilization) is unstable at 10
+  iterations.** On §3's sheets at 60 Hz it went non-finite on the 41 × 41 and 4 m corner-hung sheets
+  and threw the 4 m curtain to a 98% peak; the CPU reference does the same (λ near 9e3 N, divergence
+  at about 2.5 s), so it is the formulation. Stabilization at α = 0.99 was stable but weak (34, 26 and
+  7% peaks), α 0.5 unstable; dropping or capping λ, or clamping its step, did not help. **A penalty
+  row with no λ, ramped at 100 × β while it pulls, was stable everywhere and the strongest**, and is
+  what was built (`LIMIT_RAMP`); 1000 × β was worse on the curtain.
+- **It cuts the transient peak, not to the target.** Corner-hung peaks fall 1.8× to 3.8×. At 20
+  iterations and 60 Hz: 1 m at 5 cm 6.79 → 2.98%, at 2.5 cm 23.73 → 6.23%, 4 m 17.76 → 6.61%, curtain
+  4.05 → 3.93%. §9's bound (ε + 1% = 3% at 20 iterations) holds only for the 1 m sheet, and at 120 Hz
+  for it and the curtain (2.56%, 2.05%); the 2.5 cm and 4 m corner-hung sheets miss it at 120 Hz too
+  (3.70%, 3.05%).
+- **It rests cleanly.** No limit row acts in any run's last second and none switches (settled sheets
+  at 2e4 N/m rest at 0.07–1.2%); every limited run settled (KE below 1e-6 J/kg) within 6 s with no
+  rising envelope, except **the 4 m curtain at 10 iterations, 60 Hz, which the limit makes worse**
+  (11.81% against 6.89%, KE 3e-6 J/kg at 6 s, decaying).
+- **Hard elements:** with the limit added, the 4 m corner-hung hard sheet at 10 × 1 peaked at 75% and
+  did not settle, so a hard element ignores its limit and the World refuses the pair. At 20 × 1 the
+  same sheet with the limit settled (4.47% peak, 3.47 s) where it never does without (25.89%): an
+  observation only.
+- **Parity:** GPU against the reference, poses within 1.1e-6 m a step; the limit penalty within
+  1.25e-3 relative, missing the 1e-4 bound stated first (C is a difference of nearly equal f32 lengths).
+  A limit that never acts is bit-identical; one that acts only inside early iterations differs by
+  1.2e-7 m.
+- **Scenes:** the flag (ball, sway), the cape crowd (16 walking, 4 running) and a cape on a target
+  group passing a sphere, with the limit enabled locally: finite, no overflow, pins within 1.3e-7 m,
+  stretch 10.7–18.9% → 2.4–4.3%; hard attachments trail a little more (1.19 → 1.78 cm on the flag).
+- **Locking:** the fold under gravity (top and bottom rows pinned, 24 s) holds the 1 cm bound
+  (lowest point +6.7 mm at 2%, −4.5 mm at 0.5%; the limited sheets moved further from their start
+  than the unlimited one, and no row acts at rest). The drape over a sphere misses it (−2.79 cm at
+  2%, −3.91 cm at 0.5%), but its own controls (the sphere moved ±1 mm) move it 2.81 cm: the drape's
+  folds are chaotic, 2% is inside that spread and 0.5% (1,092 rows acting) outside it.
+- **Cost:** none measured. With the limit on the bench's hanging sheets at 10 iterations the step
+  makes the same 435 dispatches, and the interleaved wall time is equal within 1% at 2.5k, 10k and
+  40k particles (3.85, 3.90, 5.13 ms); isolated-step GPU time at 40k 4.72 → 4.78 ms. The first limited
+  element recompiles the solve and particle pipelines once.
 ## 2026-12-03 — Static meshes: sphere and particle contacts match an f64 oracle, no ghost bumps (STE-3343 WC-4)
 
 What was run: `tests-gpu/static-mesh.gpu.test.ts` through `World.addStaticMesh` (M4 Max, Dawn/Metal, other
@@ -487,6 +581,94 @@ Dawn). `skipRigidPrimal` would help only a crowd without dynamic props. Posing a
 application's and Three.js's, linear in bones, and not touched. Building 2,048 figures spent most of its time
 in `TargetStage3D.place` (a linear scan for free link records, quadratic over many links): a build-time cost,
 not per frame, left for a follow-up.
+
+## 2026-12-03 — GPU sleeping (S3, STE-3332)
+
+`tests-gpu/sleeping.gpu.test.ts` (bounds stated in each case before measuring) and
+`scripts/sleep-gpu.ts` (payoff); `GpuSolver3D` with `sleep: defaultSleep()`, f32, dt 1/60, the GPU's
+default parameters; M4 Max only (no claim for the M1 or GTX 1080), with other sessions' GPU test
+suites running throughout. Design and departures:
+[SLEEPING_AND_DISPATCH_DESIGN §7, S3 progress](SLEEPING_AND_DISPATCH_DESIGN.md#7-migration-as-small-prs).
+
+**Agreement with the reference** (step each island fell asleep; bound: within 25% or 60 steps,
+every reference island asleep whole):
+
+| Scene | GPU | Reference | |
+|---|---|---|---|
+| Stack (10) | 337 | 369 | met |
+| Pyramid | 364 | 366 | met |
+| Pile 3×3×3 | 111, 112, 206 | 111, 112, 222 | met |
+| Wall 6×10 | 118, 262 | 98, 242 | met |
+| Chain on slabs | 62 | 978 | **missed** |
+
+The miss is the solvers, not the rule: run without sleep for 300 steps the reference's slabs sit
+5–17 cm into each other (z 0.983, 1.940, 2.887, 3.860 for 1, 2, 3, 4) and recover slowly, which
+the depth rule holds awake; the GPU's sit under 4 cm (0.990, 1.981, 2.971, 3.961) and creep under
+1 mm/s, so both the averaged speeds and the depth are under the limits from the start.
+
+**Warm wake** against the never-slept GPU control (S2b's method and bounds: 1,200 steps, `wake()`
+on the top body with or without a 0.1 m/s tap, 600 steps; penetration +1 cm, displacement +2 cm,
+first step under 1 mm or within 1 mm of the tapped control's, no body dropping 0.25 m). All met:
+
+| Scene, tap | Control pen / disp / first mm | Sleeping pen / disp / first mm | largest drop mm |
+|---|---|---|---|
+| Stack (10), 0 | 10.5 / 0.0 / 0.00 | 17.3 / 4.0 / 0.14 | 0.7 |
+| Stack (10), 0.1 | 10.6 / 5.3 / 1.17 | 17.3 / 6.0 / 1.16 | 0.9 |
+| Stack (20), 0 | 11.3 / 0.0 / 0.00 | 10.3 / 11.9 / 0.15 | 11.9 |
+| Stack (20), 0.1 | 11.4 / 16.3 / 1.17 | 10.4 / 14.8 / 1.18 | 11.9 |
+| Pyramid, 0 | 10.6 / 1.5 / 0.00 | 17.6 / 5.2 / 0.19 | 0.8 |
+| Pyramid, 0.1 | 10.6 / 1.4 / 0.34 | 17.6 / 5.2 / 0.28 | 0.8 |
+| Wall 6×10, 0 | 10.7 / 0.1 / 0.00 | 10.7 / 7.5 / 0.21 | 7.5 |
+| Wall 6×10, 0.1 | 10.7 / 0.4 / 0.39 | 10.7 / 7.5 / 0.46 | 7.4 |
+| Chain on slabs, 0 | 10.0 / 0.0 / 0.00 | 8.2 / 6.4 / 0.25 | 6.4 |
+| Chain on slabs, 0.1 | 10.0 / 0.2 / 0.06 | 8.2 / 6.4 / 0.25 | 6.4 |
+
+Exact on the GPU: a sleeping pose is bit-identical for as long as it sleeps, with zero velocity, no
+manifold and parked joints; an island woken after 1 or 80 steps asleep, by `wake(one)` or
+`wakeAll()`, follows the same trajectory to the bit (Stack, chain on slabs, 60 steps). Woken in the
+step right after it fell asleep it differs in round-off from one woken later: its bodies still hold
+last step's colours, which a step asleep clears (colouring starts from the previous colours).
+
+**No false sleep.** The throw (awake above 5 cm), balls on 5° and 1° (awake for 600 steps), the
+pendulum (asleep at step 926 with x −3.0 mm; bound: after step 600, under 22.3 mm) and the leaning
+tower all hold. The tower uses the GPU's own threshold: 10 boxes each 0.085 m past the one below
+stand never slept, 0.088 m topple asleep or not; the reference's 0.07 m stands on the GPU. A ball
+from rest on 0.5° sleeps at step 30 on the GPU (rolling at 0.034 m/s, averaged 0.020 m/s and
+0.038 rad/s, under the limits for 0.5 s); the reference's does not only because its first step
+kicks it to 0.09 m/s, which the 16-step average carries for 14 steps.
+
+**Piles** (readback and `adapt` every 30 steps): the 1,000-box pile (10×10×10) asleep at step 570
+(reference: 1,507), 1,226 manifolds and 5,131 contacts parked; the 10,000-box pile (25×25×16) at
+steps 2,040, 2,130, 2,190, 2,250, 2,370, 2,490, 2,940, 3,030, 3,390 and 3,570 in ten runs (with and
+without `spatialSort`), and once still 9,608 awake at step 3,600 in a gate run beside other GPU work:
+until then about 9,600 bodies are one island that some few percent keep awake, and about 350 small
+islands at the edge sleep from step 300. The test's bound, first set at 3,600 steps from three runs,
+is 7,200 (120 s). 14,000 manifolds and 51,000 contacts parked, none
+overflowing the store once it is sized to hold a whole step's manifolds (a first version sized it
+to the manifold capacity and lost 3,462 records to overflow when 9,600 bodies fell asleep at once).
+The runs differ because the first steps overflow contact storage before `adapt` grows it, and which
+contacts an overflowing step drops depends on atomic order; started with storage that does not
+overflow, two runs are identical (asleep at step 2,370 both). Without `adapt` storage overflows
+every step and the pile never sleeps (the criterion skips overflowed steps), as it should.
+
+**Payoff** (`scripts/sleep-gpu.ts`: four solvers of one scene, the pile and a lone box far away,
+run 3,600 steps; then batches of 30 steps with the queue drained, interleaved over 5 rounds, 3
+batches each; median ms per step, spread min–max of the batch means; dispatches of one step):
+
+| Case | 10k ms/step | spread | of off | 1k ms/step | of off | dispatches (indirect, empty) |
+|---|---|---|---|---|---|---|
+| off (made without `sleep`) | 2.072 | 2.015–2.808 | 1.000 | 1.178 | 1.000 | 134 (104, 20); 1k 124 |
+| on, nothing allowed to sleep | 2.131 | 2.086–2.961 | 1.029 | 1.233 | 1.047 | 149 (109, 24) |
+| on, the lone box awake | 0.634 | 0.626–0.661 | 0.306 | 0.599 | 0.509 | 99 (59, 34) |
+| on, all asleep, encoded | 0.552 | 0.537–0.618 | 0.267 | 0.522 | 0.443 | 89 (49, 49) |
+| on, all asleep, quiescent | 0.001 | 0.001–0.001 | 0.000 | 0.001 | 0.001 | 0 |
+
+A sleeping world that is still encoded pays about a quarter of the awake 10k step: the per-slot
+passes over every body (grid, pair search, colouring, integration) and about 90 dispatches, half of
+them empty indirect ones, which §4.9's compaction would remove. A quiescent world (found by a
+`readSleep`, nothing changed since) encodes nothing. The sleep stage itself is 15 dispatches;
+enabled with nothing asleep it costs 3–5% here. The 1k payoff rows are from a quieter moment than
+the 10k rows (1k "off" ran at 5.4 ms/step in an earlier, busier run): compare ratios within a run.
 
 ## 2026-12-03 — Warm wake and large piles in the reference (S2b, STE-3332)
 

@@ -293,7 +293,7 @@ test('the first heightfield compiles geometryContacts\' heightfield variant (and
   const hf = world.addHeightfield({ ...field(), position: [0, -3, 0] })!;
   assert.equal(hf.shape, 'heightfield');
   assert.equal(hf.fixed, true);
-  assert.deepEqual(f.modules.slice(before), [makeGeometryContactsWGSL(true)]);
+  assert.deepEqual(f.modules.slice(before), [makeGeometryContactsWGSL(false, true)]);
   assert.equal(f.log.filter((l) => l.startsWith('layout ')).length, layouts, 'no layout made');
   assert.equal(world.solver.hasHeightfields, true);
   world.step();
@@ -319,7 +319,7 @@ test('the first heightfield compiles geometryContacts\' heightfield variant (and
     w.step();
     const n = h.modules.length;
     w.addHeightfield(field());
-    assert.deepEqual(h.modules.slice(n), [makeBroadphaseWGSL(particles, false, true), geometryArgsWGSL, makeGeometryContactsWGSL(true), emitStagedWGSL]);
+    assert.deepEqual(h.modules.slice(n), [makeBroadphaseWGSL(particles, false, true), geometryArgsWGSL, makeGeometryContactsWGSL(false, true), emitStagedWGSL]);
     assert.ok(!h.modules.includes(geometryContactsWGSL), 'not the mesh-only module');
     w.step();
     const step = h.log.slice(h.log.lastIndexOf('begin avbd3d step')).filter((l) => l.startsWith('pipe '));
@@ -397,6 +397,40 @@ test('other dynamic shapes warn once that they pass through heightfields; a prom
     assert.equal(warned.filter((m) => m.includes('stored as f32')).length, 1, warned.join('\n'));
     world.destroy();
     second.destroy();
+  } finally {
+    console.warn = warn;
+  }
+});
+
+test('with capsules, geometryContacts is the capsule and heightfield variant in either order; capsules warn for heightfields, not meshes', async () => {
+  const warned: string[] = [];
+  const warn = console.warn;
+  console.warn = (m: string) => warned.push(m);
+  try {
+    // Capsules and a mesh first, then a heightfield
+    const f = fakeDevice(8);
+    const world = await World.create({ device: f.device, maxBodies: 32 });
+    world.addCapsule({ radius: 0.1, halfLength: 0.3, position: [0, 1, 0] });
+    world.addStaticMesh(floor());
+    world.step();
+    assert.ok(f.modules.includes(makeGeometryContactsWGSL(true)));
+    const before = f.modules.length;
+    world.addHeightfield({ ...field(), position: [0, -3, 0] });
+    assert.deepEqual(f.modules.slice(before), [makeGeometryContactsWGSL(true, true)]);
+    world.step();
+    world.destroy();
+    // A heightfield first, then a capsule
+    const h = fakeDevice(8);
+    const other = await World.create({ device: h.device, maxBodies: 32 });
+    other.addHeightfield(field());
+    other.step();
+    const n = h.modules.length;
+    other.addCapsule({ radius: 0.1, halfLength: 0.3, position: [0, 3, 0] });
+    assert.ok(h.modules.slice(n).includes(makeGeometryContactsWGSL(true, true)));
+    other.step();
+    other.destroy();
+    assert.equal(warned.filter((m) => m.includes('addHeightfield: only spheres and particles')).length, 2, warned.join('\n'));
+    assert.ok(!warned.some((m) => m.includes('addStaticMesh: only')), warned.join('\n'));
   } finally {
     console.warn = warn;
   }

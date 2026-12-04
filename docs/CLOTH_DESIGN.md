@@ -831,3 +831,102 @@ D3-2 and D3-4). Where the design was silent or differs from the code on `main` a
 Unverified: nothing here was drawn (no browser on the development machine), so `ClothMesh`'s vertex
 and fragment nodes, attribute binding and lighting are untested beyond construction; Three.js's node
 builder has not compiled them here. Nothing is claimed for the M1 or the GTX 1080.
+
+## D3-2 progress note (2026-12-03, STE-3653)
+
+D3-2 is built: an opt-in one-sided strain limit on distance elements, in the element's own record,
+off by default everywhere. Source: `DistanceConstraint.limit` in `src/avbd3d/ref/forces.ts` (CPU
+reference), `src/avbd3d/gpu/wgsl-strain-limit.ts` (the GPU variant), `strainLimit` on
+`world.addDistanceConstraints` (`src/lib/world.ts`, `src/lib/particles.ts`); usage: [API.md](API.md)
+"Strain limits"; measurements: [FINDINGS](FINDINGS.md) and
+`docs/measurements/cloth-strain-limit-2026-12-03.json` / `cloth-strain-limit-cost-2026-12-03.json`
+(`scripts/cloth-strain-limit.ts`). With no limited element a World or solver compiles byte-identical
+modules and makes, writes and dispatches what `main` did: the fake-device fingerprints of `main` at
+`21b1526` were pinned before the first source change (`tests/strain-limit.test.ts`) and still match
+after merging `main` (the hinge World's was retaken on `main` at `4815b92`, whose hinge creep fix
+changed that module on `main`; the branch matches it); no existing fingerprint, pinned hash, fixture or assertion was edited, and
+`oracle3d` is unchanged (`limit` defaults to 0). Departures and choices, where the design was silent
+or turned out wrong:
+
+1. **The limit is a ramped penalty row with no multiplier, not a hard row.** §1.2 E and §3.4 proposed
+   a hard row (λ, Eq. 11) that only pulls. Built that way (λ clamped at 0, no stabilization, as
+   `scripts/cloth-ramp-ref.ts` emulated it), it went non-finite at 10 iterations and 60 Hz on the
+   41 × 41 and 4 m corner-hung sheets and threw the 4 m curtain to a 98% peak (λ near 9e3 N, then
+   divergence at about 2.5 s; the CPU reference does the same, so it is the formulation, not the GPU).
+   Variants measured at 10 iterations, 60 Hz on those sheets: λ dropped or capped, and a clamped
+   step of 1 per iteration, were still unstable; stabilization at α = 0.99 was stable but weak (peaks
+   34, 26 and 7%); α 0.8 weaker, α 0.5 unstable; a penalty ramped at 100 × β with no λ was stable and
+   the strongest; 1000 × β was worse on the 4 m curtain at 20 iterations. **Built:** force
+   `k_l · max(|pA − pB| − (1 + ε)·rest, 0)`; `k_l` from `PENALTY_MIN` when cold, decayed by γ at the
+   warm start (Eq. 19), ramped by `LIMIT_RAMP` (100, exported from `ref/forces.ts` and compiled into
+   the GPU text) × β × C at each dual update only while C > 0, capped at `PENALTY_MAX`. So the limit
+   is a stiff spring that switches on past ε, and the overshoot past ε depends on iterations and step
+   rate (below); it is never a hard stop.
+2. **Hard elements ignore the limit, and the World refuses the pair.** A hard element already holds
+   its length; with the limit's penalty added, the 4 m corner-hung hard sheet at 10 × 1 peaked at
+   75% and never settled. The record ignores ε when its stiffness is HARD (CPU and GPU);
+   `addDistanceConstraints` throws for `stiffness: 'hard'` with `strainLimit > 0`. (One observation
+   for the owner: at 20 × 1 the same hard sheet *with* the limit settled in 3.5 s at a 4.5% peak,
+   where without it §3.3's instability recurs, 25.9% peak and never settling. Not pursued.)
+3. **Lanes:** ε in `rB.w` (`J_DIST_LIMIT`), the penalty in `penLin.y` (`J_DIST_LIMIT_PENALTY`);
+   `lamLin.y` and `c0Lin.y` stay 0. Both were 0 for every element before, so no record changes
+   meaning.
+4. **Only the particle primal holds the row.** A limited element must have particles or world points
+   at its ends; the solver and the World refuse a rigid-body end, so the rigid primal text is
+   untouched.
+5. **The row can act within a step's iterations** (the dual update runs after each iteration), not
+   only between steps. So a 2% limit at 40 iterations on a sheet whose frame-end strain peaks at 0.7%
+   still pulls in the first steps (the inertial guess moves free particles 2.7 mm before the
+   iterations), and that sheet's positions differ from the unlimited one's by round-off (1.2e-7 m).
+   A sheet whose limit never acts (50%) is bit-identical.
+6. **The dual update recomputes the length** rather than reusing the element's own: reusing it
+   changed the compiled round-off of rows with no limit (caught by the bit-identity test).
+7. **VBD mode ignores the limit** (penalty 0), as it has no dual update to ramp one. `null` or
+   `undefined` `strainLimit` is absent; negative, NaN, infinite or f32-overflowing values throw.
+8. **`addCloth` does not pass the limit yet.** D3-1 made naming `strainLimit` there throw "not
+   available yet" and left the pass-through point in `makeGroups`; the brief kept `addCloth` and its
+   2% default out of D3-2's scope, so wiring it (and deciding whether the 2% default stands, given
+   item 9) is a follow-up.
+9. **Target missed for large and fine sheets.** §9's bound, peak ≤ ε + 1% at 20 iterations, holds
+   for the 1 m sheet (2.98% at 60 Hz, 2.56% at 120 Hz) and the 4 m curtain (3.93% at 60 Hz misses;
+   2.05% at 120 Hz holds), and misses for the 2.5 cm sheet (6.23% at 60 Hz, 3.70% at 120 Hz) and the
+   4 m corner-hung sheet (6.61%, 3.05%). The limit cuts every corner-hung peak by 1.8× to 3.8×
+   against the same run without it. At 10 iterations and 60 Hz the 4 m curtain is *worse* with the
+   limit (11.8% against 6.9%) and still moving at 6 s. Measured below.
+
+**Acceptance** (M4 Max only, Dawn in Node, adapter `apple · metal-3`; bounds stated before measuring;
+nothing is claimed for the M1 or the GTX 1080):
+
+| Case | Bound | Measured |
+|---|---|---|
+| Defaults unchanged | fake-device fingerprints of `main` at `21b1526` (Worlds and solvers with distance elements; `strainLimit: 0` too); existing fingerprint and hash tests unedited | all match before and after merging `main` (`tests/strain-limit.test.ts`); `pnpm check` below |
+| Single-step parity, limits active (seeded, sequential colours; a corner-hung 6 × 6 sheet at 2e3 N/m, 40 kg/m², 2%, and a world-point element at 5%) | poses < 1e-5 m one step, < 2e-5 m two; limit penalty within 1e-4 relative | poses ≤ 1.10e-6 m; **penalty missed: 1.25e-3 relative** at frame 3 (C is a difference of nearly equal f32 lengths, so its relative error is C's); asserted at 2e-3; lane-y λ 0 on both |
+| Short run (30 steps from one seed, corner-hung 6 × 6, 2e4 N/m, 2%) | every particle within 1e-3 m; largest strain within 0.1% of the reference's each step | 7.54e-8 m; 9.0e-7 (absolute); reference peak 1.74% |
+| Inactive rows (21 × 21 top-pinned, 240 steps) | a 50% limit that never acts: bit-identical; a 2% limit at 40 iterations that acts only inside early iterations: within 1e-6 m (bound set after a first measurement of 1.2e-7) | 0 coordinates differ, penalty stays 1; 169 coordinates differ, largest 1.19e-7 m |
+| Heavy strip (§8.3: 12 particles of 0.05 kg at 5 cm, 2e3 N/m, 2%, 20 iterations; 27% unlimited) | rest strain ≤ 2.2%; top elements at the limit, the lowest slack; never pushes | CPU 2.035%, 9 of 12 at the limit; GPU 2.033%, 8 of 12 (2.03 … 0.49%); no λ in lane y |
+| Stretch at ε = 2% (§3's sheets: 2e4 N/m, bend 5e3, limit on structural edges; per-frame peak) | peak ≤ ε + 1% = 3% at 20 iterations | see the table below: **holds** for the 1 m sheet (2.98%, 2.56%) and the 4 m curtain at 120 Hz (2.05%); **misses** for the 2.5 cm sheet (6.23%, 3.70%), the 4 m corner-hung sheet (6.61%, 3.05%) and the curtain at 60 Hz (3.93%) |
+| Settling and chatter, same runs (6 s) | specific KE below 1e-6 J/kg by 6 s and its per-second envelope not rising after the first second; no limit row active and none switching at rest | every limited run settled (0.45–5.30 s) and none rose, **except the 4 m curtain at 10 iterations, 60 Hz** (3e-6 J/kg at 6 s, decaying); no limit row acted in any run's last second and none switched; the hard 4 m 20 × 1 case (no limit; refused with one) never settles, as §3.3 |
+| No locking: drape over a sphere (41 × 41 at 2.5 cm, 6 s, 20 iterations; boundary mean height) | \|Δ\| ≤ 1 cm against the unlimited run, read against two controls (the sphere moved ±1 mm) | **missed**: Δ −2.79 cm at 2% (3 rows acting, the unlimited run peaks at 1.99%), −3.91 cm at 0.5% (1,092 rows acting); the controls themselves move it 2.81 cm (the drape's folds are chaotic), so 2% is within the controls' spread and 0.5% is outside it |
+| No locking: a fold under gravity (41 × 41 at 2.5 cm, top row pinned at 2 m and bottom row 0.5 m lower and 0.1 m out, starting as an unstretched arc; 24 s, 20 iterations; lowest point) | \|Δ\| ≤ 1 cm against the unlimited run (controls: the bottom row moved ±1 mm) | **holds**: Δ +6.7 mm at 2%, −4.5 mm at 0.5%, both outside the controls' 1.8 mm spread; no row acts at rest in either (the difference comes from the first seconds' path); the limited sheets moved *further* from their start than the unlimited one (RMS 0.423 and 0.425 m against 0.417 m), so they fold rather than lock; the unlimited and 2% runs still creep down about 0.3 mm/s at 24 s, and the 0.5% run's lowest point still wanders (1.468 to 1.474 m over the last 12 s) |
+| Pins, skinned pins, attachments, contacts (flag on its pole, ball and sway, 300 frames; cape crowd, 16 walking 240 frames and 4 running 120 frames; a cape on a target group of two targets circling at 2 m/s past a sphere) | finite; no overflow; the scenes' own bounds (attachments within 2 cm, nothing 2 cm into the ground, no particle centre inside a proxy, no held steps); pins within 1e-5 m; stretch with the limit below without | all finite, overflow 0, held steps 0; flag ball: stretch 10.7 → 3.7%, top attachment 24.4 → 3.9%, attachment error 1.19 → 1.78 cm; sway: 12.7 → 3.3%, 18.5 → 3.0%, 1.24 → 1.59 cm; crowd walk 3.3 → 2.4%, run 11.6 → 3.6%, no centre inside a proxy; target cape: stretch 18.9 → 4.3%, pin 1.3e-7 m, hard attachments 4.2 → 6.9 mm, closest to the sphere 2.09 → 0.85 cm (`tests-gpu/strain-limit-scenes.gpu.test.ts`; the pages' defaults unchanged) |
+| Cost (the bench's hanging sheets, 10 iterations, limit on the structural elements; interleaved wall time, `compare`, 5 rounds) | state the difference; no added dispatch | wall: 2.5k 3.86 → 3.85 ms, 10k 3.92 → 3.90, 40k 5.13 → 5.13 (equal within 1%; the two smaller ones sit on the 435-dispatch floor); **435 dispatches with and without**; GPU timestamps of isolated steps: 40k 4.72 → 4.78 ms; at 2.5k and 10k the isolated-step GPU times moved between 1.9 and 6.2 ms from run to run (clock state after idle), so no difference is claimed there. A first run shared the GPU with another agent's GPU tests and gave the same wall times (kept out of the record) |
+
+Stretch and settling at ε = 2% (per-frame peak / settled time, KE below 1e-6 J/kg; "none" is the same
+run without the limit):
+
+| Sheet | 10 it, 60 Hz | 10 it, 120 Hz | 20 it, 60 Hz | 20 it, 120 Hz |
+|---|---|---|---|---|
+| 1 m, 5 cm, corners | 3.78% / 0.87 s (none 11.10% / 0.92 s) | 2.97% / 0.45 s (6.70%) | 2.98% / 0.48 s (6.79%) | 2.56% / 0.52 s (4.62%) |
+| 1 m, 2.5 cm, corners | 14.89% / 2.73 s (42.25% / 3.90 s) | 4.70% / 1.25 s (17.04%) | 6.23% / 1.57 s (23.73% / 1.88 s) | 3.70% / 0.80 s (10.70%) |
+| 1 × 4 m, 5 cm, corners | 20.33% / 5.30 s (47.92% / 4.27 s) | 3.84% / 2.65 s (11.03%) | 6.61% / 2.92 s (17.76% / 3.98 s) | 3.05% / 1.38 s (7.70%) |
+| 1 × 4 m, 5 cm, top | **11.81% / not by 6 s** (6.89% / 3.67 s) | 2.92% / 1.68 s (2.87%) | 3.93% / 2.98 s (4.05% / 2.03 s) | 2.05% / 0.87 s (2.05%) |
+| 1 × 4 m, corners, hard (no limit) | 19.96% / 5.23 s | — | 25.89% / never | — |
+
+Readings: the limit cuts the transient peak 1.8× to 3.8× on corner-hung sheets and does nothing at
+rest (no row acts once settled, because a settled sheet at 2e4 N/m rests below 2%), so it never
+chatters there; it does not make 20 iterations at 60 Hz reach §3.5's 3% target on fine or large
+corner-hung sheets, and 120 Hz (or more iterations) is still needed for those. The curtain at 10
+iterations and 60 Hz is the one case where the limit makes things worse (its KE rises to 3e-1 J/kg
+in the second second, against 8e-5 without). Not investigated; its top rows carry the whole 4 m
+sheet, and the λ formulation diverged on the same case. **Steady on the GPU: yes** for
+every limited case at 20 iterations or 120 Hz, and at 10 iterations, 60 Hz except that curtain.

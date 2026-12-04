@@ -51,6 +51,9 @@ flowchart TD
   Collision --> Guard[Overflow guard: count, or hold the step until storage grows]
   Guard --> Solve[GPU adjacency, coloring, primal / dual iterations]
   Solve -. opt-in GpuSolverOptions.islands .-> Islands[Island labels diagnostic: union-find passes, readIslands]
+  Solver -. opt-in GpuSolverOptions.sleep, 2026-12-03 S3 .-> Sleep[Island sleeping: wake, park and probe passes; readSleep, wake, setAllowSleep]
+  Sleep --> Collision
+  Solve --> Sleep
   SDF --> Solve
   Solve --> Buffers[GPU body, joint and contact buffers]
   Buffers --> Draw[BodyMesh / ParticleMesh / ClothMesh / Three.js zero-copy drawing]
@@ -68,7 +71,7 @@ flowchart TD
   GeoBuf --> Walk["wgsl-mesh.ts BVH walk (WC-3)"]
   Solver --> GeoBuf
   Collision -. "first static mesh: routing broadphase (WC-4)" .-> GeoPairs["Geometry pairs, top of the pair buffer"]
-  GeoPairs --> GeoContacts["geometryContacts: walk + sphere/particle-triangle, staging buffer"]
+  GeoPairs --> GeoContacts["geometryContacts: walk + sphere/particle-triangle (+ capsule-triangle variant, WC-5), staging buffer"]
   Walk --> GeoContacts
   GeoContacts --> Emit["emitStaged on the contacts layout: manifolds, warm start"]
   Emit --> Guard
@@ -260,7 +263,17 @@ flowchart TD
   module holding both. A World that never adds a limited ball joint compiles byte-identical modules
   to `main` at `349c626` and makes, writes and dispatches what it did (`tests/world-swing-twist.test.ts`,
   the fake-device fingerprints of `tests/world-particles.test.ts` unedited). A custom solve module
-  refuses them. The 2D GPU solver (`GpuSolver2D`, not exported from the package) took the first
+  refuses them. Since STE-3653 D3-2 (2026-12-03) a distance element may carry an opt-in one-sided
+  strain limit in its own record (lane y, no new buffer, binding or stride): a solver whose reference
+  holds a limited `DistanceConstraint` compiles the solve module (after the hinge and swing-twist
+  variants, before the joint tuning) and the particle primal through
+  [`wgsl-strain-limit.ts`](../src/avbd3d/gpu/wgsl-strain-limit.ts), a rewrite of named lines;
+  otherwise the first `appendDistances` with a `limit` recompiles them (`enableStrainLimits`, through
+  `SolveStage3D.recompile`, which adopts nothing until every pipeline is made). Solve and topology
+  bind groups stay at 8 storage buffers. A World or solver with no limited element compiles
+  byte-identical modules and makes, writes and dispatches what `main` at `21b1526` did
+  (`tests/strain-limit.test.ts` pins those fingerprints; [Strain limits](#strain-limits-d3-2-2026-12-03-ste-3653)).
+  The 2D GPU solver (`GpuSolver2D`, not exported from the package) took the first
   parts of the same shape in PR 7 (2026-12-03, see the structure map below): its buffers are rows of
   [`avbd2d/gpu/buffer-descriptor.ts`](../src/avbd2d/gpu/buffer-descriptor.ts), made and grown by a
   [`SolverStorage2D`](../src/avbd2d/gpu/solver-storage.ts), and it encodes adjacency and colouring
@@ -320,6 +333,18 @@ flowchart TD
   do not collide with meshes yet (one warning). A World without a mesh compiles, writes and dispatches what it
   did ([`tests/mesh-variant.test.ts`](../tests/mesh-variant.test.ts)); GPU cases 2-6 in
   [`tests-gpu/static-mesh.gpu.test.ts`](../tests-gpu/static-mesh.gpu.test.ts).
+- **Capsules against static meshes (WC-5, 2026-12-03, STE-3343, §1.3-§1.5; source branch `ste-3343-capsule-mesh`
+  on `main` at `4f90688`):** capsules collide with mesh triangles through a variant of `geometryContacts`,
+  [`makeGeometryContactsWGSL(true)`](../src/avbd3d/gpu/wgsl-geometry.ts) (`CAPSULE_TRIANGLE_WGSL`,
+  `capsuleContacts`), compiled by `useGeometry` when the solver already has capsules or by
+  `useCapsuleNarrowphase` when the geometry path is already compiled; it replaces only the `geometryContacts`
+  pipeline, on the same 5-buffer layout. `closestSegmentParams` is shared with the capsule narrowphase
+  ([`wgsl-capsule.ts`](../src/avbd3d/gpu/wgsl-capsule.ts) `CLOSEST_SEGMENT_PARAMS_WGSL`, the capsule module's
+  text unchanged). Staged manifolds carry up to 2 points (the slot's two extreme points along the segment); keys
+  add `GEOMETRY_SECOND_END` (8) to the feature. `emitStaged`, the routing broadphase and the args kernels are
+  unchanged, and a mesh World without capsules compiles WC-4's modules byte for byte (SHA-256 pinned in
+  [`tests/mesh-variant.test.ts`](../tests/mesh-variant.test.ts)). GPU cases in
+  [`tests-gpu/capsule-mesh.gpu.test.ts`](../tests-gpu/capsule-mesh.gpu.test.ts).
 - **Heightfields (WC-8, 2026-12-03, STE-3343, §2, §7.2; source `main` at `6eafcf6` plus branch
   `ste-3343-heightfield`):** `World.addHeightfield(options)` ([`lib/heightfield.ts`](../src/lib/heightfield.ts),
   [`world.ts`](../src/lib/world.ts)) prepares the grid ([`queries/heightfield.ts`](../src/queries/heightfield.ts):
@@ -1007,6 +1032,11 @@ preparation API also include the reference utilities they depend on.
   is |λ|, `broken` that it was switched off. Version 2 already allowed joint types a version 1
   reader does not know, and no version 2 field changed meaning, so `BUFFER_DESCRIPTOR_VERSION`
   stays 2.
+  **Strain limits (2026-12-03, STE-3653, D3-2; additive, version stays 2):** a `T_DISTANCE` record
+  may use two words that were 0: `J_DIST_LIMIT` (`rB.w`, ε; 0: none) and `J_DIST_LIMIT_PENALTY`
+  (`penLin.y`, the limit row's penalty). The row keeps no multiplier and no C0 (`lamLin.y` and
+  `c0Lin.y` stay 0). `DISTANCE_RECORD` gains `limit` and `limitPenalty`; both constants are exported
+  from `advanced`.
   **Particle contacts (2026-12-03, STE-3654, D1-5; version stays 2):** a manifold may name a
   particle slot, always as its higher slot (`ids.x`, since `particleBase` is above every rigid
   body), with a rigid body as `ids.y`, and one `SPHERE_FEATURE` contact point; never two
@@ -1101,6 +1131,30 @@ preparation API also include the reference utilities they depend on.
   `islands: true` with fixed storage throws. Nothing sleeps: the labels are a readout for the
   sleeping work (docs/SLEEPING_AND_DISPATCH_DESIGN.md §7). The dispatch counter
   (`src/avbd3d/dispatch-count.ts`) reports these as stage `islands`.
+  **Island sleeping on the solver (2026-12-03, STE-3332 S3, source at this change; additive,
+  opt-in, not yet the public `World` API):** `new GpuSolver3D(device, ref, { sleep: defaultSleep() })`
+  (or any `SleepParams` of [`ref/sleep.ts`](../src/avbd3d/ref/sleep.ts): `linear`, `angular`,
+  `time`, optional `smooth`, `depth`, `quorum`, `warm`) puts whole islands of resting dynamic
+  bodies to sleep by the reference's rule and wakes them as it does. New on `GpuSolver3D`:
+  `sleeping` and `sleepParams`; `wake(slots)` and `wakeAll()` (the islands of those block slots
+  wake at the next step); `setAllowSleep(slots, allow)` (false keeps the slots' islands awake);
+  `await readSleep({ states? })`, type `GpuSleep3D` (`step`, `awake`, `sleeping`, `woke`,
+  `fellAsleep`, parked manifolds and contacts, `restored`, `dropped`, park and restore overflows,
+  `movers`, `retries`, `skipped`, and with `states` one state word per block slot:
+  `GpuSolver3D.asleep(states, i)`); `skippedSteps`. A read that finds every block asleep and
+  nothing moving makes the solver quiescent: `step()` then encodes nothing until the host changes
+  anything (any write, wake, target, joint, parameter). While a body sleeps its record holds mass 0
+  (`size.w`; its mass is kept by the sleep stage and put back when it wakes), zero velocity and its
+  frozen pose, so readers of `buffers().bodies` see it as a fixed body; its joints carry
+  `JOINT_PARKED` (0x100) in their info type word. Refused (throws): with fixed storage, custom
+  shaders, `sensorProof`, fixed colours (at `step`), and installing a collision backend (SDF).
+  Ignored: `reuseManifolds` (every step detects). Particles never sleep, and an island with a
+  particle stays awake; a body on a target-driven world anchor never sleeps while linked. Own
+  layouts (storage buffers: start 7, end 8, probe 4, args 3) and buffers (`sleep state`,
+  `sleep args`, `parked contacts`); the solve and topology layouts are unchanged
+  ([`sleeping.ts`](../src/avbd3d/gpu/sleeping.ts)). Without the option nothing is made,
+  compiled, bound or dispatched (fake-device fingerprints pinned from `main` 6613509 in
+  `tests/sleeping-gpu-host.test.ts`). The dispatch counter reports these as stage `sleep`.
   **Breaking in 0.3:** a joint record is `JOINT_FLOATS` = 40 floats, not 32 (it gained the rest
   rotation, `J_REST`, the rest it started with, `J_REST_START`, a yield word, `J_YIELD`, and a bend
   limit, `J_BREAK_BEND`): code reading the raw joint buffer (`readJoints`) must stride by the
@@ -2060,6 +2114,38 @@ world.update(frameSeconds);
   - Hard constraints build their multipliers over steps: a hard chain sags millimetres in its
     first steps.
 
+#### Strain limits (D3-2, 2026-12-03, STE-3653)
+
+```ts
+world.addDistanceConstraints(sheet, warpAndWeft, { stiffness: 2e4, strainLimit: 0.02 }); // ≤ about 2% past rest
+```
+
+Opt-in, absent or 0 everywhere (`addCloth` does not pass it yet: naming `strainLimit` there still
+throws "not available yet"; wiring its 2% default is a follow-up). Design and measurements:
+[CLOTH_DESIGN](CLOTH_DESIGN.md) "D3-2 progress note"; [FINDINGS](FINDINGS.md).
+
+- `strainLimit` ε ≥ 0, a finite fraction (validated: negative, NaN, ±Infinity or an f32 overflow
+  throws a `RangeError`; `null`/`undefined` are absent). With ε > 0 each element gets a second,
+  one-sided row in its own record: while |pA − pB| > (1 + ε)·rest it pulls the ends together with
+  `k_l·C`, and while slack it adds nothing. Its penalty `k_l` starts at 1, ramps at 100 × β·C each
+  dual update only while the row pulls (up to 1e10), and decays by γ at each step's warm start; it
+  keeps no multiplier. So it is a stiff finite spring that switches on past the limit, not a hard
+  stop: how far past ε a sheet goes depends on iterations and step rate (corner-hung sheets at 20
+  iterations and 60 Hz peaked at 3.0–6.6% with ε = 2%, against 6.8–23.7% without; at rest no row
+  acts).
+- Throws with `stiffness: 'hard'` (a hard element already holds its length; at the solver level a
+  hard element ignores its limit) and with a rigid-body end (`{ body }`): the limit is in the
+  particle primal only, so its ends are particles or `{ point }`s.
+- `DistanceConstraints.strainLimit` reports it; `setEnabled(false)` clears the limit row's penalty
+  with the element's (as `main` clears the element's). Removal is as before.
+- Cost: the first limited handle in a World recompiles the solve and particle pipelines once
+  (as the first hinge does); after that, no extra dispatch, buffer or binding. Step cost
+  is in [FINDINGS](FINDINGS.md) (M4 Max only).
+- Solver level: `GpuSolver3D.appendDistances` specs take `limit`; the CPU reference
+  `DistanceConstraint.limit` (opt-in, the oracle unchanged at 0) and `penaltyLimit` are what the GPU
+  is validated against (`tests-gpu/strain-limit.gpu.test.ts`). VBD mode (`solver.vbd`) ignores the
+  limit.
+
 ### Target groups (D2-1, 2026-12-03, STE-3655)
 
 Additive and opt-in on a World made with `maxTargets`; nothing changes for one made without it
@@ -2259,7 +2345,9 @@ bones.setMatrices(boneMatrices);                                  // each frame,
   Since STE-3696 (2026-12-03), opt-in `bodyFrameInertia` applies them about the capsule's own axes: it
   then rolls at 1.144 m/s² ([Body-frame inertia](#body-frame-inertia-opt-in--2026-12-03-ste-3696)).
 - **Pairs.** Capsule with box (face: two clipped ends; edge parallel within `|cos| > 0.99`: two;
-  else one point), sphere (one), particle (one), capsule (one, or up to three when nearly parallel).
+  else one point), sphere (one), particle (one), capsule (one, or up to three when nearly parallel), static mesh
+  (since WC-5, 2026-12-03: up to four manifolds of one or two points;
+  [Static meshes](#static-meshes-wc-4-2026-12-03-ste-3343)).
   Checked against the f64 reference and a closest-point oracle on 300 random pairs per kind
   (`tests-gpu/capsules.gpu.test.ts`). Capsule contacts are evaluated at the step-start rotation, like
   sphere contacts, and keep no sticking anchors.
@@ -2296,14 +2384,17 @@ level.shape;   // 'mesh'; level.fixed is true
 level.cook;    // { triangles, welded, degenerate, duplicate, boundaryEdges, activeEdges, depth, ... }
 ```
 
-- **What collides:** spheres and particles, against every triangle (face, edge and vertex regions; seams
-  between flat triangles never tilt a contact, so a ball rolls over a triangulated floor as over one box).
-  Boxes, hulls and capsules do **not** collide with meshes yet (WC-5, WC-6): adding one with a mesh warns once.
+- **What collides:** spheres, capsules (since WC-5, 2026-12-03, branch `ste-3343-capsule-mesh` on `main` at
+  `4f90688`) and particles, against every triangle (face, edge and vertex regions; seams between flat triangles
+  never tilt a contact, so a ball or a capsule rolls and slides over a triangulated floor as over one box). A
+  capsule lying on a face has two contacts (the ends of its part over the triangle), along an active edge it is
+  parallel to, two; else one; a capsule across many triangles keeps its two extreme points per normal.
+  Boxes and hulls do **not** collide with meshes yet (WC-6): adding a dynamic one with a mesh warns once.
   Raycasts hit meshes from both sides. Query snapshots refuse a World with a mesh (no query kernel yet).
   A ball can touch a mesh with up to four manifolds (one per normal); contact events still report one `begin`
   per pair and step.
-- **One-sided:** a sphere whose centre is behind a triangle by more than min(radius, 10 cm) passes through it,
-  and lands on its front if it rises past it; `doubleSided` collides from both sides.
+- **One-sided:** a sphere or capsule whose centre is behind a triangle by more than min(radius, 10 cm) passes
+  through it, and lands on its front if it rises past it; `doubleSided` collides from both sides.
 - **The body** is fixed and sits at the centre of the mesh's box (`level.position`), not at the geometry's own
   origin. `moveTo`, `setFixed`, `setSensor(true)` and the sensor and mass options throw; `remove()` frees its
   record.
@@ -2311,7 +2402,9 @@ level.cook;    // { triangles, welded, degenerate, duplicate, boundaryEdges, act
   collisions, a collision backend, custom contact shaders, a World with sensors, non-finite positions, no
   triangles left after cleaning, more than 2²¹ triangles.
 - **Cost:** the first mesh compiles four small modules and a staging buffer (288 B a geometry manifold, grown
-  like contact storage); a World that never adds one compiles, writes and dispatches exactly what it did.
+  like contact storage); a World that never adds one compiles, writes and dispatches exactly what it did. A mesh
+  and a capsule together compile one more module (the capsule variant of `geometryContacts`, either order); a
+  mesh World without capsules compiles exactly WC-4's.
   Measured on the M4 Max only: [FINDINGS](FINDINGS.md) "Static meshes".
 
 ### Heightfields (WC-8, 2026-12-03, STE-3343)

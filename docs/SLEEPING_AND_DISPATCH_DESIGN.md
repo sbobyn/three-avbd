@@ -856,6 +856,86 @@ changed: fixtures and trajectory tests pass unchanged.
   probes and the wake bounds under `defaultSleep()`. `tests/sleeping.test.ts` stays S2's oracle. The
   1,000-box pile is measured by the script, not the gate (about 90 s).
 
+**S3 progress (2026-12-03, branch `ste-3332-s3-gpu-sleeping` from `main` `6613509`, `main`
+`14731d8` merged in; M4 Max only, measured while other sessions' GPU tests ran; numbers in
+`FINDINGS.md`, 2026-12-03 "GPU sleeping"):** the first of two PRs: sleeping in `GpuSolver3D`
+(`GpuSolverOptions.sleep`, [`src/avbd3d/gpu/sleeping.ts`](../src/avbd3d/gpu/sleeping.ts)). **Remaining
+for the second:** the `World` API of §5 (`World.create({ sleep })`, `body.sleeping`, `body.wake()`,
+`allowSleep`, `capabilities.nativeSleeping`, a wake on every World command, `readSleep` in the
+World's counter cycle so quiescence engages), contact and sensor events across sleep (§4.7, S4) and
+the query snapshot's view of sleeping bodies. Compaction (§4.9, S6) is not started.
+
+- *How a body sleeps (a departure from §4.4).* Not a lifecycle bit read by sleep variants of the
+  built-in kernels: a sleeping body's record holds **mass 0** (`size.w`), its real mass kept in the
+  sleep buffer and put back when it wakes, with zero velocity and `initialPos` equal to its pose.
+  Every built-in kernel then treats it as a fixed body, which is exactly §4.4's table (no search,
+  no sleeping–sleeping or sleeping–fixed pairs, no adjacency or colour, no integration, frozen
+  pose; `warmStartBodies` moves a fixed body only by a nonzero velocity), and no built-in shader
+  text changes, so a solver without `sleep` is byte-identical trivially (fingerprints pinned from
+  `6613509` in `tests/sleeping-gpu-host.test.ts`). The cost: readers of `buffers().bodies` see a
+  sleeping body as fixed. Joints whose endpoints are all sleeping or fixed are parked by OR-ing
+  `JOINT_PARKED` (0x100) into their info type word: every joint kernel skips a type it does not
+  know, so λ and penalties stay untouched (§4.4's `dual` and `warmStartJoints` rows).
+- *Warm wake (§4.6 c, as S2b).* When an island falls asleep its manifolds with only sleeping or
+  fixed bodies are copied **whole** (32-byte manifold and 64-byte contacts, not S2b's 52 + 8 bytes:
+  the narrowphase's warm-start lookup reads the manifold's normal and the contacts' features as
+  stored) into a two-half parked store. On wake they are appended to last step's manifold list
+  before collision, so `hashInsert` and the narrowphase warm-start them as if from last step. A
+  record whose body was written (pose, rotation, size: `R_COLD`) or disabled is dropped. When the
+  island wakes in the very step after it fell asleep its manifolds are still in last step's list,
+  so the parked copies are left out (the first draft restored both: a double count, found by the
+  bit-exact resume test). Indirect arguments are zero on steps where nothing woke or fell asleep: the
+  store costs nothing per step. Its capacity is grown at `readSleep` to hold what is parked plus a
+  whole step's manifolds and contacts. Departure: the reference also drops a removed body's
+  sleeping partners' other parked manifolds; the GPU drops only the removed body's own.
+- *Wakes.* Host requests are per-slot words flushed at the step's start (wake, keep the host's
+  mass, cold, probe, allow, forbid, reset); on a step with any, a pass of their own runs before the
+  step clears the broadphase grid: requests applied, then bodies the host moved, added or removed
+  probe last step's grid (sleeping bodies have not moved since), so what they reach wakes in that
+  step. At the step's end the island pass flags sleeping islands touched by an awake body or joint,
+  and the probe runs again for GPU-side movers (fixed bodies with a velocity: kinematic or
+  target-driven). The probe tests bounding spheres grown by the step's motion and the contact margin:
+  conservative, a kinematic pusher wakes a column when the spheres meet (step 63 in the test) rather
+  than at face contact (the reference's step 100). A solver parameter change wakes everything.
+- *Criterion.* The reference's `defaultSleep()` rule: 16-step averaged velocities, the depth test
+  on the contact's stored C0, the 5% quorum, the held rule. A step whose contact storage overflowed
+  (held or counted) does not count: its islands are kept awake.
+- *Quiescence.* A `readSleep` that finds every block asleep, nothing moving and nothing changed by
+  the host since makes `step()` encode nothing until the host changes anything (`skippedSteps`).
+- *Decisions where the design was silent.* Particles never sleep, and an island with a particle
+  stays awake (cloth rarely sleeps at these limits, §4.8). A body on a target-driven world anchor
+  never sleeps while linked; a target-driven fixed body wakes what it reaches through its velocity,
+  and a teleported one through a host probe (the step after it lands: a teleport lands after
+  collision). `reuseManifolds` is ignored and fixed colours refused with sleep; fixed storage,
+  custom shaders, `sensorProof` and a collision backend (SDF) are refused with clear errors.
+- *Binding budget* (storage buffers per stage; the solve and topology layouts are unchanged, still
+  8): sleep start 7 (bodies, sleep, joint info, last step's manifolds and contacts, counters,
+  parked store), sleep end 8 (bodies, sleep, joint info, joints, the step's manifolds and contacts,
+  counters, parked store), sleep probe 4 (bodies, sleep, grid, statics), sleep args 3 (sleep,
+  counters, sleep arguments). Each also binds the params uniform. Dispatches: 15 per step (5
+  indirect), 2 more and one compute pass on a step with host requests.
+- *Measured against the bounds stated in the tests* (`tests-gpu/sleeping.gpu.test.ts`):
+  agreement with the reference within 25% or 60 steps on the Stack, Pyramid, 3×3×3 pile and 6×10
+  wall, each reference island asleep whole; **missed on the chain on slabs** (GPU 62, reference
+  978: the reference's slabs sink 5–17 cm into each other and recover slowly, which the depth rule
+  holds awake; the GPU's sink under 4 cm, never slept or not, so its rule sleeps them early). Every
+  wake trigger of the reference, each in its step (a new fixed body one step earlier than the
+  reference, through the host probe). Warm wake within S2b's bounds on all five scenes, woken by
+  `wake()` or a tap. Poses bit-identical while asleep; a woken island resumes to the bit the same
+  however long it slept, and `wake(one)` equals `wakeAll()`. No false sleep at 1° and 5°, the throw
+  apex, the pendulum, and the toppling tower at the GPU's own slowest toppling offset (0.088 m: the
+  reference's 0.07 m tower stands on the GPU never slept too). The 0.5° ball sleeps on the GPU at
+  step 30 (the reference's does not, only because its first step kicks the ball to 0.09 m/s; the S2
+  statement that a ball under about 0.8° can sleep from rest applies). The 1,000- and 10,000-box
+  piles sleep (steps 570 and 2,040–3,570 over ten runs, once not by 3,600; the test's bound is
+  7,200 steps). Determinism: two runs give the same sleep and wake steps and poses when no step overflows contact storage; steps that overflow before
+  `adapt` grows it drop contacts in atomic order, and the 10k pile's runs then differ.
+- *Payoff* (10k pile, step time against the same pile without `sleep`): enabled with nothing asleep
+  1.03×; one small island awake 0.31×; all asleep and encoded 0.27× (89 dispatches, 49 of them
+  empty indirect ones: the fixed per-step cost §4.9's compaction would remove); all asleep and
+  quiescent, nothing encoded.
+- *Reference bugs found:* none.
+
 S1, D1 and D2 are independent and each ships alone. G5's other dependencies (K3 motors, G4 CCD,
 `FEATURE_PARITY_ROADMAP.md:597`) matter for S3 onward: a motor drives a body forever (keeps its
 island awake), and speculative contacts add pairs before contact, which the island graph should

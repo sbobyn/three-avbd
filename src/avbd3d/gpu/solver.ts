@@ -7,6 +7,8 @@
 //   → colouring (compact, mark, rounds, count, scan, scatter) → joint and body warm start
 //   → iterations × (primal per colour, dual) → velocities
 //   → island labels (opt-in diagnostic, GpuSolverOptions.islands: ./islands.ts)
+//   → island sleeping (opt-in, GpuSolverOptions.sleep: ./sleeping.ts), its wake passes before
+//     collision and its criterion and parking after the solve
 //
 // Scenes are built with the 3D CPU reference (../ref) and loaded from it. The host keeps what
 // the CPU owns: body shapes (broadphase configuration), joint endpoints and no-collide pairs.
@@ -29,7 +31,7 @@ import { defaultParams, type Solver, type SolverParams } from '../ref/solver.ts'
 import {
   BODY_DIRTY, BODY_DISABLED, BODY_COLD, ARGS_ITEMS_3D, B_ANGVEL, B_INERTIAL_POS, B_INERTIAL_ROT, B_INITIAL_POS, B_INITIAL_ROT, B_MOMENT, B_POS, B_ROT, B_SIZE, B_VEL, BODY_FLOATS,
   C_CLASHING_COLORS, C_HELD_STEPS, C_MANIFOLDS, C_OVERFLOW_STEPS, C_TAIL_BODIES, CONTACT_WORDS, FLAG_DEEPEST_BOX_WITNESS, FLAG_FACE_BIAS, FLAG_SPARSE_COLORS, FLAG_MASS_PENALTY, FLAG_MATCH_NEAREST, FLAG_REUSE_CONTACTS, FLAG_REUSE_MANIFOLDS, FLAG_START_AT_REST, J_C0_ANG, J_C0_LIN, J_LAM_ANG, K_LAM, K_PEN, K_RA, K_RB, M_GEO, MANIFOLD_WORDS, SDF_ROLLING_BIT, SPARSE_COLOR_START, STICK_BIT,
-  J_BREAK_BEND, J_DIST_C0, J_DIST_LAMBDA, J_DIST_PENALTY, J_DIST_REST, J_DIST_STIFFNESS, J_LAM_LIN, J_PEN_ANG, J_PEN_LIN, J_RA, J_RB, J_REST, J_REST_START, J_YIELD, JOINT_FLOATS, PARAM_WORDS, PRELUDE_3D, SHAPE_BOX, SHAPE_CAPSULE, SHAPE_HULL, SHAPE_PARTICLE, SHAPE_SAIL, SHAPE_SPHERE, T_DISTANCE, T_JOINT, T_SPRING,
+  J_BREAK_BEND, J_DIST_C0, J_DIST_LAMBDA, J_DIST_LIMIT, J_DIST_LIMIT_PENALTY, J_DIST_PENALTY, J_DIST_REST, J_DIST_STIFFNESS, J_LAM_LIN, J_PEN_ANG, J_PEN_LIN, J_RA, J_RB, J_REST, J_REST_START, J_YIELD, JOINT_FLOATS, PARAM_WORDS, PRELUDE_3D, SHAPE_BOX, SHAPE_CAPSULE, SHAPE_HULL, SHAPE_PARTICLE, SHAPE_SAIL, SHAPE_SPHERE, T_DISTANCE, T_JOINT, T_SPRING,
   T_SWING_TWIST, J_ST_FRAME, J_ST_SWING, J_ST_SWING_LAMBDA, J_ST_SWING_PENALTY, J_ST_SWING_Y, J_ST_SWING_Z, J_ST_TWIST, J_ST_TWIST_LAMBDA, J_ST_TWIST_LOWER, J_ST_TWIST_PENALTY, J_ST_TWIST_UPPER,
   T_HINGE, J_HINGE_ANGLE, J_HINGE_AXIS, J_HINGE_LIMIT_LAMBDA, J_HINGE_LIMIT_PENALTY, J_HINGE_LOWER, J_HINGE_MOTOR_LAMBDA, J_HINGE_MOTOR_MAX_TORQUE, J_HINGE_MOTOR_PENALTY, J_HINGE_MOTOR_SPEED, J_HINGE_UPPER, J_HINGE_ANGULAR_VELOCITY,
   IA_PCOLOR,
@@ -40,6 +42,7 @@ import { isCapsule } from '../ref/capsule.ts';
 import { rotate, vec3 } from '../ref/math.ts';
 import { solveBodyAuxWGSL, sensorProofSolveWGSL, solveWGSLFor, type DistanceCode } from './wgsl-solve.ts';
 import { checkJointTuning, tuneJointsWGSL, type JointTuning } from './wgsl-joint-tuning.ts';
+import { limitSolveWGSL } from './wgsl-strain-limit.ts';
 import { bodyFrameInertiaWGSL } from './wgsl-body-inertia.ts';
 import { LARGE_FACTOR, largestSmall } from './radii.ts';
 import { estimateOverlaps } from './overlap-estimate.ts';
@@ -54,6 +57,9 @@ import { OverflowGuard3D, type OverflowGuardMode } from './overflow-guard.ts';
 import { itemName, TargetStage3D, type SkinInfluence, type TargetItem, type TargetOffset } from './targets.ts';
 import { STANDARD_SENSOR_BIT } from './sensor-preparation.ts';
 import { IslandStage3D, ISLAND_NONE } from './islands.ts';
+import { checkSleepParams, H_AWAKE, H_DROPPED, H_FELL, H_MOVERS, H_PARK_C, H_PARK_M, H_PARK_OVERFLOW, H_RESTORE_OVERFLOW, H_RESTORED, H_RETRIES, H_SKIPPED, H_SLEEPING, H_STORE, H_WOKE, HEADER_WORDS, R_ALLOW, R_COLD, R_FORBID, R_KEEP_MASS, R_PROBE, R_RESET, R_WAKE, S_SLEEPING, SleepStage3D, sleepArrays, type GpuSleep3D, type GpuSleepParams } from './sleeping.ts';
+export type { GpuSleep3D, GpuSleepParams } from './sleeping.ts';
+import type { SleepParams } from '../ref/sleep.ts';
 
 export { PHASES, type StepProfile };
 
@@ -228,6 +234,22 @@ function distanceCode(ref: Solver): DistanceCode {
   const elements = ref.forces.filter((f) => f instanceof DistanceConstraint);
   if (!elements.length) return 'none';
   return elements.some((f) => (f.bodyA !== null && !f.bodyA.particle) || !f.bodyB.particle) ? 'rigid' : 'particles';
+}
+
+/**
+ * Whether `ref` holds a distance element with a strain limit (../ref/forces.ts DistanceConstraint
+ * `limit`, ./wgsl-strain-limit.ts); throws (naming `what`) if one has an end on a rigid body: only the
+ * particle primal holds the limit row.
+ */
+function strainLimitCode(ref: Solver, what: string): boolean {
+  const limited = ref.forces.filter((f): f is DistanceConstraint => f instanceof DistanceConstraint && f.limit > 0);
+  if (limited.some((f) => (f.bodyA !== null && !f.bodyA.particle) || !f.bodyB.particle)) throw new Error(`${what}: a distance element's strain limit needs particles or a world point at its ends, not a rigid body`);
+  return limited.length > 0;
+}
+
+/** Throws unless `limit` (naming `what`) is a strain limit ε: a finite number of at least 0 (as f32; 0: none). */
+export function checkStrainLimit(limit: unknown, what: string): void {
+  if (typeof limit !== 'number' || !(limit >= 0) || !Number.isFinite(Math.fround(limit))) throw new RangeError(`${what}: strainLimit is a finite fraction of at least 0 (0: none), not ${String(limit)}`);
 }
 
 /** A hinge for `GpuSolver3D.appendHinges` (T_HINGE, ./layout.ts; ../ref/hinge.ts Hinge). */
@@ -505,6 +527,14 @@ export interface GpuSolverOptions {
    * moments are unaffected. Not with a custom solve module.
    */
   bodyFrameInertia?: boolean;
+  /**
+   * Opt-in island sleeping (docs/SLEEPING_AND_DISPATCH_DESIGN.md §4, S3; ./sleeping.ts), with the
+   * reference's thresholds (../ref/sleep.ts SleepParams: defaultSleep() is the recommended rule).
+   * Default: none, and nothing of it is made, compiled or encoded. Not with fixed storage, a custom
+   * shader module, sensorProof or fixed colours; a collision backend (SDF) is refused while on.
+   * Manifold reuse (GpuStepOptions.reuseManifolds) is ignored: every step detects.
+   */
+  sleep?: SleepParams | GpuSleepParams;
 }
 
 /** Per-body static data the host needs: broadphase radius and whether the body moves. */
@@ -780,6 +810,12 @@ export class GpuSolver3D {
    * solver compiled before hinges.
    */
   private hinge = false;
+  /**
+   * Whether the solve and particle modules hold the distance elements' strain-limit rows
+   * (./wgsl-strain-limit.ts): from the reference at construction, or since the first appendDistances
+   * with a limit (enableStrainLimits). Without one the modules are the ones solvers compiled before.
+   */
+  private strainLimit = false;
   /** GpuSolverOptions.joints, checked; null: the default modules. */
   private readonly jointTuning: Readonly<JointTuning> | null;
   /** GpuSolverOptions.bodyFrameInertia. */
@@ -986,6 +1022,25 @@ export class GpuSolver3D {
   /** The step the island labels were last made at, and the block slots they cover. */
   private islandStep = 0;
   private islandSlots = 0;
+  /** The sleep passes (./sleeping.ts), only with GpuSolverOptions.sleep. */
+  private sleepStage: SleepStage3D | null = null;
+  /** Host changes since the solver was made that sleeping must see (wakes, writes, structure, targets). */
+  private sleepEpoch = 0;
+  /** The epoch and parameters of the last encoded step, and steps skipped while quiescent. */
+  private encodedEpoch = -1;
+  private sleepParamsKey = '';
+  /** Quiescent (every block asleep, nothing moving, at the epoch recorded): steps are not encoded. */
+  private quietEpoch = -1;
+  /** Steps not encoded because the world was quiescent (GpuSolver3D.skippedSteps). */
+  skippedSteps = 0;
+  /** Slots whose sleep the solver forbids (a target moves an anchor on them), and the user's. */
+  private readonly targetNoSleep = new Map<number, number>();
+  private readonly targetJoint = new Map<number, number>();
+  private readonly userNoSleep = new Set<number>();
+  /** Fixed bodies a target drives (linkTarget { body }), by target: a teleport probes from them. */
+  private readonly targetBodies = new Map<number, number>();
+  /** The step the sleep passes last ran in. */
+  private sleepStep = 0;
   private timingCallback: ((profile: StepProfile) => void) | null = null;
   private timingBusy = false;
   private destroyed = false;
@@ -1012,6 +1067,7 @@ export class GpuSolver3D {
     this.bodyFrameInertia = options.bodyFrameInertia ?? false;
     this.distance = options.distanceElements ? 'rigid' : distanceCode(ref);
     this.hinge = ref.forces.some((f) => f instanceof Hinge);
+    this.strainLimit = strainLimitCode(ref, 'GpuSolver3D');
     if (this.hinge && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: a custom solve module (shaders.solve) has no hinge rows: use the built-in solve shaders, or no Hinge');
     this.swingTwist = ref.forces.some((f) => f instanceof SwingTwist);
     if (this.swingTwist && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: a custom solve module (shaders.solve) has no swing-twist rows: use the built-in solve shaders, or no SwingTwist');
@@ -1039,6 +1095,12 @@ export class GpuSolver3D {
     if (options.overflowGuard === 'hold' && options.fixed) throw new Error("GpuSolver3D: fixed storage budgets no held copies: overflowGuard 'hold' needs adaptive storage ('count' counts)");
     if (options.islands !== undefined && typeof options.islands !== 'boolean') throw new TypeError(`GpuSolver3D: islands is true or false, not ${String(options.islands)}`);
     if (options.islands && options.fixed) throw new Error('GpuSolver3D: fixed storage budgets no island labels: islands need adaptive storage');
+    const sleep = options.sleep === undefined ? null : checkSleepParams(options.sleep, 'GpuSolver3D');
+    if (sleep) {
+      if (options.fixed) throw new Error('GpuSolver3D: sleep is refused with fixed storage (it budgets no sleep state, and its colours are the host\'s)');
+      if (options.shaders !== undefined) throw new Error('GpuSolver3D: sleep needs the built-in shaders (a custom module may not treat a sleeping body as fixed)');
+      if (options.sensorProof) throw new Error('GpuSolver3D: sleep is refused with sensorProof');
+    }
     this.targetCapacity = maxTargets;
     this.device = device;
     this.customShaders = options.shaders !== undefined;
@@ -1160,6 +1222,11 @@ export class GpuSolver3D {
         if (gap > 0) this.device.queue.writeBuffer(this.bodyBuffer, this.bodyCount * BODY_FLOATS * 4, empty);
         this.writeParticles(particles, true);
       }
+      if (sleep) {
+        // Its own buffers, modules and layouts; the parked store starts at the contact storage's size
+        this.sleepStage = new SleepStage3D(device, this.storage, this.bodyCapacity, sleep, this.manifoldCapacity, this.contactCapacity);
+        this.sleepStage.bind();
+      }
     } catch (error) {
       this.destroy();
       throw error;
@@ -1247,7 +1314,7 @@ ${particleArgs}    ` }),
     });
     // Rigid-only solvers (no distance element) compile exactly the modules they did before D1-4
     const builtIn = this.distance === 'none' && !this.hinge && !this.swingTwist ? (this.sensorProof ? sensorProofSolveWGSL : solveBodyAuxWGSL) : solveWGSLFor(this.distance, this.hinge, this.sensorProof, this.swingTwist);
-    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? bodyFrameInertiaWGSL(tuneJointsWGSL(builtIn, this.jointTuning), this.bodyFrameInertia), custom: !!shaders.solve, particles, distance: this.distance, hinge: this.hinge, ...(this.swingTwist ? { swingTwist: true } : {}), sensorProof: this.sensorProof, ...(this.directPrimal ? { directPrimal: true } : {}), ...(this.jointTuning ? { joints: this.jointTuning } : {}), ...(this.bodyFrameInertia ? { bodyFrameInertia: true } : {}) });
+    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? bodyFrameInertiaWGSL(tuneJointsWGSL(this.strainLimit ? limitSolveWGSL(builtIn) : builtIn, this.jointTuning), this.bodyFrameInertia), custom: !!shaders.solve, particles, distance: this.distance, hinge: this.hinge, ...(this.swingTwist ? { swingTwist: true } : {}), sensorProof: this.sensorProof, ...(this.directPrimal ? { directPrimal: true } : {}), ...(this.jointTuning ? { joints: this.jointTuning } : {}), ...(this.bodyFrameInertia ? { bodyFrameInertia: true } : {}), ...(this.strainLimit ? { strainLimit: true } : {}) });
   }
 
   private allocateJoints(capacity: number): void {
@@ -1283,6 +1350,7 @@ ${particleArgs}    ` }),
     this.targets?.bind();
     this.guard?.bind(this.storage.counterBuffer, this.bodyBuffer, this.storage.jointBuffer);
     this.islands?.bind();
+    this.sleepStage?.bind();
   }
 
   // --- CPU-owned data ------------------------------------------------------------------------
@@ -1304,6 +1372,8 @@ ${particleArgs}    ` }),
       if (this.bodies[first + k]?.radius !== info.radius || this.bodies[first + k]?.dynamic !== info.dynamic) this.radiiDirty = true;
       this.bodies[first + k] = info;
       if (this.nativeSensors) this.writeNativeFlag(first + k, false);
+      // A new record: its slot's sleep state goes (waking the island it slept in); a new fixed body probes
+      this.sleepRequest(first + k, R_RESET | R_KEEP_MASS | R_PROBE | this.forbidden(first + k));
     });
     this.device.queue.writeBuffer(this.bodyBuffer, first * BODY_FLOATS * 4, f, 0, bodies.length * BODY_FLOATS);
   }
@@ -1444,6 +1514,10 @@ ${particleArgs}    ` }),
       write(B_INITIAL_POS + 3, 1);
     }
     this.manifoldsValid = false;
+    // Sleeping: a write wakes the body's island; a move or turn makes its parked contacts stale, and a
+    // fixed body moved probes the sleeping bodies it now overlaps; a mass write is the host's
+    const moved = fields.has('position') || fields.has('rotation');
+    this.sleepRequest(index, R_WAKE | (fixed ? R_KEEP_MASS : 0) | (moved ? R_COLD : 0) | ((moved || fixed) && !this.bodies[index].dynamic ? R_PROBE : 0));
   }
 
   /**
@@ -1486,6 +1560,7 @@ ${particleArgs}    ` }),
         if (rotations) for (let a = 0; a < 4; a++) f[o + B_ROT + a] = rotations[4 * i + a];
         this.lifecycle[indices[i]] = 0;
         if (this.nativeSensors) this.writeNativeFlag(indices[i], false);
+        this.sleepRequest(indices[i], R_RESET | R_KEEP_MASS | R_PROBE | this.forbidden(indices[i]));
         const was = this.bodies[indices[i]];
         if (was?.radius !== info.radius || was?.dynamic !== info.dynamic) this.radiiDirty = true;
         // Boxes now: a hull the slot collided as goes when nothing else uses it
@@ -1630,6 +1705,11 @@ ${particleArgs}    ` }),
       o.set(f.rA, J_RA);
       o[J_DIST_REST] = f.rest;
       o.set(f.rB, J_RB);
+      if (f.limit > 0) {
+        // The strain limit (lane y; ./wgsl-strain-limit.ts)
+        o[J_DIST_LIMIT] = f.limit;
+        o[J_DIST_LIMIT_PENALTY] = f.penaltyLimit;
+      }
     } else {
       o[J_PEN_LIN + 3] = f.stiffness;
       o.set(f.rA, J_RA);
@@ -1720,6 +1800,7 @@ ${particleArgs}    ` }),
     if (distanceCode(ref) !== this.distance) throw new Error('seedFrom: distance elements differ from the reference');
     if (ref.forces.some((f) => f instanceof Hinge) && !this.hinge) throw new Error('seedFrom: the reference has hinges this solver was not made with');
     if (ref.forces.some((f) => f instanceof SwingTwist) && !this.swingTwist) throw new Error('seedFrom: the reference has swing-twist joints this solver was not made with');
+    if (strainLimitCode(ref, 'seedFrom') && !this.strainLimit) throw new Error('seedFrom: the reference has strain limits this solver was not made with');
     const rigid = ref.bodies.filter((b) => !b.particle);
     const particles = ref.bodies.filter((b) => b.particle);
     // Unsorted: rigid bodies in the reference's order from 0, particles from particleBase
@@ -1767,6 +1848,11 @@ ${particleArgs}    ` }),
     counters[C_CONTACTS] = n;
     counters[C_MANIFOLDS] = manifolds.length;
     this.device.queue.writeBuffer(this.storage.counterBuffer, 0, counters);
+    // Seeded afresh: every slot's sleep state goes
+    if (this.sleepStage) {
+      for (let i = 0; i < this.blockSlots; i++) this.sleepRequest(i, R_RESET | R_KEEP_MASS | this.forbidden(i));
+      this.wakeAll();
+    }
   }
 
   /**
@@ -2041,6 +2127,7 @@ ${particleArgs}    ` }),
     this.device.queue.writeBuffer(this.storage.jointBuffer, slot * JOINT_FLOATS * 4, o);
     this.device.queue.writeBuffer(this.storage.infoBuffer, slot * 16, this.info, slot * 4, 4);
     this.noCollide(a, b, slot);
+    this.wakeJointEnds([slot]);
     return slot;
   }
 
@@ -2206,8 +2293,33 @@ ${particleArgs}    ` }),
     if (this.hinge) return;
     if (this.destroyed) throw new Error('Solver is destroyed');
     if (this.solve.custom) throw new Error('GpuSolver3D: a custom solve module (shaders.solve) has no hinge rows: use the built-in solve shaders');
-    this.solve.recompile(bodyFrameInertiaWGSL(tuneJointsWGSL(solveWGSLFor(this.distance, true, this.sensorProof, this.swingTwist), this.jointTuning), this.bodyFrameInertia), true, this.nativeSensors, this.swingTwist);
+    this.solve.recompile(this.builtInSolveCode(true, this.swingTwist, this.strainLimit), true, this.nativeSensors, this.swingTwist);
     this.hinge = true;
+  }
+
+  /** The built-in solve module with or without the hinge, swing-twist and strain-limit rows, tuned. */
+  private builtInSolveCode(hinge: boolean, swingTwist: boolean, strainLimit: boolean): string {
+    const code = solveWGSLFor(this.distance, hinge, this.sensorProof, swingTwist);
+    return bodyFrameInertiaWGSL(tuneJointsWGSL(strainLimit ? limitSolveWGSL(code) : code, this.jointTuning), this.bodyFrameInertia);
+  }
+
+  /**
+   * Compile the strain-limit variant of the solve and particle modules (and of the native-sensor
+   * ones, when sensors are on), once; appendDistances does on its first limited element. A failure
+   * leaves the solver as it was. Needs the distance code and particles.
+   */
+  enableStrainLimits(): void {
+    if (this.strainLimit) return;
+    if (this.destroyed) throw new Error('Solver is destroyed');
+    if (this.distance === 'none' || this.solve.custom) throw new Error('GpuSolver3D: strain limits need the distance-element code (GpuSolverOptions.distanceElements) and the built-in solve shaders');
+    if (!this.particleCapacity) throw new Error('GpuSolver3D: strain limits need a particle region (maxParticles)');
+    this.solve.recompile(this.builtInSolveCode(this.hinge, this.swingTwist, true), this.hinge, this.nativeSensors, this.swingTwist, true);
+    this.strainLimit = true;
+  }
+
+  /** Whether the solve modules hold the strain-limit rows (enableStrainLimits). */
+  get strainLimitCode(): boolean {
+    return this.strainLimit;
   }
 
   /**
@@ -2264,7 +2376,7 @@ ${particleArgs}    ` }),
     if (this.swingTwist) return;
     if (this.destroyed) throw new Error('Solver is destroyed');
     if (this.solve.custom) throw new Error('GpuSolver3D: a custom solve module (shaders.solve) has no swing-twist rows: use the built-in solve shaders');
-    this.solve.recompile(bodyFrameInertiaWGSL(tuneJointsWGSL(solveWGSLFor(this.distance, this.hinge, this.sensorProof, true), this.jointTuning), this.bodyFrameInertia), this.hinge, this.nativeSensors, true);
+    this.solve.recompile(this.builtInSolveCode(this.hinge, true, this.strainLimit), this.hinge, this.nativeSensors, true);
     this.swingTwist = true;
   }
 
@@ -2287,6 +2399,7 @@ ${particleArgs}    ` }),
   setHingeMotor(slot: number, speed: number, maxTorque: number): void {
     if (!(Number.isInteger(slot) && slot >= 0 && slot < this.jointCount && this.info[slot * 4] === T_HINGE)) throw new Error(`setHingeMotor: joint slot ${slot} is not a hinge`);
     if (maxTorque !== 0) checkHingeMotor(speed, maxTorque, 'setHingeMotor');
+    this.wakeJointEnds([slot]);
     this.device.queue.writeBuffer(this.storage.jointBuffer, (slot * JOINT_FLOATS + J_HINGE_MOTOR_LAMBDA) * 4, new Float32Array([0]));
     this.device.queue.writeBuffer(this.storage.jointBuffer, (slot * JOINT_FLOATS + J_HINGE_MOTOR_SPEED) * 4, new Float32Array([maxTorque === 0 ? 0 : speed, maxTorque]));
   }
@@ -2301,20 +2414,30 @@ ${particleArgs}    ` }),
    * block slots, `a` = -1 for the world point `rA`: each holds its anchors `rest` apart, hard
    * (`stiffness` Infinity: λ) or ramped to `stiffness` (N/m), anchors body-local (0 on a particle).
    * Needs the distance code (distanceElements, or one in the reference; an element on a rigid
-   * body the rigid rows). Checked before any slot is taken. Returns their slots.
+   * body the rigid rows). `limit` (opt-in, STE-3653 D3-2; default 0: none) is a strain limit ε on
+   * an element between particles or a particle and the world: the first such element compiles the
+   * strain-limit variant (enableStrainLimits). Checked before any slot is taken. Returns their slots.
    */
-  appendDistances(specs: { a: number; b: number; rA: ArrayLike<number>; rB: ArrayLike<number>; stiffness: number; rest: number }[]): number[] {
+  appendDistances(specs: { a: number; b: number; rA: ArrayLike<number>; rB: ArrayLike<number>; stiffness: number; rest: number; limit?: number }[]): number[] {
     if (this.distance === 'none') throw new Error('appendDistances: this solver has no distance-element code (GpuSolverOptions.distanceElements)');
-    for (const [k, { a, b, stiffness, rest }] of specs.entries()) {
+    let limited = false;
+    for (const [k, { a, b, stiffness, rest, limit }] of specs.entries()) {
       if (!((a === -1 || this.isBlock(a)) && this.isBlock(b) && a !== b)) throw new Error(`appendDistances: spec ${k}: ${a} and ${b} are not two blocks in the solver (a may be -1, the world)`);
       if (this.distance !== 'rigid' && ((a >= 0 && a < this.bodyCount) || b < this.bodyCount)) throw new Error(`appendDistances: spec ${k}: this solver has no distance rows on rigid bodies`);
       if (!(stiffness > 0) || !(rest >= 0 && Number.isFinite(Math.fround(rest)))) throw new Error(`appendDistances: spec ${k}: stiffness is above 0 (Infinity: hard) and rest a finite length of at least 0`);
+      if (limit !== undefined) {
+        checkStrainLimit(limit, `appendDistances: spec ${k}`);
+        if (limit > 0 && ((a >= 0 && a < this.bodyCount) || b < this.bodyCount)) throw new Error(`appendDistances: spec ${k}: a strain limit needs particles or a world point at its ends, not a rigid body`);
+        if (limit > 0) limited = true;
+      }
     }
+    if (limited) this.enableStrainLimits();
     return this.appendConstraints(specs.length, (k, o) => {
-      const { a, b, rA, rB, stiffness, rest } = specs[k];
+      const { a, b, rA, rB, stiffness, rest, limit } = specs[k];
       o[J_DIST_STIFFNESS] = finite(stiffness);
       o.set([rA[0], rA[1], rA[2], rest], J_RA);
       o.set([rB[0], rB[1], rB[2]], J_RB);
+      if (limit) o[J_DIST_LIMIT] = limit;
       return [T_DISTANCE, a, b];
     });
   }
@@ -2324,6 +2447,7 @@ ${particleArgs}    ` }),
     for (const slot of slots) if (!(Number.isInteger(slot) && slot >= 0 && slot < this.jointCount && this.info[slot * 4] === T_DISTANCE)) throw new Error(`setDistanceStiffness: joint slot ${slot} is not a distance element`);
     if (!(stiffness >= 0)) throw new RangeError(`setDistanceStiffness: stiffness is at least 0, not ${stiffness}`);
     const penalty = new Float32Array([0, 0, 0, finite(stiffness)]);
+    this.wakeJointEnds(slots);
     for (const slot of slots) {
       this.device.queue.writeBuffer(this.storage.jointBuffer, (slot * JOINT_FLOATS + J_DIST_PENALTY) * 4, penalty);
       this.device.queue.writeBuffer(this.storage.jointBuffer, (slot * JOINT_FLOATS + J_DIST_LAMBDA) * 4, new Float32Array(1));
@@ -2396,6 +2520,7 @@ ${particleArgs}    ` }),
       this.device.queue.writeBuffer(this.storage.infoBuffer, slots[k] * 16, this.info, slots[k] * 4, (e - k) * 4);
       k = e;
     }
+    this.wakeJointEnds(slots);
     return slots;
   }
 
@@ -2409,8 +2534,11 @@ ${particleArgs}    ` }),
     this.directEpoch++;
     const order = [...new Set(Array.from(slots))].filter((slot) => slot < this.jointCount && this.info[slot * 4] !== T_NONE).sort((x, y) => x - y);
     if (!order.length) return;
+    // Removing a joint wakes both endpoints' islands (before their info goes)
+    this.wakeJointEnds(order);
     for (const slot of order) {
       this.worldAnchorRows.delete(slot);
+      this.releaseTargetNoSleep(slot);
       // A target link would write into the slot's next joint
       this.targets?.unlink({ joint: slot });
       this.info.set([T_NONE, -1, -1, 0], slot * 4);
@@ -2456,6 +2584,7 @@ ${particleArgs}    ` }),
    */
   setFilters(indices: ArrayLike<number>, groups: ArrayLike<number>, collidesWith: ArrayLike<number>): void {
     this.manifoldsValid = false;
+    for (let k = 0; k < indices.length; k++) this.sleepRequest(indices[k], R_WAKE);
     for (let k = 0; k < indices.length; ) {
       let e = k + 1;
       while (e < indices.length && indices[e] === indices[e - 1] + 1) e++;
@@ -2491,6 +2620,7 @@ ${particleArgs}    ` }),
       if (rates && !(rate(linear[k]) && rate(angular[k]))) throw new Error('GpuSolver3D.setBodyAux: damping rates must be finite (as f32) and at least 0');
     }
     const stride = BODY_AUX_FLOATS * 4;
+    for (let k = 0; k < indices.length; k++) this.sleepRequest(indices[k], R_WAKE);
     for (let k = 0; k < indices.length; ) {
       let e = k + 1;
       while (e < indices.length && indices[e] === indices[e - 1] + 1) e++;
@@ -2648,6 +2778,7 @@ ${particleArgs}    ` }),
     }
     const batch = new Map(slots.map((i, k) => [i, values[k]]));
     if (!this.nativeSensors && ![...batch.values()].some(Boolean)) return;
+    for (const i of batch.keys()) this.sleepRequest(i, R_WAKE);
     this.ensureNativeSensors();
     for (const [i, flag] of batch) this.writeNativeFlag(i, flag);
   }
@@ -2676,6 +2807,7 @@ ${particleArgs}    ` }),
 
   /** Move the world anchor of a world joint (the mouse drag). */
   setWorldAnchor(slot: number, p: ArrayLike<number>): void {
+    this.wakeJointEnds([slot]);
     this.device.queue.writeBuffer(this.storage.jointBuffer, (slot * JOINT_FLOATS + J_RA) * 4, new Float32Array([p[0], p[1], p[2]]));
   }
 
@@ -2700,6 +2832,12 @@ ${particleArgs}    ` }),
    */
   writeTargets(first: number, poses: ArrayLike<number>, options: { teleport?: boolean } = {}): void {
     this.targetStage('writeTargets').write(first, poses, options.teleport === true);
+    this.sleepEpoch++;
+    // A teleported body proxy jumps with no velocity: it probes the sleeping bodies it lands on
+    if (options.teleport === true && this.sleepStage) {
+      const last = first + Math.floor(poses.length / 7);
+      for (const [body, target] of this.targetBodies) if (target >= first && target < last) this.sleepRequest(body, R_PROBE);
+    }
   }
 
   /**
@@ -2734,6 +2872,9 @@ ${particleArgs}    ` }),
     const targets = this.targetStage('linkTarget');
     this.checkLinkItem(item, 'linkTarget');
     targets.link(target, item, offset);
+    if ('joint' in item) this.holdTargetNoSleep(item.joint);
+    if ('body' in item && this.sleepStage) this.targetBodies.set(item.body, target);
+    this.sleepEpoch++;
   }
 
   /**
@@ -2750,6 +2891,8 @@ ${particleArgs}    ` }),
     if (item !== null && typeof item === 'object' && 'body' in item) throw new TypeError('linkSkin: the item is { joint } or { particle } (a body follows one target: linkTarget)');
     this.checkLinkItem(item, 'linkSkin');
     targets.linkSkin(item, influences);
+    if ('joint' in item) this.holdTargetNoSleep(item.joint);
+    this.sleepEpoch++;
   }
 
   /** linkTarget's and linkSkin's checks of the item (a world anchor, a fixed body, a pinned particle). */
@@ -2778,6 +2921,9 @@ ${particleArgs}    ` }),
   unlinkTarget(item: TargetItem): void {
     const targets = this.targetStage('unlinkTarget');
     if (!targets.unlink(item)) throw new Error(`unlinkTarget: ${itemName(item)} is not linked to a target`);
+    if ('joint' in item) this.releaseTargetNoSleep(item.joint);
+    if ('body' in item) this.targetBodies.delete(item.body);
+    this.sleepEpoch++;
     const zero = new Float32Array(3);
     if ('body' in item) {
       this.device.queue.writeBuffer(this.bodyBuffer, (item.body * BODY_FLOATS + B_VEL) * 4, zero);
@@ -2789,9 +2935,146 @@ ${particleArgs}    ` }),
   disableConstraint(slot: number): void {
     this.manifoldsValid = false;
     this.directEpoch++;
+    this.wakeJointEnds([slot]);
     this.device.queue.writeBuffer(this.storage.jointBuffer, (slot * JOINT_FLOATS + J_PEN_LIN) * 4, new Float32Array(8));
     this.device.queue.writeBuffer(this.storage.jointBuffer, (slot * JOINT_FLOATS + J_LAM_LIN) * 4, new Float32Array(3));
     this.device.queue.writeBuffer(this.storage.jointBuffer, (slot * JOINT_FLOATS + J_LAM_ANG) * 4, new Float32Array(3));
+  }
+
+  // --- Sleeping (GpuSolverOptions.sleep, ./sleeping.ts) ----------------------------------------
+
+  /** Whether this solver sleeps islands (made with GpuSolverOptions.sleep). */
+  get sleeping(): boolean {
+    return this.sleepStage !== null;
+  }
+
+  /** The sleep thresholds this solver was made with (null without sleep). */
+  get sleepParams(): Readonly<GpuSleepParams> | null {
+    return this.sleepStage?.params ?? null;
+  }
+
+  private sleepRequest(slot: number, bits: number): void {
+    if (!this.sleepStage) return;
+    this.sleepStage.request(slot, bits);
+    this.sleepEpoch++;
+  }
+
+  /** R_FORBID for a slot the user or a target keeps awake (a reset clears the GPU's flag; this sets it again). */
+  private forbidden(slot: number): number {
+    return this.userNoSleep.has(slot) || this.targetNoSleep.has(slot) ? R_FORBID : 0;
+  }
+
+  /** Wake the islands of both endpoints of each joint slot (made, removed or changed). */
+  private wakeJointEnds(slots: ArrayLike<number>): void {
+    if (!this.sleepStage) return;
+    for (let k = 0; k < slots.length; k++) {
+      const j = slots[k];
+      for (const e of [this.info[j * 4 + 1], this.info[j * 4 + 2]]) if (e >= 0) this.sleepRequest(e, R_WAKE);
+    }
+  }
+
+  /** A target moves an anchor of joint slot j: its body never sleeps while linked. */
+  private holdTargetNoSleep(j: number): void {
+    if (!this.sleepStage) return;
+    const b = this.info[j * 4 + 2];
+    if (b < 0) return;
+    this.targetJoint.set(j, b);
+    this.targetNoSleep.set(b, (this.targetNoSleep.get(b) ?? 0) + 1);
+    this.sleepRequest(b, R_WAKE | R_FORBID);
+  }
+
+  private releaseTargetNoSleep(j: number): void {
+    const b = this.targetJoint.get(j);
+    if (b === undefined) return;
+    this.targetJoint.delete(j);
+    const n = (this.targetNoSleep.get(b) ?? 1) - 1;
+    if (n > 0) this.targetNoSleep.set(b, n);
+    else {
+      this.targetNoSleep.delete(b);
+      if (!this.userNoSleep.has(b)) this.sleepRequest(b, R_ALLOW);
+    }
+  }
+
+  /** Wake the islands of block slots `slots` at the next step (an awake body's still time restarts). */
+  wake(slots: ArrayLike<number>): void {
+    if (!this.sleepStage) throw new Error('GpuSolver3D.wake: made without sleep (GpuSolverOptions.sleep)');
+    for (let k = 0; k < slots.length; k++) {
+      const i = slots[k];
+      if (!(Number.isInteger(i) && i >= 0 && i < this.blockSlots)) throw new RangeError(`GpuSolver3D.wake: slot ${i} is not a block slot`);
+    }
+    for (let k = 0; k < slots.length; k++) this.sleepRequest(slots[k], R_WAKE);
+  }
+
+  /** Wake every island at the next step. */
+  wakeAll(): void {
+    if (!this.sleepStage) throw new Error('GpuSolver3D.wakeAll: made without sleep (GpuSolverOptions.sleep)');
+    this.sleepStage.wakeAll();
+    this.sleepEpoch++;
+  }
+
+  /** Whether block slots `slots` may sleep (default true): false keeps their islands awake (and wakes them). */
+  setAllowSleep(slots: ArrayLike<number>, allow: boolean): void {
+    if (!this.sleepStage) throw new Error('GpuSolver3D.setAllowSleep: made without sleep (GpuSolverOptions.sleep)');
+    if (typeof allow !== 'boolean') throw new TypeError('GpuSolver3D.setAllowSleep: allow is true or false');
+    for (let k = 0; k < slots.length; k++) {
+      const i = slots[k];
+      if (!(Number.isInteger(i) && i >= 0 && i < this.blockSlots)) throw new RangeError(`GpuSolver3D.setAllowSleep: slot ${i} is not a block slot`);
+    }
+    for (let k = 0; k < slots.length; k++) {
+      const i = slots[k];
+      if (allow) this.userNoSleep.delete(i);
+      else this.userNoSleep.add(i);
+      this.sleepRequest(i, allow ? (this.targetNoSleep.has(i) ? 0 : R_ALLOW) : R_WAKE | R_FORBID);
+    }
+  }
+
+  /**
+   * What the last encoded step's sleep passes counted, and with `states` each block slot's state
+   * word (bit S_SLEEPING: asleep). A readback, so at most as fresh as the last submitted step. A
+   * read that finds every block asleep, nothing moving or woken, and nothing changed by the host
+   * since that step makes the solver quiescent: later steps are not encoded (they would change
+   * nothing) until the host changes anything (skippedSteps counts them).
+   */
+  async readSleep(options: { states?: boolean } = {}): Promise<GpuSleep3D> {
+    const stage = this.sleepStage;
+    if (!stage) throw new Error('GpuSolver3D.readSleep: made without sleep (GpuSolverOptions.sleep)');
+    const step = this.sleepStep;
+    const epoch = this.encodedEpoch;
+    const slots = this.blockSlots;
+    const o = sleepArrays(this.bodyCapacity);
+    const words = new Uint32Array(await this.read(stage.sleepBuffer, (options.states ? o.state + slots : HEADER_WORDS) * 4));
+    const cur = words[H_STORE];
+    const out: GpuSleep3D = {
+      step,
+      awake: words[H_AWAKE],
+      sleeping: words[H_SLEEPING],
+      woke: words[H_WOKE],
+      fellAsleep: words[H_FELL],
+      parkedManifolds: words[H_PARK_M + cur],
+      parkedContacts: words[H_PARK_C + cur],
+      restored: words[H_RESTORED],
+      dropped: words[H_DROPPED],
+      parkOverflow: words[H_PARK_OVERFLOW],
+      restoreOverflow: words[H_RESTORE_OVERFLOW],
+      movers: words[H_MOVERS],
+      retries: words[H_RETRIES],
+      skipped: words[H_SKIPPED],
+    };
+    if (options.states) out.states = words.slice(o.state, o.state + slots);
+    if (step > 0 && out.awake === 0 && out.movers === 0 && out.woke === 0 && epoch === this.sleepEpoch && !stage.pending) this.quietEpoch = epoch;
+    // The store holds what is parked plus a whole step's manifolds and contacts (all of them can
+    // fall asleep at once): grow it when it does not (as adapt grows contact storage)
+    const needM = out.parkedManifolds + this.manifoldCapacity;
+    const needC = out.parkedContacts + this.contactCapacity;
+    if (!this.destroyed && (stage.parkedManifolds < needM || stage.parkedContacts < needC)) {
+      stage.growParked(Math.max(stage.parkedManifolds, Math.ceil(1.25 * needM)), Math.max(stage.parkedContacts, Math.ceil(1.25 * needC)));
+    }
+    return out;
+  }
+
+  /** Whether block slot i was asleep at the last readSleep({ states: true }). */
+  static asleep(states: Uint32Array, i: number): boolean {
+    return (states[i] & S_SLEEPING) !== 0;
   }
 
   // --- Step ------------------------------------------------------------------------------------
@@ -2880,6 +3163,7 @@ ${particleArgs}    ` }),
    * backend carries them over itself (SdfCollisionBridge.grown does). */
   /** Reject before allocating/destroying a backend that cannot interpret lifecycle state. */
   assertBackendSwitchAllowed(): void {
+    if (this.sleepStage) throw new Error('GpuSolver3D: collision backends (SDF) are refused with sleep (sleeping relies on the built-in broadphase and narrowphase)');
     // Particles collide through the built-in broadphase and narrowphase only (D1-5)
     if (this.particleCapacity > 0) throw new Error('GpuSolver3D: collision backends are refused with a particle region (particles collide through the built-in narrowphase only)');
     if (this.sensorProof) throw new Error('sensorProof refuses collision backends');
@@ -2895,6 +3179,8 @@ ${particleArgs}    ` }),
     if (this.collisionBackend || this.customShaders) throw new Error('Body lifecycle requires built-in standard shaders');
     this.lifecycle[index] = bits;
     this.directEpoch++;
+    // Disabled or enabled: its island wakes, its parked contacts go, and as a fixed body it probes (a removed support)
+    this.sleepRequest(index, R_WAKE | R_COLD | R_PROBE);
     this.device.queue.writeBuffer(this.bodyBuffer, (index * BODY_FLOATS + B_INITIAL_POS + 3) * 4, new Float32Array([BODY_DIRTY | bits]));
     this.device.queue.writeBuffer(this.storage.colorBuffer, index * 4, new Uint32Array([NO_COLOR]));
     this.manifoldsValid = false;
@@ -2923,6 +3209,21 @@ ${particleArgs}    ` }),
     const fraction = options.targetFraction ?? 1;
     if (!(typeof fraction === 'number' && fraction >= 0 && fraction <= 1)) throw new RangeError(`step: targetFraction is from 0 to 1, not ${fraction}`);
     this.targetFraction = fraction;
+    if (this.sleepStage) {
+      if (this.fixedColors) throw new Error('GpuSolver3D.step: fixed colours are refused with sleep (they would colour sleeping bodies)');
+      // A solver parameter changed (gravity, dt, iterations, ...): every island wakes (the thresholds are not solver parameters)
+      const key = JSON.stringify(this.params);
+      if (key !== this.sleepParamsKey) {
+        if (this.sleepParamsKey !== '') this.wakeAll();
+        this.sleepParamsKey = key;
+      }
+      // Quiescent since the last readSleep and nothing changed: a step would change nothing
+      if (this.quietEpoch === this.sleepEpoch && this.encodedEpoch === this.sleepEpoch && !this.sleepStage.pending) {
+        this.stepCount++;
+        this.skippedSteps++;
+        return;
+      }
+    }
     // (Checked, and its variants compiled, before anything of this step is written)
     this.particleSpeculation = this.speculativeDistance();
     let liveWorldAnchors = false;
@@ -2935,7 +3236,7 @@ ${particleArgs}    ` }),
     // The witness is its own narrowphase module: made on the first enable, refused over custom contacts
     if (witnessChanged) this.collision.useBoxWitness(this.params.deepestBoxWitness);
     // An SDF backend writes its own contacts each step; manifold reuse applies to the built-in narrowphase.
-    const reuseManifolds = !witnessChanged && !this.sensorProof && !this.nativeSensors && !this.collisionBackend && !!options.reuseManifolds && this.manifoldsValid && this.collision.hasReuseManifolds;
+    const reuseManifolds = !witnessChanged && !this.sensorProof && !this.nativeSensors && !this.collisionBackend && !this.sleepStage && !!options.reuseManifolds && this.manifoldsValid && this.collision.hasReuseManifolds;
     if (this.particleSpeculation !== this.gridSpeculation) this.radiiDirty = true;
     // D2: whether any rigid slot holds a body with mass; every change to one sets radiiDirty
     if (this.skipRigidPrimal && this.radiiDirty) {
@@ -2975,6 +3276,7 @@ ${particleArgs}    ` }),
     const B = this.blockSlots;
     const J = this.jointCount;
     const encoder = this.device.createCommandEncoder({ label: 'avbd3d step' });
+    this.sleepStage?.encodeRequests(encoder, cur, B);
     if (!reuseManifolds) {
       encoder.clearBuffer(this.storage.gridBuffer, 0, (2 * this.storage.tableSize + 1) * 4);
       encoder.clearBuffer(this.storage.tableBuffer);
@@ -2995,8 +3297,9 @@ ${particleArgs}    ` }),
       phase++;
     };
 
-    // Collision
+    // Collision (with sleep, the wake passes first: woken islands' parked contacts become last step's)
     beginPhase();
+    this.sleepStage?.encodeStart(pass, cur, B);
     const collide = this.collisionInput;
     collide.parity = cur;
     // Every block slot: particles collide with rigid bodies (D1-5, DEFORMABLES_DESIGN §5), and the
@@ -3040,6 +3343,12 @@ ${particleArgs}    ` }),
       this.islands.encode(pass, cur, B);
       this.islandStep = this.stepCount;
       this.islandSlots = B;
+    }
+    // Sleep: the criterion over this step's constraints and velocities, then what falls asleep parks
+    if (this.sleepStage) {
+      this.sleepStage.encodeEnd(pass, cur, B);
+      this.sleepStep = this.stepCount;
+      this.encodedEpoch = this.sleepEpoch;
     }
     pass.end();
 
@@ -3384,6 +3693,7 @@ ${particleArgs}    ` }),
     this.worldAnchorRows.clear();
     this.solve?.release();
     this.islands?.destroy();
+    this.sleepStage?.destroy();
     this.collisionBackend?.destroy();
     this.collisionBackend = null;
     this.guard?.destroy();
