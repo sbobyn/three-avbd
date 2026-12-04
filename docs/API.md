@@ -3477,7 +3477,11 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
     touching contact.
   - Contact events count any manifold as touching. With CCD, a fast body's begin event comes one step early, from the
     speculative manifold, with the impulse of that step: 0.43 of a 5 N·s impact in the events test.
-- **Cost.** <!-- CCD-COST-API -->
+- **Cost.** Nothing while off: no module is compiled.
+  - Once on, on the M4 Max (FINDINGS): a settled pile of 10,000 boxes is 5-8% slower (1.70 to 1.83 ms a step), and
+    WC-6's 4,096-body mesh pour 1-2% slower.
+  - More pairs and contacts only near fast bodies. A sweep reaching past the cell walk is capped and reported, not
+    walked further.
 - **Behaviour changes when on.**
   - Scenes that drop bodies faster than `minSpeed` onto fixed bodies land differently from the start, and chaotic ones
     then diverge (FINDINGS).

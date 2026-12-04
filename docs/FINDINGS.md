@@ -100,7 +100,25 @@ floor" is not met.
   - Bridge, Breakable and Soft Body diverge (the bridge's top body ends 0.26 m lower). In these scenes bodies are
     dropped faster than 2 m/s onto fixed bodies, and the earlier landing then grows through a chaotic scene.
 
-**Cost.** <!-- CCD-COST -->
+**Cost** (`scripts/ccd-cost.ts`, `minSpeed` 2; on and off Worlds of the same scene, interleaved batches of 30 steps,
+median ms per step and min–max of the batch means):
+
+| scene | off | ccd | ratio |
+|---|---|---|---|
+| pile of 10,000 boxes, settled (sleep-world's pile, no sleep) | 1.697 (1.352–1.926) | 1.834 (1.631–1.954) | 1.081 |
+| the same, the earlier run | 1.775 (1.352–1.816) | 1.872 (1.650–1.947) | 1.055 |
+| mesh pour, falling (from step 30) | 5.696 (5.247–5.711) | 5.765 (5.626–5.882) | 1.012 |
+| mesh pour, settled (after 900 steps) | 5.408 (5.394–5.649) | 5.502 (5.473–5.686) | 1.017 |
+
+- **Where the cost is.** Manifold and contact counts are within 0.5% of off, and no sweep capped its reach. With no
+  fast body in the settled pile, the 5-8% is the variant's per-pair speed test and the larger kernels.
+  - The mesh pour (4,096 boxes and hulls in a room of 10,800 triangles, WC-6's scene) pays 1-2%. Its time is in
+    `geometryContacts`, which this slice does not change.
+- **How clean the runs are.** The rows are from the only stretches with no other GPU or test process on the machine,
+  checked every 5 s.
+  - The script's later rows (the box room) and two repeats overlapped other sessions' test runs, at 2-15× the times,
+    and are discarded.
+  - So the box room's cost and the run-to-run spread are not measured. The M1 and GTX 1080 are not measured either.
 
 **Not covered by this slice** (WORLD_COLLIDERS_DESIGN progress note "WC-12"):
 - static meshes and heightfields: no swept geometry query yet (WC-13);
