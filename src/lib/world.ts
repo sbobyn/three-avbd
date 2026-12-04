@@ -3047,7 +3047,7 @@ export class World {
    * sweep and closest-point queries synchronously, as of the read's `step`, until disposed. The
    * GPU cannot answer synchronously, so the snapshot is never current: `snapshot.age(world)` says
    * how many steps have run since, and `maxAge` makes it throw rather than answer when too old.
-   * Boxes, spheres and hulls (fixed, kinematic or dynamic, enabled); particles are not in it.
+   * Boxes, spheres, hulls and capsules (fixed, kinematic or dynamic, enabled); particles are not in it.
    * Bodies removed later keep the handles it captured. See docs/API.md "Queries".
    */
   async querySnapshot(options: QuerySnapshotOptions = {}): Promise<QuerySnapshot> {

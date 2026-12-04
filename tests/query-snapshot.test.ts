@@ -363,10 +363,10 @@ test('hulls without hull collisions are their bounding box, as the GPU collides 
 
 test('a body whose shape has no kernel is refused, not skipped', () => {
   const w = randomWorld(2, { bodies: 2 });
-  const odd = { id: 99, shape: 'capsule', size: [1, 2, 1], hull: null, group: 1, world: w.world } as unknown as Body;
+  const odd = { id: 99, shape: 'cone', size: [1, 2, 1], hull: null, group: 1, world: w.world } as unknown as Body;
   assert.throws(
     () => QuerySnapshot.create({ source: w.world, step: 1, handles: [...w.handles, odd], pose: [...w.pose, 0, 0, 0, 0, 0, 0, 1], hullsCollide: true }),
-    /no query kernel for the 'capsule' shape/,
+    /no query kernel for the 'cone' shape/,
   );
 });
 
