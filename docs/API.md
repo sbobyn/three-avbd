@@ -796,8 +796,8 @@ device, settings and provenance must accompany performance claims.
 | `src/avbd3d/ref/hinge.ts`, the hinge text of `src/avbd3d/gpu/wgsl-solve.ts` | Hinges (STE-3336/3337/3338, 2026-12-03): the reference `Hinge` (opt-in: the oracle's forces are untouched) and the GPU variant it validates; `examples/hinges-scene.ts` (20-link chain, 200 ragdolls on stairs) through `World` |
 | `src/avbd3d/gpu/collision-stage.ts` | The 3D collision stage's host (broadphase, contacts, args, refs and sensor layouts, pipelines and groups, collision encode over a `CollisionStorage`, the backend's context built there; 2026-12-03) |
 | `src/core/` | Dimension-neutral GPU helpers shared by the 2D and 3D pipelines: shared layout constants and WGSL, prefix scan, topology kernels (2026-12-02); `topology-stage.ts`, the topology stage's host (layout, pipelines, bind groups, adjacency and colouring encode over a `TopologyStorage`; used by the 3D and 2D solvers, 2D since PR 7 part 1, 2026-12-03); `buffer-spec.ts`, the buffer descriptor's row type, record helpers and label, usage and scan-size functions that both dimensions' descriptor tables use (2026-12-03) |
-| `src/scene/` | Scene spec: plain versioned scene data, hash and JSON (`spec.ts`, no solver imports), and the reference snapshots and loaders (`reference3d.ts`, `reference2d.ts`). Not a package entry point (2026-12-02; see [SCENE_SPEC](SCENE_SPEC.md)). Version 2 adds optional 3D `particles`, `elements` (`distance`, `attachment`), `materials` and `targets`, built by the 3D reference loader only; the Rapier backend refuses them, and the GPU backend refuses `materials` and `targets` since D1-4 and only `materials` since D1-6 (2026-12-03, STE-3654) |
-| `src/harness/` | Dev-only harness. `backend.ts`: the backend contract and the AVBD GPU, AVBD reference and Rapier backends ([BACKEND_CONTRACT](BACKEND_CONTRACT.md)). `trial.ts`: the trial definition, record and runner; metrics `timing`, `final-state`, `counters` and `settling` (per-step speed series, kept in the record's optional `series`). `trial-file.ts`: a record's JSON text (the optional `series` is checked too), deterministic file name and field-by-field reader (no Node imports). `trial-write.ts`: writes records to a directory, never overwriting (Node only). `trials.ts`: named lists of trial definitions, run by `pnpm trials` (`scripts/run-trials.ts`, which fills the record's environment from `scripts/git-provenance.ts` and the Dawn adapter and writes to the untracked `trials/`). `scenes.ts`: one list of every playground, bench and comparison scene, each producing a scene spec; comparison scenes take the options `jitter`, `jitterSeed` and `sdf` (2026-12-02). `interaction.ts`: the interaction helper over a backend (`BackendInteraction3D`: picks from its snapshot, adds through its `commands` capability) (2026-12-03) |
+| `src/scene/` | Scene spec: plain versioned scene data, hash and JSON (`spec.ts`, no solver imports), and the reference snapshots and loaders (`reference3d.ts`, `reference2d.ts`). Not a package entry point (2026-12-02; see [SCENE_SPEC](SCENE_SPEC.md)). Version 2 adds optional 3D `particles`, `elements` (`distance`, `attachment`), `materials` and `targets`, built by the 3D reference loader only; the Rapier backend refuses them, and the GPU backend refuses `materials` and `targets` since D1-4 and only `materials` since D1-6 (2026-12-03, STE-3654); version 3 (D2-7, 2026-12-03, STE-3655) adds capsule bodies, hinges, `particleSets`, target `track`s, `targetGroups`, `drives`, `'pin'` and skinned attachments and `particleContactDistance`; `world3d.ts` (`createSceneWorld`, `loadSceneIntoWorld`) builds a spec into a `World` through the public API, and `reference3d.ts` builds capsules and hinges and refuses the rest, naming the entry |
+| `src/harness/` | Dev-only harness. `backend.ts`: the backend contract and the AVBD GPU, AVBD reference and Rapier backends ([BACKEND_CONTRACT](BACKEND_CONTRACT.md)). `trial.ts`: the trial definition, record and runner; metrics `timing`, `final-state`, `counters` and `settling` (per-step speed series, kept in the record's optional `series`). `trial-file.ts`: a record's JSON text (the optional `series` is checked too), deterministic file name and field-by-field reader (no Node imports). `trial-write.ts`: writes records to a directory, never overwriting (Node only). `trials.ts`: named lists of trial definitions, run by `pnpm trials` (`scripts/run-trials.ts`, which fills the record's environment from `scripts/git-provenance.ts` and the Dawn adapter and writes to the untracked `trials/`). `scenes.ts`: one list of every playground, bench and comparison scene, each producing a scene spec; comparison scenes take the options `jitter`, `jitterSeed` and `sdf` (2026-12-02). `avbd-world-3d` (D2-7, 2026-12-03, STE-3655): the backend that loads a scene spec into a `World` (`src/scene/world3d.ts`) and steps it on the spec's track clock, for the version 3 features `avbd-gpu-3d` refuses. `interaction.ts`: the interaction helper over a backend (`BackendInteraction3D`: picks from its snapshot, adds through its `commands` capability) (2026-12-03) |
 | `src/interaction/` | Dev-only pick, drag and shoot for a running 3D scene, written once (2026-12-03, STE-3648). `interaction3d.ts`: `Interaction3D` over any `Interactive3D` (poses, body sizes and masses, `Commands3D`), `pickBodies`, `ball`, `box`; no solver imports. `commands3d.ts`: `Commands3D` on the CPU reference and the GPU solver, shared by the harness's backends and the playground's sims. Moved out of `src/harness/` so the playground's sims (in `src/avbd3d/`) do not import the harness |
 | `src/queries/` | Independent CPU triangle BVH and shape queries |
 | `src/bake/` | Internal CPU pose-cache draft; no public export or emitted library entry yet |
@@ -2028,6 +2028,72 @@ body.remove();                                           // targets, proxies and
   dynamic; fast proxies can still push particles through (speculative contacts are D2-5); a hard
   attachment to a moving bone trails it (use `pin` for collars). Not built: `ParticleSet.transform`
   (moving a whole cloth on a respawn, §2.4) and a headless example.
+
+### Scene spec version 3 and the World loader (D2-7, 2026-12-03, STE-3655)
+
+Additive: documents of version 1 and 2 read, write and hash as before (57 version 1 hashes pinned,
+unedited); no solver call, WGSL, buffer, descriptor row or `src/avbd*/ref/` file changed. Source:
+[`spec.ts`](../src/scene/spec.ts), [`world3d.ts`](../src/scene/world3d.ts) (new),
+[`reference3d.ts`](../src/scene/reference3d.ts), [`backend.ts`](../src/harness/backend.ts) (the
+`avbd-world-3d` backend), `main` at `1d4ec61` plus the `ste-3655-scene-spec-v2` branch; the format is in
+[SCENE_SPEC](SCENE_SPEC.md) "Version 3", the departures from design §8 in
+[SKELETON_COUPLING_DESIGN](SKELETON_COUPLING_DESIGN.md) §10 (D2-7). A short document (the full one,
+with every entity, is [`examples/skeleton-sheet.scene.json`](../examples/skeleton-sheet.scene.json)):
+
+```json
+{
+  "version": 3, "dimension": "3d", "name": "pinned sheet", "seed": null, "up": "z", "gravity": -9.81,
+  "hulls": [],
+  "bodies": [
+    { "shape": "capsule", "size": [0.25, 1, 0.25], "position": [0, 0, 1], "rotation": [0, 0, 0, 1], "velocity": [0, 0, 0],
+      "angularVelocity": [0, 0, 0], "mass": 0, "inertia": [0, 0, 0], "friction": 0.5, "radius": 0.5 }
+  ],
+  "constraints": [],
+  "particles": [
+    { "position": [0, 0.3, 1], "velocity": [0, 0, 0], "mass": 0.01, "radius": 0.02, "friction": 0.4 },
+    { "position": [0, 0.3, 0.9], "velocity": [0, 0, 0], "mass": 0.01, "radius": 0.02, "friction": 0.4 }
+  ],
+  "particleSets": [{ "first": 0, "count": 2 }],
+  "elements": [
+    { "type": "distance", "blocks": [{ "particle": 0 }, { "particle": 1 }], "stiffness": 2000 },
+    { "type": "attachment", "blocks": [null, { "particle": 0 }], "target": 0, "anchors": [[0, 0.3, 0], [0, 0, 0]], "stiffness": "pin" }
+  ],
+  "targets": [
+    { "name": "bone", "position": [0, 0, 1], "rotation": [0, 0, 0, 1],
+      "track": { "stepsPerFrame": 2, "poses": [0, 0, 1, 0, 0, 0, 1, 0.1, 0, 1, 0, 0, 0, 1] } }
+  ],
+  "drives": [{ "target": 0, "body": 0 }],
+  "particleContactDistance": 0.05
+}
+```
+
+```ts
+import { createSceneWorld } from './src/scene/world3d.ts';
+const scene = await createSceneWorld(sceneSpecFromJSON(text), { device, dt: 1 / 120 }); // validated; maxBodies, maxParticles, maxTargets and gravity come from the spec
+for (let i = 0; i < 240; i++) scene.step();              // frame f's poses are written before step f·n; step k ends (k + 1)/n of the way
+const state = await scene.snapshot();                    // 13 numbers per body, then per particle
+scene.world.destroy();
+```
+
+- `createSceneWorld(spec, options)` makes the World (`sceneWorldOptions(spec, headroom)` gives its
+  capacities) and loads the spec; `loadSceneIntoWorld(world, spec)` loads into one you made (it sets
+  `particleContactDistance` and throws, naming `bodies[i]`, `targets[i]`... when the World has no room).
+  Both return a `SceneWorld`: `world`, `bodies`, `particleSets`, `particle(i)`, `targets`, `groups`,
+  `steps`, `step()`, `snapshot()`. Creation order: bodies, particle sets, targets, drives, constraints,
+  elements. `worldUnsupported(spec)` names the first entry the loader cannot build.
+- Refused, naming the entry: SDF, materials, spawns, hull and sail bodies, `ignoreCollision`,
+  constraints attached to the world, hard springs, soft joints, a distance element on a target,
+  distance elements between rigid bodies, attachments between particles.
+- **Matches the call-by-call World bit for bit** on Dawn (M4 Max): capsules, hinges, particle sets
+  with distance constraints, targets, groups, tracks, teleports, pins, skinned pins, drives,
+  `particleContactDistance` and the example document (`tests-gpu/scene-spec-v3.gpu.test.ts`). A
+  capsule's `halfLength` comes back as `size[1]/2 − r`, exact for binary-fraction values only.
+- The CPU reference (`toReference3D`) and the `avbd-gpu-3d` backend build capsules and hinges and
+  refuse tracks, pins, skins, drives and `particleContactDistance`; `rapier-3d` refuses all version 3
+  features. `specFromSolver3D` snapshots capsules and hinges (not finite-stiffness hinges).
+- Cost: `scripts/bench-skeleton.ts` (1,225 particles, 20 bones, 13 proxies, 20 skinned pins, 2 steps a
+  frame): wall time within ±1.5% of the sheet alone, GPU 0.1 to 0.2 ms a step more (M4 Max, other jobs
+  running; SKELETON_COUPLING_DESIGN §10 D2-7).
 
 ### Drawing: `BodyMesh`
 
