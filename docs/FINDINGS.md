@@ -77,6 +77,38 @@ record). Nothing here is for the M1 or the GTX 1080.
   ticket's own assertions changed: `tests-gpu/position-precision.gpu.test.ts`'s stalled-default check now passes
   `'f32'`, and `tests/position-precision-variant.test.ts`'s refusal messages name `'f32'`.
 
+## 2026-12-04 — Rayleigh damping matches backward Euler's ratio; slow sheets are iteration-limited; a garment at 60 Hz needs 20–40 iterations, not damping (STE-3653, D3-6)
+
+Opt-in stiffness-proportional damping β on distance and bending elements (API: [Rayleigh damping](API.md#rayleigh-damping-d3-6-2026-12-04-ste-3653);
+design, departures and the acceptance table: [CLOTH_DESIGN](CLOTH_DESIGN.md) "D3-6 progress note"). Measured with
+`tests/rayleigh-damping-ref.test.ts`, `tests/rayleigh-damping.test.ts`, `tests-gpu/rayleigh-damping.gpu.test.ts` and
+`scripts/cloth-damping.ts` (`docs/measurements/cloth-damping-2026-12-04.json`). M4 Max, Node, Dawn (`apple · metal-3`),
+near the origin. Nothing here is for the M1 or the GTX 1080.
+
+- **Damping ratio.** A mode gains the ratio backward Euler predicts for β: a CPU spring–mass oscillator to three
+  figures (0.0098, 0.0246, 0.0491 at β 2, 5, 10 ms); a GPU sheet's first mode (ω 21.3, 240 Hz, 60 iterations)
+  0.0057, 0.0114, 0.0231 at β 0.5, 1, 2 ms against 0.0053, 0.0106, 0.0212 (7–9% above; bound 15%). β ≈ 2ζ/ω.
+  Measuring it needed the mode's own coordinate (inverse iteration, φᵀM(x − x₀)): a point's height mixed a fast
+  stretch mode with a slow gravity sway and read 0.060 against 0.017.
+- **Energy.** A sheet released from two corners never gains energy over a step at 320 iterations and ends lower the
+  larger β (0.19094, 0.19085, 0.19056 J at β 0, 2, 10 ms). At 20 iterations it gained up to 2.1e-2 J a step with no
+  damping at all (unconverged Gauss–Seidel), so a per-step energy check is only meaningful when converged.
+- **A damped stiff edge needs its damping force in the geometric stiffness.** Without it, damping a 2e4 N/m garment
+  raised its peak strain from 5.1% to 33% (20 iterations, β 1 ms) and diverged at 240 Hz with β 10 ms (kinetic
+  energy 470 J/kg at 6 s); with it, 6.3% and a stable 2.3%.
+- **The D3-4 creep is the iteration count.** The clamped 21 × 21 sheet's droop e-folds in 130, 32 and 8 s at 20, 80
+  and 320 iterations at 60 Hz (13.2%, 45.3%, 91.4% of exact at 20 s), the same for k 1 and 10 N·m; 20 iterations at
+  120 Hz and 40 at 60 Hz both reach 25.6%. Damping slows it (8.0% at β 10 ms, 1.5% at 100 ms); switching the
+  penalty ramp off is worse (2.6%) though not a clean test of the bending ramp (the hard edges then start at the
+  penalty cap). Kinetic energy reads ≤ 1e-7 J/kg throughout: it is not a settling test.
+- **A garment-like cloth at 60 Hz** (1 m at 2.5 cm, 0.2 kg/m², 2e4 N/m, `strainLimit` 0.02, bending 2e-5 N·m, onto a
+  sphere; reference 160 iterations at 240 Hz: drape coefficient 0.195, 6 folds, peak strain 1.0%): 20 iterations
+  settle at 0.200 (end strain 0.3%) with a 5.1% peak on landing; 40 iterations or 20 at 120 Hz hold the peak to
+  3.3% and 3.1%; 10 iterations peak at 29%. All practical settings fold finer (9–11 folds). Damping did not help:
+  β 1 ms raised the peak to 6.3% and 3.9% at 20 and 40 iterations and moved the drape by up to 0.06. Frame times
+  (5.9 ms at 20 iterations, 12.2 at 40 in the first run; about 3× that in a rerun beside other GPU work) are
+  tracking numbers only.
+
 ## 2026-12-04 — Aerodynamic triangles: parity in steady wind, flags hold a 2% strain limit in gusts, 1,024 flags at 34 ms a step (STE-3653, D3-5)
 
 Opt-in aero elements on cloth triangles in the World's wind (API: [Aerodynamics](API.md#aerodynamics-d3-5-2026-12-04-ste-3653);
