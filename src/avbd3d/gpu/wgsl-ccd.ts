@@ -47,6 +47,11 @@ fn ccdSweep(i: u32) -> vec3f {
   return bodies[i].vel.xyz * params.dt + params.up.xyz * (params.gravity * params.dt * params.dt);
 }
 
+/** How far body i's farthest point can turn this step at its last angular velocity: |ω|·(bounding radius)·dt. */
+fn ccdTurn(i: u32) -> f32 {
+  return length(bodies[i].angVel.xyz) * bodies[i].moment.w * params.dt;
+}
+
 /** Whether body i sweeps: dynamic, a box, sail, sphere, capsule or hull, faster than Params.fineGrid.w (> 0). */
 fn ccdMover(i: u32) -> bool {
   let v = bodies[i].vel.xyz;
@@ -59,7 +64,7 @@ const BROADPHASE_WGSL = /* wgsl */ `${CCD_BODY_WGSL}
 /** Body i's pad against j: its sweep's length when i sweeps and j is fixed, else 0. */
 fn ccdPad(i: u32, j: u32) -> f32 {
   if (bodies[j].size.w > 0.0 || !ccdMover(i)) { return 0.0; }
-  return length(ccdSweep(i));
+  return length(ccdSweep(i)) + ccdTurn(i);
 }
 
 /** The cell offsets findPairs walks at \`level\`: the 27 around, and those a sweeping body's sweep crosses. */
@@ -97,7 +102,7 @@ const makeContactsCcdWGSL = (hulls: boolean): string => /* wgsl */ `${CCD_BODY_W
  */
 fn ccdPad(i: u32, j: u32) -> f32 {
   if (bodies[j].size.w > 0.0 || bodies[j].angVel.w == -1.0 || !ccdMover(i) || (isHull(i) && isHull(j)) || !ccdSweepHits(i, j)) { return 0.0; }
-  return length(ccdSweep(i));
+  return length(ccdSweep(i)) + ccdTurn(i);
 }
 
 /**
@@ -115,6 +120,7 @@ fn ccdSweepHits(i: u32, j: u32) -> bool {
   let qi = qmul(qconj(q), bodies[i].rot);
   var e = abs(qrotate(qi, vec3f(1.0, 0.0, 0.0))) * hi.x + abs(qrotate(qi, vec3f(0.0, 1.0, 0.0))) * hi.y + abs(qrotate(qi, vec3f(0.0, 0.0, 1.0))) * hi.z;
   if (bodies[i].angVel.w == SHAPE_SPHERE) { e = vec3f(hi.x); }
+  e += vec3f(ccdTurn(i));
   let h = bodies[j].size.xyz * 0.5 + e + vec3f(1e-4);
   var t0 = 0.0;
   var t1 = 1.0;
@@ -129,6 +135,11 @@ fn ccdSweepHits(i: u32, j: u32) -> bool {
     }
   }
   return t0 <= t1;
+}
+
+/** Whether body i is a sphere or capsule (grown exactly by a pad: its radius). */
+fn ccdRound(i: u32) -> bool {
+  return bodies[i].angVel.w == SHAPE_SPHERE || bodies[i].angVel.w == ${SHAPE_CAPSULE}.0;
 }
 
 /**
@@ -189,11 +200,12 @@ export function ccdContactsWGSL(code: string): string {
   s = rewrite(
     s,
     '  if (sphereA && sphereB) {\n',
-    '  // CCD (WC-12): a sweeping body against a fixed one collides grown by its sweep\'s length; a hull cannot\n' +
-      '  // grow, so the fixed shape it meets does\n' +
+    '  // CCD (WC-12): a sweeping body and a fixed one collide with one of them grown by the sweep\'s length: a\n' +
+      '  // sphere or capsule itself; a box or hull the fixed shape it meets (whose face then clips its own points),\n' +
+      '  // unless that is a hull (which cannot grow)\n' +
       '  let ccdA = ccdPad(a, b);\n  let ccdB = ccdPad(b, a);\n  let ccd = max(ccdA, ccdB);\n' +
-      '  let growA = select(0.0, ccd, (ccdA > 0.0 && !isHull(a)) || (ccdB > 0.0 && isHull(b)));\n' +
-      '  let growB = select(0.0, ccd, (ccdB > 0.0 && !isHull(b)) || (ccdA > 0.0 && isHull(a)));\n' +
+      '  let growA = select(0.0, ccd, (ccdA > 0.0 && (ccdRound(a) || isHull(b))) || (ccdB > 0.0 && !ccdRound(b) && !isHull(a)));\n' +
+      '  let growB = select(0.0, ccd, (ccdB > 0.0 && (ccdRound(b) || isHull(a))) || (ccdA > 0.0 && !ccdRound(a) && !isHull(b)));\n' +
       '  let ccdHA = A.h;\n  let ccdHB = B.h;\n  A.h += vec3f(growA);\n  B.h += vec3f(growB);\n' +
       '  if (sphereA && sphereB) {\n',
     'the sphere-sphere branch',
