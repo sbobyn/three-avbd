@@ -2,6 +2,65 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — Update guard and hull vertex contacts on by default (STE-3702)
+
+Source: branch `ste-3702-default-guard-hull-vertices` from `ste-3703-guard-warm-start-and-particles` (`main` at
+`98fca7d` merged in). M4 Max, Dawn/Metal only; nothing measured on the M1 or GTX 1080. Lead-authorised on three
+conditions stated before measuring: (a) no behavioural bound fails (bar the showcase single-trajectory test, if its
+count-based version passes); (b) ms/step within 2% on every scene; (c) every failing seeded-step comparison fails
+only because the shader text or contact set changed as intended. All three held, so `layout.ts` `BODY_UPDATE_GUARD`
+and the new `HULL_VERTEX_CONTACTS` are true. **This changes default behaviour for hull bodies**: a default World's
+irregular hulls rest on their lowest vertices instead of sinking (FINDINGS 2026-12-04 "Hull face contacts drop
+vertices"). The trust region stays opt-in (capsule ragdolls settle slower with it).
+
+**What fails with both on, on the merged tree** (forced through the defaults before re-recording):
+
+| Category | Count | Which |
+|---|---|---|
+| Module-text pins and fingerprints | 35 CPU | aero, bending, body-frame-inertia-variant, box-witness-variant ×2, capsule-variant, cloth-strain-limit, cloth-tethers, gpu-particles, heightfield, islands, mesh-variant, particle-collision ×3, position-precision-variant (precision-only diff), rayleigh-damping, self-collision, sensor-preparation ×2, sleeping-gpu-host ×3, speculative-variant ×2, strain-limit ×3, world-hinge, world-particles ×2, world-swing-twist ×4 |
+| Default-off assertions | 6 CPU | stability-variant ×4, position-precision-variant (stability composes), hull-vertices-variant (off) |
+| Seeded-step comparisons | none | every GPU-versus-reference single step passes |
+| Behavioural bounds | none | every GPU test passes, the showcase single-trajectory test included |
+
+Each module-text failure is the guard's lines in the solve and particle modules, or the vertex rows in the hull
+contacts modules: every re-recorded default log whose length is pinned has the opt-out's length, and the
+text-composition tests assert the default's modules equal `stabilityWGSL`, `stabilityParticlesWGSL` or
+`hullVertexContactsWGSL` of the opt-out's.
+
+**How it was re-recorded.** No fixture was regenerated and no bound edited. Every pin keeps its old value, now
+asserted for the opt-out `{ stability: { updateGuard: false }, hullVertexContacts: false }` (reproduced exactly); the
+default's value is pinned beside it with the comment "2026-12-04, lead-authorised: update guard and hull vertex
+contacts on by default, STE-3702". The default-off assertions are rewritten as default-on, with the opt-out asserted
+to give the old text. `src/avbd3d/ref/` is untouched: the reference has no guard and no hull narrowphase (it collides
+a hull as its bounding box). GPU-versus-reference comparisons stay like for like because the guard's default form
+reads its writes back, so where it never fires the solve's arithmetic and trajectory are the old default's bit for
+bit (hashed: the scale showcase with `finishBody`'s guard, STE-3702; a pinned cloth with a box with all three
+guards, STE-3703); and the vertex rows apply only to the hull
+narrowphase, which the reference comparisons never compare (hull behaviour is checked against exact geometry,
+`tests-gpu/hull-vertices.gpu.test.ts`). `scripts/contact-stability.ts` passes `hullVertexContacts` from its
+`--hull-vertices` flag, so it stays off there unless flagged, and its results stay comparable with earlier runs.
+
+**Cost** (ms/step, medians of 3 quiet pairs, before = `main` at `425286c` plus the guard's opt-in work (STE-3703),
+after = the same with both defaults on; each run gated on no other GPU job from any session; runs that overlapped one
+were discarded, 8 of 11). Bound: within 2% on every scene, stated before measuring.
+
+| Scene | Before | After | Change | Per pair |
+|---|---|---|---|---|
+| Showcase pile 1k | 0.883 | 0.887 | +0.4% | +1.0 / +0.4 / +0.4% |
+| Showcase pile 10k | 1.260 | 1.276 | +1.3% | +1.7 / +4.0 / +1.3% |
+| Showcase pile 100k | 6.795 | 6.826 | +0.5% | +0.6 / +3.7 / +0.1% |
+| Wall smash 2k | 2.447 | 2.450 | +0.1% | +1.7 / −1.4 / +3.7% |
+| Ragdoll pile 200 | 1.667 | 1.690 | +1.4% | +1.7 / +1.2 / +1.5% |
+| Cape crowd 64 (host posing included) | 2.993 | 2.905 | −2.9% | −3.2 / −2.4 / −1.2% |
+| Hull pour 4k (tetrahedra and 20-point hulls) | 3.303 | 2.332 | −29% | −0.5 / −29.5 / −29.4% |
+
+- The hull pour's change is the contact set, not cost: hull vertex contacts change which contacts form, and its
+  runs are bimodal.
+- Single pairs vary by up to 4%. An earlier single pass, under load, put the cape crowd at +7%; quiet pairs did not
+  repeat it.
+- `main` moved 17 commits (`425286c` to `98fca7d`) while the pairs ran. They were not re-run on it: the rewrites and
+  the scenes timed are the same on both.
+
 ## 2026-12-04 — The update guard covers the step's prediction and the particle primal (STE-3703)
 
 Source: `main` at `425286c` plus `ste-3703-guard-warm-start-and-particles`. M4 Max, Dawn/Metal; other sessions shared
