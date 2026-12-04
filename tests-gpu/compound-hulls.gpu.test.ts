@@ -14,11 +14,13 @@
 //   - rays hit a hull part where they hit the native hull;
 //   - every hull part variant of geometryContacts compiles (with hull vertex contacts too), and a World with particles
 //     and particleMarginFraction set steps one;
+//   - with ccd on and hull vertex contacts, a thin compound with a hull part stops at a thin wall and at rest takes
+//     vertex contacts (2026-12-04);
 //   - a pile of 600 compounds with hull parts settles in a bin.
 // Bounds are stated before measuring and hold for the M4 Max only (docs/FINDINGS.md "Compound hull parts").
 
 import assert from 'node:assert/strict';
-import { COMPOUND_MESH_FOLDED_BIT, compoundHullKey, compoundMeshKey } from '../src/avbd3d/gpu/compound-keys.ts';
+import { COMPOUND_HULL_VERTEX_BIT, COMPOUND_MESH_FOLDED_BIT, compoundHullKey, compoundMeshKey } from '../src/avbd3d/gpu/compound-keys.ts';
 import { SDF_ROLLING_BIT } from '../src/avbd3d/gpu/layout.ts';
 import { makeRaycastWGSL } from '../src/avbd3d/gpu/raycast.ts';
 import { makeGeometryContactsWGSL } from '../src/avbd3d/gpu/wgsl-geometry.ts';
@@ -327,6 +329,60 @@ gpuTest('every hull part variant of geometryContacts (with and without hull vert
   } finally {
     world.destroy();
   }
+});
+
+gpuTest('with ccd on and hull vertex contacts (the default), a thin compound with a hull part stops at a thin wall at 30 and 100 m/s, and at rest takes vertex contacts', async (device) => {
+  // STE-3343, 2026-12-04: the geometry module with hull parts carries both rewrites (CCD's, WC-13 slice 2, then the hull
+  // vertex contacts; tests/compound-variant.test.ts checks the text). A flat rock and a rod; bounds stated before
+  // measuring: with CCD the centre never crosses the wall's mid-plane, without it some run does (so the scene can pass),
+  // and at rest the rock takes hull vertex contacts (bit 27 keys)
+  const parts: CompoundPart[] = [{ shape: 'hull', hull: rock(23, 12, [0.15, 0.03, 0.15]) }, { shape: 'box', size: [0.03, 0.03, 0.3], position: [0, 0.03, 0.1] }];
+  const rows: string[] = [];
+  let passedOff = 0;
+  for (const speed of [30, 100]) {
+    for (const ccd of [false, true]) {
+      const world = await World.create({ device, maxBodies: 8, ...(ccd ? { ccd: { minSpeed: 2 } } : {}) });
+      try {
+        world.addBox({ size: [40, 1, 40], position: [0, -0.5, 0], fixed: true });
+        world.addBox({ size: [0.02, 4, 4], position: [0, 2, 0], fixed: true });
+        const b = world.addCompound({ parts, position: [2.3, 2, 0], velocity: [-speed, 0, 0] })!;
+        let least = Infinity;
+        for (let step = 0; step < 60; step++) {
+          world.step();
+          await world.read();
+          least = Math.min(least, b.position[0]);
+        }
+        if (!ccd) {
+          if (least < 0) passedOff++;
+          continue;
+        }
+        rows.push(`${speed} m/s: centre at least ${(1000 * least).toFixed(1)} mm from the wall's mid-plane`);
+        assert.ok(least > 0, `at ${speed} m/s: crossed the wall (x ${least})`);
+      } finally {
+        world.destroy();
+      }
+    }
+  }
+  // Its resting twin, CCD on: set down tilted just above the floor
+  const world = await World.create({ device, maxBodies: 8, ccd: { minSpeed: 2 } });
+  let vertexContacts = 0;
+  try {
+    assert.equal(world.solver.hullVertexContacts, true);
+    world.addBox({ size: [40, 1, 40], position: [0, -0.5, 0], fixed: true });
+    const b = world.addCompound({ parts, position: [0, 0.2, 0], rotation: axisAngle([1, 0, 0.4], 0.3) as Quat })!;
+    for (let step = 0; step < 120; step++) {
+      world.step();
+      const contacts = await world.solver.readContactList();
+      vertexContacts += contacts.filter((c) => (c.a === b.index || c.b === b.index) && (c.feature & COMPOUND_HULL_VERTEX_BIT) !== 0).length;
+    }
+    await world.read();
+    rows.push(`at rest: ${vertexContacts} hull vertex contacts over 2 s, centre y ${b.position[1].toFixed(4)}`);
+  } finally {
+    world.destroy();
+  }
+  console.log(`ccd and hull vertex contacts on a hull part: ${rows.join('; ')}; without CCD ${passedOff} of 2 passed`);
+  assert.ok(passedOff > 0, 'without CCD none passed the wall');
+  assert.ok(vertexContacts > 0, 'no hull vertex contacts at rest');
 });
 
 gpuTest('a pile of 600 compounds with hull parts (rock pairs, mallets, rock-and-ball) in a bin stays finite and settles', async (device) => {

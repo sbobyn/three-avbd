@@ -257,6 +257,10 @@ flowchart TD
   solver or World without it compiles what it did (the module pins above pass unedited; checked again against `main`
   at `ba29914` on every module of 16 fake-device World scenarios; `tests/ccd-variant.test.ts`;
   [Continuous collision](#continuous-collision-first-slice-wc-12-2026-12-04-ste-3343)).
+  Since WC-13 slice 2 (2026-12-04, source branch `ste-3343-wc13-ccd-geometry` from `main` at `578b71c`, merged with
+  `e377947`) `useCcd` also remakes `geometryContacts` and `emitStaged`, when the World has them, through
+  `ccdGeometryWGSL` and `ccdEmitStagedWGSL`: meshes, heightfields and compounds get the same speculative contacts,
+  and dynamic compounds sweep. Without `ccd` both compile what they did.
   Since STE-3723 (2026-12-04, source branch `ste-3723-particle-margin` from `main` at `3bea34a`) opt-in
   `particleMarginFraction` (`GpuSolverOptions`, `WorldOptions`; particle solvers only) makes `CollisionStage3D` pass
   every contacts module it compiles (after `hullVertexContactsWGSL`) and both `emitStaged` variants through
@@ -594,7 +598,7 @@ flowchart TD
     Cc --> Sv3
     G3 -->|"particleContactDistance > 0"| Cs[broadphase and contacts:<br/>speculative particle variants;<br/>distance in Params.up.w]
     Cs --> Sv3
-    G3 -->|"ccdMinSpeed > 0"| Cd[broadphase and contacts:<br/>CCD rewrites, wgsl-ccd.ts;<br/>threshold in Params.fineGrid.w]
+    G3 -->|"ccdMinSpeed > 0"| Cd[broadphase, contacts, geometryContacts<br/>and emitStaged: CCD rewrites, wgsl-ccd.ts;<br/>threshold in Params.fineGrid.w]
     Cd --> Sv3
     G3 -->|"distance code from the reference"| M3[solve module:<br/>none, particles or rigid]
     M3 --> Sv3
@@ -612,7 +616,8 @@ flowchart TD
   D1-6 branch (STE-3654) with its two passes, 2026-12-03. The capsule node: `main` at `46a00a8` plus
   the `ste-3340-capsule` branch (STE-3340), 2026-12-03. The speculative node: `main` at `caf203c` plus
   the `ste-3655-speculative-contacts` branch (STE-3655, D2-5), 2026-12-03. The CCD node: `main` at `bff294c` plus
-  the `ste-3343-wc12-speculative` branch (STE-3343 WC-12), 2026-12-04.
+  the `ste-3343-wc12-speculative` branch (STE-3343 WC-12), 2026-12-04; its geometryContacts and emitStaged: `main`
+  at `e377947` plus the `ste-3343-wc13-ccd-geometry` branch (STE-3343 WC-13 slice 2), 2026-12-04.
 - **One `SceneSpec`** (plain data, hashed, dimension-tagged) replaces the separate reference,
   bench, comparison and SDF scene registries. 2D and 3D both use it.
 - **One backend contract** in the harness replaces the comparison `Adapter`. Revised
@@ -1699,6 +1704,21 @@ custom solve module (`shaders.solve`: refused). `World.create` validates it befo
   limit rows and the ball rows); `loadPenalty` floors its ball rows as a ball joint's, and its limit
   rows keep their own floors, as a hinge's limit does (`tests/world-swing-twist.test.ts`; the cone
   stop under `{ alpha: 0.9, loadPenalty: 0.5 }` in `tests-gpu/world-swing-twist.gpu.test.ts`).
+
+- **`initialPenalty`** (N/m, 0 to 1e10; added 2026-12-04, STE-3664): fixed and ball joints are
+  placed with their pull rows at this penalty instead of 0, which the first warm start lifts to the
+  demo's 1 N/m. Hinges, springs and swing-twist limits are not touched. A load hanging on a joint made at
+  rest is then caught at once instead of falling for a few steps while the β|C| ramp catches up;
+  afterwards the rows decay by γ and ramp as before. It is written by the host
+  (`JointSpec.initialPenalty` in `GpuSolver3D.appendJoints`), so unlike `alpha` and `loadPenalty` it
+  compiles nothing: `{ initialPenalty }` alone leaves every module the default's (`tests/joint-initial-penalty.test.ts`).
+  The CPU reference takes it too: `new Joint(solver, a, b, rA, rB, stiffnessLin, stiffnessAng, fracture,
+  initialPenalty)`, compared over one seeded step in `tests-gpu/joint-initial-penalty.gpu.test.ts`.
+  `Joint.initialPenalty` reads what a joint was placed with, and a joint's fingerprint takes it only
+  when set. A body made cold again (`setEnabled`, a reset) restarts its joints at 1 N/m, as before.
+  On the three-destruction collapse building, 3e4 holds it at 10 to 20 iterations; at 6 iterations it
+  takes 1e5, which breaks more joints after the impulses. Break forces tuned against the default start
+  may need re-scaling ([FINDINGS](FINDINGS.md), 2026-12-04, STE-3664 "initial penalty").
 
 Measured only on the M4 Max (Dawn, Node), `tests-gpu/joint-tuning.gpu.test.ts` and
 [FINDINGS](FINDINGS.md#2026-12-03--joint-error-the-α-bias-the-carried-load-and-limits-ste-3697).
@@ -3729,6 +3749,9 @@ flowchart LR
   and hull parts. Every other geometryContacts variant, every emitStaged variant and, with `hullVertexContacts:
   false`, the hull part variant too, are the text they were. Both rewrites throw if their anchor is not found exactly
   once.
+- **With CCD** (`ccd`, WC-13 slice 2, #245): `geometryCode` applies CCD's rewrite (`ccdGeometryWGSL`) first, then this
+  one, the contacts modules' order (CCD, hull vertex contacts, particle margin). The two commute on all 64 hull part
+  variants.
 - **Checked:** `tests-gpu/compound-hulls.gpu.test.ts` and `tests-gpu/compound-warm-start.gpu.test.ts` with the default
   `hullVertexContacts` in both twins (until now the hull twins turned it off), every hull part variant compiling with
   the rewrite; `tests/compound-keys.test.ts` (vertex keys one-to-one, never another key), `tests/compound-variant.test.ts`
@@ -3804,18 +3827,35 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
   - The contact stores its true gap and pushes only once the step closes it, as speculative particle contacts do.
   - Bullets at 50-200 m/s stop at the wall's margin. Bodies passing a wall's edge are not deflected.
 - **Which pairs.**
-  - Movers: a dynamic box, sail, sphere, capsule or hull.
-  - Against: fixed (or kinematic) boxes, spheres, capsules and hulls, including floors and walls.
+  - Movers: a dynamic box, sail, sphere, capsule or hull, and since WC-13 slice 2 a dynamic compound.
+  - Against: fixed (or kinematic) boxes, spheres, capsules and hulls, including floors and walls, and since WC-13
+    slice 2 static meshes (one-sided, double-sided, closed), heightfields and fixed compounds.
   - Not covered:
-    - hull against hull;
-    - static meshes and heightfields (WC-13);
+    - hull against hull (a hull body against a fixed hull, and a compound's hull part against a fixed hull part);
     - two dynamic bodies;
     - particles (see [Speculative particle contacts](#speculative-particle-contacts-d2-5-2026-12-03-ste-3655));
     - rotation within the step beyond a pad of `|ω|·r·dt` (a flat or long body turning through a surface).
   - Fast bodies still collide with each other as before, discretely.
-  - **Compounds are ignored.** A dynamic compound is never a mover, and a fixed compound, like a mesh or a
-    heightfield, collides through the geometry path, which this slice does not pad. Neither is refused: those pairs
-    stay discrete.
+- **Meshes, heightfields and compounds** (WC-13 slice 2, 2026-12-04; branch `ste-3343-wc13-ccd-geometry` from `main`
+  at `578b71c`, merged with `main` at `e377947`; `ccdGeometryWGSL` and `ccdEmitStagedWGSL` in
+  [`wgsl-ccd.ts`](../src/avbd3d/gpu/wgsl-ccd.ts); tests in
+  [`tests-gpu/ccd-geometry.gpu.test.ts`](../tests-gpu/ccd-geometry.gpu.test.ts)).
+  - `CollisionStage3D.useCcd` also remakes the `geometryContacts` and `emitStaged` modules (when the World has
+    meshes, heightfields or compounds) through the two rewrites. Without `ccd` they compile what they did.
+  - Each triangle a mover's swept bounding sphere can reach gets a pad: the mover's approach along the triangle's
+    normal (on the centre's side of a double-sided triangle) plus its turn. Spheres and capsules grow by it. A box
+    or hull keeps the triangle face's points within the pad of its plane, clipped where its sweep meets the plane.
+    The triangle walks (BVH and heightfield cells) follow the sweep.
+  - A compound's children do the same against meshes and heightfields. Against a fixed body, a sphere or capsule
+    part of the mover grows, or else the fixed piece it meets; a hull part against a fixed hull part gets no pad.
+  - Measured on the M4 Max (FINDINGS 2026-12-04 "Continuous collision, second slice"): bullets of 5-10 cm at
+    50-200 m/s stop at one-sided, double-sided and closed mesh walls at the 10 mm margin, and none passes the hilly
+    heightfield; thin compounds at 10-100 m/s stop at box and mesh walls.
+  - On a slope, the step after a fast impact turns the speed along the surface, and the body can sink up to about
+    its radius into a curved surface in that step before the next step's sweep holds it (FINDINGS).
+  - Cost on the M4 Max at `minSpeed` 4.8: WC-6's mesh pour within 1%; the compounds page's pour 2-3% at 2,000 and
+    3-6% at 10,000. The page leaves `ccd` off: its few lost compounds sink slowly under the pile, below the
+    threshold, and CCD does not remove them.
 - **With `particleMarginFraction`** (STE-3723): the two compose.
   - `CollisionStage3D.contactsCode` applies the CCD rewrite first, then the hull vertex fallback, then the margin
     rewrite over both. The other order cannot work, because CCD's anchors hold the margin expression the margin
@@ -3830,15 +3870,18 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
   - A step with it above 0 throws, before compiling anything, when `params.alpha > 0.999`, with a collision backend
     (SDF), or with a caller's contacts module.
   - `solver.hasCcd` says whether the variants are compiled.
-  - **Snapshots.** `World.save` carries the setting in the solver's params, and format version 2's structure
-    fingerprint does not include it. A snapshot saved with `ccd` therefore turns it on in the World that restores it,
-    and that World continues bit for bit (`tests-gpu/ccd.gpu.test.ts`).
+  - **Snapshots.** `World.save` carries the setting in the solver's params.
+    - Since WC-13 (2026-12-04), `World.restore` refuses a snapshot whose CCD on or off differs from the restoring
+      World's, naming both. Before that, the restore switched CCD on silently.
+    - With CCD set to match, the restored World continues bit for bit (`tests-gpu/ccd.gpu.test.ts`).
+    - See [Save and restore](#save-and-restore-l2-slice-1-2026-12-04-ste-3347).
 - **Grid reach.** A small fixed body in the broadphase grid is found by a walk of the mover's 27 cells plus up to
   `CCD_MAX_REACH` (2) more cells along each axis the sweep moves.
   - A sweep longer than that is capped, and `readCounters().ccdReachCapped` is 1 for that step. The flag is
     conservative: the fine level often reports it with nothing there.
   - Large fixed bodies (floors, walls, slabs) are tested against every body, so they need no walk.
 - **Contacts read back and events.**
+  - Speculative manifolds from meshes, heightfields and compounds are read back like the others.
   - An open contact stores `c0x = (gap + margin)/(1 − α)` and has `lam` 0. `readContactList` returns it like a
     touching contact.
   - Contact events count any manifold as touching. With CCD, a fast body's begin event comes one step early, from the
@@ -3853,6 +3896,10 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
     then diverge (FINDINGS).
   - A box resting in a V groove sits 6 mm higher.
   - A large pile may not sleep at a low `minSpeed`.
+- **`ccd: true`** (since WC-13, 2026-12-04) uses the recommended speed: `CCD_SWEEP / dt`, with
+  `CCD_SWEEP` = 0.08 m. That is 4.8 m/s at 1/60.
+  - It follows `world.dt` until `world.ccd` is set to a `{ minSpeed }` or null.
+  - `world.ccd` reads back as `{ minSpeed }`, the speed in force.
 - **Recommended `minSpeed`: 5 m/s at dt 1/60.** Scale it with the step: about 0.08 m divided by dt, which is
   10 m/s at 1/120. Measured on the M4 Max (FINDINGS):
   - **Where tunnelling starts.** Without CCD, 10 cm spheres, boxes and capsules start passing a 2 cm wall at 5 m/s at
@@ -4103,6 +4150,11 @@ and the app rebuilds the *structure* with its own build code. A structure finger
 options, every slot's body, every joint's definition and slot, world joints) is compared on the CPU
 before anything is written; a World built differently throws `World.SnapshotError`. `World.load` can
 come later as L1 build + restore.
+
+**CCD must match** (2026-12-04, STE-3343 WC-13). Restore copies the saved solver params, `ccdMinSpeed`
+among them. A snapshot saved with `ccd` on is therefore refused by a World that has it off, and the other
+way round, with a `World.SnapshotError` naming both states. Set `world.ccd` as the saved World had it,
+then restore. The speed itself comes from the snapshot, like every other param.
 
 ```mermaid
 flowchart LR

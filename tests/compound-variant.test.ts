@@ -27,6 +27,7 @@ import { packCompoundShape } from '../src/avbd3d/gpu/geometry-buffer.ts';
 import { convexHull } from '../src/avbd3d/hull.ts';
 import { emitStagedWGSL, makeEmitStagedWGSL, makeGeometryContactsWGSL } from '../src/avbd3d/gpu/wgsl-geometry.ts';
 import { compoundHullVertexContactsWGSL } from '../src/avbd3d/gpu/wgsl-hull-vertices.ts';
+import { ccdGeometryWGSL } from '../src/avbd3d/gpu/wgsl-ccd.ts';
 import { makeBroadphaseWGSL } from '../src/avbd3d/gpu/wgsl-collision.ts';
 import { geometryArgsWGSL } from '../src/avbd3d/gpu/wgsl-geometry.ts';
 import { DUMBBELL_PARTS, L_PARTS, shapeOf } from './helpers/compounds.ts';
@@ -199,6 +200,21 @@ test('hull parts: the first compiles the hull part variant once, on 8 storage bu
     // Capsules never meet hull parts
     assert.throws(() => world.addCapsule({ radius: 0.1, halfLength: 0.3 }), /live compounds with hull parts/);
     assert.throws(() => world.addCompound({ parts: DUMBBELL_PARTS }), /capsule and hull parts cannot meet/);
+    world.destroy();
+  }
+  // With CCD on too (STE-3343 WC-13 slice 2, 2026-12-04): both rewrites, CCD's first then the hull vertex contacts (the
+  // contacts modules' order; the two commute on every hull part variant)
+  {
+    const f = fakeDevice(8);
+    const world = await World.create({ device: f.device, maxBodies: 16, ccd: { minSpeed: 2 } });
+    world.addBox({ size: [10, 1, 10], position: [0, -0.5, 0], fixed: true });
+    world.addCompound({ parts: [hullPart(), { shape: 'box', size: [0.2, 0.2, 0.6], position: [0, 0, 0.4] }], position: [0, 1, 0] });
+    world.step();
+    const code = f.modules.filter((m) => m.includes('fn geometryContacts(')).at(-1)!;
+    const plain = makeGeometryContactsWGSL(false, false, false, false, true, false, true);
+    assert.equal(code, compoundHullVertexContactsWGSL(ccdGeometryWGSL(plain), true));
+    assert.equal(code, ccdGeometryWGSL(compoundHullVertexContactsWGSL(plain, true)));
+    assert.ok(code.includes('Hull vertex contacts (compound-keys.ts HULL_VERTEX_INDEX)') && code.includes('index[keep] = 128u + v;') && code.includes('CCD (WC-13)'));
     world.destroy();
   }
   // A world whose compounds have no hull part keeps the variant it had

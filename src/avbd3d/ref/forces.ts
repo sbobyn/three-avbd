@@ -126,6 +126,14 @@ export class Joint extends Force {
    */
   breakBend = Infinity;
 
+  /**
+   * `initialPenalty` (opt-in, STE-3664, 2026-12-04; default 0, the demo's joint): the penalty (N/m) its
+   * linear rows hold as made, from 0 to PENALTY_MAX. The first step's warm start then starts them at
+   * γ times it instead of PENALTY_MIN, after which they decay and ramp as any penalty. A hard joint
+   * made with its bodies at rest otherwise starts slack (1 N/m) and lets a hanging load fall for a few
+   * steps before its ramp (β|C| an iteration) catches it (docs/FINDINGS.md 2026-12-04, STE-3664).
+   * GpuSolver3D.appendJoints `initialPenalty` writes the same.
+   */
   constructor(
     solver: Solver,
     bodyA: Rigid | null,
@@ -135,8 +143,12 @@ export class Joint extends Force {
     stiffnessLin = Infinity,
     stiffnessAng = 0,
     fracture = Infinity,
+    initialPenalty = 0,
   ) {
+    // Checked before super() registers the joint with the solver and its bodies
+    if (!(initialPenalty >= 0 && initialPenalty <= PENALTY_MAX)) throw new RangeError(`Joint: initialPenalty is a penalty from 0 to ${PENALTY_MAX} (N/m), not ${initialPenalty}`);
     super(solver, bodyA, bodyB);
+    this.penaltyLin.fill(initialPenalty);
     this.rA = vec3(rA[0], rA[1], rA[2]);
     this.rB = vec3(rB[0], rB[1], rB[2]);
     this.stiffnessLin = stiffnessLin;
