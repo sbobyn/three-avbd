@@ -1239,6 +1239,11 @@ preparation API also include the reference utilities they depend on.
   `T_DISTANCE` record and `J_BEND_DAMPING` on a `T_BEND` record, both `restStart.z`: β in seconds, 0
   none (the word every existing record holds). Acts on a distance record only while its stiffness is
   below HARD. Constants in `avbd3d/gpu/layout.ts`, not yet exported from `advanced`.
+  **Particle CCD counts (2026-12-04, STE-3728; additive, version stays 2):** with
+  `GpuSolverOptions.particleCcd`, the stable `counters` row is two words longer (18, not `COUNTER_WORDS` 16):
+  word 16 counts probes whose sweep was cut short, word 17 padded pairs dropped past the cap, both cumulative
+  (`C_PCCD_REACH`, `C_PCCD_CAPPED` in `wgsl-particle-ccd.ts`). `BufferCapacities3D` gains an optional
+  `counterWords`, present only then; words 0-15 are unchanged, and without the option so is the row.
   **Particle contacts (2026-12-03, STE-3654, D1-5; version stays 2):** a manifold may name a
   particle slot, always as its higher slot (`ids.x`, since `particleBase` is above every rigid
   body), with a rigid body as `ids.y`, and one `SPHERE_FEATURE` contact point; never two
@@ -4135,6 +4140,74 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
     - At 5 and 8, the ragdolls are bit-identical to off, and the pile sleeps at step 1,050 (1,090 off).
   - **Thinner bodies or walls** start tunnelling at lower speeds: about (body + wall thickness)·0.7/dt. Lower
     `minSpeed` for them, and expect the changes above.
+
+### Particle CCD: speculative contacts for moving particle pairs (opt-in) — 2026-12-04, STE-3728
+
+Opt-in, off by default (off: the World compiles and allocates exactly what it did). Source: branch
+`ste-3728-particle-ccd` from `main` at `e358da4`:
+- [`wgsl-particle-ccd.ts`](../src/avbd3d/gpu/wgsl-particle-ccd.ts): `particleCcdBroadphaseWGSL`,
+  `particleCcdContactsWGSL`, `PCCD_TUBE` (4), `PCCD_CAP` (8), `C_PCCD_REACH`, `C_PCCD_CAPPED`;
+- [`collision-stage.ts`](../src/avbd3d/gpu/collision-stage.ts): `CollisionStageOptions.particleCcd`, `broadphaseCode`,
+  `contactsCode`;
+- [`solver.ts`](../src/avbd3d/gpu/solver.ts): `GpuSolverOptions.particleCcd`, `GpuCounters3D.particleCcdReachCapped`
+  and `particleCcdCapped`; [`solver-storage.ts`](../src/avbd3d/gpu/solver-storage.ts) and
+  [`buffer-descriptor.ts`](../src/avbd3d/gpu/buffer-descriptor.ts) (`counterWords`);
+- [`world.ts`](../src/lib/world.ts): `WorldOptions.particleCcd`.
+
+Measured on the M4 Max only ([FINDINGS](FINDINGS.md) 2026-12-04 "Speculative contacts for moving particle pairs").
+
+```ts
+const world = await World.create({ renderer, maxBodies: 64, maxParticles: 65536, dt: 1 / 60, particleCcd: true });
+const { particleCcdReachCapped, particleCcdCapped } = await world.solver.readCounters();
+```
+
+- **What it does.** Contacts are found once, at the start of a step. A particle pair that closes by more than about
+  r in a step meets no contact row during it, and ends inside or past the other ([FINDINGS](FINDINGS.md) "The cloth
+  pile at 60 Hz"). With the option, such a pair gets a speculative contact at the step's start, as
+  [speculative particle contacts](#speculative-particle-contacts-d2-5-2026-12-03-ste-3655) give a particle near a
+  moving fixed body: the contact stores its gap and pushes only if the step would close it.
+- **Which pairs.**
+  - A pair with a dynamic particle whose relative travel this step, `s = |v_a − v_b (+ g·dt against a fixed
+    body)|·dt` at last velocities, plus a rigid partner's turn `|ω|·R·dt`, is more than half the particle's radius
+    (of two particles, the smaller). Slower pairs get no pad.
+  - The other body: another particle, of the same set (under `selfCollision`) or another self-colliding set, or a
+    rigid body (box, sphere, capsule, hull; dynamic or fixed).
+  - Exclusions are those of every pair, unchanged: collision groups (`filters`); for two particles, both in a
+    self-colliding range (`setSelfCollision` on each set); the no-collide list (element endpoints, cross springs,
+    hinge pairs from `excludeWhileHeld` while their edge holds, ignored pairs).
+- **Broadphase** (`particleCcdBroadphaseWGSL`, over the speculative particle broadphase, after the self-collision
+  and CCD rewrites).
+  - `testPair` grows the bounding-sphere, box and face-axis tests by the larger of `s` and the D2-5 pad.
+  - A pair found only through the pad is kept if closing (the centres approach at last velocities), and at most
+    `PCCD_CAP` (8) such pairs a probe a step; the excess is counted. Touching pairs are never capped.
+  - A probe whose sweep (`v·dt + g·dt²`) ends two or more grid cells away along its largest axis also walks a
+    3 × 3 tube of cells along that axis, past the 27 (past the CCD reach when `ccd` is on), up to `PCCD_TUBE` (4)
+    layers; a longer sweep is cut short and counted. A dynamic body at the same level in a tube cell is tested by
+    the higher index when its own walk (its 27, CCD reach and tube) reaches back, and otherwise by the finder, so
+    each pair is tested once.
+- **Contacts** (`particleCcdContactsWGSL`, over the speculative particle contacts module, after the CCD rewrite and
+  before the hull vertex and particle margin rewrites). The narrowphase grows one particle (D2-5's, else the first
+  dynamic particle) by the larger pad and moves its points back to its own surface. A contact whose surfaces are
+  apart stores `c0x = (gap + margin)/(1 − α)`; `copyContacts` applies the same rule. A particle collides as a
+  sphere, so these contacts keep no static-friction anchors. Touching pairs come out as without the option, so
+  `particleMarginFraction` applies as before. Contact events never report particles.
+- **Counts.** The counter block is 18 words with the option (two more than `COUNTER_WORDS`). `readCounters()`
+  returns `particleCcdReachCapped` (probes whose sweep was cut short) and `particleCcdCapped` (padded pairs dropped
+  past the cap), cumulative since creation, not carried by snapshots.
+- **Values.** `WorldOptions.particleCcd` (`GpuSolverOptions.particleCcd`): a boolean (`TypeError` otherwise); on only
+  with `maxParticles` (`Error` otherwise) and the built-in contacts module. A step with it throws `RangeError` when
+  `params.alpha > 0.999`. It compiles the speculative particle modules, rewritten, at creation;
+  `particleContactDistance` then only changes Params. Not settable after creation; not carried by snapshots.
+- **Measured** (M4 Max; FINDINGS): the 60 Hz × 20 cloth pile meets its bounds at 32 and 64 sheets (closest pair
+  17.8 and 17.6 mm against r 16.1; height 1.04 and 0.96), at a lower GPU cost than without (fewer pairs); the 120 Hz
+  page's step is 7.7–8.3 ms with it against 8.3–9.2 without. Standing ragdolls at 60 Hz: 3 of 100 through, from 22. The
+  tablecloth's fast pull carries more props off (420 of 480, from 372), so that page leaves it off. The cap drops
+  pairs often during a pile's landing (counted); no sweep was cut short.
+- **Not covered:** particles against meshes and heightfields (`geometryContacts` keeps its D2-5 pad only), rotation
+  within the step beyond the turn pad, and sweeps longer than the tube (counted).
+- **Composition.** Broadphase: self-collision, then CCD, then particleCcd. Contacts: CCD, particleCcd, hull vertex
+  contacts, particle margin. `tests/particle-ccd-variant.test.ts` checks every combination's anchors;
+  `tests-gpu/particle-ccd.gpu.test.ts` the fold at 60 Hz and two sets dropped crosswise.
 
 ### Particle contact margin (opt-in) — 2026-12-04, STE-3723
 

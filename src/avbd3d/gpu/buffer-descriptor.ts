@@ -50,6 +50,8 @@ export interface BufferCapacities3D {
    * particles a record; STE-3653 D3-3), else absent (2).
    */
   readonly jointArity?: number;
+  /** Words of the counter block: two more than COUNTER_WORDS with particleCcd's counts (STE-3728), else absent. */
+  readonly counterWords?: number;
 }
 export type CapacityName = keyof BufferCapacities3D;
 
@@ -186,7 +188,7 @@ export const SOLVER_BUFFERS_3D = Object.freeze({
     note: 'u32: cell heads and cursors (2 × table + 1), then sorted bodies and their cells (4 per body); offsets in Params.',
   }),
   counters: spec({
-    name: 'counters', label: 'counters', record: COUNTER_RECORD, capacity: [], bytes: () => COUNTER_WORDS * 4,
+    name: 'counters', label: 'counters', record: COUNTER_RECORD, capacity: ['counterWords'], bytes: (c) => (c.counterWords ?? COUNTER_WORDS) * 4,
     usage: 'storage', pingPong: false, replacedOnGrowth: false, access: { host: 'write', collision: 'atomic', topology: 'atomic', solve: 'read' }, stability: 'stable',
   }),
   args: spec({
