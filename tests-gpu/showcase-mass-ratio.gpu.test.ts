@@ -4,7 +4,9 @@
 // placed at rest, within a stated drift; pulling the supports out of one tower must bring its slab down
 // without disturbing the others.
 //
-// The loop awaits the GPU after every step, as a browser frame does (see showcase-scale.gpu.test.ts).
+// The loop submits SAMPLE steps between readbacks without waiting for the GPU: the World sizes its
+// contact storage from the field before the first step (STE-3695), so nothing overflows or is held,
+// and it is asserted. With maxBodies at the body count.
 
 import assert from 'node:assert/strict';
 import { buildMassRatio, type MassRatioScene, RATIOS, worldOptions } from '../examples/showcase-mass-ratio-scene.ts';
@@ -32,7 +34,6 @@ async function run(device: GPUDevice, ratio: number, pull: boolean): Promise<Dri
   for (let step = 1; step <= STEPS; step++) {
     if (target && step === PULL) assert.ok(scene.knock(target), 'the tower is pulled');
     world.step();
-    await device.queue.onSubmittedWorkDone();
     if (step % SAMPLE) continue;
     await world.read(scene.slabs);
     for (const t of scene.towers) {
@@ -45,6 +46,9 @@ async function run(device: GPUDevice, ratio: number, pull: boolean): Promise<Dri
     }
   }
   assert.equal(world.error, null);
+  const storage = await world.readContactStorage();
+  assert.equal(storage.overflowSteps, 0, `contact storage overflowed: ${JSON.stringify(storage)}`);
+  assert.equal(world.maxBodies, scene.light.length + scene.slabs.length + 1, 'maxBodies is the body count');
   const pulledDrop = target ? target.home[1] - target.slab.position[1] : 0;
   const pulledReach = target ? Math.hypot(target.slab.position[0] - target.home[0], target.slab.position[2] - target.home[2]) : 0;
   world.destroy();

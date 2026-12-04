@@ -81,14 +81,12 @@ export function bodyCount(side: number = FIELD.side): number {
 }
 
 /**
- * Room for 8 times the bodies. The solver sizes its first contact and manifold storage from
- * maxBodies, for a scene that starts apart (a falling pile); a field that starts in contact needs
- * about three manifolds a body at once, and until the first readback grows the storage (a few
- * steps) the contacts that do not fit are dropped. With maxBodies at the body count (4,049) towers
- * collapsed in 41 to 56 of 64 runs of the same field; at 5 times it held in 3 of 3 (M4 Max,
- * 2026-12-03). Unused slots cost 160 bytes each and no step time. A library gap, not this page's.
+ * Room for exactly the bodies. The field starts in contact (about three manifolds a body at once);
+ * the World sizes its contact storage from the bodies added before the first step, so no headroom
+ * is needed. Before STE-3695 it sized that storage from maxBodies alone, and with maxBodies at the
+ * body count (4,049) every tower collapsed; the page asked for 8 times the bodies.
  */
-export const worldOptions = () => ({ maxBodies: 8 * bodyCount(), ...WORLD }) as const;
+export const worldOptions = () => ({ maxBodies: bodyCount(), ...WORLD }) as const;
 
 export function buildMassRatio(world: World, ratio: number): MassRatioScene {
   if (!(ratio > 0) || !Number.isFinite(ratio)) throw new Error('buildMassRatio: ratio must be positive and finite');

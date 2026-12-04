@@ -139,6 +139,14 @@ export const C_PREV_MANIFOLDS = 7;
 export const C_TAIL_BODIES = 8;
 /** Two u32 masks (colours 0-31, 32-63) populated after colour scatter. */
 export const C_CLASHING_COLORS = 9;
+/**
+ * Written only by the overflow guard (./overflow-guard.ts), never reset by a step: steps whose
+ * collision overflowed contact storage, and those of them held (bodies and joints left as found);
+ * C_STEP_HELD is 1 while the current step is held. No built-in module reads them.
+ */
+export const C_OVERFLOW_STEPS = 11;
+export const C_HELD_STEPS = 12;
+export const C_STEP_HELD = 13;
 
 /**
  * Shape codes in angVel.w (spheres: see ../shapes.ts; radius = size.x / 2). A sail collides

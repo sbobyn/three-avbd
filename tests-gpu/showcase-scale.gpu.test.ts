@@ -3,9 +3,10 @@
 // at the slider's largest the device allows, every run checks that everything stays finite and inside the
 // arena; a ball fired into the pile must set bodies moving where a run without it leaves them at rest.
 //
-// The loop awaits the GPU after every step, as a browser frame does: the solver grows its contact
-// storage from a counters readback that only lands between frames, and a loop that submits steps without
-// yielding outruns it and loses contacts (a few bodies leave the arena at 20,000; see the report).
+// The loop waits for the GPU only every AWAIT steps. The solver grows its contact storage from a counters
+// readback that lands only when the loop yields; until then a step that overflows storage is held (its
+// bodies left as found) rather than solved with contacts missing, which before STE-3695 let a few bodies
+// leave the arena at 20,000. Held steps pause the pour, so each run reports them.
 
 import assert from 'node:assert/strict';
 import { buildScale, clampCount, COUNTS, scaleLayout, type ScaleScene, worldOptions } from '../examples/showcase-scale-scene.ts';
@@ -17,6 +18,7 @@ const AFTER = 120; // steps (2 s) after the shot
 const LOOK = SETTLE + 75; // the step at which the pile is read for the ball's effect: about 20 steps after it lands
 const NEAR = 6; // m from where the ball is aimed
 const FAST = 1; // m/s
+const AWAIT = 10; // steps submitted between waits for the GPU
 
 interface Summary {
   count: number;
@@ -33,6 +35,8 @@ interface Summary {
   half: number;
   /** Bodies within NEAR m of the aim moving faster than FAST at step LOOK (a pile at rest has none). */
   stirred: number;
+  /** Steps held while contact storage grew (world.contactStorage). */
+  held: number;
 }
 
 async function run(device: GPUDevice, count: number, steps: number, shoot: boolean): Promise<Summary> {
@@ -51,10 +55,13 @@ async function run(device: GPUDevice, count: number, steps: number, shoot: boole
       const b = scene.fire([0, layout.wallHeight + 6, layout.half * 0.7], aim);
       assert.ok(b, 'a ball is fired');
     }
-    const start = performance.now();
+    // Timed over whole blocks of AWAIT steps, each ending with the wait for the GPU
+    if (step % AWAIT === 1 && step > SETTLE - 60 && step <= SETTLE) settled -= performance.now();
     world.step();
-    await device.queue.onSubmittedWorkDone();
-    if (step > SETTLE - 60 && step <= SETTLE) settled += performance.now() - start;
+    if (step % AWAIT === 0) {
+      await device.queue.onSubmittedWorkDone();
+      if (step > SETTLE - 60 && step <= SETTLE) settled += performance.now();
+    }
     if (step === LOOK) {
       await world.read();
       for (const b of scene.pile) {
@@ -75,7 +82,9 @@ async function run(device: GPUDevice, count: number, steps: number, shoot: boole
     lowest = Math.min(lowest, p[1]);
   });
   if (scene.balls[0]) ball = [...scene.balls[0].position];
-  const summary: Summary = { count, positions, reach, lowest, bad, stepMs: settled / 60, ball, half: layout.half, stirred };
+  const { heldSteps: held, overflowSteps } = await world.readContactStorage();
+  assert.equal(held, overflowSteps, 'every overflowing step was held');
+  const summary: Summary = { count, positions, reach, lowest, bad, stepMs: settled / 60, ball, half: layout.half, stirred, held };
   world.destroy();
   return summary;
 }
@@ -92,7 +101,7 @@ for (const count of [COUNTS.min, 100_000]) {
     const quiet = await run(device, count, SETTLE + AFTER, false);
     const shot = await run(device, count, SETTLE + AFTER, true);
     for (const [name, s] of [['no ball', quiet], ['ball fired', shot]] as const) {
-      console.log(`showcase-scale ${count}, ${name}: farthest ${s.reach.toFixed(2)} of ${s.half.toFixed(2)} m, lowest y ${s.lowest.toFixed(3)}, ${s.stepMs.toFixed(2)} ms a step (with the wait for the GPU)`);
+      console.log(`showcase-scale ${count}, ${name}: farthest ${s.reach.toFixed(2)} of ${s.half.toFixed(2)} m, lowest y ${s.lowest.toFixed(3)}, ${s.stepMs.toFixed(2)} ms a step (with a wait for the GPU every ${AWAIT}), ${s.held} steps held`);
       invariants(s, `${count} ${name}`);
     }
     console.log(`showcase-scale ${count}: bodies within ${NEAR} m of the aim moving faster than ${FAST} m/s ${LOOK - SETTLE} steps after the shot: ${shot.stirred} with a ball, ${quiet.stirred} without`);
@@ -105,6 +114,6 @@ gpuTest("showcase-scale: the slider's largest count, as this device allows it, b
   const clamp = clampCount(COUNTS.max, device.limits);
   console.log(`showcase-scale: ${COUNTS.max.toLocaleString('en-US')} asked, ${clamp.count.toLocaleString('en-US')} built${clamp.reason ? ` (${clamp.reason})` : ''}`);
   const s = await run(device, clamp.count, SETTLE, false);
-  console.log(`showcase-scale ${clamp.count}: farthest ${s.reach.toFixed(2)} of ${s.half.toFixed(2)} m, lowest y ${s.lowest.toFixed(3)}, ${s.stepMs.toFixed(1)} ms a step (with the wait for the GPU)`);
+  console.log(`showcase-scale ${clamp.count}: farthest ${s.reach.toFixed(2)} of ${s.half.toFixed(2)} m, lowest y ${s.lowest.toFixed(3)}, ${s.stepMs.toFixed(1)} ms a step (with a wait for the GPU every ${AWAIT}), ${s.held} steps held`);
   invariants(s, `${clamp.count}`);
 });
