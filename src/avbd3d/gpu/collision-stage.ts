@@ -16,6 +16,7 @@ import { broadphaseWGSL, contactsHullWGSL, contactsWGSL, makeBoxWitnessContactsW
 import { sensorPreparationWGSL } from './sensor-preparation.ts';
 import { geometryArgsWGSL, makeEmitStagedWGSL, makeGeometryContactsWGSL } from './wgsl-geometry.ts';
 import { hullVertexContactsWGSL } from './wgsl-hull-vertices.ts';
+import { particleMarginWGSL } from './wgsl-particle-margin.ts';
 import type { GpuCollisionBackend3D } from './solver.ts';
 
 const groups = (n: number): number => Math.ceil(n / WORKGROUP_SIZE);
@@ -59,6 +60,8 @@ export interface CollisionStageOptions {
   particles?: boolean;
   /** Every hull contacts module is its hull vertex contacts variant (GpuSolverOptions.hullVertexContacts, ./wgsl-hull-vertices.ts). */
   hullVertexContacts?: boolean;
+  /** Every contacts module and emitStaged cap a particle pair's margin at this fraction of its radius (GpuSolverOptions.particleMarginFraction, ./wgsl-particle-margin.ts). With `particles` only. */
+  particleMarginFraction?: number;
   /** The args kernels (makeArgsWGSL over the solver's prelude and items). */
   argsCode: string;
 }
@@ -115,6 +118,8 @@ export class CollisionStage3D {
   private readonly particles: boolean;
   /** CollisionStageOptions.hullVertexContacts. */
   private readonly hullVertices: boolean;
+  /** CollisionStageOptions.particleMarginFraction. */
+  private readonly particleMargin: number | undefined;
   private readonly contactEntries: string[];
   private hullShaders = false;
   /** The capsule narrowphase is compiled into every contacts module from now on (useCapsuleNarrowphase). */
@@ -154,6 +159,8 @@ export class CollisionStage3D {
     this.customContacts = options.contacts !== undefined;
     this.particles = options.particles ?? false;
     this.hullVertices = options.hullVertexContacts ?? false;
+    this.particleMargin = options.particleMarginFraction;
+    if (this.particleMargin !== undefined && !this.particles) throw new Error('CollisionStage3D: particleMarginFraction needs a particle region');
     if (this.particles && this.customContacts) throw new Error('CollisionStage3D: a caller\'s contacts module does not collide particles');
     this.sensorContacts = options.sensorProof;
     const layout = (label: string, types: GPUBufferBindingType[]) =>
@@ -179,7 +186,7 @@ export class CollisionStage3D {
     // The hull narrowphase costs box scenes a few % of collision time (register pressure): it is
     // compiled when the first hull arrives (useHullNarrowphase). The layout binds the hull buffer anyway.
     this.contactEntries = ['hashInsert', 'narrowphase', ...(!this.customContacts ? ['reuseManifolds'] : [])];
-    const builtIn = this.particles ? makeParticleContactsWGSL(false, options.sensorProof, false) : options.sensorProof ? sensorProofContactsWGSL : contactsWGSL;
+    const builtIn = this.particles ? particleMarginWGSL(makeParticleContactsWGSL(false, options.sensorProof, false), this.particleMargin, 2) : options.sensorProof ? sensorProofContactsWGSL : contactsWGSL;
     this.make(options.contacts ?? builtIn, [L.contacts], this.contactEntries);
     this.plainNarrowphase = this.pipes.narrowphase;
     this.make(options.argsCode, [L.args], ['argsPrev', 'argsPairs', 'argsContacts', 'argsColors']);
@@ -187,7 +194,7 @@ export class CollisionStage3D {
 
   /** The built-in contacts module with the hull narrowphase, the sensors' contact key and the box witness as asked (the particle variant in a particle solver). */
   private contactsCode(hulls: boolean, sensors: boolean, witness: boolean): string {
-    return hullVertexContactsWGSL(this.contactsBase(hulls, sensors, witness), hulls && this.hullVertices);
+    return particleMarginWGSL(hullVertexContactsWGSL(this.contactsBase(hulls, sensors, witness), hulls && this.hullVertices), this.particleMargin, 2);
   }
 
   private contactsBase(hulls: boolean, sensors: boolean, witness: boolean): string {
@@ -396,7 +403,7 @@ export class CollisionStage3D {
     make(this.broadphaseCode(this.particles, this.speculativeShaders, true), this.layouts.broad, ['beginFrame', 'gridCount', 'gridScatter', 'findPairs', 'findFixedLarge']);
     make(geometryArgsWGSL, layouts.args, ['geometryPairArgs', 'stagedArgs']);
     make(makeGeometryContactsWGSL(this.capsuleShaders, heightfields, ...this.polyShapes(this.geometryMeshes, this.geometryBoxes, this.geometryHulls, heightfields), compounds, this.compoundMeshes(this.geometryMeshes, heightfields, compounds)), layouts.geometry, ['geometryContacts']);
-    make(makeEmitStagedWGSL(compounds), this.layouts.contacts, ['emitStaged']);
+    make(particleMarginWGSL(makeEmitStagedWGSL(compounds), this.particleMargin, 1), this.layouts.contacts, ['emitStaged']);
     Object.assign(this.pipes, pipes);
     this.geometryLayouts = layouts;
     this.geometryShaders = true;
@@ -463,7 +470,7 @@ export class CollisionStage3D {
     if (!this.geometryLayouts) throw new Error('CollisionStage3D: compounds need the geometry path (useGeometry first)');
     const d = this.device;
     const geometry = d.createShaderModule({ code: makeGeometryContactsWGSL(this.capsuleShaders, this.heightfieldShaders, ...this.polyShapes(), true, this.compoundMeshes(this.geometryMeshes, this.heightfieldShaders, true)) });
-    const emit = d.createShaderModule({ code: makeEmitStagedWGSL(true) });
+    const emit = d.createShaderModule({ code: particleMarginWGSL(makeEmitStagedWGSL(true), this.particleMargin, 1) });
     const geometryContacts = d.createComputePipeline({ label: 'geometryContacts', layout: d.createPipelineLayout({ bindGroupLayouts: [this.geometryLayouts.geometry] }), compute: { module: geometry, entryPoint: 'geometryContacts' } });
     const emitStaged = d.createComputePipeline({ label: 'emitStaged', layout: d.createPipelineLayout({ bindGroupLayouts: [this.layouts.contacts] }), compute: { module: emit, entryPoint: 'emitStaged' } });
     Object.assign(this.pipes, { geometryContacts, emitStaged });
