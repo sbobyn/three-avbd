@@ -129,6 +129,35 @@ median ms per step and min–max of the batch means):
     and are discarded.
   - So the box room's cost and the run-to-run spread are not measured. The M1 and GTX 1080 are not measured either.
 
+**Which `minSpeed`.** Measured after merging `main` at `ba29914`.
+- **Where tunnelling starts.** 10 cm bodies (sphere r 5 cm, box, capsule r 5 cm and half segment 10 cm) were shot at
+  a 2 cm wall at 3-15 m/s, five phases each:
+
+  | dt | without CCD | `minSpeed` 5 | `minSpeed` 10 |
+  |---|---|---|---|
+  | 1/60 | first pass at 5 m/s (1 of 5); 4 of 5 at 12-15 m/s | none | passes as off at 5-8 m/s; none from 10 m/s |
+  | 1/120 | first pass at 10 m/s (1 of 5); 3 of 5 at 15 m/s | none | none |
+
+  Every kind gives the same counts. So tunnelling starts at a sweep of about 8 cm a step here, against 12 cm of body
+  plus wall.
+- **The two cases that failed with CCD forced on at 2:**
+
+  | `minSpeed` | capsule ragdolls on stairs (bounds: 2% moving, fastest < 10 m/s) | 1,000-body showcase pile, 99% asleep (bound: by step 2,400) |
+  |---|---|---|
+  | off | 0.91%, 2.16 m/s | step 1,090 |
+  | 2 | 2.59%, 6.53 m/s (fails) | never (fails) |
+  | 3 | 1.82%, 11.03 m/s (fails) | step 1,370 |
+  | 5 | 0.91%, 2.16 m/s: bit-identical to off | step 1,050 |
+  | 8 | as at 5 | step 1,050 |
+
+- **Recommendation: 5 m/s at dt 1/60, scaled as about 0.08 m/dt** (10 m/s at 1/120). It stops every shot measured
+  here from the speed where tunnelling starts, and it leaves both scenes inside their bounds, the ragdolls
+  bit-identical to off.
+  - Below it, ordinary falls and tumbles (a ragdoll limb on a stair at 2-3 m/s) get speculative contacts. They land
+    a step earlier and differently, and chaotic scenes diverge.
+  - Thinner bodies or walls tunnel at lower speeds and need a lower value, with those changes.
+- **The option stays off by default**, because the forced-on results above are behaviour changes, not only cost.
+
 **Not covered by this slice** (WORLD_COLLIDERS_DESIGN progress note "WC-12"):
 - static meshes and heightfields: no swept geometry query yet (WC-13);
 - two dynamic bodies;

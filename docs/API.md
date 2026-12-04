@@ -3577,7 +3577,16 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
     then diverge (FINDINGS).
   - A box resting in a V groove sits 6 mm higher.
   - A large pile may not sleep at a low `minSpeed`.
-  - Size `minSpeed` above the speeds of resting and rolling bodies: 2-5 m/s measured.
+- **Recommended `minSpeed`: 5 m/s at dt 1/60.** Scale it with the step: about 0.08 m divided by dt, which is
+  10 m/s at 1/120. Measured on the M4 Max (FINDINGS):
+  - **Where tunnelling starts.** Without CCD, 10 cm spheres, boxes and capsules start passing a 2 cm wall at 5 m/s at
+    dt 1/60 (8.3 cm a step), and at 10 m/s at 1/120. With `minSpeed` 5, none passes at 3-15 m/s at either step.
+  - **Below 5, CCD changes scenes that do not need it.**
+    - At 2, the capsule ragdolls on stairs end 2.59% still moving (bound 2%), and the 1,000-body pile never sleeps.
+    - At 3, a ragdoll part is thrown at 11.0 m/s (bound 10).
+    - At 5 and 8, the ragdolls are bit-identical to off, and the pile sleeps at step 1,050 (1,090 off).
+  - **Thinner bodies or walls** start tunnelling at lower speeds: about (body + wall thickness)·0.7/dt. Lower
+    `minSpeed` for them, and expect the changes above.
 
 ### Particle contact margin (opt-in) — 2026-12-04, STE-3723
 
