@@ -1,0 +1,1408 @@
+{
+  "script": "scripts/cloth-strain-limit.ts",
+  "started": "2026-12-04T05:48:40.603Z",
+  "adapter": "apple · metal-3 · Metal driver on macOS Version 26.6.2 (Build 25G83)",
+  "epsilon": 0.02,
+  "keSettled": 0.000001,
+  "stretch": [
+    {
+      "sheet": "1 m, 5 cm, corners",
+      "stiffness": 20000,
+      "iterations": 10,
+      "steps": 1,
+      "hz": 60,
+      "limit": 0,
+      "particles": 441,
+      "peakStrain6": 0.10630896868716011,
+      "peakStrain": 0.110987668439402,
+      "endStrain": 0.004102270493115734,
+      "endMeanStrain": 0.00017411701373053215,
+      "lastSecondStrain": 0.004188776630064347,
+      "lastSecondStrainRange": [
+        0.004102270493115734,
+        0.004283468268456492
+      ],
+      "keEnvelope": [
+        0.07824937665547686,
+        2.3227071528375702e-7,
+        1.5312990112819584e-8,
+        5.913685528573407e-9,
+        2.6783077825184747e-9,
+        1.551233233003014e-9
+      ],
+      "endKe": 7.842210912935217e-10,
+      "settledAt": 0.9166666666666666,
+      "envelopeRises": 0,
+      "limitRows": null,
+      "overflow": 0,
+      "finite": true
+    },
+    {
+      "sheet": "1 m, 5 cm, corners",
+      "stiffness": 20000,
+      "iterations": 10,
+      "steps": 1,
+      "hz": 60,
+      "limit": 0.02,
+      "particles": 441,
+      "peakStrain6": 0.037768734167719975,
+      "peakStrain": 0.037768734167719975,
+      "endStrain": 0.0043478406115669,
+      "endMeanStrain": 0.00017705394676681616,
+      "lastSecondStrain": 0.004473644797785818,
+      "lastSecondStrainRange": [
+        0.0043478406115669,
+        0.004614866142059526
+      ],
+      "keEnvelope": [
+        0.07348091866421647,
+        6.083389429378225e-8,
+        3.561629575941039e-8,
+        1.0220123044591116e-8,
+        4.128838403739421e-9,
+        2.149261412275949e-9
+      ],
+      "endKe": 1.0802774786802344e-9,
+      "settledAt": 0.8666666666666667,
+      "envelopeRises": 0,
+      "limitRows": {
+        "activeMin": 0,
+        "activeMax": 0,
+        "flipsPerFrame": 0,
+        "flipsMax": 0
+      },
+      "overflow": 0,
+      "finite": true
+    },
+    {
+      "sheet": "1 m, 5 cm, corners",
+      "stiffness": 20000,
+      "iterations": 10,
+      "steps": 2,
+      "hz": 120,
+      "limit": 0,
+      "particles": 441,
+      "peakStrain6": 0.06203739633053229,
+      "peakStrain": 0.06699257979132933,
+      "endStrain": 0.0035944369350329186,
+      "endMeanStrain": 0.0001522716967429936,
+      "lastSecondStrain": 0.003662149008804779,
+      "lastSecondStrainRange": [
+        0.0035944369350329186,
+        0.00373749042086291
+      ],
+      "keEnvelope": [
+        0.0739854459549928,
+        1.9564155045941347e-7,
+        1.8308525545302695e-8,
+        4.743991382653187e-9,
+        2.0360540816824657e-9,
+        8.761268148538423e-10
+      ],
+      "endKe": 3.0001614593141494e-10,
+      "settledAt": 0.4666666666666667,
+      "envelopeRises": 0,
+      "limitRows": null,
+      "overflow": 0,
+      "finite": true
+    },
+    {
+      "sheet": "1 m, 5 cm, corners",
+      "stiffness": 20000,
+      "iterations": 10,
+      "steps": 2,
+      "hz": 120,
+      "limit": 0.02,
+      "particles": 441,
+      "peakStrain6": 0.02824484225597268,
+      "peakStrain": 0.029679165767118265,
+      "endStrain": 0.0036206636403983694,
+      "endMeanStrain": 0.0001524017528314012,
+      "lastSecondStrain": 0.0036947334174756855,
+      "lastSecondStrainRange": [
+        0.0036206636403983694,
+        0.0037756377324549284
+      ],
+      "keEnvelope": [
+        0.065253488042547,
+        2.3406786563621784e-7,
+        2.019006213041618e-8,
+        5.283695789505115e-9,
+        1.9036470253149854e-9,
+        9.741927986258927e-10
+      ],
+      "endKe": 4.4515348747482267e-10,
+      "settledAt": 0.45,
+      "envelopeRises": 0,
+      "limitRows": {
+        "activeMin": 0,
+        "activeMax": 0,
+        "flipsPerFrame": 0,
+        "flipsMax": 0
+      },
+      "overflow": 0,
+      "finite": true
+    },
+    {
+      "sheet": "1 m, 5 cm, corners",
+      "stiffness": 20000,
+      "iterations": 20,
+      "steps": 1,
+      "hz": 60,
+      "limit": 0,
+      "particles": 441,
+      "peakStrain6": 0.06228818670756886,
+      "peakStrain": 0.06788188472042145,
+      "endStrain": 0.0031629023513863874,
+      "endMeanStrain": 0.00013522624891646912,
+      "lastSecondStrain": 0.0032479406059141495,
+      "lastSecondStrainRange": [
+        0.0031629023513863874,
+        0.00334172049338477
+      ],
+      "keEnvelope": [
+        0.0500304541971168,
+        1.4915472839110815e-7,
+        1.848551750119352e-8,
+        5.999183045644196e-9,
+        2.3558268702295464e-9,
+        1.3619419399618441e-9
+      ],
+      "endKe": 7.319800667567694e-10,
+      "settledAt": 0.5,
+      "envelopeRises": 0,
+      "limitRows": null,
+      "overflow": 0,
+      "finite": true
+    },
+    {
+      "sheet": "1 m, 5 cm, corners",
+      "stiffness": 20000,
+      "iterations": 20,
+      "steps": 1,
+      "hz": 60,
+      "limit": 0.02,
+      "particles": 441,
+      "peakStrain6": 0.02806359711625328,
+      "peakStrain": 0.029835889126887727,
+      "endStrain": 0.0032177396570858274,
+      "endMeanStrain": 0.00013558596111630741,
+      "lastSecondStrain": 0.00331314939906087,
+      "lastSecondStrainRange": [
+        0.0032177396570858274,
+        0.003415632065878915
+      ],
+      "keEnvelope": [
+        0.04765199593649007,
+        2.0878294168468672e-7,
+        2.1513252342202323e-8,
+        6.56540554569804e-9,
+        2.498477151279224e-9,
+        1.3009151977665646e-9
+      ],
+      "endKe": 7.400109488000472e-10,
+      "settledAt": 0.48333333333333334,
+      "envelopeRises": 0,
+      "limitRows": {
+        "activeMin": 0,
+        "activeMax": 0,
+        "flipsPerFrame": 0,
+        "flipsMax": 0
+      },
+      "overflow": 0,
+      "finite": true
+    },
+    {
+      "sheet": "1 m, 5 cm, corners",
+      "stiffness": 20000,
+      "iterations": 20,
+      "steps": 2,
+      "hz": 120,
+      "limit": 0,
+      "particles": 441,
+      "peakStrain6": 0.023473936112335947,
+      "peakStrain": 0.04615365156940476,
+      "endStrain": 0.0026502865080844096,
+      "endMeanStrain": 0.00011557129786665596,
+      "lastSecondStrain": 0.0027051641819095364,
+      "lastSecondStrainRange": [
+        0.0026502865080844096,
+        0.002762346570588825
+      ],
+      "keEnvelope": [
+        0.048714801467805685,
+        8.181234527040107e-8,
+        1.0179910359182087e-8,
+        3.0859159378917765e-9,
+        1.4383742547960697e-9,
+        9.845011189599295e-10
+      ],
+      "endKe": 4.537266626963068e-10,
+      "settledAt": 0.48333333333333334,
+      "envelopeRises": 0,
+      "limitRows": null,
+      "overflow": 0,
+      "finite": true
+    },
+    {
+      "sheet": "1 m, 5 cm, corners",
+      "stiffness": 20000,
+      "iterations": 20,
+      "steps": 2,
+      "hz": 120,
+      "limit": 0.02,
+      "particles": 441,
+      "peakStrain6": 0.02095127339834324,
+      "peakStrain": 0.025580303270261062,
+      "endStrain": 0.0026622077067333105,
+      "endMeanStrain": 0.0001157706119476071,
+      "lastSecondStrain": 0.002715734285232152,
+      "lastSecondStrainRange": [
+        0.0026622077067333105,
+        0.0027766522602856725
+      ],
+      "keEnvelope": [
+        0.04886944802565487,
+        8.988277233677551e-8,
+        1.0243923162664441e-8,
+        2.9988532800727265e-9,
+        1.4362918608323094e-9,
+        8.431707120196835e-10
+      ],
+      "endKe": 4.3992474014620277e-10,
+      "settledAt": 0.5166666666666667,
+      "envelopeRises": 0,
+      "limitRows": {
+        "activeMin": 0,
+        "activeMax": 0,
+        "flipsPerFrame": 0,
+        "flipsMax": 0
+      },
+      "overflow": 0,
+      "finite": true
+    },
+    {
+      "sheet": "1 m, 2.5 cm, corners",
+      "stiffness": 20000,
+      "iterations": 10,
+      "steps": 1,
+      "hz": 60,
+      "limit": 0,
+      "particles": 1681,
+      "peakStrain6": 0.4137772353558433,
+      "peakStrain": 0.4224967990318227,
+      "endStrain": 0.003637344472284587,
+      "endMeanStrain": 0.0000900461811379657,
+      "lastSecondStrain": 0.002497856101324843,
+      "lastSecondStrainRange": [
+        0.0009670383134836591,
+        0.003637344472284587
+      ],
+      "keEnvelope": [
+        0.17998246407848456,
+        0.0001959606486684808,
+        0.00003106652644898612,
+        0.000005029408744068148,
+        8.057255731255863e-7,
+        1.2860213853633454e-7
+      ],
+      "endKe": 2.204775829367089e-8,
+      "settledAt": 3.9,
+      "envelopeRises": 0,
+      "limitRows": null,
+      "overflow": 0,
+      "finite": true
+    },
+    {
+      "sheet": "1 m, 2.5 cm, corners",
+      "stiffness": 20000,
+      "iterations": 10,
+      "steps": 1,
+      "hz": 60,
+      "limit": 0.02,
+      "particles": 1681,
+      "peakStrain6": 0.14889991753540777,
+      "peakStrain": 0.14889991753540777,
+      "endStrain": 0.005530437137078348,
+      "endMeanStrain": 0.00014523941264321183,
+      "lastSecondStrain": 0.005233314841199166,
+      "lastSecondStrainRange": [
+        0.004834310148688514,
+        0.005530437137078348
+      ],
+      "keEnvelope": [
+        0.17100115384336464,
+        0.00002094682261093318,
+        0.000003706869836754063,
+        5.753973369730589e-7,
+        9.173577702031605e-8,
+        1.551167586707454e-8
+      ],
+      "endKe": 2.5926020452492674e-9,
+      "settledAt": 2.7333333333333334,
+      "envelopeRises": 0,
+      "limitRows": {
+        "activeMin": 0,
+        "activeMax": 0,
+        "flipsPerFrame": 0,
+        "flipsMax": 0
+      },
+      "overflow": 0,
+      "finite": true
+    },
+    {
+      "sheet": "1 m, 2.5 cm, corners",
+      "stiffness": 20000,
+      "iterations": 10,
+      "steps": 2,
+      "hz": 120,
+      "limit": 0,
+      "particles": 1681,
+      "peakStrain6": 0.14859734900475763,
+      "peakStrain": 0.17035663775346954,
+      "endStrain": 0.006479395056335546,
+      "endMeanStrain": 0.00019417840829331277,
+      "lastSecondStrain": 0.006523973928818076,
+      "lastSecondStrainRange": [
+        0.006479395056335546,
+        0.006569990470536968
+      ],
+      "keEnvelope": [
+        0.10170440621832572,
+        0.000014512766848155931,
+        1.0789631931812196e-7,
+        2.2280651124648807e-10,
+        3.739501918146819e-10,
+        3.522298321162818e-10
+      ],
+      "endKe": 2.1429724574959467e-10,
+      "settledAt": 1.5833333333333333,
+      "envelopeRises": 0,
+      "limitRows": null,
+      "overflow": 0,
+      "finite": true
+    },
+    {
+      "sheet": "1 m, 2.5 cm, corners",
+      "stiffness": 20000,
+      "iterations": 10,
+      "steps": 2,
+      "hz": 120,
+      "limit": 0.02,
+      "particles": 1681,
+      "peakStrain6": 0.04385753648761215,
+      "peakStrain": 0.04699616317788613,
+      "endStrain": 0.007199454042287945,
+      "endMeanStrain": 0.00020371097950737578,
+      "lastSecondStrain": 0.00737095366585823,
+      "lastSecondStrainRange": [
+        0.007199454042287945,
+        0.007571377505990018
+      ],
+      "keEnvelope": [
+        0.09619747557894438,
+        0.0000030053674992565896,
+        1.3458628189399742e-8,
+        1.293181418864718e-8,
+        6.973035385358989e-9,
+        2.005262714676058e-9
+      ],
+      "endKe": 1.0142785973014946e-9,
+      "settledAt": 1.25,
+      "envelopeRises": 0,
+      "limitRows": {
+        "activeMin": 0,
+        "activeMax": 0,
+        "flipsPerFrame": 0,
+        "flipsMax": 0
+      },
+      "overflow": 0,
+      "finite": true
+    },
+    {
+      "sheet": "1 m, 2.5 cm, corners",
+      "stiffness": 20000,
+      "iterations": 20,
+      "steps": 1,
+      "hz": 60,
+      "limit": 0,
+      "particles": 1681,
+      "peakStrain6": 0.2105035177715895,
+      "peakStrain": 0.2372864428058894,
+      "endStrain": 0.004796035494408102,
+      "endMeanStrain": 0.0001390393819834085,
+      "lastSecondStrain": 0.004791743323245834,
+      "lastSecondStrainRange": [
+        0.004786497379427601,
+        0.004796035494408102
+      ],
+      "keEnvelope": [
+        0.11254389944574617,
+        0.00004499971759891079,
+        5.506770171427353e-7,
+        8.504140828067277e-9,
+        2.609396900717951e-11,
+        1.537414868824805e-11
+      ],
+      "endKe": 1.3532117495092166e-12,
+      "settledAt": 1.8833333333333333,
+      "envelopeRises": 0,
+      "limitRows": null,
+      "overflow": 0,
+      "finite": true
+    },
+    {
+      "sheet": "1 m, 2.5 cm, corners",
+      "stiffness": 20000,
+      "iterations": 20,
+      "steps": 1,
+      "hz": 60,
+      "limit": 0.02,
+      "particles": 1681,
+      "peakStrain6": 0.057215644078552064,
+      "peakStrain": 0.06230513390339798,
+      "endStrain": 0.005950059600658086,
+      "endMeanStrain": 0.0001629528302502388,
+      "lastSecondStrain": 0.006084045336338484,
+      "lastSecondStrainRange": [
+        0.005950059600658086,
+        0.006226614658173979
+      ],
+      "keEnvelope": [
+        0.10595651809105106,
+        0.000010066070265588183,
+        1.2315455862792165e-7,
+        4.927300524479701e-10,
+        8.357723336049301e-10,
+        7.069902211544512e-10
+      ],
+      "endKe": 5.383246128790349e-10,
+      "settledAt": 1.5666666666666667,
+      "envelopeRises": 0,
+      "limitRows": {
+        "activeMin": 0,
+        "activeMax": 0,
+        "flipsPerFrame": 0,
+        "flipsMax": 0
+      },
+      "overflow": 0,
+      "finite": true
+    },
+    {
+      "sheet": "1 m, 2.5 cm, corners",
+      "stiffness": 20000,
+      "iterations": 20,
+      "steps": 2,
+      "hz": 120,
+      "limit": 0,
+      "particles": 1681,
+      "peakStrain6": 0.1069783892737799,
+      "peakStrain": 0.1069783892737799,
+      "endStrain": 0.005115634925484613,
+      "endMeanStrain": 0.0001512210314570204,
+      "lastSecondStrain": 0.005208703717034846,
+      "lastSecondStrainRange": [
+        0.005115634925484613,
+        0.0053111516016073335
+      ],
+      "keEnvelope": [
+        0.06984203402152629,
+        5.0201141368485943e-8,
+        1.5333493511891207e-8,
+        4.5248736760099965e-9,
+        1.849490488451997e-9,
+        1.101921566244345e-9
+      ],
+      "endKe": 6.043305194202998e-10,
+      "settledAt": 0.8333333333333334,
+      "envelopeRises": 0,
+      "limitRows": null,
+      "overflow": 0,
+      "finite": true
+    },
+    {
+      "sheet": "1 m, 2.5 cm, corners",
+      "stiffness": 20000,
+      "iterations": 20,
+      "steps": 2,
+      "hz": 120,
+      "limit": 0.02,
+      "particles": 1681,
+      "peakStrain6": 0.03700665592714336,
+      "peakStrain": 0.03700665592714336,
+      "endStrain": 0.005230080646982271,
+      "endMeanStrain": 0.00015189816652026253,
+      "lastSecondStrain": 0.005339282976615696,
+      "lastSecondStrainRange": [
+        0.005230080646982271,
+        0.005458976165683582
+      ],
+      "keEnvelope": [
+        0.06840431462822757,
+        4.482859082326425e-8,
+        2.7181465233052373e-8,
+        5.674764715790783e-9,
+        2.3387069715238623e-9,
+        1.2275359634063991e-9
+      ],
+      "endKe": 5.936719053579686e-10,
+      "settledAt": 0.8,
+      "envelopeRises": 0,
+      "limitRows": {
+        "activeMin": 0,
+        "activeMax": 0,
+        "flipsPerFrame": 0,
+        "flipsMax": 0
+      },
+      "overflow": 0,
+      "finite": true
+    },
+    {
+      "sheet": "1 × 4 m, 5 cm, corners",
+      "stiffness": 20000,
+      "iterations": 10,
+      "steps": 1,
+      "hz": 60,
+      "limit": 0,
+      "particles": 1701,
+      "peakStrain6": 0.45311152891856477,
+      "peakStrain": 0.47921139451504047,
+      "endStrain": 0.02959277337489774,
+      "endMeanStrain": 0.000344452974403361,
+      "lastSecondStrain": 0.031049443398529036,
+      "lastSecondStrainRange": [
+        0.02959277337489774,
+        0.032531067821707005
+      ],
+      "keEnvelope": [
+        0.33445106329408386,
+        0.11804423392403961,
+        0.32120594778188866,
+        0.000188658982392459,
+        0.0000019677486055307558,
+        3.685077026509708e-7
+      ],
+      "endKe": 2.1867325549537712e-7,
+      "settledAt": 4.266666666666667,
+      "envelopeRises": 1,
+      "limitRows": null,
+      "overflow": 0,
+      "finite": true
+    },
+    {
+      "sheet": "1 × 4 m, 5 cm, corners",
+      "stiffness": 20000,
+      "iterations": 10,
+      "steps": 1,
+      "hz": 60,
+      "limit": 0.02,
+      "particles": 1701,
+      "peakStrain6": 0.19969121493169673,
+      "peakStrain": 0.20333655978054788,
+      "endStrain": 0.0007289481666676867,
+      "endMeanStrain": 0.00003485888923552118,
+      "lastSecondStrain": 0.0006773852819794479,
+      "lastSecondStrainRange": [
+        0.00034846210221206597,
+        0.0011557398025436871
+      ],
+      "keEnvelope": [
+        0.3768035048329408,
+        0.00785015764252709,
+        0.000008174525208934317,
+        0.000004626255122965009,
+        0.0000023800687704864594,
+        0.000001200522993372167
+      ],
+      "endKe": 6.16232322850886e-7,
+      "settledAt": 5.3,
+      "envelopeRises": 0,
+      "limitRows": {
+        "activeMin": 0,
+        "activeMax": 0,
+        "flipsPerFrame": 0,
+        "flipsMax": 0
+      },
+      "overflow": 0,
+      "finite": true
+    },
+    {
+      "sheet": "1 × 4 m, 5 cm, corners",
+      "stiffness": 20000,
+      "iterations": 10,
+      "steps": 2,
+      "hz": 120,
+      "limit": 0,
+      "particles": 1701,
+      "peakStrain6": 0.1080295867575809,
+      "peakStrain": 0.11031050981287693,
+      "endStrain": 0.010522856585415408,
+      "endMeanStrain": 0.00035304375878717094,
+      "lastSecondStrain": 0.010498071812545999,
+      "lastSecondStrainRange": [
+        0.01044658696615497,
+        0.01053239561012509
+      ],
+      "keEnvelope": [
+        0.21437882006697953,
+        0.000024514100729555105,
+        0.0000020049717120494216,
+        4.498317757329156e-8,
+        6.934363946393167e-9,
+        7.824049550406377e-9
+      ],
+      "endKe": 6.055171177885559e-9,
+      "settledAt": 2.2666666666666666,
+      "envelopeRises": 0,
+      "limitRows": null,
+      "overflow": 0,
+      "finite": true
+    },
+    {
+      "sheet": "1 × 4 m, 5 cm, corners",
+      "stiffness": 20000,
+      "iterations": 10,
+      "steps": 2,
+      "hz": 120,
+      "limit": 0.02,
+      "particles": 1701,
+      "peakStrain6": 0.03652288270002546,
+      "peakStrain": 0.03835139938247467,
+      "endStrain": 0.010475177145579107,
+      "endMeanStrain": 0.0003474332062945476,
+      "lastSecondStrain": 0.010320211613581372,
+      "lastSecondStrainRange": [
+        0.010150942241777594,
+        0.01047517760405059
+      ],
+      "keEnvelope": [
+        0.20702789165000365,
+        0.00004268535487042165,
+        0.0000046769859860668115,
+        3.448960959619452e-7,
+        1.0298258981268072e-8,
+        6.028130953149775e-10
+      ],
+      "endKe": 1.8495204568542856e-10,
+      "settledAt": 2.65,
+      "envelopeRises": 0,
+      "limitRows": {
+        "activeMin": 0,
+        "activeMax": 0,
+        "flipsPerFrame": 0,
+        "flipsMax": 0
+      },
+      "overflow": 0,
+      "finite": true
+    },
+    {
+      "sheet": "1 × 4 m, 5 cm, corners",
+      "stiffness": 20000,
+      "iterations": 20,
+      "steps": 1,
+      "hz": 60,
+      "limit": 0,
+      "particles": 1701,
+      "peakStrain6": 0.16266650383542403,
+      "peakStrain": 0.17755532644794259,
+      "endStrain": 0.009445338081364607,
+      "endMeanStrain": 0.00024712374598658996,
+      "lastSecondStrain": 0.008920013283986323,
+      "lastSecondStrainRange": [
+        0.008215082085380354,
+        0.009445338081364607
+      ],
+      "keEnvelope": [
+        0.20895092322245187,
+        0.03926079267599358,
+        0.00002898867070240317,
+        0.000005118386249370092,
+        9.21589397661316e-7,
+        1.5611496984497853e-7
+      ],
+      "endKe": 2.727254969704524e-8,
+      "settledAt": 3.9833333333333334,
+      "envelopeRises": 0,
+      "limitRows": null,
+      "overflow": 0,
+      "finite": true
+    },
+    {
+      "sheet": "1 × 4 m, 5 cm, corners",
+      "stiffness": 20000,
+      "iterations": 20,
+      "steps": 1,
+      "hz": 60,
+      "limit": 0.02,
+      "particles": 1701,
+      "peakStrain6": 0.0660935137143277,
+      "peakStrain": 0.0660935137143277,
+      "endStrain": 0.011591263607532376,
+      "endMeanStrain": 0.00026926346529767246,
+      "lastSecondStrain": 0.011786460193188264,
+      "lastSecondStrainRange": [
+        0.011591260832345851,
+        0.012096742188266951
+      ],
+      "keEnvelope": [
+        0.19990956838106727,
+        0.009980447192837473,
+        0.0000055203858088438836,
+        8.26635749157692e-7,
+        1.4806180561422454e-7,
+        2.9554312804398326e-8
+      ],
+      "endKe": 4.195433738331862e-9,
+      "settledAt": 2.9166666666666665,
+      "envelopeRises": 0,
+      "limitRows": {
+        "activeMin": 0,
+        "activeMax": 0,
+        "flipsPerFrame": 0,
+        "flipsMax": 0
+      },
+      "overflow": 0,
+      "finite": true
+    },
+    {
+      "sheet": "1 × 4 m, 5 cm, corners",
+      "stiffness": 20000,
+      "iterations": 20,
+      "steps": 2,
+      "hz": 120,
+      "limit": 0,
+      "particles": 1701,
+      "peakStrain6": 0.06901966408794724,
+      "peakStrain": 0.07702699992890572,
+      "endStrain": 0.010828078123215956,
+      "endMeanStrain": 0.00029593856978096025,
+      "lastSecondStrain": 0.01083203262907334,
+      "lastSecondStrainRange": [
+        0.01081850655496086,
+        0.010847134907079559
+      ],
+      "keEnvelope": [
+        0.14860547508809785,
+        0.000009519778901071884,
+        3.171865697143991e-8,
+        2.7241367050809814e-8,
+        1.0814364922594004e-8,
+        5.782534806105163e-9
+      ],
+      "endKe": 1.8228048757314256e-9,
+      "settledAt": 1.3833333333333333,
+      "envelopeRises": 0,
+      "limitRows": null,
+      "overflow": 0,
+      "finite": true
+    },
+    {
+      "sheet": "1 × 4 m, 5 cm, corners",
+      "stiffness": 20000,
+      "iterations": 20,
+      "steps": 2,
+      "hz": 120,
+      "limit": 0.02,
+      "particles": 1701,
+      "peakStrain6": 0.02902946344581192,
+      "peakStrain": 0.030464010400091057,
+      "endStrain": 0.010837615689642588,
+      "endMeanStrain": 0.0002958652892031196,
+      "lastSecondStrain": 0.010842047447401951,
+      "lastSecondStrainRange": [
+        0.010828043564299117,
+        0.010856682741778645
+      ],
+      "keEnvelope": [
+        0.14524728239305426,
+        0.000011009539331088952,
+        3.229067123694819e-8,
+        2.686385457304233e-8,
+        9.930244017570389e-9,
+        4.946647650134478e-9
+      ],
+      "endKe": 1.0464827920818007e-9,
+      "settledAt": 1.3833333333333333,
+      "envelopeRises": 0,
+      "limitRows": {
+        "activeMin": 0,
+        "activeMax": 0,
+        "flipsPerFrame": 0,
+        "flipsMax": 0
+      },
+      "overflow": 0,
+      "finite": true
+    },
+    {
+      "sheet": "1 × 4 m, 5 cm, top",
+      "stiffness": 20000,
+      "iterations": 10,
+      "steps": 1,
+      "hz": 60,
+      "limit": 0,
+      "particles": 1701,
+      "peakStrain6": 0.06470337444420093,
+      "peakStrain": 0.06888612810431738,
+      "endStrain": 0.0019593462338938217,
+      "endMeanStrain": 0.00030049952121820545,
+      "lastSecondStrain": 0.0018375349605990372,
+      "lastSecondStrainRange": [
+        0.0016826482000540377,
+        0.0019593462338938217
+      ],
+      "keEnvelope": [
+        0.2279561957016705,
+        0.00007611138480207449,
+        0.000013538177264634005,
+        0.000002710345476573852,
+        5.629574866612343e-7,
+        1.0700170404203416e-7
+      ],
+      "endKe": 1.8453409363415884e-8,
+      "settledAt": 3.6666666666666665,
+      "envelopeRises": 0,
+      "limitRows": null,
+      "overflow": 0,
+      "finite": true
+    },
+    {
+      "sheet": "1 × 4 m, 5 cm, top",
+      "stiffness": 20000,
+      "iterations": 10,
+      "steps": 1,
+      "hz": 60,
+      "limit": 0.02,
+      "particles": 1701,
+      "peakStrain6": 0.09708374121076502,
+      "peakStrain": 0.11814037113369724,
+      "endStrain": 0.005188467983910261,
+      "endMeanStrain": 0.0004958056088253963,
+      "lastSecondStrain": 0.006345260753251155,
+      "lastSecondStrainRange": [
+        0.005188467983910261,
+        0.007704439836512478
+      ],
+      "keEnvelope": [
+        0.24401919404365263,
+        0.2607796823582636,
+        0.0001234310319007357,
+        0.00003543213129122429,
+        0.0000108282403976277,
+        0.000003426893603343745
+      ],
+      "endKe": 0.0000011193734568423036,
+      "settledAt": null,
+      "envelopeRises": 0,
+      "limitRows": {
+        "activeMin": 0,
+        "activeMax": 0,
+        "flipsPerFrame": 0,
+        "flipsMax": 0
+      },
+      "overflow": 0,
+      "finite": true
+    },
+    {
+      "sheet": "1 × 4 m, 5 cm, top",
+      "stiffness": 20000,
+      "iterations": 10,
+      "steps": 2,
+      "hz": 120,
+      "limit": 0,
+      "particles": 1701,
+      "peakStrain6": 0.028691342431490074,
+      "peakStrain": 0.028691342431490074,
+      "endStrain": 0.0024268841973213995,
+      "endMeanStrain": 0.00035211081169441864,
+      "lastSecondStrain": 0.0024780811619448894,
+      "lastSecondStrainRange": [
+        0.0024268841973213995,
+        0.0025318219081325033
+      ],
+      "keEnvelope": [
+        0.14264983513252869,
+        0.000008065698679049259,
+        2.5953737810342148e-8,
+        1.888401240430996e-8,
+        5.397904920294714e-9,
+        2.186915612307144e-9
+      ],
+      "endKe": 8.181380277184559e-10,
+      "settledAt": 1.4333333333333333,
+      "envelopeRises": 0,
+      "limitRows": null,
+      "overflow": 0,
+      "finite": true
+    },
+    {
+      "sheet": "1 × 4 m, 5 cm, top",
+      "stiffness": 20000,
+      "iterations": 10,
+      "steps": 2,
+      "hz": 120,
+      "limit": 0.02,
+      "particles": 1701,
+      "peakStrain6": 0.023172652449128472,
+      "peakStrain": 0.029169606419712002,
+      "endStrain": 0.0024555067416045517,
+      "endMeanStrain": 0.0003496826944209933,
+      "lastSecondStrain": 0.0025047982064647276,
+      "lastSecondStrainRange": [
+        0.0024555067416045517,
+        0.0025509109739212388
+      ],
+      "keEnvelope": [
+        0.1428435118425203,
+        0.000016365995995388263,
+        2.0564524553310547e-7,
+        1.3545766323450043e-9,
+        2.1118480423412564e-9,
+        1.8375337193604138e-9
+      ],
+      "endKe": 1.1700006601133355e-9,
+      "settledAt": 1.6833333333333333,
+      "envelopeRises": 0,
+      "limitRows": {
+        "activeMin": 0,
+        "activeMax": 0,
+        "flipsPerFrame": 0,
+        "flipsMax": 0
+      },
+      "overflow": 0,
+      "finite": true
+    },
+    {
+      "sheet": "1 × 4 m, 5 cm, top",
+      "stiffness": 20000,
+      "iterations": 20,
+      "steps": 1,
+      "hz": 60,
+      "limit": 0,
+      "particles": 1701,
+      "peakStrain6": 0.03858224800029553,
+      "peakStrain": 0.04053254734788059,
+      "endStrain": 0.002045279215839191,
+      "endMeanStrain": 0.00031861384893515674,
+      "lastSecondStrain": 0.002056247673094147,
+      "lastSecondStrainRange": [
+        0.002045279215839191,
+        0.0020738920432166186
+      ],
+      "keEnvelope": [
+        0.13523761382309152,
+        0.00003988729159397595,
+        0.0000010326340120380521,
+        2.1971476765994875e-8,
+        1.4512017464931328e-10,
+        1.8759035461119947e-10
+      ],
+      "endKe": 1.6788615096546767e-10,
+      "settledAt": 2.033333333333333,
+      "envelopeRises": 0,
+      "limitRows": null,
+      "overflow": 0,
+      "finite": true
+    },
+    {
+      "sheet": "1 × 4 m, 5 cm, top",
+      "stiffness": 20000,
+      "iterations": 20,
+      "steps": 1,
+      "hz": 60,
+      "limit": 0.02,
+      "particles": 1701,
+      "peakStrain6": 0.029482212351098713,
+      "peakStrain": 0.03927825379359118,
+      "endStrain": 0.001644585123672826,
+      "endMeanStrain": 0.00026290212302625213,
+      "lastSecondStrain": 0.0016493602154872388,
+      "lastSecondStrainRange": [
+        0.001644585123672826,
+        0.0016636734207147175
+      ],
+      "keEnvelope": [
+        0.13515261959692437,
+        0.00028826990580014416,
+        0.000014219222897072616,
+        8.912684005239448e-7,
+        5.1645026783657815e-8,
+        2.738599261670905e-9
+      ],
+      "endKe": 4.781651863714034e-10,
+      "settledAt": 2.9833333333333334,
+      "envelopeRises": 0,
+      "limitRows": {
+        "activeMin": 0,
+        "activeMax": 0,
+        "flipsPerFrame": 0,
+        "flipsMax": 0
+      },
+      "overflow": 0,
+      "finite": true
+    },
+    {
+      "sheet": "1 × 4 m, 5 cm, top",
+      "stiffness": 20000,
+      "iterations": 20,
+      "steps": 2,
+      "hz": 120,
+      "limit": 0,
+      "particles": 1701,
+      "peakStrain6": 0.018307622108438393,
+      "peakStrain": 0.02048129980140123,
+      "endStrain": 0.0018640084322552042,
+      "endMeanStrain": 0.0003014253746236286,
+      "lastSecondStrain": 0.0018948584638761035,
+      "lastSecondStrainRange": [
+        0.0018640084322552042,
+        0.0019307966609674043
+      ],
+      "keEnvelope": [
+        0.09669316180767897,
+        5.174272350128414e-8,
+        2.0787001247481497e-8,
+        7.1572373894010325e-9,
+        5.081969069500464e-9,
+        4.491435579324364e-9
+      ],
+      "endKe": 2.844540210190123e-10,
+      "settledAt": 0.8666666666666667,
+      "envelopeRises": 0,
+      "limitRows": null,
+      "overflow": 0,
+      "finite": true
+    },
+    {
+      "sheet": "1 × 4 m, 5 cm, top",
+      "stiffness": 20000,
+      "iterations": 20,
+      "steps": 2,
+      "hz": 120,
+      "limit": 0.02,
+      "particles": 1701,
+      "peakStrain6": 0.01830760806602627,
+      "peakStrain": 0.02045266423642711,
+      "endStrain": 0.0018640084322552042,
+      "endMeanStrain": 0.00030142701265263306,
+      "lastSecondStrain": 0.0018945402834740148,
+      "lastSecondStrainRange": [
+        0.0018640084322552042,
+        0.0019307960310441796
+      ],
+      "keEnvelope": [
+        0.09669486980490295,
+        5.258606685677808e-8,
+        2.1372393646118318e-8,
+        7.400407656156064e-9,
+        4.418049443121081e-9,
+        4.2856680101894345e-9
+      ],
+      "endKe": 1.7608652807643536e-10,
+      "settledAt": 0.8666666666666667,
+      "envelopeRises": 0,
+      "limitRows": {
+        "activeMin": 0,
+        "activeMax": 0,
+        "flipsPerFrame": 0,
+        "flipsMax": 0
+      },
+      "overflow": 0,
+      "finite": true
+    },
+    {
+      "sheet": "1 × 4 m, 5 cm, corners, hard",
+      "stiffness": "hard",
+      "iterations": 10,
+      "steps": 1,
+      "hz": 60,
+      "limit": 0,
+      "particles": 1701,
+      "peakStrain6": 0.19854985108120338,
+      "peakStrain": 0.19963795391526773,
+      "endStrain": 0.014843536675671176,
+      "endMeanStrain": 0.0009393711420789295,
+      "lastSecondStrain": 0.01508992941741896,
+      "lastSecondStrainRange": [
+        0.014843523113064583,
+        0.015750568426593725
+      ],
+      "keEnvelope": [
+        0.2650537833653534,
+        0.00011846031106767744,
+        0.00006183517753034276,
+        0.00004636008251554399,
+        0.000012993081653351463,
+        0.0000017415507902336455
+      ],
+      "endKe": 6.220598716023637e-8,
+      "settledAt": 5.233333333333333,
+      "envelopeRises": 0,
+      "limitRows": null,
+      "overflow": 0,
+      "finite": true
+    },
+    {
+      "sheet": "1 × 4 m, 5 cm, corners, hard",
+      "stiffness": "hard",
+      "iterations": 20,
+      "steps": 1,
+      "hz": 60,
+      "limit": 0,
+      "particles": 1701,
+      "peakStrain6": 0.24196374566010737,
+      "peakStrain": 0.25891198412101657,
+      "endStrain": 0.1944679500680584,
+      "endMeanStrain": 0.0012321975473743158,
+      "lastSecondStrain": 0.21590651047896436,
+      "lastSecondStrainRange": [
+        0.19326199424861557,
+        0.25891198412101657
+      ],
+      "keEnvelope": [
+        0.12957513714872781,
+        0.10305516132569756,
+        0.16559588776955692,
+        0.21390736430593002,
+        0.1959060254517768,
+        0.19729293873426712
+      ],
+      "endKe": 0.17941973420683993,
+      "settledAt": null,
+      "envelopeRises": 2,
+      "limitRows": null,
+      "overflow": 0,
+      "finite": true
+    }
+  ],
+  "lock": {
+    "drape": {
+      "metric": "boundary mean height",
+      "without": {
+        "boundary mean height": 0.4294888762757182,
+        "maxStrain": 0.01985442490311673,
+        "minStrain": -0.011064945139577342,
+        "activeRows": 0,
+        "ke": 0.000012065575281704845,
+        "finite": true,
+        "overflow": 0,
+        "rmsFromBase": 0
+      },
+      "controls": [
+        {
+          "boundary mean height": 0.40143634416162965,
+          "maxStrain": 0.023301066079927546,
+          "minStrain": -0.016905891983864607,
+          "activeRows": 0,
+          "ke": 0.000010158947739713075,
+          "finite": true,
+          "overflow": 0,
+          "rmsFromBase": 0.07581969302962493
+        },
+        {
+          "boundary mean height": 0.40363949481397865,
+          "maxStrain": 0.021816352769871816,
+          "minStrain": -0.013119959165239337,
+          "activeRows": 0,
+          "ke": 0.000007294556093331437,
+          "finite": true,
+          "overflow": 0,
+          "rmsFromBase": 0.08880114210905427
+        }
+      ],
+      "controlSpread": 0.028052532114088535,
+      "limited": {
+        "0.02": {
+          "boundary mean height": 0.4015607563778758,
+          "maxStrain": 0.02029888125103052,
+          "minStrain": -0.018311440779467003,
+          "activeRows": 3,
+          "ke": 0.000008590662705736071,
+          "finite": true,
+          "overflow": 0,
+          "rmsFromBase": 0.08335101889142367
+        },
+        "0.005": {
+          "boundary mean height": 0.39036143235862253,
+          "maxStrain": 0.00802627055527494,
+          "minStrain": -0.05115687299037208,
+          "activeRows": 1092,
+          "ke": 0.000012159605437726654,
+          "finite": true,
+          "overflow": 0,
+          "rmsFromBase": 0.1177968843325947
+        }
+      }
+    },
+    "fold": {
+      "metric": "lowest point",
+      "without": {
+        "lowest point": 1.4779921770095825,
+        "lowEvery2s": [
+          1.4868273735046387,
+          1.484060287475586,
+          1.4839046001434326,
+          1.4832061529159546,
+          1.4824469089508057,
+          1.481716513633728,
+          1.4810236692428589,
+          1.4803650379180908,
+          1.4797357320785522,
+          1.4791325330734253,
+          1.478552222251892,
+          1.4779921770095825
+        ],
+        "movedFromStart": 0.4166370745990592,
+        "maxStrain": 0.003556216051179728,
+        "minStrain": -0.0015406271167178742,
+        "activeRows": 0,
+        "ke": 9.068300923418e-8,
+        "finite": true,
+        "overflow": 0,
+        "rmsFromBase": 0
+      },
+      "controls": [
+        {
+          "lowest point": 1.4794621467590332,
+          "lowEvery2s": [
+            1.487298846244812,
+            1.4852280616760254,
+            1.4856376647949219,
+            1.4849785566329956,
+            1.4841948747634888,
+            1.4834266901016235,
+            1.4826934337615967,
+            1.481991171836853,
+            1.481320858001709,
+            1.4806771278381348,
+            1.4800580739974976,
+            1.4794621467590332
+          ],
+          "movedFromStart": 0.4172793155462954,
+          "maxStrain": 0.0035530904054892343,
+          "minStrain": -0.0015354791777054677,
+          "activeRows": 0,
+          "ke": 9.281993028743987e-8,
+          "finite": true,
+          "overflow": 0,
+          "rmsFromBase": 0.0023269961710191554
+        },
+        {
+          "lowest point": 1.4762163162231445,
+          "lowEvery2s": [
+            1.4857383966445923,
+            1.4825695753097534,
+            1.4821745157241821,
+            1.4813915491104126,
+            1.4806156158447266,
+            1.479884386062622,
+            1.4791960716247559,
+            1.478545904159546,
+            1.4779274463653564,
+            1.4773361682891846,
+            1.4767663478851318,
+            1.4762163162231445
+          ],
+          "movedFromStart": 0.41706487712700063,
+          "maxStrain": 0.003612618504285514,
+          "minStrain": -0.0015570931289553558,
+          "activeRows": 0,
+          "ke": 9.220447529963003e-8,
+          "finite": true,
+          "overflow": 0,
+          "rmsFromBase": 0.003647809523162903
+        }
+      ],
+      "controlSpread": 0.0017758607864379883,
+      "limited": {
+        "0.02": {
+          "lowest point": 1.4847347736358643,
+          "lowEvery2s": [
+            1.4990428686141968,
+            1.4926542043685913,
+            1.4902980327606201,
+            1.4892765283584595,
+            1.4886550903320312,
+            1.4881477355957031,
+            1.4876734018325806,
+            1.4871963262557983,
+            1.4865765571594238,
+            1.4859590530395508,
+            1.4853448867797852,
+            1.4847347736358643
+          ],
+          "movedFromStart": 0.42328756215630875,
+          "maxStrain": 0.0035924695393860784,
+          "minStrain": -0.0015563393232260747,
+          "activeRows": 0,
+          "ke": 1.3928778730657507e-7,
+          "finite": true,
+          "overflow": 0,
+          "rmsFromBase": 0.024875459908453523
+        },
+        "0.005": {
+          "lowest point": 1.4734594821929932,
+          "lowEvery2s": [
+            1.4717475175857544,
+            1.4724783897399902,
+            1.4719109535217285,
+            1.4714338779449463,
+            1.4709210395812988,
+            1.4699569940567017,
+            1.46844482421875,
+            1.468827247619629,
+            1.4702476263046265,
+            1.4715380668640137,
+            1.4726001024246216,
+            1.4734594821929932
+          ],
+          "movedFromStart": 0.42541557703082716,
+          "maxStrain": 0.003967748781142255,
+          "minStrain": -0.0017588198898050855,
+          "activeRows": 0,
+          "ke": 6.106826268838496e-7,
+          "finite": true,
+          "overflow": 0,
+          "rmsFromBase": 0.06438899977608195
+        }
+      }
+    }
+  },
+  "otherGpuWork": [
+    "83995 node --experimental-transform-types --test tests-gpu/avbd2d-gpu.gpu.test.ts tests-gpu/avbd3d-gpu.gpu.test.ts tests-gpu/body-activation.gpu.test.ts tests-g",
+    "84666 /opt/homebrew/Cellar/node/25.2.1/bin/node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "84764 /opt/homebrew/Cellar/node/25.2.1/bin/node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "84833 /opt/homebrew/Cellar/node/25.2.1/bin/node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "93715 node --experimental-transform-types --test tests-gpu/avbd2d-gpu.gpu.test.ts tests-gpu/avbd3d-gpu.gpu.test.ts tests-gpu/body-activation.gpu.test.ts tests-g",
+    "93718 /opt/homebrew/Cellar/node/25.2.1/bin/node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "93719 /opt/homebrew/Cellar/node/25.2.1/bin/node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "93722 /opt/homebrew/Cellar/node/25.2.1/bin/node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "93723 /opt/homebrew/Cellar/node/25.2.1/bin/node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "93725 /opt/homebrew/Cellar/node/25.2.1/bin/node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "93726 /opt/homebrew/Cellar/node/25.2.1/bin/node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "93727 /opt/homebrew/Cellar/node/25.2.1/bin/node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "93728 /opt/homebrew/Cellar/node/25.2.1/bin/node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "93729 /opt/homebrew/Cellar/node/25.2.1/bin/node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "93731 /opt/homebrew/Cellar/node/25.2.1/bin/node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "93732 /opt/homebrew/Cellar/node/25.2.1/bin/node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "94081 /opt/homebrew/Cellar/node/25.2.1/bin/node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "95237 /opt/homebrew/Cellar/node/25.2.1/bin/node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "95706 /opt/homebrew/Cellar/node/25.2.1/bin/node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "95715 /opt/homebrew/Cellar/node/25.2.1/bin/node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "95789 /opt/homebrew/Cellar/node/25.2.1/bin/node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "97281 /opt/homebrew/Cellar/node/25.2.1/bin/node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "97388 /opt/homebrew/Cellar/node/25.2.1/bin/node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "97454 /opt/homebrew/Cellar/node/25.2.1/bin/node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "97551 /opt/homebrew/Cellar/node/25.2.1/bin/node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "97723 /opt/homebrew/Cellar/node/25.2.1/bin/node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "97726 /opt/homebrew/Cellar/node/25.2.1/bin/node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "97746 /opt/homebrew/Cellar/node/25.2.1/bin/node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "97858 /opt/homebrew/Cellar/node/25.2.1/bin/node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "97860 /opt/homebrew/Cellar/node/25.2.1/bin/node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "97862 /opt/homebrew/Cellar/node/25.2.1/bin/node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "97866 /opt/homebrew/Cellar/node/25.2.1/bin/node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "97901 /opt/homebrew/Cellar/node/25.2.1/bin/node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "97905 /opt/homebrew/Cellar/node/25.2.1/bin/node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "97937 /opt/homebrew/Cellar/node/25.2.1/bin/node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si",
+    "97944 /opt/homebrew/Cellar/node/25.2.1/bin/node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-si"
+  ]
+}

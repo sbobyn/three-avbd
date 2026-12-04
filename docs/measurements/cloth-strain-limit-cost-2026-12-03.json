@@ -1,0 +1,145 @@
+{
+  "script": "scripts/cloth-strain-limit.ts",
+  "started": "2026-12-04T05:54:14.307Z",
+  "adapter": "apple · metal-3 · Metal driver on macOS Version 26.6.2 (Build 25G83)",
+  "epsilon": 0.02,
+  "keSettled": 0.000001,
+  "cost": [
+    {
+      "sheet": "2.5k",
+      "particles": 2500,
+      "iterations": 10,
+      "wallMs": {
+        "none": 3.864491599999974,
+        "limit 2%": 3.845887500000026
+      },
+      "gpuMs": {
+        "none": {
+          "total": 3.342336,
+          "solve": 2.883584
+        },
+        "limit 2%": {
+          "total": 6.160384,
+          "solve": 5.373952
+        }
+      },
+      "dispatches": {
+        "none": {
+          "total": 435,
+          "indirect": 394,
+          "primal": 380,
+          "dual": 10
+        },
+        "limit 2%": {
+          "total": 435,
+          "indirect": 394,
+          "primal": 380,
+          "dual": 10
+        }
+      },
+      "colors": [
+        16,
+        16
+      ],
+      "overflow": [
+        0,
+        0
+      ],
+      "otherGpuWork": {
+        "before": [],
+        "after": []
+      }
+    },
+    {
+      "sheet": "10k",
+      "particles": 10000,
+      "iterations": 10,
+      "wallMs": {
+        "none": 3.92171670000007,
+        "limit 2%": 3.895612500000061
+      },
+      "gpuMs": {
+        "none": {
+          "total": 2.883584,
+          "solve": 2.490368
+        },
+        "limit 2%": {
+          "total": 5.24288,
+          "solve": 4.325376
+        }
+      },
+      "dispatches": {
+        "none": {
+          "total": 435,
+          "indirect": 394,
+          "primal": 380,
+          "dual": 10
+        },
+        "limit 2%": {
+          "total": 435,
+          "indirect": 394,
+          "primal": 380,
+          "dual": 10
+        }
+      },
+      "colors": [
+        16,
+        16
+      ],
+      "overflow": [
+        0,
+        0
+      ],
+      "otherGpuWork": {
+        "before": [],
+        "after": []
+      }
+    },
+    {
+      "sheet": "40k",
+      "particles": 40000,
+      "iterations": 10,
+      "wallMs": {
+        "none": 5.127449999999953,
+        "limit 2%": 5.13193339999998
+      },
+      "gpuMs": {
+        "none": {
+          "total": 4.718592,
+          "solve": 4.128768
+        },
+        "limit 2%": {
+          "total": 4.784128,
+          "solve": 4.128768
+        }
+      },
+      "dispatches": {
+        "none": {
+          "total": 435,
+          "indirect": 394,
+          "primal": 380,
+          "dual": 10
+        },
+        "limit 2%": {
+          "total": 435,
+          "indirect": 394,
+          "primal": 380,
+          "dual": 10
+        }
+      },
+      "colors": [
+        16,
+        16
+      ],
+      "overflow": [
+        0,
+        0
+      ],
+      "otherGpuWork": {
+        "before": [],
+        "after": []
+      }
+    }
+  ],
+  "otherGpuWork": []
+}

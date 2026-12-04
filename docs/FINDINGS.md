@@ -50,6 +50,52 @@ the first measure, a maximum over every contact, was dominated by f32 decisions 
 Not measured: the M1 and GTX 1080; boxes and hulls against meshes (WC-6); the effect of truncation on long capsules
 over fine meshes (2 truncated pairs in case 2; the walk queries the segment's axis-aligned box).
 
+## 2026-12-03 — Strain limits on distance elements: a hard limit row diverges, a fast-ramped penalty row settles (STE-3653, D3-2)
+
+An opt-in one-sided strain limit on distance elements (API: [Strain limits](API.md#strain-limits-d3-2-2026-12-03-ste-3653);
+design and the full acceptance table: [CLOTH_DESIGN](CLOTH_DESIGN.md) "D3-2 progress note"). Measured
+with `scripts/cloth-strain-limit.ts` (records in `docs/measurements/cloth-strain-limit-2026-12-03.json`
+and `cloth-strain-limit-cost-2026-12-03.json`) and the tests `tests/strain-limit.test.ts`,
+`tests-gpu/strain-limit.gpu.test.ts` and `tests-gpu/strain-limit-scenes.gpu.test.ts`. M4 Max, Node,
+Dawn (adapter `apple · metal-3`); other agents' GPU work shared the machine (the script lists what it
+saw). Nothing here is for the M1 or the GTX 1080.
+
+- **The design's hard limit row (λ that only pulls, Eq. 11, no stabilization) is unstable at 10
+  iterations.** On §3's sheets at 60 Hz it went non-finite on the 41 × 41 and 4 m corner-hung sheets
+  and threw the 4 m curtain to a 98% peak; the CPU reference does the same (λ near 9e3 N, divergence
+  at about 2.5 s), so it is the formulation. Stabilization at α = 0.99 was stable but weak (34, 26 and
+  7% peaks), α 0.5 unstable; dropping or capping λ, or clamping its step, did not help. **A penalty
+  row with no λ, ramped at 100 × β while it pulls, was stable everywhere and the strongest**, and is
+  what was built (`LIMIT_RAMP`); 1000 × β was worse on the curtain.
+- **It cuts the transient peak, not to the target.** Corner-hung peaks fall 1.8× to 3.8×. At 20
+  iterations and 60 Hz: 1 m at 5 cm 6.79 → 2.98%, at 2.5 cm 23.73 → 6.23%, 4 m 17.76 → 6.61%, curtain
+  4.05 → 3.93%. §9's bound (ε + 1% = 3% at 20 iterations) holds only for the 1 m sheet, and at 120 Hz
+  for it and the curtain (2.56%, 2.05%); the 2.5 cm and 4 m corner-hung sheets miss it at 120 Hz too
+  (3.70%, 3.05%).
+- **It rests cleanly.** No limit row acts in any run's last second and none switches (settled sheets
+  at 2e4 N/m rest at 0.07–1.2%); every limited run settled (KE below 1e-6 J/kg) within 6 s with no
+  rising envelope, except **the 4 m curtain at 10 iterations, 60 Hz, which the limit makes worse**
+  (11.81% against 6.89%, KE 3e-6 J/kg at 6 s, decaying).
+- **Hard elements:** with the limit added, the 4 m corner-hung hard sheet at 10 × 1 peaked at 75% and
+  did not settle, so a hard element ignores its limit and the World refuses the pair. At 20 × 1 the
+  same sheet with the limit settled (4.47% peak, 3.47 s) where it never does without (25.89%): an
+  observation only.
+- **Parity:** GPU against the reference, poses within 1.1e-6 m a step; the limit penalty within
+  1.25e-3 relative, missing the 1e-4 bound stated first (C is a difference of nearly equal f32 lengths).
+  A limit that never acts is bit-identical; one that acts only inside early iterations differs by
+  1.2e-7 m.
+- **Scenes:** the flag (ball, sway), the cape crowd (16 walking, 4 running) and a cape on a target
+  group passing a sphere, with the limit enabled locally: finite, no overflow, pins within 1.3e-7 m,
+  stretch 10.7–18.9% → 2.4–4.3%; hard attachments trail a little more (1.19 → 1.78 cm on the flag).
+- **Locking:** the fold under gravity (top and bottom rows pinned, 24 s) holds the 1 cm bound
+  (lowest point +6.7 mm at 2%, −4.5 mm at 0.5%; the limited sheets moved further from their start
+  than the unlimited one, and no row acts at rest). The drape over a sphere misses it (−2.79 cm at
+  2%, −3.91 cm at 0.5%), but its own controls (the sphere moved ±1 mm) move it 2.81 cm: the drape's
+  folds are chaotic, 2% is inside that spread and 0.5% (1,092 rows acting) outside it.
+- **Cost:** none measured. With the limit on the bench's hanging sheets at 10 iterations the step
+  makes the same 435 dispatches, and the interleaved wall time is equal within 1% at 2.5k, 10k and
+  40k particles (3.85, 3.90, 5.13 ms); isolated-step GPU time at 40k 4.72 → 4.78 ms. The first limited
+  element recompiles the solve and particle pipelines once.
 ## 2026-12-03 — Static meshes: sphere and particle contacts match an f64 oracle, no ghost bumps (STE-3343 WC-4)
 
 What was run: `tests-gpu/static-mesh.gpu.test.ts` through `World.addStaticMesh` (M4 Max, Dawn/Metal, other
