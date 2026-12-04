@@ -10,7 +10,8 @@ here is for the M1 or the GTX 1080. No behaviour changes; this finds the cause b
 
 **Reproduced** with `scripts/cloth-pile.ts 32,64 --hz 60 --iterations 20` on `61aac12`: closest pair over 8–10 s 15.0 mm
 at 32 sheets and 14.1 mm at 64 (r 16.1 mm), and the height over the box 0.82 and 0.71 of the stacked height. These are
-the issue's numbers within 1.2 mm.
+the issue's numbers within 1.2 mm. Under the `'rewind'` default after merging `main` at `0618adf`: 15.2 and 14.4 mm, height
+0.77 and 0.70. Still missed.
 
 **Two causes; the second decides the bound.**
 
