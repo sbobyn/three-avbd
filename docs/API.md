@@ -1415,6 +1415,14 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
   per tangent axis from a penalty far below the normal row's, so a box at 3 m/s on a floor stops after 1.12-1.32 m
   depending on its heading (Coulomb: 0.90 m); see FINDINGS 2026-12-04 "Friction anisotropy and deep-contact
   recovery".
+- **Friction floor** (2026-12-04, STE-3702): `layout.ts` `FRICTION_MASS_PENALTY` (off) makes the `massPenalty`
+  warm start floor a contact's two friction rows too, at `FRICTION_PENALTY_SCALE` (0.1) of the normal row's m/dt², in
+  the four places contacts are warm-started (`floorContactPenalty`: contact reuse and the narrowphase in
+  `wgsl-collision.ts`, staged geometry contacts in `wgsl-geometry.ts`; the SDF bridge). With it and
+  `UP_AWARE_CONTACT_BASIS`, the box above stops at 0.8744 m at every heading, with y up or z up, on a fixed floor
+  or a dynamic slab: the reference's 0.8747 m. It also fails ten GPU settling tests (the chair pile, the tilted
+  cylinder and the stairs ragdolls among them), so it stays off; false gives the shader text and traces of before.
+  See FINDINGS 2026-12-04 "Friction under massPenalty".
 - **Experimental box witness** (`world.solver.params.deepestBoxWitness`, default `false`):
   protects the deepest fresh box-face contact from retained sticking-anchor replacement.
   Built-in contact shaders only; does not add contacts or change the reference solver.

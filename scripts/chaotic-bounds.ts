@@ -7,10 +7,11 @@
 //
 //   showcase  the 1,000-body scale showcase with the ball (tests-gpu/showcase-scale.gpu.test.ts): the farthest pile
 //             body from the middle in x and z after 300 steps, bound < the arena's half width (6.5 m), and the bodies
-//             the ball stirred (bound ≥ 20)
+//             the ball stirred (bound ≥ 20); also how many pile bodies end past the half width (no bound)
 //   stairs    200 hinge ragdolls on stairs, 30 s (tests-gpu/hinges-scene.gpu.test.ts): the largest share of bodies
 //             faster than 0.1 (m/s or rad/s) over the last second (bound ≤ 2%), the fastest (< 10), the worst past a
-//             hinge limit (< 30°) and the worst anchor separation (< 0.1 m)
+//             hinge limit (< 30°) and the worst anchor separation (< 0.1 m); also how many hinges were ever more than
+//             30° past a limit and how many joints ever more than 0.1 m apart (no bound)
 //
 //   node --experimental-transform-types scripts/chaotic-bounds.ts showcase|stairs [--runs n] [--jitter m] [--base] [--world '{...}']
 //
@@ -57,10 +58,14 @@ async function showcase(run: number): Promise<{ pass: boolean; line: string }> {
     }
   }
   await world.read();
-  let reach = 0;
-  for (const b of scene.pile) reach = Math.max(reach, Math.abs(b.position[0]), Math.abs(b.position[2]));
+  let reach = 0, out = 0;
+  for (const b of scene.pile) {
+    const r = Math.max(Math.abs(b.position[0]), Math.abs(b.position[2]));
+    reach = Math.max(reach, r);
+    if (!(r < layout.half)) out++;
+  }
   world.destroy();
-  return { pass: reach < layout.half && stirred >= 20, line: `farthest ${reach.toFixed(2)} m (< ${layout.half}), stirred ${stirred} (≥ 20)` };
+  return { pass: reach < layout.half && stirred >= 20, line: `farthest ${reach.toFixed(2)} m (< ${layout.half}), stirred ${stirred} (≥ 20), ${out} past ${layout.half} m` };
 }
 
 async function stairs(run: number): Promise<{ pass: boolean; line: string }> {
@@ -71,6 +76,7 @@ async function stairs(run: number): Promise<{ pass: boolean; line: string }> {
   const joints = scene.ragdolls.flatMap((d) => d.joints);
   const steps = 30 * 60;
   let moving = 0, fastest = 0, pastLimit = 0, separation = 0;
+  const overrun = new Set<number>(), apart = new Set<number>();
   const at = (b: Body, p: Vec3): Vec3 => {
     const [x, y, z, w] = b.rotation;
     const t = [2 * (y * p[2] - z * p[1]), 2 * (z * p[0] - x * p[2]), 2 * (x * p[1] - y * p[0])];
@@ -80,10 +86,16 @@ async function stairs(run: number): Promise<{ pass: boolean; line: string }> {
     world.step();
     if (s % 10 === 0 || (s > steps - 60 && s % 6 === 0)) {
       await world.read();
-      for (const j of joints) {
-        separation = Math.max(separation, Math.hypot(...at(j.a, j.anchorA).map((x, k) => x - at(j.b, j.anchorB)[k])));
-        if (j.type === 'hinge' && j.limits) pastLimit = Math.max(pastLimit, j.limits[0] - j.angle, j.angle - j.limits[1]);
-      }
+      joints.forEach((j, i) => {
+        const gap = Math.hypot(...at(j.a, j.anchorA).map((x, k) => x - at(j.b, j.anchorB)[k]));
+        separation = Math.max(separation, gap);
+        if (gap >= 0.1) apart.add(i);
+        if (j.type === 'hinge' && j.limits) {
+          const past = Math.max(j.limits[0] - j.angle, j.angle - j.limits[1]);
+          pastLimit = Math.max(pastLimit, past);
+          if (past >= Math.PI / 6) overrun.add(i);
+        }
+      });
       if (s > steps - 60) {
         const v = bodies.map((b) => Math.max(Math.hypot(...b.velocity), Math.hypot(...b.angularVelocity)));
         fastest = Math.max(fastest, ...v);
@@ -93,7 +105,7 @@ async function stairs(run: number): Promise<{ pass: boolean; line: string }> {
   }
   world.destroy();
   const pass = moving <= 0.02 && fastest < 10 && pastLimit < Math.PI / 6 && separation < 0.1 && joints.every((j) => j.holding);
-  return { pass, line: `moving ${(100 * moving).toFixed(2)}% (≤ 2%), fastest ${fastest.toFixed(2)} (< 10), worst past a limit ${((pastLimit * 180) / Math.PI).toFixed(2)}° (< 30), separation ${(1000 * separation).toFixed(1)} mm (< 100)` };
+  return { pass, line: `moving ${(100 * moving).toFixed(2)}% (≤ 2%), fastest ${fastest.toFixed(2)} (< 10), worst past a limit ${((pastLimit * 180) / Math.PI).toFixed(2)}° (< 30), separation ${(1000 * separation).toFixed(1)} mm (< 100); ${overrun.size} of ${joints.length} joints past 30°, ${apart.size} apart 0.1 m` };
 }
 
 const cases: Record<string, (run: number) => Promise<{ pass: boolean; line: string }>> = { showcase, stairs };
