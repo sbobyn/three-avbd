@@ -4,7 +4,8 @@
 // inside each force's initialize.
 
 import { bodySystem, type Force, type Rigid } from './body.ts';
-import { Manifold } from './manifold.ts';
+import { isCompound } from './compound.ts';
+import { compoundManifolds, Manifold } from './manifold.ts';
 import { SleepState, type SleepCounters, type SleepParams } from './sleep.ts';
 import {
   addScaled3,
@@ -262,7 +263,10 @@ export class Solver implements SolverParams {
         if (sleep?.skipPair(bodyA, bodyB)) continue;
         sub3(dp, bodyA.positionLin, bodyB.positionLin);
         const r = bodyA.radius + bodyB.radius;
-        if (dot(dp, dp) <= r * r && !bodyA.constrainedTo(bodyB)) new Manifold(this, bodyA, bodyB);
+        if (!(dot(dp, dp) <= r * r)) continue;
+        // A pair with a compound (./compound.ts, not in the demo): a manifold a touching child pair
+        if (isCompound(bodyA) || isCompound(bodyB)) compoundManifolds(this, bodyA, bodyB);
+        else if (!bodyA.constrainedTo(bodyB)) new Manifold(this, bodyA, bodyB);
       }
     }
 

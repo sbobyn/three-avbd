@@ -233,7 +233,13 @@ flowchart TD
   rigid body is in the grid. No binding, layout, buffer, solve, particle or reference text changes, and a
   solver or World that never sets it compiles, makes, writes and dispatches what it did (fake-device
   fingerprints against `main` at `caf203c`, taken again at `2027347` when it was merged in,
-  `tests/speculative-variant.test.ts`).
+  `tests/speculative-variant.test.ts`). Since STE-3702 (2026-12-04, source branch `ste-3702-hull-contact` from
+  `main` at `b46c55f`, measured at `3d64f44`) opt-in `hullVertexContacts` (`GpuSolverOptions`, `WorldOptions`; default false) makes
+  `CollisionStage3D.contactsCode` pass every contacts module that holds the hull narrowphase (plain, native-sensor,
+  witness, particle and capsule compositions) through `hullVertexContactsWGSL`
+  ([`wgsl-hull-vertices.ts`](../src/avbd3d/gpu/wgsl-hull-vertices.ts)), which extends `hullFaceContact`'s kept
+  points in place; nothing else changes, and a solver or World without it compiles what it did (the contacts
+  modules' hashes pinned in `tests/box-witness-variant.test.ts`; `tests/hull-vertices-variant.test.ts`).
   Since STE-3690 (2026-12-03, D1 and D2 of
   [SLEEPING_AND_DISPATCH_DESIGN](SLEEPING_AND_DISPATCH_DESIGN.md) §7) two opt-in solver options
   change only the solve phase's primal encoding: `directPrimal` makes `SolveStage3D` compile a
@@ -1469,6 +1475,20 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
   or a dynamic slab: the reference's 0.8747 m. It also fails ten GPU settling tests (the chair pile, the tilted
   cylinder and the stairs ragdolls among them), so it stays off; false gives the shader text and traces of before.
   See FINDINGS 2026-12-04 "Friction under massPenalty".
+- **Hull vertex contacts** (`hullVertexContacts`, 2026-12-04, STE-3702; `WorldOptions` and `GpuSolverOptions`,
+  default false). A hull's face contact clips one face of the other shape (the most anti-parallel of those holding
+  its deepest vertex) and keeps the clipped points behind the reference face. An irregular hull's lowest vertices
+  need not share a face, so the rest are dropped: a 20-point hull 2 mm or 3 cm into a box floor lost vertices in
+  167 of 400 poses, up to 3.0 cm deep, and in a pour of 4,096 boxes and hulls at dt 1/60, 48-76 slow irregular
+  hulls sank through the floor per seed. With the option, the other vertices behind the reference face and inside
+  its side planes are contacts too (at most 8, deepest first): every such vertex is found and none sank over 16
+  seeds. Tetrahedra, octahedra, prisms and box-shaped hulls already find every vertex. Launches from crowds (a
+  separate property) stay chaotic either way; with the trust region (`stability: { trustRegion }`) as well, 0-1
+  bodies of 4,096 were lost per seed, against 13-15 sinking with the trust region alone. Hulls against boxes, spheres
+  and hulls only: hull-triangle contacts (meshes, heightfields) are WC-6's code and unchanged. Off until a
+  default change is authorised (it re-records the hull settling tests listed in FINDINGS 2026-12-04 "Hull face
+  contacts drop vertices"). Measured on an M4 Max only. The CPU reference collides a hull as its bounding box, so
+  it is no oracle here; `tests-gpu/hull-vertices.gpu.test.ts` checks exact geometry.
 - **Experimental box witness** (`world.solver.params.deepestBoxWitness`, default `false`):
   protects the deepest fresh box-face contact from retained sticking-anchor replacement.
   Built-in contact shaders only; does not add contacts or change the reference solver.
@@ -3180,6 +3200,35 @@ calls it is byte-for-byte what `main` makes.
   exist, principal frame stability, record round trips, error messages, and `addCompound`'s refusal on a recording
   fake device. Measured bounds are in the WC-9 note of the design document. Not checked: anything on a GPU
   (there is none in this step).
+
+### Compounds: the reference compound and contact keys (WC-10 slice 1, 2026-12-04, STE-3343)
+
+Source: `main` at `540f35a` plus the `ste-wc10-compounds` branch. Design: [WORLD_COLLIDERS_DESIGN](WORLD_COLLIDERS_DESIGN.md)
+§3. **No GPU, WGSL-module, World or public-entry change:** `addCompound` still refuses and `capabilities.compounds`
+is still `false`; the GPU narrowphase is the next slice. Measured on the M4 Max (Node, CPU only).
+
+- **Reference compound, opt-in** ([`src/avbd3d/ref/compound.ts`](../src/avbd3d/ref/compound.ts)): `compoundShape(children)`
+  freezes 1 to 16 children (`box`, `sphere`, `capsule`; position and rotation in the body's principal frame, size as
+  a body of that shape records it, friction) with the body record's `size` and `radius` (equal to
+  `composeCompound`'s within 1e-9 m over 50 random compounds); `new Compound(solver, shape, mass, moments, friction,
+  position, rotation?, velocity?)` is a body whose pose is that principal frame. Hull children are not in the
+  reference (it collides hulls as their boxes); they are a later slice on the GPU too.
+- **One manifold a touching child pair.** The reference broadphase calls `compoundManifolds` (`manifold.ts`) for a
+  pair with a compound: a `Manifold` for each child pair whose bounding spheres touch (`childA`, `childB`; -1 for a
+  body that is not a compound), none when a joint links the bodies. A child pair's manifold has its own basis, warm
+  start and friction `√(μ_childA μ_childB)` (the design's per-child friction rule); it rolls (lever arms at the
+  step-start rotation, no kept anchors) when either child is a sphere or capsule. A child collides as a body of its
+  shape does: boxes by the demo's box narrowphase, capsules by `capsule.ts`, spheres as zero-length capsules.
+  Children of one compound never collide with each other.
+- **Default untouched.** A scene without a `Compound` takes exactly the ported code: `Manifold`'s new fields default
+  to -1 and select the old calls; `tests/fixtures/oracle3d` passes unchanged.
+- **Contact keys** ([`src/avbd3d/gpu/compound-keys.ts`](../src/avbd3d/gpu/compound-keys.ts), host and WGSL text, not
+  yet in any module): bits 22-25 child of A, 18-21 child of B, 0-17 the feature repacked (`repackFeature`: the box,
+  sphere and capsule narrowphases' 176 keys in 9 bits), bit 29 `SDF_ROLLING_BIT` for sphere or capsule children;
+  stick and sensor bits clear. One-to-one for every child pair (`tests/compound-keys.test.ts`).
+- **Checked** (`tests/compound-ref.test.ts`): one-child compounds equal the box, capsule and sphere bodies bit for
+  bit over 150 steps; the per-child-pair manifolds; an L and a dumbbell against their parts welded with fixed joints
+  (design case 7) within 0.05-2.8 mm over 2 s at rest and after a flat 3 m/s landing.
 
 ### Speculative particle contacts (D2-5, 2026-12-03, STE-3655)
 

@@ -1,0 +1,303 @@
+{
+  "date": "2026-12-04",
+  "issue": "STE-3702",
+  "machine": "M4 Max, Dawn/Metal",
+  "source": "main at 3d64f44 + branch ste-3702-hull-contact",
+  "claims": "M4 Max only; nothing for the M1 or GTX 1080",
+  "manifold_exact_geometry": {
+    "how": "scripts/hull-vertices.ts manifold [--hull-vertices]; 200 rotations x (2 mm, 3 cm) a shape, 0.1 m hulls on a box floor",
+    "default": {
+      "tetrahedron": {
+        "missed": 0,
+        "C0_err_m": 4.14e-08
+      },
+      "octahedron": {
+        "missed": 0,
+        "C0_err_m": 4.7e-08
+      },
+      "prism": {
+        "missed": 0,
+        "C0_err_m": 5.06e-08
+      },
+      "irregular": {
+        "missed": 318,
+        "missed_poses": 167,
+        "deepest_missed_m": 0.0298,
+        "poses_over_8": 3
+      }
+    },
+    "hullVertexContacts": {
+      "tetrahedron": {
+        "missed": 0
+      },
+      "octahedron": {
+        "missed": 0
+      },
+      "prism": {
+        "missed": 0
+      },
+      "irregular": {
+        "missed_beyond_cap": 0,
+        "poses_over_8": 3
+      }
+    }
+  },
+  "box_hull_vs_reference_box": {
+    "how": "scripts/hull-vertices.ts cube",
+    "cases": 120,
+    "count_mismatch": 0,
+    "point_m": 1.26e-07,
+    "normal": 0,
+    "C0_m": 2.22e-08
+  },
+  "tetrahedron_drop_3ms": {
+    "how": "scripts/hull-vertices.ts drop [--steps 300] [--hull-vertices]; 40 drops, seed 3",
+    "rows": [
+      {
+        "body": "bounding box, reference",
+        "deepest_median_m": -0.0445,
+        "deeper_5cm": 16,
+        "end_1p5s_median_m": -0.023,
+        "end_1p5s_deeper_2cm": 24,
+        "end_5s_median_m": -0.0116,
+        "through_5s": 5,
+        "centres_below_1p5s": 2,
+        "centres_below_5s": 5
+      },
+      {
+        "body": "bounding box, GPU",
+        "deepest_median_m": -0.0445,
+        "deeper_5cm": 16,
+        "end_1p5s_median_m": -0.0185,
+        "end_1p5s_deeper_2cm": 17,
+        "end_5s_median_m": -0.0111,
+        "through_5s": 7,
+        "centres_below_1p5s": 2,
+        "centres_below_5s": 7
+      },
+      {
+        "body": "tetrahedron, GPU",
+        "deepest_median_m": -0.0818,
+        "deeper_5cm": 33,
+        "end_1p5s_median_m": -0.0334,
+        "end_1p5s_deeper_2cm": 29,
+        "end_5s_median_m": -0.0128,
+        "through_5s": 2,
+        "centres_below_1p5s": 20,
+        "centres_below_5s": 2
+      },
+      {
+        "body": "tetrahedron, GPU, hullVertexContacts",
+        "deepest_median_m": -0.0813,
+        "deeper_5cm": 33,
+        "end_1p5s_median_m": -0.0317,
+        "end_1p5s_deeper_2cm": 29,
+        "end_5s_median_m": -0.0126,
+        "through_5s": 2,
+        "centres_below_1p5s": 17,
+        "centres_below_5s": 2
+      }
+    ]
+  },
+  "pour": {
+    "how": "scripts/contact-stability.ts pour --hulls [--n 256] --mode gpu --seed s --every-step [--hull-vertices] [--stability trustRegion 0.25/0.25]; dt 1/60, 5 s; lost = past a wall or > 15 m/s; seeds 37, 1, 2, 3",
+    "n4096_default": {
+      "sinking": [
+        57,
+        58,
+        73,
+        71
+      ],
+      "fast": [
+        4,
+        13,
+        4,
+        102
+      ]
+    },
+    "n4096_hullVertexContacts": {
+      "sinking": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "fast": [
+        36,
+        153,
+        4,
+        8
+      ]
+    },
+    "n4096_seeds4to15_default": {
+      "sinking": [
+        65,
+        76,
+        48,
+        48,
+        68,
+        73,
+        63,
+        64,
+        60,
+        66,
+        62,
+        67
+      ],
+      "fast": [
+        15,
+        27,
+        119,
+        5,
+        7,
+        168,
+        48,
+        7,
+        73,
+        5,
+        102,
+        18
+      ]
+    },
+    "n4096_seeds4to15_hullVertexContacts": {
+      "sinking": [
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "fast": [
+        78,
+        13,
+        7,
+        8,
+        39,
+        17,
+        6,
+        6,
+        12,
+        7,
+        40,
+        13
+      ]
+    },
+    "n4096_trustRegion_default_lost": [
+      13,
+      15,
+      14,
+      13
+    ],
+    "n4096_trustRegion_hullVertexContacts_lost": [
+      1,
+      0,
+      1,
+      0
+    ],
+    "n256_default": {
+      "sinking": [
+        3,
+        5,
+        3,
+        3
+      ],
+      "fast": [
+        0,
+        0,
+        1,
+        0
+      ]
+    },
+    "n256_hullVertexContacts": {
+      "sinking": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "fast": [
+        0,
+        0,
+        1,
+        6
+      ]
+    },
+    "n256_seeds4to19": {
+      "default_sinking_total": 85,
+      "default_fast_total": 5,
+      "hullVertexContacts_sinking_total": 0,
+      "hullVertexContacts_fast_total": 4
+    },
+    "note": "seeds 4-15 (4,096) and 4-19 (256) measured with the same scene through a scratch copy of the pour before the --every-step flag was added; read every 10th step the option's runs overflowed contact storage and did not repeat"
+  },
+  "default_flip_rerecords": {
+    "gpu": "654 of 654 pass; logged values move in box-hull-mesh, heightfield-box-hull (irregular case 5 0.139926 -> 0.139928 m; pours), update-guard (14/14/13 -> 8/6/4 past a wall), launch, stability-precision",
+    "cpu_failures": [
+      "body-frame-inertia-variant: without bodyFrameInertia ... exactly what origin/main did",
+      "box-witness-variant: witness on: the hull module ...",
+      "box-witness-variant: a failed witness build, or a caller's contacts module ...",
+      "capsule-variant: a World that never adds a capsule ...",
+      "mesh-variant: a World with no geometry body ... (case 11)",
+      "particle-collision: a solver without a particle region ...",
+      "particle-collision: a particle solver compiles the particle variant ..."
+    ]
+  },
+  "zero_gap_tie": {
+    "how": "scripts/hull-vertices.ts tie; floors 1, 0.7, 0.6, 1.4, 0.9 m thick",
+    "sphere": {
+      "reference": [
+        1,
+        0,
+        1,
+        1,
+        1
+      ],
+      "gpu": [
+        1,
+        0,
+        1,
+        1,
+        1
+      ]
+    },
+    "capsule_lying": {
+      "reference": [
+        2,
+        2,
+        0,
+        2,
+        0
+      ],
+      "gpu": [
+        0,
+        2,
+        2,
+        0,
+        0
+      ]
+    },
+    "box": {
+      "reference": [
+        4,
+        4,
+        4,
+        4,
+        4
+      ],
+      "gpu": [
+        4,
+        4,
+        4,
+        4,
+        4
+      ]
+    }
+  }
+}

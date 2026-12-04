@@ -2,6 +2,175 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — Compounds, reference side: a compound matches its welded parts within 3 mm; hull keys do not fit the design's 18 bits (STE-3343 WC-10)
+
+Measured on the M4 Max (Node 25, CPU only), `main` at `540f35a` plus `ste-wc10-compounds`; `tests/compound-ref.test.ts`
+and `tests/compound-keys.test.ts`. Nothing here runs on a GPU, the M1 or the GTX 1080.
+
+**The reference now has an opt-in compound** (`src/avbd3d/ref/compound.ts`, API.md "Compounds: the reference compound
+and contact keys"): one body, one `Manifold` a touching child pair, a child colliding exactly as a body of its shape
+(spheres as zero-length capsules). It is what the GPU narrowphase's single-step diffs will be taken against. A
+one-child compound equals the box, capsule or sphere body it stands for, bit for bit over 150 steps of a drop onto a
+floor and a resting box. (A capsule child's radius and half length are read back from its size, `h = size.y / 2 - r`,
+so the test uses dyadic sizes: 0.1 and 0.2 give `h = 0.19999999999999998`.)
+
+**Design case 7 on the reference** (compound against the same parts welded from the first part with fixed joints,
+infinite linear and angular stiffness, the parts not colliding with each other; worst distance of the first part's
+centre over 2 s at 1/60, 10 iterations):
+
+| | at rest on a floor | flat landing at 3 m/s |
+|---|---|---|
+| L (two boxes) | 0.047 mm | 0.819 mm |
+| dumbbell (two spheres on a capsule bar) | 0.112 mm | 2.797 mm |
+
+A tilted landing (3 m/s down, 0.5 m/s across, turned 0.7 rad about (1, 2, 0.5)) diverges: 7.4 cm for the L and 46 cm
+for the dumbbell, which rolls away along a different line. Those are chaotic contact sequences of two different
+constraint systems, not a defect; the 1 cm bound is stated for the rest pose and a flat impact.
+
+**Hull keys do not fit 18 bits.** The design (§3) gives a child pair's feature 18 bits and counts hull keys as
+2 + 6 + 6 + 3 bits. The hull narrowphase's face key carries the clipped point's index in the clip polygon (up to 63;
+128 + vertex with `hullVertexContacts`), not its slot among the 8 kept, because that index is what keeps a point's
+key stable from step to step (`wgsl-hull.ts` hullFaceContact). So a hull face key needs 2 + 6 + 6 + 6 (or 7) = 20-21
+bits. Box, sphere and capsule keys need 9 (`repackFeature`). Hull children and hull bodies against compounds are left
+for the next slice, with this to decide there: hash the hull feature into 18 bits (relying on nearest-anchor
+matching on a collision, as the design already does for compound-mesh triangle ids), or give hull child pairs fewer
+child bits.
+
+## 2026-12-04 — The cape crowd's particles inside limbs at 1/60 come at full stride, not from the standing start; the flag field test shortened (STE-3653)
+
+Source: branch `ste-3653-flag-field-cost` from `main` at `b46c55f`. M4 Max, Node, Dawn; other agents' GPU suites and a
+100k-body script ran throughout, so no time below is from an idle GPU. Nothing here is for the M1 or the GTX 1080.
+
+- **1/60 contacts after the standing start (#207).** The cape crowd's gait sweep at 1/60 (4 figures, 2 s; not the
+  page's step) began to report particle centres inside limbs on some runs. A scratch run of the sweep's 1/60 cases,
+  read every frame, with no start (the old mid-stride build), `START` 0.5 s and 1 s, found the following. Every
+  inside sample comes after the figure is at full stride: frames 52 to 120 with no start, 70 to 113 with 0.5 s, and
+  82 to 119 with 1 s. None comes during the start (frames 1 to 30, or 1 to 60). The counts move between start lengths
+  without a trend. Without `s`: pace 1 gives 0, 9 and 1 inside; pace 1.5 gives 110, 36 and 54; pace 2 gives 631, 42
+  and 50. With `s`, pace 2 gives 1, 7 and 7. Pace 0.5 without `s` was clean at 0 s and 0.5 s and had 6 at 1 s. The old
+  every-2-frames sampling caught about half of the every-frame counts at every start length, so it did not hide them.
+  This is the existing 1/60 behaviour at full stride, recorded in the cape crowd entry before any start (57 and 319
+  inside at 1.5 and 2 times the run). Which runs show it depends on where the chaotic trajectories land, and a longer
+  start does not help. `START` stays 0.5 s. At the page's 1/120 with `s` no run has a centre inside.
+- **Flag field test cost.** Read every step, both 16-flag runs peak after their release in their second second
+  (steps 142 and 156). Largest strain by second: 2.68 / 0.95 / 0.27 / 0.32 / 0.25 … 0.21% at 9 m/s, and
+  4.83 / 2.64 / 1.66 / 0.38 / 0.22% at 20 m/s. So they now run 3 s each, not 10 s and 5 s, with the same peaks and
+  bounds. The timed tail is 60 steps (was 120). Most of the remaining time is the 1,024-flag case. Its per-step read
+  copies the whole particle region back (180,224 particles), and the public `World` has no way to read less, or to
+  reduce strain on the GPU, that still sees every step. Times measured, all contended:
+  - with 3 other GPU processes: 35.5 s (16-flag steps at 6.9 ms against 2.9 ms alone);
+  - in a full concurrent suite plus the 100k-body script: 87.8 s.
+
+  The every-step form took 34 s when run on its own (#207). Taking off the 1,080 read steps and the 60 timed steps
+  removed here gives an estimate of about 27 s alone. That is an estimate, not a measurement; it should be timed when
+  the GPU is idle.
+## 2026-12-04 — Hull face contacts drop vertices: irregular hulls sink, tetrahedra do not (it is their shape); the zero-gap tie is rounding, in the reference too (STE-3702)
+
+Measured on the M4 Max (Dawn/Metal), `main` at `3d64f44`, with `scripts/hull-vertices.ts` (cases `manifold`, `cube`,
+`drop`, `tie`) and `scripts/contact-stability.ts pour --hulls --every-step [--hull-vertices]`; record in
+`docs/measurements/hull-vertices-2026-12-04.json`. Nothing here is a claim for the M1 or the GTX 1080.
+
+**There is no reference hull–box manifold to diff against.** `hull()` (`src/avbd3d/shapes.ts:63`) makes the reference
+body a `Rigid` of `shape.size`, the hull's bounding box in its principal frame; only the GPU solver reads the hull
+shape. So the first quantity that differs between a GPU tetrahedron's manifold and the reference's is the point set
+itself: the reference's points are corners of a 0.141 × 0.087 × 0.163 m box. What can be checked:
+
+- *A box-shaped hull on the GPU against the reference box* (60 rotations, resting 2 mm deep and striking at 3 m/s 3 cm
+  deep): the same point count in all 120 cases, points within 1.3e-7 m, the same normal, C0 within 2.2e-8 m. The
+  hull path and its margin handling (C0 = depth + margin) match the reference.
+- *Each hull against exact geometry* (its vertices behind the floor's top are the contacts; 200 rotations × 2 mm and
+  3 cm): the tetrahedron, octahedron and prism find every such vertex, C0 within 5.1e-8 m of depth + margin, normal
+  exact. The 20-point irregular hull misses 318 vertices in 167 of 400 poses, up to 2.98 cm deep.
+
+**A. Tetrahedra rest embedded: the shape and the step, not the narrowphase.** The 3 m/s drop
+(`contact-stability.ts drop --hull tetrahedron --v 3`, 40 drops, 1.5 s) counts centres below the floor's top. A
+tetrahedron's centre is 1.4-2.5 cm above its faces; its bounding box's is 4.3-8.2 cm above its own. So the count compares
+different bodies. With the same body on both sides (the bounding box at the tetrahedron's mass and moments):
+
+| 40 drops at 3 m/s | deepest point in the run (median; > 5 cm) | lowest point at 1.5 s (median; > 2 cm) | at 5 s (median; through the floor) | centres below at 1.5 s / 5 s |
+|---|---|---|---|---|
+| bounding box, reference | −4.45 cm; 16 | −2.30 cm; 24 | −1.16 cm; 5 | 2 / 5 |
+| bounding box, GPU | −4.45 cm; 16 | −1.85 cm; 17 | −1.11 cm; 7 | 2 / 7 |
+| tetrahedron, GPU | −8.18 cm; 33 | −3.34 cm; 29 | −1.28 cm; 2 | 20 / 2 |
+
+The GPU matches the reference on the same body. The tetrahedron lands deeper: it lands on a vertex, a light, sharp body
+spins about it, and its other vertices, which were above the floor at the step's start, have no contact and swing
+in. This is the mechanism of 2026-12-03 "Hull piles that explode": contacts come only from the step's start, with no
+speculative contacts. Traced (drop 0): one contact at the landing vertex; that step's lowest vertex goes from 3.4 cm
+to 11.8 cm deep. It then climbs out at (1 − α) of its depth past the margin a step (0.98 mm a step from 11 cm). The
+1.5 s window ends during that climb; by 5 s the median rests 1.28 cm deep (the 1 cm margin) and 2 of 40 have gone
+through the floor (the box: 5 in the reference). `contactMargin: 0` gave fewer centres below (12) because the rest
+is a margin shallower. The narrowphase is exact for this shape, and `hullVertexContacts` (below) changes the
+tetrahedron's numbers only within noise (20 → 17 centres below at 1.5 s, 2 → 2 at 5 s). Remedies are the method's:
+a smaller dt (2026-12-03: dt 1/120 lost no cubes), or speculative contacts. Nothing changed.
+
+**"Irregular hulls sink at dt 1/60" is a narrowphase defect, and GPU-only.** `hullFaceContact`
+(`src/avbd3d/gpu/wgsl-hull.ts`, the kept-points loop) clips one incident face to the reference face. That face is the
+other shape's most anti-parallel among those holding its deepest vertex. Every other vertex behind the plane is
+dropped. A box's or a tetrahedron's lowest vertices share a face; an irregular hull's need not. Traced in the pours:
+the lost bodies are slow (2-4 m/s) irregular hulls going through the floor.
+
+**The fix, opt-in (`hullVertexContacts`, default false, `src/avbd3d/gpu/wgsl-hull-vertices.ts`).** The incident
+shape's other vertices behind the reference plane and inside the reference face's side planes become candidates. They
+are chosen with the clipped points by the existing rule (deepest, then spread; at most 8), with feature keys 128 + the
+vertex index. It is a text rewrite of every contacts module that holds the hull narrowphase, applied only when the
+option is on. Hull–triangle contacts (meshes, heightfields: WC-6's `wgsl-geometry-poly.ts`) are separate code and
+unchanged; their gap is the WC-8 entry's.
+
+- Exact geometry: the irregular hull's missed vertices go from 318 (167 poses) to none, except the 3 poses with more
+  than 8 vertices behind, which keep the 8 deepest-and-spread, the deepest among them. The other shapes are
+  unchanged (still none missed).
+- Mixed pour (`pour --hulls`, dt 1/60, 5 s, read every step as a World does), lost per seed 37 / 1 / 2 / 3:
+
+| | default | `hullVertexContacts` |
+|---|---|---|
+| 4,096 bodies: irregular hulls sinking | 57 / 58 / 73 / 71 (seeds 4-15: 48-76) | 0 / 0 / 0 / 0 (seeds 4-15: 0-1) |
+| 4,096 bodies: fast (> 15 m/s) | 4 / 13 / 4 / 102 (seeds 4-15: 5-168, mean of 16 seeds 46) | 36 / 153 / 4 / 8 (seeds 4-15: 6-78, mean 28) |
+| 4,096, with the trust region (`stability: { trustRegion: 0.25 / 0.25 }`), all lost | 13 / 15 / 14 / 13 (12-15 sinking each) | 1 / 0 / 1 / 0 |
+| 256 bodies: sinking / fast | 3 / 5 / 3 / 3; 0 / 0 / 1 / 0 (seeds 4-19: 85 sinking, 5 fast) | 0; 0 / 0 / 1 / 6 (seeds 4-19: 0 sinking, 4 fast) |
+
+  Launches (the light-body mechanism of "Light-body launch") are chaotic and move with any change to which bodies
+  survive. One seed's count goes up (seed 1: 13 → 153), the mean goes down. Launches are the trust region's to
+  stop: with both, 0-1 bodies are lost per seed.
+- Read every 10th step (the script's old default), the option's extra contacts overflowed contact storage between
+  reads (overflow bit 2), and those runs were not reproducible. Read every step, nothing overflowed in any run and every
+  run repeated exactly.
+
+**What turning it on by default would re-record.** The full suite with the default flipped locally (not committed):
+- GPU: 654 of 654 pass. Values that move in the 8 hull-related files (every other logged value is identical):
+  - `box-hull-mesh` and `heightfield-box-hull` case 5: the irregular hull's box-floor height, 0.139926 → 0.139928 m;
+  - the pour against a mesh room: deepest 2.87e-4 → 3.32e-4 m, contacts 27,422 → 27,584;
+  - the pour against box walls: deepest 2.81e-4 → 4.42e-4 m (bound unchanged);
+  - `update-guard` tetrahedron pour: 14 / 14 / 13 → 8 / 6 / 4 bodies past a wall at 2 s;
+  - `launch` trust-region pours: fastest 12.9 / 14.9 → 14.1 / 12.4 m/s;
+  - `stability-precision`: fastest 9.0 → 8.8 m/s.
+- CPU: 7 of 1,167 fail. All are shader-text fingerprints of origin/main:
+  - `body-frame-inertia-variant` (1);
+  - `box-witness-variant` (2: the witness hull module, a failed witness build);
+  - `capsule-variant` (1);
+  - `mesh-variant` (1);
+  - `particle-collision` (2).
+
+  They would be re-recorded, not their bounds.
+
+**B. The zero-gap tie: the same rule in both, decided by rounding.** A body placed exactly touching a box floor
+(`tie`, floors 0.6-1.4 m thick). Both sides count a gap of exactly zero as touching:
+- the reference rejects `boxSignedDistance(p, h) > s.r` and `gap - s.r > 0` (`src/avbd3d/ref/capsule.ts:219`, `:272`);
+- the GPU rejects `gap - r > 0.0` (`wgsl-capsule.ts:102`) and, on a mesh, `s > R` and `dist > R`
+  (`wgsl-geometry.ts:486`, `:491`).
+
+Whether a nominal zero gap is zero depends on how (centre − floor centre) − half − radius rounds in each precision:
+
+| placed touching | floor 1 m | 0.7 m | 0.6 m | 1.4 m | 0.9 m |
+|---|---|---|---|---|---|
+| sphere: reference / GPU contacts | 1 / 1 | **0 / 0** | 1 / 1 | 1 / 1 | 1 / 1 |
+| lying capsule: reference / GPU | 2 / **0** | 2 / 2 | **0** / 2 | 2 / **0** | **0 / 0** |
+| box: reference / GPU | 4 / 4 | 4 / 4 | 4 / 4 | 4 / 4 | 4 / 4 |
+
+The reference misses the contact too: a sphere on the 0.7 m floor (f64 gap +5.6e-17 m), a capsule on 0.6 and 0.9 m.
+A box always finds it, because its clip keeps points within `PLANE_EPSILON` (1e-5 m). A body without a contact falls
+one step (g dt², 2.7 mm) into the margin and continues as STE-3700 describes. Recorded; nothing changed.
+
 ## 2026-12-04 — Crowds built in mid-stride started with limbs through their garments; they now start standing. Flag field and garment crowd strain read every step (STE-3653)
 
 Source: branch `ste-3653-sampled-strain` from `main` at `d0d798d`, merged with `3d64f44`. Measured with
