@@ -2,6 +2,74 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — Kinematic meshes: a mesh platform carries as a box platform does, to round-off; 10,000 boxes on a moving mesh lose none through it, at 1.3 ms a step (STE-3343 WC-11)
+
+A static mesh now moves as any fixed body does (`moveTo`, `Target.drive`, `set({ velocity, angularVelocity })`).
+Measured on the M4 Max only (Dawn/Metal), branch `ste-3343-wc11-kinematic-meshes` from `main` at `971a0ef`. Test:
+[`tests-gpu/kinematic-mesh.gpu.test.ts`](../tests-gpu/kinematic-mesh.gpu.test.ts) (bounds stated in its header
+before the first run, with the corrections after it). Script: `scripts/kinematic-mesh-scale.ts`.
+
+**Carrying.** A 0.5 m box rode a 4 m platform for 2 s along a path with peak acceleration 2.5 m/s². The same box
+rode a box platform with the same top.
+
+| driver | mesh vs box platform (largest gap) | slip on the mesh | slip on the box |
+|---|---|---|---|
+| `moveTo` | 0.00 mm | 3.61 mm | 3.61 mm |
+| `set({ velocity })` | 0.00 mm | 5.38 mm | 5.38 mm |
+| `Target.drive` | 0.00 mm | 3.61 mm | 3.61 mm |
+
+- **Turntable:** a 4 m mesh ramped to 1 rad/s (1.76 rad in 2 s) carried a box 1 m out with 6.99 mm of slip, the
+  same as a box turntable's to round-off.
+- **Stop:** after a 0.5 m `moveTo` and a stop, the platform sat at its goal with zero velocity. A second later the
+  box moved at 0.93 mm/s, 1.28 mm from where the platform stopped.
+- **Contacts:** read at 10 steps of the carry, the box's 4 contacts with the mesh all stuck, with the same keys and
+  their anchors on the mesh unchanged to 0.0000 mm. Their normal force was within 0.5% of m(g + ÿ).
+- **First run:** `set({ velocity })` did not move a mesh (0.000 m against the box platform's 0.3 m). The World built
+  a mesh's record without its linear velocity; its angular velocity is set afterwards, so the turntable turned.
+  Fixed; nothing else changed.
+
+**Moved, not cached.** A mesh set 20 m away caught a box dropped onto it exactly as a mesh added there did
+(1.23840 m, both 1 m and 8 m meshes), and the box it had carried fell. Snapshot and GPU rays hit it at its new top
+(1.50000 m) and missed where it was. Sleeping boxes on it woke within 12 steps of it starting to move, under each
+driver, and rode the full 0.5 m.
+
+**Scale.** 0.5 m boxes in columns of four, on a mesh or box platform (1 m grid cells), settled for 120 steps, then
+moved for 600 steps:
+- **platform:** `moveTo` along x from rest, out 4 m and back over 8 s (peak 1.6 m/s, 1.2 m/s²);
+- **turntable:** `set({ angularVelocity })` ramped to 0.2 rad/s over 6 s.
+
+Timing: 20 batches of 30 steps, queue drained, on a quiet GPU (no other node process for the whole run). A box is
+counted lost once, the first time a read (every 30 steps) finds it 0.5 m under the top. It counts as "through" if
+it is then 1.5 m or more inside the footprint, otherwise as "off".
+
+| boxes | platform | motion | ms/step (median, spread) | through | off |
+|---|---|---|---|---|---|
+| 1,000 | mesh 16 m | still | 0.984 (0.970-1.069) | 0 | 0 |
+| 1,000 | box 16 m | still | 0.734 (0.726-0.937) | 0 | 0 |
+| 1,000 | mesh 16 m | platform | 1.089 (1.072-1.193) | 0 | 0 |
+| 1,000 | box 16 m | platform | 0.815 (0.788-1.099) | 0 | 0 |
+| 1,000 | mesh 16 m | turntable | 1.075 (1.062-1.148) | 0 | 0 |
+| 1,000 | box 16 m | turntable | 0.786 (0.765-0.933) | 0 | 0 |
+| 10,000 | mesh 42 m | still | 1.149 (1.131-1.227) | 0 | 0 |
+| 10,000 | box 42 m | still | 0.874 (0.856-1.059) | 0 | 0 |
+| 10,000 | mesh 42 m | platform | 1.319 (1.281-1.407) | 0 | 0 |
+| 10,000 | box 42 m | platform | 1.016 (0.962-1.069) | 0 | 0 |
+| 10,000 | mesh 42 m | turntable | 1.299 (1.231-1.611) | 0 | 54 |
+| 10,000 | box 42 m | turntable | 0.981 (0.912-1.483) | 0 | 54 |
+
+- **Nothing went through a mesh.** The 54 lost from each 10,000-box turntable are corner columns toppling off its
+  edge (1.2 m/s² inward, 30 m out), the same count on both platforms.
+- **Moving costs 11-15% over still**, on the mesh as on the box. The mesh's own cost is about 0.3 ms over a box
+  platform, moving or not.
+- **A first scale run had two bugs in the scene, not the solver.** Its platform started at 1.57 m/s in one step,
+  which toppled the columns. It also counted losses only at the end, after the platform had slid back over boxes
+  that fell off its edge.
+
+**Continuous collision treats a moving mesh as still** (as every moving fixed body). A wall moving at a resting
+0.5 m box, with `set({ velocity })`, pushed it at 1-20 m/s (up to 0.33 m a step) and passed over it at 40 m/s
+(0.67 m a step). A mesh wall, a 2 cm box wall and a 1 m box wall all behaved the same, with `ccd: true` or without
+it. The threshold is a step's travel against the body's size.
+
 ## 2026-12-04 — Contact events with continuous collision: a fast body begins at the step after its speculative stop, as without CCD; how hard loses the stopping step's share (STE-3343 WC-13 slice 3)
 
 With `ccd` on, a contact found with its surfaces apart (speculative) no longer counts as touching. A pair begins at
