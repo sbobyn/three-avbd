@@ -2207,8 +2207,8 @@ world.update(frameSeconds);
 world.addDistanceConstraints(sheet, warpAndWeft, { stiffness: 2e4, strainLimit: 0.02 }); // ≤ about 2% past rest
 ```
 
-Opt-in, absent or 0 everywhere (`addCloth` does not pass it yet: naming `strainLimit` there still
-throws "not available yet"; wiring its 2% default is a follow-up). Design and measurements:
+Opt-in, absent or 0 everywhere, `addCloth` included (it passes `strainLimit` to its stretch edges
+since the D3-2 follow-up, 2026-12-03; its proposed 2% default is deferred, see Cloth below). Design and measurements:
 [CLOTH_DESIGN](CLOTH_DESIGN.md) "D3-2 progress note"; [FINDINGS](FINDINGS.md).
 
 - `strainLimit` ε ≥ 0, a finite fraction (validated: negative, NaN, ±Infinity or an f32 overflow
@@ -2834,11 +2834,17 @@ cloth.remove();                                                         // the s
 
 - `world.addCloth(geometry, options) → Cloth | null`. Everything is checked, and the masses and
   topology computed, before a particle slot is taken (null when the region has no run that long,
-  with nothing made). Options (a name not in this list throws; `strainLimit`, `damping`,
-  `selfCollision` and `aero` throw "not available yet" naming the step that adds them):
+  with nothing made). Options (a name not in this list throws; `damping`, `selfCollision` and
+  `aero` throw "not available yet" naming the step that adds them):
   `matrix` (Matrix4 or 16 numbers; default identity), `weld` (m, default `1e-5`; 0: equal positions
   only), `density` (kg/m², default 1) or `massPerVertex` (kg), `stretch` (N/m, ramped, default
-  `2e4`; or `'hard'`), `bend` (N/m of a cross spring between the two vertices opposite each
+  `2e4`; or `'hard'`), `strainLimit` (D3-2 follow-up, 2026-12-03, STE-3653: ε on every stretch
+  edge, as [Strain limits](#strain-limits-d3-2-2026-12-03-ste-3653); default 0: none, the design's 2%
+  default deferred, CLOTH_DESIGN "D3-2 follow-up"; validated as `addDistanceConstraints` validates
+  it, before a slot is taken; with `stretch: 'hard'` it throws, since a hard edge already holds its
+  length; every triangle edge takes it, so a grid's diagonals are limited too, which also bounds
+  shear; bend springs never take it; `repaint` keeps it; with it absent or 0 a cloth World makes,
+  writes and compiles what it did, `tests/cloth-strain-limit.test.ts`), `bend` (N/m of a cross spring between the two vertices opposite each
   interior edge, default 0: none; D3-4 replaces these with quadratic bending in N·m), `thickness`
   (particle radius in m, or `'auto'`: half the median edge length), `friction`, `paint`,
   `pins`, `followStiffness`, `skin`, `nonManifold` and `stiffnessLevels`.

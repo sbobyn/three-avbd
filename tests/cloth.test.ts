@@ -395,7 +395,7 @@ test('addCloth: validated before a slot is taken, with errors that name the opti
     assert.throws(() => w.addCloth(geometry, options), message);
     assert.equal(slots(), 0, `nothing made for ${JSON.stringify(options)}`);
   };
-  refuses({ strainLimit: 0.02 }, /strainLimit is not available yet \(D3-2/);
+  refuses({ strainLimit: -0.02 }, /strainLimit is a finite fraction of at least 0/); // available since the D3-2 follow-up (tests/cloth-strain-limit.test.ts)
   refuses({ damping: 1 }, /damping is not available yet \(D3-6/);
   refuses({ selfCollision: true }, /selfCollision is not available yet \(D3-7/);
   refuses({ aero: {} }, /aero is not available yet \(D3-5/);

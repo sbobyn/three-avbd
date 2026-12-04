@@ -1,0 +1,109 @@
+// `addCloth({ strainLimit })` (STE-3653, D3-2 follow-up, docs/CLOTH_DESIGN.md "D3-2 follow-up"):
+// opt-in, passed to the stretch edges' `addDistanceConstraints` only. Without it (absent, 0 or null) a
+// cloth World makes, writes, compiles and dispatches what origin/main did (a fake-device log pinned on
+// main before the change); with it, the strain-limit modules appear and only the stretch handles carry
+// it, through `repaint` too. Bit-for-bit equality with a hand-built limited sheet is on the GPU
+// (tests-gpu/cloth.gpu.test.ts).
+
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { test } from 'node:test';
+import * as THREE from 'three/webgpu';
+import { World } from '../src/lib/world.ts';
+import { fakeDevice } from './helpers/fake-device.ts';
+
+type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
+
+/** helpers/fake-device.ts's device, logging every buffer, write (with its bytes), module, pipeline, bind group and dispatch. */
+function loggingDevice() {
+  const device: Any = fakeDevice();
+  const log: string[] = [];
+  const bytes = (data: Any, dOff = 0, size?: number) => {
+    const unit = ArrayBuffer.isView(data) ? (data as Any).BYTES_PER_ELEMENT ?? 1 : 1;
+    const u = ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : new Uint8Array(data);
+    return u.slice(dOff * unit, size === undefined ? undefined : (dOff + size) * unit);
+  };
+  const wrap = (o: Any, name: string, f: (...a: Any[]) => void) => {
+    const inner = o[name].bind(o);
+    o[name] = (...a: Any[]) => (f(...a), inner(...a));
+  };
+  wrap(device, 'createBuffer', (d: Any) => log.push(`buf ${d.label} ${d.size} ${d.usage}`));
+  wrap(device.queue, 'writeBuffer', (b: Any, off: number, data: Any, dOff?: number, size?: number) => log.push(`w ${b.label} @${off} ${[...bytes(data, dOff, size)].join(',')}`));
+  wrap(device, 'createShaderModule', (d: Any) => log.push(`module ${d.code}`));
+  wrap(device, 'createComputePipeline', (d: Any) => log.push(`pipeline ${d.label} ${d.compute.entryPoint}`));
+  wrap(device, 'createBindGroup', (d: Any) => log.push(`bind ${d?.label ?? ''}`));
+  const encoder = device.createCommandEncoder.bind(device);
+  device.createCommandEncoder = () => {
+    const e = encoder();
+    const begin = e.beginComputePass;
+    e.beginComputePass = (d: Any) => {
+      log.push(`begin ${d?.label}`);
+      const p = begin(d);
+      return {
+        ...p,
+        setPipeline: (x: Any) => log.push(`pipe ${x.entryPoint}`),
+        dispatchWorkgroups: (x: number) => log.push(`d ${x}`),
+        dispatchWorkgroupsIndirect: (_b: unknown, o: number) => log.push(`i ${o}`),
+      };
+    };
+    return e;
+  };
+  return { device: device as GPUDevice, log };
+}
+
+const sha = (log: string[]) => createHash('sha256').update(log.join('\n')).digest('hex');
+const modules = (log: string[]) => log.filter((l) => l.startsWith('module '));
+
+/** A World with a painted 6 × 6 plane (stretch, cross springs, two pins), stepped, repainted, disabled and enabled, stepped. */
+async function scenario(options: object) {
+  const { device, log } = loggingDevice();
+  const world = await World.create({ device, maxBodies: 4, maxParticles: 128 });
+  world.addBox({ size: [4, 0.2, 4], position: [0, -1, 0], fixed: true });
+  const g = new THREE.PlaneGeometry(1, 1, 5, 5);
+  const paint = Float32Array.from({ length: 36 }, (_, v) => (v % 6 < 3 ? 0.5 : 1));
+  const cloth = world.addCloth(g, { stretch: 2e3, bend: 300, pins: [0, 5], paint: { stiffness: paint }, ...options })!;
+  world.step();
+  world.step();
+  cloth.repaint({ stiffness: Float32Array.from({ length: 36 }, (_, v) => (v < 18 ? 2 : 1)) });
+  cloth.setEnabled(false);
+  world.step();
+  cloth.setEnabled(true);
+  world.step();
+  world.destroy();
+  return { log, cloth };
+}
+
+// Taken on origin/main (967ed50) before the change.
+const MAIN = '8e183eb633e5b3117514ff8f6bb14634d28c79d5749965966fb3ebcc7c6b9432';
+
+test('addCloth without a strain limit (absent, 0, null) makes, writes, compiles and dispatches what origin/main did', async () => {
+  const got = sha((await scenario({})).log);
+  if (process.env.PRINT_FINGERPRINTS) console.log(got);
+  assert.equal(got, MAIN);
+  assert.equal(sha((await scenario({ strainLimit: 0 })).log), MAIN);
+  assert.equal(sha((await scenario({ strainLimit: null })).log), MAIN);
+  assert.ok(modules((await scenario({})).log).every((m) => !m.includes('limitForce')), 'no strain-limit code compiled');
+});
+
+test('addCloth with a strain limit: the limit modules appear, the stretch handles carry it (through repaint), the bend handles do not', async () => {
+  const { log, cloth } = await scenario({ strainLimit: 0.02 });
+  assert.ok(modules(log).some((m) => m.includes('fn limitForce(')), 'strain-limit code compiled');
+  const stretch = cloth.groups.filter((g) => g.kind === 'stretch');
+  const bend = cloth.groups.filter((g) => g.kind === 'bend');
+  assert.ok(stretch.length > 1 && bend.length > 0, 'painted: several stretch groups, and bend groups');
+  for (const g of stretch) assert.equal(g.constraints.strainLimit, 0.02);
+  for (const g of bend) assert.equal(g.constraints.strainLimit, 0);
+});
+
+test('addCloth strainLimit: validated as addDistanceConstraints validates it, before a slot is taken; not with hard stretch', async () => {
+  const world = await World.create({ device: fakeDevice(), maxBodies: 4, maxParticles: 128 });
+  const g = new THREE.PlaneGeometry(1, 1, 3, 3);
+  const refuses = (options: object, message: RegExp) => {
+    assert.throws(() => world.addCloth(g, options), message);
+    assert.equal(world.particleSets.length, 0, `nothing made for ${JSON.stringify(options)}`);
+  };
+  for (const bad of [-0.01, Number.NaN, Infinity, 1e39, '0.02', true]) refuses({ strainLimit: bad }, /addCloth: strainLimit is a finite fraction of at least 0/);
+  refuses({ stretch: 'hard', strainLimit: 0.02 }, /addCloth: a strainLimit is for finite stretch stiffness; a hard edge already holds its length/);
+  assert.ok(world.addCloth(g, { stretch: 'hard', strainLimit: 0 }), 'hard stretch with no limit is fine');
+  world.destroy();
+});
