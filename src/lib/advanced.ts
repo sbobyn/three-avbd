@@ -11,7 +11,7 @@ export { Rigid, Particle } from '../avbd3d/ref/body.ts';
 export { sphere, hull } from '../avbd3d/shapes.ts';
 // Hull shapes for `hull` bodies (convexHull is also on the main entry)
 export { convexHull, hullFromTriangles, MAX_HULL_VERTICES, type HullShape } from '../avbd3d/hull.ts';
-export type { GpuStepOptions, GpuParams3D, GpuSolverOptions, GpuCounters3D, GpuContact, JointSpec } from '../avbd3d/gpu/solver.ts';
+export type { GpuStepOptions, GpuParams3D, GpuSolverOptions, GpuCounters3D, GpuContact, GpuIslands3D, JointSpec } from '../avbd3d/gpu/solver.ts';
 // What GpuSolver3D.linkTarget drives, and where in the target's frame
 export type { TargetItem, TargetOffset } from '../avbd3d/gpu/targets.ts';
 // A joint record read back (GpuSolver3D.readJoints) decoded: the forces it carries, whether it
