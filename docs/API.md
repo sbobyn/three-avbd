@@ -965,6 +965,11 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
   of a held step come from its incomplete contact set. Fixed storage, SDF collisions, and adaptive
   storage that has reached the device's storage-binding limit are not held: those steps are solved
   with the records that fit, as before, and counted (`overflowSteps` above `heldSteps`).
+  `World.create({ contactOverflowGuard: false })` turns the guard off: no guard module, passes or
+  copies are made (the World makes, writes and dispatches exactly what it did before STE-3695), the
+  sizing from added bodies and the one-readback growth still apply, and what is lost is the guarantee
+  and the count: an overflowing step is solved with the records that fit, so bodies can sink into or
+  pass through each other until a readback grows storage, and `overflowSteps` / `heldSteps` are null.
   `world.contactStorage` gives `{ growth, capacity: { pairs, manifolds, contacts }, demand, overflowSteps,
   heldSteps, step }` as of the last readback (`demand`: what that step asked for, records that did
   not fit included); `await world.readContactStorage()` reads it now. The counts are kept on the

@@ -83,7 +83,7 @@ async function run(device: GPUDevice, count: number, steps: number, shoot: boole
   });
   if (scene.balls[0]) ball = [...scene.balls[0].position];
   const { heldSteps: held, overflowSteps } = await world.readContactStorage();
-  assert.equal(held, overflowSteps, 'every overflowing step was held');
+  assert.ok(held !== null && held === overflowSteps, 'every overflowing step was held');
   const summary: Summary = { count, positions, reach, lowest, bad, stepMs: settled / 60, ball, half: layout.half, stirred, held };
   world.destroy();
   return summary;

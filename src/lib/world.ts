@@ -76,6 +76,17 @@ export interface WorldOptions {
   maxParticles?: number;
   /** Kinematic targets at once (addTarget; default 0: none). Adaptive storage only, no SDF. */
   maxTargets?: number;
+  /**
+   * The contact overflow guard (default true, STE-3695): every step whose collision finds more than
+   * contact storage holds is counted on the GPU, and on adaptive storage held (bodies and joints
+   * left as found) until storage has grown, so no contact is lost. It costs a second copy of the
+   * body buffer (160 bytes a body slot) and of the joint buffer, and a few dispatches a step.
+   * false: no guard module, passes or copies (what a World made before it): an overflowing step is
+   * solved with the records that fit, so bodies can sink into or pass through each other until
+   * storage grows, and contactStorage counts nothing (overflowSteps and heldSteps are null).
+   * Storage is still sized from the bodies added and grown from readbacks either way.
+   */
+  contactOverflowGuard?: boolean;
 }
 
 /** Body slots the buffer holds: `maxBodies`, and with particles room up to a multiple of 256, then the particle region. */
@@ -316,14 +327,15 @@ export interface ContactStorageStats {
    * before the first readback. A count past its capacity means records were left out that step.
    */
   readonly demand: Readonly<{ pairs: number; manifolds: number; contacts: number }> | null;
-  /** Steps whose collision found more than storage held, since the World was made. */
-  readonly overflowSteps: number;
+  /** Steps whose collision found more than storage held, since the World was made (null: contactOverflowGuard false). */
+  readonly overflowSteps: number | null;
   /**
    * Of those, steps held (adaptive storage): bodies and joints were left as the step found them,
    * so no contact was lost and the simulation paused until storage grew. The rest (fixed storage,
-   * SDF collisions) were solved with the records that fit: contacts were dropped.
+   * SDF collisions) were solved with the records that fit: contacts were dropped. Null when
+   * contactOverflowGuard is false.
    */
-  readonly heldSteps: number;
+  readonly heldSteps: number | null;
   /** The step that readback followed (0: none yet). */
   readonly step: number;
 }
@@ -1001,7 +1013,7 @@ export class World {
     this.solver = new GpuSolver3D(device, this.scratch, {
       bodyBuffer: buffer, bodyCapacity: bodySlots(options.maxBodies, this.maxParticles), ...(fixed ? { fixed } : {}),
       // An overflowing step is never silent: adaptive storage holds it until storage grows, fixed counts it (STE-3695)
-      overflowGuard: fixed ? 'count' : 'hold',
+      ...(options.contactOverflowGuard === false ? {} : { overflowGuard: fixed ? 'count' as const : 'hold' as const }),
       ...(this.maxParticles > 0 ? { maxParticles: this.maxParticles, distanceElements: true } : {}),
       ...(this.maxTargets > 0 ? { maxTargets: this.maxTargets } : {}),
     });
@@ -1045,6 +1057,7 @@ export class World {
     if (options.gravity !== undefined) checkGravity(options.gravity, 'World.create: gravity');
     const growth = options.storage?.growth ?? 'adaptive';
     if (growth !== 'adaptive' && growth !== 'fixed') throw new Error(`World.create: storage.growth must be 'adaptive' or 'fixed', not ${String(growth)}`);
+    if (options.contactOverflowGuard !== undefined && typeof options.contactOverflowGuard !== 'boolean') throw new TypeError(`World.create: contactOverflowGuard must be true or false, not ${String(options.contactOverflowGuard)}`);
     for (const key of ['maxParticles', 'maxTargets'] as const) {
       const n = options[key];
       if (n !== undefined && !(Number.isSafeInteger(n) && n >= 0)) throw new Error(`World.create: ${key} must be a nonnegative safe integer`);
@@ -1111,7 +1124,8 @@ export class World {
   get contactStorage(): ContactStorageStats {
     const capacity = Object.freeze({ pairs: this.solver.pairCapacity, manifolds: this.solver.manifoldCapacity, contacts: this.solver.contactCapacity });
     const last = this.storageStats;
-    return Object.freeze({ growth: this.fixed ? 'fixed' as const : 'adaptive' as const, capacity, demand: last?.demand ?? null, overflowSteps: last?.overflowSteps ?? 0, heldSteps: last?.heldSteps ?? 0, step: last?.step ?? 0 });
+    const counted = this.solver.overflowGuard !== null;
+    return Object.freeze({ growth: this.fixed ? 'fixed' as const : 'adaptive' as const, capacity, demand: last?.demand ?? null, overflowSteps: counted ? last?.overflowSteps ?? 0 : null, heldSteps: counted ? last?.heldSteps ?? 0 : null, step: last?.step ?? 0 });
   }
 
   /** Read the counters now (after the steps submitted so far) and return contactStorage. */

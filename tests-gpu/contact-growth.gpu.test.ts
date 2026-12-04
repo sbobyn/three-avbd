@@ -77,7 +77,7 @@ for (const every of [10, 180]) {
     assert.equal(r.outside, 0, `${r.outside} bodies left the arena`);
     assert.equal(r.below, 0, `${r.below} bodies fell through the floor`);
     // The pour outgrows the floors before a readback lands: those steps were held, and said so
-    assert.ok(r.stats.overflowSteps > 0, 'the pour overflowed the starting storage');
+    assert.ok(r.stats.overflowSteps !== null && r.stats.overflowSteps > 0, 'the pour overflowed the starting storage');
     assert.equal(r.stats.heldSteps, r.stats.overflowSteps, 'every overflowing step was held');
   });
 }
@@ -133,4 +133,43 @@ gpuTest('fixed storage: overflowing steps are counted, never held, and nothing g
   assert.equal(stats.heldSteps, 0);
   assert.ok(stats.demand!.pairs > plan.pairs || stats.demand!.manifolds > plan.manifolds, 'the demand past capacity is reported');
   world.destroy();
+});
+
+// contactOverflowGuard: false makes what origin/main made (tests/capsule-variant.test.ts and
+// tests/world-particles.test.ts pin that log); a World that never overflows must step the same bits either way
+gpuTest('contactOverflowGuard: a World that never overflows steps bit-identical body and joint data with the guard on and off', async (device) => {
+  async function run(contactOverflowGuard: boolean) {
+    const layout = scaleLayout(1000);
+    const world = await World.create({ device, ...scaleOptions(layout), maxBodies: layout.count + 64, contactOverflowGuard });
+    const scene = buildScale(world, 1000);
+    scene.fill();
+    let prev = world.addBox({ size: [0.4, 0.4, 0.4], position: [0, 12, 0], fixed: true })!;
+    for (let k = 1; k <= 8; k++) {
+      const b = world.addBox({ size: [0.4, 0.4, 0.4], position: [0.5 * k, 12, 0] })!;
+      world.addJoint(prev, b, { anchorA: [0.25, 0, 0], anchorB: [-0.25, 0, 0] });
+      prev = b;
+    }
+    for (let step = 1; step <= 240; step++) {
+      world.step();
+      await device.queue.onSubmittedWorkDone();
+    }
+    const bodies = new Uint32Array((await world.solver.readBodies()).buffer);
+    const joints = new Uint32Array((await world.solver.readJoints()).buffer);
+    const stats = await world.readContactStorage();
+    world.destroy();
+    return { bodies, joints, stats };
+  }
+  const on = await run(true);
+  const off = await run(false);
+  assert.equal(on.stats.overflowSteps, 0, 'nothing overflowed');
+  assert.equal(off.stats.overflowSteps, null, 'without the guard nothing is counted');
+  assert.equal(off.stats.heldSteps, null);
+  assert.deepEqual(off.stats.capacity, on.stats.capacity);
+  assert.ok(on.joints.length > 0);
+  assert.deepEqual(off.bodies, on.bodies, 'body records');
+  assert.deepEqual(off.joints, on.joints, 'joint records');
+});
+
+gpuTest('contactOverflowGuard: World.create refuses a value that is not true or false', async (device) => {
+  await assert.rejects(World.create({ device, maxBodies: 8, contactOverflowGuard: 'yes' as unknown as boolean }), /contactOverflowGuard must be true or false/);
 });
