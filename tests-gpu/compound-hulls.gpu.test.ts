@@ -11,6 +11,7 @@
 //   - a hashed clip index (compound-keys.ts repackHullFeature: clipped points from 16 on) whose key repeats costs at most
 //     a warm start: two 31-sided cones base to base, the top one spinning, lose no contact and follow the native hulls
 //     (contact reuse off, so that every step clips anew, and with the defaults);
+//   - a native hull body meets compounds as its one-part compound does (2026-12-04: World collides them together);
 //   - rays hit a hull part where they hit the native hull;
 //   - every hull part variant of geometryContacts compiles (with hull vertex contacts too), and a World with particles
 //     and particleMarginFraction set steps one;
@@ -183,6 +184,73 @@ gpuTest('a one-hull-part compound takes the native hull body\'s contacts and pat
       // policies off; with the defaults, the first run's 1 cm (restored 2026-12-04 with the compound warm-start fix:
       // it failed before it at 4.4 cm on the heightfield) and contacts 1e-5 m
       assert.ok(worstPoint < 1e-5, `${where}: contact points ${worstPoint}`);
+      assert.ok(worst < (defaults ? 1e-2 : 1e-3), `${where}: path ${worst}`);
+    } finally {
+      worlds.forEach((w) => w.destroy());
+    }
+  }
+  console.log(report.join('\n'));
+});
+
+gpuTest('a native hull body meets compounds as its one-part compound does: on a compound slab, under a compound rock pair and a mallet', async (device) => {
+  // STE-3343, 2026-12-04: World collides native hull bodies with compounds (until then refused), as hull pieces of the
+  // compound variant (wgsl-compound.ts bodyPiece). Twin worlds, the same slots: a native hull, or the one-part compound
+  // of its hull, resting on a fixed two-part compound slab, with a compound rock pair and a mallet dropped onto it.
+  // Bounds stated before measuring, as the twin above: with the warm-start policies off, the same contacts every step
+  // (the native hull's pairs with compounds take the same compound path, child 0 for the body) and paths within 1 mm;
+  // with the defaults, paths within 1 cm.
+  const lower = rock(7);
+  const rocks = [rock(3, 12, [0.2, 0.14, 0.17]), rock(5, 14, [0.17, 0.17, 0.14]), rock(11, 10, [0.15, 0.2, 0.15])];
+  const report: string[] = [];
+  for (const defaults of [false, true]) {
+    const worlds = await Promise.all([World.create({ device, maxBodies: 8 }), World.create({ device, maxBodies: 8 })]);
+    const where = defaults ? 'defaults' : 'policies off';
+    try {
+      assert.ok(worlds[0].hullsEnabled, 'the native hull needs hulls as hulls');
+      if (!defaults) {
+        for (const w of worlds) {
+          w.solver.params.reuseContacts = false;
+          w.solver.params.matchNearest = false;
+        }
+      }
+      const add = (w: World, native: boolean) => {
+        w.addBox({ size: [20, 1, 20], position: [0, -0.5, 0], fixed: true, friction: 0.6 });
+        w.addCompound({ parts: [{ shape: 'box', size: [1.6, 0.1, 1.6] }, { shape: 'box', size: [0.1, 0.3, 1.6], position: [0.75, 0.2, 0] }], position: [0, 0.05, 0], fixed: true, friction: 0.6 });
+        const pose = { position: [0.1, 0.4, -0.05] as Vec3, rotation: axisAngle([0.3, 0.2, 0.93], 0.6) as Quat, density: 300, friction: 0.5 };
+        const hull = native ? w.addHull({ shape: lower, ...pose })! : w.addCompound({ parts: [{ shape: 'hull', hull: lower }], ...pose })!;
+        const pair = w.addCompound({ parts: [{ shape: 'hull', hull: rocks[0] }, { shape: 'hull', hull: rocks[1], position: [0.25, 0.05, 0] }], position: [0, 1.0, 0], rotation: axisAngle([1, 0, 0], 0.3) as Quat, density: 300, friction: 0.5 })!;
+        const mallet = w.addCompound({ parts: [{ shape: 'box', size: [0.06, 0.06, 0.5] }, { shape: 'hull', hull: rocks[2], position: [0, 0, 0.3] }], position: [0.15, 1.6, -0.1], rotation: axisAngle([0, 0, 1], 0.4) as Quat, density: 300, friction: 0.5 })!;
+        return [hull, pair, mallet];
+      };
+      const native = add(worlds[0], true);
+      const parts = add(worlds[1], false);
+      assert.equal(native[0].shape, 'hull');
+      native.forEach((b, k) => assert.equal(b.index, parts[k].index, 'the same slots'));
+      const hullIndex = native[0].index;
+      const touched = new Set<number>();
+      let worstPoint = 0;
+      let worst = 0;
+      for (let step = 0; step < 180; step++) {
+        worlds.forEach((w) => w.step());
+        const [a, b] = await Promise.all(worlds.map((w) => w.solver.readContactList()));
+        for (const c of a) if (c.a === hullIndex || c.b === hullIndex) touched.add(c.a === hullIndex ? c.b : c.a);
+        if (!defaults) {
+          assert.equal(b.length, a.length, `${where}, step ${step}: contact count`);
+          for (const c of a) {
+            const twin = b.find((k) => k.a === c.a && k.b === c.b && dist(k.rA, c.rA) < 1e-4) ?? b.find((k) => k.a === c.a && k.b === c.b);
+            assert.ok(twin, `${where}, step ${step}: pair ${c.a}-${c.b} not found`);
+            worstPoint = Math.max(worstPoint, dist(twin.rA, c.rA), dist(twin.rB, c.rB));
+          }
+        }
+        if (step % 10 === 9) {
+          await Promise.all(worlds.map((w) => w.read()));
+          for (let k = 0; k < 3; k++) worst = Math.max(worst, dist(native[k].position, parts[k].position));
+        }
+      }
+      report.push(`${where}: the native hull touched bodies ${[...touched].sort().join(', ')}; contact points ${defaults ? 'not compared' : `within ${worstPoint.toExponential(2)} m`}, paths within ${worst.toExponential(2)} m over 3 s (at rest: hull y ${native[0].position[1].toFixed(3)}, pair ${native[1].position[1].toFixed(3)}, mallet ${native[2].position[1].toFixed(3)})`);
+      // The construction: the hull met the slab (slot 1) and at least one of the compounds dropped on it
+      assert.ok(touched.has(1) && (touched.has(native[1].index) || touched.has(native[2].index)), `${where}: touched ${[...touched]}`);
+      if (!defaults) assert.ok(worstPoint < 1e-5, `${where}: contact points ${worstPoint}`);
       assert.ok(worst < (defaults ? 1e-2 : 1e-3), `${where}: path ${worst}`);
     } finally {
       worlds.forEach((w) => w.destroy());

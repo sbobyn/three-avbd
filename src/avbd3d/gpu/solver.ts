@@ -105,8 +105,9 @@ export interface GpuCounters3D extends GpuCounters {
   heldSteps?: number;
   /**
    * With overflowGuard 'rewind': 1 when the step this readback followed was held, else 0. Its
-   * `manifolds` and `contacts` are then what it found where no storage upstream overflowed, last
-   * step's otherwise; `clashes` and `colors` are 0.
+   * `manifolds` and `contacts` are then what it found where no storage upstream overflowed, a
+   * bound otherwise (and `overflow` leaves out the bits below an upstream overflow, which depend
+   * on thread timing); `clashes` and `colors` are 0.
    */
   stepHeld?: number;
   /** A solver with static meshes (hasGeometry; STE-3343 WC-4): geometry pairs the last detecting step found. */
@@ -671,8 +672,9 @@ export interface GpuSolverOptions {
    * cost of a second copy of the body and joint buffers. Not with fixed storage ('count' only);
    * counted, not held, while a collision backend is installed or once adapt finds storage at the
    * device's binding limit (`holding`). Default: none (dropped, as before). 'rewind' (opt-in,
-   * 2026-12-04, STE-3729; not with sleep) holds and also gives back the colours and the contact half
-   * a held step wrote, so a run with held steps is repeatable (`GpuCounters3D.stepHeld`).
+   * 2026-12-04, STE-3729; with sleep, its end passes' variant) holds and also gives back the colours
+   * and the contact half a held step wrote, so a run with held steps is repeatable
+   * (`GpuCounters3D.stepHeld`).
    */
   overflowGuard?: OverflowGuardMode;
   /**
@@ -1095,6 +1097,8 @@ export class GpuSolver3D {
   private readonly hullSlots = new Map<HullShape, HullSlot>();
   /** Compound records (STE-3343 WC-10) in the geometry buffer, one a shape, kept while a body uses it. */
   private readonly compoundSlots = new Map<CompoundShape, { offset: number; refs: number }>();
+  /** A native hull body has been uploaded (sticky): with compounds too, their variant collides it as a hull. */
+  private nativeHullsSeen = false;
   /** @internal One past the last vec4 of the geometry buffer ever handed out (the hull buffer's `top`; tests read it). */
   get hullTop(): number {
     return this.geometry.top;
@@ -1388,7 +1392,6 @@ export class GpuSolver3D {
     if (maxTargets > 0 && options.fixed) throw new Error('GpuSolver3D: fixed storage budgets no kinematic targets yet: targets (maxTargets) need adaptive storage');
     if (options.overflowGuard !== undefined && options.overflowGuard !== 'count' && options.overflowGuard !== 'hold' && options.overflowGuard !== 'rewind') throw new Error(`GpuSolver3D: overflowGuard is 'count', 'hold' or 'rewind', not ${String(options.overflowGuard)}`);
     if ((options.overflowGuard === 'hold' || options.overflowGuard === 'rewind') && options.fixed) throw new Error(`GpuSolver3D: fixed storage budgets no held copies: overflowGuard '${options.overflowGuard}' needs adaptive storage ('count' counts)`);
-    if (options.overflowGuard === 'rewind' && options.sleep !== undefined) throw new Error("GpuSolver3D: overflowGuard 'rewind' is refused with sleep (its parked contacts are not rewound): use 'hold'");
     if (options.islands !== undefined && typeof options.islands !== 'boolean') throw new TypeError(`GpuSolver3D: islands is true or false, not ${String(options.islands)}`);
     if (options.islands && options.fixed) throw new Error('GpuSolver3D: fixed storage budgets no island labels: islands need adaptive storage');
     const sleep = options.sleep === undefined ? null : checkSleepParams(options.sleep, 'GpuSolver3D');
@@ -1524,7 +1527,7 @@ export class GpuSolver3D {
       }
       if (sleep) {
         // Its own buffers, modules and layouts; the parked store starts at the contact storage's size
-        this.sleepStage = new SleepStage3D(device, this.storage, this.bodyCapacity, sleep, this.manifoldCapacity, this.contactCapacity, this.directDual);
+        this.sleepStage = new SleepStage3D(device, this.storage, this.bodyCapacity, sleep, this.manifoldCapacity, this.contactCapacity, this.directDual, options.overflowGuard === 'rewind');
         this.sleepStage.bind();
       }
     } catch (error) {
@@ -1667,8 +1670,11 @@ ${particleArgs}    ` }),
     if (bodies.some(isCapsule)) this.useCapsules();
     // and a geometry body the geometry path (STE-3343 WC-4)
     if (bodies.some((b) => geometryOf(b) !== undefined)) this.useGeometry();
-    // and a compound the geometry path's compound variants (STE-3343 WC-10)
-    if (bodies.some(isCompound)) this.useCompounds();
+    // and a compound the geometry path's compound variants (STE-3343 WC-10), the one that collides hulls as hulls when
+    // native hulls and compounds meet (2026-12-04; recorded first, so a first compound compiles it once)
+    const compounds = bodies.some(isCompound);
+    if (this.hulls && (compounds || this.collision.compounds) && (this.nativeHullsSeen || bodies.some((b) => hullOf(b) !== undefined))) this.collision.useCompoundHulls();
+    if (compounds) this.useCompounds();
     this.manifoldsValid = false;
     this.directEpoch++;
     const f = new Float32Array(Math.max(bodies.length, 1) * BODY_FLOATS);
@@ -1940,6 +1946,7 @@ ${particleArgs}    ` }),
       // A slot's old hull goes when nothing else uses it
       if (old && old !== shape) this.releaseHull(old);
       const hullAt = shape ? (old === shape ? this.hullSlots.get(shape)!.offset : this.acquireHull(shape)) : -1;
+      if (hullAt >= 0) this.nativeHullsSeen = true;
       f[o + B_ANGVEL + 3] = sphere ? SHAPE_SPHERE : hullAt >= 0 ? SHAPE_HULL + hullAt : isSail(b) ? SHAPE_SAIL : SHAPE_BOX;
       return this.noteMeshShape({ mass: Math.fround(b.mass), moments: Array.from(b.moment, Math.fround), nativeShape: this.nativeShape(b), sensorProofEligible: this.sensorProof && b.mass === 0 && !sphere && !hullOf(b) && !isSail(b) && [...b.velocityLin, ...b.velocityAng].every(v => v === 0), radius: b.radius, dynamic: b.mass > 0, sphere, size: [b.size[0], b.size[1], b.size[2]], hull: shape });
     }
@@ -4495,10 +4502,18 @@ ${particleArgs}    ` }),
         if (c[C_STEP_HELD]) {
           // A rewound step: C_MANIFOLDS and C_CONTACTS are last step's again, and C_CLASHES and
           // C_NUM_COLORS what this step found (overflow-guard.ts rewindCounts). Its own count is taken
-          // only where every record upstream fit (which records fit depends on thread timing, so the
-          // count would too); otherwise last step's, scaled as usual (extrapolatedDemand). No colours.
-          if (!(c[C_OVERFLOW] & (1 | OVERFLOW_GEOMETRY))) counters.manifolds = c[C_CLASHES];
-          if (!(c[C_OVERFLOW] & (1 | 4 | OVERFLOW_GEOMETRY))) counters.contacts = c[C_NUM_COLORS];
+          // only where every record upstream fit: which records fit depends on thread timing, so the
+          // count would too, and so would the overflow bits below an upstream one (masked here, so
+          // adapt grows alike in every run). Otherwise a bound from what is exact: a pair makes one
+          // manifold at most (pairs are all counted), at the points a manifold the storage was sized
+          // for. Last step's counts alone fell short when a sleeping pile woke into an overflow (108
+          // manifolds before 9,800: three readbacks, 9 held steps, to hold's one; 2026-12-04). No colours.
+          const upstream = c[C_OVERFLOW] & (1 | OVERFLOW_GEOMETRY);
+          if (!upstream) counters.manifolds = c[C_CLASHES];
+          else if (c[C_OVERFLOW] & 1) counters.manifolds = Math.max(c[C_MANIFOLDS], c[C_PAIRS]);
+          if (!(upstream | (c[C_OVERFLOW] & 4))) counters.contacts = c[C_NUM_COLORS];
+          else counters.contacts = Math.max(c[C_CONTACTS], Math.ceil(counters.manifolds * this.contactCapacity / Math.max(1, this.manifoldCapacity)));
+          counters.overflow = c[C_OVERFLOW] & ~(upstream ? 2 | 4 : c[C_OVERFLOW] & 4 ? 2 : 0);
           counters.clashes = 0;
           counters.colors = 0;
         }
@@ -4719,6 +4734,8 @@ ${particleArgs}    ` }),
    */
   private extrapolatedDemand(c: GpuCounters3D): { pairs: number; manifolds: number; contacts: number } {
     let { pairs, manifolds, contacts } = c;
+    // A rewound step's counts are already bounds (readCounters)
+    if (c.stepHeld) return { pairs, manifolds, contacts };
     if (c.overflow & 1 && pairs > this.pairCapacity && this.pairCapacity > 0) {
       const scale = pairs / this.pairCapacity;
       manifolds = Math.ceil(manifolds * scale);

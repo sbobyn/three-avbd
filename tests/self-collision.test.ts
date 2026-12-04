@@ -94,6 +94,12 @@ const MAIN = '8e183eb633e5b3117514ff8f6bb14634d28c79d5749965966fb3ebcc7c6b9432';
 const OPT_OUT = { stability: { updateGuard: false }, hullVertexContacts: false };
 const DEFAULT = '33216a85a9bee9461e9ee69cc5d7e769f7797147505d165f50d0c0dda6c10fde';
 
+// 2026-12-04, lead-authorised: overflow guard 'rewind' by default (adaptive storage without sleep), STE-3729. The pins
+// above are now those of its opt-out (HOLD, asserted to reproduce them exactly); REWIND is the default World's, whose
+// guard also rewinds colours and contacts.
+const HOLD = { contactOverflowGuard: 'hold' } as const;
+const REWIND = 'ce8fda391986b504c089112614ad15cbb93a54d8f1232327cf25ea9c88885d80';
+
 /** The statics buffer's last full upload as u32 words. */
 function lastStatics(writes: { label: string; offset: number; data: Uint8Array }[]): Uint32Array {
   const w = writes.filter((x) => x.label === 'statics' && x.offset === 0).at(-1)!;
@@ -117,10 +123,12 @@ test('self-collision is a broadphase variant: the defaults hold none of it; the 
 });
 
 test('addCloth without selfCollision (absent or false) makes, writes, compiles and dispatches what origin/main did', async () => {
-  assert.equal(sha((await scenario({}, OPT_OUT)).log), MAIN);
-  assert.equal(sha((await scenario({ selfCollision: false }, OPT_OUT)).log), MAIN);
-  assert.equal(sha((await scenario({})).log), DEFAULT);
-  assert.equal(sha((await scenario({ selfCollision: false })).log), DEFAULT);
+  assert.equal(sha((await scenario({}, { ...OPT_OUT, ...HOLD })).log), MAIN);
+  assert.equal(sha((await scenario({ selfCollision: false }, { ...OPT_OUT, ...HOLD })).log), MAIN);
+  assert.equal(sha((await scenario({}, HOLD)).log), DEFAULT);
+  assert.equal(sha((await scenario({ selfCollision: false }, HOLD)).log), DEFAULT);
+  assert.equal(sha((await scenario({})).log), REWIND);
+  assert.equal(sha((await scenario({ selfCollision: false })).log), REWIND);
 });
 
 test('addCloth with selfCollision: the broadphase variant, its range after the no-collide list, each hinge\'s opposite vertices excluded', async () => {

@@ -13,7 +13,7 @@ import { SdfCollisionAdapter } from '../avbd3d/ref/sdf/adapter.ts';
 import { collisionParams, type CollisionParams } from '../avbd3d/ref/sdf/manifold.ts';
 import { AnalyticField, type AnalyticSpec, type Field } from '../avbd3d/ref/sdf/shapes.ts';
 import { hull, hullOf, isSail, isSphere, sail, sphere, type HullShape } from '../avbd3d/shapes.ts';
-import { initialBodyCount, SCENE_SPEC_VERSION, sceneSpecVersion, type BlockRef, type HingeSpec3D, type BodySpec3D, type ElementSpec, type FieldSpec, type ConstraintSpec3D, type HullSpec, type ParticleSpec, type Quat4, type SceneSpec3D, type SpawnSpec, type Vec3 } from './spec.ts';
+import { gravityAlongZ, initialBodyCount, SCENE_SPEC_VERSION, sceneSpecVersion, worldFeaturesAlongZ, type BlockRef, type HingeSpec3D, type BodySpec3D, type ElementSpec, type FieldSpec, type ConstraintSpec3D, type HullSpec, type ParticleSpec, type Quat4, type SceneSpec3D, type SpawnSpec, type Vec3 } from './spec.ts';
 
 const v3 = (a: ArrayLike<number>): Vec3 => [a[0], a[1], a[2]];
 const q4 = (a: ArrayLike<number>): Quat4 => [a[0], a[1], a[2], a[3]];
@@ -281,7 +281,12 @@ export function toSdfReference3D(spec: SceneSpec3D, mesh?: (field: Extract<Field
   return { solver, adapter };
 }
 
-/** What `spec` uses that the CPU reference has no code for (a moving target, a pin, a skin, a drive, a speculative contact distance), each as the entry and field. */
+/**
+ * What `spec` uses that the CPU reference has no code for (a moving target, a pin, a skin, a drive, a
+ * speculative contact distance, and every version 4 feature: gravity off z, collision groups, gravity scale,
+ * damping, allowSleep, torque thresholds, swing-twist limits, hinge position motors), each as the entry and
+ * field. A vector gravity along z is its number.
+ */
 export function referenceUnsupported(spec: SceneSpec3D): string[] {
   const found: string[] = [];
   const at = (list: unknown[] | undefined, test: (x: any) => boolean, name: (i: number) => string) => {
@@ -293,13 +298,14 @@ export function referenceUnsupported(spec: SceneSpec3D): string[] {
   at(spec.elements, (e) => e.skin !== undefined, (i) => `elements[${i}].skin`);
   if (spec.drives) found.push('drives');
   if (spec.particleContactDistance) found.push('particleContactDistance');
+  found.push(...worldFeaturesAlongZ(spec));
   return found;
 }
 
 function build(spec: SceneSpec3D, solver: Solver): Solver {
   const unsupported = referenceUnsupported(spec);
   if (unsupported.length) throw new Error(`toReference3D: the CPU reference has no code for ${unsupported.join(', ')}; the World loader (src/scene/world3d.ts) runs them`);
-  solver.gravity = spec.gravity;
+  solver.gravity = gravityAlongZ(spec)!; // a vector off z was refused above
   const hulls = hullShapes(spec);
   for (let i = 0, n = initialBodyCount(spec); i < n; i++) addBody(solver, spec.bodies[i], hulls);
   const particles = (spec.particles ?? []).map((p) => new Particle(solver, p.mass, p.radius, p.position, p.velocity, p.friction));
@@ -320,7 +326,7 @@ function build(spec: SceneSpec3D, solver: Solver): Solver {
       h.fractureLinear = c.fractureLinear;
       h.lower = c.limits?.[0] ?? -Infinity;
       h.upper = c.limits?.[1] ?? Infinity;
-      if (c.motor) {
+      if (c.motor?.type === 'velocity') { // a position motor (version 4) was refused above
         h.motorSpeed = c.motor.speed;
         h.motorMaxTorque = c.motor.maxTorque;
       }

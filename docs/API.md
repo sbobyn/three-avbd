@@ -145,12 +145,19 @@ flowchart TD
   ([`overlap-estimate.ts`](../src/avbd3d/gpu/overlap-estimate.ts)); `adapt` scales the demand an
   upstream overflow hid. The World turns the guard on (`'hold'` adaptive, `'count'` fixed). Since
   STE-3729 (2026-12-04, source `main` at `c207236` plus the `ste-3729-held-step-determinism` branch) an
-  opt-in `'rewind'` (`World.create({ contactOverflowGuard: 'rewind' })`; adaptive storage, not with sleep)
+  opt-in `'rewind'` (`World.create({ contactOverflowGuard: 'rewind' })`; adaptive storage; with sleep
+  since the `ste-3729-rewind-sleep` branch, below)
   holds as `'hold'` does and also gives back the colour state (saved after collision, before the
   colouring that starts from it) and the contact half the held step wrote (last step's half copied over
   it by a second module with one group per parity, one dispatch made indirectly with workgroups the latch
   writes, none unless held; its first thread sets the counts back). Eight bindings in the guard group,
-  five in the rewind group; `'hold'` and `'count'` compile the text they did. Since D1-3 (2026-12-03, STE-3654, [DEFORMABLES_DESIGN](DEFORMABLES_DESIGN.md)
+  five in the rewind group; `'hold'` and `'count'` compile the text they did. Since 2026-12-04 (lead
+  decision, STE-3729, source `main` at `587bd24` plus the `ste-3729-rewind-default` branch) the World's
+  default on adaptive storage without sleep is `'rewind'`; a World with sleep keeps `'hold'` (it takes
+  `'rewind'` when asked for since the `ste-3729-rewind-sleep` branch: the sleep stage's end module then
+  keeps S_FELL through a held step, and its island-edge passes return on one; `'hold'` compiles the text
+  it did), fixed storage `'count'`, and `contactOverflowGuard: 'hold'`
+  makes what the default made before. Since D1-3 (2026-12-03, STE-3654, [DEFORMABLES_DESIGN](DEFORMABLES_DESIGN.md)
   §2) a `GpuSolver3D` built from a reference holding `Particle`s reserves a particle region in
   the body buffer (`maxParticles` slots from `particleBase`, a multiple of 256, at the top of
   `bodyCapacity`; rigid bodies keep `0 .. bodyCount`); its `TopologyStage` compiles a
@@ -1165,6 +1172,8 @@ preparation API also include the reference utilities they depend on.
   spec API: `validateSceneSpec`, `sceneSpecToJSON`, `sceneSpecFromJSON`, `sceneHash`,
   `sceneSpecVersion`, `SCENE_SPEC_VERSION*` and the spec and loader types (see "Loading a scene"); slice 2
   adds `world.describe()`, `World.DescribeError` and the `DescribeOptions` and `DescribeGap` types.
+  STE-3733 slice 1 (2026-12-04, additive) adds `SCENE_SPEC_VERSION_WORLD` (4) and the `SwingTwistSpec`
+  type (see "Scene spec version 4").
 - **`three-avbd/advanced`**: the escape hatch. It exports `GpuSolver3D` (with the reference
   `Solver`, `Rigid` and `sphere` it's seeded from), the body and joint buffer layout, the contact and manifold record layout and the counters, hull shapes (`hull`, `convexHull`, `hullFromTriangles`), a decoder for a joint read back (`decodeJoint`), and the device and buffers of a `World`, for people writing their own compute
   passes over the bodies (the voxel city's blast shader). No stability promise in 0.x.
@@ -1417,14 +1426,23 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
   sizing from added bodies and the one-readback growth still apply, and what is lost is the guarantee
   and the count: an overflowing step is solved with the records that fit, so bodies can sink into or
   pass through each other until a readback grows storage, and `overflowSteps` / `heldSteps` are null.
-  `contactOverflowGuard: 'rewind'` (opt-in, STE-3729, 2026-12-04; adaptive storage, not with sleep):
+  `contactOverflowGuard: 'rewind'` (STE-3729, 2026-12-04: opt-in at `587bd24`, the default on adaptive
+  storage without sleep since the `ste-3729-rewind-default` branch; not with fixed storage; with sleep
+  when asked for since the `ste-3729-rewind-sleep` branch, FINDINGS 2026-12-04 "The rewinding overflow
+  guard with sleep"):
   which records fit an overflowing step depends on thread timing, and a held step leaves the next step
-  its contact half (read as last step's: warm start and reuse) and its colours, so under `true` a run
+  its contact half (read as last step's: warm start and reuse) and its colours, so under `'hold'` a run
   with a held step diverges from another of the same scene from that step on. `'rewind'` gives both
   back: a run repeats bit for bit through held steps (the ccd pour and the compound pile at default
   storage, `tests-gpu/overflow-rewind.gpu.test.ts`), and a held step's contacts no longer carry its
-  incomplete solve's penalties forward. Its readback reports the held step's manifold and contact counts
-  only where no storage upstream overflowed (last step's otherwise) and adapts no colours. FINDINGS
+  incomplete solve's penalties forward (with growth withheld, the pour's largest penalty stays at 2.0e3
+  where `'hold'` ramps it about 7e3 every 10 held steps; the rare run-away that lost hundreds of boxes
+  held 2.6e7). `contactOverflowGuard: 'hold'` is the opt-out (the default with sleep; `true` is the
+  default for the World's storage and sleep). Its readback reports the held step's manifold and contact counts
+  where no storage upstream overflowed, and otherwise bounds that do not depend on thread timing (one
+  manifold a pair at most, at the points a manifold the storage was sized for; since the
+  `ste-3729-rewind-default` branch, where it was last step's counts, which took three readbacks to
+  grow a woken pile), and adapts no colours. FINDINGS
   2026-12-04 "Held steps leave nothing behind"; M4 Max only.
   Geometry Worlds (STE-3699, 2026-12-04, source branch `ste-3699-held-steps` from `main` at `dd337c8`): with a
   static mesh or heightfield, each step first keeps the geometry staging buffer at 1.5 staged manifolds a body slot
@@ -3552,7 +3570,8 @@ world.capabilities.compounds; // true: standard backend, built-in shaders, adapt
   raycast compiles the compound raycast variant. A World that never adds a compound compiles nothing new.
 - **Refused (throwing before anything changes), not yet collided:** hull parts (collided since 2026-12-04: see
   [Compound hull parts](#compound-hull-parts-wc-10-2026-12-04-ste-3343)); compounds with native hulls live or
-  reserved (either order; box-fallback hulls collide as boxes); compounds with static meshes or heightfields (either
+  reserved (either order; box-fallback hulls collide as boxes; collided since 2026-12-04: see [Native hulls beside
+  compounds](#native-hulls-beside-compounds-wc-10-2026-12-04-ste-3343)); compounds with static meshes or heightfields (either
   order; slice 3); compounds in a World made with `maxParticles`. As meshes are: SDF collisions, a collision backend,
   custom shaders, fixed storage and sensors (a compound is never a sensor). `querySnapshot` throws for a World with a
   live compound ("no query kernel for the 'compound' shape"); `BodyMesh` does not draw compounds yet. (As of slice 2.
@@ -3610,7 +3629,7 @@ world.capabilities.compounds; // true: standard backend, built-in shaders, adapt
   were: every geometryContacts, emitStaged and raycast module without compounds hashes as on `e173375` (the SHA-256
   pins of `tests/mesh-variant.test.ts` and `tests/capsule-variant.test.ts`, unchanged, pass).
 - **No longer refused:** compounds with static meshes or heightfields (either order), and compounds in a World with
-  `maxParticles`. Still refused: hull parts (until 2026-12-04, [Compound hull parts](#compound-hull-parts-wc-10-2026-12-04-ste-3343)), native hulls, fixed storage, sensors, SDF collisions, a collision backend
+  `maxParticles`. Still refused: hull parts (until 2026-12-04, [Compound hull parts](#compound-hull-parts-wc-10-2026-12-04-ste-3343)), native hulls (until 2026-12-04, [Native hulls beside compounds](#native-hulls-beside-compounds-wc-10-2026-12-04-ste-3343)), fixed storage, sensors, SDF collisions, a collision backend
   and custom shaders. `querySnapshot` and `BodyMesh` still do not handle compounds (slice 3b; done since:
   [Compounds drawn and queried](#compounds-drawn-and-queried-wc-10-slice-3b-2026-12-04-ste-3343)).
 - **Checked:** `tests-gpu/compound-mesh.gpu.test.ts` (a one-part compound against the body of its shape on a mesh and
@@ -3729,8 +3748,8 @@ flowchart LR
   raycast variant gained the hull branch for every compound World (one comparison a part).
 - **Refused:** capsules and hull parts never meet (capsule-hull pairs are not collided, as for native hulls): a
   compound with both, with hull parts where capsule bodies or capsule parts are live, with capsule parts where hull
-  parts are, and `addCapsule` where hull parts are live. Native hull bodies alongside compounds are still refused
-  (the next WC-10 slice).
+  parts are, and `addCapsule` where hull parts are live. Native hull bodies alongside compounds were refused until
+  2026-12-04 ([Native hulls beside compounds](#native-hulls-beside-compounds-wc-10-2026-12-04-ste-3343)).
 - **Checked:** `tests-gpu/compound-hulls.gpu.test.ts` (a one-hull-part compound against the native hull body on a
   floor, a mesh and a heightfield, under a sphere, a box and a second hull: the same contacts every step and the same
   path, with the contacts module's own warm-start policies off; a constructed hashed-key repeat; rays; every variant
@@ -3772,6 +3791,47 @@ flowchart LR
 - **Checked:** `tests-gpu/compound-warm-start.gpu.test.ts` (box, sphere, capsule and hull parts, at rest and landing
   at 3 m/s, on a floor, a slab, a mesh and a heightfield, against the native body and the native body nudged 1 µm),
   `tests-gpu/compound-hulls.gpu.test.ts` with the defaults.
+
+### Native hulls beside compounds (WC-10, 2026-12-04, STE-3343)
+
+Source: the `ste-wc10-native-hulls-compounds` branch (from `main` at `f56a773`, merged with `ea46e4c`):
+[`wgsl-compound.ts`](../src/avbd3d/gpu/wgsl-compound.ts) (`bodyPiece`, `compoundContacts`),
+[`solver.ts`](../src/avbd3d/gpu/solver.ts) (`writeBodies`), [`world.ts`](../src/lib/world.ts) (`addHull`,
+`addCompound`), [`scripts/compound-native-hulls.ts`](../scripts/compound-native-hulls.ts). Measured on the M4 Max only
+([FINDINGS](FINDINGS.md) 2026-12-04 "Native hulls beside compounds").
+
+```ts
+world.addCompound({ parts: [{ shape: 'hull', hull: rock }, { shape: 'box', size: [0.06, 0.06, 0.5], position: [0, 0, -0.3] }] });
+world.addHull({ shape: rock, position: [1, 1, 0] });                       // no longer refused
+world.addCompound({ parts: [{ shape: 'hull', hull: rock }], position: [2, 1, 0] }); // the same rock, faster in a big pile
+```
+
+```mermaid
+flowchart LR
+  Pair[pair: native hull body and compound] --> Route[routing broadphase: geometry region, as every compound pair]
+  Route --> CC[compoundContacts, hull part variant]
+  CC --> BP[bodyPiece: SHAPE_HULL + offset -> a hull piece, child 0]
+  BP --> Same[collideHullPieces / collidePoly, keys compoundHullKey, as a one-part compound]
+  NN[native hull with native hull, box, sphere] --> CM[contacts module's hull narrowphase, unchanged]
+```
+
+- **What collides.** A native hull body against a compound's parts collides as a hull piece of the compound variant,
+  exactly as a one-part compound of its hull does (box, hull and sphere parts; capsule parts never meet hulls, as
+  before). Its pairs with non-compound bodies stay on the contacts module.
+- **What compiles.** The compound variant with hull parts, once, as soon as a native hull and a compound are both
+  present (either order), with hull vertex contacts and CCD as configured. Every other module is byte-identical; in
+  the hull part variant, `bodyPiece` gains the native hull branch and `compoundContacts` loses its early return for
+  native hulls.
+- **No longer refused:** `addHull` with live compounds and `addCompound` with live or reserved native hulls. Still
+  refused: capsule parts where native hulls are live or reserved, and native hulls where capsule parts are live.
+  Box-fallback hulls (8-buffer devices) collide as boxes, as before.
+- **Cost.** A pile of half native hulls and half compounds steps 6-14% slower than the same pile with each native hull
+  a one-part compound of its hull (1,000 and 4,000 bodies). **One-part compounds are the faster way to mix hulls with
+  compounds today**; the results are the same (the twin test below is bit-identical).
+- **Checked:** `tests-gpu/compound-hulls.gpu.test.ts` (a native hull, or its one-part compound, on a fixed compound
+  slab under a compound rock pair and a mallet: the same contacts and path every step, with the policies off and with
+  the defaults), `tests/compound-variant.test.ts` (fake device: accepted either order, the variant compiled once,
+  capsule parts refused both ways).
 
 ### Compound hull vertex contacts (WC-10, 2026-12-04, STE-3343)
 
@@ -4262,14 +4322,17 @@ const again = await World.load(spec, { device, dt }); // starts afresh where the
   kind made in an interleaved order; GPU: a stepped World read back).
 - **What it refuses**, listing every thing found in one `World.DescribeError` (`gaps`: `{ at, why }`
   each; the message groups them by why, five named and the rest counted), never leaving one out:
-  gravity not along z (the World's default, −y, is refused: a spec's gravity is along z), SDF
+  gravity not along z (the World's default, −y, is refused: a spec's gravity is along z; since STE-3733 a
+  version 4 vector instead), SDF
   collisions, body pools, world joints, bending and aero elements, self-colliding sets; empty slots
   before a live body and disabled bodies (a spec numbers bodies from 0 with no gap), static meshes,
   heightfields, compounds, collision groups, sensors, gravity scales, damping, `allowSleep` false,
   standing forces, impulses not yet applied, `moveTo`; `breakTorque`, `yieldTorque`, swing-twist limits,
   position motors, a fixed joint that has yielded; distance constraints that are disabled, have a strain
   limit or damping, or have no particle end. The ranked list for a spec version 4 is in
-  [FINDINGS](FINDINGS.md) (2026-12-04, STE-3346).
+  [FINDINGS](FINDINGS.md) (2026-12-04, STE-3346). (Since STE-3733 slice 1, collision groups, gravity
+  scales, damping, `allowSleep` false, `breakTorque`, `yieldTorque`, swing-twist limits and position motors
+  are written as version 4 instead: see "Scene spec version 4".)
 - **Not described, by design:** World options (solver settings, `joints` tuning, `ccd`, sleep, storage)
   and observers (contact reporting, listeners). They are not part of a spec (decision of 2026-12-02); load
   with the same options.
@@ -4285,6 +4348,56 @@ const again = await World.load(spec, { device, dt }); // starts afresh where the
   device loss on Dawn, the World rebuilt from describe holds the last readback (positions and velocities
   exactly, rotations within 1.2e-7) and the one rebuilt from a checkpoint the saved state exactly
   (`tests-gpu/world-describe.gpu.test.ts`).
+
+### Scene spec version 4 (STE-3733 slice 1, 2026-12-04)
+
+Additive: no solver call, WGSL, buffer, default result or `src/avbd*/ref/` file changed, and no 2D spec code.
+Source: [`spec.ts`](../src/scene/spec.ts) (`SCENE_SPEC_VERSION_WORLD`, `worldFeatures`, `hasWorldFeatures`,
+`SwingTwistSpec`, the version 4 checks), [`world3d.ts`](../src/scene/world3d.ts) (the loader),
+[`describe.ts`](../src/lib/describe.ts), `Joint.swingAxisGiven` (internal) in [`world.ts`](../src/lib/world.ts),
+`referenceUnsupported` in [`reference3d.ts`](../src/scene/reference3d.ts) and the Rapier backend in
+[`backend.ts`](../src/harness/backend.ts); branch `ste-3733-spec-v4` from `main` at `ea46e4c`. The format is
+[SCENE_SPEC](SCENE_SPEC.md#version-4-world-body-and-joint-options-2026-12-04-ste-3733-slice-1).
+
+```
+World options                      spec version 4 field                World.load / describe
+WorldOptions.gravity off z      -> gravity [x, y, z]                 both (the number when [0, 0, g])
+BodyOptions.group, collidesWith -> bodies[].group, collidesWith     both (u32 words: describe writes x >>> 0)
+BodyOptions.gravityScale        -> bodies[].gravityScale             both
+BodyOptions.damping             -> bodies[].damping                  both
+Body.allowSleep = false         -> bodies[].allowSleep: false        both (set after the body is added)
+JointOptions.breakTorque        -> fractureTorque (joint, hinge)     both
+JointOptions.yieldTorque        -> yieldTorque (fixed joint)         both
+JointOptions.swingTwist         -> swingTwist (ball joint), rest     both (swingAxisA as given)
+HingePositionMotor              -> hinge motor { type: 'position' }  both (refused past ±π by describe)
+```
+
+- **Load and describe:** `World.load` passes each field to the World option of the same meaning; `describe`
+  writes each only when it is not the default, so a World without them describes at the version it did.
+  `World.load` refuses a version this build does not read by name (`version 5 (this build reads 1, 2, 3 and
+  4)`). The reference, `avbd-gpu-3d` and Rapier backends refuse version 4 features, naming them.
+- **Round trips, exactly:** describe writes axes and rests settled under the World's division by their
+  length (a value alternating between two bit patterns is written as the lesser), and a swing-twist joint's
+  swing axis as it was given (`Joint.swingAxisGiven`, internal; absent when none was), since
+  `swingTwist.swingAxisA` is the frame's y read back and moves by a bit on every pass. A hinge with a position
+  motor that has turned past ±π is a gap: a loaded hinge starts within a half turn of its angle-0 pose.
+- **Tests:** `tests/scene-spec-v4.test.ts` (version rules; every registered scene and the version 3 example
+  keep their version, bytes and hash; JSON and hash; validation of each field; the backends' refusals).
+  `tests/world-describe-v4.test.ts` (fake device: each field described only off its default; describe →
+  load → describe the same document with oblique axes; a loaded version 4 World writes the same device
+  records in the same order as the World by hand over 3 steps; the turned hinge refused).
+  `tests-gpu/world-load-v4.gpu.test.ts`: an 11-body scene with every field, loaded from JSON in a World with
+  `sleep`, equals the same World written call by call bit for bit after 720 steps on Dawn (M4 Max); six
+  bodies sleep and the capsule with `allowSleep: false` does not.
+- **Gravity (STE-3733, second PR, 2026-12-04):** `gravity` is a number along `up` (`'z'`) or, in version 4,
+  a vector in world axes; describe writes the number whenever gravity is `[0, 0, g]`, so z-up documents keep
+  their version and hash, and the vector otherwise (the default World's `[0, -9.81, 0]` now describes). The
+  reference, `avbd-gpu-3d` and Rapier take a vector along z as its number and refuse one off z with its value.
+  Tests: `tests/scene-spec-gravity.test.ts` (spec rules, those loaders, five gravities round-tripped on the fake
+  device), `tests-gpu/world-gravity.gpu.test.ts` (a y-up World with the default gravity, written by hand,
+  describes, loads from JSON and describes to the same document, and steps bit for bit as by hand for 240
+  steps on Dawn, M4 Max). Branch `ste-3733-spec-gravity` from `main` at `c36203d`.
+- **Not yet:** static meshes, heightfields and compounds (by asset reference: the approved design, next).
 
 ### Save and restore (L2 slice 1, 2026-12-04, STE-3347)
 

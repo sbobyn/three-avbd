@@ -9,11 +9,17 @@
 // over several particles is one element each. Positions and velocities are as of the last readback (or
 // as last set), a body's rotation scaled to unit length as the World stores one. A joint that broke or was
 // removed holds nothing and is left out.
+//
+// Version 4 (STE-3733, 2026-12-04): a body's collision groups, gravity scale, damping and allowSleep false,
+// a joint's torque thresholds and swing-twist limits, hinge position motors, and gravity off z (a vector;
+// the number when it is [0, 0, g]) are written, each only when it is not the default, so a World without them describes at the version it did. Axes and rests are
+// written as the World stores them after a load (`unit`, `unitAxis`: settled under the World's
+// normalization), so a load does not move them by a bit; a swing-twist joint's swing axis as it was given.
 
 import { Target, type Attachment, type DistanceConstraints, type ParticleSet, type PlacedEnd } from './particles.ts';
 import type { Body, Joint, Vec3 } from './world.ts';
 import type { HullShape } from '../avbd3d/hull.ts';
-import { sceneSpecVersion, validateSceneSpec, type BlockRef, type BodySpec3D, type ConstraintSpec3D, type ElementSpec, type HullSpec, type ParticleSpec, type SceneSpec3D, type TargetSpec } from '../scene/spec.ts';
+import { sceneSpecVersion, validateSceneSpec, type BlockRef, type BodySpec3D, type ConstraintSpec3D, type ElementSpec, type HullSpec, type ParticleSpec, type SceneSpec3D, type SwingTwistSpec, type TargetSpec } from '../scene/spec.ts';
 import { worldUnsupported } from '../scene/world3d.ts';
 
 /** World.describe's options: the spec's header. */
@@ -69,20 +75,42 @@ const finite = (v: number): number | null => (Number.isFinite(v) ? v : null);
 const vec = (v: ArrayLike<number>): Vec3 => [v[0], v[1], v[2]];
 const quat = (q: ArrayLike<number>): [number, number, number, number] => [q[0], q[1], q[2], q[3]];
 /**
- * A body's rotation as the World stores it when a body is added (body-commands.ts `copyBodyPatch`: divided by
- * its length), repeated until that changes nothing: a readback's rotation is not quite unit, and loading must
- * not move it, or describe → load → describe would differ in the last bits.
+ * `v` settled under `step`, a normalization the World applies when it takes a value (dividing by a length):
+ * applied until the values repeat, and the least of the cycle they repeat in (by their numbers in order). A
+ * length that rounds can leave a value moving between two (A to B and back), so a load of A holds B; settling
+ * B gives A again, so describe → load → describe gives the same document.
  */
-function unit(q: ArrayLike<number>): [number, number, number, number] {
-  let r = quat(q);
-  for (let k = 0; k < 8; k++) {
-    const n = Math.hypot(...r);
-    const next = r.map((v) => v / n) as [number, number, number, number];
-    if (next.every((v, i) => Object.is(v, r[i]))) break;
-    r = next;
+function settle<T extends number[]>(v: T, step: (x: T) => T): T {
+  const seen: T[] = [v];
+  const same = (x: T, y: T) => x.every((c, i) => Object.is(c, y[i]));
+  for (let k = 0; k < 32; k++) {
+    const next = step(seen[seen.length - 1]);
+    const at = seen.findIndex((x) => same(x, next));
+    if (at >= 0) {
+      const less = (x: T, y: T) => { const i = x.findIndex((c, j) => !Object.is(c, y[j])); return i >= 0 && x[i] < y[i]; };
+      return seen.slice(at).reduce((m, x) => (less(x, m) ? x : m));
+    }
+    seen.push(next);
   }
-  return r;
+  return seen[seen.length - 1];
 }
+
+/** A rotation as the World stores one (body-commands.ts `copyBodyPatch` for a body, `unitRotation` for a rest: divided by its length), settled. */
+const unit = (q: ArrayLike<number>): [number, number, number, number] =>
+  settle(quat(q), (r) => { const n = Math.hypot(...r); return r.map((v) => v / n) as [number, number, number, number]; });
+
+/** A unit axis as addJoint stores one (`unitVector`: divided by its length), settled. */
+const unitAxis = (v: ArrayLike<number>): Vec3 => settle(vec(v), (r) => { const n = Math.hypot(...r); return r.map((x) => x / n) as Vec3; });
+
+/**
+ * A gravity vector as the World holds one (World.gravity: set as a direction and a size, read back as their
+ * product), settled: loading it gives it back.
+ */
+const settledGravity = (g: Vec3): Vec3 => settle(vec(g), (x) => {
+  const size = Math.hypot(...x);
+  const up = [-x[0] / size, -x[1] / size, -x[2] / size];
+  return [up[0] * -size, up[1] * -size, up[2] * -size] as Vec3;
+});
 
 /** @internal The spec of a World's parts, or WorldDescribeError listing every gap. */
 export function describeWorld(parts: DescribeParts, options: DescribeOptions): SceneSpec3D {
@@ -90,8 +118,10 @@ export function describeWorld(parts: DescribeParts, options: DescribeOptions): S
   const gap = (at: string, why: string) => gaps.push({ at, why });
 
   // World-wide
+  // Gravity: the number along z when it is [0, 0, g] (versions 1 to 3 keep their documents), else the vector (version 4)
   const [gx, gy, gz] = parts.gravity;
-  if (gx !== 0 || gy !== 0) gap('world', `gravity [${gx}, ${gy}, ${gz}] is not along z (a spec's gravity is along its up axis, z)`);
+  // (+ 0: a zero read back as −0, as zero gravity is, is written as 0, which JSON keeps)
+  const gravity = gx === 0 && gy === 0 ? gz + 0 : settledGravity(parts.gravity).map((g) => g + 0) as Vec3;
   if (parts.sdf) gap('world', 'SDF collisions (a spec names fields by asset; the World loader does not build them)');
   if (parts.pools) gap('world', 'body pools (reserved slots)');
   if (parts.worldJoints) gap('world', `${parts.worldJoints} world joint${parts.worldJoints === 1 ? '' : 's'} (addWorldJoint: a spec's constraints join two bodies)`);
@@ -115,11 +145,7 @@ export function describeWorld(parts: DescribeParts, options: DescribeOptions): S
     if (b.shape === 'mesh') gap(at, 'is a static mesh');
     else if (b.shape === 'heightfield') gap(at, 'is a heightfield');
     else if (b.shape === 'compound') gap(at, 'is a compound');
-    if (b.group !== 1 || b.collidesWith !== 0xffffffff) gap(at, 'has collision groups (group, collidesWith)');
     if (b.sensor) gap(at, 'is a sensor');
-    if (b.gravityScale !== 1) gap(at, 'has a gravity scale');
-    if (b.damping.linear !== 0 || b.damping.angular !== 0) gap(at, 'has damping');
-    if (!b.allowSleep) gap(at, 'may not sleep (allowSleep false)');
     if (b.shape !== 'box' && b.shape !== 'sphere' && b.shape !== 'capsule' && b.shape !== 'hull') continue;
     const { mass, moments } = parts.massOf(b);
     const size = vec(b.size);
@@ -127,6 +153,12 @@ export function describeWorld(parts: DescribeParts, options: DescribeOptions): S
       shape: b.shape, size, position: vec(b.position), rotation: unit(b.rotation), velocity: vec(b.velocity), angularVelocity: vec(b.angularVelocity),
       mass, inertia: moments, friction: b.friction,
       radius: b.shape === 'sphere' ? size[0] / 2 : b.shape === 'capsule' ? size[1] / 2 : b.shape === 'hull' ? b.hull!.radius : Math.hypot(...size) / 2,
+      // Version 4, each only when it is not the default
+      // Masks as the solver's u32 words hold them (the World takes -3 for ~2 as well as 0xfffffffd)
+      ...(b.group >>> 0 !== 1 ? { group: b.group >>> 0 } : {}), ...(b.collidesWith >>> 0 !== 0xffffffff ? { collidesWith: b.collidesWith >>> 0 } : {}),
+      ...(b.gravityScale !== 1 ? { gravityScale: b.gravityScale } : {}),
+      ...(b.damping.linear !== 0 || b.damping.angular !== 0 ? { damping: { linear: b.damping.linear, angular: b.damping.angular } } : {}),
+      ...(!b.allowSleep ? { allowSleep: false as const } : {}),
     };
     if (b.shape === 'hull') {
       const shape = b.hull!;
@@ -192,32 +224,49 @@ export function describeWorld(parts: DescribeParts, options: DescribeOptions): S
       constraintsMade.push({ made: j.made, spec: { type: 'spring', ...ends, stiffness: j.stiffness, rest: j.rest } });
       continue;
     }
-    if (Number.isFinite(j.breakTorque)) gap(at, 'breaks on a torque (breakTorque)');
-    if (Number.isFinite(j.yieldTorque)) gap(at, 'yields on a torque (yieldTorque)');
-    if (j.swingTwist) gap(at, 'has swing-twist limits');
+    const torque = Number.isFinite(j.breakTorque) ? { fractureTorque: j.breakTorque } : {};
     if (j.type === 'hinge') {
-      if (j.motor?.type === 'position') gap(at, 'has a position motor (a spec hinge motor is a velocity motor)');
+      const m = j.motor;
+      // A loaded hinge starts within a half turn of its angle-0 pose: a position motor's target counts from there
+      if (m?.type === 'position' && Math.abs(j.angle) > Math.PI) gap(at, `has turned ${j.angle} rad, past a half turn, with a position motor (a loaded hinge starts within ±π, and its target would be a whole turn off)`);
       const [lo, hi] = j.limits!;
       constraintsMade.push({
         made: j.made,
         spec: {
-          type: 'hinge', ...ends, axisA: vec(j.axisA!), rest: quat(j.restRotation!),
+          type: 'hinge', ...ends, axisA: unitAxis(j.axisA!), rest: unit(j.restRotation!),
           ...(Number.isFinite(lo) || Number.isFinite(hi) ? { limits: [finite(lo), finite(hi)] as [number | null, number | null] } : {}),
-          ...(j.motor?.type === 'velocity' ? { motor: { type: 'velocity' as const, speed: j.motor.speed, maxTorque: j.motor.maxTorque } } : {}),
-          fracture: finite(j.breakForce), fractureLinear: j.breakOnPull,
+          ...(m?.type === 'velocity' ? { motor: { type: 'velocity' as const, speed: m.speed, maxTorque: m.maxTorque } } : {}),
+          ...(m?.type === 'position' ? {
+            motor: {
+              type: 'position' as const, targetAngle: m.targetAngle, maxTorque: m.maxTorque,
+              ...(m.stiffness !== undefined ? { stiffness: m.stiffness } : {}), ...(m.damping !== undefined ? { damping: m.damping } : {}),
+            },
+          } : {}),
+          fracture: finite(j.breakForce), fractureLinear: j.breakOnPull, ...torque,
         },
       });
       continue;
     }
-    if (j.type === 'fixed' && Number.isFinite(j.yieldForce) && j.bend > 0) gap(at, 'has yielded (a plastic joint bent from its rest: the World cannot start one bent)');
+    if (j.type === 'fixed' && (Number.isFinite(j.yieldForce) || Number.isFinite(j.yieldTorque)) && j.bend > 0) gap(at, 'has yielded (a plastic joint bent from its rest: the World cannot start one bent)');
     const s = j.a.size, t = j.b.size;
+    let swingTwist: SwingTwistSpec | undefined;
+    if (j.swingTwist) {
+      const st = j.swingTwist, axisA = unitAxis(st.axisA);
+      swingTwist = {
+        // The swing axis addJoint was given, not the frame's y read back (Joint.swingAxisGiven): none, and the load makes the solver's
+        axisA, ...(j.swingAxisGiven ? { swingAxisA: unitAxis(j.swingAxisGiven) } : {}),
+        ...(st.swing ? { swing: [st.swing[0], st.swing[1]] as [number, number] } : {}),
+        ...(st.twist ? { twist: [finite(st.twist[0]), finite(st.twist[1])] as [number | null, number | null] } : {}),
+      };
+    }
     constraintsMade.push({
       made: j.made,
       spec: {
         type: 'joint', ...ends, stiffnessLin: null, stiffnessAng: j.type === 'ball' ? 0 : null, fracture: finite(j.breakForce), fractureLinear: j.breakOnPull,
         torqueArm: (s[0] + t[0]) ** 2 + (s[1] + t[1]) ** 2 + (s[2] + t[2]) ** 2,
-        rest: j.type === 'fixed' && j.restRotation ? quat(j.restRotation) : null, restStart: null,
+        rest: (j.type === 'fixed' || swingTwist) && j.restRotation ? unit(j.restRotation) : null, restStart: null,
         yield: j.type === 'fixed' ? finite(j.yieldForce) : null, breakBend: j.type === 'fixed' ? finite(j.breakBend) : null,
+        ...torque, ...(j.type === 'fixed' && Number.isFinite(j.yieldTorque) ? { yieldTorque: j.yieldTorque } : {}), ...(swingTwist ? { swingTwist } : {}),
       },
     });
   }
@@ -264,7 +313,7 @@ export function describeWorld(parts: DescribeParts, options: DescribeOptions): S
   if (gaps.length) throw new WorldDescribeError(gaps);
 
   const spec: SceneSpec3D = {
-    version: 1, dimension: '3d', name: options.name ?? 'world', seed: options.seed ?? null, up: 'z', gravity: gz,
+    version: 1, dimension: '3d', name: options.name ?? 'world', seed: options.seed ?? null, up: 'z', gravity,
     hulls, bodies, constraints: constraintsMade.map((c) => c.spec),
     ...(particles.length ? { particles } : {}),
     ...(particles.length && !sameRuns ? { particleSets } : {}),

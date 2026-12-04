@@ -138,20 +138,21 @@ test('describe: a joint that was removed is left out', async () => {
 });
 
 test('describe: a World a spec cannot hold is refused, every gap listed in one error', async () => {
-  const world = await World.create({ device: fakeDevice(9), maxBodies: 16, maxParticles: 8 }); // default gravity: along -y
+  const world = await World.create({ device: fakeDevice(9), maxBodies: 16, maxParticles: 8 }); // default gravity, along -y: no gap since version 4 takes it (STE-3733)
   try {
     const floor = world.addBox({ size: [10, 1, 10], position: [0, -0.5, 0], fixed: true })!;
     const grouped = [0, 1, 2, 3, 4, 5, 6].map((k) => world.addBox({ size: [0.5, 0.5, 0.5], position: [k, 1, 0], group: 2 })!);
     world.addSphere({ radius: 0.2, position: [0, 3, 0] })!.allowSleep = false;
     world.addBox({ size: [0.5, 0.5, 0.5], position: [1, 3, 0], gravityScale: 0.5, damping: { linear: 0.1 } });
     world.addCompound({ parts: [{ shape: 'box', size: [0.5, 0.5, 0.5] }, { shape: 'sphere', radius: 0.2, position: [0.4, 0, 0] }], position: [2, 3, 0] });
+    // Version 4 (STE-3733): groups, allowSleep, gravity scale, damping, torque thresholds, swing-twist limits and position motors are no gap
     world.addJoint(floor, grouped[0], { type: 'fixed', breakTorque: 50 });
     world.addJoint(grouped[1], grouped[2], { type: 'ball', swingTwist: { axisA: [1, 0, 0], swing: 0.5 } });
     world.addJoint(grouped[3], grouped[4], { type: 'hinge', axisA: [0, 0, 1], motor: { type: 'position', targetAngle: 0.3, maxTorque: 5 } });
     world.addWorldJoint(grouped[5], { anchorWorld: [5, 2, 0] } as Any);
     const set = world.addParticles({ positions: [0, 4, 0, 0, 4.2, 0], radius: 0.03 })!;
     world.addDistanceConstraints(set, [[0, 1]], { stiffness: 100, strainLimit: 0.1 });
-    grouped[6].applyForce([0, 10, 0]);
+    for (const b of grouped) b.applyForce([0, 10, 0]);
     let error: unknown;
     try {
       world.describe();
@@ -161,24 +162,17 @@ test('describe: a World a spec cannot hold is refused, every gap listed in one e
     assert.ok(error instanceof World.DescribeError, String(error));
     const whys = error.gaps.map((g) => `${g.at}: ${g.why}`);
     for (const expected of [
-      /^world: gravity \[0, -9\.81, 0\] is not along z/,
       /^world: 1 world joint /,
-      /^bodies\[1\]: has collision groups/,
-      /^bodies\[7\]: has collision groups/,
-      /^bodies\[8\]: may not sleep/,
-      /^bodies\[9\]: has a gravity scale/,
-      /^bodies\[9\]: has damping/,
       /^bodies\[10\]: is a compound/,
-      /^joints \(made \d+, bodies\[0\]–bodies\[1\]\): breaks on a torque/,
-      /^joints \(made \d+, bodies\[2\]–bodies\[3\]\): has swing-twist limits/,
-      /^joints \(made \d+, bodies\[4\]–bodies\[5\]\): has a position motor/,
       /^distance constraints \(made \d+\): have a strain limit/,
+      /^bodies\[1\]: has a standing force/,
       /^bodies\[7\]: has a standing force/,
     ]) assert.ok(whys.some((w) => expected.test(w)), `${expected} in:\n${whys.join('\n')}`);
-    assert.equal(error.gaps.length, 18, whys.join('\n'));
-    // The message groups by why: seven grouped bodies, five named and the rest counted
-    assert.match(error.message, /^World\.describe: a scene spec cannot hold 18 things in this World/);
-    assert.match(error.message, /bodies\[1\], bodies\[2\], bodies\[3\], bodies\[4\], bodies\[5\] and 2 more: has collision groups/);
+    assert.ok(!whys.some((w) => /group|sleep|gravity|damping|torque|swing|motor/.test(w)), whys.join('\n'));
+    assert.equal(error.gaps.length, 10, whys.join('\n'));
+    // The message groups by why: seven pushed bodies, five named and the rest counted
+    assert.match(error.message, /^World\.describe: a scene spec cannot hold 10 things in this World/);
+    assert.match(error.message, /bodies\[1\], bodies\[2\], bodies\[3\], bodies\[4\], bodies\[5\] and 2 more: has a standing force/);
   } finally {
     world.destroy();
   }

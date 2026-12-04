@@ -138,12 +138,17 @@ export interface WorldOptions {
    * solved with the records that fit, so bodies can sink into or pass through each other until
    * storage grows, and contactStorage counts nothing (overflowSteps and heldSteps are null).
    * Storage is still sized from the bodies added and grown from readbacks either way.
-   * 'rewind' (opt-in, 2026-12-04, STE-3729; adaptive storage, not with sleep): a held step also gives
-   * back the colours and contacts it left for the next step, so a run with held steps repeats bit for
-   * bit (under true, which records fit a held step depends on thread timing, and the run diverges
-   * from it on). Its counters report last step's contact counts.
+   * 'rewind' (the default on adaptive storage without sleep since 2026-12-04, lead decision, STE-3729):
+   * a held step also gives back the colours and contacts it left for the next step, so a run with held
+   * steps repeats bit for bit, and a held step's contact penalties and λ do not carry over (under
+   * 'hold', which records fit a held step depends on thread timing, the run diverges from it on, and
+   * in rare runs the penalties held steps ramp throw bodies out: docs/FINDINGS.md 2026-12-04). Its
+   * counters report the held step's contact counts where they are exact and a bound otherwise.
+   * Refused with fixed storage; with sleep only when asked for. 'hold': the guard as it was before
+   * (bodies and joints restored only); the default with sleep;
+   * on fixed storage it counts, as true does. true: the default for the World's storage and sleep.
    */
-  contactOverflowGuard?: boolean | 'rewind';
+  contactOverflowGuard?: boolean | 'hold' | 'rewind';
   /**
    * Opt-in joint tuning (STE-3697; absent: the World compiles exactly what it did). `alpha` in
    * [0, 1]: the error correction of joints and hinges (their limits and motors too) apart from
@@ -1137,6 +1142,8 @@ interface JointInit {
   /** A ball joint's swing-twist limits, normalized, and its joint frame in a's frame. */
   swingTwist?: SwingTwistInfo;
   frame?: Quat;
+  /** The swing axis addJoint was given (unit; World.describe writes it back), or none. */
+  swingAxisGiven?: Vec3 | null;
   breakForce?: number;
   breakOnPull?: boolean;
   restRotation?: Quat;
@@ -1167,6 +1174,12 @@ export class Joint {
   readonly swingTwist: SwingTwistInfo | null;
   /** @internal The joint frame (x: the twist axis) in a's frame, of a ball joint with swing-twist limits. */
   readonly frame: Quat | null;
+  /**
+   * @internal The swing axis addJoint was given, scaled to unit length (null: none, the solver chose): what made
+   * `frame`, which World.describe writes back so a load makes the same frame (`swingTwist.swingAxisA` is the
+   * frame's y read back through it, which a second pass would move by a bit).
+   */
+  readonly swingAxisGiven: Vec3 | null;
   readonly breakForce: number;
   readonly breakOnPull: boolean;
   /** The turn a fixed joint holds when added (JointOptions.rest): b = a·restRotation. null: none. */
@@ -1217,6 +1230,7 @@ export class Joint {
     this.hingeMotor = options.motor ? { ...options.motor } : null;
     this.swingTwist = options.swingTwist ?? null;
     this.frame = options.frame ?? null;
+    this.swingAxisGiven = options.swingAxisGiven ?? null;
     this.breakForce = options.spring ? Infinity : (options.breakForce ?? Infinity);
     this.breakOnPull = options.breakOnPull ?? false;
     this.restRotation = options.restRotation ?? null;
@@ -1624,7 +1638,8 @@ export class World {
       bodyBuffer: buffer, bodyCapacity: bodySlots(options.maxBodies, this.maxParticles), ...(fixed ? { fixed } : {}),
       ...(perBody ? { capacity: perBody } : {}),
       // An overflowing step is never silent: adaptive storage holds it until storage grows, fixed counts it (STE-3695)
-      ...(options.contactOverflowGuard === false ? {} : { overflowGuard: fixed ? 'count' as const : options.contactOverflowGuard === 'rewind' ? 'rewind' as const : 'hold' as const }),
+      // 'rewind' by default without sleep (2026-12-04, lead decision, STE-3729); a sleep World keeps 'hold'
+      ...(options.contactOverflowGuard === false ? {} : { overflowGuard: fixed ? 'count' as const : options.contactOverflowGuard === 'rewind' || (options.contactOverflowGuard !== 'hold' && sleep === null) ? 'rewind' as const : 'hold' as const }),
       ...(this.maxParticles > 0 ? { maxParticles: this.maxParticles, distanceElements: true } : {}),
       ...(this.maxTargets > 0 ? { maxTargets: this.maxTargets } : {}),
       // A World made with sleep defaults to the direct primal (2026-12-04, lead decision; bit-identical, and
@@ -1758,7 +1773,7 @@ export class World {
         if (v !== undefined && typeof v !== 'boolean') throw new Error(`World.create: dispatch.${key} must be boolean`);
       }
     }
-    if (options.contactOverflowGuard !== undefined && typeof options.contactOverflowGuard !== 'boolean' && options.contactOverflowGuard !== 'rewind') throw new TypeError(`World.create: contactOverflowGuard must be true or false (or 'rewind'), not ${String(options.contactOverflowGuard)}`);
+    if (options.contactOverflowGuard !== undefined && typeof options.contactOverflowGuard !== 'boolean' && options.contactOverflowGuard !== 'hold' && options.contactOverflowGuard !== 'rewind') throw new TypeError(`World.create: contactOverflowGuard must be true or false (or 'hold' or 'rewind'), not ${String(options.contactOverflowGuard)}`);
     if (options.contactOverflowGuard === 'rewind' && growth === 'fixed') throw new Error("World.create: contactOverflowGuard 'rewind' needs adaptive storage (fixed storage counts an overflowing step and never holds it)");
     if (options.bodyFrameInertia !== undefined && typeof options.bodyFrameInertia !== 'boolean') throw new TypeError(`World.create: bodyFrameInertia must be true or false, not ${String(options.bodyFrameInertia)}`);
     if (options.hullVertexContacts !== undefined && typeof options.hullVertexContacts !== 'boolean') throw new TypeError(`World.create: hullVertexContacts must be true or false, not ${String(options.hullVertexContacts)}`);
@@ -2098,14 +2113,19 @@ export class World {
 
   /**
    * Add a convex hull (of points, or a shape from convexHull); null when the world is full. It
-   * collides as a hull where the device allows (World.hullsEnabled), else as its bounding box.
+   * collides as a hull where the device allows (World.hullsEnabled), else as its bounding box. Beside compounds
+   * (since 2026-12-04) it collides with their parts as a hull part would; a one-part compound of the same hull
+   * behaves the same and steps faster in a big mixed pile (docs/API.md "Native hulls beside compounds").
    */
   addHull(options: HullOptions): Body | null {
     this.assertLive('addHull');
     const shape = options.shape ?? (options.points ? convexHull(options.points) : null);
     if (!shape) throw new Error('addHull: no hull (pass a shape, or points that aren\'t flat or all in one place)');
     if (this.solver.hulls && this.liveCapsules()) throw new Error('addHull: this World has live capsules, and capsule-hull pairs are not collided; remove the capsules first (docs/API.md "Capsules")');
-    if (this.solver.hulls && this.liveCompounds()) throw new Error('addHull: this World has live compounds, and native hulls are not collided with them yet (a later WC-10 slice); remove the compounds first');
+    if (this.solver.hulls && this.liveParts('capsule')) throw new Error('addHull: this World has live compounds with capsule parts, and capsule-hull pairs are not collided; remove them first (docs/API.md "Capsules")');
+    // Native hulls beside compounds (2026-12-04, STE-3343 WC-10): the compound variant that collides hulls as hulls,
+    // compiled before a slot is taken
+    if (this.solver.hulls && this.liveCompounds()) this.solver.prepareCompounds(true);
     // The points' frame placed as asked (checked first); the body at the centre of mass, on the principal axes
     const pose = copyBodyPatch({ position: options.position, rotation: options.rotation });
     const q = pose.rotation ?? [0, 0, 0, 1];
@@ -2234,8 +2254,9 @@ export class World {
    * is full. Hull parts (2026-12-04) collide as hulls on every device (their records ride the geometry buffer the
    * geometry path binds already), but never with capsules: a compound with hull parts is refused where capsule bodies or
    * capsule parts are live, and one with capsule parts where hull parts are. Throws, changing nothing: on a bad part
-   * (naming it and the field), for a sensor, for those capsule-hull meetings, and, not yet collided (a later WC-10
-   * slice), with native hulls live or reserved. Refused as meshes are: SDF collisions, a collision backend, custom
+   * (naming it and the field), for a sensor, and for those capsule-hull meetings (capsule parts where native hulls are
+   * live or reserved, too). Native hull bodies collide with its parts as hulls (2026-12-04), through the same variant
+   * as hull parts. Refused as meshes are: SDF collisions, a collision backend, custom
    * shaders, fixed storage and sensors.
    */
   addCompound(options: CompoundOptions): Body | null {
@@ -2267,11 +2288,10 @@ export class World {
     }
     if (this.fixed) throw new Error(`${what}: compounds need adaptive storage (fixed storage does not plan their contacts yet)`);
     if (this.solver.nativeSensorsActive) throw new Error(`${what}: compounds are not supported in a World with sensors`);
-    if (nativeHulls) throw new Error(`${what}: compounds and native hulls are not collided yet (a later WC-10 slice); remove the hulls first`);
     const shape = compoundShape(compound.children.map((c) => ({ shape: c.shape, position: c.position, rotation: c.rotation, size: c.size, friction: c.friction, ...(c.hull ? { hull: c.hull } : {}) })));
     const place = placeCompound(compound, pose.position ?? [0, 0, 0], pose.rotation ?? [0, 0, 0, 1]);
     // Compiled before any slot is taken, so the flush that uploads the compound cannot fail on it
-    this.solver.prepareCompounds(hasHull);
+    this.solver.prepareCompounds(hasHull || nativeHulls);
     return this.add('compound', [...shape.size] as Vec3, { ...options, position: place.position, rotation: place.rotation }, null, null, null, { shape, mass: compound.mass, moments: compound.moments });
   }
 
@@ -2823,7 +2843,7 @@ export class World {
     });
     const joint = new Joint(this, a, b, {
       type: 'ball', anchorA: options.anchorA, anchorB: options.anchorB, breakForce, breakOnPull: options.breakOnPull, breakTorque: options.breakTorque,
-      restRotation: rest, swingTwist, frame: [frame[0], frame[1], frame[2], frame[3]],
+      restRotation: rest, swingTwist, frame: [frame[0], frame[1], frame[2], frame[3]], swingAxisGiven: swingAxisA ?? null,
     });
     this.pendingJoints.push(joint);
     return joint;

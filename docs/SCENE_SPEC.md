@@ -135,6 +135,13 @@ The exact field names, the 2D and 3D record differences, and how visuals key ont
   holds it) and refuses, listing every one, what a spec cannot hold; describe → `World.load` → describe gives
   the same document. What a version 4 should take first is ranked in [FINDINGS](FINDINGS.md) (2026-12-04,
   STE-3346). See [API](API.md#describing-a-world-worlddescribe-l1-slice-2-2026-12-04-ste-3346).
+- 2026-12-04 (STE-3733, slice 1): version 4, below: a body's collision groups, gravity scale, damping and
+  `allowSleep: false`; a joint's torque thresholds and swing-twist limits; hinge position motors. Gravity in
+  any direction (item 1 of the ranked list) is not in it yet: the up axis appears beyond the gravity vector,
+  and that decision is the lead's (FINDINGS, 2026-12-04, STE-3733).
+- 2026-12-04 (STE-3733, gravity): version 4 takes gravity in any direction as a vector in world axes,
+  approved by the lead: `up` stays `'z'`, writers write the number whenever gravity is `[0, 0, g]`, and the
+  loaders whose gravity is a number along z refuse a vector off z by name. The default World (−y) describes.
 - 2026-12-03 (D1-6): the GPU backend runs `targets` too, as kinematic targets at their spec
   poses (`GpuSolverOptions.maxTargets`), each element with a `target` linked to it, so its anchor
   is written on the GPU each step. It still refuses `materials`. A spec's targets stay static: the
@@ -225,3 +232,46 @@ the departures in its D2-7 note (§10). An example document that uses every enti
   looping tracks, per-track clocks, and, in the World loader, SDF, materials, spawns, sail bodies,
   hulls with capsules in one spec (hull bodies load since 2026-12-04, STE-3664), `ignoreCollision`, world-attached constraints, hard springs, soft joints, distance elements
   on a target, rigid–rigid distance elements and particle–particle attachments.
+
+## Version 4: World body and joint options (2026-12-04, STE-3733 slice 1)
+
+Types in [`src/scene/spec.ts`](../src/scene/spec.ts); 3D only; every field is optional, read by version 4
+documents only, and written only when it is not the World's default, so a World without them describes at
+the version it did. Each is the World option of the same meaning (docs/API.md), and the validator checks the
+World's bounds, so a valid document does not fail at load on them.
+
+| Entity | Holds (World option) |
+|---|---|
+| `gravity` as `[x, y, z]` | m/s² in world axes (`WorldOptions.gravity`); written only when it is not `[0, 0, g]`, which stays the number along `up` (`'z'`, the axis a number gravity is along). A heightfield's own frame stays y-up whatever gravity is (its `rotation` places it) |
+| `bodies[].group`, `collidesWith` | bitmasks, whole numbers 0 to 2³² − 1; absent: 1 and `0xffffffff` (`BodyOptions.group`, `collidesWith`) |
+| `bodies[].gravityScale` | within [-1000, 1000]; absent: 1 |
+| `bodies[].damping` | `{ linear, angular }`, each within [0, 1000] (1/s); absent: none |
+| `bodies[].allowSleep` | `false` only; absent: the body may sleep (`Body.allowSleep`; without the World's `sleep` it has no effect) |
+| joint `fractureTorque` | N·m, at least 0, with `fracture` null and `fractureLinear` false (`breakTorque`); fixed joints, hinges, and ball joints with `swingTwist` |
+| joint `yieldTorque` | N·m, at least 0, a fixed joint's, with `yield` and `fracture` null |
+| joint `swingTwist` | a ball joint's (`stiffnessAng` 0): `{ axisA, swingAxisA?, swing?: [about y, about z], twist?: [lower or null, upper or null] }`, at least one of `swing` and `twist`; `rest` must be stated (their pose with no swing and no twist) |
+| hinge `motor` `type: 'position'` | `{ targetAngle, maxTorque, stiffness?, damping? }`: hard without a stiffness, else a PD servo; damping above 0 needs a stiffness |
+
+- **Version and hash rule.** A writer gives a spec the highest version whose features it uses
+  (`sceneSpecVersion`: 4, then 3, 2, 1), so every existing document keeps its version, bytes and hash
+  (`tests/scene-spec-v2.test.ts` still pins 57; `tests/scene-spec-v4.test.ts` checks every registered
+  scene and the version 3 example document against this writer). The validator reads 1 to 4, refuses a
+  later version by name (`version 5 (this build reads 1, 2, 3 and 4)`), a version 4 feature in an earlier
+  document listing which (`worldFeatures`), and a version 4 document that uses none.
+- **Loaders.** The World loader runs all of it; `world.describe()` writes it. `toReference3D`, the
+  `avbd-gpu-3d` backend (built from the reference) and the Rapier backend refuse version 4 features,
+  naming them. Their gravity is a number along z: a vector along z is taken as that number, and one off z
+  is refused with its value (`gravity [0, -9.81, 0] (off z)`; `worldFeaturesAlongZ`). No 2D spec code
+  changed: a 2D spec's gravity is a number along y, as before.
+- **Round trips.** describe → `World.load` → describe is the same document. Axes and rests are written as a
+  load stores them (settled under the World's division by their length: a value that alternates between
+  two bit patterns is written as the lesser), and a swing-twist joint's `swingAxisA` is the axis it was
+  given (absent when none was), not the frame's y read back, which moves by a bit on every pass. A hinge
+  with a position motor that has turned past ±π is refused by describe: a loaded hinge starts within a half
+  turn of its angle-0 pose, and its target would be whole turns off.
+- **Gravity, exactly.** describe writes a vector gravity as the World holds it (a direction and a size,
+  read back as their product), settled as axes are, and a zero read back as −0 (zero gravity is) as 0.
+  A World set to zero gravity keeps the previous direction for its aero gusts (STE-3736); the spec writes 0.
+- **Not in version 4 yet:** static meshes,
+  heightfields and compounds (items 3 and 6: geometry by asset reference, design note first), sensors,
+  world joints, and the cloth and particle options describe still refuses.
