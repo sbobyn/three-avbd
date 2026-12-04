@@ -44,6 +44,30 @@ about a dozen runs. The page asks for 8 times the body count (32,392), where unu
 bytes each and no step time. A library gap, reported and not worked round in the library: a World
 could size its first contact storage from the bodies added so far, or take an initial capacity.
 
+**Resolved 2026-12-03 (STE-3695).** Diagnosis, same machine: with `maxBodies` 4,049 the field's
+first step found 31,006 broadphase pairs for 16,196 pair slots, so the narrowphase never saw the rest;
+of the pairs it saw, 9,902 touched for 4,096 manifold slots. At capacity the pair kernel drops the
+pair, the narrowphase drops the manifold, and a manifold whose points do not fit is kept with none:
+each sets an overflow bit, and the counters go on counting what did not fit. Growth followed the
+counters readback at step 10, which only measured what the overflowing stage let through, so each
+readback grew one stage (manifolds to 18,344, then 18,680 needed; contacts to 26,818, then 63,911
+needed): 20 steps or more with contacts missing, and 64 of 64 towers gave way by step 120. The pour
+of 20,000 awaited every 10 steps grew at steps 61, 81 and 101 (a readback lands only at the second
+wait after it is made, and the next one waits for it), each still short: 15 to 28 bodies outside the
+arena and 18 to 31 below the floor at step 180; never awaited, 1,749 and 14,878.
+
+Fix: bodies added before a step size storage from their overlapping pairs (sphere and AABB, as the
+broadphase tests them; exact up to 16,384 bodies, sampled above, about 0.1 to 0.3 s on 500,000 loose
+bodies where the constructor's estimate took 3 s); `adapt` scales the demand an upstream overflow
+hid; and an overflow guard counts every overflowing step on the GPU and, on adaptive storage, holds
+it (bodies and joints written back as the step found them) until a readback has grown the storage.
+Default shader modules unchanged. After: the field at `maxBodies` 4,049 never overflows and keeps
+all 64 towers (the showcase test now runs at the body count without waiting on every step); the pour
+loses no body awaited every 10 steps (34 steps held) or never (130 held: the pile pauses where it is
+until the loop yields). A World that never overflows gave the same body and joint bits as before
+(three scenes, 120 to 240 steps). The 2D GPU solver has the same lag and silent drop, but no World
+uses it; not changed.
+
 ## 2026-11-03 — Retained sticking anchors can hide a fresh box contact's depth
 
 A two-box, zero-iteration GPU regression isolates warm-start anchor replacement:
