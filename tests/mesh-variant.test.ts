@@ -7,6 +7,8 @@
 //     emitStaged and (on the next raycast) the geometry raycast variant, and nothing else: the contacts module is
 //     not recompiled, the new layouts bind 5 and 2 storage buffers, no layout grows, and a detecting step
 //     dispatches geometryPairArgs, then argsPairs and the narrowphase, then geometryContacts, stagedArgs and emitStaged;
+//   - capsules (WC-5): without one, the geometry modules are WC-4's byte for byte (SHA-256 pinned from origin/main at
+//     6eafcf6); with one, in either order, only geometryContacts changes (its capsule variant) and no layout is added;
 //   - the refusals (fixed storage, custom contact shaders, a collision backend, SDF, sensors, mass options,
 //     moving or freeing a mesh) and capabilities.staticMeshes.
 // GPU behaviour is in tests-gpu/mesh-traversal.gpu.test.ts and tests-gpu/static-mesh.gpu.test.ts.
@@ -16,8 +18,8 @@ import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { World, type WorldOptions } from '../src/lib/world.ts';
 import { makeRaycastWGSL } from '../src/avbd3d/gpu/raycast.ts';
-import { makeBroadphaseWGSL, makeParticleContactsWGSL } from '../src/avbd3d/gpu/wgsl-collision.ts';
-import { emitStagedWGSL, geometryArgsWGSL, geometryContactsWGSL } from '../src/avbd3d/gpu/wgsl-geometry.ts';
+import { makeBroadphaseWGSL, makeCapsuleContactsWGSL, makeParticleContactsWGSL } from '../src/avbd3d/gpu/wgsl-collision.ts';
+import { emitStagedWGSL, geometryArgsWGSL, geometryContactsWGSL, makeGeometryContactsWGSL } from '../src/avbd3d/gpu/wgsl-geometry.ts';
 import { GpuSolver3D } from '../src/avbd3d/gpu/solver.ts';
 import { contactsWGSL } from '../src/avbd3d/gpu/wgsl-collision.ts';
 import { Rigid } from '../src/avbd3d/ref/body.ts';
@@ -197,6 +199,72 @@ test('the geometry variants are compiled only once a static mesh arrives, with n
     second.remove();
     world.step();
     world.destroy();
+  }
+});
+
+/** SHA-256 of the geometry modules (and the routing broadphase) on origin/main at 6eafcf6 (WC-4), before WC-5. */
+const MAIN_GEOMETRY_MODULES: Record<string, string> = {
+  geometryContacts: '695ce559a7739e2de015ee141c361c21426e2556d40eaebe035be2938e09dfb7',
+  emitStaged: '9c79f4a990d03ab28eb67f3cc7293664b609b1fa4f5f6fa8fd37f2ee0cf10e60',
+  geometryArgs: 'dfdaecbd539375bc6029cbef5bb2901ec25c8de3024b2fbd8964f7f348222a6b',
+  broadphase: '83429116ce5b23de2c8552cbaf499d13740495f566f783938dc7c37fc0e1a54f',
+  broadphaseParticles: 'e3c297cbcb22bf166963554299a2a512952f486c5c3078eb796bd24064e3f653',
+};
+
+test('capsules (WC-5): a mesh World without them compiles WC-4\'s geometry modules; with them only geometryContacts changes, in either order', async () => {
+  assert.deepEqual({
+    geometryContacts: sha(geometryContactsWGSL), emitStaged: sha(emitStagedWGSL), geometryArgs: sha(geometryArgsWGSL),
+    broadphase: sha(makeBroadphaseWGSL(false, false, true)), broadphaseParticles: sha(makeBroadphaseWGSL(true, false, true)),
+  }, MAIN_GEOMETRY_MODULES);
+  assert.equal(makeGeometryContactsWGSL(false), geometryContactsWGSL);
+  const capsuleGeometry = makeGeometryContactsWGSL(true);
+  assert.ok(capsuleGeometry.includes('fn capsuleContacts(') && !geometryContactsWGSL.includes('fn capsuleContacts('));
+  const layouts = (log: string[]) => log.filter((l) => l.startsWith('layout ')).length;
+  const warnings: string[] = [];
+  const warn = console.warn;
+  console.warn = (message: string) => void warnings.push(message);
+  try {
+    for (const [storage, extra] of [[8, {}], [9, {}], [8, { maxParticles: 16 }]] as [number, Partial<WorldOptions>][]) {
+      const particles = Boolean(extra.maxParticles);
+      // A mesh, then a capsule: the capsule narrowphase and geometryContacts' capsule variant, no layout
+      const f = fakeDevice(storage);
+      const world = await World.create({ device: f.device, maxBodies: 32, ...extra });
+      world.addSphere({ radius: 0.2, position: [0, 1, 0] });
+      world.addStaticMesh(floor());
+      world.step();
+      const before = f.modules.length;
+      const layoutsBefore = layouts(f.log);
+      world.addCapsule({ radius: 0.1, halfLength: 0.3, position: [1, 1, 0] });
+      assert.deepEqual(f.modules.slice(before), [makeCapsuleContactsWGSL(false, false, false, particles), capsuleGeometry], `${storage}, ${JSON.stringify(extra)}: mesh then capsule`);
+      assert.equal(layouts(f.log), layoutsBefore, 'no layout added');
+      world.step();
+      void world.raycast([0, 5, 0], [0, -1, 0]);
+      assert.deepEqual(traceModules(f.modules), [makeRaycastWGSL(true, true)]);
+      assert.equal(warnings.length, 0, `no pass-through warning for capsules: ${warnings}`);
+      // A dynamic box still passes through: warned once
+      world.addBox({ size: [0.3, 0.3, 0.3], position: [2, 1, 0] });
+      world.addBox({ size: [0.3, 0.3, 0.3], position: [3, 1, 0] });
+      assert.equal(warnings.length, 1);
+      assert.match(warnings[0], /dynamic boxes and hulls pass through/);
+      warnings.length = 0;
+      world.destroy();
+
+      // A capsule, then a mesh: the geometry modules with the capsule variant in place of the plain one
+      const g = fakeDevice(storage);
+      const other = await World.create({ device: g.device, maxBodies: 32, ...extra });
+      other.addCapsule({ radius: 0.1, halfLength: 0.3, position: [1, 1, 0] });
+      other.step();
+      const settled = g.modules.length;
+      other.addStaticMesh(floor());
+      assert.deepEqual(g.modules.slice(settled), [makeBroadphaseWGSL(particles, false, true), geometryArgsWGSL, capsuleGeometry, emitStagedWGSL], `${storage}, ${JSON.stringify(extra)}: capsule then mesh`);
+      assert.ok(widestLayout(g.log) <= storage, `at most ${storage} storage buffers per layout`);
+      assert.equal(storageOf(g.log, 'geometry contacts 3d'), 5);
+      other.step();
+      assert.equal(warnings.length, 0);
+      other.destroy();
+    }
+  } finally {
+    console.warn = warn;
   }
 });
 
