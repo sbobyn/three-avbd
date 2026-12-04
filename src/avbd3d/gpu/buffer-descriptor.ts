@@ -13,6 +13,8 @@ import {
   SDF_ROLLING_BIT, STICK_BIT,
   J_HINGE_ANGLE, J_HINGE_ANGULAR_VELOCITY, J_HINGE_AXIS, J_HINGE_LIMIT_LAMBDA, J_HINGE_LIMIT_PENALTY, J_HINGE_LOWER, J_HINGE_MOTOR_LAMBDA,
   J_HINGE_MOTOR_MAX_TORQUE, J_HINGE_MOTOR_PENALTY, J_HINGE_MOTOR_SPEED, J_HINGE_UPPER,
+  J_ST_FRAME, J_ST_SWING, J_ST_SWING_LAMBDA, J_ST_SWING_PENALTY, J_ST_SWING_Y, J_ST_SWING_Z, J_ST_TWIST, J_ST_TWIST_LAMBDA, J_ST_TWIST_LOWER,
+  J_ST_TWIST_PENALTY, J_ST_TWIST_UPPER,
   A_ANGULAR_DAMPING, A_GRAVITY_SCALE, A_LINEAR_DAMPING, BODY_AUX_FLOATS, BODY_FLOATS,
   B_ANGVEL, B_INERTIAL_POS, B_INERTIAL_ROT, B_INITIAL_POS, B_INITIAL_ROT, B_MOMENT, B_POS, B_ROT, B_SIZE, B_VEL,
   CONTACT_WORDS, C_CLASHING_COLORS, C_HELD_STEPS, C_MANIFOLDS, C_OVERFLOW_STEPS, C_PREV_MANIFOLDS, C_STEP_HELD, C_TAIL_BODIES,
@@ -100,7 +102,18 @@ export const HINGE_RECORD = record(JOINT_FLOATS, {
   motorMaxTorque: f32(J_HINGE_MOTOR_MAX_TORQUE, 1), angle: f32(J_HINGE_ANGLE, 1), rA: f32(J_RA, 3), lower: f32(J_HINGE_LOWER, 1),
   rB: f32(J_RB, 3), upper: f32(J_HINGE_UPPER, 1), rest: f32(J_REST), axis: f32(J_HINGE_AXIS, 3), angularVelocity: f32(J_HINGE_ANGULAR_VELOCITY, 1),
 });
-/** Per joint slot: type (T_NONE, T_JOINT, T_SPRING, T_DISTANCE, T_HINGE), bodyA (-1: the world), bodyB, world-anchor metadata. */
+/**
+ * A swing-twist limited ball joint's view of its joint record (type T_SWING_TWIST, layout.ts,
+ * STE-3697): the joint's linear fields and torque arm as JOINT_RECORD's, the limit rows in
+ * penAng/lamAng x (swing) and y (twist), and the limits and angles in single words.
+ */
+export const SWING_TWIST_RECORD = record(JOINT_FLOATS, {
+  penLin: f32(J_PEN_LIN), swingPenalty: f32(J_ST_SWING_PENALTY, 1), twistPenalty: f32(J_ST_TWIST_PENALTY, 1), limitStiffness: f32(J_PEN_ANG + 3, 1),
+  lamLin: f32(J_LAM_LIN), swingLambda: f32(J_ST_SWING_LAMBDA, 1), twistLambda: f32(J_ST_TWIST_LAMBDA, 1), torqueArm: f32(J_LAM_ANG + 3, 1),
+  c0Lin: f32(J_C0_LIN, 3), swingY: f32(J_ST_SWING_Y, 1), swingZ: f32(J_ST_SWING_Z, 1), swing: f32(J_ST_SWING, 1), twist: f32(J_ST_TWIST, 1),
+  rA: f32(J_RA, 3), twistLower: f32(J_ST_TWIST_LOWER, 1), rB: f32(J_RB, 3), twistUpper: f32(J_ST_TWIST_UPPER, 1), rest: f32(J_REST), frame: f32(J_ST_FRAME),
+});
+/** Per joint slot: type (T_NONE, T_JOINT, T_SPRING, T_DISTANCE, T_HINGE, T_SWING_TWIST), bodyA (-1: the world), bodyB, world-anchor metadata. */
 export const JOINT_INFO_RECORD = record(4, { type: i32(0), bodyA: i32(1), bodyB: i32(2), metadata: i32(3) });
 /** Contact pairs (struct Manifold): ids = bodyA, bodyB (A > B), first contact, count (low 4 bits) | step << 4; geo = normal B to A, friction. */
 export const MANIFOLD_RECORD = record(MANIFOLD_WORDS, { ids: u32(M_IDS, 4), geo: f32(M_GEO) });
@@ -271,7 +284,8 @@ export type SolverBufferName3D = keyof typeof SOLVER_BUFFERS_3D;
  * may hold a type a version 1 reader does not know (T_DISTANCE since D1-4, DISTANCE_RECORD, which
  * left the version at 2: no version 2 field changed meaning). The targets and targetLinks rows
  * (D1-6) are additive and left it at 2: no existing row, field or bit changed meaning.
- * T_HINGE (STE-3336, HINGE_RECORD) is another joint type in the same stride, and left it at 2.
+ * T_HINGE (STE-3336, HINGE_RECORD) is another joint type in the same stride, and left it at 2, as
+ * does T_SWING_TWIST (STE-3697, SWING_TWIST_RECORD).
  */
 export const BUFFER_DESCRIPTOR_VERSION = 2;
 
