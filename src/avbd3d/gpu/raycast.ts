@@ -4,7 +4,8 @@
 // distance (ties), then per ray the hit's normal. The rays and hits are small buffers; the hits
 // come back with an async read.
 
-import { LIFECYCLE_FLAGS_WGSL, B_ANGVEL, B_POS, B_ROT, B_SIZE, BODY_FLOATS, SHAPE_CAPSULE, SHAPE_HULL, SHAPE_SPHERE } from './layout.ts';
+import { LIFECYCLE_FLAGS_WGSL, B_ANGVEL, B_POS, B_ROT, B_SIZE, BODY_FLOATS, SHAPE_CAPSULE, SHAPE_GEOMETRY, SHAPE_HULL, SHAPE_SPHERE } from './layout.ts';
+import { makeMeshRayWGSL, makeMeshWalkWGSL } from './wgsl-mesh.ts';
 
 /** Bodies a cast can skip (the caster's own body, say). */
 export const MAX_IGNORED = 16;
@@ -47,9 +48,11 @@ fn finish(@builtin(global_invocation_id) id: vec3u) {
 /**
  * The raycast module. With `capsules` (a solver that has had a capsule, GpuSolver3D.hasCapsules), shape
  * code SHAPE_CAPSULE is traced as a capsule, where the plain module's particle test (any code below
- * -0.5) would skip it. Without, the text is what every solver without capsules used before.
+ * -0.5) would skip it. Without, the text is what every solver without capsules used before. With
+ * `geometry` (a solver that has had a geometry body, STE-3343 WC-4), static meshes are traced through their
+ * BVH (wgsl-mesh.ts meshRayHit, both sides) and only particles are skipped, as with capsules.
  */
-export const makeRaycastWGSL = (capsules: boolean): string => /* wgsl */ `
+export const makeRaycastWGSL = (capsules: boolean, geometry = false): string => /* wgsl */ `
 struct Ray { o: vec4f, d: vec4f }   // o.w: the most distance, d: unit direction
 struct Params { bodies: u32, rays: u32, ignored: u32, mask: u32, ignore: array<vec4u, ${MAX_IGNORED / 4}> }
 struct Hit { t: f32, n: vec3f }
@@ -65,7 +68,7 @@ struct Hit { t: f32, n: vec3f }
 const STRIDE = ${BODY_FLOATS / 4}u;
 const NONE = 0xffffffffu;
 const MISS = Hit(-1.0, vec3f(0.0));
-
+${geometry ? makeMeshWalkWGSL('hulls') + makeMeshRayWGSL('hulls') : ''}
 fn turn(q: vec4f, v: vec3f) -> vec3f {
   let t = 2.0 * cross(q.xyz, v);
   return v + q.w * t + cross(q.xyz, t);
@@ -76,7 +79,7 @@ fn ignored(b: u32) -> bool {
   if ((lifecycleBits(bodies[b * STRIDE + 2u].w) & 2u) != 0u) { return true; }
   // Particles (shape code SHAPE_PARTICLE, -1) are never hit: a ray finds rigid bodies only, even
   // though particles collide with them (D1-5); a particle query would be its own call
-  if (${capsules ? `abs(bodies[b * STRIDE + ${B_ANGVEL / 4}u].w + 1.0) < 0.5` : `bodies[b * STRIDE + ${B_ANGVEL / 4}u].w < -0.5`}) { return true; }
+  if (${capsules || geometry ? `abs(bodies[b * STRIDE + ${B_ANGVEL / 4}u].w + 1.0) < 0.5` : `bodies[b * STRIDE + ${B_ANGVEL / 4}u].w < -0.5`}) { return true; }
   if ((filters[b].x & params.mask) == 0u) { return true; }
   for (var i = 0u; i < params.ignored; i++) {
     if (params.ignore[i / 4u][i % 4u] == b) { return true; }
@@ -137,6 +140,12 @@ fn trace(b: u32, r: Ray) -> Hit {
       let p = o + d * t;
       n = normalize(p - vec3f(0.0, clamp(p.y, -h, h), 0.0));
     }
+  }` : ''}${geometry ? /* wgsl */ ` else if (shape < ${SHAPE_GEOMETRY}.0 + 0.5) {
+    // A static mesh (STE-3343 WC-4): its BVH in the geometry buffer (the hull buffer), both sides of its triangles
+    let hit = meshRayHit(u32(${SHAPE_GEOMETRY}.0 - shape + 0.5), o, d, r.o.w);
+    if (hit.t < 0.0) { return MISS; }
+    t = hit.t;
+    n = hit.n;
   }` : ''} else {
     // A convex shape as planes: entering through the last plane crossed inwards, out at the first crossed outwards
     var tin = -3.0e38;

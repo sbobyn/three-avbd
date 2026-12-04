@@ -62,9 +62,17 @@ flowchart TD
   Queries2 --> App
   Static[Static triangle geometry] --> Queries[CPU StaticQueryScene BVH queries]
   Queries --> App
-  Static --> Cook["cookTriangleMesh: weld, active edges, BVH, flat arrays (WC-2, not yet used by World)"]
-  Cook -. "later: WC-4 upload" .-> GeoBuf["Geometry buffer = hull buffer (WC-1)"]
+  Static --> Cook["cookTriangleMesh: weld, active edges, BVH, flat arrays (WC-2)"]
+  World -- "addStaticMesh (WC-4)" --> Cook
+  Cook -- "packMeshRecord (WC-3)" --> GeoBuf["Geometry buffer = hull buffer (WC-1)"]
+  GeoBuf --> Walk["wgsl-mesh.ts BVH walk (WC-3)"]
   Solver --> GeoBuf
+  Collision -. "first static mesh: routing broadphase (WC-4)" .-> GeoPairs["Geometry pairs, top of the pair buffer"]
+  GeoPairs --> GeoContacts["geometryContacts: walk + sphere/particle-triangle, staging buffer"]
+  Walk --> GeoContacts
+  GeoContacts --> Emit["emitStaged on the contacts layout: manifolds, warm start"]
+  Emit --> Guard
+  Walk --> MeshRays["Raycast geometry variant (WC-4)"]
   Oracle[Upstream C++ oracle fixtures] --> Tests[Reference parity and metric envelopes]
   Solver -. validation .-> Tests
   Fields -. validation .-> Tests
@@ -280,6 +288,32 @@ flowchart TD
   and the solver are unchanged, and WC-3 (GPU traversal) and WC-4 (`addStaticMesh`) are still to come. Reference traversals (`meshBoxCandidates`, `meshRayCandidates`,
   `meshRayClosest`) are the oracle for the GPU kernel. Cook times and memory:
   [`mesh-cook-2026-12-03.json`](measurements/mesh-cook-2026-12-03.json).
+- **GPU mesh traversal (WC-3, 2026-12-03, STE-3343, §1.1; source `main` at `9c8c62b`):**
+  [`packMeshRecord`](../src/avbd3d/gpu/geometry-buffer.ts) turns a cooked mesh into one geometry record (header,
+  nodes, triangles, vertices, offsets relative to the header) for `writeGeometry`;
+  [`wgsl-mesh.ts`](../src/avbd3d/gpu/wgsl-mesh.ts) holds the WGSL walk (`meshBoxWalk` / `meshNextInBox`, a
+  32-entry stack of right children, `MESH_WALK_STACK` and `MESH_WALK_BAD` flags instead of silent loss) and a
+  test-only candidate dump module. No library module includes it yet: WC-4's geometry contacts and raycast variants
+  will. Case 1 (GPU candidate sets equal a brute-force scan) is
+  [`tests-gpu/mesh-traversal.gpu.test.ts`](../tests-gpu/mesh-traversal.gpu.test.ts).
+- **Static meshes (WC-4, 2026-12-03, STE-3343, §1.3-§1.5, §4.3, §7.1; source branch `ste-3343-mesh-traversal`
+  at `89535da`):** `World.addStaticMesh(geometry, options)` ([`static-mesh.ts`](../src/lib/static-mesh.ts),
+  [`world.ts`](../src/lib/world.ts)) cooks a BufferGeometry or `{ positions, indices? }`, packs and writes the
+  record, and adds a fixed `Body` of shape `'mesh'` at its box centre (`body.cook` reports the cook). The GPU
+  marks it with a geometry code ([`shapes.ts`](../src/avbd3d/shapes.ts) `geometryOf`). The first mesh compiles,
+  in [`collision-stage.ts`](../src/avbd3d/gpu/collision-stage.ts) `useGeometry`: the routing broadphase
+  variant (pairs with a geometry body go to the top of the pair buffer, counted in `C_GEOMETRY_PAIRS`), and
+  from [`wgsl-geometry.ts`](../src/avbd3d/gpu/wgsl-geometry.ts) `geometryPairArgs`/`stagedArgs` (2 storage
+  buffers), `geometryContacts` (5: bodies, pairs, geometry, staging, counters; spheres and particles against
+  triangles, one-sided with thickness, active edges, up to 4 manifolds a pair) and `emitStaged` (the
+  unchanged contacts layout, 8 or 9, the staging buffer where the pairs are). The staging (288 B a manifold,
+  grown by `adapt`) and 32 B indirect-args buffers are made then in
+  [`solver-storage.ts`](../src/avbd3d/gpu/solver-storage.ts), outside the buffer descriptor. Raycasts use the
+  geometry variant of [`raycast.ts`](../src/avbd3d/gpu/raycast.ts) (both sides). `capabilities.staticMeshes`.
+  Refused: fixed storage, sensors, SDF, a collision backend, custom contact shaders; boxes, hulls and capsules
+  do not collide with meshes yet (one warning). A World without a mesh compiles, writes and dispatches what it
+  did ([`tests/mesh-variant.test.ts`](../tests/mesh-variant.test.ts)); GPU cases 2-6 in
+  [`tests-gpu/static-mesh.gpu.test.ts`](../tests-gpu/static-mesh.gpu.test.ts).
 - **Rendering and observations:** [`BodyMesh`](../src/lib/mesh.ts) reads solver-backed
   storage with the same renderer/device; `ParticleMesh` and (D3-1, 2026-12-03) `ClothMesh` read
   the particle region's records the same way. Contact events and raycasts cross the asynchronous
@@ -1601,6 +1635,9 @@ flowchart LR
   the cook's frame, `cookedMeshPose(cook, position, rotation)` = the geometry origin's `position` and `rotation`
   turned into the body at the box centre (`position + R · cook.center`, then `rotation`): exactly the pose the GPU
   body must have, so `read()`'s pose is already that. `SnapshotShapeSource.mesh` carries the cook; `size` is not read.
+  **Done 2026-12-03 (STE-3343, with WC-4's merge):** `World.addStaticMesh` keeps the cook on the body
+  (`StaticMeshInfo.cooked`) and `QuerySnapshot` passes it as the source's `mesh`, so `world.querySnapshot()`
+  answers rays, overlaps, sweeps and closest points on static mesh bodies, with `subshape`.
   The cook is never modified or copied by a snapshot.
 - **Results** gain `subshape` on a mesh body only (absent, not `null`, on every other body, so existing results are
   byte-identical): the **input** triangle index (`CookedMesh.sourceTriangle`, the index into the geometry the cook was
@@ -2222,6 +2259,41 @@ bones.setMatrices(boneMatrices);                                  // each frame,
   [Query snapshots](#query-snapshots--2026-12-03-ste-3344); speculative particle contacts, D2-5:
   [Speculative particle contacts](#speculative-particle-contacts-d2-5-2026-12-03-ste-3655).)
 
+### Static meshes (WC-4, 2026-12-03, STE-3343)
+
+Source: branch `ste-3343-mesh-contacts` on `ste-3343-mesh-traversal` (`89535da`). Design:
+[WORLD_COLLIDERS_DESIGN](WORLD_COLLIDERS_DESIGN.md) §1, §4.3, §7.1, with the WC-4 progress note at its end.
+
+```ts
+const level = world.addStaticMesh(geometry, {   // a THREE.BufferGeometry (position, index) or { positions, indices? }
+  position, rotation,                           // where the geometry's own frame goes
+  friction: 0.6, group, collidesWith, reportContacts,
+  doubleSided: false,                           // triangles collide from their front only (counter-clockwise)
+  edgeAngle: 5,                                 // degrees: sharper convex creases are active edges
+  weld: 1e-5,                                   // relative to the bounding box diagonal
+});
+level.shape;   // 'mesh'; level.fixed is true
+level.cook;    // { triangles, welded, degenerate, duplicate, boundaryEdges, activeEdges, depth, ... }
+```
+
+- **What collides:** spheres and particles, against every triangle (face, edge and vertex regions; seams
+  between flat triangles never tilt a contact, so a ball rolls over a triangulated floor as over one box).
+  Boxes, hulls and capsules do **not** collide with meshes yet (WC-5, WC-6): adding one with a mesh warns once.
+  Raycasts hit meshes from both sides. Query snapshots refuse a World with a mesh (no query kernel yet).
+  A ball can touch a mesh with up to four manifolds (one per normal); contact events still report one `begin`
+  per pair and step.
+- **One-sided:** a sphere whose centre is behind a triangle by more than min(radius, 10 cm) passes through it,
+  and lands on its front if it rises past it; `doubleSided` collides from both sides.
+- **The body** is fixed and sits at the centre of the mesh's box (`level.position`), not at the geometry's own
+  origin. `moveTo`, `setFixed`, `setSensor(true)` and the sensor and mass options throw; `remove()` frees its
+  record.
+- **Refused (throws, changing nothing):** fixed storage (`capabilities.staticMeshes` is false there), SDF
+  collisions, a collision backend, custom contact shaders, a World with sensors, non-finite positions, no
+  triangles left after cleaning, more than 2²¹ triangles.
+- **Cost:** the first mesh compiles four small modules and a staging buffer (288 B a geometry manifold, grown
+  like contact storage); a World that never adds one compiles, writes and dispatches exactly what it did.
+  Measured on the M4 Max only: [FINDINGS](FINDINGS.md) "Static meshes".
+
 ### Compounds, CPU side (WC-9, 2026-12-03, STE-3341)
 
 Source: `main` at `543b069` (design note merged) plus the `ste-3341-compound-mass` branch. Design:
@@ -2738,6 +2810,8 @@ and are false (unverified) for custom backends. `capsules` (2026-12-03, STE-3340
 the standard backend with built-in shaders; `capsuleHullCollisions` is false (capsule–hull
 pairs are refused, see [Capsules](#capsules)); `compounds` remains false (`addCompound` validates but refuses until the compound narrowphase, WC-10: [Compounds](#compounds-cpu-side-wc-9-2026-12-03-ste-3341)). `particles` and `targets` (2026-12-03, D1-7) are true only for a World made with
 `maxParticles` / `maxTargets` on adaptive storage, built-in shaders and the standard backend.
+`staticMeshes` (2026-12-03, STE-3343) is true on the standard backend with built-in shaders and adaptive
+storage ([Static meshes](#static-meshes-wc-4-2026-12-03-ste-3343)).
 `hinges` (2026-12-03, STE-3336) is true on the standard backend without custom shaders: SDF
 and custom report false, and SDF collisions refuse hinges.
 `swingTwist` (2026-12-03, STE-3697) likewise: swing-twist limits on ball joints, refused by SDF

@@ -13,6 +13,7 @@ import { IA_CONTACTS, IA_PAIRS, IA_PREV, WORKGROUP_SIZE } from '../../core/gpu-l
 import type { PrefixScan } from '../../core/scan.ts';
 import { broadphaseWGSL, contactsHullWGSL, contactsWGSL, makeBoxWitnessContactsWGSL, makeBroadphaseWGSL, makeCapsuleContactsWGSL, makeParticleContactsWGSL, nativeSensorContactsHullWGSL, nativeSensorContactsWGSL, refsWGSL, sensorProofContactsWGSL } from './wgsl-collision.ts';
 import { sensorPreparationWGSL } from './sensor-preparation.ts';
+import { emitStagedWGSL, geometryArgsWGSL, geometryContactsWGSL } from './wgsl-geometry.ts';
 import type { GpuCollisionBackend3D } from './solver.ts';
 
 const groups = (n: number): number => Math.ceil(n / WORKGROUP_SIZE);
@@ -36,6 +37,9 @@ export interface CollisionStorage {
   readonly contactBuffers: [GPUBuffer, GPUBuffer];
   readonly manifoldBuffers: [GPUBuffer, GPUBuffer];
   readonly gridScan: PrefixScan;
+  /** The geometry path's staging and dispatch arguments (made before useGeometry; ./wgsl-geometry.ts). */
+  readonly stagingBuffer: GPUBuffer | null;
+  readonly geometryArgsBuffer: GPUBuffer | null;
 }
 
 export interface CollisionStageOptions {
@@ -115,6 +119,12 @@ export class CollisionStage3D {
   private sensorContacts: boolean;
   /** The box witness is the active narrowphase (useBoxWitness). */
   private witness = false;
+  /** The geometry path is compiled (useGeometry): the routing broadphase, geometryContacts, its args and emitStaged. */
+  private geometryShaders = false;
+  /** The geometry layouts (geometryContacts; the two args kernels), made by useGeometry. */
+  private geometryLayouts: { geometry: GPUBindGroupLayout; args: GPUBindGroupLayout } | null = null;
+  /** Their groups, and emitStaged's per contact parity on the contacts layout; remade by bind. */
+  private geometryGroups: { geometry: GPUBindGroup; args: GPUBindGroup; emit: [GPUBindGroup, GPUBindGroup] } | null = null;
   /** The plain narrowphase of the current contacts module, kept while the witness one is active. */
   private plainNarrowphase!: GPUComputePipeline;
   /** The witness narrowphase of the current contacts module; made on the first enable, dropped when the module changes while off. */
@@ -268,7 +278,7 @@ export class CollisionStage3D {
         const pipeline = d.createPipelineLayout({ bindGroupLayouts: [layout] });
         for (const entryPoint of entries) pipes[entryPoint] = d.createComputePipeline({ label: entryPoint, layout: pipeline, compute: { module, entryPoint } });
       };
-      make(makeBroadphaseWGSL(true, true), this.layouts.broad, ['beginFrame', 'gridCount', 'gridScatter', 'findPairs', 'findFixedLarge']);
+      make(makeBroadphaseWGSL(true, true, this.geometryShaders), this.layouts.broad, ['beginFrame', 'gridCount', 'gridScatter', 'findPairs', 'findFixedLarge']);
       make(this.contactsCode(this.hullShaders, this.sensorContacts, false), this.layouts.contacts, this.contactEntries);
       const witnessNarrowphase = this.witness ? this.makeNarrowphase(this.contactsCode(this.hullShaders, this.sensorContacts, true)) : null;
       Object.assign(this.pipes, pipes);
@@ -280,6 +290,43 @@ export class CollisionStage3D {
       this.speculativeShaders = false;
       throw error;
     }
+  }
+
+  /** Whether the geometry path is compiled (from the first geometry body on). */
+  get geometry(): boolean {
+    return this.geometryShaders;
+  }
+
+  /**
+   * Compile the geometry path on the first geometry body (STE-3343 WC-4, ./wgsl-geometry.ts): the routing
+   * broadphase variant (over the current particle and speculative choices), geometryContacts and the
+   * geometry args kernels on two new layouts, and emitStaged on the contacts layout. The contacts module
+   * is not touched. Made before anything is adopted, so a throw leaves the stage as it was; follow with
+   * bind once the storage has its staging buffer. A caller's contacts module refuses it.
+   */
+  useGeometry(): void {
+    if (this.geometryShaders) return;
+    if (this.customContacts) throw new Error('Static meshes need the built-in contact shaders: a caller\'s contacts module (shaders.contacts) does not collide them');
+    const d = this.device;
+    const pipes: Record<string, GPUComputePipeline> = {};
+    const make = (code: string, layout: GPUBindGroupLayout, entries: string[]) => {
+      const module = d.createShaderModule({ code });
+      const pipeline = d.createPipelineLayout({ bindGroupLayouts: [layout] });
+      for (const entryPoint of entries) pipes[entryPoint] = d.createComputePipeline({ label: entryPoint, layout: pipeline, compute: { module, entryPoint } });
+    };
+    const layout = (label: string, types: GPUBufferBindingType[]) =>
+      d.createBindGroupLayout({ label, entries: types.map((type, binding) => ({ binding, visibility: GPUShaderStage.COMPUTE, buffer: { type } })) });
+    const R: GPUBufferBindingType = 'read-only-storage';
+    const W: GPUBufferBindingType = 'storage';
+    const U: GPUBufferBindingType = 'uniform';
+    const layouts = { geometry: layout('geometry contacts 3d', [U, R, R, R, W, W]), args: layout('geometry args 3d', [U, W, W]) };
+    make(makeBroadphaseWGSL(this.particles, this.speculativeShaders, true), this.layouts.broad, ['beginFrame', 'gridCount', 'gridScatter', 'findPairs', 'findFixedLarge']);
+    make(geometryArgsWGSL, layouts.args, ['geometryPairArgs', 'stagedArgs']);
+    make(geometryContactsWGSL, layouts.geometry, ['geometryContacts']);
+    make(emitStagedWGSL, this.layouts.contacts, ['emitStaged']);
+    Object.assign(this.pipes, pipes);
+    this.geometryLayouts = layouts;
+    this.geometryShaders = true;
   }
 
   /** Compile the hull narrowphase on the first hull (never over a caller's contacts module). */
@@ -344,6 +391,17 @@ export class CollisionStage3D {
       group(this.layouts.contacts, [P, s.bodyBuffer, s.pairBuffer, c0, c1, m0, m1, T, C, ...(this.hulls ? [s.hullBuffer] : [])]),
       group(this.layouts.contacts, [P, s.bodyBuffer, s.pairBuffer, c1, c0, m1, m0, T, C, ...(this.hulls ? [s.hullBuffer] : [])]),
     ];
+    const G = this.geometryLayouts;
+    const staging = s.stagingBuffer;
+    const gargs = s.geometryArgsBuffer;
+    this.geometryGroups = G && staging && gargs ? {
+      geometry: group(G.geometry, [P, s.bodyBuffer, s.pairBuffer, s.hullBuffer, staging, C]),
+      args: group(G.args, [P, C, gargs]),
+      emit: [
+        group(this.layouts.contacts, [P, s.bodyBuffer, staging, c0, c1, m0, m1, T, C, ...(this.hulls ? [s.hullBuffer] : [])]),
+        group(this.layouts.contacts, [P, s.bodyBuffer, staging, c1, c0, m1, m0, T, C, ...(this.hulls ? [s.hullBuffer] : [])]),
+      ],
+    } : null;
     this.groups = {
       broad,
       contacts,
@@ -383,8 +441,19 @@ export class CollisionStage3D {
         this.run(pass, 'gridScatter', G.broad, groups(N));
         this.run(pass, 'findPairs', G.broad, groups(N));
         if (s.fixedLarge) this.run(pass, 'findFixedLarge', G.broad, groups(N));
+        const geometry = this.geometryShaders ? this.geometryGroups : null;
+        if (this.geometryShaders && !geometry) throw new Error('CollisionStage3D: the geometry path is compiled but not bound (no staging buffer)');
+        // Geometry pairs (the routing broadphase put them at the top): C_PAIRS kept below them, then
+        // after the narrowphase their contacts, staged, then emitted as the narrowphase's are
+        if (geometry) this.run(pass, 'geometryPairArgs', geometry.args, 1);
         this.run(pass, 'argsPairs', G.args, 1);
         this.runIndirect(pass, 'narrowphase', G.contacts[cur], IA_PAIRS);
+        if (geometry) {
+          const gargs = store.geometryArgsBuffer!;
+          this.runIndirect(pass, 'geometryContacts', geometry.geometry, 0, gargs);
+          this.run(pass, 'stagedArgs', geometry.args, 1);
+          this.runIndirect(pass, 'emitStaged', geometry.emit[cur], 3, gargs);
+        }
       }
     }
     this.run(pass, 'argsContacts', G.args, 1);
@@ -398,10 +467,10 @@ export class CollisionStage3D {
     pass.dispatchWorkgroups(x);
   }
 
-  private runIndirect(pass: GPUComputePassEncoder, name: string, group: GPUBindGroup, argsWord: number): void {
+  private runIndirect(pass: GPUComputePassEncoder, name: string, group: GPUBindGroup, argsWord: number, args = this.storage.argsBuffer): void {
     pass.setPipeline(this.pipes[name]);
     pass.setBindGroup(0, group);
-    pass.dispatchWorkgroupsIndirect(this.storage.argsBuffer, argsWord * 4);
+    pass.dispatchWorkgroupsIndirect(args, argsWord * 4);
   }
 }
 

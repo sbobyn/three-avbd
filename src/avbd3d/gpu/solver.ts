@@ -35,7 +35,7 @@ import {
   IA_PCOLOR,
   TOPOLOGY_ACCESSORS_3D, A_ANGULAR_DAMPING, A_GRAVITY_SCALE, A_LINEAR_DAMPING, BODY_AUX_DEFAULT, BODY_AUX_FLOATS,
 } from './layout.ts';
-import { hullOf, isSail, isSphere, type HullShape } from '../shapes.ts';
+import { geometryOf, hullOf, isSail, isSphere, type HullShape } from '../shapes.ts';
 import { isCapsule } from '../ref/capsule.ts';
 import { rotate, vec3 } from '../ref/math.ts';
 import { solveBodyAuxWGSL, sensorProofSolveWGSL, solveWGSLFor, type DistanceCode } from './wgsl-solve.ts';
@@ -45,7 +45,9 @@ import { LARGE_FACTOR, largestSmall } from './radii.ts';
 import { estimateOverlaps } from './overlap-estimate.ts';
 import { IGNORE_SLOT, NoCollideTable } from './no-collide.ts';
 import { type FixedStoragePlan, hullVec4s as hullSize, StorageCapacityError } from './storage-budget.ts';
-import { GEOMETRY_OFFSET_LIMIT, GeometryAllocator } from './geometry-buffer.ts';
+import { GEOMETRY_OFFSET_LIMIT, GeometryAllocator, geometryShapeCode } from './geometry-buffer.ts';
+import { C_GEOMETRY_PAIRS, C_STAGED, OVERFLOW_GEOMETRY } from './layout.ts';
+import { STAGED_MASK } from './wgsl-geometry.ts';
 import { bodyBytes, BUFFER_DESCRIPTOR_VERSION, type SolverBuffers3D } from './buffer-descriptor.ts';
 import { SolverStorage3D } from './solver-storage.ts';
 import { OverflowGuard3D, type OverflowGuardMode } from './overflow-guard.ts';
@@ -85,6 +87,15 @@ export interface GpuCounters3D extends GpuCounters {
   overflowSteps?: number;
   /** With a holding guard: of those, steps held (bodies and joints left as found). */
   heldSteps?: number;
+  /** A solver with static meshes (hasGeometry; STE-3343 WC-4): geometry pairs the last detecting step found. */
+  geometryPairs?: number;
+  /** With static meshes: manifolds geometryContacts staged (wanted, if more than the staging buffer holds). */
+  staged?: number;
+  /**
+   * With static meshes: truncated geometry work, not an overflow (wgsl-geometry.ts): bit 0, a pair met more than
+   * GEOMETRY_TRIANGLE_CAP triangles; bit 1, more than GEOMETRY_SLOTS normals; bit 2, a BVH walk flag.
+   */
+  geometryTruncated?: number;
 }
 
 /**
@@ -297,6 +308,8 @@ const START_HEADROOM = 1.6;
  * a landing pile's contacts can outrun a smaller step between readbacks.
  */
 const GROW_AT = 0.8;
+/** Staged geometry manifolds the staging buffer starts with (STE-3343 WC-4); adapt grows it as contacts storage. */
+const INITIAL_STAGING = 1024;
 const GROW_TO = 2;
 
 /** GPU solver parameters: the reference's, plus nearest-anchor warm starts (see 2D findings). */
@@ -503,6 +516,8 @@ interface BodyInfo extends WorldAnchorMaterial {
   sphere: boolean;
   /** A capsule (../ref/capsule.ts): only the capsule contacts and raycast variants collide it. */
   capsule?: boolean;
+  /** A geometry body (a static mesh, ../shapes.ts geometryOf): only the geometry path collides it. */
+  geometry?: boolean;
   size: [number, number, number];
   /** The hull it collides as (../shapes.ts hull), when hulls are on. */
   hull?: HullShape;
@@ -1277,6 +1292,8 @@ ${particleArgs}    ` }),
     if (this.nativeSensors) for (const b of bodies) this.assertNativeShape(this.nativeShape(b));
     // Before anything changes: a capsule needs the capsule narrowphase (compiled once, or refused)
     if (bodies.some(isCapsule)) this.useCapsules();
+    // and a geometry body the geometry path (STE-3343 WC-4)
+    if (bodies.some((b) => geometryOf(b) !== undefined)) this.useGeometry();
     this.manifoldsValid = false;
     this.directEpoch++;
     const f = new Float32Array(Math.max(bodies.length, 1) * BODY_FLOATS);
@@ -1514,6 +1531,13 @@ ${particleArgs}    ` }),
       // Masked commands upload no shape lane: retain the actual GPU geometry and hull lease.
       if (current) return { ...current, mass: Math.fround(b.mass), moments: Array.from(b.moment, Math.fround), dynamic: b.mass > 0 };
       const sphere = isSphere(b);
+      const geometry = geometryOf(b);
+      if (geometry !== undefined) {
+        this.useGeometry();
+        f[o + B_ANGVEL + 3] = geometryShapeCode(geometry);
+        if (old) this.releaseHull(old);
+        return { mass: Math.fround(b.mass), moments: Array.from(b.moment, Math.fround), nativeShape: 'unsupported', sensorProofEligible: false, radius: b.radius, dynamic: false, sphere: false, geometry: true, size: [b.size[0], b.size[1], b.size[2]] };
+      }
       if (isCapsule(b)) {
         this.useCapsules();
         f[o + B_ANGVEL + 3] = SHAPE_CAPSULE;
@@ -2525,13 +2549,41 @@ ${particleArgs}    ` }),
     return this.collision.speculative;
   }
 
+  /**
+   * Whether the geometry path is compiled (sticky from the first geometry body, a static mesh; STE-3343
+   * WC-4): the routing broadphase, geometryContacts and emitStaged run each detecting step, and raycasts
+   * on this solver's buffers need the geometry raycast variant (raycast.ts makeRaycastWGSL).
+   */
+  get hasGeometry(): boolean {
+    return this.collision.geometry;
+  }
+
+  /**
+   * @internal Compile the geometry path now (once), before a geometry body is added, so its upload cannot
+   * fail on it. Refused with a collision backend, a caller's contacts module, fixed storage or native
+   * sensors; adding a geometry body does this anyway.
+   */
+  prepareGeometry(): void {
+    this.useGeometry();
+  }
+
+  private useGeometry(): void {
+    if (this.collision.geometry) return;
+    if (this.collisionBackend) throw new Error('GpuSolver3D: static meshes collide only through the built-in geometry path, not with a collision backend installed');
+    if (this.fixed) throw new Error('GpuSolver3D: static meshes need adaptive storage (fixed storage plans no staging buffer for their contacts)');
+    if (this.nativeSensors || this.sensorProof) throw new Error('GpuSolver3D: static meshes are not supported with sensors (their contacts are not prepared for sensors)');
+    this.collision.useGeometry();
+    this.storage.allocateStaging(INITIAL_STAGING);
+    if (this.storage.contactBuffers) this.collision.bind();
+  }
+
   private useCapsules(): void {
     if (this.collisionBackend) throw new Error('GpuSolver3D: capsules collide only through the built-in narrowphase, not with a collision backend installed');
     this.collision.useCapsuleNarrowphase();
   }
 
   private nativeShape(body: Rigid): BodyInfo['nativeShape'] {
-    if (isSail(body)) return 'unsupported';
+    if (isSail(body) || geometryOf(body) !== undefined) return 'unsupported';
     if (hullOf(body)) return this.hulls ? 'hull' : 'unsupported';
     if (isCapsule(body)) return 'capsule';
     return isSphere(body) ? 'sphere' : 'box';
@@ -2836,6 +2888,7 @@ ${particleArgs}    ` }),
     if (this.destroyed) throw new Error('Solver is destroyed');
     if (backend === this.collisionBackend) return;
     if (backend && this.bodies.some((b) => b?.capsule)) throw new Error('GpuSolver3D: capsules collide only through the built-in narrowphase; remove them before installing a collision backend');
+    if (backend && this.bodies.some((b) => b?.geometry)) throw new Error('GpuSolver3D: static meshes collide only through the built-in geometry path; remove them before installing a collision backend');
     // (Fixed storage refuses here, before the backend prepares or the old one goes)
     this.assertBackendSwitchAllowed();
     backend?.prepare(this);
@@ -3029,6 +3082,11 @@ ${particleArgs}    ` }),
       counters.overflowSteps = c[C_OVERFLOW_STEPS];
       if (this.guard.mode === 'hold') counters.heldSteps = c[C_HELD_STEPS];
     }
+    if (this.hasGeometry) {
+      counters.geometryPairs = c[C_GEOMETRY_PAIRS];
+      counters.staged = c[C_STAGED] & STAGED_MASK;
+      counters.geometryTruncated = c[C_STAGED] >>> 24;
+    }
     return counters;
   }
 
@@ -3179,6 +3237,15 @@ ${particleArgs}    ` }),
     // Grow before overflowing (a falling pile's contacts can jump between readbacks), to the
     // demand with headroom. Overflow bits: 1 pairs, 2 contacts, 4 manifolds.
     const demand = this.extrapolatedDemand(counters);
+    // Geometry pairs share the pair buffer (from its top); staged manifolds have their own buffer
+    if (this.hasGeometry) {
+      demand.pairs += counters.geometryPairs ?? 0;
+      const staged = counters.staged ?? 0;
+      if ((counters.overflow & OVERFLOW_GEOMETRY) !== 0 || staged > GROW_AT * this.storage.stagingCapacity) {
+        this.storage.allocateStaging(Math.max(GROW_TO * staged, 1.25 * this.storage.stagingCapacity));
+        this.collision.bind();
+      }
+    }
     this.demand = demand;
     const want = (demand: number, capacity: number, bit: number) =>
       (counters.overflow & bit) !== 0 || demand > GROW_AT * capacity ? Math.max(GROW_TO * demand, 1.25 * capacity) : capacity;

@@ -144,3 +144,42 @@ export class GeometryAllocator {
     return this.top - this.free.reduce((n, b) => n + b.size, 0);
   }
 }
+
+/** The cooked arrays a mesh record is packed from (src/queries/mesh-cook.ts CookedMesh has every field). */
+export interface MeshRecordSource {
+  readonly triangleCount: number;
+  readonly vertexCount: number;
+  readonly nodeCount: number;
+  readonly boxMin: readonly [number, number, number];
+  readonly boxMax: readonly [number, number, number];
+  readonly doubleSided: boolean;
+  /** 4 f32 per vertex. */
+  readonly vertices: Float32Array;
+  /** 4 u32 per triangle. */
+  readonly triangles: Uint32Array;
+  /** 8 words per node, as u32 (floats bitcast). */
+  readonly nodeWords: Uint32Array;
+}
+
+/**
+ * A cooked mesh as one geometry record (WC-3): the header above, then its nodes, triangles and vertices
+ * in that order, so node k is at header + 4 + 2k, triangle t at header + 4 + 2·nodes + t and vertex v
+ * after the triangles. A copy of the cook's arrays, `meshRecordVec4s` vec4s long, ready for
+ * writeGeometry at the header offset (every offset in it is relative to the header).
+ */
+export function packMeshRecord(mesh: MeshRecordSource): Uint32Array<ArrayBuffer> {
+  const { triangleCount: T, nodeCount: N, vertexCount: V } = mesh;
+  if (mesh.nodeWords.length !== 8 * N || mesh.triangles.length !== 4 * T || mesh.vertices.length !== 4 * V) {
+    throw new RangeError(`packMeshRecord: arrays do not match the counts (${N} nodes, ${T} triangles, ${V} vertices)`);
+  }
+  const words = new Uint32Array(4 * meshRecordVec4s(T, N, V));
+  const floats = new Float32Array(words.buffer);
+  const nodeOffset = MESH_HEADER_VEC4S, triangleOffset = nodeOffset + 2 * N, vertexOffset = triangleOffset + T;
+  words.set([GEOMETRY_KIND.MESH, T, N, V, nodeOffset, triangleOffset, vertexOffset, mesh.doubleSided ? MESH_FLAG_DOUBLE_SIDED : 0]);
+  floats.set(mesh.boxMin, MESH_HEADER.boxMin);
+  floats.set(mesh.boxMax, MESH_HEADER.boxMax);
+  words.set(mesh.nodeWords, 4 * nodeOffset);
+  words.set(mesh.triangles, 4 * triangleOffset);
+  words.set(new Uint32Array(mesh.vertices.buffer, mesh.vertices.byteOffset, mesh.vertices.length), 4 * vertexOffset);
+  return words;
+}

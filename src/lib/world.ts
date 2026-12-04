@@ -25,7 +25,10 @@ import { Particle, Rigid } from '../avbd3d/ref/body.ts';
 import { Capsule } from '../avbd3d/ref/capsule.ts';
 import { Solver } from '../avbd3d/ref/solver.ts';
 import { swingTwistFrame } from '../avbd3d/ref/swing-twist.ts';
-import { convexHull, hull, type HullShape, sphere } from '../avbd3d/shapes.ts';
+import { convexHull, geometryBody, hull, type HullShape, sphere } from '../avbd3d/shapes.ts';
+import { cookTriangleMesh, type CookReport } from '../queries/mesh-cook.ts';
+import { meshRecordVec4s, packMeshRecord } from '../avbd3d/gpu/geometry-buffer.ts';
+import { checkStaticMeshOptions, staticMeshInput, staticMeshSize, type StaticMeshGeometry, type StaticMeshInfo, type StaticMeshOptions } from './static-mesh.ts';
 import { BodyIds, RetiredBodies, assertOwner, sameReadStep, orderedEvents } from './identity.ts';
 import { BEGIN, ContactWatch } from './contacts.ts';
 import { addImpulse, noPush, Pusher, type Pushes } from './push.ts';
@@ -526,7 +529,9 @@ export class Body {
   readonly world: World;
   /** The body's slot in the GPU buffer (for custom shaders): stable for its life. */
   readonly index: number;
-  readonly shape: 'box' | 'sphere' | 'hull' | 'capsule';
+  readonly shape: 'box' | 'sphere' | 'hull' | 'capsule' | 'mesh';
+  /** A static mesh's cook report and record (World.addStaticMesh), else null. */
+  mesh: StaticMeshInfo | null = null;
   /** A hull body's shape (its vertices and faces in the body's own frame). */
   readonly hull: HullShape | null;
   /** Full widths (a sphere's: its diameter on every axis; a hull's: its bounds on its principal axes; a capsule's: its bounding box, [2r, 2(h + r), 2r]). */
@@ -560,7 +565,7 @@ export class Body {
   owner: Reservation | null = null;
 
   /** @internal Made by World.addBox / addSphere. */
-  constructor(world: World, index: number, shape: 'box' | 'sphere' | 'hull' | 'capsule', size: Vec3, options: BodyOptions, hullShape: HullShape | null = null) {
+  constructor(world: World, index: number, shape: 'box' | 'sphere' | 'hull' | 'capsule' | 'mesh', size: Vec3, options: BodyOptions, hullShape: HullShape | null = null) {
     if (options.massProperties) {
       const { mass, moments } = options.massProperties;
       if (!Array.isArray(moments) || moments.length !== 3 || ![mass, ...moments].every(v => Math.fround(v) > 0 && Number.isFinite(Math.fround(v)))) throw new Error('Mass and principal moments must be finite and positive');
@@ -599,6 +604,10 @@ export class Body {
   get fixed(): boolean {
     return this.isFixed;
   }
+  /** A static mesh's cook report (what welding and cleaning removed, its edges and BVH), else null. */
+  get cook(): Readonly<CookReport> | null {
+    return this.mesh?.cook ?? null;
+  }
   /** Its collision groups, and the groups it collides with (bitmasks). */
   get group(): number {
     return this.groups;
@@ -620,6 +629,7 @@ export class Body {
     this.world.assertLive('Body.setSensor');
     checkSensor(sensor, 'Body.setSensor');
     if (sensor === this.senses) return;
+    if (this.shape === 'mesh') throw new Error('Body.setSensor: static meshes are never sensors');
     if (this.alive) this.world.prepareSensor(sensor, this.shape === 'hull');
     this.senses = sensor;
     this.world.reaux(this);
@@ -700,6 +710,7 @@ export class Body {
   moveTo(position: Vec3, rotation?: Quat): void {
     this.world.assertLive('Body.moveTo');
     if (!this.isAlive) return;
+    if (this.shape === 'mesh') throw new Error('Body.moveTo: static meshes do not move yet (kinematic meshes come with WC-6, docs/WORLD_COLLIDERS_DESIGN.md decision 7)');
     if (!this.isFixed) return this.set({ position, rotation });
     if (!this.enabled) throw new BodyDisabledError();
     const patch = copyBodyPatch({ position, rotation });
@@ -714,6 +725,7 @@ export class Body {
   setFixed(fixed: boolean): void {
     this.world.assertLive('Body.setFixed');
     if (fixed === this.isFixed) return;
+    if (this.shape === 'mesh') throw new Error('Body.setFixed: static meshes are fixed (dynamic meshes are not supported)');
     if (!this.alive) return;
     this.world.validateWorldAnchorBody(this, {}, fixed);
     this.isFixed = fixed;
@@ -1184,6 +1196,8 @@ export class World {
   private raycaster: Raycaster | null = null;
   /** The capsule variant of the raycaster, made on the first raycast after a capsule (STE-3340). */
   private capsuleRaycaster: Raycaster | null = null;
+  /** The geometry variants of the raycaster (without and with capsules), made on the first raycast after a static mesh (STE-3343 WC-4). */
+  private readonly geometryRaycasters: (Raycaster | null)[] = [null, null];
   /** The last readback of each body's record, and the write count it was issued at (-1: never read). */
   private readonly snapshot: Float32Array;
   private readonly readAt: Float64Array;
@@ -1471,6 +1485,7 @@ export class World {
     if(this.fixed) throw new Error("SDF collisions need an adaptive-storage World: this one has storage.growth 'fixed'");
     if (this.maxParticles > 0 || this.maxTargets > 0) throw new Error('SDF collisions are not available in a World with particles (maxParticles) or kinematic targets (maxTargets): particles collide through the built-in narrowphase only');
     if (this.liveCapsules()) throw new Error('SDF collisions do not collide capsules: remove them first (capsules collide through the built-in narrowphase only)');
+    if (this.slots.some((b) => b?.alive && b.shape === 'mesh')) throw new Error('SDF collisions do not collide static meshes: remove them first (meshes collide through the built-in geometry path only)');
     this.solver.assertBackendSwitchAllowed();
     await this.installSdfCollisions(bindings,params,broadphase);
   }
@@ -1636,6 +1651,65 @@ export class World {
   }
 
   /**
+   * Add a static triangle mesh (docs/WORLD_COLLIDERS_DESIGN.md §7.1, STE-3343 WC-4): a three.js BufferGeometry
+   * (its position attribute and index) or { positions, indices? }, cooked here (welded, cleaned, active edges
+   * flagged, a BVH built: `body.cook` reports it) and uploaded to the geometry buffer. A fixed body whose
+   * position is its box's centre (the geometry's own frame is placed by `position` and `rotation`); spheres
+   * and particles collide with its triangles from their front side (or both, `doubleSided`), other shapes do
+   * not collide with it yet, and raycasts hit both sides. Null when the world is full (maxBodies). Throws,
+   * changing nothing: on bad geometry (non-finite positions, no triangles left, more than 2^21), with SDF
+   * collisions, a collision backend, custom shaders, fixed storage or sensors, and for sensor or mass options.
+   * The first mesh compiles the geometry variants; a World that never adds one compiles nothing new.
+   */
+  addStaticMesh(geometry: StaticMeshGeometry, options: StaticMeshOptions = {}): Body | null {
+    const what = 'addStaticMesh';
+    this.assertLive(what);
+    this.assertMutableTopology();
+    checkStaticMeshOptions(options as StaticMeshOptions & Record<string, unknown>, what);
+    if (this.sdfState !== 'off') throw new Error(`${what}: SDF collisions do not collide static meshes; disable them first`);
+    if (this.solver.activeCollisionBackend) throw new Error(`${what}: static meshes collide only through the built-in geometry path, not a collision backend`);
+    if (this.solver.customShaders) throw new Error(`${what}: static meshes need the built-in shaders (this World was made with custom shaders)`);
+    if (this.fixed) throw new Error(`${what}: static meshes need adaptive storage (fixed storage does not plan their contacts yet)`);
+    if (this.solver.nativeSensorsActive) throw new Error(`${what}: static meshes are not supported in a World with sensors`);
+    const pose = copyBodyPatch({ position: options.position, rotation: options.rotation });
+    const cooked = cookTriangleMesh(staticMeshInput(geometry, what), {
+      ...(options.weld !== undefined ? { weld: options.weld } : {}),
+      ...(options.edgeAngle !== undefined ? { edgeAngle: options.edgeAngle } : {}),
+      doubleSided: options.doubleSided ?? false,
+    });
+    const vec4s = meshRecordVec4s(cooked.triangleCount, cooked.nodeCount, cooked.vertexCount);
+    const q = pose.rotation ?? [0, 0, 0, 1];
+    const p = pose.position ?? [0, 0, 0];
+    const c = rotate(q, cooked.center);
+    const position: Vec3 = [p[0] + c[0], p[1] + c[1], p[2] + c[2]];
+    // (StorageCapacityError('geometryOffset') past the offsets an f32 holds, changing nothing)
+    const offset = this.solver.allocateGeometry(vec4s);
+    let body: Body | null = null;
+    try {
+      // Compiled before any slot is taken, so the flush that uploads the mesh cannot fail on it
+      this.solver.prepareGeometry();
+      this.solver.writeGeometry(offset, packMeshRecord(cooked));
+      const info: StaticMeshInfo = Object.freeze({ cook: Object.freeze({ ...cooked.report }), cooked, offset, vec4s, center: Object.freeze([...cooked.center]) as Readonly<Vec3> });
+      body = this.add('mesh', staticMeshSize(cooked.boxMin, cooked.boxMax), {
+        position, rotation: q as Quat, fixed: true,
+        ...(options.friction !== undefined ? { friction: options.friction } : {}),
+        ...(options.group !== undefined ? { group: options.group } : {}),
+        ...(options.collidesWith !== undefined ? { collidesWith: options.collidesWith } : {}),
+        ...(options.reportContacts !== undefined ? { reportContacts: options.reportContacts } : {}),
+      }, null, info);
+    } finally {
+      if (!body) this.solver.freeGeometry(offset);
+    }
+    if (body && this.slots.some((b) => b?.alive && !b.fixed && b.shape !== 'sphere' && b.shape !== 'mesh')) this.warnMeshShapes();
+    return body;
+  }
+
+  /** Once: dynamic boxes, hulls and capsules pass through static meshes until their narrowphase lands (WC-5, WC-6). */
+  private warnMeshShapes(): void {
+    this.warnOnce('mesh-shapes', 'addStaticMesh: only spheres and particles collide with static meshes so far; dynamic boxes, hulls and capsules pass through them (docs/WORLD_COLLIDERS_DESIGN.md WC-5, WC-6)');
+  }
+
+  /**
    * Add a compound body (CompoundOptions). **Not yet supported:** every input is validated (parts,
    * limits, mass properties composed, the World's refusals) with an error naming the part and field, and
    * then this throws the documented "not yet" error, because the narrowphase for compounds is the next
@@ -1733,12 +1807,12 @@ export class World {
     } else if (active && hull && !this.solver.hulls) throw new Error('Native sensors cannot mix with fallback hulls');
   }
 
-  private add(shape: 'box' | 'sphere' | 'hull' | 'capsule', size: Vec3, options: BodyOptions, hullShape: HullShape | null = null): Body | null {
+  private add(shape: 'box' | 'sphere' | 'hull' | 'capsule' | 'mesh', size: Vec3, options: BodyOptions, hullShape: HullShape | null = null, mesh: StaticMeshInfo | null = null): Body | null {
     this.assertMutableTopology();
     if (options.enabled !== undefined) checkEnabled(options.enabled);
     if (options.enabled === false) this.assertLifecycle();
     // Everything checked (and copied) before a slot, an ID or a hull pin is taken
-    const what = shape === 'box' ? 'addBox' : shape === 'sphere' ? 'addSphere' : shape === 'hull' ? 'addHull' : 'addCapsule';
+    const what = shape === 'box' ? 'addBox' : shape === 'sphere' ? 'addSphere' : shape === 'hull' ? 'addHull' : shape === 'mesh' ? 'addStaticMesh' : 'addCapsule';
     size = checkBodySize(size, what);
     checkBodyMaterial(options, what);
     if (options.gravityScale !== undefined) this.checkGravityScale(options.gravityScale, what);
@@ -1766,6 +1840,7 @@ export class World {
     let body: Body;
     try {
       body = new Body(this, index, shape, size, options, hullShape);
+      body.mesh = mesh;
     } catch (error) {
       if (pin) this.solver.unpinHull(pin);
       throw error;
@@ -1773,6 +1848,7 @@ export class World {
     if (pin) this.hullPins.set(body, pin);
     if (this.free.length) this.free.pop();
     this.occupy(body);
+    if (shape !== 'sphere' && shape !== 'mesh' && !body.fixed && this.solver.hasGeometry) this.warnMeshShapes();
     return body;
   }
 
@@ -2033,6 +2109,8 @@ export class World {
     this.rewatches.add(body.index);
     // The slot's aux record back to the default (or the next occupant's, if it is reused first)
     this.reauxes.add(body.index);
+    // A static mesh's record: its block is free for the next one (the parking write below lands first)
+    if (body.mesh) this.solver.freeGeometry(body.mesh.offset);
     const pin = this.hullPins.get(body);
     // Its record keeps the solver's reference until the parking write below is flushed
     if (pin) { this.hullPins.delete(body); this.solver.unpinHull(pin); }
@@ -3490,6 +3568,7 @@ export class World {
       parked ? new Rigid(this.scratch, [0.1, 0.1, 0.1], 0, 0, position)
       : body.shape === 'sphere' ? sphere(this.scratch, body.size[0] / 2, density, body.friction, position, velocity)
       : body.shape === 'capsule' ? new Capsule(this.scratch, body.size[0] / 2, Math.max(body.size[1] / 2 - body.size[0] / 2, 0), density, body.friction, position, rotation, velocity)
+      : body.mesh ? geometryBody(new Rigid(this.scratch, body.size, 0, body.friction, position), body.mesh.offset)
       : body.solverHull ? hull(this.scratch, body.solverHull, density, body.friction, position, rotation, velocity)
       : new Rigid(this.scratch, body.size, density, body.friction, position, velocity);
     if (!parked && !fixed && body.massProperties) {
@@ -3529,7 +3608,11 @@ export class World {
     const ignored = (options.ignore ?? []).filter(b => b.alive && queriedBodies[b.index] === b).map(b => b.index);
     // A World that has had a capsule casts with the capsule variant (made once); others with the module they always used
     let caster: Raycaster | null = null;
-    if (!this.sdfBridge) caster = this.solver.hasCapsules ? (this.capsuleRaycaster ??= new Raycaster(this.device, makeRaycastWGSL(true))) : (this.raycaster ??= new Raycaster(this.device));
+    if (!this.sdfBridge) {
+      const capsules = this.solver.hasCapsules;
+      caster = this.solver.hasGeometry ? (this.geometryRaycasters[+capsules] ??= new Raycaster(this.device, makeRaycastWGSL(capsules, true)))
+        : capsules ? (this.capsuleRaycaster ??= new Raycaster(this.device, makeRaycastWGSL(true))) : (this.raycaster ??= new Raycaster(this.device));
+    }
     const raw = await (this.sdfBridge ? this.sdfBridge.raycasts(rays, ignored, options.collidesWith ?? 0xffffffff) : caster!.cast(
       this.solver.bodyBuffer,
       this.solver.hullStorage,
@@ -3683,7 +3766,14 @@ export class World {
       if (contacts) {
         this.droppedEvents += contacts.dropped;
         const events: ContactEvent[] = [];
+        // A static mesh's pair can have several manifolds (one per normal), each reporting the same begin
+        const begun = this.solver.hasGeometry ? new Set<string>() : null;
         for (const e of orderedEvents(contacts.events)) {
+          if (begun && e.kind === BEGIN) {
+            const key = `${e.a} ${e.b} ${e.step}`;
+            if (begun.has(key)) continue;
+            begun.add(key);
+          }
           const a = identities?.get(e.a), b = identities?.get(e.b);
           if (!a || !b) { this.droppedEvents++; continue; }
           events.push({ type: e.kind === BEGIN ? 'begin' : 'end', a, b, point: e.point, normal: e.normal, impulse: e.impulse, step: e.step });
