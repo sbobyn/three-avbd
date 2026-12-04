@@ -841,6 +841,107 @@ WC-6 is the hardest and should go to the most careful worker.
 
 ## Progress notes
 
+Where the design was silent or wrong against the code on `main`, the smallest consistent choice was made and
+is recorded here, dated, per step. The proposal text above is left as it was written.
+
+### 2026-12-03, STE-3343: WC-1 (geometry buffer, host only)
+
+Source: `main` at `543b069`. Code: [`geometry-buffer.ts`](../src/avbd3d/gpu/geometry-buffer.ts), the hull
+allocator section of `solver.ts`, `geometryVec4s` in `storage-budget.ts`, tests in
+[`tests/geometry-buffer.test.ts`](../tests/geometry-buffer.test.ts). No WGSL, layout, buffer, descriptor row or
+pinned hash changed (case 11).
+
+- **The kind word applies to new records only.** A hull record's word 0 is its absolute vertex start
+  (`at + 2`, `wgsl-hull.ts`), not a kind, and hull records stay byte-for-byte. So a record is found by the
+  body's shape code (`SHAPE_HULL + offset` or `SHAPE_GEOMETRY − offset`), never by reading word 0 of an
+  arbitrary offset; `geometryKindAt` is for records known to be geometry.
+- **`SHAPE_GEOMETRY` is in `layout.ts` but not in `PRELUDE_3D`**, like `SHAPE_CAPSULE`, and is not exported
+  from `advanced` yet (no consumer). `geometryShapeCode(offset)` refuses offsets from 2²⁴ − 16 up.
+- **One allocator.** The solver's `hullTop` and `hullFree` became one `GeometryAllocator`, used by hulls and by
+  the new `@internal` `allocateGeometry` / `writeGeometry` / `freeGeometry`. Behaviour for hulls is unchanged
+  (first fit, split from the front, neighbours merged, `top` never falls back); a 400-step hull pin/unpin
+  churn, adaptive and fixed, writes a log with the same SHA-256 on `main` and here. The one addition is that
+  `release` refuses a double free or a block outside what was handed out, which hulls never hit.
+- **`hullTop` and `hullFree` stay readable** on the solver as `@internal` getters over the allocator: unedited
+  tests (`tests-gpu/fixed-storage`, `tests-gpu/hulls`, `tests/sensor-preparation`) read those names, and the first
+  GPU gate run caught the two that needed them.
+- **Names.** The descriptor row and its buffer stay `hulls` and `BufferCapacities3D.hullVec4s` (a rename would
+  change pinned labels). `geometryVec4s` is an alias in the *fixed storage option* and a second field of the
+  resolved plan (equal to `hullVec4s`; `buffers` and `totalBytes` unchanged). Passing both is refused, even
+  when they agree. Errors name the field the caller used: floor and f32-limit failures are
+  `StorageLimitError('geometryVec4s' | 'geometryOffset')` for the new name and the existing
+  `'hullVec4s' | 'hullOffset'` for the old; `allocateGeometry` throws `StorageCapacityError('geometryVec4s' |
+  'geometryOffset')`, hull pins keep `'hullVec4s'`. `StorageResource` gains the two new names.
+- **The geometry buffer exists on every device**, 8 or 9+ storage buffers: it is made with the solver, only
+  *bound* in the contacts layout when native hulls are on. Geometry allocation therefore does not require
+  `hulls`.
+
+### 2026-12-03, STE-3343: WC-2 (`cookTriangleMesh`)
+
+Source: `main` at `543b069` plus WC-1. Code: [`src/queries/mesh-cook.ts`](../src/queries/mesh-cook.ts), tests in
+[`tests/mesh-cook.test.ts`](../tests/mesh-cook.test.ts), times in
+[`mesh-cook-2026-12-03.json`](measurements/mesh-cook-2026-12-03.json) from
+[`scripts/mesh-cook-measure.ts`](../scripts/mesh-cook-measure.ts). The existing `TriangleBvh` and
+`StaticQueryScene` are untouched; the cook is a new, separate builder (typed arrays, no per-triangle objects).
+
+- **"Cube: all edges active" means the twelve geometric edges.** A cube of 12 triangles has 18 edges; the six
+  diagonals lie inside a face, are coplanar, and are inactive by §1.4's own rule. The test asserts 12 of 18 and
+  that every one of the twelve is active; a tetrahedron and an octahedron (no coplanar faces) have *every* edge
+  active, also tested. The room corner of §1.4's concave case is tested both ways (from inside: inactive; from
+  outside: active), and a solid L-prism: 17 of 30 edges active (the re-entrant crease, 6 side diagonals and 6 cap
+  diagonals inactive).
+- **Vertices are stored relative to the box centre and the cook reports `center`.** §1.1 puts this in the body's
+  placement, but rounding to f32 is the one lossy step, so the subtraction is done once in f64 before it; the
+  body (WC-4) is placed at `center`. Tested: translating the input only moves `center`; a mesh at 1e6 keeps a
+  0.001 feature (f32 steps are 0.0625 there).
+- **The BVH is built over f32 vertices as stored, in f64, then widened.** Bounds are exact in f32 already; the
+  design's "one ulp out" is applied anyway to every node (never denormal, never past ±f32 max, so no
+  Infinity). A child is inside its parent, and every leaf's bounds are strictly outside every triangle in it
+  (tested). Siblings are adjacent (`right = left + 1`), which the one-child-word node needs.
+- **Leaf size and node count are exact.** The median split is made at a multiple of `leafSize` (`leafSize` 1 to
+  64, default 4), so there are exactly ⌈T / leafSize⌉ leaves and 2⌈T / leafSize⌉ − 1 nodes, as §1.1's estimate
+  says (a plain half split gives up to twice as many), and depth ⌈log₂ leaves⌉ (18 at 1M triangles, leaf 4).
+  Measured GPU records: **40.0 to 40.2 bytes a triangle** (vertices 8 + triangles 16 + nodes 16), plus 4
+  host-only (`sourceTriangle`, the cooked triangle's input index).
+- **Vertices are numbered by first use in leaf order** (locality), triangles are in leaf order, flags in the
+  triangle's fourth word: bits 0-2 active edges, 3-5 active vertices, 6 double-sided (the `doubleSided`
+  option), 8-15 material id **reserved, zero** (decision 10 chose one friction per mesh first).
+- **Edge verdicts.** Boundary (1 triangle), non-manifold (3 or more) and *inconsistent* (two triangles
+  running the same way along the edge, i.e. flipped winding: the design is silent) edges are active. A manifold edge is judged once, at its lower half-edge, from the
+  signed angle between the face normals about the edge (positive: convex) and applied to both sides, so the two
+  triangles never disagree at a threshold. A fold within 0.06° of 180° (two coincident opposite triangles, a
+  thin plate) is active from either side; a triangle too thin for an f32 normal keeps its edges active.
+  Convexity is checked against an independent opposite-vertex plane test on a rough sphere (about 600
+  edges, creases of both signs, none within 0.01° of the threshold).
+- **Cleaning order and tolerances.** Weld (hash grid, cell = 2 × tolerance, the lowest-numbered vertex within
+  tolerance wins, deterministic), then index-degenerate, then area ≤ 1e-12 × diagonal², then exact duplicates
+  (same corners in the same cyclic order; a reversed twin is kept, it is a different face and makes the shared
+  edges non-manifold). The report also counts `inconsistentEdges`, `edges` and `activeVertices` beyond §7.1's
+  list. The 2²¹-triangle limit is checked on the cleaned count; positions spanning 1e30 or more are refused
+  (the area test would overflow).
+- **Reference traversals** `meshBoxCandidates`, `meshRayCandidates`, `meshRayClosest` (CPU, in the same file)
+  are what WC-3's GPU kernel is compared with. The brute-force test checks them against a linear scan over
+  1,500 random boxes and 1,500 random rays for leaf sizes 1, 4 and 16, on a terrain plus a cloud of random
+  triangles at several scales: candidate sets equal, nearest ray hit equal.
+- **Cook times** ([`scripts/mesh-cook-measure.ts`](../scripts/mesh-cook-measure.ts); M4 Max, Node 25, one
+  thread, 7 runs each, terrain-like grids as in §8.1, **other sessions' jobs were running: load average 12 at
+  the start, 25 over the previous 5 minutes, so the minimum is the better figure**). Indexed is a typical
+  `BufferGeometry`; soup writes out three positions a triangle, so the weld does all the sharing:
+
+  | Triangles | Vertices | Nodes | Depth | Indexed min / median | Soup min / median | Retained a triangle | GPU records a triangle |
+  |---|---|---|---|---|---|---|---|
+  | 20,000 | 10,201 | 9,999 | 13 | 13.9 / 22.4 ms | 9.3 / 18.3 ms | 44.2 B | 40.2 B |
+  | 199,712 | 100,489 | 99,855 | 16 | 92.4 / 93.9 ms | 105.7 / 182.3 ms | 44.1 B | 40.1 B |
+  | 999,698 | 501,264 | 499,849 | 18 | 441 / 480 ms | 536 / 540 ms | 44.0 B | 40.0 B |
+
+  The §8.1 prototype took 53 ms / 0.51 s / 2.9 s for the old BVH alone at these sizes, and 3.7 ms / 46 ms / 0.37 s
+  for adjacency; the whole cook is about a sixth of that BVH time at 1M. Retained = vertices (16 B ×
+  ½ a triangle) + triangles 16 + nodes 32 × ½ + `sourceTriangle` 4; the GPU records are the first three. Peak
+  process RSS while cooking 1M triangles was 340 MB indexed and 518 MB as a soup (input arrays included; the
+  cook's own transients are the half-edge and centroid arrays, about 150 B a triangle, an estimate from the array list, not measured). The 2²¹-triangle
+  boundary is tested and takes about 2 s under load. Not measured: a browser worker, an M1, or the f64-bounds
+  variant for §6's CPU queries.
+
 ### WC-9, compound mass composition and child records — 2026-12-03, STE-3341
 
 Source: `main` at `543b069` plus branch `ste-3341-compound-mass`. CPU only, no GPU, WGSL, solver or
