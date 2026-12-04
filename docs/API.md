@@ -3622,7 +3622,7 @@ flowchart LR
 
 ### Compound warm start (WC-10, 2026-12-04, STE-3343)
 
-Source: `main` at `e377947` plus the `ste-wc10-compound-warmstart` branch:
+Source: `main` at `e377947` plus the `ste-wc10-compound-warmstart` branch (`main` at `43bcb63` merged in):
 [`wgsl-geometry.ts`](../src/avbd3d/gpu/wgsl-geometry.ts) `makeEmitStagedWGSL(true)` only. Measured on the M4 Max only
 ([FINDINGS](FINDINGS.md) 2026-12-04 "Compound warm start").
 

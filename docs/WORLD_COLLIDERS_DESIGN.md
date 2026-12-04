@@ -1639,6 +1639,24 @@ API.md "Compound hull parts"; measured values: FINDINGS "Compound hull parts".
   path after about 50 resting steps, by 1-4.4 cm. With both policies off in both worlds, the paths match. A possible
   fix is to take the smaller of both bodies' sides; it is not built. *(Fixed 2026-12-04 by the next note.)*
 
+### 2026-12-04, STE-3343: WC-10, compound warm start
+
+Source: branch `ste-wc10-compound-warmstart` (`main` at `e377947`, merged with `43bcb63`). Measured values: FINDINGS
+"Compound warm start"; usage: API.md "Compound warm start".
+
+- **Built.** emitStaged's compound variant warm-starts a compound child pair against a body as the contacts module's
+  pairs do: it reuses a resting manifold, scales nearest matching by both bodies, and has no lone-contact rule. On by
+  default, as for native bodies.
+- **Parity.** A one-part compound follows its native body:
+  - bit for bit on meshes and heightfields;
+  - within 1 mm or the native body's own 1 µm spread against bodies.
+- **Blocked:** exact parity against bodies. The reused contact's C(x-) rounds differently in emitStaged than in the
+  contacts module's copy, and the reuse tolerance can tip on it.
+- **Next in WC-10:**
+  - hull vertex contacts for compound hull parts (STE-3702 made them the default for native hulls; the twin tests
+    turn them off);
+  - native hull bodies alongside compounds.
+
 ### 2026-12-04, STE-3343: WC-12 (CCD first slice: speculative rigid contacts against fixed shapes)
 
 Source: branch `ste-3343-wc12-speculative`, from `main` at `66b31bb` and merged with `main` at `bff294c`.
