@@ -1759,3 +1759,32 @@ Source: branch `ste-3343-wc13-ccd-geometry`, from `main` at `578b71c` and merged
 
 **Next (WC-13, in order):** contact events ignore speculative manifolds until they push (slice 3); hull against
 fixed hull; rotation; two dynamic bodies.
+
+### 2026-12-04, STE-3343: WC-13 slice 3 (contact events and speculative contacts)
+
+Source: branch `ste-3343-wc13-ccd-events`, from `main` at `aeb2557`. Code: `src/lib/contacts.ts` (the `touching`
+pass and `ContactWatch.run`'s `open`) and `World`'s step. Tests:
+[`tests-gpu/ccd-events.gpu.test.ts`](../tests-gpu/ccd-events.gpu.test.ts). Values: FINDINGS "Contact events with
+continuous collision".
+
+**As built, against item 4 of the WC-12 proposal** ("a begin only when a contact's force is nonzero, or when its gap
+closes"):
+- **Gap closed, not force nonzero.** A pair touches at the first step that finds one of its contacts closed.
+  - Counting a pushing speculative contact gave the same early begin as before: in the step that closes the gap, it
+    pushes only the overshoot. The 5 m/s landing began at step 30 with 0.43 N·s.
+  - With the gap rule it begins at step 31 with 4.64 N·s. Without CCD it is step 31 at 5.07.
+- **The test** is that the contact's `c0x` is at most margin/(1 − α). An open contact stores (gap + margin)/(1 − α),
+  so it is above that for any gap > 0, and a closed one is at most the margin. No new buffer or binding: the value
+  rides in the events' uniform, in its unused last word.
+- **A separate pass.** It runs in its own touching pass (`OPEN_WGSL`), compiled at the first step with CCD on.
+  Without CCD, every module, write and event is as before, and the fake-device fingerprints are unchanged. A first
+  version that changed the default module's text failed six of them.
+
+**Acceptance.**
+
+| Acceptance | Result |
+|---|---|
+| The events test's landing with CCD on | Met: step 31, 4.64 N·s (bound 4-6.5) |
+| Slow landings with CCD on | Met: identical to a World without CCD |
+| Bullets at 50-200 m/s, box and mesh walls | One begin at the step after the stop; an end only after leaving the wall |
+| How hard, for bullets | Not met: 0.84 of m·v at 50 m/s, 0.67 at 100, 0 at 200 (the stopping step's share is lost) |
