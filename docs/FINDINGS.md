@@ -61,6 +61,9 @@ were discarded, 8 of 11). Bound: within 2% on every scene, stated before measuri
 - `main` moved 17 commits (`425286c` to `98fca7d`) while the pairs ran. They were not re-run on it: the rewrites and
   the scenes timed are the same on both.
 
+Not covered: compound hull parts (STE-3343 WC-10, `main` at `e377947`, merged after measuring) collide in
+`geometryContacts`' own hull narrowphase, which the vertex rows do not rewrite; they keep the clipped-face contacts.
+
 ## 2026-12-04 — The update guard covers the step's prediction and the particle primal (STE-3703)
 
 Source: `main` at `425286c` plus `ste-3703-guard-warm-start-and-particles`. M4 Max, Dawn/Metal; other sessions shared

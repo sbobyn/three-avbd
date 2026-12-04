@@ -1523,7 +1523,8 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
   seeds. Tetrahedra, octahedra, prisms and box-shaped hulls already find every vertex. Launches from crowds (a
   separate property) stay chaotic either way; with the trust region (`stability: { trustRegion }`) as well, 0-1
   bodies of 4,096 were lost per seed, against 13-15 sinking with the trust region alone. Hulls against boxes, spheres
-  and hulls only: hull-triangle contacts (meshes, heightfields) are WC-6's code and unchanged. **This changed the
+  and hulls only: hull-triangle contacts (meshes, heightfields) are WC-6's code and unchanged, and so are compound hull
+  parts (WC-10, `geometryContacts`' own hull narrowphase, which the variant does not rewrite). **This changed the
   default behaviour of hull bodies** on 2026-12-04: a default World's hulls rest on their lowest vertices instead of
   sinking (FINDINGS 2026-12-04 "Update guard and hull vertex contacts on by default"). Measured on an M4 Max only.
   The CPU reference collides a hull as its bounding box, so it is no oracle here; `tests-gpu/hull-vertices.gpu.test.ts` checks exact geometry.
