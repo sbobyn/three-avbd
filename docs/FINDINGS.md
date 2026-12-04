@@ -2,6 +2,115 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-03 — Cape crowd host cost: where a frame's JavaScript goes, coalesced target uploads, and the dispatch floor
+
+STE-3690. The cape crowd (entry below; `examples/cape-crowd-scene.ts` at the page's settings: walk, dt
+1/120, two steps a 60 Hz frame, 10 iterations, `particleContactDistance` 0.031 m) profiled on the host with
+`scripts/cape-crowd-host-profile.ts`: per count, 60 frames to settle and 60 timed, the GPU waited for every
+10 steps as `tests-gpu/cape-crowd.gpu.test.ts` does. *Bare* mode times pose, `binding.update` and
+`world.update` (plus one inclusive timer on `World.writeTargetPoses`); *detail* mode charges each
+microsecond to the innermost of the World's and solver's step methods and the device's queue, encoder and
+pass calls (its wrappers add their own cost, so its totals run 5–40% above bare; it attributes, bare
+measures). M4 Max, Node 25.2.1, Dawn (`webgpu` 0.6.1), one device. **Browser cost is unmeasured**; nothing
+here is for the M1 or GTX 1080. Other agents' scripts (`cloth-stretch`, `cloth-ramp-ref`,
+`world-colliders-measure`, `sleep-s2b`, a GPU test suite and `bench3d-gpu` runs) shared the machine for
+most of the session; I waited for `bench3d`/`bench2d` to finish before each run and list contaminated runs
+below.
+
+**Attribution** (detail mode, ms a frame of two steps, before this change; the bare `world.update` for
+scale):
+
+| Figures | Pose skeletons | `binding.update` copy | Pack and validate (`setTargetGroup`) | Target records (`writeTargets`, `writeTargetPoses`) | `writeBuffer` (calls) | Encoding (of it: indirect dispatch calls) | `submit` | Readbacks started | Everything else | Bare `world.update` |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | 0.01 | 0.00 | 0.01 | 0.01 | 0.02 (3) | 4.51 (3.67, 508 calls) | 0.65 | 0.005 | 0.05 | 5.0 |
+| 16 | 0.06 | 0.01 | 0.01 | 0.03 | 0.05 (18) | 5.15 (4.26, 548) | 0.73 | 0.004 | 0.05 | 5.6 |
+| 256 | 1.08 | 0.42 | 0.16 | 0.36 | 0.52 (258) | 5.55 (4.56, 548) | 0.86 | 0.004 | 0.12 | 6.8 |
+| 2,048 | 9.42 | 6.11 | 1.32 | 4.22 | 3.99 (2,050) | 5.75 (4.70, 548) | 0.89 | 0.005 | 0.27 | 13.1 |
+
+- **The 5 ms floor is Dawn's per-call cost of indirect dispatches on the host.** A step of this scene
+  encodes 307 to 334 dispatches, 254 to 274 of them indirect (the dispatch counter: a particle solver has a
+  rigid and a particle primal per colour, 12 colours × 10 iterations × 2 = 240 primal, 130 to 140 of them
+  empty), and each `dispatchWorkgroupsIndirect` call returns after about 7.2 µs on the host (3.67 ms for 508
+  calls), against 0.67 µs for a direct one: the argument validation [SLEEPING_AND_DISPATCH_DESIGN
+  §2.1](SLEEPING_AND_DISPATCH_DESIGN.md) measured (7.8 µs), here paid in the encoding call. With
+  `setPipeline`/`setBindGroup` and `submit` (0.3 ms a step) it is 5 ms of a frame whatever the figure count.
+  Nothing else is: no readback is awaited in `world.update` (the counters' read every 10 steps is started,
+  5 µs, and lands later), validation and the overflow guard's latch cost microseconds, and no bind group is
+  made in steady state. Not specific to particles or targets: a rigid-only World of 17 to 3,077 boxes at the
+  same dt and iterations (74 indirect dispatches a step) costs 1.45 to 1.9 ms a frame; at 2.68 ms a step for
+  one figure the frame's host time is most of the wall time.
+- **What grows with figures:** posing (Three.js) and the binding's matrix copy, linear in bones; and, before
+  this change, the target groups' uploads: 2,048 `writeBuffer` calls a frame at 2,048 figures, and each
+  group's poses checked twice with two `Math.hypot` per pose in `TargetStage3D.write`.
+- **Host code runs 2–3× slower inside this loop than alone.** At 2,048 figures, posing takes 6.0 ms and
+  `binding.update` 3.4 ms when timed without stepping (median of 30 frames; of the binding's, the matrix
+  copy 1.7 and packing 0.7), against about 11 and 11 ms in the loop, where the host waits about 100 ms for
+  the GPU every 10 steps. Not investigated; the cause is not established.
+- Node only: Dawn's event polling (`processImmediate`) was 8% of a CPU profile at 2,048 figures, outside
+  `world.update`. A browser has its own event loop; unmeasured.
+
+**Fixed (bit-identical):** `World.writeTargetPoses` stages each group's per-frame write (a set, and the hold
+in the step after one; `GpuSolver3D.stageTargets`, internal) and uploads the staged records once per run of
+adjacent records (`uploadStagedTargets`; `step()` uploads anything left staged before encoding). A crowd's
+consecutive groups are one `writeBuffer` a step. Placements and single targets still upload at once, so a
+World with no group or one group writes exactly what it did (the fake-device fingerprints in
+`tests/world-particles.test.ts`, `tests/particle-collision.test.ts` and the upload assertions of
+`tests/world-target-groups.test.ts` pass unedited). `TargetStage3D.write` keeps each quaternion's length
+from its check for the write (one `Math.hypot` per pose instead of two; the same value, so the same bits),
+and `World.drivenMoving` no longer copies sets into arrays every step. `tests-gpu/target-uploads.gpu.test.ts`
+steps the 16-figure crowd (sets, holds, alternate figures only, teleports, a figure bound again) and a
+target-group scene with runs out of order beside a World whose solver uploads per group as before, and
+compares body, joint, particle and target records word for word; perturbing the staged write by one part in
+a million or shortening an upload makes it fail. Separately, body, joint, particle and target records after
+120 frames hashed the same on `origin/main` (fa5a3d1) and this branch for the 16-figure walk, a 64-figure
+run, the flag pole, the particle sheet and the ragdoll stairs, twice each.
+
+Before → after, bare mode, interleaved (main, branch, three rounds; median [range], ms a frame):
+
+| Figures | `writeTargetPoses` | `world.update` | ms a step (wall) |
+|---|---|---|---|
+| 1 | 0.02 → 0.01 | 5.00 [5.00–15.1] → 5.10 [4.91–5.40] | 2.68 → 2.73 |
+| 16 | 0.06 → 0.02 | 5.61 [5.47–15.2] → 5.48 [5.38–6.05] | 3.05 → 2.98 |
+| 256 | 0.77 [0.76–0.95] → 0.25 [0.23–0.25] | 6.76 [6.55–8.78] → 6.50 [5.98–6.59] | 6.52 → 6.45 |
+| 2,048 | 6.86 [6.82–7.26] → 3.03 [2.86–6.50] | 13.06 [12.77–13.82] → 9.28 [8.85–25.2] | 51.1 → 50.7 |
+
+Main's third round at 1 and 16 figures (15 ms) and the branch's second at 2,048 (posing itself 70% slower)
+were disturbed by other jobs; the medians stand without them. Three more rounds of the branch alone: 2,048
+figures `writeTargetPoses` 3.04–3.25, `world.update` 9.4–11.4. What is left at 2,048 figures is about 100 ns
+a pose (the check, one `Math.hypot`, the record writes): replacing `Math.hypot` with a sum of squares could
+change bits on engines whose `Math.hypot` rounds differently, so it stays.
+
+**Structural, and the existing options** (branch, `World.create({ dispatch })`, three interleaved rounds;
+median [range]; dispatch counts from one counted step after each run):
+
+| Figures | Default `world.update` | `directPrimal` | `directPrimal` + `skipRigidPrimal` | Default step (wall) | `directPrimal` step |
+|---|---|---|---|---|---|
+| 1 | 5.0 ¹ | 1.35 [1.31–1.37] | 1.37 [1.35–2.48] | 2.68 ¹ | 1.40 [1.32–2.30] |
+| 16 | 5.5 ¹ | 1.46 [1.40–1.49] | 1.60 [1.45–2.21] | 3.0 ¹ | 1.86 [1.67–4.46] |
+| 256 | 6.5 [6.0–6.7] ¹ | 1.81 [1.69–1.89] | 1.97 [1.71–2.50] | 6.4–7.1 ¹ | 5.89 [5.36–9.29] |
+| 2,048 | 9.3–9.7 ¹ | 4.91 [4.77–7.27] | 4.83 [4.61–8.24] | 47–55 ¹ | 49.3 [47.0–52.3] |
+
+¹ From the clean default rounds (the six branch rounds above and in the before/after); this session's
+interleaved default rounds ran beside another agent's GPU work (5.0–10.6 ms at one figure) and are not used.
+`directPrimal` encodes 14 indirect dispatches a step instead of 254–274 (only the collision and adjacency
+stages' and the duals stay indirect), and takes the floor from about 5 ms to 1.35 ms a frame; at one figure
+the step's wall time halves (2.68 → 1.40 ms), at 2,048 it is GPU-bound and unchanged. `skipRigidPrimal` does
+nothing here: the props are dynamic rigid bodies, so the World has a rigid body with mass and the encoding
+equals `directPrimal`'s (same counts). The rigid-only World: 1.46–1.88 → 0.63–0.94 ms with `directPrimal`.
+Two `directPrimal` + `skipRigidPrimal` rounds at 2,048 figures had 221 and 262 ms steps; their encoding is
+`directPrimal`'s, whose three rounds were 47–52 ms, and other GPU work was running, so I read them as
+contention, not the option.
+
+**Recommendation** (defaults unchanged here): for this demo the floor is the indirect primal dispatches, and
+`dispatch: { directPrimal: true }` is the existing remedy (bit-identical by D1's tests; the cape crowd page
+could opt in, after a look in a browser on the target machines). Its default stays with row M1 of
+[SLEEPING_AND_DISPATCH_DESIGN §7](SLEEPING_AND_DISPATCH_DESIGN.md): Dawn's validation cost, and so this
+floor, is unmeasured on the M1 and GTX 1080 and in browsers (Safari and Firefox implement WebGPU without
+Dawn). `skipRigidPrimal` would help only a crowd without dynamic props. Posing and the binding's copy are the
+application's and Three.js's, linear in bones, and not touched. Building 2,048 figures spent most of its time
+in `TargetStage3D.place` (a linear scan for free link records, quadratic over many links): a build-time cost,
+not per frame, left for a follow-up.
+
 ## 2026-12-03 — Warm wake and large piles in the reference (S2b, STE-3332)
 
 `scripts/sleep-s2b.ts` (`wake`, `settle`, `probes`, `pile`; CPU reference, f64, dt 1/60, 10 iterations
