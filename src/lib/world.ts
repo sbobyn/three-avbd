@@ -197,6 +197,16 @@ export interface WorldOptions {
    */
   particleMarginFraction?: number;
   /**
+   * Opt-in, absent by default (2026-12-04, STE-3653; absent, or equal to `iterations`: the World compiles and
+   * encodes exactly what it did). Iterations of the particle (cloth) solve a step, apart from `iterations`, which
+   * then counts the rigid bodies' only: cloth that needs more iterations than the rigid bodies beside it (or
+   * fewer) pays for them alone. One loop runs the larger count; an iteration past one kind's count solves the
+   * other kind only, and updates only the constraints it moved a body of. A nonnegative integer; needs
+   * `maxParticles`; also settable as `world.particleIterations` (null: as `iterations`). Not carried by
+   * snapshots. Measured on an M4 Max only; docs/API.md "Particle iterations".
+   */
+  particleIterations?: number;
+  /**
    * Opt-in island sleeping (STE-3332, docs/SLEEPING_AND_DISPATCH_DESIGN.md §5; absent or false: the
    * World compiles and encodes exactly what it did). `true` is the recommended rule, defaultSleep();
    * or thresholds of your own (SleepParams: linear and angular speed limits, the time an island must
@@ -1590,6 +1600,7 @@ export class World {
     Object.assign(this.solver.params, gpuParams3D(), { dt: options.dt ?? 1 / 60, iterations: options.iterations ?? 10 });
     if (options.particleContactDistance) this.solver.params.particleContactDistance = options.particleContactDistance;
     if (options.ccd) this.solver.params.ccdMinSpeed = options.ccd.minSpeed;
+    if (options.particleIterations !== undefined) this.solver.particleIterations = options.particleIterations;
     this.gravity = options.gravity ?? [0, -9.81, 0];
     this.contactOptions = { pairs: options.maxContactPairs ?? 8192, events: options.maxContactEvents ?? 4096 };
     let pusher: Pusher | undefined;
@@ -1643,6 +1654,10 @@ export class World {
     if (options.positionPrecision !== undefined && options.positionPrecision !== 'compensated' && options.positionPrecision !== 'displacement' && options.positionPrecision !== 'f32') throw new TypeError(`World.create: positionPrecision must be 'compensated', 'displacement' or 'f32', not ${String(options.positionPrecision)}`);
     checkStability(options.stability, 'World.create');
     if (checkParticleMarginFraction(options.particleMarginFraction, 'World.create') !== undefined && !(options.maxParticles! > 0)) throw new Error('World.create: particleMarginFraction needs maxParticles');
+    if (options.particleIterations !== undefined) {
+      checkIterations(options.particleIterations, 'World.create: particleIterations');
+      if (!(options.maxParticles! > 0)) throw new Error('World.create: particleIterations needs maxParticles');
+    }
     worldSleep(options);
     for (const key of ['maxParticles', 'maxTargets'] as const) {
       const n = options[key];
@@ -1787,6 +1802,15 @@ export class World {
   }
   set iterations(n: number) {
     this.solver.params.iterations = checkIterations(n);
+  }
+  /** WorldOptions.particleIterations: the particle solve's own count, or null (as `iterations`). */
+  get particleIterations(): number | null {
+    return this.solver.particleIterations;
+  }
+  set particleIterations(n: number | null) {
+    if (n !== null) checkIterations(n, 'World.particleIterations');
+    if (n !== null && !(this.maxParticles > 0)) throw new Error('World.particleIterations needs maxParticles');
+    this.solver.particleIterations = n;
   }
   /** WorldOptions.particleContactDistance (m); set above 0, the speculative variants compile at the next step and stay. */
   get particleContactDistance(): number {

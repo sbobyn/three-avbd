@@ -1124,6 +1124,28 @@ export class GpuSolver3D {
   /** GpuSolverOptions.directPrimal and skipRigidPrimal (STE-3690). */
   readonly directPrimal: boolean;
   readonly skipRigidPrimal: boolean;
+  private particleIters: number | null = null;
+  /**
+   * Iterations of the particle primal passes a step (2026-12-04, STE-3653; opt-in): null (the default) runs
+   * params.iterations of both kinds. A count other than params.iterations runs the particle passes that many
+   * times and the rigid primal params.iterations times in one loop of the larger; an iteration past one kind's
+   * count runs the other kind's passes and the dual of only the rows it moved (./wgsl-split-iterations.ts,
+   * compiled the first time the counts differ). Equal counts encode what null does. Needs a particle region and
+   * the built-in solve module.
+   */
+  get particleIterations(): number | null {
+    return this.particleIters;
+  }
+  set particleIterations(n: number | null) {
+    if (n === null) {
+      this.particleIters = null;
+      return;
+    }
+    if (!Number.isSafeInteger(n) || n < 0) throw new RangeError(`GpuSolver3D.particleIterations must be null or a nonnegative integer, not ${String(n)}`);
+    if (this.particleCapacity === 0) throw new Error('GpuSolver3D.particleIterations needs a particle region (maxParticles)');
+    if (this.solve.custom) throw new Error('GpuSolver3D.particleIterations needs the built-in solve module');
+    this.particleIters = n;
+  }
   /**
    * @internal Direct primal: workgroups per colour are the last readback's times this (at least
    * 1, at most the device limit). Any value gives the same bits; it only trades launched
@@ -1228,7 +1250,7 @@ export class GpuSolver3D {
   /** The collision's host scalars, rewritten each step */
   private readonly collisionInput: CollisionInput = { parity: 0, bodyCount: 0, backend: null, updateRefs: false, reuseManifolds: false, fixedLarge: false, prepareSensors: false };
   /** The solve's host scalars, rewritten each step */
-  private readonly solveInput: SolveInput = { parity: 0, bodyCount: 0, jointCount: 0, iterations: 0, colorCap: 0, sparseTail: false, liveWorldAnchors: false, direct: null, dualWorkgroups: null, rigidPrimal: true };
+  private readonly solveInput: SolveInput = { parity: 0, bodyCount: 0, jointCount: 0, iterations: 0, particleIterations: 0, colorCap: 0, sparseTail: false, liveWorldAnchors: false, direct: null, dualWorkgroups: null, rigidPrimal: true };
 
   private cellSize = 1;
   /** The particle contact distance this step uses (Params.up.w), and the one the grid cells were sized with. */
@@ -4156,6 +4178,7 @@ ${particleArgs}    ` }),
     input.bodyCount = B;
     input.jointCount = J;
     input.iterations = p.iterations;
+    input.particleIterations = this.particleIters ?? p.iterations;
     input.colorCap = this.colorCap;
     input.sparseTail = this.useSparseColors;
     input.liveWorldAnchors = liveWorldAnchors;

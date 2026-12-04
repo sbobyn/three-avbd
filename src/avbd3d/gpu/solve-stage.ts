@@ -12,6 +12,11 @@
 // variant of each primal pass (DIRECT_PRIMAL_WGSL) and encodes it with host workgroup counts when
 // the solver passes them (SolveInput.direct); `rigidPrimal: false` leaves the rigid primal and the
 // sparse tail out (D2). Without them the encoding is what it was.
+//
+// Opt-in (STE-3653): SolveInput.particleIterations other than `iterations` runs the particle and rigid primal
+// passes for their own counts in one loop; an iteration past one kind's count encodes the other kind's passes only
+// and a dual of the rows it moved (./wgsl-split-iterations.ts), made the first time it is needed. Equal counts
+// encode what they did.
 
 import { ARGS_WORDS, IA_COLOR, IA_CONSTRAINTS, MAX_COLORS, PASS_STRIDE, WORKGROUP_SIZE } from '../../core/gpu-layout.ts';
 import { BODY_AUX_BINDING, IA_PCOLOR, SPARSE_COLOR_START } from './layout.ts';
@@ -26,6 +31,7 @@ import { limitParticlesWGSL, limitSolveWGSL } from './wgsl-strain-limit.ts';
 import { aeroParticlesWGSL } from './wgsl-aero.ts';
 import { dampParticlesWGSL } from './wgsl-damping.ts';
 import { bendParticlesWGSL, bendSolveWGSL } from './wgsl-bending.ts';
+import { SPLIT_DUAL_WGSL } from './wgsl-split-iterations.ts';
 
 const groups = (n: number): number => Math.ceil(n / WORKGROUP_SIZE);
 
@@ -54,6 +60,11 @@ export interface SolveInput {
   /** Records in the constraint table. */
   jointCount: number;
   iterations: number;
+  /**
+   * Iterations of the particle primal passes (STE-3653): `iterations` (the rigid primal's) unless split; the
+   * loop runs the larger, each kind's passes for its own count (see encode).
+   */
+  particleIterations: number;
   colorCap: number;
   /** Whether the colours from SPARSE_COLOR_START on run in the serial tail. */
   sparseTail: boolean;
@@ -117,6 +128,8 @@ export interface NativeSensorSolve {
   primalDirect?: GPUComputePipeline;
   primalParticlesDirect?: GPUComputePipeline;
   dualDirect?: GPUComputePipeline;
+  /** The module text the primal and dual came from (the split duals are made from it). */
+  code?: string;
 }
 
 export interface SolveStageOptions {
@@ -187,6 +200,10 @@ export class SolveStage3D {
   private primalSparse: GPUComputePipeline | null = null;
   private dual: GPUComputePipeline;
   private updateVelocities: GPUComputePipeline;
+  /** The module text `dual` came from (null: a custom solve module); the split duals are made from it. */
+  private dualCode: string | null;
+  /** The split-iteration duals (./wgsl-split-iterations.ts), made from `dualCode` the first time counts differ. */
+  private splitDuals: { code: string; particles: GPUComputePipeline; rigid: GPUComputePipeline } | null = null;
 
   /** One group per contact parity (the contacts and manifolds written this step are the parity's). */
   groups!: [GPUBindGroup, GPUBindGroup];
@@ -287,6 +304,7 @@ export class SolveStage3D {
       });
     }
     this.dual = pipes.dual;
+    this.dualCode = options.custom ? null : options.code;
     this.updateVelocities = pipes.updateVelocities;
     this.primalSparse = pipes.primalSparse ?? null;
     // The direct variants come from their own modules (the default modules' text is untouched)
@@ -349,7 +367,7 @@ export class SolveStage3D {
     const module = d.createShaderModule({ code });
     const layout = d.createPipelineLayout({ bindGroupLayouts: [this.solveLayout, this.passLayout] });
     const make = (entryPoint: string, m = module) => d.createComputePipeline({ label: entryPoint, layout, compute: { module: m, entryPoint } });
-    const pipes: NativeSensorSolve = { primal: make('primal'), dual: make('dual'), primalSparse: make('primalSparse') };
+    const pipes: NativeSensorSolve = { primal: make('primal'), dual: make('dual'), primalSparse: make('primalSparse'), code };
     if (this.particles) pipes.primalParticles = make('primalParticles', d.createShaderModule({ code: this.particleCode(true) }));
     if (this.directPrimal) {
       pipes.primalDirect = make('primalDirect', d.createShaderModule({ code: code + DIRECT_PRIMAL_WGSL }));
@@ -428,6 +446,7 @@ export class SolveStage3D {
     this.primalPasses[0] = { pipeline: primal, argsSlot: IA_COLOR, direct: primalDirect };
     if (particles) this.primalPasses[1] = particles;
     this.dual = dual;
+    this.dualCode = code;
     this.dualDirect = dualDirect;
     this.updateVelocities = updateVelocities;
     this.primalSparse = primalSparse;
@@ -438,8 +457,23 @@ export class SolveStage3D {
     this.primalPasses[0] = { pipeline: pipes.primal, argsSlot: IA_COLOR, direct: pipes.primalDirect ?? null };
     if (pipes.primalParticles) this.primalPasses[1] = { pipeline: pipes.primalParticles, argsSlot: IA_PCOLOR, direct: pipes.primalParticlesDirect ?? null };
     this.dual = pipes.dual;
+    this.dualCode = pipes.code ?? null;
     this.dualDirect = pipes.dualDirect ?? null;
     this.primalSparse = pipes.primalSparse;
+  }
+
+  /** The split-iteration duals for the current solve module, made once per module text (STE-3653). */
+  private splitDualPipelines(): { particles: GPUComputePipeline; rigid: GPUComputePipeline } {
+    const code = this.dualCode;
+    if (code === null) throw new Error('SolveStage3D: split iterations need the built-in solve module');
+    if (this.splitDuals?.code !== code) {
+      const d = this.device;
+      const module = d.createShaderModule({ code: code + SPLIT_DUAL_WGSL });
+      const layout = d.createPipelineLayout({ bindGroupLayouts: [this.solveLayout, this.passLayout] });
+      const make = (entryPoint: string) => d.createComputePipeline({ label: entryPoint, layout, compute: { module, entryPoint } });
+      this.splitDuals = { code, particles: make('dualParticleRows'), rigid: make('dualRigidRows') };
+    }
+    return this.splitDuals;
   }
 
   /** The solve groups over the storage's current buffers: `contacts[i]` and `manifolds[i]` are parity i's. */
@@ -529,12 +563,21 @@ export class SolveStage3D {
     // D2: the rigid primal (pass 0) and the rigid-only sparse tail are left out
     const first = s.rigidPrimal || primals.length < 2 ? 0 : 1;
     const dense = s.sparseTail ? SPARSE_COLOR_START : s.colorCap;
-    for (let it = 0; it < s.iterations; it++) {
-      let bound = direct ? primals[first].direct! : primals[first].pipeline;
+    // Split counts (STE-3653) in a solver with particle passes and a rigid primal; otherwise one count, as before
+    const split = s.particleIterations !== s.iterations && primals.length > 1 && first === 0;
+    const total = split ? Math.max(s.iterations, s.particleIterations) : s.iterations;
+    const splitDuals = split ? this.splitDualPipelines() : null;
+    for (let it = 0; it < total; it++) {
+      const rigid = !split || it < s.iterations;
+      const particles = !split || it < s.particleIterations;
+      // This iteration's primal passes: [from, to)
+      const from = rigid ? first : 1;
+      const to = particles ? primals.length : 1;
+      let bound = direct ? primals[from].direct! : primals[from].pipeline;
       pass.setPipeline(bound);
       for (let col = 0; col < dense; col++) {
         this.setPass(pass, col);
-        for (let p = first; p < primals.length; p++) {
+        for (let p = from; p < to; p++) {
           const primal = primals[p];
           const pipeline = direct ? primal.direct! : primal.pipeline;
           if (pipeline !== bound) {
@@ -546,12 +589,12 @@ export class SolveStage3D {
         }
       }
       if (s.sparseTail) {
-        if (s.rigidPrimal) {
+        if (s.rigidPrimal && rigid) {
           pass.setPipeline(this.primalSparse!);
           pass.dispatchWorkgroupsIndirect(this.storage.argsBuffer, ARGS_WORDS * 4);
         }
         // The tail is rigid-only: the other kinds' parts of its colours follow, colour by colour
-        for (let col = SPARSE_COLOR_START; primals.length > 1 && col < s.colorCap; col++) {
+        for (let col = SPARSE_COLOR_START; particles && primals.length > 1 && col < s.colorCap; col++) {
           this.setPass(pass, col);
           for (let p = 1; p < primals.length; p++) {
             pass.setPipeline(direct ? primals[p].direct! : primals[p].pipeline);
@@ -561,7 +604,11 @@ export class SolveStage3D {
         }
       }
       this.setPass(pass, s.colorCap);
-      if (s.dualWorkgroups !== null && this.dualDirect) {
+      if (splitDuals && !(rigid && particles)) {
+        // One kind moved this iteration: only the rows it moved a body of
+        pass.setPipeline(rigid ? splitDuals.rigid : splitDuals.particles);
+        pass.dispatchWorkgroupsIndirect(this.storage.argsBuffer, IA_CONSTRAINTS * 4);
+      } else if (s.dualWorkgroups !== null && this.dualDirect) {
         pass.setPipeline(this.dualDirect);
         pass.dispatchWorkgroups(s.dualWorkgroups);
       } else {
