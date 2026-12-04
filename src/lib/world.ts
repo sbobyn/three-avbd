@@ -20,7 +20,7 @@ import { B_ANGVEL, B_POS, B_ROT, B_VEL, BODY_FLOATS, BODY_DISABLED, BODY_COLD } 
 import { COLOR_WG } from '../core/gpu-layout.ts';
 import { decodeHinge, decodeJoint, decodeSwingTwist, type HingeState, type JointState, type SwingTwistState } from '../avbd3d/gpu/joints.ts';
 import { checkJointTuning } from '../avbd3d/gpu/wgsl-joint-tuning.ts';
-import { checkBreakBend, checkHingeLimits, checkHingeMotor, checkStrainLimit, checkSwingLimit, GpuSolver3D, gpuParams3D, unitRotation, type GpuCounters3D, type GpuSleep3D, type GpuStepOptions } from '../avbd3d/gpu/solver.ts';
+import { checkBreakBend, checkHingeLimits, checkHingeMotor, checkRayleighDamping, checkStrainLimit, checkSwingLimit, GpuSolver3D, gpuParams3D, unitRotation, type GpuCounters3D, type GpuSleep3D, type GpuStepOptions } from '../avbd3d/gpu/solver.ts';
 import { checkSleepParams } from '../avbd3d/gpu/sleeping.ts';
 import { defaultSleep, type SleepParams } from '../avbd3d/ref/sleep.ts';
 import { Particle, Rigid } from '../avbd3d/ref/body.ts';
@@ -2852,7 +2852,8 @@ export class World {
    * `anchor`) and world points, at least one end of each a particle. A particle tied to a rigid
    * body like a rope is a distance constraint (or an attachment at the particle), never a ball
    * joint with an offset on the particle: a particle has no rotation to carry an offset. Opt-in
-   * `strainLimit` (2026-12-03, STE-3653 D3-2): see DistanceOptions.strainLimit.
+   * `strainLimit` (2026-12-03, STE-3653 D3-2): see DistanceOptions.strainLimit. Opt-in `damping`
+   * (2026-12-04, STE-3653 D3-6): see DistanceOptions.damping.
    */
   addDistanceConstraints(set: ParticleSet, pairs: ArrayLike<number> | readonly (readonly [number, number])[], options: DistanceOptions): DistanceConstraints;
   addDistanceConstraints(pairs: readonly (readonly [DistanceEnd, DistanceEnd])[], options: DistanceOptions): DistanceConstraints;
@@ -2885,6 +2886,9 @@ export class World {
     const strainLimit = options!.strainLimit ?? 0;
     checkStrainLimit(strainLimit, what);
     if (strainLimit > 0 && stiffness === 'hard') throw new Error(`${what}: a strainLimit is for finite stiffness; a hard element already holds its length`);
+    const damping = options!.damping ?? 0;
+    checkRayleighDamping(damping, what);
+    if (damping > 0 && stiffness === 'hard') throw new Error(`${what}: damping is for finite stiffness; a hard element already holds its length`);
     const ends = pairs.map((pair, k): [PlacedEnd, PlacedEnd] => {
       if (!Array.isArray(pair) || pair.length !== 2) throw new TypeError(`${what}: pair ${k} has two ends`);
       const [a, b] = [this.distanceEnd(pair[0], what), this.distanceEnd(pair[1], what)];
@@ -2892,6 +2896,7 @@ export class World {
       if ('set' in a && 'set' in b && a.set === b.set && a.index === b.index) throw new Error(`${what}: pair ${k}: a particle to itself`);
       if ('body' in a && 'body' in b) throw new Error(`${what}: pair ${k}: at least one end is a particle`);
       if (strainLimit > 0 && ('body' in a || 'body' in b)) throw new Error(`${what}: pair ${k}: a strainLimit needs particles or world points at both ends, not a rigid body`);
+      if (damping > 0 && ('body' in a || 'body' in b)) throw new Error(`${what}: pair ${k}: damping needs particles or world points at both ends, not a rigid body`);
       return [a, b];
     });
     const rest = new Float32Array(ends.length);
@@ -2901,7 +2906,9 @@ export class World {
       if (!(r >= 0 && Number.isFinite(Math.fround(r)))) throw new RangeError(`${what}: rest is a finite length of at least 0 (one, or one per pair)`);
       rest[k] = r;
     }
-    const constraints = new DistanceConstraints(this, ends, stiffness, rest, strainLimit);
+    // The damping variant now, so a World that cannot hold it says so at the call
+    if (damping > 0) this.solver.enableDamping();
+    const constraints = new DistanceConstraints(this, ends, stiffness, rest, strainLimit, damping);
     this.pendingDistances.push(constraints);
     return constraints;
   }
@@ -2914,8 +2921,8 @@ export class World {
    * from where the particles are now (as the World knows them). The rest shape is flat: an element
    * added on a folded hinge pulls it flat (no curved rest yet). Opt-in: the World compiles the
    * bending variant of its solve, particle and topology modules at the first call. Placed at the
-   * next step. Measured on the M4 Max only
-   * (docs/FINDINGS.md, STE-3653 D3-4).
+   * next step. Opt-in `damping` (2026-12-04, STE-3653 D3-6): see BendingOptions.damping. Measured on
+   * the M4 Max only (docs/FINDINGS.md, STE-3653 D3-4, D3-6).
    */
   addBending(set: ParticleSet, quads: ArrayLike<number> | readonly (readonly [number, number, number, number])[], options: BendingOptions): BendingElements {
     const what = 'addBending';
@@ -2933,6 +2940,8 @@ export class World {
     if (!flat.length || flat.length % 4) throw new RangeError(`${what}: at least one element, four indices each`);
     const stiffness = options?.stiffness;
     if (typeof stiffness !== 'number' || !(stiffness > 0) || !Number.isFinite(Math.fround(stiffness))) throw new RangeError(`${what}: stiffness is finite and above 0 (N·m), not ${String(stiffness)}`);
+    const damping = options.damping ?? 0;
+    checkRayleighDamping(damping, what);
     for (const i of flat) this.checkParticle(set, i, what);
     const positions = this.particleState(set, 'positions');
     const at = (i: number) => positions.subarray(3 * i, 3 * i + 3);
@@ -2954,7 +2963,8 @@ export class World {
     }
     // The variant now, so a World that cannot hold bending says so at the call
     this.solver.enableBending();
-    const bending = new BendingElements(this, set, Uint32Array.from(flat), K, c, stiffness);
+    if (damping > 0) this.solver.enableDamping();
+    const bending = new BendingElements(this, set, Uint32Array.from(flat), K, c, stiffness, damping);
     this.pendingBends.push(bending);
     return bending;
   }
@@ -3531,7 +3541,7 @@ export class World {
           const [a, b] = 'point' in y ? [y, x] : [x, y];
           const index = (e: PlacedEnd) => ('point' in e ? -1 : 'body' in e ? e.body.index : slot(e.set, e.index));
           const anchor = (e: PlacedEnd) => ('point' in e ? e.point : 'body' in e ? e.anchor : [0, 0, 0]);
-          return { a: index(a), b: index(b), rA: anchor(a), rB: anchor(b), stiffness: stiffnessValue(d.stiffness), rest: d.rest[k], ...(d.strainLimit > 0 ? { limit: d.strainLimit } : {}) };
+          return { a: index(a), b: index(b), rA: anchor(a), rB: anchor(b), stiffness: stiffnessValue(d.stiffness), rest: d.rest[k], ...(d.strainLimit > 0 ? { limit: d.strainLimit } : {}), ...(d.damping > 0 ? { damping: d.damping } : {}) };
         });
         d.slots = this.solver.appendDistances(specs);
         this.distances.add(d);
@@ -3547,6 +3557,7 @@ export class World {
           K: b.K.subarray(4 * e, 4 * e + 4),
           c: b.c[e],
           stiffness: b.enabled ? b.stiffness : 0,
+          ...(b.damping > 0 ? { damping: b.damping } : {}),
         }));
         b.slots = this.solver.appendBends(specs);
         this.bends.add(b);

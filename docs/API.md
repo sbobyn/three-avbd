@@ -309,6 +309,17 @@ flowchart TD
   word that was already 0). Solve and topology bind groups stay at 8 storage buffers. With no aero
   element every module and buffer is byte-identical to `main` (`tests/aero.test.ts` checks the cloth
   fingerprint pinned on `967ed50`) ([Aerodynamics](#aerodynamics-d3-5-2026-12-04-ste-3653)).
+  Since STE-3653 D3-6 (2026-12-04, branch `ste-3653-damping` on `main` at `86a2a96`) a
+  distance or bending record may carry **Rayleigh damping** β (s) in `restStart.z`, a word both left 0.
+  A solver whose reference holds a damped element, or at its first damped `appendDistances` or
+  `appendBends` (`enableDamping`), compiles one more rewrite of named lines from
+  [`wgsl-damping.ts`](../src/avbd3d/gpu/wgsl-damping.ts): the particle primal only (each damped row adds
+  (β/dt) k to its Hessian and (β/dt) k ∂C·Δx to its gradient, Δx = x − x⁻, and a distance row's
+  damping force joins its geometric stiffness), after the strain-limit and
+  bending rewrites and before aero and position precision. No state, buffer, binding or dispatch; the
+  solve and topology modules are unchanged. With no damped element every module and buffer is
+  byte-identical (`tests/rayleigh-damping.test.ts` checks the cloth fingerprint pinned on `967ed50`)
+  ([Damping](#rayleigh-damping-d3-6-2026-12-04-ste-3653)).
   Since STE-3653 D3-7 (2026-12-04, source: branch `ste-3653-self-collision` on `main` at `e3e305c`)
   particles may collide with each other (self-collision C1): `CollisionStage3D.useSelfCollision`
   compiles the particle broadphase (any of its speculative and geometry variants) through
@@ -1005,7 +1016,7 @@ device, settings and provenance must accompany performance claims.
 | `src/avbd3d/gpu/targets.ts`, `wgsl-targets.ts` | Kinematic targets (D1-6, STE-3654, 2026-12-03): the `applyTargets` (before `warmStartJoints`) and `moveTargetAnchors` (after it) pre-passes, their layout and group, and the host copies of the target and link records; link kinds world anchor, fixed body, (D2-2, STE-3655, 2026-12-03) pinned particle and (D2-3, 2026-12-03) skinned pin and anchor, a head and influence records, driven by a skinned variant of the module compiled at the first; made only with `maxTargets > 0` |
 | `src/lib/target-poses.ts` | Target groups' bulk poses (D2-1, STE-3655, 2026-12-03): validation and packing of 7-number poses and column-major 4x4 matrices into a group's preallocated `Float64Array`, with no allocation per target (since D2-6, 2026-12-03: lengths by `Math.sqrt` of the sum of squares, `Math.hypot` only on over- or underflow, as `Math.hypot` boxed its arguments, ~300 B a matrix) |
 | `src/lib/skeleton-binding.ts` | Skeleton binding (D2-6, STE-3655, 2026-12-03): `SkeletonBinding` (`World.bindSkeleton`), bound bones to a target group, capsule/sphere/box proxies driven by their bones, pins and attachments of particles to bones or to a SkinnedMesh's skin weights remapped to the bound targets; public World API only |
-| `src/lib/cloth.ts`, `cloth-topology.ts` | Cloth (D3-1, STE-3653, 2026-12-03): `World.addCloth` and the `Cloth` handle (`cloth.ts`: option checks, painted attributes, masses, constraint groups, pins, `repaint`), and the pure host extraction behind it (`cloth-topology.ts`: weld, degenerate triangles, edges, hinges and bend pairs, area, one-rings for normals); public World API only, no solver, WGSL, buffer or descriptor row. Since D3-4 (2026-12-03) `bending` makes `World.addBending` elements on the hinges (`ClothBending` groups); the bending record, its WGSL variants (`avbd3d/gpu/wgsl-bending.ts`) and the CPU reference (`avbd3d/ref/bending.ts`) are the solver's. Since D3-5 (2026-12-04) `aero` makes `World.addAero` elements on the triangles (`cloth.aero`); the record, `avbd3d/gpu/wgsl-aero.ts` and `avbd3d/ref/aero.ts` are the solver's |
+| `src/lib/cloth.ts`, `cloth-topology.ts` | Cloth (D3-1, STE-3653, 2026-12-03): `World.addCloth` and the `Cloth` handle (`cloth.ts`: option checks, painted attributes, masses, constraint groups, pins, `repaint`), and the pure host extraction behind it (`cloth-topology.ts`: weld, degenerate triangles, edges, hinges and bend pairs, area, one-rings for normals); public World API only, no solver, WGSL, buffer or descriptor row. Since D3-4 (2026-12-03) `bending` makes `World.addBending` elements on the hinges (`ClothBending` groups); the bending record, its WGSL variants (`avbd3d/gpu/wgsl-bending.ts`) and the CPU reference (`avbd3d/ref/bending.ts`) are the solver's. Since D3-5 (2026-12-04) `aero` makes `World.addAero` elements on the triangles (`cloth.aero`); the record, `avbd3d/gpu/wgsl-aero.ts` and `avbd3d/ref/aero.ts` are the solver's. Since D3-6 (2026-12-04) `damping` passes Rayleigh damping to its finite distance groups and bending groups; the record word, `avbd3d/gpu/wgsl-damping.ts` and the reference's `damping` fields are the solver's |
 | `src/avbd3d/ref/hinge.ts`, the hinge text of `src/avbd3d/gpu/wgsl-solve.ts` | Hinges (STE-3336/3337/3338, 2026-12-03): the reference `Hinge` (opt-in: the oracle's forces are untouched) and the GPU variant it validates; `examples/hinges-scene.ts` (20-link chain, 200 ragdolls on stairs) through `World` |
 | `src/avbd3d/ref/swing-twist.ts`, the swing-twist text of `src/avbd3d/gpu/wgsl-solve.ts` | Swing-twist limits on ball joints (STE-3697, 2026-12-03): the reference `SwingTwist` (opt-in: the oracle's forces are untouched) and the GPU variant it validates (`tests-gpu/swing-twist.gpu.test.ts`); `examples/capsule-ragdolls-scene.ts` (200 capsule ragdolls on the hinge scenes' stairs) through `World` |
 | `src/avbd3d/gpu/collision-stage.ts` | The 3D collision stage's host (broadphase, contacts, args, refs and sensor layouts, pipelines and groups, collision encode over a `CollisionStorage`, the backend's context built there; 2026-12-03) |
@@ -1122,6 +1133,10 @@ preparation API also include the reference utilities they depend on.
   info `(T_AERO, x0, x1, 0)`, `J_AERO_ENDS` (`restStart.x`) the third particle x2 as a float of its slot
   and `restStart.y` −1, `J_AERO_DRAG` (`penLin.w`) the scale on the wind's pressure coefficient (0:
   off); every other word 0. Constants in `avbd3d/gpu/layout.ts`, not yet exported from `advanced`.
+  **Rayleigh damping (2026-12-04, STE-3653, D3-6; additive, version stays 2):** `J_DIST_DAMPING` on a
+  `T_DISTANCE` record and `J_BEND_DAMPING` on a `T_BEND` record, both `restStart.z`: β in seconds, 0
+  none (the word every existing record holds). Acts on a distance record only while its stiffness is
+  below HARD. Constants in `avbd3d/gpu/layout.ts`, not yet exported from `advanced`.
   **Particle contacts (2026-12-03, STE-3654, D1-5; version stays 2):** a manifold may name a
   particle slot, always as its higher slot (`ids.x`, since `particleBase` is above every rigid
   body), with a rigid body as `ids.y`, and one `SPHERE_FEATURE` contact point; never two
@@ -2500,7 +2515,7 @@ Opt-in, absent everywhere by default. Design and measurements: [CLOTH_DESIGN](CL
   matches the exact discrete droop within 0.09%; **far from the origin f32 positions stall stiff
   bending short of rest** (a strip 1 m up stopped up to 42% short), and stiff sheets converge slowly (a
   21 × 21 sheet at 20 iterations reaches 13% of its droop in 20 s while its kinetic energy reads
-  settled).
+  settled; the limiter is the iterations per simulated second, not the ramp or damping: D3-6 below).
 
 #### Aerodynamics (D3-5, 2026-12-04, STE-3653)
 
@@ -2542,6 +2557,50 @@ Opt-in, absent everywhere by default. Design, departures and acceptance: [CLOTH_
 - Cost (M4 Max only, [FINDINGS](FINDINGS.md) 2026-12-04): on the flag field at 10 iterations, aero adds
   1.0×, 1.29× and 1.24× the step time of the same flags without it at 16, 256 and 1,024 flags (3.2,
   7.6 and 32.5 ms a step for 2.8k, 45k and 180k particles); quadratic bending costs more than aero.
+
+#### Rayleigh damping (D3-6, 2026-12-04, STE-3653)
+
+```ts
+world.addDistanceConstraints(sheet, edges, { stiffness: 2e4, damping: 0.002 }); // β = 2 ms
+world.addBending(sheet, cloth.topology.hinges, { stiffness: 1e-3, damping: 0.002 });
+const cloth2 = world.addCloth(geometry, { stretch: 2e4, bending: 1e-3, damping: 0.002 });
+```
+
+Opt-in, absent or 0 everywhere. Design, acceptance and the convergence answer: [CLOTH_DESIGN](CLOTH_DESIGN.md)
+"D3-6 progress note"; measurements: [FINDINGS](FINDINGS.md) (M4 Max only).
+
+- `damping` β (seconds, finite, ≥ 0; negative, NaN, ±Infinity or an f32 overflow throws a
+  `RangeError`; `null`/`undefined` are absent) on `DistanceOptions` and `BendingOptions`:
+  stiffness-proportional (Rayleigh) damping. Each element resists its own rate of stretch (a distance
+  pair: the force −β k (n·(v_a − v_b)) along it) or of fold (bending: −β k c K_i Σ K_l v_l), v the
+  displacement over the step / dt, solved implicitly in the same Newton step: each row adds (β/dt) k to
+  its Hessian; a distance row's damping force also joins its geometric stiffness (without it a stiff
+  damped edge diverged). A rigid translation is never damped (nor a rigid turn of a pair). For a mode
+  of angular frequency ω it adds about βω/2 to the damping ratio, on top of backward Euler's own
+  (measured: a CPU oscillator's added ratio equal to backward Euler's exact prediction to three
+  figures, a GPU sheet's first mode 7–9% above it; `tests/rayleigh-damping-ref.test.ts`,
+  `tests-gpu/rayleigh-damping.gpu.test.ts`). So β ≈ 2ζ/ω for an added ratio ζ.
+- k is the material stiffness, not the ramping penalty: the damping coefficient β k is the same from
+  the first step, as a material's would be.
+- Throws on a distance with `stiffness: 'hard'` (a hard element already holds its length) and on a
+  rigid-body end (`{ body }`; the rows are in the particle primal only: particles and `{ point }`s). A
+  world point does not move. `DistanceConstraints.damping` and `BendingElements.damping` report it;
+  `setEnabled(false)` (stiffness 0) stops it with the element.
+- `addCloth({ damping })`: β on every finite stretch edge, cross spring (`bend`) and bending element
+  (`bending`); a hard stretch edge takes none; `repaint` keeps it.
+- Cost: the first damped element in a World recompiles the particle pipelines once; then no extra
+  dispatch, buffer or binding (each damped row is a few multiply-adds where its element is already
+  evaluated).
+- Solver level: `GpuSolver3D.appendDistances` and `appendBends` specs take `damping`;
+  `enableDamping`, `dampingCode`, `checkRayleighDamping`; the CPU reference's
+  `DistanceConstraint.damping` and `QuadraticBending.damping` (opt-in, the oracle unchanged at 0), which
+  the GPU is validated against. VBD mode (`solver.vbd`) ignores them.
+- What it does not do: it does not speed a creeping sheet to rest (that is the iterations per
+  simulated second, and damping slows it), and it does not damp a swing, a fall or a sway, which are
+  gravity's and rigid motions; it damps stretch and fold vibrations. It does not improve a
+  garment-like drape at 60 Hz (more peak strain, the drape moved by up to 0.06); there, 20 iterations
+  without damping settle near a 240 Hz reference and 40 (or 120 Hz × 20) hold the landing's peak strain
+  near 3% ([CLOTH_DESIGN](CLOTH_DESIGN.md) "D3-6 progress note").
 
 #### Self-collision (D3-7, 2026-12-04, STE-3653)
 
@@ -3183,8 +3242,7 @@ cloth.remove();                                                         // the s
 
 - `world.addCloth(geometry, options) → Cloth | null`. Everything is checked, and the masses and
   topology computed, before a particle slot is taken (null when the region has no run that long,
-  with nothing made). Options (a name not in this list throws; `damping` throws "not available
-  yet" naming the step that adds it):
+  with nothing made). Options (a name not in this list throws):
   `matrix` (Matrix4 or 16 numbers; default identity), `weld` (m, default `1e-5`; 0: equal positions
   only), `density` (kg/m², default 1) or `massPerVertex` (kg), `stretch` (N/m, ramped, default
   `2e4`; or `'hard'`), `strainLimit` (D3-2 follow-up, 2026-12-03, STE-3653: ε on every stretch
@@ -3195,7 +3253,9 @@ cloth.remove();                                                         // the s
   shear; bend springs never take it; `repaint` keeps it; with it absent or 0 a cloth World makes,
   writes and compiles what it did, `tests/cloth-strain-limit.test.ts`), `bend` (N/m of a cross spring between the two vertices opposite each
   interior edge, default 0: none), `bending` (N·m of quadratic bending on every hinge, default 0:
-  none; D3-4, [Bending](#bending-d3-3-and-d3-4-2026-12-03-ste-3653)), `aero` (`true` or
+  none; D3-4, [Bending](#bending-d3-3-and-d3-4-2026-12-03-ste-3653)), `damping` (β in s of Rayleigh
+  damping on every finite stretch edge, cross spring and bending element, default 0: none; a hard
+  stretch edge takes none; D3-6, [Damping](#rayleigh-damping-d3-6-2026-12-04-ste-3653)), `aero` (`true` or
   `{ drag }`: aerodynamic triangles in the World's wind, default none; D3-5,
   [Aerodynamics](#aerodynamics-d3-5-2026-12-04-ste-3653)), `selfCollision` (true or
   false, default false; D3-7, [Self-collision](#self-collision-d3-7-2026-12-04-ste-3653)), `thickness`
@@ -3271,8 +3331,8 @@ cloth.remove();                                                         // the s
   constraint handles dominate); the figures carry the other jobs' load and the first row of each
   size its JIT warm-up. The cost is linear in triangles; nothing is quadratic.
 - Limits: contact is per particle (vertex-only, as for any particle set); no strain limit (D3-2),
-  quadratic bending (D3-4), damping (D3-6) or self-collision (D3-7) (strain limits, bending and
-  aerodynamics have since been added: see their sections); a painted
+  quadratic bending (D3-4), damping (D3-6) or self-collision (D3-7) (strain limits, bending,
+  aerodynamics, self-collision and damping have since been added: see their sections); a painted
   `pin` or `mass` cannot be repainted; a soft follow is one `Attachment` a particle; a painted
   stiffness over many distinct values is rounded to `stiffnessLevels`; no scene-spec form of a
   cloth (D3-8); `ClothMesh` has no thickness offset or tangents. Cloth wants more iterations than
