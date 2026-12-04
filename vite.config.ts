@@ -52,6 +52,7 @@ export default defineConfig({
         exampleRagdollPile: 'examples/ragdoll-pile.html',
         exampleTerrain: 'examples/terrain.html',
         exampleFlagField: 'examples/flag-field.html',
+        exampleGarmentCrowd: 'examples/garment-crowd.html',
       },
     },
   },

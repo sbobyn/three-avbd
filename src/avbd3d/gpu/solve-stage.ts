@@ -222,7 +222,7 @@ export class SolveStage3D {
   private aero: boolean;
   private damping: boolean;
   private readonly bodyFrameInertia: boolean;
-  private readonly positionPrecision: PositionPrecision | null;
+  private positionPrecision: PositionPrecision | null;
 
   constructor(device: GPUDevice, storage: SolveStorage, options: SolveStageOptions) {
     this.device = device;
@@ -375,13 +375,14 @@ export class SolveStage3D {
    * variant (its own module, the new code with DIRECT_PRIMAL_WGSL). `strainLimit` (default: as the
    * stage has it) says whether `code` holds the strain-limit rows (GpuSolver3D.enableStrainLimits);
    * when it changes, primalParticles (and its direct variant) is remade with or without them; and
-   * `bending` likewise for the bending elements' rows (GpuSolver3D.enableBending), and `aero` for
-   * the aero elements' (GpuSolver3D.enableAero; particle rows only), and `damping` for the damping
-   * rows (GpuSolver3D.enableDamping; particle rows only). Every
+   * `bending` likewise for the bending elements' rows (GpuSolver3D.enableBending), `aero` for
+   * the aero elements' (GpuSolver3D.enableAero; particle rows only), `damping` for the damping
+   * rows (GpuSolver3D.enableDamping; particle rows only), and `positionPrecision` for the
+   * precision variant (GpuSolver3D: bending turns it on by default). Every
    * pipeline is made before any is adopted, so a failure leaves the stage as it was. Not for a
    * custom solve module.
    */
-  recompile(code: string, hinge: boolean, native: boolean, swingTwist = this.swingTwist, strainLimit = this.strainLimit, bending = this.bending, aero = this.aero, damping = this.damping): void {
+  recompile(code: string, hinge: boolean, native: boolean, swingTwist = this.swingTwist, strainLimit = this.strainLimit, bending = this.bending, aero = this.aero, damping = this.damping, positionPrecision = this.positionPrecision): void {
     if (this.custom) throw new Error('SolveStage3D: a custom solve module is not recompiled');
     const d = this.device;
     const module = d.createShaderModule({ code });
@@ -398,14 +399,15 @@ export class SolveStage3D {
     const directModule = this.directDual ? d.createShaderModule({ code: code + DIRECT_DUAL_WGSL + DIRECT_TAIL_WGSL }) : null;
     const dualDirect = directModule ? d.createComputePipeline({ label: 'dualDirect', layout: solveLayout, compute: { module: directModule, entryPoint: 'dualDirect' } }) : null;
     const primalTail = directModule ? d.createComputePipeline({ label: 'primalTail', layout: solveLayout, compute: { module: directModule, entryPoint: 'primalTail' } }) : null;
-    const was = { hinge: this.hinge, swingTwist: this.swingTwist, strainLimit: this.strainLimit, bending: this.bending, aero: this.aero, damping: this.damping };
-    const remakeParticles = this.particles && (strainLimit !== this.strainLimit || bending !== this.bending || aero !== this.aero || damping !== this.damping);
+    const was = { hinge: this.hinge, swingTwist: this.swingTwist, strainLimit: this.strainLimit, bending: this.bending, aero: this.aero, damping: this.damping, positionPrecision: this.positionPrecision };
+    const remakeParticles = this.particles && (strainLimit !== this.strainLimit || bending !== this.bending || aero !== this.aero || damping !== this.damping || positionPrecision !== this.positionPrecision);
     this.hinge = hinge;
     this.swingTwist = swingTwist;
     this.strainLimit = strainLimit;
     this.bending = bending;
     this.aero = aero;
     this.damping = damping;
+    this.positionPrecision = positionPrecision;
     let pipes: NativeSensorSolve | null = null;
     let particles: PrimalPass | null = null;
     try {
@@ -426,6 +428,7 @@ export class SolveStage3D {
         this.bending = was.bending;
         this.aero = was.aero;
         this.damping = was.damping;
+        this.positionPrecision = was.positionPrecision;
       }
     }
     this.prePasses.find((p) => p.label === 'warmStartJoints')!.pipeline = warmStartJoints;
