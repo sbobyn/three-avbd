@@ -99,7 +99,7 @@ test('every geometryContacts module rewrites into its CCD variant (WC-13), a pad
     const sites = 1 + Number(mesh) + Number(capsules || mesh) + Number(mesh) + Number(boxes || hulls || mesh);
     assert.equal(count(v, 'fn ccdTriPad('), 1, name);
     assert.equal(count(v, 'ccdTriPad(') - 1, sites, name);
-    assert.equal(count(v, 'var<private> ccdShift'), Number(boxes || hulls || mesh), name);
+    assert.equal(count(v, 'var<private> ccdKeep'), Number(boxes || hulls || mesh), name);
     assert.equal(count(v, 'fn ccdPiecesMeet('), Number(compounds), name);
     // Every staged header carries the speculative bit when its routine sweeps
     const headers = v.split('\n').filter((line) => line.includes('staging[at] = vec4u('));

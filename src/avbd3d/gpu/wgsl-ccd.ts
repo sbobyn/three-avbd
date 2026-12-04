@@ -26,9 +26,9 @@
 // Meshes, heightfields and compounds (WC-13 slice 2, ccdGeometryWGSL): the geometryContacts module's sweeping
 // bodies (dynamic compounds sweep too, from then on) are padded per triangle by their approach along its normal
 // (on the centre's side of a double-sided one) plus their turn, when their swept bounding sphere comes within
-// reach of it (ccdTriPad): spheres and capsules grow by it (their points stay on their own surfaces), boxes and
-// hulls meet the triangle lifted towards them by it, no further than just past their lowest vertex (polyPoint
-// puts the triangle's points back). A compound's children do as bodies of their shape against meshes; against a
+// reach of it (ccdTriPad): spheres and capsules grow by it (their points stay on their own surfaces); a box or
+// hull keeps the triangle face's points within it of the plane, and clear of the plane meets the face only (the
+// plane separates them), clipped where its sweep meets the plane. A compound's children do as bodies of their shape against meshes; against a
 // fixed body (compoundContacts) a round piece of the mover grows, else the fixed piece it meets, as above. Every
 // such manifold is staged speculative (header bit 0), and emitStaged pins no static-friction anchors for them.
 //
@@ -250,9 +250,6 @@ export function ccdContactsWGSL(code: string): string {
   return s;
 }
 
-/** How far past its lowest vertex a box's or hull's triangle is lifted (m): its points then clip as touching. */
-export const CCD_LIFT_OVER = 1e-4;
-
 /** The geometry module's CCD functions (WC-13): who sweeps, and per triangle by how much. */
 const GEOMETRY_WGSL = /* wgsl */ `${CCD_BODY_WGSL}
 /** The squared distance between segments p1 + s d1 and p2 + t d2 (s, t in [0, 1]; Ericson 5.1.9). */
@@ -322,12 +319,12 @@ fn ccdTriPad(p: vec3f, w: vec3f, turn: f32, e: f32, a: vec3f, b: vec3f, c: vec3f
 }
 `;
 
-/** Boxes and hulls against triangles: the sweep in the shape's frame (set per pair by polyContacts) and this triangle's lift. */
+/** Boxes and hulls against triangles: the sweep in the shape's frame (set per pair by polyContacts) and this triangle's pad (polyTriangle). */
 const GEOMETRY_POLY_WGSL = /* wgsl */ `
 var<private> ccdSweepS: vec3f;
 var<private> ccdTurnS: f32;
+var<private> ccdKeep: f32;
 var<private> ccdShift: vec3f;
-const CCD_LIFT_OVER = ${CCD_LIFT_OVER};
 `;
 
 /** Compound pieces against a fixed body's piece (compoundContacts). */
@@ -415,8 +412,17 @@ export function ccdGeometryWGSL(code: string): string {
     s = rewrite(
       s,
       '  let he = obbPad(vec3f(r, halfLength + r, r));\n',
-      sweep('mesh-local', 'qm') + '  let he = obbPad(vec3f(r, halfLength + r, r)) + vec3f(length(ccdW) + ccdR);\n',
+      sweep('mesh-local', 'qm') + '  let he = obbPad(vec3f(r, halfLength + r, r)) + vec3f(ccdR);\n  let ccdWC = qrotate(toCapsule, ccdW);\n',
       'the capsule\'s box',
+      m,
+      capsules,
+    );
+    s = rewrite(
+      s,
+      '    if (!obbTouches(qrotate(toCapsule, ta - pc), qrotate(toCapsule, tb - pc), qrotate(toCapsule, tc - pc), he)) { continue; }\n',
+      '    // CCD (WC-13): the box the capsule\'s box sweeps (its own axes)\n' +
+        '    if (!obbTouches(qrotate(toCapsule, ta - pc) - ccdWC * 0.5, qrotate(toCapsule, tb - pc) - ccdWC * 0.5, qrotate(toCapsule, tc - pc) - ccdWC * 0.5, he + abs(ccdWC) * 0.5)) { continue; }\n',
+      'the capsule\'s filter',
       m,
       capsules,
     );
@@ -440,44 +446,75 @@ export function ccdGeometryWGSL(code: string): string {
     if (has('childCapsuleContacts')) s = rewrite(s, 'select(0u, STAGED_COMPOUND_A, capsuleIsA)', 'select(0u, STAGED_COMPOUND_A, capsuleIsA) | select(0u, 1u, ccdOn)', 'the capsule child\'s header', m);
   }
 
-  // Boxes and hulls (bodies, compounds' box children): the shape's box covers the sweep; polyTriangle lifts a
-  // triangle the sweep approaches towards the shape, polyPoint puts its points back
+  // Boxes and hulls (bodies, compounds' box children): the shape's box covers the sweep; polyTriangle keeps the
+  // triangle face's points within the pad of its plane
   if (polys > 0) {
     s = rewrite(
       s,
       '  let he = obbPad(P.h);\n',
       '  // CCD (WC-13): the sweep (the shape\'s frame) and turn, when it sweeps (polyTriangle reads them)\n  let ccdOn = ccdMover(o);\n' +
         '  ccdSweepS = select(vec3f(0.0), qrotate(qconj(qo), ccdSweep(o)), ccdOn);\n  ccdTurnS = select(0.0, ccdTurn(o), ccdOn);\n' +
-        '  let he = obbPad(P.h) + vec3f(length(ccdSweepS) + ccdTurnS);\n',
+        '  let he = obbPad(P.h) + vec3f(ccdTurnS);\n',
       'the shape\'s box',
       m,
       polys,
     );
     s = rewrite(
       s,
-      'fn polyTriangle(P: GeoPoly, a: vec3f, b: vec3f, c: vec3f, flags: u32, meshDouble: bool, thickness: f32, tri: u32, S: ptr<function, PolySlots>) {\n',
-      'fn polyTriangle(P: GeoPoly, a0: vec3f, b0: vec3f, c0: vec3f, flags: u32, meshDouble: bool, thickness: f32, tri: u32, S: ptr<function, PolySlots>) {\n' +
-        '  // CCD (WC-13): the corners, lifted below\n  var a = a0;\n  var b = b0;\n  var c = c0;\n  ccdShift = vec3f(0.0);\n',
-      'polyTriangle',
+      '  var walk = meshBoxWalk(h, centre - ext, centre + ext);\n',
+      '  // CCD (WC-13): the walk and the filter cover the box the shape\'s box sweeps\n  let ccdWM = qrotate(toMesh, ccdSweepS);\n' +
+        '  var walk = meshBoxWalk(h, min(centre, centre + ccdWM) - ext, max(centre, centre + ccdWM) + ext);\n',
+      'the shape\'s walk',
       m,
+      polys,
+    );
+    s = rewrite(
+      s,
+      '    if (!obbTouches(a, b, c, he)) { continue; }\n',
+      '    if (!obbTouches(a - ccdSweepS * 0.5, b - ccdSweepS * 0.5, c - ccdSweepS * 0.5, he + abs(ccdSweepS) * 0.5)) { continue; }\n',
+      'the shape\'s filter',
+      m,
+      polys,
     );
     s = rewrite(
       s,
       '  let triSep = low - dot(a, nf);\n  if (triSep > 0.0) { return; }\n',
-      '  var triSep = low - dot(a, nf);\n' +
-        '  // CCD (WC-13): a shape clear of the triangle that sweeps towards it meets it lifted along nf by its pad\n' +
-        '  // (ccdTriPad), no further than CCD_LIFT_OVER past its lowest vertex; polyPoint puts the points back\n' +
+      '  let triSep = low - dot(a, nf);\n' +
+        '  // CCD (WC-13): a shape that sweeps towards the triangle keeps the triangle face\'s points within its pad\n' +
+        '  // (ccdTriPad) of the plane, not only those touching it. Clear of the plane (which then separates them, so its\n' +
+        '  // normal is the speculative one), the face only, when the pad reaches it, clipped where the sweep meets the\n' +
+        '  // plane (the triangle moved back along the sweep by that fraction of it, ccdShift: over a slope a body falling\n' +
+        '  // plumb is over another triangle along the normal); polyPoint puts the points back on the plane itself\n' +
+        '  ccdKeep = ccdTriPad(vec3f(0.0), ccdSweepS, ccdTurnS, length(P.h), a, b, c, meshDouble || (flags & TRI_DOUBLE_SIDED) != 0u);\n' +
         '  if (triSep > 0.0) {\n' +
-        '    let lift = min(ccdTriPad(vec3f(0.0), ccdSweepS, ccdTurnS, length(P.h), a, b, c, meshDouble || (flags & TRI_DOUBLE_SIDED) != 0u), triSep + CCD_LIFT_OVER);\n' +
-        '    if (lift > 0.0) {\n      ccdShift = nf * lift;\n      a += ccdShift;\n      b += ccdShift;\n      c += ccdShift;\n      tv = array<vec3f, 3>(a, b, c);\n      triSep -= lift;\n    }\n  }\n' +
-        '  if (triSep > 0.0) { return; }\n',
+        '    if (ccdKeep >= triSep) {\n' +
+        '      ccdShift = -ccdSweepS * min(triSep / max(-dot(ccdSweepS, nf), 1e-9), 1.0);\n' +
+        '      ccdKeep -= triSep - dot(ccdShift, nf);\n' +
+        '      let moved = array<vec3f, 3>(a + ccdShift, b + ccdShift, c + ccdShift);\n' +
+        '      if (!polyTriFace(P, moved, nf, deepest, tri, S)) { polyTriVertices(P, moved, nf, tri, S); }\n' +
+        '      ccdShift = vec3f(0.0);\n    }\n' +
+        '    return;\n  }\n',
       'the triangle\'s separation',
       m,
     );
     s = rewrite(
       s,
+      '      let dist = dot(poly[i], nf) - off;\n      if (dist > POLY_PLANE_EPSILON) { continue; }\n',
+      '      let dist = dot(poly[i], nf) - off;\n      if (dist > POLY_PLANE_EPSILON + ccdKeep) { continue; }\n',
+      'polyTriFace\'s points',
+      m,
+    );
+    s = rewrite(
+      s,
+      '    let dist = dot(p, nf) - off;\n    if (dist > POLY_PLANE_EPSILON) { continue; }\n',
+      '    let dist = dot(p, nf) - off;\n    if (dist > POLY_PLANE_EPSILON + ccdKeep) { continue; }\n',
+      'polyTriVertices\' points',
+      m,
+    );
+    s = rewrite(
+      s,
       'fn polyPoint(S: ptr<function, PolySlots>, i: u32, n: vec3f, nw: vec3f, q: vec3f, w: vec3f, key: u32) {\n',
-      'fn polyPoint(S: ptr<function, PolySlots>, i: u32, n: vec3f, nw: vec3f, q: vec3f, w0: vec3f, key: u32) {\n  // CCD (WC-13): the point on the triangle itself, not on the lifted one\n  let w = w0 - ccdShift;\n',
+      'fn polyPoint(S: ptr<function, PolySlots>, i: u32, n: vec3f, nw: vec3f, q: vec3f, w0: vec3f, key: u32) {\n  // CCD (WC-13): the point on the triangle itself, not on the moved one (polyTriangle)\n  let w = w0 - ccdShift;\n',
       'polyPoint',
       m,
     );
