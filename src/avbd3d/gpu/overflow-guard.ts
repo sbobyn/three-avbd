@@ -24,7 +24,7 @@
 // bindings), dispatched between the existing stages: no built-in module's text changes. A step
 // that does not overflow costs one single-thread dispatch and, holding, two early-exit passes over
 // the bodies and two over the joints; rewinding, those passes also copy each body slot's colour, and
-// three dispatches more: two indirect ones of no workgroups (the contact halves) and one thread (the counts).
+// one dispatch more, indirect and of no workgroups unless held (the contact half and the counts).
 
 import { C_CLASHES, C_CONTACTS, C_NUM_COLORS, C_OVERFLOW, C_PREV_CONTACTS, COUNTER_WORDS } from '../../core/gpu-layout.ts';
 import { BODY_FLOATS, C_HELD_STEPS, C_MANIFOLDS, C_OVERFLOW_STEPS, C_PREV_MANIFOLDS, C_STEP_HELD, CONTACT_WORDS, JOINT_FLOATS, MANIFOLD_WORDS } from './layout.ts';
@@ -53,8 +53,8 @@ fn latch() {
 @group(0) @binding(4) var<storage, read_write> heldJoints: array<vec4u>;${rewind ? `
 @group(0) @binding(5) var<storage, read_write> colors: array<u32>;
 @group(0) @binding(6) var<storage, read_write> heldColors: array<u32>;
-// Indirect workgroups of the contact rewind: manifolds, then contacts (none unless held)
-@group(0) @binding(7) var<storage, read_write> rewindArgs: array<u32, 6>;` : ''}
+// Indirect workgroups of the contact rewind (none unless held)
+@group(0) @binding(7) var<storage, read_write> rewindArgs: array<u32, 3>;` : ''}
 const BODY_VEC4S = ${BODY_FLOATS / 4}u;
 const JOINT_VEC4S = ${JOINT_FLOATS / 4}u;
 ${latch}
@@ -72,10 +72,11 @@ ${rewind ? `
 fn latchRewind() {
   let overflow = atomicLoad(&counters[${C_OVERFLOW}u]);
   atomicStore(&counters[${C_STEP_HELD}u], select(0u, 1u, overflow != 0u));
-  let m = select(0u, atomicLoad(&counters[${C_PREV_MANIFOLDS}u]), overflow != 0u);
-  let c = select(0u, atomicLoad(&counters[${C_PREV_CONTACTS}u]), overflow != 0u);
-  rewindArgs[0] = (m + ${WG - 1}u) / ${WG}u; rewindArgs[1] = 1u; rewindArgs[2] = 1u;
-  rewindArgs[3] = (c + ${WG - 1}u) / ${WG}u; rewindArgs[4] = 1u; rewindArgs[5] = 1u;
+  // One thread a record of the larger count, and one workgroup at least (its first thread sets the counts back)
+  let records = max(atomicLoad(&counters[${C_PREV_MANIFOLDS}u]), atomicLoad(&counters[${C_PREV_CONTACTS}u]));
+  rewindArgs[0] = select(0u, max(1u, (records + ${WG - 1}u) / ${WG}u), overflow != 0u);
+  rewindArgs[1] = 1u;
+  rewindArgs[2] = 1u;
   if (overflow == 0u) { return; }
   atomicAdd(&counters[${C_OVERFLOW_STEPS}u], 1u);
   atomicAdd(&counters[${C_HELD_STEPS}u], 1u);
@@ -125,27 +126,23 @@ function rewindContactsWGSL(): string {
 @group(0) @binding(4) var<storage, read> prevManifolds: array<u32>;
 
 @compute @workgroup_size(${WG})
-fn rewindManifolds(@builtin(global_invocation_id) gid: vec3u) {
-  if (gid.x >= atomicLoad(&counters[${C_PREV_MANIFOLDS}u])) { return; }
-  for (var k = 0u; k < ${MANIFOLD_WORDS}u; k++) { manifolds[gid.x * ${MANIFOLD_WORDS}u + k] = prevManifolds[gid.x * ${MANIFOLD_WORDS}u + k]; }
-}
-
-@compute @workgroup_size(${WG})
 fn rewindContacts(@builtin(global_invocation_id) gid: vec3u) {
-  if (gid.x >= atomicLoad(&counters[${C_PREV_CONTACTS}u])) { return; }
-  for (var k = 0u; k < ${CONTACT_WORDS}u; k++) { contacts[gid.x * ${CONTACT_WORDS}u + k] = prevContacts[gid.x * ${CONTACT_WORDS}u + k]; }
-}
-
-// After the copies: the next step takes these counts as last step's (beginFrame). What this step
-// found goes to C_CLASHES and C_NUM_COLORS, which beginFrame resets before anything reads them: the
-// host's readback takes it from there as storage demand (GpuSolver3D.readCounters)
-@compute @workgroup_size(1)
-fn rewindCounts() {
-  if (atomicLoad(&counters[${C_STEP_HELD}u]) == 0u) { return; }
-  atomicStore(&counters[${C_CLASHES}u], atomicLoad(&counters[${C_MANIFOLDS}u]));
-  atomicStore(&counters[${C_NUM_COLORS}u], atomicLoad(&counters[${C_CONTACTS}u]));
-  atomicStore(&counters[${C_MANIFOLDS}u], atomicLoad(&counters[${C_PREV_MANIFOLDS}u]));
-  atomicStore(&counters[${C_CONTACTS}u], atomicLoad(&counters[${C_PREV_CONTACTS}u]));
+  let i = gid.x;
+  if (i < atomicLoad(&counters[${C_PREV_MANIFOLDS}u])) {
+    for (var k = 0u; k < ${MANIFOLD_WORDS}u; k++) { manifolds[i * ${MANIFOLD_WORDS}u + k] = prevManifolds[i * ${MANIFOLD_WORDS}u + k]; }
+  }
+  if (i < atomicLoad(&counters[${C_PREV_CONTACTS}u])) {
+    for (var k = 0u; k < ${CONTACT_WORDS}u; k++) { contacts[i * ${CONTACT_WORDS}u + k] = prevContacts[i * ${CONTACT_WORDS}u + k]; }
+  }
+  // The next step takes these counts as last step's (beginFrame). What this step found goes to C_CLASHES and
+  // C_NUM_COLORS, which beginFrame resets before anything reads them: the host's readback takes it from there as
+  // storage demand (GpuSolver3D.readCounters). No other thread reads or writes these four words.
+  if (i == 0u) {
+    atomicStore(&counters[${C_CLASHES}u], atomicLoad(&counters[${C_MANIFOLDS}u]));
+    atomicStore(&counters[${C_NUM_COLORS}u], atomicLoad(&counters[${C_CONTACTS}u]));
+    atomicStore(&counters[${C_MANIFOLDS}u], atomicLoad(&counters[${C_PREV_MANIFOLDS}u]));
+    atomicStore(&counters[${C_CONTACTS}u], atomicLoad(&counters[${C_PREV_CONTACTS}u]));
+  }
 }
 `;
 }
@@ -187,10 +184,8 @@ export class OverflowGuard3D {
       });
       const rewindModule = device.createShaderModule({ label: 'overflow guard: contact rewind', code: rewindContactsWGSL() });
       const rewindPipeline = device.createPipelineLayout({ bindGroupLayouts: [this.rewindLayout] });
-      for (const entryPoint of ['rewindManifolds', 'rewindContacts', 'rewindCounts']) {
-        this.pipes[entryPoint] = device.createComputePipeline({ label: `overflow guard ${entryPoint}`, layout: rewindPipeline, compute: { module: rewindModule, entryPoint } });
-      }
-      this.rewindArgs = device.createBuffer({ label: 'overflow guard: rewind workgroups', size: 6 * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT });
+      this.pipes.rewindContacts = device.createComputePipeline({ label: 'overflow guard rewindContacts', layout: rewindPipeline, compute: { module: rewindModule, entryPoint: 'rewindContacts' } });
+      this.rewindArgs = device.createBuffer({ label: 'overflow guard: rewind workgroups', size: 3 * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT });
     }
   }
 
@@ -275,12 +270,8 @@ export class OverflowGuard3D {
     this.run(pass, 'restoreJoints', jointSlots);
     if (!this.rewinds) return;
     pass.setBindGroup(0, this.rewindGroups[parity]);
-    pass.setPipeline(this.pipes.rewindManifolds);
-    pass.dispatchWorkgroupsIndirect(this.rewindArgs!, 0);
     pass.setPipeline(this.pipes.rewindContacts);
-    pass.dispatchWorkgroupsIndirect(this.rewindArgs!, 12);
-    pass.setPipeline(this.pipes.rewindCounts);
-    pass.dispatchWorkgroups(1);
+    pass.dispatchWorkgroupsIndirect(this.rewindArgs!, 0);
   }
 
   private run(pass: GPUComputePassEncoder, name: string, slots: number): void {
