@@ -45,14 +45,21 @@ surface under it, vertically, less the 1 cm margin, at 10 s. Branch `ste-3343-po
   cm; 99.9th percentile 2.27 / 1.24 → 0.58 / 0.76 cm; 99th 0.45 / 0.44 → 0.37 / 0.40 cm. Its bounds are unchanged.
 - **Oracle and seams.** Case 2 against the changed oracle: mesh 20 feature mismatches of 11,894 matched contacts, 5
   count mismatches of 2,234 bodies; heightfield 13 of 12,616 and 6 of 2,230; normals within 8.4e-6 rad, depths 1.8e-6
-  m, points 6.7e-6 m (bounds unchanged). The fallback makes no ghost contact on flat seams: the sliding and tumbling
-  cases (WC-6 case 3, WC-8 case 8) log the same heights, speeds, headings and travel as before to the printed digit;
-  resting, stacking and WC-6's room pour (none lost, deepest 0.31 mm) pass unchanged. The case 2 logs count a
+  m, points 6.7e-6 m (bounds unchanged). The fallback makes no ghost contact on flat seams: run against WC-6's shader
+  on the same machine, the sliding, tumbling, resting and stacking cases (WC-6 cases 3 and 5, WC-8 cases 8 and 5,
+  both stacking cases) log the same values to the printed digit except three heightfield lines within 1e-5 (the
+  diagonal slide's heading 2.46e-6 → 2.49e-6 rad, the tumble's distance from its mesh run 1.72e-5 → 0 m, the diagonal
+  tumble's final height 0.19034 → 0.19029 m); WC-6's room pour: none lost, deepest 0.31 mm (0.29 before). The case 2 logs count a
   feature of 16-29 as a shape face, which now includes clipped triangle-face points (log only).
 - **Pins.** None changed: no pin covers the box and hull variants' text (`tests/mesh-variant.test.ts` pins the
   variant without them, `tests/heightfield.test.ts` the capsule and plain ones), so the authorised re-recording was
   not needed. Capsule, sphere, default and non-geometry modules are byte-identical.
-POUR_AB_PLACEHOLDER
+- **Step time, WC-6's room pour** (4,096 boxes and hulls, 10,800 triangles; quiet GPU, each run discarded when other
+  GPU work started during it): WC-6's shader 5.08-5.17 ms GPU a step (collision 3.53-3.60 ms) against 5.43-5.51
+  (collision 4.04-4.08) with the fix, about +6%, all in the collision phase. The fallback alone measured collision
+  3.93-3.99 ms and the keys alone 4.01-4.04 (one outlier each left out); each part also changes how the pile settles
+  (staged manifolds 804 → 826-837), so the cost is not cleanly split between the code and the pile. Reading each
+  point's identity once instead of twice (fewer hull reads) measured the same (4.09-4.11) and was not kept.
 - **Not fixed:** the shape's-face branch still keys by clip index (POLY_SHAPE_FACE + index): where the shape's face is
   the reference (walls, active edges) a key can move the same way. Not seen in the cases measured here.
 

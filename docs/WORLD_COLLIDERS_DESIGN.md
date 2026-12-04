@@ -1472,6 +1472,8 @@ Source: branch `ste-3343-poly-vertex-fallback` from `main` at `4235833`. Measure
   2,304 irregular hulls and octahedra on smooth terrain, as a heightfield and as a mesh: none lost, 99th percentile
   within 0.5 cm and deepest within 2 cm past the margin; WC-6's and WC-8's oracle, seam, resting, stacking and pour
   cases pass with unchanged bounds. No pin changed: none covers the box and hull variants' text.
+- **Cost:** WC-6's room pour about 6% slower on a quiet GPU (5.08-5.17 → 5.43-5.51 ms GPU a step, collision 3.53-3.60
+  → 4.04-4.08 ms); the pile also settles differently, so part of it may be the scene.
 - **Not done:** identity keys for the shape's-face branch; a key wider than 5 bits (bits 26-28 are the sensor bit
   and SDF ids).
 
