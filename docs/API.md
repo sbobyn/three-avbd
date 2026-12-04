@@ -39,7 +39,8 @@ flowchart TD
   Bake --> Fields[Fields, seeds, mass and inertia]
   Fields --> SDF[Opt-in SDF backend: atlas, candidates, contacts]
   Solver --> SDF
-  Collision --> Solve[GPU adjacency, coloring, primal / dual iterations]
+  Collision --> Guard[Overflow guard: count, or hold the step until storage grows]
+  Guard --> Solve[GPU adjacency, coloring, primal / dual iterations]
   Solve -. opt-in GpuSolverOptions.islands .-> Islands[Island labels diagnostic: union-find passes, readIslands]
   SDF --> Solve
   Solve --> Buffers[GPU body, joint and contact buffers]
@@ -93,7 +94,14 @@ flowchart TD
   include `argsColors`, which the topology encode takes from it. The remaining CPU scene, the
   broadphase configuration and statics upload, `writeParams`, the phase passes, the installed
   backend's ownership and the capacity policy (colour cap, rounds, fixed colours) stay in
-  `GpuSolver3D`. Since D1-3 (2026-12-03, STE-3654, [DEFORMABLES_DESIGN](DEFORMABLES_DESIGN.md)
+  `GpuSolver3D`. Since STE-3695 (2026-12-03) an opt-in
+  [`OverflowGuard3D`](../src/avbd3d/gpu/overflow-guard.ts) (`overflowGuard: 'count' | 'hold'`, its
+  own module and five-binding group) runs after the collision phase and after the solve: it counts
+  steps whose collision overflowed pair, manifold or contact storage in counter words 11 to 13 and,
+  holding, writes the bodies' and joints' records back as the step found them. `addBodies` on
+  adaptive storage sizes pairs, manifolds and contacts from the batch's overlapping pairs
+  ([`overlap-estimate.ts`](../src/avbd3d/gpu/overlap-estimate.ts)); `adapt` scales the demand an
+  upstream overflow hid. The World turns the guard on (`'hold'` adaptive, `'count'` fixed). Since D1-3 (2026-12-03, STE-3654, [DEFORMABLES_DESIGN](DEFORMABLES_DESIGN.md)
   §2) a `GpuSolver3D` built from a reference holding `Particle`s reserves a particle region in
   the body buffer (`maxParticles` slots from `particleBase`, a multiple of 256, at the top of
   `bodyCapacity`; rigid bodies keep `0 .. bodyCount`); its `TopologyStage` compiles a
@@ -944,6 +952,28 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
   runs headless (Node with Dawn, tests, workers).
 - `maxBodies` fixes the body buffer's size; adds past it fail and return `null`. Contacts,
   pairs, joints and colours grow on their own, through the existing `adapt()` readbacks.
+- Contact storage (STE-3695, 2026-12-03): bodies added before a step size pair, manifold and contact
+  storage from their overlapping pairs; after that it grows from a counters readback every 10
+  steps, which lands only when the application yields to the event loop. A step whose collision
+  finds more than storage holds is **held** on the GPU (adaptive storage): its bodies and joints are
+  left exactly as the step found them, so no contact is lost, and steps keep being held until a
+  readback has grown the storage (the World reads again at the next step once it has seen an
+  overflow). The cost: simulation time pauses for those steps (in a loop that awaits every step,
+  usually one to ten steps of a scene that outgrows its storage at once, such as a pour landing; a
+  loop that never yields holds until it does), plus a second copy of the body buffer (160 bytes a
+  `maxBodies` slot) and of the joint buffer, and four early-exit dispatches a step. Contact events
+  of a held step come from its incomplete contact set. Fixed storage, SDF collisions, and adaptive
+  storage that has reached the device's storage-binding limit are not held: those steps are solved
+  with the records that fit, as before, and counted (`overflowSteps` above `heldSteps`).
+  `World.create({ contactOverflowGuard: false })` turns the guard off: no guard module, passes or
+  copies are made (the World makes, writes and dispatches exactly what it did before STE-3695), the
+  sizing from added bodies and the one-readback growth still apply, and what is lost is the guarantee
+  and the count: an overflowing step is solved with the records that fit, so bodies can sink into or
+  pass through each other until a readback grows storage, and `overflowSteps` / `heldSteps` are null.
+  `world.contactStorage` gives `{ growth, capacity: { pairs, manifolds, contacts }, demand, overflowSteps,
+  heldSteps, step }` as of the last readback (`demand`: what that step asked for, records that did
+  not fit included); `await world.readContactStorage()` reads it now. The counts are kept on the
+  GPU every step, so no overflow between readbacks is missed.
 - `step()` advances one fixed step. `update(seconds)` runs the steps that time is owed, at
   most `maxSubsteps` (default 4). A non-finite `seconds` (`NaN`, `undefined`, ±Infinity) throws
   before the time owed changes; a negative one still counts as no time. Time owed beyond
@@ -1012,16 +1042,17 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
 - **`maxBodies`**: the body buffer's fixed size (160 bytes a body). Adds past it return `null`;
   disabled bodies still hold slots, and every step traverses up to the highest slot used, so size
   it near the real peak rather than far above it.
-  The solver sizes its first contact and manifold storage from it (at least four contacts and one
-  manifold a body) and grows both from a counters readback every few steps, so a scene that starts
-  in dense contact (a field of stacks) needs headroom: with `maxBodies` equal to the body count,
-  towers of a heavy slab on piers collapsed; at eight times it, they held
-  ([FINDINGS](FINDINGS.md#2026-12-03--showcase-pages-what-held-and-the-maxbodies-gap)).
+  Contact storage starts at four contacts and one manifold a `maxBodies` slot at least, and grows to
+  fit the bodies added before each step (see Contact storage above), so a scene that starts in
+  dense contact needs no headroom in `maxBodies` (before STE-3695 a field of towers with
+  `maxBodies` equal to its body count collapsed;
+  [FINDINGS](FINDINGS.md#2026-12-03--showcase-pages-what-held-and-the-maxbodies-gap)).
 - **`dt` and `maxSubsteps`**: there is no CCD, so a fast body moves `v·dt` a step unchecked; a
   smaller `dt` (e.g. 1/240 with `maxSubsteps = 8`) is the remedy for thin walls and fast shots.
 - **Fixed storage** (`storage: { growth: 'fixed', ... }`): every capacity explicit, checked
   against the device before allocation and never grown. Needed for `three-avbd/pool`; no growth
-  readbacks; overflow is dropped and counted rather than repaired, so size for the worst case. The
+  readbacks; overflow is dropped and counted (`world.contactStorage.overflowSteps`) rather than
+  repaired or held, so size for the worst case. The
   default adaptive storage grows contacts, pairs and joints on its own and suits most scenes. See
   [Body pools](BODY_LIFECYCLE.md#body-pools).
 
