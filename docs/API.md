@@ -1676,7 +1676,7 @@ read-only, and a new binding would take the primal past eight storage buffers. N
 (refused). Absent (or `{}`, or `updateGuard: false`), every module is the default's
 (`tests/stability-variant.test.ts`); behaviour is in `tests-gpu/update-guard.gpu.test.ts`.
 
-Making it the default (`BODY_UPDATE_GUARD = true`) changes the text of every default solve module, so 20 CPU tests
+Making it the default (`BODY_UPDATE_GUARD = true`) changes the text of every default solve module, so 28 CPU tests
 that pin module text fail and would be re-recorded (FINDINGS lists them); all 626 GPU tests pass with it on.
 
 ### Island sleeping (opt-in) — 2026-12-03, STE-3332

@@ -50,14 +50,16 @@ about 1e21 rad/s overflows the same way there). Nothing is counted: the solve mo
 primal is at eight storage buffers.
 
 **Why it ships off.** Any guard changes the text of every default solve module. Turned on as the default
-(`layout.ts BODY_UPDATE_GUARD = true`), 20 CPU tests fail (21 assertions), each pinning the module text of a default
-World or solver. The recorded log of one World differs in the solve module's text only: no buffer, write, layout,
-binding or dispatch changes. All pass again with it off (1,124 of 1,124 before this work's new test). The tests, by file:
-`bending` 141, `body-frame-inertia-variant` 187, `capsule-variant` 143, `cloth-strain-limit` 79, `damping` 79,
-`heightfield` 274, `islands` 151, `mesh-variant` 142, `particle-collision` 158, `self-collision` 113,
-`sensor-preparation` 205, `sleeping-gpu-host` 29, 38 and 43, `speculative-variant` 167 and 180, `strain-limit` 178 and 190,
-`world-anchors` 365, `world-particles` 137 and 328. Flipping it re-records those pins and changes nothing measured on
-the GPU.
+(`layout.ts BODY_UPDATE_GUARD = true`), 30 CPU tests fail (of 1,128): 28 pin the module text of a default World or
+solver, and 2 are this work's `stability-variant` tests, which assert the default is off. The recorded log of one
+World differs in the solve module's text only: no buffer, write, layout, binding or dispatch changes. All pass again
+with it off. The 28, by file and line: `bending` 141, `body-frame-inertia-variant` 187, `capsule-variant` 143,
+`cloth-strain-limit` 79, `gpu-particles` 291, `heightfield` 274, `islands` 151, `mesh-variant` 142,
+`particle-collision` 158, `position-precision-variant` 127, `self-collision` 113, `sensor-preparation` 240 and 303,
+`sleeping-gpu-host` 29, 38 and 43, `speculative-variant` 167 and 180, `strain-limit` 178, 190 and 245, `world-hinge`
+119, `world-particles` 137 and 328, `world-swing-twist` 131, 153, 163 and 171. (A first version of this entry said 20
+and listed a different set, from a run of an earlier form of the guard; re-measured 2026-12-04 on this branch.)
+Flipping it re-records those pins and changes nothing measured on the GPU.
 
 ## 2026-12-04 — Friction anisotropy and deep-contact recovery (STE-3702)
 
