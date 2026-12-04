@@ -370,6 +370,26 @@ So after D2 the particle path covers every standard collider; SDF bodies remain 
   restores the particle's mass. The change is in the targets module only, which compiles only with
   targets.
 
+*Correction, 2026-12-03 (D2-2, as built; the source wins where this section and it differ):*
+- **The solver item is `{ particle: k }`, a particle region slot**, not a `{ body }` branch:
+  `linkTarget(target, { particle: k }, { position })` requires the particle to have mass 0 when linked
+  (`setParticleMass(k, 0)` first, as `{ body }` requires a fixed body), and stores its body slot
+  (`particleBase + k`) in the record; `{ body }` still refuses a particle's slot. The record is the
+  existing 12-word one (`ids` kind 3, target, body slot, 0; `local`; `localRot` identity, unread), so
+  §5.2's head and influence records remain open: the fourth `ids` word is still 0 and the pass skips
+  kinds it does not know.
+- **Writing or releasing a particle slot drops its link** (`writeParticleSlots`,
+  `releaseParticleSlots`), as `releaseJoints` drops a joint's: a slot's next particle is never driven.
+- **Removing a pin starts the particle from rest.** `unlinkTarget` zeroes a pin's velocity, as it
+  does a body's, before the World gives the mass back; this section said only that the mass returns.
+- **`ParticleSet.isPinned` keeps meaning the set's own pin** (`pin`/`unpin`, or added with mass 0). A
+  pin attachment holds the particle at mass 0 whatever those say; the mass that returns is the set's
+  (0 if the set pins it). A particle has at most one pin.
+- **A batch `Attachment`** keeps `index` and `local` (the first particle's) and adds `indices`, `locals`
+  and `count`; a batch works for every `to` and stiffness, not only pins.
+- **Pins count as driven** for manifold reuse: a frame in which a pinning target moves is not a
+  reusing step, as for driven bodies (`World.drivenMoving`).
+
 ### 5.2 Skin weights across several bones
 
 A collar vertex follows a blend of bones. Linear blend skinning: `p = Σ wᵢ Tᵢ(localᵢ)`, where `Tᵢ`
@@ -654,6 +674,31 @@ the source and the design differ:
   interpolated poses mid-frame and 6.6e-7 m and 2.2e-7 rad at the frame's end at 4 steps a frame
   (D1-6 bound 1e-5), the same at 2 steps a frame over 30 frames, a teleport leaving the boxes at rest
   where an ordinary 3 m write is 181 m/s (`tests-gpu/world-target-groups.gpu.test.ts`).
+
+**D2-2 progress, 2026-12-03 (STE-3655; branch `ste-3655-d2-2-pins`, from `main` at `46a00a8`, with
+D2-1 merged in at `b1008c8`).** Implemented as §5.1 and §7.1 describe, with the corrections recorded
+at the end of §5.1: `LINK_PARTICLE` (3) in `layout.ts` and `three-avbd/advanced`; a pin branch in
+`wgsl-targets.ts` (`applyTargets`: the velocity onto `target ⊗ local` over the step, or the pose at
+rest on a teleport, skipped for a particle with mass); `linkTarget`/`unlinkTarget` with `{ particle }`;
+`world.attach(set, index | indices, target, { local?, stiffness: 'pin' })`. Reference: [API.md](API.md)
+"Pins and batch attach".
+- **Defaults unchanged.** No solve, collision or particle module changed; only the targets module's
+  WGSL text, which compiles only with targets. The solver-level fake-device test of a solver without
+  targets (`tests/gpu-targets.test.ts`) and the World fingerprints without particles or targets
+  (`tests/world-particles.test.ts`) pass unedited, and a new fingerprint of a D1-7 World with
+  particles, targets and every non-pin attachment kind equals `origin/main` at `46a00a8` apart from the
+  targets module's text.
+- **Case 7 (§9.2), measured on the M4 Max (Dawn; other GPU jobs running):** a pinned sheet corner on
+  a 0.5 m circle at π m/s, read back after every step and compared with the target's interpolated
+  pose: largest error 6.1e-12 m at 1 step a frame, 1.5e-8 m at 2, 2.2e-8 m at 4 (bound 1e-6 m;
+  D1-7's hard attachment trails by 1.1 cm at 2). A batch of 8 pins carrying an 8 × 8 sheet 1 m and
+  45 degrees: 1.2e-7 m. Teleport: pins on the new pose at exactly 0 m/s, the sheet 0.67 m/s at most in
+  the five steps after (an ordinary set of the same 0.5 m: 38.5 m/s). Unpinned particles, particles in
+  a reused pinned slot, and particles whose pinning target was removed fall as free particles
+  (5.5e-5 m from implicit Euler over 30 steps). Pins on D2-1 group members: 1.0e-7 m.
+- **Not done here:** skinned pins and anchors (D2-3); moving the whole cloth on a respawn (a teleport
+  moves only the pins; D2-6's `ParticleSet.transform`); a pin's lag on a walking skeleton (case 9,
+  D2-6). No bench: the solve path is unchanged and the bench cases have no targets.
 
 D2-1, D2-2 and D2-4 can proceed in parallel. Until D2-4 lands, D2-6 and the demo can use sphere
 chains, which need nothing new. Not in the sequence: lifting the fixed-storage or SDF refusals (§6)
