@@ -1637,7 +1637,49 @@ API.md "Compound hull parts"; measured values: FINDINGS "Compound hull parts".
   contacts module's. It never reuses a resting pair's last contacts, and it scales nearest matching by the
   non-geometry body's smallest side, not the smaller of both. A one-part compound therefore leaves its native twin's
   path after about 50 resting steps, by 1-4.4 cm. With both policies off in both worlds, the paths match. A possible
-  fix is to take the smaller of both bodies' sides; it is not built.
+  fix is to take the smaller of both bodies' sides; it is not built. *(Fixed 2026-12-04 by the next note.)*
+
+### 2026-12-04, STE-3343: WC-10, compound warm start
+
+Source: branch `ste-wc10-compound-warmstart` (`main` at `e377947`, merged with `43bcb63`). Measured values: FINDINGS
+"Compound warm start"; usage: API.md "Compound warm start".
+
+- **Built.** emitStaged's compound variant warm-starts a compound child pair against a body as the contacts module's
+  pairs do: it reuses a resting manifold, scales nearest matching by both bodies, and has no lone-contact rule. On by
+  default, as for native bodies.
+- **Parity.** A one-part compound follows its native body:
+  - bit for bit on meshes and heightfields;
+  - within 1 mm or the native body's own 1 µm spread against bodies.
+- **Blocked:** exact parity against bodies. The reused contact's C(x-) rounds differently in emitStaged than in the
+  contacts module's copy, and the reuse tolerance can tip on it.
+- **Next in WC-10:**
+  - hull vertex contacts for compound hull parts (STE-3702 made them the default for native hulls; the twin tests
+    turn them off);
+  - native hull bodies alongside compounds.
+
+### 2026-12-04, STE-3343: WC-10, hull vertex contacts for hull parts
+
+Source: branch `ste-wc10-hull-part-vertices` (`main` at `bfee84a`, merged with #241 and `c207236`). Measured values:
+FINDINGS "Compound hull vertex contacts"; usage: API.md "Compound hull vertex contacts".
+
+- **Built.** `hullVertexContacts` rewrites the hull part narrowphase too, keying vertex contacts exactly (bit 27). On
+  with the option's default; `false` gives the geometry modules of before.
+- **Twins back to defaults.** The compound-hulls and compound-warm-start hull twins no longer turn the option off.
+  With the policies off they match the native hulls to the bit, vertex contacts included.
+- **Next in WC-10:** native hull bodies alongside compounds, with the mixed pile's step time measured before the
+  refusal is lifted.
+
+### 2026-12-04, STE-3343: WC-10, native hulls beside compounds
+
+Source: branch `ste-wc10-native-hulls-compounds` (`main` at `f56a773`, merged with `ea46e4c`). Measured values:
+FINDINGS "Native hulls beside compounds"; usage: API.md "Native hulls beside compounds".
+
+- **Built.** A native hull body meeting a compound collides as a hull piece of the hull part variant (§3's "the other
+  body whole", now as its hull); World no longer refuses them together. Capsule parts still never meet hulls.
+- **Parity.** Bit-identical to the one-part compound of the same hull, with the policies off and with the defaults.
+- **Cost, accepted (lead, 2026-12-04).** A half-native pile steps 6-14% slower than the all-compound form; one-part
+  compounds are the faster way to mix hulls with compounds today. Not built: routing native hulls through the compound
+  path whenever compounds are present (see the PR's follow-ups).
 
 ### 2026-12-04, STE-3343: WC-12 (CCD first slice: speculative rigid contacts against fixed shapes)
 
@@ -1695,3 +1737,126 @@ Forced on across every World GPU test, other results changed (FINDINGS):
 5. **Two dynamic bodies.** Both pads add, and the pair is emitted once.
 6. **A follow-up outside CCD: boxes creeping down a wall** after a firm impact. This is existing friction behaviour,
    seen without CCD at 3 m/s.
+
+### 2026-12-04, STE-3343: WC-13 slice 2 (CCD against meshes and heightfields; compounds as movers)
+
+Source: branch `ste-3343-wc13-ccd-geometry`, from `main` at `578b71c` and merged with `main` at `e377947`.
+- Code: `ccdGeometryWGSL` and `ccdEmitStagedWGSL` in [`wgsl-ccd.ts`](../src/avbd3d/gpu/wgsl-ccd.ts);
+  `CollisionStage3D.useCcd` also remakes `geometryContacts` and `emitStaged`.
+- Tests: [`tests-gpu/ccd-geometry.gpu.test.ts`](../tests-gpu/ccd-geometry.gpu.test.ts) (case 9 against mesh walls and
+  a heightfield, edge misses, compounds against box and mesh walls, the compounds page's chairs and tables) and
+  [`tests/ccd-variant.test.ts`](../tests/ccd-variant.test.ts).
+- Measured values: FINDINGS "Continuous collision, second slice"; usage: API.md "Continuous collision, first slice"
+  (its "Meshes, heightfields and compounds" item).
+
+**As built, against §5 and WC-13 item 1.**
+- **No swept BVH or cell query of its own.** The existing triangle walks take a box from the start to the end of the
+  sweep; growing them in every direction reached the 64-triangle cap at 50 m/s.
+- **The pad is per triangle,** the approach along its normal plus the turn, and only where the swept bounding sphere
+  reaches the triangle. This keeps bodies passing an edge undeflected, as the swept-box test did in WC-12.
+- **Boxes and hulls** clip the triangle face where the sweep meets its plane, with no SAT while clear of the plane.
+- **Compounds sweep** (they were never movers in WC-12). A hull part (#233) against a fixed hull part gets no pad,
+  as hull against hull.
+
+**Acceptance as asked.**
+
+| Acceptance | Result |
+|---|---|
+| Bullets against a mesh wall (one-sided, double-sided, closed) | Met: none passes, all at the 10 mm margin |
+| Bullets against a heightfield | None passes; spheres at 200 m/s sink up to 38 mm on a slope in the step after impact, then recover |
+| Edge misses | Met: 0.000°, 100.00% of the speed |
+| The compounds page's thin legs through terrain | Met for fast drops (19 and 25 of 32 lost at 20 and 40 m/s without CCD, none with it) |
+| `ccd` on in the compounds page if it removes the lost bodies | Not done: its losses are slow sinkers (under 4.2 m/s) that CCD does not reach; 2,000: 1 lost off, 0 on; 10,000: 2-3 off, 2-4 on |
+| The tablecloth's flung props re-measured | 8 through the floor off, 7 with `ccd: true`, 3 with `minSpeed` 2; slice 2 does not touch its fixed boxes |
+
+**Next (WC-13, in order):** contact events ignore speculative manifolds until they push (slice 3); hull against
+fixed hull; rotation; two dynamic bodies.
+
+### 2026-12-04, STE-3343: WC-13 slice 3 (contact events and speculative contacts)
+
+Source: branch `ste-3343-wc13-ccd-events`, from `main` at `aeb2557`. Code: `src/lib/contacts.ts` (the `touching`
+pass and `ContactWatch.run`'s `open`) and `World`'s step. Tests:
+[`tests-gpu/ccd-events.gpu.test.ts`](../tests-gpu/ccd-events.gpu.test.ts). Values: FINDINGS "Contact events with
+continuous collision".
+
+**As built, against item 4 of the WC-12 proposal** ("a begin only when a contact's force is nonzero, or when its gap
+closes"):
+- **Gap closed, not force nonzero.** A pair touches at the first step that finds one of its contacts closed.
+  - Counting a pushing speculative contact gave the same early begin as before: in the step that closes the gap, it
+    pushes only the overshoot. The 5 m/s landing began at step 30 with 0.43 N·s.
+  - With the gap rule it begins at step 31 with 4.64 N·s. Without CCD it is step 31 at 5.07.
+- **The test** is that the contact's `c0x` is at most margin/(1 − α). An open contact stores (gap + margin)/(1 − α),
+  so it is above that for any gap > 0, and a closed one is at most the margin. No new buffer or binding: the value
+  rides in the events' uniform, in its unused last word.
+- **A separate pass.** It runs in its own touching pass (`OPEN_WGSL`), compiled at the first step with CCD on.
+  Without CCD, every module, write and event is as before, and the fake-device fingerprints are unchanged. A first
+  version that changed the default module's text failed six of them.
+
+**Acceptance.**
+
+| Acceptance | Result |
+|---|---|
+| The events test's landing with CCD on | Met: step 31, 4.64 N·s (bound 4-6.5) |
+| Slow landings with CCD on | Met: identical to a World without CCD |
+| Bullets at 50-200 m/s, box and mesh walls | One begin at the step after the stop; an end only after leaving the wall |
+| How hard, for bullets | Not met: 0.84 of m·v at 50 m/s, 0.67 at 100, 0 at 200 (the stopping step's share is lost) |
+
+### 2026-12-04, STE-3343: WC-11 (kinematic meshes)
+
+Source: branch `ste-3343-wc11-kinematic-meshes`, from `main` at `971a0ef`. Code: `src/lib/world.ts` (the refusals,
+and a mesh record's linear velocity). Tests:
+[`tests-gpu/kinematic-mesh.gpu.test.ts`](../tests-gpu/kinematic-mesh.gpu.test.ts), with the refusals in
+`tests/mesh-variant.test.ts` and `tests/heightfield.test.ts`. Values: FINDINGS "Kinematic meshes". Decision 7 (a),
+as the owner's lead approved it:
+- **A mesh moves as any fixed body.** `moveTo`, `Target.drive` and `set({ velocity, angularVelocity })` all work on
+  it.
+- **A heightfield never moves.** `moveTo`, `Target.drive`, and `set` or `reset` with a pose or a nonzero velocity
+  throw "heightfields are immovable".
+- **No relative CCD pad** (follow-up).
+- **One PR.**
+
+**What moves and how its velocity reaches contacts.**
+- `moveTo` and `Target.drive` give the fixed body a velocity each step, and `warmStartBodies` moves it by that
+  velocity, as for a box.
+- Its triangles stay in its own frame, so nothing is re-uploaded.
+- `geometryContacts` reads the mesh's pose (`qm`, `cm`) from its body record per pair per step. `emitStaged` stores
+  the anchor on the mesh (rB) in that frame and keeps it for a sticking contact. A carried body therefore follows
+  the mesh's motion through static friction.
+- No WGSL, layout or write changed. The one fix was host-side: `World.rigid()` built a mesh's (and a heightfield's)
+  record without its linear velocity, so `set({ velocity })` was lost, while the angular velocity, set afterwards,
+  survived. With no mesh moving, the record is as before (velocity 0), and every pin and fingerprint passes
+  unchanged.
+
+**The design note's checks, and how each was confirmed.**
+- **Pose read every step, nothing cached:** source (`wgsl-geometry.ts`'s `qm`, `cm`, and the broadphase's
+  `shapeOf`/`probeOf`, from `bodies[]`). A mesh set 20 m away catches a dropped box exactly as a mesh added there
+  does, and drops the box it carried.
+- **The broadphase box follows the record:** the same test, for a 1 m mesh (the grid) and an 8 m mesh (the large-body
+  list). `updateRefs` covers fixed bodies too, so contact reuse sees a moved mesh as moved.
+- **Static-friction anchors hold:** through a 2 s `moveTo` carry, the box's 4 contacts all stuck and kept their
+  anchors on the mesh to 0.0000 mm.
+- **Warm starts survive:** the same contacts kept their keys (triangle ids are mesh-local), and their normal force
+  stayed within 0.5% of m(g + ÿ).
+- **Sleep:** a moving fixed body (nonzero velocity) probes sleeping islands. Boxes asleep on a mesh woke within 12
+  steps under each driver.
+- **querySnapshot:** reads the pose back, and hits the moved mesh, as do GPU rays.
+
+**Continuous collision with a moving mesh.** CCD treats a moving mesh as still, as it treats every moving fixed body
+(only dynamic bodies are movers):
+- a mesh moving faster than `minSpeed` meets bodies discretely;
+- a fast mover's pad against it is sized from the mover's own sweep, as if the mesh were still.
+
+A wall moving into a resting 0.5 m box pushes it up to 20 m/s and passes over it at 40 m/s (0.67 m a step). Mesh,
+thin box and thick box walls behave the same, with CCD or without it.
+
+**Acceptance.**
+
+| Acceptance | Result |
+|---|---|
+| A box carried by a translating mesh platform as by a box platform, within 1 cm over 2 s | Met: 0.00 mm under `moveTo`, `set({ velocity })` and `Target.drive`; slip under 1 cm (3.6-5.4 mm) |
+| A turntable carries a box (slip under 2 cm, within 1 cm of a box turntable) | Met: 6.99 mm slip, the same as the box turntable's |
+| `moveTo`, then stop: the carried body settles | Met: 0.93 mm/s a second later (bound 1), 1.28 mm from where it stopped |
+| Sleeping bodies on a mesh that starts moving wake | Met: awake within 12 steps under each driver, carried 0.5 m |
+| `querySnapshot` hits the moved mesh | Met, and GPU rays, at its new top to 1e-5 m |
+| No mesh moved: modules byte-identical, pins unchanged | Met: no module or write changed; the full gate passes |
+| 1,000 and 10,000 boxes on a moving mesh (measured) | None lost through it; 1.09 and 1.32 ms a step (M4 Max), 11-15% over still, as for a box platform |

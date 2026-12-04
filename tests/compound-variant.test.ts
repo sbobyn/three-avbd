@@ -26,6 +26,8 @@ import { makeRaycastWGSL } from '../src/avbd3d/gpu/raycast.ts';
 import { packCompoundShape } from '../src/avbd3d/gpu/geometry-buffer.ts';
 import { convexHull } from '../src/avbd3d/hull.ts';
 import { emitStagedWGSL, makeEmitStagedWGSL, makeGeometryContactsWGSL } from '../src/avbd3d/gpu/wgsl-geometry.ts';
+import { compoundHullVertexContactsWGSL } from '../src/avbd3d/gpu/wgsl-hull-vertices.ts';
+import { ccdGeometryWGSL } from '../src/avbd3d/gpu/wgsl-ccd.ts';
 import { makeBroadphaseWGSL } from '../src/avbd3d/gpu/wgsl-collision.ts';
 import { geometryArgsWGSL } from '../src/avbd3d/gpu/wgsl-geometry.ts';
 import { DUMBBELL_PARTS, L_PARTS, shapeOf } from './helpers/compounds.ts';
@@ -161,33 +163,60 @@ test('hull parts: the first compiles the hull part variant once, on 8 storage bu
     else {
       assert.ok(withHulls.includes('fn collideHullPieces(') && !without.includes('collideHullPieces'), `variant ${k}: the hull part code`);
       assert.equal(withHulls.includes('fn geoPieceOf('), meshes, `variant ${k}: the parts' hull triangle code with meshes`);
+      // Hull vertex contacts (2026-12-04): the part narrowphase's kept points and repackHullFeature's clip, once each
+      const vertices = compoundHullVertexContactsWGSL(withHulls, true);
+      assert.equal(vertices.split('index[keep] = 128u + v;').length - 1, 1, `variant ${k}: the vertex contacts`);
+      assert.equal(vertices.split('Hull vertex contacts (compound-keys.ts HULL_VERTEX_INDEX)').length - 1, 1, `variant ${k}: their keys`);
+      assert.throws(() => compoundHullVertexContactsWGSL(without, true), /no longer holds hullFaceContact's kept points \(0 found/);
     }
   }
-  const f = fakeDevice(8);
-  const world = await World.create({ device: f.device, maxBodies: 16 });
-  world.addBox({ size: [10, 1, 10], position: [0, -0.5, 0], fixed: true });
-  world.step();
-  const before = f.modules.length;
-  const rock = world.addCompound({ parts: [hullPart(), { shape: 'box', size: [0.2, 0.2, 0.6], position: [0, 0, 0.4] }], position: [0, 1, 0] })!;
-  assert.equal(rock.shape, 'compound');
-  assert.deepEqual(f.modules.slice(before), [makeBroadphaseWGSL(false, false, true), geometryArgsWGSL, makeGeometryContactsWGSL(false, false, false, false, true, false, true), makeEmitStagedWGSL(true)], 'the hull part variant, compiled once');
-  assert.ok(layouts(f.log).every((l) => l.storage <= 8), 'at most 8 storage buffers a layout');
-  assert.equal(world.solver.hasCompoundHulls, true);
-  world.step();
-  // A second one and one without hull parts compile nothing
-  const settled = f.modules.length;
-  world.addCompound({ parts: [hullPart()], position: [2, 1, 0] });
-  world.addCompound({ parts: L_PARTS, position: [-2, 1, 0] });
-  world.step();
-  assert.deepEqual(compoundCode(f.modules.slice(settled)), []);
-  // A mesh: geometryContacts again, with the parts' hull triangle code
-  world.addStaticMesh(gridMesh(2, 2, 1));
-  world.step();
-  assert.equal(f.modules.filter((code) => code.includes('fn geometryContacts(')).at(-1), makeGeometryContactsWGSL(false, false, false, false, true, true, true));
-  // Capsules never meet hull parts
-  assert.throws(() => world.addCapsule({ radius: 0.1, halfLength: 0.3 }), /live compounds with hull parts/);
-  assert.throws(() => world.addCompound({ parts: DUMBBELL_PARTS }), /capsule and hull parts cannot meet/);
-  world.destroy();
+  // 2026-12-04 (STE-3343): hull parts take hull vertex contacts with the option (on by default, STE-3702), the
+  // geometry module compoundHullVertexContactsWGSL's; `hullVertexContacts: false` compiles the module of before, as
+  // this test pinned it then
+  for (const vertices of [false, true]) {
+    const geometry = (...args: Parameters<typeof makeGeometryContactsWGSL>) => compoundHullVertexContactsWGSL(makeGeometryContactsWGSL(...args), vertices);
+    const f = fakeDevice(8);
+    const world = await World.create({ device: f.device, maxBodies: 16, ...(vertices ? {} : { hullVertexContacts: false }) });
+    world.addBox({ size: [10, 1, 10], position: [0, -0.5, 0], fixed: true });
+    world.step();
+    const before = f.modules.length;
+    const rock = world.addCompound({ parts: [hullPart(), { shape: 'box', size: [0.2, 0.2, 0.6], position: [0, 0, 0.4] }], position: [0, 1, 0] })!;
+    assert.equal(rock.shape, 'compound');
+    assert.deepEqual(f.modules.slice(before), [makeBroadphaseWGSL(false, false, true), geometryArgsWGSL, geometry(false, false, false, false, true, false, true), makeEmitStagedWGSL(true)], 'the hull part variant, compiled once');
+    assert.ok(layouts(f.log).every((l) => l.storage <= 8), 'at most 8 storage buffers a layout');
+    assert.equal(f.modules.some((code) => code.includes('Hull vertex contacts (compound-keys.ts HULL_VERTEX_INDEX)')), vertices);
+    assert.equal(world.solver.hasCompoundHulls, true);
+    world.step();
+    // A second one and one without hull parts compile nothing
+    const settled = f.modules.length;
+    world.addCompound({ parts: [hullPart()], position: [2, 1, 0] });
+    world.addCompound({ parts: L_PARTS, position: [-2, 1, 0] });
+    world.step();
+    assert.deepEqual(compoundCode(f.modules.slice(settled)), []);
+    // A mesh: geometryContacts again, with the parts' hull triangle code
+    world.addStaticMesh(gridMesh(2, 2, 1));
+    world.step();
+    assert.equal(f.modules.filter((code) => code.includes('fn geometryContacts(')).at(-1), geometry(false, false, false, false, true, true, true));
+    // Capsules never meet hull parts
+    assert.throws(() => world.addCapsule({ radius: 0.1, halfLength: 0.3 }), /live compounds with hull parts/);
+    assert.throws(() => world.addCompound({ parts: DUMBBELL_PARTS }), /capsule and hull parts cannot meet/);
+    world.destroy();
+  }
+  // With CCD on too (STE-3343 WC-13 slice 2, 2026-12-04): both rewrites, CCD's first then the hull vertex contacts (the
+  // contacts modules' order; the two commute on every hull part variant)
+  {
+    const f = fakeDevice(8);
+    const world = await World.create({ device: f.device, maxBodies: 16, ccd: { minSpeed: 2 } });
+    world.addBox({ size: [10, 1, 10], position: [0, -0.5, 0], fixed: true });
+    world.addCompound({ parts: [hullPart(), { shape: 'box', size: [0.2, 0.2, 0.6], position: [0, 0, 0.4] }], position: [0, 1, 0] });
+    world.step();
+    const code = f.modules.filter((m) => m.includes('fn geometryContacts(')).at(-1)!;
+    const plain = makeGeometryContactsWGSL(false, false, false, false, true, false, true);
+    assert.equal(code, compoundHullVertexContactsWGSL(ccdGeometryWGSL(plain), true));
+    assert.equal(code, ccdGeometryWGSL(compoundHullVertexContactsWGSL(plain, true)));
+    assert.ok(code.includes('Hull vertex contacts (compound-keys.ts HULL_VERTEX_INDEX)') && code.includes('index[keep] = 128u + v;') && code.includes('CCD (WC-13)'));
+    world.destroy();
+  }
   // A world whose compounds have no hull part keeps the variant it had
   const g = fakeDevice(8);
   const plain = await World.create({ device: g.device, maxBodies: 16 });
@@ -286,15 +315,30 @@ test('refusals that remain, each changing nothing; meshes, heightfields and part
     assert.ok(world.addCompound({ parts: L_PARTS }), 'with a mesh and a heightfield');
   }
   {
-    // A compound first: meshes and heightfields are accepted after it, native hulls refused; box-fallback hulls are boxes
-    const { world } = await make({}, 9);
+    // A compound first: meshes and heightfields are accepted after it, and native hulls (2026-12-04, STE-3343: until
+    // then refused, "native hulls are not collided with them yet"), which compile the compound variant that collides
+    // hulls as hulls; box-fallback hulls are boxes
+    const { f, world } = await make({}, 9);
     const L = world.addCompound({ parts: L_PARTS })!;
     assert.ok(world.addStaticMesh(gridMesh(2, 2, 1)));
     assert.ok(world.addHeightfield({ heights: new Array(9).fill(0), rows: 3, columns: 3, size: [2, 2] }));
-    assert.throws(() => world.addHull({ points: [0, 0, 0, 0.4, 0, 0, 0, 0.4, 0, 0, 0, 0.4] }), /native hulls are not collided with them yet/);
+    assert.equal(world.solver.hasCompoundHulls, false);
+    assert.ok(world.addHull({ points: [0, 0, 0, 0.4, 0, 0, 0, 0.4, 0, 0, 0, 0.4] }), 'a native hull beside a compound');
+    assert.equal(world.solver.hasCompoundHulls, true);
+    world.step();
+    const geometry = f.modules.filter((code) => code.includes('fn geometryContacts(')).at(-1)!;
+    assert.ok(geometry.includes('fn collideHullPieces(') && geometry.includes('A native hull body (2026-12-04)') && geometry.includes('index[keep] = 128u + v;'), 'the hull variant, with native hulls as hull pieces');
     assert.throws(() => L.setSensor(true), /a compound cannot be a sensor/);
-    L.remove();
-    assert.ok(world.addHull({ points: [0, 0, 0, 0.4, 0, 0, 0, 0.4, 0, 0, 0, 0.4] }), 'native hulls once no compound is left');
+    // Capsule parts still never meet native hulls
+    assert.throws(() => world.addCompound({ parts: DUMBBELL_PARTS }), /capsule and hull parts cannot meet/);
+  }
+  {
+    // Capsule parts first: native hulls refused while they are live
+    const { world } = await make({}, 9);
+    const dumbbell = world.addCompound({ parts: DUMBBELL_PARTS })!;
+    assert.throws(() => world.addHull({ points: [0, 0, 0, 0.4, 0, 0, 0, 0.4, 0, 0, 0, 0.4] }), /live compounds with capsule parts/);
+    dumbbell.remove();
+    assert.ok(world.addHull({ points: [0, 0, 0, 0.4, 0, 0, 0, 0.4, 0, 0, 0, 0.4] }), 'once no capsule part is left');
   }
   {
     const { world } = await make({}, 8);
@@ -302,9 +346,18 @@ test('refusals that remain, each changing nothing; meshes, heightfields and part
     assert.ok(world.addHull({ points: [0, 0, 0, 0.4, 0, 0, 0, 0.4, 0, 0, 0, 0.4] }), 'a box-fallback hull collides as its box');
   }
   {
+    // A native hull first: a compound after it (2026-12-04; until then refused, "compounds and native hulls are not
+    // collided yet") compiles the compound variant that collides hulls as hulls, once
     const { f, world } = await make({}, 9);
     world.addHull({ points: [0, 0, 0, 0.4, 0, 0, 0, 0.4, 0, 0, 0, 0.4] });
-    await unchanged(world, f, () => world.addCompound({ parts: L_PARTS }), /compounds and native hulls are not collided yet/);
+    world.step();
+    const before = f.modules.length;
+    assert.ok(world.addCompound({ parts: L_PARTS }), 'a compound beside a native hull');
+    assert.equal(world.solver.hasCompoundHulls, true);
+    world.step();
+    const geometry = f.modules.slice(before).filter((code) => code.includes('fn geometryContacts('));
+    assert.deepEqual(geometry, [compoundHullVertexContactsWGSL(makeGeometryContactsWGSL(false, false, false, false, true, false, true), true)], 'the hull variant, compiled once');
+    await unchanged(world, f, () => world.addCompound({ parts: DUMBBELL_PARTS }), /capsule and hull parts cannot meet/);
   }
   {
     const { world } = await make({ maxParticles: 16 });

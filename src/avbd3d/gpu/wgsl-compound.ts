@@ -31,8 +31,11 @@
 // module: against boxes and hulls by collidePoly, against spheres (sphere bodies, particles, sphere children) by
 // sphereHull; capsules never meet it (World refuses them together, as where hulls are native). Its contact keys are
 // compound-keys.ts compoundHullKey's. Against meshes and heightfields it is childPolyContacts with its hull
-// (polyContactsText `childHulls`). Variants without the flag are the text they were. Not here yet: native hull bodies
-// against compounds (World refuses them together).
+// (polyContactsText `childHulls`). Variants without the flag are the text they were. With hullVertexContacts (on by
+// default, 2026-12-04) the solver compiles this variant through wgsl-hull-vertices.ts compoundHullVertexContactsWGSL:
+// a hull part's face contacts keep the incident shape's vertices as a native hull's do, keyed exactly
+// (compound-keys.ts HULL_VERTEX_INDEX). Not here yet: native hull bodies against compounds (World refuses them
+// together).
 
 import { CAPSULE_WGSL, CLOSEST_SEGMENT_PARAMS_WGSL } from './wgsl-capsule.ts';
 import { makeBoxNarrowphaseWGSL } from './wgsl-collision.ts';
@@ -303,7 +306,7 @@ fn isCompound(i: u32) -> bool {
   return geometry[u32(SHAPE_GEOMETRY - bodies[i].angVel.w + 0.5)].x == COMPOUND_KIND;
 }
 
-/** A whole body as the contacts module collides it: spheres and particles as spheres, capsules, anything else as its box. */
+/** A whole body as the contacts module collides it: spheres and particles as spheres, capsules, ${hulls ? 'native hulls as hulls, ' : ''}anything else as its box. */
 fn bodyPiece(i: u32) -> Piece {
   var P: Piece;
   P.b = makeBox(i);
@@ -311,7 +314,13 @@ fn bodyPiece(i: u32) -> Piece {
   let shape = bodies[i].angVel.w;
   P.kind = PIECE_BOX;
   if (shape == SHAPE_SPHERE || shape == SHAPE_PARTICLE) { P.kind = PIECE_SPHERE; }
-  if (shape == SHAPE_CAPSULE) { P.kind = PIECE_CAPSULE; }
+  if (shape == SHAPE_CAPSULE) { P.kind = PIECE_CAPSULE; }${hulls ? `
+  // A native hull body (2026-12-04): SHAPE_HULL + its record's header offset, the record a hull part's (the geometry
+  // buffer is the hull buffer), its box its principal box
+  if (shape >= SHAPE_HULL - 0.5) {
+    P.kind = PIECE_HULL;
+    P.hull = u32(shape - SHAPE_HULL + 0.5);
+  }` : ''}
   P.friction = bodies[i].pos.w;
   P.child = 0u;
   P.reach = bodies[i].moment.w;
@@ -413,8 +422,10 @@ ${meshes ? `  // A static mesh or heightfield: the children against its triangle
     compoundGeometryContacts(pr, b, a);
     return;
   }
-  // Native hulls are not collided with compounds yet (World refuses them together)
-  if (bodies[a].angVel.w >= SHAPE_HULL || bodies[b].angVel.w >= SHAPE_HULL) { return; }` : `  // Static meshes, heightfields and native hulls are not collided with compounds here (World refuses them together)
+${hulls ? `  // Native hulls collide as hull pieces (bodyPiece, 2026-12-04)` : `  // Native hulls are not collided with compounds yet (World refuses them together)
+  if (bodies[a].angVel.w >= SHAPE_HULL || bodies[b].angVel.w >= SHAPE_HULL) { return; }`}` : hulls ? `  // Static meshes and heightfields are not collided with compounds here (World refuses them together); native hulls
+  // are, as hull pieces (bodyPiece, 2026-12-04)
+  if ((!ca && isGeometry(a)) || (!cb && isGeometry(b))) { return; }` : `  // Static meshes, heightfields and native hulls are not collided with compounds here (World refuses them together)
   if ((!ca && isGeometry(a)) || (!cb && isGeometry(b)) || bodies[a].angVel.w >= SHAPE_HULL || bodies[b].angVel.w >= SHAPE_HULL) { return; }`}
   var ha = 0u;
   var hb = 0u;

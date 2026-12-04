@@ -112,7 +112,9 @@ flowchart TD
   one size formula, usage, ping-pong, growth, stage access, stability), and both the solver's
   allocations and [`storage-budget.ts`](../src/avbd3d/gpu/storage-budget.ts) size from it.
   `WorldOptions.storage` (typed there) reaches the solver as its `fixed` plan or, with adaptive `perBody`
-  (opt-in, STE-3699, 2026-12-04), as its starting `capacity` (per body slot × slots), which `World` computes.
+  (opt-in, STE-3699, 2026-12-04), as its starting `capacity` (per body slot × slots), which `World` computes;
+  `perBody.staged` (2026-12-04, STE-3702) becomes `capacity.staging`, the floor `fitStaging` keeps the geometry
+  staging buffer at once a static mesh, heightfield or compound stages.
   `GpuSolver3D.buffers()` (PR 2) hands out the live stable buffers with a `generation`; the
   table, records, flag and key bits and the live-view type are exported from `advanced`. Since
   PR 3 (2026-12-03) the solver holds a [`SolverStorage3D`](../src/avbd3d/gpu/solver-storage.ts)
@@ -142,7 +144,14 @@ flowchart TD
   holding, writes the bodies' and joints' records back as the step found them. `addBodies` on
   adaptive storage sizes pairs, manifolds and contacts from the batch's overlapping pairs
   ([`overlap-estimate.ts`](../src/avbd3d/gpu/overlap-estimate.ts)); `adapt` scales the demand an
-  upstream overflow hid. The World turns the guard on (`'hold'` adaptive, `'count'` fixed). Since D1-3 (2026-12-03, STE-3654, [DEFORMABLES_DESIGN](DEFORMABLES_DESIGN.md)
+  upstream overflow hid. The World turns the guard on (`'hold'` adaptive, `'count'` fixed). Since
+  STE-3729 (2026-12-04, source `main` at `c207236` plus the `ste-3729-held-step-determinism` branch) an
+  opt-in `'rewind'` (`World.create({ contactOverflowGuard: 'rewind' })`; adaptive storage, not with sleep)
+  holds as `'hold'` does and also gives back the colour state (saved after collision, before the
+  colouring that starts from it) and the contact half the held step wrote (last step's half copied over
+  it by a second module with one group per parity, one dispatch made indirectly with workgroups the latch
+  writes, none unless held; its first thread sets the counts back). Eight bindings in the guard group,
+  five in the rewind group; `'hold'` and `'count'` compile the text they did. Since D1-3 (2026-12-03, STE-3654, [DEFORMABLES_DESIGN](DEFORMABLES_DESIGN.md)
   §2) a `GpuSolver3D` built from a reference holding `Particle`s reserves a particle region in
   the body buffer (`maxParticles` slots from `particleBase`, a multiple of 256, at the top of
   `bodyCapacity`; rigid bodies keep `0 .. bodyCount`); its `TopologyStage` compiles a
@@ -256,6 +265,10 @@ flowchart TD
   solver or World without it compiles what it did (the module pins above pass unedited; checked again against `main`
   at `ba29914` on every module of 16 fake-device World scenarios; `tests/ccd-variant.test.ts`;
   [Continuous collision](#continuous-collision-first-slice-wc-12-2026-12-04-ste-3343)).
+  Since WC-13 slice 2 (2026-12-04, source branch `ste-3343-wc13-ccd-geometry` from `main` at `578b71c`, merged with
+  `e377947`) `useCcd` also remakes `geometryContacts` and `emitStaged`, when the World has them, through
+  `ccdGeometryWGSL` and `ccdEmitStagedWGSL`: meshes, heightfields and compounds get the same speculative contacts,
+  and dynamic compounds sweep. Without `ccd` both compile what they did.
   Since STE-3723 (2026-12-04, source branch `ste-3723-particle-margin` from `main` at `3bea34a`) opt-in
   `particleMarginFraction` (`GpuSolverOptions`, `WorldOptions`; particle solvers only) makes `CollisionStage3D` pass
   every contacts module it compiles (after `hullVertexContactsWGSL`) and both `emitStaged` variants through
@@ -602,7 +615,7 @@ flowchart TD
     Cc --> Sv3
     G3 -->|"particleContactDistance > 0"| Cs[broadphase and contacts:<br/>speculative particle variants;<br/>distance in Params.up.w]
     Cs --> Sv3
-    G3 -->|"ccdMinSpeed > 0"| Cd[broadphase and contacts:<br/>CCD rewrites, wgsl-ccd.ts;<br/>threshold in Params.fineGrid.w]
+    G3 -->|"ccdMinSpeed > 0"| Cd[broadphase, contacts, geometryContacts<br/>and emitStaged: CCD rewrites, wgsl-ccd.ts;<br/>threshold in Params.fineGrid.w]
     Cd --> Sv3
     G3 -->|"distance code from the reference"| M3[solve module:<br/>none, particles or rigid]
     M3 --> Sv3
@@ -620,7 +633,8 @@ flowchart TD
   D1-6 branch (STE-3654) with its two passes, 2026-12-03. The capsule node: `main` at `46a00a8` plus
   the `ste-3340-capsule` branch (STE-3340), 2026-12-03. The speculative node: `main` at `caf203c` plus
   the `ste-3655-speculative-contacts` branch (STE-3655, D2-5), 2026-12-03. The CCD node: `main` at `bff294c` plus
-  the `ste-3343-wc12-speculative` branch (STE-3343 WC-12), 2026-12-04.
+  the `ste-3343-wc12-speculative` branch (STE-3343 WC-12), 2026-12-04; its geometryContacts and emitStaged: `main`
+  at `e377947` plus the `ste-3343-wc13-ccd-geometry` branch (STE-3343 WC-13 slice 2), 2026-12-04.
 - **One `SceneSpec`** (plain data, hashed, dimension-tagged) replaces the separate reference,
   bench, comparison and SDF scene registries. 2D and 3D both use it.
 - **One backend contract** in the harness replaces the comparison `Adapter`. Revised
@@ -1095,7 +1109,7 @@ device, settings and provenance must accompany performance claims.
 | `src/avbd3d/ref/swing-twist.ts`, the swing-twist text of `src/avbd3d/gpu/wgsl-solve.ts` | Swing-twist limits on ball joints (STE-3697, 2026-12-03): the reference `SwingTwist` (opt-in: the oracle's forces are untouched) and the GPU variant it validates (`tests-gpu/swing-twist.gpu.test.ts`); `examples/capsule-ragdolls-scene.ts` (200 capsule ragdolls on the hinge scenes' stairs) through `World` |
 | `src/avbd3d/gpu/collision-stage.ts` | The 3D collision stage's host (broadphase, contacts, args, refs and sensor layouts, pipelines and groups, collision encode over a `CollisionStorage`, the backend's context built there; 2026-12-03) |
 | `src/core/` | Dimension-neutral GPU helpers shared by the 2D and 3D pipelines: shared layout constants and WGSL, prefix scan, topology kernels (2026-12-02); `topology-stage.ts`, the topology stage's host (layout, pipelines, bind groups, adjacency and colouring encode over a `TopologyStorage`; used by the 3D and 2D solvers, 2D since PR 7 part 1, 2026-12-03); `buffer-spec.ts`, the buffer descriptor's row type, record helpers and label, usage and scan-size functions that both dimensions' descriptor tables use (2026-12-03) |
-| `src/scene/` | Scene spec: plain versioned scene data, hash and JSON (`spec.ts`, no solver imports), and the reference snapshots and loaders (`reference3d.ts`, `reference2d.ts`). Not a package entry point (2026-12-02; see [SCENE_SPEC](SCENE_SPEC.md)). Version 2 adds optional 3D `particles`, `elements` (`distance`, `attachment`), `materials` and `targets`, built by the 3D reference loader only; the Rapier backend refuses them, and the GPU backend refuses `materials` and `targets` since D1-4 and only `materials` since D1-6 (2026-12-03, STE-3654); version 3 (D2-7, 2026-12-03, STE-3655) adds capsule bodies, hinges, `particleSets`, target `track`s, `targetGroups`, `drives`, `'pin'` and skinned attachments and `particleContactDistance`; `world3d.ts` (`createSceneWorld`, `loadSceneIntoWorld`) builds a spec into a `World` through the public API, and `reference3d.ts` builds capsules and hinges and refuses the rest, naming the entry |
+| `src/scene/` | Scene spec: plain versioned scene data, hash and JSON (`spec.ts`, no solver imports), and the reference snapshots and loaders (`reference3d.ts`, `reference2d.ts`). Not a package entry point of its own (2026-12-02; see [SCENE_SPEC](SCENE_SPEC.md)); since STE-3346 (2026-12-04) the root entry exports `spec.ts`'s API and types and `World.load` (`world3d.ts` `loadWorld`), and `world.describe()` writes a World back as a spec (`src/lib/describe.ts`, slice 2). Version 2 adds optional 3D `particles`, `elements` (`distance`, `attachment`), `materials` and `targets`, built by the 3D reference loader only; the Rapier backend refuses them, and the GPU backend refuses `materials` and `targets` since D1-4 and only `materials` since D1-6 (2026-12-03, STE-3654); version 3 (D2-7, 2026-12-03, STE-3655) adds capsule bodies, hinges, `particleSets`, target `track`s, `targetGroups`, `drives`, `'pin'` and skinned attachments and `particleContactDistance`; `world3d.ts` (`createSceneWorld`, `loadSceneIntoWorld`) builds a spec into a `World` through the public API, and `reference3d.ts` builds capsules and hinges and refuses the rest, naming the entry |
 | `src/harness/` | Dev-only harness. `backend.ts`: the backend contract and the AVBD GPU, AVBD reference and Rapier backends ([BACKEND_CONTRACT](BACKEND_CONTRACT.md)). `trial.ts`: the trial definition, record and runner; metrics `timing`, `final-state`, `counters` and `settling` (per-step speed series, kept in the record's optional `series`). `trial-file.ts`: a record's JSON text (the optional `series` is checked too), deterministic file name and field-by-field reader (no Node imports). `trial-write.ts`: writes records to a directory, never overwriting (Node only). `trials.ts`: named lists of trial definitions, run by `pnpm trials` (`scripts/run-trials.ts`, which fills the record's environment from `scripts/git-provenance.ts` and the Dawn adapter and writes to the untracked `trials/`). `scenes.ts`: one list of every playground, bench and comparison scene, each producing a scene spec; comparison scenes take the options `jitter`, `jitterSeed` and `sdf` (2026-12-02). `avbd-world-3d` (D2-7, 2026-12-03, STE-3655): the backend that loads a scene spec into a `World` (`src/scene/world3d.ts`) and steps it on the spec's track clock, for the version 3 features `avbd-gpu-3d` refuses. `interaction.ts`: the interaction helper over a backend (`BackendInteraction3D`: picks from its snapshot, adds through its `commands` capability) (2026-12-03) |
 | `src/interaction/` | Dev-only pick, drag and shoot for a running 3D scene, written once (2026-12-03, STE-3648). `interaction3d.ts`: `Interaction3D` over any `Interactive3D` (poses, body sizes and masses, `Commands3D`), `pickBodies`, `ball`, `box`; no solver imports. `commands3d.ts`: `Commands3D` on the CPU reference and the GPU solver, shared by the harness's backends and the playground's sims. Moved out of `src/harness/` so the playground's sims (in `src/avbd3d/`) do not import the harness |
 | `src/queries/` | Independent CPU triangle BVH and shape queries |
@@ -1157,7 +1171,12 @@ preparation API also include the reference utilities they depend on.
 - `three-avbd` on npm. ESM only, with type declarations. Peer dependency `three >= 0.186` (it
   uses `three/webgpu` and `three/tsl`). No other runtime dependencies.
 - **`three-avbd`**: the stable surface described below (`World`, body and joint handles,
-  `BodyMesh`).
+  `BodyMesh`). Since STE-3346 (2026-12-04, additive) it also exports `World.load` and the scene
+  spec API: `validateSceneSpec`, `sceneSpecToJSON`, `sceneSpecFromJSON`, `sceneHash`,
+  `sceneSpecVersion`, `SCENE_SPEC_VERSION*` and the spec and loader types (see "Loading a scene"); slice 2
+  adds `world.describe()`, `World.DescribeError` and the `DescribeOptions` and `DescribeGap` types.
+  STE-3733 slice 1 (2026-12-04, additive) adds `SCENE_SPEC_VERSION_WORLD` (4) and the `SwingTwistSpec`
+  type (see "Scene spec version 4").
 - **`three-avbd/advanced`**: the escape hatch. It exports `GpuSolver3D` (with the reference
   `Solver`, `Rigid` and `sphere` it's seeded from), the body and joint buffer layout, the contact and manifold record layout and the counters, hull shapes (`hull`, `convexHull`, `hullFromTriangles`), a decoder for a joint read back (`decodeJoint`), and the device and buffers of a `World`, for people writing their own compute
   passes over the bodies (the voxel city's blast shader). No stability promise in 0.x.
@@ -1384,6 +1403,9 @@ renderer.setAnimationLoop((now) => {
 Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
 [Body lifecycle](BODY_LIFECYCLE.md).
 
+- `World.load(spec, { renderer | device, ... })`: a new World holding a scene spec, with its handles
+  (STE-3346, 2026-12-04; see "Loading a scene"). `world.describe()` is the reverse: the World as a spec,
+  or `World.DescribeError` listing what a spec cannot hold (see "Describing a World").
 - `World.create({ renderer | device, maxBodies, gravity?, dt?, iterations? })`. With a renderer,
   it uses the renderer's GPUDevice, which zero-copy drawing requires. With a bare `device` it
   runs headless (Node with Dawn, tests, workers).
@@ -1407,6 +1429,15 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
   sizing from added bodies and the one-readback growth still apply, and what is lost is the guarantee
   and the count: an overflowing step is solved with the records that fit, so bodies can sink into or
   pass through each other until a readback grows storage, and `overflowSteps` / `heldSteps` are null.
+  `contactOverflowGuard: 'rewind'` (opt-in, STE-3729, 2026-12-04; adaptive storage, not with sleep):
+  which records fit an overflowing step depends on thread timing, and a held step leaves the next step
+  its contact half (read as last step's: warm start and reuse) and its colours, so under `true` a run
+  with a held step diverges from another of the same scene from that step on. `'rewind'` gives both
+  back: a run repeats bit for bit through held steps (the ccd pour and the compound pile at default
+  storage, `tests-gpu/overflow-rewind.gpu.test.ts`), and a held step's contacts no longer carry its
+  incomplete solve's penalties forward. Its readback reports the held step's manifold and contact counts
+  only where no storage upstream overflowed (last step's otherwise) and adapts no colours. FINDINGS
+  2026-12-04 "Held steps leave nothing behind"; M4 Max only.
   Geometry Worlds (STE-3699, 2026-12-04, source branch `ste-3699-held-steps` from `main` at `dd337c8`): with a
   static mesh or heightfield, each step first keeps the geometry staging buffer at 1.5 staged manifolds a body slot
   and particle in use (`STAGING_PER_BODY` in [`solver.ts`](../src/avbd3d/gpu/solver.ts) `fitStaging`), and manifold
@@ -1427,7 +1458,11 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
   `storage: { growth: 'adaptive', perBody: { pairs?, manifolds?, contacts? } }` starts each count at that many a body
   slot (`maxBodies`, plus `maxParticles`) where that is more than the above (World passes it as the solver's
   `capacity`; manifolds are capped at the pairs). It is a starting size only: `adapt` still grows storage past it, and
-  absent, the World allocates and runs exactly as before. The scale showcase page uses `{ manifolds: 4, contacts: 6 }`
+  absent, the World allocates and runs exactly as before. `perBody.staged` (2026-12-04, STE-3702) does the same for the
+  geometry staging buffer (manifolds staged a step by static meshes, heightfields and compounds; default 1,024, or 1.5 a
+  body in use). A run in which no step overflows holds none, and is then the same every time on a device: a held
+  step keeps the contact records that fitted, which depend on thread timing (FINDINGS 2026-12-04 "Two chaotic tests
+  made deterministic"). The scale showcase page uses `{ manifolds: 4, contacts: 6 }`
   (its `STORAGE`): no step held at 10,000 or 100,000 in any of the three loops, and no reallocation. Cost against
   the default's start: nothing at 1,000 bodies (the minimums cover it), +4.9 MiB at 10,000, +48 MiB at 100,000; against
   the default after it has grown in the pour, 1.2 MiB and 13 MiB less (10.9 against 12.1 MiB, 107.8 against 121.2).
@@ -1552,8 +1587,10 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
   seeds. Tetrahedra, octahedra, prisms and box-shaped hulls already find every vertex. Launches from crowds (a
   separate property) stay chaotic either way; with the trust region (`stability: { trustRegion }`) as well, 0-1
   bodies of 4,096 were lost per seed, against 13-15 sinking with the trust region alone. Hulls against boxes, spheres
-  and hulls only: hull-triangle contacts (meshes, heightfields) are WC-6's code and unchanged, and so are compound hull
-  parts (WC-10, `geometryContacts`' own hull narrowphase, which the variant does not rewrite). **This changed the
+  and hulls only: hull-triangle contacts (meshes, heightfields) are WC-6's code and unchanged. Compound hull parts
+  (WC-10, `geometryContacts`' own hull narrowphase) were left out when this was written; since 2026-12-04 (STE-3343)
+  the same option rewrites that narrowphase too ([Compound hull vertex
+  contacts](#compound-hull-vertex-contacts-wc-10-2026-12-04-ste-3343)). **This changed the
   default behaviour of hull bodies** on 2026-12-04: a default World's hulls rest on their lowest vertices instead of
   sinking (FINDINGS 2026-12-04 "Update guard and hull vertex contacts on by default"). Measured on an M4 Max only.
   The CPU reference collides a hull as its bounding box, so it is no oracle here; `tests-gpu/hull-vertices.gpu.test.ts` checks exact geometry.
@@ -1580,10 +1617,11 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
   repaired or held, so size for the worst case. The
   default adaptive storage grows contacts, pairs and joints on its own and suits most scenes. See
   [Body pools](BODY_LIFECYCLE.md#body-pools).
-- **Starting contact storage** (`storage: { growth: 'adaptive', perBody: { manifolds, contacts, pairs } }`, opt-in,
-  STE-3699): adaptive storage sized from the start for a pile, per body slot, then grown as usual. For scenes that
-  pour or pile many bodies at once between yields (see Contact storage above); `{ manifolds: 4, contacts: 6 }` held
-  no step of the scale showcase's pour.
+- **Starting contact storage** (`storage: { growth: 'adaptive', perBody: { manifolds, contacts, pairs, staged } }`,
+  opt-in, STE-3699; `staged` 2026-12-04, STE-3702): adaptive storage sized from the start for a pile, per body slot,
+  then grown as usual. For scenes that pour or pile many bodies at once between yields (see Contact storage above);
+  `{ manifolds: 4, contacts: 6 }` held no step of the scale showcase's pour. Sized so that no step is held, a run is
+  repeatable (the ccd pour and compound pile tests rely on it).
 
 How these compare with Rapier's defaults: [three-avbd vs Rapier](COMPARISON.md).
 
@@ -1668,7 +1706,7 @@ const world = await World.create({ device, maxBodies, joints: { alpha: 0.9, load
 // or on the solver: new GpuSolver3D(device, ref, { joints: { alpha: 0.9 } })
 ```
 
-Absent, `{}` or `{ loadPenalty: 0 }`, a World or solver compiles exactly the module it did
+Absent, `{}`, `{ loadPenalty: 0 }` or `{ limitFloor: 0 }`, a World or solver compiles exactly the module it did
 (byte for byte, `tests/joint-tuning.test.ts`; fake-device logs in `tests/world-hinge.test.ts`).
 Given, the solve module (and the hinge variant, and the native-sensor modules) is compiled through
 [`wgsl-joint-tuning.ts`](../src/avbd3d/gpu/wgsl-joint-tuning.ts), which rewrites named lines and
@@ -1686,12 +1724,36 @@ custom solve module (`shaders.solve`: refused). `World.create` validates it befo
   ragdolls. 2 keeps a 10:1 cantilevered hinge within 0.70 mm and 0.19° at World defaults
   (4.57 mm and 3.59° without), 100:1 within 2.50 mm and 0.28°. It stiffens limits and ball
   joints on impact too: in the 200-ragdoll scene, 1 leaves 300 or more hinges past a limit by 10°.
+- **`limitFloor`** s ≥ 0 (2026-12-04, STE-3702; source `main` at `43bcb63` plus the
+  `ste-3702-pinched-limb-hinge` branch): a hinge limit row's penalty is floored at s·m/dt², m the
+  lighter end's mass (a fixed end does not count), at the warm start, cold and carried (the dual
+  update ramps it from there as before), as a contact row is floored at m/dt² (`FLAG_MASS_PENALTY`). The default floor is the lighter end's moment about
+  the axis over (dt L)², L the limit's torque arm, which a torso hanging from a forearm on a stair
+  pulls through: 66.3° past the elbow's limit in the 200 ragdolls on stairs, run 2. 0.25 holds
+  every hinge there within 6.8° over 30 s (runs 0–11); 0.5 and 1 overrun worse than the default
+  (FINDINGS 2026-12-04 "A hinge limit gives under its ragdoll's weight";
+  `tests-gpu/hinge-limit-floor.gpu.test.ts`). Hinge modules only; it changes no other row.
 
 - **Swing-twist limits** (added after the tuning, same ticket): the swing-twist variant is
   compiled through the same rewrite. `alpha` reaches its warm start, primal and dual alike (both
   limit rows and the ball rows); `loadPenalty` floors its ball rows as a ball joint's, and its limit
   rows keep their own floors, as a hinge's limit does (`tests/world-swing-twist.test.ts`; the cone
   stop under `{ alpha: 0.9, loadPenalty: 0.5 }` in `tests-gpu/world-swing-twist.gpu.test.ts`).
+
+- **`initialPenalty`** (N/m, 0 to 1e10; added 2026-12-04, STE-3664): fixed and ball joints are
+  placed with their pull rows at this penalty instead of 0, which the first warm start lifts to the
+  demo's 1 N/m. Hinges, springs and swing-twist limits are not touched. A load hanging on a joint made at
+  rest is then caught at once instead of falling for a few steps while the β|C| ramp catches up;
+  afterwards the rows decay by γ and ramp as before. It is written by the host
+  (`JointSpec.initialPenalty` in `GpuSolver3D.appendJoints`), so unlike `alpha` and `loadPenalty` it
+  compiles nothing: `{ initialPenalty }` alone leaves every module the default's (`tests/joint-initial-penalty.test.ts`).
+  The CPU reference takes it too: `new Joint(solver, a, b, rA, rB, stiffnessLin, stiffnessAng, fracture,
+  initialPenalty)`, compared over one seeded step in `tests-gpu/joint-initial-penalty.gpu.test.ts`.
+  `Joint.initialPenalty` reads what a joint was placed with, and a joint's fingerprint takes it only
+  when set. A body made cold again (`setEnabled`, a reset) restarts its joints at 1 N/m, as before.
+  On the three-destruction collapse building, 3e4 holds it at 10 to 20 iterations; at 6 iterations it
+  takes 1e5, which breaks more joints after the impulses. Break forces tuned against the default start
+  may need re-scaling ([FINDINGS](FINDINGS.md), 2026-12-04, STE-3664 "initial penalty").
 
 Measured only on the M4 Max (Dawn, Node), `tests-gpu/joint-tuning.gpu.test.ts` and
 [FINDINGS](FINDINGS.md#2026-12-03--joint-error-the-α-bias-the-carried-load-and-limits-ste-3697).
@@ -2417,7 +2479,8 @@ flowchart LR
   `world.onContact(cb)`: `{ type: 'begin' | 'end', a, b, point, normal, impulse, step }` when it
   starts or stops touching another body. A begin says where (the contact points' average), the
   normal (from b towards a) and how hard (the normal impulse of the step they met in: a landing's
-  is about m·v), for sounds, damage and triggers.
+  is about m·v), for sounds, damage and triggers. With CCD on (2026-12-04, WC-13 slice 3) a
+  speculative contact is not touching; see [Continuous collision](#continuous-collision-first-slice-wc-12-2026-12-04-ste-3343).
 - On the GPU (`src/lib/contacts.ts`), after each step while any body reports: the step's pairs
   with a reporting body go into a hash set, and are checked against last step's set; only the
   changes are written out. So a resting pile costs a small pass a step, not a readback, and no
@@ -3305,8 +3368,9 @@ level.cook;    // { triangles, welded, degenerate, duplicate, boundaryEdges, act
 - **One-sided:** a sphere or capsule whose centre is behind a triangle by more than min(radius, 10 cm), or a box
   or hull whose centre is behind it by more than min(smallest half extent, 10 cm), passes through it, and lands on its front if it rises past it; `doubleSided` collides from both sides.
 - **The body** is fixed and sits at the centre of the mesh's box (`level.position`), not at the geometry's own
-  origin. `moveTo` (kinematic meshes are WC-11), `setFixed`, `setSensor(true)` and the sensor and mass options
-  throw; `remove()` frees its record.
+  origin. It moves as any fixed body does (since WC-11, 2026-12-04:
+  [Kinematic meshes](#kinematic-meshes-wc-11-2026-12-04-ste-3343)). `setFixed`, `setSensor(true)` and the sensor,
+  mass and `velocity` options of `addStaticMesh` throw; `remove()` frees its record.
 - **Refused (throws, changing nothing):** fixed storage (`capabilities.staticMeshes` is false there), SDF
   collisions, a collision backend, custom contact shaders, a World with sensors, non-finite positions, no
   triangles left after cleaning, more than 2²¹ triangles.
@@ -3315,6 +3379,35 @@ level.cook;    // { triangles, welded, degenerate, duplicate, boundaryEdges, act
   and a dynamic capsule, box or hull together compile one more module (a variant of `geometryContacts`, either
   order, again when another of those kinds arrives); a mesh World without them compiles exactly WC-4's.
   Measured on the M4 Max only: [FINDINGS](FINDINGS.md) "Static meshes".
+
+### Kinematic meshes (WC-11, 2026-12-04, STE-3343)
+
+Source: branch `ste-3343-wc11-kinematic-meshes`, from `main` at `971a0ef`. Design:
+[WORLD_COLLIDERS_DESIGN](WORLD_COLLIDERS_DESIGN.md) decision 7, with the WC-11 progress note at its end. Tests:
+`tests-gpu/kinematic-mesh.gpu.test.ts`.
+
+```ts
+const deck = world.addStaticMesh(geometry, { position: [0, 1, 0] });
+deck.moveTo([x, 1, 0]);                         // slides there over the next update's steps, carrying what rests on it
+target.drive(deck);                             // or follows a kinematic target
+deck.set({ angularVelocity: [0, 0.5, 0] });     // or keeps moving: a turntable, a conveyor
+```
+
+- **A static mesh moves as any fixed body does.** `moveTo`, `Target.drive` and `set({ position, rotation,
+  velocity, angularVelocity })` work on it as on a fixed box. What rests on it is pushed and carried, with the same
+  static friction and warm starts as on a box. Its pose is its box centre's (as `position` reads), so a turntable
+  spins about that centre.
+- **Nothing on the GPU changed.** Triangles stay in the mesh's own frame. The geometry path, the broadphase, rays,
+  sleep probes and `querySnapshot` read its pose from its body record every step or read, as for any body. A box
+  carried on a moving mesh platform matched one on a box platform to round-off in the tests. The one fix: a
+  mesh's record now keeps its linear velocity, which `set({ velocity })` had lost.
+- **Heightfields never move.** `moveTo`, `Target.drive`, and `set` or `reset` with a pose or a nonzero velocity
+  throw "heightfields are immovable".
+- **Continuous collision treats a moving mesh as still**, as it does every moving fixed body. The mesh is never a
+  mover, so even moving faster than `minSpeed` it meets bodies discretely, and a fast mover's pad against it is
+  sized from the mover's own sweep, as if the mesh were still. A pad from the relative velocity is follow-up work.
+- **Cost:** none when no mesh moves. Measured with 1,000 and 10,000 boxes on a moving mesh, M4 Max only:
+  [FINDINGS](FINDINGS.md) "Kinematic meshes".
 
 ### Heightfields (WC-8, 2026-12-03, STE-3343)
 
@@ -3349,8 +3442,10 @@ terrain.heightfield;   // { heightfield (the prepared grid), offset, vec4s, cent
   points) see the triangles one-sided, with `subshape` = 2 × cell (+ 1 for the cell's second triangle), cell =
   i × (columns - 1) + j. The snapshot builds its query mesh on first use (120 B a cell of CPU memory, kept with
   the body).
-- **The body** sits at its box centre, `position + rotation · terrain.heightfield.center`. `moveTo`, `setFixed`,
-  `setSensor(true)`, `density`, `velocity` and similar options throw; `remove()` frees its record.
+- **The body** sits at its box centre, `position + rotation · terrain.heightfield.center`. It never moves: `moveTo`,
+  `Target.drive`, and `set` or `reset` with a position, a rotation or a nonzero velocity throw ("heightfields are
+  immovable", since WC-11, 2026-12-04), as do `setFixed`, `setSensor(true)`, and `density`, `velocity` and similar
+  options; `remove()` frees its record.
 - **Refused (throws, changing nothing):** as static meshes (fixed storage, SDF collisions, a collision backend,
   custom contact shaders, sensors), and invalid grids: rows or columns outside 2-1025, a `heights` or `holes`
   length that does not match, non-finite heights, a `size` that is not positive, every cell a hole.
@@ -3497,7 +3592,8 @@ world.capabilities.compounds; // true: standard backend, built-in shaders, adapt
   raycast compiles the compound raycast variant. A World that never adds a compound compiles nothing new.
 - **Refused (throwing before anything changes), not yet collided:** hull parts (collided since 2026-12-04: see
   [Compound hull parts](#compound-hull-parts-wc-10-2026-12-04-ste-3343)); compounds with native hulls live or
-  reserved (either order; box-fallback hulls collide as boxes); compounds with static meshes or heightfields (either
+  reserved (either order; box-fallback hulls collide as boxes; collided since 2026-12-04: see [Native hulls beside
+  compounds](#native-hulls-beside-compounds-wc-10-2026-12-04-ste-3343)); compounds with static meshes or heightfields (either
   order; slice 3); compounds in a World made with `maxParticles`. As meshes are: SDF collisions, a collision backend,
   custom shaders, fixed storage and sensors (a compound is never a sensor). `querySnapshot` throws for a World with a
   live compound ("no query kernel for the 'compound' shape"); `BodyMesh` does not draw compounds yet. (As of slice 2.
@@ -3555,7 +3651,7 @@ world.capabilities.compounds; // true: standard backend, built-in shaders, adapt
   were: every geometryContacts, emitStaged and raycast module without compounds hashes as on `e173375` (the SHA-256
   pins of `tests/mesh-variant.test.ts` and `tests/capsule-variant.test.ts`, unchanged, pass).
 - **No longer refused:** compounds with static meshes or heightfields (either order), and compounds in a World with
-  `maxParticles`. Still refused: hull parts (until 2026-12-04, [Compound hull parts](#compound-hull-parts-wc-10-2026-12-04-ste-3343)), native hulls, fixed storage, sensors, SDF collisions, a collision backend
+  `maxParticles`. Still refused: hull parts (until 2026-12-04, [Compound hull parts](#compound-hull-parts-wc-10-2026-12-04-ste-3343)), native hulls (until 2026-12-04, [Native hulls beside compounds](#native-hulls-beside-compounds-wc-10-2026-12-04-ste-3343)), fixed storage, sensors, SDF collisions, a collision backend
   and custom shaders. `querySnapshot` and `BodyMesh` still do not handle compounds (slice 3b; done since:
   [Compounds drawn and queried](#compounds-drawn-and-queried-wc-10-slice-3b-2026-12-04-ste-3343)).
 - **Checked:** `tests-gpu/compound-mesh.gpu.test.ts` (a one-part compound against the body of its shape on a mesh and
@@ -3674,13 +3770,129 @@ flowchart LR
   raycast variant gained the hull branch for every compound World (one comparison a part).
 - **Refused:** capsules and hull parts never meet (capsule-hull pairs are not collided, as for native hulls): a
   compound with both, with hull parts where capsule bodies or capsule parts are live, with capsule parts where hull
-  parts are, and `addCapsule` where hull parts are live. Native hull bodies alongside compounds are still refused
-  (the next WC-10 slice).
+  parts are, and `addCapsule` where hull parts are live. Native hull bodies alongside compounds were refused until
+  2026-12-04 ([Native hulls beside compounds](#native-hulls-beside-compounds-wc-10-2026-12-04-ste-3343)).
 - **Checked:** `tests-gpu/compound-hulls.gpu.test.ts` (a one-hull-part compound against the native hull body on a
   floor, a mesh and a heightfield, under a sphere, a box and a second hull: the same contacts every step and the same
   path, with the contacts module's own warm-start policies off; a constructed hashed-key repeat; rays; every variant
   compiling, with `particleMarginFraction` set too; a pile of 600), `tests/compound-variant.test.ts` (fake device:
-  variants, 8 buffers, records), `tests/compound-keys.test.ts`, `tests/compound-mass.test.ts`.
+  variants, 8 buffers, records), `tests/compound-keys.test.ts`, `tests/compound-mass.test.ts`. Since 2026-12-04 the
+  twin and cone tests also run with the defaults ([Compound warm start](#compound-warm-start-wc-10-2026-12-04-ste-3343)).
+
+### Compound warm start (WC-10, 2026-12-04, STE-3343)
+
+Source: `main` at `e377947` plus the `ste-wc10-compound-warmstart` branch (`main` at `43bcb63` merged in):
+[`wgsl-geometry.ts`](../src/avbd3d/gpu/wgsl-geometry.ts) `makeEmitStagedWGSL(true)` only. Measured on the M4 Max only
+([FINDINGS](FINDINGS.md) 2026-12-04 "Compound warm start").
+
+A compound's pairs go through the geometry path (geometryContacts stages, emitStaged emits), whose warm start used to
+differ from the contacts module's. emitStaged's compound variant now warm-starts a compound child pair against a body
+(`STAGED_COMPOUND` without `STAGED_COMPOUND_MESH`) as the contacts module's narrowphase does:
+
+```mermaid
+flowchart LR
+  Staged[staged child pair a-b, children k] --> Q{FLAG_REUSE_CONTACTS, not speculative, last step's manifold of a-b, k}
+  Q -->|generated no earlier than both bodies last moved: refsWGSL, inertialPos.w| Copy[copy it: points, keys, normal, step; C x- now; warm start decayed: as copyContacts]
+  Q -->|otherwise| Fresh[the staged points: same key, then nearest within NEAREST_FRACTION x the smaller of both bodies' smallest sides]
+```
+
+- **Reuse** (`GpuParams3D.reuseContacts`, default on): as `reuseContacts`/`copyContacts` in the contacts module, per
+  child pair: a staged child pair whose last manifold was generated no earlier than both bodies' last move (beyond
+  `REUSE_LIN_TOL`/`REUSE_ANG_TOL`) keeps that manifold. The narrowphase still runs (geometryContacts has no
+  previous-manifold binding); a child pair it stops staging is dropped, where the native pair would be copied.
+- **Nearest matching** (`matchNearest`): scaled by the smaller of both bodies' smallest sides, as the contacts
+  module's, not the non-geometry body's alone; and a lone contact no longer follows a lone contact (a rule of the mesh
+  path the native narrowphase lacks). A compound against a mesh or heightfield is unchanged: there the native body's
+  pair takes the same geometry path.
+- **Text.** Only emitStaged's compound variant changed; the non-compound emitStaged and every geometryContacts variant
+  are byte-identical, and the particle-margin rewrite still finds its one margin expression.
+- **Parity.** On meshes and heightfields a one-part compound's path is its native body's to the bit, with the
+  defaults. Against bodies (a floor, a dynamic slab) it is within 1 mm, or within the native body's own spread under a
+  1 µm nudge where that is larger. Exact parity there is blocked by f32 round-off: the reused contact's C(x-) is the
+  same expression in another shader module, and the reuse tolerance can tip on it.
+- **Checked:** `tests-gpu/compound-warm-start.gpu.test.ts` (box, sphere, capsule and hull parts, at rest and landing
+  at 3 m/s, on a floor, a slab, a mesh and a heightfield, against the native body and the native body nudged 1 µm),
+  `tests-gpu/compound-hulls.gpu.test.ts` with the defaults.
+
+### Native hulls beside compounds (WC-10, 2026-12-04, STE-3343)
+
+Source: the `ste-wc10-native-hulls-compounds` branch (from `main` at `f56a773`, merged with `ea46e4c`):
+[`wgsl-compound.ts`](../src/avbd3d/gpu/wgsl-compound.ts) (`bodyPiece`, `compoundContacts`),
+[`solver.ts`](../src/avbd3d/gpu/solver.ts) (`writeBodies`), [`world.ts`](../src/lib/world.ts) (`addHull`,
+`addCompound`), [`scripts/compound-native-hulls.ts`](../scripts/compound-native-hulls.ts). Measured on the M4 Max only
+([FINDINGS](FINDINGS.md) 2026-12-04 "Native hulls beside compounds").
+
+```ts
+world.addCompound({ parts: [{ shape: 'hull', hull: rock }, { shape: 'box', size: [0.06, 0.06, 0.5], position: [0, 0, -0.3] }] });
+world.addHull({ shape: rock, position: [1, 1, 0] });                       // no longer refused
+world.addCompound({ parts: [{ shape: 'hull', hull: rock }], position: [2, 1, 0] }); // the same rock, faster in a big pile
+```
+
+```mermaid
+flowchart LR
+  Pair[pair: native hull body and compound] --> Route[routing broadphase: geometry region, as every compound pair]
+  Route --> CC[compoundContacts, hull part variant]
+  CC --> BP[bodyPiece: SHAPE_HULL + offset -> a hull piece, child 0]
+  BP --> Same[collideHullPieces / collidePoly, keys compoundHullKey, as a one-part compound]
+  NN[native hull with native hull, box, sphere] --> CM[contacts module's hull narrowphase, unchanged]
+```
+
+- **What collides.** A native hull body against a compound's parts collides as a hull piece of the compound variant,
+  exactly as a one-part compound of its hull does (box, hull and sphere parts; capsule parts never meet hulls, as
+  before). Its pairs with non-compound bodies stay on the contacts module.
+- **What compiles.** The compound variant with hull parts, once, as soon as a native hull and a compound are both
+  present (either order), with hull vertex contacts and CCD as configured. Every other module is byte-identical; in
+  the hull part variant, `bodyPiece` gains the native hull branch and `compoundContacts` loses its early return for
+  native hulls.
+- **No longer refused:** `addHull` with live compounds and `addCompound` with live or reserved native hulls. Still
+  refused: capsule parts where native hulls are live or reserved, and native hulls where capsule parts are live.
+  Box-fallback hulls (8-buffer devices) collide as boxes, as before.
+- **Cost.** A pile of half native hulls and half compounds steps 6-14% slower than the same pile with each native hull
+  a one-part compound of its hull (1,000 and 4,000 bodies). **One-part compounds are the faster way to mix hulls with
+  compounds today**; the results are the same (the twin test below is bit-identical).
+- **Checked:** `tests-gpu/compound-hulls.gpu.test.ts` (a native hull, or its one-part compound, on a fixed compound
+  slab under a compound rock pair and a mallet: the same contacts and path every step, with the policies off and with
+  the defaults), `tests/compound-variant.test.ts` (fake device: accepted either order, the variant compiled once,
+  capsule parts refused both ways).
+
+### Compound hull vertex contacts (WC-10, 2026-12-04, STE-3343)
+
+Source: the `ste-wc10-hull-part-vertices` branch (from `main` at `bfee84a`, merged with #241 and `main` at
+`c207236`): [`wgsl-hull-vertices.ts`](../src/avbd3d/gpu/wgsl-hull-vertices.ts) (`compoundHullVertexContactsWGSL`),
+[`compound-keys.ts`](../src/avbd3d/gpu/compound-keys.ts) (`HULL_VERTEX_INDEX`, `COMPOUND_HULL_VERTEX_BIT`,
+`compoundHullVertexKeysWGSL`, `hullVertexKeys`), [`collision-stage.ts`](../src/avbd3d/gpu/collision-stage.ts)
+(`geometryCode`). Measured on the M4 Max only ([FINDINGS](FINDINGS.md) 2026-12-04 "Compound hull vertex contacts").
+
+`hullVertexContacts` (on by default) now reaches compound hull parts. No new option: the one that rewrites the contacts
+modules' hull narrowphase rewrites the geometry module's too.
+
+```mermaid
+flowchart LR
+  Opt[hullVertexContacts, default on] --> CM[contacts modules: hullVertexContactsWGSL, as before]
+  Opt --> GC{geometryContacts with compounds and hull parts?}
+  GC -->|yes| R1[hullVertexContactsWGSL on its hullFaceContact: vertex contacts at index 128 + v]
+  R1 --> R2[compoundHullVertexKeysWGSL: repackHullFeature keys them exactly, bit 27]
+  GC -->|no, or the option false| Same[the module of before, byte for byte]
+```
+
+- **What changes.** A hull part's face contact against a box, a box part or another hull part keeps the incident
+  shape's vertices behind the reference face, as a native hull's does (Hull vertex contacts above). Spheres, meshes
+  and heightfields are unchanged, as for native hulls.
+- **Keys.** The narrowphase keys a vertex contact `HULL_VERTEX_INDEX` (128) + the vertex. `repackHullFeature` keeps it
+  exactly under `COMPOUND_HULL_VERTEX_BIT` (bit 27, clear in every other compound key): kind (0 or 1) at bit 17,
+  reference face 11-16, incident face 5-10, vertex 0-4 (a hull has at most 32 vertices). Without the variant,
+  index 128 + v would have been hashed and flagged folded, so it could only warm-start by nearest matching.
+- **Text.** `CollisionStage3D.geometryCode` applies the rewrite wherever it compiles geometryContacts with compounds
+  and hull parts. Every other geometryContacts variant, every emitStaged variant and, with `hullVertexContacts:
+  false`, the hull part variant too, are the text they were. Both rewrites throw if their anchor is not found exactly
+  once.
+- **With CCD** (`ccd`, WC-13 slice 2, #245): `geometryCode` applies CCD's rewrite (`ccdGeometryWGSL`) first, then this
+  one, the contacts modules' order (CCD, hull vertex contacts, particle margin). The two commute on all 64 hull part
+  variants.
+- **Checked:** `tests-gpu/compound-hulls.gpu.test.ts` and `tests-gpu/compound-warm-start.gpu.test.ts` with the default
+  `hullVertexContacts` in both twins (until now the hull twins turned it off), every hull part variant compiling with
+  the rewrite; `tests/compound-keys.test.ts` (vertex keys one-to-one, never another key), `tests/compound-variant.test.ts`
+  (the compiled module, with and without the option).
 
 ### Speculative particle contacts (D2-5, 2026-12-03, STE-3655)
 
@@ -3752,18 +3964,35 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
   - The contact stores its true gap and pushes only once the step closes it, as speculative particle contacts do.
   - Bullets at 50-200 m/s stop at the wall's margin. Bodies passing a wall's edge are not deflected.
 - **Which pairs.**
-  - Movers: a dynamic box, sail, sphere, capsule or hull.
-  - Against: fixed (or kinematic) boxes, spheres, capsules and hulls, including floors and walls.
+  - Movers: a dynamic box, sail, sphere, capsule or hull, and since WC-13 slice 2 a dynamic compound.
+  - Against: fixed (or kinematic) boxes, spheres, capsules and hulls, including floors and walls, and since WC-13
+    slice 2 static meshes (one-sided, double-sided, closed), heightfields and fixed compounds.
   - Not covered:
-    - hull against hull;
-    - static meshes and heightfields (WC-13);
+    - hull against hull (a hull body against a fixed hull, and a compound's hull part against a fixed hull part);
     - two dynamic bodies;
     - particles (see [Speculative particle contacts](#speculative-particle-contacts-d2-5-2026-12-03-ste-3655));
     - rotation within the step beyond a pad of `|ω|·r·dt` (a flat or long body turning through a surface).
   - Fast bodies still collide with each other as before, discretely.
-  - **Compounds are ignored.** A dynamic compound is never a mover, and a fixed compound, like a mesh or a
-    heightfield, collides through the geometry path, which this slice does not pad. Neither is refused: those pairs
-    stay discrete.
+- **Meshes, heightfields and compounds** (WC-13 slice 2, 2026-12-04; branch `ste-3343-wc13-ccd-geometry` from `main`
+  at `578b71c`, merged with `main` at `e377947`; `ccdGeometryWGSL` and `ccdEmitStagedWGSL` in
+  [`wgsl-ccd.ts`](../src/avbd3d/gpu/wgsl-ccd.ts); tests in
+  [`tests-gpu/ccd-geometry.gpu.test.ts`](../tests-gpu/ccd-geometry.gpu.test.ts)).
+  - `CollisionStage3D.useCcd` also remakes the `geometryContacts` and `emitStaged` modules (when the World has
+    meshes, heightfields or compounds) through the two rewrites. Without `ccd` they compile what they did.
+  - Each triangle a mover's swept bounding sphere can reach gets a pad: the mover's approach along the triangle's
+    normal (on the centre's side of a double-sided triangle) plus its turn. Spheres and capsules grow by it. A box
+    or hull keeps the triangle face's points within the pad of its plane, clipped where its sweep meets the plane.
+    The triangle walks (BVH and heightfield cells) follow the sweep.
+  - A compound's children do the same against meshes and heightfields. Against a fixed body, a sphere or capsule
+    part of the mover grows, or else the fixed piece it meets; a hull part against a fixed hull part gets no pad.
+  - Measured on the M4 Max (FINDINGS 2026-12-04 "Continuous collision, second slice"): bullets of 5-10 cm at
+    50-200 m/s stop at one-sided, double-sided and closed mesh walls at the 10 mm margin, and none passes the hilly
+    heightfield; thin compounds at 10-100 m/s stop at box and mesh walls.
+  - On a slope, the step after a fast impact turns the speed along the surface, and the body can sink up to about
+    its radius into a curved surface in that step before the next step's sweep holds it (FINDINGS).
+  - Cost on the M4 Max at `minSpeed` 4.8: WC-6's mesh pour within 1%; the compounds page's pour 2-3% at 2,000 and
+    3-6% at 10,000. The page leaves `ccd` off: its few lost compounds sink slowly under the pile, below the
+    threshold, and CCD does not remove them.
 - **With `particleMarginFraction`** (STE-3723): the two compose.
   - `CollisionStage3D.contactsCode` applies the CCD rewrite first, then the hull vertex fallback, then the margin
     rewrite over both. The other order cannot work, because CCD's anchors hold the margin expression the margin
@@ -3778,19 +4007,35 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
   - A step with it above 0 throws, before compiling anything, when `params.alpha > 0.999`, with a collision backend
     (SDF), or with a caller's contacts module.
   - `solver.hasCcd` says whether the variants are compiled.
-  - **Snapshots.** `World.save` carries the setting in the solver's params, and format version 2's structure
-    fingerprint does not include it. A snapshot saved with `ccd` therefore turns it on in the World that restores it,
-    and that World continues bit for bit (`tests-gpu/ccd.gpu.test.ts`).
+  - **Snapshots.** `World.save` carries the setting in the solver's params.
+    - Since WC-13 (2026-12-04), `World.restore` refuses a snapshot whose CCD on or off differs from the restoring
+      World's, naming both. Before that, the restore switched CCD on silently.
+    - With CCD set to match, the restored World continues bit for bit (`tests-gpu/ccd.gpu.test.ts`).
+    - See [Save and restore](#save-and-restore-l2-slice-1-2026-12-04-ste-3347).
 - **Grid reach.** A small fixed body in the broadphase grid is found by a walk of the mover's 27 cells plus up to
   `CCD_MAX_REACH` (2) more cells along each axis the sweep moves.
   - A sweep longer than that is capped, and `readCounters().ccdReachCapped` is 1 for that step. The flag is
     conservative: the fine level often reports it with nothing there.
   - Large fixed bodies (floors, walls, slabs) are tested against every body, so they need no walk.
 - **Contacts read back and events.**
+  - Speculative manifolds from meshes, heightfields and compounds are read back like the others.
   - An open contact stores `c0x = (gap + margin)/(1 − α)` and has `lam` 0. `readContactList` returns it like a
     touching contact.
-  - Contact events count any manifold as touching. With CCD, a fast body's begin event comes one step early, from the
-    speculative manifold, with the impulse of that step: 0.43 of a 5 N·s impact in the events test.
+  - **Contact events** (since WC-13 slice 3, 2026-12-04; branch `ste-3343-wc13-ccd-events` from `main` at
+    `aeb2557`). With CCD on, a contact found with its surfaces apart (a speculative one) does not touch: a pair
+    begins at the first step that finds one of its contacts closed. `ContactWatch.run` takes `open`, the margin over
+    `(1 − α)`, and the World passes it while `ccdMinSpeed > 0`.
+    - The first such step compiles a second touching pass, `OPEN_WGSL`, a rewrite of the events module.
+    - Without `open`, the module, its params and its dispatch are what they were. The fake-device World
+      fingerprints are unchanged.
+    - A fast body's begin comes at the step after the speculative contact stopped it, the step a World without CCD
+      reports it at. In the events test's landing (5 m/s) it is step 31 at 4.64 N·s, against step 31 at 5.07 without
+      CCD. Before this slice, with CCD it was step 30 at 0.43 N·s.
+    - **How hard** is still the begin step's final normal force times dt. The stopping step's push is not in it.
+      Bullets at 50 m/s begin with 0.84-0.85 of m·v, at 100 m/s 0.67-0.68, and at 200 m/s 0: the stopping step
+      took 183 of the 200 m/s, and the next step's final force was 0
+      ([`tests-gpu/ccd-events.gpu.test.ts`](../tests-gpu/ccd-events.gpu.test.ts)).
+    - A pair whose contacts are all speculative after it began ends, as a separating one does.
 - **Cost.** Nothing while off: no module is compiled.
   - Once on, on the M4 Max (FINDINGS): a settled pile of 10,000 boxes is 5-8% slower (1.70 to 1.83 ms a step), and
     WC-6's 4,096-body mesh pour 1-2% slower.
@@ -3801,6 +4046,10 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
     then diverge (FINDINGS).
   - A box resting in a V groove sits 6 mm higher.
   - A large pile may not sleep at a low `minSpeed`.
+- **`ccd: true`** (since WC-13, 2026-12-04) uses the recommended speed: `CCD_SWEEP / dt`, with
+  `CCD_SWEEP` = 0.08 m. That is 4.8 m/s at 1/60.
+  - It follows `world.dt` until `world.ccd` is set to a `{ minSpeed }` or null.
+  - `world.ccd` reads back as `{ minSpeed }`, the speed in force.
 - **Recommended `minSpeed`: 5 m/s at dt 1/60.** Scale it with the step: about 0.08 m divided by dt, which is
   10 m/s at 1/120. Measured on the M4 Max (FINDINGS):
   - **Where tunnelling starts.** Without CCD, 10 cm spheres, boxes and capsules start passing a 2 cm wall at 5 m/s at
@@ -4025,6 +4274,144 @@ scene.world.destroy();
   frame): wall time within ±1.5% of the sheet alone, GPU 0.1 to 0.2 ms a step more (M4 Max, other jobs
   running; SKELETON_COUPLING_DESIGN §10 D2-7).
 
+### Loading a scene: `World.load` (L1 slice 1, 2026-12-04, STE-3346)
+
+Additive: nothing existing changed; no solver call, WGSL, buffer or `src/avbd*/ref/` file. Source:
+[`world3d.ts`](../src/scene/world3d.ts) (`loadWorld`), `World.load` in [`world.ts`](../src/lib/world.ts),
+the root exports in [`index.ts`](../src/lib/index.ts), `main` at `9e7a924` plus the
+`ste-3346-world-load` branch. The format is [SCENE_SPEC](SCENE_SPEC.md) (versions 1 to 3).
+
+```ts
+import { World } from 'three-avbd';
+const scene = await World.load(text, { device, dt: 1 / 120, iterations: 10 }); // a SceneSpec3D or its JSON
+for (let i = 0; i < 240; i++) scene.step();  // the spec's track clock, or world.step() without tracks
+scene.bodies[3].position;                    // spec.bodies[3]; scene.joints[i] is spec.constraints[i]
+scene.world.destroy();
+```
+
+- **What it is:** `createSceneWorld` made public. The World's capacities (`maxBodies`, `maxParticles`,
+  `maxTargets`), `gravity` and `particleContactDistance` come from the spec; every other World
+  option (device or renderer, `dt`, `iterations`, `joints` tuning such as `initialPenalty` and
+  `limitFloor`, collision settings) passes through unchanged, with `headroom` for body slots beyond the
+  spec's. It returns a `SceneWorld`: `world`, `spec`, `bodies`, `particleSets`, `particle(i)`,
+  `targets`, `groups`, `joints`, `distances`, `attachments`, `steps`, `step()`, `snapshot()`.
+- **What loads:** box, sphere, capsule and hull bodies; hard ball and fixed joints (with fracture,
+  yield and bend); hinges with limits and a velocity motor; springs with a stiffness; particles and
+  particle sets; targets, groups, tracks and drives; distance elements with a particle end;
+  attachments, pins and skins.
+- **Refused before any World is made**, each naming the entry or option: a spec this build does
+  not read (version other than 1 to 3, unparseable JSON, a non-finite number, an index out of range:
+  `validateSceneSpec`), a 2D spec, a World option the spec sets, a `headroom` that is not a count,
+  and the first entry a World cannot hold (`worldUnsupported`: SDF, materials, spawns, sails, hulls
+  with capsules, `ignoreCollision`, constraints on the world, hard springs, soft joints, `restStart`,
+  other angular stiffnesses, distance elements on a target or between rigid bodies, attachments
+  between particles). A load that fails after the World is made destroys it.
+- **A spec is not a checkpoint.** It holds authored content and no solver state, so a loaded World
+  steps as the same World built by hand. To continue a saved run, `World.load` the spec with the same
+  options (they are part of the snapshot's fingerprint), then `restore` the snapshot. The
+  call order is fixed, so the fingerprint repeats (tested in slice 2: see "Describing a World").
+- **Tests:** `tests/world-load.test.ts` (each refusal, with no World made; a failure part way destroys
+  the World; a spec and its JSON load the same handles; the root exports; `joints.initialPenalty`
+  passed through places a loaded spec's ball and fixed joints with it).
+  `tests-gpu/world-load.gpu.test.ts`: a 10-body, 5-particle scene (contacts, ball, fixed, hinge,
+  spring, distance elements, an attachment) loaded from JSON equals the same World written call by
+  call, bit for bit, after 240 steps on Dawn (M4 Max).
+- **Next (slice 2):** `world.describe()`, the World back to a spec (below).
+
+### Describing a World: `world.describe()` (L1 slice 2, 2026-12-04, STE-3346)
+
+Additive: no solver call, WGSL, buffer or `src/avbd*/ref/` file changed. Joints, distance constraints and
+attachments gain an internal creation ordinal (`made`). Source: [`describe.ts`](../src/lib/describe.ts) (new),
+`World.describe` / `World.DescribeError` in [`world.ts`](../src/lib/world.ts),
+[`examples/world-recovery.ts`](../examples/world-recovery.ts) (new), `main` at `77db769` plus the
+`ste-3346-world-describe` branch.
+
+```ts
+const spec = world.describe({ name: 'level 3' });     // a SceneSpec3D: World.load's input
+const again = await World.load(spec, { device, dt }); // starts afresh where the World last read
+```
+
+- **What it writes:** bodies in slot order (box, sphere, capsule, hull: mass and principal moments
+  stated, from `massProperties` or density; fixed bodies mass 0), joints, springs and hinges, particle
+  sets (by region), distance constraints and attachments (one element per pair or particle: pins,
+  skins, targets, bodies and world points), targets (record order; a group as its run; named
+  `target i`, since a World has no names) and drives with their offsets, `gravity` and
+  `particleContactDistance`. Constraints and elements are in the order they were made. Positions and
+  velocities are as of the last readback (or as last set); a body's rotation is scaled to unit length
+  as the World stores one. A joint that broke or was removed is left out. The version is the lowest
+  that holds it, and `particleSets` is written only when the loader's default grouping would differ.
+- **describe → `World.load` → describe gives the same document** (CPU: a World of every describable
+  kind made in an interleaved order; GPU: a stepped World read back).
+- **What it refuses**, listing every thing found in one `World.DescribeError` (`gaps`: `{ at, why }`
+  each; the message groups them by why, five named and the rest counted), never leaving one out:
+  gravity not along z (the World's default, −y, is refused: a spec's gravity is along z), SDF
+  collisions, body pools, world joints, bending and aero elements, self-colliding sets; empty slots
+  before a live body and disabled bodies (a spec numbers bodies from 0 with no gap), static meshes,
+  heightfields, compounds, collision groups, sensors, gravity scales, damping, `allowSleep` false,
+  standing forces, impulses not yet applied, `moveTo`; `breakTorque`, `yieldTorque`, swing-twist limits,
+  position motors, a fixed joint that has yielded; distance constraints that are disabled, have a strain
+  limit or damping, or have no particle end. The ranked list for a spec version 4 is in
+  [FINDINGS](FINDINGS.md) (2026-12-04, STE-3346). (Since STE-3733 slice 1, collision groups, gravity
+  scales, damping, `allowSleep` false, `breakTorque`, `yieldTorque`, swing-twist limits and position motors
+  are written as version 4 instead: see "Scene spec version 4".)
+- **Not described, by design:** World options (solver settings, `joints` tuning, `ccd`, sleep, storage)
+  and observers (contact reporting, listeners). They are not part of a spec (decision of 2026-12-02); load
+  with the same options.
+- **Checkpoints:** a spec is authored content, not a checkpoint. To continue a saved run exactly,
+  `World.load` the spec the World was loaded from **with the same options**, then `restore` the
+  snapshot. `ccd` is one of those options: describe does not refuse a World with it on, and `restore`
+  already refuses a CCD mismatch (`saved with ccd on and this World has it off`). Tested on Dawn with
+  `joints.initialPenalty` and `ccd: true`: the restored World and the original step bit for bit alike for
+  60 steps.
+- **Recovery from `world.error`:** `describe` works after a GPU error (it reads the host side; only a
+  destroyed World refuses). [`examples/world-recovery.ts`](../examples/world-recovery.ts) `rebuild(lost,
+  options, checkpoint?)` loads the checkpoint and restores, or loads `lost.describe()`. After a real
+  device loss on Dawn, the World rebuilt from describe holds the last readback (positions and velocities
+  exactly, rotations within 1.2e-7) and the one rebuilt from a checkpoint the saved state exactly
+  (`tests-gpu/world-describe.gpu.test.ts`).
+
+### Scene spec version 4 (STE-3733 slice 1, 2026-12-04)
+
+Additive: no solver call, WGSL, buffer, default result or `src/avbd*/ref/` file changed, and no 2D spec code.
+Source: [`spec.ts`](../src/scene/spec.ts) (`SCENE_SPEC_VERSION_WORLD`, `worldFeatures`, `hasWorldFeatures`,
+`SwingTwistSpec`, the version 4 checks), [`world3d.ts`](../src/scene/world3d.ts) (the loader),
+[`describe.ts`](../src/lib/describe.ts), `Joint.swingAxisGiven` (internal) in [`world.ts`](../src/lib/world.ts),
+`referenceUnsupported` in [`reference3d.ts`](../src/scene/reference3d.ts) and the Rapier backend in
+[`backend.ts`](../src/harness/backend.ts); branch `ste-3733-spec-v4` from `main` at `ea46e4c`. The format is
+[SCENE_SPEC](SCENE_SPEC.md#version-4-world-body-and-joint-options-2026-12-04-ste-3733-slice-1).
+
+```
+World options                      spec version 4 field                World.load / describe
+BodyOptions.group, collidesWith -> bodies[].group, collidesWith     both (u32 words: describe writes x >>> 0)
+BodyOptions.gravityScale        -> bodies[].gravityScale             both
+BodyOptions.damping             -> bodies[].damping                  both
+Body.allowSleep = false         -> bodies[].allowSleep: false        both (set after the body is added)
+JointOptions.breakTorque        -> fractureTorque (joint, hinge)     both
+JointOptions.yieldTorque        -> yieldTorque (fixed joint)         both
+JointOptions.swingTwist         -> swingTwist (ball joint), rest     both (swingAxisA as given)
+HingePositionMotor              -> hinge motor { type: 'position' }  both (refused past ±π by describe)
+```
+
+- **Load and describe:** `World.load` passes each field to the World option of the same meaning; `describe`
+  writes each only when it is not the default, so a World without them describes at the version it did.
+  `World.load` refuses a version this build does not read by name (`version 5 (this build reads 1, 2, 3 and
+  4)`). The reference, `avbd-gpu-3d` and Rapier backends refuse version 4 features, naming them.
+- **Round trips, exactly:** describe writes axes and rests settled under the World's division by their
+  length (a value alternating between two bit patterns is written as the lesser), and a swing-twist joint's
+  swing axis as it was given (`Joint.swingAxisGiven`, internal; absent when none was), since
+  `swingTwist.swingAxisA` is the frame's y read back and moves by a bit on every pass. A hinge with a position
+  motor that has turned past ±π is a gap: a loaded hinge starts within a half turn of its angle-0 pose.
+- **Tests:** `tests/scene-spec-v4.test.ts` (version rules; every registered scene and the version 3 example
+  keep their version, bytes and hash; JSON and hash; validation of each field; the backends' refusals).
+  `tests/world-describe-v4.test.ts` (fake device: each field described only off its default; describe →
+  load → describe the same document with oblique axes; a loaded version 4 World writes the same device
+  records in the same order as the World by hand over 3 steps; the turned hinge refused).
+  `tests-gpu/world-load-v4.gpu.test.ts`: an 11-body scene with every field, loaded from JSON in a World with
+  `sleep`, equals the same World written call by call bit for bit after 720 steps on Dawn (M4 Max); six
+  bodies sleep and the capsule with `allowSleep: false` does not.
+- **Not yet:** gravity off the up axis (pending the up-axis decision), static meshes, heightfields and
+  compounds (a geometry-reference design comes first).
+
 ### Save and restore (L2 slice 1, 2026-12-04, STE-3347)
 
 Source: [`snapshot.ts`](../src/lib/snapshot.ts) (new), `World.save` / `World.restore` in
@@ -4050,7 +4437,14 @@ scene description that would make it data is L1 (scene spec, STE-3346). So a sna
 and the app rebuilds the *structure* with its own build code. A structure fingerprint (the World's
 options, every slot's body, every joint's definition and slot, world joints) is compared on the CPU
 before anything is written; a World built differently throws `World.SnapshotError`. `World.load` can
-come later as L1 build + restore.
+come later as L1 build + restore. (Since STE-3346, 2026-12-04: `World.load(spec, options)` builds the
+structure from a scene spec, in a fixed call order, so loading the same spec with the same options and
+then `restore` continues a saved run, tested in its slice 2; see "Describing a World".)
+
+**CCD must match** (2026-12-04, STE-3343 WC-13). Restore copies the saved solver params, `ccdMinSpeed`
+among them. A snapshot saved with `ccd` on is therefore refused by a World that has it off, and the other
+way round, with a `World.SnapshotError` naming both states. Set `world.ccd` as the saved World had it,
+then restore. The speed itself comes from the snapshot, like every other param.
 
 ```mermaid
 flowchart LR

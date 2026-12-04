@@ -65,10 +65,21 @@ export function checkParticleContactDistance(distance: unknown, maxParticles: nu
   return distance;
 }
 
-/** WorldOptions.ccd: null (off) or `{ minSpeed }`, a finite speed of at least 0 (m/s; 0: off). Returns the speed. */
-export function checkCcd(ccd: unknown, what = 'World.ccd'): number {
+/**
+ * The sweep a step at which `ccd: true` turns CCD on (m): minSpeed = CCD_SWEEP / dt, 4.8 m/s at 1/60 and 9.6 at 1/120.
+ * Measured (docs/FINDINGS.md 2026-12-04 "Continuous collision, first slice", "Which minSpeed"): 10 cm bodies start
+ * passing a 2 cm wall at a sweep of about 8 cm a step, and below it CCD changes ordinary falls and tumbles.
+ */
+export const CCD_SWEEP = 0.08;
+
+/**
+ * WorldOptions.ccd: true (the recommended speed, CCD_SWEEP / dt), null (off) or `{ minSpeed }`, a finite speed of
+ * at least 0 (m/s; 0: off). Returns the speed, or true for the recommended one.
+ */
+export function checkCcd(ccd: unknown, what = 'World.ccd'): number | true {
   if (ccd === null) return 0;
-  if (typeof ccd !== 'object') throw new TypeError(`${what} must be { minSpeed } or null, not ${String(ccd)}`);
+  if (ccd === true) return true;
+  if (typeof ccd !== 'object') throw new TypeError(`${what} must be true, { minSpeed } or null, not ${String(ccd)}`);
   const minSpeed = (ccd as { minSpeed?: unknown }).minSpeed;
   if (!(typeof minSpeed === 'number' && minSpeed >= 0 && Number.isFinite(Math.fround(minSpeed)))) throw new RangeError(`${what}: minSpeed must be a finite speed of at least 0 (m/s), not ${String(minSpeed)}`);
   return minSpeed;

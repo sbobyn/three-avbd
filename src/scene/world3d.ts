@@ -19,7 +19,7 @@
 import { World, type Body, type Joint, type Quat, type Vec3, type WorldOptions } from '../lib/world.ts';
 import type { HullShape } from '../avbd3d/hull.ts';
 import type { Attachment, DistanceConstraints, DistanceEnd, ParticleSet, Target, TargetGroup } from '../lib/particles.ts';
-import { validateSceneSpec, type BlockRef, type ElementSpec, type SceneSpec3D, type TargetSpec } from './spec.ts';
+import { sceneSpecFromJSON, validateSceneSpec, type BlockRef, type ElementSpec, type SceneSpec, type SceneSpec3D, type TargetSpec } from './spec.ts';
 
 /** The World options a spec determines: capacities and the collision setting it carries. Add a device or renderer, `dt` and `iterations`. */
 export type SceneWorldOptions = Pick<WorldOptions, 'maxBodies' | 'maxParticles' | 'maxTargets' | 'gravity' | 'particleContactDistance'>;
@@ -68,8 +68,11 @@ export function sceneWorldOptions(spec: SceneSpec3D, headroom = 0): SceneWorldOp
   };
 }
 
+/** What `World.load` and `createSceneWorld` take besides the spec: every World option but those the spec sets (`SceneWorldOptions`), and `headroom`, body slots beyond the spec's. */
+export type SceneLoadOptions = Omit<WorldOptions, keyof SceneWorldOptions> & { headroom?: number };
+
 /** Creates the World a spec needs (`options`: a device or renderer, dt, iterations, ...) and loads the spec into it. */
-export async function createSceneWorld(spec: SceneSpec3D, options: Omit<WorldOptions, keyof SceneWorldOptions> & { headroom?: number }): Promise<SceneWorld> {
+export async function createSceneWorld(spec: SceneSpec3D, options: SceneLoadOptions): Promise<SceneWorld> {
   validateSceneSpec(spec);
   const { headroom, ...rest } = options;
   const world = await World.create({ ...rest, ...sceneWorldOptions(spec, headroom) });
@@ -82,6 +85,33 @@ export async function createSceneWorld(spec: SceneSpec3D, options: Omit<WorldOpt
 }
 
 const refuse = (what: string, why: string): never => { throw new Error(`loadSceneIntoWorld: ${what} ${why}`); };
+
+/** The World options a spec sets, refused in `World.load`'s options rather than overridden. */
+const SPEC_SETS: readonly (keyof SceneWorldOptions)[] = ['maxBodies', 'maxParticles', 'maxTargets', 'gravity', 'particleContactDistance'];
+
+/**
+ * `World.load` (STE-3346, 2026-12-04): a spec (an object, or its JSON) into a new World, through the public
+ * calls `createSceneWorld` makes. Everything is checked before the World is made, and each refusal says why:
+ * a spec this build does not read (`validateSceneSpec`: version, dimension, numbers, indices), a 2D spec, an
+ * option the spec sets, a headroom that is not a count, and the first entry a World cannot hold
+ * (`worldUnsupported`). A load that fails
+ * part way after that destroys its World.
+ */
+export async function loadWorld(input: SceneSpec3D | string, options: SceneLoadOptions): Promise<SceneWorld> {
+  let spec: SceneSpec;
+  try {
+    spec = typeof input === 'string' ? sceneSpecFromJSON(input) : validateSceneSpec(input);
+  } catch (error) {
+    throw new Error(`World.load: ${(error as Error).message}`, { cause: error });
+  }
+  if (spec.dimension !== '3d') throw new Error('World.load: a 2D spec (dimension "2d"); the World is 3D');
+  const set = SPEC_SETS.filter((k) => (options as Record<string, unknown>)[k] !== undefined);
+  if (set.length) throw new Error(`World.load: ${set.join(', ')} ${set.length > 1 ? 'come' : 'comes'} from the spec, not the options (headroom adds body slots)`);
+  if (options.headroom !== undefined && !(Number.isInteger(options.headroom) && options.headroom >= 0)) throw new Error(`World.load: headroom is a count of body slots (an integer, 0 or more), not ${String(options.headroom)}`);
+  const unsupported = worldUnsupported(spec);
+  if (unsupported) throw new Error(`World.load: ${unsupported.at} ${unsupported.why}`);
+  return createSceneWorld(spec, options);
+}
 
 /**
  * The first thing in `spec` that a World cannot hold, as the entry and why, or null: checked before the
@@ -146,13 +176,18 @@ export function loadSceneIntoWorld(world: World, spec: SceneSpec3D): SceneWorld 
     const options = {
       position: b.position, rotation: b.rotation, velocity: b.velocity, angularVelocity: b.angularVelocity, friction: b.friction,
       ...(b.mass > 0 ? { massProperties: { mass: b.mass, moments: b.inertia } } : { fixed: true }),
+      // Version 4: what a body was made with (allowSleep is a Body property, set below)
+      ...(b.group !== undefined ? { group: b.group } : {}), ...(b.collidesWith !== undefined ? { collidesWith: b.collidesWith } : {}),
+      ...(b.gravityScale !== undefined ? { gravityScale: b.gravityScale } : {}), ...(b.damping ? { damping: { linear: b.damping.linear, angular: b.damping.angular } } : {}),
     };
     const radius = b.size[0] / 2;
     const body = b.shape === 'capsule' ? world.addCapsule({ ...options, radius, halfLength: b.size[1] / 2 - radius })
       : b.shape === 'sphere' ? world.addSphere({ ...options, radius })
         : b.shape === 'hull' ? world.addHull({ ...options, shape: hullShape(b.hull!) })
           : world.addBox({ ...options, size: b.size });
-    return body ?? refuse(`bodies[${i}]`, 'does not fit: the World has no free body slot (maxBodies)');
+    if (!body) return refuse(`bodies[${i}]`, 'does not fit: the World has no free body slot (maxBodies)');
+    if (b.allowSleep === false) body.allowSleep = false;
+    return body;
   });
 
   // Particle sets: the spec's, else maximal runs of particles that share a radius and friction
@@ -205,18 +240,39 @@ export function loadSceneIntoWorld(world: World, spec: SceneSpec3D): SceneWorld 
     if (c.type === 'ignoreCollision') throw new Error('unreachable: refused by worldUnsupported');
     const a = bodies[c.a!], b = bodies[c.b];
     if (c.type === 'spring') return world.addSpring(a, b, { anchorA: c.anchorA, anchorB: c.anchorB, stiffness: c.stiffness!, rest: c.rest });
-    const common = { anchorA: c.anchorA, anchorB: c.anchorB, ...(c.fracture !== null ? { breakForce: c.fracture } : {}), ...(c.fractureLinear ? { breakOnPull: true } : {}) };
+    const common = {
+      anchorA: c.anchorA, anchorB: c.anchorB, ...(c.fracture !== null ? { breakForce: c.fracture } : {}), ...(c.fractureLinear ? { breakOnPull: true } : {}),
+      ...(c.fractureTorque !== undefined ? { breakTorque: c.fractureTorque } : {}),
+    };
     if (c.type === 'hinge') {
+      const m = c.motor;
       return world.addJoint(a, b, {
         ...common, type: 'hinge', axisA: c.axisA, rest: c.rest,
         ...(c.limits ? { limits: [c.limits[0] ?? -Infinity, c.limits[1] ?? Infinity] as [number, number] } : {}),
-        ...(c.motor ? { motor: { type: 'velocity' as const, speed: c.motor.speed, maxTorque: c.motor.maxTorque } } : {}),
+        ...(m?.type === 'velocity' ? { motor: { type: 'velocity' as const, speed: m.speed, maxTorque: m.maxTorque } } : {}),
+        ...(m?.type === 'position' ? {
+          motor: {
+            type: 'position' as const, targetAngle: m.targetAngle, maxTorque: m.maxTorque,
+            ...(m.stiffness !== undefined ? { stiffness: m.stiffness } : {}), ...(m.damping !== undefined ? { damping: m.damping } : {}),
+          },
+        } : {}),
+      });
+    }
+    if (c.stiffnessAng === 0 && c.swingTwist) {
+      const st = c.swingTwist;
+      return world.addJoint(a, b, {
+        ...common, type: 'ball', rest: c.rest!,
+        swingTwist: {
+          axisA: st.axisA, ...(st.swingAxisA ? { swingAxisA: st.swingAxisA } : {}), ...(st.swing ? { swing: [st.swing[0], st.swing[1]] as [number, number] } : {}),
+          ...(st.twist ? { twist: [st.twist[0] ?? -Infinity, st.twist[1] ?? Infinity] as [number, number] } : {}),
+        },
       });
     }
     if (c.stiffnessAng === 0) return world.addJoint(a, b, { ...common, type: 'ball' });
     return world.addJoint(a, b, {
       ...common, type: 'fixed', ...(c.rest ? { rest: c.rest } : {}),
-      ...(c.yield !== null ? { yieldForce: c.yield } : {}), ...(c.breakBend !== null ? { breakBend: c.breakBend } : {}),
+      ...(c.yield !== null ? { yieldForce: c.yield } : {}), ...(c.yieldTorque !== undefined ? { yieldTorque: c.yieldTorque } : {}),
+      ...(c.breakBend !== null ? { breakBend: c.breakBend } : {}),
     });
   });
 

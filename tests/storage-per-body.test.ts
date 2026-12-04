@@ -7,6 +7,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { type WorldOptions, World } from '../src/lib/index.ts';
+import { STAGED_VEC4S } from '../src/avbd3d/gpu/wgsl-geometry.ts';
+import { L_PARTS } from './helpers/compounds.ts';
 import { fakeDevice } from './helpers/fake-gpu-log.ts';
 
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -39,6 +41,26 @@ test('storage.perBody starts storage at that many a body slot, past the defaults
   assert.deepEqual((await made(10_000, { growth: 'adaptive', perBody: { manifolds: 6 } })).capacity, { pairs: 40_000, manifolds: 40_000, contacts: 40_000 });
   // Particle slots count: maxBodies rounded up to 256, plus maxParticles
   assert.deepEqual((await made(1000, { growth: 'adaptive', perBody: { contacts: 10 } }, { maxParticles: 1000 })).capacity.contacts, 10 * (1024 + 1000));
+});
+
+test('storage.perBody.staged (2026-12-04, STE-3702): the staging buffer starts at that many a slot once a compound stages; without geometry nothing changes', async () => {
+  const staging = (log: string) => log.split('\n').filter((l) => l.startsWith('buf geometry staging 3d')).map((l) => Number(l.split(' ')[4]));
+  async function compoundWorld(storage?: WorldOptions['storage']) {
+    const fake = fakeDevice();
+    const world = await World.create({ device: fake.device, maxBodies: 1000, ...(storage ? { storage } : {}) });
+    world.addCompound({ parts: L_PARTS, position: [0, 1, 0] });
+    world.step();
+    world.destroy();
+    return fake.log.join('\n');
+  }
+  const record = STAGED_VEC4S * 16;
+  // Default: INITIAL_STAGING (1,024 manifolds) when the compound is added; fitStaging's 1.5 a body in use is below it
+  assert.deepEqual(staging(await compoundWorld()), [1024 * record]);
+  // 4 a slot over 1,000 slots: 4,000 from the first step
+  assert.deepEqual(staging(await compoundWorld({ growth: 'adaptive', perBody: { staged: 4 } })), [1024 * record, 4000 * record]);
+  // No geometry path: no staging buffer, and the World is exactly as without it
+  assert.equal((await made(1000, { growth: 'adaptive', perBody: { staged: 4 } })).log, (await made(1000)).log);
+  await assert.rejects(World.create({ device: fakeDevice().device, maxBodies: 8, storage: { growth: 'adaptive', perBody: { staged: 0 } } }), /storage.perBody.staged must be a positive finite number/);
 });
 
 test('storage.perBody refusals, before anything is made', async () => {

@@ -38,6 +38,12 @@ test('joint tuning: what it takes and refuses', () => {
     assert.throws(() => checkJointTuning({ loadPenalty } as never, 'World.create'), /World\.create: joints\.loadPenalty must be a finite number >= 0/, String(loadPenalty));
   }
   assert.throws(() => checkJointTuning(1 as never, 'World.create'), /joints must be an object/);
+  // limitFloor (2026-12-04, STE-3702)
+  assert.equal(checkJointTuning({ limitFloor: 0 }, 'x'), null, 'a zero limit floor changes nothing');
+  assert.deepEqual({ ...checkJointTuning({ limitFloor: 0.25 }, 'x') }, { limitFloor: 0.25 });
+  for (const limitFloor of [-1, NaN, Infinity, 1e39, '1', null]) {
+    assert.throws(() => checkJointTuning({ limitFloor } as never, 'World.create'), /World\.create: joints\.limitFloor must be a finite number >= 0/, String(limitFloor));
+  }
 });
 
 test('joint tuning: none is the default module, byte for byte', () => {
@@ -89,7 +95,28 @@ test('joint tuning: loadPenalty floors the hard joint and hinge rows at the warm
   }
 });
 
+test('joint tuning: limitFloor (STE-3702) floors only the hinge limit row, at the warm start; without hinges it changes nothing', () => {
+  const t = checkJointTuning({ limitFloor: 0.25 }, 'test');
+  for (const [name, code] of builtIns()) {
+    const tuned = tuneJointsWGSL(code, t);
+    if (!code.includes('fn warmStartHinge(')) {
+      assert.equal(tuned, code, `${name}: no hinge rows`);
+      continue;
+    }
+    assert.ok(tuned.includes('const JOINT_LIMIT_FLOOR: f32 = 0.25;'), name);
+    assert.equal(count(tuned, 'hingeLimitMassFloor(a, b)'), 2, `${name}: the cold and warm limit penalty`);
+    const dual = tuned.slice(tuned.indexOf('fn dualHinge('));
+    assert.ok(!dual.slice(0, dual.indexOf('\n}\n')).includes('hingeLimitMassFloor'), `${name}: not in dualHinge`);
+    // Undoing the rewrites gives the module back
+    const undone = tuned
+      .slice(tuned.indexOf('\n}\n', tuned.indexOf('fn hingeLimitMassFloor(')) + 3)
+      .split('max(floor, hingeLimitMassFloor(a, b))').join('floor');
+    assert.equal(undone, code, name);
+  }
+});
+
 test('joint tuning: a module without a line it rewrites is refused, not tuned partly', () => {
   assert.throws(() => tuneJointsWGSL('fn main() {}', checkJointTuning({ alpha: 0.5 }, 't')), /no longer holds the joints' warm-start decay/);
   assert.throws(() => tuneJointsWGSL('fn main() {}', checkJointTuning({ loadPenalty: 1 }, 't')), /no longer holds warmStartJoints' linear penalty/);
+  assert.throws(() => tuneJointsWGSL('fn warmStartHinge(j: u32) {}', checkJointTuning({ limitFloor: 1 }, 't')), /no longer holds warmStartHinge's cold limit penalty/);
 });

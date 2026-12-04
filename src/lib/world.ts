@@ -11,7 +11,7 @@ import * as THREE from 'three/webgpu';
 import { releaseStorageAttribute } from './storage.ts';
 import { bodyFields, copyBodyPatch, observedField, assignBodyPatch, type BodyField, type BodyPatch } from './body-commands.ts';
 import { composeCompound, placeCompound, type CompoundPart } from './compound.ts';
-import { checkBodyMaterial, checkBodySize, checkDamping, checkDelta, checkDt, checkEffectiveDamping, checkEffectiveGravity, checkGravity, checkGravityScale, checkIterations, checkHalfLength, checkMaxSubsteps, checkParticleContactDistance, checkCcd, checkRadius, checkSensor, type BodyDamping, type DampingOptions } from './world-validation.ts';
+import { checkBodyMaterial, checkBodySize, checkDamping, checkDelta, checkDt, checkEffectiveDamping, checkEffectiveGravity, checkGravity, checkGravityScale, checkIterations, checkHalfLength, checkMaxSubsteps, checkParticleContactDistance, checkCcd, CCD_SWEEP, checkRadius, checkSensor, type BodyDamping, type DampingOptions } from './world-validation.ts';
 import { deviceCapabilities, worldCapabilities, checkRequiredHulls, type WorldCapabilities } from './capabilities.ts';
 import { BodyReset } from '../avbd3d/gpu/body-reset.ts';
 import { BodyDisabledError, BodyLifecycleError, UnsupportedLifecycleError, checkEnabled, resetBodyPatch } from './lifecycle.ts';
@@ -25,7 +25,7 @@ import { checkParticleMarginFraction } from '../avbd3d/gpu/wgsl-particle-margin.
 import { checkBreakBend, checkHingeLimits, checkHingeMotor, checkHingeServo, checkTorqueThresholds, checkRayleighDamping, checkStrainLimit, checkSwingLimit, GpuSolver3D, gpuParams3D, unitRotation, type GpuCounters3D, type GpuSleep3D, type GpuStepOptions, type HingeServo, type HingeSpec } from '../avbd3d/gpu/solver.ts';
 import { checkSleepParams } from '../avbd3d/gpu/sleeping.ts';
 import { defaultSleep, type SleepParams } from '../avbd3d/ref/sleep.ts';
-import { Particle, Rigid } from '../avbd3d/ref/body.ts';
+import { Particle, PENALTY_MAX, Rigid } from '../avbd3d/ref/body.ts';
 import { Capsule } from '../avbd3d/ref/capsule.ts';
 import { Compound, compoundShape, type CompoundShape } from '../avbd3d/ref/compound.ts';
 import { Solver } from '../avbd3d/ref/solver.ts';
@@ -49,6 +49,9 @@ import type { CollisionParams } from '../avbd3d/ref/sdf/manifold.ts';
 import { packMatrices, packPoses } from './target-poses.ts';
 import { checkSnapshot, decodeSnapshot, encodeSnapshot, Fingerprint, SNAPSHOT_FORMAT, SNAPSHOT_VERSION, WorldSnapshotError, type JointSnapshot, type PushSnapshot, type SnapshotSection, type TargetsSnapshot, type WorldSnapshot, type WorldSnapshotState } from './snapshot.ts';
 import { SkeletonBinding, type SkeletonBindingOptions } from './skeleton-binding.ts';
+import { loadWorld, type SceneLoadOptions, type SceneWorld } from '../scene/world3d.ts';
+import { describeWorld, WorldDescribeError, type DescribeOptions, type DescribeParts } from './describe.ts';
+import type { SceneSpec3D } from '../scene/spec.ts';
 import { buildCloth, type Cloth, type ClothOptions } from './cloth.ts';
 import { AeroElements, Attachment, BendingElements, DistanceConstraints, ParticleSet, Target, TargetGroup, type AeroOptions, type AttachmentInfluence, type AttachOptions, type BendingOptions, type DistanceEnd, type DistanceOptions, type ParticleOptions, type PlacedEnd, type Skin, type TargetPose } from './particles.ts';
 
@@ -83,8 +86,8 @@ export interface WorldOptions {
    * Solver storage: grows on demand (default), or `growth: 'fixed'` with explicit capacities,
    * checked against the device before anything is allocated and never grown afterwards (what
    * body pools need: three-avbd/pool). A fixed World stays on built-in standard collisions.
-   * Adaptive `perBody` (opt-in): start pairs, manifolds and contacts at that many a body slot, so a
-   * pour between yields is not held while storage grows (AdaptiveStoragePerBody).
+   * Adaptive `perBody` (opt-in): start pairs, manifolds, contacts and staged geometry manifolds at that many
+   * a body slot, so a pour between yields is not held while storage grows (AdaptiveStoragePerBody).
    */
   storage?: WorldStorageOptions;
   /**
@@ -111,8 +114,10 @@ export interface WorldOptions {
    * step. Default: off, and the World compiles what it did before; once on, the variants stay compiled (also
    * settable as `world.ccd`; `null` or `minSpeed: 0` turns it off). Not covered yet: two dynamic bodies, hull
    * against a fixed hull, rotation, static meshes and heightfields. Built-in collisions only (no SDF).
+   * `true` is the recommended speed, a sweep of CCD_SWEEP (8 cm) a step: 0.08 / dt, 4.8 m/s at 1/60, following
+   * `dt` when it changes. A snapshot restores only into a World with CCD on or off as the saved one had it.
    */
-  ccd?: { minSpeed: number } | null;
+  ccd?: true | { minSpeed: number } | null;
   /**
    * Opt-in dispatch reductions (STE-3690; both default false, and absent the World encodes exactly
    * what it did). `directPrimal`: per-colour primal passes as direct dispatches sized from the
@@ -133,8 +138,12 @@ export interface WorldOptions {
    * solved with the records that fit, so bodies can sink into or pass through each other until
    * storage grows, and contactStorage counts nothing (overflowSteps and heldSteps are null).
    * Storage is still sized from the bodies added and grown from readbacks either way.
+   * 'rewind' (opt-in, 2026-12-04, STE-3729; adaptive storage, not with sleep): a held step also gives
+   * back the colours and contacts it left for the next step, so a run with held steps repeats bit for
+   * bit (under true, which records fit a held step depends on thread timing, and the run diverges
+   * from it on). Its counters report last step's contact counts.
    */
-  contactOverflowGuard?: boolean;
+  contactOverflowGuard?: boolean | 'rewind';
   /**
    * Opt-in joint tuning (STE-3697; absent: the World compiles exactly what it did). `alpha` in
    * [0, 1]: the error correction of joints and hinges (their limits and motors too) apart from
@@ -144,8 +153,20 @@ export interface WorldOptions {
    * dt²), the mass it carried over dt² (a hinge carrying a 10× heavier body opens 1.2 mm instead of
    * 4.6 mm), but stiffer joints let limits and contacts give more on impact: for loaded
    * mechanisms, not ragdolls. Measured on an M4 Max only; docs/FINDINGS.md (2026-12-03, STE-3697).
+   * `limitFloor` >= 0 (2026-12-04, STE-3702): a hinge limit's penalty starts each step at no less than
+   * limitFloor times its lighter end's mass over dt² (a contact's floor, scaled), so a limit carrying a
+   * ragdoll's weight does not give on impact; 0.25 held every box-ragdoll hinge on the stairs within 7° of
+   * its limit (66° without), but capsule ragdolls settle slower (FINDINGS 2026-12-04 "A hinge limit gives
+   * under its ragdoll's weight").
+   * `initialPenalty` (N/m, 0 to 1e10; STE-3664, 2026-12-04): fixed and ball joints (not hinges, springs or
+   * swing-twist limits) are placed with their pull rows at this penalty instead of the demo's 1 N/m, so a
+   * load hanging on a joint made at rest is caught at once instead of falling for a few steps while the
+   * penalty ramps; afterwards they decay and ramp as before, no stiffer than the ramp makes them. No
+   * shader change (the solve modules are the default's). A collapsing building's wall courses fell 3 cm
+   * on slack joints and the building came down at 10 iterations; 3e4 holds it at 10 to 20 iterations
+   * (docs/FINDINGS.md 2026-12-04, STE-3664). Break forces tuned for the default start may need re-scaling.
    */
-  joints?: { alpha?: number; loadPenalty?: number };
+  joints?: { alpha?: number; loadPenalty?: number; limitFloor?: number; initialPenalty?: number };
   /**
    * Opt-in, default false (STE-3696; absent or false: the World compiles exactly what it did). The
    * solver then applies each body's principal moments about the body's own axes (R diag(I) Rᵀ at
@@ -184,7 +205,8 @@ export interface WorldOptions {
    * it did before). A hull's face contact
    * also keeps the other shape's vertices behind the face that the one clipped incident face leaves out, so an
    * irregular hull (one whose lowest vertices do not share a face) rests on all of them instead of sinking. Hulls
-   * against boxes and hulls; not meshes or heightfields. Measured on an M4 Max only; docs/API.md "Hulls".
+   * against boxes and hulls, and compound hull parts against bodies and parts (since 2026-12-04, STE-3343); not meshes
+   * or heightfields. Measured on an M4 Max only; docs/API.md "Hulls".
    */
   hullVertexContacts?: boolean;
   /**
@@ -235,18 +257,18 @@ function worldSleep(options: WorldOptions): SleepParams | null {
  * WorldOptions.storage.perBody as the solver's starting capacities (GpuSolverOptions.capacity, null: absent), checked:
  * each count a positive finite number per body slot, rounded up over all the slots.
  */
-function storagePerBody(options: WorldOptions): { pairs?: number; manifolds?: number; contacts?: number } | null {
+function storagePerBody(options: WorldOptions): { pairs?: number; manifolds?: number; contacts?: number; staging?: number } | null {
   const storage = options.storage;
   if (storage?.growth !== 'adaptive' || storage.perBody === undefined) return null;
   const perBody: unknown = storage.perBody;
   if (perBody === null || typeof perBody !== 'object') throw new Error('World.create: storage.perBody must be an object');
   const slots = bodySlots(options.maxBodies, options.maxParticles ?? 0);
-  const capacity: { pairs?: number; manifolds?: number; contacts?: number } = {};
-  for (const key of ['pairs', 'manifolds', 'contacts'] as const) {
+  const capacity: { pairs?: number; manifolds?: number; contacts?: number; staging?: number } = {};
+  for (const key of ['pairs', 'manifolds', 'contacts', 'staged'] as const) {
     const n = storage.perBody[key];
     if (n === undefined) continue;
     if (typeof n !== 'number' || !Number.isFinite(n) || n <= 0) throw new Error(`World.create: storage.perBody.${key} must be a positive finite number`);
-    capacity[key] = Math.ceil(n * slots);
+    capacity[key === 'staged' ? 'staging' : key] = Math.ceil(n * slots);
   }
   return capacity;
 }
@@ -628,6 +650,14 @@ function checkMotor(motor: HingeMotor, what: string): HingeMotor {
 }
 
 /** Throws unless JointOptions' torque thresholds (STE-3338) are at least 0 and not mixed with what they replace. */
+/** WorldOptions.joints.initialPenalty, checked (0 when absent). */
+function checkInitialPenalty(joints: WorldOptions['joints'], what: string): number {
+  const p = joints?.initialPenalty;
+  if (p === undefined) return 0;
+  if (typeof p !== 'number' || !(p >= 0 && p <= PENALTY_MAX)) throw new Error(`${what}: joints.initialPenalty must be a penalty from 0 to ${PENALTY_MAX} (N/m), not ${String(p)}`);
+  return p;
+}
+
 function checkTorqueOptions(o: JointOptions): void {
   checkTorqueThresholds({ fracture: o.breakForce, linear: o.breakOnPull, yield: o.yieldForce, breakTorque: o.breakTorque, yieldTorque: o.yieldTorque }, 'addJoint');
 }
@@ -693,6 +723,16 @@ export interface Reservation {
 
 /** @internal Why World.reserveBodies could not reserve. */
 export type ReserveFailure = 'capacity' | 'unsupported-backend' | 'resource-limit' | 'fixed-storage-required';
+
+/** Why a heightfield refuses a move (a static mesh moves as any fixed body does, WC-11). */
+const IMMOVABLE_HEIGHTFIELD = (what: string) => `${what}: heightfields are immovable: they never move, turn or take a velocity (a static mesh can: docs/WORLD_COLLIDERS_DESIGN.md §2 and WC-11)`;
+
+/** A heightfield takes no pose and no nonzero velocity (Body.set, Body.reset): they never move. */
+function assertMovable(body: Body, patch: BodyPatch, what: string): void {
+  if (body.shape !== 'heightfield') return;
+  const moving = (v?: number[]) => !!v && v.some((x) => x !== 0);
+  if (patch.position || patch.rotation || moving(patch.velocity) || moving(patch.angularVelocity)) throw new Error(IMMOVABLE_HEIGHTFIELD(what));
+}
 
 export class Body {
   /** Nonzero lifetime identity in this World; never reused (1..0x7fffffff). */
@@ -907,6 +947,7 @@ export class Body {
     this.world.assertLive('Body.set');
     const patch = copyBodyPatch(state);
     if (!Object.keys(patch).length || !this.alive) return;
+    assertMovable(this, patch, 'Body.set');
     this.world.write(this, patch);
   }
 
@@ -915,12 +956,12 @@ export class Body {
    * it slides there, pushing and carrying what it touches (call it every frame to animate it).
    * A moving body is set there instead (set: its contacts start afresh). For a fixed body that
    * keeps moving (a conveyor, a turntable), set its velocity: set({ velocity, angularVelocity }).
+   * A static mesh moves so too (its pose is its box centre's, as `position` reads); a heightfield never moves.
    */
   moveTo(position: Vec3, rotation?: Quat): void {
     this.world.assertLive('Body.moveTo');
     if (!this.isAlive) return;
-    if (this.shape === 'mesh') throw new Error('Body.moveTo: static meshes do not move yet (kinematic meshes are WC-11, docs/WORLD_COLLIDERS_DESIGN.md §10 and decision 7)');
-    if (this.shape === 'heightfield') throw new Error('Body.moveTo: heightfields do not move (docs/WORLD_COLLIDERS_DESIGN.md §2)');
+    if (this.shape === 'heightfield') throw new Error(IMMOVABLE_HEIGHTFIELD('Body.moveTo'));
     if (!this.isFixed) return this.set({ position, rotation });
     if (!this.enabled) throw new BodyDisabledError();
     const patch = copyBodyPatch({ position, rotation });
@@ -1106,6 +1147,8 @@ interface JointInit {
   /** A ball joint's swing-twist limits, normalized, and its joint frame in a's frame. */
   swingTwist?: SwingTwistInfo;
   frame?: Quat;
+  /** The swing axis addJoint was given (unit; World.describe writes it back), or none. */
+  swingAxisGiven?: Vec3 | null;
   breakForce?: number;
   breakOnPull?: boolean;
   restRotation?: Quat;
@@ -1113,6 +1156,8 @@ interface JointInit {
   breakBend?: number;
   breakTorque?: number;
   yieldTorque?: number;
+  /** A fixed or ball joint's pull-row penalty as placed (WorldOptions.joints.initialPenalty; 0: none). */
+  initialPenalty?: number;
   stiffness?: number;
   /** A spring's rest length. */
   restLength?: number;
@@ -1134,6 +1179,12 @@ export class Joint {
   readonly swingTwist: SwingTwistInfo | null;
   /** @internal The joint frame (x: the twist axis) in a's frame, of a ball joint with swing-twist limits. */
   readonly frame: Quat | null;
+  /**
+   * @internal The swing axis addJoint was given, scaled to unit length (null: none, the solver chose): what made
+   * `frame`, which World.describe writes back so a load makes the same frame (`swingTwist.swingAxisA` is the
+   * frame's y read back through it, which a second pass would move by a bit).
+   */
+  readonly swingAxisGiven: Vec3 | null;
   readonly breakForce: number;
   readonly breakOnPull: boolean;
   /** The turn a fixed joint holds when added (JointOptions.rest): b = a·restRotation. null: none. */
@@ -1146,11 +1197,15 @@ export class Joint {
   readonly breakTorque: number;
   /** The torque (N·m) past which a fixed joint yields (JointOptions.yieldTorque); Infinity: none. */
   readonly yieldTorque: number;
+  /** The penalty (N/m) its pull rows were placed with (WorldOptions.joints.initialPenalty), 0 for none and for hinges, springs and swing-twist limits. */
+  readonly initialPenalty: number;
   /** A spring's stiffness (N/m) and rest length (m). */
   readonly stiffness: number;
   readonly rest: number;
   /** @internal The solver's joint slot (-1 until the next step adds it). */
   slot = -1;
+  /** @internal Its place in the order joints, distance constraints and attachments were made (World.describe). */
+  readonly made: number;
   /**
    * @internal The order it was placed in the solver in (World.flush): 1 for the first joint. A
    * readback speaks only for the joints placed before it began: a later joint may sit in the slot
@@ -1168,6 +1223,7 @@ export class Joint {
   /** @internal Made by World.addJoint and addSpring. */
   constructor(world: World, a: Body, b: Body, options: JointInit) {
     this.world = world;
+    this.made = world.nextOrdinal();
     this.a = a;
     this.b = b;
     this.type = options.spring ? 'spring' : (options.type ?? 'fixed');
@@ -1179,6 +1235,7 @@ export class Joint {
     this.hingeMotor = options.motor ? { ...options.motor } : null;
     this.swingTwist = options.swingTwist ?? null;
     this.frame = options.frame ?? null;
+    this.swingAxisGiven = options.swingAxisGiven ?? null;
     this.breakForce = options.spring ? Infinity : (options.breakForce ?? Infinity);
     this.breakOnPull = options.breakOnPull ?? false;
     this.restRotation = options.restRotation ?? null;
@@ -1186,6 +1243,7 @@ export class Joint {
     this.breakBend = options.breakBend ?? Infinity;
     this.breakTorque = options.breakTorque ?? Infinity;
     this.yieldTorque = options.yieldTorque ?? Infinity;
+    this.initialPenalty = options.initialPenalty ?? 0;
     this.stiffness = options.stiffness ?? Infinity;
     this.rest = options.restLength ?? 0;
   }
@@ -1422,6 +1480,8 @@ export class World {
   private readonly resets = new Set<Body>();
   private readonly lifecycleDirty = new Set<Body>();
   private readonly coldBodies = new Set<Body>();
+  /** WorldOptions.joints.initialPenalty: fixed and ball joints are placed with their pull rows at it (0: none). */
+  private readonly initialPenalty: number;
   private pendingJoints: Joint[] = [];
   private pendingWorldJoints: WorldJoint[] = [];
   private readonly worldJoints = new Set<WorldJoint>();
@@ -1429,6 +1489,8 @@ export class World {
   private readonly joints = new Set<Joint>();
   /** Joints placed in the solver so far (Joint.placed). */
   private placements = 0;
+  /** Joints, distance constraints and attachments made so far (their `made` ordinals). */
+  private ordinals = 0;
   /** The kinds of warning already given (warnOnce). */
   private readonly warned = new Set<string>();
   private readonly scratch = new Solver();
@@ -1574,13 +1636,14 @@ export class World {
     this.maxTargets = options.maxTargets ?? 0;
     // Particles and targets add options only when asked for: a World without them makes the solver it did
     const jointTuning = checkJointTuning(options.joints, 'World.create');
+    this.initialPenalty = checkInitialPenalty(options.joints, 'World.create');
     const sleep = worldSleep(options);
     const perBody = storagePerBody(options);
     this.solver = new GpuSolver3D(device, this.scratch, {
       bodyBuffer: buffer, bodyCapacity: bodySlots(options.maxBodies, this.maxParticles), ...(fixed ? { fixed } : {}),
       ...(perBody ? { capacity: perBody } : {}),
       // An overflowing step is never silent: adaptive storage holds it until storage grows, fixed counts it (STE-3695)
-      ...(options.contactOverflowGuard === false ? {} : { overflowGuard: fixed ? 'count' as const : 'hold' as const }),
+      ...(options.contactOverflowGuard === false ? {} : { overflowGuard: fixed ? 'count' as const : options.contactOverflowGuard === 'rewind' ? 'rewind' as const : 'hold' as const }),
       ...(this.maxParticles > 0 ? { maxParticles: this.maxParticles, distanceElements: true } : {}),
       ...(this.maxTargets > 0 ? { maxTargets: this.maxTargets } : {}),
       // A World made with sleep defaults to the direct primal (2026-12-04, lead decision; bit-identical, and
@@ -1599,7 +1662,7 @@ export class World {
     this.solver.lifecyclePending = () => this.resets.size > 0 || this.lifecycleDirty.size > 0;
     Object.assign(this.solver.params, gpuParams3D(), { dt: options.dt ?? 1 / 60, iterations: options.iterations ?? 10 });
     if (options.particleContactDistance) this.solver.params.particleContactDistance = options.particleContactDistance;
-    if (options.ccd) this.solver.params.ccdMinSpeed = options.ccd.minSpeed;
+    if (options.ccd) this.setCcd(options.ccd === true ? true : options.ccd.minSpeed);
     if (options.particleIterations !== undefined) this.solver.particleIterations = options.particleIterations;
     this.gravity = options.gravity ?? [0, -9.81, 0];
     this.contactOptions = { pairs: options.maxContactPairs ?? 8192, events: options.maxContactEvents ?? 4096 };
@@ -1631,12 +1694,79 @@ export class World {
     });
   }
 
+  /**
+   * A new World holding a scene spec (STE-3346; docs/API.md "Loading a scene"): `spec` is a `SceneSpec3D`
+   * or its JSON, `options` the World options the spec does not set (a device or renderer, dt, iterations,
+   * tuning; `headroom` for body slots beyond the spec's). Capacities, gravity and particleContactDistance
+   * come from the spec. Returns the World and its handles in the spec's orders (`bodies[i]` is
+   * `spec.bodies[i]`). Throws, before any World is made, for a spec this build does not read, a 2D spec,
+   * an option the spec sets, or the first entry a World cannot hold, naming it. A spec is authored
+   * content, not a checkpoint: for a saved run, load the spec with the same options and `restore`.
+   */
+  static load(spec: SceneSpec3D | string, options: SceneLoadOptions): Promise<SceneWorld> {
+    return loadWorld(spec, options);
+  }
+
+  /** What `describe` throws for a World a scene spec cannot hold: `gaps` lists every such thing found. */
+  static readonly DescribeError = WorldDescribeError;
+
+  /**
+   * This World as a scene spec (STE-3346; docs/API.md "Describing a World"), the input of `World.load`:
+   * its bodies (slot order), joints, springs and hinges, particle sets, distance constraints and
+   * attachments (in the order they were made), targets (record order) and drives, with poses and
+   * velocities as of the last readback (or as last set), at the lowest spec version that holds them.
+   * Solver settings, tuning and observers are not described (dt, iterations, `joints`, `ccd`, sleep,
+   * contact reporting): load with the same options. A joint that broke or was removed holds nothing
+   * and is left out. Throws `World.DescribeError`, listing every thing found that a spec cannot
+   * hold, rather than leave anything out silently. A spec is not a checkpoint: loading it starts
+   * afresh (no warm start, contacts or ramped penalties); `save` and `restore` continue a run.
+   */
+  describe(options: DescribeOptions = {}): SceneSpec3D {
+    // Not assertLive: after a GPU error (world.error) the host's last readback is what a rebuild starts from
+    if (this.destroyed) throw new Error('World destroyed: World.describe after destroy()');
+    return describeWorld(this.describeParts(), options);
+  }
+
+  /** @internal The next creation ordinal (Joint, DistanceConstraints and Attachment `made`). */
+  nextOrdinal(): number {
+    return ++this.ordinals;
+  }
+
+  /** @internal World.describe's view of the World. */
+  describeParts(): DescribeParts {
+    return {
+      slots: this.slots,
+      massOf: (body) => {
+        if (body.fixed) return { mass: 0, moments: [0, 0, 0] };
+        const r = this.rigid(body);
+        return { mass: r.mass, moments: [r.moment[0], r.moment[1], r.moment[2]] };
+      },
+      joints: [...this.joints, ...this.pendingJoints],
+      worldJoints: this.worldJoints.size + this.pendingWorldJoints.length,
+      sets: [...this.liveSets],
+      distances: [...this.distances, ...this.pendingDistances],
+      bends: this.bends.size + this.pendingBends.length,
+      aeros: this.aeros.size + this.pendingAeros.length,
+      selfColliding: this.selfColliding.size,
+      attachments: [...this.attachments, ...this.pendingAttachments],
+      targets: [...this.targetSet],
+      forces: [...this.forces.keys()],
+      impulses: [...this.impulses.keys()],
+      moves: [...new Set([...this.moves, ...this.sliding.keys()])],
+      sdf: this.sdfState !== 'off' || this.sdfBindings.size > 0,
+      pools: [...this.reservations].filter((r) => r.state === 'active').length,
+      gravity: this.gravity,
+      particleContactDistance: this.particleContactDistance,
+    };
+  }
+
   static async create(options: WorldOptions): Promise<World> {
     if (!Number.isSafeInteger(options.maxBodies) || options.maxBodies <= 0) throw new Error('World.create: maxBodies must be a positive safe integer');
     // Checked before the renderer, the device or any allocation is touched
     if (options.dt !== undefined) checkDt(options.dt, 'World.create: dt');
     if (options.iterations !== undefined) checkIterations(options.iterations, 'World.create: iterations');
     checkJointTuning(options.joints, 'World.create');
+    checkInitialPenalty(options.joints, 'World.create');
     if (options.gravity !== undefined) checkGravity(options.gravity, 'World.create: gravity');
     const growth = options.storage?.growth ?? 'adaptive';
     if (growth !== 'adaptive' && growth !== 'fixed') throw new Error(`World.create: storage.growth must be 'adaptive' or 'fixed', not ${String(growth)}`);
@@ -1648,7 +1778,8 @@ export class World {
         if (v !== undefined && typeof v !== 'boolean') throw new Error(`World.create: dispatch.${key} must be boolean`);
       }
     }
-    if (options.contactOverflowGuard !== undefined && typeof options.contactOverflowGuard !== 'boolean') throw new TypeError(`World.create: contactOverflowGuard must be true or false, not ${String(options.contactOverflowGuard)}`);
+    if (options.contactOverflowGuard !== undefined && typeof options.contactOverflowGuard !== 'boolean' && options.contactOverflowGuard !== 'rewind') throw new TypeError(`World.create: contactOverflowGuard must be true or false (or 'rewind'), not ${String(options.contactOverflowGuard)}`);
+    if (options.contactOverflowGuard === 'rewind' && growth === 'fixed') throw new Error("World.create: contactOverflowGuard 'rewind' needs adaptive storage (fixed storage counts an overflowing step and never holds it)");
     if (options.bodyFrameInertia !== undefined && typeof options.bodyFrameInertia !== 'boolean') throw new TypeError(`World.create: bodyFrameInertia must be true or false, not ${String(options.bodyFrameInertia)}`);
     if (options.hullVertexContacts !== undefined && typeof options.hullVertexContacts !== 'boolean') throw new TypeError(`World.create: hullVertexContacts must be true or false, not ${String(options.hullVertexContacts)}`);
     if (options.positionPrecision !== undefined && options.positionPrecision !== 'compensated' && options.positionPrecision !== 'displacement' && options.positionPrecision !== 'f32') throw new TypeError(`World.create: positionPrecision must be 'compensated', 'displacement' or 'f32', not ${String(options.positionPrecision)}`);
@@ -1796,6 +1927,7 @@ export class World {
     checkEffectiveDamping(this.maxDampingRate(), dt, 'World.dt');
     for (const j of [...this.worldJoints, ...this.pendingWorldJoints]) if (j.policy === 'inertial-hard') this.validateWorldAnchor(j.body, j.anchorWorld, j.anchorBody, dt);
     this.solver.params.dt = dt;
+    if (this.ccdRecommended) this.solver.params.ccdMinSpeed = CCD_SWEEP / dt;
   }
   get iterations(): number {
     return this.solver.params.iterations;
@@ -1820,13 +1952,22 @@ export class World {
     this.solver.params.particleContactDistance = checkParticleContactDistance(distance, this.maxParticles, 'World.particleContactDistance');
   }
 
-  /** WorldOptions.ccd: `{ minSpeed }` while on, else null; set on, the CCD variants compile at the next step and stay. */
+  /**
+   * WorldOptions.ccd: `{ minSpeed }` while on (true reads as the speed it stands for at this `dt`), else null; set
+   * on, the CCD variants compile at the next step and stay.
+   */
   get ccd(): { minSpeed: number } | null {
     const minSpeed = this.solver.params.ccdMinSpeed;
     return minSpeed > 0 ? { minSpeed } : null;
   }
-  set ccd(ccd: { minSpeed: number } | null) {
-    this.solver.params.ccdMinSpeed = checkCcd(ccd, 'World.ccd');
+  set ccd(ccd: true | { minSpeed: number } | null) {
+    this.setCcd(checkCcd(ccd, 'World.ccd'));
+  }
+  /** `ccd: true`: minSpeed follows dt (CCD_SWEEP / dt). */
+  private ccdRecommended = false;
+  private setCcd(minSpeed: number | true): void {
+    this.ccdRecommended = minSpeed === true;
+    this.solver.params.ccdMinSpeed = minSpeed === true ? CCD_SWEEP / this.solver.params.dt : minSpeed;
   }
 
   /** Experimental spatial SDF collisions. Unassigned boxes/spheres
@@ -1990,14 +2131,19 @@ export class World {
 
   /**
    * Add a convex hull (of points, or a shape from convexHull); null when the world is full. It
-   * collides as a hull where the device allows (World.hullsEnabled), else as its bounding box.
+   * collides as a hull where the device allows (World.hullsEnabled), else as its bounding box. Beside compounds
+   * (since 2026-12-04) it collides with their parts as a hull part would; a one-part compound of the same hull
+   * behaves the same and steps faster in a big mixed pile (docs/API.md "Native hulls beside compounds").
    */
   addHull(options: HullOptions): Body | null {
     this.assertLive('addHull');
     const shape = options.shape ?? (options.points ? convexHull(options.points) : null);
     if (!shape) throw new Error('addHull: no hull (pass a shape, or points that aren\'t flat or all in one place)');
     if (this.solver.hulls && this.liveCapsules()) throw new Error('addHull: this World has live capsules, and capsule-hull pairs are not collided; remove the capsules first (docs/API.md "Capsules")');
-    if (this.solver.hulls && this.liveCompounds()) throw new Error('addHull: this World has live compounds, and native hulls are not collided with them yet (a later WC-10 slice); remove the compounds first');
+    if (this.solver.hulls && this.liveParts('capsule')) throw new Error('addHull: this World has live compounds with capsule parts, and capsule-hull pairs are not collided; remove them first (docs/API.md "Capsules")');
+    // Native hulls beside compounds (2026-12-04, STE-3343 WC-10): the compound variant that collides hulls as hulls,
+    // compiled before a slot is taken
+    if (this.solver.hulls && this.liveCompounds()) this.solver.prepareCompounds(true);
     // The points' frame placed as asked (checked first); the body at the centre of mass, on the principal axes
     const pose = copyBodyPatch({ position: options.position, rotation: options.rotation });
     const q = pose.rotation ?? [0, 0, 0, 1];
@@ -2016,7 +2162,9 @@ export class World {
    * flagged, a BVH built: `body.cook` reports it) and uploaded to the geometry buffer. A fixed body whose
    * position is its box's centre (the geometry's own frame is placed by `position` and `rotation`); every dynamic
    * shape (spheres, particles, capsules from WC-5, boxes and hulls from WC-6) collides with its triangles from their
-   * front side (or both, `doubleSided`), and raycasts hit both sides. Null when the world is full (maxBodies). Throws,
+   * front side (or both, `doubleSided`), and raycasts hit both sides. It moves as any fixed body does (WC-11: moveTo,
+   * Target.drive, set({ velocity, angularVelocity }), carrying what rests on it), its pose being its box centre's, as
+   * `position` reads; continuous collision treats it as still. Null when the world is full (maxBodies). Throws,
    * changing nothing: on bad geometry (non-finite positions, no triangles left, more than 2^21), with SDF
    * collisions, a collision backend, custom shaders, fixed storage or sensors, and for sensor or mass options.
    * The first mesh compiles the geometry variants; a World that never adds one compiles nothing new.
@@ -2124,8 +2272,9 @@ export class World {
    * is full. Hull parts (2026-12-04) collide as hulls on every device (their records ride the geometry buffer the
    * geometry path binds already), but never with capsules: a compound with hull parts is refused where capsule bodies or
    * capsule parts are live, and one with capsule parts where hull parts are. Throws, changing nothing: on a bad part
-   * (naming it and the field), for a sensor, for those capsule-hull meetings, and, not yet collided (a later WC-10
-   * slice), with native hulls live or reserved. Refused as meshes are: SDF collisions, a collision backend, custom
+   * (naming it and the field), for a sensor, and for those capsule-hull meetings (capsule parts where native hulls are
+   * live or reserved, too). Native hull bodies collide with its parts as hulls (2026-12-04), through the same variant
+   * as hull parts. Refused as meshes are: SDF collisions, a collision backend, custom
    * shaders, fixed storage and sensors.
    */
   addCompound(options: CompoundOptions): Body | null {
@@ -2157,11 +2306,10 @@ export class World {
     }
     if (this.fixed) throw new Error(`${what}: compounds need adaptive storage (fixed storage does not plan their contacts yet)`);
     if (this.solver.nativeSensorsActive) throw new Error(`${what}: compounds are not supported in a World with sensors`);
-    if (nativeHulls) throw new Error(`${what}: compounds and native hulls are not collided yet (a later WC-10 slice); remove the hulls first`);
     const shape = compoundShape(compound.children.map((c) => ({ shape: c.shape, position: c.position, rotation: c.rotation, size: c.size, friction: c.friction, ...(c.hull ? { hull: c.hull } : {}) })));
     const place = placeCompound(compound, pose.position ?? [0, 0, 0], pose.rotation ?? [0, 0, 0, 1]);
     // Compiled before any slot is taken, so the flush that uploads the compound cannot fail on it
-    this.solver.prepareCompounds(hasHull);
+    this.solver.prepareCompounds(hasHull || nativeHulls);
     return this.add('compound', [...shape.size] as Vec3, { ...options, position: place.position, rotation: place.rotation }, null, null, null, { shape, mass: compound.mass, moments: compound.moments });
   }
 
@@ -2481,6 +2629,7 @@ export class World {
   resetBody(body: Body, state: BodyState): void {
     this.assertLifecycle(body);
     const patch = resetBodyPatch(state);
+    assertMovable(body, patch, 'Body.reset');
     this.write(body, patch);
     this.impulses.delete(body);
     this.forces.delete(body);
@@ -2621,7 +2770,7 @@ export class World {
       }
     }
     this.checkJointRoom();
-    const joint = new Joint(this, a, b, { ...others, restRotation, yieldForce, breakBend });
+    const joint = new Joint(this, a, b, { ...others, restRotation, yieldForce, breakBend, initialPenalty: this.initialPenalty });
     this.pendingJoints.push(joint);
     return joint;
   }
@@ -2712,7 +2861,7 @@ export class World {
     });
     const joint = new Joint(this, a, b, {
       type: 'ball', anchorA: options.anchorA, anchorB: options.anchorB, breakForce, breakOnPull: options.breakOnPull, breakTorque: options.breakTorque,
-      restRotation: rest, swingTwist, frame: [frame[0], frame[1], frame[2], frame[3]],
+      restRotation: rest, swingTwist, frame: [frame[0], frame[1], frame[2], frame[3]], swingAxisGiven: swingAxisA ?? null,
     });
     this.pendingJoints.push(joint);
     return joint;
@@ -3654,6 +3803,7 @@ export class World {
     assertOwner(this, body);
     if (!body.alive) throw new Error('Target.drive: the body was removed');
     if (!body.fixed) throw new Error('Target.drive: a target drives a fixed body (Body.setFixed(true) first)');
+    if (body.shape === 'heightfield') throw new Error(IMMOVABLE_HEIGHTFIELD('Target.drive'));
     if (this.drivers.has(body)) throw new Error('Target.drive: the body is already driven by a target: release it first');
     if (offset === null || typeof offset !== 'object') throw new TypeError('Target.drive: offset is { position?, rotation? }');
     const pose = targetPose({ position: offset.position ?? [0, 0, 0], rotation: offset.rotation }, 'Target.drive: offset');
@@ -3991,6 +4141,9 @@ export class World {
         return new WorldSnapshotError(`World.restore: this World is not built as the saved one was (${why}; saved: ${saved.bodies} bodies in ${saved.slots} slots, ${saved.joints} joints, maxBodies ${saved.maxBodies}; here: ${here.bodies} in ${here.slots}, ${here.joints}, ${here.maxBodies}). Build it with the same options, bodies, joints and commands in the same order, then restore`);
       };
       if (this.fingerprint(broken) !== header.fingerprint) throw mismatch('structure fingerprint differs');
+      // CCD on or off is part of what the World was built as: restoring the saved params must not switch it (WC-12)
+      const savedCcd = Number(w.params.ccdMinSpeed ?? 0) > 0, hereCcd = this.solver.params.ccdMinSpeed > 0;
+      if (savedCcd !== hereCcd) throw new WorldSnapshotError(`World.restore: the snapshot was saved with ccd ${savedCcd ? 'on' : 'off'} and this World has it ${hereCcd ? 'on' : 'off'}; set world.ccd as the saved World had it, then restore`);
       if (this.solver.bodyCount !== header.solver.bodyCount || this.solver.jointCount !== header.solver.jointCount) throw mismatch('solver counts differ');
       // Hulls, static meshes, heightfields and compounds: this World's own upload, by hash (only the host writes them)
       const geometry = geometryDigest(await this.solver.readGeometry());
@@ -4176,7 +4329,8 @@ export class World {
     const joints = [...this.joints].filter((j) => !broken.has(j.placed)).sort((x, y) => x.placed - y.placed);
     for (const j of joints) {
       const torques = j.breakTorque < Infinity || j.yieldTorque < Infinity ? [String(j.breakTorque), String(j.yieldTorque)] : [];
-      f.add(JSON.stringify([j.placed, j.slot, j.type, j.a.index, j.b.index, j.anchorA, j.anchorB, j.axisA, j.axisB, j.limits?.map(String), j.swingTwist, j.frame, String(j.breakForce), j.breakOnPull, j.restRotation, String(j.yieldForce), String(j.breakBend), String(j.stiffness), j.rest, ...torques]));
+      const start = j.initialPenalty > 0 ? [`initialPenalty ${j.initialPenalty}`] : [];
+      f.add(JSON.stringify([j.placed, j.slot, j.type, j.a.index, j.b.index, j.anchorA, j.anchorB, j.axisA, j.axisB, j.limits?.map(String), j.swingTwist, j.frame, String(j.breakForce), j.breakOnPull, j.restRotation, String(j.yieldForce), String(j.breakBend), String(j.stiffness), j.rest, ...torques, ...start]));
     }
     f.add(`broken ${[...broken].sort((x, y) => x - y).join(',')}`);
     // Free slots in the order adds take them, native sensors, and body pools: their slots, the order
@@ -4337,7 +4491,10 @@ export class World {
     this.steps++;
     if (this.contactGrowTo && !this.reading && !this.retiredWatch) this.growContactWatch();
     if (this.contactWatch && (this.reporting.size || this.contactsLive)) {
-      this.contactWatch.run(this.sdfBridge?.contactEventStorage() ?? this.solver.contactStorage, this.solver.manifoldCapacity, this.steps, this.dt);
+      // With CCD on, a speculative contact touches once a step finds its gap closed (WC-13 slice 3)
+      const p = this.solver.params;
+      const open = p.ccdMinSpeed > 0 ? p.contactMargin / (1 - p.alpha) : undefined;
+      this.contactWatch.run(this.sdfBridge?.contactEventStorage() ?? this.solver.contactStorage, this.solver.manifoldCapacity, this.steps, this.dt, open);
       this.contactsLive = this.reporting.size > 0;
     }
     if ((this.steps % ADAPT_EVERY === 0 || this.adaptSoon) && !this.adapting) {
@@ -4590,6 +4747,7 @@ export class World {
                 yield: j.yieldForce < Infinity ? j.yieldForce : undefined,
                 ...(j.yieldTorque < Infinity ? { yieldTorque: j.yieldTorque } : {}),
                 breakBend: j.breakBend < Infinity ? j.breakBend : undefined,
+                ...(j.initialPenalty > 0 ? { initialPenalty: j.initialPenalty } : {}),
               })),
             ),
           );
@@ -4712,8 +4870,8 @@ export class World {
       parked ? new Rigid(this.scratch, [0.1, 0.1, 0.1], 0, 0, position)
       : body.shape === 'sphere' ? sphere(this.scratch, body.size[0] / 2, density, body.friction, position, velocity)
       : body.shape === 'capsule' ? new Capsule(this.scratch, body.size[0] / 2, Math.max(body.size[1] / 2 - body.size[0] / 2, 0), density, body.friction, position, rotation, velocity)
-      : body.mesh ? geometryBody(new Rigid(this.scratch, body.size, 0, body.friction, position), body.mesh.offset)
-      : body.heightfield ? geometryBody(new Rigid(this.scratch, body.size, 0, body.friction, position), body.heightfield.offset)
+      : body.mesh ? geometryBody(new Rigid(this.scratch, body.size, 0, body.friction, position, velocity), body.mesh.offset)
+      : body.heightfield ? geometryBody(new Rigid(this.scratch, body.size, 0, body.friction, position, velocity), body.heightfield.offset)
       : body.compound ? new Compound(this.scratch, body.compound.shape, density === 0 ? 0 : body.compound.mass, body.compound.moments, body.friction, position, rotation, velocity)
       : body.solverHull ? hull(this.scratch, body.solverHull, density, body.friction, position, rotation, velocity)
       : new Rigid(this.scratch, body.size, density, body.friction, position, velocity);
