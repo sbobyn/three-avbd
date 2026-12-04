@@ -10,6 +10,7 @@ import { copyHull } from '../queries/snapshot/hull.ts';
 import { Gjk } from '../queries/snapshot/gjk.ts';
 import { KERNELS, KERNEL_INDEX } from '../queries/snapshot/kernels.ts';
 import type { CookedMesh } from '../queries/mesh-cook.ts';
+import type { StaticMeshInfo } from './static-mesh.ts';
 import { BOX, BodySupport, CAPSULE, QuerySupport, SPHERE, rotationMatrix } from '../queries/snapshot/support.ts';
 import type { Body, Vec3 } from './world.ts';
 
@@ -148,6 +149,12 @@ export interface SnapshotInit {
 
 type Hit = { t: number; i: number };
 
+/** A handle's cooked mesh: a World body keeps it in its `StaticMeshInfo`, a hand-built handle (`QuerySnapshot.create`) gives the cook itself. */
+function cookOf(mesh: StaticMeshInfo | CookedMesh | null | undefined): CookedMesh | null {
+  if (!mesh) return null;
+  return 'cooked' in mesh ? mesh.cooked : mesh;
+}
+
 export class QuerySnapshot {
   /** The simulation step the snapshot reflects (the `step` of the read it was made from). */
   readonly step: number;
@@ -250,7 +257,7 @@ export class QuerySnapshot {
       const asBox = h.shape === 'hull' && !init.hullsCollide;
       // A static mesh's body pose is `cookedMeshPose`'s already (World.addStaticMesh puts the body at the box centre)
       const source: SnapshotShapeSource = asBox ? { shape: 'box', size: h.size, hull: null }
-        : { shape: h.shape, size: h.size, hull: h.hull, mesh: h.mesh?.cooked ?? null };
+        : { shape: h.shape, size: h.size, hull: h.hull, mesh: cookOf(h.mesh) };
       const kind = KERNEL_INDEX.get(source.shape);
       if (kind === undefined) throw new Error(`querySnapshot: no query kernel for the '${source.shape}' shape (every shape needs one in src/queries/snapshot before queries support it)`);
       data.kinds[i] = kind;
