@@ -33,6 +33,7 @@ import { AnalyticField, type Field } from '../avbd3d/ref/sdf/shapes.ts';
 import { snapshotSdfField } from '../avbd3d/gpu/sdf-snapshot.ts';
 import type { CollisionParams } from '../avbd3d/ref/sdf/manifold.ts';
 import { packMatrices, packPoses } from './target-poses.ts';
+import { SkeletonBinding, type SkeletonBindingOptions } from './skeleton-binding.ts';
 import { Attachment, DistanceConstraints, ParticleSet, Target, TargetGroup, type AttachmentInfluence, type AttachOptions, type DistanceEnd, type DistanceOptions, type ParticleOptions, type PlacedEnd, type Skin, type TargetPose } from './particles.ts';
 
 export type Vec3 = [number, number, number];
@@ -2308,6 +2309,17 @@ export class World {
     }
     this.targetGroups.push(group);
     return group;
+  }
+
+  /**
+   * Bind a skeleton (D2-6, 2026-12-03, SKELETON_COUPLING_DESIGN §7.2): one target per bound bone
+   * (a target group posed each frame from the bones' world matrices), fixed collision proxies
+   * (capsules, spheres, boxes) driven by their bones, and pins and attachments of particles to bones
+   * or to a SkinnedMesh's skin weights. Built on addTargets, Target.drive, addCapsule/addSphere/addBox
+   * and attach only. Null (nothing made) when target records or body slots run out.
+   */
+  bindSkeleton(options: SkeletonBindingOptions): SkeletonBinding | null {
+    return SkeletonBinding.create(this, options);
   }
 
   /** @internal TargetGroup.setPoses and setMatrices: packed (all or nothing), then written before the next step. */
