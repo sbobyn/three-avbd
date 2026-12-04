@@ -648,13 +648,13 @@ test('World.addCompound: invalid input fails with the specific error, changing n
   assert.throws(() => world.addCompound({ parts: goodParts }), /World destroyed/);
 });
 
-test('World.addCompound: capsule and hull parts are refused together where hulls are native', async () => {
+test('World.addCompound: capsule and hull parts are refused together (hull parts are hulls on every device)', async () => {
   const hullParts: CompoundPart[] = [hullPart(), { shape: 'capsule', radius: 0.1, halfLength: 0.4 }];
   for (const [storage, refused] of [[9, true], [8, false]] as const) {
     const f = fakeDevice(storage);
     const world = await World.create({ device: f.device, maxBodies: 16 });
-    // (Where hulls fall back to boxes, hull parts are refused as not collided yet: WC-10's hull slice)
-    assert.throws(() => world.addCompound({ parts: hullParts }), refused ? /capsule and hull parts cannot meet/ : /hull parts are not collided yet/);
+    // (Hull parts collide as hulls where native hulls fall back to boxes too, 2026-12-04: refused with capsules on both)
+    assert.throws(() => world.addCompound({ parts: hullParts }), /capsule and hull parts cannot meet/);
     // A live hull and a capsule part, and a live capsule and a hull part
     world.addHull({ points: [0, 0, 0, 0.4, 0, 0, 0, 0.4, 0, 0, 0, 0.4] });
     if (refused) assert.throws(() => world.addCompound({ parts: [{ shape: 'capsule', radius: 0.1, halfLength: 0.4 }] }), /capsule and hull parts cannot meet/);

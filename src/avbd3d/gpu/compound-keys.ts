@@ -11,12 +11,12 @@
 // Bits 26 (the sensor preparation's) and 31 (STICK_BIT) stay clear. The box narrowphase's keys (wgsl-collision.ts
 // faceManifold, edgeContact; wgsl-capsule.ts; SPHERE_FEATURE) use bits 24-25 for their kind, 16-17, 8-9 and 0-2 for
 // axes and the clipped point (face), 8-9 and 0-1 for the edges (edge), and bits 0-6 under the sphere tag (kind 3) for
-// sphere and capsule features: nine bits hold every one of them. Hull keys (up to 8 + 8 + 8 bits for faces and clip
-// points) do not fit the 18 the design gives them; hull children and hull bodies against compounds are the next slice.
-// The CPU test (tests/compound-keys.test.ts) enumerates every key the narrowphases make and checks the table is
-// one-to-one for every child pair.
+// sphere and capsule features: nine bits hold every one of them. A child pair with a hull part (2026-12-04) keys the hull
+// narrowphase's features with repackHullFeature instead (below). The CPU test (tests/compound-keys.test.ts) enumerates
+// every key the narrowphases make and checks the table is one-to-one for every child pair.
 
 import { CAPSULE_BOX_EDGE, CAPSULE_BOX_FACE, CAPSULE_BOX_POINT, CAPSULE_CAPSULE, CAPSULE_FEATURE } from '../ref/capsule.ts';
+import { MAX_HULL_VERTICES } from '../hull.ts';
 import { SDF_ROLLING_BIT, SPHERE_FEATURE } from './layout.ts';
 
 export const COMPOUND_CHILD_A_SHIFT = 22;
@@ -59,6 +59,54 @@ export function repackFeature(raw: number): number {
 /** The key of a compound child pair's contact (the layout above), as an unsigned 32-bit number. */
 export function compoundKey(raw: number, childA: number, childB: number, rolling: boolean): number {
   return ((childA << COMPOUND_CHILD_A_SHIFT) | (childB << COMPOUND_CHILD_B_SHIFT) | repackFeature(raw) | (rolling ? SDF_ROLLING_BIT : 0)) >>> 0;
+}
+
+// --- Hull parts (WC-10, 2026-12-04) ------------------------------------------------------------------------------
+//
+// A child pair with a hull part and no sphere (hull against hull or box, wgsl-hull.ts collidePoly) keys its contacts
+// as the hull narrowphase does: a face contact (kind 0 or 1) by its reference face, incident face and clipped point's
+// index (MAX_CLIP, up to 63), an edge contact (kind 2) by its two edges. A hull of MAX_HULL_VERTICES vertices has at
+// most 2V - 4 = 60 faces and 3V - 6 = 90 edges, so the 18 bits hold them as
+//
+//   bits 16-17  kind
+//   face:       bits 10-15 reference face, 4-9 incident face, 0-3 the clipped point's index
+//   edge:       bits 7-13 edge of A, 0-6 edge of B
+//   sphere:     (a sphere against a hull, sphereHull: SPHERE_FEATURE) kind 3, the feature's low 7 bits
+//
+// exactly, but for a clipped point's index of 16 or more, which is hashed into 4 bits, (p & 15) ^ (p >> 4), and sets
+// bit 28 (COMPOUND_MESH_FOLDED_BIT, below): only such keys can repeat (two points of one manifold, or one after the
+// other), and emitStaged's compound variant takes a folded key's match only as nearest matching would, so a repeat costs
+// at most a warm start (tests-gpu/compound-hulls.gpu.test.ts constructs one). A child pair's shapes never change, so its
+// keys never meet the box family's.
+
+/** Faces and edges a hull of MAX_HULL_VERTICES vertices can have (Euler: a triangulated hull's), within 6 and 7 bits. */
+export const HULL_MAX_FACES = 2 * MAX_HULL_VERTICES - 4;
+export const HULL_MAX_EDGES = 3 * MAX_HULL_VERTICES - 6;
+/** Clipped points' indices below this are kept exactly; from it on they are hashed (and the key flagged folded). */
+export const HULL_EXACT_CLIP = 16;
+
+/** A hull narrowphase key (wgsl-hull.ts) in 18 bits, with bit 28 when the clipped point's index was hashed. */
+export function repackHullFeature(raw: number): number {
+  const kind = (raw >>> 24) & 3;
+  if (kind === KIND_SPHERE) return ((kind << 16) | (raw & 0x7f)) >>> 0;
+  if (kind === 2) return ((kind << 16) | (((raw >>> 8) & 0x7f) << 7) | (raw & 0x7f)) >>> 0;
+  const p = raw & 0xff;
+  const clip = p < HULL_EXACT_CLIP ? p : (p & 15) ^ (p >>> 4);
+  return ((kind << 16) | (((raw >>> 16) & 0x3f) << 10) | (((raw >>> 8) & 0x3f) << 4) | clip | (p < HULL_EXACT_CLIP ? 0 : COMPOUND_MESH_FOLDED_BIT)) >>> 0;
+}
+
+/** The key of a contact of a child pair with a hull part (compoundKey's layout, repackHullFeature's feature). */
+export function compoundHullKey(raw: number, childA: number, childB: number, rolling: boolean): number {
+  return ((childA << COMPOUND_CHILD_A_SHIFT) | (childB << COMPOUND_CHILD_B_SHIFT) | repackHullFeature(raw) | (rolling ? SDF_ROLLING_BIT : 0)) >>> 0;
+}
+
+/** Every key the hull narrowphase gives a pair of hulls of up to MAX_HULL_VERTICES vertices (and the sphere feature). */
+export function hullFamilyKeys(): number[] {
+  const keys: number[] = [];
+  for (const kind of [0, 1]) for (let r = 0; r < HULL_MAX_FACES; r++) for (let i = 0; i < HULL_MAX_FACES; i++) for (let p = 0; p < 64; p++) keys.push((kind << 24) | (r << 16) | (i << 8) | p);
+  for (let a = 0; a < HULL_MAX_EDGES; a++) for (let b = 0; b < HULL_MAX_EDGES; b++) keys.push((2 << 24) | (a << 8) | b);
+  keys.push(SPHERE_FEATURE);
+  return keys;
 }
 
 // --- Against static meshes and heightfields (WC-10 slice 3) ------------------------------------------------------
@@ -124,5 +172,26 @@ fn repackFeature(raw: u32) -> u32 {
 /** A compound child pair's contact key (compound-keys.ts compoundKey). */
 fn compoundKey(raw: u32, childA: u32, childB: u32, rolling: bool) -> u32 {
   return (childA << COMPOUND_CHILD_A_SHIFT) | (childB << COMPOUND_CHILD_B_SHIFT) | repackFeature(raw) | select(0u, SDF_ROLLING_BIT, rolling);
+}
+`;
+
+/** WGSL of repackHullFeature and compoundHullKey, for the compound variant with hull parts (after COMPOUND_KEYS_WGSL). */
+export const COMPOUND_HULL_KEYS_WGSL = /* wgsl */ `
+const COMPOUND_HULL_FOLDED_BIT = ${COMPOUND_MESH_FOLDED_BIT >>> 0}u;
+
+/** A hull narrowphase key in 18 bits, bit 28 when the clipped point's index was hashed (compound-keys.ts repackHullFeature). */
+fn repackHullFeature(raw: u32) -> u32 {
+  let kind = (raw >> 24u) & 3u;
+  if (kind == ${KIND_SPHERE}u) { return (kind << 16u) | (raw & 0x7fu); }
+  if (kind == 2u) { return (kind << 16u) | (((raw >> 8u) & 0x7fu) << 7u) | (raw & 0x7fu); }
+  let p = raw & 0xffu;
+  let exact = p < ${HULL_EXACT_CLIP}u;
+  let clip = select((p & 15u) ^ (p >> 4u), p, exact);
+  return (kind << 16u) | (((raw >> 16u) & 0x3fu) << 10u) | (((raw >> 8u) & 0x3fu) << 4u) | clip | select(COMPOUND_HULL_FOLDED_BIT, 0u, exact);
+}
+
+/** A hull part pair's contact key (compound-keys.ts compoundHullKey). */
+fn compoundHullKey(raw: u32, childA: u32, childB: u32, rolling: bool) -> u32 {
+  return (childA << COMPOUND_CHILD_A_SHIFT) | (childB << COMPOUND_CHILD_B_SHIFT) | repackHullFeature(raw) | select(0u, SDF_ROLLING_BIT, rolling);
 }
 `;

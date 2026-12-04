@@ -2,18 +2,22 @@
 // the repacking table is one-to-one over every feature the box, sphere and capsule narrowphases make, for every child
 // pair, keeps to its bits, and leaves the sensor and stick bits clear; a child's mesh and heightfield keys (WC-10 slice 3)
 // are the raw key below 2^17 triangles with the child added, flagged folded above, distinct per child, and keep to
-// their bits.
+// their bits; a hull part pair's keys (2026-12-04) are one-to-one but for clipped points from 16 on, which are hashed and
+// flagged folded, and keep to their bits.
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   boxFamilyKeys, COMPOUND_CHILD_A_SHIFT, COMPOUND_CHILD_B_SHIFT, COMPOUND_CHILD_MASK, COMPOUND_FEATURE_MASK, COMPOUND_MESH_CHILD_MASK,
-  COMPOUND_MESH_FOLDED_BIT, COMPOUND_MESH_TRIANGLE_BITS, compoundKey, compoundMeshKey, foldTriangle, repackFeature,
+  COMPOUND_MESH_FOLDED_BIT, COMPOUND_MESH_TRIANGLE_BITS, compoundHullKey, compoundKey, compoundMeshKey, foldTriangle, HULL_EXACT_CLIP,
+  HULL_MAX_EDGES, HULL_MAX_FACES, hullFamilyKeys, repackFeature, repackHullFeature,
 } from '../src/avbd3d/gpu/compound-keys.ts';
 import { GEOMETRY_KEY_SHIFT } from '../src/avbd3d/gpu/wgsl-geometry.ts';
 import { SDF_ROLLING_BIT, STICK_BIT } from '../src/avbd3d/gpu/layout.ts';
 import { STANDARD_SENSOR_BIT } from '../src/avbd3d/gpu/sensor-preparation.ts';
 import { MAX_COMPOUND_CHILDREN } from '../src/avbd3d/ref/compound.ts';
+import { convexHull, MAX_HULL_VERTICES } from '../src/avbd3d/hull.ts';
+import { SPHERE_FEATURE } from '../src/avbd3d/gpu/layout.ts';
 
 test('the feature table is one-to-one and fits 9 of its 18 bits', () => {
   const raw = boxFamilyKeys();
@@ -81,4 +85,45 @@ test('mesh keys: the raw key with the child, below 2^17 triangles; folded and fl
   // Only folded ids repeat: 2^17 + 4 and 2^18 + 7 fold to 5 (as tests-gpu/compound-mesh.gpu.test.ts constructs), 5 does not
   assert.equal(compoundMeshKey((2 ** 17 + 4) << GEOMETRY_KEY_SHIFT, 0), compoundMeshKey((2 ** 18 + 7) << GEOMETRY_KEY_SHIFT, 0));
   assert.notEqual(compoundMeshKey(5 << GEOMETRY_KEY_SHIFT, 0), compoundMeshKey((2 ** 17 + 4) << GEOMETRY_KEY_SHIFT, 0));
+});
+
+test('hull keys: one-to-one but for clipped points from 16 on, which are hashed and flagged folded; within their bits', () => {
+  // A hull of MAX_HULL_VERTICES points on a sphere has the most faces and edges any can (triangulated): 6 and 7 bits hold them
+  const points: number[] = [];
+  for (let k = 0; k < MAX_HULL_VERTICES; k++) {
+    const y = 1 - (2 * k + 1) / MAX_HULL_VERTICES;
+    const t = k * Math.PI * (3 - Math.sqrt(5));
+    points.push(Math.cos(t) * Math.sqrt(1 - y * y), y, Math.sin(t) * Math.sqrt(1 - y * y));
+  }
+  const hull = convexHull(points)!;
+  assert.ok(hull.faces.length <= HULL_MAX_FACES && hull.edges.length <= HULL_MAX_EDGES && HULL_MAX_FACES <= 64 && HULL_MAX_EDGES <= 128);
+  const raw = hullFamilyKeys();
+  assert.equal(new Set(raw).size, raw.length, 'the narrowphase\'s keys are distinct');
+  const exact = new Map<number, number>();
+  const folded = new Set<number>();
+  for (const k of raw) {
+    const f = repackHullFeature(k);
+    const clip = k & 0xff;
+    const isFolded = (k >>> 24) !== 2 && k !== SPHERE_FEATURE && clip >= HULL_EXACT_CLIP;
+    assert.equal((f & COMPOUND_MESH_FOLDED_BIT) !== 0, isFolded, `key ${k.toString(16)}: the folded flag`);
+    assert.equal(f & ~(COMPOUND_FEATURE_MASK | COMPOUND_MESH_FOLDED_BIT), 0, `key ${k.toString(16)}: within 18 bits and the flag`);
+    if (isFolded) { folded.add(f); continue; }
+    assert.ok(!exact.has(f), `key ${k.toString(16)} repeats ${exact.get(f)?.toString(16)}`);
+    exact.set(f, k);
+  }
+  // A folded key never equals an exact one (the flag)
+  for (const f of folded) assert.ok(!exact.has(f));
+  // Hashed clip indices repeat only among themselves: 18 and 33 both hash to 3 (tests-gpu/compound-hulls.gpu.test.ts)
+  const face = (p: number) => (1 << 24) | (4 << 16) | (9 << 8) | p;
+  assert.equal(repackHullFeature(face(18)), repackHullFeature(face(33)));
+  assert.notEqual(repackHullFeature(face(3)), repackHullFeature(face(18)));
+  // Children and the rolling bit as compoundKey's, the stick and sensor bits clear
+  for (const [a, b] of [[0, 0], [15, 0], [0, 15], [7, 9]]) {
+    for (const k of [face(2), face(40), (2 << 24) | (89 << 8) | 17, SPHERE_FEATURE]) {
+      const rolling = k === SPHERE_FEATURE;
+      const key = compoundHullKey(k, a, b, rolling);
+      assert.equal(key, (compoundKey(0, a, b, rolling) & ~COMPOUND_FEATURE_MASK | repackHullFeature(k)) >>> 0);
+      assert.equal(key & (STICK_BIT | STANDARD_SENSOR_BIT), 0);
+    }
+  }
 });
