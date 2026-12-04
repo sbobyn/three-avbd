@@ -2,6 +2,155 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — Friction under massPenalty: Coulomb at every heading, but not yet with the ragdolls (STE-3702)
+
+What was run: `scripts/contact-stability.ts stop --mode gpu` (a 0.4 m box set down sliding at 3 m/s, μ 0.5,
+Coulomb 0.900 m; headings 0 / 22.5 / 45 / 67.5° to the contact basis; z up and y up; fixed floor and dynamic slab),
+`scripts/chaotic-bounds.ts` (ten runs, gravity ×(1 ± k·1e-6)), the CPU and GPU suites, and a scratch script that runs
+the 200 hinge ragdolls on stairs (`examples/hinges-scene.ts`, 30 s, read every 10 steps) with the same gravity
+perturbation k = 0..3 and reports each hinge's worst angle past its limit, plus a per-step trace of one hinge's joint
+record and contacts. The switches were flipped through a temporary environment read (removed); the shipped text has
+them `false`. M4 Max, Dawn/Metal, source `main` at `2e6641e` plus the part 1 and 2 branches (`83d897b`). Other
+sessions shared the GPU: no timings.
+
+**The switch.** `layout.ts` `FRICTION_MASS_PENALTY` (off): the `massPenalty` warm start floors a contact's friction
+rows too, at `FRICTION_PENALTY_SCALE` of the normal row's floor (the lighter body's m/dt²), at the four warm-start
+sites ("Friction anisotropy", below, prototyped it as V1 with the share 1). Off, every shader is byte-identical
+(CPU 1,128 of 1,128 with the switch off, before the gate).
+
+**Sliding** (stop distance; the CPU reference 0.8747 m, -2.8%, at every heading):
+
+| Variant | z up, fixed | z up, slab | y up, fixed | y up, slab | off heading |
+|---|---|---|---|---|---|
+| shipped | +47.1 / +40.3 / +25.2% (0 / 22.5 / 45°) | +12.5 / +23.9 / +14.0% | as z up | +17.8 / +19.4 / +22.5% | up to 5.6° |
+| share 1 (V1), either basis | +9.0% every heading | +9.0% | +9.0% | +9.0% | < 0.001° |
+| share 0.1 + up-aware basis | -2.84% every heading | -2.84% | -2.84% | -2.84% | 0.000° |
+
+Shares 0.01 / 0.03 / 0.1 / 0.3 / 0.5 / 0.7 gave -2.8 / -2.8 / -2.84 / -2.75 / -1.4 / +1.8% (z up, fixed). Any share up
+to 0.7 is within 10% of Coulomb at every heading on both supports, and with the up-aware basis y up equals z up. The
+friction floor removes the anisotropy; the share sets how far below Coulomb the box stops.
+
+**Why share 1 overruns ragdoll limits** (trace of ragdoll 145's right elbow, unperturbed, worst 155.9° past). The
+forearm lies on a step at the elbow's -137.5° limit, its contacts sticking at the floored stiffness: about 78 N·m/rad
+about the elbow, against 28 for the limit row and 46 for the off-axis rows. In one step from rest (810) the joint's
+linear λ goes from 6 to 374 N, the limit λ from 0 to -358, the contacts let go, and the forearm leaves at 5 m/s and
+11 rad/s, its tracked angle 2.5 rad further on. The friction rows were stiffer than the joint rows holding the limb.
+
+**What the joints were given.** Worst angle past a limit over the four perturbations k = 0 / 1 / 2 / 3 (the test's
+bound is 30°):
+
+| Variant | k = 0 | 1 | 2 | 3 |
+|---|---|---|---|---|
+| shipped | 19.9° | 19.9° | 66.3° | 19.9° |
+| shipped + trust region 0.25 / 0.25 | 20.0° | 20.0° | 19.5° | 20.0° |
+| share 1 | 155.9° | 91.4° | 54.8° | 83.6° |
+| share 1 + limit floor at the heavier end's m/dt² | 71.1° (25 joints > 17°) | 71.5° | 46.6° | 70.9° |
+| share 1 + that floor on the off-axis rows too | 86.8° (37 joints > 17°) | 46.5° | 51.0° | 57.7° |
+| share 1 + trust region | 13.1° | 38.0° | 12.5° | 479.7° |
+| share 0.1 | 43.5° | 42.8° | 254.9° | 59.6° |
+| share 0.1 + trust region | 14.1° | 50.8° | 14.6° | 14.1° |
+| share 0.1 + up-aware | 33.3° | 104.4° | 36.7° | 179.8° |
+| share 0.1 + up-aware + trust region | 68.7° | 14.1° | 65.7° | 14.1° |
+
+Stiffer joint floors make spines and necks give from the first landing (step 40). The trust region and the lower
+share each help without closing it. The overrun that remains under share 0.1 + up-aware + trust region (ragdoll
+152's left elbow, k = 0) is not the friction mechanism above. The elbow creeps 0.15° a step to its 0° limit. In the
+step it crosses, a body of another ragdoll presses the upper arm (that contact's λ reaches -145 N), the limit row
+takes 136 then 4,090, the anchor rows 4,000 N, and the forearm spins at 120 rad/s. The shipped k = 2 overrun (66.3°
+from the first landing) is the same family: a limb pinched by contacts that join and launch it.
+
+**The suites with the switch on** (forced through the temporary read; nothing re-recorded):
+
+- CPU: share 0.1 alone changes 21 module-text pins: bending 141, body-frame-inertia-variant 187, box-witness-variant
+  86, capsule-variant 143, cloth-strain-limit 79, heightfield 274, islands 151, mesh-variant 142 and 216,
+  particle-collision 158, self-collision 113, sensor-preparation 205, sleeping-gpu-host 29 / 38 / 43,
+  speculative-variant 167 / 180, strain-limit 178 / 190, world-particles 137 / 328. With the up-aware basis on too:
+  the same 25 tests the basis alone changes (those 21 plus damping 79, gpu-targets 365, heightfield 465,
+  world-anchors 365).
+- GPU, share 0.1 + up-aware (618 of 628 pass): the chair pile (final penetration 5.1 mm), the tilted cylinder (lowest
+  centre 0.2395 m, bound 0.245), the 200 ragdolls on stairs (separation 189 mm, 33.3° past a limit), the bunny pile
+  (0.0121 J), SDF gears (spindle drift 0.040), a box tumbling over a mesh (case 3), 4,096 spheres on a heightfield
+  (deepest 15.3 mm against 14.0 on a mesh), both reference sleep comparisons (a wall body asleep at step 332, the
+  reference 242), and no-false-sleep's leaning tower (it stays up). Stack, pyramid, the 1,000-body pile and the
+  ragdoll pile pass. With the trust region as well: 612 of 628; add the five seeded-step comparisons the trust
+  region binds on ("Light-body launch") and the capsule ragdolls (2.32% moving).
+- GPU, shares 0.3 and 0.5 + up-aware, eleven settling files (`sdf-released`, `sdf-world`, `hinges-scene`,
+  `box-hull-mesh`, `heightfield`, `sdf-gears`, `sleeping`, `avbd3d-gpu`, `showcase-mass-ratio`, `ragdoll-pile`,
+  `body-frame-inertia-stability`): 6 fail each, by identical numbers. The chair pile, the heightfield, the sleep
+  comparisons and the stairs pass. The cylinder (0.2437), the gears, no-false-sleep, the ragdoll pile (fastest 13.2),
+  the Breakable scene and the collapsing tower fail. Share 1 + up-aware held the chair and the cylinder ("Friction
+  anisotropy"), but not the ragdolls.
+
+**The two chaotic bounds**, ten perturbed runs (`scripts/chaotic-bounds.ts --base`):
+
+| Bound | Shipped: unperturbed / perturbed passing | Share 0.1 + up-aware | + trust region |
+|---|---|---|---|
+| showcase 1,000 with the ball (farthest < 6.5 m) | pass / 0 of 10 (8.73-15.38 m; 1-5 bodies past 6.5 m a run, mean 2.7) | pass / 6 of 10 (8.58-10.64 m when failing; 0-3 past, mean 0.6) | pass / 7 of 10 (8.26-14.51 m) |
+| 200 hinge ragdolls on stairs | pass / 4 of 10 (five runs 66.3° past a limit, one hinge each; four moving 2.2-2.9%; two fastest 10.5 and 12.4; separation 72.6 mm in every run) | fail / 0 of 10 (33.3-179.8° past a limit, 1-4 hinges a run; 87.6-571.3 mm apart, 0-4 joints a run; moving 0.68-1.45%) | fail / 0 of 10 (14.1-814.5°, 131.7-478.6 mm) |
+
+**Proposed replacements for the two bounds (not applied).** Both are pass/fail on one trajectory that any change to
+contact arithmetic re-rolls (the shipped code passes them unperturbed and 0 and 4 of 10 times perturbed). A bound on
+counts over the same ten gravity perturbations (`scripts/chaotic-bounds.ts`, which now prints the counts) separates
+the shipped code from the regressions measured here; the thresholds below are the shipped distribution's with margin
+and should be confirmed on ten further runs before adoption.
+
+- *Showcase:* in every run every body finite and at least 20 stirred; over the ten runs, the mean number of pile bodies
+  past the half width (6.5 m) at most 4 and no run above 8. Shipped: mean 2.7, at most 5. Share 0.1 + up-aware: mean
+  0.6, at most 3.
+- *Stairs:* in every run every joint finite and holding; summed over the ten runs, at most 10 hinges ever more than
+  30° past a limit and at most 3 joints ever 0.1 m apart; the median run's share moving at most 2.5% and its fastest
+  under 10. Shipped: 5 hinges (one elbow, in five runs), 0 joints apart, median 2.05% moving, median fastest 8.0:
+  passes. Share 0.1 + up-aware: 23 hinges and 10 joints apart: fails, as it should.
+
+**Tetrahedra embedded on the GPU (not friction).** "Light-body launch" (below) noted that GPU tetrahedra end embedded
+in the floor more often than the reference does. `contact-stability.ts drop --hull tetrahedron --v 3`, 40 drops: the
+reference rests them at 0.023-0.025 m (centre height; 2 tunnel to -0.95 m), the GPU at -0.019 to 0.019 m (one at
+-0.092): every GPU drop rests 0.5-4 cm deep in a body 0.1 m across, 20 of them with the centre below the floor's
+top. `massPenalty: false`, `faceBias: false`, `reuseContacts: false` and `startAtRest: false` change nothing
+(20 each). `matchNearest: false` gives 24, `contactMargin: 0` 12, and all the reference's options 15. So it is not
+the friction rows or `massPenalty`. It is between the GPU's hull-box contacts (narrowphase and margin) and the
+reference's: a ticket of its own.
+
+**Outcome.** The friction floor makes Coulomb friction independent of heading, up axis and support at shares up to
+0.7. No share measured keeps the other settling bounds: 1 overruns ragdoll limits through stiff stick; 0.1 to 0.5
+each fail 6 to 10 tests, among them the chair pile and the tilted cylinder at 0.1 and the tower and ragdoll pile at
+0.3 to 0.5. The hinge rows' floors made it worse, and the trust region contains the friction mechanism but not limbs
+pinched by contacts. Nothing here changes a default; `FRICTION_MASS_PENALTY` and `UP_AWARE_CONTACT_BASIS` stay off.
+Flipping the friction switch (share 0.1, with the basis) would re-record the 25 CPU tests above and fail the ten GPU
+tests listed. The ragdoll problem (a joint whose rows are softer than the contacts that pinch its limbs) needs its
+own work before friction can be exact.
+
+**One proposed default set (STE-3702 parts 1-3; the lead decides).** Measured on the stack merged with `main` at
+`ec132e5` (head `5d975ca` plus this branch), forcing `BODY_UPDATE_GUARD` on and a trust region of 0.25 / 0.25 as the
+default (a temporary edit, reverted), with the friction floor and the up-aware basis off:
+
+- *Proposed:* the update guard and the trust region on; `FRICTION_MASS_PENALTY` and `UP_AWARE_CONTACT_BASIS` off (they
+  fail the ten GPU tests above). The guard alone changes no GPU result ("Non-finite positions").
+- *CPU, 34 of 1,166 fail.*
+  - 30 module-text pins: aero 126, bending 141, body-frame-inertia-variant 187, capsule-variant 143,
+    cloth-strain-limit 79, gpu-particles 291, heightfield 274, islands 151, mesh-variant 142, particle-collision 158,
+    position-precision-variant 132, rayleigh-damping 139, self-collision 113, sensor-preparation 240 / 303,
+    sleeping-gpu-host 29 / 38 / 43, speculative-variant 167 / 180, strain-limit 178 / 190 / 245, world-hinge 119,
+    world-particles 137 / 328, world-swing-twist 131 / 153 / 163 / 171. These are part 1's 28 plus aero and Rayleigh
+    damping, merged since.
+  - 4 assertions of the default: stability-variant 40 / 50 / 74, position-precision-variant 240.
+- *GPU, 9 of 648 fail.*
+  - Five seeded-step and custom-module comparisons the trust region binds in (distance, targets, pending colours
+    ×2, proper colouring). They need `Solver.trustRegion` set in their reference, or the rewrite applied to the
+    custom module.
+  - The two chaotic bounds: the showcase ball (8.96 m) and the stairs ragdolls (2.32% moving).
+  - `stability-precision` "within 1e-6 where it never acts": its baseline would carry the default.
+  - **Case 4 of `static-mesh`: one of 4,096 spheres crosses a wall of the 10,800-triangle room and is lost** (910 m
+    out). Shipped: none lost, at most 1.8 cm past a plane. The trust region slows how fast a contact pushes a body
+    back (in the reference it tunnels slightly more at 8 m/s, "Light-body launch"). This is a real regression to
+    resolve, or bound, before the flip.
+- *Chaotic bounds over ten perturbed runs.*
+  - Stairs: 6 of 10 pass (shipped 4). No hinge is ever more than 30° past a limit (shipped 5). Median moving 1.84%,
+    median fastest 4.8.
+  - Showcase: 5 of 10 pass (shipped 0). 0-2 bodies past 6.5 m a run, mean 0.7 (shipped 2.7).
+  - Under the proposed distribution bounds both pass.
+- *Still to decide:* case 4. Without it the set is a net gain on every chaotic measure here.
+
 ## 2026-12-04 — Light-body launch: a trust region on the primal update (STE-3702)
 
 What was run: `scripts/contact-stability.ts` (`world`, `pour`, `drop`; new `--stability '{...}'` for the GPU modes),
