@@ -2,6 +2,217 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — Continuous collision, first slice: fast rigid bodies against fixed boxes, spheres, capsules and hulls (STE-3343 WC-12)
+
+`World.create({ ccd: { minSpeed } })` (opt-in; off by default) gives every dynamic body faster than `minSpeed`
+speculative contacts against fixed bodies: the D2-5 form, `c0x = (gap + margin)/(1 − α)`, so a row pushes only once
+the step closes the gap. Measured on the M4 Max only (Dawn/Metal), branch `ste-3343-wc12-speculative` from `main` at
+`66b31bb`, merged with `main` at `bff294c` (and since at `ba29914`). Code: [`wgsl-ccd.ts`](../src/avbd3d/gpu/wgsl-ccd.ts); tests:
+[`tests-gpu/ccd.gpu.test.ts`](../tests-gpu/ccd.gpu.test.ts) (bounds stated in its header before the first run, with
+the corrections after it) and [`tests/ccd-variant.test.ts`](../tests/ccd-variant.test.ts).
+
+**What it is.**
+- **Mover:** a dynamic box, sail, sphere, capsule or hull moving faster than `minSpeed`. Its sweep is
+  `w = v·dt + g·dt²`; its pad is `|w|` plus `|ω|·r·dt` for turning.
+- **Broadphase:** the pad widens the mover's pair test. The 27-cell walk adds up to 2 more cells along each axis the
+  sweep moves. A longer sweep is capped and reported (`readCounters().ccdReachCapped`).
+- **Contacts:** a pair gets the pad only when the fixed body is not a particle, the pair is not two hulls, and the
+  mover's own box swept along `w` overlaps the fixed body's box (a slab test, no margin).
+  - A round mover (sphere, capsule) is grown by the pad. A box or hull mover grows the fixed shape instead; against
+    a fixed hull, a box mover grows itself.
+  - The points are then moved back to the true surfaces, and open contacts store `c0x/(1 − α)`. Static-friction
+    anchors are not kept for padded contacts.
+- **Default text:** byte-identical. The variants are text rewrites of whatever broadphase and contacts modules the
+  solver already uses. Each anchor must match exactly once, or the rewrite throws. They compile at the first step
+  with `minSpeed > 0` and stay compiled.
+- **Byte-identical, checked after merging `main` at `ba29914`.** Every module of 16 fake-device World scenarios was
+  compared with `main`'s own tree:
+  - The scenarios: rigid and particle Worlds, with and without meshes, heightfields and compounds, on 8 and 9 storage
+    buffers. Where a combination is refused (native hulls with capsules or compounds), both trees refuse it the same
+    way.
+  - Without `ccd`, and with `particleMarginFraction` alone, every module is byte-identical.
+  - With `ccd` alone, every module is identical to this branch before the merge, except the compound geometry
+    module, which `main` changed (#229) and CCD does not touch.
+  - The 59 CCD compositions hash as before the merge (pinned in `tests/ccd-variant.test.ts`).
+
+**Bullets** (sphere r 5 cm, box 10 cm, capsule r 5 cm and half segment 10 cm) at 50, 100 and 200 m/s, dt 1/60,
+three phases, into a fixed wall 2 cm thick:
+- **Without CCD:** every shot passes.
+- **With CCD:** none crosses.
+  - The deepest point is 10.00 mm, the margin. Every impact step ends 10.00 mm in, so no shot is stopped short
+    (the "ghost" error of a speculative contact stopping a body early).
+  - None leaves the wall faster than 0.29 m/s.
+- **Tilted 30° and 60°:** none crosses.
+- **Misses past the wall's edge** (clearances 1, 3 and 10 cm, and a box turned 45°): 0.000° deflection, 100.00% of
+  the speed kept.
+  - The first version padded by the bounding sphere and deflected these. The swept-box slab test fixed that.
+  - Growing a box mover isotropically lost its closing corners, and a tilted box crossed at 30°. Growing the fixed
+    shape fixed that.
+- **Small fixed plates in the grid** (0.3 m × 2 cm), struck at 10, 20 and 50 m/s: none crosses. Scratch runs
+  stopped 100 m/s as well. Without CCD the plates are crossed.
+- **After the impact:**
+  - 7 of 9 box shots and 1 capsule shot creep down the wall at 2.7-7.6 cm/s instead of falling.
+  - This is the solver's existing wall friction after a firm push, not CCD. The same box pushed into the wall at
+    3 m/s without CCD creeps at 4.9 cm/s.
+  - The test accepts "on the floor or still descending ≥ 2 cm in the last second". The changed bounds are in its
+    header.
+
+**The 4,096-box pour** (STE-3702's: boxes of 0.12-0.2 m into a closed room of six fixed boxes):
+
+| dt | without CCD | with CCD |
+|---|---|---|
+| 1/60 | 100-109 lost | 0-2 lost (the test's run: 0; bound 4) |
+| 1/120 | — | 0 lost |
+
+The losses with CCD sink slowly (1.4 m/s) through a wall they rest on. That is deep-contact recovery (STE-3702), not
+a missed sweep.
+
+**Hull plates dropped onto a floor:** CCD reduces the losses but does not end them. A 1 m floor at 10 m/s loses 17
+without CCD and 6 with it.
+- Tilted plates are still lost because they rotate within the step. One rim facet is the incident face, and the plate
+  turns about `v/R` ≈ 1.4 rad a step.
+- Rotation is not swept beyond the `|ω|·r·dt` pad.
+
+**The tablecloth** (16 tables, fast pull, 3 s, `scripts/tablecloth.ts` scene with `ccd: { minSpeed: 2 }`):
+
+| | without CCD | with CCD |
+|---|---|---|
+| props through the floor | 4 | 1 |
+| props ever more than 12 mm into the floor | 26 | 15 |
+
+The remaining sinkers are cups and bowls spinning at 50-110 rad/s and sinking at 1-2 m/s while their contacts are
+detected. That is contact stability (STE-3702), not a CCD miss. So "the flung props no longer pass through the
+floor" is not met.
+
+**CCD forced on everywhere.**
+- **Every World GPU test**, with `ccd: { minSpeed: 2 }` injected into each `World.create` in scratch copies (not
+  committed): 361 of 375 passed. The 14 failures:
+  - 7 are SDF tests: CCD refuses a collision backend by design.
+  - 2 are spec-equals-calls comparisons: an artifact of the injection.
+  - **Contact events "how hard":** 0.43 instead of 5 N·s. The begin event comes one step early, from the speculative
+    manifold, carrying a partial impulse. Events count any manifold as touching (`src/lib/contacts.ts`).
+  - **V groove:** the box-groove twin rests 6 mm higher, at a single face's margin depth.
+  - **Capsule ragdolls on stairs:** 2.59% still moving, against a 2% bound. The body-frame-inertia ragdoll variant
+    improved instead.
+  - **World sleep spinners:** the 1,000-body pile never sleeps at `minSpeed` 2, because two spheres keep spinning at
+    0.7 rad/s (the cap is 0.5). This is chaotic divergence: at `minSpeed` 5, and with CCD off, the pile sleeps by
+    step 1,200.
+  - The ragdoll pile, resting stacks, pyramids on terrain and every capsule, hull, mesh and heightfield test held
+    their bounds.
+- **Reference scenes through `GpuSolver3D` with `ccdMinSpeed` 2** (300 frames; two runs with CCD off are
+  bit-identical to each other):
+  - Stack, Stack Ratio, Rope and Heavy Rope: bit-identical to off. No body is fast near a fixed one.
+  - Pyramid: top brick at 7.5507 against 7.5505, fastest 0.035 m/s, 0 clashes, inside its bounds (7.523 ± 0.05,
+    under 0.1 m/s).
+  - Ground, Dynamic Friction and Static Friction: within 1e-3, apart from 4.7e-2 at `minSpeed` 0.5 for Static
+    Friction.
+  - Bridge, Breakable and Soft Body diverge (the bridge's top body ends 0.26 m lower). In these scenes bodies are
+    dropped faster than 2 m/s onto fixed bodies, and the earlier landing then grows through a chaotic scene.
+
+**Cost** (`scripts/ccd-cost.ts`, `minSpeed` 2; on and off Worlds of the same scene, interleaved batches of 30 steps,
+median ms per step and min–max of the batch means):
+
+| scene | off | ccd | ratio |
+|---|---|---|---|
+| pile of 10,000 boxes, settled (sleep-world's pile, no sleep) | 1.697 (1.352–1.926) | 1.834 (1.631–1.954) | 1.081 |
+| the same, the earlier run | 1.775 (1.352–1.816) | 1.872 (1.650–1.947) | 1.055 |
+| mesh pour, falling (from step 30) | 5.696 (5.247–5.711) | 5.765 (5.626–5.882) | 1.012 |
+| mesh pour, settled (after 900 steps) | 5.408 (5.394–5.649) | 5.502 (5.473–5.686) | 1.017 |
+
+- **Where the cost is.** Manifold and contact counts are within 0.5% of off, and no sweep capped its reach. With no
+  fast body in the settled pile, the 5-8% is the variant's per-pair speed test and the larger kernels.
+  - The mesh pour (4,096 boxes and hulls in a room of 10,800 triangles, WC-6's scene) pays 1-2%. Its time is in
+    `geometryContacts`, which this slice does not change.
+- **How clean the runs are.** The rows are from the only stretches with no other GPU or test process on the machine,
+  checked every 5 s.
+  - The script's later rows (the box room) and two repeats overlapped other sessions' test runs, at 2-15× the times,
+    and are discarded.
+  - So the box room's cost and the run-to-run spread are not measured. The M1 and GTX 1080 are not measured either.
+
+**Which `minSpeed`.** Measured after merging `main` at `ba29914`.
+- **Where tunnelling starts.** 10 cm bodies (sphere r 5 cm, box, capsule r 5 cm and half segment 10 cm) were shot at
+  a 2 cm wall at 3-15 m/s, five phases each:
+
+  | dt | without CCD | `minSpeed` 5 | `minSpeed` 10 |
+  |---|---|---|---|
+  | 1/60 | first pass at 5 m/s (1 of 5); 4 of 5 at 12-15 m/s | none | passes as off at 5-8 m/s; none from 10 m/s |
+  | 1/120 | first pass at 10 m/s (1 of 5); 3 of 5 at 15 m/s | none | none |
+
+  Every kind gives the same counts. So tunnelling starts at a sweep of about 8 cm a step here, against 12 cm of body
+  plus wall.
+- **The two cases that failed with CCD forced on at 2:**
+
+  | `minSpeed` | capsule ragdolls on stairs (bounds: 2% moving, fastest < 10 m/s) | 1,000-body showcase pile, 99% asleep (bound: by step 2,400) |
+  |---|---|---|
+  | off | 0.91%, 2.16 m/s | step 1,090 |
+  | 2 | 2.59%, 6.53 m/s (fails) | never (fails) |
+  | 3 | 1.82%, 11.03 m/s (fails) | step 1,370 |
+  | 5 | 0.91%, 2.16 m/s: bit-identical to off | step 1,050 |
+  | 8 | as at 5 | step 1,050 |
+
+- **Recommendation: 5 m/s at dt 1/60, scaled as about 0.08 m/dt** (10 m/s at 1/120). It stops every shot measured
+  here from the speed where tunnelling starts, and it leaves both scenes inside their bounds, the ragdolls
+  bit-identical to off.
+  - Below it, ordinary falls and tumbles (a ragdoll limb on a stair at 2-3 m/s) get speculative contacts. They land
+    a step earlier and differently, and chaotic scenes diverge.
+  - Thinner bodies or walls tunnel at lower speeds and need a lower value, with those changes.
+- **The option stays off by default**, because the forced-on results above are behaviour changes, not only cost.
+
+**Not covered by this slice** (WORLD_COLLIDERS_DESIGN progress note "WC-12"):
+- static meshes and heightfields: no swept geometry query yet (WC-13);
+- two dynamic bodies;
+- hull against hull;
+- tunnelling driven by rotation (long thin or flat bodies turning through a surface within a step);
+- particles (D2-5 covers them).
+
+## 2026-12-04 — Running capes inside 3%: 24 particle iterations do it (2.68%) at +80% step time; a final projection and a faster limit ramp do not (STE-3653, §7 row 3)
+
+Source: branch `ste-3653-running-capes` from `main` at `4341df1`. Measured with `scripts/running-capes.ts`
+(`docs/measurements/running-capes-2026-12-04.json`) on Dawn (`apple · metal-3`), M4 Max; nothing here is for the M1
+or the GTX 1080. Numbers and cost only: nothing was built. The particle-only iterations, the projection and the ramp
+were run with a local patch, kept as `docs/measurements/running-capes-2026-12-04.patch` and reverted; uniform
+iterations run on main, and main without the patch reproduced the base and 22/24-iteration rows to the last digit.
+
+The crowd: 16 garment figures running (dt 1/120, the page's settings), posed and read every step for 2 s; the largest
+cape edge strain after the first second (the entry "Cloth tethers": 7.02% at 10 iterations, one forearm-struck edge).
+Bound stated before running: the cape peak after the first second ≤ 3%, with pins within 1e-6 m and no particle
+centre inside a proxy. Step time: 64 running figures, 60 frames after 60, unread, the fastest of 2 worlds; two runs,
+each after checking that no GPU test, bench or script was running.
+
+| Candidate | Capes after 1 s (steps over 3% of 120) | Skirts after 1 s | ms/step, 64 running (2 runs) |
+|---|---|---|---|
+| 10 iterations (the page) | 7.02% (83) | 4.35% | 3.48, 3.52 |
+| 16 iterations | 4.46% (9) | 5.07% | 5.08, 5.11 |
+| 20 iterations | 3.02% (1) | 3.23% | 6.24, 6.27 |
+| 22 iterations | 3.01% (1) | 4.20% | — |
+| **24 iterations** | **2.68% (0)** | 4.03% | 7.36, 8.13 |
+| Particle primal 20, rigid 10 (patch) | 3.02% (1) | 3.23% | 6.12, 5.48 |
+| **Particle primal 24, rigid 10 (patch)** | **2.68% (0)** | 4.03% | 6.30, 6.29 |
+| Projection after the solve, 4 passes (patch) | 4.88% (66) | 3.26% | 4.29, 4.92 |
+| Projection, 16 passes (patch) | 4.65% (63) | 2.93% | 6.55, 6.52 |
+| Limit ramp 300·β / 1000·β (100 today; patch) | 7.67% / 8.40% | 4.16% / 6.24% | — |
+| Limit ramp 10000·β (patch) | 53.58% (120); 955 samples inside a proxy | 15.68% | — |
+
+- **Only iterations reach 3%, and only from 24.** 20 and 22 stop at 3.02% and 3.01% (one step over). Particle-only
+  iterations give the same strain as uniform ones, to the last digit at 14, 16, 20, 22 and 24 (the props' rigid
+  primal does not touch the capes), and cost less: 24 particle iterations at 6.3 ms against 7.4–8.1 ms for 24 uniform
+  (+80% over the page's 3.5 ms, against +111–131%). That is the cheapest way measured, and it needs an opt-in split
+  of the iteration count (not built; the patch's loop runs the rigid primal for `iterations` and the particle primal
+  and dual for the larger count).
+- **The projection plateaus at 4.3–4.9%.** Four passes cost +23–41% and lower the median (3.07%, against 3.31%) but
+  not the peak, and 16 passes do no better than 8. The peak edge is one a forearm proxy is pushing into: the
+  projection moves its particles back toward each other (ignoring contacts), and the contact pushes them out again on
+  the next step. The patch's projection is Jacobi within a particle's own edges (averaged), Gauss–Seidel across
+  colours, before the velocities are taken, so it also damps.
+- **A faster ramp makes it worse.** 300·β and 1000·β raise the peak (7.67%, 8.40%) and the skirts (6.24%); 10000·β
+  diverges. The ramp raised everywhere is the upper bound of raising it on proxy-contact edges only, so that
+  variant was not built.
+- **The skirts stay outside 3% everywhere** except 16 projection passes (2.93%): 3.2–5.7% with iterations, not
+  monotonic. Only the capes were the question; the skirts' bound would need its own look.
+- Every row kept the pins within 6.9e-7 m and had no contact overflow. Particle centres inside a proxy: none, except
+  at 12 iterations (7 samples, deepest 1.72 cm past resting contact) and the diverging ramp; elsewhere the deepest was
+  0.55–1.26 cm (1.21 cm at the base).
+
 ## 2026-12-04 — Compounds keep their 4 deepest part pairs: dropped pairs at rest within 15 mm up to 2,000 compounds; at 10,000 interlocked jacks still 43 mm (STE-3343 WC-10 slice 5)
 
 Measured on the M4 Max (Dawn through the `webgpu` package, Node 25), `main` at `b6cc865` plus
