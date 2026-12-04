@@ -14,6 +14,13 @@
 // feature keys 128 + the vertex's index (clipped points keep 0-63). The CPU reference has no hull narrowphase (it
 // collides a hull as its bounding box, ../shapes.ts), so this is checked against exact geometry
 // (tests-gpu/hull-vertices.gpu.test.ts).
+//
+// Compound hull parts (STE-3343 WC-10, 2026-12-04): the geometry module's compound variant collides hull parts with
+// the same hullFaceContact (wgsl-compound.ts), and compoundHullVertexContactsWGSL rewrites it there with the same
+// option, keying the vertex contacts exactly (compound-keys.ts HULL_VERTEX_INDEX). With `hullVertexContacts: false`
+// the geometry modules are those of before, byte for byte.
+
+import { compoundHullVertexKeysWGSL, HULL_VERTEX_INDEX } from './compound-keys.ts';
 
 /** The block of hullFaceContact the variant extends: the clipped points behind the reference plane. */
 const KEPT = /* wgsl */ `  for (var m = 0u; m < n; m++) {
@@ -46,7 +53,7 @@ const VERTICES = /* wgsl */ `  // Hull vertex contacts (wgsl-hull-vertices.ts): 
     if (!inside) { continue; }
     tmp[keep] = p;
     depth[keep] = dist;
-    index[keep] = 128u + v;
+    index[keep] = ${HULL_VERTEX_INDEX}u + v;
     keep++;
   }
 `;
@@ -60,4 +67,13 @@ export function hullVertexContactsWGSL(code: string, on: boolean): string {
   const parts = code.split(KEPT);
   if (parts.length !== 2) throw new Error(`hullVertexContactsWGSL: the contacts module no longer holds hullFaceContact's kept points (${parts.length - 1} found, 1 expected); update ./wgsl-hull-vertices.ts`);
   return parts.join(KEPT + VERTICES);
+}
+
+/**
+ * A geometry module with hull vertex contacts for compound hull parts when `on` (GpuSolverOptions.hullVertexContacts and
+ * the compound variant with hull parts), else `code` unchanged: hullVertexContactsWGSL, and repackHullFeature keying
+ * the vertex contacts (compound-keys.ts compoundHullVertexKeysWGSL).
+ */
+export function compoundHullVertexContactsWGSL(code: string, on: boolean): string {
+  return on ? compoundHullVertexKeysWGSL(hullVertexContactsWGSL(code, true)) : code;
 }
