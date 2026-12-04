@@ -8,11 +8,14 @@
 // - Analytic (World, y up, g 9.81, 60 Hz, 10 iterations): a capsule and a cylinder-like hull rolling down
 //   10°, a turned long box on a hinge and on a ball joint (small-swing periods), torque-free spin about each
 //   principal axis of a long box.
+// - The direct primal (GpuSolverOptions.directPrimal) with the option is bit-identical to its indirect encoding.
 // Bounds are stated before measuring and measured on the M4 Max only (docs/FINDINGS.md "Body-frame inertia").
 
 import assert from 'node:assert/strict';
 import { B_POS, B_ROT, BODY_FLOATS } from '../src/avbd3d/gpu/layout.ts';
-import { GpuSolver3D } from '../src/avbd3d/gpu/solver.ts';
+import { BENCH_CASES } from '../src/avbd3d/bench-cases.ts';
+import { dispatchCounter } from '../src/avbd3d/dispatch-count.ts';
+import { GpuSolver3D, type GpuSolverOptions } from '../src/avbd3d/gpu/solver.ts';
 import { Rigid } from '../src/avbd3d/ref/body.ts';
 import { Capsule } from '../src/avbd3d/ref/capsule.ts';
 import { Hinge } from '../src/avbd3d/ref/hinge.ts';
@@ -452,6 +455,55 @@ gpuTest('body-frame inertia: torque-free, a long box keeps its major and minor s
       assert.ok(Math.abs(on.tilt / on.cone - 1) < 0.1, `axis-L ${on.tilt / DEG}° against ${on.cone / DEG}°`);
       assert.ok(on.drift < 1 * DEG, `L turned ${on.drift / DEG}°`);
       assert.ok(Math.abs(on.ratio / decay - 1) < 0.01, `|L| ×${on.ratio} against ×${decay}`);
+    }
+  }
+});
+
+gpuTest('body-frame inertia: the direct primal is bit-identical to the indirect encoding with the option', async (device) => {
+  // tests-gpu/direct-primal.gpu.test.ts's method: two solvers from one scene with fixed capacities, both reading
+  // their counters and adapting every 10 steps; the direct one then dispatches the variant's primalDirect
+  for (const name of ['Wall smash 2k', 'Jointed drop 6k']) {
+    const c = BENCH_CASES.find((k) => k.name === name)!;
+    const make = (options: GpuSolverOptions) => {
+      const ref = new Solver();
+      c.build(ref);
+      ref.iterations = c.iterations;
+      const n = ref.bodies.length;
+      return new GpuSolver3D(device, ref, { bodyCapacity: n + 64, capacity: { pairs: 16 * n, manifolds: 8 * n, contacts: 32 * n, colors: 24 }, bodyFrameInertia: true, ...options });
+    };
+    const a = make({});
+    const b = make({ directPrimal: true });
+    const words = async (s: GpuSolver3D) => [new Uint32Array((await s.readBodies()).buffer), new Uint32Array((await s.readJoints()).buffer)];
+    try {
+      let direct = 0;
+      for (let i = 0; i < 100; i++) {
+        if (i >= 90 && i < 95) {
+          const counter = dispatchCounter(device);
+          try {
+            counter.arm();
+            b.step();
+            direct += (await counter.collect()).records.filter((r) => r.stage === 'primal' && !r.indirect).length;
+          } finally {
+            counter.restore();
+          }
+        } else b.step();
+        a.step();
+        if (i % 10 === 9) {
+          const [ca, cb] = [await a.readCounters(), await b.readCounters()];
+          assert.deepEqual(cb, ca, `${name}: counters after step ${i + 1}`);
+          a.adapt(ca);
+          b.adapt(cb);
+        }
+      }
+      const [x, y] = [await words(a), await words(b)];
+      let differing = 0;
+      x.forEach((w, k) => w.forEach((v, i) => (differing += v === y[k][i] ? 0 : 1)));
+      console.log(`${name}: ${direct} direct primal dispatches over steps 91-95, ${differing} body and joint words differing`);
+      assert.ok(direct > 0, `${name}: the direct encoding ran`);
+      assert.equal(differing, 0, name);
+    } finally {
+      a.destroy();
+      b.destroy();
     }
   }
 });

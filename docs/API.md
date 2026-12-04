@@ -230,6 +230,11 @@ flowchart TD
   solve module the solver makes (the hinge variant and the native-sensor ones too) through
   [`wgsl-joint-tuning.ts`](../src/avbd3d/gpu/wgsl-joint-tuning.ts), a text rewrite of named joint
   lines; without it the modules are byte-identical ([Joint tuning](#joint-tuning-opt-in--2026-12-03-ste-3697)).
+  Since STE-3696 (2026-12-03, source `main` at `9c8c62b` plus the `ste-3696-body-frame-inertia` branch) an
+  opt-in `bodyFrameInertia` compiles every solve module the solver makes (hinge, swing-twist, native-sensor
+  and direct variants, after the joint tuning) through [`wgsl-body-inertia.ts`](../src/avbd3d/gpu/wgsl-body-inertia.ts),
+  a second text rewrite of named lines in `accumulate` and `warmStartBodies`; without it every module, write,
+  layout and dispatch is what `9c8c62b` made ([Body-frame inertia](#body-frame-inertia-opt-in--2026-12-03-ste-3696)).
   Also since STE-3697 (2026-12-03) a ball joint with swing-twist limits is a `T_SWING_TWIST`
   record in the same table, solved by a second variant built the same way
   (`solveWGSLFor(distance, hinge, sensorProof, true)`; the angle helpers the hinge text shares are
@@ -1265,6 +1270,85 @@ Measured only on the M4 Max (Dawn, Node), `tests-gpu/joint-tuning.gpu.test.ts` a
 Both stay opt-in; the findings recommend `alpha: 0.9` as a future default and list what it would
 change. Not measured on the M1, M1 Pro or GTX 1080.
 
+### Body-frame inertia (opt-in) — 2026-12-03, STE-3696
+
+```ts
+const world = await World.create({ device, maxBodies, bodyFrameInertia: true });
+// on the solver: new GpuSolver3D(device, ref, { bodyFrameInertia: true }); in the reference: solver.bodyFrameInertia = true
+```
+
+Source: `main` at `9c8c62b` plus the `ste-3696-body-frame-inertia` branch. By default (as upstream
+avbd-demo3d, `ref/solver.ts` and `wgsl-solve.ts`) the solver applies a body's principal moments
+`diag(I)` about the **world** axes. That is right for bodies with three equal moments (cubes,
+spheres, particles) and for a body still in its creation pose, and wrong for any other turned body: a
+capsule lying on its side rolls with its transverse moment, a turned plank or limb swings and tumbles
+with moments about the wrong axes. With the option the solver uses the principal moments about the
+body's own axes. Absent or false, a World or solver compiles, writes and dispatches exactly what it did
+(`tests/body-frame-inertia-variant.test.ts`: fake-device fingerprints and every solve module's text
+pinned on `9c8c62b`); the reference's default is the demo's code (its fixtures unchanged).
+
+- **Where inertia enters, and what changes.** (1) The primal's inertial block (Eqs. 5, 6): the
+  angular part becomes `R diag(I) Rᵀ / h²`, and its right-hand side that matrix times
+  `qsub(q, q̃)`. (2) The inertial target `q̃` and the warm start's extrapolation (Eq. 2): both turn by
+  a predicted angular velocity with the gyroscopic term (below) instead of `ω`. (3) The velocity
+  update (BDF1) holds no inertia and is unchanged. Contacts, joints, hinges and swing-twist rows
+  stamp Jacobians and penalties only; their penalty floors already use the moment about the joint
+  axis in the body's frame, and stay as they were.
+- **At which rotation.** `R` is the step-start rotation `x⁻` (`initialRot`, already stored): the block
+  is then constant over the iterations, so the 6x6 system stays the Newton step the solve assumes (at
+  the current iterate the block would depend on `q`, and its derivative would belong in the Hessian),
+  and it costs one more load per body in each primal pass. The block lags the true orientation by
+  one step's turn `ω h`.
+- **Gyroscopic term: included.** One Newton step of implicit Euler on the body-frame Euler equations,
+  `I ω' + h ω' × I ω' = I ω` (Catto, GDC 2015), at `x⁻`, for dynamic bodies only (a kinematic body
+  keeps the spin it is given). A singular Jacobian or a non-finite result keeps `ω`; a result that
+  would grow `|I ω|` is scaled back to it, so the term never adds energy. Without it (the reference's
+  comparison flag `solver.gyroscopic = false`, CPU only) a torque-free body spins about a fixed
+  world axis at constant `ω`: angular momentum is not conserved for a spin off a principal axis and
+  the tennis-racket flip never shows. Its cost is implicit Euler's dissipation where the spin leaves
+  a principal axis (measured below).
+- **Equal moments are untouched.** A body with `I.x == I.y == I.z` takes the default lines, then
+  skips the rewritten ones: cubes and spheres are bit-identical on and off (the reference's demo
+  scenes of cubes, 200 steps; a World of cubes, spheres and a ball joint, 300 steps on the GPU).
+- **Composition.** The rewrite applies to every built-in solve module: hinge and swing-twist variants,
+  joint tuning (applied after it), native-sensor modules, and the direct primal (which calls the
+  rewritten `accumulate`; bit-identical to the indirect encoding with the option on). Particles
+  (identity rotation, zero moments) are unaffected; capsules and hulls (their principal frame is
+  their body frame) are what it is for. No binding, buffer, record or layout changes; the solve and
+  topology layouts stay at eight storage buffers. Not with a custom solve module (`shaders.solve`:
+  refused).
+- **Not changed: the spin decay of the quaternion step.** Independently of this option, a spinning
+  body loses angular speed: the step turns by `qaddv` (a first-order quaternion step,
+  `normalize(q + ½ [ωh, 0] q)`) and the velocity update reads the turn back with `qsub`
+  (`2 vec(Δq) / h`), which returns `ω / √(1 + (ωh)²/4)`. Each step loses `(ωh)²/8` of `|ω|`: 7.4 % of
+  `|L|` over 10 s at 2 rad/s, 87 % at 10 rad/s, for a cube as for a plank. Rolling capsules feel it
+  as a drag rising with speed. Reading the turn back with the step's exact inverse,
+  `2 vec(Δq) / (Δq.w h)`, removes it (the reference test measures this); it changes every spinning
+  body, so it is left for a separate opt-in (docs/FINDINGS.md "Body-frame inertia").
+
+Measured on the M4 Max only (Dawn, Node; World defaults: 60 Hz, 10 iterations, g 9.81 unless stated;
+`tests-gpu/body-frame-inertia.gpu.test.ts`, `tests-gpu/body-frame-inertia-stability.gpu.test.ts`,
+`tests/body-frame-inertia-ref.test.ts`):
+
+| Case | With the option | Without | Analytic |
+|---|---|---|---|
+| Capsule r 0.2, h 0.4 on its side, 10°: acceleration from 2 s of travel | 1.1444 m/s² (−0.9 %) | 0.4660 | 1.1549 (axial moment) |
+| the same, from the speed at 1 s / at 2 s | 1.1484 (−0.6 %) / 1.1071 (−4.1 %, the spin decay above) | 0.4642 | 1.1549 |
+| Long box 1 × 0.1 × 0.2 on a hinge, turned, 5°: period | 1.6425 s (+0.11 %) | 1.4330 s (−12.7 %) | 1.6408 s |
+| the same box on a ball joint | 1.6485 s (+0.10 %) | 1.4318 s (−13.1 %) | 1.6469 s |
+| 16-sided prism hull (r 0.15, 1 m) swinging about its axis on a ball joint | 1.4499 s (−0.002 %) | 1.6548 s (+14.1 %) | 1.4500 s |
+| Torque-free 0.2 × 0.5 × 1 box, 2 rad/s about the major / minor axis, 10 s: largest axis-to-L angle | 0.70° / 3.21° | 0.50° / 3.21° | 0.72° / 3.27° (polhode) |
+| the same: direction of L after 10 s | turned 0.036° / 0.183° | 0.167° / 0.900° | 0° |
+| the same about the intermediate axis: first flip | 4.367 s | never | 4.307 s (RK4) |
+| GPU against the reference, seeded single step / 60 free steps (5 scenes) | ≤ 4.9e-7 / ≤ 7.4e-6 | (default module from the same seeds: up to 5.6e-4) | |
+
+Cost (`scripts/body-frame-inertia-bench.ts`, interleaved, the GPU shared with other workers' runs at
+times): Wall smash 2k 2.439 → 2.475 ms a step (+1.5 %; GPU solve 1.704 → 1.835 ms), Brick ring 110k
+8.475 → 8.595 ms (+1.4 %). Not measured on the M1, M1 Pro or GTX 1080. Stays opt-in. With it, the
+existing rare elbow-limit burst in the 200 box ragdolls on stairs (a body at rest reaching 20 to 100
+rad/s in one step) occurred in 3 of 11 trajectories, against 1 of 11 without. FINDINGS gives the
+recommendation on the World default and the pinned tests a change of default would touch.
+
 ### Experimental SDF mode (new in 0.4.0; API may change)
 
 `await world.enableSdfCollisions([{ body, field, scale?, rotation? }], params?, broadphase?)` installs SDF
@@ -2016,6 +2100,8 @@ bones.setMatrices(boneMatrices);                                  // each frame,
   slice integration). The solver applies principal moments about the world axes (as upstream
   avbd-demo3d does for every body), so a capsule lying on its side rolls with its transverse moment:
   5.6 times its axial one for r = 0.2, h = 0.4 (down 10°, 0.466 m/s² where the axial moment gives 1.155).
+  Since STE-3696 (2026-12-03), opt-in `bodyFrameInertia` applies them about the capsule's own axes: it
+  then rolls at 1.144 m/s² ([Body-frame inertia](#body-frame-inertia-opt-in--2026-12-03-ste-3696)).
 - **Pairs.** Capsule with box (face: two clipped ends; edge parallel within `|cos| > 0.99`: two;
   else one point), sphere (one), particle (one), capsule (one, or up to three when nearly parallel).
   Checked against the f64 reference and a closest-point oracle on 300 random pairs per kind
@@ -2068,7 +2154,10 @@ calls it is byte-for-byte what `main` makes.
   so a compound's **body rotation must be its principal frame**: `placeCompound(composed, position, rotation)` returns
   the body pose (the centre of mass, the placement turned by the principal frame, as `addHull` does for a hull), and
   every child is stored relative to that body frame. Nothing in the solver changes; a body made any other way would
-  have its moments about the wrong axes silently.
+  have its moments about the wrong axes silently. (Since STE-3696, 2026-12-03: by default the solver still applies
+  them about the world axes, right only while the body is unturned; with opt-in `bodyFrameInertia` they turn with
+  the body frame, which is why that frame must be the principal one. See
+  [Body-frame inertia](#body-frame-inertia-opt-in--2026-12-03-ste-3696).)
 - **Bounds.** `size` is the smallest box centred on the centre of mass, along the principal axes, holding every
   child (exact: corners, segment ends and hull vertices, inflated by radii); `radius` is the farthest point of any
   child from the centre of mass. Both are at most the design's (child centre distance plus child radius), and still
