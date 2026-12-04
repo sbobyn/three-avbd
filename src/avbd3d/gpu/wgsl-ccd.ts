@@ -64,7 +64,7 @@ fn ccdTurn(i: u32) -> f32 {
 fn ccdMover(i: u32) -> bool {
   let v = bodies[i].vel.xyz;
   let shape = bodies[i].angVel.w;
-  return params.fineGrid.w > 0.0 && bodies[i].size.w > 0.0 && (shape == ${SHAPE_CAPSULE}.0 || shape > -0.5 || shape < ${SHAPE_GEOMETRY}.5) && dot(v, v) > params.fineGrid.w * params.fineGrid.w;
+  return params.fineGrid.w > 0.0 && bodies[i].size.w > 0.0 && (shape == ${SHAPE_CAPSULE}.0 || shape > -0.5 || shape < ${SHAPE_GEOMETRY + 0.5}) && dot(v, v) > params.fineGrid.w * params.fineGrid.w;
 }
 `;
 

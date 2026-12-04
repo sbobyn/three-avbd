@@ -125,10 +125,10 @@ test('a rewrite whose anchor is missing throws instead of compiling the default 
  * SHA-256 of every CCD variant above, joined by newlines in this file's order (broadphases, contacts, the hull vertex
  * fallback), taken at 868fa77, before main's particleMarginFraction (STE-3723) was merged in: the CCD text alone is
  * what it was. Retaken on 2026-12-04 (WC-13 slice 2) for one change, checked by diffing the two texts: ccdMover, shared
- * by these modules, counts dynamic compounds as sweeping (`|| shape < -15.5`), which only the broadphase can meet (a
- * compound's pairs never reach the contacts module).
+ * by these modules, counts dynamic compounds as sweeping (`|| shape < -15.5`, and its doc comment says so), which only
+ * the broadphase can meet (a compound's pairs never reach the contacts module).
  */
-const CCD_TEXT = ['8c255efbcc9bd0ab3cad2652316b4d1ea79f30dacb513f0b72c2cc5964d36f98', 59];
+const CCD_TEXT = ['8272ab3549f44df159d195e3cbbc9cd569ce0d458e0440c3ca93792a0a5eadff', 59];
 
 test('the CCD variants alone are the text they were before particleMarginFraction was merged (but for ccdMover\'s compounds)', () => {
   const texts = [...broadphases().map(([, code]) => ccdBroadphaseWGSL(code)), ...contacts().map(([, code]) => ccdContactsWGSL(code)), hullVertexContactsWGSL(ccdContactsWGSL(contactsHullWGSL), true)];
