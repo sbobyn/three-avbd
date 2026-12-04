@@ -71,7 +71,9 @@ the test's comment and below.
   no centre past a wall plane at any read, deepest body 0.29 mm past its resting line at 15 s (box walls 0.28 mm), no
   overflow, no truncated pair, no held step. 4,096 geometry pairs, 804 staged manifolds, 12,621 manifolds. Step time
   over 200 settled steps 6.06 ms against 4.56 ms for the box room (bound 3×), **measured while two other worktrees
-  ran `pnpm check` on the same GPU**: read as a ratio, not as absolutes. The scenario was changed after the first
+  ran `pnpm check` on the same GPU**: read as a ratio, not as absolutes. After merging `main` at `df95f4f` (STE-3699
+  staging sizing): 5.20 ms against 2.54 ms (2.0×; one run, another worktree's GPU script running), same counts and
+  depths. The scenario was changed after the first
   run (bounds not): with 0.1 m hulls of all four shapes, 0.12-0.2 m boxes 0.25 m apart thrown down at 2 m/s and read
   every 100 steps, the mesh room lost 239 and **the box walls 234** (positions near 1e6 m; 3.68 and 3.01 ms a step).
   The box room does not use this code: a pile of small native hulls blows up by itself (hulls only, box walls: 610
