@@ -33,6 +33,74 @@ Dawn (`apple · metal-3`), branch `ste-3653-aero` from `main` at `5ae4d68`. Ever
   (aero without bending: 2.1, 4.2 and 19.5 ms); the strain limit costs nothing measurable here. Stretch alone: 1.8,
   2.8 and 12.8 ms. Either variant raises the colouring to 28 rounds after warm-up, against 12 for stretch alone.
 
+## 2026-12-04 — Hull and box contact stability: small fast bodies, deep landings and the y-up contact basis (STE-3702)
+
+What was run: `scripts/contact-stability.ts` (cases `pour`, `drop`, `hit`, `slap`, `slide`, `stack`), each scene
+built once in the 3D CPU reference (z up) and run there in f64, there with every body's state rounded to f32 after
+each step, and on `GpuSolver3D` seeded from it (World defaults; `--ref-options` turns the GPU-only rules off); and
+GPU test files with the change below on and off. M4 Max, Dawn/Metal, `main` at `5ae4d68`; GPU runs of piles are not
+bit-reproducible run to run (lost counts below vary by a few between identical runs, once 5 against 109).
+
+**1. Hull piles that explode** (WC-6's first pour: 234 of 4,096 lost against plain box walls). Not the hull
+narrowphase: the same pour with every hull replaced by a cuboid hull of a box's size loses none (as with boxes), and
+with the hulls collided as their boxes none. By shape (all hulls one shape, 0.1 m): irregular 171, tetrahedron 261
+(and 388 boxes beside them), octahedron 7, prism 3 lost; at 0.2 m only the tetrahedron (11, and 17 boxes). Plain
+0.1 m cubes do it too: 4-14 (once 109) of 4,096 per seed on the GPU, and **the reference does it** (f64 / f32-rounded: seed 37 2 / 5,
+seed 1 1 / 0, seed 2 3 / 4). One cube dropped at 8 m/s ends below the floor's top in 4 of 100 reference drops (5 of
+100 on the GPU); a 0.05 × 0.1 × 0.15 m box in 14 of 40 (GPU 20). Cause: a 0.1 m body falling at 6-8 m/s moves its
+own thickness in a step and contacts come only from the step's start (no speculative contacts), so it is found
+already deep; a vertex or edge landing then spins a light, small body at 60-130 rad/s (about what an inelastic vertex
+impact gives a 0.1 m tetrahedron), over a radian a step, and the step-start contact set stops describing the
+overlap (an irregular hull kept three zero-force contacts on its upper vertices while sinking 0.39 m into the floor);
+α = 0.99 keeps most of the depth; a body squeezed between two others with opposing normals takes penalties of 1e4-5e5
+in one step and leaves at 15-3,000 m/s. Hull shapes are worse because they are lighter, sharper and spin faster (the
+0.1 m tetrahedron: 1.7e-4 kg, radius of gyration 2.5 cm). A solver property shared with the reference, not a port
+bug. Opt-in remedies, measured on the GPU: halving dt (1/120, twice the steps for the same 5 s) lost **0** cubes on
+seeds 37, 1 and 2 (1/60: 5, 4, 109) and 1 of the hull pour (1/60: 104; 1/240: 0); α 0.95 lost 3, 2, 3. Speculative
+contacts for fast bodies against fixed boxes are WC-12 (STE-3331, not merged); they would answer the drops but not
+the squeezes between dynamic bodies.
+
+**2. A tetrahedron launched at 31 m/s in mid-air.** Not reproduced in isolation: a 0.18 m box at 3 m/s hitting a
+light body in zero gravity, 40 random orientations, gives it at most 3.07 m/s on the GPU (the 0.1 m tetrahedron hull;
+a 0.06 m and a 0.03 m box 2.82 and 3.04), as in the reference (2.81, 3.04; f32-rounded the same); the elastic limit is
+5.8 m/s. The launches seen were squeezes in the crowd (item 1): one traced box went from 1 m/s to 59 m/s in one step
+between two boxes whose normals opposed. Same cause and remedies as item 1.
+
+**3. A box landing face-down sinks 2.3 cm.** The reference does it: a 0.4 m cube pivoting on one edge slaps onto its
+face at 8 rad/s and sinks 2.58 cm below its own rest (f64 and f32-rounded alike), still 1.12 cm after 2 s (at 4 and
+12 rad/s: 0.48 and 1.93 cm). The step-start contacts are the pivot edge's; the far edge's are found the next step,
+already deep, and α = 0.99 removes 1% of a step's starting error a step. The GPU with the reference's options: 2.99
+cm, 1.09 cm after 2 s; with its defaults the 8 and 12 rad/s slaps do not land the same way (no sink). Opt-in, α 0.95:
+reference 0.90 cm at 8 rad/s (2.17 at 12), 0.01-0.02 cm left after 2 s; GPU 0.11 → 0.00 cm by 2 s at 4 rad/s. The
+older "two boxes fused 0.42-0.59 m deep in dense drops" (2026-12-03, CPU reference, 1,000 boxes) is most likely the
+same mechanism as items 1 and 3 (found deep, kept by α); not re-run here.
+
+**4. `orthonormal()` turning friction 90°.** It takes t1 from the larger of |n.x| and |n.z|. The reference is z up,
+where a resting normal (ε, ε', 1) is far from that boundary; a y-up World's (ε, 1, ε') sits on it, so when the normal
+comes from a turned dynamic body's face its f32 noise picks t1 at random step to step (a fixed floor's normal is exact
+or the same every step and never flips). A yawed 10-box stack: 64 branch changes in 45,600 contact samples with y up,
+0 with z up. Friction rows ramp their penalties per tangent axis and warm-start λ per axis, so a flip swaps them.
+Effect, a box sliding 1 s across a dynamic slab, the same scene with z up and with y up: 0.9747 m, 2.771° off heading,
+turned 5.781° (z) against 1.0341 m, -1.962°, -1.694° (y). This is a defect of the GPU path's y-up use against the
+reference's frame. Fix built: `contactBasis(n, up)` (layout.ts) is `orthonormal()` in a frame whose z is up's largest
+component (a cyclic permutation, exact), at every contact basis (collision, reuse, emitStaged, primal, dual,
+particles, SDF bridge); with z up it is `orthonormal()` bit for bit. With it on, y-up gives 0.9747 m, 2.771°, 5.781°
+(the z-up numbers) and 0 branch changes. **It ships off** (`UP_AWARE_CONTACT_BASIS = false`, the shader text of
+before): on, 24 CPU fingerprint tests fail (every default World's and solver's module text) and all pass again
+with it off (1,111 of 1,111); on, 4 GPU tests fail their bounds, deterministically (two runs each), and pass off:
+
+| Test (bound) | Off | On | On, x-permuted basis |
+|---|---|---|---|
+| hinge ragdolls on stairs, still moving (≤ 2%) | 1.77% | 2.41% | 1.73% |
+| SDF released chair pile, residual energy (< 0.01 J) | 0.0002 J | 0.0398 J | 0.0249 J |
+| SDF tilted cylinder, lowest centre (> 0.245 m) | 0.2470 | 0.2444 | 0.2444 |
+| showcase-scale 1,000 with the ball, farthest body (< 6.5 m) | 6.30 | 10.87 | 6.99 |
+
+The last column is another branch-stable basis for y up (x's slot as z): three of the four fail with any stable
+basis, so these scenes have passed with the old per-step flips, not because of this permutation. Elsewhere on is
+the same or better (92 of 92 pass both ways): 1,200-body pile at 25 s, 2 moving and fastest 0.027 m/s (off 7 and
+0.066); 1,000-capsule pile fastest 0.033 m/s (off 0.065); stack, pyramid and tower heights within 0.1 mm.
+
 ## 2026-12-04 — Boxes and hulls against static meshes: oracle agreement, no ghost collisions, a 4,096-body pour (STE-3343 WC-6)
 
 What was run: `tests-gpu/box-hull-mesh.gpu.test.ts` through `World.addStaticMesh`, `addBox` and `addHull` (M4 Max,
