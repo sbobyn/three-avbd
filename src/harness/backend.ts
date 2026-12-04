@@ -16,7 +16,7 @@ import type { Commands3D } from '../interaction/interaction3d.ts';
 import { ContactWatch } from '../lib/contacts.ts';
 import { toReference2D } from '../scene/reference2d.ts';
 import { referenceUnsupported, spawnInto3D, toReference3D, toSdfReference3D } from '../scene/reference3d.ts';
-import { gravityAlongZ, hasDeformables, hasSkeletonFeatures, initialBodyCount, skeletonFeatures, worldFeaturesAlongZ, type SceneSpec, type SceneSpec3D } from '../scene/spec.ts';
+import { gravityAlongZ, hasDeformables, hasSkeletonFeatures, initialBodyCount, skeletonFeatures, worldFeaturesAlongZ, type SceneSpec, type SceneSpec3D, type TwoEndedElementSpec } from '../scene/spec.ts';
 import { createSceneWorld } from '../scene/world3d.ts';
 
 /** What every backend takes; each also reads the extra settings its own documentation names. */
@@ -183,7 +183,7 @@ export const avbdGpu3D: BackendFactory = {
         // Static targets: the spec's poses, written once. The elements are the reference's last
         // forces, made in spec order after the constraints, and joint slots follow its table forces
         solver.writeTargets(0, targets.flatMap((t) => [...t.position, ...t.rotation]));
-        const elements = spec.elements ?? [];
+        const elements = (spec.elements ?? []) as TwoEndedElementSpec[]; // (bending and aero elements, version 4, were refused above)
         const table = ref.forces.filter((f) => f instanceof Joint || f instanceof Spring || f instanceof DistanceConstraint);
         const made = ref.forces.slice(ref.forces.length - elements.length);
         elements.forEach((e, k) => {

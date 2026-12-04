@@ -33,7 +33,7 @@ import { defaultParams, type Solver, type SolverParams } from '../ref/solver.ts'
 import {
   BODY_DIRTY, BODY_DISABLED, BODY_COLD, ARGS_ITEMS_3D, B_ANGVEL, B_INERTIAL_POS, B_INERTIAL_ROT, B_INITIAL_POS, B_INITIAL_ROT, B_MOMENT, B_POS, B_ROT, B_SIZE, B_VEL, BODY_FLOATS,
   C_CLASHING_COLORS, C_HELD_STEPS, C_MANIFOLDS, C_OVERFLOW_STEPS, C_STEP_HELD, C_TAIL_BODIES, CONTACT_WORDS, FLAG_DEEPEST_BOX_WITNESS, FLAG_FACE_BIAS, FLAG_SPARSE_COLORS, FLAG_MASS_PENALTY, FLAG_MATCH_NEAREST, FLAG_REUSE_CONTACTS, FLAG_REUSE_MANIFOLDS, FLAG_START_AT_REST, J_C0_ANG, J_C0_LIN, J_LAM_ANG, K_LAM, K_PEN, K_RA, K_RB, M_GEO, MANIFOLD_WORDS, SDF_ROLLING_BIT, SPARSE_COLOR_START, STICK_BIT,
-  J_AERO_DRAG, J_AERO_ENDS, J_BEND_C, J_BEND_DAMPING, J_BEND_ENDS, J_BEND_K, J_BEND_PENALTY, J_BEND_STIFFNESS, J_BREAK_BEND, J_DIST_C0, J_DIST_DAMPING, J_DIST_LAMBDA, J_DIST_LIMIT, J_DIST_LIMIT_PENALTY, J_DIST_PENALTY, J_DIST_REST, J_DIST_STIFFNESS, J_LAM_LIN, J_PEN_ANG, J_PEN_LIN, J_RA, J_RB, J_REST, J_REST_START, J_YIELD, JOINT_FLOATS, PARAM_WORDS, PRELUDE_3D, SHAPE_BOX, SHAPE_CAPSULE, SHAPE_HULL, SHAPE_PARTICLE, SHAPE_SAIL, SHAPE_SPHERE, T_AERO, T_BEND, T_DISTANCE, T_JOINT, T_SPRING,
+  J_AERO_DRAG, J_AERO_ENDS, J_BEND_C, J_BEND_DAMPING, J_BEND_ENDS, J_BEND_K, J_BEND_PENALTY, J_BEND_STIFFNESS, J_BREAK_BEND, J_DIST_C0, J_DIST_DAMPING, J_DIST_LAMBDA, J_DIST_LIMIT, J_DIST_LIMIT_PENALTY, J_DIST_PENALTY, J_DIST_REST, J_DIST_STIFFNESS, J_LAM_LIN, J_PEN_ANG, J_PEN_LIN, J_PULL, J_RA, J_RB, J_REST, J_REST_START, J_YIELD, JOINT_FLOATS, PARAM_WORDS, PRELUDE_3D, SHAPE_BOX, SHAPE_CAPSULE, SHAPE_HULL, SHAPE_PARTICLE, SHAPE_SAIL, SHAPE_SPHERE, T_AERO, T_BEND, T_DISTANCE, T_JOINT, T_SPRING,
   T_SWING_TWIST, J_ST_FRAME, J_ST_SWING, J_ST_SWING_LAMBDA, J_ST_SWING_PENALTY, J_ST_SWING_Y, J_ST_SWING_Z, J_ST_TWIST, J_ST_TWIST_LAMBDA, J_ST_TWIST_LOWER, J_ST_TWIST_PENALTY, J_ST_TWIST_UPPER,
   T_HINGE, J_HINGE_ANGLE, J_HINGE_AXIS, J_HINGE_LIMIT_LAMBDA, J_HINGE_LIMIT_PENALTY, J_HINGE_LOWER, J_HINGE_MOTOR_LAMBDA, J_HINGE_MOTOR_MAX_TORQUE, J_HINGE_MOTOR_PENALTY, J_HINGE_MOTOR_SPEED, J_HINGE_UPPER, J_HINGE_ANGULAR_VELOCITY,
   IA_PCOLOR,
@@ -48,6 +48,7 @@ import { solveBodyAuxWGSL, sensorProofSolveWGSL, solveWGSLFor, type DistanceCode
 import { checkJointTuning, tuneJointsWGSL, type JointTuning } from './wgsl-joint-tuning.ts';
 import { limitSolveWGSL } from './wgsl-strain-limit.ts';
 import { servoSolveWGSL, servoWords } from './wgsl-hinge-servo.ts';
+import { pullSolveWGSL } from './wgsl-joint-pull.ts';
 import { aeroTopologyWGSL } from './wgsl-aero.ts';
 import { bendSolveWGSL, bendTopologyWGSL } from './wgsl-bending.ts';
 import { bodyFrameInertiaWGSL } from './wgsl-body-inertia.ts';
@@ -225,11 +226,21 @@ export interface JointSpec {
    * Opt-in (STE-3338, 2026-12-04): `fracture` as a torque (N·m), the same for any body size: the
    * threshold written is breakTorque / L (L the torque arm, J_LAM_ANG + 3, as written), so the joint
    * breaks when its angle lock carries this torque (|λ_ang|·L). Not with `fracture` (the same word)
-   * or `linear` (a pull would need its own threshold word), nor on a ball joint (no angle lock).
+   * or `linear` (the pull has its own threshold: `breakPull`), nor on a ball joint (no angle lock).
    */
   breakTorque?: number;
   /** Opt-in (STE-3338): `yield` as a torque (N·m): yieldTorque / L is written. Not with `yield` or `fracture` (force units). */
   yieldTorque?: number;
+  /**
+   * Opt-in (STE-3338, 2026-12-04): a pull threshold of its own (N, above 0; Infinity: none), apart from
+   * `fracture` / `breakTorque`: the joint also breaks once |λ_lin|, the force holding its anchors
+   * together, passes it, whatever size its bodies are. Written to J_PULL (rA.w); the first joint
+   * with one compiles the pull variant of the solve module (enablePullThreshold, ./wgsl-joint-pull.ts).
+   * With `yieldTorque` it is how a fixed joint bends at a torque, tears after bending (`breakBend`)
+   * and tears on a pull, each in its own unit. A fixed joint only (leave `angular` out), and not with
+   * `linear` (which puts the pull on the fracture word).
+   */
+  breakPull?: number;
   /**
    * Opt-in (STE-3664, 2026-12-04; absent: 0, as before): the penalty (N/m) the linear rows hold as placed,
    * from 0 to PENALTY_MAX, as the reference Joint's `initialPenalty`. The first step's warm start starts
@@ -244,13 +255,17 @@ export interface JointSpec {
 /**
  * Throws (naming `what`) unless a spec's torque thresholds (STE-3338) are at least 0 and are not
  * mixed with what they replace: `breakTorque` with `fracture` or `linear`, `yieldTorque` with `yield`
- * or a force `fracture`.
+ * or a force `fracture`; and unless a pull threshold `breakPull` is above 0 and not beside `linear`.
  */
-export function checkTorqueThresholds(t: { fracture?: number; linear?: boolean; yield?: number; breakTorque?: number; yieldTorque?: number }, what: string): void {
+export function checkTorqueThresholds(t: { fracture?: number; linear?: boolean; yield?: number; breakTorque?: number; yieldTorque?: number; breakPull?: number }, what: string): void {
+  if (t.breakPull !== undefined) {
+    if (!(t.breakPull > 0)) throw new Error(`${what}: breakPull is a force above 0 (N), not ${t.breakPull}`);
+    if (t.linear) throw new Error(`${what}: breakPull and linear both limit the pull: give one`);
+  }
   if (t.breakTorque !== undefined) {
     if (!(t.breakTorque >= 0)) throw new Error(`${what}: breakTorque is a torque of at least 0 (N·m), not ${t.breakTorque}`);
     if (t.fracture !== undefined) throw new Error(`${what}: breakTorque and a force threshold (breakForce / fracture) set the same limit: give one`);
-    if (t.linear) throw new Error(`${what}: breakTorque cannot break on the pull too (breakOnPull / linear): the pull needs a threshold in newtons, and the record holds one threshold`);
+    if (t.linear) throw new Error(`${what}: breakTorque cannot break on the pull too (breakOnPull / linear): the pull needs a threshold in newtons, and the record holds one threshold (a fixed joint takes one apart: breakForce with breakOnPull beside a torque threshold)`);
   }
   if (t.yieldTorque !== undefined) {
     if (!(t.yieldTorque >= 0)) throw new Error(`${what}: yieldTorque is a torque of at least 0 (N·m), not ${t.yieldTorque}`);
@@ -261,6 +276,9 @@ export function checkTorqueThresholds(t: { fracture?: number; linear?: boolean; 
 
 /** A threshold in N·m as the record's angular-force word: over the torque arm `L` (Infinity stays Infinity). */
 const perArm = (torque: number, L: number): number => (torque === Infinity ? Infinity : torque / L);
+
+/** A reference Joint with a pull threshold of its own (Joint.fracturePull; ./wgsl-joint-pull.ts). */
+const pulledJoint = (f: unknown): boolean => f instanceof Joint && f.fracturePull < Infinity;
 
 const finite = (x: number): number => (x === Infinity ? BIG : x === -Infinity ? -BIG : x);
 const log2 = (x: number): number => Math.min(31, Math.max(0, Math.round(Math.log2(x))));
@@ -1051,6 +1069,12 @@ export class GpuSolver3D {
    */
   private servo = false;
   /**
+   * Whether the fixed joints' fracture test takes a pull threshold of its own (./wgsl-joint-pull.ts,
+   * STE-3338): from the reference at construction, or since the first joint with one
+   * (enablePullThreshold). Without one the modules are the ones solvers compiled before, byte for byte.
+   */
+  private pull = false;
+  /**
    * Whether the solve and particle modules hold the distance elements' strain-limit rows
    * (./wgsl-strain-limit.ts): from the reference at construction, or since the first appendDistances
    * with a limit (enableStrainLimits). Without one the modules are the ones solvers compiled before.
@@ -1405,6 +1429,8 @@ export class GpuSolver3D {
     this.distance = options.distanceElements ? 'rigid' : distanceCode(ref);
     this.hinge = ref.forces.some((f) => f instanceof Hinge);
     this.servo = ref.forces.some((f) => f instanceof Hinge && f.motorPosition && f.motorMaxTorque > 0);
+    this.pull = ref.forces.some(pulledJoint);
+    if (this.pull && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: a custom solve module (shaders.solve) has no pull threshold: use the built-in solve shaders, or no Joint fracturePull');
     this.strainLimit = strainLimitCode(ref, 'GpuSolver3D');
     this.aero = ref.forces.some((f) => f instanceof Aero);
     this.bending = this.aero || ref.forces.some((f) => f instanceof QuadraticBending);
@@ -1667,7 +1693,8 @@ ${particleArgs}    ` }),
     });
     // Rigid-only solvers (no distance element) compile exactly the modules they did before D1-4
     const builtIn = this.distance === 'none' && !this.hinge && !this.swingTwist ? (this.sensorProof ? sensorProofSolveWGSL : solveBodyAuxWGSL) : solveWGSLFor(this.distance, this.hinge, this.sensorProof, this.swingTwist);
-    const servoed = this.servo ? servoSolveWGSL(builtIn) : builtIn;
+    const pulled = this.pull ? pullSolveWGSL(builtIn) : builtIn;
+    const servoed = this.servo ? servoSolveWGSL(pulled) : pulled;
     const limited = this.strainLimit ? limitSolveWGSL(servoed) : servoed;
     this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? stabilityWGSL(positionPrecisionWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), this.precision), this.stability), custom: !!shaders.solve, particles, distance: this.distance, hinge: this.hinge, ...(this.swingTwist ? { swingTwist: true } : {}), sensorProof: this.sensorProof, ...(this.directPrimal ? { directPrimal: true, ...(this.directDual ? { directDual: true } : {}) } : {}), ...(this.jointTuning ? { joints: this.jointTuning } : {}), ...(this.bodyFrameInertia ? { bodyFrameInertia: true } : {}), ...(this.precision ? { positionPrecision: this.precision } : {}), ...(this.stability ? { stability: this.stability } : {}), ...(this.strainLimit ? { strainLimit: true } : {}), ...(this.bending ? { bending: true } : {}), ...(this.aero ? { aero: true } : {}), ...(this.damping ? { damping: true } : {}) });
   }
@@ -2077,6 +2104,7 @@ ${particleArgs}    ` }),
       o.set(f.restStart ?? f.rest ?? [0, 0, 0, 1], J_REST_START);
       o.set(f.rA, J_RA);
       o.set(f.rB, J_RB);
+      if (f.fracturePull < Infinity) o[J_PULL] = Math.min(f.fracturePull, BIG);
     } else if (f instanceof DistanceConstraint) {
       // T_DISTANCE (layout.ts): the joint's linear lane x; a hard row's stiffness is BIG
       o[J_DIST_PENALTY] = f.penalty;
@@ -2200,6 +2228,7 @@ ${particleArgs}    ` }),
     if (distanceCode(ref) !== this.distance) throw new Error('seedFrom: distance elements differ from the reference');
     if (ref.forces.some((f) => f instanceof Hinge) && !this.hinge) throw new Error('seedFrom: the reference has hinges this solver was not made with');
     if (ref.forces.some((f) => f instanceof Hinge && f.motorPosition && f.motorMaxTorque > 0) && !this.servo) throw new Error('seedFrom: the reference has position motors this solver was not made with');
+    if (ref.forces.some(pulledJoint) && !this.pull) throw new Error('seedFrom: the reference has joints with a pull threshold this solver was not made with');
     if (ref.forces.some((f) => f instanceof SwingTwist) && !this.swingTwist) throw new Error('seedFrom: the reference has swing-twist joints this solver was not made with');
     if (strainLimitCode(ref, 'seedFrom') && !this.strainLimit) throw new Error('seedFrom: the reference has strain limits this solver was not made with');
     if (ref.forces.some((f) => f instanceof QuadraticBending) && !this.bending) throw new Error('seedFrom: the reference has bending elements this solver was not made with');
@@ -2644,6 +2673,7 @@ ${particleArgs}    ` }),
       checkTorqueThresholds(j, 'appendJoints');
       if (j.initialPenalty !== undefined && !(j.initialPenalty >= 0 && j.initialPenalty <= PENALTY_MAX)) throw new Error(`appendJoints: initialPenalty is a penalty from 0 to ${PENALTY_MAX} (N/m), not ${j.initialPenalty}`);
       if (j.breakTorque !== undefined && j.angular !== undefined) throw new Error('appendJoints: breakTorque needs a rigid angle lock (leave angular out): a ball joint carries no torque');
+      if (j.breakPull !== undefined && j.angular !== undefined) throw new Error('appendJoints: breakPull is for fixed joints (leave angular out): a ball joint breaks on its pull with fracture and linear');
       const yieldAt = j.yield ?? j.yieldTorque;
       if (j.breakBend !== undefined) {
         checkBreakBend(j.breakBend, 'appendJoints');
@@ -2653,6 +2683,7 @@ ${particleArgs}    ` }),
       if (j.yield !== undefined && !(j.yield >= 0)) throw new Error(`appendJoints: yield is a force of at least 0, not ${j.yield}`);
       if (j.angular !== undefined) throw new Error('appendJoints: yield needs a rigid angle lock (leave angular out): a ball joint has none to bend');
     }
+    if (joints.some((j) => j.breakPull !== undefined && j.breakPull < Infinity)) this.enablePullThreshold();
     return this.appendConstraints(joints.length, (k, o) => {
       const spec = joints[k];
       const { a, b, rA, rB, angular } = spec;
@@ -2675,6 +2706,8 @@ ${particleArgs}    ` }),
       }
       o.set([rA[0], rA[1], rA[2]], J_RA);
       o.set([rB[0], rB[1], rB[2]], J_RB);
+      // The pull threshold (./wgsl-joint-pull.ts), after rA's xyz; 0 (as written): none. Never ±Infinity on the GPU
+      if (spec.breakPull !== undefined && spec.breakPull < Infinity) o[J_PULL] = Math.min(spec.breakPull, BIG);
       return [T_JOINT, a, b];
     });
   }
@@ -2788,10 +2821,34 @@ ${particleArgs}    ` }),
     return this.servo;
   }
 
+  /**
+   * Compile the pull-threshold variant of the fixed joints' fracture test (./wgsl-joint-pull.ts), once;
+   * appendJoints does on the first joint with a `breakPull`. A failure leaves the solver as it was. Not
+   * with a custom solve module.
+   */
+  enablePullThreshold(): void {
+    if (this.pull) return;
+    if (this.destroyed) throw new Error('Solver is destroyed');
+    if (this.solve.custom) throw new Error('GpuSolver3D: a custom solve module (shaders.solve) has no pull threshold: use the built-in solve shaders');
+    this.pull = true;
+    try {
+      this.solve.recompile(this.builtInSolveCode(this.hinge, this.swingTwist, this.strainLimit), this.hinge, this.nativeSensors, this.swingTwist);
+    } catch (error) {
+      this.pull = false;
+      throw error;
+    }
+  }
+
+  /** Whether the fixed joints' fracture test takes a pull threshold of its own (enablePullThreshold). */
+  get pullThresholdCode(): boolean {
+    return this.pull;
+  }
+
   /** The built-in solve module with or without the hinge, swing-twist, strain-limit and bending rows, tuned. */
   private builtInSolveCode(hinge: boolean, swingTwist: boolean, strainLimit: boolean, bending = this.bending, precision = this.precision): string {
     const built = this.distance === 'none' && !hinge && !swingTwist ? (this.sensorProof ? sensorProofSolveWGSL : solveBodyAuxWGSL) : solveWGSLFor(this.distance, hinge, this.sensorProof, swingTwist);
-    const code = this.servo && hinge ? servoSolveWGSL(built) : built;
+    const pulled = this.pull ? pullSolveWGSL(built) : built;
+    const code = this.servo && hinge ? servoSolveWGSL(pulled) : pulled;
     const limited = strainLimit ? limitSolveWGSL(code) : code;
     return stabilityWGSL(positionPrecisionWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), precision), this.stability);
   }

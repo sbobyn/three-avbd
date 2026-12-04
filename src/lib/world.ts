@@ -139,15 +139,15 @@ export interface WorldOptions {
    * solved with the records that fit, so bodies can sink into or pass through each other until
    * storage grows, and contactStorage counts nothing (overflowSteps and heldSteps are null).
    * Storage is still sized from the bodies added and grown from readbacks either way.
-   * 'rewind' (the default on adaptive storage without sleep since 2026-12-04, lead decision, STE-3729):
+   * 'rewind' (the default on adaptive storage since 2026-12-04, lead decisions, STE-3729; with sleep too
+   * since the ste-3729-sleep-rewind-default branch):
    * a held step also gives back the colours and contacts it left for the next step, so a run with held
    * steps repeats bit for bit, and a held step's contact penalties and λ do not carry over (under
    * 'hold', which records fit a held step depends on thread timing, the run diverges from it on, and
    * in rare runs the penalties held steps ramp throw bodies out: docs/FINDINGS.md 2026-12-04). Its
    * counters report the held step's contact counts where they are exact and a bound otherwise.
-   * Refused with fixed storage; with sleep only when asked for. 'hold': the guard as it was before
-   * (bodies and joints restored only); the default with sleep;
-   * on fixed storage it counts, as true does. true: the default for the World's storage and sleep.
+   * Refused with fixed storage. 'hold': the guard as it was before (bodies and joints restored only);
+   * on fixed storage it counts, as true does. true: the default for the World's storage.
    */
   contactOverflowGuard?: boolean | 'hold' | 'rewind';
   /**
@@ -465,6 +465,12 @@ export interface JointOptions {
    * its two anchors together, in **newtons** (a 1 kg box hanging from it pulls 9.81). It is one
    * number for both: choose it for the pull (a joint carrying a weight is what this is for), and
    * the angular force then breaks the joint at that same value.
+   *
+   * On a fixed joint with a torque threshold (`yieldTorque` or `breakTorque`, STE-3338, 2026-12-04),
+   * `breakForce` is the pull alone, in newtons, whatever size the bodies are, and the torques keep
+   * their own units: such a joint bends at `yieldTorque`, tears once bent past `breakBend`, breaks at
+   * `breakTorque` (if given) and tears on a pull of `breakForce`. The first such joint compiles a
+   * variant of the solve shaders (a joint without one runs the shaders it did).
    */
   breakOnPull?: boolean;
   /**
@@ -505,14 +511,16 @@ export interface JointOptions {
    * so one number means a different torque on bigger bodies; this one is divided by the arm when the
    * joint is placed, and the joint breaks when its angle lock (a hinge's off-axis and limit rows, a
    * ball joint's swing-twist limits) carries this torque. Not with `breakForce` (the same limit), nor
-   * `breakOnPull` (the record holds one threshold, and a pull is in newtons), nor on a ball joint
-   * without `swingTwist` (no angle lock, no torque).
+   * on a ball joint without `swingTwist` (no angle lock, no torque). With `breakOnPull`: only on a
+   * fixed joint, with `breakForce` as the pull in newtons (see `breakOnPull`); a hinge's or ball
+   * joint's record holds one threshold, so they refuse it.
    */
   breakTorque?: number;
   /**
    * Opt-in (STE-3338): `yieldForce` as a torque (N·m, at least 0), divided by the torque arm when the
    * joint is placed: the fixed joint gives past this torque. Not with `yieldForce`, nor with a
-   * `breakForce` (mixed units: give `breakTorque`). `breakBend` takes it as it takes `yieldForce`.
+   * `breakForce` alone (mixed units: give `breakTorque`); with `breakOnPull` the `breakForce` is the
+   * pull in newtons (see `breakOnPull`). `breakBend` takes it as it takes `yieldForce`.
    */
   yieldTorque?: number;
 }
@@ -676,12 +684,34 @@ function checkInitialPenalty(joints: WorldOptions['joints'], what: string): numb
 }
 
 function checkTorqueOptions(o: JointOptions): void {
+  if (pullApart(o)) {
+    // breakForce is the pull alone, in newtons: the solver's breakPull, beside the torque thresholds
+    if (!(o.breakForce! > 0)) throw new Error(`addJoint: breakForce with breakOnPull beside a torque threshold is the pull that breaks the joint, a force above 0 (N), not ${o.breakForce}`);
+    checkTorqueThresholds({ yield: o.yieldForce, breakTorque: o.breakTorque, yieldTorque: o.yieldTorque }, 'addJoint');
+    return;
+  }
   checkTorqueThresholds({ fracture: o.breakForce, linear: o.breakOnPull, yield: o.yieldForce, breakTorque: o.breakTorque, yieldTorque: o.yieldTorque }, 'addJoint');
+}
+
+/**
+ * Whether a fixed joint's breakForce is its pull alone (STE-3338, 2026-12-04): a finite `breakForce`
+ * with `breakOnPull` beside a finite torque threshold (`yieldTorque` or `breakTorque`). The record's
+ * fracture word then holds the torque threshold (or none) and the pull goes to a word of its own
+ * (GpuSolver3D.appendJoints `breakPull`).
+ */
+function pullApart(o: { type?: string; swingTwist?: unknown; breakForce?: number; breakOnPull?: boolean; breakTorque?: number; yieldTorque?: number }): boolean {
+  return (o.type ?? 'fixed') === 'fixed' && o.swingTwist == null && !!o.breakOnPull && (o.breakForce ?? Infinity) < Infinity && ((o.breakTorque ?? Infinity) < Infinity || (o.yieldTorque ?? Infinity) < Infinity);
 }
 
 /** A joint's break threshold as a solver spec takes it: a torque (N·m), a force, or none (the solver's default, never: the same word). */
 function torqueSpec(j: Joint): { fracture?: number; breakTorque?: number } {
   return j.breakTorque < Infinity ? { breakTorque: j.breakTorque } : j.breakForce < Infinity ? { fracture: j.breakForce } : {};
+}
+
+/** A fixed or ball joint's break thresholds as appendJoints takes them: torqueSpec and `linear`, or with pullApart the pull on its own. */
+function breakSpec(j: Joint): { fracture?: number; breakTorque?: number; breakPull?: number; linear: boolean } {
+  if (!pullApart(j)) return { ...torqueSpec(j), linear: j.breakOnPull };
+  return { ...(j.breakTorque < Infinity ? { breakTorque: j.breakTorque } : {}), breakPull: j.breakForce, linear: false };
 }
 
 /** A motor as GpuSolver3D's HingeSpec takes it. */
@@ -1671,8 +1701,8 @@ export class World {
       bodyBuffer: buffer, bodyCapacity: bodySlots(options.maxBodies, this.maxParticles), ...(fixed ? { fixed } : {}),
       ...(perBody ? { capacity: perBody } : {}),
       // An overflowing step is never silent: adaptive storage holds it until storage grows, fixed counts it (STE-3695)
-      // 'rewind' by default without sleep (2026-12-04, lead decision, STE-3729); a sleep World keeps 'hold'
-      ...(options.contactOverflowGuard === false ? {} : { overflowGuard: fixed ? 'count' as const : options.contactOverflowGuard === 'rewind' || (options.contactOverflowGuard !== 'hold' && sleep === null) ? 'rewind' as const : 'hold' as const }),
+      // 'rewind' by default on adaptive storage (2026-12-04, lead decisions, STE-3729: without sleep, then with it)
+      ...(options.contactOverflowGuard === false ? {} : { overflowGuard: fixed ? 'count' as const : options.contactOverflowGuard === 'hold' ? 'hold' as const : 'rewind' as const }),
       ...(this.maxParticles > 0 ? { maxParticles: this.maxParticles, distanceElements: true } : {}),
       ...(this.maxTargets > 0 ? { maxTargets: this.maxTargets } : {}),
       // A World made with sleep defaults to the direct primal (2026-12-04, lead decision; bit-identical, and
@@ -1772,11 +1802,12 @@ export class World {
         return { mass: r.mass, moments: [r.moment[0], r.moment[1], r.moment[2]] };
       },
       joints: [...this.joints, ...this.pendingJoints],
-      worldJoints: this.worldJoints.size + this.pendingWorldJoints.length,
+      worldJoints: [...[...this.worldJoints].sort((x, y) => x.slot - y.slot), ...this.pendingWorldJoints],
       sets: [...this.liveSets],
       distances: [...this.distances, ...this.pendingDistances],
-      bends: this.bends.size + this.pendingBends.length,
-      aeros: this.aeros.size + this.pendingAeros.length,
+      bends: [...this.bends, ...this.pendingBends],
+      aeros: [...this.aeros, ...this.pendingAeros],
+      wind: this.wind,
       selfColliding: this.selfColliding.size,
       attachments: [...this.attachments, ...this.pendingAttachments],
       targets: [...this.targetSet],
@@ -3367,7 +3398,8 @@ export class World {
    * from where the particles are now (as the World knows them). The rest shape is flat: an element
    * added on a folded hinge pulls it flat (no curved rest yet). Opt-in: the World compiles the
    * bending variant of its solve, particle and topology modules at the first call. Placed at the
-   * next step. Opt-in `damping` (2026-12-04, STE-3653 D3-6): see BendingOptions.damping. Measured on
+   * next step. Opt-in `damping` (2026-12-04, STE-3653 D3-6): see BendingOptions.damping. Opt-in `weights`
+   * (STE-3733): the weights as given instead of from the particles (BendingOptions.weights). Measured on
    * the M4 Max only (docs/FINDINGS.md, STE-3653 D3-4, D3-6).
    */
   addBending(set: ParticleSet, quads: ArrayLike<number> | readonly (readonly [number, number, number, number])[], options: BendingOptions): BendingElements {
@@ -3389,9 +3421,23 @@ export class World {
     const damping = options.damping ?? 0;
     checkRayleighDamping(damping, what);
     for (const i of flat) this.checkParticle(set, i, what);
+    const count = flat.length / 4;
+    const given = options.weights;
+    if (given !== undefined) {
+      // The weights as given (STE-3733): K four per element, c one, each finite as f32
+      const shape = `${what}: weights are { K: four numbers per element, c: one per element }, each finite as f32, c above 0`;
+      if (given === null || typeof given !== 'object' || given.K == null || given.c == null || given.K.length !== 4 * count || given.c.length !== count) throw new TypeError(shape);
+      const K = Float32Array.from(given.K), c = Float32Array.from(given.c);
+      if (!K.every(Number.isFinite) || !c.every((x) => Number.isFinite(x) && x > 0) || !Array.from(given.K).every((x) => typeof x === 'number') || !Array.from(given.c).every((x) => typeof x === 'number')) throw new RangeError(shape);
+      for (let e = 0; e < count; e++) if (new Set(flat.slice(4 * e, 4 * e + 4)).size !== 4) throw new Error(`${what}: element ${e}: four different particles`);
+      this.solver.enableBending();
+      if (damping > 0) this.solver.enableDamping();
+      const bending = new BendingElements(this, set, Uint32Array.from(flat), K, c, stiffness, damping);
+      this.pendingBends.push(bending);
+      return bending;
+    }
     const positions = this.particleState(set, 'positions');
     const at = (i: number) => positions.subarray(3 * i, 3 * i + 3);
-    const count = flat.length / 4;
     const K = new Float32Array(4 * count);
     const c = new Float32Array(count);
     for (let e = 0; e < count; e++) {
@@ -4304,6 +4350,8 @@ export class World {
       for (const { placed, observed } of w.joints) byPlaced.get(placed)!.restoreObserved(observed);
       // Position motors set since the build: their records come with the snapshot, and the rows with them
       if ([...this.joints].some((j) => j.motor?.type === 'position')) this.solver.enableHingeServo();
+      // A fixed joint's pull apart (STE-3338) is placed with its joint, so the build compiled it; kept certain here as well
+      if ([...this.joints].some(pullApart)) this.solver.enablePullThreshold();
       const worldJoints = new Map([...this.worldJoints].map((j) => [j.slot, j]));
       for (const { slot, anchorWorld } of w.worldJoints) worldJoints.get(slot)?.setTarget([...anchorWorld]);
       this.coldBodies.clear();
@@ -4801,8 +4849,7 @@ export class World {
                 rA: j.anchorA,
                 rB: j.anchorB,
                 angular: j.type === 'ball' ? 0 : undefined,
-                ...torqueSpec(j),
-                linear: j.breakOnPull,
+                ...breakSpec(j),
                 rest: j.restRotation ?? undefined,
                 yield: j.yieldForce < Infinity ? j.yieldForce : undefined,
                 ...(j.yieldTorque < Infinity ? { yieldTorque: j.yieldTorque } : {}),

@@ -75,7 +75,7 @@ console.log(`World: iterations ${world.solver.params.iterations}, dt ${world.dt.
 
 const scene = loadSceneIntoWorld(world, spec);
 const bodies: readonly Body[] = scene.bodies;
-const joints: readonly Joint[] = scene.joints;
+const joints = scene.joints as readonly Joint[]; // (a destruction spec has no world joints)
 world.flushCommands();
 await gpu.queue.onSubmittedWorkDone();
 

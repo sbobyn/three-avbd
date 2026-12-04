@@ -1,5 +1,5 @@
-// STE-3729: overflowGuard 'rewind' (src/avbd3d/gpu/overflow-guard.ts; a World's default on adaptive storage without
-// sleep since 2026-12-04, lead decision). Which records fit an overflowing step depends on thread timing, and under
+// STE-3729: overflowGuard 'rewind' (src/avbd3d/gpu/overflow-guard.ts; a World's default on adaptive storage since
+// 2026-12-04, lead decisions: without sleep, then with it). Which records fit an overflowing step depends on thread timing, and under
 // 'hold' a held step leaves the next step its contact half and its colours: a run with a held step diverges from
 // another of the same scene at the first held step (the ccd pour at step 41, the compound pile at step 81,
 // docs/FINDINGS.md 2026-12-04 "Two chaotic tests made deterministic"), and the penalties and λ its solve ramps against
@@ -251,9 +251,10 @@ for (const direct of [false, true]) gpuTest(`overflow rewind with sleep${direct 
   assert.equal(differ(r1, r2), 0, 'poses and velocities');
 });
 
-gpuTest("overflow rewind: a World's default without sleep, 'hold' with sleep or asked for, 'count' on fixed storage; 'rewind' refused with fixed storage, and with sleep only when asked for", async (device) => {
+gpuTest("overflow rewind: a World's default on adaptive storage, with sleep or without; 'hold' asked for, 'count' on fixed storage; 'rewind' refused with fixed storage", async (device) => {
+  // 2026-12-04, lead-authorised: with sleep the default was 'hold' (this row read [{ sleep: true }, 'hold']), STE-3729
   const modes: [Partial<WorldOptions>, string | null][] = [
-    [{}, 'rewind'], [{ contactOverflowGuard: true }, 'rewind'], [{ contactOverflowGuard: 'hold' }, 'hold'], [{ sleep: true }, 'hold'],
+    [{}, 'rewind'], [{ contactOverflowGuard: true }, 'rewind'], [{ contactOverflowGuard: 'hold' }, 'hold'], [{ sleep: true }, 'rewind'],
     [{ sleep: true, contactOverflowGuard: 'hold' }, 'hold'], [{ contactOverflowGuard: false }, null],
     [{ storage: { growth: 'fixed', pairs: 4096, contacts: 8192, manifolds: 4096, joints: 256, hullVec4s: 4096 } }, 'count'],
     [{ storage: { growth: 'fixed', pairs: 4096, contacts: 8192, manifolds: 4096, joints: 256, hullVec4s: 4096 }, contactOverflowGuard: 'hold' }, 'count'],

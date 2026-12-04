@@ -247,8 +247,9 @@ World's bounds, so a valid document does not fail at load on them.
 | `bodies[].gravityScale` | within [-1000, 1000]; absent: 1 |
 | `bodies[].damping` | `{ linear, angular }`, each within [0, 1000] (1/s); absent: none |
 | `bodies[].allowSleep` | `false` only; absent: the body may sleep (`Body.allowSleep`; without the World's `sleep` it has no effect) |
-| joint `fractureTorque` | N·m, at least 0, with `fracture` null and `fractureLinear` false (`breakTorque`); fixed joints, hinges, and ball joints with `swingTwist` |
-| joint `yieldTorque` | N·m, at least 0, a fixed joint's, with `yield` and `fracture` null |
+| joint `fractureTorque` | N·m, at least 0, with `fracture` null and `fractureLinear` false (`breakTorque`); fixed joints, hinges, and ball joints with `swingTwist`. On a fixed joint, also with `fracture` above 0 and `fractureLinear` true (below) |
+| joint `yieldTorque` | N·m, at least 0, a fixed joint's, with `yield` null and `fracture` null, or `fracture` above 0 and `fractureLinear` true (below) |
+| fixed joint `fracture` + `fractureLinear: true` beside `fractureTorque` or `yieldTorque` | (STE-3338, 2026-12-04) `fracture` is the pull alone, in newtons, above 0 (`breakForce` with `breakOnPull` beside a torque threshold); the torques keep their N·m. No new field: the same fields, read so only on a fixed joint (`stiffnessAng` null, no `swingTwist`) that has a torque. Without a torque, `fracture` with `fractureLinear` is the one threshold for both, as in every version. A hinge or ball joint with a torque still refuses `fracture` and `fractureLinear` |
 | joint `swingTwist` | a ball joint's (`stiffnessAng` 0): `{ axisA, swingAxisA?, swing?: [about y, about z], twist?: [lower or null, upper or null] }`, at least one of `swing` and `twist`; `rest` must be stated (their pose with no swing and no twist) |
 | hinge `motor` `type: 'position'` | `{ targetAngle, maxTorque, stiffness?, damping? }`: hard without a stiffness, else a PD servo; damping above 0 needs a stiffness |
 
@@ -273,7 +274,7 @@ World's bounds, so a valid document does not fail at load on them.
   read back as their product), settled as axes are, and a zero read back as −0 (zero gravity is) as 0.
   A World with zero gravity takes the wind's up (`World.wind.up`, default +y) for its aero gusts since
   STE-3736 (before, it kept the previous gravity's direction); the spec writes 0.
-- **Not in version 4 yet:** sensors, world joints, and the cloth and particle options describe still refuses.
+- **Sensors, world joints and cloth:** see "Sensors, world joints and cloth elements" below (STE-3733's last slice).
 
 ### Meshes and heightfields by asset (2026-12-04, STE-3733 slice 3)
 
@@ -355,3 +356,56 @@ does.
   principal frame's, and per axis a frame position whose sum with the centre-of-mass offset is the body's
   position. Such a load is within an ulp of the body (46 of 50 random moves load the position to the bit), and
   is where it was added, so describe → load → describe repeats (`tests/scene-spec-compounds.test.ts`).
+
+### Sensors, world joints and cloth elements (2026-12-04, STE-3733's last slice)
+
+The rest of what a World holds as authored content. Types in [`src/scene/spec.ts`](../src/scene/spec.ts); all
+version 4 but the legacy world joint, which version 1 already held.
+
+| Field | Holds (World call or option) |
+|---|---|
+| `bodies[].sensor` | `true` only; a box, sphere or hull (`BodyOptions.sensor`). A spec with a sensor holds no mesh, heightfield or compound (the World refuses them together) |
+| constraint with `a: null` | a world joint (`addWorldJoint`): `type: 'joint'`, a hard ball joint that never breaks (`stiffnessLin` null, `stiffnessAng` 0, `fracture` null, `fractureLinear` false, `rest`, `restStart`, `yield`, `breakBend` null), `anchorA` the world point, `anchorB` on body `b`, `torqueArm` its size squared. The version 1 world joint: every loader reads it, and the World's default `'legacy'` policy is that joint |
+| joint `worldAnchorPolicy` | `'inertial-hard'` only (`WorldJointOptions.policy`), on a world joint |
+| distance `strainLimit`, `damping` | above 0 (`DistanceOptions.strainLimit`, `damping`), with a finite stiffness, on particle or world-point ends. The rest length is the element's own `rest`, as for every distance element: a load never re-measures it from where the particles are |
+| element `type: 'bending'` | `{ particles: [edge, edge, opposite, opposite], stiffness, damping?, weights? }` (`addBending`): four different particles of one set; `weights` `{ K: [4], c }` are the f32 weights of the shape it was added in (`BendingOptions.weights`, new and opt-in), absent when the particles' positions give them to the bit |
+| element `type: 'aero'` | `{ particles: [3], drag? }` (`addAero`): three different particles of one set; `drag` absent: 1 |
+| `wind` | `{ velocity, gust, pressure, up? }` (`World.wind`), only with aero elements; `up` only for zero gravity, and only when not +y (STE-3736) |
+
+- **Cloth is elements.** `addCloth` builds particles, distance constraints (stretch with its strain limit and damping,
+  cross springs, tethers), bending and aero elements, and pin or skin attachments; describe writes those, its paint
+  and build options already resolved into them. Nothing refers to the geometry, so no per-vertex map is referenced.
+- **Bending weights.** A cloth described mid-run bends about the shape it was made in: describe writes a bending
+  handle's weights for all its elements unless the described positions give every one of them to the bit (a cloth
+  never stepped, so it stays compact), and the loader passes them as `BendingOptions.weights`.
+- **One call per run.** The solver sizes its colouring by each `addBending` and `addAero` call's elements, so the
+  loader makes one call per run of consecutive bending elements on one set with the same stiffness, damping and
+  weights stated in all or none (aero: the same drag), not one per element. A cloth's elements are such runs, so a
+  loaded cloth steps bit for bit as the one built by hand. Two adjacent handles of the same set and parameters merge
+  into one call, which can colour differently when the merged graph has a higher degree.
+- **Orders.** World joints come after the other constraints, placed ones by slot (a step places world joints after
+  its other joints, whatever order they were added in). Bending, then aero elements follow the distance elements
+  and attachments, each kind in the order placed (a step places each kind together).
+- **Loaders.** The World loader runs all of it; the CPU reference, `avbd-gpu-3d` and Rapier refuse the version 4
+  fields by name (`bodies[0].sensor`, `constraints[1].worldAnchorPolicy`, `elements[7].type (bending)`, `wind`).
+  The World loader also refuses, by name, an element whose particles are in two sets and a constraint on the world
+  that is not a world joint.
+- **Tests.** `tests/scene-spec-world-elements.test.ts` (validation, versions, refusals, describe → load → describe,
+  weights) and `tests-gpu/world-load-elements.gpu.test.ts` (a sensor, two world joints and a flag with every
+  element kind, in gusty wind, described and loaded from JSON: 240 steps bit for bit against the World built by hand;
+  mid-run, the weights are written and describe → load → describe repeats).
+
+What describe still refuses, and why none of it is authored content a spec should hold as it stands:
+
+| Gap | Why |
+|---|---|
+| self-colliding particle sets | Self-collision has no public per-set API (`setSelfCollision` and `excludeWhileHeld` are internal, used by `addCloth`), so a loader of public calls could not make it. A follow-up adds the call and its exclusion list |
+| the gust phase | Gusts are timed by the World's step count (`params.step × dt`), which a load restarts at 0: a World described mid-run feels its gusts from their start again. Carrying it is one integer, the step count, which the loader would also need a way to start the counter at; the phase also depends on `dt`, a trial setting |
+| `particleMarginFraction`, `particleIterations`, other `WorldOptions` | Solver settings of the World, as `dt` and `iterations` are (a spec holds no solver settings) |
+| SDF collisions, body pools | Built from fields and reserved capacity, not bodies: the World loader builds neither |
+| standing forces, unapplied impulses, `moveTo` | Commands in flight, not state |
+| disabled bodies, joints and elements; removed slots | Toggles and holes: a spec's entities exist and act, numbered with no gap |
+| a yielded plastic joint; a position-motor hinge past ±π | The World cannot start one bent, or whole turns off its target |
+| meshes and heightfields without an asset id; compounds not made by `addCompound` | No asset or parts to name |
+| distance elements between two world points, or with no particle end | The World's distance constraints need a particle end |
+
