@@ -3700,8 +3700,8 @@ flowchart LR
 
 ### Compound hull vertex contacts (WC-10, 2026-12-04, STE-3343)
 
-Source: `main` at `bfee84a` plus the `ste-wc10-hull-part-vertices` branch (stacked on `ste-wc10-compound-warmstart`,
-#241): [`wgsl-hull-vertices.ts`](../src/avbd3d/gpu/wgsl-hull-vertices.ts) (`compoundHullVertexContactsWGSL`),
+Source: the `ste-wc10-hull-part-vertices` branch (from `main` at `bfee84a`, merged with #241 and `main` at
+`c207236`): [`wgsl-hull-vertices.ts`](../src/avbd3d/gpu/wgsl-hull-vertices.ts) (`compoundHullVertexContactsWGSL`),
 [`compound-keys.ts`](../src/avbd3d/gpu/compound-keys.ts) (`HULL_VERTEX_INDEX`, `COMPOUND_HULL_VERTEX_BIT`,
 `compoundHullVertexKeysWGSL`, `hullVertexKeys`), [`collision-stage.ts`](../src/avbd3d/gpu/collision-stage.ts)
 (`geometryCode`). Measured on the M4 Max only ([FINDINGS](FINDINGS.md) 2026-12-04 "Compound hull vertex contacts").
