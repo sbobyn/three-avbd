@@ -306,17 +306,26 @@ fn capsuleContacts(pr: vec2u, m: u32, o: u32) {
   var slots = 0u;
   var report = 0u;
   var tested = 0u;
+  // The capsule's own box (as WC-6's shapes): candidates of the walk's axis-aligned box that miss it are neither
+  // tested nor counted toward GEOMETRY_TRIANGLE_CAP
+  let toCapsule = qconj(qmul(qconj(qm), bodies[o].rot));
+  let pc = p0 + d * 0.5;
+  let he = obbPad(vec3f(r, halfLength + r, r));
   var walk = meshBoxWalk(h, min(p0, p0 + d) - vec3f(r), max(p0, p0 + d) + vec3f(r));
   loop {
     let t = meshNextInBox(&walk);
     if (t == MESH_DONE) { break; }
+    let tv = meshTriangle(&walk, t);
+    let ta = meshVertex(&walk, tv.x);
+    let tb = meshVertex(&walk, tv.y);
+    let tc = meshVertex(&walk, tv.z);
+    if (!obbTouches(qrotate(toCapsule, ta - pc), qrotate(toCapsule, tb - pc), qrotate(toCapsule, tc - pc), he)) { continue; }
     if (tested >= GEOMETRY_TRIANGLE_CAP) {
       report |= STAGED_TRIANGLE_CAP;
       break;
     }
     tested += 1u;
-    let tv = meshTriangle(&walk, t);
-    let hit = capsuleTriangle(p0, d, r, thickness, meshVertex(&walk, tv.x), meshVertex(&walk, tv.y), meshVertex(&walk, tv.z), tv.w, meshDouble);
+    let hit = capsuleTriangle(p0, d, r, thickness, ta, tb, tc, tv.w, meshDouble);
     if (hit.count == 0u) { continue; }
     // The slot of the nearest normal; a new one past the merge angle while there is room
     var best = 0u;
@@ -506,7 +515,7 @@ fn sphereTriangle(p: vec3f, R: f32, thickness: f32, a: vec3f, b: vec3f, c: vec3f
   return out;
 }
 
-${boxes || hulls ? GEOMETRY_OBB_WGSL : ''}${capsules ? CAPSULE_TRIANGLE_WGSL(heightfields) : ''}${boxes || hulls ? makePolyTriangleWGSL(hulls, GEOMETRY_SLOTS, heightfields) : ''}@compute @workgroup_size(64)
+${capsules || boxes || hulls ? GEOMETRY_OBB_WGSL : ''}${capsules ? CAPSULE_TRIANGLE_WGSL(heightfields) : ''}${boxes || hulls ? makePolyTriangleWGSL(hulls, GEOMETRY_SLOTS, heightfields) : ''}@compute @workgroup_size(64)
 fn geometryContacts(@builtin(global_invocation_id) gid: vec3u) {
   let cap = params.pairCapacity;
   let k = gid.x;
