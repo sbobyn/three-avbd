@@ -15,6 +15,7 @@
 import assert from 'node:assert/strict';
 import { cookTriangleMesh, meshBoxCandidates, type CookedMesh } from '../src/queries/mesh-cook.ts';
 import type { HullShape } from '../src/avbd3d/hull.ts';
+import { PHASES, type StepProfile } from '../src/avbd3d/gpu/solver.ts';
 import { type Body, type Quat, type Vec3, World } from '../src/lib/index.ts';
 import { gridMesh, random, roomMesh, terrainMesh, type GeneratedMesh } from '../tests/helpers/meshes.ts';
 import { gpuTest } from './device.ts';
@@ -527,6 +528,7 @@ gpuTest('case 5: a one-sided floor holds a box and a hull from its front only; a
 
 // --- Scale --------------------------------------------------------------------------------------------------------
 
+/** The pour into a `walls` room, 900 steps then 200 timed; the World is returned live (the caller destroys it). */
 async function pour(device: GPUDevice, walls: 'mesh' | 'box') {
   const N = 4096;
   const world = await World.create({ device, maxBodies: N + 8 });
@@ -585,10 +587,33 @@ async function pour(device: GPUDevice, walls: 'mesh' | 'box') {
     const ms = (performance.now() - t0) / 200;
     const counters = await world.solver.readCounters();
     const storage = await world.readContactStorage();
-    return { lost: lost.size, crossing, worst, ms, counters, overflowSteps: storage.overflowSteps, heldSteps: storage.heldSteps };
-  } finally {
+    return { world, lost: lost.size, crossing, worst, ms, counters, overflowSteps: storage.overflowSteps, heldSteps: storage.heldSteps };
+  } catch (error) {
     world.destroy();
+    throw error;
   }
+}
+
+/**
+ * The median GPU time a step of each World (timestamp queries: the sum of the step's phases, each from its pass's start
+ * to its end), their steps profiled in turn, 20 each, so other work on a shared GPU falls on both alike; null without
+ * timestamp queries.
+ */
+async function gpuStepMs(device: GPUDevice, worlds: World[]): Promise<number[] | null> {
+  if (!device.features.has('timestamp-query')) return null;
+  const samples = worlds.map(() => [] as number[]);
+  for (let k = 0; k < 20; k++) {
+    for (const [i, world] of worlds.entries()) {
+      let got: StepProfile | null = null;
+      world.solver.profileNextStep((profile) => (got = profile));
+      world.step();
+      await device.queue.onSubmittedWorkDone();
+      for (let wait = 0; !got && wait < 1000; wait++) await new Promise((r) => setTimeout(r, 1));
+      assert.ok(got, 'the step was profiled');
+      samples[i].push(PHASES.reduce((sum, phase) => sum + got![phase], 0));
+    }
+  }
+  return samples.map((s) => [...s].sort((a, b) => a - b)[s.length >> 1]);
 }
 
 gpuTest('with a heightfield: a mesh added after it compiles the box and hull variant beside the heightfield one, and a box and a hull rest on the mesh', async (device) => {
@@ -619,13 +644,21 @@ gpuTest('with a heightfield: a mesh added after it compiles the box and hull var
 
 gpuTest('scale: 4,096 boxes and hulls (octahedra, prisms, irregular) poured into a closed room of 10,800 triangles stay in, without overflow or truncation, against box walls', async (device) => {
   const mesh = await pour(device, 'mesh');
-  const box = await pour(device, 'box');
+  const box = await pour(device, 'box').catch((error) => (mesh.world.destroy(), Promise.reject(error)));
+  let gpu: number[] | null;
+  try {
+    gpu = await gpuStepMs(device, [mesh.world, box.world]);
+  } finally {
+    mesh.world.destroy();
+    box.world.destroy();
+  }
   const c = mesh.counters;
   console.log(`box and hull pour, mesh room: lost ${mesh.lost}, centres at most ${mesh.crossing.toExponential(2)} m past a wall plane at any read, deepest ${mesh.worst.toExponential(2)} m past the resting line at 15 s, ${mesh.ms.toFixed(3)} ms/step; geometry pairs ${c.geometryPairs}, staged ${c.staged}, manifolds ${c.manifolds}, contacts ${c.contacts}, overflow ${c.overflow}, truncated ${c.geometryTruncated}; overflowing steps ${mesh.overflowSteps} (held ${mesh.heldSteps})`);
   console.log(`box and hull pour, box walls: lost ${box.lost}, at most ${box.crossing.toExponential(2)} m past a plane, deepest ${box.worst.toExponential(2)} m, ${box.ms.toFixed(3)} ms/step, manifolds ${box.counters.manifolds}, overflowing steps ${box.overflowSteps}`);
+  console.log(`box and hull pour, GPU time a step (timestamp queries, median of 20 interleaved): ${gpu ? `mesh room ${gpu[0].toFixed(3)} ms, box walls ${gpu[1].toFixed(3)} ms` : 'not available on this adapter: the step-time bound is not asserted'}`);
   // Bounds stated before measuring (the capsule pour's): none escapes or tunnels, no overflow once grown, no truncated
   // pair (cap, slots, walk), the deepest body once settled within 2 cm of its resting line, and a step at most 3 times
-  // the box room's (wall-clock on a shared GPU: reported, see FINDINGS).
+  // the box room's (GPU time since 2026-12-04; wall-clock reported, see FINDINGS).
   // The scenario was changed after the first run, the bounds were not. First run (0.1 m hulls of all four shapes,
   // 0.12-0.2 m boxes 0.25 m apart in 0.36 m layers, thrown down at 2 m/s, read every 100 steps): mesh room 239 lost,
   // 3.678 ms a step; box walls 234 lost (positions near 1e6 m), 3.010 ms. The box walls do not use the mesh path:
@@ -638,5 +671,9 @@ gpuTest('scale: 4,096 boxes and hulls (octahedra, prisms, irregular) poured into
   assert.ok(mesh.worst < 0.02, `deepest ${mesh.worst} m`);
   assert.equal(c.overflow, 0);
   assert.equal(c.geometryTruncated, 0);
-  assert.ok(mesh.ms < 3 * box.ms + 0.5, `mesh ${mesh.ms} ms against box ${box.ms} ms a step`);
+  // 2026-12-04, lead-authorised: the step-time bound is on GPU time (timestamp queries, the two rooms' steps interleaved)
+  // and not asserted without timestamp queries. It was `mesh.ms < 3 * box.ms + 0.5` on wall-clock time measured one room
+  // after the other, which other processes on a shared GPU inflate: it failed gates under load (mesh 25.7 ms against
+  // box 8.4 ms a step) with no code change.
+  if (gpu) assert.ok(gpu[0] < 3 * gpu[1] + 0.5, `mesh ${gpu[0]} ms against box ${gpu[1]} ms of GPU time a step`);
 });
