@@ -97,6 +97,267 @@ So no measured trust region meets every bound: 0.25 / 0.25 holds the launches an
 and 0.25 / 1 is the other way round. The guard alone left the capsule ragdolls identical to shipped. The full suites
 were not re-run with the guard alone in this part.
 
+
+## 2026-12-04 — The cape crowd's particles inside limbs at 1/60 come at full stride, not from the standing start; the flag field test shortened (STE-3653)
+
+Source: branch `ste-3653-flag-field-cost` from `main` at `b46c55f`. M4 Max, Node, Dawn; other agents' GPU suites and a
+100k-body script ran throughout, so no time below is from an idle GPU. Nothing here is for the M1 or the GTX 1080.
+
+- **1/60 contacts after the standing start (#207).** The cape crowd's gait sweep at 1/60 (4 figures, 2 s; not the
+  page's step) began to report particle centres inside limbs on some runs. A scratch run of the sweep's 1/60 cases,
+  read every frame, with no start (the old mid-stride build), `START` 0.5 s and 1 s, found the following. Every
+  inside sample comes after the figure is at full stride: frames 52 to 120 with no start, 70 to 113 with 0.5 s, and
+  82 to 119 with 1 s. None comes during the start (frames 1 to 30, or 1 to 60). The counts move between start lengths
+  without a trend. Without `s`: pace 1 gives 0, 9 and 1 inside; pace 1.5 gives 110, 36 and 54; pace 2 gives 631, 42
+  and 50. With `s`, pace 2 gives 1, 7 and 7. Pace 0.5 without `s` was clean at 0 s and 0.5 s and had 6 at 1 s. The old
+  every-2-frames sampling caught about half of the every-frame counts at every start length, so it did not hide them.
+  This is the existing 1/60 behaviour at full stride, recorded in the cape crowd entry before any start (57 and 319
+  inside at 1.5 and 2 times the run). Which runs show it depends on where the chaotic trajectories land, and a longer
+  start does not help. `START` stays 0.5 s. At the page's 1/120 with `s` no run has a centre inside.
+- **Flag field test cost.** Read every step, both 16-flag runs peak after their release in their second second
+  (steps 142 and 156). Largest strain by second: 2.68 / 0.95 / 0.27 / 0.32 / 0.25 … 0.21% at 9 m/s, and
+  4.83 / 2.64 / 1.66 / 0.38 / 0.22% at 20 m/s. So they now run 3 s each, not 10 s and 5 s, with the same peaks and
+  bounds. The timed tail is 60 steps (was 120). Most of the remaining time is the 1,024-flag case. Its per-step read
+  copies the whole particle region back (180,224 particles), and the public `World` has no way to read less, or to
+  reduce strain on the GPU, that still sees every step. Times measured, all contended:
+  - with 3 other GPU processes: 35.5 s (16-flag steps at 6.9 ms against 2.9 ms alone);
+  - in a full concurrent suite plus the 100k-body script: 87.8 s.
+
+  The every-step form took 34 s when run on its own (#207). Taking off the 1,080 read steps and the 60 timed steps
+  removed here gives an estimate of about 27 s alone. That is an estimate, not a measurement; it should be timed when
+  the GPU is idle.
+## 2026-12-04 — Hull face contacts drop vertices: irregular hulls sink, tetrahedra do not (it is their shape); the zero-gap tie is rounding, in the reference too (STE-3702)
+
+Measured on the M4 Max (Dawn/Metal), `main` at `3d64f44`, with `scripts/hull-vertices.ts` (cases `manifold`, `cube`,
+`drop`, `tie`) and `scripts/contact-stability.ts pour --hulls --every-step [--hull-vertices]`; record in
+`docs/measurements/hull-vertices-2026-12-04.json`. Nothing here is a claim for the M1 or the GTX 1080.
+
+**There is no reference hull–box manifold to diff against.** `hull()` (`src/avbd3d/shapes.ts:63`) makes the reference
+body a `Rigid` of `shape.size`, the hull's bounding box in its principal frame; only the GPU solver reads the hull
+shape. So the first quantity that differs between a GPU tetrahedron's manifold and the reference's is the point set
+itself: the reference's points are corners of a 0.141 × 0.087 × 0.163 m box. What can be checked:
+
+- *A box-shaped hull on the GPU against the reference box* (60 rotations, resting 2 mm deep and striking at 3 m/s 3 cm
+  deep): the same point count in all 120 cases, points within 1.3e-7 m, the same normal, C0 within 2.2e-8 m. The
+  hull path and its margin handling (C0 = depth + margin) match the reference.
+- *Each hull against exact geometry* (its vertices behind the floor's top are the contacts; 200 rotations × 2 mm and
+  3 cm): the tetrahedron, octahedron and prism find every such vertex, C0 within 5.1e-8 m of depth + margin, normal
+  exact. The 20-point irregular hull misses 318 vertices in 167 of 400 poses, up to 2.98 cm deep.
+
+**A. Tetrahedra rest embedded: the shape and the step, not the narrowphase.** The 3 m/s drop
+(`contact-stability.ts drop --hull tetrahedron --v 3`, 40 drops, 1.5 s) counts centres below the floor's top. A
+tetrahedron's centre is 1.4-2.5 cm above its faces; its bounding box's is 4.3-8.2 cm above its own. So the count compares
+different bodies. With the same body on both sides (the bounding box at the tetrahedron's mass and moments):
+
+| 40 drops at 3 m/s | deepest point in the run (median; > 5 cm) | lowest point at 1.5 s (median; > 2 cm) | at 5 s (median; through the floor) | centres below at 1.5 s / 5 s |
+|---|---|---|---|---|
+| bounding box, reference | −4.45 cm; 16 | −2.30 cm; 24 | −1.16 cm; 5 | 2 / 5 |
+| bounding box, GPU | −4.45 cm; 16 | −1.85 cm; 17 | −1.11 cm; 7 | 2 / 7 |
+| tetrahedron, GPU | −8.18 cm; 33 | −3.34 cm; 29 | −1.28 cm; 2 | 20 / 2 |
+
+The GPU matches the reference on the same body. The tetrahedron lands deeper: it lands on a vertex, a light, sharp body
+spins about it, and its other vertices, which were above the floor at the step's start, have no contact and swing
+in. This is the mechanism of 2026-12-03 "Hull piles that explode": contacts come only from the step's start, with no
+speculative contacts. Traced (drop 0): one contact at the landing vertex; that step's lowest vertex goes from 3.4 cm
+to 11.8 cm deep. It then climbs out at (1 − α) of its depth past the margin a step (0.98 mm a step from 11 cm). The
+1.5 s window ends during that climb; by 5 s the median rests 1.28 cm deep (the 1 cm margin) and 2 of 40 have gone
+through the floor (the box: 5 in the reference). `contactMargin: 0` gave fewer centres below (12) because the rest
+is a margin shallower. The narrowphase is exact for this shape, and `hullVertexContacts` (below) changes the
+tetrahedron's numbers only within noise (20 → 17 centres below at 1.5 s, 2 → 2 at 5 s). Remedies are the method's:
+a smaller dt (2026-12-03: dt 1/120 lost no cubes), or speculative contacts. Nothing changed.
+
+**"Irregular hulls sink at dt 1/60" is a narrowphase defect, and GPU-only.** `hullFaceContact`
+(`src/avbd3d/gpu/wgsl-hull.ts`, the kept-points loop) clips one incident face to the reference face. That face is the
+other shape's most anti-parallel among those holding its deepest vertex. Every other vertex behind the plane is
+dropped. A box's or a tetrahedron's lowest vertices share a face; an irregular hull's need not. Traced in the pours:
+the lost bodies are slow (2-4 m/s) irregular hulls going through the floor.
+
+**The fix, opt-in (`hullVertexContacts`, default false, `src/avbd3d/gpu/wgsl-hull-vertices.ts`).** The incident
+shape's other vertices behind the reference plane and inside the reference face's side planes become candidates. They
+are chosen with the clipped points by the existing rule (deepest, then spread; at most 8), with feature keys 128 + the
+vertex index. It is a text rewrite of every contacts module that holds the hull narrowphase, applied only when the
+option is on. Hull–triangle contacts (meshes, heightfields: WC-6's `wgsl-geometry-poly.ts`) are separate code and
+unchanged; their gap is the WC-8 entry's.
+
+- Exact geometry: the irregular hull's missed vertices go from 318 (167 poses) to none, except the 3 poses with more
+  than 8 vertices behind, which keep the 8 deepest-and-spread, the deepest among them. The other shapes are
+  unchanged (still none missed).
+- Mixed pour (`pour --hulls`, dt 1/60, 5 s, read every step as a World does), lost per seed 37 / 1 / 2 / 3:
+
+| | default | `hullVertexContacts` |
+|---|---|---|
+| 4,096 bodies: irregular hulls sinking | 57 / 58 / 73 / 71 (seeds 4-15: 48-76) | 0 / 0 / 0 / 0 (seeds 4-15: 0-1) |
+| 4,096 bodies: fast (> 15 m/s) | 4 / 13 / 4 / 102 (seeds 4-15: 5-168, mean of 16 seeds 46) | 36 / 153 / 4 / 8 (seeds 4-15: 6-78, mean 28) |
+| 4,096, with the trust region (`stability: { trustRegion: 0.25 / 0.25 }`), all lost | 13 / 15 / 14 / 13 (12-15 sinking each) | 1 / 0 / 1 / 0 |
+| 256 bodies: sinking / fast | 3 / 5 / 3 / 3; 0 / 0 / 1 / 0 (seeds 4-19: 85 sinking, 5 fast) | 0; 0 / 0 / 1 / 6 (seeds 4-19: 0 sinking, 4 fast) |
+
+  Launches (the light-body mechanism of "Light-body launch") are chaotic and move with any change to which bodies
+  survive. One seed's count goes up (seed 1: 13 → 153), the mean goes down. Launches are the trust region's to
+  stop: with both, 0-1 bodies are lost per seed.
+- Read every 10th step (the script's old default), the option's extra contacts overflowed contact storage between
+  reads (overflow bit 2), and those runs were not reproducible. Read every step, nothing overflowed in any run and every
+  run repeated exactly.
+
+**What turning it on by default would re-record.** The full suite with the default flipped locally (not committed):
+- GPU: 654 of 654 pass. Values that move in the 8 hull-related files (every other logged value is identical):
+  - `box-hull-mesh` and `heightfield-box-hull` case 5: the irregular hull's box-floor height, 0.139926 → 0.139928 m;
+  - the pour against a mesh room: deepest 2.87e-4 → 3.32e-4 m, contacts 27,422 → 27,584;
+  - the pour against box walls: deepest 2.81e-4 → 4.42e-4 m (bound unchanged);
+  - `update-guard` tetrahedron pour: 14 / 14 / 13 → 8 / 6 / 4 bodies past a wall at 2 s;
+  - `launch` trust-region pours: fastest 12.9 / 14.9 → 14.1 / 12.4 m/s;
+  - `stability-precision`: fastest 9.0 → 8.8 m/s.
+- CPU: 7 of 1,167 fail. All are shader-text fingerprints of origin/main:
+  - `body-frame-inertia-variant` (1);
+  - `box-witness-variant` (2: the witness hull module, a failed witness build);
+  - `capsule-variant` (1);
+  - `mesh-variant` (1);
+  - `particle-collision` (2).
+
+  They would be re-recorded, not their bounds.
+
+**B. The zero-gap tie: the same rule in both, decided by rounding.** A body placed exactly touching a box floor
+(`tie`, floors 0.6-1.4 m thick). Both sides count a gap of exactly zero as touching:
+- the reference rejects `boxSignedDistance(p, h) > s.r` and `gap - s.r > 0` (`src/avbd3d/ref/capsule.ts:219`, `:272`);
+- the GPU rejects `gap - r > 0.0` (`wgsl-capsule.ts:102`) and, on a mesh, `s > R` and `dist > R`
+  (`wgsl-geometry.ts:486`, `:491`).
+
+Whether a nominal zero gap is zero depends on how (centre − floor centre) − half − radius rounds in each precision:
+
+| placed touching | floor 1 m | 0.7 m | 0.6 m | 1.4 m | 0.9 m |
+|---|---|---|---|---|---|
+| sphere: reference / GPU contacts | 1 / 1 | **0 / 0** | 1 / 1 | 1 / 1 | 1 / 1 |
+| lying capsule: reference / GPU | 2 / **0** | 2 / 2 | **0** / 2 | 2 / **0** | **0 / 0** |
+| box: reference / GPU | 4 / 4 | 4 / 4 | 4 / 4 | 4 / 4 | 4 / 4 |
+
+The reference misses the contact too: a sphere on the 0.7 m floor (f64 gap +5.6e-17 m), a capsule on 0.6 and 0.9 m.
+A box always finds it, because its clip keeps points within `PLANE_EPSILON` (1e-5 m). A body without a contact falls
+one step (g dt², 2.7 mm) into the margin and continues as STE-3700 describes. Recorded; nothing changed.
+
+## 2026-12-04 — Crowds built in mid-stride started with limbs through their garments; they now start standing. Flag field and garment crowd strain read every step (STE-3653)
+
+Source: branch `ste-3653-sampled-strain` from `main` at `d0d798d`, merged with `3d64f44`. Measured with
+`scripts/crowd-start.ts` (record: `docs/measurements/crowd-start-2026-12-04.json`, with the numbers from before the fix
+under `beforeFix`), `scripts/flag-strain.ts` (the entry "The aero flag's strain, read every step" below) and the GPU
+tests named. M4 Max, Node, Dawn (`apple · metal-3`); other agents' GPU suites ran during most runs, which affects step
+times only. Nothing here is for the M1 or the GTX 1080.
+
+- **Garments built through the figures (a scene defect, fixed).** Both crowds built each figure at its gait's pose at
+  t = 0, a random phase of its stride, and hung its garment from the rest pose (arms and legs straight down) under it.
+  Before the first step, the largest overlap of a free particle with its own figure's proxies (proxy radius + particle
+  radius − distance; resting contact is the 1 cm contact margin) was:
+
+  | As built, before the fix | Walking | Running |
+  |---|---|---|
+  | Cape crowd capes (16 to 640 figures) | 3.66–4.02 cm; forearms, thighs | 7.79–7.80 cm; thighs, forearms, upper arms |
+  | Garment crowd capes | 3.42–4.02 cm | 7.79–7.80 cm |
+  | Garment crowd skirts | clear (−1.5 cm) up to 256 figures; 5.99 cm at 640 (4 skirts) | 5.85–6.54 cm at every count; shins, thighs |
+
+  The solver pushed the particles out over the first three steps (garment crowd, 16 walking, read every step: 1.81,
+  1.17, 0.51 cm past resting contact, then 0.03 cm). The tests read every 5 frames and missed it. A tilt of each cape
+  about its collar would have cleared the capes, but not a skirt round the legs. So the crowds now **start standing**:
+  `poseSkeleton(…, start)` and `START` = 0.5 s in `examples/cape-crowd-scene.ts`. At time 0 a figure stands in the rest
+  pose. Its stride's amplitude, cadence and speed then rise together (smoothstep) to full by 0.5 s, after which it walks as
+  in full stride 0.25 s behind. Pose is still a pure function of time, and without `start` `poseSkeleton` is unchanged,
+  so `peakLimbSpeed` and the speculative contact distances are unchanged. As built now, every free particle is clear of
+  touching at every count and gait: capes 1.70 cm, skirts 1.61 cm (2.70 and 2.61 cm short of resting contact). Both crowd
+  tests assert that before the first step (depth past resting contact ≤ 0, no centre inside).
+- **Garment crowd, read every step** (`tests-gpu/garment-crowd.gpu.test.ts`, 16 walking, 2 s, posed every step:
+  `frame(s / 120)`, `update(1 / 120)`). First second: strain capes 2.44%, skirts 1.81%; deepest −0.22 cm. After it:
+  capes 2.25%, skirts 2.33%; deepest 0.05 cm, none inside. Bounds, each at the measured value plus about 10%: first
+  second ≤ 2.7% and 2.0%, after ≤ 2.5% and 2.6%; depth < 5 mm, none inside, pins ≤ 1e-6 m (6.9e-7). The script's 4 s
+  run: after the first second capes 2.62%, skirts 2.33%, deepest 0.05 cm.
+- **Running, read every step** (the script, 16 figures, 2 s; recorded, not bounded). Garment crowd: first second capes
+  4.66%, skirts 3.54%, deepest 0.48 cm; after it 7.02% and 4.35%, deepest 1.21 cm, none inside. That compares with
+  4.46%, 3.62%, 4.6 cm and 7 inside when sampled every 5 frames and built through the legs (the garment entry below),
+  so running still misses §7 row 3's 3%. Cape crowd: 6.29% then 12.42% structural stretch, deepest 0.35 cm, none
+  inside.
+- **Cape crowd, old against new** (`tests-gpu/cape-crowd.gpu.test.ts`; the 16-walking test still reads every 5 frames,
+  and read every step the script finds the same: 0.02 cm deepest, 3.66% stretch, none inside). 16 walking for 4 s: pins
+  6.6e-7 → 6.4e-7 m, deepest 0.02 → 0.02 cm, stretch 3.3% → 2.7%, props pushed 2.9 → 2.73 m (median). The gait sweep
+  (4 figures, 2 s; cells as in the cape crowd entry below: without `s`; with `s`):
+
+  | Step | Pace | Before | Now |
+  |---|---|---|---|
+  | 1/120 | 0 (walk) | 0.09 cm, 0, 2.9%; 0.01 cm, 0, 2.9% | 0.15 cm, 0, 2.9%; −0.02 cm, 0, 3.3% |
+  | 1/120 | 1 (run) | 0.95 cm, 0, 11.9%; −0.01 cm, 0, 12.0% | 0.96 cm, 0, 8.8%; 0.29 cm, 0, 8.5% |
+  | 1/120 | 1.5 | 2.40 cm, 2, 19.2%; 0.23 cm, 0, 19.4% | 1.54 cm, 1, 19.0%; 0.68 cm, 0, 18.4% |
+  | 1/120 | 2 | 3.20 cm, 13, 36.2%; 1.19 cm, 0, 37.2% | 2.20 cm, 3, 22.9%; 0.87 cm, 0, 22.1% |
+  | 1/60 | 0 (walk) | 1.42 cm, 0, 6.2%; 0.02 cm, 0, 9.5% | 1.27 cm, 0, 5.7%; 0.05 cm, 0, 5.7% |
+  | 1/60 | 1 (run) | 1.26 cm, 0, 32.4%; 0.45 cm, 0, 31.8% | 2.00 cm, 5, 26.8%; 0.65 cm, 0, 26.3% |
+  | 1/60 | 1.5 | 4.46 cm, 57, 44.0%; 1.29 cm, 0, 45.4% | 2.67 cm, 19, 39.9%; 0.62 cm, 0, 41.1% |
+  | 1/60 | 2 | 5.82 cm, 319, 95.4%; 1.58 cm, 1, 64.2% | 3.98 cm, 19, 52.1%; 1.77 cm, 5, 48.4% |
+
+  The page's settings (1/120 with `s`) stay within the test's bounds: walk −0.02 cm and run 0.29 cm against 5 mm and
+  1 cm, none inside. The run with `s` moved from −0.01 to 0.29 cm, and 1/60 runs now put centres inside proxies (5 at
+  the run, 5 at twice the run with `s`). Those rows show what 1/60 does, and the page does not use 1/60.
+  `tests-gpu/strain-limit-scenes.gpu.test.ts`' cape crowd, without → with the 2% limit: 16 walking 2.7% → 2.2% (was
+  3.3% → 2.4%), 4 running 8.6% → 4.3% (was 11.6% → 3.6%), none inside, no overflow.
+- **Flag field, read every step** (`tests-gpu/flag-field.gpu.test.ts`, numbers as in the aero entry below). Release
+  (the first second) and after it, each bounded at the measured value plus about 10%: 16 flags at 9 m/s, 2.68% and
+  0.95% (≤ 2.95% and 1.05%); 16 at 20 m/s, 4.83% and 2.64% (≤ 5.3% and 2.9%); 1,024 at 9 m/s, 3.60% and 1.57%
+  (≤ 3.95% and 1.75%). So the 3% the test asserted holds at every step only for 16 flags at 9 m/s. The step time is
+  now taken over 120 more steps that are not read. Run on its own, the test took 34 s against 25.8 s for its old form
+  (one run each, other agents' GPU work not ruled out); a later run beside another agent's suite took 130 s.
+- **Cost.** The garment crowd test takes about 3 s (3.6 s before), and the cape crowd tests' timings are unchanged
+  within noise. The crowd pages are not browser-verified (no browser automation on this machine).
+
+## 2026-12-04 — Sleep Worlds encode directly: 1 awake of 10,000 at 0.43× of the fully awake step (STE-3332 S6)
+
+Lead decisions after S6's measurement (2026-12-04 "Where a mostly-asleep step's time goes"), on branch `ste-3332-sleep-direct`:
+- a World made with `sleep` defaults to `dispatch: { directPrimal: true }` (`false` is the opt-out);
+- with `directPrimal` and `sleep`, the dual, the sleep stage's `sleepEdges`, park and unpark passes,
+  and the rigid primal's spare colours are encoded directly too.
+
+Every direct kernel loops over its items by the number of threads launched, and the gated passes read
+their own gate, so a stale count costs time, never an item. Results are bit-identical to the indirect
+encoding:
+- `tests-gpu/world-sleeping.gpu.test.ts`: the World's wake by contact between readbacks, the opt-out
+  against the default;
+- `tests-gpu/sleeping.gpu.test.ts`: every count forced to one workgroup, through a fall, a park and a
+  warm wake (Stack, chain on slabs);
+- `tests-gpu/direct-primal.gpu.test.ts`: Wall smash 2k with the dual at 1 and 300 workgroups and the
+  primal tail from colour 1, through step 1's clashing colour.
+
+**Spare colours.** Not encoding a colour slot below the cap is not safe: the colouring may put a body
+in any colour under the cap, and a skipped slot leaves it unsolved that step. The safe form, which is
+built: the colours the last readback saw used get one direct dispatch each, and those above them up to
+the cap run as one `primalTail` dispatch in a single workgroup. A body that lands there after a wake is
+solved exactly as its own dispatch would solve it (a colour's bodies are independent; a clashing colour
+runs in one workgroup either way). With 1 awake that is 2 primal dispatches per iteration instead of 4.
+
+**Measured** with `scripts/sleep-profile.ts`, solver level, as in "Where a mostly-asleep step's time goes":
+- before: the solvers made with sleep use the default encoding, which is `main`'s sleep World;
+- after: `SLEEP_OPTIONS='{"directPrimal":true}'`, the new sleep World default.
+
+Each configuration ran 3 times, interleaved. Medians are of the 3 runs (each run's own median of 5
+rounds). M4 Max (Dawn/Metal, Node). No other GPU work was running before or after any counted run;
+3 runs that overlapped other sessions' GPU tests were discarded and rerun.
+
+ms/step, of the fully awake step, host ms (`step()`), GPU ms:
+
+| Case | 10,000 before | 10,000 after | 100,000 before | 100,000 after |
+|---|---|---|---|---|
+| fully awake, no sleep (unchanged code) | 0.820 (0.747, 0.773) | 0.820 (0.751, 0.786) | 4.796 (0.810, 4.725) | 4.804 (0.818, 4.738) |
+| sleep, nothing allowed | 0.874, 1.068× (0.813, 0.839) | **0.720, 0.882×** (0.243, 0.701) | 5.025, 1.046× (0.897, 5.000) | 5.019, 1.040× (0.263, 5.007) |
+| 1 awake | 0.623, 0.752× (0.605, 0.413) | **0.354, 0.432×** (0.210, 0.341) | 0.687, 0.143× (0.633, 0.649) | **0.598, 0.124×** (0.222, 0.583) |
+| 10 awake | 0.626, 0.759× (0.607, 0.446) | 0.383, 0.468× (0.211, 0.374) | 0.712, 0.149× (0.633, 0.682) | 0.623, 0.130× (0.219, 0.616) |
+| 100 awake | 0.628, 0.764× (0.608, 0.498) | 0.407, 0.497× (0.209, 0.393) | 0.780, 0.162× (0.644, 0.773) | 0.657, 0.136× (0.219, 0.655) |
+| 1,000 awake | 0.628, 0.765× (0.606, 0.518) | 0.439, 0.536× (0.208, 0.426) | 0.800, 0.167× (0.647, 0.767) | 0.685, 0.142× (0.217, 0.668) |
+| all asleep, encoded | 0.543, 0.656× (0.530, 0.249) | 0.221, 0.270× (0.211, 0.203) | 0.556, 0.116× (0.535, 0.498) | 0.459, 0.095× (0.216, 0.446) |
+
+- **Dispatches** in a mostly-asleep step: 103 → 83 at 10,000 and 105 → 85 at 100,000. Indirect ones
+  drop from 59 (34 empty) to 4: `narrowphase`, `hashInsert`, `degreeContacts`, `fillContacts`, which
+  stay indirect (collision and adjacency, outside this change). With nothing asleep: 123 → 103.
+- **Against `directPrimal` alone** (`main` at `dfb2214`, "Where a mostly-asleep step's time goes", an earlier session): 1 awake of
+  10,000 goes from 0.450 to 0.354 ms, the host from 0.343 to 0.210 ms, and the GPU from 0.433 to 0.341.
+- **Nothing asleep:** no regression. 18% faster at 10,000 (host 0.813 → 0.243 ms), level at 100,000
+  (5.025 → 5.019; GPU-bound). The step without sleep runs code this change does not touch (0.820 both).
+- **The host is no longer the floor.** A mostly-asleep step now takes about 0.21 ms of host time and is
+  GPU-bound: at 10,000 its GPU time is the solve's chain of 30 dependent dispatches (10 iterations
+  of one colour, the tail and the dual) and the per-slot passes. At 100,000 the per-slot passes
+  (§4.9's compaction, deferred) are the next 0.26 ms.
+- **The showcase sleeps at the same steps** (page settings, the new default, 3 runs each): 1,000 bodies
+  at 1,090 and 10,000 at 3,210, as before.
 ## 2026-12-04 — The aero flag's strain, read every step: 3.83% on release at 20 iterations, 1.39% in the gusts; the excess is iteration-limited, not a defect (STE-3653, D3-5 follow-up)
 
 Source: branch `ste-3653-flag-strain` from `main` at `ec132e5` (World default positions, compensated for aero

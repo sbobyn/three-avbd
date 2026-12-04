@@ -13,7 +13,7 @@
 // Scenes are built with the 3D CPU reference (../ref) and loaded from it. The host keeps what
 // the CPU owns: body shapes (broadphase configuration), joint endpoints and no-collide pairs.
 
-import { makeArgsWGSL, ARGS_WORDS, BIG, C_CLASHES, C_CONTACTS, C_NUM_COLORS, C_OVERFLOW, C_PAIRS, COLOR_WG, COUNTER_WORDS, IA_COLOR, MAX_COLORS, NO_COLOR, T_NONE } from '../../core/gpu-layout.ts';
+import { makeArgsWGSL, ARGS_WORDS, BIG, C_CLASHES, C_CONTACTS, C_NUM_COLORS, C_OVERFLOW, C_PAIRS, COLOR_WG, COUNTER_WORDS, IA_COLOR, MAX_COLORS, NO_COLOR, T_NONE, WORKGROUP_SIZE } from '../../core/gpu-layout.ts';
 import { checkWorldAnchorPolicy, checkWorldAnchorCoordinates, worldAnchorFloor, type WorldAnchorPolicy, type WorldAnchorMaterial } from './world-anchor-policy.ts';
 import { WORLD_ANCHOR_INERTIAL_HARD } from './layout.ts';
 import type { BodyField } from './layout.ts';
@@ -63,7 +63,7 @@ import { OverflowGuard3D, type OverflowGuardMode } from './overflow-guard.ts';
 import { itemName, TargetStage3D, type SkinInfluence, type TargetItem, type TargetOffset } from './targets.ts';
 import { STANDARD_SENSOR_BIT } from './sensor-preparation.ts';
 import { IslandStage3D, ISLAND_NONE } from './islands.ts';
-import { checkSleepParams, H_AWAKE, H_DROPPED, H_FELL, H_MOVERS, H_PARK_C, H_PARK_M, H_PARK_OVERFLOW, H_RESTORE_OVERFLOW, H_RESTORED, H_RETRIES, H_SKIPPED, H_SLEEPING, H_STORE, H_WOKE, HEADER_WORDS, R_ALLOW, R_COLD, R_FORBID, R_KEEP_MASS, R_PROBE, R_RESET, R_WAKE, S_SLEEPING, SleepStage3D, sleepArrays, type GpuSleep3D, type GpuSleepParams } from './sleeping.ts';
+import { checkSleepParams, H_AWAKE, H_DROPPED, H_FELL, H_MOVERS, H_PARK_C, H_PARK_M, H_PARK_OVERFLOW, H_RESTORE_OVERFLOW, H_RESTORED, H_RETRIES, H_SKIPPED, H_SLEEPING, H_STORE, H_WOKE, HEADER_WORDS, R_ALLOW, R_COLD, R_FORBID, R_KEEP_MASS, R_PROBE, R_RESET, R_WAKE, S_SLEEPING, SleepStage3D, sleepArrays, type GpuSleep3D, type SleepDirect, type GpuSleepParams } from './sleeping.ts';
 export type { GpuSleep3D, GpuSleepParams } from './sleeping.ts';
 import type { SleepParams } from '../ref/sleep.ts';
 
@@ -520,7 +520,10 @@ export interface GpuSolverOptions {
    * back to the default indirect encoding while no valid counts are known: before the first
    * readback, after bodies, particles, joints or a lifecycle change, storage growth, a colour-cap
    * or primalLanes change since that readback, or when it reported pending (clashing) bodies.
-   * Unmeasured on the M1 and GTX 1080, hence opt-in. Not with a custom solve module.
+   * Unmeasured on the M1 and GTX 1080, hence opt-in. Not with a custom solve module. With `sleep`
+   * (STE-3332) the dual, the sleep stage's sleepEdges, park and unpark passes and the rigid primal's
+   * spare colours (one primalTail dispatch) are encoded directly too, once a readback has sized them;
+   * their kernels loop over every item whatever they launch, so the results stay bit-identical.
    */
   directPrimal?: boolean;
   /**
@@ -581,6 +584,14 @@ export interface GpuSolverOptions {
    * "Trust region"). Absent (or false), the solve modules are exactly the default's. Not with a custom solve module.
    */
   stability?: SolveStability;
+  /**
+   * Opt-in, default false (STE-3702, ./wgsl-hull-vertices.ts, docs/API.md "Hulls"): a hull's face contact also
+   * keeps the incident shape's vertices behind the reference face that are not on the one incident face it clips
+   * (an irregular hull's lowest vertices need not share a face: 2 mm or 3 cm into a box floor, a 20-point hull lost
+   * such vertices in 167 of 400 poses, and slow irregular hulls sank through the floor of a mixed pour). Absent or
+   * false, every contacts module is exactly the default's. Not with a custom contacts module.
+   */
+  hullVertexContacts?: boolean;
   /**
    * Opt-in island sleeping (docs/SLEEPING_AND_DISPATCH_DESIGN.md §4, S3; ./sleeping.ts), with the
    * reference's thresholds (../ref/sleep.ts SleepParams: defaultSleep() is the recommended rule).
@@ -894,6 +905,8 @@ export class GpuSolver3D {
   private readonly jointTuning: Readonly<JointTuning> | null;
   /** GpuSolverOptions.bodyFrameInertia. */
   readonly bodyFrameInertia: boolean;
+  /** GpuSolverOptions.hullVertexContacts. */
+  readonly hullVertexContacts: boolean;
   /** GpuSolverOptions.positionPrecision as given (undefined: decided by bending, see there). */
   private readonly precisionOption: PositionPrecision | 'f32' | undefined;
   /** The precision variant the modules hold (null: plain f32); changes once, when bending turns 'compensated' on. */
@@ -983,10 +996,19 @@ export class GpuSolver3D {
   directHeadroom = 1;
   /** Bumped by every change after which the last readback's colour sizes are stale. */
   private directEpoch = 0;
+  /**
+   * Direct dual (directPrimal with sleep, STE-3332): workgroups for every joint and contact pair at
+   * the last counters readback; null (the indirect dual) until the first.
+   */
+  private dualWorkgroups: number | null = null;
+  /** forceDualWorkgroups' gated count (tests only), until the next readCounters. */
+  private forcedGated: number | null = null;
+  /** Whether the dual has its direct variant: directPrimal with sleep (STE-3332). */
+  private readonly directDual: boolean;
   /** The epoch, colour cap and lanes rule the last encoded step ran with (readCounters takes them). */
   private stepDirect = { epoch: -1, cap: 0, lanes: '' };
   /** The colour sizes from the last valid readback, as workgroups (k * MAX_COLORS + colour), with what they are valid for. */
-  private directSizes: { epoch: number; cap: number; lanes: string; workgroups: Uint32Array; forced?: boolean } | null = null;
+  private directSizes: { epoch: number; cap: number; lanes: string; workgroups: Uint32Array; forced?: boolean; colors?: number } | null = null;
   /** Whether a rigid slot holds a body with mass (D2), refreshed when radiiDirty says bodies changed. */
   private anyDynamicRigid = true;
   private tailBodies = Infinity;
@@ -1068,7 +1090,7 @@ export class GpuSolver3D {
   /** The collision's host scalars, rewritten each step */
   private readonly collisionInput: CollisionInput = { parity: 0, bodyCount: 0, backend: null, updateRefs: false, reuseManifolds: false, fixedLarge: false, prepareSensors: false };
   /** The solve's host scalars, rewritten each step */
-  private readonly solveInput: SolveInput = { parity: 0, bodyCount: 0, jointCount: 0, iterations: 0, colorCap: 0, sparseTail: false, liveWorldAnchors: false, direct: null, rigidPrimal: true };
+  private readonly solveInput: SolveInput = { parity: 0, bodyCount: 0, jointCount: 0, iterations: 0, colorCap: 0, sparseTail: false, liveWorldAnchors: false, direct: null, dualWorkgroups: null, tailFrom: null, rigidPrimal: true };
 
   private cellSize = 1;
   /** The particle contact distance this step uses (Params.up.w), and the one the grid cells were sized with. */
@@ -1142,6 +1164,7 @@ export class GpuSolver3D {
     }
     if (options.directPrimal && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: directPrimal needs the built-in solve shaders (a custom solve module has no direct primal)');
     this.directPrimal = options.directPrimal ?? false;
+    this.directDual = this.directPrimal && options.sleep !== undefined;
     this.skipRigidPrimal = options.skipRigidPrimal ?? false;
     if (options.shaders?.solve !== undefined && !/\bfn\s+primalChunks\s*\(/.test(options.shaders.solve)) {
       throw new Error('GpuSolver3D shaders.solve must retain primalChunks and serialize clashing colours in primal/primalSparse; derive the module from the current solveWGSL.');
@@ -1157,6 +1180,9 @@ export class GpuSolver3D {
     // layout.ts BODY_UPDATE_GUARD's default applies to the built-in modules; a custom one refuses only an explicit option
     this.stability = options.shaders?.solve !== undefined && options.stability === undefined ? null : checkStability(options.stability, 'GpuSolver3D');
     if (this.stability && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: stability needs the built-in solve shaders');
+    if (options.hullVertexContacts !== undefined && typeof options.hullVertexContacts !== 'boolean') throw new Error('GpuSolver3D: hullVertexContacts must be boolean');
+    if (options.hullVertexContacts && options.shaders?.contacts !== undefined) throw new Error('GpuSolver3D: hullVertexContacts needs the built-in contact shaders');
+    this.hullVertexContacts = options.hullVertexContacts ?? false;
     this.distance = options.distanceElements ? 'rigid' : distanceCode(ref);
     this.hinge = ref.forces.some((f) => f instanceof Hinge);
     this.strainLimit = strainLimitCode(ref, 'GpuSolver3D');
@@ -1325,7 +1351,7 @@ export class GpuSolver3D {
       }
       if (sleep) {
         // Its own buffers, modules and layouts; the parked store starts at the contact storage's size
-        this.sleepStage = new SleepStage3D(device, this.storage, this.bodyCapacity, sleep, this.manifoldCapacity, this.contactCapacity);
+        this.sleepStage = new SleepStage3D(device, this.storage, this.bodyCapacity, sleep, this.manifoldCapacity, this.contactCapacity, this.directDual);
         this.sleepStage.bind();
       }
     } catch (error) {
@@ -1397,6 +1423,7 @@ export class GpuSolver3D {
       sensorProof: this.sensorProof,
       contacts: shaders.contacts,
       particles,
+      ...(this.hullVertexContacts ? { hullVertexContacts: true } : {}),
       argsCode: makeArgsWGSL(PRELUDE_3D, { ...ARGS_ITEMS_3D, colorThreads: ARGS_ITEMS_3D.colorThreads + (particles ? PARTICLE_BUCKET_WGSL : ''), colors: `
       let sparse = (params.flags & FLAG_SPARSE_COLORS) != 0u;
       let n = colorThreads(color[params.colorStartOffset + c + 1u] - color[params.colorStartOffset + c]);
@@ -1417,7 +1444,7 @@ ${particleArgs}    ` }),
     // Rigid-only solvers (no distance element) compile exactly the modules they did before D1-4
     const builtIn = this.distance === 'none' && !this.hinge && !this.swingTwist ? (this.sensorProof ? sensorProofSolveWGSL : solveBodyAuxWGSL) : solveWGSLFor(this.distance, this.hinge, this.sensorProof, this.swingTwist);
     const limited = this.strainLimit ? limitSolveWGSL(builtIn) : builtIn;
-    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? stabilityWGSL(positionPrecisionWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), this.precision), this.stability), custom: !!shaders.solve, particles, distance: this.distance, hinge: this.hinge, ...(this.swingTwist ? { swingTwist: true } : {}), sensorProof: this.sensorProof, ...(this.directPrimal ? { directPrimal: true } : {}), ...(this.jointTuning ? { joints: this.jointTuning } : {}), ...(this.bodyFrameInertia ? { bodyFrameInertia: true } : {}), ...(this.precision ? { positionPrecision: this.precision } : {}), ...(this.stability ? { stability: this.stability } : {}), ...(this.strainLimit ? { strainLimit: true } : {}), ...(this.bending ? { bending: true } : {}), ...(this.aero ? { aero: true } : {}), ...(this.damping ? { damping: true } : {}) });
+    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? stabilityWGSL(positionPrecisionWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), this.precision), this.stability), custom: !!shaders.solve, particles, distance: this.distance, hinge: this.hinge, ...(this.swingTwist ? { swingTwist: true } : {}), sensorProof: this.sensorProof, ...(this.directPrimal ? { directPrimal: true, ...(this.directDual ? { directDual: true } : {}) } : {}), ...(this.jointTuning ? { joints: this.jointTuning } : {}), ...(this.bodyFrameInertia ? { bodyFrameInertia: true } : {}), ...(this.precision ? { positionPrecision: this.precision } : {}), ...(this.stability ? { stability: this.stability } : {}), ...(this.strainLimit ? { strainLimit: true } : {}), ...(this.bending ? { bending: true } : {}), ...(this.aero ? { aero: true } : {}), ...(this.damping ? { damping: true } : {}) });
   }
 
   private allocateJoints(capacity: number): void {
@@ -3759,7 +3786,8 @@ ${particleArgs}    ` }),
 
     // Collision (with sleep, the wake passes first: woken islands' parked contacts become last step's)
     beginPhase();
-    this.sleepStage?.encodeStart(pass, cur, B);
+    const sleepDirect = this.sleepDirect();
+    this.sleepStage?.encodeStart(pass, cur, B, sleepDirect);
     const collide = this.collisionInput;
     collide.parity = cur;
     // Every block slot: particles collide with rigid bodies (D1-5, DEFORMABLES_DESIGN §5), and the
@@ -3795,6 +3823,9 @@ ${particleArgs}    ` }),
     input.sparseTail = this.useSparseColors;
     input.liveWorldAnchors = liveWorldAnchors;
     input.direct = this.directPrimal ? this.directWorkgroups() : null;
+    input.dualWorkgroups = this.directDual ? this.dualWorkgroups : null;
+    // The spare colours above those the last readback saw used run as one tail (directPrimal with sleep)
+    input.tailFrom = this.directDual && input.direct && this.directSizes?.colors !== undefined ? Math.max(1, this.directSizes.colors) : null;
     input.rigidPrimal = !(this.skipRigidPrimal && this.particleCapacity > 0 && !this.anyDynamicRigid);
     this.solve.encode(pass, input);
     if (hold) this.guard!.encodeRestore(pass, B, J);
@@ -3806,7 +3837,7 @@ ${particleArgs}    ` }),
     }
     // Sleep: the criterion over this step's constraints and velocities, then what falls asleep parks
     if (this.sleepStage) {
-      this.sleepStage.encodeEnd(pass, cur, B);
+      this.sleepStage.encodeEnd(pass, cur, B, sleepDirect);
       this.sleepStep = this.stepCount;
       this.encodedEpoch = this.sleepEpoch;
     }
@@ -3862,6 +3893,11 @@ ${particleArgs}    ` }),
 
   async readCounters(): Promise<GpuCounters3D> {
     const c = this.directPrimal ? await this.readCountersAndSizes() : new Uint32Array(await this.read(this.storage.counterBuffer, COUNTER_WORDS * 4));
+    if (this.directDual) {
+      this.forcedGated = null;
+      const constraints = this.jointCount + Math.min(c[C_MANIFOLDS], this.manifoldCapacity) * this.directHeadroom;
+      this.dualWorkgroups = Math.min(this.device.limits.maxComputeWorkgroupsPerDimension, Math.max(1, Math.ceil(constraints / WORKGROUP_SIZE)));
+    }
     const counters: GpuCounters3D = { tailBodies: c[C_TAIL_BODIES], pairs: c[C_PAIRS], contacts: c[C_CONTACTS], manifolds: c[C_MANIFOLDS], overflow: c[C_OVERFLOW], clashes: c[C_CLASHES], colors: c[C_NUM_COLORS] };
     if (this.guard) {
       counters.overflowSteps = c[C_OVERFLOW_STEPS];
@@ -3997,19 +4033,40 @@ ${particleArgs}    ` }),
         workgroups[k * MAX_COLORS + col] = Math.min(limit, Math.max(1, Math.ceil(words[base + 3 * col] * this.directHeadroom)));
       }
     }
-    this.directSizes = { epoch: step.epoch, cap: step.cap, lanes: step.lanes, workgroups };
+    this.directSizes = { epoch: step.epoch, cap: step.cap, lanes: step.lanes, workgroups, colors: c[C_NUM_COLORS] };
     return c;
   }
 
   /**
    * @internal Tests only: use `workgroups` (k * MAX_COLORS + colour, each at least 1) as the direct
    * primal's counts from the next step until the next readCounters, whatever the scene, cap, lanes
-   * or clash state (the kernels' own guard is what keeps clashing colours exact).
+   * or clash state (the kernels' own guard is what keeps clashing colours exact). With `tailFrom`
+   * (directPrimal with sleep), the rigid colours from it run as the primal tail.
    */
-  forceDirectWorkgroups(workgroups: ArrayLike<number>): void {
+  forceDirectWorkgroups(workgroups: ArrayLike<number>, tailFrom?: number): void {
     if (!this.directPrimal) throw new Error('forceDirectWorkgroups: directPrimal is off');
     const w = Uint32Array.from({ length: 2 * MAX_COLORS }, (_, i) => Math.max(1, workgroups[i] ?? 1));
-    this.directSizes = { epoch: this.directEpoch, cap: this.colorCap, lanes: this.lanesKey(), workgroups: w, forced: true };
+    this.directSizes = { epoch: this.directEpoch, cap: this.colorCap, lanes: this.lanesKey(), workgroups: w, forced: true, ...(tailFrom !== undefined ? { colors: tailFrom } : {}) };
+  }
+
+  /**
+   * The sleep stage's direct counts (directPrimal with sleep): with the direct dual's, once a readback
+   * has sized it; null (its indirect passes) until then.
+   */
+  private sleepDirect(): SleepDirect | null {
+    if (!this.directDual || !this.sleepStage || this.dualWorkgroups === null) return null;
+    return { edges: this.dualWorkgroups, gated: this.forcedGated ?? this.sleepStage.gatedWorkgroups(this.jointCount, this.manifoldCapacity) };
+  }
+
+  /**
+   * @internal Tests only: launch the direct dual and sleepEdges (directPrimal with sleep) with
+   * `workgroups`, and the sleep stage's gated direct passes with `gated` (default: their own count),
+   * from the next step until the next readCounters, whatever the scene (their loops cover the rest).
+   */
+  forceDualWorkgroups(workgroups: number, gated?: number): void {
+    if (!this.directDual) throw new Error('forceDualWorkgroups: the direct dual needs directPrimal and sleep');
+    this.dualWorkgroups = Math.max(1, Math.floor(workgroups));
+    this.forcedGated = gated === undefined ? null : Math.max(1, Math.floor(gated));
   }
 
   /** Bodies per colour below which two threads per body pay off (measured, docs/FINDINGS.md). */

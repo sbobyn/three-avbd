@@ -92,9 +92,12 @@ test('with sleep, everything a solver did without it is still done, in order; wh
   }
 });
 
+// 2026-12-04, "sleep Worlds default to directPrimal, lead decision": this case was `rigidWorld({ sleep: true })`;
+// it reproduces with the opt-out, `dispatch: { directPrimal: false }`, and is kept as the opt-out's pin. The
+// default sleep World is pinned against the no-sleep World with directPrimal in the case after it.
 test('a World with sleep: everything it did without is still done, in order; the pushes read a sleeping body\'s kept mass', async () => {
   const plain = await rigidWorld({});
-  const { rest, sleep } = withoutSleep(await rigidWorld({ sleep: true }));
+  const { rest, sleep } = withoutSleep(await rigidWorld({ sleep: true, dispatch: { directPrimal: false } }));
   // The one default module that changes with sleep: the pushes, which bind the sleep state (a fourth
   // binding) and read a sleeping body's kept mass in place of the 0 its record holds; nothing else
   const isPush = (l: string) => l.startsWith('module') && l.includes('struct Push');
@@ -109,6 +112,26 @@ test('a World with sleep: everything it did without is still done, in order; the
   ]);
   const normal = (log: string[]) => log.map((l) => (isPush(l) ? 'module pushes' : l === 'bind auto bodies 3d,pushes,push count,sleep state' ? 'bind auto bodies 3d,pushes,push count' : l));
   assert.deepEqual(normal(rest), normal(plain));
+  assert.ok(sleep.some((l) => l.startsWith('pipe sleepDecide')), 'the sleep stage ran');
+});
+
+test('a World with sleep (directPrimal by default since 2026-12-04): what the World without sleep and with directPrimal did, plus the sleep stage', async () => {
+  const plain = await rigidWorld({ dispatch: { directPrimal: true } });
+  const split = withoutSleep(await rigidWorld({ sleep: true }));
+  // (With sleep, the direct primal brings the direct dual and primal tail: their own module and pipelines, compiled only there)
+  const isDualDirect = (l: string) => (l.startsWith('module') && l.includes('fn dualDirect(')) || l.startsWith('pipeline dualDirect ') || l.startsWith('pipeline primalTail ');
+  // (and the sleep stage's direct variants: their modules hold the sleep stage's, so they are sleep lines already)
+  const directSleep = ['unparkContactsDirect', 'unparkJointsDirect', 'sleepEdgesDirect', 'parkContactsDirect', 'parkJointsDirect'];
+  const isDirectSleep = (l: string) => directSleep.some((e) => l.startsWith(`pipeline ${e} `));
+  const rest = split.rest.filter((l) => !isDualDirect(l) && !isDirectSleep(l));
+  const sleep = split.sleep;
+  assert.equal(split.rest.filter(isDualDirect).length, 3, 'the direct dual and primal tail compiled');
+  assert.equal(split.rest.filter(isDirectSleep).length, directSleep.length, 'the sleep stage\'s direct variants compiled');
+  const isPush = (l: string) => l.startsWith('module') && l.includes('struct Push');
+  const normal = (log: string[]) => log.map((l) => (isPush(l) ? 'module pushes' : l === 'bind auto bodies 3d,pushes,push count,sleep state' ? 'bind auto bodies 3d,pushes,push count' : l));
+  assert.deepEqual(normal(rest), normal(plain));
+  // (Compiled; its dispatches start once a counters readback sizes them, which this fake device never returns)
+  assert.ok(rest.some((l) => l.startsWith('module') && l.includes('fn primalDirect(')), 'the direct primal compiled');
   assert.ok(sleep.some((l) => l.startsWith('pipe sleepDecide')), 'the sleep stage ran');
 });
 

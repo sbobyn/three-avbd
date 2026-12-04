@@ -592,6 +592,31 @@ gpuTest('composes: direct primal gives the same sleep and wake to the bit; islan
   assert.deepEqual(await run({ islands: true }), plain);
 });
 
+gpuTest('direct dual and sleep passes (directPrimal with sleep, STE-3332): one workgroup each, through a fall, a park and a warm wake, to the bit', async (device) => {
+  // Forced to one workgroup, every looping variant (the dual, sleepEdges, unpark and park) runs its
+  // loop; each run falls asleep (parking contacts and joints) and wakes (unparking them) at the same steps
+  for (const [name, build] of [['Stack', (s: Solver) => sceneByName('Stack').build(s)], ['chain on slabs', chainOnSlabs]] as const) {
+    const run = async (forced: boolean) => {
+      const { ref, gpu } = make(device, build, forced ? { directPrimal: true } : {});
+      const slots = dynamicSlots(ref, gpu);
+      const steps: string[] = [];
+      for (let i = 1; i <= 900; i++) {
+        if (i === 700) gpu.wake([slots[slots.length - 1]]);
+        if (forced) gpu.forceDualWorkgroups(1, 1);
+        gpu.step();
+        const r = await gpu.readSleep();
+        if (r.fellAsleep || r.woke) steps.push(`${i}:${r.fellAsleep}/${r.woke}/${r.parkedManifolds}`);
+      }
+      const bits = await poseBits(gpu, slots);
+      gpu.destroy();
+      return { steps, bits };
+    };
+    const plain = await run(false);
+    assert.ok(plain.steps.length >= 2, `${name}: fell and woke: ${plain.steps}`);
+    assert.deepEqual(await run(true), plain, name);
+  }
+});
+
 gpuTest('composes: a step whose contacts overflow, held or counted, never counts towards sleep', async (device) => {
   for (const guard of ['hold', 'count'] as const) {
     // A dense block written over bodies that started apart (rewriteBodies sizes nothing; tests-gpu/contact-growth)

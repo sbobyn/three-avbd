@@ -233,7 +233,13 @@ flowchart TD
   rigid body is in the grid. No binding, layout, buffer, solve, particle or reference text changes, and a
   solver or World that never sets it compiles, makes, writes and dispatches what it did (fake-device
   fingerprints against `main` at `caf203c`, taken again at `2027347` when it was merged in,
-  `tests/speculative-variant.test.ts`).
+  `tests/speculative-variant.test.ts`). Since STE-3702 (2026-12-04, source branch `ste-3702-hull-contact` from
+  `main` at `b46c55f`, measured at `3d64f44`) opt-in `hullVertexContacts` (`GpuSolverOptions`, `WorldOptions`; default false) makes
+  `CollisionStage3D.contactsCode` pass every contacts module that holds the hull narrowphase (plain, native-sensor,
+  witness, particle and capsule compositions) through `hullVertexContactsWGSL`
+  ([`wgsl-hull-vertices.ts`](../src/avbd3d/gpu/wgsl-hull-vertices.ts)), which extends `hullFaceContact`'s kept
+  points in place; nothing else changes, and a solver or World without it compiles what it did (the contacts
+  modules' hashes pinned in `tests/box-witness-variant.test.ts`; `tests/hull-vertices-variant.test.ts`).
   Since STE-3690 (2026-12-03, D1 and D2 of
   [SLEEPING_AND_DISPATCH_DESIGN](SLEEPING_AND_DISPATCH_DESIGN.md) §7) two opt-in solver options
   change only the solve phase's primal encoding: `directPrimal` makes `SolveStage3D` compile a
@@ -1469,6 +1475,20 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
   or a dynamic slab: the reference's 0.8747 m. It also fails ten GPU settling tests (the chair pile, the tilted
   cylinder and the stairs ragdolls among them), so it stays off; false gives the shader text and traces of before.
   See FINDINGS 2026-12-04 "Friction under massPenalty".
+- **Hull vertex contacts** (`hullVertexContacts`, 2026-12-04, STE-3702; `WorldOptions` and `GpuSolverOptions`,
+  default false). A hull's face contact clips one face of the other shape (the most anti-parallel of those holding
+  its deepest vertex) and keeps the clipped points behind the reference face. An irregular hull's lowest vertices
+  need not share a face, so the rest are dropped: a 20-point hull 2 mm or 3 cm into a box floor lost vertices in
+  167 of 400 poses, up to 3.0 cm deep, and in a pour of 4,096 boxes and hulls at dt 1/60, 48-76 slow irregular
+  hulls sank through the floor per seed. With the option, the other vertices behind the reference face and inside
+  its side planes are contacts too (at most 8, deepest first): every such vertex is found and none sank over 16
+  seeds. Tetrahedra, octahedra, prisms and box-shaped hulls already find every vertex. Launches from crowds (a
+  separate property) stay chaotic either way; with the trust region (`stability: { trustRegion }`) as well, 0-1
+  bodies of 4,096 were lost per seed, against 13-15 sinking with the trust region alone. Hulls against boxes, spheres
+  and hulls only: hull-triangle contacts (meshes, heightfields) are WC-6's code and unchanged. Off until a
+  default change is authorised (it re-records the hull settling tests listed in FINDINGS 2026-12-04 "Hull face
+  contacts drop vertices"). Measured on an M4 Max only. The CPU reference collides a hull as its bounding box, so
+  it is no oracle here; `tests-gpu/hull-vertices.gpu.test.ts` checks exact geometry.
 - **Experimental box witness** (`world.solver.params.deepestBoxWitness`, default `false`):
   protects the deepest fresh box-face contact from retained sticking-anchor replacement.
   Built-in contact shaders only; does not add contacts or change the reference solver.
@@ -1528,6 +1548,27 @@ exactly what it did (fake-device logs in `tests/world-particles.test.ts`). Resul
   lifecycle state counts, so a disabled dynamic body keeps the rigid primal) encodes no rigid
   `primal` per colour and no sparse tail: those dispatches launch nothing. Known on the host
   exactly; no readback. No effect in a rigid-only solver or once any rigid body has mass.
+- **With sleep** (2026-12-04, STE-3332, branch `ste-3332-sleep-direct`; lead decision): a World made
+  with `sleep` defaults to `directPrimal: true`; `dispatch: { directPrimal: false }` keeps the indirect
+  encoding (its host trace is the World without sleep plus the sleep stage's lines, as before). A
+  solver with both `directPrimal` and `sleep` also encodes directly, once a readback has sized them:
+  - the dual (`dualDirect`, workgroups from the last readback's joints and manifolds);
+  - the sleep stage's `sleepEdges` (the dual's count) and its gated park and unpark passes (a fixed
+    count, at most 64 workgroups; each reads its own woke or fell gate, as `wakeArgs` and `parkArgs` do);
+  - the rigid primal's colours above those the last readback saw used, as one single-workgroup
+    `primalTail` dispatch (rigid-only solvers, not with the sparse tail).
+
+  Each direct kernel loops over its items by the number of threads launched, so a stale count
+  costs time, never an item; results stay bit-identical to the indirect encoding
+  (`tests-gpu/direct-primal.gpu.test.ts`, `tests-gpu/sleeping.gpu.test.ts`, and the World's wake
+  between readbacks in `tests-gpu/world-sleeping.gpu.test.ts`). Their WGSL is appended in modules of
+  their own (`DIRECT_DUAL_WGSL` + `DIRECT_TAIL_WGSL` on the solve module, `makeSleepDirectWGSL` on
+  the sleep start and end modules), on the same layouts: no module, binding or layout of a solver
+  without sleep changes, and the sleep modules' own text is unchanged. Collision and adjacency
+  dispatches (`narrowphase`, `hashInsert`, `degreeContacts`, `fillContacts`) stay indirect.
+  Measured (M4 Max only): 1 awake of 10,000 goes from 0.623 to 0.354 ms a step (0.43× of the fully
+  awake step), 103 dispatches (59 indirect) to 83 (4); nothing asleep is 18% faster at 10,000 and
+  level at 100,000. docs/FINDINGS.md 2026-12-04 "Sleep Worlds encode directly".
 
 Measured only on the M4 Max (Dawn, Node):
 [`measurements/direct-primal-2026-12-03.md`](measurements/direct-primal-2026-12-03.md). **Not
