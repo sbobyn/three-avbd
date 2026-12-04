@@ -704,6 +704,40 @@ D2-1, D2-2 and D2-4 can proceed in parallel. Until D2-4 lands, D2-6 and the demo
 chains, which need nothing new. Not in the sequence: lifting the fixed-storage or SDF refusals (§6)
 and particle–SDF contact, each only on the owner's decision.
 
+**D2-4 progress, 2026-12-03 (STE-3340; branch `ste-3340-capsule`, from `main` at `46a00a8`, with
+`main` at `8a6532f` merged in).** Delivered: `SHAPE_CAPSULE = -2` with the §3.3 record; fixed,
+kinematic and dynamic capsules with analytic mass and inertia; capsule pairs with spheres, particles,
+boxes and capsules in a contacts variant ([`wgsl-capsule.ts`](../src/avbd3d/gpu/wgsl-capsule.ts))
+compiled only from a solver's first capsule (plain, witness, hull, sensor and particle compositions),
+and a raycast variant; `World.addCapsule`, `BodyMesh` `bodies: 'capsule'`, `capabilities.capsules`
+and `capabilities.capsuleHullCollisions: false`. No binding, buffer, layout or solve text changes; a
+World without capsules makes, compiles, writes and dispatches what `main` did (fake-device
+fingerprints taken at `46a00a8`, `tests/capsule-variant.test.ts`). Reference: [API.md](API.md)
+"Capsules", [FINDINGS](FINDINGS.md) 2026-12-03 "Capsules". Departures and corrections:
+- **Departure: dynamic capsules** (the brief asked for them beyond §3.3's fixed and kinematic), with
+  capsule–box and capsule–capsule contacts; capsule–hull pairs are refused both ways where hulls are
+  native (no capsule–hull narrowphase), and SDF collisions, collision backends and custom contact
+  shaders refuse capsules.
+- **Departure: the CPU closest-point code is an opt-in part of the reference** (`ref/capsule.ts`, used
+  by `collide()` only when a body is a `Capsule`), not a separate `src/avbd3d/capsule.ts` (§9.1). The
+  default scenes and `oracle3d` are unchanged. The GPU tests also check against closest-point oracles
+  written in the test by dense sampling.
+- **Departure: capsule contacts set bit 29** (`SDF_ROLLING_BIT`) with the sphere tag, so the unchanged
+  solve evaluates them at the step-start rotation and keeps no sticking anchors; the buffer
+  descriptor's `sdfRolling` note says so (masks, layout and version unchanged).
+- **Correction (§3.3, inertia):** the solver applies principal moments about the world axes (upstream
+  avbd-demo3d's model, `ref/solver.ts`, `wgsl-solve.ts`), so a capsule lying on its side rolls with its
+  transverse moment; measured 0.466 m/s² down 10° where the axial moment would give 1.155.
+- **Measured (§9.2, M4 Max):** case 2, 815 of 1,000 particle pairs touching, normal 8.8e-7 rad, depth
+  1.1e-7 m (bounds 1e-5, 1e-6); case 3, side -3.7e-6 m and cap -5.9e-6 m (bound 2e-5); case 4,
+  deceleration within 9.3e-4 (μ 0.1), 2.1e-4 (0.3) and 2.2e-4 (0.6) of μg (bound 1e-3); case 5, the
+  box pushed by a kinematic capsule within 1.6e-5 m of one pushed by the equivalent driven box over
+  2 s, and a sphere carried off a rising capsule with no NaN; case 12, the fingerprints above.
+- **Remaining:** scene spec capsules and harness support (D2-7); speculative contacts and the capsule
+  sweep (D2-5, case 6); a query-snapshot kernel (`querySnapshot` refuses a World holding a capsule);
+  `BodyMesh` capsules were not viewed (no browser on this machine); nothing measured on the M1 or
+  GTX 1080.
+
 ## 11. Risks, and what I could not determine
 
 **Risks**
