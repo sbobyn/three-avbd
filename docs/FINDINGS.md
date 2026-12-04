@@ -104,6 +104,189 @@ COST_PLACEHOLDER
 **Not covered:** hull against hull (and hull part against fixed hull part), rotation beyond the `|ω|·r·dt` pad, and
 two dynamic bodies.
 
+## 2026-12-04 — Update guard and hull vertex contacts on by default (STE-3702)
+
+Source: branch `ste-3702-default-guard-hull-vertices` from `ste-3703-guard-warm-start-and-particles` (`main` at
+`98fca7d` merged in). M4 Max, Dawn/Metal only; nothing measured on the M1 or GTX 1080. Lead-authorised on three
+conditions stated before measuring: (a) no behavioural bound fails (bar the showcase single-trajectory test, if its
+count-based version passes); (b) ms/step within 2% on every scene; (c) every failing seeded-step comparison fails
+only because the shader text or contact set changed as intended. All three held, so `layout.ts` `BODY_UPDATE_GUARD`
+and the new `HULL_VERTEX_CONTACTS` are true. **This changes default behaviour for hull bodies**: a default World's
+irregular hulls rest on their lowest vertices instead of sinking (FINDINGS 2026-12-04 "Hull face contacts drop
+vertices"). The trust region stays opt-in (capsule ragdolls settle slower with it).
+
+**What fails with both on, on the merged tree** (forced through the defaults before re-recording):
+
+| Category | Count | Which |
+|---|---|---|
+| Module-text pins and fingerprints | 35 CPU, and 1 after merging `878ff6b` | aero, bending, body-frame-inertia-variant, box-witness-variant ×2, capsule-variant, cloth-strain-limit, cloth-tethers, gpu-particles, heightfield, islands, mesh-variant, particle-collision ×3, position-precision-variant (precision-only diff), rayleigh-damping, self-collision, sensor-preparation ×2, sleeping-gpu-host ×3, speculative-variant ×2, strain-limit ×3, world-hinge, world-particles ×2, world-swing-twist ×4; then hinge-servo (#230's servo module text) |
+| Default-off assertions | 6 CPU | stability-variant ×4, position-precision-variant (stability composes), hull-vertices-variant (off) |
+| Seeded-step comparisons | 1 GPU, after merging `e377947` | compound-hulls: a one-hull-part compound against its native hull twin, contact for contact (2 against 3 at step 13 on the floor): the native hull gained a vertex row, the part's narrowphase has none. Its twin is now made with `hullVertexContacts: false`, and the file passes 5 of 5. Every GPU-versus-reference single step passes |
+| Behavioural bounds | none | every GPU test passes, the showcase single-trajectory test included |
+
+Each module-text failure is the guard's lines in the solve and particle modules, or the vertex rows in the hull
+contacts modules: every re-recorded default log whose length is pinned has the opt-out's length, and the
+text-composition tests assert the default's modules equal `stabilityWGSL`, `stabilityParticlesWGSL` or
+`hullVertexContactsWGSL` of the opt-out's.
+
+**How it was re-recorded.** No fixture was regenerated and no bound edited. Every pin keeps its old value, now
+asserted for the opt-out `{ stability: { updateGuard: false }, hullVertexContacts: false }` (reproduced exactly); the
+default's value is pinned beside it with the comment "2026-12-04, lead-authorised: update guard and hull vertex
+contacts on by default, STE-3702". The default-off assertions are rewritten as default-on, with the opt-out asserted
+to give the old text. `src/avbd3d/ref/` is untouched: the reference has no guard and no hull narrowphase (it collides
+a hull as its bounding box). GPU-versus-reference comparisons stay like for like because the guard's default form
+reads its writes back, so where it never fires the solve's arithmetic and trajectory are the old default's bit for
+bit (hashed: the scale showcase with `finishBody`'s guard, STE-3702; a pinned cloth with a box with all three
+guards, STE-3703); and the vertex rows apply only to the hull
+narrowphase, which the reference comparisons never compare (hull behaviour is checked against exact geometry,
+`tests-gpu/hull-vertices.gpu.test.ts`). `scripts/contact-stability.ts` passes `hullVertexContacts` from its
+`--hull-vertices` flag, so it stays off there unless flagged, and its results stay comparable with earlier runs.
+
+**Cost** (ms/step, medians of 3 quiet pairs, before = `main` at `425286c` plus the guard's opt-in work (STE-3703),
+after = the same with both defaults on; each run gated on no other GPU job from any session; runs that overlapped one
+were discarded, 8 of 11). Bound: within 2% on every scene, stated before measuring.
+
+| Scene | Before | After | Change | Per pair |
+|---|---|---|---|---|
+| Showcase pile 1k | 0.883 | 0.887 | +0.4% | +1.0 / +0.4 / +0.4% |
+| Showcase pile 10k | 1.260 | 1.276 | +1.3% | +1.7 / +4.0 / +1.3% |
+| Showcase pile 100k | 6.795 | 6.826 | +0.5% | +0.6 / +3.7 / +0.1% |
+| Wall smash 2k | 2.447 | 2.450 | +0.1% | +1.7 / −1.4 / +3.7% |
+| Ragdoll pile 200 | 1.667 | 1.690 | +1.4% | +1.7 / +1.2 / +1.5% |
+| Cape crowd 64 (host posing included) | 2.993 | 2.905 | −2.9% | −3.2 / −2.4 / −1.2% |
+| Hull pour 4k (tetrahedra and 20-point hulls) | 3.303 | 2.332 | −29% | −0.5 / −29.5 / −29.4% |
+
+- The hull pour's change is the contact set, not cost: hull vertex contacts change which contacts form, and its
+  runs are bimodal.
+- Single pairs vary by up to 4%. An earlier single pass, under load, put the cape crowd at +7%; quiet pairs did not
+  repeat it.
+- `main` moved 17 commits (`425286c` to `98fca7d`) while the pairs ran. They were not re-run on it: the rewrites and
+  the scenes timed are the same on both.
+
+Two chaotic GPU tests from `main` failed once each in a gate here, one on each branch, and passed on re-runs. Neither
+bound was edited. The CCD pour (`ccd.gpu.test.ts`, at most 4 of 4,096 lost) failed on the guard's opt-in branch,
+whose defaults are `main`'s. The compound pile (`compounds.gpu.test.ts`, at most 20 of 1,000 above 2 cm/s) failed
+with 24 on this branch. Over 28 alternating runs of each, bodies above 2 cm/s were:
+
+| Branch | Median | Mean | Over 20 | Largest |
+|---|---|---|---|---|
+| Old defaults (`main`'s) | 2 | 3.18 | 0 (one at 20) | 20 |
+| New defaults | 2 | 3.82 | 1 | 35 |
+
+The distributions are indistinguishable (Mann-Whitney z = 0.07), and both have the tail. The pile has no hulls, so
+only the guard could affect it. The CCD pour lost 1-2 per run with the old defaults and 0-4 with the new, over 5
+runs each. Every run stayed within its bound.
+
+Not covered: compound hull parts (STE-3343 WC-10, `main` at `e377947`, merged after measuring) collide in
+`geometryContacts`' own hull narrowphase, which the vertex rows do not rewrite; they keep the clipped-face contacts,
+so an irregular hull part may still lose vertices behind a floor that the same native hull now keeps (not measured).
+
+## 2026-12-04 — The update guard covers the step's prediction and the particle primal (STE-3703)
+
+Source: `main` at `425286c` plus `ste-3703-guard-warm-start-and-particles`. M4 Max, Dawn/Metal; other sessions shared
+the GPU at times (no timings here). Still opt-in: `stability.updateGuard`, default `BODY_UPDATE_GUARD` false; every
+default module is byte-identical (the CPU fingerprint pins pass unchanged).
+
+**What was not covered.** The guard (STE-3702) checked `finishBody`'s write only. Two gaps (STE-3703):
+- `warmStartBodies` predicts from the stored velocity with no check. A box set moving at 1e30 m/s is predicted 1.7e28 m
+  away, with its inertial target there too, so the primal's update from there is small and `finishBody`'s check alone
+  would pass it. Without the guard the box is at 1.0e30 m after 60 steps (measured).
+- The particle primal (`finishParticle`) writes its update unchecked. A chain of four particles whose first has
+  mass 1e38 kg (finite in f32, but m/dt² overflows) is NaN in every particle after one step.
+
+**The change.** With `updateGuard`:
+- `warmStartBodies` reads its writes back (the inertial target and the warm-started pose against the step-start pose,
+  by `saneUpdate`) and, when either is not sane, puts the body back: pose and inertial target at the step-start pose,
+  so the step's velocity is the solve's. With position precision (x̃ − x⁻ in `vel.xyz`, lo in `inertialPos.xyz`) the
+  same test reads those fields and the put-back sets x̃ = x⁻ with lo at its start.
+- `finishParticle` reads its write back and puts the particle back to its previous iterate (`stabilityParticlesWGSL`,
+  applied last in the solve stage's particle module); with position precision it tests before writing, as
+  `finishBody` does.
+
+**Measured** (`tests-gpu/update-guard.gpu.test.ts`; bounds set after a probe of these numbers):
+
+| Case | Guard off | Guard on |
+|---|---|---|
+| a box at 1e30 m/s in a row of four, 60 steps | at 1.0e30 m | at -0.2500 m (where it started), 0 m/s; the other three unmoved |
+| a particle chain with a 1e38 kg end | NaN after one step | finite; the heavy end put back each iteration (it stays at its start) |
+| a pinned cloth and a box, 120 steps, never firing | | hashes equal to off at all four samples |
+
+**Cloth and aero bounds with the guard on.** The 16 particle, cloth, aero, bending, damping, strain-limit, flag and
+garment GPU test files run with `BODY_UPDATE_GUARD` forced true (temporary, reverted): 83 of 83 pass, as with it off,
+and every logged value is identical to the off run except the timing columns.
+
+**Not bit-identical with position precision.** An aero cloth with a box in wind (compensated, as aero turns on)
+differs from the default by 3.2e-4 m after 2 s with the guard on, and by the same with this change's two rewrites
+disabled: it comes from `finishBody`'s precision form, which tests before writing (STE-3702 measured 4.0e-9 m on a
+pile; a flapping cloth amplifies it). The suites' aero values above did not move.
+
+## 2026-12-04 — Hinge position motors: a hard servo reaches a target in about 5 steps with under 1 % overshoot once its penalty floor counts the moment about the hinge; capped, it gives exactly its cap (STE-3338)
+
+Source: branch `ste-3338-position-motor` from `main` at `b6cc865`. Measured with `tests/hinge-servo.test.ts`
+(CPU reference) and `tests-gpu/hinge-servo.gpu.test.ts` on Dawn (`apple · metal-3`), M4 Max, 10 iterations,
+dt 1/60. The bounds were written into the tests before the runs below. Nothing here is for the M1 or the GTX 1080.
+
+- Design: `motor: { type: 'position', targetAngle, maxTorque, stiffness?, damping? }`.
+  - Hard (no stiffness): the velocity motor's row on the angle instead of the rate, C = L(θ − target),
+    with a multiplier and a ramped penalty and no α stabilization, clamped at ± cap / L.
+  - PD: force (k/L²)·C + (d/(L²·dt))·L·Δθ, no multiplier or ramp.
+  - The four motor words hold it; a negative cap word marks it. No buffer, binding or stride is added.
+  - The GPU variant is a text rewrite compiled with the first position motor. Default modules are
+    byte-identical: the fake-device fingerprints of `tests/*-variant.test.ts` and
+    `tests/world-hinge.test.ts` pass unedited.
+- First measurement, with the limit's penalty floor (the lighter end's moment through its centre,
+  over (dt L)²): a 2 kg 1 m arm in a World, from level to 0.4 rad, **overshot by 3.3 %** against a
+  2 % bound. The same arm in the reference overshot 11 % for a 0.1 rad step and 4 % for 0.4 rad.
+  - Not the warm start: zeroing the multiplier each step left 8 % and 3.5 %.
+  - The cause is the floor: a body turned about the hinge has a moment I + m·|r⊥|² there (4× for a
+    rod hinged at its end). Raising the floor (reference, 0.1 / 0.4 rad steps):
+    - ×4: 2.4 % / 1.0 %;
+    - ×10: 0.65 % / 0.04 %;
+    - ×100: unstable (500 %).
+    - 20 iterations instead: 1.5 % / 0.1 %.
+- Decision: a hard servo's floor takes each end's moment about the hinge line (the parallel-axis
+  term added; `Hinge.servoFloor`, WGSL `servoFloor`). This touches only the servo; the limit and the
+  velocity motor keep theirs.
+  - World arm: 3.3 % → 0.59 %. Reference rod: 1.03 % → 0.37 %.
+  - Small step: 10.3 % → 1.0 %.
+  - Sine tracking: 2.4e-5 → 3.9e-6 rad.
+- Acceptance after the change (bound in brackets):
+  - Reference:
+    - Hard, ±0.5 rad: overshoot 0.37 % [2 %]; within 9.5e-8 rad from step 10 [1e-3].
+    - Holding torque −4.3880 N·m against the static 4.3879.
+    - A 0.6 rad 0.5 Hz sine, set every step: tracked within 3.9e-6 rad [1e-3].
+  - PD, k 2,000, d 60: sag 2.1913e-3 rad, equal to the analytic m·g·r·cos θ / k to five digits
+    [2 %]. Past the settled angle by 1.3e-7 rad [1 % of the step].
+  - Capped at 0.95 m·g·r: exactly 4.7500 N·m from the second step [1e-9 relative]. The first step
+    gives 1.28 N·m, as the multiplier starts at 0. The rod swings down past acos 0.95.
+  - Capped at 1.05 m·g·r: held level within 2.1e-6 rad [1e-3]; torque 4.99991 of 5 N·m [1 %].
+  - GPU against the reference, single steps from 5 scenes at frames 1–120: poses within 8.6e-7
+    [2e-5]. Over two carried steps: λ within 3.7e-4 relative, penalty/gains within 8.7e-8, angle
+    within 1.1e-6 rad.
+  - World arm, 0.4 rad: overshoot 0.59 % [2 %]; within 2.0e-7 rad from step 10 [1e-3]; torque
+    9.0352 of 9.0356 N·m [1 %].
+  - World arm capped at 0.95 m·g·r: cap within 3.2e-8 relative [1e-5].
+  - Save and restore: the 40 steps after a restore repeat those after the save bit for bit, though
+    the target was changed in between (PD; and a hard servo saved mid-track).
+  - Scale: 1,000 two-link arms (2,000 servos, 3,000 bodies) tracking sines set every step: within
+    1.2e-4 rad after 0.5 s [2e-2].
+    - Step plus submit-done median 2.07 ms (worst 43 ms) in a lone test run, 14.7 ms (worst 57 ms)
+      inside the full gate. Both were on a busy machine (other agents' node jobs; in the gate, its
+      own parallel tests), so neither is a quiet-GPU timing. The 2,000 `setMotor` calls a step are
+      host time outside these figures.
+- Limit kept, not fixed: a hard servo aims at the target within one step. A jump larger than the
+  cap can make in a step accelerates at the cap and overshoots: 2 kg arm, 1 rad, 1,000 N·m: 11 %,
+  at 20 iterations too. Use a PD servo or a smoothly moving target for such jumps.
+- Swing-twist joints (not built): a **twist-only** servo is cheap.
+  - The record has two unused lanes (`J_PEN_ANG` z and `J_LAM_ANG` z). They would take the penalty
+    and multiplier, or the PD gains.
+  - The target and cap have no free lane. They would share `J_ST_TWIST_LOWER` / `J_ST_TWIST_UPPER`,
+    so a twist motor would exclude twist limits on that joint.
+  - The row is the twist limit's, as an equality, plus a variant rewrite like this one.
+  - A full orientation servo (swing and twist toward a target rotation) needs a target quaternion
+    and three rows' state: about 10 words. That means a wider record (a `JOINT_FLOATS` stride
+    change) or a side buffer (a ninth binding). Neither is cheap.
+
 ## 2026-12-04 — Compound hull parts: they collide as native hulls do, on 8 storage buffers too (STE-3343 WC-10)
 
 `addCompound` takes `{ shape: 'hull', hull }` parts. A hull part collides through the native hull narrowphase
@@ -452,6 +635,72 @@ each 1-2 points), and the solver resolves 4 a step. What would remove it:
   more storage. emitStaged's compound variant finds a predecessor by the first key's child pair, so it would need
   per-point predecessors; the largest change of the three.
 The page states the residual; nothing here is built.
+
+## 2026-12-04 — The three-destruction collapse bench on our solver: the building does not stand for 1 s at 10 iterations (66 joints broken, 436 bodies down 0.5 m); it stands at 11; about 1,805 of 3,954 joints broken at 10 s against their 1,342 (STE-3664)
+
+Source: branch `ste-3664-collapse-bench` from `main` at `4341df1`, `scripts/collapse-bench.ts`. The scene is
+three-destruction's `bench/collapse-building.json` (sbobyn/three-destruction#171; read from their `main` at
+`6a9a074`, byte-identical to the merge `538d06a`; not copied here). Their `docs/bench-scene.md` gives the
+impulse formula. The file is in kg, N and m, z up. An impulse's `point` is a fixed world point from the rest
+pose, used as that world point at its step. Dawn (`apple · metal-3`),
+M4 Max. Nothing here is for the M1 or the GTX 1080.
+
+- Scene: one six-storey building, z up, dt 1/60, 600 steps.
+  - 1,909 bodies (1 fixed), of which 54 are hulls in 4 shapes.
+  - 3,954 ball joints with `fracture`.
+  - 48 impulses, the first after 1 s.
+- Mapping. Nothing was refused; nothing was mapped approximately except as listed.
+  - Hulls collide natively (`requireHulls`, `capabilities.hullCollisions` "native"), not as boxes.
+    Each uses the file's mass and principal inertia. A hull's points are already in its principal
+    frame, so it is placed with no centre or rotation offset.
+  - `fracture` becomes `breakForce` (N) and `fractureLinear` becomes `breakOnPull`, as the scene
+    loader maps them. A ball joint has no angular row, so it breaks on its pull only. Its
+    `torqueArm` is ignored: the World works out its own.
+  - Impulses use `applyImpulse(impulse, point)` (N·s at a world point) before step `step`.
+- Worked around: the World loader (`src/scene/world3d.ts`) refuses hull bodies.
+  - The script checks the rest of the file with `worldUnsupported` (hulls relabelled as boxes).
+  - It then makes the bodies itself in the loader's order, with `addHull`.
+  - Suggested follow-up: hulls in the World loader. That would change two refusal assertions,
+    `tests/scene-spec-v3.test.ts` and `tests-gpu/scene-spec-v3.gpu.test.ts`.
+- **At our defaults (10 iterations) the building does not stand.** At 1 s, before the first impulse:
+  - 66 joints broken; 436 bodies down 0.5 m or more (28 columns, 16 slabs, 70 walls, 304 crates,
+    18 cornices).
+  - Median drops: columns 9.3 cm, walls 17.4 cm, cornices 23.7 cm.
+  - The roof is at 18.726 m, from 19.075 m.
+  - Identical in two runs.
+  - Their engine let it fall too, with hard joints at 2 substeps × 7 iterations; the standing weight
+    goes through contact.
+- **The smallest setting that makes it stand: `iterations: 11`.** No default changed. At 1 s:
+  - 0 joints broken, 0 bodies down 0.5 m.
+  - Median settling: 6.0 cm for columns, slabs and crates; 11.4 cm for walls; 16.8 cm for cornices.
+  - Roof at 18.984 m.
+
+  The threshold is sharp, between 10 and 11. Other settings at 1 s:
+  - 12, 14, 16, 20 and 40 iterations stand (roof 18.98–19.00 m).
+  - At 10 iterations, the opt-in joint tuning of STE-3697 holds the bodies up but breaks joints:
+    - `alpha 0.9`: 9 joints broken, 0 bodies down;
+    - `loadPenalty 0.5`: 31 broken, 0 down;
+    - `alpha 0.9` with `loadPenalty 2`: 656 broken, 0 down.
+- Joints broken (theirs: 0 at 1 s, 1,342 at 10 s):
+
+  | Iterations | 1 s | 2 s | 3 s | 4 s | 10 s | Bodies down at 10 s | Roof at 10 s |
+  |---|---|---|---|---|---|---|---|
+  | 10 | 66 | 538 | 1,514 | 1,795 | 1,806 | 1,764 | 4.46 m |
+  | 11 | 0 | 314 | 1,358 | 1,780 | 1,805 | 1,757 | 4.74 m |
+
+  We break about a third more than they do. After the impulses the collapse runs to the ground
+  either way.
+- Step time, on a busy machine. A 90-minute wait for a GPU free of other agents' node jobs never
+  found one, and one other process ran above 20 % CPU throughout. So these are not quiet-GPU numbers:
+
+  | Iterations | Median (each step waited for) | p95 | Worst | First second median | Pipelined mean |
+  |---|---|---|---|---|---|
+  | 10 | 8.16 ms | 8.97 ms | 30.2 ms (step 180) | 5.86 ms | 6.18 ms |
+  | 11 | 8.10 ms | 8.79 ms | 36.4 ms (step 217) | 6.15 ms | 5.88 ms |
+
+  "Pipelined" waits every 10 steps. The worst steps fall after the first impulses, when contacts
+  grow. Earlier runs under heavier load gave medians of 8.8 and 9.4 ms.
+- Nothing went non-finite.
 
 ## 2026-12-04 — A particle contact margin: rigid bodies sit on cloth instead of half a radius into it; 0.1 of the radius meets the one-prop bound for the plate, not for smaller, heavier bases (STE-3723)
 
@@ -1385,6 +1634,7 @@ meeting a compound still collide as the contacts module collides them (the refer
 steps (the first attempt), adaptive storage never learned of the overflow, staged manifolds were dropped every step
 and the pile blew apart (998 bodies moving, up to 10 m/s): a World holding many compounds must read back, as every
 adaptive World must; slice 4's page reads each frame. ms/step at 1k and 10k compounds are slice 4's.
+
 ## 2026-12-04 — A ball through a mesh wall: the trust region bounds the move and the turn separately; count-based chaotic bounds (STE-3702)
 
 What was run: static-mesh case 4's pour (4,096 spheres of 0.1 m into a room of 10,800 triangles, seed 29, read every

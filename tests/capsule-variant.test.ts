@@ -140,17 +140,35 @@ const GUARDED_FINGERPRINTS: Record<string, [string, number]> = {
   'particles, 8 storage buffers': ['a3b2a27dd3172f522f6ba9711458d88e922c6ac7e08bfea78fa63ee8cbb32369', 4907],
 };
 
+/**
+ * 2026-12-04, lead-authorised: update guard and hull vertex contacts on by default, STE-3702. MAIN_FINGERPRINTS and
+ * GUARDED_FINGERPRINTS are now those of the update guard's and hull vertex contacts' opt-outs (OPT_OUT, asserted to
+ * reproduce them exactly); these are the default World's, whose solve modules hold the guard's lines (and the
+ * native-hull Worlds' hull contacts modules the vertex rows, when a hull is made).
+ */
+const OPT_OUT = { stability: { updateGuard: false }, hullVertexContacts: false };
+const DEFAULT_FINGERPRINTS: Record<string, [string, number]> = {
+  'adaptive, 8 storage buffers': ['e5d92cf4140a5e6f34990b01ed0ee9b515cde5e22869ee4593a97f43dc266921', 3020],
+  'adaptive, 9 storage buffers (native hulls)': ['e65b576b71ae08b96753cfe90a4de2acc9ce6948e524f9b74892a3e0e79c113b', 3025],
+  'fixed storage, 9 storage buffers': ['432d85d2faa894393f06a3003950716d807d5990132c4c3e7560ac1f96f0db99', 2964],
+  'particles, 8 storage buffers': ['28420fe43a60863d262fc12c81aa7562308e9b6162bf83e5a62306d536f5ac26', 4907],
+};
+
 test('a World that never adds a capsule makes, writes, compiles and dispatches what origin/main did', async () => {
   for (const [name, [storage, extra]] of Object.entries(SCENARIOS)) {
     // Without the overflow guard: origin/main's log exactly
-    const { log } = await noCapsuleWorld(storage, { ...extra, contactOverflowGuard: false });
-    assert.deepEqual((await noCapsuleWorld(storage, { ...extra, contactOverflowGuard: false })).log, log, `${name}: deterministic`);
+    const { log } = await noCapsuleWorld(storage, { ...extra, contactOverflowGuard: false, ...OPT_OUT });
+    assert.deepEqual((await noCapsuleWorld(storage, { ...extra, contactOverflowGuard: false, ...OPT_OUT })).log, log, `${name}: deterministic`);
     assert.deepEqual([sha(log.join('\n')), log.length], MAIN_FINGERPRINTS[name], name);
     assert.ok(log.some((line) => line.startsWith('module ') && line.includes('fn trace(')), `${name}: the raycast module is in the log`);
     // The default World: the same, with the guard
-    const guarded = (await noCapsuleWorld(storage, extra)).log;
-    assert.deepEqual((await noCapsuleWorld(storage, extra)).log, guarded, `${name}, guarded: deterministic`);
+    const guarded = (await noCapsuleWorld(storage, { ...extra, ...OPT_OUT })).log;
+    assert.deepEqual((await noCapsuleWorld(storage, { ...extra, ...OPT_OUT })).log, guarded, `${name}, guarded: deterministic`);
     assert.deepEqual([sha(guarded.join('\n')), guarded.length], GUARDED_FINGERPRINTS[name], `${name}, guarded`);
+    // The default World: the same, with the update guard and hull vertex contacts too
+    const plain = (await noCapsuleWorld(storage, extra)).log;
+    assert.deepEqual((await noCapsuleWorld(storage, extra)).log, plain, `${name}, default: deterministic`);
+    assert.deepEqual([sha(plain.join('\n')), plain.length], DEFAULT_FINGERPRINTS[name], `${name}, default`);
   }
 });
 

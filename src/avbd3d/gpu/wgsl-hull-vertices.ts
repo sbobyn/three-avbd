@@ -1,8 +1,8 @@
-// Opt-in hull vertex contacts (STE-3702, docs/FINDINGS.md 2026-12-04 "Hull face contacts drop vertices"): a variant
-// of the hull narrowphase (./wgsl-hull.ts hullFaceContact) in every contacts module that holds it, made by
-// rewriting one block of its text (as ./wgsl-body-inertia.ts does the solve module's). A solver without the option
-// compiles the modules it did, byte for byte. The rewrite names the exact block it extends and fails loudly if a
-// later edit of ./wgsl-hull.ts moved it.
+// Hull vertex contacts (STE-3702, docs/FINDINGS.md 2026-12-04 "Hull face contacts drop vertices"; on by default since
+// 2026-12-04, layout.ts HULL_VERTEX_CONTACTS): a variant of the hull narrowphase (./wgsl-hull.ts hullFaceContact) in
+// every contacts module that holds it, made by rewriting one block of its text (as ./wgsl-body-inertia.ts does the
+// solve module's). A solver with `hullVertexContacts: false` compiles the modules of before, byte for byte. The
+// rewrite names the exact block it extends and fails loudly if a later edit of ./wgsl-hull.ts moved it.
 //
 // A face contact clips one incident face, the other shape's most anti-parallel among those with its deepest
 // vertex, to the reference face, and keeps the clipped points behind the reference plane. Every vertex behind the

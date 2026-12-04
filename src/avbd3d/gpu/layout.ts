@@ -443,13 +443,22 @@ export const PARAM_WORDS = 48;
 export const UP_AWARE_CONTACT_BASIS = false;
 
 /**
- * The default of GpuSolverOptions.stability.updateGuard (STE-3702, ./wgsl-stability.ts): a body whose primal update is
- * not finite, moves it more than MAX_ITERATION_MOVE or leaves a rotation that is not unit is put back to its previous
- * iterate (docs/FINDINGS.md 2026-12-04 "Non-finite positions"). On, every default World's solve module text changes
- * (28 CPU module-text fingerprint tests) and no GPU test's outcome does; off until the lead authorises re-recording
- * those: false gives the shader text of before.
+ * The default of GpuSolverOptions.stability.updateGuard (STE-3702, STE-3703, ./wgsl-stability.ts): a body whose primal
+ * update or step prediction is not finite, moves it more than MAX_ITERATION_MOVE or leaves a rotation that is not unit
+ * is put back, and a particle whose update is not sane likewise (docs/FINDINGS.md 2026-12-04 "Non-finite positions",
+ * "The update guard covers the step's prediction and the particle primal"). On by default since 2026-12-04
+ * (lead-authorised, STE-3702); `stability: { updateGuard: false }` compiles the shader text of before.
  */
-export const BODY_UPDATE_GUARD = false;
+export const BODY_UPDATE_GUARD = true;
+
+/**
+ * The default of GpuSolverOptions.hullVertexContacts (STE-3702, ./wgsl-hull-vertices.ts): a hull's face contact also
+ * keeps the incident shape's vertices behind the reference face that the one clipped face leaves out, so irregular
+ * hulls rest on their lowest vertices instead of sinking (docs/FINDINGS.md 2026-12-04 "Hull face contacts drop
+ * vertices"). On by default since 2026-12-04 (lead-authorised, STE-3702) where the contact shaders are built in;
+ * `hullVertexContacts: false` compiles the contacts modules of before.
+ */
+export const HULL_VERTEX_CONTACTS = true;
 
 /** The largest move one primal iteration may make under the update guard (m): far past any correction a scene asks for. */
 export const MAX_ITERATION_MOVE = 1e3;
