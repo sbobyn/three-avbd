@@ -1365,15 +1365,24 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
 - **Small, fast bodies** (2026-12-04, STE-3702): a body that travels more than its own thickness in a step (a
   0.1 m box or hull falling at 6-8 m/s at dt 1/60) can tunnel through the floor or, squeezed in a pile, leave at
   tens of m/s; the CPU reference does the same (contacts come from the step's start; there are no speculative
-  contacts yet, WC-12). `World.create({ dt: 1 / 120 })` (twice the steps) lost none of 4,096 such cubes or of the
-  WC-6 hull pour where dt 1/60 lost 4-109 and 104. `world.solver.params.alpha` (default 0.99, the share of a step's
-  starting penetration left uncorrected) at 0.95 recovers a box that lands 2-3 cm deep within 1 s instead of
-  several. [FINDINGS](FINDINGS.md#2026-12-04--hull-and-box-contact-stability-small-fast-bodies-deep-landings-and-the-y-up-contact-basis-ste-3702);
+  contacts yet, WC-12). For boxes, `World.create({ dt: 1 / 120 })` (twice the steps) is the remedy: 4,096 boxes of
+  0.12-0.2 m poured into a closed room lose 1 instead of 100-107 (`tests-gpu/small-fast-bodies.gpu.test.ts`).
+  It does **not** fix 0.1 m hulls as light as a 0.1 m tetrahedron (1.7e-4 kg): those still launch at thousands of
+  m/s at dt 1/120 (the WC-6 first-run pour through World: 87-178 lost; the 4,096-body pour seeded from the reference
+  lost 0-1, an earlier version of this note quoted that one), and no remedy measured so far does (FINDINGS
+  2026-12-04 "Friction anisotropy and deep-contact recovery"). `world.solver.params.alpha` (default 0.99, the share
+  of a step's starting penetration left uncorrected) at 0.95 recovers a box that lands 2-3 cm deep within 1 s
+  instead of several. The CPU reference has opt-in deep-contact recovery for measurement (`Solver.deepAlpha`,
+  `deepDepth`, `depenetrationSpeed`; ../src/avbd3d/ref/solver.ts), not on the GPU. [FINDINGS](FINDINGS.md#2026-12-04--hull-and-box-contact-stability-small-fast-bodies-deep-landings-and-the-y-up-contact-basis-ste-3702);
   `scripts/contact-stability.ts` reproduces each case.
 - **Contact basis** (2026-12-04, STE-3702): `layout.ts` `UP_AWARE_CONTACT_BASIS` (off) builds every contact's
   tangent basis in a frame whose z is the solver's up (`params.up`), so a y-up World's resting normals are not on
   `orthonormal()`'s branch boundary; with z up (reference-seeded scenes) it is `orthonormal()` bit for bit. Off
-  until its fingerprint changes are authorised (same FINDINGS entry).
+  until its fingerprint changes are authorised (same FINDINGS entry). On its own it makes sliding friction
+  direction-dependent in a y-up World as it already is with z up: with `massPenalty` (default on) friction rows ramp
+  per tangent axis from a penalty far below the normal row's, so a box at 3 m/s on a floor stops after 1.12-1.32 m
+  depending on its heading (Coulomb: 0.90 m); see FINDINGS 2026-12-04 "Friction anisotropy and deep-contact
+  recovery".
 - **Experimental box witness** (`world.solver.params.deepestBoxWitness`, default `false`):
   protects the deepest fresh box-face contact from retained sticking-anchor replacement.
   Built-in contact shaders only; does not add contacts or change the reference solver.
