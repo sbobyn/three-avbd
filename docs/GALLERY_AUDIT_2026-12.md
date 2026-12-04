@@ -12,7 +12,7 @@ by typecheck, build and tests only.
    under "Results and benchmarks"; diagnostics sat beside showpieces. It is now nine sections with one card per paper
    figure, a VBD comparison section, and diagnostic tools listed after each section's showpieces.
 2. **No thumbnail showed the demo.** All 32 pictures were hand-drawn SVG illustrations (labelled as such). There is
-   now a capture recipe for 30 of 38 entries, a capture mode on the pages, and a tool that captures them on a hardware
+   now a capture recipe for 32 of 40 entries, a capture mode on the pages, and a tool that captures them on a hardware
    GPU. The gallery shows a capture only when it was made from the current recipe and keeps the labelled illustration
    otherwise. **No capture has been made yet**; the 8 entries without a recipe say why.
 3. **Navigation was ad hoc.** Every page had a "Demo gallery" link, but in five different places and styles (inside
@@ -27,7 +27,7 @@ by typecheck, build and tests only.
 
 ## Pages
 
-23 built demo pages plus the gallery (`examples/index.html`). `examples/startup-profile.html` is a dev-only probe,
+25 built demo pages plus the gallery (`examples/index.html`); the two showcase pages arrived on `main` (#145) during this work and are included. `examples/startup-profile.html` is a dev-only probe,
 not a Vite input, not listed and not changed. "Way back (before)" is where the page's gallery link was.
 
 | Page | What it shows | Solver, dim | Paper figure | Scene selector | Way back (before) | Problems found |
@@ -55,10 +55,12 @@ not a Vite input, not listed and not changed. "Way back (before)" is where the p
 | `examples/paper-cases.html` | Fig. 2 and Fig. 4 spring-ratio cases, AVBD/VBD switch | CPU ref AVBD and VBD, 3D | Figs. 2 and 4 | `<select id="case">` + mode radios, no URL | Note card | Filed under "Results and benchmarks"; no deep link to a figure |
 | `examples/interlocking-rapier.html` | Interlocking rings, Rapier baseline | Rapier, 3D | — | none | Top paragraph | — |
 | `examples/interlocking-avbd.html` | Same intent in AVBD SDF | AVBD + SDF, 3D | — | none | Top paragraph | — |
+| `examples/showcase-scale.html` | 1,000 to 500,000 bodies in an arena | AVBD GPU, 3D | — | count slider, no URL | Note card | Filed under "Build with the library" |
+| `examples/showcase-mass-ratio.html` | 64 towers carrying slabs 10–10,000× heavier | AVBD GPU, 3D | — | ratio control, no URL | Note card | Same |
 
 ## Catalogue entries
 
-32 entries before, 38 after. Thumbnail "before" is always a hand-drawn illustration (or the new placeholder);
+32 entries at `bc525ce`, 34 on `main` after the showcase pages (#145), 40 after. Thumbnail "before" is always a hand-drawn illustration (or the new placeholder);
 "recipe" is what the capture tool will record.
 
 | Entry (new id) | New section | Page(s) | Figure | Recipe | Change |
@@ -84,6 +86,8 @@ not a Vite input, not listed and not changed. "Way back (before)" is where the p
 | `particle-sheet` | Particles and sheets | `examples/particle-sheet.html` | — | loop | Moved from library |
 | `flag-pole` | Particles and sheets | `examples/flag-pole.html` | — | still | Moved from library |
 | `flag-wind` | Particles and sheets | `/` Flag in the Wind | — | loop | Split out of `paper-3d` (no figure) |
+| `showcase-scale` | Scale | `examples/showcase-scale.html` | — | loop | Moved from library |
+| `showcase-mass-ratio` | Scale | `examples/showcase-mass-ratio.html` | — | still | Moved from library |
 | `scale-3d` | Scale | `/` 4 scenes | — | still, Box Columns | — |
 | `paintings-3d` | Scale | `/` 2 scenes | — | still | Moved from "Large GPU scenes" |
 | `scale-2d` | Scale | `2d.html` 11 scenes | — | loop, Wrecking Ball | — |
@@ -117,7 +121,7 @@ not a Vite input, not listed and not changed. "Way back (before)" is where the p
 
 ## Dead or confusing entries
 
-No dead links: the existing deployed-link test passes for all 24 built pages. Confusing ones:
+No dead links: the existing deployed-link test passes for all 26 built pages. Confusing ones:
 - `pose-playback`, `quality-runner`, `bench-3d`, `bench-2d` show nothing useful until you act; their cards say so and
   they carry no capture recipe.
 - "Large GPU scenes" mixed paper figures, paintings, scale tests and the Custom scene; "Results and benchmarks" held
@@ -146,7 +150,7 @@ No dead links: the existing deployed-link test passes for all 24 built pages. Co
 | SDF collisions | 6 | Experimental nonconvex work, one place |
 | Rigid bodies: contacts, joints, breaking | 5 | The authors' demo scenes, 3D and 2D |
 | Particles and cloth-like sheets | 3 | Particles and plate sheets, labelled as not cloth |
-| Scale | 4 | Size tests and paintings; room for the pending showcase pages (`showcase-scale`, `showcase-mass-ratio`) |
+| Scale | 6 | The two showcase pages first, then size tests, paintings and the Custom scene |
 | Build with the library | 6 | Copyable code |
 | Comparisons with Rapier | 4 | Paired study first, then diagnostic tools |
 | Benchmarks and results | 3 | Timing tools and recorded results |

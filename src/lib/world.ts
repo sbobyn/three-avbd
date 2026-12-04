@@ -10,7 +10,7 @@ import type { SdfCollisionBridge } from '../avbd3d/gpu/sdf-bridge.ts';
 import * as THREE from 'three/webgpu';
 import { releaseStorageAttribute } from './storage.ts';
 import { bodyFields, copyBodyPatch, observedField, assignBodyPatch, type BodyField, type BodyPatch } from './body-commands.ts';
-import { checkBodyMaterial, checkBodySize, checkDamping, checkDelta, checkDt, checkEffectiveDamping, checkEffectiveGravity, checkGravity, checkGravityScale, checkIterations, checkMaxSubsteps, checkRadius, checkSensor, type BodyDamping, type DampingOptions } from './world-validation.ts';
+import { checkBodyMaterial, checkBodySize, checkDamping, checkDelta, checkDt, checkEffectiveDamping, checkEffectiveGravity, checkGravity, checkGravityScale, checkIterations, checkHalfLength, checkMaxSubsteps, checkRadius, checkSensor, type BodyDamping, type DampingOptions } from './world-validation.ts';
 import { deviceCapabilities, worldCapabilities, checkRequiredHulls, type WorldCapabilities } from './capabilities.ts';
 import { BodyReset } from '../avbd3d/gpu/body-reset.ts';
 import { BodyDisabledError, BodyLifecycleError, UnsupportedLifecycleError, checkEnabled, resetBodyPatch } from './lifecycle.ts';
@@ -20,19 +20,20 @@ import { COLOR_WG } from '../core/gpu-layout.ts';
 import { decodeJoint, type JointState } from '../avbd3d/gpu/joints.ts';
 import { checkBreakBend, GpuSolver3D, gpuParams3D, unitRotation, type GpuCounters3D, type GpuStepOptions } from '../avbd3d/gpu/solver.ts';
 import { Particle, Rigid } from '../avbd3d/ref/body.ts';
+import { Capsule } from '../avbd3d/ref/capsule.ts';
 import { Solver } from '../avbd3d/ref/solver.ts';
 import { convexHull, hull, type HullShape, sphere } from '../avbd3d/shapes.ts';
 import { BodyIds, RetiredBodies, assertOwner, sameReadStep, orderedEvents } from './identity.ts';
 import { BEGIN, ContactWatch } from './contacts.ts';
 import { addImpulse, noPush, Pusher, type Pushes } from './push.ts';
-import { type Ray, Raycaster } from '../avbd3d/gpu/raycast.ts';
+import { makeRaycastWGSL, type Ray, Raycaster } from '../avbd3d/gpu/raycast.ts';
 import { QuerySnapshot, checkSnapshotOptions, type QuerySnapshotOptions } from './query-snapshot.ts';
 import { resolveFixedStorage, StorageCapacityError, type FixedStoragePlan, type WorldStorageOptions } from '../avbd3d/gpu/storage-budget.ts';
 import { AnalyticField, type Field } from '../avbd3d/ref/sdf/shapes.ts';
 import { snapshotSdfField } from '../avbd3d/gpu/sdf-snapshot.ts';
 import type { CollisionParams } from '../avbd3d/ref/sdf/manifold.ts';
 import { packMatrices, packPoses } from './target-poses.ts';
-import { Attachment, DistanceConstraints, ParticleSet, Target, TargetGroup, type AttachOptions, type DistanceEnd, type DistanceOptions, type ParticleOptions, type PlacedEnd, type TargetPose } from './particles.ts';
+import { Attachment, DistanceConstraints, ParticleSet, Target, TargetGroup, type AttachmentInfluence, type AttachOptions, type DistanceEnd, type DistanceOptions, type ParticleOptions, type PlacedEnd, type Skin, type TargetPose } from './particles.ts';
 
 export type Vec3 = [number, number, number];
 /** A unit quaternion, x y z w (as THREE.Quaternion's toArray). */
@@ -134,6 +135,17 @@ export interface BoxOptions extends BodyOptions {
 
 export interface SphereOptions extends BodyOptions {
   radius: number;
+}
+
+/**
+ * A capsule (STE-3340): the points within `radius` of a segment along the body's local y axis, from
+ * -halfLength to +halfLength (0: a sphere's shape, still collided as a capsule). Its size is its
+ * bounding box, [2 radius, 2 (halfLength + radius), 2 radius]; mass and inertia are a solid cylinder's
+ * with two hemispherical caps.
+ */
+export interface CapsuleOptions extends BodyOptions {
+  radius: number;
+  halfLength: number;
 }
 
 /**
@@ -321,10 +333,10 @@ export class Body {
   readonly world: World;
   /** The body's slot in the GPU buffer (for custom shaders): stable for its life. */
   readonly index: number;
-  readonly shape: 'box' | 'sphere' | 'hull';
+  readonly shape: 'box' | 'sphere' | 'hull' | 'capsule';
   /** A hull body's shape (its vertices and faces in the body's own frame). */
   readonly hull: HullShape | null;
-  /** Full widths (a sphere's: its diameter on every axis; a hull's: its bounds on its principal axes). */
+  /** Full widths (a sphere's: its diameter on every axis; a hull's: its bounds on its principal axes; a capsule's: its bounding box, [2r, 2(h + r), 2r]). */
   readonly size: Vec3;
   readonly density: number;
   readonly massProperties?: Readonly<{ mass: number; moments: Readonly<Vec3> }>;
@@ -355,7 +367,7 @@ export class Body {
   owner: Reservation | null = null;
 
   /** @internal Made by World.addBox / addSphere. */
-  constructor(world: World, index: number, shape: 'box' | 'sphere' | 'hull', size: Vec3, options: BodyOptions, hullShape: HullShape | null = null) {
+  constructor(world: World, index: number, shape: 'box' | 'sphere' | 'hull' | 'capsule', size: Vec3, options: BodyOptions, hullShape: HullShape | null = null) {
     if (options.massProperties) {
       const { mass, moments } = options.massProperties;
       if (!Array.isArray(moments) || moments.length !== 3 || ![mass, ...moments].every(v => Math.fround(v) > 0 && Number.isFinite(Math.fround(v)))) throw new Error('Mass and principal moments must be finite and positive');
@@ -604,6 +616,19 @@ function targetPose(pose: TargetPose, what: string): { position: Vec3; rotation:
   }
   if (!patch.position) throw new TypeError(`${what}: a pose has a position`);
   return { position: patch.position as Vec3, rotation: (patch.rotation as Quat | undefined) ?? [0, 0, 0, 1] };
+}
+
+/** Whether `attach`'s `to` is a skin (an object with `targets`, not a Target, Body or point). */
+const isSkin = (to: unknown): to is Skin => to !== null && typeof to === 'object' && !Array.isArray(to) && !(to instanceof Target) && !(to instanceof Body) && 'targets' in (to as object);
+
+/** A skinned point: Σ wᵢ Tᵢ(localᵢ) at the targets' poses (`stepped`: as their records hold them when the next step starts). */
+function skinPoint(targets: readonly Target[], influences: readonly AttachmentInfluence[]): Vec3 {
+  const out: Vec3 = [0, 0, 0];
+  for (const i of influences) {
+    const p = transformPoint(targets[i.target].stepped, i.local);
+    for (let c = 0; c < 3; c++) out[c] += i.weight * p[c];
+  }
+  return out;
 }
 
 /** A pose applied to a point in its frame. */
@@ -864,6 +889,8 @@ export class World {
   private readonly forces = new Map<Body, Pushes>();
   private readonly pusher: Pusher;
   private raycaster: Raycaster | null = null;
+  /** The capsule variant of the raycaster, made on the first raycast after a capsule (STE-3340). */
+  private capsuleRaycaster: Raycaster | null = null;
   /** The last readback of each body's record, and the write count it was issued at (-1: never read). */
   private readonly snapshot: Float32Array;
   private readonly readAt: Float64Array;
@@ -1088,6 +1115,7 @@ export class World {
     if (this.pendingWorldJoints.length || this.worldJoints.size) throw new Error('Remove world joints before enabling SDF collisions');
     if(this.fixed) throw new Error("SDF collisions need an adaptive-storage World: this one has storage.growth 'fixed'");
     if (this.maxParticles > 0 || this.maxTargets > 0) throw new Error('SDF collisions are not available in a World with particles (maxParticles) or kinematic targets (maxTargets): particles collide through the built-in narrowphase only');
+    if (this.liveCapsules()) throw new Error('SDF collisions do not collide capsules: remove them first (capsules collide through the built-in narrowphase only)');
     this.solver.assertBackendSwitchAllowed();
     await this.installSdfCollisions(bindings,params,broadphase);
   }
@@ -1218,6 +1246,20 @@ export class World {
   }
 
   /**
+   * Add a capsule (CapsuleOptions); null when the world is full. Collided exactly against boxes,
+   * spheres, particles and capsules by the capsule variant of the narrowphase, compiled here on the
+   * first capsule (a World that never adds one compiles nothing new). Refused, throwing before anything
+   * changes: with SDF collisions on or preparing, with a caller's contacts module or collision backend,
+   * and while a native hull is live or reserved (capsule-hull pairs are not collided: docs/API.md).
+   */
+  addCapsule(options: CapsuleOptions): Body | null {
+    this.assertLive('addCapsule');
+    const d = checkRadius(options.radius, 'addCapsule');
+    const h = checkHalfLength(options.halfLength, 'addCapsule');
+    return this.add('capsule', [d, 2 * h + d, d], options);
+  }
+
+  /**
    * Add a convex hull (of points, or a shape from convexHull); null when the world is full. It
    * collides as a hull where the device allows (World.hullsEnabled), else as its bounding box.
    */
@@ -1225,6 +1267,7 @@ export class World {
     this.assertLive('addHull');
     const shape = options.shape ?? (options.points ? convexHull(options.points) : null);
     if (!shape) throw new Error('addHull: no hull (pass a shape, or points that aren\'t flat or all in one place)');
+    if (this.solver.hulls && this.liveCapsules()) throw new Error('addHull: this World has live capsules, and capsule-hull pairs are not collided; remove the capsules first (docs/API.md "Capsules")');
     // The points' frame placed as asked (checked first); the body at the centre of mass, on the principal axes
     const pose = copyBodyPatch({ position: options.position, rotation: options.rotation });
     const q = pose.rotation ?? [0, 0, 0, 1];
@@ -1235,6 +1278,11 @@ export class World {
     const body = this.add('hull', shape.size, { ...options, position, rotation }, shape);
     if (body && this.capabilities.hullCollisions === 'box-fallback') this.warnOnce('hull-fallback', 'addHull: this GPUDevice supports only bounding-box hull collisions; use requireHulls: true to reject this fallback at World.create');
     return body;
+  }
+
+  /** A live capsule exists (capsules and native hulls are refused together). */
+  private liveCapsules(): boolean {
+    return this.slots.some((b) => b?.alive && b.shape === 'capsule');
   }
 
   /** Whether hulls collide as hulls (the device allows a ninth storage buffer per shader stage). */
@@ -1295,12 +1343,12 @@ export class World {
     } else if (active && hull && !this.solver.hulls) throw new Error('Native sensors cannot mix with fallback hulls');
   }
 
-  private add(shape: 'box' | 'sphere' | 'hull', size: Vec3, options: BodyOptions, hullShape: HullShape | null = null): Body | null {
+  private add(shape: 'box' | 'sphere' | 'hull' | 'capsule', size: Vec3, options: BodyOptions, hullShape: HullShape | null = null): Body | null {
     this.assertMutableTopology();
     if (options.enabled !== undefined) checkEnabled(options.enabled);
     if (options.enabled === false) this.assertLifecycle();
     // Everything checked (and copied) before a slot, an ID or a hull pin is taken
-    const what = shape === 'box' ? 'addBox' : shape === 'sphere' ? 'addSphere' : 'addHull';
+    const what = shape === 'box' ? 'addBox' : shape === 'sphere' ? 'addSphere' : shape === 'hull' ? 'addHull' : 'addCapsule';
     size = checkBodySize(size, what);
     checkBodyMaterial(options, what);
     if (options.gravityScale !== undefined) this.checkGravityScale(options.gravityScale, what);
@@ -1318,6 +1366,7 @@ export class World {
     const index = this.free.length ? this.free[this.free.length - 1] : this.solver.bodyCount + this.appends.length;
     if (index >= this.maxBodies) return null;
     if (this.bodyIds.remaining < 1) throw new Error('Body lifetime IDs exhausted');
+    if (shape === 'capsule') this.prepareCapsules();
     // Obtain the solver's exact capacity error before activating sensor resources.
     if (this.fixed && hullShape && this.solver.hulls && !this.solver.canPinHull(hullShape)) this.solver.pinHull(hullShape);
     this.prepareSensor(sensor, shape === 'hull');
@@ -1335,6 +1384,20 @@ export class World {
     if (this.free.length) this.free.pop();
     this.occupy(body);
     return body;
+  }
+
+  /**
+   * Refusals of a first or further capsule, then the capsule narrowphase compiled now (once), so the
+   * flush that uploads the capsule cannot fail on it. Throws before any slot or ID is taken.
+   */
+  private prepareCapsules(): void {
+    if (this.sdfState !== 'off') throw new Error('addCapsule: SDF collisions do not collide capsules; disable them first');
+    if (this.solver.activeCollisionBackend) throw new Error('addCapsule: capsules collide only through the built-in narrowphase, not a collision backend');
+    if (this.solver.customShaders) throw new Error('addCapsule: capsules need the built-in shaders (this World was made with custom shaders)');
+    if (this.solver.hulls && (this.slots.some((b) => b?.alive && b.shape === 'hull') || [...this.reservations].some((r) => r.state === 'active' && r.hull))) {
+      throw new Error('addCapsule: this World has live or reserved native hulls, and capsule-hull pairs are not collided; remove them first (docs/API.md "Capsules")');
+    }
+    this.solver.prepareCapsules();
   }
 
   /** Put a new body in its (free) slot: its full record, filters and report word go next flush. */
@@ -1382,6 +1445,7 @@ export class World {
     if (!this.fixed) return 'fixed-storage-required';
     if (this.sdfState !== 'off' || this.solver.activeCollisionBackend || this.solver.customShaders) return 'unsupported-backend';
     if (hull && !this.solver.hulls) return 'resource-limit';
+    if (hull && this.liveCapsules()) throw new Error('BodyPool.create: this World has live capsules, and capsule-hull pairs are not collided; remove the capsules first (docs/API.md "Capsules")');
     // Hull room held by removed bodies' records is freed when their parking writes are flushed
     if (!sensor && !this.solver.nativeSensorsActive && hull && !this.solver.canPinHull(hull)) this.flush();
     const tail = this.maxBodies - (this.solver.bodyCount + this.appends.length);
@@ -2027,10 +2091,20 @@ export class World {
    * lies exactly on the target's pose applied to `local` at the end of every step, with no lag; a
    * teleport puts it there at rest. Removing the attachment gives it back its mass, from rest. A
    * particle has at most one pin.
+   *
+   * Since D2-3 (2026-12-03, SKELETON_COUPLING_DESIGN §5.2-5.3): `to` may be a `Skin`, and each
+   * particle then follows the linear blend Σ wᵢ Tᵢ(localᵢ) of up to four targets (interpolated
+   * across the frame's steps before blending): a skinned pin (`'pin'`, exactly on the blend at the
+   * end of every step), or a world anchor at the blend, hard or ramped to a stiffness (a soft
+   * follow). `local` with a skin is each particle's point in each influence's frame, flat: 3
+   * numbers per influence slot (4 slots with `bones`, else one per target), default where the
+   * particle is now in each frame (so the blend starts on it). Removing any of its targets, its
+   * group or its set removes it.
    */
-  attach(set: ParticleSet, index: number | ArrayLike<number>, to: Target | Body | Vec3, options: AttachOptions = {}): Attachment {
+  attach(set: ParticleSet, index: number | ArrayLike<number>, to: Target | Body | Vec3 | Skin, options: AttachOptions = {}): Attachment {
     const what = 'attach';
     this.assertLive(what);
+    if (isSkin(to)) return this.attachSkin(set, index, to, options);
     const many = typeof index !== 'number';
     if (many && (index == null || typeof (index as ArrayLike<number>).length !== 'number' || (index as ArrayLike<number>).length < 1)) throw new TypeError(`${what}: index is a particle or a list of at least one`);
     const indices = many ? Array.from(index as ArrayLike<number>) : [index as number];
@@ -2090,6 +2164,70 @@ export class World {
     return attachment;
   }
 
+  /** attach to a Skin (D2-3): checked whole before anything changes. */
+  private attachSkin(set: ParticleSet, index: number | ArrayLike<number>, skin: Skin, options: AttachOptions): Attachment {
+    const what = 'attach';
+    const many = typeof index !== 'number';
+    if (many && (index == null || typeof (index as ArrayLike<number>).length !== 'number' || (index as ArrayLike<number>).length < 1)) throw new TypeError(`${what}: index is a particle or a list of at least one`);
+    const indices = many ? Array.from(index as ArrayLike<number>) : [index as number];
+    for (const i of indices) this.checkParticle(set, i, what);
+    if (new Set(indices).size !== indices.length) throw new RangeError(`${what}: a particle is listed twice`);
+    const pin = options.stiffness === 'pin';
+    const stiffness = pin ? 'pin' : constraintStiffness(options.stiffness ?? 'hard', what, true);
+    if (pin) for (const i of indices) if (set.pinHeld[i]) throw new Error(`${what}: particle ${i} is already held by a pin`);
+    // The targets: a live group of this World, or a list of live targets of it
+    const group = skin.targets instanceof TargetGroup ? skin.targets : null;
+    if (group && (group.world !== this || !group.alive)) throw new Error(`${what}: a skin's target group must be a live group of this World`);
+    const targets: readonly Target[] = group ? group.members : Array.isArray(skin.targets) ? skin.targets : [];
+    if (!targets.length) throw new TypeError(`${what}: a skin's targets are a TargetGroup or a list of at least one Target`);
+    for (const t of targets) if (!(t instanceof Target) || t.world !== this || !t.alive) throw new Error(`${what}: a skin's targets must be live targets of this World`);
+    // Influence slots per particle: 4 with bones (Three.js skinIndex/skinWeight), else one per target, shared
+    const bones = skin.bones;
+    const slots = bones === undefined ? targets.length : 4;
+    if (bones === undefined && targets.length > 4) throw new RangeError(`${what}: a skin without bones has 1 to 4 targets (each particle's influences); with more, give bones (4 per particle)`);
+    const weights = skin.weights;
+    const n = bones === undefined ? 1 : indices.length;
+    if (weights == null || typeof weights.length !== 'number' || weights.length !== slots * n) throw new TypeError(`${what}: a skin's weights are ${bones === undefined ? 'one per target' : '4 per particle'} (${slots * n})`);
+    if (bones !== undefined && (bones == null || typeof bones.length !== 'number' || bones.length !== 4 * indices.length)) throw new TypeError(`${what}: a skin's bones are 4 indices into its targets per particle (${4 * indices.length})`);
+    const given = options.local === undefined ? null : particleVectors(options.local as ArrayLike<number>, -1, `${what}: local (with a skin, x, y, z per influence slot, flat)`);
+    if (given && given.length !== 3 * slots * indices.length) throw new TypeError(`${what}: local with a skin is x, y, z per influence slot, ${slots} slots per particle, flat (${3 * slots * indices.length} numbers)`);
+    const influences: AttachmentInfluence[][] = indices.map((i, k) => {
+      const w = bones === undefined ? 0 : k;
+      let sum = 0;
+      const picked: { target: number; weight: number; slot: number }[] = [];
+      for (let s = 0; s < slots; s++) {
+        const weight = weights[w * slots + s];
+        if (!(typeof weight === 'number' && weight >= 0 && Number.isFinite(Math.fround(weight)))) throw new RangeError(`${what}: particle ${i}'s skin weights are finite numbers at least 0`);
+        if (weight === 0) continue;
+        const bone = bones === undefined ? s : bones[4 * k + s];
+        if (!(Number.isInteger(bone) && bone >= 0 && bone < targets.length)) throw new RangeError(`${what}: particle ${i}'s bone ${bone} is not an index into the skin's ${targets.length} targets`);
+        picked.push({ target: bone, weight, slot: s });
+        sum += weight;
+      }
+      if (!(sum > 0)) throw new RangeError(`${what}: particle ${i}'s skin weights sum to 0`);
+      // Its point in each frame: given, or where it is now in that frame (as the target's record holds it when the next step starts)
+      const p = given ? null : this.endPosition({ set, index: i });
+      return picked.map(({ target, weight, slot }) => {
+        let local: Vec3;
+        if (given) local = [given[3 * (k * slots + slot)], given[3 * (k * slots + slot) + 1], given[3 * (k * slots + slot) + 2]];
+        else {
+          const { position: x, rotation: q } = targets[target].stepped;
+          local = rotate([-q[0], -q[1], -q[2], q[3]], [p![0] - x[0], p![1] - x[1], p![2] - x[2]]);
+        }
+        return { target, weight: weight / sum, local };
+      });
+    });
+    const locals = influences.map((inf) => skinPoint(targets, inf));
+    const attachment = new Attachment(this, set, indices, null, locals, stiffness, { targets, influences });
+    for (const t of attachment.held) t.attachments.add(attachment);
+    if (pin) {
+      for (const i of indices) this.holdPin(set, i, true);
+      this.pins++;
+    }
+    this.pendingAttachments.push(attachment);
+    return attachment;
+  }
+
   /** The mass particle `i` of `set` has on the GPU: 0 while pinned by the set or held by a pin attachment. */
   private particleMass(set: ParticleSet, i: number): number {
     return set.pinned[i] || set.pinHeld[i] ? 0 : set.masses[i];
@@ -2106,7 +2244,7 @@ export class World {
     this.assertLive('Attachment.remove');
     attachment.markRemoved();
     this.pendingAttachments = this.pendingAttachments.filter((a) => a !== attachment);
-    if (attachment.to instanceof Target) attachment.to.attachments.delete(attachment);
+    for (const t of attachment.held) t.attachments.delete(attachment);
     const placed = this.attachments.delete(attachment);
     if (attachment.stiffness === 'pin') {
       this.pins--;
@@ -2347,8 +2485,8 @@ export class World {
       const joints = pending.filter((a) => a.stiffness !== 'pin');
       const specs = joints.flatMap((a) => a.indices.map((i, k) => {
         const to = a.to;
-        // A target's anchor starts where its record is as the step starts (the pass moves it from then on)
-        const rA = to instanceof Target ? transformPoint(to.stepped, a.locals[k]) : a.locals[k];
+        // A target's anchor starts where its record is as the step starts (the pass moves it from then on); a skin's at its blend there
+        const rA = a.skin ? skinPoint(a.skin.targets, a.skin.influences[k]) : to instanceof Target ? transformPoint(to.stepped, a.locals[k]) : a.locals[k];
         return { a: to instanceof Body ? to.index : -1, b: slot(a.set, i), rA, stiffness: stiffnessValue(a.stiffness as number | 'hard') };
       }));
       const slots = specs.length ? this.solver.appendParticleJoints(specs) : [];
@@ -2356,19 +2494,27 @@ export class World {
       for (const a of joints) {
         a.slots = slots.slice(n, (n += a.count));
         this.attachments.add(a);
-        if (a.to instanceof Target) a.slots.forEach((s, k) => this.solver.linkTarget((a.to as Target).index, { joint: s }, { position: a.locals[k] }));
+        if (a.skin) a.slots.forEach((s, k) => this.solver.linkSkin({ joint: s }, this.skinInfluences(a, k)));
+        else if (a.to instanceof Target) a.slots.forEach((s, k) => this.solver.linkTarget((a.to as Target).index, { joint: s }, { position: a.locals[k] }));
       }
       // Pins: mass 0, then the link that moves them
       for (const a of pending) {
         if (a.stiffness !== 'pin') continue;
         a.indices.forEach((i, k) => {
           this.solver.setParticleMass(a.set.offset + i, 0);
-          this.solver.linkTarget((a.to as Target).index, { particle: a.set.offset + i }, { position: a.locals[k] });
+          if (a.skin) this.solver.linkSkin({ particle: a.set.offset + i }, this.skinInfluences(a, k));
+          else this.solver.linkTarget((a.to as Target).index, { particle: a.set.offset + i }, { position: a.locals[k] });
         });
         a.linked = true;
         this.attachments.add(a);
       }
     }
+  }
+
+  /** A skinned attachment's particle k's influences as the solver takes them (target records). */
+  private skinInfluences(a: Attachment, k: number): { target: number; weight: number; position: Vec3 }[] {
+    const skin = a.skin!;
+    return skin.influences[k].map((i) => ({ target: skin.targets[i.target].index, weight: i.weight, position: i.local }));
   }
 
   /** The particle region's records into the particle snapshot. */
@@ -2766,6 +2912,7 @@ export class World {
     const r =
       parked ? new Rigid(this.scratch, [0.1, 0.1, 0.1], 0, 0, position)
       : body.shape === 'sphere' ? sphere(this.scratch, body.size[0] / 2, density, body.friction, position, velocity)
+      : body.shape === 'capsule' ? new Capsule(this.scratch, body.size[0] / 2, Math.max(body.size[1] / 2 - body.size[0] / 2, 0), density, body.friction, position, rotation, velocity)
       : body.solverHull ? hull(this.scratch, body.solverHull, density, body.friction, position, rotation, velocity)
       : new Rigid(this.scratch, body.size, density, body.friction, position, velocity);
     if (!parked && !fixed && body.massProperties) {
@@ -2803,8 +2950,10 @@ export class World {
     // A slot can be removed/reused while the query readback is pending.
     const queriedBodies=this.slots.slice(0,this.solver.bodyCount);
     const ignored = (options.ignore ?? []).filter(b => b.alive && queriedBodies[b.index] === b).map(b => b.index);
-    if(!this.sdfBridge) this.raycaster ??= new Raycaster(this.device);
-    const raw = await (this.sdfBridge ? this.sdfBridge.raycasts(rays, ignored, options.collidesWith ?? 0xffffffff) : this.raycaster!.cast(
+    // A World that has had a capsule casts with the capsule variant (made once); others with the module they always used
+    let caster: Raycaster | null = null;
+    if (!this.sdfBridge) caster = this.solver.hasCapsules ? (this.capsuleRaycaster ??= new Raycaster(this.device, makeRaycastWGSL(true))) : (this.raycaster ??= new Raycaster(this.device));
+    const raw = await (this.sdfBridge ? this.sdfBridge.raycasts(rays, ignored, options.collidesWith ?? 0xffffffff) : caster!.cast(
       this.solver.bodyBuffer,
       this.solver.hullStorage,
       this.solver.filterStorage,

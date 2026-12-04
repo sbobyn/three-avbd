@@ -157,6 +157,14 @@ export const SHAPE_HULL = 3;
  * never with another particle (D1-5: the particle variants of the broadphase and contacts modules).
  */
 export const SHAPE_PARTICLE = -1;
+/**
+ * A capsule (STE-3340, docs/SKELETON_COUPLING_DESIGN.md §3.3; ../ref/capsule.ts): radius r = size.x / 2,
+ * axis local y, half segment h = size.y / 2 - r, size.z = 2r (size is its bounding box) and moment.w its
+ * bounding radius h + r. Only the capsule variants of the contacts and raycast modules know it
+ * (./wgsl-capsule.ts, compiled when a solver first has one); the broadphase tests its bounding box. Not in
+ * PRELUDE_3D, so modules of solvers without capsules are unchanged.
+ */
+export const SHAPE_CAPSULE = -2;
 
 export const T_JOINT = 1;
 export const T_SPRING = 2;
@@ -218,6 +226,23 @@ export const LINK_BODY = 2;
  * with no rotation (2026-12-03, D2-2, docs/SKELETON_COUPLING_DESIGN.md §5.1).
  */
 export const LINK_PARTICLE = 3;
+/**
+ * Skinned links (2026-12-03, D2-3, docs/SKELETON_COUPLING_DESIGN.md §5.2): a point that is the
+ * linear blend Σ wᵢ Tᵢ(localᵢ) of up to SKIN_INFLUENCES targets, each interpolated across the
+ * frame's steps before blending. A head record, ids: kind (LINK_SKINNED_PIN or
+ * LINK_SKINNED_ANCHOR), the record of its first influence, the item (a pin's body slot or an
+ * anchor's joint slot, as LINK_PARTICLE and LINK_ATTACHMENT), the number of influences; local and
+ * localRot 0. Its influence records follow it, two influences each (LINK_INFLUENCE): ids: kind,
+ * target a, target b (0 when absent), 0; local: a's point in its target's frame xyz, w a's
+ * weight; localRot: b's the same. The pass skips influence records. Same 12-word stride.
+ */
+export const LINK_SKINNED_PIN = 4;
+/** A world anchor (as LINK_ATTACHMENT) at the skinned point: a hard or ramped attachment that follows the skin. */
+export const LINK_SKINNED_ANCHOR = 5;
+/** Two influences of the skinned link whose head points at this record (skipped by the pass). */
+export const LINK_INFLUENCE = 6;
+/** Influences a skinned link blends at most (as Three.js skinning). */
+export const SKIN_INFLUENCES = 4;
 
 export const FLAG_MATCH_NEAREST = 1;
 /** Prefer face axes over edge axes the way Box2D does (see wgsl-collision.ts collide). */

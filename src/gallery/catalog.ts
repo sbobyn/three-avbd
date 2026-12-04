@@ -364,6 +364,22 @@ export const ENTRIES: Entry[] = [
 
   // --- Scale -------------------------------------------------------------------------------------------------
   {
+    id: 'showcase-scale', title: 'How many bodies?', section: 'scale', kind: 'playable', solvers: ['avbd'], requires: 'webgpu', dimension: '3D',
+    description: 'Slide from 1,000 to 500,000 boxes and spheres poured into an arena, drawn straight from the solver; fire a heavy ball through the pile and read the frame time and steps per second.',
+    href: './showcase-scale.html', source: 'examples/showcase-scale.ts', thumb: 'showcase-scale.svg',
+    thumbAlt: 'A walled arena heaped with thousands of small boxes and spheres, a heavy ball arriving, and a slider above',
+    capture: { url: './showcase-scale.html', ready: { waitMs: 8000 }, ...LOOP },
+    limits: 'Starts at 20,000. The largest counts need a large GPU buffer limit and are slow on older GPUs. The public API has no GPU step timer, so the page shows frame time, steps per second and simulation speed.',
+  },
+  {
+    id: 'showcase-mass-ratio', title: 'Heavy on light', section: 'scale', kind: 'playable', solvers: ['avbd'], requires: 'webgpu', dimension: '3D',
+    description: 'Sixty-four towers of small blocks, each carrying a heavy slab 10 to 10,000 times the mass of one block: choose the ratio, see how far the slabs drift, then pull the supports out of a tower.',
+    href: './showcase-mass-ratio.html', source: 'examples/showcase-mass-ratio.ts', thumb: 'showcase-mass-ratio.svg',
+    thumbAlt: 'Three towers of small light blocks, each carrying a large dark slab; the right one has lost its lower supports and the slab is coming down',
+    capture: { url: './showcase-mass-ratio.html', ready: { waitMs: 6000 }, ...STILL },
+    limits: 'The ratio is the slab to ONE light block; each slab rests on sixteen piers, so each pier carries a sixteenth of it. A single column of blocks does not hold as much.',
+  },
+  {
     id: 'scale-3d', title: 'Scale tests in 3D', section: 'scale', kind: 'playable', solvers: ['avbd'], requires: 'webgpu', dimension: '3D',
     description: 'Push the body count: pile 32,000 boxes or stand 100,000 in columns, and read the step time in the timing panel.',
     href: '../index.html?scene=Box%20Pile%20(4k)', source: 'src/avbd3d/bench-scenes.ts', thumb: 'scale-3d.svg',

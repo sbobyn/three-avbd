@@ -11,7 +11,7 @@
 
 import { IA_CONTACTS, IA_PAIRS, IA_PREV, WORKGROUP_SIZE } from '../../core/gpu-layout.ts';
 import type { PrefixScan } from '../../core/scan.ts';
-import { broadphaseWGSL, contactsHullWGSL, contactsWGSL, makeBoxWitnessContactsWGSL, makeBroadphaseWGSL, makeParticleContactsWGSL, nativeSensorContactsHullWGSL, nativeSensorContactsWGSL, refsWGSL, sensorProofContactsWGSL } from './wgsl-collision.ts';
+import { broadphaseWGSL, contactsHullWGSL, contactsWGSL, makeBoxWitnessContactsWGSL, makeBroadphaseWGSL, makeCapsuleContactsWGSL, makeParticleContactsWGSL, nativeSensorContactsHullWGSL, nativeSensorContactsWGSL, refsWGSL, sensorProofContactsWGSL } from './wgsl-collision.ts';
 import { sensorPreparationWGSL } from './sensor-preparation.ts';
 import type { GpuCollisionBackend3D } from './solver.ts';
 
@@ -107,6 +107,8 @@ export class CollisionStage3D {
   private readonly particles: boolean;
   private readonly contactEntries: string[];
   private hullShaders = false;
+  /** The capsule narrowphase is compiled into every contacts module from now on (useCapsuleNarrowphase). */
+  private capsuleShaders = false;
   /** The contacts module carries the sensor preparation's contact key (the proof, or native sensors). */
   private sensorContacts: boolean;
   /** The box witness is the active narrowphase (useBoxWitness). */
@@ -155,6 +157,7 @@ export class CollisionStage3D {
 
   /** The built-in contacts module with the hull narrowphase, the sensors' contact key and the box witness as asked (the particle variant in a particle solver). */
   private contactsCode(hulls: boolean, sensors: boolean, witness: boolean): string {
+    if (this.capsuleShaders) return makeCapsuleContactsWGSL(hulls, sensors, witness, this.particles);
     if (this.particles) return makeParticleContactsWGSL(hulls, sensors, witness);
     if (witness) return makeBoxWitnessContactsWGSL(hulls, sensors);
     if (hulls) return sensors ? nativeSensorContactsHullWGSL : contactsHullWGSL;
@@ -204,6 +207,39 @@ export class CollisionStage3D {
   /** The args group, for the topology stage's argsColors dispatch. */
   get argsGroup(): GPUBindGroup {
     return this.groups.args;
+  }
+
+  /** Whether the contacts modules carry the capsule narrowphase (from the first capsule on). */
+  get capsules(): boolean {
+    return this.capsuleShaders;
+  }
+
+  /**
+   * Compile the capsule narrowphase on the first capsule (STE-3340): the contacts module's kernels, and
+   * the witness narrowphase if it is on, are remade with the capsule code over the current hull and
+   * sensor choices. Everything is made before anything is adopted, so a throw leaves the stage as it
+   * was. A caller's contacts module refuses capsules.
+   */
+  useCapsuleNarrowphase(): void {
+    if (this.capsuleShaders) return;
+    if (this.customContacts) throw new Error('Capsules need the built-in contact shaders: a caller\'s contacts module (shaders.contacts) does not collide them');
+    this.capsuleShaders = true;
+    try {
+      const d = this.device;
+      const module = d.createShaderModule({ code: this.contactsCode(this.hullShaders, this.sensorContacts, false) });
+      const layout = d.createPipelineLayout({ bindGroupLayouts: [this.layouts.contacts] });
+      const pipes: Record<string, GPUComputePipeline> = {};
+      for (const entryPoint of this.contactEntries) pipes[entryPoint] = d.createComputePipeline({ label: entryPoint, layout, compute: { module, entryPoint } });
+      const witnessNarrowphase = this.witness ? this.makeNarrowphase(this.contactsCode(this.hullShaders, this.sensorContacts, true)) : null;
+      Object.assign(this.pipes, pipes);
+      this.plainNarrowphase = pipes.narrowphase;
+      // (A witness pipeline made while off belonged to the module without capsules)
+      this.witnessNarrowphase = witnessNarrowphase;
+      if (witnessNarrowphase) this.pipes.narrowphase = witnessNarrowphase;
+    } catch (error) {
+      this.capsuleShaders = false;
+      throw error;
+    }
   }
 
   /** Compile the hull narrowphase on the first hull (never over a caller's contacts module). */

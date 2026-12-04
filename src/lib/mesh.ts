@@ -3,7 +3,7 @@
 // the vertex shader from the buffer the solver writes. No copies, no readback. ParticleMesh does
 // the same for the particle region (D1-7): one small sphere per particle slot.
 
-import { cross, instanceIndex, materialColor, normalGeometry, normalize, positionGeometry, select, storage, transformNormalToView, uint, varying } from 'three/tsl';
+import { abs, cross, instanceIndex, materialColor, max, min, normalGeometry, normalize, positionGeometry, select, sign, storage, transformNormalToView, uint, varying, vec3 } from 'three/tsl';
 import * as THREE from 'three/webgpu';
 import { B_POS, B_ROT, B_SIZE, BODY_FLOATS } from '../avbd3d/gpu/layout.ts';
 import type { HullShape } from '../avbd3d/shapes.ts';
@@ -64,11 +64,16 @@ export interface BodyMeshOptions {
    * Which bodies to draw: a shape (every body of it, as they come and go), a hull shape (every
    * body made from it), a list, or a test. Default: every box.
    */
-  bodies?: 'box' | 'sphere' | HullShape | Body[] | ((body: Body) => boolean);
+  bodies?: 'box' | 'sphere' | 'capsule' | HullShape | Body[] | ((body: Body) => boolean);
   /**
    * The shape drawn for each body, at unit size: scaled by the body's size (a unit box, or a
    * sphere of diameter 1, fits the body exactly). Default: a box, a sphere for 'sphere', the
-   * hull itself (hullGeometry) for a hull shape.
+   * hull itself (hullGeometry) for a hull shape, a unit capsule for 'capsule'.
+   *
+   * 'capsule' draws differently: a size would squash the caps, so the geometry is a unit capsule
+   * along y (radius 0.5, straight part y from -0.5 to 0.5, as THREE.CapsuleGeometry(0.5, 1)) whose
+   * straight part is stretched to the body's segment and whose caps are moved to its ends and
+   * scaled by its diameter only.
    */
   geometry?: THREE.BufferGeometry;
   /**
@@ -95,7 +100,9 @@ export class BodyMesh extends THREE.Mesh<THREE.InstancedBufferGeometry, THREE.No
     const which = options.bodies ?? 'box';
     const source =
       options.geometry ??
-      (which === 'sphere' ? new THREE.IcosahedronGeometry(0.5, 3) : isHull(which) ? hullGeometry(which) : new THREE.BoxGeometry(1, 1, 1));
+      (which === 'sphere' ? new THREE.IcosahedronGeometry(0.5, 3)
+        : which === 'capsule' ? new THREE.CapsuleGeometry(0.5, 1, 8, 16)
+        : isHull(which) ? hullGeometry(which) : new THREE.BoxGeometry(1, 1, 1));
     const geometry = new THREE.InstancedBufferGeometry();
     geometry.index = source.index;
     geometry.setAttribute('position', source.getAttribute('position'));
@@ -121,11 +128,23 @@ export class BodyMesh extends THREE.Mesh<THREE.InstancedBufferGeometry, THREE.No
     const pos = bodies.element(base.add(B_POS / 4));
     const rot = bodies.element(base.add(B_ROT / 4)) as unknown as Vec4;
     const size = bodies.element(base.add(B_SIZE / 4)).xyz as unknown as Vec3;
-    material.positionNode = rotate(rot, positionGeometry.mul(size)).add(pos.xyz);
-    // The normal turned with the body (worked out in the vertex stage, where the body's record
-    // is at hand, and interpolated); divided by the size first, so a stretched shape's normals
-    // stay square to its faces
-    material.normalNode = transformNormalToView(normalize(varying(rotate(rot, normalGeometry.div(size)))));
+    if (which === 'capsule') {
+      // A capsule's record (layout.ts SHAPE_CAPSULE): radius size.x / 2, half segment size.y / 2 - radius.
+      // The unit capsule's straight part (|y| <= 0.5) spans the segment; each cap keeps its shape,
+      // scaled by the diameter and moved to its end. Normals are the geometry's, turned.
+      const diameter = size.x;
+      const segment = max(size.y.sub(diameter), 0);
+      const y = positionGeometry.y;
+      const along = min(abs(y), 0.5).mul(segment).add(max(abs(y).sub(0.5), 0).mul(diameter)).mul(sign(y));
+      material.positionNode = rotate(rot, vec3(positionGeometry.x.mul(diameter), along, positionGeometry.z.mul(diameter))).add(pos.xyz);
+      material.normalNode = transformNormalToView(normalize(varying(rotate(rot, normalGeometry))));
+    } else {
+      material.positionNode = rotate(rot, positionGeometry.mul(size)).add(pos.xyz);
+      // The normal turned with the body (worked out in the vertex stage, where the body's record
+      // is at hand, and interpolated); divided by the size first, so a stretched shape's normals
+      // stay square to its faces
+      material.normalNode = transformNormalToView(normalize(varying(rotate(rot, normalGeometry.div(size)))));
+    }
     // Colour per body (setColor), else the material's own
     const paint = storage(this.colors, 'vec4', n).toReadOnly().element(body);
     material.colorNode = select(paint.w.greaterThan(0.5), paint.rgb, materialColor.rgb) as unknown as THREE.Node<'color'>;

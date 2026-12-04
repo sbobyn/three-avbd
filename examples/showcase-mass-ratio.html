@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en" data-demo-nav="example">
+  <head>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Heavy on light · three-avbd</title>
+    <link rel="stylesheet" href="./example.css" />
+    <link rel="stylesheet" href="./showcase.css" />
+    <script type="module" src="/src/gallery/demo-nav.ts"></script>
+  </head>
+  <body>
+    <aside class="note">
+      <h1><img src="/favicon.svg" width="28" height="28" alt="" style="vertical-align:middle;margin-right:8px">Heavy on light</h1>
+      <p>Sixty-four towers: a heavy slab on sixteen piers of small light blocks. Choose how many times heavier
+      the slab is than one block, up to 10,000:1, and watch it rest without sinking or shaking. Then pull a
+      tower's supports out and let the slab come down through them.</p>
+      <div class="row" id="ratios" role="group" aria-label="Mass ratio of slab to one light block"></div>
+      <div class="row"><button type="button" id="pull" disabled>Pull out supports (Space or click)</button>
+        <button type="button" id="reset" disabled>Rebuild (R)</button></div>
+      <div class="status" id="status" aria-live="off">Starting…</div>
+      <p class="caption" id="caption"></p>
+      <p><a href="./index.html">Demo gallery</a> · <a href="https://github.com/sbobyn/three-avbd/blob/main/examples/showcase-mass-ratio.ts">Source</a></p>
+    </aside>
+    <script type="module" src="./showcase-mass-ratio.ts"></script>
+  </body>
+</html>

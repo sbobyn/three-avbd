@@ -190,7 +190,7 @@ test('deployed-link check rejects repository-only targets and accepts built page
 });
 
 test('no built page links to a file the deployed site does not serve', () => {
-  assert.equal(PAGES.length, 24);
+  assert.equal(PAGES.length, 26);
   assert.deepEqual(PAGES.flatMap(page => deployedLinkProblems(page, read(page))), []);
 });
 
@@ -387,7 +387,7 @@ test('every entry has exactly one known section, valid tags, and entries are lis
     if (e.solvers.includes('rapier')) assert.equal(e.section, 'rapier', `${e.id}: Rapier entries are the comparisons`);
     if (e.solvers.includes('vbd')) assert.equal(e.section, 'vbd', `${e.id}: the VBD switch lives in its section`);
   }
-  // ENTRIES is in display order: sections contiguous and in SECTIONS order (the scale section waits for showcases too)
+  // ENTRIES is in display order: sections contiguous and in SECTIONS order
   const order = ENTRIES.map(e => sectionIds.indexOf(e.section));
   assert.deepEqual(order, [...order].sort((a, b) => a - b));
   assert.deepEqual(sectionIds, ['avbd-paper', 'vbd', 'sdf', 'rigid', 'particles', 'scale', 'library', 'rapier', 'results']);

@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en" data-demo-nav="example">
+  <head>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>How many bodies? · three-avbd</title>
+    <link rel="stylesheet" href="./example.css" />
+    <link rel="stylesheet" href="./showcase.css" />
+    <script type="module" src="/src/gallery/demo-nav.ts"></script>
+  </head>
+  <body>
+    <aside class="note">
+      <h1><img src="/favicon.svg" width="28" height="28" alt="" style="vertical-align:middle;margin-right:8px">How many bodies?</h1>
+      <p>Boxes and spheres poured into a walled arena, from 1,000 to 500,000, simulated and drawn on your GPU
+      with <code>World</code> and <code>BodyMesh</code>: the poses never leave the GPU. Pick a count, then fire a
+      heavy ball through the pile.</p>
+      <div class="row"><label for="count">Bodies</label><output id="countText" for="count"></output>
+        <input type="range" id="count" min="0" max="1000" step="1" disabled /></div>
+      <div class="row" id="presets" role="group" aria-label="Body count presets"></div>
+      <div class="row"><button type="button" id="fire" disabled>Fire a heavy ball (Space or click)</button></div>
+      <div class="status" id="status" aria-live="off">Starting…</div>
+      <p class="caption" id="caption"></p>
+      <p><a href="./index.html">Demo gallery</a> · <a href="https://github.com/sbobyn/three-avbd/blob/main/examples/showcase-scale.ts">Source</a></p>
+    </aside>
+    <script type="module" src="./showcase-scale.ts"></script>
+  </body>
+</html>
