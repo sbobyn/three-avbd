@@ -1405,3 +1405,15 @@ stretching a cape's edge locally, which no distance from the collar holds, and w
 at 20). So §7 row 3's running 3% is not met by tethers, and they are not proposed as the garment default; the
 garment scene takes them only as a measurement option (`buildGarmentCrowd(…, { tethers })`). Geodesic rest is the
 default because it never pulls an unstretched cloth; straight (exact for a cloth flat at rest) is an option.
+
+## Tablecloth follow-up: the zero-friction residual (2026-12-04, STE-3653)
+
+One prop on the pulled cloth (`scripts/one-prop.ts`, FINDINGS "The tablecloth's props move at zero friction"): a
+prop rests 4.7–4.9 mm into the cloth's 1 cm particles, because the World's contact margin (0.01 m) is the overlap
+a resting contact settles to. The particles round its footprint then hold it like a marble bed, so the cloth drags
+it through normal forces: at zero friction, slowly, props ride at 60–96% of the cloth's speed. Not friction (it
+stays with the friction rows removed), not the far edge's passage, a dimple, per-step travel or iterations. A
+margin of 0.002 brings the scene's median from 36.8 to 21.0 cm at zero friction (15.7 cm at 0.15); the rest is
+the start-of-pull kick. The fix is a per-pair margin for particle contacts (a collision-shader change, ticketed),
+not a cloth option; §7 row 2's fast pull stays recorded, not bounded.
+
