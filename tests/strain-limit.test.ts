@@ -189,26 +189,43 @@ const DEFAULT = {
   solverRigid: 'c33625134375abbb568162753bd9e9647a162d0f7f1eefc70a3db9ed79257807',
 };
 
+// 2026-12-04, lead-authorised: overflow guard 'rewind' by default (adaptive storage without sleep), STE-3729. The
+// World values of MAIN and DEFAULT are now those of its opt-out (HOLD, asserted to reproduce them exactly); REWIND's
+// are the default World's, whose guard also rewinds colours and contacts. A GpuSolver3D has no guard unless asked:
+// its values are DEFAULT's.
+const HOLD = { contactOverflowGuard: 'hold' } as const;
+const REWIND = {
+  worldAdaptive: 'ce8f39b7af4a059c0712605e3d7c5d84dc6b095186923e3a6868585ba159f21f',
+  worldHinge: '5cfc7b688f7f20c130ffa24bbd0d635e62fb25c0a0a3f82685fe8d47f3b57ae5',
+  worldDirect: '4e14aef0afca5602bba34001dfc42ac82e53e0ed9f36b99c474805c871feb260',
+  solverParticles: DEFAULT.solverParticles,
+  solverRigid: DEFAULT.solverRigid,
+};
+
 test('without a strain limit, Worlds and solvers with distance elements make, write, compile and dispatch what origin/main did', async () => {
-  const fingerprints = async (o: object) => ({
-    worldAdaptive: sha((await worldScenario({ ...o })).join('\n')),
-    worldHinge: sha((await worldScenario({ joints: { alpha: 0.95 }, ...o }, {}, true)).join('\n')),
-    worldDirect: sha((await worldScenario({ dispatch: { directPrimal: true, skipRigidPrimal: true }, ...o })).join('\n')),
+  const fingerprints = async (o: object, guard: object = {}) => ({
+    worldAdaptive: sha((await worldScenario({ ...o, ...guard })).join('\n')),
+    worldHinge: sha((await worldScenario({ joints: { alpha: 0.95 }, ...o, ...guard }, {}, true)).join('\n')),
+    worldDirect: sha((await worldScenario({ dispatch: { directPrimal: true, skipRigidPrimal: true }, ...o, ...guard })).join('\n')),
     solverParticles: sha(solverScenario(false, o).join('\n')),
     solverRigid: sha(solverScenario(true, o).join('\n')),
   });
-  const got = await fingerprints(OPT_OUT);
+  const got = await fingerprints(OPT_OUT, HOLD);
+  const held = await fingerprints({}, HOLD);
   const plain = await fingerprints({});
-  if (process.env.PRINT_FINGERPRINTS) console.log(JSON.stringify({ got, plain }, null, 2));
+  if (process.env.PRINT_FINGERPRINTS) console.log(JSON.stringify({ got, held, plain }, null, 2));
   assert.deepEqual(got, MAIN);
-  assert.deepEqual(plain, DEFAULT);
+  assert.deepEqual(held, DEFAULT);
+  assert.deepEqual(plain, REWIND);
 });
 
 test('strainLimit 0 is the option\'s absence: the same fingerprints as origin/main', async () => {
-  assert.equal(sha((await worldScenario(OPT_OUT, { strainLimit: 0 })).join('\n')), MAIN.worldAdaptive);
-  assert.equal(sha((await worldScenario({ joints: { alpha: 0.95 }, ...OPT_OUT }, { strainLimit: 0 }, true)).join('\n')), MAIN.worldHinge);
-  assert.equal(sha((await worldScenario({}, { strainLimit: 0 })).join('\n')), DEFAULT.worldAdaptive);
-  assert.equal(sha((await worldScenario({ joints: { alpha: 0.95 } }, { strainLimit: 0 }, true)).join('\n')), DEFAULT.worldHinge);
+  assert.equal(sha((await worldScenario({ ...OPT_OUT, ...HOLD }, { strainLimit: 0 })).join('\n')), MAIN.worldAdaptive);
+  assert.equal(sha((await worldScenario({ joints: { alpha: 0.95 }, ...OPT_OUT, ...HOLD }, { strainLimit: 0 }, true)).join('\n')), MAIN.worldHinge);
+  assert.equal(sha((await worldScenario(HOLD, { strainLimit: 0 })).join('\n')), DEFAULT.worldAdaptive);
+  assert.equal(sha((await worldScenario({ joints: { alpha: 0.95 }, ...HOLD }, { strainLimit: 0 }, true)).join('\n')), DEFAULT.worldHinge);
+  assert.equal(sha((await worldScenario({}, { strainLimit: 0 })).join('\n')), REWIND.worldAdaptive);
+  assert.equal(sha((await worldScenario({ joints: { alpha: 0.95 } }, { strainLimit: 0 }, true)).join('\n')), REWIND.worldHinge);
 });
 
 test('the strain limit is a variant: the default modules hold none of it; the rewrites apply once to every distance module', () => {

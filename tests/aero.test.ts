@@ -102,6 +102,12 @@ const MAIN = '8e183eb633e5b3117514ff8f6bb14634d28c79d5749965966fb3ebcc7c6b9432';
 const OPT_OUT = { stability: { updateGuard: false }, hullVertexContacts: false };
 const DEFAULT = '33216a85a9bee9461e9ee69cc5d7e769f7797147505d165f50d0c0dda6c10fde';
 
+// 2026-12-04, lead-authorised: overflow guard 'rewind' by default (adaptive storage without sleep), STE-3729. The pins
+// above are now those of its opt-out (HOLD, asserted to reproduce them exactly); REWIND is the default World's, whose
+// guard also rewinds colours and contacts.
+const HOLD = { contactOverflowGuard: 'hold' } as const;
+const REWIND = '462c01528f4269f873204b72a64b3d1dd391fe9a6d98b8d616562c44234b49b5';
+
 test('aero is a variant: the default modules hold none of it; its rewrites apply once after bending, and refuse other modules', () => {
   const marks = ['T_AERO', 'addAeroRows', 'aeroWindAt'];
   const none = (code: string) => marks.every((m) => !code.includes(m));
@@ -130,10 +136,12 @@ test('aero is a variant: the default modules hold none of it; its rewrites apply
 });
 
 test('addCloth without aero (absent or false) makes, writes, compiles and dispatches what origin/main did', async () => {
-  assert.equal(sha((await scenario({}, OPT_OUT)).log), MAIN);
-  assert.equal(sha((await scenario({ aero: false }, OPT_OUT)).log), MAIN);
-  assert.equal(sha((await scenario({})).log), DEFAULT);
-  assert.equal(sha((await scenario({ aero: false })).log), DEFAULT);
+  assert.equal(sha((await scenario({}, { ...OPT_OUT, ...HOLD })).log), MAIN);
+  assert.equal(sha((await scenario({ aero: false }, { ...OPT_OUT, ...HOLD })).log), MAIN);
+  assert.equal(sha((await scenario({}, HOLD)).log), DEFAULT);
+  assert.equal(sha((await scenario({ aero: false }, HOLD)).log), DEFAULT);
+  assert.equal(sha((await scenario({})).log), REWIND);
+  assert.equal(sha((await scenario({ aero: false })).log), REWIND);
 });
 
 test('addCloth with aero: the aero modules and one T_AERO record per triangle, with its third particle and drag', async () => {

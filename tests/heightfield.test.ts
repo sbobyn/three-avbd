@@ -286,14 +286,27 @@ const DEFAULT_MESH_FINGERPRINTS: Record<number, [string, number]> = {
   9: ['037f27940199f471e16a0224c5b135e3e3c060115568361e898945845f692c78', 2585],
 };
 
+/**
+ * 2026-12-04, lead-authorised: overflow guard 'rewind' by default (adaptive storage without sleep), STE-3729. The pins
+ * above are now those of its opt-out (HOLD, asserted to reproduce them exactly); these are the default World's, whose
+ * guard also rewinds colours and contacts.
+ */
+const HOLD = { contactOverflowGuard: 'hold' } as const;
+const REWIND_MESH_FINGERPRINTS: Record<number, [string, number]> = {
+  8: ['db4809216908016c5211e0fa6270e7c457e028ddbd5b8a0bc6cb11adb6680fc4', 2605],
+  9: ['cec47e7df8444b926307b2059cb0dc765b049a38b72ba9e00198f67ff8dfa41b', 2605],
+};
+
 test('a World with static meshes and no heightfield makes, writes, compiles and dispatches what origin/main did (case 11)', async () => {
   for (const storage of [8, 9]) {
-    const { log } = await meshWorld(storage, OPT_OUT);
-    assert.deepEqual((await meshWorld(storage, OPT_OUT)).log, log, 'deterministic');
+    const { log } = await meshWorld(storage, { ...OPT_OUT, ...HOLD });
+    assert.deepEqual((await meshWorld(storage, { ...OPT_OUT, ...HOLD })).log, log, 'deterministic');
     assert.deepEqual([sha(log.join('\n')), log.length], MAIN_MESH_FINGERPRINTS[storage], `${storage} storage buffers`);
+    const held = (await meshWorld(storage, HOLD)).log;
+    assert.deepEqual([sha(held.join('\n')), held.length], DEFAULT_MESH_FINGERPRINTS[storage], `${storage} storage buffers, hold`);
     const plain = (await meshWorld(storage)).log;
     assert.deepEqual((await meshWorld(storage)).log, plain, 'default: deterministic');
-    assert.deepEqual([sha(plain.join('\n')), plain.length], DEFAULT_MESH_FINGERPRINTS[storage], `${storage} storage buffers, default`);
+    assert.deepEqual([sha(plain.join('\n')), plain.length], REWIND_MESH_FINGERPRINTS[storage], `${storage} storage buffers, default`);
   }
 });
 

@@ -37,6 +37,14 @@ const DEFAULT: Record<string, [string, number]> = {
   world: ['2ec458277b5e3d65052dd9d157c3bc0fbffa580fc57c5ca2df79da44a8ca3efa', 2766],
 };
 
+// 2026-12-04, lead-authorised: overflow guard 'rewind' by default (adaptive storage without sleep), STE-3729.
+// PINNED.world and DEFAULT.world are now its opt-out's (HOLD, asserted below to reproduce them exactly); REWIND_WORLD
+// is the default World's, whose guard also rewinds colours and contacts. A solver has no guard unless asked (its pins
+// are unchanged), and a World with sleep keeps 'hold': the two composition cases below compare it with the World
+// without sleep under HOLD (they compared it with the default World before).
+const HOLD = { contactOverflowGuard: 'hold' } as const;
+const REWIND_WORLD: [string, number] = ['e24eb6f457ba7d597f199108bb41fe2038965fa5dfef5ad0e9fcd9459ab2a9a9', 2795];
+
 test('without sleep, a solver makes, writes, compiles, binds and dispatches exactly what main did', () => {
   for (const [name, run] of Object.entries(solverScenarios)) {
     for (const extra of [{}, { sleep: undefined }]) {
@@ -49,18 +57,22 @@ test('without sleep, a solver makes, writes, compiles, binds and dispatches exac
 });
 
 test('without sleep, a World makes, writes, compiles, binds and dispatches exactly what main did', async () => {
-  const log = await rigidWorld(OPT_OUT);
+  const log = await rigidWorld({ ...OPT_OUT, ...HOLD });
   assert.deepEqual([sha(log), log.length], PINNED.world);
+  const held = await rigidWorld(HOLD);
+  assert.deepEqual([sha(held), held.length], DEFAULT.world);
   const plain = await rigidWorld({});
-  assert.deepEqual([sha(plain), plain.length], DEFAULT.world);
+  assert.deepEqual([sha(plain), plain.length], REWIND_WORLD);
 });
 
 test('a World made with sleep undefined or false is the World made without it (S3 part 2)', async () => {
   for (const extra of [{ sleep: undefined }, { sleep: false }]) {
-    const log = await rigidWorld({ ...extra, ...OPT_OUT });
+    const log = await rigidWorld({ ...extra, ...OPT_OUT, ...HOLD });
     assert.deepEqual([sha(log), log.length], PINNED.world, JSON.stringify(extra));
+    const held = await rigidWorld({ ...extra, ...HOLD });
+    assert.deepEqual([sha(held), held.length], DEFAULT.world, `${JSON.stringify(extra)}, hold`);
     const plain = await rigidWorld(extra);
-    assert.deepEqual([sha(plain), plain.length], DEFAULT.world, `${JSON.stringify(extra)}, default`);
+    assert.deepEqual([sha(plain), plain.length], REWIND_WORLD, `${JSON.stringify(extra)}, default`);
   }
 });
 
@@ -113,8 +125,11 @@ test('with sleep, everything a solver did without it is still done, in order; wh
 // it reproduces with the opt-out, `dispatch: { directPrimal: false }`, and is kept as the opt-out's pin. The
 // default sleep World is pinned against the no-sleep World with directPrimal in the case after it.
 test('a World with sleep: everything it did without is still done, in order; the pushes read a sleeping body\'s kept mass', async () => {
-  const plain = await rigidWorld({});
-  const { rest, sleep } = withoutSleep(await rigidWorld({ sleep: true, dispatch: { directPrimal: false } }));
+  // A World with sleep keeps the guard holding (its default, the opt-out's without sleep since 2026-12-04, STE-3729)
+  const plain = await rigidWorld(HOLD);
+  const asleep = await rigidWorld({ sleep: true, dispatch: { directPrimal: false } });
+  assert.deepEqual(await rigidWorld({ sleep: true, dispatch: { directPrimal: false }, ...HOLD }), asleep, 'hold is the sleep World\'s default');
+  const { rest, sleep } = withoutSleep(asleep);
   // The one default module that changes with sleep: the pushes, which bind the sleep state (a fourth
   // binding) and read a sleeping body's kept mass in place of the 0 its record holds; nothing else
   const isPush = (l: string) => l.startsWith('module') && l.includes('struct Push');
@@ -133,7 +148,8 @@ test('a World with sleep: everything it did without is still done, in order; the
 });
 
 test('a World with sleep (directPrimal by default since 2026-12-04): what the World without sleep and with directPrimal did, plus the sleep stage', async () => {
-  const plain = await rigidWorld({ dispatch: { directPrimal: true } });
+  // (Under HOLD: a World with sleep keeps the guard holding, 2026-12-04, STE-3729)
+  const plain = await rigidWorld({ dispatch: { directPrimal: true }, ...HOLD });
   const split = withoutSleep(await rigidWorld({ sleep: true }));
   // (With sleep, the direct primal brings the direct dual: its own module and pipeline, compiled only there;
   // 2026-12-04, the primal tail's pipeline, counted here as a third line, is removed: STE-3332)

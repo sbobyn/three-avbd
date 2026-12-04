@@ -154,6 +154,20 @@ const DEFAULT_FINGERPRINTS: Record<string, [string, number]> = {
   'particles, 8 storage buffers': ['28420fe43a60863d262fc12c81aa7562308e9b6162bf83e5a62306d536f5ac26', 4907],
 };
 
+/**
+ * 2026-12-04, lead-authorised: overflow guard 'rewind' by default (adaptive storage without sleep), STE-3729.
+ * DEFAULT_FINGERPRINTS are now those of its opt-out (contactOverflowGuard: 'hold', asserted to reproduce them
+ * exactly); these are the default World's, whose guard also rewinds colours and contacts (fixed storage counts as
+ * before: its pin is unchanged).
+ */
+const HOLD = { contactOverflowGuard: 'hold' } as const;
+const REWIND_FINGERPRINTS: Record<string, [string, number]> = {
+  'adaptive, 8 storage buffers': ['765599f2236686121e688407ed908ac900bacbb70f0b0cd6ac070be9dffeb92b', 3052],
+  'adaptive, 9 storage buffers (native hulls)': ['8410cb1d562a941bd3da5415092190372808c47da1333d6e60c9c256f5480761', 3057],
+  'fixed storage, 9 storage buffers': ['432d85d2faa894393f06a3003950716d807d5990132c4c3e7560ac1f96f0db99', 2964],
+  'particles, 8 storage buffers': ['b7a8e77e1816e5ebf60e6246589af21485d8e86cceeb6c565ef3222d8c3b3900', 4939],
+};
+
 test('a World that never adds a capsule makes, writes, compiles and dispatches what origin/main did', async () => {
   for (const [name, [storage, extra]] of Object.entries(SCENARIOS)) {
     // Without the overflow guard: origin/main's log exactly
@@ -161,14 +175,18 @@ test('a World that never adds a capsule makes, writes, compiles and dispatches w
     assert.deepEqual((await noCapsuleWorld(storage, { ...extra, contactOverflowGuard: false, ...OPT_OUT })).log, log, `${name}: deterministic`);
     assert.deepEqual([sha(log.join('\n')), log.length], MAIN_FINGERPRINTS[name], name);
     assert.ok(log.some((line) => line.startsWith('module ') && line.includes('fn trace(')), `${name}: the raycast module is in the log`);
-    // The default World: the same, with the guard
-    const guarded = (await noCapsuleWorld(storage, { ...extra, ...OPT_OUT })).log;
-    assert.deepEqual((await noCapsuleWorld(storage, { ...extra, ...OPT_OUT })).log, guarded, `${name}, guarded: deterministic`);
+    // The guard holding (the default before 2026-12-04): the same, with the guard
+    const guarded = (await noCapsuleWorld(storage, { ...extra, ...OPT_OUT, ...HOLD })).log;
+    assert.deepEqual((await noCapsuleWorld(storage, { ...extra, ...OPT_OUT, ...HOLD })).log, guarded, `${name}, guarded: deterministic`);
     assert.deepEqual([sha(guarded.join('\n')), guarded.length], GUARDED_FINGERPRINTS[name], `${name}, guarded`);
-    // The default World: the same, with the update guard and hull vertex contacts too
+    // The default World before the rewinding guard, under its opt-out: the same, with the update guard and hull vertex contacts too
+    const held = (await noCapsuleWorld(storage, { ...extra, ...HOLD })).log;
+    assert.deepEqual((await noCapsuleWorld(storage, { ...extra, ...HOLD })).log, held, `${name}, hold: deterministic`);
+    assert.deepEqual([sha(held.join('\n')), held.length], DEFAULT_FINGERPRINTS[name], `${name}, hold`);
+    // The default World: the same, with the guard rewinding (fixed storage: counting, as before)
     const plain = (await noCapsuleWorld(storage, extra)).log;
     assert.deepEqual((await noCapsuleWorld(storage, extra)).log, plain, `${name}, default: deterministic`);
-    assert.deepEqual([sha(plain.join('\n')), plain.length], DEFAULT_FINGERPRINTS[name], `${name}, default`);
+    assert.deepEqual([sha(plain.join('\n')), plain.length], REWIND_FINGERPRINTS[name], `${name}, default`);
   }
 });
 

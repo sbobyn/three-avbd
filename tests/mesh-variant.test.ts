@@ -154,18 +154,35 @@ const DEFAULT_FINGERPRINTS: Record<string, [string, number]> = {
   'capsules and particles, 8 storage buffers': ['b58d1a060efde8598e7f37064b713701ac504f5bd96209ac0737b616087cf587', 4911],
 };
 
+/**
+ * 2026-12-04, lead-authorised: overflow guard 'rewind' by default (adaptive storage without sleep), STE-3729.
+ * MAIN_FINGERPRINTS and DEFAULT_FINGERPRINTS are now those of its opt-out (HOLD, asserted to reproduce them exactly);
+ * these are the default World's, whose guard also rewinds colours and contacts (fixed storage counts as before: its
+ * pin is unchanged).
+ */
+const HOLD = { contactOverflowGuard: 'hold' } as const;
+const REWIND_FINGERPRINTS: Record<string, [string, number]> = {
+  'adaptive, 8 storage buffers': ['765599f2236686121e688407ed908ac900bacbb70f0b0cd6ac070be9dffeb92b', 3052],
+  'adaptive, 9 storage buffers (native hulls)': ['8410cb1d562a941bd3da5415092190372808c47da1333d6e60c9c256f5480761', 3057],
+  'fixed storage, 9 storage buffers': ['432d85d2faa894393f06a3003950716d807d5990132c4c3e7560ac1f96f0db99', 2964],
+  'particles, 8 storage buffers': ['b7a8e77e1816e5ebf60e6246589af21485d8e86cceeb6c565ef3222d8c3b3900', 4939],
+  'capsules and particles, 8 storage buffers': ['20d2d7207c3b617a52c9922ba9750118d16b96a19c32b63dcc44aeb3b67a46ee', 4943],
+};
+
 test('a World with no geometry body makes, writes, compiles and dispatches what origin/main did (case 11)', async () => {
   const got: Record<string, [string, number]> = {};
   for (const [name, [storage, extra, capsule]] of Object.entries(SCENARIOS)) {
-    const { log } = await noMeshWorld(storage, { ...extra, ...OPT_OUT }, capsule);
-    assert.deepEqual((await noMeshWorld(storage, { ...extra, ...OPT_OUT }, capsule)).log, log, `${name}: deterministic`);
+    const { log } = await noMeshWorld(storage, { ...extra, ...OPT_OUT, ...HOLD }, capsule);
+    assert.deepEqual((await noMeshWorld(storage, { ...extra, ...OPT_OUT, ...HOLD }, capsule)).log, log, `${name}: deterministic`);
     got[name] = [sha(log.join('\n')), log.length];
   }
   assert.deepEqual(got, MAIN_FINGERPRINTS);
   for (const [name, [storage, extra, capsule]] of Object.entries(SCENARIOS)) {
+    const { log: held } = await noMeshWorld(storage, { ...extra, ...HOLD }, capsule);
+    assert.deepEqual([sha(held.join('\n')), held.length], DEFAULT_FINGERPRINTS[name], `${name}, hold`);
     const { log } = await noMeshWorld(storage, extra, capsule);
     assert.deepEqual((await noMeshWorld(storage, extra, capsule)).log, log, `${name}, default: deterministic`);
-    assert.deepEqual([sha(log.join('\n')), log.length], DEFAULT_FINGERPRINTS[name], `${name}, default`);
+    assert.deepEqual([sha(log.join('\n')), log.length], REWIND_FINGERPRINTS[name], `${name}, default`);
   }
 });
 

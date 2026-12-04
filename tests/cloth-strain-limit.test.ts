@@ -82,13 +82,20 @@ const MAIN = '8e183eb633e5b3117514ff8f6bb14634d28c79d5749965966fb3ebcc7c6b9432';
 const OPT_OUT = { stability: { updateGuard: false }, hullVertexContacts: false };
 const DEFAULT = '33216a85a9bee9461e9ee69cc5d7e769f7797147505d165f50d0c0dda6c10fde';
 
+// 2026-12-04, lead-authorised: overflow guard 'rewind' by default (adaptive storage without sleep), STE-3729. The pins
+// above are now those of its opt-out (HOLD, asserted to reproduce them exactly); REWIND is the default World's, whose
+// guard also rewinds colours and contacts.
+const HOLD = { contactOverflowGuard: 'hold' } as const;
+const REWIND = '462c01528f4269f873204b72a64b3d1dd391fe9a6d98b8d616562c44234b49b5';
+
 test('addCloth without a strain limit (absent, 0, null) makes, writes, compiles and dispatches what origin/main did', async () => {
   const got = sha((await scenario({})).log);
   if (process.env.PRINT_FINGERPRINTS) console.log(got);
-  assert.equal(got, DEFAULT);
-  assert.equal(sha((await scenario({ strainLimit: 0 })).log), DEFAULT);
-  assert.equal(sha((await scenario({ strainLimit: null })).log), DEFAULT);
-  for (const strainLimit of [undefined, 0, null]) assert.equal(sha((await scenario(strainLimit === undefined ? {} : { strainLimit }, OPT_OUT)).log), MAIN);
+  assert.equal(got, REWIND);
+  assert.equal(sha((await scenario({ strainLimit: 0 })).log), REWIND);
+  assert.equal(sha((await scenario({ strainLimit: null })).log), REWIND);
+  for (const strainLimit of [undefined, 0, null]) assert.equal(sha((await scenario(strainLimit === undefined ? {} : { strainLimit }, HOLD)).log), DEFAULT);
+  for (const strainLimit of [undefined, 0, null]) assert.equal(sha((await scenario(strainLimit === undefined ? {} : { strainLimit }, { ...OPT_OUT, ...HOLD })).log), MAIN);
   assert.ok(modules((await scenario({})).log).every((m) => !m.includes('limitForce')), 'no strain-limit code compiled');
 });
 

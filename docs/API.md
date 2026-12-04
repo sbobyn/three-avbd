@@ -150,7 +150,11 @@ flowchart TD
   colouring that starts from it) and the contact half the held step wrote (last step's half copied over
   it by a second module with one group per parity, one dispatch made indirectly with workgroups the latch
   writes, none unless held; its first thread sets the counts back). Eight bindings in the guard group,
-  five in the rewind group; `'hold'` and `'count'` compile the text they did. Since D1-3 (2026-12-03, STE-3654, [DEFORMABLES_DESIGN](DEFORMABLES_DESIGN.md)
+  five in the rewind group; `'hold'` and `'count'` compile the text they did. Since 2026-12-04 (lead
+  decision, STE-3729, source `main` at `587bd24` plus the `ste-3729-rewind-default` branch) the World's
+  default on adaptive storage without sleep is `'rewind'`; a World with sleep keeps `'hold'` (the
+  solver refuses `'rewind'` with sleep), fixed storage `'count'`, and `contactOverflowGuard: 'hold'`
+  makes what the default made before. Since D1-3 (2026-12-03, STE-3654, [DEFORMABLES_DESIGN](DEFORMABLES_DESIGN.md)
   §2) a `GpuSolver3D` built from a reference holding `Particle`s reserves a particle region in
   the body buffer (`maxParticles` slots from `particleBase`, a multiple of 256, at the top of
   `bodyCapacity`; rigid bodies keep `0 .. bodyCount`); its `TopologyStage` compiles a
@@ -1417,13 +1421,17 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
   sizing from added bodies and the one-readback growth still apply, and what is lost is the guarantee
   and the count: an overflowing step is solved with the records that fit, so bodies can sink into or
   pass through each other until a readback grows storage, and `overflowSteps` / `heldSteps` are null.
-  `contactOverflowGuard: 'rewind'` (opt-in, STE-3729, 2026-12-04; adaptive storage, not with sleep):
+  `contactOverflowGuard: 'rewind'` (STE-3729, 2026-12-04: opt-in at `587bd24`, the default on adaptive
+  storage without sleep since the `ste-3729-rewind-default` branch; not with fixed storage or sleep):
   which records fit an overflowing step depends on thread timing, and a held step leaves the next step
-  its contact half (read as last step's: warm start and reuse) and its colours, so under `true` a run
+  its contact half (read as last step's: warm start and reuse) and its colours, so under `'hold'` a run
   with a held step diverges from another of the same scene from that step on. `'rewind'` gives both
   back: a run repeats bit for bit through held steps (the ccd pour and the compound pile at default
   storage, `tests-gpu/overflow-rewind.gpu.test.ts`), and a held step's contacts no longer carry its
-  incomplete solve's penalties forward. Its readback reports the held step's manifold and contact counts
+  incomplete solve's penalties forward (with growth withheld, the pour's largest penalty stays at 2.0e3
+  where `'hold'` ramps it about 7e3 every 10 held steps; the rare run-away that lost hundreds of boxes
+  held 2.6e7). `contactOverflowGuard: 'hold'` is the opt-out (the default with sleep; `true` is the
+  default for the World's storage and sleep). Its readback reports the held step's manifold and contact counts
   only where no storage upstream overflowed (last step's otherwise) and adapts no colours. FINDINGS
   2026-12-04 "Held steps leave nothing behind"; M4 Max only.
   Geometry Worlds (STE-3699, 2026-12-04, source branch `ste-3699-held-steps` from `main` at `dd337c8`): with a

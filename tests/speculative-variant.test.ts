@@ -176,26 +176,41 @@ const DEFAULT_FINGERPRINTS: Record<string, [string, number]> = {
   'solver with particles, 8 storage buffers': ['afa701c20122780c6daeaa72ee1f39607923423ad1b3d29725617d156db8bfff', 2382],
 };
 
+/**
+ * 2026-12-04, lead-authorised: overflow guard 'rewind' by default (adaptive storage without sleep), STE-3729. The
+ * World rows of MAIN_FINGERPRINTS and DEFAULT_FINGERPRINTS are now those of its opt-out (HOLD, asserted to reproduce
+ * them exactly); these are the default World's, whose guard also rewinds colours and contacts. A GpuSolver3D has no
+ * guard unless asked: its row is DEFAULT_FINGERPRINTS'.
+ */
+const HOLD = { contactOverflowGuard: 'hold' } as const;
+const REWIND_FINGERPRINTS: Record<string, [string, number]> = {
+  'swept sheet, 8 storage buffers': ['5013684230fc219db7a7e108a30fbd21287387fb7baf833381ea659de5909189', 6861],
+  'swept sheet, 9 storage buffers (native hulls)': ['1423116e1bae769e506061624ca5fcb1a3efb4db096db5f72a417804357e576a', 6861],
+  'solver with particles, 8 storage buffers': ['afa701c20122780c6daeaa72ee1f39607923423ad1b3d29725617d156db8bfff', 2382],
+};
+
 test('a World or solver without particleContactDistance makes, writes, compiles and dispatches what origin/main did', async () => {
-  for (const [pins, options] of [[MAIN_FINGERPRINTS, OPT_OUT], [DEFAULT_FINGERPRINTS, {}]] as const) {
+  for (const [pins, options, guard] of [[MAIN_FINGERPRINTS, OPT_OUT, HOLD], [DEFAULT_FINGERPRINTS, {}, HOLD], [REWIND_FINGERPRINTS, {}, {}]] as const) {
     const got: Record<string, [string, number]> = {};
     for (const [name, [storage, extra]] of Object.entries(WORLDS)) {
-      const { log } = await sweptSheetWorld(storage, { ...extra, ...options });
-      assert.deepEqual((await sweptSheetWorld(storage, { ...extra, ...options })).log, log, `${name}: deterministic`);
+      const { log } = await sweptSheetWorld(storage, { ...extra, ...options, ...guard });
+      assert.deepEqual((await sweptSheetWorld(storage, { ...extra, ...options, ...guard })).log, log, `${name}: deterministic`);
       got[name] = [sha(log.join('\n')), log.length];
     }
     const { log } = sweptSheetSolver(8, options);
     assert.deepEqual(sweptSheetSolver(8, options).log, log, 'solver: deterministic');
     got['solver with particles, 8 storage buffers'] = [sha(log.join('\n')), log.length];
-    for (const name of Object.keys(pins)) assert.deepEqual(got[name], pins[name], `${name}${pins === MAIN_FINGERPRINTS ? '' : ', default'}`);
+    for (const name of Object.keys(pins)) assert.deepEqual(got[name], pins[name], `${name}${pins === MAIN_FINGERPRINTS ? '' : pins === DEFAULT_FINGERPRINTS ? ', hold' : ', default'}`);
   }
 });
 
 test('particleContactDistance set to 0 (at create or after) is the same as not setting it', async () => {
-  const { log } = await sweptSheetWorld(8, { particleContactDistance: 0, ...OPT_OUT });
+  const { log } = await sweptSheetWorld(8, { particleContactDistance: 0, ...OPT_OUT, ...HOLD });
   assert.deepEqual([sha(log.join('\n')), log.length], MAIN_FINGERPRINTS['swept sheet, 8 storage buffers']);
+  const { log: held } = await sweptSheetWorld(8, { particleContactDistance: 0, ...HOLD });
+  assert.deepEqual([sha(held.join('\n')), held.length], DEFAULT_FINGERPRINTS['swept sheet, 8 storage buffers']);
   const { log: plain } = await sweptSheetWorld(8, { particleContactDistance: 0 });
-  assert.deepEqual([sha(plain.join('\n')), plain.length], DEFAULT_FINGERPRINTS['swept sheet, 8 storage buffers']);
+  assert.deepEqual([sha(plain.join('\n')), plain.length], REWIND_FINGERPRINTS['swept sheet, 8 storage buffers']);
   const f = fakeDevice(8);
   const world = await World.create({ device: f.device, maxBodies: 8, maxParticles: 8 });
   world.particleContactDistance = 0;
