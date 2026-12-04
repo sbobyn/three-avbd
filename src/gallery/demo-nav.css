@@ -37,12 +37,15 @@ html[data-avbd-capture] { --avbd-nav-h: 0px; }
 .avbd-demo-nav a:hover { text-decoration: underline; }
 .avbd-demo-nav :focus-visible { outline: 2px solid #9cc9ea; outline-offset: 2px; border-radius: 4px; }
 .avbd-demo-nav .dn-back { flex: none; font-weight: 600; padding: 6px 4px; white-space: nowrap; }
+/* Pages style bare p, a and select globally (e.g. the SDF pages): the bar resets what it uses */
+.avbd-demo-nav .dn-where { color: inherit; line-height: inherit; font-size: inherit; }
 .avbd-demo-nav .dn-where { flex: 1 1 auto; min-width: 0; margin: 0; display: flex; gap: 6px; align-items: baseline; white-space: nowrap; overflow: hidden; }
 .avbd-demo-nav .dn-section { color: #a2aab3; flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; }
 .avbd-demo-nav .dn-sep { color: #6c747d; }
 .avbd-demo-nav .dn-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
 .avbd-demo-nav .dn-scenes { flex: 0 1 auto; min-width: 0; }
 .avbd-demo-nav .dn-select {
+  width: auto; margin: 0; cursor: pointer;
   max-width: 220px; min-height: 28px; padding: 2px 6px; font: inherit; color: #e8eaed;
   background: #232a33; border: 1px solid rgb(255 255 255 / 0.18); border-radius: 6px;
 }
