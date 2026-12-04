@@ -1,0 +1,840 @@
+# World colliders: static triangle meshes, heightfields, compounds and continuous collision — design proposal, 2026-12-03, STE-3343
+
+Status: **proposal, awaiting the owner's approval. No library, shader, solver, test or fixture is
+changed by it.** Source inspected: `main` at `8e09311` ("STE-3655: Scene spec version 3 for skeleton
+coupling, World loader and bench (D2-7)"); every `file:line` below is at that commit. It covers the
+"game-ready rigid core" milestone packages C4 static triangle mesh (STE-3343), C3 heightfield
+(STE-3342), C2 compounds (STE-3341) and G4 continuous collision (STE-3331), whose earlier scopes are in
+[FEATURE_PARITY_ROADMAP](FEATURE_PARITY_ROADMAP.md) §5 (AD-1, AD-2, AD-5) and §8 (C2, C3, C4, G4).
+Where this note departs from those scopes it says so.
+
+What was run: reads and greps, and one new measurement script,
+[`scripts/world-colliders-measure.ts`](../scripts/world-colliders-measure.ts), whose output is
+[`docs/measurements/world-colliders-2026-12-03.json`](measurements/world-colliders-2026-12-03.json):
+the CPU triangle BVH and query scene that exist today on terrain-like meshes of 2k to 1M triangles, a
+throwaway prototype of the edge-adjacency cook proposed in §1.4, the Dawn adapter's limits, and the
+collision phase of the current GPU solver with N bodies on one large fixed slab and on 64 large fixed
+tiles (§8). **Everything measured is on the M4 Max dev machine (Dawn, Metal); nothing here is a claim
+for the M1 or the GTX 1080.** Recollections of other engines are marked *(unverified)*: I did not open
+their sources for this note.
+
+## Conclusion first
+
+- **One shared geometry buffer, no new binding anywhere.** The hull buffer (`array<vec4u>`, offsets in
+  vec4s, already allocated, grown, freed and budgeted, `solver.ts:1719-1798`) becomes the *geometry
+  buffer*: hulls as today, plus mesh BVHs and triangles, heightfield samples and compound child tables,
+  each behind a header with a kind word. A new shape family `angVel.w = SHAPE_GEOMETRY − offset`
+  (`SHAPE_GEOMETRY = −16`) points a body at its header, as `SHAPE_HULL + offset` does (§4.2).
+- **A separate, two-kernel geometry path keeps every existing module and layout as it is, and works on
+  eight-buffer devices.** Pairs with a mesh, heightfield or compound are routed by a broadphase variant
+  to their own list. `geometryContacts` (6 storage buffers: bodies, geometry pairs, geometry, staging,
+  counters, filters) computes contact points and a normal per manifold and writes them to a staging
+  buffer; `emitStaged` runs on the **existing contacts layout** (8 storage buffers) with the staging
+  buffer bound where the pairs are, and does the reservation and warm start that the narrowphase does
+  today. Default shaders stay byte-identical; the variants compile on the first geometry body (§4).
+- **Static meshes: a CPU-built BVH in mesh-local space, one-sided triangles, active-edge flags for
+  internal edges, up to four manifolds per body–mesh pair.** The mesh is one fixed (later kinematic)
+  body in the large-body list; the BVH does its spatial work. Ghost collisions on flat floors are
+  avoided by per-triangle "active edge" bits computed once from adjacency at load: a contact on an
+  inactive edge or vertex takes the face normal, and SAT skips inactive edges. The prototype cook
+  marked only boundary edges active on a 1M-triangle terrain (0.09%) and ran in 0.37 s (§1.4, §8).
+- **Heightfields: the same triangle kernels, candidates by direct cell lookup, 16-bit heights, a hole
+  bitset.** About 2.1 bytes per sample against about 40 bytes per triangle for the same surface as a
+  mesh, and no cook (§2).
+- **Compounds: children in a child table in the geometry buffer, not in the body table.** Mass,
+  centre of mass and principal frame composed on the CPU; the broadphase sees a conservative box about
+  the centre of mass; up to 16 children; one manifold per touching child pair, up to four per body
+  pair (§3).
+- **Continuous collision: speculative contacts for fast rigid bodies against fixed geometry,** the
+  mechanism D2-5 already ships for particles (stored gap, `c0x/(1 − α)`). The broadphase variant
+  sweeps a fast body's cells and the geometry path queries the BVH with the swept box. No time of
+  impact, no substeps. Zero cost when unused: variants compile on first use (§5).
+- **Static level geometry belongs on meshes, not the SDF backend.** A 100 × 100 × 20 m level at the
+  SDF baker's maximum resolution (256 cells on the longest axis) has 39 cm cells, loses walls thinner
+  than a cell and rounds edges at that scale, needs a closed mesh, and the backend refuses particles,
+  targets, capsules, hinges, world joints and fixed storage. SDF stays the answer for dynamic concave
+  bodies (§1.8).
+- **Fourteen small PRs** (§10). Four are worker-sized and can start at once: the CPU cook (WC-2), the
+  GPU BVH traversal test (WC-3), the CPU compound mass composition (WC-9) and CCD for fast bodies
+  against fixed boxes (WC-12).
+
+## Terms
+
+- **Geometry body:** a body whose shape code is `SHAPE_GEOMETRY − offset` (§4.2): a static mesh, a
+  heightfield or a compound. Proposed; none exists today.
+- **Geometry buffer:** today's hull buffer, holding hull records (unchanged) and the new records.
+- **Geometry pair:** a broadphase pair with a geometry body on either side.
+- **Staged manifold:** one manifold's points, normal and identity written by `geometryContacts` and
+  turned into contacts by `emitStaged`.
+- **Active edge, active vertex:** a mesh edge whose two faces meet at a convex angle above a
+  threshold, or a boundary or non-manifold edge; a vertex with an active edge. Contacts may take their
+  own normal only on active features.
+- **Speculative contact:** a contact made while two shapes are still apart, storing the gap, with no
+  force until the step closes it (D2-5).
+
+## 1. Static triangle meshes
+
+What exists that this note builds on (for every section, not only meshes):
+
+| Item | Where | What it means here |
+|---|---|---|
+| Broadphase: uniform grid (two levels), large-body list tested brute force by every dynamic body, `MAX_LARGE = 64` of the largest | `wgsl-collision.ts:79-345`, `radii.ts:12-13`, `solver.ts:1554-1610` | A level mesh is one large fixed body; every dynamic body inside its box pairs with it (§1.2) |
+| Pair test: bounding spheres, world AABBs, face axes of the body boxes (`size` as an OBB about `pos`) | `wgsl-collision.ts:225-252` | A geometry body's `size` must be a box centred on its `pos` that contains it |
+| Broadphase layout: 7 storage buffers | `collision-stage.ts:140` | Room for one more; the routing variant needs none |
+| Contacts layout: 8 storage buffers, 9 with native hulls | `collision-stage.ts:141` | Full on default devices: the geometry data cannot be bound here there (§4) |
+| Solve layout: 8 storage buffers | `solve-stage.ts:177` | Full; the solve never needs geometry (anchors are body-local) |
+| Topology layout: 7 + the contact points | `topology-stage.ts:64`, `layout.ts` `TOPOLOGY_ACCESSORS_3D` | Unchanged; sorts each body's list by the first contact's key (`topoSecondary`) |
+| Manifold: `ids` (a, b, first contact, count \| step ≪ 4), `geo` (one normal B→A, friction) | `layout.ts:392-399` | One normal per manifold: contacts on differently facing triangles need separate manifolds |
+| `MAX_CONTACTS = 8` per manifold; `pairCount` 4 bits | `wgsl-collision.ts:410`, `layout.ts:397` | The per-manifold budget stays 8 |
+| Warm start: last step's manifolds in a hash table keyed by (a, b), linear probing; contacts matched by feature key, then nearest anchor (`matchNearest`) | `wgsl-collision.ts:380-407`, `:899-956` | Several manifolds per pair are all inserted on one probe chain; a keyed find can walk it (§1.6) |
+| SDF already makes several one-point manifolds per body pair | `layout.ts` `TOPOLOGY_ACCESSORS_3D` comment | The solve, colouring and adjacency already accept several manifolds per pair |
+| Contact keys: built-in features bits 0-25, sensors bit 26, rolling bit 29 (step-start lever arms; capsules set it), stick bit 31; `SPHERE_FEATURE = 3 ≪ 24` | `layout.ts:124-134`, `buffer-descriptor.ts:352-371`, `wgsl-solve.ts:202` | Geometry keys must stay in bits 0-25 and never equal `SPHERE_FEATURE` unless rolling (§1.6) |
+| Hull narrowphase: Gregorius SAT, face clipping (≤ 64 clip vertices, ≤ 8 kept: deepest, then spread), edge contacts, sphere–hull | `wgsl-hull.ts:111-406` | Box and hull against a triangle reuse its clipping and reduction (§1.3) |
+| Capsule narrowphase, segment closest points | `wgsl-capsule.ts:225-337` | Capsule against a triangle reuses `closestSegmentParams` |
+| Hull buffer: `array<vec4u>`, free-list allocator, grows (adaptive) or `hullVec4s` (fixed), offsets exact below 2²⁴ | `solver.ts:1719-1798`, `storage-budget.ts:28-63`, `buffer-descriptor.ts:191` | Becomes the geometry buffer (§4.2) |
+| Raycast layout: bodies, hulls, filters, two outputs, uniform, ignore (6 storage) | `raycast.ts:218-222` | A raycast variant reads meshes, heightfields and compounds from the same buffer |
+| Speculative particle contacts: pad in broadphase and narrowphase, `c0x = (gap + margin)/(1 − α)` | `wgsl-collision.ts:79-90`, `:217-224`, `:791-800`, `:812-880` | The CCD mechanism (§5) |
+| Body aux record (gravity scale, damping), `w` reserved; restitution's candidate lane | `layout.ts:33-46`, BODY_AUX_DESIGN §7, RESTITUTION_DESIGN | Not free for a CCD flag (§5.3) |
+| CPU triangle BVH and `StaticQueryScene` (rays, sphere and capsule overlap and sweep against meshes), independent of the World | `src/queries/bvh.ts`, `src/queries/scene.ts` | The cook's BVH builder and the query side of meshes (§6) |
+| Query snapshot: per-shape kernels over flat arrays, body BVH, GJK | `src/queries/snapshot/`, API.md "Query snapshots" | A shape is supported only with its snapshot kernel (API.md rule) |
+| Capabilities: `compounds: false` (literal) | `capabilities.ts:39`, `:64` | Becomes a boolean with the compound step |
+
+### 1.1 Representation on the GPU
+
+A static mesh is stored once, in **mesh-local space** (its own frame, origin at the centre of its
+bounding box), and is placed by an ordinary fixed body: `pos` the box centre in the world, `rot` the
+mesh's rotation, `size` the local bounding box (full widths), `moment.w` its half diagonal, mass 0.
+Because everything is local, the BVH never needs a refit, and moving the body (`moveTo`, a target's
+`drive`) moves the mesh: kinematic platforms come for free once the narrowphase reads the body's
+velocity like any other fixed body's (§7.1, decision 7).
+
+Records in the geometry buffer (u32 words; floats bitcast, as hulls are, `wgsl-hull.ts:14-20`):
+
+| Record | Layout | Bytes |
+|---|---|---|
+| Header (4 vec4) | kind = MESH, triangle count, node count, vertex count; node offset, triangle offset, vertex offset, flags (double-sided); local box min (f32 xyz), max (f32 xyz) | 64 per mesh |
+| BVH node (2 vec4) | min xyz + (left child or first triangle), max xyz + (triangle count, 0 for an inner node) | 32 |
+| Triangle (1 vec4) | vertex indices i0, i1, i2; flags: bits 0-2 active edges (01, 12, 20), 3-5 active vertices, 6 double-sided, 8-15 material id (§7.1) | 16 |
+| Vertex (1 vec4) | xyz f32, w unused | 16 |
+
+Triangles are stored in BVH leaf order, so a leaf is a contiguous run (first, count). With leaves of
+at most 4 triangles the node count is about T/2 (a median split gives 2⌈T/4⌉ − 1), so the cost per
+triangle is **16 (nodes) + 16 (triangle) + 8 (vertices: a welded surface has about T/2 vertices)
+≈ 40 bytes**, arithmetic, not measured on the GPU:
+
+| Triangles | f32 nodes, leaves ≤ 4 | 16-bit quantised nodes |
+|---|---|---|
+| 20,000 | 0.8 MB | 0.64 MB |
+| 200,000 | 8 MB | 6.4 MB |
+| 1,000,000 | 40 MB | 32 MB |
+
+**Quantisation.** A node can be 16 bytes: six u16 bounds relative to the mesh box, rounded outward
+(min down, max up) so the box stays conservative, and one word for child or leaf. A 1 km mesh then
+has 1.5 cm quanta, harmless for culling. It saves 8 of 40 bytes a triangle and adds unpacking to
+every node visit. **Recommendation: f32 nodes first, quantised only if a measured level needs the
+memory** (decision 3). The f32 bounds must also be rounded outward from the f64 build
+(`Math.fround` then one ulp out), or a triangle on a node face can be culled.
+
+**Precision.** Vertices are f32 in mesh-local space. Near 500 m from the mesh centre an f32 step is
+about 6e-5 m; the solver already shows f32 position error of 4e-5 m at 380 m from the origin
+(FINDINGS 2026-12-03 "Capsules"). Very large levels should be split into meshes a few hundred metres
+across, which also keeps the contact keys within their bits (§1.6).
+
+**Build.** On the CPU at load, never on the GPU, never refit. `src/queries/bvh.ts` builds a median
+split, leaves ≤ 8, sorting each node's range; measured on this machine (one thread, Node 25): 8 ms at
+2k triangles, 53 ms at 20k, 0.51 s at 200k, **2.9 s at 1M** (depth 18, §8). Shared by the GPU upload
+and the CPU queries (§6), with a leaf-size parameter (4 for the GPU). The build must run off the main
+thread in a browser for large meshes, or come from a cooked cache (§7.4); a faster builder (binned
+SAH or Morton order) is an optimisation, not needed to start.
+
+**Traversal on the GPU.** One thread per geometry pair, a fixed stack of 32 node indices in private
+memory (a median split of 2²¹ triangles at leaf size 4 is about 20 levels deep; the cook refuses a
+deeper tree), the query box being the dynamic body's world box turned into mesh-local axes (plus the
+speculative pad, §5), the triangles of every overlapped leaf tested. A per-pair cap on triangles
+tested (default 64) bounds the work of a big body on a fine mesh; past it the pair's remaining
+triangles are dropped and overflow bit 3 is set (§1.5).
+
+### 1.2 How mesh pairs enter the pair list
+
+A level mesh's radius is far above the median, so `uploadStatics` puts it in the large-body list
+(`radii.ts`, threshold `LARGE_FACTOR × median`, at most 64). Every dynamic body then tests it in
+`findPairs` (`wgsl-collision.ts:298-302`): bounding spheres, AABBs, face axes. Inside a level's box
+every dynamic body passes, so **there is one (body, mesh) pair per dynamic body per mesh**, and the
+BVH does the rest. That is the intended shape: the grid is not asked to hold a 200 m body, the
+narrowphase asks the BVH.
+
+Three consequences:
+- **Keep geometry bodies few.** Each large body costs every dynamic body a test per step. A level cut
+  into hundreds of mesh pieces would push all but 64 of them into the grid, where they would size the
+  cells; the classification forces geometry bodies into the large list regardless of radius, and the
+  World refuses more than 64 geometry bodies that are large (decision 6). Small meshes (a 1 m ramp)
+  can stay in the grid like any small fixed body.
+- **Routing.** A broadphase variant (compiled with the first geometry body) appends a geometry pair to
+  a separate region of the pair buffer, counted in counter word 14, instead of the ordinary list
+  (§4.3). The ordinary narrowphase never sees it, so its text is unchanged.
+- **The measured cost of the large-list scan** for 1 and 64 large fixed bodies is in §8.
+
+### 1.3 Narrowphase of each dynamic shape against a triangle
+
+All in mesh-local space (the dynamic shape is turned into the mesh frame once per pair), f32, with
+f64 oracles on the CPU for the tests, as capsules were checked (FINDINGS 2026-12-03 "Capsules").
+
+| Dynamic shape | Method | Contacts per triangle | Reuse |
+|---|---|---|---|
+| Sphere, particle | Closest point on the triangle (region test: face, edge k, vertex k); normal from the closest point, or the face normal on the face region | 1 | `src/queries/geometry.ts` `closest` as the oracle |
+| Capsule | Segment against triangle: both end points against the face (two contacts, clipped to the triangle, when the segment lies nearly in the face's plane, as capsule–box face contacts give two clipped ends; the parallel threshold reuses capsule–box's `CAPSULE_PARALLEL` test, to be confirmed by case 2), segment against each edge (`closestSegmentParams`); the deepest feature wins | 1 or 2 | `wgsl-capsule.ts:225-249` |
+| Box | SAT over the triangle normal, the box's three face normals and the cross products of the box's three edge directions with the triangle's **active** edges (at most 9 axes); face contact by clipping (the box's incident face against the triangle's side planes, or the triangle against the box's reference face), edge contact by closest points | ≤ 8 before reduction | `clipHull`, `hullFaceContact`'s keep rule (`wgsl-hull.ts:190-290`) |
+| Hull (native devices) | The same SAT with the hull's faces and its edges against the triangle's active edges (≤ 90 hull edges × 3); same clipping | ≤ 8 | `polyOf`, `clipHull`; the Gauss-map edge pruning (`queryEdges`) is not used: a flat triangle's two faces are antipodal and its arcs are degenerate *(my reading of Gregorius, unverified in this repository)* |
+| Hull (eight-buffer devices) | Collides as its box, as it does against everything there | as box | — |
+
+Triangles are **one-sided** by default (§1.5). The particle, sphere and capsule contacts are
+evaluated at the step-start rotation (bit 29, as capsules already do) so a rolling sphere does not
+pin its anchors (`wgsl-solve.ts:202`).
+
+The edge-axis count is the cost to watch: on hulls the edge query was 70-75% of hull collision
+(FINDINGS 2026-09-25 "Convex hull shapes": 80 hulls of 14 vertices, about 0.9 ms of collision per
+step, M4 Max). A hull against a triangle tests at most 3 × (hull edges) edge axes, fewer with
+inactive edges; caching each manifold's last separating axis is the known next step there too.
+
+### 1.4 Internal edges (ghost collisions)
+
+The classic failure: a box or sphere sliding across a flat floor made of many triangles catches on the
+edges between them, because a contact against one triangle's edge has a normal tilted towards the
+neighbouring face, which pushes the body up or back ("ghost" or "internal edge" collisions).
+
+**Chosen: active-edge flags at cook time, applied at contact time.** For each edge, from the welded
+adjacency: active if it is a boundary edge (one triangle), if it is non-manifold, or if its two faces
+meet at a **convex** angle above a threshold (default 5°, `edgeAngle` option); inactive if the faces
+are nearly coplanar or meet at a concave angle. A vertex is active if any of its edges is. At contact
+time:
+- a contact whose closest feature is an inactive edge or vertex takes the triangle's face normal, and
+  its depth is measured along that normal (a body cannot be pushed sideways off a flat seam);
+- SAT tests only active edges' cross products (an inactive edge never separates anything a face
+  normal would not);
+- contacts that land on the same point from two triangles (shared edges and vertices) merge within
+  1 mm, as `addFound` merges today (`wgsl-collision.ts:473-485`).
+
+This is, as I recall, what Jolt calls active edges and what Bullet's internal-edge utility adjusts
+after the fact *(both unverified)*; the measurement is what counts: §9.2 cases 3 and 4.
+
+**Prototype measured (§8, CPU, the cook only):** on terrain-like grid meshes with gentle relief
+(height ±0.5 m over 1 m cells), only boundary edges came out active, 2.1% of edges at 2k triangles
+and 0.09% at 1M; the adjacency and flags took 1.4 ms at 2k, 3.7 ms at 20k, 46 ms at 200k and 0.37 s
+at 1M (a `Map` keyed by vertex pair). A rougher or architectural mesh has more active edges, every
+one of which a body can legitimately hit.
+
+**Rejected as the only fix:** runtime "welded" reduction alone (merging every manifold whose normals
+agree): it does not stop the first tilted contact at a seam, which is what makes the bump. It is kept
+as the manifold reduction of §1.5. **Not needed:** a "thickness" shell for ghost avoidance; thickness
+is for tunnelling (§1.5, §5).
+
+Requirements on the input: a welded mesh (shared vertices) for adjacency. `addStaticMesh` welds
+(§7.1); a mesh with T-junctions (an edge of one triangle along part of another's) has no adjacency
+there and keeps those edges active, so such seams can still catch: the acceptance case builds one on
+purpose (§9.2 case 4).
+
+### 1.5 One-sidedness, thickness, manifold reduction and the contact budget
+
+**One-sided.** A triangle collides only with a body whose reference point (sphere and capsule
+centres, a box's or hull's centre) is on its front side, or behind it by at most `thickness`
+(default: the body's own smallest half extent, capped at 10 cm). A body that has passed further
+through is let go rather than pushed back through the wrong face. Closed level geometry (floors,
+walls with backs) is the target. `doubleSided: true` makes every triangle collide from the side the
+reference point is on, for open geometry (single-quad walls, foliage cards, ramps without undersides).
+
+**Manifold reduction** (inside `geometryContacts`, per geometry pair):
+1. Each tested triangle gives up to 8 points and one normal (the face normal, or a feature normal on
+   an active feature).
+2. Points join a **slot** whose normal is within the merge angle (cos ≥ cos 5°, the same threshold as
+   the edges) of theirs; otherwise they open a new slot. At most **K = 4 slots** per pair (decision
+   11); a fifth normal merges into the nearest slot.
+3. Each slot keeps at most 8 points: duplicates within 1 mm merged, then the deepest, then the
+   farthest from those kept (the hull rule, `wgsl-hull.ts:211-290`). The slot's normal is that of
+   its deepest point; the other points' depths are re-measured along it.
+4. Each slot becomes one staged manifold: friction `sqrt(μ_body · μ_material)` per slot, so a
+   material per triangle (§7.1) can change friction per manifold.
+
+So **a geometry pair can carry up to 4 manifolds and 32 contacts**; the common cases (a box on a
+floor: one slot of 4; a sphere in a corner: two of 1) are far below that. Overflow (slots, triangles
+tested, staging) sets bit 3 of `C_OVERFLOW`, which the overflow guard already treats as an incomplete
+step.
+
+**Storage.** Fixed plans budget at least 4 contacts and 1 manifold a body (`storage-budget.ts:59`); a
+World with geometry needs about 8 contacts and 2 manifolds a body near walls and corners. The fixed
+plan gains a `geometryStaging` capacity (staged manifolds per step, 288 B each, §4.3) and the floors
+rise only for Worlds with geometry.
+
+### 1.6 Contact keys and warm starting
+
+A contact's key must stay in bits 0-25 (bit 26 is the sensor bit, 29 rolling, 31 stick;
+`buffer-descriptor.ts:352-371`). Proposed **geometry key**: bits 5-25 the triangle id (21 bits:
+2,097,152 triangles per mesh, decision 6), bits 0-4 the local feature (face, edge k, vertex k, and
+the clip point index for box and hull face contacts). Non-rolling geometry contacts never use local
+feature 0, so no key equals `SPHERE_FEATURE` (`3 ≪ 24`) by accident; sphere, particle and capsule
+contacts set bit 29 and are rolling anyway. Contact events expose the key as `feature`
+(`solver.ts:2872`), so readers decode the triangle as `feature >>> 5`; API.md documents it.
+
+**Manifold identity.** Several manifolds share (a, b), and `hashFind` returns the first on the probe
+chain. `emitStaged` uses a keyed find that walks the chain (all of a pair's manifolds were inserted on
+it by the unchanged `hashInsert`) and takes the previous manifold of the same pair **whose normal is
+within the merge angle** of the new one. Keying by triangle would lose the warm start every time a
+sliding body's deepest point moved to the next triangle, which on a fine mesh is every few steps;
+keying by normal keeps it across a flat floor. Within the matched manifold, contacts match by key,
+then by nearest anchor (`matchNearest`), as today.
+
+**Reuse of still pairs.** `FLAG_REUSE_CONTACTS` skips the narrowphase for a pair whose bodies have not
+moved since its contacts were made (`wgsl-collision.ts:738-750`). `geometryContacts` does the same
+test first and stages a "copy" record; `emitStaged` then copies every previous manifold of the pair
+with `copyContacts`. A body resting on a mesh costs no BVH traversal while it rests.
+
+**Ordering and determinism.** `topoSecondary` orders a body's constraint list by its manifolds' first
+contact keys; the manifolds of one pair start on different triangles, so their keys differ.
+Same-device determinism (FINDINGS 2026-09-25 "Stage 8o") must be retested with geometry, since staged
+records arrive in atomic order.
+
+### 1.7 Contact events, sensors, rays, drawing
+
+- **Events** aggregate per body pair in the existing watch pass (`src/lib/contacts.ts`, a hash set of
+  pairs): a body touching a mesh with two manifolds is one begin. Which manifold supplies the begin's
+  point and normal is the first to claim the set slot, not deterministic; the SDF path's force-weighted
+  aggregation (SDF_WORLD "Current boundaries") is the model if that matters. Per-triangle events are
+  not proposed.
+- **Sensors:** a geometry body cannot be a sensor in the first slices (refused). A sensor box touching
+  a mesh is an ordinary sensor pair.
+- **GPU rays** (`World.raycast`): a raycast variant with BVH traversal for meshes, cell walking for
+  heightfields and a child loop for compounds, compiled with the first geometry body, as the capsule
+  raycast variant is. The raycast layout already binds the hull (geometry) buffer (`raycast.ts:218-222`).
+- **Drawing:** `BodyMesh` does not draw geometry bodies; the application draws its own level, terrain
+  and compound meshes (the body's pose is in the body buffer like any other).
+
+### 1.8 Against the alternative: the existing SDF backend for static level geometry
+
+| | Static triangle mesh (this note) | SDF backend with a baked level field |
+|---|---|---|
+| Memory | ≈ 40 B a triangle (§1.1): 8 MB for 200k | 16 B a grid node (distance + gradient, SDF_BAKING); a 100 × 100 × 20 m level at the maximum 256 cells on the longest axis: about 262 × 262 × 57 nodes with the 3-cell padding, ≈ 63 MB, against the baker's 64 MiB default ceiling (arithmetic) |
+| Accuracy, thin walls | Exact: a 2 cm wall is a 2 cm wall | Cell 39 cm in that level: a wall thinner than about a cell can vanish ("thin features may disappear at coarse resolution", SDF_BAKING) |
+| Sharp edges | Exact, with active-edge filtering | Rounded at about the cell size |
+| Input | Any triangle soup (welded; open meshes allowed, one- or two-sided) | Closed, consistently oriented, self-intersection-free (SDF_BAKING) |
+| Cost per pair | BVH traversal plus a few triangle tests (§8 for today's per-pair cost) | Optimiser per pair over sample points (`maxPointsPerPair`, SDF_WORLD) |
+| Feature refusals | Proposed: none beyond dynamic meshes (§4.4) | Whole World switches backend: refuses particles, targets, capsules, hinges, world joints, fixed storage (`world.ts:1346-1351`) |
+| Dynamic concave bodies | Not supported (compounds of convex parts instead, §3) | **Supported** — its purpose |
+
+**When each is right:** static and kinematic level geometry, terrain and anything thin or sharp →
+mesh or heightfield. A few dynamic concave bodies (gears, a torus, a mug) where convex decomposition
+is unwanted and the World needs none of the refused features → SDF. A small fixed concave prop inside
+an SDF World stays SDF. The two do not mix in one World in this design: the SDF backend refuses
+geometry bodies, as it refuses capsules (§4.4).
+
+## 2. Heightfields
+
+**A special case of the mesh path with no BVH.** Same triangle kernels, same reduction, keys and
+manifold identity; candidates come from a direct cell lookup.
+
+**Record** (geometry buffer): header (kind = HEIGHTFIELD; rows, columns; cell size x, z; height
+offset and scale; heights offset; holes offset; flags: diagonal direction), then heights as **u16
+pairs packed in u32** (height = offset + scale · q, so the vertical quantum is (max − min)/65535: 1.5
+mm over a 100 m range), then a **hole bitset**, 1 bit a cell. An f32 option (4 B a sample) for
+authors who need exact heights is decision 12.
+
+**Lookup.** The dynamic body's box in heightfield-local axes gives a cell range; each cell is two
+triangles on a fixed diagonal, built from four samples in registers. The range is capped (default 256
+cells, 512 triangles); past it the rest is dropped and bit 3 set. Adjacency is implicit, so active
+edges are computed on the fly from the neighbouring samples (two extra samples per edge), with the
+same threshold. Hole cells give no triangles, and their edges become boundary (active) edges of the
+neighbours.
+
+**Scale and cost** (arithmetic; keys allow 2²⁰ cells, two triangles each, per heightfield):
+
+| Samples | u16 heights + holes | f32 heights | Same surface as a mesh (≈ 40 B a triangle) |
+|---|---|---|---|
+| 257² | 0.14 MB | 0.26 MB | 5.2 MB |
+| 1025² (the per-heightfield maximum) | 2.2 MB | 4.2 MB | 84 MB |
+| 4097² (16 tiles of 1025²) | 35 MB | 67 MB | 1.3 GB |
+
+The 1M-triangle grid mesh measured in §8 is a 707² heightfield: as a mesh it needs about 40 MB on the
+GPU and 3.3 s of BVH and cook on the CPU; as a heightfield about 1 MB and no cook. Larger terrains are
+tiles, each its own large body; with 64 large bodies at most (§1.2) a 4097² terrain is 16 of them.
+
+**Scale and placement.** `size: [x, z]` in metres and a vertical scale; placed by a fixed body like a
+mesh (its `pos` the box centre). Heightfields are one-sided (up) and fixed; a kinematic heightfield
+is allowed by the same argument as meshes, but not proposed.
+
+## 3. Compound shapes
+
+**Children live in a child table in the geometry buffer, not in the body table.** Children as bodies
+would need welding joints (roadmap C2's comparison case) and would be solved, coloured and stored as
+separate blocks; a child table keeps one block per compound. Roadmap AD-1 recommended this (option b);
+the difference here is that the table shares the geometry buffer rather than a binding of its own.
+
+**Record.** Header (kind = COMPOUND, child count, flags), then per child 3 vec4 (48 B): local
+position xyz + child shape code; local rotation quaternion; child size xyz (full widths, as the body
+record's `size`, so a child box, sphere or capsule is described exactly as a body of that shape is) +
+child friction. A hull child's shape code is `SHAPE_HULL + offset`, pointing at an ordinary hull
+record in the same buffer. Per-child collision group and mask (roadmap C2) are a fourth vec4 when
+asked for (decision 8); with it, 64 B a child.
+
+**Mass properties.** Composed on the CPU at creation: each child's mass and inertia tensor from the
+existing per-shape code (box, sphere, `capsuleMassProperties`, hull mass properties in `hull.ts`),
+moved to the common centre of mass (parallel axis), summed, then diagonalised with
+`principalInertia` (`src/lib/inertia.ts:6`). The body's pose is the principal frame at the centre of
+mass, and the children's local poses are re-expressed in it, as hulls already sit in their principal
+frame. `massProperties: { mass, moments }` overrides the composed values, as for other bodies. The
+solver applies principal moments about the world axes (FINDINGS 2026-12-03 "Capsules", a property of
+the solver and the upstream demo), and a compound inherits that.
+
+**Broadphase bounds.** The body record's `size` is the smallest box **centred on the centre of mass**
+in the principal frame that holds every child (per axis, twice the largest |extent|), and `moment.w`
+the largest child distance plus child radius. The broadphase's face-axis test (`faceSeparated`) then
+stays conservative with no change to its text. A compound with its mass far off its geometric centre
+(a hammer) gets a loose box; its pairs cost more, nothing is missed.
+
+**Narrowphase.** In `geometryContacts`: for a compound against a primitive, each child whose
+bounding sphere touches the other body is collided with the existing per-shape functions; for a
+compound against a mesh or heightfield, each child's box queries the BVH or the cell range; for two
+compounds, child pairs culled by bounding spheres (at most 16 × 16 = 256 tests, decision 8). Each
+touching child pair is one manifold (one normal), at most 4 manifolds a body pair (as §1.5), up to 8
+contacts each.
+
+**Contact keys per child.** Bits 22-25 child of A, 18-21 child of B (a primitive is child 0), bits
+0-17 the child pair's own feature repacked from the box, hull, capsule and sphere keys (box keys use
+2 + 2 + 2 + 3 bits, hull keys up to 2 + 6 + 6 + 3 bits with ≤ 60 faces for 32 vertices). The repacking
+is a table with a CPU test that keys stay unique per child pair (WC-10). Manifold identity is (a, b,
+child of A, child of B) read from the first contact's key, found by walking the probe chain as in
+§1.6. A compound against a mesh uses the mesh key with the child index in bits 22-25 and the triangle
+id in 21 bits — which do not both fit: **compounds against meshes use a 17-bit triangle id hashed
+from the 21-bit one** and rely on nearest-anchor matching where two triangles collide in that hash
+(decision 8 records the alternative: limit compound children against meshes to 1 bit of child id).
+
+**Limits and errors.** Up to 16 children (box, sphere, capsule, hull); nested compounds refused;
+capsule children follow the capsule–hull rule (refused alongside native hulls, §4.4); hull children
+on eight-buffer devices collide as their boxes with the existing one-time warning. A compound is
+dynamic, kinematic or fixed. Children never collide with each other.
+
+**What it serves.** Vehicles (a chassis of a few boxes and hulls; wheels stay separate bodies on
+hinges, STE-3336), furniture (a table of five boxes), concave dynamic props, and three-destruction
+fragments welded into chunks (today welded with joints; a compound is one block instead of N plus
+joints).
+
+## 4. Binding budget
+
+### 4.1 Today (storage buffers per compute stage; uniforms do not count)
+
+| Layout | Storage buffers | Source |
+|---|---|---|
+| broadphase | 7 | `collision-stage.ts:140` |
+| contacts | 8, 9 with native hulls | `collision-stage.ts:141` |
+| args / refs | 3 / 2 | `collision-stage.ts:142-143` |
+| solve | 8 | `solve-stage.ts:177` |
+| integrate | 2 | `solve-stage.ts:178-185` |
+| topology | 7 + contact points = 8 | `topology-stage.ts:64` |
+| raycast | 6 | `raycast.ts:218-222` |
+| sensor preparation | 5 | `collision-stage.ts:409-412` |
+
+The device default and the M4 Max adapter's figures are in §8. `maxStorageBuffersPerShaderStage`
+counts across every bind group of a pipeline, so a second bind group does not create room.
+
+### 4.2 One shared geometry buffer
+
+Hull records stay byte-for-byte as they are (`wgsl-hull.ts:14-20`) and keep `SHAPE_HULL + offset`.
+New records start with a header whose first word is a kind (MESH 1, HEIGHTFIELD 2, COMPOUND 3) and are
+addressed by `angVel.w = SHAPE_GEOMETRY − offset`, `SHAPE_GEOMETRY = −16` (so −1 particle and −2
+capsule keep their codes and −3 to −15 stay free). The offset is exact in f32 below 2²⁴ − 16 vec4s
+(256 MiB of buffer), the same bound hulls have (`storage-budget.ts:63`). The allocator, growth,
+pinning and fixed-plan accounting are the hull buffer's (`solver.ts:1719-1798`); the fixed-plan field
+`hullVec4s` gets an alias `geometryVec4s` (decision 2). The buffer's size is bounded by
+`maxStorageBufferBindingSize` (§8), which bounds the triangles a World can hold: about 3.3M
+triangles in 128 MiB at 40 B each, more with quantised nodes or heightfields.
+
+Packing everything into one buffer costs no binding in any layout. The alternative, one buffer per
+dataset, needs a binding per dataset in every kernel that reads them, which no layout has.
+
+### 4.3 Where each piece goes
+
+| Kernel (new unless noted) | Layout | Storage buffers | Device |
+|---|---|---|---|
+| `findPairs` routing variant (geometry pairs to the pair buffer's geometry region, counter word 14) | broadphase, unchanged | 7 | all |
+| `argsGeometry` (1 thread: indirect arguments for the geometry pairs, a slot after the existing ones, as particle solvers lengthen the args buffer, `layout.ts` `IA_PCOLOR`) | args, unchanged | 3 | all |
+| `geometryContacts`: per geometry pair, BVH or cells or children, triangle tests, reduction, staged manifolds | new: params (uniform), bodies R, pairs R, geometry R, staging W, counters W, filters R | 6 (7 with the CCD variant's aux, §5) | all |
+| `emitStaged`: per staged manifold, reserve the manifold and contacts, keyed warm start, write | **contacts layout**, with the staging buffer bound at binding 2 (the pairs slot) in its own bind group | 8 | all |
+| `hashInsert`, `narrowphase`, `reuseManifolds` | contacts, unchanged text | 8 / 9 | all |
+| solve, topology, integrate | unchanged | 8 / 8 / 2 | all |
+| raycast variant | raycast, unchanged | 6 | all |
+
+**Staging record:** ids (a, b, count, flags), normal and friction, then up to 8 × (point on A xyz +
+key, point on B xyz + pad) = 18 vec4 = 288 B a manifold. For 10,000 bodies each with one manifold on
+a mesh that is 2.9 MB written and read per step: the cost of the split, to be measured against the
+fused alternative.
+
+**Larger devices.** With nine or more storage buffers the geometry buffer is already bound at binding
+9 of the contacts layout (as the hull buffer). A fused `geometryNarrowphase` on that layout would skip
+the staging round trip. **Recommendation: one path, the split, on every device first; fuse on 9+
+devices only if the staging traffic measures as significant** (decision 1). The split also shows that
+native hulls could work on eight-buffer devices by the same route; that is not proposed here.
+
+### 4.4 What is refused where
+
+| Pair or feature | 8-buffer device | 9+ device |
+|---|---|---|
+| sphere, particle, capsule, box against mesh or heightfield | native | native |
+| hull against mesh or heightfield | hull as its box (as against everything there) | native |
+| compound children: box, sphere, capsule | native | native |
+| compound hull children | as boxes, with the existing one-time warning | native |
+| capsule against hull (body or child, either way) | allowed (hulls are boxes) | **refused, unchanged** (`capsuleHullCollisions: false`) |
+| mesh, heightfield against mesh, heightfield | never: both fixed, no pair is emitted | same |
+| dynamic mesh or heightfield | refused (use a compound or SDF) | refused |
+| geometry body as a sensor | refused in these slices | refused |
+| geometry bodies under the SDF backend, collision backends, custom contact shaders | refused, as capsules are | refused |
+| geometry bodies with fixed storage | allowed, within `geometryVec4s` and `geometryStaging` | allowed |
+| more than 64 large geometry bodies | refused at `add…` (§1.2) | refused |
+
+## 5. Continuous collision
+
+### 5.1 What exists
+
+Discrete detection at the start of each step: a body moving more than its size plus the other's in
+one step can pass through (G4: "Absent: discrete only. Remedy today is a smaller `dt`").
+**Speculative particle contacts** (D2-5, opt-in): a dynamic particle within `s` of a fixed body is
+paired and gets a contact storing its gap, `c0x = (gap + margin)/(1 − α)`, so `evalContact`'s
+`c0x·(1 − α)` is the whole gap and the row only pushes once the step closes it
+(`wgsl-collision.ts:791-800`). Measured on the M4 Max: holds for `v·dt ≤ s`; grid cells widen by `s` only while a small
+fixed rigid body sits in the grid (+84% at `s` = 0.2 with one, ±1% without; API.md "Speculative
+particle contacts").
+
+### 5.2 What fast rigid bodies need, and why speculative contacts
+
+| | Speculative contacts (chosen) | Time-of-impact sweeps | Substeps |
+|---|---|---|---|
+| Fits the GPU step | Yes: contacts are made before the iterations as now | No: per-body sequential advancement to the first impact, then re-solving the rest of the step | Yes |
+| Cost | Pairs and contacts near fast bodies only; zero when unused | Serial work per impact | Whole step × substeps |
+| What AVBD gives | A contact row is an inequality evaluated at the iterate (`C ≈ C0 + J·Δx`), so a separated contact exerts nothing until the iterate closes it; the `c0/(1 − α)` encoding removes the stabilisation scaling; already working for particles | — | — |
+| Known weaknesses | Rotation not swept; normal fixed at the step's start; a fast body grazing past an edge can be stopped by the contact plane beyond the edge ("ghost" speculative contacts, *as I recall from Catto's talks on speculative contacts, unverified*) | Missed rotational impacts; complexity | Cost |
+
+**Mechanism for rigid bodies.** For a dynamic body flagged for CCD (§5.3) with speed `v`, the pad is
+`s = |v|·dt` (last step's velocity, in the body record), padded by the margin. The broadphase variant
+pairs it within `s` of fixed bodies; the narrowphase grows its shape by `s` for the test, then moves
+the points back to its surface, exactly as `speculativeParticle` does; `geometryContacts` queries the
+BVH or cells with the box swept by `v·dt`. Stored gaps use the same `c0x` encoding (α < 1 required,
+as D2-5 checks).
+
+**The grid.** The 27-cell probe covers a body only up to half a cell, so a fast body's swept box can
+leave it. In the CCD variant of `findPairs`, a CCD body probes the cells its swept box covers, up to
+5 × 5 × 5 cells; past that its reach is capped and counted (bit 3), and the documented maximum speed is
+`2·cellSize/dt`. Large fixed bodies (meshes, heightfields, slabs) need no cell walk: they are in the
+large list and every dynamic body tests them (§1.2).
+
+**Scope of the first slices:** fast bodies against **fixed and kinematic** bodies, including meshes
+and heightfields. Fast against dynamic bodies (two bullets, a bullet into a thin dynamic plate) is a
+later slice: both pads add, and the pair is emitted once.
+
+**Bullets through thin triangle walls** (acceptance, §9.2 case 9): a 5 cm sphere at 40, 100 and 200 m/s
+at `dt` 1/60 (0.67, 1.67, 3.33 m a step) against a 2 cm wall as a closed box mesh (one-sided) and as a
+single double-sided quad: no crossing with CCD; crossing recorded without. One-sided triangles stop
+nothing coming from behind by design; a wall that must stop bullets from both sides is closed or
+double-sided.
+
+### 5.3 The per-body flag, and zero cost when unused
+
+The body record has no spare word (BODY_AUX_DESIGN §2.3); `aux.w` is the restitution candidate
+(RESTITUTION_DESIGN) and is bound only by `warmStartBodies`; BODY_AUX_DESIGN §7 routes CCD flag bits
+to a widened filter record, a reviewed migration not yet approved. So:
+- **First slice: a World-level threshold, no per-body storage.** `ccd: { minSpeed }` (m/s, default
+  off): any dynamic body faster than it gets the speculative pad. All that is read is `vel`, already in
+  the body record. Cheap to reason about, and enough for "bullets and fast debris".
+- **Later: per-body `ccd: true`** in the widened filter record when G3 decides it (decision 9).
+
+**Zero cost when unused:** with the option off, no CCD variant is compiled and every module is the
+text it is today (the D2-5 pattern: fake-device fingerprints and pinned module hashes). Turning it on
+compiles the broadphase and geometry variants once; setting the threshold back to off leaves them
+compiled (as `particleContactDistance` does), costing only the per-body speed test.
+
+## 6. Queries
+
+The CPU query snapshot (`World.querySnapshot`) must answer for meshes, heightfields and compounds, and
+API.md's rule holds: a shape without its snapshot kernel makes `querySnapshot` throw.
+
+- **Meshes and heightfields are static, so their CPU data is built once and shared by every snapshot**:
+  the cooked arrays from §1.1 (vertices, triangles, flags, the BVH with f64 bounds), kept by the World
+  for the mesh's life, referenced (not copied) by each snapshot. The snapshot's body BVH holds the
+  mesh's world box as one entry; the kernel transforms the query into mesh-local space and walks the
+  mesh BVH. A kinematic mesh uses the read pose like any body.
+- **Kernels.** Rays: the BVH walk and Möller–Trumbore of `StaticQueryScene` (`scene.ts`), or the
+  heightfield's cell walk. Overlap, sweep and closest point: GJK (`snapshot/gjk.ts`) between the query
+  shape's core and each candidate triangle (a triangle is a three-point support set), sweeps by the
+  same conservative advancement. Results gain `subshape` (the triangle id, or the child index for a
+  compound; `null` for single-shape bodies), as roadmap C2 asks.
+- **Compounds:** the kernel loops the children, each with the existing kernel of its shape, and
+  reports the child as `subshape`.
+- **One cook, two users.** `StaticQueryScene` today builds its own `TriangleBvh` from arrays of
+  arrays: measured 129 bytes of JS heap a triangle (129 MB for 1M triangles) and 3.3 s to add a 1M
+  triangle mesh (§8). The World's mesh should hold the cooked typed arrays once (about 40 B a triangle
+  in f32, or 2× that with f64 bounds) and give both the GPU upload and the queries their views;
+  `StaticQueryScene` can adopt a cooked mesh too (roadmap C4: "shares cooking with
+  `StaticQueryScene`").
+- **Costs measured today** for the existing CPU scene (§8, M4 Max, one thread): a downward ray 7 to
+  10 µs, a 0.5 m sphere overlap 13 to 22 µs, a sphere sweep 32 to 47 µs, from 2k to 1M triangles,
+  growing slowly with size. Snapshot kernels should be at least this fast; these are the baseline.
+
+## 7. Authoring and API
+
+### 7.1 Static meshes
+
+```ts
+const level = world.addStaticMesh(geometry, {          // THREE.BufferGeometry, or { positions, indices? }
+  position, rotation,                                  // placement (the geometry's own frame is kept)
+  friction: 0.6, group, collidesWith,                  // as other bodies
+  doubleSided: false,                                  // §1.5
+  edgeAngle: 5,                                        // degrees, active-edge threshold (§1.4)
+  weld: 1e-5,                                          // weld tolerance, relative to the bounding box diagonal
+  materials?: Uint8Array,                              // per-triangle material id → friction table (decision 10)
+});
+level.cook;      // { triangles, welded, degenerate, duplicate, boundaryEdges, nonManifoldEdges, activeEdges }
+level.moveTo(pose);   // kinematic platforms: after WC-6 (decision 7)
+```
+
+- **Input.** Indexed or non-indexed `position` attribute (any `BufferAttribute`, interleaved
+  included); groups and other attributes ignored. The geometry's local frame is kept: the World places
+  the body at the box centre and stores vertices relative to it; `level.position` reports the
+  geometry's origin as given, not the box centre.
+- **Cook** (CPU, at `addStaticMesh`, or `await World.cookMesh(geometry)` in a worker with the result
+  passed to `addStaticMesh`, §7.4): weld positions within the tolerance (hash grid), drop zero-area
+  and index-degenerate triangles and exact duplicates, build adjacency, flag active edges and
+  vertices, build the BVH, flatten. The report counts what was removed.
+- **Errors (thrown, nothing allocated):** non-finite positions; no triangles left after cleaning; more
+  than 2²¹ triangles (split the mesh); geometry buffer full (`StorageCapacityError('geometryVec4s')` on
+  fixed storage); SDF backend, collision backend or custom contact shaders; more than 64 large
+  geometry bodies. `level.setMass`, `addJoint` with a mesh as a dynamic end, and sensor options
+  throw with the reason.
+
+### 7.2 Heightfields
+
+```ts
+const terrain = world.addHeightfield({
+  heights: Float32Array,  rows: 513, columns: 513,      // row-major samples
+  size: [512, 512], position, rotation?,                // metres; local up is +y
+  holes?: Uint8Array,                                   // 1 per cell, nonzero = hole
+  precision: 'u16',                                     // or 'f32' (decision 12)
+  friction, group, collidesWith,
+});
+```
+
+Errors: rows or columns below 2 or above 1025; `heights.length !== rows × columns`; non-finite
+heights; a height range that quantises worse than 1 mm in u16 when `precision` is not given (then it
+switches to f32 and says so in a warning).
+
+### 7.3 Compounds
+
+```ts
+const cart = world.addCompound({
+  parts: [
+    { shape: 'box', size: [2, 0.4, 1], position: [0, 0.5, 0] },
+    { shape: 'hull', vertices, position: [0.8, 1, 0], rotation },
+    { shape: 'capsule', radius: 0.1, halfHeight: 0.5, position: [-0.8, 1, 0] },
+  ],
+  density: 400, position, rotation, fixed?: false,
+  massProperties?: { mass, moments },
+});
+cart.parts.length;   // children, in the order given; `subshape` in events and queries is this index
+```
+
+Errors: no parts or more than 16; a nested compound; a non-positive size; a capsule part with native
+hulls live (and the reverse); hull parts beyond the 32-vertex limit (as `addHull`).
+
+### 7.4 Capabilities, scene spec and caching
+
+- `world.capabilities`: `staticMeshes`, `heightfields`, `compounds` (now `boolean`), `ccd` — true on the
+  standard backend with built-in shaders; `geometryHullCollisions: 'native' | 'box-fallback'`, which
+  says how hulls meet meshes and how hull children collide. A migration line for `compounds`
+  (literal `false` → `boolean`), as D1-7 did for `particles`.
+- **Scene spec version 4:** `bodies[].shape: 'mesh'` with `meshAsset` (an asset id with a content hash,
+  as SDF bodies reference assets) and the §7.1 options; `'heightfield'` with inline or asset heights;
+  `'compound'` with `parts`; a World-level `ccd`. The version and hash rule of versions 2 and 3
+  (SCENE_SPEC) applies: a spec gets version 4 only when it uses one of these.
+- **Cooked cache.** The cook is deterministic, so its typed arrays (plus a version and the source hash)
+  can be stored and loaded instead of recomputed: the answer to a 3 s cook at 1M triangles. The cache
+  format belongs to roadmap B-series (AD-8) and is not designed here.
+
+## 8. Scale and cost: what was measured
+
+Script: [`scripts/world-colliders-measure.ts`](../scripts/world-colliders-measure.ts); output:
+[`docs/measurements/world-colliders-2026-12-03.json`](measurements/world-colliders-2026-12-03.json).
+M4 Max, Node 25, headless Dawn (Metal). Other sessions were using the machine (see each table).
+
+### 8.1 CPU: the existing BVH and query scene, and the cook prototype
+
+Terrain-like grid meshes (1 m cells, heights ±0.5 m, smooth), one thread, `--expose-gc` for the heap
+figure. Load average about 3 to 16 while running (other sessions' jobs).
+
+| Triangles | Vertices | BVH build | Nodes (leaves ≤ 8) | Depth | Cook prototype (adjacency + flags) | Active edges | `StaticQueryScene.addMesh` | JS heap a triangle | Ray | Sphere overlap (r 0.5) | Sphere sweep |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 2,048 | 1,089 | 7.9 ms | 511 | 9 | 1.4 ms | 2.08% (boundary) | 9.9 ms | 218 B | 7.1 µs | 13.5 µs | 31.6 µs |
+| 20,000 | 10,201 | 52.8 ms | 8,191 | 13 | 3.7 ms | 0.67% (boundary) | 55.2 ms | 125 B | 6.4 µs | 15.3 µs | 34.9 µs |
+| 199,712 | 100,489 | 509 ms | 65,535 | 16 | 45.9 ms | 0.21% (boundary) | 593 ms | 129 B | 8.6 µs | 20.2 µs | 42.5 µs |
+| 999,698 | 501,264 | 2,938 ms | 262,143 | 18 | 369 ms | 0.09% (boundary) | 3,285 ms | 129 B | 9.9 µs | 22.4 µs | 47.3 µs |
+
+Queries: 2,000 each, random positions over the mesh; the ray points down, the sweep moves 3.2 m.
+No non-manifold edges. Three runs were made; the JSON holds the last, and the two before it were within
+about 15% on build and cook times (8.7 / 49 / 490 / 2,852 ms and 9.1 / 41 / 533 / 3,203 ms for the
+BVH).
+
+Readings: BVH build grows a little faster than linearly (it sorts each node's range), **2.9 s at 1M
+triangles**; the prototype cook (adjacency and flags) is about a tenth of that; queries grow slowly
+(about 1.4× from 2k to 1M triangles); the query scene holds about **129 bytes of JS heap per
+triangle**, three times the proposed GPU layout.
+
+### 8.2 GPU: device limits and today's collision phase
+
+**Limits** (Dawn on the M4 Max's Metal adapter): the adapter offers 10 storage buffers per stage,
+4 GiB per storage binding and per buffer; a device made without asking gets the WebGPU defaults: **8
+storage buffers per stage, 128 MiB per storage binding, 256 MiB per buffer, 4 bind groups**. The GPU
+tests and app request the adapter's limits (`tests-gpu/device.ts`); a page that does not gets the
+defaults, which is why §4 designs for eight.
+
+**Today's collision cost with large fixed bodies.** N spheres (r 0.25) or boxes (0.5 m) resting on a
+1 m grid on one 200 m slab, or on the same floor as 8 × 8 tiles (64 large fixed bodies, the most the
+large list holds); 4 iterations, default parameters; contact reuse on (the default: still pairs skip
+the narrowphase) or off (every pair runs the narrowphase every step). Wall time per step with the
+queue kept busy, median of 7 batches of 20 steps (run 2 of the JSON; other sessions' GPU tests and
+measurement scripts were running during it, listed per row in the JSON; the 64k-sphere, 64-tile,
+reuse-off row overlapped another job's start and is not used below):
+
+| Shape | Bodies | Pairs (1 slab / 64 tiles) | 1 slab, reuse on | 1 slab, reuse off | 64 tiles, reuse on | 64 tiles, reuse off |
+|---|---|---|---|---|---|---|
+| sphere | 4,000 | 4,000 / 4,388 | 0.344 ms | 0.344 ms | 0.377 ms | 0.378 ms |
+| sphere | 16,000 | 16,000 / 16,764 | 0.419 ms | 0.422 ms | 0.446 ms | 0.448 ms |
+| sphere | 64,000 | 64,000 / 65,523 | 0.820 ms | 0.881 ms | 0.882 ms | (1.775 ms, contended) |
+| box | 4,000 | 4,000 / 4,388 | 0.428 ms | 0.453 ms | 0.421 ms | 0.451 ms |
+| box | 16,000 | 16,000 / 16,768 | 0.525 ms | 0.576 ms | 0.580 ms | 0.732 ms |
+| box | 64,000 | 64,000 / 65,527 | 1.141 ms | 1.458 ms | 1.329 ms | 1.367 ms |
+
+Readings (M4 Max, shared GPU; differences of a few hundredths of a millisecond are within the noise):
+- **Narrowphase per pair is cheap today.** Turning reuse off adds 0.025, 0.051 and 0.317 ms for 4k,
+  16k and 64k box–slab pairs (4 contacts each): about **3 to 6 ns a box pair**, amortised over a
+  parallel dispatch; spheres add at most 0.06 ms at 64k (under 1 ns a pair). A mesh pair (BVH walk
+  plus several triangle tests, then staging) will cost a multiple of a box pair; how large a multiple
+  is the first thing WC-4 and WC-6 must measure, at these body counts.
+- **The large-body list is cheap at 64 entries.** 63 more large fixed bodies cost 0.03 ms (spheres,
+  4k and 16k), 0.06 ms (spheres, 64k) and up to 0.19 ms (boxes, 64k) a step, with reuse on. So a few
+  large geometry bodies per World cost little in the broadphase; the cost is in what each pair does.
+- **Timestamps are coarse here.** Isolated-step collision phases read 0.13 to 0.59 ms in steps of
+  about 65.5 µs on this adapter (the JSON's `timestampCollisionMs`); wall time differences were used
+  instead. A third run (in the JSON as `gpu_run3_contended`) overlapped heavy GPU jobs and varied by
+  up to 10×; it is kept only to show the spread.
+
+### 8.3 What must be measured on the M1 and the GTX 1080
+
+None of the following can be inferred from the M4 Max:
+- `maxStorageBuffersPerShaderStage` and `maxStorageBufferBindingSize` as Chrome and Safari expose them
+  there (whether hulls, and so hull–mesh contacts, are native; how many triangles fit one binding).
+- `geometryContacts` time per geometry pair on a 200k-triangle level with 4k and 16k dynamic bodies,
+  and the staging round trip (§4.3), against the same bodies on a flat box floor.
+- Divergence: one thread per geometry pair with variable triangle counts; the GTX 1080's warp of 32
+  versus Apple's SIMD groups.
+- The BVH build and cook time in a browser worker on the M1 (the main-thread freeze budget).
+- The CCD broadphase variant's cell walk with many fast bodies.
+- §9 demo frame times at the stated scales.
+
+## 9. Demos and acceptance scenes
+
+### 9.1 Demos (original geometry generated in code; no third-party assets)
+
+1. **Pour into a level:** 4,000 then 16,000 mixed boxes, spheres, capsules and hulls poured into a
+   procedurally built level (rooms, stairs, ramps, pillars, about 50k triangles) as one static mesh.
+2. **Marble run:** a swept-tube track (about 100k triangles, curved, banked, with jumps) and 500
+   marbles; the internal-edge showcase (no hops on the seams).
+3. **Vehicles on terrain:** compound chassis (box and hull parts) with four sphere wheels on hinge
+   motors (STE-3336/3338), 20 vehicles on a 513² heightfield with holes and a rockslide of 2,000 hulls.
+4. **Shooting gallery:** spheres fired at 100 and 200 m/s through rows of thin mesh walls and
+   double-sided quads, with CCD on and off side by side.
+5. **Destruction chunks:** three-destruction fragments grouped into compounds tumbling down terrain.
+
+Pages are not viewed on this machine (remote QA only); frame times on target hardware are owner-run.
+
+### 9.2 Acceptance cases (bounds provisional until each step's first measurement; M4 Max)
+
+| # | Case | Pass |
+|---|---|---|
+| 1 | GPU BVH traversal against brute force: 10,000 random boxes against meshes of 2k, 200k triangles | Candidate triangle sets equal (every overlapping triangle found; none missing after f32 rounding) |
+| 2 | Random pairs, 300 per kind: sphere, particle, capsule, box, hull against a triangle (face, edge, vertex regions; front, back, double-sided) | Depth within 1e-5 m and normal within 1e-4 rad of an f64 oracle; contact counts equal |
+| 3 | Sphere and box sliding across a flat floor of 2 × 32 × 32 triangles at 1, 5, 10 m/s, edges inactive | Largest vertical speed below 1e-3 m/s and no change of direction above 1e-3 rad; same as a box floor within 1% in speed after 2 s |
+| 4 | The same over a floor with a T-junction seam and over a 10° convex crease | T-junction: bump recorded (expected); crease: contact on the crease (active) |
+| 5 | Resting: box, sphere, capsule, hull on a mesh floor and on a heightfield, 10 s | Height within 2e-5 m of the margin rest; no drift above 1e-4 m |
+| 6 | Closed room (one mesh) holding 1,000 then 10,000 mixed bodies for 60 s | None escapes; no NaN; overflow 0 or counted and the step marked |
+| 7 | Compound against the same parts welded with fixed joints, rest pose and an impact | Poses within 1 cm after 2 s; fewer constraints; subshape ids stable |
+| 8 | Heightfield: sphere rolling across cell edges and holes | Bump below the bound of case 3; falls through holes; rays hit as the CPU oracle |
+| 9 | Bullets: 5 cm sphere at 40, 100, 200 m/s, `dt` 1/60, into a 2 cm wall (closed mesh; double-sided quad; box) | With CCD: no crossing, no energy gain; without: crossing recorded; grazing deflection below a stated angle |
+| 10 | Queries: snapshot rays, overlaps, sweeps, closest points against meshes, heightfields, compounds | Equal to the brute-force reference (`tests/helpers/query-reference.ts` extended) |
+| 11 | Defaults unchanged | Fake-device fingerprints of a World without geometry or CCD; pinned module hashes; contacts module text identical when geometry exists (the geometry path adds modules, it does not change the contacts module) |
+| 12 | Fixed storage | A fixed plan with geometry steps with no allocation; `StorageCapacityError` names `geometryVec4s` and `geometryStaging` |
+
+## 10. Order of work
+
+Each PR runs `pnpm check`; PRs touching collision compare fake-device fingerprints and module hashes
+with `main`, as D1-3 to D2-5 did.
+
+| PR | One-sentence scope | Depends on | Gate beyond `pnpm check` |
+|---|---|---|---|
+| **WC-1** | Geometry buffer: header kinds, `SHAPE_GEOMETRY` codes, `geometryVec4s` alias, allocator tests; host only, no WGSL | — | Case 11 |
+| **WC-2** | `cookTriangleMesh` (CPU): weld, clean, adjacency, active edges and vertices, BVH with a leaf-size option and outward f32 rounding, flat typed arrays | — | Unit tests (cube: all edges active; flat grid: boundary only; concave L: crease inactive); cook times at 20k, 200k, 1M recorded |
+| **WC-3** | GPU BVH traversal kernel and a test-only candidate dump (roadmap C4's first slice) | WC-2 | Case 1 |
+| WC-4 | Routing variant, `geometryContacts`/`emitStaged` with sphere and particle against triangles, `addStaticMesh` (fixed), raycast variant, `capabilities.staticMeshes` | WC-1, WC-3 | Cases 2 (sphere), 3 (sphere), 5 (sphere), 11 |
+| WC-5 | Capsule against triangles | WC-4 | Cases 2, 3, 5 (capsule) |
+| WC-6 | Box and hull against triangles: SAT with active edges, clipping, slots and reduction, keyed warm start, still-pair reuse | WC-4 | Cases 2-6 |
+| WC-7 | Query snapshot kernels for meshes (shared cook) and `StaticQueryScene` adopting cooked meshes | WC-2 | Case 10 (meshes) |
+| WC-8 | Heightfields: record, cell lookup, holes, on-the-fly edges, `addHeightfield`, ray and snapshot kernels | WC-4 (sphere first), WC-6 for boxes | Cases 5, 8, 10 |
+| **WC-9** | Compound mass composition and child records (CPU), `addCompound` refusing until WC-10 | — | Mass and inertia against a voxel integration; principal frames |
+| WC-10 | Compound narrowphase on the geometry path (primitives, then meshes and heightfields), key repacking, snapshot kernel, `capabilities.compounds` | WC-6, WC-9 | Cases 7, 10 |
+| WC-11 | Kinematic meshes (`moveTo`, `drive` on a mesh body) | WC-6 | A box carried by a moving mesh platform as by a moving box, within 1 cm over 2 s |
+| **WC-12** | CCD first slice: World `ccd: { minSpeed }`, broadphase cell-walk variant, speculative rigid contacts against fixed boxes and spheres | — | Case 9 (box wall); case 11 with CCD off |
+| WC-13 | CCD against meshes and heightfields (swept BVH and cell queries) | WC-6, WC-8, WC-12 | Case 9 (mesh, quad) |
+| WC-14 | Scene spec version 4, loader, bench rows (pour into a level, vehicles on terrain), demos of §9.1 | WC-6, WC-8, WC-10, WC-13 | Version 1-3 hashes unchanged; two bench runs recorded; target-hardware times owner-run |
+
+**Parallel from the start:** WC-1, WC-2, WC-9 and WC-12 touch different code (host allocator, a CPU
+module, CPU mass code, the broadphase's CCD variant) and are each worker-sized. WC-3 and WC-7 follow
+WC-2 and run beside each other. WC-5, WC-6 and WC-8's sphere slice can run in parallel once WC-4 lands;
+WC-6 is the hardest and should go to the most careful worker.
+
+## 11. Risks, and what I could not determine
+
+**Risks**
+- **Box and hull against triangles (WC-6)** is the largest piece and where ghost contacts survive if
+  anywhere: SAT on a flat polygon, edge axes against inactive edges, clipping against a triangle's
+  side planes. Its acceptance (cases 3, 4) may need more than one round.
+- **Divergence in `geometryContacts`:** one thread per pair with 1 to 64 triangles. If it measures
+  badly, a two-stage midphase (pairs → (body, leaf) candidates → one thread per candidate) is the
+  fallback; it costs a candidate buffer and a dispatch.
+- **Staging traffic** (288 B a manifold each way) on the GTX 1080; the fused 9+ path is the fallback.
+- **Warm-start churn across triangles:** matching manifolds by normal (§1.6) should hold a sliding box;
+  a rolling sphere on a curved mesh changes normal continuously, so its manifold may rematch every step.
+- **Many manifolds per pair** stress `topoSecondary` ordering and determinism; untested with geometry.
+- **Cook time** on the main thread: 3.3 s at 1M triangles here, more on an M1 (unmeasured).
+- **f32 far from the mesh centre:** levels larger than a few hundred metres must be split.
+- **Key bits:** 21-bit triangle ids per mesh, and the compound–mesh hash (§3).
+- **Contact event aggregation** for multi-manifold pairs is not deterministic in which point it reports.
+
+**Could not determine**
+- Any number on the M1 or the GTX 1080 (§8.3).
+- How Jolt, Bullet or PhysX actually implement internal-edge handling and speculative contacts: from
+  memory only, marked unverified.
+- Whether the Gauss-map edge pruning of `wgsl-hull.ts` can handle a triangle as a flat polytope (I
+  read it as degenerate and proposed brute-force edge axes instead).
+- The real cost of `geometryContacts`: no mesh narrowphase exists to time; §8.2 gives today's
+  per-pair collision cost as the reference it will be compared against.
+- Linear state of STE-3341/3342/3331 beyond the roadmap's 2026-11-10 table (no Linear access used).
+
+## 12. Decisions for the owner
+
+| # | Decision | Options | Recommendation | Why |
+|---|---|---|---|---|
+| 1 | Geometry contact path | (a) split stage/emit on every device; (b) fused on 9+ devices, meshes refused on 8; (c) both | **(a), fuse later on 9+ only if measured** | One code path, works on default devices, no layout change |
+| 2 | Where the data lives | (a) one shared geometry buffer (today's hull buffer); (b) a buffer per dataset | **(a)** | No layout has a free binding for (b) |
+| 3 | BVH node format | (a) f32, 32 B; (b) quantised, 16 B | **(a) first** | Simpler and exact; (b) saves 20% of a mesh's bytes once a level needs it |
+| 4 | Internal edges | (a) active-edge flags + normal-merged manifolds; (b) merging only; (c) nothing, document bumps | **(a)** | (b) does not stop the first tilted contact |
+| 5 | Sidedness | (a) one-sided default, `doubleSided` option; (b) double-sided default | **(a)** | Closed level geometry is the main case; one-sided stops push-through to the wrong side |
+| 6 | Limits | 2²¹ triangles per mesh, 1025² samples per heightfield, ≤ 64 large geometry bodies | **As listed** | Key bits and the large-body list; split larger inputs |
+| 7 | Kinematic meshes | (a) after WC-6; (b) never | **(a)** | Mesh-local storage makes it nearly free; moving platforms are a common game need |
+| 8 | Compounds | Children in the geometry buffer, ≤ 16, per-child friction; per-child groups now or later; compound–mesh keys hashed to 17 bits or children against meshes limited | **Geometry buffer, ≤ 16, per-child friction now, groups later; hash the triangle id** | Keeps one block per compound; groups add 16 B a child and filter work |
+| 9 | CCD flag | (a) World `minSpeed` first, per-body later in a widened filter record; (b) per-body now in `aux.w`; (c) per-body now by widening filters | **(a)** | No ABI or lane conflict with restitution; per-body waits for G3's filter decision |
+| 10 | Per-triangle materials | (a) a material id per triangle (8 bits) with a friction table; (b) one friction per mesh | **(b) first, (a) with WC-14** | Most levels need one or two materials; the bits are reserved |
+| 11 | Manifolds per geometry pair | K = 2, 4 or 8 | **4** | A body in a corner touches three faces; more costs storage for rare cases |
+| 12 | Heightfield precision | (a) u16 default with f32 option; (b) f32 only | **(a)** | Half the memory; 1.5 mm quanta over 100 m |
+| 13 | SDF for static levels | (a) meshes for static levels, SDF for dynamic concave; (b) bake levels to SDF | **(a)** | §1.8: thin walls, edges, memory and refusals |
