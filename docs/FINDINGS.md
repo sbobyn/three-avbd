@@ -58,6 +58,75 @@ here is for the M1 or the GTX 1080.
   (clock state); the ratios within a sample are what is reported. The first sample, before the
   reference constructor started bending solvers at 32 rounds, had bending at 16 colours and 435
   dispatches, 1.02–1.10× cross springs.
+## 2026-12-04 — Held steps in Worlds without geometry: manifolds start at one a body; opt-in `storage.perBody` holds none (STE-3699)
+
+What was run: the same `adapt` probe as the geometry entry below (every counters readback logged) on the scale
+showcase's pour (`examples/showcase-scale-scene.ts`, boxes and spheres, 4 iterations) at 1,000, 10,000 and 100,000
+bodies, 600 steps, in the three loops (100 steps between yields; one step a turn awaiting the GPU; one step a turn
+without waiting), then `tests-gpu/held-steps.gpu.test.ts` (M4 Max, Dawn/Metal; another worktree's GPU tests and a
+benchmark were running at times, so wall times are not reported; held-step counts follow readbacks, not timing, in the
+100-step loop). Bounds written before the first run of the test: at most 10 held steps, none lost (non-finite, past a
+wall, or centre under the floor at any read), and every overflowing step held.
+
+- **Where the overflow comes from.** Only manifolds (overflow bit 4). Adaptive storage starts at max(4,096, 1 a slot)
+  manifolds, max(4,096, 4) pairs and max(8,192, 4) contacts; the settled pile needs 2.69 manifolds, 2.92 pairs and 3.75
+  contacts a body (10,000: 26,852 / 29,221 / 37,513 at step 1,500; 100,000: 275,342 / 303,155 / 370,240 at 600). Pairs
+  never overflow; contacts pass 0.8 of capacity and grow from a readback before they overflow.
+- **Growth rounds.** Two at 10,000 and at 100,000: to 2 × demand (20,954; 204,928) and then to the pair capacity
+  (40,052; 400,052). The first falls short because a held step leaves the pile as it was: the readback's demand is the
+  pile's when the hold began, and the pour keeps landing once it runs. At 1,000 the 4,096 minimums cover the pile
+  (2,410 manifolds) and nothing is held.
+- **Latency, by loop** (held of the first 600 steps; 10,000 / 100,000): 100 steps between yields 321 / 317 (each round
+  waits for the batch's yield: 64 and 47 held by the first readback, the rest until the second); one step a turn
+  without waiting 173 / 230 (readbacks every 120 to 130 steps); one step a turn awaiting the GPU 4 / 2.
+- **The option.** `WorldOptions.storage = { growth: 'adaptive', perBody: { pairs?, manifolds?, contacts? } }`: a
+  starting count per body slot, passed to the solver as its existing `capacity` (the least to allocate); growth is
+  unchanged. Absent, World passes the solver exactly the options it did. Measured held steps in the 100-step loop:
+
+  | `perBody` | 10,000 held | 100,000 held | reallocations |
+  |---|---|---|---|
+  | (default) | 321 | 317 | 2 |
+  | `{ manifolds: 2 }` | 127 | not run | 2 |
+  | `{ manifolds: 3 }` | 0 | 0 (also 0 in both other loops) | 1 to 2 (to the pair cap, then contacts; never overflowing) |
+  | `{ manifolds: 4 }` | 0 | not run | 1 (contacts) |
+  | `{ manifolds: 4, contacts: 6 }` | 0 | 0 | 0 |
+
+- **Memory** (pairs 8 B, manifolds 64 B double-buffered + 8 B adjacency + their hash at 4 B × pow2(2 × manifolds),
+  contacts 128 B double-buffered; MiB at 1,000 / 10,000 / 100,000 bodies, slots = bodies + 13):
+
+  | | 1,000 | 10,000 | 100,000 |
+  |---|---|---|---|
+  | default at the start | 1.34 | 6.01 | 59.75 |
+  | default after the pour has grown it | 1.34 | 12.08 | 121.17 |
+  | `{ manifolds: 2 }` | 1.34 | 6.82 | 67.62 |
+  | `{ manifolds: 3 }` | 1.34 | 7.51 | 76.49 |
+  | `{ manifolds: 4 }` | 1.34 | 8.44 | 83.36 |
+  | `{ manifolds: 4, contacts: 6 }` | 1.34 | 10.89 | 107.77 |
+  | `{ manifolds: 4, contacts: 8 }` | 1.34 | 13.33 | 132.19 |
+
+  Under 1,025 slots (manifolds) and 1,366 (contacts at 6) the minimums win and nothing changes. `{ manifolds: 3 }`
+  grows to the default's grown size (108.6 MiB at 100,000), only without holding; `{ manifolds: 4, contacts: 6 }`
+  never grows in this pour and ends 11% below the default's grown size.
+- **Acceptance** (`tests-gpu/held-steps.gpu.test.ts`, the page's `STORAGE` = `{ manifolds: 4, contacts: 6 }`, 600 steps,
+  100 between yields): 10,000 and 100,000 bodies, 0 held of 0 overflowing, none lost. Deepest point under the floor at
+  the reads 6.2 cm (landing impacts at the first read; the default's is 6.9 cm). At 10,000 the pile is 1.62 cm deep at
+  worst at step 600 with the option and 3.30 cm with the default, which spent 320 of the steps held.
+- **Pages.** The scale showcase page turns it on (`STORAGE` in its scene file; `worldOptions` leaves it out, so the
+  showcase and `World.read` GPU tests keep the default and their assertions). A page steps once a frame, awaiting
+  little, so its gain is the few held steps of the awaited loop and those of a slow frame; not browser-verified. The
+  terrain page does not use it: its body pairs are sparse, and with STE-3699's staging fix it holds none at 4,000 or
+  64,000 (4,000: 8,593 manifolds asked of 10,098 after `fitStaging`).
+- **As the default (not made; for the lead's decision).** Run with `{ manifolds: 4, contacts: 6 }` forced on every
+  adaptive World through a temporary toggle (removed): CPU suite 1,096 of 1,096 passed, GPU suite 599 of 602 with 0
+  skipped. No pinned fingerprint, hash, digest or fixture failed. The three failures are tests whose subject is a
+  held pour, and with the floor nothing overflows: `contact-growth.gpu.test.ts`'s 20,000-body pour awaited every 10
+  and every 180 steps (each asserts `overflowSteps > 0`; 0 held, none lost, 80,052 / 80,052 / 120,078 allocated) and
+  `world-read.gpu.test.ts`'s 10,000-body pour (asserts a batch held whole). Those would need other scenes (a denser
+  start, or fixed storage) to keep exercising the guard. Memory: unchanged up to 1,024 body slots (1,365 for the
+  contacts); past them about 0.5 KiB a slot more from the start (+4.9 MiB at 10,000, +48 MiB at 100,000), paid
+  whether or not the slots fill, against a default that grows to about the same size only where a scene needs it
+  (the showcase's pour) and stays at its start where it does not (sparse scenes, a terrain).
+
 
 ## 2026-12-04 — Held steps in geometry Worlds: the staging buffer started at 1,024 manifolds; sized from the bodies, no step is held (STE-3699)
 

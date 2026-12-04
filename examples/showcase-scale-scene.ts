@@ -12,6 +12,13 @@ export const COUNTS = { min: 1_000, max: 500_000, start: 20_000 } as const;
 export const PRESETS: readonly number[] = [1_000, 5_000, 20_000, 50_000, 100_000, 250_000, 500_000];
 /** One step of 1/60 s, four solver iterations: the paper's setting for large scenes (docs/API.md, Choosing settings). */
 export const WORLD = { dt: 1 / 60, iterations: 4 } as const;
+/**
+ * Contact storage to start with, per body slot (WorldOptions.storage.perBody, STE-3699). The settled pile needs about
+ * 2.7 manifolds and 3.8 contacts a body, past the 1 and 4 adaptive storage starts with; growing them from readbacks
+ * held the pour (321 of its first 600 steps at 10,000 bodies, 100 steps between yields), and with these none is held.
+ * The page's World takes it; worldOptions leaves it out, so the GPU tests' Worlds keep the default (docs/FINDINGS.md).
+ */
+export const STORAGE = { growth: 'adaptive', perBody: { manifolds: 4, contacts: 6 } } as const;
 /** Bodies in the lattice are this far apart (m): boxes about 0.5 m a side, spheres 0.55 m across, so the pile is loose until it lands. */
 export const PITCH = 0.8;
 /** Box edges 0.4 to 0.6 m; sphere radius. */

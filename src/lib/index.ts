@@ -32,4 +32,4 @@ export type { DeviceCapabilities, WorldCapabilities } from './capabilities.ts';
 export { BodyLifecycleError, BodyDisabledError, UnsupportedLifecycleError } from './lifecycle.ts';
 
 export { StorageCapacityError, StorageLimitError, STORAGE_FLOORS } from '../avbd3d/gpu/storage-budget.ts';
-export type { WorldStorageOptions, FixedStoragePlan, StorageResource } from '../avbd3d/gpu/storage-budget.ts';
+export type { WorldStorageOptions, AdaptiveStoragePerBody, FixedStoragePlan, StorageResource } from '../avbd3d/gpu/storage-budget.ts';

@@ -79,6 +79,8 @@ export interface WorldOptions {
    * Solver storage: grows on demand (default), or `growth: 'fixed'` with explicit capacities,
    * checked against the device before anything is allocated and never grown afterwards (what
    * body pools need: three-avbd/pool). A fixed World stays on built-in standard collisions.
+   * Adaptive `perBody` (opt-in): start pairs, manifolds and contacts at that many a body slot, so a
+   * pour between yields is not held while storage grows (AdaptiveStoragePerBody).
    */
   storage?: WorldStorageOptions;
   /**
@@ -160,6 +162,26 @@ function worldSleep(options: WorldOptions): SleepParams | null {
   checkSleepParams(params, 'World.create');
   if (options.storage?.growth === 'fixed') throw new Error("World.create: sleep is refused with storage.growth 'fixed' (fixed storage budgets no sleep state)");
   return params;
+}
+
+/**
+ * WorldOptions.storage.perBody as the solver's starting capacities (GpuSolverOptions.capacity, null: absent), checked:
+ * each count a positive finite number per body slot, rounded up over all the slots.
+ */
+function storagePerBody(options: WorldOptions): { pairs?: number; manifolds?: number; contacts?: number } | null {
+  const storage = options.storage;
+  if (storage?.growth !== 'adaptive' || storage.perBody === undefined) return null;
+  const perBody: unknown = storage.perBody;
+  if (perBody === null || typeof perBody !== 'object') throw new Error('World.create: storage.perBody must be an object');
+  const slots = bodySlots(options.maxBodies, options.maxParticles ?? 0);
+  const capacity: { pairs?: number; manifolds?: number; contacts?: number } = {};
+  for (const key of ['pairs', 'manifolds', 'contacts'] as const) {
+    const n = storage.perBody[key];
+    if (n === undefined) continue;
+    if (typeof n !== 'number' || !Number.isFinite(n) || n <= 0) throw new Error(`World.create: storage.perBody.${key} must be a positive finite number`);
+    capacity[key] = Math.ceil(n * slots);
+  }
+  return capacity;
 }
 
 /** Body slots the buffer holds: `maxBodies`, and with particles room up to a multiple of 256, then the particle region. */
@@ -1364,8 +1386,10 @@ export class World {
     // Particles and targets add options only when asked for: a World without them makes the solver it did
     const jointTuning = checkJointTuning(options.joints, 'World.create');
     const sleep = worldSleep(options);
+    const perBody = storagePerBody(options);
     this.solver = new GpuSolver3D(device, this.scratch, {
       bodyBuffer: buffer, bodyCapacity: bodySlots(options.maxBodies, this.maxParticles), ...(fixed ? { fixed } : {}),
+      ...(perBody ? { capacity: perBody } : {}),
       // An overflowing step is never silent: adaptive storage holds it until storage grows, fixed counts it (STE-3695)
       ...(options.contactOverflowGuard === false ? {} : { overflowGuard: fixed ? 'count' as const : 'hold' as const }),
       ...(this.maxParticles > 0 ? { maxParticles: this.maxParticles, distanceElements: true } : {}),
@@ -1418,6 +1442,7 @@ export class World {
     if (options.gravity !== undefined) checkGravity(options.gravity, 'World.create: gravity');
     const growth = options.storage?.growth ?? 'adaptive';
     if (growth !== 'adaptive' && growth !== 'fixed') throw new Error(`World.create: storage.growth must be 'adaptive' or 'fixed', not ${String(growth)}`);
+    storagePerBody(options);
     if (options.dispatch !== undefined) {
       if (options.dispatch === null || typeof options.dispatch !== 'object') throw new Error('World.create: dispatch must be an object');
       for (const key of ['directPrimal', 'skipRigidPrimal'] as const) {
