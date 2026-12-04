@@ -5,6 +5,7 @@
 
 import { bodySystem, type Force, type Rigid } from './body.ts';
 import { Manifold } from './manifold.ts';
+import { SleepState, type SleepCounters, type SleepParams } from './sleep.ts';
 import {
   addScaled3,
   clamp,
@@ -77,6 +78,13 @@ export class Solver implements SolverParams {
    */
   vbd = false;
   vbdStiffness = 1000000;
+  /**
+   * Island sleeping, not in the demo (./sleep.ts, docs/SLEEPING_AND_DISPATCH_DESIGN.md §6.1): null
+   * (the default) runs the ported code; thresholds (defaultSleep()) let still islands fall asleep.
+   * Not part of SolverParams. Not supported with a custom collision backend.
+   */
+  sleep: SleepParams | null = null;
+  private sleepBook: SleepState | null = null;
 
   /** In creation order; iterated newest-first to match the C++ linked lists. */
   bodies: Rigid[] = [];
@@ -96,6 +104,39 @@ export class Solver implements SolverParams {
   clear(): void {
     this.forces = [];
     this.bodies = [];
+  }
+
+  /** The last step's sleep counters (./sleep.ts); null until a step has run with `sleep` set. */
+  get sleepCounters(): SleepCounters | null {
+    return this.sleepBook?.counters ?? null;
+  }
+
+  /** The sleep bookkeeping (island membership of sleeping bodies); null until a step has run with `sleep` set. */
+  get sleepState(): SleepState | null {
+    return this.sleepBook;
+  }
+
+  /**
+   * Wake `body`'s island at the next step's start (with sleeping on); an awake body's still time
+   * restarts. Writes to a sleeping body's pose, velocity, mass, allowSleep or sensor are found without it; edits to a
+   * force's parameters are not, so call this after one.
+   */
+  wake(body: Rigid): void {
+    this.sleepBook?.wake(body);
+  }
+
+  /** Remove a body and its forces; with sleeping on, first wake every island it belonged to or touched. */
+  removeBody(body: Rigid): void {
+    this.sleepBook?.beforeRemoveBody(this, body);
+    for (const f of [...body.forces]) f.destroy();
+    const i = this.bodies.indexOf(body);
+    if (i >= 0) this.bodies.splice(i, 1);
+  }
+
+  /** Remove a force; with sleeping on, first wake both endpoints' islands. */
+  removeForce(force: Force): void {
+    this.sleepBook?.beforeRemoveForce(force);
+    force.destroy();
   }
 
   /** Ray-cast the dynamic bodies (slab test in each box's local frame); nearest hit wins. */
@@ -147,6 +188,16 @@ export class Solver implements SolverParams {
     const { dt, gravity, bodies, sys, dp } = this;
     const alpha = this.vbd ? 0 : this.alpha;
 
+    // Island sleeping (opt-in, ./sleep.ts): null leaves every loop below as the demo's
+    if (this.sleep && this.collisionDetection) throw new Error('Solver.sleep is not supported with a custom collision backend');
+    if (!this.sleep && this.sleepBook) {
+      this.sleepBook.release(this);
+      this.sleepBook = null;
+    }
+    if (this.sleep) (this.sleepBook ??= new SleepState()).begin(this);
+    const sleep = this.sleepBook;
+    const counters = sleep?.counters ?? null;
+
     if (this.collisionDetection) this.collisionDetection(this);
     // Broadphase: naive O(n^2) bounding-sphere test, sufficient for the demo scenes
     else for (let i = bodies.length - 1; i >= 0; i--) {
@@ -155,6 +206,7 @@ export class Solver implements SolverParams {
       for (let j = i - 1; j >= 0; j--) {
         const bodyB = bodies[j];
         if (bodyB.particle) continue;
+        if (sleep?.skipPair(bodyA, bodyB)) continue;
         sub3(dp, bodyA.positionLin, bodyB.positionLin);
         const r = bodyA.radius + bodyB.radius;
         if (dot(dp, dp) <= r * r && !bodyA.constrainedTo(bodyB)) new Manifold(this, bodyA, bodyB);
@@ -164,14 +216,22 @@ export class Solver implements SolverParams {
     // Initialize and warm-start forces; drop the inactive ones
     const kept: Force[] = [];
     for (const force of this.forces) {
+      if (sleep && !sleep.initializes(force)) {
+        kept.push(force); // asleep: untouched, warm start kept
+        continue;
+      }
+      if (counters) counters.forcesInitialized++;
       if (force.initialize()) kept.push(force);
       else force.unlinkFromBodies();
     }
     this.forces = kept;
+    sleep?.afterInitialize(this);
 
     // Initialize and warm-start bodies (primal variables)
     for (let b = bodies.length - 1; b >= 0; b--) {
       const body = bodies[b];
+      if (body.sleeping) continue; // frozen: its start pose is its pose (sleep.ts)
+      if (counters) counters.integrated++;
 
       // Inertial position (Eq. 2)
       addScaled3(body.inertialLin, body.positionLin, body.velocityLin, dt);
@@ -200,6 +260,8 @@ export class Solver implements SolverParams {
       for (let b = bodies.length - 1; b >= 0; b--) {
         const body = bodies[b];
         if (body.mass <= 0) continue; // static / kinematic
+        if (body.sleeping) continue;
+        if (counters) counters.primalSolves++;
 
         // Left and right hand sides of the linear system (Eqs. 5, 6)
         const m = body.mass;
@@ -228,17 +290,28 @@ export class Solver implements SolverParams {
       }
 
       // Dual update
-      for (const force of this.forces) force.updateDual(alpha);
+      if (sleep) {
+        const forces = this.forces;
+        for (let f = 0; f < forces.length; f++) {
+          if (!sleep.dualOn(f)) continue;
+          counters!.dualUpdates++;
+          forces[f].updateDual(alpha);
+        }
+      } else for (const force of this.forces) force.updateDual(alpha);
     }
 
     // Velocities (BDF1) after the final iteration
     for (const body of bodies) {
+      if (body.sleeping) continue;
+      if (counters && body.mass > 0) counters.velocityUpdates++;
       body.prevVelocityLin.set(body.velocityLin);
       if (body.mass > 0) {
         div3(body.velocityLin, sub3(body.velocityLin, body.positionLin, body.initialLin), dt);
         div3(body.velocityAng, qsub(body.velocityAng, body.positionAng, body.initialAng), dt);
       }
     }
+
+    if (sleep) sleep.end(this, this.sleep!);
   }
 }
 

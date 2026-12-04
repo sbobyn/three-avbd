@@ -109,6 +109,8 @@ export class CollisionStage3D {
   private hullShaders = false;
   /** The capsule narrowphase is compiled into every contacts module from now on (useCapsuleNarrowphase). */
   private capsuleShaders = false;
+  /** The speculative particle variants are the broadphase and every contacts module from now on (useSpeculativeParticles). */
+  private speculativeShaders = false;
   /** The contacts module carries the sensor preparation's contact key (the proof, or native sensors). */
   private sensorContacts: boolean;
   /** The box witness is the active narrowphase (useBoxWitness). */
@@ -157,8 +159,8 @@ export class CollisionStage3D {
 
   /** The built-in contacts module with the hull narrowphase, the sensors' contact key and the box witness as asked (the particle variant in a particle solver). */
   private contactsCode(hulls: boolean, sensors: boolean, witness: boolean): string {
-    if (this.capsuleShaders) return makeCapsuleContactsWGSL(hulls, sensors, witness, this.particles);
-    if (this.particles) return makeParticleContactsWGSL(hulls, sensors, witness);
+    if (this.capsuleShaders) return makeCapsuleContactsWGSL(hulls, sensors, witness, this.particles, this.speculativeShaders);
+    if (this.particles) return makeParticleContactsWGSL(hulls, sensors, witness, this.speculativeShaders);
     if (witness) return makeBoxWitnessContactsWGSL(hulls, sensors);
     if (hulls) return sensors ? nativeSensorContactsHullWGSL : contactsHullWGSL;
     return sensors ? nativeSensorContactsWGSL : contactsWGSL;
@@ -238,6 +240,44 @@ export class CollisionStage3D {
       if (witnessNarrowphase) this.pipes.narrowphase = witnessNarrowphase;
     } catch (error) {
       this.capsuleShaders = false;
+      throw error;
+    }
+  }
+
+  /** Whether the broadphase and contacts modules are the speculative particle variants (from the first use on). */
+  get speculative(): boolean {
+    return this.speculativeShaders;
+  }
+
+  /**
+   * Compile the speculative particle variants (STE-3655, GpuParams3D.particleContactDistance) the first
+   * time the distance is above 0: the broadphase, the contacts module's kernels and the witness
+   * narrowphase if it is on, remade over the current hull, sensor and capsule choices. Made before
+   * anything is adopted, so a throw leaves the stage as it was. Particle solvers only (a caller's
+   * contacts module never collides particles).
+   */
+  useSpeculativeParticles(): void {
+    if (this.speculativeShaders) return;
+    if (!this.particles) throw new Error('CollisionStage3D: speculative particle contacts need a particle region');
+    this.speculativeShaders = true;
+    try {
+      const d = this.device;
+      const pipes: Record<string, GPUComputePipeline> = {};
+      const make = (code: string, layout: GPUBindGroupLayout, entries: string[]) => {
+        const module = d.createShaderModule({ code });
+        const pipeline = d.createPipelineLayout({ bindGroupLayouts: [layout] });
+        for (const entryPoint of entries) pipes[entryPoint] = d.createComputePipeline({ label: entryPoint, layout: pipeline, compute: { module, entryPoint } });
+      };
+      make(makeBroadphaseWGSL(true, true), this.layouts.broad, ['beginFrame', 'gridCount', 'gridScatter', 'findPairs', 'findFixedLarge']);
+      make(this.contactsCode(this.hullShaders, this.sensorContacts, false), this.layouts.contacts, this.contactEntries);
+      const witnessNarrowphase = this.witness ? this.makeNarrowphase(this.contactsCode(this.hullShaders, this.sensorContacts, true)) : null;
+      Object.assign(this.pipes, pipes);
+      this.plainNarrowphase = pipes.narrowphase;
+      // (A witness pipeline made while off belonged to the module without the speculative code)
+      this.witnessNarrowphase = witnessNarrowphase;
+      if (witnessNarrowphase) this.pipes.narrowphase = witnessNarrowphase;
+    } catch (error) {
+      this.speculativeShaders = false;
       throw error;
     }
   }

@@ -89,6 +89,8 @@ export class Manifold extends Force {
    * kept anchors, as the GPU does for sphere and capsule contacts. False for every pair of the demo's.
    */
   private rolling = false;
+  /** A pair with a sensor (body.ts `sensor`, not in the demo): contacts found, no force. False for every pair of the demo's. */
+  private sensor = false;
 
   constructor(solver: Solver, bodyA: Rigid, bodyB: Rigid) {
     super(solver, bodyA, bodyB);
@@ -104,6 +106,7 @@ export class Manifold extends Force {
     const { solver } = this;
     this.friction = Math.sqrt(bodyA.friction * bodyB.friction);
     this.rolling = isCapsule(bodyA) || isCapsule(bodyB);
+    this.sensor = bodyA.sensor || bodyB.sensor;
     const keep = !this.rolling;
 
     // New contacts; carry over state from the previous step by matching feature keys
@@ -129,6 +132,14 @@ export class Manifold extends Force {
       transform(xB, bodyB.positionLin, bodyB.positionAng, c.rB);
       mulv(c.C0, this.basis, sub3(v, xA, xB));
       c.C0[0] += COLLISION_MARGIN;
+
+      // A sensor pair carries no force (as the GPU's sensor preparation): no λ, no penalty, no stick
+      if (this.sensor) {
+        c.lambda.fill(0);
+        c.penalty.fill(0);
+        c.stick = false;
+        continue;
+      }
 
       // VBD comparison mode: hard rows become springs of vbdStiffness, with no dual variable
       if (solver.vbd) {
@@ -192,6 +203,7 @@ export class Manifold extends Force {
   }
 
   updatePrimal(body: Rigid, alpha: number, sys: BodySystem): void {
+    if (this.sensor) return;
     this.computeDisplacements();
     const isA = body === this.bodyA;
     for (const c of this.contacts) {
@@ -216,6 +228,7 @@ export class Manifold extends Force {
 
   updateDual(alpha: number): void {
     const { solver } = this;
+    if (this.sensor) return;
     this.computeDisplacements();
     for (const c of this.contacts) {
       this.evaluate(c, alpha);

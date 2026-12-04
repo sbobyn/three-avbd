@@ -2,6 +2,121 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-03 — Speculative particle contacts
+
+STE-3655 (D2-5 of [SKELETON_COUPLING_DESIGN](SKELETON_COUPLING_DESIGN.md), `particleContactDistance`).
+M4 Max, headless Dawn on the Metal adapter (`apple-m4-max`), `tests-gpu/speculative-particles.gpu.test.ts`
+and `scripts/bench-speculative.ts`; nothing for an M1 or GTX 1080. Bounds were set before measuring:
+the design's case 6 (no crossing, depth ≤ margin + 5 mm = 0.015 m while `s ≥ v·dt`), case 3 (resting,
+2e-5 m), case 4 (sliding, 1e-3 relative), and two of mine (open-contact `C` within 1e-5 m of gap +
+margin; a near miss within `s` moves particles ≤ 1e-4 m from the `s = 0` run and none faster).
+
+- **Scene.** A 21 × 21 sheet (spacing 2 cm, particle radius 1 cm, distance stiffness 2e4 and 2e3
+  across two, top row pinned) hanging from 1.2 m; a fixed capsule (r 4 cm, half-length 0.3 m, along x)
+  or a fixed box of the same 8 cm cross-section (0.7 m wide) swept through its middle along z by `moveTo` (and a capsule by a target's `drive`), from
+  0.25 m in front to 0.1 m behind, then held. "Crossed" counts middle-band particles behind the
+  proxy's axis; depth is the largest distance of a particle centre inside the proxy (exact box signed
+  distance). Each case takes the worst of four start phases (0, ¼, ½, ¾ of a step).
+- **Without the option, the threshold.** Depth ≈ `v·dt` (capsule 0.0167 m at 1 m/s, 0.0333 at 2; box
+  0.0175 and 0.0334). At 1/60 both proxies cross between 3 and 4 m/s (63 capsule and 42 box particles
+  at 4 and 6 m/s); at 1/120 between 7 and 8 m/s (at exactly `v·dt` = 5 cm, depth 0.0498, no crossing).
+  The design estimated 3.0 and 6.0 m/s from `2(r_c + r_p)/dt`; the sheet's own stiffness adds a little.
+- **With `s = v·dt`, no particle crosses** (every case 0), largest depth while moving:
+
+  | dt | Proxy | 3 m/s | 6 m/s | 12 m/s | | dt | Proxy | 8 m/s | 24 m/s |
+  |---|---|---|---|---|---|---|---|---|---|
+  | 1/60 | capsule | 0.0100 | 0.0109 | 0.0132 | | 1/120 | capsule | 0.0100 | 0.0135 |
+  | 1/60 | box | 0.0149 | 0.0129 | 0.0091 | | 1/120 | box | 0.0134 | 0.0094 |
+
+  12 and 24 m/s are 3 to 4 times the thresholds above. The box at 3 m/s is 0.1 mm inside the bound:
+  the deepest particles sit at the box's leading edge, where face and edge contacts share the load.
+  Exploring, no crossing up to 36 m/s. After the proxy stops, the hanging sheet's tension holds
+  particles deeper, up to 0.0156 m (box, 3 m/s); the bound for that hold is margin + `r_p` = 0.02 m
+  (the box holds 11.3 mm without the option at 0.5 m/s, so this is the solver's resting stiffness,
+  not the option). A target-driven capsule at 12 m/s: 63 crossed at `s = 0`, none at `s = 0.2`
+  (depth 0.0132).
+- **A fixed `s` holds to its speed.** `s = 0.05` at 1/60: no crossing at 5 m/s with depth 0.029 m (the
+  `v·dt − s` the contact cannot see coming), crossing at 9 m/s; the prediction `(s + r_c + r_p)/dt` is
+  6 m/s.
+- **Resting and sliding unchanged.** Resting error with `s` 0 / 0.05 / 0.2: capsule side −3.69e-6 /
+  −3.33e-6 / −3.33e-6 m, end cap −5.93e-6 / −4.20e-6 / −4.08e-6, box top −3.88e-6 / −3.82e-6 /
+  −3.29e-6 (bound 2e-5). Sliding on a capsule at `s = 0.1`, deceleration within 9.31e-4, 2.14e-4 and
+  2.16e-4 of μg at μ 0.1, 0.3, 0.6, the same as without it (bound 1e-3).
+- **Open contacts push nothing.** Read back: an open contact's `c0x (1 − α)` is within 4.05e-8 m of
+  gap + margin, its `lam` stays 0, and its particles do not move; a particle farther than `s` gets no
+  pair.
+- **Near miss.** A short capsule moved along x at 1.8 m/s, its surface 2 cm from the particles': positions within 3.33e-7 m
+  (`s = 0.05`) and 3.30e-6 m (`s = 0.2`) of the `s = 0` run; fastest particle 2.51e-4 m/s in all three.
+  The primal adds the contact's penalty to a particle's Hessian even while it is open (force 0); this
+  stiffens the particle slightly, measured here as the 3.3e-6 m.
+- **Cost.** `scripts/bench-speculative.ts`: two copies of a sheet (n × n, 2 cm) with a fixed capsule swept
+  back and forth through it at 3 m/s (1/60), one with the option, stepped in lockstep; wall time per
+  step from 42 interleaved batches of 15 steps (median), pairs and contacts per step over one sweep
+  cycle. Other sessions' GPU tests overlapped part of every run (detected by `pgrep` during the run),
+  so the wall times carry that noise equally on both sides and the GPU timestamp medians (65.6 µs
+  quantum here) are not reported as costs; the counts are deterministic.
+
+  | Particles | `s` (m) | Small fixed cube | Wall off → on (ms/step) | Change | Pairs mean (max), off → on | Contacts mean (max), off → on |
+  |---|---|---|---|---|---|---|
+  | 2,500 | 0.05 | no | 2.883 → 2.870 | −0.5% | 555 (632) → 155 (563) | 449 (526) → 135 (544) |
+  | 10,000 | 0.05 | no | 2.637 → 2.660 | +0.9% | 164 (454) → 252 (1,012) | 138 (382) → 223 (988) |
+  | 10,000 | 0.05 | yes | 2.802 → 2.782 | −0.7% | 142 (433) → 327 (1,058) | 119 (368) → 294 (1,017) |
+  | 10,000 | 0.2 | no | 2.594 → 2.605 | +0.4% | 164 (454) → 1,101 (2,389) | 138 (382) → 927 (2,266) |
+  | 10,000 | 0.2 | yes | 2.582 → 4.745 | +84% | 142 (433) → 1,059 (2,584) | 119 (368) → 848 (2,433) |
+
+  Without small fixed bodies the cost is within the noise (±1%) even at 0.2 m with 7× the contacts:
+  the large capsule is tested against every particle either way. With a 1.5 cm fixed cube in the grid,
+  cells widen by `s`: at 0.05 no measurable change, at 0.2 the collision stage went from 0.2 to 3.1 ms
+  of GPU time and the step from 2.6 to 4.7 ms (an earlier, more contended run: +57%). So `s` should be
+  sized to the proxy's speed, and small fixed bodies near particles make large `s` expensive. With
+  2,500 particles the option lowers the pair count: without it the sheet partly crosses the capsule at
+  3 m/s (the threshold) and wraps it. Nothing measured on the M1 or GTX 1080.
+
+## 2026-12-03 — Reference island sleeping (S2, STE-3332)
+
+`scripts/sleep-reference.ts` (CPU reference, f64, 10 iterations, dt 1/60, default thresholds
+0.05 m/s, 0.05 rad/s, 0.5 s; deterministic, only the ms columns depend on the machine, here the
+M4 Max). Design and departures: [SLEEPING_AND_DISPATCH_DESIGN §7, S2 progress](SLEEPING_AND_DISPATCH_DESIGN.md#7-migration-as-small-prs).
+
+| Scene | Dynamic bodies | All asleep at step | Islands | Awake ms/step | Asleep ms/step |
+|---|---|---|---|---|---|
+| Stack (10) | 10 | 263 | 1 | 0.47 | 0.01 |
+| Pyramid (16 rows) | 136 | 332 | 1 | 12.6 | 0.05 |
+| Soft Body | 192 | 788 (first 423) | 3 | 5.6 | 0.52 |
+| Bridge | 88 | 2489 | 1 | 5.9 | 0.04 |
+| Seeded pile 3×3×3 / 6×6×3 | 27 / 108 | 59 / 100 | 5 / 20 | 0.8 / 2.7 | 0.01 / 0.03 |
+| Seeded pile 10×10×10 | 1,000 | not by 3,600 (first 174) | 59 asleep | 74 | — |
+| Rope, Heavy Rope | 19 | never (springs swing at 0.3–28 m/s) | — | 0.2 | — |
+
+Asleep, a step does no body or force work (0 primal solves, dual updates, force initializations
+and velocity updates); what remains is the reference's O(n²) broadphase loop, which skips the
+asleep pairs without a distance test. The 1,000-box pile (10 layers of thin jittered boxes) does not all sleep in 60 s: small islands at the edge sleep from step 174, but about 900 bodies stay one island, and at any sample from 20 s to 30 s 38–46 of them are above the thresholds (median speed of the awake bodies 4 mm/s; peaks 0.1–0.15 m/s, with occasional bursts to 5 m/s at 30 s), so whole-island sleep never triggers. This is §8's "creep versus thresholds" risk, measured on the reference at 10 iterations: a large connected pile is held awake by its least settled few percent. S3 should measure the GPU piles before choosing thresholds; the probe was a scratch run (per 300 steps: awake count, count above thresholds, max and median speed), not part of the script's output.
+
+Wake with cold contacts (warm-start option (a)), 600 steps after the wake, against the same scene
+never slept:
+
+| | Max penetration | Max displacement | First step | Peak speed | Top body at the end | Asleep again |
+|---|---|---|---|---|---|---|
+| Stack, never slept | 11.0 mm | 1.3 mm | 0.0 mm | 0.001 m/s | −0.2 mm | — |
+| Stack, woken by `wake()` | 32.6 mm | 65.0 mm | 2.8 mm | 0.81 m/s | −2.3 mm | 68 steps |
+| Pyramid, never slept | 13.4 mm | 12.5 mm | 0.1 mm | 0.12 m/s | 0.0 mm | — |
+| Pyramid, woken by `wake()` | 22.7 mm | 43.4 mm | 2.8 mm | 0.66 m/s | −6.8 mm | 59 steps |
+
+The bound stated before measuring (penetration within 1 cm and displacement within 2 cm of the
+control) is not met: cold contacts start at λ = 0 and the penalty floor, so a loaded stack sags by
+2–3 cm and rebounds before it settles again. With a 0.1 m/s tap on the top body the woken runs are
+about the same (stack 33.4 mm, 86 mm; pyramid 22.7 mm, 44 mm); the tapped stack control itself
+moves 128 mm. Neither scene toppled. The GPU's cold penalty is m/dt² (Stage 8n), so the GPU jolt
+must be measured in S3; these numbers argue for parked warm starts (S5) for tall stacks.
+
+False-sleep probes: a thrown body never sleeps in the air; a ball from rest on a 0.5°, 1° or 5°
+slope never sleeps; leaning 10-box towers topple with sleeping on exactly when they do without
+(0.0675 m per box stands in both, 0.07 topples in both). A pendulum (L 1 m) sleeps once its swing,
+shrunk by AVBD's damping, stays under 0.05 m/s for 0.5 s at a turning point (from 0.3, 0.1, 0.05,
+0.02 rad: steps 1932, 1152, 614, 71, all at about 15 mm amplitude), and a ball from rest on a 0.25°
+slope sleeps at step 32 and stays: a velocity criterion cannot tell a start from rest under
+0.1 m/s² of acceleration from rest.
+
 ## 2026-12-03 — Capsules
 
 STE-3340 (D2-4 of [SKELETON_COUPLING_DESIGN](SKELETON_COUPLING_DESIGN.md)). M4 Max, headless Dawn on
@@ -3367,3 +3482,22 @@ boxes, spheres and hulls is the same on `main` and on this branch. Through a rea
 dynamic capsules, boxes and spheres after 200 steps: snapshot poses within 3.5e-8 of the readback, and
 425 rays agree with the GPU's within 6.5e-4 (the GPU's f32 quadratic: its sphere hits are as far off
 at 16 m; the snapshot is f64).
+
+## 2026-12-03 — hinge penalty floors (STE-3336)
+
+At World defaults (60 Hz, 10 iterations) a hinge's rows started each step from the demo's ramp
+(penalty 1, then β|C| an iteration), as a ball joint's do. A 1 m, 2 kg rod pendulum then opened its
+anchors by 6.2 mm and gained up to 9.7 mJ in a step while the ramp caught up (a ball joint in its
+place: the same 5.7 mm; 120 and 240 Hz and 20 iterations only shortened it). With
+`massPenalty` (the default) the hinge's linear rows now start at the heavier dynamic end's
+mass over dt² and its off-axis rows at the heavier end's largest moment over (dt L)²: the same
+pendulum keeps its anchors within 0.0027 mm and loses energy every step. On a cantilevered
+door pair (a 1 kg arm on a post, a 10 kg leaf on the arm, both on vertical hinges, swinging) the
+anchors open 4.6 mm and the axes 3.6° at defaults (the lighter-end floor: 6.7 mm, 7.3°; a fixed
+joint on the rig: 19.7 mm), 0.58 mm and 0.57° at 120 Hz and 20 iterations, 0.14 mm and 0.15° at
+240 Hz and 20: the error is the start-up transient of the post's hinge, which carries the leaf
+through the light arm and whose floor counts only the arm. The same off-axis floor on the limit
+row held a ragdoll's neck worse at rest (0.67 rad past its limit against 0.05), so the limit and
+the motor keep the lighter end's moment about the axis. GPU only, as the contacts'
+`massPenalty`: the reference has no such rule and the parity tests switch it off. M4 Max, Dawn;
+not measured on the M1 or GTX 1080.

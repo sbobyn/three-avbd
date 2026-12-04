@@ -11,7 +11,7 @@
 // Scenes are built with the 3D CPU reference (../ref) and loaded from it. The host keeps what
 // the CPU owns: body shapes (broadphase configuration), joint endpoints and no-collide pairs.
 
-import { makeArgsWGSL, ARGS_WORDS, BIG, C_CLASHES, C_CONTACTS, C_NUM_COLORS, C_OVERFLOW, C_PAIRS, COLOR_WG, COUNTER_WORDS, MAX_COLORS, NO_COLOR, T_NONE } from '../../core/gpu-layout.ts';
+import { makeArgsWGSL, ARGS_WORDS, BIG, C_CLASHES, C_CONTACTS, C_NUM_COLORS, C_OVERFLOW, C_PAIRS, COLOR_WG, COUNTER_WORDS, IA_COLOR, MAX_COLORS, NO_COLOR, T_NONE } from '../../core/gpu-layout.ts';
 import { checkWorldAnchorPolicy, checkWorldAnchorCoordinates, worldAnchorFloor, type WorldAnchorPolicy, type WorldAnchorMaterial } from './world-anchor-policy.ts';
 import { WORLD_ANCHOR_INERTIAL_HARD } from './layout.ts';
 import type { BodyField } from './layout.ts';
@@ -22,19 +22,21 @@ import { SolveStage3D, type SolveInput } from './solve-stage.ts';
 import { CollisionStage3D, type CollisionInput } from './collision-stage.ts';
 import type { Rigid } from '../ref/body.ts';
 import { DistanceConstraint, IgnoreCollision, Joint, Spring } from '../ref/forces.ts';
+import { Hinge } from '../ref/hinge.ts';
 import { Manifold } from '../ref/manifold.ts';
 import { defaultParams, type Solver, type SolverParams } from '../ref/solver.ts';
 import {
   BODY_DIRTY, BODY_DISABLED, BODY_COLD, ARGS_ITEMS_3D, B_ANGVEL, B_INERTIAL_POS, B_INERTIAL_ROT, B_INITIAL_POS, B_INITIAL_ROT, B_MOMENT, B_POS, B_ROT, B_SIZE, B_VEL, BODY_FLOATS,
   C_CLASHING_COLORS, C_HELD_STEPS, C_MANIFOLDS, C_OVERFLOW_STEPS, C_TAIL_BODIES, CONTACT_WORDS, FLAG_DEEPEST_BOX_WITNESS, FLAG_FACE_BIAS, FLAG_SPARSE_COLORS, FLAG_MASS_PENALTY, FLAG_MATCH_NEAREST, FLAG_REUSE_CONTACTS, FLAG_REUSE_MANIFOLDS, FLAG_START_AT_REST, J_C0_ANG, J_C0_LIN, J_LAM_ANG, K_LAM, K_PEN, K_RA, K_RB, M_GEO, MANIFOLD_WORDS, SDF_ROLLING_BIT, SPARSE_COLOR_START, STICK_BIT,
   J_BREAK_BEND, J_DIST_C0, J_DIST_LAMBDA, J_DIST_PENALTY, J_DIST_REST, J_DIST_STIFFNESS, J_LAM_LIN, J_PEN_ANG, J_PEN_LIN, J_RA, J_RB, J_REST, J_REST_START, J_YIELD, JOINT_FLOATS, PARAM_WORDS, PRELUDE_3D, SHAPE_BOX, SHAPE_CAPSULE, SHAPE_HULL, SHAPE_PARTICLE, SHAPE_SAIL, SHAPE_SPHERE, T_DISTANCE, T_JOINT, T_SPRING,
+  T_HINGE, J_HINGE_ANGLE, J_HINGE_AXIS, J_HINGE_LIMIT_LAMBDA, J_HINGE_LIMIT_PENALTY, J_HINGE_LOWER, J_HINGE_MOTOR_LAMBDA, J_HINGE_MOTOR_MAX_TORQUE, J_HINGE_MOTOR_PENALTY, J_HINGE_MOTOR_SPEED, J_HINGE_UPPER, J_HINGE_ANGULAR_VELOCITY,
   IA_PCOLOR,
   TOPOLOGY_ACCESSORS_3D, A_ANGULAR_DAMPING, A_GRAVITY_SCALE, A_LINEAR_DAMPING, BODY_AUX_DEFAULT, BODY_AUX_FLOATS,
 } from './layout.ts';
 import { hullOf, isSail, isSphere, type HullShape } from '../shapes.ts';
 import { isCapsule } from '../ref/capsule.ts';
 import { rotate, vec3 } from '../ref/math.ts';
-import { solveBodyAuxWGSL, sensorProofSolveWGSL, solveWGSLWithDistance, type DistanceCode } from './wgsl-solve.ts';
+import { solveBodyAuxWGSL, sensorProofSolveWGSL, solveWGSLFor, type DistanceCode } from './wgsl-solve.ts';
 import { LARGE_FACTOR, largestSmall } from './radii.ts';
 import { estimateOverlaps } from './overlap-estimate.ts';
 import { IGNORE_SLOT, NoCollideTable } from './no-collide.ts';
@@ -198,9 +200,9 @@ export function checkBreakBend(angle: number, what: string): void {
   if (angle !== Infinity && !(angle >= 0 && angle <= Math.PI)) throw new Error(`${what}: breakBend is an angle from 0 to π (rad), not ${angle}`);
 }
 
-/** The reference's forces the joint table holds (T_JOINT, T_SPRING, T_DISTANCE), in creation order. */
-type TableForce = Joint | Spring | DistanceConstraint;
-const tableForce = (f: unknown): f is TableForce => f instanceof Joint || f instanceof Spring || f instanceof DistanceConstraint;
+/** The reference's forces the joint table holds (T_JOINT, T_SPRING, T_DISTANCE, T_HINGE), in creation order. */
+type TableForce = Joint | Spring | DistanceConstraint | Hinge;
+const tableForce = (f: unknown): f is TableForce => f instanceof Joint || f instanceof Spring || f instanceof DistanceConstraint || f instanceof Hinge;
 
 /**
  * The distance-element code the solve module needs for `ref` (./wgsl-solve.ts DistanceCode): the
@@ -210,6 +212,42 @@ function distanceCode(ref: Solver): DistanceCode {
   const elements = ref.forces.filter((f) => f instanceof DistanceConstraint);
   if (!elements.length) return 'none';
   return elements.some((f) => (f.bodyA !== null && !f.bodyA.particle) || !f.bodyB.particle) ? 'rigid' : 'particles';
+}
+
+/** A hinge for `GpuSolver3D.appendHinges` (T_HINGE, ./layout.ts; ../ref/hinge.ts Hinge). */
+export interface HingeSpec {
+  /** The two bodies (indices; a = -1: the world, rA then a world point), joined at rA in a's frame and rB in b's. */
+  a: number;
+  b: number;
+  rA: ArrayLike<number>;
+  rB: ArrayLike<number>;
+  /** The axis in a's frame (normalized here). */
+  axis: ArrayLike<number>;
+  /** B's orientation in a's frame at angle 0 (rotB = rotA·rest there), a unit quaternion; it takes a's axis to b's. */
+  rest: ArrayLike<number>;
+  /** Breaks past this angular force (|λ| of the off-axis and limit rows); with `linear` the pull too. Default: never. */
+  fracture?: number;
+  linear?: boolean;
+  /** Angle limits (rad, inside (-π, π), lower <= upper); ±Infinity or left out: none on that side. */
+  lower?: number;
+  upper?: number;
+  /** Velocity motor: target speed (rad/s) and torque cap (N·m, > 0). */
+  motor?: { speed: number; maxTorque: number };
+}
+
+/** Throws unless `limits` (lower, upper) can be a hinge's: each inside (-π, π) or ±Infinity on its side, lower <= upper. */
+export function checkHingeLimits(lower: number, upper: number, what: string): void {
+  const inside = (x: number) => x > -Math.PI && x < Math.PI;
+  if (!(lower === -Infinity || inside(lower)) || !(upper === Infinity || inside(upper)) || !(lower <= upper)) {
+    throw new Error(`${what}: limits are angles inside (-π, π) (rad), lower <= upper, not [${lower}, ${upper}]`);
+  }
+}
+
+/** Throws unless `motor` is a velocity motor this solver takes: a finite speed and a torque cap above 0. */
+export function checkHingeMotor(speed: number, maxTorque: number, what: string): void {
+  if (!Number.isFinite(speed) || !(maxTorque > 0 && Number.isFinite(Math.fround(maxTorque)))) {
+    throw new Error(`${what}: a velocity motor has a finite speed (rad/s) and a finite maxTorque above 0 (N·m), not ${speed} and ${maxTorque}`);
+  }
 }
 
 /** Byte size of a body buffer holding `n` bodies. */
@@ -265,6 +303,17 @@ export interface GpuParams3D extends SolverParams {
   /** ½ρC_d of the air (kg/m³): 0.72 is air on a flat plate. */
   windPressure: number;
   /**
+   * Speculative contacts between particles and fixed (or kinematic) bodies (m; STE-3655,
+   * docs/SKELETON_COUPLING_DESIGN.md §3.4): a dynamic particle and a fixed body are paired when their
+   * surfaces are within this distance at the start of a step, with no force until the gap closes
+   * during the step, so a fast proxy cannot carry a particle through itself in one step. Default 0:
+   * off, and nothing is compiled for it. Above 0 (particle solvers only; finite) the broadphase and
+   * contacts modules become their speculative variants for the solver's life, the grid cells grow by
+   * it while a small fixed body exists, and `alpha` must be at most 0.999. Pairs of two dynamic bodies
+   * and particles against dynamic bodies are not covered. A solver without particles ignores it.
+   */
+  particleContactDistance: number;
+  /**
    * Which way is up (a unit vector): gravity (`gravity`, negative) pulls the other way. y, as
    * in Three.js; a solver seeded from the reference (../ref, z-up like the paper's demo) takes
    * z, and its scenes are built that way.
@@ -288,6 +337,7 @@ export const gpuParams3D = (): GpuParams3D => ({
   windAngle: 0,
   windGust: 0.4,
   windPressure: 0.72,
+  particleContactDistance: 0,
   up: [0, 1, 0],
 });
 
@@ -359,6 +409,25 @@ export interface GpuSolverOptions {
    * (storage adapts as before).
    */
   fixed?: FixedStoragePlan;
+  /**
+   * Opt-in, default false (STE-3690 D1, docs/SLEEPING_AND_DISPATCH_DESIGN.md §7): encode the
+   * per-colour primal passes as direct dispatches with workgroup counts from the last counters
+   * readback (readCounters, which then also reads the colours' dispatch arguments), instead of
+   * indirect ones, whose argument validation costs Dawn about 8 µs each on the M4 Max. Results are
+   * bit-identical to the indirect encoding (the direct kernels never do more work than it would:
+   * workgroups past its count exit, and a clashing colour runs in workgroup 0 only). A step falls
+   * back to the default indirect encoding while no valid counts are known: before the first
+   * readback, after bodies, particles, joints or a lifecycle change, storage growth, a colour-cap
+   * or primalLanes change since that readback, or when it reported pending (clashing) bodies.
+   * Unmeasured on the M1 and GTX 1080, hence opt-in. Not with a custom solve module.
+   */
+  directPrimal?: boolean;
+  /**
+   * Opt-in, default false (STE-3690 D2): a particle solver encodes no rigid primal (and no sparse
+   * tail) while none of its rigid bodies has mass, as the host knows exactly (a body counts
+   * whatever its lifecycle): those dispatches can launch nothing. No effect without particles.
+   */
+  skipRigidPrimal?: boolean;
   /**
    * What a step does when its collision overflows pair, manifold or contact storage
    * (./overflow-guard.ts): 'count' counts it (readCounters().overflowSteps); 'hold' also leaves
@@ -659,6 +728,12 @@ export class GpuSolver3D {
    * (distance elements arrive only from it: seedFrom refuses a different set).
    */
   private readonly distance: DistanceCode;
+  /**
+   * Whether the solve module holds the hinge rows (T_HINGE): from the reference at construction, or
+   * since the first appendHinges (enableHinges). Without a hinge the modules are the ones every
+   * solver compiled before hinges.
+   */
+  private hinge = false;
   /** @internal World command intent not submitted yet. */
   lifecyclePending: (() => boolean) | null = null;
   readonly bodies: BodyInfo[] = [];
@@ -717,6 +792,23 @@ export class GpuSolver3D {
    */
   fuseSparseColors = false;
   private useSparseColors = false;
+  /** GpuSolverOptions.directPrimal and skipRigidPrimal (STE-3690). */
+  readonly directPrimal: boolean;
+  readonly skipRigidPrimal: boolean;
+  /**
+   * @internal Direct primal: workgroups per colour are the last readback's times this (at least
+   * 1, at most the device limit). Any value gives the same bits; it only trades launched
+   * workgroups against chunks per workgroup when a colour grows between readbacks.
+   */
+  directHeadroom = 1;
+  /** Bumped by every change after which the last readback's colour sizes are stale. */
+  private directEpoch = 0;
+  /** The epoch, colour cap and lanes rule the last encoded step ran with (readCounters takes them). */
+  private stepDirect = { epoch: -1, cap: 0, lanes: '' };
+  /** The colour sizes from the last valid readback, as workgroups (k * MAX_COLORS + colour), with what they are valid for. */
+  private directSizes: { epoch: number; cap: number; lanes: string; workgroups: Uint32Array; forced?: boolean } | null = null;
+  /** Whether a rigid slot holds a body with mass (D2), refreshed when radiiDirty says bodies changed. */
+  private anyDynamicRigid = true;
   private tailBodies = Infinity;
   private shrinkVotes = 0;
   /** Jones-Plassmann rounds per step (even); adapted to the clash count by `adapt`. */
@@ -796,9 +888,12 @@ export class GpuSolver3D {
   /** The collision's host scalars, rewritten each step */
   private readonly collisionInput: CollisionInput = { parity: 0, bodyCount: 0, backend: null, updateRefs: false, reuseManifolds: false, fixedLarge: false, prepareSensors: false };
   /** The solve's host scalars, rewritten each step */
-  private readonly solveInput: SolveInput = { parity: 0, bodyCount: 0, jointCount: 0, iterations: 0, colorCap: 0, sparseTail: false, liveWorldAnchors: false };
+  private readonly solveInput: SolveInput = { parity: 0, bodyCount: 0, jointCount: 0, iterations: 0, colorCap: 0, sparseTail: false, liveWorldAnchors: false, direct: null, rigidPrimal: true };
 
   private cellSize = 1;
+  /** The particle contact distance this step uses (Params.up.w), and the one the grid cells were sized with. */
+  private particleSpeculation = 0;
+  private gridSpeculation = 0;
   private coarseDynamic = false;
   private fineCellSize = 1;
   private fineRadius = 0;
@@ -840,10 +935,18 @@ export class GpuSolver3D {
     if (options.sensorProof !== undefined && typeof options.sensorProof !== 'boolean') throw new Error('sensorProof must be boolean');
     if (options.sensorProof && (options.hulls !== false || options.shaders !== undefined)) throw new Error('sensorProof requires explicit hulls:false and built-in shaders');
     this.sensorProof = options.sensorProof ?? false;
+    for (const key of ['directPrimal', 'skipRigidPrimal'] as const) {
+      if (options[key] !== undefined && typeof options[key] !== 'boolean') throw new Error(`GpuSolver3D: ${key} must be boolean`);
+    }
+    if (options.directPrimal && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: directPrimal needs the built-in solve shaders (a custom solve module has no direct primal)');
+    this.directPrimal = options.directPrimal ?? false;
+    this.skipRigidPrimal = options.skipRigidPrimal ?? false;
     if (options.shaders?.solve !== undefined && !/\bfn\s+primalChunks\s*\(/.test(options.shaders.solve)) {
       throw new Error('GpuSolver3D shaders.solve must retain primalChunks and serialize clashing colours in primal/primalSparse; derive the module from the current solveWGSL.');
     }
     this.distance = options.distanceElements ? 'rigid' : distanceCode(ref);
+    this.hinge = ref.forces.some((f) => f instanceof Hinge);
+    if (this.hinge && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: a custom solve module (shaders.solve) has no hinge rows: use the built-in solve shaders, or no Hinge');
     if (this.distance !== 'none' && options.shaders?.solve !== undefined) {
       throw new Error('GpuSolver3D: a custom solve module (shaders.solve) has no distance elements: use the built-in solve shaders, or no DistanceConstraint');
     }
@@ -1075,8 +1178,8 @@ ${particleArgs}    ` }),
       extra: ['read-only-storage'],
     });
     // Rigid-only solvers (no distance element) compile exactly the modules they did before D1-4
-    const builtIn = this.distance === 'none' ? (this.sensorProof ? sensorProofSolveWGSL : solveBodyAuxWGSL) : solveWGSLWithDistance(this.distance, this.sensorProof);
-    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? builtIn, custom: !!shaders.solve, particles, distance: this.distance, sensorProof: this.sensorProof });
+    const builtIn = this.distance === 'none' && !this.hinge ? (this.sensorProof ? sensorProofSolveWGSL : solveBodyAuxWGSL) : solveWGSLFor(this.distance, this.hinge, this.sensorProof);
+    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? builtIn, custom: !!shaders.solve, particles, distance: this.distance, hinge: this.hinge, sensorProof: this.sensorProof, ...(this.directPrimal ? { directPrimal: true } : {}) });
   }
 
   private allocateJoints(capacity: number): void {
@@ -1100,6 +1203,7 @@ ${particleArgs}    ` }),
   /** Adjacency storage and every bind group (they reference reallocated buffers). */
   private rebuildBindings(): void {
     this.storage.assertCanAllocate('bindings');
+    this.directEpoch++;
     this.storage.remakeAdjacency(this.blockSlots);
 
     const [c0, c1] = this.storage.contactBuffers;
@@ -1121,6 +1225,7 @@ ${particleArgs}    ` }),
     // Before anything changes: a capsule needs the capsule narrowphase (compiled once, or refused)
     if (bodies.some(isCapsule)) this.useCapsules();
     this.manifoldsValid = false;
+    this.directEpoch++;
     const f = new Float32Array(Math.max(bodies.length, 1) * BODY_FLOATS);
     bodies.forEach((b, k) => {
       const info = this.pack(b, f, k * BODY_FLOATS, this.bodies[first + k]?.hull);
@@ -1159,6 +1264,7 @@ ${particleArgs}    ` }),
     if (!(Number.isInteger(first) && first >= 0 && first + particles.length <= this.particleCapacity)) throw new RangeError(`writeParticleSlots: slots ${first} to ${first + particles.length - 1} are not in the ${this.particleCapacity} particle slots`);
     if (!particles.length) return;
     this.manifoldsValid = false;
+    this.directEpoch++;
     const f = new Float32Array(particles.length * BODY_FLOATS);
     particles.forEach((p, k) => {
       this.particleInfo[first + k] = this.pack(p, f, k * BODY_FLOATS);
@@ -1181,6 +1287,7 @@ ${particleArgs}    ` }),
     if (!(Number.isInteger(first) && Number.isInteger(count) && first >= 0 && count >= 0 && first + count <= this.particleCapacity)) throw new RangeError(`releaseParticleSlots: slots ${first} to ${first + count - 1} are not in the ${this.particleCapacity} particle slots`);
     if (!count) return;
     this.manifoldsValid = false;
+    this.directEpoch++;
     const f = new Float32Array(count * BODY_FLOATS);
     for (let k = 0; k < count; k++) {
       const o = k * BODY_FLOATS;
@@ -1206,6 +1313,7 @@ ${particleArgs}    ` }),
     this.particleCount = count;
     this.radiiDirty = true;
     this.manifoldsValid = false;
+    this.directEpoch++;
     this.storage.rescanAdjacency(this.blockSlots);
   }
 
@@ -1224,6 +1332,7 @@ ${particleArgs}    ` }),
     if (mass === 0) write(B_VEL, [0, 0, 0, 0]);
     write(B_INITIAL_POS + 3, [BODY_DIRTY | this.lifecycle[slot]]);
     this.particleInfo[k] = { ...info, mass: Math.fround(mass), dynamic: mass > 0 };
+    this.directEpoch++;
     this.device.queue.writeBuffer(this.storage.colorBuffer, slot * 4, new Uint32Array([NO_COLOR]));
     this.radiiDirty = true;
     this.manifoldsValid = false;
@@ -1257,6 +1366,7 @@ ${particleArgs}    ` }),
       this.bodies[index].mass = info.mass;
       this.bodies[index].moments = info.moments;
       this.radiiDirty = true;
+      this.directEpoch++;
       this.device.queue.writeBuffer(this.storage.colorBuffer, index * 4, new Uint32Array([NO_COLOR]));
     }
     if (marker) {
@@ -1274,6 +1384,7 @@ ${particleArgs}    ` }),
    */
   rewriteFixed(indices: ArrayLike<number>, positions: ArrayLike<number>, size: ArrayLike<number>, friction: number, rotations?: ArrayLike<number>): void {
     this.manifoldsValid = false;
+    this.directEpoch++;
     if (!indices.length) return;
     const template = new Float32Array(BODY_FLOATS);
     // What a Rigid of density 0 packs to (initial and inertial poses start at rest, as there)
@@ -1370,7 +1481,31 @@ ${particleArgs}    ` }),
     const o = new Float32Array(JOINT_FLOATS);
     const a = f.bodyA ? index.get(f.bodyA)! : -1;
     const b = index.get(f.bodyB)!;
-    if (f instanceof Joint) {
+    if (f instanceof Hinge) {
+      o.set(f.penaltyLin, J_PEN_LIN);
+      o[J_PEN_LIN + 3] = finite(f.broken ? 0 : f.stiffnessLin);
+      o.set(f.penaltyAng.subarray(0, 2), J_PEN_ANG);
+      o[J_HINGE_LIMIT_PENALTY] = f.penaltyLimit;
+      o[J_PEN_ANG + 3] = finite(f.broken ? 0 : f.stiffnessAng);
+      o.set(f.lambdaLin, J_LAM_LIN);
+      o[J_LAM_LIN + 3] = f.fractureLinear ? -finite(f.fracture) : finite(f.fracture);
+      o.set(f.lambdaAng.subarray(0, 2), J_LAM_ANG);
+      o[J_HINGE_LIMIT_LAMBDA] = f.lambdaLimit;
+      o[J_LAM_ANG + 3] = f.torqueArm;
+      o.set(f.C0Lin, J_C0_LIN);
+      o[J_HINGE_MOTOR_LAMBDA] = f.lambdaMotor;
+      o[J_HINGE_MOTOR_PENALTY] = f.penaltyMotor;
+      o[J_HINGE_MOTOR_SPEED] = f.motorSpeed;
+      o[J_HINGE_MOTOR_MAX_TORQUE] = finite(f.motorMaxTorque);
+      o[J_HINGE_ANGLE] = f.angle;
+      o.set(f.rA, J_RA);
+      o[J_HINGE_LOWER] = finite(f.lower);
+      o.set(f.rB, J_RB);
+      o[J_HINGE_UPPER] = finite(f.upper);
+      o.set(f.rest, J_REST);
+      o.set(f.axisA, J_HINGE_AXIS);
+      o[J_HINGE_ANGULAR_VELOCITY] = f.angularVelocity;
+    } else if (f instanceof Joint) {
       o.set(f.penaltyLin, J_PEN_LIN);
       o[J_PEN_LIN + 3] = finite(f.broken ? 0 : f.stiffnessLin);
       o.set(f.penaltyAng, J_PEN_ANG);
@@ -1402,7 +1537,7 @@ ${particleArgs}    ` }),
       o[J_RA + 3] = f.rest;
       o.set(f.rB, J_RB);
     }
-    this.info.set([f instanceof Joint ? T_JOINT : f instanceof DistanceConstraint ? T_DISTANCE : T_SPRING, a, b, 0], slot * 4);
+    this.info.set([f instanceof Joint ? T_JOINT : f instanceof DistanceConstraint ? T_DISTANCE : f instanceof Hinge ? T_HINGE : T_SPRING, a, b, 0], slot * 4);
     this.device.queue.writeBuffer(this.storage.jointBuffer, slot * JOINT_FLOATS * 4, o);
     this.device.queue.writeBuffer(this.storage.infoBuffer, slot * 16, this.info, slot * 4, 4);
     this.noCollide(a, b, slot);
@@ -1430,7 +1565,13 @@ ${particleArgs}    ` }),
       for (let i = 0; i < n; i++) if (radii[i] > maxSmall) minLarge = Math.min(minLarge, radii[i]);
       const threshold = minLarge === Infinity ? maxSmall * 1.5 : (maxSmall + minLarge) / 2;
       this.maxSmallRadius = threshold;
-      this.cellSize = Math.max(2 * maxSmall * (1 + 1e-4), 1e-3);
+      // Speculative particle contacts reach that much further: a small fixed rigid body in the grid widens
+      // its level's cells by it, so the 27 cells probed still cover every pair (none: the cells are as before)
+      const s = this.particleSpeculation;
+      let pad = 0;
+      if (s > 0) for (let i = 0; i < this.bodyCount; i++) if (!infos[i].dynamic && infos[i].radius <= threshold) pad = s;
+      this.gridSpeculation = s;
+      this.cellSize = Math.max(2 * maxSmall * (1 + 1e-4), 1e-3) + pad;
       // Held slabs must not force small moving pieces into slab-sized cells. Keep the
       // existing coarse level and large-body list, adding a fine level only for a useful
       // size separation. Cross-level pairs are always probed by the finer body.
@@ -1443,7 +1584,7 @@ ${particleArgs}    ` }),
       if (fine > 0 && fine * 2 < maxSmall) {
         let next = Infinity;
         for (let i = 0; i < n; i++) if (radii[i] > fine) next = Math.min(next, radii[i]);
-        this.fineCellSize = Math.max(2 * fine * (1 + 1e-4), 1e-3);
+        this.fineCellSize = Math.max(2 * fine * (1 + 1e-4), 1e-3) + pad;
         this.fineRadius = (fine + next) / 2;
       }
       this.coarseDynamic = this.fineCellSize < this.cellSize && infos.slice(0, n).some(b => b.dynamic && b.radius > this.fineRadius && b.radius <= threshold);
@@ -1478,6 +1619,7 @@ ${particleArgs}    ` }),
   seedFrom(ref: Solver): void {
     // The solve module holds the distance code the construction's reference needed
     if (distanceCode(ref) !== this.distance) throw new Error('seedFrom: distance elements differ from the reference');
+    if (ref.forces.some((f) => f instanceof Hinge) && !this.hinge) throw new Error('seedFrom: the reference has hinges this solver was not made with');
     const rigid = ref.bodies.filter((b) => !b.particle);
     const particles = ref.bodies.filter((b) => b.particle);
     // Unsorted: rigid bodies in the reference's order from 0, particles from particleBase
@@ -1863,6 +2005,80 @@ ${particleArgs}    ` }),
     });
   }
 
+  /**
+   * Hinges between bodies (T_HINGE, ./layout.ts) with fresh state, in one upload: each holds rA on
+   * a (-1: the world point rA) to rB on b, turning freely about `axis` (a's frame) but for its
+   * limits and motor. The first hinge a solver holds switches its solve module to the hinge
+   * variant (enableHinges). Every spec is checked before any slot is taken. Returns their slots.
+   */
+  appendHinges(specs: HingeSpec[]): number[] {
+    if (this.destroyed) throw new Error('Solver is destroyed');
+    const rests = specs.map((h) => unitRotation(h.rest, 'appendHinges: rest'));
+    const axes = specs.map((h, k) => {
+      const l = h.axis?.length === 3 ? Math.hypot(h.axis[0], h.axis[1], h.axis[2]) : NaN;
+      if (!(l > 0) || !Number.isFinite(l)) throw new Error(`appendHinges: spec ${k}: axis is three finite numbers, not all zero`);
+      return [h.axis[0] / l, h.axis[1] / l, h.axis[2] / l];
+    });
+    const bodies = this.bodyCount;
+    for (const [k, h] of specs.entries()) {
+      if (!((h.a === -1 || (Number.isInteger(h.a) && h.a >= 0 && h.a < bodies)) && Number.isInteger(h.b) && h.b >= 0 && h.b < bodies && h.a !== h.b)) {
+        throw new Error(`appendHinges: spec ${k}: ${h.a} and ${h.b} are not two bodies in the solver (a may be -1, the world)`);
+      }
+      const limit = h.fracture ?? Infinity;
+      if (!(limit >= 0)) throw new Error(`appendHinges: spec ${k}: fracture is a force of at least 0, not ${limit}`);
+      checkHingeLimits(h.lower ?? -Infinity, h.upper ?? Infinity, `appendHinges: spec ${k}`);
+      if (h.motor) checkHingeMotor(h.motor.speed, h.motor.maxTorque, `appendHinges: spec ${k}`);
+    }
+    if (this.fixed && specs.length > this.freeSlots.length + this.storage.jointCapacity - this.jointCount) {
+      throw new StorageCapacityError('joints', this.jointCount - this.freeSlots.length + specs.length, this.storage.jointCapacity);
+    }
+    if (specs.length) this.enableHinges();
+    return this.appendConstraints(specs.length, (k, o) => {
+      const h = specs[k];
+      const { a, b, rA, rB } = h;
+      o[J_PEN_LIN + 3] = BIG;
+      o[J_PEN_ANG + 3] = BIG;
+      const limit = finite(h.fracture ?? Infinity);
+      o[J_LAM_LIN + 3] = h.linear ? -limit : limit;
+      const sa = a >= 0 ? this.bodies[a].size : [0, 0, 0];
+      const sb = this.bodies[b].size;
+      o[J_LAM_ANG + 3] = (sa[0] + sb[0]) ** 2 + (sa[1] + sb[1]) ** 2 + (sa[2] + sb[2]) ** 2;
+      o[J_HINGE_MOTOR_SPEED] = h.motor?.speed ?? 0;
+      o[J_HINGE_MOTOR_MAX_TORQUE] = h.motor?.maxTorque ?? 0;
+      o.set([rA[0], rA[1], rA[2], finite(h.lower ?? -Infinity)], J_RA);
+      o.set([rB[0], rB[1], rB[2], finite(h.upper ?? Infinity)], J_RB);
+      o.set(rests[k], J_REST);
+      o.set(axes[k], J_HINGE_AXIS);
+      return [T_HINGE, a, b];
+    });
+  }
+
+  /**
+   * Compile the hinge variant of the solve module (and of the native-sensor one, when sensors are
+   * on), once; appendHinges does on its first hinge. A failure leaves the solver as it was. Not with
+   * a custom solve module (shaders.solve), which has no hinge rows.
+   */
+  enableHinges(): void {
+    if (this.hinge) return;
+    if (this.destroyed) throw new Error('Solver is destroyed');
+    if (this.solve.custom) throw new Error('GpuSolver3D: a custom solve module (shaders.solve) has no hinge rows: use the built-in solve shaders');
+    this.solve.recompile(solveWGSLFor(this.distance, true, this.sensorProof), true, this.nativeSensors);
+    this.hinge = true;
+  }
+
+  /** Whether the solve module holds the hinge rows (enableHinges). */
+  get hingeCode(): boolean {
+    return this.hinge;
+  }
+
+  /** @internal A hinge's velocity motor (maxTorque 0: none) from the next step; its multiplier starts afresh. */
+  setHingeMotor(slot: number, speed: number, maxTorque: number): void {
+    if (!(Number.isInteger(slot) && slot >= 0 && slot < this.jointCount && this.info[slot * 4] === T_HINGE)) throw new Error(`setHingeMotor: joint slot ${slot} is not a hinge`);
+    if (maxTorque !== 0) checkHingeMotor(speed, maxTorque, 'setHingeMotor');
+    this.device.queue.writeBuffer(this.storage.jointBuffer, (slot * JOINT_FLOATS + J_HINGE_MOTOR_LAMBDA) * 4, new Float32Array([0]));
+    this.device.queue.writeBuffer(this.storage.jointBuffer, (slot * JOINT_FLOATS + J_HINGE_MOTOR_SPEED) * 4, new Float32Array([maxTorque === 0 ? 0 : speed, maxTorque]));
+  }
+
   /** Whether slot `i` holds a block: a rigid body (below bodyCount) or a particle (in the region, below particleCount). */
   private isBlock(i: number): boolean {
     return Number.isInteger(i) && i >= 0 && (i < this.bodyCount || (i >= this.particleBase && i < this.particleBase + this.particleCount && this.particleCapacity > 0));
@@ -1954,6 +2170,7 @@ ${particleArgs}    ` }),
     while (this.jointCount + fresh > capacity) capacity *= 2;
     if (capacity > this.storage.jointCapacity) this.allocateJoints(capacity);
     for (let k = 0; k < fresh; k++) slots.push(this.jointCount++);
+    this.directEpoch++;
     const o = new Float32Array(n * JOINT_FLOATS);
     for (let k = 0; k < n; k++) {
       const [type, a, b] = fill(k, o.subarray(k * JOINT_FLOATS, (k + 1) * JOINT_FLOATS));
@@ -1977,6 +2194,7 @@ ${particleArgs}    ` }),
    */
   releaseJoints(slots: ArrayLike<number>): void {
     this.manifoldsValid = false;
+    this.directEpoch++;
     const order = [...new Set(Array.from(slots))].filter((slot) => slot < this.jointCount && this.info[slot * 4] !== T_NONE).sort((x, y) => x - y);
     if (!order.length) return;
     for (const slot of order) {
@@ -2098,6 +2316,25 @@ ${particleArgs}    ` }),
    */
   prepareCapsules(): void {
     this.useCapsules();
+  }
+
+  /**
+   * This step's particle contact distance (GpuParams3D.particleContactDistance), checked; the first time
+   * it is above 0 in a particle solver, the speculative variants are compiled (before anything changes).
+   */
+  private speculativeDistance(): number {
+    const s = this.params.particleContactDistance ?? 0;
+    if (!(typeof s === 'number' && s >= 0 && Number.isFinite(Math.fround(s)))) throw new RangeError(`particleContactDistance is a finite distance of at least 0 (m), not ${s}`);
+    if (s === 0 || this.particleCapacity === 0) return 0;
+    // c0 = (gap + margin) / (1 − α) for an open contact (wgsl-collision.ts speculativeParticle)
+    if (!(this.params.alpha <= 0.999)) throw new RangeError(`particleContactDistance needs alpha at most 0.999 (the gap is stored over 1 - alpha), not ${this.params.alpha}`);
+    this.collision.useSpeculativeParticles();
+    return s;
+  }
+
+  /** Whether the broadphase and contacts modules are the speculative particle variants (from the first step with a particle contact distance on). */
+  get hasSpeculativeParticles(): boolean {
+    return this.collision.speculative;
   }
 
   private useCapsules(): void {
@@ -2281,6 +2518,7 @@ ${particleArgs}    ` }),
   /** Stop a joint acting: zero its penalties, stiffness and lambdas (keeps fracture/torque arm). */
   disableConstraint(slot: number): void {
     this.manifoldsValid = false;
+    this.directEpoch++;
     this.device.queue.writeBuffer(this.storage.jointBuffer, (slot * JOINT_FLOATS + J_PEN_LIN) * 4, new Float32Array(8));
     this.device.queue.writeBuffer(this.storage.jointBuffer, (slot * JOINT_FLOATS + J_LAM_LIN) * 4, new Float32Array(3));
     this.device.queue.writeBuffer(this.storage.jointBuffer, (slot * JOINT_FLOATS + J_LAM_ANG) * 4, new Float32Array(3));
@@ -2344,7 +2582,8 @@ ${particleArgs}    ` }),
     f[40] = p.up[0];
     f[41] = p.up[1];
     f[42] = p.up[2];
-    f[43] = 0;
+    // up.w: the speculative particle contact distance (wgsl-collision.ts speculativeParticle); 0 when off
+    f[43] = this.particleSpeculation;
     f[44] = this.fineCellSize;
     f[45] = this.fineRadius;
     f[46] = Number(this.coarseDynamic);
@@ -2385,6 +2624,7 @@ ${particleArgs}    ` }),
     if (!Number.isInteger(index) || index < 0 || index >= this.bodyCount || !Number.isInteger(bits) || bits < 0 || bits > 6 || (bits & ~(BODY_DISABLED | BODY_COLD)) !== 0) throw new Error('Invalid body lifecycle flags/index');
     if (this.collisionBackend || this.customShaders) throw new Error('Body lifecycle requires built-in standard shaders');
     this.lifecycle[index] = bits;
+    this.directEpoch++;
     this.device.queue.writeBuffer(this.bodyBuffer, (index * BODY_FLOATS + B_INITIAL_POS + 3) * 4, new Float32Array([BODY_DIRTY | bits]));
     this.device.queue.writeBuffer(this.storage.colorBuffer, index * 4, new Uint32Array([NO_COLOR]));
     this.manifoldsValid = false;
@@ -2399,6 +2639,7 @@ ${particleArgs}    ` }),
     backend?.prepare(this);
     this.collisionBackend?.destroy();
     this.collisionBackend = backend;
+    this.directEpoch++;
     // A backend's contacts are not built-in manifolds: the next built-in step must detect afresh.
     this.manifoldsValid = false;
     const encoder = this.device.createCommandEncoder();
@@ -2411,6 +2652,8 @@ ${particleArgs}    ` }),
     const fraction = options.targetFraction ?? 1;
     if (!(typeof fraction === 'number' && fraction >= 0 && fraction <= 1)) throw new RangeError(`step: targetFraction is from 0 to 1, not ${fraction}`);
     this.targetFraction = fraction;
+    // (Checked, and its variants compiled, before anything of this step is written)
+    this.particleSpeculation = this.speculativeDistance();
     let liveWorldAnchors = false;
     for (const { b, local } of this.worldAnchorRows.values()) {
       worldAnchorFloor(this.bodies[b], this.params.dt, local);
@@ -2422,6 +2665,12 @@ ${particleArgs}    ` }),
     if (witnessChanged) this.collision.useBoxWitness(this.params.deepestBoxWitness);
     // An SDF backend writes its own contacts each step; manifold reuse applies to the built-in narrowphase.
     const reuseManifolds = !witnessChanged && !this.sensorProof && !this.nativeSensors && !this.collisionBackend && !!options.reuseManifolds && this.manifoldsValid && this.collision.hasReuseManifolds;
+    if (this.particleSpeculation !== this.gridSpeculation) this.radiiDirty = true;
+    // D2: whether any rigid slot holds a body with mass; every change to one sets radiiDirty
+    if (this.skipRigidPrimal && this.radiiDirty) {
+      this.anyDynamicRigid = false;
+      for (let i = 0; i < this.bodyCount && !this.anyDynamicRigid; i++) if (this.bodies[i].dynamic) this.anyDynamicRigid = true;
+    }
     if (this.radiiDirty || this.noCollideTable.dirty) this.uploadStatics();
     const p = this.params;
     if (this.fixedColors) {
@@ -2509,6 +2758,8 @@ ${particleArgs}    ` }),
     input.colorCap = this.colorCap;
     input.sparseTail = this.useSparseColors;
     input.liveWorldAnchors = liveWorldAnchors;
+    input.direct = this.directPrimal ? this.directWorkgroups() : null;
+    input.rigidPrimal = !(this.skipRigidPrimal && this.particleCapacity > 0 && !this.anyDynamicRigid);
     this.solve.encode(pass, input);
     if (hold) this.guard!.encodeRestore(pass, B, J);
     // Island labels from this step's constraints (opt-in diagnostic): after the solve, in its pass
@@ -2568,7 +2819,7 @@ ${particleArgs}    ` }),
   }
 
   async readCounters(): Promise<GpuCounters3D> {
-    const c = new Uint32Array(await this.read(this.storage.counterBuffer, COUNTER_WORDS * 4));
+    const c = this.directPrimal ? await this.readCountersAndSizes() : new Uint32Array(await this.read(this.storage.counterBuffer, COUNTER_WORDS * 4));
     const counters: GpuCounters3D = { tailBodies: c[C_TAIL_BODIES], pairs: c[C_PAIRS], contacts: c[C_CONTACTS], manifolds: c[C_MANIFOLDS], overflow: c[C_OVERFLOW], clashes: c[C_CLASHES], colors: c[C_NUM_COLORS] };
     if (this.guard) {
       counters.overflowSteps = c[C_OVERFLOW_STEPS];
@@ -2642,6 +2893,76 @@ ${particleArgs}    ` }),
    * Metadata v1: 0 legacy; 1 inertial-hard world ball row. Stride remains 16 bytes. */
   jointInfo(): Int32Array {
     return this.info.subarray(0, this.jointCount * 4);
+  }
+
+  /** The lanes rule as a key (a change makes the readback's workgroup counts stale). */
+  private lanesKey(): string {
+    return this.primalLanes.join(',');
+  }
+
+  /**
+   * Direct primal: this step's workgroups per primal pass and colour from the last valid
+   * readback, or null for the indirect encoding (no valid sizes; see GpuSolverOptions.directPrimal).
+   */
+  private directWorkgroups(): Uint32Array | null {
+    const lanes = this.lanesKey();
+    this.stepDirect.epoch = this.directEpoch;
+    this.stepDirect.cap = this.colorCap;
+    this.stepDirect.lanes = lanes;
+    const sizes = this.directSizes;
+    if (!sizes || this.fixedColors) return null;
+    if (!sizes.forced && (sizes.epoch !== this.directEpoch || sizes.cap !== this.colorCap || sizes.lanes !== lanes)) return null;
+    return sizes.workgroups;
+  }
+
+  /**
+   * Direct primal: the counters and, from the same copy, the colours' dispatch arguments the last
+   * step wrote. Kept as the next steps' workgroup counts if nothing has changed since that step
+   * and no body was pending; otherwise the steps stay indirect until a later readback.
+   */
+  private async readCountersAndSizes(): Promise<Uint32Array> {
+    const step = { ...this.stepDirect };
+    const kinds = this.particleCapacity > 0 ? 2 : 1;
+    const counterBytes = COUNTER_WORDS * 4;
+    const argsWords = (kinds === 2 ? IA_PCOLOR + 3 * MAX_COLORS : ARGS_WORDS) - IA_COLOR;
+    const staging = this.device.createBuffer({ size: counterBytes + argsWords * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    const encoder = this.device.createCommandEncoder();
+    encoder.copyBufferToBuffer(this.storage.counterBuffer, 0, staging, 0, counterBytes);
+    encoder.copyBufferToBuffer(this.storage.argsBuffer, IA_COLOR * 4, staging, counterBytes, argsWords * 4);
+    this.device.queue.submit([encoder.finish()]);
+    let words: Uint32Array;
+    try {
+      await staging.mapAsync(GPUMapMode.READ);
+      words = new Uint32Array(staging.getMappedRange().slice(0));
+    } finally {
+      staging.destroy();
+    }
+    const c = words.subarray(0, COUNTER_WORDS);
+    if (c[C_CLASHES] > 0 || step.epoch !== this.directEpoch) {
+      this.directSizes = null;
+      return c;
+    }
+    const limit = this.device.limits.maxComputeWorkgroupsPerDimension;
+    const workgroups = new Uint32Array(2 * MAX_COLORS);
+    for (let k = 0; k < kinds; k++) {
+      const base = COUNTER_WORDS + (k === 0 ? 0 : IA_PCOLOR - IA_COLOR);
+      for (let col = 0; col < MAX_COLORS; col++) {
+        workgroups[k * MAX_COLORS + col] = Math.min(limit, Math.max(1, Math.ceil(words[base + 3 * col] * this.directHeadroom)));
+      }
+    }
+    this.directSizes = { epoch: step.epoch, cap: step.cap, lanes: step.lanes, workgroups };
+    return c;
+  }
+
+  /**
+   * @internal Tests only: use `workgroups` (k * MAX_COLORS + colour, each at least 1) as the direct
+   * primal's counts from the next step until the next readCounters, whatever the scene, cap, lanes
+   * or clash state (the kernels' own guard is what keeps clashing colours exact).
+   */
+  forceDirectWorkgroups(workgroups: ArrayLike<number>): void {
+    if (!this.directPrimal) throw new Error('forceDirectWorkgroups: directPrimal is off');
+    const w = Uint32Array.from({ length: 2 * MAX_COLORS }, (_, i) => Math.max(1, workgroups[i] ?? 1));
+    this.directSizes = { epoch: this.directEpoch, cap: this.colorCap, lanes: this.lanesKey(), workgroups: w, forced: true };
   }
 
   /** Bodies per colour below which two threads per body pay off (measured, docs/FINDINGS.md). */

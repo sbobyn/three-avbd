@@ -11,12 +11,16 @@ export { Rigid, Particle } from '../avbd3d/ref/body.ts';
 export { sphere, hull } from '../avbd3d/shapes.ts';
 // Hull shapes for `hull` bodies (convexHull is also on the main entry)
 export { convexHull, hullFromTriangles, MAX_HULL_VERTICES, type HullShape } from '../avbd3d/hull.ts';
-export type { GpuStepOptions, GpuParams3D, GpuSolverOptions, GpuCounters3D, GpuContact, GpuIslands3D, JointSpec } from '../avbd3d/gpu/solver.ts';
+export type { GpuStepOptions, GpuParams3D, GpuSolverOptions, GpuCounters3D, GpuContact, GpuIslands3D, JointSpec, HingeSpec } from '../avbd3d/gpu/solver.ts';
+// The reference hinge (STE-3336) a GpuSolver3D is built from, as Joint is (not in the demo)
+export { Hinge } from '../avbd3d/ref/hinge.ts';
 // What GpuSolver3D.linkTarget drives, and where in the target's frame
 export type { TargetItem, TargetOffset, SkinInfluence } from '../avbd3d/gpu/targets.ts';
 // A joint record read back (GpuSolver3D.readJoints) decoded: the forces it carries, whether it
 // broke, the rest it holds and how far it has bent
 export { decodeJoint, type JointState } from '../avbd3d/gpu/joints.ts';
+// A hinge's record read back: its angle, rate, whether a limit holds it and its motor's torque
+export { decodeHinge, type HingeState } from '../avbd3d/gpu/joints.ts';
 export {
   BODY_FLOATS, BODY_DIRTY, BODY_DISABLED, BODY_COLD, LIFECYCLE_ABI_VERSION,
   B_POS,
@@ -46,6 +50,9 @@ export {
   // in the same 40-float record (layout.ts T_DISTANCE; DISTANCE_RECORD below)
   T_JOINT, T_SPRING, T_DISTANCE,
   J_DIST_PENALTY, J_DIST_STIFFNESS, J_DIST_LAMBDA, J_DIST_C0, J_DIST_REST,
+  // The hinge's fields in the same 40-float record (layout.ts T_HINGE; HINGE_RECORD below)
+  T_HINGE, J_HINGE_LIMIT_PENALTY, J_HINGE_LIMIT_LAMBDA, J_HINGE_MOTOR_LAMBDA, J_HINGE_MOTOR_PENALTY, J_HINGE_MOTOR_SPEED,
+  J_HINGE_MOTOR_MAX_TORQUE, J_HINGE_ANGLE, J_HINGE_LOWER, J_HINGE_UPPER, J_HINGE_AXIS, J_HINGE_ANGULAR_VELOCITY,
   // Kinematic target records (buffers().targets, written by GpuSolver3D.writeTargets or a pass of
   // your own): TARGET_FLOATS strides the buffer, these are field offsets and the flag values
   // (layout.ts TARGET_FLOATS); the link kinds GpuSolver3D.linkTarget makes, and (2026-12-03, D2-3)
@@ -68,7 +75,7 @@ export { STANDARD_CONTACT_METADATA_VERSION, STANDARD_CONTACT_FEATURE_MASK, STAND
 // replaced. Added beside the names above (none of which change), versioned by BUFFER_DESCRIPTOR_VERSION.
 export {
   BUFFER_DESCRIPTOR_VERSION, SOLVER_BUFFERS_3D, bufferLabels, PARAMS_FLAG_BITS_3D, CONTACT_KEY_BITS_3D,
-  BODY_RECORD, JOINT_RECORD, DISTANCE_RECORD, JOINT_INFO_RECORD, CONTACT_RECORD, MANIFOLD_RECORD, COUNTER_RECORD, FILTER_RECORD,
+  BODY_RECORD, JOINT_RECORD, DISTANCE_RECORD, HINGE_RECORD, JOINT_INFO_RECORD, CONTACT_RECORD, MANIFOLD_RECORD, COUNTER_RECORD, FILTER_RECORD,
   TARGET_RECORD, TARGET_LINK_RECORD,
   type BufferSpec, type BufferCapacities3D, type BufferUsageKind, type BufferAccess, type SolverStage, type RecordLayout, type RecordField,
   type SolverBuffers3D, type PingPong, type BitField, type SolverBufferName3D,
