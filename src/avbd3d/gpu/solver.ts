@@ -747,6 +747,14 @@ export class GpuSolver3D {
   /** The geometry buffer's blocks (./geometry-buffer.ts): hull records and `allocateGeometry`'s, one address space. */
   private geometry = new GeometryAllocator();
   private readonly hullSlots = new Map<HullShape, HullSlot>();
+  /** @internal One past the last vec4 of the geometry buffer ever handed out (the hull buffer's `top`; tests read it). */
+  get hullTop(): number {
+    return this.geometry.top;
+  }
+  /** @internal Freed blocks (offset, size in vec4s) of the geometry buffer, reused first-fit (tests read them). */
+  get hullFree(): ReadonlyArray<{ readonly offset: number; readonly size: number }> {
+    return this.geometry.free;
+  }
   /** Blocks `allocateGeometry` handed out and `freeGeometry` has not taken back: header offset -> size in vec4s. */
   private readonly geometryBlocks = new Map<number, number>();
   /** GPU slot of each of the reference's bodies (identity unless spatially sorted). */
