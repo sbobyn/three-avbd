@@ -269,6 +269,8 @@ GTX 1080) numbers are still deferred.
 ### Stretch
 3-DOF particle/cloth vertices mixed with rigid bodies (Fig 5/14 flag & cloth), LBVH
 broadphase for mixed sizes, VBD/XPBD comparison modes, recording/replay.
+Cloth (phase D3: strain limits, quadratic bending, self-collision, `addCloth`) is proposed in
+[CLOTH_DESIGN.md](CLOTH_DESIGN.md) (2026-12-03, STE-3653, awaiting approval).
 
 ---
 
