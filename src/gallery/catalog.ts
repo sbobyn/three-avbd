@@ -303,6 +303,13 @@ export const ENTRIES: Entry[] = [
     limits: 'Starts at 16 figures. Figures are drawn as their collision proxies. Particles touch shapes at their centres only, never each other; fast limbs can push cape particles into a proxy.',
   },
   {
+    id: 'garment-crowd', title: 'Garment crowd', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
+    description: 'The cape crowd in garments made as triangle meshes: capes and skirts as one cloth with quadratic bending and a 2% strain limit, pinned through skin weights; 16 to 640 figures.',
+    href: './garment-crowd.html', source: 'examples/garment-crowd.ts', thumb: 'garment-crowd.svg', thumbKind: 'illustration',
+    thumbAlt: 'Three capsule figures walking in a row, two with capes trailing from their shoulders and one in a flared skirt, a crate and a ball ahead of them',
+    limits: 'Starts at 16 figures. Figures are drawn as their collision proxies. Particles touch shapes at their centres only, never each other; running, legs and hands can push garment particles into a proxy. Not yet checked in a browser.',
+  },
+  {
     id: 'ragdoll-pile', title: 'Ragdoll pile', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
     description: 'Capsule ragdolls with hinge and swing-twist limits tumble down a walled staircase onto blocks, then a wrecking arm sweeps the floor; 1 to 4,000 ragdolls in one World.',
     href: './ragdoll-pile.html', source: 'examples/ragdoll-pile.ts', thumb: 'ragdoll-pile.svg', thumbKind: 'illustration',

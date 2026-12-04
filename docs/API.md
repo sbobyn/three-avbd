@@ -3416,6 +3416,13 @@ cloth.remove();                                                         // the s
   and overflow nothing; a gait sweep with and without `particleContactDistance`; step time and counts
   at 1 to 256 figures (`CAPE_CROWD_SCALE=1` goes further). `FINDINGS.md` (2026-12-03, "Cape crowd")
   has the scale table. The page was not viewed in a browser when added.
+- The garment crowd's scene through `World` only (STE-3653, D3-10, 2026-12-04, source: branch
+  `ste-3653-garment-crowd` on `main` at `a294125`; `tests-gpu/garment-crowd.gpu.test.ts`, with the slider,
+  sizing and skirt placement in `tests/garment-crowd.test.ts`): the cape crowd's figures in capes and skirts
+  made with `addCloth` (bending, a 2% strain limit, compensated positions), all garments one cloth drawn by
+  one `ClothMesh`; 16 walking figures hold 3% strain, pins within 1e-6 m and particles out of the proxies.
+  The running gait and the step time at 256 and 640 figures miss their bounds ([CLOTH_DESIGN](CLOTH_DESIGN.md)
+  "D3-10 progress note: garment crowd"). The cape crowd page is unchanged. Not viewed in a browser.
 - The ragdoll pile's scene through `World` only (STE-3697, 2026-12-03;
   `tests-gpu/ragdoll-pile.gpu.test.ts`, with the layout, arm clearance and count slider in
   `tests/ragdoll-pile.test.ts`): 200 capsule ragdolls dropped down a staircase, settled for 30 s and

@@ -2,6 +2,31 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — Garment crowd: triangle-mesh capes and skirts hold 2.4% strain walking; bending makes them 1.2–1.3× the capes' cost at scale (STE-3653, D3-10)
+
+The cape crowd's figures in garments made with `addCloth` (quadratic bending 1e-4 N·m, 2% strain limit, compensated
+positions): page `examples/garment-crowd`, design note [CLOTH_DESIGN](CLOTH_DESIGN.md) "D3-10 progress note: garment
+crowd". Measured with `scripts/garment-crowd.ts` (`docs/measurements/garment-crowd-2026-12-04.json`) and
+`tests-gpu/garment-crowd.gpu.test.ts`. M4 Max, Node, Dawn (`apple · metal-3`); another agent's GPU tests were seen once
+during the cost runs (each step time is the faster of two alternating runs). Nothing here is for the M1 or the GTX 1080.
+
+- **Walking (the page's default), 16 figures, dt 1/120, 10 iterations, 4 s:** largest edge strain 2.42% (capes) and
+  2.18% (skirts) against 12% for today's capes (D2-8); pins 6.6e-7 m from the skin; no particle centre inside a proxy,
+  the deepest 0.8 mm past resting contact; no overflow.
+- **Running misses the bounds:** capes 4.46%, skirts 3.62%, particles up to 4.6 cm into the legs (skirt hems) and a
+  forearm (a cape). Compensated positions matter there: 7.01% for capes in f32. 15 iterations held capes to 3.10%
+  (one 2 s run).
+- **A skirt must clear the hands.** At the hips (waist radius 0.24 m) the swinging forearms went 4.2 cm through it: the
+  figures' arms hang at their hips' width. Below the hips proxy it passes.
+- **Cost against the cape crowd at the same particles** (160 a figure): 1.04×, 1.09×, 1.32× and 1.20× at 16, 64, 256 and
+  640 figures (3.24, 3.52, 8.18 and 25.8 ms a step). Bending is the whole difference: without it the garments are
+  cheaper than the capes (2.13 to 18.0 ms; three edges a quad against six springs). Compensated positions add 2–10%.
+- **D3-6's GPU tests take about half the gate time** (about 48 s, from about 95): the energy test's three sheets share
+  one World (same numbers to five figures at 320 iterations) and the mode test stops once its swings are read. Sheets
+  sharing a World were tried for the mode test too and rejected: at 60 iterations a sheet added later read more
+  damping (ζ 0.0459, 0.051, 0.058 for the first three of identical undamped sheets), so an unconverged solve's
+  numerical damping depends on the order other sets give it.
+
 ## 2026-12-04 — Rayleigh damping matches backward Euler's ratio; slow sheets are iteration-limited; a garment at 60 Hz needs 20–40 iterations, not damping (STE-3653, D3-6)
 
 Opt-in stiffness-proportional damping β on distance and bending elements (API: [Rayleigh damping](API.md#rayleigh-damping-d3-6-2026-12-04-ste-3653);
