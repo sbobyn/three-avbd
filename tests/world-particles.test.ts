@@ -258,5 +258,5 @@ test('targets reuse freed records, are null when every record is in use, and ref
 });
 
 test('the public entry exports the particle, constraint, target and mesh classes beside the rigid ones', () => {
-  assert.deepEqual(Object.keys(lib).sort(), ['Attachment', 'Body', 'BodyDisabledError', 'BodyLifecycleError', 'BodyMesh', 'DistanceConstraints', 'Joint', 'ParticleMesh', 'ParticleSet', 'STORAGE_FLOORS', 'StorageCapacityError', 'StorageLimitError', 'Target', 'UnsupportedLifecycleError', 'World', 'WorldJoint', 'convexHull', 'deviceCapabilities', 'hullGeometry', 'recommendedLimits']);
+  assert.deepEqual(Object.keys(lib).sort(), ['Attachment', 'Body', 'BodyDisabledError', 'BodyLifecycleError', 'BodyMesh', 'DistanceConstraints', 'Joint', 'ParticleMesh', 'ParticleSet', 'QuerySnapshot', 'QuerySnapshotDisposedError', 'QuerySnapshotStaleError', 'STORAGE_FLOORS', 'StorageCapacityError', 'StorageLimitError', 'Target', 'UnsupportedLifecycleError', 'World', 'WorldJoint', 'convexHull', 'deviceCapabilities', 'hullGeometry', 'recommendedLimits']);
 });
