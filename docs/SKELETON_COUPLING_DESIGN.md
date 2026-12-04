@@ -805,7 +805,7 @@ fingerprints taken at `46a00a8`, `tests/capsule-variant.test.ts`). Reference: [A
   box pushed by a kinematic capsule within 1.6e-5 m of one pushed by the equivalent driven box over
   2 s, and a sphere carried off a rising capsule with no NaN; case 12, the fingerprints above.
 - **Remaining:** scene spec capsules and harness support (D2-7); speculative contacts and the capsule
-  sweep (D2-5, case 6); a query-snapshot kernel (`querySnapshot` refuses a World holding a capsule);
+  sweep (D2-5, case 6); a query-snapshot kernel (`querySnapshot` refused a World holding a capsule; done 2026-12-03, STE-3344);
   `BodyMesh` capsules were not viewed (no browser on this machine); nothing measured on the M1 or
   GTX 1080.
 

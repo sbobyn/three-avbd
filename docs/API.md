@@ -1142,7 +1142,8 @@ flowchart LR
   GJK --> Others[overlap / sweep / closestPoint]
 ```
 
-- **What it covers.** Boxes, spheres and hulls, fixed (including bodies moved with `moveTo`: the
+- **What it covers.** Boxes, spheres, capsules (2026-12-03, STE-3344: the capsule kernel; before
+  it a World holding a capsule threw) and hulls, fixed (including bodies moved with `moveTo`: the
   read has their pose), kinematic and dynamic, enabled bodies only, with the same collision-group
   filter as `World.raycast` (`collidesWith` against the body's group; `ignore` by handle). Hulls
   are their bounding box when the device collides them that way (`World.hullsEnabled` false), as
@@ -1180,10 +1181,21 @@ flowchart LR
   a capsule a segment, grown by their radius), sweeps by conservative advancement along the
   closest-point normal (at most 64 steps; a grazing sweep that has not converged is a hit if the
   gap is under 1e-6, else a miss). Everything is f64 over the f32 read; touch tolerance 1e-9.
+  A capsule body ([`capsule.ts`](../src/queries/snapshot/capsule.ts), STE-3344) is its segment
+  (`params[0]` the half segment `h`, from `size = [2r, 2(h + r), 2r]`) grown by its radius `r`, so
+  it needs nothing of GJK beyond a segment's support point; its ray is the first valid root of the
+  cylinder's side (`|y| <= h`) and the two end balls (their outer halves), starting inside when
+  within `r` of the segment (distance 0, normal `-direction`); its closest-point normal from
+  inside points away from the segment; and its world box is the exact `|R_k,y| h + r` about its
+  position (a kernel's optional `worldBounds`: the turned bounding box of the cylinder is looser
+  on almost every axis once the capsule leans, measured 1,470 of 1,500 axes by more than 1e-3).
+  Capsules and native hulls cannot share a World (see [Capsules](#capsules)), so a snapshot with
+  both exists only for hulls that collide as their box, or in the CPU tests; the query shapes are
+  still sphere, box and capsule (there is no hull query shape).
 - **A new world shape needs its snapshot kernel before it counts as supported.** Add one file
   beside [`box.ts`](../src/queries/snapshot/box.ts) implementing `ShapeKernel`
   ([`data.ts`](../src/queries/snapshot/data.ts): `encode`, `localBounds`, `support`, `ray`,
-  `exitNormal`) and one entry in the table in [`kernels.ts`](../src/queries/snapshot/kernels.ts);
+  `exitNormal`, and optionally `worldBounds` for a shape tighter than its turned local box) and one entry in the table in [`kernels.ts`](../src/queries/snapshot/kernels.ts);
   until then `querySnapshot` throws for a world holding that shape rather than leave it out. Add
   the shape to the random worlds in `tests/helpers/query-worlds.ts` so every query kind is checked
   against the brute-force reference.
@@ -1195,12 +1207,23 @@ flowchart LR
   the read was 0.4 ms on an idle device (it also waits for steps still queued). The read is
   160 B a body today (1.6 MB for 10,000); the roadmap's compact pose read (B2) would cut it. A
   query that finds nothing allocates nothing; a hit allocates its frozen result and two vectors
-  (about 320 B). See [FINDINGS](FINDINGS.md#2026-12-03--query-snapshot-costs-ste-3344).
+  (about 320 B). Worlds of one shape, 10,000 bodies, the same queries (µs, box / sphere / capsule,
+  2026-12-03): build per body 0.45 / 0.46 / 0.52; closest ray 2.89 / 3.02 / 2.94; `raycastAll`
+  5.12 / 4.17 / 4.17; overlap sphere 1.55 / 1.30 / 1.20, capsule 1.26 / 0.94 / 0.89; sweep sphere
+  2.99 / 1.96 / 2.03, capsule 4.51 / 2.86 / 3.06; closest point 3.11 / 2.06 / 2.24 (other workers
+  were using the machine: load average about 6). See [FINDINGS](FINDINGS.md#2026-12-03--query-snapshot-costs-ste-3344).
 - **Agreement.** `tests/query-snapshot.test.ts` checks every query kind against independent
   brute-force code (`tests/helpers/query-reference.ts`: triangle meshes, Möller-Trumbore, the
   separating axis theorem, exact point and segment to triangle distances, sampled and bisected
   sweeps) on random worlds, and `tests-gpu/query-snapshot.gpu.test.ts` checks a settled pile
   against the GPU's own `raycasts` at the same step. Counts and tolerances are in the test output.
+  Capsule bodies have their own f64 oracles (`tests/helpers/capsule-reference.ts`: point and
+  segment-segment distances, segment-box distance by convex search, rays and sweeps as the first
+  time a convex distance falls to the radius sum; no GJK) in `tests/query-snapshot-capsule.test.ts`:
+  over 700 rays (random, along the axis, from inside, tangent, at the cap junction, across), over
+  300 overlaps and 300 sweeps per query shape, 780 closest points, parallel capsules, `h = 0`
+  against the sphere kernel, and a 1,500-body world; the GPU test steps dynamic capsules, boxes and
+  spheres and checks the snapshot against a body readback and the GPU's rays.
 
 ### Contact events (0.2)
 
@@ -1662,8 +1685,8 @@ bones.setMatrices(boneMatrices);                                  // each frame,
   field, whose note now says so) with the sphere tag `3 << 24`; capsule–sphere and capsule–particle
   contacts are `SPHERE_FEATURE`. The descriptor's masks, layout and version are unchanged.
 - **Not yet:** scene spec capsules (version 2, D2-7), the harness's backends, speculative particle
-  contacts (D2-5), a capsule SDF body binding, and a query-snapshot kernel: `world.querySnapshot()`
-  refuses a World holding a capsule body (capsule query shapes already work against other bodies).
+  contacts (D2-5) and a capsule SDF body binding. (Query snapshots cover capsule bodies since
+  2026-12-03, STE-3344: [Query snapshots](#query-snapshots--2026-12-03-ste-3344).)
 
 ### Drawing: `BodyMesh`
 
