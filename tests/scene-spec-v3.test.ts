@@ -87,7 +87,7 @@ test('version 3 features are refused in a version 1 or 2 document, naming the en
   alone((s) => { s.elements = [{ type: 'attachment', blocks: [null, { particle: 0 }], target: 0, stiffness: 'pin' }]; }, /elements\[0\]\.stiffness \(pin\) need version 3/);
   alone((s) => { s.particleContactDistance = 0.05; }, /particleContactDistance need version 3/);
   alone((s) => { s.drives = [{ target: 0, body: 0 }]; }, /drives need version 3/);
-  assert.throws(() => validateSceneSpec({ ...clone(spec), version: 4 }), /version 4 \(this build reads 1, 2 and 3\)/);
+  assert.throws(() => validateSceneSpec({ ...clone(spec), version: 5 }), /version 5 \(this build reads 1, 2, 3 and 4\)/);
   // Version 3 with none of them is refused, and says what to write
   const empty = { ...specFromSolver3D(new Solver(), 'empty'), version: 3 };
   assert.throws(() => validateSceneSpec(empty), /version 3 is for a 3D spec that uses a version 3 feature .*write version 1/);
@@ -240,7 +240,8 @@ test('validation: hinges', () => {
   assert.throws(bad((s) => { hinge(s).limits = [-4, 1]; }), /constraints\[0\]\.limits must be \[lower, upper\], each an angle inside \(-π, π\) or null/);
   assert.throws(bad((s) => { hinge(s).limits = [1, -1]; }), /constraints\[0\]\.limits .*lower at most upper/);
   assert.throws(bad((s) => { hinge(s).limits = [0]; }), /constraints\[0\]\.limits/);
-  assert.throws(bad((s) => { hinge(s).motor = { type: 'position', speed: 1, maxTorque: 1 }; }), /constraints\[0\]\.motor must be \{ type: 'velocity', speed, maxTorque \} with maxTorque above 0/);
+  // A position motor is version 4 (tests/scene-spec-v4.test.ts): in a version 3 document it is refused as such
+  assert.throws(bad((s) => { hinge(s).motor = { type: 'position', speed: 1, maxTorque: 1 }; }), /constraints\[0\]\.motor \(position\) need version 4/);
   assert.throws(bad((s) => { hinge(s).motor = { type: 'velocity', speed: 1, maxTorque: 0 }; }), /constraints\[0\]\.motor/);
   assert.throws(bad((s) => { hinge(s).fracture = -1; }), /constraints\[0\]\.fracture must be null \(never\) or at least 0/);
   assert.throws(bad((s) => { delete hinge(s).fractureLinear; }), /constraints\[0\]\.fractureLinear must be true or false/);

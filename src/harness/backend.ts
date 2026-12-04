@@ -16,7 +16,7 @@ import type { Commands3D } from '../interaction/interaction3d.ts';
 import { ContactWatch } from '../lib/contacts.ts';
 import { toReference2D } from '../scene/reference2d.ts';
 import { referenceUnsupported, spawnInto3D, toReference3D, toSdfReference3D } from '../scene/reference3d.ts';
-import { hasDeformables, hasSkeletonFeatures, initialBodyCount, skeletonFeatures, type SceneSpec, type SceneSpec3D } from '../scene/spec.ts';
+import { hasDeformables, hasSkeletonFeatures, hasWorldFeatures, initialBodyCount, skeletonFeatures, worldFeatures, type SceneSpec, type SceneSpec3D } from '../scene/spec.ts';
 import { createSceneWorld } from '../scene/world3d.ts';
 
 /** What every backend takes; each also reads the extra settings its own documentation names. */
@@ -321,6 +321,7 @@ export const rapier3D: BackendFactory = {
     if (spec.sdf) refuse('SDF fields');
     if (hasDeformables(spec)) refuse('particles, elements, materials or targets');
     if (hasSkeletonFeatures(spec)) refuse(`version 3 features (${skeletonFeatures(spec).join(', ')})`);
+    if (hasWorldFeatures(spec)) refuse(`version 4 features (${worldFeatures(spec).join(', ')})`);
     if (spec.spawns?.length) refuse('spawns');
     if (spec.up !== 'z') refuse(`up axis ${String(spec.up)}`);
     const ignored = new Set(spec.constraints.filter((c) => c.type === 'ignoreCollision').map((c) => `${c.a}:${c.b}`));

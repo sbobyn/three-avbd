@@ -1122,6 +1122,8 @@ interface JointInit {
   /** A ball joint's swing-twist limits, normalized, and its joint frame in a's frame. */
   swingTwist?: SwingTwistInfo;
   frame?: Quat;
+  /** The swing axis addJoint was given (unit; World.describe writes it back), or none. */
+  swingAxisGiven?: Vec3 | null;
   breakForce?: number;
   breakOnPull?: boolean;
   restRotation?: Quat;
@@ -1152,6 +1154,12 @@ export class Joint {
   readonly swingTwist: SwingTwistInfo | null;
   /** @internal The joint frame (x: the twist axis) in a's frame, of a ball joint with swing-twist limits. */
   readonly frame: Quat | null;
+  /**
+   * @internal The swing axis addJoint was given, scaled to unit length (null: none, the solver chose): what made
+   * `frame`, which World.describe writes back so a load makes the same frame (`swingTwist.swingAxisA` is the
+   * frame's y read back through it, which a second pass would move by a bit).
+   */
+  readonly swingAxisGiven: Vec3 | null;
   readonly breakForce: number;
   readonly breakOnPull: boolean;
   /** The turn a fixed joint holds when added (JointOptions.rest): b = a·restRotation. null: none. */
@@ -1202,6 +1210,7 @@ export class Joint {
     this.hingeMotor = options.motor ? { ...options.motor } : null;
     this.swingTwist = options.swingTwist ?? null;
     this.frame = options.frame ?? null;
+    this.swingAxisGiven = options.swingAxisGiven ?? null;
     this.breakForce = options.spring ? Infinity : (options.breakForce ?? Infinity);
     this.breakOnPull = options.breakOnPull ?? false;
     this.restRotation = options.restRotation ?? null;
@@ -2804,7 +2813,7 @@ export class World {
     });
     const joint = new Joint(this, a, b, {
       type: 'ball', anchorA: options.anchorA, anchorB: options.anchorB, breakForce, breakOnPull: options.breakOnPull, breakTorque: options.breakTorque,
-      restRotation: rest, swingTwist, frame: [frame[0], frame[1], frame[2], frame[3]],
+      restRotation: rest, swingTwist, frame: [frame[0], frame[1], frame[2], frame[3]], swingAxisGiven: swingAxisA ?? null,
     });
     this.pendingJoints.push(joint);
     return joint;
