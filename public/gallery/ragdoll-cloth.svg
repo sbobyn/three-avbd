@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180" role="img" aria-label="Red ragdolls lying in a heap on a green cloth that sags between four pinned edges">
+<title>Red ragdolls lying in a heap on a green cloth that sags between four pinned edges</title>
+<rect width="320" height="180" fill="#e9e4da"/>
+<rect x="0" y="152" width="320" height="28" fill="#b9ada0"/>
+<g fill="#8a5a3b" fill-opacity="0.45" stroke="#1f3d52" stroke-width="0.8"><rect x="20" y="40" width="8" height="70"/><rect x="292" y="40" width="8" height="70"/></g>
+<path d="M28,70 L292,70 C270,100 240,128 160,132 C80,128 50,100 28,70 Z" fill="#588b8b" stroke="#1f3d52" stroke-width="0.8" stroke-linejoin="round"/>
+<g fill="none" stroke="#1f3d52" stroke-width="0.4" stroke-opacity="0.6"><path d="M60,74 C80,100 120,120 160,122"/><path d="M260,74 C240,100 200,120 160,122"/><path d="M110,72 C120,100 140,118 160,122"/><path d="M210,72 C200,100 180,118 160,122"/></g>
+<g stroke="#1f3d52" stroke-width="0.8" stroke-linecap="round">
+<g stroke="#c8553d" stroke-width="7"><path d="M118,108 L150,112"/><path d="M150,112 L170,104"/><path d="M150,112 L172,120"/><path d="M124,104 L110,96"/><path d="M124,112 L112,120"/></g>
+<circle cx="112" cy="108" r="6" fill="#f2d0a4"/>
+<g stroke="#c8553d" stroke-width="7"><path d="M186,112 L214,104"/><path d="M214,104 L236,96"/><path d="M214,104 L232,112"/><path d="M190,108 L182,98"/><path d="M192,116 L200,124"/></g>
+<circle cx="180" cy="114" r="6" fill="#f2d0a4"/>
+<g stroke="#c8553d" stroke-width="7"><path d="M140,96 L166,92"/><path d="M166,92 L186,84"/><path d="M166,92 L184,96"/><path d="M144,92 L136,84"/></g>
+<circle cx="134" cy="98" r="6" fill="#f2d0a4"/>
+</g>
+<g fill="#1f3d52"><circle cx="28" cy="70" r="2"/><circle cx="292" cy="70" r="2"/><circle cx="160" cy="70" r="2"/><circle cx="94" cy="70" r="2"/><circle cx="226" cy="70" r="2"/></g>
+</svg>

@@ -207,7 +207,37 @@ export interface JointSpec {
    * never). Needs a `yield`: a joint that cannot give cannot bend. Default: never.
    */
   breakBend?: number;
+  /**
+   * Opt-in (STE-3338, 2026-12-04): `fracture` as a torque (N·m), the same for any body size: the
+   * threshold written is breakTorque / L (L the torque arm, J_LAM_ANG + 3, as written), so the joint
+   * breaks when its angle lock carries this torque (|λ_ang|·L). Not with `fracture` (the same word)
+   * or `linear` (a pull would need its own threshold word), nor on a ball joint (no angle lock).
+   */
+  breakTorque?: number;
+  /** Opt-in (STE-3338): `yield` as a torque (N·m): yieldTorque / L is written. Not with `yield` or `fracture` (force units). */
+  yieldTorque?: number;
 }
+
+/**
+ * Throws (naming `what`) unless a spec's torque thresholds (STE-3338) are at least 0 and are not
+ * mixed with what they replace: `breakTorque` with `fracture` or `linear`, `yieldTorque` with `yield`
+ * or a force `fracture`.
+ */
+export function checkTorqueThresholds(t: { fracture?: number; linear?: boolean; yield?: number; breakTorque?: number; yieldTorque?: number }, what: string): void {
+  if (t.breakTorque !== undefined) {
+    if (!(t.breakTorque >= 0)) throw new Error(`${what}: breakTorque is a torque of at least 0 (N·m), not ${t.breakTorque}`);
+    if (t.fracture !== undefined) throw new Error(`${what}: breakTorque and a force threshold (breakForce / fracture) set the same limit: give one`);
+    if (t.linear) throw new Error(`${what}: breakTorque cannot break on the pull too (breakOnPull / linear): the pull needs a threshold in newtons, and the record holds one threshold`);
+  }
+  if (t.yieldTorque !== undefined) {
+    if (!(t.yieldTorque >= 0)) throw new Error(`${what}: yieldTorque is a torque of at least 0 (N·m), not ${t.yieldTorque}`);
+    if (t.yield !== undefined) throw new Error(`${what}: yieldTorque and a force yield (yieldForce / yield) set the same limit: give one`);
+    if (t.fracture !== undefined) throw new Error(`${what}: yieldTorque with a force threshold (breakForce / fracture) mixes units: give breakTorque`);
+  }
+}
+
+/** A threshold in N·m as the record's angular-force word: over the torque arm `L` (Infinity stays Infinity). */
+const perArm = (torque: number, L: number): number => (torque === Infinity ? Infinity : torque / L);
 
 const finite = (x: number): number => (x === Infinity ? BIG : x === -Infinity ? -BIG : x);
 const log2 = (x: number): number => Math.min(31, Math.max(0, Math.round(Math.log2(x))));
@@ -298,6 +328,8 @@ export interface HingeSpec {
   /** Breaks past this angular force (|λ| of the off-axis and limit rows); with `linear` the pull too. Default: never. */
   fracture?: number;
   linear?: boolean;
+  /** Opt-in (STE-3338): `fracture` as a torque (N·m), breakTorque / L written (see JointSpec.breakTorque). */
+  breakTorque?: number;
   /** Angle limits (rad, inside (-π, π), lower <= upper); ±Infinity or left out: none on that side. */
   lower?: number;
   upper?: number;
@@ -326,6 +358,8 @@ export interface SwingTwistSpec {
   /** Breaks past this angular force (|λ| of the limit rows); with `linear` the pull too. Default: never. */
   fracture?: number;
   linear?: boolean;
+  /** Opt-in (STE-3338): `fracture` as a torque (N·m), breakTorque / L written (see JointSpec.breakTorque). */
+  breakTorque?: number;
   /** The swing cone's half-angles about the joint's y and z (rad, each in (0, π)); left out: no swing limit. */
   swing?: readonly [number, number];
   /** Twist limits (rad, inside (-π, π), lower <= upper); ±Infinity or left out: none on that side. */
@@ -531,7 +565,11 @@ export interface GpuSolverOptions {
    * thread timing. A deterministic run sizes these for its worst case and never calls adapt,
    * whose growth follows readbacks that land at different steps from run to run.
    */
-  capacity?: { contacts?: number; pairs?: number; manifolds?: number; colors?: number; joints?: number };
+  capacity?: {
+    contacts?: number; pairs?: number; manifolds?: number; colors?: number; joints?: number;
+    /** Geometry manifolds staged a step (static meshes, heightfields, compounds), from the first geometry step: fitStaging's floor. */
+    staging?: number;
+  };
   /**
    * A/B timing of kernel variants: replacement WGSL for an entire module. Solve overrides
    * must retain primalChunks and route clashing colours through it, including primalSparse
@@ -1117,6 +1155,8 @@ export class GpuSolver3D {
   /** Whether a rigid slot holds a body with mass (D2), refreshed when radiiDirty says bodies changed. */
   private anyDynamicRigid = true;
   private tailBodies = Infinity;
+  /** GpuSolverOptions.capacity.staging (0: absent): the staging buffer's least size once the geometry path is in use. */
+  private readonly leastStaging: number;
   private shrinkVotes = 0;
   /** Jones-Plassmann rounds per step (even); adapted to the clash count by `adapt`. */
   colorRounds: number;
@@ -1274,6 +1314,7 @@ export class GpuSolver3D {
     this.directDual = this.directPrimal && (options.directDual ?? options.sleep !== undefined);
     this.directFloor = this.directPrimal && options.sleep !== undefined ? DIRECT_FLOOR : 1;
     this.skipRigidPrimal = options.skipRigidPrimal ?? false;
+    this.leastStaging = Math.ceil(options.capacity?.staging ?? 0);
     if (options.shaders?.solve !== undefined && !/\bfn\s+primalChunks\s*\(/.test(options.shaders.solve)) {
       throw new Error('GpuSolver3D shaders.solve must retain primalChunks and serialize clashing colours in primal/primalSparse; derive the module from the current solveWGSL.');
     }
@@ -2527,12 +2568,15 @@ ${particleArgs}    ` }),
       const limit = j.fracture ?? fracture;
       if (!(limit >= 0)) throw new Error(`appendJoints: fracture is a force of at least 0 (a pull is limited with linear), not ${limit}`);
       if (j.rest && j.angular === 0) throw new Error('appendJoints: rest needs an angle lock to hold it: a ball joint (angular: 0) has none');
+      checkTorqueThresholds(j, 'appendJoints');
+      if (j.breakTorque !== undefined && j.angular !== undefined) throw new Error('appendJoints: breakTorque needs a rigid angle lock (leave angular out): a ball joint carries no torque');
+      const yieldAt = j.yield ?? j.yieldTorque;
       if (j.breakBend !== undefined) {
         checkBreakBend(j.breakBend, 'appendJoints');
-        if (j.breakBend < Infinity && !(j.yield !== undefined && j.yield < Infinity)) throw new Error('appendJoints: breakBend limits how far a plastic joint bends: it needs a yield');
+        if (j.breakBend < Infinity && !(yieldAt !== undefined && yieldAt < Infinity)) throw new Error('appendJoints: breakBend limits how far a plastic joint bends: it needs a yield');
       }
-      if (j.yield === undefined) continue;
-      if (!(j.yield >= 0)) throw new Error(`appendJoints: yield is a force of at least 0, not ${j.yield}`);
+      if (yieldAt === undefined) continue;
+      if (j.yield !== undefined && !(j.yield >= 0)) throw new Error(`appendJoints: yield is a force of at least 0, not ${j.yield}`);
       if (j.angular !== undefined) throw new Error('appendJoints: yield needs a rigid angle lock (leave angular out): a ball joint has none to bend');
     }
     return this.appendConstraints(joints.length, (k, o) => {
@@ -2541,9 +2585,13 @@ ${particleArgs}    ` }),
       freshJoint(o);
       o[J_PEN_LIN + 3] = BIG;
       o[J_PEN_ANG + 3] = angular === undefined ? BIG : finite(angular);
-      const limit = finite(spec.fracture ?? fracture);
+      const [sa, sb] = [this.bodies[a].size, this.bodies[b].size];
+      o[J_LAM_ANG + 3] = (sa[0] + sb[0]) ** 2 + (sa[1] + sb[1]) ** 2 + (sa[2] + sb[2]) ** 2;
+      // A torque threshold over the torque arm as written (f32), the one the dual's |λ_ang| answers to
+      const limit = finite(spec.breakTorque !== undefined ? perArm(spec.breakTorque, o[J_LAM_ANG + 3]) : spec.fracture ?? fracture);
       o[J_LAM_LIN + 3] = (spec.linear ?? linear) ? -limit : limit;
       if (spec.yield !== undefined) o[J_YIELD] = finite(spec.yield);
+      if (spec.yieldTorque !== undefined) o[J_YIELD] = finite(perArm(spec.yieldTorque, o[J_LAM_ANG + 3]));
       if (spec.breakBend !== undefined) o[J_BREAK_BEND] = finite(spec.breakBend);
       const rest = rests[k];
       if (rest) {
@@ -2552,8 +2600,6 @@ ${particleArgs}    ` }),
       }
       o.set([rA[0], rA[1], rA[2]], J_RA);
       o.set([rB[0], rB[1], rB[2]], J_RB);
-      const [sa, sb] = [this.bodies[a].size, this.bodies[b].size];
-      o[J_LAM_ANG + 3] = (sa[0] + sb[0]) ** 2 + (sa[1] + sb[1]) ** 2 + (sa[2] + sb[2]) ** 2;
       return [T_JOINT, a, b];
     });
   }
@@ -2594,6 +2640,7 @@ ${particleArgs}    ` }),
       }
       const limit = h.fracture ?? Infinity;
       if (!(limit >= 0)) throw new Error(`appendHinges: spec ${k}: fracture is a force of at least 0, not ${limit}`);
+      checkTorqueThresholds(h, `appendHinges: spec ${k}`);
       checkHingeLimits(h.lower ?? -Infinity, h.upper ?? Infinity, `appendHinges: spec ${k}`);
       if (h.motor && 'targetAngle' in h.motor) checkHingeServo(h.motor, `appendHinges: spec ${k}`);
       else if (h.motor) checkHingeMotor(h.motor.speed, h.motor.maxTorque, `appendHinges: spec ${k}`);
@@ -2608,11 +2655,11 @@ ${particleArgs}    ` }),
       const { a, b, rA, rB } = h;
       o[J_PEN_LIN + 3] = BIG;
       o[J_PEN_ANG + 3] = BIG;
-      const limit = finite(h.fracture ?? Infinity);
-      o[J_LAM_LIN + 3] = h.linear ? -limit : limit;
       const sa = a >= 0 ? this.bodies[a].size : [0, 0, 0];
       const sb = this.bodies[b].size;
       o[J_LAM_ANG + 3] = (sa[0] + sb[0]) ** 2 + (sa[1] + sb[1]) ** 2 + (sa[2] + sb[2]) ** 2;
+      const limit = finite(h.breakTorque !== undefined ? perArm(h.breakTorque, o[J_LAM_ANG + 3]) : h.fracture ?? Infinity);
+      o[J_LAM_LIN + 3] = h.linear ? -limit : limit;
       if (h.motor && 'targetAngle' in h.motor) {
         const w = servoWords(h.motor.targetAngle, h.motor.maxTorque, h.motor.stiffness ?? Infinity, h.motor.damping ?? 0, o[J_LAM_ANG + 3]);
         o.set([w.lambda], J_HINGE_MOTOR_LAMBDA);
@@ -2984,6 +3031,7 @@ ${particleArgs}    ` }),
       }
       const limit = h.fracture ?? Infinity;
       if (!(limit >= 0)) throw new Error(`appendSwingTwists: spec ${k}: fracture is a force of at least 0, not ${limit}`);
+      checkTorqueThresholds(h, `appendSwingTwists: spec ${k}`);
       if (h.swing) checkSwingLimit(h.swing, `appendSwingTwists: spec ${k}`);
       checkHingeLimits(h.lower ?? -Infinity, h.upper ?? Infinity, `appendSwingTwists: spec ${k}`);
     }
@@ -2996,11 +3044,11 @@ ${particleArgs}    ` }),
       const { a, b, rA, rB } = h;
       o[J_PEN_LIN + 3] = BIG;
       o[J_PEN_ANG + 3] = BIG;
-      const limit = finite(h.fracture ?? Infinity);
-      o[J_LAM_LIN + 3] = h.linear ? -limit : limit;
       const sa = a >= 0 ? this.bodies[a].size : [0, 0, 0];
       const sb = this.bodies[b].size;
       o[J_LAM_ANG + 3] = (sa[0] + sb[0]) ** 2 + (sa[1] + sb[1]) ** 2 + (sa[2] + sb[2]) ** 2;
+      const limit = finite(h.breakTorque !== undefined ? perArm(h.breakTorque, o[J_LAM_ANG + 3]) : h.fracture ?? Infinity);
+      o[J_LAM_LIN + 3] = h.linear ? -limit : limit;
       o[J_ST_SWING_Y] = h.swing ? h.swing[0] : BIG;
       o[J_ST_SWING_Z] = h.swing ? h.swing[1] : BIG;
       o.set([rA[0], rA[1], rA[2], finite(h.lower ?? -Infinity)], J_RA);
@@ -3441,10 +3489,11 @@ ${particleArgs}    ` }),
   /**
    * Grow the staging buffer to STAGING_PER_BODY a body slot and particle in use, before encoding a step (STE-3699),
    * and manifold storage with it: staged manifolds are emitted there, beside the body pairs' (the constructor's
-   * floor). Below INITIAL_STAGING / STAGING_PER_BODY bodies nothing changes.
+   * floor). Below INITIAL_STAGING / STAGING_PER_BODY bodies nothing changes. `capacity.staging` raises the floor
+   * (STE-3702: a run whose staging never overflows holds no step, so it is deterministic).
    */
   private fitStaging(): void {
-    const floor = Math.ceil(STAGING_PER_BODY * (this.bodyCount + this.particleCount));
+    const floor = Math.max(Math.ceil(STAGING_PER_BODY * (this.bodyCount + this.particleCount)), this.leastStaging);
     if (floor <= this.storage.stagingCapacity) return;
     this.storage.allocateStaging(Math.max(floor, 1.25 * this.storage.stagingCapacity));
     if (!this.storage.contactBuffers) return;
