@@ -1,7 +1,9 @@
 // BodyMesh: a Three.js mesh drawing a world's bodies straight from the solver's body buffer
 // (as the demo's ../app3d/gpu-bodies3d.ts): one instance per body, placed, turned and sized in
-// the vertex shader from the buffer the solver writes. No copies, no readback. ParticleMesh does
-// the same for the particle region (D1-7): one small sphere per particle slot.
+// the vertex shader from the buffer the solver writes. No copies, no readback. A compound's parts
+// of the mesh's shape are an instance each (STE-3343 WC-10), placed by the part's fixed pose in the
+// body's frame. ParticleMesh does the same for the particle region (D1-7): one small sphere per
+// particle slot.
 
 import { abs, attribute, cross, faceDirection, instanceIndex, materialColor, max, min, normalGeometry, normalize, positionGeometry, select, sign, storage, transformNormalToView, uint, varying, vec3 } from 'three/tsl';
 import * as THREE from 'three/webgpu';
@@ -18,6 +20,10 @@ type Vec3 = THREE.Node<'vec3'>;
 type Vec4 = THREE.Node<'vec4'>;
 
 const VEC4_PER_BODY = BODY_FLOATS / 4;
+/** Per instance: a compound part's centre in the body's frame and 1 (0 for a whole body); its turn; its size. */
+const PART_FLOATS = 12;
+type PartShape = 'box' | 'sphere' | 'capsule';
+const PART_SHAPES: readonly string[] = ['box', 'sphere', 'capsule'];
 
 /** v turned by the unit quaternion q = (u, w): v + 2w(u × v) + 2u × (u × v). */
 function rotate(q: Vec4, v: Vec3): Vec3 {
@@ -63,10 +69,16 @@ export interface BodyMeshOptions {
   /** Draw retained disabled bodies for debugging (default false). */
   includeDisabled?: boolean;
   /**
-   * Which bodies to draw: a shape (every body of it, as they come and go), a hull shape (every
-   * body made from it), a list, or a test. Default: every box.
+   * Which bodies to draw: a shape (every body of it, as they come and go, and every compound's
+   * parts of it), a hull shape (every body made from it), a list, or a test. Default: every box.
    */
   bodies?: 'box' | 'sphere' | 'capsule' | HullShape | Body[] | ((body: Body) => boolean);
+  /**
+   * For a list or test: which parts of the compounds in it to draw (one instance each), and the
+   * default geometry; a 'capsule' list draws as the 'capsule' shape does. Default 'box'. A shape
+   * `bodies` draws its own shape's parts (a different `parts` is an error); a hull shape none.
+   */
+  parts?: PartShape;
   /**
    * The shape drawn for each body, at unit size: scaled by the body's size (a unit box, or a
    * sphere of diameter 1, fits the body exactly). Default: a box, a sphere for 'sphere', the
@@ -75,7 +87,7 @@ export interface BodyMeshOptions {
    * 'capsule' draws differently: a size would squash the caps, so the geometry is a unit capsule
    * along y (radius 0.5, straight part y from -0.5 to 0.5, as THREE.CapsuleGeometry(0.5, 1)) whose
    * straight part is stretched to the body's segment and whose caps are moved to its ends and
-   * scaled by its diameter only.
+   * scaled by its diameter only. A compound's part is drawn the same way, at the part's size.
    */
   geometry?: THREE.BufferGeometry;
   /**
@@ -87,9 +99,17 @@ export interface BodyMeshOptions {
 
 export class BodyMesh extends THREE.Mesh<THREE.InstancedBufferGeometry, THREE.NodeMaterial> {
   readonly world: World;
-  private readonly ids: THREE.StorageInstancedBufferAttribute;
+  /** Each instance's body slot. */
+  private ids!: THREE.StorageInstancedBufferAttribute;
+  /** Each instance's part (PART_FLOATS): identity for a whole body. */
+  private partPoses!: THREE.StorageInstancedBufferAttribute;
   private readonly colors: THREE.StorageInstancedBufferAttribute;
   private readonly which: BodyMeshOptions['bodies'];
+  /** The compound parts drawn (null: none, a hull mesh). */
+  private readonly kind: PartShape | null;
+  /** Instances the storage holds: the world's body count, grown (doubling) for compound parts. */
+  private capacity = 0;
+  private releaseInstances: (() => void) | null = null;
   private drawnVersion = -1;
   private readonly colorIds: Uint32Array;
   private readonly includeDisabled: boolean;
@@ -100,10 +120,13 @@ export class BodyMesh extends THREE.Mesh<THREE.InstancedBufferGeometry, THREE.No
     if (!world.bodyAttribute) throw new Error('BodyMesh: the world has no body attribute (create it with a renderer)');
     const n = world.maxBodies;
     const which = options.bodies ?? 'box';
+    if (options.parts !== undefined && !PART_SHAPES.includes(options.parts)) throw new Error("BodyMesh: parts is 'box', 'sphere' or 'capsule'");
+    if (options.parts !== undefined && (isHull(which) || (typeof which === 'string' && which !== options.parts))) throw new Error('BodyMesh: parts is for a list or test of bodies (a shape draws its own parts, a hull shape none)');
+    const kind: PartShape | null = isHull(which) ? null : typeof which === 'string' ? which : options.parts ?? 'box';
     const source =
       options.geometry ??
-      (which === 'sphere' ? new THREE.IcosahedronGeometry(0.5, 3)
-        : which === 'capsule' ? new THREE.CapsuleGeometry(0.5, 1, 8, 16)
+      (kind === 'sphere' ? new THREE.IcosahedronGeometry(0.5, 3)
+        : kind === 'capsule' ? new THREE.CapsuleGeometry(0.5, 1, 8, 16)
         : isHull(which) ? hullGeometry(which) : new THREE.BoxGeometry(1, 1, 1));
     const geometry = new THREE.InstancedBufferGeometry();
     geometry.index = source.index;
@@ -118,19 +141,52 @@ export class BodyMesh extends THREE.Mesh<THREE.InstancedBufferGeometry, THREE.No
     super(geometry, material);
     this.world = world;
     this.which = which;
+    this.kind = kind;
     this.includeDisabled = options.includeDisabled ?? false;
     this.colorIds = new Uint32Array(n);
-
-    // Each instance's body, then the body's record in the solver's buffer
-    this.ids = new THREE.StorageInstancedBufferAttribute(new Uint32Array(n), 1);
     this.colors = new THREE.StorageInstancedBufferAttribute(new Float32Array(n * 4), 4);
-    const bodies = storage(world.bodyAttribute, 'vec4', n * VEC4_PER_BODY).toReadOnly();
-    const body = storage(this.ids, 'uint', n).toReadOnly().element(instanceIndex);
+    this.bindInstances(n);
+    this.frustumCulled = false;
+    const releaseColors = world.ownStorageAttribute(this.colors);
+    geometry.addEventListener('dispose', () => {
+      this.disposed = true;
+      this.releaseInstances?.();
+      this.releaseInstances = null;
+      releaseColors();
+    });
+  }
+
+  /** (Re)make the per-instance storage for `capacity` instances and the nodes reading it. */
+  private bindInstances(capacity: number): void {
+    const world = this.world;
+    const material = this.material;
+    const n = world.maxBodies;
+    this.releaseInstances?.();
+    this.capacity = capacity;
+    this.ids = new THREE.StorageInstancedBufferAttribute(new Uint32Array(capacity), 1);
+    this.partPoses = new THREE.StorageInstancedBufferAttribute(new Float32Array(capacity * PART_FLOATS), 4);
+    const releaseIds = world.ownStorageAttribute(this.ids);
+    const releaseParts = world.ownStorageAttribute(this.partPoses);
+    this.releaseInstances = () => {
+      releaseIds();
+      releaseParts();
+    };
+    // Each instance's body, then the body's record in the solver's buffer
+    const bodies = storage(world.bodyAttribute!, 'vec4', n * VEC4_PER_BODY).toReadOnly();
+    const body = storage(this.ids, 'uint', capacity).toReadOnly().element(instanceIndex);
     const base = body.mul(VEC4_PER_BODY);
     const pos = bodies.element(base.add(B_POS / 4));
     const rot = bodies.element(base.add(B_ROT / 4)) as unknown as Vec4;
-    const size = bodies.element(base.add(B_SIZE / 4)).xyz as unknown as Vec3;
-    if (which === 'capsule') {
+    // The instance's part: its centre and turn in the body's frame, and its size (a whole body: none, and the body's size)
+    const parts = storage(this.partPoses, 'vec4', capacity * (PART_FLOATS / 4)).toReadOnly();
+    const at = parts.element(instanceIndex.mul(PART_FLOATS / 4));
+    const turn = parts.element(instanceIndex.mul(PART_FLOATS / 4).add(1)) as unknown as Vec4;
+    const partSize = parts.element(instanceIndex.mul(PART_FLOATS / 4).add(2)).xyz as unknown as Vec3;
+    const size = select(at.w.greaterThan(0.5), partSize, bodies.element(base.add(B_SIZE / 4)).xyz) as unknown as Vec3;
+    // A vertex in the part's frame to the world: turned by the part, moved to it, then the body's pose (a
+    // whole body's turn is the identity and its centre 0, which change nothing)
+    const place = (v: Vec3) => rotate(rot, rotate(turn, v).add(at.xyz)).add(pos.xyz);
+    if (this.kind === 'capsule') {
       // A capsule's record (layout.ts SHAPE_CAPSULE): radius size.x / 2, half segment size.y / 2 - radius.
       // The unit capsule's straight part (|y| <= 0.5) spans the segment; each cap keeps its shape,
       // scaled by the diameter and moved to its end. Normals are the geometry's, turned.
@@ -138,26 +194,19 @@ export class BodyMesh extends THREE.Mesh<THREE.InstancedBufferGeometry, THREE.No
       const segment = max(size.y.sub(diameter), 0);
       const y = positionGeometry.y;
       const along = min(abs(y), 0.5).mul(segment).add(max(abs(y).sub(0.5), 0).mul(diameter)).mul(sign(y));
-      material.positionNode = rotate(rot, vec3(positionGeometry.x.mul(diameter), along, positionGeometry.z.mul(diameter))).add(pos.xyz);
-      material.normalNode = transformNormalToView(normalize(varying(rotate(rot, normalGeometry))));
+      material.positionNode = place(vec3(positionGeometry.x.mul(diameter), along, positionGeometry.z.mul(diameter)));
+      material.normalNode = transformNormalToView(normalize(varying(rotate(rot, rotate(turn, normalGeometry)))));
     } else {
-      material.positionNode = rotate(rot, positionGeometry.mul(size)).add(pos.xyz);
+      material.positionNode = place(positionGeometry.mul(size));
       // The normal turned with the body (worked out in the vertex stage, where the body's record
       // is at hand, and interpolated); divided by the size first, so a stretched shape's normals
       // stay square to its faces
-      material.normalNode = transformNormalToView(normalize(varying(rotate(rot, normalGeometry.div(size)))));
+      material.normalNode = transformNormalToView(normalize(varying(rotate(rot, rotate(turn, normalGeometry.div(size))))));
     }
-    // Colour per body (setColor), else the material's own
+    // Colour per body (setColor; a compound's parts share it), else the material's own
     const paint = storage(this.colors, 'vec4', n).toReadOnly().element(body);
     material.colorNode = select(paint.w.greaterThan(0.5), paint.rgb, materialColor.rgb) as unknown as THREE.Node<'color'>;
-    this.frustumCulled = false;
-    const releaseIds = world.ownStorageAttribute(this.ids);
-    const releaseColors = world.ownStorageAttribute(this.colors);
-    geometry.addEventListener('dispose', () => {
-      this.disposed = true;
-      releaseIds();
-      releaseColors();
-    });
+    material.needsUpdate = true;
   }
 
   /** Paint one body (null: back to the material's colour). */
@@ -178,12 +227,13 @@ export class BodyMesh extends THREE.Mesh<THREE.InstancedBufferGeometry, THREE.No
   /** Redraw the list of bodies (automatic as they come and go; call after changing a list). */
   refresh(): void {
     const w = this.which;
+    const kind = this.kind;
     const all = this.world.bodies;
     const selected =
       Array.isArray(w) ? w.filter((b) => b.world === this.world && b.alive)
       : typeof w === 'function' ? all.filter(w)
       : isHull(w) ? all.filter((b) => b.hull === w)
-      : all.filter((b) => b.shape === w);
+      : all.filter((b) => b.shape === w || b.shape === 'compound');
     const list = selected.filter(body => body.alive && (this.includeDisabled || body.enabled));
     const paint = this.colors.array as Float32Array;
     for (const body of all) if (this.colorIds[body.index] !== body.id) {
@@ -191,9 +241,39 @@ export class BodyMesh extends THREE.Mesh<THREE.InstancedBufferGeometry, THREE.No
       this.colorIds[body.index] = body.id;
       this.colors.needsUpdate = true;
     }
-    (this.ids.array as Uint32Array).set(list.map((b) => b.index));
+    // A compound is its parts of the mesh's shape, one instance each; every other body one instance
+    let count = 0;
+    for (const body of list) {
+      if (body.shape !== 'compound') count++;
+      else if (kind && body.compound) for (const child of body.compound.shape.children) if (child.shape === kind) count++;
+    }
+    if (count > this.capacity) this.bindInstances(Math.max(count, 2 * this.capacity));
+    const ids = this.ids.array as Uint32Array;
+    const poses = this.partPoses.array as Float32Array;
+    let k = 0;
+    for (const body of list) {
+      if (body.shape !== 'compound') {
+        ids[k] = body.index;
+        poses.fill(0, k * PART_FLOATS, (k + 1) * PART_FLOATS);
+        poses[k * PART_FLOATS + 7] = 1;
+        k++;
+        continue;
+      }
+      if (!kind || !body.compound) continue;
+      for (const child of body.compound.shape.children) {
+        if (child.shape !== kind) continue;
+        ids[k] = body.index;
+        poses.set(child.position, k * PART_FLOATS);
+        poses[k * PART_FLOATS + 3] = 1;
+        poses.set(child.rotation, k * PART_FLOATS + 4);
+        poses.set(child.size, k * PART_FLOATS + 8);
+        poses[k * PART_FLOATS + 11] = 0;
+        k++;
+      }
+    }
     this.ids.needsUpdate = true;
-    this.geometry.instanceCount = list.length;
+    this.partPoses.needsUpdate = true;
+    this.geometry.instanceCount = count;
     this.drawnVersion = this.world.version;
   }
 
