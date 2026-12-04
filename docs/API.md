@@ -72,6 +72,9 @@ flowchart TD
   for body creation and step parameters (2026-11-09). [`body-commands.ts`](../src/lib/body-commands.ts),
   [`identity.ts`](../src/lib/identity.ts) and [lifecycle contracts](BODY_LIFECYCLE.md)
   define masked writes, slot reuse and lifetime identity.
+  [`compound.ts`](../src/lib/compound.ts) (2026-12-03, STE-3341, WC-9) is the pure CPU side of compound
+  bodies: part validation, composed mass properties and principal frame, and the packed child records.
+  `World.addCompound` calls it and then refuses ([Compounds](#compounds-cpu-side-wc-9-2026-12-03-ste-3341)).
 - **Compute:** [`GpuSolver3D.step`](../src/avbd3d/gpu/solver.ts) encodes collision,
   adjacency/coloring and iterative solve passes; [`layout.ts`](../src/avbd3d/gpu/layout.ts)
   is the buffer/parameter ABI. Since 2026-12-03 (STE-3648, PR 1 of the
@@ -2006,6 +2009,55 @@ bones.setMatrices(boneMatrices);                                  // each frame,
   [Query snapshots](#query-snapshots--2026-12-03-ste-3344); speculative particle contacts, D2-5:
   [Speculative particle contacts](#speculative-particle-contacts-d2-5-2026-12-03-ste-3655).)
 
+### Compounds, CPU side (WC-9, 2026-12-03, STE-3341)
+
+Source: `main` at `543b069` (design note merged) plus the `ste-3341-compound-mass` branch. Design:
+[WORLD_COLLIDERS_DESIGN](WORLD_COLLIDERS_DESIGN.md) §3 and §10 (WC-9), with the WC-9 progress note at its
+end. **A compound cannot be added yet:** `world.addCompound(options)` validates everything, then throws
+`addCompound: compound bodies are not yet supported (… WC-10 …)`; `capabilities.compounds` stays `false`.
+Nothing is allocated, queued, compiled or dispatched, no slot or ID is taken, and a World that never
+calls it is byte-for-byte what `main` makes.
+
+- **Input.** `CompoundOptions` is `BodyOptions` plus `parts: CompoundPart[]` (1 to 16): `{ shape: 'box', size }`,
+  `{ shape: 'sphere', radius }`, `{ shape: 'capsule', radius, halfLength }` (as `addCapsule`) or
+  `{ shape: 'hull', points | hull }` (as `addHull`: `position` and `rotation` place the points' frame), each with
+  optional `position`, `rotation`, `density` (default the compound's, default 1) and `friction` (default the
+  compound's, default 0.5). Nested compounds, a part count outside 1 to 16, non-positive sizes, radii or
+  densities (a fixed compound too: its centre of mass needs weights), a hull over the vertex limit and a
+  sensor compound are errors that name the part and field (`parts[3].size must be finite and positive`).
+- **Composition** (`composeCompound`, `src/lib/compound.ts`): each part's mass and principal moments come from the
+  existing per-shape code (box and sphere formulas as the solver's bodies use, `capsuleMassProperties`, the hull's
+  own `volume` and `moments`), are moved to the common centre of mass by the parallel-axis theorem and summed in
+  f64, then diagonalised (`principalFrame`). **Overlapping parts count twice**: masses and tensors add, the
+  compound weighs the sum of its parts, not the union. `massProperties: { mass, moments }` will override mass and
+  moments only (validated now); the principal axes stay the composed ones.
+- **Principal frame.** Products of inertia below 1e-12 of the largest diagonal entry are zeroed first, so a
+  symmetric compound (a table: repeated moments) gets the identity frame instead of a 45° turn from round-off;
+  Jacobi rotations (`principalInertia`) follow; each axis is signed so its largest component is positive, the third
+  axis is the cross product of the first two (right-handed), and the quaternion has `w ≥ 0`. The same input gives the
+  same bits.
+- **What the solver needs.** The solver applies principal moments about the world axes (see [Capsules](#capsules)),
+  so a compound's **body rotation must be its principal frame**: `placeCompound(composed, position, rotation)` returns
+  the body pose (the centre of mass, the placement turned by the principal frame, as `addHull` does for a hull), and
+  every child is stored relative to that body frame. Nothing in the solver changes; a body made any other way would
+  have its moments about the wrong axes silently.
+- **Bounds.** `size` is the smallest box centred on the centre of mass, along the principal axes, holding every
+  child (exact: corners, segment ends and hull vertices, inflated by radii); `radius` is the farthest point of any
+  child from the centre of mass. Both are at most the design's (child centre distance plus child radius), and still
+  conservative for the broadphase.
+- **Child records** (`packCompoundRecord`, `unpackCompoundRecord`): one header vec4 (kind `COMPOUND_KIND = 3`, child
+  count, flags 0, reserved 0), then 3 vec4 (48 B) a child: position xyz + shape code; rotation xyzw; size xyz + friction. The
+  shape code is the body's `angVel.w` code (`SHAPE_BOX`, `SHAPE_SPHERE`, `SHAPE_CAPSULE`, `SHAPE_HULL + offset`). A
+  hull child's header offset in the geometry buffer is supplied by the caller (`hullOffset(child)`; must be an
+  integer below `COMPOUND_HULL_OFFSET_LIMIT` so the code stays exact in an f32). Floats are stored as f32 bits;
+  unpacking validates kind, count, codes, positive sizes and finite values, naming the child and field. The
+  function returns a `Uint32Array`; writing it into the geometry buffer is WC-1 and WC-10.
+- **Checked** (`tests/compound-mass.test.ts`): against a voxel integration (L, dumbbell, table, hull plus offset
+  sphere, a rotated box that must equal the box's own properties, 50 random compounds), by hand where closed forms
+  exist, principal frame stability, record round trips, error messages, and `addCompound`'s refusal on a recording
+  fake device. Measured bounds are in the WC-9 note of the design document. Not checked: anything on a GPU
+  (there is none in this step).
+
 ### Speculative particle contacts (D2-5, 2026-12-03, STE-3655)
 
 Opt-in, default 0 (off). Source: the `ste-3655-speculative-contacts` branch (from `main` at `caf203c`,
@@ -2349,7 +2401,7 @@ native hull SAT is running. SDF fields replace collision geometry only; mass,
 inertia and meshes remain caller-owned. `boxes`/`spheres` report built-in support
 and are false (unverified) for custom backends. `capsules` (2026-12-03, STE-3340) is true for
 the standard backend with built-in shaders; `capsuleHullCollisions` is false (capsule–hull
-pairs are refused, see [Capsules](#capsules)); `compounds` remains false. `particles` and `targets` (2026-12-03, D1-7) are true only for a World made with
+pairs are refused, see [Capsules](#capsules)); `compounds` remains false (`addCompound` validates but refuses until the compound narrowphase, WC-10: [Compounds](#compounds-cpu-side-wc-9-2026-12-03-ste-3341)). `particles` and `targets` (2026-12-03, D1-7) are true only for a World made with
 `maxParticles` / `maxTargets` on adaptive storage, built-in shaders and the standard backend.
 `hinges` (2026-12-03, STE-3336) is true on the standard backend without custom shaders: SDF
 and custom report false, and SDF collisions refuse hinges.
