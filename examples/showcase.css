@@ -1,0 +1,8 @@
+/* The two showcase pages' controls (showcase-scale, showcase-mass-ratio), on top of example.css. */
+.note .row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0; }
+.note .row label { font-weight: 600; }
+.note .row output { font: 12px/1.5 var(--avbd-font-mono); color: #b9c0c8; margin-left: auto; }
+.note input[type="range"] { flex: 1 1 100%; min-width: 0; margin: 2px 0; accent-color: var(--avbd-dark-link); }
+.note .row button { margin-top: 0; padding: 3px 8px; }
+.note .row button[aria-pressed="true"] { background: #2d4a6b; color: #fff; border-color: #6fa3d8; }
+.note .caption { font-size: 12px; color: #9aa3ad; }
