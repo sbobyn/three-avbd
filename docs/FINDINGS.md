@@ -2,6 +2,173 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — Break and yield thresholds in N·m: joints 25 times apart in torque arm break at the same torque; a heavy body on a fixed joint rings to twice the applied torque (STE-3338)
+
+Source: branch `ste-3338-torque-thresholds` from `main` at `878ff6b`. Measured with `tests-gpu/break-torque.gpu.test.ts`
+and a probe on the same rig, on Dawn (`apple · metal-3`), M4 Max. Nothing here is for the M1 or the GTX 1080.
+
+- Why: `breakForce` and `yieldForce` limit |λ_ang|, the torque over the torque arm
+  L = |size_a + size_b|², so one number is a different torque on different body sizes.
+  three-destruction needs thresholds in real units.
+- Change: opt-in `breakTorque` and `yieldTorque` (N·m), divided by L as written (f32) when the joint
+  is placed.
+  - Same record words, no shader change.
+  - Not mixable with the force thresholds. `breakTorque` refuses `breakOnPull`, because the pull
+    needs its own threshold in newtons, and that needs a second word and a shader change.
+  - A World without them writes what it did.
+- Chosen over exposing `Joint.torqueArm`: the arm is a solver scaling in m², not a lever arm. A
+  torque is what a caller has.
+- Rig: no gravity; a fixed cube and a cube of the same size joined face to face. A pure torque on the
+  free cube grows 1 % a step, read every step. Bound, stated first: within 3 %.
+  - Cubes of 0.2 m (L 0.48) and 1 m (L 12), both 1 kg:
+
+    | Threshold | 0.2 m cube | 1 m cube |
+    |---|---|---|
+    | `breakTorque` 2 N·m: breaks at | 2.02 N·m | 2.00 N·m |
+    | `yieldTorque` 2 N·m: first bends at | 2.02 N·m | 2.04 N·m |
+    | `breakForce` 2 / 0.48 (control): breaks at | 2.02 N·m | 49.8 N·m (24.6 ×; the arms are 25 × apart) |
+- Found on the way: **a heavy body on a fixed joint rings.** The torque the joint carries (|λ_ang|·L)
+  overshoots the applied torque while the joint's penalty ramps from its minimum (fixed and ball
+  joints have no `massPenalty` floor; hinges do). Worst ratio of carried to applied torque over 120
+  steps of the ramp:
+  - 500 kg: 2.12 (1 m cube), 1.62 (0.2 m cube);
+  - 4 kg: 1.21 (1 m cube), 1.45 (0.2 m cube);
+  - after the first few steps, light bodies track within 0.1 %.
+
+  With 500 kg the 1 m joint broke at 0.94 of its `breakTorque`, and so would a `breakForce` joint:
+  this is convergence, not units. The test uses equal 1 kg masses to measure the units alone.
+  It bears on the collapse building, whose joints break in the first second at 10 iterations.
+
+## 2026-12-04 — Why the collapse building needs 11 iterations: its wall courses hang on joints that start slack; at 10 iterations the solve diverges even with unbreakable joints; a faster joint ramp stands at 6 to 20 iterations but breaks more after the impulses (STE-3664)
+
+Source: branch `ste-3664-collapse-iterations` from `main` at `43bcb63` (update guard and hull vertex contacts on).
+Measured with `scripts/collapse-probe.ts` (new; it reads every step) and `scripts/collapse-bench.ts`, on the
+three-destruction `collapse-building.json` of the entry below. Dawn (`apple · metal-3`), M4 Max. Nothing here is
+for the M1 or the GTX 1080. No behaviour changed.
+
+Method:
+- The probe leaves the building standing, with no impulses, for 1 s or 10 s.
+- It reads each joint's end-of-step |λ_lin| / fracture and its anchor gap.
+- With `--scale Infinity` the joints cannot break, and their loads are still read. The run is identical to
+  the breakable one up to that one's first break, so its peak load is the margin: below 1 means no break.
+
+**Which rows break, and when.** At 10 iterations, 66 joints break in the first second. All are pull rows (a
+ball joint has no other):
+- 59 of the 66 join a column to a wall block; 53 are in storeys 1 and 2, and only 2 in the ground storey.
+- None breaks before step 20 (2 at step 20, 9 at step 59).
+- No joint carries over 0.2 of its fracture in the first 10 steps. So this is not a start-up spike.
+
+**Load path.** A jointed pair does not collide: the solver's no-collide list, as in their engine (their
+`docs/bench-scene.md`).
+- A wall's upper courses therefore do not rest on the course below. They hang on their vertical wall–wall
+  joints, which are sized to 4 times the weight above, and on the lateral column–wall joints (46–55 kN,
+  sized by area).
+- Only a wall's bottom course and the columns stand on contact.
+- Ground storey after 1 s, 11 iterations, unbreakable joints (median drop):
+
+  | Bottom course | Second course | Third course | Columns | First-floor slabs |
+  |---|---|---|---|---|
+  | 0.46 cm | 6.2 cm | 10.2 cm | 1.25 cm | 2.3 cm |
+
+**The joints start slack.** A ball joint's pull rows start at `PENALTY_MIN` (1 N/m) and ramp by
+β|C| an iteration (β = `betaLin`, 1e4). They have no mass floor; hinges do.
+- After 5 steps at 11 iterations, the ground storey's column–wall anchors are 31 mm apart, close to 5 steps
+  of free fall (34 mm). The courses fall before the joints catch them.
+- The catch is the load peak: 0.62 of fracture, at steps 10–24.
+- The joints then hold the courses where they caught them. The median column–wall gap is 3–4 cm at
+  11 iterations and 5–6 cm at 10. With α = 0.99, the stabilisation closes 1 % of it a step.
+
+**10 against 11 is non-convergence, not strength.** With unbreakable joints at 10 iterations, the largest
+load keeps growing and the building comes down with no joint broken:
+
+| Time | 0.33 s | 0.5 s | 1 s | 2 s | 5 s |
+|---|---|---|---|---|---|
+| Largest load / fracture | 0.65 | 1.27 | 2.54 | 4.3 | (fallen) |
+| Roof | | | | | 4.93 m |
+
+At 11 iterations it stands for 10 s:
+
+| Time | Peak (by step 24) | 1 s | 5 s | 10 s |
+|---|---|---|---|---|
+| Largest load / fracture | 0.62 | 0.30 | 0.39 | 0.35 |
+| Roof | | | | 18.944 m |
+
+That is a margin of 1.6 at the peak and about 2.6 after. Iterations are not monotone:
+- 8 and 9 break 60 and 62 joints in 1 s.
+- 12 and 16 peak at 0.60 and 0.57.
+- 20 creeps. At the file's thresholds, 5 ground and first-storey column–wall joints break between 1.7 s and
+  4 s, and two more reach 0.99 by 10 s.
+
+**Ruled out.**
+
+| Change (10 iterations) | Joints broken in 1 s |
+|---|---|
+| None | 66 |
+| Warm start: `gamma` 0.99 | 63 |
+| Warm start: `gamma` 0.9999 | 36 |
+| `contactMargin` 0.001 | 80 |
+| `contactMargin` 0.003 | 25 |
+
+- The update guard and hull vertex contacts make no difference. With them off (`--opt-out`), the 1 s
+  results at 10 and 11 iterations, and the 10 s run at 11, are identical.
+
+**Existing opt-ins give no margin.**
+
+| Opt-in (10 iterations) | Joints broken in 1 s | Unbreakable peak |
+|---|---|---|
+| `joints.alpha` 0.9 | 9 | 6.8 (at 2 s) |
+| `joints.alpha` 0.95 | 53 | |
+| `joints.loadPenalty` 0.5 | 31 | |
+| `joints.loadPenalty` 1 | 69 | |
+| `joints.loadPenalty` 2 | 351 | |
+
+- At 11 iterations, `loadPenalty` 1 breaks 66. It stiffens the rows already carrying load, so they take
+  more of it.
+
+**Cheap changes.**
+- **A faster ramp holds.**
+  - Global `betaLin` 1e5 (joints and contacts, set on `World.solver.params`): 0 broken; peak 0.51, 0.20
+    at 10 s.
+  - A prototype, not committed, changes only the pull rows of ball and fixed joints (one line of
+    `dualJoint`, as a joint-tuning rewrite). It does as well:
+
+    | Joint β | 3e4 | 1e5 | 1e6 |
+    |---|---|---|---|
+    | Peak load at 10 iterations | 0.53 | 0.525 | 0.68 |
+    | Load at 10 s | 0.21 | 0.197 | 0.22 |
+    | Storey-1 column–wall gap | | 13 mm | 3 mm |
+
+  - At 1e5, iteration counts from 6 to 20 all stand: peaks 0.50–0.71, about 0.2 at 10 s. 4 iterations still
+    falls.
+  - It swaps a constant, so the step cost should not change (not measured).
+- **A mass floor, as the hinge's, does worse.** Prototype, not committed:
+  - With the heavier end's m/dt², 257 joints break by step 9 (ground-storey column–wall and cornice–slab).
+    Stiff from the first step, the joints carry the building's settling on its contacts.
+  - With the lighter end's: 126.
+  - With 0.1 of the heavier end's: 19, all cornice–slab (270 kg cornices on 10 t slabs).
+- **The catch: stiffer joints break more after the impulses** (`collapse-bench.ts`, `main` at `43bcb63`):
+
+  | Setting | Broken at 1 s | Broken at 10 s |
+  |---|---|---|
+  | 10 iterations | 66 | 1,811 |
+  | 11 iterations | 0 | 1,814 |
+  | 10 iterations, joint β 3e4 | 0 | 2,381 |
+  | 10 iterations, joint β 1e5 | 0 | 2,957 |
+  | 11 iterations, joint β 1e5 | 0 | 3,105 |
+  | Theirs | 0 | 1,342 |
+
+  The entry below, at `878ff6b`, had 1,806 and 1,805 at 10 s.
+
+**Proposal (not made default):** an opt-in `joints.beta`.
+- It is the pull rows' ramp for ball and fixed joints, apart from the step's `betaLin`, as `joints.alpha` is
+  apart from α.
+- It is one rewrite in `wgsl-joint-tuning.ts`; without it the modules are unchanged.
+- At 3e4 it gives the building a margin of 1.9 at the peak and about 5 standing, at 10 iterations or fewer.
+- Their fracture numbers were set against their own engine's joints. Taking it means re-scaling those
+  thresholds for the collapse, or staying at 11 iterations: a real margin of 1.6, but 20 iterations creep.
+- Not measured: whether the same slow ramp causes the ringing of a heavy body on a fixed joint
+  (STE-3338, PR #237).
+
 ## 2026-12-04 — Ragdolls on a cloth: no body passes through at 10 to 450 ragdolls once they start lying down and the World takes 30 iterations at 120 Hz; rigid CCD helps neither the cloth nor, under #236's defaults, the tablecloth's floor (STE-3653, §7 row 5)
 
 Source: branch `ste-3653-ragdoll-cloth` from `main` at `98fca7d`, then `main` at `43bcb63` (#236: the update guard and
@@ -633,7 +800,10 @@ M4 Max. Nothing here is for the M1 or the GTX 1080.
     loader maps them. A ball joint has no angular row, so it breaks on its pull only. Its
     `torqueArm` is ignored: the World works out its own.
   - Impulses use `applyImpulse(impulse, point)` (N·s at a world point) before step `step`.
-- Worked around: the World loader (`src/scene/world3d.ts`) refuses hull bodies.
+- Worked around: the World loader (`src/scene/world3d.ts`) refuses hull bodies. Later (2026-12-04,
+  `ste-3664-loader-hulls`): the loader takes hulls and the script loads through it. Every per-second row
+  (joints broken, bodies down, drops, roof) is identical at 10 and 11 iterations, so the numbers below
+  stand.
   - The script checks the rest of the file with `worldUnsupported` (hulls relabelled as boxes).
   - It then makes the bodies itself in the loader's order, with `addHull`.
   - Suggested follow-up: hulls in the World loader. That would change two refusal assertions,
