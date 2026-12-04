@@ -10,7 +10,7 @@ import type { SdfCollisionBridge } from '../avbd3d/gpu/sdf-bridge.ts';
 import * as THREE from 'three/webgpu';
 import { releaseStorageAttribute } from './storage.ts';
 import { bodyFields, copyBodyPatch, observedField, assignBodyPatch, type BodyField, type BodyPatch } from './body-commands.ts';
-import { checkBodyMaterial, checkBodySize, checkDamping, checkDelta, checkDt, checkEffectiveDamping, checkEffectiveGravity, checkGravity, checkGravityScale, checkIterations, checkHalfLength, checkMaxSubsteps, checkRadius, checkSensor, type BodyDamping, type DampingOptions } from './world-validation.ts';
+import { checkBodyMaterial, checkBodySize, checkDamping, checkDelta, checkDt, checkEffectiveDamping, checkEffectiveGravity, checkGravity, checkGravityScale, checkIterations, checkHalfLength, checkMaxSubsteps, checkParticleContactDistance, checkRadius, checkSensor, type BodyDamping, type DampingOptions } from './world-validation.ts';
 import { deviceCapabilities, worldCapabilities, checkRequiredHulls, type WorldCapabilities } from './capabilities.ts';
 import { BodyReset } from '../avbd3d/gpu/body-reset.ts';
 import { BodyDisabledError, BodyLifecycleError, UnsupportedLifecycleError, checkEnabled, resetBodyPatch } from './lifecycle.ts';
@@ -76,6 +76,14 @@ export interface WorldOptions {
   maxParticles?: number;
   /** Kinematic targets at once (addTarget; default 0: none). Adaptive storage only, no SDF. */
   maxTargets?: number;
+  /**
+   * Speculative contacts between particles and fixed or kinematic bodies (m; 2026-12-03, STE-3655,
+   * docs/SKELETON_COUPLING_DESIGN.md §3.4): a particle within this distance of a fixed body's surface at
+   * the start of a step gets a contact that pushes only once the gap closes during the step, so a fast
+   * proxy (a bone's capsule, a swung box) cannot carry it through itself. Default 0: off, and the World
+   * compiles what it did before. Needs `maxParticles`; also settable as `world.particleContactDistance`.
+   */
+  particleContactDistance?: number;
 }
 
 /** Body slots the buffer holds: `maxBodies`, and with particles room up to a multiple of 256, then the particle region. */
@@ -976,6 +984,7 @@ export class World {
     });
     this.solver.lifecyclePending = () => this.resets.size > 0 || this.lifecycleDirty.size > 0;
     Object.assign(this.solver.params, gpuParams3D(), { dt: options.dt ?? 1 / 60, iterations: options.iterations ?? 10 });
+    if (options.particleContactDistance) this.solver.params.particleContactDistance = options.particleContactDistance;
     this.gravity = options.gravity ?? [0, -9.81, 0];
     this.contactOptions = { pairs: options.maxContactPairs ?? 8192, events: options.maxContactEvents ?? 4096 };
     let pusher: Pusher | undefined;
@@ -1018,6 +1027,7 @@ export class World {
       const n = options[key];
       if (n !== undefined && !(Number.isSafeInteger(n) && n >= 0)) throw new Error(`World.create: ${key} must be a nonnegative safe integer`);
     }
+    if (options.particleContactDistance !== undefined) checkParticleContactDistance(options.particleContactDistance, options.maxParticles ?? 0, 'World.create: particleContactDistance');
     if (growth === 'fixed' && ((options.maxParticles ?? 0) > 0 || (options.maxTargets ?? 0) > 0)) {
       throw new Error("World.create: particles (maxParticles) and kinematic targets (maxTargets) need adaptive storage: storage.growth 'fixed' budgets neither");
     }
@@ -1103,6 +1113,13 @@ export class World {
   }
   set iterations(n: number) {
     this.solver.params.iterations = checkIterations(n);
+  }
+  /** WorldOptions.particleContactDistance (m); set above 0, the speculative variants compile at the next step and stay. */
+  get particleContactDistance(): number {
+    return this.solver.params.particleContactDistance;
+  }
+  set particleContactDistance(distance: number) {
+    this.solver.params.particleContactDistance = checkParticleContactDistance(distance, this.maxParticles, 'World.particleContactDistance');
   }
 
   /** Experimental spatial SDF collisions. Unassigned boxes/spheres

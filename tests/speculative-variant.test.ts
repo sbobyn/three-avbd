@@ -13,6 +13,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { GpuSolver3D } from '../src/avbd3d/gpu/solver.ts';
+import { makeBroadphaseWGSL, makeCapsuleContactsWGSL, makeParticleContactsWGSL } from '../src/avbd3d/gpu/wgsl-collision.ts';
 import { Particle, Rigid } from '../src/avbd3d/ref/body.ts';
 import { Capsule } from '../src/avbd3d/ref/capsule.ts';
 import { Solver } from '../src/avbd3d/ref/solver.ts';
@@ -168,4 +169,113 @@ test('a World or solver without particleContactDistance makes, writes, compiles 
   assert.deepEqual(sweptSheetSolver(8).log, log, 'solver: deterministic');
   got['solver with particles, 8 storage buffers'] = [sha(log.join('\n')), log.length];
   for (const name of Object.keys(MAIN_FINGERPRINTS)) assert.deepEqual(got[name], MAIN_FINGERPRINTS[name], name);
+});
+
+test('particleContactDistance set to 0 (at create or after) is the same as not setting it', async () => {
+  const { log } = await sweptSheetWorld(8, { particleContactDistance: 0 });
+  assert.deepEqual([sha(log.join('\n')), log.length], MAIN_FINGERPRINTS['swept sheet, 8 storage buffers']);
+  const f = fakeDevice(8);
+  const world = await World.create({ device: f.device, maxBodies: 8, maxParticles: 8 });
+  world.particleContactDistance = 0;
+  world.addParticles({ positions: [0, 1, 0], radius: 0.01 });
+  world.step();
+  assert.ok(!f.modules.some((code) => code.includes(SPECULATIVE_CODE)));
+  assert.equal(world.solver.hasSpeculativeParticles, false);
+  world.destroy();
+});
+
+const SPECULATIVE_CODE = 'fn speculativeParticle(';
+const BROADPHASE_CODE = 'fn speculativePad(';
+/** The most storage buffers any logged bind group layout declares. */
+const widestLayout = (log: string[]) => Math.max(...log.filter((l) => l.startsWith('layout ')).map((l) => (JSON.parse(l.slice(l.indexOf('['))) as Any[]).filter((e) => e.buffer && e.buffer.type !== 'uniform').length));
+/** Params words as f32 from each write of the params uniform. */
+const paramWrites = (writes: { label: string; bytes: Uint8Array }[]) => writes.filter((w) => w.label === 'params 3d').map((w) => new Float32Array(w.bytes.slice().buffer));
+
+test('the speculative variants compile from the first step with the distance on, carry it in Params.up.w and add no binding', async () => {
+  for (const storage of [8, 9]) {
+    const f = fakeDevice(storage);
+    const world = await World.create({ device: f.device, maxBodies: 16, maxParticles: 32, particleContactDistance: 0.05 });
+    world.addBox({ size: [10, 1, 10], position: [0, -0.5, 0], fixed: true });
+    world.addParticles({ positions: sheet(0), radius: 0.01 });
+    assert.ok(!f.modules.some((code) => code.includes(SPECULATIVE_CODE) || code.includes(BROADPHASE_CODE)), 'nothing before the first step');
+    world.step();
+    assert.ok(f.modules.includes(makeBroadphaseWGSL(true, true)), 'the speculative broadphase');
+    assert.ok(f.modules.includes(makeParticleContactsWGSL(false, false, false, true)), 'the speculative contacts module');
+    assert.equal(world.solver.hasSpeculativeParticles, true);
+    assert.equal(paramWrites(f.writes).at(-1)![43], Math.fround(0.05), 'up.w');
+    // A capsule, then the witness: their modules are the speculative ones
+    world.addCapsule({ radius: 0.04, halfLength: 0.1, position: [0, 1, -0.5], fixed: true });
+    world.step();
+    assert.ok(f.modules.includes(makeCapsuleContactsWGSL(false, false, false, true, true)));
+    world.solver.params.deepestBoxWitness = true;
+    world.step();
+    assert.ok(f.modules.includes(makeCapsuleContactsWGSL(false, false, true, true, true)));
+    world.solver.params.deepestBoxWitness = false;
+    // Back to 0: the variants stay, up.w is 0
+    const compiled = f.modules.length;
+    world.particleContactDistance = 0;
+    world.step();
+    assert.equal(paramWrites(f.writes).at(-1)![43], 0);
+    world.particleContactDistance = 0.1;
+    world.step();
+    assert.equal(f.modules.length, compiled, 'compiled once');
+    assert.equal(paramWrites(f.writes).at(-1)![43], Math.fround(0.1));
+    assert.ok(widestLayout(f.log) <= storage, `at most ${storage} storage buffers per layout`);
+    // The variant texts differ from the plain ones only where speculative (the plain ones are pinned above)
+    assert.equal(makeBroadphaseWGSL(true, false), makeBroadphaseWGSL(true));
+    assert.equal(makeParticleContactsWGSL(false, false, false, false), makeParticleContactsWGSL(false, false, false));
+    world.destroy();
+  }
+});
+
+test('the grid cells grow by the distance only while a small fixed rigid body is in the grid', async () => {
+  const cells = async (s: number, smallFixed: boolean) => {
+    const f = fakeDevice(8);
+    const world = await World.create({ device: f.device, maxBodies: 16, maxParticles: 32, particleContactDistance: s });
+    // Large: the ground (far above twice the median particle radius); small: a 2 cm cube
+    world.addBox({ size: [10, 1, 10], position: [0, -0.5, 0], fixed: true });
+    if (smallFixed) world.addBox({ size: [0.02, 0.02, 0.02], position: [0, 1, -0.5], fixed: true });
+    world.addParticles({ positions: sheet(0), radius: 0.01 });
+    world.step();
+    const p = paramWrites(f.writes).at(-1)!;
+    world.destroy();
+    return [p[10], p[44]];
+  };
+  const [plain, plainFine] = await cells(0, true);
+  const [padded, paddedFine] = await cells(0.05, true);
+  assert.ok(Math.abs(padded - plain - 0.05) < 1e-6 && Math.abs(paddedFine - plainFine - 0.05) < 1e-6, `${plain} ${padded} ${plainFine} ${paddedFine}`);
+  assert.deepEqual(await cells(0.05, false), await cells(0, false), 'large fixed bodies only: no pad');
+});
+
+test('particleContactDistance refusals', async () => {
+  const device = fakeDevice(8).device;
+  for (const bad of [-0.1, NaN, Infinity, 1e39]) {
+    await assert.rejects(World.create({ device, maxBodies: 4, maxParticles: 4, particleContactDistance: bad }), RangeError, String(bad));
+  }
+  await assert.rejects(World.create({ device, maxBodies: 4, particleContactDistance: 0.05 }), /no particle region/);
+  const rigid = await World.create({ device, maxBodies: 4 });
+  assert.throws(() => { rigid.particleContactDistance = 0.05; }, /no particle region/);
+  rigid.particleContactDistance = 0;
+  rigid.destroy();
+  const world = await World.create({ device, maxBodies: 4, maxParticles: 4 });
+  assert.throws(() => { world.particleContactDistance = -1; }, RangeError);
+  world.particleContactDistance = 0.05;
+  world.solver.params.alpha = 0.9995;
+  assert.throws(() => world.step(), /alpha at most 0.999/);
+  assert.equal(world.solver.hasSpeculativeParticles, false, 'refused before compiling');
+  world.solver.params.alpha = 0.99;
+  world.step();
+  world.destroy();
+  // A solver without particles ignores it
+  const f = fakeDevice(8);
+  const ref = new Solver();
+  new Rigid(ref, [1, 1, 1], 1, 0.5, [0, 0, 1]);
+  const gpu = new GpuSolver3D(f.device, ref, { spatialSort: false });
+  gpu.params.particleContactDistance = 0.05;
+  gpu.step();
+  assert.equal(gpu.hasSpeculativeParticles, false);
+  assert.equal(paramWrites(f.writes).at(-1)![43], 0);
+  gpu.params.particleContactDistance = NaN;
+  assert.throws(() => gpu.step(), RangeError);
+  gpu.destroy();
 });

@@ -55,6 +55,16 @@ export function checkIterations(n: unknown, what = 'World.iterations'): number {
   return n as number;
 }
 
+/**
+ * A speculative particle contact distance (m): finite as f32 and at least 0; above 0 only with a
+ * particle region (WorldOptions.particleContactDistance).
+ */
+export function checkParticleContactDistance(distance: unknown, maxParticles: number, what = 'World.particleContactDistance'): number {
+  if (!(typeof distance === 'number' && distance >= 0 && Number.isFinite(Math.fround(distance)))) throw new RangeError(`${what} must be a finite distance of at least 0 (m), not ${String(distance)}`);
+  if (distance > 0 && maxParticles <= 0) throw new Error(`${what}: this World has no particle region (speculative contacts are for particles): create it with maxParticles`);
+  return distance;
+}
+
 /** The most fixed steps one update runs: an integer, at least 1. */
 export function checkMaxSubsteps(n: unknown, what = 'World.maxSubsteps'): number {
   if (!Number.isSafeInteger(n) || (n as number) < 1) throw new RangeError(`${what} must be a positive integer, not ${String(n)}`);
