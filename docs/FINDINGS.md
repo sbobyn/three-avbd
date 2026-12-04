@@ -2,6 +2,57 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-03 — Hinge limit creep: the limit row stays in contact while it carries force (STE-3697)
+
+The swing-twist work (STE-3697, "swing-twist limits and capsule ragdolls" below) found a hinge's
+limit row letting a body light about the axis creep through it. Fixed in the reference `Hinge` and
+the GPU `T_HINGE` rows alike. M4 Max, Dawn, headless; other workers' GPU suites shared the GPU for
+most runs. Not measured on the M1 or GTX 1080. Bounds set before measuring.
+
+**The bug.** A 1 kg, 0.1 × 0.1 × 1 m rod hung from a fixed block, hinged about its own long axis
+(its moment there 1/50 of the others), spun into limits of ±0.5 rad with no gravity. Before: 6.8°
+past after 4 s at 2 rad/s and 22.1° at ±6 rad/s, creeping on at about 0.1 rad/s (reference and GPU
+alike; at 20 rad/s it held). A limit row clamped to zero stamped nothing, so with the rod pressed
+against the limit it acted in one iteration, released in the next, and the rod's inertia carried it
+a little further each time.
+
+**The fix.** While the row carries force (λ ≠ 0 as of the last dual update, so at the first
+iteration the warm-started λ) it stamps its stiffness even when its force clamps to zero, with no
+force, as a contact's clamped normal row and the swing-twist limit rows do. Bound: under 1° past
+over 4 s. Measured: reference 1.1e-5° at 2 rad/s, 2.2e-7° at ±6 rad/s (the rod rebounds at about
+1 % of its speed); GPU 0.000° at 2 and ±6 rad/s (read every 10th step). Single steps on the GPU from
+the reference's state at and after the impact: poses within 4.0e-8 (bound 2e-5). The existing
+parity scenes (pendulum, limit, motor, chain, seam) are unchanged within their bounds
+(`tests/hinge-ref.test.ts`, `tests-gpu/hinge.gpu.test.ts`). Only the hinge module changes: no
+module a World without hinges compiles is touched.
+
+**Which "in contact" rule.** The swing-twist rows count a row in contact for the whole step if it
+carried force *or* was at or past its bound at the step start. The GPU hinge record has no lane
+left to carry that bit through the step (all 40 floats are used; the swing-twist rows keep it in
+`c0Lin.w`, which is the hinge's motor λ), so the rules were compared on the box ragdolls of
+`examples/hinges-scene.ts` (200, 30 s, read every 10th step; seed 0 is the scene as built, seeds
+1–7 shift the pushes' phases). Each rule fixes the rod's creep in the reference.
+
+| Rule | Hinges more than 10° past (8 seeds) | More than 30° past (seeds with any) | Seed 0 worst |
+|---|---|---|---|
+| none (`main`) | 150 (9–27 a seed) | 3 (3 of 8) | 20.0° |
+| at or past the bound at the step start | 49 (3–9) | 10 (7 of 8) | 45.9° |
+| swing-twist's: that, or carried force at the step start | 51 (2–11) | 9 (7 of 8) | 137.3° |
+| carried force at the step start (scratch: the bit kept in the motor-penalty lane these motorless hinges leave unused) | 148 (8–26) | 3 (3 of 8) | 19.6° |
+| **carries force now (shipped)** | 152 (8–27) | 4 (3 of 8) | 19.9° |
+
+The step-start angle (alone or in swing-twist's rule) cuts the hinges more than 10° past by three,
+but about triples the events past 30° (joints driven up to 128° past with that rule, 442° with swing-twist's), and fails the
+box ragdolls' existing 30° guard at seed 0 (45.9°), so it is not shipped. Why it does that is **not
+explained**: the guess that more hinges then rest at their limits when an impact comes was
+measured and does not hold (at 10 s, 493 of 1,200 hinges at or past a bound against 521 on `main`),
+and the limit penalties at the event are at their floor (245) in both. The shipped rule leaves the
+ragdolls as they were: worst 19.85° against 19.96° (`tests-gpu/hinges-scene.gpu.test.ts`, seed 0),
+the capsule ragdolls' hinges 16.13° against 16.12°. Bodies faster than 0.1 over the 30th second, box
+ragdolls, seeds 0–4: 1.77, 1.27, 1.14, 1.82, 3.50 % against 1.09, 2.50, 2.14, 1.91, 1.64 % on `main`
+(means 1.9 and 1.9: seed 0's 1.77 against 1.09 is the spread, not a shift; both exceed 2 % at some
+seeds). Capsule ragdolls at seed 0: 0.91 % against 0.59 %.
+
 ## 2026-12-03 — Joint error: the α bias, the carried load, and limits (STE-3697)
 
 GPU World on the M4 Max (Dawn), World defaults unless said: 60 Hz, 10 iterations, α 0.99, γ 0.999,

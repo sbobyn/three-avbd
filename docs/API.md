@@ -1626,7 +1626,9 @@ Do not pair a raw-buffer consumer with a different library artifact without comp
   that side), lower ≤ upper (equal: locked); outside that `addJoint` throws. One-sided hard rows,
   stabilized on their violation only; `joint.atLimit` says when one carries force. The angle is
   tracked across steps (wrap-safe), so a rotated angle-0 pose and limits by the ±π seam hold on
-  their own side; the row acts on the nearer bound.
+  their own side; the row acts on the nearer bound. While a limit row carries force it stays in
+  contact: clamped to zero it keeps its stiffness, with no force (2026-12-03, STE-3697; before, a
+  body light about the axis crept through at about 0.1 rad/s; FINDINGS "Hinge limit creep").
 - Velocity motor (K3, first slice): `motor: { type: 'velocity', speed, maxTorque }` (rad/s, N·m
   above 0) turns b relative to a about the axis at `speed` with at most `maxTorque`;
   `joint.setMotor(motor | null)` changes it from the next step; `joint.motorTorque` reads the
