@@ -4,8 +4,12 @@ New in 0.4.0.
 
 Built-in box, sphere and hull worlds support same-life activation and reset. Check
 `world.capabilities.bodyActivation` / `bodyReset`; both are false for SDF/custom
-collision backends and custom shader overrides. These APIs do not implement sleep;
-`nativeSleeping` remains false. Pools are below ([Body pools](#body-pools)).
+collision backends and custom shader overrides. These APIs do not implement sleep: island
+sleeping is `WorldOptions.sleep` (2026-12-03, STE-3332; `nativeSleeping` is true only in a World made
+with it, never with fixed storage, so never with pools). There, `setEnabled`, `reset`, `set`,
+`setFixed` and `remove` wake the body's island at the next step (a fixed body's: what rests on it;
+a fixed body removed or set elsewhere wakes every island), and `Body.sleeping` is a readback
+(docs/API.md "Island sleeping"). Pools are below ([Body pools](#body-pools)).
 
 ```ts
 const prop = world.addBox({ size: [1, 1, 1], enabled: false })!;

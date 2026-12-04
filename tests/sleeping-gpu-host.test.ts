@@ -40,6 +40,13 @@ test('without sleep, a World makes, writes, compiles, binds and dispatches exact
   assert.deepEqual([sha(log), log.length], PINNED.world);
 });
 
+test('a World made with sleep undefined or false is the World made without it (S3 part 2)', async () => {
+  for (const extra of [{ sleep: undefined }, { sleep: false }]) {
+    const log = await rigidWorld(extra);
+    assert.deepEqual([sha(log), log.length], PINNED.world, JSON.stringify(extra));
+  }
+});
+
 const SLEEP_ENTRIES = new Set(['sleepBegin', 'wakeRequests', 'probeMovers', 'wakeApply', 'wakeArgs', 'unparkContacts', 'unparkJoints', 'sleepFlip', 'sleepInit', 'sleepEdges', 'sleepFlatten', 'sleepTally', 'sleepDecide', 'parkArgs', 'parkContacts', 'parkJoints']);
 const SLEEP_BUFFERS = new Set(['sleep state', 'sleep args', 'parked contacts']);
 const SLEEP_LAYOUTS = new Set(['sleep start 3d', 'sleep end 3d', 'sleep probe 3d', 'sleep args 3d']);
@@ -81,6 +88,26 @@ test('with sleep, everything a solver did without it is still done, in order; wh
     assert.deepEqual(rest, plain, `${name}: the default's lines`);
     assert.ok(sleep.some((l) => l.startsWith('pipe sleepDecide')) && sleep.some((l) => l.startsWith('buf parked contacts')), `${name}: the sleep stage ran`);
   }
+});
+
+test('a World with sleep: everything it did without is still done, in order; the pushes read a sleeping body\'s kept mass', async () => {
+  const plain = await rigidWorld({});
+  const { rest, sleep } = withoutSleep(await rigidWorld({ sleep: true }));
+  // The one default module that changes with sleep: the pushes, which bind the sleep state (a fourth
+  // binding) and read a sleeping body's kept mass in place of the 0 its record holds; nothing else
+  const isPush = (l: string) => l.startsWith('module') && l.includes('struct Push');
+  const pushPlain = plain.find(isPush)!.split('\n');
+  const pushSleep = rest.find(isPush)!.split('\n');
+  assert.deepEqual(pushPlain.filter((l) => !pushSleep.includes(l)), ['  let mass = bodies[b + 4u].w;']);
+  assert.deepEqual(pushSleep.filter((l) => !pushPlain.includes(l)).map((l) => l.replace(/\d+u \+ slot/g, 'Nu + slot')), [
+    '@group(0) @binding(3) var<storage, read> sleep: array<u32>;',
+    '  var mass = bodies[b + 4u].w;',
+    '  let slot = bitcast<u32>(p.lin.w);',
+    '  if (mass <= 0.0 && (sleep[Nu + slot] & 1u) != 0u) { mass = bitcast<f32>(sleep[Nu + slot]); }',
+  ]);
+  const normal = (log: string[]) => log.map((l) => (isPush(l) ? 'module pushes' : l === 'bind auto bodies 3d,pushes,push count,sleep state' ? 'bind auto bodies 3d,pushes,push count' : l));
+  assert.deepEqual(normal(rest), normal(plain));
+  assert.ok(sleep.some((l) => l.startsWith('pipe sleepDecide')), 'the sleep stage ran');
 });
 
 test('with sleep, its layouts stay within 8 storage buffers, and the solve and topology layouts are unchanged', () => {

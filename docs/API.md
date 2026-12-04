@@ -54,6 +54,7 @@ flowchart TD
   Solver -. opt-in GpuSolverOptions.sleep, 2026-12-03 S3 .-> Sleep[Island sleeping: wake, park and probe passes; readSleep, wake, setAllowSleep]
   Sleep --> Collision
   Solve --> Sleep
+  Commands -. "WorldOptions.sleep, 2026-12-03 S3 part 2: wakes, allowSleep, sleeping pushes, readSleep every 10 steps" .-> Sleep
   SDF --> Solve
   Solve --> Buffers[GPU body, joint and contact buffers]
   Buffers --> Draw[BodyMesh / ParticleMesh / ClothMesh / Three.js zero-copy drawing]
@@ -345,8 +346,8 @@ flowchart TD
   unchanged, and a mesh World without capsules compiles WC-4's modules byte for byte (SHA-256 pinned in
   [`tests/mesh-variant.test.ts`](../tests/mesh-variant.test.ts)). GPU cases in
   [`tests-gpu/capsule-mesh.gpu.test.ts`](../tests-gpu/capsule-mesh.gpu.test.ts).
-- **Heightfields (WC-8, 2026-12-03, STE-3343, §2, §7.2; source `main` at `6eafcf6` plus branch
-  `ste-3343-heightfield`):** `World.addHeightfield(options)` ([`lib/heightfield.ts`](../src/lib/heightfield.ts),
+- **Heightfields (WC-8, 2026-12-03, STE-3343, §2, §7.2; source branch `ste-3343-heightfield`
+  on `main` at `4726509`):** `World.addHeightfield(options)` ([`lib/heightfield.ts`](../src/lib/heightfield.ts),
   [`world.ts`](../src/lib/world.ts)) prepares the grid ([`queries/heightfield.ts`](../src/queries/heightfield.ts):
   u16 or f32 heights, holes, on-the-fly active edges), writes one geometry record (`packHeightfieldRecord`, kind 2,
   in [`geometry-buffer.ts`](../src/avbd3d/gpu/geometry-buffer.ts)) and adds a fixed `Body` of shape
@@ -1155,6 +1156,7 @@ preparation API also include the reference utilities they depend on.
   ([`sleeping.ts`](../src/avbd3d/gpu/sleeping.ts)). Without the option nothing is made,
   compiled, bound or dispatched (fake-device fingerprints pinned from `main` 6613509 in
   `tests/sleeping-gpu-host.test.ts`). The dispatch counter reports these as stage `sleep`.
+  The public `World` API came with S3 part 2 ([Island sleeping](#island-sleeping-opt-in--2026-12-03-ste-3332)).
   **Breaking in 0.3:** a joint record is `JOINT_FLOATS` = 40 floats, not 32 (it gained the rest
   rotation, `J_REST`, the rest it started with, `J_REST_START`, a yield word, `J_YIELD`, and a bend
   limit, `J_BREAK_BEND`): code reading the raw joint buffer (`readJoints`) must stride by the
@@ -1460,6 +1462,71 @@ times): Wall smash 2k 2.439 → 2.475 ms a step (+1.5 %; GPU solve 1.704 → 1.8
 existing rare elbow-limit burst in the 200 box ragdolls on stairs (a body at rest reaching 20 to 100
 rad/s in one step) occurred in 3 of 11 trajectories, against 1 of 11 without. FINDINGS gives the
 recommendation on the World default and the pinned tests a change of default would touch.
+
+### Island sleeping (opt-in) — 2026-12-03, STE-3332
+
+```ts
+import { World } from 'three-avbd';
+const world = await World.create({ device, maxBodies, sleep: true }); // or SleepParams: { linear, angular, time, ... }
+world.capabilities.nativeSleeping;   // true
+body.sleeping;                       // as of the World's last sleep read (every 10 steps, or readSleep)
+body.wake();                         // its island wakes at the next step
+body.allowSleep = false;             // keeps it, and its island, awake
+const stats = await world.readSleep(); // counts now; world.sleepStats: the last read's
+```
+
+Source: `main` at `4f90688` plus the `ste-3332-s3-world-sleep` branch (S3 part 2,
+docs/SLEEPING_AND_DISPATCH_DESIGN.md §5). An island of bodies that all stay under the thresholds for
+`time` falls asleep whole: it is not integrated, collided or solved, and its poses stay the same to
+the bit, until something wakes it. `sleep: true` is `defaultSleep()` (S2's 0.05 m/s, 0.05 rad/s and
+0.5 s on velocities smoothed over 16 steps, at most 1 cm deeper than the margin, a 5% quorum, warm
+wake); `SleepParams` of your own are checked as the solver checks them. Absent or false, the World
+compiles, writes and dispatches exactly what it did (`tests/sleeping-gpu-host.test.ts`: the World
+fingerprint pinned before S3, with `sleep` absent, undefined or false).
+
+- **New:** `WorldOptions.sleep` (`boolean | SleepParams`), `Body.sleeping`, `Body.wake()`,
+  `Body.allowSleep`, `World.readSleep()` and `World.sleepStats` (type `SleepStats`: the solver's
+  `GpuSleep3D` counts), `capabilities.nativeSleeping` (now `boolean`: true for a World made with
+  `sleep`, on the standard backend; a type change from the literal `false`), and the type
+  `SleepParams` (`true` is the recommended rule; `defaultSleep()` itself stays in
+  `src/avbd3d/ref/sleep.ts`: the entry's pinned list of runtime exports is unchanged). Not added: `world.wakeAll()`, `world.awake` and
+  `onSleep`/`onWake` of the design sketch (`readSleep` and `Body.sleeping` answer which bodies are
+  awake; the solver keeps `wakeAll`).
+- **Body.sleeping is a readback, never a guess.** The World reads every slot's state word with
+  its counters every 10 steps (one 4-byte word per body slot: 40 KB at 10k bodies; nothing is
+  mapped without `sleep`), or on `readSleep()`. A body woken or written since still reads true until
+  the next read; a body added since reads false. Without `sleep`: false.
+- **Quiescence.** A read that finds every body asleep, nothing moving and nothing changed lets
+  `World.step` encode no solver step until a command changes something (`world.solver.skippedSteps`
+  counts them). The World's own readbacks go on.
+- **What wakes an island** (each tested in `tests-gpu/world-sleeping.gpu.test.ts`): contact with
+  an awake body; `wake`; impulses, forces and torques (a sleeping body's record holds mass 0, so the
+  pushes read its kept mass and the push is not lost; a body under a standing force stays awake);
+  `set`, `reset`, `setFixed`, `setEnabled`, `remove`; collision groups, gravity scale, damping,
+  sensor flag and `reportContacts` of the body or of a fixed body it rests on (`wake()` on a fixed
+  body wakes what rests on it); joints and world
+  joints made, changed or removed; `allowSleep = false`; the World's gravity, dt or iterations
+  (every island); a fixed body moved with `moveTo` (its velocity) or added where they are. A fixed
+  body set somewhere else (`set({ position })`) or removed wakes every island: the GPU's probe sees
+  only where a record lands, so what rested on it is not otherwise found (moveTo is the way to
+  animate a fixed body in a sleeping World).
+- **What reads see.** `read()`: a sleeping body's pose is where it fell asleep, its velocities 0.
+  `querySnapshot()`: the same poses, so rays, overlaps, sweeps and closest points find sleeping
+  bodies where they sleep. Custom readers of the body buffer see mass 0 (`size.w`) on a sleeping
+  body, as on a fixed one.
+- **Static meshes:** bodies resting on a mesh sleep, stay frozen, warm-wake (their mesh manifolds
+  are parked with the rest) and wake on contact. **Particles and cloth** never sleep, and a body a
+  particle touches or is attached to stays awake with them; other islands sleep.
+- **Contact events (S4 not done).** While a pair's island sleeps the pair is not in the step's
+  contacts: `onContact` reports its end when the island falls asleep and a begin when it wakes still
+  touching (sensors alike). Setting `reportContacts` wakes the body.
+- **Refused (throws):** `sleep` with `storage.growth: 'fixed'` (at `World.create`, before anything
+  is allocated), and `enableSdfCollisions` in a World made with `sleep`.
+- **Cost and payoff** (`scripts/sleep-world.ts`, M4 Max only, World defaults, the World's own
+  readbacks every 10 steps, interleaved, median of 15 batches of 30 steps): 10,000-box pile 1.749 ms
+  a step without sleep, 1.857 (1.062×) with sleep and nothing allowed to sleep, 0.006 asleep (no step
+  encoded); 1,000 boxes 1.147, 1.206 (1.051×), 0.006. docs/FINDINGS.md 2026-12-03 "GPU sleeping
+  through the World".
 
 ### Experimental SDF mode (new in 0.4.0; API may change)
 
@@ -2409,7 +2476,7 @@ level.cook;    // { triangles, welded, degenerate, duplicate, boundaryEdges, act
 
 ### Heightfields (WC-8, 2026-12-03, STE-3343)
 
-Source: `main` at `6eafcf6` (WC-4) plus branch `ste-3343-heightfield`. Design:
+Source: branch `ste-3343-heightfield` on `main` at `4726509`. Design:
 [WORLD_COLLIDERS_DESIGN](WORLD_COLLIDERS_DESIGN.md) §2, §7.2, with the WC-8 progress note at its end.
 
 ```ts

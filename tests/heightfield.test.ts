@@ -261,10 +261,14 @@ async function meshWorld(storage: number) {
   return f;
 }
 
-/** SHA-256 and length of the mesh World's log on origin/main at 6eafcf6 (before any heightfield code). */
+/**
+ * SHA-256 and length of the mesh World's log on origin/main at 4726509 (no heightfield code), computed on a
+ * checkout of that commit. (First pinned from 6eafcf6, the branch's base; re-pinned from main after merging it,
+ * which added capsule-mesh contacts and sleeping, not from this branch.)
+ */
 const MAIN_MESH_FINGERPRINTS: Record<number, [string, number]> = {
-  8: ['b320022c5089cccf1c4062364374cefec0775041d15b76223590db8f2a53ad16', 2583],
-  9: ['7171d3f733577ee787d683cd700f3263f48e8ab0b1fad5b1fc157043389edd6c', 2583],
+  8: ['969f31efb3f3ad17c3022de0e49da939bdfbf0c8deaec0ed5db52db255f4b90d', 2585],
+  9: ['73a307ff1d593dd707e9aab0b23fa1ae0d3746fad180b07a1b60a1c6f0d1c734', 2585],
 };
 
 test('a World with static meshes and no heightfield makes, writes, compiles and dispatches what origin/main did (case 11)', async () => {

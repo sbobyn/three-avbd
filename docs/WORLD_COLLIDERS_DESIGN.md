@@ -1346,7 +1346,8 @@ worker's step). Docs/API.md has the dated map and the contract.
 
 ### 2026-12-03, STE-3343: WC-8 (heightfields: spheres and particles)
 
-Source: branch `ste-3343-heightfield` from `main` at `6eafcf6` (WC-4). Code: the grid, quantisation, on-the-fly
+Source: branch `ste-3343-heightfield` from `main` at `6eafcf6` (WC-4), merged with `main` at `4726509` (WC-5 and
+sleeping). Code: the grid, quantisation, on-the-fly
 active edges and the snapshot's mesh in [`src/queries/heightfield.ts`](../src/queries/heightfield.ts); the record in
 [`geometry-buffer.ts`](../src/avbd3d/gpu/geometry-buffer.ts) (`packHeightfieldRecord`, `HEIGHTFIELD_HEADER`); the
 cell walk and the cell DDA ray in [`wgsl-heightfield.ts`](../src/avbd3d/gpu/wgsl-heightfield.ts); the
@@ -1363,8 +1364,11 @@ a sheet, rays). Measured values: FINDINGS "Heightfields".
 
 **Unchanged without a heightfield.** The heightfield code is a variant of three modules (the mesh walk inside
 `geometryContacts`, `geometryContacts` and the geometry raycast), compiled only when a World adds a heightfield;
-the defaults' text is byte-identical to `6eafcf6`. A World with a static mesh and no heightfield logs the same
-fake-device fingerprint (two configurations pinned from `6eafcf6` in `tests/heightfield.test.ts`). The first
+the defaults' text (the mesh walk, both `geometryContacts` of WC-5, the four geometry raycasts) is byte-identical
+to `main` at `4726509`. A World with a static mesh and no heightfield logs the same fake-device fingerprint (two
+configurations, pinned from a checkout of `4726509` in `tests/heightfield.test.ts`). With capsules,
+`geometryContacts` is `makeGeometryContactsWGSL(true, true)`, in either order; capsules still return for a
+heightfield record. The first
 heightfield in a World that already has a mesh recompiles `geometryContacts` alone, on its existing layout; as the
 first geometry it compiles the same four modules a mesh does, with the variant in place of `geometryContacts`.
 No layout, binding, buffer or descriptor row is added: `geometryContacts` keeps 5 storage buffers and the raycast 6;
