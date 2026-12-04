@@ -347,6 +347,13 @@ export const ENTRIES: Entry[] = [
     limits: 'Unlisted: the fast pull misses (docs/FINDINGS.md, "The tablecloth pull"). Starts at 4 tables and a slow pull, which carries the props off; at 6 m/s the cloth overshoots its grip and drags most props too, where a real one would slide out from under them. Rigid friction runs weak. Not yet checked in a browser.',
   },
   {
+    id: 'cloth-pile', title: 'Cloth pile', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
+    description: 'Sheets of cloth dropped in a column onto a sphere and a box, 4 to 64 of them: 32 × 32 particle sheets with selfCollision, folding and stacking without passing through.',
+    href: './cloth-pile.html', source: 'examples/cloth-pile.ts', thumb: 'cloth-pile.svg', thumbKind: 'illustration',
+    thumbAlt: 'Coloured sheets of cloth folded in a heap over a blue sphere and a brown box',
+    limits: 'Starts at 8 sheets. Self-collision is between particle spheres, so a fold rests about a particle diameter thick. Mid-fall, particles of two sheets can pass closer than their radius before they settle apart. 64 sheets take about 60 ms a frame headless on an M4 Max. Not yet checked in a browser.',
+  },
+  {
     id: 'body-lifecycle', title: 'Body lifecycle', group: 'library', kind: 'headless', engines: ['avbd'], requires: 'webgpu',
     description: 'Enable, disable, reset and remove bodies, and watch a freed slot get reused. Prints the result; nothing is drawn.',
     href: './body-lifecycle.html', source: 'examples/body-lifecycle.ts', thumb: 'body-lifecycle.svg', thumbKind: 'illustration',

@@ -351,9 +351,19 @@ fn ccdPiecesMeet(M: Piece, F: Piece, w: vec3f, turn: f32) -> bool {
   return t0 <= t1;
 }
 
+/** Whether piece P is a sphere or capsule (grown exactly by a pad: its radius). */
+fn ccdRoundPiece(P: Piece) -> bool {
+  return P.kind == PIECE_SPHERE || P.kind == PIECE_CAPSULE;
+}
+
+/** Whether piece P can be grown: not a hull (a hull part's kind is past PIECE_CAPSULE). */
+fn ccdGrowable(P: Piece) -> bool {
+  return P.kind <= PIECE_CAPSULE;
+}
+
 /** A point x found on piece P grown by \`pad\`, back on P itself: a round piece's along n (from P outwards), a box's to its closest point. */
 fn ccdPieceBack(P: Piece, x: vec3f, n: vec3f, pad: f32) -> vec3f {
-  if (P.kind != PIECE_BOX) { return x - n * pad; }
+  if (ccdRoundPiece(P)) { return x - n * pad; }
   var y = P.b.c;
   for (var k = 0; k < 3; k++) { y += P.b.ax[k] * clamp(dot(x - P.b.c, P.b.ax[k]), -P.b.h[k], P.b.h[k]); }
   return y;
@@ -555,10 +565,11 @@ export function ccdGeometryWGSL(code: string): string {
     s = rewrite(
       s,
       '      let d = A.b.c - B.b.c;\n      if (dot(d, d) > (A.reach + B.reach) * (A.reach + B.reach)) { continue; }\n      var sat: Sat;\n      var found = collidePieces(A, B, &sat);\n',
-      '      // CCD (WC-13): the mover\'s round piece grown by its pad, else the fixed piece, when its sweep reaches it\n' +
+      '      // CCD (WC-13): the mover\'s round piece grown by its pad, else the fixed piece unless a hull (two hull\n' +
+        '      // pieces: neither can grow), when its sweep reaches it\n' +
         '      var ccd = 0.0;\n      var ccdGrowA = false;\n' +
-        '      if (ccdA > 0.0 && ccdPiecesMeet(A, B, ccdSweep(a), ccdTurn(a))) { ccd = ccdA; ccdGrowA = A.kind != PIECE_BOX; }\n' +
-        '      if (ccdB > 0.0 && ccdPiecesMeet(B, A, ccdSweep(b), ccdTurn(b))) { ccd = ccdB; ccdGrowA = B.kind == PIECE_BOX; }\n' +
+        '      if (ccdA > 0.0 && (ccdRoundPiece(A) || ccdGrowable(B)) && ccdPiecesMeet(A, B, ccdSweep(a), ccdTurn(a))) { ccd = ccdA; ccdGrowA = ccdRoundPiece(A); }\n' +
+        '      if (ccdB > 0.0 && (ccdRoundPiece(B) || ccdGrowable(A)) && ccdPiecesMeet(B, A, ccdSweep(b), ccdTurn(b))) { ccd = ccdB; ccdGrowA = !ccdRoundPiece(B); }\n' +
         '      var ccdPA = A;\n      var ccdPB = B;\n' +
         '      if (ccd > 0.0) {\n        if (ccdGrowA) { ccdPA.b.h += vec3f(ccd); ccdPA.reach += ccd; } else { ccdPB.b.h += vec3f(ccd); ccdPB.reach += ccd; }\n      }\n' +
         '      let d = A.b.c - B.b.c;\n      if (dot(d, d) > (ccdPA.reach + ccdPB.reach) * (ccdPA.reach + ccdPB.reach)) { continue; }\n      var sat: Sat;\n      var found = collidePieces(ccdPA, ccdPB, &sat);\n',

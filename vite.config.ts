@@ -54,6 +54,7 @@ export default defineConfig({
         exampleCompounds: 'examples/compounds.html',
         exampleFlagField: 'examples/flag-field.html',
         exampleTablecloth: 'examples/tablecloth.html',
+        exampleClothPile: 'examples/cloth-pile.html',
         exampleGarmentCrowd: 'examples/garment-crowd.html',
       },
     },

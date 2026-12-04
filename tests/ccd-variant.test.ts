@@ -78,12 +78,12 @@ test('every contacts module rewrites into its CCD variant once (ccdPoly only wit
   assert.equal(count(v, 'fn ccdPad('), 1);
 });
 
-/** Every geometryContacts module (capsules, heightfields, boxes, hulls, compounds, compounds against meshes). */
+/** Every geometryContacts module (capsules, heightfields, boxes, hulls, compounds, compounds against meshes, hull parts). */
 function geometries(): [string, string, boolean[]][] {
   const out: [string, string, boolean[]][] = [];
-  for (let k = 0; k < 64; k++) {
-    const f = [0, 1, 2, 3, 4, 5].map((i) => (k & (1 << i)) !== 0) as [boolean, boolean, boolean, boolean, boolean, boolean];
-    if (f[5] && !f[4]) continue;
+  for (let k = 0; k < 128; k++) {
+    const f = [0, 1, 2, 3, 4, 5, 6].map((i) => (k & (1 << i)) !== 0) as [boolean, boolean, boolean, boolean, boolean, boolean, boolean];
+    if ((f[5] || f[6]) && !f[4]) continue;
     out.push([`geometry ${f.map(Number).join('')}`, makeGeometryContactsWGSL(...f), f]);
   }
   return out;

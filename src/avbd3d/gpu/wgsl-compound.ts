@@ -25,14 +25,22 @@
 // STAGED_COMPOUND_A when the compound is the pair's a), keys compoundMeshKey (the child, a 17-bit folded triangle id).
 // emitStaged's compound variant matches such a manifold's predecessor by its child and nearest normal.
 //
-// Not here yet: hull children or native hull bodies (World refuses them; compound-keys.ts says why the keys wait).
+// Hull children (2026-12-04, makeGeometryContactsWGSL `compoundHulls`, from the first compound with one): a child whose
+// shape code is SHAPE_HULL + offset is a hull piece, its record (wgsl-hull.ts's layout) in the geometry buffer, which this
+// module already binds (no ninth storage buffer, so on every device). It collides as a native hull does in the contacts
+// module: against boxes and hulls by collidePoly, against spheres (sphere bodies, particles, sphere children) by
+// sphereHull; capsules never meet it (World refuses them together, as where hulls are native). Its contact keys are
+// compound-keys.ts compoundHullKey's. Against meshes and heightfields it is childPolyContacts with its hull
+// (polyContactsText `childHulls`). Variants without the flag are the text they were. Not here yet: native hull bodies
+// against compounds (World refuses them together).
 
 import { CAPSULE_WGSL, CLOSEST_SEGMENT_PARAMS_WGSL } from './wgsl-capsule.ts';
 import { makeBoxNarrowphaseWGSL } from './wgsl-collision.ts';
-import { COMPOUND_KEYS_WGSL, COMPOUND_MESH_KEYS_WGSL } from './compound-keys.ts';
+import { COMPOUND_HULL_KEYS_WGSL, COMPOUND_KEYS_WGSL, COMPOUND_MESH_KEYS_WGSL } from './compound-keys.ts';
 import { GEOMETRY_KIND } from './geometry-buffer.ts';
 import { CAPSULE_PARALLEL } from '../ref/capsule.ts';
-import { SHAPE_CAPSULE, SHAPE_SPHERE } from './layout.ts';
+import { SHAPE_CAPSULE, SHAPE_HULL, SHAPE_SPHERE } from './layout.ts';
+import { HULL_WGSL } from './wgsl-hull.ts';
 
 /** Staged manifold flag (header w, bit 1): a compound child pair's, keys as compound-keys.ts. */
 export const STAGED_COMPOUND = 2;
@@ -66,11 +74,77 @@ const capsuleText = (capsuleTriangles: boolean): string => {
 };
 
 /**
+ * The hull narrowphase (./wgsl-hull.ts) for hull children: its records read from the geometry buffer, without isHull
+ * (capsuleText's) and polyOf (bodies' records; pieces have polyOfPiece).
+ */
+const hullText = (): string => {
+  const from = HULL_WGSL.indexOf('fn isHull(');
+  const to = HULL_WGSL.indexOf('fn vertLocal(');
+  if (from < 0 || to < from || !HULL_WGSL.slice(from, to).includes('fn polyOf(')) throw new Error('compound hull text: isHull and polyOf not found before vertLocal');
+  return without(HULL_WGSL, [HULL_WGSL.slice(from, to)], 'compound hull text').replaceAll('hulls[', 'geometry[');
+};
+
+/** Hull pieces: polyOfPiece (a box or hull piece as wgsl-hull.ts's Poly) and the hull part pair's key. */
+const PIECE_HULL_WGSL = /* wgsl */ `
+const PIECE_HULL = 3u;
+
+/** A box or hull piece as the hull narrowphase's Poly. */
+fn polyOfPiece(P: Piece) -> Poly {
+  var X: Poly;
+  X.c = P.b.c;
+  X.q = P.q;
+  X.h = P.b.h;
+  X.hull = NO_HULL;
+  X.nv = 8u; X.nf = 6u; X.ne = 12u;
+  if (P.kind == PIECE_HULL) {
+    let h0 = geometry[P.hull];
+    let h1 = geometry[P.hull + 1u];
+    X.hull = P.hull;
+    X.vs = h0.x; X.nv = h0.y; X.fs = h0.z; X.nf = h0.w;
+    X.es = h1.x; X.ne = h1.y; X.is = h1.z;
+  }
+  return X;
+}
+
+/** A sphere piece: a sphere body or particle, or a sphere child (a capsule of zero length). */
+fn isSpherePiece(P: Piece) -> bool {
+  return P.kind == PIECE_SPHERE || (P.kind == PIECE_CAPSULE && P.b.h.y <= P.b.h.x);
+}
+
+/** A pair with a hull piece, as the contacts module collides a native hull: spheres by sphereHull, boxes and hulls by collidePoly; sat.n from A towards B. */
+fn collideHullPieces(A: Piece, B: Piece, sat: ptr<function, Sat>) -> Found {
+  var found: Found;
+  if (isSpherePiece(A)) {
+    let h = sphereHull(A.b.c, A.b.h.x, polyOfPiece(B));
+    (*sat).n = h.n;
+    if (h.hit) { addFound(&found, h.onSphere, h.onBox, SPHERE_FEATURE); }
+    return found;
+  }
+  if (isSpherePiece(B)) {
+    let h = sphereHull(B.b.c, B.b.h.x, polyOfPiece(A));
+    (*sat).n = -h.n;
+    if (h.hit) { addFound(&found, h.onBox, h.onSphere, SPHERE_FEATURE); }
+    return found;
+  }
+  // A capsule never meets a hull (World refuses them together)
+  if (A.kind == PIECE_CAPSULE || B.kind == PIECE_CAPSULE) { return found; }
+  return collidePoly(polyOfPiece(A), polyOfPiece(B), sat);
+}
+
+/** A part pair's contact key: compoundHullKey's with a hull piece, else compoundKey's; rolling with a sphere or capsule. */
+fn pieceKey(raw: u32, A: Piece, B: Piece) -> u32 {
+  let rolling = A.kind == PIECE_SPHERE || A.kind == PIECE_CAPSULE || B.kind == PIECE_SPHERE || B.kind == PIECE_CAPSULE;
+  if (A.kind == PIECE_HULL || B.kind == PIECE_HULL) { return compoundHullKey(raw, A.child, B.child, rolling); }
+  return compoundKey(raw, A.child, B.child, rolling);
+}
+`;
+
+/**
  * A compound's children against a mesh or heightfield (body m): the sphere-child routine, the capsule and box children's
  * (`children`: childCapsuleContacts and childPolyContacts, the bodies' own templates instantiated by the geometry
  * module, wgsl-geometry.ts) and the dispatcher. `heightfields`: the module walks heightfield records too.
  */
-const compoundMeshWGSL = (children: string, heightfields: boolean): string => /* wgsl */ `
+const compoundMeshWGSL = (children: string, heightfields: boolean, hulls: boolean): string => /* wgsl */ `
 ${COMPOUND_MESH_KEYS_WGSL}
 const STAGED_COMPOUND_MESH = ${STAGED_COMPOUND_MESH}u;
 const STAGED_COMPOUND_A = ${STAGED_COMPOUND_A}u;
@@ -84,7 +158,20 @@ fn geoBoxOf(h: vec3f) -> GeoPoly {
   P.nv = 8u; P.nf = 6u; P.ne = 12u;
   return P;
 }
-
+${hulls ? `
+/** A box or hull child's GeoPoly (a hull's record offsets, as geoPolyOf reads a hull body's). */
+fn geoPieceOf(C: Piece) -> GeoPoly {
+  if (C.kind != PIECE_HULL) { return geoBoxOf(C.b.h); }
+  var P: GeoPoly;
+  P.h = C.b.h;
+  let h0 = geometry[C.hull];
+  let h1 = geometry[C.hull + 1u];
+  P.hull = C.hull;
+  P.vs = h0.x; P.nv = h0.y; P.fs = h0.z; P.nf = h0.w;
+  P.es = h1.x; P.ne = h1.y; P.is = h1.z;
+  return P;
+}
+` : ''}
 /** Sphere child C (radius C.b.h.x) of compound o against mesh body m: sphereTriangle per candidate, one slot a normal, as a sphere body's. */
 fn childSphereContacts(pr: vec2u, m: u32, o: u32, C: Piece, made: ptr<function, u32>) {
   let h = u32(SHAPE_GEOMETRY - bodies[m].angVel.w + 0.5);
@@ -172,7 +259,7 @@ fn compoundGeometryContacts(pr: vec2u, m: u32, o: u32) {
     let C = childPiece(o, hc, k);
     let d = C.b.c - centre;
     if (dot(d, d) > (C.reach + reach) * (C.reach + reach)) { continue; }
-    if (C.kind == PIECE_BOX) { childPolyContacts(pr, m, o, C, &made); }
+    if (C.kind == PIECE_BOX${hulls ? ' || C.kind == PIECE_HULL' : ''}) { childPolyContacts(pr, m, o, C, &made); }
     else if (C.b.h.y <= C.b.h.x) { childSphereContacts(pr, m, o, C, &made); }
     else { childCapsuleContacts(pr, m, o, C, &made); }
   }
@@ -183,15 +270,16 @@ fn compoundGeometryContacts(pr: vec2u, m: u32, o: u32) {
  * compoundContacts and what it needs, for makeGeometryContactsWGSL's compound variant. `capsuleTriangles`: the module has
  * the capsule-triangle code (its capsule constants are not repeated); `meshChildren` (the child capsule and box
  * routines, see compoundMeshWGSL): compounds collide with meshes and heightfields (over the module's `heightfields`);
- * null: such pairs are skipped.
+ * null: such pairs are skipped. `hulls` (2026-12-04): hull children (the file's comment; `meshChildren` must then be
+ * the `childHulls` text).
  */
-export const makeCompoundWGSL = (capsuleTriangles: boolean, meshChildren: string | null = null, heightfields = false): string => {
+export const makeCompoundWGSL = (capsuleTriangles: boolean, meshChildren: string | null = null, heightfields = false, hulls = false): string => {
   const meshes = meshChildren !== null;
   return /* wgsl */ `
 // --- Compounds (WC-10, ./wgsl-compound.ts) -------------------------------------------------------------------
 ${makeBoxNarrowphaseWGSL(false)}
 ${capsuleText(capsuleTriangles)}
-${COMPOUND_KEYS_WGSL}
+${COMPOUND_KEYS_WGSL}${hulls ? COMPOUND_HULL_KEYS_WGSL + hullText() : ''}
 const COMPOUND_KIND = ${GEOMETRY_KIND.COMPOUND}u;
 const STAGED_COMPOUND = ${STAGED_COMPOUND}u;
 const PIECE_BOX = 0u;
@@ -205,9 +293,11 @@ struct Piece {
   kind: u32,
   friction: f32,
   child: u32,
-  reach: f32,
+  reach: f32,${hulls ? `
+  /** A hull piece's record header (geometry buffer). */
+  hull: u32,` : ''}
 }
-
+${hulls ? PIECE_HULL_WGSL : ''}
 fn isCompound(i: u32) -> bool {
   if (!isGeometry(i)) { return false; }
   return geometry[u32(SHAPE_GEOMETRY - bodies[i].angVel.w + 0.5)].x == COMPOUND_KIND;
@@ -243,17 +333,23 @@ fn childPiece(i: u32, h: u32, k: u32) -> Piece {
   P.b.ax[1] = qrotate(P.q, vec3f(0.0, 1.0, 0.0));
   P.b.ax[2] = qrotate(P.q, vec3f(0.0, 0.0, 1.0));
   // A sphere child is a capsule of zero length (its h + r is r), as in the reference compound
-  P.kind = select(PIECE_BOX, PIECE_CAPSULE, place.w == SHAPE_SPHERE || place.w == SHAPE_CAPSULE);
+  P.kind = select(PIECE_BOX, PIECE_CAPSULE, place.w == SHAPE_SPHERE || place.w == SHAPE_CAPSULE);${hulls ? `
+  // A hull child: SHAPE_HULL + its record's header offset (its box is its principal box)
+  if (place.w >= SHAPE_HULL - 0.5) {
+    P.kind = PIECE_HULL;
+    P.hull = u32(place.w - SHAPE_HULL + 0.5);
+  }` : ''}
   P.friction = size.w;
   P.child = k;
-  // A box's half diagonal; a capsule's h + r (a sphere's radius) is h.y
-  P.reach = select(P.b.h.y, length(P.b.h), P.kind == PIECE_BOX);
+  // A box's half diagonal; a capsule's h + r (a sphere's radius) is h.y${hulls ? '; a hull\'s box\'s half diagonal' : ''}
+  P.reach = select(P.b.h.y, length(P.b.h), P.kind == PIECE_BOX${hulls ? ' || P.kind == PIECE_HULL' : ''});
   return P;
 }
 
 /** Two pieces' contacts, as the narrowphase finds them for bodies of those shapes (in its order of cases); sat.n from A towards B. */
 fn collidePieces(A: Piece, B: Piece, sat: ptr<function, Sat>) -> Found {
-  if (A.kind == PIECE_SPHERE && B.kind == PIECE_SPHERE) { return sphereSphere(A.b, B.b, sat); }
+  if (A.kind == PIECE_SPHERE && B.kind == PIECE_SPHERE) { return sphereSphere(A.b, B.b, sat); }${hulls ? `
+  if (A.kind == PIECE_HULL || B.kind == PIECE_HULL) { return collideHullPieces(A, B, sat); }` : ''}
   if (A.kind == PIECE_CAPSULE || B.kind == PIECE_CAPSULE) {
     var hit: CapsuleHit;
     if (A.kind == PIECE_CAPSULE && B.kind == PIECE_CAPSULE) {
@@ -389,19 +485,19 @@ ${meshes ? `  // A static mesh or heightfield: the children against its triangle
         keptDepth[made] = depth;
         made += 1u;
       }
-      let rolling = A.kind != PIECE_BOX || B.kind != PIECE_BOX;
-      let at = s * STAGED_VEC4S;
+${hulls ? '' : `      let rolling = A.kind != PIECE_BOX || B.kind != PIECE_BOX;
+`}      let at = s * STAGED_VEC4S;
       staging[at] = vec4u(a, b, found.count, STAGED_COMPOUND | select(0u, 1u, pad > 0.0));
       staging[at + 1u] = bitcast<vec4u>(vec4f(-sat.n, sqrt(A.friction * B.friction)));
       for (var k = 0u; k < found.count; k++) {
-        staging[at + 2u + 2u * k] = vec4u(bitcast<vec3u>(found.xA[k]), compoundKey(found.feature[k], A.child, B.child, rolling));
+        staging[at + 2u + 2u * k] = vec4u(bitcast<vec3u>(found.xA[k]), ${hulls ? 'pieceKey(found.feature[k], A, B)' : 'compoundKey(found.feature[k], A.child, B.child, rolling)'});
         staging[at + 3u + 2u * k] = vec4u(bitcast<vec3u>(found.xB[k]), 0u);
       }
     }
   }
   if (report != 0u) { atomicOr(&counters[C_STAGED], report); }
 }
-${meshes ? compoundMeshWGSL(meshChildren, heightfields) : ''}
+${meshes ? compoundMeshWGSL(meshChildren, heightfields, hulls) : ''}
 `;
 };
 
@@ -415,8 +511,8 @@ export const COMPOUND_BRANCH = `  // Compounds (WC-10): their own child loop and
 
 /**
  * Ray against a compound record (the geometry raycast's compound variant, raycast.ts makeRaycastWGSL `compounds`):
- * each child in its own frame (box slabs, sphere, capsule as the body shapes' ray code), the nearest. `tri` is the
- * child's index. o and d are in the body's frame.
+ * each child in its own frame (box slabs, sphere, capsule, a hull's face planes (2026-12-04) as the body shapes' ray
+ * code), the nearest. `tri` is the child's index. o and d are in the body's frame.
  */
 export const makeCompoundRayWGSL = (buffer: string): string => /* wgsl */ `
 const COMPOUND_KIND = ${GEOMETRY_KIND.COMPOUND}u;
@@ -477,6 +573,33 @@ fn compoundRayBox(o: vec3f, d: vec3f, e: vec3f) -> vec4f {
   return vec4f(n, tin);
 }
 
+/** A ray (child frame) against the hull whose record's header is at hh: its face planes as the box's slabs; t -1 on a miss, 0 from inside. */
+fn compoundRayHull(o: vec3f, d: vec3f, hh: u32) -> vec4f {
+  let head = ${buffer}[hh];
+  var tin = -3.0e38;
+  var tout = 3.0e38;
+  var n = vec3f(0.0);
+  for (var k = 0u; k < head.w; k++) {
+    let plane = bitcast<vec4f>(${buffer}[head.z + 2u * k]);
+    let denom = dot(plane.xyz, d);
+    let dist = plane.w - dot(plane.xyz, o);
+    if (abs(denom) < 1.0e-12) {
+      if (dist < 0.0) { return vec4f(0.0, 0.0, 0.0, -1.0); }
+      continue;
+    }
+    let s = dist / denom;
+    if (denom < 0.0) {
+      if (s > tin) { tin = s; n = plane.xyz; }
+    } else {
+      tout = min(tout, s);
+    }
+    if (tin > tout) { return vec4f(0.0, 0.0, 0.0, -1.0); }
+  }
+  if (tout < 0.0) { return vec4f(0.0, 0.0, 0.0, -1.0); }
+  if (tin <= 0.0) { return vec4f(-d, 0.0); }
+  return vec4f(n, tin);
+}
+
 fn compoundRayHit(g: u32, o: vec3f, d: vec3f, tMax: f32) -> MeshRayHit {
   var best = MeshRayHit(-1.0, 0u, vec3f(0.0));
   let count = ${buffer}[g].y;
@@ -491,6 +614,7 @@ fn compoundRayHit(g: u32, o: vec3f, d: vec3f, tMax: f32) -> MeshRayHit {
     var hit: vec4f;
     if (place.w == ${SHAPE_CAPSULE}.0) { hit = compoundRayRound(oc, dc, half.x, max(half.y - half.x, 0.0)); }
     else if (place.w == ${SHAPE_SPHERE}.0) { hit = compoundRayRound(oc, dc, half.x, 0.0); }
+    else if (place.w >= ${SHAPE_HULL}.0 - 0.5) { hit = compoundRayHull(oc, dc, u32(place.w - ${SHAPE_HULL}.0 + 0.5)); }
     else { hit = compoundRayBox(oc, dc, half); }
     if (hit.w < 0.0 || hit.w > tMax) { continue; }
     if (best.t < 0.0 || hit.w < best.t) { best = MeshRayHit(hit.w, k, turn(q, hit.xyz)); }
