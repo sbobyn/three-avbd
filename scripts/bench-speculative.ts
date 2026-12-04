@@ -1,8 +1,8 @@
 // Cost of speculative particle contacts (STE-3655, D2-5, WorldOptions.particleContactDistance) on this
 // machine: two copies of one World, one with the option and one without, stepped in lockstep with
-// interleaved timing batches (wall time per step, queue drained per batch), then GPU time per phase
-// (timestamp queries, median of 10 isolated steps each) and the pairs and contacts per step over one
-// sweep cycle. The scene: a hanging sheet with a capsule swept back and forth through it at 3 m/s (moveTo,
+// interleaved timing batches (wall time per step, queue drained per batch), then, still in lockstep,
+// GPU time per phase (timestamp queries, median of 10 isolated steps each) and the pairs and contacts
+// per step over one sweep cycle. The scene: a hanging sheet with a capsule swept back and forth through it at 3 m/s (moveTo,
 // one step a frame); with --small, also a 1.5 cm fixed cube beside it, small enough to sit in the grid, so
 // the cells take the pad. Tracking numbers, not a gate; the development machine is an M4 Max, so say
 // nothing of an M1 or a GTX 1080 from these. Close other GPU work while it runs.
@@ -72,25 +72,31 @@ for (let round = 0; round < 6; round++) {
 }
 const median = (xs: number[]) => xs.slice().sort((a, b) => a - b)[xs.length >> 1];
 const mean = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / xs.length;
-for (const [name, r] of Object.entries(runs)) {
-  const profiles: Record<string, number>[] = [];
-  for (let k = 0; k < 10; k++) {
-    r.world.solver.profileNextStep((p) => profiles.push(p));
+// GPU profile and counts in lockstep, so both Worlds are at the same point of the sweep
+const profiles: Record<string, Record<string, number>[]> = { off: [], on: [] };
+for (let k = 0; k < 10; k++) {
+  for (const [name, r] of Object.entries(runs)) {
+    r.world.solver.profileNextStep((p) => profiles[name].push(p));
     r.step();
     await device.queue.onSubmittedWorkDone();
     await new Promise((done) => setTimeout(done, 2));
   }
-  const gpu = profiles.length ? ['total', 'collision', 'solve'].map((k) => `${k} ${median(profiles.map((p) => p[k])).toFixed(3)}`).join(', ') : 'no timestamps';
-  // One sweep cycle (0.8 s), counted each step
-  const pairs: number[] = [];
-  const contacts: number[] = [];
-  for (let k = 0; k < 48; k++) {
+}
+// One sweep cycle (0.8 s), counted each step
+const pairs: Record<string, number[]> = { off: [], on: [] };
+const contacts: Record<string, number[]> = { off: [], on: [] };
+for (let k = 0; k < 48; k++) {
+  for (const [name, r] of Object.entries(runs)) {
     r.step();
     const c = await r.world.solver.readCounters();
-    pairs.push(c.pairs);
-    contacts.push(c.contacts);
+    pairs[name].push(c.pairs);
+    contacts[name].push(c.contacts);
   }
-  console.log(`${name.padEnd(3)} (s ${name === 'on' ? s : 0}): wall ${median(samples[name]).toFixed(3)} ms/step median of ${samples[name].length} batches (min ${Math.min(...samples[name]).toFixed(3)}); GPU ms ${gpu}; pairs ${mean(pairs).toFixed(0)} mean / ${Math.max(...pairs)} max, contacts ${mean(contacts).toFixed(0)} / ${Math.max(...contacts)} a step`);
+}
+for (const name of Object.keys(runs)) {
+  const ps = profiles[name];
+  const gpu = ps.length ? ['total', 'collision', 'solve'].map((k) => `${k} ${median(ps.map((p) => p[k])).toFixed(3)}`).join(', ') : 'no timestamps';
+  console.log(`${name.padEnd(3)} (s ${name === 'on' ? s : 0}): wall ${median(samples[name]).toFixed(3)} ms/step median of ${samples[name].length} batches (min ${Math.min(...samples[name]).toFixed(3)}); GPU ms ${gpu}; pairs ${mean(pairs[name]).toFixed(0)} mean / ${Math.max(...pairs[name])} max, contacts ${mean(contacts[name]).toFixed(0)} / ${Math.max(...contacts[name])} a step`);
 }
 console.log(`wall change: ${((median(samples.on) / median(samples.off) - 1) * 100).toFixed(1)}% (${n * n} particles${small ? ', small fixed cube' : ''})`);
 for (const r of Object.values(runs)) r.world.destroy();

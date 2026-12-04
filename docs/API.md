@@ -168,7 +168,16 @@ flowchart TD
   solver or World that never has a capsule compiles, makes, writes and dispatches what it did before
   (fake-device fingerprints against `main` at `46a00a8`, `tests/capsule-variant.test.ts`). The CPU
   reference gains [`ref/capsule.ts`](../src/avbd3d/ref/capsule.ts), used only by scenes that make a
-  `Capsule`. The 2D GPU solver (`GpuSolver2D`, not exported from the package) took the first
+  `Capsule`. Since D2-5 (2026-12-03, STE-3655, SKELETON_COUPLING_DESIGN §3.4; see
+  [Speculative particle contacts](#speculative-particle-contacts-d2-5-2026-12-03-ste-3655)) a particle
+  solver's first step with `params.particleContactDistance > 0` makes `CollisionStage3D` recompile the
+  broadphase (`makeBroadphaseWGSL(true, true)`) and every contacts module (`speculative` over the same
+  hull, sensor, witness and capsule composition) for the solver's life; the distance rides in
+  `Params.up.w` (written 0 before), and `uploadStatics` widens the grid cells by it while a small fixed
+  rigid body is in the grid. No binding, layout, buffer, solve, particle or reference text changes, and a
+  solver or World that never sets it compiles, makes, writes and dispatches what it did (fake-device
+  fingerprints against `main` at `caf203c`, `tests/speculative-variant.test.ts`).
+  The 2D GPU solver (`GpuSolver2D`, not exported from the package) took the first
   parts of the same shape in PR 7 (2026-12-03, see the structure map below): its buffers are rows of
   [`avbd2d/gpu/buffer-descriptor.ts`](../src/avbd2d/gpu/buffer-descriptor.ts), made and grown by a
   [`SolverStorage2D`](../src/avbd2d/gpu/solver-storage.ts), and it encodes adjacency and colouring
@@ -263,6 +272,8 @@ flowchart TD
     C3 --> Sv3
     G3 -->|"first capsule"| Cc[contacts with wgsl-capsule.ts;<br/>raycast makeRaycastWGSL true]
     Cc --> Sv3
+    G3 -->|"particleContactDistance > 0"| Cs[broadphase and contacts:<br/>speculative particle variants;<br/>distance in Params.up.w]
+    Cs --> Sv3
     G3 -->|"distance code from the reference"| M3[solve module:<br/>none, particles or rigid]
     M3 --> Sv3
     G3 -->|"maxTargets > 0"| Tg[TargetStage3D<br/>applyTargets, moveTargetAnchors]
@@ -277,7 +288,8 @@ flowchart TD
   the D1-4 branch (STE-3654), 2026-12-03. The collision-variant node: `main` at `1ec39b9` plus the
   D1-5 branch (STE-3654), 2026-12-03. The `TargetStage3D` node: `main` at `1ec39b9` plus the
   D1-6 branch (STE-3654) with its two passes, 2026-12-03. The capsule node: `main` at `46a00a8` plus
-  the `ste-3340-capsule` branch (STE-3340), 2026-12-03.
+  the `ste-3340-capsule` branch (STE-3340), 2026-12-03. The speculative node: `main` at `caf203c` plus
+  the `ste-3655-speculative-contacts` branch (STE-3655, D2-5), 2026-12-03.
 - **One `SceneSpec`** (plain data, hashed, dimension-tagged) replaces the separate reference,
   bench, comparison and SDF scene registries. 2D and 3D both use it.
 - **One backend contract** in the harness replaces the comparison `Adapter`. Revised
@@ -1661,9 +1673,54 @@ bones.setMatrices(boneMatrices);                                  // each frame,
 - **Contact keys.** Capsule–box and capsule–capsule contacts set bit 29 (the descriptor's `sdfRolling`
   field, whose note now says so) with the sphere tag `3 << 24`; capsule–sphere and capsule–particle
   contacts are `SPHERE_FEATURE`. The descriptor's masks, layout and version are unchanged.
-- **Not yet:** scene spec capsules (version 2, D2-7), the harness's backends, speculative particle
-  contacts (D2-5), a capsule SDF body binding, and a query-snapshot kernel: `world.querySnapshot()`
-  refuses a World holding a capsule body (capsule query shapes already work against other bodies).
+- **Not yet:** scene spec capsules (version 2, D2-7), the harness's backends, a capsule SDF body
+  binding, and a query-snapshot kernel: `world.querySnapshot()` refuses a World holding a capsule body
+  (capsule query shapes already work against other bodies). Speculative particle contacts against
+  capsules (D2-5) landed later: [Speculative particle contacts](#speculative-particle-contacts-d2-5-2026-12-03-ste-3655).
+
+### Speculative particle contacts (D2-5, 2026-12-03, STE-3655)
+
+Opt-in, default 0 (off). Source: `main` at `caf203c` plus the `ste-3655-speculative-contacts` branch:
+[`wgsl-collision.ts`](../src/avbd3d/gpu/wgsl-collision.ts) (`speculativePad`, `speculativeParticle`),
+[`collision-stage.ts`](../src/avbd3d/gpu/collision-stage.ts) (`useSpeculativeParticles`),
+[`solver.ts`](../src/avbd3d/gpu/solver.ts) (`GpuParams3D.particleContactDistance`), [`world.ts`](../src/lib/world.ts);
+design: [SKELETON_COUPLING_DESIGN](SKELETON_COUPLING_DESIGN.md) §3.4 (with its D2-5 progress note in §10).
+Measured on the M4 Max only ([FINDINGS](FINDINGS.md) 2026-12-03 "Speculative particle contacts").
+
+```ts
+// A proxy moving at up to v m/s: s = v·dt keeps particles out of it (3 m/s at 1/60: 0.05)
+const world = await World.create({ renderer, maxBodies: 64, maxParticles: 1200, maxTargets: 20, particleContactDistance: 0.05 });
+world.particleContactDistance = 0.1;   // or later; 0 turns it off (the variants stay compiled)
+```
+
+- **What it does.** Contacts are found where shapes are at the start of a step, before kinematic
+  targets and `moveTo` move fixed bodies. Without the option a fixed body moving `v·dt` in a step
+  pushes a particle in by about that much (it recovers 1% a step at α 0.99) and passes through it once
+  `v·dt` exceeds the two radii (3.5 to 4 m/s for a 4 cm capsule and 1 cm particles at 1/60). With
+  `s > 0`, a dynamic particle within `s` of a fixed (or kinematic) body's surface at the start of a step
+  gets a contact that stores its gap and pushes only once the step closes it, so it holds for
+  `v·dt ≤ s` (no crossing up to `(s + r_c + r_p)/dt`; deeper than the margin above `s/dt`).
+- **Which pairs.** A dynamic particle with a fixed rigid body of any shape (box, sphere, capsule, hull,
+  a sail as its box), whether still or moved by `moveTo`, `set({ velocity })` or a target's `drive`.
+  Not particles against dynamic bodies, not rigid–rigid pairs, not pinned particles (fixed), and not
+  particles against each other (they never collide).
+- **Values.** `WorldOptions.particleContactDistance` and `world.particleContactDistance` (m): finite as
+  f32 and at least 0 (`RangeError` otherwise); above 0 only with `maxParticles` (`Error` otherwise). The
+  solver's `params.particleContactDistance` is the same value (ignored by a solver without particles);
+  a step with it above 0 throws `RangeError` when `params.alpha > 0.999`, before compiling anything.
+  `solver.hasSpeculativeParticles` says whether the variants are compiled.
+- **Contacts read back.** An open contact's stored `c0x` is `(gap + margin)/(1 − α)`, so anything
+  reading raw contact records sees the scaled value; its `lam` is 0. `readContactList` returns open
+  contacts like touching ones (the particle as `a`): a particle within `s` has a contact. Contact events
+  never report particles, so no event is raised at a distance.
+- **Cost.** More pairs and contacts near moving proxies, and, while any fixed rigid body small enough to
+  sit in the grid exists, grid cells `s` wider. With proxies that are large bodies (tested against every
+  particle, as a bone's capsule usually is), cells are unchanged: on the M4 Max, 10,000 particles cost
+  within ±1% at `s` 0.05 and 0.2; with a 1.5 cm fixed cube in the grid, ±1% at 0.05 but +84% at 0.2
+  (FINDINGS). Size `s` to the proxy's speed (`v·dt`), not larger.
+- **Not covered:** the normal is fixed at the step's start (rotation and grazing within the step),
+  particles against dynamic bodies, rigid bodies against each other (`docs/FEATURE_PARITY_ROADMAP.md`
+  G4), and full continuous detection.
 
 ### Drawing: `BodyMesh`
 

@@ -800,6 +800,47 @@ fingerprints taken at `46a00a8`, `tests/capsule-variant.test.ts`). Reference: [A
   `BodyMesh` capsules were not viewed (no browser on this machine); nothing measured on the M1 or
   GTX 1080.
 
+**D2-5 progress, 2026-12-03 (STE-3655; branch `ste-3655-speculative-contacts`, from `main` at
+`caf203c`).** Delivered: `GpuParams3D.particleContactDistance` and the World option and setter of
+the same name, default 0; the §3.4 `c0` encoding in broadphase and contacts variants (plain, witness,
+hull, sensor and capsule compositions) compiled only from a particle solver's first step with `s > 0`;
+`s` in `Params.up.w`. No binding, layout, buffer, solve or particle-solve text changes; a World or
+solver that never sets it makes, compiles, writes and dispatches what `main` did (fake-device
+fingerprints taken at `caf203c`, `tests/speculative-variant.test.ts`). Reference: [API.md](API.md)
+"Speculative particle contacts", [FINDINGS](FINDINGS.md) 2026-12-03 "Speculative particle contacts".
+Departures and corrections:
+- **Departure: `c0 = (gap + margin)/(1 − α)` only while the surfaces are apart** (`n·d > 0`); a
+  touching or overlapping pair keeps the unscaled value, so resting contact is the same text and
+  number as without the option. The margin is included so that `C` reaches 0 where an ordinary
+  contact would; the read-back test checks `C` within 4e-8 m of gap + margin.
+- **Departure: the pairs are a dynamic particle with any fixed rigid body** (`!dynamic`: still,
+  `moveTo`, velocity or target-driven), every shape including hulls and sails; not pinned particles.
+  §3.4 said "fixed bodies"; kinematic proxies are fixed bodies here, so this is the same set made
+  explicit.
+- **Departure: grid cells grow by `s` only while a fixed rigid body small enough to sit in the grid
+  exists.** Large fixed bodies (a bone's capsule usually, the floor) are tested against every particle
+  and need no wider cells; widening for them would cost every particle–particle cell search.
+- **Departure: once compiled, the variants stay** for the solver's life when `s` returns to 0 (as
+  capsules and the witness do); with `s = 0` they write `up.w = 0` and behave as the default text.
+- **Departure: a solver without particles ignores `s`**, where the World refuses it without a particle
+  region (`checkParticleContactDistance`).
+- **Departure (case 6 bound): the depth bound applies while the proxy moves.** After it stops, the
+  sheet's tension holds particles up to 0.0156 m in (box, 3 m/s); the test states margin + `r_p` =
+  0.02 m for that hold. The box at 3 m/s reaches 0.0149 m while moving, 0.1 mm inside the 0.015 bound.
+- **Correction (§3.4, "pushed without contact"):** an open contact contributes its penalty to the
+  particle's Hessian with zero force, so a near miss within `s` stiffens the particle slightly; measured
+  3.3e-6 m against the `s = 0` run at `s = 0.2` (bound 1e-4 m), no speed gained.
+- **Correction (§3.4 threshold estimate):** without the option both proxies cross between 3 and 4 m/s
+  at 1/60 and between 7 and 8 m/s at 1/120 (estimated 3.0 and 6.0).
+- **Measured (§9.2, M4 Max):** case 6, no crossing with `s = v·dt` at 3, 6, 12 m/s (1/60) and 8, 24 m/s
+  (1/120), largest moving depth 0.0149 m; case 3 at `s` 0.05 and 0.2, ≤ 4.2e-6 m; case 4 at `s` 0.1,
+  ≤ 9.31e-4; case 12, the fingerprints above. The step-time cost is a script
+  (`scripts/bench-speculative.ts`), not a `bench-deformables` row: within ±1% without small fixed
+  bodies; +84% at `s = 0.2` with a 1.5 cm fixed cube in the grid (FINDINGS).
+- **Remaining:** the normal is fixed at the step's start (rotation and grazing within a step beyond
+  `s`); particles against dynamic bodies; the demo's choice of `s`; nothing measured on the M1 or
+  GTX 1080.
+
 ## 11. Risks, and what I could not determine
 
 **Risks**
