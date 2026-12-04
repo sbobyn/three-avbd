@@ -39,15 +39,15 @@ export interface WorldCapabilities extends DeviceCapabilities {
   readonly capsuleHullCollisions: false;
   readonly compounds: false;
   /**
-   * Static triangle meshes (World.addStaticMesh, STE-3343 WC-4): fixed, collided against spheres and
-   * particles (other shapes do not collide with them yet) and hit by raycasts. The standard backend with
+   * Static triangle meshes (World.addStaticMesh, STE-3343 WC-4): fixed, collided against spheres, particles,
+   * capsules (WC-5), boxes and hulls (WC-6) and hit by raycasts. The standard backend with
    * built-in shaders on adaptive storage; SDF collisions, a collision backend, custom shaders, fixed
    * storage and sensors refuse them.
    */
   readonly staticMeshes: boolean;
   /**
-   * Heightfields (World.addHeightfield, STE-3343 WC-8): fixed, collided against spheres, capsules and particles
-   * (boxes and hulls do not collide with them yet), hit by raycasts and answered by query snapshots. Where
+   * Heightfields (World.addHeightfield, STE-3343 WC-8): fixed, collided against spheres, capsules, boxes, hulls
+   * and particles, hit by raycasts and answered by query snapshots. Where
    * `staticMeshes` is: they share the geometry path and its refusals.
    */
   readonly heightfields: boolean;
