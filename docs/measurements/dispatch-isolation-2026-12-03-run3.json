@@ -1,0 +1,626 @@
+{
+ "adapter": "apple · metal-3 · apple-m4-max · Metal driver on macOS Version 26.6.2 (Build 25G83)",
+ "date": "2026-12-04",
+ "source": "headless: Node v25.2.1, Dawn (webgpu package)",
+ "micro": {
+  "direct 1 wg": {
+   "perSubmitMs": {
+    "1": 0.02230000000000132,
+    "100": 0.08851659999999698,
+    "300": 0.23825420000000008,
+    "1000": 0.7623832999999991
+   },
+   "perDispatchUs": 0.7408241241241218
+  },
+  "indirect 0 wg": {
+   "perSubmitMs": {
+    "1": 0.03592499999999745,
+    "100": 0.7022416999999678,
+    "300": 2.323808400000007,
+    "1000": 7.863433299999997
+   },
+   "perDispatchUs": 7.835343643643643
+  },
+  "indirect 1 wg": {
+   "perSubmitMs": {
+    "1": 0.03637499999995271,
+    "100": 0.7123042000000168,
+    "300": 2.3870292000000517,
+    "1000": 7.961829200000011
+   },
+   "perDispatchUs": 7.933387587587647
+  },
+  "pass each, direct 1 wg": {
+   "perSubmitMs": {
+    "1": 0.026366699999925913,
+    "100": 0.2402249999999185,
+    "300": 0.6634833000000071,
+    "1000": 2.13956249999992
+   },
+   "perDispatchUs": 2.115311111111105
+  }
+ },
+ "solver": [
+  {
+   "scene": "Box columns 1k",
+   "bodies": 1001,
+   "contacts": 2844,
+   "colors": 3,
+   "colorCap": 6,
+   "wallMs": {
+    "0": 0.28886250000014113,
+    "1": 0.34947080000001735,
+    "5": 0.537195900000006,
+    "10": 0.7757625000000189
+   },
+   "perIterationMs": 0.048192072580637145,
+   "zeroIterationFitMs": 0.29505463467749726,
+   "counts": {
+    "0": {
+     "total": 36,
+     "empty": 0,
+     "passes": 1,
+     "byStage": {
+      "collision": 13,
+      "adjacency": 6,
+      "coloring": 15,
+      "prePasses": 1,
+      "post": 1
+     }
+    },
+    "1": {
+     "total": 43,
+     "empty": 3,
+     "passes": 1,
+     "byStage": {
+      "collision": 13,
+      "adjacency": 6,
+      "coloring": 15,
+      "prePasses": 1,
+      "primal": 6,
+      "dual": 1,
+      "post": 1
+     }
+    },
+    "5": {
+     "total": 71,
+     "empty": 15,
+     "passes": 1,
+     "byStage": {
+      "collision": 13,
+      "adjacency": 6,
+      "coloring": 15,
+      "prePasses": 1,
+      "primal": 30,
+      "dual": 5,
+      "post": 1
+     }
+    },
+    "10": {
+     "total": 106,
+     "empty": 30,
+     "passes": 1,
+     "byStage": {
+      "collision": 13,
+      "adjacency": 6,
+      "coloring": 15,
+      "prePasses": 1,
+      "primal": 60,
+      "dual": 10,
+      "post": 1
+     }
+    }
+   },
+   "flags": {
+    "wallMs": {
+     "detect": 0.4802417000000787,
+     "reuseManifolds": 0.3501541999999972,
+     "splitPasses": 0.48194170000006126
+    },
+    "reuseCount": {
+     "total": 56,
+     "empty": 12,
+     "passes": 1,
+     "byStage": {
+      "collision": 5,
+      "adjacency": 6,
+      "coloring": 15,
+      "prePasses": 1,
+      "primal": 24,
+      "dual": 4,
+      "post": 1
+     }
+    }
+   }
+  },
+  {
+   "scene": "Floating lattice 1k",
+   "bodies": 1000,
+   "contacts": 0,
+   "colors": 1,
+   "colorCap": 4,
+   "wallMs": {
+    "0": 0.1997916999998779,
+    "1": 0.22481669999997395,
+    "5": 0.34640419999996086,
+    "10": 0.5567375000000538
+   },
+   "perIterationMs": 0.035696972580658876,
+   "zeroIterationFitMs": 0.18914963467733115,
+   "counts": {
+    "0": {
+     "total": 36,
+     "empty": 4,
+     "passes": 1,
+     "byStage": {
+      "collision": 13,
+      "adjacency": 6,
+      "coloring": 15,
+      "prePasses": 1,
+      "post": 1
+     }
+    },
+    "1": {
+     "total": 41,
+     "empty": 8,
+     "passes": 1,
+     "byStage": {
+      "collision": 13,
+      "adjacency": 6,
+      "coloring": 15,
+      "prePasses": 1,
+      "primal": 4,
+      "dual": 1,
+      "post": 1
+     }
+    },
+    "5": {
+     "total": 61,
+     "empty": 24,
+     "passes": 1,
+     "byStage": {
+      "collision": 13,
+      "adjacency": 6,
+      "coloring": 15,
+      "prePasses": 1,
+      "primal": 20,
+      "dual": 5,
+      "post": 1
+     }
+    },
+    "10": {
+     "total": 86,
+     "empty": 44,
+     "passes": 1,
+     "byStage": {
+      "collision": 13,
+      "adjacency": 6,
+      "coloring": 15,
+      "prePasses": 1,
+      "primal": 40,
+      "dual": 10,
+      "post": 1
+     }
+    }
+   }
+  },
+  {
+   "scene": "Box columns 10k",
+   "bodies": 10241,
+   "contacts": 29168,
+   "colors": 3,
+   "colorCap": 6,
+   "wallMs": {
+    "0": 0.3707290999998804,
+    "1": 0.44761660000003756,
+    "5": 0.6678874999999607,
+    "10": 0.9347874999999476
+   },
+   "perIterationMs": 0.05565881129032277,
+   "zeroIterationFitMs": 0.38261992983866544,
+   "counts": {
+    "0": {
+     "total": 38,
+     "empty": 0,
+     "passes": 1,
+     "byStage": {
+      "collision": 13,
+      "adjacency": 6,
+      "coloring": 17,
+      "prePasses": 1,
+      "post": 1
+     }
+    },
+    "1": {
+     "total": 45,
+     "empty": 3,
+     "passes": 1,
+     "byStage": {
+      "collision": 13,
+      "adjacency": 6,
+      "coloring": 17,
+      "prePasses": 1,
+      "primal": 6,
+      "dual": 1,
+      "post": 1
+     }
+    },
+    "5": {
+     "total": 73,
+     "empty": 15,
+     "passes": 1,
+     "byStage": {
+      "collision": 13,
+      "adjacency": 6,
+      "coloring": 17,
+      "prePasses": 1,
+      "primal": 30,
+      "dual": 5,
+      "post": 1
+     }
+    },
+    "10": {
+     "total": 108,
+     "empty": 30,
+     "passes": 1,
+     "byStage": {
+      "collision": 13,
+      "adjacency": 6,
+      "coloring": 17,
+      "prePasses": 1,
+      "primal": 60,
+      "dual": 10,
+      "post": 1
+     }
+    }
+   },
+   "flags": {
+    "wallMs": {
+     "detect": 0.5873042000001079,
+     "reuseManifolds": 0.3680750000001353,
+     "splitPasses": 0.5759207999999489
+    },
+    "reuseCount": {
+     "total": 58,
+     "empty": 12,
+     "passes": 1,
+     "byStage": {
+      "collision": 5,
+      "adjacency": 6,
+      "coloring": 17,
+      "prePasses": 1,
+      "primal": 24,
+      "dual": 4,
+      "post": 1
+     }
+    }
+   }
+  },
+  {
+   "scene": "Floating lattice 10k",
+   "bodies": 10240,
+   "contacts": 0,
+   "colors": 1,
+   "colorCap": 4,
+   "wallMs": {
+    "0": 0.20969999999997527,
+    "1": 0.24424159999998665,
+    "5": 0.3525541999999405,
+    "10": 0.5693417000000409
+   },
+   "perIterationMs": 0.035436767741940725,
+   "zeroIterationFitMs": 0.20221230403222296,
+   "counts": {
+    "0": {
+     "total": 38,
+     "empty": 4,
+     "passes": 1,
+     "byStage": {
+      "collision": 13,
+      "adjacency": 6,
+      "coloring": 17,
+      "prePasses": 1,
+      "post": 1
+     }
+    },
+    "1": {
+     "total": 43,
+     "empty": 8,
+     "passes": 1,
+     "byStage": {
+      "collision": 13,
+      "adjacency": 6,
+      "coloring": 17,
+      "prePasses": 1,
+      "primal": 4,
+      "dual": 1,
+      "post": 1
+     }
+    },
+    "5": {
+     "total": 63,
+     "empty": 24,
+     "passes": 1,
+     "byStage": {
+      "collision": 13,
+      "adjacency": 6,
+      "coloring": 17,
+      "prePasses": 1,
+      "primal": 20,
+      "dual": 5,
+      "post": 1
+     }
+    },
+    "10": {
+     "total": 88,
+     "empty": 44,
+     "passes": 1,
+     "byStage": {
+      "collision": 13,
+      "adjacency": 6,
+      "coloring": 17,
+      "prePasses": 1,
+      "primal": 40,
+      "dual": 10,
+      "post": 1
+     }
+    }
+   }
+  },
+  {
+   "scene": "Box columns 100k",
+   "bodies": 100001,
+   "contacts": 283756,
+   "colors": 3,
+   "colorCap": 6,
+   "wallMs": {
+    "0": 1.1012291999999433,
+    "1": 1.233641599999828,
+    "5": 1.825720799999908,
+    "10": 2.484629199999836
+   },
+   "perIterationMs": 0.13915571612902686,
+   "zeroIterationFitMs": 1.1046823354837714,
+   "counts": {
+    "0": {
+     "total": 40,
+     "empty": 0,
+     "passes": 1,
+     "byStage": {
+      "collision": 15,
+      "adjacency": 6,
+      "coloring": 17,
+      "prePasses": 1,
+      "post": 1
+     }
+    },
+    "1": {
+     "total": 47,
+     "empty": 3,
+     "passes": 1,
+     "byStage": {
+      "collision": 15,
+      "adjacency": 6,
+      "coloring": 17,
+      "prePasses": 1,
+      "primal": 6,
+      "dual": 1,
+      "post": 1
+     }
+    },
+    "5": {
+     "total": 75,
+     "empty": 15,
+     "passes": 1,
+     "byStage": {
+      "collision": 15,
+      "adjacency": 6,
+      "coloring": 17,
+      "prePasses": 1,
+      "primal": 30,
+      "dual": 5,
+      "post": 1
+     }
+    },
+    "10": {
+     "total": 110,
+     "empty": 30,
+     "passes": 1,
+     "byStage": {
+      "collision": 15,
+      "adjacency": 6,
+      "coloring": 17,
+      "prePasses": 1,
+      "primal": 60,
+      "dual": 10,
+      "post": 1
+     }
+    }
+   },
+   "flags": {
+    "wallMs": {
+     "detect": 1.6350374999998167,
+     "reuseManifolds": 0.9096291999998357,
+     "splitPasses": 1.609520799999882
+    },
+    "reuseCount": {
+     "total": 58,
+     "empty": 12,
+     "passes": 1,
+     "byStage": {
+      "collision": 5,
+      "adjacency": 6,
+      "coloring": 17,
+      "prePasses": 1,
+      "primal": 24,
+      "dual": 4,
+      "post": 1
+     }
+    }
+   }
+  },
+  {
+   "scene": "Floating lattice 100k",
+   "bodies": 100000,
+   "contacts": 0,
+   "colors": 1,
+   "colorCap": 4,
+   "wallMs": {
+    "0": 0.7279875000000174,
+    "1": 0.7866792000000714,
+    "5": 0.9849583999999595,
+    "10": 1.2226834000000963
+   },
+   "perIterationMs": 0.04917856774193958,
+   "zeroIterationFitMs": 0.7338628540322778,
+   "counts": {
+    "0": {
+     "total": 40,
+     "empty": 4,
+     "passes": 1,
+     "byStage": {
+      "collision": 15,
+      "adjacency": 6,
+      "coloring": 17,
+      "prePasses": 1,
+      "post": 1
+     }
+    },
+    "1": {
+     "total": 45,
+     "empty": 8,
+     "passes": 1,
+     "byStage": {
+      "collision": 15,
+      "adjacency": 6,
+      "coloring": 17,
+      "prePasses": 1,
+      "primal": 4,
+      "dual": 1,
+      "post": 1
+     }
+    },
+    "5": {
+     "total": 65,
+     "empty": 24,
+     "passes": 1,
+     "byStage": {
+      "collision": 15,
+      "adjacency": 6,
+      "coloring": 17,
+      "prePasses": 1,
+      "primal": 20,
+      "dual": 5,
+      "post": 1
+     }
+    },
+    "10": {
+     "total": 90,
+     "empty": 44,
+     "passes": 1,
+     "byStage": {
+      "collision": 15,
+      "adjacency": 6,
+      "coloring": 17,
+      "prePasses": 1,
+      "primal": 40,
+      "dual": 10,
+      "post": 1
+     }
+    }
+   }
+  }
+ ],
+ "directPrimal": [
+  {
+   "scene": "Hanging sheet 2.5k",
+   "iterations": 10,
+   "blocks": 2501,
+   "clashSteps": 0,
+   "overflow": 0,
+   "colorCap": 24,
+   "directWorkgroups": 313,
+   "controlDifferingWords": 0,
+   "directDifferingWords": 0,
+   "wallMs": {
+    "indirect": 4.905991700000231,
+    "direct": 2.422137500000099
+   }
+  },
+  {
+   "scene": "Hanging sheet 10k",
+   "iterations": 10,
+   "blocks": 10001,
+   "clashSteps": 0,
+   "overflow": 0,
+   "colorCap": 24,
+   "directWorkgroups": 626,
+   "controlDifferingWords": 0,
+   "directDifferingWords": 0,
+   "wallMs": {
+    "indirect": 5.268583400000352,
+    "direct": 3.6076124999999593
+   }
+  },
+  {
+   "scene": "Hanging sheet 40k",
+   "iterations": 10,
+   "blocks": 40001,
+   "clashSteps": 0,
+   "overflow": 0,
+   "colorCap": 24,
+   "directWorkgroups": 2048,
+   "controlDifferingWords": 0,
+   "directDifferingWords": 0,
+   "wallMs": {
+    "indirect": 5.581404099999782,
+    "direct": 8.210624999999709
+   }
+  },
+  {
+   "scene": "Wall smash 2k",
+   "iterations": 10,
+   "blocks": 2002,
+   "clashSteps": 0,
+   "overflow": 0,
+   "colorCap": 24,
+   "directWorkgroups": 251,
+   "controlDifferingWords": 0,
+   "directDifferingWords": 0,
+   "wallMs": {
+    "indirect": 2.5561332999997832,
+    "direct": 2.1939166000003754
+   }
+  },
+  {
+   "scene": "Brick ring 9k",
+   "iterations": 4,
+   "blocks": 9132,
+   "clashSteps": 0,
+   "overflow": 0,
+   "colorCap": 24,
+   "directWorkgroups": 571,
+   "controlDifferingWords": 0,
+   "directDifferingWords": 0,
+   "wallMs": {
+    "indirect": 1.621058400000038,
+    "direct": 1.7146374999996623
+   }
+  },
+  {
+   "scene": "Jointed drop 6k",
+   "iterations": 10,
+   "blocks": 6025,
+   "clashSteps": 0,
+   "overflow": 0,
+   "colorCap": 24,
+   "directWorkgroups": 512,
+   "controlDifferingWords": 0,
+   "directDifferingWords": 0,
+   "wallMs": {
+    "indirect": 2.866179099999863,
+    "direct": 2.7591458000002604
+   }
+  }
+ ]
+}
