@@ -264,7 +264,7 @@ export class SolverStorage3D {
     this.stagingBuffer?.destroy();
     this.stagingBuffer = staging;
     this.stagingCapacity = cap;
-    this.geometryArgsBuffer ??= d.createBuffer({ label: 'geometry args 3d', size: GEOMETRY_ARGS_WORDS * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT });
+    this.geometryArgsBuffer ??= d.createBuffer({ label: 'geometry args 3d', size: GEOMETRY_ARGS_WORDS * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_SRC });
   }
 
   /**
