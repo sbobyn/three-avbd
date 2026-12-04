@@ -439,7 +439,10 @@ M4 Max. Nothing here is for the M1 or the GTX 1080.
     loader maps them. A ball joint has no angular row, so it breaks on its pull only. Its
     `torqueArm` is ignored: the World works out its own.
   - Impulses use `applyImpulse(impulse, point)` (N·s at a world point) before step `step`.
-- Worked around: the World loader (`src/scene/world3d.ts`) refuses hull bodies.
+- Worked around: the World loader (`src/scene/world3d.ts`) refuses hull bodies. Later (2026-12-04,
+  `ste-3664-loader-hulls`): the loader takes hulls and the script loads through it. Every per-second row
+  (joints broken, bodies down, drops, roof) is identical at 10 and 11 iterations, so the numbers below
+  stand.
   - The script checks the rest of the file with `worldUnsupported` (hulls relabelled as boxes).
   - It then makes the bodies itself in the loader's order, with `addHull`.
   - Suggested follow-up: hulls in the World loader. That would change two refusal assertions,
