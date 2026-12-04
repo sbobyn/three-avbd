@@ -20,7 +20,9 @@ import { B_ANGVEL, B_POS, B_ROT, B_VEL, BODY_FLOATS, BODY_DISABLED, BODY_COLD } 
 import { COLOR_WG } from '../core/gpu-layout.ts';
 import { decodeHinge, decodeJoint, decodeSwingTwist, type HingeState, type JointState, type SwingTwistState } from '../avbd3d/gpu/joints.ts';
 import { checkJointTuning } from '../avbd3d/gpu/wgsl-joint-tuning.ts';
-import { checkBreakBend, checkHingeLimits, checkHingeMotor, checkSwingLimit, GpuSolver3D, gpuParams3D, unitRotation, type GpuCounters3D, type GpuStepOptions } from '../avbd3d/gpu/solver.ts';
+import { checkBreakBend, checkHingeLimits, checkHingeMotor, checkSwingLimit, GpuSolver3D, gpuParams3D, unitRotation, type GpuCounters3D, type GpuSleep3D, type GpuStepOptions } from '../avbd3d/gpu/solver.ts';
+import { checkSleepParams } from '../avbd3d/gpu/sleeping.ts';
+import { defaultSleep, type SleepParams } from '../avbd3d/ref/sleep.ts';
 import { Particle, Rigid } from '../avbd3d/ref/body.ts';
 import { Capsule } from '../avbd3d/ref/capsule.ts';
 import { Solver } from '../avbd3d/ref/solver.ts';
@@ -132,6 +134,29 @@ export interface WorldOptions {
    * moments are bit-identical either way. Measured on an M4 Max only; docs/API.md "Body-frame inertia".
    */
   bodyFrameInertia?: boolean;
+  /**
+   * Opt-in island sleeping (STE-3332, docs/SLEEPING_AND_DISPATCH_DESIGN.md §5; absent or false: the
+   * World compiles and encodes exactly what it did). `true` is the recommended rule, defaultSleep();
+   * or thresholds of your own (SleepParams: linear and angular speed limits, the time an island must
+   * stay under them, and the S2b options). An island whose bodies all stay still that long falls
+   * asleep whole: it is not integrated, collided or solved, and its poses do not change, until a
+   * contact, a write, a joint, a push or a moving fixed body wakes it (Body.sleeping, Body.wake,
+   * Body.allowSleep). Refused with fixed storage and SDF collisions. Measured on an M4 Max only.
+   */
+  sleep?: boolean | SleepParams;
+}
+
+/** The World's sleep counts as of its last sleep readback (World.sleepStats, World.readSleep). */
+export type SleepStats = Readonly<Omit<GpuSleep3D, 'states'>>;
+
+/** WorldOptions.sleep as the solver takes it (null: off), checked; refused with fixed storage. */
+function worldSleep(options: WorldOptions): SleepParams | null {
+  const s = options.sleep;
+  if (s === undefined || s === false) return null;
+  const params = s === true ? defaultSleep() : s;
+  checkSleepParams(params, 'World.create');
+  if (options.storage?.growth === 'fixed') throw new Error("World.create: sleep is refused with storage.growth 'fixed' (fixed storage budgets no sleep state)");
+  return params;
 }
 
 /** Body slots the buffer holds: `maxBodies`, and with particles room up to a multiple of 256, then the particle region. */
@@ -555,6 +580,7 @@ export class Body {
   private mask: number;
   private isFixed: boolean;
   private isAlive = true;
+  private sleepAllowed = true;
   /** @internal CPU desired state, never a cached GPU pose. */
   enabledState = true;
   /** @internal Last known own observation, frozen before parking/reuse. */
@@ -674,6 +700,37 @@ export class Body {
   }
   get alive(): boolean {
     return this.isAlive;
+  }
+
+  /**
+   * Whether it was asleep at the World's last sleep readback (every 10 steps, or World.readSleep):
+   * the GPU's state as of that step, never a guess, so a body woken or written since still reads
+   * true until the next one. False in a World made without `sleep`, and for a body added since.
+   */
+  get sleeping(): boolean {
+    return this.world.sleepingOf(this);
+  }
+
+  /**
+   * Whether it may fall asleep (default true). false keeps it, and so its island, awake (and wakes
+   * them at the next step). Kept while it is disabled and across reset; without `sleep` it is kept
+   * and has no effect.
+   */
+  get allowSleep(): boolean {
+    return this.sleepAllowed;
+  }
+  set allowSleep(allow: boolean) {
+    this.world.assertLive('Body.allowSleep');
+    if (typeof allow !== 'boolean') throw new TypeError(`Body.allowSleep is true or false, not ${String(allow)}`);
+    if (allow === this.sleepAllowed) return;
+    this.sleepAllowed = allow;
+    this.world.resleep(this);
+  }
+
+  /** Wake its island at the next step (queued like other commands). Without `sleep` nothing sleeps, and it does nothing. */
+  wake(): void {
+    this.world.assertLive('Body.wake');
+    this.world.wakeBody(this);
   }
 
   /** As of the last readback (World.read), or as last set if set since. */
@@ -1269,6 +1326,16 @@ export class World {
   /** The target driving each body, and drives not yet linked in the solver. */
   private readonly drivers = new Map<Body, Target>();
   private readonly pendingDrives = new Set<Body>();
+  /** Bodies to wake, and whose allowSleep goes to the solver, at the next flush (WorldOptions.sleep). */
+  private readonly wakes = new Set<Body>();
+  private readonly resleeps = new Set<Body>();
+  /** Slots the solver keeps awake for the World (Body.allowSleep false), so a reused slot is let go. */
+  private readonly sleepless = new Set<number>();
+  /** The last sleep readback: each slot's state word, the step it describes, its counts. */
+  private sleepStates: Uint32Array | null = null;
+  private sleepStep = -1;
+  private sleepCounts: SleepStats | null = null;
+  private sleepReading: Promise<SleepStats> | null = null;
 
   /** Make a world: `World.create` (async, it may need the renderer's device). */
   private constructor(device: GPUDevice, options: WorldOptions, attribute: THREE.StorageInstancedBufferAttribute | null, buffer: GPUBuffer | undefined, fixed: FixedStoragePlan | null) {
@@ -1281,6 +1348,7 @@ export class World {
     this.maxTargets = options.maxTargets ?? 0;
     // Particles and targets add options only when asked for: a World without them makes the solver it did
     const jointTuning = checkJointTuning(options.joints, 'World.create');
+    const sleep = worldSleep(options);
     this.solver = new GpuSolver3D(device, this.scratch, {
       bodyBuffer: buffer, bodyCapacity: bodySlots(options.maxBodies, this.maxParticles), ...(fixed ? { fixed } : {}),
       // An overflowing step is never silent: adaptive storage holds it until storage grows, fixed counts it (STE-3695)
@@ -1291,6 +1359,7 @@ export class World {
       ...(options.dispatch?.skipRigidPrimal ? { skipRigidPrimal: true } : {}),
       ...(jointTuning ? { joints: jointTuning } : {}),
       ...(options.bodyFrameInertia ? { bodyFrameInertia: true } : {}),
+      ...(sleep ? { sleep } : {}),
     });
     this.solver.lifecyclePending = () => this.resets.size > 0 || this.lifecycleDirty.size > 0;
     Object.assign(this.solver.params, gpuParams3D(), { dt: options.dt ?? 1 / 60, iterations: options.iterations ?? 10 });
@@ -1299,7 +1368,7 @@ export class World {
     this.contactOptions = { pairs: options.maxContactPairs ?? 8192, events: options.maxContactEvents ?? 4096 };
     let pusher: Pusher | undefined;
     try {
-      this.pusher = pusher = new Pusher(device, this.solver.bodyBuffer, fixed ? fixed.bodies : undefined);
+      this.pusher = pusher = new Pusher(device, this.solver.bodyBuffer, fixed ? fixed.bodies : undefined, this.solver.sleepStateBinding);
       // Fixed: every helper made now, at full size, so no step or command allocates later
       // (the ray pipeline too; each raycast still makes its own buffers and bind group)
       if (fixed) {
@@ -1343,6 +1412,7 @@ export class World {
     }
     if (options.contactOverflowGuard !== undefined && typeof options.contactOverflowGuard !== 'boolean') throw new TypeError(`World.create: contactOverflowGuard must be true or false, not ${String(options.contactOverflowGuard)}`);
     if (options.bodyFrameInertia !== undefined && typeof options.bodyFrameInertia !== 'boolean') throw new TypeError(`World.create: bodyFrameInertia must be true or false, not ${String(options.bodyFrameInertia)}`);
+    worldSleep(options);
     for (const key of ['maxParticles', 'maxTargets'] as const) {
       const n = options[key];
       if (n !== undefined && !(Number.isSafeInteger(n) && n >= 0)) throw new Error(`World.create: ${key} must be a nonnegative safe integer`);
@@ -1394,7 +1464,7 @@ export class World {
    * Advanced custom backends have unknown shape support. */
   get capabilities(): Readonly<WorldCapabilities> {
     const backend = this.solver.activeCollisionBackend;
-    return worldCapabilities(deviceCapabilities(this.device), backend ? backend === this.sdfBridge ? 'sdf' : 'custom' : 'standard', this.solver.hulls, this.solver.customShaders, this.fixed !== null && !this.destroyed && !this.gpuError, this.solver.supportsBodyAux, this.solver.supportsNativeSensors, this.maxParticles > 0, this.maxTargets > 0);
+    return worldCapabilities(deviceCapabilities(this.device), backend ? backend === this.sdfBridge ? 'sdf' : 'custom' : 'standard', this.solver.hulls, this.solver.customShaders, this.fixed !== null && !this.destroyed && !this.gpuError, this.solver.supportsBodyAux, this.solver.supportsNativeSensors, this.maxParticles > 0, this.maxTargets > 0, this.solver.sleeping);
   }
 
   /** The resolved storage plan: every fixed capacity and buffer size, or adaptive growth. */
@@ -1479,6 +1549,7 @@ export class World {
    */
   async enableSdfCollisions(bindings: readonly SdfBodyBinding[] = [], params: Partial<CollisionParams> = {}, broadphase: SdfBroadphaseOptions = {}): Promise<void> {
     if(this.destroyed || this.sdfState!=='off') throw new Error('SDF collisions already enabled/preparing, or World destroyed');
+    if (this.solver.sleeping) throw new Error('SDF collisions are refused in a World made with sleep (WorldOptions.sleep): sleeping relies on the built-in broadphase and narrowphase');
     if (this.pendingWorldJoints.length || this.worldJoints.size) throw new Error('Remove world joints before enabling SDF collisions');
     if ([...this.joints, ...this.pendingJoints].some((j) => j.type === 'hinge')) throw new Error('Remove hinges before enabling SDF collisions: SDF collisions do not support hinges');
     if ([...this.joints, ...this.pendingJoints].some((j) => j.swingTwist)) throw new Error('Remove ball joints with swing-twist limits before enabling SDF collisions: SDF collisions do not support them');
@@ -2076,6 +2147,9 @@ export class World {
     body.target = null;
     body.written = ++this.writes;
     assignBodyPatch(body.state, body.revisions, patch, body.written);
+    // A fixed body set somewhere else: what slept on it may have lost its support, and the GPU's
+    // probe sees only where it lands (moveTo slides it instead, and the sleep passes follow it)
+    if (this.solver.sleeping && body.fixed && !fixed && (patch.position || patch.rotation)) this.solver.wakeAll();
     if (this.staged(body)) return;
     const pending = this.patches.get(body) ?? { fields: new Set<BodyField>(), fixed: false };
     for (const field of bodyFields) if (patch[field]) pending.fields.add(field);
@@ -2104,6 +2178,12 @@ export class World {
     this.impulses.delete(body);
     this.forces.delete(body);
     this.slots[body.index] = null;
+    // A slot the World kept awake for it is let go (the next occupant's allowSleep is its own)
+    this.wakes.delete(body);
+    this.resleeps.delete(body);
+    if (this.sleepless.delete(body.index)) this.solver.setAllowSleep([body.index], true);
+    // A fixed body removed: what slept on it wakes (its record is parked far off, where no probe finds them)
+    if (this.solver.sleeping && body.fixed) this.solver.wakeAll();
     this.retiredBodies.retire(body, this.steps);
     this.reporting.delete(body);
     this.rewatches.add(body.index);
@@ -2417,7 +2497,74 @@ export class World {
   /** @internal Body.reportContacts. */
   rewatch(body: Body): void {
     assertOwner(this, body);
-    if (body.alive) this.rewatches.add(body.index);
+    if (!body.alive) return;
+    this.rewatches.add(body.index);
+    // Asleep, its pairs are not in the step's contacts: it wakes, so they are reported from the next step
+    if (this.solver.sleeping) this.wakes.add(body);
+  }
+
+  // --- Sleeping (WorldOptions.sleep) -------------------------------------------------------------
+
+  /** @internal Body.sleeping: its slot's state at the last sleep readback, if that read covered it. */
+  sleepingOf(body: Body): boolean {
+    const states = this.sleepStates;
+    if (!states || !body.alive || body.addedAt > this.sleepStep || body.index >= states.length) return false;
+    return GpuSolver3D.asleep(states, body.index);
+  }
+
+  /** @internal Body.wake. */
+  wakeBody(body: Body): void {
+    assertOwner(this, body);
+    if (this.solver.sleeping && body.alive) this.wakes.add(body);
+  }
+
+  /** @internal Body.allowSleep. */
+  resleep(body: Body): void {
+    assertOwner(this, body);
+    if (this.solver.sleeping && body.alive) this.resleeps.add(body);
+  }
+
+  /** The sleep counts of the last sleep readback (every 10 steps, or readSleep); null before one, or without sleep. */
+  get sleepStats(): SleepStats | null {
+    return this.sleepCounts;
+  }
+
+  /**
+   * Read the sleep state now (after the steps submitted so far): Body.sleeping and sleepStats then
+   * describe it. The World also reads it with the counters every 10 steps; a read that finds every
+   * body asleep and nothing changed lets the next steps go unencoded until something changes.
+   */
+  async readSleep(): Promise<SleepStats> {
+    this.assertLive('readSleep');
+    if (!this.solver.sleeping) throw new Error('World.readSleep: made without sleep (WorldOptions.sleep)');
+    const issued = this.steps;
+    const read = await this.solver.readSleep({ states: true });
+    const { states, ...rest } = read;
+    const counts: SleepStats = Object.freeze(rest);
+    // A read issued before one already landed never replaces it
+    if (!this.destroyed && issued >= this.sleepStep) {
+      this.sleepStates = states!;
+      this.sleepStep = issued;
+      this.sleepCounts = counts;
+    }
+    return counts;
+  }
+
+  /** Queued wakes and allowSleep changes, into the solver (after the bodies are in it). */
+  private flushSleep(): void {
+    const wake = [...this.wakes].filter((b) => b.alive).map((b) => b.index);
+    this.wakes.clear();
+    if (wake.length) this.solver.wake(wake);
+    for (const b of this.resleeps) {
+      if (!b.alive) continue;
+      if (b.allowSleep) {
+        if (this.sleepless.delete(b.index)) this.solver.setAllowSleep([b.index], true);
+      } else if (!this.sleepless.has(b.index)) {
+        this.sleepless.add(b.index);
+        this.solver.setAllowSleep([b.index], false);
+      }
+    }
+    this.resleeps.clear();
   }
 
   /** @internal Joint.remove. */
@@ -3241,6 +3388,15 @@ export class World {
       });
       void settled.finally(()=>{this.adapting=false;});
     }
+    if (this.solver.sleeping && this.steps % ADAPT_EVERY === 0 && !this.sleepReading) {
+      // Sleep states with the counters (ADAPT_EVERY steps): Body.sleeping, and quiescence engages
+      const reading = this.readSleep();
+      this.sleepReading = reading;
+      void reading.then(() => { this.sleepReading = null; }, (error) => {
+        this.sleepReading = null;
+        if (!this.destroyed) this.gpuError ??= error instanceof Error ? error : new Error(String(error));
+      });
+    }
     if (this.readbackEvery > 0 && this.steps % this.readbackEvery === 0 && !this.reading) {
       // A listener's error is the application's, not the GPU's: reported, and the world goes on
       void this.beginRead(this.tracked ?? undefined).then((outcome) => {
@@ -3332,6 +3488,8 @@ export class World {
       all.set(body.index, p);
     }
     this.pusher.apply(all);
+    // A pushed body wakes at this step's start (the pushes read a sleeping body's kept mass)
+    if (this.solver.sleeping) this.solver.wake([...all.keys()]);
     for (const body of this.impulses.keys()) if (body.enabled) this.impulses.delete(body);
   }
 
@@ -3524,6 +3682,7 @@ export class World {
       this.solver.linkTarget(target.index, { body: body.index }, target.drives.get(body));
       this.pendingDrives.delete(body);
     }
+    if (this.wakes.size || this.resleeps.size) this.flushSleep();
   }
 
   /**
@@ -3537,7 +3696,10 @@ export class World {
     }
     if (!this.sliding.size) return;
     this.mover ??= new BodyMover(this.device, this.solver.bodyBuffer, this.maxBodies);
-    this.mover.apply([...this.sliding].filter(([body]) => body.enabled).map(([body, left]) => ({ index: body.index, ...body.target!, left, dt: this.dt })));
+    const sliding = [...this.sliding].filter(([body]) => body.enabled);
+    this.mover.apply(sliding.map(([body, left]) => ({ index: body.index, ...body.target!, left, dt: this.dt })));
+    // (The sleep passes find a fixed body moving by its velocity; this marks the step as changing something)
+    if (this.solver.sleeping && sliding.length) this.solver.wake(sliding.map(([body]) => body.index));
   }
 
   /** Cleanup is queued after the arrival step, never before its contact response. */

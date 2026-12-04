@@ -2,6 +2,57 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-03 — GPU sleeping through the World (S3 part 2, STE-3332)
+
+`tests-gpu/world-sleeping.gpu.test.ts` (bounds stated in each case before measuring) and
+`scripts/sleep-world.ts` (payoff); `World.create({ sleep: true })` (defaultSleep()), World defaults
+(dt 1/60, 10 iterations, y up); M4 Max only (Dawn/Metal; no claim for the M1 or GTX 1080), with
+other sessions' GPU work running at times.
+
+- **Through the World:** a 5-box column asleep at step 50 (stated: within 300); `Body.sleeping`
+  true for all; 60 further steps leave every pose the same to the bit and every velocity 0, and at
+  least 50 of them are not encoded (the World's own sleep read makes it quiescent); a query
+  snapshot's ray and overlap find the sleeping boxes where `read()` has them.
+- **Every World command wakes the island and takes effect** (22 commands on a sleeping column; the
+  island awake two steps later, the command's effect checked): `wake`, impulse (2 N·s on a 1 kg box:
+  vx > 1 m/s, not lost to the sleeping record's zero mass), angular impulse, force, `set` velocity
+  and position, `reset`, the bottom box removed or disabled, the ground's collision groups, the
+  ground removed, set elsewhere or made dynamic, gravity scale, damping, sensor, `reportContacts` (on
+  a box and on the ground), `wake` on the ground, `allowSleep = false` (still awake 4 s later, asleep
+  again once allowed), a joint or a world joint to a sleeping box, the World's gravity, a fixed paddle
+  moved in with `moveTo`, a box dropped on it. Found and fixed on the way: a fixed body's filter
+  change (and its removal, and a teleport) left what slept on it asleep in mid-air.
+- **Warm wake and determinism:** a column woken by an impulse after 1 or 40 asleep steps follows
+  the same 90 steps to the bit; two Worlds of the same commands give the same sleep step and poses.
+- **Static meshes:** three spheres on a 20 × 20 cell mesh floor asleep at step 40 with their 3 mesh
+  manifolds parked; frozen to the bit for 60 steps; one woken with `wake` moved 0.000 mm in 60
+  steps (stated: under 2 mm); a sphere dropped on another wakes it and not the third; a rolled sphere
+  woken after 1 or 40 asleep steps follows the same 120 steps to the bit.
+- **Particles and cloth:** after 600 steps a box with a particle resting on it and a box draped
+  by a 9 × 9-vertex cloth are awake and the lone box asleep: 84 awake (the 81 cloth particles, the
+  particle and the two boxes), 1 asleep.
+- **Contact events (S4 not done):** a reporting ground and a box: begin at landing, end when the
+  box falls asleep, begin again when it is woken still touching.
+
+**Payoff** (`scripts/sleep-world.ts`: three Worlds of the seeded pile, y up, stepped by
+`World.step` with their own readbacks every 10 steps; 3,600 steps of lead-in, then 5 rounds of 3
+batches of 30 steps interleaved, queue drained around each; median of the 15 batch means, spread
+min–max; dispatches of one step ten steps into a batch):
+
+| Pile | World | ms/step | spread | of off | dispatches (indirect, empty) |
+|---|---|---|---|---|---|
+| 10,000 boxes (asleep at step 2,910) | off | 1.749 | 1.736–1.759 | 1.000 | 137 (104, 20) |
+| | on, nothing asleep (allowSleep false) | 1.857 | 1.846–1.905 | 1.062 | 152 (109, 24) |
+| | on, all asleep | 0.006 | 0.005–0.010 | 0.003 | 0 |
+| 1,000 boxes (asleep at step 690) | off | 1.147 | 1.140–1.156 | 1.000 | 125 (94, 20) |
+| | on, nothing asleep | 1.206 | 1.190–1.374 | 1.051 | 140 (99, 24) |
+| | on, all asleep | 0.006 | 0.005–0.007 | 0.005 | 0 |
+
+The asleep Worlds encoded none of their 450 timed steps: what is left is `World.step`'s host work
+and its readbacks every 10 steps. With nothing asleep the stage costs 5–6 % (15 dispatches a step).
+Part 1's "asleep but encoded" case (one body awake elsewhere: 0.27–0.31× at 10k) is what a World
+pays while anything at all is awake or changing.
+
 ## 2026-12-03 — Static meshes: sphere and particle contacts match an f64 oracle, no ghost bumps (STE-3343 WC-4)
 
 What was run: `tests-gpu/static-mesh.gpu.test.ts` through `World.addStaticMesh` (M4 Max, Dawn/Metal, other

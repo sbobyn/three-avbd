@@ -936,6 +936,52 @@ the query snapshot's view of sleeping bodies. Compaction (§4.9, S6) is not star
   quiescent, nothing encoded.
 - *Reference bugs found:* none.
 
+**S3 part 2 progress (2026-12-03, branch `ste-3332-s3-world-sleep` from `main` `4f90688`, where part
+1 merged as PR #176; M4 Max only; numbers in `FINDINGS.md`, 2026-12-03 "GPU sleeping through the
+World"):** the `World` API of §5 on part 1's solver stage. **Remaining:** contact and sensor events
+across sleep (§4.7, S4) and compaction (§4.9, S6).
+
+- *API.* `WorldOptions.sleep` (`true`: `defaultSleep()`; or `SleepParams`), `Body.sleeping`,
+  `Body.wake()`, `Body.allowSleep`, `World.readSleep()` and `World.sleepStats`,
+  `capabilities.nativeSleeping` (`boolean` now). Left out of §5's sketch as not needed:
+  `world.awake` (Body.sleeping and the per-slot states the World reads answer it) and
+  `onSleep`/`onWake`; `world.wakeAll()` is not in §5 and was not added (the solver keeps it).
+  `defaultSleep` is not a runtime export of the entry (its export list is pinned by an existing
+  test): `sleep: true` is that rule.
+- *Readback.* The World reads the sleep header and one state word per body slot with its counters
+  every 10 steps (nothing more without `sleep`). `Body.sleeping` is that read, never a guess: a body
+  woken since reads true until the next read, one added since false. The read also makes the solver
+  quiescent when it finds nothing awake or changed, so a sleeping World's `step()` encodes nothing.
+- *Wakes (decisions where §5 was silent).* World commands reach the solver's part-1 hooks (writes,
+  lifecycle, filters, aux, sensor flags, joints, world joints, targets, parameters) except three, now
+  covered: (1) impulses and forces run in the World's push pass before the step, which read a
+  sleeping record's mass 0 and dropped the push: with `sleep` the push module (a variant, compiled
+  only then; the default text is unchanged) binds the sleep state and reads the kept mass, and the
+  pushed bodies are woken; a body under a standing force is woken every step, so it stays awake.
+  (2) `moveTo` slides a fixed body by its velocity, which the end-of-step probe follows; the World
+  marks the step as changing something, so a quiescent World steps. (3) A change to a fixed body that
+  sleeping bodies rest on (collision groups, aux, sensor flag, `reportContacts`, `wake`) now probes
+  them (`R_PROBE` with the wake); a fixed body set somewhere else or removed wakes every island,
+  because the probe sees only where its record lands (an old-pose probe would need the record before
+  the host's write: a follow-up if teleported kinematics in sleeping Worlds matter).
+  `reportContacts` set on a body wakes it, so its pairs are live the next step.
+- *Static meshes* (landed on `main` at `6eafcf6` after part 1 branched). Supported, not refused:
+  mesh contacts are emitted into the step's manifold list as the narrowphase's are, so a body resting
+  on a mesh is a body resting on a fixed body (its pair with the mesh is not generated while it
+  sleeps, its mesh manifolds are parked and put back with the rest), and tests show sleep, frozen
+  poses, warm wake and wake on contact on a mesh floor. *Particles and cloth* never sleep and keep
+  what they touch or are attached to awake (part 1's rule), now tested through `addParticles` and
+  `addCloth`.
+- *Reads.* `read()` gives a sleeping body's frozen pose and zero velocities; `querySnapshot()` the
+  same poses, so its queries find sleeping bodies where they sleep.
+- *Events (S4 left).* A sleeping pair is absent from the step's manifolds, so the contact watch ends
+  it when its island falls asleep and begins it again when it wakes still touching. Holding it would
+  need the watch to know a pair's slots and sleep state in its `ended` pass (its sets hold lifetime
+  IDs) or to insert parked pairs (sensor manifolds are not parked, nor anything without warm wake):
+  not clean in this PR. The contract is tested as it stands.
+- *Binding budget.* The push variant has 3 storage buffers (bodies, pushes, sleep state) and its
+  uniform; part 1's layouts are unchanged.
+
 S1, D1 and D2 are independent and each ships alone. G5's other dependencies (K3 motors, G4 CCD,
 `FEATURE_PARITY_ROADMAP.md:597`) matter for S3 onward: a motor drives a body forever (keeps its
 island awake), and speculative contacts add pairs before contact, which the island graph should
