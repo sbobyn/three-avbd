@@ -53,6 +53,14 @@ export interface BendingOptions {
   stiffness: number;
 }
 
+export interface AeroOptions {
+  /**
+   * The scale on the World's air pressure coefficient (World.wind.pressure, ½ρC_d) for each triangle:
+   * 1 (default) is a flat plate's. Finite and above 0.
+   */
+  drag?: number;
+}
+
 export interface AttachOptions {
   /**
    * Where the particle is held, in the frame of what it is attached to: a target's or a body's
@@ -304,6 +312,60 @@ export class BendingElements {
   remove(): void {
     if (this.state !== 'held') return;
     this.world.removeBending(this);
+  }
+  /** @internal */
+  markRemoved(): void {
+    this.state = 'removed';
+  }
+}
+
+/**
+ * Aerodynamic triangles (World.addAero, STE-3653 D3-5): each pushed by the World's wind with pressure
+ * drag along its normal and skin friction along it, a third on each vertex.
+ */
+export class AeroElements {
+  readonly world: World;
+  readonly set: ParticleSet;
+  readonly count: number;
+  /** The scale on the wind's pressure coefficient. */
+  readonly drag: number;
+  /** @internal Each triangle's particles in the set (3 a triangle). */
+  readonly triangles: Uint32Array;
+  /** @internal Solver slots once placed (empty until the next step). */
+  slots: number[] = [];
+  private state: 'held' | 'removed' = 'held';
+  private on = true;
+
+  /** @internal Made by World.addAero. */
+  constructor(world: World, set: ParticleSet, triangles: Uint32Array, drag: number) {
+    this.world = world;
+    this.set = set;
+    this.triangles = triangles;
+    this.count = triangles.length / 3;
+    this.drag = drag;
+  }
+
+  /** Still in the world (not removed, nor its particles). */
+  get holding(): boolean {
+    return this.state === 'held' && !this.world.isDestroyed;
+  }
+  /** Acting (holding and not disabled). */
+  get enabled(): boolean {
+    return this.holding && this.on;
+  }
+  /** Stop them acting (they stay in place) or start them again, from the next step. */
+  setEnabled(enabled: boolean): void {
+    if (typeof enabled !== 'boolean') throw new TypeError('AeroElements.setEnabled: enabled must be boolean');
+    this.world.enableAero(this, enabled);
+  }
+  /** @internal */
+  setOn(on: boolean): void {
+    this.on = on;
+  }
+  /** Take them out of the world. */
+  remove(): void {
+    if (this.state !== 'held') return;
+    this.world.removeAero(this);
   }
   /** @internal */
   markRemoved(): void {

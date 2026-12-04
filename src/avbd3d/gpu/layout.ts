@@ -309,6 +309,21 @@ export const J_BEND_C = J_RB;
 export const J_BEND_ENDS = J_REST_START;
 
 /**
+ * Aerodynamic triangles (STE-3653, D3-5, docs/CLOTH_DESIGN.md §5.5; ../ref/aero.ts Aero;
+ * ./wgsl-aero.ts): one element per triangle of a cloth, on three particles, pushed by the wind
+ * (Params.wind, gust) with pressure drag along its normal and skin friction along it. Its record is
+ * the Joint record:
+ * - info (T_AERO, x0, x1, 0): the first two endpoints as any element's
+ * - J_AERO_ENDS (restStart.x, .y): x2 as a float of its slot (as T_BEND's), then -1 (no fourth)
+ * - J_AERO_DRAG (penLin.w): the drag scale on the wind's pressure coefficient; 0: off
+ * Every other word is 0. An external force: no λ and no penalty, only the particle primal reads it.
+ * A solver holding one compiles the four-endpoint (bending) variants and the aero rows.
+ */
+export const T_AERO = 7;
+export const J_AERO_DRAG = J_PEN_LIN + 3;
+export const J_AERO_ENDS = J_REST_START;
+
+/**
  * Kinematic targets (docs/DEFORMABLES_DESIGN.md §4, D1-6): one 16-float record per target, written
  * from outside the solver (GpuSolver3D.writeTargets, or a pass of the application's own on
  * buffers().targets) and read on the GPU only by applyTargets (./wgsl-targets.ts), before the

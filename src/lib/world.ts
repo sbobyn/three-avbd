@@ -46,7 +46,7 @@ import type { CollisionParams } from '../avbd3d/ref/sdf/manifold.ts';
 import { packMatrices, packPoses } from './target-poses.ts';
 import { SkeletonBinding, type SkeletonBindingOptions } from './skeleton-binding.ts';
 import { buildCloth, type Cloth, type ClothOptions } from './cloth.ts';
-import { Attachment, BendingElements, DistanceConstraints, ParticleSet, Target, TargetGroup, type AttachmentInfluence, type AttachOptions, type BendingOptions, type DistanceEnd, type DistanceOptions, type ParticleOptions, type PlacedEnd, type Skin, type TargetPose } from './particles.ts';
+import { AeroElements, Attachment, BendingElements, DistanceConstraints, ParticleSet, Target, TargetGroup, type AeroOptions, type AttachmentInfluence, type AttachOptions, type BendingOptions, type DistanceEnd, type DistanceOptions, type ParticleOptions, type PlacedEnd, type Skin, type TargetPose } from './particles.ts';
 
 export type Vec3 = [number, number, number];
 /** A unit quaternion, x y z w (as THREE.Quaternion's toArray). */
@@ -1342,6 +1342,8 @@ export class World {
   private pendingDistances: DistanceConstraints[] = [];
   private readonly distances = new Set<DistanceConstraints>();
   private pendingBends: BendingElements[] = [];
+  private pendingAeros: AeroElements[] = [];
+  private readonly aeros = new Set<AeroElements>();
   private readonly bends = new Set<BendingElements>();
   private pendingAttachments: Attachment[] = [];
   private readonly attachments = new Set<Attachment>();
@@ -1555,6 +1557,28 @@ export class World {
     const p = this.solver.params;
     p.gravity = -size;
     if (size > 0) p.up = [-g[0] / size, -g[1] / size, -g[2] / size];
+  }
+  /**
+   * The wind (2026-12-04, STE-3653 D3-5): `velocity` (m/s, world axes), `gust` (a fraction of its
+   * speed: travelling gusts along, across and up, default 0.4) and `pressure` (½ρC_d of the air,
+   * kg/m³, default 0.72, a flat plate in air). Felt by aero elements (addAero, addCloth's `aero`)
+   * only. Default still air. Setting merges the fields given; each is checked (finite; gust and
+   * pressure at least 0).
+   */
+  get wind(): { velocity: Vec3; gust: number; pressure: number } {
+    const p = this.solver.params;
+    return { velocity: [p.windSpeed * Math.cos(p.windAngle), p.windSpeed * Math.sin(p.windAngle), p.windZ], gust: p.windGust, pressure: p.windPressure };
+  }
+  set wind(value: { velocity?: Vec3; gust?: number; pressure?: number }) {
+    if (value === null || typeof value !== 'object') throw new TypeError('World.wind: { velocity?, gust?, pressure? }');
+    const { velocity, gust, pressure } = value;
+    if (velocity !== undefined && !(Array.isArray(velocity) && velocity.length === 3 && velocity.every((v) => typeof v === 'number' && Number.isFinite(Math.fround(v))))) throw new TypeError('World.wind: velocity is three finite numbers (m/s)');
+    if (gust !== undefined && !(typeof gust === 'number' && gust >= 0 && Number.isFinite(Math.fround(gust)))) throw new RangeError('World.wind: gust is finite and at least 0');
+    if (pressure !== undefined && !(typeof pressure === 'number' && pressure >= 0 && Number.isFinite(Math.fround(pressure)))) throw new RangeError('World.wind: pressure is finite and at least 0 (kg/m³)');
+    const p = this.solver.params;
+    if (velocity) Object.assign(p, { windSpeed: Math.hypot(velocity[0], velocity[1]), windAngle: Math.atan2(velocity[1], velocity[0]), windZ: velocity[2] });
+    if (gust !== undefined) p.windGust = gust;
+    if (pressure !== undefined) p.windPressure = pressure;
   }
   get dt(): number {
     return this.solver.params.dt;
@@ -2794,6 +2818,7 @@ export class World {
     const touches = (e: PlacedEnd) => 'set' in e && e.set === set;
     for (const d of [...this.distances, ...this.pendingDistances]) if (d.ends.some(([a, b]) => touches(a) || touches(b))) d.remove();
     for (const b of [...this.bends, ...this.pendingBends]) if (b.set === set) b.remove();
+    for (const e of [...this.aeros, ...this.pendingAeros]) if (e.set === set) e.remove();
     for (const a of [...this.attachments, ...this.pendingAttachments]) if (a.set === set) a.remove();
     set.markRemoved();
     this.liveSets.delete(set);
@@ -2916,6 +2941,58 @@ export class World {
     const bending = new BendingElements(this, set, Uint32Array.from(flat), K, c, stiffness);
     this.pendingBends.push(bending);
     return bending;
+  }
+
+  /**
+   * Aerodynamic triangles (2026-12-04, STE-3653 D3-5, docs/CLOTH_DESIGN.md §5.5): one per triangle of
+   * a mesh on `set`, three particle indices each (flat, or [i, j, k] each). Each is pushed by the
+   * World's wind (World.wind) less its own mean velocity: pressure drag ½ρC_d A (n·u)|n·u| along its
+   * normal and 6% skin friction along it (the sail's model), a third on each vertex, with an implicit
+   * damping block so strong wind on light cloth stays stable. `drag` scales the wind's pressure
+   * coefficient. Opt-in: the World compiles the aero variants (with the four-endpoint ones) at the
+   * first call; refused where bending is (sleep, fixed storage). Placed at the next step. Measured on
+   * the M4 Max only (docs/FINDINGS.md).
+   */
+  addAero(set: ParticleSet, triangles: ArrayLike<number> | readonly (readonly [number, number, number])[], options: AeroOptions = {}): AeroElements {
+    const what = 'addAero';
+    this.assertLive(what);
+    if (!this.maxParticles) throw new Error(`World.${what}: this World has no particle region: create it with maxParticles`);
+    if (!(set instanceof ParticleSet)) throw new TypeError(`${what}: set is a ParticleSet`);
+    const flat: number[] = [];
+    if (triangles == null || typeof triangles.length !== 'number') throw new TypeError(`${what}: triangles are particle indices, [i, j, k] each or flat`);
+    for (let n = 0; n < triangles.length; n++) {
+      const item = triangles[n];
+      if (typeof item === 'number') flat.push(item);
+      else if (Array.isArray(item) && item.length === 3) flat.push(...(item as number[]));
+      else throw new TypeError(`${what}: triangles are particle indices, [i, j, k] each or flat`);
+    }
+    if (!flat.length || flat.length % 3) throw new RangeError(`${what}: at least one triangle, three indices each`);
+    if (options === null || typeof options !== 'object') throw new TypeError(`${what}: options are { drag? }`);
+    const drag = options.drag ?? 1;
+    if (typeof drag !== 'number' || !(drag > 0) || !Number.isFinite(Math.fround(drag))) throw new RangeError(`${what}: drag is finite and above 0, not ${String(drag)}`);
+    for (const i of flat) this.checkParticle(set, i, what);
+    for (let e = 0; e < flat.length / 3; e++) if (new Set(flat.slice(3 * e, 3 * e + 3)).size !== 3) throw new Error(`${what}: triangle ${e}: three different particles`);
+    // The variant now, so a World that cannot hold it says so at the call
+    this.solver.enableAero();
+    const aero = new AeroElements(this, set, Uint32Array.from(flat), drag);
+    this.pendingAeros.push(aero);
+    return aero;
+  }
+
+  /** @internal AeroElements.setEnabled. */
+  enableAero(aero: AeroElements, on: boolean): void {
+    this.assertLive('AeroElements.setEnabled');
+    if (!aero.holding || aero.world !== this) throw new Error('AeroElements.setEnabled: they were removed');
+    aero.setOn(on);
+    if (aero.slots.length) this.solver.setAeroDrag(aero.slots, on ? aero.drag : 0);
+  }
+
+  /** @internal AeroElements.remove. */
+  removeAero(aero: AeroElements): void {
+    this.assertLive('AeroElements.remove');
+    aero.markRemoved();
+    this.pendingAeros = this.pendingAeros.filter((e) => e !== aero);
+    if (this.aeros.delete(aero)) this.solver.releaseJoints(aero.slots);
   }
 
   /** @internal BendingElements.setEnabled. */
@@ -3413,6 +3490,18 @@ export class World {
         }));
         b.slots = this.solver.appendBends(specs);
         this.bends.add(b);
+      }
+    }
+    if (this.pendingAeros.length) {
+      const pending = this.pendingAeros;
+      this.pendingAeros = [];
+      for (const e of pending) {
+        const specs = Array.from({ length: e.count }, (_, t) => ({
+          x: Array.from(e.triangles.subarray(3 * t, 3 * t + 3), (i) => slot(e.set, i)),
+          drag: e.enabled ? e.drag : 0,
+        }));
+        e.slots = this.solver.appendAeros(specs);
+        this.aeros.add(e);
       }
     }
     if (this.pendingAttachments.length) {
@@ -4218,6 +4307,7 @@ export class World {
     this.worldRetargets.clear();
     this.pendingDistances = [];
     this.pendingBends = [];
+    this.pendingAeros = [];
     this.pendingAttachments = [];
     this.particleWrites.clear();
     this.targetWrites.clear();

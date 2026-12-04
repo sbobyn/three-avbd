@@ -317,6 +317,13 @@ export const ENTRIES: Entry[] = [
     limits: 'Starts at 4,000 bodies. Boxes and hulls do not collide with heightfields yet, so the pour is spheres and capsules. Not yet checked in a browser.',
   },
   {
+    id: 'flag-field', title: 'Flag field', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
+    description: 'Flags on poles in gusty wind, 1 to 1,024 of them: one cloth with aerodynamic triangles pushed by World.wind, a 2% strain limit, drawn straight from the solver.',
+    href: './flag-field.html', source: 'examples/flag-field.ts', thumb: 'flag-field.svg', thumbKind: 'illustration',
+    thumbAlt: 'Rows of coloured flags on thin poles streaming sideways in the wind over green ground',
+    limits: 'Starts at 16 flags. Flags do not collide with each other or their poles, and there is no lift. The largest counts are slow. Not yet checked in a browser.',
+  },
+  {
     id: 'body-lifecycle', title: 'Body lifecycle', group: 'library', kind: 'headless', engines: ['avbd'], requires: 'webgpu',
     description: 'Enable, disable, reset and remove bodies, and watch a freed slot get reused. Prints the result; nothing is drawn.',
     href: './body-lifecycle.html', source: 'examples/body-lifecycle.ts', thumb: 'body-lifecycle.svg', thumbKind: 'illustration',

@@ -25,6 +25,7 @@ import { CollisionStage3D, type CollisionInput } from './collision-stage.ts';
 import type { Rigid } from '../ref/body.ts';
 import { DistanceConstraint, IgnoreCollision, Joint, Spring } from '../ref/forces.ts';
 import { Hinge } from '../ref/hinge.ts';
+import { Aero } from '../ref/aero.ts';
 import { QuadraticBending } from '../ref/bending.ts';
 import { SwingTwist } from '../ref/swing-twist.ts';
 import { Manifold } from '../ref/manifold.ts';
@@ -32,7 +33,7 @@ import { defaultParams, type Solver, type SolverParams } from '../ref/solver.ts'
 import {
   BODY_DIRTY, BODY_DISABLED, BODY_COLD, ARGS_ITEMS_3D, B_ANGVEL, B_INERTIAL_POS, B_INERTIAL_ROT, B_INITIAL_POS, B_INITIAL_ROT, B_MOMENT, B_POS, B_ROT, B_SIZE, B_VEL, BODY_FLOATS,
   C_CLASHING_COLORS, C_HELD_STEPS, C_MANIFOLDS, C_OVERFLOW_STEPS, C_TAIL_BODIES, CONTACT_WORDS, FLAG_DEEPEST_BOX_WITNESS, FLAG_FACE_BIAS, FLAG_SPARSE_COLORS, FLAG_MASS_PENALTY, FLAG_MATCH_NEAREST, FLAG_REUSE_CONTACTS, FLAG_REUSE_MANIFOLDS, FLAG_START_AT_REST, J_C0_ANG, J_C0_LIN, J_LAM_ANG, K_LAM, K_PEN, K_RA, K_RB, M_GEO, MANIFOLD_WORDS, SDF_ROLLING_BIT, SPARSE_COLOR_START, STICK_BIT,
-  J_BEND_C, J_BEND_ENDS, J_BEND_K, J_BEND_PENALTY, J_BEND_STIFFNESS, J_BREAK_BEND, J_DIST_C0, J_DIST_LAMBDA, J_DIST_LIMIT, J_DIST_LIMIT_PENALTY, J_DIST_PENALTY, J_DIST_REST, J_DIST_STIFFNESS, J_LAM_LIN, J_PEN_ANG, J_PEN_LIN, J_RA, J_RB, J_REST, J_REST_START, J_YIELD, JOINT_FLOATS, PARAM_WORDS, PRELUDE_3D, SHAPE_BOX, SHAPE_CAPSULE, SHAPE_HULL, SHAPE_PARTICLE, SHAPE_SAIL, SHAPE_SPHERE, T_BEND, T_DISTANCE, T_JOINT, T_SPRING,
+  J_AERO_DRAG, J_AERO_ENDS, J_BEND_C, J_BEND_ENDS, J_BEND_K, J_BEND_PENALTY, J_BEND_STIFFNESS, J_BREAK_BEND, J_DIST_C0, J_DIST_LAMBDA, J_DIST_LIMIT, J_DIST_LIMIT_PENALTY, J_DIST_PENALTY, J_DIST_REST, J_DIST_STIFFNESS, J_LAM_LIN, J_PEN_ANG, J_PEN_LIN, J_RA, J_RB, J_REST, J_REST_START, J_YIELD, JOINT_FLOATS, PARAM_WORDS, PRELUDE_3D, SHAPE_BOX, SHAPE_CAPSULE, SHAPE_HULL, SHAPE_PARTICLE, SHAPE_SAIL, SHAPE_SPHERE, T_AERO, T_BEND, T_DISTANCE, T_JOINT, T_SPRING,
   T_SWING_TWIST, J_ST_FRAME, J_ST_SWING, J_ST_SWING_LAMBDA, J_ST_SWING_PENALTY, J_ST_SWING_Y, J_ST_SWING_Z, J_ST_TWIST, J_ST_TWIST_LAMBDA, J_ST_TWIST_LOWER, J_ST_TWIST_PENALTY, J_ST_TWIST_UPPER,
   T_HINGE, J_HINGE_ANGLE, J_HINGE_AXIS, J_HINGE_LIMIT_LAMBDA, J_HINGE_LIMIT_PENALTY, J_HINGE_LOWER, J_HINGE_MOTOR_LAMBDA, J_HINGE_MOTOR_MAX_TORQUE, J_HINGE_MOTOR_PENALTY, J_HINGE_MOTOR_SPEED, J_HINGE_UPPER, J_HINGE_ANGULAR_VELOCITY,
   IA_PCOLOR,
@@ -44,6 +45,7 @@ import { rotate, vec3 } from '../ref/math.ts';
 import { solveBodyAuxWGSL, sensorProofSolveWGSL, solveWGSLFor, type DistanceCode } from './wgsl-solve.ts';
 import { checkJointTuning, tuneJointsWGSL, type JointTuning } from './wgsl-joint-tuning.ts';
 import { limitSolveWGSL } from './wgsl-strain-limit.ts';
+import { aeroTopologyWGSL } from './wgsl-aero.ts';
 import { bendSolveWGSL, bendTopologyWGSL } from './wgsl-bending.ts';
 import { bodyFrameInertiaWGSL } from './wgsl-body-inertia.ts';
 import { LARGE_FACTOR, largestSmall } from './radii.ts';
@@ -224,10 +226,10 @@ export function checkBreakBend(angle: number, what: string): void {
   if (angle !== Infinity && !(angle >= 0 && angle <= Math.PI)) throw new Error(`${what}: breakBend is an angle from 0 to π (rad), not ${angle}`);
 }
 
-/** The reference's forces the joint table holds (T_JOINT, T_SPRING, T_DISTANCE, T_HINGE, T_SWING_TWIST, T_BEND), in creation order. */
-type TableForce = Joint | Spring | DistanceConstraint | Hinge | SwingTwist | QuadraticBending;
+/** The reference's forces the joint table holds (T_JOINT, T_SPRING, T_DISTANCE, T_HINGE, T_SWING_TWIST, T_BEND, T_AERO), in creation order. */
+type TableForce = Joint | Spring | DistanceConstraint | Hinge | SwingTwist | QuadraticBending | Aero;
 const tableForce = (f: unknown): f is TableForce =>
-  f instanceof Joint || f instanceof Spring || f instanceof DistanceConstraint || f instanceof Hinge || f instanceof SwingTwist || f instanceof QuadraticBending;
+  f instanceof Joint || f instanceof Spring || f instanceof DistanceConstraint || f instanceof Hinge || f instanceof SwingTwist || f instanceof QuadraticBending || f instanceof Aero;
 
 /**
  * The distance-element code the solve module needs for `ref` (./wgsl-solve.ts DistanceCode): the
@@ -370,10 +372,15 @@ export interface GpuParams3D extends SolverParams {
    * reproduces it; a smaller margin rests closer to touching. Must be finite and >= 0.
    */
   contactMargin: number;
-  /** Wind (m/s) blowing towards `windAngle` (rad from +x, about z), felt by sails only
-   * (../shapes.ts), with gusts of `windGust` of its speed. */
+  /** Wind (m/s) blowing towards `windAngle` (rad from +x, about z), felt by sails (../shapes.ts) and
+   * aero elements, with gusts of `windGust` of its speed. */
   windSpeed: number;
   windAngle: number;
+  /**
+   * The wind's z component (m/s; 2026-12-04, STE-3653 D3-5), beside windSpeed's x–y part: a y-up
+   * World blows along z with it (World.wind). Default 0: Params.wind.z is 0, as it was.
+   */
+  windZ: number;
   windGust: number;
   /** ½ρC_d of the air (kg/m³): 0.72 is air on a flat plate. */
   windPressure: number;
@@ -410,6 +417,7 @@ export const gpuParams3D = (): GpuParams3D => ({
   contactMargin: 0.01,
   windSpeed: 0,
   windAngle: 0,
+  windZ: 0,
   windGust: 0.4,
   windPressure: 0.72,
   particleContactDistance: 0,
@@ -831,6 +839,12 @@ export class GpuSolver3D {
    * appendBends (enableBending). Without one every module and buffer size is as before.
    */
   private bending = false;
+  /**
+   * Whether the particle and topology modules hold the aero elements (T_AERO, ./wgsl-aero.ts,
+   * STE-3653 D3-5): from the reference at construction, or since the first appendAeros
+   * (enableAero). Implies `bending` (the four-endpoint variants).
+   */
+  private aero = false;
   /** The topology kernels without the bending variant (enableBending rewrites them). */
   private topologyBase = '';
   /** GpuSolverOptions.joints, checked; null: the default modules. */
@@ -1085,7 +1099,8 @@ export class GpuSolver3D {
     this.distance = options.distanceElements ? 'rigid' : distanceCode(ref);
     this.hinge = ref.forces.some((f) => f instanceof Hinge);
     this.strainLimit = strainLimitCode(ref, 'GpuSolver3D');
-    this.bending = ref.forces.some((f) => f instanceof QuadraticBending);
+    this.aero = ref.forces.some((f) => f instanceof Aero);
+    this.bending = this.aero || ref.forces.some((f) => f instanceof QuadraticBending);
     if (this.bending) GpuSolver3D.checkBendingOptions(options, 'GpuSolver3D');
     if (this.hinge && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: a custom solve module (shaders.solve) has no hinge rows: use the built-in solve shaders, or no Hinge');
     this.swingTwist = ref.forces.some((f) => f instanceof SwingTwist);
@@ -1332,13 +1347,13 @@ ${particleArgs}    ` }),
     this.topologyBase = makeTopologyWGSL(PRELUDE_3D, TOPOLOGY_ACCESSORS_3D, `atomicStore(&counters[${C_TAIL_BODIES}u], atomicLoad(&color[params.colorHistOffset + MAX_COLORS * ${histRow}]) - atomicLoad(&color[params.colorHistOffset + ${SPARSE_COLOR_START}u * ${histRow}]));`, C_CLASHING_COLORS, particles);
     this.topology = new TopologyStage(d, this.storage, {
       label: 'topology 3d',
-      code: this.bending ? bendTopologyWGSL(this.topologyBase) : this.topologyBase,
+      code: this.topologyCode(this.bending, this.aero),
       extra: ['read-only-storage'],
     });
     // Rigid-only solvers (no distance element) compile exactly the modules they did before D1-4
     const builtIn = this.distance === 'none' && !this.hinge && !this.swingTwist ? (this.sensorProof ? sensorProofSolveWGSL : solveBodyAuxWGSL) : solveWGSLFor(this.distance, this.hinge, this.sensorProof, this.swingTwist);
     const limited = this.strainLimit ? limitSolveWGSL(builtIn) : builtIn;
-    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), custom: !!shaders.solve, particles, distance: this.distance, hinge: this.hinge, ...(this.swingTwist ? { swingTwist: true } : {}), sensorProof: this.sensorProof, ...(this.directPrimal ? { directPrimal: true } : {}), ...(this.jointTuning ? { joints: this.jointTuning } : {}), ...(this.bodyFrameInertia ? { bodyFrameInertia: true } : {}), ...(this.strainLimit ? { strainLimit: true } : {}), ...(this.bending ? { bending: true } : {}) });
+    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), custom: !!shaders.solve, particles, distance: this.distance, hinge: this.hinge, ...(this.swingTwist ? { swingTwist: true } : {}), sensorProof: this.sensorProof, ...(this.directPrimal ? { directPrimal: true } : {}), ...(this.jointTuning ? { joints: this.jointTuning } : {}), ...(this.bodyFrameInertia ? { bodyFrameInertia: true } : {}), ...(this.strainLimit ? { strainLimit: true } : {}), ...(this.bending ? { bending: true } : {}), ...(this.aero ? { aero: true } : {}) });
   }
 
   private allocateJoints(capacity: number): void {
@@ -1742,13 +1757,18 @@ ${particleArgs}    ` }),
       o[J_BEND_C] = f.c;
       o[J_BEND_ENDS] = index.get(f.bodyC)!;
       o[J_BEND_ENDS + 1] = index.get(f.bodyD)!;
+    } else if (f instanceof Aero) {
+      // T_AERO (layout.ts): the third particle as a float of its slot, no fourth
+      o[J_AERO_DRAG] = f.drag;
+      o[J_AERO_ENDS] = index.get(f.bodyC)!;
+      o[J_AERO_ENDS + 1] = -1;
     } else {
       o[J_PEN_LIN + 3] = f.stiffness;
       o.set(f.rA, J_RA);
       o[J_RA + 3] = f.rest;
       o.set(f.rB, J_RB);
     }
-    this.info.set([f instanceof Joint ? T_JOINT : f instanceof DistanceConstraint ? T_DISTANCE : f instanceof Hinge ? T_HINGE : f instanceof SwingTwist ? T_SWING_TWIST : f instanceof QuadraticBending ? T_BEND : T_SPRING, a, b, 0], slot * 4);
+    this.info.set([f instanceof Joint ? T_JOINT : f instanceof DistanceConstraint ? T_DISTANCE : f instanceof Hinge ? T_HINGE : f instanceof SwingTwist ? T_SWING_TWIST : f instanceof QuadraticBending ? T_BEND : f instanceof Aero ? T_AERO : T_SPRING, a, b, 0], slot * 4);
     this.device.queue.writeBuffer(this.storage.jointBuffer, slot * JOINT_FLOATS * 4, o);
     this.device.queue.writeBuffer(this.storage.infoBuffer, slot * 16, this.info, slot * 4, 4);
     this.noCollide(a, b, slot);
@@ -1834,6 +1854,7 @@ ${particleArgs}    ` }),
     if (ref.forces.some((f) => f instanceof SwingTwist) && !this.swingTwist) throw new Error('seedFrom: the reference has swing-twist joints this solver was not made with');
     if (strainLimitCode(ref, 'seedFrom') && !this.strainLimit) throw new Error('seedFrom: the reference has strain limits this solver was not made with');
     if (ref.forces.some((f) => f instanceof QuadraticBending) && !this.bending) throw new Error('seedFrom: the reference has bending elements this solver was not made with');
+    if (ref.forces.some((f) => f instanceof Aero) && !this.aero) throw new Error('seedFrom: the reference has aero elements this solver was not made with');
     const rigid = ref.bodies.filter((b) => !b.particle);
     const particles = ref.bodies.filter((b) => b.particle);
     // Unsorted: rigid bodies in the reference's order from 0, particles from particleBase
@@ -2383,9 +2404,9 @@ ${particleArgs}    ` }),
     if (this.islands) throw new Error('GpuSolver3D: bending elements are refused with islands (island labels read two endpoints a joint)');
     if (this.sleepStage) throw new Error('GpuSolver3D: bending elements are refused with sleep (its kernels read two endpoints a joint)');
     // Every text first (a rewrite that misses throws before anything changes)
-    const topology = bendTopologyWGSL(this.topologyBase);
+    const topology = this.topologyCode(true, this.aero);
     const solve = this.builtInSolveCode(this.hinge, this.swingTwist, this.strainLimit, true);
-    this.solve.recompile(solve, this.hinge, this.nativeSensors, this.swingTwist, this.strainLimit, true);
+    this.solve.recompile(solve, this.hinge, this.nativeSensors, this.swingTwist, this.strainLimit, true, this.aero);
     this.topology.recompile(topology);
     this.bending = true;
     this.storage.jointArity = 4;
@@ -2395,6 +2416,82 @@ ${particleArgs}    ` }),
   /** Whether the solve, particle and topology modules hold the bending elements (enableBending). */
   get bendingCode(): boolean {
     return this.bending;
+  }
+
+  /** The topology kernels: the default, or the four-endpoint (bending) variant, with the aero records' three endpoints. */
+  private topologyCode(bending: boolean, aero: boolean): string {
+    if (!bending) return this.topologyBase;
+    const four = bendTopologyWGSL(this.topologyBase);
+    return aero ? aeroTopologyWGSL(four) : four;
+  }
+
+  /**
+   * Compile the aero variants (STE-3653 D3-5, ./wgsl-aero.ts): the four-endpoint variants first
+   * (enableBending, whose rows act on bending records only), then the particle primal with the aero
+   * rows and the topology with an aero record's three endpoints, once; appendAeros does on its first
+   * element. Refused where bending is.
+   */
+  enableAero(): void {
+    if (this.aero) return;
+    this.enableBending();
+    const topology = this.topologyCode(true, true);
+    this.solve.recompile(this.builtInSolveCode(this.hinge, this.swingTwist, this.strainLimit, true), this.hinge, this.nativeSensors, this.swingTwist, this.strainLimit, true, true);
+    this.topology.recompile(topology);
+    this.aero = true;
+  }
+
+  /** Whether the particle and topology modules hold the aero elements (enableAero). */
+  get aeroCode(): boolean {
+    return this.aero;
+  }
+
+  /**
+   * @internal World (STE-3653 D3-5): aero elements (T_AERO, ./layout.ts; ../ref/aero.ts Aero), one per
+   * triangle on three particle slots `x`, at `drag` (the scale on the wind's pressure coefficient;
+   * 0: off), in one upload. The first one compiles the aero variants (enableAero). Checked before
+   * any slot is taken. Returns their slots. The wind is the params' (windSpeed, windAngle, windZ,
+   * windGust, windPressure).
+   */
+  appendAeros(specs: { x: ArrayLike<number>; drag: number }[]): number[] {
+    if (this.destroyed) throw new Error('Solver is destroyed');
+    for (const [k, { x, drag }] of specs.entries()) {
+      const ends = Array.from(x ?? []);
+      if (ends.length !== 3 || new Set(ends).size !== 3 || !ends.every((i) => this.particleCapacity > 0 && i >= this.particleBase && this.isBlock(i) && i < 2 ** 24)) {
+        throw new Error(`appendAeros: spec ${k}: x is three different particle slots`);
+      }
+      if (!(drag >= 0 && Number.isFinite(Math.fround(drag)))) throw new RangeError(`appendAeros: spec ${k}: drag is finite and at least 0, not ${drag}`);
+    }
+    if (specs.length) this.enableAero();
+    // Colour cap and rounds as appendBends raises them, for the triangles' graph
+    if (specs.length && !this.fixedColors) {
+      this.colorRounds = Math.max(this.colorRounds, 32);
+      const neighbours = new Map<number, Set<number>>();
+      for (const { x } of specs) {
+        for (let a = 0; a < 3; a++) {
+          let set = neighbours.get(x[a]);
+          if (!set) neighbours.set(x[a], (set = new Set()));
+          for (let b = 0; b < 3; b++) if (b !== a) set.add(x[b]);
+        }
+      }
+      let maxDegree = 0;
+      for (const set of neighbours.values()) maxDegree = Math.max(maxDegree, set.size);
+      this.colorCap = Math.max(this.colorCap, Math.min(MAX_COLORS, maxDegree + 1 + COLOR_SPARE));
+    }
+    return this.appendConstraints(specs.length, (k, o) => {
+      const { x, drag } = specs[k];
+      o[J_AERO_DRAG] = drag;
+      o[J_AERO_ENDS] = x[2];
+      o[J_AERO_ENDS + 1] = -1;
+      return [T_AERO, x[0], x[1]];
+    });
+  }
+
+  /** @internal World: aero elements' drag scale (0: off) from the next step. */
+  setAeroDrag(slots: readonly number[], drag: number): void {
+    for (const slot of slots) if (!(Number.isInteger(slot) && slot >= 0 && slot < this.jointCount && this.info[slot * 4] === T_AERO)) throw new Error(`setAeroDrag: joint slot ${slot} is not an aero element`);
+    if (!(drag >= 0 && Number.isFinite(Math.fround(drag)))) throw new RangeError(`setAeroDrag: drag is finite and at least 0, not ${drag}`);
+    const word = new Float32Array([drag]);
+    for (const slot of slots) this.device.queue.writeBuffer(this.storage.jointBuffer, (slot * JOINT_FLOATS + J_AERO_DRAG) * 4, word);
   }
 
   /**
@@ -3307,7 +3404,7 @@ ${particleArgs}    ` }),
     u[31] = log2(this.primalLanes[0]) | (log2(this.primalLanes[1]) << 8) | (log2(this.primalLanes[2]) << 16);
     f[32] = p.windSpeed * Math.cos(p.windAngle);
     f[33] = p.windSpeed * Math.sin(p.windAngle);
-    f[34] = 0;
+    f[34] = p.windZ;
     f[35] = p.windPressure;
     f[36] = p.windGust;
     f[37] = p.contactMargin;
