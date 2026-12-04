@@ -24,6 +24,77 @@ vertex (mirrored in f64; the shader is not run, nothing was drawn or viewed): bo
 and capsule ends within 2.0e-8 m of where `addCompound` was given the parts (bound 1e-5 m). The box mesh needed 8
 instances in a World of `maxBodies` 4, and grew.
 
+## 2026-12-04 — Cloth tethers (`addCloth({ tethers })`): the pulled sheet, the flag's release and the crowds' start-up strain fall; the running garment crowd's 7.02% does not, since a forearm stretches the cape locally (STE-3653)
+
+Source: branch `ste-3653-cloth-tethers` from `main` at `4896831`. Measured with `scripts/cloth-tethers.ts`
+(`docs/measurements/cloth-tethers-2026-12-04.json`) and `tests-gpu/cloth-tethers.gpu.test.ts`, every value read
+after every step, on Dawn (`apple · metal-3`), M4 Max. Other agents' GPU tests and a long `wake-spike.ts` script
+shared the machine (recorded in the JSON); the strain values are deterministic and repeated exactly in every
+run, and the step times could not be measured without them (below). Nothing here is for the M1 or the GTX 1080.
+
+What was built: `addCloth({ tethers })`, opt-in (a World without it is byte-identical, the fake-device log
+pinned on main). Each particle that is not an anchor gets a distance constraint to its nearest anchor along the
+edges (`perParticle`, default 1), at a negligible stiffness (`TETHER_STIFFNESS`, 1e-3 N/m) with a strain limit
+(default the cloth's `strainLimit`, else 2%): a one-sided pull only past (1 + ε) times its rest. The anchors are
+the pinned particles or listed vertices (the garments are pinned through a binding made after the cloth). No
+solver change: it is `addDistanceConstraints` with `strainLimit`.
+
+| Case (10 iterations unless stated; strain = largest edge strain) | No tethers | Tethers, geodesic, 1 a particle | Straight, 1 | Geodesic, 2 |
+|---|---|---|---|---|
+| Pulled strip (64, 6 m/s, 0.5 s): far end's peak speed over the grip's; strain | 2.071×; 51.75% | 1.028×; 2.24% | 1.028×; 2.24% | 1.028×; 2.24% |
+| Pulled sheet (64 × 64, grip column anchors) | 2.093×; 73.90% | 1.195×; 18.92% | 1.195×; 18.92% | 1.214×; 16.58% |
+| Aero flag (20 iterations, limit 2%, 12 m/s): release (1 s); gusts (1–4 s) | 3.83%; 1.39% | 2.25%; 1.23% | 2.34%; 0.85% | 2.26%; 1.44% |
+| Garment crowd running, 16, 2 s: capes, skirts in the first second | 4.66%, 3.54% | 3.73%, 3.30% | 3.73%, 3.30% | 3.54%, 3.32% |
+| — after the first second | **7.02%**, 4.35% | **7.82%**, 5.32% | 7.82%, 5.32% | 8.45%, 4.27% |
+| Garment crowd walking, 16, 4 s: first second; after | 2.44%, 1.81%; 2.62%, 2.33% | 2.10%, 1.81%; 2.12%, 2.43% | the same | 2.10%, 1.82%; 2.14%, 2.15% |
+| Cape crowd running (no strain limit; structural stretch): first second; after | 6.29%; 12.42% | 3.49%; 12.90% | 3.49%; 12.90% | 3.49%; 12.68% |
+| Cape crowd walking: first second; after | 1.72%; 3.66% | 1.72%; 3.66% | the same | the same |
+
+Every crowd row kept its pins within 6.9e-7 m of the skin (7.5e-7 m walking 4 s), no particle centre inside a
+proxy and no contact overflow; the deepest past resting contact running after the first second was 1.21 cm
+without tethers and 0.98 cm with.
+
+- **The running garment crowd stays outside 3%, so tethers are not proposed as the garment default for it.**
+  Read every step, its cape peak after the first second is one edge on a cape's outer column at rows 11–12 of 16
+  (figure 0, step 144), its particles 0.6 and 1.4 cm from the forearm's resting contact: the forearm swinging into
+  the cape's edge stretches it locally, while the cape's distance from its collar stays inside the tethers' 2%,
+  so they are slack there. It is iteration-limited, as the flag's release was: 7.02% / 3.02% / 2.34% at 10 / 20
+  / 40 iterations (with tethers 7.82% / 3.33% / 2.31%; at 20, one step of 120 over 3%; the script's `peak` part). Tethers do lower the time spent over 3% (83 → 62 of the
+  120 steps after the first second, median 3.31% → 3.04%) and every start-up transient. The lever that reaches
+  3% while running is iterations (20: 3.02%), at the cost of the solve; not proposed here.
+- **Why the walking capes drop and the cape crowd's walk does not.** The garments' capes after the first second
+  2.62% → 2.12% (the swing stretches the cape's length past 2%, which the tethers stop); the cape crowd walking
+  never brings a particle 2% past its collar distance, so its tethers never pull (identical to the last digit).
+- **The 1e-3 N/m element, not 1 N/m.** scripts/cloth-pull.ts' hand-made tethers used a 1 N/m element and read
+  better on the sheet (1.113×, 16.35%) than the library's. At equal stiffness they agree (1e-3 N/m: 1.201× and
+  19.28% hand-made, 1.195× and 18.92% library; 1 N/m from the first or the second particle: 1.136× / 1.113×). The
+  1 N/m element is not negligible for the sheet's 0.08 g particles (k dt²/m ≈ 0.87, comparable to their inertia):
+  it is a two-sided spring to the starting distance, which pushes a compressing cloth back. Its help on the sheet
+  is that spring (it would also resist folding), and it costs the strip (1.057× against 1.028×). At 1e-3 N/m,
+  k dt²/m is 9e-4 on the sheet and 3.5e-5 on a 2 g garment particle.
+- **Geodesic rest, chosen by measurement and by what it allows.** The two agree wherever the anchors are a row
+  and the paths run along the grid (strip, sheet, both crowds: identical to the last digit). They differ on the
+  flag, anchored at two corners: the graph path there is up to 1.41 times the straight distance (1.09 on average),
+  so geodesic tethers are slacker; straight reads 2.34% on release and 0.85% in the gusts, geodesic 2.25% and
+  1.23%. Straight is exact only for a cloth flat at rest: on one curved at rest (a draped cape) the straight
+  distance is shorter than the cloth's, so a straight tether pulls an unstretched cloth flat. Geodesic is never
+  shorter than any distance the unstretched cloth can reach, so it is the default; `rest: 'straight'` is offered
+  for cloth flat at rest.
+- **One anchor a particle.** Two read the same or worse where it matters (running capes 8.45% against 7.82%,
+  flag gusts 1.44% against 1.23%; the sheet's strain 16.58% against 18.92% but its overshoot 1.214× against
+  1.195×), at twice the count. Default 1.
+- **Cost.** Memory: one distance record (160 B) a tether, plus the solver's adjacency for it, which this does not
+  count; one a free particle: the garment crowd's 148 a garment, 1.4 MiB of records at 64 figures, 14.4 MiB at
+  640. Step time **was not measured cleanly**: in four attempts (the last after 60 s with no other GPU work) other
+  agents' GPU test suites ran beside it. The fastest of every recorded run (the JSON's
+  `costFastestOfDisturbedRuns`, garment crowd walking, two steps a frame): 64 / 256 / 640 figures 3.29 / 8.19 /
+  20.73 ms without, 3.39 / 10.02 / 22.23 ms with one tether a particle (+3%, +22%, +7%), 3.41 / 9.16 / 23.21 ms with
+  two (+4%, +12%, +12%). The 256 row's one-tether figure is above its two-tether one, so it is noise. An earlier
+  run with only one narrow GPU test beside it (not kept in the record) read +2.4%, +7.3% and +7.3%. A tracking
+  estimate, not a bound: remeasure on a quiet machine before quoting it.
+- **Limits.** A tether's two particles never collide with each other under `selfCollision` (distance pairs are
+  on the no-collide list). Anchors and rests are fixed at `addCloth`. Only the distance from the anchors is held.
+
 ## 2026-12-04 — Direct dispatch for Worlds without sleep: 0.90-0.95× up to 34,000 bodies, level at 100,000 (STE-3690)
 
 The lead asked whether a World without sleep should encode as a sleep World now does: the per-colour primal and
