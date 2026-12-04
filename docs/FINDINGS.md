@@ -37,9 +37,17 @@ within each setting):
 
 **1,000-compound pile** (L-blocks and dumbbells, no hull part): its modules are byte-identical to `main`'s, so this
 change cannot move its count. Measured before merging #239's deterministic runs: 7, 0 and 4 above 2 cm/s, against
-1-7 on #241's branch, which is run-to-run spread. The gate's counts on #239's three runs are in the PR.
+1-7 on #241's branch, which is run-to-run spread. On #239's three deterministic runs (k = 0, 1, 2) the gate at
+`4e08dc1` gave 1, 2 and 4, and `main` at `c207236` gives the same 1, 2 and 4 (#239's own 2, 0, 7 predate #241).
+
+**With CCD** (merged with #245, 2026-12-04): the geometry module with hull parts takes CCD's rewrite, then this one.
+- The two commute on all 64 hull part variants.
+- A thin compound (a flat rock and a rod) shot at a 2 cm box wall, with `ccd: { minSpeed: 2 }`: its centre stays
+  45.5 mm (30 m/s) and 36.9 mm (100 m/s) short of the wall's mid-plane. Without CCD it passed in both runs.
+- Resting on the floor with CCD on, it took 288 hull vertex contacts over 2 s.
 
 **Unverified.** The M1 and GTX 1080.
+
 ## 2026-12-04 — Continuous collision, second slice: meshes, heightfields and compounds; the compounds page's losses are slow sinkers that CCD does not touch (STE-3343 WC-13)
 
 With `ccd` on, fast bodies now get speculative contacts against static meshes and heightfields, and dynamic
