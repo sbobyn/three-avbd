@@ -7,6 +7,7 @@
 // target group's members (D2-1) follow its poses.
 
 import assert from 'node:assert/strict';
+import { J_RA, JOINT_FLOATS } from '../src/avbd3d/gpu/layout.ts';
 import { type ParticleSet, type Target, type Vec3, World } from '../src/lib/index.ts';
 import { gpuTest } from './device.ts';
 
@@ -245,4 +246,77 @@ gpuTest('world pins: pins on the members of a target group (D2-1) follow the gro
   assert.ok(error < 1e-6, `pins on the group's poses (${error})`);
   assert.ok(particle(ps, 1)[1] < particle(ps, 0)[1], 'the particle below hangs from its pin');
   world.destroy();
+});
+
+gpuTest('world targets: a pin, a hard anchor and a driven body 0.4 m from a target that turns 4° to 30° a frame while it moves land on its interpolated pose, at 1, 2 and 4 steps a frame', async (device) => {
+  // STE-3655: the plain path's interpolated rotation was not normalised (slerp is not exactly unit
+  // length on every GPU, and qrotate scales by |q|²), so a point 0.4 m out on a turning target
+  // landed ~3.5e-6 m off, above the pins' 1e-6 m bound; their tests had only moved targets. The
+  // pose is computed here in f64 from the frame's two poses as written (f32): positions lerped,
+  // rotations spherically interpolated, at the step's fraction
+  type Q = [number, number, number, number];
+  const axis: Vec3 = [1, 2, 3];
+  const norm = Math.hypot(...axis);
+  const turn = (degrees: number): Q => {
+    const s = Math.sin((degrees * Math.PI) / 360) / norm;
+    return [axis[0] * s, axis[1] * s, axis[2] * s, Math.cos((degrees * Math.PI) / 360)].map(Math.fround) as Q;
+  };
+  const qmul = (a: Q, b: Q): Q => [
+    a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+    a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+    a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+    a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+  ];
+  const rotate = (q: Q, v: Vec3): Vec3 => qmul(qmul(q, [v[0], v[1], v[2], 0]), [-q[0], -q[1], -q[2], q[3]]).slice(0, 3) as Vec3;
+  const slerp = (a: Q, b: Q, t: number): Q => {
+    let c = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
+    const s = c < 0 ? -1 : 1;
+    c = Math.abs(c);
+    const angle = Math.acos(Math.min(c, 1));
+    const [u, v] = [Math.sin((1 - t) * angle) / Math.sin(angle), (s * Math.sin(t * angle)) / Math.sin(angle)];
+    return a.map((x, k) => u * x + v * b[k]) as Q;
+  };
+  const path = (frame: number, degrees: number): { p: Vec3; q: Q } => ({ p: [0.05 * frame, 0.5 + 0.1 * Math.sin(frame), 0.03 * frame], q: turn(degrees * frame) });
+  const kinds = ['pin', 'hard anchor', 'driven body'];
+  const offsets: Vec3[] = [[0.4, 0, 0], [0, 0.4, 0], [0, 0, 0.4]];
+  const lines: string[] = [];
+  const all = [0, 0, 0];
+  for (const degrees of [4, 5, 6, 10, 30]) {
+    for (const perFrame of [1, 2, 4]) {
+      const world = await World.create({ device, maxBodies: 2, maxParticles: 2, maxTargets: 3, dt: 1 / 60 / perFrame });
+      const targets = kinds.map((_, k) => world.addTarget({ position: [0, 0.5, 1.2 * k], rotation: turn(0) })!);
+      const set = world.addParticles({ positions: [0.4, 0.5, 0, 0, 0.9, 1.2], mass: 1, radius: 0.05 })!;
+      const pin = world.attach(set, 0, targets[0], { stiffness: 'pin', local: [0.4, 0, 0] });
+      const hard = world.attach(set, 1, targets[1], { local: [0, 0.4, 0] });
+      const box = world.addBox({ size: [0.1, 0.1, 0.1], position: [0, 0.5, 2.8], fixed: true })!;
+      targets[2].drive(box, { position: [0, 0, 0.4] });
+      assert.equal(pin.holding, true);
+      const worst = [0, 0, 0];
+      for (let frame = 1; frame <= 20; frame++) {
+        const [from, to] = [path(frame - 1, degrees), path(frame, degrees)];
+        targets.forEach((target, k) => target.set({ position: [to.p[0], to.p[1], 1.2 * k + to.p[2]], rotation: to.q }));
+        for (let s = 1; s <= perFrame; s++) {
+          const t = s / perFrame;
+          world.step({ targetFraction: t });
+          await world.read();
+          const joints = await world.solver.readJoints();
+          const [f, g] = [f32(from.p), f32(to.p)];
+          const pose = { p: [0, 1, 2].map((c) => f[c] + (g[c] - f[c]) * t) as Vec3, q: slerp(from.q, to.q, t) };
+          const at = (k: number): Vec3 => {
+            const r = rotate(pose.q, offsets[k]);
+            return [pose.p[0] + r[0], pose.p[1] + r[1], 1.2 * k + pose.p[2] + r[2]];
+          };
+          worst[0] = Math.max(worst[0], dist(particle(set, 0), at(0)));
+          const o = hard.slots[0] * JOINT_FLOATS + J_RA;
+          worst[1] = Math.max(worst[1], dist(joints.subarray(o, o + 3), at(1)));
+          worst[2] = Math.max(worst[2], dist(box.position, at(2)));
+        }
+      }
+      lines.push(`${degrees}°/frame, ${perFrame} step(s) a frame: ${kinds.map((k, i) => `${k} ${worst[i].toExponential(2)} m`).join(', ')}`);
+      worst.forEach((w, k) => (all[k] = Math.max(all[k], w)));
+      world.destroy();
+    }
+  }
+  console.log(`World links 0.4 m from a turning target:\n  ${lines.join('\n  ')}`);
+  all.forEach((w, k) => assert.ok(w < 1e-6, `${kinds[k]} ${w} m from the interpolated pose`));
 });

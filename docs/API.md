@@ -154,7 +154,7 @@ flowchart TD
   row), and the stage switches both passes to a skinned variant of the targets module
   (`makeTargetsWGSL(true)`) at the first; the pass blends up to four interpolated targets for a pin
   or a world anchor and skips influence records. A solver without a skinned link compiles the D2-2
-  module text byte for byte (`targetsWGSL`, hash pinned in `tests/gpu-targets.test.ts`); `World.attach`
+  module text (`targetsWGSL`; changed once, STE-3655, 2026-12-03, to normalise its interpolated rotation; hash pinned in `tests/gpu-targets.test.ts`); `World.attach`
   takes a `Skin` and calls `linkSkin`. [`ParticleMesh`](../src/lib/mesh.ts)
   draws the region from the body buffer. A World made without either option makes, compiles,
   writes and dispatches what it did before (fake-device fingerprint against `main`,
