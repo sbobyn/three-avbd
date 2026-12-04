@@ -2,6 +2,47 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — The aero flag's strain, read every step: 3.83% on release at 20 iterations, 1.39% in the gusts; the excess is iteration-limited, not a defect (STE-3653, D3-5 follow-up)
+
+Source: branch `ste-3653-flag-strain` from `main` at `ec132e5` (World default positions, compensated for aero
+Worlds). Measured with `scripts/flag-strain.ts` (record: `docs/measurements/flag-strain-2026-12-04.json`, with every
+step's value) and `tests-gpu/aero.gpu.test.ts`. M4 Max, Node, Dawn (`apple · metal-3`). Nothing here is for the M1
+or the GTX 1080. The entry below found the test's 3% bound met by when it sampled (every 15th frame); this one reads
+the largest edge strain after every step (two a frame at 120 Hz) and splits it into the release (steps 1 to 120:
+the flag starts flat and still in the wind) and the gusts (steps 121 to 1200).
+
+| Case (10 s, dt 1/120) | Release peak (step) | Steps over 3% | Gusts peak | Gusts after 1.5 s | The old 15th-frame sample |
+|---|---|---|---|---|---|
+| Flag, 20 iterations, limit 2% (the test) | 3.83% (7) | 7, the last at 89; under 2% by 102 | 1.39% | 0.60% | 2.86% |
+| Flag, 20 iterations, no limit | 8.30% (8) | 37 | 0.97% | 0.62% | 2.62% |
+| Flag, 40 iterations, limit / none | 2.70% / 5.50% | 0 / 8 | 0.62% / 0.61% | 0.62% / 0.61% | 2.06% / 2.48% |
+| Flag, 80 iterations, limit / none | 2.30% / 3.64% | 0 / 3 | 0.62% / 0.62% | 0.62% / 0.62% | 0.62% / 0.62% |
+| Flag, 20 iterations, limit, `'f32'` | 3.83% (7) | 6 | 1.05% | 0.61% | 2.12% |
+| Two self-colliding flags, 20 iterations (the test) | 5.40% (7) | 12, the last at 32 | 1.85% | 1.18% | 2.46% |
+| Two self-colliding flags, 40 iterations | 3.49% (5) | 4 | 1.21% | 1.21% | 2.05% |
+
+- **What is true.** A 2% limit at 20 iterations holds a flag released into a 12 m/s wind to 3.83%, not 3%; the
+  transient lasts under a second. Through the gusts the limited flag never reaches 2% (no step of 1,080 over it),
+  so the limit acts only on the release. The "gusts 2.7–3.75%" read every frame in the entry below are the
+  release's tail (frames 18 to 48, steps 36 to 96), not gusts.
+- **Expected, not a defect.** The excess falls with iterations: 3.83% / 2.70% / 2.30% at 20 / 40 / 80 (unlimited:
+  8.30% / 5.50% / 3.64%). It is the one-sided limit rows unconverged at 20 iterations against a load applied all
+  at once, and the limit halves it at each count. Precision does not matter (`'f32'` reads the same peak). No ticket.
+- **The test now** reads every step and bounds each part at its measured value plus about 10%: release ≤ 4.2%
+  (measured 3.83%) and below the unlimited flag's (8.30%), gusts ≤ 1.55% (1.39%); the two self-colliding flags,
+  release ≤ 6.0% (5.40%) and gusts ≤ 2.05% (1.85%). Finiteness, the downwind centroid and the closest pair are still
+  read every 30 steps. Each test now takes about 26 s (it was 12–14 s).
+- **The flag field's test samples too** (`tests-gpu/flag-field.gpu.test.ts`, every 0.5 s against ≤ 3%; unchanged
+  here). Read every step (the same script): 16 flags at 9 m/s for 10 s peak at 2.68% (step 49; 0.95% after 1 s;
+  1.51% sampled), so that bound is true. 16 flags at 20 m/s for 5 s peak at 4.83% (step 4; 2.64% after 1 s; 2.19%
+  sampled), and 1,024 flags at 9 m/s for 2 s at 3.60% (step 38; 1.57% after 1 s; 2.38% sampled): there the 3% holds
+  only after the release, and the test meets it by sampling.
+- **The garment crowd's test samples too** (`tests-gpu/garment-crowd.gpu.test.ts`, every 5 frames; unchanged here).
+  Read every step with the page's pose each step (`frame(s / 120)`, `update(1 / 120)`, 16 figures, 4 s, a scratch
+  run): the capes are built across the forearms of figures whose random gait phase puts them there (4 particles
+  inside before the first step, 2.42 cm deep), and the solver pushes them out over three steps (1.81, 1.17,
+  0.51 cm). From step 4: deepest 0.03 cm, none inside, strain 2.76% (capes) and 2.74% (skirts), against the test's
+  bounds of 5 mm and 3%. The cape crowd builds its capes the same way and likely does the same (not measured).
 ## 2026-12-04 — Friction under massPenalty: Coulomb at every heading, but not yet with the ragdolls (STE-3702)
 
 What was run: `scripts/contact-stability.ts stop --mode gpu` (a 0.4 m box set down sliding at 3 m/s, μ 0.5,
