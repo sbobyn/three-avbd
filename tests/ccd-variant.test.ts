@@ -20,6 +20,7 @@ import { particleMarginWGSL } from '../src/avbd3d/gpu/wgsl-particle-margin.ts';
 import { contactsHullWGSL, contactsWGSL, makeBoxWitnessContactsWGSL, makeBroadphaseWGSL, makeCapsuleContactsWGSL, makeParticleContactsWGSL, nativeSensorContactsHullWGSL, nativeSensorContactsWGSL } from '../src/avbd3d/gpu/wgsl-collision.ts';
 import { hullVertexContactsWGSL } from '../src/avbd3d/gpu/wgsl-hull-vertices.ts';
 import { selfCollisionBroadphaseWGSL } from '../src/avbd3d/gpu/wgsl-self-collision.ts';
+import { CCD_SWEEP } from '../src/lib/world-validation.ts';
 import { World, type WorldOptions } from '../src/lib/world.ts';
 import { L_PARTS } from './helpers/compounds.ts';
 import { fakeDevice } from './helpers/fake-gpu-log.ts';
@@ -181,7 +182,7 @@ test('with ccd the broadphase and contacts variants compile from the first step,
   assert.deepEqual(late.thresholds, [0, 0, 3]);
 });
 
-test('ccd refuses anything but null or a finite speed of at least 0', async () => {
+test('ccd refuses anything but true, null or a finite speed of at least 0', async () => {
   const f = fakeDevice(8);
   for (const minSpeed of [-1, Infinity, NaN, '2' as unknown as number]) {
     await assert.rejects(World.create({ device: f.device, maxBodies: 4, ccd: { minSpeed } }), RangeError, String(minSpeed));
@@ -193,4 +194,25 @@ test('ccd refuses anything but null or a finite speed of at least 0', async () =
   world.ccd = { minSpeed: 4 };
   assert.deepEqual(world.ccd, { minSpeed: 4 });
   world.destroy();
+});
+
+test('ccd: true is the recommended speed, a sweep of CCD_SWEEP (8 cm) a step, and follows dt until set otherwise', async () => {
+  const f = fakeDevice(8);
+  const world = await World.create({ device: f.device, maxBodies: 4, ccd: true });
+  assert.equal(CCD_SWEEP, 0.08);
+  assert.deepEqual(world.ccd, { minSpeed: CCD_SWEEP * 60 });
+  world.dt = 1 / 120;
+  assert.deepEqual(world.ccd, { minSpeed: CCD_SWEEP * 120 });
+  world.ccd = { minSpeed: 3 };
+  world.dt = 1 / 60;
+  assert.deepEqual(world.ccd, { minSpeed: 3 }, 'a set speed does not follow dt');
+  world.ccd = true;
+  assert.deepEqual(world.ccd, { minSpeed: CCD_SWEEP * 60 });
+  world.ccd = null;
+  world.dt = 1 / 30;
+  assert.equal(world.ccd, null, 'off stays off');
+  world.destroy();
+  const late = await World.create({ device: f.device, maxBodies: 4, dt: 1 / 240, ccd: true });
+  assert.deepEqual(late.ccd, { minSpeed: CCD_SWEEP * 240 }, 'from the created dt');
+  late.destroy();
 });

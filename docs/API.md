@@ -3554,9 +3554,11 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
   - A step with it above 0 throws, before compiling anything, when `params.alpha > 0.999`, with a collision backend
     (SDF), or with a caller's contacts module.
   - `solver.hasCcd` says whether the variants are compiled.
-  - **Snapshots.** `World.save` carries the setting in the solver's params, and format version 2's structure
-    fingerprint does not include it. A snapshot saved with `ccd` therefore turns it on in the World that restores it,
-    and that World continues bit for bit (`tests-gpu/ccd.gpu.test.ts`).
+  - **Snapshots.** `World.save` carries the setting in the solver's params.
+    - Since WC-13 (2026-12-04), `World.restore` refuses a snapshot whose CCD on or off differs from the restoring
+      World's, naming both. Before that, the restore switched CCD on silently.
+    - With CCD set to match, the restored World continues bit for bit (`tests-gpu/ccd.gpu.test.ts`).
+    - See [Save and restore](#save-and-restore-l2-slice-1-2026-12-04-ste-3347).
 - **Grid reach.** A small fixed body in the broadphase grid is found by a walk of the mover's 27 cells plus up to
   `CCD_MAX_REACH` (2) more cells along each axis the sweep moves.
   - A sweep longer than that is capped, and `readCounters().ccdReachCapped` is 1 for that step. The flag is
@@ -3577,6 +3579,10 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
     then diverge (FINDINGS).
   - A box resting in a V groove sits 6 mm higher.
   - A large pile may not sleep at a low `minSpeed`.
+- **`ccd: true`** (since WC-13, 2026-12-04) uses the recommended speed: `CCD_SWEEP / dt`, with
+  `CCD_SWEEP` = 0.08 m. That is 4.8 m/s at 1/60.
+  - It follows `world.dt` until `world.ccd` is set to a `{ minSpeed }` or null.
+  - `world.ccd` reads back as `{ minSpeed }`, the speed in force.
 - **Recommended `minSpeed`: 5 m/s at dt 1/60.** Scale it with the step: about 0.08 m divided by dt, which is
   10 m/s at 1/120. Measured on the M4 Max (FINDINGS):
   - **Where tunnelling starts.** Without CCD, 10 cm spheres, boxes and capsules start passing a 2 cm wall at 5 m/s at
@@ -3820,6 +3826,11 @@ and the app rebuilds the *structure* with its own build code. A structure finger
 options, every slot's body, every joint's definition and slot, world joints) is compared on the CPU
 before anything is written; a World built differently throws `World.SnapshotError`. `World.load` can
 come later as L1 build + restore.
+
+**CCD must match** (2026-12-04, STE-3343 WC-13). Restore copies the saved solver params, `ccdMinSpeed`
+among them. A snapshot saved with `ccd` on is therefore refused by a World that has it off, and the other
+way round, with a `World.SnapshotError` naming both states. Set `world.ccd` as the saved World had it,
+then restore. The speed itself comes from the snapshot, like every other param.
 
 ```mermaid
 flowchart LR
