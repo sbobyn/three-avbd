@@ -215,6 +215,26 @@ pile with each native hull a one-part compound (`parts`). Interleaved, on a GPU 
 
 **Unverified.** The M1 and GTX 1080.
 
+## 2026-12-04 — The mesh room's step-time bound on GPU time, interleaved (STE-3729 queue)
+
+Source: branch `ste-3729-mesh-ratio-timestamps` from `main` at `14b543d`. M4 Max, Dawn/Metal only. Test-only change,
+lead-authorised: `tests-gpu/box-hull-mesh.gpu.test.ts`'s scale case asserted `mesh.ms < 3 * box.ms + 0.5` on wall-clock
+time measured one room after the other; other sessions' work on the shared GPU inflated one room and not the other, and
+gates failed with no code change (mesh 25.7 ms against box 8.4 ms a step). The bound is unchanged and now applies to
+GPU time: after both pours, the two Worlds' steps are profiled in turn (timestamp queries, the sum of the step's four
+phases), 20 each, and the medians are compared, so load falls on both alike. Without `timestamp-query` the times are
+printed and the bound is not asserted. Wall-clock times are still printed.
+
+| Run | GPU load | wall-clock ms a step, mesh / box | GPU ms a step, mesh / box |
+|---|---|---|---|
+| draft (each room's 20 steps after its own pour, not interleaved) | 5 other GPU test processes at the start | 5.663 / 2.696 | 5.571 / 2.566 (mean of 20) |
+| as committed (interleaved) | none left at its end | 5.512 / 2.596 | 5.439 / 2.556 (median of 20) |
+
+The gate's run on the final head is in the PR.
+
+Limit: GPU time is not immune to load (a pass sharing the GPU's cores with another process runs longer); interleaving
+is what puts the two rooms under the same load. Not measured on the M1 or GTX 1080.
+
 ## 2026-12-04 — Kinematic meshes: a mesh platform carries as a box platform does, to round-off; 10,000 boxes on a moving mesh lose none through it, at 1.3 ms a step (STE-3343 WC-11)
 
 A static mesh now moves as any fixed body does (`moveTo`, `Target.drive`, `set({ velocity, angularVelocity })`).
