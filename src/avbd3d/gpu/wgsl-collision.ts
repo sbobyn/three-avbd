@@ -370,65 +370,11 @@ fn findFixedLarge(@builtin(global_invocation_id) gid: vec3u) {
 export const broadphaseWGSL = makeBroadphaseWGSL(false);
 
 /**
- * The contacts module; with `hulls`, it also binds the hull buffer (binding 9) and collides hull
- * shapes (./wgsl-hull.ts). Without, hull bodies are written as boxes (GpuSolver3D).
+ * The box and sphere narrowphase of the contacts module (OBB SAT and clipping, sphere-sphere, sphere-box), on Box
+ * values: makeBox reads `bodies`, `collide` reads `params.flags`. Shared with the compound variant of geometryContacts
+ * (./wgsl-compound.ts, STE-3343 WC-10); the contacts modules' text is what it was. `witness`: the deepest-box witness.
  */
-const makeContactsTemplate = (hulls: boolean, sensorProof: boolean, witness = false, particles = false, capsules = false, speculative = false): string => /* wgsl */ `
-${PRELUDE_3D}${witness ? `
-const BOX_DEPTH_WITNESS_FEATURE = ${BOX_DEPTH_WITNESS_FEATURE}u;` : ''}${particles ? `
-const SHAPE_PARTICLE = ${SHAPE_PARTICLE}.0;` : ''}
-
-@group(0) @binding(0) var<uniform> params: Params;
-@group(0) @binding(1) var<storage, read> bodies: array<Body>;
-@group(0) @binding(2) var<storage, read> pairs: array<vec2u>;
-@group(0) @binding(3) var<storage, read_write> contacts: array<Contact>;
-@group(0) @binding(4) var<storage, read> prevContacts: array<Contact>;
-@group(0) @binding(5) var<storage, read_write> manifolds: array<Manifold>;
-@group(0) @binding(6) var<storage, read> prevManifolds: array<Manifold>;
-@group(0) @binding(7) var<storage, read_write> table: array<atomic<u32>>;
-@group(0) @binding(8) var<storage, read_write> counters: array<atomic<u32>>;
-${hulls ? '@group(0) @binding(9) var<storage, read> hulls: array<vec4u>;' : ''}
-
-fn pairHash(a: u32, b: u32) -> u32 {
-  return hash32((a * 0x9e3779b1u) ^ hash32(b));
-}
-
-/**
- * Last step's pairs into the table (slot value = pair index + 1), linear probing. Slots are
- * claimed by atomicExchange, not compare-exchange (Safari's Metal backend fails to compile
- * atomicCompareExchangeWeak, github issue 1): a taken slot's occupant is swapped out and
- * carried on to the next slot, which keeps it on its own probe chain.
- */
-@compute @workgroup_size(64)
-fn hashInsert(@builtin(global_invocation_id) gid: vec3u) {
-  let m = gid.x;
-  if (m >= atomicLoad(&counters[C_PREV_MANIFOLDS])) { return; }
-  let ids = prevManifolds[m].ids;
-  // Rewritten slots have no contact history, even at exactly the same pose.
-  if (bodies[ids.x].initialPos.w != 0.0 || bodies[ids.y].initialPos.w != 0.0) { return; }
-  var h = pairHash(ids.x, ids.y) & params.hashMask;
-  var value = m + 1u;
-  for (var probe = 0u; probe <= params.hashMask; probe++) {
-    value = atomicExchange(&table[h], value);
-    if (value == 0u) { return; }
-    h = (h + 1u) & params.hashMask;
-  }
-}
-
-/** Index of last step's pair (a, b), or -1. */
-fn hashFind(a: u32, b: u32) -> i32 {
-  var h = pairHash(a, b) & params.hashMask;
-  for (var probe = 0u; probe <= params.hashMask; probe++) {
-    let v = atomicLoad(&table[h]);
-    if (v == 0u) { return -1; }
-    let ids = prevManifolds[v - 1u].ids;
-    if (ids.x == a && ids.y == b) { return i32(v - 1u); }
-    h = (h + 1u) & params.hashMask;
-  }
-  return -1;
-}
-
-// --- Narrowphase: OBB SAT + clipping (../ref/collide.ts) -----------------------------------
+export const makeBoxNarrowphaseWGSL = (witness: boolean): string => /* wgsl */ `// --- Narrowphase: OBB SAT + clipping (../ref/collide.ts) -----------------------------------
 
 const MAX_CONTACTS = 8u;
 const MAX_POLY = 8u;
@@ -735,7 +681,68 @@ fn collide(A: Box, B: Box, sat: ptr<function, Sat>) -> Found {
   *sat = best;
   if (best.kind == AXIS_EDGE) { return edgeContact(A, B, best.ia, best.ib, best.n); }
   return faceManifold(A, B, best.kind == AXIS_FACE_A, select(best.ib, best.ia, best.kind == AXIS_FACE_A), best.n);
+}`;
+
+/**
+ * The contacts module; with `hulls`, it also binds the hull buffer (binding 9) and collides hull
+ * shapes (./wgsl-hull.ts). Without, hull bodies are written as boxes (GpuSolver3D).
+ */
+const makeContactsTemplate = (hulls: boolean, sensorProof: boolean, witness = false, particles = false, capsules = false, speculative = false): string => /* wgsl */ `
+${PRELUDE_3D}${witness ? `
+const BOX_DEPTH_WITNESS_FEATURE = ${BOX_DEPTH_WITNESS_FEATURE}u;` : ''}${particles ? `
+const SHAPE_PARTICLE = ${SHAPE_PARTICLE}.0;` : ''}
+
+@group(0) @binding(0) var<uniform> params: Params;
+@group(0) @binding(1) var<storage, read> bodies: array<Body>;
+@group(0) @binding(2) var<storage, read> pairs: array<vec2u>;
+@group(0) @binding(3) var<storage, read_write> contacts: array<Contact>;
+@group(0) @binding(4) var<storage, read> prevContacts: array<Contact>;
+@group(0) @binding(5) var<storage, read_write> manifolds: array<Manifold>;
+@group(0) @binding(6) var<storage, read> prevManifolds: array<Manifold>;
+@group(0) @binding(7) var<storage, read_write> table: array<atomic<u32>>;
+@group(0) @binding(8) var<storage, read_write> counters: array<atomic<u32>>;
+${hulls ? '@group(0) @binding(9) var<storage, read> hulls: array<vec4u>;' : ''}
+
+fn pairHash(a: u32, b: u32) -> u32 {
+  return hash32((a * 0x9e3779b1u) ^ hash32(b));
 }
+
+/**
+ * Last step's pairs into the table (slot value = pair index + 1), linear probing. Slots are
+ * claimed by atomicExchange, not compare-exchange (Safari's Metal backend fails to compile
+ * atomicCompareExchangeWeak, github issue 1): a taken slot's occupant is swapped out and
+ * carried on to the next slot, which keeps it on its own probe chain.
+ */
+@compute @workgroup_size(64)
+fn hashInsert(@builtin(global_invocation_id) gid: vec3u) {
+  let m = gid.x;
+  if (m >= atomicLoad(&counters[C_PREV_MANIFOLDS])) { return; }
+  let ids = prevManifolds[m].ids;
+  // Rewritten slots have no contact history, even at exactly the same pose.
+  if (bodies[ids.x].initialPos.w != 0.0 || bodies[ids.y].initialPos.w != 0.0) { return; }
+  var h = pairHash(ids.x, ids.y) & params.hashMask;
+  var value = m + 1u;
+  for (var probe = 0u; probe <= params.hashMask; probe++) {
+    value = atomicExchange(&table[h], value);
+    if (value == 0u) { return; }
+    h = (h + 1u) & params.hashMask;
+  }
+}
+
+/** Index of last step's pair (a, b), or -1. */
+fn hashFind(a: u32, b: u32) -> i32 {
+  var h = pairHash(a, b) & params.hashMask;
+  for (var probe = 0u; probe <= params.hashMask; probe++) {
+    let v = atomicLoad(&table[h]);
+    if (v == 0u) { return -1; }
+    let ids = prevManifolds[v - 1u].ids;
+    if (ids.x == a && ids.y == b) { return i32(v - 1u); }
+    h = (h + 1u) & params.hashMask;
+  }
+  return -1;
+}
+
+${makeBoxNarrowphaseWGSL(witness)}
 
 /**
  * Keep pair (a, b)'s contact points from last step, skipping SAT and clipping, when they were
