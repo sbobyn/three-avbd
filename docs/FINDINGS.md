@@ -48,6 +48,71 @@ saw). Nothing here is for the M1 or the GTX 1080.
   makes the same 435 dispatches, and the interleaved wall time is equal within 1% at 2.5k, 10k and
   40k particles (3.85, 3.90, 5.13 ms); isolated-step GPU time at 40k 4.72 → 4.78 ms. The first limited
   element recompiles the solve and particle pipelines once.
+## 2026-12-03 — Static meshes: sphere and particle contacts match an f64 oracle, no ghost bumps (STE-3343 WC-4)
+
+What was run: `tests-gpu/static-mesh.gpu.test.ts` through `World.addStaticMesh` (M4 Max, Dawn/Metal, other
+sessions sharing the GPU), meshes generated in code (`tests/helpers/meshes.ts`). Bounds were written in the test
+before its first run; two expectations were wrong and corrected (below), none loosened.
+
+- **Case 2, narrowphase against an f64 oracle** (every triangle, no BVH, the §1.3-§1.5 rules written again in the
+  test): 2,000 spheres (r 0.05-0.3 m) around a turned, moved 200-triangle bumpy patch, a third on faces, edges and
+  corners each, in front and behind: 1,893 touching, 5,529 contacts, 5,528 with the oracle's triangle and feature
+  (1 graze below 0.1 mm, no other feature). Normal within 1.9e-4 rad (bound 1e-3), depth 5.1e-7 m, point 5.5e-7 m,
+  deepest contact 3.8e-7 m (bounds 2e-5). 789 spheres kept 4 manifolds; 2 pairs reported a truncation (a fifth
+  normal merged into the nearest slot).
+- **Case 3, no ghost collisions:** a 0.25 m ball sliding and rolling for 4 s, along x and diagonally, over a
+  20 m × 6 m floor of 960 triangles with alternating diagonals, against the same run on one box: height, speed
+  and x **identical to the box floor's** (0 difference) in all four runs; vertical speed at most 8.9e-7 m/s
+  (bounds 1e-3 m, 1e-2 m/s, 2e-2 m/s). Resting on a mesh floor: 0.24000 m (r less the margin, as on a box);
+  a dropped ball settles exactly as on a box (0.24689 … 0.24046 m over 5 s, every sample equal).
+- **Case 3, ramp, bowl, sheet, groove:** down a triangulated 10° ramp, 2.4126 m in 2 s against 2.4336 for
+  5/7 g sin θ (-0.9%), speed -4.1%, ω r / v 1.0000 (bound 5%); the same ramp as one box: 2.4129 m, speed 2.3347
+  (the -4% is the solver's, not the mesh's). A ball in a 90° triangulated V groove rests at 0.3333 m, as in the
+  same groove of two boxes (0.3333; both about 4 mm a face deeper than one face's rest), with two manifolds. Three balls in a 1,800-triangle bowl at rest (|v| 6e-5 m/s)
+  0.19-0.27 m from the bottom. A 20 × 20 hard sheet (0.03 m particles) on a 2,208-triangle sphere of radius 1:
+  closest particle centre 0.9907 m from its centre (the polygon's faces are up to 9 mm inside the radius; bound
+  -12 mm), the middle particle 18 mm out (0.02 expected), lowest particle at 1.083 m. (Written first as "the
+  sheet's edge falls below the sphere's centre", which a 1.9 m sheet cannot reach on a 1 m sphere: its edge lies
+  0.95 rad round; corrected to "below 1.6 m", flat would be 2.33.)
+- **Case 4, scale:** 4,096 spheres (r 0.1, thrown at up to 1.5 m/s sideways) poured into a closed room of 10,800
+  inward triangles, against the same room of six boxes, 900 steps: none lost (non-finite, past a wall by more
+  than the 10 cm one-sided thickness, or outside at the end), no overflow and no truncated pair once storage
+  grew, deepest sphere 0.84 mm past its resting line (boxes 1.13 mm). 4,096 geometry pairs, about 1,800 staged
+  manifolds. While the overflow guard held steps for storage to grow (326 steps; boxes 347), 20 bottom-layer
+  centres were pressed past the floor's plane, by up to 5.5 cm (boxes: 9 to 13, 6.6 cm), and came back: a
+  first version of the test counted these as escapes. Step time, wall clock over 200 settled steps: run alone,
+  1.46-1.50 ms against 1.21-1.57 ms for boxes (two runs); inside `pnpm check` (other test files share the GPU)
+  8.9 against 6.7 ms and 9.1 against 6.7 ms. Noisy, so a ratio of 1.0-1.35; the bound (3× the box room) holds
+  in all four.
+- **Case 5:** a one-sided floor holds a dropped ball from its front (0.2405 m) and lets it through from its back;
+  double-sided holds it (0.2405 m); a ball thrown up through the underside of an up-facing floor passes it, then
+  lands on its front (an expectation of "falls back through" was wrong: once above, it is in front).
+- **Case 6, rays:** 4,000 rays at a turned, moved 20,000-triangle terrain against `meshRayClosest`: 3,307 hits,
+  no hit/miss difference, distance within 6.0e-5 m, normal within 1.5e-7 rad, no neighbour's normal (bounds 1e-4 m,
+  1e-3 rad, 0.5%).
+
+Not measured: the M1 and GTX 1080; boxes, hulls and capsules against meshes (not collided yet); kinematic meshes.
+
+## 2026-12-03 — GPU mesh BVH traversal: exact against brute force, a few ns a query (STE-3343 WC-3)
+
+What was run: `tests-gpu/mesh-traversal.gpu.test.ts` (M4 Max, Dawn/Metal, other sessions' GPU jobs running, load
+average 4 to 16). Cooked meshes (WC-2) packed into the solver's geometry buffer behind an unrelated block, walked by
+the WGSL BVH walk of `src/avbd3d/gpu/wgsl-mesh.ts` through a test-only two-pass dump (count, then candidates), and
+compared with a CPU linear scan over every triangle's box.
+
+- **Exact.** Flat grids (2k and 20k triangles, both diagonal directions), a closed room (6.9k), a rough sphere (5k)
+  and bumpy terrains (2k and 199,712): 4,000 to 10,000 random boxes each, from points and flat boxes to 30% of the
+  diagonal, including boxes whose faces are vertex coordinates: every GPU candidate set equals the brute-force set
+  (7.8M candidates on the 200k terrain). One discrepancy appeared on the first run and was a test-input issue: a
+  subnormal query coordinate (−5e-39), which the GPU may flush to zero, touched a flat floor at y = 0 on the GPU
+  and not on the CPU. Such coordinates are now zero in the test's queries; real queries carry the contact margin.
+- **Stack bounded, overflow visible.** Deepest stack equals the tree depth (≤ 16 here; at most 32, the cook's
+  limit). A hand-made 40-level chain sets `MESH_WALK_STACK` and loses exactly the 8 leaves whose push was refused.
+- **Cost.** Body-sized boxes (0.5 to 1 m) on the 400 m, 200k-triangle terrain: 1.3 candidates and 39 nodes visited
+  a query; 100,000 queries take 0.416 to 0.437 ms a dispatch (3.7 to 4.2 ns a query, three runs), 10,000 take
+  0.115 to 0.169 ms (10 to 15 ns, near the dispatch floor; an empty dispatch is 0.016 to 0.046 ms). One thread per
+  query with no narrowphase: the geometry contacts kernel (WC-4) adds the triangle tests and staging to this.
+- **Not measured:** the M1 and the GTX 1080 (divergence on 32-wide warps), meshes above 200k triangles on the GPU.
 
 ## 2026-12-03 — Ragdoll pile: capsule ragdolls by the thousand down a staircase, swept by an arm (STE-3697)
 
@@ -413,6 +478,94 @@ Dawn). `skipRigidPrimal` would help only a crowd without dynamic props. Posing a
 application's and Three.js's, linear in bones, and not touched. Building 2,048 figures spent most of its time
 in `TargetStage3D.place` (a linear scan for free link records, quadratic over many links): a build-time cost,
 not per frame, left for a follow-up.
+
+## 2026-12-03 — GPU sleeping (S3, STE-3332)
+
+`tests-gpu/sleeping.gpu.test.ts` (bounds stated in each case before measuring) and
+`scripts/sleep-gpu.ts` (payoff); `GpuSolver3D` with `sleep: defaultSleep()`, f32, dt 1/60, the GPU's
+default parameters; M4 Max only (no claim for the M1 or GTX 1080), with other sessions' GPU test
+suites running throughout. Design and departures:
+[SLEEPING_AND_DISPATCH_DESIGN §7, S3 progress](SLEEPING_AND_DISPATCH_DESIGN.md#7-migration-as-small-prs).
+
+**Agreement with the reference** (step each island fell asleep; bound: within 25% or 60 steps,
+every reference island asleep whole):
+
+| Scene | GPU | Reference | |
+|---|---|---|---|
+| Stack (10) | 337 | 369 | met |
+| Pyramid | 364 | 366 | met |
+| Pile 3×3×3 | 111, 112, 206 | 111, 112, 222 | met |
+| Wall 6×10 | 118, 262 | 98, 242 | met |
+| Chain on slabs | 62 | 978 | **missed** |
+
+The miss is the solvers, not the rule: run without sleep for 300 steps the reference's slabs sit
+5–17 cm into each other (z 0.983, 1.940, 2.887, 3.860 for 1, 2, 3, 4) and recover slowly, which
+the depth rule holds awake; the GPU's sit under 4 cm (0.990, 1.981, 2.971, 3.961) and creep under
+1 mm/s, so both the averaged speeds and the depth are under the limits from the start.
+
+**Warm wake** against the never-slept GPU control (S2b's method and bounds: 1,200 steps, `wake()`
+on the top body with or without a 0.1 m/s tap, 600 steps; penetration +1 cm, displacement +2 cm,
+first step under 1 mm or within 1 mm of the tapped control's, no body dropping 0.25 m). All met:
+
+| Scene, tap | Control pen / disp / first mm | Sleeping pen / disp / first mm | largest drop mm |
+|---|---|---|---|
+| Stack (10), 0 | 10.5 / 0.0 / 0.00 | 17.3 / 4.0 / 0.14 | 0.7 |
+| Stack (10), 0.1 | 10.6 / 5.3 / 1.17 | 17.3 / 6.0 / 1.16 | 0.9 |
+| Stack (20), 0 | 11.3 / 0.0 / 0.00 | 10.3 / 11.9 / 0.15 | 11.9 |
+| Stack (20), 0.1 | 11.4 / 16.3 / 1.17 | 10.4 / 14.8 / 1.18 | 11.9 |
+| Pyramid, 0 | 10.6 / 1.5 / 0.00 | 17.6 / 5.2 / 0.19 | 0.8 |
+| Pyramid, 0.1 | 10.6 / 1.4 / 0.34 | 17.6 / 5.2 / 0.28 | 0.8 |
+| Wall 6×10, 0 | 10.7 / 0.1 / 0.00 | 10.7 / 7.5 / 0.21 | 7.5 |
+| Wall 6×10, 0.1 | 10.7 / 0.4 / 0.39 | 10.7 / 7.5 / 0.46 | 7.4 |
+| Chain on slabs, 0 | 10.0 / 0.0 / 0.00 | 8.2 / 6.4 / 0.25 | 6.4 |
+| Chain on slabs, 0.1 | 10.0 / 0.2 / 0.06 | 8.2 / 6.4 / 0.25 | 6.4 |
+
+Exact on the GPU: a sleeping pose is bit-identical for as long as it sleeps, with zero velocity, no
+manifold and parked joints; an island woken after 1 or 80 steps asleep, by `wake(one)` or
+`wakeAll()`, follows the same trajectory to the bit (Stack, chain on slabs, 60 steps). Woken in the
+step right after it fell asleep it differs in round-off from one woken later: its bodies still hold
+last step's colours, which a step asleep clears (colouring starts from the previous colours).
+
+**No false sleep.** The throw (awake above 5 cm), balls on 5° and 1° (awake for 600 steps), the
+pendulum (asleep at step 926 with x −3.0 mm; bound: after step 600, under 22.3 mm) and the leaning
+tower all hold. The tower uses the GPU's own threshold: 10 boxes each 0.085 m past the one below
+stand never slept, 0.088 m topple asleep or not; the reference's 0.07 m stands on the GPU. A ball
+from rest on 0.5° sleeps at step 30 on the GPU (rolling at 0.034 m/s, averaged 0.020 m/s and
+0.038 rad/s, under the limits for 0.5 s); the reference's does not only because its first step
+kicks it to 0.09 m/s, which the 16-step average carries for 14 steps.
+
+**Piles** (readback and `adapt` every 30 steps): the 1,000-box pile (10×10×10) asleep at step 570
+(reference: 1,507), 1,226 manifolds and 5,131 contacts parked; the 10,000-box pile (25×25×16) at
+steps 2,040, 2,130, 2,190, 2,250, 2,370, 2,490, 2,940, 3,030, 3,390 and 3,570 in ten runs (with and
+without `spatialSort`), and once still 9,608 awake at step 3,600 in a gate run beside other GPU work:
+until then about 9,600 bodies are one island that some few percent keep awake, and about 350 small
+islands at the edge sleep from step 300. The test's bound, first set at 3,600 steps from three runs,
+is 7,200 (120 s). 14,000 manifolds and 51,000 contacts parked, none
+overflowing the store once it is sized to hold a whole step's manifolds (a first version sized it
+to the manifold capacity and lost 3,462 records to overflow when 9,600 bodies fell asleep at once).
+The runs differ because the first steps overflow contact storage before `adapt` grows it, and which
+contacts an overflowing step drops depends on atomic order; started with storage that does not
+overflow, two runs are identical (asleep at step 2,370 both). Without `adapt` storage overflows
+every step and the pile never sleeps (the criterion skips overflowed steps), as it should.
+
+**Payoff** (`scripts/sleep-gpu.ts`: four solvers of one scene, the pile and a lone box far away,
+run 3,600 steps; then batches of 30 steps with the queue drained, interleaved over 5 rounds, 3
+batches each; median ms per step, spread min–max of the batch means; dispatches of one step):
+
+| Case | 10k ms/step | spread | of off | 1k ms/step | of off | dispatches (indirect, empty) |
+|---|---|---|---|---|---|---|
+| off (made without `sleep`) | 2.072 | 2.015–2.808 | 1.000 | 1.178 | 1.000 | 134 (104, 20); 1k 124 |
+| on, nothing allowed to sleep | 2.131 | 2.086–2.961 | 1.029 | 1.233 | 1.047 | 149 (109, 24) |
+| on, the lone box awake | 0.634 | 0.626–0.661 | 0.306 | 0.599 | 0.509 | 99 (59, 34) |
+| on, all asleep, encoded | 0.552 | 0.537–0.618 | 0.267 | 0.522 | 0.443 | 89 (49, 49) |
+| on, all asleep, quiescent | 0.001 | 0.001–0.001 | 0.000 | 0.001 | 0.001 | 0 |
+
+A sleeping world that is still encoded pays about a quarter of the awake 10k step: the per-slot
+passes over every body (grid, pair search, colouring, integration) and about 90 dispatches, half of
+them empty indirect ones, which §4.9's compaction would remove. A quiescent world (found by a
+`readSleep`, nothing changed since) encodes nothing. The sleep stage itself is 15 dispatches;
+enabled with nothing asleep it costs 3–5% here. The 1k payoff rows are from a quieter moment than
+the 10k rows (1k "off" ran at 5.4 ms/step in an earlier, busier run): compare ratios within a run.
 
 ## 2026-12-03 — Warm wake and large piles in the reference (S2b, STE-3332)
 

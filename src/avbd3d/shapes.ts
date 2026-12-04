@@ -68,3 +68,19 @@ export function hull(
   hulls.set(body, shape);
   return body;
 }
+
+const geometries = new WeakMap<Rigid, number>();
+
+/**
+ * The geometry record a fixed body collides as (GPU solver; a static mesh, STE-3343 WC-4): its header
+ * offset in the geometry buffer (GpuSolver3D.allocateGeometry), if it is one. The CPU reference would
+ * treat it as its box.
+ */
+export const geometryOf = (body: Rigid): number | undefined => geometries.get(body);
+
+/** Mark a fixed body as the geometry record whose header is at `offset` (its box: the record's bounds). */
+export function geometryBody(body: Rigid, offset: number): Rigid {
+  if (body.mass !== 0) throw new Error('geometryBody: geometry bodies are fixed (mass 0)');
+  geometries.set(body, offset);
+  return body;
+}

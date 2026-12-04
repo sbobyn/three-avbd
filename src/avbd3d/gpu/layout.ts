@@ -147,6 +147,15 @@ export const C_CLASHING_COLORS = 9;
 export const C_OVERFLOW_STEPS = 11;
 export const C_HELD_STEPS = 12;
 export const C_STEP_HELD = 13;
+/**
+ * Geometry worlds only (docs/WORLD_COLLIDERS_DESIGN.md §4.3, STE-3343 WC-4): geometry pairs the routing
+ * broadphase put at the top of the pair buffer, and manifolds staged by geometryContacts. Read and reset
+ * only by the geometry variants (./wgsl-geometry.ts); every other module leaves them 0.
+ */
+export const C_GEOMETRY_PAIRS = 14;
+export const C_STAGED = 15;
+/** C_OVERFLOW bit of the geometry path: a pair's triangle cap, its slots, or the staging buffer. */
+export const OVERFLOW_GEOMETRY = 8;
 
 /**
  * Shape codes in angVel.w (spheres: see ../shapes.ts; radius = size.x / 2). A sail collides
