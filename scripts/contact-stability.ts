@@ -2,7 +2,8 @@
 // builds one scene in the 3D CPU reference (z up) and runs it there in f64 (`--mode ref`), there with every body's
 // state rounded to f32 after each step (`--mode f32`), or on GpuSolver3D seeded from it (`--mode gpu`, the World's
 // default GPU options, `--params '{...}'` to change them; `--ref-options` turns the GPU-only rules off; `--stability
-// '{...}'` its contact-stability variants, src/avbd3d/gpu/wgsl-stability.ts).
+// '{...}'` its contact-stability variants, src/avbd3d/gpu/wgsl-stability.ts; `--hull-vertices` opt-in hull vertex
+// contacts, src/avbd3d/gpu/wgsl-hull-vertices.ts).
 //
 //   node --experimental-transform-types scripts/contact-stability.ts <case> [--mode ref|f32|gpu] [options]
 //
@@ -10,7 +11,9 @@
 //          of six fixed boxes; counts bodies lost (faster than 15 m/s or past a wall), the fastest seen (every 10th
 //          step) and prints the first ones. `--hull <shape>` only that shape, `--only-hulls` no boxes. `--n`, `--seed`,
 //          `--steps`; `--trace i` prints body i (and on the GPU its contacts) every step from `--trace-from` until it is
-//          lost. Slow in the reference (minutes).
+//          lost. Slow in the reference (minutes). `--every-step` reads and adapts storage every step, as a World does
+//          (read every 10th step, a pour can overflow contact storage between reads); with it, the lost bodies are
+//          also counted by kind, slower (sinking) or faster than 15 m/s.
 //   drop   one body (`--box '[x,y,z]'` or `--hull <shape>`) dropped turned at random onto a floor at `--v` m/s,
 //          `--trials` times: how many end below the floor's top or leave faster than they came.
 //   hit    a 0.18 m box at `--v` m/s hits a light body (`--light box|tetrahedron`) in zero gravity: its top speed.
@@ -68,7 +71,7 @@ let current: GpuSolver3D | null = null;
 async function run(ref: Solver, steps: number, each: (bodies: Float32Array | null, step: number) => void | Promise<void>, read = 1, options: { up?: V; gravity?: number } = {}) {
   if (mode === 'gpu') {
     if (!device) throw new Error(`GPU unavailable: ${skip}`);
-    const gpu = new GpuSolver3D(device, ref, { spatialSort: false, overflowGuard: 'hold', stability: JSON.parse(arg('--stability', 'null')) ?? undefined });
+    const gpu = new GpuSolver3D(device, ref, { spatialSort: false, overflowGuard: 'hold', stability: JSON.parse(arg('--stability', 'null')) ?? undefined, hullVertexContacts: flag('--hull-vertices') });
     current = gpu;
     Object.assign(gpu.params, gpuParams3D(), { up: options.up ?? REF_UP, gravity: options.gravity ?? ref.gravity }, flag('--ref-options') ? REF_OPTIONS : {}, JSON.parse(arg('--params', '{}')));
     try {
@@ -132,6 +135,7 @@ async function pour() {
     }
   }
   const lost = new Map<number, string>();
+  const byKind = new Map<string, number>();
   let top = 0;
   // --trace i: body i's state and (GPU) contacts every step from --trace-from until it is lost
   const traced = +arg('--trace', '-1'), from = +arg('--trace-from', '1');
@@ -148,10 +152,15 @@ async function pour() {
       const o = i * BODY_FLOATS;
       top = Math.max(top, speed(d!, i));
       const out = Math.max(Math.abs(d![o]), Math.abs(d![o + 1]), Math.abs(d![o + 2]));
-      if (!lost.has(i) && (!(speed(d!, i) < 15) || !(out < half + 0.2))) lost.set(i, `step ${step}: body ${i} (${kinds[i - 6]}) ${speed(d!, i).toFixed(2)} m/s, ${spin(d!, i).toFixed(1)} rad/s at ${[d![o], d![o + 1], d![o + 2]].map((x) => x.toFixed(2))}`);
+      if (!lost.has(i) && (!(speed(d!, i) < 15) || !(out < half + 0.2))) {
+        lost.set(i, `step ${step}: body ${i} (${kinds[i - 6]}) ${speed(d!, i).toFixed(2)} m/s, ${spin(d!, i).toFixed(1)} rad/s at ${[d![o], d![o + 1], d![o + 2]].map((x) => x.toFixed(2))}`);
+        const kind = `${kinds[i - 6].startsWith('box') ? 'box' : kinds[i - 6]} ${speed(d!, i) < 15 ? 'sinking' : 'fast'}`;
+        byKind.set(kind, (byKind.get(kind) ?? 0) + 1);
+      }
     }
-  }, traced >= 0 ? 1 : 10 * per60);
+  }, traced >= 0 || flag('--every-step') ? 1 : 10 * per60);
   console.log(`pour (${mode}${flag('--ref-options') ? ', reference options' : ''}), ${N} ${hulls ? `boxes and ${scale} m hulls` : '0.1 m cubes'}, seed ${arg('--seed', '37')}${arg('--refopts', '') || arg('--params', '')}: ${lost.size} lost, fastest ${top.toFixed(1)} m/s (every 10th step)`);
+  if (flag('--every-step')) console.log(`  read every step${flag('--hull-vertices') ? ', hullVertexContacts' : ''}: ${[...byKind].map(([k, n]) => `${n} ${k}`).join(', ') || 'none lost'}`);
   for (const line of [...lost.values()].slice(0, 6)) console.log(`  ${line}`);
 }
 

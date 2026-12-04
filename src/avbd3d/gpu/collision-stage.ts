@@ -15,6 +15,7 @@ import { selfCollisionBroadphaseWGSL } from './wgsl-self-collision.ts';
 import { broadphaseWGSL, contactsHullWGSL, contactsWGSL, makeBoxWitnessContactsWGSL, makeBroadphaseWGSL, makeCapsuleContactsWGSL, makeParticleContactsWGSL, nativeSensorContactsHullWGSL, nativeSensorContactsWGSL, refsWGSL, sensorProofContactsWGSL } from './wgsl-collision.ts';
 import { sensorPreparationWGSL } from './sensor-preparation.ts';
 import { emitStagedWGSL, geometryArgsWGSL, makeGeometryContactsWGSL } from './wgsl-geometry.ts';
+import { hullVertexContactsWGSL } from './wgsl-hull-vertices.ts';
 import type { GpuCollisionBackend3D } from './solver.ts';
 
 const groups = (n: number): number => Math.ceil(n / WORKGROUP_SIZE);
@@ -56,6 +57,8 @@ export interface CollisionStageOptions {
    * Not with `contacts`. Without, every module is what a rigid-only solver compiled before.
    */
   particles?: boolean;
+  /** Every hull contacts module is its hull vertex contacts variant (GpuSolverOptions.hullVertexContacts, ./wgsl-hull-vertices.ts). */
+  hullVertexContacts?: boolean;
   /** The args kernels (makeArgsWGSL over the solver's prelude and items). */
   argsCode: string;
 }
@@ -110,6 +113,8 @@ export class CollisionStage3D {
   readonly customContacts: boolean;
   /** Particles collide: the particle variants of the broadphase and contacts modules. */
   private readonly particles: boolean;
+  /** CollisionStageOptions.hullVertexContacts. */
+  private readonly hullVertices: boolean;
   private readonly contactEntries: string[];
   private hullShaders = false;
   /** The capsule narrowphase is compiled into every contacts module from now on (useCapsuleNarrowphase). */
@@ -146,6 +151,7 @@ export class CollisionStage3D {
     this.hulls = options.hulls;
     this.customContacts = options.contacts !== undefined;
     this.particles = options.particles ?? false;
+    this.hullVertices = options.hullVertexContacts ?? false;
     if (this.particles && this.customContacts) throw new Error('CollisionStage3D: a caller\'s contacts module does not collide particles');
     this.sensorContacts = options.sensorProof;
     const layout = (label: string, types: GPUBufferBindingType[]) =>
@@ -179,6 +185,10 @@ export class CollisionStage3D {
 
   /** The built-in contacts module with the hull narrowphase, the sensors' contact key and the box witness as asked (the particle variant in a particle solver). */
   private contactsCode(hulls: boolean, sensors: boolean, witness: boolean): string {
+    return hullVertexContactsWGSL(this.contactsBase(hulls, sensors, witness), hulls && this.hullVertices);
+  }
+
+  private contactsBase(hulls: boolean, sensors: boolean, witness: boolean): string {
     if (this.capsuleShaders) return makeCapsuleContactsWGSL(hulls, sensors, witness, this.particles, this.speculativeShaders);
     if (this.particles) return makeParticleContactsWGSL(hulls, sensors, witness, this.speculativeShaders);
     if (witness) return makeBoxWitnessContactsWGSL(hulls, sensors);
