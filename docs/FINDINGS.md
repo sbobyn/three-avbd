@@ -2,6 +2,96 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — Speculative contacts for moving particle pairs (`particleCcd`): the 60 Hz cloth pile meets its bounds at 32 and 64 sheets, the fold at 60 Hz keeps apart, standing ragdolls through drop from 22 of 100 to 3; the tablecloth's fast pull loses more props (STE-3728)
+
+Source: branch `ste-3728-particle-ccd` from `main` at `e358da4`. M4 Max, Dawn (`apple · metal-3`) only; nothing here is
+for the M1 or the GTX 1080. Opt-in, off by default (docs/API.md "Particle CCD"). Numbers:
+`docs/measurements/particle-ccd-2026-12-04.json`. Other agents' GPU work ran beside some runs (recorded per run); it
+moves wall and GPU times, not the physics.
+
+**What was built** (the approved design): a pair with a dynamic particle whose relative travel this step is more than
+half the particle's radius gets a speculative contact at the step's start: found within that travel when closing,
+with D2-5's `c0x = (gap + margin)/(1 − α)`, so it pushes only if the step would close the gap. Bounds on the search:
+a 3 × 3 tube of at most `PCCD_TUBE` = 4 cells past the 27 along a probe's sweep, and at most `PCCD_CAP` = 8 padded,
+still-apart pairs a probe a step. Both cuts are counted (`readCounters().particleCcdReachCapped`, `particleCcdCapped`,
+cumulative). Neither number was tuned.
+
+**Bounds, stated before the first run, and what was measured** (r 16.1 mm in the pile; the grid's cell 32.3 mm):
+
+| Bound | Off | On | Held |
+|---|---|---|---|
+| Pile 32 sheets, 60 Hz × 20: closest pair 8–10 s ≥ r; height 0.8–1.2 | 15.9 mm; 0.76 | **17.8 mm; 1.04** | yes |
+| Pile 64 sheets, 60 Hz × 20: the same | 15.8 mm; 0.72 | **17.6 mm; 0.96** | yes |
+| Fold onto itself, 60 Hz: ≥ r − margin − 1 mm (14 mm, r 25 mm) at every sample | 10.0 mm | **31.5 mm** | yes |
+| Pile at 120 Hz × 10, option off: unchanged | 22.1, 22.0, 18.1, 17.8, 18.0 mm; 0.98, 0.93, 1.12, 1.00, 0.91 (4–64 sheets) | — | yes: the same as #263 to the digit |
+| 64 sheets at rest (10 s), 60 Hz: pairs with ≤ 2× without | 205,571 | 114,596 (0.56×) | yes |
+| Standing ragdolls, 60 Hz × 10: through at 10 and 100 (reported) | 1; 22 | 1; **3** | reported, not 0 |
+| Lying ragdolls, the page's 120 Hz × 30: none through, 10 to 450 | 0 (earlier runs) | 0 at 10, 50, 100, 200, 450 | yes |
+
+- **120 Hz with the option on** (4 to 64 sheets): closest pair 22.1, 21.9, 21.9, 21.8, 18.4 mm; height 0.95, 0.92, 0.89,
+  1.01, 1.02. All hold. At 16 and 32 sheets the closest pair rises 3.8 and 4.0 mm. The worst pair over the run (during
+  the landing, not bounded) rises at every count above 4 sheets.
+- **Worst over the whole 60 Hz run** (not bounded): 0.9 → 3.3 mm at 32 sheets, 0.4 → 0.7 mm at 64. Pairs still pass
+  deep during the landing, but the pile untangles: the closest pair is back above r and the height is right by 8 s.
+  The 60 Hz pile now ends the way a 120 Hz landing did in "The cloth pile at 60 Hz".
+- **Two sets and one set.** The pad applies to both: the fold is one sheet under `selfCollision`; the pile is 32 or
+  64 separate self-colliding sets; `tests-gpu/particle-ccd.gpu.test.ts` drops two sets crosswise from 1 m (closest
+  39.9 mm, r 25 mm). Padded pairs pass the same exclusions as any pair, checked before the pad's own tests:
+  collision groups, both particles in a self-colliding range, and the no-collide list.
+
+**The two counts** (the lead's addition; printed by every measurement script):
+- **Sweeps cut short: 0 in every run.** The tube walks 4 layers past the 27, so it reaches a sweep ending 5 cells away
+  (at least 129 mm, at most 161 mm, depending on where the particle sits in its cell). The design note's "130 mm" was
+  the guaranteed part. The 155 mm of "The cloth pile at 60 Hz" was how far a *pair* closed in a step. The tube follows
+  one particle's own sweep: the fastest sheets land at about 9.5 m/s, 158 mm a step, and no probe's sweep ended 6 or
+  more cells away. The other particle's motion is covered by the pad in the pair test, not by the walk.
+- **Pairs dropped by the cap: often.** 1,174,816 over 600 steps at 32 sheets and 3,220,463 at 64 (60 Hz), about 5,400
+  a step at 64; at 120 Hz 1,370 (4 sheets) to 664,773 (64). They are dropped during the landing, when a falling
+  sheet's particles each have far more than 8 particles of the sheet below within their travel. The bounds hold
+  anyway. The 8 kept are the first the walk meets, not the nearest. A larger cap was not tried
+  (no tuning to pass). The ragdolls and the tablecloth dropped none.
+
+**Cost** (`scripts/cloth-pile.ts 64 --profile`: after the 10 s, the median of 8 profiled steps; and with the option, one
+profiled step after each 0.5 s sample during the run):
+- **The page, 120 Hz × 10, settled:** GPU 7.67 and 8.26 ms a step with the option (two runs; a third 8.26), against
+  8.26 and 9.18 without (a third, 40.7, overlapped other work and is discarded); the earlier record was 8.39–8.59.
+  Collision rises from 1.05–1.51 to 1.38–1.57 ms; the solve falls (6.55–7.27 to 5.90–6.23) with fewer pairs (98,230
+  against 111,080 at 10 s).
+- **60 Hz × 20, settled:** 13.57 and 13.76 ms with the option against 18.68 and 18.48 without: the untangled pile has
+  114,596 pairs, the tangled one 205,571.
+- **During the landing** (one profiled step every 0.5 s, noisy): at 60 Hz, 13.8–17.0 ms in the first 4 s with the
+  option (peak 23.7 at 5 s), 20.1–27.1 without (after a first sample of 565.8 ms during storage growth). Peak pairs
+  199,772 with the option and 373,493 without. At 120 Hz, 6.1–8.7 ms with and 6.6–10.1 without in the first 4 s.
+- So on this scene the option costs nothing measurable and saves time at 60 Hz. Its extra broadphase work (pads, the
+  tube) is paid in collision, which is 15% of the step; the pairs it prevents are paid in the solve.
+
+**Standing ragdolls** (60 Hz × 10, the page's scene standing, `particleMarginFraction` 0.1): 22 of 100 through → 3; 1
+of 10 → 1. The lowest body centre against the cloth's surface rises from −388 mm to −105 mm at 100, and from −313 mm
+to −78 mm at 10. Not 0. The 10-ragdoll body through goes through in the first second either way, which a missing
+contact row does not explain alone; not investigated here. Neither bound counter fired.
+
+**Tablecloth, fast pull (16 tables, 6 m/s, 2 s, read every 2nd step; the lead's addition):**
+
+| Tethers | particleCcd | Largest edge strain | Far end peak / grip | Props off their table | Through the floor | Tipped |
+|---|---|---|---|---|---|---|
+| none (the page) | off | 180.6% | 2.12× | 372 of 480 | 0 | 357 |
+| none (the page) | on | 188.7% | 2.10× | **420** | 0 | 358 |
+| 0.02 | off | 86.1% | 1.11× | 366 | 0 | 343 |
+| 0.02 | on | 105.9% | 1.11× | **448** | 0 | 357 |
+
+- The overshoot is unchanged; strain rises 8 points without tethers and 20 points with them; more props leave their
+  table (48 and 82 more).
+- Neither count fired, so no pair was cut. The likely reading (not traced here): the cloth's fast particles now meet
+  the props' sides and bottoms through speculative rows that were not there before, so the cloth carries props it
+  used to slide under or through, and a tether or the strain limit then pulls against a padded row on a prop (the
+  higher strain with tethers).
+- Not bounded. The page should leave `particleCcd` off; a fast pull is where the option makes the cloth grip.
+
+**Recommendations** (decisions for the lead):
+- The pile page could run at 60 Hz × 20 with `particleCcd` for the same verdicts, at a lower GPU cost than 120 Hz ×
+  10 takes for two steps (13.6–13.8 against 2 × 7.7–8.3 ms a frame). Not changed here.
+- Keep it off by default: the tablecloth's fast pull changes, and standing ragdolls improve but do not reach 0.
+
 ## 2026-12-04 — The cloth pile script now paces each frame on the GPU, as a page does: held steps fall from up to 146 of 600 to 17 at most; every verdict stays the same (STE-3728)
 
 Source: branch `ste-3653-cloth-pile-yield` from `main` at `749b37a` (`contactOverflowGuard: 'rewind'` by default), rebased

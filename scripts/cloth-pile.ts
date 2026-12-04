@@ -81,14 +81,21 @@ for (const S of counts) {
   const t0 = performance.now();
   const seconds = 10;
   const pairs: number[] = [];
-  const stepMs: Promise<number>[] = [];
+  const stepMs: number[] = [];
+  let profiled: Promise<number | null> | null = null;
   for (let f = 1; f <= seconds * 60; f++) {
     world.update(1 / 60);
     if (YIELD) await gpu.queue.onSubmittedWorkDone();
+    if (profiled) {
+      const ms = await profiled;
+      if (ms !== null) stepMs.push(ms);
+      profiled = null;
+    }
     if (f % 30) continue;
     await world.read();
     pairs.push((await world.solver.readCounters()).pairs);
-    if (PROFILE) stepMs.push(new Promise<number>((resolve) => world.solver.profileNextStep((p) => resolve(Object.values(p).reduce((a, b) => a + b, 0)))));
+    // The next frame's first step, its GPU total (none if the timer is busy)
+    if (PROFILE) profiled = Promise.race([new Promise<number>((resolve) => world.solver.profileNextStep((p) => resolve(p.total))), new Promise<null>((resolve) => setTimeout(() => resolve(null), 2000))]);
     const c = closestPair(pile.sheets, 2 * r, r);
     finite &&= c.finite;
     worst = Math.min(worst, c.min);
@@ -106,7 +113,7 @@ for (const S of counts) {
   }
   ke /= S * SHEET_PARTICLES;
   const counters = await world.solver.readCounters();
-  const landingMs = PROFILE ? await Promise.race([Promise.all(stepMs), new Promise<number[]>((resolve) => setTimeout(() => resolve([]), 5000))]) : [];
+  const landingMs = stepMs;
   const storage = await world.readContactStorage();
   if (world.error) throw world.error;
   // --profile: after the 10 s, each phase's GPU time over 8 single profiled steps (median), and wall time a 1/60 s

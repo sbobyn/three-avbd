@@ -4148,6 +4148,11 @@ const { particleCcdReachCapped, particleCcdCapped } = await world.solver.readCou
   with `maxParticles` (`Error` otherwise) and the built-in contacts module. A step with it throws `RangeError` when
   `params.alpha > 0.999`. It compiles the speculative particle modules, rewritten, at creation;
   `particleContactDistance` then only changes Params. Not settable after creation; not carried by snapshots.
+- **Measured** (M4 Max; FINDINGS): the 60 Hz × 20 cloth pile meets its bounds at 32 and 64 sheets (closest pair
+  17.8 and 17.6 mm against r 16.1; height 1.04 and 0.96), at a lower GPU cost than without (fewer pairs); the 120 Hz
+  page's step is 7.7–8.3 ms with it against 8.3–9.2 without. Standing ragdolls at 60 Hz: 3 of 100 through, from 22. The
+  tablecloth's fast pull carries more props off (420 of 480, from 372), so that page leaves it off. The cap drops
+  pairs often during a pile's landing (counted); no sweep was cut short.
 - **Not covered:** particles against meshes and heightfields (`geometryContacts` keeps its D2-5 pad only), rotation
   within the step beyond the turn pad, and sweeps longer than the tube (counted).
 - **Composition.** Broadphase: self-collision, then CCD, then particleCcd. Contacts: CCD, particleCcd, hull vertex
