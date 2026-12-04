@@ -1556,7 +1556,7 @@ collar.remove();                                                    // the colla
   moments are a solid cylinder's plus two half balls' (`capsuleMassProperties`, checked against a
   slice integration). The solver applies principal moments about the world axes (as upstream
   avbd-demo3d does for every body), so a capsule lying on its side rolls with its transverse moment:
-  2.7 times its axial one for r = 0.2, h = 0.4.
+  5.6 times its axial one for r = 0.2, h = 0.4 (down 10°, 0.466 m/s² where the axial moment gives 1.155).
 - **Pairs.** Capsule with box (face: two clipped ends; edge parallel within `|cos| > 0.99`: two;
   else one point), sphere (one), particle (one), capsule (one, or up to three when nearly parallel).
   Checked against the f64 reference and a closest-point oracle on 300 random pairs per kind
