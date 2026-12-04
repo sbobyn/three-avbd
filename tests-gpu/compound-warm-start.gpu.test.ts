@@ -71,8 +71,9 @@ gpuTest('with the default warm-start policies, a one-part compound follows the n
     for (const [name, part, plain] of SHAPES) {
       for (const landing of [false, true]) {
         const where = `${ground} ${name} ${landing ? 'landing at 3 m/s' : 'at rest'}`;
-        // The native body, the native body set down 1 µm aside, the compound
-        const worlds = await Promise.all([0, 1, 2].map(() => World.create({ device, maxBodies: 4 })));
+        // The native body, the native body set down 1 µm aside, the compound. A hull part has no hull vertex contacts
+        // (on by default since STE-3702), so its twin is the native hull without them, as in compound-hulls.gpu.test.ts
+        const worlds = await Promise.all([0, 1, 2].map(() => World.create({ device, maxBodies: 4, ...(name === 'hull' ? { hullVertexContacts: false } : {}) })));
         try {
           if (name === 'hull') assert.ok(worlds[0].hullsEnabled, 'the native twin needs hulls as hulls');
           for (const w of worlds) assert.ok(w.solver.params.reuseContacts && w.solver.params.matchNearest, 'the defaults');

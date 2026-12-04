@@ -10,7 +10,9 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
-import { GpuSolver3D } from '../src/avbd3d/gpu/solver.ts';
+import { GpuSolver3D, type GpuSolverOptions } from '../src/avbd3d/gpu/solver.ts';
+import { hullVertexContactsWGSL } from '../src/avbd3d/gpu/wgsl-hull-vertices.ts';
+import { stabilityParticlesWGSL } from '../src/avbd3d/gpu/wgsl-stability.ts';
 import {
   broadphaseWGSL, contactsHullWGSL, contactsWGSL, makeBoxWitnessContactsWGSL, makeBroadphaseWGSL, makeParticleContactsWGSL, nativeSensorContactsHullWGSL, nativeSensorContactsWGSL, sensorProofContactsWGSL,
 } from '../src/avbd3d/gpu/wgsl-collision.ts';
@@ -108,11 +110,11 @@ function rigidScene(): Solver {
 }
 
 /** Each rigid-only scenario's whole recorded log: what origin/main made, wrote, compiled and dispatched. */
-const rigidScenarios: Record<string, () => string[]> = {
+const rigidScenarios: Record<string, (extra?: GpuSolverOptions) => string[]> = {
   // 8 storage buffers: no hull narrowphase; three steps through the dense colours, the sparse tail and fixed colours
-  plain: () => {
+  plain: (extra = {}) => {
     const f = fakeDevice(8);
-    const gpu = new GpuSolver3D(f.device, rigidScene(), { spatialSort: false });
+    const gpu = new GpuSolver3D(f.device, rigidScene(), { spatialSort: false, ...extra });
     gpu.step();
     gpu.fuseSparseColors = true;
     gpu.colorCap = 20;
@@ -122,9 +124,9 @@ const rigidScenarios: Record<string, () => string[]> = {
     return f.log;
   },
   // 9 storage buffers: a hull arrives, then native sensors, then the box witness on and off
-  variants: () => {
+  variants: (extra = {}) => {
     const f = fakeDevice(9);
-    const gpu = new GpuSolver3D(f.device, rigidScene(), { spatialSort: false, hulls: true });
+    const gpu = new GpuSolver3D(f.device, rigidScene(), { spatialSort: false, hulls: true, ...extra });
     gpu.step();
     gpu.addBody(hull(new Solver(), tetra(), 1, 0.5, [0, 3, 0]));
     gpu.step();
@@ -137,11 +139,11 @@ const rigidScenarios: Record<string, () => string[]> = {
     return f.log;
   },
   // A distance element between two rigid bodies (no particle): the D1-4 rigid variant
-  distance: () => {
+  distance: (extra = {}) => {
     const ref = rigidScene();
     new DistanceConstraint(ref, ref.bodies[1], ref.bodies[3], [0, 0, 0], [0, 0, 0], 500);
     const f = fakeDevice(8);
-    const gpu = new GpuSolver3D(f.device, ref, { spatialSort: false });
+    const gpu = new GpuSolver3D(f.device, ref, { spatialSort: false, ...extra });
     gpu.step();
     gpu.step();
     return f.log;
@@ -155,12 +157,30 @@ const MAIN_FINGERPRINTS: Record<string, [string, number]> = {
   distance: ['50e383d47c76e2e3f22c4c5f1372e35aa5588823335dc4e6af0d3250cc6bca54', 796],
 };
 
+/**
+ * 2026-12-04, lead-authorised: update guard and hull vertex contacts on by default, STE-3702. MAIN_FINGERPRINTS are
+ * now those of the update guard's and hull vertex contacts' opt-outs (OPT_OUT, asserted to reproduce them exactly);
+ * these are the default solver's, whose solve modules hold the guard's lines and whose hull contacts modules the
+ * vertex rows. The two module-text tests below assert the opt-out's texts as before and the default's as their
+ * variants (stabilityParticlesWGSL, hullVertexContactsWGSL).
+ */
+const OPT_OUT: GpuSolverOptions = { stability: { updateGuard: false }, hullVertexContacts: false };
+const DEFAULT_FINGERPRINTS: Record<string, [string, number]> = {
+  plain: ['08ae5d01cac2fd964826c25578ec05f6c1d2192a7f6e09de88f0767cb178b1ff', 1162],
+  variants: ['1babc3fbe88cdf7c86a8e8ebc1044f10f877c3452ad0fdfd986a80355dba0038', 1851],
+  distance: ['2d60dbd1eec2fe228457536f71ebd4cc8b2190f9c41502cf7689672f705bc285', 796],
+};
+
 test('a solver without a particle region makes, writes, compiles and dispatches what origin/main did', () => {
   for (const [name, run] of Object.entries(rigidScenarios)) {
-    const log = run();
-    assert.deepEqual(run(), log, `${name}: deterministic`);
+    const log = run(OPT_OUT);
+    assert.deepEqual(run(OPT_OUT), log, `${name}: deterministic`);
     assert.deepEqual([sha(log.join('\n')), log.length], MAIN_FINGERPRINTS[name], name);
     assert.ok(!log.some((l) => l.includes('SHAPE_PARTICLE')), `${name}: no particle code in any module`);
+    const plain = run();
+    assert.deepEqual(run(), plain, `${name}, default: deterministic`);
+    assert.deepEqual([sha(plain.join('\n')), plain.length], DEFAULT_FINGERPRINTS[name], `${name}, default`);
+    assert.ok(!plain.some((l) => l.includes('SHAPE_PARTICLE')), `${name}, default: no particle code in any module`);
   }
 });
 
@@ -203,42 +223,47 @@ test('the particle variants are text added to the default modules, never in them
 });
 
 test('a particle solver compiles the particle variant of every collision module it uses, at 8 and 9 storage buffers', () => {
-  for (const storage of [8, 9]) {
-    const hulls = storage === 9;
-    const f = fakeDevice(storage);
-    const gpu = new GpuSolver3D(f.device, particleScene(), { spatialSort: false, hulls });
-    assert.equal(code(gpu, 'findPairs'), makeBroadphaseWGSL(true));
-    assert.equal(code(gpu, 'narrowphase'), makeParticleContactsWGSL(false, false, false));
-    assert.equal(code(gpu, 'reuseManifolds'), makeParticleContactsWGSL(false, false, false));
-    assert.equal(code(gpu, 'primalParticles'), particleSolveWGSL);
-    gpu.step();
-    if (hulls) {
-      gpu.addBody(hull(new Solver(), tetra(), 1, 0.5, [0, 3, 0]));
-      assert.equal(code(gpu, 'narrowphase'), makeParticleContactsWGSL(true, false, false), 'the hull narrowphase');
+  // With OPT_OUT the texts this test asserted before 2026-12-04 (STE-3702, above); by default their variants
+  for (const optOut of [true, false]) {
+    const sp = (c: string) => (optOut ? c : stabilityParticlesWGSL(c, { updateGuard: true }));
+    const hv = (c: string, hull: boolean) => (optOut || !hull ? c : hullVertexContactsWGSL(c, true));
+    for (const storage of [8, 9]) {
+      const hulls = storage === 9;
+      const f = fakeDevice(storage);
+      const gpu = new GpuSolver3D(f.device, particleScene(), { spatialSort: false, hulls, ...(optOut ? OPT_OUT : {}) });
+      assert.equal(code(gpu, 'findPairs'), makeBroadphaseWGSL(true));
+      assert.equal(code(gpu, 'narrowphase'), makeParticleContactsWGSL(false, false, false));
+      assert.equal(code(gpu, 'reuseManifolds'), makeParticleContactsWGSL(false, false, false));
+      assert.equal(code(gpu, 'primalParticles'), sp(particleSolveWGSL));
+      gpu.step();
+      if (hulls) {
+        gpu.addBody(hull(new Solver(), tetra(), 1, 0.5, [0, 3, 0]));
+        assert.equal(code(gpu, 'narrowphase'), hv(makeParticleContactsWGSL(true, false, false), true), 'the hull narrowphase');
+      }
+      gpu.params.deepestBoxWitness = true;
+      gpu.step();
+      assert.equal(code(gpu, 'narrowphase'), hv(makeParticleContactsWGSL(hulls, false, true), hulls), 'the witness');
+      gpu.ensureNativeSensors();
+      assert.equal(code(gpu, 'narrowphase'), hv(makeParticleContactsWGSL(hulls, true, true), hulls), 'native sensors with the witness');
+      assert.equal(code(gpu, 'primalParticles'), sp(makeParticleSolveWGSL(true)), 'the sensor particle primal');
+      gpu.params.deepestBoxWitness = false;
+      gpu.step();
+      assert.equal(code(gpu, 'narrowphase'), hv(makeParticleContactsWGSL(hulls, true, false), hulls), 'native sensors');
+      // No rigid-only collision module among the ones a particle solver made
+      const modules = f.log.filter((l) => l.startsWith('module ')).map((l) => l.slice(7));
+      assert.ok(!modules.includes(broadphaseWGSL) && !modules.includes(contactsWGSL) && !modules.includes(contactsHullWGSL));
+      for (const l of f.layouts) {
+        const n = l.entries.filter((e) => e.buffer && e.buffer.type !== 'uniform').length;
+        assert.ok(n <= 8 || (l.label === 'contacts 3d' && hulls && n === 9), `${l.label}: ${n} storage buffers`);
+      }
+      gpu.destroy();
     }
-    gpu.params.deepestBoxWitness = true;
-    gpu.step();
-    assert.equal(code(gpu, 'narrowphase'), makeParticleContactsWGSL(hulls, false, true), 'the witness');
-    gpu.ensureNativeSensors();
-    assert.equal(code(gpu, 'narrowphase'), makeParticleContactsWGSL(hulls, true, true), 'native sensors with the witness');
-    assert.equal(code(gpu, 'primalParticles'), makeParticleSolveWGSL(true), 'the sensor particle primal');
-    gpu.params.deepestBoxWitness = false;
-    gpu.step();
-    assert.equal(code(gpu, 'narrowphase'), makeParticleContactsWGSL(hulls, true, false), 'native sensors');
-    // No rigid-only collision module among the ones a particle solver made
-    const modules = f.log.filter((l) => l.startsWith('module ')).map((l) => l.slice(7));
-    assert.ok(!modules.includes(broadphaseWGSL) && !modules.includes(contactsWGSL) && !modules.includes(contactsHullWGSL));
-    for (const l of f.layouts) {
-      const n = l.entries.filter((e) => e.buffer && e.buffer.type !== 'uniform').length;
-      assert.ok(n <= 8 || (l.label === 'contacts 3d' && hulls && n === 9), `${l.label}: ${n} storage buffers`);
-    }
-    gpu.destroy();
+    // The sensor proof (no hulls): its contact key in the contacts module and the guard in primalParticles
+    const proof = new GpuSolver3D(fakeDevice(8).device, particleScene(), { spatialSort: false, hulls: false, sensorProof: true, ...(optOut ? OPT_OUT : {}) });
+    assert.equal(code(proof, 'narrowphase'), makeParticleContactsWGSL(false, true, false));
+    assert.equal(code(proof, 'primalParticles'), sp(makeParticleSolveWGSL(true)));
+    proof.destroy();
   }
-  // The sensor proof (no hulls): its contact key in the contacts module and the guard in primalParticles
-  const proof = new GpuSolver3D(fakeDevice(8).device, particleScene(), { spatialSort: false, hulls: false, sensorProof: true });
-  assert.equal(code(proof, 'narrowphase'), makeParticleContactsWGSL(false, true, false));
-  assert.equal(code(proof, 'primalParticles'), makeParticleSolveWGSL(true));
-  proof.destroy();
 });
 
 test('a particle solver dispatches collision over every block slot', () => {
@@ -257,31 +282,34 @@ test('a particle solver dispatches collision over every block slot', () => {
 });
 
 test('particles: failed variant builds leave the solver as it was; a caller\'s contacts module or a collision backend is refused', () => {
-  const f = fakeDevice(9);
-  const gpu = new GpuSolver3D(f.device, particleScene(), { spatialSort: false, hulls: true });
-  const plain = narrowphase(gpu);
-  const particlePrimal = (gpu as Any).solve.primalPasses[1].pipeline;
-  gpu.step();
-  // The witness module refused: the step throws, the plain particle narrowphase stays
-  f.state.refuse = (c) => c.includes('BOX_DEPTH_WITNESS_FEATURE');
-  gpu.params.deepestBoxWitness = true;
-  assert.throws(() => gpu.step(), /refused/);
-  assert.equal(narrowphase(gpu), plain);
-  gpu.params.deepestBoxWitness = false;
-  // The sensor particle primal refused: native sensors are not activated, nothing is adopted
-  f.state.refuse = (c) => c.includes('fn primalParticles(') && c.includes('0x04000000u');
-  assert.throws(() => gpu.ensureNativeSensors(), /refused/);
-  assert.equal(gpu.nativeSensorsActive, false);
-  assert.equal(narrowphase(gpu), plain);
-  assert.equal((gpu as Any).solve.primalPasses[1].pipeline, particlePrimal);
-  // Once accepted, both work
-  f.state.refuse = () => false;
-  gpu.ensureNativeSensors();
-  assert.equal(code(gpu, 'primalParticles'), makeParticleSolveWGSL(true));
-  gpu.params.deepestBoxWitness = true;
-  gpu.step();
-  assert.equal(code(gpu, 'narrowphase'), makeParticleContactsWGSL(false, true, true));
-  gpu.destroy();
+  // With OPT_OUT the texts this test asserted before 2026-12-04 (STE-3702, above); by default the particle primal's variant
+  for (const optOut of [true, false]) {
+    const f = fakeDevice(9);
+    const gpu = new GpuSolver3D(f.device, particleScene(), { spatialSort: false, hulls: true, ...(optOut ? OPT_OUT : {}) });
+    const plain = narrowphase(gpu);
+    const particlePrimal = (gpu as Any).solve.primalPasses[1].pipeline;
+    gpu.step();
+    // The witness module refused: the step throws, the plain particle narrowphase stays
+    f.state.refuse = (c) => c.includes('BOX_DEPTH_WITNESS_FEATURE');
+    gpu.params.deepestBoxWitness = true;
+    assert.throws(() => gpu.step(), /refused/);
+    assert.equal(narrowphase(gpu), plain);
+    gpu.params.deepestBoxWitness = false;
+    // The sensor particle primal refused: native sensors are not activated, nothing is adopted
+    f.state.refuse = (c) => c.includes('fn primalParticles(') && c.includes('0x04000000u');
+    assert.throws(() => gpu.ensureNativeSensors(), /refused/);
+    assert.equal(gpu.nativeSensorsActive, false);
+    assert.equal(narrowphase(gpu), plain);
+    assert.equal((gpu as Any).solve.primalPasses[1].pipeline, particlePrimal);
+    // Once accepted, both work
+    f.state.refuse = () => false;
+    gpu.ensureNativeSensors();
+    assert.equal(code(gpu, 'primalParticles'), optOut ? makeParticleSolveWGSL(true) : stabilityParticlesWGSL(makeParticleSolveWGSL(true), { updateGuard: true }));
+    gpu.params.deepestBoxWitness = true;
+    gpu.step();
+    assert.equal(code(gpu, 'narrowphase'), makeParticleContactsWGSL(false, true, true));
+    gpu.destroy();
+  }
 
   const device = fakeDevice(8).device;
   assert.throws(() => new GpuSolver3D(device, particleScene(), { shaders: { contacts: contactsWGSL } }), /custom contacts module \(shaders\.contacts\) does not collide particles/);

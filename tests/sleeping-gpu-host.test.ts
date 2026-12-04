@@ -26,24 +26,41 @@ const PINNED: Record<string, [string, number]> = {
   world: ['ebcbc381c4824a4555e143e0601511dd96db3422af4d7fa99744252eafb43304', 2766],
 };
 
+// 2026-12-04, lead-authorised: update guard and hull vertex contacts on by default, STE-3702. PINNED is now
+// the opt-outs' (OPT_OUT, asserted below to reproduce it exactly); DEFAULT is the default solver's and World's, whose
+// solve and particle modules hold the guard's lines.
+const OPT_OUT = { stability: { updateGuard: false }, hullVertexContacts: false };
+const DEFAULT: Record<string, [string, number]> = {
+  rigid: ['6291f680a626dbad9555f4cf9d052f33b150fc1ea5a489b87cd9dfb99151e565', 1406],
+  particles: ['53d97e0a82decc33e3a0c36e7a9146f613f0997702f00452ccbde761957473cc', 1307],
+  joints: ['429db2f93923e1a02fd070abf69159a925bc0c10da269d216853541f34b3994f', 1246],
+  world: ['2ec458277b5e3d65052dd9d157c3bc0fbffa580fc57c5ca2df79da44a8ca3efa', 2766],
+};
+
 test('without sleep, a solver makes, writes, compiles, binds and dispatches exactly what main did', () => {
   for (const [name, run] of Object.entries(solverScenarios)) {
     for (const extra of [{}, { sleep: undefined }]) {
-      const log = run(extra);
+      const log = run({ ...extra, ...OPT_OUT });
       assert.deepEqual([sha(log), log.length], PINNED[name], `${name} with ${JSON.stringify(extra)}`);
+      const plain = run(extra);
+      assert.deepEqual([sha(plain), plain.length], DEFAULT[name], `${name} with ${JSON.stringify(extra)}, default`);
     }
   }
 });
 
 test('without sleep, a World makes, writes, compiles, binds and dispatches exactly what main did', async () => {
-  const log = await rigidWorld({});
+  const log = await rigidWorld(OPT_OUT);
   assert.deepEqual([sha(log), log.length], PINNED.world);
+  const plain = await rigidWorld({});
+  assert.deepEqual([sha(plain), plain.length], DEFAULT.world);
 });
 
 test('a World made with sleep undefined or false is the World made without it (S3 part 2)', async () => {
   for (const extra of [{ sleep: undefined }, { sleep: false }]) {
-    const log = await rigidWorld(extra);
+    const log = await rigidWorld({ ...extra, ...OPT_OUT });
     assert.deepEqual([sha(log), log.length], PINNED.world, JSON.stringify(extra));
+    const plain = await rigidWorld(extra);
+    assert.deepEqual([sha(plain), plain.length], DEFAULT.world, `${JSON.stringify(extra)}, default`);
   }
 });
 

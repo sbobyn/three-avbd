@@ -16,7 +16,14 @@
 //   does not flip between acting and not from one iteration to the next (STE-3697: a body light
 //   about the axis crept through its limit at about 0.1 rad/s);
 // - a velocity motor row, C = L·(Δθ − speed·dt) over the step (the 2D demo's Motor), its force
-//   clamped to ± maxTorque / L.
+//   clamped to ± maxTorque / L;
+// - or, opt-in (STE-3338, 2026-12-04: `motorPosition`), a position motor (servo) row in its place,
+//   C = L·(θ − target), its force clamped the same way. Hard (`motorStiffness` Infinity): a ramped
+//   penalty and a multiplier, as the velocity motor's, with no stabilization (it aims at the target
+//   every step, so it holds it under load). Soft (a finite stiffness k, N·m/rad, and damping d,
+//   N·m·s/rad): a PD torque −k(θ − target) − d·Δθ/dt, implicit, with no multiplier: the row's force
+//   is (k/L²)·C + (d/(L²·dt))·L·Δθ and its stiffness (k + d/dt)/L². With `motorPosition` false (the
+//   default) the velocity motor's operations are untouched.
 // L is the joint's torque arm (|size_a + size_b|², as `Joint`), which puts angular rows in the
 // linear rows' units: a row's torque is L times its force.
 //
@@ -155,6 +162,12 @@ export class Hinge extends Force {
   motorMaxTorque = 0;
   penaltyMotor = 0;
   lambdaMotor = 0;
+  /** Position motor (opt-in): the row holds the angle at `motorTarget` (rad, unwrapped) instead of a speed. */
+  motorPosition = false;
+  motorTarget = 0;
+  /** Position motor gains: stiffness (N·m/rad; Infinity: hard) and damping (N·m·s/rad, with a finite stiffness). */
+  motorStiffness = Infinity;
+  motorDamping = 0;
 
   /** The hinge angle (rad, unwrapped: counts turns) as of the last evaluation in the dual update. */
   angle = 0;
@@ -253,6 +266,26 @@ export class Hinge extends Force {
     return max(PENALTY_MIN, I / (solver.dt * solver.dt * L * L));
   }
 
+  /**
+   * A hard position motor's penalty floor (STE-3338): penaltyFloor's, with each end's moment taken
+   * about the hinge line rather than through its centre (parallel axes: + m·|r⊥|², r the anchor),
+   * as the servo turns it about the hinge. A rod hinged at its end: 4 times penaltyFloor; from
+   * penaltyFloor's, a 0.1 rad jump at 10 iterations overshot by 11 %.
+   */
+  servoFloor(): number {
+    const { bodyA, bodyB, solver } = this;
+    let I = Infinity;
+    const about = (body: Rigid, n: ArrayLike<number>, r: V3) => {
+      const rn = r[0] * n[0] + r[1] * n[1] + r[2] * n[2];
+      return body.moment[0] * n[0] * n[0] + body.moment[1] * n[1] * n[1] + body.moment[2] * n[2] * n[2] + body.mass * (r[0] * r[0] + r[1] * r[1] + r[2] * r[2] - rn * rn);
+    };
+    if (bodyA && bodyA.mass > 0) I = about(bodyA, this.axisA, this.rA);
+    if (bodyB.mass > 0) I = min(I, about(bodyB, this.axisInB(axisB), this.rB));
+    if (I === Infinity) return PENALTY_MIN;
+    const L = this.torqueArm;
+    return max(PENALTY_MIN, I / (solver.dt * solver.dt * L * L));
+  }
+
   /** The limit row's side at angle θ (the nearer bound; both when they are equal). */
   private side(theta: number): Side {
     const lo = this.lower > -Infinity;
@@ -304,7 +337,8 @@ export class Hinge extends Force {
     this.lambdaLimit = this.lambdaLimit * solver.alpha * solver.gamma;
     this.lambdaMotor = this.lambdaMotor * solver.alpha * solver.gamma;
     this.penaltyLimit = min(max(max(this.penaltyLimit * solver.gamma, PENALTY_MIN), floor), PENALTY_MAX);
-    this.penaltyMotor = min(max(max(this.penaltyMotor * solver.gamma, PENALTY_MIN), floor), PENALTY_MAX);
+    const motorFloor = this.motorPosition && this.motorStiffness === Infinity && this.motorMaxTorque > 0 ? this.servoFloor() : floor;
+    this.penaltyMotor = min(max(max(this.penaltyMotor * solver.gamma, PENALTY_MIN), motorFloor), PENALTY_MAX);
     return !this.broken;
   }
 
@@ -386,7 +420,12 @@ export class Hinge extends Force {
       // drove about three times as many hinges more than 30° past (docs/FINDINGS.md 2026-12-03, hinge limit creep)
       if (f === fRaw || this.lambdaLimit !== 0) stampAngular(sys, ja, this.penaltyLimit, f);
     }
-    if (motor) {
+    if (motor && this.motorPosition) {
+      const { f: fRaw, k } = this.servoRow(a);
+      const cap = this.motorMaxTorque / L;
+      const f = clamp(fRaw, -cap, cap);
+      stampAngular(sys, ja, f === fRaw ? k : 0, f);
+    } else if (motor) {
       const cap = this.motorMaxTorque / L;
       const c = L * (a[1] - this.motorSpeed * this.solver.dt);
       const fRaw = this.penaltyMotor * c + this.lambdaMotor;
@@ -394,6 +433,16 @@ export class Hinge extends Force {
       // At its cap the motor is a constant torque: its force, and no stiffness
       stampAngular(sys, ja, f === fRaw ? this.penaltyMotor : 0, f);
     }
+  }
+
+  /** The position motor row at angles a (x: θ, y: Δθ): its force before the cap and its stiffness. */
+  private servoRow(a: V3): { f: number; k: number } {
+    const L = this.torqueArm;
+    const c = L * (a[0] - this.motorTarget);
+    if (this.motorStiffness === Infinity) return { f: this.penaltyMotor * c + this.lambdaMotor, k: this.penaltyMotor };
+    const kr = this.motorStiffness / (L * L);
+    const dr = this.motorDamping / (L * L * this.solver.dt);
+    return { f: kr * c + dr * L * a[1], k: kr + dr };
   }
 
   updateDual(alpha: number): void {
@@ -432,7 +481,17 @@ export class Hinge extends Force {
       this.lambdaLimit = lambda;
       if (lambda !== 0 || s === Side.Locked) this.penaltyLimit = min(this.penaltyLimit + Math.abs(c) * solver.betaAng, PENALTY_MAX);
     }
-    if (this.motorMaxTorque > 0) {
+    if (this.motorMaxTorque > 0 && this.motorPosition) {
+      // Hard: the multiplier and the ramp, as the velocity motor's; soft: none
+      const L = this.torqueArm;
+      const cap = this.motorMaxTorque / L;
+      if (this.motorStiffness === Infinity) {
+        const c = L * (a[0] - this.motorTarget);
+        const lambda = clamp(this.penaltyMotor * c + this.lambdaMotor, -cap, cap);
+        this.lambdaMotor = lambda;
+        if (lambda > -cap && lambda < cap) this.penaltyMotor = min(this.penaltyMotor + Math.abs(c) * solver.betaAng, PENALTY_MAX);
+      }
+    } else if (this.motorMaxTorque > 0) {
       const L = this.torqueArm;
       const cap = this.motorMaxTorque / L;
       const c = L * (a[1] - this.motorSpeed * solver.dt);
@@ -460,6 +519,11 @@ export class Hinge extends Force {
 
   /** The motor's torque on B about the axis (N·m; + drives the angle up), as of the last dual update. */
   get motorTorque(): number {
+    if (this.motorPosition && this.motorStiffness !== Infinity) {
+      // Soft: the PD torque at the last evaluation's angle and rate, capped
+      const t = -this.motorStiffness * (this.angle - this.motorTarget) - this.motorDamping * this.angularVelocity;
+      return clamp(t, -this.motorMaxTorque, this.motorMaxTorque);
+    }
     return -this.lambdaMotor * this.torqueArm;
   }
 

@@ -1,7 +1,9 @@
-// Opt-in hull vertex contacts (STE-3702, ../src/avbd3d/gpu/wgsl-hull-vertices.ts) on a recording fake device (the
-// pattern of tests/box-witness-variant.test.ts; no GPU, no shader compilation):
-//   - without the option no module a solver makes holds the variant, and every hull contacts module is the export
-//     it was (box-witness-variant.test.ts pins those exports' hashes);
+// Hull vertex contacts (STE-3702, ../src/avbd3d/gpu/wgsl-hull-vertices.ts) on a recording fake device (the pattern
+// of tests/box-witness-variant.test.ts; no GPU, no shader compilation):
+//   - on by default since 2026-12-04 (lead-authorised: update guard and hull vertex contacts on by default,
+//     STE-3702; layout.ts HULL_VERTEX_CONTACTS): absent is true where the contact shaders are built in; with
+//     `hullVertexContacts: false` no module a solver makes holds the variant, and every hull contacts module is the
+//     export it was (box-witness-variant.test.ts pins those exports' hashes);
 //   - with it, every contacts module that holds the hull narrowphase (plain, native-sensor, witness, particle and
 //     capsule variants) holds the variant once, and a solver compiles it when its first hull arrives;
 //   - what the option refuses.
@@ -17,6 +19,7 @@ import {
   contactsHullWGSL, contactsWGSL, makeBoxWitnessContactsWGSL, makeCapsuleContactsWGSL, makeParticleContactsWGSL, nativeSensorContactsHullWGSL,
 } from '../src/avbd3d/gpu/wgsl-collision.ts';
 import { hullVertexContactsWGSL } from '../src/avbd3d/gpu/wgsl-hull-vertices.ts';
+import { HULL_VERTEX_CONTACTS } from '../src/avbd3d/gpu/layout.ts';
 import { World } from '../src/lib/world.ts';
 
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -71,21 +74,49 @@ const count = (code: string, part: string) => code.split(part).length - 1;
 const narrowphase = (gpu: GpuSolver3D): string => (gpu as Any).collision.pipes.narrowphase.module.code;
 const base = { spatialSort: false, bodyCapacity: 8, hulls: true } as const;
 
-test('off: no module holds the variant, and the hull contacts modules are the exports', () => {
+// 2026-12-04, lead-authorised: update guard and hull vertex contacts on by default, STE-3702. This test was "off: no
+// module holds the variant, and the hull contacts modules are the exports", the run below made without the option;
+// `hullVertexContacts: false` now reproduces it exactly, and absent compiles what true does.
+test('off (hullVertexContacts: false): no module holds the variant, and the hull contacts modules are the exports; absent is on', async () => {
+  assert.equal(HULL_VERTEX_CONTACTS, true);
   for (const code of [contactsWGSL, contactsHullWGSL, nativeSensorContactsHullWGSL]) assert.equal(count(code, MARK), 0);
   assert.equal(hullVertexContactsWGSL(contactsHullWGSL, false), contactsHullWGSL);
-  const f = fakeDevice();
-  const ref = scene();
-  hull(ref, tetra(), 1, 0.5, [2, 2, 0]);
-  const gpu = new GpuSolver3D(f.device, ref, base);
-  gpu.step();
-  gpu.addBody(hull(new Solver(), tetra(), 1, 0.5, [0, 4, 0]));
-  gpu.ensureNativeSensors();
-  gpu.params.deepestBoxWitness = true;
-  gpu.step();
-  assert.deepEqual(f.modules.filter((m) => m.includes(MARK)), []);
-  assert.ok(f.modules.includes(contactsHullWGSL) && f.modules.includes(nativeSensorContactsHullWGSL));
-  gpu.destroy();
+  const run = (options: object) => {
+    const f = fakeDevice();
+    const ref = scene();
+    hull(ref, tetra(), 1, 0.5, [2, 2, 0]);
+    const gpu = new GpuSolver3D(f.device, ref, { ...base, ...options });
+    gpu.step();
+    gpu.addBody(hull(new Solver(), tetra(), 1, 0.5, [0, 4, 0]));
+    gpu.ensureNativeSensors();
+    gpu.params.deepestBoxWitness = true;
+    gpu.step();
+    const on = gpu.hullVertexContacts;
+    gpu.destroy();
+    return { modules: f.modules, on };
+  };
+  const off = run({ hullVertexContacts: false });
+  assert.equal(off.on, false);
+  assert.deepEqual(off.modules.filter((m) => m.includes(MARK)), []);
+  assert.ok(off.modules.includes(contactsHullWGSL) && off.modules.includes(nativeSensorContactsHullWGSL));
+  const absent = run({});
+  assert.equal(absent.on, true);
+  assert.deepEqual(absent.modules, run({ hullVertexContacts: true }).modules);
+  assert.ok(absent.modules.filter((m) => m.includes(MARK)).length >= 3);
+  // A caller's contacts module: absent is off (not refused); a World passes false through and absent as absent
+  const custom = new GpuSolver3D(fakeDevice().device, scene(), { ...base, shaders: { contacts: contactsWGSL } });
+  assert.equal(custom.hullVertexContacts, false);
+  custom.destroy();
+  const world = async (options: object) => {
+    const f = fakeDevice();
+    const w = await World.create({ device: f.device, maxBodies: 8, ...options });
+    w.addHull({ points: [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1], position: [0, 1, 0] });
+    w.step();
+    w.destroy();
+    return f.modules.filter((m) => m.includes(MARK)).length;
+  };
+  assert.equal(await world({ hullVertexContacts: false }), 0);
+  assert.ok(await world({}) > 0);
 });
 
 test('on: every contacts module with the hull narrowphase holds the variant once, and only those', () => {
