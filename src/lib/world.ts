@@ -16,7 +16,7 @@ import { deviceCapabilities, worldCapabilities, checkRequiredHulls, type WorldCa
 import { BodyReset } from '../avbd3d/gpu/body-reset.ts';
 import { BodyDisabledError, BodyLifecycleError, UnsupportedLifecycleError, checkEnabled, resetBodyPatch } from './lifecycle.ts';
 import { BodyMover } from '../avbd3d/gpu/body-mover.ts';
-import { B_ANGVEL, B_POS, B_ROT, B_VEL, BODY_FLOATS, BODY_DISABLED, BODY_COLD } from '../avbd3d/gpu/layout.ts';
+import { B_ANGVEL, B_INERTIAL_POS, B_POS, B_ROT, B_SIZE, B_VEL, BODY_FLOATS, BODY_DISABLED, BODY_COLD } from '../avbd3d/gpu/layout.ts';
 import { COLOR_WG } from '../core/gpu-layout.ts';
 import { decodeHinge, decodeJoint, decodeSwingTwist, type HingeState, type JointState, type SwingTwistState } from '../avbd3d/gpu/joints.ts';
 import { checkJointTuning } from '../avbd3d/gpu/wgsl-joint-tuning.ts';
@@ -140,14 +140,15 @@ export interface WorldOptions {
    */
   bodyFrameInertia?: boolean;
   /**
-   * Opt-in position precision (GpuSolverOptions.positionPrecision, docs/API.md "Position precision"): 'compensated'
-   * keeps each dynamic body's position as its f32 plus the part below its ulp, so a stiff strip, sheet or resting
-   * stack far from the origin settles as it does at the origin (f32 rounds away updates under half an ulp: 7.6 µm
-   * at 100 m). No new buffer or dispatch. Absent, the World compiles exactly what it did. Measured on an M4 Max only.
-   * 'displacement' keeps that part within a step only; it is kept for comparison (docs/FINDINGS.md) and settles
-   * worse far out.
+   * Position precision (GpuSolverOptions.positionPrecision, docs/API.md "Position precision"). 'compensated' keeps
+   * each dynamic body's position as its f32 plus the part below its ulp, so a stiff strip, sheet or resting stack
+   * far from the origin settles as it does at the origin (f32 rounds away updates under half an ulp: 7.6 µm at
+   * 100 m). No new buffer or dispatch; 7% to 10% a step on an M4 Max. 'f32' is plain f32 positions. Absent: 'f32'
+   * until the World's first bending or aero element, then 'compensated' (bending 1 m from the origin otherwise stops
+   * 16% short); a World without either compiles exactly what it did. 'displacement' keeps that part within a step
+   * only; it is kept for comparison (docs/FINDINGS.md) and settles worse far out.
    */
-  positionPrecision?: 'compensated' | 'displacement';
+  positionPrecision?: 'compensated' | 'displacement' | 'f32';
   /**
    * Opt-in island sleeping (STE-3332, docs/SLEEPING_AND_DISPATCH_DESIGN.md §5; absent or false: the
    * World compiles and encodes exactly what it did). `true` is the recommended rule, defaultSleep();
@@ -1210,6 +1211,22 @@ export async function recommendedLimits(): Promise<Record<string, number>> {
   return { maxStorageBuffersPerShaderStage, maxStorageBufferBindingSize, maxBufferSize };
 }
 
+/**
+ * A body record's position with positionPrecision 'compensated' (docs/API.md "Position precision"): the f32 `pos`
+ * plus the part below its ulp the solver keeps in inertialPos.xyz, summed in f64. The shader's rule decides when
+ * that part is one: a dynamic body, each component within two ulps of pos (otherwise it is a pose write's x, or the
+ * inertial target before the variant was on, and is read as 0).
+ */
+function fullPosition(records: Float32Array, o: number): number[] {
+  const hi = [records[o + B_POS], records[o + B_POS + 1], records[o + B_POS + 2]];
+  if (!(records[o + B_SIZE + 3] > 0)) return hi;
+  const lo = [records[o + B_INERTIAL_POS], records[o + B_INERTIAL_POS + 1], records[o + B_INERTIAL_POS + 2]];
+  // ulp(x) as the shader reads it: the exponent's power of two times 2^-23 (2^-63 near 0)
+  const ulp = (x: number) => Math.max(2 ** Math.floor(Math.log2(Math.abs(x) || 2 ** -126)), 2 ** -63) * 2 ** -23;
+  if (lo.some((l, k) => !(Math.abs(l) <= 2 * ulp(hi[k])))) return hi;
+  return hi.map((h, k) => h + lo[k]);
+}
+
 export class World {
   /** The solver underneath (three-avbd/advanced): its parameters, buffers and counters. */
   readonly solver: GpuSolver3D;
@@ -1463,7 +1480,7 @@ export class World {
     }
     if (options.contactOverflowGuard !== undefined && typeof options.contactOverflowGuard !== 'boolean') throw new TypeError(`World.create: contactOverflowGuard must be true or false, not ${String(options.contactOverflowGuard)}`);
     if (options.bodyFrameInertia !== undefined && typeof options.bodyFrameInertia !== 'boolean') throw new TypeError(`World.create: bodyFrameInertia must be true or false, not ${String(options.bodyFrameInertia)}`);
-    if (options.positionPrecision !== undefined && options.positionPrecision !== 'compensated' && options.positionPrecision !== 'displacement') throw new TypeError(`World.create: positionPrecision must be 'compensated' or 'displacement', not ${String(options.positionPrecision)}`);
+    if (options.positionPrecision !== undefined && options.positionPrecision !== 'compensated' && options.positionPrecision !== 'displacement' && options.positionPrecision !== 'f32') throw new TypeError(`World.create: positionPrecision must be 'compensated', 'displacement' or 'f32', not ${String(options.positionPrecision)}`);
     worldSleep(options);
     for (const key of ['maxParticles', 'maxTargets'] as const) {
       const n = options[key];
@@ -4364,7 +4381,8 @@ export class World {
     const field: BodyField = offset === B_POS ? 'position' : offset === B_ROT ? 'rotation' : offset === B_VEL ? 'velocity' : 'angularVelocity';
     if (body.frozen) return [...body.frozen[field]];
     const o = body.index * BODY_FLOATS + offset;
-    return observedField(body.state[field], body.revisions[field], this.snapshot.subarray(o, o + n), this.readAt[body.index]);
+    const observed = offset === B_POS && this.solver.positionPrecision === 'compensated' ? fullPosition(this.snapshot, body.index * BODY_FLOATS) : this.snapshot.subarray(o, o + n);
+    return observedField(body.state[field], body.revisions[field], observed, this.readAt[body.index]);
   }
 
   /**

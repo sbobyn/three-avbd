@@ -2,6 +2,106 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — Bending Worlds default to compensated positions; readback; rigid bodies far out (STE-3701)
+
+Source: `main` at `f7a7491` (merged with `main` at `86a2a96`, the aero work, and `a294125`, Rayleigh damping; later `4235833`) plus the `ste-3701-bending-precision` branch. API:
+[API.md "Position precision"](API.md#position-precision--2026-12-04-ste-3701). Lead decision: a World or solver with
+bending elements (or aero elements, which compile the bending variant) uses `positionPrecision: 'compensated'`
+unless `'f32'` is given; every other World is unchanged.
+Measured with `scripts/cloth-bending.ts --height h [--precision f32]`, `scripts/f32-origin.ts stack,sleep` and
+`tests-gpu/position-precision.gpu.test.ts` (record: `docs/measurements/bending-precision-2026-12-04.json`). M4 Max,
+Node, Dawn (`apple · metal-3`). Other agents' GPU tests shared the machine during the behaviour runs (listed in the
+record). Nothing here is for the M1 or the GTX 1080.
+
+- **The switch.** Without the option the solver compiles plain f32 until bending is compiled, then compensated. A
+  reference with `QuadraticBending` compiles it at construction; a World compiles it at its first bending element,
+  in `enableBending`, the recompile of every solve and particle module that bending already did. Nothing more is
+  compiled, written or dispatched at the switch. The low part's field (`inertialPos.xyz`) then still holds the plain
+  solver's inertial target, which is many ulps from the position, so the variant reads it as zero.
+- **Bending at height, the new default.** The nine-case cantilever at 1 m and at 2 m is within 4.8e-9 m of its
+  0 m droop in every case. All nine are within 0.06% of the exact droop, as at 0 m. With `'f32'` at 1 m it settles
+  2.4% to 42.1% short (L 0.3, k 1: 0.553 mm, −15.9%), the result before this change. The sweep's sheets that settle
+  (k ≥ 0.1 N·m, and 0.01 at 20 iterations) and the stiff drapes, which stay near flat (k ≥ 1e-3 at 20 iterations, 1e-2 at 80),
+  are within 2.3e-5 of their 0 m results at 1 m and 2 m. The soft sheets that swing through the clamp line for
+  seconds (k ≤ 1e-3 N·m, and 0.01 at 80 iterations) and the soft drapes fold differently at each height: at 80
+  iterations the drape folds 16 / 16 / 14 times at 0 / 1 / 2 m without bending, and 6 / 6 / 10 times at 1e-3 N·m
+  (drape coefficient 0.453 / 0.546 / 0.494). Those runs are chaotic, so any change of rounding sends them
+  elsewhere. Without bending a sheet stays plain f32 and is not compared here. The textile trend (folds and drape
+  coefficient against k) holds at each height as at 0 m.
+- **Aero flags at height** (the aero work merged during this branch; aero elements compile the bending variant, so
+  aero Worlds take the default too). `cloth-bending.ts flag,field`: the single flag of `tests-gpu/aero.gpu.test.ts`
+  (12 m/s, gust 0.4, strain limit 2%, 10 s) and the flag field's 16 flags at 9 m/s, lifted 0, 1 and 2 m; from 2 s,
+  the centroid downwind and its drop below the hoist's top. All finite, no overflow. Single flag: centroid
+  0.596 / 0.595 / 0.595 m, drop 0.401 / 0.402 / 0.401 m, largest strain 2.86% / 2.11% / 2.20% (bound 3%). With
+  `'f32'` at 0 and 1 m: 0.596 and 0.595 m, 0.401 m, strain 2.12%. Field: centroid 0.474 m, drop 0.301 m and
+  strain 2.08% to 2.14% at every height and both ways. Gusty flags are chaotic and strained near the limit for
+  moments, so the largest strain is a draw (the 2.86% is one gust at 0 m), and a soft flag's bending is too weak
+  for the 1 m loss to show: these scenes are unchanged within their own spread.
+- **Rayleigh damping (D3-6) under the default.** Damping reads a particle's displacement over the step from the f32
+  part of its position (`dampStep` in `wgsl-damping.ts`), as its author wrote it for the opt-in. Under the default it
+  still does: a displacement below an ulp goes undamped, which matters only far out (an ulp is 1.2e-7 m at 1 m).
+  `tests-gpu/rayleigh-damping.gpu.test.ts` passes. Its energy test's sheet (bending, at 1 m) is now compensated, and
+  ends at 0.1909431 / 0.1908519 / 0.1905611 J for β 0 / 2 / 10 ms, against 0.1909432 / 0.1908517 / 0.1905608 J with
+  `'f32'`. Its ordering margins are 9.13e-5 and 2.907e-4 J (`'f32'`: 9.15e-5 and 2.909e-4). Its largest rise in a step is
+  −4.2e-5 J (it never rose; bound 1e-6). Its parity test (seeded from references with bending, so compensated) reads
+  poses within 1.18e-7 m (bound 2e-6 and 2e-5); its damping-ratio test has no bending and stays f32.
+- **The aero flag's 3% bound is met by when it samples, under either setting.** The scene of
+  `tests-gpu/aero.gpu.test.ts`'s strain-limited flag, reading the strain every 15 frames as the test does, and every
+  frame. Gravity scaled by 1 + ε (ε 1, 2.5, 5, 7.5, 10 ppm) does not reach plain f32 at all: g·dt²·ε is under 7e-9 m,
+  below an ulp of the flag's positions (1.2e-7 m), so every f32 run is bit-identical (sampled peak 2.116%). Under the
+  default the perturbation is kept and the sampled peak spreads 2.13% to 2.86%. So the start was moved by
+  1 to 10 µm instead, which both resolve:
+
+  | Measure (six runs: unmoved, then 1, 2.5, 5, 7.5, 10 µm) | `'f32'` | default |
+  |---|---|---|
+  | Sampled peak (the test's measure; bound 3%) | 2.115–2.116%, always frame 15 | 2.13–2.92%, frame 15 or 45 |
+  | Read every frame: peak | 3.77% at frame 4, every run | 3.77% at frame 4, every run |
+  | Read every frame, after frame 15 | 2.72–2.94% | 2.70–3.75% |
+
+  The release's first frames overshoot the 2% limit to 3.77% under both settings, and the test's reads every 15
+  frames step over it. After that, gusts take the flag to 2.7–2.9% in either setting, at frames 18–19 (between the
+  test's reads), and in one default run to 3.75% at frame 48. Under the default the gust near frame 45 lands on a
+  read more often (4 of 6 runs against none), which is why the test's value moved from 2.12% to 2.86%. The bound
+  is close in both and not a property of the precision. The test is unchanged (its bound is the lead's to decide).
+- **Cost of the default on bending sheets.** The cost part's hanging sheet (2e4 N/m edges, bending at 1e-3 N·m, 10
+  iterations), `'f32'` against the default; four samples, two of them with no other GPU work seen (both reported).
+  Interleaved wall time a step: 2.75 → 2.72 ms and 2.85 → 2.81 at 2.5k particles (−1%); 2.93 → 3.00 and
+  2.97 → 3.07 at 10k (+2% to +3%); 5.71 → 6.69 and 5.97 → 7.75 at 40k (+17% to +30%). The solve phase's isolated
+  GPU time is 20% to 25% more at 10k and 40k (1.70 → 2.10 ms, 4.72 → 5.77). That is more than the variant's 7% to
+  10% on rigid scenes, since the bending records read four endpoints each. At 2.5k and 10k the step is bound by
+  its 331 to 351 dispatches, which the variant leaves unchanged, along with colours and records. Against edges
+  only, bending is now 1.28×, 1.55× and 2.59× at the three sizes (it was 1.35×, 1.53×, 2.25×), and against cross
+  springs 0.72×, 0.77×, 1.29× (it was 0.74×, 0.76×, 1.11×), from the cleaner sample. On a sheet of 40k particles
+  the default buys exact bending anywhere for about 1 ms a step; `'f32'` gets it back at the origin.
+- **Readback.** With compensated positions `Body.position` (after `world.read()`) is now the full position, hi + lo
+  summed in f64. A box at 1 km drifting at 1 mm/s reads 1,000.000 µm of travel after 1 s; in plain f32 it reads 0,
+  because it never moved. Particle positions stay a `Float32Array` of hi, `querySnapshot` and the ray and shape
+  queries run on the GPU against hi, and `BodyMesh`, `ParticleMesh` and `ClothMesh` draw hi, all as before.
+  Rendering needs nothing: leaving out lo moves a vertex by half an ulp at most, and the vertex path already
+  works at one ulp in f32 world space. A 0.1 mm detail blurs past about 800 m. A body seen from 2 m at 1080p
+  (a 2 mm pixel) jitters by a pixel past about 17 km. The fix there would be camera-relative rendering.
+- **Rigid bodies far out, absolute.** A stack of 10 boxes over its 10th second; mean speed and peak speed across the
+  boxes, and the mean and largest peak-to-peak wander of a box. Sleep is 64 boxes dropped with sleeping on: the steps
+  to sleep, then the most bodies awake over 600 more steps.
+
+  | Offset | plain f32: speed mean / peak (mm/s) | wander mean / peak (µm) | sleep | compensated: speed | wander | sleep |
+  |---|---|---|---|---|---|---|
+  | 0 m | 0.024 / 0.114 | 20.4 / 68.7 | 220, none woke | 0.021 / 0.100 | 20.0 / 71.0 | 220, none woke |
+  | 10 m | 0.039 / 0.229 | 25.7 / 83.9 | 220, none woke | 0.021 / 0.101 | 20.0 / 71.0 | 220, none woke |
+  | 100 m | 0.153 / 0.916 | 69.4 / 137 | 220, none woke | 0.021 / 0.101 | 20.0 / 71.0 | 220, none woke |
+  | 1,000 m | 0.220 / 3.66 | 97.7 / 122 | 190, none woke | 0.026 / 0.116 | 19.7 / 72.0 | 220, none woke |
+
+  The wander at 0 m is the stack still settling (its top keeps sinking), not noise. In plain f32 the jitter grows
+  9× by 1 km but stays a tenth of a millimetre. Piles sleep as at the origin (sooner at 1 km, where motion below an
+  ulp reads as rest), and none wakes on its own. So resting rigid bodies do not need the option. What does go wrong
+  far out is slow motion, which stops below half an ulp a step (0.23 mm/s at 100 m, 1.8 mm/s at 1 km, at 60 Hz),
+  and joints: a chain's end 143 mm off at 100 m and 1.4 m off at 1 km (the entry below). The recommendation in
+  API.md: on for joints and chains past about 100 m, for slow motion that matters past about 100 m, and for
+  distance-element soft bodies past about 5 m.
+- **Pins.** No pinned fingerprint covers a World or solver with bending (the bending parity tests compare against
+  the CPU reference, and now agree to 1.06e-7 m where they agreed to 3.2e-7 m), so none was re-recorded. Two of this
+  ticket's own assertions changed: `tests-gpu/position-precision.gpu.test.ts`'s stalled-default check now passes
+  `'f32'`, and `tests/position-precision-variant.test.ts`'s refusal messages name `'f32'`.
 ## 2026-12-04 — Garment crowd: triangle-mesh capes and skirts hold 2.4% strain walking; bending makes them 1.2–1.3× the capes' cost at scale (STE-3653, D3-10)
 
 The cape crowd's figures in garments made with `addCloth` (quadratic bending 1e-4 N·m, 2% strain limit, compensated
@@ -336,7 +436,7 @@ at `deepAlpha` instead of α. GPU numbers from a prototype of the same two lines
 ## 2026-12-04 — f32 position precision away from the origin (STE-3701)
 
 Source: `main` at `e3e305c` plus the `f32-origin-precision` branch. API:
-[API.md "Position precision"](API.md#position-precision-opt-in--2026-12-04-ste-3701). Measured with
+[API.md "Position precision"](API.md#position-precision--2026-12-04-ste-3701). Measured with
 `scripts/f32-origin.ts` (record: `docs/measurements/f32-origin-2026-12-04.json`), `scripts/f32-origin-lab.ts`,
 `scripts/position-precision-bench.ts`, `tests-gpu/position-precision.gpu.test.ts` and
 `tests/position-precision-variant.test.ts`. M4 Max, Node, Dawn (`apple · metal-3`). Another session's GPU
