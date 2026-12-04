@@ -445,8 +445,17 @@ fn unparkJoints(@builtin(global_invocation_id) gid: vec3u) {
 ${UNPARK_JOINT}}
 `;
 
+/**
+ * With overflowGuard 'rewind' (STE-3729), a held step's end passes see last step's records again (the guard copied them
+ * back) and the step will be taken again: they take no island edge or wake from it (sleepEdges returns), and a body
+ * that fell asleep at the end of last step keeps S_FELL (its manifolds are still in the list the next step reads as
+ * last step's, so a wake does not put its parked records back beside them). Empty without 'rewind'.
+ */
+const REWIND_HELD_EDGES = /* wgsl */ `  if (counters[C_STEP_HELD] != 0u) { return; }
+`;
+
 /** After the solve: islands of awake bodies, the sleep criterion, and what falls asleep parks. */
-export const makeSleepEndWGSL = (n: number): string => /* wgsl */ `
+export const makeSleepEndWGSL = (n: number, rewind = false): string => /* wgsl */ `
 ${common(n)}
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var<storage, read_write> bodies: array<Body>;
@@ -508,7 +517,7 @@ fn sleepInit(@builtin(global_invocation_id) gid: vec3u) {
   st(O_RESTLESS + i, 0u);
   st(O_KEEP + i, 0u);
   st(O_WAKE + i, 0u);
-  st(O_STATE + i, stateOf(i) & ~(S_HELD | S_DEEP | S_WOKE | S_COLD | S_FELL));
+  st(O_STATE + i, stateOf(i) & ~(S_HELD | S_DEEP | S_WOKE | S_COLD | ${rewind ? 'select(S_FELL, 0u, counters[C_STEP_HELD] != 0u)' : 'S_FELL'}));
 }
 
 /** 0: inert (fixed and resting, disabled, the world), 1: awake dynamic, 2: sleeping, 3: a moving fixed body. */
@@ -531,7 +540,7 @@ fn kind(x: i32) -> u32 {
  */
 @compute @workgroup_size(64)
 fn sleepEdges(@builtin(global_invocation_id) gid: vec3u) {
-  let id = gid.x;
+${rewind ? REWIND_HELD_EDGES : ''}  let id = gid.x;
 ${SLEEP_EDGE}}
 
 @compute @workgroup_size(64)
@@ -652,7 +661,7 @@ ${PARK_JOINT}}
  * from a stale readback costs time, never an item. Which thread takes an item changes only the order
  * of the passes' atomic appends, as the indirect passes' own scheduling does.
  */
-export const makeSleepDirectWGSL = (start: boolean): string => start ? /* wgsl */ `
+export const makeSleepDirectWGSL = (start: boolean, rewind = false): string => start ? /* wgsl */ `
 fn unparkContact(cur: u32, m: u32) {
 ${UNPARK_CONTACT}}
 
@@ -684,7 +693,7 @@ ${PARK_JOINT}}
 
 @compute @workgroup_size(64)
 fn sleepEdgesDirect(@builtin(global_invocation_id) gid: vec3u, @builtin(num_workgroups) launched: vec3u) {
-  let total = params.jointCount + manifoldCount();
+${rewind ? REWIND_HELD_EDGES : ''}  let total = params.jointCount + manifoldCount();
   for (var id = gid.x; id < total; id += launched.x * 64u) { sleepEdge(id); }
 }
 
@@ -927,7 +936,11 @@ export class SleepStage3D {
   readonly requests = new Map<number, number>();
   private wakeAllPending = false;
 
-  constructor(device: GPUDevice, storage: SolverStorage3D, bodyCapacity: number, params: GpuSleepParams, manifolds: number, contacts: number, direct = false) {
+  /** Whether the end passes are the 'rewind' guard's variants (REWIND_HELD_EDGES; STE-3729). */
+  readonly rewind: boolean;
+
+  constructor(device: GPUDevice, storage: SolverStorage3D, bodyCapacity: number, params: GpuSleepParams, manifolds: number, contacts: number, direct = false, rewind = false) {
+    this.rewind = rewind;
     this.device = device;
     this.direct = direct;
     this.storage = storage;
@@ -950,12 +963,12 @@ export class SleepStage3D {
       for (const entryPoint of entries) this.pipes[entryPoint] = device.createComputePipeline({ label: entryPoint, layout: pipelineLayout, compute: { module, entryPoint } });
     };
     make('sleep start 3d', makeSleepStartWGSL(n), this.layouts.start, ['wakeRequests', 'wakeApply', 'unparkContacts', 'unparkJoints']);
-    make('sleep end 3d', makeSleepEndWGSL(n), this.layouts.end, ['sleepInit', 'sleepEdges', 'sleepFlatten', 'sleepTally', 'sleepDecide', 'parkContacts', 'parkJoints']);
+    make('sleep end 3d', makeSleepEndWGSL(n, rewind), this.layouts.end, ['sleepInit', 'sleepEdges', 'sleepFlatten', 'sleepTally', 'sleepDecide', 'parkContacts', 'parkJoints']);
     make('sleep probe 3d', makeSleepProbeWGSL(n), this.layouts.probe, ['probeMovers']);
     make('sleep args 3d', makeSleepArgsWGSL(n), this.layouts.args, ['sleepBegin', 'wakeArgs', 'sleepFlip', 'parkArgs']);
     if (direct) {
       make('sleep start direct 3d', makeSleepStartWGSL(n) + makeSleepDirectWGSL(true), this.layouts.start, ['unparkContactsDirect', 'unparkJointsDirect']);
-      make('sleep end direct 3d', makeSleepEndWGSL(n) + makeSleepDirectWGSL(false), this.layouts.end, ['sleepEdgesDirect', 'parkContactsDirect', 'parkJointsDirect']);
+      make('sleep end direct 3d', makeSleepEndWGSL(n, rewind) + makeSleepDirectWGSL(false, rewind), this.layouts.end, ['sleepEdgesDirect', 'parkContactsDirect', 'parkJointsDirect']);
     }
     this.sleepBuffer = device.createBuffer({ label: 'sleep state', size: sleepArrays(n).words * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
     this.argsBuffer = device.createBuffer({ label: 'sleep args', size: ARG_WORDS * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_SRC });

@@ -23,7 +23,8 @@ the issue's numbers within 1.2 mm.
    - Read every step instead, the 32-sheet pile has no pair under r after 7 s.
    - Yielding after each step, as a page's animation frame does, but still reading every 30: 84 steps held, and the
      32-sheet pile meets its bound (none under r from 8 s).
-   - `contactOverflowGuard: 'rewind'` holds as many steps and does not change the outcome much.
+   - `contactOverflowGuard: 'rewind'` holds as many steps and does not change the outcome much. It is the default
+     since #255 (`74b7d01`, merged after these runs); the runs above used `'hold'`, the default at `61aac12`.
    - So the 32-sheet miss is mostly this script's tight loop. The 64-sheet miss is not: yielding, it still ends with 5
      pairs under r and a height of 0.74.
 2. **Layers pass into each other at the landing, before any contact exists.**
@@ -66,6 +67,134 @@ the issue's numbers within 1.2 mm.
   - limiting particle speed (unphysical);
   - per-iteration detection (§4.3: collision passes inside the loop).
 - **Until a fix lands:** 120 Hz for self-colliding cloth that lands fast, as the pile page does.
+
+## 2026-12-04 — The rewinding overflow guard with sleep (STE-3729)
+
+Source: branch `ste-3729-rewind-sleep`, stacked on `ste-3729-rewind-default` (from `main` at `587bd24`). M4 Max,
+Dawn/Metal only. `GpuSolver3D` and `World.create` now take `overflowGuard` / `contactOverflowGuard: 'rewind'` with
+sleep instead of refusing it. **A sleep World's default stays `'hold'`**: that is the lead's decision to make, and
+`'hold'` compiles exactly the text it did (`tests/sleeping-gpu-host.test.ts`).
+
+**What stopped it.** The sleep stage runs passes at the step's start (wakes, and parked records put back after last
+step's list) and at its end, after the solve (island edges, the sleep criterion, parking). The start passes run before
+the guard saves its state, and the rewind copies last step's list with whatever they put back, so wakes during a held
+step already carried over. Nothing parks on a held step (the criterion is skipped there). Two end passes did not fit:
+
+1. A body that falls asleep at the end of step s keeps S_FELL through s + 1: its manifolds are still in s's list, which
+   s + 1 reads as last step's, so a wake then must not put its parked copies back beside them. `sleepInit` clears
+   S_FELL at the end of every step. When s + 1 is held and rewound, s + 2 again reads s's list, but S_FELL is gone, and a
+   wake at s + 2 duplicated every such manifold. Measured: 1,108 records listed when all fell asleep at s, 1,216 at the
+   wake (the 108 of the woken columns twice). Now S_FELL is kept through a held step under `'rewind'`.
+2. The island-edge pass runs on the held step's records after the rewind has replaced them with last step's. Its
+   indirect dispatch was sized from the held step's own manifold count (which depends on thread timing), so where that is
+   smaller than last step's count, which of last step's records it visits does too. Now the edge pass returns on a held
+   step under `'rewind'` (directly and indirectly dispatched). Its edges and wakes were last step's, already taken. The
+   test scene does not reach this case (its held count exceeds last step's); it is reasoned, not measured.
+
+Both are a line of WGSL in the sleep stage's end module, compiled only under `'rewind'`. No new buffer, binding or
+dispatch.
+
+**Measured** (`tests-gpu/overflow-rewind.gpu.test.ts`, indirect and direct sleep passes). 36 columns of three boxes and
+1,000 boxes apart fall asleep at step 30. At 31 the 1,000 are written as a dense block away from the columns, which
+overflows storage (held). At 32, still held, the columns are woken. Then grown, and 60 steps. Two runs each:
+
+| | `'rewind'` | `'hold'` |
+|---|---|---|
+| Steps held (after growth) | 3 (0) | 3 (0) |
+| Manifolds listed after s / at the wake | 1,108 / 1,108 | 1,108 / 8,340 (8,363 direct) |
+| Pose and velocity words differing between the two runs | 0 | 13,257 (13,225 direct) |
+| Sleep counts each step (woke/restored/dropped/asleep) | the same in both runs | the same in both runs |
+
+With the S_FELL keep removed, the test fails (1,216 against 1,108). With the edge-pass return removed, it passes.
+
+**Cost of making it the default for sleep Worlds.** The lead decides. What would change: every sleep World on adaptive
+storage gets `'rewind'`'s cost (a colour copy and a contact half copy on held steps, the saved colours, a five-binding
+group; nothing on steps that are not held, as measured for the non-sleep default), and its sleep end module takes the
+two lines. Re-recorded as the non-sleep flip did: the sleep World cases of `tests/sleeping-gpu-host.test.ts` (four
+compare a sleep World's log with others) and the sleep Worlds of `tests/aero.test.ts` and
+`tests/self-collision.test.ts`. The five GPU test files with sleep Worlds change only where a step is held. Estimate:
+half a day, most of it the re-recording and a no-held-step bench on large settled scenes (pile 100k and ragdoll pile,
+asleep).
+
+Limits: one machine; one scene with held steps around a wake; the edge-pass case is reasoned only.
+
+## 2026-12-04 — The rewinding overflow guard by default, for Worlds without sleep (STE-3729)
+
+Source: branch `ste-3729-rewind-default` from `main` at `587bd24`. M4 Max, Dawn/Metal only; nothing measured on the M1
+or GTX 1080. Lead decision: `World.create` on adaptive storage without sleep now makes `contactOverflowGuard: 'rewind'`
+(the entry below). A World with sleep keeps `'hold'`, fixed storage `'count'`; `contactOverflowGuard: 'hold'` is the
+opt-out and makes exactly what the default made before. **Behaviour changes only for steps that overflow contact
+storage**: a World that never overflows steps bit for bit as before (0 differing body and joint words below).
+
+**Cost when no step is held** (bound stated before measuring: within 2% of `'hold'`). `scripts/world-dispatch-bench.ts`
+adapted (not committed) to build each scene twice, `'hold'` and the default, and step them interleaved: the median of
+blocks of 10 steps encoded without waiting, 5 rounds of 3 blocks. No step was held in either World of any scene, and
+their body and joint records were identical word for word at the end.
+
+| Scene | `'hold'` ms/step (spread) | default ms/step (spread) | default / hold | differing words |
+|---|---|---|---|---|
+| Showcase pile 10k | 1.319 (1.263-1.561) | 1.310 (1.264-1.702) | 0.993 (quiet run: 1.003) | 0 |
+| Showcase pile 100k | 9.064 (7.521-10.029) | 8.820 (7.330-10.116) | 0.973 (quiet run: 0.998) | 0 |
+| Ragdoll pile 1,000 | 2.280 (2.231-2.319) | 2.298 (2.249-2.360) | 1.008 (quiet run: 1.002) | 0 |
+| Cape crowd 256 | 6.233 (5.975-6.585) | 6.241 (5.997-6.578) | 1.001 (quiet run: 0.997) | 0 |
+| Showcase pile 1k (extra) | 0.883 (0.864-1.365) | 0.891 (0.872-0.927) | 1.009 | 0 |
+| Garment crowd 256 (extra) | 8.524 (8.309-8.689) | 8.474 (8.061-8.715) | 0.994 | 0 |
+
+GPU load: the table is the final head (`df6e399`), run while two other sessions' GPU test suites were running (3 other GPU
+processes at the start of most scenes). The pile 100k's spread there is wider than the bound, so the earlier run on
+`76486a8` with no other GPU process is given beside it ("quiet run"); the two heads do the same GPU work on a step that
+is not held (since then: a buffer usage flag, and host-side growth after a held step). The worst single steps of the first 300 (each step waited for) are one-off spikes in either
+variant (27.3 ms in the default pile 10k at step 279, 41.0 ms in the `'hold'` pile 100k at step 162 in the first run),
+not a cost of either. The bench's dispatch count raised a validation error on the default Worlds' first run: the
+rewind workgroups buffer had no `COPY_SRC` for the counter to read; it has now.
+
+**Growth from a held step.** A rewound step's counters are last step's again, and its own counts below an upstream
+overflow depend on which records fit (thread timing), so they cannot size storage repeatably. Growing from last step's
+counts, scaled by the share of pairs that fit, fell short where last step had few contacts. In a sleeping pile woken
+under a dense block (built for the sleep work, 1,108 boxes, 108 manifolds the step before), `'rewind'` took three
+readbacks and held 9 steps where `'hold'` took one and held 3. Now a held step with a pair overflow takes a bound from
+what is exact: at most one manifold a pair (the narrowphase writes one a pair, and every pair is counted), at the points
+a manifold the storage was sized for. The overflow bits below an upstream one (which also depend on timing) are left out
+of that readback. Measured after (each run twice, capacities equal between runs):
+
+| Scene | `'hold'`: held, capacity after (pairs/manifolds/contacts) | `'rewind'` before | `'rewind'` now | needed after growth |
+|---|---|---|---|---|
+| Sleeping pile woken under a block | 3; 20,520/19,878/45,724 (19,938 and 44,568 in another run) | 9 | 3; 20,520/20,520/44,408 | 9,800 manifolds, 22,424 contacts |
+| Dense block, 2,744 boxes, read after one step | 1; 61,648/61,648/131,746 | 1; 61,648/5,120/15,076 | 1; 61,648/61,648/226,906 | 30,824 manifolds, 68,540 contacts |
+| ccd pour (two-runs test) | | 16; 29,036/25,256/57,220 | 13; 16,416/16,416/69,840 | |
+
+The manifold bound was exact in both scenes. The contact bound uses the default storage's 3.68 points a manifold,
+against the block's 2.2, so it overshoots: the block's contacts take 14.5 MB against `'hold'`'s 8.4 MB. That is erring
+high on purpose: an under-estimate costs another held step and readback. `'hold'` is unchanged.
+
+**What was re-recorded** (as the lead set out: each old value asserted under `'hold'`, the new default pinned beside
+it with a dated note; no fixture regenerated, no behavioural bound edited):
+
+| Category | Count | Which |
+|---|---|---|
+| Module-text pins and fingerprints | 18 CPU | as listed in the entry below; fixed-storage rows keep their value (`'count'`), and a `GpuSolver3D` has no guard unless asked |
+| Default-off assertions | 2 CPU | a sleep World is now compared with the World without sleep under `'hold'`, and shown to equal itself with `'hold'` asked for |
+| Seeded-step comparisons | none | |
+| Behavioural bounds | none | |
+
+New GPU cases (`tests-gpu/overflow-rewind.gpu.test.ts`): the default modes (`'rewind'`, `true`, `'hold'`, sleep, fixed
+storage, `false`); and the run-away as a bound. The caught 4.3 MB snapshot is not committed; instead the pour with
+growth withheld until step 80 (44 steps held): under `'hold'` the largest live contact penalty ramps about 7e3 every
+10 held steps, under `'rewind'` it stays at 2.0e3. Measured before the test (3 runs each, to step 120): `'hold'`
+2.2-2.3e4 at step 60, 3.5-3.8e4 at 80, 6.1-6.5e4 at 120; `'rewind'` 2.01e3 from the first held step on, the same in every
+run. Bounds at step 80, set from those before the test's first run: `'hold'` above 2e4, `'rewind'` below 5e3. Its
+first run: 3.76e4 and 2.01e3. The two-runs cases now use the default World.
+
+**The #239 tests stay as they are.** With held steps repeatable, the ccd pour and the compound pile would also repeat
+at default storage, so storage could go back to default. But the three runs are there for what a bound can catch, not
+for repeatability (sized storage already made each run the same every time): a code change re-rolls these chaotic
+trajectories as a perturbation of gravity does, and the #239 entry measured that one run bounded as safely (at most 7
+lost) catches a run losing 4 more one time in 4, where three runs catch it 96 times in 100; for the pile, 2 in 100
+against 86. Going back to one run would cut each test's cost to a third and give that back. Default storage alone
+would not cut the cost (the same steps are run) and would change the distributions the bounds were set on.
+
+Limits: one machine. Sleep Worlds keep `'hold'`, with both of its defects (a held step's records re-roll the run; the
+rare run-away); what stops `'rewind'` with sleep is in the STE-3729 report.
 
 ## 2026-12-04 — Scene spec version 4 takes the World's body and joint options; gravity off z waits on the up axis, which the spec reaches beyond its gravity vector (STE-3733 slice 1)
 
@@ -151,6 +280,26 @@ pile with each native hull a one-part compound (`parts`). Interleaved, on a GPU 
   in the second); only the paired comparisons are meaningful.
 
 **Unverified.** The M1 and GTX 1080.
+
+## 2026-12-04 — The mesh room's step-time bound on GPU time, interleaved (STE-3729 queue)
+
+Source: branch `ste-3729-mesh-ratio-timestamps` from `main` at `14b543d`. M4 Max, Dawn/Metal only. Test-only change,
+lead-authorised: `tests-gpu/box-hull-mesh.gpu.test.ts`'s scale case asserted `mesh.ms < 3 * box.ms + 0.5` on wall-clock
+time measured one room after the other; other sessions' work on the shared GPU inflated one room and not the other, and
+gates failed with no code change (mesh 25.7 ms against box 8.4 ms a step). The bound is unchanged and now applies to
+GPU time: after both pours, the two Worlds' steps are profiled in turn (timestamp queries, the sum of the step's four
+phases), 20 each, and the medians are compared, so load falls on both alike. Without `timestamp-query` the times are
+printed and the bound is not asserted. Wall-clock times are still printed.
+
+| Run | GPU load | wall-clock ms a step, mesh / box | GPU ms a step, mesh / box |
+|---|---|---|---|
+| draft (each room's 20 steps after its own pour, not interleaved) | 5 other GPU test processes at the start | 5.663 / 2.696 | 5.571 / 2.566 (mean of 20) |
+| as committed (interleaved) | none left at its end | 5.512 / 2.596 | 5.439 / 2.556 (median of 20) |
+
+The gate's run on the final head is in the PR.
+
+Limit: GPU time is not immune to load (a pass sharing the GPU's cores with another process runs longer); interleaving
+is what puts the two rooms under the same load. Not measured on the M1 or GTX 1080.
 
 ## 2026-12-04 — Kinematic meshes: a mesh platform carries as a box platform does, to round-off; 10,000 boxes on a moving mesh lose none through it, at 1.3 ms a step (STE-3343 WC-11)
 
