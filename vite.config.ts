@@ -51,6 +51,7 @@ export default defineConfig({
         exampleCapeCrowd: 'examples/cape-crowd.html',
         exampleRagdollPile: 'examples/ragdoll-pile.html',
         exampleTerrain: 'examples/terrain.html',
+        exampleCompounds: 'examples/compounds.html',
         exampleFlagField: 'examples/flag-field.html',
         exampleTablecloth: 'examples/tablecloth.html',
         exampleGarmentCrowd: 'examples/garment-crowd.html',
