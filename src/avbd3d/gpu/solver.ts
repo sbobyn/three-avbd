@@ -630,7 +630,8 @@ export interface GpuSolverOptions {
   /**
    * Opt-in joint tuning (STE-3697, ./wgsl-joint-tuning.ts): `alpha`, the stabilization of joint and
    * hinge rows apart from the step's α (contacts, springs and distance elements keep that);
-   * `loadPenalty`, a warm-start penalty floor of s·|λ|/(|g| dt²) on hard joint and hinge rows. Absent
+   * `loadPenalty`, a warm-start penalty floor of s·|λ|/(|g| dt²) on hard joint and hinge rows;
+   * `limitFloor` (2026-12-04, STE-3702), a warm-start floor of s·m/dt² on hinge limit rows, m the lighter end's mass. Absent
    * (or changing nothing), the solve modules are exactly the default's. Not with a custom solve
    * module. Measured on an M4 Max only (docs/FINDINGS.md, 2026-12-03, STE-3697).
    */
