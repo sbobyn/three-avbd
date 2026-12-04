@@ -81,9 +81,11 @@ fn ignored(hi: u32, lo: u32) -> bool {
 /**
  * The broadphase module; with `particles` (a solver with a particle region, DEFORMABLES_DESIGN §5),
  * a particle is a sphere of its radius and no pair of two particles is emitted. Without, the text
- * is what every rigid-only solver compiled before.
+ * is what every rigid-only solver compiled before. With `speculative` (particles only; STE-3655,
+ * SKELETON_COUPLING_DESIGN §3.4) a dynamic particle and a fixed body are paired within
+ * Params.up.w (GpuParams3D.particleContactDistance) of touching; the host pads the grid cells by it.
  */
-export const makeBroadphaseWGSL = (particles: boolean): string => /* wgsl */ `
+export const makeBroadphaseWGSL = (particles: boolean, speculative = false): string => /* wgsl */ `
 ${PRELUDE_3D}
 ${BODY_LIFECYCLE_WGSL}${particles ? `
 const SHAPE_PARTICLE = ${SHAPE_PARTICLE}.0;` : ''}
@@ -189,10 +191,10 @@ fn aabbHalf(s: Shape) -> vec3f {
  * The narrowphase rejects any pair a separating axis finds (it tests these axes and the edge
  * axes), so this only drops pairs it would drop; the millimetre keeps round-off out of it.
  */
-fn faceSeparated(A: Shape, B: Shape, d: vec3f) -> bool {
+fn faceSeparated(A: Shape, B: Shape, d: vec3f${speculative ? ', pad: f32' : ''}) -> bool {
   for (var k = 0u; k < 3u; k++) {
-    if (abs(dot(d, A.ax[k])) - extent(A, A.ax[k]) - extent(B, A.ax[k]) > 1e-3) { return true; }
-    if (abs(dot(d, B.ax[k])) - extent(A, B.ax[k]) - extent(B, B.ax[k]) > 1e-3) { return true; }
+    if (abs(dot(d, A.ax[k])) - extent(A, A.ax[k]) - extent(B, A.ax[k]) > 1e-3${speculative ? ' + pad' : ''}) { return true; }
+    if (abs(dot(d, B.ax[k])) - extent(A, B.ax[k]) - extent(B, B.ax[k]) > 1e-3${speculative ? ' + pad' : ''}) { return true; }
   }
   return false;
 }
@@ -212,7 +214,15 @@ fn probeOf(i: u32) -> Probe {
   return Probe(i, bodies[i].pos.xyz, radius(i), aabbHalf(shape), bodies[i].size.w > 0.0, shape);
 }
 
-fn testPair(P: Probe, j: u32) {
+${speculative ? /* wgsl */ `/** Params.up.w for a pair of a dynamic particle and a fixed body (either way round), else 0. */
+fn speculativePad(i: u32, dynamicI: bool, j: u32) -> f32 {
+  let dynamicJ = bodies[j].size.w > 0.0;
+  let particleI = bodies[i].angVel.w == SHAPE_PARTICLE;
+  let particleJ = bodies[j].angVel.w == SHAPE_PARTICLE;
+  return select(0.0, params.up.w, (particleI && dynamicI && !dynamicJ) || (particleJ && dynamicJ && !dynamicI));
+}
+
+` : ''}fn testPair(P: Probe, j: u32) {
   if (!bodyEnabled(j)) { return; }${particles ? `
   // Particles collide with rigid bodies only (particle-particle contact waits for D8)
   if (bodies[j].angVel.w == SHAPE_PARTICLE && bodies[P.index].angVel.w == SHAPE_PARTICLE) { return; }` : ''}
@@ -220,17 +230,19 @@ fn testPair(P: Probe, j: u32) {
   // Each in a group the other collides with
   let fi = filters[P.index];
   let fj = filters[j];
-  if ((fi.x & fj.y) == 0u || (fj.x & fi.y) == 0u) { return; }
+  if ((fi.x & fj.y) == 0u || (fj.x & fi.y) == 0u) { return; }${speculative ? `
+  // Speculative particle contacts: a dynamic particle and a fixed body are paired within Params.up.w
+  let pad = speculativePad(P.index, P.dynamic, j);` : ''}
   let d = P.pos - bodies[j].pos.xyz;
-  let r = P.radius + radius(j);
+  let r = P.radius + radius(j)${speculative ? ' + pad' : ''};
   if (dot(d, d) > r * r) { return; }
   // Bounding spheres of boxes overlap far more often than the boxes do (neighbouring
   // columns, rows of bricks); world AABBs are a cheap, conservative second test (with a
   // small pad for f32 round-off), and face axes a third: rings of bricks and piles sent
   // 48-72% of their pairs to the narrowphase only to be found apart.
   let B = shapeOf(j);
-  if (any(abs(d) > P.aabb + aabbHalf(B) + vec3f(1e-4))) { return; }
-  if (faceSeparated(P.shape, B, d)) { return; }
+  if (any(abs(d) > P.aabb + aabbHalf(B) + vec3f(1e-4${speculative ? ' + pad' : ''}))) { return; }
+  if (faceSeparated(P.shape, B, d${speculative ? ', pad' : ''})) { return; }
   let a = max(P.index, j);
   let b = min(P.index, j);
   if (ignored(a, b)) { return; }
@@ -338,7 +350,7 @@ export const broadphaseWGSL = makeBroadphaseWGSL(false);
  * The contacts module; with `hulls`, it also binds the hull buffer (binding 9) and collides hull
  * shapes (./wgsl-hull.ts). Without, hull bodies are written as boxes (GpuSolver3D).
  */
-const makeContactsTemplate = (hulls: boolean, sensorProof: boolean, witness = false, particles = false, capsules = false): string => /* wgsl */ `
+const makeContactsTemplate = (hulls: boolean, sensorProof: boolean, witness = false, particles = false, capsules = false, speculative = false): string => /* wgsl */ `
 ${PRELUDE_3D}${witness ? `
 const BOX_DEPTH_WITNESS_FEATURE = ${BOX_DEPTH_WITNESS_FEATURE}u;` : ''}${particles ? `
 const SHAPE_PARTICLE = ${SHAPE_PARTICLE}.0;` : ''}
@@ -759,12 +771,14 @@ fn copyContacts(prev: Manifold) {
   let qA = bodies[a].rot;
   let pB = bodies[b].pos.xyz;
   let qB = bodies[b].rot;
-  let basis = orthonormal(prev.geo.xyz);
+  let basis = orthonormal(prev.geo.xyz);${speculative ? `
+  let speculative = speculativeParticle(a, b) || speculativeParticle(b, a);` : ''}
   for (var i = 0u; i < count; i++) {
     var k = prevContacts[prev.ids.z + i];
     // C(x-) at the current poses, then the usual warm start (Eq. 19)
     let d = (qrotate(qA, k.rA) + pA) - (qrotate(qB, k.rB) + pB);
-    k.c0x = dot(basis[0], d) + params.contactMargin;
+    k.c0x = dot(basis[0], d) + params.contactMargin;${speculative ? `
+    if (speculative && dot(basis[0], d) > 0.0) { k.c0x = k.c0x / (1.0 - params.alpha); }` : ''}
     k.c0y = dot(basis[1], d);
     k.c0z = dot(basis[2], d);
     k.lam = k.lam * params.alpha * params.gamma;
@@ -774,7 +788,18 @@ fn copyContacts(prev: Manifold) {
   }
 }
 
-@compute @workgroup_size(64)
+${speculative ? /* wgsl */ `/**
+ * Speculative particle contacts (STE-3655, SKELETON_COUPLING_DESIGN §3.4): particle i is dynamic and j
+ * fixed, and Params.up.w (GpuParams3D.particleContactDistance) is above 0. Such a pair is detected with
+ * the particle's radius grown by up.w, and a contact whose surfaces are apart (gap > 0) stores
+ * c0x = (gap + margin) / (1 − α), so that evalContact's c0x·(1 − α) is the whole gap: no force until
+ * the particle and the body close it within the step (the margin as for touching contacts).
+ */
+fn speculativeParticle(i: u32, j: u32) -> bool {
+  return params.up.w > 0.0 && bodies[i].angVel.w == SHAPE_PARTICLE && bodies[i].size.w > 0.0 && bodies[j].size.w <= 0.0;
+}
+
+` : ''}@compute @workgroup_size(64)
 fn reuseManifolds(@builtin(global_invocation_id) gid: vec3u) {
   if (gid.x >= min(atomicLoad(&counters[C_PREV_MANIFOLDS]), params.manifoldCapacity)) { return; }
   let prev = prevManifolds[gid.x];
@@ -790,12 +815,20 @@ fn narrowphase(@builtin(global_invocation_id) gid: vec3u) {
   let a = pairs[p].x;
   let b = pairs[p].y;
   if ((params.flags & FLAG_REUSE_CONTACTS) != 0u && reuseContacts(a, b)) { return; }
-  let A = makeBox(a);
-  let B = makeBox(b);
+  ${speculative ? 'var' : 'let'} A = makeBox(a);
+  ${speculative ? 'var' : 'let'} B = makeBox(b);
   var sat: Sat;
   var found: Found;
   let sphereA = bodies[a].angVel.w == SHAPE_SPHERE${particles ? ' || bodies[a].angVel.w == SHAPE_PARTICLE' : ''};
-  let sphereB = bodies[b].angVel.w == SHAPE_SPHERE${particles ? ' || bodies[b].angVel.w == SHAPE_PARTICLE' : ''};
+  let sphereB = bodies[b].angVel.w == SHAPE_SPHERE${particles ? ' || bodies[b].angVel.w == SHAPE_PARTICLE' : ''};${speculative ? `
+  // A speculative particle collides as a sphere of its radius plus the pad (its sphere tests take h.x)
+  let specA = speculativeParticle(a, b);
+  let specB = speculativeParticle(b, a);
+  let pad = select(0.0, params.up.w, specA || specB);
+  let hA = A.h;
+  let hB = B.h;
+  if (specA) { A.h += vec3f(pad); }
+  if (specB) { B.h += vec3f(pad); }` : ''}
   if (sphereA && sphereB) {
     found = sphereSphere(A, B, &sat);
   }${capsules ? /* wgsl */ ` else if (isCapsule(a) || isCapsule(b)) {
@@ -830,7 +863,15 @@ fn narrowphase(@builtin(global_invocation_id) gid: vec3u) {
   } else {
     found = collide(A, B, &sat);
   }
-  if (found.count == 0u) { return; }
+  if (found.count == 0u) { return; }${speculative ? `
+  // Back to the particle's own surface: its point is its centre plus sat.n (A towards B) times the
+  // grown radius, on A's side, or minus it on B's
+  A.h = hA;
+  B.h = hB;
+  for (var i = 0u; i < found.count; i++) {
+    if (specA) { found.xA[i] -= sat.n * pad; }
+    if (specB) { found.xB[i] += sat.n * pad; }
+  }` : ''}
 
   // Reserve the pair record and its consecutive contact points
   let m = atomicAdd(&counters[C_MANIFOLDS], 1u);
@@ -903,7 +944,9 @@ fn narrowphase(@builtin(global_invocation_id) gid: vec3u) {
 
     // C(x-) in the contact basis, plus the collision margin on the normal row
     let d = (qrotate(qA, rA) + A.c) - (qrotate(qB, rB) + B.c);
-    let c0 = vec3f(dot(basis[0], d) + params.contactMargin, dot(basis[1], d), dot(basis[2], d));
+    ${speculative ? 'var' : 'let'} c0 = vec3f(dot(basis[0], d) + params.contactMargin, dot(basis[1], d), dot(basis[2], d));${speculative ? `
+    // Surfaces apart: the whole gap, not 1 − α of it (speculativeParticle)
+    if (pad > 0.0 && dot(basis[0], d) > 0.0) { c0.x = c0.x / (1.0 - params.alpha); }` : ''}
 
     // Warm start the dual variables and penalty parameters (Eq. 19)
     lam = lam * params.alpha * params.gamma;
@@ -931,17 +974,22 @@ export const makeBoxWitnessContactsWGSL = (hulls: boolean, sensors: boolean): st
  * The contacts module of a solver with a particle region (DEFORMABLES_DESIGN §5): a particle is a
  * sphere of its radius against boxes, spheres and hulls (one SPHERE_FEATURE contact per pair), in
  * every combination of the other variants: the hull narrowphase, the sensor preparation's contact
- * key (the proof or native sensors) and the box witness. Rigid-only solvers never compile it.
+ * key (the proof or native sensors) and the box witness. Rigid-only solvers never compile it. With
+ * `speculative` (STE-3655, GpuParams3D.particleContactDistance above 0): speculativeParticle's contacts.
  */
-export const makeParticleContactsWGSL = (hulls: boolean, sensors: boolean, witness: boolean): string => makeContactsTemplate(hulls, sensors, witness, true);
+export const makeParticleContactsWGSL = (hulls: boolean, sensors: boolean, witness: boolean, speculative = false): string => makeContactsTemplate(hulls, sensors, witness, true, false, speculative);
 
 /**
  * The contacts module of a solver with a capsule (STE-3340, ./wgsl-capsule.ts): capsule pairs with
  * capsules, spheres, particles and box-collided bodies, in every combination of the other variants
  * (the hull narrowphase, the sensors' contact key, the box witness, particles). A solver compiles it
- * when its first capsule arrives; without one, its modules are those above, unchanged.
+ * when its first capsule arrives; without one, its modules are those above, unchanged. `speculative` as
+ * for makeParticleContactsWGSL (particles only).
  */
-export const makeCapsuleContactsWGSL = (hulls: boolean, sensors: boolean, witness: boolean, particles: boolean): string => makeContactsTemplate(hulls, sensors, witness, particles, true);
+export const makeCapsuleContactsWGSL = (hulls: boolean, sensors: boolean, witness: boolean, particles: boolean, speculative = false): string => {
+  if (speculative && !particles) throw new Error('makeCapsuleContactsWGSL: speculative contacts are for particles');
+  return makeContactsTemplate(hulls, sensors, witness, particles, true, speculative);
+};
 
 /** @internal Experimental standard-contact proof only; bit26 is occupied in SDF. */
 export const sensorProofContactsWGSL = makeContactsTemplate(false, true);

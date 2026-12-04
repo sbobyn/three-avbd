@@ -304,6 +304,17 @@ export interface GpuParams3D extends SolverParams {
   /** ½ρC_d of the air (kg/m³): 0.72 is air on a flat plate. */
   windPressure: number;
   /**
+   * Speculative contacts between particles and fixed (or kinematic) bodies (m; STE-3655,
+   * docs/SKELETON_COUPLING_DESIGN.md §3.4): a dynamic particle and a fixed body are paired when their
+   * surfaces are within this distance at the start of a step, with no force until the gap closes
+   * during the step, so a fast proxy cannot carry a particle through itself in one step. Default 0:
+   * off, and nothing is compiled for it. Above 0 (particle solvers only; finite) the broadphase and
+   * contacts modules become their speculative variants for the solver's life, the grid cells grow by
+   * it while a small fixed body exists, and `alpha` must be at most 0.999. Pairs of two dynamic bodies
+   * and particles against dynamic bodies are not covered. A solver without particles ignores it.
+   */
+  particleContactDistance: number;
+  /**
    * Which way is up (a unit vector): gravity (`gravity`, negative) pulls the other way. y, as
    * in Three.js; a solver seeded from the reference (../ref, z-up like the paper's demo) takes
    * z, and its scenes are built that way.
@@ -327,6 +338,7 @@ export const gpuParams3D = (): GpuParams3D => ({
   windAngle: 0,
   windGust: 0.4,
   windPressure: 0.72,
+  particleContactDistance: 0,
   up: [0, 1, 0],
 });
 
@@ -890,6 +902,9 @@ export class GpuSolver3D {
   private readonly solveInput: SolveInput = { parity: 0, bodyCount: 0, jointCount: 0, iterations: 0, colorCap: 0, sparseTail: false, liveWorldAnchors: false, direct: null, rigidPrimal: true };
 
   private cellSize = 1;
+  /** The particle contact distance this step uses (Params.up.w), and the one the grid cells were sized with. */
+  private particleSpeculation = 0;
+  private gridSpeculation = 0;
   private coarseDynamic = false;
   private fineCellSize = 1;
   private fineRadius = 0;
@@ -1563,7 +1578,13 @@ ${particleArgs}    ` }),
       for (let i = 0; i < n; i++) if (radii[i] > maxSmall) minLarge = Math.min(minLarge, radii[i]);
       const threshold = minLarge === Infinity ? maxSmall * 1.5 : (maxSmall + minLarge) / 2;
       this.maxSmallRadius = threshold;
-      this.cellSize = Math.max(2 * maxSmall * (1 + 1e-4), 1e-3);
+      // Speculative particle contacts reach that much further: a small fixed rigid body in the grid widens
+      // its level's cells by it, so the 27 cells probed still cover every pair (none: the cells are as before)
+      const s = this.particleSpeculation;
+      let pad = 0;
+      if (s > 0) for (let i = 0; i < this.bodyCount; i++) if (!infos[i].dynamic && infos[i].radius <= threshold) pad = s;
+      this.gridSpeculation = s;
+      this.cellSize = Math.max(2 * maxSmall * (1 + 1e-4), 1e-3) + pad;
       // Held slabs must not force small moving pieces into slab-sized cells. Keep the
       // existing coarse level and large-body list, adding a fine level only for a useful
       // size separation. Cross-level pairs are always probed by the finer body.
@@ -1576,7 +1597,7 @@ ${particleArgs}    ` }),
       if (fine > 0 && fine * 2 < maxSmall) {
         let next = Infinity;
         for (let i = 0; i < n; i++) if (radii[i] > fine) next = Math.min(next, radii[i]);
-        this.fineCellSize = Math.max(2 * fine * (1 + 1e-4), 1e-3);
+        this.fineCellSize = Math.max(2 * fine * (1 + 1e-4), 1e-3) + pad;
         this.fineRadius = (fine + next) / 2;
       }
       this.coarseDynamic = this.fineCellSize < this.cellSize && infos.slice(0, n).some(b => b.dynamic && b.radius > this.fineRadius && b.radius <= threshold);
@@ -2315,6 +2336,25 @@ ${particleArgs}    ` }),
     this.useCapsules();
   }
 
+  /**
+   * This step's particle contact distance (GpuParams3D.particleContactDistance), checked; the first time
+   * it is above 0 in a particle solver, the speculative variants are compiled (before anything changes).
+   */
+  private speculativeDistance(): number {
+    const s = this.params.particleContactDistance ?? 0;
+    if (!(typeof s === 'number' && s >= 0 && Number.isFinite(Math.fround(s)))) throw new RangeError(`particleContactDistance is a finite distance of at least 0 (m), not ${s}`);
+    if (s === 0 || this.particleCapacity === 0) return 0;
+    // c0 = (gap + margin) / (1 − α) for an open contact (wgsl-collision.ts speculativeParticle)
+    if (!(this.params.alpha <= 0.999)) throw new RangeError(`particleContactDistance needs alpha at most 0.999 (the gap is stored over 1 - alpha), not ${this.params.alpha}`);
+    this.collision.useSpeculativeParticles();
+    return s;
+  }
+
+  /** Whether the broadphase and contacts modules are the speculative particle variants (from the first step with a particle contact distance on). */
+  get hasSpeculativeParticles(): boolean {
+    return this.collision.speculative;
+  }
+
   private useCapsules(): void {
     if (this.collisionBackend) throw new Error('GpuSolver3D: capsules collide only through the built-in narrowphase, not with a collision backend installed');
     this.collision.useCapsuleNarrowphase();
@@ -2560,7 +2600,8 @@ ${particleArgs}    ` }),
     f[40] = p.up[0];
     f[41] = p.up[1];
     f[42] = p.up[2];
-    f[43] = 0;
+    // up.w: the speculative particle contact distance (wgsl-collision.ts speculativeParticle); 0 when off
+    f[43] = this.particleSpeculation;
     f[44] = this.fineCellSize;
     f[45] = this.fineRadius;
     f[46] = Number(this.coarseDynamic);
@@ -2629,6 +2670,8 @@ ${particleArgs}    ` }),
     const fraction = options.targetFraction ?? 1;
     if (!(typeof fraction === 'number' && fraction >= 0 && fraction <= 1)) throw new RangeError(`step: targetFraction is from 0 to 1, not ${fraction}`);
     this.targetFraction = fraction;
+    // (Checked, and its variants compiled, before anything of this step is written)
+    this.particleSpeculation = this.speculativeDistance();
     let liveWorldAnchors = false;
     for (const { b, local } of this.worldAnchorRows.values()) {
       worldAnchorFloor(this.bodies[b], this.params.dt, local);
@@ -2640,6 +2683,7 @@ ${particleArgs}    ` }),
     if (witnessChanged) this.collision.useBoxWitness(this.params.deepestBoxWitness);
     // An SDF backend writes its own contacts each step; manifold reuse applies to the built-in narrowphase.
     const reuseManifolds = !witnessChanged && !this.sensorProof && !this.nativeSensors && !this.collisionBackend && !!options.reuseManifolds && this.manifoldsValid && this.collision.hasReuseManifolds;
+    if (this.particleSpeculation !== this.gridSpeculation) this.radiiDirty = true;
     // D2: whether any rigid slot holds a body with mass; every change to one sets radiiDirty
     if (this.skipRigidPrimal && this.radiiDirty) {
       this.anyDynamicRigid = false;

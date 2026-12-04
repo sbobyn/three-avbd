@@ -15,8 +15,9 @@ import { gpuCommands3D, referenceCommands3D } from '../interaction/commands3d.ts
 import type { Commands3D } from '../interaction/interaction3d.ts';
 import { ContactWatch } from '../lib/contacts.ts';
 import { toReference2D } from '../scene/reference2d.ts';
-import { spawnInto3D, toReference3D, toSdfReference3D } from '../scene/reference3d.ts';
-import { hasDeformables, initialBodyCount, type SceneSpec, type SceneSpec3D } from '../scene/spec.ts';
+import { referenceUnsupported, spawnInto3D, toReference3D, toSdfReference3D } from '../scene/reference3d.ts';
+import { hasDeformables, hasSkeletonFeatures, initialBodyCount, skeletonFeatures, type SceneSpec, type SceneSpec3D } from '../scene/spec.ts';
+import { createSceneWorld } from '../scene/world3d.ts';
 
 /** What every backend takes; each also reads the extra settings its own documentation names. */
 export type BackendSettings = { dt: number; iterations: number } & Record<string, number | boolean>;
@@ -150,6 +151,9 @@ export const avbdReference2D: BackendFactory = {
  * in the reference) and its distance and attachment elements (attachments load as ball joints),
  * and its targets as kinematic targets (GpuSolverOptions.maxTargets) at their spec poses, each
  * element on a target linked to it; materials are refused, and such a spec has no `commands`.
+ * Version 3 (D2-7): capsule bodies and hinges run (the solver is built from the reference, which has
+ * both); what the reference has no code for (target tracks, pins, skins, drives, a speculative contact
+ * distance) is refused, naming it: `avbd-world-3d` runs those.
  */
 export const avbdGpu3D: BackendFactory = {
   id: 'avbd-gpu-3d', dimension: '3d', needsDevice: true,
@@ -158,6 +162,8 @@ export const avbdGpu3D: BackendFactory = {
     const spec = spec3D(input, this.id);
     if (spec.sdf) throw new Error(`${this.id}: SDF scenes are not supported through the scene spec yet`);
     if (spec.materials?.length) throw new Error(`${this.id}: materials are not supported through the scene spec yet`);
+    const unsupported = referenceUnsupported(spec);
+    if (unsupported.length) throw new Error(`${this.id}: ${unsupported.join(', ')} are not supported (the solver is built from the CPU reference, which has no code for them); use avbd-world-3d`);
     const device = host?.device;
     if (!device) throw new Error(`${this.id}: needs a GPU device from the host`);
     const ref = toReference3D(spec);
@@ -262,6 +268,41 @@ export const avbdGpu3D: BackendFactory = {
   },
 };
 
+/**
+ * The 3D GPU solver through the public World (D2-7, docs/SCENE_SPEC.md version 3): the spec is loaded
+ * with the World's own calls (src/scene/world3d.ts), so it runs every feature a spec can describe: capsules,
+ * hinges with limits and a motor, particle sets, distance and attachment elements, target tracks and
+ * groups, drives, pins and skinned attachments, and `particleContactDistance`. Its state is the bodies
+ * then the particles, read back through `World.read`. It refuses what `loadSceneIntoWorld` refuses
+ * (hulls, sails, SDF fields, materials, spawns, ...), and takes no extra settings. It makes its own
+ * device buffers (`bodyBuffer` from the host is refused) and has no commands, rays or contact events yet.
+ */
+export const avbdWorld3D: BackendFactory = {
+  id: 'avbd-world-3d', dimension: '3d', needsDevice: true,
+  async create(input, settings, host) {
+    check(settings);
+    const spec = spec3D(input, this.id);
+    const { dt, iterations, ...extra } = settings;
+    for (const k of Object.keys(extra)) throw new Error(`${this.id}: unknown setting ${k}`);
+    const device = host?.device;
+    if (!device) throw new Error(`${this.id}: needs a GPU device from the host`);
+    if (host.bodyBuffer) throw new Error(`${this.id}: the World owns its body buffer; a host body buffer is not supported`);
+    const scene = await createSceneWorld(spec, { device, dt, iterations });
+    const world = scene.world;
+    const count = spec.bodies.length + (spec.particles?.length ?? 0);
+    return {
+      settings: { dt, iterations, maxBodies: Math.max(1, spec.bodies.length), maxParticles: spec.particles?.length ?? 0, maxTargets: spec.targets?.length ?? 0, particleContactDistance: world.particleContactDistance },
+      stateSize: 13,
+      bodyCount: count,
+      step: () => scene.step(),
+      complete: () => device.queue.onSubmittedWorkDone(),
+      snapshot: () => scene.snapshot(),
+      capabilities: { counters: async () => ({ ...(await world.solver.readCounters()) }) },
+      dispose: () => world.destroy(),
+    };
+  },
+};
+
 let rapierReady: Promise<void> | undefined;
 const xyz = (a: ArrayLike<number>) => ({ x: a[0], y: a[1], z: a[2] });
 
@@ -279,6 +320,7 @@ export const rapier3D: BackendFactory = {
     const refuse = (what: string): never => { throw new Error(`${this.id}: cannot represent ${what}`); };
     if (spec.sdf) refuse('SDF fields');
     if (hasDeformables(spec)) refuse('particles, elements, materials or targets');
+    if (hasSkeletonFeatures(spec)) refuse(`version 3 features (${skeletonFeatures(spec).join(', ')})`);
     if (spec.spawns?.length) refuse('spawns');
     if (spec.up !== 'z') refuse(`up axis ${String(spec.up)}`);
     const ignored = new Set(spec.constraints.filter((c) => c.type === 'ignoreCollision').map((c) => `${c.a}:${c.b}`));
@@ -356,7 +398,7 @@ export const rapier3D: BackendFactory = {
   },
 };
 
-export const backends: readonly BackendFactory[] = [avbdGpu3D, avbdReference3D, avbdReference2D, rapier3D];
+export const backends: readonly BackendFactory[] = [avbdGpu3D, avbdReference3D, avbdReference2D, avbdWorld3D, rapier3D];
 
 export function backend(id: string): BackendFactory {
   const found = backends.find((b) => b.id === id);
