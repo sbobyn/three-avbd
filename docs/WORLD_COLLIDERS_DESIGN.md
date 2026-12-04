@@ -1454,6 +1454,29 @@ the M4 Max only: [FINDINGS](FINDINGS.md) "Heightfields: capsules".
 **Unverified.** The M1 and GTX 1080. The terrain page in a browser (drawing, frame time, controls). Capsules on
 heightfields together with WC-6's box and hull contacts on meshes (another branch).
 
+### 2026-12-04, STE-3343: boxes and hulls on smooth terrain (the WC-6 gap's fix)
+
+Source: branch `ste-3343-poly-vertex-fallback` from `main` at `4235833`. Measured on the M4 Max only:
+[FINDINGS](FINDINGS.md) "Boxes and hulls on smooth terrain".
+
+- **A triangle's face with no point takes the shape's vertices** behind its plane and inside its side planes
+  (`polyTriVertices`), after the edge-pair fallback and only when the triangle's face is the reference: the gap
+  below, where two vertices as deep each lay under the other's triangle and the hull fell through.
+- **Triangle-face points are keyed by identity** (`polyTriKey`): a shape vertex by its index (mod 15, features 1-15),
+  a clipped point by (incident face, clip index) in the shape-face range (16-29, unused in this branch), unique per
+  triangle by taking the next free value. §1.6's keys are not rolling, so `emitStaged` keeps a stuck contact's
+  anchors by key; keyed by clip index, a key moved to another point when the incident face changed and kept the
+  first point's anchors, so the new point, however deep, had no contact. That, not the missing point, left hulls
+  resting 5-20 cm deep. The shape's-face branch keeps clip-index keys (not seen to matter in these cases).
+- **Acceptance** (bounds stated before the test's seed ran): the scale case's lost hull alone rests on both surfaces;
+  2,304 irregular hulls and octahedra on smooth terrain, as a heightfield and as a mesh: none lost, 99th percentile
+  within 0.5 cm and deepest within 2 cm past the margin; WC-6's and WC-8's oracle, seam, resting, stacking and pour
+  cases pass with unchanged bounds. No pin changed: none covers the box and hull variants' text.
+- **Cost:** WC-6's room pour about 6% slower on a quiet GPU (5.08-5.17 → 5.43-5.51 ms GPU a step, collision 3.53-3.60
+  → 4.04-4.08 ms); the pile also settles differently, so part of it may be the scene.
+- **Not done:** identity keys for the shape's-face branch; a key wider than 5 bits (bits 26-28 are the sensor bit
+  and SDF ids).
+
 ### 2026-12-04, STE-3343: the capsule walk's own box; where WC-6's pour time goes
 
 Source: branch `ste-3343-capsule-query-volume` from `main` at `4235833`. Measured on the M4 Max only:

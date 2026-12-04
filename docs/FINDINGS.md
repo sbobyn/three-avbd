@@ -2,6 +2,69 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — Boxes and hulls on smooth terrain: a vertex fallback and identity keys (STE-3343)
+
+What was run: the scale case's lost hull alone (seed 37, body 3973), a sweep of 2,304 irregular hulls and octahedra
+(0.2 and 0.25 m, one per 2.5 m square, dropped 0.6-1.6 m) on a smooth 257² terrain of 0.5 m cells over 128 m as a
+heightfield and as the same triangles as a static mesh (diagnostics at seed 5; the test, `tests-gpu/heightfield-box-hull.gpu.test.ts`
+"smooth terrain", at seed 11, bounds stated before it ran), a per-body trace of the deepest bodies against the f64
+oracle, WC-6's and WC-8's box and hull suites, and the pour step time on a quiet GPU. Lowest vertex depth below the
+surface under it, vertically, less the 1 cm margin, at 10 s. Branch `ste-3343-poly-vertex-fallback` from `main` at
+`4235833`.
+
+- **Two defects, not one.** (1) The gap reported in the entry below: a triangle's face found no point (each
+  triangle's deepest vertex the one under the other) and, on smooth terrain, no active edge to fall back on, so the
+  hull fell through. (2) The deep rests had another cause: triangle-face points were keyed by clip index, so a key
+  moved to another point whenever the incident face changed, and `emitStaged` keeps a stuck contact's anchors by key
+  (static friction). Traced (seed 5, an octahedron of 0.2): key (triangle 16030, 3) was vertex (0.2, 0, 0), stuck;
+  when the downward vertex (0, 0, -0.2) became point 3 it inherited those anchors, so the GPU's contact list held
+  the old vertex twice and the deep one never, and the octahedron sank to 20 cm and stayed (the oracle at that pose:
+  a 20.04 cm contact). With poly contacts not pinning at all (a diagnostic, reverted): nothing lost, deepest 0.29 cm.
+- **The fix, in the shader and its oracle alike** (`polyTriVertices`, `polyTriKey`): (1) a triangle's face with no
+  point and no edge fallback takes the shape's vertices behind its plane and inside its side planes; (2) a
+  triangle-face point's key follows its identity: a shape vertex POLY_TRI_FACE + its index mod 15, a clipped point
+  (incident face, clip index) one of POLY_SHAPE_FACE's 14 values (otherwise unused in this branch), the next free one
+  in its range when taken. Tried first: all identities in 1-15 (a clipped point's key collided with a vertex's: one
+  hull 10 cm deep); vertices mod min(vertex count, 10) with clipped points in the rest (more vertex collisions on the
+  20-point hulls: deepest 4.35 cm, 6 past 1 cm).
+
+| Sweep (2,304 hulls) | lost (heightfield / mesh) | deepest | past 1 cm | 99th percentile |
+|---|---|---|---|---|
+| seed 5, WC-6's shader | 3 / 3 | 19.98 / 19.98 cm | 11 / 13 | 0.34 / 0.43 cm |
+| seed 5, fallback only | 0 / 0 | 19.98 / 19.98 cm | 21 / 27 | 0.83 / 1.48 cm |
+| seed 5, fallback and keys | 0 / 0 | 1.25 / 1.25 cm | 2 / 2 | 0.13 / 0.13 cm |
+| seed 11 (the test), WC-6's shader | 1 / - | 19.87 cm / - | 19 / - | 0.72 cm / - |
+| seed 11, keys only | 0 / 0 | 1.12 / 0.92 cm | 1 / 0 | 0.09 / 0.09 cm |
+| seed 11, fallback and keys | 0 / 0 | 1.12 / 0.92 cm | 1 / 0 | 0.13 / 0.12 cm |
+
+  (WC-6's shader at seed 11 stops at the heightfield: the test fails there.) The lone hull: lost on both surfaces with
+  WC-6's shader and with the keys only; with the fallback 0.028 cm past the margin on both. The remaining ~1 cm
+  (seed 5, an octahedron of 0.25): it rests on three vertices under three triangles of the curved terrain, in one
+  manifold of one normal, each contact stuck with its own vertex's anchors, the deepest 0.9 cm past the margin.
+- **The scale case (513², 4,096 boxes and hulls, seed 37):** lost 1 / 1 → 0 / 0; deepest 11.0 / 6.4 → 0.92 / 0.92
+  cm; 99.9th percentile 2.27 / 1.24 → 0.58 / 0.76 cm; 99th 0.45 / 0.44 → 0.37 / 0.40 cm. Its bounds are unchanged.
+- **Oracle and seams.** Case 2 against the changed oracle: mesh 20 feature mismatches of 11,894 matched contacts, 5
+  count mismatches of 2,234 bodies; heightfield 13 of 12,616 and 6 of 2,230; normals within 8.4e-6 rad, depths 1.8e-6
+  m, points 6.7e-6 m (bounds unchanged). The fallback makes no ghost contact on flat seams: run against WC-6's shader
+  on the same machine, the sliding, tumbling, resting and stacking cases (WC-6 cases 3 and 5, WC-8 cases 8 and 5,
+  both stacking cases) log the same values to the printed digit except three heightfield lines within 1e-5 (the
+  diagonal slide's heading 2.46e-6 → 2.49e-6 rad, the tumble's distance from its mesh run 1.72e-5 → 0 m, the diagonal
+  tumble's final height 0.19034 → 0.19029 m); WC-6's room pour: none lost, deepest 0.31 mm (0.29 before). The case 2 logs count a
+  feature of 16-29 as a shape face, which now includes clipped triangle-face points (log only).
+- **Pins.** None changed: no pin covers the box and hull variants' text (`tests/mesh-variant.test.ts` pins the
+  variant without them, `tests/heightfield.test.ts` the capsule and plain ones), so the authorised re-recording was
+  not needed. Capsule, sphere, default and non-geometry modules are byte-identical.
+- **Step time, WC-6's room pour** (4,096 boxes and hulls, 10,800 triangles; quiet GPU, each run discarded when other
+  GPU work started during it): WC-6's shader 5.08-5.17 ms GPU a step (collision 3.53-3.60 ms) against 5.43-5.51
+  (collision 4.04-4.08) with the fix, about +6%, all in the collision phase. The fallback alone measured collision
+  3.93-3.99 ms and the keys alone 4.01-4.04 (one outlier each left out); each part also changes how the pile settles
+  (staged manifolds 804 → 826-837), so the cost is not cleanly split between the code and the pile. Reading each
+  point's identity once instead of twice (fewer hull reads) measured the same (4.09-4.11) and was not kept.
+- **Not fixed:** the shape's-face branch still keys by clip index (POLY_SHAPE_FACE + index): where the shape's face is
+  the reference (walls, active edges) a key can move the same way. Not seen in the cases measured here.
+
+Not measured: the M1 and GTX 1080.
+
 ## 2026-12-04 — The capsule walk's own box lands; WC-6's pour time is hull narrowphase (STE-3343)
 
 What was run: `tests/heightfield.test.ts`, WC-6's query-volume case and the capsule GPU suites, with the capsule
