@@ -241,7 +241,17 @@ flowchart TD
   module holding both. A World that never adds a limited ball joint compiles byte-identical modules
   to `main` at `349c626` and makes, writes and dispatches what it did (`tests/world-swing-twist.test.ts`,
   the fake-device fingerprints of `tests/world-particles.test.ts` unedited). A custom solve module
-  refuses them. The 2D GPU solver (`GpuSolver2D`, not exported from the package) took the first
+  refuses them. Since STE-3653 D3-2 (2026-12-03) a distance element may carry an opt-in one-sided
+  strain limit in its own record (lane y, no new buffer, binding or stride): a solver whose reference
+  holds a limited `DistanceConstraint` compiles the solve module (after the hinge and swing-twist
+  variants, before the joint tuning) and the particle primal through
+  [`wgsl-strain-limit.ts`](../src/avbd3d/gpu/wgsl-strain-limit.ts), a rewrite of named lines;
+  otherwise the first `appendDistances` with a `limit` recompiles them (`enableStrainLimits`, through
+  `SolveStage3D.recompile`, which adopts nothing until every pipeline is made). Solve and topology
+  bind groups stay at 8 storage buffers. A World or solver with no limited element compiles
+  byte-identical modules and makes, writes and dispatches what `main` at `21b1526` did
+  (`tests/strain-limit.test.ts` pins those fingerprints; [Strain limits](#strain-limits-d3-2-2026-12-03-ste-3653)).
+  The 2D GPU solver (`GpuSolver2D`, not exported from the package) took the first
   parts of the same shape in PR 7 (2026-12-03, see the structure map below): its buffers are rows of
   [`avbd2d/gpu/buffer-descriptor.ts`](../src/avbd2d/gpu/buffer-descriptor.ts), made and grown by a
   [`SolverStorage2D`](../src/avbd2d/gpu/solver-storage.ts), and it encodes adjacency and colouring
@@ -948,6 +958,11 @@ preparation API also include the reference utilities they depend on.
   is |λ|, `broken` that it was switched off. Version 2 already allowed joint types a version 1
   reader does not know, and no version 2 field changed meaning, so `BUFFER_DESCRIPTOR_VERSION`
   stays 2.
+  **Strain limits (2026-12-03, STE-3653, D3-2; additive, version stays 2):** a `T_DISTANCE` record
+  may use two words that were 0: `J_DIST_LIMIT` (`rB.w`, ε; 0: none) and `J_DIST_LIMIT_PENALTY`
+  (`penLin.y`, the limit row's penalty). The row keeps no multiplier and no C0 (`lamLin.y` and
+  `c0Lin.y` stay 0). `DISTANCE_RECORD` gains `limit` and `limitPenalty`; both constants are exported
+  from `advanced`.
   **Particle contacts (2026-12-03, STE-3654, D1-5; version stays 2):** a manifold may name a
   particle slot, always as its higher slot (`ids.x`, since `particleBase` is above every rigid
   body), with a rigid body as `ids.y`, and one `SPHERE_FEATURE` contact point; never two
@@ -1823,6 +1838,38 @@ world.update(frameSeconds);
     stiffness in steady state (the Eq. 19 decay balances the Eq. 16 ramp; DEFORMABLES_DESIGN §3).
   - Hard constraints build their multipliers over steps: a hard chain sags millimetres in its
     first steps.
+
+#### Strain limits (D3-2, 2026-12-03, STE-3653)
+
+```ts
+world.addDistanceConstraints(sheet, warpAndWeft, { stiffness: 2e4, strainLimit: 0.02 }); // ≤ about 2% past rest
+```
+
+Opt-in, absent or 0 everywhere (`addCloth` does not pass it yet: naming `strainLimit` there still
+throws "not available yet"; wiring its 2% default is a follow-up). Design and measurements:
+[CLOTH_DESIGN](CLOTH_DESIGN.md) "D3-2 progress note"; [FINDINGS](FINDINGS.md).
+
+- `strainLimit` ε ≥ 0, a finite fraction (validated: negative, NaN, ±Infinity or an f32 overflow
+  throws a `RangeError`; `null`/`undefined` are absent). With ε > 0 each element gets a second,
+  one-sided row in its own record: while |pA − pB| > (1 + ε)·rest it pulls the ends together with
+  `k_l·C`, and while slack it adds nothing. Its penalty `k_l` starts at 1, ramps at 100 × β·C each
+  dual update only while the row pulls (up to 1e10), and decays by γ at each step's warm start; it
+  keeps no multiplier. So it is a stiff finite spring that switches on past the limit, not a hard
+  stop: how far past ε a sheet goes depends on iterations and step rate (corner-hung sheets at 20
+  iterations and 60 Hz peaked at 3.0–6.6% with ε = 2%, against 6.8–23.7% without; at rest no row
+  acts).
+- Throws with `stiffness: 'hard'` (a hard element already holds its length; at the solver level a
+  hard element ignores its limit) and with a rigid-body end (`{ body }`): the limit is in the
+  particle primal only, so its ends are particles or `{ point }`s.
+- `DistanceConstraints.strainLimit` reports it; `setEnabled(false)` clears the limit row's penalty
+  with the element's (as `main` clears the element's). Removal is as before.
+- Cost: the first limited handle in a World recompiles the solve and particle pipelines once
+  (as the first hinge does); after that, no extra dispatch, buffer or binding. Step cost
+  is in [FINDINGS](FINDINGS.md) (M4 Max only).
+- Solver level: `GpuSolver3D.appendDistances` specs take `limit`; the CPU reference
+  `DistanceConstraint.limit` (opt-in, the oracle unchanged at 0) and `penaltyLimit` are what the GPU
+  is validated against (`tests-gpu/strain-limit.gpu.test.ts`). VBD mode (`solver.vbd`) ignores the
+  limit.
 
 ### Target groups (D2-1, 2026-12-03, STE-3655)
 
