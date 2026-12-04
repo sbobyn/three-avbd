@@ -1506,6 +1506,8 @@ export class World {
   private placements = 0;
   /** Joints, distance constraints and attachments made so far (their `made` ordinals). */
   private ordinals = 0;
+  /** The unit up aero takes while gravity is zero (World.wind's `up`; STE-3736): the solver's up then. */
+  private windUp: Vec3 = [0, 1, 0];
   /** The kinds of warning already given (warnOnce). */
   private readonly warned = new Set<string>();
   private readonly scratch = new Solver();
@@ -1911,7 +1913,9 @@ export class World {
     checkEffectiveGravity(-size, this.maxGravityScale(), 'World.gravity');
     const p = this.solver.params;
     p.gravity = -size;
-    if (size > 0) p.up = [-g[0] / size, -g[1] / size, -g[2] / size];
+    // Against gravity; with none, the wind's up (default +y), so a zero-gravity World's aero frame depends on its
+    // state alone, not on the gravity it had before (STE-3736). Only aero reads up when gravity is zero.
+    p.up = size > 0 ? [-g[0] / size, -g[1] / size, -g[2] / size] : [...this.windUp];
   }
   /**
    * The wind (2026-12-04, STE-3653 D3-5): `velocity` (m/s, world axes), `gust` (a fraction of its
@@ -1919,14 +1923,21 @@ export class World {
    * kg/m³, default 0.72, a flat plate in air). Felt by aero elements (addAero, addCloth's `aero`)
    * only. Default still air. Setting merges the fields given; each is checked (finite; gust and
    * pressure at least 0).
+   *
+   * `up` (STE-3736): the direction aero takes as up (gusts across and up, height, lift) while gravity is zero,
+   * scaled to unit length; default +y. With gravity, up is against gravity, as before, whatever `up` says. So a
+   * zero-gravity World's aero depends on its state alone: a World set to zero gravity and one made with it step
+   * alike. Not zero.
    */
-  get wind(): { velocity: Vec3; gust: number; pressure: number } {
+  get wind(): { velocity: Vec3; gust: number; pressure: number; up: Vec3 } {
     const p = this.solver.params;
-    return { velocity: [p.windSpeed * Math.cos(p.windAngle), p.windSpeed * Math.sin(p.windAngle), p.windZ], gust: p.windGust, pressure: p.windPressure };
+    return { velocity: [p.windSpeed * Math.cos(p.windAngle), p.windSpeed * Math.sin(p.windAngle), p.windZ], gust: p.windGust, pressure: p.windPressure, up: [...this.windUp] };
   }
-  set wind(value: { velocity?: Vec3; gust?: number; pressure?: number }) {
-    if (value === null || typeof value !== 'object') throw new TypeError('World.wind: { velocity?, gust?, pressure? }');
-    const { velocity, gust, pressure } = value;
+  set wind(value: { velocity?: Vec3; gust?: number; pressure?: number; up?: Vec3 }) {
+    if (value === null || typeof value !== 'object') throw new TypeError('World.wind: { velocity?, gust?, pressure?, up? }');
+    const { velocity, gust, pressure, up } = value;
+    const length = Array.isArray(up) && up.length === 3 && up.every((v) => typeof v === 'number' && Number.isFinite(Math.fround(v))) ? Math.hypot(up[0], up[1], up[2]) : NaN;
+    if (up !== undefined && !(length > 0 && Number.isFinite(length))) throw new TypeError('World.wind: up is three finite numbers, not all zero');
     if (velocity !== undefined && !(Array.isArray(velocity) && velocity.length === 3 && velocity.every((v) => typeof v === 'number' && Number.isFinite(Math.fround(v))))) throw new TypeError('World.wind: velocity is three finite numbers (m/s)');
     if (gust !== undefined && !(typeof gust === 'number' && gust >= 0 && Number.isFinite(Math.fround(gust)))) throw new RangeError('World.wind: gust is finite and at least 0');
     if (pressure !== undefined && !(typeof pressure === 'number' && pressure >= 0 && Number.isFinite(Math.fround(pressure)))) throw new RangeError('World.wind: pressure is finite and at least 0 (kg/m³)');
@@ -1934,6 +1945,10 @@ export class World {
     if (velocity) Object.assign(p, { windSpeed: Math.hypot(velocity[0], velocity[1]), windAngle: Math.atan2(velocity[1], velocity[0]), windZ: velocity[2] });
     if (gust !== undefined) p.windGust = gust;
     if (pressure !== undefined) p.windPressure = pressure;
+    if (up) {
+      this.windUp = [up[0] / length, up[1] / length, up[2] / length];
+      if (p.gravity === 0) p.up = [...this.windUp];
+    }
   }
   get dt(): number {
     return this.solver.params.dt;
@@ -4227,6 +4242,8 @@ export class World {
       this.brokenPlaced.length = 0;
       this.brokenPlaced.push(...w.broken);
       Object.assign(this.solver.params, structuredClone(w.params));
+      // Saved with no gravity, its up was the wind's up (STE-3736): this World's wind takes it
+      if (this.solver.params.gravity === 0) this.windUp = [...this.solver.params.up] as Vec3;
       this.solver.prepareRestore(header.solver, need('statics', sections.get('statics')?.byteLength ?? 0).byteLength);
       const ranged = new Map(header.sections.filter((e) => e.ranges).map((e) => [e.name, e.ranges!]));
       for (const { name, buffer } of this.solver.snapshotBuffers()) {
