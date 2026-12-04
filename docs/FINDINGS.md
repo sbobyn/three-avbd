@@ -70,6 +70,67 @@ it is then 1.5 m or more inside the footprint, otherwise as "off".
 (0.67 m a step). A mesh wall, a 2 cm box wall and a 1 m box wall all behaved the same, with `ccd: true` or without
 it. The threshold is a step's travel against the body's size.
 
+## 2026-12-04 — A World described as a scene spec round-trips; what a spec version 4 should take first is gravity off z, then collision groups (STE-3346)
+
+Source: branch `ste-3346-world-describe` from `main` at `77db769`. Measured by the tests named below, on the
+fake device (CPU) and on Dawn (`apple · metal-3`), M4 Max. Nothing here is for the M1 or the GTX 1080, and no
+timings were taken.
+
+**What was checked.**
+- describe → `World.load` → describe gives the same document:
+  - CPU (`tests/world-describe.test.ts`): a World made by hand with every describable kind in an
+    interleaved order (box, sphere, capsule, ball, spring, fixed and hinge joints, two particle sets,
+    distance constraints to particles and a world point, a pin, a body attachment, a skin, a target, a
+    group and a drive), and hulls and particle sets on their own.
+  - GPU (`tests-gpu/world-describe.gpu.test.ts`): a World loaded from a spec and stepped 90 times
+    (8 bodies, 6 particles, 2 joints) describes from its readback, positions and velocities exactly.
+- **Rotations.** The first GPU round trip differed in a rotation's last bits: a rotation read back from
+  the GPU is not quite unit length, and loading divides it by its length. describe now writes each body
+  rotation already scaled the way the World stores one, repeated until scaling changes nothing. The
+  round trip is then identical. A World rebuilt from describe reads its rotations back within 1.2e-7
+  (one f32 ulp at 1) of the readback it was described from.
+- **The checkpoint recipe** (load the same spec with the same options, then restore) continues a run bit
+  for bit for 60 steps with `joints.initialPenalty` 3e4 and `ccd: true`. A World loaded with `ccd`
+  off refuses the snapshot.
+- **After a real device loss**, `examples/world-recovery.ts` rebuilds:
+  - from describe, at the last readback;
+  - from a checkpoint, at the saved state exactly.
+- **One error lists every gap.** A World with 18 things a spec cannot hold reports all 18 in one
+  `World.DescribeError`, grouped by why.
+
+**What describe refuses, ranked by what a spec version 4 should take first.** The reasoning weighs how
+many real Worlds each gap stops against how much each would add to the format and the loader.
+
+1. **Gravity off the z axis.** The World's default gravity is −y, so a World made with defaults cannot
+   be described at all. It is one header field (`up: 'y'`, or a gravity vector), and the loader already
+   sets `world.gravity`. Most coverage for the least format.
+2. **Collision groups and masks** (`group`, `collidesWith`). Ragdolls, debris and characters use them,
+   and the spec's `ignoreCollision` is refused by the World anyway. Two integers per body, passed
+   straight to `addBox` and the other calls.
+3. **Static meshes and heightfields**, by asset id plus cook settings, as SDF fields already are (a hash
+   covers them without embedding triangles). Nearly every game level has one. This needs the caller-side
+   asset loader that SDF scenes have, so it costs more than items 1 and 2.
+4. **Joint thresholds and limits:** `breakTorque`, `yieldTorque` and swing-twist limits. Destruction
+   (three-destruction breaks joints) and ragdolls need them. These are small per-joint fields, and the
+   reference already has `SwingTwist`. `breakTorque` with `breakOnPull` still needs its second
+   threshold word first (STE-3664).
+5. **Per-body gravity scale, damping and `allowSleep`.** These are numbers that change the simulation,
+   trivial for the loader to pass through. They come after the items above only because fewer scenes
+   set them.
+6. **Compounds:** a part list per body, with the mass composed by the World. Larger, but the shape is
+   already plain data (`CompoundPart`).
+7. **Hinge position motors.** A record per hinge (`targetAngle`, `maxTorque`, stiffness, damping). This is
+   control rather than content: an app usually sets it each frame.
+8. **Cloth bending, aero, strain limits and self-collision.** These are deformables element types the
+   spec already reserves names for (`bending`, `strainLimit`). They belong with the deformables phases'
+   format work, not a quick version 4.
+9. **World joints** (`addWorldJoint`). A fixed body plus a joint already expresses one. Low.
+10. **Sensors.** They do not collide, so they are closer to an observer than to content. Low.
+
+Not for a spec at all, to be refused as now: body pools, empty slots and disabled bodies (lifecycle
+state), standing forces, unapplied impulses and `moveTo` (commands in flight), and a yielded plastic joint
+(solver state; the spec's `restStart` is the hook if a checkpoint ever needs it).
+
 ## 2026-12-04 — Contact events with continuous collision: a fast body begins at the step after its speculative stop, as without CCD; how hard loses the stopping step's share (STE-3343 WC-13 slice 3)
 
 With `ccd` on, a contact found with its surfaces apart (speculative) no longer counts as touching. A pair begins at

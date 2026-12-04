@@ -131,6 +131,10 @@ The exact field names, the 2D and 3D record differences, and how visuals key ont
   "Later" of the decision on `world.load` above, approved by the lead on 2026-12-04), exported with this
   file's API from the package root. It refuses, before any World is made, what the World loader
   refuses, a 2D spec and the World options a spec sets. See [API](API.md#loading-a-scene-worldload-l1-slice-1-2026-12-04-ste-3346).
+- 2026-12-04 (STE-3346, slice 2): `world.describe()` writes a World back as a spec (the lowest version that
+  holds it) and refuses, listing every one, what a spec cannot hold; describe → `World.load` → describe gives
+  the same document. What a version 4 should take first is ranked in [FINDINGS](FINDINGS.md) (2026-12-04,
+  STE-3346). See [API](API.md#describing-a-world-worlddescribe-l1-slice-2-2026-12-04-ste-3346).
 - 2026-12-03 (D1-6): the GPU backend runs `targets` too, as kinematic targets at their spec
   poses (`GpuSolverOptions.maxTargets`), each element with a `target` linked to it, so its anchor
   is written on the GPU each step. It still refuses `materials`. A spec's targets stay static: the
