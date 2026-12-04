@@ -2,6 +2,31 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — A fixed joint's pull in newtons cannot share the fracture word with a torque yield: it gets a word of its own (STE-3338)
+
+Source: branch `ste-3338-fixed-joint-pull` from `main` at `28f8fb5`. M4 Max, Dawn/Metal only; nothing measured on the
+M1 or GTX 1080. Question (lead, for three-destruction): can a fixed joint with `yieldTorque` keep its pull threshold in
+newtons in the one fracture word, since a yielding joint's angular rows are cut back to the yield every iteration?
+**No.** The cut-back applies only while the asked force is at or under the fracture word; past it the joint breaks.
+So with the pull's newtons in that word, the joint breaks on its angular force at the pull times the torque arm L,
+which grows with the bodies' size (L = |size_a + size_b|², 25 times bigger at 1 m than at 0.2 m).
+
+Rig (`tests-gpu/joint-pull.gpu.test.ts`): no gravity; a fixed cube and a free 1 kg cube (solid moments) held by a fixed
+joint at the free cube's centre, so a torque asks no pull; cubes of 0.2 m and 1 m; yield Y 2 N·m.
+- Quasi-static (torque growing 1 % a step), the single word with a 3 N pull: the 0.2 m joint broke unbent at
+  1.45 N·m (3 N × L = 1.44), 28 % short of its yield; the 1 m one bent at 2.04 N·m.
+- A sudden jump (0.9 Y for 40 steps, then 1,000 N·m for one step), the single word with a 50 N pull: the 1 m joint
+  broke, the 0.2 m one held. Jumps of 10 to 100 N·m broke neither: whether one iteration's asked force passes the
+  word depends on the penalties and inertia, so the break torque is size- and load-dependent, not a threshold.
+- With the pull in its own word (`J_PULL`, `rA.w`, read by an opt-in variant of the solve module), the same 0.2 m
+  joint bent at 2.02 N·m, and neither size broke in the jump. With Y 2 N·m, breakBend 0.5 rad and a 50 N pull at
+  both sizes: first bend at 2.020 and 2.040 N·m, tear at a bend of 0.527 and 0.500 rad, break at a pull of 50.30 N
+  at both.
+
+Decision: the lead's Option B. Fixed joints only (hinges and ball joints have no free word); no layout, binding,
+snapshot or descriptor change; default shaders byte-identical. Details and the accepted/refused table:
+docs/API.md "A pull in newtons beside torque thresholds".
+
 ## 2026-12-04 — The rewinding overflow guard by default for sleep Worlds too (STE-3729)
 
 Source: branch `ste-3729-sleep-rewind-default` from `main` at `0618adf`. M4 Max, Dawn/Metal only; nothing measured on
