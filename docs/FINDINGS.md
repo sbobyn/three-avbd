@@ -243,6 +243,94 @@ application's and Three.js's, linear in bones, and not touched. Building 2,048 f
 in `TargetStage3D.place` (a linear scan for free link records, quadratic over many links): a build-time cost,
 not per frame, left for a follow-up.
 
+## 2026-12-03 — GPU sleeping (S3, STE-3332)
+
+`tests-gpu/sleeping.gpu.test.ts` (bounds stated in each case before measuring) and
+`scripts/sleep-gpu.ts` (payoff); `GpuSolver3D` with `sleep: defaultSleep()`, f32, dt 1/60, the GPU's
+default parameters; M4 Max only (no claim for the M1 or GTX 1080), with other sessions' GPU test
+suites running throughout. Design and departures:
+[SLEEPING_AND_DISPATCH_DESIGN §7, S3 progress](SLEEPING_AND_DISPATCH_DESIGN.md#7-migration-as-small-prs).
+
+**Agreement with the reference** (step each island fell asleep; bound: within 25% or 60 steps,
+every reference island asleep whole):
+
+| Scene | GPU | Reference | |
+|---|---|---|---|
+| Stack (10) | 337 | 369 | met |
+| Pyramid | 364 | 366 | met |
+| Pile 3×3×3 | 111, 112, 206 | 111, 112, 222 | met |
+| Wall 6×10 | 118, 262 | 98, 242 | met |
+| Chain on slabs | 62 | 978 | **missed** |
+
+The miss is the solvers, not the rule: run without sleep for 300 steps the reference's slabs sit
+5–17 cm into each other (z 0.983, 1.940, 2.887, 3.860 for 1, 2, 3, 4) and recover slowly, which
+the depth rule holds awake; the GPU's sit under 4 cm (0.990, 1.981, 2.971, 3.961) and creep under
+1 mm/s, so both the averaged speeds and the depth are under the limits from the start.
+
+**Warm wake** against the never-slept GPU control (S2b's method and bounds: 1,200 steps, `wake()`
+on the top body with or without a 0.1 m/s tap, 600 steps; penetration +1 cm, displacement +2 cm,
+first step under 1 mm or within 1 mm of the tapped control's, no body dropping 0.25 m). All met:
+
+| Scene, tap | Control pen / disp / first mm | Sleeping pen / disp / first mm | largest drop mm |
+|---|---|---|---|
+| Stack (10), 0 | 10.5 / 0.0 / 0.00 | 17.3 / 4.0 / 0.14 | 0.7 |
+| Stack (10), 0.1 | 10.6 / 5.3 / 1.17 | 17.3 / 6.0 / 1.16 | 0.9 |
+| Stack (20), 0 | 11.3 / 0.0 / 0.00 | 10.3 / 11.9 / 0.15 | 11.9 |
+| Stack (20), 0.1 | 11.4 / 16.3 / 1.17 | 10.4 / 14.8 / 1.18 | 11.9 |
+| Pyramid, 0 | 10.6 / 1.5 / 0.00 | 17.6 / 5.2 / 0.19 | 0.8 |
+| Pyramid, 0.1 | 10.6 / 1.4 / 0.34 | 17.6 / 5.2 / 0.28 | 0.8 |
+| Wall 6×10, 0 | 10.7 / 0.1 / 0.00 | 10.7 / 7.5 / 0.21 | 7.5 |
+| Wall 6×10, 0.1 | 10.7 / 0.4 / 0.39 | 10.7 / 7.5 / 0.46 | 7.4 |
+| Chain on slabs, 0 | 10.0 / 0.0 / 0.00 | 8.2 / 6.4 / 0.25 | 6.4 |
+| Chain on slabs, 0.1 | 10.0 / 0.2 / 0.06 | 8.2 / 6.4 / 0.25 | 6.4 |
+
+Exact on the GPU: a sleeping pose is bit-identical for as long as it sleeps, with zero velocity, no
+manifold and parked joints; an island woken after 1 or 80 steps asleep, by `wake(one)` or
+`wakeAll()`, follows the same trajectory to the bit (Stack, chain on slabs, 60 steps). Woken in the
+step right after it fell asleep it differs in round-off from one woken later: its bodies still hold
+last step's colours, which a step asleep clears (colouring starts from the previous colours).
+
+**No false sleep.** The throw (awake above 5 cm), balls on 5° and 1° (awake for 600 steps), the
+pendulum (asleep at step 926 with x −3.0 mm; bound: after step 600, under 22.3 mm) and the leaning
+tower all hold. The tower uses the GPU's own threshold: 10 boxes each 0.085 m past the one below
+stand never slept, 0.088 m topple asleep or not; the reference's 0.07 m stands on the GPU. A ball
+from rest on 0.5° sleeps at step 30 on the GPU (rolling at 0.034 m/s, averaged 0.020 m/s and
+0.038 rad/s, under the limits for 0.5 s); the reference's does not only because its first step
+kicks it to 0.09 m/s, which the 16-step average carries for 14 steps.
+
+**Piles** (readback and `adapt` every 30 steps): the 1,000-box pile (10×10×10) asleep at step 570
+(reference: 1,507), 1,226 manifolds and 5,131 contacts parked; the 10,000-box pile (25×25×16) at
+steps 2,040, 2,130, 2,190, 2,250, 2,370, 2,490, 2,940, 3,030, 3,390 and 3,570 in ten runs (with and
+without `spatialSort`), and once still 9,608 awake at step 3,600 in a gate run beside other GPU work:
+until then about 9,600 bodies are one island that some few percent keep awake, and about 350 small
+islands at the edge sleep from step 300. The test's bound, first set at 3,600 steps from three runs,
+is 7,200 (120 s). 14,000 manifolds and 51,000 contacts parked, none
+overflowing the store once it is sized to hold a whole step's manifolds (a first version sized it
+to the manifold capacity and lost 3,462 records to overflow when 9,600 bodies fell asleep at once).
+The runs differ because the first steps overflow contact storage before `adapt` grows it, and which
+contacts an overflowing step drops depends on atomic order; started with storage that does not
+overflow, two runs are identical (asleep at step 2,370 both). Without `adapt` storage overflows
+every step and the pile never sleeps (the criterion skips overflowed steps), as it should.
+
+**Payoff** (`scripts/sleep-gpu.ts`: four solvers of one scene, the pile and a lone box far away,
+run 3,600 steps; then batches of 30 steps with the queue drained, interleaved over 5 rounds, 3
+batches each; median ms per step, spread min–max of the batch means; dispatches of one step):
+
+| Case | 10k ms/step | spread | of off | 1k ms/step | of off | dispatches (indirect, empty) |
+|---|---|---|---|---|---|---|
+| off (made without `sleep`) | 2.072 | 2.015–2.808 | 1.000 | 1.178 | 1.000 | 134 (104, 20); 1k 124 |
+| on, nothing allowed to sleep | 2.131 | 2.086–2.961 | 1.029 | 1.233 | 1.047 | 149 (109, 24) |
+| on, the lone box awake | 0.634 | 0.626–0.661 | 0.306 | 0.599 | 0.509 | 99 (59, 34) |
+| on, all asleep, encoded | 0.552 | 0.537–0.618 | 0.267 | 0.522 | 0.443 | 89 (49, 49) |
+| on, all asleep, quiescent | 0.001 | 0.001–0.001 | 0.000 | 0.001 | 0.001 | 0 |
+
+A sleeping world that is still encoded pays about a quarter of the awake 10k step: the per-slot
+passes over every body (grid, pair search, colouring, integration) and about 90 dispatches, half of
+them empty indirect ones, which §4.9's compaction would remove. A quiescent world (found by a
+`readSleep`, nothing changed since) encodes nothing. The sleep stage itself is 15 dispatches;
+enabled with nothing asleep it costs 3–5% here. The 1k payoff rows are from a quieter moment than
+the 10k rows (1k "off" ran at 5.4 ms/step in an earlier, busier run): compare ratios within a run.
+
 ## 2026-12-03 — Warm wake and large piles in the reference (S2b, STE-3332)
 
 `scripts/sleep-s2b.ts` (`wake`, `settle`, `probes`, `pile`; CPU reference, f64, dt 1/60, 10 iterations
