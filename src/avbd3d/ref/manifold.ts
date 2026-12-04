@@ -176,6 +176,11 @@ export class Manifold extends Force {
 
     diagonal(K, c.penalty[0], c.penalty[1], c.penalty[2]);
     scale3(C, c.C0, 1 - alpha);
+    // Opt-in (Solver.deepAlpha): the depth past deepDepth corrected at deepAlpha's rate
+    const { deepAlpha, deepDepth, depenetrationSpeed } = this.solver;
+    if (deepAlpha !== null && !this.solver.vbd && c.C0[0] < -deepDepth) C[0] = -deepDepth * (1 - alpha) + (c.C0[0] + deepDepth) * (1 - deepAlpha);
+    // Opt-in (Solver.depenetrationSpeed): the correction asked of the normal row this step, at most that speed's
+    if (depenetrationSpeed > 0) C[0] = Math.max(C[0], -depenetrationSpeed * this.solver.dt);
     addScaled3(C, C, mulv(v, basis, dqALin), 1);
     addScaled3(C, C, mulv(v, jBLin, dqBLin), 1);
     addScaled3(C, C, mulv(v, jAAng, dqAAng), 1);
