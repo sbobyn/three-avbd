@@ -160,9 +160,11 @@ function random(seed: number): () => number {
  * Build `count` figures, their garments, the props, ground and walls in `world` (made with
  * worldOptions(count)): the cape crowd's figures, paths and props (cape-crowd-scene's buildCrowd,
  * the same layout and seed), with the garments added as one cloth after them. `cloth.bending`
- * overrides GARMENT.bending (measurements only). Throws if the World runs out of room.
+ * overrides GARMENT.bending, and `cloth.tethers` adds tethers from every collar and waistband
+ * (addCloth `tethers`, anchored on the pinned particles; measurements only, none by default). Throws
+ * if the World runs out of room.
  */
-export function buildGarmentCrowd(world: World, count: number, gaitOrName: GaitName | Gait = 'walk', cloth: { bending?: number } = {}): GarmentCrowd {
+export function buildGarmentCrowd(world: World, count: number, gaitOrName: GaitName | Gait = 'walk', cloth: { bending?: number; tethers?: { limit?: number; rest?: 'geodesic' | 'straight'; perParticle?: number } } = {}): GarmentCrowd {
   const layout = crowdLayout(count);
   const gait: Gait = typeof gaitOrName === 'string' ? GAITS[gaitOrName] : gaitOrName;
   const { half } = layout;
@@ -230,6 +232,7 @@ export function buildGarmentCrowd(world: World, count: number, gaitOrName: GaitN
   const garments = world.addCloth(geometry, {
     massPerVertex: GARMENT.mass, thickness: GARMENT.thickness, friction: GARMENT.friction,
     stretch: GARMENT.stretch, strainLimit: GARMENT.strainLimit, bending: cloth.bending ?? GARMENT.bending,
+    ...(cloth.tethers ? { tethers: { ...cloth.tethers, anchors: figures.flatMap((f) => f.pinned) } } : {}),
   });
   if (!garments) throw new Error(`buildGarmentCrowd: the World has no room for ${count} garments`);
   if (garments.set.count !== n) throw new Error(`buildGarmentCrowd: ${garments.set.count} particles for ${n} garment vertices (garments must not weld)`);

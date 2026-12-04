@@ -58,7 +58,10 @@ export interface SnapshotBodyRef {
   readonly bodyId: number;
   /** The simulation step the snapshot reflects. */
   readonly step: number;
-  /** A mesh body's part that was hit or touched: the index of its input triangle. Absent on every other body. */
+  /**
+   * The part of the body that was hit or touched: a mesh body's input triangle, a heightfield's triangle, a
+   * compound's part (its index in `CompoundOptions.parts`). Absent on every other body.
+   */
   readonly subshape?: number;
 }
 export interface SnapshotRayHit extends SnapshotBodyRef {
@@ -158,13 +161,17 @@ function cookOf(mesh: StaticMeshInfo | CookedMesh | null | undefined): CookedMes
 export class QuerySnapshot {
   /** The simulation step the snapshot reflects (the `step` of the read it was made from). */
   readonly step: number;
-  /** Bodies in the snapshot. */
+  /** Bodies in the snapshot (a compound counts once). */
   readonly bodyCount: number;
   /** Most results of a list query. */
   readonly capacity: number;
   readonly maxAge: number;
 
   private readonly source: { readonly stepCount: number };
+  /**
+   * Per entry. A compound is one entry per part (a box, sphere or capsule at the part's world pose), the
+   * entries of one body adjacent; every other body is one entry.
+   */
   private handles: Body[];
   private data: SnapshotData;
   private ids: Int32Array;
@@ -188,6 +195,13 @@ export class QuerySnapshot {
   /** The part of each concave body the last overlap touched (empty with no concave body). */
   private parts: Int32Array;
   private concave = false;
+  /** Per entry: its compound part, or -1 for a body that is not a compound. */
+  private partOf: Int8Array;
+  /** Per entry: the body's first entry (itself unless a compound's later part). */
+  private owner: Int32Array;
+  /** Per entry: the overlap query that last found its body (a compound is listed once). */
+  private seen: Int32Array;
+  private query = 0;
   private readonly localPoint = new Float64Array(3);
   private readonly box = new Float64Array(6);
   private readonly ro = new Float64Array(3);
@@ -209,13 +223,18 @@ export class QuerySnapshot {
   private sweepPart = 0;
 
   private constructor(init: SnapshotInit, capacity: number, maxAge: number) {
-    const n = init.handles.length;
+    // A compound becomes one entry per part, at the part's world pose; every other body one entry
+    const entries = expandCompounds(init);
+    const n = entries.handles.length;
     this.step = init.step;
-    this.bodyCount = n;
+    this.bodyCount = init.handles.length;
     this.capacity = capacity;
     this.maxAge = maxAge;
     this.source = init.source;
-    this.handles = init.handles.slice();
+    this.handles = entries.handles;
+    this.partOf = entries.partOf;
+    this.owner = entries.owner;
+    this.seen = new Int32Array(n);
     const data: SnapshotData = {
       count: n,
       kinds: new Uint8Array(n),
@@ -253,18 +272,20 @@ export class QuerySnapshot {
     const local = new Float64Array(6);
     const m = new Float64Array(9);
     for (let i = 0; i < n; i++) {
-      const h = init.handles[i];
+      const h = entries.handles[i];
+      const part = entries.partOf[i] >= 0 ? h.compound!.shape.children[entries.partOf[i]] : null;
       const asBox = h.shape === 'hull' && !init.hullsCollide;
       // A static mesh's body pose is `cookedMeshPose`'s already (World.addStaticMesh puts the body at the box centre)
-      const source: SnapshotShapeSource = asBox ? { shape: 'box', size: h.size, hull: null }
+      const source: SnapshotShapeSource = part ? { shape: part.shape, size: part.size, hull: null }
+        : asBox ? { shape: 'box', size: h.size, hull: null }
         : { shape: h.shape, size: h.size, hull: h.hull, mesh: cookOf(h.mesh) ?? h.heightfield?.queryMesh() ?? null };
       const kind = KERNEL_INDEX.get(source.shape);
       if (kind === undefined) throw new Error(`querySnapshot: no query kernel for the '${source.shape}' shape (every shape needs one in src/queries/snapshot before queries support it)`);
       data.kinds[i] = kind;
       if (KERNELS[kind].concave) this.concave = true;
-      const q = [init.pose[7 * i + 3], init.pose[7 * i + 4], init.pose[7 * i + 5], init.pose[7 * i + 6]];
+      const q = [entries.pose[7 * i + 3], entries.pose[7 * i + 4], entries.pose[7 * i + 5], entries.pose[7 * i + 6]];
       const ql = Math.hypot(q[0], q[1], q[2], q[3]) || 1;
-      for (let k = 0; k < 3; k++) data.pose[7 * i + k] = init.pose[7 * i + k];
+      for (let k = 0; k < 3; k++) data.pose[7 * i + k] = entries.pose[7 * i + k];
       for (let k = 0; k < 4; k++) data.pose[7 * i + 3 + k] = q[k] / ql;
       const kernel = KERNELS[kind];
       kernel.encode(source, data, i, ctx);
@@ -338,6 +359,9 @@ export class QuerySnapshot {
     this.boxes = new Float64Array(0);
     this.bvh = new BodyBvh(this.boxes, 0);
     this.parts = new Int32Array(0);
+    this.partOf = new Int8Array(0);
+    this.owner = new Int32Array(0);
+    this.seen = new Int32Array(0);
   }
 
   // --- Rays -------------------------------------------------------------------------------------
@@ -467,9 +491,23 @@ export class QuerySnapshot {
     }
   }
 
-  /** Keep the `limit` nearest (distance, then slot): insertion into the sorted list. */
+  /** Keep the `limit` nearest (distance, then slot): insertion into the sorted list. A compound is listed once, at its nearest part. */
   private listInsert(t: number, i: number, limit: number): void {
     const { listT, listI } = this;
+    if (this.partOf[i] >= 0) {
+      const body = this.owner[i];
+      for (let k = 0; k < this.listCount; k++) {
+        if (this.owner[listI[k]] !== body) continue;
+        if (listT[k] < t || (listT[k] === t && listI[k] < i)) return;
+        // Nearer than the part listed: take that one out, then insert this
+        for (let j = k + 1; j < this.listCount; j++) {
+          listT[j - 1] = listT[j];
+          listI[j - 1] = listI[j];
+        }
+        this.listCount--;
+        break;
+      }
+    }
     let k = this.listCount;
     if (k >= limit) {
       this.overflow = true;
@@ -518,7 +556,7 @@ export class QuerySnapshot {
       // From inside the normal is -direction, exactly (not turned out of the body's frame and back); a mesh has no inside
       normal: t === 0 && !kernel.subshapes ? (Object.freeze([-rd[0], -rd[1], -rd[2]]) as Vec3) : this.worldNormal(normalScratch[0], normalScratch[1], normalScratch[2]),
     };
-    return Object.freeze(kernel.subshapes ? { ...hit, subshape: this.hitOut[4] } : hit);
+    return Object.freeze(kernel.subshapes ? { ...hit, subshape: this.hitOut[4] } : this.partOf[i] >= 0 ? { ...hit, subshape: this.partOf[i] } : hit);
   }
 
   // --- Overlaps ---------------------------------------------------------------------------------
@@ -533,6 +571,7 @@ export class QuerySnapshot {
     qs.bounds(box);
     const bvh = this.bvh;
     let count = 0;
+    const query = ++this.query;
     if (bvh.nodes) {
       const { stackNode } = this;
       let top = 0;
@@ -549,6 +588,8 @@ export class QuerySnapshot {
         for (let s = first; s < first + bvh.count[node] && count <= limit; s++) {
           const i = bvh.order[s];
           if (!this.bodyTouches(i, box) || !this.passes(i)) continue;
+          // A compound found through one part is not tried again through another
+          if (this.partOf[i] >= 0 && this.seen[this.owner[i]] === query) continue;
           const concave = KERNELS[this.data.kinds[i]].concave;
           if (concave) {
             // A surface (a mesh): the part it touches, side-independent
@@ -557,7 +598,10 @@ export class QuerySnapshot {
               this.parts[i] = part;
               found[count++] = i;
             }
-          } else if (gjk.within(qs, bs.set(i), qs.radius + this.data.radius[i])) found[count++] = i;
+          } else if (gjk.within(qs, bs.set(i), qs.radius + this.data.radius[i])) {
+            found[count++] = i;
+            this.seen[this.owner[i]] = query;
+          }
         }
       }
     }
@@ -650,7 +694,7 @@ export class QuerySnapshot {
       normal: Object.freeze([keepPoint[3], keepPoint[4], keepPoint[5]]) as Vec3,
       startedOverlapping: keepPoint[6] === 1,
     };
-    return Object.freeze(KERNELS[this.data.kinds[bestI]].subshapes ? { ...hit, subshape: keepPoint[7] } : hit);
+    return Object.freeze(KERNELS[this.data.kinds[bestI]].subshapes ? { ...hit, subshape: keepPoint[7] } : this.withPart(bestI, hit));
   }
 
   /** A concave body's first touch (its travel, or -1); the details go where `timeOfImpact`'s do. */
@@ -825,7 +869,7 @@ export class QuerySnapshot {
       local[1] = r[1] * dx + r[4] * dy + r[7] * dz;
       local[2] = r[2] * dx + r[5] * dy + r[8] * dz;
       KERNELS[this.data.kinds[bestI]].exitNormal(this.data, bestI, local, n);
-      return Object.freeze({
+      return Object.freeze(this.withPart(bestI, {
         body: this.handles[bestI],
       bodyId: this.ids[bestI],
       step: this.step,
@@ -833,10 +877,10 @@ export class QuerySnapshot {
         point: Object.freeze([px, py, pz]) as Vec3,
         normal: this.worldNormal(n[0], n[1], n[2]),
         inside: true,
-      });
+      }));
     }
     const n = gjk.normal;
-    return Object.freeze({
+    return Object.freeze(this.withPart(bestI, {
       body: this.handles[bestI],
       bodyId: this.ids[bestI],
       step: this.step,
@@ -844,7 +888,7 @@ export class QuerySnapshot {
       point: Object.freeze([gjk.pointB[0] + n[0] * radius, gjk.pointB[1] + n[1] * radius, gjk.pointB[2] + n[2] * radius]) as Vec3,
       normal: Object.freeze([n[0], n[1], n[2]]) as Vec3,
       inside: false,
-    });
+    }));
   }
 
   private distanceToNode(node: number, px: number, py: number, pz: number): number {
@@ -903,7 +947,12 @@ export class QuerySnapshot {
 
   private ref(i: number): SnapshotBodyRef {
     if (KERNELS[this.data.kinds[i]].subshapes) return Object.freeze({ body: this.handles[i], bodyId: this.ids[i], step: this.step, subshape: this.parts[i] });
-    return Object.freeze({ body: this.handles[i], bodyId: this.ids[i], step: this.step });
+    return Object.freeze(this.withPart(i, { body: this.handles[i], bodyId: this.ids[i], step: this.step }));
+  }
+
+  /** A result on a compound's part gains `subshape`, the part (absent on every other body). */
+  private withPart<T extends SnapshotBodyRef>(i: number, hit: T): T {
+    return this.partOf[i] >= 0 ? { ...hit, subshape: this.partOf[i] } : hit;
   }
 
   /** A body-frame direction as a world unit vector (the last body set on `bs`). */
@@ -945,6 +994,58 @@ export class QuerySnapshot {
     rotationMatrix(q[0] / ql, q[1] / ql, q[2] / ql, q[3] / ql, qs.r);
     qs.offset.fill(0);
   }
+}
+
+/**
+ * The snapshot's entries: each body's handle and pose, but a compound's parts (box, sphere or capsule, in the
+ * compound's principal frame: `Body.compound`) each as an entry of its own at its world pose, adjacent.
+ */
+function expandCompounds(init: SnapshotInit): { handles: Body[]; pose: Float64Array; partOf: Int8Array; owner: Int32Array } {
+  let n = 0;
+  for (const h of init.handles) n += h.shape === 'compound' && h.compound ? h.compound.shape.children.length : 1;
+  const handles: Body[] = new Array(n);
+  const pose = new Float64Array(7 * n);
+  const partOf = new Int8Array(n).fill(-1);
+  const owner = new Int32Array(n);
+  let e = 0;
+  for (let b = 0; b < init.handles.length; b++) {
+    const h = init.handles[b];
+    const o = 7 * b;
+    const children = h.shape === 'compound' && h.compound ? h.compound.shape.children : null;
+    if (!children) {
+      handles[e] = h;
+      owner[e] = e;
+      for (let k = 0; k < 7; k++) pose[7 * e + k] = init.pose[o + k];
+      e++;
+      continue;
+    }
+    const first = e;
+    const ql = Math.hypot(init.pose[o + 3], init.pose[o + 4], init.pose[o + 5], init.pose[o + 6]) || 1;
+    const x = init.pose[o + 3] / ql;
+    const y = init.pose[o + 4] / ql;
+    const z = init.pose[o + 5] / ql;
+    const w = init.pose[o + 6] / ql;
+    for (let c = 0; c < children.length; c++) {
+      const { position: p, rotation: r } = children[c];
+      handles[e] = h;
+      owner[e] = first;
+      partOf[e] = c;
+      // The part's centre: the body's position plus its offset turned (v + 2w(u × v) + 2u × (u × v))
+      const tx = 2 * (y * p[2] - z * p[1]);
+      const ty = 2 * (z * p[0] - x * p[2]);
+      const tz = 2 * (x * p[1] - y * p[0]);
+      pose[7 * e] = init.pose[o] + (p[0] + w * tx + (y * tz - z * ty));
+      pose[7 * e + 1] = init.pose[o + 1] + (p[1] + w * ty + (z * tx - x * tz));
+      pose[7 * e + 2] = init.pose[o + 2] + (p[2] + w * tz + (x * ty - y * tx));
+      // Its turn: the body's then the part's (q_body q_part)
+      pose[7 * e + 3] = w * r[0] + x * r[3] + y * r[2] - z * r[1];
+      pose[7 * e + 4] = w * r[1] - x * r[2] + y * r[3] + z * r[0];
+      pose[7 * e + 5] = w * r[2] + x * r[1] - y * r[0] + z * r[3];
+      pose[7 * e + 6] = w * r[3] - x * r[0] - y * r[1] - z * r[2];
+      e++;
+    }
+  }
+  return { handles, pose, partOf, owner };
 }
 
 function finite(v: number, what: string, floor = 0): number {

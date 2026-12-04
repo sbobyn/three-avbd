@@ -1,0 +1,1180 @@
+{
+ "script": "scripts/cloth-tethers.ts",
+ "started": "2026-12-04T16:16:40.667Z",
+ "adapter": "apple \u00b7 metal-3 \u00b7 Metal driver on macOS Version 26.6.2 (Build 25G83)",
+ "tetherStiffness": 0.001,
+ "jointBytes": 160,
+ "pull": [
+  {
+   "shape": "strip",
+   "tethers": "none",
+   "overshoot": 2.070621649424235,
+   "strain": 0.51747311827957
+  },
+  {
+   "shape": "strip",
+   "tethers": "geodesic 1",
+   "overshoot": 1.0276180108388264,
+   "strain": 0.022411301017747354
+  },
+  {
+   "shape": "strip",
+   "tethers": "straight 1",
+   "overshoot": 1.0276180108388264,
+   "strain": 0.022411301017747354
+  },
+  {
+   "shape": "strip",
+   "tethers": "geodesic 2",
+   "overshoot": 1.0276180108388264,
+   "strain": 0.022411301017747354
+  },
+  {
+   "shape": "strip",
+   "tethers": "manual (cloth-pull.ts)",
+   "overshoot": 1.0571550528208415,
+   "strain": 0.021827241732827796
+  },
+  {
+   "shape": "sheet",
+   "tethers": "none",
+   "overshoot": 2.09306538105011,
+   "strain": 0.7390372674432641
+  },
+  {
+   "shape": "sheet",
+   "tethers": "geodesic 1",
+   "overshoot": 1.1948328117529552,
+   "strain": 0.1892243333055572
+  },
+  {
+   "shape": "sheet",
+   "tethers": "straight 1",
+   "overshoot": 1.1948328117529552,
+   "strain": 0.1892243333055572
+  },
+  {
+   "shape": "sheet",
+   "tethers": "geodesic 2",
+   "overshoot": 1.2138231868545215,
+   "strain": 0.165811279696519
+  },
+  {
+   "shape": "sheet",
+   "tethers": "manual (cloth-pull.ts)",
+   "overshoot": 1.113348522533973,
+   "strain": 0.16354109154629515
+  }
+ ],
+ "flag": [
+  {
+   "tethers": "none",
+   "release": 0.038286290609042206,
+   "gusts": 0.013864296182462432,
+   "finite": true,
+   "tetherCount": 0
+  },
+  {
+   "tethers": "geodesic 1",
+   "release": 0.02250915600395298,
+   "gusts": 0.01234667013527213,
+   "finite": true,
+   "tetherCount": 423
+  },
+  {
+   "tethers": "straight 1",
+   "release": 0.023431169100954996,
+   "gusts": 0.008538420994552043,
+   "finite": true,
+   "tetherCount": 423
+  },
+  {
+   "tethers": "geodesic 2",
+   "release": 0.022612622592770082,
+   "gusts": 0.01435410424497019,
+   "finite": true,
+   "tetherCount": 846
+  }
+ ],
+ "garment": [
+  {
+   "gait": "run",
+   "seconds": 2,
+   "tethers": "none",
+   "tetherCount": 0,
+   "first": {
+    "capes": 0.046550228342123745,
+    "skirts": 0.035449243934580155,
+    "depth": 0.004766796723912781,
+    "inside": 0,
+    "pin": 6.8963839023659e-07,
+    "bad": 0
+   },
+   "after": {
+    "capes": 0.07017648246049601,
+    "skirts": 0.043471890367811516,
+    "depth": 0.01210585798519348,
+    "inside": 0,
+    "pin": 6.740209256593005e-07,
+    "bad": 0
+   },
+   "overflowSteps": 0,
+   "error": null
+  },
+  {
+   "gait": "run",
+   "seconds": 2,
+   "tethers": "geodesic 1",
+   "tetherCount": 2360,
+   "first": {
+    "capes": 0.03728201222158334,
+    "skirts": 0.033034583899143044,
+    "depth": 0.0050009501452389915,
+    "inside": 0,
+    "pin": 6.8963839023659e-07,
+    "bad": 0
+   },
+   "after": {
+    "capes": 0.07823034119956151,
+    "skirts": 0.053211647309376664,
+    "depth": 0.009750152898424902,
+    "inside": 0,
+    "pin": 6.740209256593005e-07,
+    "bad": 0
+   },
+   "overflowSteps": 0,
+   "error": null
+  },
+  {
+   "gait": "run",
+   "seconds": 2,
+   "tethers": "straight 1",
+   "tetherCount": 2360,
+   "first": {
+    "capes": 0.03728201222158334,
+    "skirts": 0.033034583899143044,
+    "depth": 0.0050009501452389915,
+    "inside": 0,
+    "pin": 6.8963839023659e-07,
+    "bad": 0
+   },
+   "after": {
+    "capes": 0.07823034119956151,
+    "skirts": 0.053211647309376664,
+    "depth": 0.009750152898424902,
+    "inside": 0,
+    "pin": 6.740209256593005e-07,
+    "bad": 0
+   },
+   "overflowSteps": 0,
+   "error": null
+  },
+  {
+   "gait": "run",
+   "seconds": 2,
+   "tethers": "geodesic 2",
+   "tetherCount": 4720,
+   "first": {
+    "capes": 0.035415747056257274,
+    "skirts": 0.03316225752999702,
+    "depth": 0.006435763389691859,
+    "inside": 0,
+    "pin": 6.8963839023659e-07,
+    "bad": 0
+   },
+   "after": {
+    "capes": 0.08451945187946275,
+    "skirts": 0.04272057589817191,
+    "depth": 0.012347250027609696,
+    "inside": 0,
+    "pin": 6.740209256593005e-07,
+    "bad": 0
+   },
+   "overflowSteps": 0,
+   "error": null
+  },
+  {
+   "gait": "walk",
+   "seconds": 4,
+   "tethers": "none",
+   "tetherCount": 0,
+   "first": {
+    "capes": 0.024390826309781177,
+    "skirts": 0.018080306932786616,
+    "depth": -0.002197788388092703,
+    "inside": 0,
+    "pin": 6.890742194374356e-07,
+    "bad": 0
+   },
+   "after": {
+    "capes": 0.026158688268027364,
+    "skirts": 0.0232816312860884,
+    "depth": 0.000501915509364792,
+    "inside": 0,
+    "pin": 7.532892931509191e-07,
+    "bad": 0
+   },
+   "overflowSteps": 0,
+   "error": null
+  },
+  {
+   "gait": "walk",
+   "seconds": 4,
+   "tethers": "geodesic 1",
+   "tetherCount": 2360,
+   "first": {
+    "capes": 0.021009390036023534,
+    "skirts": 0.018094952026833866,
+    "depth": -0.003490874021777543,
+    "inside": 0,
+    "pin": 6.890742194374356e-07,
+    "bad": 0
+   },
+   "after": {
+    "capes": 0.02120972604001259,
+    "skirts": 0.02434283916849056,
+    "depth": 0.00029629516299170544,
+    "inside": 0,
+    "pin": 7.532892931509191e-07,
+    "bad": 0
+   },
+   "overflowSteps": 0,
+   "error": null
+  },
+  {
+   "gait": "walk",
+   "seconds": 4,
+   "tethers": "straight 1",
+   "tetherCount": 2360,
+   "first": {
+    "capes": 0.021009390036023534,
+    "skirts": 0.018094952026833866,
+    "depth": -0.003490874021777543,
+    "inside": 0,
+    "pin": 6.890742194374356e-07,
+    "bad": 0
+   },
+   "after": {
+    "capes": 0.02120972604001259,
+    "skirts": 0.02434283916849056,
+    "depth": 0.00029629516299170544,
+    "inside": 0,
+    "pin": 7.532892931509191e-07,
+    "bad": 0
+   },
+   "overflowSteps": 0,
+   "error": null
+  },
+  {
+   "gait": "walk",
+   "seconds": 4,
+   "tethers": "geodesic 2",
+   "tetherCount": 4720,
+   "first": {
+    "capes": 0.02100504990963281,
+    "skirts": 0.018191492201160564,
+    "depth": -0.0048614927670933145,
+    "inside": 0,
+    "pin": 6.890742194374356e-07,
+    "bad": 0
+   },
+   "after": {
+    "capes": 0.021424818781554444,
+    "skirts": 0.021548555960497984,
+    "depth": 0.00034855611650397994,
+    "inside": 0,
+    "pin": 7.532892931509191e-07,
+    "bad": 0
+   },
+   "overflowSteps": 0,
+   "error": null
+  }
+ ],
+ "cape": [
+  {
+   "gait": "run",
+   "seconds": 2,
+   "tethers": "none",
+   "tetherCount": 0,
+   "first": 0.06287268848505145,
+   "after": 0.12415944992941075,
+   "bad": 0
+  },
+  {
+   "gait": "run",
+   "seconds": 2,
+   "tethers": "geodesic 1",
+   "tetherCount": 2400,
+   "first": 0.034868851608391926,
+   "after": 0.12897713120923826,
+   "bad": 0
+  },
+  {
+   "gait": "run",
+   "seconds": 2,
+   "tethers": "straight 1",
+   "tetherCount": 2400,
+   "first": 0.034868851608391926,
+   "after": 0.12897713120923826,
+   "bad": 0
+  },
+  {
+   "gait": "run",
+   "seconds": 2,
+   "tethers": "geodesic 2",
+   "tetherCount": 4800,
+   "first": 0.03486605842412627,
+   "after": 0.12676880511105137,
+   "bad": 0
+  },
+  {
+   "gait": "walk",
+   "seconds": 4,
+   "tethers": "none",
+   "tetherCount": 0,
+   "first": 0.017248829133402754,
+   "after": 0.036597113108056245,
+   "bad": 0
+  },
+  {
+   "gait": "walk",
+   "seconds": 4,
+   "tethers": "geodesic 1",
+   "tetherCount": 2400,
+   "first": 0.017247693274456743,
+   "after": 0.03659919946198431,
+   "bad": 0
+  },
+  {
+   "gait": "walk",
+   "seconds": 4,
+   "tethers": "straight 1",
+   "tetherCount": 2400,
+   "first": 0.017247693274456743,
+   "after": 0.03659919946198431,
+   "bad": 0
+  },
+  {
+   "gait": "walk",
+   "seconds": 4,
+   "tethers": "geodesic 2",
+   "tetherCount": 4800,
+   "first": 0.017246195043646217,
+   "after": 0.03658231111499766,
+   "bad": 0
+  }
+ ],
+ "otherGpuWork": [],
+ "disturbedCost": [
+  {
+   "started": "2026-12-04T14:30:26.745Z",
+   "rows": [
+    {
+     "count": 64,
+     "particles": 10240,
+     "best": {
+      "none": 4.022588541666725,
+      "geodesic 1": 3.388933674999862,
+      "geodesic 2": 3.4216319416666616
+     },
+     "runs": {
+      "none": [
+       4.022588541666725,
+       6.219212499999897
+      ],
+      "geodesic 1": [
+       4.164696524999939,
+       3.388933674999862
+      ],
+      "geodesic 2": [
+       5.13766700833318,
+       3.4216319416666616
+      ]
+     },
+     "tethers": {
+      "none": 0,
+      "geodesic 1": 9440,
+      "geodesic 2": 18880
+     },
+     "bytes": {
+      "none": 0,
+      "geodesic 1": 1510400,
+      "geodesic 2": 3020800
+     }
+    },
+    {
+     "count": 256,
+     "particles": 40960,
+     "best": {
+      "none": 8.186112149999826,
+      "geodesic 1": 10.02058124999991,
+      "geodesic 2": 9.16330729166657
+     },
+     "runs": {
+      "none": [
+       8.264576383333285,
+       8.186112149999826
+      ],
+      "geodesic 1": [
+       10.02058124999991,
+       10.35629062500011
+      ],
+      "geodesic 2": [
+       9.821807291666724,
+       9.16330729166657
+      ]
+     },
+     "tethers": {
+      "none": 0,
+      "geodesic 1": 37760,
+      "geodesic 2": 75520
+     },
+     "bytes": {
+      "none": 0,
+      "geodesic 1": 6041600,
+      "geodesic 2": 12083200
+     }
+    },
+    {
+     "count": 640,
+     "particles": 102400,
+     "best": {
+      "none": 20.72637187500004,
+      "geodesic 1": 22.23379757500006,
+      "geodesic 2": 23.213502433333392
+     },
+     "runs": {
+      "none": [
+       25.297780558333276,
+       20.72637187500004
+      ],
+      "geodesic 1": [
+       24.088578124999913,
+       22.23379757500006
+      ],
+      "geodesic 2": [
+       24.65142187499999,
+       23.213502433333392
+      ]
+     },
+     "tethers": {
+      "none": 0,
+      "geodesic 1": 94400,
+      "geodesic 2": 188800
+     },
+     "bytes": {
+      "none": 0,
+      "geodesic 1": 15104000,
+      "geodesic 2": 30208000
+     }
+    }
+   ]
+  },
+  {
+   "started": "2026-12-04T14:34:50.559Z",
+   "rows": [
+    {
+     "count": 64,
+     "particles": 10240,
+     "best": {
+      "none": 16.71455416666667,
+      "geodesic 1": 20.537781941666662,
+      "geodesic 2": 20.673175000000008
+     },
+     "runs": {
+      "none": [
+       16.71455416666667,
+       20.157359725
+      ],
+      "geodesic 1": [
+       20.537781941666662,
+       21.04599166666667
+      ],
+      "geodesic 2": [
+       20.673175000000008,
+       23.011560075000002
+      ]
+     },
+     "tethers": {
+      "none": 0,
+      "geodesic 1": 9440,
+      "geodesic 2": 18880
+     },
+     "bytes": {
+      "none": 0,
+      "geodesic 1": 1510400,
+      "geodesic 2": 3020800
+     }
+    },
+    {
+     "count": 256,
+     "particles": 40960,
+     "best": {
+      "none": 45.55032256666661,
+      "geodesic 1": 71.21004583333337,
+      "geodesic 2": 68.87141007499994
+     },
+     "runs": {
+      "none": [
+       69.52528923333333,
+       45.55032256666661
+      ],
+      "geodesic 1": [
+       71.21004583333337,
+       84.80693437500001
+      ],
+      "geodesic 2": [
+       68.87141007499994,
+       71.8751395833333
+      ]
+     },
+     "tethers": {
+      "none": 0,
+      "geodesic 1": 37760,
+      "geodesic 2": 75520
+     },
+     "bytes": {
+      "none": 0,
+      "geodesic 1": 6041600,
+      "geodesic 2": 12083200
+     }
+    },
+    {
+     "count": 640,
+     "particles": 102400,
+     "best": {
+      "none": 26.591597224999955,
+      "geodesic 1": 24.750222574999984,
+      "geodesic 2": 24.91597777499992
+     },
+     "runs": {
+      "none": [
+       48.47368784166659,
+       26.591597224999955
+      ],
+      "geodesic 1": [
+       31.177128816666663,
+       24.750222574999984
+      ],
+      "geodesic 2": [
+       33.85653576666664,
+       24.91597777499992
+      ]
+     },
+     "tethers": {
+      "none": 0,
+      "geodesic 1": 94400,
+      "geodesic 2": 188800
+     },
+     "bytes": {
+      "none": 0,
+      "geodesic 1": 15104000,
+      "geodesic 2": 30208000
+     }
+    }
+   ]
+  },
+  {
+   "started": "2026-12-04T15:13:12.259Z",
+   "rows": [
+    {
+     "count": 64,
+     "particles": 10240,
+     "best": {
+      "none": 3.2864308999999974,
+      "geodesic 1": 3.731763191666672,
+      "geodesic 2": 3.4141006999999983
+     },
+     "runs": {
+      "none": [
+       3.6431329833333335,
+       3.2864308999999974
+      ],
+      "geodesic 1": [
+       3.7871305500000023,
+       3.731763191666672
+      ],
+      "geodesic 2": [
+       3.4141006999999983,
+       3.7757972249999967
+      ]
+     },
+     "tethers": {
+      "none": 0,
+      "geodesic 1": 9440,
+      "geodesic 2": 18880
+     },
+     "bytes": {
+      "none": 0,
+      "geodesic 1": 1510400,
+      "geodesic 2": 3020800
+     }
+    },
+    {
+     "count": 256,
+     "particles": 40960,
+     "best": {
+      "none": 8.478450691666664,
+      "geodesic 1": 10.75257708333332,
+      "geodesic 2": 11.184320491666677
+     },
+     "runs": {
+      "none": [
+       8.478450691666664,
+       11.675463891666672
+      ],
+      "geodesic 1": [
+       10.75257708333332,
+       11.151619441666663
+      ],
+      "geodesic 2": [
+       11.49509965000002,
+       11.184320491666677
+      ]
+     },
+     "tethers": {
+      "none": 0,
+      "geodesic 1": 37760,
+      "geodesic 2": 75520
+     },
+     "bytes": {
+      "none": 0,
+      "geodesic 1": 6041600,
+      "geodesic 2": 12083200
+     }
+    },
+    {
+     "count": 640,
+     "particles": 102400,
+     "best": {
+      "none": 21.365972216666645,
+      "geodesic 1": 23.716722225000012,
+      "geodesic 2": 23.94291388333331
+     },
+     "runs": {
+      "none": [
+       23.05994235833332,
+       21.365972216666645
+      ],
+      "geodesic 1": [
+       23.716722225000012,
+       184.37828645833335
+      ],
+      "geodesic 2": [
+       23.94291388333331,
+       167.16930486666655
+      ]
+     },
+     "tethers": {
+      "none": 0,
+      "geodesic 1": 94400,
+      "geodesic 2": 188800
+     },
+     "bytes": {
+      "none": 0,
+      "geodesic 1": 15104000,
+      "geodesic 2": 30208000
+     }
+    }
+   ]
+  },
+  {
+   "started": "2026-12-04T15:19:07.296Z",
+   "rows": [
+    {
+     "count": 64,
+     "particles": 10240,
+     "best": {
+      "none": 14.762769091666662,
+      "geodesic 1": 24.228096875,
+      "geodesic 2": 27.13380937500001
+     },
+     "runs": {
+      "none": [
+       14.762769091666662,
+       25.71468784166664
+      ],
+      "geodesic 1": [
+       24.228096875,
+       27.537131600000006
+      ],
+      "geodesic 2": [
+       27.13380937500001,
+       29.119296875000025
+      ]
+     },
+     "tethers": {
+      "none": 0,
+      "geodesic 1": 9440,
+      "geodesic 2": 18880
+     },
+     "bytes": {
+      "none": 0,
+      "geodesic 1": 1510400,
+      "geodesic 2": 3020800
+     }
+    },
+    {
+     "count": 256,
+     "particles": 40960,
+     "best": {
+      "none": 66.17824757500003,
+      "geodesic 1": 49.43119548333331,
+      "geodesic 2": 66.78624097499997
+     },
+     "runs": {
+      "none": [
+       66.17824757500003,
+       85.6947274333333
+      ],
+      "geodesic 1": [
+       73.09121979166666,
+       49.43119548333331
+      ],
+      "geodesic 2": [
+       101.01164617499998,
+       66.78624097499997
+      ]
+     },
+     "tethers": {
+      "none": 0,
+      "geodesic 1": 37760,
+      "geodesic 2": 75520
+     },
+     "bytes": {
+      "none": 0,
+      "geodesic 1": 6041600,
+      "geodesic 2": 12083200
+     }
+    },
+    {
+     "count": 640,
+     "particles": 102400,
+     "best": {
+      "none": 186.44244444166688,
+      "geodesic 1": 79.59736423333331,
+      "geodesic 2": 55.236484374999904
+     },
+     "runs": {
+      "none": [
+       206.9860090333333,
+       186.44244444166688
+      ],
+      "geodesic 1": [
+       191.82795034999992,
+       79.59736423333331
+      ],
+      "geodesic 2": [
+       181.87830069166665,
+       55.236484374999904
+      ]
+     },
+     "tethers": {
+      "none": 0,
+      "geodesic 1": 94400,
+      "geodesic 2": 188800
+     },
+     "bytes": {
+      "none": 0,
+      "geodesic 1": 15104000,
+      "geodesic 2": 30208000
+     }
+    }
+   ]
+  },
+  {
+   "started": "2026-12-04T16:16:40.667Z",
+   "rows": [
+    {
+     "count": 64,
+     "particles": 10240,
+     "best": {
+      "none": 3.439692016666665,
+      "geodesic 1": 3.5585482583333334,
+      "geodesic 2": 3.7115996500000015
+     },
+     "runs": {
+      "none": [
+       3.439692016666665,
+       3.816776391666667
+      ],
+      "geodesic 1": [
+       3.5585482583333334,
+       6.36569618333333
+      ],
+      "geodesic 2": [
+       3.7115996500000015,
+       6.609505550000002
+      ]
+     },
+     "tethers": {
+      "none": 0,
+      "geodesic 1": 9440,
+      "geodesic 2": 18880
+     },
+     "bytes": {
+      "none": 0,
+      "geodesic 1": 1510400,
+      "geodesic 2": 3020800
+     }
+    },
+    {
+     "count": 256,
+     "particles": 40960,
+     "best": {
+      "none": 12.435445833333324,
+      "geodesic 1": 9.584329516666669,
+      "geodesic 2": 11.03792361666665
+     },
+     "runs": {
+      "none": [
+       12.435445833333324,
+       13.001168058333345
+      ],
+      "geodesic 1": [
+       11.088135766666664,
+       9.584329516666669
+      ],
+      "geodesic 2": [
+       12.491228816666656,
+       11.03792361666665
+      ]
+     },
+     "tethers": {
+      "none": 0,
+      "geodesic 1": 37760,
+      "geodesic 2": 75520
+     },
+     "bytes": {
+      "none": 0,
+      "geodesic 1": 6041600,
+      "geodesic 2": 12083200
+     }
+    },
+    {
+     "count": 640,
+     "particles": 102400,
+     "best": {
+      "none": 21.53485764166665,
+      "geodesic 1": 23.146709375000015,
+      "geodesic 2": 23.984033674999957
+     },
+     "runs": {
+      "none": [
+       24.135866666666697,
+       21.53485764166665
+      ],
+      "geodesic 1": [
+       25.75541597499996,
+       23.146709375000015
+      ],
+      "geodesic 2": [
+       24.40733090833334,
+       23.984033674999957
+      ]
+     },
+     "tethers": {
+      "none": 0,
+      "geodesic 1": 94400,
+      "geodesic 2": 188800
+     },
+     "bytes": {
+      "none": 0,
+      "geodesic 1": 15104000,
+      "geodesic 2": 30208000
+     }
+    }
+   ]
+  }
+ ],
+ "runs": [
+  {
+   "parts": [
+    "pull",
+    "flag",
+    "garment",
+    "cape",
+    "cost"
+   ],
+   "started": "2026-12-04T14:30:26.745Z",
+   "otherGpuWork": [
+    "82722 node --experimental-transform-types --test direct-primal.gpu.test.ts world-sleeping.gpu.test.ts sleeping.gpu.test.ts",
+    "83237 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-activation.gpu.test.ts ",
+    "84870 node --experimental-transform-types --test --test-name-pattern folded triangle compound-mesh.gpu.test.ts",
+    "85355 node --experimental-transform-types --test --test-name-pattern one-child compound-mesh.gpu.test.ts",
+    "85454 node --experimental-transform-types --test --test-name-pattern=at least 64 direct-primal.gpu.test.ts",
+    "85473 node --experimental-transform-types --test --test-name-pattern folded triangle compound-mesh.gpu.test.ts"
+   ],
+   "note": "another agent's full GPU test suite ran beside it: the cost rows of this run are kept as disturbedCost and replaced by a later cost-only run"
+  },
+  {
+   "parts": [
+    "cost"
+   ],
+   "started": "2026-12-04T14:34:50.559Z",
+   "otherGpuWork": [
+    "88722 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-activation.gpu.test.ts ",
+    "88756 node --experimental-transform-types --test --test-name-pattern folded triangle compound-mesh.gpu.test.ts",
+    "88969 node --experimental-transform-types --test --test-name-pattern folded triangle compound-mesh.gpu.test.ts",
+    "91210 node --experimental-transform-types --test --test-name-pattern folded triangle compound-mesh.gpu.test.ts",
+    "91584 node --experimental-transform-types --test compound-mesh.gpu.test.ts"
+   ],
+   "note": "another agent's GPU test suite ran beside it: kept in disturbedCost, not reported"
+  },
+  {
+   "parts": [
+    "peak"
+   ],
+   "started": "2026-12-04T14:40:43.597Z",
+   "otherGpuWork": [
+    "95533 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-activation.gpu.test.ts ",
+    "98648 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-activation.gpu.test.ts "
+   ]
+  },
+  {
+   "parts": [
+    "cost"
+   ],
+   "started": "2026-12-04T15:13:12.259Z",
+   "otherGpuWork": [
+    "55811 node --experimental-transform-types --test advanced-exports.test.ts aero-ref.test.ts aero.test.ts avbd2d-behavior.test.ts avbd2d-ref.test.ts avbd2d-soa.te",
+    "58395 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-activation.gpu.test.ts "
+   ],
+   "note": "other agents' GPU test suites started during it (runs of 167-184 ms at 640 figures): kept in disturbedCost, not reported"
+  },
+  {
+   "parts": [
+    "cost"
+   ],
+   "started": "2026-12-04T15:19:07.296Z",
+   "otherGpuWork": [
+    "63467 node --experimental-transform-types --test zzccd-aero.gpu.test.ts zzccd-bending.gpu.test.ts zzccd-body-activation.gpu.test.ts zzccd-body-commands.gpu.test",
+    "63999 node --experimental-transform-types --test ccd.gpu.test.ts",
+    "64368 node --experimental-transform-types --test --test-name-pattern=bullets at 50 ccd.gpu.test.ts",
+    "64697 node --experimental-transform-types --test advanced-exports.test.ts aero-ref.test.ts aero.test.ts avbd2d-behavior.test.ts avbd2d-ref.test.ts avbd2d-soa.te",
+    "67218 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-activation.gpu.test.ts ",
+    "67259 node --experimental-transform-types --test --test-name-pattern=bullets at 50 ccd.gpu.test.ts",
+    "68420 node --experimental-transform-types --test advanced-exports.test.ts aero-ref.test.ts aero.test.ts avbd2d-behavior.test.ts avbd2d-ref.test.ts avbd2d-soa.te",
+    "68670 node --experimental-transform-types --test --test-name-pattern=bullets at 50 ccd.gpu.test.ts"
+   ],
+   "note": "other agents' GPU test suites (ccd, full suites) started after the 60 s quiet window: kept in disturbedCost, not reported"
+  },
+  {
+   "parts": [
+    "cost"
+   ],
+   "started": "2026-12-04T16:16:40.667Z",
+   "otherGpuWork": [],
+   "note": "2026-12-04, branch ste-3653-one-prop: 60 s with no matching process first, yet another GPU user (not matched by the process patterns; a node process of another project was seen just before) disturbed it: 256 figures read 12.4 ms without tethers and 9.6 ms with. Kept in disturbedCost, not reported"
+  }
+ ],
+ "peak": [
+  {
+   "iterations": 10,
+   "tethers": false,
+   "strain": 0.07017648246049601,
+   "step": 144,
+   "figure": 0,
+   "edge": [
+    [
+     9,
+     11
+    ],
+    [
+     9,
+     12
+    ]
+   ],
+   "nearest": [
+    {
+     "proxy": "forearmL",
+     "gap": 0.006016642220162833
+    },
+    {
+     "proxy": "forearmL",
+     "gap": 0.01419508976761384
+    }
+   ],
+   "stepsOver3": 83,
+   "of": 120,
+   "median": 0.033093261346057945
+  },
+  {
+   "iterations": 10,
+   "tethers": true,
+   "strain": 0.07823034119956151,
+   "step": 144,
+   "figure": 0,
+   "edge": [
+    [
+     9,
+     11
+    ],
+    [
+     9,
+     12
+    ]
+   ],
+   "nearest": [
+    {
+     "proxy": "forearmL",
+     "gap": 0.014115502571555262
+    },
+    {
+     "proxy": "forearmL",
+     "gap": 0.03562609810968376
+    }
+   ],
+   "stepsOver3": 62,
+   "of": 120,
+   "median": 0.030354916325360692
+  },
+  {
+   "iterations": 20,
+   "tethers": false,
+   "strain": 0.030195595368860184,
+   "step": 146,
+   "figure": 13,
+   "edge": [
+    [
+     3,
+     13
+    ],
+    [
+     4,
+     13
+    ]
+   ],
+   "nearest": [
+    {
+     "proxy": "forearmR",
+     "gap": 0.012783264423113392
+    },
+    {
+     "proxy": "forearmR",
+     "gap": -0.0005930899303203899
+    }
+   ],
+   "stepsOver3": 1,
+   "of": 120,
+   "median": 0.023765341375590943
+  },
+  {
+   "iterations": 20,
+   "tethers": true,
+   "strain": 0.033338392282815876,
+   "step": 146,
+   "figure": 13,
+   "edge": [
+    [
+     6,
+     11
+    ],
+    [
+     7,
+     11
+    ]
+   ],
+   "nearest": [
+    {
+     "proxy": "forearmR",
+     "gap": 0.11141872355015882
+    },
+    {
+     "proxy": "hips",
+     "gap": 0.11249769980302836
+    }
+   ],
+   "stepsOver3": 1,
+   "of": 120,
+   "median": 0.02255756643511453
+  },
+  {
+   "iterations": 40,
+   "tethers": false,
+   "strain": 0.023417606145458958,
+   "step": 240,
+   "figure": 0,
+   "edge": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     1
+    ]
+   ],
+   "nearest": [
+    {
+     "proxy": "armR",
+     "gap": 0.1408595384925519
+    },
+    {
+     "proxy": "armR",
+     "gap": 0.15016299113586973
+    }
+   ],
+   "stepsOver3": 0,
+   "of": 120,
+   "median": 0.017913676352508068
+  },
+  {
+   "iterations": 40,
+   "tethers": true,
+   "strain": 0.023087803907413162,
+   "step": 132,
+   "figure": 10,
+   "edge": [
+    [
+     4,
+     6
+    ],
+    [
+     3,
+     7
+    ]
+   ],
+   "nearest": [
+    {
+     "proxy": "spine",
+     "gap": 0.04155477511643989
+    },
+    {
+     "proxy": "spine",
+     "gap": 0.05150071057045498
+    }
+   ],
+   "stepsOver3": 0,
+   "of": 120,
+   "median": 0.019541690797764577
+  }
+ ],
+ "costNote": "No run without other agents' GPU work was obtained (four attempts). costFastestOfDisturbedRuns: per count and case, the fastest of every recorded run (8 runs each); a tracking estimate, not a measurement.",
+ "costFastestOfDisturbedRuns": [
+  {
+   "count": 64,
+   "noneMs": 3.2864308999999974,
+   "geodesic1Ms": 3.388933674999862,
+   "geodesic2Ms": 3.4141006999999983,
+   "ratio1": 1.0311896942667698,
+   "ratio2": 1.0388475534355526
+  },
+  {
+   "count": 256,
+   "noneMs": 8.186112149999826,
+   "geodesic1Ms": 10.02058124999991,
+   "geodesic2Ms": 9.16330729166657,
+   "ratio1": 1.2240952806882965,
+   "ratio2": 1.1193723129809265
+  },
+  {
+   "count": 640,
+   "noneMs": 20.72637187500004,
+   "geodesic1Ms": 22.23379757500006,
+   "geodesic2Ms": 23.213502433333392,
+   "ratio1": 1.072729839505498,
+   "ratio2": 1.1199983563613132
+  }
+ ]
+}

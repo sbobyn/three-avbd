@@ -1393,3 +1393,27 @@ carried mostly by the hanging far edge's sweep, with a residual 0.37 m at zero f
 `buildTablecloth` gained opt-in measurement options (`clothFriction`, `tethers`, `shift`); the page uses none.
 Proposed for §7 row 2: the fast pull recorded, not bounded, until that residual is understood.
 
+## Tethers: `addCloth({ tethers })` (2026-12-04, STE-3653)
+
+The library form of the tablecloth's hand-made tethers (FINDINGS "Cloth tethers"): opt-in, one strain-limited
+`addDistanceConstraints` group at 1e-3 N/m from each particle to its nearest anchor along the edges (the pins, or
+listed vertices), generated host-side by `src/lib/cloth-tethers.ts`; no solver change, and a World without it is
+byte-identical. Measured: the pulled strip's overshoot 2.07× → 1.03×, the sheet's 2.09× → 1.20×; the aero flag's
+release 3.83% → 2.25%; the garment crowd's capes walking 2.62% → 2.12% after the first second, and every
+start-up transient lower. The running garment crowd stays at 7.82% (7.02% without): its peak is a forearm
+stretching a cape's edge locally, which no distance from the collar holds, and which falls with iterations (3.02%
+at 20). So §7 row 3's running 3% is not met by tethers, and they are not proposed as the garment default; the
+garment scene takes them only as a measurement option (`buildGarmentCrowd(…, { tethers })`). Geodesic rest is the
+default because it never pulls an unstretched cloth; straight (exact for a cloth flat at rest) is an option.
+
+## Tablecloth follow-up: the zero-friction residual (2026-12-04, STE-3653)
+
+One prop on the pulled cloth (`scripts/one-prop.ts`, FINDINGS "The tablecloth's props move at zero friction"): a
+prop rests 4.7–4.9 mm into the cloth's 1 cm particles, because the World's contact margin (0.01 m) is the overlap
+a resting contact settles to. The particles round its footprint then hold it like a marble bed, so the cloth drags
+it through normal forces: at zero friction, slowly, props ride at 60–96% of the cloth's speed. Not friction (it
+stays with the friction rows removed), not the far edge's passage, a dimple, per-step travel or iterations. A
+margin of 0.002 brings the scene's median from 36.8 to 21.0 cm at zero friction (15.7 cm at 0.15); the rest is
+the start-of-pull kick. The fix is a per-pair margin for particle contacts (a collision-shader change, ticketed),
+not a cloth option; §7 row 2's fast pull stays recorded, not bounded.
+

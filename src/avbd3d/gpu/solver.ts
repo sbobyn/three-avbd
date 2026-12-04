@@ -13,9 +13,9 @@
 // Scenes are built with the 3D CPU reference (../ref) and loaded from it. The host keeps what
 // the CPU owns: body shapes (broadphase configuration), joint endpoints and no-collide pairs.
 
-import { makeArgsWGSL, ARGS_WORDS, BIG, C_CLASHES, C_CONTACTS, C_NUM_COLORS, C_OVERFLOW, C_PAIRS, COLOR_WG, COUNTER_WORDS, IA_COLOR, MAX_COLORS, NO_COLOR, T_NONE, WORKGROUP_SIZE } from '../../core/gpu-layout.ts';
+import { makeArgsWGSL, ARGS_WORDS, BIG, C_CLASHES, C_CONTACTS, C_PREV_CONTACTS, C_NUM_COLORS, C_OVERFLOW, C_PAIRS, COLOR_WG, COUNTER_WORDS, IA_COLOR, MAX_COLORS, NO_COLOR, T_NONE, WORKGROUP_SIZE } from '../../core/gpu-layout.ts';
 import { checkWorldAnchorPolicy, checkWorldAnchorCoordinates, worldAnchorFloor, type WorldAnchorPolicy, type WorldAnchorMaterial } from './world-anchor-policy.ts';
-import { WORLD_ANCHOR_INERTIAL_HARD } from './layout.ts';
+import { C_PREV_MANIFOLDS, WORLD_ANCHOR_INERTIAL_HARD } from './layout.ts';
 import type { BodyField } from './layout.ts';
 import { type GpuCounters, PHASES, type StepProfile } from '../../core/gpu-layout.ts';
 import { makeTopologyWGSL, PARTICLE_BUCKET_WGSL } from '../../core/wgsl-topology.ts';
@@ -466,6 +466,32 @@ export const gpuParams3D = (): GpuParams3D => ({
   ccdMinSpeed: 0,
   up: [0, 1, 0],
 });
+
+/**
+ * @internal The solver's part of a World snapshot (STE-3347, World.save): the CPU state steps and
+ * readbacks change, as plain JSON-safe data. See GpuSolver3D.snapshotState.
+ */
+export interface SolverSnapshotState {
+  bodyCount: number;
+  jointCount: number;
+  stepCount: number;
+  skippedSteps: number;
+  colorCap: number;
+  colorRounds: number;
+  shrinkVotes: number;
+  /** null: Infinity (no readback yet). */
+  tailBodies: number | null;
+  demand: { pairs: number; manifolds: number; contacts: number };
+  storageAtLimit: boolean;
+  manifoldsValid: boolean;
+  previousDeepestBoxWitness: boolean;
+  parity: number;
+  /** Joint slots released and not yet reused (appendJoints fills them first), in the order it takes them. */
+  freeSlots: number[];
+  /** staging: geometry manifolds staged per step (static meshes, heightfields, compounds; grown by adapt), 0 without. */
+  capacities: { contacts: number; pairs: number; manifolds: number; parkedManifolds: number; parkedContacts: number; staging: number };
+  sleep: { epoch: number; encoded: number; quiet: number; paramsKey: string; step: number } | null;
+}
 
 export interface GpuSolverOptions {
   /** Pre-allocated body buffer (STORAGE | COPY_SRC | COPY_DST), e.g. one Three.js renders from. */
@@ -3994,6 +4020,229 @@ ${particleArgs}    ` }),
         if (this.destroyed) this.storage.releaseTiming();
       });
     }
+  }
+
+  // --- Snapshots (World.save / World.restore, STE-3347) ------------------------------------------
+
+  /** @internal A wake or allowSleep change is queued for the next step (World.save refuses to save it). */
+  get sleepRequestsPending(): boolean {
+    return this.sleepStage?.pending ?? false;
+  }
+
+  /**
+   * @internal Every buffer whose contents carry from one step to the next, by section name: the
+   * storage buffers of SolverStorage3D and the sleep stage's state and parked store. Left out, as
+   * each step (or the host) writes them whole before reading them: params and pass constants
+   * (uniforms, from CPU state), the sleep stage's dispatch arguments, scan sums, the overflow
+   * guard's latch, staging buffers and the body mover's and reset's command lists. Particles, and
+   * their distance, bending, aero and attachment elements, are records in the bodies and joints. The
+   * geometry (hull) buffer is not a section: only the host writes it (readGeometry).
+   */
+  snapshotBuffers(): { name: string; buffer: GPUBuffer }[] {
+    const s = this.storage;
+    const list: [string, GPUBuffer | null][] = [
+      ['bodies', this.bodyBuffer], ['filters', s.filterBuffer], ['bodyAux', s.auxBuffer], ['grid', s.gridBuffer],
+      ['counters', s.counterBuffer], ['args', s.argsBuffer], ['colors', s.colorBuffer], ['refs', s.refBuffer],
+      ['statics', s.staticBuffer], ['joints', s.jointBuffer], ['jointInfo', s.infoBuffer],
+      ['pairs', s.pairBuffer], ['manifoldHash', s.tableBuffer], ['adjacency', s.adjBuffer],
+      ['contacts0', s.contactBuffers[0]], ['contacts1', s.contactBuffers[1]],
+      ['manifolds0', s.manifoldBuffers[0]], ['manifolds1', s.manifoldBuffers[1]],
+    ];
+    if (this.sleepStage) list.push(['sleepState', this.sleepStage.sleepBuffer], ['parked', this.sleepStage.parkedBuffer]);
+    // Kinematic targets (maxTargets): the records (this and the previous pose) and their links
+    if (s.targetBuffer) list.push(['targets', s.targetBuffer], ['targetLinks', s.targetLinkBuffer]);
+    return list.map(([name, buffer]) => {
+      if (!buffer) throw new Error(`GpuSolver3D: no ${name} buffer to snapshot`);
+      return { name, buffer };
+    });
+  }
+
+  /**
+   * @internal World.save: the CPU state a step reads that steps (and readbacks) change, as plain
+   * data. Infinity (tailBodies before a readback) is null. The direct encoding's sizes are not kept:
+   * they change only how many workgroups launch, never a result (GpuSolverOptions.directPrimal).
+   */
+  snapshotState(): SolverSnapshotState {
+    const s = this.storage;
+    return {
+      bodyCount: this.bodyCount, jointCount: this.jointCount, stepCount: this.stepCount, skippedSteps: this.skippedSteps,
+      colorCap: this.colorCap, colorRounds: this.colorRounds, shrinkVotes: this.shrinkVotes,
+      tailBodies: Number.isFinite(this.tailBodies) ? this.tailBodies : null,
+      demand: { ...this.demand }, storageAtLimit: this.storageAtLimit, manifoldsValid: this.manifoldsValid,
+      previousDeepestBoxWitness: this.previousDeepestBoxWitness, parity: s.parity, freeSlots: [...this.freeSlots],
+      capacities: {
+        contacts: s.contactCapacity, pairs: s.pairCapacity, manifolds: s.manifoldCapacity,
+        parkedManifolds: this.sleepStage?.parkedManifolds ?? 0, parkedContacts: this.sleepStage?.parkedContacts ?? 0, staging: this.storage.stagingCapacity,
+      },
+      sleep: this.sleepStage ? { epoch: this.sleepEpoch, encoded: this.encodedEpoch, quiet: this.quietEpoch, paramsKey: this.sleepParamsKey, step: this.sleepStep } : null,
+    };
+  }
+
+  /**
+   * @internal World.save: every snapshotBuffers() buffer read back after the work already submitted,
+   * as bytes. The counters and the sleep state come first (one submission and map): their counts
+   * bound what the contact and manifold buffers and the parked store hold, and only that is read in
+   * the second (`ranges`: byte offset and length in the buffer; absent, the whole buffer). A step
+   * reads those buffers only below the counts (a manifold below C_MANIFOLDS / C_PREV_MANIFOLDS, a
+   * contact below C_CONTACTS / C_PREV_CONTACTS, a parked record below its half's H_PARK_M /
+   * H_PARK_C), both counts taken for both parities, so what is left out is never read.
+   */
+  async readSnapshotBuffers(): Promise<{ name: string; bytes: Uint8Array; ranges?: [number, number][] }[]> {
+    const list = this.snapshotBuffers();
+    const head = list.filter(({ name }) => name === 'counters' || name === 'sleepState');
+    const first = await this.readRanges(head.map(({ buffer }) => ({ buffer, ranges: [[0, buffer.size] as [number, number]] })));
+    const counters = new Uint32Array(first[0].buffer, first[0].byteOffset, first[0].byteLength / 4);
+    const s = this.storage;
+    const contacts = Math.min(Math.max(counters[C_CONTACTS], counters[C_PREV_CONTACTS]), s.contactCapacity) * CONTACT_WORDS * 4;
+    const manifolds = Math.min(Math.max(counters[C_MANIFOLDS], counters[C_PREV_MANIFOLDS]), s.manifoldCapacity) * MANIFOLD_WORDS * 4;
+    const ranges = new Map<string, [number, number][]>([
+      ['contacts0', [[0, contacts]]], ['contacts1', [[0, contacts]]], ['manifolds0', [[0, manifolds]]], ['manifolds1', [[0, manifolds]]],
+    ]);
+    if (this.sleepStage) {
+      const sleep = new Uint32Array(first[1].buffer, first[1].byteOffset, first[1].byteLength / 4);
+      const pm = this.sleepStage.parkedManifolds, pc = this.sleepStage.parkedContacts;
+      const half = (pm * MANIFOLD_WORDS + pc * CONTACT_WORDS) * 4;
+      const parked: [number, number][] = [];
+      for (const h of [0, 1]) {
+        parked.push([h * half, Math.min(sleep[H_PARK_M + h], pm) * MANIFOLD_WORDS * 4]);
+        parked.push([h * half + pm * MANIFOLD_WORDS * 4, Math.min(sleep[H_PARK_C + h], pc) * CONTACT_WORDS * 4]);
+      }
+      ranges.set('parked', parked);
+    }
+    const rest = list.filter(({ name }) => name !== 'counters' && name !== 'sleepState');
+    const plan = rest.map(({ name, buffer }) => ({ name, buffer, ranges: (ranges.get(name) ?? [[0, buffer.size]]).filter(([, n]) => n > 0) }));
+    const second = await this.readRanges(plan);
+    const read = new Map<string, { bytes: Uint8Array; ranges?: [number, number][] }>();
+    head.forEach(({ name }, i) => read.set(name, { bytes: first[i] }));
+    plan.forEach(({ name, ranges: r }, i) => read.set(name, ranges.has(name) ? { bytes: second[i], ranges: r } : { bytes: second[i] }));
+    return list.map(({ name }) => ({ name, ...read.get(name)! }));
+  }
+
+  /**
+   * @internal World.save and World.restore: the geometry buffer's records in use (vec4s 0 to the
+   * allocator's top: hulls, static meshes, heightfields, compounds). The host alone writes them, at
+   * adds, so a World built the same way holds the same bytes: a snapshot keeps their hash, not them.
+   */
+  async readGeometry(): Promise<Uint8Array> {
+    const bytes = this.geometry.top * 16;
+    if (bytes === 0) return new Uint8Array(0);
+    const [read] = await this.readRanges([{ buffer: this.storage.hullBuffer, ranges: [[0, bytes]] }]);
+    return read;
+  }
+
+  /**
+   * @internal Each buffer's ranges, copied into one map-read staging buffer per buffer (one
+   * submission), as bytes (World.save also reads the contact watch's buffers through it).
+   */
+  async readRanges(list: { buffer: GPUBuffer; ranges: [number, number][] }[]): Promise<Uint8Array[]> {
+    const sizes = list.map(({ ranges }) => ranges.reduce((t, [, n]) => t + n, 0));
+    const staging = sizes.map((size) => this.device.createBuffer({ label: 'snapshot staging', size: Math.max(4, size), usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }));
+    try {
+      const encoder = this.device.createCommandEncoder({ label: 'snapshot read' });
+      list.forEach(({ buffer, ranges }, i) => {
+        let at = 0;
+        for (const [offset, n] of ranges) {
+          encoder.copyBufferToBuffer(buffer, offset, staging[i], at, n);
+          at += n;
+        }
+      });
+      this.device.queue.submit([encoder.finish()]);
+      await Promise.all(staging.map((b) => b.mapAsync(GPUMapMode.READ)));
+      return staging.map((b, i) => new Uint8Array(b.getMappedRange().slice(0, sizes[i])));
+    } finally {
+      for (const b of staging) b.destroy();
+    }
+  }
+
+  /**
+   * @internal World.restore, first half: storage sized as the snapshot's (contact, pair and manifold
+   * capacities exactly; the parked store too; the statics buffer at least the saved one's size) and
+   * the statics a first step would upload, so that snapshotBuffers() then has the snapshot's sizes.
+   * Its writes go before restoreBuffers'.
+   */
+  prepareRestore(state: SolverSnapshotState, staticsBytes: number): void {
+    const c = state.capacities;
+    const s = this.storage;
+    if (c.contacts !== s.contactCapacity || c.pairs !== s.pairCapacity || c.manifolds !== s.manifoldCapacity) {
+      if (this.fixed) throw new Error(`fixed storage holds ${s.contactCapacity} contacts, ${s.pairCapacity} pairs and ${s.manifoldCapacity} manifolds; the snapshot ${c.contacts}, ${c.pairs} and ${c.manifolds}`);
+      this.allocateContacts(c.contacts, c.pairs, c.manifolds, true);
+    }
+    this.sleepStage?.restoreTo(c.parkedManifolds, c.parkedContacts);
+    // Geometry staging grows with readbacks (adapt): what overflows it depends on its size
+    if (c.staging !== s.stagingCapacity) {
+      if (!this.collision.geometry || c.staging < 1) throw new Error(`the snapshot stages ${c.staging} geometry manifolds, this solver ${s.stagingCapacity}`);
+      s.allocateStaging(c.staging);
+      if (s.stagingCapacity !== c.staging) throw new Error(`geometry staging holds ${s.stagingCapacity} manifolds on this device, the snapshot ${c.staging}`);
+      this.collision.bind();
+    }
+    this.particleSpeculation = this.speculativeDistance();
+    this.syncStatics();
+    // The statics buffer only grows, at uploads (the steps'): the saved World's may be larger than this one's table needs
+    if (!this.fixed && this.storage.staticBuffer!.size < staticsBytes) {
+      this.storage.growStatics(staticsBytes / 4);
+      this.rebuildBindings();
+    }
+  }
+
+  /**
+   * @internal World.save, before the read: the statics a next step would upload (a joint released
+   * since the last step changes the no-collide table, and with it the buffer's size), uploaded now
+   * as that step would, so a saved statics section is the one the next step reads.
+   */
+  prepareSave(): void {
+    this.syncStatics();
+  }
+
+  /** The statics upload at the top of a step (step, from the same flags), for prepareSave and prepareRestore. */
+  private syncStatics(): void {
+    if (this.particleSpeculation !== this.gridSpeculation) this.radiiDirty = true;
+    if (this.skipRigidPrimal && this.radiiDirty) {
+      this.anyDynamicRigid = false;
+      for (let i = 0; i < this.bodyCount && !this.anyDynamicRigid; i++) if (this.bodies[i].dynamic) this.anyDynamicRigid = true;
+    }
+    if (this.radiiDirty || this.noCollideTable.dirty || this.selfRangesDirty) this.uploadStatics();
+  }
+
+  /**
+   * @internal World.restore, second half: every section written over its buffer (the caller checked
+   * names and sizes against snapshotBuffers()), then the CPU state. The direct encoding starts again
+   * from the indirect one until the next counters readback sizes it (bit-identical either way).
+   */
+  restoreBuffers(state: SolverSnapshotState, sections: ReadonlyMap<string, { bytes: Uint8Array; ranges?: readonly (readonly [number, number])[] }>): void {
+    for (const { name, buffer } of this.snapshotBuffers()) {
+      const { bytes, ranges } = sections.get(name)!;
+      let at = 0;
+      for (const [offset, n] of ranges ?? [[0, bytes.byteLength]]) {
+        if (n > 0) this.device.queue.writeBuffer(buffer, offset, bytes.buffer, bytes.byteOffset + at, n);
+        at += n;
+      }
+    }
+    // The next writeTargets moves each target from its record's pose: the host's copy is the snapshot's
+    const targets = sections.get('targets');
+    if (targets) this.targets?.restoreRecords(targets.bytes);
+    this.stepCount = state.stepCount;
+    this.skippedSteps = state.skippedSteps;
+    this.colorCap = state.colorCap;
+    this.colorRounds = state.colorRounds;
+    this.shrinkVotes = state.shrinkVotes;
+    this.tailBodies = state.tailBodies ?? Infinity;
+    this.demand = { ...state.demand };
+    this.storageAtLimit = state.storageAtLimit;
+    this.manifoldsValid = state.manifoldsValid;
+    this.previousDeepestBoxWitness = state.previousDeepestBoxWitness;
+    this.storage.parity = state.parity;
+    this.freeSlots = [...state.freeSlots];
+    if (state.sleep) {
+      this.sleepEpoch = state.sleep.epoch;
+      this.encodedEpoch = state.sleep.encoded;
+      this.quietEpoch = state.sleep.quiet;
+      this.sleepParamsKey = state.sleep.paramsKey;
+      this.sleepStep = state.sleep.step;
+    }
+    this.directEpoch++;
+    this.directSizes = null;
+    this.dualWorkgroups = null;
+    this.forcedGated = null;
   }
 
   // --- Readback ----------------------------------------------------------------------------------
