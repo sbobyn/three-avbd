@@ -84,13 +84,23 @@ export const HULL_MAX_FACES = 2 * MAX_HULL_VERTICES - 4;
 export const HULL_MAX_EDGES = 3 * MAX_HULL_VERTICES - 6;
 /** Clipped points' indices below this are kept exactly; from it on they are hashed (and the key flagged folded). */
 export const HULL_EXACT_CLIP = 16;
+/**
+ * Hull vertex contacts (wgsl-hull-vertices.ts, the compound variant with `hullVertexContacts`, 2026-12-04): the hull
+ * narrowphase keys a vertex contact as a face contact whose clipped point's index is HULL_VERTEX_INDEX + the vertex
+ * (below MAX_HULL_VERTICES = 32). Such a feature is kept exactly, flagged COMPOUND_HULL_VERTEX_BIT (bit 27, clear in
+ * every other key the compound variant makes): kind (0 or 1) at bit 17, reference face at 11-16, incident face at
+ * 5-10, the vertex at 0-4.
+ */
+export const HULL_VERTEX_INDEX = 128;
+export const COMPOUND_HULL_VERTEX_BIT = 1 << 27;
 
-/** A hull narrowphase key (wgsl-hull.ts) in 18 bits, with bit 28 when the clipped point's index was hashed. */
+/** A hull narrowphase key (wgsl-hull.ts) in 18 bits, with bit 28 when the clipped point's index was hashed (bit 27 for a vertex contact's). */
 export function repackHullFeature(raw: number): number {
   const kind = (raw >>> 24) & 3;
   if (kind === KIND_SPHERE) return ((kind << 16) | (raw & 0x7f)) >>> 0;
   if (kind === 2) return ((kind << 16) | (((raw >>> 8) & 0x7f) << 7) | (raw & 0x7f)) >>> 0;
   const p = raw & 0xff;
+  if (p >= HULL_VERTEX_INDEX) return (COMPOUND_HULL_VERTEX_BIT | (kind << 17) | (((raw >>> 16) & 0x3f) << 11) | (((raw >>> 8) & 0x3f) << 5) | (p - HULL_VERTEX_INDEX)) >>> 0;
   const clip = p < HULL_EXACT_CLIP ? p : (p & 15) ^ (p >>> 4);
   return ((kind << 16) | (((raw >>> 16) & 0x3f) << 10) | (((raw >>> 8) & 0x3f) << 4) | clip | (p < HULL_EXACT_CLIP ? 0 : COMPOUND_MESH_FOLDED_BIT)) >>> 0;
 }
@@ -107,6 +117,33 @@ export function hullFamilyKeys(): number[] {
   for (let a = 0; a < HULL_MAX_EDGES; a++) for (let b = 0; b < HULL_MAX_EDGES; b++) keys.push((2 << 24) | (a << 8) | b);
   keys.push(SPHERE_FEATURE);
   return keys;
+}
+
+/** Every key the hull vertex contacts variant adds (wgsl-hull-vertices.ts): face contacts at HULL_VERTEX_INDEX + a vertex. */
+export function hullVertexKeys(): number[] {
+  const keys: number[] = [];
+  for (const kind of [0, 1]) for (let r = 0; r < HULL_MAX_FACES; r++) for (let i = 0; i < HULL_MAX_FACES; i++) for (let v = 0; v < MAX_HULL_VERTICES; v++) keys.push((kind << 24) | (r << 16) | (i << 8) | (HULL_VERTEX_INDEX + v));
+  return keys;
+}
+
+/** repackHullFeature's clipped point, where the vertex variant keys a vertex contact first. */
+const HULL_CLIP_WGSL = `  let p = raw & 0xffu;
+  let exact = p < ${HULL_EXACT_CLIP}u;
+`;
+
+/**
+ * A geometry module whose repackHullFeature (COMPOUND_HULL_KEYS_WGSL) keys vertex contacts exactly (HULL_VERTEX_INDEX
+ * above), for the hull vertex contacts variant (wgsl-hull-vertices.ts compoundHullVertexContactsWGSL). Throws unless
+ * the module holds repackHullFeature's clipped point once.
+ */
+export function compoundHullVertexKeysWGSL(code: string): string {
+  const parts = code.split(HULL_CLIP_WGSL);
+  if (parts.length !== 2) throw new Error(`compoundHullVertexKeysWGSL: the module no longer holds repackHullFeature's clipped point (${parts.length - 1} found, 1 expected); update ./compound-keys.ts`);
+  return parts.join(`  let p = raw & 0xffu;
+  // Hull vertex contacts (compound-keys.ts HULL_VERTEX_INDEX): exactly, flagged COMPOUND_HULL_VERTEX_BIT
+  if (p >= ${HULL_VERTEX_INDEX}u) { return ${COMPOUND_HULL_VERTEX_BIT}u | (kind << 17u) | (((raw >> 16u) & 0x3fu) << 11u) | (((raw >> 8u) & 0x3fu) << 5u) | (p - ${HULL_VERTEX_INDEX}u); }
+  let exact = p < ${HULL_EXACT_CLIP}u;
+`);
 }
 
 // --- Against static meshes and heightfields (WC-10 slice 3) ------------------------------------------------------
