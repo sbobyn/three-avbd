@@ -327,7 +327,9 @@ test('the World loader names what it cannot hold before touching a World', () =>
     change(s);
     return worldUnsupported(s);
   };
-  assert.deepEqual(refused((s) => { s.bodies[0].shape = 'hull'; s.bodies[0].hull = 0; }), { at: 'bodies[0]', why: 'is a hull; the World loader makes boxes, spheres and capsules' });
+  // Hulls load (STE-3664), but not with capsules: a World with native hulls does not collide capsule-hull pairs
+  assert.deepEqual(refused((s) => { s.bodies[0].shape = 'hull'; s.bodies[0].hull = 0; }), { at: 'bodies[1]', why: 'is a capsule in a spec with hulls; a World with native hulls does not collide capsule-hull pairs' });
+  assert.equal(refused((s) => { s.bodies[0].shape = 'hull'; s.bodies[0].hull = 0; for (const b of s.bodies) if (b.shape === 'capsule') b.shape = 'box'; }), null);
   assert.equal(refused((s) => { s.bodies[0].sail = true; })?.at, 'bodies[0]');
   assert.equal(refused((s) => { s.sdf = { fields: [], params: {} }; })?.at, 'sdf');
   assert.equal(refused((s) => { s.materials = [{ name: 'm', params: {} }]; })?.at, 'materials');

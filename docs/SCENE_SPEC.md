@@ -214,6 +214,6 @@ the departures in its D2-7 note (§10). An example document that uses every enti
   backend refuses version 3 features. A capsule's `halfLength` is `size[1]/2 − r`, exact for binary
   fractions and otherwise off by an ulp.
 - **Not described:** skeleton structure (a skeleton is targets with tracks), `ParticleSet.transform`,
-  looping tracks, per-track clocks, and, in the World loader, SDF, materials, spawns, hull and sail
-  bodies, `ignoreCollision`, world-attached constraints, hard springs, soft joints, distance elements
+  looping tracks, per-track clocks, and, in the World loader, SDF, materials, spawns, sail bodies,
+  hulls with capsules in one spec (hull bodies load since 2026-12-04, STE-3664), `ignoreCollision`, world-attached constraints, hard springs, soft joints, distance elements
   on a target, rigid–rigid distance elements and particle–particle attachments.

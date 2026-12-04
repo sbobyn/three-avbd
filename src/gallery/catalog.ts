@@ -351,7 +351,14 @@ export const ENTRIES: Entry[] = [
     description: 'Sheets of cloth dropped in a column onto a sphere and a box, 4 to 64 of them: 32 × 32 particle sheets with selfCollision, folding and stacking without passing through.',
     href: './cloth-pile.html', source: 'examples/cloth-pile.ts', thumb: 'cloth-pile.svg', thumbKind: 'illustration',
     thumbAlt: 'Coloured sheets of cloth folded in a heap over a blue sphere and a brown box',
-    limits: 'Starts at 8 sheets. Self-collision is between particle spheres, so a fold rests about a particle diameter thick. Mid-fall, particles of two sheets can pass closer than their radius before they settle apart. 64 sheets take about 60 ms a frame headless on an M4 Max. Not yet checked in a browser.',
+    limits: 'Starts at 8 sheets. Self-collision is between particle spheres, so a fold rests about a particle diameter thick. Mid-fall, particles of two sheets can pass closer than their radius before they settle apart. At 64 sheets a step takes about 8.5 ms of GPU time on an M4 Max, two steps a frame. Not yet checked in a browser.',
+  },
+  {
+    id: 'ragdoll-cloth', title: 'Ragdolls on cloth', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
+    description: 'Ragdolls dropped in layers onto a cloth pinned at its edges like a trampoline, 10 to 450 of them (110 to 4,950 bodies) on one 100 × 100 particle cloth.',
+    href: './ragdoll-cloth.html', source: 'examples/ragdoll-cloth.ts', thumb: 'ragdoll-cloth.svg', thumbKind: 'illustration',
+    thumbAlt: 'Red ragdolls lying in a heap on a green cloth that sags between four pinned edges',
+    limits: 'Starts at 100 ragdolls. They start lying down, and the World runs 30 iterations at 120 Hz: ragdolls landing feet first, or 10 to 20 iterations, let limbs pass between the cloth\'s particles. The cloth sags about 1.2 m at its 3% strain limit. Not yet checked in a browser.',
   },
   {
     id: 'body-lifecycle', title: 'Body lifecycle', group: 'library', kind: 'headless', engines: ['avbd'], requires: 'webgpu',

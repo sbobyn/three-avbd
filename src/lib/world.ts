@@ -22,7 +22,7 @@ import { decodeHinge, decodeJoint, decodeSwingTwist, type HingeState, type Joint
 import { checkJointTuning } from '../avbd3d/gpu/wgsl-joint-tuning.ts';
 import { checkStability } from '../avbd3d/gpu/wgsl-stability.ts';
 import { checkParticleMarginFraction } from '../avbd3d/gpu/wgsl-particle-margin.ts';
-import { checkBreakBend, checkHingeLimits, checkHingeMotor, checkHingeServo, checkRayleighDamping, checkStrainLimit, checkSwingLimit, GpuSolver3D, gpuParams3D, unitRotation, type GpuCounters3D, type GpuSleep3D, type GpuStepOptions, type HingeServo, type HingeSpec } from '../avbd3d/gpu/solver.ts';
+import { checkBreakBend, checkHingeLimits, checkHingeMotor, checkHingeServo, checkTorqueThresholds, checkRayleighDamping, checkStrainLimit, checkSwingLimit, GpuSolver3D, gpuParams3D, unitRotation, type GpuCounters3D, type GpuSleep3D, type GpuStepOptions, type HingeServo, type HingeSpec } from '../avbd3d/gpu/solver.ts';
 import { checkSleepParams } from '../avbd3d/gpu/sleeping.ts';
 import { defaultSleep, type SleepParams } from '../avbd3d/ref/sleep.ts';
 import { Particle, Rigid } from '../avbd3d/ref/body.ts';
@@ -450,6 +450,22 @@ export interface JointOptions {
    * breaks on its bend.
    */
   breakBend?: number;
+  /**
+   * Opt-in (STE-3338, 2026-12-04): the break threshold as a **torque** (N·m, at least 0), the same for
+   * any body size. `breakForce` is |λ_ang|, the torque over the joint's torque arm (|size_a + size_b|²),
+   * so one number means a different torque on bigger bodies; this one is divided by the arm when the
+   * joint is placed, and the joint breaks when its angle lock (a hinge's off-axis and limit rows, a
+   * ball joint's swing-twist limits) carries this torque. Not with `breakForce` (the same limit), nor
+   * `breakOnPull` (the record holds one threshold, and a pull is in newtons), nor on a ball joint
+   * without `swingTwist` (no angle lock, no torque).
+   */
+  breakTorque?: number;
+  /**
+   * Opt-in (STE-3338): `yieldForce` as a torque (N·m, at least 0), divided by the torque arm when the
+   * joint is placed: the fixed joint gives past this torque. Not with `yieldForce`, nor with a
+   * `breakForce` (mixed units: give `breakTorque`). `breakBend` takes it as it takes `yieldForce`.
+   */
+  yieldTorque?: number;
 }
 
 /**
@@ -599,6 +615,16 @@ function checkMotor(motor: HingeMotor, what: string): HingeMotor {
   if (motor.type !== 'velocity') throw new Error(`${what}: a motor's type is 'velocity' or 'position', not '${String((motor as { type?: unknown }).type)}'`);
   checkHingeMotor(motor.speed, motor.maxTorque, what);
   return { type: 'velocity', speed: motor.speed, maxTorque: motor.maxTorque };
+}
+
+/** Throws unless JointOptions' torque thresholds (STE-3338) are at least 0 and not mixed with what they replace. */
+function checkTorqueOptions(o: JointOptions): void {
+  checkTorqueThresholds({ fracture: o.breakForce, linear: o.breakOnPull, yield: o.yieldForce, breakTorque: o.breakTorque, yieldTorque: o.yieldTorque }, 'addJoint');
+}
+
+/** A joint's break threshold as a solver spec takes it: a torque (N·m), a force, or none (the solver's default, never: the same word). */
+function torqueSpec(j: Joint): { fracture?: number; breakTorque?: number } {
+  return j.breakTorque < Infinity ? { breakTorque: j.breakTorque } : j.breakForce < Infinity ? { fracture: j.breakForce } : {};
 }
 
 /** A motor as GpuSolver3D's HingeSpec takes it. */
@@ -1075,6 +1101,8 @@ interface JointInit {
   restRotation?: Quat;
   yieldForce?: number;
   breakBend?: number;
+  breakTorque?: number;
+  yieldTorque?: number;
   stiffness?: number;
   /** A spring's rest length. */
   restLength?: number;
@@ -1104,6 +1132,10 @@ export class Joint {
   readonly yieldForce: number;
   /** How far (rad) a plastic joint bends before it breaks (JointOptions.breakBend). */
   readonly breakBend: number;
+  /** The torque (N·m) that breaks it (JointOptions.breakTorque, STE-3338); Infinity: none (breakForce, if any, limits it). */
+  readonly breakTorque: number;
+  /** The torque (N·m) past which a fixed joint yields (JointOptions.yieldTorque); Infinity: none. */
+  readonly yieldTorque: number;
   /** A spring's stiffness (N/m) and rest length (m). */
   readonly stiffness: number;
   readonly rest: number;
@@ -1142,6 +1174,8 @@ export class Joint {
     this.restRotation = options.restRotation ?? null;
     this.yieldForce = options.yieldForce ?? Infinity;
     this.breakBend = options.breakBend ?? Infinity;
+    this.breakTorque = options.breakTorque ?? Infinity;
+    this.yieldTorque = options.yieldTorque ?? Infinity;
     this.stiffness = options.stiffness ?? Infinity;
     this.rest = options.restLength ?? 0;
   }
@@ -1169,7 +1203,7 @@ export class Joint {
 
   /** @internal It can break by itself, so a readback looks for it. */
   get breakable(): boolean {
-    return this.breakForce < Infinity || this.breakBend < Infinity;
+    return this.breakForce < Infinity || this.breakBend < Infinity || this.breakTorque < Infinity;
   }
 
   /** @internal The decoded record of a readback. */
@@ -2527,6 +2561,7 @@ export class World {
    */
   addJoint(a: Body, b: Body, options: JointOptions = {}): Joint {
     this.checkPair(a, b, 'addJoint');
+    checkTorqueOptions(options);
     if (options.swingTwist !== undefined && options.type !== 'ball') throw new Error("addJoint: 'swingTwist' is for ball joints (type: 'ball')");
     if (options.type === 'hinge') return this.addHinge(a, b, options);
     for (const key of ['axisA', 'axisB', 'limits', 'motor'] as const) {
@@ -2534,13 +2569,15 @@ export class World {
     }
     if (options.swingTwist !== undefined) return this.addSwingTwist(a, b, options);
     const { rest, yieldForce, breakBend, swingTwist: _none, ...others } = options;
-    if (options.type === 'ball' && (rest !== undefined || yieldForce !== undefined || breakBend !== undefined)) {
-      throw new Error("addJoint: a ball joint has no angle lock to hold a turn or to bend: 'rest', 'yieldForce' and 'breakBend' are for fixed joints");
+    if (options.type === 'ball' && (rest !== undefined || yieldForce !== undefined || breakBend !== undefined || options.yieldTorque !== undefined)) {
+      throw new Error("addJoint: a ball joint has no angle lock to hold a turn or to bend: 'rest', 'yieldForce', 'yieldTorque' and 'breakBend' are for fixed joints");
     }
+    if (options.type === 'ball' && options.breakTorque !== undefined) throw new Error("addJoint: a ball joint without swingTwist has no angle lock to carry a torque: 'breakTorque' is for fixed joints, hinges and swing-twist limits (break a ball joint on its pull: breakForce with breakOnPull)");
     if (yieldForce !== undefined && !(yieldForce >= 0)) throw new Error(`addJoint: yieldForce is a force of at least 0, not ${yieldForce}`);
+    const yieldAt = yieldForce ?? options.yieldTorque;
     if (breakBend !== undefined) {
       checkBreakBend(breakBend, 'addJoint');
-      if (breakBend < Infinity && !(yieldForce !== undefined && yieldForce < Infinity)) throw new Error('addJoint: breakBend limits how far a plastic joint bends: it needs a yieldForce');
+      if (breakBend < Infinity && !(yieldAt !== undefined && yieldAt < Infinity)) throw new Error('addJoint: breakBend limits how far a plastic joint bends: it needs a yieldForce (or yieldTorque)');
     }
     const breakForce = options.breakForce ?? Infinity;
     if (!(breakForce >= 0)) throw new Error(`addJoint: breakForce is a force of at least 0, not ${breakForce}`);
@@ -2550,10 +2587,11 @@ export class World {
       rest == null ? undefined
       : rest === 'current' ? unitRotation(relativeRotation(a.rotation, b.rotation), "addJoint: rest 'current' (from the bodies' rotations)")
       : unitRotation(rest, 'addJoint: rest');
-    // Joints that will not do what their options say, for joints that are made
-    if (yieldForce !== undefined && yieldForce < Infinity && breakForce < Infinity) {
-      if (yieldForce >= breakForce) {
-        this.warnOnce('never yields', `addJoint: yieldForce (${yieldForce}) is not below breakForce (${breakForce}), so the joint breaks before it can yield and never bends: lower yieldForce, or raise breakForce`);
+    // Joints that will not do what their options say, for joints that are made (thresholds compared in their own units)
+    const [yields, breaks, unit] = options.yieldTorque !== undefined ? [options.yieldTorque, options.breakTorque ?? Infinity, 'Torque'] : [yieldForce, breakForce, 'Force'];
+    if (yields !== undefined && yields < Infinity && breaks < Infinity) {
+      if (yields >= breaks) {
+        this.warnOnce('never yields', `addJoint: yield${unit} (${yields}) is not below break${unit} (${breaks}), so the joint breaks before it can yield and never bends: lower yield${unit}, or raise break${unit}`);
       } else if (!options.breakOnPull && !(breakBend !== undefined && breakBend < Infinity)) {
         this.warnOnce('sudden jumps only', `addJoint: breakForce (${breakForce}) is above yieldForce (${yieldForce}), and a joint that yields is cut back to its yield every iteration: it breaks only on a sudden jump of its torque, never under a sustained overload. Add breakBend (the bend, in radians, past which it breaks) or breakOnPull (breakForce then limits its pull too, in newtons) to have a load tear it`);
       }
@@ -2566,8 +2604,8 @@ export class World {
 
   /** addJoint for type 'hinge': everything checked here, so a hinge the solver would refuse never waits in the queue. */
   private addHinge(a: Body, b: Body, options: JointOptions): Joint {
-    if (options.yieldForce !== undefined || options.breakBend !== undefined) {
-      throw new Error("addJoint: a hinge neither yields nor bends: 'yieldForce' and 'breakBend' are for fixed joints");
+    if (options.yieldForce !== undefined || options.yieldTorque !== undefined || options.breakBend !== undefined) {
+      throw new Error("addJoint: a hinge neither yields nor bends: 'yieldForce', 'yieldTorque' and 'breakBend' are for fixed joints");
     }
     if (this.sdfState !== 'off' || this.solver.activeCollisionBackend || this.solver.customShaders) {
       throw new Error('addJoint: hinges need the built-in solve shaders and the standard collision backend (not SDF collisions or custom shaders)');
@@ -2594,7 +2632,7 @@ export class World {
     }
     this.checkJointRoom();
     const joint = new Joint(this, a, b, {
-      type: 'hinge', anchorA: options.anchorA, anchorB: options.anchorB, breakForce, breakOnPull: options.breakOnPull,
+      type: 'hinge', anchorA: options.anchorA, anchorB: options.anchorB, breakForce, breakOnPull: options.breakOnPull, breakTorque: options.breakTorque,
       restRotation: rest, axisA, axisB, limits: [lower, upper], motor,
     });
     this.pendingJoints.push(joint);
@@ -2603,8 +2641,8 @@ export class World {
 
   /** addJoint for a ball joint with swing-twist limits: everything checked here, as addHinge. */
   private addSwingTwist(a: Body, b: Body, options: JointOptions): Joint {
-    if (options.yieldForce !== undefined || options.breakBend !== undefined) {
-      throw new Error("addJoint: a ball joint has no angle lock to bend: 'yieldForce' and 'breakBend' are for fixed joints");
+    if (options.yieldForce !== undefined || options.yieldTorque !== undefined || options.breakBend !== undefined) {
+      throw new Error("addJoint: a ball joint has no angle lock to bend: 'yieldForce', 'yieldTorque' and 'breakBend' are for fixed joints");
     }
     if (this.sdfState !== 'off' || this.solver.activeCollisionBackend || this.solver.customShaders) {
       throw new Error('addJoint: swing-twist limits need the built-in solve shaders and the standard collision backend (not SDF collisions or custom shaders)');
@@ -2649,7 +2687,7 @@ export class World {
       twist: twist ? Object.freeze(twist) : null,
     });
     const joint = new Joint(this, a, b, {
-      type: 'ball', anchorA: options.anchorA, anchorB: options.anchorB, breakForce, breakOnPull: options.breakOnPull,
+      type: 'ball', anchorA: options.anchorA, anchorB: options.anchorB, breakForce, breakOnPull: options.breakOnPull, breakTorque: options.breakTorque,
       restRotation: rest, swingTwist, frame: [frame[0], frame[1], frame[2], frame[3]],
     });
     this.pendingJoints.push(joint);
@@ -4113,7 +4151,8 @@ export class World {
     for (const shape of hulls.keys()) f.add(JSON.stringify(shape));
     const joints = [...this.joints].filter((j) => !broken.has(j.placed)).sort((x, y) => x.placed - y.placed);
     for (const j of joints) {
-      f.add(JSON.stringify([j.placed, j.slot, j.type, j.a.index, j.b.index, j.anchorA, j.anchorB, j.axisA, j.axisB, j.limits?.map(String), j.swingTwist, j.frame, String(j.breakForce), j.breakOnPull, j.restRotation, String(j.yieldForce), String(j.breakBend), String(j.stiffness), j.rest]));
+      const torques = j.breakTorque < Infinity || j.yieldTorque < Infinity ? [String(j.breakTorque), String(j.yieldTorque)] : [];
+      f.add(JSON.stringify([j.placed, j.slot, j.type, j.a.index, j.b.index, j.anchorA, j.anchorB, j.axisA, j.axisB, j.limits?.map(String), j.swingTwist, j.frame, String(j.breakForce), j.breakOnPull, j.restRotation, String(j.yieldForce), String(j.breakBend), String(j.stiffness), j.rest, ...torques]));
     }
     f.add(`broken ${[...broken].sort((x, y) => x - y).join(',')}`);
     // Free slots in the order adds take them, native sensors, and body pools: their slots, the order
@@ -4521,10 +4560,11 @@ export class World {
                 rA: j.anchorA,
                 rB: j.anchorB,
                 angular: j.type === 'ball' ? 0 : undefined,
-                fracture: j.breakForce,
+                ...torqueSpec(j),
                 linear: j.breakOnPull,
                 rest: j.restRotation ?? undefined,
                 yield: j.yieldForce < Infinity ? j.yieldForce : undefined,
+                ...(j.yieldTorque < Infinity ? { yieldTorque: j.yieldTorque } : {}),
                 breakBend: j.breakBend < Infinity ? j.breakBend : undefined,
               })),
             ),
@@ -4541,7 +4581,7 @@ export class World {
                 rB: j.anchorB,
                 axis: j.axisA!,
                 rest: j.restRotation!,
-                fracture: j.breakForce,
+                ...torqueSpec(j),
                 linear: j.breakOnPull,
                 lower: j.limits![0],
                 upper: j.limits![1],
@@ -4561,7 +4601,7 @@ export class World {
                 rB: j.anchorB,
                 frame: j.frame!,
                 rest: j.restRotation!,
-                fracture: j.breakForce,
+                ...torqueSpec(j),
                 linear: j.breakOnPull,
                 swing: j.swingTwist!.swing ?? undefined,
                 lower: j.swingTwist!.twist?.[0],
@@ -4786,7 +4826,7 @@ export class World {
     this.readingWrites = writes;
     const step = this.readingStep = this.steps;
     // Joints whose state changes by itself (they break, they bend), or that were asked for
-    const watched = this.jointsWanted || [...this.joints].some((j) => j.breakable || j.yieldForce < Infinity || j.type === 'hinge' || j.swingTwist);
+    const watched = this.jointsWanted || [...this.joints].some((j) => j.breakable || j.yieldForce < Infinity || j.yieldTorque < Infinity || j.type === 'hinge' || j.swingTwist);
     this.jointsWanted = false;
     // The joints this readback holds the records of: those placed by now
     const placed = this.placements;

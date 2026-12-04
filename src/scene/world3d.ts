@@ -6,13 +6,18 @@
 // sets in order, targets in spec order (a group's run at its first target), drives, constraints in order,
 // then elements in order. Per element and per constraint, one World call each.
 //
-// What it refuses, naming the entry: SDF fields, materials, spawns, hulls and sails (the World loads
-// boxes, spheres and capsules); a joint, hinge or distance end on the world as a body (`a: null`: a World
+// Hulls (STE-3664, 2026-12-04) are `addHull` bodies at the spec's pose, which is the hull's principal
+// frame (the spec's vertices are in it, as the reference's): each spec hull is one shape with no centre
+// or rotation offset, shared by the bodies that use it.
+//
+// What it refuses, naming the entry: SDF fields, materials, spawns, sails, hulls with capsules in one
+// spec (a World with native hulls does not collide capsule-hull pairs; `addHull` refuses them); a joint, hinge or distance end on the world as a body (`a: null`: a World
 // joint holds a body to a point, `addWorldJoint`, which a spec does not describe), soft or plastic joints
 // beyond what `addJoint` takes, springs with no stiffness, ignoreCollision (groups are the World's way),
 // and elements the World's `attach` and `addDistanceConstraints` have no form for.
 
 import { World, type Body, type Joint, type Quat, type Vec3, type WorldOptions } from '../lib/world.ts';
+import type { HullShape } from '../avbd3d/hull.ts';
 import type { Attachment, DistanceConstraints, DistanceEnd, ParticleSet, Target, TargetGroup } from '../lib/particles.ts';
 import { validateSceneSpec, type BlockRef, type ElementSpec, type SceneSpec3D, type TargetSpec } from './spec.ts';
 
@@ -88,8 +93,11 @@ export function worldUnsupported(spec: SceneSpec3D): { at: string; why: string }
   if (spec.materials?.length) return { at: 'materials', why: 'are not supported through the scene spec yet' };
   if (spec.spawns?.length) return { at: 'spawns', why: 'are not supported by the World loader (bodies are added with the World)' };
   for (const [i, b] of spec.bodies.entries()) {
-    if (b.shape === 'hull' || b.sail) return { at: `bodies[${i}]`, why: `is a ${b.sail ? 'sail' : 'hull'}; the World loader makes boxes, spheres and capsules` };
+    if (b.sail) return { at: `bodies[${i}]`, why: 'is a sail; the World loader makes boxes, spheres, capsules and hulls' };
   }
+  const hullAt = spec.bodies.findIndex((b) => b.shape === 'hull');
+  const capsuleAt = spec.bodies.findIndex((b) => b.shape === 'capsule');
+  if (hullAt >= 0 && capsuleAt >= 0) return { at: `bodies[${Math.max(hullAt, capsuleAt)}]`, why: `is a ${hullAt > capsuleAt ? 'hull' : 'capsule'} in a spec with ${hullAt > capsuleAt ? 'capsules' : 'hulls'}; a World with native hulls does not collide capsule-hull pairs` };
   for (const [i, c] of spec.constraints.entries()) {
     const at = `constraints[${i}]`;
     if (c.type === 'ignoreCollision') return { at, why: 'is ignoreCollision; the World uses collision groups' };
@@ -125,6 +133,15 @@ export function loadSceneIntoWorld(world: World, spec: SceneSpec3D): SceneWorld 
   world.gravity = [0, 0, spec.gravity];
   if (spec.particleContactDistance !== undefined) world.particleContactDistance = spec.particleContactDistance;
 
+  // Each spec hull once, made on first use, in its own principal frame (the body's pose is that frame)
+  const hullShapes: (HullShape | undefined)[] = [];
+  const hullShape = (k: number): HullShape => hullShapes[k] ??= (({ vertices, faces, edges, volume, moments, size, radius }) => ({
+    vertices: Float32Array.from(vertices),
+    faces: faces.map((f) => ({ normal: [...f.normal] as Vec3, d: f.d, verts: [...f.verts] })),
+    edges: edges.map((e) => [...e] as [number, number, number, number]),
+    volume, moments: [...moments] as Vec3, size: [...size] as Vec3, radius, center: [0, 0, 0], rotation: [0, 0, 0, 1],
+  }))(spec.hulls[k]);
+
   const bodies = spec.bodies.map((b, i): Body => {
     const options = {
       position: b.position, rotation: b.rotation, velocity: b.velocity, angularVelocity: b.angularVelocity, friction: b.friction,
@@ -133,7 +150,8 @@ export function loadSceneIntoWorld(world: World, spec: SceneSpec3D): SceneWorld 
     const radius = b.size[0] / 2;
     const body = b.shape === 'capsule' ? world.addCapsule({ ...options, radius, halfLength: b.size[1] / 2 - radius })
       : b.shape === 'sphere' ? world.addSphere({ ...options, radius })
-        : world.addBox({ ...options, size: b.size });
+        : b.shape === 'hull' ? world.addHull({ ...options, shape: hullShape(b.hull!) })
+          : world.addBox({ ...options, size: b.size });
     return body ?? refuse(`bodies[${i}]`, 'does not fit: the World has no free body slot (maxBodies)');
   });
 
