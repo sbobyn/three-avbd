@@ -13,7 +13,7 @@ import {
   SDF_ROLLING_BIT, STICK_BIT,
   A_ANGULAR_DAMPING, A_GRAVITY_SCALE, A_LINEAR_DAMPING, BODY_AUX_FLOATS, BODY_FLOATS,
   B_ANGVEL, B_INERTIAL_POS, B_INERTIAL_ROT, B_INITIAL_POS, B_INITIAL_ROT, B_MOMENT, B_POS, B_ROT, B_SIZE, B_VEL,
-  CONTACT_WORDS, C_CLASHING_COLORS, C_MANIFOLDS, C_PREV_MANIFOLDS, C_TAIL_BODIES,
+  CONTACT_WORDS, C_CLASHING_COLORS, C_HELD_STEPS, C_MANIFOLDS, C_OVERFLOW_STEPS, C_PREV_MANIFOLDS, C_STEP_HELD, C_TAIL_BODIES,
   JOINT_FLOATS, J_C0_ANG, J_C0_LIN, J_LAM_ANG, J_LAM_LIN, J_PEN_ANG, J_PEN_LIN, J_RA, J_RB, J_REST, J_REST_START,
   J_DIST_C0, J_DIST_LAMBDA, J_DIST_PENALTY, J_DIST_REST, J_DIST_STIFFNESS,
   K_LAM, K_PEN, K_RA, K_RB, MANIFOLD_WORDS, M_GEO, M_IDS, PARAM_WORDS,
@@ -101,6 +101,8 @@ export const COUNTER_RECORD = record(COUNTER_WORDS, {
   pairs: u32(C_PAIRS), contacts: u32(C_CONTACTS), prevContacts: u32(C_PREV_CONTACTS), overflow: u32(C_OVERFLOW),
   clashes: u32(C_CLASHES), numColors: u32(C_NUM_COLORS), manifolds: u32(C_MANIFOLDS), prevManifolds: u32(C_PREV_MANIFOLDS),
   tailBodies: u32(C_TAIL_BODIES), clashingColors: u32(C_CLASHING_COLORS, 2),
+  // Overflow guard (overflow-guard.ts): steps that overflowed and were held since creation, and whether this one is
+  overflowSteps: u32(C_OVERFLOW_STEPS), heldSteps: u32(C_HELD_STEPS), stepHeld: u32(C_STEP_HELD),
 });
 /** Kinematic targets (layout.ts TARGET_FLOATS): the frame's previous and current pose; prevPos.w the flags, pos.w the scalar lane (unused until D7). */
 export const TARGET_RECORD = record(TARGET_FLOATS, { prevPos: f32(TG_PREV_POS), prevRot: f32(TG_PREV_ROT), pos: f32(TG_POS), rot: f32(TG_ROT) });

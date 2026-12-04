@@ -128,12 +128,29 @@ const MAIN_FINGERPRINTS: Record<string, [string, number]> = {
   'particles, 8 storage buffers': ['51ecf07335b0989e9336b1c516482a44b4592fb2592d43f9a0e303e349c365c5', 4800],
 };
 
+/**
+ * 2026-12-03, STE-3695: a default World's log now includes the contact overflow guard (its module,
+ * layout, pipelines, held copies, bind group and passes); with contactOverflowGuard: false it still
+ * equals the origin/main baseline above, asserted beside these. Recorded on the STE-3695 branch.
+ */
+const GUARDED_FINGERPRINTS: Record<string, [string, number]> = {
+  'adaptive, 8 storage buffers': ['54167d1c1e0e0ec43bfca0dd8ea54fc76d62dab8756b088a6c3d94eb206f3c3b', 3020],
+  'adaptive, 9 storage buffers (native hulls)': ['56af9cd221a8bedb150d00f004b54d0dcd6f7c905c4f3980e74b94c39dc9e17e', 3025],
+  'fixed storage, 9 storage buffers': ['6c0232238f29e268f7b3fc6add1c1070fa21872cbfdb8550a3446de85fd943b3', 2964],
+  'particles, 8 storage buffers': ['a3b2a27dd3172f522f6ba9711458d88e922c6ac7e08bfea78fa63ee8cbb32369', 4907],
+};
+
 test('a World that never adds a capsule makes, writes, compiles and dispatches what origin/main did', async () => {
   for (const [name, [storage, extra]] of Object.entries(SCENARIOS)) {
-    const { log } = await noCapsuleWorld(storage, extra);
-    assert.deepEqual((await noCapsuleWorld(storage, extra)).log, log, `${name}: deterministic`);
+    // Without the overflow guard: origin/main's log exactly
+    const { log } = await noCapsuleWorld(storage, { ...extra, contactOverflowGuard: false });
+    assert.deepEqual((await noCapsuleWorld(storage, { ...extra, contactOverflowGuard: false })).log, log, `${name}: deterministic`);
     assert.deepEqual([sha(log.join('\n')), log.length], MAIN_FINGERPRINTS[name], name);
     assert.ok(log.some((line) => line.startsWith('module ') && line.includes('fn trace(')), `${name}: the raycast module is in the log`);
+    // The default World: the same, with the guard
+    const guarded = (await noCapsuleWorld(storage, extra)).log;
+    assert.deepEqual((await noCapsuleWorld(storage, extra)).log, guarded, `${name}, guarded: deterministic`);
+    assert.deepEqual([sha(guarded.join('\n')), guarded.length], GUARDED_FINGERPRINTS[name], `${name}, guarded`);
   }
 });
 
