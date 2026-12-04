@@ -1,0 +1,244 @@
+// Capsules (STE-3340, docs/SKELETON_COUPLING_DESIGN.md §3.3) on a recording fake device (the pattern of
+// tests/world-particles.test.ts; no GPU, no shader compilation):
+//   - a World that never adds a capsule makes, writes, compiles and dispatches exactly what origin/main
+//     (46a00a8) did, raycasts included: SHA-256 fingerprints of the whole recorded log of four
+//     scenarios, taken there before any capsule code existed;
+//   - the capsule variants of the contacts and raycast modules are compiled only when a capsule arrives.
+// GPU behaviour is in tests-gpu/capsules.gpu.test.ts.
+
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { test } from 'node:test';
+import { makeRaycastWGSL } from '../src/avbd3d/gpu/raycast.ts';
+import { GpuSolver3D } from '../src/avbd3d/gpu/solver.ts';
+import { contactsWGSL, makeCapsuleContactsWGSL } from '../src/avbd3d/gpu/wgsl-collision.ts';
+import { Rigid } from '../src/avbd3d/ref/body.ts';
+import { Capsule } from '../src/avbd3d/ref/capsule.ts';
+import { Solver } from '../src/avbd3d/ref/solver.ts';
+import { convexHull } from '../src/avbd3d/shapes.ts';
+import { World, type WorldOptions } from '../src/lib/world.ts';
+
+type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
+
+const g = globalThis as Any;
+g.GPUBufferUsage ??= { MAP_READ: 1, MAP_WRITE: 2, COPY_SRC: 4, COPY_DST: 8, INDEX: 16, VERTEX: 32, UNIFORM: 64, STORAGE: 128, INDIRECT: 256, QUERY_RESOLVE: 512 };
+g.GPUShaderStage ??= { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
+g.GPUMapMode ??= { READ: 1, WRITE: 2 };
+
+const LIMITS = { maxBufferSize: 2 ** 30, maxStorageBufferBindingSize: 2 ** 30, maxComputeWorkgroupsPerDimension: 65535, minUniformBufferOffsetAlignment: 256, maxUniformBufferBindingSize: 65536 };
+const sha = (text: string): string => createHash('sha256').update(text).digest('hex');
+
+/** Logs every buffer, write (with its bytes), module, layout, pipeline, bind group, clear and dispatch. */
+function fakeDevice(storage = 8) {
+  const log: string[] = [];
+  const modules: string[] = [];
+  const bytes = (data: Any, dOff = 0, size?: number) => {
+    const unit = ArrayBuffer.isView(data) ? (data as Any).BYTES_PER_ELEMENT ?? 1 : 1;
+    const u = ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : new Uint8Array(data);
+    return u.slice(dOff * unit, size === undefined ? undefined : (dOff + size) * unit);
+  };
+  const pass = {
+    setPipeline: (p: Any) => log.push(`pipe ${p.entryPoint}`),
+    setBindGroup: (i: number) => log.push(`group ${i}`),
+    dispatchWorkgroups: (x: number, y?: number) => log.push(`d ${x}${y === undefined ? '' : ` ${y}`}`),
+    dispatchWorkgroupsIndirect: (_b: unknown, o: number) => log.push(`i ${o}`),
+    writeTimestamp() {},
+    end() {},
+  };
+  const device: Any = {
+    limits: { maxStorageBuffersPerShaderStage: storage, ...LIMITS },
+    features: new Set<string>(),
+    lost: new Promise(() => undefined),
+    queue: {
+      writeBuffer(b: Any, off: number, data: Any, dOff?: number, size?: number) {
+        log.push(`w ${b.label} @${off} ${[...bytes(data, dOff, size)].join(',')}`);
+      },
+      submit() {},
+      onSubmittedWorkDone: () => Promise.resolve(),
+    },
+    createBuffer(d: GPUBufferDescriptor) {
+      log.push(`buf ${d.label} ${d.size} ${d.usage}`);
+      return { label: d.label ?? '', size: d.size, usage: d.usage, destroy() {}, getMappedRange: () => new ArrayBuffer(d.size), unmap() {}, mapAsync: () => new Promise(() => undefined) };
+    },
+    createBindGroupLayout: (d: Any) => (log.push(`layout ${d.label} ${JSON.stringify(d.entries)}`), { label: d.label ?? '', entries: [...d.entries] }),
+    createPipelineLayout: (d: Any) => ({ bindGroupLayouts: [...d.bindGroupLayouts] }),
+    createShaderModule: (d: Any) => (log.push(`module ${d.code}`), modules.push(d.code), { code: d.code }),
+    createComputePipeline: (d: Any) => {
+      log.push(`pipeline ${d.label} ${d.compute.entryPoint}`);
+      return { label: d.label, entryPoint: d.compute.entryPoint, module: d.compute.module, getBindGroupLayout: () => ({}) };
+    },
+    createBindGroup: (d: Any) => (log.push(`bind ${d.label ?? ''}`), {}),
+    createQuerySet: () => ({ destroy() {} }),
+    createCommandEncoder: () => ({
+      clearBuffer: (b: Any, o?: number, s?: number) => log.push(`clear ${b.label} ${o} ${s}`),
+      copyBufferToBuffer() {},
+      resolveQuerySet() {},
+      finish: () => ({}),
+      beginComputePass: (d: Any) => (log.push(`begin ${d?.label}`), pass),
+    }),
+    pushErrorScope() {},
+    popErrorScope: () => Promise.resolve(null),
+  };
+  return { device: device as GPUDevice, log, modules };
+}
+
+/**
+ * A World's life without capsules: boxes, a sphere, a hull, a joint, a kinematic move, raycasts (their
+ * module and dispatches; the fake device never resolves the readback), bare and reusing steps, the box
+ * witness on and off, a removal and a reuse of its slot, and particles when the World has a region.
+ */
+async function noCapsuleWorld(storage: number, extra: Partial<WorldOptions>) {
+  const f = fakeDevice(storage);
+  const world = await World.create({ device: f.device, maxBodies: 64, ...extra });
+  world.addBox({ size: [10, 1, 10], position: [0, -0.5, 0], fixed: true });
+  const boxes = [0, 1, 2].map((i) => world.addBox({ size: [0.5, 0.5, 0.5], position: [i * 0.6, 0.3, 0] })!);
+  world.addSphere({ radius: 0.2, position: [0, 1, 1] });
+  world.addHull({ points: [0, 0, 0, 0.4, 0, 0, 0, 0.4, 0, 0, 0, 0.4], position: [2, 1, 0] });
+  world.addJoint(boxes[0], boxes[1], { anchorA: [0.3, 0, 0], anchorB: [-0.3, 0, 0] });
+  const paddle = world.addBox({ size: [1, 0.2, 1], position: [3, 0.1, 0], fixed: true })!;
+  if (extra.maxParticles) world.addParticles({ positions: [0, 2, 0, 0.1, 2, 0], radius: 0.02 });
+  world.step();
+  void world.raycasts([{ origin: [0, 5, 0], direction: [0, -1, 0] }, { origin: [3, 5, 0], direction: [0, -1, 0], maxDistance: 2 }]);
+  paddle.moveTo([3.5, 0.1, 0]);
+  world.update(3 / 60);
+  world.step({ reuseManifolds: true });
+  world.solver.params.deepestBoxWitness = true;
+  world.step();
+  world.solver.params.deepestBoxWitness = false;
+  boxes[2].remove();
+  world.addBox({ size: [0.5, 0.5, 0.5], position: [0, 2, 0] });
+  world.update(2 / 60);
+  void world.raycast([0, 5, 0], [0, -1, 0]);
+  world.destroy();
+  return f;
+}
+
+const SCENARIOS: Record<string, [number, Partial<WorldOptions>]> = {
+  'adaptive, 8 storage buffers': [8, {}],
+  'adaptive, 9 storage buffers (native hulls)': [9, {}],
+  'fixed storage, 9 storage buffers': [9, { storage: { growth: 'fixed', pairs: 4096, contacts: 8192, manifolds: 4096, joints: 256, hullVec4s: 4096 } }],
+  'particles, 8 storage buffers': [8, { maxParticles: 16 }],
+};
+
+/** SHA-256 of each scenario's log joined by newlines, and its length, taken on origin/main at 46a00a8. */
+const MAIN_FINGERPRINTS: Record<string, [string, number]> = {
+  'adaptive, 8 storage buffers': ['adde7dbe3cd2892ad2ac8ab46584608951d7c067d2035f1eb2bca3258d36ac1e', 2913],
+  'adaptive, 9 storage buffers (native hulls)': ['bc9cdbc8d1acb4bbc994defe338c4a4787c42cd4aef84076883dcc172ed1d686', 2918],
+  'fixed storage, 9 storage buffers': ['ec7f3b3d0dc084b96bf19de1c361a89571fcc7e474b2744c770e5be4d4a793f4', 2936],
+  'particles, 8 storage buffers': ['51ecf07335b0989e9336b1c516482a44b4592fb2592d43f9a0e303e349c365c5', 4800],
+};
+
+test('a World that never adds a capsule makes, writes, compiles and dispatches what origin/main did', async () => {
+  for (const [name, [storage, extra]] of Object.entries(SCENARIOS)) {
+    const { log } = await noCapsuleWorld(storage, extra);
+    assert.deepEqual((await noCapsuleWorld(storage, extra)).log, log, `${name}: deterministic`);
+    assert.deepEqual([sha(log.join('\n')), log.length], MAIN_FINGERPRINTS[name], name);
+    assert.ok(log.some((line) => line.startsWith('module ') && line.includes('fn trace(')), `${name}: the raycast module is in the log`);
+  }
+});
+
+const CAPSULE_CODE = 'fn capsulePair(';
+const traceModules = (modules: string[]) => modules.filter((code) => code.includes('fn trace('));
+/** The most storage buffers any logged bind group layout declares. */
+const widestLayout = (log: string[]) => Math.max(...log.filter((l) => l.startsWith('layout ')).map((l) => (JSON.parse(l.slice(l.indexOf('['))) as Any[]).filter((e) => e.buffer && e.buffer.type !== 'uniform').length));
+
+test('the capsule contacts and raycast modules are compiled only once a capsule arrives', async () => {
+  for (const [storage, extra] of [[8, {}], [9, {}], [8, { maxParticles: 16 }]] as [number, Partial<WorldOptions>][]) {
+    const f = fakeDevice(storage);
+    const world = await World.create({ device: f.device, maxBodies: 32, ...extra });
+    world.addBox({ size: [10, 1, 10], position: [0, -0.5, 0], fixed: true });
+    world.addSphere({ radius: 0.2, position: [0, 1, 0] });
+    world.step();
+    void world.raycast([0, 5, 0], [0, -1, 0]);
+    assert.ok(!f.modules.some((code) => code.includes(CAPSULE_CODE)), 'no capsule code before a capsule');
+    assert.deepEqual(traceModules(f.modules), [makeRaycastWGSL(false)]);
+
+    const before = f.modules.length;
+    world.addCapsule({ radius: 0.1, halfLength: 0.3, position: [1, 1, 0] });
+    const added = f.modules.slice(before);
+    assert.equal(added.filter((code) => code.includes(CAPSULE_CODE)).length, 1, 'one capsule narrowphase on arrival');
+    assert.ok(added.includes(makeCapsuleContactsWGSL(false, false, false, Boolean(extra.maxParticles))), 'the plain capsule narrowphase (no hull body, so no hull module)');
+    world.step();
+    world.solver.params.deepestBoxWitness = true;
+    world.step();
+    world.solver.params.deepestBoxWitness = false;
+    assert.ok(f.modules.slice(before).includes(makeCapsuleContactsWGSL(false, false, true, Boolean(extra.maxParticles))), 'the witness capsule narrowphase');
+    void world.raycast([0, 5, 0], [0, -1, 0]);
+    assert.deepEqual(traceModules(f.modules), [makeRaycastWGSL(false), makeRaycastWGSL(true)]);
+    // A second capsule compiles no other capsule module; no binding is added
+    const settled = f.modules.length;
+    world.addCapsule({ radius: 0.1, halfLength: 0, position: [2, 1, 0] });
+    world.step();
+    void world.raycast([0, 5, 0], [0, -1, 0]);
+    assert.ok(!f.modules.slice(settled).some((code) => code.includes(CAPSULE_CODE) || code.includes('fn trace(')));
+    assert.ok(widestLayout(f.log) <= storage, `at most ${storage} storage buffers per layout`);
+    assert.equal(world.capabilities.capsules, true);
+    world.destroy();
+  }
+});
+
+test('capsules and native hulls refuse each other in either order, and removal lifts the refusal', async () => {
+  const world = await World.create({ device: fakeDevice(9).device, maxBodies: 16 });
+  assert.equal(world.solver.hulls, true);
+  const points = [0, 0, 0, 0.4, 0, 0, 0, 0.4, 0, 0, 0, 0.4];
+  const hull = world.addHull({ points })!;
+  assert.throws(() => world.addCapsule({ radius: 0.1, halfLength: 0.2 }), /capsule-hull pairs are not collided/);
+  hull.remove();
+  const capsule = world.addCapsule({ radius: 0.1, halfLength: 0.2 })!;
+  assert.throws(() => world.addHull({ points }), /capsule-hull pairs are not collided/);
+  capsule.remove();
+  world.addHull({ points });
+  world.destroy();
+  // The same for pool reservations (fixed storage)
+  const fixed = await World.create({ device: fakeDevice(9).device, maxBodies: 16, storage: { growth: 'fixed', pairs: 4096, contacts: 8192, manifolds: 4096, joints: 256, hullVec4s: 4096 } });
+  const reserved = fixed.reserveBodies(2, convexHull(points)) as Any;
+  assert.equal(typeof reserved, 'object');
+  assert.throws(() => fixed.addCapsule({ radius: 0.1, halfLength: 0.2 }), /capsule-hull pairs are not collided/);
+  fixed.destroy();
+  const pooled = await World.create({ device: fakeDevice(9).device, maxBodies: 16, storage: { growth: 'fixed', pairs: 4096, contacts: 8192, manifolds: 4096, joints: 256, hullVec4s: 4096 } });
+  pooled.addCapsule({ radius: 0.1, halfLength: 0.2 });
+  assert.throws(() => pooled.reserveBodies(2, convexHull(points)), /capsule-hull pairs are not collided/);
+  pooled.destroy();
+  // Without native hulls (8 storage buffers) a hull collides as its bounding box, and capsules join it
+  const boxed = await World.create({ device: fakeDevice(8).device, maxBodies: 16 });
+  assert.equal(boxed.solver.hulls, false);
+  boxed.addHull({ points });
+  boxed.addCapsule({ radius: 0.1, halfLength: 0.2 });
+  boxed.step();
+  boxed.destroy();
+});
+
+test('capsules are refused with a collision backend, with custom contact shaders and with SDF collisions', async () => {
+  const backend = { prepare() {}, encode() {}, destroy() {} } as Any;
+  const world = await World.create({ device: fakeDevice(8).device, maxBodies: 16 });
+  world.addCapsule({ radius: 0.1, halfLength: 0.2 });
+  world.step();
+  assert.throws(() => world.solver.setCollisionBackend(backend), /capsule/i);
+  await assert.rejects(world.enableSdfCollisions(), /capsule/i);
+  world.destroy();
+
+  const other = await World.create({ device: fakeDevice(8).device, maxBodies: 16 });
+  other.solver.setCollisionBackend(backend);
+  assert.throws(() => other.addCapsule({ radius: 0.1, halfLength: 0.2 }), /collision backend/);
+  assert.equal(other.capabilities.capsules, false);
+  other.destroy();
+
+  const scene = new Solver();
+  new Rigid(scene, [1, 1, 1], 1, 0.5, [0, 0, 0]);
+  const custom = new GpuSolver3D(fakeDevice().device, scene, { spatialSort: false, bodyCapacity: 8, hulls: false, shaders: { contacts: contactsWGSL } });
+  assert.throws(() => custom.prepareCapsules(), /built-in contact shaders/);
+  custom.destroy();
+  new Capsule(scene, 0.1, 0.2, 1, 0.5, [0, 0, 2]);
+  assert.throws(() => new GpuSolver3D(fakeDevice().device, scene, { spatialSort: false, bodyCapacity: 8, hulls: false, shaders: { contacts: contactsWGSL } }), /built-in contact shaders/);
+});
+
+test('addCapsule validates its radius and half length', async () => {
+  const world = await World.create({ device: fakeDevice(8).device, maxBodies: 16 });
+  for (const radius of [0, -1, NaN, Infinity, 3.5e38]) assert.throws(() => world.addCapsule({ radius, halfLength: 0.2 }), RangeError, `radius ${radius}`);
+  for (const halfLength of [-0.1, NaN, Infinity, 2e38]) assert.throws(() => world.addCapsule({ radius: 0.1, halfLength }), RangeError, `halfLength ${halfLength}`);
+  assert.equal(world.bodies.length, 0, 'nothing was added');
+  const capsule = world.addCapsule({ radius: 0.1, halfLength: 0, position: [0, 1, 0] })!;
+  assert.equal(capsule.shape, 'capsule');
+  assert.deepEqual(capsule.size, [0.2, 0.2, 0.2]);
+  world.destroy();
+});

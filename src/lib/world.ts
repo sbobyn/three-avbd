@@ -10,7 +10,7 @@ import type { SdfCollisionBridge } from '../avbd3d/gpu/sdf-bridge.ts';
 import * as THREE from 'three/webgpu';
 import { releaseStorageAttribute } from './storage.ts';
 import { bodyFields, copyBodyPatch, observedField, assignBodyPatch, type BodyField, type BodyPatch } from './body-commands.ts';
-import { checkBodyMaterial, checkBodySize, checkDamping, checkDelta, checkDt, checkEffectiveDamping, checkEffectiveGravity, checkGravity, checkGravityScale, checkIterations, checkMaxSubsteps, checkRadius, checkSensor, type BodyDamping, type DampingOptions } from './world-validation.ts';
+import { checkBodyMaterial, checkBodySize, checkDamping, checkDelta, checkDt, checkEffectiveDamping, checkEffectiveGravity, checkGravity, checkGravityScale, checkIterations, checkHalfLength, checkMaxSubsteps, checkRadius, checkSensor, type BodyDamping, type DampingOptions } from './world-validation.ts';
 import { deviceCapabilities, worldCapabilities, checkRequiredHulls, type WorldCapabilities } from './capabilities.ts';
 import { BodyReset } from '../avbd3d/gpu/body-reset.ts';
 import { BodyDisabledError, BodyLifecycleError, UnsupportedLifecycleError, checkEnabled, resetBodyPatch } from './lifecycle.ts';
@@ -20,12 +20,13 @@ import { COLOR_WG } from '../core/gpu-layout.ts';
 import { decodeJoint, type JointState } from '../avbd3d/gpu/joints.ts';
 import { checkBreakBend, GpuSolver3D, gpuParams3D, unitRotation, type GpuCounters3D, type GpuStepOptions } from '../avbd3d/gpu/solver.ts';
 import { Particle, Rigid } from '../avbd3d/ref/body.ts';
+import { Capsule } from '../avbd3d/ref/capsule.ts';
 import { Solver } from '../avbd3d/ref/solver.ts';
 import { convexHull, hull, type HullShape, sphere } from '../avbd3d/shapes.ts';
 import { BodyIds, RetiredBodies, assertOwner, sameReadStep, orderedEvents } from './identity.ts';
 import { BEGIN, ContactWatch } from './contacts.ts';
 import { addImpulse, noPush, Pusher, type Pushes } from './push.ts';
-import { type Ray, Raycaster } from '../avbd3d/gpu/raycast.ts';
+import { makeRaycastWGSL, type Ray, Raycaster } from '../avbd3d/gpu/raycast.ts';
 import { QuerySnapshot, checkSnapshotOptions, type QuerySnapshotOptions } from './query-snapshot.ts';
 import { resolveFixedStorage, StorageCapacityError, type FixedStoragePlan, type WorldStorageOptions } from '../avbd3d/gpu/storage-budget.ts';
 import { AnalyticField, type Field } from '../avbd3d/ref/sdf/shapes.ts';
@@ -134,6 +135,17 @@ export interface BoxOptions extends BodyOptions {
 
 export interface SphereOptions extends BodyOptions {
   radius: number;
+}
+
+/**
+ * A capsule (STE-3340): the points within `radius` of a segment along the body's local y axis, from
+ * -halfLength to +halfLength (0: a sphere's shape, still collided as a capsule). Its size is its
+ * bounding box, [2 radius, 2 (halfLength + radius), 2 radius]; mass and inertia are a solid cylinder's
+ * with two hemispherical caps.
+ */
+export interface CapsuleOptions extends BodyOptions {
+  radius: number;
+  halfLength: number;
 }
 
 /**
@@ -321,10 +333,10 @@ export class Body {
   readonly world: World;
   /** The body's slot in the GPU buffer (for custom shaders): stable for its life. */
   readonly index: number;
-  readonly shape: 'box' | 'sphere' | 'hull';
+  readonly shape: 'box' | 'sphere' | 'hull' | 'capsule';
   /** A hull body's shape (its vertices and faces in the body's own frame). */
   readonly hull: HullShape | null;
-  /** Full widths (a sphere's: its diameter on every axis; a hull's: its bounds on its principal axes). */
+  /** Full widths (a sphere's: its diameter on every axis; a hull's: its bounds on its principal axes; a capsule's: its bounding box, [2r, 2(h + r), 2r]). */
   readonly size: Vec3;
   readonly density: number;
   readonly massProperties?: Readonly<{ mass: number; moments: Readonly<Vec3> }>;
@@ -355,7 +367,7 @@ export class Body {
   owner: Reservation | null = null;
 
   /** @internal Made by World.addBox / addSphere. */
-  constructor(world: World, index: number, shape: 'box' | 'sphere' | 'hull', size: Vec3, options: BodyOptions, hullShape: HullShape | null = null) {
+  constructor(world: World, index: number, shape: 'box' | 'sphere' | 'hull' | 'capsule', size: Vec3, options: BodyOptions, hullShape: HullShape | null = null) {
     if (options.massProperties) {
       const { mass, moments } = options.massProperties;
       if (!Array.isArray(moments) || moments.length !== 3 || ![mass, ...moments].every(v => Math.fround(v) > 0 && Number.isFinite(Math.fround(v)))) throw new Error('Mass and principal moments must be finite and positive');
@@ -877,6 +889,8 @@ export class World {
   private readonly forces = new Map<Body, Pushes>();
   private readonly pusher: Pusher;
   private raycaster: Raycaster | null = null;
+  /** The capsule variant of the raycaster, made on the first raycast after a capsule (STE-3340). */
+  private capsuleRaycaster: Raycaster | null = null;
   /** The last readback of each body's record, and the write count it was issued at (-1: never read). */
   private readonly snapshot: Float32Array;
   private readonly readAt: Float64Array;
@@ -1101,6 +1115,7 @@ export class World {
     if (this.pendingWorldJoints.length || this.worldJoints.size) throw new Error('Remove world joints before enabling SDF collisions');
     if(this.fixed) throw new Error("SDF collisions need an adaptive-storage World: this one has storage.growth 'fixed'");
     if (this.maxParticles > 0 || this.maxTargets > 0) throw new Error('SDF collisions are not available in a World with particles (maxParticles) or kinematic targets (maxTargets): particles collide through the built-in narrowphase only');
+    if (this.liveCapsules()) throw new Error('SDF collisions do not collide capsules: remove them first (capsules collide through the built-in narrowphase only)');
     this.solver.assertBackendSwitchAllowed();
     await this.installSdfCollisions(bindings,params,broadphase);
   }
@@ -1231,6 +1246,20 @@ export class World {
   }
 
   /**
+   * Add a capsule (CapsuleOptions); null when the world is full. Collided exactly against boxes,
+   * spheres, particles and capsules by the capsule variant of the narrowphase, compiled here on the
+   * first capsule (a World that never adds one compiles nothing new). Refused, throwing before anything
+   * changes: with SDF collisions on or preparing, with a caller's contacts module or collision backend,
+   * and while a native hull is live or reserved (capsule-hull pairs are not collided: docs/API.md).
+   */
+  addCapsule(options: CapsuleOptions): Body | null {
+    this.assertLive('addCapsule');
+    const d = checkRadius(options.radius, 'addCapsule');
+    const h = checkHalfLength(options.halfLength, 'addCapsule');
+    return this.add('capsule', [d, 2 * h + d, d], options);
+  }
+
+  /**
    * Add a convex hull (of points, or a shape from convexHull); null when the world is full. It
    * collides as a hull where the device allows (World.hullsEnabled), else as its bounding box.
    */
@@ -1238,6 +1267,7 @@ export class World {
     this.assertLive('addHull');
     const shape = options.shape ?? (options.points ? convexHull(options.points) : null);
     if (!shape) throw new Error('addHull: no hull (pass a shape, or points that aren\'t flat or all in one place)');
+    if (this.solver.hulls && this.liveCapsules()) throw new Error('addHull: this World has live capsules, and capsule-hull pairs are not collided; remove the capsules first (docs/API.md "Capsules")');
     // The points' frame placed as asked (checked first); the body at the centre of mass, on the principal axes
     const pose = copyBodyPatch({ position: options.position, rotation: options.rotation });
     const q = pose.rotation ?? [0, 0, 0, 1];
@@ -1248,6 +1278,11 @@ export class World {
     const body = this.add('hull', shape.size, { ...options, position, rotation }, shape);
     if (body && this.capabilities.hullCollisions === 'box-fallback') this.warnOnce('hull-fallback', 'addHull: this GPUDevice supports only bounding-box hull collisions; use requireHulls: true to reject this fallback at World.create');
     return body;
+  }
+
+  /** A live capsule exists (capsules and native hulls are refused together). */
+  private liveCapsules(): boolean {
+    return this.slots.some((b) => b?.alive && b.shape === 'capsule');
   }
 
   /** Whether hulls collide as hulls (the device allows a ninth storage buffer per shader stage). */
@@ -1308,12 +1343,12 @@ export class World {
     } else if (active && hull && !this.solver.hulls) throw new Error('Native sensors cannot mix with fallback hulls');
   }
 
-  private add(shape: 'box' | 'sphere' | 'hull', size: Vec3, options: BodyOptions, hullShape: HullShape | null = null): Body | null {
+  private add(shape: 'box' | 'sphere' | 'hull' | 'capsule', size: Vec3, options: BodyOptions, hullShape: HullShape | null = null): Body | null {
     this.assertMutableTopology();
     if (options.enabled !== undefined) checkEnabled(options.enabled);
     if (options.enabled === false) this.assertLifecycle();
     // Everything checked (and copied) before a slot, an ID or a hull pin is taken
-    const what = shape === 'box' ? 'addBox' : shape === 'sphere' ? 'addSphere' : 'addHull';
+    const what = shape === 'box' ? 'addBox' : shape === 'sphere' ? 'addSphere' : shape === 'hull' ? 'addHull' : 'addCapsule';
     size = checkBodySize(size, what);
     checkBodyMaterial(options, what);
     if (options.gravityScale !== undefined) this.checkGravityScale(options.gravityScale, what);
@@ -1331,6 +1366,7 @@ export class World {
     const index = this.free.length ? this.free[this.free.length - 1] : this.solver.bodyCount + this.appends.length;
     if (index >= this.maxBodies) return null;
     if (this.bodyIds.remaining < 1) throw new Error('Body lifetime IDs exhausted');
+    if (shape === 'capsule') this.prepareCapsules();
     // Obtain the solver's exact capacity error before activating sensor resources.
     if (this.fixed && hullShape && this.solver.hulls && !this.solver.canPinHull(hullShape)) this.solver.pinHull(hullShape);
     this.prepareSensor(sensor, shape === 'hull');
@@ -1348,6 +1384,20 @@ export class World {
     if (this.free.length) this.free.pop();
     this.occupy(body);
     return body;
+  }
+
+  /**
+   * Refusals of a first or further capsule, then the capsule narrowphase compiled now (once), so the
+   * flush that uploads the capsule cannot fail on it. Throws before any slot or ID is taken.
+   */
+  private prepareCapsules(): void {
+    if (this.sdfState !== 'off') throw new Error('addCapsule: SDF collisions do not collide capsules; disable them first');
+    if (this.solver.activeCollisionBackend) throw new Error('addCapsule: capsules collide only through the built-in narrowphase, not a collision backend');
+    if (this.solver.customShaders) throw new Error('addCapsule: capsules need the built-in shaders (this World was made with custom shaders)');
+    if (this.solver.hulls && (this.slots.some((b) => b?.alive && b.shape === 'hull') || [...this.reservations].some((r) => r.state === 'active' && r.hull))) {
+      throw new Error('addCapsule: this World has live or reserved native hulls, and capsule-hull pairs are not collided; remove them first (docs/API.md "Capsules")');
+    }
+    this.solver.prepareCapsules();
   }
 
   /** Put a new body in its (free) slot: its full record, filters and report word go next flush. */
@@ -1395,6 +1445,7 @@ export class World {
     if (!this.fixed) return 'fixed-storage-required';
     if (this.sdfState !== 'off' || this.solver.activeCollisionBackend || this.solver.customShaders) return 'unsupported-backend';
     if (hull && !this.solver.hulls) return 'resource-limit';
+    if (hull && this.liveCapsules()) throw new Error('BodyPool.create: this World has live capsules, and capsule-hull pairs are not collided; remove the capsules first (docs/API.md "Capsules")');
     // Hull room held by removed bodies' records is freed when their parking writes are flushed
     if (!sensor && !this.solver.nativeSensorsActive && hull && !this.solver.canPinHull(hull)) this.flush();
     const tail = this.maxBodies - (this.solver.bodyCount + this.appends.length);
@@ -2861,6 +2912,7 @@ export class World {
     const r =
       parked ? new Rigid(this.scratch, [0.1, 0.1, 0.1], 0, 0, position)
       : body.shape === 'sphere' ? sphere(this.scratch, body.size[0] / 2, density, body.friction, position, velocity)
+      : body.shape === 'capsule' ? new Capsule(this.scratch, body.size[0] / 2, Math.max(body.size[1] / 2 - body.size[0] / 2, 0), density, body.friction, position, rotation, velocity)
       : body.solverHull ? hull(this.scratch, body.solverHull, density, body.friction, position, rotation, velocity)
       : new Rigid(this.scratch, body.size, density, body.friction, position, velocity);
     if (!parked && !fixed && body.massProperties) {
@@ -2898,8 +2950,10 @@ export class World {
     // A slot can be removed/reused while the query readback is pending.
     const queriedBodies=this.slots.slice(0,this.solver.bodyCount);
     const ignored = (options.ignore ?? []).filter(b => b.alive && queriedBodies[b.index] === b).map(b => b.index);
-    if(!this.sdfBridge) this.raycaster ??= new Raycaster(this.device);
-    const raw = await (this.sdfBridge ? this.sdfBridge.raycasts(rays, ignored, options.collidesWith ?? 0xffffffff) : this.raycaster!.cast(
+    // A World that has had a capsule casts with the capsule variant (made once); others with the module they always used
+    let caster: Raycaster | null = null;
+    if (!this.sdfBridge) caster = this.solver.hasCapsules ? (this.capsuleRaycaster ??= new Raycaster(this.device, makeRaycastWGSL(true))) : (this.raycaster ??= new Raycaster(this.device));
+    const raw = await (this.sdfBridge ? this.sdfBridge.raycasts(rays, ignored, options.collidesWith ?? 0xffffffff) : caster!.cast(
       this.solver.bodyBuffer,
       this.solver.hullStorage,
       this.solver.filterStorage,

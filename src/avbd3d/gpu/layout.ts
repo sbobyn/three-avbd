@@ -157,6 +157,14 @@ export const SHAPE_HULL = 3;
  * never with another particle (D1-5: the particle variants of the broadphase and contacts modules).
  */
 export const SHAPE_PARTICLE = -1;
+/**
+ * A capsule (STE-3340, docs/SKELETON_COUPLING_DESIGN.md §3.3; ../ref/capsule.ts): radius r = size.x / 2,
+ * axis local y, half segment h = size.y / 2 - r, size.z = 2r (size is its bounding box) and moment.w its
+ * bounding radius h + r. Only the capsule variants of the contacts and raycast modules know it
+ * (./wgsl-capsule.ts, compiled when a solver first has one); the broadphase tests its bounding box. Not in
+ * PRELUDE_3D, so modules of solvers without capsules are unchanged.
+ */
+export const SHAPE_CAPSULE = -2;
 
 export const T_JOINT = 1;
 export const T_SPRING = 2;

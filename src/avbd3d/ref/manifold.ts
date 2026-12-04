@@ -3,6 +3,7 @@
 // the manifold basis, with Taylor-expanded constraints (Sec. 4) and a friction cone.
 
 import { COLLISION_MARGIN, Force, PENALTY_MAX, PENALTY_MIN, STICK_THRESH, type BodySystem, type Rigid } from './body.ts';
+import { isCapsule } from './capsule.ts';
 import { collide } from './collide.ts';
 import {
   addm,
@@ -83,6 +84,11 @@ export class Manifold extends Force {
   /** Rows: normal (pointing from B to A), then the two tangents. */
   readonly basis = mat3();
   friction = 0;
+  /**
+   * A pair with a capsule (./capsule.ts, not in the demo): lever arms at the step-start rotation and no
+   * kept anchors, as the GPU does for sphere and capsule contacts. False for every pair of the demo's.
+   */
+  private rolling = false;
 
   constructor(solver: Solver, bodyA: Rigid, bodyB: Rigid) {
     super(solver, bodyA, bodyB);
@@ -97,6 +103,8 @@ export class Manifold extends Force {
     const bodyB = this.bodyB;
     const { solver } = this;
     this.friction = Math.sqrt(bodyA.friction * bodyB.friction);
+    this.rolling = isCapsule(bodyA) || isCapsule(bodyB);
+    const keep = !this.rolling;
 
     // New contacts; carry over state from the previous step by matching feature keys
     const old = this.contacts;
@@ -106,8 +114,8 @@ export class Manifold extends Force {
       // Keep the old anchors only while static friction held them in place
       return {
         feature: c.feature,
-        rA: prev.stick ? prev.rA : c.rA,
-        rB: prev.stick ? prev.rB : c.rB,
+        rA: prev.stick && keep ? prev.rA : c.rA,
+        rB: prev.stick && keep ? prev.rB : c.rB,
         C0: vec3(),
         penalty: prev.penalty.slice(),
         lambda: prev.lambda.slice(),
@@ -147,8 +155,8 @@ export class Manifold extends Force {
     const bodyA = this.bodyA!;
     const bodyB = this.bodyB;
     const basis = this.basis;
-    rotate(rAWorld, bodyA.positionAng, c.rA);
-    rotate(rBWorld, bodyB.positionAng, c.rB);
+    rotate(rAWorld, this.rolling ? bodyA.initialAng : bodyA.positionAng, c.rA);
+    rotate(rBWorld, this.rolling ? bodyB.initialAng : bodyB.positionAng, c.rB);
 
     // Taylor series approximation of C(x) (Sec. 4)
     negm(jBLin, basis);
