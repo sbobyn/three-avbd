@@ -71,7 +71,8 @@ flowchart TD
   GeoBuf --> Walk["wgsl-mesh.ts BVH walk (WC-3)"]
   Solver --> GeoBuf
   Collision -. "first static mesh: routing broadphase (WC-4)" .-> GeoPairs["Geometry pairs, top of the pair buffer"]
-  GeoPairs --> GeoContacts["geometryContacts: walk + sphere/particle-triangle (+ capsule-triangle variant, WC-5), staging buffer"]
+  GeoPairs --> GeoContacts["geometryContacts: walk + sphere/particle-triangle (+ capsule-triangle variant, WC-5; box/hull-triangle variants, WC-6), staging buffer"]
+  Poly["wgsl-geometry-poly.ts: shape-box filter, box/hull SAT and slots (WC-6)"] --> GeoContacts
   Walk --> GeoContacts
   GeoContacts --> Emit["emitStaged on the contacts layout: manifolds, warm start"]
   Emit --> Guard
@@ -324,7 +325,7 @@ flowchart TD
   [`solver-storage.ts`](../src/avbd3d/gpu/solver-storage.ts), outside the buffer descriptor. Raycasts use the
   geometry variant of [`raycast.ts`](../src/avbd3d/gpu/raycast.ts) (both sides). `capabilities.staticMeshes`.
   Refused: fixed storage, sensors, SDF, a collision backend, custom contact shaders; boxes, hulls and capsules
-  do not collide with meshes yet (one warning). A World without a mesh compiles, writes and dispatches what it
+  did not collide with meshes yet (one warning; capsules since WC-5, boxes and hulls since WC-6, warning removed). A World without a mesh compiles, writes and dispatches what it
   did ([`tests/mesh-variant.test.ts`](../tests/mesh-variant.test.ts)); GPU cases 2-6 in
   [`tests-gpu/static-mesh.gpu.test.ts`](../tests-gpu/static-mesh.gpu.test.ts).
 - **Capsules against static meshes (WC-5, 2026-12-03, STE-3343, §1.3-§1.5; source branch `ste-3343-capsule-mesh`
@@ -339,6 +340,20 @@ flowchart TD
   unchanged, and a mesh World without capsules compiles WC-4's modules byte for byte (SHA-256 pinned in
   [`tests/mesh-variant.test.ts`](../tests/mesh-variant.test.ts)). GPU cases in
   [`tests-gpu/capsule-mesh.gpu.test.ts`](../tests-gpu/capsule-mesh.gpu.test.ts).
+- **Boxes and hulls against static meshes (WC-6, 2026-12-04, STE-3343, §1.3-§1.6; source branch
+  `ste-3343-box-hull-mesh` on `main` at `9ec4ee3`):** [`wgsl-geometry-poly.ts`](../src/avbd3d/gpu/wgsl-geometry-poly.ts)
+  (`makePolyTriangleWGSL`, `polyContacts`, `makePolyBranchWGSL`) adds box and native-hull triangles to
+  `geometryContacts`: per pair, in the shape's own frame, SAT over the triangle's normal, the shape's faces and
+  shape-edge × triangle-edge pairs whose Gauss-map arcs cross (every edge separates, only active edges are
+  contact features), the face bias rule, clipping, then up to 4 slots by normal of 4 extremes and the deepest
+  point. `makeGeometryContactsWGSL(capsules, boxes, hulls)` compiles the variant the solver needs: the solver
+  calls `CollisionStage.useGeometryShapes(boxes, hulls)` from `pack` when a dynamic box or hull is packed, which
+  recompiles only the `geometryContacts` pipeline (same 5-buffer layout) once a mesh exists, either order. The
+  walk queries the shape's own box turned into the mesh's frame and `GEOMETRY_OBB_WGSL`'s `obbTouches` drops
+  candidates that miss the box before they count toward the 64-triangle cap, for capsules too (the capsule
+  variant's text changed; the plain mesh module did not, SHA-256 pinned). `emitStaged`, the args kernels and the
+  routing broadphase are unchanged. GPU cases in
+  [`tests-gpu/box-hull-mesh.gpu.test.ts`](../tests-gpu/box-hull-mesh.gpu.test.ts).
 - **Rendering and observations:** [`BodyMesh`](../src/lib/mesh.ts) reads solver-backed
   storage with the same renderer/device; `ParticleMesh` and (D3-1, 2026-12-03) `ClothMesh` read
   the particle region's records the same way. Contact events and raycasts cross the asynchronous
@@ -2365,26 +2380,29 @@ level.cook;    // { triangles, welded, degenerate, duplicate, boundaryEdges, act
 ```
 
 - **What collides:** spheres, capsules (since WC-5, 2026-12-03, branch `ste-3343-capsule-mesh` on `main` at
-  `4f90688`) and particles, against every triangle (face, edge and vertex regions; seams between flat triangles
+  `4f90688`), boxes and hulls (since WC-6, 2026-12-04, branch `ste-3343-box-hull-mesh` on `main` at `9ec4ee3`)
+  and particles, against every triangle (face, edge and vertex regions; seams between flat triangles
   never tilt a contact, so a ball or a capsule rolls and slides over a triangulated floor as over one box). A
   capsule lying on a face has two contacts (the ends of its part over the triangle), along an active edge it is
   parallel to, two; else one; a capsule across many triangles keeps its two extreme points per normal.
-  Boxes and hulls do **not** collide with meshes yet (WC-6): adding a dynamic one with a mesh warns once.
+  A box or hull keeps up to 4 points per normal (its extremes, and its deepest point when that is 1e-4 m
+  deeper than them); on an 8-buffer device a hull collides as its box, as everywhere else. Compounds are refused
+  (WC-10).
   Raycasts hit meshes from both sides. Query snapshots refuse a World with a mesh (no query kernel yet).
   A ball can touch a mesh with up to four manifolds (one per normal); contact events still report one `begin`
   per pair and step.
-- **One-sided:** a sphere or capsule whose centre is behind a triangle by more than min(radius, 10 cm) passes
-  through it, and lands on its front if it rises past it; `doubleSided` collides from both sides.
+- **One-sided:** a sphere or capsule whose centre is behind a triangle by more than min(radius, 10 cm), or a box
+  or hull whose centre is behind it by more than min(smallest half extent, 10 cm), passes through it, and lands on its front if it rises past it; `doubleSided` collides from both sides.
 - **The body** is fixed and sits at the centre of the mesh's box (`level.position`), not at the geometry's own
-  origin. `moveTo`, `setFixed`, `setSensor(true)` and the sensor and mass options throw; `remove()` frees its
-  record.
+  origin. `moveTo` (kinematic meshes are WC-11), `setFixed`, `setSensor(true)` and the sensor and mass options
+  throw; `remove()` frees its record.
 - **Refused (throws, changing nothing):** fixed storage (`capabilities.staticMeshes` is false there), SDF
   collisions, a collision backend, custom contact shaders, a World with sensors, non-finite positions, no
   triangles left after cleaning, more than 2²¹ triangles.
 - **Cost:** the first mesh compiles four small modules and a staging buffer (288 B a geometry manifold, grown
   like contact storage); a World that never adds one compiles, writes and dispatches exactly what it did. A mesh
-  and a capsule together compile one more module (the capsule variant of `geometryContacts`, either order); a
-  mesh World without capsules compiles exactly WC-4's.
+  and a dynamic capsule, box or hull together compile one more module (a variant of `geometryContacts`, either
+  order, again when another of those kinds arrives); a mesh World without them compiles exactly WC-4's.
   Measured on the M4 Max only: [FINDINGS](FINDINGS.md) "Static meshes".
 
 ### Compounds, CPU side (WC-9, 2026-12-03, STE-3341)

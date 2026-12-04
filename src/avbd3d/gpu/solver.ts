@@ -1604,7 +1604,7 @@ ${particleArgs}    ` }),
         return { mass: Math.fround(b.mass), moments: [0, 0, 0], nativeShape: 'unsupported', sensorProofEligible: false, radius: b.radius, dynamic: b.mass > 0, sphere: false, size: [b.size[0], b.size[1], b.size[2]] };
       }
       // Masked commands upload no shape lane: retain the actual GPU geometry and hull lease.
-      if (current) return { ...current, mass: Math.fround(b.mass), moments: Array.from(b.moment, Math.fround), dynamic: b.mass > 0 };
+      if (current) return this.noteMeshShape({ ...current, mass: Math.fround(b.mass), moments: Array.from(b.moment, Math.fround), dynamic: b.mass > 0 });
       const sphere = isSphere(b);
       const geometry = geometryOf(b);
       if (geometry !== undefined) {
@@ -1624,7 +1624,7 @@ ${particleArgs}    ` }),
       if (old && old !== shape) this.releaseHull(old);
       const hullAt = shape ? (old === shape ? this.hullSlots.get(shape)!.offset : this.acquireHull(shape)) : -1;
       f[o + B_ANGVEL + 3] = sphere ? SHAPE_SPHERE : hullAt >= 0 ? SHAPE_HULL + hullAt : isSail(b) ? SHAPE_SAIL : SHAPE_BOX;
-      return { mass: Math.fround(b.mass), moments: Array.from(b.moment, Math.fround), nativeShape: this.nativeShape(b), sensorProofEligible: this.sensorProof && b.mass === 0 && !sphere && !hullOf(b) && !isSail(b) && [...b.velocityLin, ...b.velocityAng].every(v => v === 0), radius: b.radius, dynamic: b.mass > 0, sphere, size: [b.size[0], b.size[1], b.size[2]], hull: shape };
+      return this.noteMeshShape({ mass: Math.fround(b.mass), moments: Array.from(b.moment, Math.fround), nativeShape: this.nativeShape(b), sensorProofEligible: this.sensorProof && b.mass === 0 && !sphere && !hullOf(b) && !isSail(b) && [...b.velocityLin, ...b.velocityAng].every(v => v === 0), radius: b.radius, dynamic: b.mass > 0, sphere, size: [b.size[0], b.size[1], b.size[2]], hull: shape });
     }
   }
 
@@ -2705,6 +2705,16 @@ ${particleArgs}    ` }),
     this.collision.useGeometry();
     this.storage.allocateStaging(INITIAL_STAGING);
     if (this.storage.contactBuffers) this.collision.bind();
+  }
+
+  /**
+   * A dynamic box (or sail) or native hull collides with static meshes through geometryContacts' WC-6 variants
+   * (STE-3343): recorded here, compiled once the solver also has a mesh (CollisionStage3D.useGeometryShapes).
+   * Fixed boxes (floors, walls) never need them.
+   */
+  private noteMeshShape(info: BodyInfo): BodyInfo {
+    if (info.dynamic && !info.sphere && !info.capsule && !info.geometry) this.collision.useGeometryShapes(!info.hull, !!info.hull);
+    return info;
   }
 
   private useCapsules(): void {

@@ -7,7 +7,8 @@
 //                     ordinary narrowphase never reads a geometry slot (the two regions met: pairs overflow);
 //   geometryContacts  (geometry layout, one thread a geometry pair): the BVH walk (wgsl-mesh.ts), sphere and
 //                     particle against each candidate triangle (capsules in the variant compiled once the solver
-//                     has them, WC-5; boxes and hulls: WC-6), one-sided triangles,
+//                     has them, WC-5; dynamic boxes and hulls in theirs, WC-6, ./wgsl-geometry-poly.ts),
+//                     one-sided triangles,
 //                     active edges, up to GEOMETRY_SLOTS manifolds a pair by normal, written to the staging
 //                     buffer as world-space points;
 //   stagedArgs        (args layout, 1 thread): the staged manifolds' dispatch;
@@ -33,6 +34,7 @@ import { GEOMETRY_KIND, MESH_FLAG_DOUBLE_SIDED } from './geometry-buffer.ts';
 import { CAPSULE_PARALLEL } from '../ref/capsule.ts';
 import { C_GEOMETRY_PAIRS, C_STAGED, OVERFLOW_GEOMETRY, PRELUDE_3D, SHAPE_CAPSULE, SHAPE_GEOMETRY, SHAPE_PARTICLE } from './layout.ts';
 import { CLOSEST_SEGMENT_PARAMS_WGSL } from './wgsl-capsule.ts';
+import { GEOMETRY_OBB_WGSL, makePolyBranchWGSL, makePolyTriangleWGSL } from './wgsl-geometry-poly.ts';
 import { makeMeshWalkWGSL } from './wgsl-mesh.ts';
 
 /** Vec4s a staged manifold takes: two of header, two per point. */
@@ -302,17 +304,25 @@ fn capsuleContacts(pr: vec2u, m: u32, o: u32) {
   var slots = 0u;
   var report = 0u;
   var tested = 0u;
+  // The capsule's own box (WC-6): candidates of the walk's axis-aligned box that miss it are neither tested nor counted
+  let toCapsule = qconj(qmul(qconj(qm), bodies[o].rot));
+  let pc = p0 + d * 0.5;
+  let he = obbPad(vec3f(r, halfLength + r, r));
   var walk = meshBoxWalk(h, min(p0, p0 + d) - vec3f(r), max(p0, p0 + d) + vec3f(r));
   loop {
     let t = meshNextInBox(&walk);
     if (t == MESH_DONE) { break; }
+    let tv = meshTriangle(&walk, t);
+    let ta = meshVertex(&walk, tv.x);
+    let tb = meshVertex(&walk, tv.y);
+    let tc = meshVertex(&walk, tv.z);
+    if (!obbTouches(qrotate(toCapsule, ta - pc), qrotate(toCapsule, tb - pc), qrotate(toCapsule, tc - pc), he)) { continue; }
     if (tested >= GEOMETRY_TRIANGLE_CAP) {
       report |= STAGED_TRIANGLE_CAP;
       break;
     }
     tested += 1u;
-    let tv = meshTriangle(&walk, t);
-    let hit = capsuleTriangle(p0, d, r, thickness, meshVertex(&walk, tv.x), meshVertex(&walk, tv.y), meshVertex(&walk, tv.z), tv.w, meshDouble);
+    let hit = capsuleTriangle(p0, d, r, thickness, ta, tb, tc, tv.w, meshDouble);
     if (hit.count == 0u) { continue; }
     // The slot of the nearest normal; a new one past the merge angle while there is room
     var best = 0u;
@@ -387,9 +397,10 @@ const CAPSULE_BRANCH = `  // Capsules (WC-5): their own walk, triangle test and 
 /**
  * geometryContacts: params (uniform), bodies, pairs, geometry (read), staging, counters (read-write). With
  * `capsules` (a solver that has capsules as well as a mesh, STE-3343 WC-5), capsules collide too
- * (CAPSULE_TRIANGLE_WGSL); without, the text is the WC-4 module's, byte for byte.
+ * (CAPSULE_TRIANGLE_WGSL); with `boxes` (dynamic boxes or sails) or `hulls` (dynamic native hulls), those do
+ * (WC-6, ./wgsl-geometry-poly.ts). Without any, the text is the WC-4 module's, byte for byte.
  */
-export const makeGeometryContactsWGSL = (capsules = false): string => /* wgsl */ `
+export const makeGeometryContactsWGSL = (capsules = false, boxes = false, hulls = false): string => /* wgsl */ `
 ${PRELUDE_3D}${CONSTANTS}
 const MESH_KIND = ${GEOMETRY_KIND.MESH}u;
 const MESH_FLAG_DOUBLE_SIDED = ${MESH_FLAG_DOUBLE_SIDED}u;
@@ -497,7 +508,7 @@ fn sphereTriangle(p: vec3f, R: f32, thickness: f32, a: vec3f, b: vec3f, c: vec3f
   return out;
 }
 
-${capsules ? CAPSULE_TRIANGLE_WGSL : ''}@compute @workgroup_size(64)
+${capsules || boxes || hulls ? GEOMETRY_OBB_WGSL : ''}${capsules ? CAPSULE_TRIANGLE_WGSL : ''}${boxes || hulls ? makePolyTriangleWGSL(hulls, GEOMETRY_SLOTS) : ''}@compute @workgroup_size(64)
 fn geometryContacts(@builtin(global_invocation_id) gid: vec3u) {
   let cap = params.pairCapacity;
   let k = gid.x;
@@ -510,7 +521,7 @@ fn geometryContacts(@builtin(global_invocation_id) gid: vec3u) {
   let o = select(pr.x, pr.y, ga);
   let shape = bodies[o].angVel.w;
   let particle = shape == SHAPE_PARTICLE;
-${capsules ? CAPSULE_BRANCH : ''}  // Spheres and particles only (capsules, boxes and hulls against meshes: WC-5, WC-6)
+${capsules ? CAPSULE_BRANCH : ''}${boxes || hulls ? makePolyBranchWGSL(boxes, hulls) : ''}  // Spheres and particles only (capsules, boxes and hulls against meshes: WC-5, WC-6)
   if (!(shape == SHAPE_SPHERE || particle)) { return; }
   let h = u32(SHAPE_GEOMETRY - bodies[m].angVel.w + 0.5);
   let h1 = geometry[h + 1u];

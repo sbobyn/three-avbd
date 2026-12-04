@@ -121,6 +121,9 @@ export class CollisionStage3D {
   private witness = false;
   /** The geometry path is compiled (useGeometry): the routing broadphase, geometryContacts, its args and emitStaged. */
   private geometryShaders = false;
+  /** Dynamic boxes (and sails) and native hulls collide with meshes: geometryContacts' WC-6 variants (useGeometryShapes). */
+  private geometryBoxes = false;
+  private geometryHulls = false;
   /** The geometry layouts (geometryContacts; the two args kernels), made by useGeometry. */
   private geometryLayouts: { geometry: GPUBindGroupLayout; args: GPUBindGroupLayout } | null = null;
   /** Their groups, and emitStaged's per contact parity on the contacts layout; remade by bind. */
@@ -246,7 +249,7 @@ export class CollisionStage3D {
       const witnessNarrowphase = this.witness ? this.makeNarrowphase(this.contactsCode(this.hullShaders, this.sensorContacts, true)) : null;
       // With static meshes, geometryContacts' capsule variant too (STE-3343 WC-5)
       if (this.geometryLayouts) {
-        const geometry = d.createShaderModule({ code: makeGeometryContactsWGSL(true) });
+        const geometry = d.createShaderModule({ code: makeGeometryContactsWGSL(true, this.geometryBoxes, this.geometryHulls) });
         const geometryLayout = d.createPipelineLayout({ bindGroupLayouts: [this.geometryLayouts.geometry] });
         pipes.geometryContacts = d.createComputePipeline({ label: 'geometryContacts', layout: geometryLayout, compute: { module: geometry, entryPoint: 'geometryContacts' } });
       }
@@ -307,7 +310,7 @@ export class CollisionStage3D {
   /**
    * Compile the geometry path on the first geometry body (STE-3343 WC-4, ./wgsl-geometry.ts): the routing
    * broadphase variant (over the current particle and speculative choices), geometryContacts (its capsule
-   * variant once the solver has capsules, WC-5) and the
+   * variant once the solver has capsules, WC-5; with dynamic boxes and hulls, WC-6) and the
    * geometry args kernels on two new layouts, and emitStaged on the contacts layout. The contacts module
    * is not touched. Made before anything is adopted, so a throw leaves the stage as it was; follow with
    * bind once the storage has its staging buffer. A caller's contacts module refuses it.
@@ -330,11 +333,35 @@ export class CollisionStage3D {
     const layouts = { geometry: layout('geometry contacts 3d', [U, R, R, R, W, W]), args: layout('geometry args 3d', [U, W, W]) };
     make(makeBroadphaseWGSL(this.particles, this.speculativeShaders, true), this.layouts.broad, ['beginFrame', 'gridCount', 'gridScatter', 'findPairs', 'findFixedLarge']);
     make(geometryArgsWGSL, layouts.args, ['geometryPairArgs', 'stagedArgs']);
-    make(makeGeometryContactsWGSL(this.capsuleShaders), layouts.geometry, ['geometryContacts']);
+    make(makeGeometryContactsWGSL(this.capsuleShaders, this.geometryBoxes, this.geometryHulls), layouts.geometry, ['geometryContacts']);
     make(emitStagedWGSL, this.layouts.contacts, ['emitStaged']);
     Object.assign(this.pipes, pipes);
     this.geometryLayouts = layouts;
     this.geometryShaders = true;
+  }
+
+  /** Whether geometryContacts collides dynamic boxes and native hulls (from the first of each in the solver on). */
+  get geometryShapes(): { boxes: boolean; hulls: boolean } {
+    return { boxes: this.geometryBoxes, hulls: this.geometryHulls };
+  }
+
+  /**
+   * Record that the solver has dynamic boxes (or sails) or native hulls (STE-3343 WC-6, ./wgsl-geometry-poly.ts).
+   * With the geometry path compiled, geometryContacts is remade with their code (made before it is adopted, so a
+   * throw leaves the stage as it was); without, nothing is compiled now and useGeometry includes it. Never undone.
+   */
+  useGeometryShapes(boxes: boolean, hulls: boolean): void {
+    const b = this.geometryBoxes || boxes;
+    const h = this.geometryHulls || hulls;
+    if (b === this.geometryBoxes && h === this.geometryHulls) return;
+    if (this.geometryLayouts) {
+      const d = this.device;
+      const module = d.createShaderModule({ code: makeGeometryContactsWGSL(this.capsuleShaders, b, h) });
+      const layout = d.createPipelineLayout({ bindGroupLayouts: [this.geometryLayouts.geometry] });
+      this.pipes.geometryContacts = d.createComputePipeline({ label: 'geometryContacts', layout, compute: { module, entryPoint: 'geometryContacts' } });
+    }
+    this.geometryBoxes = b;
+    this.geometryHulls = h;
   }
 
   /** Compile the hull narrowphase on the first hull (never over a caller's contacts module). */
