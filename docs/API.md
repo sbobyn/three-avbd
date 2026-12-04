@@ -50,6 +50,7 @@ flowchart TD
   Solver --> SDF
   Collision --> Guard[Overflow guard: count, or hold the step until storage grows]
   Guard --> Solve[GPU adjacency, coloring, primal / dual iterations]
+  Commands -. "WorldOptions.particleIterations, 2026-12-04 STE-3653: split duals compiled at the first unequal step" .-> Solve
   Solve -. opt-in GpuSolverOptions.islands .-> Islands[Island labels diagnostic: union-find passes, readIslands]
   Solver -. opt-in GpuSolverOptions.sleep, 2026-12-03 S3 .-> Sleep[Island sleeping: wake, park and probe passes; readSleep, wake, setAllowSleep]
   Sleep --> Collision
@@ -283,6 +284,15 @@ flowchart TD
   particle's radius when exactly one body is a particle) and appends that function with the fraction as a constant;
   no binding, layout, buffer, Params word or solve module changes, and a solver or World without it compiles what it
   did (`tests/particle-margin-variant.test.ts`; the default Worlds' fingerprints in `tests/capsule-variant.test.ts`).
+  Since STE-3653 (2026-12-04, source branch `ste-3653-split-iterations` from `main` at `bfee84a`) opt-in
+  `particleIterations` (`WorldOptions`, `World.particleIterations`, `GpuSolver3D.particleIterations`; particle solvers
+  only) changes only `SolveStage3D.encode`: with a count unequal to `iterations` the loop runs the larger, an
+  iteration past the rigid count encodes the particle primal passes and `dualParticleRows`, one past the particle
+  count the rigid primal, the rigid sparse tail and `dualRigidRows`. The two duals
+  ([`wgsl-split-iterations.ts`](../src/avbd3d/gpu/wgsl-split-iterations.ts)) update only the rows with a dynamic body
+  of that iteration's kind; they live in a second module made from the current solve module's text plus that WGSL,
+  lazily at the first unequal step and again after a recompile. No binding, layout, buffer or Params word changes;
+  equal, absent or null counts encode the default calls and compile nothing new (`tests/split-iterations-variant.test.ts`).
   Since STE-3690 (2026-12-03, D1 and D2 of
   [SLEEPING_AND_DISPATCH_DESIGN](SLEEPING_AND_DISPATCH_DESIGN.md) §7) two opt-in solver options
   change only the solve phase's primal encoding: `directPrimal` makes `SolveStage3D` compile a
@@ -1539,7 +1549,8 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
 - **`iterations`** (default 10): more is stiffer and costs more. Tall stacks and walls hold best at
   10; 4 is the paper's large-scene setting, where walls stand unhit but fall more under impact
   ([FINDINGS 8m](FINDINGS.md#2026-09-24--stage-8m-tall-brick-walls-at-4-iterations-slow-bodies-start-at-rest)).
-  `world.iterations` can change between steps.
+  `world.iterations` can change between steps. A World with particles can give the cloth its own count
+  (`particleIterations`, "Particle iterations" below).
 - **Contact margin** (`world.solver.params.contactMargin`, default 0.01 m): a resting contact
   sits about this deep. 0.001 rests about 1.9 mm deep instead of 10.4 mm (one box on a floor,
   M4 Max); its effect on tall-wall stability is not yet re-measured, so the default is unchanged.
@@ -3092,6 +3103,33 @@ Opt-in, absent by default (C1 of [CLOTH_DESIGN](CLOTH_DESIGN.md) §4.3; departur
   40k particles), a crumpled one 1.44× to 1.95× (its contacts and colours). Two sheets dropped crosswise
   keep every non-excluded pair 21.7 mm apart or more (r 25 mm) at 10, 20 and 40 iterations; piles of
   16 to 64 sheets of 32 × 32 stay finite with no pair under 12 mm (r 16.1 mm).
+
+#### Particle iterations (2026-12-04, STE-3653)
+
+```ts
+const world = await World.create({ renderer, maxBodies: 64, maxParticles: 4096, iterations: 10, particleIterations: 24 });
+world.particleIterations = 30;    // between steps; null: as `iterations` again
+```
+
+Opt-in, absent by default (absent, null or equal to `iterations`: the same modules and the same dispatches as before).
+
+- `particleIterations` counts the particle (cloth) solve's iterations a step; `iterations` then counts the rigid
+  bodies'. One loop runs the larger count. An iteration past the rigid count runs the particle primal passes and
+  updates only the rows with a dynamic particle (cloth edges, strain limits, bending, particle contacts with rigid
+  bodies and with each other); one past the particle count runs the rigid primal and updates only the rows with a
+  dynamic rigid body (joints, rigid contacts, and again particle–rigid contacts). A row with neither keeps what the
+  last full iteration left. So the cloth's extra iterations cost the cloth's passes only, and a rigid stack apart
+  from any cloth is bit for bit what `iterations` alone gives (and the reverse; `tests-gpu/split-iterations.gpu.test.ts`).
+- A nonnegative safe integer; needs `maxParticles` (throws otherwise, at `World.create` and on the setter);
+  refused with custom solve shaders. Not carried by snapshots (set it again after `restore`). The first step with
+  unequal counts compiles the split duals once (a second solve module).
+- Solver level (`three-avbd/advanced`): `GpuSolver3D.particleIterations` (null: as `params.iterations`).
+- Measured (M4 Max only, [FINDINGS](FINDINGS.md) 2026-12-04, "Particle iterations apart from rigid ones"):
+  - The running garment crowd's capes reach 2.68% with `iterations: 10, particleIterations: 24`, at +77% over
+    10 iterations (6.2 against 3.5 ms a step at 64 figures), against +106% for 24 uniform.
+  - The ragdolls on cloth keep no body through, up to 200 ragdolls, with `iterations: 10, particleIterations: 30`, at
+    63% of the all-30 cost. At 450 that is marginal.
+  - The reverse (rigid 30, particles 10) lets bodies through.
 
 ### Target groups (D2-1, 2026-12-03, STE-3655)
 
