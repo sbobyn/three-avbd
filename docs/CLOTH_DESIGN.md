@@ -1283,3 +1283,52 @@ another agent's GPU work) are not cost claims; nothing here is for the M1 or the
 Not done: damping on rigid-body ends, on hard rows, on aero or contact rows, and in VBD mode; a
 separate β per element group in `addCloth` (one β for stretch, cross springs and bending); the M1 and
 GTX 1080.
+
+## D3-10 progress note: garment crowd (2026-12-04, STE-3653)
+
+§7 row 3 is built as a new page beside the cape crowd: `examples/garment-crowd` (scene in
+`garment-crowd-scene.ts`), registered in the gallery catalog and the vite inputs; its World setup runs
+headless in `tests-gpu/garment-crowd.gpu.test.ts`, with the slider, sizing and skirt placement in
+`tests/garment-crowd.test.ts`; measurements: `scripts/garment-crowd.ts`,
+`docs/measurements/garment-crowd-2026-12-04.json`. Public API only; no library change. The page has
+not been seen in a browser (no browser automation here): it is checked by typecheck, build and the
+headless scene test.
+
+1. **Beside, not instead.** The cape crowd stays: at 256 and 640 figures the garments take 1.32× and
+   1.20× its capes' step time (below), and it goes to 4,096 figures; the garment crowd shows the cloth path
+   (`addCloth`, bending, strain limit) at §7's 16 to 640.
+2. **The cape crowd's figures, one cloth.** Skeletons, gaits, proxies, rings, props and the random seed
+   are the cape crowd's (imported; its scene is unchanged). Every garment is one `addCloth` on one
+   geometry of separate pieces (the flag field's pattern), 160 particles each like a cape: capes of
+   10 × 16 at 5.5 cm, and on every fourth figure a skirt of 20 × 8 (an open cone from 0.21 m at the
+   waist to 0.33 m at the hem, 0.34 m long). 2 g a particle, radius 2.5 cm, 2e4 N/m, strain limit 2%,
+   bending 1e-4 N·m (in place of the capes' bend springs). Collars and waistbands are pinned with
+   `SkeletonBinding.pin` on the cloth's set (spine and shoulders; hips).
+3. **Compensated positions.** The crowd reaches 22 m from the origin and uses bending, so the World
+   is made with `positionPrecision: 'compensated'` (STE-3701 will make that the default for bending
+   Worlds). Measured: walking it changes little (skirt strain 2.18% against 2.33% in f32); running it
+   holds capes to 4.46% against 7.01%. It costs 2–10% a step.
+4. **The skirt sits below the hands.** First placed at the hips (waist 0.24 m), forearms swinging at
+   hip height went through its upper rings (4.2 cm deep, strain 8%): the figures' arms hang at the
+   hips' width. Lowered below the hips proxy (13 cm under the hips bone) it passes at walking pace.
+
+**Acceptance** (M4 Max; 16 figures, 12 capes and 4 skirts, dt 1/120, 10 iterations; bounds in
+`scripts/garment-crowd.ts`' header, stated before measuring):
+
+| Case | Bound | Measured |
+|---|---|---|
+| Walking, 4 s: largest edge strain (warp, weft, diagonal) | ≤ 3% (D2-8 capes: 12%) | capes 2.42%, skirts 2.18% |
+| Collar and waistband pins against the skin (f64) | ≤ 1e-6 m | 6.6e-7 m |
+| Depth past proxies (D2-8's walking bound) | no centre inside; ≤ 5 mm past resting contact | none inside; 0.8 mm |
+| Finite, contact overflow | none | none |
+| Running, 2 s (D2-8's running depth bound 1 cm) | same bounds | **not met:** capes 4.46%, skirts 3.62%; 4.6 cm deep, 7 samples inside (6 skirt: shins and thighs through the hem; 1 cape: a forearm) |
+| Step time against the cape crowd at the same particle count | within 15% | 1.04×, 1.09× at 16 and 64 figures; **not met** at 256 and 640: 1.32×, 1.20× (8.18 against 6.21 ms; 25.8 against 21.6 ms) |
+
+Where the cost goes: without bending the garments take 2.13, 2.39, 5.43 and 18.0 ms a step at 16, 64,
+256 and 640 figures, less than the capes' 3.11, 3.23, 6.21 and 21.6 (fewer distance elements: three
+edges a quad against six springs); quadratic bending adds 1.1 to 7.8 ms; compensated positions 0.1 to
+2.3 ms. The bound is recorded as missed rather than moved; the running gait would need more
+iterations (15: capes 3.10%, 0.25 cm deep, measured once), which costs more again. The running
+numbers are on the page's caption.
+
+Not done: garments other than capes and skirts; skirts that hold at a run; a cheaper bending path.

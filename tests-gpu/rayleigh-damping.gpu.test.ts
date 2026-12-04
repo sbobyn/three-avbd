@@ -37,6 +37,12 @@
 //   slower gravity-restored sway that stiffness-proportional damping barely touches): added ζ 0.060
 //   against 0.017; started in the continuous stretch mode's shape without gravity, still a mixture:
 //   0.021 against 0.014, and negative over later swings. Neither is a modal coordinate.
+// - Gate time (2026-12-04, STE-3653): the energy test's three sheets now share one World (same numbers to
+//   five figures: converged at 320 iterations) and the mode test stops at 240 steps, once its six
+//   turning points are in. The mode test keeps one World a β: sheets sharing a World were tried and
+//   read more damping the later they were added (ζ 0.0459, 0.051 and 0.058 for the first, second and
+//   third of three undamped sheets; 0.0459 alone): at 60 iterations the solve is unconverged, so the ratio
+//   depends on the solve's order, which other sets change.
 
 import assert from 'node:assert/strict';
 import * as THREE from 'three/webgpu';
@@ -184,35 +190,45 @@ function energy(world: World, cloth: Cloth): number {
 }
 
 gpuTest('damping: a swinging sheet never gains energy, and loses more the larger β', async (device) => {
-  const finals: number[] = [];
-  for (const beta of [0, 0.002, 0.01]) {
-    const world = await World.create({ device, maxBodies: 1, maxParticles: 128, dt: 1 / 60, iterations: 320 });
-    try {
-      // 0.5 m square, 11 × 11, horizontal at 1 m (the plane rotated into x–z), its two corners at -z pinned
+  // The three sheets (β 0, 2 and 10 ms) swing side by side in one World, 1 m apart: nothing joins or
+  // collides between them, so each moves as it did alone (until 2026-12-04 each had a World of its own;
+  // one World runs the 320 iterations once for all three). The β-0 sheet runs in the damping variant
+  // with β 0 in its records, which adds exact zeros (the default modules' arithmetic).
+  const betas = [0, 0.002, 0.01];
+  const world = await World.create({ device, maxBodies: 1, maxParticles: 3 * 128, dt: 1 / 60, iterations: 320 });
+  try {
+    // 0.5 m squares, 11 × 11, horizontal at 1 m (the plane rotated into x–z), the two corners of each at -z pinned
+    const cloths = betas.map((beta, k) => {
       const g = new THREE.PlaneGeometry(0.5, 0.5, 10, 10);
-      const matrix = new THREE.Matrix4().makeTranslation(0, 1, 0).multiply(new THREE.Matrix4().makeRotationX(-Math.PI / 2));
+      const matrix = new THREE.Matrix4().makeTranslation(k - 1, 1, 0).multiply(new THREE.Matrix4().makeRotationX(-Math.PI / 2));
       const cloth = world.addCloth(g, { matrix, density: 0.1, stretch: 500, bending: 1e-3, pins: [110, 120], ...(beta > 0 ? { damping: beta } : {}) })!;
+      // The damping variant is compiled from the first damped cloth, not before (each World of its own checked this until 2026-12-04)
+      assert.equal(world.solver.dampingCode, betas.slice(0, k + 1).some((b) => b > 0));
+      return cloth;
+    });
+    await world.read();
+    const start = cloths.map((cloth) => energy(world, cloth));
+    const previous = [...start];
+    const rise = betas.map(() => -Infinity);
+    for (let step = 0; step < 180; step++) {
+      world.step();
       await world.read();
-      let previous = energy(world, cloth);
-      const start = previous;
-      let rise = -Infinity;
-      for (let step = 0; step < 180; step++) {
-        world.step();
-        await world.read();
+      cloths.forEach((cloth, k) => {
         const e = energy(world, cloth);
-        rise = Math.max(rise, e - previous);
-        previous = e;
-      }
-      assert.equal(world.error, null);
-      assert.equal(world.solver.dampingCode, beta > 0);
-      console.log(`swinging sheet, β ${beta * 1e3} ms: energy ${start.toFixed(5)} J → ${previous.toFixed(5)} J at 3 s; largest rise in a step ${rise.toExponential(2)} J`);
-      assert.ok(rise <= 1e-6, `β ${beta}: energy rose ${rise} J in a step`);
-      finals.push(previous);
-    } finally {
-      world.destroy();
+        rise[k] = Math.max(rise[k], e - previous[k]);
+        previous[k] = e;
+      });
     }
+    assert.equal(world.error, null);
+    assert.ok(world.solver.dampingCode);
+    betas.forEach((beta, k) => {
+      console.log(`swinging sheet, β ${beta * 1e3} ms: energy ${start[k].toFixed(5)} J → ${previous[k].toFixed(5)} J at 3 s; largest rise in a step ${rise[k].toExponential(2)} J`);
+      assert.ok(rise[k] <= 1e-6, `β ${beta}: energy rose ${rise[k]} J in a step`);
+    });
+    assert.ok(previous[0] > previous[1] && previous[1] > previous[2], `energy at 3 s falls with β: ${previous.join(', ')}`);
+  } finally {
+    world.destroy();
   }
-  assert.ok(finals[0] > finals[1] && finals[1] > finals[2], `energy at 3 s falls with β: ${finals.join(', ')}`);
 });
 
 /** Backward Euler's damping ratio for ẍ = −ω² x − βω² ẋ at step h (tests/rayleigh-damping-ref.test.ts's eulerZeta with m = 1). */
@@ -287,7 +303,9 @@ function firstMode(nx: number, ny: number, spacing: number, k: number, m: number
 
 gpuTest("damping: the damping ratio of a sheet's first mode follows β as backward Euler predicts", async (device) => {
   const h = 1 / 240;
-  const steps = 360;
+  // Long enough for the six turning points `ratio` reads (about 0.9 s at ω 21.3; it asserts it found
+  // them); 360 steps until 2026-12-04, whose last 120 were not read
+  const steps = 240;
   const [nx, ny, spacing, k] = [6, 9, 0.05, 30];
   const m = 0.1 * spacing * spacing;
   const pairs: number[] = [];
