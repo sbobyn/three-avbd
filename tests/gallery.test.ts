@@ -7,7 +7,7 @@ import { CASES } from '../src/comparison/scenes.ts';
 import { parseSettings } from '../src/comparison/side-model.ts';
 import { releasedScenes } from '../src/sdf-released/scenes.ts';
 import { sceneMenu } from '../src/ui/scene-menu.ts';
-import { ENTRIES, type Entry, FEATURED, GROUPS, HEAVY_NOTE, REQUIREMENT_LABELS } from '../src/gallery/catalog.ts';
+import { ENTRIES, type Entry, FEATURED, GROUPS, HEAVY_NOTE, LISTED, REQUIREMENT_LABELS } from '../src/gallery/catalog.ts';
 import { filterEntries, formatFilters, matchedItems, NO_FILTERS, parseFilters } from '../src/gallery/filter.ts';
 
 const root = new URL('../', import.meta.url);
@@ -173,7 +173,7 @@ test('deployed-link check rejects repository-only targets and accepts built page
 });
 
 test('no built page links to a file the deployed site does not serve', () => {
-  assert.equal(PAGES.length, 31);
+  assert.equal(PAGES.length, 32);
   assert.deepEqual(PAGES.flatMap(page => deployedLinkProblems(page, read(page))), []);
 });
 
@@ -347,4 +347,10 @@ test('shared tokens expose light and dark primitives without styling any page; t
     assert.doesNotMatch(sheet, /var\(--avbd-light-/);
     assert.match(sheet, /background: #101216/);
   }
+});
+
+test('unlisted entries stay in the catalog (their pages built and linked) but the gallery does not show them', () => {
+  assert.deepEqual(ENTRIES.filter(e => e.unlisted).map(e => e.id), ['tablecloth']);
+  assert.deepEqual(LISTED.map(e => e.id), ENTRIES.filter(e => e.id !== 'tablecloth').map(e => e.id));
+  assert.ok(FEATURED.every(f => LISTED.some(e => e.id === f.id)), 'a featured entry is listed');
 });

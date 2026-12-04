@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Tablecloth pull · three-avbd</title>
+    <link rel="stylesheet" href="./example.css" />
+    <link rel="stylesheet" href="./showcase.css" />
+  </head>
+  <body>
+    <aside class="note">
+      <h1><img src="/favicon.svg" width="28" height="28" alt="" style="vertical-align:middle;margin-right:8px">Tablecloth pull</h1>
+      <p>Tables laid with a cloth and 30 plates, cups, bowls and boxes, from 1 to 64 tables. Each tablecloth is
+      a 64 × 64 sheet from one <code>World.addCloth</code>, with a 2% strain limit and quadratic bending; its
+      near edge is pinned to a target (<code>World.addTargets</code>) that pulls it off the table. Slowly, the
+      cloth carries the props with it. Fast, a real cloth slides out from under them; this solver's cloth
+      overshoots its grip at 6 m/s and drags most of them off (see the caption). Pick how many tables and how
+      fast, then pull.</p>
+      <div class="row"><label for="count">Tables</label><output id="countText" for="count"></output>
+        <input type="range" id="count" min="0" max="100" step="1" disabled /></div>
+      <div class="row" id="presets" role="group" aria-label="Table count presets"></div>
+      <div class="row"><label for="speed">Pull</label><output id="speedText" for="speed"></output>
+        <input type="range" id="speed" min="0.5" max="6" step="0.5" disabled /></div>
+      <div class="row"><button type="button" id="pull" disabled>Pull</button>
+        <button type="button" id="reset" disabled>Reset</button></div>
+      <div class="status" id="status" aria-live="off">Starting…</div>
+      <p class="caption" id="caption"></p>
+      <p><a href="./index.html">Demo gallery</a> · <a href="https://github.com/sbobyn/three-avbd/blob/main/examples/tablecloth.ts">Source</a></p>
+    </aside>
+    <script type="module" src="./tablecloth.ts"></script>
+  </body>
+</html>
