@@ -1417,3 +1417,40 @@ margin of 0.002 brings the scene's median from 36.8 to 21.0 cm at zero friction 
 the start-of-pull kick. The fix is a per-pair margin for particle contacts (a collision-shader change, ticketed),
 not a cloth option; §7 row 2's fast pull stays recorded, not bounded.
 
+
+## D3-11 progress note: cloth pile (2026-12-04, STE-3653)
+
+§7 row 4 is built as a new page: `examples/cloth-pile` (scene in `cloth-pile-scene.ts`), built (vite inputs) and
+listed in the gallery catalog; its World setup runs headless in `tests-gpu/cloth-pile.gpu.test.ts` (8 sheets, the
+page's start), with the counts, room and drop placement in `tests/cloth-pile.test.ts`; measurements:
+`scripts/cloth-pile.ts`, `docs/measurements/cloth-pile-2026-12-04.json`. Public API only; no library change. The
+page has not been seen in a browser (no browser automation here): it is checked by typecheck, build and the headless
+scene test.
+
+The scene is the D3-7 `pile` at demo scale: 1 m sheets of 32 × 32 particles (radius 'auto' 16.1 mm), 0.2 kg/m²,
+friction 0.5, `selfCollision`, each turned 0.65 rad from the last and 7 cm above it, dropped on a fixed 0.3 m sphere
+and a fixed 0.5 m box on a floor; 4, 8, 16, 32 or 64 sheets (8 to start). §7 asks 16 to 64; the page also offers 4
+and 8.
+
+**Acceptance** (M4 Max; bounds in `scripts/cloth-pile.ts`' header, stated before its first run; 10 s, read every
+0.5 s). "Pile height within 20% of the stacked thickness" is read over the box's top, column by column: the top
+layer's height against (r − margin) + (L − 1)(2r − margin) for the L layers in that column, median column within
+0.8–1.2.
+
+| Settings | Sheets | Closest pair 8–10 s (≥ r = 16.1 mm) | Height, median column | Held |
+|---|---|---|---|---|
+| dt 1/60, 20 iterations (D3-7's) | 4 / 8 / 16 | 19.7 / 19.2 / 16.7 mm | **1.32** / 1.17 / 1.01 | 4 sheets' height missed |
+| | 32 / 64 | **13.8 / 14.2 mm** | 0.82 / **0.73** | settled pair missed at both, height at 64 |
+| dt 1/120, 10 iterations (the page) | 4 / 8 / 16 | 22.1 / 22.1 / 17.7 mm | 0.98 / 0.93 / 1.09 | all |
+| | 32 / 64 | 17.8 / 17.6 mm | 1.03 / 1.04 | all |
+
+Every run finite with no contact overflow. The 60 Hz misses are recorded, not moved; the page runs at 120 Hz and 10
+iterations (the same iterations a second), where every count meets every bound. This closes D3-7's open line ("not
+met at 32 and 64 sheets in 10 s"). Likely the same cause as D3-7's fold onto itself, which also met its bound at
+120 Hz and not at 60 (a fold closing faster in a step than the contacts reach); not measured separately. Mid-fall, pairs pass closer than r − margin − 1 mm at 16 sheets and up
+(0.9 mm at 32, 120 Hz): recorded, not bounded, and they part again by 8 s.
+
+Frame time (a 1/60 s frame, with a readback every 0.5 s; not a gate): 5.5, 6.8, 11.1, 31.8 and 61.0 ms at 4 to 64
+sheets, 120 Hz. The 60 Hz rows ran beside another agent's GPU test suite and are not comparable.
+
+Not done: the M1 / GTX 1080 frame time (§6.5 item 4); vertex–triangle contacts (C2, D8).

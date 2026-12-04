@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180" role="img" aria-label="Coloured sheets of cloth folded in a heap over a blue sphere and a brown box">
+<title>Coloured sheets of cloth folded in a heap over a blue sphere and a brown box</title>
+<rect width="320" height="180" fill="#e9e4da"/>
+<rect x="0" y="150" width="320" height="30" fill="#b9ada0"/>
+<g stroke="#1f3d52" stroke-width="0.8" stroke-linejoin="round">
+<circle cx="110" cy="112" r="38" fill="#3d6fc8"/>
+<rect x="178" y="88" width="64" height="62" fill="#8a5a3b"/>
+<path d="M52,150 C58,120 74,82 110,74 C140,68 160,80 182,82 L246,82 C262,96 270,124 276,150 L258,150 C254,128 248,108 240,98 L184,98 C160,96 150,104 140,112 C120,124 92,132 74,150 Z" fill="#c8553d"/>
+<path d="M60,150 C68,118 84,90 112,82 C136,76 160,88 182,90 L242,90 C256,104 262,126 266,150 L250,150 C248,132 242,116 236,106 L186,106 C164,106 150,116 138,124 C118,136 96,140 84,150 Z" fill="#f2d0a4"/>
+<path d="M44,150 C50,112 70,70 110,64 C144,60 162,72 184,74 L248,74 C268,90 278,120 284,150 L268,150 C264,126 256,104 246,92 L182,92 C160,90 146,98 132,108 C110,122 82,130 64,150 Z" fill="#588b8b"/>
+<path d="M36,150 C42,108 66,58 112,54 C148,50 166,62 186,64 L252,64 C274,80 286,116 292,150 L278,150 C272,122 264,98 252,84 L180,84 C158,82 140,92 124,102 C100,118 70,126 52,150 Z" fill="#ffd5c2"/>
+</g>
+<g fill="none" stroke="#1f3d52" stroke-width="0.5" stroke-linecap="round"><path d="M80,96 C96,80 120,72 150,72"/><path d="M200,70 L240,70"/><path d="M266,100 C272,116 276,132 278,146"/></g>
+</svg>

@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Cloth pile · three-avbd</title>
+    <link rel="stylesheet" href="./example.css" />
+    <link rel="stylesheet" href="./showcase.css" />
+  </head>
+  <body>
+    <aside class="note">
+      <h1><img src="/favicon.svg" width="28" height="28" alt="" style="vertical-align:middle;margin-right:8px">Cloth pile</h1>
+      <p>Sheets of cloth dropped one above another onto a sphere and a box, 4 to 64 of them. Each sheet is a
+      1 m, 32 × 32 particle <code>World.addCloth</code> with <code>selfCollision</code>, so the sheets fold and
+      stack on each other and on themselves instead of passing through. The World runs at 120 Hz with 10
+      iterations. Pick how many sheets; Drop again starts over.</p>
+      <div class="row" id="presets" role="group" aria-label="Sheet count"></div>
+      <div class="row"><button type="button" id="drop" disabled>Drop again</button></div>
+      <div class="status" id="status" aria-live="off">Starting…</div>
+      <p class="caption">The first step builds its shaders and buffers and can take a second. The public World API
+      has no GPU step timer, so the step cost is shown as steps per second and simulation speed (steps × dt ÷ time).
+      Measured headless on an M4 Max (docs/FINDINGS.md, "The cloth pile"): every count settles with no two sheets'
+      particles closer than a particle radius, and the layers over the box within a few per cent of their stacked
+      height. 64 sheets take about 60 ms a frame there.</p>
+      <p><a href="./index.html">Demo gallery</a> · <a href="https://github.com/sbobyn/three-avbd/blob/main/examples/cloth-pile.ts">Source</a></p>
+    </aside>
+    <script type="module" src="./cloth-pile.ts"></script>
+  </body>
+</html>
