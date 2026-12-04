@@ -424,7 +424,7 @@ export const UP_AWARE_CONTACT_BASIS = false;
  * The default of GpuSolverOptions.stability.updateGuard (STE-3702, ./wgsl-stability.ts): a body whose primal update is
  * not finite, moves it more than MAX_ITERATION_MOVE or leaves a rotation that is not unit is put back to its previous
  * iterate (docs/FINDINGS.md 2026-12-04 "Non-finite positions"). On, every default World's solve module text changes
- * (20 CPU module-text fingerprint tests) and no GPU test's outcome does; off until the lead authorises re-recording
+ * (28 CPU module-text fingerprint tests) and no GPU test's outcome does; off until the lead authorises re-recording
  * those: false gives the shader text of before.
  */
 export const BODY_UPDATE_GUARD = false;
