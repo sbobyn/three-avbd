@@ -2,6 +2,73 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — Hinge position motors: a hard servo reaches a target in about 5 steps with under 1 % overshoot once its penalty floor counts the moment about the hinge; capped, it gives exactly its cap (STE-3338)
+
+Source: branch `ste-3338-position-motor` from `main` at `b6cc865`. Measured with `tests/hinge-servo.test.ts`
+(CPU reference) and `tests-gpu/hinge-servo.gpu.test.ts` on Dawn (`apple · metal-3`), M4 Max, 10 iterations,
+dt 1/60. The bounds were written into the tests before the runs below. Nothing here is for the M1 or the GTX 1080.
+
+- Design: `motor: { type: 'position', targetAngle, maxTorque, stiffness?, damping? }`.
+  - Hard (no stiffness): the velocity motor's row on the angle instead of the rate, C = L(θ − target),
+    with a multiplier and a ramped penalty and no α stabilization, clamped at ± cap / L.
+  - PD: force (k/L²)·C + (d/(L²·dt))·L·Δθ, no multiplier or ramp.
+  - The four motor words hold it; a negative cap word marks it. No buffer, binding or stride is added.
+  - The GPU variant is a text rewrite compiled with the first position motor. Default modules are
+    byte-identical: the fake-device fingerprints of `tests/*-variant.test.ts` and
+    `tests/world-hinge.test.ts` pass unedited.
+- First measurement, with the limit's penalty floor (the lighter end's moment through its centre,
+  over (dt L)²): a 2 kg 1 m arm in a World, from level to 0.4 rad, **overshot by 3.3 %** against a
+  2 % bound. The same arm in the reference overshot 11 % for a 0.1 rad step and 4 % for 0.4 rad.
+  - Not the warm start: zeroing the multiplier each step left 8 % and 3.5 %.
+  - The cause is the floor: a body turned about the hinge has a moment I + m·|r⊥|² there (4× for a
+    rod hinged at its end). Raising the floor (reference, 0.1 / 0.4 rad steps):
+    - ×4: 2.4 % / 1.0 %;
+    - ×10: 0.65 % / 0.04 %;
+    - ×100: unstable (500 %).
+    - 20 iterations instead: 1.5 % / 0.1 %.
+- Decision: a hard servo's floor takes each end's moment about the hinge line (the parallel-axis
+  term added; `Hinge.servoFloor`, WGSL `servoFloor`). This touches only the servo; the limit and the
+  velocity motor keep theirs.
+  - World arm: 3.3 % → 0.59 %. Reference rod: 1.03 % → 0.37 %.
+  - Small step: 10.3 % → 1.0 %.
+  - Sine tracking: 2.4e-5 → 3.9e-6 rad.
+- Acceptance after the change (bound in brackets):
+  - Reference:
+    - Hard, ±0.5 rad: overshoot 0.37 % [2 %]; within 9.5e-8 rad from step 10 [1e-3].
+    - Holding torque −4.3880 N·m against the static 4.3879.
+    - A 0.6 rad 0.5 Hz sine, set every step: tracked within 3.9e-6 rad [1e-3].
+  - PD, k 2,000, d 60: sag 2.1913e-3 rad, equal to the analytic m·g·r·cos θ / k to five digits
+    [2 %]. Past the settled angle by 1.3e-7 rad [1 % of the step].
+  - Capped at 0.95 m·g·r: exactly 4.7500 N·m from the second step [1e-9 relative]. The first step
+    gives 1.28 N·m, as the multiplier starts at 0. The rod swings down past acos 0.95.
+  - Capped at 1.05 m·g·r: held level within 2.1e-6 rad [1e-3]; torque 4.99991 of 5 N·m [1 %].
+  - GPU against the reference, single steps from 5 scenes at frames 1–120: poses within 8.6e-7
+    [2e-5]. Over two carried steps: λ within 3.7e-4 relative, penalty/gains within 8.7e-8, angle
+    within 1.1e-6 rad.
+  - World arm, 0.4 rad: overshoot 0.59 % [2 %]; within 2.0e-7 rad from step 10 [1e-3]; torque
+    9.0352 of 9.0356 N·m [1 %].
+  - World arm capped at 0.95 m·g·r: cap within 3.2e-8 relative [1e-5].
+  - Save and restore: the 40 steps after a restore repeat those after the save bit for bit, though
+    the target was changed in between (PD; and a hard servo saved mid-track).
+  - Scale: 1,000 two-link arms (2,000 servos, 3,000 bodies) tracking sines set every step: within
+    1.2e-4 rad after 0.5 s [2e-2].
+    - Step plus submit-done median 2.07 ms (worst 43 ms) in a lone test run, 14.7 ms (worst 57 ms)
+      inside the full gate. Both were on a busy machine (other agents' node jobs; in the gate, its
+      own parallel tests), so neither is a quiet-GPU timing. The 2,000 `setMotor` calls a step are
+      host time outside these figures.
+- Limit kept, not fixed: a hard servo aims at the target within one step. A jump larger than the
+  cap can make in a step accelerates at the cap and overshoots: 2 kg arm, 1 rad, 1,000 N·m: 11 %,
+  at 20 iterations too. Use a PD servo or a smoothly moving target for such jumps.
+- Swing-twist joints (not built): a **twist-only** servo is cheap.
+  - The record has two unused lanes (`J_PEN_ANG` z and `J_LAM_ANG` z). They would take the penalty
+    and multiplier, or the PD gains.
+  - The target and cap have no free lane. They would share `J_ST_TWIST_LOWER` / `J_ST_TWIST_UPPER`,
+    so a twist motor would exclude twist limits on that joint.
+  - The row is the twist limit's, as an equality, plus a variant rewrite like this one.
+  - A full orientation servo (swing and twist toward a target rotation) needs a target quaternion
+    and three rows' state: about 10 words. That means a wider record (a `JOINT_FLOATS` stride
+    change) or a side buffer (a ninth binding). Neither is cheap.
+
 ## 2026-12-04 — Compound hull parts: they collide as native hulls do, on 8 storage buffers too (STE-3343 WC-10)
 
 `addCompound` takes `{ shape: 'hull', hull }` parts. A hull part collides through the native hull narrowphase

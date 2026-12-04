@@ -276,7 +276,14 @@ flowchart TD
   `appendHinges` recompiles the solve stage's warm-start, primal, dual and velocity pipelines on the
   variant (`SolveStage3D.recompile`, adopting them only once all are made), the native-sensor ones
   too where those exist, and with `directPrimal` its direct variant. No binding, buffer or record stride changed. A custom solve module refuses
-  hinges. Since STE-3697 (2026-12-03) an opt-in `joints` tuning compiles every
+  hinges. Since STE-3338 (2026-12-04, source `main` at `b6cc865` plus the `ste-3338-position-motor` branch) a
+  hinge with a position motor compiles the hinge variant through
+  [`wgsl-hinge-servo.ts`](../src/avbd3d/gpu/wgsl-hinge-servo.ts), a text rewrite of named lines in
+  `warmStartHinge`, `addHingeRows` and `dualHinge` (before the strain limit and the joint tuning): a
+  reference holding one compiles it at construction, otherwise the first `appendHinges` or
+  `setHingeServo` that brings one recompiles what `appendHinges` does (`enableHingeServo`). A solver
+  whose hinges have none compiles byte-identical modules, and the servo adds no buffer, binding or
+  stride (the motor's four record words; [Position motors](#position-motors-servo-on-hinges-ste-3338-current-source-2026-12-04)). Since STE-3697 (2026-12-03) an opt-in `joints` tuning compiles every
   solve module the solver makes (the hinge variant and the native-sensor ones too) through
   [`wgsl-joint-tuning.ts`](../src/avbd3d/gpu/wgsl-joint-tuning.ts), a text rewrite of named joint
   lines; without it the modules are byte-identical ([Joint tuning](#joint-tuning-opt-in--2026-12-03-ste-3697)).
@@ -1068,6 +1075,7 @@ device, settings and provenance must accompany performance claims.
 | `src/lib/skeleton-binding.ts` | Skeleton binding (D2-6, STE-3655, 2026-12-03): `SkeletonBinding` (`World.bindSkeleton`), bound bones to a target group, capsule/sphere/box proxies driven by their bones, pins and attachments of particles to bones or to a SkinnedMesh's skin weights remapped to the bound targets; public World API only |
 | `src/lib/cloth.ts`, `cloth-topology.ts` | Cloth (D3-1, STE-3653, 2026-12-03): `World.addCloth` and the `Cloth` handle (`cloth.ts`: option checks, painted attributes, masses, constraint groups, pins, `repaint`), and the pure host extraction behind it (`cloth-topology.ts`: weld, degenerate triangles, edges, hinges and bend pairs, area, one-rings for normals); public World API only, no solver, WGSL, buffer or descriptor row. Since D3-4 (2026-12-03) `bending` makes `World.addBending` elements on the hinges (`ClothBending` groups); the bending record, its WGSL variants (`avbd3d/gpu/wgsl-bending.ts`) and the CPU reference (`avbd3d/ref/bending.ts`) are the solver's. Since D3-5 (2026-12-04) `aero` makes `World.addAero` elements on the triangles (`cloth.aero`); the record, `avbd3d/gpu/wgsl-aero.ts` and `avbd3d/ref/aero.ts` are the solver's. Since D3-6 (2026-12-04) `damping` passes Rayleigh damping to its finite distance groups and bending groups; the record word, `avbd3d/gpu/wgsl-damping.ts` and the reference's `damping` fields are the solver's. Since 2026-12-04 (STE-3653) `tethers` makes one strain-limited `addDistanceConstraints` group from the anchors (`cloth.tethers`), its pairs from `cloth-tethers.ts` (a multi-source shortest path over the edges, host side, plain arrays); no solver change |
 | `src/avbd3d/ref/hinge.ts`, the hinge text of `src/avbd3d/gpu/wgsl-solve.ts` | Hinges (STE-3336/3337/3338, 2026-12-03): the reference `Hinge` (opt-in: the oracle's forces are untouched) and the GPU variant it validates; `examples/hinges-scene.ts` (20-link chain, 200 ragdolls on stairs) through `World` |
+| `src/avbd3d/gpu/wgsl-hinge-servo.ts` | Position motors on hinges (STE-3338, 2026-12-04): the rewrite of the hinge variant for `Hinge.motorPosition` (reference, opt-in) and `servoWords`, the motor's four record words; validated by `tests-gpu/hinge-servo.gpu.test.ts`, host side and acceptance in `tests/hinge-servo.test.ts` |
 | `src/avbd3d/ref/swing-twist.ts`, the swing-twist text of `src/avbd3d/gpu/wgsl-solve.ts` | Swing-twist limits on ball joints (STE-3697, 2026-12-03): the reference `SwingTwist` (opt-in: the oracle's forces are untouched) and the GPU variant it validates (`tests-gpu/swing-twist.gpu.test.ts`); `examples/capsule-ragdolls-scene.ts` (200 capsule ragdolls on the hinge scenes' stairs) through `World` |
 | `src/avbd3d/gpu/collision-stage.ts` | The 3D collision stage's host (broadphase, contacts, args, refs and sensor layouts, pipelines and groups, collision encode over a `CollisionStorage`, the backend's context built there; 2026-12-03) |
 | `src/core/` | Dimension-neutral GPU helpers shared by the 2D and 3D pipelines: shared layout constants and WGSL, prefix scan, topology kernels (2026-12-02); `topology-stage.ts`, the topology stage's host (layout, pipelines, bind groups, adjacency and colouring encode over a `TopologyStorage`; used by the 3D and 2D solvers, 2D since PR 7 part 1, 2026-12-03); `buffer-spec.ts`, the buffer descriptor's row type, record helpers and label, usage and scan-size functions that both dimensions' descriptor tables use (2026-12-03) |
@@ -1223,6 +1231,16 @@ preparation API also include the reference utilities they depend on.
   `{ a, b, rA, rB, axis, rest, fracture?, linear?, lower?, upper?, motor? }`) and
   `setHingeMotor(slot, speed, maxTorque)` write them. Version 2 already allowed joint types a
   version 1 reader does not know, so `BUFFER_DESCRIPTOR_VERSION` stays 2.
+  **Position motors (2026-12-04, STE-3338; additive, version stays 2):** a negative
+  `J_HINGE_MOTOR_MAX_TORQUE` is a position motor, its cap the magnitude (positive: the velocity
+  motor, as before); `J_HINGE_MOTOR_SPEED` then holds the target angle (rad, unwrapped as
+  `J_HINGE_ANGLE`). A hard one keeps its ramped penalty and multiplier in `J_HINGE_MOTOR_PENALTY`
+  (≥ 0) and `J_HINGE_MOTOR_LAMBDA`, as the velocity motor; a soft (PD) one holds −k/L² in
+  `J_HINGE_MOTOR_PENALTY` (< 0) and d/L² in `J_HINGE_MOTOR_LAMBDA` (L the torque arm), which the
+  warm start keeps as written. `decodeHinge` reads a soft one's torque from the angle and rate.
+  `HingeSpec.motor` takes `{ targetAngle, maxTorque, stiffness?, damping? }` and
+  `setHingeServo(slot, motor, keep?)` writes one (`keep`: only the target and cap, a hard one keeping
+  its multiplier and penalty). A reader that knows only velocity motors sees a negative cap.
   **Swing-twist limits (2026-12-03, STE-3697; additive, version stays 2):** a joint slot may hold
   type `T_SWING_TWIST` (5), a ball joint whose turn is limited, read as `SWING_TWIST_RECORD`. Its
   ball-socket lanes are a ball joint's (`J_PEN_LIN`, `J_LAM_LIN`, `J_C0_LIN` xyz, `J_RA` and `J_RB`
@@ -2521,7 +2539,7 @@ Do not pair a raw-buffer consumer with a different library artifact without comp
   every later flush) and says once per world, with `console.warn`, when `yieldForce` is not below
   `breakForce`: the joint breaks before it can yield, so it never bends.
 
-#### Hinges, limits and velocity motors (STE-3336/3337/3338, current source, 2026-12-03)
+#### Hinges, limits and velocity and position motors (STE-3336/3337/3338, current source, 2026-12-03; position motors 2026-12-04)
 
 - `addJoint(a, b, { type: 'hinge', anchorA, anchorB, axisA, axisB?, limits?, motor?, rest?,
   breakForce?, breakOnPull? })`: the bodies hold together at the anchors and turn about `axisA`
@@ -2543,7 +2561,7 @@ Do not pair a raw-buffer consumer with a different library artifact without comp
 - Velocity motor (K3, first slice): `motor: { type: 'velocity', speed, maxTorque }` (rad/s, N·m
   above 0) turns b relative to a about the axis at `speed` with at most `maxTorque`;
   `joint.setMotor(motor | null)` changes it from the next step; `joint.motorTorque` reads the
-  torque it gives (N·m, + drives the angle up). Position motors are not supported (throw).
+  torque it gives (N·m, + drives the angle up). Position motors: see the next section.
 - `world.capabilities.hinges` is true on the built-in standard backend without custom shaders.
   SDF collisions refuse hinges both ways (`enableSdfCollisions` throws while a hinge exists, and
   `addJoint` throws for a hinge while SDF collisions are on or preparing), as do custom shaders.
@@ -2566,6 +2584,57 @@ Do not pair a raw-buffer consumer with a different library artifact without comp
   the arm, not the leaf it carries, and the error left after it is the α bias (about
   0.11 λ/k at the defaults), not a slow ramp; see [Joint tuning](#joint-tuning-opt-in--2026-12-03-ste-3697)
   and FINDINGS for the measurements and the opt-in remedies.
+
+#### Position motors (servo) on hinges (STE-3338, current source, 2026-12-04)
+
+Source: `main` at `b6cc865` plus the `ste-3338-position-motor` branch. Measured on Dawn (`apple · metal-3`),
+M4 Max; nothing here is for the M1 or the GTX 1080.
+
+```ts
+// An elbow held at 0.4 rad against gravity, at most 50 N·m: hard (the target reached every step it can be)
+elbow.setMotor({ type: 'position', targetAngle: 0.4, maxTorque: 50 });
+// Or a PD servo: -k(θ - target) - d·θ̇, capped
+elbow.setMotor({ type: 'position', targetAngle: 0.4, maxTorque: 50, stiffness: 400, damping: 10 });
+// A target that moves: set it every step (a hard servo given only a new target or cap keeps its force)
+elbow.setMotor({ type: 'position', targetAngle: Math.sin(t), maxTorque: 50 });
+await world.read(); elbow.angle; elbow.motorTorque;
+```
+
+- `motor: { type: 'position', targetAngle, maxTorque, stiffness?, damping? }` on `addJoint` or
+  `setMotor`. `targetAngle` (rad) is in `joint.angle`'s terms: from the angle-0 pose, unwrapped, so
+  it counts turns. `maxTorque` (N·m, finite, above 0) caps it. Without `stiffness` it is **hard**: a
+  row C = L(θ − target) with a multiplier and a ramped penalty (no α stabilization), its penalty
+  floored at the lighter end's moment **about the hinge line** over (dt L)² (the limit's floor with
+  the parallel-axis term m·|r⊥|² added; a rod hinged at its end: 4 times). With `stiffness`
+  (N·m/rad, above 0) and `damping` (N·m·s/rad, at least 0; needs a stiffness) it is a **PD servo**:
+  force (k/L²)·C + (d/(L²·dt))·L·Δθ, stiffness (k + d/dt)/L², no multiplier or ramp. Refused: a
+  non-finite target, a cap not above 0, a stiffness not above 0, a negative damping, a damping
+  without a stiffness, another `type`.
+- `joint.motor` returns it, `joint.motorTorque` reads the torque it gives (a hard one's multiplier;
+  a PD one's torque at the read angle and rate, capped). Switching between kinds starts the new one
+  afresh; a hard servo given a new target or cap keeps its multiplier and penalty.
+- The variant is compiled with the first position motor only; a World without one compiles and
+  writes what it did. `World.save`/`restore` carry the motor (its kind, target and gains, in the
+  joint's CPU side and its record); snapshot version unchanged (an older snapshot holds no position motor).
+  Scene specs have no position motor (a spec hinge motor is a velocity motor): `specFromSolver3D` refuses a reference hinge with one.
+- Acceptance (`tests/hinge-servo.test.ts`, `tests-gpu/hinge-servo.gpu.test.ts`, bounds stated
+  before measuring; 10 iterations, dt 1/60):
+  - reference, a 1 kg 1 m rod from level to ±0.5 rad, cap 1,000 N·m: overshoot 0.37 % of the step
+    (bound 2 %), within 9.5e-8 rad from step 10 (bound 1e-3); torque the static m·g·r·cos θ to
+    1e-4; a 0.6 rad 0.5 Hz sine set every step tracked within 3.9e-6 rad (bound 1e-3);
+  - PD, k 2,000, d 60: sag 2.1913e-3 rad, the analytic m·g·r·cos θ / k to 5 digits; no overshoot
+    past it (1.3e-7 rad);
+  - capped at 0.95 m·g·r: exactly the cap from the second step (the first: 1.28 N·m, the multiplier
+    starting at 0); at 1.05 m·g·r: held level within 2.1e-6 rad, torque 4.99991 N·m of 5;
+  - GPU against the reference, single steps from five scenes (hard, PD, saturated, a chain mixing a
+    servo, a limited PD servo and a velocity motor, a world hinge): poses within 8.6e-7 (bound 2e-5);
+  - World, a 2 kg 1 m arm to 0.4 rad: overshoot 0.59 % (bound 2 %), torque within 0.01 % of static;
+    capped at 0.95 m·g·r: the cap within 3.2e-8 relative (f32);
+  - scale: 1,000 two-link arms (2,000 servos, 3,000 bodies) tracking sines set every step: within
+    1.2e-4 rad (bound 2e-2).
+- Limits of the hard servo: it moves to the target in one step if the cap allows, so a jump larger
+  than the cap can make in a step accelerates at the cap and overshoots (a 2 kg arm told to jump
+  1 rad with 1,000 N·m: 11 %); give a PD servo or move the target smoothly for such jumps.
 
 #### Swing-twist limits on ball joints (STE-3697, current source, 2026-12-03)
 
