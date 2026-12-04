@@ -24,6 +24,11 @@ export interface RoadmapItem {
 
 export const UPDATE_LOG: LogEntry[] = [
   {
+    date: '2026-12-03', title: 'Target groups and pins',
+    detail: 'World.addTargets makes a group of targets posed with one call per frame, from 7-number poses or world matrices. World.attach can pin particles to a target and attach a list of particles at once. Experimental.',
+    prs: [141, 142],
+  },
+  {
     date: '2026-12-03', title: 'Particles, distance constraints and kinematic targets',
     detail: 'The 3D solver gained a particle region, distance constraints and kinematic targets, and the World API exposes them: addParticles, addDistanceConstraints, attach and addTarget. Particles collide with rigid bodies. Experimental.',
     prs: [128, 130, 131, 134, 135, 136, 138],
@@ -81,7 +86,7 @@ export const UPDATE_LOG: LogEntry[] = [
 ];
 
 export const IN_DEVELOPMENT: RoadmapItem[] = [
-  { title: 'Skeleton coupling', detail: 'Bone-driven kinematic targets, pins and a capsule shape, so an animated skeleton can push and hold simulated bodies and particles.' },
+  { title: 'Skeleton coupling', detail: 'Bone-driven kinematic targets, pins and a capsule shape, so an animated skeleton can push and hold simulated bodies and particles. Target groups and pins are on main; the capsule shape is next.' },
   { title: '3D hinge joints', detail: 'A joint that turns about one axis, with angle limits and motors.' },
   { title: 'Query snapshot', detail: 'An explicit, step-stamped copy of body poses that answers rays, overlaps and sweeps synchronously.' },
   { title: 'Sleeping and fewer dispatches', detail: 'A design for letting resting bodies sleep and for reducing the compute dispatches each step makes.' },

@@ -38,6 +38,7 @@ export const FEATURES: Feature[] = [
   { status: 'experimental', title: 'Nonconvex SDF collisions', detail: 'Signed-distance-field shapes such as rings, gears and hollow bodies, from analytic fields or baked meshes (three-avbd/sdf).', doc: `${DOCS}SDF_WORLD.md` },
   { status: 'experimental', title: 'Particles and distance constraints', detail: 'Particle sets joined by soft or hard distance constraints; particles collide with rigid bodies, not with each other.', doc: `${DOCS}API.md#particles-distance-constraints-and-targets-d1-7-2026-12-03-ste-3654` },
   { status: 'experimental', title: 'Kinematic targets', detail: 'Targets you move each frame carry attached particles and drive fixed bodies along their path.', doc: `${DOCS}API.md#particles-distance-constraints-and-targets-d1-7-2026-12-03-ste-3654` },
+  { status: 'experimental', title: 'Target groups and pins', detail: 'Pose a group of targets with one call per frame, from poses or world matrices, and pin particles to a target.', doc: `${DOCS}API.md#target-groups-d2-1-2026-12-03-ste-3655` },
   { status: 'experimental', title: 'Deepest box contact witness', detail: 'An opt-in solver parameter that keeps the deepest new box-face contact from being replaced by an older friction anchor.', doc: `${DOCS}BOX_DEPTH_WITNESS_2026-11-03.md` },
   { status: 'unsupported', title: 'No CPU or WebGL fallback', detail: 'The library needs a WebGPU device; without one it does not run.' },
   { status: 'unsupported', title: 'No sleeping yet', detail: 'Resting bodies are solved every step.' },
