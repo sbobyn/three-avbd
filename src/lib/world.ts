@@ -1647,6 +1647,7 @@ export class World {
       }
     }
     if (options.contactOverflowGuard !== undefined && typeof options.contactOverflowGuard !== 'boolean' && options.contactOverflowGuard !== 'rewind') throw new TypeError(`World.create: contactOverflowGuard must be true or false (or 'rewind'), not ${String(options.contactOverflowGuard)}`);
+    if (options.contactOverflowGuard === 'rewind' && growth === 'fixed') throw new Error("World.create: contactOverflowGuard 'rewind' needs adaptive storage (fixed storage counts an overflowing step and never holds it)");
     if (options.bodyFrameInertia !== undefined && typeof options.bodyFrameInertia !== 'boolean') throw new TypeError(`World.create: bodyFrameInertia must be true or false, not ${String(options.bodyFrameInertia)}`);
     if (options.hullVertexContacts !== undefined && typeof options.hullVertexContacts !== 'boolean') throw new TypeError(`World.create: hullVertexContacts must be true or false, not ${String(options.hullVertexContacts)}`);
     if (options.positionPrecision !== undefined && options.positionPrecision !== 'compensated' && options.positionPrecision !== 'displacement' && options.positionPrecision !== 'f32') throw new TypeError(`World.create: positionPrecision must be 'compensated', 'displacement' or 'f32', not ${String(options.positionPrecision)}`);

@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto';
 import { BODY_FLOATS } from '../src/avbd3d/gpu/layout.ts';
 import { GpuSolver3D, gpuParams3D } from '../src/avbd3d/gpu/solver.ts';
 import { Rigid } from '../src/avbd3d/ref/body.ts';
+import { defaultSleep } from '../src/avbd3d/ref/sleep.ts';
 import { Solver } from '../src/avbd3d/ref/solver.ts';
 import { type Body, type Quat, type Vec3, World, type WorldOptions } from '../src/lib/index.ts';
 import { axisAngle, DUMBBELL_PARTS, L_PARTS } from '../tests/helpers/compounds.ts';
@@ -131,8 +132,9 @@ gpuTest('overflow rewind: a block held for three steps moves on exactly as one h
 gpuTest("overflow rewind: refused with fixed storage and with sleep; World.create takes 'rewind'", async (device) => {
   const ref = new Solver();
   new Rigid(ref, [1, 1, 1], 1, 0.5, [0, 1, 0]);
-  assert.throws(() => new GpuSolver3D(device, ref, { overflowGuard: 'rewind', fixed: true }), /overflowGuard 'rewind' needs adaptive storage/);
-  assert.throws(() => new GpuSolver3D(device, ref, { overflowGuard: 'rewind', sleep: {} }), /'rewind' is refused with sleep/);
+  assert.throws(() => new GpuSolver3D(device, ref, { overflowGuard: 'rewind', sleep: defaultSleep() }), /'rewind' is refused with sleep/);
+  const fixed = { growth: 'fixed', pairs: 64, contacts: 64, manifolds: 64, joints: 8, hullVec4s: 64 } as const;
+  await assert.rejects(World.create({ device, maxBodies: 8, contactOverflowGuard: 'rewind', storage: fixed }), /'rewind' needs adaptive storage/);
   await assert.rejects(World.create({ device, maxBodies: 8, contactOverflowGuard: 'rewind', sleep: true }), /'rewind' is refused with sleep/);
   const world = await World.create({ device, maxBodies: 8, contactOverflowGuard: 'rewind' });
   assert.equal(world.solver.overflowGuard, 'rewind');
