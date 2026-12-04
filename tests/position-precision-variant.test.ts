@@ -235,6 +235,14 @@ test('absent, positionPrecision turns compensated on with the first bending elem
   const last = (pick: (m: string) => boolean) => aero.modules.filter(pick).at(-1)!;
   assert.equal(last(solveModule).split(VARIANT).length, 2, 'the aero World solves compensated');
   assert.equal(last(particleModule).split(VARIANT).length, 2, 'and its particle primal');
+  // Damping under it reads the step's displacement with lo's change (dampStep); 'f32' keeps the damping module's line
+  const DAMP_LO = '  return opaque3(bodies[x].pos.xyz - bodies[x].initialPos.xyz) + loMoved(u32(x));\n';
+  const damped = await clothWorld(2e-3, undefined, { damping: 0.01 });
+  const dampedParticles = damped.modules.filter(particleModule).at(-1)!;
+  assert.equal(dampedParticles.split(DAMP_LO).length, 2, 'compensated damping reads hi + lo');
+  const dampedF32 = await clothWorld(2e-3, 'f32', { damping: 0.01 });
+  const f32Particles = dampedF32.modules.filter(particleModule).at(-1)!;
+  assert.ok(!f32Particles.includes(DAMP_LO) && f32Particles.includes('  return bodies[x].pos.xyz - bodies[x].initialPos.xyz;\n'), "'f32' damping as D3-6 wrote it");
 });
 
 test('stability composes with the precision the first bending element turns on (STE-3702)', async () => {
