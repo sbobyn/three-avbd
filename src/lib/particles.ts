@@ -237,6 +237,8 @@ export class DistanceConstraints {
   readonly damping: number;
   /** @internal Each pair's ends. */
   readonly ends: [PlacedEnd, PlacedEnd][];
+  /** @internal Its place in the order joints, distance constraints and attachments were made (World.describe). */
+  readonly made: number;
   /** @internal Solver slots once placed (empty until the next step). */
   slots: number[] = [];
   private state: 'held' | 'removed' = 'held';
@@ -245,6 +247,7 @@ export class DistanceConstraints {
   /** @internal Made by World.addDistanceConstraints. */
   constructor(world: World, ends: [PlacedEnd, PlacedEnd][], stiffness: number | 'hard', rest: Float32Array, strainLimit = 0, damping = 0) {
     this.world = world;
+    this.made = world.nextOrdinal();
     this.ends = ends;
     this.count = ends.length;
     this.stiffness = stiffness;
@@ -415,6 +418,8 @@ export class Attachment {
   /** @internal The targets its influences use (each holds it, so removing any lets go). */
   readonly held: readonly Target[];
   readonly stiffness: number | 'hard' | 'pin';
+  /** @internal Its place in the order joints, distance constraints and attachments were made (World.describe). */
+  readonly made: number;
   /** @internal Solver joint slots, one per particle, once placed (none until the next step, and none for a pin). */
   slots: number[] = [];
   /** @internal Whether its pins are linked in the solver. */
@@ -424,6 +429,7 @@ export class Attachment {
   /** @internal Made by World.attach. */
   constructor(world: World, set: ParticleSet, indices: readonly number[], to: Target | Body | null, locals: readonly Vec3[], stiffness: number | 'hard' | 'pin', skin: AttachmentSkin | null = null) {
     this.world = world;
+    this.made = world.nextOrdinal();
     this.set = set;
     this.indices = Object.freeze([...indices]);
     this.index = indices[0];

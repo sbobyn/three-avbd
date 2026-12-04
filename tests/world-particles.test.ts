@@ -631,8 +631,9 @@ test('skin attach (D2-3): removing any target it uses, its group or its set remo
 });
 
 test('the public entry exports the particle, constraint, target, target group, skeleton binding and mesh classes beside the rigid ones', () => {
-  // SkeletonBinding added by D2-6 (2026-12-03, STE-3655); Cloth and ClothMesh by D3-1 (2026-12-03, STE-3653)
-  assert.deepEqual(Object.keys(lib).sort(), ['Attachment', 'Body', 'BodyDisabledError', 'BodyLifecycleError', 'BodyMesh', 'Cloth', 'ClothMesh', 'DistanceConstraints', 'Joint', 'ParticleMesh', 'ParticleSet', 'QuerySnapshot', 'QuerySnapshotDisposedError', 'QuerySnapshotStaleError', 'STORAGE_FLOORS', 'SkeletonBinding', 'StorageCapacityError', 'StorageLimitError', 'Target', 'TargetGroup', 'UnsupportedLifecycleError', 'World', 'WorldJoint', 'convexHull', 'deviceCapabilities', 'hullGeometry', 'recommendedLimits']);
+  // SkeletonBinding added by D2-6 (2026-12-03, STE-3655); Cloth and ClothMesh by D3-1 (2026-12-03, STE-3653); the scene
+  // spec API (SCENE_SPEC_VERSION*, sceneHash, sceneSpecFromJSON, sceneSpecToJSON, sceneSpecVersion, validateSceneSpec) by STE-3346 (2026-12-04)
+  assert.deepEqual(Object.keys(lib).sort(), ['Attachment', 'Body', 'BodyDisabledError', 'BodyLifecycleError', 'BodyMesh', 'Cloth', 'ClothMesh', 'DistanceConstraints', 'Joint', 'ParticleMesh', 'ParticleSet', 'QuerySnapshot', 'QuerySnapshotDisposedError', 'QuerySnapshotStaleError', 'SCENE_SPEC_VERSION', 'SCENE_SPEC_VERSION_DEFORMABLES', 'SCENE_SPEC_VERSION_SKELETON', 'STORAGE_FLOORS', 'SkeletonBinding', 'StorageCapacityError', 'StorageLimitError', 'Target', 'TargetGroup', 'UnsupportedLifecycleError', 'World', 'WorldJoint', 'convexHull', 'deviceCapabilities', 'hullGeometry', 'recommendedLimits', 'sceneHash', 'sceneSpecFromJSON', 'sceneSpecToJSON', 'sceneSpecVersion', 'validateSceneSpec']);
 });
 
 test('STE-3690: dispatch options off are their absence; directPrimal before a readback adds only its modules and pipelines', async () => {
