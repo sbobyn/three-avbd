@@ -38,7 +38,7 @@ import { IGNORE_SLOT, NoCollideTable } from './no-collide.ts';
 import { type FixedStoragePlan, hullVec4s as hullSize, StorageCapacityError } from './storage-budget.ts';
 import { bodyBytes, BUFFER_DESCRIPTOR_VERSION, type SolverBuffers3D } from './buffer-descriptor.ts';
 import { SolverStorage3D } from './solver-storage.ts';
-import { TargetStage3D, type TargetItem, type TargetOffset } from './targets.ts';
+import { itemName, TargetStage3D, type TargetItem, type TargetOffset } from './targets.ts';
 import { STANDARD_SENSOR_BIT } from './sensor-preparation.ts';
 
 export { PHASES, type StepProfile };
@@ -308,7 +308,7 @@ export interface GpuSolverOptions {
   /**
    * Kinematic target records to make (docs/DEFORMABLES_DESIGN.md §4), default 0: a buffer of poses
    * written from outside the solver each frame (writeTargets, or a pass of your own on
-   * buffers().targets) that drives linked world anchors and fixed bodies (linkTarget) from two
+   * buffers().targets) that drives linked world anchors, fixed bodies and pinned particles (linkTarget) from two
    * passes before the iterations, with no readback: a target's ordinary motion is written after
    * warmStartJoints takes C(x-), so the step closes it; a teleport before, so the jump is
    * recovered gradually. 0: nothing changes (no buffer, no pass). Not with fixed storage.
@@ -838,7 +838,7 @@ export class GpuSolver3D {
         // Their own layout and group (DEFORMABLES_DESIGN §6): applyTargets first among the pre-passes,
         // moveTargetAnchors just after warmStartJoints has taken C(x-) (§4); one link record per target to start
         this.storage.makeTargets(maxTargets, maxTargets);
-        this.targets = new TargetStage3D(device, this.storage, this.solve.passLayout);
+        this.targets = new TargetStage3D(device, this.storage, this.solve.passLayout, this.particleBase);
         const [first, motion] = this.targets.prePasses;
         const pre = this.solve.prePasses;
         pre.splice(pre.findIndex((p) => p.label === 'warmStartJoints') + 1, 0, motion);
@@ -1083,6 +1083,8 @@ ${particleArgs}    ` }),
     particles.forEach((p, k) => {
       this.particleInfo[first + k] = this.pack(p, f, k * BODY_FLOATS);
       this.lifecycle[this.particleBase + first + k] = 0;
+      // A pin would drive the slot's next particle
+      this.targets?.unlink({ particle: first + k });
     });
     this.radiiDirty = true;
     this.device.queue.writeBuffer(this.bodyBuffer, (this.particleBase + first) * BODY_FLOATS * 4, f);
@@ -1110,6 +1112,7 @@ ${particleArgs}    ` }),
       f[o + B_INITIAL_POS + 3] = BODY_DISABLED;
       this.particleInfo[first + k] = { ...info, mass: 0, dynamic: false };
       this.lifecycle[this.particleBase + first + k] = BODY_DISABLED;
+      this.targets?.unlink({ particle: first + k });
     }
     this.radiiDirty = true;
     this.device.queue.writeBuffer(this.bodyBuffer, (this.particleBase + first) * BODY_FLOATS * 4, f);
@@ -1126,7 +1129,11 @@ ${particleArgs}    ` }),
     this.storage.rescanAdjacency(this.blockSlots);
   }
 
-  /** @internal World (D1-7): region slot `k`'s mass from the next step; 0 pins it where it is (its velocity zeroed). */
+  /**
+   * @internal World (D1-7): region slot `k`'s mass from the next step; 0 pins it where it is (its
+   * velocity zeroed). A particle given a mass while a target pins it (linkTarget) is left alone by
+   * the target until it is pinned again.
+   */
   setParticleMass(k: number, mass: number): void {
     const info = this.particleInfo[k];
     if (!(Number.isInteger(k) && k >= 0 && k < this.particleCount && info)) throw new RangeError(`setParticleMass: no particle in region slot ${k}`);
@@ -2097,7 +2104,12 @@ ${particleArgs}    ` }),
    * the target's frame) each step, where setWorldAnchor writes. `{ body }`: a fixed rigid body,
    * given each step the velocity that takes it onto the target's pose times `offset` (its pose in
    * the target's frame) over the step, so what it touches is pushed and carried as by
-   * World.moveTo; one made dynamic or disabled later is left alone. An item has one target.
+   * World.moveTo; one made dynamic or disabled later is left alone. `{ particle }` (2026-12-03,
+   * D2-2): a pin, particle region slot k with mass 0 (setParticleMass(k, 0) first), given each step
+   * the velocity that takes it onto the target's pose applied to `offset.position` over the step
+   * (a teleport sets it there with no velocity), so it lies there exactly as the step ends; one
+   * given a mass later is left alone, and a slot written or released loses its link. An item has
+   * one target.
    */
   linkTarget(target: number, item: TargetItem, offset?: TargetOffset): void {
     const targets = this.targetStage('linkTarget');
@@ -2108,21 +2120,29 @@ ${particleArgs}    ` }),
       if ((type !== T_JOINT && type !== T_DISTANCE) || a !== -1) throw new Error(`linkTarget: joint slot ${j} is not a world joint or world-point distance element (an anchor in the world)`);
     } else if ('body' in item) {
       const b = item.body;
-      if (!(Number.isInteger(b) && b >= 0 && b < this.bodyCount)) throw new RangeError(`linkTarget: no rigid body slot ${b} (a particle follows a target through an attachment)`);
+      if (!(Number.isInteger(b) && b >= 0 && b < this.bodyCount)) throw new RangeError(`linkTarget: no rigid body slot ${b} (a particle is linked as { particle }, its region slot)`);
       if (this.bodies[b].dynamic) throw new Error(`linkTarget: body ${b} moves under forces; a target drives a fixed body`);
-    } else throw new TypeError('linkTarget: the item is { joint } or { body }');
+    } else if ('particle' in item) {
+      const k = item.particle;
+      if (!(Number.isInteger(k) && k >= 0 && k < this.particleCount && this.particleInfo[k] && this.lifecycle[this.particleBase + k] !== BODY_DISABLED)) throw new RangeError(`linkTarget: no particle in region slot ${k}`);
+      if (this.particleInfo[k].mass > 0) throw new Error(`linkTarget: particle ${k} has mass; a target drives a pinned particle (setParticleMass(${k}, 0) first)`);
+    } else throw new TypeError('linkTarget: the item is { joint } or { body }, or { particle }');
     targets.link(target, item, offset);
   }
 
-  /** Stop driving an item. A body stops where the last step left it (its velocity is zeroed). Throws if it has no target. */
+  /**
+   * Stop driving an item. A body or pinned particle stops where the last step left it (its
+   * velocity is zeroed; a particle given its mass back then starts from rest). Throws if it has no
+   * target.
+   */
   unlinkTarget(item: TargetItem): void {
     const targets = this.targetStage('unlinkTarget');
-    if (!targets.unlink(item)) throw new Error(`unlinkTarget: ${'joint' in item ? `joint ${item.joint}` : `body ${(item as { body: number }).body}`} is not linked to a target`);
+    if (!targets.unlink(item)) throw new Error(`unlinkTarget: ${itemName(item)} is not linked to a target`);
+    const zero = new Float32Array(3);
     if ('body' in item) {
-      const zero = new Float32Array(3);
       this.device.queue.writeBuffer(this.bodyBuffer, (item.body * BODY_FLOATS + B_VEL) * 4, zero);
       this.device.queue.writeBuffer(this.bodyBuffer, (item.body * BODY_FLOATS + B_ANGVEL) * 4, zero);
-    }
+    } else if ('particle' in item) this.device.queue.writeBuffer(this.bodyBuffer, ((this.particleBase + item.particle) * BODY_FLOATS + B_VEL) * 4, zero);
   }
 
   /** Stop a joint acting: zero its penalties, stiffness and lambdas (keeps fracture/torque arm). */

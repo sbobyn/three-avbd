@@ -30,7 +30,8 @@ import { resolveFixedStorage, StorageCapacityError, type FixedStoragePlan, type 
 import { AnalyticField, type Field } from '../avbd3d/ref/sdf/shapes.ts';
 import { snapshotSdfField } from '../avbd3d/gpu/sdf-snapshot.ts';
 import type { CollisionParams } from '../avbd3d/ref/sdf/manifold.ts';
-import { Attachment, DistanceConstraints, ParticleSet, Target, type AttachOptions, type DistanceEnd, type DistanceOptions, type ParticleOptions, type PlacedEnd, type TargetPose } from './particles.ts';
+import { packMatrices, packPoses } from './target-poses.ts';
+import { Attachment, DistanceConstraints, ParticleSet, Target, TargetGroup, type AttachOptions, type DistanceEnd, type DistanceOptions, type ParticleOptions, type PlacedEnd, type TargetPose } from './particles.ts';
 
 export type Vec3 = [number, number, number];
 /** A unit quaternion, x y z w (as THREE.Quaternion's toArray). */
@@ -913,14 +914,18 @@ export class World {
   private readonly distances = new Set<DistanceConstraints>();
   private pendingAttachments: Attachment[] = [];
   private readonly attachments = new Set<Attachment>();
+  /** Pin attachments held (placed or pending). */
+  private pins = 0;
   private readonly targetSet = new Set<Target>();
-  private readonly targetFree: number[] = [];
+  private targetFree: number[] = [];
   private targetTop = 0;
   /** Targets set since the last step (true: teleport), those moved this frame, and those to hold still at the next step. */
   private readonly targetWrites = new Map<Target, boolean>();
   /** New targets' poses, written as a jump before any set of the same step (which then moves from there). */
   private readonly targetPlacements = new Map<Target, number[]>();
   private readonly framed = new Set<Target>();
+  /** Target groups (World.addTargets): written as a run, one upload each, with their own placements and settling. */
+  private readonly targetGroups: TargetGroup[] = [];
   private readonly settle = new Set<Target>();
   /** The target driving each body, and drives not yet linked in the solver. */
   private readonly drivers = new Map<Body, Target>();
@@ -1889,7 +1894,7 @@ export class World {
     }
     set.pinned[i] = pin ? 1 : 0;
     // A set not on the GPU yet takes it with its records
-    if (!this.particleWrites.has(set)) this.particleMasses.set(set.offset + i, pin ? 0 : set.masses[i]);
+    if (!this.particleWrites.has(set)) this.particleMasses.set(set.offset + i, this.particleMass(set, i));
   }
 
   /** @internal ParticleSet.remove: its constraints and attachments go, and its slots are emptied at the next flush. */
@@ -2014,45 +2019,103 @@ export class World {
    * joint at the particle), or a point in the world, at `local` in that frame (default: where the
    * particle is now), hard (default) or ramped to a stiffness (N/m). A hard attachment to a moving
    * target trails it slightly (about a centimetre at π m/s; DEFORMABLES_DESIGN §4).
+   *
+   * Since D2-2 (2026-12-03, SKELETON_COUPLING_DESIGN §5.1): `index` may be a list of particles,
+   * held as one Attachment (`local` then one per particle, or left out); and `stiffness: 'pin'`
+   * (a target only) makes each particle a pin: mass 0 while pinned, moved by the target so that it
+   * lies exactly on the target's pose applied to `local` at the end of every step, with no lag; a
+   * teleport puts it there at rest. Removing the attachment gives it back its mass, from rest. A
+   * particle has at most one pin.
    */
-  attach(set: ParticleSet, index: number, to: Target | Body | Vec3, options: AttachOptions = {}): Attachment {
+  attach(set: ParticleSet, index: number | ArrayLike<number>, to: Target | Body | Vec3, options: AttachOptions = {}): Attachment {
     const what = 'attach';
     this.assertLive(what);
-    this.checkParticle(set, index, what);
-    const stiffness = constraintStiffness(options.stiffness ?? 'hard', what, true);
-    const p = this.endPosition({ set, index });
-    let local: Vec3;
-    let handle: Target | Body | null = null;
-    if (to instanceof Target) {
-      if (to.world !== this || !to.alive) throw new Error(`${what}: the target must be a live target of this World`);
-      handle = to;
-      // Relative to where the target is before this frame's motion: that motion then carries the particle
-      const { position: x, rotation: q } = to.stepped;
-      local = options.local !== undefined ? worldAnchor(options.local, `${what}: local`) : rotate([-q[0], -q[1], -q[2], q[3]], [p[0] - x[0], p[1] - x[1], p[2] - x[2]]);
-    } else if (to instanceof Body) {
-      assertOwner(this, to);
-      if (!to.alive) throw new Error(`${what}: the body was removed`);
-      handle = to;
-      const x = to.position;
-      const q = to.rotation;
-      local = options.local !== undefined ? worldAnchor(options.local, `${what}: local`) : rotate([-q[0], -q[1], -q[2], q[3]], [p[0] - x[0], p[1] - x[1], p[2] - x[2]]);
-    } else {
-      if (options.local !== undefined) throw new TypeError(`${what}: a world point takes no local (the point is the anchor)`);
-      local = worldAnchor(to, `${what}: point`);
+    const many = typeof index !== 'number';
+    if (many && (index == null || typeof (index as ArrayLike<number>).length !== 'number' || (index as ArrayLike<number>).length < 1)) throw new TypeError(`${what}: index is a particle or a list of at least one`);
+    const indices = many ? Array.from(index as ArrayLike<number>) : [index as number];
+    for (const i of indices) this.checkParticle(set, i, what);
+    if (new Set(indices).size !== indices.length) throw new RangeError(`${what}: a particle is listed twice`);
+    const pin = options.stiffness === 'pin';
+    const stiffness = pin ? 'pin' : constraintStiffness(options.stiffness ?? 'hard', what, true);
+    if (pin) {
+      if (!(to instanceof Target)) throw new TypeError(`${what}: a pin is held by a target (stiffness 'pin' takes a Target)`);
+      for (const i of indices) if (set.pinHeld[i]) throw new Error(`${what}: particle ${i} is already held by a pin`);
     }
-    const attachment = new Attachment(this, set, index, handle, local, stiffness);
+    // The points given, one per particle (checked before anything changes)
+    let given: Vec3[] | undefined;
+    if (options.local !== undefined) {
+      if (!(to instanceof Target || to instanceof Body)) throw new TypeError(`${what}: a world point takes no local (the point is the anchor)`);
+      if (!many) given = [worldAnchor(options.local as Vec3, `${what}: local`)];
+      else {
+        const l = options.local as ArrayLike<unknown>;
+        if (l != null && typeof l.length === 'number' && l.length === indices.length && typeof l[0] === 'object') given = Array.from(l as ArrayLike<Vec3>, (v) => worldAnchor(v, `${what}: local`));
+        else {
+          const flat = particleVectors(options.local as ArrayLike<number>, indices.length, `${what}: local (one per particle)`);
+          given = indices.map((_, k) => [flat[3 * k], flat[3 * k + 1], flat[3 * k + 2]]);
+        }
+      }
+    }
+    let locals: Vec3[];
+    let handle: Target | Body | null = null;
+    if (to instanceof Target || to instanceof Body) {
+      let x: Vec3;
+      let q: Quat;
+      if (to instanceof Target) {
+        if (to.world !== this || !to.alive) throw new Error(`${what}: the target must be a live target of this World`);
+        // Relative to where the target is before this frame's motion: that motion then carries the particle
+        ({ position: x, rotation: q } = to.stepped);
+      } else {
+        assertOwner(this, to);
+        if (!to.alive) throw new Error(`${what}: the body was removed`);
+        x = to.position;
+        q = to.rotation;
+      }
+      handle = to;
+      locals = given ?? indices.map((i) => {
+        const p = this.endPosition({ set, index: i });
+        return rotate([-q[0], -q[1], -q[2], q[3]], [p[0] - x[0], p[1] - x[1], p[2] - x[2]]);
+      });
+    } else {
+      const point = worldAnchor(to, `${what}: point`);
+      locals = indices.map(() => [...point] as Vec3);
+    }
+    const attachment = new Attachment(this, set, indices, handle, locals, stiffness);
     if (handle instanceof Target) handle.attachments.add(attachment);
+    if (pin) {
+      for (const i of indices) this.holdPin(set, i, true);
+      this.pins++;
+    }
     this.pendingAttachments.push(attachment);
     return attachment;
   }
 
-  /** @internal Attachment.remove: its slot (and its target link) released. */
+  /** The mass particle `i` of `set` has on the GPU: 0 while pinned by the set or held by a pin attachment. */
+  private particleMass(set: ParticleSet, i: number): number {
+    return set.pinned[i] || set.pinHeld[i] ? 0 : set.masses[i];
+  }
+
+  /** A pin attachment takes (or lets go of) particle `i`; its mass follows from the next step (a set not on the GPU yet takes it with its records). */
+  private holdPin(set: ParticleSet, i: number, held: boolean): void {
+    set.pinHeld[i] = held ? 1 : 0;
+    if (!this.particleWrites.has(set)) this.particleMasses.set(set.offset + i, this.particleMass(set, i));
+  }
+
+  /** @internal Attachment.remove: its slots (and its target links) released; a pin's particles get their mass back. */
   removeAttachment(attachment: Attachment): void {
     this.assertLive('Attachment.remove');
     attachment.markRemoved();
     this.pendingAttachments = this.pendingAttachments.filter((a) => a !== attachment);
     if (attachment.to instanceof Target) attachment.to.attachments.delete(attachment);
-    if (this.attachments.delete(attachment)) this.solver.releaseJoints([attachment.slot]);
+    const placed = this.attachments.delete(attachment);
+    if (attachment.stiffness === 'pin') {
+      this.pins--;
+      const { set } = attachment;
+      for (const i of attachment.indices) {
+        // Unlinked now (its velocity zeroed): the slot's next particle is never driven
+        if (placed) this.solver.unlinkTarget({ particle: set.offset + i });
+        this.holdPin(set, i, false);
+      }
+    } else if (placed) this.solver.releaseJoints(attachment.slots);
   }
 
   /**
@@ -2074,6 +2137,60 @@ export class World {
     return target;
   }
 
+  /**
+   * `count` kinematic targets in contiguous records, made together: a group posed once a frame with
+   * one call (TargetGroup.setPoses, setMatrices; a skeleton's bones) and one upload of its run.
+   * `poses` (7 numbers per target, position xyz and rotation xyzw) are where they start; default
+   * every target at the origin, no rotation. Its members, `group.target(i)`, are Targets for
+   * `attach` and `drive`. Null when no run of `count` free records is left (maxTargets).
+   */
+  addTargets(count: number, poses?: ArrayLike<number>): TargetGroup | null {
+    this.assertLive('addTargets');
+    if (!this.maxTargets) throw new Error('World.addTargets: this World has no kinematic targets: create it with maxTargets');
+    if (!(Number.isSafeInteger(count) && count > 0)) throw new RangeError('World.addTargets: count is a positive integer');
+    const initial = new Float64Array(7 * count);
+    if (poses === undefined) for (let k = 0; k < count; k++) initial[7 * k + 6] = 1;
+    else packPoses(poses, count, initial, 'addTargets');
+    // First fit: a run of free records (freed ones, then the unused tail)
+    const free = new Set(this.targetFree);
+    let first = -1;
+    for (let i = 0, run = 0; i < this.maxTargets && first < 0; i++) {
+      run = i >= this.targetTop || free.has(i) ? run + 1 : 0;
+      if (run === count) first = i - count + 1;
+    }
+    if (first < 0) return null;
+    this.targetFree = this.targetFree.filter((i) => i < first || i >= first + count);
+    this.targetTop = Math.max(this.targetTop, first + count);
+    const group = new TargetGroup(this, first, count, initial);
+    for (let k = 0; k < count; k++) {
+      const member = new Target(this, first + k, null, group, k);
+      group.members.push(member);
+      this.targetSet.add(member);
+    }
+    this.targetGroups.push(group);
+    return group;
+  }
+
+  /** @internal TargetGroup.setPoses and setMatrices: packed (all or nothing), then written before the next step. */
+  setTargetGroup(group: TargetGroup, poses: ArrayLike<number>, teleport: boolean, matrices: boolean): void {
+    const what = matrices ? 'TargetGroup.setMatrices' : 'TargetGroup.setPoses';
+    this.assertLive(what);
+    if (!(group instanceof TargetGroup) || group.world !== this) throw new Error(`${what}: the group must belong to this World`);
+    if (!group.alive) throw new Error(`${what}: the group was removed`);
+    (matrices ? packMatrices : packPoses)(poses, group.count, group.scratch, what);
+    group.poses.set(group.scratch);
+    group.dirty = true;
+    group.teleport ||= teleport;
+  }
+
+  /** @internal TargetGroup.remove. */
+  removeTargetGroup(group: TargetGroup): void {
+    this.assertLive('TargetGroup.remove');
+    for (const member of group.members) this.dropTarget(member);
+    this.targetGroups.splice(this.targetGroups.indexOf(group), 1);
+    group.markRemoved();
+  }
+
   /** The kinematic targets in the world. */
   get targets(): Target[] {
     return [...this.targetSet];
@@ -2088,6 +2205,7 @@ export class World {
   setTarget(target: Target, pose: TargetPose, teleport: boolean): void {
     this.assertLive('Target.set');
     this.checkTarget(target, 'Target.set');
+    if (target.group) throw new Error('Target.set: this target is a member of a target group: set the group\'s poses (TargetGroup.setPoses, setMatrices)');
     target.pose = targetPose(pose, 'Target.set');
     this.targetWrites.set(target, (this.targetWrites.get(target) ?? false) || teleport);
   }
@@ -2132,6 +2250,12 @@ export class World {
   /** @internal Target.remove. */
   removeTarget(target: Target): void {
     this.assertLive('Target.remove');
+    if (target.group) throw new Error('Target.remove: this target is a member of a target group: remove the group (TargetGroup.remove)');
+    this.dropTarget(target);
+  }
+
+  /** A target taken out: its attachments go, the bodies it drives stop, its record is free. */
+  private dropTarget(target: Target): void {
     for (const a of [...target.attachments]) a.remove();
     for (const body of target.driven) this.unlinkBody(body);
     this.targetWrites.delete(target);
@@ -2145,8 +2269,10 @@ export class World {
 
   /** A target that drives a body moves this frame (a step reusing manifolds would not see the body arrive). */
   private drivenMoving(): boolean {
-    if (!this.drivers.size) return false;
-    for (const t of [...this.targetWrites.keys(), ...this.targetPlacements.keys(), ...this.framed]) if (t.drives.size) return true;
+    if (!this.drivers.size && !this.pins) return false;
+    const driving = (t: Target) => t.drives.size > 0 || (this.pins > 0 && [...t.attachments].some((a) => a.stiffness === 'pin'));
+    for (const t of [...this.targetWrites.keys(), ...this.targetPlacements.keys(), ...this.framed]) if (driving(t)) return true;
+    for (const g of this.targetGroups) if (g.dirty || g.placement || g.framed) for (const t of g.members) if (driving(t)) return true;
     return false;
   }
 
@@ -2165,6 +2291,22 @@ export class World {
       this.framed.add(t);
     }
     this.targetWrites.clear();
+    // Groups: one upload of the run when it was set; those moved in the last frame held still; a new one placed by a jump (before a set, which moves from there)
+    for (const g of this.targetGroups) {
+      if (g.settle && !g.dirty) this.solver.writeTargets(g.first, g.poses);
+      g.settle = false;
+      if (g.placement) {
+        this.solver.writeTargets(g.first, g.placement, { teleport: true });
+        g.placement = null;
+      }
+      if (g.dirty) {
+        this.solver.writeTargets(g.first, g.poses, { teleport: g.teleport });
+        g.written.set(g.poses);
+        g.dirty = false;
+        g.teleport = false;
+        g.framed = true;
+      }
+    }
   }
 
   /** Particle records, region count, masses, distance constraints and attachments, into the solver. */
@@ -2172,7 +2314,7 @@ export class World {
     for (const { first, count, radius } of this.particleReleases) this.solver.releaseParticleSlots(first, count, radius);
     this.particleReleases = [];
     for (const set of this.particleWrites) {
-      const particles = Array.from({ length: set.count }, (_, k) => new Particle(this.scratch, set.pinned[k] ? 0 : set.masses[k], set.radius, set.initial.positions.subarray(3 * k, 3 * k + 3), set.pinned[k] ? [0, 0, 0] : set.initial.velocities.subarray(3 * k, 3 * k + 3), set.friction));
+      const particles = Array.from({ length: set.count }, (_, k) => new Particle(this.scratch, this.particleMass(set, k), set.radius, set.initial.positions.subarray(3 * k, 3 * k + 3), this.particleMass(set, k) === 0 ? [0, 0, 0] : set.initial.velocities.subarray(3 * k, 3 * k + 3), set.friction));
       this.scratch.bodies.length = 0;
       this.solver.writeParticleSlots(set.offset, particles);
     }
@@ -2200,17 +2342,31 @@ export class World {
     if (this.pendingAttachments.length) {
       const pending = this.pendingAttachments;
       this.pendingAttachments = [];
-      const slots = this.solver.appendParticleJoints(pending.map((a) => {
+      // Ball joints, in the order attached (a pin makes none)
+      const joints = pending.filter((a) => a.stiffness !== 'pin');
+      const specs = joints.flatMap((a) => a.indices.map((i, k) => {
         const to = a.to;
         // A target's anchor starts where its record is as the step starts (the pass moves it from then on)
-        const rA = to instanceof Target ? transformPoint(to.stepped, a.local) : a.local;
-        return { a: to instanceof Body ? to.index : -1, b: slot(a.set, a.index), rA, stiffness: stiffnessValue(a.stiffness) };
+        const rA = to instanceof Target ? transformPoint(to.stepped, a.locals[k]) : a.locals[k];
+        return { a: to instanceof Body ? to.index : -1, b: slot(a.set, i), rA, stiffness: stiffnessValue(a.stiffness as number | 'hard') };
       }));
-      pending.forEach((a, k) => {
-        a.slot = slots[k];
+      const slots = specs.length ? this.solver.appendParticleJoints(specs) : [];
+      let n = 0;
+      for (const a of joints) {
+        a.slots = slots.slice(n, (n += a.count));
         this.attachments.add(a);
-        if (a.to instanceof Target) this.solver.linkTarget(a.to.index, { joint: a.slot }, { position: a.local });
-      });
+        if (a.to instanceof Target) a.slots.forEach((s, k) => this.solver.linkTarget((a.to as Target).index, { joint: s }, { position: a.locals[k] }));
+      }
+      // Pins: mass 0, then the link that moves them
+      for (const a of pending) {
+        if (a.stiffness !== 'pin') continue;
+        a.indices.forEach((i, k) => {
+          this.solver.setParticleMass(a.set.offset + i, 0);
+          this.solver.linkTarget((a.to as Target).index, { particle: a.set.offset + i }, { position: a.locals[k] });
+        });
+        a.linked = true;
+        this.attachments.add(a);
+      }
     }
   }
 
@@ -2284,6 +2440,10 @@ export class World {
     if (this.maxTargets > 0 && (options.targetFraction ?? 1) === 1) {
       for (const t of this.framed) this.settle.add(t);
       this.framed.clear();
+      for (const g of this.targetGroups) if (g.framed) {
+        g.settle = true;
+        g.framed = false;
+      }
     }
     for (const body of this.coldBodies) if (body.enabled) {
       this.solver.lifecycle[body.index] = 0;
@@ -2865,6 +3025,7 @@ export class World {
     this.particleWrites.clear();
     this.targetWrites.clear();
     this.targetPlacements.clear();
+    this.targetGroups.length = 0;
     this.pendingDrives.clear();
     for (const reservation of [...this.reservations]) this.releaseReservation(reservation);
     this.hullPins.clear();

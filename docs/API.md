@@ -24,7 +24,7 @@ The diagram is editable Mermaid; arrows describe source-inspected responsibiliti
 ```mermaid
 flowchart TD
   App[Consumer or examples] --> World[World / Body / Joint / WorldJoint]
-  App --> Deformable[ParticleSet / DistanceConstraints / Attachment / Target]
+  App --> Deformable[ParticleSet / DistanceConstraints / Attachment / Target / TargetGroup]
   Deformable --> World
   World --> Commands[Masked commands, lifetime identity, capacity checks]
   World --> TimeDebt[CPU time debt / droppedTime; not GPU timing]
@@ -133,7 +133,18 @@ flowchart TD
   `DistanceConstraints`, `Attachment` and `Target` handles, which `World.flush` turns into the
   solver's host-side writes (`writeParticleSlots`, `releaseParticleSlots`, `setParticleCount`,
   `setParticleMass`, `appendDistances`, `setDistanceStiffness`, `appendParticleJoints`,
-  `writeTargets`, `linkTarget`, `unlinkTarget`); no WGSL changed. [`ParticleMesh`](../src/lib/mesh.ts)
+  `writeTargets`, `linkTarget`, `unlinkTarget`); no WGSL changed. Since D2-1 (2026-12-03, STE-3655)
+  `World.addTargets` makes a `TargetGroup` of contiguous target records that `World.writeTargetPoses`
+  writes as one range (one `writeTargets` call, one upload per step in which the group was set;
+  packing of 7-number poses and column-major matrices in [`target-poses.ts`](../src/lib/target-poses.ts)),
+  and `TargetStage3D.write` packs poses into its host copy with no allocation per pose; no WGSL
+  changed. Since D2-2 (2026-12-03, STE-3655, SKELETON_COUPLING_DESIGN §5.1) the target pass has a
+  third link kind, `LINK_PARTICLE` (a pin): `applyTargets` gives a linked particle of mass 0 the
+  velocity that lands it on the target's pose applied to its point at the end of the step (a
+  teleport sets it there at rest), and `warmStartBodies` moves it as a kinematic body; only the
+  targets module's WGSL changed (compiled only with targets). `linkTarget` takes `{ particle }` (a
+  region slot of mass 0), and `World.attach` makes pins (`stiffness: 'pin'`: `setParticleMass(k, 0)`
+  then `linkTarget`, no joint) and batches of particles as one `Attachment`. [`ParticleMesh`](../src/lib/mesh.ts)
   draws the region from the body buffer. A World made without either option makes, compiles,
   writes and dispatches what it did before (fake-device fingerprint against `main`,
   `tests/world-particles.test.ts`). The 2D GPU solver (`GpuSolver2D`, not exported from the package) took the first
@@ -727,7 +738,8 @@ device, settings and provenance must accompany performance claims.
 | `src/avbd3d/ref/`, `src/avbd2d/ref/` | Reference/oracle implementations; SDF preparation under `ref/sdf/` |
 | `src/avbd3d/gpu/`, `src/avbd2d/gpu/`, `src/avbd2d/soa/` | GPU kernels/layouts and 2D CPU SoA validation path (test and benchmark only: the 2D playground offers the reference and the WebGPU solver, 2026-12-03) |
 | `src/avbd3d/gpu/solve-stage.ts` | The 3D solve stage's host (layouts, pipelines, solve, integrate and pass-constant groups, pre-pass and primal-pass lists, solve encode and pass-constant upload over a `SolveStorage`; 2026-12-03) |
-| `src/avbd3d/gpu/targets.ts`, `wgsl-targets.ts` | Kinematic targets (D1-6, STE-3654, 2026-12-03): the `applyTargets` (before `warmStartJoints`) and `moveTargetAnchors` (after it) pre-passes, their layout and group, and the host copies of the target and link records; made only with `maxTargets > 0` |
+| `src/avbd3d/gpu/targets.ts`, `wgsl-targets.ts` | Kinematic targets (D1-6, STE-3654, 2026-12-03): the `applyTargets` (before `warmStartJoints`) and `moveTargetAnchors` (after it) pre-passes, their layout and group, and the host copies of the target and link records; link kinds world anchor, fixed body and (D2-2, STE-3655, 2026-12-03) pinned particle; made only with `maxTargets > 0` |
+| `src/lib/target-poses.ts` | Target groups' bulk poses (D2-1, STE-3655, 2026-12-03): validation and packing of 7-number poses and column-major 4x4 matrices into a group's preallocated `Float64Array`, with no allocation per target |
 | `src/avbd3d/gpu/collision-stage.ts` | The 3D collision stage's host (broadphase, contacts, args, refs and sensor layouts, pipelines and groups, collision encode over a `CollisionStorage`, the backend's context built there; 2026-12-03) |
 | `src/core/` | Dimension-neutral GPU helpers shared by the 2D and 3D pipelines: shared layout constants and WGSL, prefix scan, topology kernels (2026-12-02); `topology-stage.ts`, the topology stage's host (layout, pipelines, bind groups, adjacency and colouring encode over a `TopologyStorage`; used by the 3D and 2D solvers, 2D since PR 7 part 1, 2026-12-03); `buffer-spec.ts`, the buffer descriptor's row type, record helpers and label, usage and scan-size functions that both dimensions' descriptor tables use (2026-12-03) |
 | `src/scene/` | Scene spec: plain versioned scene data, hash and JSON (`spec.ts`, no solver imports), and the reference snapshots and loaders (`reference3d.ts`, `reference2d.ts`). Not a package entry point (2026-12-02; see [SCENE_SPEC](SCENE_SPEC.md)). Version 2 adds optional 3D `particles`, `elements` (`distance`, `attachment`), `materials` and `targets`, built by the 3D reference loader only; the Rapier backend refuses them, and the GPU backend refuses `materials` and `targets` since D1-4 and only `materials` since D1-6 (2026-12-03, STE-3654) |
@@ -841,6 +853,13 @@ preparation API also include the reference utilities they depend on.
   default 1) is where the step ends within the frame. `linkTarget(target, { joint } | { body },
   offset)` drives a world joint's or world-point distance element's anchor, or a fixed rigid
   body's velocity; `unlinkTarget` stops it. No existing row, field or bit changed meaning.
+  **Pins (2026-12-03, STE-3655, D2-2; additive):** `linkTarget(target, { particle: k }, { position })`
+  drives particle region slot `k` (mass 0 when linked: `setParticleMass(k, 0)` first) onto the
+  target's pose applied to `position`, by its velocity (no rotation; a teleport sets it there at
+  rest); a link record of kind `LINK_PARTICLE` (3, exported from `three-avbd/advanced`) naming the
+  particle's body slot, `localRot` identity. One given a mass later is left alone; `unlinkTarget`
+  zeroes its velocity; writing or releasing the slot (`writeParticleSlots`, `releaseParticleSlots`)
+  drops its link. `{ body }` still refuses a particle's slot.
   **Breaking in 0.3:** a joint record is `JOINT_FLOATS` = 40 floats, not 32 (it gained the rest
   rotation, `J_REST`, the rest it started with, `J_REST_START`, a yield word, `J_YIELD`, and a bend
   limit, `J_BREAK_BEND`): code reading the raw joint buffer (`readJoints`) must stride by the
@@ -1277,7 +1296,8 @@ world.update(frameSeconds);
 - `world.attach(set, index, target | body | worldPoint, { local?, stiffness? = 'hard' }) →
   Attachment`: a ball joint at the particle to a target's frame, a body's frame or a world point;
   `local` defaults to where the particle is in that frame now (a target's frame as its last step
-  left it), so attaching moves nothing. `Attachment.remove()`.
+  left it), so attaching moves nothing. `Attachment.remove()`. Pins and batches since D2-2: see
+  "Pins and batch attach" below.
 - `world.addTarget({ position, rotation? }) → Target | null` (null when every record is in use;
   a removed target's record is reused, placed by a jump). `target.set(pose, { teleport? })` once
   per frame: the next `update`'s n steps carry what it holds and drives from the last pose to this
@@ -1317,6 +1337,120 @@ world.update(frameSeconds);
     stiffness in steady state (the Eq. 19 decay balances the Eq. 16 ramp; DEFORMABLES_DESIGN §3).
   - Hard constraints build their multipliers over steps: a hard chain sags millimetres in its
     first steps.
+
+### Target groups (D2-1, 2026-12-03, STE-3655)
+
+Additive and opt-in on a World made with `maxTargets`; nothing changes for one made without it
+(fake-device fingerprint unchanged, `tests/world-particles.test.ts`). Source:
+[`particles.ts`](../src/lib/particles.ts), [`world.ts`](../src/lib/world.ts),
+[`target-poses.ts`](../src/lib/target-poses.ts); design: [SKELETON_COUPLING_DESIGN](SKELETON_COUPLING_DESIGN.md)
+§2.2 and §7.1. A skeleton's bones are one range of target records, posed with one call a frame.
+
+```ts
+const world = await World.create({ renderer, maxBodies: 64, maxTargets: 32, dt: 1 / 120 });
+const bones = world.addTargets(20)!;                  // null when no run of 20 free records is left
+bones.target(3).drive(forearmProxy);                  // each member is an ordinary Target
+world.attach(cape, 0, bones.target(7));
+const matrices = new Float32Array(16 * 20);           // reused: nothing is allocated per frame
+// each frame, after the animation and root.updateMatrixWorld(true):
+for (let i = 0; i < 20; i++) matrices.set(boneObjects[i].matrixWorld.elements, 16 * i);
+bones.setMatrices(matrices);                          // one validation loop; one upload at the next step
+world.update(frameSeconds);
+```
+
+- `world.addTargets(count, poses?) → TargetGroup | null`: `count` contiguous target records, first
+  fit into the free records (freed ones, then the unused tail); `poses` is 7 numbers per target
+  (position xyz, rotation xyzw), default every target at the origin with no rotation. A new group
+  is placed by a jump at its first step (as `addTarget`); a set before that step moves from there.
+  Null when no run fits. Throws without `maxTargets` and for a `count` that is not a positive integer.
+- `TargetGroup`: `count`, `first` (the first member's record), `alive`, `target(i)` (the same
+  `Target` handle each time), `targets`, `remove()`.
+- `group.setPoses(poses, { teleport? })`: 7 numbers per member, `count` members, a `Float32Array`
+  or any array. `group.setMatrices(matrices, { teleport? })`: 16 numbers per member, column-major
+  4x4 world matrices (`Object3D.matrixWorld.elements`, one after another). Both are all or nothing:
+  a call that throws changes nothing and writes nothing. The host path allocates nothing per
+  target: validation and packing run over typed arrays into the group's own buffer, and at the
+  next step the World writes the whole run with **one** `writeBuffer` (the first step after
+  `addTargets` is two: the placement, then the poses). A step with nothing set writes nothing;
+  the step after a frame that was set, with no new set, writes the run once more to hold it still
+  (as for a single target). Several calls before a step: the last one's poses, and a `teleport` in
+  any of them makes the step's write a teleport of every member (a respawn; an ordinary call is
+  motion, and driven bodies get a velocity). Interpolation across the steps of an `update` is
+  the single target's: step `k` of `n` is `(k + 1)/n` of the way from the last frame's poses.
+- **`setMatrices` and scale.** The position is elements 12 to 14. The rotation is that of the
+  upper 3x3 with each column divided by its length (a quaternion from the matrix by the usual
+  four-branch extraction, normalised). **A uniform scale is dropped**: a target has a position and
+  a rotation only, so the offsets of what it drives and holds are in world units, not bone units.
+  The bottom row is not read. Refused, with `TypeError` or `RangeError` naming the target: column
+  lengths differing by more than 1e-4 relative (non-uniform scale), a zero column, columns not
+  orthogonal (|cos| above 1e-3: shear), a mirror (negative determinant), a non-finite element read, a
+  translation that is not finite f32.
+- A member is a `Target`: `attach` and `drive` work on it (`world.attach(set, i, group.target(k))`,
+  `group.target(k).drive(body)`), `target.position`/`rotation` read the group's poses as last set,
+  and `world.targets` lists it. Its pose is the group's: **`member.set` and `member.remove` throw**
+  (a member written alone would be overwritten by the group's next write, and a freed record inside
+  a run would be written over a later owner's). `group.remove()` removes every member as
+  `Target.remove` does (attachments go, driven bodies stop where they are) and gives the run back.
+- `three-avbd` exports `TargetGroup`; `TargetStage3D.write` (reached by `GpuSolver3D.writeTargets`)
+  is allocation-free per pose and unchanged in what it writes and throws.
+- Measured (host JavaScript only, stub device, Node 25, M4 Max, 500 frames after 200 warm-up, 2026-12-03,
+  other jobs running on the machine; not GPU time, and no claim for the M1 or GTX 1080): the stage
+  write at 150 / 1,500 targets 0.011 / 0.091 ms a frame (the design's per-pose-array path: 0.133 /
+  1.27); `setPoses` 0.007 / 0.039 ms; `setMatrices` 0.015 / 0.134 ms; `setMatrices` plus a
+  `World.step` 0.024 / 0.245 ms against 0.075 / 0.624 ms for one `Target.set` per target and a
+  step (150 / 1,500 uploads a frame against one). Heap growth over 3,000 `setPoses` calls at 1,500
+  targets was 4.3 MB (about 1.4 kB a call, a few boxed numbers; no object per pose).
+- Limits: a group is written whole (every member's record each time any is set; one call poses
+  all of them), and a skeleton under a non-uniformly scaled parent has no rigid pose to give.
+  Three.js updates `matrixWorld` in `updateMatrixWorld` (which `render` also calls): read the
+  matrices after the animation update and `root.updateMatrixWorld(true)`, or they are a frame old.
+
+### Pins and batch attach (D2-2, 2026-12-03, STE-3655)
+
+Additive on a World made with `maxParticles` and `maxTargets`; nothing changes for an attachment made
+as before (fake-device log of a World with particles, targets, hard, ramped and world-point
+attachments, a drive, pin and unpin equal to `origin/main` at 46a00a8 apart from the targets
+module's text, `tests/world-particles.test.ts`). Source: [`world.ts`](../src/lib/world.ts),
+[`particles.ts`](../src/lib/particles.ts), [`targets.ts`](../src/avbd3d/gpu/targets.ts),
+[`wgsl-targets.ts`](../src/avbd3d/gpu/wgsl-targets.ts); design: [SKELETON_COUPLING_DESIGN](SKELETON_COUPLING_DESIGN.md)
+§5.1 and §7.1 (with its D2-2 progress note in §10).
+
+```ts
+const collar = world.attach(cape, [0, 1, 2, 3, 4, 5, 6, 7], bones.target(7), { stiffness: 'pin' }); // one handle
+const hem = world.attach(cape, [56, 63], hand, { local: [[0, 0, 0], [0.7, 0, 0]] });           // hard, points given
+collar.remove();                                                    // the collar falls (mass back, from rest)
+```
+
+- `world.attach(set, indices, to, { local?, stiffness? })`: `indices` a non-empty list (any
+  `ArrayLike<number>`, no particle twice) held as **one** `Attachment`, to a target, a body or a world
+  point as for one particle; `local` one point per particle, as a list of `[x, y, z]` or flat
+  (`3n` numbers), or left out (each particle where it is in that frame now; a world point takes none).
+  `Attachment` gains `indices`, `locals` (frozen) and `count`; `index` and `local` are the first
+  particle's. One ball joint per particle, as `n` single attachments make; `remove()` lets go of all.
+- `stiffness: 'pin'` (a `Target` only, a group member included; a body or world point throws): each
+  particle has **mass 0 while pinned** and its target moves it, so it lies exactly on the target's
+  pose applied to its `local` at the end of every step, with no lag (a hard attachment trails a fast
+  target by about a centimetre). The cloth hangs from it through its constraints. No joint record.
+  A teleport puts it on the new pose at rest. Removing the attachment (or its target or set) unlinks
+  it and gives it back its mass from the next step, **from rest** (its velocity zeroed). A particle
+  has at most one pin (a second throws); a pinned particle may also hold other attachments.
+  `set.isPinned(i)`, `pin(i)` and `unpin(i)` keep meaning the set's own pin: a pin attachment holds
+  the particle at mass 0 whatever they say, and leaves `isPinned` as it was. A frame in which a
+  pinning target moves is not a manifold-reusing step (as for driven bodies).
+- Measured (M4 Max, Dawn, 2026-12-03, `tests-gpu/world-pins.gpu.test.ts`; other GPU jobs running;
+  no claim for the M1 or GTX 1080): a pinned sheet corner on a target on a 0.5 m circle at π m/s,
+  compared with the target's interpolated pose after **every** step: largest distance 6.1e-12 m at
+  1 step a frame, 1.5e-8 m at 2 and 2.2e-8 m at 4 (bound 1e-6 m, SKELETON_COUPLING_DESIGN §9.2
+  case 7). An 8 × 8 sheet hung from a batch of 8 pins, carried 1 m and turned 45 degrees: pins within
+  1.2e-7 m each frame. A 0.5 m teleport: pins on the new pose at 0 m/s; the sheet's peak speed 0.67
+  m/s over five steps (an ordinary set of the same move: pins 60 m/s, sheet 38.5 m/s), after which it
+  swings as a pendulum let go aside. Unpinned and reused-slot particles fall as free particles
+  (within 5.5e-5 m of implicit Euler over 30 steps). Pins on target-group members within 1.0e-7 m.
+- Limits: a pin is a point (no rotation; a particle has none). Skinned pins over several bones are
+  D2-3. A teleport moves the pins only: the rest of the sheet is pulled across over steps and then
+  swings (moving the whole cloth is D2-6's `ParticleSet.transform`). Attaching uses the particle's
+  position as the World last knew it (a readback or as added): a pin made far from that jumps there
+  at its first step.
 
 ### Drawing: `BodyMesh`
 

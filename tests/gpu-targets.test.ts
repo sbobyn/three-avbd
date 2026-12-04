@@ -3,13 +3,14 @@
 // solver with targets makes the target and link buffers, the applyTargets module, layout (four
 // storage buffers) and pipeline, and encodes the pass first only while something is linked; the
 // target records writeTargets uploads (previous pose, flags); the interpolation factor in
-// Params.pad1; links and their growth; and what is refused. GPU behaviour is in
-// tests-gpu/targets.gpu.test.ts.
+// Params.pad1; links and their growth; and what is refused. Pins (LINK_PARTICLE, D2-2): the record
+// at the particle's body slot, what is refused, and that unlinking, writing or releasing the slot
+// lets it go. GPU behaviour is in tests-gpu/targets.gpu.test.ts and tests-gpu/world-pins.gpu.test.ts.
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { SOLVER_BUFFERS_3D } from '../src/avbd3d/gpu/buffer-descriptor.ts';
-import { B_ANGVEL, B_VEL, BODY_FLOATS, LINK_ATTACHMENT, LINK_BODY, TARGET_FLOATS, TARGET_LINK_WORDS, TARGET_TELEPORT, TARGET_VALID, TG_POS, TG_PREV_POS, TG_PREV_ROT, TG_ROT, TL_IDS, TL_LOCAL, TL_LOCAL_ROT } from '../src/avbd3d/gpu/layout.ts';
+import { B_ANGVEL, B_SIZE, B_VEL, BODY_FLOATS, LINK_ATTACHMENT, LINK_BODY, LINK_PARTICLE, TARGET_FLOATS, TARGET_LINK_WORDS, TARGET_TELEPORT, TARGET_VALID, TG_POS, TG_PREV_POS, TG_PREV_ROT, TG_ROT, TL_IDS, TL_LOCAL, TL_LOCAL_ROT } from '../src/avbd3d/gpu/layout.ts';
 import { GpuSolver3D } from '../src/avbd3d/gpu/solver.ts';
 import { resolveFixedStorage } from '../src/avbd3d/gpu/storage-budget.ts';
 import { Particle, Rigid } from '../src/avbd3d/ref/body.ts';
@@ -296,6 +297,63 @@ test('links: records as written, world anchors and fixed rigid bodies only, one 
   gpu.linkTarget(0, { joint: again });
   gpu.destroy();
   assert.throws(() => gpu.writeTargets(0, [0, 0, 0, 0, 0, 0, 1]), /destroyed/);
+});
+
+test('pins: a particle region slot of mass 0 is linked at its body slot; refused with mass, outside the region, with a rotation or twice; unlinking zeroes its velocity, and writing or releasing the slot drops the link', () => {
+  const fake = fakeDevice();
+  const gpu = new GpuSolver3D(fake.device, scene(), { spatialSort: false, maxTargets: 2 });
+  const link = () => {
+    const w = fake.writes.filter((x) => x.label === 'target links').at(-1)!;
+    return { offset: w.offset, f: [...floats(w.bytes)], i: [...new Int32Array(w.bytes.buffer, w.bytes.byteOffset, w.bytes.byteLength / 4)] };
+  };
+  const base = gpu.particleBase;
+  assert.ok(base >= 5, 'the particle is above the rigid bodies');
+  // Refused, with nothing uploaded: the scene's particle has 1 kg
+  const before = fake.writes.length;
+  assert.throws(() => gpu.linkTarget(0, { particle: 0 }), /particle 0 has mass; a target drives a pinned particle/);
+  assert.throws(() => gpu.linkTarget(0, { particle: 1 }), /no particle in region slot 1/);
+  assert.throws(() => gpu.linkTarget(0, { particle: -1 }), /no particle in region slot -1/);
+  assert.throws(() => gpu.linkTarget(0, { particle: 0.5 }), /no particle in region slot/);
+  assert.equal(fake.writes.length, before);
+  gpu.setParticleMass(0, 0);
+  assert.throws(() => gpu.linkTarget(1, { particle: 0 }, { rotation: [0, 0, 0, 1] }), /a pin follows a point; it takes no rotation/);
+  assert.throws(() => gpu.linkTarget(2, { particle: 0 }), /no target 2/);
+  gpu.linkTarget(1, { particle: 0 }, { position: [0.25, -0.5, 1] });
+  const l = link();
+  assert.equal(l.offset, 0);
+  assert.deepEqual(l.i.slice(TL_IDS, TL_IDS + 4), [LINK_PARTICLE, 1, base, 0], 'its body slot');
+  assert.deepEqual(l.f.slice(TL_LOCAL, TL_LOCAL + 4), [0.25, -0.5, 1, 0]);
+  assert.deepEqual(l.f.slice(TL_LOCAL_ROT, TL_LOCAL_ROT + 4), [0, 0, 0, 1]);
+  assert.throws(() => gpu.linkTarget(0, { particle: 0 }), /particle 0 is already linked/);
+  // A body item at the particle's slot is still refused, and a joint link beside it is its own record
+  assert.throws(() => gpu.linkTarget(0, { body: base }), /no rigid body slot/);
+  gpu.linkTarget(0, { joint: 2 });
+  assert.equal(link().offset, TARGET_LINK_WORDS * 4);
+
+  // Unlinked: the record freed, the particle's velocity zeroed (it stops where it is)
+  gpu.unlinkTarget({ particle: 0 });
+  const tail = fake.writes.slice(-2);
+  assert.deepEqual([tail[0].label, tail[0].offset, [...floats(tail[0].bytes)]], ['target links', 0, new Array(TARGET_LINK_WORDS).fill(0)]);
+  assert.deepEqual([tail[1].label, tail[1].offset, [...floats(tail[1].bytes)]], ['bodies 3d', (base * BODY_FLOATS + B_VEL) * 4, [0, 0, 0]]);
+  assert.throws(() => gpu.unlinkTarget({ particle: 0 }), /particle 0 is not linked/);
+
+  // A particle given a mass back keeps its link (the pass leaves it alone) until unlinked; one the slot's next particle never inherits
+  gpu.linkTarget(1, { particle: 0 });
+  gpu.setParticleMass(0, 2);
+  assert.equal(floats(fake.writes.filter((w) => w.label === 'bodies 3d' && w.offset === (base * BODY_FLOATS + B_SIZE + 3) * 4).at(-1)!.bytes)[0], 2);
+  gpu.writeParticleSlots(0, [new Particle(new Solver(), 0, 0.05, [0, 1, 0])]);
+  assert.deepEqual(link().i.slice(TL_IDS, TL_IDS + 4), [0, 0, 0, 0], 'writing the slot drops its link');
+  assert.throws(() => gpu.unlinkTarget({ particle: 0 }), /not linked/);
+  gpu.linkTarget(1, { particle: 0 });
+  gpu.releaseParticleSlots(0, 1);
+  assert.throws(() => gpu.unlinkTarget({ particle: 0 }), /not linked/, 'releasing the slot drops it too');
+  assert.throws(() => gpu.linkTarget(1, { particle: 0 }), /no particle in region slot 0/, 'a released slot holds no particle');
+  // Encoded only while something is linked, as for the other kinds
+  gpu.unlinkTarget({ joint: 2 });
+  fake.log.length = 0;
+  gpu.step();
+  assert.ok(!fake.log.some((x) => /pipe (applyTargets|moveTargetAnchors)/.test(x)));
+  gpu.destroy();
 });
 
 test('refused: maxTargets that is not a whole number, targets with fixed storage, a targetFraction outside 0 to 1', () => {
