@@ -585,6 +585,14 @@ export interface GpuSolverOptions {
    */
   stability?: SolveStability;
   /**
+   * Opt-in, default false (STE-3702, ./wgsl-hull-vertices.ts, docs/API.md "Hulls"): a hull's face contact also
+   * keeps the incident shape's vertices behind the reference face that are not on the one incident face it clips
+   * (an irregular hull's lowest vertices need not share a face: 2 mm or 3 cm into a box floor, a 20-point hull lost
+   * such vertices in 167 of 400 poses, and slow irregular hulls sank through the floor of a mixed pour). Absent or
+   * false, every contacts module is exactly the default's. Not with a custom contacts module.
+   */
+  hullVertexContacts?: boolean;
+  /**
    * Opt-in island sleeping (docs/SLEEPING_AND_DISPATCH_DESIGN.md §4, S3; ./sleeping.ts), with the
    * reference's thresholds (../ref/sleep.ts SleepParams: defaultSleep() is the recommended rule).
    * Default: none, and nothing of it is made, compiled or encoded. Not with fixed storage, a custom
@@ -897,6 +905,8 @@ export class GpuSolver3D {
   private readonly jointTuning: Readonly<JointTuning> | null;
   /** GpuSolverOptions.bodyFrameInertia. */
   readonly bodyFrameInertia: boolean;
+  /** GpuSolverOptions.hullVertexContacts. */
+  readonly hullVertexContacts: boolean;
   /** GpuSolverOptions.positionPrecision as given (undefined: decided by bending, see there). */
   private readonly precisionOption: PositionPrecision | 'f32' | undefined;
   /** The precision variant the modules hold (null: plain f32); changes once, when bending turns 'compensated' on. */
@@ -1170,6 +1180,9 @@ export class GpuSolver3D {
     // layout.ts BODY_UPDATE_GUARD's default applies to the built-in modules; a custom one refuses only an explicit option
     this.stability = options.shaders?.solve !== undefined && options.stability === undefined ? null : checkStability(options.stability, 'GpuSolver3D');
     if (this.stability && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: stability needs the built-in solve shaders');
+    if (options.hullVertexContacts !== undefined && typeof options.hullVertexContacts !== 'boolean') throw new Error('GpuSolver3D: hullVertexContacts must be boolean');
+    if (options.hullVertexContacts && options.shaders?.contacts !== undefined) throw new Error('GpuSolver3D: hullVertexContacts needs the built-in contact shaders');
+    this.hullVertexContacts = options.hullVertexContacts ?? false;
     this.distance = options.distanceElements ? 'rigid' : distanceCode(ref);
     this.hinge = ref.forces.some((f) => f instanceof Hinge);
     this.strainLimit = strainLimitCode(ref, 'GpuSolver3D');
@@ -1410,6 +1423,7 @@ export class GpuSolver3D {
       sensorProof: this.sensorProof,
       contacts: shaders.contacts,
       particles,
+      ...(this.hullVertexContacts ? { hullVertexContacts: true } : {}),
       argsCode: makeArgsWGSL(PRELUDE_3D, { ...ARGS_ITEMS_3D, colorThreads: ARGS_ITEMS_3D.colorThreads + (particles ? PARTICLE_BUCKET_WGSL : ''), colors: `
       let sparse = (params.flags & FLAG_SPARSE_COLORS) != 0u;
       let n = colorThreads(color[params.colorStartOffset + c + 1u] - color[params.colorStartOffset + c]);
