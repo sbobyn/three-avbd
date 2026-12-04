@@ -74,7 +74,7 @@ export interface BodySpec3D {
    * reference's bounding radius h + r. Fixed, kinematic (a drive moves it) or dynamic, with the mass and
    * inertia the spec states, as for any body. It has no `hull`, `sail` or `field`.
    */
-  shape: 'box' | 'sphere' | 'hull' | 'capsule' | 'mesh' | 'heightfield';
+  shape: 'box' | 'sphere' | 'hull' | 'capsule' | 'mesh' | 'heightfield' | 'compound';
   /** Index into SceneSpec3D.hulls, for a hull. */
   hull?: number;
   /** Full widths along the local axes (a sphere's is its diameter three times). */
@@ -116,6 +116,36 @@ export interface BodySpec3D {
   mesh?: MeshSpec;
   /** Version 4, `shape: 'heightfield'`: a heightfield (World.addHeightfield) named by asset (see `HeightfieldSpec`), placed as a mesh is. */
   heightfield?: HeightfieldSpec;
+  /**
+   * Version 4, `shape: 'compound'`: a compound body (World.addCompound) of 1 to 16 parts, written inline (see
+   * `CompoundSpec`). Its `position` and `rotation` place the parts' frame (as addCompound takes them), not the
+   * body's centre of mass; `velocity` and `angularVelocity` are the body's; `mass` and `inertia` are its
+   * principal mass properties as stated (0 when fixed); `size` and `radius` are its box's, for reading only.
+   */
+  compound?: CompoundSpec;
+}
+
+/** A compound's parts (version 4), in the parts' frame, each with its density and friction resolved. */
+export interface CompoundSpec {
+  parts: CompoundPartSpec[];
+}
+
+/**
+ * One part of a compound: a box (`size`, full widths), a sphere (`radius`), a capsule (`radius`, `halfLength`, along
+ * its local y) or a hull (`hull`, an index into `hulls`, whose `center` and `rotation` place its principal frame in
+ * the points' frame, as convexHull gives them). `position` and `rotation` place the part's own frame (a hull's: its
+ * points' frame) in the parts' frame. `density` (kg/m³, its mass and inertia) and `friction` are the part's.
+ */
+export interface CompoundPartSpec {
+  shape: 'box' | 'sphere' | 'capsule' | 'hull';
+  position: Vec3;
+  rotation: Quat4;
+  size?: Vec3;
+  radius?: number;
+  halfLength?: number;
+  hull?: number;
+  density: number;
+  friction: number;
 }
 
 /** A static mesh's geometry by reference (version 4): the asset World.load resolves, its content hash, and the cook options given. */
@@ -463,7 +493,7 @@ export function worldFeatures(spec: SceneSpec): string[] {
   const found: string[] = [];
   if (Array.isArray(spec.gravity)) found.push('gravity (vector)');
   const has = (x: unknown, k: string) => !!x && typeof x === 'object' && (x as Record<string, unknown>)[k] !== undefined;
-  for (const shape of ['mesh', 'heightfield'] as const) {
+  for (const shape of ['mesh', 'heightfield', 'compound'] as const) {
     const i = Array.isArray(spec.bodies) ? spec.bodies.findIndex((b) => b && b.shape === shape) : -1;
     if (i >= 0) found.push(`bodies[${i}].shape (${shape})`);
   }
@@ -620,7 +650,7 @@ export function validateSceneSpec(value: unknown): SceneSpec {
   const world = worldFeatures(spec);
   if (!v4 && world.length) throw new Error(`scene spec: ${world.join(', ')} need version ${SCENE_SPEC_VERSION_WORLD}`);
   if (spec.dimension === '3d' && Array.isArray(spec.gravity) && !isVec3(spec.gravity)) throw new Error('scene spec: gravity must be a number or [x, y, z]');
-  if (v4 && !world.length) throw new Error(`scene spec: version ${SCENE_SPEC_VERSION_WORLD} is for a 3D spec that uses a version 4 feature (gravity as a vector; mesh and heightfield bodies; a body's group, collidesWith, gravityScale, damping or allowSleep; a joint's fractureTorque, yieldTorque or swingTwist; a hinge position motor); write version ${spec.dimension === '3d' ? sceneSpecVersion(spec) : SCENE_SPEC_VERSION}`);
+  if (v4 && !world.length) throw new Error(`scene spec: version ${SCENE_SPEC_VERSION_WORLD} is for a 3D spec that uses a version 4 feature (gravity as a vector; mesh, heightfield and compound bodies; a body's group, collidesWith, gravityScale, damping or allowSleep; a joint's fractureTorque, yieldTorque or swingTwist; a hinge position motor); write version ${spec.dimension === '3d' ? sceneSpecVersion(spec) : SCENE_SPEC_VERSION}`);
   if (v2 && !hasDeformables(spec)) throw new Error(`scene spec: version ${SCENE_SPEC_VERSION_DEFORMABLES} is for a 3D spec with particles, elements, materials or targets; write version ${SCENE_SPEC_VERSION}`);
   if (v3 && !skeleton.length) throw new Error(`scene spec: version ${SCENE_SPEC_VERSION_SKELETON} is for a 3D spec that uses a version 3 feature (capsule bodies, hinges, target tracks, particleSets, targetGroups, drives, pin or skinned attachments, particleContactDistance); write version ${spec.dimension === '3d' ? sceneSpecVersion(spec) : SCENE_SPEC_VERSION}`);
   for (const k of ['particleSets', 'targetGroups', 'drives'] as const) {
@@ -731,7 +761,8 @@ function checkWorldFeatures(spec: SceneSpec3D): void {
     }
     if (b.allowSleep !== undefined && (b.allowSleep as unknown) !== false) throw new Error(`${at}.allowSleep is false or absent (a body may sleep by default)`);
     if (b.shape === 'mesh' || b.shape === 'heightfield') checkGeometryBody(b, at);
-    else for (const k of ['mesh', 'heightfield'] as const) if (b[k] !== undefined) throw new Error(`${at}.${k} is for a body of shape '${k}'`);
+    else if (b.shape === 'compound') checkCompoundBody(b, at, spec.hulls.length);
+    for (const k of ['mesh', 'heightfield', 'compound'] as const) if (b[k] !== undefined && b.shape !== k) throw new Error(`${at}.${k} is for a body of shape '${k}'`);
   });
   spec.constraints.forEach((c, i) => {
     const at = `scene spec: constraints[${i}]`;
@@ -778,6 +809,29 @@ function checkGeometryBody(b: BodySpec3D, at: string): void {
   if (!side(g.rows) || !side(g.columns)) throw new Error(`${at}.heightfield.rows and columns must be whole numbers from 2 to 1025`);
   if (!Array.isArray(g.size) || g.size.length !== 2 || !g.size.every((x) => typeof x === 'number' && x > 0)) throw new Error(`${at}.heightfield.size must be [x, z], each above 0 (metres)`);
   if (g.precision !== undefined && g.precision !== 'u16' && g.precision !== 'f32') throw new Error(`${at}.heightfield.precision is 'u16', 'f32' or absent`);
+}
+
+/** A compound body (version 4): 1 to 16 parts of the four shapes, each with its own fields in range and nothing else. */
+function checkCompoundBody(b: BodySpec3D, at: string, hulls: number): void {
+  for (const k of ['hull', 'sail', 'field'] as const) if (b[k] !== undefined) throw new Error(`${at}.${k} does not apply to a compound (its hull parts name hulls)`);
+  const parts = (b.compound as Partial<CompoundSpec> | undefined)?.parts;
+  if (!Array.isArray(parts) || parts.length < 1 || parts.length > 16) throw new Error(`${at}.compound must be { parts: [...] } with 1 to 16 parts`);
+  const positive = (x: unknown) => typeof x === 'number' && x > 0;
+  parts.forEach((p: Partial<CompoundPartSpec>, i) => {
+    const pt = `${at}.compound.parts[${i}]`;
+    if (!p || typeof p !== 'object') throw new Error(`${pt} must be an object`);
+    if (p.shape !== 'box' && p.shape !== 'sphere' && p.shape !== 'capsule' && p.shape !== 'hull') throw new Error(`${pt}.shape must be 'box', 'sphere', 'capsule' or 'hull'`);
+    if (!isVec3(p.position)) throw new Error(`${pt}.position must be [x, y, z]`);
+    if (!isQuat(p.rotation) || !nonzero(p.rotation!)) throw new Error(`${pt}.rotation must be a nonzero quaternion [x, y, z, w]`);
+    if (!positive(p.density)) throw new Error(`${pt}.density must be above 0 (kg/m³)`);
+    if (!(typeof p.friction === 'number' && p.friction >= 0)) throw new Error(`${pt}.friction must be at least 0`);
+    const own: Record<string, readonly string[]> = { box: ['size'], sphere: ['radius'], capsule: ['radius', 'halfLength'], hull: ['hull'] };
+    for (const k of ['size', 'radius', 'halfLength', 'hull'] as const) if (p[k] !== undefined && !own[p.shape].includes(k)) throw new Error(`${pt}.${k} does not apply to a ${p.shape} part`);
+    if (p.shape === 'box' && !(isVec3(p.size) && p.size!.every(positive))) throw new Error(`${pt}.size must be [x, y, z], each above 0`);
+    if ((p.shape === 'sphere' || p.shape === 'capsule') && !positive(p.radius)) throw new Error(`${pt}.radius must be above 0`);
+    if (p.shape === 'capsule' && !(typeof p.halfLength === 'number' && p.halfLength >= 0)) throw new Error(`${pt}.halfLength must be at least 0`);
+    if (p.shape === 'hull' && !(Number.isInteger(p.hull) && p.hull! >= 0 && p.hull! < hulls)) throw new Error(`${pt}.hull is not a hull index`);
+  });
 }
 
 /** A ball joint's swing-twist limits: on a ball joint with a stated rest, a nonzero twist axis, a swing axis off it, at least one limit. */

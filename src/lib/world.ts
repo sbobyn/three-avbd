@@ -10,7 +10,7 @@ import type { SdfCollisionBridge } from '../avbd3d/gpu/sdf-bridge.ts';
 import * as THREE from 'three/webgpu';
 import { releaseStorageAttribute } from './storage.ts';
 import { bodyFields, copyBodyPatch, observedField, assignBodyPatch, type BodyField, type BodyPatch } from './body-commands.ts';
-import { composeCompound, placeCompound, type CompoundPart } from './compound.ts';
+import { composeCompound, compoundGiven, placeCompound, type CompoundGiven, type CompoundPart } from './compound.ts';
 import { checkBodyMaterial, checkBodySize, checkDamping, checkDelta, checkDt, checkEffectiveDamping, checkEffectiveGravity, checkGravity, checkGravityScale, checkIterations, checkHalfLength, checkMaxSubsteps, checkParticleContactDistance, checkCcd, CCD_SWEEP, checkRadius, checkSensor, type BodyDamping, type DampingOptions } from './world-validation.ts';
 import { deviceCapabilities, worldCapabilities, checkRequiredHulls, type WorldCapabilities } from './capabilities.ts';
 import { BodyReset } from '../avbd3d/gpu/body-reset.ts';
@@ -744,7 +744,7 @@ export class Body {
   /** @internal A mesh's or heightfield's asset id and the hash of its source arrays (their `asset` option), else null. */
   assetRef: Readonly<{ id: string; hash: string }> | null = null;
   /** @internal A compound's children (in its principal frame; one record the shape, shared by its bodies) and composed mass properties (World.addCompound), else null. */
-  compound: { shape: CompoundShape; mass: number; moments: Vec3 } | null = null;
+  compound: { shape: CompoundShape; mass: number; moments: Vec3; given?: CompoundGiven } | null = null;
   /** A hull body's shape (its vertices and faces in the body's own frame). */
   readonly hull: HullShape | null;
   /** Full widths (a sphere's: its diameter on every axis; a hull's: its bounds on its principal axes; a capsule's: its bounding box, [2r, 2(h + r), 2r]). */
@@ -2311,7 +2311,11 @@ export class World {
     const place = placeCompound(compound, pose.position ?? [0, 0, 0], pose.rotation ?? [0, 0, 0, 1]);
     // Compiled before any slot is taken, so the flush that uploads the compound cannot fail on it
     this.solver.prepareCompounds(hasHull || nativeHulls);
-    return this.add('compound', [...shape.size] as Vec3, { ...options, position: place.position, rotation: place.rotation }, null, null, null, { shape, mass: compound.mass, moments: compound.moments });
+    // What it was given, for describe (STE-3733): parts resolved, the pose as given, and the body's pose as added
+    const given = compoundGiven(options.parts, compound, { density: options.density, friction: options.friction }, options.position, options.rotation);
+    const body = this.add('compound', [...shape.size] as Vec3, { ...options, position: place.position, rotation: place.rotation }, null, null, null, { shape, mass: compound.mass, moments: compound.moments, given });
+    if (body) given.at = { position: [...body.position] as Vec3, rotation: [...body.rotation] as Quat };
+    return body;
   }
 
   /** A live compound exists. */

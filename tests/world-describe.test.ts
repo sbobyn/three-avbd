@@ -163,15 +163,16 @@ test('describe: a World a spec cannot hold is refused, every gap listed in one e
     const whys = error.gaps.map((g) => `${g.at}: ${g.why}`);
     for (const expected of [
       /^world: 1 world joint /,
-      /^bodies\[10\]: is a compound/,
       /^distance constraints \(made \d+\): have a strain limit/,
       /^bodies\[1\]: has a standing force/,
       /^bodies\[7\]: has a standing force/,
     ]) assert.ok(whys.some((w) => expected.test(w)), `${expected} in:\n${whys.join('\n')}`);
     assert.ok(!whys.some((w) => /group|sleep|gravity|damping|torque|swing|motor/.test(w)), whys.join('\n'));
-    assert.equal(error.gaps.length, 10, whys.join('\n'));
+    // (Compounds are no gap since STE-3733's compounds PR: bodies[10] is written)
+    assert.ok(!whys.some((w) => /^bodies\[10\]/.test(w)), whys.join('\n'));
+    assert.equal(error.gaps.length, 9, whys.join('\n'));
     // The message groups by why: seven pushed bodies, five named and the rest counted
-    assert.match(error.message, /^World\.describe: a scene spec cannot hold 10 things in this World/);
+    assert.match(error.message, /^World\.describe: a scene spec cannot hold 9 things in this World/);
     assert.match(error.message, /bodies\[1\], bodies\[2\], bodies\[3\], bodies\[4\], bodies\[5\] and 2 more: has a standing force/);
   } finally {
     world.destroy();
