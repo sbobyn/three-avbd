@@ -22,19 +22,21 @@ import { SolveStage3D, type SolveInput } from './solve-stage.ts';
 import { CollisionStage3D, type CollisionInput } from './collision-stage.ts';
 import type { Rigid } from '../ref/body.ts';
 import { DistanceConstraint, IgnoreCollision, Joint, Spring } from '../ref/forces.ts';
+import { Hinge } from '../ref/hinge.ts';
 import { Manifold } from '../ref/manifold.ts';
 import { defaultParams, type Solver, type SolverParams } from '../ref/solver.ts';
 import {
   BODY_DIRTY, BODY_DISABLED, BODY_COLD, ARGS_ITEMS_3D, B_ANGVEL, B_INERTIAL_POS, B_INERTIAL_ROT, B_INITIAL_POS, B_INITIAL_ROT, B_MOMENT, B_POS, B_ROT, B_SIZE, B_VEL, BODY_FLOATS,
   C_CLASHING_COLORS, C_HELD_STEPS, C_MANIFOLDS, C_OVERFLOW_STEPS, C_TAIL_BODIES, CONTACT_WORDS, FLAG_DEEPEST_BOX_WITNESS, FLAG_FACE_BIAS, FLAG_SPARSE_COLORS, FLAG_MASS_PENALTY, FLAG_MATCH_NEAREST, FLAG_REUSE_CONTACTS, FLAG_REUSE_MANIFOLDS, FLAG_START_AT_REST, J_C0_ANG, J_C0_LIN, J_LAM_ANG, K_LAM, K_PEN, K_RA, K_RB, M_GEO, MANIFOLD_WORDS, SDF_ROLLING_BIT, SPARSE_COLOR_START, STICK_BIT,
   J_BREAK_BEND, J_DIST_C0, J_DIST_LAMBDA, J_DIST_PENALTY, J_DIST_REST, J_DIST_STIFFNESS, J_LAM_LIN, J_PEN_ANG, J_PEN_LIN, J_RA, J_RB, J_REST, J_REST_START, J_YIELD, JOINT_FLOATS, PARAM_WORDS, PRELUDE_3D, SHAPE_BOX, SHAPE_CAPSULE, SHAPE_HULL, SHAPE_PARTICLE, SHAPE_SAIL, SHAPE_SPHERE, T_DISTANCE, T_JOINT, T_SPRING,
+  T_HINGE, J_HINGE_ANGLE, J_HINGE_AXIS, J_HINGE_LIMIT_LAMBDA, J_HINGE_LIMIT_PENALTY, J_HINGE_LOWER, J_HINGE_MOTOR_LAMBDA, J_HINGE_MOTOR_MAX_TORQUE, J_HINGE_MOTOR_PENALTY, J_HINGE_MOTOR_SPEED, J_HINGE_UPPER, J_HINGE_ANGULAR_VELOCITY,
   IA_PCOLOR,
   TOPOLOGY_ACCESSORS_3D, A_ANGULAR_DAMPING, A_GRAVITY_SCALE, A_LINEAR_DAMPING, BODY_AUX_DEFAULT, BODY_AUX_FLOATS,
 } from './layout.ts';
 import { hullOf, isSail, isSphere, type HullShape } from '../shapes.ts';
 import { isCapsule } from '../ref/capsule.ts';
 import { rotate, vec3 } from '../ref/math.ts';
-import { solveBodyAuxWGSL, sensorProofSolveWGSL, solveWGSLWithDistance, type DistanceCode } from './wgsl-solve.ts';
+import { solveBodyAuxWGSL, sensorProofSolveWGSL, solveWGSLFor, type DistanceCode } from './wgsl-solve.ts';
 import { LARGE_FACTOR, largestSmall } from './radii.ts';
 import { estimateOverlaps } from './overlap-estimate.ts';
 import { IGNORE_SLOT, NoCollideTable } from './no-collide.ts';
@@ -198,9 +200,9 @@ export function checkBreakBend(angle: number, what: string): void {
   if (angle !== Infinity && !(angle >= 0 && angle <= Math.PI)) throw new Error(`${what}: breakBend is an angle from 0 to π (rad), not ${angle}`);
 }
 
-/** The reference's forces the joint table holds (T_JOINT, T_SPRING, T_DISTANCE), in creation order. */
-type TableForce = Joint | Spring | DistanceConstraint;
-const tableForce = (f: unknown): f is TableForce => f instanceof Joint || f instanceof Spring || f instanceof DistanceConstraint;
+/** The reference's forces the joint table holds (T_JOINT, T_SPRING, T_DISTANCE, T_HINGE), in creation order. */
+type TableForce = Joint | Spring | DistanceConstraint | Hinge;
+const tableForce = (f: unknown): f is TableForce => f instanceof Joint || f instanceof Spring || f instanceof DistanceConstraint || f instanceof Hinge;
 
 /**
  * The distance-element code the solve module needs for `ref` (./wgsl-solve.ts DistanceCode): the
@@ -210,6 +212,42 @@ function distanceCode(ref: Solver): DistanceCode {
   const elements = ref.forces.filter((f) => f instanceof DistanceConstraint);
   if (!elements.length) return 'none';
   return elements.some((f) => (f.bodyA !== null && !f.bodyA.particle) || !f.bodyB.particle) ? 'rigid' : 'particles';
+}
+
+/** A hinge for `GpuSolver3D.appendHinges` (T_HINGE, ./layout.ts; ../ref/hinge.ts Hinge). */
+export interface HingeSpec {
+  /** The two bodies (indices; a = -1: the world, rA then a world point), joined at rA in a's frame and rB in b's. */
+  a: number;
+  b: number;
+  rA: ArrayLike<number>;
+  rB: ArrayLike<number>;
+  /** The axis in a's frame (normalized here). */
+  axis: ArrayLike<number>;
+  /** B's orientation in a's frame at angle 0 (rotB = rotA·rest there), a unit quaternion; it takes a's axis to b's. */
+  rest: ArrayLike<number>;
+  /** Breaks past this angular force (|λ| of the off-axis and limit rows); with `linear` the pull too. Default: never. */
+  fracture?: number;
+  linear?: boolean;
+  /** Angle limits (rad, inside (-π, π), lower <= upper); ±Infinity or left out: none on that side. */
+  lower?: number;
+  upper?: number;
+  /** Velocity motor: target speed (rad/s) and torque cap (N·m, > 0). */
+  motor?: { speed: number; maxTorque: number };
+}
+
+/** Throws unless `limits` (lower, upper) can be a hinge's: each inside (-π, π) or ±Infinity on its side, lower <= upper. */
+export function checkHingeLimits(lower: number, upper: number, what: string): void {
+  const inside = (x: number) => x > -Math.PI && x < Math.PI;
+  if (!(lower === -Infinity || inside(lower)) || !(upper === Infinity || inside(upper)) || !(lower <= upper)) {
+    throw new Error(`${what}: limits are angles inside (-π, π) (rad), lower <= upper, not [${lower}, ${upper}]`);
+  }
+}
+
+/** Throws unless `motor` is a velocity motor this solver takes: a finite speed and a torque cap above 0. */
+export function checkHingeMotor(speed: number, maxTorque: number, what: string): void {
+  if (!Number.isFinite(speed) || !(maxTorque > 0 && Number.isFinite(Math.fround(maxTorque)))) {
+    throw new Error(`${what}: a velocity motor has a finite speed (rad/s) and a finite maxTorque above 0 (N·m), not ${speed} and ${maxTorque}`);
+  }
 }
 
 /** Byte size of a body buffer holding `n` bodies. */
@@ -678,6 +716,12 @@ export class GpuSolver3D {
    * (distance elements arrive only from it: seedFrom refuses a different set).
    */
   private readonly distance: DistanceCode;
+  /**
+   * Whether the solve module holds the hinge rows (T_HINGE): from the reference at construction, or
+   * since the first appendHinges (enableHinges). Without a hinge the modules are the ones every
+   * solver compiled before hinges.
+   */
+  private hinge = false;
   /** @internal World command intent not submitted yet. */
   lifecyclePending: (() => boolean) | null = null;
   readonly bodies: BodyInfo[] = [];
@@ -886,6 +930,8 @@ export class GpuSolver3D {
       throw new Error('GpuSolver3D shaders.solve must retain primalChunks and serialize clashing colours in primal/primalSparse; derive the module from the current solveWGSL.');
     }
     this.distance = options.distanceElements ? 'rigid' : distanceCode(ref);
+    this.hinge = ref.forces.some((f) => f instanceof Hinge);
+    if (this.hinge && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: a custom solve module (shaders.solve) has no hinge rows: use the built-in solve shaders, or no Hinge');
     if (this.distance !== 'none' && options.shaders?.solve !== undefined) {
       throw new Error('GpuSolver3D: a custom solve module (shaders.solve) has no distance elements: use the built-in solve shaders, or no DistanceConstraint');
     }
@@ -1117,8 +1163,8 @@ ${particleArgs}    ` }),
       extra: ['read-only-storage'],
     });
     // Rigid-only solvers (no distance element) compile exactly the modules they did before D1-4
-    const builtIn = this.distance === 'none' ? (this.sensorProof ? sensorProofSolveWGSL : solveBodyAuxWGSL) : solveWGSLWithDistance(this.distance, this.sensorProof);
-    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? builtIn, custom: !!shaders.solve, particles, distance: this.distance, sensorProof: this.sensorProof, ...(this.directPrimal ? { directPrimal: true } : {}) });
+    const builtIn = this.distance === 'none' && !this.hinge ? (this.sensorProof ? sensorProofSolveWGSL : solveBodyAuxWGSL) : solveWGSLFor(this.distance, this.hinge, this.sensorProof);
+    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? builtIn, custom: !!shaders.solve, particles, distance: this.distance, hinge: this.hinge, sensorProof: this.sensorProof, ...(this.directPrimal ? { directPrimal: true } : {}) });
   }
 
   private allocateJoints(capacity: number): void {
@@ -1420,7 +1466,31 @@ ${particleArgs}    ` }),
     const o = new Float32Array(JOINT_FLOATS);
     const a = f.bodyA ? index.get(f.bodyA)! : -1;
     const b = index.get(f.bodyB)!;
-    if (f instanceof Joint) {
+    if (f instanceof Hinge) {
+      o.set(f.penaltyLin, J_PEN_LIN);
+      o[J_PEN_LIN + 3] = finite(f.broken ? 0 : f.stiffnessLin);
+      o.set(f.penaltyAng.subarray(0, 2), J_PEN_ANG);
+      o[J_HINGE_LIMIT_PENALTY] = f.penaltyLimit;
+      o[J_PEN_ANG + 3] = finite(f.broken ? 0 : f.stiffnessAng);
+      o.set(f.lambdaLin, J_LAM_LIN);
+      o[J_LAM_LIN + 3] = f.fractureLinear ? -finite(f.fracture) : finite(f.fracture);
+      o.set(f.lambdaAng.subarray(0, 2), J_LAM_ANG);
+      o[J_HINGE_LIMIT_LAMBDA] = f.lambdaLimit;
+      o[J_LAM_ANG + 3] = f.torqueArm;
+      o.set(f.C0Lin, J_C0_LIN);
+      o[J_HINGE_MOTOR_LAMBDA] = f.lambdaMotor;
+      o[J_HINGE_MOTOR_PENALTY] = f.penaltyMotor;
+      o[J_HINGE_MOTOR_SPEED] = f.motorSpeed;
+      o[J_HINGE_MOTOR_MAX_TORQUE] = finite(f.motorMaxTorque);
+      o[J_HINGE_ANGLE] = f.angle;
+      o.set(f.rA, J_RA);
+      o[J_HINGE_LOWER] = finite(f.lower);
+      o.set(f.rB, J_RB);
+      o[J_HINGE_UPPER] = finite(f.upper);
+      o.set(f.rest, J_REST);
+      o.set(f.axisA, J_HINGE_AXIS);
+      o[J_HINGE_ANGULAR_VELOCITY] = f.angularVelocity;
+    } else if (f instanceof Joint) {
       o.set(f.penaltyLin, J_PEN_LIN);
       o[J_PEN_LIN + 3] = finite(f.broken ? 0 : f.stiffnessLin);
       o.set(f.penaltyAng, J_PEN_ANG);
@@ -1452,7 +1522,7 @@ ${particleArgs}    ` }),
       o[J_RA + 3] = f.rest;
       o.set(f.rB, J_RB);
     }
-    this.info.set([f instanceof Joint ? T_JOINT : f instanceof DistanceConstraint ? T_DISTANCE : T_SPRING, a, b, 0], slot * 4);
+    this.info.set([f instanceof Joint ? T_JOINT : f instanceof DistanceConstraint ? T_DISTANCE : f instanceof Hinge ? T_HINGE : T_SPRING, a, b, 0], slot * 4);
     this.device.queue.writeBuffer(this.storage.jointBuffer, slot * JOINT_FLOATS * 4, o);
     this.device.queue.writeBuffer(this.storage.infoBuffer, slot * 16, this.info, slot * 4, 4);
     this.noCollide(a, b, slot);
@@ -1528,6 +1598,7 @@ ${particleArgs}    ` }),
   seedFrom(ref: Solver): void {
     // The solve module holds the distance code the construction's reference needed
     if (distanceCode(ref) !== this.distance) throw new Error('seedFrom: distance elements differ from the reference');
+    if (ref.forces.some((f) => f instanceof Hinge) && !this.hinge) throw new Error('seedFrom: the reference has hinges this solver was not made with');
     const rigid = ref.bodies.filter((b) => !b.particle);
     const particles = ref.bodies.filter((b) => b.particle);
     // Unsorted: rigid bodies in the reference's order from 0, particles from particleBase
@@ -1911,6 +1982,80 @@ ${particleArgs}    ` }),
       o.set([rB[0], rB[1], rB[2]], J_RB);
       return [T_SPRING, a, b];
     });
+  }
+
+  /**
+   * Hinges between bodies (T_HINGE, ./layout.ts) with fresh state, in one upload: each holds rA on
+   * a (-1: the world point rA) to rB on b, turning freely about `axis` (a's frame) but for its
+   * limits and motor. The first hinge a solver holds switches its solve module to the hinge
+   * variant (enableHinges). Every spec is checked before any slot is taken. Returns their slots.
+   */
+  appendHinges(specs: HingeSpec[]): number[] {
+    if (this.destroyed) throw new Error('Solver is destroyed');
+    const rests = specs.map((h) => unitRotation(h.rest, 'appendHinges: rest'));
+    const axes = specs.map((h, k) => {
+      const l = h.axis?.length === 3 ? Math.hypot(h.axis[0], h.axis[1], h.axis[2]) : NaN;
+      if (!(l > 0) || !Number.isFinite(l)) throw new Error(`appendHinges: spec ${k}: axis is three finite numbers, not all zero`);
+      return [h.axis[0] / l, h.axis[1] / l, h.axis[2] / l];
+    });
+    const bodies = this.bodyCount;
+    for (const [k, h] of specs.entries()) {
+      if (!((h.a === -1 || (Number.isInteger(h.a) && h.a >= 0 && h.a < bodies)) && Number.isInteger(h.b) && h.b >= 0 && h.b < bodies && h.a !== h.b)) {
+        throw new Error(`appendHinges: spec ${k}: ${h.a} and ${h.b} are not two bodies in the solver (a may be -1, the world)`);
+      }
+      const limit = h.fracture ?? Infinity;
+      if (!(limit >= 0)) throw new Error(`appendHinges: spec ${k}: fracture is a force of at least 0, not ${limit}`);
+      checkHingeLimits(h.lower ?? -Infinity, h.upper ?? Infinity, `appendHinges: spec ${k}`);
+      if (h.motor) checkHingeMotor(h.motor.speed, h.motor.maxTorque, `appendHinges: spec ${k}`);
+    }
+    if (this.fixed && specs.length > this.freeSlots.length + this.storage.jointCapacity - this.jointCount) {
+      throw new StorageCapacityError('joints', this.jointCount - this.freeSlots.length + specs.length, this.storage.jointCapacity);
+    }
+    if (specs.length) this.enableHinges();
+    return this.appendConstraints(specs.length, (k, o) => {
+      const h = specs[k];
+      const { a, b, rA, rB } = h;
+      o[J_PEN_LIN + 3] = BIG;
+      o[J_PEN_ANG + 3] = BIG;
+      const limit = finite(h.fracture ?? Infinity);
+      o[J_LAM_LIN + 3] = h.linear ? -limit : limit;
+      const sa = a >= 0 ? this.bodies[a].size : [0, 0, 0];
+      const sb = this.bodies[b].size;
+      o[J_LAM_ANG + 3] = (sa[0] + sb[0]) ** 2 + (sa[1] + sb[1]) ** 2 + (sa[2] + sb[2]) ** 2;
+      o[J_HINGE_MOTOR_SPEED] = h.motor?.speed ?? 0;
+      o[J_HINGE_MOTOR_MAX_TORQUE] = h.motor?.maxTorque ?? 0;
+      o.set([rA[0], rA[1], rA[2], finite(h.lower ?? -Infinity)], J_RA);
+      o.set([rB[0], rB[1], rB[2], finite(h.upper ?? Infinity)], J_RB);
+      o.set(rests[k], J_REST);
+      o.set(axes[k], J_HINGE_AXIS);
+      return [T_HINGE, a, b];
+    });
+  }
+
+  /**
+   * Compile the hinge variant of the solve module (and of the native-sensor one, when sensors are
+   * on), once; appendHinges does on its first hinge. A failure leaves the solver as it was. Not with
+   * a custom solve module (shaders.solve), which has no hinge rows.
+   */
+  enableHinges(): void {
+    if (this.hinge) return;
+    if (this.destroyed) throw new Error('Solver is destroyed');
+    if (this.solve.custom) throw new Error('GpuSolver3D: a custom solve module (shaders.solve) has no hinge rows: use the built-in solve shaders');
+    this.solve.recompile(solveWGSLFor(this.distance, true, this.sensorProof), true, this.nativeSensors);
+    this.hinge = true;
+  }
+
+  /** Whether the solve module holds the hinge rows (enableHinges). */
+  get hingeCode(): boolean {
+    return this.hinge;
+  }
+
+  /** @internal A hinge's velocity motor (maxTorque 0: none) from the next step; its multiplier starts afresh. */
+  setHingeMotor(slot: number, speed: number, maxTorque: number): void {
+    if (!(Number.isInteger(slot) && slot >= 0 && slot < this.jointCount && this.info[slot * 4] === T_HINGE)) throw new Error(`setHingeMotor: joint slot ${slot} is not a hinge`);
+    if (maxTorque !== 0) checkHingeMotor(speed, maxTorque, 'setHingeMotor');
+    this.device.queue.writeBuffer(this.storage.jointBuffer, (slot * JOINT_FLOATS + J_HINGE_MOTOR_LAMBDA) * 4, new Float32Array([0]));
+    this.device.queue.writeBuffer(this.storage.jointBuffer, (slot * JOINT_FLOATS + J_HINGE_MOTOR_SPEED) * 4, new Float32Array([maxTorque === 0 ? 0 : speed, maxTorque]));
   }
 
   /** Whether slot `i` holds a block: a rigid body (below bodyCount) or a particle (in the region, below particleCount). */

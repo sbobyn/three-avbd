@@ -16,7 +16,7 @@
 import { ARGS_WORDS, IA_COLOR, IA_CONSTRAINTS, MAX_COLORS, PASS_STRIDE, WORKGROUP_SIZE } from '../../core/gpu-layout.ts';
 import { BODY_AUX_BINDING, IA_PCOLOR, SPARSE_COLOR_START } from './layout.ts';
 import { worldAnchorPolicyWGSL } from './wgsl-world-anchor-policy.ts';
-import { DIRECT_PRIMAL_WGSL, nativeSensorSolveWGSL, solveWGSLWithDistance, type DistanceCode } from './wgsl-solve.ts';
+import { DIRECT_PRIMAL_WGSL, nativeSensorSolveWGSL, solveWGSLFor, type DistanceCode } from './wgsl-solve.ts';
 import { DIRECT_PRIMAL_PARTICLES_WGSL, makeParticleSolveWGSL } from './wgsl-particles.ts';
 
 const groups = (n: number): number => Math.ceil(n / WORKGROUP_SIZE);
@@ -113,6 +113,8 @@ export interface SolveStageOptions {
   particles?: boolean;
   /** The distance-element code `code` holds (./wgsl-solve.ts DistanceCode), which the native-sensor variant must hold too. Default 'none'. */
   distance?: DistanceCode;
+  /** Whether `code` holds the hinge rows (./wgsl-solve.ts solveWGSLFor), which the native-sensor variant must hold too. Default false. */
+  hinge?: boolean;
   /** `code` is the sensor proof's: primalParticles skips the contacts it marks as well. */
   sensorProof?: boolean;
   /** Also compile the primal passes' direct variants (STE-3690 D1). Not with `custom`. */
@@ -147,7 +149,10 @@ export class SolveStage3D {
   private readonly device: GPUDevice;
   private readonly storage: SolveStorage;
   private readonly distance: DistanceCode;
+  private hinge: boolean;
   private readonly particles: boolean;
+  /** The solve kernels are a caller's module (SolveStageOptions.custom). */
+  readonly custom: boolean;
   private readonly directPrimal: boolean;
   private readonly sensorProof: boolean;
 
@@ -155,7 +160,9 @@ export class SolveStage3D {
     this.device = device;
     this.storage = storage;
     this.distance = options.distance ?? 'none';
+    this.hinge = options.hinge ?? false;
     this.particles = options.particles ?? false;
+    this.custom = options.custom;
     this.directPrimal = options.directPrimal ?? false;
     this.sensorProof = options.sensorProof ?? false;
     if (this.directPrimal && options.custom) throw new Error('SolveStage3D: a custom solve module has no direct primal');
@@ -251,17 +258,55 @@ export class SolveStage3D {
    */
   makeNativeSensorPipelines(): NativeSensorSolve {
     const d = this.device;
-    const module = d.createShaderModule({ code: this.distance === 'none' ? nativeSensorSolveWGSL : solveWGSLWithDistance(this.distance, true) });
+    const code = this.distance === 'none' && !this.hinge ? nativeSensorSolveWGSL : solveWGSLFor(this.distance, this.hinge, true);
+    const module = d.createShaderModule({ code });
     const layout = d.createPipelineLayout({ bindGroupLayouts: [this.solveLayout, this.passLayout] });
     const make = (entryPoint: string, m = module) => d.createComputePipeline({ label: entryPoint, layout, compute: { module: m, entryPoint } });
     const pipes: NativeSensorSolve = { primal: make('primal'), dual: make('dual'), primalSparse: make('primalSparse') };
     if (this.particles) pipes.primalParticles = make('primalParticles', d.createShaderModule({ code: makeParticleSolveWGSL(true) }));
     if (this.directPrimal) {
-      const code = this.distance === 'none' ? nativeSensorSolveWGSL : solveWGSLWithDistance(this.distance, true);
       pipes.primalDirect = make('primalDirect', d.createShaderModule({ code: code + DIRECT_PRIMAL_WGSL }));
       if (this.particles) pipes.primalParticlesDirect = make('primalParticlesDirect', d.createShaderModule({ code: makeParticleSolveWGSL(true) + DIRECT_PRIMAL_PARTICLES_WGSL }));
     }
     return pipes;
+  }
+
+  /**
+   * Switch the built-in solve kernels to `code` (the same layouts and groups), with `hinge` saying
+   * whether it holds the hinge rows: GpuSolver3D.enableHinges. With `native` (native sensors on) the
+   * native-sensor variants are remade from the new code too, and with directPrimal the direct
+   * variant (its own module, the new code with DIRECT_PRIMAL_WGSL). Every pipeline is made before any is
+   * adopted, so a failure leaves the stage as it was. Not for a custom solve module.
+   */
+  recompile(code: string, hinge: boolean, native: boolean): void {
+    if (this.custom) throw new Error('SolveStage3D: a custom solve module is not recompiled');
+    const d = this.device;
+    const module = d.createShaderModule({ code });
+    const solveLayout = d.createPipelineLayout({ bindGroupLayouts: [this.solveLayout, this.passLayout] });
+    const integrateLayout = d.createPipelineLayout({ bindGroupLayouts: [this.integrateLayout, this.passLayout] });
+    const make = (layout: GPUPipelineLayout, entryPoint: string) => d.createComputePipeline({ label: entryPoint, layout, compute: { module, entryPoint } });
+    const warmStartJoints = make(solveLayout, 'warmStartJoints');
+    const primal = make(solveLayout, 'primal');
+    const dual = make(solveLayout, 'dual');
+    const updateVelocities = make(solveLayout, 'updateVelocities');
+    const primalSparse = make(solveLayout, 'primalSparse');
+    const warmStartBodies = make(integrateLayout, 'warmStartBodies');
+    const primalDirect = this.directPrimal ? d.createComputePipeline({ label: 'primalDirect', layout: solveLayout, compute: { module: d.createShaderModule({ code: code + DIRECT_PRIMAL_WGSL }), entryPoint: 'primalDirect' } }) : null;
+    const was = this.hinge;
+    this.hinge = hinge;
+    let pipes: NativeSensorSolve | null = null;
+    try {
+      if (native) pipes = this.makeNativeSensorPipelines();
+    } finally {
+      if (native && !pipes) this.hinge = was;
+    }
+    this.prePasses.find((p) => p.label === 'warmStartJoints')!.pipeline = warmStartJoints;
+    this.prePasses.find((p) => p.label === 'warmStartBodies')!.pipeline = warmStartBodies;
+    this.primalPasses[0] = { pipeline: primal, argsSlot: IA_COLOR, direct: primalDirect };
+    this.dual = dual;
+    this.updateVelocities = updateVelocities;
+    this.primalSparse = primalSparse;
+    if (pipes) this.useNativeSensorPipelines(pipes);
   }
 
   useNativeSensorPipelines(pipes: NativeSensorSolve): void {
