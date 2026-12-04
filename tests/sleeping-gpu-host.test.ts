@@ -43,7 +43,7 @@ const DEFAULT: Record<string, [string, number]> = {
 // are unchanged), and a World with sleep keeps 'hold': the two composition cases below compare it with the World
 // without sleep under HOLD (they compared it with the default World before).
 const HOLD = { contactOverflowGuard: 'hold' } as const;
-const REWIND_WORLD: [string, number] = ['e24eb6f457ba7d597f199108bb41fe2038965fa5dfef5ad0e9fcd9459ab2a9a9', 2795];
+const REWIND_WORLD: [string, number] = ['cb96e8789cde7ff22df1966544a84c9a043e7635633805f25157b784f7e5b1df', 2795];
 
 test('without sleep, a solver makes, writes, compiles, binds and dispatches exactly what main did', () => {
   for (const [name, run] of Object.entries(solverScenarios)) {

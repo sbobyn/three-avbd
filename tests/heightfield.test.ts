@@ -293,8 +293,8 @@ const DEFAULT_MESH_FINGERPRINTS: Record<number, [string, number]> = {
  */
 const HOLD = { contactOverflowGuard: 'hold' } as const;
 const REWIND_MESH_FINGERPRINTS: Record<number, [string, number]> = {
-  8: ['db4809216908016c5211e0fa6270e7c457e028ddbd5b8a0bc6cb11adb6680fc4', 2605],
-  9: ['cec47e7df8444b926307b2059cb0dc765b049a38b72ba9e00198f67ff8dfa41b', 2605],
+  8: ['d60132af7175e211883c478227228c7fcc2b078a01d25f8a28b129cf8d95f3c8', 2605],
+  9: ['56d9f08c7493a7bc0288c98dead6c9fdc8f6599886333a0e5ec1e297224a30b4', 2605],
 };
 
 test('a World with static meshes and no heightfield makes, writes, compiles and dispatches what origin/main did (case 11)', async () => {

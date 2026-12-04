@@ -155,9 +155,9 @@ const DEFAULT_FINGERPRINTS: Record<string, [string, number]> = {
  */
 const HOLD = { contactOverflowGuard: 'hold' } as const;
 const REWIND_FINGERPRINTS: Record<string, [string, number]> = {
-  adaptive: ['25a9556f92989e435276120bba1c80fa69ca85a1a4eb386a36bb0f392c7ad9fa', 2795],
+  adaptive: ['f1f0998af5b4983268e91f98030c8cea1dd6b86f87ee2b848ad7017df57fea7c', 2795],
   fixed: ['19c3d0b1f96d57a483da943ebc480aab250d912f1468dcf4a853b7294660f620', 2681],
-  particles: ['81f98ebddba5ba9900346ac1eb1182c3bfe1ba1f4e3cb71c98d61e1578ee13d4', 7443],
+  particles: ['e08f955805ba6671cbb288435ff07a210dc28df469ef50d7e14308b30a987365', 7443],
 };
 
 test('a World without particles or targets makes, writes, compiles and dispatches what origin/main did', async () => {

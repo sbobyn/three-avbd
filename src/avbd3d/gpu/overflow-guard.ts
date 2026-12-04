@@ -185,7 +185,7 @@ export class OverflowGuard3D {
       const rewindModule = device.createShaderModule({ label: 'overflow guard: contact rewind', code: rewindContactsWGSL() });
       const rewindPipeline = device.createPipelineLayout({ bindGroupLayouts: [this.rewindLayout] });
       this.pipes.rewindContacts = device.createComputePipeline({ label: 'overflow guard rewindContacts', layout: rewindPipeline, compute: { module: rewindModule, entryPoint: 'rewindContacts' } });
-      this.rewindArgs = device.createBuffer({ label: 'overflow guard: rewind workgroups', size: 3 * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT });
+      this.rewindArgs = device.createBuffer({ label: 'overflow guard: rewind workgroups', size: 3 * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_SRC });
     }
   }
 

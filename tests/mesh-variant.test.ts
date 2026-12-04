@@ -162,11 +162,11 @@ const DEFAULT_FINGERPRINTS: Record<string, [string, number]> = {
  */
 const HOLD = { contactOverflowGuard: 'hold' } as const;
 const REWIND_FINGERPRINTS: Record<string, [string, number]> = {
-  'adaptive, 8 storage buffers': ['765599f2236686121e688407ed908ac900bacbb70f0b0cd6ac070be9dffeb92b', 3052],
-  'adaptive, 9 storage buffers (native hulls)': ['8410cb1d562a941bd3da5415092190372808c47da1333d6e60c9c256f5480761', 3057],
+  'adaptive, 8 storage buffers': ['33d6902aab7a8dff1e998b1e944a33dde12f95dbb250d517ccc980e4978bc259', 3052],
+  'adaptive, 9 storage buffers (native hulls)': ['4b62c3b9a3e313e800aba923d014c2f688f5f5fadd24a945f6099db08d7cb04e', 3057],
   'fixed storage, 9 storage buffers': ['432d85d2faa894393f06a3003950716d807d5990132c4c3e7560ac1f96f0db99', 2964],
-  'particles, 8 storage buffers': ['b7a8e77e1816e5ebf60e6246589af21485d8e86cceeb6c565ef3222d8c3b3900', 4939],
-  'capsules and particles, 8 storage buffers': ['20d2d7207c3b617a52c9922ba9750118d16b96a19c32b63dcc44aeb3b67a46ee', 4943],
+  'particles, 8 storage buffers': ['8b35dd2c0375d9d250040e51340912c2af54d7179be8c2d99a6d82b167fc4f97', 4939],
+  'capsules and particles, 8 storage buffers': ['e75cb0663e4e59384e7fd4563fd3825367a58136c31d721b18af2a7cd208a9e9', 4943],
 };
 
 test('a World with no geometry body makes, writes, compiles and dispatches what origin/main did (case 11)', async () => {

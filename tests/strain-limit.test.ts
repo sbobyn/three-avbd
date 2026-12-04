@@ -195,9 +195,9 @@ const DEFAULT = {
 // its values are DEFAULT's.
 const HOLD = { contactOverflowGuard: 'hold' } as const;
 const REWIND = {
-  worldAdaptive: 'ce8f39b7af4a059c0712605e3d7c5d84dc6b095186923e3a6868585ba159f21f',
-  worldHinge: '5cfc7b688f7f20c130ffa24bbd0d635e62fb25c0a0a3f82685fe8d47f3b57ae5',
-  worldDirect: '4e14aef0afca5602bba34001dfc42ac82e53e0ed9f36b99c474805c871feb260',
+  worldAdaptive: '981a23a102759263ed2524fd75878c0706b6fa1c2429f4ff45b728e3522ee6da',
+  worldHinge: '0f469a124b27513c1be375abbef3530ce446e71fc98b72d227da66ccc0208782',
+  worldDirect: 'f8f84b9e2f5d667a37d23cd81bf9bd7ef9405b1ad4aa234b62bc70cf1bb03bfe',
   solverParticles: DEFAULT.solverParticles,
   solverRigid: DEFAULT.solverRigid,
 };

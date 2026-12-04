@@ -86,7 +86,7 @@ const DEFAULT = '33216a85a9bee9461e9ee69cc5d7e769f7797147505d165f50d0c0dda6c10fd
 // above are now those of its opt-out (HOLD, asserted to reproduce them exactly); REWIND is the default World's, whose
 // guard also rewinds colours and contacts.
 const HOLD = { contactOverflowGuard: 'hold' } as const;
-const REWIND = '462c01528f4269f873204b72a64b3d1dd391fe9a6d98b8d616562c44234b49b5';
+const REWIND = 'ce8fda391986b504c089112614ad15cbb93a54d8f1232327cf25ea9c88885d80';
 
 test('addCloth without a strain limit (absent, 0, null) makes, writes, compiles and dispatches what origin/main did', async () => {
   const got = sha((await scenario({})).log);

@@ -184,8 +184,8 @@ const DEFAULT_FINGERPRINTS: Record<string, [string, number]> = {
  */
 const HOLD = { contactOverflowGuard: 'hold' } as const;
 const REWIND_FINGERPRINTS: Record<string, [string, number]> = {
-  'swept sheet, 8 storage buffers': ['5013684230fc219db7a7e108a30fbd21287387fb7baf833381ea659de5909189', 6861],
-  'swept sheet, 9 storage buffers (native hulls)': ['1423116e1bae769e506061624ca5fcb1a3efb4db096db5f72a417804357e576a', 6861],
+  'swept sheet, 8 storage buffers': ['01b03bbf7891f0a257219299365bacb893adbbad33fb94240530100f92afc724', 6861],
+  'swept sheet, 9 storage buffers (native hulls)': ['1d185c33142b53c18b7f633e698e3e4ed5d1759803e12839a11555dcbd677282', 6861],
   'solver with particles, 8 storage buffers': ['afa701c20122780c6daeaa72ee1f39607923423ad1b3d29725617d156db8bfff', 2382],
 };
 

@@ -204,9 +204,9 @@ const DEFAULT_FINGERPRINTS: Record<string, [string, number]> = {
  */
 const HOLD = { contactOverflowGuard: 'hold' } as const;
 const REWIND_FINGERPRINTS: Record<string, [string, number]> = {
-  'joints and capsule, 8 storage buffers': ['b4e3738cf82406ecafdb919316895fc6a9a2bdfceab8a4e35a51c62908460b7d', 2672],
+  'joints and capsule, 8 storage buffers': ['ab68357274e01c442d61760ed1439083d8055f1e81189fd6b8c53b408237d5fc', 2672],
   'joint tuning and native hull, fixed storage, 9 storage buffers': ['1cec627c58b344d1cea6f039b69c5c5ad1b562097b60aeebaaac5326f6d8c971', 2579],
-  'particles and direct primal, 8 storage buffers': ['0a0eef22baebe6bfcc900943045cdce4ed24dfc7c9031da96f21f66db233eeeb', 4331],
+  'particles and direct primal, 8 storage buffers': ['3671710cbe0fac691c73c8ea8d7318492b23eb4a277ae602a5263da4a0b60dd4', 4331],
 };
 
 const fingerprint = (log: string[]): [string, number] => [sha(log.join('\n')), log.length];
