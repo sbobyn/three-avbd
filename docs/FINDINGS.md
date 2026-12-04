@@ -130,6 +130,159 @@ would not cut the cost (the same steps are run) and would change the distributio
 Limits: one machine. Sleep Worlds keep `'hold'`, with both of its defects (a held step's records re-roll the run; the
 rare run-away); what stops `'rewind'` with sleep is in the STE-3729 report.
 
+## 2026-12-04 — Scene spec version 4 takes the World's body and joint options; gravity off z waits on the up axis, which the spec reaches beyond its gravity vector (STE-3733 slice 1)
+
+Source: branch `ste-3733-spec-v4` from `main` at `ea46e4c`. Measured by the tests named below, on the fake
+device (CPU) and on Dawn (`apple · metal-3`), M4 Max. Nothing here is for the M1 or the GTX 1080, and no
+timings were taken.
+
+**What version 4 holds.** A body's collision groups, gravity scale, damping and `allowSleep: false`; a joint's
+torque thresholds (`fractureTorque`, `yieldTorque`) and swing-twist limits; hinge position motors (items 2, 4,
+5 and 7 of the ranked list below). Every registered scene (57, all version 1) and the version 3 example
+document keep their version, bytes and hash under the new writer; the 57 pinned hashes are unchanged.
+
+**What was checked.**
+- describe → `World.load` → describe gives the same document with every field, oblique axes included
+  (`tests/world-describe-v4.test.ts`).
+- On the fake device, a World loaded from a version 4 spec writes the same buffer records, byte for byte
+  and in order, as the World written by hand: 15 writes over 3 steps.
+- On Dawn (`tests-gpu/world-load-v4.gpu.test.ts`), an 11-body scene with every field, in a World with
+  `sleep`, steps bit for bit as the World by hand for 720 steps. Six bodies sleep there; the capsule with
+  `allowSleep: false` stays awake. Without that field (a one-off run of the same test), it sleeps by step 720.
+
+**Two round-trip traps, both fixed in describe.**
+- **Normalization cycles.** Dividing a vector by its length can alternate between two bit patterns
+  (A gives B, B gives A). A turn of 0.2 rad about z did this, as a capsule's rotation and as the rests of
+  the hinges on it: describe wrote A, the load stored B, and the next describe wrote B. describe now applies the World's normalization until a value
+  repeats and writes the lesser of the cycle, so a load of it describes back to it. Body rotations and
+  joint axes go through the same step.
+- **Swing axes.** `Joint.swingTwist.swingAxisA` is the joint frame's y read back through the quaternion.
+  Feeding it back as the given axis does not settle: its near-zero component drifted about 3.5e-18 a pass
+  for at least 32 passes. The joint now keeps the axis it was given (`swingAxisGiven`, internal), and describe
+  writes that, or nothing when none was given. The load then makes the same frame.
+
+**Gravity off z is not in it: the up axis reaches past the gravity vector.** Found in the source at
+`ea46e4c`:
+- The CPU reference solver has a scalar gravity along z (`ref/solver.ts`: `gravity`, `inertialLin[2]`, the
+  adaptive weight's `accel[2]`).
+- The GPU solver keeps an `up` vector beside the gravity size (`GpuParams3D.up`; default `[0, 1, 0]`, and
+  `REF_UP` when seeded from the reference). The integration, the adaptive gravity weight and CCD use it,
+  and so do aero gusts' frame and the optional up-aware contact basis (off). Setting a World's gravity to
+  zero keeps the previous `up`, so a zero-gravity World's aero frame depends on what its gravity was.
+- The World takes any gravity vector; its default is `[0, -9.81, 0]` (y-up).
+- World heightfields are y-up in their own frame (rows along z, columns along x, heights along +y) and are
+  placed by the body's rotation. That is a shape frame, the same whatever gravity is.
+- The spec writes `up: 'z'` and a scalar `gravity`. The Rapier backend refuses `up` other than `'z'`. The
+  comparison scenes, their cameras and the collapse building document (`"up": "z"`) are z-up.
+
+A spec gravity vector therefore needs a decision on what `up` means in a version 4 document, and which
+loaders refuse a vector off z. That decision is the lead's.
+
+## 2026-12-04 — Native hulls beside compounds: collided as hull pieces, bit-identical to one-part compounds, 6-14% slower in a pile (STE-3343 WC-10)
+
+World no longer refuses native hull bodies and compounds together. Measured on the M4 Max only (Dawn/Metal), branch
+`ste-wc10-native-hulls-compounds` from `main` at `f56a773`, merged with `ea46e4c`. Usage: API.md "Native hulls beside
+compounds". Lead decision (2026-12-04): lift the refusal by default and accept the cost.
+
+**The change.** A native hull body meeting a compound is a hull piece of the compound variant (`bodyPiece`, child 0),
+which reads its record from the geometry buffer (the hull buffer). Only the hull part variant's text changes: the
+96 of geometryContacts' 128 argument combinations without hull parts, and the compound raycast, hash as on `main`.
+
+**Correctness.** Twin worlds, a native hull or its one-part compound on a fixed compound slab, under a compound rock
+pair and a mallet, 3 s: bit-identical with the warm-start policies off (contacts every step and paths) and with the
+defaults (paths). Bounds stated before running were 1e-5 m (contacts) and 1 mm / 1 cm (paths).
+
+**Step time** (`scripts/compound-native-hulls.ts`): half the bodies native hulls (three rocks), half compounds (rock
+pairs, mallets, rock-and-ball), in a bin; 10 s settling, then 10 s timed with a read every 10 steps; against the same
+pile with each native hull a one-part compound (`parts`). Interleaved, on a GPU quiet of other jobs at each start.
+
+| campaign | bodies | native | parts | native over parts |
+|---|---|---|---|---|
+| 1 (3 rounds) | 1,000 | 3.27, 3.09, 3.04 ms (median 3.09) | 2.70, 2.87, 2.78 (median 2.78) | +11% (medians) |
+| 1 (3 rounds) | 4,000 | 5.44, 4.22, 5.14 (median 5.14) | 4.72, 4.46, 4.51 (median 4.51) | +14% (medians) |
+| 2 (5 rounds, paired) | 1,000 | 2.92, 3.09, 3.77, 3.10, 2.94 | 2.76, 2.89, 3.76, 2.75, (5.57) | +6, +7, 0, +13% (median +6.5%; round 5 overlapped other work) |
+| 2 (5 rounds, paired) | 4,000 | 3.56, 3.56, 5.19, 3.48, 4.11 | 3.47, 3.25, 4.50, 3.93, 3.33 | +3, +10, +15, -11, +23% (median +10%) |
+
+- Settling is the same: overflow 0, none out of the bin, lowest centre 0.0672 m in both, 0-6 above 2 cm/s in either.
+- **Third mode, `parts+1`** (the one-part pile with one native hull outside the bin: the contacts module is the hull
+  one, but no native hull meets the pile): 3.02, 2.92, 3.72, 2.79 ms at 1,000 (paired with `parts`: +9, +1, -1, +1%)
+  and 3.14, 3.23, 4.55, 4.20, 3.25 at 4,000 (-10, -1, +1, +7, -2%). Median about +1% and -1%: no measurable cost.
+- **Inference, not profiled:** the cost is not the hull contacts module being compiled, but the native hulls' own
+  pairs (with each other, the floor and the walls) going through the contacts module's hull narrowphase, which on this
+  pile costs more than the compound path's hull part narrowphase for the same pairs.
+- The GPU's own state moves these numbers by 30% between campaigns (`parts` at 4,000: 4.5-4.7 ms in the first, 3.3-4.5
+  in the second); only the paired comparisons are meaningful.
+
+**Unverified.** The M1 and GTX 1080.
+
+## 2026-12-04 — Kinematic meshes: a mesh platform carries as a box platform does, to round-off; 10,000 boxes on a moving mesh lose none through it, at 1.3 ms a step (STE-3343 WC-11)
+
+A static mesh now moves as any fixed body does (`moveTo`, `Target.drive`, `set({ velocity, angularVelocity })`).
+Measured on the M4 Max only (Dawn/Metal), branch `ste-3343-wc11-kinematic-meshes` from `main` at `971a0ef`. Test:
+[`tests-gpu/kinematic-mesh.gpu.test.ts`](../tests-gpu/kinematic-mesh.gpu.test.ts) (bounds stated in its header
+before the first run, with the corrections after it). Script: `scripts/kinematic-mesh-scale.ts`.
+
+**Carrying.** A 0.5 m box rode a 4 m platform for 2 s along a path with peak acceleration 2.5 m/s². The same box
+rode a box platform with the same top.
+
+| driver | mesh vs box platform (largest gap) | slip on the mesh | slip on the box |
+|---|---|---|---|
+| `moveTo` | 0.00 mm | 3.61 mm | 3.61 mm |
+| `set({ velocity })` | 0.00 mm | 5.38 mm | 5.38 mm |
+| `Target.drive` | 0.00 mm | 3.61 mm | 3.61 mm |
+
+- **Turntable:** a 4 m mesh ramped to 1 rad/s (1.76 rad in 2 s) carried a box 1 m out with 6.99 mm of slip, the
+  same as a box turntable's to round-off.
+- **Stop:** after a 0.5 m `moveTo` and a stop, the platform sat at its goal with zero velocity. A second later the
+  box moved at 0.93 mm/s, 1.28 mm from where the platform stopped.
+- **Contacts:** read at 10 steps of the carry, the box's 4 contacts with the mesh all stuck, with the same keys and
+  their anchors on the mesh unchanged to 0.0000 mm. Their normal force was within 0.5% of m(g + ÿ).
+- **First run:** `set({ velocity })` did not move a mesh (0.000 m against the box platform's 0.3 m). The World built
+  a mesh's record without its linear velocity; its angular velocity is set afterwards, so the turntable turned.
+  Fixed; nothing else changed.
+
+**Moved, not cached.** A mesh set 20 m away caught a box dropped onto it exactly as a mesh added there did
+(1.23840 m, both 1 m and 8 m meshes), and the box it had carried fell. Snapshot and GPU rays hit it at its new top
+(1.50000 m) and missed where it was. Sleeping boxes on it woke within 12 steps of it starting to move, under each
+driver, and rode the full 0.5 m.
+
+**Scale.** 0.5 m boxes in columns of four, on a mesh or box platform (1 m grid cells), settled for 120 steps, then
+moved for 600 steps:
+- **platform:** `moveTo` along x from rest, out 4 m and back over 8 s (peak 1.6 m/s, 1.2 m/s²);
+- **turntable:** `set({ angularVelocity })` ramped to 0.2 rad/s over 6 s.
+
+Timing: 20 batches of 30 steps, queue drained, on a quiet GPU (no other node process for the whole run). A box is
+counted lost once, the first time a read (every 30 steps) finds it 0.5 m under the top. It counts as "through" if
+it is then 1.5 m or more inside the footprint, otherwise as "off".
+
+| boxes | platform | motion | ms/step (median, spread) | through | off |
+|---|---|---|---|---|---|
+| 1,000 | mesh 16 m | still | 0.984 (0.970-1.069) | 0 | 0 |
+| 1,000 | box 16 m | still | 0.734 (0.726-0.937) | 0 | 0 |
+| 1,000 | mesh 16 m | platform | 1.089 (1.072-1.193) | 0 | 0 |
+| 1,000 | box 16 m | platform | 0.815 (0.788-1.099) | 0 | 0 |
+| 1,000 | mesh 16 m | turntable | 1.075 (1.062-1.148) | 0 | 0 |
+| 1,000 | box 16 m | turntable | 0.786 (0.765-0.933) | 0 | 0 |
+| 10,000 | mesh 42 m | still | 1.149 (1.131-1.227) | 0 | 0 |
+| 10,000 | box 42 m | still | 0.874 (0.856-1.059) | 0 | 0 |
+| 10,000 | mesh 42 m | platform | 1.319 (1.281-1.407) | 0 | 0 |
+| 10,000 | box 42 m | platform | 1.016 (0.962-1.069) | 0 | 0 |
+| 10,000 | mesh 42 m | turntable | 1.299 (1.231-1.611) | 0 | 54 |
+| 10,000 | box 42 m | turntable | 0.981 (0.912-1.483) | 0 | 54 |
+
+- **Nothing went through a mesh.** The 54 lost from each 10,000-box turntable are corner columns toppling off its
+  edge (1.2 m/s² inward, 30 m out), the same count on both platforms.
+- **Moving costs 11-15% over still**, on the mesh as on the box. The mesh's own cost is about 0.3 ms over a box
+  platform, moving or not.
+- **A first scale run had two bugs in the scene, not the solver.** Its platform started at 1.57 m/s in one step,
+  which toppled the columns. It also counted losses only at the end, after the platform had slid back over boxes
+  that fell off its edge.
+
+**Continuous collision treats a moving mesh as still** (as every moving fixed body). A wall moving at a resting
+0.5 m box, with `set({ velocity })`, pushed it at 1-20 m/s (up to 0.33 m a step) and passed over it at 40 m/s
+(0.67 m a step). A mesh wall, a 2 cm box wall and a 1 m box wall all behaved the same, with `ccd: true` or without
+it. The threshold is a step's travel against the body's size.
+
 ## 2026-12-04 — Held steps leave nothing behind: a rewinding overflow guard, and the pour's rare mass loss (STE-3729)
 
 Source: branch `ste-3729-held-step-determinism` from `main` at `c207236`. M4 Max, Dawn/Metal only; nothing measured on

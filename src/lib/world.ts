@@ -719,6 +719,16 @@ export interface Reservation {
 /** @internal Why World.reserveBodies could not reserve. */
 export type ReserveFailure = 'capacity' | 'unsupported-backend' | 'resource-limit' | 'fixed-storage-required';
 
+/** Why a heightfield refuses a move (a static mesh moves as any fixed body does, WC-11). */
+const IMMOVABLE_HEIGHTFIELD = (what: string) => `${what}: heightfields are immovable: they never move, turn or take a velocity (a static mesh can: docs/WORLD_COLLIDERS_DESIGN.md §2 and WC-11)`;
+
+/** A heightfield takes no pose and no nonzero velocity (Body.set, Body.reset): they never move. */
+function assertMovable(body: Body, patch: BodyPatch, what: string): void {
+  if (body.shape !== 'heightfield') return;
+  const moving = (v?: number[]) => !!v && v.some((x) => x !== 0);
+  if (patch.position || patch.rotation || moving(patch.velocity) || moving(patch.angularVelocity)) throw new Error(IMMOVABLE_HEIGHTFIELD(what));
+}
+
 export class Body {
   /** Nonzero lifetime identity in this World; never reused (1..0x7fffffff). */
   readonly id: number;
@@ -932,6 +942,7 @@ export class Body {
     this.world.assertLive('Body.set');
     const patch = copyBodyPatch(state);
     if (!Object.keys(patch).length || !this.alive) return;
+    assertMovable(this, patch, 'Body.set');
     this.world.write(this, patch);
   }
 
@@ -940,12 +951,12 @@ export class Body {
    * it slides there, pushing and carrying what it touches (call it every frame to animate it).
    * A moving body is set there instead (set: its contacts start afresh). For a fixed body that
    * keeps moving (a conveyor, a turntable), set its velocity: set({ velocity, angularVelocity }).
+   * A static mesh moves so too (its pose is its box centre's, as `position` reads); a heightfield never moves.
    */
   moveTo(position: Vec3, rotation?: Quat): void {
     this.world.assertLive('Body.moveTo');
     if (!this.isAlive) return;
-    if (this.shape === 'mesh') throw new Error('Body.moveTo: static meshes do not move yet (kinematic meshes are WC-11, docs/WORLD_COLLIDERS_DESIGN.md §10 and decision 7)');
-    if (this.shape === 'heightfield') throw new Error('Body.moveTo: heightfields do not move (docs/WORLD_COLLIDERS_DESIGN.md §2)');
+    if (this.shape === 'heightfield') throw new Error(IMMOVABLE_HEIGHTFIELD('Body.moveTo'));
     if (!this.isFixed) return this.set({ position, rotation });
     if (!this.enabled) throw new BodyDisabledError();
     const patch = copyBodyPatch({ position, rotation });
@@ -1131,6 +1142,8 @@ interface JointInit {
   /** A ball joint's swing-twist limits, normalized, and its joint frame in a's frame. */
   swingTwist?: SwingTwistInfo;
   frame?: Quat;
+  /** The swing axis addJoint was given (unit; World.describe writes it back), or none. */
+  swingAxisGiven?: Vec3 | null;
   breakForce?: number;
   breakOnPull?: boolean;
   restRotation?: Quat;
@@ -1161,6 +1174,12 @@ export class Joint {
   readonly swingTwist: SwingTwistInfo | null;
   /** @internal The joint frame (x: the twist axis) in a's frame, of a ball joint with swing-twist limits. */
   readonly frame: Quat | null;
+  /**
+   * @internal The swing axis addJoint was given, scaled to unit length (null: none, the solver chose): what made
+   * `frame`, which World.describe writes back so a load makes the same frame (`swingTwist.swingAxisA` is the
+   * frame's y read back through it, which a second pass would move by a bit).
+   */
+  readonly swingAxisGiven: Vec3 | null;
   readonly breakForce: number;
   readonly breakOnPull: boolean;
   /** The turn a fixed joint holds when added (JointOptions.rest): b = a·restRotation. null: none. */
@@ -1211,6 +1230,7 @@ export class Joint {
     this.hingeMotor = options.motor ? { ...options.motor } : null;
     this.swingTwist = options.swingTwist ?? null;
     this.frame = options.frame ?? null;
+    this.swingAxisGiven = options.swingAxisGiven ?? null;
     this.breakForce = options.spring ? Infinity : (options.breakForce ?? Infinity);
     this.breakOnPull = options.breakOnPull ?? false;
     this.restRotation = options.restRotation ?? null;
@@ -2093,14 +2113,19 @@ export class World {
 
   /**
    * Add a convex hull (of points, or a shape from convexHull); null when the world is full. It
-   * collides as a hull where the device allows (World.hullsEnabled), else as its bounding box.
+   * collides as a hull where the device allows (World.hullsEnabled), else as its bounding box. Beside compounds
+   * (since 2026-12-04) it collides with their parts as a hull part would; a one-part compound of the same hull
+   * behaves the same and steps faster in a big mixed pile (docs/API.md "Native hulls beside compounds").
    */
   addHull(options: HullOptions): Body | null {
     this.assertLive('addHull');
     const shape = options.shape ?? (options.points ? convexHull(options.points) : null);
     if (!shape) throw new Error('addHull: no hull (pass a shape, or points that aren\'t flat or all in one place)');
     if (this.solver.hulls && this.liveCapsules()) throw new Error('addHull: this World has live capsules, and capsule-hull pairs are not collided; remove the capsules first (docs/API.md "Capsules")');
-    if (this.solver.hulls && this.liveCompounds()) throw new Error('addHull: this World has live compounds, and native hulls are not collided with them yet (a later WC-10 slice); remove the compounds first');
+    if (this.solver.hulls && this.liveParts('capsule')) throw new Error('addHull: this World has live compounds with capsule parts, and capsule-hull pairs are not collided; remove them first (docs/API.md "Capsules")');
+    // Native hulls beside compounds (2026-12-04, STE-3343 WC-10): the compound variant that collides hulls as hulls,
+    // compiled before a slot is taken
+    if (this.solver.hulls && this.liveCompounds()) this.solver.prepareCompounds(true);
     // The points' frame placed as asked (checked first); the body at the centre of mass, on the principal axes
     const pose = copyBodyPatch({ position: options.position, rotation: options.rotation });
     const q = pose.rotation ?? [0, 0, 0, 1];
@@ -2119,7 +2144,9 @@ export class World {
    * flagged, a BVH built: `body.cook` reports it) and uploaded to the geometry buffer. A fixed body whose
    * position is its box's centre (the geometry's own frame is placed by `position` and `rotation`); every dynamic
    * shape (spheres, particles, capsules from WC-5, boxes and hulls from WC-6) collides with its triangles from their
-   * front side (or both, `doubleSided`), and raycasts hit both sides. Null when the world is full (maxBodies). Throws,
+   * front side (or both, `doubleSided`), and raycasts hit both sides. It moves as any fixed body does (WC-11: moveTo,
+   * Target.drive, set({ velocity, angularVelocity }), carrying what rests on it), its pose being its box centre's, as
+   * `position` reads; continuous collision treats it as still. Null when the world is full (maxBodies). Throws,
    * changing nothing: on bad geometry (non-finite positions, no triangles left, more than 2^21), with SDF
    * collisions, a collision backend, custom shaders, fixed storage or sensors, and for sensor or mass options.
    * The first mesh compiles the geometry variants; a World that never adds one compiles nothing new.
@@ -2227,8 +2254,9 @@ export class World {
    * is full. Hull parts (2026-12-04) collide as hulls on every device (their records ride the geometry buffer the
    * geometry path binds already), but never with capsules: a compound with hull parts is refused where capsule bodies or
    * capsule parts are live, and one with capsule parts where hull parts are. Throws, changing nothing: on a bad part
-   * (naming it and the field), for a sensor, for those capsule-hull meetings, and, not yet collided (a later WC-10
-   * slice), with native hulls live or reserved. Refused as meshes are: SDF collisions, a collision backend, custom
+   * (naming it and the field), for a sensor, and for those capsule-hull meetings (capsule parts where native hulls are
+   * live or reserved, too). Native hull bodies collide with its parts as hulls (2026-12-04), through the same variant
+   * as hull parts. Refused as meshes are: SDF collisions, a collision backend, custom
    * shaders, fixed storage and sensors.
    */
   addCompound(options: CompoundOptions): Body | null {
@@ -2260,11 +2288,10 @@ export class World {
     }
     if (this.fixed) throw new Error(`${what}: compounds need adaptive storage (fixed storage does not plan their contacts yet)`);
     if (this.solver.nativeSensorsActive) throw new Error(`${what}: compounds are not supported in a World with sensors`);
-    if (nativeHulls) throw new Error(`${what}: compounds and native hulls are not collided yet (a later WC-10 slice); remove the hulls first`);
     const shape = compoundShape(compound.children.map((c) => ({ shape: c.shape, position: c.position, rotation: c.rotation, size: c.size, friction: c.friction, ...(c.hull ? { hull: c.hull } : {}) })));
     const place = placeCompound(compound, pose.position ?? [0, 0, 0], pose.rotation ?? [0, 0, 0, 1]);
     // Compiled before any slot is taken, so the flush that uploads the compound cannot fail on it
-    this.solver.prepareCompounds(hasHull);
+    this.solver.prepareCompounds(hasHull || nativeHulls);
     return this.add('compound', [...shape.size] as Vec3, { ...options, position: place.position, rotation: place.rotation }, null, null, null, { shape, mass: compound.mass, moments: compound.moments });
   }
 
@@ -2584,6 +2611,7 @@ export class World {
   resetBody(body: Body, state: BodyState): void {
     this.assertLifecycle(body);
     const patch = resetBodyPatch(state);
+    assertMovable(body, patch, 'Body.reset');
     this.write(body, patch);
     this.impulses.delete(body);
     this.forces.delete(body);
@@ -2815,7 +2843,7 @@ export class World {
     });
     const joint = new Joint(this, a, b, {
       type: 'ball', anchorA: options.anchorA, anchorB: options.anchorB, breakForce, breakOnPull: options.breakOnPull, breakTorque: options.breakTorque,
-      restRotation: rest, swingTwist, frame: [frame[0], frame[1], frame[2], frame[3]],
+      restRotation: rest, swingTwist, frame: [frame[0], frame[1], frame[2], frame[3]], swingAxisGiven: swingAxisA ?? null,
     });
     this.pendingJoints.push(joint);
     return joint;
@@ -3757,6 +3785,7 @@ export class World {
     assertOwner(this, body);
     if (!body.alive) throw new Error('Target.drive: the body was removed');
     if (!body.fixed) throw new Error('Target.drive: a target drives a fixed body (Body.setFixed(true) first)');
+    if (body.shape === 'heightfield') throw new Error(IMMOVABLE_HEIGHTFIELD('Target.drive'));
     if (this.drivers.has(body)) throw new Error('Target.drive: the body is already driven by a target: release it first');
     if (offset === null || typeof offset !== 'object') throw new TypeError('Target.drive: offset is { position?, rotation? }');
     const pose = targetPose({ position: offset.position ?? [0, 0, 0], rotation: offset.rotation }, 'Target.drive: offset');
@@ -4823,8 +4852,8 @@ export class World {
       parked ? new Rigid(this.scratch, [0.1, 0.1, 0.1], 0, 0, position)
       : body.shape === 'sphere' ? sphere(this.scratch, body.size[0] / 2, density, body.friction, position, velocity)
       : body.shape === 'capsule' ? new Capsule(this.scratch, body.size[0] / 2, Math.max(body.size[1] / 2 - body.size[0] / 2, 0), density, body.friction, position, rotation, velocity)
-      : body.mesh ? geometryBody(new Rigid(this.scratch, body.size, 0, body.friction, position), body.mesh.offset)
-      : body.heightfield ? geometryBody(new Rigid(this.scratch, body.size, 0, body.friction, position), body.heightfield.offset)
+      : body.mesh ? geometryBody(new Rigid(this.scratch, body.size, 0, body.friction, position, velocity), body.mesh.offset)
+      : body.heightfield ? geometryBody(new Rigid(this.scratch, body.size, 0, body.friction, position, velocity), body.heightfield.offset)
       : body.compound ? new Compound(this.scratch, body.compound.shape, density === 0 ? 0 : body.compound.mass, body.compound.moments, body.friction, position, rotation, velocity)
       : body.solverHull ? hull(this.scratch, body.solverHull, density, body.friction, position, rotation, velocity)
       : new Rigid(this.scratch, body.size, density, body.friction, position, velocity);

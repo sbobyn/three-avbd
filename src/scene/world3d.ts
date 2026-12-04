@@ -19,7 +19,7 @@
 import { World, type Body, type Joint, type Quat, type Vec3, type WorldOptions } from '../lib/world.ts';
 import type { HullShape } from '../avbd3d/hull.ts';
 import type { Attachment, DistanceConstraints, DistanceEnd, ParticleSet, Target, TargetGroup } from '../lib/particles.ts';
-import { sceneSpecFromJSON, validateSceneSpec, type BlockRef, type ElementSpec, type SceneSpec, type SceneSpec3D, type TargetSpec } from './spec.ts';
+import { gravityVector, sceneSpecFromJSON, validateSceneSpec, type BlockRef, type ElementSpec, type SceneSpec, type SceneSpec3D, type TargetSpec } from './spec.ts';
 
 /** The World options a spec determines: capacities and the collision setting it carries. Add a device or renderer, `dt` and `iterations`. */
 export type SceneWorldOptions = Pick<WorldOptions, 'maxBodies' | 'maxParticles' | 'maxTargets' | 'gravity' | 'particleContactDistance'>;
@@ -63,7 +63,7 @@ export function sceneWorldOptions(spec: SceneSpec3D, headroom = 0): SceneWorldOp
     maxBodies: Math.max(1, spec.bodies.length + headroom),
     ...(particles ? { maxParticles: particles } : {}),
     ...(targets ? { maxTargets: targets } : {}),
-    gravity: [0, 0, spec.gravity],
+    gravity: gravityVector(spec),
     ...(spec.particleContactDistance !== undefined ? { particleContactDistance: spec.particleContactDistance } : {}),
   };
 }
@@ -160,7 +160,7 @@ export function loadSceneIntoWorld(world: World, spec: SceneSpec3D): SceneWorld 
   validateSceneSpec(spec);
   const unsupported = worldUnsupported(spec);
   if (unsupported) refuse(unsupported.at, unsupported.why);
-  world.gravity = [0, 0, spec.gravity];
+  world.gravity = gravityVector(spec);
   if (spec.particleContactDistance !== undefined) world.particleContactDistance = spec.particleContactDistance;
 
   // Each spec hull once, made on first use, in its own principal frame (the body's pose is that frame)
@@ -176,13 +176,18 @@ export function loadSceneIntoWorld(world: World, spec: SceneSpec3D): SceneWorld 
     const options = {
       position: b.position, rotation: b.rotation, velocity: b.velocity, angularVelocity: b.angularVelocity, friction: b.friction,
       ...(b.mass > 0 ? { massProperties: { mass: b.mass, moments: b.inertia } } : { fixed: true }),
+      // Version 4: what a body was made with (allowSleep is a Body property, set below)
+      ...(b.group !== undefined ? { group: b.group } : {}), ...(b.collidesWith !== undefined ? { collidesWith: b.collidesWith } : {}),
+      ...(b.gravityScale !== undefined ? { gravityScale: b.gravityScale } : {}), ...(b.damping ? { damping: { linear: b.damping.linear, angular: b.damping.angular } } : {}),
     };
     const radius = b.size[0] / 2;
     const body = b.shape === 'capsule' ? world.addCapsule({ ...options, radius, halfLength: b.size[1] / 2 - radius })
       : b.shape === 'sphere' ? world.addSphere({ ...options, radius })
         : b.shape === 'hull' ? world.addHull({ ...options, shape: hullShape(b.hull!) })
           : world.addBox({ ...options, size: b.size });
-    return body ?? refuse(`bodies[${i}]`, 'does not fit: the World has no free body slot (maxBodies)');
+    if (!body) return refuse(`bodies[${i}]`, 'does not fit: the World has no free body slot (maxBodies)');
+    if (b.allowSleep === false) body.allowSleep = false;
+    return body;
   });
 
   // Particle sets: the spec's, else maximal runs of particles that share a radius and friction
@@ -235,18 +240,39 @@ export function loadSceneIntoWorld(world: World, spec: SceneSpec3D): SceneWorld 
     if (c.type === 'ignoreCollision') throw new Error('unreachable: refused by worldUnsupported');
     const a = bodies[c.a!], b = bodies[c.b];
     if (c.type === 'spring') return world.addSpring(a, b, { anchorA: c.anchorA, anchorB: c.anchorB, stiffness: c.stiffness!, rest: c.rest });
-    const common = { anchorA: c.anchorA, anchorB: c.anchorB, ...(c.fracture !== null ? { breakForce: c.fracture } : {}), ...(c.fractureLinear ? { breakOnPull: true } : {}) };
+    const common = {
+      anchorA: c.anchorA, anchorB: c.anchorB, ...(c.fracture !== null ? { breakForce: c.fracture } : {}), ...(c.fractureLinear ? { breakOnPull: true } : {}),
+      ...(c.fractureTorque !== undefined ? { breakTorque: c.fractureTorque } : {}),
+    };
     if (c.type === 'hinge') {
+      const m = c.motor;
       return world.addJoint(a, b, {
         ...common, type: 'hinge', axisA: c.axisA, rest: c.rest,
         ...(c.limits ? { limits: [c.limits[0] ?? -Infinity, c.limits[1] ?? Infinity] as [number, number] } : {}),
-        ...(c.motor ? { motor: { type: 'velocity' as const, speed: c.motor.speed, maxTorque: c.motor.maxTorque } } : {}),
+        ...(m?.type === 'velocity' ? { motor: { type: 'velocity' as const, speed: m.speed, maxTorque: m.maxTorque } } : {}),
+        ...(m?.type === 'position' ? {
+          motor: {
+            type: 'position' as const, targetAngle: m.targetAngle, maxTorque: m.maxTorque,
+            ...(m.stiffness !== undefined ? { stiffness: m.stiffness } : {}), ...(m.damping !== undefined ? { damping: m.damping } : {}),
+          },
+        } : {}),
+      });
+    }
+    if (c.stiffnessAng === 0 && c.swingTwist) {
+      const st = c.swingTwist;
+      return world.addJoint(a, b, {
+        ...common, type: 'ball', rest: c.rest!,
+        swingTwist: {
+          axisA: st.axisA, ...(st.swingAxisA ? { swingAxisA: st.swingAxisA } : {}), ...(st.swing ? { swing: [st.swing[0], st.swing[1]] as [number, number] } : {}),
+          ...(st.twist ? { twist: [st.twist[0] ?? -Infinity, st.twist[1] ?? Infinity] as [number, number] } : {}),
+        },
       });
     }
     if (c.stiffnessAng === 0) return world.addJoint(a, b, { ...common, type: 'ball' });
     return world.addJoint(a, b, {
       ...common, type: 'fixed', ...(c.rest ? { rest: c.rest } : {}),
-      ...(c.yield !== null ? { yieldForce: c.yield } : {}), ...(c.breakBend !== null ? { breakBend: c.breakBend } : {}),
+      ...(c.yield !== null ? { yieldForce: c.yield } : {}), ...(c.yieldTorque !== undefined ? { yieldTorque: c.yieldTorque } : {}),
+      ...(c.breakBend !== null ? { breakBend: c.breakBend } : {}),
     });
   });
 

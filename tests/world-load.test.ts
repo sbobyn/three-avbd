@@ -50,7 +50,7 @@ test('World.load refuses, before any World is made, a spec it cannot read or hol
   ignore.constraints.push({ type: 'ignoreCollision', a: 1, b: 2 });
   const twoD = { version: 1, dimension: '2d', name: 'flat', seed: null, up: 'y', gravity: -9.81, bodies: [], constraints: [] };
   const cases: [string, () => Promise<unknown>, RegExp][] = [
-    ['a later version', () => World.load({ ...chain(), version: 4 as 1 }, { device }), /^World\.load: scene spec: version 4 \(this build reads 1, 2 and 3\)/],
+    ['a later version', () => World.load({ ...chain(), version: 5 as 1 }, { device }), /^World\.load: scene spec: version 5 \(this build reads 1, 2, 3 and 4\)/],
     ['JSON that does not parse', () => World.load('{ "version": 1,', { device }), /^World\.load: /],
     ['a non-finite number', () => World.load({ ...chain(), gravity: NaN }, { device }), /^World\.load: scene spec: spec\.gravity is not finite/],
     ['a 2D spec', () => World.load(twoD as unknown as SceneSpec3D, { device }), /^World\.load: a 2D spec/],
@@ -99,7 +99,7 @@ test('World.load takes a spec or its JSON and returns its handles in spec order;
     b.world.destroy();
   }
   for (const name of ['validateSceneSpec', 'sceneSpecToJSON', 'sceneSpecFromJSON', 'sceneHash', 'sceneSpecVersion']) assert.equal(typeof (root as Any)[name], 'function', name);
-  assert.deepEqual([root.SCENE_SPEC_VERSION, root.SCENE_SPEC_VERSION_DEFORMABLES, root.SCENE_SPEC_VERSION_SKELETON], [1, 2, 3]);
+  assert.deepEqual([root.SCENE_SPEC_VERSION, root.SCENE_SPEC_VERSION_DEFORMABLES, root.SCENE_SPEC_VERSION_SKELETON, root.SCENE_SPEC_VERSION_WORLD], [1, 2, 3, 4]);
 });
 
 test('World.load passes World options through: a spec loaded with joints.initialPenalty places its ball and fixed joints with it', async () => {
