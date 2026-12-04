@@ -1534,21 +1534,29 @@ exactly what it did (fake-device logs in `tests/world-particles.test.ts`). Resul
   solver with both `directPrimal` and `sleep` also encodes directly, once a readback has sized them:
   - the dual (`dualDirect`, workgroups from the last readback's joints and manifolds);
   - the sleep stage's `sleepEdges` (the dual's count) and its gated park and unpark passes (a fixed
-    count, at most 64 workgroups; each reads its own woke or fell gate, as `wakeArgs` and `parkArgs` do);
-  - the rigid primal's colours above those the last readback saw used, as one single-workgroup
-    `primalTail` dispatch (rigid-only solvers, not with the sparse tail).
+    count, at most 64 workgroups; each reads its own woke or fell gate, as `wakeArgs` and `parkArgs` do).
+
+  With sleep, every direct primal colour and the direct dual launch at least 64 workgroups
+  (`DIRECT_FLOOR`, 2026-12-04, branch `ste-3332-wake-direct`): their counts come from the last
+  readback, and an island waking between readbacks would otherwise run on the few workgroups a
+  mostly-asleep step needed. The single-workgroup `primalTail` (#206: the rigid primal's colours above
+  those the last readback saw used) is removed on that branch for the same reason: a wake filled its
+  one workgroup (at 100,000 with 50,000 woken by the host, the worst step was 243 ms against 35 ms indirect; now 37.5;
+  docs/FINDINGS.md 2026-12-04 "A wake between readbacks").
 
   Each direct kernel loops over its items by the number of threads launched, so a stale count
   costs time, never an item; results stay bit-identical to the indirect encoding
   (`tests-gpu/direct-primal.gpu.test.ts`, `tests-gpu/sleeping.gpu.test.ts`, and the World's wake
   between readbacks in `tests-gpu/world-sleeping.gpu.test.ts`). Their WGSL is appended in modules of
-  their own (`DIRECT_DUAL_WGSL` + `DIRECT_TAIL_WGSL` on the solve module, `makeSleepDirectWGSL` on
+  their own (`DIRECT_DUAL_WGSL` on the solve module, `makeSleepDirectWGSL` on
   the sleep start and end modules), on the same layouts: no module, binding or layout of a solver
   without sleep changes, and the sleep modules' own text is unchanged. Collision and adjacency
   dispatches (`narrowphase`, `hashInsert`, `degreeContacts`, `fillContacts`) stay indirect.
   Measured (M4 Max only): 1 awake of 10,000 goes from 0.623 to 0.354 ms a step (0.43× of the fully
   awake step), 103 dispatches (59 indirect) to 83 (4); nothing asleep is 18% faster at 10,000 and
-  level at 100,000. docs/FINDINGS.md 2026-12-04 "Sleep Worlds encode directly".
+  level at 100,000. docs/FINDINGS.md 2026-12-04 "Sleep Worlds encode directly". (Those are #206's numbers,
+  with the primal tail; with the floors and no tail, 1 awake of 10,000 is 0.389 ms and 103 dispatches, 4 of them
+  indirect.)
 
 Measured only on the M4 Max (Dawn, Node):
 [`measurements/direct-primal-2026-12-03.md`](measurements/direct-primal-2026-12-03.md). **Not

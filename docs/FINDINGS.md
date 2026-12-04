@@ -2,6 +2,74 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — A wake between readbacks: direct counts floored at 64 workgroups, the primal tail removed (STE-3332)
+
+The lead asked: what does the step cost on which a large island of a mostly-asleep 100,000-body World wakes, with the
+gated park/unpark passes at their 64-workgroup cap and with it raised? Report the worst step. Branch
+`ste-3332-wake-direct`, from `main` `3d64f44` (#206).
+
+**Method.** `scripts/wake-spike.ts`, solver level: `GpuSolver3D` with `defaultSleep()`, 100,000 unit boxes on a fixed
+ground, `readCounters` and `adapt` every 10 steps (the World's cadence), every step timed to the queue's completion.
+Two ways to wake about n bodies:
+- `drop`: n boxes lie side by side as one carpet (one island), the rest in columns of 5. A box falling from 30 m
+  lands on the carpet at step 143-144, and the GPU wakes the whole island by contact between the host's readbacks.
+  The stale window is steps 141-150.
+- `wake`: all boxes are in columns, and the host calls `wake()` on n of them at step 150. The window is 150-160.
+
+**The cap is not the cause.** With the gated cap raised from 64 to 4,096 workgroups (`direct@4096`), the
+wake step did not change measurably (the cap stays at 64). The cause is the counts the direct passes take from the
+last readback, which was sized for a mostly-asleep World:
+- each direct primal colour and the direct dual launched as few as 1 workgroup, and the island that woke before the
+  next readback ran on them (each kernel loops over its whole colour, so nothing is lost, only time);
+- #206's `primalTail` ran every colour above those the readback saw used in a single workgroup.
+
+A single workgroup cannot be widened: WebGPU has no barrier across workgroups, so colours that must run in turn
+cannot share one dispatch any other way.
+
+**Fix.** With `directPrimal` and sleep, every direct primal colour and the direct dual launch at least
+`DIRECT_FLOOR` = 64 workgroups (`src/avbd3d/gpu/solver.ts`). The primal tail is removed: its module text,
+pipeline and dispatch-count line are gone. Results stay bit-identical: the pose hashes match across all configs
+in every row. The floor is checked by
+`tests-gpu/direct-primal.gpu.test.ts` ("launch at least 64 workgroups after a readback").
+
+**Measured** on an M4 Max (Dawn/Metal, Node), with no other GPU work before or after any run (07:54-07:57).
+`indirect` and this branch's `direct` come from one process; #206 (`3d64f44`, its own worktree) ran right after.
+Each cell is one run; a single worst step is a noisy number.
+
+Worst step after the wake / mean ms over the stale window:
+
+| Mode | n waking (awake after) | indirect | #206 direct | this branch direct |
+|---|---|---|---|---|
+| drop | 1 (2) | 1.70 / 1.40 | 1.19 / 0.98 | 1.24 / 1.05 |
+| drop | 1,000 (1,001) | 7.09 / 4.79 | **11.54 / 8.29** | 6.75 / 4.48 |
+| drop | 50,000 (49,778) | 268.9 / 56.9 | 272.5 / **73.5** | 275.0 / 57.5 |
+| wake | 1 (5: its column) | 2.02 / 1.90 | 1.77 / 1.71 | 1.81 / 1.75 |
+| wake | 1,000 | 3.53 / 2.12 | **9.17** / 2.50 | 2.96 / 1.98 |
+| wake | 50,000 | 35.1 / 6.76 | **243.0 / 25.6** | 37.5 / 7.11 |
+
+- The drop of 50,000 costs about 270 ms in every encoding on the step the carpet lands (step 144). That cost is the
+  island's collision and wake, not the dispatch encoding.
+- Earlier runs of the same session agree: in the drop of 1,000, #206's direct step was 17.8 ms against 13.8 ms
+  indirect. Floors with the tail kept still reached 10.6 / 7.5, and 80.9 ms window in the drop of 50,000; only
+  floors with the tail removed were level with indirect.
+
+**What it costs a mostly-asleep step** (`scripts/sleep-profile.ts`, `SLEEP_OPTIONS='{"directPrimal":true}'`):
+3 runs per configuration, interleaved; medians of the runs' medians; ms/step.
+
+| Case | 10,000 #206 | 10,000 this branch | 100,000 #206 | 100,000 this branch |
+|---|---|---|---|---|
+| 1 awake | 0.355 | 0.389 | 0.587 | 0.623 |
+| 1,000 awake | 0.440 | 0.480 | 0.673 | 0.711 |
+| all asleep, encoded | 0.227 | 0.243 | 0.453 | 0.473 |
+| sleep, nothing allowed | 0.716 | 0.757 | 4.794 | 4.847 |
+
+- The extra +0.035 ms is mostly host time: 20 more direct dispatches, the colours the tail had folded into one
+  (83 → 103 at 10,000; 85 → 105 at 100,000). Host time per step goes 0.214 → 0.241 ms.
+- The cost stays under the indirect sleep World (#206's "before": 1 awake at 0.623 and 0.687 ms) and under the
+  fully awake step (0.813 and 4.59 ms).
+
+M4 Max only; not measured on the M1 or GTX 1080.
+
 ## 2026-12-04 — Sleep Worlds encode directly: 1 awake of 10,000 at 0.43× of the fully awake step (STE-3332 S6)
 
 Lead decisions after S6's measurement (2026-12-04 "Where a mostly-asleep step's time goes"), on branch `ste-3332-sleep-direct`:

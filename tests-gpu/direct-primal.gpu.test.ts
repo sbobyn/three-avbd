@@ -137,18 +137,18 @@ gpuTest('direct primal kernels stay exact with clashing colours whatever they la
 gpuTest('direct dual and sleep passes (directPrimal with sleep, STE-3332) stay exact whatever they launch', async (device) => {
   // dualDirect loops over every constraint, so one workgroup (fewer than the contacts need) and many
   // (more) both leave every bit as the indirect dual does; the counts are forced, as a stale readback's.
-  // The primal tail takes every colour from 1 (step 1 has a clashing colour), as a wake between
-  // readbacks would leave it.
+  // (2026-12-04: the primal tail this case also forced is removed, STE-3332: a wake between readbacks
+  // filled its one workgroup; docs/FINDINGS.md "A wake between readbacks")
   for (const w of [1, 300]) {
     const c = byName('Wall smash 2k');
     const a = build(device, c, { sleep: defaultSleep() });
     const b = build(device, c, { sleep: defaultSleep(), directPrimal: true });
     try {
       b.forceDualWorkgroups(w);
-      b.forceDirectWorkgroups(new Array(2 * MAX_COLORS).fill(w), 1);
+      b.forceDirectWorkgroups(new Array(2 * MAX_COLORS).fill(w));
       const d = await countStep(device, b);
       const primal = d.records.filter((r) => r.stage === 'primal');
-      assert.ok(primal.some((r) => r.pipeline === 'primalTail') && primal.every((r) => !r.indirect && (r.pipeline === 'primalTail' || r.pipeline === 'primalDirect')), 'forced direct primal with its tail');
+      assert.ok(primal.length > 0 && primal.every((r) => !r.indirect && r.pipeline === 'primalDirect'), 'forced direct primal');
       const dual = d.records.filter((r) => r.stage === 'dual');
       assert.ok(dual.length > 0 && dual.every((r) => r.pipeline === 'dualDirect' && !r.indirect && r.workgroups === w), `forced direct dual: ${w} workgroups`);
       const sleep = d.records.filter((r) => r.stage === 'sleep');
@@ -164,6 +164,28 @@ gpuTest('direct dual and sleep passes (directPrimal with sleep, STE-3332) stay e
       a.destroy();
       b.destroy();
     }
+  }
+});
+
+gpuTest('direct primal and dual with sleep launch at least 64 workgroups after a readback, so an island waking between readbacks is not left to a few (STE-3332)', async (device) => {
+  const c = byName('Chain mail 1.6k');
+  const b = build(device, c, { sleep: defaultSleep(), directPrimal: true });
+  try {
+    // Until a readback with no pending bodies sizes the direct passes
+    for (let i = 0; i < 300; i++) {
+      b.step();
+      if (i % 10 === 9) {
+        const counters = await b.readCounters();
+        b.adapt(counters);
+        if (i > 30 && counters.clashes === 0) break;
+      }
+    }
+    const d = await countStep(device, b);
+    const direct = d.records.filter((r) => r.pipeline === 'primalDirect' || r.pipeline === 'dualDirect');
+    assert.ok(direct.some((r) => r.pipeline === 'primalDirect') && direct.some((r) => r.pipeline === 'dualDirect'), 'the step is direct');
+    assert.ok(direct.every((r) => r.workgroups >= 64), `every direct primal and dual dispatch launches at least 64 workgroups: ${Math.min(...direct.map((r) => r.workgroups))}`);
+  } finally {
+    b.destroy();
   }
 });
 
