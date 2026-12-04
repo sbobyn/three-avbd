@@ -938,8 +938,8 @@ the query snapshot's view of sleeping bodies. Compaction (§4.9, S6) is not star
 
 **S3 part 2 progress (2026-12-03, branch `ste-3332-s3-world-sleep` from `main` `4f90688`, where part
 1 merged as PR #176; M4 Max only; numbers in `FINDINGS.md`, 2026-12-03 "GPU sleeping through the
-World"):** the `World` API of §5 on part 1's solver stage. **Remaining:** contact and sensor events
-across sleep (§4.7, S4) and compaction (§4.9, S6).
+World"):** the `World` API of §5 on part 1's solver stage. **Remaining** then: contact and sensor events
+across sleep (§4.7, S4, since done: see the S4 note below) and compaction (§4.9, S6).
 
 - *API.* `WorldOptions.sleep` (`true`: `defaultSleep()`; or `SleepParams`), `Body.sleeping`,
   `Body.wake()`, `Body.allowSleep`, `World.readSleep()` and `World.sleepStats`,
@@ -981,6 +981,21 @@ across sleep (§4.7, S4) and compaction (§4.9, S6).
   not clean in this PR. The contract is tested as it stands.
 - *Binding budget.* The push variant has 3 storage buffers (bodies, pushes, sleep state) and its
   uniform; part 1's layouts are unchanged.
+
+**S4 progress (2026-12-03, branch `ste-3332-s4-sleep-events` from `main` `4726509`, where S3 part 2
+merged as PR #179; numbers in `FINDINGS.md`, 2026-12-03 "Contact and sensor events across sleep"):**
+§4.7 done the first way the S3 note named: the watch learns a pair's slots and sleep state. With
+`sleep`, two kernels run in the event pass between `touching` and `ended` (`src/lib/contacts.ts`
+`heldWGSL`, their own layout and a `contact slots` buffer beside the sets): `holdNote` stores each
+pair's body slots beside it, and `holdCarry` carries a pair from last step's set into this step's
+while both slots still hold the same lifetime IDs, both are enabled with mass 0 (sleeping or fixed),
+at least one is sleeping and one reports. It does not depend on parking, so sensor pairs (never parked) hold
+too (tested); a World with `warm: false` should hold alike but is not tested. Contract: no end on falling asleep, no begin on a warm wake still
+touching, an end when the pair parts or a body is removed or disabled; a body entering a sleeping
+one begins and wakes it; a dynamic sensor entering begins without waking it (sensor manifolds wake
+nothing, as in part 1). A moving fixed sensor still wakes a sleeping body through the mover probe:
+the sensor flag is not in the probe's bindings, and a fixed sensor and a sleeping (fixed-like) body
+make no pair, so a non-waking probe would also lose the begin. **Remaining:** compaction (§4.9, S6).
 
 S1, D1 and D2 are independent and each ships alone. G5's other dependencies (K3 motors, G4 CCD,
 `FEATURE_PARITY_ROADMAP.md:597`) matter for S3 onward: a motor drives a body forever (keeps its

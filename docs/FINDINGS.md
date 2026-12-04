@@ -2,6 +2,53 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-03 — Contact and sensor events across sleep (S4, STE-3332)
+
+`tests-gpu/world-sleeping.gpu.test.ts` (the S4 cases) and `tests/sleeping-gpu-host.test.ts`;
+`World.create({ sleep: true })`, World defaults; M4 Max only (Dawn/Metal), other sessions' GPU work
+running at times.
+
+- **Held across sleep:** a reporting ground, a reporting box on it and a box on that: two begins at
+  landing, nothing when the island falls asleep, nothing in 60 asleep steps, nothing on a warm wake
+  still touching (30 steps), nothing on falling asleep again; the top box set elsewhere: one end, its
+  pair only. With the held pass disabled (the World passing no sleep state to the watch), this and
+  the next two cases fail as S3 part 2's interim contract did (end on falling asleep).
+- **Entering a sleeping body:** a box dropped on a sleeping reporting box begins and wakes it; the
+  sleeping box removed: both its pairs end. **Sensors:** a fixed sensor zone with a box asleep in it
+  holds the overlap (one begin, no end, across 60 asleep steps and a warm wake); a dynamic sensor
+  (gravity scale 0, 4 m/s) passing through a sleeping box begins and ends and the box stays asleep
+  throughout; a fixed sensor moved with `moveTo` up to a sleeping box wakes it (the mover probe) and
+  begins: the contract stated, not changed (a sleeping body and a fixed sensor make no pair, so
+  without the wake there would be no begin).
+- **Binding budget:** the held-pairs layout has 7 storage buffers and a uniform; the event module,
+  its layout (7 storage buffers and a uniform) and its dispatches are byte-identical with and
+  without sleep, and the World without `sleep` matches the pinned trace. Cost: two dispatches more a
+  reporting step with `sleep` (`holdNote` over the step's pair capacity, `holdCarry` over a set's
+  slots) and a `contact slots` buffer the size of the sets; not timed.
+- **Capsules on a static mesh:** lying across seams, lying along a seam and standing on a vertex on
+  a 20 × 20 cell mesh floor: asleep at step 40, 3 mesh manifolds parked, frozen to the bit for 60
+  steps, one woken with `wake` moved 0.000 mm in 60 steps (stated: under 2 mm), a capsule dropped on
+  the standing one wakes it and not the far one. Placed 1 cm above their rest height instead, they
+  fall asleep while still sinking toward it (about 0.08 mm a step, slowing) and, woken, resume the
+  no-sleep run's trajectory step for step (0.19739, 0.19668, 0.19604 m at the same steps): the
+  1.9 mm then measured was the settle, not a wake jolt.
+- **The showcase pile does not sleep** (`examples/showcase-scale`'s scene through World, 10,000
+  bodies, 4 iterations, `?sleep=1`'s `sleep: true`): settled by about step 3,600 (median speed
+  0.000 m/s), yet at step 9,000 only 30 bodies asleep (lone ones). At step 6,000, 68 of its 4,951
+  spheres still spin above the 0.05 rad/s limit (one box); an island sleeps only when all its members
+  are under the limits, so a few rolling spheres keep the one pile island awake. `depth: 1`,
+  `quorum: 0.2` or 10 iterations change nothing by step 3,600. A box pile sleeps (S3: 10k boxes).
+  Follow-up candidates: rolling resistance, or excluding spinning-in-place spheres from the rule.
+- **`tests/mesh-queries.test.ts` flake** (once, in a full gate on the S3 part 2 branch: "Promise
+  resolution is still pending but the event loop has already resolved" after 30.6 s): the failure is
+  the runner's per-file test (`tests/mesh-queries.test.ts:1:1`), not one of the file's tests, which
+  are all synchronous (no `async`, `await`, timers or handles). In Node 25.2.1 that message comes
+  from the test harness's `beforeExit` handler (`internal/test_runner/harness`), which cancels tests
+  still pending when the process's event loop empties. Not reproduced: four full CPU suites in a row
+  passed (1,077 of 1,077, 25 to 29 s each, the file included). The file took 30.6 s that time against
+  about 25 to 29 s for the whole suite now, so the machine was heavily loaded then. No test-harness
+  fix in this repository: nothing in the file can leave a promise pending, and the test is unchanged.
+
 ## 2026-12-03 — Heightfields: spheres and particles as on the same surface as a mesh, a 40th of its record (STE-3343 WC-8)
 
 What was run: `tests-gpu/heightfield.gpu.test.ts` through `World.addHeightfield` (M4 Max, Dawn/Metal, other
@@ -56,6 +103,7 @@ and below, and none was loosened to pass without saying so.
   0.2 s at 513² and 0.76 s at 1025² (on the first snapshot that has the body).
 
 Not measured: the M1 and GTX 1080; capsules, boxes and hulls on heightfields (not collided yet).
+
 ## 2026-12-03 — GPU sleeping through the World (S3 part 2, STE-3332)
 
 `tests-gpu/world-sleeping.gpu.test.ts` (bounds stated in each case before measuring) and

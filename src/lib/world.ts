@@ -1387,7 +1387,7 @@ export class World {
         this.raycaster = new Raycaster(device);
         this.mover = new BodyMover(device, this.solver.bodyBuffer, this.maxBodies);
         this.resetter = new BodyReset(device, this.solver.bodyBuffer, this.maxBodies);
-        this.contactWatch = new ContactWatch(device, this.solver.bodyBuffer, this.watchSlots, this.contactOptions.pairs, this.contactOptions.events);
+        this.contactWatch = new ContactWatch(device, this.solver.bodyBuffer, this.watchSlots, this.contactOptions.pairs, this.contactOptions.events, this.solver.sleepStateBinding);
         this.contactWatch.prewarm(this.solver.contactStorages());
       }
     } catch (error) {
@@ -3498,7 +3498,7 @@ export class World {
     const old = this.contactWatch!;
     const pairs = this.contactGrowTo;
     this.contactGrowTo = 0;
-    const next = new ContactWatch(this.device, this.solver.bodyBuffer, this.watchSlots, pairs, this.contactOptions.events);
+    const next = new ContactWatch(this.device, this.solver.bodyBuffer, this.watchSlots, pairs, this.contactOptions.events, this.solver.sleepStateBinding);
     const bodies = this.bodies;
     next.setWatched(bodies.map(b => b.index), bodies.map(b => b.id), bodies.map(b => b.reportContacts));
     this.retiredWatch = old;
@@ -3628,7 +3628,7 @@ export class World {
         else if (b) this.reporting.delete(b);
       }
       const creating = !this.contactWatch && this.reporting.size > 0;
-      if (creating) this.contactWatch = new ContactWatch(this.device, this.solver.bodyBuffer, this.watchSlots, this.contactOptions.pairs, this.contactOptions.events);
+      if (creating) this.contactWatch = new ContactWatch(this.device, this.solver.bodyBuffer, this.watchSlots, this.contactOptions.pairs, this.contactOptions.events, this.solver.sleepStateBinding);
       if (this.contactWatch) {
         // Every partner needs an ID, including bodies that do not themselves report.
         const indices = creating ? this.bodies.map(b => b.index) : list;

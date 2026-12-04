@@ -5,7 +5,8 @@
 // with the next readback; pair keys are lifetime IDs, independent of reusable solver slots.
 
 import { BindGroupCache } from '../avbd3d/gpu/bind-group-cache.ts';
-import { B_POS, B_ROT, BODY_FLOATS, C_MANIFOLDS } from '../avbd3d/gpu/layout.ts';
+import { B_INITIAL_POS, B_POS, B_ROT, B_SIZE, BODY_FLOATS, C_MANIFOLDS, LIFECYCLE_FLAGS_WGSL } from '../avbd3d/gpu/layout.ts';
+import { S_SLEEPING } from '../avbd3d/gpu/sleeping.ts';
 
 /** Words at the start of the table buffer: events written (may pass the capacity), set full. */
 const HEAD_WORDS = 4;
@@ -14,35 +15,16 @@ const EVENT_VEC4S = 3;
 export const BEGIN = 1;
 export const END = 2;
 
-const WGSL = /* wgsl */ `
-struct Manifold { ids: vec4u, geo: vec4f }   // a, b (a > b), first contact, count (low 4 bits); normal (b to a)
-struct Contact { rA: vec3f, key: u32, rB: vec3f, c0x: f32, pen: vec3f, c0y: f32, lam: vec3f, c0z: f32 }
-struct Params { prev: u32, now: u32, mask: u32, capacity: u32, pairs: u32, step: u32, dt: f32, pad: u32 }
-
-@group(0) @binding(0) var<storage, read> bodies: array<vec4f>;
-@group(0) @binding(1) var<storage, read> manifolds: array<Manifold>;
-@group(0) @binding(2) var<storage, read> contacts: array<Contact>;
-@group(0) @binding(3) var<storage, read> counters: array<u32>;
-@group(0) @binding(4) var<storage, read> watch: array<u32>;
-@group(0) @binding(5) var<storage, read_write> table: array<atomic<u32>>;   // head, then two sets: per slot a + 1, b
-@group(0) @binding(6) var<storage, read_write> events: array<vec4f>;
-@group(0) @binding(7) var<uniform> params: Params;
-
-const STRIDE = ${BODY_FLOATS / 4}u;
-
-fn hash32(x0: u32) -> u32 {
+/** The sets' hashing, shared by the event module and the held-pairs module (one probe sequence). */
+const HASH_WGSL = /* wgsl */ `fn hash32(x0: u32) -> u32 {
   var x = x0;
   x = (x ^ (x >> 16u)) * 0x7feb352du;
   x = (x ^ (x >> 15u)) * 0x846ca68bu;
   return x ^ (x >> 16u);
 }
+`;
 
-fn turn(q: vec4f, v: vec3f) -> vec3f {
-  let t = 2.0 * cross(q.xyz, v);
-  return v + q.w * t + cross(q.xyz, t);
-}
-
-fn slotOf(base: u32, h: u32) -> u32 {
+const SET_WGSL = /* wgsl */ `fn slotOf(base: u32, h: u32) -> u32 {
   return ${HEAD_WORDS}u + 2u * (base + h);
 }
 
@@ -72,7 +54,31 @@ fn has(base: u32, a: u32, b: u32) -> bool {
   }
   return false;
 }
+`;
 
+const WGSL = /* wgsl */ `
+struct Manifold { ids: vec4u, geo: vec4f }   // a, b (a > b), first contact, count (low 4 bits); normal (b to a)
+struct Contact { rA: vec3f, key: u32, rB: vec3f, c0x: f32, pen: vec3f, c0y: f32, lam: vec3f, c0z: f32 }
+struct Params { prev: u32, now: u32, mask: u32, capacity: u32, pairs: u32, step: u32, dt: f32, pad: u32 }
+
+@group(0) @binding(0) var<storage, read> bodies: array<vec4f>;
+@group(0) @binding(1) var<storage, read> manifolds: array<Manifold>;
+@group(0) @binding(2) var<storage, read> contacts: array<Contact>;
+@group(0) @binding(3) var<storage, read> counters: array<u32>;
+@group(0) @binding(4) var<storage, read> watch: array<u32>;
+@group(0) @binding(5) var<storage, read_write> table: array<atomic<u32>>;   // head, then two sets: per slot a + 1, b
+@group(0) @binding(6) var<storage, read_write> events: array<vec4f>;
+@group(0) @binding(7) var<uniform> params: Params;
+
+const STRIDE = ${BODY_FLOATS / 4}u;
+
+${HASH_WGSL}
+fn turn(q: vec4f, v: vec3f) -> vec3f {
+  let t = 2.0 * cross(q.xyz, v);
+  return v + q.w * t + cross(q.xyz, t);
+}
+
+${SET_WGSL}
 fn emit(kind: u32, a: u32, b: u32, point: vec3f, impulse: f32, normal: vec3f) {
   let e = atomicAdd(&table[0], 1u);
   if (e >= params.capacity) { return; }
@@ -120,6 +126,94 @@ fn ended(@builtin(global_invocation_id) id: vec3u) {
 }
 `;
 
+/** Where a sleeping World keeps its sleep states (GpuSolver3D.sleepStateBinding): the buffer and the state words' offset. */
+export interface ContactSleep { buffer: GPUBuffer; state: number }
+
+/**
+ * A sleeping World only (S4, STE-3332): pairs held across sleep. A sleeping body's record holds
+ * mass 0, so it and what it rests on (sleeping or fixed) make no pair: without this a touching pair
+ * would end when its island fell asleep and begin again when it woke still touching. Between
+ * `touching` and `ended`, in the same pass: `holdNote` keeps, beside each pair of this step's set, the
+ * slots it was made from (the sets hold lifetime IDs only); `holdCarry` carries a pair of last step's
+ * set that this step's lacks into this step's, with its slots, while both bodies are still the same
+ * ones, enabled, with mass 0 (sleeping or fixed), at least one sleeping, and one of them reporting.
+ * So `ended` finds it, and on a wake still touching `touching` finds it in last step's set.
+ */
+const heldWGSL = (sleep: ContactSleep): string => /* wgsl */ `
+struct Manifold { ids: vec4u, geo: vec4f }
+struct Params { prev: u32, now: u32, mask: u32, capacity: u32, pairs: u32, step: u32, dt: f32, pad: u32 }
+
+@group(0) @binding(0) var<storage, read> bodies: array<vec4f>;
+@group(0) @binding(1) var<storage, read> manifolds: array<Manifold>;
+@group(0) @binding(2) var<storage, read> counters: array<u32>;
+@group(0) @binding(3) var<storage, read> watch: array<u32>;
+@group(0) @binding(4) var<storage, read_write> table: array<atomic<u32>>;
+@group(0) @binding(5) var<storage, read_write> slots: array<u32>;   // beside each set slot: the pair's slots a, b
+@group(0) @binding(6) var<storage, read> sleep: array<u32>;
+@group(0) @binding(7) var<uniform> params: Params;
+
+const STRIDE = ${BODY_FLOATS / 4}u;
+${LIFECYCLE_FLAGS_WGSL}
+${HASH_WGSL}
+${SET_WGSL}
+/** Where (a, b) is in the set at base (its slot index), or none. */
+fn find(base: u32, a: u32, b: u32) -> u32 {
+  var h = hash32((a * 0x9e3779b1u) ^ hash32(b)) & params.mask;
+  for (var probe = 0u; probe <= params.mask; probe++) {
+    let k = atomicLoad(&table[slotOf(base, h)]);
+    if (k == 0u) { return 0xffffffffu; }
+    if (k == a + 1u && atomicLoad(&table[slotOf(base, h) + 1u]) == b) { return h; }
+    h = (h + 1u) & params.mask;
+  }
+  return 0xffffffffu;
+}
+
+fn keep(base: u32, h: u32, a: u32, b: u32) {
+  slots[2u * (base + h)] = a;
+  slots[2u * (base + h) + 1u] = b;
+}
+
+/** Per pair this step (as touching): its slots beside it. */
+@compute @workgroup_size(64)
+fn holdNote(@builtin(global_invocation_id) id: vec3u) {
+  let m = id.x;
+  if (m >= min(counters[${C_MANIFOLDS}u], params.pairs)) { return; }
+  let mf = manifolds[m];
+  let a = mf.ids.x;
+  let b = mf.ids.y;
+  let idA = watch[a] & 0x7fffffffu;
+  let idB = watch[b] & 0x7fffffffu;
+  if ((mf.ids.w & 15u) == 0u || ((watch[a] | watch[b]) & 0x80000000u) == 0u || idA == 0u || idB == 0u) { return; }
+  let h = find(params.now, idA, idB);
+  if (h != 0xffffffffu) { keep(params.now, h, a, b); }
+}
+
+fn inert(i: u32) -> bool {
+  return bodies[i * STRIDE + ${B_SIZE / 4}u].w <= 0.0 && (lifecycleBits(bodies[i * STRIDE + ${B_INITIAL_POS / 4}u].w) & 2u) == 0u;
+}
+fn asleep(i: u32) -> bool { return (sleep[${sleep.state}u + i] & ${S_SLEEPING}u) != 0u; }
+
+/** Per slot of last step's set: a pair this step's lacks is carried into it while held asleep. */
+@compute @workgroup_size(64)
+fn holdCarry(@builtin(global_invocation_id) id: vec3u) {
+  if (id.x > params.mask) { return; }
+  let k = atomicLoad(&table[slotOf(params.prev, id.x)]);
+  if (k == 0u) { return; }
+  let idA = k - 1u;
+  let idB = atomicLoad(&table[slotOf(params.prev, id.x) + 1u]);
+  if (has(params.now, idA, idB)) { return; }
+  let a = slots[2u * (params.prev + id.x)];
+  let b = slots[2u * (params.prev + id.x) + 1u];
+  let n = arrayLength(&watch);
+  if (a >= n || b >= n) { return; }
+  if ((watch[a] & 0x7fffffffu) != idA || (watch[b] & 0x7fffffffu) != idB || ((watch[a] | watch[b]) & 0x80000000u) == 0u) { return; }
+  if (!inert(a) || !inert(b) || !(asleep(a) || asleep(b))) { return; }
+  insert(params.now, idA, idB);
+  let h = find(params.now, idA, idB);
+  if (h != 0xffffffffu) { keep(params.now, h, a, b); }
+}
+`;
+
 /** One event as read back: begin or end, the bodies' lifetime IDs, and for a begin where and how hard. */
 export interface RawContactEvent {
   kind: typeof BEGIN | typeof END;
@@ -153,8 +247,11 @@ export class ContactWatch {
   /** Which set is this step's. */
   private flip = 0;
   private readonly bodies: GPUBuffer;
+  /** A sleeping World's: pairs held across sleep (heldWGSL), their pipelines, layout and slots beside the sets. */
+  private readonly held: { sleep: ContactSleep; pipelines: Record<'holdNote' | 'holdCarry', GPUComputePipeline>; layout: GPUBindGroupLayout; slots: GPUBuffer } | null = null;
 
-  constructor(device: GPUDevice, bodies: GPUBuffer, maxBodies: number, pairs: number, capacity: number) {
+  /** `sleep`: a sleeping World's sleep states, for pairs held across sleep (none: exactly as before). */
+  constructor(device: GPUDevice, bodies: GPUBuffer, maxBodies: number, pairs: number, capacity: number, sleep: ContactSleep | null = null) {
     this.device = device;
     this.bodies = bodies;
     this.capacity = capacity;
@@ -171,7 +268,16 @@ export class ContactWatch {
     this.table = device.createBuffer({ label: 'contact sets', size: (HEAD_WORDS + 4 * this.setSlots) * 4, usage: storage });
     this.events = device.createBuffer({ label: 'contact events', size: capacity * EVENT_VEC4S * 16, usage: storage });
     this.params = device.createBuffer({ label: 'contact params', size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-    this.groups = new BindGroupCache(device, 2);
+    this.groups = new BindGroupCache(device, sleep ? 4 : 2);
+    if (sleep) {
+      const module = device.createShaderModule({ label: 'contact events held', code: heldWGSL(sleep) });
+      const types: GPUBufferBindingType[] = ['read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'storage', 'storage', 'read-only-storage', 'uniform'];
+      const layout = device.createBindGroupLayout({ label: 'contact events held', entries: types.map((type, binding) => ({ binding, visibility: GPUShaderStage.COMPUTE, buffer: { type } })) });
+      const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+      const make = (entryPoint: string) => device.createComputePipeline({ label: entryPoint, layout: pipelineLayout, compute: { module, entryPoint } });
+      const slots = device.createBuffer({ label: 'contact slots', size: 4 * this.setSlots * 4, usage: storage });
+      this.held = { sleep, pipelines: { holdNote: make('holdNote'), holdCarry: make('holdCarry') }, layout, slots };
+    }
   }
 
   /** The bind group for a step that left `storage`, made only the first time. */
@@ -180,13 +286,23 @@ export class ContactWatch {
     return this.groups.get(this.layout, () => this.layout, buffers);
   }
 
+  /** The held-pairs group for a step that left `storage` (a sleeping World's). */
+  private heldGroup(storage: { manifolds: GPUBuffer; counters: GPUBuffer }): GPUBindGroup {
+    const held = this.held!;
+    const buffers = [this.bodies, storage.manifolds, storage.counters, this.watch, this.table, held.slots, held.sleep.buffer, this.params];
+    return this.groups.get(held.layout, () => held.layout, buffers);
+  }
+
   /**
    * Make the bind groups for these step storages now (at most two: the solver's
    * `contactStorages()`), so `run` over either makes none. Runs no pass.
    */
   prewarm(storages: readonly { manifolds: GPUBuffer; contacts: GPUBuffer; counters: GPUBuffer }[]): void {
     if (storages.length > 2) throw new Error('ContactWatch.prewarm: at most two storages (the solver ping-pongs two)');
-    for (const storage of storages) this.group(storage);
+    for (const storage of storages) {
+      this.group(storage);
+      if (this.held) this.heldGroup(storage);
+    }
   }
 
   /** The most pairs a watch can be sized for whose sets fit in `bytes` (one binding). */
@@ -204,6 +320,7 @@ export class ContactWatch {
   run(storage: { manifolds: GPUBuffer; contacts: GPUBuffer; counters: GPUBuffer }, pairs: number, step: number, dt: number): void {
     const d = this.device;
     const group = this.group(storage);
+    const held = this.held ? this.heldGroup(storage) : null;
     this.flip = 1 - this.flip;
     const [old, now] = this.flip ? [0, this.setSlots] : [this.setSlots, 0];
     const params = new Uint32Array([old, now, this.setSlots - 1, this.capacity, pairs, step, 0, 0]);
@@ -215,6 +332,14 @@ export class ContactWatch {
     pass.setBindGroup(0, group);
     pass.setPipeline(this.pipelines.touching);
     pass.dispatchWorkgroups(Math.max(1, Math.ceil(pairs / 64)));
+    if (held) {
+      pass.setPipeline(this.held!.pipelines.holdNote);
+      pass.setBindGroup(0, held);
+      pass.dispatchWorkgroups(Math.max(1, Math.ceil(pairs / 64)));
+      pass.setPipeline(this.held!.pipelines.holdCarry);
+      pass.dispatchWorkgroups(Math.ceil(this.setSlots / 64));
+      pass.setBindGroup(0, group);
+    }
     pass.setPipeline(this.pipelines.ended);
     pass.dispatchWorkgroups(Math.ceil(this.setSlots / 64));
     pass.end();
@@ -263,5 +388,6 @@ export class ContactWatch {
   destroy(): void {
     this.groups.clear();
     for (const b of [this.watch, this.table, this.events, this.params]) b.destroy();
+    this.held?.slots.destroy();
   }
 }
