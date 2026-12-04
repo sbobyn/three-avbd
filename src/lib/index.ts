@@ -4,9 +4,11 @@
 export { World, Body, Joint, WorldJoint, recommendedLimits } from './world.ts';
 export type { ReadResult, StepOptions, WorldOptions, SdfBodyBinding, BodyState, BodyOptions, BoxOptions, SphereOptions, HullOptions, RayHit, RaycastOptions, JointOptions, WorldJointOptions, SpringOptions, ContactEvent, Vec3, Quat } from './world.ts';
 export { BodyMesh, ParticleMesh, hullGeometry } from './mesh.ts';
-export { ParticleSet, DistanceConstraints, Attachment, Target } from './particles.ts';
+export { ParticleSet, DistanceConstraints, Attachment, Target, TargetGroup } from './particles.ts';
 export type { ParticleOptions, DistanceEnd, DistanceOptions, AttachOptions, TargetPose } from './particles.ts';
 export type { Ray } from '../avbd3d/gpu/raycast.ts';
+export { QuerySnapshot, QuerySnapshotStaleError, QuerySnapshotDisposedError } from './query-snapshot.ts';
+export type { QuerySnapshotOptions, QueryShape, QuerySphere, QueryBox, QueryCapsule, SweepShape, QueryPose, QueryFilter, ListQueryOptions, ClosestPointOptions, SnapshotBodyRef, SnapshotRayHit, SnapshotOverlapHit, SnapshotSweepHit, SnapshotClosestHit, SnapshotList } from './query-snapshot.ts';
 export { convexHull, type HullShape } from '../avbd3d/shapes.ts';
 export type { BodyMeshOptions, ParticleMeshOptions } from './mesh.ts';
 

@@ -3228,3 +3228,29 @@ unavailable fields, cleanup/failure fixtures and private raw evidence. It does n
 measure compiler time or expose browser cache hits. See [protocol, exact candidate,
 hardware observations and limits](STARTUP_PROFILING.md#14-hardware-attribution-and-decision--2026-11-10).
 Other devices, production bundles and large-scene startup remain unqualified.
+
+## 2026-12-03 — query snapshot costs (STE-3344)
+
+`scripts/bench-query-snapshot.ts` on the M4 Max (Apple Silicon, one JS thread, Node, no GPU
+involved except the last row), random worlds of boxes, spheres and hulls, 10,000 queries a kind,
+median of 5 runs. These are tracking numbers for a CPU-side view of GPU state; they say nothing
+about an M1 or a GTX 1080.
+
+| | 1,000 bodies | 10,000 bodies |
+|---|---|---|
+| build, per body | 1.5 µs | 0.88 µs (8.8 ms) |
+| `raycast` (closest) | 2.6 µs | 3.7 µs |
+| `raycastAll` | 3.5 µs | 6.0 µs |
+| `overlap` sphere r 1.5 / box 2×1×3 / capsule r .5 h 2 | 1.2 / 1.7 / 0.9 µs | 1.6 / 2.2 / 1.2 µs |
+| `sweep` sphere / capsule, 5 m | 2.5 / 3.8 µs | 3.0 / 4.6 µs |
+| `closestPoint` | 3.7 µs | 3.5 µs |
+
+The BVH is why 10,000 queries on 10,000 bodies (a hundred million body tests by brute force) take
+tens of milliseconds. A query that finds nothing allocated 0.2 B averaged over 20,000 calls, and
+a closest ray hit about 320 B (its frozen result and two vectors); kernel and GJK calls pass their
+arguments in scratch arrays because numeric arguments to polymorphic calls were boxed (a hit
+allocated 2.2 KB before). `World.querySnapshot` of 10,000 boxes and spheres on Dawn took 5.1 ms
+with the read alone 0.4 ms on an idle device; a busy device adds the queued steps. Agreement with
+brute force (a separate, independent implementation) is in `tests/query-snapshot.test.ts`; the one
+tolerance that is not f64 round-off is a hull's: its face planes are f32-built and sit up to
+5e-8 off its vertices, so ray distances to hulls agree to 5e-7.

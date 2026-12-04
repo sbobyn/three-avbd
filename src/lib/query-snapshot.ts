@@ -1,0 +1,865 @@
+// Synchronous queries against a CPU copy of the world's bodies, read back once (World.querySnapshot).
+// The GPU cannot answer synchronously, so the contract is a snapshot: poses and shapes as of a
+// stated step, answered on the CPU until disposed, never called current (docs/API.md "Queries").
+// Pure TypeScript over read-back data: no shader, no CPU physics.
+
+import type { Ray } from '../avbd3d/gpu/raycast.ts';
+import { BodyBvh } from '../queries/snapshot/body-bvh.ts';
+import type { EncodeContext, HullSource, SnapshotData, SnapshotShapeSource } from '../queries/snapshot/data.ts';
+import { copyHull } from '../queries/snapshot/hull.ts';
+import { Gjk } from '../queries/snapshot/gjk.ts';
+import { KERNELS, KERNEL_INDEX } from '../queries/snapshot/kernels.ts';
+import { BOX, BodySupport, CAPSULE, QuerySupport, SPHERE, rotationMatrix } from '../queries/snapshot/support.ts';
+import type { Body, Vec3 } from './world.ts';
+
+/** A sphere query shape. */
+export interface QuerySphere { type: 'sphere'; radius: number }
+/** A box query shape: full widths, as `addBox`'s `size`. */
+export interface QueryBox { type: 'box'; size: ArrayLike<number> }
+/** A capsule query shape along its local y axis: `height` is the distance between its cap centres (the straight part). */
+export interface QueryCapsule { type: 'capsule'; radius: number; height: number }
+export type QueryShape = QuerySphere | QueryBox | QueryCapsule;
+/** The shapes a sweep takes. */
+export type SweepShape = QuerySphere | QueryCapsule;
+/** Where a query shape is: its centre and orientation (x, y, z, w; default none). */
+export interface QueryPose { position: ArrayLike<number>; rotation?: ArrayLike<number> }
+
+/** Which bodies a query considers. */
+export interface QueryFilter {
+  /** Only bodies whose collision group is in this mask (as `World.raycast`'s `collidesWith`). */
+  collidesWith?: number;
+  /** Bodies to skip (by identity: a removed body's handle excludes nothing else). */
+  ignore?: readonly Body[];
+}
+export interface ListQueryOptions extends QueryFilter {
+  /** At most this many results (up to the snapshot's `capacity`, its default). */
+  maxResults?: number;
+}
+export interface ClosestPointOptions extends QueryFilter {
+  /** Ignore bodies farther than this from the point (default: no limit). */
+  maxDistance?: number;
+}
+
+export interface QuerySnapshotOptions {
+  /** Only these bodies (their poses are the only ones read); default every enabled body. */
+  bodies?: readonly Body[];
+  /** Queries throw once the world is more than this many steps past the snapshot's (default: never). */
+  maxAge?: number;
+  /** Most results of one list query (default 256). */
+  maxResults?: number;
+}
+
+/** What every result says of the body it found. */
+export interface SnapshotBodyRef {
+  /** The body as captured: still resolves after removal (check `alive`). */
+  readonly body: Body;
+  readonly bodyId: number;
+  /** The simulation step the snapshot reflects. */
+  readonly step: number;
+}
+export interface SnapshotRayHit extends SnapshotBodyRef {
+  /** Along the ray; 0 when it starts inside. */
+  readonly distance: number;
+  readonly point: Vec3;
+  /** The surface's outward normal in the world; -direction when the ray starts inside. */
+  readonly normal: Vec3;
+}
+export type SnapshotOverlapHit = SnapshotBodyRef;
+export interface SnapshotSweepHit extends SnapshotBodyRef {
+  /** How far the shape travels before touching (time of impact in distance: the direction is a unit vector). */
+  readonly distance: number;
+  /** `distance / maxDistance`. */
+  readonly fraction: number;
+  /** Where it touches the body's surface. */
+  readonly point: Vec3;
+  /** The body's surface normal there, pointing at the swept shape (-direction when it starts with its core inside). */
+  readonly normal: Vec3;
+  /** The shape already touched or overlapped the body at its start (distance 0). */
+  readonly startedOverlapping: boolean;
+}
+export interface SnapshotClosestHit extends SnapshotBodyRef {
+  /** From the point to the body's solid (0 inside). */
+  readonly distance: number;
+  /** The nearest point of the solid (the query point itself when inside). */
+  readonly point: Vec3;
+  /** Outside: from the nearest surface point to the query point. Inside: the nearest surface's outward normal. */
+  readonly normal: Vec3;
+  readonly inside: boolean;
+}
+/** A list query's results: `complete` is false when more matched than fit (which are kept is unspecified for overlaps; the nearest for rays). */
+export interface SnapshotList<T> {
+  readonly hits: readonly T[];
+  readonly complete: boolean;
+}
+
+/** A query on a snapshot more than `maxAge` steps old. */
+export class QuerySnapshotStaleError extends Error {
+  readonly age: number;
+  readonly maxAge: number;
+  constructor(age: number, maxAge: number) {
+    super(`QuerySnapshot is ${age} steps old (maxAge ${maxAge}): take a new one with World.querySnapshot`);
+    this.name = 'QuerySnapshotStaleError';
+    this.age = age;
+    this.maxAge = maxAge;
+  }
+}
+/** A query on a disposed snapshot. */
+export class QuerySnapshotDisposedError extends Error {
+  constructor() {
+    super('QuerySnapshot is disposed');
+    this.name = 'QuerySnapshotDisposedError';
+  }
+}
+
+export const DEFAULT_SNAPSHOT_RESULTS = 256;
+const MAX_SNAPSHOT_RESULTS = 65536;
+const BOUND_PAD = 1e-9;
+/** The default options of every query: one frozen object, so a call allocates none. */
+const IDENTITY: readonly number[] = Object.freeze([0, 0, 0, 1]);
+const NO_OPTIONS: Readonly<ListQueryOptions & ClosestPointOptions> = Object.freeze({});
+const EMPTY_LIST: SnapshotList<never> = Object.freeze({ hits: Object.freeze([]) as readonly never[], complete: true });
+
+/** Check snapshot options (before a read is spent on them). */
+export function checkSnapshotOptions(options: QuerySnapshotOptions): { maxAge: number; capacity: number } {
+  const maxAge = options.maxAge ?? Infinity;
+  if (typeof maxAge !== 'number' || !(maxAge >= 0)) throw new RangeError('querySnapshot: maxAge must be a number of steps, 0 or more (or Infinity)');
+  const capacity = options.maxResults ?? DEFAULT_SNAPSHOT_RESULTS;
+  if (!Number.isInteger(capacity) || capacity < 1 || capacity > MAX_SNAPSHOT_RESULTS) throw new RangeError(`querySnapshot: maxResults must be an integer in [1, ${MAX_SNAPSHOT_RESULTS}]`);
+  return { maxAge, capacity };
+}
+
+/** What a snapshot is built from (World.querySnapshot, and tests with bodies that need no GPU). */
+export interface SnapshotInit {
+  /** What it is a snapshot of: the world. Its `stepCount` ages the snapshot. */
+  source: { readonly stepCount: number };
+  /** The step the poses are of (the read's stamp). */
+  step: number;
+  /** The bodies, as captured. */
+  handles: readonly Body[];
+  /** Position (xyz) then rotation (xyzw) of each, in order. */
+  pose: ArrayLike<number>;
+  /** Hulls collide as hulls (World.hullCollisions); else as their bounding box. */
+  hullsCollide: boolean;
+  options?: QuerySnapshotOptions;
+}
+
+type Hit = { t: number; i: number };
+
+export class QuerySnapshot {
+  /** The simulation step the snapshot reflects (the `step` of the read it was made from). */
+  readonly step: number;
+  /** Bodies in the snapshot. */
+  readonly bodyCount: number;
+  /** Most results of a list query. */
+  readonly capacity: number;
+  readonly maxAge: number;
+
+  private readonly source: { readonly stepCount: number };
+  private handles: Body[];
+  private data: SnapshotData;
+  private ids: Int32Array;
+  private groups: Int32Array;
+  /** World boxes, min xyz then max xyz per body. */
+  private boxes: Float64Array;
+  private bvh: BodyBvh;
+  private gone = false;
+
+  // Scratch, so a query allocates only the result it returns
+  private readonly bs: BodySupport;
+  private readonly qs = new QuerySupport();
+  private readonly gjk = new Gjk();
+  private readonly stackNode: Int32Array;
+  private readonly stackT: Float64Array;
+  private readonly vec = new Float64Array(8);
+  private readonly normalScratch = new Float64Array(3);
+  private readonly localRay = new Float64Array(7);
+  private readonly hitOut = new Float64Array(4);
+  private readonly localPoint = new Float64Array(3);
+  private readonly box = new Float64Array(6);
+  private readonly ro = new Float64Array(3);
+  private readonly rd = new Float64Array(3);
+  private readonly rinv = new Float64Array(3);
+  private mask = 0;
+  private ignored = new Int32Array(16);
+  private ignoredCount = 0;
+  private readonly listT: Float64Array;
+  private readonly listI: Int32Array;
+  private listCount = 0;
+  private overflow = false;
+  private readonly found: Int32Array;
+  // Sweep result of the best candidate so far
+  private readonly sweepPoint = new Float64Array(3);
+  private readonly sweepNormal = new Float64Array(3);
+  private sweepStarted = false;
+  private readonly cand = { t: 0, i: 0 } as Hit;
+
+  private constructor(init: SnapshotInit, capacity: number, maxAge: number) {
+    const n = init.handles.length;
+    this.step = init.step;
+    this.bodyCount = n;
+    this.capacity = capacity;
+    this.maxAge = maxAge;
+    this.source = init.source;
+    this.handles = init.handles.slice();
+    const data: SnapshotData = {
+      count: n,
+      kinds: new Uint8Array(n),
+      pose: new Float64Array(7 * n),
+      params: new Float64Array(3 * n),
+      radius: new Float64Array(n),
+      hulls: [],
+    };
+    const ids = new Int32Array(n);
+    const groups = new Int32Array(n);
+    const boxes = new Float64Array(6 * n);
+    const hullIndex = new Map<HullSource, number>();
+    const ctx: EncodeContext = {
+      hull(source) {
+        let index = hullIndex.get(source);
+        if (index === undefined) {
+          index = data.hulls.length;
+          data.hulls.push(copyHull(source));
+          hullIndex.set(source, index);
+        }
+        return index;
+      },
+    };
+    const local = new Float64Array(6);
+    const m = new Float64Array(9);
+    for (let i = 0; i < n; i++) {
+      const h = init.handles[i];
+      const asBox = h.shape === 'hull' && !init.hullsCollide;
+      const source: SnapshotShapeSource = asBox ? { shape: 'box', size: h.size, hull: null } : h;
+      const kind = KERNEL_INDEX.get(source.shape);
+      if (kind === undefined) throw new Error(`querySnapshot: no query kernel for the '${source.shape}' shape (every shape needs one in src/queries/snapshot before queries support it)`);
+      data.kinds[i] = kind;
+      const q = [init.pose[7 * i + 3], init.pose[7 * i + 4], init.pose[7 * i + 5], init.pose[7 * i + 6]];
+      const ql = Math.hypot(q[0], q[1], q[2], q[3]) || 1;
+      for (let k = 0; k < 3; k++) data.pose[7 * i + k] = init.pose[7 * i + k];
+      for (let k = 0; k < 4; k++) data.pose[7 * i + 3 + k] = q[k] / ql;
+      KERNELS[kind].encode(source, data, i, ctx);
+      KERNELS[kind].localBounds(data, i, local);
+      rotationMatrix(data.pose[7 * i + 3], data.pose[7 * i + 4], data.pose[7 * i + 5], data.pose[7 * i + 6], m);
+      // The local box (centre c, half e) turned: centre R c, half |R| e
+      for (let k = 0; k < 3; k++) {
+        let centre = data.pose[7 * i + k];
+        let half = BOUND_PAD;
+        for (let j = 0; j < 3; j++) {
+          const c = 0.5 * (local[j] + local[3 + j]);
+          const e = 0.5 * (local[3 + j] - local[j]);
+          centre += m[3 * k + j] * c;
+          half += Math.abs(m[3 * k + j]) * e;
+        }
+        boxes[6 * i + k] = centre - half;
+        boxes[6 * i + 3 + k] = centre + half;
+      }
+      ids[i] = h.id;
+      groups[i] = h.group | 0;
+    }
+    this.data = data;
+    this.ids = ids;
+    this.groups = groups;
+    this.boxes = boxes;
+    this.bvh = new BodyBvh(boxes, n);
+    this.bs = new BodySupport(data);
+    const depth = this.bvh.depth + 2;
+    this.stackNode = new Int32Array(depth);
+    this.stackT = new Float64Array(depth);
+    this.listT = new Float64Array(capacity);
+    this.listI = new Int32Array(capacity);
+    this.found = new Int32Array(capacity + 1);
+  }
+
+  /** @internal Use World.querySnapshot. */
+  static create(init: SnapshotInit): QuerySnapshot {
+    const { maxAge, capacity } = checkSnapshotOptions(init.options ?? {});
+    if (init.pose.length < 7 * init.handles.length) throw new RangeError('QuerySnapshot: a pose (7 numbers) for each body');
+    return new QuerySnapshot(init, capacity, maxAge);
+  }
+
+  /** Steps the world has taken since the snapshot's step. */
+  age(world: { readonly stepCount: number } = this.source): number {
+    if (world !== this.source) throw new Error('QuerySnapshot.age: the snapshot is of another World');
+    return world.stepCount - this.step;
+  }
+
+  get disposed(): boolean {
+    return this.gone;
+  }
+
+  /** Free the copy: later queries throw. Calling it again does nothing. */
+  dispose(): void {
+    if (this.gone) return;
+    this.gone = true;
+    this.handles = [];
+    this.data = { count: 0, kinds: new Uint8Array(0), pose: new Float64Array(0), params: new Float64Array(0), radius: new Float64Array(0), hulls: [] };
+    this.ids = new Int32Array(0);
+    this.groups = new Int32Array(0);
+    this.boxes = new Float64Array(0);
+    this.bvh = new BodyBvh(this.boxes, 0);
+  }
+
+  // --- Rays -------------------------------------------------------------------------------------
+
+  /** The nearest body a ray hits, or null. Ties go to the lower-slotted body. */
+  raycast(ray: Ray, options: QueryFilter = NO_OPTIONS): SnapshotRayHit | null {
+    this.ready();
+    const max = this.prepareRay(ray);
+    this.prepareFilter(options);
+    const hit = this.cand;
+    hit.i = -1;
+    hit.t = max;
+    this.traceRay(max, hit, false);
+    return hit.i < 0 ? null : this.rayHit(hit.i, hit.t);
+  }
+
+  /** Every body a ray hits, nearest first; with more than `maxResults`, the nearest ones and `complete: false`. */
+  raycastAll(ray: Ray, options: ListQueryOptions = NO_OPTIONS): SnapshotList<SnapshotRayHit> {
+    this.ready();
+    const max = this.prepareRay(ray);
+    this.prepareFilter(options);
+    const limit = this.limit(options.maxResults);
+    this.listCount = 0;
+    this.overflow = false;
+    this.traceRay(max, this.cand, true, limit);
+    const hits: SnapshotRayHit[] = [];
+    for (let k = 0; k < this.listCount; k++) hits.push(this.rayHit(this.listI[k], this.listT[k]));
+    return Object.freeze({ hits: Object.freeze(hits), complete: !this.overflow });
+  }
+
+  private prepareRay(ray: Ray): number {
+    const { ro, rd, rinv } = this;
+    if (!ray || ray.origin.length !== 3 || ray.direction.length !== 3) throw new RangeError('QuerySnapshot ray: origin and direction need three components');
+    let l = 0;
+    for (let k = 0; k < 3; k++) {
+      ro[k] = ray.origin[k];
+      rd[k] = ray.direction[k];
+      l += rd[k] * rd[k];
+    }
+    l = Math.sqrt(l);
+    if (!(l > 0) || !Number.isFinite(l) || !Number.isFinite(ro[0] + ro[1] + ro[2])) throw new RangeError('QuerySnapshot ray: a finite origin and a nonzero finite direction');
+    for (let k = 0; k < 3; k++) {
+      rd[k] /= l;
+      rinv[k] = rd[k] === 0 ? Infinity : 1 / rd[k];
+    }
+    const max = ray.maxDistance ?? Infinity;
+    if (typeof max !== 'number' || !(max >= 0)) throw new RangeError('QuerySnapshot ray: maxDistance is 0 or more');
+    return max;
+  }
+
+  /** Distance along the ray at which it enters the node's box (0 inside), or Infinity beyond `limit` or on a miss. */
+  private enters(node: number, limit: number): number {
+    const { ro, rd, rinv } = this;
+    const b = this.bvh.bounds;
+    let lo = 0;
+    let hi = limit;
+    for (let k = 0; k < 3; k++) {
+      const mn = b[6 * node + k];
+      const mx = b[6 * node + 3 + k];
+      if (rd[k] === 0) {
+        if (ro[k] < mn || ro[k] > mx) return Infinity;
+        continue;
+      }
+      let a = (mn - ro[k]) * rinv[k];
+      let c = (mx - ro[k]) * rinv[k];
+      if (a > c) {
+        const t = a;
+        a = c;
+        c = t;
+      }
+      if (a > lo) lo = a;
+      if (c < hi) hi = c;
+      if (lo > hi) return Infinity;
+    }
+    return lo;
+  }
+
+  /**
+   * Walk the hierarchy along the ray, nearer child first. Closest (`list` false): `hit` holds the best
+   * so far and shrinks the reach. List: bodies go into the sorted capacity-limited list.
+   */
+  private traceRay(max: number, hit: Hit, list: boolean, limit = 1): void {
+    const bvh = this.bvh;
+    if (!bvh.nodes) return;
+    const { stackNode, stackT } = this;
+    const bs = this.bs;
+    let top = 0;
+    const t0 = this.enters(0, max);
+    if (t0 === Infinity) return;
+    stackNode[top] = 0;
+    stackT[top++] = t0;
+    while (top) {
+      top--;
+      const node = stackNode[top];
+      if (!list && stackT[top] > hit.t) continue;
+      if (bvh.left[node] < 0) {
+        const first = bvh.first[node];
+        for (let s = first; s < first + bvh.count[node]; s++) {
+          const i = bvh.order[s];
+          if (!this.passes(i)) continue;
+          bs.set(i);
+          this.toBodyFrame(bs);
+          this.localRay[6] = list ? max : hit.t;
+          if (!KERNELS[this.data.kinds[i]].ray(this.data, i, this.localRay, this.hitOut)) continue;
+          const t = this.hitOut[3];
+          if (list) this.listInsert(t, i, limit);
+          else if (t < hit.t || (t === hit.t && (hit.i < 0 || i < hit.i))) {
+            hit.t = t;
+            hit.i = i;
+          }
+        }
+        continue;
+      }
+      const reach = list ? max : hit.t;
+      const a = bvh.left[node];
+      const b = bvh.right[node];
+      const ta = this.enters(a, reach);
+      const tb = this.enters(b, reach);
+      // The nearer on top of the stack
+      if (ta <= tb) {
+        if (tb !== Infinity) { stackNode[top] = b; stackT[top++] = tb; }
+        if (ta !== Infinity) { stackNode[top] = a; stackT[top++] = ta; }
+      } else {
+        if (ta !== Infinity) { stackNode[top] = a; stackT[top++] = ta; }
+        if (tb !== Infinity) { stackNode[top] = b; stackT[top++] = tb; }
+      }
+    }
+  }
+
+  /** Keep the `limit` nearest (distance, then slot): insertion into the sorted list. */
+  private listInsert(t: number, i: number, limit: number): void {
+    const { listT, listI } = this;
+    let k = this.listCount;
+    if (k >= limit) {
+      this.overflow = true;
+      const last = limit - 1;
+      if (t > listT[last] || (t === listT[last] && i > listI[last])) return;
+      k = last;
+    } else this.listCount++;
+    while (k > 0 && (listT[k - 1] > t || (listT[k - 1] === t && listI[k - 1] > i))) {
+      listT[k] = listT[k - 1];
+      listI[k] = listI[k - 1];
+      k--;
+    }
+    listT[k] = t;
+    listI[k] = i;
+  }
+
+  /** The query ray in the frame of body `bs`, into localRay (the reach, [6], is the caller's). */
+  private toBodyFrame(bs: BodySupport): void {
+    const { ro, rd, localRay } = this;
+    const { r, p } = bs;
+    const dx = ro[0] - p[0];
+    const dy = ro[1] - p[1];
+    const dz = ro[2] - p[2];
+    localRay[0] = r[0] * dx + r[3] * dy + r[6] * dz;
+    localRay[1] = r[1] * dx + r[4] * dy + r[7] * dz;
+    localRay[2] = r[2] * dx + r[5] * dy + r[8] * dz;
+    localRay[3] = r[0] * rd[0] + r[3] * rd[1] + r[6] * rd[2];
+    localRay[4] = r[1] * rd[0] + r[4] * rd[1] + r[7] * rd[2];
+    localRay[5] = r[2] * rd[0] + r[5] * rd[1] + r[8] * rd[2];
+  }
+
+  private rayHit(i: number, t: number): SnapshotRayHit {
+    const { ro, rd, bs, normalScratch } = this;
+    bs.set(i);
+    this.toBodyFrame(bs);
+    this.localRay[6] = Infinity;
+    KERNELS[this.data.kinds[i]].ray(this.data, i, this.localRay, this.hitOut);
+    for (let k = 0; k < 3; k++) normalScratch[k] = this.hitOut[k];
+    return Object.freeze({
+      body: this.handles[i],
+      bodyId: this.ids[i],
+      step: this.step,
+      distance: t,
+      point: Object.freeze([ro[0] + rd[0] * t, ro[1] + rd[1] * t, ro[2] + rd[2] * t]) as Vec3,
+      // From inside the normal is -direction, exactly (not turned out of the body's frame and back)
+      normal: t === 0 ? (Object.freeze([-rd[0], -rd[1], -rd[2]]) as Vec3) : this.worldNormal(normalScratch[0], normalScratch[1], normalScratch[2]),
+    });
+  }
+
+  // --- Overlaps ---------------------------------------------------------------------------------
+
+  /** The bodies a shape at a pose overlaps (touching counts), by slot order. */
+  overlap(shape: QueryShape, pose: QueryPose, options: ListQueryOptions = NO_OPTIONS): SnapshotList<SnapshotOverlapHit> {
+    this.ready();
+    const { qs, gjk, bs, box, found } = this;
+    this.placeShape(shape, pose);
+    this.prepareFilter(options);
+    const limit = this.limit(options.maxResults);
+    qs.bounds(box);
+    const bvh = this.bvh;
+    let count = 0;
+    if (bvh.nodes) {
+      const { stackNode } = this;
+      let top = 0;
+      stackNode[top++] = 0;
+      while (top && count <= limit) {
+        const node = stackNode[--top];
+        if (!this.nodeTouches(node, box)) continue;
+        if (bvh.left[node] >= 0) {
+          stackNode[top++] = bvh.right[node];
+          stackNode[top++] = bvh.left[node];
+          continue;
+        }
+        const first = bvh.first[node];
+        for (let s = first; s < first + bvh.count[node] && count <= limit; s++) {
+          const i = bvh.order[s];
+          if (!this.bodyTouches(i, box) || !this.passes(i)) continue;
+          if (gjk.within(qs, bs.set(i), qs.radius + this.data.radius[i])) found[count++] = i;
+        }
+      }
+    }
+    if (count === 0) return EMPTY_LIST;
+    const complete = count <= limit;
+    const kept = Math.min(count, limit);
+    // By slot order: insertion for the few, the typed sort for a crowd
+    if (kept > 32) found.subarray(0, kept).sort();
+    else {
+      for (let a = 1; a < kept; a++) {
+        const v = found[a];
+        let b = a;
+        for (; b > 0 && found[b - 1] > v; b--) found[b] = found[b - 1];
+        found[b] = v;
+      }
+    }
+    const hits: SnapshotOverlapHit[] = [];
+    for (let k = 0; k < kept; k++) hits.push(this.ref(found[k]));
+    return Object.freeze({ hits: Object.freeze(hits), complete });
+  }
+
+  // --- Sweeps -----------------------------------------------------------------------------------
+
+  /**
+   * The first body a sphere or capsule hits moving `maxDistance` along `direction` (without
+   * turning), or null: where it touches, and the surface normal there. A shape that starts touching
+   * or overlapping a body hits it at distance 0.
+   */
+  sweep(shape: SweepShape, pose: QueryPose, direction: ArrayLike<number>, maxDistance: number, options: QueryFilter = NO_OPTIONS): SnapshotSweepHit | null {
+    this.ready();
+    if (!shape || (shape.type !== 'sphere' && shape.type !== 'capsule')) throw new RangeError("QuerySnapshot.sweep: a 'sphere' or 'capsule' shape");
+    if (typeof maxDistance !== 'number' || !Number.isFinite(maxDistance) || maxDistance < 0) throw new RangeError('QuerySnapshot.sweep: maxDistance is finite and 0 or more');
+    if (!direction || direction.length !== 3) throw new RangeError('QuerySnapshot.sweep: direction needs three components');
+    const l = Math.sqrt(direction[0] * direction[0] + direction[1] * direction[1] + direction[2] * direction[2]);
+    if (!(l > 0) || !Number.isFinite(l)) throw new RangeError('QuerySnapshot.sweep: a nonzero finite direction');
+    const ux = direction[0] / l;
+    const uy = direction[1] / l;
+    const uz = direction[2] / l;
+    const { qs, bs, box } = this;
+    this.placeShape(shape, pose);
+    this.prepareFilter(options);
+    qs.bounds(box, ux * maxDistance, uy * maxDistance, uz * maxDistance);
+    const bvh = this.bvh;
+    let bestT = Infinity;
+    let bestI = -1;
+    const keepPoint = this.vec;
+    if (bvh.nodes) {
+      const { stackNode } = this;
+      let top = 0;
+      stackNode[top++] = 0;
+      while (top) {
+        const node = stackNode[--top];
+        if (!this.nodeTouches(node, box)) continue;
+        if (bvh.left[node] >= 0) {
+          stackNode[top++] = bvh.right[node];
+          stackNode[top++] = bvh.left[node];
+          continue;
+        }
+        const first = bvh.first[node];
+        for (let s = first; s < first + bvh.count[node]; s++) {
+          const i = bvh.order[s];
+          if (!this.bodyTouches(i, box) || !this.passes(i)) continue;
+          const limit = bestI < 0 ? maxDistance : bestT;
+          const t = this.timeOfImpact(bs.set(i), ux, uy, uz, limit);
+          if (t < 0) continue;
+          if (bestI < 0 || t < bestT || (t === bestT && i < bestI)) {
+            bestT = t;
+            bestI = i;
+            keepPoint[0] = this.sweepPoint[0];
+            keepPoint[1] = this.sweepPoint[1];
+            keepPoint[2] = this.sweepPoint[2];
+            keepPoint[3] = this.sweepNormal[0];
+            keepPoint[4] = this.sweepNormal[1];
+            keepPoint[5] = this.sweepNormal[2];
+            keepPoint[6] = this.sweepStarted ? 1 : 0;
+          }
+        }
+      }
+    }
+    if (bestI < 0) return null;
+    return Object.freeze({
+      body: this.handles[bestI],
+      bodyId: this.ids[bestI],
+      step: this.step,
+      distance: bestT,
+      fraction: maxDistance > 0 ? bestT / maxDistance : 0,
+      point: Object.freeze([keepPoint[0], keepPoint[1], keepPoint[2]]) as Vec3,
+      normal: Object.freeze([keepPoint[3], keepPoint[4], keepPoint[5]]) as Vec3,
+      startedOverlapping: keepPoint[6] === 1,
+    });
+  }
+
+  /**
+   * Conservative advancement: step the shape by the gap to the body divided by how fast it closes on
+   * the closest-point normal (a separating plane, so it cannot overshoot), until they touch. The
+   * touch is within `TOUCH` of exact; -1 for a miss beyond `limit`. Result details go to sweepPoint,
+   * sweepNormal and sweepStarted.
+   */
+  private timeOfImpact(bs: BodySupport, ux: number, uy: number, uz: number, limit: number): number {
+    const { qs, gjk } = this;
+    const radius = this.data.radius[bs.index];
+    const rSum = qs.radius + radius;
+    const off = qs.offset;
+    let t = 0;
+    let gap = Infinity;
+    for (let iteration = 0; iteration < ADVANCE_ITERATIONS; iteration++) {
+      off[0] = ux * t;
+      off[1] = uy * t;
+      off[2] = uz * t;
+      gjk.between(qs, bs);
+      if (gjk.intersect) {
+        // The cores overlap (the sphere's centre, the capsule's axis, is inside the body)
+        this.sweepStarted = t === 0;
+        this.sweepPoint[0] = qs.c[0] + off[0];
+        this.sweepPoint[1] = qs.c[1] + off[1];
+        this.sweepPoint[2] = qs.c[2] + off[2];
+        this.sweepNormal[0] = -ux;
+        this.sweepNormal[1] = -uy;
+        this.sweepNormal[2] = -uz;
+        off.fill(0);
+        return t;
+      }
+      gap = gjk.distance - rSum;
+      if (gap <= TOUCH) return this.touched(t, radius, t === 0);
+      // Body-to-shape normal n: the plane's normal; the shape approaches at -u·n
+      const closing = -(ux * gjk.normal[0] + uy * gjk.normal[1] + uz * gjk.normal[2]);
+      if (!(closing > 1e-12)) {
+        off.fill(0);
+        return -1;
+      }
+      t += gap / closing;
+      if (t > limit) {
+        off.fill(0);
+        return -1;
+      }
+    }
+    // Slow convergence (a grazing edge): a hit if it all but touches
+    if (gap <= 1e3 * TOUCH) return this.touched(t, radius, false);
+    off.fill(0);
+    return -1;
+  }
+
+  /** Record the touch at travel t: the body's closest point (grown by its radius) and normal. */
+  private touched(t: number, radius: number, started: boolean): number {
+    const { gjk, sweepPoint, sweepNormal } = this;
+    for (let k = 0; k < 3; k++) {
+      sweepNormal[k] = gjk.normal[k];
+      sweepPoint[k] = gjk.pointB[k] + gjk.normal[k] * radius;
+    }
+    this.sweepStarted = started;
+    this.qs.offset.fill(0);
+    return t;
+  }
+
+  // --- Closest point ----------------------------------------------------------------------------
+
+  /** The nearest body to a point, and the nearest point of its solid. */
+  closestPoint(point: ArrayLike<number>, options: ClosestPointOptions = NO_OPTIONS): SnapshotClosestHit | null {
+    this.ready();
+    if (!point || point.length !== 3 || !Number.isFinite(point[0] + point[1] + point[2])) throw new RangeError('QuerySnapshot.closestPoint: a finite point');
+    const reach = options.maxDistance ?? Infinity;
+    if (typeof reach !== 'number' || !(reach >= 0)) throw new RangeError('QuerySnapshot.closestPoint: maxDistance is 0 or more');
+    this.prepareFilter(options);
+    const { qs, gjk, bs, stackNode, stackT } = this;
+    const px = point[0];
+    const py = point[1];
+    const pz = point[2];
+    qs.type = SPHERE;
+    qs.radius = 0;
+    qs.c[0] = px;
+    qs.c[1] = py;
+    qs.c[2] = pz;
+    qs.offset.fill(0);
+    const bvh = this.bvh;
+    let best = reach;
+    let bestI = -1;
+    if (bvh.nodes) {
+      let top = 0;
+      stackNode[top] = 0;
+      stackT[top++] = this.distanceToNode(0, px, py, pz);
+      while (top) {
+        top--;
+        const node = stackNode[top];
+        if (stackT[top] > best) continue;
+        if (bvh.left[node] < 0) {
+          const first = bvh.first[node];
+          for (let s = first; s < first + bvh.count[node]; s++) {
+            const i = bvh.order[s];
+            if (!this.passes(i)) continue;
+            gjk.between(qs, bs.set(i));
+            const d = gjk.intersect ? 0 : Math.max(0, gjk.distance - this.data.radius[i]);
+            if (d < best || (d === best && (bestI < 0 || i < bestI))) {
+              best = d;
+              bestI = i;
+            }
+          }
+          continue;
+        }
+        const a = bvh.left[node];
+        const b = bvh.right[node];
+        const da = this.distanceToNode(a, px, py, pz);
+        const db = this.distanceToNode(b, px, py, pz);
+        if (da <= db) {
+          if (db <= best) { stackNode[top] = b; stackT[top++] = db; }
+          if (da <= best) { stackNode[top] = a; stackT[top++] = da; }
+        } else {
+          if (da <= best) { stackNode[top] = a; stackT[top++] = da; }
+          if (db <= best) { stackNode[top] = b; stackT[top++] = db; }
+        }
+      }
+    }
+    if (bestI < 0) return null;
+    // Redo the winner for its point and normal (the scratch holds the last one tried)
+    gjk.between(qs, bs.set(bestI));
+    const radius = this.data.radius[bestI];
+    const inside = gjk.intersect || gjk.distance <= radius;
+    if (inside) {
+      const { r, p } = bs;
+      const dx = px - p[0];
+      const dy = py - p[1];
+      const dz = pz - p[2];
+      const n = this.normalScratch;
+      const local = this.localPoint;
+      local[0] = r[0] * dx + r[3] * dy + r[6] * dz;
+      local[1] = r[1] * dx + r[4] * dy + r[7] * dz;
+      local[2] = r[2] * dx + r[5] * dy + r[8] * dz;
+      KERNELS[this.data.kinds[bestI]].exitNormal(this.data, bestI, local, n);
+      return Object.freeze({
+        body: this.handles[bestI],
+      bodyId: this.ids[bestI],
+      step: this.step,
+        distance: 0,
+        point: Object.freeze([px, py, pz]) as Vec3,
+        normal: this.worldNormal(n[0], n[1], n[2]),
+        inside: true,
+      });
+    }
+    const n = gjk.normal;
+    return Object.freeze({
+      body: this.handles[bestI],
+      bodyId: this.ids[bestI],
+      step: this.step,
+      distance: gjk.distance - radius,
+      point: Object.freeze([gjk.pointB[0] + n[0] * radius, gjk.pointB[1] + n[1] * radius, gjk.pointB[2] + n[2] * radius]) as Vec3,
+      normal: Object.freeze([n[0], n[1], n[2]]) as Vec3,
+      inside: false,
+    });
+  }
+
+  private distanceToNode(node: number, px: number, py: number, pz: number): number {
+    const b = this.bvh.bounds;
+    const dx = Math.max(b[6 * node] - px, 0, px - b[6 * node + 3]);
+    const dy = Math.max(b[6 * node + 1] - py, 0, py - b[6 * node + 4]);
+    const dz = Math.max(b[6 * node + 2] - pz, 0, pz - b[6 * node + 5]);
+    return Math.sqrt(dx * dx + dy * dy + dz * dz);
+  }
+
+  // --- Shared -----------------------------------------------------------------------------------
+
+  private ready(): void {
+    if (this.gone) throw new QuerySnapshotDisposedError();
+    const age = this.source.stepCount - this.step;
+    if (age > this.maxAge) throw new QuerySnapshotStaleError(age, this.maxAge);
+  }
+
+  private limit(requested: number | undefined): number {
+    if (requested === undefined) return this.capacity;
+    if (!Number.isInteger(requested) || requested < 1 || requested > this.capacity) throw new RangeError(`QuerySnapshot: maxResults is an integer in [1, ${this.capacity}] (the snapshot's capacity)`);
+    return requested;
+  }
+
+  private prepareFilter(options: QueryFilter): void {
+    const mask = options.collidesWith ?? 0xffffffff;
+    if (!Number.isInteger(mask) || mask < 0 || mask > 0xffffffff) throw new RangeError('QuerySnapshot: collidesWith must be a u32 mask');
+    this.mask = mask | 0;
+    const ignore = options.ignore;
+    this.ignoredCount = 0;
+    if (!ignore) return;
+    if (this.ignored.length < ignore.length) this.ignored = new Int32Array(ignore.length);
+    for (const body of ignore) {
+      if (!body || (body as { world?: unknown }).world !== this.source) throw new Error('QuerySnapshot: ignore takes bodies of the snapshot\'s World');
+      this.ignored[this.ignoredCount++] = body.id;
+    }
+  }
+
+  private passes(i: number): boolean {
+    if ((this.groups[i] & this.mask) === 0) return false;
+    for (let k = 0; k < this.ignoredCount; k++) if (this.ignored[k] === this.ids[i]) return false;
+    return true;
+  }
+
+  private nodeTouches(node: number, box: Float64Array): boolean {
+    const b = this.bvh.bounds;
+    const o = 6 * node;
+    return b[o] <= box[3] && b[o + 3] >= box[0] && b[o + 1] <= box[4] && b[o + 4] >= box[1] && b[o + 2] <= box[5] && b[o + 5] >= box[2];
+  }
+
+  private bodyTouches(i: number, box: Float64Array): boolean {
+    const b = this.boxes;
+    const o = 6 * i;
+    return b[o] <= box[3] && b[o + 3] >= box[0] && b[o + 1] <= box[4] && b[o + 4] >= box[1] && b[o + 2] <= box[5] && b[o + 5] >= box[2];
+  }
+
+  private ref(i: number): SnapshotBodyRef {
+    return Object.freeze({ body: this.handles[i], bodyId: this.ids[i], step: this.step });
+  }
+
+  /** A body-frame direction as a world unit vector (the last body set on `bs`). */
+  private worldNormal(x: number, y: number, z: number): Vec3 {
+    const { r } = this.bs;
+    const nx = r[0] * x + r[1] * y + r[2] * z;
+    const ny = r[3] * x + r[4] * y + r[5] * z;
+    const nz = r[6] * x + r[7] * y + r[8] * z;
+    const l = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1;
+    return Object.freeze([nx / l, ny / l, nz / l]) as Vec3;
+  }
+
+  /** Validate a query shape and pose, and set it on the query support. */
+  private placeShape(shape: QueryShape, pose: QueryPose): void {
+    const { qs } = this;
+    if (!shape || !pose || !pose.position || pose.position.length !== 3) throw new RangeError('QuerySnapshot: a query shape and a pose with a three-component position');
+    if (shape.type === 'sphere') {
+      qs.type = SPHERE;
+      qs.radius = finite(shape.radius, 'a sphere radius');
+      qs.hx = qs.hy = qs.hz = 0;
+    } else if (shape.type === 'capsule') {
+      qs.type = CAPSULE;
+      qs.radius = finite(shape.radius, 'a capsule radius');
+      qs.hy = 0.5 * finite(shape.height, 'a capsule height');
+      qs.hx = qs.hz = 0;
+    } else if (shape.type === 'box') {
+      if (!shape.size || shape.size.length !== 3) throw new RangeError('QuerySnapshot: a box size needs three components');
+      qs.type = BOX;
+      qs.radius = 0;
+      qs.hx = 0.5 * finite(shape.size[0], 'a box size');
+      qs.hy = 0.5 * finite(shape.size[1], 'a box size');
+      qs.hz = 0.5 * finite(shape.size[2], 'a box size');
+    } else throw new RangeError("QuerySnapshot: a query shape is 'sphere', 'box' or 'capsule'");
+    const q = pose.rotation ?? IDENTITY;
+    if (q.length !== 4) throw new RangeError('QuerySnapshot: a rotation needs four components (x, y, z, w)');
+    const ql = Math.sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+    if (!(ql > 0) || !Number.isFinite(ql)) throw new RangeError('QuerySnapshot: a finite nonzero rotation');
+    for (let k = 0; k < 3; k++) qs.c[k] = finite(pose.position[k], 'a position', -Infinity);
+    rotationMatrix(q[0] / ql, q[1] / ql, q[2] / ql, q[3] / ql, qs.r);
+    qs.offset.fill(0);
+  }
+}
+
+function finite(v: number, what: string, floor = 0): number {
+  if (typeof v !== 'number' || !Number.isFinite(v) || v < floor) throw new RangeError(`QuerySnapshot: ${what} must be a finite number, ${floor} or more`);
+  return v;
+}
+
+/** A swept shape and a body count as touching within this distance. */
+const TOUCH = 1e-9;
+const ADVANCE_ITERATIONS = 64;
