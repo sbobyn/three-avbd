@@ -1217,6 +1217,12 @@ custom solve module (`shaders.solve`: refused). `World.create` validates it befo
   (4.57 mm and 3.59° without), 100:1 within 2.50 mm and 0.28°. It stiffens limits and ball
   joints on impact too: in the 200-ragdoll scene, 1 leaves 300 or more hinges past a limit by 10°.
 
+- **Swing-twist limits** (added after the tuning, same ticket): the swing-twist variant is
+  compiled through the same rewrite. `alpha` reaches its warm start, primal and dual alike (both
+  limit rows and the ball rows); `loadPenalty` floors its ball rows as a ball joint's, and its limit
+  rows keep their own floors, as a hinge's limit does (`tests/world-swing-twist.test.ts`; the cone
+  stop under `{ alpha: 0.9, loadPenalty: 0.5 }` in `tests-gpu/world-swing-twist.gpu.test.ts`).
+
 Measured only on the M4 Max (Dawn, Node), `tests-gpu/joint-tuning.gpu.test.ts` and
 [FINDINGS](FINDINGS.md#2026-12-03--joint-error-the-α-bias-the-carried-load-and-limits-ste-3697).
 Both stay opt-in; the findings recommend `alpha: 0.9` as a future default and list what it would

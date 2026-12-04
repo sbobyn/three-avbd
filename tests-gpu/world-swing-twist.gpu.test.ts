@@ -59,8 +59,8 @@ function swingPast(j: Joint): { swing: number; past: number } {
  * A 2 kg rod (0.1 x 1 x 0.1) hung by its top end from a fixed block at y = 3 on a ball joint with
  * `swingTwist` limits about its own axis (-y), turning at `w` (rad/s) about the pivot.
  */
-async function rodWorld(device: GPUDevice, w: Vec3, swingTwist: object, options: { gravity?: Vec3; rest?: Quat; topRotation?: Quat; breakForce?: number; breakOnPull?: boolean; dispatch?: object } = {}) {
-  const world = await World.create({ device, maxBodies: 4, gravity: options.gravity ?? [0, -G, 0], ...(options.dispatch ? { dispatch: options.dispatch } : {}) });
+async function rodWorld(device: GPUDevice, w: Vec3, swingTwist: object, options: { gravity?: Vec3; rest?: Quat; topRotation?: Quat; breakForce?: number; breakOnPull?: boolean; dispatch?: object; joints?: { alpha?: number; loadPenalty?: number } } = {}) {
+  const world = await World.create({ device, maxBodies: 4, gravity: options.gravity ?? [0, -G, 0], ...(options.dispatch ? { dispatch: options.dispatch } : {}), ...(options.joints ? { joints: options.joints } : {}) });
   const top: Vec3 = [0, 3, 0];
   const block = world.addBox({ size: [0.2, 0.2, 0.2], position: top, rotation: options.topRotation ?? [0, 0, 0, 1], fixed: true })!;
   const size: Vec3 = [0.1, 1, 0.1];
@@ -97,8 +97,8 @@ async function levelWorld(device: GPUDevice, swingTwist: object, options: { side
 }
 
 /** Swing the rod into its cone: worst past the cone (both the record's swing and the pose's), energy before and after the stop. */
-async function swingInto(device: GPUDevice, w: Vec3, swing: number | [number, number], gravity?: Vec3) {
-  const { world, rod, joint, size, mass } = await rodWorld(device, w, { axisA: [0, -1, 0], swingAxisA: [1, 0, 0], swing }, { gravity });
+async function swingInto(device: GPUDevice, w: Vec3, swing: number | [number, number], gravity?: Vec3, joints?: { alpha?: number; loadPenalty?: number }) {
+  const { world, rod, joint, size, mass } = await rodWorld(device, w, { axisA: [0, -1, 0], swingAxisA: [1, 0, 0], swing }, { gravity, joints });
   let past = 0;
   let rise = 0;
   let before = 0;
@@ -146,6 +146,17 @@ gpuTest('swing-twist: a swing into a circular or elliptical cone stops within 1�
   const g = await swingInto(device, [4, 0, 0], 0.6);
   console.log(`swing circle, gravity: at most ${deg(g.past).toFixed(4)}° past the cone (bound 1°); energy ${g.before.toFixed(4)} J before the stop, at most ${g.after.toFixed(4)} J after`);
   assert.ok(g.impact && g.past <= 1 * DEG && g.after <= g.before);
+});
+
+gpuTest('swing-twist: with joint tuning (WorldOptions.joints) the cone still stops a swing within 1°, gaining no energy', async (device) => {
+  // The tuned variant (α 0.9 and a load floor on the ball rows) on the circle and the elliptical diagonal at 4 rad/s, under gravity
+  for (const [name, w, swing] of [['circle', [4, 0, 0], 0.6], ['ellipse diagonal', [2.83, 0, 2.83], [0.8, 0.3]]] as [string, Vec3, number | [number, number]][]) {
+    const r = await swingInto(device, w, swing, undefined, { alpha: 0.9, loadPenalty: 0.5 });
+    console.log(`tuned, ${name}: at most ${deg(r.past).toFixed(4)}° past the cone (bound 1°); energy ${r.before.toFixed(4)} J before the stop, at most ${r.after.toFixed(4)} J after (bound: no more); anchors within ${(r.anchors * 1000).toFixed(3)} mm`);
+    assert.ok(r.finite && r.impact, `${name}: the cone acted`);
+    assert.ok(r.past <= 1 * DEG, `${name}: ${deg(r.past)}° past`);
+    assert.ok(r.after <= r.before, `${name}: energy ${r.after} after, ${r.before} before`);
+  }
 });
 
 gpuTest('swing-twist: free inside the cone, it moves as an unlimited ball joint until it first touches', async (device) => {

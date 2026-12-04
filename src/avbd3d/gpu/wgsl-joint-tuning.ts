@@ -5,7 +5,8 @@
 // ./wgsl-solve.ts moved it, so a remedy is never dropped silently.
 //
 // - `alpha`: the stabilization (Eq. 18) and the warm start's λ decay (Eq. 19, λ ← αγλ) of joint
-//   and hinge rows (T_JOINT, T_HINGE, with the hinge's limit and motor), in place of the step's α,
+//   and hinge rows (T_JOINT, T_HINGE, with the hinge's limit and motor; T_SWING_TWIST, whose warm
+//   start and dual hold the same lines), in place of the step's α,
 //   which contacts, springs and distance elements keep. At α = 0.99 a hard row under a steady load
 //   rests at C* ≈ λ(1 − αγ) / (n k (1 − α)) (n iterations, k its penalty): the λ lost to the decay
 //   each step is rebuilt only from the (1 − α) part of the error the row sees.

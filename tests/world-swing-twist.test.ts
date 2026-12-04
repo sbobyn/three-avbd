@@ -12,6 +12,7 @@ import { test } from 'node:test';
 import { World } from '../src/lib/world.ts';
 import { solveBodyAuxWGSL, solveWGSL, solveWGSLFor } from '../src/avbd3d/gpu/wgsl-solve.ts';
 import { GpuSolver3D } from '../src/avbd3d/gpu/solver.ts';
+import { checkJointTuning, tuneJointsWGSL } from '../src/avbd3d/gpu/wgsl-joint-tuning.ts';
 import { Rigid } from '../src/avbd3d/ref/body.ts';
 import { Solver } from '../src/avbd3d/ref/solver.ts';
 import { SwingTwist, swingTwistFrame } from '../src/avbd3d/ref/swing-twist.ts';
@@ -165,6 +166,20 @@ test('direct primal dispatch recompiles on the variant too', async () => {
   const direct = modules(first).filter((m) => m.includes('fn primalDirect'));
   assert.equal(direct.length, 1);
   assert.ok(direct[0].startsWith(variant), 'the direct variant is the swing-twist module with the direct primal');
+});
+
+test('joint tuning (WorldOptions.joints) tunes the swing-twist variant as it does the others', async () => {
+  // α in the warm start, the primal (through addJoint) and the dual alike; the load floor on the ball rows
+  const joints = { alpha: 0.9, loadPenalty: 0.5 };
+  const tuned = tuneJointsWGSL(solveWGSLFor('none', false, false, true), checkJointTuning(joints, 'test'));
+  const [before, first] = await scenario(limitedBall, hinge, { joints });
+  assert.ok(modules(before).every((m) => !m.includes('T_SWING_TWIST')));
+  assert.deepEqual(modules(first).filter((m) => m.includes('T_SWING_TWIST')), [tuned]);
+  const part = (from: string, to: string) => tuned.slice(tuned.indexOf(from), tuned.indexOf(to));
+  assert.ok(part('fn warmStartSwingTwist', 'fn addSwingTwistRows').includes('let decay = JOINT_ALPHA * params.gamma;'));
+  assert.ok(part('fn warmStartSwingTwist', 'fn addSwingTwistRows').includes('jointLoadFloor(k.lamLin.xyz * decay)'));
+  assert.ok(tuned.slice(tuned.indexOf('fn dualSwingTwist')).includes('let alpha = JOINT_ALPHA;'));
+  assert.ok(!part('fn warmStartSwingTwist', 'fn addSwingTwistRows').includes('params.alpha'));
 });
 
 test('addJoint refuses what swing-twist limits cannot be, and reads the limits back', async () => {

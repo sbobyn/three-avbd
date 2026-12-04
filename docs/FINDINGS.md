@@ -3719,8 +3719,12 @@ not measured on the M1 or GTX 1080.
 ## 2026-12-03 — swing-twist limits and capsule ragdolls (STE-3697)
 
 Ball joints with swing-twist limits (`src/avbd3d/ref/swing-twist.ts`, the `T_SWING_TWIST` variant
-of the solve module, `JointOptions.swingTwist`). Source: branch `ste-3697-swing-twist` on `main`
-at `fa5a3d1`. M4 Max, Dawn, headless; other workers' GPU test suites shared the GPU for most of the
+of the solve module, `JointOptions.swingTwist`). Source: branch `ste-3697-swing-twist`, measured on
+`main` at `fa5a3d1`, then rebased onto `349c626` (which adds the opt-in joint tuning, "Joint error" above). The rebase
+leaves every untuned module byte-identical to before; the gate was run again on it. With the
+tuning (`{ alpha: 0.9, loadPenalty: 0.5 }`) the swing-twist variant is tuned like the others and
+a 4 rad/s swing stops 0.29° (circle) and 0.07° (elliptical diagonal) past the cone, with no energy
+gained. M4 Max, Dawn, headless; other workers' GPU test suites shared the GPU for most of the
 runs. Not measured on the M1 or GTX 1080. Bounds were set before measuring; misses are listed as
 misses.
 
