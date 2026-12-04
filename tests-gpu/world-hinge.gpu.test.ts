@@ -377,3 +377,30 @@ gpuTest('hinge: a stalled motor gives its cap, and one driven into a limit is st
     world.destroy();
   }
 });
+
+gpuTest('hinge: a World with direct primal dispatch (dispatch.directPrimal) recompiles that variant too, bit for bit', async (device) => {
+  // The first hinge recompiles the solve pipelines; with directPrimal its direct variant as well.
+  // Direct dispatch solves the same chunks as the indirect one, so the poses match exactly
+  const run = async (directPrimal: boolean) => {
+    const world = await World.create({ device, maxBodies: 4, dispatch: { directPrimal } });
+    const top = world.addBox({ size: [0.2, 0.2, 0.2], position: [0, 3, 0], fixed: true })!;
+    const size: Vec3 = [1, 0.1, 0.1];
+    world.step();
+    const rod = world.addBox({ size, position: [0.5, 3, 0], massProperties: { mass: 2, moments: boxMoments(2, size) } })!;
+    const hinge = world.addJoint(top, rod, { type: 'hinge', anchorA: [0, 0, 0], anchorB: [-0.5, 0, 0], axisA: [0, 0, 1], rest: [0, 0, 0, 1], limits: [-1, 0.5] });
+    // Reading the counters each step gives the direct path its workgroup counts (readCounters)
+    for (let s = 0; s < 90; s++) {
+      world.step();
+      await world.read();
+      await world.readContactStorage();
+    }
+    const out = { pose: [...rod.position, ...rod.rotation], angle: hinge.angle };
+    world.destroy();
+    return out;
+  };
+  const indirect = await run(false);
+  const direct = await run(true);
+  console.log(`direct primal: angle ${direct.angle.toFixed(6)} (indirect ${indirect.angle.toFixed(6)})`);
+  assert.ok(Math.abs(indirect.angle + 1) < 0.02, `swung onto its limit: ${indirect.angle}`);
+  assert.deepEqual(direct, indirect);
+});

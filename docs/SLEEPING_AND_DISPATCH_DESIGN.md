@@ -670,6 +670,30 @@ solver, so its default behaviour is unchanged). Measured:
   union-find on steps where no constraint appeared or disappeared) worth measuring with S3, not
   before.
 
+**Progress, 2026-12-03 (STE-3690, branch `ste-3690-direct-dispatch`, draft PR):**
+
+- **D1 built, opt-in** (`GpuSolverOptions.directPrimal`, `World.create({ dispatch: { directPrimal } })`).
+  It departs from row B above in one way: the guard is in the kernels, not only on the host.
+  `primalDirect` and `primalParticlesDirect` (in modules of their own, so the default modules' text
+  is unchanged) take chunks `wid, wid + W, …` of the chunks the indirect arguments would launch, and
+  a clashing colour runs in workgroup 0 only. So whatever count the host launches, no workgroup does
+  more than the indirect dispatch would, and a stale count costs time, never a bit. W per colour is
+  the last `readCounters`' argument word (which also copies the colour arguments with the option),
+  at least 1, with no ×1.25 headroom (measured unnecessary). Host fallback to the default indirect
+  encoding: before the first readback; after bodies, particles, joints, a lifecycle or mass change,
+  storage growth or a backend switch; on a colour-cap or `primalLanes` change; with `fixedColors`;
+  and after a readback that reported pending bodies. Bit-identical to the default on all 13 small,
+  paper and deformable bench cases (three runs) and in `tests-gpu/direct-primal.gpu.test.ts`,
+  including the wall smash's step 1 with every colour forced to 300 and to 1 workgroups (removing
+  the workgroup-0 guard makes that test fail). Measured:
+  [`measurements/direct-primal-2026-12-03.md`](measurements/direct-primal-2026-12-03.md): cloth
+  3.8–4.6 → 1.6–2.2 ms, jointed drop 6k 2.9–3.0 → 2.6 ms, GPU-bound cases neutral, none slower. §2.4's
+  40k slowdown was the over-provisioned bound (25× the workgroups: GPU 4.65 → 6.29 ms); with
+  readback counts the 40k sheet is 4.9–5.2 → 4.6–4.7 ms.
+- **D2 built, opt-in** (`skipRigidPrimal`): exact, host-only; cloth GPU time −0.4 to −0.5 ms, and
+  with D1 the 2.5k sheet is 1.13 ms (from 3.8–4.3).
+- Both are M4 Max only; M1 (row M1) decides their defaults.
+
 S1, D1 and D2 are independent and each ships alone. G5's other dependencies (K3 motors, G4 CCD,
 `FEATURE_PARITY_ROADMAP.md:597`) matter for S3 onward: a motor drives a body forever (keeps its
 island awake), and speculative contacts add pairs before contact, which the island graph should
@@ -687,7 +711,8 @@ include; neither blocks S1 or D1–D2.
   colours** (§1.3): seen, not investigated. It costs one more mostly-idle colour every iteration.
 - **Clash-dependent correctness of direct dispatch.** The first version of the experiment diverged
   because of it (§2.4); D1's guard must be tested with forced clashes (the existing pending-colour
-  tests do this).
+  tests do this). (2026-12-03, STE-3690: done, with forced counts on the wall smash's
+  step 1 and a 65-body clique that clashes every step; §7 progress.)
 - **Island size.** Whole-island wake means a wrecking ball wakes whole buildings, not single
   blocks. If buildings are one island each, the city demo's awake count is buildings touched ×
   blocks per building; a city built as one connected slab would wake entirely.
