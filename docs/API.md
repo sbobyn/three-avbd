@@ -55,6 +55,7 @@ flowchart TD
   Sleep --> Collision
   Solve --> Sleep
   Commands -. "WorldOptions.sleep, 2026-12-03 S3 part 2: wakes, allowSleep, sleeping pushes, readSleep every 10 steps" .-> Sleep
+  Sleep -. "sleep state, 2026-12-03 S4: contact events hold pairs across sleep (holdNote, holdCarry)" .-> Events[ContactWatch event pass]
   SDF --> Solve
   Solve --> Buffers[GPU body, joint and contact buffers]
   Buffers --> Draw[BodyMesh / ParticleMesh / ClothMesh / Three.js zero-copy drawing]
@@ -1522,9 +1523,23 @@ fingerprint pinned before S3, with `sleep` absent, undefined or false).
 - **Static meshes:** bodies resting on a mesh sleep, stay frozen, warm-wake (their mesh manifolds
   are parked with the rest) and wake on contact. **Particles and cloth** never sleep, and a body a
   particle touches or is attached to stays awake with them; other islands sleep.
-- **Contact events (S4 not done).** While a pair's island sleeps the pair is not in the step's
-  contacts: `onContact` reports its end when the island falls asleep and a begin when it wakes still
-  touching (sensors alike). Setting `reportContacts` wakes the body.
+- **Contact and sensor events across sleep** (S4, 2026-12-03, `main` at `4726509` plus the
+  `ste-3332-s4-sleep-events` branch). A pair touching when its island falls asleep stays touching
+  while asleep: `onContact` reports no end, and a warm wake still touching reports no begin; it ends
+  when the bodies part (or one is removed or disabled). A sensor overlapping a body asleep in it holds
+  the overlap the same way. A body landing on a sleeping one begins and wakes it; a dynamic sensor
+  passing through a sleeping body begins and ends and leaves it asleep (sensor contacts wake nothing).
+  A moving fixed sensor (`moveTo`) reaching a sleeping body wakes it, then begins: the mover probe
+  does not tell sensors apart, and a sleeping body, fixed-like, would make no pair with a fixed one.
+  How: with `sleep`, the contact watch's event pass runs two more kernels between `touching` and
+  `ended` (`src/lib/contacts.ts` `heldWGSL`): `holdNote` keeps beside each pair of the step's set the
+  body slots it came from, and `holdCarry` carries a pair of last step's set into this step's while
+  both bodies are the same lifetime IDs, enabled, with mass 0 (sleeping or fixed), at least one
+  sleeping and one reporting. Layout `contact events held`: 7 storage buffers and a uniform (bodies,
+  manifolds, counters, watch, sets, `contact slots`, sleep state; params); the event module, its
+  layout and its 8 bindings are unchanged, and without `sleep` the World's trace is the pinned one.
+  Setting `reportContacts` wakes the body. A watch that grows (sets full) starts empty, as before:
+  those steps' events are unreliable, held pairs included.
 - **Refused (throws):** `sleep` with `storage.growth: 'fixed'` (at `World.create`, before anything
   is allocated), and `enableSdfCollisions` in a World made with `sleep`.
 - **Cost and payoff** (`scripts/sleep-world.ts`, M4 Max only, World defaults, the World's own

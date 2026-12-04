@@ -2,8 +2,9 @@
 // WorldOptions.sleep, Body.sleeping / wake / allowSleep, capabilities.nativeSleeping, World.readSleep and
 // the sleep read folded into the counters readback, a wake on every World command that changes what a
 // sleeping body rests on or is tied to, what read() and querySnapshot() show, static meshes, particles
-// and cloth, and the contact events contract while S4 is not done. Bounds are stated before measuring,
-// for the M4 Max only (docs/FINDINGS.md 2026-12-03 "GPU sleeping through the World").
+// and cloth, capsules on a static mesh, and contact and sensor events across sleep (S4). Bounds are stated
+// before measuring, for the M4 Max only (docs/FINDINGS.md 2026-12-03 "GPU sleeping through the World" and
+// "Contact and sensor events across sleep").
 
 import assert from 'node:assert/strict';
 import * as THREE from 'three/webgpu';
@@ -273,6 +274,51 @@ gpuTest('World sleep on a static mesh: woken after 1 or 40 asleep steps, a rolle
   assert.deepEqual(a.pose, b.pose);
 });
 
+gpuTest('World sleep on a static mesh: capsules resting on it (lying across seams, along a seam, standing) sleep, stay frozen, warm-wake and wake on contact', async (device) => {
+  const world = await World.create({ device, maxBodies: 32, sleep: true });
+  world.addStaticMesh(gridMesh(20, 20, 0.5, () => 0, true), { friction: 0.6 });
+  const s = Math.SQRT1_2;
+  const lying: [number, number, number, number] = [0, 0, s, s];
+  // At their rest heights (the radius less the 0.01 m margin): lying across seams (turned 0.7 about y),
+  // lying along x on the seam z = 0, standing on its end
+  const yaw = [0, Math.sin(0.35), 0, Math.cos(0.35)];
+  const across: [number, number, number, number] = [
+    yaw[3] * lying[0] + yaw[0] * lying[3] + yaw[1] * lying[2] - yaw[2] * lying[1],
+    yaw[3] * lying[1] - yaw[0] * lying[2] + yaw[1] * lying[3] + yaw[2] * lying[0],
+    yaw[3] * lying[2] + yaw[0] * lying[1] - yaw[1] * lying[0] + yaw[2] * lying[3],
+    yaw[3] * lying[3] - yaw[0] * lying[0] - yaw[1] * lying[1] - yaw[2] * lying[2],
+  ];
+  const caps = [
+    world.addCapsule({ radius: 0.2, halfLength: 0.4, position: [-2, 0.19, 0.1], rotation: across, friction: 0.6 })!,
+    world.addCapsule({ radius: 0.2, halfLength: 0.4, position: [0, 0.19, 0], rotation: lying, friction: 0.6 })!,
+    world.addCapsule({ radius: 0.2, halfLength: 0.4, position: [2, 0.59, 0], friction: 0.6 })!,
+  ];
+  const at = await settle(world, 1200);
+  console.log(`capsules on a static mesh: asleep at step ${at}, ${world.sleepStats!.parkedManifolds} manifolds parked`);
+  assert.ok(at > 0, 'asleep');
+  assert.ok(world.sleepStats!.parkedManifolds >= 3, 'their mesh manifolds parked (warm wake)');
+  await world.read();
+  const slept = caps.map((b) => [...b.position, ...b.rotation]);
+  steps(world, 60);
+  await world.read();
+  assert.deepEqual(caps.map((b) => bits([...b.position, ...b.rotation])), slept.map(bits), 'frozen on the mesh');
+  // Warm wake: the capsule lying along the seam, woken and left alone, stays where it slept (no sink, no jolt)
+  caps[1].wake();
+  steps(world, 60);
+  await world.read();
+  const moved = dist(caps[1].position, slept[1]);
+  console.log(`woken capsule on the mesh: moved ${(moved * 1000).toFixed(3)} mm in 60 steps, height ${caps[1].position[1].toFixed(5)}`);
+  assert.ok(moved < 0.002, `woken capsule moved ${moved} (stated: under 2 mm, as the spheres)`);
+  // Contact: a capsule dropped onto the standing one wakes it; the far one sleeps on
+  assert.ok((await settle(world)) > 0, 'asleep again');
+  world.addCapsule({ radius: 0.1, halfLength: 0.2, position: [2, 1.6, 0], rotation: lying, velocity: [0, -2, 0] });
+  steps(world, 12);
+  await world.readSleep();
+  assert.equal(caps[2].sleeping, false, 'woken by the dropped capsule');
+  assert.equal(caps[0].sleeping, true, 'the far capsule sleeps on');
+  world.destroy();
+});
+
 // --- Particles and cloth -----------------------------------------------------------------------
 
 gpuTest('World sleep with particles and cloth: they never sleep, and keep what they rest on awake; other islands sleep', async (device) => {
@@ -295,21 +341,130 @@ gpuTest('World sleep with particles and cloth: they never sleep, and keep what t
   world.destroy();
 });
 
-// --- Contact events while S4 is not done ---------------------------------------------------------
+// --- Contact and sensor events across sleep (S4) -------------------------------------------------
+//
+// The contract (S4 replaces S3 part 2's interim pin, where a pair ended when its island fell asleep and
+// began again on a wake): a pair touching when its island falls asleep stays touching while asleep (no
+// end), and a warm wake still touching begins nothing; it ends when it stops touching. A sensor
+// overlapping a sleeping body holds the overlap the same way. A body entering a sleeping body begins
+// and wakes it (a real contact); a dynamic sensor entering it begins and leaves it asleep. A moving
+// fixed sensor wakes a sleeping body it reaches (the mover probe does not tell sensors apart, and a
+// sleeping body, fixed-like, would make no pair with a fixed one), and then begins.
 
-gpuTest('World sleep, contact events (S4 not done): a pair ends when its island falls asleep and begins again when it wakes', async (device) => {
+const pairs = (events: ContactEvent[]) => events.map((e) => `${e.type} ${ids(e.a, e.b)}`);
+const ids = (a: Body, b: Body) => [a.id, b.id].sort((x, y) => x - y).join('-');
+const pair = (type: string, a: Body, b: Body) => `${type} ${ids(a, b)}`;
+const of = (events: ContactEvent[], a: Body, b: Body) => pairs(events).filter((e) => e.split(' ')[1] === ids(a, b));
+
+gpuTest('World sleep, contact events (S4): pairs touching when their island falls asleep stay touching; a warm wake begins nothing; leaving ends', async (device) => {
   const world = await World.create({ device, maxBodies: 8, sleep: true });
-  world.addBox({ size: [20, 1, 20], position: [0, -0.5, 0], fixed: true, reportContacts: true });
-  const box = world.addBox({ size: [1, 1, 1], position: [0, 0.6, 0] })!;
+  const ground = world.addBox({ size: [20, 1, 20], position: [0, -0.5, 0], fixed: true, reportContacts: true })!;
+  const box = world.addBox({ size: [1, 1, 1], position: [0, 0.6, 0], reportContacts: true })!;
+  const top = world.addBox({ size: [1, 1, 1], position: [0, 1.7, 0] })!;
   const events: ContactEvent[] = [];
   world.onContact((e) => events.push(e));
   assert.ok((await settle(world)) > 0);
   await world.read();
-  const kinds = () => events.map((e) => e.type);
-  assert.deepEqual(kinds(), ['begin', 'end'], 'the landing begins, falling asleep ends it');
+  const landed = [pair('begin', ground, box), pair('begin', box, top)];
+  assert.deepEqual(pairs(events).sort(), landed.sort(), 'the landings begin; falling asleep ends nothing');
+  steps(world, 60);
+  await world.read();
+  assert.ok(box.sleeping && top.sleeping);
+  assert.equal(events.length, 2, 'held while asleep (60 steps, not encoded)');
+  // Warm wake, still touching: nothing begins
   box.wake();
+  steps(world, 30);
+  await world.read();
+  assert.equal(events.length, 2, `woken, still touching: ${pairs(events.slice(2))}`);
+  // Asleep again, then the top box lifted off: its pair ends (and only it)
+  assert.ok((await settle(world)) > 0, 'asleep again');
+  await world.read();
+  assert.equal(events.length, 2, 'asleep again: nothing');
+  top.set({ position: [5, 3, 0] });
   steps(world, 3);
   await world.read();
-  assert.deepEqual(kinds(), ['begin', 'end', 'begin'], 'woken, still touching: it begins again');
+  assert.deepEqual(pairs(events.slice(2)), [pair('end', box, top)], 'lifted off: its pair ends');
+  world.destroy();
+});
+
+gpuTest('World sleep, contact events (S4): a body landing on a sleeping one begins and wakes it; a removed sleeping body\'s pair ends', async (device) => {
+  const world = await World.create({ device, maxBodies: 8, sleep: true });
+  const ground = world.addBox({ size: [20, 1, 20], position: [0, -0.5, 0], fixed: true })!;
+  const box = world.addBox({ size: [1, 1, 1], position: [0, 0.6, 0], reportContacts: true })!;
+  const events: ContactEvent[] = [];
+  world.onContact((e) => events.push(e));
+  assert.ok((await settle(world)) > 0);
+  await world.read();
+  assert.deepEqual(pairs(events), [pair('begin', ground, box)]);
+  const dropped = world.addBox({ size: [0.5, 0.5, 0.5], position: [0, 1.6, 0], velocity: [0, -2, 0] })!;
+  steps(world, 20);
+  await world.read();
+  await world.readSleep();
+  assert.deepEqual(pairs(events.slice(1)), [pair('begin', box, dropped)], 'it begins');
+  assert.equal(box.sleeping, false, 'and wakes it (a real contact)');
+  // Both asleep again; the sleeping box removed: its pairs end (its ID no longer holds the slot)
+  assert.ok((await settle(world)) > 0, 'asleep again');
+  await world.read();
+  assert.equal(events.length, 2, 'asleep again: nothing more');
+  world.removeBody(box);
+  steps(world, 3);
+  await world.read();
+  assert.deepEqual(pairs(events.slice(2)).sort(), [pair('end', ground, box), pair('end', box, dropped)].sort());
+  world.destroy();
+});
+
+gpuTest('World sleep, sensor events (S4): a sensor holds its overlap with a body asleep in it; a dynamic sensor passing through a sleeping body begins and ends without waking it', async (device) => {
+  const world = await World.create({ device, maxBodies: 8, sleep: true });
+  world.addBox({ size: [20, 1, 20], position: [0, -0.5, 0], fixed: true });
+  const zone = world.addBox({ size: [3, 2, 3], position: [0, 1, 0], fixed: true, sensor: true, reportContacts: true })!;
+  const box = world.addBox({ size: [1, 1, 1], position: [0, 0.6, 0] })!;
+  const other = world.addBox({ size: [1, 1, 1], position: [6, 0.6, 0], reportContacts: true })!;
+  const events: ContactEvent[] = [];
+  world.onContact((e) => events.push(e));
+  assert.ok((await settle(world)) > 0);
+  await world.read();
+  const begins = pairs(events);
+  assert.ok(begins.includes(pair('begin', zone, box)), `the box in the zone begins: ${begins}`);
+  assert.ok(!pairs(events).some((e) => e.startsWith('end')), 'falling asleep ends nothing');
+  steps(world, 60);
+  box.wake();
+  steps(world, 30);
+  await world.read();
+  assert.deepEqual(of(events, zone, box), [pair('begin', zone, box)], 'held asleep and across a warm wake: one begin, no end');
+  // A dynamic sensor dropped through the sleeping box on the right: it begins and ends; the box sleeps on
+  assert.ok((await settle(world)) > 0, 'asleep again');
+  await world.read();
+  const n = events.length;
+  const ghost = world.addBox({ size: [0.4, 0.4, 0.4], position: [6, 2, 0], velocity: [0, -4, 0], sensor: true, gravityScale: 0 })!;
+  for (let k = 0; k < 6; k++) {
+    steps(world, 10);
+    await world.readSleep();
+    if (k < 3) assert.equal(other.sleeping, true, `the sensor leaves the box asleep (after ${10 * (k + 1)} steps)`);
+  }
+  await world.read();
+  assert.ok(ghost.position[1] < 0, `the sensor passed through (at ${ghost.position[1]})`);
+  assert.deepEqual(of(events.slice(n), other, ghost), [pair('begin', other, ghost), pair('end', other, ghost)], `the sensor passing through: ${pairs(events.slice(n))}`);
+  assert.equal(other.sleeping, true, 'still asleep');
+  world.destroy();
+});
+
+gpuTest('World sleep, sensor events (S4): a moving fixed sensor reaching a sleeping body wakes it, then begins', async (device) => {
+  const world = await World.create({ device, maxBodies: 8, sleep: true });
+  world.addBox({ size: [20, 1, 20], position: [0, -0.5, 0], fixed: true });
+  const box = world.addBox({ size: [1, 1, 1], position: [0, 0.6, 0] })!;
+  const hand = world.addBox({ size: [1, 1, 1], position: [-4, 0.6, 0], fixed: true, sensor: true, reportContacts: true })!;
+  const events: ContactEvent[] = [];
+  world.onContact((e) => events.push(e));
+  assert.ok((await settle(world)) > 0);
+  await world.read();
+  assert.deepEqual(events, [], 'apart: nothing');
+  for (let k = 1; k <= 40; k++) {
+    hand.moveTo([-4 + 0.1 * k, 0.6, 0]);
+    world.step();
+  }
+  await world.read();
+  await world.readSleep();
+  assert.deepEqual(pairs(events), [pair('begin', box, hand)], 'it begins');
+  assert.equal(box.sleeping, false, 'woken (the mover probe)');
   world.destroy();
 });
