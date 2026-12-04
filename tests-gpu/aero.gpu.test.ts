@@ -14,6 +14,13 @@
 //   so the 0.5 m above is the wind's doing. Its first run kept 0.60 m: a sheet exactly in the plane of
 //   gravity, stiff in its plane, has nothing to fold it out of that plane, so the control flag is
 //   tilted 3° about its hoist's normal axis (x) and the bound kept.
+// - With selfCollision as well (aero and D3-7 together, at 120 Hz, the rate self-collision's fold
+//   needs): two such flags hoisted 55 mm apart across a crosswind, the near one at three times the
+//   drag so it is blown into the other: every sample finite, no overflow, no pair of particles that
+//   neither an edge nor a hinge joins closer than r − margin − 1 mm (tests-gpu/self-collision.gpu.test.ts'
+//   bound), and the strain bound above; without selfCollision (the control) they pass through each
+//   other (closest under 10 mm). First tried as one flag: it never came near itself (79 mm), so it
+//   showed nothing about contact.
 
 import assert from 'node:assert/strict';
 import * as THREE from 'three/webgpu';
@@ -180,4 +187,60 @@ gpuTest('aero: the same flag in still air hangs', async (device) => {
   console.log(`aero flag in still air: centroid ${(x / (p.length / 3)).toFixed(2)} m from the hoist at 10 s`);
   assert.ok(p.every(Number.isFinite));
   assert.ok(x / (p.length / 3) < 0.45, `hangs: ${x / (p.length / 3)}`);
+});
+
+/** The closest pair of particles over `cloths` that neither an edge nor a hinge joins (tests-gpu/self-collision.gpu.test.ts' measure). */
+function closestUnjoined(cloths: Cloth[]): number {
+  const pos: number[] = [];
+  const joined = new Set<number>();
+  const n = cloths.reduce((t, c) => t + c.set.count, 0);
+  const key = (a: number, b: number) => Math.min(a, b) * n + Math.max(a, b);
+  let base = 0;
+  for (const c of cloths) {
+    const e = c.topology.edges;
+    for (let k = 0; k < e.length; k += 2) joined.add(key(base + e[k], base + e[k + 1]));
+    const h = c.topology.bendPairs;
+    for (let k = 0; k < h.length; k += 2) joined.add(key(base + h[k], base + h[k + 1]));
+    pos.push(...c.set.positions);
+    base += c.set.count;
+  }
+  let min = Infinity;
+  for (let i = 0; i < n; i++) {
+    for (let j = i + 1; j < n; j++) {
+      const d = Math.hypot(pos[3 * i] - pos[3 * j], pos[3 * i + 1] - pos[3 * j + 1], pos[3 * i + 2] - pos[3 * j + 2]);
+      if (d < min && !joined.has(key(i, j))) min = d;
+    }
+  }
+  return min;
+}
+
+gpuTest('aero with selfCollision: two flags blown into each other stay finite, apart and within their strain bound', async (device) => {
+  for (const self of [true, false]) {
+    const world = await World.create({ device, maxBodies: 4, maxParticles: 1024, dt: 1 / 120, iterations: 20 });
+    world.wind = { velocity: [10, 0, 3], gust: 0.4 };
+    // Hoisted 55 mm apart across the wind (2r = 50 mm); the near one (z = 0) catches three times the wind
+    const flags = [0, 0.055].map((z, k) => flag(world, { matrix: new THREE.Matrix4().makeTranslation(0.6, 1.6, z), strainLimit: 0.02, selfCollision: self, aero: { drag: k === 0 ? 3 : 1 } }));
+    if (self) assert.ok(world.solver.aeroCode && world.solver.selfCollisionCode, 'both variants');
+    const r = flags[0].set.radius;
+    let worst = Infinity;
+    let strain = 0;
+    for (let f = 1; f <= 600; f++) {
+      world.update(1 / 60);
+      if (f % 15) continue;
+      await world.read();
+      assert.ok(flags.every((c) => c.set.positions.every(Number.isFinite)), `finite at frame ${f}`);
+      worst = Math.min(worst, closestUnjoined(flags));
+      strain = Math.max(strain, ...flags.map(worstStrain));
+    }
+    const counters = await world.solver.readCounters();
+    world.destroy();
+    console.log(`aero flags ${self ? 'with' : 'without'} selfCollision: closest non-excluded pair ${(1e3 * worst).toFixed(1)} mm (r ${(1e3 * r).toFixed(1)} mm), largest edge strain ${(100 * strain).toFixed(2)}%`);
+    assert.equal(counters.overflow, 0);
+    if (self) {
+      assert.ok(worst >= r - 0.01 - 1e-3, `worst ${worst} against r − margin − 1 mm`);
+      assert.ok(strain <= 0.03, `strain ${strain}`);
+    } else {
+      assert.ok(worst < 0.01, `the control passes through: ${worst}`);
+    }
+  }
 });

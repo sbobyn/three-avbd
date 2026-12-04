@@ -32,7 +32,56 @@ Dawn (`apple · metal-3`), branch `ste-3653-aero` from `main` at `5ae4d68`. Ever
   at 16, 256 and 1,024 flags, with it 3.2, 7.6 and 32.5 (1.0×, 1.29×, 1.24×); quadratic bending is the larger cost
   (aero without bending: 2.1, 4.2 and 19.5 ms); the strain limit costs nothing measurable here. Stretch alone: 1.8,
   2.8 and 12.8 ms. Either variant raises the colouring to 28 rounds after warm-up, against 12 for stretch alone.
+- **With self-collision (D3-7).** Two self-colliding flags 55 mm apart across a crosswind, the near one at three times
+  the drag, 120 Hz, 20 iterations, 10 s: closest unjoined pair 42.7 mm (r 25 mm, bound 14 mm), strain 2.16%; without
+  self-collision they pass through each other (1.1 mm, strain 3.20%).
 
+## 2026-12-04 — Cloth self-collision C1: the crosswise acceptance holds at 10 iterations; fast folds need a smaller step (STE-3653, D3-7)
+
+Opt-in particle–particle sphere contacts between self-colliding cloths (API: [Self-collision](API.md#self-collision-d3-7-2026-12-04-ste-3653);
+departures and the acceptance table: [CLOTH_DESIGN](CLOTH_DESIGN.md) "D3-7 progress note"). Measured
+with `scripts/cloth-self-collision.ts` (record: `docs/measurements/cloth-self-collision-2026-12-04.json`)
+and `tests-gpu/self-collision.gpu.test.ts`. M4 Max, Node, Dawn (`apple · metal-3`), every scene near the
+origin (STE-3701 covers f32 far from it). Another agent's `scripts/f32-origin.ts` shared the GPU during
+part of the behaviour runs (seen with `pgrep`; the script's own check looks for bench and GPU-test
+processes and recorded none), so the pile's wall times are loose; the cost samples ran with no other
+GPU work seen. Nothing here is for the M1 or the GTX 1080. "Closest pair" is the closest two particles that no edge joins and that are not a hinge's
+two opposite vertices, sampled every 0.25 s; r is the particle radius, margin the contact margin (1 cm).
+
+- **Crosswise (D3-7's acceptance).** Two 1 × 0.5 m sheets (21 × 11, r 25 mm) dropped crosswise onto a
+  table: closest pair 21.7 mm at worst (bound r − margin − 1 mm = 14 mm) and 39.3 mm at rest, 6–8 s
+  (sphere contact 2r − margin − 1 mm = 39 mm), identical at 10, 20 and 40 iterations. Without
+  `selfCollision`: 0.3 mm (they pass through each other). With `strainLimit: 0.05` and `bending: 1e-3`
+  as well, 17.1 mm at worst (10 iterations, 5 s).
+- **Resting creep** (20 iterations): the top sheet slid 1.93 mm against the bottom one from 4 to 8 s on a
+  flat table (0.48 mm/s) and 1.01 mm on one tilted 15° (0.25 mm/s, friction 0.5): a sphere contact
+  keeps no sticking anchor (§4.3 expected slow creep).
+- **A sheet folding onto itself needs 120 Hz.** A 1 m sheet (21 × 21, r 25 mm) dropped edge-on: at
+  60 Hz the closest pair fell to 10.0, 7.2 and 10.7 mm at 10, 20 and 40 iterations (bound 14 mm),
+  settling to 39–39.5 mm by 6 s; at 120 Hz 35.3, 33.1 and 40.0 mm. Stepping every frame showed the
+  pairs: at 60 Hz, two particles two edges apart in a crease that closed in a step where particles
+  moved 41–84 mm, then separating at about 0.3 mm a step (AVBD's stabilisation removes an initial
+  overlap slowly). §4.3's tunnelling rule (relative travel below 2r a step) is not enough for this
+  bound: a closing travel above about r + 2 × margin before a pair is detected already breaks it.
+  The first version of the exclusions left out a hinge's two opposite vertices without `bending`, and
+  those were the fold's first closest pairs (6.2 mm at 10 iterations); fixed (the design's rule)
+  before every number here.
+- **Pile at the design's scale** (demo 4's case; 32 × 32 sheets, r 16.1 mm, onto a sphere and a box,
+  10 s, 20 iterations): closest pair 16.8, 12.1 and 12.6 mm for 16, 32 and 64 sheets (16k, 33k and 66k
+  particles; bound 5.1 mm: all held; demo 4's "≥ r" only at 16), finite, no overflow, 24k, 86k and 211k
+  contacts, 18, 19 and 22 colours. None settled at 10 s (KE 1.2e-5 to 4.4e-5 J/kg); the top at 922,
+  1060 and 1477 mm against a stacked thickness of 356, 712 and 1425 mm (the sphere props the small
+  piles up). Wall time with a readback every 0.25 s: 43, 85 and 185 ms a step.
+- **Cost against the same sheet without it** (10 iterations, interleaved, median; GPU time from
+  timestamps): a hanging sheet (no self-contacts) 1.00×, 1.01× and 1.03× wall (1.07×, 1.06×, 1.14× GPU)
+  at 2.5k, 10k and 40k particles; the same sheet crumpled on a floor 1.44×, 1.77× and 1.95× wall
+  (3.3, 4.0 and 7.2 ms a step against 2.3, 2.2 and 3.7), with 1.6k, 20k and 128k contacts against 0.6k,
+  2.1k and 8.6k, and 12, 16 and 20 colours against 7, 7 and 8. The broadphase adds no dispatch; the
+  extra dispatches (352, 432 and 512 against 252 and 272) follow the colour count. The 40k hanging
+  sheet also took 352 dispatches against 272 (10 colours against 8) with no contacts: not explained
+  here, recorded. **The
+  iteration count**: the acceptance cases measured the same at 10, 20 and 40 iterations; the step
+  size, not iterations, decides the fold.
 ## 2026-12-04 — Hull and box contact stability: small fast bodies, deep landings and the y-up contact basis (STE-3702)
 
 What was run: `scripts/contact-stability.ts` (cases `pour`, `drop`, `hit`, `slap`, `slide`, `stack`), each scene

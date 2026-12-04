@@ -230,3 +230,13 @@ test('GpuSolver3D: an Aero from a reference gives the variants and its record', 
   assert.equal(solver.aeroCode, false);
   solver.destroy();
 });
+
+test('addCloth with aero and selfCollision: both variants compile together, and each cloth keeps its elements', async () => {
+  const { log, cloth } = await scenario({ aero: true, selfCollision: true });
+  const mods = modules(log);
+  assert.ok(mods.some((m) => m.includes('fn selfColliding(')), 'the self-collision broadphase');
+  assert.ok(mods.some((m) => m.includes('fn addAeroRows(')), 'the aero rows');
+  assert.ok(mods.some((m) => m.includes('fn endpoints4(') && m.includes('info[id].x == T_AERO')), 'the aero topology');
+  assert.equal(cloth.selfCollision, true);
+  assert.equal(cloth.aero!.count, cloth.topology.triangles.length / 3);
+});

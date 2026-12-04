@@ -303,6 +303,21 @@ flowchart TD
   word that was already 0). Solve and topology bind groups stay at 8 storage buffers. With no aero
   element every module and buffer is byte-identical to `main` (`tests/aero.test.ts` checks the cloth
   fingerprint pinned on `967ed50`) ([Aerodynamics](#aerodynamics-d3-5-2026-12-04-ste-3653)).
+  Since STE-3653 D3-7 (2026-12-04, source: branch `ste-3653-self-collision` on `main` at `e3e305c`)
+  particles may collide with each other (self-collision C1): `CollisionStage3D.useSelfCollision`
+  compiles the particle broadphase (any of its speculative and geometry variants) through
+  [`wgsl-self-collision.ts`](../src/avbd3d/gpu/wgsl-self-collision.ts), a rewrite of the
+  particle–particle skip, and the narrowphase, solve and colouring take the particle–particle
+  manifold as any other. Which particles are **self-colliding ranges** in the statics buffer, after
+  the no-collide list (at `largeCount + 3 × noCollideCount`: their count, then `[first, end)` body
+  indices a range, sorted and disjoint; `GpuSolver3D.setSelfCollisionRanges`, uploaded with the
+  statics); a pair collides only when both particles are in a range. Element-joined pairs stay apart
+  through the existing no-collide list (every record's two endpoints), plus each hinge's two opposite
+  vertices held by its interior edge's record (`GpuSolver3D.excludeParticlePairs`,
+  `World.excludeWhileHeld`). No new buffer, binding, record stride or dispatch. Refused with fixed
+  storage, islands and sleep. With no self-colliding range the broadphase and every other module are
+  byte-identical and the statics hold what they did (`tests/self-collision.test.ts`, the cloth
+  fingerprint pinned on `967ed50`) ([Self-collision](#self-collision-d3-7-2026-12-04-ste-3653)).
   The 2D GPU solver (`GpuSolver2D`, not exported from the package) took the first
   parts of the same shape in PR 7 (2026-12-03, see the structure map below): its buffers are rows of
   [`avbd2d/gpu/buffer-descriptor.ts`](../src/avbd2d/gpu/buffer-descriptor.ts), made and grown by a
@@ -2444,6 +2459,10 @@ Opt-in, absent everywhere by default. Design, departures and acceptance: [CLOTH_
   `remove()`; removed with its set. Exported as a type only.
 - `addCloth({ aero })`: `true` or `{ drag }`: elements on every triangle (`cloth.aero`); `lift` other
   than 0 throws (not built); absent or `false` makes nothing and compiles nothing.
+- With `selfCollision` (D3-7): supported (2026-12-04). Both variants compile together; at 120 Hz two
+  self-colliding flags blown into each other keep every unjoined pair 42.7 mm apart (r 25 mm; bound
+  r − margin − 1 mm) and within 2.16% strain, where without `selfCollision` they pass through each
+  other (`tests-gpu/aero.gpu.test.ts`). Fast folds need 120 Hz, as for self-collision alone.
 - Solver level: `GpuSolver3D.appendAeros([{ x, drag }])`, `setAeroDrag`, `enableAero`, `aeroCode`,
   `params.windZ`; the CPU reference `Aero` and `aeroForce` in [`ref/aero.ts`](../src/avbd3d/ref/aero.ts)
   (opt-in, not in the oracle's scenes), against which the GPU is validated
@@ -2451,6 +2470,42 @@ Opt-in, absent everywhere by default. Design, departures and acceptance: [CLOTH_
 - Cost (M4 Max only, [FINDINGS](FINDINGS.md) 2026-12-04): on the flag field at 10 iterations, aero adds
   1.0×, 1.29× and 1.24× the step time of the same flags without it at 16, 256 and 1,024 flags (3.2,
   7.6 and 32.5 ms a step for 2.8k, 45k and 180k particles); quadratic bending costs more than aero.
+
+#### Self-collision (D3-7, 2026-12-04, STE-3653)
+
+```ts
+const world = await World.create({ renderer, maxBodies: 16, maxParticles: 8192, iterations: 10 });
+const a = world.addCloth(sheet, { matrix: m1, selfCollision: true })!;  // collides with itself
+const b = world.addCloth(sheet, { matrix: m2, selfCollision: true })!;  // and with a
+const c = world.addCloth(sheet, { matrix: m3 })!;                       // neither: passes through both
+```
+
+Opt-in, absent by default (C1 of [CLOTH_DESIGN](CLOTH_DESIGN.md) §4.3; departures and acceptance in its
+"D3-7 progress note"; [FINDINGS](FINDINGS.md) 2026-12-04).
+
+- `addCloth({ selfCollision: true })`: the cloth's particles collide with each other and with every
+  other self-colliding cloth's, as spheres of `thickness`, vertex against vertex, with the contacts'
+  friction. A pair collides only when **both** particles are self-colliding. `cloth.selfCollision`
+  reads it; it is fixed at `addCloth`. Not a boolean: throws.
+- **Excluded pairs:** two particles joined by an edge or a cross spring (`bend`), while that element
+  holds; the two vertices opposite each interior edge (`topology.bendPairs`), while that edge holds. A
+  disabled cloth (`setEnabled(false)`) collides with itself. `repaint` keeps the exclusions.
+- **Limits:** vertex–vertex only (no vertex–triangle or edge–edge, D8): a vertex passes between another
+  layer's spheres where they leave a gap (`thickness` ≥ 0.36 × spacing closes it at rest; 'auto' is
+  0.5). Detected once a step, so a pair closing by more than about `thickness + 2 × margin` in one step
+  can overlap and recovers slowly, and layers passing by more than 2 × `thickness` a step can tunnel:
+  pick `dt` for the speeds (a 1 m sheet folding onto itself needed 120 Hz). Refused in a World made with
+  `sleep` (throws, before a slot is taken), and by a solver with `islands` or fixed storage (a World
+  with particles is adaptive already).
+- Composes with `strainLimit` and `bending`. The first self-colliding cloth compiles the self-collision
+  broadphase (once; no extra dispatch, buffer or binding).
+- Solver level (`three-avbd/advanced`): `GpuSolver3D.setSelfCollisionRanges([{ first, count }])` (particle
+  slot runs, replacing the previous ones), `excludeParticlePairs([{ a, b, slot }])`, `selfCollisionCode`.
+- Cost and behaviour (M4 Max only, [FINDINGS](FINDINGS.md) 2026-12-04, near the origin): at 10
+  iterations a hanging sheet costs 1.00× to 1.03× the wall time of the same sheet without it (2.5k to
+  40k particles), a crumpled one 1.44× to 1.95× (its contacts and colours). Two sheets dropped crosswise
+  keep every non-excluded pair 21.7 mm apart or more (r 25 mm) at 10, 20 and 40 iterations; piles of
+  16 to 64 sheets of 32 × 32 stay finite with no pair under 12 mm (r 16.1 mm).
 
 ### Target groups (D2-1, 2026-12-03, STE-3655)
 
@@ -3056,8 +3111,8 @@ cloth.remove();                                                         // the s
 
 - `world.addCloth(geometry, options) → Cloth | null`. Everything is checked, and the masses and
   topology computed, before a particle slot is taken (null when the region has no run that long,
-  with nothing made). Options (a name not in this list throws; `damping` and `selfCollision`
-  throw "not available yet" naming the step that adds them):
+  with nothing made). Options (a name not in this list throws; `damping` throws "not available
+  yet" naming the step that adds it):
   `matrix` (Matrix4 or 16 numbers; default identity), `weld` (m, default `1e-5`; 0: equal positions
   only), `density` (kg/m², default 1) or `massPerVertex` (kg), `stretch` (N/m, ramped, default
   `2e4`; or `'hard'`), `strainLimit` (D3-2 follow-up, 2026-12-03, STE-3653: ε on every stretch
@@ -3070,7 +3125,8 @@ cloth.remove();                                                         // the s
   interior edge, default 0: none), `bending` (N·m of quadratic bending on every hinge, default 0:
   none; D3-4, [Bending](#bending-d3-3-and-d3-4-2026-12-03-ste-3653)), `aero` (`true` or
   `{ drag }`: aerodynamic triangles in the World's wind, default none; D3-5,
-  [Aerodynamics](#aerodynamics-d3-5-2026-12-04-ste-3653)), `thickness`
+  [Aerodynamics](#aerodynamics-d3-5-2026-12-04-ste-3653)), `selfCollision` (true or
+  false, default false; D3-7, [Self-collision](#self-collision-d3-7-2026-12-04-ste-3653)), `thickness`
   (particle radius in m, or `'auto'`: half the median edge length), `friction`, `paint`,
   `pins`, `followStiffness`, `skin`, `nonManifold` and `stiffnessLevels`.
 - **Extraction** (host, once, f64): positions go through `matrix`; render vertices within `weld` of

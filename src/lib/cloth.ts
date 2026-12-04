@@ -79,6 +79,17 @@ export interface ClothOptions {
    * elements. Measured on the M4 Max only (docs/FINDINGS.md).
    */
   aero?: boolean | { drag?: number; lift?: number };
+  /**
+   * Opt-in particle self-collision (2026-12-04, STE-3653 D3-7, docs/CLOTH_DESIGN.md §4.3 C1; default
+   * false): its particles collide with each other and with every other self-colliding cloth's, as
+   * spheres of `thickness`, vertex against vertex. Pairs joined by an edge or a cross spring stay apart
+   * while it holds, and so do the two vertices opposite each interior edge, while that edge holds (a disabled
+   * cloth's do collide). No vertex–triangle or edge–edge contact: a vertex passes between the spheres of
+   * another layer where they leave a gap (`thickness` ≥ 0.36 × spacing closes it at rest). Detected
+   * once a step, so layers moving apart by more than 2 × `thickness` a step can pass. Refused in a
+   * World made with `sleep`. Measured on the M4 Max only (docs/FINDINGS.md).
+   */
+  selfCollision?: boolean;
   /** m, every particle's collision radius, or 'auto' (default): half the median edge length. */
   thickness?: number | 'auto';
   /** Every particle's friction (default the World's particle default). */
@@ -101,9 +112,8 @@ export interface ClothOptions {
 /** Options named in docs/CLOTH_DESIGN.md §5.1 that a later step adds; naming one now throws. */
 const LATER = new Map<string, string>([
   ['damping', 'D3-6'],
-  ['selfCollision', 'D3-7'],
 ]);
-const KNOWN = new Set(['matrix', 'weld', 'density', 'massPerVertex', 'stretch', 'strainLimit', 'bend', 'bending', 'aero', 'thickness', 'friction', 'paint', 'pins', 'followStiffness', 'skin', 'nonManifold', 'stiffnessLevels']);
+const KNOWN = new Set(['matrix', 'weld', 'density', 'massPerVertex', 'stretch', 'strainLimit', 'bend', 'bending', 'aero', 'selfCollision', 'thickness', 'friction', 'paint', 'pins', 'followStiffness', 'skin', 'nonManifold', 'stiffnessLevels']);
 
 /** One DistanceConstraints the cloth made, and what its pairs are. */
 export interface ClothConstraints {
@@ -141,6 +151,10 @@ export class Cloth {
   /** The bending elements (`bending`), in groups of one stiffness (replaced by `repaint`); empty without the option. */
   get bending(): readonly ClothBending[] {
     return this.madeBending;
+  }
+  /** Whether its particles collide with each other (`selfCollision`, D3-7). */
+  get selfCollision(): boolean {
+    return this.world.isSelfColliding(this.set);
   }
   private madeBending: readonly ClothBending[];
   private readonly build: { stretch: number | 'hard'; strainLimit: number; bend: number; bending: number; levels: number };
@@ -207,6 +221,7 @@ export class Cloth {
     }
     for (const g of this.made) g.constraints.remove();
     for (const g of this.madeBending) g.bending.remove();
+    if (this.selfCollision && this.build.bend === 0) excludeHingePairs(this.world, this.set, this.topology, next);
     this.made = Object.freeze(next);
     this.madeBending = Object.freeze(nextBending);
     if (!enabled) this.setEnabled(false);
@@ -358,6 +373,8 @@ export function buildCloth(world: World, geometry: THREE.BufferGeometry, options
     aeroDrag = aeroOption.drag ?? 1;
     if (!(typeof aeroDrag === 'number' && aeroDrag > 0 && Number.isFinite(Math.fround(aeroDrag)))) throw new RangeError(`${what}: aero.drag is finite and above 0`);
   }
+  const selfCollision = options.selfCollision ?? false;
+  if (typeof selfCollision !== 'boolean') throw new TypeError(`${what}: selfCollision is true or false`);
   const levels = options.stiffnessLevels ?? 16;
   if (!(Number.isInteger(levels) && levels >= 1)) throw new RangeError(`${what}: stiffnessLevels is a whole number of at least 1`);
   if (options.density !== undefined && options.massPerVertex !== undefined) throw new TypeError(`${what}: density or massPerVertex, not both`);
@@ -460,6 +477,10 @@ export function buildCloth(world: World, geometry: THREE.BufferGeometry, options
         attachments.push(world.attach(set, p, at, { stiffness }));
       }
     }
+    if (selfCollision) {
+      world.setSelfCollision(set, true);
+      if (bend === 0) excludeHingePairs(world, set, topology, groups);
+    }
   } catch (error) {
     set.remove();
     throw error;
@@ -517,6 +538,26 @@ function makeGroups(world: World, set: ParticleSet, topology: ClothTopology, sti
     throw error;
   }
   return groups;
+}
+
+/**
+ * With self-collision (D3-7, docs/CLOTH_DESIGN.md §4.3: "edges and bending pairs"), each hinge's two
+ * opposite vertices do not collide while its interior edge's stretch constraint holds, so a fold
+ * along one edge is not pushed open by its own triangles. With `bend` its cross springs already join
+ * them (the no-collide list takes every distance constraint's pair).
+ */
+function excludeHingePairs(world: World, set: ParticleSet, topology: ClothTopology, groups: readonly ClothConstraints[]): void {
+  const at = new Map<number, [DistanceConstraints, number]>();
+  for (const g of groups) if (g.kind === 'stretch') g.elements.forEach((e, k) => at.set(e, [g.constraints, k]));
+  const lists = new Map<DistanceConstraints, number[]>();
+  const q = topology.hinges;
+  for (let h = 0; h < q.length / 4; h++) {
+    const [d, k] = at.get(topology.hingeEdges[h])!;
+    let list = lists.get(d);
+    if (!list) lists.set(d, (list = []));
+    list.push(k, q[4 * h + 2], q[4 * h + 3]);
+  }
+  for (const [d, list] of lists) world.excludeWhileHeld(set, d, Uint32Array.from(list));
 }
 
 /**
