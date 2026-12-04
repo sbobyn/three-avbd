@@ -224,6 +224,20 @@ flowchart TD
   contract. Device capability validation lives in [`capabilities.ts`](../src/lib/capabilities.ts);
   optional timestamp/subgroup features cannot become mandatory. GPU buffers use finite
   sentinels, not infinity.
+- **Geometry buffer (WC-1, 2026-12-03, STE-3343, [WORLD_COLLIDERS_DESIGN](WORLD_COLLIDERS_DESIGN.md) §4.2;
+  source `main` at `543b069`, host only):** the hull buffer (`hulls`, `hullStorage`, `hullVec4s`) is also the
+  *geometry buffer* that later static meshes, heightfields and compounds will share, so no layout needs a
+  binding. [`geometry-buffer.ts`](../src/avbd3d/gpu/geometry-buffer.ts) holds the record kinds (word 0 of a
+  new record's header: `MESH` 1, `HEIGHTFIELD` 2, `COMPOUND` 3; hull records are unchanged and keep
+  `SHAPE_HULL + offset`), the body code `SHAPE_GEOMETRY − offset` (`SHAPE_GEOMETRY = −16`, exact in f32 below
+  offset 2²⁴ − 16), the mesh header's word layout and the `GeometryAllocator` (first-fit free list, then the
+  top) that `GpuSolver3D` now uses for hulls too. The solver gains `@internal` `allocateGeometry`,
+  `writeGeometry`, `freeGeometry`, `canAllocateGeometry` and `geometryUsage`: blocks share the hull buffer's
+  address space, growth (adaptive) and fixed-plan accounting (`StorageCapacityError('geometryVec4s')`). The fixed
+  plan option `geometryVec4s` is an alias of `hullVec4s` (one of the two, not both; the plan reports both).
+  No shader, layout, buffer, descriptor row or pinned hash changed, and no body has a geometry code yet: a
+  World or solver without a geometry block makes, writes and dispatches what it did (the unedited fake-device
+  fingerprint tests; a hull pin/unpin churn log hashes identically on `main` and here).
 - **Rendering and observations:** [`BodyMesh`](../src/lib/mesh.ts) reads solver-backed
   storage with the same renderer/device. Contact events and raycasts cross the asynchronous
   observation boundary through [`contacts.ts`](../src/lib/contacts.ts) and

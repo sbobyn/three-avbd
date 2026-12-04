@@ -838,3 +838,37 @@ WC-6 is the hardest and should go to the most careful worker.
 | 11 | Manifolds per geometry pair | K = 2, 4 or 8 | **4** | A body in a corner touches three faces; more costs storage for rare cases |
 | 12 | Heightfield precision | (a) u16 default with f32 option; (b) f32 only | **(a)** | Half the memory; 1.5 mm quanta over 100 m |
 | 13 | SDF for static levels | (a) meshes for static levels, SDF for dynamic concave; (b) bake levels to SDF | **(a)** | §1.8: thin walls, edges, memory and refusals |
+
+## Progress notes
+
+Where the design was silent or wrong against the code on `main`, the smallest consistent choice was made and
+is recorded here, dated, per step. The proposal text above is left as it was written.
+
+### 2026-12-03, STE-3343: WC-1 (geometry buffer, host only)
+
+Source: `main` at `543b069`. Code: [`geometry-buffer.ts`](../src/avbd3d/gpu/geometry-buffer.ts), the hull
+allocator section of `solver.ts`, `geometryVec4s` in `storage-budget.ts`, tests in
+[`tests/geometry-buffer.test.ts`](../tests/geometry-buffer.test.ts). No WGSL, layout, buffer, descriptor row or
+pinned hash changed (case 11).
+
+- **The kind word applies to new records only.** A hull record's word 0 is its absolute vertex start
+  (`at + 2`, `wgsl-hull.ts`), not a kind, and hull records stay byte-for-byte. So a record is found by the
+  body's shape code (`SHAPE_HULL + offset` or `SHAPE_GEOMETRY − offset`), never by reading word 0 of an
+  arbitrary offset; `geometryKindAt` is for records known to be geometry.
+- **`SHAPE_GEOMETRY` is in `layout.ts` but not in `PRELUDE_3D`**, like `SHAPE_CAPSULE`, and is not exported
+  from `advanced` yet (no consumer). `geometryShapeCode(offset)` refuses offsets from 2²⁴ − 16 up.
+- **One allocator.** The solver's `hullTop` and `hullFree` became one `GeometryAllocator`, used by hulls and by
+  the new `@internal` `allocateGeometry` / `writeGeometry` / `freeGeometry`. Behaviour for hulls is unchanged
+  (first fit, split from the front, neighbours merged, `top` never falls back); a 400-step hull pin/unpin
+  churn, adaptive and fixed, writes a log with the same SHA-256 on `main` and here. The one addition is that
+  `release` refuses a double free or a block outside what was handed out, which hulls never hit.
+- **Names.** The descriptor row and its buffer stay `hulls` and `BufferCapacities3D.hullVec4s` (a rename would
+  change pinned labels). `geometryVec4s` is an alias in the *fixed storage option* and a second field of the
+  resolved plan (equal to `hullVec4s`; `buffers` and `totalBytes` unchanged). Passing both is refused, even
+  when they agree. Errors name the field the caller used: floor and f32-limit failures are
+  `StorageLimitError('geometryVec4s' | 'geometryOffset')` for the new name and the existing
+  `'hullVec4s' | 'hullOffset'` for the old; `allocateGeometry` throws `StorageCapacityError('geometryVec4s' |
+  'geometryOffset')`, hull pins keep `'hullVec4s'`. `StorageResource` gains the two new names.
+- **The geometry buffer exists on every device**, 8 or 9+ storage buffers: it is made with the solver, only
+  *bound* in the contacts layout when native hulls are on. Geometry allocation therefore does not require
+  `hulls`.
