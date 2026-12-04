@@ -4,7 +4,8 @@
 // (tests-gpu/box-hull-mesh.gpu.test.ts), as the capsule slice's mirror WC-5's:
 //   - case 2: box- and hull-triangle contacts against WC-6's f64 oracle (./poly-oracle.ts) over the heightfield's
 //     triangles in id order (the GPU walk's order), holes skipped;
-//   - case 8 (case 3's seams on a heightfield): boxes sliding and tumbling across cell seams, against one box;
+//   - case 8 (case 3's seams on a heightfield): boxes sliding across cell seams against one box, and tumbling against
+//     the same triangles as a static mesh (and near one box);
 //   - case 5 and stacking: a box and hulls resting on a heightfield as on a box, a 10-box stack and a pyramid;
 //   - scale: 4,096 boxes and hulls dropped on a 513² heightfield, against the same surface as a static mesh (which
 //     met a gap in WC-6's box and hull code, shared by meshes: see the scale case).
