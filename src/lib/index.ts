@@ -9,6 +9,7 @@ export type { WorldSnapshot, WorldSnapshotHeader } from './snapshot.ts';
 export { validateSceneSpec, sceneSpecToJSON, sceneSpecFromJSON, sceneHash, sceneSpecVersion, SCENE_SPEC_VERSION, SCENE_SPEC_VERSION_DEFORMABLES, SCENE_SPEC_VERSION_SKELETON } from '../scene/spec.ts';
 export type { SceneSpec, SceneSpec3D, SceneSpec2D, BodySpec3D, BodySpec2D, HullSpec, SdfSpec, FieldSpec, JointSpec3D, SpringSpec3D, HingeSpec3D, IgnoreCollisionSpec, ConstraintSpec3D, ConstraintSpec2D, RowSpec2D, Rows, ParticleSpec, BlockRef, ElementSpec, DistanceElementSpec, AttachmentElementSpec, SkinSpec, MaterialSpec, TrackSpec, TargetSpec, TargetGroupSpec, ParticleSetSpec, DriveSpec, SpawnSpec, Quat4 } from '../scene/spec.ts';
 export type { SceneWorld, SceneLoadOptions, SceneWorldOptions } from '../scene/world3d.ts';
+export type { DescribeOptions, DescribeGap } from './describe.ts';
 export type { CompoundPart, BoxPart, SpherePart, CapsulePart, HullPart } from './compound.ts';
 export type { StaticMeshGeometry, StaticMeshArrays, StaticMeshBufferGeometry, StaticMeshOptions, StaticMeshInfo } from './static-mesh.ts';
 export type { HeightfieldOptions, HeightfieldInfo } from './heightfield.ts';
