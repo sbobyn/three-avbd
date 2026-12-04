@@ -18,6 +18,7 @@ import assert from 'node:assert/strict';
 import { buildRagdollPile, pileLayout, worldOptions } from '../examples/ragdoll-pile-scene.ts';
 import * as THREE from 'three/webgpu';
 import { type Body, type Cloth, type CompoundPart, type Target, type TargetGroup, World, type WorldSnapshot } from '../src/lib/index.ts';
+import { BodyPool } from '../src/lib/pool.ts';
 import { gridMesh } from '../tests/helpers/meshes.ts';
 import { gpuTest } from './device.ts';
 
@@ -232,6 +233,91 @@ gpuTest('World snapshot: compounds on a heightfield and boxes on a static mesh r
   other.world.destroy();
 });
 
+const FIXED = { growth: 'fixed', pairs: 4096, contacts: 8192, manifolds: 4096, joints: 256, hullVec4s: 4096 } as const;
+
+/**
+ * A ground, a sensor gate reporting contacts, a platform moved by
+ * moveTo, boxes (every other one reporting) with a standing force on one, and a pool of spheres
+ * with four leases, one given back (so the next lease takes a slot freed out of order). Pools need
+ * fixed storage, which has no sleep: `pooled` false is the same scene with sleep and no pool.
+ */
+async function busy(device: GPUDevice, pooled: boolean) {
+  const world = await World.create({ device, maxBodies: 48, ...(pooled ? { storage: FIXED } : { sleep: true }) });
+  // A readback every step: contact events are delivered, and Body.position (an impulse's point) is current
+  world.readbackEvery = 1;
+  world.addBox({ size: [20, 1, 20], position: [0, -0.5, 0], fixed: true });
+  const gate = world.addBox({ size: [2, 0.5, 2], position: [3, 1.5, 0], fixed: true, sensor: true, reportContacts: true })!;
+  const platform = world.addBox({ size: [2, 0.2, 2], position: [-3, 1, 0], fixed: true })!;
+  const boxes: Body[] = [];
+  for (let i = 0; i < 8; i++) {
+    const position: [number, number, number] = i < 2 ? [3 + 0.3 * i, 6 + 4 * i, 0.2 * i] : i < 4 ? [-3 + 0.4 * (i - 2), 2 + 1.1 * (i - 2), 0] : [-6 + 1.5 * (i - 4), 0.5, 4];
+    boxes.push(world.addBox({ size: [0.6, 0.6, 0.6], position, reportContacts: i % 2 === 0 })!);
+  }
+  const made = pooled ? await BodyPool.create(world, { capacity: 6, template: { kind: 'sphere', options: { radius: 0.3 } } }) : null;
+  assert.ok(!made || made.ok);
+  const pool = made?.ok ? made.pool : null;
+  const lease = (k: number) => pool ? (pool.tryAcquire({ position: [-1 + 0.7 * k, 3 + 0.5 * k, -4], rotation: [0, 0, 0, 1] }) as { ok: true; body: Body }).body : null;
+  const leases = [0, 1, 2, 3].map(lease);
+  if (pool) pool.release(leases[1]!);
+  boxes[4].applyForce([2, 0, 0]);
+  return { world, gate, platform, boxes, pool, leases, lease };
+}
+
+for (const pooled of [true, false]) gpuTest(`World snapshot: forces, impulses, moveTo, a sensor and contact reporting ${pooled ? 'with a body pool' : 'with sleep'} resume bit-identically, events and all`, async (device) => {
+  const N = 61, M = 300; // odd: the watch's set parity is 1 at the save
+  type Scene = Awaited<ReturnType<typeof busy>>;
+  // Steps after the save: more leases, a release, impulses and moves, the same in both runs
+  const act = (s: Scene, k: number) => {
+    if (k === 20) s.leases.push(s.lease(4));
+    if (k === 40) s.pool?.release(s.leases[0]!);
+    if (k === 60) s.leases.push(s.lease(5));
+    if (k % 50 === 10) s.boxes[5].applyImpulse([0, 2, 0.3], s.boxes[5].position);
+    if (k === 90) s.platform.moveTo([-3, 1.5, 0.5]);
+    if (k === 150) s.boxes[4].clearForces();
+  };
+  const listen = (world: World, after: number) => {
+    const events: string[] = [];
+    world.onContact((e) => { if (e.step > after) events.push(JSON.stringify([e.type, e.a.id, e.b.id, e.step, e.point, e.normal, e.impulse])); });
+    return events;
+  };
+  const a = await busy(device, pooled);
+  const eventsA = listen(a.world, N);
+  await run(a.world, N);
+  // Queued at the save: an impulse (with the standing force) and a moveTo; and a reporting body
+  // removed since the last readback (its end event comes after the save, named by its kept identity;
+  // with sleep a removal queues a wake, which save refuses: step once first)
+  if (pooled) a.boxes[2].remove();
+  a.boxes[6].applyImpulse([0.5, 1, 0]);
+  a.platform.moveTo([-3, 1.3, 0]);
+  const saved = await a.world.save();
+  await run(a.world, M, (k) => act(a, k));
+  const end = await a.world.save();
+  a.world.destroy();
+
+  const b = await busy(device, pooled);
+  if (pooled) b.boxes[2].remove(); // the same commands, in order
+  await b.world.restore(structuredClone(saved));
+  const eventsB = listen(b.world, N);
+  await run(b.world, M, (k) => act(b, k));
+  const resumed = await b.world.save();
+  b.world.destroy();
+
+  const w = saved.header.world;
+  console.log(`busy (${pooled ? 'pool' : 'sleep'}): saved ${w.pushes.forces.length} force, ${w.pushes.impulses.length} impulses, ${w.moves.length} move; contact watch ${w.contacts?.pairs} pairs; ${eventsA.length} events after the save (${eventsB.length} resumed); differing: ${diff(end, resumed).join(', ') || 'none'}`);
+  assert.equal(w.pushes.forces.length, 1);
+  assert.equal(w.pushes.impulses.length, 1);
+  assert.equal(w.moves.length, 1);
+  if (pooled) {
+    assert.deepEqual(w.contacts?.retired, [[a.boxes[2].id, N]]);
+    assert.ok(eventsA.some((e) => JSON.parse(e)[0] === 'end' && [JSON.parse(e)[1], JSON.parse(e)[2]].includes(a.boxes[2].id)), 'the removed body\'s end event');
+  }
+  assert.deepEqual(strict(diff(end, resumed)), []);
+  assert.ok(eventsA.length > 0, 'contact events after the save');
+  assert.ok(eventsA.some((e) => [JSON.parse(e)[1], JSON.parse(e)[2]].includes(a.gate.id)), 'the sensor reported after the save');
+  assert.deepEqual([...eventsB].sort(), [...eventsA].sort());
+  assert.deepEqual(resumed.header.world.contacts, end.header.world.contacts);
+});
+
 gpuTest('World snapshot (control): two uninterrupted runs differ only in append-ordered sections', async (device) => {
   const once = async () => {
     const { world } = await pile(device);
@@ -306,9 +392,10 @@ gpuTest('World snapshot: a World built differently is refused, and what is not c
   b.world.addBox({ size: [1, 1, 1], position: [8, 0.5, 8] });
   await assert.rejects(b.world.restore(snapshot), (e: Error) => e instanceof World.SnapshotError && /not built as the saved one was/.test(e.message));
   b.world.destroy();
+  // A body reporting contacts in only one of them
   const c = await pile(device);
-  c.boxes[3].applyForce([0, 1, 0]);
-  await assert.rejects(c.world.save(), /forces and impulses are not saved/);
+  c.boxes[3].reportContacts = true;
+  await assert.rejects(c.world.restore(snapshot), (e: Error) => e instanceof World.SnapshotError && /structure fingerprint differs/.test(e.message));
   c.world.destroy();
   const d = await World.create({ device, maxBodies: 8, sleep: true });
   d.addBox({ size: [1, 1, 1], position: [0, 0.5, 0] })!.wake();

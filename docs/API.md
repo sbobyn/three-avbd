@@ -1414,7 +1414,7 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
   terms (`alpha`, `betaLin`, `betaAng`, `gamma`), with the paper's defaults.
 - `wind` (2026-12-04, STE-3653 D3-5): `{ velocity, gust, pressure }`, felt only by aero elements
   ([Aerodynamics](#aerodynamics-d3-5-2026-12-04-ste-3653)); default still air.
-- `save()` / `restore(snapshot)` (2026-12-04, STE-3347 slice 1): the simulation's state as plain data,
+- `save()` / `restore(snapshot)` (2026-12-04, STE-3347 slices 1 to 4): the simulation's state as plain data,
   restored into a World built the same way ([Save and restore](#save-and-restore-l2-slice-1-2026-12-04-ste-3347));
   `World.encodeSnapshot` / `World.decodeSnapshot` turn it into bytes and back; `World.SnapshotError`.
 - `destroy()` releases the GPU buffers. After it, `step`, `update`, adding or removing bodies and
@@ -3814,6 +3814,68 @@ format stays version 2 (a header field and one section fewer; version 2 has not 
   - forces or impulses set;
   - a `moveTo` in progress;
   - a queued wake or `allowSleep` change.
+
+#### Slice 4: forces, `moveTo`, body pools, sensors and contact reporting (2026-12-04, STE-3347)
+
+Source: branch `ste-3347-snapshot-refusals`, stacked on slice 3 (`24a1f39`); `World.save` /
+`restore` / `fingerprint` in [`world.ts`](../src/lib/world.ts), `ContactWatch.snapshotBuffers` and
+`parity` in [`contacts.ts`](../src/lib/contacts.ts), `RetiredBodies.entries` / `restoreEntries` in
+[`identity.ts`](../src/lib/identity.ts). Still no WGSL, bind-group or buffer-usage change (the
+contact watch's buffers already had `COPY_SRC`). The format stays version 2 (header fields added).
+
+- **Forces and impulses.** Standing forces (`applyForce`, `applyTorque`) and impulses queued for the
+  next step (`applyImpulse`, `applyAngularImpulse`) are host-side sums per body. They are saved by
+  slot, in the order first set, and restore replaces the rebuilt World's with them.
+- **`moveTo`.** Moves queued since the last step and moves sliding (steps left) are saved by slot,
+  with their targets. The mover holds no state between steps.
+- **Body pools.** A pool's slots, leases and vacant records are body slots, already in the snapshot.
+  The fingerprint now adds each pool's capacity, slots, the order leases take vacant slots, its live
+  leases and its template (hull, gravity scale, damping, sensor), and the World's free slots in the
+  order adds take them. So a rebuilt World whose pools were leased or given back differently is
+  refused, and the next lease after a restore takes the slot the saved World's would have.
+- **Native sensors.** The sensor flag is in the body and aux records (already saved). The
+  fingerprint adds whether the World has turned native sensors on (and each body's flag, as before).
+- **Contact reporting.** Saved as four more sections: the watch (each slot's lifetime ID and
+  reporting bit), both touching sets, the events not yet read, and, with sleep, the pairs held across
+  sleep. Also saved: which set is the current one, the watch's size (`maxContactPairs` grows as sets
+  overflow: restore makes the rebuilt World's watch that size), `contactSetOverflows`,
+  `droppedContactEvents`, a planned growth, and whether contacts were live. Removed bodies whose end
+  events may still come are kept by lifetime ID. A rebuilt World removed the same bodies, so it holds
+  them too. Restore keeps those (refusing if one is missing) with their saved removal steps. Lifetime
+  IDs are carried because a World built by the same code allocates the same IDs. The fingerprint adds
+  each body's `reportContacts`.
+- **Resume test** (`tests-gpu/world-snapshot.gpu.test.ts`, twice: fixed storage with a body pool, and
+  adaptive storage with sleep): a ground, a fixed sensor gate reporting contacts, a platform moved by
+  `moveTo`, 8 boxes (half reporting) with a standing force on one, and, with the pool, 4 leases with
+  one given back. Saved at step 61 (odd, so the watch's current set is the second) with an impulse
+  and a `moveTo` queued; with the pool, a reporting box removed since the last readback. Then 300 more
+  steps with more leases, a release, impulses, another `moveTo` and `clearForces`.
+  - Results: every section bit-identical, append-ordered ones included. The contact events after
+    the save are the same in both runs (16 with the pool, 21 with sleep, compared as sorted lists),
+    including the sensor's and the removed box's end event.
+  - Mutation checks: with the restored forces, the impulses, the queued move or the watch's buffers
+    left out, the test fails; with the set parity left out, it fails on the saved parity.
+  - Not covered: with a readback every step, the removal step kept with a removed body changes
+    nothing observable, since the next read takes it either way.
+- **Still refused, by name:**
+  - SDF collisions. Saving them needs the SDF bridge's host-side pairs (current and prior), its
+    per-pair warm-start buffers and its event buffers, and the fields by reference with a hash (as
+    the geometry is). A bridge still preparing would have to be refused.
+  - A queued wake or `allowSleep` change, including a removal in a sleeping World: step once first.
+    The sleep stage's request list is not saved.
+  - A contact watch replaced at the last step whose old events are still unread: step once more.
+- **Time on a quiet GPU** (`tools/snapshot-measure.ts`, M4 Max, 2026-12-04, no other node test or
+  bench job running; 10-box columns with sleep, after 60 steps):
+
+  | bodies | snapshot | save | restore (fingerprint) | encode / decode |
+  |---|---|---|---|---|
+  | 10,000 | 9.6 MiB | 4.2 ms | 12.1 ms (1.5) | 0.7 / 0.6 ms |
+  | 100,000 | 94.6 MiB | 36.9 ms | 118 ms (21.7) | 5.6 / 7.2 ms |
+
+  Save is two GPU round trips (counters and sleep state, then the trimmed buffers), plus the geometry
+  hash's read and, with contact reporting, the watch's. Restore is one round trip (the geometry read for its hash) plus the writes. These are
+  medians of 5 saves and 3 restores. Earlier figures in this section were taken with other jobs
+  running.
 
 ### Cloth: `addCloth` and `ClothMesh` (D3-1, 2026-12-03, STE-3653)
 

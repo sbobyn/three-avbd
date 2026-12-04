@@ -46,7 +46,7 @@ import { AnalyticField, type Field } from '../avbd3d/ref/sdf/shapes.ts';
 import { snapshotSdfField } from '../avbd3d/gpu/sdf-snapshot.ts';
 import type { CollisionParams } from '../avbd3d/ref/sdf/manifold.ts';
 import { packMatrices, packPoses } from './target-poses.ts';
-import { checkSnapshot, decodeSnapshot, encodeSnapshot, Fingerprint, SNAPSHOT_FORMAT, SNAPSHOT_VERSION, WorldSnapshotError, type JointSnapshot, type SnapshotSection, type TargetsSnapshot, type WorldSnapshot, type WorldSnapshotState } from './snapshot.ts';
+import { checkSnapshot, decodeSnapshot, encodeSnapshot, Fingerprint, SNAPSHOT_FORMAT, SNAPSHOT_VERSION, WorldSnapshotError, type JointSnapshot, type PushSnapshot, type SnapshotSection, type TargetsSnapshot, type WorldSnapshot, type WorldSnapshotState } from './snapshot.ts';
 import { SkeletonBinding, type SkeletonBindingOptions } from './skeleton-binding.ts';
 import { buildCloth, type Cloth, type ClothOptions } from './cloth.ts';
 import { AeroElements, Attachment, BendingElements, DistanceConstraints, ParticleSet, Target, TargetGroup, type AeroOptions, type AttachmentInfluence, type AttachOptions, type BendingOptions, type DistanceEnd, type DistanceOptions, type ParticleOptions, type PlacedEnd, type Skin, type TargetPose } from './particles.ts';
@@ -1273,6 +1273,11 @@ function fullPosition(records: Float32Array, o: number): number[] {
   const ulp = (x: number) => Math.max(2 ** Math.floor(Math.log2(Math.abs(x) || 2 ** -126)), 2 ** -63) * 2 ** -23;
   if (lo.some((l, k) => !(Math.abs(l) <= 2 * ulp(hi[k])))) return hi;
   return hi.map((h, k) => h + lo[k]);
+}
+
+/** Pushes by slot, in the map's order (World.save). */
+function pushList(map: ReadonlyMap<Body, Pushes>): PushSnapshot[] {
+  return [...map].map(([body, p]) => ({ slot: body.index, lin: [...p.lin], offLin: [...p.offLin], moment: [...p.moment] }));
 }
 
 /** The geometry records' byte length and hash (World.save, World.restore). */
@@ -3779,6 +3784,13 @@ export class World {
         frozen: this.slots.flatMap((b) => (b?.alive && b.frozen ? [{ slot: b.index, state: structuredClone(b.frozen) }] : [])),
         targets: this.maxTargets > 0 ? this.targetsState() : null,
         geometry: { bytes: 0, hash: '' },
+        pushes: { forces: pushList(this.forces), impulses: pushList(this.impulses) },
+        moves: [...this.moves].map((b) => ({ slot: b.index, position: [...b.target!.position], rotation: b.target!.rotation ? [...b.target!.rotation] : null })),
+        sliding: [...this.sliding].map(([b, left]) => ({ slot: b.index, left, position: [...b.target!.position], rotation: b.target!.rotation ? [...b.target!.rotation] : null })),
+        contacts: this.contactWatch ? {
+          pairs: this.contactWatch.pairs, capacity: this.contactWatch.capacity, flip: this.contactWatch.parity, live: this.contactsLive,
+          overflows: this.contactOverflows, dropped: this.droppedEvents, growTo: this.contactGrowTo, retired: this.retiredBodies.entries(),
+        } : null,
       };
       const solver = this.solver.snapshotState();
       const fingerprint = this.fingerprint(new Set(this.brokenPlaced));
@@ -3791,6 +3803,9 @@ export class World {
       if (this.sleepStates) cpu.push(['world.sleepStates', new Uint8Array(this.sleepStates.slice().buffer)]);
       const gpu = await this.solver.readSnapshotBuffers();
       world.geometry = geometryDigest(await this.solver.readGeometry());
+      const watched = this.contactWatch?.snapshotBuffers() ?? [];
+      const read = await this.solver.readRanges(watched.map(({ buffer }) => ({ buffer, ranges: [[0, buffer.size]] })));
+      gpu.push(...watched.map(({ name }, i) => ({ name, bytes: read[i] })));
       const sections: Record<string, Uint8Array> = {};
       const list: SnapshotSection[] = [];
       for (const { name, bytes, ranges } of [...gpu, ...cpu.map(([name, bytes]) => ({ name, bytes, ranges: undefined }))]) {
@@ -3853,6 +3868,31 @@ export class World {
       need('world.lifecycle', this.solver.lifecycle.byteLength);
       for (const { name } of this.solver.snapshotBuffers()) if (!sections.has(name)) throw new WorldSnapshotError(`World.restore: the snapshot has no ${name} section`);
       if ((w.sleepCounts === null) !== !sections.has('world.sleepStates')) throw new WorldSnapshotError('World.restore: sleep states and counts disagree');
+      // Forces, impulses and moveTo name live bodies; contact reporting needs this World's watch
+      const live = (slot: number, what: string): Body => {
+        const b = this.slots[slot];
+        if (!b?.alive) throw mismatch(`no body in slot ${slot} for its ${what}`);
+        return b;
+      };
+      const forces = w.pushes.forces.map((p) => [live(p.slot, 'force'), p] as const);
+      const impulses = w.pushes.impulses.map((p) => [live(p.slot, 'impulse'), p] as const);
+      const moves = w.moves.map((m) => [live(m.slot, 'moveTo'), m] as const);
+      const sliding = w.sliding.map((m) => [live(m.slot, 'moveTo'), m] as const);
+      const c = w.contacts;
+      if (!c && this.contactWatch) throw mismatch('this World reports contacts and the saved one did not');
+      if (c && c.capacity !== this.contactOptions.events) throw mismatch(`contact events: ${this.contactOptions.events} here, ${c.capacity} saved`);
+      if (c) {
+        const missing = this.retiredBodies.restoreEntries(c.retired);
+        if (missing.length) throw mismatch(`removed bodies the saved World could still report (IDs ${missing.join(', ')}) were not removed here`);
+        // The saved watch's size (it grows as pairs overflow it)
+        if (!this.contactWatch || this.contactWatch.pairs !== c.pairs) {
+          this.contactWatch?.destroy();
+          this.contactWatch = new ContactWatch(this.device, this.solver.bodyBuffer, this.watchSlots, c.pairs, this.contactOptions.events, this.solver.sleepStateBinding);
+          this.contactWatch.prewarm(this.solver.contactStorages());
+          this.contactOptions.pairs = c.pairs;
+        }
+        for (const { name, buffer } of this.contactWatch.snapshotBuffers()) need(name, buffer.size);
+      }
 
       // Joints the saved World saw break let go here too (their records come with the snapshot)
       const breaking = [...broken].map((placed) => byPlaced.get(placed)!);
@@ -3873,6 +3913,27 @@ export class World {
       }
       this.solver.restoreBuffers(header.solver, new Map([...sections].map(([name, bytes]) => [name, { bytes, ranges: ranged.get(name) }])));
       this.solver.lifecycle.set(sections.get('world.lifecycle')!);
+      if (c) {
+        const watch = this.contactWatch!;
+        for (const { name, buffer } of watch.snapshotBuffers()) this.device.queue.writeBuffer(buffer, 0, sections.get(name)!.slice());
+        watch.parity = c.flip;
+        this.contactsLive = c.live;
+        this.contactOverflows = c.overflows;
+        this.droppedEvents = c.dropped;
+        this.contactGrowTo = c.growTo;
+      }
+      // Standing forces, this step's impulses and moveTo, as the saved World held them
+      for (const b of [...this.moves, ...this.sliding.keys()]) b.target = null;
+      this.moves.clear();
+      this.sliding.clear();
+      this.forces.clear();
+      this.impulses.clear();
+      const pushes = (p: PushSnapshot): Pushes => ({ lin: [p.lin[0], p.lin[1], p.lin[2]], offLin: [p.offLin[0], p.offLin[1], p.offLin[2]], moment: [p.moment[0], p.moment[1], p.moment[2]] });
+      for (const [b, p] of forces) this.forces.set(b, pushes(p));
+      for (const [b, p] of impulses) this.impulses.set(b, pushes(p));
+      const target = (m: { position: number[]; rotation: number[] | null }) => ({ position: [...m.position] as Vec3, rotation: m.rotation ? [...m.rotation] as Quat : undefined });
+      for (const [b, m] of moves) { b.target = target(m); this.moves.add(b); }
+      for (const [b, m] of sliding) { b.target = target(m); this.sliding.set(b, m.left); }
 
       // The World's side
       this.steps = w.steps;
@@ -3932,11 +3993,7 @@ export class World {
       throw new Error(`World.${what}: ${why} (docs/API.md "Save and restore")`);
     };
     if (this.sdfState !== 'off') fail('SDF collisions are not saved');
-    if (this.contactWatch || this.reporting.size || [...this.rewatches].some((i) => this.slots[i]?.reportContacts)) fail('contact reporting (reportContacts) is not saved');
-    if (this.solver.nativeSensorsActive) fail('sensors are not saved');
-    if (this.reservations.size) fail('body pools (reserveBodies) are not saved');
-    if (this.forces.size || this.impulses.size) fail('forces and impulses are not saved (clear them, or save between steps without them)');
-    if (this.moves.size || this.sliding.size) fail('a moveTo in progress is not saved (save once it has arrived)');
+    if (this.retiredWatch) fail('a contact watch replaced at the last step still holds unread events; step once more, then save');
   }
 
   /** Counts for a mismatch's message. */
@@ -3968,7 +4025,7 @@ export class World {
         hull = hulls.get(b.solverHull) ?? hulls.size;
         if (hull === hulls.size) hulls.set(b.solverHull, hull);
       }
-      const flags = (b.fixed ? 1 : 0) | (b.sensor ? 2 : 0) | (b.enabledState ? 4 : 0) | (b.allowSleep ? 8 : 0);
+      const flags = (b.fixed ? 1 : 0) | (b.sensor ? 2 : 0) | (b.enabledState ? 4 : 0) | (b.allowSleep ? 8 : 0) | (b.reportContacts ? 16 : 0);
       record.set([SHAPES.indexOf(b.shape), ...b.size, b.density, b.friction, m?.mass ?? -1, ...(m?.moments ?? [-1, -1, -1]), flags, b.group, b.collidesWith, b.gravityScale, b.damping.linear, b.damping.angular, hull], o);
     });
     f.addWords(new Uint32Array(record.buffer));
@@ -3978,6 +4035,12 @@ export class World {
       f.add(JSON.stringify([j.placed, j.slot, j.type, j.a.index, j.b.index, j.anchorA, j.anchorB, j.axisA, j.axisB, j.limits?.map(String), j.swingTwist, j.frame, String(j.breakForce), j.breakOnPull, j.restRotation, String(j.yieldForce), String(j.breakBend), String(j.stiffness), j.rest]));
     }
     f.add(`broken ${[...broken].sort((x, y) => x - y).join(',')}`);
+    // Free slots in the order adds take them, native sensors, and body pools: their slots, the order
+    // leases take vacant ones, their leases and templates
+    f.add(`free ${this.free.join(',')} sensors ${this.solver.nativeSensorsActive}`);
+    for (const r of this.reservations) {
+      f.add(JSON.stringify(['pool', r.capacity, r.indices, r.vacant, [...r.live].map((b) => b.index).sort((x, y) => x - y), r.hull, r.gravityScale, r.dampingRate, r.sensor]));
+    }
     if (this.maxParticles > 0 || this.maxTargets > 0) this.fingerprintParticles(f);
     for (const j of [...this.worldJoints].sort((x, y) => x.slot - y.slot)) f.add(JSON.stringify([j.slot, j.body.index, j.anchorBody, j.policy]));
     return f.digest();

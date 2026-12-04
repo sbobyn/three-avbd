@@ -63,6 +63,29 @@ export interface WorldSnapshotState {
   geometry: { bytes: number; hash: string };
   /** Kinematic targets' host side (null: maxTargets 0): poses, what the next step writes, which hold still. */
   targets: TargetsSnapshot | null;
+  /** Standing forces and queued impulses, by slot, in the order they were first set (Body.applyForce, applyImpulse). */
+  pushes: { forces: PushSnapshot[]; impulses: PushSnapshot[] };
+  /** Body.moveTo: queued since the last step, and sliding (steps left), by slot. */
+  moves: { slot: number; position: number[]; rotation: number[] | null }[];
+  sliding: { slot: number; left: number; position: number[]; rotation: number[] | null }[];
+  /** Contact reporting's host side (null: no contact watch); its buffers are the contactWatch* sections. */
+  contacts: ContactsSnapshot | null;
+}
+
+/** @internal One body's pushes (push.ts Pushes). */
+export interface PushSnapshot { slot: number; lin: number[]; offLin: number[]; moment: number[] }
+
+/** @internal The contact watch's size and parity, the World's event counters and the removed bodies events may still name. */
+export interface ContactsSnapshot {
+  pairs: number;
+  capacity: number;
+  flip: number;
+  live: boolean;
+  overflows: number;
+  dropped: number;
+  growTo: number;
+  /** Removed bodies kept for events: lifetime ID and the step each was removed at. */
+  retired: [number, number][];
 }
 
 /** @internal Targets as the next step's writeTargetPoses finds them (World.addTarget, addTargets). */

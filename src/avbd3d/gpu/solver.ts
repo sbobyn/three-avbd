@@ -4090,8 +4090,11 @@ ${particleArgs}    ` }),
     return read;
   }
 
-  /** Each buffer's ranges, copied into one map-read staging buffer per buffer (one submission), as bytes. */
-  private async readRanges(list: { buffer: GPUBuffer; ranges: [number, number][] }[]): Promise<Uint8Array[]> {
+  /**
+   * @internal Each buffer's ranges, copied into one map-read staging buffer per buffer (one
+   * submission), as bytes (World.save also reads the contact watch's buffers through it).
+   */
+  async readRanges(list: { buffer: GPUBuffer; ranges: [number, number][] }[]): Promise<Uint8Array[]> {
     const sizes = list.map(({ ranges }) => ranges.reduce((t, [, n]) => t + n, 0));
     const staging = sizes.map((size) => this.device.createBuffer({ label: 'snapshot staging', size: Math.max(4, size), usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }));
     try {

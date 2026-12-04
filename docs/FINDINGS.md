@@ -2,6 +2,37 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — World snapshots, slice 4: forces, moveTo, body pools, sensors and contact reporting resume bit-identically, events included; 36.9 ms to save and 118 ms to restore at 100,000 bodies on a quiet GPU (STE-3347)
+
+Source: branch `ste-3347-snapshot-refusals` (stacked on slice 3 at `24a1f39`). Measured with
+`tests-gpu/world-snapshot.gpu.test.ts` and `tools/snapshot-measure.ts` on Dawn (`apple · metal-3`),
+M4 Max. Nothing here is for the M1 or the GTX 1080.
+
+- Scene: a sensor gate reporting contacts, a platform moved by `moveTo`, boxes with a standing force,
+  and either a body pool (fixed storage) or sleep (adaptive storage). Saved at step 61 with an
+  impulse and a `moveTo` queued (and, with the pool, a reporting box just removed). Then 300 more
+  steps with leases, a release, impulses, a move and `clearForces`.
+  - Every section is bit-identical, including the append-ordered ones and the four contact-watch
+    sections.
+  - The contact events after the save match as sorted lists: 16 with the pool and 21 with sleep,
+    including the sensor's events and the removed box's end event.
+- Mutation checks: leaving out the restored forces, the impulses, the queued move or the watch's
+  buffers fails the test. Leaving out the watch's set parity fails it only through the saved parity
+  (the events still matched: a scene at rest has the same pairs in both sets).
+- A first version diverged after the save. The cause was the test, not the snapshot: with no
+  readbacks, `Body.position` (an impulse's point) read the build-time pose in the saved World and
+  the restored pose in the rebuilt one. With a readback every step, both read the current pose.
+  A restore updates what bodies read, as a readback of every body would.
+- Quiet-GPU timing (first run with no other node test or bench job running), medians of 5 saves and
+  3 restores:
+  - 10,000 bodies: 9.6 MiB, save 4.2 ms, restore 12.1 ms (fingerprint 1.5).
+  - 100,000 bodies: 94.6 MiB, save 36.9 ms, restore 118 ms (fingerprint 21.7).
+
+  The busy-machine figures from slices 1 and 2 were 7.0 / 12.6 ms and 45.7 / 127 ms.
+- Still refused: SDF collisions (they need the bridge's pairs, warm-start and event buffers, and the
+  fields by hash), a queued wake (the sleep stage's requests are not saved), and an unread replaced
+  contact watch.
+
 ## 2026-12-04 — World snapshots, slice 3: compounds on a heightfield resume bit-identically; geometry is kept by hash, not bytes (STE-3347)
 
 Source: branch `ste-3347-snapshot-colliders` (stacked on slice 2 at `fa0b174`, merged with `main` at
