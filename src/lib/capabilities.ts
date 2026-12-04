@@ -39,6 +39,8 @@ export interface WorldCapabilities extends DeviceCapabilities {
   readonly particles: boolean;
   /** Kinematic targets (World.addTarget): a World made with maxTargets, on adaptive storage and built-in shaders, outside SDF. */
   readonly targets: boolean;
+  /** Hinge joints with limits and velocity motors (addJoint type 'hinge'): built-in shaders and the standard backend; SDF refuses them. */
+  readonly hinges: boolean;
 }
 
 /** @internal Pure backend decision, also used for CPU limit-boundary tests. */
@@ -53,6 +55,7 @@ export function worldCapabilities(device: DeviceCapabilities, backend: WorldCapa
     damping: !customShaders && bodyAux,
     particles: particles && backend === 'standard' && !customShaders && !fixedStorage,
     targets: targets && backend === 'standard' && !customShaders && !fixedStorage,
+    hinges: backend === 'standard' && !customShaders,
   });
 }
 

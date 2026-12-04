@@ -17,8 +17,8 @@ import { BodyDisabledError, BodyLifecycleError, UnsupportedLifecycleError, check
 import { BodyMover } from '../avbd3d/gpu/body-mover.ts';
 import { B_ANGVEL, B_POS, B_ROT, B_VEL, BODY_FLOATS, BODY_DISABLED, BODY_COLD } from '../avbd3d/gpu/layout.ts';
 import { COLOR_WG } from '../core/gpu-layout.ts';
-import { decodeJoint, type JointState } from '../avbd3d/gpu/joints.ts';
-import { checkBreakBend, GpuSolver3D, gpuParams3D, unitRotation, type GpuCounters3D, type GpuStepOptions } from '../avbd3d/gpu/solver.ts';
+import { decodeHinge, decodeJoint, type HingeState, type JointState } from '../avbd3d/gpu/joints.ts';
+import { checkBreakBend, checkHingeLimits, checkHingeMotor, GpuSolver3D, gpuParams3D, unitRotation, type GpuCounters3D, type GpuStepOptions } from '../avbd3d/gpu/solver.ts';
 import { Particle, Rigid } from '../avbd3d/ref/body.ts';
 import { Solver } from '../avbd3d/ref/solver.ts';
 import { convexHull, hull, type HullShape, sphere } from '../avbd3d/shapes.ts';
@@ -171,9 +171,35 @@ export interface JointOptions {
   anchorB?: Vec3;
   /**
    * 'fixed' (the default): the bodies hold together as one. 'ball': they hold together at the
-   * anchors but turn freely about them (ball and socket).
+   * anchors but turn freely about them (ball and socket). 'hinge': they hold together at the
+   * anchors and turn about one axis only (`axisA`), within `limits` if given, driven by `motor` if
+   * given (a door, a wheel, an elbow). A hinge needs the built-in solve shaders and the standard
+   * collision backend (SDF collisions refuse it); it neither yields nor bends.
    */
-  type?: 'fixed' | 'ball';
+  type?: 'fixed' | 'ball' | 'hinge';
+  /**
+   * A hinge's axis in a's frame (any length but 0). Required for a hinge, refused otherwise.
+   */
+  axisA?: Vec3;
+  /**
+   * A hinge's axis in b's frame. Default: where a's axis lies in b's frame at the angle-0 pose
+   * (`rest`), so the bodies keep the turn they have. Given, the angle-0 pose is turned the least
+   * that takes b's axis onto a's, and the bodies are pulled into line from the first step.
+   */
+  axisB?: Vec3;
+  /**
+   * A hinge's angle limits [lower, upper] (rad, from its angle-0 pose, b turning about the axis
+   * the right-handed way counted up): each inside (-π, π), lower <= upper (equal: locked), or
+   * -Infinity / Infinity for no limit on that side. Hard one-sided stops; `Joint.atLimit` says
+   * when one acts. Outside the range `addJoint` throws.
+   */
+  limits?: [number, number];
+  /**
+   * A hinge's motor: `{ type: 'velocity', speed, maxTorque }` turns b relative to a about the axis
+   * at `speed` (rad/s) with at most `maxTorque` (N·m, above 0); `Joint.setMotor` changes it later.
+   * Position motors are not supported yet.
+   */
+  motor?: HingeMotor | null;
   /**
    * The force that breaks the joint, at least 0: it limits the angular force of its angle lock
    * (the number `Joint.force.angular` says: the torque over its torque arm), as in the paper, or
@@ -223,6 +249,15 @@ export interface JointOptions {
    * breaks on its bend.
    */
   breakBend?: number;
+}
+
+/** A hinge's velocity motor (JointOptions.motor). */
+export interface HingeMotor {
+  type: 'velocity';
+  /** Target rate of the hinge angle (rad/s): b relative to a about the axis. */
+  speed: number;
+  /** The most torque it gives (N·m, above 0); stalled, it gives exactly this. */
+  maxTorque: number;
 }
 
 export interface SpringOptions {
@@ -285,6 +320,30 @@ function rotate(q: ArrayLike<number>, v: ArrayLike<number>): Vec3 {
   // t = 2 (u × v); v + w t + u × t
   const t = [2 * (y * v[2] - z * v[1]), 2 * (z * v[0] - x * v[2]), 2 * (x * v[1] - y * v[0])];
   return [v[0] + w * t[0] + (y * t[2] - z * t[1]), v[1] + w * t[1] + (z * t[0] - x * t[2]), v[2] + w * t[2] + (x * t[1] - y * t[0])];
+}
+
+/** v scaled to unit length; throws (naming `what`) unless it is three finite numbers, not all zero. */
+function unitVector(v: ArrayLike<number> | undefined, what: string): Vec3 {
+  const l = v && v.length === 3 ? Math.hypot(v[0], v[1], v[2]) : NaN;
+  if (!(l > 0) || !Number.isFinite(l)) throw new Error(`${what} is three finite numbers, not all zero`);
+  return [v![0] / l, v![1] / l, v![2] / l];
+}
+
+/** The least turn taking unit vector u onto unit vector v (a half turn about some perpendicular when opposite). */
+function shortestTurn(u: Vec3, v: Vec3): Quat {
+  const c = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+  const w = 1 + u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+  if (w > 1e-9) return normalised([c[0], c[1], c[2], w]);
+  const p = Math.abs(u[0]) < 0.9 ? [0, -u[2], u[1]] : [-u[1], u[0], 0];
+  return normalised([p[0], p[1], p[2], 0]);
+}
+
+/** A copy of a hinge motor, checked (naming `what`): a velocity motor with a finite speed and a torque cap above 0. */
+function checkMotor(motor: HingeMotor, what: string): HingeMotor {
+  if (motor === null || typeof motor !== 'object') throw new Error(`${what}: a motor is { type: 'velocity', speed, maxTorque }`);
+  if (motor.type !== 'velocity') throw new Error(`${what}: only velocity motors ({ type: 'velocity', speed, maxTorque }) are supported, not '${String(motor.type)}'`);
+  checkHingeMotor(motor.speed, motor.maxTorque, what);
+  return { type: 'velocity', speed: motor.speed, maxTorque: motor.maxTorque };
 }
 
 export interface ReadResult { step: number }
@@ -654,7 +713,12 @@ interface JointInit {
   spring?: boolean;
   anchorA?: Vec3;
   anchorB?: Vec3;
-  type?: 'fixed' | 'ball';
+  type?: 'fixed' | 'ball' | 'hinge';
+  /** A hinge's axis in a's and b's frames (unit) and its limits. */
+  axisA?: Vec3;
+  axisB?: Vec3;
+  limits?: [number, number];
+  motor?: HingeMotor | null;
   breakForce?: number;
   breakOnPull?: boolean;
   restRotation?: Quat;
@@ -669,9 +733,14 @@ export class Joint {
   readonly world: World;
   readonly a: Body;
   readonly b: Body;
-  readonly type: 'fixed' | 'ball' | 'spring';
+  readonly type: 'fixed' | 'ball' | 'spring' | 'hinge';
   readonly anchorA: Vec3;
   readonly anchorB: Vec3;
+  /** A hinge's axis in a's frame and in b's (unit); null for other joints. */
+  readonly axisA: Vec3 | null;
+  readonly axisB: Vec3 | null;
+  /** A hinge's limits (rad; ±Infinity: none on that side); null for other joints. */
+  readonly limits: readonly [number, number] | null;
   readonly breakForce: number;
   readonly breakOnPull: boolean;
   /** The turn a fixed joint holds when added (JointOptions.rest): b = a·restRotation. null: none. */
@@ -695,6 +764,8 @@ export class Joint {
   private pull = 0;
   private torque = 0;
   private bent = 0;
+  private hingeMotor: HingeMotor | null = null;
+  private readonly hingeState: HingeState = { angle: 0, angularVelocity: 0, atLimit: false, motorTorque: 0 };
 
   /** @internal Made by World.addJoint and addSpring. */
   constructor(world: World, a: Body, b: Body, options: JointInit) {
@@ -704,6 +775,10 @@ export class Joint {
     this.type = options.spring ? 'spring' : (options.type ?? 'fixed');
     this.anchorA = options.anchorA ?? [0, 0, 0];
     this.anchorB = options.anchorB ?? [0, 0, 0];
+    this.axisA = options.axisA ?? null;
+    this.axisB = options.axisB ?? null;
+    this.limits = this.type === 'hinge' ? Object.freeze([...(options.limits ?? [-Infinity, Infinity])] as [number, number]) : null;
+    this.hingeMotor = options.motor ? { ...options.motor } : null;
     this.breakForce = options.spring ? Infinity : (options.breakForce ?? Infinity);
     this.breakOnPull = options.breakOnPull ?? false;
     this.restRotation = options.restRotation ?? null;
@@ -742,7 +817,55 @@ export class Joint {
   update(state: JointState): void {
     this.pull = state.linear;
     this.torque = state.angular;
-    this.bent = state.bend;
+    // A hinge's record holds its axis where a fixed joint's holds the rest it bends from
+    this.bent = this.type === 'hinge' ? 0 : state.bend;
+  }
+
+  /** @internal A hinge's decoded record of a readback. */
+  updateHinge(state: HingeState): void {
+    Object.assign(this.hingeState, state);
+  }
+
+  /**
+   * A hinge's angle (rad) from its angle-0 pose, b turning about the axis the right-handed way
+   * counted up, as of the last readback that read joints (World.read reads them while the world
+   * holds a hinge). It counts whole turns: a wheel's grows without wrapping. 0 for other joints.
+   */
+  get angle(): number {
+    return this.hingeState.angle;
+  }
+
+  /** A hinge's angle rate over the last step (rad/s), as `angle`. 0 for other joints. */
+  get angularVelocity(): number {
+    return this.hingeState.angularVelocity;
+  }
+
+  /** A hinge's limit is holding it (it rests on, or is driven into, a limit), as of the last readback. */
+  get atLimit(): boolean {
+    return this.hingeState.atLimit;
+  }
+
+  /** The torque a hinge's motor gives b about the axis (N·m; + drives the angle up), as of the last readback. 0 without a motor. */
+  get motorTorque(): number {
+    return this.hingeState.motorTorque;
+  }
+
+  /** A hinge's motor (null: none). */
+  get motor(): Readonly<HingeMotor> | null {
+    return this.hingeMotor;
+  }
+
+  /**
+   * Drive a hinge with a velocity motor from the next step (null: switch it off). Throws for other
+   * joints, a joint no longer held, or a motor it cannot take (see JointOptions.motor).
+   */
+  setMotor(motor: HingeMotor | null): void {
+    if (this.type !== 'hinge') throw new Error('Joint.setMotor: only a hinge has a motor');
+    if (this.state !== 'held') throw new Error('Joint.setMotor: the joint is no longer held');
+    this.world.assertLive('Joint.setMotor');
+    const copy = motor ? checkMotor(motor, 'Joint.setMotor') : null;
+    this.hingeMotor = copy;
+    this.world.retargetMotor(this);
   }
 
   /** It broke (seen at a readback: World.read). */
@@ -1080,6 +1203,7 @@ export class World {
   async enableSdfCollisions(bindings: readonly SdfBodyBinding[] = [], params: Partial<CollisionParams> = {}, broadphase: SdfBroadphaseOptions = {}): Promise<void> {
     if(this.destroyed || this.sdfState!=='off') throw new Error('SDF collisions already enabled/preparing, or World destroyed');
     if (this.pendingWorldJoints.length || this.worldJoints.size) throw new Error('Remove world joints before enabling SDF collisions');
+    if ([...this.joints, ...this.pendingJoints].some((j) => j.type === 'hinge')) throw new Error('Remove hinges before enabling SDF collisions: SDF collisions do not support hinges');
     if(this.fixed) throw new Error("SDF collisions need an adaptive-storage World: this one has storage.growth 'fixed'");
     if (this.maxParticles > 0 || this.maxTargets > 0) throw new Error('SDF collisions are not available in a World with particles (maxParticles) or kinematic targets (maxTargets): particles collide through the built-in narrowphase only');
     this.solver.assertBackendSwitchAllowed();
@@ -1604,6 +1728,10 @@ export class World {
    */
   addJoint(a: Body, b: Body, options: JointOptions = {}): Joint {
     this.checkPair(a, b, 'addJoint');
+    if (options.type === 'hinge') return this.addHinge(a, b, options);
+    for (const key of ['axisA', 'axisB', 'limits', 'motor'] as const) {
+      if (options[key] !== undefined) throw new Error(`addJoint: '${key}' is for hinges (type: 'hinge')`);
+    }
     const { rest, yieldForce, breakBend, ...others } = options;
     if (options.type === 'ball' && (rest !== undefined || yieldForce !== undefined || breakBend !== undefined)) {
       throw new Error("addJoint: a ball joint has no angle lock to hold a turn or to bend: 'rest', 'yieldForce' and 'breakBend' are for fixed joints");
@@ -1633,6 +1761,50 @@ export class World {
     const joint = new Joint(this, a, b, { ...others, restRotation, yieldForce, breakBend });
     this.pendingJoints.push(joint);
     return joint;
+  }
+
+  /** addJoint for type 'hinge': everything checked here, so a hinge the solver would refuse never waits in the queue. */
+  private addHinge(a: Body, b: Body, options: JointOptions): Joint {
+    if (options.yieldForce !== undefined || options.breakBend !== undefined) {
+      throw new Error("addJoint: a hinge neither yields nor bends: 'yieldForce' and 'breakBend' are for fixed joints");
+    }
+    if (this.sdfState !== 'off' || this.solver.activeCollisionBackend || this.solver.customShaders) {
+      throw new Error('addJoint: hinges need the built-in solve shaders and the standard collision backend (not SDF collisions or custom shaders)');
+    }
+    const breakForce = options.breakForce ?? Infinity;
+    if (!(breakForce >= 0)) throw new Error(`addJoint: breakForce is a force of at least 0, not ${breakForce}`);
+    const axisA = unitVector(options.axisA, "addJoint: a hinge's axisA");
+    const [lower, upper] = options.limits ?? [-Infinity, Infinity];
+    if (options.limits !== undefined && (!Array.isArray(options.limits) || options.limits.length !== 2)) throw new Error('addJoint: limits is [lower, upper] (rad)');
+    checkHingeLimits(lower, upper, 'addJoint');
+    const motor = options.motor ? checkMotor(options.motor, 'addJoint') : null;
+    // The angle-0 pose: as given, or as the bodies are (as the world knows them: see JointOptions.rest)
+    let rest =
+      options.rest == null || options.rest === 'current'
+        ? unitRotation(relativeRotation(a.rotation, b.rotation), "addJoint: the hinge's rest (from the bodies' rotations)")
+        : unitRotation(options.rest, 'addJoint: rest');
+    let axisB: Vec3;
+    if (options.axisB !== undefined) {
+      axisB = unitVector(options.axisB, "addJoint: a hinge's axisB");
+      // Turn the rest the least that takes b's axis onto a's
+      rest = normalised(multiply(shortestTurn(rotate(rest, axisB), axisA), rest));
+    } else {
+      axisB = rotate([-rest[0], -rest[1], -rest[2], rest[3]], axisA);
+    }
+    this.checkJointRoom();
+    const joint = new Joint(this, a, b, {
+      type: 'hinge', anchorA: options.anchorA, anchorB: options.anchorB, breakForce, breakOnPull: options.breakOnPull,
+      restRotation: rest, axisA, axisB, limits: [lower, upper], motor,
+    });
+    this.pendingJoints.push(joint);
+    return joint;
+  }
+
+  /** @internal Joint.setMotor: a placed hinge's motor goes to the solver now; a queued one's with it. */
+  retargetMotor(joint: Joint): void {
+    if (joint.slot < 0 || this.destroyed || this.gpuError) return;
+    const m = joint.motor;
+    this.solver.setHingeMotor(joint.slot, m?.speed ?? 0, m?.maxTorque ?? 0);
   }
 
   /** A spring between two bodies' anchors, pulling (or pushing) them towards its rest length. */
@@ -2506,7 +2678,8 @@ export class World {
       try {
         // One upload for the joints, one for the springs: each joint carries its own thresholds
         const springs = pending.filter((j) => j.type === 'spring');
-        const joints = pending.filter((j) => j.type !== 'spring');
+        const hinges = pending.filter((j) => j.type === 'hinge');
+        const joints = pending.filter((j) => j.type !== 'spring' && j.type !== 'hinge');
         const placed = (list: Joint[], slots: number[]) =>
           list.forEach((j, k) => {
             j.slot = slots[k];
@@ -2528,6 +2701,26 @@ export class World {
                 rest: j.restRotation ?? undefined,
                 yield: j.yieldForce < Infinity ? j.yieldForce : undefined,
                 breakBend: j.breakBend < Infinity ? j.breakBend : undefined,
+              })),
+            ),
+          );
+        }
+        if (hinges.length) {
+          placed(
+            hinges,
+            this.solver.appendHinges(
+              hinges.map((j) => ({
+                a: j.a.index,
+                b: j.b.index,
+                rA: j.anchorA,
+                rB: j.anchorB,
+                axis: j.axisA!,
+                rest: j.restRotation!,
+                fracture: j.breakForce,
+                linear: j.breakOnPull,
+                lower: j.limits![0],
+                upper: j.limits![1],
+                motor: j.motor ? { speed: j.motor.speed, maxTorque: j.motor.maxTorque } : undefined,
               })),
             ),
           );
@@ -2700,7 +2893,7 @@ export class World {
     this.readingWrites = writes;
     const step = this.readingStep = this.steps;
     // Joints whose state changes by itself (they break, they bend), or that were asked for
-    const watched = this.jointsWanted || [...this.joints].some((j) => j.breakable || j.yieldForce < Infinity);
+    const watched = this.jointsWanted || [...this.joints].some((j) => j.breakable || j.yieldForce < Infinity || j.type === 'hinge');
     this.jointsWanted = false;
     // The joints this readback holds the records of: those placed by now
     const placed = this.placements;
@@ -2742,12 +2935,14 @@ export class World {
         // A broken joint's penalties are zeroed (wgsl-solve.ts dualJoint): let it go properly
         const broken: Joint[] = [];
         const state: JointState = { linear: 0, angular: 0, broken: false, rest: [0, 0, 0, 1], bend: 0 };
+        const hinge: HingeState = { angle: 0, angularVelocity: 0, atLimit: false, motorTorque: 0 };
         // Of the joints still in the world: one removed meanwhile is gone, and one placed after the
         // readback began may hold the slot of a joint that was removed: not its record to judge by
         for (const j of this.joints) {
           if (j.type === 'spring' || j.placed > placed) continue;
           decodeJoint(joints, j.slot, state);
           j.update(state);
+          if (j.type === 'hinge') j.updateHinge(decodeHinge(joints, j.slot, hinge));
           if (state.broken && j.breakable) broken.push(j);
         }
         if (broken.length) {
