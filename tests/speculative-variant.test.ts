@@ -1,0 +1,171 @@
+// Speculative particle contacts (STE-3655, D2-5, docs/SKELETON_COUPLING_DESIGN.md §3.4) on a recording fake
+// device (the pattern of tests/capsule-variant.test.ts; no GPU, no shader compilation):
+//   - a World or solver that never sets particleContactDistance (or sets it to 0) makes, writes, compiles
+//     and dispatches exactly what origin/main (caf203c) did: SHA-256 fingerprints of the whole recorded log
+//     of particle scenarios with capsules, kinematic proxies, targets and pins, taken there before any
+//     speculative code existed;
+//   - the speculative broadphase and contacts variants are compiled only when the distance is set above 0
+//     in a solver with particles, carry the distance in Params.up.w, pad the grid cells, and add no binding;
+//   - what the option refuses.
+// GPU behaviour is in tests-gpu/speculative-particles.gpu.test.ts.
+
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { test } from 'node:test';
+import { GpuSolver3D } from '../src/avbd3d/gpu/solver.ts';
+import { Particle, Rigid } from '../src/avbd3d/ref/body.ts';
+import { Capsule } from '../src/avbd3d/ref/capsule.ts';
+import { Solver } from '../src/avbd3d/ref/solver.ts';
+import { World, type WorldOptions } from '../src/lib/world.ts';
+
+type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
+
+const g = globalThis as Any;
+g.GPUBufferUsage ??= { MAP_READ: 1, MAP_WRITE: 2, COPY_SRC: 4, COPY_DST: 8, INDEX: 16, VERTEX: 32, UNIFORM: 64, STORAGE: 128, INDIRECT: 256, QUERY_RESOLVE: 512 };
+g.GPUShaderStage ??= { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
+g.GPUMapMode ??= { READ: 1, WRITE: 2 };
+
+const LIMITS = { maxBufferSize: 2 ** 30, maxStorageBufferBindingSize: 2 ** 30, maxComputeWorkgroupsPerDimension: 65535, minUniformBufferOffsetAlignment: 256, maxUniformBufferBindingSize: 65536 };
+const sha = (text: string): string => createHash('sha256').update(text).digest('hex');
+
+/** Logs every buffer, write (with its bytes), module, layout, pipeline, bind group, clear and dispatch. */
+function fakeDevice(storage = 8) {
+  const log: string[] = [];
+  const modules: string[] = [];
+  const writes: { label: string; offset: number; bytes: Uint8Array }[] = [];
+  const bytes = (data: Any, dOff = 0, size?: number) => {
+    const unit = ArrayBuffer.isView(data) ? (data as Any).BYTES_PER_ELEMENT ?? 1 : 1;
+    const u = ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : new Uint8Array(data);
+    return u.slice(dOff * unit, size === undefined ? undefined : (dOff + size) * unit);
+  };
+  const pass = {
+    setPipeline: (p: Any) => log.push(`pipe ${p.entryPoint}`),
+    setBindGroup: (i: number) => log.push(`group ${i}`),
+    dispatchWorkgroups: (x: number, y?: number) => log.push(`d ${x}${y === undefined ? '' : ` ${y}`}`),
+    dispatchWorkgroupsIndirect: (_b: unknown, o: number) => log.push(`i ${o}`),
+    writeTimestamp() {},
+    end() {},
+  };
+  const device: Any = {
+    limits: { maxStorageBuffersPerShaderStage: storage, ...LIMITS },
+    features: new Set<string>(),
+    lost: new Promise(() => undefined),
+    queue: {
+      writeBuffer(b: Any, off: number, data: Any, dOff?: number, size?: number) {
+        const written = bytes(data, dOff, size);
+        writes.push({ label: b.label, offset: off, bytes: written });
+        log.push(`w ${b.label} @${off} ${[...written].join(',')}`);
+      },
+      submit() {},
+      onSubmittedWorkDone: () => Promise.resolve(),
+    },
+    createBuffer(d: GPUBufferDescriptor) {
+      log.push(`buf ${d.label} ${d.size} ${d.usage}`);
+      return { label: d.label ?? '', size: d.size, usage: d.usage, destroy() {}, getMappedRange: () => new ArrayBuffer(d.size), unmap() {}, mapAsync: () => new Promise(() => undefined) };
+    },
+    createBindGroupLayout: (d: Any) => (log.push(`layout ${d.label} ${JSON.stringify(d.entries)}`), { label: d.label ?? '', entries: [...d.entries] }),
+    createPipelineLayout: (d: Any) => ({ bindGroupLayouts: [...d.bindGroupLayouts] }),
+    createShaderModule: (d: Any) => (log.push(`module ${d.code}`), modules.push(d.code), { code: d.code }),
+    createComputePipeline: (d: Any) => {
+      log.push(`pipeline ${d.label} ${d.compute.entryPoint}`);
+      return { label: d.label, entryPoint: d.compute.entryPoint, module: d.compute.module, getBindGroupLayout: () => ({}) };
+    },
+    createBindGroup: (d: Any) => (log.push(`bind ${d.label ?? ''}`), {}),
+    createQuerySet: () => ({ destroy() {} }),
+    createCommandEncoder: () => ({
+      clearBuffer: (b: Any, o?: number, s?: number) => log.push(`clear ${b.label} ${o} ${s}`),
+      copyBufferToBuffer() {},
+      resolveQuerySet() {},
+      finish: () => ({}),
+      beginComputePass: (d: Any) => (log.push(`begin ${d?.label}`), pass),
+    }),
+    pushErrorScope() {},
+    popErrorScope: () => Promise.resolve(null),
+  };
+  return { device: device as GPUDevice, log, modules, writes };
+}
+
+/** A 4 x 4 sheet in the x-y plane at z, 5 cm apart, flat x, y, z. */
+const sheet = (z: number) => {
+  const out: number[] = [];
+  for (let j = 0; j < 4; j++) for (let i = 0; i < 4; i++) out.push(i * 0.05, 1 + j * 0.05, z);
+  return out;
+};
+
+/**
+ * A particle World's life with fast proxies and no speculative distance: a ground box, a fixed capsule
+ * driven by a target, a fixed box moved by moveTo, a hanging sheet with distance constraints and a pinned
+ * row, sweeps through it at 3 m/s, reusing and plain steps, a removal and a reuse of its slot.
+ */
+async function sweptSheetWorld(storage: number, extra: Partial<WorldOptions>) {
+  const f = fakeDevice(storage);
+  const world = await World.create({ device: f.device, maxBodies: 32, maxParticles: 64, maxTargets: 4, ...extra });
+  world.addBox({ size: [10, 1, 10], position: [0, -0.5, 0], fixed: true });
+  const capsule = world.addCapsule({ radius: 0.04, halfLength: 0.15, position: [0.075, 1.075, -0.5], fixed: true })!;
+  const paddle = world.addBox({ size: [0.1, 0.4, 0.1], position: [0.075, 1.075, 0.5], fixed: true })!;
+  const target = world.addTarget({ position: [0.075, 1.075, -0.5] })!;
+  target.drive(capsule);
+  const set = world.addParticles({ positions: sheet(0), radius: 0.01 })!;
+  const edges: [number, number][] = [];
+  for (let j = 0; j < 4; j++) for (let i = 0; i < 4; i++) {
+    if (i < 3) edges.push([4 * j + i, 4 * j + i + 1]);
+    if (j < 3) edges.push([4 * j + i, 4 * j + i + 4]);
+  }
+  world.addDistanceConstraints(set, edges, { stiffness: 'hard' });
+  const hook = world.addTarget({ position: [0, 1.15, 0] })!;
+  world.attach(set, [12, 13, 14, 15], hook, { stiffness: 'pin' });
+  world.step();
+  for (let k = 1; k <= 4; k++) {
+    target.set({ position: [0.075, 1.075, -0.5 + 0.05 * k] });
+    paddle.moveTo([0.075, 1.075, 0.5 - 0.05 * k]);
+    world.update(1 / 60);
+  }
+  world.update(3 / 60);
+  world.step({ reuseManifolds: true });
+  paddle.remove();
+  world.addBox({ size: [0.1, 0.1, 0.1], position: [0, 2, 0] });
+  world.update(2 / 60);
+  world.destroy();
+  return f;
+}
+
+/** The same through the solver alone: a reference scene (z-up) with a capsule, a box, a sphere and particles. */
+function sweptSheetSolver(storage: number) {
+  const f = fakeDevice(storage);
+  const ref = new Solver();
+  new Rigid(ref, [10, 10, 1], 0, 0.5, [0, 0, -0.5]);
+  new Capsule(ref, 0.04, 0.15, 0, 0.5, [0, -0.3, 1]);
+  new Rigid(ref, [0.1, 0.1, 0.4], 0, 0.5, [0, 0.3, 1]);
+  new Rigid(ref, [0.2, 0.2, 0.2], 1, 0.5, [1, 0, 0.1]);
+  for (let i = 0; i < 8; i++) new Particle(ref, 0.01, 0.01, [i * 0.03, 0, 1], [0, 0, 0], 0.4);
+  const gpu = new GpuSolver3D(f.device, ref, { spatialSort: false });
+  for (let k = 0; k < 3; k++) gpu.step();
+  gpu.step({ reuseManifolds: true });
+  gpu.destroy();
+  return f;
+}
+
+const WORLDS: Record<string, [number, Partial<WorldOptions>]> = {
+  'swept sheet, 8 storage buffers': [8, {}],
+  'swept sheet, 9 storage buffers (native hulls)': [9, {}],
+};
+
+/** SHA-256 of each scenario's log joined by newlines, and its length, taken on origin/main at caf203c. */
+const MAIN_FINGERPRINTS: Record<string, [string, number]> = {
+  'swept sheet, 8 storage buffers': ['000fc6fc2c2f90114862881dd4836b35eb9eb57bd637fb6e578e42ba229817aa', 6677],
+  'swept sheet, 9 storage buffers (native hulls)': ['db79aefdd47263e14a5b96026c7fdfbd87cff5552c053681d200c447e94334ea', 6677],
+  'solver with particles, 8 storage buffers': ['250ab37285b12e7699cf474e1138389656478e222532d0cac3c78a15429436ea', 2382],
+};
+
+test('a World or solver without particleContactDistance makes, writes, compiles and dispatches what origin/main did', async () => {
+  const got: Record<string, [string, number]> = {};
+  for (const [name, [storage, extra]] of Object.entries(WORLDS)) {
+    const { log } = await sweptSheetWorld(storage, extra);
+    assert.deepEqual((await sweptSheetWorld(storage, extra)).log, log, `${name}: deterministic`);
+    got[name] = [sha(log.join('\n')), log.length];
+  }
+  const { log } = sweptSheetSolver(8);
+  assert.deepEqual(sweptSheetSolver(8).log, log, 'solver: deterministic');
+  got['solver with particles, 8 storage buffers'] = [sha(log.join('\n')), log.length];
+  for (const name of Object.keys(MAIN_FINGERPRINTS)) assert.deepEqual(got[name], MAIN_FINGERPRINTS[name], name);
+});
