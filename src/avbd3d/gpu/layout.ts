@@ -179,6 +179,37 @@ export const J_DIST_C0 = J_C0_LIN;
 export const J_DIST_REST = J_RA + 3;
 
 /**
+ * A hinge (STE-3336; ../ref/hinge.ts Hinge): the Joint record, its stride and its linear lanes
+ * unchanged (penLin, lamLin, c0Lin.xyz, rA.xyz, rB.xyz: the ball socket, as T_JOINT's), and the
+ * lanes a hinge never uses (it neither yields nor bends, and its step-start angular error is
+ * worked out from the bodies' step-start rotations) holding the free axis:
+ * - J_PEN_ANG xy, J_LAM_ANG xy: the two off-axis rows' penalties and multipliers; J_PEN_ANG + 3
+ *   their stiffness (BIG: hard); J_LAM_ANG + 3 the torque arm L, as a joint's
+ * - J_HINGE_LIMIT_PENALTY, J_HINGE_LIMIT_LAMBDA (penAng.z, lamAng.z): the limit row's; its force
+ *   counts with the off-axis rows' towards fracture
+ * - J_HINGE_MOTOR_LAMBDA (c0Lin.w), J_HINGE_MOTOR_PENALTY (c0Ang.x): the motor row's
+ * - J_HINGE_MOTOR_SPEED (c0Ang.y, rad/s), J_HINGE_MOTOR_MAX_TORQUE (c0Ang.z, N·m; 0: no motor)
+ * - J_HINGE_ANGLE (c0Ang.w): the hinge angle (rad, unwrapped: it counts turns) at the last iteration
+ * - J_HINGE_LOWER (rA.w), J_HINGE_UPPER (rB.w): the limits (rad, -BIG / BIG: none on that side)
+ * - J_REST: B's orientation in A's frame at angle 0 (rotB = rotA·rest there)
+ * - J_HINGE_AXIS (restStart.xyz): the axis in A's frame (unit); J_HINGE_ANGULAR_VELOCITY
+ *   (restStart.w): the angle's rate over the last step (rad/s)
+ * The motor's torque on B about the axis is -L·λ_motor; the limit acts while its λ is not 0.
+ */
+export const T_HINGE = 4;
+export const J_HINGE_LIMIT_PENALTY = J_PEN_ANG + 2;
+export const J_HINGE_LIMIT_LAMBDA = J_LAM_ANG + 2;
+export const J_HINGE_MOTOR_LAMBDA = J_C0_LIN + 3;
+export const J_HINGE_MOTOR_PENALTY = J_C0_ANG;
+export const J_HINGE_MOTOR_SPEED = J_C0_ANG + 1;
+export const J_HINGE_MOTOR_MAX_TORQUE = J_C0_ANG + 2;
+export const J_HINGE_ANGLE = J_C0_ANG + 3;
+export const J_HINGE_LOWER = J_RA + 3;
+export const J_HINGE_UPPER = J_RB + 3;
+export const J_HINGE_AXIS = J_REST_START;
+export const J_HINGE_ANGULAR_VELOCITY = J_REST_START + 3;
+
+/**
  * Kinematic targets (docs/DEFORMABLES_DESIGN.md §4, D1-6): one 16-float record per target, written
  * from outside the solver (GpuSolver3D.writeTargets, or a pass of the application's own on
  * buffers().targets) and read on the GPU only by applyTargets (./wgsl-targets.ts), before the
