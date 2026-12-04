@@ -4,6 +4,7 @@
 // identify each contact across frames for warm starting.
 
 import type { Rigid } from './body.ts';
+import { collideCapsule, isCapsule } from './capsule.ts';
 import {
   add3,
   addScaled3,
@@ -310,6 +311,8 @@ function buildEdgeContact(bodyA: Rigid, bodyB: Rigid, boxA: OBB, boxB: OBB, axis
  * A, then two tangents) and returns up to 8 contacts; empty when separated.
  */
 export function collide(bodyA: Rigid, bodyB: Rigid, basisOut: M3): RawContact[] {
+  // Capsules (./capsule.ts) are not in the demo; scenes without them never take this branch
+  if (isCapsule(bodyA) || isCapsule(bodyB)) return collideCapsule(bodyA, bodyB, basisOut);
   const boxA = makeOBB(bodyA);
   const boxB = makeOBB(bodyB);
   const delta = sub3(vec3(), boxB.center, boxA.center);
