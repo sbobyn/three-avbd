@@ -114,7 +114,9 @@ without tethers and 0.98 cm with.
 - **Cost.** Memory: one distance record (160 B) a tether, plus the solver's adjacency for it, which this does not
   count; one a free particle: the garment crowd's 148 a garment, 1.4 MiB of records at 64 figures, 14.4 MiB at
   640. Step time **was not measured cleanly**: in four attempts (the last after 60 s with no other GPU work) other
-  agents' GPU test suites ran beside it. The fastest of every recorded run (the JSON's
+  agents' GPU test suites ran beside it, and a fifth (later, on `ste-3653-one-prop`) was disturbed by a GPU user the
+  process check does not match (256 figures read 12.4 ms without tethers and 9.6 ms with; kept in the JSON's
+  `disturbedCost`). The fastest of every recorded run (the JSON's
   `costFastestOfDisturbedRuns`, garment crowd walking, two steps a frame): 64 / 256 / 640 figures 3.29 / 8.19 /
   20.73 ms without, 3.39 / 10.02 / 22.23 ms with one tether a particle (+3%, +22%, +7%), 3.41 / 9.16 / 23.21 ms with
   two (+4%, +12%, +12%). The 256 row's one-tether figure is above its two-tether one, so it is noise. An earlier
