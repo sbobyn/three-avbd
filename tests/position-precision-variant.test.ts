@@ -17,7 +17,7 @@ import { bendParticlesWGSL, bendSolveWGSL } from '../src/avbd3d/gpu/wgsl-bending
 import { makeParticleSolveWGSL } from '../src/avbd3d/gpu/wgsl-particles.ts';
 import { positionPrecisionParticlesWGSL, positionPrecisionWGSL } from '../src/avbd3d/gpu/wgsl-position-precision.ts';
 import { DIRECT_PRIMAL_WGSL, nativeSensorSolveWGSL, sensorProofSolveWGSL, solveBodyAuxWGSL, solveWGSL, solveWGSLFor } from '../src/avbd3d/gpu/wgsl-solve.ts';
-import { stabilityWGSL } from '../src/avbd3d/gpu/wgsl-stability.ts';
+import { stabilityParticlesWGSL, stabilityWGSL } from '../src/avbd3d/gpu/wgsl-stability.ts';
 import { Particle, Rigid } from '../src/avbd3d/ref/body.ts';
 import { QuadraticBending } from '../src/avbd3d/ref/bending.ts';
 import { Solver } from '../src/avbd3d/ref/solver.ts';
@@ -248,7 +248,8 @@ test('absent, positionPrecision turns compensated on with the first bending elem
 test('stability composes with the precision the first bending element turns on (STE-3702)', async () => {
   // Every solve module of a World with stability is its stability-less twin's through stabilityWGSL: before the
   // first bending element the f32 form (the update written, then read back), after it the compensated form (the
-  // update tested and scaled before anything is written); every other module is the same
+  // update tested and scaled before anything is written); every particle module its twin's through
+  // stabilityParticlesWGSL (STE-3703); every other module is the same
   const stability = { updateGuard: true, trustRegion: { rotation: 0.25, translation: 0.25 } };
   for (const positionPrecision of [undefined, 'f32'] as const) {
     const plain = await clothWorld(2e-3, positionPrecision);
@@ -256,6 +257,7 @@ test('stability composes with the precision the first bending element turns on (
     assert.equal(both.modules.length, plain.modules.length);
     let changed = 0;
     both.modules.forEach((m, k) => {
+      if (particleModule(plain.modules[k])) return assert.equal(m, stabilityParticlesWGSL(plain.modules[k], stability), `module ${k}`);
       if (!solveModule(plain.modules[k])) return assert.equal(m, plain.modules[k], `module ${k}`);
       assert.equal(m, stabilityWGSL(plain.modules[k], stability), `module ${k}`);
       changed++;
