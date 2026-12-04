@@ -1760,11 +1760,12 @@ export class World {
         return { mass: r.mass, moments: [r.moment[0], r.moment[1], r.moment[2]] };
       },
       joints: [...this.joints, ...this.pendingJoints],
-      worldJoints: this.worldJoints.size + this.pendingWorldJoints.length,
+      worldJoints: [...[...this.worldJoints].sort((x, y) => x.slot - y.slot), ...this.pendingWorldJoints],
       sets: [...this.liveSets],
       distances: [...this.distances, ...this.pendingDistances],
-      bends: this.bends.size + this.pendingBends.length,
-      aeros: this.aeros.size + this.pendingAeros.length,
+      bends: [...this.bends, ...this.pendingBends],
+      aeros: [...this.aeros, ...this.pendingAeros],
+      wind: this.wind,
       selfColliding: this.selfColliding.size,
       attachments: [...this.attachments, ...this.pendingAttachments],
       targets: [...this.targetSet],
@@ -3353,7 +3354,8 @@ export class World {
    * from where the particles are now (as the World knows them). The rest shape is flat: an element
    * added on a folded hinge pulls it flat (no curved rest yet). Opt-in: the World compiles the
    * bending variant of its solve, particle and topology modules at the first call. Placed at the
-   * next step. Opt-in `damping` (2026-12-04, STE-3653 D3-6): see BendingOptions.damping. Measured on
+   * next step. Opt-in `damping` (2026-12-04, STE-3653 D3-6): see BendingOptions.damping. Opt-in `weights`
+   * (STE-3733): the weights as given instead of from the particles (BendingOptions.weights). Measured on
    * the M4 Max only (docs/FINDINGS.md, STE-3653 D3-4, D3-6).
    */
   addBending(set: ParticleSet, quads: ArrayLike<number> | readonly (readonly [number, number, number, number])[], options: BendingOptions): BendingElements {
@@ -3375,9 +3377,23 @@ export class World {
     const damping = options.damping ?? 0;
     checkRayleighDamping(damping, what);
     for (const i of flat) this.checkParticle(set, i, what);
+    const count = flat.length / 4;
+    const given = options.weights;
+    if (given !== undefined) {
+      // The weights as given (STE-3733): K four per element, c one, each finite as f32
+      const shape = `${what}: weights are { K: four numbers per element, c: one per element }, each finite as f32, c above 0`;
+      if (given === null || typeof given !== 'object' || given.K == null || given.c == null || given.K.length !== 4 * count || given.c.length !== count) throw new TypeError(shape);
+      const K = Float32Array.from(given.K), c = Float32Array.from(given.c);
+      if (!K.every(Number.isFinite) || !c.every((x) => Number.isFinite(x) && x > 0) || !Array.from(given.K).every((x) => typeof x === 'number') || !Array.from(given.c).every((x) => typeof x === 'number')) throw new RangeError(shape);
+      for (let e = 0; e < count; e++) if (new Set(flat.slice(4 * e, 4 * e + 4)).size !== 4) throw new Error(`${what}: element ${e}: four different particles`);
+      this.solver.enableBending();
+      if (damping > 0) this.solver.enableDamping();
+      const bending = new BendingElements(this, set, Uint32Array.from(flat), K, c, stiffness, damping);
+      this.pendingBends.push(bending);
+      return bending;
+    }
     const positions = this.particleState(set, 'positions');
     const at = (i: number) => positions.subarray(3 * i, 3 * i + 3);
-    const count = flat.length / 4;
     const K = new Float32Array(4 * count);
     const c = new Float32Array(count);
     for (let e = 0; e < count; e++) {

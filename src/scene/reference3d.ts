@@ -13,7 +13,7 @@ import { SdfCollisionAdapter } from '../avbd3d/ref/sdf/adapter.ts';
 import { collisionParams, type CollisionParams } from '../avbd3d/ref/sdf/manifold.ts';
 import { AnalyticField, type AnalyticSpec, type Field } from '../avbd3d/ref/sdf/shapes.ts';
 import { hull, hullOf, isSail, isSphere, sail, sphere, type HullShape } from '../avbd3d/shapes.ts';
-import { gravityAlongZ, initialBodyCount, SCENE_SPEC_VERSION, sceneSpecVersion, worldFeaturesAlongZ, type BlockRef, type HingeSpec3D, type BodySpec3D, type ElementSpec, type FieldSpec, type ConstraintSpec3D, type HullSpec, type ParticleSpec, type Quat4, type SceneSpec3D, type SpawnSpec, type Vec3 } from './spec.ts';
+import { gravityAlongZ, initialBodyCount, SCENE_SPEC_VERSION, sceneSpecVersion, worldFeaturesAlongZ, type BlockRef, type HingeSpec3D, type BodySpec3D, type ElementSpec, type FieldSpec, type ConstraintSpec3D, type HullSpec, type ParticleSpec, type Quat4, type SceneSpec3D, type SpawnSpec, type TwoEndedElementSpec, type Vec3 } from './spec.ts';
 
 const v3 = (a: ArrayLike<number>): Vec3 => [a[0], a[1], a[2]];
 const q4 = (a: ArrayLike<number>): Quat4 => [a[0], a[1], a[2], a[3]];
@@ -335,7 +335,7 @@ function build(spec: SceneSpec3D, solver: Solver): Solver {
     }
   }
   const block = (r: BlockRef): Rigid => ('body' in r ? solver.bodies[r.body] : particles[r.particle]);
-  for (const e of spec.elements ?? []) {
+  for (const e of (spec.elements ?? []) as TwoEndedElementSpec[]) { // (bending and aero elements, version 4, were refused above)
     const [rA, rB] = e.anchors ?? [ZERO, ZERO];
     const a = e.blocks[0] && block(e.blocks[0]), b = block(e.blocks[1]);
     const t = e.target === undefined ? null : spec.targets![e.target];

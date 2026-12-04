@@ -11,7 +11,7 @@ import { Solver } from '../src/avbd3d/ref/solver.ts';
 import { avbdGpu3D, avbdReference3D, rapier3D } from '../src/harness/backend.ts';
 import { sceneDef } from '../src/harness/scenes.ts';
 import { specFromSolver3D, toReference3D } from '../src/scene/reference3d.ts';
-import { sceneHash, sceneSpecFromJSON, sceneSpecToJSON, validateSceneSpec, type ElementSpec, type SceneSpec3D } from '../src/scene/spec.ts';
+import { sceneHash, sceneSpecFromJSON, sceneSpecToJSON, validateSceneSpec, type ElementSpec, type SceneSpec3D, type TwoEndedElementSpec } from '../src/scene/spec.ts';
 
 const state = (s: Solver) => s.bodies.map((b) => [...b.positionLin, ...b.positionAng, ...b.velocityLin, ...b.velocityAng]);
 /** FNV-1a over the JSON text, to pin its bytes (key order included), which sceneHash does not. */
@@ -234,14 +234,16 @@ test('validation rejects what version 2 cannot read', () => {
     validateSceneSpec(s);
   };
   const element = (s: SceneSpec3D, i = 0) => s.elements![i] as unknown as Record<string, unknown>;
-  assert.throws(bad((s) => { s.elements![0].blocks[1] = { particle: 9 }; }), /elements\[0\]\.blocks\[1\] is not a body or particle index/);
-  assert.throws(bad((s) => { s.elements![0].blocks[0] = { body: 0 }; }), /blocks\[0\] is not a body or particle index/);
+  assert.throws(bad((s) => { (s.elements as TwoEndedElementSpec[])[0].blocks[1] = { particle: 9 }; }), /elements\[0\]\.blocks\[1\] is not a body or particle index/);
+  assert.throws(bad((s) => { (s.elements as TwoEndedElementSpec[])[0].blocks[0] = { body: 0 }; }), /blocks\[0\] is not a body or particle index/);
   assert.throws(bad((s) => { element(s).blocks = [{ particle: 0 }]; }), /needs 2 blocks/);
   assert.throws(bad((s) => { element(s).blocks = [{ particle: 0 }, { particle: 1 }, { particle: 2 }]; }), /needs 2 blocks/);
   assert.throws(bad((s) => { element(s).type = 'spring'; }), /elements\[0\]\.type spring is not an element type/);
-  for (const later of ['triangle', 'bending', 'strainLimit', 'tet', 'rod', 'muscle']) {
+  for (const later of ['triangle', 'strainLimit', 'tet', 'rod', 'muscle']) {
     assert.throws(bad((s) => { element(s).type = later; }), new RegExp(`type ${later} is not supported yet`));
   }
+  // (Bending and aero elements are version 4's since STE-3733's last slice: a version 2 spec cannot hold one)
+  for (const v4 of ['bending', 'aero']) assert.throws(bad((s) => { element(s).type = v4; }), new RegExp(`elements\\[0\\]\\.type \\(${v4}\\) need version 4`));
   assert.throws(bad((s) => { s.particles![2].mass = -1; }), /particles\[2\]\.mass must be at least 0/);
   assert.throws(bad((s) => { s.particles![2].radius = -0.1; }), /radius must be at least 0/);
   assert.throws(bad((s) => { s.version = 1 as 2; }), /particles, elements, materials, targets need version 2/);
@@ -250,10 +252,10 @@ test('validation rejects what version 2 cannot read', () => {
   assert.throws(bad((s) => { s.version = 3 as 2; }), /version 3/);
   assert.throws(bad((s) => { s.materials = []; }), /materials must be a non-empty array/);
   assert.throws(bad((s) => { element(s, 6).target = 1; }), /elements\[6\]\.target is not a target index/);
-  assert.throws(bad((s) => { s.elements![6].blocks[0] = { particle: 0 }; }), /has a target, so blocks\[0\] must be null/);
-  assert.throws(bad((s) => { s.elements![0].anchors = [[0, 0, 0.5], [0, 0, 0]]; }), /anchors\[0\] must be 0 on a particle/);
-  assert.throws(bad((s) => { s.elements![0].blocks = [{ particle: 1 }, { particle: 1 }]; }), /joins a block to itself/);
-  assert.throws(bad((s) => { s.elements![0].stiffness = -5; }), /stiffness must be null \(hard\) or at least 0/);
+  assert.throws(bad((s) => { (s.elements as TwoEndedElementSpec[])[6].blocks[0] = { particle: 0 }; }), /has a target, so blocks\[0\] must be null/);
+  assert.throws(bad((s) => { (s.elements as TwoEndedElementSpec[])[0].anchors = [[0, 0, 0.5], [0, 0, 0]]; }), /anchors\[0\] must be 0 on a particle/);
+  assert.throws(bad((s) => { (s.elements as TwoEndedElementSpec[])[0].blocks = [{ particle: 1 }, { particle: 1 }]; }), /joins a block to itself/);
+  assert.throws(bad((s) => { (s.elements as TwoEndedElementSpec[])[0].stiffness = -5; }), /stiffness must be null \(hard\) or at least 0/);
   assert.throws(bad((s) => { element(s).rest = Infinity; }), /not finite/);
   assert.throws(bad((s) => { s.bodies = [mixedSpec().bodies[1]]; s.spawns = [{ step: 3, first: 0, count: 1 }]; }), /spawns in a scene with particles/);
   assert.throws(bad((s) => { s.sdf = { fields: [], params: {} }; }), /particles in an SDF scene/);
@@ -277,7 +279,7 @@ test('the GPU backend refuses a version 2 spec\'s materials, Rapier all of it; t
   await assert.rejects(avbdGpu3D.create(chainSpec(), settings), /avbd-gpu-3d: materials are not supported through the scene spec yet/);
   await assert.rejects(avbdGpu3D.create({ ...chainSpec(), materials: undefined }, settings), /avbd-gpu-3d: needs a GPU device from the host/);
   const { materials: _m, targets: _t, ...noTargets } = chainSpec();
-  noTargets.elements = noTargets.elements!.filter((e) => e.target === undefined);
+  noTargets.elements = (noTargets.elements as TwoEndedElementSpec[]).filter((e) => e.target === undefined);
   await assert.rejects(avbdGpu3D.create(noTargets, settings), /avbd-gpu-3d: needs a GPU device from the host/);
   await assert.rejects(avbdGpu3D.create(mixedSpec(), settings), /avbd-gpu-3d: needs a GPU device from the host/);
   await assert.rejects(rapier3D.create(chainSpec(), settings), /rapier-3d: cannot represent particles, elements, materials or targets/);

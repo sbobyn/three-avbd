@@ -11,7 +11,7 @@
 import assert from 'node:assert/strict';
 import { createGpu, gpuTest } from './device.ts';
 import { rebuild } from '../examples/world-recovery.ts';
-import { World, type BodySpec3D, type SceneLoadOptions, type SceneSpec3D, type SceneWorld, type Vec3 } from '../src/lib/index.ts';
+import { World, type BodySpec3D, type Joint, type SceneLoadOptions, type SceneSpec3D, type SceneWorld, type Vec3 } from '../src/lib/index.ts';
 
 const DT = 1 / 60;
 const boxInertia = (m: number, [x, y, z]: Vec3): Vec3 => [m * (y * y + z * z) / 12, m * (x * x + z * z) / 12, m * (x * x + y * y) / 12];
@@ -66,7 +66,7 @@ gpuTest('describe: a stepped World describes from its readback, and describe →
     const p0 = 13 * first.bodies.length;
     assert.deepEqual(d1.particles![5].position, Array.from(state.subarray(p0 + 13 * 5, p0 + 13 * 5 + 3)));
     assert.ok(d1.bodies[4].position[0] > -3.5, 'the thrown box moved');
-    const broken = first.joints[1].broken;
+    const broken = (first.joints[1] as Joint).broken;
     assert.equal(d1.constraints.length, broken ? 1 : 2, 'a broken joint is left out');
     const second = await World.load(d1, options);
     try {
