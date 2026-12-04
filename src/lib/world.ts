@@ -138,15 +138,15 @@ export interface WorldOptions {
    * solved with the records that fit, so bodies can sink into or pass through each other until
    * storage grows, and contactStorage counts nothing (overflowSteps and heldSteps are null).
    * Storage is still sized from the bodies added and grown from readbacks either way.
-   * 'rewind' (the default on adaptive storage without sleep since 2026-12-04, lead decision, STE-3729):
+   * 'rewind' (the default on adaptive storage since 2026-12-04, lead decisions, STE-3729; with sleep too
+   * since the ste-3729-sleep-rewind-default branch):
    * a held step also gives back the colours and contacts it left for the next step, so a run with held
    * steps repeats bit for bit, and a held step's contact penalties and λ do not carry over (under
    * 'hold', which records fit a held step depends on thread timing, the run diverges from it on, and
    * in rare runs the penalties held steps ramp throw bodies out: docs/FINDINGS.md 2026-12-04). Its
    * counters report the held step's contact counts where they are exact and a bound otherwise.
-   * Refused with fixed storage; with sleep only when asked for. 'hold': the guard as it was before
-   * (bodies and joints restored only); the default with sleep;
-   * on fixed storage it counts, as true does. true: the default for the World's storage and sleep.
+   * Refused with fixed storage. 'hold': the guard as it was before (bodies and joints restored only);
+   * on fixed storage it counts, as true does. true: the default for the World's storage.
    */
   contactOverflowGuard?: boolean | 'hold' | 'rewind';
   /**
@@ -1638,8 +1638,8 @@ export class World {
       bodyBuffer: buffer, bodyCapacity: bodySlots(options.maxBodies, this.maxParticles), ...(fixed ? { fixed } : {}),
       ...(perBody ? { capacity: perBody } : {}),
       // An overflowing step is never silent: adaptive storage holds it until storage grows, fixed counts it (STE-3695)
-      // 'rewind' by default without sleep (2026-12-04, lead decision, STE-3729); a sleep World keeps 'hold'
-      ...(options.contactOverflowGuard === false ? {} : { overflowGuard: fixed ? 'count' as const : options.contactOverflowGuard === 'rewind' || (options.contactOverflowGuard !== 'hold' && sleep === null) ? 'rewind' as const : 'hold' as const }),
+      // 'rewind' by default on adaptive storage (2026-12-04, lead decisions, STE-3729: without sleep, then with it)
+      ...(options.contactOverflowGuard === false ? {} : { overflowGuard: fixed ? 'count' as const : options.contactOverflowGuard === 'hold' ? 'hold' as const : 'rewind' as const }),
       ...(this.maxParticles > 0 ? { maxParticles: this.maxParticles, distanceElements: true } : {}),
       ...(this.maxTargets > 0 ? { maxTargets: this.maxTargets } : {}),
       // A World made with sleep defaults to the direct primal (2026-12-04, lead decision; bit-identical, and
