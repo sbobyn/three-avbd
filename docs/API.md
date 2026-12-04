@@ -71,7 +71,7 @@ flowchart TD
   GeoBuf --> Walk["wgsl-mesh.ts BVH walk (WC-3)"]
   Solver --> GeoBuf
   Collision -. "first static mesh: routing broadphase (WC-4)" .-> GeoPairs["Geometry pairs, top of the pair buffer"]
-  GeoPairs --> GeoContacts["geometryContacts: walk + sphere/particle-triangle, staging buffer"]
+  GeoPairs --> GeoContacts["geometryContacts: walk + sphere/particle-triangle (+ capsule-triangle variant, WC-5), staging buffer"]
   Walk --> GeoContacts
   GeoContacts --> Emit["emitStaged on the contacts layout: manifolds, warm start"]
   Emit --> Guard
@@ -317,6 +317,18 @@ flowchart TD
   do not collide with meshes yet (one warning). A World without a mesh compiles, writes and dispatches what it
   did ([`tests/mesh-variant.test.ts`](../tests/mesh-variant.test.ts)); GPU cases 2-6 in
   [`tests-gpu/static-mesh.gpu.test.ts`](../tests-gpu/static-mesh.gpu.test.ts).
+- **Capsules against static meshes (WC-5, 2026-12-03, STE-3343, §1.3-§1.5; source branch `ste-3343-capsule-mesh`
+  on `main` at `4f90688`):** capsules collide with mesh triangles through a variant of `geometryContacts`,
+  [`makeGeometryContactsWGSL(true)`](../src/avbd3d/gpu/wgsl-geometry.ts) (`CAPSULE_TRIANGLE_WGSL`,
+  `capsuleContacts`), compiled by `useGeometry` when the solver already has capsules or by
+  `useCapsuleNarrowphase` when the geometry path is already compiled; it replaces only the `geometryContacts`
+  pipeline, on the same 5-buffer layout. `closestSegmentParams` is shared with the capsule narrowphase
+  ([`wgsl-capsule.ts`](../src/avbd3d/gpu/wgsl-capsule.ts) `CLOSEST_SEGMENT_PARAMS_WGSL`, the capsule module's
+  text unchanged). Staged manifolds carry up to 2 points (the slot's two extreme points along the segment); keys
+  add `GEOMETRY_SECOND_END` (8) to the feature. `emitStaged`, the routing broadphase and the args kernels are
+  unchanged, and a mesh World without capsules compiles WC-4's modules byte for byte (SHA-256 pinned in
+  [`tests/mesh-variant.test.ts`](../tests/mesh-variant.test.ts)). GPU cases in
+  [`tests-gpu/capsule-mesh.gpu.test.ts`](../tests-gpu/capsule-mesh.gpu.test.ts).
 - **Rendering and observations:** [`BodyMesh`](../src/lib/mesh.ts) reads solver-backed
   storage with the same renderer/device; `ParticleMesh` and (D3-1, 2026-12-03) `ClothMesh` read
   the particle region's records the same way. Contact events and raycasts cross the asynchronous
@@ -2266,7 +2278,9 @@ bones.setMatrices(boneMatrices);                                  // each frame,
   Since STE-3696 (2026-12-03), opt-in `bodyFrameInertia` applies them about the capsule's own axes: it
   then rolls at 1.144 m/s² ([Body-frame inertia](#body-frame-inertia-opt-in--2026-12-03-ste-3696)).
 - **Pairs.** Capsule with box (face: two clipped ends; edge parallel within `|cos| > 0.99`: two;
-  else one point), sphere (one), particle (one), capsule (one, or up to three when nearly parallel).
+  else one point), sphere (one), particle (one), capsule (one, or up to three when nearly parallel), static mesh
+  (since WC-5, 2026-12-03: up to four manifolds of one or two points;
+  [Static meshes](#static-meshes-wc-4-2026-12-03-ste-3343)).
   Checked against the f64 reference and a closest-point oracle on 300 random pairs per kind
   (`tests-gpu/capsules.gpu.test.ts`). Capsule contacts are evaluated at the step-start rotation, like
   sphere contacts, and keep no sticking anchors.
@@ -2303,14 +2317,17 @@ level.shape;   // 'mesh'; level.fixed is true
 level.cook;    // { triangles, welded, degenerate, duplicate, boundaryEdges, activeEdges, depth, ... }
 ```
 
-- **What collides:** spheres and particles, against every triangle (face, edge and vertex regions; seams
-  between flat triangles never tilt a contact, so a ball rolls over a triangulated floor as over one box).
-  Boxes, hulls and capsules do **not** collide with meshes yet (WC-5, WC-6): adding one with a mesh warns once.
+- **What collides:** spheres, capsules (since WC-5, 2026-12-03, branch `ste-3343-capsule-mesh` on `main` at
+  `4f90688`) and particles, against every triangle (face, edge and vertex regions; seams between flat triangles
+  never tilt a contact, so a ball or a capsule rolls and slides over a triangulated floor as over one box). A
+  capsule lying on a face has two contacts (the ends of its part over the triangle), along an active edge it is
+  parallel to, two; else one; a capsule across many triangles keeps its two extreme points per normal.
+  Boxes and hulls do **not** collide with meshes yet (WC-6): adding a dynamic one with a mesh warns once.
   Raycasts hit meshes from both sides. Query snapshots refuse a World with a mesh (no query kernel yet).
   A ball can touch a mesh with up to four manifolds (one per normal); contact events still report one `begin`
   per pair and step.
-- **One-sided:** a sphere whose centre is behind a triangle by more than min(radius, 10 cm) passes through it,
-  and lands on its front if it rises past it; `doubleSided` collides from both sides.
+- **One-sided:** a sphere or capsule whose centre is behind a triangle by more than min(radius, 10 cm) passes
+  through it, and lands on its front if it rises past it; `doubleSided` collides from both sides.
 - **The body** is fixed and sits at the centre of the mesh's box (`level.position`), not at the geometry's own
   origin. `moveTo`, `setFixed`, `setSensor(true)` and the sensor and mass options throw; `remove()` frees its
   record.
@@ -2318,7 +2335,9 @@ level.cook;    // { triangles, welded, degenerate, duplicate, boundaryEdges, act
   collisions, a collision backend, custom contact shaders, a World with sensors, non-finite positions, no
   triangles left after cleaning, more than 2²¹ triangles.
 - **Cost:** the first mesh compiles four small modules and a staging buffer (288 B a geometry manifold, grown
-  like contact storage); a World that never adds one compiles, writes and dispatches exactly what it did.
+  like contact storage); a World that never adds one compiles, writes and dispatches exactly what it did. A mesh
+  and a capsule together compile one more module (the capsule variant of `geometryContacts`, either order); a
+  mesh World without capsules compiles exactly WC-4's.
   Measured on the M4 Max only: [FINDINGS](FINDINGS.md) "Static meshes".
 
 ### Compounds, CPU side (WC-9, 2026-12-03, STE-3341)
