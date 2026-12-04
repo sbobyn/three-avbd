@@ -2,6 +2,108 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — Continuous collision, second slice: meshes, heightfields and compounds; the compounds page's losses are slow sinkers that CCD does not touch (STE-3343 WC-13)
+
+With `ccd` on, fast bodies now get speculative contacts against static meshes and heightfields, and dynamic
+compounds sweep as movers. Measured on the M4 Max only (Dawn/Metal), branch `ste-3343-wc13-ccd-geometry` from `main`
+at `578b71c`, merged with `main` at `e377947` (#233, hull parts in compounds). Code: `ccdGeometryWGSL` and
+`ccdEmitStagedWGSL` in [`wgsl-ccd.ts`](../src/avbd3d/gpu/wgsl-ccd.ts); tests:
+[`tests-gpu/ccd-geometry.gpu.test.ts`](../tests-gpu/ccd-geometry.gpu.test.ts) (bounds stated in its header before the
+first run, with two corrections after it) and [`tests/ccd-variant.test.ts`](../tests/ccd-variant.test.ts).
+
+**What it is.**
+- **Per triangle.** A mover's pad against a triangle is its approach along the triangle's normal (on the centre's
+  side of a double-sided one) plus its turn, and only when its swept bounding sphere reaches the triangle. Padding
+  by the whole sweep length deflected bodies passing an edge, as in WC-12.
+- **Spheres and capsules** grow by the pad; depth and points stay on their true surfaces.
+- **Boxes and hulls** keep the triangle face's points within the pad of its plane. Clear of the plane, they meet
+  the face only, with no SAT: the plane is a separating axis, so SAT would find nothing. The triangle is clipped
+  where the sweep meets its plane; clipping at the start position missed the face on slopes.
+- **The triangle walks** (mesh BVH and heightfield cells) follow the sweep, from the start box to the end box.
+  Growing the walk the same way in every direction reached the 64-triangle cap at 50 m/s.
+- **Compounds.** A dynamic compound is a mover. Its children do as bodies of their shape against meshes and
+  heightfields. Against a fixed body, a sphere or capsule part of the mover grows, or else the fixed piece it meets.
+  Since #233, a hull part against a fixed hull part gets no pad, as hull against hull in WC-12.
+- **Text rewrites as before.** Without `ccd` every module is unchanged. The 82 `geometryContacts` and the
+  `emitStaged` compositions rewrite with every anchor matched exactly once, and compile on Dawn. The CCD text pin
+  was retaken once, for `ccdMover` counting dynamic compounds (the diff checked).
+
+**Bullets against static meshes** (sphere r 5 cm, box 10 cm, capsule r 5 cm and half segment 10 cm, hull cube
+10 cm; 50, 100 and 200 m/s; three phases):
+- Walls: one-sided, double-sided from either side, and closed (a 2 cm box of triangles facing out).
+- **Without CCD:** every shot passes.
+- **With CCD:** none crosses. The deepest point is 10.00 mm, the margin, in all 144 shots. None leaves the wall
+  faster than 0.31 m/s (a capsule at 50 m/s).
+- **Misses past the wall's edge** (clearances 1, 3 and 10 cm, one- and double-sided): 0.000° deflection, 100.00% of
+  the speed kept.
+
+**Bullets onto a hilly heightfield** (33² samples, 8 m, hills of 0.3 m), the same bodies and speeds:
+- **Without CCD:** 31 of 36 end under it. The other 5 were at 50 and 100 m/s and were caught discretely: their last
+  step above the ground left them within reach of it.
+- **With CCD:** boxes, hulls and capsules stay at least 37 mm over the ground. Spheres at 200 m/s, phases 0.5 and
+  0.9, had their centres 20 and 38 mm under the ground, then came back over it by the end (27 and 19 mm).
+- **Why the spheres sink.** The impact on a slope turns the speed along it, 22-30 m/s here: AVBD has no
+  restitution. In that same step the sphere slides 0.4-0.5 m past the triangles found for its vertical sweep and
+  into the hill's curve. The next step's sweep includes the slide and holds it.
+- **This is the discrete step along a curved surface, not a missed sweep.** Bodies set sliding at 20-30 m/s over
+  the same hills sink without any impact:
+  - Without CCD, a sphere's centre came within 6 mm of the smooth hills' surface at 30 m/s (44 mm deep), and a box's centre went
+    76 mm under it.
+  - With CCD the sphere at 30 m/s was the same, 6 mm over, and the box stayed 45 mm over.
+
+**Compounds** (a seat on two thin capsule legs, two crossed thin boxes, a dumbbell, two hull parts) at 10, 30 and
+100 m/s:
+
+| wall | without CCD | with CCD |
+|---|---|---|
+| fixed box, 2 cm | 10 of 12 pass | none passes; centres at least 74 mm short |
+| one-sided mesh | 10 of 12 pass | none passes; centres at least 42 mm short |
+
+**The compounds page's chairs and tables** dropped upright onto its 257² terrain (32 per run; lost: a part more
+than 20 cm under the ground):
+
+| speed | without CCD | with CCD |
+|---|---|---|
+| none (dropped 1.2 m, about 4.9 m/s at landing) | deepest part 97 mm | the same |
+| 10 m/s | deepest 186 mm, none lost | deepest 66 mm, none lost |
+| 20 m/s | 19 lost | deepest 63 mm, none lost |
+| 40 m/s | 25 lost | deepest 57 mm, none lost |
+
+The 57-66 mm comes 20 or more steps after the landing, as the landed compound settles. A pour with no speed
+reaches 97 mm, so that depth is deep-contact recovery, not a pass.
+
+**The compounds page's own pour** (`tests-gpu/compounds-page.gpu.test.ts` criteria; `ccd: true`, 4.8 m/s at 1/60):
+
+| pour | without CCD | with CCD |
+|---|---|---|
+| 2,000 for 10 s | 1 lost (two runs) | 0 lost (two runs) |
+| 10,000 for 3 s | 2 and 3 lost | 3 and 4 lost |
+
+- **CCD does not remove these losses.** Read every 5 steps, every lost compound, with or without CCD, was sinking at
+  0.1-4.2 m/s when it went under: below the 4.8 m/s threshold, and pressed by the pile. They are deep-contact
+  recovery (STE-3702), not tunnelling.
+- The counts move by one or two between runs of the same pour, which is chaotic.
+- So `ccd` stays off in the page's scene (`examples/compounds-scene.ts`), and its bound of 1 in 1,000 stays.
+
+**The tablecloth's flung props** (16 tables, fast pull, 3 s, a scratch copy of `scripts/tablecloth.ts` with `ccd`
+set), re-measured on `main` at `e377947`:
+
+| | without CCD | `ccd: true` (9.6 m/s at 1/120) | `minSpeed` 2 |
+|---|---|---|---|
+| props through the floor at the end | 8 | 7 | 3 |
+| props ever more than 12 mm into the floor | 26 | 26 | 15 |
+
+- The tablecloth has no meshes, heightfields or compounds (its floor and tables are fixed boxes), so slice 2 does
+  not change it. The without-CCD count moved from WC-12's 4 to 8 with `main` since.
+- At 1/120, `ccd: true` uses 9.6 m/s, above most props' speeds. `minSpeed` 2 is what helps, as in WC-12.
+- The remaining sinkers are spinning cups and bowls, a contact stability case (STE-3702), as WC-12 found.
+  "The flung props no longer pass through the floor" is still not met.
+
+COST_PLACEHOLDER
+
+**Not covered:** hull against hull (and hull part against fixed hull part), rotation beyond the `|ω|·r·dt` pad, and
+two dynamic bodies.
+
 ## 2026-12-04 — Compound hull parts: they collide as native hulls do, on 8 storage buffers too (STE-3343 WC-10)
 
 `addCompound` takes `{ shape: 'hull', hull }` parts. A hull part collides through the native hull narrowphase

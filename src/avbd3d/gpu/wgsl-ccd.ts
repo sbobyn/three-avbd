@@ -26,11 +26,13 @@
 // Meshes, heightfields and compounds (WC-13 slice 2, ccdGeometryWGSL): the geometryContacts module's sweeping
 // bodies (dynamic compounds sweep too, from then on) are padded per triangle by their approach along its normal
 // (on the centre's side of a double-sided one) plus their turn, when their swept bounding sphere comes within
-// reach of it (ccdTriPad): spheres and capsules grow by it (their points stay on their own surfaces); a box or
-// hull keeps the triangle face's points within it of the plane, and clear of the plane meets the face only (the
-// plane separates them), clipped where its sweep meets the plane. A compound's children do as bodies of their shape against meshes; against a
-// fixed body (compoundContacts) a round piece of the mover grows, else the fixed piece it meets, as above. Every
-// such manifold is staged speculative (header bit 0), and emitStaged pins no static-friction anchors for them.
+// reach of it (ccdTriPad). Spheres and capsules grow by it (their points stay on their own surfaces). A box or
+// hull keeps the triangle face's points within it of the plane; clear of the plane it meets the face only (the
+// plane separates them), clipped where its sweep meets the plane. The triangle walks follow the sweep. A
+// compound's children do as bodies of their shape against meshes. Against a fixed body (compoundContacts) a
+// round piece of the mover grows, else the fixed piece it meets, unless that is a hull part (two hull pieces get
+// no pad). Every such manifold is staged speculative (header bit 0), and emitStaged pins no static-friction
+// anchors for them.
 //
 // Not covered: two dynamic bodies, hull against hull, and rotation (the sweep is the centre's).
 

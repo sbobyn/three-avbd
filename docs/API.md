@@ -252,6 +252,10 @@ flowchart TD
   solver or World without it compiles what it did (the module pins above pass unedited; checked again against `main`
   at `ba29914` on every module of 16 fake-device World scenarios; `tests/ccd-variant.test.ts`;
   [Continuous collision](#continuous-collision-first-slice-wc-12-2026-12-04-ste-3343)).
+  Since WC-13 slice 2 (2026-12-04, source branch `ste-3343-wc13-ccd-geometry` from `main` at `578b71c`, merged with
+  `e377947`) `useCcd` also remakes `geometryContacts` and `emitStaged`, when the World has them, through
+  `ccdGeometryWGSL` and `ccdEmitStagedWGSL`: meshes, heightfields and compounds get the same speculative contacts,
+  and dynamic compounds sweep. Without `ccd` both compile what they did.
   Since STE-3723 (2026-12-04, source branch `ste-3723-particle-margin` from `main` at `3bea34a`) opt-in
   `particleMarginFraction` (`GpuSolverOptions`, `WorldOptions`; particle solvers only) makes `CollisionStage3D` pass
   every contacts module it compiles (after `hullVertexContactsWGSL`) and both `emitStaged` variants through
@@ -579,7 +583,7 @@ flowchart TD
     Cc --> Sv3
     G3 -->|"particleContactDistance > 0"| Cs[broadphase and contacts:<br/>speculative particle variants;<br/>distance in Params.up.w]
     Cs --> Sv3
-    G3 -->|"ccdMinSpeed > 0"| Cd[broadphase and contacts:<br/>CCD rewrites, wgsl-ccd.ts;<br/>threshold in Params.fineGrid.w]
+    G3 -->|"ccdMinSpeed > 0"| Cd[broadphase, contacts, geometryContacts<br/>and emitStaged: CCD rewrites, wgsl-ccd.ts;<br/>threshold in Params.fineGrid.w]
     Cd --> Sv3
     G3 -->|"distance code from the reference"| M3[solve module:<br/>none, particles or rigid]
     M3 --> Sv3
@@ -597,7 +601,8 @@ flowchart TD
   D1-6 branch (STE-3654) with its two passes, 2026-12-03. The capsule node: `main` at `46a00a8` plus
   the `ste-3340-capsule` branch (STE-3340), 2026-12-03. The speculative node: `main` at `caf203c` plus
   the `ste-3655-speculative-contacts` branch (STE-3655, D2-5), 2026-12-03. The CCD node: `main` at `bff294c` plus
-  the `ste-3343-wc12-speculative` branch (STE-3343 WC-12), 2026-12-04.
+  the `ste-3343-wc12-speculative` branch (STE-3343 WC-12), 2026-12-04; its geometryContacts and emitStaged: `main`
+  at `e377947` plus the `ste-3343-wc13-ccd-geometry` branch (STE-3343 WC-13 slice 2), 2026-12-04.
 - **One `SceneSpec`** (plain data, hashed, dimension-tagged) replaces the separate reference,
   bench, comparison and SDF scene registries. 2D and 3D both use it.
 - **One backend contract** in the harness replaces the comparison `Adapter`. Revised
@@ -3596,18 +3601,32 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
   - The contact stores its true gap and pushes only once the step closes it, as speculative particle contacts do.
   - Bullets at 50-200 m/s stop at the wall's margin. Bodies passing a wall's edge are not deflected.
 - **Which pairs.**
-  - Movers: a dynamic box, sail, sphere, capsule or hull.
-  - Against: fixed (or kinematic) boxes, spheres, capsules and hulls, including floors and walls.
+  - Movers: a dynamic box, sail, sphere, capsule or hull, and since WC-13 slice 2 a dynamic compound.
+  - Against: fixed (or kinematic) boxes, spheres, capsules and hulls, including floors and walls, and since WC-13
+    slice 2 static meshes (one-sided, double-sided, closed), heightfields and fixed compounds.
   - Not covered:
-    - hull against hull;
-    - static meshes and heightfields (WC-13);
+    - hull against hull (a hull body against a fixed hull, and a compound's hull part against a fixed hull part);
     - two dynamic bodies;
     - particles (see [Speculative particle contacts](#speculative-particle-contacts-d2-5-2026-12-03-ste-3655));
     - rotation within the step beyond a pad of `|ω|·r·dt` (a flat or long body turning through a surface).
   - Fast bodies still collide with each other as before, discretely.
-  - **Compounds are ignored.** A dynamic compound is never a mover, and a fixed compound, like a mesh or a
-    heightfield, collides through the geometry path, which this slice does not pad. Neither is refused: those pairs
-    stay discrete.
+- **Meshes, heightfields and compounds** (WC-13 slice 2, 2026-12-04; branch `ste-3343-wc13-ccd-geometry` from `main`
+  at `578b71c`, merged with `main` at `e377947`; `ccdGeometryWGSL` and `ccdEmitStagedWGSL` in
+  [`wgsl-ccd.ts`](../src/avbd3d/gpu/wgsl-ccd.ts); tests in
+  [`tests-gpu/ccd-geometry.gpu.test.ts`](../tests-gpu/ccd-geometry.gpu.test.ts)).
+  - `CollisionStage3D.useCcd` also remakes the `geometryContacts` and `emitStaged` modules (when the World has
+    meshes, heightfields or compounds) through the two rewrites. Without `ccd` they compile what they did.
+  - Each triangle a mover's swept bounding sphere can reach gets a pad: the mover's approach along the triangle's
+    normal (on the centre's side of a double-sided triangle) plus its turn. Spheres and capsules grow by it. A box
+    or hull keeps the triangle face's points within the pad of its plane, clipped where its sweep meets the plane.
+    The triangle walks (BVH and heightfield cells) follow the sweep.
+  - A compound's children do the same against meshes and heightfields. Against a fixed body, a sphere or capsule
+    part of the mover grows, or else the fixed piece it meets; a hull part against a fixed hull part gets no pad.
+  - Measured on the M4 Max (FINDINGS 2026-12-04 "Continuous collision, second slice"): bullets of 5-10 cm at
+    50-200 m/s stop at one-sided, double-sided and closed mesh walls at the 10 mm margin, and none passes the hilly
+    heightfield; thin compounds at 10-100 m/s stop at box and mesh walls.
+  - On a slope, the step after a fast impact turns the speed along the surface, and the body can sink up to about
+    its radius into a curved surface in that step before the next step's sweep holds it (FINDINGS).
 - **With `particleMarginFraction`** (STE-3723): the two compose.
   - `CollisionStage3D.contactsCode` applies the CCD rewrite first, then the hull vertex fallback, then the margin
     rewrite over both. The other order cannot work, because CCD's anchors hold the margin expression the margin
@@ -3633,6 +3652,7 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
     conservative: the fine level often reports it with nothing there.
   - Large fixed bodies (floors, walls, slabs) are tested against every body, so they need no walk.
 - **Contacts read back and events.**
+  - Speculative manifolds from meshes, heightfields and compounds are read back like the others.
   - An open contact stores `c0x = (gap + margin)/(1 − α)` and has `lam` 0. `readContactList` returns it like a
     touching contact.
   - Contact events count any manifold as touching. With CCD, a fast body's begin event comes one step early, from the
