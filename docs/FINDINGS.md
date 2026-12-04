@@ -2,6 +2,56 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — The rewinding overflow guard with sleep (STE-3729)
+
+Source: branch `ste-3729-rewind-sleep`, stacked on `ste-3729-rewind-default` (from `main` at `587bd24`). M4 Max,
+Dawn/Metal only. `GpuSolver3D` and `World.create` now take `overflowGuard` / `contactOverflowGuard: 'rewind'` with
+sleep instead of refusing it. **A sleep World's default stays `'hold'`**: that is the lead's decision to make, and
+`'hold'` compiles exactly the text it did (`tests/sleeping-gpu-host.test.ts`).
+
+**What stopped it.** The sleep stage runs passes at the step's start (wakes, and parked records put back after last
+step's list) and at its end, after the solve (island edges, the sleep criterion, parking). The start passes run before
+the guard saves its state, and the rewind copies last step's list with whatever they put back, so wakes during a held
+step already carried over. Nothing parks on a held step (the criterion is skipped there). Two end passes did not fit:
+
+1. A body that falls asleep at the end of step s keeps S_FELL through s + 1: its manifolds are still in s's list, which
+   s + 1 reads as last step's, so a wake then must not put its parked copies back beside them. `sleepInit` clears
+   S_FELL at the end of every step. When s + 1 is held and rewound, s + 2 again reads s's list, but S_FELL is gone, and a
+   wake at s + 2 duplicated every such manifold. Measured: 1,108 records listed when all fell asleep at s, 1,216 at the
+   wake (the 108 of the woken columns twice). Now S_FELL is kept through a held step under `'rewind'`.
+2. The island-edge pass runs on the held step's records after the rewind has replaced them with last step's. Its
+   indirect dispatch was sized from the held step's own manifold count (which depends on thread timing), so where that is
+   smaller than last step's count, which of last step's records it visits does too. Now the edge pass returns on a held
+   step under `'rewind'` (directly and indirectly dispatched). Its edges and wakes were last step's, already taken. The
+   test scene does not reach this case (its held count exceeds last step's); it is reasoned, not measured.
+
+Both are a line of WGSL in the sleep stage's end module, compiled only under `'rewind'`. No new buffer, binding or
+dispatch.
+
+**Measured** (`tests-gpu/overflow-rewind.gpu.test.ts`, indirect and direct sleep passes). 36 columns of three boxes and
+1,000 boxes apart fall asleep at step 30. At 31 the 1,000 are written as a dense block away from the columns, which
+overflows storage (held). At 32, still held, the columns are woken. Then grown, and 60 steps. Two runs each:
+
+| | `'rewind'` | `'hold'` |
+|---|---|---|
+| Steps held (after growth) | 3 (0) | 3 (0) |
+| Manifolds listed after s / at the wake | 1,108 / 1,108 | 1,108 / 8,340 (8,363 direct) |
+| Pose and velocity words differing between the two runs | 0 | 13,257 (13,225 direct) |
+| Sleep counts each step (woke/restored/dropped/asleep) | the same in both runs | the same in both runs |
+
+With the S_FELL keep removed, the test fails (1,216 against 1,108). With the edge-pass return removed, it passes.
+
+**Cost of making it the default for sleep Worlds.** The lead decides. What would change: every sleep World on adaptive
+storage gets `'rewind'`'s cost (a colour copy and a contact half copy on held steps, the saved colours, a five-binding
+group; nothing on steps that are not held, as measured for the non-sleep default), and its sleep end module takes the
+two lines. Re-recorded as the non-sleep flip did: the sleep World cases of `tests/sleeping-gpu-host.test.ts` (four
+compare a sleep World's log with others) and the sleep Worlds of `tests/aero.test.ts` and
+`tests/self-collision.test.ts`. The five GPU test files with sleep Worlds change only where a step is held. Estimate:
+half a day, most of it the re-recording and a no-held-step bench on large settled scenes (pile 100k and ragdoll pile,
+asleep).
+
+Limits: one machine; one scene with held steps around a wake; the edge-pass case is reasoned only.
+
 ## 2026-12-04 — The rewinding overflow guard by default, for Worlds without sleep (STE-3729)
 
 Source: branch `ste-3729-rewind-default` from `main` at `587bd24`. M4 Max, Dawn/Metal only; nothing measured on the M1
