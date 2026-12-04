@@ -905,9 +905,6 @@ function constraintStiffness(value: unknown, what: string, attachment: boolean):
 /** The solver's stiffness: Infinity for hard. */
 const stiffnessValue = (stiffness: number | 'hard'): number => (stiffness === 'hard' ? Infinity : stiffness);
 
-/** Dynamic shapes heightfields do not collide yet (WC-8: spheres, particles and capsules collide). */
-const passesThroughHeightfields = (shape: Body['shape']): boolean => shape === 'box' || shape === 'hull';
-
 const distanceBetween = (a: Vec3, b: Vec3): number => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 
 /** A pose checked and copied: position finite f32, rotation (default none) normalised. */
@@ -1874,8 +1871,8 @@ export class World {
    * `size` metres (row i along z, column j along x, centred on the heightfield's own origin, up +y), cells split
    * on the diagonal from sample (i, j) to (i + 1, j + 1), optional hole cells, stored once in the geometry
    * buffer as u16 quanta (or f32) with a hole bitset; no cook. A fixed body at its box's centre (the
-   * heightfield's own frame is placed by `position` and `rotation`). Spheres, capsules and particles collide with its
-   * triangles from above (one-sided, as a mesh's front), other shapes do not collide with it yet, raycasts hit
+   * heightfield's own frame is placed by `position` and `rotation`). Spheres, capsules, boxes, hulls and particles
+   * collide with its triangles from above (one-sided, as a mesh's front), raycasts hit
    * it (both sides) and query snapshots answer for it. Null when the world is full. Throws, changing nothing, on
    * a bad grid (rows or columns outside 2..1025, a heights length other than rows × columns, a non-finite height,
    * a holes length other than the cells, every cell a hole) and with SDF collisions, a collision backend,
@@ -1916,13 +1913,7 @@ export class World {
       if (!body) this.solver.freeGeometry(offset);
     }
     if (body && hf.promoted) this.warnOnce('heightfield-precision', `${what}: a height range of ${(65535 * HEIGHTFIELD_U16_QUANTUM).toFixed(3)} m or more quantises coarser than 1 mm in u16; stored as f32 (pass precision: 'u16' to keep the quanta)`);
-    if (body && this.slots.some((b) => b?.alive && !b.fixed && passesThroughHeightfields(b.shape))) this.warnHeightfieldShapes();
     return body;
-  }
-
-  /** Once: dynamic boxes, hulls and capsules pass through heightfields until their narrowphase lands (WC-5, WC-6, WC-8). */
-  private warnHeightfieldShapes(): void {
-    this.warnOnce('heightfield-shapes', 'addHeightfield: only spheres, capsules and particles collide with heightfields so far; dynamic boxes and hulls pass through them (docs/WORLD_COLLIDERS_DESIGN.md WC-8)');
   }
 
   /**
@@ -2065,7 +2056,6 @@ export class World {
     if (pin) this.hullPins.set(body, pin);
     if (this.free.length) this.free.pop();
     this.occupy(body);
-    if (!body.fixed && this.solver.hasHeightfields && passesThroughHeightfields(shape)) this.warnHeightfieldShapes();
     return body;
   }
 
