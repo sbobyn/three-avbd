@@ -49,6 +49,130 @@ saw). Nothing here is for the M1 or the GTX 1080.
   40k particles (3.85, 3.90, 5.13 ms); isolated-step GPU time at 40k 4.72 → 4.78 ms. The first limited
   element recompiles the solve and particle pipelines once.
 
+## 2026-12-03 — Ragdoll pile: capsule ragdolls by the thousand down a staircase, swept by an arm (STE-3697)
+
+`examples/ragdoll-pile-scene.ts` on the public `World` API: the capsule ragdoll of
+`examples/capsule-ragdolls-scene.ts` (11 bodies, 4 limited hinges, 6 swing-twist ball joints) stacked
+in one layer above a walled 10-step staircase and the floor past it, dropped with a small push each,
+then swept by a floor-level arm (a fixed box driven with `moveTo`, tip at 5 m/s) with corner blocks
+out of its reach. World defaults: dt 1/60, 10 iterations, no joint tuning. M4 Max, headless Dawn,
+Node 25; nothing measured on the M1 or GTX 1080. Bounds set before measuring
+(`tests-gpu/ragdoll-pile.gpu.test.ts`). The page was not viewed in a browser.
+
+**200 ragdolls** (2,200 bodies, 2,000 joints; 30 s dropped and settling, then 6 s of the arm; read
+every 5th step). The hinges' and swing-twist limits' figures are each joint's worst over the run.
+
+| | Settling (30 s) | Under the arm (6 s) | Bound |
+|---|---|---|---|
+| Worst anchor separation | 61.2 mm | 62.0 mm | 0.1 m |
+| Deepest body centre below the tread or floor under it | 19.4 mm | 7.6 mm | 0.1 m (fall-through guard) |
+| Hinges past a limit: max / 99th percentile / median | 18.4° / 13.6° / 5.0° | 12.3° / 6.9° / 0° | 30° |
+| Hinges more than 10° past | 65 of 800 | 2 of 800 | — |
+| Swing-twist limits past: max / 99th percentile / median | 9.9° / 8.1° / 0.9° | 18.2° / 6.4° / 0.3° | 30° |
+| Swing-twist limits more than 10° past | 0 of 1,200 | 3 of 1,200 | — |
+| Bodies faster than 0.1 over the 30th second | 1.09 % (fastest 6.2) | — | 2 % (fastest under 10) |
+| Contacts; steps overflowing / held | 3,304; 0 / 0 | 3,402; 0 / 0 | none lost |
+
+Every joint held, every body stayed finite and inside the walls, and the arm moved 521 bodies more than
+0.5 m in 6 s (bound: 5 %). "Drop again" puts every ragdoll back in the stack (highest pelvis within
+0.02 m of the stack top after one step) and they all fall again. The unsettled bodies are limbs resting
+on step edges, as on the capsule ragdoll scene (0.59–0.91 % there, at seed 0). At the control's
+largest count (4,000 ragdolls, 44,000 bodies, 4 s with the arm from 2 s, read every 20th step): worst
+separation 69 mm, deepest centre 13.6 mm below the surface, worst past a limit 20.5°, 65,305
+contacts, nothing overflowing, every joint holding.
+
+**Miss.** "No body below the floor" was first bounded as a body centre above y = 0. At 4,000 a
+landing forearm's centre went 5 mm below it: landing limbs sink up to about their radius into the floor
+or a step for a few steps (no continuous collision, and the contacts take out a little of the depth a
+step). The test now logs the depth below the surface under each body, with 0.1 m as the fall-through
+guard. The worst is above.
+
+**Joint tuning** (`joints: { alpha }`, scratch run, the same 200 ragdolls and seed). The page keeps the
+World defaults: α 0.8 tightens the hinges a little, but α 0.9 doubles the separation under the arm, and
+one seed is not enough to choose either.
+
+| `joints` | Hinges max / more than 10° past | Separation settling / swept | Moving at 30 s | Worst past a limit, swept |
+|---|---|---|---|---|
+| defaults | 18.4° / 65 | 61.1 / 62.0 mm | 1.09 % | 18.2° |
+| `{ alpha: 0.9 }` | 16.1° / 54 | 43.2 / 109.6 mm | 1.05 % | 24.7° |
+| `{ alpha: 0.8 }` | 14.8° / 37 | 34.7 / 31.7 mm | 0.95 % | 19.0° |
+
+**Scale** (`RAGDOLL_PILE_SCALE=1`: steps 11–30 timed while falling, 181–300 after landing with the arm
+sweeping; the GPU waited for every 10 steps; wall time a step, readbacks excluded). Three runs; the
+middle value, with the range where the runs disagree. No other GPU job was running at the start of any
+of them, but another worker's GPU test was by the end of the third. A fourth run alongside another
+worker's full GPU suite measured 2 to 5 times slower (200 ragdolls: 7.9 ms) and is not used.
+
+| Ragdolls | Bodies | Joints | Contacts | ms a step, landed with the arm | ms a step, falling | Steps overflowing / held |
+|---|---|---|---|---|---|---|
+| 1 | 11 | 10 | 16 | 0.91 | 1.11 | 0 / 0 |
+| 50 | 550 | 500 | 783 | 1.38 | 1.04 | 0 / 0 |
+| **200** (page default) | 2,200 | 2,000 | 3,045 | **1.66** | 1.18 | 0 / 0 |
+| 500 | 5,500 | 5,000 | 7,683 | 1.78 | 1.19 | 0 / 0 |
+| 1,000 | 11,000 | 10,000 | 15,707 | 2.28 | 1.27 | 0 / 0 |
+| 2,000 | 22,000 | 20,000 | 32,517 | 2.69 | 1.83 | 0 / 0 |
+| **4,000** (page maximum) | 44,000 | 40,000 | 66,220 | **4.43** (4.39–4.76) | 2.59 | 0 / 0 |
+| 8,000 | 88,000 | 80,000 | 131,439 | 8.27 (8.10–11.10) | 4.46 | 0 / 0 |
+| 12,000 (two runs) | 132,000 | 120,000 | 199,269 | 13.38–14.67 | 7.25–8.68 | 0 / 0 |
+| 16,000 | 176,000 | 160,000 | about 263,000 | 17.77 (16.41–88.50) | 10.17 | 1 / 1 (the two runs that logged it) |
+
+On this machine a step stays under 8.3 ms (two steps a 60 Hz frame, or one a 120 Hz frame) up to
+4,000 ragdolls with room to spare; 8,000 is at the line (two runs under, one at 11.1 ms). It stays
+under 16.6 ms up to 12,000; 16,000 is at it, and there one step's contacts overflowed the default
+storage and was held (no contact lost). The page starts at 200 (1.7 ms here) and offers 1 to 4,000,
+for older hardware; how far an M1 or a GTX 1080 goes is not measured.
+
+## 2026-12-03 — Hinge limit creep: the limit row stays in contact while it carries force (STE-3697)
+
+The swing-twist work (STE-3697, "swing-twist limits and capsule ragdolls" below) found a hinge's
+limit row letting a body light about the axis creep through it. Fixed in the reference `Hinge` and
+the GPU `T_HINGE` rows alike. M4 Max, Dawn, headless; other workers' GPU suites shared the GPU for
+most runs. Not measured on the M1 or GTX 1080. Bounds set before measuring.
+
+**The bug.** A 1 kg, 0.1 × 0.1 × 1 m rod hung from a fixed block, hinged about its own long axis
+(its moment there 1/50 of the others), spun into limits of ±0.5 rad with no gravity. Before: 6.8°
+past after 4 s at 2 rad/s and 22.1° at ±6 rad/s, creeping on at about 0.1 rad/s (reference and GPU
+alike; at 20 rad/s it held). A limit row clamped to zero stamped nothing, so with the rod pressed
+against the limit it acted in one iteration, released in the next, and the rod's inertia carried it
+a little further each time.
+
+**The fix.** While the row carries force (λ ≠ 0 as of the last dual update, so at the first
+iteration the warm-started λ) it stamps its stiffness even when its force clamps to zero, with no
+force, as a contact's clamped normal row and the swing-twist limit rows do. Bound: under 1° past
+over 4 s. Measured: reference 1.1e-5° at 2 rad/s, 2.2e-7° at ±6 rad/s (the rod rebounds at about
+1 % of its speed); GPU 0.000° at 2 and ±6 rad/s (read every 10th step). Single steps on the GPU from
+the reference's state at and after the impact: poses within 4.0e-8 (bound 2e-5). The existing
+parity scenes (pendulum, limit, motor, chain, seam) are unchanged within their bounds
+(`tests/hinge-ref.test.ts`, `tests-gpu/hinge.gpu.test.ts`). Only the hinge module changes: no
+module a World without hinges compiles is touched.
+
+**Which "in contact" rule.** The swing-twist rows count a row in contact for the whole step if it
+carried force *or* was at or past its bound at the step start. The GPU hinge record has no lane
+left to carry that bit through the step (all 40 floats are used; the swing-twist rows keep it in
+`c0Lin.w`, which is the hinge's motor λ), so the rules were compared on the box ragdolls of
+`examples/hinges-scene.ts` (200, 30 s, read every 10th step; seed 0 is the scene as built, seeds
+1–7 shift the pushes' phases). Each rule fixes the rod's creep in the reference.
+
+| Rule | Hinges more than 10° past (8 seeds) | More than 30° past (seeds with any) | Seed 0 worst |
+|---|---|---|---|
+| none (`main`) | 150 (9–27 a seed) | 3 (3 of 8) | 20.0° |
+| at or past the bound at the step start | 49 (3–9) | 10 (7 of 8) | 45.9° |
+| swing-twist's: that, or carried force at the step start | 51 (2–11) | 9 (7 of 8) | 137.3° |
+| carried force at the step start (scratch: the bit kept in the motor-penalty lane these motorless hinges leave unused) | 148 (8–26) | 3 (3 of 8) | 19.6° |
+| **carries force now (shipped)** | 152 (8–27) | 4 (3 of 8) | 19.9° |
+
+The step-start angle (alone or in swing-twist's rule) cuts the hinges more than 10° past by three,
+but about triples the events past 30° (joints driven up to 128° past with that rule, 442° with swing-twist's), and fails the
+box ragdolls' existing 30° guard at seed 0 (45.9°), so it is not shipped. Why it does that is **not
+explained**: the guess that more hinges then rest at their limits when an impact comes was
+measured and does not hold (at 10 s, 493 of 1,200 hinges at or past a bound against 521 on `main`),
+and the limit penalties at the event are at their floor (245) in both. The shipped rule leaves the
+ragdolls as they were: worst 19.85° against 19.96° (`tests-gpu/hinges-scene.gpu.test.ts`, seed 0),
+the capsule ragdolls' hinges 16.13° against 16.12°. Bodies faster than 0.1 over the 30th second, box
+ragdolls, seeds 0–4: 1.77, 1.27, 1.14, 1.82, 3.50 % against 1.09, 2.50, 2.14, 1.91, 1.64 % on `main`
+(means 1.9 and 1.9: seed 0's 1.77 against 1.09 is the spread, not a shift; both exceed 2 % at some
+seeds). Capsule ragdolls at seed 0: 0.91 % against 0.59 %.
+
 ## 2026-12-03 — Body-frame inertia (STE-3696)
 
 Source: `main` at `9c8c62b` plus the `ste-3696-body-frame-inertia` branch. Design and API:

@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Ragdoll pile · three-avbd</title>
+    <link rel="stylesheet" href="./example.css" />
+    <link rel="stylesheet" href="./showcase.css" />
+  </head>
+  <body>
+    <aside class="note">
+      <h1><img src="/favicon.svg" width="28" height="28" alt="" style="vertical-align:middle;margin-right:8px">Ragdoll pile</h1>
+      <p>Capsule ragdolls dropped down a walled staircase onto a floor of blocks, all in one <code>World</code>:
+      limited hinges at the elbows and knees, swing-twist limits at the spine, neck, shoulders and hips, and a
+      wrecking arm (a fixed body moved with <code>moveTo</code>) to sweep the floor. Drawn with <code>BodyMesh</code>
+      straight from the GPU. Pick how many.</p>
+      <div class="row"><label for="count">Ragdolls</label><output id="countText" for="count"></output>
+        <input type="range" id="count" min="0" max="400" step="1" disabled /></div>
+      <div class="row" id="presets" role="group" aria-label="Ragdoll count presets"></div>
+      <div class="row"><button type="button" id="drop" disabled>Drop again (D)</button>
+        <button type="button" id="arm" aria-pressed="false" disabled>Sweep the arm (A)</button>
+        <button type="button" id="pause" aria-pressed="false" disabled>Pause (P)</button></div>
+      <div class="status" id="status" aria-live="off">Starting…</div>
+      <p class="caption" id="caption"></p>
+      <p><a href="./index.html">Demo gallery</a> · <a href="https://github.com/sbobyn/three-avbd/blob/main/examples/ragdoll-pile.ts">Source</a></p>
+    </aside>
+    <script type="module" src="./ragdoll-pile.ts"></script>
+  </body>
+</html>
