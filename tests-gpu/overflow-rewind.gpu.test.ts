@@ -9,7 +9,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { C_CONTACTS } from '../src/core/gpu-layout.ts';
-import { BODY_FLOATS, CONTACT_WORDS, K_LAM, K_PEN } from '../src/avbd3d/gpu/layout.ts';
+import { BODY_FLOATS, C_MANIFOLDS, CONTACT_WORDS, K_LAM, K_PEN } from '../src/avbd3d/gpu/layout.ts';
 import { GpuSolver3D, gpuParams3D } from '../src/avbd3d/gpu/solver.ts';
 import { Rigid } from '../src/avbd3d/ref/body.ts';
 import { defaultSleep } from '../src/avbd3d/ref/sleep.ts';
@@ -176,7 +176,82 @@ gpuTest('overflow rewind: held steps do not ramp contact penalties (hold: they d
   assert.ok(rewind.penalty < 5e3, `rewind: no held step's penalties kept (${rewind.penalty})`);
 });
 
-gpuTest("overflow rewind: a World's default without sleep, 'hold' with sleep or asked for, 'count' on fixed storage; 'rewind' refused with fixed storage and with sleep", async (device) => {
+/**
+ * With sleep: 36 columns of three boxes and 1,000 boxes apart on the floor, all falling asleep at one step (s). At s + 1
+ * the 1,000 are written as a dense block away from the columns, which overflows storage (held). At s + 2, still held, the
+ * columns are woken: they fell asleep at the end of s, and a rewound s + 1 leaves s's list, which still holds their
+ * manifolds, so theirs must not be put back again beside them (S_FELL kept through a held step). Then grown, and 60
+ * steps. The pose and velocity words of every body, the sleep counts each step, the steps held, and the length of the
+ * list after s and after s + 2.
+ */
+async function sleepingPile(device: GPUDevice, overflowGuard: 'hold' | 'rewind', direct: boolean) {
+  const side = 10;
+  const ref = new Solver();
+  new Rigid(ref, [200, 200, 1], 0, 0.5, [0, 0, -0.5]);
+  const columns: Rigid[] = [];
+  for (let i = 0; i < 36; i++) for (let l = 0; l < 3; l++) columns.push(new Rigid(ref, [0.5, 0.5, 0.5], 1, 0.5, [(i % 6) * 0.7 - 1.75, Math.floor(i / 6) * 0.7 - 1.75, 0.25 + 0.5 * l]));
+  const apart: Rigid[] = [];
+  for (let i = 0; i < side ** 3; i++) apart.push(new Rigid(ref, [0.5, 0.5, 0.5], 1, 0.5, [(i % 40) * 1.5 - 30, 30 + Math.floor(i / 40) * 1.5, 0.25]));
+  const solver = new GpuSolver3D(device, ref, { ...gpuParams3D(), spatialSort: false, sleep: defaultSleep(), overflowGuard, ...(direct ? { directPrimal: true, directDual: true } : {}) });
+  try {
+    let asleep = -1;
+    for (let s = 1; s <= 1800 && asleep < 0; s++) {
+      solver.step();
+      if (s % 10 === 0) await solver.readCounters().then((c) => solver.adapt(c));
+      const r = await solver.readSleep();
+      // The step they fall asleep (its awake count is still theirs: they were awake through its solve)
+      if (r.sleeping === columns.length + apart.length) asleep = s;
+    }
+    const raw = solver as unknown as { storage: { counterBuffer: GPUBuffer }; read(b: GPUBuffer, n: number): Promise<ArrayBuffer> };
+    const listed = async () => new Uint32Array(await raw.read(raw.storage.counterBuffer, 64))[C_MANIFOLDS];
+    const before = await solver.readCounters();
+    const asleepList = await listed();
+    const scratch = new Solver();
+    const dense = apart.map((_, i) => new Rigid(scratch, [0.5, 0.5, 0.5], 1, 0.5, [(i % side) * 0.5 + 20, (Math.floor(i / side) % side) * 0.5 - 20, 0.26 + Math.floor(i / side ** 2) * 0.5]));
+    solver.rewriteBodies(apart.map((_, i) => solver.gpuIndex(1 + columns.length + i)), dense);
+    const sleep: string[] = [];
+    let wokenList = 0;
+    for (let s = 0; s < 3; s++) {
+      if (s === 1) solver.wake(columns.map((_, i) => solver.gpuIndex(1 + i)));
+      solver.step();
+      if (s === 1) wokenList = await listed();
+      const r = await solver.readSleep();
+      sleep.push(`${r.woke}/${r.restored}/${r.dropped}/${r.sleeping}`);
+    }
+    const held = await solver.readCounters();
+    solver.adapt(held);
+    for (let s = 0; s < 60; s++) {
+      solver.step();
+      if (s % 10 === 9) await solver.readCounters().then((c) => solver.adapt(c));
+      const r = await solver.readSleep();
+      sleep.push(`${r.woke}/${r.restored}/${r.dropped}/${r.sleeping}`);
+    }
+    const end = await solver.readCounters();
+    const words = new Uint32Array((await solver.readBodies()).buffer);
+    const fields = [0, 1, 2, 3, 4, 5, 6, 7, 32, 33, 34, 36, 37, 38];
+    const poses = Array.from(words).filter((_, i) => fields.includes(i % BODY_FLOATS));
+    return { asleep, before: before.heldSteps!, held: held.heldSteps! - before.heldSteps!, after: end.heldSteps! - held.heldSteps!, sleep, poses, asleepList, wokenList };
+  } finally {
+    solver.destroy();
+  }
+}
+
+for (const direct of [false, true]) gpuTest(`overflow rewind with sleep${direct ? ' (direct passes)' : ''}: a sleeping pile woken while a block written on it overflows storage repeats bit for bit`, async (device) => {
+  const differ = (a: { poses: number[] }, b: { poses: number[] }) => a.poses.reduce((n, v, i) => n + (v !== b.poses[i] ? 1 : 0), 0);
+  const [r1, r2] = [await sleepingPile(device, 'rewind', direct), await sleepingPile(device, 'rewind', direct)];
+  const [h1, h2] = [await sleepingPile(device, 'hold', direct), await sleepingPile(device, 'hold', direct)];
+  const first = (a: string[], b: string[]) => a.findIndex((x, i) => x !== b[i]);
+  console.log(`overflow rewind with sleep${direct ? ', direct' : ''}: asleep at ${r1.asleep}/${r2.asleep}, then held ${r1.held} and ${r1.after} more (hold ${h1.held}, ${h1.after}); woke/restored/dropped/asleep by step ${r1.sleep.slice(0, 6).join(' ')} ...; list ${r1.asleepList} asleep, ${r1.wokenList} at the wake (hold ${h1.asleepList}, ${h1.wokenList}); rewind runs ${differ(r1, r2)} pose words and sleep counts from step ${first(r1.sleep, r2.sleep)} differ, hold runs ${differ(h1, h2)} and ${first(h1.sleep, h2.sleep)}`);
+  assert.equal(r1.before, 0, 'no step held before the block');
+  assert.ok(r1.held >= 2, 'the block overflows storage through the wake');
+  assert.equal(r1.wokenList, r1.asleepList, "the woken columns' manifolds are not put back beside themselves");
+  assert.equal(r2.held, r1.held);
+  assert.equal(r2.after, r1.after);
+  assert.deepEqual(r2.sleep, r1.sleep, 'the same wakes, restores and sleeps each step');
+  assert.equal(differ(r1, r2), 0, 'poses and velocities');
+});
+
+gpuTest("overflow rewind: a World's default without sleep, 'hold' with sleep or asked for, 'count' on fixed storage; 'rewind' refused with fixed storage, and with sleep only when asked for", async (device) => {
   const modes: [Partial<WorldOptions>, string | null][] = [
     [{}, 'rewind'], [{ contactOverflowGuard: true }, 'rewind'], [{ contactOverflowGuard: 'hold' }, 'hold'], [{ sleep: true }, 'hold'],
     [{ sleep: true, contactOverflowGuard: 'hold' }, 'hold'], [{ contactOverflowGuard: false }, null],
@@ -191,10 +266,14 @@ gpuTest("overflow rewind: a World's default without sleep, 'hold' with sleep or 
   const ref = new Solver();
   new Rigid(ref, [1, 1, 1], 1, 0.5, [0, 1, 0]);
   await assert.rejects(World.create({ device, maxBodies: 8, contactOverflowGuard: 'yes' as unknown as boolean }), /true or false \(or 'hold' or 'rewind'\)/);
-  assert.throws(() => new GpuSolver3D(device, ref, { overflowGuard: 'rewind', sleep: defaultSleep() }), /'rewind' is refused with sleep/);
+  const sleeping = new GpuSolver3D(device, ref, { overflowGuard: 'rewind', sleep: defaultSleep() });
+  assert.equal(sleeping.overflowGuard, 'rewind');
+  sleeping.destroy();
   const fixed = { growth: 'fixed', pairs: 64, contacts: 64, manifolds: 64, joints: 8, hullVec4s: 64 } as const;
   await assert.rejects(World.create({ device, maxBodies: 8, contactOverflowGuard: 'rewind', storage: fixed }), /'rewind' needs adaptive storage/);
-  await assert.rejects(World.create({ device, maxBodies: 8, contactOverflowGuard: 'rewind', sleep: true }), /'rewind' is refused with sleep/);
+  const asked = await World.create({ device, maxBodies: 8, contactOverflowGuard: 'rewind', sleep: true });
+  assert.equal(asked.solver.overflowGuard, 'rewind');
+  asked.destroy();
   const world = await World.create({ device, maxBodies: 8, contactOverflowGuard: 'rewind' });
   assert.equal(world.solver.overflowGuard, 'rewind');
   world.destroy();

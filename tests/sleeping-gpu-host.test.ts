@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { GpuSolver3D } from '../src/avbd3d/gpu/solver.ts';
+import { makeSleepDirectWGSL, makeSleepEndWGSL } from '../src/avbd3d/gpu/sleeping.ts';
 import { defaultSleep } from '../src/avbd3d/ref/sleep.ts';
 import { fakeDevice } from './helpers/fake-gpu-log.ts';
 import { jointScene, rigidScene, rigidWorld, solverScenarios } from './helpers/sleep-scenarios.ts';
@@ -219,4 +220,18 @@ test('refusals: fixed storage, custom shaders, sensorProof, fixed colours, a col
   // Out-of-range slots
   assert.throws(() => gpu.wake([10_000]), RangeError);
   assert.throws(() => gpu.setAllowSleep([-1], true), RangeError);
+});
+
+test("a sleep World's end passes with overflowGuard 'rewind' differ from 'hold''s by the held-step lines alone (STE-3729)", () => {
+  // 'hold' (a sleep World's default) compiles the text it did before; 'rewind' adds a return to the edge passes on a held
+  // step and keeps S_FELL through one (src/avbd3d/gpu/sleeping.ts REWIND_HELD_EDGES)
+  const held = '  if (counters[C_STEP_HELD] != 0u) { return; }\n';
+  for (const n of [64, 4096]) {
+    assert.equal(makeSleepEndWGSL(n, false), makeSleepEndWGSL(n));
+    const [hold, rewind] = [makeSleepEndWGSL(n) + makeSleepDirectWGSL(false), makeSleepEndWGSL(n, true) + makeSleepDirectWGSL(false, true)];
+    assert.equal(rewind.split(held).length - 1, 2, 'sleepEdges and sleepEdgesDirect return on a held step');
+    const fell = 'select(S_FELL, 0u, counters[C_STEP_HELD] != 0u)';
+    assert.equal(rewind.split(held).join('').replace(fell, 'S_FELL'), hold);
+  }
+  assert.equal(makeSleepDirectWGSL(true, true), makeSleepDirectWGSL(true), 'the start passes are the same');
 });

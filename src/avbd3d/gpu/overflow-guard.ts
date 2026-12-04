@@ -16,9 +16,10 @@
 //            set back to its). Which records fit an overflowing step depends on thread timing, so
 //            under 'hold' a run with a held step is not repeatable; under 'rewind' a held step
 //            leaves the state as it found it, and the run is (docs/FINDINGS.md 2026-12-04 "Two
-//            chaotic tests made deterministic"). Not with sleep (its parked contacts are not
-//            rewound). On a readback that follows a held step the host adapts no colours, and
-//            sizes storage only from counts no thread timing chose (GpuSolver3D.readCounters).
+//            chaotic tests made deterministic"). With sleep, the sleep stage's end passes take
+//            their variant (sleeping.ts REWIND_HELD_EDGES). On a readback that follows a held
+//            step the host adapts no colours, and sizes storage only from counts no thread timing
+//            chose (GpuSolver3D.readCounters).
 //
 // Its own module and bind group (counters, bodies, joints, and the two saved copies: five storage
 // bindings), dispatched between the existing stages: no built-in module's text changes. A step

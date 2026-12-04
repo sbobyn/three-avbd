@@ -672,8 +672,9 @@ export interface GpuSolverOptions {
    * cost of a second copy of the body and joint buffers. Not with fixed storage ('count' only);
    * counted, not held, while a collision backend is installed or once adapt finds storage at the
    * device's binding limit (`holding`). Default: none (dropped, as before). 'rewind' (opt-in,
-   * 2026-12-04, STE-3729; not with sleep) holds and also gives back the colours and the contact half
-   * a held step wrote, so a run with held steps is repeatable (`GpuCounters3D.stepHeld`).
+   * 2026-12-04, STE-3729; with sleep, its end passes' variant) holds and also gives back the colours
+   * and the contact half a held step wrote, so a run with held steps is repeatable
+   * (`GpuCounters3D.stepHeld`).
    */
   overflowGuard?: OverflowGuardMode;
   /**
@@ -1389,7 +1390,6 @@ export class GpuSolver3D {
     if (maxTargets > 0 && options.fixed) throw new Error('GpuSolver3D: fixed storage budgets no kinematic targets yet: targets (maxTargets) need adaptive storage');
     if (options.overflowGuard !== undefined && options.overflowGuard !== 'count' && options.overflowGuard !== 'hold' && options.overflowGuard !== 'rewind') throw new Error(`GpuSolver3D: overflowGuard is 'count', 'hold' or 'rewind', not ${String(options.overflowGuard)}`);
     if ((options.overflowGuard === 'hold' || options.overflowGuard === 'rewind') && options.fixed) throw new Error(`GpuSolver3D: fixed storage budgets no held copies: overflowGuard '${options.overflowGuard}' needs adaptive storage ('count' counts)`);
-    if (options.overflowGuard === 'rewind' && options.sleep !== undefined) throw new Error("GpuSolver3D: overflowGuard 'rewind' is refused with sleep (its parked contacts are not rewound): use 'hold'");
     if (options.islands !== undefined && typeof options.islands !== 'boolean') throw new TypeError(`GpuSolver3D: islands is true or false, not ${String(options.islands)}`);
     if (options.islands && options.fixed) throw new Error('GpuSolver3D: fixed storage budgets no island labels: islands need adaptive storage');
     const sleep = options.sleep === undefined ? null : checkSleepParams(options.sleep, 'GpuSolver3D');
@@ -1525,7 +1525,7 @@ export class GpuSolver3D {
       }
       if (sleep) {
         // Its own buffers, modules and layouts; the parked store starts at the contact storage's size
-        this.sleepStage = new SleepStage3D(device, this.storage, this.bodyCapacity, sleep, this.manifoldCapacity, this.contactCapacity, this.directDual);
+        this.sleepStage = new SleepStage3D(device, this.storage, this.bodyCapacity, sleep, this.manifoldCapacity, this.contactCapacity, this.directDual, options.overflowGuard === 'rewind');
         this.sleepStage.bind();
       }
     } catch (error) {
