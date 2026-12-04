@@ -2,6 +2,113 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — Joints placed with an initial penalty: the collapse building stands at 10 to 20 iterations with no more breaks after the impulses than the default; a faster ramp also stands but breaks a third to two thirds more (STE-3664)
+
+Source: branch `ste-3664-joint-beta` from `main` at `1d2788d`, merged with `bfee84a`. Measured with
+`scripts/collapse-probe.ts` and `scripts/collapse-bench.ts` (`--initial-penalty`) on three-destruction's
+`collapse-building.json`, as in the two entries below. Dawn (`apple · metal-3`), M4 Max. Nothing here is for the
+M1 or the GTX 1080.
+
+**Why.** The entry below found the cause:
+- A ball joint's pull rows start at 1 N/m.
+- The wall courses hanging on them fall about 3 cm before the β|C| ramp catches them.
+- At 10 iterations the solve then diverges.
+
+That entry proposed a faster ramp for ball and fixed joints (`joints.beta`). Before building it, the lead
+asked whether starting the rows stiff would do instead: it fixes the slack start without making the joints
+stiffer after the impulses.
+
+**Change: opt-in `joints.initialPenalty`** (N/m).
+- Fixed and ball joints are placed with their pull rows at this penalty instead of 0, which the first warm
+  start lifts to 1 N/m. Hinges, springs and swing-twist limits are untouched.
+- After placement the rows decay by γ and ramp as before.
+- Written by the host, so there is no shader change and no variant. The CPU reference `Joint` takes the
+  same value.
+
+**Standing, no impulses, 10 s.** These runs use unbreakable joints: each is the breakable run until that
+run's first break, so a peak below 1 means no break. Table entries are the peak |λ_lin| / fracture over
+10 s, or "falls" if the building comes down.
+
+| Start | 6 iterations | 10 iterations | 20 iterations |
+|---|---|---|---|
+| Default (1 N/m) | falls | falls | 1.54 (creeps) |
+| `initialPenalty` 1e4 | 1.16 | 0.59 | 1.47 |
+| `initialPenalty` 3e4 | falls (2.5 by 1 s) | 0.72 | 0.79 |
+| `initialPenalty` 1e5 | 0.71 | 0.85 | 1.06 |
+| Ramp β 1e5 (prototype, entry below) | 0.52 | 0.525 | 0.69 |
+
+- With 3e4 the building settles as before: roof at 18.943 m at 10 iterations and 18.950 m at 20 iterations,
+  against 18.944 m at 11 iterations without it.
+
+**After the impulses.** The bench breaks:
+
+| Setting | Broken at 1 s | Broken at 10 s |
+|---|---|---|
+| 10 iterations, default | 66 | 1,811 |
+| 10 iterations, `initialPenalty` 1e4 | 0 | 1,957 |
+| 10 iterations, `initialPenalty` 3e4 | 0 | 1,843 |
+| 10 iterations, `initialPenalty` 1e5 | 0 | 2,562 |
+| 11 iterations, `initialPenalty` 3e4 | 0 | 1,853 |
+| 20 iterations, `initialPenalty` 3e4 | 0 | 2,670 |
+| 20 iterations, default | 0 | 2,612 |
+| 10 iterations, ramp β 3e4 (prototype) | 0 | 2,381 |
+| 10 iterations, ramp β 1e5 (prototype) | 0 | 2,957 |
+| Theirs | 0 | 1,342 |
+
+- **The 10 s count is chaotic.** At 10 iterations:
+
+  | Setting | Broken at 10 s | Mean |
+  |---|---|---|
+  | `initialPenalty` 1.5, 2 or 5 (default-like) | 1,773–1,911 | 1,829 |
+  | `initialPenalty` 2.9e4, 3.1e4 or 3.2e4 | 1,799–1,979 | 1,887 (+3 %) |
+
+  The default-like values give the default's ramp start up to rounding; the mean of the first row includes
+  the default itself. Writing 1e4 or 1e4/γ moved the count from 1,805 to 1,957.
+- So 3e4 adds no more than the run-to-run spread; the faster ramp adds 30–60 %.
+
+**Recommended, not a default: 3e4 at 10 iterations or more.** Three-destruction picks the value from the table.
+- Break forces that were tuned against the default start (theirs were set against their own engine) may need
+  re-scaling with it: the post-impulse count moves with the start and with the iteration count.
+- At 6 iterations, only 1e5 (or the ramp) holds, and both break a third or more joints after the impulses.
+
+**Tests.**
+- `tests/joint-initial-penalty.test.ts`: what is written, which joint kinds take it, that shader modules are
+  byte-identical, the refusals, and the reference's first warm start.
+- `tests-gpu/joint-initial-penalty.gpu.test.ts`:
+  - A seeded single step against the reference, 5 seeds, 4 joints each, penalties 1e4–1e5. Poses agree to
+    6.6e-7 or better; the penalties move the step by 3.2e-4 to 1.2e-3 m.
+  - A wall hanging on joints, built in the test: the building's load path without its file. Two columns stand on
+    the ground, with three courses between them, the bottom one on the ground. Each course is joined to both columns
+    and to the course below by ball joints that break on their pull. Jointed pairs do not collide, so the upper
+    courses hang.
+    - Unbreakable, the largest joint force in the first second was 8,395 N from the default start and 4,735 N from
+      3e4 at 10 iterations. At 6 iterations it was 8,890 and 5,022 N; at 20 iterations, 7,659 and 4,303 N.
+    - The bound, stated before the test ran: joints break at 6,500 N. At 10 iterations from the default start, at
+      least one breaks. From 3e4, at 6, 10 and 20 iterations, none breaks and no course drops 3 cm.
+    - Result: 12 of 16 broken from the default start. From 3e4, 0 broken, with course drops of 2.17, 1.44 and
+      0.88 cm.
+- The building's first second is outside `pnpm check`, because the file is another repo's. It is checked by
+  `scripts/collapse-bench.ts --assert-standing`, which reads the path from the argument or `COLLAPSE_BUILDING`. The
+  check runs up to the first impulse (step 60) and exits 1 unless no joint broke and no body fell 0.5 m. Without a
+  GPU it exits 2. Run with
+  `COLLAPSE_BUILDING=<collapse-building.json> node --experimental-transform-types --no-warnings scripts/collapse-bench.ts --iterations N [--initial-penalty P] --assert-standing`:
+
+  | Setting | Last line of output | Exit |
+  |---|---|---|
+  | Default, 10 iterations | `assert standing, up to step 60 (before the first impulse): FAIL (66 joints broken, 436 bodies fallen 0.5 m or more)` | 1 |
+  | 3e4, 10 iterations | `... PASS (0 joints broken, 0 bodies fallen 0.5 m or more)` | 0 |
+  | 3e4, 20 iterations | `... PASS (0 joints broken, 0 bodies fallen 0.5 m or more)` | 0 |
+  | 3e4, 6 iterations | `... FAIL (18 joints broken, 235 bodies fallen 0.5 m or more)` | 1 |
+  | 1e5, 6 iterations | `... PASS (0 joints broken, 0 bodies fallen 0.5 m or more)` | 0 |
+
+  For 3e4 at 10 iterations, the line before it reads: `1 s: 0 joints broken, 0 bodies fallen 0.5 m+ (none),
+  median drop column 5.2 cm, slab 5.4 cm, wall 5.9 cm, crate 5.1 cm, cornice 9.9 cm, roof slabs at 18.992 m (from
+  19.075)`. Every exit code above was checked.
+
+**Not done.** `joints.beta` (the ramp) stays a prototype: the initial penalty does what it did at 10 iterations or
+more, at no cost after the impulses. `breakTorque` with `breakOnPull` still needs a second threshold word (a
+shader change), not done.
+
 ## 2026-12-04 — Two chaotic tests made deterministic: held steps re-roll a run (STE-3702)
 
 Source: branch `ste-3702-honest-chaotic-bounds` from `main` at `43bcb63`. M4 Max, Dawn/Metal only; nothing measured on

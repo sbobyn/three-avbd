@@ -4,14 +4,14 @@
 // Prints which joints break, when, by storey and by the kinds of bodies they join; every joint's end-of-step
 // load |λ_lin| / fracture and anchor gap; and each storey's settling. Run from the repo root:
 //   node --experimental-transform-types --no-warnings scripts/collapse-probe.ts <collapse-building.json>
-//     [--iterations N] [--steps N] [--scale S] [--opt-out] [--alpha A] [--load-penalty S] [--gamma G]
-//     [--beta-lin B] [--margin M] [--courses] [--json out.json]
+//     [--iterations N] [--steps N] [--scale S] [--opt-out] [--alpha A] [--load-penalty S]
+//     [--initial-penalty P] [--gamma G] [--beta-lin B] [--margin M] [--courses] [--json out.json]
 // --scale: every joint's breakForce is S times the file's fracture (Infinity: unbreakable, the loads still
 // read; the run is the scale-1 run until that run's first break, so its peak load is the margin).
 // --opt-out: { stability: { updateGuard: false }, hullVertexContacts: false }, the defaults before 43bcb63.
-// --alpha, --load-penalty: the opt-in joint tuning (STE-3697). --gamma, --beta-lin, --margin: the step's
-// penalty decay, linear ramp (joints and contacts) and contact margin (World.solver.params, set after
-// creation). --courses: the drop of each wall course, column and slab of the lowest two storeys.
+// --alpha, --load-penalty: the opt-in joint tuning (STE-3697); --initial-penalty: joints.initialPenalty
+// (STE-3664). --gamma, --beta-lin, --margin: the step's penalty decay, linear ramp (joints and contacts) and
+// contact margin (World.solver.params, set after creation). --courses: the drop of each wall course, column and slab of the lowest two storeys.
 // Numbers are this machine's (the M4 Max's) only.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { type Body, type Joint, World } from '../src/lib/index.ts';
@@ -45,6 +45,7 @@ const gamma = option('--gamma');
 const betaLin = option('--beta-lin');
 const margin = option('--margin');
 const courses = flag('--courses');
+const initialPenalty = option('--initial-penalty');
 const jsonPath = option('--json');
 const path = args[0];
 if (!path) throw new Error('usage: collapse-probe.ts <collapse-building.json> [--iterations N] [--steps N] [--scale S] [--opt-out] [--alpha A] [--load-penalty S] [--gamma G] [--beta-lin B] [--margin M] [--courses] [--json out.json]');
@@ -56,7 +57,7 @@ const { destruction, ...rest } = file;
 const spec = validateSceneSpec(rest) as SceneSpec3D;
 // No impulses are applied: past step 60 (the first impulse) it is the building left standing
 
-const tuning = alpha || loadPenalty ? { joints: { ...(alpha ? { alpha: Number(alpha) } : {}), ...(loadPenalty ? { loadPenalty: Number(loadPenalty) } : {}) } } : {};
+const tuning = alpha || loadPenalty || initialPenalty ? { joints: { ...(alpha ? { alpha: Number(alpha) } : {}), ...(loadPenalty ? { loadPenalty: Number(loadPenalty) } : {}), ...(initialPenalty ? { initialPenalty: Number(initialPenalty) } : {}) } } : {};
 const world = await World.create({
   device: gpu, ...sceneWorldOptions(spec), requireHulls: true, iterations, ...tuning,
   ...(optOut ? { stability: { updateGuard: false }, hullVertexContacts: false } : {}),
@@ -162,7 +163,7 @@ if (courses) {
 }
 world.destroy();
 
-const settings = `iterations ${iterations}, scale ${scale}${optOut ? ', opt-out' : ''}${alpha ? `, alpha ${alpha}` : ''}${loadPenalty ? `, loadPenalty ${loadPenalty}` : ''}${gamma ? `, gamma ${gamma}` : ''}${betaLin ? `, betaLin ${betaLin}` : ''}${margin ? `, contactMargin ${margin}` : ''}`;
+const settings = `iterations ${iterations}, scale ${scale}${optOut ? ', opt-out' : ''}${alpha ? `, alpha ${alpha}` : ''}${loadPenalty ? `, loadPenalty ${loadPenalty}` : ''}${gamma ? `, gamma ${gamma}` : ''}${betaLin ? `, betaLin ${betaLin}` : ''}${initialPenalty ? `, initialPenalty ${initialPenalty}` : ''}${margin ? `, contactMargin ${margin}` : ''}`;
 const broken = brokeAt.flatMap((v, k) => (v >= 0 ? [k] : []));
 const group = (keys: number[], by: (k: number) => string) => {
   const m = new Map<string, number>();

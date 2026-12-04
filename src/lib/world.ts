@@ -25,7 +25,7 @@ import { checkParticleMarginFraction } from '../avbd3d/gpu/wgsl-particle-margin.
 import { checkBreakBend, checkHingeLimits, checkHingeMotor, checkHingeServo, checkTorqueThresholds, checkRayleighDamping, checkStrainLimit, checkSwingLimit, GpuSolver3D, gpuParams3D, unitRotation, type GpuCounters3D, type GpuSleep3D, type GpuStepOptions, type HingeServo, type HingeSpec } from '../avbd3d/gpu/solver.ts';
 import { checkSleepParams } from '../avbd3d/gpu/sleeping.ts';
 import { defaultSleep, type SleepParams } from '../avbd3d/ref/sleep.ts';
-import { Particle, Rigid } from '../avbd3d/ref/body.ts';
+import { Particle, PENALTY_MAX, Rigid } from '../avbd3d/ref/body.ts';
 import { Capsule } from '../avbd3d/ref/capsule.ts';
 import { Compound, compoundShape, type CompoundShape } from '../avbd3d/ref/compound.ts';
 import { Solver } from '../avbd3d/ref/solver.ts';
@@ -149,8 +149,15 @@ export interface WorldOptions {
    * ragdoll's weight does not give on impact; 0.25 held every box-ragdoll hinge on the stairs within 7° of
    * its limit (66° without), but capsule ragdolls settle slower (FINDINGS 2026-12-04 "A hinge limit gives
    * under its ragdoll's weight").
+   * `initialPenalty` (N/m, 0 to 1e10; STE-3664, 2026-12-04): fixed and ball joints (not hinges, springs or
+   * swing-twist limits) are placed with their pull rows at this penalty instead of the demo's 1 N/m, so a
+   * load hanging on a joint made at rest is caught at once instead of falling for a few steps while the
+   * penalty ramps; afterwards they decay and ramp as before, no stiffer than the ramp makes them. No
+   * shader change (the solve modules are the default's). A collapsing building's wall courses fell 3 cm
+   * on slack joints and the building came down at 10 iterations; 3e4 holds it at 10 to 20 iterations
+   * (docs/FINDINGS.md 2026-12-04, STE-3664). Break forces tuned for the default start may need re-scaling.
    */
-  joints?: { alpha?: number; loadPenalty?: number; limitFloor?: number };
+  joints?: { alpha?: number; loadPenalty?: number; limitFloor?: number; initialPenalty?: number };
   /**
    * Opt-in, default false (STE-3696; absent or false: the World compiles exactly what it did). The
    * solver then applies each body's principal moments about the body's own axes (R diag(I) Rᵀ at
@@ -623,6 +630,14 @@ function checkMotor(motor: HingeMotor, what: string): HingeMotor {
 }
 
 /** Throws unless JointOptions' torque thresholds (STE-3338) are at least 0 and not mixed with what they replace. */
+/** WorldOptions.joints.initialPenalty, checked (0 when absent). */
+function checkInitialPenalty(joints: WorldOptions['joints'], what: string): number {
+  const p = joints?.initialPenalty;
+  if (p === undefined) return 0;
+  if (typeof p !== 'number' || !(p >= 0 && p <= PENALTY_MAX)) throw new Error(`${what}: joints.initialPenalty must be a penalty from 0 to ${PENALTY_MAX} (N/m), not ${String(p)}`);
+  return p;
+}
+
 function checkTorqueOptions(o: JointOptions): void {
   checkTorqueThresholds({ fracture: o.breakForce, linear: o.breakOnPull, yield: o.yieldForce, breakTorque: o.breakTorque, yieldTorque: o.yieldTorque }, 'addJoint');
 }
@@ -1108,6 +1123,8 @@ interface JointInit {
   breakBend?: number;
   breakTorque?: number;
   yieldTorque?: number;
+  /** A fixed or ball joint's pull-row penalty as placed (WorldOptions.joints.initialPenalty; 0: none). */
+  initialPenalty?: number;
   stiffness?: number;
   /** A spring's rest length. */
   restLength?: number;
@@ -1141,6 +1158,8 @@ export class Joint {
   readonly breakTorque: number;
   /** The torque (N·m) past which a fixed joint yields (JointOptions.yieldTorque); Infinity: none. */
   readonly yieldTorque: number;
+  /** The penalty (N/m) its pull rows were placed with (WorldOptions.joints.initialPenalty), 0 for none and for hinges, springs and swing-twist limits. */
+  readonly initialPenalty: number;
   /** A spring's stiffness (N/m) and rest length (m). */
   readonly stiffness: number;
   readonly rest: number;
@@ -1181,6 +1200,7 @@ export class Joint {
     this.breakBend = options.breakBend ?? Infinity;
     this.breakTorque = options.breakTorque ?? Infinity;
     this.yieldTorque = options.yieldTorque ?? Infinity;
+    this.initialPenalty = options.initialPenalty ?? 0;
     this.stiffness = options.stiffness ?? Infinity;
     this.rest = options.restLength ?? 0;
   }
@@ -1417,6 +1437,8 @@ export class World {
   private readonly resets = new Set<Body>();
   private readonly lifecycleDirty = new Set<Body>();
   private readonly coldBodies = new Set<Body>();
+  /** WorldOptions.joints.initialPenalty: fixed and ball joints are placed with their pull rows at it (0: none). */
+  private readonly initialPenalty: number;
   private pendingJoints: Joint[] = [];
   private pendingWorldJoints: WorldJoint[] = [];
   private readonly worldJoints = new Set<WorldJoint>();
@@ -1569,6 +1591,7 @@ export class World {
     this.maxTargets = options.maxTargets ?? 0;
     // Particles and targets add options only when asked for: a World without them makes the solver it did
     const jointTuning = checkJointTuning(options.joints, 'World.create');
+    this.initialPenalty = checkInitialPenalty(options.joints, 'World.create');
     const sleep = worldSleep(options);
     const perBody = storagePerBody(options);
     this.solver = new GpuSolver3D(device, this.scratch, {
@@ -1631,6 +1654,7 @@ export class World {
     if (options.dt !== undefined) checkDt(options.dt, 'World.create: dt');
     if (options.iterations !== undefined) checkIterations(options.iterations, 'World.create: iterations');
     checkJointTuning(options.joints, 'World.create');
+    checkInitialPenalty(options.joints, 'World.create');
     if (options.gravity !== undefined) checkGravity(options.gravity, 'World.create: gravity');
     const growth = options.storage?.growth ?? 'adaptive';
     if (growth !== 'adaptive' && growth !== 'fixed') throw new Error(`World.create: storage.growth must be 'adaptive' or 'fixed', not ${String(growth)}`);
@@ -2602,7 +2626,7 @@ export class World {
       }
     }
     this.checkJointRoom();
-    const joint = new Joint(this, a, b, { ...others, restRotation, yieldForce, breakBend });
+    const joint = new Joint(this, a, b, { ...others, restRotation, yieldForce, breakBend, initialPenalty: this.initialPenalty });
     this.pendingJoints.push(joint);
     return joint;
   }
@@ -4157,7 +4181,8 @@ export class World {
     const joints = [...this.joints].filter((j) => !broken.has(j.placed)).sort((x, y) => x.placed - y.placed);
     for (const j of joints) {
       const torques = j.breakTorque < Infinity || j.yieldTorque < Infinity ? [String(j.breakTorque), String(j.yieldTorque)] : [];
-      f.add(JSON.stringify([j.placed, j.slot, j.type, j.a.index, j.b.index, j.anchorA, j.anchorB, j.axisA, j.axisB, j.limits?.map(String), j.swingTwist, j.frame, String(j.breakForce), j.breakOnPull, j.restRotation, String(j.yieldForce), String(j.breakBend), String(j.stiffness), j.rest, ...torques]));
+      const start = j.initialPenalty > 0 ? [`initialPenalty ${j.initialPenalty}`] : [];
+      f.add(JSON.stringify([j.placed, j.slot, j.type, j.a.index, j.b.index, j.anchorA, j.anchorB, j.axisA, j.axisB, j.limits?.map(String), j.swingTwist, j.frame, String(j.breakForce), j.breakOnPull, j.restRotation, String(j.yieldForce), String(j.breakBend), String(j.stiffness), j.rest, ...torques, ...start]));
     }
     f.add(`broken ${[...broken].sort((x, y) => x - y).join(',')}`);
     // Free slots in the order adds take them, native sensors, and body pools: their slots, the order
@@ -4571,6 +4596,7 @@ export class World {
                 yield: j.yieldForce < Infinity ? j.yieldForce : undefined,
                 ...(j.yieldTorque < Infinity ? { yieldTorque: j.yieldTorque } : {}),
                 breakBend: j.breakBend < Infinity ? j.breakBend : undefined,
+                ...(j.initialPenalty > 0 ? { initialPenalty: j.initialPenalty } : {}),
               })),
             ),
           );

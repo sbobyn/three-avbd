@@ -1698,6 +1698,21 @@ custom solve module (`shaders.solve`: refused). `World.create` validates it befo
   rows keep their own floors, as a hinge's limit does (`tests/world-swing-twist.test.ts`; the cone
   stop under `{ alpha: 0.9, loadPenalty: 0.5 }` in `tests-gpu/world-swing-twist.gpu.test.ts`).
 
+- **`initialPenalty`** (N/m, 0 to 1e10; added 2026-12-04, STE-3664): fixed and ball joints are
+  placed with their pull rows at this penalty instead of 0, which the first warm start lifts to the
+  demo's 1 N/m. Hinges, springs and swing-twist limits are not touched. A load hanging on a joint made at
+  rest is then caught at once instead of falling for a few steps while the β|C| ramp catches up;
+  afterwards the rows decay by γ and ramp as before. It is written by the host
+  (`JointSpec.initialPenalty` in `GpuSolver3D.appendJoints`), so unlike `alpha` and `loadPenalty` it
+  compiles nothing: `{ initialPenalty }` alone leaves every module the default's (`tests/joint-initial-penalty.test.ts`).
+  The CPU reference takes it too: `new Joint(solver, a, b, rA, rB, stiffnessLin, stiffnessAng, fracture,
+  initialPenalty)`, compared over one seeded step in `tests-gpu/joint-initial-penalty.gpu.test.ts`.
+  `Joint.initialPenalty` reads what a joint was placed with, and a joint's fingerprint takes it only
+  when set. A body made cold again (`setEnabled`, a reset) restarts its joints at 1 N/m, as before.
+  On the three-destruction collapse building, 3e4 holds it at 10 to 20 iterations; at 6 iterations it
+  takes 1e5, which breaks more joints after the impulses. Break forces tuned against the default start
+  may need re-scaling ([FINDINGS](FINDINGS.md), 2026-12-04, STE-3664 "initial penalty").
+
 Measured only on the M4 Max (Dawn, Node), `tests-gpu/joint-tuning.gpu.test.ts` and
 [FINDINGS](FINDINGS.md#2026-12-03--joint-error-the-α-bias-the-carried-load-and-limits-ste-3697).
 Both stay opt-in; the findings recommend `alpha: 0.9` as a future default and list what it would
