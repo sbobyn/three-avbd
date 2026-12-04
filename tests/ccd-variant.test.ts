@@ -15,11 +15,13 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
-import { ccdBroadphaseWGSL, ccdContactsWGSL } from '../src/avbd3d/gpu/wgsl-ccd.ts';
+import { ccdBroadphaseWGSL, ccdContactsWGSL, ccdEmitStagedWGSL, ccdGeometryWGSL } from '../src/avbd3d/gpu/wgsl-ccd.ts';
+import { makeEmitStagedWGSL, makeGeometryContactsWGSL } from '../src/avbd3d/gpu/wgsl-geometry.ts';
 import { particleMarginWGSL } from '../src/avbd3d/gpu/wgsl-particle-margin.ts';
 import { contactsHullWGSL, contactsWGSL, makeBoxWitnessContactsWGSL, makeBroadphaseWGSL, makeCapsuleContactsWGSL, makeParticleContactsWGSL, nativeSensorContactsHullWGSL, nativeSensorContactsWGSL } from '../src/avbd3d/gpu/wgsl-collision.ts';
 import { hullVertexContactsWGSL } from '../src/avbd3d/gpu/wgsl-hull-vertices.ts';
 import { selfCollisionBroadphaseWGSL } from '../src/avbd3d/gpu/wgsl-self-collision.ts';
+import { CCD_SWEEP } from '../src/lib/world-validation.ts';
 import { World, type WorldOptions } from '../src/lib/world.ts';
 import { L_PARTS } from './helpers/compounds.ts';
 import { fakeDevice } from './helpers/fake-gpu-log.ts';
@@ -76,19 +78,59 @@ test('every contacts module rewrites into its CCD variant once (ccdPoly only wit
   assert.equal(count(v, 'fn ccdPad('), 1);
 });
 
+/** Every geometryContacts module (capsules, heightfields, boxes, hulls, compounds, compounds against meshes, hull parts). */
+function geometries(): [string, string, boolean[]][] {
+  const out: [string, string, boolean[]][] = [];
+  for (let k = 0; k < 128; k++) {
+    const f = [0, 1, 2, 3, 4, 5, 6].map((i) => (k & (1 << i)) !== 0) as [boolean, boolean, boolean, boolean, boolean, boolean, boolean];
+    if ((f[5] || f[6]) && !f[4]) continue;
+    out.push([`geometry ${f.map(Number).join('')}`, makeGeometryContactsWGSL(...f), f]);
+  }
+  return out;
+}
+
+test('every geometryContacts module rewrites into its CCD variant (WC-13), a pad per routine it holds; the default text has none of it', () => {
+  for (const [name, code, [capsules, , boxes, hulls, compounds, meshChildren]] of geometries()) {
+    assert.ok(!/ccd/i.test(code), `${name}: default text`);
+    const v = ccdGeometryWGSL(code);
+    const mesh = compounds && meshChildren;
+    // Per triangle: spheres (and sphere children), capsules (the capsule code comes with compounds' mesh children too;
+    // and capsule children), polyTriangle once for boxes and hulls
+    const sites = 1 + Number(mesh) + Number(capsules || mesh) + Number(mesh) + Number(boxes || hulls || mesh);
+    assert.equal(count(v, 'fn ccdTriPad('), 1, name);
+    assert.equal(count(v, 'ccdTriPad(') - 1, sites, name);
+    assert.equal(count(v, 'var<private> ccdKeep'), Number(boxes || hulls || mesh), name);
+    assert.equal(count(v, 'fn ccdPiecesMeet('), Number(compounds), name);
+    // Every staged header carries the speculative bit when its routine sweeps
+    const headers = v.split('\n').filter((line) => line.includes('staging[at] = vec4u('));
+    assert.ok(headers.length > 0 && headers.every((line) => line.includes('ccdOn') || line.includes('ccd > 0.0')), name);
+  }
+  for (const c of [false, true]) {
+    const code = makeEmitStagedWGSL(c);
+    assert.ok(!/ccd/i.test(code), `emitStaged ${c}: default text`);
+    assert.equal(count(ccdEmitStagedWGSL(code), 'stick != 0u && !speculative'), 1);
+    // CollisionStage3D.emitCode's order: CCD, then the particle margin
+    assert.equal(count(particleMarginWGSL(ccdEmitStagedWGSL(code), 0.1, 1), 'stick != 0u && !speculative'), 1);
+  }
+});
+
 test('a rewrite whose anchor is missing throws instead of compiling the default text', () => {
   assert.throws(() => ccdBroadphaseWGSL('fn main() {}'), /ccd/i);
   assert.throws(() => ccdContactsWGSL('fn main() {}'), /ccd/i);
+  assert.throws(() => ccdGeometryWGSL('fn main() {}'), /ccd/i);
+  assert.throws(() => ccdEmitStagedWGSL('fn main() {}'), /ccd/i);
 });
 
 /**
  * SHA-256 of every CCD variant above, joined by newlines in this file's order (broadphases, contacts, the hull vertex
  * fallback), taken at 868fa77, before main's particleMarginFraction (STE-3723) was merged in: the CCD text alone is
- * what it was.
+ * what it was. Retaken on 2026-12-04 (WC-13 slice 2) for one change, checked by diffing the two texts: ccdMover, shared
+ * by these modules, counts dynamic compounds as sweeping (`|| shape < -15.5`, and its doc comment says so), which only
+ * the broadphase can meet (a compound's pairs never reach the contacts module).
  */
-const CCD_TEXT = ['abad5075350263b62ce1e8c7a65a4a10ba41921736a5acfee2771bb9e55ba334', 59];
+const CCD_TEXT = ['8272ab3549f44df159d195e3cbbc9cd569ce0d458e0440c3ca93792a0a5eadff', 59];
 
-test('the CCD variants alone are the text they were before particleMarginFraction was merged', () => {
+test('the CCD variants alone are the text they were before particleMarginFraction was merged (but for ccdMover\'s compounds)', () => {
   const texts = [...broadphases().map(([, code]) => ccdBroadphaseWGSL(code)), ...contacts().map(([, code]) => ccdContactsWGSL(code)), hullVertexContactsWGSL(ccdContactsWGSL(contactsHullWGSL), true)];
   assert.deepEqual([createHash('sha256').update(texts.join('\n')).digest('hex'), texts.length], CCD_TEXT);
 });
@@ -181,7 +223,7 @@ test('with ccd the broadphase and contacts variants compile from the first step,
   assert.deepEqual(late.thresholds, [0, 0, 3]);
 });
 
-test('ccd refuses anything but null or a finite speed of at least 0', async () => {
+test('ccd refuses anything but true, null or a finite speed of at least 0', async () => {
   const f = fakeDevice(8);
   for (const minSpeed of [-1, Infinity, NaN, '2' as unknown as number]) {
     await assert.rejects(World.create({ device: f.device, maxBodies: 4, ccd: { minSpeed } }), RangeError, String(minSpeed));
@@ -193,4 +235,25 @@ test('ccd refuses anything but null or a finite speed of at least 0', async () =
   world.ccd = { minSpeed: 4 };
   assert.deepEqual(world.ccd, { minSpeed: 4 });
   world.destroy();
+});
+
+test('ccd: true is the recommended speed, a sweep of CCD_SWEEP (8 cm) a step, and follows dt until set otherwise', async () => {
+  const f = fakeDevice(8);
+  const world = await World.create({ device: f.device, maxBodies: 4, ccd: true });
+  assert.equal(CCD_SWEEP, 0.08);
+  assert.deepEqual(world.ccd, { minSpeed: CCD_SWEEP * 60 });
+  world.dt = 1 / 120;
+  assert.deepEqual(world.ccd, { minSpeed: CCD_SWEEP * 120 });
+  world.ccd = { minSpeed: 3 };
+  world.dt = 1 / 60;
+  assert.deepEqual(world.ccd, { minSpeed: 3 }, 'a set speed does not follow dt');
+  world.ccd = true;
+  assert.deepEqual(world.ccd, { minSpeed: CCD_SWEEP * 60 });
+  world.ccd = null;
+  world.dt = 1 / 30;
+  assert.equal(world.ccd, null, 'off stays off');
+  world.destroy();
+  const late = await World.create({ device: f.device, maxBodies: 4, dt: 1 / 240, ccd: true });
+  assert.deepEqual(late.ccd, { minSpeed: CCD_SWEEP * 240 }, 'from the created dt');
+  late.destroy();
 });
