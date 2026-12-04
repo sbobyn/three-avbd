@@ -1453,6 +1453,40 @@ the M4 Max only: [FINDINGS](FINDINGS.md) "Heightfields: capsules".
 
 **Unverified.** The M1 and GTX 1080. The terrain page in a browser (drawing, frame time, controls). Capsules on
 heightfields together with WC-6's box and hull contacts on meshes (another branch).
+
+### 2026-12-04, STE-3343: WC-8 (heightfields: boxes and hulls)
+
+Source: branch `ste-3343-heightfield-poly` from `main` at `2e6641e`. Measured on the M4 Max only:
+[FINDINGS](FINDINGS.md) "Heightfields: boxes and hulls".
+
+- **Boxes and hulls collide with heightfields** through WC-6's code unchanged, as capsules did through WC-5's:
+  `polyContacts` accepts a heightfield record as well as a mesh record in the box and hull variants with
+  heightfields (`makePolyTriangleWGSL(hulls, slots, heightfields)`), and its walk calls already dispatch to the cell
+  walk there. `CollisionStage.polyShapes` now compiles those variants once the solver has a mesh **or** a heightfield,
+  in either order. Every variant without heightfields, and every one without boxes or hulls, is byte-identical to
+  `2e6641e`'s; the pins in `tests/heightfield.test.ts` and `tests/mesh-variant.test.ts` pass unedited. The World's
+  `heightfield-shapes` warning is removed (no dynamic shape passes through a heightfield now).
+- **Acceptance**, mirroring WC-6 (`tests-gpu/heightfield-box-hull.gpu.test.ts`; WC-6's f64 oracle moved unchanged to
+  `tests-gpu/poly-oracle.ts`, with a filter for hole cells): the oracle over the heightfield's triangles in id order
+  (3,000 boxes and hulls, two placements, 5% holes); seams (four sliding runs against one box; two tumbling runs
+  against the same triangles as a static mesh); resting (a box and four hulls against a box floor, 10 s); a 10-box
+  stack and a pyramid; 4,096 boxes and hulls dropped on a 513² terrain against the same surface as a mesh. Three
+  first-run bounds were restated with reasons in the test and FINDINGS: the diagonal tumble (the heightfield's cells
+  all split one way, so its triangulation differs from WC-6's floor; it matches its own triangles as a mesh exactly),
+  and the scale case's hull set, loss criterion and tail depth (below).
+- **A gap in WC-6's box and hull code, found here, not fixed.** On smooth terrain (every edge inactive) a hull
+  can land with no contact at all: two of its vertices lie about equally deep (within 0.1 mm) under two neighbouring
+  triangles, each triangle's deepest vertex along its normal is the one under the *other* triangle, so each clips
+  the incident face of a vertex outside it, finds no point, and has no active edge to fall back on. The f64 oracle
+  agrees (it is the rule, not f32), and a static mesh of the same triangles does the same: the same irregular hull
+  falls through both surfaces in the scale case, and on both a few hulls (and the odd box) rest 5-20 cm deep. A
+  room's flat walls never showed it (WC-6's pour). Candidate fix (a shader change to WC-6's variants, so a decision
+  for the lead): when the triangle's face clip finds no point, take the shape's vertices behind the triangle's plane
+  and inside its side planes as points (or choose the incident face among faces with a vertex in the prism).
+- **Not done:** the capsule walk's own-box filter (held: it changes a second pinned fingerprint, see FINDINGS),
+  heightfields in compounds (WC-10), CCD against heightfields (WC-13), the scene spec (WC-14).
+
+**Unverified.** The M1 and GTX 1080. Boxes and hulls on the terrain page.
 ### 2026-12-04, STE-3343: WC-6 (boxes and hulls against triangles)
 
 Source: branch `ste-3343-box-hull-mesh` from `main` at `9ec4ee3`, merged with `main` at `df95f4f`. Code: [`wgsl-geometry-poly.ts`](../src/avbd3d/gpu/wgsl-geometry-poly.ts)

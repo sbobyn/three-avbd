@@ -2,6 +2,87 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — Heightfields: boxes and hulls, as on the same triangles as a mesh; a gap in WC-6's box and hull code (STE-3343 WC-8)
+
+What was run: `tests-gpu/heightfield-box-hull.gpu.test.ts` through `World.addHeightfield`, `addBox` and `addHull`
+(M4 Max, Dawn/Metal), heights generated in code, WC-6's f64 oracle (moved unchanged to `tests-gpu/poly-oracle.ts`),
+and scratch scripts (not committed) that replay the scale case's bodies one at a time with the oracle beside them.
+Bounds were written in the test before its first run, WC-6's where a case mirrors one; where a first run broke a
+bound the first result and the reason are recorded in the test and below.
+
+- **Contacts against the f64 oracle** (two turned, moved, bumpy 21 × 17 fields of 0.5 × 0.3 m cells with 5% holes;
+  3,000 boxes and hulls on faces, edges and corners, lying, tilted or any way; WC-6's pose generator): 2,404
+  touching, 2,231 compared (48 near an f32 threshold, 136 with a merged fifth normal: counted, not compared), 167
+  one-normal manifolds of four points or more. Normal 8.4e-6 rad, depth 1.8e-6 m, point 6.7e-6 m, deepest contact
+  off by more than 5e-5 m on none; 11 other features among 12,604 matched contacts, 6 other contact counts. Within
+  WC-6's bounds, unchanged.
+- **Seams** (0.5 m cells, every cell split on the same diagonal): a 0.5 × 0.3 × 0.5 m box sliding at 1, 5 and 10 m/s
+  along x and at 5 m/s diagonally for 2 s keeps within 3e-8 m of a box floor's height, 5.7e-4 m/s of its speed,
+  |vy| 0, heading within 2.5e-6 rad (WC-6's bounds). A tumbling 0.4 m cube travels 1.973 m along x (box floor
+  2.015) and 1.375 m diagonally (box floor 1.119, **23% more**: WC-6's bound was 10%). The heightfield's own
+  triangles added as a static mesh give 1.973 and 1.375 m, the diagonal run equal at every sample (along x within
+  1.7e-5 m): a tumble is sensitive to the triangulation, and a heightfield's cells all split one way where WC-6's
+  floor alternated them. The test now bounds the tumble against the same triangles as a mesh (1 mm) and the box
+  floor within 25%; the rest bounds are unchanged (final heights 0.19098 and 0.19034 m, at rest).
+- **Resting and stacking**: a box and four hulls (tetrahedron, octahedron, prism, irregular) on a flat heightfield
+  rest at the box floor's heights to the printed 1e-6 m and drift at most 1.0e-7 m over 10 s. A 10-box stack and a
+  4-3-2-1 pyramid: top 4.646964 m (box floor 4.646962), apex 1.710127 (1.710127), drift 3.3e-5 m, at rest.
+- **Scale: 4,096 boxes (0.2-0.5 m) and hulls dropped on a 513² terrain**, against the same surface as a static mesh
+  (seed 37). First run, with hulls of all four shapes at 0.2 and 0.3 m and a body counted lost when its centre was
+  below the surface under it at all: 23 lost on the heightfield, 21 on the mesh. 21 of each were small tetrahedra
+  a few millimetres below the surface height under their centre on slopes and crests (resting, not lost: the
+  capsule and WC-6 pours allow the one-sided thickness). Two tetrahedra fell through the heightfield, none the mesh;
+  over seeds 41-53, 0.2 m tetrahedra and irregular hulls fell through both (heightfield 3, 5, 4, 4; mesh 4, 3, 3, 3),
+  mostly the same bodies. The test now uses WC-6's pour hulls (octahedra, prisms, irregular at 0.25, no
+  tetrahedron) and the thickness for loss: one irregular hull is lost on each surface, the same one on the same
+  trajectory (seeds 41, 43 and 47 lose none; 53 one, again the same on both). Median, 99th and 99.9th percentile of
+  the lowest corner's depth below the surface less the margin, at 10 s: 0.02 cm, 0.45 cm, 2.27 cm on the
+  heightfield against 0.02 cm, 0.44 cm, 1.24 cm on the mesh; deepest 11.0 against 6.4 cm. No overflow, no
+  truncation. The tail is the gap below: the deep bodies rest there, mostly the same ones at the same depths on
+  both surfaces (6.36, 2.7, 2.27 cm), and which others join them changes with the surface, because the walk meets
+  contacts in another order and trajectories part after the first touch (the five deepest over seeds 41-53: 19.3,
+  13.3, 19.9, 10.0 cm on the heightfield; 19.3, 9.7, 18.0, 10.0 cm on the mesh; an octahedron 19.3 cm deep on both at
+  seed 41). The test bounds the lost bodies by the mesh's (none lost that the mesh keeps) and the 99th percentile
+  (2 mm of the mesh's), and logs the 99.9th and the deepest.
+- **The gap (WC-6's, in the shader and its oracle alike).** The lost irregular hull (seed 37, body 3973) lands with
+  no contact at any step and falls at 8 cm a step; alone in an empty World on the same terrain it does the same.
+  At the step its lowest vertex is 7.8 cm below the surface, the oracle finds no contact either: every candidate
+  triangle has flags 0 (smooth terrain: no edge or vertex is active); three triangles overlap the hull on every
+  SAT axis and take the triangle face as reference; vertex 13 is 7.76 cm under triangle 494698 and vertex 14 7.75
+  cm under its neighbour 494701, so each triangle's deepest vertex along its own normal is the one under the other
+  triangle, the incident face clipped by the triangle's side planes has no point behind the plane, and with no
+  active edge there is no edge-pair fallback. The same rule leaves bodies resting deep where it drops part of a
+  manifold. No box was lost in any seed, though one rested 13.3 cm deep once (seed 43, heightfield); the lost and
+  deepest bodies are mostly irregular hulls (20 points, many small faces) and octahedra. Not fixed here (it changes WC-6's shader text, every box and
+  hull variant). Candidate: when the triangle-face clip finds no point, use the shape's vertices behind the plane
+  and inside the triangle's side planes as points (the shader and oracle together, then WC-6's and this file's
+  cases re-run).
+- **Capsule query volume (held, not in this change).** The capsule walk filtering candidates by the capsule's own
+  turned box (as WC-6's boxes and hulls do; WC-6 wrote it, then took it out for WC-8's pin) changes the capsule
+  variant's SHA-256 (`1bdb1872…` → `96e56598…`, authorised) and also the static-mesh World log fingerprints in
+  `tests/heightfield.test.ts` (`969f31ef…`, `73a307ff…`), whose log carries that module's text: one line differs, and
+  with the old capsule text put back the log hashes to both pins exactly. Not authorised, so held on a local branch.
+  Its effect on 2 m diagonal capsules (8, at rest on flat 0.2 m and 0.1 m cell meshes and heightfields, 60 steps):
+  before, the triangle cap trips every step on 0.2 m cells (r 0.03 and 0.1), and on 0.1 m cells **every capsule falls
+  through** (to -4.3 to -5.0 m; the cap bit then clears once they have left); after, no cap hit on 0.2 m cells, and
+  on 0.1 m cells the cap still trips every step (92 triangles touch the box, past 64) but every capsule rests at its
+  margin height (0.0200 m for r 0.03; 0.0891-0.0900 for r 0.1). WC-6's query-volume test would then see the
+  capsule cap bit clear on 0.2 m cells (it asserts it set, because of the pin); every other capsule GPU case passes.
+- **WC-6's pour step time, re-taken quiet.** The WC-6 entry's 5.20 against 2.54 ms (mesh room against box room) was
+  taken with another worktree's GPU script running. Re-taken with no other GPU process (same scene: 4,096 boxes
+  and hulls in the 8 m room of 10,800 triangles, 200 settled steps after 900): **5.12 against 2.55 ms a step, 2.0×**.
+  By phase (`profileNextStep`): collision 3.54 against 1.08 ms, solve 1.43 against 1.29, adjacency and colouring
+  under 0.07 each; same manifold and contact counts (12,621 against 12,609; 27,433 against 27,175), 9 colours each.
+  The whole difference is the collision phase. Not the pair count: six separate wall meshes (one per wall) cut the
+  geometry pairs from 4,096 to 937 and left collision at 3.35-3.68 ms (that run partly under load; the mesh and box
+  rooms repeated at 5.18 and 2.59 ms in it). Not boxes: with boxes only (no hulls), 2.42 and 2.48 against 1.95 and
+  1.95 ms a step, collision 0.94 against 0.43 ms. So the extra time is `geometryContacts`' hull work: one thread per
+  pair runs the hull's SAT (faces, then hull edges against triangle edges) and clips, over up to 64 triangles, and
+  the kernel waits on its slowest threads, not on how many pairs there are. Finer attribution needs timestamps
+  inside the collision phase, which the profile does not split.
+
+Not measured: the M1 and GTX 1080; boxes and hulls on the terrain page.
+
 ## 2026-12-04 — Friction anisotropy and deep-contact recovery (STE-3702)
 
 What was run: `scripts/contact-stability.ts` (new cases `stop` and `fused`, pour traces and top speeds, every case
