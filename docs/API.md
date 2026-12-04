@@ -1092,7 +1092,7 @@ device, settings and provenance must accompany performance claims.
 | `src/avbd3d/ref/swing-twist.ts`, the swing-twist text of `src/avbd3d/gpu/wgsl-solve.ts` | Swing-twist limits on ball joints (STE-3697, 2026-12-03): the reference `SwingTwist` (opt-in: the oracle's forces are untouched) and the GPU variant it validates (`tests-gpu/swing-twist.gpu.test.ts`); `examples/capsule-ragdolls-scene.ts` (200 capsule ragdolls on the hinge scenes' stairs) through `World` |
 | `src/avbd3d/gpu/collision-stage.ts` | The 3D collision stage's host (broadphase, contacts, args, refs and sensor layouts, pipelines and groups, collision encode over a `CollisionStorage`, the backend's context built there; 2026-12-03) |
 | `src/core/` | Dimension-neutral GPU helpers shared by the 2D and 3D pipelines: shared layout constants and WGSL, prefix scan, topology kernels (2026-12-02); `topology-stage.ts`, the topology stage's host (layout, pipelines, bind groups, adjacency and colouring encode over a `TopologyStorage`; used by the 3D and 2D solvers, 2D since PR 7 part 1, 2026-12-03); `buffer-spec.ts`, the buffer descriptor's row type, record helpers and label, usage and scan-size functions that both dimensions' descriptor tables use (2026-12-03) |
-| `src/scene/` | Scene spec: plain versioned scene data, hash and JSON (`spec.ts`, no solver imports), and the reference snapshots and loaders (`reference3d.ts`, `reference2d.ts`). Not a package entry point of its own (2026-12-02; see [SCENE_SPEC](SCENE_SPEC.md)); since STE-3346 (2026-12-04) the root entry exports `spec.ts`'s API and types and `World.load` (`world3d.ts` `loadWorld`). Version 2 adds optional 3D `particles`, `elements` (`distance`, `attachment`), `materials` and `targets`, built by the 3D reference loader only; the Rapier backend refuses them, and the GPU backend refuses `materials` and `targets` since D1-4 and only `materials` since D1-6 (2026-12-03, STE-3654); version 3 (D2-7, 2026-12-03, STE-3655) adds capsule bodies, hinges, `particleSets`, target `track`s, `targetGroups`, `drives`, `'pin'` and skinned attachments and `particleContactDistance`; `world3d.ts` (`createSceneWorld`, `loadSceneIntoWorld`) builds a spec into a `World` through the public API, and `reference3d.ts` builds capsules and hinges and refuses the rest, naming the entry |
+| `src/scene/` | Scene spec: plain versioned scene data, hash and JSON (`spec.ts`, no solver imports), and the reference snapshots and loaders (`reference3d.ts`, `reference2d.ts`). Not a package entry point of its own (2026-12-02; see [SCENE_SPEC](SCENE_SPEC.md)); since STE-3346 (2026-12-04) the root entry exports `spec.ts`'s API and types and `World.load` (`world3d.ts` `loadWorld`), and `world.describe()` writes a World back as a spec (`src/lib/describe.ts`, slice 2). Version 2 adds optional 3D `particles`, `elements` (`distance`, `attachment`), `materials` and `targets`, built by the 3D reference loader only; the Rapier backend refuses them, and the GPU backend refuses `materials` and `targets` since D1-4 and only `materials` since D1-6 (2026-12-03, STE-3654); version 3 (D2-7, 2026-12-03, STE-3655) adds capsule bodies, hinges, `particleSets`, target `track`s, `targetGroups`, `drives`, `'pin'` and skinned attachments and `particleContactDistance`; `world3d.ts` (`createSceneWorld`, `loadSceneIntoWorld`) builds a spec into a `World` through the public API, and `reference3d.ts` builds capsules and hinges and refuses the rest, naming the entry |
 | `src/harness/` | Dev-only harness. `backend.ts`: the backend contract and the AVBD GPU, AVBD reference and Rapier backends ([BACKEND_CONTRACT](BACKEND_CONTRACT.md)). `trial.ts`: the trial definition, record and runner; metrics `timing`, `final-state`, `counters` and `settling` (per-step speed series, kept in the record's optional `series`). `trial-file.ts`: a record's JSON text (the optional `series` is checked too), deterministic file name and field-by-field reader (no Node imports). `trial-write.ts`: writes records to a directory, never overwriting (Node only). `trials.ts`: named lists of trial definitions, run by `pnpm trials` (`scripts/run-trials.ts`, which fills the record's environment from `scripts/git-provenance.ts` and the Dawn adapter and writes to the untracked `trials/`). `scenes.ts`: one list of every playground, bench and comparison scene, each producing a scene spec; comparison scenes take the options `jitter`, `jitterSeed` and `sdf` (2026-12-02). `avbd-world-3d` (D2-7, 2026-12-03, STE-3655): the backend that loads a scene spec into a `World` (`src/scene/world3d.ts`) and steps it on the spec's track clock, for the version 3 features `avbd-gpu-3d` refuses. `interaction.ts`: the interaction helper over a backend (`BackendInteraction3D`: picks from its snapshot, adds through its `commands` capability) (2026-12-03) |
 | `src/interaction/` | Dev-only pick, drag and shoot for a running 3D scene, written once (2026-12-03, STE-3648). `interaction3d.ts`: `Interaction3D` over any `Interactive3D` (poses, body sizes and masses, `Commands3D`), `pickBodies`, `ball`, `box`; no solver imports. `commands3d.ts`: `Commands3D` on the CPU reference and the GPU solver, shared by the harness's backends and the playground's sims. Moved out of `src/harness/` so the playground's sims (in `src/avbd3d/`) do not import the harness |
 | `src/queries/` | Independent CPU triangle BVH and shape queries |
@@ -1156,7 +1156,8 @@ preparation API also include the reference utilities they depend on.
 - **`three-avbd`**: the stable surface described below (`World`, body and joint handles,
   `BodyMesh`). Since STE-3346 (2026-12-04, additive) it also exports `World.load` and the scene
   spec API: `validateSceneSpec`, `sceneSpecToJSON`, `sceneSpecFromJSON`, `sceneHash`,
-  `sceneSpecVersion`, `SCENE_SPEC_VERSION*` and the spec and loader types (see "Loading a scene").
+  `sceneSpecVersion`, `SCENE_SPEC_VERSION*` and the spec and loader types (see "Loading a scene"); slice 2
+  adds `world.describe()`, `World.DescribeError` and the `DescribeOptions` and `DescribeGap` types.
 - **`three-avbd/advanced`**: the escape hatch. It exports `GpuSolver3D` (with the reference
   `Solver`, `Rigid` and `sphere` it's seeded from), the body and joint buffer layout, the contact and manifold record layout and the counters, hull shapes (`hull`, `convexHull`, `hullFromTriangles`), a decoder for a joint read back (`decodeJoint`), and the device and buffers of a `World`, for people writing their own compute
   passes over the bodies (the voxel city's blast shader). No stability promise in 0.x.
@@ -1384,7 +1385,8 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
 [Body lifecycle](BODY_LIFECYCLE.md).
 
 - `World.load(spec, { renderer | device, ... })`: a new World holding a scene spec, with its handles
-  (STE-3346, 2026-12-04; see "Loading a scene").
+  (STE-3346, 2026-12-04; see "Loading a scene"). `world.describe()` is the reverse: the World as a spec,
+  or `World.DescribeError` listing what a spec cannot hold (see "Describing a World").
 - `World.create({ renderer | device, maxBodies, gravity?, dt?, iterations? })`. With a renderer,
   it uses the renderer's GPUDevice, which zero-copy drawing requires. With a bare `device` it
   runs headless (Node with Dawn, tests, workers).
@@ -4122,14 +4124,64 @@ scene.world.destroy();
 - **A spec is not a checkpoint.** It holds authored content and no solver state, so a loaded World
   steps as the same World built by hand. To continue a saved run, `World.load` the spec with the same
   options (they are part of the snapshot's fingerprint), then `restore` the snapshot. The
-  call order is fixed, so the fingerprint repeats; a test of that round trip comes with slice 2.
+  call order is fixed, so the fingerprint repeats (tested in slice 2: see "Describing a World").
 - **Tests:** `tests/world-load.test.ts` (each refusal, with no World made; a failure part way destroys
   the World; a spec and its JSON load the same handles; the root exports; `joints.initialPenalty`
   passed through places a loaded spec's ball and fixed joints with it).
   `tests-gpu/world-load.gpu.test.ts`: a 10-body, 5-particle scene (contacts, ball, fixed, hinge,
   spring, distance elements, an attachment) loaded from JSON equals the same World written call by
   call, bit for bit, after 240 steps on Dawn (M4 Max).
-- **Next (slice 2):** `world.describe()`, the World back to a spec.
+- **Next (slice 2):** `world.describe()`, the World back to a spec (below).
+
+### Describing a World: `world.describe()` (L1 slice 2, 2026-12-04, STE-3346)
+
+Additive: no solver call, WGSL, buffer or `src/avbd*/ref/` file changed. Joints, distance constraints and
+attachments gain an internal creation ordinal (`made`). Source: [`describe.ts`](../src/lib/describe.ts) (new),
+`World.describe` / `World.DescribeError` in [`world.ts`](../src/lib/world.ts),
+[`examples/world-recovery.ts`](../examples/world-recovery.ts) (new), `main` at `77db769` plus the
+`ste-3346-world-describe` branch.
+
+```ts
+const spec = world.describe({ name: 'level 3' });     // a SceneSpec3D: World.load's input
+const again = await World.load(spec, { device, dt }); // starts afresh where the World last read
+```
+
+- **What it writes:** bodies in slot order (box, sphere, capsule, hull: mass and principal moments
+  stated, from `massProperties` or density; fixed bodies mass 0), joints, springs and hinges, particle
+  sets (by region), distance constraints and attachments (one element per pair or particle: pins,
+  skins, targets, bodies and world points), targets (record order; a group as its run; named
+  `target i`, since a World has no names) and drives with their offsets, `gravity` and
+  `particleContactDistance`. Constraints and elements are in the order they were made. Positions and
+  velocities are as of the last readback (or as last set); a body's rotation is scaled to unit length
+  as the World stores one. A joint that broke or was removed is left out. The version is the lowest
+  that holds it, and `particleSets` is written only when the loader's default grouping would differ.
+- **describe → `World.load` → describe gives the same document** (CPU: a World of every describable
+  kind made in an interleaved order; GPU: a stepped World read back).
+- **What it refuses**, listing every thing found in one `World.DescribeError` (`gaps`: `{ at, why }`
+  each; the message groups them by why, five named and the rest counted), never leaving one out:
+  gravity not along z (the World's default, −y, is refused: a spec's gravity is along z), SDF
+  collisions, body pools, world joints, bending and aero elements, self-colliding sets; empty slots
+  before a live body and disabled bodies (a spec numbers bodies from 0 with no gap), static meshes,
+  heightfields, compounds, collision groups, sensors, gravity scales, damping, `allowSleep` false,
+  standing forces, impulses not yet applied, `moveTo`; `breakTorque`, `yieldTorque`, swing-twist limits,
+  position motors, a fixed joint that has yielded; distance constraints that are disabled, have a strain
+  limit or damping, or have no particle end. The ranked list for a spec version 4 is in
+  [FINDINGS](FINDINGS.md) (2026-12-04, STE-3346).
+- **Not described, by design:** World options (solver settings, `joints` tuning, `ccd`, sleep, storage)
+  and observers (contact reporting, listeners). They are not part of a spec (decision of 2026-12-02); load
+  with the same options.
+- **Checkpoints:** a spec is authored content, not a checkpoint. To continue a saved run exactly,
+  `World.load` the spec the World was loaded from **with the same options**, then `restore` the
+  snapshot. `ccd` is one of those options: describe does not refuse a World with it on, and `restore`
+  already refuses a CCD mismatch (`saved with ccd on and this World has it off`). Tested on Dawn with
+  `joints.initialPenalty` and `ccd: true`: the restored World and the original step bit for bit alike for
+  60 steps.
+- **Recovery from `world.error`:** `describe` works after a GPU error (it reads the host side; only a
+  destroyed World refuses). [`examples/world-recovery.ts`](../examples/world-recovery.ts) `rebuild(lost,
+  options, checkpoint?)` loads the checkpoint and restores, or loads `lost.describe()`. After a real
+  device loss on Dawn, the World rebuilt from describe holds the last readback (positions and velocities
+  exactly, rotations within 1.2e-7) and the one rebuilt from a checkpoint the saved state exactly
+  (`tests-gpu/world-describe.gpu.test.ts`).
 
 ### Save and restore (L2 slice 1, 2026-12-04, STE-3347)
 
@@ -4158,7 +4210,7 @@ options, every slot's body, every joint's definition and slot, world joints) is 
 before anything is written; a World built differently throws `World.SnapshotError`. `World.load` can
 come later as L1 build + restore. (Since STE-3346, 2026-12-04: `World.load(spec, options)` builds the
 structure from a scene spec, in a fixed call order, so loading the same spec with the same options and
-then `restore` is meant to continue a saved run, tested in its slice 2; see "Loading a scene".)
+then `restore` continues a saved run, tested in its slice 2; see "Describing a World".)
 
 **CCD must match** (2026-12-04, STE-3343 WC-13). Restore copies the saved solver params, `ccdMinSpeed`
 among them. A snapshot saved with `ccd` on is therefore refused by a World that has it off, and the other
