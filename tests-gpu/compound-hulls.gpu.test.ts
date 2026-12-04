@@ -2,9 +2,9 @@
 // World.addCompound. The reference has no hull narrowphase, so a hull part is checked against the native hull body of
 // its shape, which the hull narrowphase (src/avbd3d/gpu/wgsl-hull.ts) and WC-6 validated:
 //   - a one-hull-part compound dropped onto a box floor, a bumpy mesh and the same heightfield, with a sphere, a box and
-//     a second hull dropped onto it, takes the native hull's contacts every step (hull vertex contacts among them,
-//     since 2026-12-04 with the default hullVertexContacts in both worlds) (same points, keys compoundHullKey or
-//     compoundMeshKey of the body's) and its path, with the contacts module's warm-start policies (reuseContacts,
+//     a second hull dropped onto it, takes the native hull's contacts every step (same points, keys compoundHullKey or
+//     compoundMeshKey of the body's; hull vertex contacts among them since 2026-12-04, hullVertexContacts' default in
+//     both worlds) and its path, with the contacts module's warm-start policies (reuseContacts,
 //     matchNearest) off in both worlds; with the defaults (since 2026-12-04 the compound path warm-starts as the
 //     contacts module does, tests-gpu/compound-warm-start.gpu.test.ts), it takes its path within 1 cm, and on the mesh
 //     and the heightfield its contacts every step;
@@ -12,8 +12,8 @@
 //     a warm start: two 31-sided cones base to base, the top one spinning, lose no contact and follow the native hulls
 //     (contact reuse off, so that every step clips anew, and with the defaults);
 //   - rays hit a hull part where they hit the native hull;
-//   - every hull part variant of geometryContacts compiles (with hull vertex contacts too), and a World with particles and particleMarginFraction set
-//     steps one;
+//   - every hull part variant of geometryContacts compiles (with hull vertex contacts too), and a World with particles
+//     and particleMarginFraction set steps one;
 //   - a pile of 600 compounds with hull parts settles in a bin.
 // Bounds are stated before measuring and hold for the M4 Max only (docs/FINDINGS.md "Compound hull parts").
 

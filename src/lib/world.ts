@@ -83,8 +83,8 @@ export interface WorldOptions {
    * Solver storage: grows on demand (default), or `growth: 'fixed'` with explicit capacities,
    * checked against the device before anything is allocated and never grown afterwards (what
    * body pools need: three-avbd/pool). A fixed World stays on built-in standard collisions.
-   * Adaptive `perBody` (opt-in): start pairs, manifolds and contacts at that many a body slot, so a
-   * pour between yields is not held while storage grows (AdaptiveStoragePerBody).
+   * Adaptive `perBody` (opt-in): start pairs, manifolds, contacts and staged geometry manifolds at that many
+   * a body slot, so a pour between yields is not held while storage grows (AdaptiveStoragePerBody).
    */
   storage?: WorldStorageOptions;
   /**
@@ -144,8 +144,13 @@ export interface WorldOptions {
    * dt²), the mass it carried over dt² (a hinge carrying a 10× heavier body opens 1.2 mm instead of
    * 4.6 mm), but stiffer joints let limits and contacts give more on impact: for loaded
    * mechanisms, not ragdolls. Measured on an M4 Max only; docs/FINDINGS.md (2026-12-03, STE-3697).
+   * `limitFloor` >= 0 (2026-12-04, STE-3702): a hinge limit's penalty starts each step at no less than
+   * limitFloor times its lighter end's mass over dt² (a contact's floor, scaled), so a limit carrying a
+   * ragdoll's weight does not give on impact; 0.25 held every box-ragdoll hinge on the stairs within 7° of
+   * its limit (66° without), but capsule ragdolls settle slower (FINDINGS 2026-12-04 "A hinge limit gives
+   * under its ragdoll's weight").
    */
-  joints?: { alpha?: number; loadPenalty?: number };
+  joints?: { alpha?: number; loadPenalty?: number; limitFloor?: number };
   /**
    * Opt-in, default false (STE-3696; absent or false: the World compiles exactly what it did). The
    * solver then applies each body's principal moments about the body's own axes (R diag(I) Rᵀ at
@@ -226,18 +231,18 @@ function worldSleep(options: WorldOptions): SleepParams | null {
  * WorldOptions.storage.perBody as the solver's starting capacities (GpuSolverOptions.capacity, null: absent), checked:
  * each count a positive finite number per body slot, rounded up over all the slots.
  */
-function storagePerBody(options: WorldOptions): { pairs?: number; manifolds?: number; contacts?: number } | null {
+function storagePerBody(options: WorldOptions): { pairs?: number; manifolds?: number; contacts?: number; staging?: number } | null {
   const storage = options.storage;
   if (storage?.growth !== 'adaptive' || storage.perBody === undefined) return null;
   const perBody: unknown = storage.perBody;
   if (perBody === null || typeof perBody !== 'object') throw new Error('World.create: storage.perBody must be an object');
   const slots = bodySlots(options.maxBodies, options.maxParticles ?? 0);
-  const capacity: { pairs?: number; manifolds?: number; contacts?: number } = {};
-  for (const key of ['pairs', 'manifolds', 'contacts'] as const) {
+  const capacity: { pairs?: number; manifolds?: number; contacts?: number; staging?: number } = {};
+  for (const key of ['pairs', 'manifolds', 'contacts', 'staged'] as const) {
     const n = storage.perBody[key];
     if (n === undefined) continue;
     if (typeof n !== 'number' || !Number.isFinite(n) || n <= 0) throw new Error(`World.create: storage.perBody.${key} must be a positive finite number`);
-    capacity[key] = Math.ceil(n * slots);
+    capacity[key === 'staged' ? 'staging' : key] = Math.ceil(n * slots);
   }
   return capacity;
 }

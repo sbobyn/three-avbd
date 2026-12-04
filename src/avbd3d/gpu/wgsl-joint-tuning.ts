@@ -14,6 +14,11 @@
 //   s·|λ| / (|g| dt²): the mass the row carries (|λ|/|g|, under the world's gravity) over dt², as
 //   massPenalty floors a row at its end bodies' own m/dt². Not in the dual update: there it feeds
 //   back on λ within the step, and a 20-link chain no longer settled.
+// - `limitFloor` (s; 2026-12-04, STE-3702): a hinge limit row's penalty is floored at the warm start by s·m/dt², m
+//   the lighter dynamic end's mass: a contact row's mass floor, scaled. The default floor (hingeFloor, the lighter
+//   end's moment about the axis over (dt L)²) is far softer, and a limit carrying more than its ends gives on impact
+//   (a ragdoll landing on a forearm hyperextends the elbow 66°: docs/FINDINGS.md 2026-12-04 "A hinge limit gives
+//   under its ragdoll's weight"). Hinge limits only: the motor, swing-twist limits and the dual keep theirs.
 
 /** Opt-in joint tuning of the built-in solve module (GpuSolverOptions.joints, WorldOptions.joints). */
 export interface JointTuning {
@@ -21,6 +26,8 @@ export interface JointTuning {
   alpha?: number;
   /** Load penalty floor scale s >= 0 (default 0: none). */
   loadPenalty?: number;
+  /** Hinge limit floor scale s >= 0: s times the lighter end's mass over dt² (default 0: none). */
+  limitFloor?: number;
 }
 
 /** Throws unless `t` is a JointTuning this solver takes (naming `what`); returns a frozen copy, or null when it changes nothing. */
@@ -38,7 +45,13 @@ export function checkJointTuning(t: JointTuning | undefined | null, what: string
     }
     if (t.loadPenalty > 0) out.loadPenalty = t.loadPenalty;
   }
-  return out.alpha === undefined && out.loadPenalty === undefined ? null : Object.freeze(out);
+  if (t.limitFloor !== undefined) {
+    if (typeof t.limitFloor !== 'number' || !(t.limitFloor >= 0) || !Number.isFinite(Math.fround(t.limitFloor))) {
+      throw new Error(`${what}: joints.limitFloor must be a finite number >= 0, not ${String(t.limitFloor)}`);
+    }
+    if (t.limitFloor > 0) out.limitFloor = t.limitFloor;
+  }
+  return out.alpha === undefined && out.loadPenalty === undefined && out.limitFloor === undefined ? null : Object.freeze(out);
 }
 
 /** An f32 literal of x (finite). */
@@ -92,5 +105,22 @@ fn jointLoadFloor(lambda: vec3f) -> f32 {
       s = rewrite(s, 'clamp(k.penAng.xy * params.gamma, vec2f(offFloor), vec2f(PENALTY_MAX))', 'clamp(k.penAng.xy * params.gamma, vec2f(max(offFloor, jointLoadFloor(vec3f(k.lamAng.xy * decay, 0.0)))), vec2f(PENALTY_MAX))', "warmStartHinge's off-axis penalty");
     }
   }
+  if (t.limitFloor !== undefined && hinge) {
+    header.push(`const JOINT_LIMIT_FLOOR: f32 = ${f32(t.limitFloor)};`);
+    header.push(`/** A hinge limit row's least penalty: JOINT_LIMIT_FLOOR times the lighter dynamic end's mass over dt^2. */
+fn hingeLimitMassFloor(a: i32, b: i32) -> f32 {
+  var m = BIG;
+  if (bodies[b].size.w > 0.0) { m = bodies[b].size.w; }
+  if (a >= 0 && bodies[a].size.w > 0.0) { m = min(m, bodies[a].size.w); }
+  if (m >= BIG) { return PENALTY_MIN; }
+  return clamp(JOINT_LIMIT_FLOOR * m / (params.dt * params.dt), PENALTY_MIN, PENALTY_MAX);
+}`);
+    // warmStartHinge: the limit row's penalty (penAng.z), cold and warm; the motor keeps hingeFloor
+    s = rewrite(s, 'joints[j].penAng = vec4f(vec2f(min(offFloor, k.penAng.w)), floor, k.penAng.w);',
+      'joints[j].penAng = vec4f(vec2f(min(offFloor, k.penAng.w)), max(floor, hingeLimitMassFloor(a, b)), k.penAng.w);', "warmStartHinge's cold limit penalty");
+    s = rewrite(s, 'max(max(k.penAng.z * params.gamma, PENALTY_MIN), floor)', 'max(max(k.penAng.z * params.gamma, PENALTY_MIN), max(floor, hingeLimitMassFloor(a, b)))', "warmStartHinge's limit penalty");
+  }
+  // limitFloor alone on a module without hinges changes nothing
+  if (!header.length) return code;
   return `// Joint tuning (wgsl-joint-tuning.ts)\n${header.join('\n')}\n${s}`;
 }

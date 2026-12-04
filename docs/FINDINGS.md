@@ -2,6 +2,73 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — Two chaotic tests made deterministic: held steps re-roll a run (STE-3702)
+
+Source: branch `ste-3702-honest-chaotic-bounds` from `main` at `43bcb63`. M4 Max, Dawn/Metal only; nothing measured on
+the M1 or GTX 1080. Scratch scripts (not committed) ran each scene as its test does. Lead-authorised: replace the
+bounds of `tests-gpu/ccd.gpu.test.ts`'s pour (`lost <= 4`) and `tests-gpu/compounds.gpu.test.ts`'s pile
+(`moving <= 20`) on the basis of measured distributions, the old bounds kept in dated comments.
+
+**Why the runs differed.** Two Worlds of the same scene, stepped side by side and compared after every step:
+- **Pile:** bit-identical to step 80. Steps 77-80 overflow the geometry staging buffer (overflow bit 8) and are held.
+  The contacts they record differ between the two Worlds (3,967 against 3,968 at step 78). At step 81, the first not
+  held, 758 bodies differ, by 1.5e-3 relative in the median: a different solve, not rounding.
+- **Pour:** steps 37-40 overflow contact storage (bit 2) and are held, recording 9,376 contacts in one World and 9,384
+  in the other. At step 41, 1,092 bodies differ, and the colouring uses 8 colours in one and 7 in the other.
+- A held step puts bodies and joints back. Which records fit in an overflowing step depends on thread timing, and the
+  next step still starts from what the held step left. I did not trace which buffer carries it.
+- **Sized so nothing overflows, both are repeatable:** the pour with `storage.perBody` `{ pairs: 24, manifolds: 16,
+  contacts: 48 }` (all 300 steps) and the pile with its staging buffer at 8,000 (all 1,200 steps) were bit-identical
+  between the two Worlds. With the tests' own sizing (pour `{ pairs: 6, manifolds: 4, contacts: 12 }`, pile
+  `{ staged: 4 }`), no step overflowed in any of 150 runs, and five repeats of each unperturbed run gave identical
+  metrics.
+
+The pile's staging buffer could not be sized from a World, so `storage.perBody.staged` is new (opt-in; absent, the
+World is exactly as before: `tests/storage-per-body.test.ts`). Each test now runs three times, k = 0, 1, 2 (gravity
+× (1 ± k·1e-6), as `tests-gpu/chaotic-counts.ts`), with storage sized, and asserts that no step overflowed.
+
+**Distributions** (bodies lost of 4,096; pile bodies above 2 cm/s after 20 s):
+
+| Runs | Pour | Pile |
+|---|---|---|
+| Default storage, unperturbed, repeated | 180 runs: 0-6 apart from two, median 1; 4 above 4 | 20 runs: 0-13, median 3 |
+| Default storage, earlier branches (#214, #236) | | 56 runs: 0-35, median 2; one above 20, one at 20 |
+| Default storage, k = 1-40 | 0-6, median 2; 2 above 4 | 0-15, median 2 |
+| Sized, k = 1-40 (bounds set on these) | 0-6, median 2, mean 2.48 | 0-7, median 1, mean 1.95 |
+| Sized, k = 41-60 (confirmation) | 1-5 | 0-4 and one 22 (k = 57) |
+| Sized, k = 61-80 (pile's second confirmation) | | 0-7 |
+| Sized, gated runs k = 0, 1, 2 | 1, 2, 5 | 2, 0, 7 |
+
+- **Pour bounds:** at most 5 lost a run on average, 10 in any. They held on k = 41-60. Resampling the 60 sized runs,
+  three runs fail them about once in 1,400 re-rolled trajectories; the old single-run bound fails about once in 9. A
+  single-run bound that rarely fails (at most 7) catches every run losing 4 more one time in 4; these catch it 96
+  times in 100.
+- **Pile bounds:** the first ones, set on k = 1-40 (mean of three at most 5, any run at most 12), failed confirmation
+  at k = 57 (22), so they were replaced before use. The bounds are now the median of the three runs at most 5 and any
+  run at most 30, set on k = 1-60 and confirmed on k = 61-80. Resampling the 60 runs, they fail about once in 140
+  re-rolled trajectories. They catch every run moving 5 more bodies 86 times in 100; the old bound caught it 2 times
+  in 100.
+- **What a solve change now does:** it re-rolls all three runs once. The tests pass or fail the same way every time
+  for that code, instead of failing one gate in tens with no change.
+- **Cost on a shared GPU:**
+  - The two tests alone, with another session's script running: pour 3.8 s, pile 10.0 s.
+  - In this branch's `pnpm check`: pour 14.8 s, pile 39.4 s, against 2.8-4.9 s and 11.7-14.0 s for the single runs in
+    the three gates before.
+  - That gate ran under heavy load from other sessions: its unchanged GPU tests over 2 s took 1.74 times as long in
+    the median as in the gate before, and the GPU suite 507 s against 241 s.
+  - So the three runs cost about 2-3 times the one, before load.
+
+**Not covered: the pour with default storage lost 457 and 439 of 4,096 bodies in 2 of 180 unperturbed runs.**
+- In both, contact storage took another growth path: pairs never grew past their start (16,416). In the other runs
+  they grew at the step-40 readback to about 28,000.
+- In one with its readbacks logged, 430 bodies left the room between steps 60 and 70, after the last of 16 held
+  steps, with no overflow counted after step 60.
+- Starting storage at that run's final capacities (`perBody` 4 / 3.62 / 8.42) lost 1-5 in 8 runs, because storage then
+  grows ahead of demand. So it is not seeded, and the mechanism is not found.
+- The sized tests do not exercise it. A ticket is proposed: find which growth sequence loses bodies, and whether a
+  held step that left nothing behind (no records, no colouring) would make default runs repeatable too. That would
+  change default behaviour, so it is not done here.
+
 ## 2026-12-04 — Compound warm start: compound pairs against bodies warm-start as the contacts module's do; one-part compounds follow their native bodies (STE-3343 WC-10)
 
 The compound path's warm start (`emitStaged`'s compound variant) now matches the contacts module's for a compound child
@@ -328,6 +395,59 @@ primal with self-collision rows), not the broadphase or readback.
 
 On the merged tree the cloth pile's 4 and 8 sheets reproduce; 16, 32 and 64 move (closest pair 17.7 → 18.4, 17.8 →
 17.2, 17.6 → 17.8 mm; height 1.09 → 1.12, 1.03 → 1.01, 1.04 → 1.04) and every bound still holds.
+
+## 2026-12-04 — A hinge limit gives under its ragdoll's weight (STE-3702)
+
+Source: branch `ste-3702-pinched-limb-hinge` from `main` at `43bcb63`. M4 Max, Dawn/Metal only; nothing measured on
+the M1 or GTX 1080. The shipped 66.3° hinge overrun in the 200 ragdolls on stairs (`examples/hinges-scene.ts`) is
+reproduced, explained, and closed behind a new opt-in, `World.create({ joints: { limitFloor: 0.25 } })`. **No default
+changes**: the lead decides.
+
+**Reproduced, seeded.** With storage sized so that no step overflows (`perBody { pairs: 6, manifolds: 4, contacts:
+12 }`), the stairs run is bit-repeatable (FINDINGS 2026-12-04 "Two chaotic tests made deterministic"). Over 30 s,
+read every 10 steps, perturbed runs k = 0–11 (`perturbedGravity(k)`): every even k puts joint 1313 (ragdoll 131,
+left elbow, limits [−2.4, 0]) 66.3° past its limit at step 40; every odd k's worst is 19.9° (a knee). Spine ≤ 7.0°,
+neck ≤ 6.1°. `tests-gpu/hinge-limit-floor.gpu.test.ts` pins run 2 over 60 steps.
+
+**Cause: a load path, not a pinch.** A per-step trace of run 2 (contacts read through the solver): the forearm
+lands on a stair at step 36, its contact rows at about −565 N a point with penalty about 5.7e3. The upper arm has
+no contacts. The torso's weight then goes through the elbow's limit row, whose penalty starts at `hingeFloor`, the
+forearm's moment about the axis over (dt L)², about 245, and ramps 245 → 277 → 381 → 618 while λ climbs 80 → 417 →
+565. It never catches up: the angle runs 5.1°, 17.9°, 77.6° past the limit over three steps and the upper arm
+reaches 117 rad/s. The limit is floored by the lighter end's inertia, but it carries the heavier end's load.
+
+**The fix tried: floor the limit row as a contact row is floored.** At the warm start (cold and carried; the dual
+update ramps from there unchanged), the limit penalty is floored at s·m/dt², m the lighter dynamic end's mass
+(`wgsl-joint-tuning.ts` `hingeLimitMassFloor`). Same runs, 30 s, worst past a limit (a global probe for the scan,
+then the opt-in, which reproduced the probe's 0.25 to the 0.1°):
+
+| s | runs | worst | per slot (worst) |
+|---|---|---|---|
+| none (main) | 0–11 | 66.3° even k, 19.9° odd k | spine 7.0°, neck 6.1° |
+| 0.1 | 0–5 | ≤ 11.2° | |
+| **0.25** | 0–11 | **≤ 6.8°**, none ≥ 17° | spine 4.7°, neck ≤ 5.9°, elbows ≤ 6.5°, knees ≤ 6.8° |
+| 0.5 | 0–5 | 312° at k = 2, 38° at k = 4 | ragdoll 82's elbow |
+| 1.0 | 0–11 | 71–99° | neck up to 47.5°, spine up to 39.6° |
+
+Not monotonic: past about 0.25 a stiff limit meets a stiff contact within one step and the solve overshoots (the
+spine and neck regression seen before). 0.25 is a measured sweet spot on one scene, not a derived constant.
+
+**The existing alternative.** The body trust region (`stability: { trustRegion: { rotation: 0.25, translation:
+0.25 } }`, already opt-in) on `main`, runs 0–5: elbows ≤ 12.4°, worst 19.9° (the knees, as `main`), spine and neck
+unchanged (7.0–7.1°, 3.5–6.2°). It also closes the elbow without a spine/neck regression; it stays opt-in for its
+known capsule-settling and mesh issues.
+
+**What `limitFloor: 0.25` would change as a default** (the global probe on the GPU test subset: 121 pass, 8 fail):
+- 7 reference comparisons (the seeded hinge, servo and swing-twist-carry steps, the spun rod) fail because the
+  reference has no such floor. As an opt-in they are unaffected; as a default each would need the reference to
+  gain the same opt-in or a re-recorded pin.
+- The capsule ragdolls fail their settle bound: 2.36% of bodies moving over the last second (bound 2%), fastest
+  10.2 (bound 10); `main` gives 0.91% and 2.16. Their hinge overrun improves: worst 16.13° → 2.72°, median 4.83° →
+  0.91°.
+- The box stairs test passes (worst past a limit 6.79°, 1.64% moving).
+
+Cost: one extra function call per hinge at the warm start; not timed. The CPU reference is unchanged. Limits: one
+scene family, one machine; the settle regression on capsules is unexplained.
 
 ## 2026-12-04 — Update guard and hull vertex contacts on by default (STE-3702)
 
