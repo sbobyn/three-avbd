@@ -1128,7 +1128,8 @@ export class World {
       demand: Object.freeze({ pairs: c.pairs, manifolds: c.manifolds, contacts: c.contacts }),
       overflowSteps: c.overflowSteps ?? 0, heldSteps: c.heldSteps ?? 0, step,
     });
-    if (c.overflow !== 0 && !this.fixed) this.adaptSoon = true;
+    // Holding: read again at the next step, so the hold ends as soon as storage has grown
+    if (c.overflow !== 0 && this.solver.holding) this.adaptSoon = true;
   }
 
   // --- Parameters ------------------------------------------------------------------------------

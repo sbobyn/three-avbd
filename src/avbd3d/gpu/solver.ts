@@ -340,8 +340,9 @@ export interface GpuSolverOptions {
    * What a step does when its collision overflows pair, manifold or contact storage
    * (./overflow-guard.ts): 'count' counts it (readCounters().overflowSteps); 'hold' also leaves
    * the bodies and joints as the step found them (heldSteps) until adapt grows the storage, at the
-   * cost of a second copy of the body and joint buffers. Not with fixed storage ('count' only) or
-   * while a collision backend is installed (counted, not held). Default: none (dropped, as before).
+   * cost of a second copy of the body and joint buffers. Not with fixed storage ('count' only);
+   * counted, not held, while a collision backend is installed or once adapt finds storage at the
+   * device's binding limit (`holding`). Default: none (dropped, as before).
    */
   overflowGuard?: OverflowGuardMode;
 }
@@ -588,6 +589,13 @@ export class GpuSolver3D {
   private readonly guard: OverflowGuard3D | null = null;
   /** The overflow guard's mode (GpuSolverOptions.overflowGuard), or null. */
   get overflowGuard(): OverflowGuardMode | null { return this.guard?.mode ?? null; }
+  /** adapt() found storage overflowing and unable to grow past the device's binding limit. */
+  private storageAtLimit = false;
+  /**
+   * Whether the next step holds if it overflows: a holding guard, the built-in narrowphase (a
+   * backend's frames stay as it documents them) and storage that can still grow.
+   */
+  get holding(): boolean { return this.guard?.mode === 'hold' && !this.collisionBackend && !this.storageAtLimit; }
   /**
    * Pairs, touching pairs and contact points the last adapt() found the scene needs (what did not
    * fit upstream extrapolated downstream), the base addBodies adds a batch's estimate to.
@@ -2440,7 +2448,7 @@ ${particleArgs}    ` }),
     this.collision.encode(pass, collide);
     // Overflow guard: count an overflowing step and, holding (the built-in narrowphase only: a
     // backend's frames stay as it documents them), save what the solve would change
-    const hold = this.guard?.mode === 'hold' && !this.collisionBackend;
+    const hold = this.holding;
     this.guard?.encodeLatch(pass, hold, B, J);
 
     // Adjacency
@@ -2589,7 +2597,14 @@ ${particleArgs}    ` }),
     const contacts = want(demand.contacts, this.contactCapacity, 2);
     const pairs = want(demand.pairs, this.pairCapacity, 1);
     const manifolds = want(demand.manifolds, this.manifoldCapacity, 4);
-    if (this.capacityCanGrow(contacts, pairs, manifolds)) this.allocateContacts(contacts, pairs, manifolds);
+    if (this.capacityCanGrow(contacts, pairs, manifolds)) {
+      this.allocateContacts(contacts, pairs, manifolds);
+      this.storageAtLimit = false;
+    } else if (counters.overflow !== 0) {
+      // Overflowing at the device's binding limit: holding would stop the simulation for good, so
+      // such steps are solved with what fits again (and still counted)
+      this.storageAtLimit = true;
+    }
   }
 
   /**

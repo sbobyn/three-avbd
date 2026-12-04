@@ -941,8 +941,9 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
   usually one to ten steps of a scene that outgrows its storage at once, such as a pour landing; a
   loop that never yields holds until it does), plus a second copy of the body buffer (160 bytes a
   `maxBodies` slot) and of the joint buffer, and four early-exit dispatches a step. Contact events
-  of a held step come from its incomplete contact set. Fixed storage and SDF collisions are not
-  held: those steps are solved with the records that fit, as before, and counted.
+  of a held step come from its incomplete contact set. Fixed storage, SDF collisions, and adaptive
+  storage that has reached the device's storage-binding limit are not held: those steps are solved
+  with the records that fit, as before, and counted (`overflowSteps` above `heldSteps`).
   `world.contactStorage` gives `{ growth, capacity: { pairs, manifolds, contacts }, demand, overflowSteps,
   heldSteps, step }` as of the last readback (`demand`: what that step asked for, records that did
   not fit included); `await world.readContactStorage()` reads it now. The counts are kept on the
