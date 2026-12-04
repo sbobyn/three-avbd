@@ -424,11 +424,13 @@ const CAPSULE_BRANCH = `  // Capsules (WC-5): their own walk, triangle test and 
  * WC-10), pairs with a compound go to compoundContacts (./wgsl-compound.ts) first; without, the text is as without it.
  * With `compoundMeshes` too (a solver that has had a compound and a mesh or heightfield, WC-10 slice 3), a compound's
  * children collide with meshes and heightfields (the capsule and box triangle code is then compiled whatever bodies
- * the solver has).
+ * the solver has). With `compoundHulls` too (a solver that has had a compound with a hull part, 2026-12-04), hull parts
+ * collide as hulls (./wgsl-compound.ts; with meshes the triangle code reads hull records whatever bodies the solver has).
  */
-export const makeGeometryContactsWGSL = (capsules = false, heightfields = false, boxes = false, hulls = false, compounds = false, compoundMeshes = false): string => {
+export const makeGeometryContactsWGSL = (capsules = false, heightfields = false, boxes = false, hulls = false, compounds = false, compoundMeshes = false, compoundHulls = false): string => {
   // A compound's children against meshes and heightfields need the capsule and box triangle code whatever bodies the solver has
   const mesh = compounds && compoundMeshes;
+  const partHulls = compounds && compoundHulls;
   return /* wgsl */ `
 ${PRELUDE_3D}${CONSTANTS}
 const MESH_KIND = ${GEOMETRY_KIND.MESH}u;
@@ -537,7 +539,7 @@ fn sphereTriangle(p: vec3f, R: f32, thickness: f32, a: vec3f, b: vec3f, c: vec3f
   return out;
 }
 
-${capsules || boxes || hulls || mesh ? GEOMETRY_OBB_WGSL : ''}${capsules || mesh ? CAPSULE_TRIANGLE_WGSL(heightfields) : ''}${boxes || hulls || mesh ? makePolyTriangleWGSL(hulls, GEOMETRY_SLOTS, heightfields) : ''}${compounds ? makeCompoundWGSL(capsules || mesh, mesh ? capsuleContactsText(heightfields, true) + polyContactsText(heightfields, true) : null, heightfields) : ''}@compute @workgroup_size(64)
+${capsules || boxes || hulls || mesh ? GEOMETRY_OBB_WGSL : ''}${capsules || mesh ? CAPSULE_TRIANGLE_WGSL(heightfields) : ''}${boxes || hulls || mesh ? makePolyTriangleWGSL(hulls || (mesh && partHulls), GEOMETRY_SLOTS, heightfields) : ''}${compounds ? makeCompoundWGSL(capsules || mesh, mesh ? capsuleContactsText(heightfields, true) + polyContactsText(heightfields, true, partHulls) : null, heightfields, partHulls) : ''}@compute @workgroup_size(64)
 fn geometryContacts(@builtin(global_invocation_id) gid: vec3u) {
   let cap = params.pairCapacity;
   let k = gid.x;

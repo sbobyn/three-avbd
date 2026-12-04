@@ -2135,12 +2135,16 @@ ${particleArgs}    ` }),
 
   // --- Hulls ----------------------------------------------------------------------------------
 
-  /** A hull's header offset in the hull buffer, uploading it on first use. */
-  private acquireHull(shape: HullShape): number {
+  /**
+   * A hull's header offset in the hull buffer, uploading it on first use. `native`: a hull body's (the contacts
+   * module's hull narrowphase compiled); false for a compound's hull part (2026-12-04), which only the geometry path
+   * reads.
+   */
+  private acquireHull(shape: HullShape, native = true): number {
     const slot = this.hullSlots.get(shape);
     // Fixed: refused before anything changes (the hull pipeline compiled, the allocator)
     if (!slot && this.fixed) this.fixedHullFit(this.geometry, hullSize(shape));
-    this.collision.useHullNarrowphase(this.nativeSensors);
+    if (native) this.collision.useHullNarrowphase(this.nativeSensors);
     if (slot) {
       slot.refs++;
       return slot.offset;
@@ -2206,17 +2210,33 @@ ${particleArgs}    ` }),
 
   // --- Compounds (STE-3343 WC-10) ------------------------------------------------------------------
 
-  /** A compound shape's record offset in the geometry buffer, packed and uploaded on first use. */
+  /**
+   * A compound shape's record offset in the geometry buffer, packed and uploaded on first use, with its hull parts'
+   * records (one reference each, shared with hull bodies of the same HullShape) and the hull part variant.
+   */
   private acquireCompound(shape: CompoundShape): number {
     const slot = this.compoundSlots.get(shape);
     if (slot) {
       slot.refs++;
       return slot.offset;
     }
-    const offset = this.allocateGeometry(compoundRecordVec4s(shape.children.length));
-    this.writeGeometry(offset, packCompoundShape(shape.children));
-    this.compoundSlots.set(shape, { offset, refs: 1 });
-    return offset;
+    const hulls = shape.children.flatMap((c) => (c.hull ? [c.hull] : []));
+    if (hulls.length > 0) this.collision.useCompoundHulls();
+    const taken: HullShape[] = [];
+    try {
+      const at = new Map<HullShape, number>();
+      for (const hull of hulls) {
+        at.set(hull, this.acquireHull(hull, false));
+        taken.push(hull);
+      }
+      const offset = this.allocateGeometry(compoundRecordVec4s(shape.children.length));
+      this.writeGeometry(offset, packCompoundShape(shape.children, (i) => at.get(shape.children[i].hull!)!));
+      this.compoundSlots.set(shape, { offset, refs: 1 });
+      return offset;
+    } catch (error) {
+      for (const hull of taken) this.releaseHull(hull);
+      throw error;
+    }
   }
 
   private releaseCompound(shape: CompoundShape): void {
@@ -2224,6 +2244,7 @@ ${particleArgs}    ` }),
     if (!slot || --slot.refs > 0) return;
     this.compoundSlots.delete(shape);
     this.freeGeometry(slot.offset);
+    for (const c of shape.children) if (c.hull) this.releaseHull(c.hull);
   }
 
   /**
@@ -3342,9 +3363,19 @@ ${particleArgs}    ` }),
     return this.collision.compounds;
   }
 
-  /** @internal prepareGeometry for a compound (World.addCompound): the geometry path and its compound variants, compiled before a slot is taken. */
-  prepareCompounds(): void {
+  /**
+   * @internal prepareGeometry for a compound (World.addCompound): the geometry path and its compound variants, compiled
+   * before a slot is taken; with `hulls` (the compound has a hull part), the variant that collides them as hulls.
+   */
+  prepareCompounds(hulls = false): void {
+    // (Recorded first, so a first compound compiles the hull part variant once)
+    if (hulls) this.collision.useCompoundHulls();
     this.useCompounds();
+  }
+
+  /** Whether geometryContacts' compound variant collides hull parts as hulls (sticky from the first compound with one). */
+  get hasCompoundHulls(): boolean {
+    return this.collision.compoundHulls;
   }
 
   /** The geometry path (refused as for meshes: a collision backend, fixed storage, sensors) with its compound variants, once. */

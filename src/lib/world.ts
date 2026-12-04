@@ -327,7 +327,7 @@ export interface HullOptions extends BodyOptions {
  * hull `parts`, each with a pose in the compound's own frame (`position` and `rotation` place that
  * frame, as for a hull) and optionally its own density and friction. Mass, centre of mass and inertia
  * are composed from the parts (overlaps count twice); `massProperties` overrides mass and moments only.
- * Hull parts are not collided yet: `World.addCompound` refuses them until a later WC-10 slice.
+ * Hull parts collide as hulls on every device (2026-12-04), but never with capsules (`World.addCompound`).
  */
 export interface CompoundOptions extends BodyOptions {
   parts: CompoundPart[];
@@ -2026,15 +2026,18 @@ export class World {
 
   /**
    * Add a compound body (CompoundOptions, docs/WORLD_COLLIDERS_DESIGN.md §3, STE-3343 WC-10): one body of up to 16 box,
-   * sphere and capsule parts, its mass, centre of mass and principal moments composed from them (`massProperties`
+   * sphere, capsule and hull parts, its mass, centre of mass and principal moments composed from them (`massProperties`
    * overrides mass and moments), placed so its parts' frame sits at `position` turned by `rotation` (the body itself is
    * at the centre of mass, on the principal axes). Each part collides with its own friction against floors, boxes,
    * spheres, capsules, particles, other compounds' parts, static meshes and heightfields, through the geometry path's
    * compound variant, compiled here on the first compound (a World that never adds one compiles nothing new; with a mesh
    * or heightfield as well, the variant that has the parts' triangle code); raycasts hit its parts. Null when the world
-   * is full. Throws, changing nothing: on a bad part (naming it and the field), for a sensor, and, not yet collided (a
-   * later WC-10 slice): hull parts, and with native hulls live or reserved. Refused as meshes are: SDF collisions, a
-   * collision backend, custom shaders, fixed storage and sensors.
+   * is full. Hull parts (2026-12-04) collide as hulls on every device (their records ride the geometry buffer the
+   * geometry path binds already), but never with capsules: a compound with hull parts is refused where capsule bodies or
+   * capsule parts are live, and one with capsule parts where hull parts are. Throws, changing nothing: on a bad part
+   * (naming it and the field), for a sensor, for those capsule-hull meetings, and, not yet collided (a later WC-10
+   * slice), with native hulls live or reserved. Refused as meshes are: SDF collisions, a collision backend, custom
+   * shaders, fixed storage and sensors.
    */
   addCompound(options: CompoundOptions): Body | null {
     const what = 'addCompound';
@@ -2058,23 +2061,29 @@ export class World {
     const hasCapsule = compound.children.some((c) => c.shape === 'capsule');
     const hasHull = compound.children.some((c) => c.shape === 'hull');
     const nativeHulls = this.solver.hulls && (this.slots.some((b) => b?.alive && b.shape === 'hull') || [...this.reservations].some((r) => r.state === 'active' && r.hull));
-    if (this.solver.hulls && ((hasCapsule && (hasHull || nativeHulls)) || (hasHull && this.liveCapsules()))) {
+    // Hull parts collide as hulls on every device (2026-12-04), so they never meet capsules, as native hulls do not
+    const capsulesMeetHulls = (hasCapsule && (hasHull || this.liveParts('hull'))) || (hasHull && (this.liveCapsules() || this.liveParts('capsule')));
+    if (capsulesMeetHulls || (this.solver.hulls && hasCapsule && nativeHulls)) {
       throw new Error(`${what}: capsule and hull parts cannot meet on this World, because capsule-hull pairs are not collided where hulls are native (docs/API.md "Capsules")`);
     }
     if (this.fixed) throw new Error(`${what}: compounds need adaptive storage (fixed storage does not plan their contacts yet)`);
     if (this.solver.nativeSensorsActive) throw new Error(`${what}: compounds are not supported in a World with sensors`);
-    if (hasHull) throw new Error(`${what}: hull parts are not collided yet (a later WC-10 slice, docs/WORLD_COLLIDERS_DESIGN.md §10); use box, sphere and capsule parts`);
     if (nativeHulls) throw new Error(`${what}: compounds and native hulls are not collided yet (a later WC-10 slice); remove the hulls first`);
-    const shape = compoundShape(compound.children.map((c) => ({ shape: c.shape as 'box' | 'sphere' | 'capsule', position: c.position, rotation: c.rotation, size: c.size, friction: c.friction })));
+    const shape = compoundShape(compound.children.map((c) => ({ shape: c.shape, position: c.position, rotation: c.rotation, size: c.size, friction: c.friction, ...(c.hull ? { hull: c.hull } : {}) })));
     const place = placeCompound(compound, pose.position ?? [0, 0, 0], pose.rotation ?? [0, 0, 0, 1]);
     // Compiled before any slot is taken, so the flush that uploads the compound cannot fail on it
-    this.solver.prepareCompounds();
+    this.solver.prepareCompounds(hasHull);
     return this.add('compound', [...shape.size] as Vec3, { ...options, position: place.position, rotation: place.rotation }, null, null, null, { shape, mass: compound.mass, moments: compound.moments });
   }
 
   /** A live compound exists. */
   private liveCompounds(): boolean {
     return this.slots.some((b) => b?.alive && b.shape === 'compound');
+  }
+
+  /** A live compound has a part of this shape (capsule and hull parts are refused together). */
+  private liveParts(shape: 'capsule' | 'hull'): boolean {
+    return this.slots.some((b) => b?.alive && b.shape === 'compound' && b.compound!.shape.children.some((c) => c.shape === shape));
   }
 
   /** A live capsule exists (capsules and native hulls are refused together). */
@@ -2197,6 +2206,7 @@ export class World {
     if (this.solver.hulls && (this.slots.some((b) => b?.alive && b.shape === 'hull') || [...this.reservations].some((r) => r.state === 'active' && r.hull))) {
       throw new Error('addCapsule: this World has live or reserved native hulls, and capsule-hull pairs are not collided; remove them first (docs/API.md "Capsules")');
     }
+    if (this.liveParts('hull')) throw new Error('addCapsule: this World has live compounds with hull parts, and capsule-hull pairs are not collided; remove them first (docs/API.md "Capsules")');
     this.solver.prepareCapsules();
   }
 
