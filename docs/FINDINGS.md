@@ -2,6 +2,73 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — Two chaotic tests made deterministic: held steps re-roll a run (STE-3702)
+
+Source: branch `ste-3702-honest-chaotic-bounds` from `main` at `43bcb63`. M4 Max, Dawn/Metal only; nothing measured on
+the M1 or GTX 1080. Scratch scripts (not committed) ran each scene as its test does. Lead-authorised: replace the
+bounds of `tests-gpu/ccd.gpu.test.ts`'s pour (`lost <= 4`) and `tests-gpu/compounds.gpu.test.ts`'s pile
+(`moving <= 20`) on the basis of measured distributions, the old bounds kept in dated comments.
+
+**Why the runs differed.** Two Worlds of the same scene, stepped side by side and compared after every step:
+- **Pile:** bit-identical to step 80. Steps 77-80 overflow the geometry staging buffer (overflow bit 8) and are held.
+  The contacts they record differ between the two Worlds (3,967 against 3,968 at step 78). At step 81, the first not
+  held, 758 bodies differ, by 1.5e-3 relative in the median: a different solve, not rounding.
+- **Pour:** steps 37-40 overflow contact storage (bit 2) and are held, recording 9,376 contacts in one World and 9,384
+  in the other. At step 41, 1,092 bodies differ, and the colouring uses 8 colours in one and 7 in the other.
+- A held step puts bodies and joints back. Which records fit in an overflowing step depends on thread timing, and the
+  next step still starts from what the held step left. I did not trace which buffer carries it.
+- **Sized so nothing overflows, both are repeatable:** the pour with `storage.perBody` `{ pairs: 24, manifolds: 16,
+  contacts: 48 }` (all 300 steps) and the pile with its staging buffer at 8,000 (all 1,200 steps) were bit-identical
+  between the two Worlds. With the tests' own sizing (pour `{ pairs: 6, manifolds: 4, contacts: 12 }`, pile
+  `{ staged: 4 }`), no step overflowed in any of 150 runs, and five repeats of each unperturbed run gave identical
+  metrics.
+
+The pile's staging buffer could not be sized from a World, so `storage.perBody.staged` is new (opt-in; absent, the
+World is exactly as before: `tests/storage-per-body.test.ts`). Each test now runs three times, k = 0, 1, 2 (gravity
+× (1 ± k·1e-6), as `tests-gpu/chaotic-counts.ts`), with storage sized, and asserts that no step overflowed.
+
+**Distributions** (bodies lost of 4,096; pile bodies above 2 cm/s after 20 s):
+
+| Runs | Pour | Pile |
+|---|---|---|
+| Default storage, unperturbed, repeated | 180 runs: 0-6 apart from two, median 1; 4 above 4 | 20 runs: 0-13, median 3 |
+| Default storage, earlier branches (#214, #236) | | 56 runs: 0-35, median 2; one above 20, one at 20 |
+| Default storage, k = 1-40 | 0-6, median 2; 2 above 4 | 0-15, median 2 |
+| Sized, k = 1-40 (bounds set on these) | 0-6, median 2, mean 2.48 | 0-7, median 1, mean 1.95 |
+| Sized, k = 41-60 (confirmation) | 1-5 | 0-4 and one 22 (k = 57) |
+| Sized, k = 61-80 (pile's second confirmation) | | 0-7 |
+| Sized, gated runs k = 0, 1, 2 | 1, 2, 5 | 2, 0, 7 |
+
+- **Pour bounds:** at most 5 lost a run on average, 10 in any. They held on k = 41-60. Resampling the 60 sized runs,
+  three runs fail them about once in 1,400 re-rolled trajectories; the old single-run bound fails about once in 9. A
+  single-run bound that rarely fails (at most 7) catches every run losing 4 more one time in 4; these catch it 96
+  times in 100.
+- **Pile bounds:** the first ones, set on k = 1-40 (mean of three at most 5, any run at most 12), failed confirmation
+  at k = 57 (22), so they were replaced before use. The bounds are now the median of the three runs at most 5 and any
+  run at most 30, set on k = 1-60 and confirmed on k = 61-80. Resampling the 60 runs, they fail about once in 140
+  re-rolled trajectories. They catch every run moving 5 more bodies 86 times in 100; the old bound caught it 2 times
+  in 100.
+- **What a solve change now does:** it re-rolls all three runs once. The tests pass or fail the same way every time
+  for that code, instead of failing one gate in tens with no change.
+- **Cost on a shared GPU:**
+  - The two tests alone, with another session's script running: pour 3.8 s, pile 10.0 s.
+  - In this branch's `pnpm check`: pour 14.8 s, pile 39.4 s, against 2.8-4.9 s and 11.7-14.0 s for the single runs in
+    the three gates before.
+  - That gate ran under heavy load from other sessions: its unchanged GPU tests over 2 s took 1.74 times as long in
+    the median as in the gate before, and the GPU suite 507 s against 241 s.
+  - So the three runs cost about 2-3 times the one, before load.
+
+**Not covered: the pour with default storage lost 457 and 439 of 4,096 bodies in 2 of 180 unperturbed runs.**
+- In both, contact storage took another growth path: pairs never grew past their start (16,416). In the other runs
+  they grew at the step-40 readback to about 28,000.
+- In one with its readbacks logged, 430 bodies left the room between steps 60 and 70, after the last of 16 held
+  steps, with no overflow counted after step 60.
+- Starting storage at that run's final capacities (`perBody` 4 / 3.62 / 8.42) lost 1-5 in 8 runs, because storage then
+  grows ahead of demand. So it is not seeded, and the mechanism is not found.
+- The sized tests do not exercise it. A ticket is proposed: find which growth sequence loses bodies, and whether a
+  held step that left nothing behind (no records, no colouring) would make default runs repeatable too. That would
+  change default behaviour, so it is not done here.
+
 ## 2026-12-04 — Compound warm start: compound pairs against bodies warm-start as the contacts module's do; one-part compounds follow their native bodies (STE-3343 WC-10)
 
 The compound path's warm start (`emitStaged`'s compound variant) now matches the contacts module's for a compound child

@@ -23,7 +23,9 @@
 //   200 m/s: deflected less than 0.5° and slowed less than 1% (the "deflected by a surface it would have missed" error).
 // - Small fixed plates in the broadphase grid (the swept cell walk) at 10, 20 and 50 m/s: none crossed.
 // - The STE-3702 pour (4,096 boxes of 0.12-0.2 m thrown into a closed room of six fixed boxes) at dt 1/60, where it
-//   loses 100-109 without CCD: at most 4 lost (the bound small-fast-bodies.gpu.test.ts holds at dt 1/120).
+//   loses 100-109 without CCD. Since 2026-12-04 (STE-3702, lead-authorised) three runs with storage sized so that no
+//   step is held, which makes each run the same every time: at most 5 lost a run on average, at most 10 in any run
+//   (it was one run with default storage, at most 4 lost; see the test).
 //
 // Not covered (and not asserted): spinning bodies (rotation is not swept), two dynamic bodies, hull against hull, static
 // meshes and heightfields. A World without `ccd` compiles nothing of it (the module pins elsewhere stay as they were).
@@ -31,6 +33,7 @@
 import assert from 'node:assert/strict';
 import { type Body, type Quat, type Vec3, World } from '../src/lib/index.ts';
 import { random } from '../tests/helpers/meshes.ts';
+import { perturbedGravity } from './chaotic-counts.ts';
 import { gpuTest } from './device.ts';
 
 type Kind = 'sphere' | 'box' | 'capsule';
@@ -275,9 +278,16 @@ gpuTest('ccd: small fixed plates in the grid stop a sphere at 10-50 m/s (the swe
   }
 });
 
-gpuTest('ccd: at dt 1/60 the pour of 4,096 boxes into a closed room loses at most 4', async (device) => {
+/**
+ * The pour, run k: gravity scaled by 1 + (-1)^k k·1e-6 (./chaotic-counts.ts; k 0 unperturbed). Storage starts at 6 pairs,
+ * 4 manifolds and 12 contacts a body slot (storage.perBody), past the pour's demand, so no step overflows and none is
+ * held: a held step keeps the contact records that fitted, which depend on thread timing, so default storage
+ * re-rolls the run every time (docs/FINDINGS.md 2026-12-04 "Two chaotic tests made deterministic").
+ */
+async function pourRun(device: GPUDevice, k: number): Promise<{ lost: number; overflowSteps: number | null }> {
   const N = 4096, half = 4;
-  const world = await World.create({ device, maxBodies: N + 8, ccd: { minSpeed: 2 } });
+  const storage = { growth: 'adaptive' as const, perBody: { pairs: 6, manifolds: 4, contacts: 12 } };
+  const world = await World.create({ device, maxBodies: N + 8, ccd: { minSpeed: 2 }, storage, ...(k ? { gravity: perturbedGravity(k) } : {}) });
   try {
     for (const a of [0, 1, 2]) for (const s of [-1, 1]) {
       const size: Vec3 = [2 * half + 2, 2 * half + 2, 2 * half + 2];
@@ -289,23 +299,40 @@ gpuTest('ccd: at dt 1/60 the pour of 4,096 boxes into a closed room loses at mos
     const bodies: Body[] = [];
     const rand = random(37);
     // As small-fast-bodies.gpu.test.ts, at the World's default dt (1/60)
-    for (let k = 0; k < N; k++) {
-      const i = k % 16, j = Math.floor(k / 16) % 16, l = Math.floor(k / 256);
+    for (let i = 0; i < N; i++) {
+      const a = i % 16, j = Math.floor(i / 16) % 16, l = Math.floor(i / 256);
       const rotation = axisAngle([rand() - 0.5, rand() - 0.5, rand() - 0.5], Math.PI * rand());
-      const position: Vec3 = [-1.9 + 0.25 * i + 0.02 * rand(), -1.9 + 0.36 * l, -1.9 + 0.25 * j + 0.02 * rand()];
+      const position: Vec3 = [-1.9 + 0.25 * a + 0.02 * rand(), -1.9 + 0.36 * l, -1.9 + 0.25 * j + 0.02 * rand()];
       const velocity: Vec3 = [3 * (rand() - 0.5), -2, 3 * (rand() - 0.5)];
       bodies.push(world.addBox({ size: [0.12 + 0.08 * rand(), 0.12 + 0.08 * rand(), 0.12 + 0.08 * rand()], position, rotation, velocity, friction: 0.4 })!);
     }
     const lost = new Set<Body>();
     // 5 s, read every 10 steps
     for (let r = 1; r <= 30; r++) {
-      for (let k = 0; k < 10; k++) world.step();
+      for (let s = 0; s < 10; s++) world.step();
       await world.read();
       for (const b of bodies) if (!(Math.max(...b.position.map(Math.abs)) < half)) lost.add(b);
     }
-    console.log(`ccd pour at dt 1/60: ${lost.size} of ${N} lost`);
-    assert.ok(lost.size <= 4, `${lost.size} lost`);
+    return { lost: lost.size, overflowSteps: (await world.readContactStorage()).overflowSteps };
   } finally {
     world.destroy();
   }
+}
+
+gpuTest('ccd: at dt 1/60 the pour of 4,096 boxes into a closed room, three runs: at most 5 lost a run on average, 10 in any', async (device) => {
+  const runs = [];
+  for (const k of [0, 1, 2]) runs.push(await pourRun(device, k));
+  const lost = runs.map((r) => r.lost);
+  const mean = lost.reduce((a, b) => a + b, 0) / runs.length;
+  console.log(`ccd pour at dt 1/60, k = 0-2: ${lost.join(' ')} of 4096 lost (mean ${mean.toFixed(2)})`);
+  // No step held, so each run is the same every time
+  for (const [k, r] of runs.entries()) assert.equal(r.overflowSteps, 0, `run ${k}: a step overflowed storage`);
+  // 2026-12-04, lead-authorised (STE-3702): replaces `lost.size <= 4` on one run with default storage, which held 15-16
+  // steps of the pour and so varied from run to run: unperturbed, 180 runs lost 0-6 (median 1), 4 of them more than 4,
+  // two of those 457 and 439 (storage that grew on another path: docs/FINDINGS.md, not covered here); k = 1-40, 0-6
+  // (median 2), 2 above 4. Sized storage (as here), k = 1-40: 0-6, median 2, mean 2.48; k = 41-60 confirmed them
+  // (0-5). On those 60 runs these bounds fail about once in 1,400 re-rolled trajectories and the old one in 9; a
+  // single-run bound as safe (at most 7) catches every run losing 4 more one time in 4, these 96 times in 100.
+  assert.ok(mean <= 5, `mean ${mean} lost`);
+  assert.ok(Math.max(...lost) <= 10, `a run lost ${Math.max(...lost)}`);
 });

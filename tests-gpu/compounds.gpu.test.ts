@@ -5,7 +5,8 @@
 //     onto the floor, onto a resting compound of their own kind and onto a box). Every reference contact is found at
 //     the same point under the same key, nothing else is, and the poses agree;
 //   - the compound variants compile beside every geometryContacts variant they can join;
-//   - a pile of 1,000 compounds (L-blocks and dumbbells) settling through World.addCompound: a metric envelope;
+//   - a pile of 1,000 compounds (L-blocks and dumbbells) settling through World.addCompound: a metric envelope over
+//     three runs, with storage sized so that no step is held (each run is then the same every time);
 //   - raycasts against a compound's parts.
 // Bounds are stated before measuring and hold for the M4 Max only (docs/FINDINGS.md "Compounds on the GPU").
 
@@ -21,6 +22,7 @@ import { Manifold } from '../src/avbd3d/ref/manifold.ts';
 import { Solver } from '../src/avbd3d/ref/solver.ts';
 import { type Body, type CompoundPart, type Quat, type Vec3, World } from '../src/lib/index.ts';
 import { axisAngle, DUMBBELL_PARTS, floor, L_PARTS, refCompound } from '../tests/helpers/compounds.ts';
+import { perturbedGravity } from './chaotic-counts.ts';
 import { gpuTest } from './device.ts';
 
 const dist = (x: ArrayLike<number>, y: ArrayLike<number>) => Math.hypot(x[0] - y[0], x[1] - y[1], x[2] - y[2]);
@@ -167,24 +169,31 @@ gpuTest('a ray hits a compound\'s parts: the nearest, with its normal', async (d
 
 // --- A pile ---------------------------------------------------------------------------------------------
 
-gpuTest('a pile of 1,000 compounds (L-blocks and dumbbells) in a bin stays finite and settles', async (device) => {
-  const world = await World.create({ device, maxBodies: 1100 });
+/**
+ * The pile, run k: gravity scaled by 1 + (-1)^k k·1e-6 (./chaotic-counts.ts; k 0 unperturbed). Geometry staging starts
+ * at 4 manifolds a body slot (storage.perBody.staged), past the pile's demand, so no step overflows and none is held:
+ * a held step keeps the contact records that fitted, which depend on thread timing, so default storage re-rolls the
+ * pile every time (docs/FINDINGS.md 2026-12-04 "Two chaotic tests made deterministic").
+ */
+async function pileRun(device: GPUDevice, k: number) {
+  const storage = { growth: 'adaptive' as const, perBody: { staged: 4 } };
+  const world = await World.create({ device, maxBodies: 1100, storage, ...(k ? { gravity: perturbedGravity(k) } : {}) });
   try {
     world.addBox({ size: [12, 1, 12], position: [0, -0.5, 0], fixed: true });
     for (const [x, z, sx, sz] of [[6.5, 0, 1, 12], [-6.5, 0, 1, 12], [0, 6.5, 12, 1], [0, -6.5, 12, 1]]) world.addBox({ size: [sx, 14, sz], position: [x, 7, z], fixed: true });
     let seed = 29;
     const rand = () => ((seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) / 2 ** 32);
     const bodies: Body[] = [];
-    for (let k = 0; k < 1000; k++) {
-      const position: Vec3 = [(k % 10) - 4.5 + (rand() - 0.5) * 0.1, 1 + Math.floor(k / 100) * 1.1, (Math.floor(k / 10) % 10) - 4.5 + (rand() - 0.5) * 0.1];
+    for (let i = 0; i < 1000; i++) {
+      const position: Vec3 = [(i % 10) - 4.5 + (rand() - 0.5) * 0.1, 1 + Math.floor(i / 100) * 1.1, (Math.floor(i / 10) % 10) - 4.5 + (rand() - 0.5) * 0.1];
       const rotation = axisAngle([rand() - 0.5, rand() - 0.5, rand() - 0.5], rand() * Math.PI) as Quat;
-      bodies.push(world.addCompound({ parts: k % 2 ? DUMBBELL_PARTS : L_PARTS, position, rotation, density: 500 })!);
+      bodies.push(world.addCompound({ parts: i % 2 ? DUMBBELL_PARTS : L_PARTS, position, rotation, density: 500 })!);
     }
     assert.ok(bodies.every((b) => b?.shape === 'compound'));
     // Read every 10 steps, as an app reads, so adaptive storage grows with the pile
     const t0 = performance.now();
     for (let r = 0; r < 120; r++) {
-      for (let k = 0; k < 10; k++) world.step();
+      for (let s = 0; s < 10; s++) world.step();
       await world.read();
     }
     const seconds = (performance.now() - t0) / 1000;
@@ -198,18 +207,39 @@ gpuTest('a pile of 1,000 compounds (L-blocks and dumbbells) in a bin stays finit
     }
     const moving = bodies.filter((b) => norm(b.velocity) > 0.02).length;
     const counters = await world.solver.readCounters();
-    console.log(`pile of 1,000 compounds after 20 s (${seconds.toFixed(1)} s wall, M4 Max): ${moving} above 2 cm/s, fastest ${fastest.toExponential(2)} m/s, lowest centre y ${lowest.toFixed(4)}, ${outside} outside the bin; ${counters.manifolds} manifolds, ${counters.contacts} contacts, overflow ${counters.overflow}; overflowing steps ${storage.overflowSteps} (held ${storage.heldSteps})`);
-    // Bounds stated before measuring
-    assert.equal(counters.overflow, 0);
-    assert.equal(outside, 0, 'none escaped the bin');
-    // An L's centre of mass lying flat is 0.1 m up, a dumbbell's 0.15 m: at most 2 cm sunk
-    assert.ok(lowest > 0.08, `nothing sank into the floor: ${lowest}`);
-    // Settled: a dumbbell on its spheres rolls freely (no rolling resistance), so a few may still move
-    assert.ok(moving <= 20, `settled: ${moving} bodies above 2 cm/s`);
-    // The fastest body is logged above, not asserted. 2026-12-04, lead-authorised: the maximum of a long-tailed
-    // distribution failed about 1 run in 40 with no code change (30-run distribution 0.012-0.325 m/s, one 0.57 seen);
-    // old bound `fastest < 0.5` kept here for the record.
+    console.log(`pile of 1,000 compounds, k = ${k}, after 20 s (${seconds.toFixed(1)} s wall, M4 Max): ${moving} above 2 cm/s, fastest ${fastest.toExponential(2)} m/s, lowest centre y ${lowest.toFixed(4)}, ${outside} outside the bin; ${counters.manifolds} manifolds, ${counters.contacts} contacts, overflow ${counters.overflow}; overflowing steps ${storage.overflowSteps} (held ${storage.heldSteps})`);
+    return { moving, lowest, outside, overflow: counters.overflow, overflowSteps: storage.overflowSteps };
   } finally {
     world.destroy();
   }
+}
+
+gpuTest('a pile of 1,000 compounds (L-blocks and dumbbells) in a bin stays finite and settles, three runs', async (device) => {
+  const runs = [];
+  for (const k of [0, 1, 2]) runs.push(await pileRun(device, k));
+  const moving = runs.map((r) => r.moving);
+  const median = [...moving].sort((a, b) => a - b)[1];
+  console.log(`pile of 1,000 compounds, k = 0-2: ${moving.join(' ')} above 2 cm/s (median ${median})`);
+  // Bounds stated before measuring, each run
+  for (const [k, r] of runs.entries()) {
+    // No step held, so each run is the same every time
+    assert.equal(r.overflowSteps, 0, `run ${k}: a step overflowed storage`);
+    assert.equal(r.overflow, 0);
+    assert.equal(r.outside, 0, `run ${k}: none escaped the bin`);
+    // An L's centre of mass lying flat is 0.1 m up, a dumbbell's 0.15 m: at most 2 cm sunk
+    assert.ok(r.lowest > 0.08, `run ${k}: nothing sank into the floor: ${r.lowest}`);
+  }
+  // Settled: a dumbbell on its spheres rolls freely (no rolling resistance), so a few may still move.
+  // 2026-12-04, lead-authorised (STE-3702): replaces `moving <= 20` on one run with default storage, which held 4 steps
+  // of the pile and so varied from run to run: 56 runs on #214's and #236's branches had median 2 and up to 35 (one
+  // above 20, one at 20, and a gate saw 24); on 43bcb63, unperturbed, 0-13 (median 3) over 20 runs, and k = 1-40 0-15
+  // (median 2). Sized staging (as here), k = 1-60: median 1, 59 of 60 runs 0-7 and one 22 (k = 57), so the median of
+  // the three runs is bounded, and any run at 30; k = 61-80 confirmed them (FINDINGS). These bounds fail that
+  // distribution about once in 140 re-rolled trajectories (the old one failed 1 of these 116 default runs, and gates),
+  // and catch every run moving 5 more bodies in 86 re-rolls of 100, where the old one caught 2.
+  assert.ok(median <= 5, `settled: median ${median} bodies above 2 cm/s`);
+  assert.ok(Math.max(...moving) <= 30, `settled: a run with ${Math.max(...moving)} bodies above 2 cm/s`);
+  // The fastest body is logged above, not asserted. 2026-12-04, lead-authorised: the maximum of a long-tailed
+  // distribution failed about 1 run in 40 with no code change (30-run distribution 0.012-0.325 m/s, one 0.57 seen);
+  // old bound `fastest < 0.5` kept here for the record.
 });
