@@ -301,22 +301,28 @@ fn polyTriFace(P: GeoPoly, tv: array<vec3f, 3>, nf: vec3f, deepest: u32, tri: u3
   }
   let off = dot(cs[0], nf);
   var slot = 0xffffffffu;
+  // Keyed by identity (polyTriKey): each point behind the plane a shape vertex (its index) or clipped (none); the
+  // vertices take their keys first, then the clipped points
+  var ids: array<u32, POLY_CLIP>;
+  var vertices = 0u;
+  for (var i = 0u; i < n; i++) {
+    ids[i] = 0xfffffffeu;
+    if (dot(poly[i], nf) - off > POLY_PLANE_EPSILON) { continue; }
+    ids[i] = 0xffffffffu;
+    for (var j = 0u; j < polyFaceCount(P, inc); j++) {
+      let v = polyFaceVert(P, inc, j);
+      if (all(polyVertex(P, v) == poly[i])) { ids[i] = v; vertices++; break; }
+    }
+  }
   var used = 0u;
-  // Keyed by identity (polyTriKey): the shape's vertices first, then the clipped points
-  for (var round = 0u; round < 2u; round++) {
+  for (var round = select(1u, 0u, vertices > 0u); round < 2u; round++) {
     for (var i = 0u; i < n; i++) {
-      let dist = dot(poly[i], nf) - off;
-      if (dist > POLY_PLANE_EPSILON) { continue; }
-      var id = 0xffffffffu;
-      for (var j = 0u; j < polyFaceCount(P, inc); j++) {
-        let v = polyFaceVert(P, inc, j);
-        if (all(polyVertex(P, v) == poly[i])) { id = v; break; }
-      }
-      let vertex = id != 0xffffffffu;
+      if (ids[i] == 0xfffffffeu) { continue; }
+      let vertex = ids[i] != 0xffffffffu;
       if (vertex != (round == 0u)) { continue; }
-      if (!vertex) { id = inc * POLY_CLIP + i; }
+      let dist = dot(poly[i], nf) - off;
       if (slot == 0xffffffffu) { slot = polySlotOf(S, nf); }
-      polyPoint(S, slot, nf, (*S).triWorld, poly[i], poly[i] - nf * dist, (tri << GEOMETRY_KEY_SHIFT) | polyTriKey(vertex, id, &used));
+      polyPoint(S, slot, nf, (*S).triWorld, poly[i], poly[i] - nf * dist, (tri << GEOMETRY_KEY_SHIFT) | polyTriKey(vertex, select(inc * POLY_CLIP + i, ids[i], vertex), &used));
     }
   }
   return slot != 0xffffffffu;

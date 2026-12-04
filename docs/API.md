@@ -413,7 +413,10 @@ flowchart TD
   (`makePolyTriangleWGSL`, `polyContacts`, `makePolyBranchWGSL`) adds box and native-hull triangles to
   `geometryContacts`: per pair, in the shape's own frame, SAT over the triangle's normal, the shape's faces and
   shape-edge × triangle-edge pairs whose Gauss-map arcs cross (every edge separates, only active edges are
-  contact features), the face bias rule, clipping, then up to 4 slots by normal of 4 extremes and the deepest
+  contact features), the face bias rule, clipping (a triangle face with no point takes the shape's vertices behind
+  it and inside its side planes; its points keyed by identity, a shape vertex by its index, so static friction never
+  pins one point's anchors on another: both 2026-12-04, branch `ste-3343-poly-vertex-fallback`), then up to 4 slots
+  by normal of 4 extremes and the deepest
   point. `makeGeometryContactsWGSL(capsules, heightfields, boxes, hulls)` compiles the variant the solver needs: the solver
   calls `CollisionStage.useGeometryShapes(boxes, hulls)` from `pack` when a dynamic box or hull is packed, which
   recompiles only the `geometryContacts` pipeline (same 5-buffer layout) once a mesh exists, either order
@@ -2940,9 +2943,10 @@ terrain.heightfield;   // { heightfield (the prepared grid), offset, vec4s, cent
   (borders, hole sides and convex creases sharper than 5°) computed from the neighbouring samples, up to four
   manifolds a pair. A ball or a capsule rolls across cell seams as over one box. Capsules use the static mesh's
   capsule-triangle test (WC-5: up to two points a manifold); boxes and hulls the static mesh's box and hull code (WC-6:
-  up to five points a manifold; since 2026-12-04). Hole cells have no triangles. A hull on smooth terrain can miss
-  its contact where two of its vertices are about as deep under neighbouring triangles (a gap in WC-6's code that
-  static meshes share: [FINDINGS](FINDINGS.md) "Heightfields: boxes and hulls").
+  up to five points a manifold; since 2026-12-04). Hole cells have no triangles. A hull on smooth terrain could miss
+  its contact where two of its vertices are about as deep under neighbouring triangles, and rest deep where a contact
+  key moved to another point (gaps in WC-6's code that static meshes shared, fixed 2026-12-04 on branch
+  `ste-3343-poly-vertex-fallback` from `4235833`: [FINDINGS](FINDINGS.md) "Boxes and hulls on smooth terrain").
 - **Queries:** raycasts walk the cells and hit both sides. Snapshot queries (rays, overlaps, sweeps, closest
   points) see the triangles one-sided, with `subshape` = 2 × cell (+ 1 for the cell's second triangle), cell =
   i × (columns - 1) + j. The snapshot builds its query mesh on first use (120 B a cell of CPU memory, kept with

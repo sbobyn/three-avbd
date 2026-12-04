@@ -8,7 +8,9 @@
 //     the same triangles as a static mesh (and near one box);
 //   - case 5 and stacking: a box and hulls resting on a heightfield as on a box, a 10-box stack and a pyramid;
 //   - scale: 4,096 boxes and hulls dropped on a 513² heightfield, against the same surface as a static mesh (which
-//     met a gap in WC-6's box and hull code, shared by meshes: see the scale case).
+//     met a gap in WC-6's box and hull code, shared by meshes: see the scale case);
+//   - smooth terrain (2026-12-04, the gap's fix): the hull the scale case lost, alone, and 2,304 irregular hulls and
+//     octahedra, on a heightfield and on the same triangles as a mesh.
 // Heights are generated in code. Bounds are stated before measuring and are for the M4 Max only (docs/FINDINGS.md
 // "Heightfields: boxes and hulls").
 
@@ -530,7 +532,10 @@ gpuTest('scale: 4,096 boxes and hulls dropped on a 513² heightfield settle as o
   // surfaces (6.36, 2.7 and 2.27 cm), and which others join them changes with the surface (contacts are found in
   // another order, so trajectories part after the first touch): the five deepest over seeds 41-53 reach 19.3, 13.3,
   // 19.9 and 10.0 cm on the heightfield against 19.3, 9.7, 18.0 and 10.0 cm on the mesh (an octahedron 19.3 cm
-  // deep on both at seed 41, a box 13.3 cm deep on the heightfield at seed 43)
+  // deep on both at seed 41, a box 13.3 cm deep on the heightfield at seed 43).
+  // 2026-12-04, after the gap's fix (a triangle face with no point takes the shape's vertices behind it; triangle-face
+  // points keyed by identity, see the smooth-terrain cases): lost 0 on either surface, 99th percentile 0.37 against
+  // 0.40 cm, 99.9th 0.58 against 0.76 cm, deepest 0.92 against 0.92 cm. The bounds above are unchanged
   assert.equal(field.lost <= mesh.lost && field.lostIds.every((k) => mesh.lostIds.includes(k)), true, `lost ${field.lostIds} on the heightfield, ${mesh.lostIds} on the mesh`);
   assert.equal(c.overflow, 0);
   assert.equal((c.geometryTruncated ?? 0) & ~2, 0, 'no pair past the triangle cap, no walk cut short');
