@@ -3368,6 +3368,12 @@ deck.set({ angularVelocity: [0, 0.5, 0] });     // or keeps moving: a turntable,
   sized from the mover's own sweep, as if the mesh were still. A pad from the relative velocity is follow-up work.
 - **Cost:** none when no mesh moves. Measured with 1,000 and 10,000 boxes on a moving mesh, M4 Max only:
   [FINDINGS](FINDINGS.md) "Kinematic meshes".
+- **Gallery page** (2026-12-04, branch `ste-3343-kinematic-mesh-page` from `main` at `14b543d`):
+  `examples/kinematic-meshes`. It has a walled tray shuttled by `moveTo` and a rimmed dish spun by
+  `set({ angularVelocity })`, carrying 250 to 10,000 boxes. Each pan is drawn by a `BodyMesh` of a one-body list:
+  the pan's own triangles at unit size, about its box centre, placed by its record. The scene is in
+  `examples/kinematic-meshes-scene.ts`, its test in `tests-gpu/kinematic-meshes-page.gpu.test.ts`. Not yet checked in
+  a browser.
 
 ### Heightfields (WC-8, 2026-12-03, STE-3343)
 
