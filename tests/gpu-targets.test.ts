@@ -363,9 +363,11 @@ test('pins: a particle region slot of mass 0 is linked at its body slot; refused
 });
 
 test('skinned links: a head and its influence records in one run, weights normalised and zero weights left out; the skinned module compiled once, at the first; growth, refusals and unlink', () => {
-  // The module a solver compiles until a skinned link exists is the D2-2 text: SHA-256 of
-  // wgsl-targets.ts targetsWGSL on origin/main at bc525ce (D2-2 merged)
-  assert.equal(createHash('sha256').update(targetsWGSL).digest('hex'), '73161b2ebd2920117ad3556720911cf84bb46d28d0ab6b333a9cc9d046aa22be');
+  // The module a solver compiles until a skinned link exists is the D2-2 text plus one change: SHA-256
+  // of wgsl-targets.ts targetsWGSL as of STE-3655 (2026-12-03), which normalises the plain path's
+  // interpolated rotation (a bug fix; the D2-2 baseline at bc525ce was 73161b2e…aa22be). The skinned
+  // variant must not change it, as the assertions below keep
+  assert.equal(createHash('sha256').update(targetsWGSL).digest('hex'), 'f1b85fae4eeca159c857af0709bbd7a86619df7417f9b074d76b28f16f3a1979');
   assert.ok(makeTargetsWGSL(true).includes('fn skinPoint') && !targetsWGSL.includes('skin'));
   const fake = fakeDevice();
   const gpu = new GpuSolver3D(fake.device, scene(), { spatialSort: false, maxTargets: 4 });
