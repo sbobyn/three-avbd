@@ -233,7 +233,13 @@ flowchart TD
   rigid body is in the grid. No binding, layout, buffer, solve, particle or reference text changes, and a
   solver or World that never sets it compiles, makes, writes and dispatches what it did (fake-device
   fingerprints against `main` at `caf203c`, taken again at `2027347` when it was merged in,
-  `tests/speculative-variant.test.ts`).
+  `tests/speculative-variant.test.ts`). Since STE-3702 (2026-12-04, source branch `ste-3702-hull-contact` from
+  `main` at `b46c55f`, measured at `3d64f44`) opt-in `hullVertexContacts` (`GpuSolverOptions`, `WorldOptions`; default false) makes
+  `CollisionStage3D.contactsCode` pass every contacts module that holds the hull narrowphase (plain, native-sensor,
+  witness, particle and capsule compositions) through `hullVertexContactsWGSL`
+  ([`wgsl-hull-vertices.ts`](../src/avbd3d/gpu/wgsl-hull-vertices.ts)), which extends `hullFaceContact`'s kept
+  points in place; nothing else changes, and a solver or World without it compiles what it did (the contacts
+  modules' hashes pinned in `tests/box-witness-variant.test.ts`; `tests/hull-vertices-variant.test.ts`).
   Since STE-3690 (2026-12-03, D1 and D2 of
   [SLEEPING_AND_DISPATCH_DESIGN](SLEEPING_AND_DISPATCH_DESIGN.md) §7) two opt-in solver options
   change only the solve phase's primal encoding: `directPrimal` makes `SolveStage3D` compile a
@@ -264,7 +270,18 @@ flowchart TD
   through [`wgsl-position-precision.ts`](../src/avbd3d/gpu/wgsl-position-precision.ts), a third text rewrite of
   named lines. Dynamic bodies' sub-ulp position part lives in `inertialPos.xyz`, and during a step in `vel.xyz` and
   `angVel.xyz` (restored by `updateVelocities`), so no buffer, binding or dispatch is added. Without it every
-  module is unchanged ([Position precision](#position-precision-opt-in--2026-12-04-ste-3701)).
+  module is unchanged ([Position precision](#position-precision--2026-12-04-ste-3701)). Since the
+  `ste-3701-bending-precision` branch (2026-12-04, source `main` at `f7a7491`) a solver with bending elements
+  takes `'compensated'` unless `'f32'` is given: `enableBending` (and `enableAero`, through it) passes it to the
+  recompile it already does, so a World without bending or aero compiles exactly what it did.
+  Since STE-3702 (2026-12-04, source `main` at `2e6641e` plus the `ste-3702-light-bodies-and-friction-1-nonfinite` branch) an opt-in
+  `stability.updateGuard` compiles every solve module (last, after the position-precision rewrite) through
+  [`wgsl-stability.ts`](../src/avbd3d/gpu/wgsl-stability.ts), a fourth text rewrite of named lines in `finishBody`;
+  its default is `layout.ts` `BODY_UPDATE_GUARD` (off). Without it every module, write, layout and dispatch is
+  unchanged ([Update guard](#update-guard-opt-in--2026-12-04-ste-3702)). The same rewrite (source: the
+  `ste-3702-light-bodies-and-friction-2-launch` branch, 2026-12-04) holds the opt-in `stability.trustRegion` (more lines
+  after `finishBody`'s update) and `stability.contactPenaltyMass` (`dualManifold`'s ramp capped per pair); neither adds
+  a buffer or binding ([Trust region](#trust-region-and-contact-penalty-cap-opt-in--2026-12-04-ste-3702)).
   Also since STE-3697 (2026-12-03) a ball joint with swing-twist limits is a `T_SWING_TWIST`
   record in the same table, solved by a second variant built the same way
   (`solveWGSLFor(distance, hinge, sensorProof, true)`; the angle helpers the hinge text shares are
@@ -1425,6 +1442,10 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
 - **Contact margin** (`world.solver.params.contactMargin`, default 0.01 m): a resting contact
   sits about this deep. 0.001 rests about 1.9 mm deep instead of 10.4 mm (one box on a floor,
   M4 Max); its effect on tall-wall stability is not yet re-measured, so the default is unchanged.
+  It is reached slowly (2026-12-04, STE-3700): each step closes (1 − α) of what is left of the margin, so a body
+  that arrives touching sinks 6 mm/s at first (α 0.99, 60 Hz), 2.6 mm deep at 0.5 s and 9.5 mm at 5 s, on a box,
+  a static mesh or a heightfield alike, as the CPU reference does. A body placed a margin deep (its lowest point
+  `contactMargin` into the surface) rests at once (`tests-gpu/resting-gap.gpu.test.ts`).
 - **Small, fast bodies** (2026-12-04, STE-3702): a body that travels more than its own thickness in a step (a
   0.1 m box or hull falling at 6-8 m/s at dt 1/60) can tunnel through the floor or, squeezed in a pile, leave at
   tens of m/s; the CPU reference does the same (contacts come from the step's start; there are no speculative
@@ -1432,8 +1453,11 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
   0.12-0.2 m poured into a closed room lose 1 instead of 100-107 (`tests-gpu/small-fast-bodies.gpu.test.ts`).
   It does **not** fix 0.1 m hulls as light as a 0.1 m tetrahedron (1.7e-4 kg): those still launch at thousands of
   m/s at dt 1/120 (the WC-6 first-run pour through World: 87-178 lost; the 4,096-body pour seeded from the reference
-  lost 0-1, an earlier version of this note quoted that one), and no remedy measured so far does (FINDINGS
-  2026-12-04 "Friction anisotropy and deep-contact recovery"). `world.solver.params.alpha` (default 0.99, the share
+  lost 0-1, an earlier version of this note quoted that one), and no default does (FINDINGS
+  2026-12-04 "Friction anisotropy and deep-contact recovery"). Such a pour could also turn the World's buffers non-finite;
+  `stability.updateGuard` (opt-in) prevents that ([Update guard](#update-guard-opt-in--2026-12-04-ste-3702)), and
+  `stability.trustRegion` (opt-in) stops the launches: 0-1 lost of the tetrahedra at dt 1/60
+  ([Trust region](#trust-region-and-contact-penalty-cap-opt-in--2026-12-04-ste-3702)). `world.solver.params.alpha` (default 0.99, the share
   of a step's starting penetration left uncorrected) at 0.95 recovers a box that lands 2-3 cm deep within 1 s
   instead of several. The CPU reference has opt-in deep-contact recovery for measurement (`Solver.deepAlpha`,
   `deepDepth`, `depenetrationSpeed`; ../src/avbd3d/ref/solver.ts), not on the GPU. [FINDINGS](FINDINGS.md#2026-12-04--hull-and-box-contact-stability-small-fast-bodies-deep-landings-and-the-y-up-contact-basis-ste-3702);
@@ -1446,6 +1470,28 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
   per tangent axis from a penalty far below the normal row's, so a box at 3 m/s on a floor stops after 1.12-1.32 m
   depending on its heading (Coulomb: 0.90 m); see FINDINGS 2026-12-04 "Friction anisotropy and deep-contact
   recovery".
+- **Friction floor** (2026-12-04, STE-3702): `layout.ts` `FRICTION_MASS_PENALTY` (off) makes the `massPenalty`
+  warm start floor a contact's two friction rows too, at `FRICTION_PENALTY_SCALE` (0.1) of the normal row's m/dt², in
+  the four places contacts are warm-started (`floorContactPenalty`: contact reuse and the narrowphase in
+  `wgsl-collision.ts`, staged geometry contacts in `wgsl-geometry.ts`; the SDF bridge). With it and
+  `UP_AWARE_CONTACT_BASIS`, the box above stops at 0.8744 m at every heading, with y up or z up, on a fixed floor
+  or a dynamic slab: the reference's 0.8747 m. It also fails ten GPU settling tests (the chair pile, the tilted
+  cylinder and the stairs ragdolls among them), so it stays off; false gives the shader text and traces of before.
+  See FINDINGS 2026-12-04 "Friction under massPenalty".
+- **Hull vertex contacts** (`hullVertexContacts`, 2026-12-04, STE-3702; `WorldOptions` and `GpuSolverOptions`,
+  default false). A hull's face contact clips one face of the other shape (the most anti-parallel of those holding
+  its deepest vertex) and keeps the clipped points behind the reference face. An irregular hull's lowest vertices
+  need not share a face, so the rest are dropped: a 20-point hull 2 mm or 3 cm into a box floor lost vertices in
+  167 of 400 poses, up to 3.0 cm deep, and in a pour of 4,096 boxes and hulls at dt 1/60, 48-76 slow irregular
+  hulls sank through the floor per seed. With the option, the other vertices behind the reference face and inside
+  its side planes are contacts too (at most 8, deepest first): every such vertex is found and none sank over 16
+  seeds. Tetrahedra, octahedra, prisms and box-shaped hulls already find every vertex. Launches from crowds (a
+  separate property) stay chaotic either way; with the trust region (`stability: { trustRegion }`) as well, 0-1
+  bodies of 4,096 were lost per seed, against 13-15 sinking with the trust region alone. Hulls against boxes, spheres
+  and hulls only: hull-triangle contacts (meshes, heightfields) are WC-6's code and unchanged. Off until a
+  default change is authorised (it re-records the hull settling tests listed in FINDINGS 2026-12-04 "Hull face
+  contacts drop vertices"). Measured on an M4 Max only. The CPU reference collides a hull as its bounding box, so
+  it is no oracle here; `tests-gpu/hull-vertices.gpu.test.ts` checks exact geometry.
 - **Experimental box witness** (`world.solver.params.deepestBoxWitness`, default `false`):
   protects the deepest fresh box-face contact from retained sticking-anchor replacement.
   Built-in contact shaders only; does not add contacts or change the reference solver.
@@ -1505,6 +1551,27 @@ exactly what it did (fake-device logs in `tests/world-particles.test.ts`). Resul
   lifecycle state counts, so a disabled dynamic body keeps the rigid primal) encodes no rigid
   `primal` per colour and no sparse tail: those dispatches launch nothing. Known on the host
   exactly; no readback. No effect in a rigid-only solver or once any rigid body has mass.
+- **With sleep** (2026-12-04, STE-3332, branch `ste-3332-sleep-direct`; lead decision): a World made
+  with `sleep` defaults to `directPrimal: true`; `dispatch: { directPrimal: false }` keeps the indirect
+  encoding (its host trace is the World without sleep plus the sleep stage's lines, as before). A
+  solver with both `directPrimal` and `sleep` also encodes directly, once a readback has sized them:
+  - the dual (`dualDirect`, workgroups from the last readback's joints and manifolds);
+  - the sleep stage's `sleepEdges` (the dual's count) and its gated park and unpark passes (a fixed
+    count, at most 64 workgroups; each reads its own woke or fell gate, as `wakeArgs` and `parkArgs` do);
+  - the rigid primal's colours above those the last readback saw used, as one single-workgroup
+    `primalTail` dispatch (rigid-only solvers, not with the sparse tail).
+
+  Each direct kernel loops over its items by the number of threads launched, so a stale count
+  costs time, never an item; results stay bit-identical to the indirect encoding
+  (`tests-gpu/direct-primal.gpu.test.ts`, `tests-gpu/sleeping.gpu.test.ts`, and the World's wake
+  between readbacks in `tests-gpu/world-sleeping.gpu.test.ts`). Their WGSL is appended in modules of
+  their own (`DIRECT_DUAL_WGSL` + `DIRECT_TAIL_WGSL` on the solve module, `makeSleepDirectWGSL` on
+  the sleep start and end modules), on the same layouts: no module, binding or layout of a solver
+  without sleep changes, and the sleep modules' own text is unchanged. Collision and adjacency
+  dispatches (`narrowphase`, `hashInsert`, `degreeContacts`, `fillContacts`) stay indirect.
+  Measured (M4 Max only): 1 awake of 10,000 goes from 0.623 to 0.354 ms a step (0.43× of the fully
+  awake step), 103 dispatches (59 indirect) to 83 (4); nothing asleep is 18% faster at 10,000 and
+  level at 100,000. docs/FINDINGS.md 2026-12-04 "Sleep Worlds encode directly".
 
 Measured only on the M4 Max (Dawn, Node):
 [`measurements/direct-primal-2026-12-03.md`](measurements/direct-primal-2026-12-03.md). **Not
@@ -1627,12 +1694,41 @@ existing rare elbow-limit burst in the 200 box ragdolls on stairs (a body at res
 rad/s in one step) occurred in 3 of 11 trajectories, against 1 of 11 without. FINDINGS gives the
 recommendation on the World default and the pinned tests a change of default would touch.
 
-### Position precision (opt-in) — 2026-12-04, STE-3701
+### Position precision — 2026-12-04, STE-3701
 
 ```ts
-const world = await World.create({ device, maxBodies, positionPrecision: 'compensated' });
-// on the solver: new GpuSolver3D(device, ref, { positionPrecision: 'compensated' })
+const world = await World.create({ device, maxBodies, positionPrecision: 'compensated' }); // always
+World.create({ device, maxBodies, maxParticles });                    // f32 until the first bending element, then compensated
+World.create({ device, maxBodies, maxParticles, positionPrecision: 'f32' }); // plain f32, bending or not
+// on the solver: new GpuSolver3D(device, ref, { positionPrecision }), the same three choices
 ```
+
+**Defaults.** Since the `ste-3701-bending-precision` branch (2026-12-04, lead decision), a World or solver that
+holds bending or aero elements uses `'compensated'` unless `'f32'` is given. That is a World's first
+`addCloth({ bending })`, `addBending` or aero element (aero compiles the bending variant), or a reference with
+`QuadraticBending` or `Aero` at construction. Bending at 1 m from the origin otherwise
+stops 16% short, and clothes on a character sit at 1 to 2 m. The switch happens in the recompile that
+bending already does (`enableBending`), between steps, at no further cost: the fields that hold the low part still
+hold the plain solver's inertial target there, which the variant reads as zero. Every other World (rigid bodies,
+distance elements, strain limits, self-collision without bending) stays plain f32 and compiles exactly what it did.
+
+**When to turn it on in other Worlds** (M4 Max measurements; FINDINGS "f32 position precision away from the
+origin" and its 2026-12-04 follow-up):
+
+- **Soft bodies and cloth without bending** (distance elements, strain limits): beyond about 5 m from the
+  origin. A hanging sheet sags 7% wrong at 10 m and 13% at 100 m in plain f32.
+- **Rigid bodies resting or moving at walking speed or faster:** not needed within about 1 km. A resting stack's
+  jitter in plain f32 grows from 0.02 mm/s at the origin to 0.22 mm/s at 1 km (peak 3.7 mm/s), and its boxes
+  wander 0.1 mm. That is invisible, and piles sleep and stay asleep as at the origin.
+- **Slow rigid motion far out:** a body whose motion per step is under half an ulp stops dead in plain f32,
+  because its velocity is recomputed from a position that did not change. At 60 Hz that is anything slower than
+  0.03 mm/s at 10 m, 0.23 mm/s at 100 m and 1.8 mm/s at 1 km: a slow creep, a gently turning platform, a
+  settling pile's last motion. Turn it on if such motion matters beyond about 100 m.
+- **Jointed chains and long pendulums far out:** beyond about 100 m. In plain f32 a 12-link chain's end ends
+  143 mm (100 m) and 1.4 m (1 km) away from its path at the origin after 4 s, and a pendulum loses 4.7%
+  more amplitude over 20 s at 1 km.
+
+It costs 7% to 10% of a step on the M4 Max (not measured on the M1 or GTX 1080).
 
 Source: `main` at `e3e305c` plus the `f32-origin-precision` branch. Positions on the GPU are one f32 per
 axis, which resolves `ulp(x)`: 1.2e-7 m at 1 m, 7.6e-6 m at 100 m, 6.1e-5 m at 1 km. The primal moves a
@@ -1668,21 +1764,119 @@ iterations. `inertialPos.xyz` holds lo, at all times (its `.w`, the collision st
 restores `vel` and `angVel` as the default does, so readbacks, sleeping and collision see what they did.
 Only dynamic bodies take it; fixed, kinematic and sleeping bodies keep lo = 0. A pose write puts `x` into
 `inertialPos` (`body-reset.ts`). A value larger than two ulps of hi is not a lo any transfer could leave, so it is read as 0, and the
-write paths need no change. `World.read` returns hi: positions read back are rounded to the f32 grid
-exactly as before (the sub-ulp part is in the GPU's `inertialPos.xyz` for a tool that needs it).
+write paths need no change.
+
+**What each consumer sees** with compensated positions:
+
+- **`body.position`** (after `world.read()`) is the full position, hi + lo summed in f64, by the shader's rule
+  (a dynamic body, each component within two ulps of hi). Body records are read back whole, so this costs
+  nothing more. A body drifting at 1 mm/s 1 km out reads 1,000.000 µm of travel after 1 s; in plain f32 it
+  reads 0, because it never moved (`tests-gpu/position-precision.gpu.test.ts`).
+- **`particleSet.positions`** (and `ClothMesh`'s readback) stays a `Float32Array` of hi: the type cannot hold
+  more, so particles read back on the f32 grid, as before (1.2e-7 m at 1 m, 61 µm at 1 km). Carrying the low
+  part would need a new f64 accessor; nothing here needs one.
+- **Rayleigh damping** (`damping` on distance and bending elements) reads a particle's displacement over the step
+  as hi's change plus lo's (since the `ste-3700-resting-gap` branch, 2026-12-04; it read hi's alone before, and a
+  damped sheet 4 km out dissipated 40% less than at the origin). A damped sheet 4 km out now loses what it loses at
+  the origin to 0.05% (`tests-gpu/position-precision.gpu.test.ts`). Its tests at 1 m are unchanged to 1e-7 J.
+- **`querySnapshot()` and ray and shape queries** run on the GPU against hi. Their hits are f32 results, as
+  before.
+- **Rendering** (`BodyMesh`, `ParticleMesh`, `ClothMesh`) reads hi from the GPU buffer in the vertex shader and
+  needs nothing. Leaving out lo moves a vertex by at most half an ulp, and the vertex path already works in
+  f32 world space at one ulp. A 0.1 mm wrinkle blurs past about 800 m, and a body seen from 2 m (a 2 mm
+  pixel at 1080p, 60°) jitters by a pixel past about 17 km. Past those distances the fix is camera-relative
+  rendering (positions sent relative to the camera), not this option.
 
 Composition: the rewrite (`src/avbd3d/gpu/wgsl-position-precision.ts`, named lines, failing loudly if one
 moved) applies to every built-in solve module the solver compiles (hinge, swing-twist, native-sensor,
 tuned, body-frame-inertia, bending and direct variants) and to the particle primal (strain-limit and
-bending rows included). Not with a custom solve module (`shaders.solve`: refused). Absent, every module,
-buffer, write and dispatch is the default's (`tests/position-precision-variant.test.ts`; the default's
+bending rows included). Not with a custom solve module (`shaders.solve`: refused). Without bending and
+the option, every module, buffer, write and dispatch is the plain one (`tests/position-precision-variant.test.ts`; the
 fingerprints stay pinned in `tests/body-frame-inertia-variant.test.ts`).
 
 `'displacement'` keeps lo within a step only and rounds it into hi at the step's end. It is kept for
-comparison and settles worse far out (FINDINGS). Cost on the M4 Max: 7% to 10% a step (Brick ring 9k
-1.49 → 1.64 ms, Box columns 100k 2.96 → 3.17 ms; the solve phase 0.20 to 0.26 ms more), with the same
-dispatches. Not measured on the M1 or GTX 1080. It stays opt-in. FINDINGS gives the recommendation on the
-default.
+comparison and settles worse far out (FINDINGS). Cost on the M4 Max: 7% to 10% a step on rigid scenes (Brick
+ring 9k 1.49 → 1.64 ms, Box columns 100k 2.96 → 3.17 ms; the solve phase 0.20 to 0.26 ms more), with the same
+dispatches. On bending sheets it is more: 20% to 25% of the solve phase, which is +17% to +30% of a step at 40k
+particles and lost in dispatch overhead at 2.5k and 10k (FINDINGS "Bending Worlds default to compensated
+positions"). Not measured on the M1 or GTX 1080.
+
+### Update guard (opt-in) — 2026-12-04, STE-3702
+
+```ts
+const world = await World.create({ device, maxBodies, stability: { updateGuard: true } });
+// on the solver: new GpuSolver3D(device, ref, { stability: { updateGuard: true } })
+```
+
+Source: `main` at `2e6641e` plus the `ste-3702-light-bodies-and-friction-1-nonfinite` branch; measured on an M4 Max (Dawn/Metal) only.
+GPU buffers must never hold a non-finite value, but a launched light body could put one there. In a pour of 0.1 m
+tetrahedra (1.7e-4 kg) at dt 1/120 a body ran away by kilometres an iteration; once its rotation update passed
+about 1e19 rad, `qadd`'s `normalize` overflowed to the quaternion (0, 0, 0, 0), the next iteration's
+`normalize(0)` was NaN, and the contacts' dual carried NaN to every body it touched the next step (FINDINGS
+2026-12-04 "Non-finite positions").
+
+With `updateGuard`, `finishBody` writes the update as before, reads the stored pose back, and puts the body back to
+its previous iterate when the move is not finite, is larger than `MAX_ITERATION_MOVE` (1 km) on an axis, or the
+rotation is not unit. The test reads the float bits, because the compiler may assume floats are finite. It follows
+the writes, so the update's arithmetic compiles as before: a guarded World whose guard never fires runs the
+default's trajectory bit for bit (the scale showcase, hashed every 30 steps). A form that tested before writing did
+not: Metal compiled the solve differently, and two chaotic GPU tests changed outcome. With position precision the
+update goes partly into `inertialPos`, so there the guard tests before writing.
+
+Not covered: the particle primal (`finishParticle`), and `warmStartBodies` (a user-set angular velocity above about
+1e21 rad/s overflows the same way there). Nothing is counted. No counter fits: the solve module binds `counters`
+read-only, and a new binding would take the primal past eight storage buffers. Not with a custom solve module
+(refused). Absent (or `{}`, or `updateGuard: false`), every module is the default's
+(`tests/stability-variant.test.ts`); behaviour is in `tests-gpu/update-guard.gpu.test.ts`.
+
+Making it the default (`BODY_UPDATE_GUARD = true`) changes the text of every default solve module, so 28 CPU tests
+that pin module text fail and would be re-recorded (FINDINGS lists them); all 626 GPU tests pass with it on.
+
+### Trust region and contact penalty cap (opt-in) — 2026-12-04, STE-3702
+
+```ts
+const world = await World.create({ device, maxBodies, stability: { trustRegion: { rotation: 0.25, translation: 0.25 } } });
+// with the guard: stability: { updateGuard: true, trustRegion: { rotation: 0.25, translation: 0.25 } }
+// in the CPU reference: solver.trustRegion = { rotation: 0.25, translation: 0.25 }; solver.contactPenaltyMass = 10
+```
+
+Source: `main` at `2e6641e` plus the `ste-3702-light-bodies-and-friction-1-nonfinite` and `-2-launch` branches;
+measured on an M4 Max (Dawn/Metal) only. Light, sharp bodies (a 0.1 m tetrahedron, 1.7e-4 kg) squeezed in a crowd are
+launched at up to 1e7 m/s: their contacts' linearisation fails while they turn through radians in one iteration, and
+the dual keeps stiffening the rows (FINDINGS 2026-12-04 "Light-body launch").
+
+- `trustRegion: { rotation, translation }` scales each body's update in one solver iteration down so that it turns
+  the body at most `rotation` rad and moves it at most `translation` times its bounding radius, the turn and the move
+  each by its own factor (`main` at `158607f` plus `ste-3702-light-bodies-and-friction-4-depenetration`, 2026-12-04:
+  one shared factor let a friction spin throttle a depenetration, and a sphere went through a mesh wall in
+  `static-mesh` case 4; FINDINGS "A ball through a mesh wall"). In the WC-6 pour of 4,096 bodies through World at 0.25 / 0.25 no body exceeded 44 m/s (default: 1e4-1e7), and
+  tetrahedra lost fell from 123-177 to 0-1 at dt 1/60. `finishBody` writes the update as before and reads it back, so a
+  World it never binds in runs the default's trajectory bit for bit (the scale showcase, hashed); with position
+  precision it scales the update before writing. Corrections larger than the bound take more iterations: joints that
+  start far apart and hard impacts converge more slowly. Not in the particle primal.
+- `contactPenaltyMass: κ` caps every contact row's penalty at κ m / dt², m the lighter dynamic body's mass. Measured
+  and not recommended: it does not stop the launches (FINDINGS).
+- Both are also opt-in fields of the CPU reference's `Solver` (`trustRegion`, `contactPenaltyMass`; null, the demo's
+  code, by default: `tests/launch-ref.test.ts`). The GPU's trust region uses the bounding radius `moment.w`, the
+  reference `Rigid.radius`.
+
+Absent, every module is the default's (`tests/stability-variant.test.ts`); behaviour is in
+`tests-gpu/launch.gpu.test.ts` (including case 4's mesh-room pour with the guard: none lost). Not with a custom solve
+module (refused).
+
+With `positionPrecision: 'compensated'` or `'displacement'` (and in a World whose first bending or aero element turns
+compensated on, which recompiles the solve module with both: merged with `main` at `ec132e5`, 2026-12-04) the guard and
+the trust region test and scale the update before it is written. That form is not bit-identical to the precision
+variant alone even where it never acts: a 256-box pile at 1e4 m differs by at most 4.0e-9 m over 300 steps with a
+guard and a trust region of 1e30, where f32 positions are bit-identical. With 0.25 / 0.25 a pour of 1,024 tetrahedra
+with compensated positions loses none (fastest 9.0 m/s), and a bending World stays finite
+(`tests-gpu/stability-precision.gpu.test.ts`; the modules: `tests/position-precision-variant.test.ts`). As a default, the trust region would
+re-record the 28 CPU module-text pins the guard would, and change four GPU tests that compare one seeded step with the
+reference or a custom module in scenes it binds in; the showcase's chaotic ball bound passes 5 of 10 perturbed runs
+with it against 0 of 10 without (FINDINGS lists both). `scripts/chaotic-bounds.ts` measures such bounds' pass rates.
+`tests-gpu/chaotic-counts.gpu.test.ts` bounds counts over ten gravity-perturbed runs of the showcase, in addition to
+its single-trajectory test; the ragdoll stairs' counts are in the script only (a gate's budget; both scenes in
+`tests-gpu/chaotic-counts.ts`, 2026-12-04).
 
 ### Island sleeping (opt-in) — 2026-12-03, STE-3332
 
@@ -2969,7 +3163,8 @@ terrain.heightfield;   // { heightfield (the prepared grid), offset, vec4s, cent
 
 Source: `main` at `543b069` (design note merged) plus the `ste-3341-compound-mass` branch. Design:
 [WORLD_COLLIDERS_DESIGN](WORLD_COLLIDERS_DESIGN.md) §3 and §10 (WC-9), with the WC-9 progress note at its
-end. **A compound cannot be added yet:** `world.addCompound(options)` validates everything, then throws
+end. (Historical, as of WC-9: since WC-10 slice 2, 2026-12-04, `addCompound` adds box, sphere and capsule compounds;
+see [Compounds on the GPU](#compounds-on-the-gpu-wc-10-slice-2-2026-12-04-ste-3343).) **A compound cannot be added yet:** `world.addCompound(options)` validates everything, then throws
 `addCompound: compound bodies are not yet supported (… WC-10 …)`; `capabilities.compounds` stays `false`.
 Nothing is allocated, queued, compiled or dispatched, no slot or ID is taken, and a World that never
 calls it is byte-for-byte what `main` makes.
@@ -3016,6 +3211,91 @@ calls it is byte-for-byte what `main` makes.
   exist, principal frame stability, record round trips, error messages, and `addCompound`'s refusal on a recording
   fake device. Measured bounds are in the WC-9 note of the design document. Not checked: anything on a GPU
   (there is none in this step).
+
+### Compounds: the reference compound and contact keys (WC-10 slice 1, 2026-12-04, STE-3343)
+
+Source: `main` at `540f35a` plus the `ste-wc10-compounds` branch. Design: [WORLD_COLLIDERS_DESIGN](WORLD_COLLIDERS_DESIGN.md)
+§3. **No GPU, WGSL-module, World or public-entry change:** `addCompound` still refuses and `capabilities.compounds`
+is still `false`; the GPU narrowphase is the next slice. Measured on the M4 Max (Node, CPU only).
+
+- **Reference compound, opt-in** ([`src/avbd3d/ref/compound.ts`](../src/avbd3d/ref/compound.ts)): `compoundShape(children)`
+  freezes 1 to 16 children (`box`, `sphere`, `capsule`; position and rotation in the body's principal frame, size as
+  a body of that shape records it, friction) with the body record's `size` and `radius` (equal to
+  `composeCompound`'s within 1e-9 m over 50 random compounds); `new Compound(solver, shape, mass, moments, friction,
+  position, rotation?, velocity?)` is a body whose pose is that principal frame. Hull children are not in the
+  reference (it collides hulls as their boxes); they are a later slice on the GPU too.
+- **One manifold a touching child pair.** The reference broadphase calls `compoundManifolds` (`manifold.ts`) for a
+  pair with a compound: a `Manifold` for each child pair whose bounding spheres touch (`childA`, `childB`; -1 for a
+  body that is not a compound), none when a joint links the bodies. A child pair's manifold has its own basis, warm
+  start and friction `√(μ_childA μ_childB)` (the design's per-child friction rule); it rolls (lever arms at the
+  step-start rotation, no kept anchors) when either child is a sphere or capsule. A child collides as a body of its
+  shape does: boxes by the demo's box narrowphase, capsules by `capsule.ts`, spheres as zero-length capsules.
+  Children of one compound never collide with each other.
+- **Default untouched.** A scene without a `Compound` takes exactly the ported code: `Manifold`'s new fields default
+  to -1 and select the old calls; `tests/fixtures/oracle3d` passes unchanged.
+- **Contact keys** ([`src/avbd3d/gpu/compound-keys.ts`](../src/avbd3d/gpu/compound-keys.ts), host and WGSL text, not
+  yet in any module): bits 22-25 child of A, 18-21 child of B, 0-17 the feature repacked (`repackFeature`: the box,
+  sphere and capsule narrowphases' 176 keys in 9 bits), bit 29 `SDF_ROLLING_BIT` for sphere or capsule children;
+  stick and sensor bits clear. One-to-one for every child pair (`tests/compound-keys.test.ts`).
+- **Checked** (`tests/compound-ref.test.ts`): one-child compounds equal the box, capsule and sphere bodies bit for
+  bit over 150 steps; the per-child-pair manifolds; an L and a dumbbell against their parts welded with fixed joints
+  (design case 7) within 0.05-2.8 mm over 2 s at rest and after a flat 3 m/s landing.
+
+### Compounds on the GPU (WC-10 slice 2, 2026-12-04, STE-3343)
+
+Source: `main` at `1053e31` plus the `ste-wc10-gpu-compounds` branch:
+[`wgsl-compound.ts`](../src/avbd3d/gpu/wgsl-compound.ts) (new), [`wgsl-geometry.ts`](../src/avbd3d/gpu/wgsl-geometry.ts)
+(`makeGeometryContactsWGSL`'s fifth argument `compounds`, `makeEmitStagedWGSL`), [`wgsl-collision.ts`](../src/avbd3d/gpu/wgsl-collision.ts)
+(the OBB SAT and clipping moved, unchanged, into `makeBoxNarrowphaseWGSL` so the compound code can include it),
+[`raycast.ts`](../src/avbd3d/gpu/raycast.ts), [`geometry-buffer.ts`](../src/avbd3d/gpu/geometry-buffer.ts)
+(`packCompoundShape`), [`collision-stage.ts`](../src/avbd3d/gpu/collision-stage.ts) (`useCompounds`),
+[`solver.ts`](../src/avbd3d/gpu/solver.ts), [`world.ts`](../src/lib/world.ts), [`capabilities.ts`](../src/lib/capabilities.ts).
+Design: [WORLD_COLLIDERS_DESIGN](WORLD_COLLIDERS_DESIGN.md) §3. Measured on the M4 Max only ([FINDINGS](FINDINGS.md)
+2026-12-04 "Compounds on the GPU").
+
+```ts
+const chair = world.addCompound({
+  parts: [
+    { shape: 'box', size: [0.5, 0.06, 0.5], position: [0, 0.45, 0] },              // seat
+    { shape: 'box', size: [0.5, 0.5, 0.06], position: [0, 0.7, -0.22], friction: 0.3 },
+    { shape: 'capsule', radius: 0.03, halfLength: 0.2, position: [0.2, 0.22, 0.2] }, // legs …
+  ],
+  position: [0, 2, 0], density: 600,
+});
+chair.shape;                  // 'compound'
+world.capabilities.compounds; // true: standard backend, built-in shaders, adaptive storage, no particles
+```
+
+- **What collides.** A compound's box, sphere and capsule parts against floors and boxes, spheres, capsules (as the
+  contacts module collides those bodies) and other compounds' parts, each part with its own friction (√(μ μ) with
+  the other side), fixed, kinematic or dynamic. Raycasts hit its parts (the nearest). Children of one compound never
+  collide with each other.
+- **Data flow.** The body record is a geometry body (`angVel.w = SHAPE_GEOMETRY − offset`) whose record is the WC-9
+  child record (one header vec4, 3 vec4 a child) in the geometry buffer, one record a `CompoundShape` (refcounted by
+  the solver; every `addCompound` makes its own shape). The routing broadphase sends every pair with one to the
+  geometry region, where geometryContacts' compound variant (`compoundContacts`) loops over child pairs whose
+  bounding spheres touch, collides each with the contacts module's own box SAT and clipping, sphere and capsule
+  code (spheres as zero-length capsules, as in the reference compound), and stages one manifold a touching child
+  pair (at most `GEOMETRY_SLOTS` = 4 a body pair, in child order; more is reported as `STAGED_SLOTS`), flagged
+  `STAGED_COMPOUND`, keys from `compound-keys.ts`. `emitStaged`'s compound variant finds a staged manifold's
+  predecessor by its child pair (the first contact key's child bits) instead of its normal, so the warm start
+  carries over per child pair.
+- **Bindings.** No layout or binding is added: geometryContacts keeps its 6 (5 storage), emitStaged the contacts
+  layout's 8. **Default modules byte-identical:** every geometryContacts, emitStaged and raycast variant without
+  compounds is the text it was (`tests/compound-variant.test.ts`; the SHA-256 pins of `tests/mesh-variant.test.ts`
+  and `tests/capsule-variant.test.ts`, unchanged, pass). The first compound compiles the geometry path directly as its
+  compound variants (or, with the path already compiled, recompiles geometryContacts and emitStaged once); the next
+  raycast compiles the compound raycast variant. A World that never adds a compound compiles nothing new.
+- **Refused (throwing before anything changes), not yet collided:** hull parts; compounds with native hulls live or
+  reserved (either order; box-fallback hulls collide as boxes); compounds with static meshes or heightfields (either
+  order; slice 3); compounds in a World made with `maxParticles`. As meshes are: SDF collisions, a collision backend,
+  custom shaders, fixed storage and sensors (a compound is never a sensor). `querySnapshot` throws for a World with a
+  live compound ("no query kernel for the 'compound' shape"); `BodyMesh` does not draw compounds yet.
+- **`seedFrom`** translates a reference compound manifold's keys with `compoundKey`, so single-step diffs can seed
+  compound contacts.
+- **Checked:** `tests/compound-variant.test.ts` (fake device: modules, layouts, placement, records, refusals),
+  `tests-gpu/compounds.gpu.test.ts` (seeded single steps against the reference compound, every variant compiling,
+  rays, a pile of 1,000).
 
 ### Speculative particle contacts (D2-5, 2026-12-03, STE-3655)
 
@@ -3436,6 +3716,13 @@ cloth.remove();                                                         // the s
   and overflow nothing; a gait sweep with and without `particleContactDistance`; step time and counts
   at 1 to 256 figures (`CAPE_CROWD_SCALE=1` goes further). `FINDINGS.md` (2026-12-03, "Cape crowd")
   has the scale table. The page was not viewed in a browser when added.
+- The garment crowd's scene through `World` only (STE-3653, D3-10, 2026-12-04, source: branch
+  `ste-3653-garment-crowd` on `main` at `a294125`; `tests-gpu/garment-crowd.gpu.test.ts`, with the slider,
+  sizing and skirt placement in `tests/garment-crowd.test.ts`): the cape crowd's figures in capes and skirts
+  made with `addCloth` (bending, a 2% strain limit, compensated positions), all garments one cloth drawn by
+  one `ClothMesh`; 16 walking figures hold 3% strain, pins within 1e-6 m and particles out of the proxies.
+  The running gait and the step time at 256 and 640 figures miss their bounds ([CLOTH_DESIGN](CLOTH_DESIGN.md)
+  "D3-10 progress note: garment crowd"). The cape crowd page is unchanged. Not viewed in a browser.
 - The ragdoll pile's scene through `World` only (STE-3697, 2026-12-03;
   `tests-gpu/ragdoll-pile.gpu.test.ts`, with the layout, arm clearance and count slider in
   `tests/ragdoll-pile.test.ts`): 200 capsule ragdolls dropped down a staircase, settled for 30 s and

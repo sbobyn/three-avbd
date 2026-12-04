@@ -4,7 +4,8 @@
 // inside each force's initialize.
 
 import { bodySystem, type Force, type Rigid } from './body.ts';
-import { Manifold } from './manifold.ts';
+import { isCompound } from './compound.ts';
+import { compoundManifolds, Manifold } from './manifold.ts';
 import { SleepState, type SleepCounters, type SleepParams } from './sleep.ts';
 import {
   addScaled3,
@@ -123,6 +124,20 @@ export class Solver implements SolverParams {
   deepAlpha: number | null = null;
   /** With `deepAlpha`: the depth (m, beyond the collision margin) up to which `alpha` applies. */
   deepDepth = 0.01;
+  /**
+   * Primal trust region (STE-3702), not in the demo: null (the default) runs the ported code. Otherwise a body's update
+   * in one iteration (Eq. 4) is scaled down so that it turns the body at most `rotation` radians and moves it at most
+   * `translation` times its bounding radius, the turn and the move each by its own factor: a light, sharp body whose
+   * contacts' linearisation fails (it turned through radians an iteration) cannot be thrown by it, and a fast spin does
+   * not slow a depenetration.
+   */
+  trustRegion: { rotation: number; translation: number } | null = null;
+  /**
+   * Contact penalty relative to mass (STE-3702), not in the demo: null (the default) runs the ported code. A number κ
+   * caps every row of a contact at κ m / dt² (within [PENALTY_MIN, PENALTY_MAX]), m the lighter dynamic body's mass:
+   * the scale the GPU's massPenalty starts a normal row at. Manifold contacts (./manifold.ts) only.
+   */
+  contactPenaltyMass: number | null = null;
   private sleepBook: SleepState | null = null;
 
   /** In creation order; iterated newest-first to match the C++ linked lists. */
@@ -249,7 +264,10 @@ export class Solver implements SolverParams {
         if (sleep?.skipPair(bodyA, bodyB)) continue;
         sub3(dp, bodyA.positionLin, bodyB.positionLin);
         const r = bodyA.radius + bodyB.radius;
-        if (dot(dp, dp) <= r * r && !bodyA.constrainedTo(bodyB)) new Manifold(this, bodyA, bodyB);
+        if (!(dot(dp, dp) <= r * r)) continue;
+        // A pair with a compound (./compound.ts, not in the demo): a manifold a touching child pair
+        if (isCompound(bodyA) || isCompound(bodyB)) compoundManifolds(this, bodyA, bodyB);
+        else if (!bodyA.constrainedTo(bodyB)) new Manifold(this, bodyA, bodyB);
       }
     }
 
@@ -332,6 +350,15 @@ export class Solver implements SolverParams {
 
         // Solve the SPD system with LDLᵀ and apply the update (Eq. 4)
         solve6(sys.lhsLin, sys.lhsAng, sys.lhsCross, neg3(sys.rhsLin, sys.rhsLin), neg3(sys.rhsAng, sys.rhsAng), this.dxLin, this.dxAng);
+        // Opt-in (trustRegion): the move and the turn each scaled down to at most its bound
+        if (this.trustRegion) {
+          const lin = Math.hypot(this.dxLin[0], this.dxLin[1], this.dxLin[2]);
+          const ang = Math.hypot(this.dxAng[0], this.dxAng[1], this.dxAng[2]);
+          const kLin = Math.min(1, (this.trustRegion.translation * body.radius) / lin);
+          const kAng = Math.min(1, this.trustRegion.rotation / ang);
+          if (kLin < 1) scale3(this.dxLin, this.dxLin, kLin);
+          if (kAng < 1) scale3(this.dxAng, this.dxAng, kAng);
+        }
         addScaled3(body.positionLin, body.positionLin, this.dxLin, 1);
         qaddv(body.positionAng, body.positionAng, this.dxAng);
       }

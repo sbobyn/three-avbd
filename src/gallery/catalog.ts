@@ -43,6 +43,8 @@ export interface Entry {
   requires: Requirement;
   /** Under active development; behaviour and API may change. */
   experimental?: boolean;
+  /** Built and reachable by its URL, but not shown in the gallery (its headline behaviour falls short). */
+  unlisted?: boolean;
   /** 2D or 3D, where it matters. */
   dimension?: '2D' | '3D';
   /** Primary action. Absent for commands, which show `command` instead. */
@@ -303,6 +305,13 @@ export const ENTRIES: Entry[] = [
     limits: 'Starts at 16 figures. Figures are drawn as their collision proxies. Particles touch shapes at their centres only, never each other; fast limbs can push cape particles into a proxy.',
   },
   {
+    id: 'garment-crowd', title: 'Garment crowd', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
+    description: 'The cape crowd in garments made as triangle meshes: capes and skirts as one cloth with quadratic bending and a 2% strain limit, pinned through skin weights; 16 to 640 figures.',
+    href: './garment-crowd.html', source: 'examples/garment-crowd.ts', thumb: 'garment-crowd.svg', thumbKind: 'illustration',
+    thumbAlt: 'Three capsule figures walking in a row, two with capes trailing from their shoulders and one in a flared skirt, a crate and a ball ahead of them',
+    limits: 'Starts at 16 figures. Figures are drawn as their collision proxies. Particles touch shapes at their centres only, never each other; running, legs and hands can push garment particles into a proxy. Not yet checked in a browser.',
+  },
+  {
     id: 'ragdoll-pile', title: 'Ragdoll pile', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
     description: 'Capsule ragdolls with hinge and swing-twist limits tumble down a walled staircase onto blocks, then a wrecking arm sweeps the floor; 1 to 4,000 ragdolls in one World.',
     href: './ragdoll-pile.html', source: 'examples/ragdoll-pile.ts', thumb: 'ragdoll-pile.svg', thumbKind: 'illustration',
@@ -322,6 +331,13 @@ export const ENTRIES: Entry[] = [
     href: './flag-field.html', source: 'examples/flag-field.ts', thumb: 'flag-field.svg', thumbKind: 'illustration',
     thumbAlt: 'Rows of coloured flags on thin poles streaming sideways in the wind over green ground',
     limits: 'Starts at 16 flags. Flags do not collide with each other or their poles, and there is no lift. The largest counts are slow. Not yet checked in a browser.',
+  },
+  {
+    id: 'tablecloth', title: 'Tablecloth pull', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', unlisted: true, dimension: '3D',
+    description: 'Tables laid with plates, cups, bowls and boxes, the cloth pulled off by a target, 1 to 64 tables: one 64 × 64 cloth a table with a 2% strain limit, hull and box props.',
+    href: './tablecloth.html', source: 'examples/tablecloth.ts', thumb: 'tablecloth.svg', thumbKind: 'illustration',
+    thumbAlt: 'A table laid with plates, cups and bowls, its cloth pulled off sideways from the near edge',
+    limits: 'Unlisted: the fast pull misses (docs/FINDINGS.md, "The tablecloth pull"). Starts at 4 tables and a slow pull, which carries the props off; at 6 m/s the cloth overshoots its grip and drags most props too, where a real one would slide out from under them. Rigid friction runs weak. Not yet checked in a browser.',
   },
   {
     id: 'body-lifecycle', title: 'Body lifecycle', group: 'library', kind: 'headless', engines: ['avbd'], requires: 'webgpu',
@@ -383,6 +399,9 @@ export const ENTRIES: Entry[] = [
     thumbAlt: 'Stacked timing bars split into solver phases',
   },
 ];
+
+/** The entries the gallery shows: every entry but the unlisted. */
+export const LISTED: Entry[] = ENTRIES.filter(e => !e.unlisted);
 
 /** The first row: a useful first pick of each sort. Ids of ENTRIES. */
 export const FEATURED: { id: string; why: string }[] = [

@@ -7,7 +7,7 @@
 // binding: this file holds the codes, the header layout and the allocator the solver's hull buffer
 // uses (first-fit free list, then the top), so a hull and a geometry record share one address space.
 
-import { SHAPE_GEOMETRY } from './layout.ts';
+import { SHAPE_BOX, SHAPE_CAPSULE, SHAPE_GEOMETRY, SHAPE_SPHERE } from './layout.ts';
 
 /** Offsets travel in an f32 (angVel.w = SHAPE_GEOMETRY - offset), exact up to 2^24: offset + 16 < 2^24. */
 export const GEOMETRY_OFFSET_LIMIT = 2 ** 24 - 16;
@@ -249,5 +249,36 @@ export function packHeightfieldRecord(hf: HeightfieldRecordSource): Uint32Array<
   if (f32) floats.set(hf.local, 4 * heights);
   else for (let s = 0; s < samples; s++) words[4 * heights + (s >> 1)] |= quanta[s] << ((s & 1) * 16);
   if (hf.holes) for (let c = 0; c < hf.holes.length; c++) if (hf.holes[c]) words[4 * holes + (c >> 5)] |= 1 << (c & 31);
+  return words;
+}
+
+/** Vec4s of a compound record of `children` children (§3): a header, then 3 a child. */
+export function compoundRecordVec4s(children: number): number {
+  return 1 + 3 * children;
+}
+
+/** What a compound record is packed from (../ref/compound.ts CompoundChild has every field). */
+export interface CompoundRecordChild {
+  readonly shape: 'box' | 'sphere' | 'capsule';
+  readonly position: ArrayLike<number>;
+  readonly rotation: ArrayLike<number>;
+  readonly size: ArrayLike<number>;
+  readonly friction: number;
+}
+
+/**
+ * A compound as one geometry record (STE-3343 WC-10), the layout of src/lib/compound.ts packCompoundRecord (which a
+ * test holds this to): header (kind COMPOUND, child count, flags 0, 0), then per child position xyz + shape code
+ * (SHAPE_BOX, SHAPE_SPHERE, SHAPE_CAPSULE), rotation xyzw, size xyz + friction, floats as f32 bits. Box, sphere and
+ * capsule children only (hull children are a later step).
+ */
+export function packCompoundShape(children: readonly CompoundRecordChild[]): Uint32Array<ArrayBuffer> {
+  const words = new Uint32Array(4 * compoundRecordVec4s(children.length));
+  const floats = new Float32Array(words.buffer);
+  words.set([GEOMETRY_KIND.COMPOUND, children.length]);
+  children.forEach((c, i) => {
+    const code = c.shape === 'box' ? SHAPE_BOX : c.shape === 'sphere' ? SHAPE_SPHERE : SHAPE_CAPSULE;
+    floats.set([c.position[0], c.position[1], c.position[2], code, c.rotation[0], c.rotation[1], c.rotation[2], c.rotation[3], c.size[0], c.size[1], c.size[2], c.friction], 4 * (1 + 3 * i));
+  });
   return words;
 }

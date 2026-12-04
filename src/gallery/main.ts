@@ -1,7 +1,7 @@
 // The examples gallery page (examples/index.html). Static: it renders ./catalog.ts and filters it;
 // it never imports the solver, Three.js or Rapier and never requests a GPU device.
 
-import { ENGINE_LABELS, type Engine, ENTRIES, type Entry, FEATURED, GROUPS, type GroupId, HEAVY_NOTE, type Kind, KIND_LABELS, REQUIREMENT_LABELS, sourceUrl } from './catalog.ts';
+import { ENGINE_LABELS, type Engine, type Entry, FEATURED, LISTED, GROUPS, type GroupId, HEAVY_NOTE, type Kind, KIND_LABELS, REQUIREMENT_LABELS, sourceUrl } from './catalog.ts';
 import { filterEntries, type Filters, formatFilters, isFiltered, matchedItems, NO_FILTERS, parseFilters } from './filter.ts';
 import './gallery.css';
 
@@ -71,7 +71,7 @@ function card(e: Entry) {
 function featured() {
   const row = el('ol', { class: 'featured' });
   for (const f of FEATURED) {
-    const e = ENTRIES.find(x => x.id === f.id)!;
+    const e = LISTED.find(x => x.id === f.id)!;
     row.append(el('li', {}, el('a', { class: 'feature', href: e.pair?.rapier ?? e.href ?? `#${e.id}` },
       thumb(e, 'feature'), el('span', { class: 'why' }, f.why), el('span', { class: 'feature-title' }, e.title))));
   }
@@ -117,11 +117,11 @@ function render() {
     b.setAttribute('aria-pressed', String(current === b.dataset.value));
   }
   if (search.value !== filters.query) search.value = filters.query;
-  const shown = filterEntries(ENTRIES, filters);
+  const shown = filterEntries(LISTED, filters);
   const active = isFiltered(filters);
   clear.hidden = !active;
   start.hidden = active;
-  count.textContent = active ? `${shown.length} of ${ENTRIES.length} entries` : `${ENTRIES.length} entries`;
+  count.textContent = active ? `${shown.length} of ${LISTED.length} entries` : `${LISTED.length} entries`;
   results.replaceChildren();
   if (!shown.length) {
     const reset = el('button', { type: 'button', class: 'btn primary' }, 'Clear filters');

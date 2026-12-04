@@ -216,6 +216,157 @@ fn mover(i: u32) -> bool {
 `;
 
 /** Before collision: requests, wakes, and parked contacts and joints of woken islands put back. */
+// Kernel bodies shared by the entry points below and, with directPrimal and sleep (STE-3332), by the
+// direct variants' loops (makeSleepDirectWGSL): each handles one item and returns early to skip it.
+
+/** One parked manifold `m` of store half `cur` (unparkContacts). */
+const UNPARK_CONTACT = /* wgsl */ `  let at = half(cur) + MANIFOLD_VEC4S * m;
+  let ids = parked[at];
+  let geo = parked[at + 1u];
+  let a = ids.x;
+  let b = ids.y;
+  let count = ids.w & 15u;
+  let first = contactsOf(cur) + CONTACT_VEC4S * ids.z;
+  let sa = stateOf(a);
+  let sb = stateOf(b);
+  if (((sa | sb) & S_WOKE) == 0u) {
+    // Still asleep: compact into the other half
+    let other = 1u - cur;
+    let pm = atomicAdd(&sleep[H_PARK_M + other], 1u);
+    let pc = atomicAdd(&sleep[H_PARK_C + other], count);
+    let to = half(other) + MANIFOLD_VEC4S * pm;
+    parked[to] = vec4u(a, b, pc, ids.w);
+    parked[to + 1u] = geo;
+    let cto = contactsOf(other) + CONTACT_VEC4S * pc;
+    for (var k = 0u; k < CONTACT_VEC4S * count; k++) { parked[cto + k] = parked[first + k]; }
+    return;
+  }
+  // Parked at the end of the last step: the manifold is still in that step's list, as it was
+  if (((sa | sb) & S_FELL) != 0u) {
+    atomicAdd(&sleep[H_RESTORED], 1u);
+    return;
+  }
+  if (!bodyEnabled(a) || !bodyEnabled(b) || ((sa | sb) & S_COLD) != 0u) {
+    atomicAdd(&sleep[H_DROPPED], 1u);
+    return;
+  }
+  let mi = atomicAdd(&counters[C_MANIFOLDS], 1u);
+  if (mi >= params.manifoldCapacity) {
+    atomicAdd(&sleep[H_RESTORE_OVERFLOW], 1u);
+    return;
+  }
+  let base = atomicAdd(&counters[C_CONTACTS], count);
+  if (base + count > params.contactCapacity) {
+    atomicAdd(&sleep[H_RESTORE_OVERFLOW], 1u);
+    prevManifolds[MANIFOLD_VEC4S * mi] = vec4u(a, b, base, ids.w & ~15u);
+    prevManifolds[MANIFOLD_VEC4S * mi + 1u] = geo;
+    return;
+  }
+  prevManifolds[MANIFOLD_VEC4S * mi] = vec4u(a, b, base, ids.w);
+  prevManifolds[MANIFOLD_VEC4S * mi + 1u] = geo;
+  for (var k = 0u; k < CONTACT_VEC4S * count; k++) { prevContacts[CONTACT_VEC4S * base + k] = parked[first + k]; }
+  atomicAdd(&sleep[H_RESTORED], 1u);
+`;
+
+/** One joint `j` (unparkJoints). */
+const UNPARK_JOINT = /* wgsl */ `  let row = info[j];
+  if ((row.x & PARKED) == 0) { return; }
+  let sa = row.y >= 0 && sleeping(u32(row.y));
+  let sb = row.z >= 0 && sleeping(u32(row.z));
+  if (!sa && !sb) { info[j].x = row.x & ~PARKED; }
+`;
+
+/** One constraint `id`, joints then manifolds (sleepEdges). */
+const SLEEP_EDGE = /* wgsl */ `  var e: vec2i;
+  var deep = false;
+  if (id < params.jointCount) {
+    let row = info[id];
+    if (row.x == T_NONE) { return; }
+    if ((row.x & PARKED) != 0) {
+      // Parked (every endpoint sleeping or fixed): a fixed endpoint that starts moving wakes it
+      let ka = kind(row.y);
+      let kb = kind(row.z);
+      if (ka == 2u && kb == 3u) { flagWake(ld(O_FROZEN + u32(row.y))); }
+      if (kb == 2u && ka == 3u) { flagWake(ld(O_FROZEN + u32(row.z))); }
+      return;
+    }
+    let k = joints[id];
+    if (k.penLin.w == 0.0 && k.penAng.w == 0.0) { return; }
+    if ((row.y >= 0 && !bodyEnabled(u32(row.y))) || !bodyEnabled(u32(row.z))) { return; }
+    e = row.yz;
+  } else {
+    let m = id - params.jointCount;
+    if (m >= manifoldCount()) { return; }
+    let ids = manifolds[MANIFOLD_VEC4S * m];
+    let count = ids.w & 15u;
+    if (count == 0u || ids.z >= params.contactCapacity || count > params.contactCapacity - ids.z) { return; }
+    if ((contacts[CONTACT_VEC4S * ids.z].w & SENSOR_BIT) != 0u) { return; }
+    e = vec2i(ids.xy);
+    let depth = ldf(H_DEPTH);
+    for (var c = ids.z; c < ids.z + count; c++) {
+      if (bitcast<f32>(contacts[CONTACT_VEC4S * c + 1u].w) < -depth) { deep = true; }
+    }
+  }
+  let ka = kind(e.x);
+  let kb = kind(e.y);
+  if (deep) {
+    if (ka == 1u) { atomicOr(&sleep[O_STATE + u32(e.x)], S_DEEP); }
+    if (kb == 1u) { atomicOr(&sleep[O_STATE + u32(e.y)], S_DEEP); }
+  }
+  if (ka == 1u && kb == 1u) {
+    unite(u32(e.x), u32(e.y));
+  } else if (ka == 1u && kb >= 2u) {
+    atomicOr(&sleep[O_STATE + u32(e.x)], S_HELD);
+    if (kb == 2u) { flagWake(ld(O_FROZEN + u32(e.y))); }
+  } else if (kb == 1u && ka >= 2u) {
+    atomicOr(&sleep[O_STATE + u32(e.y)], S_HELD);
+    if (ka == 2u) { flagWake(ld(O_FROZEN + u32(e.x))); }
+  } else if (ka == 2u && kb == 3u) {
+    flagWake(ld(O_FROZEN + u32(e.x)));
+  } else if (kb == 2u && ka == 3u) {
+    flagWake(ld(O_FROZEN + u32(e.y)));
+  }
+`;
+
+/** One manifold `m` of this step (parkContacts). */
+const PARK_CONTACT = /* wgsl */ `  let ids = manifolds[MANIFOLD_VEC4S * m];
+  let count = ids.w & 15u;
+  if (count == 0u || ids.z >= params.contactCapacity || count > params.contactCapacity - ids.z) { return; }
+  if ((contacts[CONTACT_VEC4S * ids.z].w & SENSOR_BIT) != 0u) { return; }
+  let a = ids.x;
+  let b = ids.y;
+  if (!inert(a) || !inert(b) || !(fell(a) || fell(b))) { return; }
+  let cur = ld(H_STORE);
+  let pm = atomicAdd(&sleep[H_PARK_M + cur], 1u);
+  if (pm >= ld(H_PM_CAP)) {
+    atomicSub(&sleep[H_PARK_M + cur], 1u);
+    atomicAdd(&sleep[H_PARK_OVERFLOW], 1u);
+    return;
+  }
+  let pc = atomicAdd(&sleep[H_PARK_C + cur], count);
+  let to = half(cur) + MANIFOLD_VEC4S * pm;
+  if (pc + count > ld(H_PC_CAP)) {
+    atomicAdd(&sleep[H_PARK_OVERFLOW], 1u);
+    // The pair stays (cold): no contacts to warm-start from
+    parked[to] = vec4u(a, b, 0u, ids.w & ~15u);
+    parked[to + 1u] = manifolds[MANIFOLD_VEC4S * m + 1u];
+    return;
+  }
+  parked[to] = vec4u(a, b, pc, ids.w);
+  parked[to + 1u] = manifolds[MANIFOLD_VEC4S * m + 1u];
+  let cto = contactsOf(cur) + CONTACT_VEC4S * pc;
+  for (var k = 0u; k < CONTACT_VEC4S * count; k++) { parked[cto + k] = contacts[CONTACT_VEC4S * ids.z + k]; }
+`;
+
+/** One joint `j` (parkJoints). */
+const PARK_JOINT = /* wgsl */ `  let row = info[j];
+  if (row.x == T_NONE || (row.x & PARKED) != 0) { return; }
+  let sa = row.y >= 0 && sleeping(u32(row.y));
+  let sb = sleeping(u32(row.z));
+  if (!sa && !sb) { return; }
+  if ((row.y < 0 || inert(u32(row.y))) && inert(u32(row.z))) { info[j].x = row.x | PARKED; }
+`;
+
 export const makeSleepStartWGSL = (n: number): string => /* wgsl */ `
 ${common(n)}
 @group(0) @binding(0) var<uniform> params: Params;
@@ -284,65 +435,14 @@ fn unparkContacts(@builtin(global_invocation_id) gid: vec3u) {
   let cur = ld(H_STORE);
   let m = gid.x;
   if (m >= ld(H_PARK_M + cur)) { return; }
-  let at = half(cur) + MANIFOLD_VEC4S * m;
-  let ids = parked[at];
-  let geo = parked[at + 1u];
-  let a = ids.x;
-  let b = ids.y;
-  let count = ids.w & 15u;
-  let first = contactsOf(cur) + CONTACT_VEC4S * ids.z;
-  let sa = stateOf(a);
-  let sb = stateOf(b);
-  if (((sa | sb) & S_WOKE) == 0u) {
-    // Still asleep: compact into the other half
-    let other = 1u - cur;
-    let pm = atomicAdd(&sleep[H_PARK_M + other], 1u);
-    let pc = atomicAdd(&sleep[H_PARK_C + other], count);
-    let to = half(other) + MANIFOLD_VEC4S * pm;
-    parked[to] = vec4u(a, b, pc, ids.w);
-    parked[to + 1u] = geo;
-    let cto = contactsOf(other) + CONTACT_VEC4S * pc;
-    for (var k = 0u; k < CONTACT_VEC4S * count; k++) { parked[cto + k] = parked[first + k]; }
-    return;
-  }
-  // Parked at the end of the last step: the manifold is still in that step's list, as it was
-  if (((sa | sb) & S_FELL) != 0u) {
-    atomicAdd(&sleep[H_RESTORED], 1u);
-    return;
-  }
-  if (!bodyEnabled(a) || !bodyEnabled(b) || ((sa | sb) & S_COLD) != 0u) {
-    atomicAdd(&sleep[H_DROPPED], 1u);
-    return;
-  }
-  let mi = atomicAdd(&counters[C_MANIFOLDS], 1u);
-  if (mi >= params.manifoldCapacity) {
-    atomicAdd(&sleep[H_RESTORE_OVERFLOW], 1u);
-    return;
-  }
-  let base = atomicAdd(&counters[C_CONTACTS], count);
-  if (base + count > params.contactCapacity) {
-    atomicAdd(&sleep[H_RESTORE_OVERFLOW], 1u);
-    prevManifolds[MANIFOLD_VEC4S * mi] = vec4u(a, b, base, ids.w & ~15u);
-    prevManifolds[MANIFOLD_VEC4S * mi + 1u] = geo;
-    return;
-  }
-  prevManifolds[MANIFOLD_VEC4S * mi] = vec4u(a, b, base, ids.w);
-  prevManifolds[MANIFOLD_VEC4S * mi + 1u] = geo;
-  for (var k = 0u; k < CONTACT_VEC4S * count; k++) { prevContacts[CONTACT_VEC4S * base + k] = parked[first + k]; }
-  atomicAdd(&sleep[H_RESTORED], 1u);
-}
+${UNPARK_CONTACT}}
 
 /** A parked joint with no sleeping endpoint left acts again. */
 @compute @workgroup_size(64)
 fn unparkJoints(@builtin(global_invocation_id) gid: vec3u) {
   let j = gid.x;
   if (j >= params.jointCount) { return; }
-  let row = info[j];
-  if ((row.x & PARKED) == 0) { return; }
-  let sa = row.y >= 0 && sleeping(u32(row.y));
-  let sb = row.z >= 0 && sleeping(u32(row.z));
-  if (!sa && !sb) { info[j].x = row.x & ~PARKED; }
-}
+${UNPARK_JOINT}}
 `;
 
 /** After the solve: islands of awake bodies, the sleep criterion, and what falls asleep parks. */
@@ -432,56 +532,7 @@ fn kind(x: i32) -> u32 {
 @compute @workgroup_size(64)
 fn sleepEdges(@builtin(global_invocation_id) gid: vec3u) {
   let id = gid.x;
-  var e: vec2i;
-  var deep = false;
-  if (id < params.jointCount) {
-    let row = info[id];
-    if (row.x == T_NONE) { return; }
-    if ((row.x & PARKED) != 0) {
-      // Parked (every endpoint sleeping or fixed): a fixed endpoint that starts moving wakes it
-      let ka = kind(row.y);
-      let kb = kind(row.z);
-      if (ka == 2u && kb == 3u) { flagWake(ld(O_FROZEN + u32(row.y))); }
-      if (kb == 2u && ka == 3u) { flagWake(ld(O_FROZEN + u32(row.z))); }
-      return;
-    }
-    let k = joints[id];
-    if (k.penLin.w == 0.0 && k.penAng.w == 0.0) { return; }
-    if ((row.y >= 0 && !bodyEnabled(u32(row.y))) || !bodyEnabled(u32(row.z))) { return; }
-    e = row.yz;
-  } else {
-    let m = id - params.jointCount;
-    if (m >= manifoldCount()) { return; }
-    let ids = manifolds[MANIFOLD_VEC4S * m];
-    let count = ids.w & 15u;
-    if (count == 0u || ids.z >= params.contactCapacity || count > params.contactCapacity - ids.z) { return; }
-    if ((contacts[CONTACT_VEC4S * ids.z].w & SENSOR_BIT) != 0u) { return; }
-    e = vec2i(ids.xy);
-    let depth = ldf(H_DEPTH);
-    for (var c = ids.z; c < ids.z + count; c++) {
-      if (bitcast<f32>(contacts[CONTACT_VEC4S * c + 1u].w) < -depth) { deep = true; }
-    }
-  }
-  let ka = kind(e.x);
-  let kb = kind(e.y);
-  if (deep) {
-    if (ka == 1u) { atomicOr(&sleep[O_STATE + u32(e.x)], S_DEEP); }
-    if (kb == 1u) { atomicOr(&sleep[O_STATE + u32(e.y)], S_DEEP); }
-  }
-  if (ka == 1u && kb == 1u) {
-    unite(u32(e.x), u32(e.y));
-  } else if (ka == 1u && kb >= 2u) {
-    atomicOr(&sleep[O_STATE + u32(e.x)], S_HELD);
-    if (kb == 2u) { flagWake(ld(O_FROZEN + u32(e.y))); }
-  } else if (kb == 1u && ka >= 2u) {
-    atomicOr(&sleep[O_STATE + u32(e.y)], S_HELD);
-    if (ka == 2u) { flagWake(ld(O_FROZEN + u32(e.x))); }
-  } else if (ka == 2u && kb == 3u) {
-    flagWake(ld(O_FROZEN + u32(e.x)));
-  } else if (kb == 2u && ka == 3u) {
-    flagWake(ld(O_FROZEN + u32(e.y)));
-  }
-}
+${SLEEP_EDGE}}
 
 @compute @workgroup_size(64)
 fn sleepFlatten(@builtin(global_invocation_id) gid: vec3u) {
@@ -582,46 +633,72 @@ fn fell(i: u32) -> bool { return (stateOf(i) & S_FELL) != 0u; }
 fn parkContacts(@builtin(global_invocation_id) gid: vec3u) {
   let m = gid.x;
   if (m >= manifoldCount()) { return; }
-  let ids = manifolds[MANIFOLD_VEC4S * m];
-  let count = ids.w & 15u;
-  if (count == 0u || ids.z >= params.contactCapacity || count > params.contactCapacity - ids.z) { return; }
-  if ((contacts[CONTACT_VEC4S * ids.z].w & SENSOR_BIT) != 0u) { return; }
-  let a = ids.x;
-  let b = ids.y;
-  if (!inert(a) || !inert(b) || !(fell(a) || fell(b))) { return; }
-  let cur = ld(H_STORE);
-  let pm = atomicAdd(&sleep[H_PARK_M + cur], 1u);
-  if (pm >= ld(H_PM_CAP)) {
-    atomicSub(&sleep[H_PARK_M + cur], 1u);
-    atomicAdd(&sleep[H_PARK_OVERFLOW], 1u);
-    return;
-  }
-  let pc = atomicAdd(&sleep[H_PARK_C + cur], count);
-  let to = half(cur) + MANIFOLD_VEC4S * pm;
-  if (pc + count > ld(H_PC_CAP)) {
-    atomicAdd(&sleep[H_PARK_OVERFLOW], 1u);
-    // The pair stays (cold): no contacts to warm-start from
-    parked[to] = vec4u(a, b, 0u, ids.w & ~15u);
-    parked[to + 1u] = manifolds[MANIFOLD_VEC4S * m + 1u];
-    return;
-  }
-  parked[to] = vec4u(a, b, pc, ids.w);
-  parked[to + 1u] = manifolds[MANIFOLD_VEC4S * m + 1u];
-  let cto = contactsOf(cur) + CONTACT_VEC4S * pc;
-  for (var k = 0u; k < CONTACT_VEC4S * count; k++) { parked[cto + k] = contacts[CONTACT_VEC4S * ids.z + k]; }
-}
+${PARK_CONTACT}}
 
 /** A joint whose endpoints are all sleeping or fixed (one sleeping) is parked: its rows stop. */
 @compute @workgroup_size(64)
 fn parkJoints(@builtin(global_invocation_id) gid: vec3u) {
   let j = gid.x;
   if (j >= params.jointCount) { return; }
-  let row = info[j];
-  if (row.x == T_NONE || (row.x & PARKED) != 0) { return; }
-  let sa = row.y >= 0 && sleeping(u32(row.y));
-  let sb = sleeping(u32(row.z));
-  if (!sa && !sb) { return; }
-  if ((row.y < 0 || inert(u32(row.y))) && inert(u32(row.z))) { info[j].x = row.x | PARKED; }
+${PARK_JOINT}}
+`;
+
+/**
+ * @internal Direct variants of the sleep stage's indirect passes (STE-3332, docs/SLEEPING_AND_DISPATCH_DESIGN.md
+ * §7: solvers with directPrimal and sleep), appended to the start (`start`) or end module text in a module of
+ * its own, so no other module's text changes. Each covers every item its indirect pass would, whatever
+ * number of workgroups the host launches: thread t takes items t, t + T, ... (T the threads launched),
+ * and the passes gated by their arguments (wakeArgs, parkArgs) read the same gate themselves. A count
+ * from a stale readback costs time, never an item. Which thread takes an item changes only the order
+ * of the passes' atomic appends, as the indirect passes' own scheduling does.
+ */
+export const makeSleepDirectWGSL = (start: boolean): string => start ? /* wgsl */ `
+fn unparkContact(cur: u32, m: u32) {
+${UNPARK_CONTACT}}
+
+fn unparkJoint(j: u32) {
+${UNPARK_JOINT}}
+
+@compute @workgroup_size(64)
+fn unparkContactsDirect(@builtin(global_invocation_id) gid: vec3u, @builtin(num_workgroups) launched: vec3u) {
+  if (ld(H_WOKE) == 0u) { return; }
+  let cur = ld(H_STORE);
+  let total = ld(H_PARK_M + cur);
+  for (var m = gid.x; m < total; m += launched.x * 64u) { unparkContact(cur, m); }
+}
+
+@compute @workgroup_size(64)
+fn unparkJointsDirect(@builtin(global_invocation_id) gid: vec3u, @builtin(num_workgroups) launched: vec3u) {
+  if (ld(H_WOKE) == 0u) { return; }
+  for (var j = gid.x; j < params.jointCount; j += launched.x * 64u) { unparkJoint(j); }
+}
+` : /* wgsl */ `
+fn sleepEdge(id: u32) {
+${SLEEP_EDGE}}
+
+fn parkContact(m: u32) {
+${PARK_CONTACT}}
+
+fn parkJoint(j: u32) {
+${PARK_JOINT}}
+
+@compute @workgroup_size(64)
+fn sleepEdgesDirect(@builtin(global_invocation_id) gid: vec3u, @builtin(num_workgroups) launched: vec3u) {
+  let total = params.jointCount + manifoldCount();
+  for (var id = gid.x; id < total; id += launched.x * 64u) { sleepEdge(id); }
+}
+
+@compute @workgroup_size(64)
+fn parkContactsDirect(@builtin(global_invocation_id) gid: vec3u, @builtin(num_workgroups) launched: vec3u) {
+  if (ld(H_FELL) == 0u || ld(H_WARM) == 0u) { return; }
+  let total = manifoldCount();
+  for (var m = gid.x; m < total; m += launched.x * 64u) { parkContact(m); }
+}
+
+@compute @workgroup_size(64)
+fn parkJointsDirect(@builtin(global_invocation_id) gid: vec3u, @builtin(num_workgroups) launched: vec3u) {
+  if (ld(H_FELL) == 0u) { return; }
+  for (var j = gid.x; j < params.jointCount; j += launched.x * 64u) { parkJoint(j); }
 }
 `;
 
@@ -816,6 +893,17 @@ export function checkSleepParams(p: unknown, what: string): GpuSleepParams {
   return { linear: s.linear as number, angular: s.angular as number, time: s.time as number, smooth: s.smooth as number | undefined, depth: s.depth as number | undefined, quorum: s.quorum as number | undefined, ...(s.spinners !== undefined ? { spinners: s.spinners as number } : {}), warm: s.warm as boolean | undefined };
 }
 
+/** The most workgroups a direct gated sleep pass launches (SleepStage3D.gatedWorkgroups). */
+export const SLEEP_GATED_WORKGROUPS = 64;
+
+/** Workgroups for a direct sleep stage's variants (SleepStage3D.encodeStart, encodeEnd). */
+export interface SleepDirect {
+  /** sleepEdgesDirect: the direct dual's count (the same constraints). */
+  edges: number;
+  /** The gated passes (unpark and park): a fixed count; their loops cover the rest on a wake or fall step. */
+  gated: number;
+}
+
 /** The GPU sleep stage: its buffers, modules, layouts, pipelines and groups, and the host's request queue. */
 export class SleepStage3D {
   readonly sleepBuffer: GPUBuffer;
@@ -830,13 +918,16 @@ export class SleepStage3D {
   private readonly capacity: number;
   private readonly layouts: Record<'start' | 'end' | 'probe' | 'args', GPUBindGroupLayout>;
   private readonly pipes: Record<string, GPUComputePipeline> = {};
+  /** Whether the direct variants are compiled (directPrimal with sleep, STE-3332; makeSleepDirectWGSL). */
+  readonly direct: boolean;
   private groups: { start: GPUBindGroup[]; end: GPUBindGroup[]; probe: GPUBindGroup; args: GPUBindGroup } | null = null;
   /** Requests not yet written (slot → bits), applied by the next step. */
   readonly requests = new Map<number, number>();
   private wakeAllPending = false;
 
-  constructor(device: GPUDevice, storage: SolverStorage3D, bodyCapacity: number, params: GpuSleepParams, manifolds: number, contacts: number) {
+  constructor(device: GPUDevice, storage: SolverStorage3D, bodyCapacity: number, params: GpuSleepParams, manifolds: number, contacts: number, direct = false) {
     this.device = device;
+    this.direct = direct;
     this.storage = storage;
     this.capacity = bodyCapacity;
     this.params = params;
@@ -860,6 +951,10 @@ export class SleepStage3D {
     make('sleep end 3d', makeSleepEndWGSL(n), this.layouts.end, ['sleepInit', 'sleepEdges', 'sleepFlatten', 'sleepTally', 'sleepDecide', 'parkContacts', 'parkJoints']);
     make('sleep probe 3d', makeSleepProbeWGSL(n), this.layouts.probe, ['probeMovers']);
     make('sleep args 3d', makeSleepArgsWGSL(n), this.layouts.args, ['sleepBegin', 'wakeArgs', 'sleepFlip', 'parkArgs']);
+    if (direct) {
+      make('sleep start direct 3d', makeSleepStartWGSL(n) + makeSleepDirectWGSL(true), this.layouts.start, ['unparkContactsDirect', 'unparkJointsDirect']);
+      make('sleep end direct 3d', makeSleepEndWGSL(n) + makeSleepDirectWGSL(false), this.layouts.end, ['sleepEdgesDirect', 'parkContactsDirect', 'parkJointsDirect']);
+    }
     this.sleepBuffer = device.createBuffer({ label: 'sleep state', size: sleepArrays(n).words * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
     this.argsBuffer = device.createBuffer({ label: 'sleep args', size: ARG_WORDS * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_SRC });
     this.parkedManifolds = Math.max(256, manifolds);
@@ -888,6 +983,15 @@ export class SleepStage3D {
     words[H_PM_CAP - H_LINEAR] = this.parkedManifolds;
     words[H_PC_CAP - H_LINEAR] = this.parkedContacts;
     this.device.queue.writeBuffer(this.sleepBuffer, H_LINEAR * 4, words);
+  }
+
+  /**
+   * Workgroups for the direct gated passes (unpark and park), for `joints` joints and `manifolds`
+   * manifolds of capacity: one thread per item up to SLEEP_GATED_WORKGROUPS workgroups. Fixed between
+   * steps (no readback), and the passes' loops cover the rest on the rare wake or fall step of a large World.
+   */
+  gatedWorkgroups(joints: number, manifolds: number): number {
+    return Math.max(1, Math.min(SLEEP_GATED_WORKGROUPS, Math.ceil(Math.max(this.parkedManifolds, manifolds, joints) / WORKGROUP_SIZE)));
   }
 
   /** Grow the parked store (each half's records keep their place in it). */
@@ -984,8 +1088,11 @@ export class SleepStage3D {
     return true;
   }
 
-  /** Before collision, in the step's pass (`parity` the step's), after encodeRequests. */
-  encodeStart(pass: GPUComputePassEncoder, parity: number, blockSlots: number): void {
+  /**
+   * Before collision, in the step's pass (`parity` the step's), after encodeRequests. With `counts`
+   * (a direct stage only), the gated passes are their direct variants with that many workgroups.
+   */
+  encodeStart(pass: GPUComputePassEncoder, parity: number, blockSlots: number, counts: SleepDirect | null = null): void {
     const g = this.groups!;
     const slots = Math.max(1, Math.ceil(blockSlots / WORKGROUP_SIZE));
     const direct = (entry: string, group: GPUBindGroup, x: number) => {
@@ -1002,13 +1109,18 @@ export class SleepStage3D {
     this.requested = false;
     direct('wakeApply', g.start[parity], slots);
     direct('wakeArgs', g.args, 1);
-    indirect('unparkContacts', g.start[parity], A_RESTORE_M);
-    indirect('unparkJoints', g.start[parity], A_RESTORE_J);
+    if (counts && this.direct) {
+      direct('unparkContactsDirect', g.start[parity], counts.gated);
+      direct('unparkJointsDirect', g.start[parity], counts.gated);
+    } else {
+      indirect('unparkContacts', g.start[parity], A_RESTORE_M);
+      indirect('unparkJoints', g.start[parity], A_RESTORE_J);
+    }
     direct('sleepFlip', g.args, 1);
   }
 
-  /** After the solve (and a held step's restore), in the step's pass. */
-  encodeEnd(pass: GPUComputePassEncoder, parity: number, blockSlots: number): void {
+  /** After the solve (and a held step's restore), in the step's pass; `counts` as for encodeStart. */
+  encodeEnd(pass: GPUComputePassEncoder, parity: number, blockSlots: number, counts: SleepDirect | null = null): void {
     const g = this.groups!;
     const slots = Math.max(1, Math.ceil(blockSlots / WORKGROUP_SIZE));
     const direct = (entry: string, group: GPUBindGroup, x: number) => {
@@ -1022,14 +1134,20 @@ export class SleepStage3D {
       pass.dispatchWorkgroupsIndirect(buffer, at * 4);
     };
     direct('sleepInit', g.end[parity], slots);
-    indirect('sleepEdges', g.end[parity], this.storage.argsBuffer, IA_CONSTRAINTS);
+    if (counts && this.direct) direct('sleepEdgesDirect', g.end[parity], counts.edges);
+    else indirect('sleepEdges', g.end[parity], this.storage.argsBuffer, IA_CONSTRAINTS);
     direct('probeMovers', g.probe, slots);
     direct('sleepFlatten', g.end[parity], slots);
     direct('sleepTally', g.end[parity], slots);
     direct('sleepDecide', g.end[parity], slots);
     direct('parkArgs', g.args, 1);
-    indirect('parkContacts', g.end[parity], this.argsBuffer, A_PARK_M);
-    indirect('parkJoints', g.end[parity], this.argsBuffer, A_PARK_J);
+    if (counts && this.direct) {
+      direct('parkContactsDirect', g.end[parity], counts.gated);
+      direct('parkJointsDirect', g.end[parity], counts.gated);
+    } else {
+      indirect('parkContacts', g.end[parity], this.argsBuffer, A_PARK_M);
+      indirect('parkJoints', g.end[parity], this.argsBuffer, A_PARK_J);
+    }
   }
 
   destroy(): void {
