@@ -135,16 +135,17 @@ limits or impacts (doors, cranes, booms): 2 meets the 10:1 bound at World defaul
 ragdolls' limits fail (308–336 hinges past 10°). Making alpha 0.9 the default changes these pinned
 fake-device logs (a default World compiles the tuned module whether or not it has joints):
 `MAIN_FINGERPRINTS` and `GUARDED_FINGERPRINTS` (adaptive and fixed) and the D2-2 log in
-`tests/world-particles.test.ts`, the no-capsule log in `tests/capsule-variant.test.ts`, the hinge
+`tests/world-particles.test.ts`, the no-capsule log in `tests/capsule-variant.test.ts`, the
+`MAIN_FINGERPRINTS` of `tests/speculative-variant.test.ts` (its D2-5 test and its
+`particleContactDistance` 0 test, after merging STE-3655's D2-5), the hinge
 module text in `tests/world-hinge.test.ts` (`a World compiles the hinge module only once`), and this
-change's own equivalence test (CPU: those fail, the other 901 pass). On the GPU, 466 of 468 pass
-with the flip: this change's alpha test fails by construction (its "default" is already tuned),
+change's own equivalence test (CPU, after the merge: those 7 fail, the other 921 pass). On the
+GPU (before the merge), 466 of 468 pass with the flip: this change's alpha test fails by construction (its "default" is already tuned),
 and so does `world targets: a teleport moves an attached particle across without a spike` in
 `tests-gpu/world-particles.gpu.test.ts` (peak speed 5.72 m/s against its D1-6 bound of 1.5). A
-particle attached to a target holds joint slots and takes the joint α, and the teleport's 0.5 m jump is recovered at
-(1 − α) a step: 0.5 × 0.1 × 120 Hz = 6 m/s at α 0.9, against 0.6 m/s at 0.99. So a default flip
-must either keep the step α for particle attachments or
-revisit that bound; it is not made here. The hinge scenes under the flip match the option runs
+particle attached to a target holds joint slots and takes the joint α, and the teleport's 0.5 m
+jump is recovered at (1 − α) a step: 0.5 × 0.1 × 120 Hz = 6 m/s at α 0.9, against 0.6 m/s at 0.99. So a default flip
+must either keep the step α for particle attachments or revisit that bound; it is not made here. The hinge scenes under the flip match the option runs
 (chain 5.06 mm, ragdolls 1.68 % moving, 11.27° worst).
 
 ## 2026-12-03 — Cape crowd: skeletons, capes and props at scale
