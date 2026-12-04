@@ -1,27 +1,31 @@
 // DOM-free gallery filtering and URL state (examples/index.html via ./main.ts).
 
-import { type Engine, type Entry, ENGINE_LABELS, type GroupId, GROUPS, type Kind, KIND_LABELS, REQUIREMENT_LABELS } from './catalog.ts';
+import { type Dimension, type Entry, type Kind, KIND_LABELS, paperLabel, REQUIREMENT_LABELS, type SectionId, SECTIONS, type Solver, SOLVER_LABELS } from './catalog.ts';
 
 export interface Filters {
   query: string;
-  group: GroupId | null;
+  section: SectionId | null;
+  /** Entries that run this solver (a Rapier comparison also runs AVBD). */
+  solver: Solver | null;
   kind: Kind | null;
-  engine: Engine | null;
+  dimension: Dimension | null;
 }
-export const NO_FILTERS: Filters = { query: '', group: null, kind: null, engine: null };
+export const NO_FILTERS: Filters = { query: '', section: null, solver: null, kind: null, dimension: null };
+export const DIMENSIONS: Dimension[] = ['3D', '2D'];
 
 /** Lower case, accents and punctuation folded to spaces, so "Brick-Ring (28k)" matches "brick ring 28k". */
 export function normalize(text: string): string {
   return text.normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 }
 
-/** Everything a search can match for an entry: its words, labels, and every named scene it contains. */
+/** Everything a search can match for an entry: its words, tags, and every named scene it contains. */
 export function searchText(e: Entry): string {
-  const group = GROUPS.find(g => g.id === e.group)!;
+  const section = SECTIONS.find(s => s.id === e.section)!;
   return normalize([
-    e.title, e.description, group.title, KIND_LABELS[e.kind], REQUIREMENT_LABELS[e.requires], e.dimension ?? '',
-    ...e.engines.map(x => ENGINE_LABELS[x]), e.experimental ? 'experimental' : '', e.command ?? '', e.source ?? '',
-    ...(e.items ?? []).flatMap(i => [i.label, ...(i.covers ?? [])]), ...(e.links ?? []).map(l => l.label),
+    e.title, e.description, section.title, KIND_LABELS[e.kind], REQUIREMENT_LABELS[e.requires], e.dimension ?? '',
+    ...e.solvers.map(x => SOLVER_LABELS[x]), e.experimental ? 'experimental' : '', e.diagnostic ? 'diagnostic' : '',
+    e.paper ? paperLabel(e.paper) : '', e.command ? `command ${e.command}` : '', e.source ?? '',
+    ...(e.items ?? []).flatMap(i => [i.label, ...(i.covers ?? []), i.figure ?? '']), ...(e.links ?? []).map(l => l.label),
   ].join(' '));
 }
 
@@ -33,15 +37,13 @@ export function matchesQuery(e: Entry, query: string): boolean {
   return words.every(w => hay.includes(` ${w}`));
 }
 
-/** `engine`: 'rapier' keeps entries that include Rapier; 'avbd' keeps three-avbd-only entries. */
 export function matches(e: Entry, f: Filters): boolean {
-  const withRapier = e.engines.includes('rapier');
-  return (!f.group || e.group === f.group) && (!f.kind || e.kind === f.kind)
-    && (!f.engine || (f.engine === 'rapier') === withRapier) && matchesQuery(e, f.query);
+  return (!f.section || e.section === f.section) && (!f.solver || e.solvers.includes(f.solver)) && (!f.kind || e.kind === f.kind)
+    && (!f.dimension || e.dimension === f.dimension) && matchesQuery(e, f.query);
 }
 
 export const filterEntries = (entries: readonly Entry[], f: Filters) => entries.filter(e => matches(e, f));
-export const isFiltered = (f: Filters) => f.query.trim() !== '' || f.group !== null || f.kind !== null || f.engine !== null;
+export const isFiltered = (f: Filters) => f.query.trim() !== '' || f.section !== null || f.solver !== null || f.kind !== null || f.dimension !== null;
 
 /** Names inside an entry that the query matched, to highlight them on its card. */
 export function matchedItems(e: Entry, query: string): Set<string> {
@@ -58,23 +60,25 @@ export function matchedItems(e: Entry, query: string): Set<string> {
 const pick = <T extends string>(value: string | null, allowed: readonly T[]): T | null =>
   value !== null && (allowed as readonly string[]).includes(value) ? value as T : null;
 
-/** Filters from the page's query string (?q=&group=&kind=&engine=); unknown values are ignored. */
+/** Filters from the page's query string (?q=&section=&solver=&kind=&dim=); unknown values are ignored. */
 export function parseFilters(search: string): Filters {
   const q = new URLSearchParams(search);
   return {
     query: (q.get('q') ?? '').slice(0, 200),
-    group: pick(q.get('group'), GROUPS.map(g => g.id)),
+    section: pick(q.get('section'), SECTIONS.map(s => s.id)),
+    solver: pick(q.get('solver'), Object.keys(SOLVER_LABELS) as Solver[]),
     kind: pick(q.get('kind'), Object.keys(KIND_LABELS) as Kind[]),
-    engine: pick(q.get('engine'), Object.keys(ENGINE_LABELS) as Engine[]),
+    dimension: pick(q.get('dim'), DIMENSIONS),
   };
 }
 
 export function formatFilters(f: Filters): string {
   const q = new URLSearchParams();
   if (f.query.trim()) q.set('q', f.query.trim());
-  if (f.group) q.set('group', f.group);
+  if (f.section) q.set('section', f.section);
+  if (f.solver) q.set('solver', f.solver);
   if (f.kind) q.set('kind', f.kind);
-  if (f.engine) q.set('engine', f.engine);
+  if (f.dimension) q.set('dim', f.dimension);
   const s = q.toString();
   return s ? `?${s}` : '';
 }

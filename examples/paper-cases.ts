@@ -146,6 +146,11 @@ try {
     show(run);
   };
   for (const c of CASES) caseSelect.append(new Option(c.title, c.id));
+  // ?case=fig2|fig4|chain and ?mode=avbd|vbd open a case directly (gallery and navigation-bar links)
+  const query = new URLSearchParams(location.search);
+  const requestedCase = query.get('case'), requestedMode = query.get('mode');
+  if (CASES.some(c => c.id === requestedCase)) caseSelect.value = requestedCase!;
+  for (const input of modeInputs) if (requestedMode === 'avbd' || requestedMode === 'vbd') input.checked = input.value === requestedMode;
   caseSelect.addEventListener('change', restart);
   for (const input of modeInputs) input.addEventListener('change', restart);
   restartButton.addEventListener('click', restart);

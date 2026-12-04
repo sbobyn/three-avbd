@@ -17,6 +17,7 @@ import { CUSTOM_2D, CUSTOM_MAX_2D, custom2D } from '../avbd2d/custom.ts';
 import { allScenes2D, type Backend2D, BACKENDS, createSim, PLAYGROUND_BACKENDS, playgroundBackend, type Sim2D, sceneByName } from '../avbd2d/sim.ts';
 import { allScenes3D } from '../avbd3d/sim.ts';
 import { type Camera2D, Renderer2D } from './renderer2d.ts';
+import { captureStepper } from '../gallery/capture.ts';
 
 const canvas = document.querySelector<HTMLCanvasElement>('#view')!;
 const hud = document.querySelector<HTMLDivElement>('#hud')!;
@@ -71,6 +72,8 @@ const state = {
   showJoints: true,
   details: false,
 };
+/** Gallery capture mode only (?capture=…&captureSteps=N, src/gallery/capture.ts): null on an ordinary visit. */
+const capture = captureStepper(location.search);
 // A heavy scene from a link (or the other demo's menu) asks first
 if (!confirmHeavy(budget, state.scene, sizeOf(state.scene))) state.scene = DEFAULT_SCENE;
 /** The demo's defaults for the reference (demo order), measured parallel defaults for the GPU. */
@@ -420,8 +423,9 @@ function frame(now: number): void {
     const cost = sim instanceof GpuSim ? (sim.stats().gpuStepMs ?? 0) : stepMs;
     const most = cost > (params.dt * 1000) / 2 ? 1 : 4;
     let steps = 0;
-    while (accumulator >= params.dt && steps < most) {
+    while (accumulator >= params.dt && steps < most && (capture?.canStep() ?? true)) {
       stepOnce();
+      capture?.stepped();
       accumulator -= params.dt;
       steps++;
     }
@@ -438,6 +442,7 @@ function frame(now: number): void {
   }
   // Paused and still (no input, keyboard pan idle), the frame wouldn't change: skip it
   if (!state.paused || restless > 0 || keys.size > 0) renderer.render(sim, camera, canvas.clientWidth, canvas.clientHeight);
+  capture?.afterFrame(() => { state.paused = true; });
   restless = Math.max(0, restless - 1);
 
   frames++;

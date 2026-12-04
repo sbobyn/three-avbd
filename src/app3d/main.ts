@@ -24,6 +24,7 @@ import { type Backend3D, backendParams3D, shortcut, solverUnavailable } from '..
 import type { CameraView, Picture3D, SceneOptions } from '../avbd3d/bench-scenes.ts';
 import { CANNONBALL, type ExtrasContext, kilograms, panelFor } from './scene-extras.ts';
 import { Renderer3D } from './renderer3d.ts';
+import { captureStepper } from '../gallery/capture.ts';
 
 const canvas = document.querySelector<HTMLCanvasElement>('#view')!;
 const hud = document.querySelector<HTMLDivElement>('#hud')!;
@@ -104,6 +105,8 @@ const state = {
   /** Floor reflections (the scene drawn twice): on by default in scenes up to REFLECT_UP_TO. */
   reflections: true,
 };
+/** Gallery capture mode only (?capture=…&captureSteps=N, src/gallery/capture.ts): null on an ordinary visit. */
+const capture = captureStepper(location.search);
 // A heavy scene from a link (or the other demo's menu) asks first too
 if (!confirmHeavy(budget, state.scene, sizeOf(state.scene))) state.scene = LANDING_SCENE;
 /** Solver parameters owned by the app, copied into the solver before every step. */
@@ -693,8 +696,9 @@ function frame(now: number): void {
     const cost = sim instanceof GpuSim3D ? (sim.profile?.total ?? 0) : stepMs;
     const most = cost > (params.dt * 1000) / 2 ? 1 : 4;
     let steps = 0;
-    while (accumulator >= params.dt && steps < most) {
+    while (accumulator >= params.dt && steps < most && (capture?.canStep() ?? true)) {
       stepOnce();
+      capture?.stepped();
       accumulator -= params.dt;
       steps++;
     }
@@ -726,6 +730,7 @@ function frame(now: number): void {
   }
   // Paused and still, the frame wouldn't change: skip it (a hovered body's glow animates)
   if (!state.paused || orbiting || drag || renderer.hovered >= 0 || restless > 0) renderer.render(sim, controls.target);
+  capture?.afterFrame(() => { state.paused = true; });
   restless = Math.max(0, restless - 1);
 
   frames++;

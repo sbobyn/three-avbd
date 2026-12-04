@@ -1,0 +1,115 @@
+/* The shared demo navigation bar (demo-nav.ts): one fixed strip across the top of every demo page, the same
+   dark translucent look on the light viewers and the dark examples. Each page names its layout family on <html
+   data-demo-nav>, and the rules below move only that family's top-anchored panels down by the bar's height, so
+   the bar never covers a page control. Canvases keep their size: the bar sits over the top strip of the scene,
+   and clicks on its empty parts reach the canvas. In capture mode (capture.ts) the bar is absent and nothing moves.
+
+   Families: flow (document pages: the body starts below the bar), viewer (index.html, 2d.html), example
+   (examples/example.css pages), sdf (sdf.html, sdf-released.html), sdf-gears (sdf-gears.html). */
+
+:root { --avbd-nav-h: 0px; }
+html[data-demo-nav] { --avbd-nav-h: 40px; }
+html[data-avbd-capture] { --avbd-nav-h: 0px; }
+
+.avbd-demo-nav {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 40;
+  box-sizing: border-box;
+  height: var(--avbd-nav-h);
+  display: flex;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 0 max(10px, env(safe-area-inset-right)) 0 max(10px, env(safe-area-inset-left));
+  background: rgb(16 19 24 / 0.86);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  border-bottom: 1px solid rgb(255 255 255 / 0.12);
+  color: #e8eaed;
+  font: 13px/1.2 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  color-scheme: dark;
+  pointer-events: none;
+}
+.avbd-demo-nav > * { pointer-events: auto; }
+.avbd-demo-nav a { color: #e8eaed; text-decoration: none; }
+.avbd-demo-nav a:hover { text-decoration: underline; }
+.avbd-demo-nav :focus-visible { outline: 2px solid #9cc9ea; outline-offset: 2px; border-radius: 4px; }
+.avbd-demo-nav .dn-back { flex: none; font-weight: 600; padding: 6px 4px; white-space: nowrap; }
+.avbd-demo-nav .dn-where { flex: 1 1 auto; min-width: 0; margin: 0; display: flex; gap: 6px; align-items: baseline; white-space: nowrap; overflow: hidden; }
+.avbd-demo-nav .dn-section { color: #a2aab3; flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; }
+.avbd-demo-nav .dn-sep { color: #6c747d; }
+.avbd-demo-nav .dn-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+.avbd-demo-nav .dn-scenes { flex: 0 1 auto; min-width: 0; }
+.avbd-demo-nav .dn-select {
+  max-width: 220px; min-height: 28px; padding: 2px 6px; font: inherit; color: #e8eaed;
+  background: #232a33; border: 1px solid rgb(255 255 255 / 0.18); border-radius: 6px;
+}
+.avbd-demo-nav .dn-steps { flex: none; display: flex; align-items: center; gap: 2px; }
+.avbd-demo-nav .dn-step { display: inline-flex; gap: 4px; align-items: center; min-height: 28px; padding: 0 8px; border-radius: 6px; white-space: nowrap; }
+.avbd-demo-nav a.dn-step:hover { background: rgb(255 255 255 / 0.08); text-decoration: none; }
+.avbd-demo-nav .dn-step[aria-disabled='true'] { color: #6c747d; }
+.avbd-demo-nav .dn-count { color: #a2aab3; font-variant-numeric: tabular-nums; padding: 0 2px; }
+
+/* Phones: the section name and the step words go; the arrows, count, scene menu and title stay */
+@media (max-width: 760px) {
+  .avbd-demo-nav { gap: 6px; }
+  .avbd-demo-nav .dn-section, .avbd-demo-nav .dn-sep, .avbd-demo-nav .dn-step-text { display: none; }
+  .avbd-demo-nav .dn-select { max-width: 34vw; }
+  .avbd-demo-nav .dn-step { padding: 0 9px; font-size: 16px; }
+}
+@media (max-width: 420px) {
+  .avbd-demo-nav .dn-count { display: none; }
+}
+
+/* flow: document pages scroll beneath the bar */
+html[data-demo-nav='flow'] { scroll-padding-top: var(--avbd-nav-h); }
+html[data-demo-nav='flow'] body { border-top: var(--avbd-nav-h) solid transparent; }
+
+/* viewer: the title card, the controls dock and notices (src/ui/page.css, src/ui/controls.css) */
+html[data-demo-nav='viewer'] #card,
+html[data-demo-nav='viewer'] .avbd-ui,
+html[data-demo-nav='viewer'] .notice { top: calc(16px + var(--avbd-nav-h)); }
+@media (max-width: 1100px) {
+  html[data-demo-nav='viewer'] .notice { top: calc(64px + var(--avbd-nav-h)); }
+}
+@media (max-width: 760px) {
+  html[data-demo-nav='viewer'] #card { top: auto; }
+  html[data-demo-nav='viewer'] .avbd-ui { top: calc(12px + var(--avbd-nav-h)); }
+  html[data-demo-nav='viewer'] .notice { top: calc(60px + var(--avbd-nav-h)); }
+}
+
+/* example: the note card (examples/example.css) */
+html[data-demo-nav='example'] .note {
+  top: calc(12px + var(--avbd-nav-h));
+  max-height: calc(100vh - 24px - var(--avbd-nav-h));
+  max-height: calc(100dvh - 24px - var(--avbd-nav-h));
+}
+
+/* sdf: the header line and the controls panel (src/sdf-showcase/style.css, also used by sdf-released.html) */
+html[data-demo-nav='sdf'] header { top: calc(24px + var(--avbd-nav-h)); }
+html[data-demo-nav='sdf'] aside { top: calc(72px + var(--avbd-nav-h)); max-height: calc(100dvh - 96px - var(--avbd-nav-h)); }
+@media (max-width: 650px) {
+  html[data-demo-nav='sdf'] header { top: calc(16px + var(--avbd-nav-h)); }
+  html[data-demo-nav='sdf'] aside { top: auto; max-height: 38dvh; }
+}
+
+/* sdf-gears: the header band, the 3D viewport below it, the intro text and the bottom panel (src/sdf-gears/style.css) */
+html[data-demo-nav='sdf-gears'] header { top: var(--avbd-nav-h); }
+html[data-demo-nav='sdf-gears'] #viewport { top: calc(68px + var(--avbd-nav-h)); }
+html[data-demo-nav='sdf-gears'] .intro { top: calc(100px + var(--avbd-nav-h)); }
+html[data-demo-nav='sdf-gears'] aside { max-height: calc(100dvh - 190px - var(--avbd-nav-h)); }
+@media (max-width: 1000px) {
+  html[data-demo-nav='sdf-gears'] .intro { top: calc(88px + var(--avbd-nav-h)); }
+}
+@media (max-width: 600px) {
+  html[data-demo-nav='sdf-gears'] #viewport { top: calc(54px + var(--avbd-nav-h)); }
+  html[data-demo-nav='sdf-gears'] .intro { top: calc(76px + var(--avbd-nav-h)); }
+  html[data-demo-nav='sdf-gears'] aside { max-height: 50dvh; }
+}
+
+/* Capture mode: no bar; with capture=canvas only the canvas (and what holds it) stays visible */
+html[data-avbd-capture] .avbd-demo-nav { display: none; }
+html[data-avbd-capture='canvas'] body *:not(canvas):not(:has(canvas)) { visibility: hidden !important; }
+html[data-avbd-capture] { scrollbar-width: none; }

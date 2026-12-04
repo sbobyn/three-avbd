@@ -127,9 +127,10 @@ async function main() {
     start: () => { if (busy || inspecting || pickPending || (qualification && (kinds.size !== initialCount || !world.sdfCollisionsEnabled || world.sdfCollisionsNeedUpdate))) return false; setPaused(false); return true; },
     inspect: () => inspectQualificationWorld(world),
     pause: () => setPaused(true) });
+  // ?preset= opens that scene (gallery and navigation-bar links; qualification runs too); anything else keeps the default
+  const kind = new URLSearchParams(location.search).get('preset');
+  if (kind && ['rings', 'warps', 'gears'].includes(kind)) preset.value = kind;
   if (qualification) {
-    const kind = new URLSearchParams(location.search).get('preset');
-    if (kind && ['rings', 'warps', 'gears'].includes(kind)) preset.value = kind;
     const note = document.querySelector('aside > details p');
     if (note) note.textContent = `${initialCount} initial bodies · ${bodyLimit}-body qualification limit. Same showcase fields and box inertia; larger cases use an 8 × 8 layered grid.`;
   }
