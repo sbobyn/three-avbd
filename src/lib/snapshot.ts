@@ -55,6 +55,16 @@ export interface WorldSnapshotState {
   cold: number[];
   /** Disabled bodies' last observed state, by slot. */
   frozen: { slot: number; state: unknown }[];
+  /** Kinematic targets' host side (null: maxTargets 0): poses, what the next step writes, which hold still. */
+  targets: TargetsSnapshot | null;
+}
+
+/** @internal Targets as the next step's writeTargetPoses finds them (World.addTarget, addTargets). */
+export interface TargetsSnapshot {
+  /** Targets outside groups, by record index: the pose set last, the pose last written, and what is queued. */
+  singles: { index: number; pose: number[]; stepped: number[]; framed: boolean; settle: boolean; write: boolean | null; placement: number[] | null }[];
+  /** Groups, by first record. */
+  groups: { first: number; poses: number[]; written: number[]; placement: number[] | null; dirty: boolean; teleport: boolean; framed: boolean; settle: boolean }[];
 }
 
 export interface SnapshotSection {

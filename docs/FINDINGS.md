@@ -2,6 +2,42 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — World snapshots, slice 2: contact stores saved to their in-use extent (287 → 94.7 MiB at 100,000 bodies); a flag in the wind with three kinds of pin resumes bit-identically (STE-3347)
+
+Source: branch `ste-3347-snapshot-particles` from `main` at `3b31785`. Measured with
+`tools/snapshot-measure.ts` and `tests-gpu/world-snapshot.gpu.test.ts` on Dawn (`apple · metal-3`),
+M4 Max. Other agents' node processes ran at 70–130% CPU throughout, so milliseconds here are not
+quiet-GPU numbers; sizes and bit comparisons are exact. Nothing here is for the M1 or the GTX 1080.
+
+- **Size.** Slice 1 saved the parked store and the contact and manifold buffers whole, at capacity.
+  They are now read only to the counts a step reads them to:
+  - contacts and manifolds to the larger of the current and previous counts, in both parities;
+  - each parked half to its manifold and contact counts.
+
+  The counts come from a first read of the counters and the sleep state. The format records the
+  ranges, so it is version 2, and version 1 is refused.
+
+  | bodies | before | after | after, largest sections |
+  |---|---|---|---|
+  | 10,000 | 28.9 MiB | 9.7 MiB | contacts 2 × 2.4, bodies 1.5 MiB |
+  | 100,000 | 287 MiB | 94.7 MiB | contacts 2 × 24.4, bodies 15.3, sleep state 6.1 MiB |
+
+  The scene is 10-box columns with sleep, 60 steps. The pile with sleep in the tests went from
+  3.2 MB to 256 KB. All slice 1 resume tests stay bit-identical with what was left out zero-filled
+  on restore, which is the evidence that nothing past the counts is read.
+- **Time (busy machine, one run).**
+  - 10,000 bodies: save 7.0 ms, restore 12.6 ms.
+  - 100,000 bodies: save 45.7 ms, restore 127 ms, fingerprint 22 ms.
+  - The extra counters read is in these.
+- **Particles, cloth and targets.**
+  - A 25 × 17 flag in an 8 m/s gusting wind, with aero, bending, damping, a 2% strain limit,
+    tethers and compensated positions. One corner is pinned in the world, one to a target moved
+    every step, one held softly by a target-group member set every step. A sphere drops through it.
+  - Saved at step 120 and run 600 more steps: identical to the byte except the grid's append order.
+  - Mutation check: with the host copy of the target records not restored, the same test fails
+    (bodies, joints and refs differ). That copy is what the next `writeTargets` moves each target
+    from.
+
 ## 2026-12-04 — World save and restore, slice 1: 600 resumed steps bit-identical on the same device given the same awaits; 287 MiB, 73 ms to save and 172 ms to restore at 100,000 bodies (STE-3347)
 
 Source: branch `ste-3347-world-save` from `main` at `bff294c`, merged with `6a24c43`. Measured with

@@ -3993,7 +3993,8 @@ ${particleArgs}    ` }),
    * storage buffers of SolverStorage3D and the sleep stage's state and parked store. Left out, as
    * each step (or the host) writes them whole before reading them: params and pass constants
    * (uniforms, from CPU state), the sleep stage's dispatch arguments, scan sums, the overflow
-   * guard's latch, staging buffers and the body mover's and reset's command lists.
+   * guard's latch, staging buffers and the body mover's and reset's command lists. Particles, and
+   * their distance, bending, aero and attachment elements, are records in the bodies and joints.
    */
   snapshotBuffers(): { name: string; buffer: GPUBuffer }[] {
     const s = this.storage;
@@ -4006,6 +4007,8 @@ ${particleArgs}    ` }),
       ['manifolds0', s.manifoldBuffers[0]], ['manifolds1', s.manifoldBuffers[1]],
     ];
     if (this.sleepStage) list.push(['sleepState', this.sleepStage.sleepBuffer], ['parked', this.sleepStage.parkedBuffer]);
+    // Kinematic targets (maxTargets): the records (this and the previous pose) and their links
+    if (s.targetBuffer) list.push(['targets', s.targetBuffer], ['targetLinks', s.targetLinkBuffer]);
     return list.map(([name, buffer]) => {
       if (!buffer) throw new Error(`GpuSolver3D: no ${name} buffer to snapshot`);
       return { name, buffer };
@@ -4150,6 +4153,9 @@ ${particleArgs}    ` }),
         at += n;
       }
     }
+    // The next writeTargets moves each target from its record's pose: the host's copy is the snapshot's
+    const targets = sections.get('targets');
+    if (targets) this.targets?.restoreRecords(targets.bytes);
     this.stepCount = state.stepCount;
     this.skippedSteps = state.skippedSteps;
     this.colorCap = state.colorCap;

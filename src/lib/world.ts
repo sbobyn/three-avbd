@@ -46,7 +46,7 @@ import { AnalyticField, type Field } from '../avbd3d/ref/sdf/shapes.ts';
 import { snapshotSdfField } from '../avbd3d/gpu/sdf-snapshot.ts';
 import type { CollisionParams } from '../avbd3d/ref/sdf/manifold.ts';
 import { packMatrices, packPoses } from './target-poses.ts';
-import { checkSnapshot, decodeSnapshot, encodeSnapshot, Fingerprint, SNAPSHOT_FORMAT, SNAPSHOT_VERSION, WorldSnapshotError, type JointSnapshot, type SnapshotSection, type WorldSnapshot, type WorldSnapshotState } from './snapshot.ts';
+import { checkSnapshot, decodeSnapshot, encodeSnapshot, Fingerprint, SNAPSHOT_FORMAT, SNAPSHOT_VERSION, WorldSnapshotError, type JointSnapshot, type SnapshotSection, type TargetsSnapshot, type WorldSnapshot, type WorldSnapshotState } from './snapshot.ts';
 import { SkeletonBinding, type SkeletonBindingOptions } from './skeleton-binding.ts';
 import { buildCloth, type Cloth, type ClothOptions } from './cloth.ts';
 import { AeroElements, Attachment, BendingElements, DistanceConstraints, ParticleSet, Target, TargetGroup, type AeroOptions, type AttachmentInfluence, type AttachOptions, type BendingOptions, type DistanceEnd, type DistanceOptions, type ParticleOptions, type PlacedEnd, type Skin, type TargetPose } from './particles.ts';
@@ -3772,6 +3772,7 @@ export class World {
         worldJoints: [...this.worldJoints].sort((x, y) => x.slot - y.slot).map((j) => ({ slot: j.slot, anchorWorld: j.anchorWorld })),
         cold: [...this.coldBodies].filter((b) => b.alive).map((b) => b.index).sort((x, y) => x - y),
         frozen: this.slots.flatMap((b) => (b?.alive && b.frozen ? [{ slot: b.index, state: structuredClone(b.frozen) }] : [])),
+        targets: this.maxTargets > 0 ? this.targetsState() : null,
       };
       const solver = this.solver.snapshotState();
       const fingerprint = this.fingerprint(new Set(this.brokenPlaced));
@@ -3879,6 +3880,7 @@ export class World {
       for (const { slot, anchorWorld } of w.worldJoints) worldJoints.get(slot)?.setTarget([...anchorWorld]);
       this.coldBodies.clear();
       for (const slot of w.cold) this.coldBodies.add(this.slots[slot]!);
+      if (w.targets) this.restoreTargets(w.targets);
       const addedAt = new Int32Array(sections.get('world.addedAt')!.slice().buffer);
       const frozen = new Map(w.frozen.map(({ slot, state }) => [slot, state as Required<BodyState>]));
       // Body.position and the rest read the restored records, as after a readback of every body
@@ -3891,6 +3893,13 @@ export class World {
         b.addedAt = addedAt[b.index];
         b.frozen = frozen.get(b.index) ?? null;
         if (!b.frozen) b.state = { position: this.stateOf(b, B_POS, 3) as Vec3, rotation: this.stateOf(b, B_ROT, 4) as Quat, velocity: this.stateOf(b, B_VEL, 3) as Vec3, angularVelocity: this.stateOf(b, B_ANGVEL, 3) as Vec3 };
+      }
+      // ParticleSet.positions and velocities: the restored particle region, as after a readback of it
+      if (this.maxParticles > 0) {
+        const base = this.solver.particleBase * BODY_FLOATS;
+        this.particleSnapshot ??= new Float32Array(this.maxParticles * BODY_FLOATS);
+        this.particleSnapshot.set(records.subarray(base, base + this.particleSnapshot.length));
+        this.particleReadAt = this.writes;
       }
     } finally {
       this.snapshotting = false;
@@ -3909,9 +3918,8 @@ export class World {
   /** What snapshots do not cover yet, refused by name. */
   private assertSnapshotable(what: 'save' | 'restore'): void {
     const fail = (why: string): never => {
-      throw new Error(`World.${what}: ${why} (snapshots cover rigid bodies, joints and sleep so far: docs/API.md "Save and restore")`);
+      throw new Error(`World.${what}: ${why} (snapshots cover rigid bodies, joints, sleep, particles, cloth and targets so far: docs/API.md "Save and restore")`);
     };
-    if (this.maxParticles > 0 || this.maxTargets > 0) fail('particles and targets (maxParticles, maxTargets) are not saved yet');
     if (this.sdfState !== 'off') fail('SDF collisions are not saved');
     if (this.slots.some((b) => b?.alive && (b.shape === 'mesh' || b.shape === 'heightfield' || b.shape === 'compound'))) fail('static meshes, heightfields and compounds are not saved yet');
     if (this.contactWatch || this.reporting.size || [...this.rewatches].some((i) => this.slots[i]?.reportContacts)) fail('contact reporting (reportContacts) is not saved');
@@ -3960,8 +3968,86 @@ export class World {
       f.add(JSON.stringify([j.placed, j.slot, j.type, j.a.index, j.b.index, j.anchorA, j.anchorB, j.axisA, j.axisB, j.limits?.map(String), j.swingTwist, j.frame, String(j.breakForce), j.breakOnPull, j.restRotation, String(j.yieldForce), String(j.breakBend), String(j.stiffness), j.rest]));
     }
     f.add(`broken ${[...broken].sort((x, y) => x - y).join(',')}`);
+    if (this.maxParticles > 0 || this.maxTargets > 0) this.fingerprintParticles(f);
     for (const j of [...this.worldJoints].sort((x, y) => x.slot - y.slot)) f.add(JSON.stringify([j.slot, j.body.index, j.anchorBody, j.policy]));
     return f.digest();
+  }
+
+  /**
+   * The particle and target structure a snapshot assumes: particle sets (region, masses, pins),
+   * their distance, bending, aero and attachment elements (slots, settings, on or off), targets and
+   * groups (record indices) and what drives what.
+   */
+  private fingerprintParticles(f: Fingerprint): void {
+    const bits = (a: ArrayLike<number>) => new Uint32Array(Float64Array.from(a).buffer);
+    f.add(`particles ${this.solver.particleCount} ${this.particleTop} ${JSON.stringify(this.particleFree)}`);
+    for (const set of [...this.liveSets].sort((x, y) => x.offset - y.offset)) {
+      f.add(`set ${set.offset} ${set.count} ${set.radius} ${set.friction} ${this.selfColliding.has(set)}`).addWords(bits(set.masses)).addWords(bits(set.pinned)).addWords(bits(set.pinHeld));
+    }
+    for (const d of [...this.distances].sort((x, y) => (x.slots[0] ?? -1) - (y.slots[0] ?? -1))) {
+      f.add(`distance ${String(d.stiffness)} ${d.strainLimit} ${d.damping} ${d.enabled}`).addWords(bits(d.slots)).addWords(bits(d.rest));
+    }
+    for (const b of [...this.bends].sort((x, y) => (x.slots[0] ?? -1) - (y.slots[0] ?? -1))) {
+      f.add(`bend ${b.set.offset} ${b.stiffness} ${b.damping} ${b.enabled}`).addWords(bits(b.slots)).addWords(bits(b.quads));
+    }
+    for (const a of [...this.aeros].sort((x, y) => (x.slots[0] ?? -1) - (y.slots[0] ?? -1))) {
+      f.add(`aero ${a.set.offset} ${a.drag} ${a.enabled}`).addWords(bits(a.slots)).addWords(bits(a.triangles));
+    }
+    for (const a of [...this.attachments].sort((x, y) => (x.slots[0] ?? -1) - (y.slots[0] ?? -1))) {
+      const to = a.to instanceof Target ? `target ${a.to.index}` : a.to ? `body ${a.to.index}` : a.skin ? `skin ${a.skin.targets.map((t) => t.index).join(',')}` : 'world';
+      f.add(`attach ${a.set.offset} ${String(a.stiffness)} ${to} ${a.linked} ${a.held.map((t) => t.index).join(',')}`).addWords(bits(a.slots)).addWords(bits(a.indices));
+    }
+    f.add(`targets ${this.targetTop} ${JSON.stringify(this.targetFree)} ${[...this.targetSet].map((t) => `${t.index}${t.group ? 'g' : ''}`).sort().join(',')}`);
+    for (const g of this.targetGroups) f.add(`group ${g.first} ${g.count}`);
+    for (const [body, target] of [...this.drivers].sort((x, y) => x[0].index - y[0].index)) f.add(`drive ${body.index} ${target.index} ${JSON.stringify(target.drives.get(body))}`);
+  }
+
+  /** The targets' host side, for World.save. */
+  private targetsState(): TargetsSnapshot {
+    const pose = (p: { position: Vec3; rotation: Quat }) => [...p.position, ...p.rotation];
+    return {
+      singles: [...this.targetSet].filter((t) => !t.group).sort((x, y) => x.index - y.index).map((t) => ({
+        index: t.index, pose: pose(t.pose), stepped: pose(t.stepped), framed: this.framed.has(t), settle: this.settle.has(t),
+        write: this.targetWrites.has(t) ? this.targetWrites.get(t)! : null, placement: this.targetPlacements.get(t)?.slice() ?? null,
+      })),
+      groups: this.targetGroups.map((g) => ({
+        first: g.first, poses: Array.from(g.poses), written: Array.from(g.written), placement: g.placement ? Array.from(g.placement) : null,
+        dirty: g.dirty, teleport: g.teleport, framed: g.framed, settle: g.settle,
+      })),
+    };
+  }
+
+  /** World.restore: the targets as the saved World left them (what the build queued is replaced). */
+  private restoreTargets(state: TargetsSnapshot): void {
+    const singles = new Map([...this.targetSet].filter((t) => !t.group).map((t) => [t.index, t]));
+    const groups = new Map(this.targetGroups.map((g) => [g.first, g]));
+    if (singles.size !== state.singles.length || groups.size !== state.groups.length) throw new WorldSnapshotError('World.restore: this World holds other targets than the saved one');
+    const asPose = (a: number[]) => ({ position: a.slice(0, 3) as Vec3, rotation: a.slice(3, 7) as Quat });
+    this.framed.clear();
+    this.settle.clear();
+    this.targetWrites.clear();
+    this.targetPlacements.clear();
+    for (const s of state.singles) {
+      const t = singles.get(s.index);
+      if (!t) throw new WorldSnapshotError(`World.restore: no target in record ${s.index}`);
+      t.pose = asPose(s.pose);
+      t.stepped = asPose(s.stepped);
+      if (s.framed) this.framed.add(t);
+      if (s.settle) this.settle.add(t);
+      if (s.write !== null) this.targetWrites.set(t, s.write);
+      if (s.placement) this.targetPlacements.set(t, s.placement.slice());
+    }
+    for (const s of state.groups) {
+      const g = groups.get(s.first);
+      if (!g || g.poses.length !== s.poses.length) throw new WorldSnapshotError(`World.restore: no group of ${s.poses.length / 7} targets at record ${s.first}`);
+      g.poses.set(s.poses);
+      g.written.set(s.written);
+      g.placement = s.placement ? Float64Array.from(s.placement) : null;
+      g.dirty = s.dirty;
+      g.teleport = s.teleport;
+      g.framed = s.framed;
+      g.settle = s.settle;
+    }
   }
 
   // --- Stepping ----------------------------------------------------------------------------------

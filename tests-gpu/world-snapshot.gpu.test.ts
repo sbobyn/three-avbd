@@ -16,7 +16,8 @@
 
 import assert from 'node:assert/strict';
 import { buildRagdollPile, pileLayout, worldOptions } from '../examples/ragdoll-pile-scene.ts';
-import { type Body, World, type WorldSnapshot } from '../src/lib/index.ts';
+import * as THREE from 'three/webgpu';
+import { type Body, type Cloth, type Target, type TargetGroup, World, type WorldSnapshot } from '../src/lib/index.ts';
 import { gpuTest } from './device.ts';
 
 /** The World's readbacks in flight, landed (World.save does the same). */
@@ -144,6 +145,47 @@ gpuTest('World snapshot: joints a readback saw break stay broken after the resto
   assert.deepEqual(strict(diff(end, resumed)), []);
 });
 
+/**
+ * A flag in the wind (aero, bending, damping, a strain limit, tethers, compensated positions): one
+ * corner pinned in the world, one pinned to a target swaying every step, one held softly by a target
+ * group's member set every step; a sphere dropped through it onto a ground box.
+ */
+async function windCloth(device: GPUDevice): Promise<{ world: World; cloth: Cloth; target: Target; group: TargetGroup }> {
+  const world = await World.create({ device, maxBodies: 8, maxParticles: 1024, maxTargets: 8, dt: 1 / 120, iterations: 20, positionPrecision: 'compensated' });
+  world.wind = { velocity: [8, 0, 1.5], gust: 0.4 };
+  world.addBox({ size: [6, 1, 6], position: [0.6, -0.5, 0], fixed: true });
+  world.addSphere({ radius: 0.15, position: [0.7, 2.6, 0.05], density: 200 });
+  const cloth = world.addCloth(new THREE.PlaneGeometry(1.2, 0.8, 24, 16), {
+    matrix: new THREE.Matrix4().makeTranslation(0.6, 1.6, 0), density: 0.15, stretch: 2e4, bending: 1e-4, damping: 0.02,
+    pins: [0], aero: true, strainLimit: 0.02, tethers: true,
+  })!;
+  const target = world.addTarget({ position: [0, 1.2, 0] })!;
+  world.attach(cloth.set, 16 * 25, target, { stiffness: 'pin' });
+  const group = world.addTargets(2, [1.2, 2.0, 0, 0, 0, 0, 1, 1.2, 1.2, 0, 0, 0, 0, 1])!;
+  world.attach(cloth.set, 24, group.target(0), { stiffness: 5e3 });
+  return { world, cloth, target, group };
+}
+const sway = (scene: { world: World; target: Target; group: TargetGroup }) => {
+  const t = scene.world.stepCount / 120;
+  scene.target.set({ position: [0.1 * Math.sin(3 * t), 1.2, 0.05 * Math.cos(2 * t)] });
+  scene.group.setPoses([1.2, 2.0 + 0.1 * Math.sin(5 * t), 0, 0, 0, 0, 1, 1.2, 1.2, 0, 0, 0, 0, 1]);
+};
+
+gpuTest('World snapshot: a flag in the wind with world, target and group pins and a sphere through it resumes bit-identically', async (device) => {
+  const { saved, end, resumed } = await compare(() => windCloth(device), 120, 600, (s) => sway(s));
+  const bytes = saved.header.sections.reduce((t, x) => t + x.bytes, 0);
+  console.log(`wind cloth: ${bytes} bytes; differing (append order): ${diff(end, resumed).join(', ') || 'none'}`);
+  assert.ok(saved.header.world.targets && saved.header.world.targets.singles.length === 1 && saved.header.world.targets.groups.length === 1);
+  assert.ok(saved.header.sections.some((x) => x.name === 'targets'));
+  assert.deepEqual(strict(diff(end, resumed)), []);
+  // The resumed World reads its particles back as the saved one would
+  const a = await windCloth(device);
+  await a.world.restore(saved);
+  const p = a.cloth.set.positions;
+  assert.ok(p.every(Number.isFinite) && p.length === a.cloth.set.count * 3);
+  a.world.destroy();
+});
+
 gpuTest('World snapshot (control): two uninterrupted runs differ only in append-ordered sections', async (device) => {
   const once = async () => {
     const { world } = await pile(device);
@@ -222,7 +264,8 @@ gpuTest('World snapshot: a World built differently is refused, and what is not c
   c.boxes[3].applyForce([0, 1, 0]);
   await assert.rejects(c.world.save(), /forces and impulses are not saved/);
   c.world.destroy();
-  const d = await World.create({ device, maxBodies: 8, maxParticles: 16 });
-  await assert.rejects(d.save(), /particles and targets/);
+  const d = await World.create({ device, maxBodies: 8, sleep: true });
+  d.addBox({ size: [1, 1, 1], position: [0, 0.5, 0] })!.wake();
+  await assert.rejects(d.save(), /a wake or allowSleep change is queued/);
   d.destroy();
 });

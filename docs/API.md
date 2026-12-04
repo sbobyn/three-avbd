@@ -57,6 +57,7 @@ flowchart TD
   Commands -. "WorldOptions.sleep, 2026-12-03 S3 part 2: wakes, allowSleep, sleeping pushes, readSleep every 10 steps" .-> Sleep
   App -. "World.save / restore, 2026-12-04 STE-3347 slice 1: every carried buffer + CPU state, fingerprinted" .-> Snapshot[WorldSnapshot: JSON header + byte sections]
   Snapshot -. restore into a World rebuilt the same way .-> Buffers
+  Snapshot -. "2026-12-04 slice 2: format 2 (contact stores to their in-use ranges), particle region, target records and host poses" .-> Deformable
   Sleep -. "sleep state, 2026-12-03 S4: contact events hold pairs across sleep (holdNote, holdCarry)" .-> Events[ContactWatch event pass]
   SDF --> Solve
   Solve --> Buffers[GPU body, joint and contact buffers]
@@ -3673,6 +3674,61 @@ flowchart LR
   172 ms (fingerprint 23 ms); `encodeSnapshot` 29 ms and `decodeSnapshot` 8 ms at 100,000. The parked
   store and the two contact buffers are 82% of it: sections are whole buffers at capacity (adaptive
   storage holds headroom), not compacted to what is in use.
+
+#### Slice 2: format 2, particles, cloth and targets (2026-12-04, STE-3347)
+
+Source: branch `ste-3347-snapshot-particles` from `main` at `3b31785`; `readSnapshotBuffers` and
+`readRanges` in [`solver.ts`](../src/avbd3d/gpu/solver.ts), `TargetStage3D.restoreRecords` in
+[`targets.ts`](../src/avbd3d/gpu/targets.ts), `targetsState` / `restoreTargets` /
+`fingerprintParticles` in [`world.ts`](../src/lib/world.ts). Still no WGSL or bind-group change.
+The slice 1 refusal list above is superseded by the one here.
+
+- **Format version 2.** A section may hold only parts of its buffer: `ranges`, each a byte offset
+  and length, 4-byte aligned, in order. Version 1 (every buffer whole, never shipped) is refused by
+  number, like any other.
+- **Trimmed sections.** `save` now reads the counters and the sleep state first (one more
+  submission and map). It then reads the two contact buffers and the two manifold buffers only up to
+  the larger of the current and previous counts, and the parked store's two halves only up to their
+  manifold and contact counts. A step never reads past those counts. Restore writes the ranges into
+  storage at the saved capacities, exactly as before.
+
+  | bodies | slice 1 (whole buffers) | slice 2 (in-use extent) |
+  |---|---|---|
+  | 10,000 | 28.9 MiB | 9.7 MiB |
+  | 100,000 | 287 MiB | 94.7 MiB (contacts 2 × 24.4, bodies 15.3, sleep state 6.1) |
+
+  Measured with `tools/snapshot-measure.ts`, M4 Max.
+- **Particles and cloth.** Particle records are body-buffer slots past the rigid bodies, including
+  their compensated positions' low words. Distance (tethers included), bending, aero and attachment
+  elements are joint-buffer records. So both were already in the snapshot. Newly kept: the particle
+  readback (`ParticleSet.positions` and `velocities` read the restored region), and the wind (in the
+  solver parameters).
+- **Targets.** The target records and link buffers are saved, and so is the host's copy of the
+  records (the next `writeTargets` moves each target on from it). For targets outside groups:
+  - the pose set last and the pose last written;
+  - which targets hold still at the next step, and which move in the current frame;
+  - writes and placements queued since the last step.
+
+  For groups: their poses, written poses, placement and frame flags.
+- **Fingerprint.** It adds:
+  - particle sets: region, radius, friction, masses, pins, self-collision;
+  - every element's slots and settings, and whether it is on;
+  - attachments and what they hold to;
+  - target records and groups;
+  - drives.
+- **Resume test:** a 25 × 17 flag in a 8 m/s gusting wind, with aero, bending, damping, a 2% strain
+  limit, tethers and compensated positions. It holds three pins: a world pin, a pin to a target
+  swayed every step, and a soft hold to a target group member set every step. A sphere drops
+  through it onto a box. Saved at 120 and run 600 more steps, it is bit-identical except the grid's
+  append order (`tests-gpu/world-snapshot.gpu.test.ts`). With the host copy of the target records
+  left unrestored, the same test fails (bodies, joints and refs differ).
+- **Refused, by name:**
+  - static meshes, heightfields and compounds (slice 3);
+  - SDF collisions;
+  - contact reporting, native sensors and body pools;
+  - forces or impulses set;
+  - a `moveTo` in progress;
+  - a queued wake or `allowSleep` change.
 
 ### Cloth: `addCloth` and `ClothMesh` (D3-1, 2026-12-03, STE-3653)
 
