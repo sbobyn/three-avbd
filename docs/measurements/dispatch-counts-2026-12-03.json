@@ -1,0 +1,497 @@
+{
+ "machine": "M4 Max (dev)",
+ "adapter": "apple · metal-3 · apple-m4-max · Metal driver on macOS Version 26.6.2 (Build 25G83)",
+ "source": "headless: Node v25.2.1, Dawn (webgpu package)",
+ "date": "2026-12-04",
+ "timestamps": true,
+ "results": [
+  {
+   "scene": "Wall smash 2k",
+   "iterations": 10,
+   "bodies": 2002,
+   "joints": 0,
+   "contacts": 19578,
+   "colors": 17,
+   "clashes": 0,
+   "overflow": 0,
+   "wallMs": 2.4338708,
+   "gpu": {
+    "total": 2.031616,
+    "collision": 0.196608,
+    "adjacency": 0.065536,
+    "coloring": 0.065536,
+    "solve": 1.6384
+   },
+   "buildMs": 80.882042,
+   "gpuBytes": 15440540,
+   "dispatches": {
+    "total": 277,
+    "indirect": 234,
+    "empty": 100,
+    "passes": 1,
+    "encoders": 1,
+    "byStage": {
+     "collision": 14,
+     "adjacency": 6,
+     "coloring": 25,
+     "prePasses": 1,
+     "primal": 220,
+     "dual": 10,
+     "post": 1
+    }
+   }
+  },
+  {
+   "scene": "Chain mail 1.6k",
+   "iterations": 10,
+   "bodies": 1602,
+   "joints": 3120,
+   "contacts": 8,
+   "colors": 5,
+   "clashes": 0,
+   "overflow": 0,
+   "wallMs": 0.9752333000000022,
+   "gpu": {
+    "total": 0.851968,
+    "collision": 0.196608,
+    "adjacency": 0.065536,
+    "coloring": 0.065536,
+    "solve": 0.589824
+   },
+   "buildMs": 23.924875000000043,
+   "gpuBytes": 2599292,
+   "dispatches": {
+    "total": 138,
+    "indirect": 94,
+    "empty": 30,
+    "passes": 1,
+    "encoders": 1,
+    "byStage": {
+     "collision": 14,
+     "adjacency": 8,
+     "coloring": 23,
+     "prePasses": 2,
+     "primal": 80,
+     "dual": 10,
+     "post": 1
+    }
+   }
+  },
+  {
+   "scene": "Brick ring 9k",
+   "iterations": 4,
+   "bodies": 9132,
+   "joints": 0,
+   "contacts": 44248,
+   "colors": 10,
+   "clashes": 0,
+   "overflow": 0,
+   "wallMs": 1.4562708000000157,
+   "gpu": {
+    "total": 1.376256,
+    "collision": 0.524288,
+    "adjacency": 0.065536,
+    "coloring": 0.131072,
+    "solve": 0.65536
+   },
+   "buildMs": 129.258416,
+   "gpuBytes": 44882100,
+   "dispatches": {
+    "total": 119,
+    "indirect": 60,
+    "empty": 12,
+    "passes": 1,
+    "encoders": 1,
+    "byStage": {
+     "collision": 14,
+     "adjacency": 6,
+     "coloring": 41,
+     "prePasses": 1,
+     "primal": 52,
+     "dual": 4,
+     "post": 1
+    }
+   }
+  },
+  {
+   "scene": "Brick gables 6.7k",
+   "iterations": 3,
+   "bodies": 6723,
+   "joints": 0,
+   "contacts": 38272,
+   "colors": 7,
+   "clashes": 0,
+   "overflow": 0,
+   "wallMs": 0.8006958999999825,
+   "gpu": {
+    "total": 0.720896,
+    "collision": 0.262144,
+    "adjacency": 0.065536,
+    "coloring": 0.131072,
+    "solve": 0.32768
+   },
+   "buildMs": 64.1868750000001,
+   "gpuBytes": 17017000,
+   "dispatches": {
+    "total": 105,
+    "indirect": 46,
+    "empty": 18,
+    "passes": 1,
+    "encoders": 1,
+    "byStage": {
+     "collision": 14,
+     "adjacency": 6,
+     "coloring": 41,
+     "prePasses": 1,
+     "primal": 39,
+     "dual": 3,
+     "post": 1
+    }
+   }
+  },
+  {
+   "scene": "Jointed drop 6k",
+   "iterations": 10,
+   "bodies": 6025,
+   "joints": 12484,
+   "contacts": 17480,
+   "colors": 19,
+   "clashes": 0,
+   "overflow": 0,
+   "wallMs": 2.9051542000000152,
+   "gpu": {
+    "total": 2.686976,
+    "collision": 0.524288,
+    "adjacency": 0.065536,
+    "coloring": 0.131072,
+    "solve": 2.031616
+   },
+   "buildMs": 94.56854200000043,
+   "gpuBytes": 13570428,
+   "dispatches": {
+    "total": 299,
+    "indirect": 254,
+    "empty": 110,
+    "passes": 1,
+    "encoders": 1,
+    "byStage": {
+     "collision": 13,
+     "adjacency": 8,
+     "coloring": 25,
+     "prePasses": 2,
+     "primal": 240,
+     "dual": 10,
+     "post": 1
+    }
+   }
+  },
+  {
+   "scene": "Brick ring 110k",
+   "iterations": 4,
+   "bodies": 110442,
+   "joints": 0,
+   "contacts": 1166277,
+   "colors": 11,
+   "clashes": 0,
+   "overflow": 0,
+   "wallMs": 8.69328749999986,
+   "gpu": {
+    "total": 8.781824,
+    "collision": 2.94912,
+    "adjacency": 0.262144,
+    "coloring": 0.458752,
+    "solve": 5.046272
+   },
+   "buildMs": 1629.5077499999998,
+   "gpuBytes": 294347992,
+   "paper": "9.8 ms (3.5 solve)",
+   "dispatches": {
+    "total": 121,
+    "indirect": 60,
+    "empty": 8,
+    "passes": 1,
+    "encoders": 1,
+    "byStage": {
+     "collision": 16,
+     "adjacency": 6,
+     "coloring": 41,
+     "prePasses": 1,
+     "primal": 52,
+     "dual": 4,
+     "post": 1
+    }
+   }
+  },
+  {
+   "scene": "Jointed drop 34k (71k joints)",
+   "iterations": 10,
+   "bodies": 34097,
+   "joints": 71064,
+   "contacts": 105390,
+   "colors": 30,
+   "clashes": 0,
+   "overflow": 0,
+   "wallMs": 6.14143329999988,
+   "gpu": {
+    "total": 5.505024,
+    "collision": 0.917504,
+    "adjacency": 0.131072,
+    "coloring": 0.131072,
+    "solve": 4.25984
+   },
+   "buildMs": 547.7199579999997,
+   "gpuBytes": 104569472,
+   "paper": "16 ms",
+   "dispatches": {
+    "total": 409,
+    "indirect": 364,
+    "empty": 220,
+    "passes": 1,
+    "encoders": 1,
+    "byStage": {
+     "collision": 13,
+     "adjacency": 8,
+     "coloring": 25,
+     "prePasses": 2,
+     "primal": 350,
+     "dual": 10,
+     "post": 1
+    }
+   }
+  },
+  {
+   "scene": "Hanging sheet 2.5k",
+   "iterations": 10,
+   "bodies": 1,
+   "joints": 0,
+   "contacts": 0,
+   "colors": 16,
+   "clashes": 0,
+   "overflow": 0,
+   "wallMs": 3.8592249999999693,
+   "gpu": {
+    "total": 2.818048,
+    "collision": 0.196608,
+    "adjacency": 0.065536,
+    "coloring": 0.131072,
+    "solve": 2.424832
+   },
+   "buildMs": 135.94066700000076,
+   "gpuBytes": 6750104,
+   "particles": 2500,
+   "elements": 14405,
+   "dispatches": {
+    "total": 435,
+    "indirect": 394,
+    "empty": 284,
+    "passes": 1,
+    "encoders": 1,
+    "byStage": {
+     "collision": 13,
+     "adjacency": 8,
+     "coloring": 21,
+     "prePasses": 2,
+     "primal": 380,
+     "dual": 10,
+     "post": 1
+    }
+   },
+   "particleContacts": 0
+  },
+  {
+   "scene": "Hanging sheet 10k",
+   "iterations": 10,
+   "bodies": 1,
+   "joints": 0,
+   "contacts": 0,
+   "colors": 16,
+   "clashes": 0,
+   "overflow": 0,
+   "wallMs": 3.979066700000112,
+   "gpu": {
+    "total": 2.818048,
+    "collision": 0.131072,
+    "adjacency": 0.131072,
+    "coloring": 0.131072,
+    "solve": 2.490368
+   },
+   "buildMs": 252.35291699999834,
+   "gpuBytes": 23442604,
+   "particles": 10000,
+   "elements": 58805,
+   "dispatches": {
+    "total": 435,
+    "indirect": 394,
+    "empty": 274,
+    "passes": 1,
+    "encoders": 1,
+    "byStage": {
+     "collision": 13,
+     "adjacency": 8,
+     "coloring": 21,
+     "prePasses": 2,
+     "primal": 380,
+     "dual": 10,
+     "post": 1
+    }
+   },
+   "particleContacts": 0
+  },
+  {
+   "scene": "Hanging sheet 40k",
+   "iterations": 10,
+   "bodies": 1,
+   "joints": 0,
+   "contacts": 0,
+   "colors": 16,
+   "clashes": 0,
+   "overflow": 0,
+   "wallMs": 5.173574999999983,
+   "gpu": {
+    "total": 4.718592,
+    "collision": 0.196608,
+    "adjacency": 0.196608,
+    "coloring": 0.131072,
+    "solve": 4.194304
+   },
+   "buildMs": 1024.6267089999983,
+   "gpuBytes": 90538064,
+   "particles": 40000,
+   "elements": 237605,
+   "dispatches": {
+    "total": 435,
+    "indirect": 394,
+    "empty": 274,
+    "passes": 1,
+    "encoders": 1,
+    "byStage": {
+     "collision": 13,
+     "adjacency": 8,
+     "coloring": 21,
+     "prePasses": 2,
+     "primal": 380,
+     "dual": 10,
+     "post": 1
+    }
+   },
+   "particleContacts": 0
+  },
+  {
+   "scene": "Draped sheet 10k",
+   "iterations": 10,
+   "bodies": 3,
+   "joints": 0,
+   "contacts": 2569,
+   "colors": 16,
+   "clashes": 0,
+   "overflow": 0,
+   "wallMs": 3.88693749999984,
+   "gpu": {
+    "total": 2.359296,
+    "collision": 0.196608,
+    "adjacency": 0.065536,
+    "coloring": 0.065536,
+    "solve": 2.031616
+   },
+   "buildMs": 261.07683299999917,
+   "gpuBytes": 23481224,
+   "particles": 10000,
+   "elements": 59002,
+   "dispatches": {
+    "total": 435,
+    "indirect": 394,
+    "empty": 270,
+    "passes": 1,
+    "encoders": 1,
+    "byStage": {
+     "collision": 13,
+     "adjacency": 8,
+     "coloring": 21,
+     "prePasses": 2,
+     "primal": 380,
+     "dual": 10,
+     "post": 1
+    }
+   },
+   "particleContacts": 2569
+  },
+  {
+   "scene": "Loaded sheet 10k + 2.6k boxes",
+   "iterations": 10,
+   "bodies": 2565,
+   "joints": 0,
+   "contacts": 17793,
+   "colors": 16,
+   "clashes": 0,
+   "overflow": 0,
+   "wallMs": 5.397512499999721,
+   "gpu": {
+    "total": 5.177344,
+    "collision": 1.179648,
+    "adjacency": 0.131072,
+    "coloring": 0.131072,
+    "solve": 3.735552
+   },
+   "buildMs": 306.83474999999817,
+   "gpuBytes": 25550664,
+   "particles": 10000,
+   "elements": 58210,
+   "dispatches": {
+    "total": 435,
+    "indirect": 394,
+    "empty": 150,
+    "passes": 1,
+    "encoders": 1,
+    "byStage": {
+     "collision": 13,
+     "adjacency": 8,
+     "coloring": 21,
+     "prePasses": 2,
+     "primal": 380,
+     "dual": 10,
+     "post": 1
+    }
+   },
+   "particleContacts": 3092
+  },
+  {
+   "scene": "Flag 1.5k on a jointed pole",
+   "iterations": 10,
+   "bodies": 5,
+   "joints": 6,
+   "contacts": 9,
+   "colors": 16,
+   "clashes": 0,
+   "overflow": 0,
+   "wallMs": 3.9651583000002573,
+   "gpu": {
+    "total": 3.735552,
+    "collision": 0.196608,
+    "adjacency": 0.065536,
+    "coloring": 0.131072,
+    "solve": 3.2768
+   },
+   "buildMs": 37.52129200000127,
+   "gpuBytes": 4656864,
+   "particles": 1500,
+   "elements": 8602,
+   "dispatches": {
+    "total": 436,
+    "indirect": 394,
+    "empty": 230,
+    "passes": 1,
+    "encoders": 1,
+    "byStage": {
+     "collision": 14,
+     "adjacency": 8,
+     "coloring": 21,
+     "prePasses": 2,
+     "primal": 380,
+     "dual": 10,
+     "post": 1
+    }
+   },
+   "particleContacts": 5
+  }
+ ]
+}

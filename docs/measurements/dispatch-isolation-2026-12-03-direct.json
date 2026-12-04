@@ -1,0 +1,99 @@
+{
+ "adapter": "apple · metal-3 · apple-m4-max · Metal driver on macOS Version 26.6.2 (Build 25G83)",
+ "date": "2026-12-04",
+ "source": "headless: Node v25.2.1, Dawn (webgpu package)",
+ "micro": {},
+ "solver": [],
+ "directPrimal": [
+  {
+   "scene": "Hanging sheet 2.5k",
+   "iterations": 10,
+   "blocks": 2501,
+   "clashSteps": 0,
+   "overflow": 0,
+   "colorCap": 24,
+   "directWorkgroups": 313,
+   "controlDifferingWords": 0,
+   "directDifferingWords": 0,
+   "wallMs": {
+    "indirect": 5.0986625000000005,
+    "direct": 2.400595799999974
+   }
+  },
+  {
+   "scene": "Hanging sheet 10k",
+   "iterations": 10,
+   "blocks": 10001,
+   "clashSteps": 0,
+   "overflow": 0,
+   "colorCap": 24,
+   "directWorkgroups": 626,
+   "controlDifferingWords": 0,
+   "directDifferingWords": 0,
+   "wallMs": {
+    "indirect": 4.856770800000049,
+    "direct": 3.2766375000001062
+   }
+  },
+  {
+   "scene": "Hanging sheet 40k",
+   "iterations": 10,
+   "blocks": 40001,
+   "clashSteps": 0,
+   "overflow": 0,
+   "colorCap": 24,
+   "directWorkgroups": 2048,
+   "controlDifferingWords": 0,
+   "directDifferingWords": 0,
+   "wallMs": {
+    "indirect": 5.3693667000003185,
+    "direct": 8.07867499999993
+   }
+  },
+  {
+   "scene": "Wall smash 2k",
+   "iterations": 10,
+   "blocks": 2002,
+   "clashSteps": 0,
+   "overflow": 0,
+   "colorCap": 24,
+   "directWorkgroups": 251,
+   "controlDifferingWords": 0,
+   "directDifferingWords": 0,
+   "wallMs": {
+    "indirect": 2.6154624999999214,
+    "direct": 2.2325958000001265
+   }
+  },
+  {
+   "scene": "Brick ring 9k",
+   "iterations": 4,
+   "blocks": 9132,
+   "clashSteps": 0,
+   "overflow": 0,
+   "colorCap": 24,
+   "directWorkgroups": 571,
+   "controlDifferingWords": 0,
+   "directDifferingWords": 0,
+   "wallMs": {
+    "indirect": 1.610150000000067,
+    "direct": 1.7450874999998631
+   }
+  },
+  {
+   "scene": "Jointed drop 6k",
+   "iterations": 10,
+   "blocks": 6025,
+   "clashSteps": 0,
+   "overflow": 0,
+   "colorCap": 24,
+   "directWorkgroups": 512,
+   "controlDifferingWords": 0,
+   "directDifferingWords": 0,
+   "wallMs": {
+    "indirect": 6.054966699999932,
+    "direct": 3.0917709000001197
+   }
+  }
+ ]
+}
