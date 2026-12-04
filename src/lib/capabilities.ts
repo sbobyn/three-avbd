@@ -16,7 +16,8 @@ export interface WorldCapabilities extends DeviceCapabilities {
   readonly bodyReset: boolean;
   /** BodyPool (three-avbd/pool): a fixed-storage World on built-in standard collisions. */
   readonly bodyPooling: boolean;
-  readonly nativeSleeping: false;
+  /** Island sleeping (WorldOptions.sleep): made with it, on the standard backend with the built-in shaders and adaptive storage. */
+  readonly nativeSleeping: boolean;
   readonly lifecycleAbi: 1;
   readonly backend: 'standard' | 'sdf' | 'custom';
   /** Standard hull SAT only; SDF hull bodies require explicit fields. */
@@ -64,10 +65,10 @@ export interface WorldCapabilities extends DeviceCapabilities {
 }
 
 /** @internal Pure backend decision, also used for CPU limit-boundary tests. */
-export function worldCapabilities(device: DeviceCapabilities, backend: WorldCapabilities['backend'], hulls: boolean, customShaders = false, fixedStorage = false, bodyAux = !customShaders, nativeSensors = !customShaders, particles = false, targets = false): Readonly<WorldCapabilities> {
+export function worldCapabilities(device: DeviceCapabilities, backend: WorldCapabilities['backend'], hulls: boolean, customShaders = false, fixedStorage = false, bodyAux = !customShaders, nativeSensors = !customShaders, particles = false, targets = false, sleeping = false): Readonly<WorldCapabilities> {
   return Object.freeze({ ...device, backend,
     bodyActivation: backend === 'standard' && !customShaders, bodyReset: backend === 'standard' && !customShaders,
-    bodyPooling: fixedStorage && backend === 'standard' && !customShaders, nativeSleeping: false, lifecycleAbi: 1,
+    bodyPooling: fixedStorage && backend === 'standard' && !customShaders, nativeSleeping: sleeping && backend === 'standard' && !customShaders && !fixedStorage, lifecycleAbi: 1,
     hullCollisions: backend === 'sdf' ? 'explicit-sdf-field' : backend === 'custom' ? 'unknown' : hulls ? 'native' : 'box-fallback',
     boxes: backend !== 'custom', spheres: backend !== 'custom', sdfFields: backend === 'sdf',
     capsules: backend === 'standard' && !customShaders, capsuleHullCollisions: false, compounds: false,

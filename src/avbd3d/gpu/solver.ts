@@ -2584,7 +2584,7 @@ ${particleArgs}    ` }),
    */
   setFilters(indices: ArrayLike<number>, groups: ArrayLike<number>, collidesWith: ArrayLike<number>): void {
     this.manifoldsValid = false;
-    for (let k = 0; k < indices.length; k++) this.sleepRequest(indices[k], R_WAKE);
+    for (let k = 0; k < indices.length; k++) this.sleepRequest(indices[k], this.wakeBits(indices[k]));
     for (let k = 0; k < indices.length; ) {
       let e = k + 1;
       while (e < indices.length && indices[e] === indices[e - 1] + 1) e++;
@@ -2620,7 +2620,7 @@ ${particleArgs}    ` }),
       if (rates && !(rate(linear[k]) && rate(angular[k]))) throw new Error('GpuSolver3D.setBodyAux: damping rates must be finite (as f32) and at least 0');
     }
     const stride = BODY_AUX_FLOATS * 4;
-    for (let k = 0; k < indices.length; k++) this.sleepRequest(indices[k], R_WAKE);
+    for (let k = 0; k < indices.length; k++) this.sleepRequest(indices[k], this.wakeBits(indices[k]));
     for (let k = 0; k < indices.length; ) {
       let e = k + 1;
       while (e < indices.length && indices[e] === indices[e - 1] + 1) e++;
@@ -2762,7 +2762,7 @@ ${particleArgs}    ` }),
     }
     const batch = new Map(slots.map((i, k) => [i, values[k]]));
     if (!this.nativeSensors && ![...batch.values()].some(Boolean)) return;
-    for (const i of batch.keys()) this.sleepRequest(i, R_WAKE);
+    for (const i of batch.keys()) this.sleepRequest(i, this.wakeBits(i));
     this.ensureNativeSensors();
     for (const [i, flag] of batch) this.writeNativeFlag(i, flag);
   }
@@ -2937,6 +2937,16 @@ ${particleArgs}    ` }),
     return this.sleepStage?.params ?? null;
   }
 
+  /**
+   * @internal The sleep state buffer and the word offsets of its per-slot state and kept-mass arrays
+   * (null without sleep), for host passes that need a sleeping body's mass (the World's pushes).
+   */
+  get sleepStateBinding(): { buffer: GPUBuffer; state: number; mass: number } | null {
+    if (!this.sleepStage) return null;
+    const o = sleepArrays(this.bodyCapacity);
+    return { buffer: this.sleepStage.sleepBuffer, state: o.state, mass: o.mass };
+  }
+
   private sleepRequest(slot: number, bits: number): void {
     if (!this.sleepStage) return;
     this.sleepStage.request(slot, bits);
@@ -2946,6 +2956,14 @@ ${particleArgs}    ` }),
   /** R_FORBID for a slot the user or a target keeps awake (a reset clears the GPU's flag; this sets it again). */
   private forbidden(slot: number): number {
     return this.userNoSleep.has(slot) || this.targetNoSleep.has(slot) ? R_FORBID : 0;
+  }
+
+  /**
+   * A change to body slot i that sleeping bodies may rest on (filters, aux, sensor flag): it wakes its
+   * island, and a fixed body probes the sleeping bodies it touches (they rest on it, it has no island).
+   */
+  private wakeBits(i: number): number {
+    return R_WAKE | (this.bodies[i] && !this.bodies[i].dynamic ? R_PROBE : 0);
   }
 
   /** Wake the islands of both endpoints of each joint slot (made, removed or changed). */
@@ -2979,14 +2997,17 @@ ${particleArgs}    ` }),
     }
   }
 
-  /** Wake the islands of block slots `slots` at the next step (an awake body's still time restarts). */
+  /**
+   * Wake the islands of block slots `slots` at the next step (an awake body's still time restarts); a
+   * fixed slot wakes the sleeping bodies it touches (it has no island of its own).
+   */
   wake(slots: ArrayLike<number>): void {
     if (!this.sleepStage) throw new Error('GpuSolver3D.wake: made without sleep (GpuSolverOptions.sleep)');
     for (let k = 0; k < slots.length; k++) {
       const i = slots[k];
       if (!(Number.isInteger(i) && i >= 0 && i < this.blockSlots)) throw new RangeError(`GpuSolver3D.wake: slot ${i} is not a block slot`);
     }
-    for (let k = 0; k < slots.length; k++) this.sleepRequest(slots[k], R_WAKE);
+    for (let k = 0; k < slots.length; k++) this.sleepRequest(slots[k], this.wakeBits(slots[k]));
   }
 
   /** Wake every island at the next step. */
