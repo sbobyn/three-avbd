@@ -57,7 +57,6 @@ quiet-GPU numbers; sizes and bit comparisons are exact. Nothing here is for the 
     (bodies, joints and refs differ). That copy is what the next `writeTargets` moves each target
     from.
 
-
 ## 2026-12-04 — The tablecloth's props move at zero friction because they rest half a radius into the cloth's particles: the 1 cm contact margin, not friction or a contact defect (STE-3653)
 
 Source: branch `ste-3653-one-prop` from `main` at `6a24c43`. Measured with `scripts/one-prop.ts`
