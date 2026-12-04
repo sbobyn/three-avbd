@@ -3,7 +3,7 @@
 // ../ref (forces.ts, manifold.ts, solver.ts); rows are folded into a register accumulator as
 // outer products instead of the reference's 3x3 matrix products.
 
-import { BODY_LIFECYCLE_WGSL, PRELUDE_3D, PRIMAL_LANES_WGSL, T_DISTANCE, T_HINGE, T_SWING_TWIST } from './layout.ts';
+import { BODY_LIFECYCLE_WGSL, contactBasis, PRELUDE_3D, PRIMAL_LANES_WGSL, T_DISTANCE, T_HINGE, T_SWING_TWIST } from './layout.ts';
 
 /**
  * Built-in aux variant only: a dynamic body's incoming velocities decay by exp(-rate dt) (aux.y
@@ -1101,7 +1101,7 @@ ${sensorProof ? `      let count = pairCount(mf);
     }
     let k = contacts[c];
     c++;
-    let basis = orthonormal(normal);
+    let basis = ${contactBasis('normal')};
     let ev = evalContact(k, basis, friction, A, B, pc.alpha);
     // This body's rows: linear ±l, angular r × (±l)
     let sg = select(-1.0, 1.0, isA);
@@ -1257,7 +1257,7 @@ ${sensorProof ? `  let count = pairCount(mf);
   if ((contacts[mf.ids.z].key & 0x04000000u) != 0u) { return; }
 ` : ''}  let A = pairBody(mf.ids.x);
   let B = pairBody(mf.ids.y);
-  let basis = orthonormal(mf.geo.xyz);
+  let basis = ${contactBasis('mf.geo.xyz')};
   let end = mf.ids.z + pairCount(mf);
   for (var c = mf.ids.z; c < end; c++) {
     let k = contacts[c];
