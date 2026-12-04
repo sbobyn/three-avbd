@@ -413,6 +413,22 @@ awake bodies only, because the contacts inside a sleeping island are no longer g
 Waking then works through that frozen label (§4.5). An optimisation for later: skip the union-find
 on steps where no constraint appeared or disappeared, which the collision stage could flag.
 
+**Corrections from building S1 (2026-12-03, source at the S1 branch, based on `main` `a1a6557`):**
+
+- *Bindings.* The island passes need the joint records as well as the joint info (an active joint
+  is told by its stiffness words, `jointActive` in `layout.ts` `TOPOLOGY_ACCESSORS_3D`) and the
+  counters (the manifold count), so S1's layout is the uniform plus 6 storage buffers (bodies,
+  joints, joint info, manifolds, counters, labels), not 5; S3's island flags make 7, still within 8.
+- *Path compression must be monotone.* With plain stores, a thread halving its path can write an
+  older ancestor over the root another thread's flatten has just stored: measured, a 1,000-link
+  chain left a dozen slots labelled one or two links short of the root in each of three runs
+  (every slot had a single root, so the island count was right and the labels were not). Every
+  value a non-root slot ever holds is an ancestor, and ancestors' slots decrease towards the root,
+  so S1 writes compressions with `atomicMin`; the root is then the minimum and the flatten is exact.
+- *The hook pass is indirect over `IA_CONSTRAINTS`* (joints then manifolds, the arguments the dual
+  uses, written by `argsContacts`), so "three dispatches" holds: two direct over the block slots,
+  one indirect.
+
 ### 4.3 Sleep criteria
 
 Per body, a still-time counter: reset to 0 when `|v| > linear` or `|ω| > angular`, else advanced by
@@ -619,6 +635,40 @@ recorded command log as in `tests/particle-collision.test.ts` and `tests/world-p
 | S6 | Active-list compaction (§4.9) and `world.awake` | S3 | Bench tier `sleeping`; bit-identical poses with and without compaction |
 | D3 | Structured colouring for lattices (§3 C), opt-in | — | Cloth quality matched per iteration; bench |
 | M1 | Target-hardware measurements (§2.7) in the browser bench page | the micro-benchmark | Numbers from the M1, M1 Pro and GTX 1080; decides D1's default |
+
+**S1 progress (2026-12-03, branch `ste-3332-s1-island-labels` from `main` `a1a6557`; M4 Max,
+Dawn in Node 25.2.1, other agents' GPU tests running on the same GPU during the timings):**
+built as specified: `GpuSolverOptions.islands`, `GpuSolver3D.readIslands()` (labels, island count,
+hook retries), the passes in `src/avbd3d/gpu/islands.ts` encoded after `updateVelocities` in the
+step's pass, and the CPU union-find in `src/avbd3d/ref/islands.ts` (not called by the reference
+solver, so its default behaviour is unchanged). Measured:
+
+- *Agreement.* GPU partitions equal the CPU union-find over the edges read back from the GPU in
+  every case of `tests-gpu/islands.gpu.test.ts`: two piles on a fixed floor, two piles joined by
+  one joint, a 19-link and a 1,000-link rope, a kinematic box touching two piles, a chain after a
+  body is disabled and after a joint is disabled, particles on distance elements with a pinned
+  particle, and the 1k (1,001 bodies) and 10k (10,241) box piles after 1, 60 and 300 steps and a
+  manifold-reuse step (the settled 10k pile: 278–291 islands, the largest 9,901 bodies). Labels
+  are bit-identical over two runs and the same partition in another slot order (1k pile, one step).
+- *Rounds.* None: one hook pass whatever the diameter (the 1,000-link rope is one island after it).
+  Contention shows as retried hooks instead: 0 on the rope, 1,642–2,069 on the settled 1k pile and
+  20,923–24,171 on the settled 10k pile, about one per manifold, since most hooks land on the same
+  big root.
+- *Cost.* +3 dispatches per step (1 indirect, none empty), no other dispatch changed, the same
+  compute pass (dispatch counter). Wall time, settled piles, 5 × 100-step windows each, with the
+  colour cap and rounds made equal between the two solvers (each had adapted its own): 1k
+  0.95–0.96 → 0.97 ms per step (+0.008 to +0.019 ms); 10k 1.21–1.27 → 1.27–1.34 ms (+0.055 to
+  +0.082 ms). Tracking numbers for this machine only; nothing is claimed for the M1 or GTX 1080.
+- *Departures.* `islands: true` with fixed storage is refused (its buffers are budgeted once); the
+  SDF backend is not refused and is untested (its one-point manifolds are read like built-in
+  ones). Manifolds of a sensor are island edges in S1, as they are adjacency edges; §4.7 says
+  they must not be once bodies sleep, so S3 must exclude them (the sensor flag is in the aux
+  buffer, not bound by these passes). Under step profiling the passes are timed with `solve`.
+- *For S2/S3.* The rule is the adjacency's (dynamic = mass above zero and enabled; a joint counts
+  unless released or switched off); a disabled joint whose bodies then touch still joins them
+  through their contact. The retry count and the 10k cost make §4.2's later optimisation (skip the
+  union-find on steps where no constraint appeared or disappeared) worth measuring with S3, not
+  before.
 
 S1, D1 and D2 are independent and each ships alone. G5's other dependencies (K3 motors, G4 CCD,
 `FEATURE_PARITY_ROADMAP.md:597`) matter for S3 onward: a motor drives a body forever (keeps its

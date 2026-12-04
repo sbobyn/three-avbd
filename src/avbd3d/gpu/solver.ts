@@ -6,6 +6,7 @@
 //   → narrowphase (+ warm start) → adjacency (degree / scan / fill)
 //   → colouring (compact, mark, rounds, count, scan, scatter) → joint and body warm start
 //   → iterations × (primal per colour, dual) → velocities
+//   → island labels (opt-in diagnostic, GpuSolverOptions.islands: ./islands.ts)
 //
 // Scenes are built with the 3D CPU reference (../ref) and loaded from it. The host keeps what
 // the CPU owns: body shapes (broadphase configuration), joint endpoints and no-collide pairs.
@@ -43,6 +44,7 @@ import { SolverStorage3D } from './solver-storage.ts';
 import { OverflowGuard3D, type OverflowGuardMode } from './overflow-guard.ts';
 import { itemName, TargetStage3D, type SkinInfluence, type TargetItem, type TargetOffset } from './targets.ts';
 import { STANDARD_SENSOR_BIT } from './sensor-preparation.ts';
+import { IslandStage3D, ISLAND_NONE } from './islands.ts';
 
 export { PHASES, type StepProfile };
 
@@ -76,6 +78,27 @@ export interface GpuCounters3D extends GpuCounters {
   overflowSteps?: number;
   /** With a holding guard: of those, steps held (bodies and joints left as found). */
   heldSteps?: number;
+}
+
+/**
+ * Island labels as read back (GpuSolver3D.readIslands; GpuSolverOptions.islands), an opt-in
+ * diagnostic (docs/SLEEPING_AND_DISPATCH_DESIGN.md §4.2, S1).
+ */
+export interface GpuIslands3D {
+  /** The step the labels were made at (GpuSolver3D steps since creation, from 1); 0: none yet. */
+  step: number;
+  /**
+   * Per block slot (rigid bodies, then with particles the empty slots and the particle region, as
+   * `blockSlots` at that step): the smallest slot of the body's island, or 0xffffffff for a slot in
+   * no island (fixed, kinematic, disabled or empty). Two bodies share a label exactly when the
+   * step's constraints between dynamic bodies (active joints, springs and distance elements, and
+   * contact manifolds) connect them.
+   */
+  labels: Uint32Array;
+  /** Islands: distinct labels other than 0xffffffff. */
+  islands: number;
+  /** Hooks retried after losing a compare-and-swap race (or failing spuriously) in that step: contention, not correctness. */
+  retries: number;
 }
 
 /** One contact point as read back (`readContactList`). */
@@ -345,6 +368,13 @@ export interface GpuSolverOptions {
    * device's binding limit (`holding`). Default: none (dropped, as before).
    */
   overflowGuard?: OverflowGuardMode;
+  /**
+   * Label each dynamic block with its island at the end of every step (three more dispatches, one
+   * indirect; docs/SLEEPING_AND_DISPATCH_DESIGN.md §4.2, S1), read with readIslands. A diagnostic:
+   * nothing the solver does depends on it. Default false: no island module, layout, buffer or pass
+   * is made. Not with fixed storage (its buffers are budgeted once, without labels).
+   */
+  islands?: boolean;
 }
 
 /** Per-body static data the host needs: broadphase radius and whether the body moves. */
@@ -795,6 +825,11 @@ export class GpuSolver3D {
   private topology!: TopologyStage;
   /** Warm starts, primal, dual and velocities (./solve-stage.ts); made with the pipelines. */
   private solve!: SolveStage3D;
+  /** The island passes (./islands.ts), only with GpuSolverOptions.islands. */
+  private islands: IslandStage3D | null = null;
+  /** The step the island labels were last made at, and the block slots they cover. */
+  private islandStep = 0;
+  private islandSlots = 0;
   private timingCallback: ((profile: StepProfile) => void) | null = null;
   private timingBusy = false;
   private destroyed = false;
@@ -831,6 +866,8 @@ export class GpuSolver3D {
     if (maxTargets > 0 && options.fixed) throw new Error('GpuSolver3D: fixed storage budgets no kinematic targets yet: targets (maxTargets) need adaptive storage');
     if (options.overflowGuard !== undefined && options.overflowGuard !== 'count' && options.overflowGuard !== 'hold') throw new Error(`GpuSolver3D: overflowGuard is 'count' or 'hold', not ${String(options.overflowGuard)}`);
     if (options.overflowGuard === 'hold' && options.fixed) throw new Error("GpuSolver3D: fixed storage budgets no held copies: overflowGuard 'hold' needs adaptive storage ('count' counts)");
+    if (options.islands !== undefined && typeof options.islands !== 'boolean') throw new TypeError(`GpuSolver3D: islands is true or false, not ${String(options.islands)}`);
+    if (options.islands && options.fixed) throw new Error('GpuSolver3D: fixed storage budgets no island labels: islands need adaptive storage');
     this.targetCapacity = maxTargets;
     this.device = device;
     this.customShaders = options.shaders !== undefined;
@@ -870,6 +907,8 @@ export class GpuSolver3D {
     try {
       this.createPipelines(options.shaders ?? {});
       if (options.overflowGuard) this.guard = new OverflowGuard3D(device, options.overflowGuard);
+      // Their own layout, module and label buffer; bound with the other stages (rebuildBindings)
+      if (options.islands) this.islands = new IslandStage3D(device, this.storage, this.bodyCapacity);
       this.storage.makeScans();
       if (maxTargets > 0) {
         // Their own layout and group (DEFORMABLES_DESIGN §6): applyTargets first among the pre-passes,
@@ -1071,6 +1110,7 @@ ${particleArgs}    ` }),
     this.solve.bind([c0, c1], [m0, m1]);
     this.targets?.bind();
     this.guard?.bind(this.storage.counterBuffer, this.bodyBuffer, this.storage.jointBuffer);
+    this.islands?.bind();
   }
 
   // --- CPU-owned data ------------------------------------------------------------------------
@@ -2471,6 +2511,12 @@ ${particleArgs}    ` }),
     input.liveWorldAnchors = liveWorldAnchors;
     this.solve.encode(pass, input);
     if (hold) this.guard!.encodeRestore(pass, B, J);
+    // Island labels from this step's constraints (opt-in diagnostic): after the solve, in its pass
+    if (this.islands) {
+      this.islands.encode(pass, cur, B);
+      this.islandStep = this.stepCount;
+      this.islandSlots = B;
+    }
     pass.end();
 
     const stamps = 2 * PHASES.length;
@@ -2529,6 +2575,23 @@ ${particleArgs}    ` }),
       if (this.guard.mode === 'hold') counters.heldSteps = c[C_HELD_STEPS];
     }
     return counters;
+  }
+
+  /**
+   * The island labels the last step made (GpuSolverOptions.islands; throws without it): one per
+   * block slot, the smallest slot of each dynamic block's island. A readback, so at most as fresh
+   * as the last submitted step.
+   */
+  async readIslands(): Promise<GpuIslands3D> {
+    if (!this.islands) throw new Error('GpuSolver3D.readIslands: made without islands (GpuSolverOptions.islands)');
+    const step = this.islandStep;
+    const slots = this.islandSlots;
+    const words = new Uint32Array(await this.read(this.islands.labelBuffer, (this.bodyCapacity + 1) * 4));
+    const labels = words.slice(0, slots);
+    let islands = 0;
+    for (let i = 0; i < slots; i++) if (labels[i] === i) islands++;
+    if (step === 0) labels.fill(ISLAND_NONE);
+    return { step, labels, islands: step === 0 ? 0 : islands, retries: step === 0 ? 0 : words[this.bodyCapacity] };
   }
 
   /** Contact points written by the last step, with their pair's bodies and normal. */
@@ -2708,6 +2771,7 @@ ${particleArgs}    ` }),
   destroy(): void {
     this.worldAnchorRows.clear();
     this.solve?.release();
+    this.islands?.destroy();
     this.collisionBackend?.destroy();
     this.collisionBackend = null;
     this.guard?.destroy();

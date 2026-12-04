@@ -14,9 +14,10 @@ export type DispatchStage =
   | 'primal'
   | 'dual'
   | 'post'
+  | 'islands'
   | 'other';
 
-export const DISPATCH_STAGES: readonly DispatchStage[] = ['collision', 'adjacency', 'coloring', 'prePasses', 'primal', 'dual', 'post', 'other'];
+export const DISPATCH_STAGES: readonly DispatchStage[] = ['collision', 'adjacency', 'coloring', 'prePasses', 'primal', 'dual', 'post', 'islands', 'other'];
 
 const STAGE_OF: Record<string, DispatchStage> = {
   beginFrame: 'collision', updateRefs: 'collision', argsPrev: 'collision', hashInsert: 'collision', reuseManifolds: 'collision',
@@ -29,6 +30,8 @@ const STAGE_OF: Record<string, DispatchStage> = {
   primal: 'primal', primalParticles: 'primal', primalSparse: 'primal',
   dual: 'dual',
   updateVelocities: 'post',
+  // GpuSolverOptions.islands only (./gpu/islands.ts)
+  islandInit: 'islands', islandHook: 'islands', islandFlatten: 'islands',
 };
 
 /** The prefix scan's kernels belong to whichever stage dispatched the kernel before them. */
