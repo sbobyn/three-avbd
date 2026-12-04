@@ -8,7 +8,7 @@
 
 import type * as THREE from 'three/webgpu';
 import { buildClothTopology, type ClothTopology } from './cloth-topology.ts';
-import type { Attachment, DistanceConstraints, ParticleSet } from './particles.ts';
+import type { Attachment, BendingElements, DistanceConstraints, ParticleSet } from './particles.ts';
 import type { SkeletonBinding } from './skeleton-binding.ts';
 import type { Vec3, World } from './world.ts';
 
@@ -48,10 +48,19 @@ export interface ClothOptions {
   stretch?: number | 'hard';
   /**
    * N/m of a cross spring between the two vertices opposite each interior edge (today's bend
-   * elements, zero to first order when the cloth is flat); 0 or left out: none. D3-4 replaces them
-   * with quadratic bending, whose stiffness is in N·m.
+   * elements, zero to first order when the cloth is flat); 0 or left out: none. `bending` is the
+   * quadratic bending of D3-4; the two may be combined.
    */
   bend?: number;
+  /**
+   * Opt-in quadratic bending (2026-12-03, STE-3653 D3-4, docs/CLOTH_DESIGN.md §1.3): k (N·m) of a
+   * bending element on every hinge (`topology.hinges`: an interior edge and the vertices opposite
+   * it; World.addBending), times the mean painted stiffness scale of its four particles. Unlike the
+   * cross springs of `bend` it resists a fold of a flat sheet to first order. The rest shape is
+   * flat (a cloth made curved is pulled flat by it). 0 or left out: none, and nothing is compiled.
+   * Measured on the M4 Max only (docs/FINDINGS.md).
+   */
+  bending?: number;
   /** m, every particle's collision radius, or 'auto' (default): half the median edge length. */
   thickness?: number | 'auto';
   /** Every particle's friction (default the World's particle default). */
@@ -78,7 +87,7 @@ const LATER = new Map<string, string>([
   ['selfCollision', 'D3-7'],
   ['aero', 'D3-5'],
 ]);
-const KNOWN = new Set(['matrix', 'weld', 'density', 'massPerVertex', 'stretch', 'bend', 'thickness', 'friction', 'paint', 'pins', 'followStiffness', 'skin', 'nonManifold', 'stiffnessLevels']);
+const KNOWN = new Set(['matrix', 'weld', 'density', 'massPerVertex', 'stretch', 'bend', 'bending', 'thickness', 'friction', 'paint', 'pins', 'followStiffness', 'skin', 'nonManifold', 'stiffnessLevels']);
 
 /** One DistanceConstraints the cloth made, and what its pairs are. */
 export interface ClothConstraints {
@@ -88,6 +97,15 @@ export interface ClothConstraints {
   readonly scale: number;
   /** Its pairs' indices: into `topology.edges` (stretch) or `topology.hinges` (bend), one per constraint. */
   readonly elements: Uint32Array;
+}
+
+/** One BendingElements the cloth made (`bending`), and its hinges. */
+export interface ClothBending {
+  readonly bending: BendingElements;
+  /** The stiffness's scale on the option (1: unpainted). */
+  readonly scale: number;
+  /** Its elements' hinges: indices into `topology.hinges` (four particles each), one per element. */
+  readonly hinges: Uint32Array;
 }
 
 /** A cloth: a particle set and the distance constraints and attachments made with it, with the mesh topology and the maps back to the geometry. */
@@ -104,7 +122,12 @@ export class Cloth {
     return this.made;
   }
   private made: readonly ClothConstraints[];
-  private readonly build: { stretch: number | 'hard'; bend: number; levels: number };
+  /** The bending elements (`bending`), in groups of one stiffness (replaced by `repaint`); empty without the option. */
+  get bending(): readonly ClothBending[] {
+    return this.madeBending;
+  }
+  private madeBending: readonly ClothBending[];
+  private readonly build: { stretch: number | 'hard'; bend: number; bending: number; levels: number };
   /** The attachments of pinned and soft-followed particles made with it (skin attachments belong to the binding too). */
   readonly attachments: readonly Attachment[];
   /** Each particle's mass (kg) before f32: their sum is density × total area (within f64 rounding) when unpainted. */
@@ -115,12 +138,13 @@ export class Cloth {
   readonly radius: number;
 
   /** @internal Made by World.addCloth. */
-  constructor(world: World, set: ParticleSet, topology: ClothTopology, geometry: THREE.BufferGeometry, groups: ClothConstraints[], attachments: Attachment[], masses: Float64Array, build: { stretch: number | 'hard'; bend: number; levels: number }) {
+  constructor(world: World, set: ParticleSet, topology: ClothTopology, geometry: THREE.BufferGeometry, groups: ClothConstraints[], attachments: Attachment[], masses: Float64Array, build: { stretch: number | 'hard'; bend: number; bending: number; levels: number }, bending: ClothBending[] = []) {
     this.world = world;
     this.set = set;
     this.topology = topology;
     this.geometry = geometry;
     this.made = Object.freeze(groups);
+    this.madeBending = Object.freeze(bending);
     this.build = build;
     this.attachments = Object.freeze(attachments);
     this.masses = masses;
@@ -143,7 +167,7 @@ export class Cloth {
   }
   /**
    * Paint the stiffness again (`{ stiffness }`, as `paint.stiffness`): the stretch and bend constraints
-   * are replaced by new ones at the new stiffnesses, which ramp up afresh from the next step (a finite
+   * (and bending elements) are replaced by new ones at the new stiffnesses, which ramp up afresh from the next step (a finite
    * constraint's stiffness is fixed once made; there is no per-element rewrite through the public
    * World). Checked before anything changes. Pins, masses and attachments are not repainted.
    */
@@ -155,13 +179,23 @@ export class Cloth {
     const stiffnessOf = particleValues(this.topology, values, 1, false);
     const enabled = this.made.length ? this.made[0].constraints.enabled : true;
     const next = makeGroups(this.world, this.set, this.topology, stiffnessOf, this.build.stretch, this.build.bend, this.build.levels);
+    let nextBending: ClothBending[];
+    try {
+      nextBending = makeBending(this.world, this.set, this.topology, stiffnessOf, this.build.bending, this.build.levels);
+    } catch (error) {
+      for (const g of next) g.constraints.remove();
+      throw error;
+    }
     for (const g of this.made) g.constraints.remove();
+    for (const g of this.madeBending) g.bending.remove();
     this.made = Object.freeze(next);
+    this.madeBending = Object.freeze(nextBending);
     if (!enabled) this.setEnabled(false);
   }
   /** Stop its constraints acting (they stay, at no stiffness) or start them again, ramping afresh, from the next step. */
   setEnabled(enabled: boolean): void {
     for (const g of this.groups) g.constraints.setEnabled(enabled);
+    for (const g of this.madeBending) g.bending.setEnabled(enabled);
   }
   /** Take it out of the world: its particles, constraints and attachments. */
   remove(): void {
@@ -290,6 +324,8 @@ export function buildCloth(world: World, geometry: THREE.BufferGeometry, options
   if (!(stretch === 'hard' || (typeof stretch === 'number' && stretch > 0 && Number.isFinite(Math.fround(stretch))))) throw new RangeError(`${what}: stretch is 'hard' or a finite stiffness above 0 (N/m)`);
   const bend = options.bend ?? 0;
   if (!(typeof bend === 'number' && bend >= 0 && Number.isFinite(Math.fround(bend)))) throw new RangeError(`${what}: bend is a finite stiffness of at least 0 (N/m; 0: none)`);
+  const bending = options.bending ?? 0;
+  if (!(typeof bending === 'number' && bending >= 0 && Number.isFinite(Math.fround(bending)))) throw new RangeError(`${what}: bending is a finite stiffness of at least 0 (N·m; 0: none)`);
   const levels = options.stiffnessLevels ?? 16;
   if (!(Number.isInteger(levels) && levels >= 1)) throw new RangeError(`${what}: stiffnessLevels is a whole number of at least 1`);
   if (options.density !== undefined && options.massPerVertex !== undefined) throw new TypeError(`${what}: density or massPerVertex, not both`);
@@ -366,9 +402,11 @@ export function buildCloth(world: World, geometry: THREE.BufferGeometry, options
   });
   if (!set) return null;
   const groups: ClothConstraints[] = [];
+  const bendingGroups: ClothBending[] = [];
   const attachments: Attachment[] = [];
   try {
     groups.push(...makeGroups(world, set, topology, stiffnessOf, stretch, bend, levels));
+    bendingGroups.push(...makeBending(world, set, topology, stiffnessOf, bending, levels));
     // Pins: weight 1 holds the particle (in place, or on the skin); a weight between is a soft follow
     const full: number[] = [];
     const weights = new Float64Array(P);
@@ -392,7 +430,7 @@ export function buildCloth(world: World, geometry: THREE.BufferGeometry, options
     set.remove();
     throw error;
   }
-  return new Cloth(world, set, topology, geometry, groups, attachments, masses, { stretch, bend, levels });
+  return new Cloth(world, set, topology, geometry, groups, attachments, masses, { stretch, bend, bending, levels }, bendingGroups);
 }
 
 /**
@@ -441,6 +479,30 @@ function makeGroups(world: World, set: ParticleSet, topology: ClothTopology, sti
     }
   } catch (error) {
     for (const g of groups) g.constraints.remove();
+    throw error;
+  }
+  return groups;
+}
+
+/**
+ * Make the bending elements (`bending`, N·m) on the topology's hinges, their stiffnesses the option's
+ * times the mean of their four particles' painted scale, one BendingElements for each distinct
+ * stiffness. None (and nothing compiled) for 0.
+ */
+function makeBending(world: World, set: ParticleSet, topology: ClothTopology, stiffnessOf: Float64Array, bending: number, levels: number): ClothBending[] {
+  const H = bending > 0 ? topology.hinges.length / 4 : 0;
+  const scales = new Float64Array(H);
+  const q = topology.hinges;
+  for (let h = 0; h < H; h++) scales[h] = 0.25 * (stiffnessOf[q[4 * h]] + stiffnessOf[q[4 * h + 1]] + stiffnessOf[q[4 * h + 2]] + stiffnessOf[q[4 * h + 3]]);
+  const groups: ClothBending[] = [];
+  try {
+    for (const g of groupByScale(scales, levels)) {
+      const quads = new Uint32Array(4 * g.elements.length);
+      g.elements.forEach((h, k) => quads.set(q.subarray(4 * h, 4 * h + 4), 4 * k));
+      groups.push({ bending: world.addBending(set, quads, { stiffness: bending * g.scale }), scale: g.scale, hinges: Uint32Array.from(g.elements) });
+    }
+  } catch (error) {
+    for (const g of groups) g.bending.remove();
     throw error;
   }
   return groups;

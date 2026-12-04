@@ -24,6 +24,7 @@ import { checkBreakBend, checkHingeLimits, checkHingeMotor, checkStrainLimit, ch
 import { Particle, Rigid } from '../avbd3d/ref/body.ts';
 import { Capsule } from '../avbd3d/ref/capsule.ts';
 import { Solver } from '../avbd3d/ref/solver.ts';
+import { QuadraticBending } from '../avbd3d/ref/bending.ts';
 import { swingTwistFrame } from '../avbd3d/ref/swing-twist.ts';
 import { convexHull, geometryBody, hull, type HullShape, sphere } from '../avbd3d/shapes.ts';
 import { cookTriangleMesh, type CookReport } from '../queries/mesh-cook.ts';
@@ -41,7 +42,7 @@ import type { CollisionParams } from '../avbd3d/ref/sdf/manifold.ts';
 import { packMatrices, packPoses } from './target-poses.ts';
 import { SkeletonBinding, type SkeletonBindingOptions } from './skeleton-binding.ts';
 import { buildCloth, type Cloth, type ClothOptions } from './cloth.ts';
-import { Attachment, DistanceConstraints, ParticleSet, Target, TargetGroup, type AttachmentInfluence, type AttachOptions, type DistanceEnd, type DistanceOptions, type ParticleOptions, type PlacedEnd, type Skin, type TargetPose } from './particles.ts';
+import { Attachment, BendingElements, DistanceConstraints, ParticleSet, Target, TargetGroup, type AttachmentInfluence, type AttachOptions, type BendingOptions, type DistanceEnd, type DistanceOptions, type ParticleOptions, type PlacedEnd, type Skin, type TargetPose } from './particles.ts';
 
 export type Vec3 = [number, number, number];
 /** A unit quaternion, x y z w (as THREE.Quaternion's toArray). */
@@ -1254,6 +1255,8 @@ export class World {
   private particleReadAt = -1;
   private pendingDistances: DistanceConstraints[] = [];
   private readonly distances = new Set<DistanceConstraints>();
+  private pendingBends: BendingElements[] = [];
+  private readonly bends = new Set<BendingElements>();
   private pendingAttachments: Attachment[] = [];
   private readonly attachments = new Set<Attachment>();
   /** Pin attachments held (placed or pending). */
@@ -2558,6 +2561,7 @@ export class World {
     set.frozen = { positions: this.particleState(set, 'positions'), velocities: this.particleState(set, 'velocities') };
     const touches = (e: PlacedEnd) => 'set' in e && e.set === set;
     for (const d of [...this.distances, ...this.pendingDistances]) if (d.ends.some(([a, b]) => touches(a) || touches(b))) d.remove();
+    for (const b of [...this.bends, ...this.pendingBends]) if (b.set === set) b.remove();
     for (const a of [...this.attachments, ...this.pendingAttachments]) if (a.set === set) a.remove();
     set.markRemoved();
     this.liveSets.delete(set);
@@ -2627,6 +2631,75 @@ export class World {
     const constraints = new DistanceConstraints(this, ends, stiffness, rest, strainLimit);
     this.pendingDistances.push(constraints);
     return constraints;
+  }
+
+  /**
+   * Bending elements (2026-12-03, STE-3653 D3-4, docs/CLOTH_DESIGN.md §1.3): one per hinge of a
+   * triangle mesh on `set`, four particle indices each (flat, or [i, j, k, l] each): the shared edge
+   * i–j, then the vertices k and l opposite it (ClothTopology.hinges' order). Each resists folding
+   * about its edge with energy ½ k c |s|² (Bergou et al. 2006's quadratic bending), its weights taken
+   * from where the particles are now (as the World knows them). The rest shape is flat: an element
+   * added on a folded hinge pulls it flat (no curved rest yet). Opt-in: the World compiles the
+   * bending variant of its solve, particle and topology modules at the first call. Placed at the
+   * next step. Measured on the M4 Max only
+   * (docs/FINDINGS.md, STE-3653 D3-4).
+   */
+  addBending(set: ParticleSet, quads: ArrayLike<number> | readonly (readonly [number, number, number, number])[], options: BendingOptions): BendingElements {
+    const what = 'addBending';
+    this.assertLive(what);
+    if (!this.maxParticles) throw new Error(`World.${what}: this World has no particle region: create it with maxParticles`);
+    if (!(set instanceof ParticleSet)) throw new TypeError(`${what}: set is a ParticleSet`);
+    const flat: number[] = [];
+    if (quads == null || typeof quads.length !== 'number') throw new TypeError(`${what}: quads are particle indices, [i, j, k, l] each or flat`);
+    for (let n = 0; n < quads.length; n++) {
+      const item = quads[n];
+      if (typeof item === 'number') flat.push(item);
+      else if (Array.isArray(item) && item.length === 4) flat.push(...(item as number[]));
+      else throw new TypeError(`${what}: quads are particle indices, [i, j, k, l] each or flat`);
+    }
+    if (!flat.length || flat.length % 4) throw new RangeError(`${what}: at least one element, four indices each`);
+    const stiffness = options?.stiffness;
+    if (typeof stiffness !== 'number' || !(stiffness > 0) || !Number.isFinite(Math.fround(stiffness))) throw new RangeError(`${what}: stiffness is finite and above 0 (N·m), not ${String(stiffness)}`);
+    for (const i of flat) this.checkParticle(set, i, what);
+    const positions = this.particleState(set, 'positions');
+    const at = (i: number) => positions.subarray(3 * i, 3 * i + 3);
+    const count = flat.length / 4;
+    const K = new Float32Array(4 * count);
+    const c = new Float32Array(count);
+    for (let e = 0; e < count; e++) {
+      const q = flat.slice(4 * e, 4 * e + 4);
+      if (new Set(q).size !== 4) throw new Error(`${what}: element ${e}: four different particles`);
+      let w: { K: Float64Array; c: number };
+      try {
+        w = QuadraticBending.weights(at(q[0]), at(q[1]), at(q[2]), at(q[3]));
+      } catch {
+        throw new Error(`${what}: element ${e}: a degenerate triangle (area below 1e-9 of its longest edge squared)`);
+      }
+      K.set(w.K, 4 * e);
+      c[e] = w.c;
+      if (!K.subarray(4 * e, 4 * e + 4).every(Number.isFinite) || !Number.isFinite(c[e])) throw new Error(`${what}: element ${e}: its weights are not finite in f32`);
+    }
+    // The variant now, so a World that cannot hold bending says so at the call
+    this.solver.enableBending();
+    const bending = new BendingElements(this, set, Uint32Array.from(flat), K, c, stiffness);
+    this.pendingBends.push(bending);
+    return bending;
+  }
+
+  /** @internal BendingElements.setEnabled. */
+  enableBending(bending: BendingElements, on: boolean): void {
+    this.assertLive('BendingElements.setEnabled');
+    if (!bending.holding || bending.world !== this) throw new Error('BendingElements.setEnabled: they were removed');
+    bending.setOn(on);
+    if (bending.slots.length) this.solver.setBendStiffness(bending.slots, on ? bending.stiffness : 0);
+  }
+
+  /** @internal BendingElements.remove. */
+  removeBending(bending: BendingElements): void {
+    this.assertLive('BendingElements.remove');
+    bending.markRemoved();
+    this.pendingBends = this.pendingBends.filter((b) => b !== bending);
+    if (this.bends.delete(bending)) this.solver.releaseJoints(bending.slots);
   }
 
   /** An end checked and copied. */
@@ -3094,6 +3167,20 @@ export class World {
         d.slots = this.solver.appendDistances(specs);
         this.distances.add(d);
         if (!d.enabled) this.solver.setDistanceStiffness(d.slots, 0);
+      }
+    }
+    if (this.pendingBends.length) {
+      const pending = this.pendingBends;
+      this.pendingBends = [];
+      for (const b of pending) {
+        const specs = Array.from({ length: b.count }, (_, e) => ({
+          x: Array.from(b.quads.subarray(4 * e, 4 * e + 4), (i) => slot(b.set, i)),
+          K: b.K.subarray(4 * e, 4 * e + 4),
+          c: b.c[e],
+          stiffness: b.enabled ? b.stiffness : 0,
+        }));
+        b.slots = this.solver.appendBends(specs);
+        this.bends.add(b);
       }
     }
     if (this.pendingAttachments.length) {
@@ -3880,6 +3967,7 @@ export class World {
     this.worldJoints.clear();
     this.worldRetargets.clear();
     this.pendingDistances = [];
+    this.pendingBends = [];
     this.pendingAttachments = [];
     this.particleWrites.clear();
     this.targetWrites.clear();

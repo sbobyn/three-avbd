@@ -284,6 +284,31 @@ export const J_ST_FRAME = J_REST_START;
 export const J_ST_TOUCH = J_C0_LIN + 3;
 
 /**
+ * Quadratic bending (STE-3653, D3-3/D3-4, docs/CLOTH_DESIGN.md §1.3; ../ref/bending.ts
+ * QuadraticBending; ./wgsl-bending.ts): one element per interior edge (a hinge) of a triangle mesh,
+ * on four particles x0, x1 (the edge) and x2, x3 (the vertices opposite it), with energy
+ * E = ½ k c |s|², s = Σ K_l x_l (Bergou et al. 2006's discrete quadratic bending, flat rest). Its
+ * record is the Joint record:
+ * - info (T_BEND, x0, x1, 0): the first two endpoints as any element's
+ * - J_BEND_ENDS (restStart.x, .y): x2 and x3, the third and fourth endpoints, as floats of the slot
+ *   indices (exact below 2^24, checked on the host; a f32 lane read back as an integer, not bit
+ *   patterns, which a GPU may flush as denormals)
+ * - J_BEND_K (rA): the cotangent weights K0..K3 of the rest shape (Σ K_l = 0)
+ * - J_BEND_C (rB.x): c = 3 / (A0 + A1), the two triangles' rest areas
+ * - J_BEND_PENALTY (penLin.x): the penalty, ramped to J_BEND_STIFFNESS (penLin.w, k in N·m; 0: off)
+ *   with no λ (Eq. 16), as a finite distance element's; its row is C = √c·s (|C| for the ramp)
+ * Every other word is 0. Only particles: the element is in the particle primal alone. A solver
+ * holding one compiles the bending variants of the solve, particle and topology modules (four
+ * endpoints a record, the adjacency sized for four a joint slot).
+ */
+export const T_BEND = 6;
+export const J_BEND_PENALTY = J_PEN_LIN;
+export const J_BEND_STIFFNESS = J_PEN_LIN + 3;
+export const J_BEND_K = J_RA;
+export const J_BEND_C = J_RB;
+export const J_BEND_ENDS = J_REST_START;
+
+/**
  * Kinematic targets (docs/DEFORMABLES_DESIGN.md §4, D1-6): one 16-float record per target, written
  * from outside the solver (GpuSolver3D.writeTargets, or a pass of the application's own on
  * buffers().targets) and read on the GPU only by applyTargets (./wgsl-targets.ts), before the

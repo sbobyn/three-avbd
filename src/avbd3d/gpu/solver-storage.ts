@@ -78,6 +78,8 @@ export class SolverStorage3D {
   targetBuffer: GPUBuffer | null = null;
   /** Link records the link buffer holds; doubled as links are added (allocateTargetLinks). */
   targetLinkCapacity = 0;
+  /** Adjacency entries a joint slot may make: 4 once the solver holds bending elements (GpuSolver3D.enableBending). */
+  jointArity = 2;
   targetLinkBuffer: GPUBuffer | null = null;
 
   /**
@@ -156,6 +158,8 @@ export class SolverStorage3D {
       ...(this.particleCapacity > 0 ? { particles: this.particleCapacity } : {}),
       // (Only with targets: a solver without them has the capacities it had before targets)
       ...(this.targetCapacity > 0 ? { targets: this.targetCapacity, targetLinks: this.targetLinkCapacity } : {}),
+      // (Only with bending elements: a solver without them has the adjacency it had before)
+      ...(this.jointArity !== 2 ? { jointArity: this.jointArity } : {}),
     };
   }
 
