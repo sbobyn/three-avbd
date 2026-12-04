@@ -1165,6 +1165,8 @@ preparation API also include the reference utilities they depend on.
   spec API: `validateSceneSpec`, `sceneSpecToJSON`, `sceneSpecFromJSON`, `sceneHash`,
   `sceneSpecVersion`, `SCENE_SPEC_VERSION*` and the spec and loader types (see "Loading a scene"); slice 2
   adds `world.describe()`, `World.DescribeError` and the `DescribeOptions` and `DescribeGap` types.
+  STE-3733 slice 1 (2026-12-04, additive) adds `SCENE_SPEC_VERSION_WORLD` (4) and the `SwingTwistSpec`
+  type (see "Scene spec version 4").
 - **`three-avbd/advanced`**: the escape hatch. It exports `GpuSolver3D` (with the reference
   `Solver`, `Rigid` and `sphere` it's seeded from), the body and joint buffer layout, the contact and manifold record layout and the counters, hull shapes (`hull`, `convexHull`, `hullFromTriangles`), a decoder for a joint read back (`decodeJoint`), and the device and buffers of a `World`, for people writing their own compute
   passes over the bodies (the voxel city's blast shader). No stability promise in 0.x.
@@ -4311,7 +4313,9 @@ const again = await World.load(spec, { device, dt }); // starts afresh where the
   standing forces, impulses not yet applied, `moveTo`; `breakTorque`, `yieldTorque`, swing-twist limits,
   position motors, a fixed joint that has yielded; distance constraints that are disabled, have a strain
   limit or damping, or have no particle end. The ranked list for a spec version 4 is in
-  [FINDINGS](FINDINGS.md) (2026-12-04, STE-3346).
+  [FINDINGS](FINDINGS.md) (2026-12-04, STE-3346). (Since STE-3733 slice 1, collision groups, gravity
+  scales, damping, `allowSleep` false, `breakTorque`, `yieldTorque`, swing-twist limits and position motors
+  are written as version 4 instead: see "Scene spec version 4".)
 - **Not described, by design:** World options (solver settings, `joints` tuning, `ccd`, sleep, storage)
   and observers (contact reporting, listeners). They are not part of a spec (decision of 2026-12-02); load
   with the same options.
@@ -4327,6 +4331,48 @@ const again = await World.load(spec, { device, dt }); // starts afresh where the
   device loss on Dawn, the World rebuilt from describe holds the last readback (positions and velocities
   exactly, rotations within 1.2e-7) and the one rebuilt from a checkpoint the saved state exactly
   (`tests-gpu/world-describe.gpu.test.ts`).
+
+### Scene spec version 4 (STE-3733 slice 1, 2026-12-04)
+
+Additive: no solver call, WGSL, buffer, default result or `src/avbd*/ref/` file changed, and no 2D spec code.
+Source: [`spec.ts`](../src/scene/spec.ts) (`SCENE_SPEC_VERSION_WORLD`, `worldFeatures`, `hasWorldFeatures`,
+`SwingTwistSpec`, the version 4 checks), [`world3d.ts`](../src/scene/world3d.ts) (the loader),
+[`describe.ts`](../src/lib/describe.ts), `Joint.swingAxisGiven` (internal) in [`world.ts`](../src/lib/world.ts),
+`referenceUnsupported` in [`reference3d.ts`](../src/scene/reference3d.ts) and the Rapier backend in
+[`backend.ts`](../src/harness/backend.ts); branch `ste-3733-spec-v4` from `main` at `ea46e4c`. The format is
+[SCENE_SPEC](SCENE_SPEC.md#version-4-world-body-and-joint-options-2026-12-04-ste-3733-slice-1).
+
+```
+World options                      spec version 4 field                World.load / describe
+BodyOptions.group, collidesWith -> bodies[].group, collidesWith     both (u32 words: describe writes x >>> 0)
+BodyOptions.gravityScale        -> bodies[].gravityScale             both
+BodyOptions.damping             -> bodies[].damping                  both
+Body.allowSleep = false         -> bodies[].allowSleep: false        both (set after the body is added)
+JointOptions.breakTorque        -> fractureTorque (joint, hinge)     both
+JointOptions.yieldTorque        -> yieldTorque (fixed joint)         both
+JointOptions.swingTwist         -> swingTwist (ball joint), rest     both (swingAxisA as given)
+HingePositionMotor              -> hinge motor { type: 'position' }  both (refused past ±π by describe)
+```
+
+- **Load and describe:** `World.load` passes each field to the World option of the same meaning; `describe`
+  writes each only when it is not the default, so a World without them describes at the version it did.
+  `World.load` refuses a version this build does not read by name (`version 5 (this build reads 1, 2, 3 and
+  4)`). The reference, `avbd-gpu-3d` and Rapier backends refuse version 4 features, naming them.
+- **Round trips, exactly:** describe writes axes and rests settled under the World's division by their
+  length (a value alternating between two bit patterns is written as the lesser), and a swing-twist joint's
+  swing axis as it was given (`Joint.swingAxisGiven`, internal; absent when none was), since
+  `swingTwist.swingAxisA` is the frame's y read back and moves by a bit on every pass. A hinge with a position
+  motor that has turned past ±π is a gap: a loaded hinge starts within a half turn of its angle-0 pose.
+- **Tests:** `tests/scene-spec-v4.test.ts` (version rules; every registered scene and the version 3 example
+  keep their version, bytes and hash; JSON and hash; validation of each field; the backends' refusals).
+  `tests/world-describe-v4.test.ts` (fake device: each field described only off its default; describe →
+  load → describe the same document with oblique axes; a loaded version 4 World writes the same device
+  records in the same order as the World by hand over 3 steps; the turned hinge refused).
+  `tests-gpu/world-load-v4.gpu.test.ts`: an 11-body scene with every field, loaded from JSON in a World with
+  `sleep`, equals the same World written call by call bit for bit after 720 steps on Dawn (M4 Max); six
+  bodies sleep and the capsule with `allowSleep: false` does not.
+- **Not yet:** gravity off the up axis (pending the up-axis decision), static meshes, heightfields and
+  compounds (a geometry-reference design comes first).
 
 ### Save and restore (L2 slice 1, 2026-12-04, STE-3347)
 

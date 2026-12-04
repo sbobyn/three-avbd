@@ -2,6 +2,54 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — Scene spec version 4 takes the World's body and joint options; gravity off z waits on the up axis, which the spec reaches beyond its gravity vector (STE-3733 slice 1)
+
+Source: branch `ste-3733-spec-v4` from `main` at `ea46e4c`. Measured by the tests named below, on the fake
+device (CPU) and on Dawn (`apple · metal-3`), M4 Max. Nothing here is for the M1 or the GTX 1080, and no
+timings were taken.
+
+**What version 4 holds.** A body's collision groups, gravity scale, damping and `allowSleep: false`; a joint's
+torque thresholds (`fractureTorque`, `yieldTorque`) and swing-twist limits; hinge position motors (items 2, 4,
+5 and 7 of the ranked list below). Every registered scene (57, all version 1) and the version 3 example
+document keep their version, bytes and hash under the new writer; the 57 pinned hashes are unchanged.
+
+**What was checked.**
+- describe → `World.load` → describe gives the same document with every field, oblique axes included
+  (`tests/world-describe-v4.test.ts`).
+- On the fake device, a World loaded from a version 4 spec writes the same buffer records, byte for byte
+  and in order, as the World written by hand: 15 writes over 3 steps.
+- On Dawn (`tests-gpu/world-load-v4.gpu.test.ts`), an 11-body scene with every field, in a World with
+  `sleep`, steps bit for bit as the World by hand for 720 steps. Six bodies sleep there; the capsule with
+  `allowSleep: false` stays awake. Without that field (a one-off run of the same test), it sleeps by step 720.
+
+**Two round-trip traps, both fixed in describe.**
+- **Normalization cycles.** Dividing a vector by its length can alternate between two bit patterns
+  (A gives B, B gives A). A turn of 0.2 rad about z did this, as a capsule's rotation and as the rests of
+  the hinges on it: describe wrote A, the load stored B, and the next describe wrote B. describe now applies the World's normalization until a value
+  repeats and writes the lesser of the cycle, so a load of it describes back to it. Body rotations and
+  joint axes go through the same step.
+- **Swing axes.** `Joint.swingTwist.swingAxisA` is the joint frame's y read back through the quaternion.
+  Feeding it back as the given axis does not settle: its near-zero component drifted about 3.5e-18 a pass
+  for at least 32 passes. The joint now keeps the axis it was given (`swingAxisGiven`, internal), and describe
+  writes that, or nothing when none was given. The load then makes the same frame.
+
+**Gravity off z is not in it: the up axis reaches past the gravity vector.** Found in the source at
+`ea46e4c`:
+- The CPU reference solver has a scalar gravity along z (`ref/solver.ts`: `gravity`, `inertialLin[2]`, the
+  adaptive weight's `accel[2]`).
+- The GPU solver keeps an `up` vector beside the gravity size (`GpuParams3D.up`; default `[0, 1, 0]`, and
+  `REF_UP` when seeded from the reference). The integration, the adaptive gravity weight and CCD use it,
+  and so do aero gusts' frame and the optional up-aware contact basis (off). Setting a World's gravity to
+  zero keeps the previous `up`, so a zero-gravity World's aero frame depends on what its gravity was.
+- The World takes any gravity vector; its default is `[0, -9.81, 0]` (y-up).
+- World heightfields are y-up in their own frame (rows along z, columns along x, heights along +y) and are
+  placed by the body's rotation. That is a shape frame, the same whatever gravity is.
+- The spec writes `up: 'z'` and a scalar `gravity`. The Rapier backend refuses `up` other than `'z'`. The
+  comparison scenes, their cameras and the collapse building document (`"up": "z"`) are z-up.
+
+A spec gravity vector therefore needs a decision on what `up` means in a version 4 document, and which
+loaders refuse a vector off z. That decision is the lead's.
+
 ## 2026-12-04 — Native hulls beside compounds: collided as hull pieces, bit-identical to one-part compounds, 6-14% slower in a pile (STE-3343 WC-10)
 
 World no longer refuses native hull bodies and compounds together. Measured on the M4 Max only (Dawn/Metal), branch
