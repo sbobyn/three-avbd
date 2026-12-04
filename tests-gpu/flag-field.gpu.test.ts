@@ -4,14 +4,14 @@
 // Near the origin (the largest field is 64 m across; STE-3701 covers f32 far from it).
 //
 // Bounds stated before measuring:
-// - At the page's starting count and wind, 10 s: every particle finite at every read (every 0.5 s), no
+// - At the page's starting count and wind, 10 s (3 s since 2026-12-04, below): every particle finite at every read (every 0.5 s), no
 //   overflow, the largest stretch-edge strain at most 3% (the 2% limit plus tests-gpu/aero.gpu.test.ts's
 //   1% allowance), and the flags blown downwind: from 2 s, the mean over flags of each flag's centroid
 //   from its pole along the wind's heading at least 0.36 m (0.8 of the 0.48 m it starts at). Read after
 //   the first run: this bound is weak. A flag pinned along its whole hoist is stiff in its own plane and
 //   droops only by folding out of it, so the flags held 0.479 m at every wind and count; the wind's
 //   effect is shown against a still-air control in tests-gpu/aero.gpu.test.ts, not here.
-// - The same count at the wind slider's largest (20 m/s), 5 s: finite, no overflow, strain at most 3%.
+// - The same count at the wind slider's largest (20 m/s), 5 s (3 s since 2026-12-04): finite, no overflow, strain at most 3%.
 // - At the count slider's largest, 2 s: finite, no overflow, strain at most 3%.
 // Step time is reported (M4 Max, wall clock, shared GPU), not bounded.
 //
@@ -23,6 +23,11 @@
 // 0.95%, 2.64% and 1.57%. Now bounded apart, each at its measured value plus about 10%: release (the
 // first second) ≤ 2.95%, 5.3% and 3.95%; after ≤ 1.05%, 2.9% and 1.75%. Step time is then taken
 // over TIMED more steps, unread.
+//
+// Shortened 2026-12-04 to keep the test under 30 s alone: the 16-flag runs went from 10 s (9 m/s) and
+// 5 s (20 m/s) to 3 s each. Read every step, both peak after the release in their second second (steps
+// 142 and 156) and stay lower afterwards: by second, 2.68 / 0.95 / 0.27 / 0.32 / 0.25 ... 0.21% at
+// 9 m/s and 4.83 / 2.64 / 1.66 / 0.38 / 0.22% at 20 m/s. So 3 s holds both peaks; the bounds are unchanged.
 
 import assert from 'node:assert/strict';
 import { buildFlagField, COUNTS, FLAG, type FlagField, WIND, windVelocity, worldOptions } from '../examples/flag-field-scene.ts';
@@ -30,7 +35,7 @@ import { World } from '../src/lib/index.ts';
 import { gpuTest } from './device.ts';
 
 const AWAIT = 10; // steps submitted between waits for the GPU
-const TIMED = 120; // steps after the measured ones, timed
+const TIMED = 60; // steps after the measured ones, timed (120 before 2026-12-04)
 
 /** Squared rest lengths of each field's edges, computed once (the strain is read every step). */
 const rests = new WeakMap<FlagField, Float64Array>();
@@ -116,7 +121,7 @@ async function run(device: GPUDevice, count: number, seconds: number, speed: num
 
 gpuTest(`flag field: ${COUNTS.start} flags (the page's start) and ${COUNTS.max.toLocaleString('en-US')} (its largest) in gusty wind stay finite, blow downwind, and their strain, read every step, peaks on release and holds after`, async (device) => {
   // [count, seconds, wind, release bound, after bound]: each the measured value plus about 10%
-  for (const [count, seconds, speed, release, after] of [[COUNTS.start, 10, WIND.speed, 0.0295, 0.0105], [COUNTS.start, 5, WIND.max, 0.053, 0.029], [COUNTS.max, 2, WIND.speed, 0.0395, 0.0175]] as const) {
+  for (const [count, seconds, speed, release, after] of [[COUNTS.start, 3, WIND.speed, 0.0295, 0.0105], [COUNTS.start, 3, WIND.max, 0.053, 0.029], [COUNTS.max, 2, WIND.speed, 0.0395, 0.0175]] as const) {
     const s = await run(device, count, seconds, speed);
     const { particles, triangles } = s.field.counts;
     console.log(`flag field ${count} flags (${particles.toLocaleString('en-US')} particles, ${triangles.toLocaleString('en-US')} aero triangles), wind ${speed} m/s, ${seconds} s: finite ${s.finite}, overflow ${s.overflow}, largest edge strain every step ${(100 * s.strain.release).toFixed(2)}% in the first second, ${(100 * s.strain.after).toFixed(2)}% after; mean centroid ${s.blown.toFixed(3)} m downwind from 2 s, ${s.ms.toFixed(2)} ms a step over ${TIMED} more (with a wait for the GPU every ${AWAIT})`);

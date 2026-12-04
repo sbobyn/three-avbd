@@ -2,6 +2,35 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — The cape crowd's particles inside limbs at 1/60 come at full stride, not from the standing start; the flag field test shortened (STE-3653)
+
+Source: branch `ste-3653-flag-field-cost` from `main` at `b46c55f`. M4 Max, Node, Dawn; other agents' GPU suites and a
+100k-body script ran throughout, so no time below is from an idle GPU. Nothing here is for the M1 or the GTX 1080.
+
+- **1/60 contacts after the standing start (#207).** The cape crowd's gait sweep at 1/60 (4 figures, 2 s; not the
+  page's step) began to report particle centres inside limbs on some runs. A scratch run of the sweep's 1/60 cases,
+  read every frame, with no start (the old mid-stride build), `START` 0.5 s and 1 s, found the following. Every
+  inside sample comes after the figure is at full stride: frames 52 to 120 with no start, 70 to 113 with 0.5 s, and
+  82 to 119 with 1 s. None comes during the start (frames 1 to 30, or 1 to 60). The counts move between start lengths
+  without a trend. Without `s`: pace 1 gives 0, 9 and 1 inside; pace 1.5 gives 110, 36 and 54; pace 2 gives 631, 42
+  and 50. With `s`, pace 2 gives 1, 7 and 7. Pace 0.5 without `s` was clean at 0 s and 0.5 s and had 6 at 1 s. The old
+  every-2-frames sampling caught about half of the every-frame counts at every start length, so it did not hide them.
+  This is the existing 1/60 behaviour at full stride, recorded in the cape crowd entry before any start (57 and 319
+  inside at 1.5 and 2 times the run). Which runs show it depends on where the chaotic trajectories land, and a longer
+  start does not help. `START` stays 0.5 s. At the page's 1/120 with `s` no run has a centre inside.
+- **Flag field test cost.** Read every step, both 16-flag runs peak after their release in their second second
+  (steps 142 and 156). Largest strain by second: 2.68 / 0.95 / 0.27 / 0.32 / 0.25 … 0.21% at 9 m/s, and
+  4.83 / 2.64 / 1.66 / 0.38 / 0.22% at 20 m/s. So they now run 3 s each, not 10 s and 5 s, with the same peaks and
+  bounds. The timed tail is 60 steps (was 120). Most of the remaining time is the 1,024-flag case. Its per-step read
+  copies the whole particle region back (180,224 particles), and the public `World` has no way to read less, or to
+  reduce strain on the GPU, that still sees every step. Times measured, all contended:
+  - with 3 other GPU processes: 35.5 s (16-flag steps at 6.9 ms against 2.9 ms alone);
+  - in a full concurrent suite plus the 100k-body script: 87.8 s.
+
+  The every-step form took 34 s when run on its own (#207). Taking off the 1,080 read steps and the 60 timed steps
+  removed here gives an estimate of about 27 s alone. That is an estimate, not a measurement; it should be timed when
+  the GPU is idle.
+
 ## 2026-12-04 — Crowds built in mid-stride started with limbs through their garments; they now start standing. Flag field and garment crowd strain read every step (STE-3653)
 
 Source: branch `ste-3653-sampled-strain` from `main` at `d0d798d`, merged with `3d64f44`. Measured with
