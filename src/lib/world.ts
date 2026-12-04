@@ -138,12 +138,17 @@ export interface WorldOptions {
    * solved with the records that fit, so bodies can sink into or pass through each other until
    * storage grows, and contactStorage counts nothing (overflowSteps and heldSteps are null).
    * Storage is still sized from the bodies added and grown from readbacks either way.
-   * 'rewind' (opt-in, 2026-12-04, STE-3729; adaptive storage, not with sleep): a held step also gives
-   * back the colours and contacts it left for the next step, so a run with held steps repeats bit for
-   * bit (under true, which records fit a held step depends on thread timing, and the run diverges
-   * from it on). Its counters report last step's contact counts.
+   * 'rewind' (the default on adaptive storage without sleep since 2026-12-04, lead decision, STE-3729):
+   * a held step also gives back the colours and contacts it left for the next step, so a run with held
+   * steps repeats bit for bit, and a held step's contact penalties and λ do not carry over (under
+   * 'hold', which records fit a held step depends on thread timing, the run diverges from it on, and
+   * in rare runs the penalties held steps ramp throw bodies out: docs/FINDINGS.md 2026-12-04). Its
+   * counters report the held step's contact counts where they are exact and a bound otherwise.
+   * Refused with fixed storage; with sleep only when asked for. 'hold': the guard as it was before
+   * (bodies and joints restored only); the default with sleep;
+   * on fixed storage it counts, as true does. true: the default for the World's storage and sleep.
    */
-  contactOverflowGuard?: boolean | 'rewind';
+  contactOverflowGuard?: boolean | 'hold' | 'rewind';
   /**
    * Opt-in joint tuning (STE-3697; absent: the World compiles exactly what it did). `alpha` in
    * [0, 1]: the error correction of joints and hinges (their limits and motors too) apart from
@@ -1633,7 +1638,8 @@ export class World {
       bodyBuffer: buffer, bodyCapacity: bodySlots(options.maxBodies, this.maxParticles), ...(fixed ? { fixed } : {}),
       ...(perBody ? { capacity: perBody } : {}),
       // An overflowing step is never silent: adaptive storage holds it until storage grows, fixed counts it (STE-3695)
-      ...(options.contactOverflowGuard === false ? {} : { overflowGuard: fixed ? 'count' as const : options.contactOverflowGuard === 'rewind' ? 'rewind' as const : 'hold' as const }),
+      // 'rewind' by default without sleep (2026-12-04, lead decision, STE-3729); a sleep World keeps 'hold'
+      ...(options.contactOverflowGuard === false ? {} : { overflowGuard: fixed ? 'count' as const : options.contactOverflowGuard === 'rewind' || (options.contactOverflowGuard !== 'hold' && sleep === null) ? 'rewind' as const : 'hold' as const }),
       ...(this.maxParticles > 0 ? { maxParticles: this.maxParticles, distanceElements: true } : {}),
       ...(this.maxTargets > 0 ? { maxTargets: this.maxTargets } : {}),
       // A World made with sleep defaults to the direct primal (2026-12-04, lead decision; bit-identical, and
@@ -1767,7 +1773,7 @@ export class World {
         if (v !== undefined && typeof v !== 'boolean') throw new Error(`World.create: dispatch.${key} must be boolean`);
       }
     }
-    if (options.contactOverflowGuard !== undefined && typeof options.contactOverflowGuard !== 'boolean' && options.contactOverflowGuard !== 'rewind') throw new TypeError(`World.create: contactOverflowGuard must be true or false (or 'rewind'), not ${String(options.contactOverflowGuard)}`);
+    if (options.contactOverflowGuard !== undefined && typeof options.contactOverflowGuard !== 'boolean' && options.contactOverflowGuard !== 'hold' && options.contactOverflowGuard !== 'rewind') throw new TypeError(`World.create: contactOverflowGuard must be true or false (or 'hold' or 'rewind'), not ${String(options.contactOverflowGuard)}`);
     if (options.contactOverflowGuard === 'rewind' && growth === 'fixed') throw new Error("World.create: contactOverflowGuard 'rewind' needs adaptive storage (fixed storage counts an overflowing step and never holds it)");
     if (options.bodyFrameInertia !== undefined && typeof options.bodyFrameInertia !== 'boolean') throw new TypeError(`World.create: bodyFrameInertia must be true or false, not ${String(options.bodyFrameInertia)}`);
     if (options.hullVertexContacts !== undefined && typeof options.hullVertexContacts !== 'boolean') throw new TypeError(`World.create: hullVertexContacts must be true or false, not ${String(options.hullVertexContacts)}`);

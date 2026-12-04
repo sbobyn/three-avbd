@@ -196,19 +196,34 @@ const DEFAULT_FINGERPRINTS: Record<string, [string, number]> = {
   solver: ['7f5c3650ef72340db428e082d7621694a8a72a1df7f9618ea749afbde2f704f7', 1285],
 };
 
+/**
+ * 2026-12-04, lead-authorised: overflow guard 'rewind' by default (adaptive storage without sleep), STE-3729. The
+ * Worlds' MAIN_FINGERPRINTS and DEFAULT_FINGERPRINTS are now those of its opt-out (HOLD, asserted to reproduce them
+ * exactly); these are the default Worlds', whose guard also rewinds colours and contacts (fixed storage counts as
+ * before, and a GpuSolver3D has no guard unless asked: their pins are unchanged).
+ */
+const HOLD = { contactOverflowGuard: 'hold' } as const;
+const REWIND_FINGERPRINTS: Record<string, [string, number]> = {
+  'joints and capsule, 8 storage buffers': ['ab68357274e01c442d61760ed1439083d8055f1e81189fd6b8c53b408237d5fc', 2672],
+  'joint tuning and native hull, fixed storage, 9 storage buffers': ['1cec627c58b344d1cea6f039b69c5c5ad1b562097b60aeebaaac5326f6d8c971', 2579],
+  'particles and direct primal, 8 storage buffers': ['3671710cbe0fac691c73c8ea8d7318492b23eb4a277ae602a5263da4a0b60dd4', 4331],
+};
+
 const fingerprint = (log: string[]): [string, number] => [sha(log.join('\n')), log.length];
 
 test('without bodyFrameInertia (absent or false) a World and a GpuSolver3D do exactly what origin/main did', async () => {
   for (const [name, [storage, defaults]] of Object.entries(WORLDS)) {
-    const extra = { ...defaults, ...OPT_OUT };
+    const extra = { ...defaults, ...OPT_OUT, ...HOLD };
     const { log, modules } = await world(storage, extra);
     assert.deepEqual((await world(storage, extra)).log, log, `${name}: deterministic`);
     assert.deepEqual(fingerprint(log), MAIN_FINGERPRINTS[name], name);
     assert.deepEqual(fingerprint((await world(storage, { ...extra, bodyFrameInertia: false })).log), MAIN_FINGERPRINTS[name], `${name}, false`);
     assert.ok(!modules.some((code) => code.includes('worldInertia')), `${name}: no body-frame inertia code`);
+    assert.deepEqual(fingerprint((await world(storage, { ...defaults, ...HOLD })).log), DEFAULT_FINGERPRINTS[name], `${name}, hold`);
+    assert.deepEqual(fingerprint((await world(storage, { ...defaults, ...HOLD, bodyFrameInertia: false })).log), DEFAULT_FINGERPRINTS[name], `${name}, hold, false`);
     const { log: plain, modules: plainModules } = await world(storage, defaults);
-    assert.deepEqual(fingerprint(plain), DEFAULT_FINGERPRINTS[name], `${name}, default`);
-    assert.deepEqual(fingerprint((await world(storage, { ...defaults, bodyFrameInertia: false })).log), DEFAULT_FINGERPRINTS[name], `${name}, default, false`);
+    assert.deepEqual(fingerprint(plain), REWIND_FINGERPRINTS[name], `${name}, default`);
+    assert.deepEqual(fingerprint((await world(storage, { ...defaults, bodyFrameInertia: false })).log), REWIND_FINGERPRINTS[name], `${name}, default, false`);
     assert.ok(!plainModules.some((code) => code.includes('worldInertia')), `${name}, default: no body-frame inertia code`);
   }
   assert.deepEqual(fingerprint(solverLog(undefined, OPT_OUT).log), MAIN_FINGERPRINTS.solver);

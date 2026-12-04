@@ -147,6 +147,19 @@ const DEFAULT_FINGERPRINTS: Record<string, [string, number]> = {
   particles: ['d5916b73f9984efd286a99a3a6d32a3bb67ea93f660bcedb9c6b693966dea607', 7399],
 };
 
+/**
+ * 2026-12-04, lead-authorised: overflow guard 'rewind' by default (adaptive storage without sleep), STE-3729.
+ * GUARDED_FINGERPRINTS and DEFAULT_FINGERPRINTS (and the particle World's guarded value below) are now those of its
+ * opt-out (HOLD, asserted to reproduce them exactly); these are the default World's, whose guard also rewinds colours
+ * and contacts (fixed storage counts as before: its pin is unchanged).
+ */
+const HOLD = { contactOverflowGuard: 'hold' } as const;
+const REWIND_FINGERPRINTS: Record<string, [string, number]> = {
+  adaptive: ['f1f0998af5b4983268e91f98030c8cea1dd6b86f87ee2b848ad7017df57fea7c', 2795],
+  fixed: ['19c3d0b1f96d57a483da943ebc480aab250d912f1468dcf4a853b7294660f620', 2681],
+  particles: ['e08f955805ba6671cbb288435ff07a210dc28df469ef50d7e14308b30a987365', 7443],
+};
+
 test('a World without particles or targets makes, writes, compiles and dispatches what origin/main did', async () => {
   for (const [name, storage] of [['adaptive', {}], ['fixed', { storage: FIXED }]] as const) {
     // Without the overflow guard: origin/main's log exactly
@@ -155,15 +168,18 @@ test('a World without particles or targets makes, writes, compiles and dispatche
     assert.deepEqual(await rigidWorld(off), log, `${name}: deterministic`);
     assert.deepEqual([sha(log.join('\n')), log.length], MAIN_FINGERPRINTS[name], name);
     assert.deepEqual(await rigidWorld({ ...off, maxParticles: 0, maxTargets: 0 }), log, `${name}: maxParticles and maxTargets 0 are their absence`);
-    // The default World: the same, with the guard
-    const guarded = await rigidWorld({ ...storage, ...OPT_OUT });
-    assert.deepEqual(await rigidWorld({ ...storage, ...OPT_OUT }), guarded, `${name}, guarded: deterministic`);
+    // The guard holding (the default before 2026-12-04): the same, with the guard
+    const guarded = await rigidWorld({ ...storage, ...OPT_OUT, ...HOLD });
+    assert.deepEqual(await rigidWorld({ ...storage, ...OPT_OUT, ...HOLD }), guarded, `${name}, guarded: deterministic`);
     assert.deepEqual([sha(guarded.join('\n')), guarded.length], GUARDED_FINGERPRINTS[name], `${name}, guarded`);
-    assert.deepEqual(await rigidWorld({ ...storage, ...OPT_OUT, maxParticles: 0, maxTargets: 0 }), guarded, `${name}, guarded: maxParticles and maxTargets 0 are their absence`);
-    // The default World: the same, with the update guard too
+    assert.deepEqual(await rigidWorld({ ...storage, ...OPT_OUT, ...HOLD, maxParticles: 0, maxTargets: 0 }), guarded, `${name}, guarded: maxParticles and maxTargets 0 are their absence`);
+    // The same, with the update guard too
+    const held = await rigidWorld({ ...storage, ...HOLD });
+    assert.deepEqual([sha(held.join('\n')), held.length], DEFAULT_FINGERPRINTS[name], `${name}, hold`);
+    // The default World: the same, with the guard rewinding
     const plain = await rigidWorld(storage);
     assert.deepEqual(await rigidWorld(storage), plain, `${name}, default: deterministic`);
-    assert.deepEqual([sha(plain.join('\n')), plain.length], DEFAULT_FINGERPRINTS[name], `${name}, default`);
+    assert.deepEqual([sha(plain.join('\n')), plain.length], REWIND_FINGERPRINTS[name], `${name}, default`);
     assert.deepEqual(await rigidWorld({ ...storage, maxParticles: 0, maxTargets: 0 }), plain, `${name}, default: maxParticles and maxTargets 0 are their absence`);
   }
 });
@@ -352,13 +368,16 @@ test('a World with particles and targets but no pins makes, writes and dispatche
   assert.deepEqual([sha(log.join('\n')), log.length], ['14ac37f6dfb17bbea795e84a867e552c85d07979cabc204fe146fbf00dc435fa', 7244]);
   // 2026-12-03, STE-3695: the default World's log now includes the contact overflow guard; without
   // it (above) it still equals the origin/main baseline. Recorded on the STE-3695 branch.
-  const guarded = await particleWorld(undefined, OPT_OUT);
-  assert.deepEqual(await particleWorld(undefined, OPT_OUT), guarded, 'guarded: deterministic');
+  const guarded = await particleWorld(undefined, { ...OPT_OUT, ...HOLD });
+  assert.deepEqual(await particleWorld(undefined, { ...OPT_OUT, ...HOLD }), guarded, 'guarded: deterministic');
   assert.deepEqual([sha(guarded.join('\n')), guarded.length], ['e12e28d57b97a1dc0eff23f99d58280462215f0d3e49cfbbff00d6a8eb4448c9', 7399]);
-  // The default World (DEFAULT_FINGERPRINTS above): the same, with the update guard too
+  // With the update guard too (DEFAULT_FINGERPRINTS above), under the rewinding guard's opt-out
+  const held = await particleWorld(undefined, HOLD);
+  assert.deepEqual([sha(held.join('\n')), held.length], DEFAULT_FINGERPRINTS.particles);
+  // The default World (REWIND_FINGERPRINTS above): the same, with the guard rewinding
   const plain = await particleWorld();
   assert.deepEqual(await particleWorld(), plain, 'default: deterministic');
-  assert.deepEqual([sha(plain.join('\n')), plain.length], DEFAULT_FINGERPRINTS.particles);
+  assert.deepEqual([sha(plain.join('\n')), plain.length], REWIND_FINGERPRINTS.particles);
 });
 
 /** The `w <label> @<offset> <bytes>` lines of the log for one buffer, as offsets and 32-bit words. */
