@@ -2,6 +2,72 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — The three-destruction collapse bench on our solver: the building does not stand for 1 s at 10 iterations (66 joints broken, 436 bodies down 0.5 m); it stands at 11; about 1,805 of 3,954 joints broken at 10 s against their 1,342 (STE-3664)
+
+Source: branch `ste-3664-collapse-bench` from `main` at `4341df1`, `scripts/collapse-bench.ts`. The scene is
+three-destruction's `bench/collapse-building.json` (sbobyn/three-destruction#171; read from their `main` at
+`6a9a074`, byte-identical to the merge `538d06a`; not copied here). Their `docs/bench-scene.md` gives the
+impulse formula. The file is in kg, N and m, z up. An impulse's `point` is a fixed world point from the rest
+pose, used as that world point at its step. Dawn (`apple · metal-3`),
+M4 Max. Nothing here is for the M1 or the GTX 1080.
+
+- Scene: one six-storey building, z up, dt 1/60, 600 steps.
+  - 1,909 bodies (1 fixed), of which 54 are hulls in 4 shapes.
+  - 3,954 ball joints with `fracture`.
+  - 48 impulses, the first after 1 s.
+- Mapping. Nothing was refused; nothing was mapped approximately except as listed.
+  - Hulls collide natively (`requireHulls`, `capabilities.hullCollisions` "native"), not as boxes.
+    Each uses the file's mass and principal inertia. A hull's points are already in its principal
+    frame, so it is placed with no centre or rotation offset.
+  - `fracture` becomes `breakForce` (N) and `fractureLinear` becomes `breakOnPull`, as the scene
+    loader maps them. A ball joint has no angular row, so it breaks on its pull only. Its
+    `torqueArm` is ignored: the World works out its own.
+  - Impulses use `applyImpulse(impulse, point)` (N·s at a world point) before step `step`.
+- Worked around: the World loader (`src/scene/world3d.ts`) refuses hull bodies.
+  - The script checks the rest of the file with `worldUnsupported` (hulls relabelled as boxes).
+  - It then makes the bodies itself in the loader's order, with `addHull`.
+  - Suggested follow-up: hulls in the World loader. That would change two refusal assertions,
+    `tests/scene-spec-v3.test.ts` and `tests-gpu/scene-spec-v3.gpu.test.ts`.
+- **At our defaults (10 iterations) the building does not stand.** At 1 s, before the first impulse:
+  - 66 joints broken; 436 bodies down 0.5 m or more (28 columns, 16 slabs, 70 walls, 304 crates,
+    18 cornices).
+  - Median drops: columns 9.3 cm, walls 17.4 cm, cornices 23.7 cm.
+  - The roof is at 18.726 m, from 19.075 m.
+  - Identical in two runs.
+  - Their engine let it fall too, with hard joints at 2 substeps × 7 iterations; the standing weight
+    goes through contact.
+- **The smallest setting that makes it stand: `iterations: 11`.** No default changed. At 1 s:
+  - 0 joints broken, 0 bodies down 0.5 m.
+  - Median settling: 6.0 cm for columns, slabs and crates; 11.4 cm for walls; 16.8 cm for cornices.
+  - Roof at 18.984 m.
+
+  The threshold is sharp, between 10 and 11. Other settings at 1 s:
+  - 12, 14, 16, 20 and 40 iterations stand (roof 18.98–19.00 m).
+  - At 10 iterations, the opt-in joint tuning of STE-3697 holds the bodies up but breaks joints:
+    - `alpha 0.9`: 9 joints broken, 0 bodies down;
+    - `loadPenalty 0.5`: 31 broken, 0 down;
+    - `alpha 0.9` with `loadPenalty 2`: 656 broken, 0 down.
+- Joints broken (theirs: 0 at 1 s, 1,342 at 10 s):
+
+  | Iterations | 1 s | 2 s | 3 s | 4 s | 10 s | Bodies down at 10 s | Roof at 10 s |
+  |---|---|---|---|---|---|---|---|
+  | 10 | 66 | 538 | 1,514 | 1,795 | 1,806 | 1,764 | 4.46 m |
+  | 11 | 0 | 314 | 1,358 | 1,780 | 1,805 | 1,757 | 4.74 m |
+
+  We break about a third more than they do. After the impulses the collapse runs to the ground
+  either way.
+- Step time, on a busy machine. A 90-minute wait for a GPU free of other agents' node jobs never
+  found one, and one other process ran above 20 % CPU throughout. So these are not quiet-GPU numbers:
+
+  | Iterations | Median (each step waited for) | p95 | Worst | First second median | Pipelined mean |
+  |---|---|---|---|---|---|
+  | 10 | 8.16 ms | 8.97 ms | 30.2 ms (step 180) | 5.86 ms | 6.18 ms |
+  | 11 | 8.10 ms | 8.79 ms | 36.4 ms (step 217) | 6.15 ms | 5.88 ms |
+
+  "Pipelined" waits every 10 steps. The worst steps fall after the first impulses, when contacts
+  grow. Earlier runs under heavier load gave medians of 8.8 and 9.4 ms.
+- Nothing went non-finite.
+
 ## 2026-12-04 — A particle contact margin: rigid bodies sit on cloth instead of half a radius into it; 0.1 of the radius meets the one-prop bound for the plate, not for smaller, heavier bases (STE-3723)
 
 Source: branch `ste-3723-particle-margin` from `main` at `3bea34a`. The option: `WorldOptions.particleMarginFraction`
