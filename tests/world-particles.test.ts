@@ -8,7 +8,10 @@
 //   - the particle region's slot allocation and the target records' reuse;
 //   - (D2-2, 2026-12-03) a World with particles and targets but no pins makes, writes and
 //     dispatches what origin/main (46a00a8) did apart from the targets module's text; batch
-//     attach; pins' mass writes, links and refusals.
+//     attach; pins' mass writes, links and refusals;
+//   - (STE-3690, 2026-12-03) the opt-in dispatch options: off they are their absence; directPrimal
+//     adds only its own modules and pipelines while no readback has given sizes (the fake device's
+//     maps never resolve); skipRigidPrimal leaves out only the rigid primal's encoding.
 // GPU behaviour is in tests-gpu/world-particles.gpu.test.ts and tests-gpu/world-pins.gpu.test.ts.
 
 import assert from 'node:assert/strict';
@@ -266,9 +269,9 @@ test('targets reuse freed records, are null when every record is in use, and ref
  * world-point attachments, a target's ordinary and teleporting sets, a drive, pin and unpin, and
  * removals, over adds, steps and updates.
  */
-async function particleWorld(): Promise<string[]> {
+async function particleWorld(extra: Partial<WorldOptions> = {}): Promise<string[]> {
   const f = fakeDevice();
-  const world = await World.create({ device: f.device, maxBodies: 8, maxParticles: 8, maxTargets: 2, dt: 1 / 120 });
+  const world = await World.create({ device: f.device, maxBodies: 8, maxParticles: 8, maxTargets: 2, dt: 1 / 120, ...extra });
   world.addBox({ size: [10, 1, 10], position: [0, -0.5, 0], fixed: true });
   const hook = world.addBox({ size: [0.2, 0.2, 0.2], position: [1, 3, 0], fixed: true })!;
   const paddle = world.addBox({ size: [0.5, 0.5, 0.5], position: [3, 0.3, 0], fixed: true })!;
@@ -456,4 +459,51 @@ test('pins: mass 0 and a particle link (no joint) at the step, the mass back and
 
 test('the public entry exports the particle, constraint, target, target group and mesh classes beside the rigid ones', () => {
   assert.deepEqual(Object.keys(lib).sort(), ['Attachment', 'Body', 'BodyDisabledError', 'BodyLifecycleError', 'BodyMesh', 'DistanceConstraints', 'Joint', 'ParticleMesh', 'ParticleSet', 'QuerySnapshot', 'QuerySnapshotDisposedError', 'QuerySnapshotStaleError', 'STORAGE_FLOORS', 'StorageCapacityError', 'StorageLimitError', 'Target', 'TargetGroup', 'UnsupportedLifecycleError', 'World', 'WorldJoint', 'convexHull', 'deviceCapabilities', 'hullGeometry', 'recommendedLimits']);
+});
+
+test('STE-3690: dispatch options off are their absence; directPrimal before a readback adds only its modules and pipelines', async () => {
+  const direct = (l: string) => (l.startsWith('module ') && /fn primal(Particles)?Direct\(/.test(l)) || /^pipeline primal(Particles)?Direct /.test(l);
+  // The counters readback's staging buffer (MAP_READ | COPY_DST) also holds the colours' dispatch
+  // arguments: counters (16 words), then words IA_COLOR (12) to ARGS_WORDS (204), or with particles
+  // to IA_PCOLOR + 192 (399)
+  const counters = (l: string[], words: number) => l.map((x) => (x === `buf undefined ${4 * (16 + words)} 9` ? 'buf undefined 64 9' : x));
+  for (const storage of [{}, { storage: FIXED }]) {
+    const log = await rigidWorld(storage);
+    for (const dispatch of [{}, { directPrimal: false, skipRigidPrimal: false }]) assert.deepEqual(await rigidWorld({ ...storage, dispatch }), log);
+    // A rigid World: skipRigidPrimal changes nothing
+    assert.deepEqual(await rigidWorld({ ...storage, dispatch: { skipRigidPrimal: true } }), log);
+    const on = await rigidWorld({ ...storage, dispatch: { directPrimal: true } });
+    assert.equal(on.filter(direct).length, 2, 'one direct module and pipeline');
+    assert.deepEqual(counters(on.filter((l) => !direct(l)), 204 - 12), log);
+  }
+  const log = await particleWorld();
+  for (const dispatch of [{}, { directPrimal: false, skipRigidPrimal: false }]) assert.deepEqual(await particleWorld({ dispatch }), log);
+  const on = await particleWorld({ dispatch: { directPrimal: true } });
+  assert.equal(on.filter(direct).length, 4, 'direct modules and pipelines for the rigid and particle primal');
+  assert.deepEqual(counters(on.filter((l) => !direct(l)), 399 - 12), log);
+});
+
+test('STE-3690: skipRigidPrimal in a World whose rigid bodies are all fixed encodes no rigid primal, and nothing else changes', async () => {
+  const log = await particleWorld();
+  const skip = await particleWorld({ dispatch: { skipRigidPrimal: true } });
+  assert.ok(log.includes('pipe primal'), 'the default encodes the rigid primal');
+  assert.ok(!skip.includes('pipe primal') && skip.includes('pipe primalParticles'));
+  // Buffers, writes, modules, pipelines and groups made are the same; only the pass commands differ
+  const made = (l: string[]) => l.filter((x) => !/^(pipe|group|i|d) /.test(x));
+  assert.deepEqual(made(skip), made(log));
+  assert.ok(skip.filter((x) => x.startsWith('i ')).length < log.filter((x) => x.startsWith('i ')).length);
+});
+
+test('STE-3690: dispatch options are checked at World.create, and directPrimal refuses a custom solve module', async () => {
+  for (const dispatch of [null, 'on', 1]) {
+    await assert.rejects(World.create({ device: fakeDevice().device, maxBodies: 8, dispatch: dispatch as Any }), /World.create: dispatch must be an object/);
+  }
+  for (const key of ['directPrimal', 'skipRigidPrimal']) {
+    await assert.rejects(World.create({ device: fakeDevice().device, maxBodies: 8, dispatch: { [key]: 1 } as Any }), new RegExp(`World.create: dispatch.${key} must be boolean`));
+  }
+  const { GpuSolver3D } = await import('../src/avbd3d/gpu/solver.ts');
+  const { Solver } = await import('../src/avbd3d/ref/solver.ts');
+  const { solveWGSL } = await import('../src/avbd3d/gpu/wgsl-solve.ts');
+  assert.throws(() => new GpuSolver3D(fakeDevice().device, new Solver(), { directPrimal: true, shaders: { solve: solveWGSL } }), /directPrimal needs the built-in solve shaders/);
+  assert.throws(() => new GpuSolver3D(fakeDevice().device, new Solver(), { skipRigidPrimal: 'yes' as Any }), /skipRigidPrimal must be boolean/);
 });

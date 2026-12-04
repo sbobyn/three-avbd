@@ -75,6 +75,14 @@ export interface WorldOptions {
   maxParticles?: number;
   /** Kinematic targets at once (addTarget; default 0: none). Adaptive storage only, no SDF. */
   maxTargets?: number;
+  /**
+   * Opt-in dispatch reductions (STE-3690; both default false, and absent the World encodes exactly
+   * what it did). `directPrimal`: per-colour primal passes as direct dispatches sized from the
+   * World's periodic counters readback, bit-identical to the default; `skipRigidPrimal`: with
+   * particles, no rigid primal while no rigid body has mass. Measured only on an M4 Max (Dawn);
+   * unmeasured on the M1 and GTX 1080. See GpuSolverOptions.directPrimal / skipRigidPrimal.
+   */
+  dispatch?: { directPrimal?: boolean; skipRigidPrimal?: boolean };
 }
 
 /** Body slots the buffer holds: `maxBodies`, and with particles room up to a multiple of 256, then the particle region. */
@@ -946,6 +954,8 @@ export class World {
       bodyBuffer: buffer, bodyCapacity: bodySlots(options.maxBodies, this.maxParticles), ...(fixed ? { fixed } : {}),
       ...(this.maxParticles > 0 ? { maxParticles: this.maxParticles, distanceElements: true } : {}),
       ...(this.maxTargets > 0 ? { maxTargets: this.maxTargets } : {}),
+      ...(options.dispatch?.directPrimal ? { directPrimal: true } : {}),
+      ...(options.dispatch?.skipRigidPrimal ? { skipRigidPrimal: true } : {}),
     });
     this.solver.lifecyclePending = () => this.resets.size > 0 || this.lifecycleDirty.size > 0;
     Object.assign(this.solver.params, gpuParams3D(), { dt: options.dt ?? 1 / 60, iterations: options.iterations ?? 10 });
@@ -987,6 +997,13 @@ export class World {
     if (options.gravity !== undefined) checkGravity(options.gravity, 'World.create: gravity');
     const growth = options.storage?.growth ?? 'adaptive';
     if (growth !== 'adaptive' && growth !== 'fixed') throw new Error(`World.create: storage.growth must be 'adaptive' or 'fixed', not ${String(growth)}`);
+    if (options.dispatch !== undefined) {
+      if (options.dispatch === null || typeof options.dispatch !== 'object') throw new Error('World.create: dispatch must be an object');
+      for (const key of ['directPrimal', 'skipRigidPrimal'] as const) {
+        const v = options.dispatch[key];
+        if (v !== undefined && typeof v !== 'boolean') throw new Error(`World.create: dispatch.${key} must be boolean`);
+      }
+    }
     for (const key of ['maxParticles', 'maxTargets'] as const) {
       const n = options[key];
       if (n !== undefined && !(Number.isSafeInteger(n) && n >= 0)) throw new Error(`World.create: ${key} must be a nonnegative safe integer`);
