@@ -44,6 +44,7 @@ import { LARGE_FACTOR, largestSmall } from './radii.ts';
 import { estimateOverlaps } from './overlap-estimate.ts';
 import { IGNORE_SLOT, NoCollideTable } from './no-collide.ts';
 import { type FixedStoragePlan, hullVec4s as hullSize, StorageCapacityError } from './storage-budget.ts';
+import { GEOMETRY_OFFSET_LIMIT, GeometryAllocator } from './geometry-buffer.ts';
 import { bodyBytes, BUFFER_DESCRIPTOR_VERSION, type SolverBuffers3D } from './buffer-descriptor.ts';
 import { SolverStorage3D } from './solver-storage.ts';
 import { OverflowGuard3D, type OverflowGuardMode } from './overflow-guard.ts';
@@ -504,23 +505,6 @@ interface HullSlot {
   refs: number;
 }
 
-type HullBlock = { offset: number; size: number };
-
-/** Where a hull of `size` vec4s goes: the first free block it fits (index into `free`), else the top (-1). */
-const hullBlock = (free: readonly HullBlock[], size: number): number => free.findIndex((b) => b.size >= size);
-
-/** `free` with `block` returned and neighbouring blocks merged, sorted by offset (new objects). */
-function mergeFree(free: readonly HullBlock[], block: HullBlock): HullBlock[] {
-  const sorted = [...free, block].sort((a, b) => a.offset - b.offset);
-  const merged: HullBlock[] = [];
-  for (const b of sorted) {
-    const last = merged[merged.length - 1];
-    if (last && last.offset + last.size === b.offset) last.size += b.size;
-    else merged.push({ ...b });
-  }
-  return merged;
-}
-
 /** The hull buffer layout of wgsl-hull.ts, as vec4s, at header offset `at`. */
 function packHull(shape: HullShape, at: number): Float32Array<ArrayBuffer> {
   const V = shape.vertices.length / 3;
@@ -790,10 +774,19 @@ export class GpuSolver3D {
   get hullStorage(): GPUBuffer {
     return this.storage.hullBuffer;
   }
-  private hullTop = 0;
+  /** The geometry buffer's blocks (./geometry-buffer.ts): hull records and `allocateGeometry`'s, one address space. */
+  private geometry = new GeometryAllocator();
   private readonly hullSlots = new Map<HullShape, HullSlot>();
-  /** Freed hull records (offset, size in vec4s), reused first-fit. */
-  private hullFree: Array<{ offset: number; size: number }> = [];
+  /** @internal One past the last vec4 of the geometry buffer ever handed out (the hull buffer's `top`; tests read it). */
+  get hullTop(): number {
+    return this.geometry.top;
+  }
+  /** @internal Freed blocks (offset, size in vec4s) of the geometry buffer, reused first-fit (tests read them). */
+  get hullFree(): ReadonlyArray<{ readonly offset: number; readonly size: number }> {
+    return this.geometry.free;
+  }
+  /** Blocks `allocateGeometry` handed out and `freeGeometry` has not taken back: header offset -> size in vec4s. */
+  private readonly geometryBlocks = new Map<number, number>();
   /** GPU slot of each of the reference's bodies (identity unless spatially sorted). */
   readonly refToGpu: Int32Array;
   jointCount = 0;
@@ -1765,25 +1758,16 @@ ${particleArgs}    ` }),
   private acquireHull(shape: HullShape): number {
     const slot = this.hullSlots.get(shape);
     // Fixed: refused before anything changes (the hull pipeline compiled, the allocator)
-    if (!slot && this.fixed) this.fixedHullFit(this.hullFree, this.hullTop, hullSize(shape));
+    if (!slot && this.fixed) this.fixedHullFit(this.geometry, hullSize(shape));
     this.collision.useHullNarrowphase(this.nativeSensors);
     if (slot) {
       slot.refs++;
       return slot.offset;
     }
     const size = hullSize(shape);
-    let offset = -1;
-    const free = hullBlock(this.hullFree, size);
-    if (free >= 0) {
-      const block = this.hullFree[free];
-      offset = block.offset;
-      if (block.size === size) this.hullFree.splice(free, 1);
-      else Object.assign(block, { offset: block.offset + size, size: block.size - size });
-    } else {
-      offset = this.hullTop;
-      this.hullTop += size;
-      if (this.hullTop > this.storage.hullCapacity) this.growHulls(this.hullTop);
-    }
+    const fromTop = this.geometry.block(size) < 0;
+    const offset = this.geometry.allocate(size);
+    if (fromTop && this.geometry.top > this.storage.hullCapacity) this.growHulls(this.geometry.top);
     // f32 holds offsets exactly up to 2^24 (angVel.w = SHAPE_HULL + offset)
     if (offset + SHAPE_HULL >= 2 ** 24) throw new Error('hull buffer beyond 2^24 vec4s');
     this.device.queue.writeBuffer(this.storage.hullBuffer, offset * 16, packHull(shape, offset));
@@ -1796,7 +1780,7 @@ ${particleArgs}    ` }),
     if (!slot || --slot.refs > 0) return;
     this.hullSlots.delete(shape);
     // Merge neighbouring free blocks so big hulls fit again
-    this.hullFree = mergeFree(this.hullFree, { offset: slot.offset, size: slot.size });
+    this.geometry.release(slot.offset, slot.size);
   }
 
   /**
@@ -1809,7 +1793,7 @@ ${particleArgs}    ` }),
     if (this.hullSlots.has(shape)) return true;
     if (!this.fixed) return true;
     try {
-      this.fixedHullFit(this.hullFree, this.hullTop, hullSize(shape));
+      this.fixedHullFit(this.geometry, hullSize(shape));
       return true;
     } catch (error) {
       if (error instanceof StorageCapacityError) return false;
@@ -1845,14 +1829,71 @@ ${particleArgs}    ` }),
    * free vec4s, a block or the room above the top) if it fits nowhere. No compaction: free vec4s
    * split over blocks can be too fragmented for a hull that fits their sum.
    */
-  private fixedHullFit(free: readonly HullBlock[], top: number, size: number): number {
-    const block = hullBlock(free, size);
-    const offset = block >= 0 ? free[block].offset : top;
-    if (block < 0 && top + size > this.storage.hullCapacity) {
-      throw new StorageCapacityError('hullVec4s', size, Math.max(this.storage.hullCapacity - top, ...free.map((b) => b.size)));
+  private fixedHullFit(alloc: GeometryAllocator, size: number): number {
+    const offset = alloc.placement(size);
+    if (alloc.block(size) < 0 && alloc.top + size > this.storage.hullCapacity) {
+      throw new StorageCapacityError('hullVec4s', size, alloc.largest(this.storage.hullCapacity));
     }
     if (offset + SHAPE_HULL >= 2 ** 24) throw new StorageCapacityError('hullOffset', offset + SHAPE_HULL, 2 ** 24 - 1);
     return offset;
+  }
+
+  // --- Geometry records (docs/WORLD_COLLIDERS_DESIGN.md §4.2; host only, no shader reads them yet) ---
+
+  /** Vec4s of the geometry buffer (the hull buffer) now allocated, and what is handed out, free below the top, and still above it. */
+  geometryUsage(): { capacity: number; top: number; used: number; free: number; largestFree: number } {
+    const capacity = this.storage.hullCapacity;
+    const free = this.geometry.free.reduce((n, b) => n + b.size, 0);
+    return { capacity, top: this.geometry.top, used: this.geometry.used, free, largestFree: this.geometry.largest(capacity) };
+  }
+
+  /**
+   * @internal Whether a geometry record of `size` vec4s could be allocated now without growing
+   * anything: a free block or the room above the top holds it (an adaptive solver grows to fit,
+   * so true unless the offset would pass 2^24 - 16). Changes nothing.
+   */
+  canAllocateGeometry(size: number): boolean {
+    if (!Number.isInteger(size) || size < 1) return false;
+    const offset = this.geometry.placement(size);
+    if (offset >= GEOMETRY_OFFSET_LIMIT) return false;
+    return !this.fixed || this.geometry.block(size) >= 0 || this.geometry.top + size <= this.storage.hullCapacity;
+  }
+
+  /**
+   * @internal Reserve `size` vec4s in the geometry buffer, shared with hull records: the first free
+   * block that fits, else the top, growing the buffer if adaptive. Returns the header offset (its body
+   * code is geometryShapeCode(offset)). Writes nothing: follow with writeGeometry. Fixed storage
+   * throws StorageCapacityError('geometryVec4s' | 'geometryOffset'), changing nothing, if it does not
+   * fit. No compaction.
+   */
+  allocateGeometry(size: number): number {
+    if (!Number.isInteger(size) || size < 1) throw new RangeError(`GpuSolver3D.allocateGeometry: size ${size} is not a positive integer`);
+    const capacity = this.storage.hullCapacity;
+    const offset = this.geometry.placement(size);
+    const fromTop = this.geometry.block(size) < 0;
+    // Refused before anything changes: a fixed plan's room, and the offset an f32 holds
+    if (fromTop && this.fixed && this.geometry.top + size > capacity) throw new StorageCapacityError('geometryVec4s', size, this.geometry.largest(capacity));
+    if (offset >= GEOMETRY_OFFSET_LIMIT) throw new StorageCapacityError('geometryOffset', offset + 16, 2 ** 24);
+    this.geometry.allocate(size);
+    if (fromTop && this.geometry.top > capacity) this.growHulls(this.geometry.top);
+    this.geometryBlocks.set(offset, size);
+    return offset;
+  }
+
+  /** @internal Write `words` into the block at `offset` (as allocateGeometry returned it), starting `at` vec4s into it. Floats and integers share the buffer: pass the Uint32Array of a record with its floats bitcast. */
+  writeGeometry(offset: number, words: Uint32Array<ArrayBuffer> | Float32Array<ArrayBuffer>, at = 0): void {
+    const size = this.geometryBlocks.get(offset);
+    if (size === undefined) throw new Error(`GpuSolver3D.writeGeometry: no geometry block at offset ${offset}`);
+    if (words.length % 4 !== 0 || at < 0 || at + words.length / 4 > size) throw new RangeError(`GpuSolver3D.writeGeometry: ${words.length} words at +${at} do not fit the block of ${size} vec4s at ${offset}`);
+    this.device.queue.writeBuffer(this.storage.hullBuffer, (offset + at) * 16, words);
+  }
+
+  /** @internal Return the block allocateGeometry made at `offset` (its neighbours merge). Its contents stay until overwritten: no body may still point at it. */
+  freeGeometry(offset: number): void {
+    const size = this.geometryBlocks.get(offset);
+    if (size === undefined) throw new Error(`GpuSolver3D.freeGeometry: no geometry block at offset ${offset}`);
+    this.geometryBlocks.delete(offset);
+    this.geometry.release(offset, size);
   }
 
   /**
@@ -1864,7 +1905,7 @@ ${particleArgs}    ` }),
   private preflightHulls(count: number, slot: (k: number) => number, body: (k: number) => Rigid): void {
     if (this.nativeSensors) for (let k = 0; k < count; k++) this.assertNativeShape(this.nativeShape(body(k)));
     if (!this.fixed || !this.hulls) return;
-    let sim: { slots: Map<HullShape, HullSlot>; free: HullBlock[]; top: number; written: Map<number, HullShape | undefined> } | null = null;
+    let sim: { slots: Map<HullShape, HullSlot>; alloc: GeometryAllocator; written: Map<number, HullShape | undefined> } | null = null;
     for (let k = 0; k < count; k++) {
       const index = slot(k);
       const shape = hullOf(body(k));
@@ -1872,8 +1913,7 @@ ${particleArgs}    ` }),
       if (old === shape) continue;
       sim ??= {
         slots: new Map([...this.hullSlots].map(([s, h]) => [s, { ...h }])),
-        free: this.hullFree.map((b) => ({ ...b })),
-        top: this.hullTop,
+        alloc: this.geometry.clone(),
         written: new Map(),
       };
       sim.written.set(index, shape);
@@ -1881,7 +1921,7 @@ ${particleArgs}    ` }),
       const was = old && sim.slots.get(old);
       if (was && --was.refs <= 0) {
         sim.slots.delete(old);
-        sim.free = mergeFree(sim.free, { offset: was.offset, size: was.size });
+        sim.alloc.release(was.offset, was.size);
       }
       if (!shape) continue;
       // acquireHull
@@ -1891,11 +1931,8 @@ ${particleArgs}    ` }),
         continue;
       }
       const size = hullSize(shape);
-      const offset = this.fixedHullFit(sim.free, sim.top, size);
-      const block = hullBlock(sim.free, size);
-      if (block < 0) sim.top += size;
-      else if (sim.free[block].size === size) sim.free.splice(block, 1);
-      else Object.assign(sim.free[block], { offset: sim.free[block].offset + size, size: sim.free[block].size - size });
+      const offset = this.fixedHullFit(sim.alloc, size);
+      sim.alloc.allocate(size);
       sim.slots.set(shape, { offset, size, refs: 1 });
     }
   }
@@ -2583,6 +2620,20 @@ ${particleArgs}    ` }),
   }
 
   /**
+   * @internal As writeTargets, without the upload (STE-3690): the records are uploaded by
+   * uploadStagedTargets, or by the next step before it encodes anything, one write per run of
+   * adjacent records staged. For a caller writing many short runs a frame (World's target groups).
+   */
+  stageTargets(first: number, poses: ArrayLike<number>, teleport: boolean): void {
+    this.targetStage('writeTargets').write(first, poses, teleport, true);
+  }
+
+  /** @internal Upload the records stageTargets wrote since the last upload (none: nothing). */
+  uploadStagedTargets(): void {
+    this.targets?.uploadDeferred();
+  }
+
+  /**
    * Drive an item from a target, until unlinkTarget. `{ joint }`: a world anchor, the slot of a
    * world joint or of a world-point distance element (from the reference, appendWorldJoint or
    * appendJoints); its anchor becomes the target's pose applied to `offset.position` (the anchor in
@@ -2829,6 +2880,8 @@ ${particleArgs}    ` }),
       }
       this.useSparseColors = active <= 128 || (active <= 1024 && tail <= 128);
     }
+    // Target records staged and not yet uploaded (stageTargets) go before the step that reads them
+    this.targets?.uploadDeferred();
     this.stepCount++;
     this.writeParams(reuseManifolds, witnessChanged);
     this.solve.writePassConstants(p.alpha, this.colorCap);

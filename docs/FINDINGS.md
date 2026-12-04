@@ -126,6 +126,197 @@ ragdolls, seeds 0–4: 1.77, 1.27, 1.14, 1.82, 3.50 % against 1.09, 2.50, 2.14, 
 (means 1.9 and 1.9: seed 0's 1.77 against 1.09 is the spread, not a shift; both exceed 2 % at some
 seeds). Capsule ragdolls at seed 0: 0.91 % against 0.59 %.
 
+## 2026-12-03 — Cape crowd host cost: where a frame's JavaScript goes, coalesced target uploads, and the dispatch floor
+
+STE-3690. The cape crowd (entry below; `examples/cape-crowd-scene.ts` at the page's settings: walk, dt
+1/120, two steps a 60 Hz frame, 10 iterations, `particleContactDistance` 0.031 m) profiled on the host with
+`scripts/cape-crowd-host-profile.ts`: per count, 60 frames to settle and 60 timed, the GPU waited for every
+10 steps as `tests-gpu/cape-crowd.gpu.test.ts` does. *Bare* mode times pose, `binding.update` and
+`world.update` (plus one inclusive timer on `World.writeTargetPoses`); *detail* mode charges each
+microsecond to the innermost of the World's and solver's step methods and the device's queue, encoder and
+pass calls (its wrappers add their own cost, so its totals run 5–40% above bare; it attributes, bare
+measures). M4 Max, Node 25.2.1, Dawn (`webgpu` 0.6.1), one device. **Browser cost is unmeasured**; nothing
+here is for the M1 or GTX 1080. Other agents' scripts (`cloth-stretch`, `cloth-ramp-ref`,
+`world-colliders-measure`, `sleep-s2b`, a GPU test suite and `bench3d-gpu` runs) shared the machine for
+most of the session; I waited for `bench3d`/`bench2d` to finish before each run and list contaminated runs
+below.
+
+**Attribution** (detail mode, ms a frame of two steps, before this change; the bare `world.update` for
+scale):
+
+| Figures | Pose skeletons | `binding.update` copy | Pack and validate (`setTargetGroup`) | Target records (`writeTargets`, `writeTargetPoses`) | `writeBuffer` (calls) | Encoding (of it: indirect dispatch calls) | `submit` | Readbacks started | Everything else | Bare `world.update` |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | 0.01 | 0.00 | 0.01 | 0.01 | 0.02 (3) | 4.51 (3.67, 508 calls) | 0.65 | 0.005 | 0.05 | 5.0 |
+| 16 | 0.06 | 0.01 | 0.01 | 0.03 | 0.05 (18) | 5.15 (4.26, 548) | 0.73 | 0.004 | 0.05 | 5.6 |
+| 256 | 1.08 | 0.42 | 0.16 | 0.36 | 0.52 (258) | 5.55 (4.56, 548) | 0.86 | 0.004 | 0.12 | 6.8 |
+| 2,048 | 9.42 | 6.11 | 1.32 | 4.22 | 3.99 (2,050) | 5.75 (4.70, 548) | 0.89 | 0.005 | 0.27 | 13.1 |
+
+- **The 5 ms floor is Dawn's per-call cost of indirect dispatches on the host.** A step of this scene
+  encodes 307 to 334 dispatches, 254 to 274 of them indirect (the dispatch counter: a particle solver has a
+  rigid and a particle primal per colour, 12 colours × 10 iterations × 2 = 240 primal, 130 to 140 of them
+  empty), and each `dispatchWorkgroupsIndirect` call returns after about 7.2 µs on the host (3.67 ms for 508
+  calls), against 0.67 µs for a direct one: the argument validation [SLEEPING_AND_DISPATCH_DESIGN
+  §2.1](SLEEPING_AND_DISPATCH_DESIGN.md) measured (7.8 µs), here paid in the encoding call. With
+  `setPipeline`/`setBindGroup` and `submit` (0.3 ms a step) it is 5 ms of a frame whatever the figure count.
+  Nothing else is: no readback is awaited in `world.update` (the counters' read every 10 steps is started,
+  5 µs, and lands later), validation and the overflow guard's latch cost microseconds, and no bind group is
+  made in steady state. Not specific to particles or targets: a rigid-only World of 17 to 3,077 boxes at the
+  same dt and iterations (74 indirect dispatches a step) costs 1.45 to 1.9 ms a frame; at 2.68 ms a step for
+  one figure the frame's host time is most of the wall time.
+- **What grows with figures:** posing (Three.js) and the binding's matrix copy, linear in bones; and, before
+  this change, the target groups' uploads: 2,048 `writeBuffer` calls a frame at 2,048 figures, and each
+  group's poses checked twice with two `Math.hypot` per pose in `TargetStage3D.write`.
+- **Host code runs 2–3× slower inside this loop than alone.** At 2,048 figures, posing takes 6.0 ms and
+  `binding.update` 3.4 ms when timed without stepping (median of 30 frames; of the binding's, the matrix
+  copy 1.7 and packing 0.7), against about 11 and 11 ms in the loop, where the host waits about 100 ms for
+  the GPU every 10 steps. Not investigated; the cause is not established.
+- Node only: Dawn's event polling (`processImmediate`) was 8% of a CPU profile at 2,048 figures, outside
+  `world.update`. A browser has its own event loop; unmeasured.
+
+**Fixed (bit-identical):** `World.writeTargetPoses` stages each group's per-frame write (a set, and the hold
+in the step after one; `GpuSolver3D.stageTargets`, internal) and uploads the staged records once per run of
+adjacent records (`uploadStagedTargets`; `step()` uploads anything left staged before encoding). A crowd's
+consecutive groups are one `writeBuffer` a step. Placements and single targets still upload at once, so a
+World with no group or one group writes exactly what it did (the fake-device fingerprints in
+`tests/world-particles.test.ts`, `tests/particle-collision.test.ts` and the upload assertions of
+`tests/world-target-groups.test.ts` pass unedited). `TargetStage3D.write` keeps each quaternion's length
+from its check for the write (one `Math.hypot` per pose instead of two; the same value, so the same bits),
+and `World.drivenMoving` no longer copies sets into arrays every step. `tests-gpu/target-uploads.gpu.test.ts`
+steps the 16-figure crowd (sets, holds, alternate figures only, teleports, a figure bound again) and a
+target-group scene with runs out of order beside a World whose solver uploads per group as before, and
+compares body, joint, particle and target records word for word; perturbing the staged write by one part in
+a million or shortening an upload makes it fail. Separately, body, joint, particle and target records after
+120 frames hashed the same on `origin/main` (fa5a3d1) and this branch for the 16-figure walk, a 64-figure
+run, the flag pole, the particle sheet and the ragdoll stairs, twice each.
+
+Before → after, bare mode, interleaved (main, branch, three rounds; median [range], ms a frame):
+
+| Figures | `writeTargetPoses` | `world.update` | ms a step (wall) |
+|---|---|---|---|
+| 1 | 0.02 → 0.01 | 5.00 [5.00–15.1] → 5.10 [4.91–5.40] | 2.68 → 2.73 |
+| 16 | 0.06 → 0.02 | 5.61 [5.47–15.2] → 5.48 [5.38–6.05] | 3.05 → 2.98 |
+| 256 | 0.77 [0.76–0.95] → 0.25 [0.23–0.25] | 6.76 [6.55–8.78] → 6.50 [5.98–6.59] | 6.52 → 6.45 |
+| 2,048 | 6.86 [6.82–7.26] → 3.03 [2.86–6.50] | 13.06 [12.77–13.82] → 9.28 [8.85–25.2] | 51.1 → 50.7 |
+
+Main's third round at 1 and 16 figures (15 ms) and the branch's second at 2,048 (posing itself 70% slower)
+were disturbed by other jobs; the medians stand without them. Three more rounds of the branch alone: 2,048
+figures `writeTargetPoses` 3.04–3.25, `world.update` 9.4–11.4. What is left at 2,048 figures is about 100 ns
+a pose (the check, one `Math.hypot`, the record writes): replacing `Math.hypot` with a sum of squares could
+change bits on engines whose `Math.hypot` rounds differently, so it stays.
+
+**Structural, and the existing options** (branch, `World.create({ dispatch })`, three interleaved rounds;
+median [range]; dispatch counts from one counted step after each run):
+
+| Figures | Default `world.update` | `directPrimal` | `directPrimal` + `skipRigidPrimal` | Default step (wall) | `directPrimal` step |
+|---|---|---|---|---|---|
+| 1 | 5.0 ¹ | 1.35 [1.31–1.37] | 1.37 [1.35–2.48] | 2.68 ¹ | 1.40 [1.32–2.30] |
+| 16 | 5.5 ¹ | 1.46 [1.40–1.49] | 1.60 [1.45–2.21] | 3.0 ¹ | 1.86 [1.67–4.46] |
+| 256 | 6.5 [6.0–6.7] ¹ | 1.81 [1.69–1.89] | 1.97 [1.71–2.50] | 6.4–7.1 ¹ | 5.89 [5.36–9.29] |
+| 2,048 | 9.3–9.7 ¹ | 4.91 [4.77–7.27] | 4.83 [4.61–8.24] | 47–55 ¹ | 49.3 [47.0–52.3] |
+
+¹ From the clean default rounds (the six branch rounds above and in the before/after); this session's
+interleaved default rounds ran beside another agent's GPU work (5.0–10.6 ms at one figure) and are not used.
+`directPrimal` encodes 14 indirect dispatches a step instead of 254–274 (only the collision and adjacency
+stages' and the duals stay indirect), and takes the floor from about 5 ms to 1.35 ms a frame; at one figure
+the step's wall time halves (2.68 → 1.40 ms), at 2,048 it is GPU-bound and unchanged. `skipRigidPrimal` does
+nothing here: the props are dynamic rigid bodies, so the World has a rigid body with mass and the encoding
+equals `directPrimal`'s (same counts). The rigid-only World: 1.46–1.88 → 0.63–0.94 ms with `directPrimal`.
+Two `directPrimal` + `skipRigidPrimal` rounds at 2,048 figures had 221 and 262 ms steps; their encoding is
+`directPrimal`'s, whose three rounds were 47–52 ms, and other GPU work was running, so I read them as
+contention, not the option.
+
+**Recommendation** (defaults unchanged here): for this demo the floor is the indirect primal dispatches, and
+`dispatch: { directPrimal: true }` is the existing remedy (bit-identical by D1's tests; the cape crowd page
+could opt in, after a look in a browser on the target machines). Its default stays with row M1 of
+[SLEEPING_AND_DISPATCH_DESIGN §7](SLEEPING_AND_DISPATCH_DESIGN.md): Dawn's validation cost, and so this
+floor, is unmeasured on the M1 and GTX 1080 and in browsers (Safari and Firefox implement WebGPU without
+Dawn). `skipRigidPrimal` would help only a crowd without dynamic props. Posing and the binding's copy are the
+application's and Three.js's, linear in bones, and not touched. Building 2,048 figures spent most of its time
+in `TargetStage3D.place` (a linear scan for free link records, quadratic over many links): a build-time cost,
+not per frame, left for a follow-up.
+
+## 2026-12-03 — Warm wake and large piles in the reference (S2b, STE-3332)
+
+`scripts/sleep-s2b.ts` (`wake`, `settle`, `probes`, `pile`; CPU reference, f64, dt 1/60, 10 iterations
+unless stated; deterministic except ms, which are from the M4 Max with other sessions' jobs running).
+Rule and departures: [SLEEPING_AND_DISPATCH_DESIGN §7, S2b progress](SLEEPING_AND_DISPATCH_DESIGN.md#7-migration-as-small-prs).
+`s2Sleep()` is S2's rule; `defaultSleep()` is now the recommended one: S2's limits (0.05 m/s,
+0.05 rad/s, 0.5 s) on velocities averaged over 16 steps, no contact deeper than the margin by more
+than 1 cm, a 5% quorum, and warm wake.
+
+**Wake.** 1,200 steps settled, then `wake()` on the top body with or without a 0.1 m/s tap along x;
+600 steps measured; control: the same scene never slept, same tap at the same step. Bounds stated
+before measuring, read one-sided (no worse than the control by more than): penetration +1 cm,
+displacement +2 cm, first step under 1 mm (with a tap, within 1 mm of the control's), no body
+dropping 0.25 m.
+
+| Scene, tap | Control: pen / disp / first mm | S2 (cold) | S2 + warm | Recommended | Recommended: peak m/s, asleep again |
+|---|---|---|---|---|---|
+| Stack (10), 0 | 11.0 / 2.3 / 0.0 | 32.6 / 65.0 / 2.8 | 30.6 / 16.3 / 0.5 | 17.3 / 5.5 / 0.2 | 0.015, 31 steps |
+| Stack (10), 0.1 | 61.9 / 109.2 / 1.2 | 33.4 / 86.1 / 3.2 | 31.3 / 82.8 / 1.3 | 21.4 / 61.2 / 1.2 | 0.766, 62 |
+| Pyramid, 0 | 13.9 / 11.6 / 0.0 | 22.7 / 43.4 / 2.8 | 20.3 / 17.3 / 0.3 | 18.1 / 8.8 / 0.2 | 0.029, 31 |
+| Pyramid, 0.1 | 13.7 / 11.6 / 0.4 | 22.7 / 44.2 / 3.2 | 20.3 / 16.9 / 0.4 | 17.5 / 8.6 / 0.4 | 0.045, 31 |
+| Stack (20), 0 | 12.1 / 0.6 / 0.0 | 24.9 / 205.9 / 2.8 | 11.6 / 8.0 / 0.1 | 11.6 / 8.3 / 0.1 | 0.030, 31 |
+| Stack (20), 0.1 | 65.2 / 241.5 / 1.2 | 50.5 / 352.0 / 3.2 | 33.2 / 225.9 / 1.2 | 32.9 / 199.5 / 1.2 | 1.565, 201 |
+| Wall 6×10, 0 | 14.3 / 13.9 / 0.1 | 13.3 / 29.8 / 2.8 | 9.5 / 7.3 / 0.2 | 9.4 / 8.0 / 0.2 | 0.029, 31 |
+| Wall 6×10, 0.1 | 15.3 / 13.1 / 0.4 | 13.3 / 29.8 / 3.2 | 9.6 / 7.2 / 0.4 | 9.4 / 8.0 / 0.4 | 0.029, 31 |
+| Chain on stack, 0 | 60.9 / 84.7 / 0.3 | 53.9 / 76.3 / 2.8 | 32.5 / 16.4 / 0.2 | 48.9 / 66.8 / 0.0 | 0.418, 488 |
+| Chain on stack, 0.1 | 80.9 / 121.0 / 0.3 | 83.3 / 142.6 / 2.8 | 50.5 / 51.1 / 0.2 | 37.4 / 43.1 / 0.1 | 0.448, 230 |
+
+The recommended rule meets every bound; nothing topples (largest drop 65 mm, the tapped 20-stack,
+whose control drops 31 mm). Warm wake alone fixes the jolt (first step ≤ 0.5 mm, peak ≤ 0.05 m/s
+woken by `wake()`) but not the 10-box stack's penetration (30.6 mm against 11.0): S2's velocity rule
+puts it to sleep at step 263 with 21 mm past the margin still being recovered (α = 0.99 corrects 1%
+of it a step, 13 mm/s, under the limit), and a warm wake resumes that recovery (the top rises 16 mm).
+The depth criterion holds it awake to step 369 with 7.4 mm. Woken by `wake()` alone, a warm island
+continues to the bit as a solver that had kept simulating from its frozen state (tested). The chain
+on the slabs never settles in the control (0.3–0.6 m/s at any time); its numbers are within the
+bounds only because the control moves as much.
+
+**Why the 1,000-box pile never slept** (sleep off, 10 iterations, 20–40 s): not creep. In any 0.5 s,
+a median of 264–272 bodies (max 359) exceed the limits for at least one step, but only 9–11 move
+more than 25 mm in it (net speed over 0.5 s above 0.05 m/s; net rotation none): step-to-step solver
+jitter. Averaging each velocity over k steps leaves, per 0.5 s window (median): k 1: 264, 2: 215,
+4: 144, 8: 70, 12: 41, 30: 15. The ones that never stop are 3–4 pairs of boxes fused during the drop
+(contacts 0.42–0.59 m deep: two 0.6 m-thick boxes almost coincident, formed in the first 2 s),
+vibrating at about 0.1 m/s and 0.2–0.8 rad/s with less than 4 cm net drift in 50 s; and 16 edge
+boxes avalanche at 1–4 m/s at 20–25 s and 35 s. At 20 iterations no pair stays fused past 5 s and
+7–22 bodies are above the limits at any sample. Under whole-island max, any one of them holds the
+880–920-body island awake. (Diagnosis from scratch runs with sleeping off: per 0.5 s window
+counts, per-body path against net displacement, per-step traces of the persistent movers; not part
+of the script's output.)
+
+| Rule (1,000 boxes, 3,600 steps) | Iterations | All asleep at step | Awake at 10/20/30/40/50/60 s | Put to sleep while still < 0.5 s (max speed / smoothed m/s) |
+|---|---|---|---|---|
+| S2 | 10 | never | 934, 897, 896, 894, 913, 916 | — |
+| S2 | 20 | never | 910, 898, 888, 888, 889, 889 | — |
+| quorum 5% | 10 | never | as S2 | — |
+| smooth 8 | 10 | never | 941, 918, 912, 884, 898, 895 | — |
+| smooth 16 | 10 | never | 943, 915, 915, 926, 916, 916 | — |
+| smooth 16, quorum 2% | 10 | 2483 (41 s) | 930, 921, 923, 919 | 6 (0.195 / 0.036) |
+| smooth 16, quorum 5% | 10 | 1943 (32 s) | 954, 920, 898 | 13 (0.102 / 0.052) |
+| **recommended** (+ depth 1 cm, warm) | 10 | **1507 (25 s)** | 950, 874 | 36 (0.151 / 0.032) |
+| recommended | 20 | 1025 (17 s) | 910 | 13 (0.086 / 0.054) |
+
+Bound stated before the rule runs: all asleep within 60 s; met at 25 s. The quorum puts to sleep
+members that dipped over the limits in the last 0.5 s (instantaneously up to 0.15 m/s), never one
+whose averaged velocity is over them; islands under 20 bodies keep the all-members rule. The smoothed
+column is the average before the step's update. Cost (1,000 awake bodies, 900 steps): the sleep
+bookkeeping at the step's end 0.18 ms/step with S2's rule, 0.34 with the recommended one, against a
+56 ms step. Rejected: a displacement test (still while within 0.5 or 1 × the limits × 0.5 s of an
+anchor pose; never slept the pile, and slept a 0.1 rad pendulum mid-swing at step 437, 32 mm, and
+77, 55 mm), and a quorum capped at 4 × the limits (slept the pile at step 1077, but froze a ball
+rolling at 0.057 m/s across a 31-body floor); both were scratch variants, not kept in the code.
+
+**Time to sleep, S2 → recommended** (`settle`): Stack (10) 263 → 369; Pyramid 332 → 366; Stack (20)
+98 → 86; Wall 194 → 242; chain on a stack 210 → 978; Soft Body 788 → 734; Bridge 2489 → 2342; piles
+3×3×3 and 6×6×3 59 → 222 and 100 → 265 (the depth criterion waits for recovered penetration: 7.3–8 mm
+left when asleep); Rope never. **False-sleep probes** (`probes`), the same as S2's except the
+pendulum: a throw never sleeps in the air; balls on 0.5°–5° never sleep (0.25°: step 43); leaning
+towers topple as without sleeping; a pendulum sleeps once its peak speed is under about 0.066 m/s
+(0.3, 0.1, 0.05, 0.02 rad: steps 1765, 985, 447, 45), now at any phase of the swing rather than a
+turning point (x 3–13 mm), its last ≤ 0.066 m/s zeroed.
+
 ## 2026-12-03 — Joint error: the α bias, the carried load, and limits (STE-3697)
 
 GPU World on the M4 Max (Dawn), World defaults unless said: 60 Hz, 10 iterations, α 0.99, γ 0.999,

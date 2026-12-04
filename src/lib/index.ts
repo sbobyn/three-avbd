@@ -2,7 +2,8 @@
 // (Giles, Diaz and Yuksel, SIGGRAPH 2025). See docs/API.md.
 
 export { World, Body, Joint, WorldJoint, recommendedLimits } from './world.ts';
-export type { ReadResult, ContactStorageStats, StepOptions, WorldOptions, SdfBodyBinding, BodyState, BodyOptions, BoxOptions, SphereOptions, CapsuleOptions, HullOptions, RayHit, RaycastOptions, JointOptions, HingeMotor, SwingTwistLimits, SwingTwistInfo, WorldJointOptions, SpringOptions, ContactEvent, Vec3, Quat } from './world.ts';
+export type { ReadResult, ContactStorageStats, StepOptions, WorldOptions, SdfBodyBinding, BodyState, BodyOptions, BoxOptions, SphereOptions, CapsuleOptions, HullOptions, CompoundOptions, RayHit, RaycastOptions, JointOptions, HingeMotor, SwingTwistLimits, SwingTwistInfo, WorldJointOptions, SpringOptions, ContactEvent, Vec3, Quat } from './world.ts';
+export type { CompoundPart, BoxPart, SpherePart, CapsulePart, HullPart } from './compound.ts';
 export { BodyMesh, ParticleMesh, hullGeometry } from './mesh.ts';
 export { ParticleSet, DistanceConstraints, Attachment, Target, TargetGroup } from './particles.ts';
 export type { ParticleOptions, DistanceEnd, DistanceOptions, AttachOptions, TargetPose, Skin, AttachmentSkin, AttachmentInfluence } from './particles.ts';

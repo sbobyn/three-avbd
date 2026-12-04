@@ -838,3 +838,199 @@ WC-6 is the hardest and should go to the most careful worker.
 | 11 | Manifolds per geometry pair | K = 2, 4 or 8 | **4** | A body in a corner touches three faces; more costs storage for rare cases |
 | 12 | Heightfield precision | (a) u16 default with f32 option; (b) f32 only | **(a)** | Half the memory; 1.5 mm quanta over 100 m |
 | 13 | SDF for static levels | (a) meshes for static levels, SDF for dynamic concave; (b) bake levels to SDF | **(a)** | §1.8: thin walls, edges, memory and refusals |
+
+## Progress notes
+
+Where the design was silent or wrong against the code on `main`, the smallest consistent choice was made and
+is recorded here, dated, per step. The proposal text above is left as it was written.
+
+### 2026-12-03, STE-3343: WC-1 (geometry buffer, host only)
+
+Source: `main` at `543b069`. Code: [`geometry-buffer.ts`](../src/avbd3d/gpu/geometry-buffer.ts), the hull
+allocator section of `solver.ts`, `geometryVec4s` in `storage-budget.ts`, tests in
+[`tests/geometry-buffer.test.ts`](../tests/geometry-buffer.test.ts). No WGSL, layout, buffer, descriptor row or
+pinned hash changed (case 11).
+
+- **The kind word applies to new records only.** A hull record's word 0 is its absolute vertex start
+  (`at + 2`, `wgsl-hull.ts`), not a kind, and hull records stay byte-for-byte. So a record is found by the
+  body's shape code (`SHAPE_HULL + offset` or `SHAPE_GEOMETRY − offset`), never by reading word 0 of an
+  arbitrary offset; `geometryKindAt` is for records known to be geometry.
+- **`SHAPE_GEOMETRY` is in `layout.ts` but not in `PRELUDE_3D`**, like `SHAPE_CAPSULE`, and is not exported
+  from `advanced` yet (no consumer). `geometryShapeCode(offset)` refuses offsets from 2²⁴ − 16 up.
+- **One allocator.** The solver's `hullTop` and `hullFree` became one `GeometryAllocator`, used by hulls and by
+  the new `@internal` `allocateGeometry` / `writeGeometry` / `freeGeometry`. Behaviour for hulls is unchanged
+  (first fit, split from the front, neighbours merged, `top` never falls back); a 400-step hull pin/unpin
+  churn, adaptive and fixed, writes a log with the same SHA-256 on `main` and here. The one addition is that
+  `release` refuses a double free or a block outside what was handed out, which hulls never hit.
+- **`hullTop` and `hullFree` stay readable** on the solver as `@internal` getters over the allocator: unedited
+  tests (`tests-gpu/fixed-storage`, `tests-gpu/hulls`, `tests/sensor-preparation`) read those names, and the first
+  GPU gate run caught the two that needed them.
+- **Names.** The descriptor row and its buffer stay `hulls` and `BufferCapacities3D.hullVec4s` (a rename would
+  change pinned labels). `geometryVec4s` is an alias in the *fixed storage option* and a second field of the
+  resolved plan (equal to `hullVec4s`; `buffers` and `totalBytes` unchanged). Passing both is refused, even
+  when they agree. Errors name the field the caller used: floor and f32-limit failures are
+  `StorageLimitError('geometryVec4s' | 'geometryOffset')` for the new name and the existing
+  `'hullVec4s' | 'hullOffset'` for the old; `allocateGeometry` throws `StorageCapacityError('geometryVec4s' |
+  'geometryOffset')`, hull pins keep `'hullVec4s'`. `StorageResource` gains the two new names.
+- **The geometry buffer exists on every device**, 8 or 9+ storage buffers: it is made with the solver, only
+  *bound* in the contacts layout when native hulls are on. Geometry allocation therefore does not require
+  `hulls`.
+
+### 2026-12-03, STE-3343: WC-2 (`cookTriangleMesh`)
+
+Source: `main` at `543b069` plus WC-1. Code: [`src/queries/mesh-cook.ts`](../src/queries/mesh-cook.ts), tests in
+[`tests/mesh-cook.test.ts`](../tests/mesh-cook.test.ts), times in
+[`mesh-cook-2026-12-03.json`](measurements/mesh-cook-2026-12-03.json) from
+[`scripts/mesh-cook-measure.ts`](../scripts/mesh-cook-measure.ts). The existing `TriangleBvh` and
+`StaticQueryScene` are untouched; the cook is a new, separate builder (typed arrays, no per-triangle objects).
+
+- **"Cube: all edges active" means the twelve geometric edges.** A cube of 12 triangles has 18 edges; the six
+  diagonals lie inside a face, are coplanar, and are inactive by §1.4's own rule. The test asserts 12 of 18 and
+  that every one of the twelve is active; a tetrahedron and an octahedron (no coplanar faces) have *every* edge
+  active, also tested. The room corner of §1.4's concave case is tested both ways (from inside: inactive; from
+  outside: active), and a solid L-prism: 17 of 30 edges active (the re-entrant crease, 6 side diagonals and 6 cap
+  diagonals inactive).
+- **Vertices are stored relative to the box centre and the cook reports `center`.** §1.1 puts this in the body's
+  placement, but rounding to f32 is the one lossy step, so the subtraction is done once in f64 before it; the
+  body (WC-4) is placed at `center`. Tested: translating the input only moves `center`; a mesh at 1e6 keeps a
+  0.001 feature (f32 steps are 0.0625 there).
+- **The BVH is built over f32 vertices as stored, in f64, then widened.** Bounds are exact in f32 already; the
+  design's "one ulp out" is applied anyway to every node (never denormal, never past ±f32 max, so no
+  Infinity). A child is inside its parent, and every leaf's bounds are strictly outside every triangle in it
+  (tested). Siblings are adjacent (`right = left + 1`), which the one-child-word node needs.
+- **Leaf size and node count are exact.** The median split is made at a multiple of `leafSize` (`leafSize` 1 to
+  64, default 4), so there are exactly ⌈T / leafSize⌉ leaves and 2⌈T / leafSize⌉ − 1 nodes, as §1.1's estimate
+  says (a plain half split gives up to twice as many), and depth ⌈log₂ leaves⌉ (18 at 1M triangles, leaf 4).
+  Measured GPU records: **40.0 to 40.2 bytes a triangle** (vertices 8 + triangles 16 + nodes 16), plus 4
+  host-only (`sourceTriangle`, the cooked triangle's input index).
+- **Vertices are numbered by first use in leaf order** (locality), triangles are in leaf order, flags in the
+  triangle's fourth word: bits 0-2 active edges, 3-5 active vertices, 6 double-sided (the `doubleSided`
+  option), 8-15 material id **reserved, zero** (decision 10 chose one friction per mesh first).
+- **Edge verdicts.** Boundary (1 triangle), non-manifold (3 or more) and *inconsistent* (two triangles
+  running the same way along the edge, i.e. flipped winding: the design is silent) edges are active. A manifold edge is judged once, at its lower half-edge, from the
+  signed angle between the face normals about the edge (positive: convex) and applied to both sides, so the two
+  triangles never disagree at a threshold. A fold within 0.06° of 180° (two coincident opposite triangles, a
+  thin plate) is active from either side; a triangle too thin for an f32 normal keeps its edges active.
+  Convexity is checked against an independent opposite-vertex plane test on a rough sphere (about 600
+  edges, creases of both signs, none within 0.01° of the threshold).
+- **Cleaning order and tolerances.** Weld (hash grid, cell = 2 × tolerance, the lowest-numbered vertex within
+  tolerance wins, deterministic), then index-degenerate, then area ≤ 1e-12 × diagonal², then exact duplicates
+  (same corners in the same cyclic order; a reversed twin is kept, it is a different face and makes the shared
+  edges non-manifold). The report also counts `inconsistentEdges`, `edges` and `activeVertices` beyond §7.1's
+  list. The 2²¹-triangle limit is checked on the cleaned count; positions spanning 1e30 or more are refused
+  (the area test would overflow).
+- **Reference traversals** `meshBoxCandidates`, `meshRayCandidates`, `meshRayClosest` (CPU, in the same file)
+  are what WC-3's GPU kernel is compared with. The brute-force test checks them against a linear scan over
+  1,500 random boxes and 1,500 random rays for leaf sizes 1, 4 and 16, on a terrain plus a cloud of random
+  triangles at several scales: candidate sets equal, nearest ray hit equal.
+- **Cook times** ([`scripts/mesh-cook-measure.ts`](../scripts/mesh-cook-measure.ts); M4 Max, Node 25, one
+  thread, 7 runs each, terrain-like grids as in §8.1, **other sessions' jobs were running: load average 12 at
+  the start, 25 over the previous 5 minutes, so the minimum is the better figure**). Indexed is a typical
+  `BufferGeometry`; soup writes out three positions a triangle, so the weld does all the sharing:
+
+  | Triangles | Vertices | Nodes | Depth | Indexed min / median | Soup min / median | Retained a triangle | GPU records a triangle |
+  |---|---|---|---|---|---|---|---|
+  | 20,000 | 10,201 | 9,999 | 13 | 13.9 / 22.4 ms | 9.3 / 18.3 ms | 44.2 B | 40.2 B |
+  | 199,712 | 100,489 | 99,855 | 16 | 92.4 / 93.9 ms | 105.7 / 182.3 ms | 44.1 B | 40.1 B |
+  | 999,698 | 501,264 | 499,849 | 18 | 441 / 480 ms | 536 / 540 ms | 44.0 B | 40.0 B |
+
+  The §8.1 prototype took 53 ms / 0.51 s / 2.9 s for the old BVH alone at these sizes, and 3.7 ms / 46 ms / 0.37 s
+  for adjacency; the whole cook is about a sixth of that BVH time at 1M. Retained = vertices (16 B ×
+  ½ a triangle) + triangles 16 + nodes 32 × ½ + `sourceTriangle` 4; the GPU records are the first three. Peak
+  process RSS while cooking 1M triangles was 340 MB indexed and 518 MB as a soup (input arrays included; the
+  cook's own transients are the half-edge and centroid arrays, about 150 B a triangle, an estimate from the array list, not measured). The 2²¹-triangle
+  boundary is tested and takes about 2 s under load. Not measured: a browser worker, an M1, or the f64-bounds
+  variant for §6's CPU queries.
+
+### WC-9, compound mass composition and child records — 2026-12-03, STE-3341
+
+Source: `main` at `543b069` plus branch `ste-3341-compound-mass`. CPU only, no GPU, WGSL, solver or
+`ref/` change; M4 Max, Node 25. API summary: [API.md "Compounds, CPU side"](API.md#compounds-cpu-side-wc-9-2026-12-03-ste-3341).
+
+**Landed.** [`src/lib/compound.ts`](../src/lib/compound.ts): `composeCompound` (validation, mass, centre of
+mass, inertia tensor, principal frame, children re-expressed in it, bounds), `principalFrame`, `placeCompound`,
+`packCompoundRecord` / `unpackCompoundRecord` (the §3 child records as a `Uint32Array`, no geometry-buffer host
+code touched); `World.addCompound` and the types `CompoundOptions`, `CompoundPart` (and `BoxPart`, `SpherePart`,
+`CapsulePart`, `HullPart`) on the main entry; [`tests/compound-mass.test.ts`](../tests/compound-mass.test.ts).
+`addCompound` validates everything, runs the World's refusals, composes the mass properties, then throws
+`addCompound: compound bodies are not yet supported (… WC-10 …)`. `capabilities.compounds` stays the literal `false`.
+
+**What a compound needs from the solver (nothing changes there).** The solver applies principal moments about the
+**world** axes (Linear STE-3696; API.md "Capsules"). A compound's principal frame is generally rotated against the
+frame its parts were authored in, so the body's rotation **must be the principal frame** (`placeCompound`: the
+centre of mass, the placement turned by `ComposedCompound.rotation`), `moments[k]` is the moment about principal
+axis k, and every child is stored relative to that body frame (`ComposedChild.position/rotation`; what
+`packCompoundRecord` writes). A body made at the authored frame with the composed moments would silently get the
+wrong inertia. This is exactly how `addHull` already works; WC-10 must do the same and must not skip `placeCompound`.
+
+**Decisions where the design was silent or differed from the code on main** (smallest consistent choice):
+
+1. **Overlaps count twice.** Masses and tensors add; the compound weighs the sum of its parts, not the union.
+   Tested (two identical boxes weigh twice one; partly overlapping unit boxes weigh 2).
+2. **Field names follow the existing API, not §7.3's sketch:** capsule `halfLength` (as `addCapsule`; the sketch
+   said `halfHeight`), hull `points` or a prebuilt `hull` (as `addHull`; the sketch said `vertices`), with
+   `position`/`rotation` placing the points' frame as `addHull` does.
+3. **Per-part `density` and `friction`** (default: the compound's; density default 1, friction 0.5 as `DEFAULTS`).
+   Densities must be positive, a fixed compound's too (the sketch had `fixed?`; a centre of mass needs weights);
+   this is stricter than `addBox`, which allows density 0.
+4. **Tighter bounds than §3.** `size` is exact (support points of each child, inflated by radii), not the
+   per-axis twice-largest-|extent| of child boxes; `radius` is the farthest point of any child, not child distance
+   plus child radius. Both are still conservative for the broadphase's box test.
+5. **Header layout** (§3 left it open): word 0 kind (`COMPOUND_KIND = 3`), 1 child count, 2 flags (0), 3 reserved.
+   Child: vec4 position + shape code (an f32, as `angVel.w`: `SHAPE_BOX`, `SHAPE_SPHERE`, `SHAPE_CAPSULE`,
+   `SHAPE_HULL + offset`); vec4 rotation; vec4 size + friction. A sphere child's size is its diameter on each
+   axis and a capsule's its box `[2r, 2(h + r), 2r]`, as the body record. Hull offsets must be integers below
+   `2^24 − 16 − SHAPE_HULL` (`COMPOUND_HULL_OFFSET_LIMIT`). Per-child group and mask are not packed (decision 8:
+   later; 48 B a child).
+6. **`massProperties` override** replaces mass and moments only and is validated like `addBox`'s; the principal
+   axes remain the composed ones (the override is "about the composed principal axes").
+7. **Principal frame canonicalisation** (not in the design): products of inertia under 1e-12 of the largest
+   diagonal are zeroed before diagonalising, so round-off in a symmetric compound does not turn a repeated moment
+   into a 45° frame; each axis is signed to a positive dominant component, the third axis is the cross product,
+   `w ≥ 0`. The existing `eigenSymmetric` and `principalInertia` are reused unchanged.
+8. **Refusals in `addCompound`** (checked before the not-yet error, so they remain true after WC-10): sensor
+   compounds (§4.4), SDF collisions, collision backends and custom shaders (as `addCapsule`), and capsule parts with
+   hull parts where hulls are native. I read the last as: a compound with both a capsule and a hull part, a capsule
+   part while a hull body is live or reserved, a hull part while a capsule body is live; on an eight-buffer device
+   hulls are boxes and all are allowed. The not-yet check does **not** consult the World's capacity (`maxBodies`).
+9. **Not done here:** nested compounds are refused (as designed); the hull parts' records are not allocated (the
+   geometry buffer is WC-1): `packCompoundRecord` takes the hull header offsets from the caller.
+
+**Measured** (bounds were stated in the test file's header before the first run; all within):
+
+| Check | Bound | Measured |
+|---|---|---|
+| Single rotated box = the box's own mass, centre, tensor | 1e-12 relative | tensor 0 (same arithmetic path), principal moments 4.2e-16 |
+| L (two boxes) mass, centre, Izz, Ixy by hand | 1e-12 | within 1e-12 (Izz 0 relative) |
+| Dumbbell (two spheres, a capsule) Ixx, Iyy by hand | 1e-12 | within 1e-12 |
+| Voxel integration (midpoint, 100 cells per axis over each part's box), named cases and 50 random compounds together: mass | 1% | worst 8.7e-4 |
+| … centre of mass, as a share of the bounding diagonal | 1% | worst 9.4e-5 |
+| … tensor entries, as a share of the largest diagonal | 2% | worst 1.7e-3 |
+| Principal frame: recomposed `R diag(m) Rᵀ` against the tensor, 50 compounds and 300 random tensors with repeated moments and 4e-16 noise | 1e-12 | 1.5e-15 |
+| `|det R − 1|`, `|q| − 1` | 1e-12 | 8.9e-16 |
+| Same input, two runs | identical bits | identical (JSON of the whole result) |
+| Parts in reverse order | frame and moments within 1e-12 | within 1e-12 |
+| Symmetric table, cube: frame | identity exactly | `[0, 0, 0, 1]` |
+
+Disclosure: the first version of the voxel integrator used one shared cell (diagonal / 80) and failed on a thin
+capsule (mass 1.6% off) and a sliver hull (tensor 9% off): the integrator, not the composition, was under-resolved
+(each part's own box at 100 cells per axis gives the figures above). The bounds were not changed. The "exact"
+rows compare the formulas with themselves in part (same parallel-axis arithmetic written twice); the voxel rows
+are the independent check. Compose time: about 7 µs for a two-part compound (1,000 in 7 ms, M4 Max, one run).
+
+**Existing assertions edited:** none. `capabilities.compounds` is still `false`, so `tests/capabilities.test.ts` is
+unchanged; the main entry gained type exports only.
+
+**What WC-10 needs from this.** (a) Pin each hull part's `HullShape` in the geometry buffer first (WC-1's allocator),
+then `packCompoundRecord(composed, (child) => offsetOf(child.hull))`, and write the record at the compound's own
+header offset. (b) Create the body at `placeCompound(composed, position, rotation)` with `size = composed.size`,
+`moment.w = composed.radius`, mass and moments from `composed` (or `massProperties`), shape code
+`SHAPE_GEOMETRY − offset`. (c) `subshape` in events and queries is `ComposedChild.index`, the order the parts were
+given. (d) Per-child friction is in the record (`friction_pair = sqrt(μ_a μ_b)` per child pair is WC-10's rule to
+state). (e) Remove the not-yet throw and turn `capabilities.compounds` into a `boolean`, with the migration line the
+design calls for; `tests/capabilities.test.ts`'s `compounds === false` assertions then change on purpose.
+(f) Key repacking and the narrowphase are untouched by this step.
+
+**Unverified.** Nothing here runs on a GPU or on the M1 or GTX 1080. The fake-device test shows the refusal changes
+no recorded buffer, write, module or dispatch; it does not show the pinned fingerprints of other tests (those are
+the unedited existing tests in `pnpm check`).
