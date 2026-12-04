@@ -21,6 +21,7 @@ import { COLOR_WG } from '../core/gpu-layout.ts';
 import { decodeHinge, decodeJoint, decodeSwingTwist, type HingeState, type JointState, type SwingTwistState } from '../avbd3d/gpu/joints.ts';
 import { checkJointTuning } from '../avbd3d/gpu/wgsl-joint-tuning.ts';
 import { checkStability } from '../avbd3d/gpu/wgsl-stability.ts';
+import { checkParticleMarginFraction } from '../avbd3d/gpu/wgsl-particle-margin.ts';
 import { checkBreakBend, checkHingeLimits, checkHingeMotor, checkRayleighDamping, checkStrainLimit, checkSwingLimit, GpuSolver3D, gpuParams3D, unitRotation, type GpuCounters3D, type GpuSleep3D, type GpuStepOptions } from '../avbd3d/gpu/solver.ts';
 import { checkSleepParams } from '../avbd3d/gpu/sleeping.ts';
 import { defaultSleep, type SleepParams } from '../avbd3d/ref/sleep.ts';
@@ -173,6 +174,15 @@ export interface WorldOptions {
    * against boxes and hulls; not meshes or heightfields. Measured on an M4 Max only; docs/API.md "Hulls".
    */
   hullVertexContacts?: boolean;
+  /**
+   * Opt-in, absent by default (STE-3723; absent: the World compiles exactly what it did). A contact between a
+   * particle and a rigid body rests at most this fraction of the particle's radius deep, instead of the World's
+   * contact margin (0.01 m, half a 1 cm cloth particle): a rigid body on cloth then sits on the particles instead
+   * of in a bed of them, and a frictionless pull no longer drags it by the particles round its base. A number in
+   * (0, 1]; every other pair keeps the contact margin. Needs `maxParticles`. Measured on an M4 Max only;
+   * docs/API.md "Particle contact margin".
+   */
+  particleMarginFraction?: number;
   /**
    * Opt-in island sleeping (STE-3332, docs/SLEEPING_AND_DISPATCH_DESIGN.md §5; absent or false: the
    * World compiles and encodes exactly what it did). `true` is the recommended rule, defaultSleep();
@@ -1495,6 +1505,7 @@ export class World {
       ...(options.positionPrecision ? { positionPrecision: options.positionPrecision } : {}),
       ...(options.stability ? { stability: options.stability } : {}),
       ...(options.hullVertexContacts ? { hullVertexContacts: true } : {}),
+      ...(options.particleMarginFraction !== undefined ? { particleMarginFraction: options.particleMarginFraction } : {}),
       ...(sleep ? { sleep } : {}),
     });
     this.solver.lifecyclePending = () => this.resets.size > 0 || this.lifecycleDirty.size > 0;
@@ -1552,6 +1563,7 @@ export class World {
     if (options.hullVertexContacts !== undefined && typeof options.hullVertexContacts !== 'boolean') throw new TypeError(`World.create: hullVertexContacts must be true or false, not ${String(options.hullVertexContacts)}`);
     if (options.positionPrecision !== undefined && options.positionPrecision !== 'compensated' && options.positionPrecision !== 'displacement' && options.positionPrecision !== 'f32') throw new TypeError(`World.create: positionPrecision must be 'compensated', 'displacement' or 'f32', not ${String(options.positionPrecision)}`);
     checkStability(options.stability, 'World.create');
+    if (checkParticleMarginFraction(options.particleMarginFraction, 'World.create') !== undefined && !(options.maxParticles! > 0)) throw new Error('World.create: particleMarginFraction needs maxParticles');
     worldSleep(options);
     for (const key of ['maxParticles', 'maxTargets'] as const) {
       const n = options[key];
