@@ -430,15 +430,18 @@ flowchart TD
   (`makePolyTriangleWGSL`, `polyContacts`, `makePolyBranchWGSL`) adds box and native-hull triangles to
   `geometryContacts`: per pair, in the shape's own frame, SAT over the triangle's normal, the shape's faces and
   shape-edge × triangle-edge pairs whose Gauss-map arcs cross (every edge separates, only active edges are
-  contact features), the face bias rule, clipping, then up to 4 slots by normal of 4 extremes and the deepest
+  contact features), the face bias rule, clipping (a triangle face with no point takes the shape's vertices behind
+  it and inside its side planes; its points keyed by identity, a shape vertex by its index, so static friction never
+  pins one point's anchors on another: both 2026-12-04, branch `ste-3343-poly-vertex-fallback`), then up to 4 slots
+  by normal of 4 extremes and the deepest
   point. `makeGeometryContactsWGSL(capsules, heightfields, boxes, hulls)` compiles the variant the solver needs: the solver
   calls `CollisionStage.useGeometryShapes(boxes, hulls)` from `pack` when a dynamic box or hull is packed, which
   recompiles only the `geometryContacts` pipeline (same 5-buffer layout) once a mesh exists, either order
   (`prepareGeometry` calls `useGeometryMeshes`; a heightfield alone compiles none of it). The
   walk queries the shape's own box turned into the mesh's frame and `GEOMETRY_OBB_WGSL`'s `obbTouches` drops
-  candidates that miss the box before they count toward the 64-triangle cap (boxes and hulls only: the capsule
-  walk keeps its axis-aligned box, its module pinned by WC-8). Every variant without boxes or hulls is
-  byte-identical to `main`'s; `emitStaged`, the args kernels and the routing broadphase are unchanged. Boxes and
+  candidates that miss the box before they count toward the 64-triangle cap (capsules too since 2026-12-04, branch
+  `ste-3343-capsule-query-volume` from `4235833`, which changed the capsule variants; before, the capsule walk kept
+  its axis-aligned box). WC-6 left every variant without boxes or hulls byte-identical to its `main`; `emitStaged`, the args kernels and the routing broadphase are unchanged. Boxes and
   hulls collide with heightfields since WC-8's box and hull slice (below). GPU cases in
   [`tests-gpu/box-hull-mesh.gpu.test.ts`](../tests-gpu/box-hull-mesh.gpu.test.ts); the f64 oracle in
   [`tests-gpu/poly-oracle.ts`](../tests-gpu/poly-oracle.ts) (moved there unchanged, 2026-12-04, for the heightfield cases).
@@ -3134,9 +3137,10 @@ terrain.heightfield;   // { heightfield (the prepared grid), offset, vec4s, cent
   (borders, hole sides and convex creases sharper than 5°) computed from the neighbouring samples, up to four
   manifolds a pair. A ball or a capsule rolls across cell seams as over one box. Capsules use the static mesh's
   capsule-triangle test (WC-5: up to two points a manifold); boxes and hulls the static mesh's box and hull code (WC-6:
-  up to five points a manifold; since 2026-12-04). Hole cells have no triangles. A hull on smooth terrain can miss
-  its contact where two of its vertices are about as deep under neighbouring triangles (a gap in WC-6's code that
-  static meshes share: [FINDINGS](FINDINGS.md) "Heightfields: boxes and hulls").
+  up to five points a manifold; since 2026-12-04). Hole cells have no triangles. A hull on smooth terrain could miss
+  its contact where two of its vertices are about as deep under neighbouring triangles, and rest deep where a contact
+  key moved to another point (gaps in WC-6's code that static meshes shared, fixed 2026-12-04 on branch
+  `ste-3343-poly-vertex-fallback` from `4235833`: [FINDINGS](FINDINGS.md) "Boxes and hulls on smooth terrain").
 - **Queries:** raycasts walk the cells and hit both sides. Snapshot queries (rays, overlaps, sweeps, closest
   points) see the triangles one-sided, with `subshape` = 2 × cell (+ 1 for the cell's second triangle), cell =
   i × (columns - 1) + j. The snapshot builds its query mesh on first use (120 B a cell of CPU memory, kept with
@@ -3297,7 +3301,7 @@ world.capabilities.compounds; // true: standard backend, built-in shaders, adapt
 
 ### Compounds on meshes, heightfields and particles (WC-10 slice 3, 2026-12-04, STE-3343)
 
-Source: `main` at `e173375` plus the `ste-wc10-compound-geometry` branch:
+Source: `main` at `e173375` plus the `ste-wc10-compound-geometry` branch (`main` at `66b31bb` merged in):
 [`wgsl-compound.ts`](../src/avbd3d/gpu/wgsl-compound.ts) (`compoundGeometryContacts`, `childSphereContacts`, the
 particle pad in `compoundContacts`), [`wgsl-geometry.ts`](../src/avbd3d/gpu/wgsl-geometry.ts) (`capsuleContactsText`,
 `makeGeometryContactsWGSL`'s sixth argument `compoundMeshes`, emitStaged's `previousChildManifold`),
@@ -3326,7 +3330,9 @@ world.capabilities.compounds; // true: standard backend, built-in shaders, adapt
   `STAGED_SLOTS`), flagged `STAGED_COMPOUND | STAGED_COMPOUND_MESH`, and `STAGED_COMPOUND_A` when the compound is the
   pair's `a` (emitStaged then takes the nearest-anchor distance from the compound, not the mesh). emitStaged's
   `previousChildManifold` finds a predecessor among the same part's manifolds by nearest normal within the merge angle
-  (mesh pairs) or by part pair alone (compound pairs).
+  (mesh pairs) or by part pair alone (compound pairs). Main's collider fixes apply to parts through the same templates
+  (merged at `66b31bb`, 2026-12-04): a capsule part's walk is filtered by the part's own turned box (#201), and a box
+  part gets the triangle-face vertex fallback and identity keys (#216).
 - **Keys.** `compoundMeshKey(raw, part)`: the part in bits 22-25, the triangle id folded from 21 to 17 bits
   (`(t & 0x1ffff) ^ (t >> 17)`, the identity below 131,072 triangles) in bits 5-21, the body path's feature in bits
   0-4, bit 28 (`COMPOUND_MESH_FOLDED_BIT`) when the id was folded, the rolling bit kept. Below 2^17 triangles a

@@ -7,16 +7,19 @@
 //   - a folded triangle key (meshes of 2^17 triangles or more, compound-keys.ts) that passes from one triangle's
 //     contact to another's costs no contact: the part still takes the body's contacts and path;
 //   - particles land on a compound as on a box, dynamic and fixed (speculative particle contacts);
+//   - main's collider fixes reach compound parts: a diagonal capsule part walks by its own box (#201), and L-blocks
+//     on smooth terrain get the vertex fallback and identity keys (#216) and rest within #216's bounds;
 //   - every compound-mesh variant of geometryContacts compiles.
 // Bounds are stated before measuring and hold for the M4 Max only (docs/FINDINGS.md "Compounds on meshes and heightfields").
 
 import assert from 'node:assert/strict';
 import { compoundMeshKey, foldTriangle } from '../src/avbd3d/gpu/compound-keys.ts';
 import { cookTriangleMesh } from '../src/queries/mesh-cook.ts';
+import { heightfieldCorners, heightfieldTriangles, prepareHeightfield, type Heightfield } from '../src/queries/heightfield.ts';
 import { makeEmitStagedWGSL, makeGeometryContactsWGSL } from '../src/avbd3d/gpu/wgsl-geometry.ts';
 import { type Body, type CompoundPart, type Quat, type Vec3, World } from '../src/lib/index.ts';
 import { DUMBBELL_PARTS, L_PARTS, turn } from '../tests/helpers/compounds.ts';
-import { gridMesh } from '../tests/helpers/meshes.ts';
+import { gridMesh, random } from '../tests/helpers/meshes.ts';
 import { gpuTest } from './device.ts';
 
 const norm = (a: ArrayLike<number>) => Math.hypot(a[0], a[1], a[2]);
@@ -111,7 +114,7 @@ function foldingMesh(): { positions: Float64Array; indices: Uint32Array } {
   return { positions: Float64Array.from(positions), indices: Uint32Array.from(indices) };
 }
 
-gpuTest('a folded triangle key passing from one triangle to the other costs no contact: the part follows the box body', async (device) => {
+gpuTest('a folded triangle key passing from one triangle to the other costs no contact: a spinning part follows the box body', async (device) => {
   const mesh = foldingMesh();
   // The construction: the quad's cooked ids fold together (both 2^17 or more)
   const cooked = cookTriangleMesh(mesh);
@@ -120,10 +123,13 @@ gpuTest('a folded triangle key passing from one triangle to the other costs no c
   const worlds = await Promise.all([World.create({ device, maxBodies: 4 }), World.create({ device, maxBodies: 4 })]);
   try {
     worlds.forEach((w) => w.addStaticMesh(mesh, { friction: 0.6 }));
-    // A box across both triangles (two corners over each), landing on one edge, then lying and sticking
-    const pose = { position: [0, 0.3, 0] as Vec3, rotation: [0.05, 0.02, 0.03, 0.998] as Quat, velocity: [0.05, -0.5, 0.02] as Vec3 };
-    const body = worlds[0].addBox({ size: [0.8, 0.2, 0.6], density: 300, friction: 0.5, ...pose })!;
-    const compound = worlds[1].addCompound({ parts: [{ shape: 'box', size: [0.8, 0.2, 0.6] }], density: 300, friction: 0.5, ...pose })!;
+    // A box spinning on the quad's centre: its corners, keyed by vertex (#216, polyTriKey), sweep across the diagonal
+    // from one triangle to the other, so their folded keys pass between them. (Before #216 keys followed clip indices:
+    // the scene was a box landing across the diagonal, docs/FINDINGS.md "Compounds on meshes and heightfields".)
+    const pose = { position: [0, 0.1 - MARGIN, 0] as Vec3, rotation: [0, 0, 0, 1] as Quat, velocity: [0, 0, 0] as Vec3, angularVelocity: [0, 3, 0] as Vec3 };
+    const friction = 0.1;
+    const body = worlds[0].addBox({ size: [0.8, 0.2, 0.6], density: 300, friction, ...pose })!;
+    const compound = worlds[1].addCompound({ parts: [{ shape: 'box', size: [0.8, 0.2, 0.6] }], density: 300, friction, ...pose })!;
     // A folded key whose triangle changed from one step to the next (the body's raw keys say which triangle)
     let passed = 0;
     let repeated = 0;
@@ -321,6 +327,134 @@ gpuTest('particles land on a compound as on a box (dynamic, and fixed with specu
     assert.ok(results.L.moved < results.box.moved + 0.01, `${fixed}: the L moved ${results.L.moved} m, the box ${results.box.moved} m`);
   }
   console.log(report.join('\n'));
+});
+
+// --- Main's collider fixes reach compound parts (#201, #216, 2026-12-04) ----------------------------------------------
+
+const MARGIN = 0.01;
+const yawQ = (a: number): Quat => [0, Math.sin(a / 2), 0, Math.cos(a / 2)];
+const qmulQ = (a: number[], b: number[]): Quat => [
+  a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+  a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+  a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+  a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+];
+
+gpuTest('a diagonal capsule part on 0.2 m cells is walked by its own box (#201): no pair past the triangle cap', async (device) => {
+  // 2 m capsule parts (radius 3 cm) turned 45° in their compound's frame, with a small sphere part at the centre, on a
+  // floor of 0.2 m cells: the part's axis-aligned box holds well over 64 triangles, its own box far fewer
+  const cell = 0.2;
+  const g = gridMesh(40, 40, cell, () => 0, true);
+  const turnPart = qmulQ(yawQ(Math.PI / 4), [0, 0, Math.sin(Math.PI / 4), Math.cos(Math.PI / 4)]);
+  const parts: CompoundPart[] = [{ shape: 'capsule', radius: 0.03, halfLength: 0.97, rotation: turnPart }, { shape: 'sphere', radius: 0.03 }];
+  const world = await World.create({ device, maxBodies: 16 });
+  try {
+    world.addStaticMesh(g, { friction: 0.6 });
+    const bodies: Body[] = [];
+    for (let k = 0; k < 8; k++) bodies.push(world.addCompound({ parts, position: [-2.5 + 0.7 * k, 0.03 - MARGIN, -1 + 0.13 * k], density: 500 })!);
+    // CPU: triangles whose boxes meet the capsule part's axis-aligned box (half extents 0.97 cos 45° + 0.03 in x and z)
+    const reach = 0.97 * Math.SQRT1_2 + 0.03;
+    const p = bodies[0].position;
+    let candidates = 0;
+    for (let t = 0; t < g.indices.length / 3; t++) {
+      const v = [0, 1, 2].map((k) => g.indices[3 * t + k]);
+      const xs = v.map((i) => g.positions[3 * i]), zs = v.map((i) => g.positions[3 * i + 2]);
+      if (Math.min(...xs) <= p[0] + reach && Math.max(...xs) >= p[0] - reach && Math.min(...zs) <= p[2] + reach && Math.max(...zs) >= p[2] - reach) candidates++;
+    }
+    for (let k = 0; k < 30; k++) world.step();
+    const c = await world.solver.readCounters();
+    await world.read();
+    const lowest = Math.min(...bodies.map((b) => b.position[1]));
+    console.log(`diagonal capsule parts on ${cell} m cells: ${candidates} triangles in a part's axis-aligned box; cap bit ${(c.geometryTruncated ?? 0) & 1}, ${c.contacts} contacts, lowest centre ${lowest.toFixed(4)} m after 30 steps`);
+    // Bounds stated before measuring: the axis-aligned box is over the cap, the GPU reports no pair past it, and the
+    // parts lie on the floor (centres within 1 cm of their 2 cm rest height)
+    assert.ok(candidates > 64, `${candidates} candidates`);
+    assert.equal((c.geometryTruncated ?? 0) & 1, 0, 'a pair past the triangle cap');
+    assert.ok(c.contacts >= 8, `${c.contacts} contacts`);
+    assert.ok(Math.abs(lowest - 0.02) < 0.01, `lowest ${lowest}`);
+  } finally {
+    world.destroy();
+  }
+});
+
+/** Heights on a rows × columns grid of `size` (as tests-gpu/heightfield-box-hull.gpu.test.ts grid). */
+function smoothGrid(rows: number, size: number, height: (x: number, z: number) => number): number[] {
+  return Array.from({ length: rows * rows }, (_, s) => height((s % rows / (rows - 1) - 0.5) * size, (Math.floor(s / rows) / (rows - 1) - 0.5) * size));
+}
+
+/** Local y of a heightfield's surface under (x, z), or null off the grid (as heightfield-box-hull.gpu.test.ts surfaceY). */
+function surfaceUnder(hf: Heightfield, x: number, z: number): number | null {
+  const u = (x - hf.xs[0]) / hf.cell[0], v = (z - hf.zs[0]) / hf.cell[1];
+  if (u < 0 || v < 0 || u > hf.columns - 1 || v > hf.rows - 1) return null;
+  const j = Math.min(Math.floor(u), hf.columns - 2), i = Math.min(Math.floor(v), hf.rows - 2);
+  const t = 2 * (i * (hf.columns - 1) + j) + (u - j >= v - i ? 0 : 1);
+  const [a, b, c] = heightfieldCorners(hf, t).map(([ci, cj]) => [hf.xs[cj], hf.local[ci * hf.columns + cj], hf.zs[ci]]);
+  const e = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], f = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+  const n = [e[1] * f[2] - e[2] * f[1], e[2] * f[0] - e[0] * f[2], e[0] * f[1] - e[1] * f[0]];
+  return a[1] - (n[0] * (x - a[0]) + n[2] * (z - a[2])) / n[1];
+}
+
+gpuTest('L-blocks of boxes on smooth terrain (#216: vertex fallback, identity keys) are not lost and rest within its bounds, on a heightfield and as a mesh', async (device) => {
+  // #216's terrain (every edge inactive: 257² samples, 0.5 m cells over 128 m) and its bounds; 576 L-blocks, one per
+  // 5 m square, dropped 0.6-1.6 m turned at random
+  const rows = 257, size = 128;
+  const heights = smoothGrid(rows, size, (x, z) => 2 * Math.sin(x / 9) * Math.cos(z / 13) + 0.3 * Math.sin(x / 1.7 + z / 2.3));
+  const hf = prepareHeightfield({ heights, rows, columns: rows, size: [size, size] });
+  const rand = random(11);
+  const side = 24, span = 120;
+  const drops = Array.from({ length: side * side }, (_, k) => {
+    const x = -span / 2 + span * ((k % side) + 0.2 + 0.6 * rand()) / side, z = -span / 2 + span * (Math.floor(k / side) + 0.2 + 0.6 * rand()) / side;
+    const u = [rand() - 0.5, rand() - 0.5, rand() - 0.5];
+    const l = Math.hypot(...u), a = Math.PI * rand();
+    const rotation: Quat = [(u[0] / l) * Math.sin(a / 2), (u[1] / l) * Math.sin(a / 2), (u[2] / l) * Math.sin(a / 2), Math.cos(a / 2)];
+    return { x, z, up: 0.6 + rand(), rotation, velocity: [rand() - 0.5, 0, rand() - 0.5] as Vec3 };
+  });
+  for (const as of ['heightfield', 'mesh'] as const) {
+    const world = await World.create({ device, maxBodies: drops.length + 4 });
+    try {
+      if (as === 'heightfield') world.addHeightfield({ heights, rows, columns: rows, size: [size, size], friction: 0.5 });
+      else world.addStaticMesh(heightfieldTriangles(hf), { friction: 0.5 });
+      const bodies = drops.map((d) => world.addCompound({ parts: L_PARTS, position: [d.x, surfaceUnder(hf, d.x, d.z)! + hf.center[1] + d.up, d.z], rotation: d.rotation, velocity: d.velocity, density: 500, friction: 0.5 })!);
+      const lost = new Set<number>();
+      for (let r = 0; r < 6; r++) {
+        for (let k = 0; k < 100; k++) world.step();
+        await world.read();
+        bodies.forEach((b, i) => {
+          const [x, y, z] = b.position;
+          const s = surfaceUnder(hf, x, z);
+          if (![x, y, z].every(Number.isFinite) || (s !== null && y - hf.center[1] < s - 0.1)) lost.add(i);
+        });
+      }
+      // Each body's lowest box corner below the surface under it (vertically), less the margin
+      const depths: number[] = [];
+      bodies.forEach((b, i) => {
+        if (lost.has(i)) return;
+        let mine = -Infinity;
+        for (const c of b.compound!.shape.children) {
+          for (let k = 0; k < 8; k++) {
+            const corner = turn(c.rotation as unknown as number[], [(k & 1 ? 0.5 : -0.5) * c.size[0], (k & 2 ? 0.5 : -0.5) * c.size[1], (k & 4 ? 0.5 : -0.5) * c.size[2]]).map((v, n) => v + c.position[n]);
+            const w = turn(b.rotation as unknown as number[], corner).map((v, n) => v + b.position[n]);
+            const under = surfaceUnder(hf, w[0], w[2]);
+            if (under !== null) mine = Math.max(mine, under - (w[1] - hf.center[1]) - MARGIN);
+          }
+        }
+        if (mine > -Infinity) depths.push(mine);
+      });
+      depths.sort((a, b) => a - b);
+      const at = (f: number) => depths[Math.min(depths.length - 1, Math.floor(f * depths.length))];
+      const c = await world.solver.readCounters();
+      console.log(`smooth terrain, 576 L-blocks on the ${as}: lost ${lost.size}, past the margin at 10 s: median ${(100 * at(0.5)).toFixed(3)} cm, 99th ${(100 * at(0.99)).toFixed(3)} cm, deepest ${(100 * at(1)).toFixed(3)} cm; overflow ${c.overflow}, truncated ${c.geometryTruncated}`);
+      // Bounds stated before measuring, #216's: none lost; the 99th percentile within 0.5 cm past the margin and the
+      // deepest within 2 cm; no overflow, no pair past the triangle cap and no walk cut short (slot merges allowed)
+      assert.equal(lost.size, 0, `${as}: lost`);
+      assert.ok(at(0.99) < 0.005, `${as}: 99th percentile ${at(0.99)} m`);
+      assert.ok(at(1) < 0.02, `${as}: deepest ${at(1)} m`);
+      assert.equal(c.overflow, 0, `${as}: overflow`);
+      assert.equal((c.geometryTruncated ?? 0) & ~2, 0, `${as}: truncated`);
+    } finally {
+      world.destroy();
+    }
+  }
 });
 
 gpuTest('the compound-mesh variants of geometryContacts compile, and emitStaged\'s', async (device) => {
