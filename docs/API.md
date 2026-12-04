@@ -2948,7 +2948,9 @@ Opt-in, absent everywhere by default. Design and measurements: [CLOTH_DESIGN](CL
 
 - `world.addBending(set, quads, { stiffness }) → BendingElements`: one element per hinge of a triangle
   mesh on `set`, four particle indices each (flat, or `[i, j, k, l]` each): the shared edge i–j, then
-  the vertices k and l opposite it (`ClothTopology.hinges`' order). Energy `½ k c |s|²`,
+  the vertices k and l opposite it (`ClothTopology.hinges`' order). Opt-in `weights: { K, c }` (STE-3733,
+  2026-12-04): four K and one c per element, finite as f32, taken as given instead of from the particles
+  (`World.load` passes a spec's, so a cloth described mid-run bends about the shape it was made in). Energy `½ k c |s|²`,
   `s = Σ K_l x_l` (Bergou et al. 2006's quadratic bending; its constants as published, not checked
   against their code), the cotangent weights `K` and `c` from where the particles are when added (as
   the World knows them), so the **rest shape is flat**: an element added on a folded hinge pulls it
@@ -4371,7 +4373,8 @@ const again = await World.load(spec, { device, dt }); // starts afresh where the
   each; the message groups them by why, five named and the rest counted), never leaving one out:
   gravity not along z (the World's default, −y, is refused: a spec's gravity is along z; since STE-3733 a
   version 4 vector instead), SDF
-  collisions, body pools, world joints, bending and aero elements, self-colliding sets; empty slots
+  collisions, body pools, world joints, bending and aero elements, self-colliding sets (since STE-3733's last slice,
+  only self-colliding sets of these); empty slots
   before a live body and disabled bodies (a spec numbers bodies from 0 with no gap), static meshes and
   heightfields (since STE-3733's third PR, only those added without an `asset` id), compounds (since its fourth
   PR, none), collision groups, sensors, gravity scales, damping, `allowSleep` false,
@@ -4510,6 +4513,41 @@ HingePositionMotor              -> hinge motor { type: 'position' }  both (refus
     `tests-gpu/world-load-compounds.gpu.test.ts`: two Worlds built by hand (hull parts with a native hull body;
     capsule, sphere and box parts with a hinge), described and loaded from JSON, step bit for bit as the
     originals for 480 steps on Dawn (M4 Max). `tests/world-describe.test.ts`: a compound is no longer a gap (9).
+- **Sensors, world joints and cloth elements (STE-3733, last slice, 2026-12-04):** branch `ste-3733-spec-v4-cloth`
+  from `main` at `ea61d28`. Additive: no solver call, WGSL, buffer or default result changed; no 2D spec code. New:
+  `bodies[].sensor`, `worldAnchorPolicy`, a distance element's `strainLimit` and `damping`, `BendingElementSpec`,
+  `AeroElementSpec`, `WindSpec` and `TwoEndedElementSpec` / `twoEnded` (the elements with `blocks`; root type exports)
+  in [`spec.ts`](../src/scene/spec.ts); world joints, sensors, runs of bending and aero elements and the wind in the
+  loader ([`world3d.ts`](../src/scene/world3d.ts); `SceneWorld.joints` holds a `WorldJoint` for a world joint, and
+  `SceneWorld.bends` / `aeros` are new); describe writes them ([`describe.ts`](../src/lib/describe.ts), with
+  `QuadraticBending.weights` to decide whether bending weights must be written). Public: `BendingOptions.weights`
+  (opt-in; absent, `addBending` computes the weights exactly as before) and `BendingElements.K` / `.c` documented
+  as readable. Format and the list of what describe still refuses, with why:
+  [SCENE_SPEC](SCENE_SPEC.md#sensors-world-joints-and-cloth-elements-2026-12-04-ste-3733s-last-slice).
+
+  ```
+  BodyOptions.sensor                -> bodies[].sensor: true                       both
+  World.addWorldJoint (legacy)      -> constraints[] { type: 'joint', a: null, ... } both (version 1: every loader reads it)
+  WorldJointOptions.policy          -> worldAnchorPolicy: 'inertial-hard'           both
+  DistanceOptions.strainLimit, damping -> distance element strainLimit, damping    both (rest as written, never re-measured)
+  World.addBending                  -> elements[] { type: 'bending', particles, stiffness, damping?, weights? }
+                                       (weights: a handle's, unless the positions give them to the bit)
+  World.addAero                     -> elements[] { type: 'aero', particles, drag? }
+  World.wind                        -> wind { velocity, gust, pressure, up? }       both (only with aero elements)
+  World.load: one addBending / addAero call per run of consecutive elements on one set with equal parameters
+  ```
+
+  - **Why runs:** `appendBends` and `appendAeros` raise the colour cap to their own call's largest degree + 1 + 3,
+    so elements loaded one per call coloured differently from the cloth's one call and the flag diverged on its
+    first step (measured on Dawn before the fix); runs load bit for bit.
+  - **Still refused** (`World.DescribeError`): self-colliding sets (no public per-set API), and the rest listed in
+    SCENE_SPEC. The gust phase (the World's step count) restarts at a load.
+  - **Tests:** `tests/scene-spec-world-elements.test.ts`; `tests-gpu/world-load-elements.gpu.test.ts` (a sensor,
+    a legacy and an 'inertial-hard' world joint, and a flag with every element kind in gusty wind: 240 steps bit
+    for bit against the World built by hand on Dawn, M4 Max; mid-run, the weights are written and describe → load →
+    describe repeats). `tests/world-describe.test.ts`: world joints and strain limits are no longer gaps; a
+    self-colliding set is (8). `tests/scene-spec-v2.test.ts`: `bending` and `aero` in a version 2 document now
+    need version 4 (they were "not supported yet").
 
 ### Save and restore (L2 slice 1, 2026-12-04, STE-3347)
 

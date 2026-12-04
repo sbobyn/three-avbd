@@ -11,8 +11,8 @@
 // or rotation offset, shared by the bodies that use it.
 //
 // What it refuses, naming the entry: SDF fields, materials, spawns, sails, hulls with capsules in one
-// spec (a World with native hulls does not collide capsule-hull pairs; `addHull` refuses them); a joint, hinge or distance end on the world as a body (`a: null`: a World
-// joint holds a body to a point, `addWorldJoint`, which a spec does not describe), soft or plastic joints
+// spec (a World with native hulls does not collide capsule-hull pairs; `addHull` refuses them); a constraint on
+// the world (`a: null`) other than a hard ball joint that never breaks (a World joint, `addWorldJoint`), soft or plastic joints
 // beyond what `addJoint` takes, springs with no stiffness, ignoreCollision (groups are the World's way),
 // and elements the World's `attach` and `addDistanceConstraints` have no form for.
 //
@@ -26,12 +26,21 @@
 // density and friction; a hull part's hull is the spec hull with its own centre and rotation), the parts' frame
 // pose, and the stated mass and inertia (as for any body). Capsules and hulls, as bodies or parts, are refused
 // together.
+//
+// STE-3733's last slice (version 4 but for world joints, 2026-12-04): sensors are the `sensor` body option; a world
+// joint (`a` null, a hard ball joint that never breaks) is `addWorldJoint` with its `worldAnchorPolicy`, placed by the
+// World after the other joints of its step; a distance element's strain limit and damping are its options, with the
+// element's own rest length; bending elements are `addBending` on their particles' set with their weights when stated
+// (else from where the particles are), and aero elements `addAero` with their drag, one call per run of consecutive
+// ones on one set with the same parameters (and, for bending, weights stated in all or none): the solver sizes its
+// colouring by each call's elements, so one call per element would not step as a cloth's one call does. The wind
+// is `World.wind`.
 
-import { World, type Body, type Joint, type Quat, type Vec3, type WorldOptions } from '../lib/world.ts';
+import { World, type Body, type Joint, type Quat, type Vec3, type WorldJoint, type WorldOptions } from '../lib/world.ts';
 import type { HullShape } from '../avbd3d/hull.ts';
-import type { Attachment, DistanceConstraints, DistanceEnd, ParticleSet, Target, TargetGroup } from '../lib/particles.ts';
+import type { AeroElements, Attachment, BendingElements, DistanceConstraints, DistanceEnd, ParticleSet, Target, TargetGroup } from '../lib/particles.ts';
 import { sceneAssetHash, type SceneAsset } from './asset-hash.ts';
-import { gravityVector, sceneSpecFromJSON, validateSceneSpec, type BlockRef, type ElementSpec, type SceneSpec, type SceneSpec3D, type TargetSpec } from './spec.ts';
+import { gravityVector, sceneSpecFromJSON, twoEnded, validateSceneSpec, type BlockRef, type ElementSpec, type SceneSpec, type SceneSpec3D, type TargetSpec } from './spec.ts';
 
 /** The World options a spec determines: capacities and the collision setting it carries. Add a device or renderer, `dt` and `iterations`. */
 export type SceneWorldOptions = Pick<WorldOptions, 'maxBodies' | 'maxParticles' | 'maxTargets' | 'gravity' | 'particleContactDistance'>;
@@ -48,12 +57,16 @@ export interface SceneWorld {
   readonly targets: readonly Target[];
   /** `spec.targetGroups[i]`. */
   readonly groups: readonly TargetGroup[];
-  /** `spec.constraints[i]` (a joint, a hinge or a spring). */
-  readonly joints: readonly Joint[];
+  /** `spec.constraints[i]` (a joint, a hinge or a spring; a WorldJoint for a world joint, `a` null). */
+  readonly joints: readonly (Joint | WorldJoint)[];
   /** `spec.elements[i]` that is a distance element (its handle holds that one), else null. */
   readonly distances: readonly (DistanceConstraints | null)[];
   /** `spec.elements[i]` that is an attachment, else null. */
   readonly attachments: readonly (Attachment | null)[];
+  /** `spec.elements[i]` that is a bending element (its handle holds that one), else null. */
+  readonly bends: readonly (BendingElements | null)[];
+  /** `spec.elements[i]` that is an aero element (its handle holds that one), else null. */
+  readonly aeros: readonly (AeroElements | null)[];
   /** Where `spec.particles[i]` is: its set and its index in it. */
   particle(i: number): { set: ParticleSet; index: number };
   /** Steps taken through `step`. */
@@ -238,7 +251,13 @@ export function worldUnsupported(spec: SceneSpec3D): { at: string; why: string }
   for (const [i, c] of spec.constraints.entries()) {
     const at = `constraints[${i}]`;
     if (c.type === 'ignoreCollision') return { at, why: 'is ignoreCollision; the World uses collision groups' };
-    if (c.a === null) return { at, why: 'is attached to the world (a: null); the World holds a body to a point with addWorldJoint, which a spec does not describe' };
+    if (c.a === null) {
+      // A world joint (addWorldJoint) is a hard ball joint to a point that never breaks
+      const world = c.type === 'joint' && c.stiffnessLin === null && c.stiffnessAng === 0 && c.fracture === null && !c.fractureLinear && c.rest === null && c.restStart === null
+        && c.yield === null && c.breakBend === null && c.fractureTorque === undefined && c.yieldTorque === undefined && c.swingTwist === undefined;
+      if (!world) return { at, why: 'is attached to the world (a: null) and is not a hard ball joint that never breaks; the World holds a body to a point with addWorldJoint, which is only that' };
+      continue;
+    }
     if (c.type === 'spring' && c.stiffness === null) return { at, why: 'is a hard spring; the World takes a stiffness' };
     if (c.type === 'joint') {
       if (c.stiffnessLin !== null) return { at, why: 'is a soft joint (stiffnessLin); the World takes hard joints' };
@@ -249,6 +268,7 @@ export function worldUnsupported(spec: SceneSpec3D): { at: string; why: string }
   const isParticle = (r: BlockRef | null) => r !== null && 'particle' in r;
   for (const [i, e] of (spec.elements ?? []).entries()) {
     const at = `elements[${i}]`;
+    if (!twoEnded(e)) continue;
     if (e.type === 'distance') {
       if (e.target !== undefined) return { at, why: 'is a distance element on a target; the World has no target end for a distance constraint' };
       if (!isParticle(e.blocks[0]) && !isParticle(e.blocks[1])) return { at, why: 'is a distance element between rigid bodies; the World needs a particle at one end' };
@@ -272,6 +292,7 @@ export function loadSceneIntoWorld(world: World, spec: SceneSpec3D, assets?: Res
   if (problems.length) throw new SceneAssetError(problems);
   world.gravity = gravityVector(spec);
   if (spec.particleContactDistance !== undefined) world.particleContactDistance = spec.particleContactDistance;
+  if (spec.wind) world.wind = { velocity: spec.wind.velocity, gust: spec.wind.gust, pressure: spec.wind.pressure, ...(spec.wind.up ? { up: spec.wind.up } : {}) };
 
   // Each spec hull once, made on first use, in its own principal frame (the body's pose is that frame)
   const hullShapes: (HullShape | undefined)[] = [];
@@ -297,6 +318,7 @@ export function loadSceneIntoWorld(world: World, spec: SceneSpec3D, assets?: Res
       // Version 4: what a body was made with (allowSleep is a Body property, set below)
       ...(b.group !== undefined ? { group: b.group } : {}), ...(b.collidesWith !== undefined ? { collidesWith: b.collidesWith } : {}),
       ...(b.gravityScale !== undefined ? { gravityScale: b.gravityScale } : {}), ...(b.damping ? { damping: { linear: b.damping.linear, angular: b.damping.angular } } : {}),
+      ...(b.sensor ? { sensor: true } : {}),
     };
     const radius = b.size[0] / 2;
     // A mesh or heightfield: fixed and still (the validator holds it so), placed by its own frame's pose
@@ -374,8 +396,10 @@ export function loadSceneIntoWorld(world: World, spec: SceneSpec3D, assets?: Res
 
   for (const d of spec.drives ?? []) targets[d.target].drive(bodies[d.body], d.offset ? { position: d.offset.position, rotation: d.offset.rotation } : undefined);
 
-  const joints = spec.constraints.map((c): Joint => {
+  const joints = spec.constraints.map((c): Joint | WorldJoint => {
     if (c.type === 'ignoreCollision') throw new Error('unreachable: refused by worldUnsupported');
+    // A world joint (worldUnsupported let only a hard, unbreaking ball joint through)
+    if (c.a === null) return world.addWorldJoint(bodies[c.b], { anchorWorld: c.anchorA, anchorBody: c.anchorB, ...(c.type === 'joint' && c.worldAnchorPolicy ? { policy: c.worldAnchorPolicy } : {}) });
     const a = bodies[c.a!], b = bodies[c.b];
     if (c.type === 'spring') return world.addSpring(a, b, { anchorA: c.anchorA, anchorB: c.anchorB, stiffness: c.stiffness!, rest: c.rest });
     const common = {
@@ -415,8 +439,47 @@ export function loadSceneIntoWorld(world: World, spec: SceneSpec3D, assets?: Res
   });
 
   const distances: (DistanceConstraints | null)[] = [], attachments: (Attachment | null)[] = [];
-  const stiffnessOf = (e: ElementSpec): number | 'hard' | 'pin' => (e.stiffness === null ? 'hard' : e.stiffness);
-  (spec.elements ?? []).forEach((e) => {
+  const bends: (BendingElements | null)[] = [], aeros: (AeroElements | null)[] = [];
+  const stiffnessOf = (e: Exclude<ElementSpec, { type: 'aero' }>): number | 'hard' | 'pin' => (e.stiffness === null ? 'hard' : e.stiffness);
+  /** The particle set all of `list` are in, and their indices in it, else a refusal naming the element. */
+  const inOneSet = (list: number[], i: number): { set: ParticleSet; indices: number[] } => {
+    const set = particle(list[0]).set;
+    if (list.some((p) => particle(p).set !== set)) refuse(`elements[${i}]`, `has particles in more than one particle set; the World's ${spec.elements![i].type} elements are on one set`);
+    return { set, indices: list.map((p) => particle(p).index) };
+  };
+  // Bending and aero elements: one call per run of them that one call can make (the solver sizes its colouring by
+  // each call's elements, so a cloth's elements loaded one by one would colour differently from the cloth's one call)
+  const elements = spec.elements ?? [];
+  const runKey = (e: ElementSpec): string | null => e.type === 'bending' ? `bending ${e.stiffness} ${e.damping ?? 0} ${e.weights ? 'weights' : 'positions'}` : e.type === 'aero' ? `aero ${e.drag ?? 1}` : null;
+  for (let i = 0; i < elements.length;) {
+    const e = elements[i];
+    if (e.type !== 'bending' && e.type !== 'aero') {
+      i++;
+      continue;
+    }
+    const { set } = inOneSet(e.particles, i);
+    const key = runKey(e);
+    let end = i + 1;
+    while (end < elements.length && runKey(elements[end]) === key && inOneSet((elements[end] as { particles: number[] }).particles, end).set === set) end++;
+    const run = elements.slice(i, end), indices = run.flatMap((r) => inOneSet((r as { particles: number[] }).particles, i).indices);
+    if (e.type === 'bending') {
+      const weights = e.weights ? { K: run.flatMap((r) => (r as typeof e).weights!.K), c: run.map((r) => (r as typeof e).weights!.c) } : undefined;
+      const handle = world.addBending(set, indices, { stiffness: e.stiffness, ...(e.damping !== undefined ? { damping: e.damping } : {}), ...(weights ? { weights } : {}) });
+      for (let k = i; k < end; k++) bends[k] = handle;
+    } else {
+      const handle = world.addAero(set, indices, e.drag !== undefined ? { drag: e.drag } : {});
+      for (let k = i; k < end; k++) aeros[k] = handle;
+    }
+    i = end;
+  }
+  elements.forEach((e, i) => {
+    bends[i] ??= null;
+    aeros[i] ??= null;
+    if (e.type === 'bending' || e.type === 'aero') {
+      distances.push(null);
+      attachments.push(null);
+      return;
+    }
     const [rA, rB] = e.blocks;
     const zero: Vec3 = [0, 0, 0];
     const anchors = e.anchors ?? [zero, zero];
@@ -426,7 +489,10 @@ export function loadSceneIntoWorld(world: World, spec: SceneSpec3D, assets?: Res
         if ('body' in r) return { body: bodies[r.body], anchor };
         return particle(r.particle);
       };
-      distances.push(world.addDistanceConstraints([[end(rA, anchors[0]), end(rB, anchors[1])]], { stiffness: stiffnessOf(e) as number | 'hard', ...(e.rest !== undefined ? { rest: e.rest } : {}) }));
+      distances.push(world.addDistanceConstraints([[end(rA, anchors[0]), end(rB, anchors[1])]], {
+        stiffness: stiffnessOf(e) as number | 'hard', ...(e.rest !== undefined ? { rest: e.rest } : {}),
+        ...(e.strainLimit !== undefined ? { strainLimit: e.strainLimit } : {}), ...(e.damping !== undefined ? { damping: e.damping } : {}),
+      }));
       attachments.push(null);
       return;
     }
@@ -474,7 +540,7 @@ export function loadSceneIntoWorld(world: World, spec: SceneSpec3D, assets?: Res
 
   let steps = 0;
   return {
-    world, spec, bodies, particleSets, targets, groups, joints, distances, attachments, particle,
+    world, spec, bodies, particleSets, targets, groups, joints, distances, attachments, bends, aeros, particle,
     get steps() { return steps; },
     step() {
       if (!clock) world.step();
