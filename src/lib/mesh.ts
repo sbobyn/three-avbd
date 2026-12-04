@@ -3,10 +3,12 @@
 // the vertex shader from the buffer the solver writes. No copies, no readback. ParticleMesh does
 // the same for the particle region (D1-7): one small sphere per particle slot.
 
-import { abs, cross, instanceIndex, materialColor, max, min, normalGeometry, normalize, positionGeometry, select, sign, storage, transformNormalToView, uint, varying, vec3 } from 'three/tsl';
+import { abs, attribute, cross, faceDirection, instanceIndex, materialColor, max, min, normalGeometry, normalize, positionGeometry, select, sign, storage, transformNormalToView, uint, varying, vec3 } from 'three/tsl';
 import * as THREE from 'three/webgpu';
 import { B_POS, B_ROT, B_SIZE, BODY_FLOATS } from '../avbd3d/gpu/layout.ts';
 import type { HullShape } from '../avbd3d/shapes.ts';
+import type { Cloth } from './cloth.ts';
+import { oneRings, RING } from './cloth-topology.ts';
 import { assertOwner } from './identity.ts';
 import { BodyLifecycleError } from './lifecycle.ts';
 import type { ParticleSet } from './particles.ts';
@@ -269,5 +271,117 @@ export class ParticleMesh extends THREE.Mesh<THREE.InstancedBufferGeometry, THRE
     if (this.disposed) throw new Error('ParticleMesh: geometry was disposed; remove the mesh from the scene');
     this.world.flushCommands();
     if (this.drawnVersion !== this.world.version) this.refresh();
+  };
+}
+
+export interface ClothMeshOptions {
+  /** A node material: its position, normal and two-sidedness are set here, so a material already drawing another mesh is copied. Default: MeshStandardNodeMaterial. */
+  material?: THREE.NodeMaterial;
+}
+
+/** Slots are exact in the f32 vertex attributes below this (the cape demo's rule). */
+const EXACT_SLOT = 2 ** 24;
+
+/** The attribute names a ClothMesh adds to the source geometry's. */
+export const CLOTH_ATTRIBUTES = Object.freeze({ slot: 'clothSlot', ring0: 'clothRing0', ring1: 'clothRing1' });
+
+/** The geometry a ClothMesh draws: the source's attributes and render triangles (less the dropped), and each render vertex's particle slot and one-ring slots. */
+export function clothGeometry(cloth: Cloth): { geometry: THREE.BufferGeometry; droppedRingTriangles: number } {
+  const { topology, set, geometry: source } = cloth;
+  const V = topology.vertexCount;
+  const geometry = new THREE.BufferGeometry();
+  for (const [name, attribute] of Object.entries(source.attributes)) {
+    // The normal is computed from the particles' positions; tangents would be stale
+    if (name !== 'normal' && name !== 'tangent') geometry.setAttribute(name, attribute);
+  }
+  // Render triangles but the dropped ones (a degenerate triangle draws nothing, and may name a vertex with no particle)
+  const dropped = topology.droppedTriangles;
+  if (dropped.length) {
+    const keep = topology.renderTriangleCount - dropped.length;
+    const index = new Uint32Array(3 * keep);
+    const from = source.index ? (source.index.array as ArrayLike<number>) : null;
+    let k = 0;
+    let d = 0;
+    for (let t = 0; t < topology.renderTriangleCount; t++) {
+      if (d < dropped.length && dropped[d] === t) {
+        d++;
+        continue;
+      }
+      for (let s = 0; s < 3; s++) index[3 * k + s] = from ? from[3 * t + s] : 3 * t + s;
+      k++;
+    }
+    geometry.setIndex(new THREE.BufferAttribute(index, 1));
+  } else if (source.index) geometry.setIndex(source.index);
+  const { ring, droppedTriangles } = oneRings(topology);
+  const slots = new Float32Array(V);
+  const ring0 = new Float32Array(4 * V);
+  const ring1 = new Float32Array(4 * V);
+  const top = set.slot(set.count - 1);
+  if (!(top < EXACT_SLOT)) throw new RangeError(`ClothMesh: slot ${top} does not fit a vertex attribute exactly (below ${EXACT_SLOT})`);
+  for (let v = 0; v < V; v++) {
+    // A vertex in no kept triangle is never drawn: any slot will do
+    const p = Math.max(topology.renderToParticle[v], 0);
+    slots[v] = set.slot(p);
+    for (let k = 0; k < RING; k++) (k < 4 ? ring0 : ring1)[4 * v + (k & 3)] = set.slot(ring[RING * p + k]);
+  }
+  geometry.setAttribute(CLOTH_ATTRIBUTES.slot, new THREE.Float32BufferAttribute(slots, 1));
+  geometry.setAttribute(CLOTH_ATTRIBUTES.ring0, new THREE.Float32BufferAttribute(ring0, 4));
+  geometry.setAttribute(CLOTH_ATTRIBUTES.ring1, new THREE.Float32BufferAttribute(ring1, 4));
+  return { geometry, droppedRingTriangles: droppedTriangles };
+}
+
+/**
+ * Draws a cloth (World.addCloth) straight from the solver's body buffer (D3-1, 2026-12-03,
+ * STE-3653, docs/CLOTH_DESIGN.md §5.3): the source geometry's own vertices, UVs and triangles
+ * (UV seams are kept), each vertex placed in the vertex shader at its welded particle's slot, with
+ * no readback. A vertex's normal is the area-weighted normal of its particle's one-ring (up to
+ * 8 neighbours in fan order, read at their slots; more are left out, `droppedRingTriangles`
+ * counts them), so seams share a normal; the material is two-sided and the normal is turned
+ * to face the viewer. Leave the mesh at the identity transform: positions are world positions.
+ * The cloth's geometry must not change while it is drawn.
+ */
+export class ClothMesh extends THREE.Mesh<THREE.BufferGeometry, THREE.NodeMaterial> {
+  readonly world: World;
+  readonly cloth: Cloth;
+  /** Triangles that did not fit the 8-neighbour ring (their normals are approximate). */
+  readonly droppedRingTriangles: number;
+  private disposed = false;
+
+  constructor(world: World, cloth: Cloth, options: ClothMeshOptions = {}) {
+    world.assertLive('ClothMesh');
+    if (!world.bodyAttribute) throw new Error('ClothMesh: the world has no body attribute (create it with a renderer)');
+    if (!world.maxParticles) throw new Error('ClothMesh: the world has no particle region (create it with maxParticles)');
+    if (cloth === null || typeof cloth !== 'object' || cloth.world !== world || !cloth.alive) throw new Error('ClothMesh: the cloth must be a live cloth of this world');
+    const { geometry, droppedRingTriangles } = clothGeometry(cloth);
+    let material = options.material ?? new THREE.MeshStandardNodeMaterial();
+    if (claimed.has(material)) material = material.clone();
+    claimed.add(material);
+    super(geometry, material);
+    this.world = world;
+    this.cloth = cloth;
+    this.droppedRingTriangles = droppedRingTriangles;
+    const bodies = storage(world.bodyAttribute, 'vec4', world.solver.bodyCapacity * VEC4_PER_BODY).toReadOnly();
+    const at = (slot: THREE.Node<'float'>) => bodies.element(uint(slot).mul(VEC4_PER_BODY).add(B_POS / 4)).xyz as unknown as Vec3;
+    const ring0 = attribute(CLOTH_ATTRIBUTES.ring0, 'vec4');
+    const ring1 = attribute(CLOTH_ATTRIBUTES.ring1, 'vec4');
+    const own = at(attribute(CLOTH_ATTRIBUTES.slot, 'float'));
+    const around = [ring0.x, ring0.y, ring0.z, ring0.w, ring1.x, ring1.y, ring1.z, ring1.w].map((slot) => at(slot).sub(own));
+    let normal: Vec3 = cross(around[0], around[1]);
+    for (let k = 1; k + 1 < RING; k++) normal = normal.add(cross(around[k], around[k + 1]));
+    material.positionNode = own;
+    material.normalNode = transformNormalToView(normalize(varying(normal))).mul(faceDirection);
+    material.side = THREE.DoubleSide;
+    this.frustumCulled = false;
+    geometry.addEventListener('dispose', () => {
+      this.disposed = true;
+    });
+  }
+
+  onBeforeRender = (): void => {
+    this.world.assertLive('ClothMesh render');
+    if (this.disposed) throw new Error('ClothMesh: geometry was disposed; remove the mesh from the scene');
+    this.world.flushCommands();
+    // A removed cloth's slots may be another set's: draw nothing
+    if (!this.cloth.alive) this.geometry.setDrawRange(0, 0);
   };
 }
