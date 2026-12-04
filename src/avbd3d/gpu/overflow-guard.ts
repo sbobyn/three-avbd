@@ -23,8 +23,8 @@
 // Its own module and bind group (counters, bodies, joints, and the two saved copies: five storage
 // bindings), dispatched between the existing stages: no built-in module's text changes. A step
 // that does not overflow costs one single-thread dispatch and, holding, two early-exit passes over
-// the bodies and two over the joints; rewinding, two more over the bodies (colours) and two
-// indirect dispatches of no workgroups (the contact halves).
+// the bodies and two over the joints; rewinding, those passes also copy each body slot's colour, and
+// three dispatches more: two indirect ones of no workgroups (the contact halves) and one thread (the counts).
 
 import { C_CLASHES, C_CONTACTS, C_NUM_COLORS, C_OVERFLOW, C_PREV_CONTACTS, COUNTER_WORDS } from '../../core/gpu-layout.ts';
 import { BODY_FLOATS, C_HELD_STEPS, C_MANIFOLDS, C_OVERFLOW_STEPS, C_PREV_MANIFOLDS, C_STEP_HELD, CONTACT_WORDS, JOINT_FLOATS, MANIFOLD_WORDS } from './layout.ts';
@@ -86,7 +86,9 @@ fn holding() -> bool { return atomicLoad(&counters[${C_STEP_HELD}u]) != 0u; }
 @compute @workgroup_size(${WG})
 fn saveBodies(@builtin(global_invocation_id) gid: vec3u) {
   if (!holding() || gid.x >= min(arrayLength(&bodies), arrayLength(&heldBodies)) / BODY_VEC4S) { return; }
-  for (var k = 0u; k < BODY_VEC4S; k++) { heldBodies[gid.x * BODY_VEC4S + k] = bodies[gid.x * BODY_VEC4S + k]; }
+  for (var k = 0u; k < BODY_VEC4S; k++) { heldBodies[gid.x * BODY_VEC4S + k] = bodies[gid.x * BODY_VEC4S + k]; }${rewind ? `
+  // Rewinding: the slot's colour state too (before the colouring that starts from it)
+  if (gid.x < arrayLength(&heldColors)) { heldColors[gid.x] = colors[gid.x]; }` : ''}
 }
 
 @compute @workgroup_size(${WG})
@@ -98,22 +100,11 @@ fn saveJoints(@builtin(global_invocation_id) gid: vec3u) {
 @compute @workgroup_size(${WG})
 fn restoreBodies(@builtin(global_invocation_id) gid: vec3u) {
   if (!holding() || gid.x >= min(arrayLength(&bodies), arrayLength(&heldBodies)) / BODY_VEC4S) { return; }
-  for (var k = 0u; k < BODY_VEC4S; k++) { bodies[gid.x * BODY_VEC4S + k] = heldBodies[gid.x * BODY_VEC4S + k]; }
-}
-
-${rewind ? `@compute @workgroup_size(${WG})
-fn saveColors(@builtin(global_invocation_id) gid: vec3u) {
-  if (!holding() || gid.x >= arrayLength(&heldColors)) { return; }
-  heldColors[gid.x] = colors[gid.x];
+  for (var k = 0u; k < BODY_VEC4S; k++) { bodies[gid.x * BODY_VEC4S + k] = heldBodies[gid.x * BODY_VEC4S + k]; }${rewind ? `
+  if (gid.x < arrayLength(&heldColors)) { colors[gid.x] = heldColors[gid.x]; }` : ''}
 }
 
 @compute @workgroup_size(${WG})
-fn restoreColors(@builtin(global_invocation_id) gid: vec3u) {
-  if (!holding() || gid.x >= arrayLength(&heldColors)) { return; }
-  colors[gid.x] = heldColors[gid.x];
-}
-
-` : ''}@compute @workgroup_size(${WG})
 fn restoreJoints(@builtin(global_invocation_id) gid: vec3u) {
   if (!holding() || gid.x >= min(arrayLength(&joints), arrayLength(&heldJoints)) / JOINT_VEC4S) { return; }
   for (var k = 0u; k < JOINT_VEC4S; k++) { joints[gid.x * JOINT_VEC4S + k] = heldJoints[gid.x * JOINT_VEC4S + k]; }
@@ -187,7 +178,7 @@ export class OverflowGuard3D {
     const module = device.createShaderModule({ label: `overflow guard (${mode})`, code: guardWGSL(hold, rewind) });
     const layout = device.createPipelineLayout({ bindGroupLayouts: [this.layout] });
     const entries = hold ? ['latch', 'latchHold', 'saveBodies', 'saveJoints', 'restoreBodies', 'restoreJoints'] : ['latch'];
-    if (rewind) entries.push('latchRewind', 'saveColors', 'restoreColors');
+    if (rewind) entries.push('latchRewind');
     for (const entryPoint of entries) this.pipes[entryPoint] = device.createComputePipeline({ label: `overflow guard ${entryPoint}`, layout, compute: { module, entryPoint } });
     if (rewind) {
       this.rewindLayout = device.createBindGroupLayout({
@@ -272,7 +263,6 @@ export class OverflowGuard3D {
     pass.dispatchWorkgroups(1);
     this.run(pass, 'saveBodies', bodySlots);
     this.run(pass, 'saveJoints', jointSlots);
-    if (this.rewinds) this.run(pass, 'saveColors', bodySlots);
   }
 
   /**
@@ -284,7 +274,6 @@ export class OverflowGuard3D {
     this.run(pass, 'restoreBodies', bodySlots);
     this.run(pass, 'restoreJoints', jointSlots);
     if (!this.rewinds) return;
-    this.run(pass, 'restoreColors', bodySlots);
     pass.setBindGroup(0, this.rewindGroups[parity]);
     pass.setPipeline(this.pipes.rewindManifolds);
     pass.dispatchWorkgroupsIndirect(this.rewindArgs!, 0);
