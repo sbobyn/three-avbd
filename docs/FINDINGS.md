@@ -2,6 +2,28 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — Compounds drawn and queried: a snapshot of compounds answers as their parts as separate bodies; BodyMesh puts parts where they were given (STE-3343 WC-10 slice 3b)
+
+Measured on the M4 Max (Dawn through the `webgpu` package, Node 25), `main` at `ed8b277` plus `ste-wc10-compound-draw`.
+No M1 or GTX 1080 claim. Bounds were stated before the first run.
+
+**Queries.** `QuerySnapshot` expands a compound into an entry per part and reuses the box, sphere and capsule kernels,
+so the check is against those kernels on the parts as separate bodies (`tests/query-snapshot-compound.test.ts`, CPU:
+4 seeds, 24 compounds of 1 to 5 random parts and 12 boxes and spheres each, 300 rays, overlaps, sweeps and closest
+points a seed). Every answer matched the split world's, mapped back to the compound, to within 1e-12 m (distances)
+and 1e-9 (points, normals): 524 ray hits on compounds, 182 `raycastAll` lists where a compound was hit through more
+than one part (listed once, at the nearest), 675 overlaps, 482 sweeps, 1,101 closest points (43 inside). The first
+run missed by 1.9e-12 m on a grazing ray at 17 m because the test composed the split poses in another order; the
+test now composes them as the snapshot does (the same numbers), the bound unchanged. Through a real World
+(`tests-gpu/compound-draw.gpu.test.ts`): 96 L-blocks, dumbbells and tables settled for 120 steps, 400 rays down onto
+them, the snapshot against `World.raycast` on the GPU: the same body every time, distances within 3.0e-5 m (bound
+1e-4 m: f32 poses and ray maths), 210 of the 400 on compounds, each with its part as `subshape`.
+
+**Drawing.** BodyMesh's instance data for an L, a five-box table and a dumbbell placed as the vertex shader places a
+vertex (mirrored in f64; the shader is not run, nothing was drawn or viewed): box corners, sphere centres and radii
+and capsule ends within 2.0e-8 m of where `addCompound` was given the parts (bound 1e-5 m). The box mesh needed 8
+instances in a World of `maxBodies` 4, and grew.
+
 ## 2026-12-04 — Compounds on meshes and heightfields: a one-part compound takes its body's contacts and path exactly; particles land on compounds as on boxes (STE-3343 WC-10 slice 3)
 
 Measured on the M4 Max (Dawn through the `webgpu` package, Node 25), `main` at `e173375` plus
