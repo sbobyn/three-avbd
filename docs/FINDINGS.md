@@ -52,8 +52,10 @@ dt 1/60. The bounds were written into the tests before the runs below. Nothing h
     the target was changed in between (PD; and a hard servo saved mid-track).
   - Scale: 1,000 two-link arms (2,000 servos, 3,000 bodies) tracking sines set every step: within
     1.2e-4 rad after 0.5 s [2e-2].
-    - Step plus submit-done median 2.07 ms, worst 43 ms. This was during the test run on a busy
-      machine (other agents' node jobs), so it is not a quiet-GPU timing.
+    - Step plus submit-done median 2.07 ms (worst 43 ms) in a lone test run, 14.7 ms (worst 57 ms)
+      inside the full gate. Both were on a busy machine (other agents' node jobs; in the gate, its
+      own parallel tests), so neither is a quiet-GPU timing. The 2,000 `setMotor` calls a step are
+      host time outside these figures.
 - Limit kept, not fixed: a hard servo aims at the target within one step. A jump larger than the
   cap can make in a step accelerates at the cap and overshoots: 2 kg arm, 1 rad, 1,000 N·m: 11 %,
   at 20 iterations too. Use a PD servo or a smoothly moving target for such jumps.
