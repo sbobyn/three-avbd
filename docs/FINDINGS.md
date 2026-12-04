@@ -2,6 +2,36 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — The cloth pile: at 120 Hz and 10 iterations every count from 4 to 64 sheets settles apart and stacks to height; at 60 Hz and 20, 32 and 64 sheets do not (STE-3653, §7 row 4)
+
+Source: branch `ste-3653-cloth-pile` from `main` at `56ad98d`. Measured with `scripts/cloth-pile.ts`
+(`docs/measurements/cloth-pile-2026-12-04.json`) on Dawn (`apple · metal-3`), M4 Max; nothing here is for the M1 or
+the GTX 1080. Scene: `examples/cloth-pile-scene.ts` (S self-colliding 1 m sheets of 32 × 32, r 16.1 mm, dropped in a
+column onto a fixed sphere and box), 10 s, read every 0.5 s.
+
+Bounds stated before the first run (§7 row 4): the closest pair that `selfCollision` does not exclude, over the reads
+from 8 to 10 s, at least r; every particle finite; no contact overflow; over the box's top, the median column's top
+layer within 0.8–1.2 of its stacked height, (r − margin) + (L − 1)(2r − margin) for its L layers.
+
+| Sheets | 60 Hz, 20 it: closest pair | height | 120 Hz, 10 it: closest pair | height | worst mid-fall (120 Hz) | frame ms (120 Hz) |
+|---|---|---|---|---|---|---|
+| 4 | 19.7 mm | **1.32** | 22.1 mm | 0.98 | 15.7 mm | 5.5 |
+| 8 | 19.2 mm | 1.17 | 22.1 mm | 0.93 | 16.0 mm | 6.8 |
+| 16 | 16.7 mm | 1.01 | 17.7 mm | 1.09 | 5.6 mm | 11.1 |
+| 32 | **13.8 mm** | 0.82 | 17.8 mm | 1.03 | 0.9 mm | 31.8 |
+| 64 | **14.2 mm** | **0.73** | 17.6 mm | 1.04 | 1.3 mm | 61.0 |
+
+- The 60 Hz, 20-iteration runs (the D3-7 C1 measurement's settings) miss the settled pair at 32 and 64 sheets and
+  the height at 4 and 64; recorded, not moved. 120 Hz with 10 iterations (the same iterations a second) meets every
+  bound at every count, so the page uses it.
+- All runs finite, no overflow; kinetic energy at 10 s 2e-7 to 1.3e-5 J/kg.
+- Mid-fall, pairs pass closer than r − margin − 1 mm (5.1 mm, the self-collision test's bound) from 16 sheets up;
+  recorded, not bounded; they part again before 8 s.
+- Frame time is wall clock for a 1/60 s frame with a readback every 0.5 s (contacts 3.7k to 95k, 9 to 18 colours).
+  The 60 Hz runs ran beside another agent's GPU test suite, so their times (22 to 121 ms) are not compared.
+- The tallest particle (0.67 to 2.0 m) is far above S × (2r − margin) because the sphere and box prop the sheets up
+  and folds stand; it is recorded only.
+
 ## 2026-12-04 — Continuous collision, first slice: fast rigid bodies against fixed boxes, spheres, capsules and hulls (STE-3343 WC-12)
 
 `World.create({ ccd: { minSpeed } })` (opt-in; off by default) gives every dynamic body faster than `minSpeed`
