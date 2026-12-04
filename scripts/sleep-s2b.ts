@@ -135,7 +135,7 @@ export function pile(s: Solver, n: number, layers: number, seed = 1): void {
 }
 
 /** One sleep rule on the 1,000-box pile: awake counts over time, when it all sleeps, and the end-of-step cost. */
-function pileRun(label: string, sleep: SleepParams, iterations = 10, steps = 3600, n = 10, layers = 10): void {
+export function pileRun(label: string, sleep: SleepParams, iterations = 10, steps = 3600, n = 10, layers = 10): void {
   const s = new Solver();
   s.iterations = iterations;
   s.sleep = sleep;
