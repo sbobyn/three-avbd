@@ -3,12 +3,26 @@
 //   - a World or solver with no geometry body makes, writes, compiles and dispatches exactly what origin/main
 //     (9c8c62b) did: SHA-256 fingerprints of the whole recorded log of five scenarios (rigid bodies, native hulls,
 //     fixed storage, particles, capsules), taken there before any mesh code existed.
-// GPU behaviour is in tests-gpu/mesh-traversal.gpu.test.ts (and the mesh contacts tests).
+//   - the first static mesh (WC-4) compiles the routing broadphase, geometryContacts, the geometry args kernels,
+//     emitStaged and (on the next raycast) the geometry raycast variant, and nothing else: the contacts module is
+//     not recompiled, the new layouts bind 5 and 2 storage buffers, no layout grows, and a detecting step
+//     dispatches geometryPairArgs, then argsPairs and the narrowphase, then geometryContacts, stagedArgs and emitStaged;
+//   - the refusals (fixed storage, custom contact shaders, a collision backend, SDF, sensors, mass options,
+//     moving or freeing a mesh) and capabilities.staticMeshes.
+// GPU behaviour is in tests-gpu/mesh-traversal.gpu.test.ts and tests-gpu/static-mesh.gpu.test.ts.
 
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { World, type WorldOptions } from '../src/lib/world.ts';
+import { makeRaycastWGSL } from '../src/avbd3d/gpu/raycast.ts';
+import { makeBroadphaseWGSL, makeParticleContactsWGSL } from '../src/avbd3d/gpu/wgsl-collision.ts';
+import { emitStagedWGSL, geometryArgsWGSL, geometryContactsWGSL } from '../src/avbd3d/gpu/wgsl-geometry.ts';
+import { GpuSolver3D } from '../src/avbd3d/gpu/solver.ts';
+import { contactsWGSL } from '../src/avbd3d/gpu/wgsl-collision.ts';
+import { Rigid } from '../src/avbd3d/ref/body.ts';
+import { Solver } from '../src/avbd3d/ref/solver.ts';
+import { gridMesh } from './helpers/meshes.ts';
 
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -131,4 +145,116 @@ test('a World with no geometry body makes, writes, compiles and dispatches what 
     got[name] = [sha(log.join('\n')), log.length];
   }
   assert.deepEqual(got, MAIN_FINGERPRINTS);
+});
+
+/** Storage buffers (not uniforms) of the widest layout logged. */
+const widestLayout = (log: string[]) => Math.max(...log.filter((l) => l.startsWith('layout ')).map((l) => (JSON.parse(l.slice(l.indexOf('['))) as Any[]).filter((e) => e.buffer && e.buffer.type !== 'uniform').length));
+const storageOf = (log: string[], label: string) => {
+  const line = log.find((l) => l.startsWith(`layout ${label} [`))!;
+  return (JSON.parse(line.slice(line.indexOf('['))) as Any[]).filter((e) => e.buffer.type !== 'uniform').length;
+};
+const traceModules = (modules: string[]) => modules.filter((code) => code.includes('fn trace('));
+const floor = () => gridMesh(4, 4, 1);
+
+test('the geometry variants are compiled only once a static mesh arrives, with no layout grown (case 11)', async () => {
+  for (const [storage, extra] of [[8, {}], [9, {}], [8, { maxParticles: 16 }]] as [number, Partial<WorldOptions>][]) {
+    const particles = Boolean(extra.maxParticles);
+    const f = fakeDevice(storage);
+    const world = await World.create({ device: f.device, maxBodies: 32, ...extra });
+    world.addBox({ size: [10, 1, 10], position: [0, -0.5, 0], fixed: true });
+    world.addSphere({ radius: 0.2, position: [0, 1, 0] });
+    world.step();
+    void world.raycast([0, 5, 0], [0, -1, 0]);
+    assert.equal(world.capabilities.staticMeshes, true);
+    assert.ok(!f.modules.some((code) => code.includes('geometryContacts') || code.includes('C_GEOMETRY_PAIRS')), 'no geometry code before a mesh');
+    const before = f.modules.length;
+    const logBefore = f.log.length;
+    const mesh = world.addStaticMesh(floor(), { position: [0, 0.01, 0] })!;
+    assert.equal(mesh.shape, 'mesh');
+    assert.equal(mesh.fixed, true);
+    assert.equal(mesh.cook!.triangles, 32);
+    const added = f.modules.slice(before);
+    assert.deepEqual(added, [makeBroadphaseWGSL(particles, false, true), geometryArgsWGSL, geometryContactsWGSL, emitStagedWGSL], 'the four geometry modules, and no contacts module');
+    assert.ok(!added.some((code) => code === contactsWGSL || code === makeParticleContactsWGSL(false, false, false)), 'the contacts module is not recompiled');
+    assert.equal(storageOf(f.log, 'geometry contacts 3d'), 5);
+    assert.equal(storageOf(f.log, 'geometry args 3d'), 2);
+    assert.ok(widestLayout(f.log) <= storage, `at most ${storage} storage buffers per layout`);
+    assert.ok(f.log.slice(logBefore).some((l) => l.startsWith('buf geometry staging 3d ')), 'the staging buffer');
+    world.step();
+    const step = f.log.slice(f.log.lastIndexOf('begin avbd3d step')).filter((l) => l.startsWith('pipe '));
+    const order = ['geometryPairArgs', 'argsPairs', 'narrowphase', 'geometryContacts', 'stagedArgs', 'emitStaged', 'argsContacts'].map((e) => step.indexOf(`pipe ${e}`));
+    assert.ok(order.every((k, i) => k >= 0 && (i === 0 || k > order[i - 1])), `dispatch order ${order}`);
+    void world.raycast([0, 5, 0], [0, -1, 0]);
+    assert.deepEqual(traceModules(f.modules), [makeRaycastWGSL(false), makeRaycastWGSL(false, true)]);
+    // A second mesh compiles nothing; removing both keeps the variants (sticky, as capsules')
+    const settled = f.modules.length;
+    const second = world.addStaticMesh(floor(), { position: [0, -2, 0], doubleSided: true })!;
+    world.step();
+    void world.raycast([0, 5, 0], [0, -1, 0]);
+    // (An appended body rescans adjacency, as any body does)
+    assert.ok(!f.modules.slice(settled).some((code) => code.includes('C_GEOMETRY_PAIRS') || code.includes('fn trace(')), 'no geometry or raycast module again');
+    mesh.remove();
+    second.remove();
+    world.step();
+    world.destroy();
+  }
+});
+
+test('static meshes are refused with fixed storage, custom contact shaders, a collision backend, SDF and sensors', async () => {
+  const fixed = await World.create({ device: fakeDevice(9).device, maxBodies: 16, storage: { growth: 'fixed', pairs: 4096, contacts: 8192, manifolds: 4096, joints: 256, hullVec4s: 4096 } });
+  assert.equal(fixed.capabilities.staticMeshes, false);
+  assert.throws(() => fixed.addStaticMesh(floor()), /adaptive storage/);
+  fixed.destroy();
+
+  const backend = { prepare() {}, encode() {}, destroy() {} } as Any;
+  const world = await World.create({ device: fakeDevice(8).device, maxBodies: 16 });
+  world.addStaticMesh(floor());
+  world.step();
+  assert.throws(() => world.solver.setCollisionBackend(backend), /static meshes/);
+  await assert.rejects(world.enableSdfCollisions(), /static meshes/);
+  world.destroy();
+
+  const other = await World.create({ device: fakeDevice(8).device, maxBodies: 16 });
+  other.solver.setCollisionBackend(backend);
+  assert.throws(() => other.addStaticMesh(floor()), /collision backend/);
+  assert.equal(other.capabilities.staticMeshes, false);
+  other.destroy();
+
+  const scene = new Solver();
+  new Rigid(scene, [1, 1, 1], 1, 0.5, [0, 0, 0]);
+  const custom = new GpuSolver3D(fakeDevice().device, scene, { spatialSort: false, bodyCapacity: 8, hulls: false, shaders: { contacts: contactsWGSL } });
+  assert.throws(() => custom.prepareGeometry(), /built-in contact shaders/);
+  custom.destroy();
+
+  const sensing = await World.create({ device: fakeDevice(8).device, maxBodies: 16 });
+  sensing.addSphere({ radius: 0.2, sensor: true });
+  sensing.step();
+  assert.throws(() => sensing.addStaticMesh(floor()), /sensors/);
+  sensing.destroy();
+});
+
+test('addStaticMesh checks its geometry and options, changing nothing, and a mesh refuses moves, release and sensing', async () => {
+  const world = await World.create({ device: fakeDevice(8).device, maxBodies: 16 });
+  assert.throws(() => world.addStaticMesh({ positions: [0, 0, 0, 1, 0, 0, 0, 0, NaN], indices: [0, 1, 2] }), /finite/);
+  assert.throws(() => world.addStaticMesh({ positions: [0, 0, 0, 1, 0, 0, 2, 0, 0], indices: [0, 1, 2] }), /triangle/);
+  assert.throws(() => world.addStaticMesh(null as Any), TypeError);
+  for (const bad of [{ sensor: true }, { density: 1 }, { velocity: [1, 0, 0] }, { fixed: false }]) assert.throws(() => world.addStaticMesh(floor(), bad as Any), Error, JSON.stringify(bad));
+  assert.throws(() => world.addStaticMesh(floor(), { edgeAngle: -1 }), RangeError);
+  assert.throws(() => world.addStaticMesh(floor(), { weld: NaN }), RangeError);
+  assert.equal(world.bodies.length, 0, 'nothing was added');
+  assert.equal(world.solver.hasGeometry, false, 'nothing was compiled');
+  const mesh = world.addStaticMesh(floor(), { position: [1, 2, 3] })!;
+  // Its body sits at its box's centre: the grid's centre is its origin
+  assert.deepEqual(mesh.position, [1, 2, 3]);
+  assert.throws(() => mesh.moveTo([0, 0, 0]), /do not move/);
+  assert.throws(() => mesh.setFixed(false), /fixed/);
+  assert.throws(() => mesh.setSensor(true), /never sensors/);
+  // A three.js-like BufferGeometry (position attribute with getX/Y/Z, an index)
+  const g = floor();
+  const geometry = {
+    getAttribute: () => ({ count: g.positions.length / 3, getX: (i: number) => g.positions[3 * i], getY: (i: number) => g.positions[3 * i + 1], getZ: (i: number) => g.positions[3 * i + 2] }),
+    index: { count: g.indices.length, getX: (i: number) => g.indices[i] },
+  };
+  assert.deepEqual(world.addStaticMesh(geometry)!.cook, mesh.cook);
+  world.destroy();
 });

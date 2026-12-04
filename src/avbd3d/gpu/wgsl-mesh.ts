@@ -196,3 +196,83 @@ fn meshDump(@builtin(global_invocation_id) id: vec3u) {
   }
 }
 `;
+
+/**
+ * The nearest hit of a ray on a mesh record (WC-4, the raycast variant), both sides, as the CPU's
+ * meshRayClosest: `meshRayHit(h, o, d, tMax)` in mesh-local space returns the distance (-1: none), the
+ * triangle and its face normal turned against the ray. Same stack rule as the box walk; subtrees past the
+ * stack are skipped (the cook refuses trees that deep). Include makeMeshWalkWGSL first (its constants).
+ */
+export const makeMeshRayWGSL = (buffer = 'geometry'): string => /* wgsl */ `
+struct MeshRayHit { t: f32, tri: u32, n: vec3f }
+
+fn meshRaySlab(o: vec3f, inv: vec3f, tMax: f32, lo: vec3f, hi: vec3f) -> bool {
+  let t0 = (lo - o) * inv;
+  let t1 = (hi - o) * inv;
+  let near = max(max(min(t0.x, t1.x), min(t0.y, t1.y)), max(min(t0.z, t1.z), 0.0));
+  let far = min(min(max(t0.x, t1.x), max(t0.y, t1.y)), min(max(t0.z, t1.z), tMax));
+  return near <= far;
+}
+
+fn meshRayHit(h: u32, o: vec3f, d: vec3f, tMax: f32) -> MeshRayHit {
+  var best = MeshRayHit(-1.0, 0u, vec3f(0.0));
+  let h0 = ${buffer}[h];
+  let h1 = ${buffer}[h + 1u];
+  let nodes = h + h1.x;
+  let tris = h + h1.y;
+  let verts = h + h1.z;
+  if (h0.z == 0u) { return best; }
+  // A safe reciprocal, never infinite: a component below 1e-30 in size counts as ±1e-30 (its slab is then all or nothing)
+  let safe = select(d, select(vec3f(1.0e-30), vec3f(-1.0e-30), d < vec3f(0.0)), abs(d) < vec3f(1.0e-30));
+  let inv = vec3f(1.0) / safe;
+  var limit = tMax;
+  var stack: array<u32, ${MESH_STACK}>;
+  var sp = 0u;
+  var node = 0u;
+  var visits = 0u;
+  loop {
+    visits += 1u;
+    if (node >= h0.z || visits > h0.z) { break; }
+    let lo = ${buffer}[nodes + 2u * node];
+    let hi = ${buffer}[nodes + 2u * node + 1u];
+    var next = MESH_DONE;
+    if (meshRaySlab(o, inv, limit, bitcast<vec3f>(lo.xyz), bitcast<vec3f>(hi.xyz))) {
+      if (hi.w == 0u) {
+        if (sp < MESH_STACK) { stack[sp] = lo.w + 1u; sp += 1u; }
+        next = lo.w;
+      } else {
+        for (var t = lo.w; t < min(lo.w + hi.w, h0.y); t++) {
+          let tv = ${buffer}[tris + t];
+          let a = bitcast<vec3f>(${buffer}[verts + tv.x].xyz);
+          let e1 = bitcast<vec3f>(${buffer}[verts + tv.y].xyz) - a;
+          let e2 = bitcast<vec3f>(${buffer}[verts + tv.z].xyz) - a;
+          // Möller–Trumbore, both sides
+          let p = cross(d, e2);
+          let det = dot(e1, p);
+          if (det == 0.0) { continue; }
+          let id = 1.0 / det;
+          let s = o - a;
+          let u = dot(s, p) * id;
+          if (u < 0.0 || u > 1.0) { continue; }
+          let q = cross(s, e1);
+          let v = dot(d, q) * id;
+          if (v < 0.0 || u + v > 1.0) { continue; }
+          let tt = dot(e2, q) * id;
+          if (tt >= 0.0 && tt <= limit && (best.t < 0.0 || tt < best.t || (tt == best.t && t < best.tri))) {
+            let n = normalize(cross(e1, e2));
+            best = MeshRayHit(tt, t, select(n, -n, dot(n, d) > 0.0));
+            limit = tt;
+          }
+        }
+      }
+    }
+    if (next == MESH_DONE) {
+      if (sp == 0u) { break; }
+      sp -= 1u;
+      next = stack[sp];
+    }
+    node = next;
+  }
+  return best;
+}
+`;

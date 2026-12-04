@@ -7,6 +7,7 @@
 import { NO_COLOR, PHASES } from '../../core/gpu-layout.ts';
 import { PrefixScan } from '../../core/scan.ts';
 import { BODY_AUX_DEFAULT, BODY_AUX_FLOATS, CONTACT_WORDS, JOINT_FLOATS, MANIFOLD_WORDS } from './layout.ts';
+import { GEOMETRY_ARGS_WORDS, STAGED_VEC4S } from './wgsl-geometry.ts';
 import type { FixedStoragePlan } from './storage-budget.ts';
 import { bufferLabels, bufferUsage, colorGroups, gridTableSize, manifoldHashSize, scanElements, SOLVER_BUFFERS_3D, type BufferCapacities3D, type SolverBufferName3D } from './buffer-descriptor.ts';
 
@@ -78,6 +79,15 @@ export class SolverStorage3D {
   /** Link records the link buffer holds; doubled as links are added (allocateTargetLinks). */
   targetLinkCapacity = 0;
   targetLinkBuffer: GPUBuffer | null = null;
+
+  /**
+   * Geometry solvers only (a static mesh was added; STE-3343 WC-4, ./wgsl-geometry.ts): the manifolds
+   * geometryContacts stages for emitStaged, their capacity, and the two kernels' dispatch arguments.
+   * Not descriptor rows: made by allocateStaging, never listed in buffers(), null until then.
+   */
+  stagingBuffer: GPUBuffer | null = null;
+  stagingCapacity = 0;
+  geometryArgsBuffer: GPUBuffer | null = null;
 
   /** Which contact buffer this step writes (the other holds last step's contacts). */
   parity = 0;
@@ -240,6 +250,19 @@ export class SolverStorage3D {
     }
   }
 
+  /** Staging for `capacity` geometry manifolds (at most what one binding holds), replacing the old buffer; the args buffer once. */
+  allocateStaging(capacity: number): void {
+    this.assertCanAllocate('geometry staging');
+    const d = this.device;
+    const record = STAGED_VEC4S * 16;
+    const cap = Math.max(1, Math.min(Math.ceil(capacity), Math.floor(d.limits.maxStorageBufferBindingSize / record)));
+    const staging = d.createBuffer({ label: 'geometry staging 3d', size: cap * record, usage: GPUBufferUsage.STORAGE });
+    this.stagingBuffer?.destroy();
+    this.stagingBuffer = staging;
+    this.stagingCapacity = cap;
+    this.geometryArgsBuffer ??= d.createBuffer({ label: 'geometry args 3d', size: GEOMETRY_ARGS_WORDS * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT });
+  }
+
   /**
    * Adjacency storage and its scan over `bodyCount` block slots, made again with every set of bind
    * groups, and the starting statics if there are none yet.
@@ -313,7 +336,7 @@ export class SolverStorage3D {
     const buffers = [
       this.jointBuffer, this.infoBuffer, ...(this.contactBuffers ?? []), ...(this.manifoldBuffers ?? []), this.pairBuffer, this.tableBuffer, this.gridBuffer, this.staticBuffer,
       this.counterBuffer, this.argsBuffer, this.adjBuffer, this.colorBuffer, this.paramsBuffer, this.refBuffer, this.hullBuffer, this.passBuffer, this.filterBuffer,
-      this.auxBuffer, this.targetBuffer, this.targetLinkBuffer,
+      this.auxBuffer, this.targetBuffer, this.targetLinkBuffer, this.stagingBuffer, this.geometryArgsBuffer,
     ];
     for (const b of buffers) b?.destroy();
     if (timing) this.releaseTiming();

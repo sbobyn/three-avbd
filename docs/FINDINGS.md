@@ -2,6 +2,51 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-03 — Static meshes: sphere and particle contacts match an f64 oracle, no ghost bumps (STE-3343 WC-4)
+
+What was run: `tests-gpu/static-mesh.gpu.test.ts` through `World.addStaticMesh` (M4 Max, Dawn/Metal, other
+sessions sharing the GPU), meshes generated in code (`tests/helpers/meshes.ts`). Bounds were written in the test
+before its first run; two expectations were wrong and corrected (below), none loosened.
+
+- **Case 2, narrowphase against an f64 oracle** (every triangle, no BVH, the §1.3-§1.5 rules written again in the
+  test): 2,000 spheres (r 0.05-0.3 m) around a turned, moved 200-triangle bumpy patch, a third on faces, edges and
+  corners each, in front and behind: 1,893 touching, 5,529 contacts, 5,528 with the oracle's triangle and feature
+  (1 graze below 0.1 mm, no other feature). Normal within 1.9e-4 rad (bound 1e-3), depth 5.1e-7 m, point 5.5e-7 m,
+  deepest contact 3.8e-7 m (bounds 2e-5). 789 spheres kept 4 manifolds; 2 pairs reported a truncation (a fifth
+  normal merged into the nearest slot).
+- **Case 3, no ghost collisions:** a 0.25 m ball sliding and rolling for 4 s, along x and diagonally, over a
+  20 m × 6 m floor of 960 triangles with alternating diagonals, against the same run on one box: height, speed
+  and x **identical to the box floor's** (0 difference) in all four runs; vertical speed at most 8.9e-7 m/s
+  (bounds 1e-3 m, 1e-2 m/s, 2e-2 m/s). Resting on a mesh floor: 0.24000 m (r less the margin, as on a box);
+  a dropped ball settles exactly as on a box (0.24689 … 0.24046 m over 5 s, every sample equal).
+- **Case 3, ramp, bowl, sheet, groove:** down a triangulated 10° ramp, 2.4126 m in 2 s against 2.4336 for
+  5/7 g sin θ (-0.9%), speed -4.1%, ω r / v 1.0000 (bound 5%); the same ramp as one box: 2.4129 m, speed 2.3347
+  (the -4% is the solver's, not the mesh's). A ball in a 90° triangulated V groove rests at 0.3333 m, as in the
+  same groove of two boxes (0.3333; both about 4 mm a face deeper than one face's rest), with two manifolds. Three balls in a 1,800-triangle bowl at rest (|v| 6e-5 m/s)
+  0.19-0.27 m from the bottom. A 20 × 20 hard sheet (0.03 m particles) on a 2,208-triangle sphere of radius 1:
+  closest particle centre 0.9907 m from its centre (the polygon's faces are up to 9 mm inside the radius; bound
+  -12 mm), the middle particle 18 mm out (0.02 expected), lowest particle at 1.083 m. (Written first as "the
+  sheet's edge falls below the sphere's centre", which a 1.9 m sheet cannot reach on a 1 m sphere: its edge lies
+  0.95 rad round; corrected to "below 1.6 m", flat would be 2.33.)
+- **Case 4, scale:** 4,096 spheres (r 0.1, thrown at up to 1.5 m/s sideways) poured into a closed room of 10,800
+  inward triangles, against the same room of six boxes, 900 steps: none lost (non-finite, past a wall by more
+  than the 10 cm one-sided thickness, or outside at the end), no overflow and no truncated pair once storage
+  grew, deepest sphere 0.84 mm past its resting line (boxes 1.13 mm). 4,096 geometry pairs, about 1,800 staged
+  manifolds. While the overflow guard held steps for storage to grow (326 steps; boxes 347), 20 bottom-layer
+  centres were pressed past the floor's plane, by up to 5.5 cm (boxes: 9 to 13, 6.6 cm), and came back: a
+  first version of the test counted these as escapes. Step time, wall clock over 200 settled steps: run alone,
+  1.46-1.50 ms against 1.21-1.57 ms for boxes (two runs); inside `pnpm check` (other test files share the GPU)
+  8.9 against 6.7 ms and 9.1 against 6.7 ms. Noisy, so a ratio of 1.0-1.35; the bound (3× the box room) holds
+  in all four.
+- **Case 5:** a one-sided floor holds a dropped ball from its front (0.2405 m) and lets it through from its back;
+  double-sided holds it (0.2405 m); a ball thrown up through the underside of an up-facing floor passes it, then
+  lands on its front (an expectation of "falls back through" was wrong: once above, it is in front).
+- **Case 6, rays:** 4,000 rays at a turned, moved 20,000-triangle terrain against `meshRayClosest`: 3,307 hits,
+  no hit/miss difference, distance within 6.0e-5 m, normal within 1.5e-7 rad, no neighbour's normal (bounds 1e-4 m,
+  1e-3 rad, 0.5%).
+
+Not measured: the M1 and GTX 1080; boxes, hulls and capsules against meshes (not collided yet); kinematic meshes.
+
 ## 2026-12-03 — GPU mesh BVH traversal: exact against brute force, a few ns a query (STE-3343 WC-3)
 
 What was run: `tests-gpu/mesh-traversal.gpu.test.ts` (M4 Max, Dawn/Metal, other sessions' GPU jobs running, load

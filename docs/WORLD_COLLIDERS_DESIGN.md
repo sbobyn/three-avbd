@@ -1086,3 +1086,88 @@ query**, `meshCount` over body-sized boxes (0.5 to 1 m on the 400 m, 200k-triang
 nodes visited a query), median of 7 batches of 10 dispatches, empty dispatch subtracted, three runs: 10,000
 queries 0.115 to 0.169 ms a dispatch (10 to 15 ns a query, dominated by the dispatch floor), 100,000 queries 0.416
 to 0.437 ms (3.7 to 4.2 ns a query). Nothing here is measured on the M1 or the GTX 1080.
+
+### 2026-12-03, STE-3343: WC-4 (geometry contacts, `addStaticMesh`, raycast variant)
+
+Source: branch `ste-3343-mesh-contacts`, stacked on `ste-3343-mesh-traversal` at `89535da` (WC-3). Code:
+[`wgsl-geometry.ts`](../src/avbd3d/gpu/wgsl-geometry.ts) (`geometryPairArgs`, `stagedArgs`, `geometryContacts`,
+`emitStaged`), the routing variant of [`makeBroadphaseWGSL`](../src/avbd3d/gpu/wgsl-collision.ts) (`geometry`),
+`useGeometry` and the encode in [`collision-stage.ts`](../src/avbd3d/gpu/collision-stage.ts), the staging and args
+buffers in [`solver-storage.ts`](../src/avbd3d/gpu/solver-storage.ts), the geometry body mark in
+[`shapes.ts`](../src/avbd3d/shapes.ts) (`geometryBody`, `geometryOf`) and its upload, `hasGeometry`,
+`prepareGeometry`, the counters and `adapt` in [`solver.ts`](../src/avbd3d/gpu/solver.ts),
+`makeMeshRayWGSL` in [`wgsl-mesh.ts`](../src/avbd3d/gpu/wgsl-mesh.ts) and the `geometry` raycast variant in
+[`raycast.ts`](../src/avbd3d/gpu/raycast.ts), `World.addStaticMesh` in [`world.ts`](../src/lib/world.ts) with
+[`static-mesh.ts`](../src/lib/static-mesh.ts), `capabilities.staticMeshes`. Tests:
+[`tests/mesh-variant.test.ts`](../tests/mesh-variant.test.ts) (case 11 and the refusals, fake device) and
+[`tests-gpu/static-mesh.gpu.test.ts`](../tests-gpu/static-mesh.gpu.test.ts) (cases 2-6). Measured values:
+FINDINGS "Static meshes".
+
+**Unchanged without a mesh.** The five fake-device fingerprints pinned from `9c8c62b` before WC-3's first source
+change still hold, and every existing fingerprint and pinned-hash test passes unedited. The variants are compiled
+by the first geometry body (sticky, as capsules'); the contacts module is never recompiled for them.
+
+**Binding budgets (storage buffers; uniforms not counted):**
+
+| Layout | Bindings | Storage | Limit |
+|---|---|---|---|
+| broadphase (routing variant: same layout) | params, bodies, grid, pairs, counters, statics, joints, filters | 7 | 8 |
+| contacts (unchanged; `emitStaged` binds staging at 2, where the pairs are) | params, bodies, pairs/staging, contacts ×2, manifolds ×2, table, counters (+ hulls) | 8 (9) | 8 (9) |
+| geometry contacts (new) | params, bodies, pairs, geometry, staging, counters | 5 | 8 |
+| geometry args (new) | params, counters, geometry args | 2 | 8 |
+| raycast (geometry variant: same layout) | as before | 6 | 8 |
+
+Solve and topology layouts are untouched (8).
+
+**Where this departs from §4.3 or the plan, and why:**
+
+- **Pair routing.** Geometry pairs are written from the top of the existing pair buffer down
+  (`pairCapacity - 1 - k`, counted in `C_GEOMETRY_PAIRS = 14`) instead of a second pair list, and a one-thread
+  `geometryPairArgs` (its own small module) clamps `C_PAIRS` below them, setting the pairs overflow bit where the
+  regions met. The args module and its layout are untouched (no `argsGeometry` entry in it). Where the regions meet,
+  `C_PAIRS` is clamped and so under-reports demand; `adapt` still grows the pair buffer by at least 1.25× per
+  readback (the overflow bit), and adds the geometry pairs to the pair demand.
+- **Buffers outside the descriptor.** The staging buffer (`STAGED_VEC4S` = 18 vec4, 288 B a manifold; 1,024 at
+  first, grown by `adapt` at 80% or on `OVERFLOW_GEOMETRY`, as contact storage) and a 32 B indirect-args buffer are
+  made by `allocateStaging` on the first mesh, not descriptor rows: `buffers()`, `BUFFER_DESCRIPTOR_VERSION` and
+  the descriptor tests are unchanged. A row can be added when fixed storage plans them.
+- **Truncation is reported, not an overflow.** A pair that meets more than `GEOMETRY_TRIANGLE_CAP` (64) triangles,
+  a fifth normal merged into its nearest slot, or a walk flag sets bits 24-26 of `C_STAGED`
+  (`GpuCounters3D.geometryTruncated`), not `C_OVERFLOW`: the default holding guard would freeze a World with one
+  busy pair for good. A full staging buffer is an overflow (`OVERFLOW_GEOMETRY = 8`), held and grown like full
+  contact storage.
+- **One point a slot for spheres and particles.** Up to `GEOMETRY_SLOTS` (4) manifolds a pair, a new one per
+  normal more than 5° from every slot's; within a slot the deepest contact stands for it (a sphere touches a plane
+  once). Keys: `(triangle << 5) | feature | SDF_ROLLING_BIT` (feature 1 face, 2-4 edges, 5-7 vertices), so the
+  anchors are never pinned (the sphere rolls) and the warm start follows the key, then a lone contact to a lone
+  contact (a ball rolling onto the next triangle), then the nearest anchor with `matchNearest`. `emitStaged` finds
+  last step's manifold of the pair whose normal is nearest (within 5°) by walking the pair's probe chain.
+- **No filters binding** in `geometryContacts` (5 storage, not 6): the broadphase filtered the pair already. No
+  still-pair reuse (WC-6).
+- **Thickness** is min(r, 10 cm) for spheres and particles (their smallest half extent is r). A speculative
+  particle (`particleContactDistance`) is detected with its radius grown by the distance, staged with the
+  speculative flag, and its gap stored over 1 - α as the narrowphase does.
+- **Refusals added beyond §7.1:** fixed storage (the staging buffer is not in the fixed plan;
+  `capabilities.staticMeshes` is false there) and sensors (a World with sensors refuses meshes and a mesh refuses
+  `setSensor`; native sensor activation already refuses a geometry body as an unsupported shape). Kinematic
+  meshes: `moveTo` and `setFixed` throw (decision 7). Not done: the `materials` option, the 64-large-geometry-body
+  limit, `World.cookMesh`.
+- **Body pose.** A mesh body sits at its box centre, with its cook's `center` kept on `body.mesh`; `body.position`
+  reports that centre, not the geometry's own origin (§7.1 asked for the origin): a Body has one pose today.
+  `addStaticMesh` returns that `Body` (`shape: 'mesh'`, `body.cook` the report).
+- **Other shapes:** boxes, hulls and capsules do not collide with meshes yet (WC-5, WC-6); `geometryContacts`
+  returns for them, and the World warns once when both are present. Raycasts hit both sides of a triangle.
+- **WGSL:** `active` is a reserved word in WGSL (a first draft used it as a variable name; Dawn rejects it).
+
+**Bugs and surprises found.** A mesh pair with two manifolds (a ball in a V groove) reported two `begin`
+contact events in one step (the contact-event kernel inserts per manifold); the World now drops a repeated begin
+of the same pair and step on the CPU, only once it has had a mesh (the event kernel is unchanged; checked by
+disabling the filter: two begins). In the 4,096-sphere pour (box walls as well as the mesh room), bottom-layer spheres
+are pressed up to 5-7 cm past the floor's plane while the overflow guard holds steps for storage to grow, and
+recover once it has (pre-existing, not mesh code; FINDINGS case 4). Two test expectations of mine were wrong
+(the sheet's lowest point; a ball thrown through a one-sided floor's back lands on its front) and were corrected
+with the reason in the test.
+
+**Unverified.** The M1 and GTX 1080. Meshes with heightfields or compounds (WC-8, WC-10). Raycasts or contacts on a
+mesh whose record was freed and reused in the same flush (the World frees the block on `remove` and the parking
+write lands before the next step; not tested on a GPU).

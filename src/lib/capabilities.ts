@@ -37,6 +37,13 @@ export interface WorldCapabilities extends DeviceCapabilities {
    */
   readonly capsuleHullCollisions: false;
   readonly compounds: false;
+  /**
+   * Static triangle meshes (World.addStaticMesh, STE-3343 WC-4): fixed, collided against spheres and
+   * particles (other shapes do not collide with them yet) and hit by raycasts. The standard backend with
+   * built-in shaders on adaptive storage; SDF collisions, a collision backend, custom shaders, fixed
+   * storage and sensors refuse them.
+   */
+  readonly staticMeshes: boolean;
   readonly sensors: boolean;
   /** Body gravityScale on built-in solve shaders, independent of the collision backend. */
   readonly gravityScale: boolean;
@@ -63,7 +70,8 @@ export function worldCapabilities(device: DeviceCapabilities, backend: WorldCapa
     bodyPooling: fixedStorage && backend === 'standard' && !customShaders, nativeSleeping: false, lifecycleAbi: 1,
     hullCollisions: backend === 'sdf' ? 'explicit-sdf-field' : backend === 'custom' ? 'unknown' : hulls ? 'native' : 'box-fallback',
     boxes: backend !== 'custom', spheres: backend !== 'custom', sdfFields: backend === 'sdf',
-    capsules: backend === 'standard' && !customShaders, capsuleHullCollisions: false, compounds: false, sensors: backend === 'standard' && !customShaders && nativeSensors,
+    capsules: backend === 'standard' && !customShaders, capsuleHullCollisions: false, compounds: false,
+    staticMeshes: backend === 'standard' && !customShaders && !fixedStorage, sensors: backend === 'standard' && !customShaders && nativeSensors,
     gravityScale: !customShaders && bodyAux,
     damping: !customShaders && bodyAux,
     particles: particles && backend === 'standard' && !customShaders && !fixedStorage,
