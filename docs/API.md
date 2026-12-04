@@ -212,7 +212,10 @@ flowchart TD
   `appendHinges` recompiles the solve stage's warm-start, primal, dual and velocity pipelines on the
   variant (`SolveStage3D.recompile`, adopting them only once all are made), the native-sensor ones
   too where those exist, and with `directPrimal` its direct variant. No binding, buffer or record stride changed. A custom solve module refuses
-  hinges. The 2D GPU solver (`GpuSolver2D`, not exported from the package) took the first
+  hinges. Since STE-3697 (2026-12-03) an opt-in `joints` tuning compiles every
+  solve module the solver makes (the hinge variant and the native-sensor ones too) through
+  [`wgsl-joint-tuning.ts`](../src/avbd3d/gpu/wgsl-joint-tuning.ts), a text rewrite of named joint
+  lines; without it the modules are byte-identical ([Joint tuning](#joint-tuning-opt-in--2026-12-03-ste-3697)). The 2D GPU solver (`GpuSolver2D`, not exported from the package) took the first
   parts of the same shape in PR 7 (2026-12-03, see the structure map below): its buffers are rows of
   [`avbd2d/gpu/buffer-descriptor.ts`](../src/avbd2d/gpu/buffer-descriptor.ts), made and grown by a
   [`SolverStorage2D`](../src/avbd2d/gpu/solver-storage.ts), and it encodes adjacency and colouring
@@ -1153,6 +1156,37 @@ Measured only on the M4 Max (Dawn, Node):
 measured on the M1, M1 Pro or GTX 1080, or in any browser**, which is why both stay opt-in: the
 indirect validation they avoid may cost differently there (design §2.7).
 
+### Joint tuning (opt-in) — 2026-12-03, STE-3697
+
+```ts
+const world = await World.create({ device, maxBodies, joints: { alpha: 0.9, loadPenalty: 2 } });
+// or on the solver: new GpuSolver3D(device, ref, { joints: { alpha: 0.9 } })
+```
+
+Absent, `{}` or `{ loadPenalty: 0 }`, a World or solver compiles exactly the module it did
+(byte for byte, `tests/joint-tuning.test.ts`; fake-device logs in `tests/world-hinge.test.ts`).
+Given, the solve module (and the hinge variant, and the native-sensor modules) is compiled through
+[`wgsl-joint-tuning.ts`](../src/avbd3d/gpu/wgsl-joint-tuning.ts), which rewrites named lines and
+refuses a module that no longer holds one. GPU only; the CPU reference is unchanged. Not with a
+custom solve module (`shaders.solve`: refused). `World.create` validates it before allocating.
+
+- **`alpha`** in [0, 1]: the stabilization α of hard joint and hinge rows (their warm-start decay
+  αγ and their stabilized error C − αC(x⁻)); contacts and distance constraints keep the step's α
+  (0.99). The steady error of a loaded joint is about λ(1 − αγ) / (n k (1 − α)), 0.11 λ/k at the
+  defaults: 0.9 halves the 10:1 hinge's error after the transient (2.90 to 1.38 mm). A particle
+  attached to a target also takes it: a teleport's jump is recovered at (1 − α) a step, faster.
+- **`loadPenalty`** s ≥ 0: at the warm start, a hard joint or hinge row's penalty is floored at
+  s·|λ|/(|g| dt²), the mass the row carried last step over dt² (nothing with no gravity). Only at
+  the warm start: in the dual update the same floor feeds back on itself and breaks chains and
+  ragdolls. 2 keeps a 10:1 cantilevered hinge within 0.70 mm and 0.19° at World defaults
+  (4.57 mm and 3.59° without), 100:1 within 2.50 mm and 0.28°. It stiffens limits and ball
+  joints on impact too: in the 200-ragdoll scene, 1 leaves 300 or more hinges past a limit by 10°.
+
+Measured only on the M4 Max (Dawn, Node), `tests-gpu/joint-tuning.gpu.test.ts` and
+[FINDINGS](FINDINGS.md#2026-12-03--joint-error-the-α-bias-the-carried-load-and-limits-ste-3697).
+Both stay opt-in; the findings recommend `alpha: 0.9` as a future default and list what it would
+change. Not measured on the M1, M1 Pro or GTX 1080.
+
 ### Experimental SDF mode (new in 0.4.0; API may change)
 
 `await world.enableSdfCollisions([{ body, field, scale?, rotation? }], params?, broadphase?)` installs SDF
@@ -1574,6 +1608,10 @@ Do not pair a raw-buffer consumer with a different library artifact without comp
   rebounding at 4 % of the impact speed. In the 200-ragdoll scene at defaults a knee or elbow
   folded by a landing goes up to 20° past its limit before the row recovers it. Not measured on
   the M1 or GTX 1080 targets.
+- Later (2026-12-03, STE-3697): the start-up transient is the hinge's `massPenalty` floor counting
+  the arm, not the leaf it carries, and the error left after it is the α bias (about
+  0.11 λ/k at the defaults), not a slow ramp; see [Joint tuning](#joint-tuning-opt-in--2026-12-03-ste-3697)
+  and FINDINGS for the measurements and the opt-in remedies.
 
 ### Particles, distance constraints and targets (D1-7, 2026-12-03, STE-3654)
 

@@ -3,13 +3,17 @@
 //   - the hinge rows are a solve variant: the default modules hold none of them, and a World
 //     compiles the hinge module only when its first hinge is added (a World without hinges is
 //     pinned to origin/main by tests/world-particles.test.ts's fingerprints);
-//   - what refuses hinges: SDF collisions, in either order.
+//   - what refuses hinges: SDF collisions, in either order;
+//   - (STE-3697) opt-in joint tuning (WorldOptions.joints): absent or changing nothing, the World's
+//     log is the default's; set, it differs only in its solve modules, each the default's tuned
+//     (the first and the hinge module alike); bad values are refused before the device is touched.
 // GPU behaviour is in tests-gpu/hinge.gpu.test.ts and tests-gpu/world-hinge.gpu.test.ts.
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { World } from '../src/lib/world.ts';
 import { solveBodyAuxWGSL, solveWGSLFor } from '../src/avbd3d/gpu/wgsl-solve.ts';
+import { checkJointTuning, tuneJointsWGSL } from '../src/avbd3d/gpu/wgsl-joint-tuning.ts';
 
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -138,4 +142,32 @@ test('SDF collisions refuse hinges, and hinges refuse SDF collisions', async () 
   world.addJoint(a, b, { type: 'hinge', axisA: [0, 0, 1] });
   await assert.rejects(world.enableSdfCollisions(), /SDF collisions do not support hinges/);
   world.destroy();
+});
+
+test('joint tuning: a World without it, or with one changing nothing, does what it did; with it, only its solve modules differ', async () => {
+  for (const storage of [{}, { storage: FIXED }]) {
+    const [b0, f0, s0] = await scenario('hinge', storage);
+    const base = [...b0, ...f0, ...s0];
+    for (const none of [{ joints: {} }, { joints: { loadPenalty: 0 } }]) {
+      const [b, f, s] = await scenario('hinge', { ...storage, ...none });
+      assert.deepEqual([...b, ...f, ...s], base, JSON.stringify(none));
+    }
+    for (const joints of [{ alpha: 0.9 }, { loadPenalty: 2 }, { alpha: 0.8, loadPenalty: 1 }]) {
+      const tuning = checkJointTuning(joints, 'test');
+      const [b, f, s] = await scenario('hinge', { ...storage, joints });
+      const log = [...b, ...f, ...s];
+      // The default World's log with every solve module (the one with warmStartJoints) tuned
+      const expected = base.map((l) => (l.startsWith('module ') && l.includes('fn warmStartJoints(') ? `module ${tuneJointsWGSL(l.slice(7), tuning)}` : l));
+      assert.deepEqual(log, expected, JSON.stringify(joints));
+      assert.equal(modules(log).filter((m) => m.startsWith('// Joint tuning')).length, 2, 'the first solve module and the hinge module');
+    }
+  }
+});
+
+test('joint tuning: World.create refuses bad values before touching the device', async () => {
+  for (const joints of [{ alpha: 1.5 }, { alpha: -0.1 }, { alpha: NaN }, { loadPenalty: -1 }, { loadPenalty: Infinity }, 1]) {
+    const f = fakeDevice();
+    await assert.rejects(World.create({ device: f.device, maxBodies: 8, joints: joints as never }), /World\.create: joints/, JSON.stringify(joints));
+    assert.deepEqual(f.log, [], 'nothing made');
+  }
 });
