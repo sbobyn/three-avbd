@@ -11,7 +11,7 @@ import * as THREE from 'three/webgpu';
 import { releaseStorageAttribute } from './storage.ts';
 import { bodyFields, copyBodyPatch, observedField, assignBodyPatch, type BodyField, type BodyPatch } from './body-commands.ts';
 import { composeCompound, placeCompound, type CompoundPart } from './compound.ts';
-import { checkBodyMaterial, checkBodySize, checkDamping, checkDelta, checkDt, checkEffectiveDamping, checkEffectiveGravity, checkGravity, checkGravityScale, checkIterations, checkHalfLength, checkMaxSubsteps, checkParticleContactDistance, checkRadius, checkSensor, type BodyDamping, type DampingOptions } from './world-validation.ts';
+import { checkBodyMaterial, checkBodySize, checkDamping, checkDelta, checkDt, checkEffectiveDamping, checkEffectiveGravity, checkGravity, checkGravityScale, checkIterations, checkHalfLength, checkMaxSubsteps, checkParticleContactDistance, checkCcd, checkRadius, checkSensor, type BodyDamping, type DampingOptions } from './world-validation.ts';
 import { deviceCapabilities, worldCapabilities, checkRequiredHulls, type WorldCapabilities } from './capabilities.ts';
 import { BodyReset } from '../avbd3d/gpu/body-reset.ts';
 import { BodyDisabledError, BodyLifecycleError, UnsupportedLifecycleError, checkEnabled, resetBodyPatch } from './lifecycle.ts';
@@ -101,6 +101,16 @@ export interface WorldOptions {
    * compiles what it did before. Needs `maxParticles`; also settable as `world.particleContactDistance`.
    */
   particleContactDistance?: number;
+  /**
+   * Continuous collision for fast rigid bodies, first slice (2026-12-04, STE-3343 WC-12,
+   * docs/WORLD_COLLIDERS_DESIGN.md §5): a dynamic box, sphere, capsule or hull moving faster than `minSpeed`
+   * (m/s) gets speculative contacts with fixed boxes, spheres and capsules (floors, walls) its step's sweep
+   * could reach, which push only once the gap would close, so it cannot pass through a thin fixed body in one
+   * step. Default: off, and the World compiles what it did before; once on, the variants stay compiled (also
+   * settable as `world.ccd`; `null` or `minSpeed: 0` turns it off). Not covered yet: two dynamic bodies, hull
+   * against a fixed hull, rotation, static meshes and heightfields. Built-in collisions only (no SDF).
+   */
+  ccd?: { minSpeed: number } | null;
   /**
    * Opt-in dispatch reductions (STE-3690; both default false, and absent the World encodes exactly
    * what it did). `directPrimal`: per-colour primal passes as direct dispatches sized from the
@@ -1459,6 +1469,7 @@ export class World {
     this.solver.lifecyclePending = () => this.resets.size > 0 || this.lifecycleDirty.size > 0;
     Object.assign(this.solver.params, gpuParams3D(), { dt: options.dt ?? 1 / 60, iterations: options.iterations ?? 10 });
     if (options.particleContactDistance) this.solver.params.particleContactDistance = options.particleContactDistance;
+    if (options.ccd) this.solver.params.ccdMinSpeed = options.ccd.minSpeed;
     this.gravity = options.gravity ?? [0, -9.81, 0];
     this.contactOptions = { pairs: options.maxContactPairs ?? 8192, events: options.maxContactEvents ?? 4096 };
     let pusher: Pusher | undefined;
@@ -1517,6 +1528,7 @@ export class World {
       if (n !== undefined && !(Number.isSafeInteger(n) && n >= 0)) throw new Error(`World.create: ${key} must be a nonnegative safe integer`);
     }
     if (options.particleContactDistance !== undefined) checkParticleContactDistance(options.particleContactDistance, options.maxParticles ?? 0, 'World.create: particleContactDistance');
+    if (options.ccd !== undefined) checkCcd(options.ccd, 'World.create: ccd');
     if (growth === 'fixed' && ((options.maxParticles ?? 0) > 0 || (options.maxTargets ?? 0) > 0)) {
       throw new Error("World.create: particles (maxParticles) and kinematic targets (maxTargets) need adaptive storage: storage.growth 'fixed' budgets neither");
     }
@@ -1661,6 +1673,15 @@ export class World {
   }
   set particleContactDistance(distance: number) {
     this.solver.params.particleContactDistance = checkParticleContactDistance(distance, this.maxParticles, 'World.particleContactDistance');
+  }
+
+  /** WorldOptions.ccd: `{ minSpeed }` while on, else null; set on, the CCD variants compile at the next step and stay. */
+  get ccd(): { minSpeed: number } | null {
+    const minSpeed = this.solver.params.ccdMinSpeed;
+    return minSpeed > 0 ? { minSpeed } : null;
+  }
+  set ccd(ccd: { minSpeed: number } | null) {
+    this.solver.params.ccdMinSpeed = checkCcd(ccd, 'World.ccd');
   }
 
   /** Experimental spatial SDF collisions. Unassigned boxes/spheres

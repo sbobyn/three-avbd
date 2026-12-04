@@ -12,6 +12,7 @@
 import { IA_CONTACTS, IA_PAIRS, IA_PREV, WORKGROUP_SIZE } from '../../core/gpu-layout.ts';
 import type { PrefixScan } from '../../core/scan.ts';
 import { selfCollisionBroadphaseWGSL } from './wgsl-self-collision.ts';
+import { ccdBroadphaseWGSL, ccdContactsWGSL } from './wgsl-ccd.ts';
 import { broadphaseWGSL, contactsHullWGSL, contactsWGSL, makeBoxWitnessContactsWGSL, makeBroadphaseWGSL, makeCapsuleContactsWGSL, makeParticleContactsWGSL, nativeSensorContactsHullWGSL, nativeSensorContactsWGSL, refsWGSL, sensorProofContactsWGSL } from './wgsl-collision.ts';
 import { sensorPreparationWGSL } from './sensor-preparation.ts';
 import { geometryArgsWGSL, makeEmitStagedWGSL, makeGeometryContactsWGSL } from './wgsl-geometry.ts';
@@ -121,6 +122,8 @@ export class CollisionStage3D {
   private capsuleShaders = false;
   /** The speculative particle variants are the broadphase and every contacts module from now on (useSpeculativeParticles). */
   private speculativeShaders = false;
+  /** The broadphase and every contacts module are their CCD variants from now on (useCcd; STE-3343 WC-12). */
+  private ccdShaders = false;
   /** The contacts module carries the sensor preparation's contact key (the proof, or native sensors). */
   private sensorContacts: boolean;
   /** The box witness is the active narrowphase (useBoxWitness). */
@@ -187,7 +190,8 @@ export class CollisionStage3D {
 
   /** The built-in contacts module with the hull narrowphase, the sensors' contact key and the box witness as asked (the particle variant in a particle solver). */
   private contactsCode(hulls: boolean, sensors: boolean, witness: boolean): string {
-    return hullVertexContactsWGSL(this.contactsBase(hulls, sensors, witness), hulls && this.hullVertices);
+    const base = this.contactsBase(hulls, sensors, witness);
+    return hullVertexContactsWGSL(this.ccdShaders ? ccdContactsWGSL(base) : base, hulls && this.hullVertices);
   }
 
   private contactsBase(hulls: boolean, sensors: boolean, witness: boolean): string {
@@ -291,7 +295,8 @@ export class CollisionStage3D {
   /** The broadphase module for these choices, the self-collision variant once it is on. */
   private broadphaseCode(particles: boolean, speculative: boolean, geometry: boolean): string {
     const code = makeBroadphaseWGSL(particles, speculative, geometry);
-    return this.selfCollisionShaders ? selfCollisionBroadphaseWGSL(code) : code;
+    const self = this.selfCollisionShaders ? selfCollisionBroadphaseWGSL(code) : code;
+    return this.ccdShaders ? ccdBroadphaseWGSL(self) : self;
   }
 
   /** Whether the broadphase pairs self-colliding particles (useSelfCollision; from the first use on). */
@@ -307,7 +312,8 @@ export class CollisionStage3D {
   useSelfCollision(): void {
     if (this.selfCollisionShaders) return;
     if (!this.particles) throw new Error('CollisionStage3D: self-collision needs a particle region');
-    const code = selfCollisionBroadphaseWGSL(makeBroadphaseWGSL(true, this.speculativeShaders, this.geometryShaders));
+    const self = selfCollisionBroadphaseWGSL(makeBroadphaseWGSL(true, this.speculativeShaders, this.geometryShaders));
+    const code = this.ccdShaders ? ccdBroadphaseWGSL(self) : self;
     const module = this.device.createShaderModule({ code });
     const pipeline = this.device.createPipelineLayout({ bindGroupLayouts: [this.layouts.broad] });
     const pipes: Record<string, GPUComputePipeline> = {};
@@ -345,6 +351,44 @@ export class CollisionStage3D {
       if (witnessNarrowphase) this.pipes.narrowphase = witnessNarrowphase;
     } catch (error) {
       this.speculativeShaders = false;
+      throw error;
+    }
+  }
+
+  /** Whether the broadphase and contacts modules are the CCD variants (from the first use on). */
+  get ccd(): boolean {
+    return this.ccdShaders;
+  }
+
+  /**
+   * Compile the CCD variants (STE-3343 WC-12, ./wgsl-ccd.ts, GpuParams3D.ccdMinSpeed) the first time the
+   * threshold is above 0: the broadphase, the contacts module's kernels and the witness narrowphase if it is
+   * on, remade over the current particle, speculative, geometry, self-collision, hull, sensor and capsule
+   * choices. Made before anything is adopted, so a throw leaves the stage as it was. A caller's contacts
+   * module refuses it.
+   */
+  useCcd(): void {
+    if (this.ccdShaders) return;
+    if (this.customContacts) throw new Error('ccd needs the built-in contact shaders: a caller\'s contacts module (shaders.contacts) has no speculative contacts');
+    this.ccdShaders = true;
+    try {
+      const d = this.device;
+      const pipes: Record<string, GPUComputePipeline> = {};
+      const make = (code: string, layout: GPUBindGroupLayout, entries: string[]) => {
+        const module = d.createShaderModule({ code });
+        const pipeline = d.createPipelineLayout({ bindGroupLayouts: [layout] });
+        for (const entryPoint of entries) pipes[entryPoint] = d.createComputePipeline({ label: entryPoint, layout: pipeline, compute: { module, entryPoint } });
+      };
+      make(this.broadphaseCode(this.particles, this.speculativeShaders, this.geometryShaders), this.layouts.broad, ['beginFrame', 'gridCount', 'gridScatter', 'findPairs', 'findFixedLarge']);
+      make(this.contactsCode(this.hullShaders, this.sensorContacts, false), this.layouts.contacts, this.contactEntries);
+      const witnessNarrowphase = this.witness ? this.makeNarrowphase(this.contactsCode(this.hullShaders, this.sensorContacts, true)) : null;
+      Object.assign(this.pipes, pipes);
+      this.plainNarrowphase = pipes.narrowphase;
+      // (A witness pipeline made while off belonged to the module without the CCD code)
+      this.witnessNarrowphase = witnessNarrowphase;
+      if (witnessNarrowphase) this.pipes.narrowphase = witnessNarrowphase;
+    } catch (error) {
+      this.ccdShaders = false;
       throw error;
     }
   }

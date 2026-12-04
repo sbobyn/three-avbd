@@ -110,6 +110,11 @@ export interface GpuCounters3D extends GpuCounters {
    * GEOMETRY_TRIANGLE_CAP triangles; bit 1, more than GEOMETRY_SLOTS normals; bit 2, a BVH walk flag.
    */
   geometryTruncated?: number;
+  /**
+   * With the CCD variants compiled (GpuParams3D.ccdMinSpeed; STE-3343 WC-12): 1 when a sweeping body's sweep crossed
+   * more grid cells than the broadphase walks (wgsl-ccd.ts CCD_MAX_REACH) in the last detecting step, else 0.
+   */
+  ccdReachCapped?: number;
 }
 
 /**
@@ -416,6 +421,16 @@ export interface GpuParams3D extends SolverParams {
    */
   particleContactDistance: number;
   /**
+   * Continuous collision, first slice (m/s; 2026-12-04, STE-3343 WC-12, docs/WORLD_COLLIDERS_DESIGN.md §5): a
+   * dynamic box, sail, sphere, capsule or hull whose velocity is above this speed gets speculative contacts with
+   * fixed bodies within its sweep (v·dt + g·dt²) of it at the start of a step, pushing only once the gap would
+   * close (./wgsl-ccd.ts). Default 0: off, and nothing is compiled for it. Above 0 (finite; built-in contact
+   * shaders, no SDF backend, `alpha` at most 0.999) the broadphase and contacts modules become their CCD
+   * variants for the solver's life. Not covered: two dynamic bodies, hull against hull, rotation, meshes and
+   * heightfields.
+   */
+  ccdMinSpeed: number;
+  /**
    * Which way is up (a unit vector): gravity (`gravity`, negative) pulls the other way. y, as
    * in Three.js; a solver seeded from the reference (../ref, z-up like the paper's demo) takes
    * z, and its scenes are built that way.
@@ -441,6 +456,7 @@ export const gpuParams3D = (): GpuParams3D => ({
   windGust: 0.4,
   windPressure: 0.72,
   particleContactDistance: 0,
+  ccdMinSpeed: 0,
   up: [0, 1, 0],
 });
 
@@ -1101,6 +1117,8 @@ export class GpuSolver3D {
   private cellSize = 1;
   /** The particle contact distance this step uses (Params.up.w), and the one the grid cells were sized with. */
   private particleSpeculation = 0;
+  /** This step's CCD threshold (GpuParams3D.ccdMinSpeed, checked), Params.fineGrid.w; 0 when off. */
+  private ccdSpeed = 0;
   private gridSpeculation = 0;
   private coarseDynamic = false;
   private fineCellSize = 1;
@@ -3155,6 +3173,26 @@ ${particleArgs}    ` }),
     return s;
   }
 
+  /**
+   * This step's CCD threshold (GpuParams3D.ccdMinSpeed), checked; the first time it is above 0, the CCD
+   * variants are compiled (before anything changes).
+   */
+  private ccdThreshold(): number {
+    const v = this.params.ccdMinSpeed ?? 0;
+    if (!(typeof v === 'number' && v >= 0 && Number.isFinite(Math.fround(v)))) throw new RangeError(`ccdMinSpeed is a finite speed of at least 0 (m/s), not ${v}`);
+    if (v === 0) return 0;
+    if (this.collisionBackend) throw new Error('ccdMinSpeed: CCD is for the built-in collision shaders, not a collision backend (SDF)');
+    // c0 = (gap + margin) / (1 − α) for an open contact (wgsl-ccd.ts)
+    if (!(this.params.alpha <= 0.999)) throw new RangeError(`ccdMinSpeed needs alpha at most 0.999 (the gap is stored over 1 - alpha), not ${this.params.alpha}`);
+    this.collision.useCcd();
+    return v;
+  }
+
+  /** Whether the broadphase and contacts modules are the CCD variants (from the first step with ccdMinSpeed above 0). */
+  get hasCcd(): boolean {
+    return this.collision.ccd;
+  }
+
   /** Whether the broadphase and contacts modules are the speculative particle variants (from the first step with a particle contact distance on). */
   get hasSpeculativeParticles(): boolean {
     return this.collision.speculative;
@@ -3690,7 +3728,8 @@ ${particleArgs}    ` }),
     f[44] = this.fineCellSize;
     f[45] = this.fineRadius;
     f[46] = Number(this.coarseDynamic);
-    f[47] = 0;
+    // fineGrid.w: the CCD threshold (wgsl-ccd.ts ccdMover); 0 when off
+    f[47] = this.ccdSpeed;
     this.device.queue.writeBuffer(this.storage.paramsBuffer, 0, this.paramData);
   }
 
@@ -3776,6 +3815,7 @@ ${particleArgs}    ` }),
     }
     // (Checked, and its variants compiled, before anything of this step is written)
     this.particleSpeculation = this.speculativeDistance();
+    this.ccdSpeed = this.ccdThreshold();
     let liveWorldAnchors = false;
     for (const { b, local } of this.worldAnchorRows.values()) {
       worldAnchorFloor(this.bodies[b], this.params.dt, local);
@@ -3970,8 +4010,9 @@ ${particleArgs}    ` }),
     if (this.hasGeometry) {
       counters.geometryPairs = c[C_GEOMETRY_PAIRS];
       counters.staged = c[C_STAGED] & STAGED_MASK;
-      counters.geometryTruncated = c[C_STAGED] >>> 24;
+      counters.geometryTruncated = (c[C_STAGED] >>> 24) & 7;
     }
+    if (this.collision.ccd) counters.ccdReachCapped = c[C_STAGED] >>> 31;
     return counters;
   }
 
