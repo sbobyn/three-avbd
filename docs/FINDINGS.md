@@ -2,6 +2,56 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — The tablecloth's props move at zero friction because they rest half a radius into the cloth's particles: the 1 cm contact margin, not friction or a contact defect (STE-3653)
+
+Source: branch `ste-3653-one-prop` from `main` at `6a24c43`. Measured with `scripts/one-prop.ts`
+(`docs/measurements/one-prop-2026-12-04.json`), every step read, on Dawn (`apple · metal-3`), M4 Max. Two runs of
+every case: the tethered, slow and whole-scene cases repeated exactly; the two that leave the table without
+tethers did not (bowl 4.54 / 4.77 m, box 1.45 / 1.31 m: chaotic, GPU ordering), and the record holds the second. Nothing here is for the M1 or the GTX 1080.
+
+The question (the entry "A pulled cloth overshoots its grip"): with the cloth's far edge on the table, the 30 props
+still moved a median 0.37 m at zero combined friction. The reproduction: the tablecloth's table and cloth (64 × 64,
+far edge on the table) with **one** prop at the table's centre, the cloth's friction 0 (combined 0). At zero friction
+a horizontal change in the prop's velocity can come only from a contact normal with a horizontal part (or a leak),
+so it is split by where the cloth's far edge is: still beyond the prop, under its footprint, or past it.
+
+**Bound, stated before running:** one prop at zero friction moving ≤ 5 cm at 6 m/s would make the 0.37 m a
+many-prop effect. **Missed:** one prop moves 3–21 cm with tethers at 6 m/s (2.8 cm, the cup, to 21.1 cm, the box at 40
+iterations), and some flip or leave the table (bowl 4.8 m, box 1.3 m without tethers). It is the single prop.
+
+| Candidate (the lead's three, and three more) | Test | Result |
+|---|---|---|
+| (b) The far edge's passage lifting and dropping the prop | Δv_x while the far edge is under the footprint | 0.00 m/s in 20 of 22 cases; the prop drops 1.8 cm onto the table without a kick. Ruled out |
+| A dimple (loaded particles pressed lower) | particle centres under the footprint against 10–30 cm away, after settling | 0.0–0.7 mm. Ruled out |
+| Per-step travel (a stale normal) | dt 1/240, 1/480; pulls of 3 and 1.5 m/s | net Δv_x 0.55–1.11 m/s in every case (0.69 at 1/120, 6 m/s): does not fall. Ruled out |
+| Iterations | 10, 20, 40 | plate 15.5 / 19.8 / 16.4 cm, box 14.2 / 20.7 / 21.1 cm. Ruled out |
+| (c) Friction leaking (the prop's own friction basis) | every coefficient 0 (cloth, prop, table), a slow 0.5 m/s pull; then the particle side's friction rows removed (a local shader edit, reverted) | the props ride the cloth at 60–96% of its speed (v_x 0.44–0.82 against 0.72–0.86 m/s, no lift; 10 and 40 iterations), and still at 82% with no friction rows at all. Not friction |
+| (a) Normals from particles at the prop's base, with the base **sunk into the particles** | the base's lowest point against the particles' tops under it, after 0.5 s settling | 4.7–4.9 mm below them (the particles' radius is 10 mm) for all four kinds; 4.5–4.6 mm at 40 iterations. **The cause** |
+
+- **Mechanism.** `contactMargin` (World default 0.01 m) is the overlap a resting contact settles to, reached over
+  a few steps to seconds (API.md "Contact margin"). The cloth's particles have a 1 cm radius, so a prop settled for
+  0.5 s rests 4.7–4.9 mm (half a radius) into the bed of spheres, and keeps sinking. The particles round its footprint
+  then press on its sides: the bed holds the prop like a marble bed, and pulling the bed drags it through normal
+  forces alone. Slow (0.5 m/s, everything frictionless), every prop rides along at 60–96% of the cloth's speed and is
+  carried off the table. Fast (6 m/s), the same nesting is struck at once: the largest kick mostly comes in the
+  pull's first 3–10 steps, along the pull and **upward** (v_y up to 0.9 m/s), which lifts the prop 1–9 cm and often tilts it.
+  The particles rest the same way on the table (centres 5.5 mm above it, radius 10 mm).
+- **A smaller margin makes the bed shallower and the carry smaller.** At 0.002 the base rests 1.0–1.5 mm into the
+  particles, and slow and frictionless the props ride at 9–21% of the cloth's speed (a box on 5 mm particles at
+  71%). The full scene (30 props, far edge on the table, 6 m/s, 2 s, no tethers):
+
+  | Contact margin | Combined friction 0 | Combined 0.15 |
+  |---|---|---|
+  | 0.01 (default) | median 36.8 cm, 3/30 within 5 cm | median 50.3 cm, 0/30 |
+  | 0.002 | median 21.0 cm, 9/30 | median 15.7 cm, 10/30 |
+
+  The rest at 0.002 is the start-of-pull kick (one prop thrown 12 m). §7 row 2's 5 cm stays out of reach.
+- **Not fixed here: not local.** The margin is World-wide (every contact, rigid and particle), and its effect on tall
+  walls is not re-measured (API.md). The local fix would be a per-pair margin, so that a particle contact rests at
+  a fraction of the particle's radius; that is a change to the collision shaders' contact rows, not an opt-in
+  option on the cloth. Ticket text is in the report. Today a cloth-and-props scene can set
+  `world.solver.params.contactMargin` (0.002 here), at its own risk for stacked rigid bodies.
+
 ## 2026-12-04 — Cloth tethers (`addCloth({ tethers })`): the pulled sheet, the flag's release and the crowds' start-up strain fall; the running garment crowd's 7.02% does not, since a forearm stretches the cape locally (STE-3653)
 
 Source: branch `ste-3653-cloth-tethers` from `main` at `4896831`. Measured with `scripts/cloth-tethers.ts`
