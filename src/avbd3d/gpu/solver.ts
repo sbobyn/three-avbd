@@ -472,7 +472,8 @@ export interface SolverSnapshotState {
   parity: number;
   /** Joint slots released and not yet reused (appendJoints fills them first), in the order it takes them. */
   freeSlots: number[];
-  capacities: { contacts: number; pairs: number; manifolds: number; parkedManifolds: number; parkedContacts: number };
+  /** staging: geometry manifolds staged per step (static meshes, heightfields, compounds; grown by adapt), 0 without. */
+  capacities: { contacts: number; pairs: number; manifolds: number; parkedManifolds: number; parkedContacts: number; staging: number };
   sleep: { epoch: number; encoded: number; quiet: number; paramsKey: string; step: number } | null;
 }
 
@@ -3994,14 +3995,15 @@ ${particleArgs}    ` }),
    * each step (or the host) writes them whole before reading them: params and pass constants
    * (uniforms, from CPU state), the sleep stage's dispatch arguments, scan sums, the overflow
    * guard's latch, staging buffers and the body mover's and reset's command lists. Particles, and
-   * their distance, bending, aero and attachment elements, are records in the bodies and joints.
+   * their distance, bending, aero and attachment elements, are records in the bodies and joints. The
+   * geometry (hull) buffer is not a section: only the host writes it (readGeometry).
    */
   snapshotBuffers(): { name: string; buffer: GPUBuffer }[] {
     const s = this.storage;
     const list: [string, GPUBuffer | null][] = [
       ['bodies', this.bodyBuffer], ['filters', s.filterBuffer], ['bodyAux', s.auxBuffer], ['grid', s.gridBuffer],
       ['counters', s.counterBuffer], ['args', s.argsBuffer], ['colors', s.colorBuffer], ['refs', s.refBuffer],
-      ['hulls', s.hullBuffer], ['statics', s.staticBuffer], ['joints', s.jointBuffer], ['jointInfo', s.infoBuffer],
+      ['statics', s.staticBuffer], ['joints', s.jointBuffer], ['jointInfo', s.infoBuffer],
       ['pairs', s.pairBuffer], ['manifoldHash', s.tableBuffer], ['adjacency', s.adjBuffer],
       ['contacts0', s.contactBuffers[0]], ['contacts1', s.contactBuffers[1]],
       ['manifolds0', s.manifoldBuffers[0]], ['manifolds1', s.manifoldBuffers[1]],
@@ -4030,7 +4032,7 @@ ${particleArgs}    ` }),
       previousDeepestBoxWitness: this.previousDeepestBoxWitness, parity: s.parity, freeSlots: [...this.freeSlots],
       capacities: {
         contacts: s.contactCapacity, pairs: s.pairCapacity, manifolds: s.manifoldCapacity,
-        parkedManifolds: this.sleepStage?.parkedManifolds ?? 0, parkedContacts: this.sleepStage?.parkedContacts ?? 0,
+        parkedManifolds: this.sleepStage?.parkedManifolds ?? 0, parkedContacts: this.sleepStage?.parkedContacts ?? 0, staging: this.storage.stagingCapacity,
       },
       sleep: this.sleepStage ? { epoch: this.sleepEpoch, encoded: this.encodedEpoch, quiet: this.quietEpoch, paramsKey: this.sleepParamsKey, step: this.sleepStep } : null,
     };
@@ -4076,6 +4078,18 @@ ${particleArgs}    ` }),
     return list.map(({ name }) => ({ name, ...read.get(name)! }));
   }
 
+  /**
+   * @internal World.save and World.restore: the geometry buffer's records in use (vec4s 0 to the
+   * allocator's top: hulls, static meshes, heightfields, compounds). The host alone writes them, at
+   * adds, so a World built the same way holds the same bytes: a snapshot keeps their hash, not them.
+   */
+  async readGeometry(): Promise<Uint8Array> {
+    const bytes = this.geometry.top * 16;
+    if (bytes === 0) return new Uint8Array(0);
+    const [read] = await this.readRanges([{ buffer: this.storage.hullBuffer, ranges: [[0, bytes]] }]);
+    return read;
+  }
+
   /** Each buffer's ranges, copied into one map-read staging buffer per buffer (one submission), as bytes. */
   private async readRanges(list: { buffer: GPUBuffer; ranges: [number, number][] }[]): Promise<Uint8Array[]> {
     const sizes = list.map(({ ranges }) => ranges.reduce((t, [, n]) => t + n, 0));
@@ -4111,6 +4125,13 @@ ${particleArgs}    ` }),
       this.allocateContacts(c.contacts, c.pairs, c.manifolds, true);
     }
     this.sleepStage?.restoreTo(c.parkedManifolds, c.parkedContacts);
+    // Geometry staging grows with readbacks (adapt): what overflows it depends on its size
+    if (c.staging !== s.stagingCapacity) {
+      if (!this.collision.geometry || c.staging < 1) throw new Error(`the snapshot stages ${c.staging} geometry manifolds, this solver ${s.stagingCapacity}`);
+      s.allocateStaging(c.staging);
+      if (s.stagingCapacity !== c.staging) throw new Error(`geometry staging holds ${s.stagingCapacity} manifolds on this device, the snapshot ${c.staging}`);
+      this.collision.bind();
+    }
     this.particleSpeculation = this.speculativeDistance();
     this.syncStatics();
     // The statics buffer only grows, at uploads (the steps'): the saved World's may be larger than this one's table needs

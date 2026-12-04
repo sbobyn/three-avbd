@@ -17,7 +17,8 @@
 import assert from 'node:assert/strict';
 import { buildRagdollPile, pileLayout, worldOptions } from '../examples/ragdoll-pile-scene.ts';
 import * as THREE from 'three/webgpu';
-import { type Body, type Cloth, type Target, type TargetGroup, World, type WorldSnapshot } from '../src/lib/index.ts';
+import { type Body, type Cloth, type CompoundPart, type Target, type TargetGroup, World, type WorldSnapshot } from '../src/lib/index.ts';
+import { gridMesh } from '../tests/helpers/meshes.ts';
 import { gpuTest } from './device.ts';
 
 /** The World's readbacks in flight, landed (World.save does the same). */
@@ -62,7 +63,7 @@ function diff(a: WorldSnapshot, b: WorldSnapshot): string[] {
 const APPEND_ORDERED = new Set(['grid', 'pairs', 'adjacency', 'contacts0', 'contacts1', 'manifolds0', 'manifolds1', 'manifoldHash', 'parked']);
 const strict = (d: string[]) => d.filter((line) => !APPEND_ORDERED.has(line.split(':')[0]));
 
-/** A ground and a 3 × 3 grid of 5-box columns: it settles and sleeps within a few hundred steps. */
+/** A ground, a 3 × 3 grid of 5-box columns and four hulls: it settles and sleeps within a few hundred steps. */
 async function pile(device: GPUDevice): Promise<{ world: World; boxes: Body[] }> {
   const world = await World.create({ device, maxBodies: 64, sleep: true });
   world.addBox({ size: [20, 1, 20], position: [0, -0.5, 0], fixed: true });
@@ -70,6 +71,8 @@ async function pile(device: GPUDevice): Promise<{ world: World; boxes: Body[] }>
   for (let c = 0; c < 9; c++) for (let i = 0; i < 5; i++) {
     boxes.push(world.addBox({ size: [1, 1, 1], position: [(c % 3) * 2.5 - 2.5, 0.5 + i * 1.02, Math.floor(c / 3) * 2.5 - 2.5], rotation: [0, Math.sin(0.01 * (c + i)), 0, Math.cos(0.01 * (c + i))] })!);
   }
+  // Four tetrahedral hulls on the ground beside the columns (hull records: geometry by reference)
+  for (let k = 0; k < 4; k++) world.addHull({ points: [-0.2, 0, -0.2, 0.2, 0, -0.2, 0, 0, 0.25, 0, 0.35, 0], position: [-5 + 1.2 * k, 0.4, 4] });
   return { world, boxes };
 }
 
@@ -184,6 +187,49 @@ gpuTest('World snapshot: a flag in the wind with world, target and group pins an
   const p = a.cloth.set.positions;
   assert.ok(p.every(Number.isFinite) && p.length === a.cloth.set.count * 3);
   a.world.destroy();
+});
+
+/**
+ * Compounds (an L of boxes, a capsule dumbbell, a chair with capsule legs) dropped on a
+ * rolling heightfield, and boxes on a static mesh beside it; sleep on. `nudge` raises one interior height.
+ */
+async function terrain(device: GPUDevice, nudge = 0): Promise<{ world: World }> {
+  const world = await World.create({ device, maxBodies: 64, sleep: true });
+  const n = 17, size = 8;
+  const heights = new Float64Array(n * n);
+  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) heights[i * n + j] = 0.3 * Math.sin(0.9 * j) * Math.cos(0.7 * i);
+  heights[8 * n + 8] += nudge; // an interior height (0.185 m), well inside the range: the bounds stay
+  world.addHeightfield({ heights, rows: n, columns: n, size: [size, size], friction: 0.6 });
+  world.addStaticMesh(gridMesh(8, 8, 0.5, (x, z) => 0.05 * (x + z), true), { friction: 0.6, position: [8, 0, 0] });
+  const L: CompoundPart[] = [{ shape: 'box', size: [0.6, 0.15, 0.15] }, { shape: 'box', size: [0.15, 0.5, 0.15], position: [-0.22, 0.32, 0] }];
+  const dumbbell: CompoundPart[] = [{ shape: 'sphere', radius: 0.15, position: [-0.3, 0, 0] }, { shape: 'sphere', radius: 0.15, position: [0.3, 0, 0] }, { shape: 'capsule', radius: 0.05, halfLength: 0.25, rotation: [0, 0, Math.SQRT1_2, Math.SQRT1_2] }];
+  const chair: CompoundPart[] = [
+    { shape: 'box', size: [0.45, 0.05, 0.45], position: [0, 0.45, 0] },
+    { shape: 'box', size: [0.45, 0.45, 0.05], position: [0, 0.7, -0.2] },
+    ...[[-0.18, -0.18], [0.18, -0.18], [-0.18, 0.18], [0.18, 0.18]].map(([x, z]) => ({ shape: 'capsule', radius: 0.025, halfLength: 0.2, position: [x, 0.22, z] }) as CompoundPart),
+  ];
+  for (let k = 0; k < 18; k++) {
+    const a = 0.37 * k;
+    const position: [number, number, number] = [-2.5 + (k % 6), 1.2 + 0.5 * Math.floor(k / 6), -1.5 + 1.2 * Math.floor(k / 6)];
+    const rotation: [number, number, number, number] = [Math.sin(a) * 0.3, Math.sin(a / 2), 0, Math.cos(a / 2)];
+    const l = Math.hypot(...rotation);
+    world.addCompound({ parts: [L, dumbbell, chair][k % 3], position, rotation: rotation.map((v) => v / l) as [number, number, number, number], density: 500, friction: 0.5 });
+  }
+  for (let k = 0; k < 6; k++) world.addBox({ size: [0.4, 0.4, 0.4], position: [7 + (k % 3) * 0.8, 1 + 0.5 * Math.floor(k / 3), -0.5 + 0.3 * k] });
+  return { world };
+}
+
+gpuTest('World snapshot: compounds on a heightfield and boxes on a static mesh resume bit-identically; other terrain is refused', async (device) => {
+  const { saved, end, resumed } = await compare(() => terrain(device), 90, 600, () => {});
+  const sections = saved.header.sections.reduce((t, x) => t + x.bytes, 0);
+  console.log(`terrain: ${saved.header.structure.bodies} bodies, ${sections} bytes of sections, geometry by reference ${saved.header.world.geometry.bytes} bytes (hash ${saved.header.world.geometry.hash}); differing (append order): ${diff(end, resumed).join(', ') || 'none'}`);
+  assert.ok(saved.header.world.geometry.bytes > 0);
+  assert.ok(!saved.header.sections.some((x) => x.name === 'hulls'));
+  assert.deepEqual(strict(diff(end, resumed)), []);
+  // A terrain one height different (same bounds, so the same body records) has other geometry records
+  const other = await terrain(device, 0.01);
+  await assert.rejects(other.world.restore(saved), (e: Error) => e instanceof World.SnapshotError && /hulls, static meshes, heightfields or compounds differ/.test(e.message));
+  other.world.destroy();
 });
 
 gpuTest('World snapshot (control): two uninterrupted runs differ only in append-ordered sections', async (device) => {

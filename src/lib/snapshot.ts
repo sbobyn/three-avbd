@@ -55,6 +55,12 @@ export interface WorldSnapshotState {
   cold: number[];
   /** Disabled bodies' last observed state, by slot. */
   frozen: { slot: number; state: unknown }[];
+  /**
+   * The geometry buffer's records in use (hulls, static meshes, heightfields, compounds), by
+   * reference: their byte length and hash. A World built the same way uploads the same bytes; restore
+   * reads its own back and compares.
+   */
+  geometry: { bytes: number; hash: string };
   /** Kinematic targets' host side (null: maxTargets 0): poses, what the next step writes, which hold still. */
   targets: TargetsSnapshot | null;
 }

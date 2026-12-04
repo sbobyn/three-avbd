@@ -1275,6 +1275,11 @@ function fullPosition(records: Float32Array, o: number): number[] {
   return hi.map((h, k) => h + lo[k]);
 }
 
+/** The geometry records' byte length and hash (World.save, World.restore). */
+function geometryDigest(bytes: Uint8Array): { bytes: number; hash: string } {
+  return { bytes: bytes.byteLength, hash: new Fingerprint().addWords(new Uint32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4)).digest() };
+}
+
 export class World {
   /** The solver underneath (three-avbd/advanced): its parameters, buffers and counters. */
   readonly solver: GpuSolver3D;
@@ -3773,6 +3778,7 @@ export class World {
         cold: [...this.coldBodies].filter((b) => b.alive).map((b) => b.index).sort((x, y) => x - y),
         frozen: this.slots.flatMap((b) => (b?.alive && b.frozen ? [{ slot: b.index, state: structuredClone(b.frozen) }] : [])),
         targets: this.maxTargets > 0 ? this.targetsState() : null,
+        geometry: { bytes: 0, hash: '' },
       };
       const solver = this.solver.snapshotState();
       const fingerprint = this.fingerprint(new Set(this.brokenPlaced));
@@ -3784,6 +3790,7 @@ export class World {
       ];
       if (this.sleepStates) cpu.push(['world.sleepStates', new Uint8Array(this.sleepStates.slice().buffer)]);
       const gpu = await this.solver.readSnapshotBuffers();
+      world.geometry = geometryDigest(await this.solver.readGeometry());
       const sections: Record<string, Uint8Array> = {};
       const list: SnapshotSection[] = [];
       for (const { name, bytes, ranges } of [...gpu, ...cpu.map(([name, bytes]) => ({ name, bytes, ranges: undefined }))]) {
@@ -3829,6 +3836,10 @@ export class World {
       };
       if (this.fingerprint(broken) !== header.fingerprint) throw mismatch('structure fingerprint differs');
       if (this.solver.bodyCount !== header.solver.bodyCount || this.solver.jointCount !== header.solver.jointCount) throw mismatch('solver counts differ');
+      // Hulls, static meshes, heightfields and compounds: this World's own upload, by hash (only the host writes them)
+      const geometry = geometryDigest(await this.solver.readGeometry());
+      this.assertLive('restore');
+      if (geometry.bytes !== w.geometry.bytes || geometry.hash !== w.geometry.hash) throw mismatch(`its hulls, static meshes, heightfields or compounds differ (geometry records ${geometry.bytes} bytes, hash ${geometry.hash}; saved ${w.geometry.bytes}, ${w.geometry.hash})`);
       const byPlaced = new Map([...this.joints].map((j) => [j.placed, j]));
       for (const placed of broken) if (!byPlaced.has(placed)) throw mismatch(`no held joint placed ${placed}th to break`);
       for (const { placed, slot } of w.joints) if (byPlaced.get(placed)?.slot !== slot) throw mismatch(`joint ${placed} is not in slot ${slot}`);
@@ -3918,10 +3929,9 @@ export class World {
   /** What snapshots do not cover yet, refused by name. */
   private assertSnapshotable(what: 'save' | 'restore'): void {
     const fail = (why: string): never => {
-      throw new Error(`World.${what}: ${why} (snapshots cover rigid bodies, joints, sleep, particles, cloth and targets so far: docs/API.md "Save and restore")`);
+      throw new Error(`World.${what}: ${why} (docs/API.md "Save and restore")`);
     };
     if (this.sdfState !== 'off') fail('SDF collisions are not saved');
-    if (this.slots.some((b) => b?.alive && (b.shape === 'mesh' || b.shape === 'heightfield' || b.shape === 'compound'))) fail('static meshes, heightfields and compounds are not saved yet');
     if (this.contactWatch || this.reporting.size || [...this.rewatches].some((i) => this.slots[i]?.reportContacts)) fail('contact reporting (reportContacts) is not saved');
     if (this.solver.nativeSensorsActive) fail('sensors are not saved');
     if (this.reservations.size) fail('body pools (reserveBodies) are not saved');
