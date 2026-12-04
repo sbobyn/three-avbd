@@ -11,6 +11,7 @@
 
 import { IA_CONTACTS, IA_PAIRS, IA_PREV, WORKGROUP_SIZE } from '../../core/gpu-layout.ts';
 import type { PrefixScan } from '../../core/scan.ts';
+import { selfCollisionBroadphaseWGSL } from './wgsl-self-collision.ts';
 import { broadphaseWGSL, contactsHullWGSL, contactsWGSL, makeBoxWitnessContactsWGSL, makeBroadphaseWGSL, makeCapsuleContactsWGSL, makeParticleContactsWGSL, nativeSensorContactsHullWGSL, nativeSensorContactsWGSL, refsWGSL, sensorProofContactsWGSL } from './wgsl-collision.ts';
 import { sensorPreparationWGSL } from './sensor-preparation.ts';
 import { emitStagedWGSL, geometryArgsWGSL, makeGeometryContactsWGSL } from './wgsl-geometry.ts';
@@ -121,6 +122,8 @@ export class CollisionStage3D {
   private witness = false;
   /** The geometry path is compiled (useGeometry): the routing broadphase, geometryContacts, its args and emitStaged. */
   private geometryShaders = false;
+  /** The broadphase pairs self-colliding particles (useSelfCollision; sticky). */
+  private selfCollisionShaders = false;
   /** geometryContacts is its heightfield variant (useGeometry(true); sticky). */
   private heightfieldShaders = false;
   /** The geometry layouts (geometryContacts; the two args kernels), made by useGeometry. */
@@ -268,6 +271,34 @@ export class CollisionStage3D {
     return this.speculativeShaders;
   }
 
+  /** The broadphase module for these choices, the self-collision variant once it is on. */
+  private broadphaseCode(particles: boolean, speculative: boolean, geometry: boolean): string {
+    const code = makeBroadphaseWGSL(particles, speculative, geometry);
+    return this.selfCollisionShaders ? selfCollisionBroadphaseWGSL(code) : code;
+  }
+
+  /** Whether the broadphase pairs self-colliding particles (useSelfCollision; from the first use on). */
+  get selfCollision(): boolean {
+    return this.selfCollisionShaders;
+  }
+
+  /**
+   * Compile the self-collision broadphase (STE-3653 D3-7, ./wgsl-self-collision.ts) over the current
+   * speculative and geometry choices, once. Made before anything is adopted, so a throw leaves the
+   * stage as it was. Particle solvers only; the contacts module already collides two particles.
+   */
+  useSelfCollision(): void {
+    if (this.selfCollisionShaders) return;
+    if (!this.particles) throw new Error('CollisionStage3D: self-collision needs a particle region');
+    const code = selfCollisionBroadphaseWGSL(makeBroadphaseWGSL(true, this.speculativeShaders, this.geometryShaders));
+    const module = this.device.createShaderModule({ code });
+    const pipeline = this.device.createPipelineLayout({ bindGroupLayouts: [this.layouts.broad] });
+    const pipes: Record<string, GPUComputePipeline> = {};
+    for (const entryPoint of ['beginFrame', 'gridCount', 'gridScatter', 'findPairs', 'findFixedLarge']) pipes[entryPoint] = this.device.createComputePipeline({ label: entryPoint, layout: pipeline, compute: { module, entryPoint } });
+    Object.assign(this.pipes, pipes);
+    this.selfCollisionShaders = true;
+  }
+
   /**
    * Compile the speculative particle variants (STE-3655, GpuParams3D.particleContactDistance) the first
    * time the distance is above 0: the broadphase, the contacts module's kernels and the witness
@@ -287,7 +318,7 @@ export class CollisionStage3D {
         const pipeline = d.createPipelineLayout({ bindGroupLayouts: [layout] });
         for (const entryPoint of entries) pipes[entryPoint] = d.createComputePipeline({ label: entryPoint, layout: pipeline, compute: { module, entryPoint } });
       };
-      make(makeBroadphaseWGSL(true, true, this.geometryShaders), this.layouts.broad, ['beginFrame', 'gridCount', 'gridScatter', 'findPairs', 'findFixedLarge']);
+      make(this.broadphaseCode(true, true, this.geometryShaders), this.layouts.broad, ['beginFrame', 'gridCount', 'gridScatter', 'findPairs', 'findFixedLarge']);
       make(this.contactsCode(this.hullShaders, this.sensorContacts, false), this.layouts.contacts, this.contactEntries);
       const witnessNarrowphase = this.witness ? this.makeNarrowphase(this.contactsCode(this.hullShaders, this.sensorContacts, true)) : null;
       Object.assign(this.pipes, pipes);
@@ -344,7 +375,7 @@ export class CollisionStage3D {
     const W: GPUBufferBindingType = 'storage';
     const U: GPUBufferBindingType = 'uniform';
     const layouts = { geometry: layout('geometry contacts 3d', [U, R, R, R, W, W]), args: layout('geometry args 3d', [U, W, W]) };
-    make(makeBroadphaseWGSL(this.particles, this.speculativeShaders, true), this.layouts.broad, ['beginFrame', 'gridCount', 'gridScatter', 'findPairs', 'findFixedLarge']);
+    make(this.broadphaseCode(this.particles, this.speculativeShaders, true), this.layouts.broad, ['beginFrame', 'gridCount', 'gridScatter', 'findPairs', 'findFixedLarge']);
     make(geometryArgsWGSL, layouts.args, ['geometryPairArgs', 'stagedArgs']);
     make(makeGeometryContactsWGSL(this.capsuleShaders, heightfields), layouts.geometry, ['geometryContacts']);
     make(emitStagedWGSL, this.layouts.contacts, ['emitStaged']);
