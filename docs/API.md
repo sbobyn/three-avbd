@@ -2298,6 +2298,14 @@ scene.world.destroy();
   and overflow nothing; a gait sweep with and without `particleContactDistance`; step time and counts
   at 1 to 256 figures (`CAPE_CROWD_SCALE=1` goes further). `FINDINGS.md` (2026-12-03, "Cape crowd")
   has the scale table. The page was not viewed in a browser when added.
+- The ragdoll pile's scene through `World` only (STE-3697, 2026-12-03;
+  `tests-gpu/ragdoll-pile.gpu.test.ts`, with the layout, arm clearance and count slider in
+  `tests/ragdoll-pile.test.ts`): 200 capsule ragdolls dropped down a staircase, settled for 30 s and
+  swept by a kinematic arm stay finite, joined, inside the walls and within 30° of their limits, with
+  no contact lost to overflow; "drop again" restacks them; the control's largest count (4,000) runs;
+  step time and counts at 1 to 200 ragdolls (`RAGDOLL_PILE_SCALE=1` goes further). `FINDINGS.md`
+  (2026-12-03, "Ragdoll pile") has the limit violations and the scale table. The page was not viewed
+  in a browser when added.
 - `pnpm build:lib` then `pnpm pack`: installed into a blank Vite project, it typechecks with
   full library checking on TypeScript 5.9 (with `@webgpu/types`) and 7, and builds. The first
   publish is `0.1.0`, with the README's section on using it.
