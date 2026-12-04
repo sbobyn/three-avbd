@@ -5,10 +5,11 @@
 
 import type { Ray } from '../avbd3d/gpu/raycast.ts';
 import { BodyBvh } from '../queries/snapshot/body-bvh.ts';
-import type { EncodeContext, HullSource, SnapshotData, SnapshotShapeSource } from '../queries/snapshot/data.ts';
+import type { ConcaveOps, EncodeContext, HullSource, SnapshotData, SnapshotShapeSource } from '../queries/snapshot/data.ts';
 import { copyHull } from '../queries/snapshot/hull.ts';
 import { Gjk } from '../queries/snapshot/gjk.ts';
 import { KERNELS, KERNEL_INDEX } from '../queries/snapshot/kernels.ts';
+import type { CookedMesh } from '../queries/mesh-cook.ts';
 import { BOX, BodySupport, CAPSULE, QuerySupport, SPHERE, rotationMatrix } from '../queries/snapshot/support.ts';
 import type { Body, Vec3 } from './world.ts';
 
@@ -56,6 +57,8 @@ export interface SnapshotBodyRef {
   readonly bodyId: number;
   /** The simulation step the snapshot reflects. */
   readonly step: number;
+  /** A mesh body's part that was hit or touched: the index of its input triangle. Absent on every other body. */
+  readonly subshape?: number;
 }
 export interface SnapshotRayHit extends SnapshotBodyRef {
   /** Along the ray; 0 when it starts inside. */
@@ -173,7 +176,11 @@ export class QuerySnapshot {
   private readonly vec = new Float64Array(8);
   private readonly normalScratch = new Float64Array(3);
   private readonly localRay = new Float64Array(7);
-  private readonly hitOut = new Float64Array(4);
+  private readonly hitOut = new Float64Array(5);
+  private readonly concaveOut = new Float64Array(8);
+  /** The part of each concave body the last overlap touched (empty with no concave body). */
+  private parts: Int32Array;
+  private concave = false;
   private readonly localPoint = new Float64Array(3);
   private readonly box = new Float64Array(6);
   private readonly ro = new Float64Array(3);
@@ -192,6 +199,7 @@ export class QuerySnapshot {
   private readonly sweepNormal = new Float64Array(3);
   private sweepStarted = false;
   private readonly cand = { t: 0, i: 0 } as Hit;
+  private sweepPart = 0;
 
   private constructor(init: SnapshotInit, capacity: number, maxAge: number) {
     const n = init.handles.length;
@@ -208,12 +216,23 @@ export class QuerySnapshot {
       params: new Float64Array(3 * n),
       radius: new Float64Array(n),
       hulls: [],
+      meshes: [],
     };
     const ids = new Int32Array(n);
     const groups = new Int32Array(n);
     const boxes = new Float64Array(6 * n);
     const hullIndex = new Map<HullSource, number>();
+    const meshIndex = new Map<CookedMesh, number>();
     const ctx: EncodeContext = {
+      mesh(source) {
+        let index = meshIndex.get(source);
+        if (index === undefined) {
+          index = data.meshes.length;
+          data.meshes.push(source);
+          meshIndex.set(source, index);
+        }
+        return index;
+      },
       hull(source) {
         let index = hullIndex.get(source);
         if (index === undefined) {
@@ -233,6 +252,7 @@ export class QuerySnapshot {
       const kind = KERNEL_INDEX.get(source.shape);
       if (kind === undefined) throw new Error(`querySnapshot: no query kernel for the '${source.shape}' shape (every shape needs one in src/queries/snapshot before queries support it)`);
       data.kinds[i] = kind;
+      if (KERNELS[kind].concave) this.concave = true;
       const q = [init.pose[7 * i + 3], init.pose[7 * i + 4], init.pose[7 * i + 5], init.pose[7 * i + 6]];
       const ql = Math.hypot(q[0], q[1], q[2], q[3]) || 1;
       for (let k = 0; k < 3; k++) data.pose[7 * i + k] = init.pose[7 * i + k];
@@ -278,6 +298,7 @@ export class QuerySnapshot {
     this.listT = new Float64Array(capacity);
     this.listI = new Int32Array(capacity);
     this.found = new Int32Array(capacity + 1);
+    this.parts = new Int32Array(this.concave ? n : 0);
   }
 
   /** @internal Use World.querySnapshot. */
@@ -302,11 +323,12 @@ export class QuerySnapshot {
     if (this.gone) return;
     this.gone = true;
     this.handles = [];
-    this.data = { count: 0, kinds: new Uint8Array(0), pose: new Float64Array(0), params: new Float64Array(0), radius: new Float64Array(0), hulls: [] };
+    this.data = { count: 0, kinds: new Uint8Array(0), pose: new Float64Array(0), params: new Float64Array(0), radius: new Float64Array(0), hulls: [], meshes: [] };
     this.ids = new Int32Array(0);
     this.groups = new Int32Array(0);
     this.boxes = new Float64Array(0);
     this.bvh = new BodyBvh(this.boxes, 0);
+    this.parts = new Int32Array(0);
   }
 
   // --- Rays -------------------------------------------------------------------------------------
@@ -475,17 +497,19 @@ export class QuerySnapshot {
     bs.set(i);
     this.toBodyFrame(bs);
     this.localRay[6] = Infinity;
-    KERNELS[this.data.kinds[i]].ray(this.data, i, this.localRay, this.hitOut);
+    const kernel = KERNELS[this.data.kinds[i]];
+    kernel.ray(this.data, i, this.localRay, this.hitOut);
     for (let k = 0; k < 3; k++) normalScratch[k] = this.hitOut[k];
-    return Object.freeze({
+    const hit: SnapshotRayHit = {
       body: this.handles[i],
       bodyId: this.ids[i],
       step: this.step,
       distance: t,
       point: Object.freeze([ro[0] + rd[0] * t, ro[1] + rd[1] * t, ro[2] + rd[2] * t]) as Vec3,
-      // From inside the normal is -direction, exactly (not turned out of the body's frame and back)
-      normal: t === 0 ? (Object.freeze([-rd[0], -rd[1], -rd[2]]) as Vec3) : this.worldNormal(normalScratch[0], normalScratch[1], normalScratch[2]),
-    });
+      // From inside the normal is -direction, exactly (not turned out of the body's frame and back); a mesh has no inside
+      normal: t === 0 && !kernel.subshapes ? (Object.freeze([-rd[0], -rd[1], -rd[2]]) as Vec3) : this.worldNormal(normalScratch[0], normalScratch[1], normalScratch[2]),
+    };
+    return Object.freeze(kernel.subshapes ? { ...hit, subshape: this.hitOut[4] } : hit);
   }
 
   // --- Overlaps ---------------------------------------------------------------------------------
@@ -516,7 +540,15 @@ export class QuerySnapshot {
         for (let s = first; s < first + bvh.count[node] && count <= limit; s++) {
           const i = bvh.order[s];
           if (!this.bodyTouches(i, box) || !this.passes(i)) continue;
-          if (gjk.within(qs, bs.set(i), qs.radius + this.data.radius[i])) found[count++] = i;
+          const concave = KERNELS[this.data.kinds[i]].concave;
+          if (concave) {
+            // A surface (a mesh): the part it touches, side-independent
+            const part = concave.overlap(this.data, i, bs.set(i), qs);
+            if (part >= 0) {
+              this.parts[i] = part;
+              found[count++] = i;
+            }
+          } else if (gjk.within(qs, bs.set(i), qs.radius + this.data.radius[i])) found[count++] = i;
         }
       }
     }
@@ -580,7 +612,8 @@ export class QuerySnapshot {
           const i = bvh.order[s];
           if (!this.bodyTouches(i, box) || !this.passes(i)) continue;
           const limit = bestI < 0 ? maxDistance : bestT;
-          const t = this.timeOfImpact(bs.set(i), ux, uy, uz, limit);
+          const concave = KERNELS[this.data.kinds[i]].concave;
+          const t = concave ? this.concaveSweep(concave, bs.set(i), ux, uy, uz, limit) : this.timeOfImpact(bs.set(i), ux, uy, uz, limit);
           if (t < 0) continue;
           if (bestI < 0 || t < bestT || (t === bestT && i < bestI)) {
             bestT = t;
@@ -592,12 +625,13 @@ export class QuerySnapshot {
             keepPoint[4] = this.sweepNormal[1];
             keepPoint[5] = this.sweepNormal[2];
             keepPoint[6] = this.sweepStarted ? 1 : 0;
+            keepPoint[7] = this.sweepPart;
           }
         }
       }
     }
     if (bestI < 0) return null;
-    return Object.freeze({
+    const hit: SnapshotSweepHit = {
       body: this.handles[bestI],
       bodyId: this.ids[bestI],
       step: this.step,
@@ -606,7 +640,22 @@ export class QuerySnapshot {
       point: Object.freeze([keepPoint[0], keepPoint[1], keepPoint[2]]) as Vec3,
       normal: Object.freeze([keepPoint[3], keepPoint[4], keepPoint[5]]) as Vec3,
       startedOverlapping: keepPoint[6] === 1,
-    });
+    };
+    return Object.freeze(KERNELS[this.data.kinds[bestI]].subshapes ? { ...hit, subshape: keepPoint[7] } : hit);
+  }
+
+  /** A concave body's first touch (its travel, or -1); the details go where `timeOfImpact`'s do. */
+  private concaveSweep(ops: ConcaveOps, bs: BodySupport, ux: number, uy: number, uz: number, limit: number): number {
+    const out = this.concaveOut;
+    const t = ops.sweep(this.data, bs.index, bs, this.qs, ux, uy, uz, limit, out);
+    if (t < 0) return -1;
+    for (let k = 0; k < 3; k++) {
+      this.sweepPoint[k] = out[k];
+      this.sweepNormal[k] = out[3 + k];
+    }
+    this.sweepStarted = out[6] === 1;
+    this.sweepPart = out[7];
+    return t;
   }
 
   /**
@@ -706,8 +755,15 @@ export class QuerySnapshot {
           for (let s = first; s < first + bvh.count[node]; s++) {
             const i = bvh.order[s];
             if (!this.passes(i)) continue;
-            gjk.between(qs, bs.set(i));
-            const d = gjk.intersect ? 0 : Math.max(0, gjk.distance - this.data.radius[i]);
+            const concave = KERNELS[this.data.kinds[i]].concave;
+            let d: number;
+            if (concave) {
+              d = concave.closest(this.data, i, bs.set(i), px, py, pz, best, this.concaveOut);
+              if (d === Infinity) continue;
+            } else {
+              gjk.between(qs, bs.set(i));
+              d = gjk.intersect ? 0 : Math.max(0, gjk.distance - this.data.radius[i]);
+            }
             if (d < best || (d === best && (bestI < 0 || i < bestI))) {
               best = d;
               bestI = i;
@@ -729,6 +785,22 @@ export class QuerySnapshot {
       }
     }
     if (bestI < 0) return null;
+    const winner = KERNELS[this.data.kinds[bestI]].concave;
+    if (winner) {
+      // A surface: no inside; the nearest point, and the normal from it to the point
+      const out = this.concaveOut;
+      winner.closest(this.data, bestI, bs.set(bestI), px, py, pz, Infinity, out);
+      return Object.freeze({
+        body: this.handles[bestI],
+        bodyId: this.ids[bestI],
+        step: this.step,
+        distance: best,
+        point: Object.freeze([out[0], out[1], out[2]]) as Vec3,
+        normal: Object.freeze([out[3], out[4], out[5]]) as Vec3,
+        inside: false,
+        subshape: out[6],
+      });
+    }
     // Redo the winner for its point and normal (the scratch holds the last one tried)
     gjk.between(qs, bs.set(bestI));
     const radius = this.data.radius[bestI];
@@ -821,6 +893,7 @@ export class QuerySnapshot {
   }
 
   private ref(i: number): SnapshotBodyRef {
+    if (KERNELS[this.data.kinds[i]].subshapes) return Object.freeze({ body: this.handles[i], bodyId: this.ids[i], step: this.step, subshape: this.parts[i] });
     return Object.freeze({ body: this.handles[i], bodyId: this.ids[i], step: this.step });
   }
 

@@ -162,6 +162,12 @@ if (motion.status === 'indeterminate') {
 }
 ```
 
+`addCookedMesh(cook, { position?, rotation?, group?, collidesWith? })` takes the result of `cookTriangleMesh`
+(also exported here) instead of raw arrays: the scene adopts the cook's typed arrays and BVH, which builds several
+times faster than `addMesh` at 200k+ triangles and answers the same (bit for bit for dyadic input with `weld: 0`;
+`triangle` is the input index). Surfaces stay double-sided here. `discardedTriangles` is the cook's input minus
+kept triangles.
+
 Meshes remain immutable snapshots placed at `addMesh` time. Prescribed platform
 pose updates are deferred to a separate slice defining BVH refit, scene revision
 and tick/temporal semantics. This API makes no moving-target CCD claim and adds no

@@ -126,6 +126,138 @@ ragdolls, seeds 0–4: 1.77, 1.27, 1.14, 1.82, 3.50 % against 1.09, 2.50, 2.14, 
 (means 1.9 and 1.9: seed 0's 1.77 against 1.09 is the spread, not a shift; both exceed 2 % at some
 seeds). Capsule ragdolls at seed 0: 0.91 % against 0.59 %.
 
+## 2026-12-03 — Body-frame inertia (STE-3696)
+
+Source: `main` at `9c8c62b` plus the `ste-3696-body-frame-inertia` branch. Design and API:
+[API.md "Body-frame inertia"](API.md#body-frame-inertia-opt-in--2026-12-03-ste-3696). Measured on the M4 Max
+only (Dawn through Node; the GPU was shared with other workers' test runs part of the time), in
+`tests/body-frame-inertia-ref.test.ts`, `tests-gpu/body-frame-inertia.gpu.test.ts`,
+`tests-gpu/body-frame-inertia-stability.gpu.test.ts` and `scripts/body-frame-inertia-bench.ts`. Bounds were
+stated before measuring unless marked.
+
+**The defect.** The demo, the reference and the GPU solver apply `diag(I)` about the world axes. Any
+body with unequal moments that has turned from its creation pose has its moments on the wrong axes:
+a capsule on its side rolls down 10° at 0.466 m/s² (its transverse moment) instead of 1.155; a 1 m
+plank hung on a hinge or a ball joint swings with a period 12.7 % to 13.1 % short; a 16-sided prism
+swinging about its axis 14.1 % long. Cubes, spheres, particles and unturned bodies are unaffected.
+
+**The option** (opt-in in the reference, the GPU solve module and World): `R diag(I) Rᵀ` at the
+step-start rotation in the primal's inertial block, and the predicted rotation (inertial target and warm
+start) turned by an angular velocity given one Newton step of implicit Euler on the body-frame Euler
+equations (the gyroscopic term). The velocity update is unchanged. Why these choices: API.md.
+
+- **Rolling.** Capsule (r 0.2, h 0.4) across 10°, World: 1.1444 m/s² from 2 s of travel (−0.9 %, bound
+  2 %), 1.1484 from the speed at 1 s (−0.6 %), 1.1071 from the speed at 2 s (−4.1 %, the spin decay
+  below), ω r / v 1.0000; without, 0.4660 (transverse 0.4651). Reference (g 10): 1.1660 against 1.1773.
+- **Pendulums** (5°, period from zero crossings over 10 s, bound 1 %): a 1 × 0.1 × 0.2 box hanging with
+  local x down, hinged about world x (its local z): +0.106 % (without −12.66 %); the same box on a ball
+  joint with local y on world x: +0.097 % (−13.06 %); a 16-sided prism (r 0.15, 1 m, 32 vertices: a
+  cylinder-like hull) lying on world x, turned 0.4 rad about it, hung 0.5 m below a ball joint so it swings
+  on its axial moment: −0.002 % (+14.13 %). Reference hinge pendulum (g 10, 20 s): +0.61 % (−12.61 %). A
+  cylinder-like hull rolling down a slope was not used: a 16-sided prism cannot start rolling below 11.25°
+  and loses about 10 % of its energy at each edge, so it has no clean analytic acceleration.
+- **Torque-free spin** (World, no gravity, a 0.2 × 0.5 × 1 box turned and spun at 2 rad/s about one body
+  axis with 1 % about the other two, 10 s). Major axis (x): the axis stays within 0.70° of L (the
+  torque-free polhode's largest angle is 0.72°), L turns 0.036°. Minor axis (z): within 3.21° (polhode
+  3.27°), L turns 0.183°. A first bound of 2° on the axis-to-L angle was wrong physics (a 1 % perturbation
+  about the minor axis nutates up to 3.27°); the test now holds the angle within 10 % of the polhode's.
+  Intermediate axis (y): the tennis-racket flip shows, first at 4.367 s against 4.307 s from an RK4
+  integration of Euler's equations (+1.4 %; the 5 % bound was set after this measurement). Without the
+  option the body turns about a fixed world axis: no flip, L turns 0.167° (major), 0.900° (minor). In the
+  reference the same with the gyroscopic term off (`gyroscopic = false`): no flip, as off.
+- **The spin decay (a pre-existing bug, not this option's).** In every mode |L| ends at ×0.9258 and the
+  energy at ×0.8571 (×0.9039 and ×0.8170 about the intermediate axis with the option). The quaternion
+  step `qaddv(q, ωh)` and the velocity update `qsub / h` are not inverses: the update reads back
+  `ω / √(1 + (ωh)²/4)`, so |ω| obeys 1/ω² − 1/ω₀² = n h²/4, ×0.9258 after 600 steps at 2 rad/s (the
+  measured value to four digits), ×0.125 at 10 rad/s, for a cube as for a plank. Rolling feels it as a drag
+  rising with speed (the −4.1 % at 2 s above). With ω re-derived after each step as `2 vec(Δq) / (Δq.w h)`
+  (the step's exact inverse; done in the reference test, not in the solver), |L| and the energy of the
+  stable spins hold to 1e-4 in every mode, the capsule rolls at 1.1762 against 1.1773 from v over 1-2 s,
+  and the intermediate spin keeps ×0.9785 of |L| and ×0.9575 of its energy: that 4.3 % over 10 s is the
+  gyroscopic term's implicit-Euler dissipation, the cost of including it. A fix changes every spinning
+  body's trajectory (and the reference's fixtures), so it belongs to its own opt-in ticket.
+- **Equal moments.** Bit-identical on and off: the reference's demo scenes whose bodies all have equal
+  moments (Ground, Static Friction, Stack, Stack Ratio, Soft Body; 200 steps), and a World of six stacked
+  cubes, five spheres, a tumbling cube and a ball-jointed pair (300 steps, 0 of 600 body floats differ).
+- **GPU against the reference** with the option (seeded single steps at frames 1, 20, 60, 120; bound 2e-5):
+  tumbling plank 5.4e-8, hinge pendulum 1.7e-7, swing-twist and hinge chain of turned links 4.9e-7, turned
+  planks dropped on the ground 1.0e-7, capsule on a slope 1.1e-7; the default module from the same seeds is
+  off by up to 5.6e-4. After 60 free steps (bound 1e-3): 2.8e-6 to 7.4e-6. A cube resting flat was dropped
+  from the planks scene: it hits the face-face feature tie that `avbd3d-gpu.gpu.test.ts` skips (1.9 mm with
+  or without the option). Direct primal against indirect with the option (Wall smash 2k, Jointed drop 6k,
+  100 steps): 0 words differ.
+- **Stability**, on (off), World defaults. Pyramid of 136 bricks, 10 s: top 7.5880 (7.5882), fastest
+  7.2e-4 m/s (1.2e-3). Tower of 12 layers of three 0.5 × 0.3 × 1.5 planks in alternating 90° layers: top
+  3.3279 (3.3279), fastest 4.7e-5 (5.8e-5). Both start unturned, so the option barely acts. Pile of 1,000
+  capsules, 100 boxes and 100 spheres in a bin: at 20 s 6 (3) bodies above 2 cm/s, the fastest 0.544 m/s
+  (0.065), **missing the stated 0.5 m/s bound at 20 s**: a capsule on the floor beside another, ω r 0.40
+  m/s against v 0.54 (rolling and sliding), quiet by 25 s; at 25 s 7 (2) above 2 cm/s, fastest 0.066
+  (0.032); from 25 to 60 s 3 to 7 slow rollers (1 to 4 off), fastest at most 0.084. The test asserts the
+  settle bounds at 25 s, set after the miss. Lowest centre 0.0701 (0.0700), none outside, no overflow.
+  200 capsule ragdolls on stairs, 30 s: finite, every joint holding, anchors within 65.6 mm (59.7), each
+  joint's worst past-limit (sampled every 5th step) at most 15.37° (16.12°), 99th percentile 11.92°
+  (13.13°), median 1.755° (1.162°); over the 30th second 0.32 % (0.59 %) of bodies faster than 0.1, the
+  fastest 0.61 (0.20).
+- **Cost** (interleaved, `scripts/body-frame-inertia-bench.ts`): Wall smash 2k 2.439 → 2.475 ms a step
+  (+1.5 %; GPU 2.097 → 2.228 ms, solve 1.704 → 1.835); Brick ring 110k 8.475 → 8.595 ms (+1.4 %; GPU
+  8.389 → 8.454). A second pair: 2.473 → 2.592 and 10.441 → 10.097 ms, the second overlapping other GPU
+  work. The extra work is a quaternion-to-matrix and three outer products in lane 0 of each primal, and
+  the gyroscopic step once per body per step.
+
+- **The World default flipped** (measured by setting it on locally, `main` + this branch at `d7df916`; GPU
+  suite 513 tests, 507 pass): six GPU tests fail. The follow-ups below were scratch GPU runs that are
+  not committed. Two are expected: `capsules.gpu.test.ts`'s slope test
+  asserts the transverse-moment acceleration, and its 1,000-capsule pile misses at 20 s as above. The
+  other four were followed up. The box ragdolls (`hinges-scene.gpu.test.ts`, 200 ragdolls on stairs,
+  World defaults) are a real stability loss, the other three not:
+  - *Box ragdolls*: worst past a hinge limit 46.7° on against 20.0° off (guard 30°). It is a one-step
+    burst: a ragdoll at rest, its left elbow at −0.025 rad (limits −2.4, 0), reaches 27.7 rad/s (upper
+    arm) and 68 rad/s (forearm) in one step at 9.8 s. The ω was about 0, so the gyroscopic term is
+    the identity and plays no part. Over 11 trajectories (iterations 6 to 16), bursts (a body going
+    from below 2 to above 20 rad/s in one step after 4 s) occurred in 3 runs on, always the left
+    elbow pair, up to 104 rad/s. Off, 1 run had one, a right forearm at 22.9 rad/s. So the burst exists
+    without the option, and the option makes it more frequent. The suspect is a turned forearm's
+    light long-axis moment (its moments are 7.4 : 1) under the hinge's stiff rows near the 0 limit.
+    The cause was not isolated. Apart from bursts the statistics match: at 30 s, the 99th percentile
+    past a limit is 3.67° (3.34° off) and the maximum is 6.58° (7.89°).
+  - *Showcase scale 1,000 with a ball fired*: one box ends 21.3 m out against the 6.5 m half-width. The
+    84 kg ball hits it at 3.4 s and it leaves at 15 m/s, 40° up, then flies freely over the 4 m wall.
+    Off, the peak speeds are similar (27.8 m/s against 24.4 on) and the farthest body ends at 6.43 m.
+    The test is marginal with the option off, and this is not an instability.
+  - *SDF dense pile*: the bunny reaches 10 contacts on and 11 off, against a bound of more than 10. It
+    settles at the same height in both. The test is marginal.
+  - *SDF tilted cylinder*: lowest 0.2401 (bound 0.245) and still moving after landing (0.025 J,
+    bound 0.02). It lands upright on its cap and takes rocking kicks at rest. The kicks are not the
+    option's: over 34 drop angles (14° to 46°, two headings), 14 runs off and 11 on keep more than
+    5e-3 J after 2 s. The test's 30° drop happens to settle when the option is off.
+
+**Recommendation.** Do not make it the World default yet. Keep it opt-in everywhere. The option gives
+the correct dynamics for every turned body with unequal moments: capsules, planks, limbs, hulls and
+compounds, whose body frame is their principal frame by design. It costs about 1.5 % of a step and
+leaves cubes and spheres bit-identical. It held every stability scene but the pile's 20 s snapshot.
+But flipping it makes the existing rare elbow-limit burst in box ragdolls about three times as
+frequent (3 runs in 11 against 1). Re-measure the bursts once the hinge-limit work lands, then flip
+it. Separately, the spin decay is not caused or fixed by the option.
+
+Flipping the World default would change these existing CPU tests (measured by flipping it locally):
+- `tests/capsule-variant.test.ts`: "a World that never adds a capsule makes, writes, compiles and
+  dispatches what origin/main did".
+- `tests/speculative-variant.test.ts`: "a World or solver without particleContactDistance …" and
+  "particleContactDistance set to 0 … is the same as not setting it".
+- `tests/world-particles.test.ts`: "a World without particles or targets …" and "a World with
+  particles and targets but no pins …".
+- `tests/world-hinge.test.ts`: "a World compiles the hinge module only once …" and "joint tuning: a
+  World without it … does what it did".
+- `tests/world-swing-twist.test.ts`: "… the swing-twist module only once …", "direct primal dispatch
+  recompiles on the variant too", "hinges and swing-twist limits together …" and "joint tuning
+  (WorldOptions.joints) tunes the swing-twist variant …".
+- This change's own `tests/body-frame-inertia-variant.test.ts`.
+
+It would also change four GPU tests: the two capsule tests above, and the box-ragdoll guard
+(`hinges-scene.gpu.test.ts`) until the burst is understood. Three marginal tests may change with
+any change of trajectory: showcase-scale 1,000, the SDF dense pile and the SDF tilted cylinder. The
+reference's fixtures and every `GpuSolver3D` default stay unchanged.
+
 ## 2026-12-03 — Cape crowd host cost: where a frame's JavaScript goes, coalesced target uploads, and the dispatch floor
 
 STE-3690. The cape crowd (entry below; `examples/cape-crowd-scene.ts` at the page's settings: walk, dt

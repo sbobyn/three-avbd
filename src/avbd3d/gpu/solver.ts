@@ -40,6 +40,7 @@ import { isCapsule } from '../ref/capsule.ts';
 import { rotate, vec3 } from '../ref/math.ts';
 import { solveBodyAuxWGSL, sensorProofSolveWGSL, solveWGSLFor, type DistanceCode } from './wgsl-solve.ts';
 import { checkJointTuning, tuneJointsWGSL, type JointTuning } from './wgsl-joint-tuning.ts';
+import { bodyFrameInertiaWGSL } from './wgsl-body-inertia.ts';
 import { LARGE_FACTOR, largestSmall } from './radii.ts';
 import { estimateOverlaps } from './overlap-estimate.ts';
 import { IGNORE_SLOT, NoCollideTable } from './no-collide.ts';
@@ -482,6 +483,15 @@ export interface GpuSolverOptions {
    * module. Measured on an M4 Max only (docs/FINDINGS.md, 2026-12-03, STE-3697).
    */
   joints?: JointTuning;
+  /**
+   * Opt-in, default false (STE-3696, ./wgsl-body-inertia.ts, docs/API.md "Body-frame inertia"): the
+   * primal's inertial block uses each body's principal moments about its own axes, R diag(I) Rᵀ at
+   * the step-start rotation, and the predicted rotation takes the implicit gyroscopic term, as the
+   * reference's Solver.bodyFrameInertia. Absent or false, the solve modules are exactly the default's
+   * (which, as upstream avbd-demo3d, apply the moments about the world axes). Bodies with three equal
+   * moments are unaffected. Not with a custom solve module.
+   */
+  bodyFrameInertia?: boolean;
 }
 
 /** Per-body static data the host needs: broadphase radius and whether the body moves. */
@@ -757,6 +767,8 @@ export class GpuSolver3D {
   private hinge = false;
   /** GpuSolverOptions.joints, checked; null: the default modules. */
   private readonly jointTuning: Readonly<JointTuning> | null;
+  /** GpuSolverOptions.bodyFrameInertia. */
+  readonly bodyFrameInertia: boolean;
   /** Whether the solve module holds the swing-twist limit rows (T_SWING_TWIST), as `hinge` (enableSwingTwist). */
   private swingTwist = false;
   /** @internal World command intent not submitted yet. */
@@ -980,6 +992,9 @@ export class GpuSolver3D {
     }
     this.jointTuning = checkJointTuning(options.joints, 'GpuSolver3D');
     if (this.jointTuning && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: joints (joint tuning) needs the built-in solve shaders');
+    if (options.bodyFrameInertia !== undefined && typeof options.bodyFrameInertia !== 'boolean') throw new Error('GpuSolver3D: bodyFrameInertia must be boolean');
+    if (options.bodyFrameInertia && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: bodyFrameInertia needs the built-in solve shaders');
+    this.bodyFrameInertia = options.bodyFrameInertia ?? false;
     this.distance = options.distanceElements ? 'rigid' : distanceCode(ref);
     this.hinge = ref.forces.some((f) => f instanceof Hinge);
     if (this.hinge && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: a custom solve module (shaders.solve) has no hinge rows: use the built-in solve shaders, or no Hinge');
@@ -1217,7 +1232,7 @@ ${particleArgs}    ` }),
     });
     // Rigid-only solvers (no distance element) compile exactly the modules they did before D1-4
     const builtIn = this.distance === 'none' && !this.hinge && !this.swingTwist ? (this.sensorProof ? sensorProofSolveWGSL : solveBodyAuxWGSL) : solveWGSLFor(this.distance, this.hinge, this.sensorProof, this.swingTwist);
-    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? tuneJointsWGSL(builtIn, this.jointTuning), custom: !!shaders.solve, particles, distance: this.distance, hinge: this.hinge, ...(this.swingTwist ? { swingTwist: true } : {}), sensorProof: this.sensorProof, ...(this.directPrimal ? { directPrimal: true } : {}), ...(this.jointTuning ? { joints: this.jointTuning } : {}) });
+    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? bodyFrameInertiaWGSL(tuneJointsWGSL(builtIn, this.jointTuning), this.bodyFrameInertia), custom: !!shaders.solve, particles, distance: this.distance, hinge: this.hinge, ...(this.swingTwist ? { swingTwist: true } : {}), sensorProof: this.sensorProof, ...(this.directPrimal ? { directPrimal: true } : {}), ...(this.jointTuning ? { joints: this.jointTuning } : {}), ...(this.bodyFrameInertia ? { bodyFrameInertia: true } : {}) });
   }
 
   private allocateJoints(capacity: number): void {
@@ -2167,7 +2182,7 @@ ${particleArgs}    ` }),
     if (this.hinge) return;
     if (this.destroyed) throw new Error('Solver is destroyed');
     if (this.solve.custom) throw new Error('GpuSolver3D: a custom solve module (shaders.solve) has no hinge rows: use the built-in solve shaders');
-    this.solve.recompile(tuneJointsWGSL(solveWGSLFor(this.distance, true, this.sensorProof, this.swingTwist), this.jointTuning), true, this.nativeSensors, this.swingTwist);
+    this.solve.recompile(bodyFrameInertiaWGSL(tuneJointsWGSL(solveWGSLFor(this.distance, true, this.sensorProof, this.swingTwist), this.jointTuning), this.bodyFrameInertia), true, this.nativeSensors, this.swingTwist);
     this.hinge = true;
   }
 
@@ -2225,7 +2240,7 @@ ${particleArgs}    ` }),
     if (this.swingTwist) return;
     if (this.destroyed) throw new Error('Solver is destroyed');
     if (this.solve.custom) throw new Error('GpuSolver3D: a custom solve module (shaders.solve) has no swing-twist rows: use the built-in solve shaders');
-    this.solve.recompile(tuneJointsWGSL(solveWGSLFor(this.distance, this.hinge, this.sensorProof, true), this.jointTuning), this.hinge, this.nativeSensors, true);
+    this.solve.recompile(bodyFrameInertiaWGSL(tuneJointsWGSL(solveWGSLFor(this.distance, this.hinge, this.sensorProof, true), this.jointTuning), this.bodyFrameInertia), this.hinge, this.nativeSensors, true);
     this.swingTwist = true;
   }
 

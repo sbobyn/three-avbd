@@ -1,0 +1,446 @@
+{
+  "date": "2026-12-03",
+  "adapter": "apple · metal-3 · Metal driver on macOS Version 26.6.2 (Build 25G83)",
+  "node": "v25.2.1",
+  "otherJobs": 4,
+  "rows": [
+    {
+      "triangles": 10082,
+      "vertices": 5184,
+      "bend": 0,
+      "particles": 5184,
+      "edges": 15265,
+      "bendPairs": 14981,
+      "constraintsMade": 15265,
+      "topology": {
+        "ms": 3.83,
+        "runsMs": [
+          12.92,
+          11.93,
+          9.38,
+          3.83,
+          3.78,
+          3.64,
+          3.59
+        ],
+        "heapAllocatedMB": 3.4,
+        "retainedMB": 4.6
+      },
+      "addCloth": {
+        "ms": 9.03,
+        "runsMs": [
+          18.61,
+          17.63,
+          20.76,
+          8.65,
+          9.03,
+          8.98,
+          6.41
+        ],
+        "heapAllocatedMB": 14.8,
+        "retainedMB": 17.4
+      },
+      "oneRings": {
+        "ms": 4.21,
+        "runsMs": [
+          4.21,
+          3.63,
+          4.55
+        ],
+        "heapAllocatedMB": 2.1,
+        "retainedMB": 1.6
+      },
+      "clothMeshGeometry": {
+        "ms": 1.57,
+        "runsMs": [
+          4.61,
+          1.11,
+          1.57
+        ],
+        "heapAllocatedMB": 1.8,
+        "retainedMB": 1.8
+      },
+      "repaintPainted": {
+        "ms": 4.62,
+        "runsMs": [
+          5.18,
+          4.51,
+          4.62
+        ],
+        "heapAllocatedMB": 14.3,
+        "retainedMB": 13.6
+      },
+      "repaintUniform": {
+        "ms": 4.43,
+        "runsMs": [
+          4.46,
+          3.35,
+          4.43
+        ],
+        "heapAllocatedMB": 11.9,
+        "retainedMB": 11.5
+      }
+    },
+    {
+      "triangles": 10082,
+      "vertices": 5184,
+      "bend": 400,
+      "particles": 5184,
+      "edges": 15265,
+      "bendPairs": 14981,
+      "constraintsMade": 30246,
+      "topology": {
+        "ms": 1.34,
+        "runsMs": [
+          1.36,
+          1.34,
+          1.33,
+          1.34,
+          1.31,
+          1.36,
+          1.3
+        ],
+        "heapAllocatedMB": 2.2,
+        "retainedMB": 3.8
+      },
+      "addCloth": {
+        "ms": 8.49,
+        "runsMs": [
+          11.9,
+          8.49,
+          7.51,
+          8.55,
+          8.13,
+          5.87,
+          8.78
+        ],
+        "heapAllocatedMB": 25.7,
+        "retainedMB": 28.3
+      },
+      "oneRings": {
+        "ms": 0.64,
+        "runsMs": [
+          0.64,
+          0.66,
+          0.58
+        ],
+        "heapAllocatedMB": 1.7,
+        "retainedMB": 1.5
+      },
+      "clothMeshGeometry": {
+        "ms": 0.74,
+        "runsMs": [
+          2.03,
+          0.74,
+          0.73
+        ],
+        "heapAllocatedMB": 1.8,
+        "retainedMB": 1.8
+      },
+      "repaintPainted": {
+        "ms": 5.52,
+        "runsMs": [
+          6.52,
+          5.52,
+          4.71
+        ],
+        "heapAllocatedMB": 17,
+        "retainedMB": 16.7
+      },
+      "repaintUniform": {
+        "ms": 5.02,
+        "runsMs": [
+          5.28,
+          5.02,
+          3.17
+        ],
+        "heapAllocatedMB": 16.5,
+        "retainedMB": 16.6
+      }
+    },
+    {
+      "triangles": 100352,
+      "vertices": 50625,
+      "bend": 0,
+      "particles": 50625,
+      "edges": 150976,
+      "bendPairs": 150080,
+      "constraintsMade": 150976,
+      "topology": {
+        "ms": 15.28,
+        "runsMs": [
+          15.28,
+          13.94,
+          14.64,
+          15.78,
+          16.33
+        ],
+        "heapAllocatedMB": 16,
+        "retainedMB": 39.6
+      },
+      "addCloth": {
+        "ms": 45.81,
+        "runsMs": [
+          50.4,
+          53.23,
+          45.81,
+          41.58,
+          42.78
+        ],
+        "heapAllocatedMB": 111.2,
+        "retainedMB": 74
+      },
+      "oneRings": {
+        "ms": 5.75,
+        "runsMs": [
+          5.32,
+          5.75,
+          5.92
+        ],
+        "heapAllocatedMB": 10.8,
+        "retainedMB": 14.3
+      },
+      "clothMeshGeometry": {
+        "ms": 7.54,
+        "runsMs": [
+          10.76,
+          6.29,
+          7.54
+        ],
+        "heapAllocatedMB": 10.8,
+        "retainedMB": 17.8
+      },
+      "repaintPainted": {
+        "ms": 23.4,
+        "runsMs": [
+          24.38,
+          22.8,
+          23.4
+        ],
+        "heapAllocatedMB": 87.4,
+        "retainedMB": 90.6
+      },
+      "repaintUniform": {
+        "ms": 16.51,
+        "runsMs": [
+          16.51,
+          16.86,
+          16.42
+        ],
+        "heapAllocatedMB": 84.1,
+        "retainedMB": 87.8
+      }
+    },
+    {
+      "triangles": 100352,
+      "vertices": 50625,
+      "bend": 400,
+      "particles": 50625,
+      "edges": 150976,
+      "bendPairs": 150080,
+      "constraintsMade": 301056,
+      "topology": {
+        "ms": 15.64,
+        "runsMs": [
+          15.82,
+          16.03,
+          15.64,
+          13.35,
+          13.97
+        ],
+        "heapAllocatedMB": 16,
+        "retainedMB": 39.6
+      },
+      "addCloth": {
+        "ms": 59.2,
+        "runsMs": [
+          70.21,
+          72.78,
+          59.2,
+          55.05,
+          50.05
+        ],
+        "heapAllocatedMB": 175.1,
+        "retainedMB": 117.3
+      },
+      "oneRings": {
+        "ms": 5.8,
+        "runsMs": [
+          5.75,
+          6.24,
+          5.8
+        ],
+        "heapAllocatedMB": 10.7,
+        "retainedMB": 14.3
+      },
+      "clothMeshGeometry": {
+        "ms": 6.91,
+        "runsMs": [
+          7.98,
+          6.55,
+          6.91
+        ],
+        "heapAllocatedMB": 10.7,
+        "retainedMB": 17.8
+      },
+      "repaintPainted": {
+        "ms": 43.29,
+        "runsMs": [
+          44.34,
+          43.15,
+          43.29
+        ],
+        "heapAllocatedMB": 165.2,
+        "retainedMB": 101
+      },
+      "repaintUniform": {
+        "ms": 32.88,
+        "runsMs": [
+          33.56,
+          32.33,
+          32.88
+        ],
+        "heapAllocatedMB": 152,
+        "retainedMB": 78.7
+      }
+    },
+    {
+      "triangles": 999698,
+      "vertices": 501264,
+      "bend": 0,
+      "particles": 501264,
+      "edges": 1500961,
+      "bendPairs": 1498133,
+      "constraintsMade": 1500961,
+      "topology": {
+        "ms": 343.5,
+        "runsMs": [
+          343.5,
+          340.63,
+          452.48
+        ],
+        "heapAllocatedMB": 230.2,
+        "retainedMB": 261.7
+      },
+      "addCloth": {
+        "ms": 637.58,
+        "runsMs": [
+          575.08,
+          726.59,
+          637.58
+        ],
+        "heapAllocatedMB": 959.2,
+        "retainedMB": 731.7
+      },
+      "oneRings": {
+        "ms": 60.47,
+        "runsMs": [
+          60.47,
+          59.95,
+          60.69
+        ],
+        "heapAllocatedMB": 100,
+        "retainedMB": 75.5
+      },
+      "clothMeshGeometry": {
+        "ms": 67.93,
+        "runsMs": [
+          67.93,
+          68.06,
+          66.42
+        ],
+        "heapAllocatedMB": 100.1,
+        "retainedMB": 110
+      },
+      "repaintPainted": {
+        "ms": 252.07,
+        "runsMs": [
+          291.15,
+          251.61,
+          252.07
+        ],
+        "heapAllocatedMB": 759.5,
+        "retainedMB": 425
+      },
+      "repaintUniform": {
+        "ms": 217.91,
+        "runsMs": [
+          217.91,
+          217.73,
+          221.6
+        ],
+        "heapAllocatedMB": 697,
+        "retainedMB": 609.6
+      }
+    },
+    {
+      "triangles": 999698,
+      "vertices": 501264,
+      "bend": 400,
+      "particles": 501264,
+      "edges": 1500961,
+      "bendPairs": 1498133,
+      "constraintsMade": 2999094,
+      "topology": {
+        "ms": 197.24,
+        "runsMs": [
+          245.14,
+          195.02,
+          197.24
+        ],
+        "heapAllocatedMB": 153.6,
+        "retainedMB": 229.5
+      },
+      "addCloth": {
+        "ms": 1116.34,
+        "runsMs": [
+          751.55,
+          1161.33,
+          1116.34
+        ],
+        "heapAllocatedMB": 1632,
+        "retainedMB": 775.7
+      },
+      "oneRings": {
+        "ms": 60.63,
+        "runsMs": [
+          60.63,
+          62.2,
+          60.32
+        ],
+        "heapAllocatedMB": 100,
+        "retainedMB": 75.5
+      },
+      "clothMeshGeometry": {
+        "ms": 73.47,
+        "runsMs": [
+          72.57,
+          74.35,
+          73.47
+        ],
+        "heapAllocatedMB": 100.1,
+        "retainedMB": 110
+      },
+      "repaintPainted": {
+        "ms": 449.3,
+        "runsMs": [
+          449.3,
+          453.4,
+          445.15
+        ],
+        "heapAllocatedMB": 1520.5,
+        "retainedMB": 774.9
+      },
+      "repaintUniform": {
+        "ms": 403.07,
+        "runsMs": [
+          404.22,
+          401.57,
+          403.07
+        ],
+        "heapAllocatedMB": 1393.1,
+        "retainedMB": 1149.2
+      }
+    }
+  ]
+}

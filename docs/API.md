@@ -25,6 +25,8 @@ The diagram is editable Mermaid; arrows describe source-inspected responsibiliti
 flowchart TD
   App[Consumer or examples] --> World[World / Body / Joint / WorldJoint]
   App --> Deformable[ParticleSet / DistanceConstraints / Attachment / Target / TargetGroup]
+  App --> Cloth[World.addCloth: weld, edges, area mass, painted attributes]
+  Cloth --> Deformable
   App --> Skeleton[SkeletonBinding: Three.js Skeleton / SkinnedMesh]
   Skeleton --> Deformable
   Skeleton --> World
@@ -51,7 +53,7 @@ flowchart TD
   Solve -. opt-in GpuSolverOptions.islands .-> Islands[Island labels diagnostic: union-find passes, readIslands]
   SDF --> Solve
   Solve --> Buffers[GPU body, joint and contact buffers]
-  Buffers --> Draw[BodyMesh / ParticleMesh / Three.js zero-copy drawing]
+  Buffers --> Draw[BodyMesh / ParticleMesh / ClothMesh / Three.js zero-copy drawing]
   Buffers --> Read[Explicit asynchronous readback]
   Read --> World
   World --> App
@@ -230,6 +232,11 @@ flowchart TD
   solve module the solver makes (the hinge variant and the native-sensor ones too) through
   [`wgsl-joint-tuning.ts`](../src/avbd3d/gpu/wgsl-joint-tuning.ts), a text rewrite of named joint
   lines; without it the modules are byte-identical ([Joint tuning](#joint-tuning-opt-in--2026-12-03-ste-3697)).
+  Since STE-3696 (2026-12-03, source `main` at `9c8c62b` plus the `ste-3696-body-frame-inertia` branch) an
+  opt-in `bodyFrameInertia` compiles every solve module the solver makes (hinge, swing-twist, native-sensor
+  and direct variants, after the joint tuning) through [`wgsl-body-inertia.ts`](../src/avbd3d/gpu/wgsl-body-inertia.ts),
+  a second text rewrite of named lines in `accumulate` and `warmStartBodies`; without it every module, write,
+  layout and dispatch is what `9c8c62b` made ([Body-frame inertia](#body-frame-inertia-opt-in--2026-12-03-ste-3696)).
   Also since STE-3697 (2026-12-03) a ball joint with swing-twist limits is a `T_SWING_TWIST`
   record in the same table, solved by a second variant built the same way
   (`solveWGSLFor(distance, hinge, sensorProof, true)`; the angle helpers the hinge text shares are
@@ -262,19 +269,20 @@ flowchart TD
   No shader, layout, buffer, descriptor row or pinned hash changed, and no body has a geometry code yet: a
   World or solver without a geometry block makes, writes and dispatches what it did (the unedited fake-device
   fingerprint tests; a hull pin/unpin churn log hashes identically on `main` and here).
-- **Mesh cook (WC-2, 2026-12-03, STE-3343, §1.1, §1.4; same source, CPU only, not exported from the package
-  yet):** [`cookTriangleMesh`](../src/queries/mesh-cook.ts) turns `{ positions, indices? }` into typed arrays
+- **Mesh cook (WC-2, 2026-12-03, STE-3343, §1.1, §1.4; same source, CPU only; exported from
+  `three-avbd/queries` since WC-7):** [`cookTriangleMesh`](../src/queries/mesh-cook.ts) turns `{ positions, indices? }` into typed arrays
   laid out as the geometry buffer's mesh records (nodes, triangles, vertices; header kind and word layout in
   `geometry-buffer.ts`): weld by a hash grid, drop degenerate and duplicate triangles, adjacency by sorted
   half-edges, active-edge and active-vertex flags (boundary, non-manifold, inconsistent and convex creases above
   `edgeAngle` only), a median-split BVH with a leaf-size option and f32 bounds rounded outward, vertices stored
-  relative to the box centre. Pure and deterministic. Nothing calls it yet: `World`, `StaticQueryScene`
-  (which keeps its own `TriangleBvh`) and the solver are unchanged; WC-3 (GPU traversal), WC-4 (`addStaticMesh`)
-  and WC-7 (shared CPU queries) consume it. Reference traversals (`meshBoxCandidates`, `meshRayCandidates`,
+  relative to the box centre. Pure and deterministic. Consumers: the snapshot's mesh kernel and
+  `StaticQueryScene.addCookedMesh` (WC-7, [below](#cooked-meshes-in-queries--2026-12-03-ste-3343-wc-7)); `World`
+  and the solver are unchanged, and WC-3 (GPU traversal) and WC-4 (`addStaticMesh`) are still to come. Reference traversals (`meshBoxCandidates`, `meshRayCandidates`,
   `meshRayClosest`) are the oracle for the GPU kernel. Cook times and memory:
   [`mesh-cook-2026-12-03.json`](measurements/mesh-cook-2026-12-03.json).
 - **Rendering and observations:** [`BodyMesh`](../src/lib/mesh.ts) reads solver-backed
-  storage with the same renderer/device. Contact events and raycasts cross the asynchronous
+  storage with the same renderer/device; `ParticleMesh` and (D3-1, 2026-12-03) `ClothMesh` read
+  the particle region's records the same way. Contact events and raycasts cross the asynchronous
   observation boundary through [`contacts.ts`](../src/lib/contacts.ts) and
   [`raycast.ts`](../src/avbd3d/gpu/raycast.ts). Caller-owned renderer/materials remain separate
   from World-owned storage; see the destruction contract below.
@@ -845,6 +853,7 @@ device, settings and provenance must accompany performance claims.
 | `src/avbd3d/gpu/targets.ts`, `wgsl-targets.ts` | Kinematic targets (D1-6, STE-3654, 2026-12-03): the `applyTargets` (before `warmStartJoints`) and `moveTargetAnchors` (after it) pre-passes, their layout and group, and the host copies of the target and link records; link kinds world anchor, fixed body, (D2-2, STE-3655, 2026-12-03) pinned particle and (D2-3, 2026-12-03) skinned pin and anchor, a head and influence records, driven by a skinned variant of the module compiled at the first; made only with `maxTargets > 0` |
 | `src/lib/target-poses.ts` | Target groups' bulk poses (D2-1, STE-3655, 2026-12-03): validation and packing of 7-number poses and column-major 4x4 matrices into a group's preallocated `Float64Array`, with no allocation per target (since D2-6, 2026-12-03: lengths by `Math.sqrt` of the sum of squares, `Math.hypot` only on over- or underflow, as `Math.hypot` boxed its arguments, ~300 B a matrix) |
 | `src/lib/skeleton-binding.ts` | Skeleton binding (D2-6, STE-3655, 2026-12-03): `SkeletonBinding` (`World.bindSkeleton`), bound bones to a target group, capsule/sphere/box proxies driven by their bones, pins and attachments of particles to bones or to a SkinnedMesh's skin weights remapped to the bound targets; public World API only |
+| `src/lib/cloth.ts`, `cloth-topology.ts` | Cloth (D3-1, STE-3653, 2026-12-03): `World.addCloth` and the `Cloth` handle (`cloth.ts`: option checks, painted attributes, masses, constraint groups, pins, `repaint`), and the pure host extraction behind it (`cloth-topology.ts`: weld, degenerate triangles, edges, hinges and bend pairs, area, one-rings for normals); public World API only, no solver, WGSL, buffer or descriptor row |
 | `src/avbd3d/ref/hinge.ts`, the hinge text of `src/avbd3d/gpu/wgsl-solve.ts` | Hinges (STE-3336/3337/3338, 2026-12-03): the reference `Hinge` (opt-in: the oracle's forces are untouched) and the GPU variant it validates; `examples/hinges-scene.ts` (20-link chain, 200 ragdolls on stairs) through `World` |
 | `src/avbd3d/ref/swing-twist.ts`, the swing-twist text of `src/avbd3d/gpu/wgsl-solve.ts` | Swing-twist limits on ball joints (STE-3697, 2026-12-03): the reference `SwingTwist` (opt-in: the oracle's forces are untouched) and the GPU variant it validates (`tests-gpu/swing-twist.gpu.test.ts`); `examples/capsule-ragdolls-scene.ts` (200 capsule ragdolls on the hinge scenes' stairs) through `World` |
 | `src/avbd3d/gpu/collision-stage.ts` | The 3D collision stage's host (broadphase, contacts, args, refs and sensor layouts, pipelines and groups, collision encode over a `CollisionStorage`, the backend's context built there; 2026-12-03) |
@@ -1265,6 +1274,85 @@ Measured only on the M4 Max (Dawn, Node), `tests-gpu/joint-tuning.gpu.test.ts` a
 Both stay opt-in; the findings recommend `alpha: 0.9` as a future default and list what it would
 change. Not measured on the M1, M1 Pro or GTX 1080.
 
+### Body-frame inertia (opt-in) — 2026-12-03, STE-3696
+
+```ts
+const world = await World.create({ device, maxBodies, bodyFrameInertia: true });
+// on the solver: new GpuSolver3D(device, ref, { bodyFrameInertia: true }); in the reference: solver.bodyFrameInertia = true
+```
+
+Source: `main` at `9c8c62b` plus the `ste-3696-body-frame-inertia` branch. By default (as upstream
+avbd-demo3d, `ref/solver.ts` and `wgsl-solve.ts`) the solver applies a body's principal moments
+`diag(I)` about the **world** axes. That is right for bodies with three equal moments (cubes,
+spheres, particles) and for a body still in its creation pose, and wrong for any other turned body: a
+capsule lying on its side rolls with its transverse moment, a turned plank or limb swings and tumbles
+with moments about the wrong axes. With the option the solver uses the principal moments about the
+body's own axes. Absent or false, a World or solver compiles, writes and dispatches exactly what it did
+(`tests/body-frame-inertia-variant.test.ts`: fake-device fingerprints and every solve module's text
+pinned on `9c8c62b`); the reference's default is the demo's code (its fixtures unchanged).
+
+- **Where inertia enters, and what changes.** (1) The primal's inertial block (Eqs. 5, 6): the
+  angular part becomes `R diag(I) Rᵀ / h²`, and its right-hand side that matrix times
+  `qsub(q, q̃)`. (2) The inertial target `q̃` and the warm start's extrapolation (Eq. 2): both turn by
+  a predicted angular velocity with the gyroscopic term (below) instead of `ω`. (3) The velocity
+  update (BDF1) holds no inertia and is unchanged. Contacts, joints, hinges and swing-twist rows
+  stamp Jacobians and penalties only; their penalty floors already use the moment about the joint
+  axis in the body's frame, and stay as they were.
+- **At which rotation.** `R` is the step-start rotation `x⁻` (`initialRot`, already stored): the block
+  is then constant over the iterations, so the 6x6 system stays the Newton step the solve assumes (at
+  the current iterate the block would depend on `q`, and its derivative would belong in the Hessian),
+  and it costs one more load per body in each primal pass. The block lags the true orientation by
+  one step's turn `ω h`.
+- **Gyroscopic term: included.** One Newton step of implicit Euler on the body-frame Euler equations,
+  `I ω' + h ω' × I ω' = I ω` (Catto, GDC 2015), at `x⁻`, for dynamic bodies only (a kinematic body
+  keeps the spin it is given). A singular Jacobian or a non-finite result keeps `ω`; a result that
+  would grow `|I ω|` is scaled back to it, so the term never adds energy. Without it (the reference's
+  comparison flag `solver.gyroscopic = false`, CPU only) a torque-free body spins about a fixed
+  world axis at constant `ω`: angular momentum is not conserved for a spin off a principal axis and
+  the tennis-racket flip never shows. Its cost is implicit Euler's dissipation where the spin leaves
+  a principal axis (measured below).
+- **Equal moments are untouched.** A body with `I.x == I.y == I.z` takes the default lines, then
+  skips the rewritten ones: cubes and spheres are bit-identical on and off (the reference's demo
+  scenes of cubes, 200 steps; a World of cubes, spheres and a ball joint, 300 steps on the GPU).
+- **Composition.** The rewrite applies to every built-in solve module: hinge and swing-twist variants,
+  joint tuning (applied after it), native-sensor modules, and the direct primal (which calls the
+  rewritten `accumulate`; bit-identical to the indirect encoding with the option on). Particles
+  (identity rotation, zero moments) are unaffected; capsules and hulls (their principal frame is
+  their body frame) are what it is for. No binding, buffer, record or layout changes; the solve and
+  topology layouts stay at eight storage buffers. Not with a custom solve module (`shaders.solve`:
+  refused).
+- **Not changed: the spin decay of the quaternion step.** Independently of this option, a spinning
+  body loses angular speed: the step turns by `qaddv` (a first-order quaternion step,
+  `normalize(q + ½ [ωh, 0] q)`) and the velocity update reads the turn back with `qsub`
+  (`2 vec(Δq) / h`), which returns `ω / √(1 + (ωh)²/4)`. Each step loses `(ωh)²/8` of `|ω|`: 7.4 % of
+  `|L|` over 10 s at 2 rad/s, 87 % at 10 rad/s, for a cube as for a plank. Rolling capsules feel it
+  as a drag rising with speed. Reading the turn back with the step's exact inverse,
+  `2 vec(Δq) / (Δq.w h)`, removes it (the reference test measures this); it changes every spinning
+  body, so it is left for a separate opt-in (docs/FINDINGS.md "Body-frame inertia").
+
+Measured on the M4 Max only (Dawn, Node; World defaults: 60 Hz, 10 iterations, g 9.81 unless stated;
+`tests-gpu/body-frame-inertia.gpu.test.ts`, `tests-gpu/body-frame-inertia-stability.gpu.test.ts`,
+`tests/body-frame-inertia-ref.test.ts`):
+
+| Case | With the option | Without | Analytic |
+|---|---|---|---|
+| Capsule r 0.2, h 0.4 on its side, 10°: acceleration from 2 s of travel | 1.1444 m/s² (−0.9 %) | 0.4660 | 1.1549 (axial moment) |
+| the same, from the speed at 1 s / at 2 s | 1.1484 (−0.6 %) / 1.1071 (−4.1 %, the spin decay above) | 0.4642 | 1.1549 |
+| Long box 1 × 0.1 × 0.2 on a hinge, turned, 5°: period | 1.6425 s (+0.11 %) | 1.4330 s (−12.7 %) | 1.6408 s |
+| the same box on a ball joint | 1.6485 s (+0.10 %) | 1.4318 s (−13.1 %) | 1.6469 s |
+| 16-sided prism hull (r 0.15, 1 m) swinging about its axis on a ball joint | 1.4499 s (−0.002 %) | 1.6548 s (+14.1 %) | 1.4500 s |
+| Torque-free 0.2 × 0.5 × 1 box, 2 rad/s about the major / minor axis, 10 s: largest axis-to-L angle | 0.70° / 3.21° | 0.50° / 3.21° | 0.72° / 3.27° (polhode) |
+| the same: direction of L after 10 s | turned 0.036° / 0.183° | 0.167° / 0.900° | 0° |
+| the same about the intermediate axis: first flip | 4.367 s | never | 4.307 s (RK4) |
+| GPU against the reference, seeded single step / 60 free steps (5 scenes) | ≤ 4.9e-7 / ≤ 7.4e-6 | (default module from the same seeds: up to 5.6e-4) | |
+
+Cost (`scripts/body-frame-inertia-bench.ts`, interleaved, the GPU shared with other workers' runs at
+times): Wall smash 2k 2.439 → 2.475 ms a step (+1.5 %; GPU solve 1.704 → 1.835 ms), Brick ring 110k
+8.475 → 8.595 ms (+1.4 %). Not measured on the M1, M1 Pro or GTX 1080. Stays opt-in. With it, the
+existing rare elbow-limit burst in the 200 box ragdolls on stairs (a body at rest reaching 20 to 100
+rad/s in one step) occurred in 3 of 11 trajectories, against 1 of 11 without. FINDINGS gives the
+recommendation on the World default and the pinned tests a change of default would touch.
+
 ### Experimental SDF mode (new in 0.4.0; API may change)
 
 `await world.enableSdfCollisions([{ body, field, scale?, rotation? }], params?, broadphase?)` installs SDF
@@ -1408,7 +1496,7 @@ flowchart LR
   are their bounding box when the device collides them that way (`World.hullsEnabled` false), as
   the GPU does. **Particles are excluded** (rays pass through them, as `World.raycast` does).
   Sensors are included, as in `World.raycast`. SDF worlds throw: their collision shapes are not
-  these. Compound shapes and `subshape` indices do not exist yet.
+  these. Compound shapes do not exist yet; `subshape` exists for cooked meshes only ([below](#cooked-meshes-in-queries--2026-12-03-ste-3343-wc-7)).
 - **Reading.** `querySnapshot` calls `read()` (all bodies, or `{ bodies }`: only those), so
   `snap.step` is that read's `{ step }` stamp, a read in flight with the same coverage is shared,
   and the poses are the GPU's at that step, not CPU assignments made since. A body added or
@@ -1483,6 +1571,99 @@ flowchart LR
   300 overlaps and 300 sweeps per query shape, 780 closest points, parallel capsules, `h = 0`
   against the sphere kernel, and a 1,500-body world; the GPU test steps dynamic capsules, boxes and
   spheres and checks the snapshot against a body readback and the GPU's rays.
+
+### Cooked meshes in queries — 2026-12-03, STE-3343 (WC-7)
+
+Source: `main` at `9c8c62b` plus this branch. CPU only: no shader, solver, buffer or `ref/` change, and the
+existing snapshot and `StaticQueryScene` results are unchanged (their tests pass unedited). The design is
+[WORLD_COLLIDERS_DESIGN](WORLD_COLLIDERS_DESIGN.md) §6 and §10 (WC-7); departures are in its progress notes.
+
+```mermaid
+flowchart LR
+  Input[positions, indices] -->|cookTriangleMesh, once| Cook[CookedMesh: typed arrays + BVH]
+  Cook -.->|WC-4: copy into the geometry buffer| GPU[GPU geometry path, not built yet]
+  Cook -->|referenced, never copied| Kernel[snapshot mesh kernel: mesh.ts]
+  Cook -->|addCookedMesh: world vertices only| Scene[StaticQueryScene: cooked-geometry.ts]
+  Kernel --> Snap[QuerySnapshot: one body BVH entry per mesh]
+  Snap --> Q1[raycast / raycastAll / overlap / sweep / closestPoint]
+```
+
+- **Snapshot kernel** ([`mesh.ts`](../src/queries/snapshot/mesh.ts)). A body whose handle has `shape: 'mesh'` and
+  `mesh: CookedMesh` is a snapshot body like any other; the snapshot's body BVH holds the mesh's world box once and
+  the kernel turns each query into the cook's frame and walks the cook's BVH (f32 boxes rounded outward, so nothing
+  is culled that touches), in f64 on the f32 vertices as stored. Overlap, sweep and closest point run the
+  snapshot's own GJK between the query shape and each candidate triangle (a three-point support set), sweeps by the
+  same conservative advancement. A mesh has no convex core: `ShapeKernel` gains the optional `concave` operations
+  (`overlap`, `sweep`, `closest`) and `subshapes`, which the snapshot calls instead of `support` and GJK; a mesh's
+  `support` throws. Every other kernel is untouched.
+- **Registering a mesh body (what `addStaticMesh` must do).** Put the handle in `handles` with `shape: 'mesh'`,
+  `mesh: <the CookedMesh>` (one cook may serve many bodies and snapshots), `group`, `id` as for any body; its pose is
+  the cook's frame, `cookedMeshPose(cook, position, rotation)` = the geometry origin's `position` and `rotation`
+  turned into the body at the box centre (`position + R · cook.center`, then `rotation`): exactly the pose the GPU
+  body must have, so `read()`'s pose is already that. `SnapshotShapeSource.mesh` carries the cook; `size` is not read.
+  The cook is never modified or copied by a snapshot.
+- **Results** gain `subshape` on a mesh body only (absent, not `null`, on every other body, so existing results are
+  byte-identical): the **input** triangle index (`CookedMesh.sourceTriangle`, the index into the geometry the cook was
+  given). Overlap reports a touched triangle (the first the walk finds, not the lowest); ray, sweep and closest point the
+  triangle of the nearest hit, ties (exactly equal distance) to the lower input index.
+- **Sides** (a mesh is a surface and has no inside):
+
+  | Query | Back faces | Notes |
+  |---|---|---|
+  | `raycast`, `raycastAll` | not hit (one-sided), unless the cook was `doubleSided` | normal = the face normal, flipped toward the ray on a double-sided hit; never "from inside" (no `-direction` normal); a ray starting on a front face hits it at distance 0; a ray in a triangle's plane, or within 1e-14 (of the angle) of it, passes it; a hit counts when the point is within 1e-9 (barycentric) of the triangle, so no ray leaks through a seam; `raycastAll` lists a mesh once (its nearest hit), as for every body |
+  | `sweep` | a triangle is skipped when `direction · normal > 1e-9` (leaving a face, or crossing it from behind), unless double-sided | every other triangle is hit from whichever side the shape reaches it; a shape already touching or overlapping one hits it at distance 0 with `startedOverlapping`, from either side; normal = from the touched point to the shape (`-direction` only if the shape's core lies on a triangle) |
+  | `overlap` | side-independent | touching counts |
+  | `closestPoint` | side-independent | `inside` is always `false`; `distance` 0 on the surface (normal: the face normal); otherwise the normal runs from the nearest point to the query point, whichever side |
+
+- **`StaticQueryScene.addCookedMesh(cook, { position?, rotation?, group?, collidesWith? })`** adopts a cooked mesh
+  instead of building a `TriangleBvh` of its own ([`cooked-geometry.ts`](../src/queries/cooked-geometry.ts)): the
+  cook's arrays and tree are referenced, only the world-space f64 vertices (24 B each, about half a triangle's
+  worth) are made. `placement` is the one `addMesh` takes (a point `p` of the cook's input frame lands at
+  `position + rotate(rotation, p)`). Surfaces stay double-sided and `triangle` is the input index, as for `addMesh`.
+  `cookTriangleMesh`, `CookedMesh` and the cook's option and report types are exported from `three-avbd/queries`
+  for it.
+  **"Identical" means** (tested, `tests/cooked-scene.test.ts`): for the same triangles, a scene that adopted the
+  cook and one that built them itself return `deepStrictEqual` results for `raycast`, `overlapSphere`,
+  `overlapCapsule`, `sweepSphere` and `sweepCapsule`, bit for bit, same hit order, same `complete`, and exact ties
+  (equal distances, rays through shared vertices and edges, `maxResults` cut-offs) go to the same lower input
+  triangle, because every query already orders by (mesh id, triangle id). `stats` (nodes visited, triangles tested)
+  differs: the trees differ. Not promised: a capsule sweep that ends `indeterminate` could depend on the tree (none
+  occurred). "The same triangles" needs input the cook reproduces exactly (the tests use multiples of 1/64 with
+  `weld: 0`): a cook welds, drops degenerates and duplicates, and stores f32 vertices relative to its box centre,
+  so for arbitrary input it holds the triangles the GPU will see, to f32 rounding.
+- **Costs** (2026-12-03, [`mesh-queries-2026-12-03.json`](measurements/mesh-queries-2026-12-03.json), from
+  [`scripts/mesh-queries-measure.ts`](../scripts/mesh-queries-measure.ts); M4 Max, Node 25, one thread; **other
+  sessions were using the machine: load average 4.8 over the previous minute at the start (15.6 and 18.4 over 5 and 15
+  minutes), so the minimum of the runs is the better figure**; tracking numbers, no claim for an M1 or a GTX 1080).
+  Terrain-like grids, builds the best of 3, queries the mean of 3,000 (best of three passes):
+
+  | Triangles | Own `addMesh` | `cookTriangleMesh` + `addCookedMesh` | Heap a triangle, own / cooked |
+  |---|---|---|---|
+  | 20,000 | 58 ms | 40 + 2 = 42 ms | (noise at this size) |
+  | 199,712 | 591 ms | 97 + 11 = 108 ms | 154 B / 56 B |
+  | 999,698 | 3,275 ms | 570 + 39 = 609 ms | 150 B / 56 B |
+
+  | Query, µs | 20k own / cooked | 200k own / cooked | 1M own / cooked | snapshot kernel at 1M |
+  |---|---|---|---|---|
+  | downward ray | 5.5 / 2.9 | 7.7 / 3.6 | 9.4 / 3.8 | 1.2 |
+  | 0.5 m sphere overlap | 17 / 10.3 | 20.8 / 11.8 | 23.1 / 11.9 | 0.9 |
+  | 0.3 m sphere sweep of 4 m | 26 / 15.8 | 31 / 18.1 | 36 / 18.6 | 3.1 |
+
+  The snapshot's mesh kernel at 1M triangles: box overlap 0.86, capsule overlap 0.82, capsule sweep 5.2, closest
+  point 1.7 µs. Not profiled: the scene's queries are slower than the snapshot's probably because each candidate
+  allocates its world triangle and runs the scene's own triangle code, and the adopted path is faster than the scene's
+  own probably because the cook's leaves hold at most 4 triangles (the scene's own, 8).
+- **Agreement** (`tests/mesh-queries.test.ts`, `tests/mesh-queries-mixed.test.ts`; independent f64 brute force over
+  every triangle, `tests/helpers/mesh-reference.ts`): a flat grid, bumpy terrain, a closed room, a rough sphere and
+  the sphere double-sided (five meshes), each at three rigid poses (none, translated, turned and 480 m away): 300
+  rays per pose and mesh (4,500 drawn, 4,297 compared: the 203 near-parallel rays at 480 m are numerically
+  undecidable and skipped; degenerate ones through vertices, along edges, in a face plane, from inside, 750 of each
+  kind), 4,500 overlaps each of sphere, box and capsule, 1,500 sweeps each of sphere and capsule (100 per pose and
+  mesh: the budget of the oracle's convex-function search), and 4,500 closest points; and in a snapshot of boxes,
+  spheres, capsules, hulls and a mesh, 420 rays, 1,200 overlaps, 1,200 sweeps and 1,200 closest points against the
+  nearest across kinds. Worst measured: ray distance 6.95e-12 (bound 1e-9), sweep time of impact 3.2e-9 (bound
+  1e-6), closest distance 4.7e-14 and point 6.3e-13 (bounds 1e-9, 1e-8), overlap sets exact outside a 1e-7 touching
+  band. Bounds were stated before the first run; the full list is in the test headers and the design note.
 
 ### Contact events (0.2)
 
@@ -2018,6 +2199,8 @@ bones.setMatrices(boneMatrices);                                  // each frame,
   slice integration). The solver applies principal moments about the world axes (as upstream
   avbd-demo3d does for every body), so a capsule lying on its side rolls with its transverse moment:
   5.6 times its axial one for r = 0.2, h = 0.4 (down 10°, 0.466 m/s² where the axial moment gives 1.155).
+  Since STE-3696 (2026-12-03), opt-in `bodyFrameInertia` applies them about the capsule's own axes: it
+  then rolls at 1.144 m/s² ([Body-frame inertia](#body-frame-inertia-opt-in--2026-12-03-ste-3696)).
 - **Pairs.** Capsule with box (face: two clipped ends; edge parallel within `|cos| > 0.99`: two;
   else one point), sphere (one), particle (one), capsule (one, or up to three when nearly parallel).
   Checked against the f64 reference and a closest-point oracle on 300 random pairs per kind
@@ -2070,7 +2253,10 @@ calls it is byte-for-byte what `main` makes.
   so a compound's **body rotation must be its principal frame**: `placeCompound(composed, position, rotation)` returns
   the body pose (the centre of mass, the placement turned by the principal frame, as `addHull` does for a hull), and
   every child is stored relative to that body frame. Nothing in the solver changes; a body made any other way would
-  have its moments about the wrong axes silently.
+  have its moments about the wrong axes silently. (Since STE-3696, 2026-12-03: by default the solver still applies
+  them about the world axes, right only while the body is unturned; with opt-in `bodyFrameInertia` they turn with
+  the body frame, which is why that frame must be the principal one. See
+  [Body-frame inertia](#body-frame-inertia-opt-in--2026-12-03-ste-3696).)
 - **Bounds.** `size` is the smallest box centred on the centre of mass, along the principal axes, holding every
   child (exact: corners, segment ends and hull vertices, inflated by radii); `radius` is the farthest point of any
   child from the centre of mass. Both are at most the design's (child centre distance plus child radius), and still
@@ -2307,6 +2493,116 @@ scene.world.destroy();
   frame): wall time within ±1.5% of the sheet alone, GPU 0.1 to 0.2 ms a step more (M4 Max, other jobs
   running; SKELETON_COUPLING_DESIGN §10 D2-7).
 
+### Cloth: `addCloth` and `ClothMesh` (D3-1, 2026-12-03, STE-3653)
+
+Additive and host-side: built from today's particles and distance constraints through the public
+World methods, so no solver call, WGSL, buffer layout, descriptor row or `src/avbd*/ref/` file
+changed, and a World that never calls `addCloth` is the World it was (fake-device fingerprints and
+pinned hashes unedited). Source: [`cloth.ts`](../src/lib/cloth.ts),
+[`cloth-topology.ts`](../src/lib/cloth-topology.ts), `ClothMesh` in [`mesh.ts`](../src/lib/mesh.ts);
+design, and what later steps add: [CLOTH_DESIGN](CLOTH_DESIGN.md) §5 and §9 (D3-1 progress note at its end).
+
+```ts
+const world = await World.create({ renderer, maxBodies: 16, maxParticles: 4096, iterations: 20 });
+const geometry = new THREE.PlaneGeometry(1.5, 1, 30, 20);               // any BufferGeometry, indexed or not
+geometry.setAttribute('pin', new THREE.Float32BufferAttribute(pinWeights, 1)); // painted, one float a vertex
+const cloth = world.addCloth(geometry, {
+  matrix: new THREE.Matrix4().makeRotationX(-Math.PI / 2).setPosition(0, 2, 0),  // geometry to world
+  density: 0.3,                       // kg/m²: a particle's mass is density × a third of its triangles' area
+  stretch: 2e4, bend: 200,            // N/m per edge (or 'hard'), N/m cross spring over each interior edge (0: none)
+  paint: { pin: 'pin' },              // 1 pins in place, 0 < w < 1 follows softly at w × followStiffness
+})!;                                   // null when the particle region has no room
+scene.add(new ClothMesh(world, cloth, { material }));                   // drawn from the GPU, no readback
+cloth.repaint({ stiffness: newScales });                                // later: new stiffnesses, constraints ramp afresh
+cloth.remove();                                                         // the set, its constraints and attachments
+```
+
+- `world.addCloth(geometry, options) → Cloth | null`. Everything is checked, and the masses and
+  topology computed, before a particle slot is taken (null when the region has no run that long,
+  with nothing made). Options (a name not in this list throws; `strainLimit`, `damping`,
+  `selfCollision` and `aero` throw "not available yet" naming the step that adds them):
+  `matrix` (Matrix4 or 16 numbers; default identity), `weld` (m, default `1e-5`; 0: equal positions
+  only), `density` (kg/m², default 1) or `massPerVertex` (kg), `stretch` (N/m, ramped, default
+  `2e4`; or `'hard'`), `bend` (N/m of a cross spring between the two vertices opposite each
+  interior edge, default 0: none; D3-4 replaces these with quadratic bending in N·m), `thickness`
+  (particle radius in m, or `'auto'`: half the median edge length), `friction`, `paint`,
+  `pins`, `followStiffness`, `skin`, `nonManifold` and `stiffnessLevels`.
+- **Extraction** (host, once, f64): positions go through `matrix`; render vertices within `weld` of
+  each other become one particle (cells of twice the tolerance, a vertex joining the lowest earlier
+  one within it), so a UV seam shares a particle; triangles with a repeated particle or area below
+  `1e-9` of their longest edge squared are dropped (`topology.droppedTriangles` lists them; a vertex
+  only they use has no particle: `renderToParticle` is -1); unique edges, hinges (interior edges with
+  two triangles) and bend pairs (a hinge's two opposite vertices) are numbered by first appearance.
+  An edge of three or more triangles throws, naming it, unless `nonManifold: 'allow'` (one structural
+  edge, no bend pair). Splitting non-manifold edges into new particles is not built (D9). The
+  geometry's index is used whole; groups, draw range and morph targets are ignored.
+- **Mass:** a particle's is `density × Σ(area of its triangles)/3` times its painted mass scale (the
+  mean over its render vertices), so the total is `density × area`. `cloth.masses` is the f64;
+  the set holds the f32 (`cloth.set.masses`), which sums to within rounding (about 6e-8 relative).
+- **Painted attributes** (`paint.stiffness | pin | mass`: the name of a one-component geometry
+  attribute, or one number per render vertex; checked with the vertex named): a particle takes the
+  mean over its render vertices (the pin: the largest). `stiffness` (at least 0) scales stretch and
+  bend, an element taking the mean of its two ends' (0 on both ends: no element). A DistanceConstraints
+  has one stiffness, so each distinct value is a group (`cloth.groups`: kind, scale, elements);
+  more than `stiffnessLevels` (16) distinct values are rounded to that many geometric levels. `pin`
+  (0 to 1; `pins: [vertices]` is weight 1): 1 pins (`ParticleSet.pin`, or the skin's pin with
+  `skin`); between, a soft follow of `weight × followStiffness` (default `stretch`, else 2e4), one
+  `Attachment` per particle to its start position (or, with `skin`, a skinned attachment). `mass`
+  (above 0) scales the mass.
+- **Skeleton path:** `skin: { binding, mesh }` (a `SkinnedMesh` drawing this geometry) holds the
+  pinned particles to the skin through the weld map: each is attached at its first render vertex's
+  `skinIndex` and `skinWeight` (`binding.pin` / `binding.attach` with `{ mesh, vertices }`), so a
+  garment authored as a skinned mesh needs no index bookkeeping. Pass the mesh's `matrixWorld` as
+  `matrix` so the cloth starts on the bind pose.
+- `Cloth`: `set` (the `ParticleSet`: a particle per welded group, in order of its first render
+  vertex), `topology` (`renderToParticle`, `particleVertex`, `positions`, `triangles`, `edges`,
+  `triangleEdges`, `hinges`, `bendPairs`, `triangleAreas`, `vertexArea`, counts), `groups` and
+  `constraints`, `attachments`, `masses`, `totalMass`, `radius`, `alive`, `setEnabled`, `remove`
+  and `repaint({ stiffness })`, which replaces the stretch and bend constraints (a finite
+  constraint's stiffness is fixed once made, and there is no per-element rewrite through the public
+  World), so they ramp up afresh; it is checked first, and leaves pins, masses and attachments.
+- Rest lengths are the edges' and cross pairs' distances at build, in the set's f32 positions,
+  worked out as `addDistanceConstraints` works out its default: the same constraints bit for bit
+  as a hand-built sheet, without that default's copy of the set at each end of each pair (which
+  made the first version of `addCloth` take 127 ms for 10k triangles instead of 9).
+- **`ClothMesh(world, cloth, { material? })`:** a `THREE.Mesh` drawing the source geometry's own
+  vertices, UVs, other attributes and triangles (less the dropped ones; UV seams are kept), each
+  vertex placed in the vertex shader at its welded particle's slot in the body buffer: no readback,
+  and a seam's two vertices follow one particle. The normal is the area-weighted normal of the
+  particle's one-ring: up to 8 neighbours in fan order read at their slots (two `vec4` attributes,
+  `clothRing0` and `clothRing1`, and `clothSlot`), the sum of `cross(x_i − x_p, x_{i+1} − x_p)`
+  over consecutive pairs, normalised and turned to face the viewer (`faceDirection`; `side:
+  DoubleSide`). Fans broken by a boundary or non-manifold edge are runs joined by the vertex itself;
+  a fan too long for 8 entries keeps evenly spaced spokes (`mesh.droppedRingTriangles` counts the
+  triangles beyond; a UV sphere's two 24-triangle poles, 34 in all, give a pole normal on its axis).
+  Normals use the welded fan, so they are smooth across a UV seam. Leave the mesh at the identity
+  transform (positions are world positions) and the cloth's geometry unchanged while it is drawn;
+  a removed cloth draws nothing; a material already used by another mesh is copied.
+  `geometry.dispose()` ends it as for `BodyMesh`. Needs a renderer and `maxParticles`.
+  **Not viewed:** no browser exists on the development machine, so what is built and checked is the
+  geometry, its attributes and the shader nodes (position and normal nodes set, two-sided), and the
+  normals are checked on the CPU with the shader's own formula, not rendered.
+- Measured on the M4 Max (2026-12-03; other agents' jobs were running, 4 node jobs at the start;
+  [`cloth-add-cost-2026-12-03.json`](measurements/cloth-add-cost-2026-12-03.json), `scripts/cloth-add-cost.ts`,
+  a plane, host JavaScript with a Dawn device behind the World, nothing stepped), median of 3 to 7
+  runs, `addCloth` with stretch only / with cross springs (constraints made):
+
+  | Triangles | Particles | Edges | `addCloth`, ms | V8 heap allocated, MB | Topology alone, ms | One-rings + draw geometry, ms | `repaint`, ms |
+  |---|---|---|---|---|---|---|---|
+  | 10,082 | 5,184 | 15,265 | 9.0 / 8.5 (15,265 / 30,246) | 15 / 26 | 3.8 / 1.3 | 4.4 / 1.4 | 4.6 / 5.5 |
+  | 100,352 | 50,625 | 150,976 | 46 / 59 (150,976 / 301,056) | 111 / 175 | 15 / 16 | 13 / 13 | 23 / 43 |
+  | 999,698 | 501,264 | 1,500,961 | 638 / 1,116 (1,500,961 / 2,999,094) | 959 / 1,632 | 344 / 197 | 128 / 134 | 252 / 449 |
+
+  The array buffers and heap left alive by a 1M-triangle cloth were 730 to 780 MB (the World's
+  constraint handles dominate); the figures carry the other jobs' load and the first row of each
+  size its JIT warm-up. The cost is linear in triangles; nothing is quadratic.
+- Limits: contact is per particle (vertex-only, as for any particle set); no strain limit (D3-2),
+  quadratic bending (D3-4), aerodynamics (D3-5), damping (D3-6) or self-collision (D3-7); a painted
+  `pin` or `mass` cannot be repainted; a soft follow is one `Attachment` a particle; a painted
+  stiffness over many distinct values is rounded to `stiffnessLevels`; no scene-spec form of a
+  cloth (D3-8); `ClothMesh` has no thickness offset or tangents. Cloth wants more iterations than
+  the World's default 10 (CLOTH_DESIGN §3.5: 20 for 1 m pieces); `addCloth` does not change them.
+
 ### Drawing: `BodyMesh`
 
 - A `THREE.Mesh` that draws bodies straight from the solver's buffer (the existing
@@ -2323,7 +2619,8 @@ scene.world.destroy();
 - `ParticleMesh(world, { set?, geometry?, material? })` (2026-12-03, D1-7): instanced, reading
   each particle's position and diameter from the body buffer at its slot in the particle region
   (one set's slots, or every slot in use); default geometry a sphere of diameter 1, scaled by the
-  particle's. Needs a renderer and `maxParticles`; no readback. A cloth surface mesh is later work.
+  particle's. Needs a renderer and `maxParticles`; no readback. A cloth surface is `ClothMesh` (see
+  [Cloth](#cloth-addcloth-and-clothmesh-d3-1-2026-12-03-ste-3653)).
 
 ## Decisions made (historical)
 
