@@ -41,6 +41,1235 @@ differs from the default by 3.2e-4 m after 2 s with the guard on, and by the sam
 disabled: it comes from `finishBody`'s precision form, which tests before writing (STE-3702 measured 4.0e-9 m on a
 pile; a flapping cloth amplifies it). The suites' aero values above did not move.
 
+## 2026-12-04 — The cloth pile: at 120 Hz and 10 iterations every count from 4 to 64 sheets settles apart and stacks to height; at 60 Hz and 20, 32 and 64 sheets do not (STE-3653, §7 row 4)
+
+Source: branch `ste-3653-cloth-pile` from `main` at `56ad98d`. Measured with `scripts/cloth-pile.ts`
+(`docs/measurements/cloth-pile-2026-12-04.json`) on Dawn (`apple · metal-3`), M4 Max; nothing here is for the M1 or
+the GTX 1080. Scene: `examples/cloth-pile-scene.ts` (S self-colliding 1 m sheets of 32 × 32, r 16.1 mm, dropped in a
+column onto a fixed sphere and box), 10 s, read every 0.5 s.
+
+Bounds stated before the first run (§7 row 4): the closest pair that `selfCollision` does not exclude, over the reads
+from 8 to 10 s, at least r; every particle finite; no contact overflow; over the box's top, the median column's top
+layer within 0.8–1.2 of its stacked height, (r − margin) + (L − 1)(2r − margin) for its L layers.
+
+| Sheets | 60 Hz, 20 it: closest pair | height | 120 Hz, 10 it: closest pair | height | worst mid-fall (120 Hz) | frame ms (120 Hz) |
+|---|---|---|---|---|---|---|
+| 4 | 19.7 mm | **1.32** | 22.1 mm | 0.98 | 15.7 mm | 5.5 |
+| 8 | 19.2 mm | 1.17 | 22.1 mm | 0.93 | 16.0 mm | 6.8 |
+| 16 | 16.7 mm | 1.01 | 17.7 mm | 1.09 | 5.6 mm | 11.1 |
+| 32 | **13.8 mm** | 0.82 | 17.8 mm | 1.03 | 0.9 mm | 31.8 |
+| 64 | **14.2 mm** | **0.73** | 17.6 mm | 1.04 | 1.3 mm | 61.0 |
+
+- The 60 Hz, 20-iteration runs (the D3-7 C1 measurement's settings) miss the settled pair at 32 and 64 sheets and
+  the height at 4 and 64; recorded, not moved. 120 Hz with 10 iterations (the same iterations a second) meets every
+  bound at every count, so the page uses it.
+- All runs finite, no overflow; kinetic energy at 10 s 2e-7 to 1.3e-5 J/kg.
+- Mid-fall, pairs pass closer than r − margin − 1 mm (5.1 mm, the self-collision test's bound) from 16 sheets up;
+  recorded, not bounded; they part again before 8 s.
+- Frame time is wall clock for a 1/60 s frame with a readback every 0.5 s (contacts 3.7k to 95k, 9 to 18 colours).
+  The 60 Hz runs ran beside another agent's GPU test suite, so their times (22 to 121 ms) are not compared.
+- The tallest particle (0.67 to 2.0 m) is far above S × (2r − margin) because the sphere and box prop the sheets up
+  and folds stand; it is recorded only.
+
+## 2026-12-04 — Continuous collision, first slice: fast rigid bodies against fixed boxes, spheres, capsules and hulls (STE-3343 WC-12)
+
+`World.create({ ccd: { minSpeed } })` (opt-in; off by default) gives every dynamic body faster than `minSpeed`
+speculative contacts against fixed bodies: the D2-5 form, `c0x = (gap + margin)/(1 − α)`, so a row pushes only once
+the step closes the gap. Measured on the M4 Max only (Dawn/Metal), branch `ste-3343-wc12-speculative` from `main` at
+`66b31bb`, merged with `main` at `bff294c` (and since at `ba29914`). Code: [`wgsl-ccd.ts`](../src/avbd3d/gpu/wgsl-ccd.ts); tests:
+[`tests-gpu/ccd.gpu.test.ts`](../tests-gpu/ccd.gpu.test.ts) (bounds stated in its header before the first run, with
+the corrections after it) and [`tests/ccd-variant.test.ts`](../tests/ccd-variant.test.ts).
+
+**What it is.**
+- **Mover:** a dynamic box, sail, sphere, capsule or hull moving faster than `minSpeed`. Its sweep is
+  `w = v·dt + g·dt²`; its pad is `|w|` plus `|ω|·r·dt` for turning.
+- **Broadphase:** the pad widens the mover's pair test. The 27-cell walk adds up to 2 more cells along each axis the
+  sweep moves. A longer sweep is capped and reported (`readCounters().ccdReachCapped`).
+- **Contacts:** a pair gets the pad only when the fixed body is not a particle, the pair is not two hulls, and the
+  mover's own box swept along `w` overlaps the fixed body's box (a slab test, no margin).
+  - A round mover (sphere, capsule) is grown by the pad. A box or hull mover grows the fixed shape instead; against
+    a fixed hull, a box mover grows itself.
+  - The points are then moved back to the true surfaces, and open contacts store `c0x/(1 − α)`. Static-friction
+    anchors are not kept for padded contacts.
+- **Default text:** byte-identical. The variants are text rewrites of whatever broadphase and contacts modules the
+  solver already uses. Each anchor must match exactly once, or the rewrite throws. They compile at the first step
+  with `minSpeed > 0` and stay compiled.
+- **Byte-identical, checked after merging `main` at `ba29914`.** Every module of 16 fake-device World scenarios was
+  compared with `main`'s own tree:
+  - The scenarios: rigid and particle Worlds, with and without meshes, heightfields and compounds, on 8 and 9 storage
+    buffers. Where a combination is refused (native hulls with capsules or compounds), both trees refuse it the same
+    way.
+  - Without `ccd`, and with `particleMarginFraction` alone, every module is byte-identical.
+  - With `ccd` alone, every module is identical to this branch before the merge, except the compound geometry
+    module, which `main` changed (#229) and CCD does not touch.
+  - The 59 CCD compositions hash as before the merge (pinned in `tests/ccd-variant.test.ts`).
+
+**Bullets** (sphere r 5 cm, box 10 cm, capsule r 5 cm and half segment 10 cm) at 50, 100 and 200 m/s, dt 1/60,
+three phases, into a fixed wall 2 cm thick:
+- **Without CCD:** every shot passes.
+- **With CCD:** none crosses.
+  - The deepest point is 10.00 mm, the margin. Every impact step ends 10.00 mm in, so no shot is stopped short
+    (the "ghost" error of a speculative contact stopping a body early).
+  - None leaves the wall faster than 0.29 m/s.
+- **Tilted 30° and 60°:** none crosses.
+- **Misses past the wall's edge** (clearances 1, 3 and 10 cm, and a box turned 45°): 0.000° deflection, 100.00% of
+  the speed kept.
+  - The first version padded by the bounding sphere and deflected these. The swept-box slab test fixed that.
+  - Growing a box mover isotropically lost its closing corners, and a tilted box crossed at 30°. Growing the fixed
+    shape fixed that.
+- **Small fixed plates in the grid** (0.3 m × 2 cm), struck at 10, 20 and 50 m/s: none crosses. Scratch runs
+  stopped 100 m/s as well. Without CCD the plates are crossed.
+- **After the impact:**
+  - 7 of 9 box shots and 1 capsule shot creep down the wall at 2.7-7.6 cm/s instead of falling.
+  - This is the solver's existing wall friction after a firm push, not CCD. The same box pushed into the wall at
+    3 m/s without CCD creeps at 4.9 cm/s.
+  - The test accepts "on the floor or still descending ≥ 2 cm in the last second". The changed bounds are in its
+    header.
+
+**The 4,096-box pour** (STE-3702's: boxes of 0.12-0.2 m into a closed room of six fixed boxes):
+
+| dt | without CCD | with CCD |
+|---|---|---|
+| 1/60 | 100-109 lost | 0-2 lost (the test's run: 0; bound 4) |
+| 1/120 | — | 0 lost |
+
+The losses with CCD sink slowly (1.4 m/s) through a wall they rest on. That is deep-contact recovery (STE-3702), not
+a missed sweep.
+
+**Hull plates dropped onto a floor:** CCD reduces the losses but does not end them. A 1 m floor at 10 m/s loses 17
+without CCD and 6 with it.
+- Tilted plates are still lost because they rotate within the step. One rim facet is the incident face, and the plate
+  turns about `v/R` ≈ 1.4 rad a step.
+- Rotation is not swept beyond the `|ω|·r·dt` pad.
+
+**The tablecloth** (16 tables, fast pull, 3 s, `scripts/tablecloth.ts` scene with `ccd: { minSpeed: 2 }`):
+
+| | without CCD | with CCD |
+|---|---|---|
+| props through the floor | 4 | 1 |
+| props ever more than 12 mm into the floor | 26 | 15 |
+
+The remaining sinkers are cups and bowls spinning at 50-110 rad/s and sinking at 1-2 m/s while their contacts are
+detected. That is contact stability (STE-3702), not a CCD miss. So "the flung props no longer pass through the
+floor" is not met.
+
+**CCD forced on everywhere.**
+- **Every World GPU test**, with `ccd: { minSpeed: 2 }` injected into each `World.create` in scratch copies (not
+  committed): 361 of 375 passed. The 14 failures:
+  - 7 are SDF tests: CCD refuses a collision backend by design.
+  - 2 are spec-equals-calls comparisons: an artifact of the injection.
+  - **Contact events "how hard":** 0.43 instead of 5 N·s. The begin event comes one step early, from the speculative
+    manifold, carrying a partial impulse. Events count any manifold as touching (`src/lib/contacts.ts`).
+  - **V groove:** the box-groove twin rests 6 mm higher, at a single face's margin depth.
+  - **Capsule ragdolls on stairs:** 2.59% still moving, against a 2% bound. The body-frame-inertia ragdoll variant
+    improved instead.
+  - **World sleep spinners:** the 1,000-body pile never sleeps at `minSpeed` 2, because two spheres keep spinning at
+    0.7 rad/s (the cap is 0.5). This is chaotic divergence: at `minSpeed` 5, and with CCD off, the pile sleeps by
+    step 1,200.
+  - The ragdoll pile, resting stacks, pyramids on terrain and every capsule, hull, mesh and heightfield test held
+    their bounds.
+- **Reference scenes through `GpuSolver3D` with `ccdMinSpeed` 2** (300 frames; two runs with CCD off are
+  bit-identical to each other):
+  - Stack, Stack Ratio, Rope and Heavy Rope: bit-identical to off. No body is fast near a fixed one.
+  - Pyramid: top brick at 7.5507 against 7.5505, fastest 0.035 m/s, 0 clashes, inside its bounds (7.523 ± 0.05,
+    under 0.1 m/s).
+  - Ground, Dynamic Friction and Static Friction: within 1e-3, apart from 4.7e-2 at `minSpeed` 0.5 for Static
+    Friction.
+  - Bridge, Breakable and Soft Body diverge (the bridge's top body ends 0.26 m lower). In these scenes bodies are
+    dropped faster than 2 m/s onto fixed bodies, and the earlier landing then grows through a chaotic scene.
+
+**Cost** (`scripts/ccd-cost.ts`, `minSpeed` 2; on and off Worlds of the same scene, interleaved batches of 30 steps,
+median ms per step and min–max of the batch means):
+
+| scene | off | ccd | ratio |
+|---|---|---|---|
+| pile of 10,000 boxes, settled (sleep-world's pile, no sleep) | 1.697 (1.352–1.926) | 1.834 (1.631–1.954) | 1.081 |
+| the same, the earlier run | 1.775 (1.352–1.816) | 1.872 (1.650–1.947) | 1.055 |
+| mesh pour, falling (from step 30) | 5.696 (5.247–5.711) | 5.765 (5.626–5.882) | 1.012 |
+| mesh pour, settled (after 900 steps) | 5.408 (5.394–5.649) | 5.502 (5.473–5.686) | 1.017 |
+
+- **Where the cost is.** Manifold and contact counts are within 0.5% of off, and no sweep capped its reach. With no
+  fast body in the settled pile, the 5-8% is the variant's per-pair speed test and the larger kernels.
+  - The mesh pour (4,096 boxes and hulls in a room of 10,800 triangles, WC-6's scene) pays 1-2%. Its time is in
+    `geometryContacts`, which this slice does not change.
+- **How clean the runs are.** The rows are from the only stretches with no other GPU or test process on the machine,
+  checked every 5 s.
+  - The script's later rows (the box room) and two repeats overlapped other sessions' test runs, at 2-15× the times,
+    and are discarded.
+  - So the box room's cost and the run-to-run spread are not measured. The M1 and GTX 1080 are not measured either.
+
+**Which `minSpeed`.** Measured after merging `main` at `ba29914`.
+- **Where tunnelling starts.** 10 cm bodies (sphere r 5 cm, box, capsule r 5 cm and half segment 10 cm) were shot at
+  a 2 cm wall at 3-15 m/s, five phases each:
+
+  | dt | without CCD | `minSpeed` 5 | `minSpeed` 10 |
+  |---|---|---|---|
+  | 1/60 | first pass at 5 m/s (1 of 5); 4 of 5 at 12-15 m/s | none | passes as off at 5-8 m/s; none from 10 m/s |
+  | 1/120 | first pass at 10 m/s (1 of 5); 3 of 5 at 15 m/s | none | none |
+
+  Every kind gives the same counts. So tunnelling starts at a sweep of about 8 cm a step here, against 12 cm of body
+  plus wall.
+- **The two cases that failed with CCD forced on at 2:**
+
+  | `minSpeed` | capsule ragdolls on stairs (bounds: 2% moving, fastest < 10 m/s) | 1,000-body showcase pile, 99% asleep (bound: by step 2,400) |
+  |---|---|---|
+  | off | 0.91%, 2.16 m/s | step 1,090 |
+  | 2 | 2.59%, 6.53 m/s (fails) | never (fails) |
+  | 3 | 1.82%, 11.03 m/s (fails) | step 1,370 |
+  | 5 | 0.91%, 2.16 m/s: bit-identical to off | step 1,050 |
+  | 8 | as at 5 | step 1,050 |
+
+- **Recommendation: 5 m/s at dt 1/60, scaled as about 0.08 m/dt** (10 m/s at 1/120). It stops every shot measured
+  here from the speed where tunnelling starts, and it leaves both scenes inside their bounds, the ragdolls
+  bit-identical to off.
+  - Below it, ordinary falls and tumbles (a ragdoll limb on a stair at 2-3 m/s) get speculative contacts. They land
+    a step earlier and differently, and chaotic scenes diverge.
+  - Thinner bodies or walls tunnel at lower speeds and need a lower value, with those changes.
+- **The option stays off by default**, because the forced-on results above are behaviour changes, not only cost.
+
+**Not covered by this slice** (WORLD_COLLIDERS_DESIGN progress note "WC-12"):
+- static meshes and heightfields: no swept geometry query yet (WC-13);
+- two dynamic bodies;
+- hull against hull;
+- tunnelling driven by rotation (long thin or flat bodies turning through a surface within a step);
+- particles (D2-5 covers them).
+
+## 2026-12-04 — Running capes inside 3%: 24 particle iterations do it (2.68%) at +80% step time; a final projection and a faster limit ramp do not (STE-3653, §7 row 3)
+
+Source: branch `ste-3653-running-capes` from `main` at `4341df1`. Measured with `scripts/running-capes.ts`
+(`docs/measurements/running-capes-2026-12-04.json`) on Dawn (`apple · metal-3`), M4 Max; nothing here is for the M1
+or the GTX 1080. Numbers and cost only: nothing was built. The particle-only iterations, the projection and the ramp
+were run with a local patch, kept as `docs/measurements/running-capes-2026-12-04.patch` and reverted; uniform
+iterations run on main, and main without the patch reproduced the base and 22/24-iteration rows to the last digit.
+
+The crowd: 16 garment figures running (dt 1/120, the page's settings), posed and read every step for 2 s; the largest
+cape edge strain after the first second (the entry "Cloth tethers": 7.02% at 10 iterations, one forearm-struck edge).
+Bound stated before running: the cape peak after the first second ≤ 3%, with pins within 1e-6 m and no particle
+centre inside a proxy. Step time: 64 running figures, 60 frames after 60, unread, the fastest of 2 worlds; two runs,
+each after checking that no GPU test, bench or script was running.
+
+| Candidate | Capes after 1 s (steps over 3% of 120) | Skirts after 1 s | ms/step, 64 running (2 runs) |
+|---|---|---|---|
+| 10 iterations (the page) | 7.02% (83) | 4.35% | 3.48, 3.52 |
+| 16 iterations | 4.46% (9) | 5.07% | 5.08, 5.11 |
+| 20 iterations | 3.02% (1) | 3.23% | 6.24, 6.27 |
+| 22 iterations | 3.01% (1) | 4.20% | — |
+| **24 iterations** | **2.68% (0)** | 4.03% | 7.36, 8.13 |
+| Particle primal 20, rigid 10 (patch) | 3.02% (1) | 3.23% | 6.12, 5.48 |
+| **Particle primal 24, rigid 10 (patch)** | **2.68% (0)** | 4.03% | 6.30, 6.29 |
+| Projection after the solve, 4 passes (patch) | 4.88% (66) | 3.26% | 4.29, 4.92 |
+| Projection, 16 passes (patch) | 4.65% (63) | 2.93% | 6.55, 6.52 |
+| Limit ramp 300·β / 1000·β (100 today; patch) | 7.67% / 8.40% | 4.16% / 6.24% | — |
+| Limit ramp 10000·β (patch) | 53.58% (120); 955 samples inside a proxy | 15.68% | — |
+
+- **Only iterations reach 3%, and only from 24.** 20 and 22 stop at 3.02% and 3.01% (one step over). Particle-only
+  iterations give the same strain as uniform ones, to the last digit at 14, 16, 20, 22 and 24 (the props' rigid
+  primal does not touch the capes), and cost less: 24 particle iterations at 6.3 ms against 7.4–8.1 ms for 24 uniform
+  (+80% over the page's 3.5 ms, against +111–131%). That is the cheapest way measured, and it needs an opt-in split
+  of the iteration count (not built; the patch's loop runs the rigid primal for `iterations` and the particle primal
+  and dual for the larger count).
+- **The projection plateaus at 4.3–4.9%.** Four passes cost +23–41% and lower the median (3.07%, against 3.31%) but
+  not the peak, and 16 passes do no better than 8. The peak edge is one a forearm proxy is pushing into: the
+  projection moves its particles back toward each other (ignoring contacts), and the contact pushes them out again on
+  the next step. The patch's projection is Jacobi within a particle's own edges (averaged), Gauss–Seidel across
+  colours, before the velocities are taken, so it also damps.
+- **A faster ramp makes it worse.** 300·β and 1000·β raise the peak (7.67%, 8.40%) and the skirts (6.24%); 10000·β
+  diverges. The ramp raised everywhere is the upper bound of raising it on proxy-contact edges only, so that
+  variant was not built.
+- **The skirts stay outside 3% everywhere** except 16 projection passes (2.93%): 3.2–5.7% with iterations, not
+  monotonic. Only the capes were the question; the skirts' bound would need its own look.
+- Every row kept the pins within 6.9e-7 m and had no contact overflow. Particle centres inside a proxy: none, except
+  at 12 iterations (7 samples, deepest 1.72 cm past resting contact) and the diverging ramp; elsewhere the deepest was
+  0.55–1.26 cm (1.21 cm at the base).
+
+## 2026-12-04 — Compounds keep their 4 deepest part pairs: dropped pairs at rest within 15 mm up to 2,000 compounds; at 10,000 interlocked jacks still 43 mm (STE-3343 WC-10 slice 5)
+
+Measured on the M4 Max (Dawn through the `webgpu` package, Node 25), `main` at `b6cc865` plus
+`ste-wc10-compound-deepest`, no other GPU work before or after each run (`pgrep`). No M1 or GTX 1080 claim.
+Acceptance was stated before running (by the lead): the worst dropped part pair at rest on the page scene at 1,000,
+2,000 and 10,000 (slice 4 estimated 2.1 mm, about 0 and 49.1 mm), the single-step reference diffs for the L and the
+dumbbell unchanged, the 1,000-compound pile and the compound-mesh tests inside their bounds.
+
+**The change.** `compoundContacts` (`wgsl-compound.ts`) stages at most `GEOMETRY_SLOTS` = 4 manifolds a compound
+pair as before, now the deepest: each touching part pair's depth is its deepest point along the normal (n·(xA − xB));
+the thread keeps its 4 staged slots and depths in registers, and a deeper part pair past the budget overwrites the
+shallowest kept slot in place (ties keep the earlier). Every part pair was already collided, so no narrowphase work
+and no memory is added. A replaced slot's key is new, which costs that manifold's warm start, never a wrong contact.
+Compound modules only: every non-compound module is the text it was (the SHA-256 pins pass unchanged; no compound
+text is pinned).
+
+**Acceptance.**
+- Seeded single steps (`tests-gpu/compounds.gpu.test.ts`): the output on `main` and on this branch is identical line
+  for line (L and dumbbell at rest and in impact: worst point 1.02e-8 to 6.21e-8 m, poses within 8.76e-8); none of
+  those scenes has more than 4 touching part pairs.
+- The 1,000-compound pile: 4 above 2 cm/s, fastest 3.1 cm/s, lowest centre 0.0898 m. Compound meshes, compound
+  drawing and the page test pass (page test: lost 1 of 2,000 and 2 of 10,000; bound 1 in 1,000).
+- Step time, `main` and this branch interleaved at 10,000 (5 s, 30 settled blocks): settled 6.42 and 6.44 ms on `main`,
+  6.27 and 6.31 here; pour 5.95 / 5.93 against 6.16 / 5.99. No measurable cost. (A first run here read 9.98 ms
+  settled with nothing else on the GPU; the interleaved runs did not repeat it.)
+
+**Dropped part pairs at rest (10 s)**, measured as slice 4 did (reference narrowphase in f64 on the read poses, depth
+past the 1 cm margin; the GPU keeps the 4 deepest in f32 from step-start poses, so a pair near a tie can differ):
+
+| compounds | pairs over 4 | dropped | deepest dropped (slice 4 → now; estimate) | dropped over 2 cm (slice 4 → now) | kept: 90th / deepest |
+|---|---|---|---|---|---|
+| 1,000 | 8 of 268 (3.0 %) | 14 | 77.6 → 15.4 mm (2.1) | 10 → 0 | 0.3 / 45.0 mm |
+| 2,000 | 6 of 568 (1.1 %) | 8 | 54.9 → -4.6 mm (≈ 0) | 2 → 0 | 0.2 / 80.7 mm |
+| 10,000 | 229 of 4,876 (4.7 %) | 1,087 (jack-jack 1,012) | 127.6 → 43.0 mm (49.1) | 179 → 219 | 0.2 / 84.9 mm |
+
+Up to 2,000 the dropped pairs are shallow (2,000: all clear of contact). At 10,000 the worst fell by two thirds, but
+the jacks settle more interlocked than before: more pairs pass 4 (229 against 177; 58 with more than 8 touching part
+pairs, up to 27) and more dropped part pairs sit over 2 cm in (219 against 179). On these poses, keeping the first 4
+(the old rule) would drop pairs to 43.4 mm and 248 over 2 cm; keeping the 8 deepest, 42.1 mm and 129 over 2 cm. So
+8 slots would not remove the jack residual either.
+
+**The 10,000 residual, not built.** Two jacks interlocked touch through up to 27 part pairs (arms and end balls,
+each 1-2 points), and the solver resolves 4 a step. What would remove it:
+- **8 slots for compound pairs only**: one constant and 8 more registers; up to 4 more manifolds for the about 5 % of
+  compound pairs over 4 (at 10,000 about 900, 2 % of the 46,784 grown). Estimated above: deepest 42 mm, 129 over 2 cm.
+  Not enough.
+- **A per-pair budget by depth** (stage every part pair deeper than the budget's threshold, up to the 27 seen): a
+  first pass over the part pairs to find the threshold (twice the narrowphase for pairs over 4 only), or one manifold
+  a part pair with no cap (about 5,000 more manifolds at 10,000, 10 %). Removes it at that cost.
+- **Packing:** jacks' part pairs give 1-2 points each and a manifold holds 8, so part pairs whose normals agree within
+  the merge angle could share a manifold (as the mesh path merges triangles): 32 points in the same 4 manifolds, no
+  more storage. emitStaged's compound variant finds a predecessor by the first key's child pair, so it would need
+  per-point predecessors; the largest change of the three.
+The page states the residual; nothing here is built.
+
+## 2026-12-04 — A particle contact margin: rigid bodies sit on cloth instead of half a radius into it; 0.1 of the radius meets the one-prop bound for the plate, not for smaller, heavier bases (STE-3723)
+
+Source: branch `ste-3723-particle-margin` from `main` at `3bea34a`. The option: `WorldOptions.particleMarginFraction`
+(docs/API.md "Particle contact margin"), a particle–rigid pair's margin capped at a fraction of the particle's radius,
+compiled only when set. Measured with `scripts/one-prop.ts` (`fraction`, `fmech`, `fscene`) and
+`scripts/particle-margin.ts` (`rest`, `sweep`, `crowds`), every step read where it matters, on Dawn
+(`apple · metal-3`), M4 Max; record `docs/measurements/particle-margin-2026-12-04.json`. Other agents' GPU suites were
+running during these runs; nothing here is a timing. Nothing here is for the M1 or the GTX 1080.
+
+Bounds stated before running (the ticket's and the lead's): one prop, zero friction, slow pull, carried at under 10% of
+the cloth's speed; particles at rest move no faster than without (fastest and RMS within 10% or 1 mm/s), none through a
+surface; no speculative sweep crosses more than without; the cape and garment crowds keep their tests' bounds.
+
+- **The fraction against the carry** (one prop on the tablecloth's cloth, every coefficient 0, a 0.5 m/s pull, the
+  library's tethers; the base's depth below the particles' tops, and the prop's mean speed while the cloth is under it
+  over the cloth's):
+
+  | Fraction (resting overlap, 1 cm particles) | Plate | Cup | Bowl | Box |
+  |---|---|---|---|---|
+  | off (the 1 cm margin) | 4.7 mm, 96% | 4.9 mm, 82% | 4.8 mm, 83% | 4.8 mm, 96% |
+  | 0.5 (5 mm) | 2.4 mm, 20% | 2.6 mm, 43% | 2.6 mm, 37% | 2.6 mm, 29% |
+  | 0.2 (2 mm) | 1.0 mm, 10% | 1.3 mm, 26% | 1.2 mm, 19% | 1.2 mm, 20% |
+  | **0.1 (1 mm)** | **0.6 mm, 4%** | 0.8 mm, 17% | 0.8 mm, 15% | 0.8 mm, 21% |
+  | 0.05 (0.5 mm) | 0.4 mm, 3% | 0.6 mm, 24% | 0.5 mm, 15% | 0.5 mm, 20% |
+  | 0.02 (0.2 mm) | 0.2 mm, 3% | 0.5 mm, 22% | 0.4 mm, 12% | 0.4 mm, 19% |
+
+  The plate (the reproduction's own prop) meets the bound from 0.1. The cup, bowl and box do not at dt 1/120, and a
+  smaller fraction does not help them. (The table is frictionless too, so a carried prop coasts off it: distance moved
+  is not the measure here.)
+- **What still carries the smaller, heavier bases** (at 0.1): not the sink, which is already 0.5–0.8 mm. More
+  iterations help a little (40: cup 13%, box 8%); a lighter or heavier prop does not track it (×0.25: 18%, 15%; ×4:
+  25%, 22%); a smaller step does (dt 1/480: cup 6%, box 6%, plate 4%). So it is most likely the step's fixed normal at
+  the base's edge, where particles 1 cm round travel 5.6 mm a step at 1/120 (the cloth under the prop at 0.67 m/s).
+  At the 1 cm margin the bed of spheres hid it (dt made no difference there). Not fixed here: a smaller step is
+  the remedy available.
+- **Particles at rest** (`rest`: a 32 × 32 sheet of 1 cm particles dropped on a fixed box and draped on a fixed
+  0.2 m sphere, the last of 3 s). On the box, at 0.1: rests 1.20 mm past touching (9.69 mm without), fastest 0.41 mm/s
+  (0.64), RMS 0.25 mm/s (0.39). On the sphere: fastest 42 mm/s (66), RMS 1.7 mm/s (2.9). None through either
+  surface, nothing non-finite. At 0.05 and 0.02 the sphere's fastest particle reads 107 and 78 mm/s, over the
+  bound: **0.1 is the measured choice** (resting overlap 1 mm for 1 cm particles).
+- **Speculative contacts** (`sweep`: the speculative test's box through a hanging sheet at 6 and 12 m/s, dt 1/60,
+  s = v·dt, worst of 4 phases). None crosses with or without the option, at every fraction. Deepest past touching:
+  1.8 mm at 0.1 (12.9 and 9.1 mm without, the margin). The GPU test checks 12 m/s at 0.1 (it catches 42 crossings
+  with s = 0).
+- **The crowds, option on at 0.1** (`crowds`: the garment crowd test's run, the cape crowd test's 16 walking for
+  4 s, and 4 figures walking and running for 2 s with the page's s; depth from the option's own resting contact,
+  which is 7.5 mm farther out for their 2.5 cm particles). Garment crowd: cape strain 2.44% / 2.22% (2.44% / 2.25%
+  without; bounds 2.7% / 2.5%), skirts 1.72% / 2.40% (1.81% / 2.33%; 2.0% / 2.6%), pins 6.9e-7 m, deepest 0.10 /
+  0.46 mm past rest (−2.20 / 0.50 without; < 5 mm), none inside, no overflow. Cape crowd, 16 walking: deepest
+  2.27 mm (0.18; < 5 mm), none inside, stretch 3.5% (2.7%; < 10%), props pushed 2.73 m (2.73). Walk with s: 0.33 mm
+  (< 5 mm); run with s: 4.33 mm (2.87; < 10 mm). Every bound holds.
+- **The tablecloth scene** (30 props, far edge on the table, 6 m/s, 2 s; props' median distance moved, and how many
+  of 30 moved ≤ 5 cm; "tethers" are the scene's own, 1 N/m with a 2% limit):
+
+  | Combined friction | off | 0.1 | off, tethers | 0.1, tethers |
+  |---|---|---|---|---|
+  | 0 | 36.8 cm, 3 | 12.2 cm, 11 | 37.5 cm, 1 | 36.4 cm, 10 |
+  | 0.15 | 50.3 cm, 0 | 18.5 cm, 7 | 60.0 cm, 1 | 13.9 cm, 9 |
+  | 0.4 | 108.5 cm, 0 | 54.9 cm, 2 | 128.8 cm, 0 | 77.9 cm, 4 |
+
+  The cloth rests 0.51 mm into the table instead of 4.58 mm. The fast pull's median is still far from §7's 5 cm:
+  the start-of-pull kick and friction remain (the previous entry). With tethers at zero friction the median does not
+  move, though the count within 5 cm does (1 → 10).
+- **Not changed:** default Worlds compile exactly what they did (the default fingerprints in
+  `tests/capsule-variant.test.ts` and the other variant tests pass unchanged); particle–particle pairs keep the World
+  margin.
+
+## 2026-12-04 — Compounds page: 2,000 compounds at 4.1 ms a step and 10,000 at 6.0-6.3 on a heightfield; 1 to 4 % of touching compound pairs lose part pairs past 4, and keeping the 4 deepest would cover most (STE-3343 WC-10 slice 4)
+
+Measured on the M4 Max (Dawn through the `webgpu` package, Node 25), `main` at `39786f1` plus
+`ste-wc10-compound-gallery`, with no other GPU work before or after each timed run (`pgrep`). No M1 or GTX 1080
+claim. The page (`examples/compounds.ts`) has not been viewed in a browser; these numbers are its scene run headless
+(`scripts/compound-gallery.ts`, `tests-gpu/compounds-page.gpu.test.ts`).
+
+**The scene.** Chairs (6 parts: seat, back, 4 capsule legs), tables (5 boxes), jacks (3 capsules, 6 spheres) and
+L-blocks (2 boxes), density 500, one compound body each, in a lattice 1.6 m apart over a 257² heightfield 128 m
+across, two layers deep until the lattice is 96 m wide (10,000 are three), dropped together, 10 iterations at 1/60.
+**Readback cadence:** none but the World's own counter read every 10 steps (`ADAPT_EVERY`), which grows contact
+storage; the page reads no poses (the slice-2 entry below said "reads each frame": it is this counter read). Storage
+grew to 4,432 / 8,848 / 46,784 manifolds at 1,000 / 2,000 / 10,000 and every overflowing step was held (18, 18, 15).
+
+| compounds | parts | pour ms/step (median of blocks of 10, a wait each) | settled ms/step (median of 20 blocks, no wait) |
+|---|---|---|---|
+| 1,000 | 4,999 | 3.77 | 3.76 |
+| 2,000 | 9,998 | 4.15 | 4.14 |
+| 10,000 | 49,999 | 6.03 | 6.26 |
+
+**Thin parts through the ground.** The first lattice (thin furniture: 5 cm seat and back, r 2.5 cm chair legs, 6 cm
+table top; 2,000 compounds 4 layers deep) lost 4 chairs of 2,000 with a part 0.27-0.46 m under the ground, at rest.
+A step-by-step trace of one, replayed alone on the terrain from its state at step 29, did the same: landing at 4.6
+m/s and turning at 8.5 rad/s, its back's centre went from 46 mm above the ground to 34 mm under in one step, past
+the 25 mm one-sided thickness of a box part (its smallest half extent, `wgsl-geometry-poly.ts`), and the triangle let
+it go. That is the documented tunnelling limit (no continuous collision against meshes or heightfields yet, WC-13),
+not a compound narrowphase error. Thicker legs alone (r 4 cm) still lost 3 chairs (their 5 cm backs); 10 cm plates,
+8 cm table legs and r 4 cm chair legs lost none of 2,000 but 13-20 of 10,000 at 10 layers (the top fell up to 15 m;
+tables and a jack through the ground). The page keeps the chunky furniture and pours two layers deep; it still loses
+1 of 2,000 (a table leg 0.33 m under) and 3 of 10,000 (a chair leg 0.27 m under, at rest), the same count in five
+runs of the page test: second-layer compounds that fell past the heap's edge to the ground at about 7 m/s (12 cm a
+step against 4-5 cm). The page test's bound, at most 1 in 1,000, was chosen after these exploratory runs.
+
+**Truncation: more than 4 touching part pairs.** A compound pair stages the first 4 touching part pairs (A's parts
+outer, B's inner) and drops the rest (`wgsl-compound.ts` `compoundContacts`, the `STAGED_SLOTS` bit, set at every
+read at every count). Measured from the read poses with the reference narrowphase (`collideChildren`, f64) in the
+GPU's order, depth past the 1 cm collision margin (0 at rest, positive further in), at 10 s:
+
+| compounds | pairs over 4 | part pairs dropped | dropped depth: median / 90th / deepest | over 2 cm | kept depth: 90th / deepest |
+|---|---|---|---|---|---|
+| 1,000 | 8 of 277 (2.9 %) | 17 (chair-jack 9) | 24.1 / 42.5 / 77.6 mm | 10 | 0.3 / 40.8 mm |
+| 2,000 | 8 of 576 (1.4 %) | 12 (chair-L 4, chair-jack 4) | -5.0 / 31.5 / 54.9 mm | 2 | 0.2 / 80.7 mm |
+| 10,000 | 177 of 4,845 (3.7 %) | 681 (jack-jack 611, chair-chair 63) | 5.8 / 35.5 / 127.6 mm | 179 | 0.1 / 176.9 mm |
+
+(At 2 s and 5 s the shares were 0.6-3.4 %.) It is visible: at rest the dropped part pairs sit centimetres in (a ball
+of one jack inside another's arms, a jack through a chair seat) where the kept ones rest at the margin. Of the 177
+pairs over 4 at 10,000, 126 have 5 to 8 touching part pairs and 51 more than 8 (up to 21: two jacks interlocked).
+**Proposed fix, not built: keep the 4 deepest instead of the first 4.** The loop already collides every part pair
+(it only stops staging them), so this adds no narrowphase work and no memory: the thread keeps its 4 staged slots'
+indices and depths (8 registers) and overwrites the shallowest slot in place when a deeper part pair comes. A slot
+replaced mid-loop changes that manifold's key, which costs its warm start, never a wrong contact. Estimated on the
+same poses (static: the poses are the current policy's): the dropped part pairs' deepest falls from 77.6 to 2.1 mm
+at 1,000, 54.9 to -0.1 mm at 2,000 and 127.6 to 49.1 mm at 10,000; over 2 cm from 10 to 0, 2 to 0 and 179 to 34.
+What remains is jack-jack pairs past 8; 8 slots a compound pair (the other proposal) would cover 126 of the 177
+pairs over 4 but not those, and adds up to 4 manifolds a pair to staging and the solver.
+
+**The slice-2 pile test's fastest body** ("a pile of 1,000 compounds … settles", bound `fastest < 0.5` m/s at 20 s;
+once 0.57 in a cut-off run). Thirty runs, all passing: 10 on a quiet GPU, 10 beside a looping
+`tests-gpu/terrain.gpu.test.ts` and 10 beside another worktree's GPU suite (7-16 processes). Fastest body, m/s:
+quiet 0.012, 0.015, 0.022, 0.024, 0.028, 0.042, 0.051, 0.124, 0.158, 0.259; beside the terrain test 0.014, 0.016,
+0.020, 0.022, 0.025, 0.047, 0.053, 0.060, 0.134, 0.212; beside the suite 0.013, 0.016, 0.020, 0.025, 0.026, 0.036,
+0.051, 0.061, 0.120, 0.325. Load makes no visible difference (the steps and reads are the same; only the order of GPU
+atomics differs). The median is about 0.03 m/s, 3 of 30 exceed 0.2, and 1 of about 38 runs seen so far exceeded 0.5:
+the maximum over 1,000 bodies is the tail of a long-tailed distribution (one body still rolling), so the bound fails
+about 1 run in 40 with no code change and is not an honest gate. Bodies above 2 cm/s: at most 9 in the 30 runs
+(bound 20). The bound is unchanged here; the replacement proposed is to drop the maximum and keep the moving count.
+
+## 2026-12-04 — World snapshots, slice 4: forces, moveTo, body pools, sensors and contact reporting resume bit-identically, events included; 36.9 ms to save and 118 ms to restore at 100,000 bodies on a quiet GPU (STE-3347)
+
+Source: branch `ste-3347-snapshot-refusals` (stacked on slice 3 at `24a1f39`). Measured with
+`tests-gpu/world-snapshot.gpu.test.ts` and `tools/snapshot-measure.ts` on Dawn (`apple · metal-3`),
+M4 Max. Nothing here is for the M1 or the GTX 1080.
+
+- Scene: a sensor gate reporting contacts, a platform moved by `moveTo`, boxes with a standing force,
+  and either a body pool (fixed storage) or sleep (adaptive storage). Saved at step 61 with an
+  impulse and a `moveTo` queued (and, with the pool, a reporting box just removed). Then 300 more
+  steps with leases, a release, impulses, a move and `clearForces`.
+  - Every section is bit-identical, including the append-ordered ones and the four contact-watch
+    sections.
+  - The contact events after the save match as sorted lists: 16 with the pool and 21 with sleep,
+    including the sensor's events and the removed box's end event.
+- Mutation checks: leaving out the restored forces, the impulses, the queued move or the watch's
+  buffers fails the test. Leaving out the watch's set parity fails it only through the saved parity
+  (the events still matched: a scene at rest has the same pairs in both sets).
+- A first version diverged after the save. The cause was the test, not the snapshot: with no
+  readbacks, `Body.position` (an impulse's point) read the build-time pose in the saved World and
+  the restored pose in the rebuilt one. With a readback every step, both read the current pose.
+  A restore updates what bodies read, as a readback of every body would.
+- Quiet-GPU timing (first run with no other node test or bench job running), medians of 5 saves and
+  3 restores:
+  - 10,000 bodies: 9.6 MiB, save 4.2 ms, restore 12.1 ms (fingerprint 1.5).
+  - 100,000 bodies: 94.6 MiB, save 36.9 ms, restore 118 ms (fingerprint 21.7).
+
+  The busy-machine figures from slices 1 and 2 were 7.0 / 12.6 ms and 45.7 / 127 ms.
+- Still refused: SDF collisions (they need the bridge's pairs, warm-start and event buffers, and the
+  fields by hash), a queued wake (the sleep stage's requests are not saved), and an unread replaced
+  contact watch.
+
+## 2026-12-04 — World snapshots, slice 3: compounds on a heightfield resume bit-identically; geometry is kept by hash, not bytes (STE-3347)
+
+Source: branch `ste-3347-snapshot-colliders` (stacked on slice 2 at `fa0b174`, merged with `main` at
+`39786f1`). Measured with `tests-gpu/world-snapshot.gpu.test.ts` on Dawn (`apple · metal-3`), M4 Max.
+Sizes and bit comparisons are exact. Nothing here is for the M1 or the GTX 1080.
+
+- Scene: a 17 × 17 heightfield, a static 8 × 8 grid mesh, 18 compounds (three shapes) and 6 boxes,
+  with sleep; 26 bodies. Saved at step 90, then 600 more steps in the saved World and in a rebuilt,
+  restored one: every non-append-ordered section bit-identical.
+- Snapshot sections 186,796 bytes. The geometry region they refer to (hull, mesh, heightfield and
+  compound records) is 9,536 bytes, kept as a length and a 64-bit hash.
+- Decision: by reference. Only the host writes the geometry buffer (at adds), so a World rebuilt by
+  the same code holds the same bytes. A cooked mesh can be megabytes, and embedding would copy it
+  into every snapshot. Restore hashes the rebuilt World's region first.
+- Check: the same terrain with one interior height raised 0.01 m keeps its bounds, so its body records
+  and structure fingerprint are unchanged. Restore refuses it by the geometry hash, before any write.
+- The geometry staging capacity (adaptive storage grows it) is now saved and restored exactly, like the
+  contact capacities.
+
+## 2026-12-04 — World snapshots, slice 2: contact stores saved to their in-use extent (287 → 94.7 MiB at 100,000 bodies); a flag in the wind with three kinds of pin resumes bit-identically (STE-3347)
+
+Source: branch `ste-3347-snapshot-particles` from `main` at `3b31785`. Measured with
+`tools/snapshot-measure.ts` and `tests-gpu/world-snapshot.gpu.test.ts` on Dawn (`apple · metal-3`),
+M4 Max. Other agents' node processes ran at 70–130% CPU throughout, so milliseconds here are not
+quiet-GPU numbers; sizes and bit comparisons are exact. Nothing here is for the M1 or the GTX 1080.
+
+- **Size.** Slice 1 saved the parked store and the contact and manifold buffers whole, at capacity.
+  They are now read only to the counts a step reads them to:
+  - contacts and manifolds to the larger of the current and previous counts, in both parities;
+  - each parked half to its manifold and contact counts.
+
+  The counts come from a first read of the counters and the sleep state. The format records the
+  ranges, so it is version 2, and version 1 is refused.
+
+  | bodies | before | after | after, largest sections |
+  |---|---|---|---|
+  | 10,000 | 28.9 MiB | 9.7 MiB | contacts 2 × 2.4, bodies 1.5 MiB |
+  | 100,000 | 287 MiB | 94.7 MiB | contacts 2 × 24.4, bodies 15.3, sleep state 6.1 MiB |
+
+  The scene is 10-box columns with sleep, 60 steps. The pile with sleep in the tests went from
+  3.2 MB to 256 KB. All slice 1 resume tests stay bit-identical with what was left out zero-filled
+  on restore, which is the evidence that nothing past the counts is read.
+- **Time (busy machine, one run).**
+  - 10,000 bodies: save 7.0 ms, restore 12.6 ms.
+  - 100,000 bodies: save 45.7 ms, restore 127 ms, fingerprint 22 ms.
+  - The extra counters read is in these.
+- **Particles, cloth and targets.**
+  - A 25 × 17 flag in an 8 m/s gusting wind, with aero, bending, damping, a 2% strain limit,
+    tethers and compensated positions. One corner is pinned in the world, one to a target moved
+    every step, one held softly by a target-group member set every step. A sphere drops through it.
+  - Saved at step 120 and run 600 more steps: identical to the byte except the grid's append order.
+  - Mutation check: with the host copy of the target records not restored, the same test fails
+    (bodies, joints and refs differ). That copy is what the next `writeTargets` moves each target
+    from.
+
+## 2026-12-04 — The tablecloth's props move at zero friction because they rest half a radius into the cloth's particles: the 1 cm contact margin, not friction or a contact defect (STE-3653)
+
+Source: branch `ste-3653-one-prop` from `main` at `6a24c43`. Measured with `scripts/one-prop.ts`
+(`docs/measurements/one-prop-2026-12-04.json`), every step read, on Dawn (`apple · metal-3`), M4 Max. Two runs of
+every case: the tethered, slow and whole-scene cases repeated exactly; the two that leave the table without
+tethers did not (bowl 4.54 / 4.77 m, box 1.45 / 1.31 m: chaotic, GPU ordering), and the record holds the second. Nothing here is for the M1 or the GTX 1080.
+
+The question (the entry "A pulled cloth overshoots its grip"): with the cloth's far edge on the table, the 30 props
+still moved a median 0.37 m at zero combined friction. The reproduction: the tablecloth's table and cloth (64 × 64,
+far edge on the table) with **one** prop at the table's centre, the cloth's friction 0 (combined 0). At zero friction
+a horizontal change in the prop's velocity can come only from a contact normal with a horizontal part (or a leak),
+so it is split by where the cloth's far edge is: still beyond the prop, under its footprint, or past it.
+
+**Bound, stated before running:** one prop at zero friction moving ≤ 5 cm at 6 m/s would make the 0.37 m a
+many-prop effect. **Missed:** one prop moves 3–21 cm with tethers at 6 m/s (2.8 cm, the cup, to 21.1 cm, the box at 40
+iterations), and some flip or leave the table (bowl 4.8 m, box 1.3 m without tethers). It is the single prop.
+
+| Candidate (the lead's three, and three more) | Test | Result |
+|---|---|---|
+| (b) The far edge's passage lifting and dropping the prop | Δv_x while the far edge is under the footprint | 0.00 m/s in 20 of 22 cases; the prop drops 1.8 cm onto the table without a kick. Ruled out |
+| A dimple (loaded particles pressed lower) | particle centres under the footprint against 10–30 cm away, after settling | 0.0–0.7 mm. Ruled out |
+| Per-step travel (a stale normal) | dt 1/240, 1/480; pulls of 3 and 1.5 m/s | net Δv_x 0.55–1.11 m/s in every case (0.69 at 1/120, 6 m/s): does not fall. Ruled out |
+| Iterations | 10, 20, 40 | plate 15.5 / 19.8 / 16.4 cm, box 14.2 / 20.7 / 21.1 cm. Ruled out |
+| (c) Friction leaking (the prop's own friction basis) | every coefficient 0 (cloth, prop, table), a slow 0.5 m/s pull; then the particle side's friction rows removed (a local shader edit, reverted) | the props ride the cloth at 60–96% of its speed (v_x 0.44–0.82 against 0.72–0.86 m/s, no lift; 10 and 40 iterations), and still at 82% with no friction rows at all. Not friction |
+| (a) Normals from particles at the prop's base, with the base **sunk into the particles** | the base's lowest point against the particles' tops under it, after 0.5 s settling | 4.7–4.9 mm below them (the particles' radius is 10 mm) for all four kinds; 4.5–4.6 mm at 40 iterations. **The cause** |
+
+- **Mechanism.** `contactMargin` (World default 0.01 m) is the overlap a resting contact settles to, reached over
+  a few steps to seconds (API.md "Contact margin"). The cloth's particles have a 1 cm radius, so a prop settled for
+  0.5 s rests 4.7–4.9 mm (half a radius) into the bed of spheres, and keeps sinking. The particles round its footprint
+  then press on its sides: the bed holds the prop like a marble bed, and pulling the bed drags it through normal
+  forces alone. Slow (0.5 m/s, everything frictionless), every prop rides along at 60–96% of the cloth's speed and is
+  carried off the table. Fast (6 m/s), the same nesting is struck at once: the largest kick mostly comes in the
+  pull's first 3–10 steps, along the pull and **upward** (v_y up to 0.9 m/s), which lifts the prop 1–9 cm and often tilts it.
+  The particles rest the same way on the table (centres 5.5 mm above it, radius 10 mm).
+- **A smaller margin makes the bed shallower and the carry smaller.** At 0.002 the base rests 1.0–1.5 mm into the
+  particles, and slow and frictionless the props ride at 9–21% of the cloth's speed (a box on 5 mm particles at
+  71%). The full scene (30 props, far edge on the table, 6 m/s, 2 s, no tethers):
+
+  | Contact margin | Combined friction 0 | Combined 0.15 |
+  |---|---|---|
+  | 0.01 (default) | median 36.8 cm, 3/30 within 5 cm | median 50.3 cm, 0/30 |
+  | 0.002 | median 21.0 cm, 9/30 | median 15.7 cm, 10/30 |
+
+  The rest at 0.002 is the start-of-pull kick (one prop thrown 12 m). §7 row 2's 5 cm stays out of reach.
+- **Not fixed here: not local.** The margin is World-wide (every contact, rigid and particle), and its effect on tall
+  walls is not re-measured (API.md). The local fix would be a per-pair margin, so that a particle contact rests at
+  a fraction of the particle's radius; that is a change to the collision shaders' contact rows, not an opt-in
+  option on the cloth. Ticket text is in the report. Today a cloth-and-props scene can set
+  `world.solver.params.contactMargin` (0.002 here), at its own risk for stacked rigid bodies.
+
+## 2026-12-04 — Compounds drawn and queried: a snapshot of compounds answers as their parts as separate bodies; BodyMesh puts parts where they were given (STE-3343 WC-10 slice 3b)
+
+Measured on the M4 Max (Dawn through the `webgpu` package, Node 25), `main` at `ed8b277` plus `ste-wc10-compound-draw`.
+No M1 or GTX 1080 claim. Bounds were stated before the first run.
+
+**Queries.** `QuerySnapshot` expands a compound into an entry per part and reuses the box, sphere and capsule kernels,
+so the check is against those kernels on the parts as separate bodies (`tests/query-snapshot-compound.test.ts`, CPU:
+4 seeds, 24 compounds of 1 to 5 random parts and 12 boxes and spheres each, 300 rays, overlaps, sweeps and closest
+points a seed). Every answer matched the split world's, mapped back to the compound, to within 1e-12 m (distances)
+and 1e-9 (points, normals): 524 ray hits on compounds, 182 `raycastAll` lists where a compound was hit through more
+than one part (listed once, at the nearest), 675 overlaps, 482 sweeps, 1,101 closest points (43 inside). The first
+run missed by 1.9e-12 m on a grazing ray at 17 m because the test composed the split poses in another order; the
+test now composes them as the snapshot does (the same numbers), the bound unchanged. Through a real World
+(`tests-gpu/compound-draw.gpu.test.ts`): 96 L-blocks, dumbbells and tables settled for 120 steps, 400 rays down onto
+them, the snapshot against `World.raycast` on the GPU: the same body every time, distances within 3.0e-5 m (bound
+1e-4 m: f32 poses and ray maths), 210 of the 400 on compounds, each with its part as `subshape`.
+
+**Drawing.** BodyMesh's instance data for an L, a five-box table and a dumbbell placed as the vertex shader places a
+vertex (mirrored in f64; the shader is not run, nothing was drawn or viewed): box corners, sphere centres and radii
+and capsule ends within 2.0e-8 m of where `addCompound` was given the parts (bound 1e-5 m). The box mesh needed 8
+instances in a World of `maxBodies` 4, and grew.
+
+## 2026-12-04 — World save and restore, slice 1: 600 resumed steps bit-identical on the same device given the same awaits; 287 MiB, 73 ms to save and 172 ms to restore at 100,000 bodies (STE-3347)
+
+Source: branch `ste-3347-world-save` from `main` at `bff294c`, merged with `6a24c43`. Measured with
+`tests-gpu/world-snapshot.gpu.test.ts` and `tools/snapshot-measure.ts` on Dawn (`apple · metal-3`), M4 Max.
+The GPU was not quiet: other agents' node processes ran at about 100% CPU during every run, so the
+milliseconds are upper-side and noisy (save at 100,000 ranged 57 to 90 ms in one run, 124 to 180 in an
+earlier one); sizes and the bit comparisons are exact. Nothing here is for the M1 or the GTX 1080.
+
+What was built: `world.save()` and `world.restore(snapshot)` into a World rebuilt by the same build code
+(docs/API.md "Save and restore"). Bounds were stated before running: after 600 steps past the save,
+every snapshot section identical to the byte, except those atomic appends fill, and the World's and
+solver's CPU state equal.
+
+| scene (saved at, then 600 steps) | resumed vs uninterrupted |
+|---|---|
+| 45 boxes in 9 columns with sleep, all asleep at 300; one woken at +30, one kicked at +60 | identical: bodies, joints, joint info, colours, counters, sleep state, statics, CPU state |
+| ragdoll pile, 12 ragdolls (152 bodies, 120 hinge and swing-twist joints), saved mid-drop at 90 | identical, as above |
+| 5-link chain, joints break past 25 N pull: 1 broken at the save (step 60), 5 by the end | identical; the same joints broken in both |
+| control: the pile twice, no restore | differs only in pairs, grid, adjacency, contacts, manifolds, the manifold hash and the parked store |
+
+- **The append-ordered sections.** Their records are written by atomic appends, so their order
+  differs between any two runs (the control); steps sort what they read (Stage 8o), so results do
+  not. The tests exempt exactly those sections; bodies and joints after 600 chaotic steps are the
+  result check.
+- **What it took to be exact:**
+  - waiting for the World's readbacks in flight before saving, and draining after every step in
+    both runs of a comparison. A counters or sleep read landing a step later changes adaptation and
+    sleep from then on, as in any two runs;
+  - restoring the contact, pair, manifold and parked capacities exactly, not at least;
+  - restoring the solver's free joint slots, so a later joint takes the same slot;
+  - saving the statics the next step would upload. A released joint's no-collide entry changes the
+    table; it is uploaded at the next step;
+  - growing the restored statics buffer to the saved size, since it only grows;
+  - keeping `-0` through JSON (`params.up` is `[-0, 1, -0]` for gravity along −y). A test failed
+    on that until the encoding wrote it as `{"$number": "-0"}`.
+- **Size and time:**
+
+  | bodies | encoded | save | restore | fingerprint (in restore) | encode / decode |
+  |---|---|---|---|---|---|
+  | 10,000 | 28.9 MiB | 8.5 ms | 15.9 ms | 2.2 ms | 2.1 / 1.1 ms |
+  | 100,000 | 287 MiB | 72.8 ms | 171.5 ms | 23.3 ms | 29.4 / 8.2 ms |
+
+  - The rows are medians of 5 saves and of 3 restores.
+  - The restore column counts a World already built and flushed; building it and its first flush
+    are not counted.
+  - The parked store (48%) and the two contact buffers (34%) dominate. Sections are whole buffers
+    at capacity, not compacted to what is in use.
+  - A first version of the fingerprint built a string per body and took 219 ms at 100,000; hashing
+    each body's numbers as words takes 23 ms.
+- **Not covered by slice 1, refused by name:** particles, cloth, targets, static meshes, heightfields,
+  compounds, SDF, contact reporting, sensors, pools, forces, moves in progress, queued wakes.
+
+## 2026-12-04 — Cloth tethers (`addCloth({ tethers })`): the pulled sheet, the flag's release and the crowds' start-up strain fall; the running garment crowd's 7.02% does not, since a forearm stretches the cape locally (STE-3653)
+
+Source: branch `ste-3653-cloth-tethers` from `main` at `4896831`. Measured with `scripts/cloth-tethers.ts`
+(`docs/measurements/cloth-tethers-2026-12-04.json`) and `tests-gpu/cloth-tethers.gpu.test.ts`, every value read
+after every step, on Dawn (`apple · metal-3`), M4 Max. Other agents' GPU tests and a long `wake-spike.ts` script
+shared the machine (recorded in the JSON); the strain values are deterministic and repeated exactly in every
+run, and the step times could not be measured without them (below). Nothing here is for the M1 or the GTX 1080.
+
+What was built: `addCloth({ tethers })`, opt-in (a World without it is byte-identical, the fake-device log
+pinned on main). Each particle that is not an anchor gets a distance constraint to its nearest anchor along the
+edges (`perParticle`, default 1), at a negligible stiffness (`TETHER_STIFFNESS`, 1e-3 N/m) with a strain limit
+(default the cloth's `strainLimit`, else 2%): a one-sided pull only past (1 + ε) times its rest. The anchors are
+the pinned particles or listed vertices (the garments are pinned through a binding made after the cloth). No
+solver change: it is `addDistanceConstraints` with `strainLimit`.
+
+| Case (10 iterations unless stated; strain = largest edge strain) | No tethers | Tethers, geodesic, 1 a particle | Straight, 1 | Geodesic, 2 |
+|---|---|---|---|---|
+| Pulled strip (64, 6 m/s, 0.5 s): far end's peak speed over the grip's; strain | 2.071×; 51.75% | 1.028×; 2.24% | 1.028×; 2.24% | 1.028×; 2.24% |
+| Pulled sheet (64 × 64, grip column anchors) | 2.093×; 73.90% | 1.195×; 18.92% | 1.195×; 18.92% | 1.214×; 16.58% |
+| Aero flag (20 iterations, limit 2%, 12 m/s): release (1 s); gusts (1–4 s) | 3.83%; 1.39% | 2.25%; 1.23% | 2.34%; 0.85% | 2.26%; 1.44% |
+| Garment crowd running, 16, 2 s: capes, skirts in the first second | 4.66%, 3.54% | 3.73%, 3.30% | 3.73%, 3.30% | 3.54%, 3.32% |
+| — after the first second | **7.02%**, 4.35% | **7.82%**, 5.32% | 7.82%, 5.32% | 8.45%, 4.27% |
+| Garment crowd walking, 16, 4 s: first second; after | 2.44%, 1.81%; 2.62%, 2.33% | 2.10%, 1.81%; 2.12%, 2.43% | the same | 2.10%, 1.82%; 2.14%, 2.15% |
+| Cape crowd running (no strain limit; structural stretch): first second; after | 6.29%; 12.42% | 3.49%; 12.90% | 3.49%; 12.90% | 3.49%; 12.68% |
+| Cape crowd walking: first second; after | 1.72%; 3.66% | 1.72%; 3.66% | the same | the same |
+
+Every crowd row kept its pins within 6.9e-7 m of the skin (7.5e-7 m walking 4 s), no particle centre inside a
+proxy and no contact overflow; the deepest past resting contact running after the first second was 1.21 cm
+without tethers and 0.98 cm with.
+
+- **The running garment crowd stays outside 3%, so tethers are not proposed as the garment default for it.**
+  Read every step, its cape peak after the first second is one edge on a cape's outer column at rows 11–12 of 16
+  (figure 0, step 144), its particles 0.6 and 1.4 cm from the forearm's resting contact: the forearm swinging into
+  the cape's edge stretches it locally, while the cape's distance from its collar stays inside the tethers' 2%,
+  so they are slack there. It is iteration-limited, as the flag's release was: 7.02% / 3.02% / 2.34% at 10 / 20
+  / 40 iterations (with tethers 7.82% / 3.33% / 2.31%; at 20, one step of 120 over 3%; the script's `peak` part). Tethers do lower the time spent over 3% (83 → 62 of the
+  120 steps after the first second, median 3.31% → 3.04%) and every start-up transient. The lever that reaches
+  3% while running is iterations (20: 3.02%), at the cost of the solve; not proposed here.
+- **Why the walking capes drop and the cape crowd's walk does not.** The garments' capes after the first second
+  2.62% → 2.12% (the swing stretches the cape's length past 2%, which the tethers stop); the cape crowd walking
+  never brings a particle 2% past its collar distance, so its tethers never pull (identical to the last digit).
+- **The 1e-3 N/m element, not 1 N/m.** scripts/cloth-pull.ts' hand-made tethers used a 1 N/m element and read
+  better on the sheet (1.113×, 16.35%) than the library's. At equal stiffness they agree (1e-3 N/m: 1.201× and
+  19.28% hand-made, 1.195× and 18.92% library; 1 N/m from the first or the second particle: 1.136× / 1.113×). The
+  1 N/m element is not negligible for the sheet's 0.08 g particles (k dt²/m ≈ 0.87, comparable to their inertia):
+  it is a two-sided spring to the starting distance, which pushes a compressing cloth back. Its help on the sheet
+  is that spring (it would also resist folding), and it costs the strip (1.057× against 1.028×). At 1e-3 N/m,
+  k dt²/m is 9e-4 on the sheet and 3.5e-5 on a 2 g garment particle.
+- **Geodesic rest, chosen by measurement and by what it allows.** The two agree wherever the anchors are a row
+  and the paths run along the grid (strip, sheet, both crowds: identical to the last digit). They differ on the
+  flag, anchored at two corners: the graph path there is up to 1.41 times the straight distance (1.09 on average),
+  so geodesic tethers are slacker; straight reads 2.34% on release and 0.85% in the gusts, geodesic 2.25% and
+  1.23%. Straight is exact only for a cloth flat at rest: on one curved at rest (a draped cape) the straight
+  distance is shorter than the cloth's, so a straight tether pulls an unstretched cloth flat. Geodesic is never
+  shorter than any distance the unstretched cloth can reach, so it is the default; `rest: 'straight'` is offered
+  for cloth flat at rest.
+- **One anchor a particle.** Two read the same or worse where it matters (running capes 8.45% against 7.82%,
+  flag gusts 1.44% against 1.23%; the sheet's strain 16.58% against 18.92% but its overshoot 1.214× against
+  1.195×), at twice the count. Default 1.
+- **Cost.** Memory: one distance record (160 B) a tether, plus the solver's adjacency for it, which this does not
+  count; one a free particle: the garment crowd's 148 a garment, 1.4 MiB of records at 64 figures, 14.4 MiB at
+  640. Step time **was not measured cleanly**: in four attempts (the last after 60 s with no other GPU work) other
+  agents' GPU test suites ran beside it, and a fifth (later, on `ste-3653-one-prop`) was disturbed by a GPU user the
+  process check does not match (256 figures read 12.4 ms without tethers and 9.6 ms with; kept in the JSON's
+  `disturbedCost`). The fastest of every recorded run (the JSON's
+  `costFastestOfDisturbedRuns`, garment crowd walking, two steps a frame): 64 / 256 / 640 figures 3.29 / 8.19 /
+  20.73 ms without, 3.39 / 10.02 / 22.23 ms with one tether a particle (+3%, +22%, +7%), 3.41 / 9.16 / 23.21 ms with
+  two (+4%, +12%, +12%). The 256 row's one-tether figure is above its two-tether one, so it is noise. An earlier
+  run with only one narrow GPU test beside it (not kept in the record) read +2.4%, +7.3% and +7.3%. A tracking
+  estimate, not a bound: remeasure on a quiet machine before quoting it.
+- **Limits.** A tether's two particles never collide with each other under `selfCollision` (distance pairs are
+  on the no-collide list). Anchors and rests are fixed at `addCloth`. Only the distance from the anchors is held.
+
+## 2026-12-04 — Direct dispatch for Worlds without sleep: 0.90-0.95× up to 34,000 bodies, level at 100,000 (STE-3690)
+
+The lead asked whether a World without sleep should encode as a sleep World now does: the per-colour primal and
+the dual as direct dispatches. Measured against the shipped indirect encoding, through the World and at solver
+level. Branch `ste-3332-wake-direct`. #206's `primalTail` is not in it: it is removed on this branch ("A wake between
+readbacks", below).
+
+**Built:** the solver option `directDual`, and `dispatch.directDual` on the World. It is the direct dual of #206,
+which until now came only with sleep. It is off by default without sleep, so defaults are unchanged.
+
+Three variants, all bit-identical in every run of every scene below: 0 differing body, joint or particle words
+against indirect after the same steps.
+- **indirect:** the shipped default.
+- **direct:** `dispatch: { directPrimal: true }`, the existing opt-in, with the dual still indirect.
+- **direct+dual:** `dispatch: { directPrimal: true, directDual: true }`.
+
+**Through the World** (`scripts/world-dispatch-bench.ts`). Six example scenes as their pages build them:
+- the showcase pile at 1,000, 10,000 and 100,000 bodies (page storage), stepped by `World.step`;
+- 1,000 ragdolls (11,000 bodies), stepped by `World.step`;
+- the cape crowd and the garment crowd at 256 figures (41,000 particles), posed every frame and run by
+  `World.update(1/60)` at their 1/120 step.
+
+Two phases per scene:
+- **Drop:** steps 1-300 from the build, every frame timed to completion and interleaved across variants. The
+  World reads its counters every 10 steps, so this is where contacts grow between readbacks.
+- **Held:** blocks of 10 steps without waiting, interleaved, over 5 rounds of 3 blocks.
+
+Three runs, 08:01-08:10, M4 Max (Dawn/Metal, Node). The GPU was quiet before and after each run. A process
+logger during the third run saw only another session's CPU test runner, and the scripts' own "other GPU work"
+flags matched that (the solver-level flags below were not checked by the logger).
+
+Medians of the 3 runs; ms per step:
+
+| Scene | held: indirect | direct | direct+dual (of indirect) | drop steps 11-120: indirect / direct / direct+dual | dispatches a step, indirect ones |
+|---|---|---|---|---|---|
+| Showcase pile 1k | 0.862 | 0.804 | 0.793 (0.921) | 1.905 / 1.774 / 1.725 | 79: 48 / 8 / 4 |
+| Showcase pile 10k | 1.252 | 1.186 | 1.167 (0.932) | 1.688 / 1.546 / 1.491 | 85: 52 / 8 / 4 |
+| Showcase pile 100k | 6.336 | 6.424 | 6.372 (**1.007**) | 4.981 / 4.984 / 4.866 | 91: 56 / 8 / 4 |
+| Ragdoll pile 1,000 | 2.233 | 2.053 | 1.995 (0.899) | 2.974 / 2.651 / 2.547 | 152: 114 / 14 / 4 |
+| Cape crowd 256 | 6.207 | 5.901 | 5.798 (0.930) | 7.595 / 6.650 / 6.515 | 314: 274 / 14 / 4 |
+| Garment crowd 256 | 8.040 | 7.701 | 7.674 (0.945) | 9.826 / 8.709 / 8.520 | 314: 274 / 14 / 4 |
+
+- **Pile 100k is level, not a win.** direct+dual is 1.006-1.012× in each of the 3 runs, and direct alone
+  1.012-1.016×. That step is GPU-bound: host savings cannot show, and the direct primal launches its readback
+  count with headroom.
+- **Stale counts during growth.** No scene is slower with direct counts in the drop's first two seconds
+  (steps 11-120). The drop's worst steps are dominated by noise. The outliers were 23 ms (pile 1k, direct), 26 ms
+  (pile 10k, direct+dual) and 62 ms (pile 100k, direct+dual). Each fell on a different variant at a different
+  step in each run, while the simulation is the same to the bit, so none of them is a stale count.
+- **Worst drop step,** median of the 3 runs (indirect / direct / direct+dual): pile 1k 8.6 / 6.5 / 3.5; 10k
+  3.0 / 2.5 / 2.8; 100k 12.3 / 11.3 / 13.4; ragdolls 5.1 / 5.9 / 7.4; cape 8.9 / 7.7 / 8.1; garment
+  12.3 / 11.0 / 9.9.
+
+**Solver level** (`scripts/direct-primal-bench.ts --dual`): the bench's own method, with a readback every 10
+steps, not waited for. One run; the three 100k-class cases ran 3 times. Wall ms, then direct+dual of default:
+
+| Case | default | direct | direct+dual |
+|---|---|---|---|
+| Wall smash 2k | 2.554 | 2.201 | 2.159 (0.845) |
+| Chain mail 1.6k | 1.017 | 0.856 | 0.804 (0.791) |
+| Brick ring 9k | 1.510 | 1.473 | 1.458 (0.966) |
+| Brick gables 6.7k | 0.850 | 0.831 | 0.831 (0.978) |
+| Jointed drop 6k | 2.835 | 2.659 | 2.611 (0.921) |
+| Jointed drop 34k (3 runs) | 6.114, 6.486, 6.120 | 5.812, 6.370, 5.899 | 0.951, 0.931, 0.959 |
+| Box columns 100k (3 runs) | 3.126, 3.227, 3.257 | 3.117, 3.239, 3.244 | 0.999, 1.000, 1.003 |
+| Brick ring 110k (3 runs) | 8.801, 9.021, 8.924 | 8.903, 9.022, 9.005 | **1.024, 1.012, 1.016** |
+| Hanging sheet 2.5k | 3.981 | 1.601 | 1.574 (0.395) |
+| Hanging sheet 10k | 4.074 | 2.031 | 1.970 (0.484) |
+| Hanging sheet 40k | 4.793 | 4.413 | 4.230 (0.883) |
+| Draped sheet 10k | 4.036 | 2.187 | 2.138 (0.530) |
+| Loaded sheet 10k + 2.6k boxes | 5.399 | 5.010 | 4.928 (0.913) |
+| Flag 1.5k on a jointed pole | 3.994 | 2.003 | 1.967 (0.492) |
+
+- The direct dual alone (direct+dual against direct) saves 0-0.06 ms a step.
+- Most of the gain is `directPrimal`, which a World without sleep already offers as an opt-in.
+- Brick ring 110k is the one case slower in every run: 1.2-2.4%, GPU-bound (GPU 8.65-8.85 ms default, 8.78-9.37
+  direct+dual).
+
+**What flipping the default for every World would re-record.** The flip was tried in the worktree and reverted:
+`directPrimal` and `directDual` default true in `World.create`, with `GpuSolver3D` unchanged.
+- **GPU suite:** 656/656 pass. No result pin, envelope or GPU-side dispatch count moves.
+- **CPU suite:** 29 tests fail in 17 files. All of them are host-trace checks on fake devices; no result changes.
+  Before the first readback, a World then compiles two more modules and pipelines (`primalDirect` and
+  `dualDirect`, recompiled whenever its solve text changes) and stages a larger counters readback.
+
+The failing tests fall into four groups:
+- **Recorded fingerprints of a World without the option**: re-record the sha or log, keeping the old one in a
+  dated comment.
+  - `tests/world-particles.test.ts`: a World without particles or targets, and with particles and targets but
+    no pins;
+  - `tests/strain-limit.test.ts`: without a strain limit; strainLimit 0 is its absence;
+  - `tests/capsule-variant.test.ts`, `tests/mesh-variant.test.ts`, `tests/heightfield.test.ts` (case 11);
+  - `tests/aero.test.ts`, `tests/bending.test.ts`, `tests/rayleigh-damping.test.ts`,
+    `tests/self-collision.test.ts`, `tests/cloth-strain-limit.test.ts`: addCloth without the option;
+  - `tests/speculative-variant.test.ts` (2 tests);
+  - `tests/sleeping-gpu-host.test.ts`: without sleep, a World does what main did.
+- **Module counts and module-text diffs of a World**: the expected counts and filters gain the direct modules.
+  - `tests/world-hinge.test.ts` (2), `tests/world-swing-twist.test.ts` (3), `tests/strain-limit.test.ts`
+    (compiles the strain-limit modules only at its first limited element);
+  - `tests/stability-variant.test.ts` (2), `tests/position-precision-variant.test.ts` (stability with
+    bending's precision).
+- **A World compared with a default `GpuSolver3D`**: the solver side takes `directPrimal` and `directDual`, or
+  the World takes them off.
+  - `tests/body-frame-inertia-variant.test.ts`; `tests/speculative-variant.test.ts` and
+    `tests/strain-limit.test.ts` (Worlds and solvers).
+- **Statements of the dispatch defaults themselves**: rewritten, not re-recorded.
+  - `tests/world-particles.test.ts`: dispatch options off are their absence; directDual false is its absence;
+  - `tests/sleeping-gpu-host.test.ts`: sleep undefined or false is the World without it; a sleep World is the
+    World without sleep with directPrimal, plus the sleep stage; everything it did without is still done.
+
+So the flip is not only module-text and trace pins: the last two groups restate relations between Worlds and
+solvers. Every change is still to a host trace.
+
+**The four indirect dispatches left** (`narrowphase`, `hashInsert`, `degreeContacts`, `fillContacts`; 7.3 µs host
+each against 1.1 µs direct on this machine). Each kernel runs one thread per item, with a guard reading a count
+the GPU wrote this step:
+- `hashInsert` reads the previous manifolds (`C_PREV_MANIFOLDS`) and `narrowphase` the pairs found this step
+  (`C_PAIRS`), both in `src/avbd3d/gpu/wgsl-collision.ts`. `reuseManifolds` takes `hashInsert`'s place on reuse
+  steps.
+- `degreeContacts` and `fillContacts` read this step's contacts (`topoCount()`, `src/core/wgsl-topology.ts`,
+  shared with 2D).
+
+To go direct, each needs a looping variant (`for id = gid; id < count; id += launched`) appended in its own module,
+as `dualDirect` is, and a workgroup count from the last readback (pairs, manifolds, contacts with headroom).
+- `degreeContacts` and `fillContacts` are small: two 3-line kernels, sized as the dual is.
+- `narrowphase` is not small. Its module is built from many variants (hulls, speculative distances, geometry
+  routing, capsules, reuse), so every variant compiles a second module. A stale count also hurts most here: one
+  thread would test several pairs in turn, the slowest work of the step, and pairs grow fastest in a drop. It
+  would need a floor, like the sleep step's.
+- At best the four save about 25 µs of host time a step (4 × 6.2) and about 8 µs of GPU time (4 × 2).
+  - A mostly-asleep sleep World's host time is 0.24 ms against a GPU time of 0.37 ms: the step is GPU-bound, and
+    the host saving would not show.
+  - Awake Worlds above 10,000 bodies are GPU-bound too.
+  - Only small awake Worlds whose step is about a millisecond (Chain mail 1.6k at 0.80 ms) could gain, at most
+    about 3%.
+
+Recommendation: not worth building now (not built). If anything, `degreeContacts` and `fillContacts` first, as one
+small change.
+
+M4 Max only; not measured on the M1 or GTX 1080, or in a browser.
+
+## 2026-12-04 — A wake between readbacks: direct counts floored at 64 workgroups, the primal tail removed (STE-3332)
+
+The lead asked: what does the step cost on which a large island of a mostly-asleep 100,000-body World wakes, with the
+gated park/unpark passes at their 64-workgroup cap and with it raised? Report the worst step. Branch
+`ste-3332-wake-direct`, from `main` `3d64f44` (#206).
+
+**Method.** `scripts/wake-spike.ts`, solver level: `GpuSolver3D` with `defaultSleep()`, 100,000 unit boxes on a fixed
+ground, `readCounters` and `adapt` every 10 steps (the World's cadence), every step timed to the queue's completion.
+Two ways to wake about n bodies:
+- `drop`: n boxes lie side by side as one carpet (one island), the rest in columns of 5. A box falling from 30 m
+  lands on the carpet at step 143-144, and the GPU wakes the whole island by contact between the host's readbacks.
+  The stale window is steps 141-150.
+- `wake`: all boxes are in columns, and the host calls `wake()` on n of them at step 150. The window is 150-160.
+
+**The cap is not the cause.** With the gated cap raised from 64 to 4,096 workgroups (`direct@4096`), the
+wake step did not change measurably (the cap stays at 64). The cause is the counts the direct passes take from the
+last readback, which was sized for a mostly-asleep World:
+- each direct primal colour and the direct dual launched as few as 1 workgroup, and the island that woke before the
+  next readback ran on them (each kernel loops over its whole colour, so nothing is lost, only time);
+- #206's `primalTail` ran every colour above those the readback saw used in a single workgroup.
+
+A single workgroup cannot be widened: WebGPU has no barrier across workgroups, so colours that must run in turn
+cannot share one dispatch any other way.
+
+**Fix.** With `directPrimal` and sleep, every direct primal colour and the direct dual launch at least
+`DIRECT_FLOOR` = 64 workgroups (`src/avbd3d/gpu/solver.ts`). The primal tail is removed: its module text,
+pipeline and dispatch-count line are gone. Results stay bit-identical: the pose hashes match across all configs
+in every row. The floor is checked by
+`tests-gpu/direct-primal.gpu.test.ts` ("launch at least 64 workgroups after a readback").
+
+**Measured** on an M4 Max (Dawn/Metal, Node), with no other GPU work before or after any run (07:54-07:57).
+`indirect` and this branch's `direct` come from one process; #206 (`3d64f44`, its own worktree) ran right after.
+Each cell is one run; a single worst step is a noisy number.
+
+Worst step after the wake / mean ms over the stale window:
+
+| Mode | n waking (awake after) | indirect | #206 direct | this branch direct |
+|---|---|---|---|---|
+| drop | 1 (2) | 1.70 / 1.40 | 1.19 / 0.98 | 1.24 / 1.05 |
+| drop | 1,000 (1,001) | 7.09 / 4.79 | **11.54 / 8.29** | 6.75 / 4.48 |
+| drop | 50,000 (49,778) | 268.9 / 56.9 | 272.5 / **73.5** | 275.0 / 57.5 |
+| wake | 1 (5: its column) | 2.02 / 1.90 | 1.77 / 1.71 | 1.81 / 1.75 |
+| wake | 1,000 | 3.53 / 2.12 | **9.17** / 2.50 | 2.96 / 1.98 |
+| wake | 50,000 | 35.1 / 6.76 | **243.0 / 25.6** | 37.5 / 7.11 |
+
+- The drop of 50,000 costs about 270 ms in every encoding on the step the carpet lands (step 144). That cost is the
+  island's collision and wake, not the dispatch encoding.
+- Earlier runs of the same session agree: in the drop of 1,000, #206's direct step was 17.8 ms against 13.8 ms
+  indirect. Floors with the tail kept still reached 10.6 / 7.5, and 80.9 ms window in the drop of 50,000; only
+  floors with the tail removed were level with indirect.
+
+**What it costs a mostly-asleep step** (`scripts/sleep-profile.ts`, `SLEEP_OPTIONS='{"directPrimal":true}'`):
+3 runs per configuration, interleaved; medians of the runs' medians; ms/step.
+
+| Case | 10,000 #206 | 10,000 this branch | 100,000 #206 | 100,000 this branch |
+|---|---|---|---|---|
+| 1 awake | 0.355 | 0.389 | 0.587 | 0.623 |
+| 1,000 awake | 0.440 | 0.480 | 0.673 | 0.711 |
+| all asleep, encoded | 0.227 | 0.243 | 0.453 | 0.473 |
+| sleep, nothing allowed | 0.716 | 0.757 | 4.794 | 4.847 |
+
+- The extra +0.035 ms is mostly host time: 20 more direct dispatches, the colours the tail had folded into one
+  (83 → 103 at 10,000; 85 → 105 at 100,000). Host time per step goes 0.214 → 0.241 ms.
+- The cost stays under the indirect sleep World (#206's "before": 1 awake at 0.623 and 0.687 ms) and under the
+  fully awake step (0.813 and 4.59 ms).
+
+M4 Max only; not measured on the M1 or GTX 1080.
+
+## 2026-12-04 — Compounds on meshes and heightfields: a one-part compound takes its body's contacts and path exactly; particles land on compounds as on boxes (STE-3343 WC-10 slice 3)
+
+Measured on the M4 Max (Dawn through the `webgpu` package, Node 25), `main` at `e173375` plus
+`ste-wc10-compound-geometry`, then with `main` at `66b31bb` merged in (#201, #216: see "After merging main" below);
+`tests-gpu/compound-mesh.gpu.test.ts`. No M1 or GTX 1080 claim. The reference has no
+meshes, so a compound part is checked against the body of its shape, whose mesh and heightfield contacts WC-4 to WC-8
+validated.
+
+**One part against the body of its shape** (a box, a capsule and a sphere thrown at 1.9 m/s onto a bumpy mesh of
+3,200 triangles and the heightfield of the same vertices, 180 steps; bounds stated before measuring: contact points
+1e-5 m for the first 3 contact steps, path 1 mm over 3 s): every contact found under `compoundMeshKey(body key, 0)`,
+points and paths **equal** (0 m) for all six. The first run had the box 1.4 mm and the capsule 4.1 mm (mesh) and 10 mm
+(heightfield) apart after 3 s, points exact: at step 22 one contact had warm-started from a different previous
+contact. The box and capsule parts' manifolds did not say the compound was the pair's `a`, so emitStaged took the
+nearest-anchor distance (5 % of the smaller body's smallest side) from the mesh's box, about 0.8 m tall, instead of
+the part's body; the sphere routine already did. With `STAGED_COMPOUND_A` set by all three, all six are exact.
+
+**Folded triangle keys** (`compoundMeshKey` folds a triangle id of 2^17 or more onto 17 bits and sets bit 28). A
+mesh of 524,272 triangles was built so that the cook (BVH leaf order) puts a flat quad's two triangles at ids 262,134
+and 393,205, which fold together; a 0.8 × 0.2 × 0.6 m box lands across both, as a body and as a one-part compound.
+Between steps 9 and 10 the key `…ee3` passed from one triangle's contact to the other's. With emitStaged matching
+folded keys as it matches any key, the compound took that contact's warm start from the other triangle's point:
+the path ended 1.09 mm from the body's after 2 s, with 299 sticking contacts against the body's 262 (a sticking
+anchor pinned at the other triangle's point would be a wrong contact). Folded keys are now matched as nearest
+matching matches, within 5 % of the part's body's smallest side, the nearest: points and path equal the body's (0 m)
+and so does the sticking count. The cost: on a mesh past 2^17 triangles a contact moving more than that in one step
+loses its warm start. In a first construction (the quad at ids 262,150 and 262,151, no repeat) with the box sliding
+at 0.6 m/s, the path ended 0.32 mm from the body's. Below 2^17 triangles keys are the body's own, and nothing
+changes. On a heightfield (at most 1,024 cells a row) triangles 2^17 apart are 64 rows apart, and one part's walk
+stops at 64 triangles, so a repeat cannot happen there.
+
+**After merging main (`66b31bb`: #201's capsule walk by its own box, #216's vertex fallback and identity keys).** Both
+reach compound parts through the templates: the capsule part's filter turns by the part's rotation; the box part
+shares `polyTriangle` (fallback, `polyTriKey`), whose features stay in bits 0-4, beside the part bits and the folded
+flag. Every non-compound module hashes as on `66b31bb` (pins unchanged). Measured:
+- Diagonal capsule parts (2 m, turned 45° in their compound's frame) on 0.2 m cells: 144 triangles in a part's
+  axis-aligned box, no pair past the cap; with the filter taken out of the part's template only (a diagnostic,
+  reverted) the cap bit is set and the test fails.
+- 576 L-blocks on #216's smooth terrain (257², 0.5 m cells, seed 11), #216's bounds: none lost, 99th percentile 0.22
+  cm (heightfield) and 0.17 cm (mesh) past the margin, deepest 0.32 cm, no overflow or truncation. With the poly code
+  as before #216 (a diagnostic, reverted) the same pour also passes (deepest 0.37 cm): L-blocks do not meet #216's
+  failure (two hull vertices as deep, each under the other's triangle) at this seed; that a box part runs #216's code
+  is shown by the one-part box taking the box body's contacts and path exactly (above), post-merge.
+- Folded keys: with #216 a triangle-face point is keyed by the box vertex, so the clip-index coincidence above no longer
+  happens; a pass now comes from a corner crossing between the folded triangles. A box spinning at 3 rad/s on the
+  quad: 2 keys passed, points and path equal the body's (0 m), sticking contacts 396 against 396 (the body's nearest
+  matching makes the same match). The guard's cost, re-measured: a box sliding across the quad at 1.4 m/s (friction
+  0.1) ends 3.5 mm from the body's path, points within 8.2 mm, because a point clipped on the diagonal moves about
+  1.7 cm a step across the box's face and loses its warm start; no key passed in that run.
+
+**Pours** (300 L-blocks, dumbbells and chairs, density 500, three layers dropped from 1.2 to 4 m into a 12 m walled
+square, 6 s, a read every 10 steps), on a fixed box (slice 2's compound–box path: the baseline), the mesh and the
+heightfield; the depth is each part's lowest sampled point below the smooth surface:
+
+| ground | deepest while landing | deepest at 6 s | above 5 cm/s at 6 s | manifolds / contacts | overflow |
+|---|---|---|---|---|---|
+| box (baseline) | 0.169 m | 0.016 m | 3 | 886 / 1,548 | 0 |
+| mesh | 0.128 m | 0.037 m | 0 | 1,136 / 1,877 | 0 |
+| heightfield | 0.152 m | 0.039 m | 2 | 1,150 / 1,957 | 0 |
+
+The bound first written (no part centre more than 5 cm under its flat-ground rest height at any read) failed on the
+mesh (dumbbells 10 to 19 cm in while the upper layers landed). The same pour sank the same on a flat mesh and on a
+fixed box (0.20 m at the 60th step, recovering over seconds), and so did 300 plain spheres and boxes on a box (0.22 m,
+then 2 cm at 6 s): the pile is pressed in by the layers landing on it and climbs out at the solver's stabilisation
+rate. It is not compound or mesh behaviour, so the test was restated before re-measuring: the mesh and heightfield
+pours at most 3 cm deeper than the box's while landing (the triangles cut the smooth hills the depth is measured from
+by up to about 2 cm), at most 5 cm in at the end. `geometryTruncated` reports `STAGED_SLOTS` on all three grounds, the
+box's included: a chair on its side can have more than 4 touching part pairs with another chair (slice 2's limit
+of `GEOMETRY_SLOTS` a body pair).
+
+**Particles** (384 particles of 4.5 cm and 0.05 kg poured onto an L of 20 kg lying on a box, 2 s, against a box of
+the same mass over the L's footprint, poured the same way):
+
+| target | deepest particle | target moved |
+|---|---|---|
+| dynamic box | 0.052 m | 7.0 mm |
+| dynamic L | 0.052 m | 7.0 mm |
+| fixed box, speculative particles (2 cm) | 0.0125 m | 0 |
+| fixed L, speculative particles (2 cm) | 0.0125 m | 0 |
+
+A first bound (1 cm) failed on the dynamic L and the dynamic box alike: particles 1/400 of the body's mass, pressed
+by the layers above, sink some centimetres into any body. The fixed L first let particles 5.4 cm in against the fixed
+box's 1.25 cm: speculative particle contacts (Params.up.w) were detected against a fixed box but not against a fixed
+compound's parts. `compoundContacts` now grows a dynamic particle's sphere by Params.up.w against a fixed compound,
+moves its points back onto the particle and flags the manifold speculative, as the mesh path does; the fixed L then
+matches the fixed box. The test's bound: at most 1 cm deeper and 1 cm further moved than the box.
+
+## 2026-12-04 — Boxes and hulls on smooth terrain: a vertex fallback and identity keys (STE-3343)
+
+What was run: the scale case's lost hull alone (seed 37, body 3973), a sweep of 2,304 irregular hulls and octahedra
+(0.2 and 0.25 m, one per 2.5 m square, dropped 0.6-1.6 m) on a smooth 257² terrain of 0.5 m cells over 128 m as a
+heightfield and as the same triangles as a static mesh (diagnostics at seed 5; the test, `tests-gpu/heightfield-box-hull.gpu.test.ts`
+"smooth terrain", at seed 11, bounds stated before it ran), a per-body trace of the deepest bodies against the f64
+oracle, WC-6's and WC-8's box and hull suites, and the pour step time on a quiet GPU. Lowest vertex depth below the
+surface under it, vertically, less the 1 cm margin, at 10 s. Branch `ste-3343-poly-vertex-fallback` from `main` at
+`4235833`.
+
+- **Two defects, not one.** (1) The gap reported in the entry below: a triangle's face found no point (each
+  triangle's deepest vertex the one under the other) and, on smooth terrain, no active edge to fall back on, so the
+  hull fell through. (2) The deep rests had another cause: triangle-face points were keyed by clip index, so a key
+  moved to another point whenever the incident face changed, and `emitStaged` keeps a stuck contact's anchors by key
+  (static friction). Traced (seed 5, an octahedron of 0.2): key (triangle 16030, 3) was vertex (0.2, 0, 0), stuck;
+  when the downward vertex (0, 0, -0.2) became point 3 it inherited those anchors, so the GPU's contact list held
+  the old vertex twice and the deep one never, and the octahedron sank to 20 cm and stayed (the oracle at that pose:
+  a 20.04 cm contact). With poly contacts not pinning at all (a diagnostic, reverted): nothing lost, deepest 0.29 cm.
+- **The fix, in the shader and its oracle alike** (`polyTriVertices`, `polyTriKey`): (1) a triangle's face with no
+  point and no edge fallback takes the shape's vertices behind its plane and inside its side planes; (2) a
+  triangle-face point's key follows its identity: a shape vertex POLY_TRI_FACE + its index mod 15, a clipped point
+  (incident face, clip index) one of POLY_SHAPE_FACE's 14 values (otherwise unused in this branch), the next free one
+  in its range when taken. Tried first: all identities in 1-15 (a clipped point's key collided with a vertex's: one
+  hull 10 cm deep); vertices mod min(vertex count, 10) with clipped points in the rest (more vertex collisions on the
+  20-point hulls: deepest 4.35 cm, 6 past 1 cm).
+
+| Sweep (2,304 hulls) | lost (heightfield / mesh) | deepest | past 1 cm | 99th percentile |
+|---|---|---|---|---|
+| seed 5, WC-6's shader | 3 / 3 | 19.98 / 19.98 cm | 11 / 13 | 0.34 / 0.43 cm |
+| seed 5, fallback only | 0 / 0 | 19.98 / 19.98 cm | 21 / 27 | 0.83 / 1.48 cm |
+| seed 5, fallback and keys | 0 / 0 | 1.25 / 1.25 cm | 2 / 2 | 0.13 / 0.13 cm |
+| seed 11 (the test), WC-6's shader | 1 / - | 19.87 cm / - | 19 / - | 0.72 cm / - |
+| seed 11, keys only | 0 / 0 | 1.12 / 0.92 cm | 1 / 0 | 0.09 / 0.09 cm |
+| seed 11, fallback and keys | 0 / 0 | 1.12 / 0.92 cm | 1 / 0 | 0.13 / 0.12 cm |
+
+  (WC-6's shader at seed 11 stops at the heightfield: the test fails there.) The lone hull: lost on both surfaces with
+  WC-6's shader and with the keys only; with the fallback 0.028 cm past the margin on both. The remaining ~1 cm
+  (seed 5, an octahedron of 0.25): it rests on three vertices under three triangles of the curved terrain, in one
+  manifold of one normal, each contact stuck with its own vertex's anchors, the deepest 0.9 cm past the margin.
+- **The scale case (513², 4,096 boxes and hulls, seed 37):** lost 1 / 1 → 0 / 0; deepest 11.0 / 6.4 → 0.92 / 0.92
+  cm; 99.9th percentile 2.27 / 1.24 → 0.58 / 0.76 cm; 99th 0.45 / 0.44 → 0.37 / 0.40 cm. Its bounds are unchanged.
+- **Oracle and seams.** Case 2 against the changed oracle: mesh 20 feature mismatches of 11,894 matched contacts, 5
+  count mismatches of 2,234 bodies; heightfield 13 of 12,616 and 6 of 2,230; normals within 8.4e-6 rad, depths 1.8e-6
+  m, points 6.7e-6 m (bounds unchanged). The fallback makes no ghost contact on flat seams: run against WC-6's shader
+  on the same machine, the sliding, tumbling, resting and stacking cases (WC-6 cases 3 and 5, WC-8 cases 8 and 5,
+  both stacking cases) log the same values to the printed digit except three heightfield lines within 1e-5 (the
+  diagonal slide's heading 2.46e-6 → 2.49e-6 rad, the tumble's distance from its mesh run 1.72e-5 → 0 m, the diagonal
+  tumble's final height 0.19034 → 0.19029 m); WC-6's room pour: none lost, deepest 0.31 mm (0.29 before). The case 2 logs count a
+  feature of 16-29 as a shape face, which now includes clipped triangle-face points (log only).
+- **Pins.** None changed: no pin covers the box and hull variants' text (`tests/mesh-variant.test.ts` pins the
+  variant without them, `tests/heightfield.test.ts` the capsule and plain ones), so the authorised re-recording was
+  not needed. Capsule, sphere, default and non-geometry modules are byte-identical.
+- **Step time, WC-6's room pour** (4,096 boxes and hulls, 10,800 triangles; quiet GPU, each run discarded when other
+  GPU work started during it): WC-6's shader 5.08-5.17 ms GPU a step (collision 3.53-3.60 ms) against 5.43-5.51
+  (collision 4.04-4.08) with the fix, about +6%, all in the collision phase. The fallback alone measured collision
+  3.93-3.99 ms and the keys alone 4.01-4.04 (one outlier each left out); each part also changes how the pile settles
+  (staged manifolds 804 → 826-837), so the cost is not cleanly split between the code and the pile. Reading each
+  point's identity once instead of twice (fewer hull reads) measured the same (4.09-4.11) and was not kept.
+- **Not fixed:** the shape's-face branch still keys by clip index (POLY_SHAPE_FACE + index): where the shape's face is
+  the reference (walls, active edges) a key can move the same way. Not seen in the cases measured here.
+
+Not measured: the M1 and GTX 1080.
+
+## 2026-12-04 — The capsule walk's own box lands; WC-6's pour time is hull narrowphase (STE-3343)
+
+What was run: `tests/heightfield.test.ts`, WC-6's query-volume case and the capsule GPU suites, with the capsule
+walk filtering candidates by the capsule's own turned box (lead-authorised; measured in the entry below, where it was
+held). The capsule variant pin and the static-mesh World log fingerprints are re-recorded with dated comments keeping
+the old values; with the old capsule text put back the old values reproduce (12 of 12 tests). WC-6's query-volume
+case: capsules on 0.2 m cells 144 candidates in the axis-aligned box, 23 touching their own, 8 of 8 over the cap
+before and 0 after, GPU cap bit now clear (it asserted it set). No other pin changed. The pour time and its
+attribution are in the entry below ("WC-6's pour step time, re-taken quiet") and in
+[WORLD_COLLIDERS_DESIGN](WORLD_COLLIDERS_DESIGN.md) for a later performance pass. Not measured: the M1 and GTX 1080.
+
+## 2026-12-04 — A pulled cloth overshoots its grip because the solve is iteration-limited, not from a defect; tethers remove it, but the tablecloth's props are carried mostly by its hanging far edge (STE-3653)
+
+Source: branch `ste-3653-pull-overshoot`, stacked on `ste-3653-tablecloth` (#212) at `4f46fbf`. Measured with
+`scripts/cloth-pull.ts` (`docs/measurements/cloth-pull-2026-12-04.json`): CPU reference (f64) and the public World on
+Dawn (`apple · metal-3`), M4 Max; another agent's GPU work shared the machine (no timings are reported). Nothing here
+is for the M1 or the GTX 1080.
+
+The reproduction: one row of the tablecloth as a strip (64 particles 2 cm apart, 7.75e-5 kg each, 2e4 N/m edges),
+no gravity and no contact, its first particle a kinematic grip ramping to 6 m/s over 0.05 s (dt 1/120). Measured:
+the far end's peak speed over the grip's (1: no overshoot). Then the 64 × 64 sheet the same way, then the
+tablecloth scene.
+
+- **The overshoot needs no contact, no gravity and no bending.** Strip, 2% strain limit, 10 iterations: far end at
+  2.23× the grip's speed in the reference (sequential Gauss–Seidel), 2.07× on the GPU (coloured); the 64 × 64 sheet
+  2.09×. Hard edges: 1.54× (reference), 1.63× (GPU strip), 1.61× (sheet). Distance with or without the strain limit
+  behaves the same (2e4 N/m alone, 10 iterations: 2.27×).
+- **Cause: the solve is far from converged.** In the reference the overshoot falls with iterations: 2e4 N/m 2.27×
+  at 10, 1.82× at 40, 1.44× at 200, 1.067× at 1,000, 1.017× at 3,000, 1.011× at 10,000; hard 1.54× at 10, 1.026× at
+  1,000, 1.000× at 10,000. Gauss–Seidel removes a stiff chain's slowest mode slowly (roughly π²/N² of it a sweep for
+  N = 64), so after a step the strip is still stretched, and BDF1's velocity (x − x⁻)/dt turns the next steps'
+  recovery of that stretch into speed. Body order hardly matters: a sweep that carries the pull down the strip in
+  one pass (reference, grip first) overshoots as one that moves it one edge an iteration (2.23× and 1.95× at 10).
+- **Ruled out, by measurement:**
+  - *A physical whip.* A converged solve shows none (above). A real strip of this stiffness carries tension at
+    about 320 m/s (2 cm × √(2e4 / 7.75e-5)), the length of the cloth in 4 ms, under a step; the tension that
+    accelerates a row at 120 m/s² stretches its edges 0.15%.
+  - *The penalty ramp.* Penalties floored at the material stiffness from the start (a VBD spring) overshoot as
+    much or more: 2.00× at 10 iterations, 1.62× at 200, 1.14× at 1,000.
+  - *A late grip.* On the GPU the grip column sits on its target every step (0.00 mm). In the reference the grip
+    must move after the step's start error is taken: moved before it, Eq. 18 kept α of its motion as error and a
+    hard strip's edges reached 10,786% strain (a harness error, corrected; the World does not do this).
+  - *The warm-started multiplier, as the cause.* Hard rows with γ = 0 (λ and penalty reset each step): 1.005× at 200
+    iterations against 1.144× warm-started, so λ adds some overshoot when nearly converged, but at 10 iterations
+    without it the strip does not follow (0.88×, 254% strain). Not a defect to remove.
+- **Remedy: tethers (long-range attachments)**, through the public API, no library change: from each grip particle
+  to every particle of its row, a 1 N/m element of their starting distance with a 2% strain limit (a one-sided
+  pull past 1.02 times it). At 10 iterations: reference strip 1.078×, 2.2% strain; GPU strip 1.057×, 2.2%; sheet
+  1.113×, 16.4% (73.9% without). At 40: sheet 1.115×, 4.3%. They change nothing by default, so the standing cloth
+  bounds (flags, flag field, cape and garment crowds) are not affected; a pinned-cloth `tethers` option on
+  `addCloth` would be the library form (not built).
+- **The tablecloth's props are not carried by the overshoot.** With tethers (one table, 6 m/s, 2 s) the cloth's
+  strain falls from 175% to 61%, but the props still go: median 1.67 m at combined friction 0.4, 2.61 m at 0.15,
+  3.52 m at 0 (the coefficient is the geometric mean, so 0 is none). At 1/240 and 1/480 (combined 0.15): 2.02 m and
+  1.94 m. A smaller contact margin helps only at zero friction (0.005, 0.002, 0.001: 2.70, 1.44, 1.22 m).
+- **What carries them: the cloth's far edge hanging over the table.** It hangs 3 cm over the far side; pulled, it
+  is dragged up over the corner and slides along the top 2–3 cm high, above the props' bases, sweeping them. With
+  the cloth moved 4 cm toward the grip so its far edge ends on the table: median 0.37 m at zero friction (with or
+  without tethers; 3.52 m hanging), 0.60 m at 0.15 with tethers, 1.29 m at 0.4. **Not explained:** what still
+  moves them 0.37 m at zero friction (normal contacts between particles sliding under the hull bases is the
+  candidate; a one-prop reproduction is the next step).
+- **Proposal for §7 row 2.** The 5 cm is out of reach for three separate reasons: friction (a converged cloth at
+  0.4 moves the nearest props about 17 cm; a combined 0.15 brings that to 5 cm, so a cloth friction of 0.056 with
+  the props' 0.4), the solver's overshoot (tethers), and the hanging far edge's sweep plus the unexplained residual
+  carry. Proposed: the fast pull is recorded, not bounded, until the residual is understood; the scene's fast
+  variant uses a combined 0.15, tethers and a far edge on the table; the eventual bound stays median ≤ 5 cm (today
+  0.60 m in that variant). The slow pull's bound and the tabletop's stand.
+
+## 2026-12-04 — The tablecloth pull: a slow pull carries the props off; at 6 m/s the cloth overshoots its grip and drags them, missing §7's 5 cm (STE-3653, D3-10)
+
+Source: branch `ste-3653-tablecloth` from `main` at `b46c55f`, merged with `1053e31`. Page `examples/tablecloth`,
+design note [CLOTH_DESIGN](CLOTH_DESIGN.md) "D3-10 progress note: tablecloth pull". Measured with
+`scripts/tablecloth.ts` (`docs/measurements/tablecloth-2026-12-04.json`) and `tests-gpu/tablecloth.gpu.test.ts`; the
+exploration runs below were one run each with `scripts/` diagnostics not kept (one table, 2 s, read every step). M4
+Max, Node, Dawn (`apple · metal-3`); another agent's GPU suite and a long-running script shared the GPU during the
+acceptance and exploration runs, which affects step times only (the cost runs say what ran beside them). Nothing here
+is for the M1 or the GTX 1080.
+
+Scene: a 64 × 64 cloth (1.26 m, 2e4 N/m, 2% strain limit, bending 1e-4 N·m, friction 0.4, radius 1 cm) on a 1.2 m
+table with 30 props (hull plates, cups and bowls, boxes; friction 0.4), its −x edge pinned to a target that pulls it
+2.2 m; dt 1/120, 10 iterations.
+
+- **Slow pull (0.5 m/s) meets its bound:** 90% (1 table) and 96% (16 tables) of the props carried 0.5 m or more
+  along −x. Largest edge strain 28.6% and 37.8%, while props load the cloth over the table's edge (§7 row 2 does not
+  bound it).
+- **The fast pull (6 m/s) misses ≤ 5 cm by far:** props move 1.54 m at the median (largest 8.7 m; 16 tables 1.51 m and
+  13.1 m), 22 of 30 tip past 30°, the fastest leaves at 11.8 m/s (15.0 at 16 tables). Edge strain reaches 175%.
+- **Cause: the far rows overshoot the grip and the cloth bunches.** Traced (hard stretch, 40 iterations, cloth friction 0): the grip moves 5 cm a step; the cloth
+  first stretches (the pull reaches the far rows over many steps), then its far edge moves 6.5–6.9 cm a step (about
+  8 m/s) from 0.06 s into the pull, the cloth compresses and rises 2–3 cm above the top, and it pushes the props
+  by normal contact. With the cloth's friction 0 (the coefficient is the geometric mean, so contact friction 0)
+  and hard stretch at 40 iterations the median is still 0.49 m, with props moving at the cloth's 6 m/s.
+- **What did not fix it** (median displacement, largest strain, fastest prop):
+
+  | Configuration | Median | Strain | Fastest |
+  |---|---|---|---|
+  | Default (2e4 N/m, 2% limit, 10 iterations) | 1.54 m | 175% | 11.8 m/s |
+  | Hard stretch, 10 / 20 / 40 iterations | 1.74 / 1.54 / 2.29 m | 91 / 71 / 46% | 10.2 / 9.0 / 7.7 m/s |
+  | 20 / 40 iterations | 2.26 / 5.43 m | 78 / 44% | 14.6 / 16.0 m/s |
+  | Rayleigh damping 0.002 s (10 and 20 iterations), 0.01 s (20) | 7.18 / 1.71 / 1.89 m | 206 / 97 / 125% | 16.2 / 11.0 / 15.5 m/s |
+  | Hard, damping 0.005 s at 20 iterations; 0.02 s at 40 | 1.68 / 2.09 m | 77 / 48% | 8.3 / 6.9 m/s |
+  | Cloth friction 0, hard, 40 iterations | 0.49 m | 54% | 7.3 m/s |
+
+  Earlier, also without effect: contact margin 0.001, ramps of 0.15 and 0.3 s (the stretch grows with the speed).
+  More iterations bring the strain down but the props further: a better-propagated pull gives the far rows more
+  momentum to overshoot with.
+- **The bound needs a slippery cloth too.** Even a cloth that stayed inextensible would carry the props by friction
+  until its trailing edge passed them. At a combined 0.4 on cloth and table the props nearest the grip ride it 0.21 s
+  and move μg t² ≈ 17 cm (sliding on, then stopping on the table); the next columns 12, 8.4, 5.1, 2.7 and 1.0 cm. A
+  combined coefficient near 0.15 would bring the worst to 5 cm. With friction 25–47% weak (STE-3702) the
+  estimate is still 9–13 cm. Nothing was tuned against either.
+- **Props flung off the tables sink into the floor, and some fall through it** (16 tables at 6 m/s: 19 of 480 more
+  than 12 mm into the floor 2 s in, two at 3.1 m below it falling at 7 m/s at 3 s; 19 others flung past the floor's
+  edge). Light hull props landing at 5–15 m/s: FINDINGS "Hull and box contact stability" item 1, same cause
+  (no speculative contacts, WC-12). The GPU test asserts only that none ends wholly under the floor in its shorter
+  runs.
+- **The tabletop:** no particle centre more than 7.80 mm below a top's surface (§7's bound: margin + 2 mm = 12 mm);
+  my stricter reading (2 mm past resting contact) holds only for the slow pull at one table (1.27 mm).
+- **Contact storage:** each particle touches the table and often a prop, 1.12 pairs a slot at the most, so the scene
+  asks for `perBody: { manifolds: 2 }` (adaptive growth). At the default of one the first steps were held; a tight
+  loop of `step()` without awaiting a read never lets adaptive storage grow, so every step was held.
+
+- **Step time** (wall clock, the GPU waited every 10 steps, 90 steps of a fast pull; **not a quiet GPU**: another
+  agent's 100,000-body script ran throughout): 3.84, 7.58, 19.8 and 82.1 ms at 1, 4 (the page's start), 16 and 64
+  tables (4,096 to 262,144 particles, 32 to 1,985 bodies). No overflow.
+
+## 2026-12-04 — Compounds on the GPU: single steps match the reference compound to 1e-7; a pile of 1,000 settles (STE-3343 WC-10)
+
+Measured on the M4 Max (Dawn through the `webgpu` package, Node 25), `main` at `1053e31` plus `ste-wc10-gpu-compounds`;
+`tests-gpu/compounds.gpu.test.ts`. No M1 or GTX 1080 claim.
+
+**Seeded single steps** (the GPU given the reference's bodies and contacts, compound keys translated by `compoundKey`,
+one colour a body in the reference's order; the reference's exact rules: no nearest matching, face bias, contact
+reuse, start at rest or mass penalty). Every reference contact was found under the same key; bounds stated before
+measuring were the box parity test's, 1e-4 m points and 1e-5 poses:
+
+| scene (frame) | contacts | compound-compound child pairs | worst point | worst pose |
+|---|---|---|---|---|
+| L at rest on a floor (120) | 4 | 0 | 1.0e-8 m | 8.9e-9 |
+| dumbbell at rest (120) | 2 | 0 | 3.6e-8 m | 1.2e-9 |
+| L falling at 3 m/s onto a resting L (3, first contact) | 4 | 1 | 4.1e-8 m | 8.8e-8 |
+| dumbbell falling at 3 m/s onto the floor (7) | 2 | 0 | 6.2e-8 m | 1.2e-8 |
+| dumbbell onto a dumbbell and a box (7) | 8 | 2 | 6.1e-8 m | 3.7e-8 |
+
+The first run found the dumbbell's keys different: the GPU collided sphere children with the sphere-box code
+(`SPHERE_FEATURE`), the reference as zero-length capsules (capsule features). Same points, but the warm start would
+not carry across a seeded step. Sphere children now collide as zero-length capsules on the GPU too; sphere *bodies*
+meeting a compound still collide as the contacts module collides them (the reference has no sphere body of its own).
+
+**A pile of 1,000** (500 L-blocks and 500 dumbbells, density 500, dropped in a 12 m bin from 10 layers, 20 s at 1/60,
+`World.addCompound`, a read every 10 steps): none escaped, nothing above 2 cm/s, fastest 1.3 cm/s, lowest centre
+0.0898 m (bound: above 0.08, at most 2 cm sunk), 4,184 manifolds and 6,381 contacts at the end, no overflow at the end;
+4 steps were held while the staging buffer grew from its initial 1.5 manifolds a body. Without any read in the 1,200
+steps (the first attempt), adaptive storage never learned of the overflow, staged manifolds were dropped every step
+and the pile blew apart (998 bodies moving, up to 10 m/s): a World holding many compounds must read back, as every
+adaptive World must; slice 4's page reads each frame. ms/step at 1k and 10k compounds are slice 4's.
+
 ## 2026-12-04 — A ball through a mesh wall: the trust region bounds the move and the turn separately; count-based chaotic bounds (STE-3702)
 
 What was run: static-mesh case 4's pour (4,096 spheres of 0.1 m into a room of 10,800 triangles, seed 29, read every

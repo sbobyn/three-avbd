@@ -43,6 +43,8 @@ export interface Entry {
   requires: Requirement;
   /** Under active development; behaviour and API may change. */
   experimental?: boolean;
+  /** Built and reachable by its URL, but not shown in the gallery (its headline behaviour falls short). */
+  unlisted?: boolean;
   /** 2D or 3D, where it matters. */
   dimension?: '2D' | '3D';
   /** Primary action. Absent for commands, which show `command` instead. */
@@ -324,11 +326,32 @@ export const ENTRIES: Entry[] = [
     limits: 'Starts at 4,000 bodies. Boxes and hulls do not collide with heightfields yet, so the pour is spheres and capsules. Not yet checked in a browser.',
   },
   {
+    id: 'compounds', title: 'Compounds', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
+    description: 'Chairs, tables, jacks and L-blocks, each one compound body of boxes, capsules and spheres, poured onto a heightfield of hills; 250 to 10,000 in one World.',
+    href: './compounds.html', source: 'examples/compounds.ts', thumb: 'compounds.svg', thumbKind: 'illustration',
+    thumbAlt: 'Wooden chairs and tables, red jacks and blue L-shaped blocks heaped on green hills',
+    limits: 'Starts at 2,000 compounds. A pair of compounds collides its 4 deepest pairs of parts; 1 to 5 % of touching pairs have more. Up to 2,000 the parts left over stay within 1.5 cm; at 10,000, jacks interlocked with each other sink up to about 4 cm. Thin parts landing fast can pass through the ground, so the furniture is chunky and the pour two layers deep; a few in 10,000 still end with a leg through it. Not yet checked in a browser.',
+  },
+  {
     id: 'flag-field', title: 'Flag field', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
     description: 'Flags on poles in gusty wind, 1 to 1,024 of them: one cloth with aerodynamic triangles pushed by World.wind, a 2% strain limit, drawn straight from the solver.',
     href: './flag-field.html', source: 'examples/flag-field.ts', thumb: 'flag-field.svg', thumbKind: 'illustration',
     thumbAlt: 'Rows of coloured flags on thin poles streaming sideways in the wind over green ground',
     limits: 'Starts at 16 flags. Flags do not collide with each other or their poles, and there is no lift. The largest counts are slow. Not yet checked in a browser.',
+  },
+  {
+    id: 'tablecloth', title: 'Tablecloth pull', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', unlisted: true, dimension: '3D',
+    description: 'Tables laid with plates, cups, bowls and boxes, the cloth pulled off by a target, 1 to 64 tables: one 64 × 64 cloth a table with a 2% strain limit, hull and box props.',
+    href: './tablecloth.html', source: 'examples/tablecloth.ts', thumb: 'tablecloth.svg', thumbKind: 'illustration',
+    thumbAlt: 'A table laid with plates, cups and bowls, its cloth pulled off sideways from the near edge',
+    limits: 'Unlisted: the fast pull misses (docs/FINDINGS.md, "The tablecloth pull"). Starts at 4 tables and a slow pull, which carries the props off; at 6 m/s the cloth overshoots its grip and drags most props too, where a real one would slide out from under them. Rigid friction runs weak. Not yet checked in a browser.',
+  },
+  {
+    id: 'cloth-pile', title: 'Cloth pile', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
+    description: 'Sheets of cloth dropped in a column onto a sphere and a box, 4 to 64 of them: 32 × 32 particle sheets with selfCollision, folding and stacking without passing through.',
+    href: './cloth-pile.html', source: 'examples/cloth-pile.ts', thumb: 'cloth-pile.svg', thumbKind: 'illustration',
+    thumbAlt: 'Coloured sheets of cloth folded in a heap over a blue sphere and a brown box',
+    limits: 'Starts at 8 sheets. Self-collision is between particle spheres, so a fold rests about a particle diameter thick. Mid-fall, particles of two sheets can pass closer than their radius before they settle apart. 64 sheets take about 60 ms a frame headless on an M4 Max. Not yet checked in a browser.',
   },
   {
     id: 'body-lifecycle', title: 'Body lifecycle', group: 'library', kind: 'headless', engines: ['avbd'], requires: 'webgpu',
@@ -390,6 +413,9 @@ export const ENTRIES: Entry[] = [
     thumbAlt: 'Stacked timing bars split into solver phases',
   },
 ];
+
+/** The entries the gallery shows: every entry but the unlisted. */
+export const LISTED: Entry[] = ENTRIES.filter(e => !e.unlisted);
 
 /** The first row: a useful first pick of each sort. Ids of ENTRIES. */
 export const FEATURED: { id: string; why: string }[] = [

@@ -1332,3 +1332,125 @@ iterations (15: capes 3.10%, 0.25 cm deep, measured once), which costs more agai
 numbers are on the page's caption.
 
 Not done: garments other than capes and skirts; skirts that hold at a run; a cheaper bending path.
+
+## D3-10 progress note: tablecloth pull (2026-12-04, STE-3653)
+
+§7 row 2 is built as a new page: `examples/tablecloth` (scene in `tablecloth-scene.ts`), built (vite
+inputs) and in the gallery catalog but marked `unlisted` (a catalog flag: the gallery does not show it
+while the fast pull misses; reachable by its URL), starting at the slow pull; its World setup runs headless in
+`tests-gpu/tablecloth.gpu.test.ts`, with the slider, layout, pull profile, geometry and prop placement
+in `tests/tablecloth.test.ts`; measurements: `scripts/tablecloth.ts`,
+`docs/measurements/tablecloth-2026-12-04.json`. Public API only; no library change. The page has not
+been seen in a browser (no browser automation here): it is checked by typecheck, build and the headless
+scene test.
+
+1. **The scene.** A 1.2 m square table (a fixed box, top at 0.75 m; legs drawn only), a 64 × 64 cloth
+   1.26 m square (0.2 kg/m², 2e4 N/m, 2% strain limit, bending 1e-4 N·m, friction 0.4, radius 'auto'
+   1 cm) and 30 props on a 6 × 5 grid: plates, cups and bowls as `convexHull` prisms, and boxes (§7
+   lists capsules too, but capsule–hull pairs are refused where hulls are native, so there are none).
+   The cloth's −x column is pinned (`attach`, 'pin') to one member of a target group that ramps to
+   the chosen speed over 0.05 s, cruises and stops 2.2 m away. Many tables: one `addCloth` on one
+   geometry of separate sheets, one target a table. 1 to 64 tables (4 to start); dt 1/120, 10
+   iterations.
+2. **Contact storage.** Each cloth particle touches the table and often a prop: 1.12 pairs a slot at
+   the most, so `storage: { growth: 'adaptive', perBody: { manifolds: 2 } }` (at the default of one,
+   the first steps were held while storage grew).
+
+**Acceptance** (M4 Max; dt 1/120, 10 iterations; bounds in `scripts/tablecloth.ts`' header, stated
+before measuring; one table read every step, 16 every second step):
+
+| Case | Bound | Measured |
+|---|---|---|
+| Fast pull, 6 m/s: every prop's horizontal displacement | ≤ 5 cm | **not met:** median 1.54 m, largest 8.7 m (1 table); 1.51 m, 13.1 m (16) |
+| Slow pull, 0.5 m/s: props carried off | ≥ 80% move ≥ 0.5 m along −x | 90% (1 table), 96% (16) |
+| Particle centre below a top (§7: margin + 2 mm = 12 mm) | ≤ 12 mm | fast 4.14 mm, 7.80 mm; slow 1.27 mm, 3.24 mm |
+| Same, stricter reading (2 mm past resting contact, which is the surface here: radius = margin) | ≤ 2 mm | **not met** except slow at 1 table (1.27 mm) |
+| Finite, contact overflow, held steps | none | none |
+
+Why the fast pull misses (FINDINGS "The tablecloth pull"): the cloth's far rows overshoot the grip
+(8 m/s against 6) after it stretches, the cloth bunches 2–3 cm high and pushes the props by normal
+contact; zero cloth friction still drags them along. More iterations, hard stretch and Rayleigh damping
+did not remove it. Even a converged cloth at friction 0.4 would move the props nearest the grip about
+17 cm (they ride it for 0.21 s), so §7's 5 cm needs a slippery cloth (a combined coefficient near 0.15)
+as well as a solver that holds the cloth inextensible at 6 m/s in 10 iterations. The bound is recorded
+as missed, not moved, and the page says so. Rigid friction runs 25–47% weak (STE-3702); nothing was
+tuned against that.
+
+Step time at the smallest, starting and largest settings (fast pull, wall clock; **not a quiet GPU**:
+another agent's 100,000-body script ran throughout): 3.84 ms at 1 table, 7.58 ms at 4, 19.8 ms at 16
+and 82.1 ms at 64 (262,144 particles, 1,985 bodies).
+
+Not done: capsule props; a fast pull that leaves the props standing.
+
+## Tablecloth follow-up: the pull's overshoot (2026-12-04, STE-3653)
+
+Investigated with `scripts/cloth-pull.ts` (FINDINGS "A pulled cloth overshoots its grip"). A strip pulled in free
+space overshoots its grip (2.2× its speed at 10 iterations) because Gauss–Seidel leaves a stiff chain far from
+converged in a step and BDF1 turns the leftover stretch into speed; it falls to 1.01× at 10,000 iterations. Not a
+physical whip, the penalty ramp, a late grip or the multiplier's warm start. Tethers (a 1 N/m element with a 2%
+strain limit from the grip to every particle, public API) bring it to 1.06–1.11×. In the tablecloth the props are
+carried mostly by the hanging far edge's sweep, with a residual 0.37 m at zero friction still unexplained.
+`buildTablecloth` gained opt-in measurement options (`clothFriction`, `tethers`, `shift`); the page uses none.
+Proposed for §7 row 2: the fast pull recorded, not bounded, until that residual is understood.
+
+## Tethers: `addCloth({ tethers })` (2026-12-04, STE-3653)
+
+The library form of the tablecloth's hand-made tethers (FINDINGS "Cloth tethers"): opt-in, one strain-limited
+`addDistanceConstraints` group at 1e-3 N/m from each particle to its nearest anchor along the edges (the pins, or
+listed vertices), generated host-side by `src/lib/cloth-tethers.ts`; no solver change, and a World without it is
+byte-identical. Measured: the pulled strip's overshoot 2.07× → 1.03×, the sheet's 2.09× → 1.20×; the aero flag's
+release 3.83% → 2.25%; the garment crowd's capes walking 2.62% → 2.12% after the first second, and every
+start-up transient lower. The running garment crowd stays at 7.82% (7.02% without): its peak is a forearm
+stretching a cape's edge locally, which no distance from the collar holds, and which falls with iterations (3.02%
+at 20). So §7 row 3's running 3% is not met by tethers, and they are not proposed as the garment default; the
+garment scene takes them only as a measurement option (`buildGarmentCrowd(…, { tethers })`). Geodesic rest is the
+default because it never pulls an unstretched cloth; straight (exact for a cloth flat at rest) is an option.
+
+## Tablecloth follow-up: the zero-friction residual (2026-12-04, STE-3653)
+
+One prop on the pulled cloth (`scripts/one-prop.ts`, FINDINGS "The tablecloth's props move at zero friction"): a
+prop rests 4.7–4.9 mm into the cloth's 1 cm particles, because the World's contact margin (0.01 m) is the overlap
+a resting contact settles to. The particles round its footprint then hold it like a marble bed, so the cloth drags
+it through normal forces: at zero friction, slowly, props ride at 60–96% of the cloth's speed. Not friction (it
+stays with the friction rows removed), not the far edge's passage, a dimple, per-step travel or iterations. A
+margin of 0.002 brings the scene's median from 36.8 to 21.0 cm at zero friction (15.7 cm at 0.15); the rest is
+the start-of-pull kick. The fix is a per-pair margin for particle contacts (a collision-shader change, ticketed),
+not a cloth option; §7 row 2's fast pull stays recorded, not bounded.
+
+
+## D3-11 progress note: cloth pile (2026-12-04, STE-3653)
+
+§7 row 4 is built as a new page: `examples/cloth-pile` (scene in `cloth-pile-scene.ts`), built (vite inputs) and
+listed in the gallery catalog; its World setup runs headless in `tests-gpu/cloth-pile.gpu.test.ts` (8 sheets, the
+page's start), with the counts, room and drop placement in `tests/cloth-pile.test.ts`; measurements:
+`scripts/cloth-pile.ts`, `docs/measurements/cloth-pile-2026-12-04.json`. Public API only; no library change. The
+page has not been seen in a browser (no browser automation here): it is checked by typecheck, build and the headless
+scene test.
+
+The scene is the D3-7 `pile` at demo scale: 1 m sheets of 32 × 32 particles (radius 'auto' 16.1 mm), 0.2 kg/m²,
+friction 0.5, `selfCollision`, each turned 0.65 rad from the last and 7 cm above it, dropped on a fixed 0.3 m sphere
+and a fixed 0.5 m box on a floor; 4, 8, 16, 32 or 64 sheets (8 to start). §7 asks 16 to 64; the page also offers 4
+and 8.
+
+**Acceptance** (M4 Max; bounds in `scripts/cloth-pile.ts`' header, stated before its first run; 10 s, read every
+0.5 s). "Pile height within 20% of the stacked thickness" is read over the box's top, column by column: the top
+layer's height against (r − margin) + (L − 1)(2r − margin) for the L layers in that column, median column within
+0.8–1.2.
+
+| Settings | Sheets | Closest pair 8–10 s (≥ r = 16.1 mm) | Height, median column | Held |
+|---|---|---|---|---|
+| dt 1/60, 20 iterations (D3-7's) | 4 / 8 / 16 | 19.7 / 19.2 / 16.7 mm | **1.32** / 1.17 / 1.01 | 4 sheets' height missed |
+| | 32 / 64 | **13.8 / 14.2 mm** | 0.82 / **0.73** | settled pair missed at both, height at 64 |
+| dt 1/120, 10 iterations (the page) | 4 / 8 / 16 | 22.1 / 22.1 / 17.7 mm | 0.98 / 0.93 / 1.09 | all |
+| | 32 / 64 | 17.8 / 17.6 mm | 1.03 / 1.04 | all |
+
+Every run finite with no contact overflow. The 60 Hz misses are recorded, not moved; the page runs at 120 Hz and 10
+iterations (the same iterations a second), where every count meets every bound. This closes D3-7's open line ("not
+met at 32 and 64 sheets in 10 s"). Likely the same cause as D3-7's fold onto itself, which also met its bound at
+120 Hz and not at 60 (a fold closing faster in a step than the contacts reach); not measured separately. Mid-fall, pairs pass closer than r − margin − 1 mm at 16 sheets and up
+(0.9 mm at 32, 120 Hz): recorded, not bounded, and they part again by 8 s.
+
+Frame time (a 1/60 s frame, with a readback every 0.5 s; not a gate): 5.5, 6.8, 11.1, 31.8 and 61.0 ms at 4 to 64
+sheets, 120 Hz. The 60 Hz rows ran beside another agent's GPU test suite and are not comparable.
+
+Not done: the M1 / GTX 1080 frame time (§6.5 item 4); vertex–triangle contacts (C2, D8).

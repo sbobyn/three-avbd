@@ -920,6 +920,8 @@ export class SleepStage3D {
   private readonly pipes: Record<string, GPUComputePipeline> = {};
   /** Whether the direct variants are compiled (directPrimal with sleep, STE-3332; makeSleepDirectWGSL). */
   readonly direct: boolean;
+  /** @internal The most workgroups a direct gated pass launches (SLEEP_GATED_WORKGROUPS; measurement scripts vary it). */
+  gatedCap = SLEEP_GATED_WORKGROUPS;
   private groups: { start: GPUBindGroup[]; end: GPUBindGroup[]; probe: GPUBindGroup; args: GPUBindGroup } | null = null;
   /** Requests not yet written (slot → bits), applied by the next step. */
   readonly requests = new Map<number, number>();
@@ -991,7 +993,7 @@ export class SleepStage3D {
    * steps (no readback), and the passes' loops cover the rest on the rare wake or fall step of a large World.
    */
   gatedWorkgroups(joints: number, manifolds: number): number {
-    return Math.max(1, Math.min(SLEEP_GATED_WORKGROUPS, Math.ceil(Math.max(this.parkedManifolds, manifolds, joints) / WORKGROUP_SIZE)));
+    return Math.max(1, Math.min(this.gatedCap, Math.ceil(Math.max(this.parkedManifolds, manifolds, joints) / WORKGROUP_SIZE)));
   }
 
   /** Grow the parked store (each half's records keep their place in it). */
@@ -1013,6 +1015,24 @@ export class SleepStage3D {
     this.parkedContacts = contacts;
     this.writeParams();
     this.bind();
+  }
+
+  /**
+   * @internal World.restore (STE-3347): the parked store at exactly `manifolds` and `contacts` records,
+   * its contents left to the caller (a snapshot overwrites them), and no queued request: the snapshot's
+   * state words already hold what the saved World's requests did.
+   */
+  restoreTo(manifolds: number, contacts: number): void {
+    if (manifolds !== this.parkedManifolds || contacts !== this.parkedContacts) {
+      const buffer = this.makeParked(manifolds, contacts);
+      this.parkedBuffer.destroy();
+      this.parkedBuffer = buffer;
+      this.parkedManifolds = manifolds;
+      this.parkedContacts = contacts;
+      this.bind();
+    }
+    this.requests.clear();
+    this.wakeAllPending = false;
   }
 
   /** The bind groups over the storage's current buffers (made again whenever any is replaced). */

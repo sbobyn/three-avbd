@@ -385,6 +385,17 @@ export class ContactWatch {
     return { events, dropped: u[0] - n, full: u[1] !== 0 };
   }
 
+  /** @internal World.save and World.restore: the buffers a step carries forward (the watch, both sets, unread events, held slots). */
+  snapshotBuffers(): { name: string; buffer: GPUBuffer }[] {
+    const list = [{ name: 'contactWatch', buffer: this.watch }, { name: 'contactSets', buffer: this.table }, { name: 'contactEvents', buffer: this.events }];
+    if (this.held) list.push({ name: 'contactHeld', buffer: this.held.slots });
+    return list;
+  }
+
+  /** @internal Which set is this step's (World.save, World.restore). */
+  get parity(): number { return this.flip; }
+  set parity(flip: number) { this.flip = flip; }
+
   destroy(): void {
     this.groups.clear();
     for (const b of [this.watch, this.table, this.events, this.params]) b.destroy();

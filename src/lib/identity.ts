@@ -35,6 +35,27 @@ export class RetiredBodies<T extends { id: number; index: number }> {
     for (const list of this.slots.values()) for (const { body } of list) result.set(body.id, body);
     return result;
   }
+  /** @internal World.save: each kept identity's ID and removal step. */
+  entries(): [number, number][] {
+    return [...this.slots.values()].flatMap((list) => list.map(({ body, step }): [number, number] => [body.id, step]));
+  }
+  /**
+   * @internal World.restore: keep only the saved identities (this World's bodies with those IDs,
+   * removed the same way), with the saved removal steps. The IDs not found, if any (nothing changed then).
+   */
+  restoreEntries(saved: readonly [number, number][]): number[] {
+    const step = new Map(saved);
+    const found = new Set<number>();
+    for (const list of this.slots.values()) for (const { body } of list) if (step.has(body.id)) found.add(body.id);
+    const missing = [...step.keys()].filter((id) => !found.has(id));
+    if (missing.length) return missing;
+    for (const [index, list] of this.slots) {
+      const kept = list.filter(({ body }) => step.has(body.id)).map(({ body }) => ({ body, step: step.get(body.id)! }));
+      if (kept.length) this.slots.set(index, kept);
+      else this.slots.delete(index);
+    }
+    return [];
+  }
   drain(step: number): void {
     for (const [index, list] of this.slots) {
       const retained = list.filter(entry => entry.step >= step);

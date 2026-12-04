@@ -635,6 +635,18 @@ test('STE-3690: dispatch options off are their absence; directPrimal before a re
   assert.deepEqual(counters(on.filter((l) => !direct(l)), 399 - 12), log);
 });
 
+test('STE-3690: dispatch.directDual (2026-12-04, opt-in without sleep): false is its absence, ignored without directPrimal, and on adds only the direct dual module and pipeline before a readback', async () => {
+  const dual = (l: string) => (l.startsWith('module ') && /fn dualDirect\(/.test(l)) || /^pipeline dualDirect /.test(l);
+  const log = await rigidWorld({});
+  assert.deepEqual(await rigidWorld({ dispatch: { directDual: true } }), log);
+  const direct = await rigidWorld({ dispatch: { directPrimal: true } });
+  assert.deepEqual(await rigidWorld({ dispatch: { directPrimal: true, directDual: false } }), direct);
+  const on = await rigidWorld({ dispatch: { directPrimal: true, directDual: true } });
+  assert.equal(on.filter(dual).length, 2, 'one direct dual module and pipeline');
+  assert.deepEqual(on.filter((l) => !dual(l)), direct);
+  await assert.rejects(World.create({ device: fakeDevice().device, maxBodies: 8, dispatch: { directDual: 1 } as Any }), /World.create: dispatch.directDual must be boolean/);
+});
+
 test('STE-3690: skipRigidPrimal in a World whose rigid bodies are all fixed encodes no rigid primal, and nothing else changes', async () => {
   const log = await particleWorld();
   const skip = await particleWorld(undefined, { dispatch: { skipRigidPrimal: true } });

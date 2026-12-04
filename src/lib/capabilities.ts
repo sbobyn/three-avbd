@@ -37,7 +37,13 @@ export interface WorldCapabilities extends DeviceCapabilities {
    * with capsules as boxes).
    */
   readonly capsuleHullCollisions: false;
-  readonly compounds: false;
+  /**
+   * Compound bodies (World.addCompound, STE-3343 WC-10): box, sphere and capsule parts, collided against floors,
+   * boxes, spheres, capsules, particles, other compounds, static meshes and heightfields and hit by raycasts. The
+   * standard backend with built-in shaders on adaptive storage; hull parts and native hulls are refused alongside them
+   * until a later WC-10 slice, and sensors as for meshes.
+   */
+  readonly compounds: boolean;
   /**
    * Static triangle meshes (World.addStaticMesh, STE-3343 WC-4): fixed, collided against spheres, particles,
    * capsules (WC-5), boxes and hulls (WC-6) and hit by raycasts. The standard backend with
@@ -77,7 +83,8 @@ export function worldCapabilities(device: DeviceCapabilities, backend: WorldCapa
     bodyPooling: fixedStorage && backend === 'standard' && !customShaders, nativeSleeping: sleeping && backend === 'standard' && !customShaders && !fixedStorage, lifecycleAbi: 1,
     hullCollisions: backend === 'sdf' ? 'explicit-sdf-field' : backend === 'custom' ? 'unknown' : hulls ? 'native' : 'box-fallback',
     boxes: backend !== 'custom', spheres: backend !== 'custom', sdfFields: backend === 'sdf',
-    capsules: backend === 'standard' && !customShaders, capsuleHullCollisions: false, compounds: false,
+    capsules: backend === 'standard' && !customShaders, capsuleHullCollisions: false,
+    compounds: backend === 'standard' && !customShaders && !fixedStorage,
     staticMeshes: backend === 'standard' && !customShaders && !fixedStorage,
     heightfields: backend === 'standard' && !customShaders && !fixedStorage, sensors: backend === 'standard' && !customShaders && nativeSensors,
     gravityScale: !customShaders && bodyAux,

@@ -1454,6 +1454,53 @@ the M4 Max only: [FINDINGS](FINDINGS.md) "Heightfields: capsules".
 **Unverified.** The M1 and GTX 1080. The terrain page in a browser (drawing, frame time, controls). Capsules on
 heightfields together with WC-6's box and hull contacts on meshes (another branch).
 
+### 2026-12-04, STE-3343: boxes and hulls on smooth terrain (the WC-6 gap's fix)
+
+Source: branch `ste-3343-poly-vertex-fallback` from `main` at `4235833`. Measured on the M4 Max only:
+[FINDINGS](FINDINGS.md) "Boxes and hulls on smooth terrain".
+
+- **A triangle's face with no point takes the shape's vertices** behind its plane and inside its side planes
+  (`polyTriVertices`), after the edge-pair fallback and only when the triangle's face is the reference: the gap
+  below, where two vertices as deep each lay under the other's triangle and the hull fell through.
+- **Triangle-face points are keyed by identity** (`polyTriKey`): a shape vertex by its index (mod 15, features 1-15),
+  a clipped point by (incident face, clip index) in the shape-face range (16-29, unused in this branch), unique per
+  triangle by taking the next free value. §1.6's keys are not rolling, so `emitStaged` keeps a stuck contact's
+  anchors by key; keyed by clip index, a key moved to another point when the incident face changed and kept the
+  first point's anchors, so the new point, however deep, had no contact. That, not the missing point, left hulls
+  resting 5-20 cm deep. The shape's-face branch keeps clip-index keys (not seen to matter in these cases).
+- **Acceptance** (bounds stated before the test's seed ran): the scale case's lost hull alone rests on both surfaces;
+  2,304 irregular hulls and octahedra on smooth terrain, as a heightfield and as a mesh: none lost, 99th percentile
+  within 0.5 cm and deepest within 2 cm past the margin; WC-6's and WC-8's oracle, seam, resting, stacking and pour
+  cases pass with unchanged bounds. No pin changed: none covers the box and hull variants' text.
+- **Cost:** WC-6's room pour about 6% slower on a quiet GPU (5.08-5.17 → 5.43-5.51 ms GPU a step, collision 3.53-3.60
+  → 4.04-4.08 ms); the pile also settles differently, so part of it may be the scene.
+- **Not done:** identity keys for the shape's-face branch; a key wider than 5 bits (bits 26-28 are the sensor bit
+  and SDF ids).
+
+### 2026-12-04, STE-3343: the capsule walk's own box; where WC-6's pour time goes
+
+Source: branch `ste-3343-capsule-query-volume` from `main` at `4235833`. Measured on the M4 Max only:
+[FINDINGS](FINDINGS.md) "Heightfields: boxes and hulls" (its "Capsule query volume" and "WC-6's pour step time"
+bullets).
+
+- **The capsule walk filters by the capsule's own box** (lead-authorised): as WC-6's boxes and hulls do, a candidate
+  of the walk's axis-aligned box that misses the capsule's box turned into the mesh's frame (`obbTouches`, padded by
+  `obbPad`) is neither tested nor counted toward the 64-triangle cap, on meshes and heightfields alike. The capsule
+  variant's pin and the static-mesh World log fingerprints in `tests/heightfield.test.ts` are re-recorded with dated
+  comments keeping the old values (which the old capsule text reproduces), and WC-6's query-volume case now asserts
+  the capsules' cap bit clear on 0.2 m cells (it asserted it set, pinning the defect). No other pin changed. Effect on
+  8 diagonal 2 m capsules: no cap hit on 0.2 m cells (every step before); on 0.1 m cells the cap still trips (92
+  touching triangles) but every capsule rests at its margin height, where before every one fell through.
+- **Where WC-6's pour time goes (for a later performance pass).** The 4,096-body pour into the 10,800-triangle room
+  costs about 2× the same pour against six box walls on a quiet GPU (5.12 against 2.55 ms a step), all of it in the
+  collision phase (3.54 against 1.08 ms; solve 1.43 against 1.29). It is the hull narrowphase in `geometryContacts`:
+  one thread per (body, mesh) pair walks up to 64 triangles, running the hull's SAT (its faces, then its edges
+  against each triangle's edges) and clipping for each, and the kernel waits on its slowest threads. Splitting the
+  room into six meshes cut the geometry pairs from 4,096 to 937 without reducing collision time, and with boxes only
+  the gap is 2.42 against 1.95 ms. Candidates for that pass: a thread per (pair, triangle) or per triangle batch,
+  a cheaper early-out before the edge axes, and per-kernel timestamps inside the collision phase (the profile splits
+  by phase only) to confirm.
+
 ### 2026-12-04, STE-3343: WC-8 (heightfields: boxes and hulls)
 
 Source: branch `ste-3343-heightfield-poly` from `main` at `2e6641e`. Measured on the M4 Max only:
@@ -1558,3 +1605,60 @@ warm start rotate its friction by 90° when a contact normal's noise crosses tha
 **Unverified.** The M1 and GTX 1080; step times on an idle GPU (the pour's were taken with two other `pnpm check`
 runs on the machine); shapes longer than the cap allows on 0.1 m cells (4 of 8 still truncated); tunnelling of thin
 shapes (WC-13); boxes and hulls on heightfields.
+
+### 2026-12-04, STE-3343: WC-12 (CCD first slice: speculative rigid contacts against fixed shapes)
+
+Source: branch `ste-3343-wc12-speculative`, from `main` at `66b31bb` and merged with `main` at `bff294c`.
+- Code: [`wgsl-ccd.ts`](../src/avbd3d/gpu/wgsl-ccd.ts); `CollisionStage.useCcd`; `GpuParams3D.ccdMinSpeed`;
+  `WorldOptions.ccd`.
+- Tests: [`tests-gpu/ccd.gpu.test.ts`](../tests-gpu/ccd.gpu.test.ts) (case 9 against a box wall, edge misses, plates
+  in the grid, the 4,096-box pour) and [`tests/ccd-variant.test.ts`](../tests/ccd-variant.test.ts).
+- Measured values: FINDINGS "Continuous collision, first slice"; usage: API.md "Continuous collision, first slice".
+
+**As built, against §5.**
+- **§5.3's World-level threshold:** `ccd: { minSpeed }`, carried in `Params.fineGrid.w`. No per-body storage.
+- **Text rewrites, not new modules.** The CCD variant is a rewrite of whichever broadphase and contacts modules the
+  solver already uses: particles, speculative particles, geometry routing, self-collision, hulls, sensors, witness,
+  capsules and hull vertices, 59 combinations, all compiled on Dawn/Metal.
+  - Every anchor must match exactly once, or the rewrite throws (checked over all combinations in
+    `tests/ccd-variant.test.ts`).
+  - The default text is unchanged, and the module pins pass unedited.
+- **The cell walk:** the 27 cells plus up to 2 more along each axis the sweep moves (5 cells per axis at most, not
+  §5.2's 5 × 5 × 5 around the body).
+  - The cap is reported in C_STAGED bit 31 (`ccdReachCapped`), not bit 3: bits 24-26 already hold the truncated
+    geometry count.
+- **Which pairs get a pad.** Beyond §5.2: only when the mover's own box, swept along `v·dt`, overlaps the fixed
+  body's box. Without this test, a bounding-sphere pad deflected bodies passing a wall's edge (the ghost case §5.2
+  foresaw).
+- **Which shape is grown.** A box or hull mover grows the fixed shape, not itself. A box grown about its centre loses
+  the corners that close first, and a tilted box crossed at 30°. Spheres and capsules grow themselves, as
+  `speculativeParticle` does.
+- **Hull against hull is not padded.** A hull can only grow through `ccdPoly`, and growing both is not built.
+
+**Acceptance as asked, and what is not met.**
+
+| Acceptance | Result |
+|---|---|
+| Bullets (sphere, box, capsule at 50, 100, 200 m/s) against a thin fixed box | Met |
+| Bullets against a mesh wall and a heightfield | Not in this slice (WC-13) |
+| The 4,096-box pour at dt 1/60 | 0-2 lost against 100-109 without CCD; not none |
+| The tablecloth's flung props | 1 still through the floor against 4: a spinning hull sinking with its contacts found, a stability case |
+| Resting stacks, the pyramid and the ragdoll pile | Held: stacks bit-identical, the pyramid inside its bounds, the ragdoll pile's test passing with CCD forced on |
+
+Forced on across every World GPU test, other results changed (FINDINGS):
+- contact events begin a step early;
+- a box in a V groove rests 6 mm higher;
+- capsule ragdolls on stairs: 2.59% still moving, against a 2% bound;
+- a 1,000-body pile does not sleep at `minSpeed` 2.
+
+**Proposed WC-13**, in order:
+1. **Meshes and heightfields.** A pad in `geometryContacts`' sphere, capsule and polygon paths, the BVH and cell query
+   with the swept box, and bullet tests against a mesh wall (closed and one-sided) and a heightfield (§9.2 case 9).
+2. **Hull against fixed hull.**
+3. **Rotation.** Sweep the turn properly: a flat or long body turning through a surface within a step (hull plates
+   dropped on a floor still lose 6 of 17).
+4. **Contact events for speculative manifolds.** Report a begin only when a contact's force is nonzero, or when its
+   gap closes.
+5. **Two dynamic bodies.** Both pads add, and the pair is emitted once.
+6. **A follow-up outside CCD: boxes creeping down a wall** after a firm impact. This is existing friction behaviour,
+   seen without CCD at 3 m/s.

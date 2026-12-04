@@ -4,6 +4,7 @@
 export { World, Body, Joint, WorldJoint, recommendedLimits } from './world.ts';
 export type { ReadResult, ContactStorageStats, StepOptions, WorldOptions, SdfBodyBinding, BodyState, BodyOptions, BoxOptions, SphereOptions, CapsuleOptions, HullOptions, CompoundOptions, RayHit, RaycastOptions, JointOptions, HingeMotor, SwingTwistLimits, SwingTwistInfo, WorldJointOptions, SpringOptions, ContactEvent, SleepStats, Vec3, Quat } from './world.ts';
 export type { SleepParams } from '../avbd3d/ref/sleep.ts';
+export type { WorldSnapshot, WorldSnapshotHeader } from './snapshot.ts';
 export type { CompoundPart, BoxPart, SpherePart, CapsulePart, HullPart } from './compound.ts';
 export type { StaticMeshGeometry, StaticMeshArrays, StaticMeshBufferGeometry, StaticMeshOptions, StaticMeshInfo } from './static-mesh.ts';
 export type { HeightfieldOptions, HeightfieldInfo } from './heightfield.ts';
@@ -20,6 +21,7 @@ export type { QuerySnapshotOptions, QueryShape, QuerySphere, QueryBox, QueryCaps
 export { convexHull, type HullShape } from '../avbd3d/shapes.ts';
 export type { BodyMeshOptions, ParticleMeshOptions, ClothMeshOptions } from './mesh.ts';
 export type { ClothOptions, ClothPaintOptions, ClothPaint, ClothSkin, ClothMatrix, ClothConstraints, ClothBending } from './cloth.ts';
+export type { TetherRest } from './cloth-tethers.ts';
 export type { ClothTopology } from './cloth-topology.ts';
 
 export type { SdfBroadphaseOptions } from '../avbd3d/gpu/sdf-broadphase.ts';

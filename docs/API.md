@@ -55,6 +55,9 @@ flowchart TD
   Sleep --> Collision
   Solve --> Sleep
   Commands -. "WorldOptions.sleep, 2026-12-03 S3 part 2: wakes, allowSleep, sleeping pushes, readSleep every 10 steps" .-> Sleep
+  App -. "World.save / restore, 2026-12-04 STE-3347 slice 1: every carried buffer + CPU state, fingerprinted" .-> Snapshot[WorldSnapshot: JSON header + byte sections]
+  Snapshot -. restore into a World rebuilt the same way .-> Buffers
+  Snapshot -. "2026-12-04 slice 2: format 2 (contact stores to their in-use ranges), particle region, target records and host poses" .-> Deformable
   Sleep -. "sleep state, 2026-12-03 S4: contact events hold pairs across sleep (holdNote, holdCarry)" .-> Events[ContactWatch event pass]
   SDF --> Solve
   Solve --> Buffers[GPU body, joint and contact buffers]
@@ -240,6 +243,23 @@ flowchart TD
   ([`wgsl-hull-vertices.ts`](../src/avbd3d/gpu/wgsl-hull-vertices.ts)), which extends `hullFaceContact`'s kept
   points in place; nothing else changes, and a solver or World without it compiles what it did (the contacts
   modules' hashes pinned in `tests/box-witness-variant.test.ts`; `tests/hull-vertices-variant.test.ts`).
+  Since STE-3343 WC-12 (2026-12-04, source branch `ste-3343-wc12-speculative` from `main` at `66b31bb`, merged with
+  `bff294c`) a solver's first step with `params.ccdMinSpeed > 0` makes `CollisionStage3D.useCcd` remake the broadphase
+  and every contacts kernel (and the witness narrowphase if on) through `ccdBroadphaseWGSL` and `ccdContactsWGSL`
+  ([`wgsl-ccd.ts`](../src/avbd3d/gpu/wgsl-ccd.ts)): text rewrites over the current particle, speculative, geometry,
+  self-collision, hull, sensor and capsule composition, each anchor matched once or the rewrite throws. The threshold
+  rides in `Params.fineGrid.w` (written 0 before); no binding, layout, buffer, solve or reference text changes, and a
+  solver or World without it compiles what it did (the module pins above pass unedited; checked again against `main`
+  at `ba29914` on every module of 16 fake-device World scenarios; `tests/ccd-variant.test.ts`;
+  [Continuous collision](#continuous-collision-first-slice-wc-12-2026-12-04-ste-3343)).
+  Since STE-3723 (2026-12-04, source branch `ste-3723-particle-margin` from `main` at `3bea34a`) opt-in
+  `particleMarginFraction` (`GpuSolverOptions`, `WorldOptions`; particle solvers only) makes `CollisionStage3D` pass
+  every contacts module it compiles (after `hullVertexContactsWGSL`) and both `emitStaged` variants through
+  `particleMarginWGSL` ([`wgsl-particle-margin.ts`](../src/avbd3d/gpu/wgsl-particle-margin.ts)), which replaces the
+  normal row's `+ params.contactMargin` with a per-pair margin (`particlePairMargin`: capped at the fraction of a
+  particle's radius when exactly one body is a particle) and appends that function with the fraction as a constant;
+  no binding, layout, buffer, Params word or solve module changes, and a solver or World without it compiles what it
+  did (`tests/particle-margin-variant.test.ts`; the default Worlds' fingerprints in `tests/capsule-variant.test.ts`).
   Since STE-3690 (2026-12-03, D1 and D2 of
   [SLEEPING_AND_DISPATCH_DESIGN](SLEEPING_AND_DISPATCH_DESIGN.md) §7) two opt-in solver options
   change only the solve phase's primal encoding: `directPrimal` makes `SolveStage3D` compile a
@@ -430,15 +450,18 @@ flowchart TD
   (`makePolyTriangleWGSL`, `polyContacts`, `makePolyBranchWGSL`) adds box and native-hull triangles to
   `geometryContacts`: per pair, in the shape's own frame, SAT over the triangle's normal, the shape's faces and
   shape-edge × triangle-edge pairs whose Gauss-map arcs cross (every edge separates, only active edges are
-  contact features), the face bias rule, clipping, then up to 4 slots by normal of 4 extremes and the deepest
+  contact features), the face bias rule, clipping (a triangle face with no point takes the shape's vertices behind
+  it and inside its side planes; its points keyed by identity, a shape vertex by its index, so static friction never
+  pins one point's anchors on another: both 2026-12-04, branch `ste-3343-poly-vertex-fallback`), then up to 4 slots
+  by normal of 4 extremes and the deepest
   point. `makeGeometryContactsWGSL(capsules, heightfields, boxes, hulls)` compiles the variant the solver needs: the solver
   calls `CollisionStage.useGeometryShapes(boxes, hulls)` from `pack` when a dynamic box or hull is packed, which
   recompiles only the `geometryContacts` pipeline (same 5-buffer layout) once a mesh exists, either order
   (`prepareGeometry` calls `useGeometryMeshes`; a heightfield alone compiles none of it). The
   walk queries the shape's own box turned into the mesh's frame and `GEOMETRY_OBB_WGSL`'s `obbTouches` drops
-  candidates that miss the box before they count toward the 64-triangle cap (boxes and hulls only: the capsule
-  walk keeps its axis-aligned box, its module pinned by WC-8). Every variant without boxes or hulls is
-  byte-identical to `main`'s; `emitStaged`, the args kernels and the routing broadphase are unchanged. Boxes and
+  candidates that miss the box before they count toward the 64-triangle cap (capsules too since 2026-12-04, branch
+  `ste-3343-capsule-query-volume` from `4235833`, which changed the capsule variants; before, the capsule walk kept
+  its axis-aligned box). WC-6 left every variant without boxes or hulls byte-identical to its `main`; `emitStaged`, the args kernels and the routing broadphase are unchanged. Boxes and
   hulls collide with heightfields since WC-8's box and hull slice (below). GPU cases in
   [`tests-gpu/box-hull-mesh.gpu.test.ts`](../tests-gpu/box-hull-mesh.gpu.test.ts); the f64 oracle in
   [`tests-gpu/poly-oracle.ts`](../tests-gpu/poly-oracle.ts) (moved there unchanged, 2026-12-04, for the heightfield cases).
@@ -556,6 +579,8 @@ flowchart TD
     Cc --> Sv3
     G3 -->|"particleContactDistance > 0"| Cs[broadphase and contacts:<br/>speculative particle variants;<br/>distance in Params.up.w]
     Cs --> Sv3
+    G3 -->|"ccdMinSpeed > 0"| Cd[broadphase and contacts:<br/>CCD rewrites, wgsl-ccd.ts;<br/>threshold in Params.fineGrid.w]
+    Cd --> Sv3
     G3 -->|"distance code from the reference"| M3[solve module:<br/>none, particles or rigid]
     M3 --> Sv3
     G3 -->|"maxTargets > 0"| Tg[TargetStage3D<br/>applyTargets, moveTargetAnchors]
@@ -571,7 +596,8 @@ flowchart TD
   D1-5 branch (STE-3654), 2026-12-03. The `TargetStage3D` node: `main` at `1ec39b9` plus the
   D1-6 branch (STE-3654) with its two passes, 2026-12-03. The capsule node: `main` at `46a00a8` plus
   the `ste-3340-capsule` branch (STE-3340), 2026-12-03. The speculative node: `main` at `caf203c` plus
-  the `ste-3655-speculative-contacts` branch (STE-3655, D2-5), 2026-12-03.
+  the `ste-3655-speculative-contacts` branch (STE-3655, D2-5), 2026-12-03. The CCD node: `main` at `bff294c` plus
+  the `ste-3343-wc12-speculative` branch (STE-3343 WC-12), 2026-12-04.
 - **One `SceneSpec`** (plain data, hashed, dimension-tagged) replaces the separate reference,
   bench, comparison and SDF scene registries. 2D and 3D both use it.
 - **One backend contract** in the harness replaces the comparison `Adapter`. Revised
@@ -1040,7 +1066,7 @@ device, settings and provenance must accompany performance claims.
 | `src/avbd3d/gpu/targets.ts`, `wgsl-targets.ts` | Kinematic targets (D1-6, STE-3654, 2026-12-03): the `applyTargets` (before `warmStartJoints`) and `moveTargetAnchors` (after it) pre-passes, their layout and group, and the host copies of the target and link records; link kinds world anchor, fixed body, (D2-2, STE-3655, 2026-12-03) pinned particle and (D2-3, 2026-12-03) skinned pin and anchor, a head and influence records, driven by a skinned variant of the module compiled at the first; made only with `maxTargets > 0` |
 | `src/lib/target-poses.ts` | Target groups' bulk poses (D2-1, STE-3655, 2026-12-03): validation and packing of 7-number poses and column-major 4x4 matrices into a group's preallocated `Float64Array`, with no allocation per target (since D2-6, 2026-12-03: lengths by `Math.sqrt` of the sum of squares, `Math.hypot` only on over- or underflow, as `Math.hypot` boxed its arguments, ~300 B a matrix) |
 | `src/lib/skeleton-binding.ts` | Skeleton binding (D2-6, STE-3655, 2026-12-03): `SkeletonBinding` (`World.bindSkeleton`), bound bones to a target group, capsule/sphere/box proxies driven by their bones, pins and attachments of particles to bones or to a SkinnedMesh's skin weights remapped to the bound targets; public World API only |
-| `src/lib/cloth.ts`, `cloth-topology.ts` | Cloth (D3-1, STE-3653, 2026-12-03): `World.addCloth` and the `Cloth` handle (`cloth.ts`: option checks, painted attributes, masses, constraint groups, pins, `repaint`), and the pure host extraction behind it (`cloth-topology.ts`: weld, degenerate triangles, edges, hinges and bend pairs, area, one-rings for normals); public World API only, no solver, WGSL, buffer or descriptor row. Since D3-4 (2026-12-03) `bending` makes `World.addBending` elements on the hinges (`ClothBending` groups); the bending record, its WGSL variants (`avbd3d/gpu/wgsl-bending.ts`) and the CPU reference (`avbd3d/ref/bending.ts`) are the solver's. Since D3-5 (2026-12-04) `aero` makes `World.addAero` elements on the triangles (`cloth.aero`); the record, `avbd3d/gpu/wgsl-aero.ts` and `avbd3d/ref/aero.ts` are the solver's. Since D3-6 (2026-12-04) `damping` passes Rayleigh damping to its finite distance groups and bending groups; the record word, `avbd3d/gpu/wgsl-damping.ts` and the reference's `damping` fields are the solver's |
+| `src/lib/cloth.ts`, `cloth-topology.ts` | Cloth (D3-1, STE-3653, 2026-12-03): `World.addCloth` and the `Cloth` handle (`cloth.ts`: option checks, painted attributes, masses, constraint groups, pins, `repaint`), and the pure host extraction behind it (`cloth-topology.ts`: weld, degenerate triangles, edges, hinges and bend pairs, area, one-rings for normals); public World API only, no solver, WGSL, buffer or descriptor row. Since D3-4 (2026-12-03) `bending` makes `World.addBending` elements on the hinges (`ClothBending` groups); the bending record, its WGSL variants (`avbd3d/gpu/wgsl-bending.ts`) and the CPU reference (`avbd3d/ref/bending.ts`) are the solver's. Since D3-5 (2026-12-04) `aero` makes `World.addAero` elements on the triangles (`cloth.aero`); the record, `avbd3d/gpu/wgsl-aero.ts` and `avbd3d/ref/aero.ts` are the solver's. Since D3-6 (2026-12-04) `damping` passes Rayleigh damping to its finite distance groups and bending groups; the record word, `avbd3d/gpu/wgsl-damping.ts` and the reference's `damping` fields are the solver's. Since 2026-12-04 (STE-3653) `tethers` makes one strain-limited `addDistanceConstraints` group from the anchors (`cloth.tethers`), its pairs from `cloth-tethers.ts` (a multi-source shortest path over the edges, host side, plain arrays); no solver change |
 | `src/avbd3d/ref/hinge.ts`, the hinge text of `src/avbd3d/gpu/wgsl-solve.ts` | Hinges (STE-3336/3337/3338, 2026-12-03): the reference `Hinge` (opt-in: the oracle's forces are untouched) and the GPU variant it validates; `examples/hinges-scene.ts` (20-link chain, 200 ragdolls on stairs) through `World` |
 | `src/avbd3d/ref/swing-twist.ts`, the swing-twist text of `src/avbd3d/gpu/wgsl-solve.ts` | Swing-twist limits on ball joints (STE-3697, 2026-12-03): the reference `SwingTwist` (opt-in: the oracle's forces are untouched) and the GPU variant it validates (`tests-gpu/swing-twist.gpu.test.ts`); `examples/capsule-ragdolls-scene.ts` (200 capsule ragdolls on the hinge scenes' stairs) through `World` |
 | `src/avbd3d/gpu/collision-stage.ts` | The 3D collision stage's host (broadphase, contacts, args, refs and sensor layouts, pipelines and groups, collision encode over a `CollisionStorage`, the backend's context built there; 2026-12-03) |
@@ -1408,6 +1434,9 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
   terms (`alpha`, `betaLin`, `betaAng`, `gamma`), with the paper's defaults.
 - `wind` (2026-12-04, STE-3653 D3-5): `{ velocity, gust, pressure }`, felt only by aero elements
   ([Aerodynamics](#aerodynamics-d3-5-2026-12-04-ste-3653)); default still air.
+- `save()` / `restore(snapshot)` (2026-12-04, STE-3347 slices 1 to 4): the simulation's state as plain data,
+  restored into a World built the same way ([Save and restore](#save-and-restore-l2-slice-1-2026-12-04-ste-3347));
+  `World.encodeSnapshot` / `World.decodeSnapshot` turn it into bytes and back; `World.SnapshotError`.
 - `destroy()` releases the GPU buffers. After it, `step`, `update`, adding or removing bodies and
   joints (also through retained `Body`/`Joint` handles), `read`, `readJoints` and `raycasts`
   throw or reject with "World destroyed"; a read in flight at `destroy()` rejects without
@@ -1443,6 +1472,8 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
   that arrives touching sinks 6 mm/s at first (α 0.99, 60 Hz), 2.6 mm deep at 0.5 s and 9.5 mm at 5 s, on a box,
   a static mesh or a heightfield alike, as the CPU reference does. A body placed a margin deep (its lowest point
   `contactMargin` into the surface) rests at once (`tests-gpu/resting-gap.gpu.test.ts`).
+  Against particles the margin is half a 1 cm cloth particle's radius, and a rigid body sinks into a cloth that far;
+  `particleMarginFraction` caps it for particle pairs ("Particle contact margin", below).
 - **Small, fast bodies** (2026-12-04, STE-3702): a body that travels more than its own thickness in a step (a
   0.1 m box or hull falling at 6-8 m/s at dt 1/60) can tunnel through the floor or, squeezed in a pile, leave at
   tens of m/s; the CPU reference does the same (contacts come from the step's start; there are no speculative
@@ -1554,21 +1585,39 @@ exactly what it did (fake-device logs in `tests/world-particles.test.ts`). Resul
   solver with both `directPrimal` and `sleep` also encodes directly, once a readback has sized them:
   - the dual (`dualDirect`, workgroups from the last readback's joints and manifolds);
   - the sleep stage's `sleepEdges` (the dual's count) and its gated park and unpark passes (a fixed
-    count, at most 64 workgroups; each reads its own woke or fell gate, as `wakeArgs` and `parkArgs` do);
-  - the rigid primal's colours above those the last readback saw used, as one single-workgroup
-    `primalTail` dispatch (rigid-only solvers, not with the sparse tail).
+    count, at most 64 workgroups; each reads its own woke or fell gate, as `wakeArgs` and `parkArgs` do).
+
+  With sleep, every direct primal colour and the direct dual launch at least 64 workgroups
+  (`DIRECT_FLOOR`, 2026-12-04, branch `ste-3332-wake-direct`): their counts come from the last
+  readback, and an island waking between readbacks would otherwise run on the few workgroups a
+  mostly-asleep step needed. The single-workgroup `primalTail` (#206: the rigid primal's colours above
+  those the last readback saw used) is removed on that branch for the same reason: a wake filled its
+  one workgroup (at 100,000 with 50,000 woken by the host, the worst step was 243 ms against 35 ms indirect; now 37.5;
+  docs/FINDINGS.md 2026-12-04 "A wake between readbacks").
 
   Each direct kernel loops over its items by the number of threads launched, so a stale count
   costs time, never an item; results stay bit-identical to the indirect encoding
   (`tests-gpu/direct-primal.gpu.test.ts`, `tests-gpu/sleeping.gpu.test.ts`, and the World's wake
   between readbacks in `tests-gpu/world-sleeping.gpu.test.ts`). Their WGSL is appended in modules of
-  their own (`DIRECT_DUAL_WGSL` + `DIRECT_TAIL_WGSL` on the solve module, `makeSleepDirectWGSL` on
+  their own (`DIRECT_DUAL_WGSL` on the solve module, `makeSleepDirectWGSL` on
   the sleep start and end modules), on the same layouts: no module, binding or layout of a solver
   without sleep changes, and the sleep modules' own text is unchanged. Collision and adjacency
   dispatches (`narrowphase`, `hashInsert`, `degreeContacts`, `fillContacts`) stay indirect.
   Measured (M4 Max only): 1 awake of 10,000 goes from 0.623 to 0.354 ms a step (0.43× of the fully
   awake step), 103 dispatches (59 indirect) to 83 (4); nothing asleep is 18% faster at 10,000 and
-  level at 100,000. docs/FINDINGS.md 2026-12-04 "Sleep Worlds encode directly".
+  level at 100,000. docs/FINDINGS.md 2026-12-04 "Sleep Worlds encode directly". (Those are #206's numbers,
+  with the primal tail; with the floors and no tail, 1 awake of 10,000 is 0.389 ms and 103 dispatches, 4 of them
+  indirect.)
+
+- **`directDual`** (2026-12-04, STE-3690, branch `ste-3332-wake-direct`; opt-in without sleep): with
+  `directPrimal`, the dual is a direct dispatch too (`dualDirect`, DIRECT_DUAL_WGSL in a module of its own,
+  workgroups from the last readback's joints and manifolds; its loop covers every constraint whatever it
+  launches, so it is bit-identical). Default: on with `sleep`, as before; `dispatch: { directPrimal: true,
+  directDual: true }` turns it on in a World without sleep, `directDual: false` turns it off in one with sleep
+  (and with it the sleep stage's direct passes). Without directPrimal it is ignored. Without sleep there is no
+  floor: a direct pass launches what the last readback sized. Measured through the World on the example scenes
+  (3 runs; docs/FINDINGS.md 2026-12-04 "Direct dispatch for Worlds without sleep"): 0.90-0.95× of the indirect
+  step up to 34,000 bodies, 1.007× for the 100,000-body showcase pile. Not the default: the lead decides the flip.
 
 Measured only on the M4 Max (Dawn, Node):
 [`measurements/direct-primal-2026-12-03.md`](measurements/direct-primal-2026-12-03.md). **Not
@@ -2144,6 +2193,8 @@ flowchart LR
   the GPU does. **Particles are excluded** (rays pass through them, as `World.raycast` does).
   Sensors are included, as in `World.raycast`. SDF worlds throw: their collision shapes are not
   these. Compound shapes do not exist yet; `subshape` exists for cooked meshes only ([below](#cooked-meshes-in-queries--2026-12-03-ste-3343-wc-7)).
+  (Since 2026-12-04, WC-10 slice 3b: compounds are answered through their parts, with `subshape` the part: see
+  [Compounds drawn and queried](#compounds-drawn-and-queried-wc-10-slice-3b-2026-12-04-ste-3343).)
 - **Reading.** `querySnapshot` calls `read()` (all bodies, or `{ bodies }`: only those), so
   `snap.step` is that read's `{ step }` stamp, a read in flight with the same coverage is shared,
   and the poses are the GPU's at that step, not CPU assignments made since. A body added or
@@ -3142,9 +3193,10 @@ terrain.heightfield;   // { heightfield (the prepared grid), offset, vec4s, cent
   (borders, hole sides and convex creases sharper than 5°) computed from the neighbouring samples, up to four
   manifolds a pair. A ball or a capsule rolls across cell seams as over one box. Capsules use the static mesh's
   capsule-triangle test (WC-5: up to two points a manifold); boxes and hulls the static mesh's box and hull code (WC-6:
-  up to five points a manifold; since 2026-12-04). Hole cells have no triangles. A hull on smooth terrain can miss
-  its contact where two of its vertices are about as deep under neighbouring triangles (a gap in WC-6's code that
-  static meshes share: [FINDINGS](FINDINGS.md) "Heightfields: boxes and hulls").
+  up to five points a manifold; since 2026-12-04). Hole cells have no triangles. A hull on smooth terrain could miss
+  its contact where two of its vertices are about as deep under neighbouring triangles, and rest deep where a contact
+  key moved to another point (gaps in WC-6's code that static meshes shared, fixed 2026-12-04 on branch
+  `ste-3343-poly-vertex-fallback` from `4235833`: [FINDINGS](FINDINGS.md) "Boxes and hulls on smooth terrain").
 - **Queries:** raycasts walk the cells and hit both sides. Snapshot queries (rays, overlaps, sweeps, closest
   points) see the triangles one-sided, with `subshape` = 2 × cell (+ 1 for the cell's second triangle), cell =
   i × (columns - 1) + j. The snapshot builds its query mesh on first use (120 B a cell of CPU memory, kept with
@@ -3167,7 +3219,8 @@ terrain.heightfield;   // { heightfield (the prepared grid), offset, vec4s, cent
 
 Source: `main` at `543b069` (design note merged) plus the `ste-3341-compound-mass` branch. Design:
 [WORLD_COLLIDERS_DESIGN](WORLD_COLLIDERS_DESIGN.md) §3 and §10 (WC-9), with the WC-9 progress note at its
-end. **A compound cannot be added yet:** `world.addCompound(options)` validates everything, then throws
+end. (Historical, as of WC-9: since WC-10 slice 2, 2026-12-04, `addCompound` adds box, sphere and capsule compounds;
+see [Compounds on the GPU](#compounds-on-the-gpu-wc-10-slice-2-2026-12-04-ste-3343).) **A compound cannot be added yet:** `world.addCompound(options)` validates everything, then throws
 `addCompound: compound bodies are not yet supported (… WC-10 …)`; `capabilities.compounds` stays `false`.
 Nothing is allocated, queued, compiled or dispatched, no slot or ID is taken, and a World that never
 calls it is byte-for-byte what `main` makes.
@@ -3244,6 +3297,175 @@ is still `false`; the GPU narrowphase is the next slice. Measured on the M4 Max 
   bit over 150 steps; the per-child-pair manifolds; an L and a dumbbell against their parts welded with fixed joints
   (design case 7) within 0.05-2.8 mm over 2 s at rest and after a flat 3 m/s landing.
 
+### Compounds on the GPU (WC-10 slice 2, 2026-12-04, STE-3343)
+
+Source: `main` at `1053e31` plus the `ste-wc10-gpu-compounds` branch:
+[`wgsl-compound.ts`](../src/avbd3d/gpu/wgsl-compound.ts) (new), [`wgsl-geometry.ts`](../src/avbd3d/gpu/wgsl-geometry.ts)
+(`makeGeometryContactsWGSL`'s fifth argument `compounds`, `makeEmitStagedWGSL`), [`wgsl-collision.ts`](../src/avbd3d/gpu/wgsl-collision.ts)
+(the OBB SAT and clipping moved, unchanged, into `makeBoxNarrowphaseWGSL` so the compound code can include it),
+[`raycast.ts`](../src/avbd3d/gpu/raycast.ts), [`geometry-buffer.ts`](../src/avbd3d/gpu/geometry-buffer.ts)
+(`packCompoundShape`), [`collision-stage.ts`](../src/avbd3d/gpu/collision-stage.ts) (`useCompounds`),
+[`solver.ts`](../src/avbd3d/gpu/solver.ts), [`world.ts`](../src/lib/world.ts), [`capabilities.ts`](../src/lib/capabilities.ts).
+Design: [WORLD_COLLIDERS_DESIGN](WORLD_COLLIDERS_DESIGN.md) §3. Measured on the M4 Max only ([FINDINGS](FINDINGS.md)
+2026-12-04 "Compounds on the GPU").
+
+```ts
+const chair = world.addCompound({
+  parts: [
+    { shape: 'box', size: [0.5, 0.06, 0.5], position: [0, 0.45, 0] },              // seat
+    { shape: 'box', size: [0.5, 0.5, 0.06], position: [0, 0.7, -0.22], friction: 0.3 },
+    { shape: 'capsule', radius: 0.03, halfLength: 0.2, position: [0.2, 0.22, 0.2] }, // legs …
+  ],
+  position: [0, 2, 0], density: 600,
+});
+chair.shape;                  // 'compound'
+world.capabilities.compounds; // true: standard backend, built-in shaders, adaptive storage, no particles
+```
+
+- **What collides.** A compound's box, sphere and capsule parts against floors and boxes, spheres, capsules (as the
+  contacts module collides those bodies) and other compounds' parts, each part with its own friction (√(μ μ) with
+  the other side), fixed, kinematic or dynamic. Raycasts hit its parts (the nearest). Children of one compound never
+  collide with each other.
+- **Data flow.** The body record is a geometry body (`angVel.w = SHAPE_GEOMETRY − offset`) whose record is the WC-9
+  child record (one header vec4, 3 vec4 a child) in the geometry buffer, one record a `CompoundShape` (refcounted by
+  the solver; every `addCompound` makes its own shape). The routing broadphase sends every pair with one to the
+  geometry region, where geometryContacts' compound variant (`compoundContacts`) loops over child pairs whose
+  bounding spheres touch, collides each with the contacts module's own box SAT and clipping, sphere and capsule
+  code (spheres as zero-length capsules, as in the reference compound), and stages one manifold a touching child
+  pair (at most `GEOMETRY_SLOTS` = 4 a body pair, in child order; more is reported as `STAGED_SLOTS`. Since slice 5,
+  2026-12-04, `main` at `b6cc865` plus `ste-wc10-compound-deepest`: the 4 deepest, each touching part pair's depth
+  its deepest point along the normal, a deeper one past the budget overwriting the shallowest kept slot in place;
+  [FINDINGS](FINDINGS.md) "Compounds keep their 4 deepest part pairs"), flagged
+  `STAGED_COMPOUND`, keys from `compound-keys.ts`. `emitStaged`'s compound variant finds a staged manifold's
+  predecessor by its child pair (the first contact key's child bits) instead of its normal, so the warm start
+  carries over per child pair.
+- **Bindings.** No layout or binding is added: geometryContacts keeps its 6 (5 storage), emitStaged the contacts
+  layout's 8. **Default modules byte-identical:** every geometryContacts, emitStaged and raycast variant without
+  compounds is the text it was (`tests/compound-variant.test.ts`; the SHA-256 pins of `tests/mesh-variant.test.ts`
+  and `tests/capsule-variant.test.ts`, unchanged, pass). The first compound compiles the geometry path directly as its
+  compound variants (or, with the path already compiled, recompiles geometryContacts and emitStaged once); the next
+  raycast compiles the compound raycast variant. A World that never adds a compound compiles nothing new.
+- **Refused (throwing before anything changes), not yet collided:** hull parts; compounds with native hulls live or
+  reserved (either order; box-fallback hulls collide as boxes); compounds with static meshes or heightfields (either
+  order; slice 3); compounds in a World made with `maxParticles`. As meshes are: SDF collisions, a collision backend,
+  custom shaders, fixed storage and sensors (a compound is never a sensor). `querySnapshot` throws for a World with a
+  live compound ("no query kernel for the 'compound' shape"); `BodyMesh` does not draw compounds yet. (As of slice 2.
+  Since slice 3, 2026-12-04, meshes, heightfields and particles are collided with compounds: see
+  [Compounds on meshes, heightfields and particles](#compounds-on-meshes-heightfields-and-particles-wc-10-slice-3-2026-12-04-ste-3343).)
+- **`seedFrom`** translates a reference compound manifold's keys with `compoundKey`, so single-step diffs can seed
+  compound contacts.
+- **Checked:** `tests/compound-variant.test.ts` (fake device: modules, layouts, placement, records, refusals),
+  `tests-gpu/compounds.gpu.test.ts` (seeded single steps against the reference compound, every variant compiling,
+  rays, a pile of 1,000).
+
+### Compounds on meshes, heightfields and particles (WC-10 slice 3, 2026-12-04, STE-3343)
+
+Source: `main` at `e173375` plus the `ste-wc10-compound-geometry` branch (`main` at `66b31bb` merged in):
+[`wgsl-compound.ts`](../src/avbd3d/gpu/wgsl-compound.ts) (`compoundGeometryContacts`, `childSphereContacts`, the
+particle pad in `compoundContacts`), [`wgsl-geometry.ts`](../src/avbd3d/gpu/wgsl-geometry.ts) (`capsuleContactsText`,
+`makeGeometryContactsWGSL`'s sixth argument `compoundMeshes`, emitStaged's `previousChildManifold`),
+[`wgsl-geometry-poly.ts`](../src/avbd3d/gpu/wgsl-geometry-poly.ts) (`polyContactsText`),
+[`compound-keys.ts`](../src/avbd3d/gpu/compound-keys.ts) (`compoundMeshKey`, `foldTriangle`),
+[`collision-stage.ts`](../src/avbd3d/gpu/collision-stage.ts), [`world.ts`](../src/lib/world.ts),
+[`capabilities.ts`](../src/lib/capabilities.ts). Measured on the M4 Max only ([FINDINGS](FINDINGS.md) 2026-12-04
+"Compounds on meshes and heightfields").
+
+```ts
+const ground = world.addHeightfield({ heights, rows, columns, size: [40, 40] });
+const chair = world.addCompound({ parts: chairParts, position: [0, 3, 0] }); // either order
+world.capabilities.compounds; // true: standard backend, built-in shaders, adaptive storage (particles or not)
+```
+
+- **What collides.** A compound's box, sphere and capsule parts against static meshes and heightfields, each part as
+  the body of its shape collides with them (a box part as a box: the poly–triangle code; a capsule part as a capsule;
+  a sphere part as a sphere), with its own friction. Particles collide with compound parts as spheres (slice 2's
+  `compoundContacts`); a dynamic particle against a *fixed* compound gets speculative contacts within
+  `particleContactDistance`, as against a fixed body or a mesh.
+- **Data flow.** A compound–mesh pair reaches `compoundContacts`, which hands it to `compoundGeometryContacts`: each
+  part whose bounding sphere reaches the mesh's runs that shape's mesh routine (`childPolyContacts`,
+  `childCapsuleContacts`: the body routines' own text, instantiated a second time from the same templates with the
+  part's pose, half extents and friction in place of the body's; `childSphereContacts`). Each stages one manifold a
+  normal as the body does (at most `GEOMETRY_SLOTS` a part, `COMPOUND_MESH_SLOTS` = 16 a body pair; more is
+  `STAGED_SLOTS`), flagged `STAGED_COMPOUND | STAGED_COMPOUND_MESH`, and `STAGED_COMPOUND_A` when the compound is the
+  pair's `a` (emitStaged then takes the nearest-anchor distance from the compound, not the mesh). emitStaged's
+  `previousChildManifold` finds a predecessor among the same part's manifolds by nearest normal within the merge angle
+  (mesh pairs) or by part pair alone (compound pairs). Main's collider fixes apply to parts through the same templates
+  (merged at `66b31bb`, 2026-12-04): a capsule part's walk is filtered by the part's own turned box (#201), and a box
+  part gets the triangle-face vertex fallback and identity keys (#216).
+- **Keys.** `compoundMeshKey(raw, part)`: the part in bits 22-25, the triangle id folded from 21 to 17 bits
+  (`(t & 0x1ffff) ^ (t >> 17)`, the identity below 131,072 triangles) in bits 5-21, the body path's feature in bits
+  0-4, bit 28 (`COMPOUND_MESH_FOLDED_BIT`) when the id was folded, the rolling bit kept. Below 2^17 triangles a
+  part-0 key is the body's own key. Above, two triangles touching one part can share a key (in one step or one after
+  the other); emitStaged matches a folded key only as nearest matching would (within `NEAREST_FRACTION` of the
+  smallest side, the nearest), so a shared key costs at most that contact's warm start, never a wrong contact.
+- **Bindings and defaults.** No layout or binding is added (geometryContacts 6, emitStaged 8). The mesh code is
+  compiled only in a World holding both a compound and a mesh or heightfield (`makeGeometryContactsWGSL(…, true,
+  true)`; adding the second recompiles geometryContacts once). The templates' default instantiations are the text they
+  were: every geometryContacts, emitStaged and raycast module without compounds hashes as on `e173375` (the SHA-256
+  pins of `tests/mesh-variant.test.ts` and `tests/capsule-variant.test.ts`, unchanged, pass).
+- **No longer refused:** compounds with static meshes or heightfields (either order), and compounds in a World with
+  `maxParticles`. Still refused: hull parts, native hulls, fixed storage, sensors, SDF collisions, a collision backend
+  and custom shaders. `querySnapshot` and `BodyMesh` still do not handle compounds (slice 3b; done since:
+  [Compounds drawn and queried](#compounds-drawn-and-queried-wc-10-slice-3b-2026-12-04-ste-3343)).
+- **Checked:** `tests-gpu/compound-mesh.gpu.test.ts` (a one-part compound against the body of its shape on a mesh and
+  a heightfield: same keys, points and path; a constructed folded key passing between two triangles; pours on a box, mesh and heightfield; particles on a dynamic and a fixed
+  L against a box; every compound-mesh variant compiling), `tests/compound-variant.test.ts` (fake device: the variant,
+  either order, no wider layout; refusals), `tests/compound-keys.test.ts` (mesh keys).
+
+### Compounds drawn and queried (WC-10 slice 3b, 2026-12-04, STE-3343)
+
+Source: `main` at `ed8b277` plus the `ste-wc10-compound-draw` branch: [`mesh.ts`](../src/lib/mesh.ts) (`BodyMesh`),
+[`query-snapshot.ts`](../src/lib/query-snapshot.ts) (`expandCompounds`, the per-entry `partOf`/`owner`). No shader of
+the solver, no binding and no default changes; the snapshot kernels are the existing box, sphere and capsule ones.
+
+```ts
+const boxes = new BodyMesh(world);                               // boxes, and every compound's box parts
+const legs = new BodyMesh(world, { bodies: 'capsule' });         // capsules, and every compound's capsule parts
+const seats = new BodyMesh(world, { bodies: [chair], parts: 'box' }); // a list: its compounds' box parts
+const hit = (await world.querySnapshot()).raycast(ray);          // hit.body: the compound; hit.subshape: its part
+```
+
+```mermaid
+flowchart LR
+  Body[compound body: pose in the solver buffer] --> Inst[BodyMesh instance per part of the mesh's shape]
+  Shape[Body.compound.shape.children: part pose and size in the body frame] --> Inst
+  Inst --> VS[vertex shader: body pose ∘ part pose ∘ unit geometry × part size]
+  Read[querySnapshot read: body pose] --> Expand[expandCompounds: one entry per part at its world pose]
+  Shape --> Expand
+  Expand --> Kernels[box / sphere / capsule kernels, BVH over entries]
+  Kernels --> Result[results per body: nearest part, listed once, subshape = part]
+```
+
+- **Drawing.** A `BodyMesh` of a shape (`'box'`, `'sphere'`, `'capsule'`) draws every body of that shape and every
+  compound's parts of that shape, one instance a part; a hull-shape mesh draws no parts. A list or test draws the
+  compounds in it as their `parts` (`'box'` by default; `'capsule'` also draws its capsule bodies as capsules, as the
+  `'capsule'` shape does); naming `parts` with a shape or hull `bodies` throws. Each instance carries the part's
+  centre, turn and size in the body's frame (12 floats, `partPoses`, written on `refresh`); a whole body's are the
+  identity and its own record's size, so its vertex is placed by the same arithmetic as before (the identity turn
+  and zero offset change no bits). A compound's parts share its `setColor`. The instance storage starts at
+  `maxBodies` and doubles when the parts need more (new storage and nodes, so Three rebuilds the mesh's pipeline
+  once); `geometry.dispose()` releases it as before. **Not render-verified:** the tests mirror the vertex shader's
+  placement in f64 on the instance data; nothing was drawn or viewed.
+- **Queries.** `QuerySnapshot` expands a compound into one entry per part (its box, sphere or capsule at the part's
+  world pose: the read pose composed with `Body.compound`'s part pose), the entries of a body adjacent, and answers
+  with the existing kernels: rays, sweeps and closest points take the nearest part; `raycastAll` lists a compound
+  once, at its nearest part, and `maxResults`/`complete` count compounds; `overlap` lists it once (a part it touches);
+  `ignore` and `collidesWith` apply to every part. Results on a compound carry `subshape`: the part's index in
+  `CompoundOptions.parts` (results on other bodies are unchanged). `bodyCount` counts a compound once. Parts may
+  overlap: a point inside one part is inside the compound, with that part's exit normal.
+- **Checked:** `tests/query-snapshot-compound.test.ts` (every query on random worlds of compounds equals the same
+  query on their parts as separate bodies, mapped back, to 1e-12 m; dedup, capacity, ignore), and
+  `tests-gpu/compound-draw.gpu.test.ts` (BodyMesh instance data places box corners, sphere centres and capsule ends
+  where `addCompound` put the parts, within 1e-5 m; growth past `maxBodies`; lists, tests and `parts`; a snapshot of a
+  settled pile of 96 compounds answers 400 rays as `World.raycast` does on the GPU, within 1e-4 m).
+- **Example (WC-10 slice 4, 2026-12-04; `main` at `39786f1` plus the `ste-wc10-compound-gallery` branch):**
+  [`examples/compounds.ts`](../examples/compounds.ts) (scene in `examples/compounds-scene.ts`): 250 to 10,000 chairs,
+  tables, jacks and L-blocks, each one compound, poured onto a 257² heightfield generated in code and drawn by three
+  shape `BodyMesh`es. No interface changes: the page reads back only the World's own contact counters (every 10
+  steps, `ADAPT_EVERY`), never poses. Not render-verified: nobody has viewed it in a browser. Measurements, the
+  4-part-pair truncation and the thin-part tunnelling the furniture is sized around: [FINDINGS](FINDINGS.md)
+  "Compounds page".
+
 ### Speculative particle contacts (D2-5, 2026-12-03, STE-3655)
 
 Opt-in, default 0 (off). Source: the `ste-3655-speculative-contacts` branch (from `main` at `caf203c`,
@@ -3288,6 +3510,123 @@ world.particleContactDistance = 0.1;   // or later; 0 turns it off (the variants
 - **Not covered:** the normal is fixed at the step's start (rotation and grazing within the step),
   particles against dynamic bodies, rigid bodies against each other (`docs/FEATURE_PARITY_ROADMAP.md`
   G4), and full continuous detection.
+
+### Continuous collision, first slice (WC-12, 2026-12-04, STE-3343)
+
+Opt-in, off by default. Source: branch `ste-3343-wc12-speculative`, from `main` at `66b31bb` and merged with `main`
+at `bff294c`:
+- [`wgsl-ccd.ts`](../src/avbd3d/gpu/wgsl-ccd.ts): `ccdBroadphaseWGSL`, `ccdContactsWGSL`, `CCD_MAX_REACH`;
+- [`collision-stage.ts`](../src/avbd3d/gpu/collision-stage.ts): `useCcd`;
+- [`solver.ts`](../src/avbd3d/gpu/solver.ts): `GpuParams3D.ccdMinSpeed`, `hasCcd`, `GpuCounters3D.ccdReachCapped`;
+- [`world.ts`](../src/lib/world.ts).
+
+Design: [WORLD_COLLIDERS_DESIGN](WORLD_COLLIDERS_DESIGN.md) §5, with its WC-12 progress note. Measured on the M4 Max
+only ([FINDINGS](FINDINGS.md) 2026-12-04 "Continuous collision, first slice").
+
+```ts
+const world = await World.create({ renderer, maxBodies: 4096, ccd: { minSpeed: 2 } });
+world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (the variants stay compiled)
+```
+
+- **What it does.** Contacts are found where bodies are at the start of a step. Without the option, a body that moves
+  further in one step than its own size plus a wall's thickness passes through the wall. At dt 1/60, every 5 cm
+  bullet at 50 m/s passes a 2 cm wall, and capsules pass it from 5 m/s.
+  - With the option, a dynamic body faster than `minSpeed` (m/s) gets a contact with each fixed body its sweep
+    could reach this step. The sweep is `v·dt` plus gravity's share.
+  - The contact stores its true gap and pushes only once the step closes it, as speculative particle contacts do.
+  - Bullets at 50-200 m/s stop at the wall's margin. Bodies passing a wall's edge are not deflected.
+- **Which pairs.**
+  - Movers: a dynamic box, sail, sphere, capsule or hull.
+  - Against: fixed (or kinematic) boxes, spheres, capsules and hulls, including floors and walls.
+  - Not covered:
+    - hull against hull;
+    - static meshes and heightfields (WC-13);
+    - two dynamic bodies;
+    - particles (see [Speculative particle contacts](#speculative-particle-contacts-d2-5-2026-12-03-ste-3655));
+    - rotation within the step beyond a pad of `|ω|·r·dt` (a flat or long body turning through a surface).
+  - Fast bodies still collide with each other as before, discretely.
+  - **Compounds are ignored.** A dynamic compound is never a mover, and a fixed compound, like a mesh or a
+    heightfield, collides through the geometry path, which this slice does not pad. Neither is refused: those pairs
+    stay discrete.
+- **With `particleMarginFraction`** (STE-3723): the two compose.
+  - `CollisionStage3D.contactsCode` applies the CCD rewrite first, then the hull vertex fallback, then the margin
+    rewrite over both. The other order cannot work, because CCD's anchors hold the margin expression the margin
+    rewrite replaces.
+  - CCD pads no particle pair, so the margin applies to particle pairs as before.
+  - `tests/ccd-variant.test.ts` checks the composition; `tests-gpu/ccd.gpu.test.ts` compiles and steps a World with
+    both.
+- **Values.**
+  - `WorldOptions.ccd` and `world.ccd` take `{ minSpeed }` or `null`. `minSpeed` must be finite and at least 0
+    (`RangeError`; anything but an object or null is a `TypeError`), and 0 is off.
+  - The solver's `params.ccdMinSpeed` is the same value, written to `Params.fineGrid.w` (0 before).
+  - A step with it above 0 throws, before compiling anything, when `params.alpha > 0.999`, with a collision backend
+    (SDF), or with a caller's contacts module.
+  - `solver.hasCcd` says whether the variants are compiled.
+  - **Snapshots.** `World.save` carries the setting in the solver's params, and format version 2's structure
+    fingerprint does not include it. A snapshot saved with `ccd` therefore turns it on in the World that restores it,
+    and that World continues bit for bit (`tests-gpu/ccd.gpu.test.ts`).
+- **Grid reach.** A small fixed body in the broadphase grid is found by a walk of the mover's 27 cells plus up to
+  `CCD_MAX_REACH` (2) more cells along each axis the sweep moves.
+  - A sweep longer than that is capped, and `readCounters().ccdReachCapped` is 1 for that step. The flag is
+    conservative: the fine level often reports it with nothing there.
+  - Large fixed bodies (floors, walls, slabs) are tested against every body, so they need no walk.
+- **Contacts read back and events.**
+  - An open contact stores `c0x = (gap + margin)/(1 − α)` and has `lam` 0. `readContactList` returns it like a
+    touching contact.
+  - Contact events count any manifold as touching. With CCD, a fast body's begin event comes one step early, from the
+    speculative manifold, with the impulse of that step: 0.43 of a 5 N·s impact in the events test.
+- **Cost.** Nothing while off: no module is compiled.
+  - Once on, on the M4 Max (FINDINGS): a settled pile of 10,000 boxes is 5-8% slower (1.70 to 1.83 ms a step), and
+    WC-6's 4,096-body mesh pour 1-2% slower.
+  - More pairs and contacts only near fast bodies. A sweep reaching past the cell walk is capped and reported, not
+    walked further.
+- **Behaviour changes when on.**
+  - Scenes that drop bodies faster than `minSpeed` onto fixed bodies land differently from the start, and chaotic ones
+    then diverge (FINDINGS).
+  - A box resting in a V groove sits 6 mm higher.
+  - A large pile may not sleep at a low `minSpeed`.
+- **Recommended `minSpeed`: 5 m/s at dt 1/60.** Scale it with the step: about 0.08 m divided by dt, which is
+  10 m/s at 1/120. Measured on the M4 Max (FINDINGS):
+  - **Where tunnelling starts.** Without CCD, 10 cm spheres, boxes and capsules start passing a 2 cm wall at 5 m/s at
+    dt 1/60 (8.3 cm a step), and at 10 m/s at 1/120. With `minSpeed` 5, none passes at 3-15 m/s at either step.
+  - **Below 5, CCD changes scenes that do not need it.**
+    - At 2, the capsule ragdolls on stairs end 2.59% still moving (bound 2%), and the 1,000-body pile never sleeps.
+    - At 3, a ragdoll part is thrown at 11.0 m/s (bound 10).
+    - At 5 and 8, the ragdolls are bit-identical to off, and the pile sleeps at step 1,050 (1,090 off).
+  - **Thinner bodies or walls** start tunnelling at lower speeds: about (body + wall thickness)·0.7/dt. Lower
+    `minSpeed` for them, and expect the changes above.
+
+### Particle contact margin (opt-in) — 2026-12-04, STE-3723
+
+Opt-in, absent by default (the World compiles exactly what it did). Source: the `ste-3723-particle-margin` branch
+from `main` at `3bea34a`: [`wgsl-particle-margin.ts`](../src/avbd3d/gpu/wgsl-particle-margin.ts) (the rewrite),
+[`collision-stage.ts`](../src/avbd3d/gpu/collision-stage.ts) (`contactsCode`, `useGeometry`, `useCompounds`),
+[`solver.ts`](../src/avbd3d/gpu/solver.ts) (`GpuSolverOptions.particleMarginFraction`), [`world.ts`](../src/lib/world.ts).
+Measured on the M4 Max only ([FINDINGS](FINDINGS.md) 2026-12-04 "A particle contact margin";
+`docs/measurements/particle-margin-2026-12-04.json`).
+
+```ts
+// A rigid body on cloth sits on the particles, not half a radius into them
+const world = await World.create({ renderer, maxBodies: 64, maxParticles: 4096, particleMarginFraction: 0.1 });
+```
+
+- **What it does.** A contact rests `contactMargin` (0.01 m) past touching. With the option, a contact between a
+  particle and a body that is not a particle uses `min(contactMargin, fraction × the particle's radius)` instead:
+  with 1 cm particles and 0.1, 1 mm. Every other pair (rigid–rigid, particle–particle under `selfCollision`) keeps
+  `contactMargin`. This covers both directions: a prop resting on cloth, and the cloth resting on a table, a proxy
+  or a mesh (cloth particles then rest 0.5–1.2 mm into a box instead of 4.6–9.7 mm).
+- **Values.** `WorldOptions.particleMarginFraction` (and `GpuSolverOptions.particleMarginFraction`): a number in
+  (0, 1] (`RangeError` otherwise), with `maxParticles` (`Error` otherwise); not with a custom contacts module. It is
+  compiled into the contacts modules and `emitStaged` (`PARTICLE_MARGIN_FRACTION`), so it is fixed for the World.
+  `world.solver.particleMarginFraction` reads it.
+- **What it changes, measured.** At 0.1: a frictionless plate on a slowly pulled tablecloth is carried at 4% of the
+  cloth's speed (60–96% without); heavier props with smaller bases (cup, bowl, box) at 16–21% at dt 1/120 and 6% at
+  1/480. The tablecloth scene's median at combined friction 0.15 falls from 50 to 19 cm (60 to 14 cm with tethers).
+  Particles at rest on a box or a sphere move no faster, no speculative sweep crosses, and the cape and garment
+  crowds keep their bounds. 0.05 and 0.02 carry hardly less, and particles draped on a sphere then move faster than
+  without: 0.1 is the measured choice.
+- **Not covered:** particle–particle pairs (self-collision), the SDF bridge's contacts, and the stale normal of a
+  step: a base's edge meeting cloth particles that travel a large part of their radius in a step still drags it.
 
 ### Skeleton binding (D2-6, 2026-12-03, STE-3655)
 
@@ -3463,6 +3802,238 @@ scene.world.destroy();
   frame): wall time within ±1.5% of the sheet alone, GPU 0.1 to 0.2 ms a step more (M4 Max, other jobs
   running; SKELETON_COUPLING_DESIGN §10 D2-7).
 
+### Save and restore (L2 slice 1, 2026-12-04, STE-3347)
+
+Source: [`snapshot.ts`](../src/lib/snapshot.ts) (new), `World.save` / `World.restore` in
+[`world.ts`](../src/lib/world.ts), `GpuSolver3D.snapshotBuffers` / `snapshotState` / `readSnapshotBuffers` /
+`prepareSave` / `prepareRestore` / `restoreBuffers` in [`solver.ts`](../src/avbd3d/gpu/solver.ts),
+`SleepStage3D.restoreTo` in [`sleeping.ts`](../src/avbd3d/gpu/sleeping.ts); branch `ste-3347-world-save`
+from `main` at `bff294c`, merged with `6a24c43`. Additive: no WGSL, bind group, buffer usage or default
+result changed. Slice 1 covers rigid bodies, joints and sleep; particles and cloth, then static
+geometry and compounds, are the next slices.
+
+```ts
+const snapshot = await world.save();              // after the steps submitted so far; about a frame
+const bytes = World.encodeSnapshot(snapshot);     // one Uint8Array: a file, a Blob, IndexedDB
+// later, or elsewhere on the same device and build:
+const again = await buildMyWorld(device);         // the same options, bodies, joints and commands, in order
+await again.restore(World.decodeSnapshot(bytes)); // continues where `world` was at the save
+```
+
+**Why restore into a rebuilt World, not `World.load(device, snapshot)`:** what a World is built from is
+partly not data (Three.js geometry, skeleton bindings, listeners, handles the app holds), and the
+scene description that would make it data is L1 (scene spec, STE-3346). So a snapshot holds the
+*state* (every buffer a step carries to the next, and the CPU state that steps and readbacks change),
+and the app rebuilds the *structure* with its own build code. A structure fingerprint (the World's
+options, every slot's body, every joint's definition and slot, world joints) is compared on the CPU
+before anything is written; a World built differently throws `World.SnapshotError`. `World.load` can
+come later as L1 build + restore.
+
+```mermaid
+flowchart LR
+  subgraph Save[world.save]
+    Drain1[wait: readbacks, adaptation, sleep read] --> Flush1[flush queued commands; statics upload]
+    Flush1 --> CPU1[CPU state: World clock, joints, sleep read, params, solver counters]
+    Flush1 --> Copy[one copy submission + mapAsync: 19 solver buffers + sleep state + parked store]
+  end
+  CPU1 --> Snap[WorldSnapshot: format, version, JSON header + named Uint8Array sections]
+  Copy --> Snap
+  Snap -- structuredClone / postMessage --> Snap2[WorldSnapshot]
+  Snap -- encodeSnapshot --> Bytes[AVBDSNAP, version, header JSON, 4-aligned sections] -- decodeSnapshot --> Snap2
+  subgraph Restore[rebuilt.restore]
+    Check[checkSnapshot: format, version, sizes, before any GPU call] --> Drain2[wait; flush the build]
+    Drain2 --> Print[fingerprint and slot checks] --> Breaks[joints the save saw break let go]
+    Breaks --> Prep[exact contact capacities, parked store, statics] --> Write[writeBuffer every section; CPU state]
+  end
+  Snap2 --> Check
+```
+
+- **State covered:** every storage buffer a step carries forward (bodies with pose, velocity, inertial
+  state and flags; filters; aux; hulls; statics; joints with λ, penalties and plastic rest; joint
+  info; colours and their adaptation; contact and manifold records of both parities with their
+  warm-start λ and penalties; the manifold hash; pairs; adjacency; grid; counters; sleep state words
+  and parked manifolds); the solver's step count, colour cap and votes, demand and storage flags,
+  parity, free joint slots, sleep epochs and the exact contact, pair, manifold and parked capacities;
+  the World's step count, time owed and dropped, `maxSubsteps`, `readbackEvery`, the last sleep read
+  (`Body.sleeping`, `sleepStats`), the counters read (`contactStorage`), cold and frozen bodies,
+  `addedAt`, every joint's readings (`force`, `bend`, hinge and swing-twist state) and motor, broken
+  joints, world-joint anchors, and the solver parameters (gravity, dt, iterations, wind and the rest:
+  restored, not compared). Left out, as each step writes them whole first: uniforms, scan sums, the
+  sleep stage's dispatch arguments, the overflow guard's latch, staging and command buffers.
+- **Determinism:** on the same device and build, a restored World's steps give what the saved
+  World's would have, **bit for bit**, given the same awaits: the World's counters and sleep reads
+  land asynchronously, and where one lands changes adaptation and sleep from then on (as between any
+  two runs, [WORLD_DETERMINISM](WORLD_DETERMINISM.md)). `save` waits for the ones in flight; the tests
+  drain after every step in both runs. The sections atomic appends fill (pairs, grid, adjacency,
+  contacts, manifolds, manifold hash, parked store) differ in record order between any two runs, a
+  restore or not, and the steps sort what they read (FINDINGS Stage 8o). Another device or build: not
+  claimed (no `exact: false` mode yet).
+- **Refused, by name** (save and restore throw): particles, cloth and targets (`maxParticles`,
+  `maxTargets`), static meshes, heightfields and compounds, SDF collisions, contact reporting, native
+  sensors, body pools, forces or impulses set, a `moveTo` in progress, a queued wake or `allowSleep`
+  change (step once first), and a save or restore already running (`step` throws meanwhile).
+  Commands queued since the last step are flushed by `save`, as that step would.
+- **Not done (out of scope):** rollback networking, partial or delta snapshots, migration from another
+  version (any other version throws), `World.load` without the build code, other devices.
+- **Size and time** (`tools/snapshot-measure.ts`, M4 Max, other agents' jobs on the machine, 60 steps
+  of 10-box columns with sleep): 10,000 bodies 28.9 MiB, save 8.5 ms, restore 15.9 ms (into a World
+  built and flushed; its structure fingerprint 2.2 ms); 100,000 bodies 287 MiB, save 73 ms, restore
+  172 ms (fingerprint 23 ms); `encodeSnapshot` 29 ms and `decodeSnapshot` 8 ms at 100,000. The parked
+  store and the two contact buffers are 82% of it: sections are whole buffers at capacity (adaptive
+  storage holds headroom), not compacted to what is in use.
+
+#### Slice 2: format 2, particles, cloth and targets (2026-12-04, STE-3347)
+
+Source: branch `ste-3347-snapshot-particles` from `main` at `3b31785`; `readSnapshotBuffers` and
+`readRanges` in [`solver.ts`](../src/avbd3d/gpu/solver.ts), `TargetStage3D.restoreRecords` in
+[`targets.ts`](../src/avbd3d/gpu/targets.ts), `targetsState` / `restoreTargets` /
+`fingerprintParticles` in [`world.ts`](../src/lib/world.ts). Still no WGSL or bind-group change.
+The slice 1 refusal list above is superseded by the one here.
+
+- **Format version 2.** A section may hold only parts of its buffer: `ranges`, each a byte offset
+  and length, 4-byte aligned, in order. Version 1 (every buffer whole, never shipped) is refused by
+  number, like any other.
+- **Trimmed sections.** `save` now reads the counters and the sleep state first (one more
+  submission and map). It then reads the two contact buffers and the two manifold buffers only up to
+  the larger of the current and previous counts, and the parked store's two halves only up to their
+  manifold and contact counts. A step never reads past those counts. Restore writes the ranges into
+  storage at the saved capacities, exactly as before.
+
+  | bodies | slice 1 (whole buffers) | slice 2 (in-use extent) |
+  |---|---|---|
+  | 10,000 | 28.9 MiB | 9.7 MiB |
+  | 100,000 | 287 MiB | 94.7 MiB (contacts 2 × 24.4, bodies 15.3, sleep state 6.1) |
+
+  Measured with `tools/snapshot-measure.ts`, M4 Max.
+- **Particles and cloth.** Particle records are body-buffer slots past the rigid bodies, including
+  their compensated positions' low words. Distance (tethers included), bending, aero and attachment
+  elements are joint-buffer records. So both were already in the snapshot. Newly kept: the particle
+  readback (`ParticleSet.positions` and `velocities` read the restored region), and the wind (in the
+  solver parameters).
+- **Targets.** The target records and link buffers are saved, and so is the host's copy of the
+  records (the next `writeTargets` moves each target on from it). For targets outside groups:
+  - the pose set last and the pose last written;
+  - which targets hold still at the next step, and which move in the current frame;
+  - writes and placements queued since the last step.
+
+  For groups: their poses, written poses, placement and frame flags.
+- **Fingerprint.** It adds:
+  - particle sets: region, radius, friction, masses, pins, self-collision;
+  - every element's slots and settings, and whether it is on;
+  - attachments and what they hold to;
+  - target records and groups;
+  - drives.
+- **Resume test:** a 25 × 17 flag in a 8 m/s gusting wind, with aero, bending, damping, a 2% strain
+  limit, tethers and compensated positions. It holds three pins: a world pin, a pin to a target
+  swayed every step, and a soft hold to a target group member set every step. A sphere drops
+  through it onto a box. Saved at 120 and run 600 more steps, it is bit-identical except the grid's
+  append order (`tests-gpu/world-snapshot.gpu.test.ts`). With the host copy of the target records
+  left unrestored, the same test fails (bodies, joints and refs differ).
+- **Refused, by name:**
+  - static meshes, heightfields and compounds (slice 3);
+  - SDF collisions;
+  - contact reporting, native sensors and body pools;
+  - forces or impulses set;
+  - a `moveTo` in progress;
+  - a queued wake or `allowSleep` change.
+
+#### Slice 3: static meshes, heightfields and compounds (2026-12-04, STE-3347)
+
+Source: branch `ste-3347-snapshot-colliders`, stacked on slice 2 (`fa0b174`), merged with `main`
+at `39786f1`; `readGeometry` and the `staging` capacity in [`solver.ts`](../src/avbd3d/gpu/solver.ts),
+`geometryDigest` in [`world.ts`](../src/lib/world.ts). Still no WGSL or bind-group change, and the
+format stays version 2 (a header field and one section fewer; version 2 has not shipped either).
+
+- **Geometry by reference, not embedded.** The geometry buffer holds hull planes and vertices,
+  static-mesh triangles and BVH nodes, heightfield samples and compound parts. Only the host writes
+  it, when a body is added; no step does. A World rebuilt by the same code uploads the same bytes. So
+  the snapshot keeps the geometry region's byte length and a 64-bit FNV-1a hash (`world.geometry`)
+  instead of the bytes (the `hulls` section of slices 1 and 2 is gone). `restore` reads the rebuilt
+  World's region back, hashes it and throws `World.SnapshotError` ("its hulls, static meshes,
+  heightfields or compounds differ") before writing anything. Embedding was the other choice: the
+  test terrain's region is 9.5 KB, but a cooked static mesh's triangles and BVH reach megabytes, and
+  every copy of the snapshot would carry them. The hash is over what the GPU holds, so a heightfield
+  one sample different is caught even where the body records, and so the structure fingerprint,
+  are the same.
+- **Staging capacity.** Static-mesh, heightfield and compound contacts are staged before they join
+  the manifolds, in a buffer adaptive storage grows. Its capacity is now in `capacities.staging` and
+  restored exactly, like the contact capacities.
+- **Resume test:** a 17 × 17 heightfield, a static 8 × 8 grid mesh beside it, 18 compounds (an L, a
+  dumbbell, a chair) dropped onto the heightfield and 6 boxes onto the mesh, with sleep (26 bodies).
+  Saved at 90 and run 600 more steps: bit-identical except the append-ordered sections. The
+  snapshot is 186,796 bytes of sections; the geometry it refers to is 9,536 bytes. The same terrain
+  with one interior height 0.01 m higher (same bounds, so the same body records and fingerprint) is
+  refused by the geometry hash. The slice 1 pile now carries four hulls, which slices 1 and 2 saved
+  as a section.
+- **Refused, by name** (supersedes the slice 2 list):
+  - SDF collisions;
+  - contact reporting, native sensors and body pools;
+  - forces or impulses set;
+  - a `moveTo` in progress;
+  - a queued wake or `allowSleep` change.
+
+#### Slice 4: forces, `moveTo`, body pools, sensors and contact reporting (2026-12-04, STE-3347)
+
+Source: branch `ste-3347-snapshot-refusals`, stacked on slice 3 (`24a1f39`); `World.save` /
+`restore` / `fingerprint` in [`world.ts`](../src/lib/world.ts), `ContactWatch.snapshotBuffers` and
+`parity` in [`contacts.ts`](../src/lib/contacts.ts), `RetiredBodies.entries` / `restoreEntries` in
+[`identity.ts`](../src/lib/identity.ts). Still no WGSL, bind-group or buffer-usage change (the
+contact watch's buffers already had `COPY_SRC`). The format stays version 2 (header fields added).
+
+- **Forces and impulses.** Standing forces (`applyForce`, `applyTorque`) and impulses queued for the
+  next step (`applyImpulse`, `applyAngularImpulse`) are host-side sums per body. They are saved by
+  slot, in the order first set, and restore replaces the rebuilt World's with them.
+- **`moveTo`.** Moves queued since the last step and moves sliding (steps left) are saved by slot,
+  with their targets. The mover holds no state between steps.
+- **Body pools.** A pool's slots, leases and vacant records are body slots, already in the snapshot.
+  The fingerprint now adds each pool's capacity, slots, the order leases take vacant slots, its live
+  leases and its template (hull, gravity scale, damping, sensor), and the World's free slots in the
+  order adds take them. So a rebuilt World whose pools were leased or given back differently is
+  refused, and the next lease after a restore takes the slot the saved World's would have.
+- **Native sensors.** The sensor flag is in the body and aux records (already saved). The
+  fingerprint adds whether the World has turned native sensors on (and each body's flag, as before).
+- **Contact reporting.** Saved as four more sections: the watch (each slot's lifetime ID and
+  reporting bit), both touching sets, the events not yet read, and, with sleep, the pairs held across
+  sleep. Also saved: which set is the current one, the watch's size (`maxContactPairs` grows as sets
+  overflow: restore makes the rebuilt World's watch that size), `contactSetOverflows`,
+  `droppedContactEvents`, a planned growth, and whether contacts were live. Removed bodies whose end
+  events may still come are kept by lifetime ID. A rebuilt World removed the same bodies, so it holds
+  them too. Restore keeps those (refusing if one is missing) with their saved removal steps. Lifetime
+  IDs are carried because a World built by the same code allocates the same IDs. The fingerprint adds
+  each body's `reportContacts`.
+- **Resume test** (`tests-gpu/world-snapshot.gpu.test.ts`, twice: fixed storage with a body pool, and
+  adaptive storage with sleep): a ground, a fixed sensor gate reporting contacts, a platform moved by
+  `moveTo`, 8 boxes (half reporting) with a standing force on one, and, with the pool, 4 leases with
+  one given back. Saved at step 61 (odd, so the watch's current set is the second) with an impulse
+  and a `moveTo` queued; with the pool, a reporting box removed since the last readback. Then 300 more
+  steps with more leases, a release, impulses, another `moveTo` and `clearForces`.
+  - Results: every section bit-identical, append-ordered ones included. The contact events after
+    the save are the same in both runs (16 with the pool, 21 with sleep, compared as sorted lists),
+    including the sensor's and the removed box's end event.
+  - Mutation checks: with the restored forces, the impulses, the queued move or the watch's buffers
+    left out, the test fails; with the set parity left out, it fails on the saved parity.
+  - Not covered: with a readback every step, the removal step kept with a removed body changes
+    nothing observable, since the next read takes it either way.
+- **Still refused, by name:**
+  - SDF collisions. Saving them needs the SDF bridge's host-side pairs (current and prior), its
+    per-pair warm-start buffers and its event buffers, and the fields by reference with a hash (as
+    the geometry is). A bridge still preparing would have to be refused.
+  - A queued wake or `allowSleep` change, including a removal in a sleeping World: step once first.
+    The sleep stage's request list is not saved.
+  - A contact watch replaced at the last step whose old events are still unread: step once more.
+- **Time on a quiet GPU** (`tools/snapshot-measure.ts`, M4 Max, 2026-12-04, no other node test or
+  bench job running; 10-box columns with sleep, after 60 steps):
+
+  | bodies | snapshot | save | restore (fingerprint) | encode / decode |
+  |---|---|---|---|---|
+  | 10,000 | 9.6 MiB | 4.2 ms | 12.1 ms (1.5) | 0.7 / 0.6 ms |
+  | 100,000 | 94.6 MiB | 36.9 ms | 118 ms (21.7) | 5.6 / 7.2 ms |
+
+  Save is two GPU round trips (counters and sleep state, then the trimmed buffers), plus the geometry
+  hash's read and, with contact reporting, the watch's. Restore is one round trip (the geometry read for its hash) plus the writes. These are
+  medians of 5 saves and 3 restores. Earlier figures in this section were taken with other jobs
+  running.
+
 ### Cloth: `addCloth` and `ClothMesh` (D3-1, 2026-12-03, STE-3653)
 
 Additive and host-side: built from today's particles and distance constraints through the public
@@ -3504,7 +4075,9 @@ cloth.remove();                                                         // the s
   damping on every finite stretch edge, cross spring and bending element, default 0: none; a hard
   stretch edge takes none; D3-6, [Damping](#rayleigh-damping-d3-6-2026-12-04-ste-3653)), `aero` (`true` or
   `{ drag }`: aerodynamic triangles in the World's wind, default none; D3-5,
-  [Aerodynamics](#aerodynamics-d3-5-2026-12-04-ste-3653)), `selfCollision` (true or
+  [Aerodynamics](#aerodynamics-d3-5-2026-12-04-ste-3653)), `tethers` (`true` or `{ anchors, limit,
+  rest, perParticle }`: one-sided long-range distances from the held particles, default none;
+  2026-12-04, [Tethers](#tethers-2026-12-04-ste-3653)), `selfCollision` (true or
   false, default false; D3-7, [Self-collision](#self-collision-d3-7-2026-12-04-ste-3653)), `thickness`
   (particle radius in m, or `'auto'`: half the median edge length), `friction`, `paint`,
   `pins`, `followStiffness`, `skin`, `nonManifold` and `stiffnessLevels`.
@@ -3585,13 +4158,61 @@ cloth.remove();                                                         // the s
   cloth (D3-8); `ClothMesh` has no thickness offset or tangents. Cloth wants more iterations than
   the World's default 10 (CLOTH_DESIGN §3.5: 20 for 1 m pieces); `addCloth` does not change them.
 
+#### Tethers (2026-12-04, STE-3653)
+
+```ts
+const flag = world.addCloth(plane, { pins: [0, 16 * 25], strainLimit: 0.02, tethers: true })!;   // from the pins
+const capes = world.addCloth(garments, { strainLimit: 0.02, tethers: { anchors: collars } })!;   // held by a binding made after it
+for (const f of figures) f.binding.pin(capes.set, f.pinned, f.skin);
+capes.tethers;   // DistanceConstraints: [anchor, particle] pairs, rest lengths, strainLimit
+```
+
+Opt-in, absent by default: a cloth World without it makes, writes, compiles and dispatches what it did
+(`tests/cloth-tethers.test.ts`, the fake-device log of `tests/cloth-strain-limit.test.ts`' scenario).
+Source: [`cloth-tethers.ts`](../src/lib/cloth-tethers.ts) (the generator, host side, plain arrays) and
+`buildCloth` in [`cloth.ts`](../src/lib/cloth.ts); why and what it buys: [FINDINGS](FINDINGS.md)
+"Cloth tethers" and "A pulled cloth overshoots its grip".
+
+- `addCloth({ tethers })`: `true` is `{}`. Each particle that is not an anchor is tethered to its
+  `perParticle` (default 1) nearest anchors along the mesh's edges (a multi-source shortest path; of
+  anchors at equal distance the lower-numbered particle wins; a particle no anchor reaches gets none).
+  A tether is one `World.addDistanceConstraints` pair at `TETHER_STIFFNESS` (1e-3 N/m: at most 1 mN
+  for a tether a metre short of its rest) with a strain limit `limit`, so it acts only while the
+  particle is more than (1 + `limit`) times its rest from the anchor. `cloth.tethers` is that
+  `DistanceConstraints` (null without the option).
+- `anchors`: render vertices (through the weld map); default the particles pinned with weight 1
+  (`pins`, `paint.pin`). List them when the cloth is held by something made after it (`binding.pin`,
+  `world.attach` to a target). No anchors throws, before a slot is taken.
+- `limit`: ε, default the cloth's `strainLimit` if above 0, else 0.02. `rest`: `'geodesic'` (default:
+  the shortest path along the edges at rest: exact along a grid's rows and columns, up to √2 times
+  the cloth's own distance across the diagonal its triangles do not cut (the aero flag's: 1.41 at most,
+  1.09 on average), and never shorter than the distance of any later shape the unstretched cloth can
+  take) or `'straight'` (the distance at rest: exact on a cloth flat at rest, too short once a
+  cloth curved at rest flattens, so it would pull an unstretched cape).
+- Composes with `strainLimit`, `bending`, `damping`, `aero`, `selfCollision` and skins. `setEnabled`
+  switches them with the rest; `repaint` keeps them. The strain-limit shader variant compiles for them
+  if the cloth has no `strainLimit` of its own.
+- **Limits:** a tether's anchor and particle do not collide with each other under `selfCollision` (every
+  distance pair is on the no-collide list), so a self-colliding cloth folding back onto its anchors
+  passes through them. Rest lengths and anchors are fixed at `addCloth` (a pin added later is not an
+  anchor unless listed). They hold the distance from the anchors only: a limb striking the cloth
+  stretches it locally while every tether is slack (FINDINGS: the running garment crowd).
+- Cost (M4 Max only, FINDINGS "Cloth tethers"): one `DistanceConstraints` record (160 B) a tether, plus
+  the solver's adjacency for it; the garment crowd's step time with one tether a particle is in FINDINGS.
+- The generator, `clothTethers(particleCount, edges, positions, anchors, { rest, perParticle })` in
+  `src/lib/cloth-tethers.ts`, works on plain arrays and is not in the public entry (only the
+  `TetherRest` type is); the measurements use it for the cape crowd's hand-built sheets, passing its pairs
+  and rests to `addDistanceConstraints` with `{ stiffness: TETHER_STIFFNESS, rest, strainLimit }` as
+  `addCloth` does.
+
 ### Drawing: `BodyMesh`
 
 - A `THREE.Mesh` that draws bodies straight from the solver's buffer (the existing
   `app3d/gpu-bodies3d.ts` technique): a storage attribute over the solver's GPUBuffer, and a TSL
   `positionNode` that places and rotates each instance. No copies, no readback.
 - Options: `bodies?` (a shape, `'box'` by default, or a list, or a test; the mesh follows
-  bodies as they come and go), `geometry?` (default: a unit box, a sphere for `'sphere'`, or
+  bodies as they come and go; since 2026-12-04 a compound is drawn as its parts of the mesh's shape, `parts?`
+  choosing them for a list or test: [Compounds drawn and queried](#compounds-drawn-and-queried-wc-10-slice-3b-2026-12-04-ste-3343)), `geometry?` (default: a unit box, a sphere for `'sphere'`, or
   `CapsuleGeometry(0.5, 1)` for `'capsule'`, whose straight part `|y| ≤ 0.5` is stretched over the
   segment and whose caps are scaled by the diameter and moved to its ends, not scaled along y;
   2026-12-03, STE-3340, not viewed on the development machine),
@@ -3684,6 +4305,12 @@ cloth.remove();                                                         // the s
   heightfield, none lost (non-finite, under the ground or off it at any read), every overflowing step held,
   "pour again" restacks them; step time reported. `FINDINGS.md` (2026-12-04, "Heightfields: capsules") has
   the numbers. The page was not viewed in a browser when added.
+- The compounds page's scene through `World` only (STE-3343 WC-10 slice 4, 2026-12-04;
+  `tests-gpu/compounds-page.gpu.test.ts`, with the slider, lattice, furniture radii and generated ground in
+  `tests/compounds-page.test.ts`): 2,000 compounds for 10 s and 10,000 for 3 s on a 257² heightfield, at most 1 in
+  1,000 lost (a part's lowest point more than 0.2 m under the ground, non-finite or off it at any read), every
+  overflowing step held, "pour again" restacks them; step time reported. `FINDINGS.md` (2026-12-04, "Compounds
+  page") has the numbers. The page was not viewed in a browser when added.
 - `pnpm build:lib` then `pnpm pack`: installed into a blank Vite project, it typechecks with
   full library checking on TypeScript 5.9 (with `@webgpu/types`) and 7, and builds. The first
   publish is `0.1.0`, with the README's section on using it.
@@ -3731,7 +4358,7 @@ native hull SAT is running. SDF fields replace collision geometry only; mass,
 inertia and meshes remain caller-owned. `boxes`/`spheres` report built-in support
 and are false (unverified) for custom backends. `capsules` (2026-12-03, STE-3340) is true for
 the standard backend with built-in shaders; `capsuleHullCollisions` is false (capsule–hull
-pairs are refused, see [Capsules](#capsules)); `compounds` remains false (`addCompound` validates but refuses until the compound narrowphase, WC-10: [Compounds](#compounds-cpu-side-wc-9-2026-12-03-ste-3341)). `particles` and `targets` (2026-12-03, D1-7) are true only for a World made with
+pairs are refused, see [Capsules](#capsules)); `compounds` (since WC-10, 2026-12-04; particles allowed since slice 3) is true on the standard backend with built-in shaders and adaptive storage ([Compounds on the GPU](#compounds-on-the-gpu-wc-10-slice-2-2026-12-04-ste-3343)). `particles` and `targets` (2026-12-03, D1-7) are true only for a World made with
 `maxParticles` / `maxTargets` on adaptive storage, built-in shaders and the standard backend.
 `staticMeshes` (2026-12-03, STE-3343) is true on the standard backend with built-in shaders and adaptive
 storage ([Static meshes](#static-meshes-wc-4-2026-12-03-ste-3343)); `heightfields` (2026-12-03, STE-3343

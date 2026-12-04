@@ -61,6 +61,53 @@ export function compoundKey(raw: number, childA: number, childB: number, rolling
   return ((childA << COMPOUND_CHILD_A_SHIFT) | (childB << COMPOUND_CHILD_B_SHIFT) | repackFeature(raw) | (rolling ? SDF_ROLLING_BIT : 0)) >>> 0;
 }
 
+// --- Against static meshes and heightfields (WC-10 slice 3) ------------------------------------------------------
+//
+// A compound child's contact with a mesh or heightfield keeps the geometry path's key (wgsl-geometry.ts: (triangle << 5)
+// | feature, the triangle 21 bits) with the child in bits 22-25 (whichever side the compound is), which leaves the
+// triangle 17 bits (5-21): the design's (§3) hashed triangle id. The hash folds the bits above 17 onto the low ones,
+// `(t & 0x1ffff) ^ (t >> 17)`: the identity below 2^17 triangles. A folded id (t >= 2^17) sets bit 28
+// (COMPOUND_MESH_FOLDED_BIT; free on the standard path, and SDF collisions, which use it, refuse compounds), and only
+// folded keys can repeat: two triangles touching one child, both at or above 2^17, whose folds meet, in one step's
+// manifold or one after the other. emitStaged's compound variant takes a folded key's match only as nearest matching
+// would (within NEAREST_FRACTION of the smallest side of the new point, the nearest), so a repeat costs at most a warm
+// start, never a sticking anchor pinned at the other triangle's point (tests-gpu/compound-mesh.gpu.test.ts constructs
+// one). The rolling bit is the raw key's (sphere and capsule contacts roll; box contacts do not).
+
+/** A compound-mesh key's child (bits 22-25), and the bits a compound-mesh manifold's predecessor is matched by. */
+export const COMPOUND_MESH_CHILD_MASK = 0xf << COMPOUND_CHILD_A_SHIFT;
+/** The 17 bits of a hashed triangle id. */
+export const COMPOUND_MESH_TRIANGLE_BITS = 17;
+/** Set on a compound-mesh key whose triangle id was folded (2^17 or more): its key may repeat in a manifold. */
+export const COMPOUND_MESH_FOLDED_BIT = 1 << 28;
+const TRIANGLE_SHIFT = 5;
+const FEATURE_BITS = (1 << TRIANGLE_SHIFT) - 1;
+
+/** A mesh triangle id (21 bits) folded to 17. */
+export function foldTriangle(t: number): number {
+  return ((t & 0x1ffff) ^ (t >>> COMPOUND_MESH_TRIANGLE_BITS)) >>> 0;
+}
+
+/** The key of a compound child's contact with a mesh or heightfield, from the geometry path's raw key. */
+export function compoundMeshKey(raw: number, child: number): number {
+  const t = (raw >>> TRIANGLE_SHIFT) & 0x1fffff;
+  const folded = t >>> COMPOUND_MESH_TRIANGLE_BITS !== 0 ? COMPOUND_MESH_FOLDED_BIT : 0;
+  return ((raw & FEATURE_BITS) | (foldTriangle(t) << TRIANGLE_SHIFT) | (child << COMPOUND_CHILD_A_SHIFT) | folded | (raw & SDF_ROLLING_BIT)) >>> 0;
+}
+
+/** WGSL of foldTriangle and compoundMeshKey, for the compound variant with meshes or heightfields. */
+export const COMPOUND_MESH_KEYS_WGSL = /* wgsl */ `
+const COMPOUND_MESH_CHILD_MASK = ${COMPOUND_MESH_CHILD_MASK >>> 0}u;
+const COMPOUND_MESH_FOLDED_BIT = ${COMPOUND_MESH_FOLDED_BIT >>> 0}u;
+
+/** A compound child's mesh contact key (compound-keys.ts compoundMeshKey). */
+fn compoundMeshKey(raw: u32, child: u32) -> u32 {
+  let t = (raw >> ${TRIANGLE_SHIFT}u) & 0x1fffffu;
+  let folded = (t & 0x1ffffu) ^ (t >> ${17}u);
+  return (raw & ${FEATURE_BITS}u) | (folded << ${TRIANGLE_SHIFT}u) | (child << COMPOUND_CHILD_A_SHIFT) | select(0u, COMPOUND_MESH_FOLDED_BIT, t >= ${2 ** 17}u) | (raw & SDF_ROLLING_BIT);
+}
+`;
+
 /** WGSL of repackFeature and compoundKey, for the compound variant of geometryContacts (SDF_ROLLING_BIT from the prelude). */
 export const COMPOUND_KEYS_WGSL = /* wgsl */ `
 const COMPOUND_CHILD_A_SHIFT = ${COMPOUND_CHILD_A_SHIFT}u;
