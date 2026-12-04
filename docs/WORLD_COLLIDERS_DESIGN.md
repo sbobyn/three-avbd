@@ -1788,3 +1788,63 @@ closes"):
 | Slow landings with CCD on | Met: identical to a World without CCD |
 | Bullets at 50-200 m/s, box and mesh walls | One begin at the step after the stop; an end only after leaving the wall |
 | How hard, for bullets | Not met: 0.84 of m·v at 50 m/s, 0.67 at 100, 0 at 200 (the stopping step's share is lost) |
+
+### 2026-12-04, STE-3343: WC-11 (kinematic meshes)
+
+Source: branch `ste-3343-wc11-kinematic-meshes`, from `main` at `971a0ef`. Code: `src/lib/world.ts` (the refusals,
+and a mesh record's linear velocity). Tests:
+[`tests-gpu/kinematic-mesh.gpu.test.ts`](../tests-gpu/kinematic-mesh.gpu.test.ts), with the refusals in
+`tests/mesh-variant.test.ts` and `tests/heightfield.test.ts`. Values: FINDINGS "Kinematic meshes". Decision 7 (a),
+as the owner's lead approved it:
+- **A mesh moves as any fixed body.** `moveTo`, `Target.drive` and `set({ velocity, angularVelocity })` all work on
+  it.
+- **A heightfield never moves.** `moveTo`, `Target.drive`, and `set` or `reset` with a pose or a nonzero velocity
+  throw "heightfields are immovable".
+- **No relative CCD pad** (follow-up).
+- **One PR.**
+
+**What moves and how its velocity reaches contacts.**
+- `moveTo` and `Target.drive` give the fixed body a velocity each step, and `warmStartBodies` moves it by that
+  velocity, as for a box.
+- Its triangles stay in its own frame, so nothing is re-uploaded.
+- `geometryContacts` reads the mesh's pose (`qm`, `cm`) from its body record per pair per step. `emitStaged` stores
+  the anchor on the mesh (rB) in that frame and keeps it for a sticking contact. A carried body therefore follows
+  the mesh's motion through static friction.
+- No WGSL, layout or write changed. The one fix was host-side: `World.rigid()` built a mesh's (and a heightfield's)
+  record without its linear velocity, so `set({ velocity })` was lost, while the angular velocity, set afterwards,
+  survived. With no mesh moving, the record is as before (velocity 0), and every pin and fingerprint passes
+  unchanged.
+
+**The design note's checks, and how each was confirmed.**
+- **Pose read every step, nothing cached:** source (`wgsl-geometry.ts`'s `qm`, `cm`, and the broadphase's
+  `shapeOf`/`probeOf`, from `bodies[]`). A mesh set 20 m away catches a dropped box exactly as a mesh added there
+  does, and drops the box it carried.
+- **The broadphase box follows the record:** the same test, for a 1 m mesh (the grid) and an 8 m mesh (the large-body
+  list). `updateRefs` covers fixed bodies too, so contact reuse sees a moved mesh as moved.
+- **Static-friction anchors hold:** through a 2 s `moveTo` carry, the box's 4 contacts all stuck and kept their
+  anchors on the mesh to 0.0000 mm.
+- **Warm starts survive:** the same contacts kept their keys (triangle ids are mesh-local), and their normal force
+  stayed within 0.5% of m(g + ÿ).
+- **Sleep:** a moving fixed body (nonzero velocity) probes sleeping islands. Boxes asleep on a mesh woke within 12
+  steps under each driver.
+- **querySnapshot:** reads the pose back, and hits the moved mesh, as do GPU rays.
+
+**Continuous collision with a moving mesh.** CCD treats a moving mesh as still, as it treats every moving fixed body
+(only dynamic bodies are movers):
+- a mesh moving faster than `minSpeed` meets bodies discretely;
+- a fast mover's pad against it is sized from the mover's own sweep, as if the mesh were still.
+
+A wall moving into a resting 0.5 m box pushes it up to 20 m/s and passes over it at 40 m/s (0.67 m a step). Mesh,
+thin box and thick box walls behave the same, with CCD or without it.
+
+**Acceptance.**
+
+| Acceptance | Result |
+|---|---|
+| A box carried by a translating mesh platform as by a box platform, within 1 cm over 2 s | Met: 0.00 mm under `moveTo`, `set({ velocity })` and `Target.drive`; slip under 1 cm (3.6-5.4 mm) |
+| A turntable carries a box (slip under 2 cm, within 1 cm of a box turntable) | Met: 6.99 mm slip, the same as the box turntable's |
+| `moveTo`, then stop: the carried body settles | Met: 0.93 mm/s a second later (bound 1), 1.28 mm from where it stopped |
+| Sleeping bodies on a mesh that starts moving wake | Met: awake within 12 steps under each driver, carried 0.5 m |
+| `querySnapshot` hits the moved mesh | Met, and GPU rays, at its new top to 1e-5 m |
+| No mesh moved: modules byte-identical, pins unchanged | Met: no module or write changed; the full gate passes |
+| 1,000 and 10,000 boxes on a moving mesh (measured) | None lost through it; 1.09 and 1.32 ms a step (M4 Max), 11-15% over still, as for a box platform |
