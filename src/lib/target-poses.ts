@@ -6,13 +6,23 @@
 
 const finiteF32 = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(Math.fround(v));
 
+/**
+ * The length of (a, b, c, d): sqrt of the sum of squares, with Math.hypot only when that over- or
+ * underflows. Math.hypot boxes each argument (V8 allocates a heap number per double passed to it,
+ * about 300 bytes a matrix), and a frame's poses are packed with no allocation (D2-6).
+ */
+const length4 = (a: number, b: number, c: number, d: number): number => {
+  const s = a * a + b * b + c * c + d * d;
+  return s < Infinity && s > 1e-280 ? Math.sqrt(s) : Math.hypot(a, b, c, d);
+};
+
 /** Poses as 7 numbers per target: position finite f32, rotation finite f32 and normalised (the packing World.addTarget and Target.set do per target). */
 export function packPoses(poses: ArrayLike<number>, count: number, out: Float64Array, what: string): void {
   if (poses === null || typeof poses !== 'object' || poses.length !== 7 * count) throw new TypeError(`${what}: poses hold 7 numbers per target (position xyz, rotation xyzw): ${count} targets take ${7 * count} numbers`);
   for (let k = 0; k < count; k++) {
     const o = 7 * k;
     for (let i = 0; i < 7; i++) if (!finiteF32(poses[o + i])) throw new TypeError(`${what}: target ${k}: 7 finite f32 numbers (position xyz, rotation xyzw)`);
-    const norm = Math.hypot(poses[o + 3], poses[o + 4], poses[o + 5], poses[o + 6]);
+    const norm = length4(poses[o + 3], poses[o + 4], poses[o + 5], poses[o + 6]);
     if (!(norm > 0)) throw new RangeError(`${what}: target ${k}: a rotation quaternion is not zero`);
     out[o] = poses[o];
     out[o + 1] = poses[o + 1];
@@ -46,9 +56,9 @@ export function packMatrices(matrices: ArrayLike<number>, count: number, out: Fl
     const m = 16 * k;
     for (let j = 0; j < READ.length; j++) if (typeof matrices[m + READ[j]] !== 'number' || !Number.isFinite(matrices[m + READ[j]])) throw new TypeError(`${what}: target ${k}: matrix element ${READ[j]} is not finite`);
     for (let i = 12; i < 15; i++) if (!finiteF32(matrices[m + i])) throw new TypeError(`${what}: target ${k}: the translation is finite f32`);
-    const sx = Math.hypot(matrices[m], matrices[m + 1], matrices[m + 2]);
-    const sy = Math.hypot(matrices[m + 4], matrices[m + 5], matrices[m + 6]);
-    const sz = Math.hypot(matrices[m + 8], matrices[m + 9], matrices[m + 10]);
+    const sx = length4(matrices[m], matrices[m + 1], matrices[m + 2], 0);
+    const sy = length4(matrices[m + 4], matrices[m + 5], matrices[m + 6], 0);
+    const sz = length4(matrices[m + 8], matrices[m + 9], matrices[m + 10], 0);
     const longest = Math.max(sx, sy, sz);
     const shortest = Math.min(sx, sy, sz);
     if (!(shortest > 0) || !Number.isFinite(longest)) throw new RangeError(`${what}: target ${k}: a matrix column has no length (scale 0 or not finite)`);
@@ -97,7 +107,7 @@ export function packMatrices(matrices: ArrayLike<number>, count: number, out: Fl
       y = (r12 + r21) / s;
       z = 0.25 * s;
     }
-    const norm = Math.hypot(x, y, z, w);
+    const norm = length4(x, y, z, w);
     const o = 7 * k;
     out[o] = matrices[m + 12];
     out[o + 1] = matrices[m + 13];

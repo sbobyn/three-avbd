@@ -6,6 +6,8 @@ export type { ReadResult, ContactStorageStats, StepOptions, WorldOptions, SdfBod
 export { BodyMesh, ParticleMesh, hullGeometry } from './mesh.ts';
 export { ParticleSet, DistanceConstraints, Attachment, Target, TargetGroup } from './particles.ts';
 export type { ParticleOptions, DistanceEnd, DistanceOptions, AttachOptions, TargetPose, Skin, AttachmentSkin, AttachmentInfluence } from './particles.ts';
+export { SkeletonBinding } from './skeleton-binding.ts';
+export type { SkeletonBindingOptions, SkeletonSkin, SkeletonAttachOptions, ProxySpec, CapsuleProxy, SphereProxy, BoxProxy, BoneRef } from './skeleton-binding.ts';
 export type { Ray } from '../avbd3d/gpu/raycast.ts';
 export { QuerySnapshot, QuerySnapshotStaleError, QuerySnapshotDisposedError } from './query-snapshot.ts';
 export type { QuerySnapshotOptions, QueryShape, QuerySphere, QueryBox, QueryCapsule, SweepShape, QueryPose, QueryFilter, ListQueryOptions, ClosestPointOptions, SnapshotBodyRef, SnapshotRayHit, SnapshotOverlapHit, SnapshotSweepHit, SnapshotClosestHit, SnapshotList } from './query-snapshot.ts';

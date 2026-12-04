@@ -3339,3 +3339,31 @@ with the read alone 0.4 ms on an idle device; a busy device adds the queued step
 brute force (a separate, independent implementation) is in `tests/query-snapshot.test.ts`; the one
 tolerance that is not f64 round-off is a hull's: its face planes are f32-built and sit up to
 5e-8 off its vertices, so ray distances to hulls agree to 5e-7.
+
+### Capsule kernel (2026-12-03, STE-3344)
+
+Measured on the M4 Max, one JS thread, while other workers used the machine (load average about 6),
+so the per-query figures are noisy to roughly 10%. The same queries against a world of 10,000
+bodies of one shape (the shapes' own size ranges, so hit counts differ), median of 5 runs:
+
+| µs per query | boxes | spheres | capsules |
+|---|---|---|---|
+| build, per body | 0.45 | 0.46 | 0.52 |
+| `raycast` (closest) | 2.89 | 3.02 | 2.94 |
+| `raycastAll` | 5.12 | 4.17 | 4.17 |
+| `overlap` sphere r 1.5 / box 2×1×3 / capsule r .5 h 2 | 1.55 / 2.13 / 1.26 | 1.30 / 1.55 / 0.94 | 1.20 / 1.58 / 0.89 |
+| `sweep` sphere / capsule, 5 m | 2.99 / 4.51 | 1.96 / 2.86 | 2.03 / 3.06 |
+| `closestPoint` | 3.11 | 2.06 | 2.24 |
+
+A capsule costs what a sphere does: the core is a segment, and the ray is a cylinder side and two
+balls (about the cost of a sphere's one quadratic). Bounds against the independent f64 oracles
+(`tests/query-snapshot-capsule.test.ts`, bounds fixed before measuring): ray distance 2.0e-12 (bound
+1e-8; 6.6e-11 within 1e-6 of tangent, bound 1e-6; a hull's 2.4e-8, bound 5e-7), normal 1.1e-15 (1e-9),
+overlap sets exact on 1,260 queries, time of impact 1.5e-9 (1e-6), touch point 6.1e-10 off a surface
+(1e-5), closest point 1.8e-15 (1e-8), world box 1.0e-9 over the exact one (2e-9, the snapshot's own pad).
+A World holding capsules and one holding none build identical snapshot data and answer identically
+for the existing shapes: a SHA-256 of the boxes and every query result over five random worlds of
+boxes, spheres and hulls is the same on `main` and on this branch. Through a real World on Dawn,
+dynamic capsules, boxes and spheres after 200 steps: snapshot poses within 3.5e-8 of the readback, and
+425 rays agree with the GPU's within 6.5e-4 (the GPU's f32 quadratic: its sphere hits are as far off
+at 16 m; the snapshot is f64).

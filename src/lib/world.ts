@@ -33,6 +33,7 @@ import { AnalyticField, type Field } from '../avbd3d/ref/sdf/shapes.ts';
 import { snapshotSdfField } from '../avbd3d/gpu/sdf-snapshot.ts';
 import type { CollisionParams } from '../avbd3d/ref/sdf/manifold.ts';
 import { packMatrices, packPoses } from './target-poses.ts';
+import { SkeletonBinding, type SkeletonBindingOptions } from './skeleton-binding.ts';
 import { Attachment, DistanceConstraints, ParticleSet, Target, TargetGroup, type AttachmentInfluence, type AttachOptions, type DistanceEnd, type DistanceOptions, type ParticleOptions, type PlacedEnd, type Skin, type TargetPose } from './particles.ts';
 
 export type Vec3 = [number, number, number];
@@ -2401,6 +2402,17 @@ export class World {
     return group;
   }
 
+  /**
+   * Bind a skeleton (D2-6, 2026-12-03, SKELETON_COUPLING_DESIGN §7.2): one target per bound bone
+   * (a target group posed each frame from the bones' world matrices), fixed collision proxies
+   * (capsules, spheres, boxes) driven by their bones, and pins and attachments of particles to bones
+   * or to a SkinnedMesh's skin weights. Built on addTargets, Target.drive, addCapsule/addSphere/addBox
+   * and attach only. Null (nothing made) when target records or body slots run out.
+   */
+  bindSkeleton(options: SkeletonBindingOptions): SkeletonBinding | null {
+    return SkeletonBinding.create(this, options);
+  }
+
   /** @internal TargetGroup.setPoses and setMatrices: packed (all or nothing), then written before the next step. */
   setTargetGroup(group: TargetGroup, poses: ArrayLike<number>, teleport: boolean, matrices: boolean): void {
     const what = matrices ? 'TargetGroup.setMatrices' : 'TargetGroup.setPoses';
@@ -3064,7 +3076,7 @@ export class World {
    * sweep and closest-point queries synchronously, as of the read's `step`, until disposed. The
    * GPU cannot answer synchronously, so the snapshot is never current: `snapshot.age(world)` says
    * how many steps have run since, and `maxAge` makes it throw rather than answer when too old.
-   * Boxes, spheres and hulls (fixed, kinematic or dynamic, enabled); particles are not in it.
+   * Boxes, spheres, hulls and capsules (fixed, kinematic or dynamic, enabled); particles are not in it.
    * Bodies removed later keep the handles it captured. See docs/API.md "Queries".
    */
   async querySnapshot(options: QuerySnapshotOptions = {}): Promise<QuerySnapshot> {
