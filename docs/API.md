@@ -342,7 +342,8 @@ flowchart TD
   buffers), `geometryContacts` (5: bodies, pairs, geometry, staging, counters; spheres and particles against
   triangles, one-sided with thickness, active edges, up to 4 manifolds a pair) and `emitStaged` (the
   unchanged contacts layout, 8 or 9, the staging buffer where the pairs are). The staging (288 B a manifold,
-  grown by `adapt`) and 32 B indirect-args buffers are made then in
+  kept at 1.5 a body slot and particle in use by `fitStaging` before each step since STE-3699, 2026-12-04, and
+  grown past that by `adapt`) and 32 B indirect-args buffers are made then in
   [`solver-storage.ts`](../src/avbd3d/gpu/solver-storage.ts), outside the buffer descriptor. Raycasts use the
   geometry variant of [`raycast.ts`](../src/avbd3d/gpu/raycast.ts) (both sides). `capabilities.staticMeshes`.
   Refused: fixed storage, sensors, SDF, a collision backend, custom contact shaders; boxes, hulls and capsules
@@ -1252,6 +1253,17 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
   sizing from added bodies and the one-readback growth still apply, and what is lost is the guarantee
   and the count: an overflowing step is solved with the records that fit, so bodies can sink into or
   pass through each other until a readback grows storage, and `overflowSteps` / `heldSteps` are null.
+  Geometry Worlds (STE-3699, 2026-12-04, source branch `ste-3699-held-steps` from `main` at `dd337c8`): with a
+  static mesh or heightfield, each step first keeps the geometry staging buffer at 1.5 staged manifolds a body slot
+  and particle in use (`STAGING_PER_BODY` in [`solver.ts`](../src/avbd3d/gpu/solver.ts) `fitStaging`), and manifold
+  storage at max(4,096, `maxBodies`) plus that, growing both by at least 1.25 when bodies are added; `adapt` still
+  grows them past it. Before, the staging buffer started at 1,024 manifolds and grew only from readbacks, two to
+  five rounds a pour, each holding steps until it landed (118 to 371 held steps in a loop yielding every 100
+  steps). Now the WC-5 pour, the 513² heightfield scale cases and the terrain page at 4,000 and 64,000 hold none in
+  that loop. Cost: 432 B of staging and 96 B of manifold storage a body slot or particle, nothing below 683 (where
+  the 1,024-manifold staging buffer still covers them; such Worlds allocate exactly as before); 4,096 bodies: 1.69
+  MiB of staging; 64,000: 26.4 MiB. Worlds without geometry do none of this. Measured: [FINDINGS](FINDINGS.md)
+  "Held steps in geometry Worlds".
   `world.contactStorage` gives `{ growth, capacity: { pairs, manifolds, contacts }, demand, overflowSteps,
   heldSteps, step }` as of the last readback (`demand`: what that step asked for, records that did
   not fit included); `await world.readContactStorage()` reads it now. The counts are kept on the
@@ -1495,7 +1507,7 @@ recommendation on the World default and the pinned tests a change of default wou
 
 ```ts
 import { World } from 'three-avbd';
-const world = await World.create({ device, maxBodies, sleep: true }); // or SleepParams: { linear, angular, time, ... }
+const world = await World.create({ device, maxBodies, sleep: true }); // or SleepParams: { linear, angular, time, ..., spinners? }
 world.capabilities.nativeSleeping;   // true
 body.sleeping;                       // as of the World's last sleep read (every 10 steps, or readSleep)
 body.wake();                         // its island wakes at the next step
@@ -1562,6 +1574,18 @@ fingerprint pinned before S3, with `sleep` absent, undefined or false).
   layout and its 8 bindings are unchanged, and without `sleep` the World's trace is the pinned one.
   Setting `reportContacts` wakes the body. A watch that grows (sets full) starts empty, as before:
   those steps' events are unreliable, held pairs included.
+- **Spinners** (opt-in, 2026-12-04, `main` at `d27ddde` plus the `ste-3332-sleep-payoff` branch):
+  `sleep: { ...rule, spinners: 0.5 }` (with a `quorum`; `true` does not include it). A member under
+  `linear` but over `angular`, turning at most `spinners` rad/s, counts against the quorum (as a member
+  still for less than `time`) instead of keeping its island awake. Why: no rolling or spinning
+  resistance takes spin out of a sphere turning about its contact normal or rolling slowly on a level
+  floor, so a few such spheres kept whole piles awake for good (the scale showcase's 10,000 bodies:
+  about 40 asleep by step 9,000 with `true`, 99% asleep at step 3,660 with `spinners: 0.5`). The
+  physical cost: in an island of at least 1 / quorum members (20 at 5%), up to that quorum of members
+  moving under `linear` lose their spin (at most `spinners` rad/s) when it falls asleep, and wake from
+  rest. Smaller islands, and every no-false-sleep probe, are unchanged to the bit
+  (`tests/sleeping-spinners.test.ts`). One more header word (`H_SPINNERS`, 0 when absent: the rule
+  as before); no binding change.
 - **Refused (throws):** `sleep` with `storage.growth: 'fixed'` (at `World.create`, before anything
   is allocated), and `enableSdfCollisions` in a World made with `sleep`.
 - **Cost and payoff** (`scripts/sleep-world.ts`, M4 Max only, World defaults, the World's own
@@ -2564,8 +2588,8 @@ level.cook;    // { triangles, welded, degenerate, duplicate, boundaryEdges, act
 - **Refused (throws, changing nothing):** fixed storage (`capabilities.staticMeshes` is false there), SDF
   collisions, a collision backend, custom contact shaders, a World with sensors, non-finite positions, no
   triangles left after cleaning, more than 2²¹ triangles.
-- **Cost:** the first mesh compiles four small modules and a staging buffer (288 B a geometry manifold, grown
-  like contact storage); a World that never adds one compiles, writes and dispatches exactly what it did. A mesh
+- **Cost:** the first mesh compiles four small modules and a staging buffer (288 B a geometry manifold, sized
+  from the bodies in use before each step and grown like contact storage, STE-3699); a World that never adds one compiles, writes and dispatches exactly what it did. A mesh
   and a capsule together compile one more module (the capsule variant of `geometryContacts`, either order); a
   mesh World without capsules compiles exactly WC-4's.
   Measured on the M4 Max only: [FINDINGS](FINDINGS.md) "Static meshes".

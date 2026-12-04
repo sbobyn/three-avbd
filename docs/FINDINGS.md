@@ -59,6 +59,101 @@ here is for the M1 or the GTX 1080.
   reference constructor started bending solvers at 32 rounds, had bending at 16 colours and 435
   dispatches, 1.02–1.10× cross springs.
 
+## 2026-12-04 — Held steps in geometry Worlds: the staging buffer started at 1,024 manifolds; sized from the bodies, no step is held (STE-3699)
+
+What was run: a probe of the solver's `adapt` (every counters readback logged: overflow bits, staged and geometry
+pairs, capacities before and after) on five geometry scenes, in three loops, then `tests-gpu/held-steps.gpu.test.ts`
+(M4 Max, Dawn/Metal, no other GPU work). The scenes: WC-5's 4,096 capsules into a 10,800-triangle room; 4,096
+spheres and 4,096 capsules on the 513² heightfield of the scale tests; the terrain page at 4,000 and 64,000 bodies.
+The loops: 100 steps between yields (as the scale tests), one step a turn waiting for the GPU first (as a page,
+GPU-paced), and one step a turn without waiting (free-running).
+
+- **Where the held steps came from: the staging buffer.** Every readback that saw an overflow saw only the geometry
+  staging buffer's (bit 8, `OVERFLOW_GEOMETRY`); pair, manifold and contact storage start from `maxBodies` (a
+  manifold and four contacts a body) and grew ahead of demand (while staging overflows, its manifolds never reach
+  manifold storage). Staging started at 1,024 manifolds (`INITIAL_STAGING`, 288 KiB)
+  whatever the body count, and grew from a readback to max(2 × staged, 1.25 × capacity). A pour lands over a second
+  or more, so demand kept outrunning it: 1,232, then 2,680, then 4,433 staged on the sphere field (three growths);
+  at 64,000 bodies five (4,004, 10,006, 27,192, 55,328, 90,898). While it overflows, `staged` reports less than the
+  demand (2,002 against 1,024 capacity when about 40,000 were landing), so a round undershoots.
+- **Latency from overflow to the grown buffer.** GPU-paced: a readback every 10 steps, and the World reads again at
+  the next step once it has seen an overflow, so the larger buffer is used about one step after the readback that
+  saw it; each round held 2 to 9 steps (9 to 22 a scene). Free-running: steps are submitted faster than the GPU runs
+  them, so a readback waits behind about 60 of them (readbacks landed at steps 20, 64, 127, 193, ...): 162 and 182
+  held on the sphere field. 100 steps between yields: a round lands only at the yield: 117 (room), 369, 371, 371
+  (sphere field, capsule field, terrain 4,000) in 600 steps, and 272 of 300 at 64,000.
+- **Change** (`solver.ts` `fitStaging`, before encoding each step of a World with geometry): staging at least
+  `STAGING_PER_BODY` (1.5) staged manifolds a body slot and particle in use, and manifold storage at least
+  max(4,096, body capacity) plus that (staged manifolds are emitted there); each grows by at least 1.25 when it
+  grows, so a pour added over many frames reallocates a few times. Settled pours stage 0.24 (room), 1.09 (spheres),
+  1.17 (capsules), about 1.0 (terrain) a body; `adapt` still grows past the floor. No shader changes, and a World
+  without geometry never calls it. Below 683 bodies and particles the floor is under 1,024 and nothing changes.
+  The manifold part was needed: with the staging floor alone the sphere field still held 21-27 steps in the
+  100-step loop and terrain 64,000 held 61 (manifold storage filling between readbacks as the pour piled up).
+- **Result**: 0 held steps in every scene in all three loops (probe) and in the test (100 steps between yields; bound
+  stated before measuring: at most 10). None lost before or after. Deepest penetration at the reads (vertical,
+  lowest point below the ground, mostly landing impacts), before → after: room 6.18 → 5.35 cm, sphere field 8.15 →
+  6.29 cm, capsule field 7.84 → 5.61 cm, terrain 4,000 7.82 → 5.72 cm, terrain 64,000 7.56 → 9.84 cm (before, 272 of
+  its 300 steps were held, so most bodies had not landed yet; not comparable). No held step remains, so none is
+  pressed in during holds.
+- **Memory**: 432 B of staging and 96 B of manifold storage a body slot or particle in use, past 682. 4,096 bodies:
+  staging 1.69 MiB (before, after growth: 0.57 MiB room, 2.13-2.64 MiB fields and terrain), manifolds 10,246 (6,778
+  before). 64,000: staging 26.4 MiB (25.0 MiB after five growths before), manifolds 257,088 (the pair capacity;
+  209,514-238,850 before).
+
+Not measured or not changed: the M1 and GTX 1080. Worlds without geometry: contact storage there still grows only
+from readbacks, so a loop that does not yield still holds (the 10,000-body showcase finding); the same kind of
+body-based floor for every World would change their defaults and is not made or measured here.
+## 2026-12-04 — Why piles do not sleep, and spinners (STE-3332 sleep payoff)
+
+`scripts/sleep-payoff.ts` (reference, z up, 4 iterations as the scale showcase), `tests/sleeping-spinners.test.ts`,
+`tests-gpu/world-sleeping.gpu.test.ts` (spinners) and GPU runs of the scale showcase's scene through World
+(`examples/showcase-scale-scene.ts`, defaults of the page: dt 1/60, 4 iterations), stepped 10 at a time with
+`await world.readSleep()` between (so storage grows: at most 4 steps held), M4 Max only.
+
+- **What keeps them awake.** On the 10,000-body pile, settled, the bodies over the limits are spheres
+  on the floor (centres at 0.26 m, radius 0.275): most turn about the vertical (|ω_y| / |ω| 0.93 to
+  1.00, |v| / (|ω| r) about 0.2), a few roll (|v| / (|ω| r) about 1), at 0.05 to 0.41 rad/s; tracked,
+  several held 0.120 rad/s for thousands of steps and others were set spinning again by neighbours.
+  The reference does the same alone: a sphere on a floor spun about the normal at 0.12 rad/s is at
+  0.1199 after 1,800 steps (1 rad/s: 0.943, the quaternion step's known loss, which goes with ω²), and
+  one rolling at 0.03 m/s rolls on at 0.0300. A resting neighbour adds no spin. So not solver noise
+  and not the spin-decay bug: nothing in the model (no rolling or spinning resistance; a sphere's one
+  contact has no torsional friction) takes out the spin the pour put in, and an island sleeps only when
+  every member is under both limits.
+- **Candidates** (reference, the 1,000-body showcase pile, 9,000 steps at most; probes: the thrown
+  body, a ball on 5°, 1° and 0.5° slopes for 600 steps, the slow pendulum, the leaning tower, and the
+  5- and 10-box stacks and 3 × 3 × 3 pile):
+
+  | Candidate | Half asleep | All asleep | Probes |
+  |---|---|---|---|
+  | defaultSleep() | step 7,530 | never (one lone spinner) | all hold |
+  | rolling and spinning resistance 0.02 (prototype) | 743 | 743 | 1° and 0.5° balls asleep at step 43 (stopped) |
+  | rolling and spinning resistance 0.005 (prototype) | 1,437 | 1,437 | 0.5° ball asleep at step 43 |
+  | angular damping 2/s below 0.25 rad/s, in contact (prototype) | 3,488 | 6,188 (woke between) | hold, but the 0.5° ball rolls 0.111 m/s at step 600 against 0.622 (−82 %), 1° −5 % |
+  | `spinners: 0.5` | 2,147 | 2,462 | identical to the bit |
+
+  Resistance stops a ball on a slope shallower than its coefficient: what it is for, and what the
+  slope probes forbid. Damping below a speed swallows gentle accelerations (a dead zone). The spinner
+  rule changes only islands of at least 1 / quorum members, so every probe, the stacks and the 27-box
+  pile are the same to the bit; its physical risk: up to floor(quorum × members) members moving under
+  `linear` and turning at most the cap lose that spin when the island falls asleep (a sphere spinning
+  in place stops; one rolling under 5 cm/s stops), and wake from rest.
+- **Adopted, opt-in:** `SleepParams.spinners` (reference first, then the GPU's `sleepTally`: one
+  header word, 0 when absent, so every existing configuration writes and runs exactly as before).
+  On the GPU, the showcase pile: 1,000 bodies 99 % asleep at step 1,090 with `spinners: 0.5`, against
+  at most 7 asleep by step 9,000 with `sleep: true`; 10,000 bodies 99 % asleep at step 3,660, against
+  at most 40 by step 9,000. A 5 × 5 slab with a sphere spun at 0.3 rad/s on it: asleep at step 40
+  with spinners, as the slab not spun (40); awake 300 steps without them, with the sphere at 0.8 rad/s
+  (over the cap), or as a 3 × 3 slab (10 members, none excused). The reference agrees (step 37).
+- **Recommendation for `defaultSleep()`** (a lead decision; not changed here): adopt `spinners: 0.5`.
+  It changes nothing for islands under 20 members or for any probe, and it is what makes mixed piles
+  sleep at all; its cost is bounded spin lost at sleep in large islands. Cap 0.5 rad/s covers every
+  spinner seen (0.41 at most). Cost on the GPU: one more header read per awake body in `sleepTally`;
+  not timed.
+- **Showcase:** `?sleep=spinners` added beside `?sleep=1`, with these numbers in its text (typecheck
+  and build only, not browser-verified).
+
 ## 2026-12-04 — World.read after steps that never yield: honest, and held steps (STE-3332)
 
 `tests-gpu/world-read.gpu.test.ts`, M4 Max (Dawn/Metal). Reported in S4: a 10k-pile loop seemed to

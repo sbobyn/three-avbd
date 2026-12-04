@@ -9,6 +9,8 @@
 import assert from 'node:assert/strict';
 import * as THREE from 'three/webgpu';
 import { type Body, type ContactEvent, World, type WorldOptions } from '../src/lib/index.ts';
+import { buildScale, scaleLayout, worldOptions } from '../examples/showcase-scale-scene.ts';
+import { defaultSleep } from '../src/avbd3d/ref/sleep.ts';
 import { gridMesh } from '../tests/helpers/meshes.ts';
 import { gpuTest } from './device.ts';
 
@@ -467,4 +469,62 @@ gpuTest('World sleep, sensor events (S4): a moving fixed sensor reaching a sleep
   assert.deepEqual(pairs(events), [pair('begin', box, hand)], 'it begins');
   assert.equal(box.sleeping, false, 'woken (the mover probe)');
   world.destroy();
+});
+
+// --- Spinners (sleep payoff) ---------------------------------------------------------------------
+//
+// SleepParams.spinners (with a quorum): a member under the linear limit and over the angular one by at
+// most the cap counts against the quorum instead of keeping its island awake (tests/sleeping-spinners.test.ts
+// is the reference). Nothing in the model slows a sphere spinning about its contact normal, so without it a
+// few such spheres keep a pile awake for good (docs/FINDINGS.md 2026-12-04 "Why piles do not sleep").
+
+/** A 5 × 5 slab of unit boxes overlapping 1 mm (one island) and a sphere on the middle one spun about y. */
+async function spinningSlab(device: GPUDevice, sleep: unknown, n: number, spin: number, limit = 300): Promise<number> {
+  const world = await World.create({ device, maxBodies: 40, sleep: sleep as WorldOptions['sleep'] });
+  world.addBox({ size: [40, 1, 40], position: [0, -0.5, 0], fixed: true });
+  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) world.addBox({ size: [1, 1, 1], position: [(i - (n - 1) / 2) * 0.999, 0.5, (j - (n - 1) / 2) * 0.999] });
+  world.addSphere({ radius: 0.3, position: [0, 1.29, 0], angularVelocity: [0, spin, 0] });
+  const at = await settle(world, limit);
+  world.destroy();
+  return at;
+}
+
+gpuTest('World sleep, spinners: a spinning sphere keeps its 26-body island awake without them; with them it sleeps as if still; over the cap or under 20 members it does not', async (device) => {
+  const spinners = { ...defaultSleep(), spinners: 0.5 };
+  const still = await spinningSlab(device, true, 5, 0);
+  const without = await spinningSlab(device, true, 5, 0.3);
+  const spun = await spinningSlab(device, spinners, 5, 0.3);
+  const over = await spinningSlab(device, spinners, 5, 0.8);
+  const small = await spinningSlab(device, spinners, 3, 0.3);
+  console.log(`spinning slab: not spun asleep at ${still}; spun 0.3 rad/s: ${without} without spinners, ${spun} with; 0.8 rad/s: ${over}; 3 × 3: ${small}`);
+  assert.ok(still > 0 && without === -1, 'not spun it sleeps; spun, defaultSleep keeps it awake 300 steps');
+  assert.ok(spun > 0 && spun <= still + 10, `with spinners asleep at ${spun} (stated: within 10 steps of the not-spun ${still})`);
+  assert.equal(over, -1, 'over the cap');
+  assert.equal(small, -1, '10 members: none excused');
+});
+
+gpuTest('World sleep, spinners: the 1,000-body showcase pile sleeps with them, not without (yielding every 10 steps)', async (device) => {
+  const run = async (sleep: unknown, limit: number) => {
+    const world = await World.create({ device, ...worldOptions(scaleLayout(1_000)), sleep: sleep as WorldOptions['sleep'] });
+    buildScale(world, 1_000).fill();
+    let at = -1, asleep = 0;
+    for (let k = 1; k <= limit / 10 && at < 0; k++) {
+      for (let i = 0; i < 10; i++) world.step();
+      asleep = (await world.readSleep()).sleeping;
+      if (asleep >= 990) at = world.stepCount;
+    }
+    world.destroy();
+    return { at, asleep };
+  };
+  const spun = await run({ ...defaultSleep(), spinners: 0.5 }, 2400);
+  const plain = await run(true, 2400);
+  console.log(`1,000-body showcase pile: 99% asleep at ${spun.at} with spinners 0.5; defaultSleep ${plain.asleep} asleep at step 2,400`);
+  assert.ok(spun.at > 0 && spun.at <= 2400, `with spinners: 99% asleep at ${spun.at} (stated: by 2,400; measured 1,090 before)`);
+  assert.ok(plain.asleep < 100, `defaultSleep: ${plain.asleep} asleep at 2,400`);
+});
+
+gpuTest('World sleep, spinners: refused unless a finite number at least 0', async (device) => {
+  for (const spinners of [-1, Number.NaN, Infinity, '0.5']) {
+    await assert.rejects(World.create({ device, maxBodies: 4, sleep: { ...defaultSleep(), spinners } as unknown as WorldOptions['sleep'] }), /sleep\.spinners/);
+  }
 });

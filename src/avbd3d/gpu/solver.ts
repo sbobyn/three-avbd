@@ -336,6 +336,12 @@ const GROW_AT = 0.8;
 /** Staged geometry manifolds the staging buffer starts with (STE-3343 WC-4); adapt grows it as contacts storage. */
 const INITIAL_STAGING = 1024;
 const GROW_TO = 2;
+/**
+ * Staged manifolds a body or particle gets before any readback (STE-3699): each step with geometry keeps the staging
+ * buffer at least this many per body slot and particle in use, so a pour landing between readbacks does not overflow
+ * it while adapt catches up (settled pours stage 0.2 to 1.2 a body; adapt still grows past it).
+ */
+const STAGING_PER_BODY = 1.5;
 
 /** GPU solver parameters: the reference's, plus nearest-anchor warm starts (see 2D findings). */
 export interface GpuParams3D extends SolverParams {
@@ -2852,6 +2858,21 @@ ${particleArgs}    ` }),
     if (this.storage.contactBuffers) this.collision.bind();
   }
 
+  /**
+   * Grow the staging buffer to STAGING_PER_BODY a body slot and particle in use, before encoding a step (STE-3699),
+   * and manifold storage with it: staged manifolds are emitted there, beside the body pairs' (the constructor's
+   * floor). Below INITIAL_STAGING / STAGING_PER_BODY bodies nothing changes.
+   */
+  private fitStaging(): void {
+    const floor = Math.ceil(STAGING_PER_BODY * (this.bodyCount + this.particleCount));
+    if (floor <= this.storage.stagingCapacity) return;
+    this.storage.allocateStaging(Math.max(floor, 1.25 * this.storage.stagingCapacity));
+    if (!this.storage.contactBuffers) return;
+    const manifolds = Math.max(4096, this.bodyCapacity) + floor;
+    if (manifolds > this.manifoldCapacity) this.allocateContacts(this.contactCapacity, this.pairCapacity, Math.max(manifolds, 1.25 * this.manifoldCapacity));
+    else this.collision.bind();
+  }
+
   private useCapsules(): void {
     if (this.collisionBackend) throw new Error('GpuSolver3D: capsules collide only through the built-in narrowphase, not with a collision backend installed');
     this.collision.useCapsuleNarrowphase();
@@ -3394,6 +3415,7 @@ ${particleArgs}    ` }),
       for (let i = 0; i < this.bodyCount && !this.anyDynamicRigid; i++) if (this.bodies[i].dynamic) this.anyDynamicRigid = true;
     }
     if (this.radiiDirty || this.noCollideTable.dirty) this.uploadStatics();
+    if (this.collision.geometry) this.fitStaging();
     const p = this.params;
     if (this.fixedColors) {
       const colors = this.fixedColors.map((color, index) => (this.lifecycle[index] & BODY_DISABLED) ? NO_COLOR : color);
