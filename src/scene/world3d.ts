@@ -19,7 +19,7 @@
 import { World, type Body, type Joint, type Quat, type Vec3, type WorldOptions } from '../lib/world.ts';
 import type { HullShape } from '../avbd3d/hull.ts';
 import type { Attachment, DistanceConstraints, DistanceEnd, ParticleSet, Target, TargetGroup } from '../lib/particles.ts';
-import { sceneSpecFromJSON, validateSceneSpec, type BlockRef, type ElementSpec, type SceneSpec, type SceneSpec3D, type TargetSpec } from './spec.ts';
+import { gravityVector, sceneSpecFromJSON, validateSceneSpec, type BlockRef, type ElementSpec, type SceneSpec, type SceneSpec3D, type TargetSpec } from './spec.ts';
 
 /** The World options a spec determines: capacities and the collision setting it carries. Add a device or renderer, `dt` and `iterations`. */
 export type SceneWorldOptions = Pick<WorldOptions, 'maxBodies' | 'maxParticles' | 'maxTargets' | 'gravity' | 'particleContactDistance'>;
@@ -63,7 +63,7 @@ export function sceneWorldOptions(spec: SceneSpec3D, headroom = 0): SceneWorldOp
     maxBodies: Math.max(1, spec.bodies.length + headroom),
     ...(particles ? { maxParticles: particles } : {}),
     ...(targets ? { maxTargets: targets } : {}),
-    gravity: [0, 0, spec.gravity],
+    gravity: gravityVector(spec),
     ...(spec.particleContactDistance !== undefined ? { particleContactDistance: spec.particleContactDistance } : {}),
   };
 }
@@ -160,7 +160,7 @@ export function loadSceneIntoWorld(world: World, spec: SceneSpec3D): SceneWorld 
   validateSceneSpec(spec);
   const unsupported = worldUnsupported(spec);
   if (unsupported) refuse(unsupported.at, unsupported.why);
-  world.gravity = [0, 0, spec.gravity];
+  world.gravity = gravityVector(spec);
   if (spec.particleContactDistance !== undefined) world.particleContactDistance = spec.particleContactDistance;
 
   // Each spec hull once, made on first use, in its own principal frame (the body's pose is that frame)

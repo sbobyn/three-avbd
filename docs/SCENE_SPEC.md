@@ -139,6 +139,9 @@ The exact field names, the 2D and 3D record differences, and how visuals key ont
   `allowSleep: false`; a joint's torque thresholds and swing-twist limits; hinge position motors. Gravity in
   any direction (item 1 of the ranked list) is not in it yet: the up axis appears beyond the gravity vector,
   and that decision is the lead's (FINDINGS, 2026-12-04, STE-3733).
+- 2026-12-04 (STE-3733, gravity): version 4 takes gravity in any direction as a vector in world axes,
+  approved by the lead: `up` stays `'z'`, writers write the number whenever gravity is `[0, 0, g]`, and the
+  loaders whose gravity is a number along z refuse a vector off z by name. The default World (−y) describes.
 - 2026-12-03 (D1-6): the GPU backend runs `targets` too, as kinematic targets at their spec
   poses (`GpuSolverOptions.maxTargets`), each element with a `target` linked to it, so its anchor
   is written on the GPU each step. It still refuses `materials`. A spec's targets stay static: the
@@ -239,6 +242,7 @@ World's bounds, so a valid document does not fail at load on them.
 
 | Entity | Holds (World option) |
 |---|---|
+| `gravity` as `[x, y, z]` | m/s² in world axes (`WorldOptions.gravity`); written only when it is not `[0, 0, g]`, which stays the number along `up` (`'z'`, the axis a number gravity is along). A heightfield's own frame stays y-up whatever gravity is (its `rotation` places it) |
 | `bodies[].group`, `collidesWith` | bitmasks, whole numbers 0 to 2³² − 1; absent: 1 and `0xffffffff` (`BodyOptions.group`, `collidesWith`) |
 | `bodies[].gravityScale` | within [-1000, 1000]; absent: 1 |
 | `bodies[].damping` | `{ linear, angular }`, each within [0, 1000] (1/s); absent: none |
@@ -256,13 +260,18 @@ World's bounds, so a valid document does not fail at load on them.
   document listing which (`worldFeatures`), and a version 4 document that uses none.
 - **Loaders.** The World loader runs all of it; `world.describe()` writes it. `toReference3D`, the
   `avbd-gpu-3d` backend (built from the reference) and the Rapier backend refuse version 4 features,
-  naming them. No 2D spec code changed.
+  naming them. Their gravity is a number along z: a vector along z is taken as that number, and one off z
+  is refused with its value (`gravity [0, -9.81, 0] (off z)`; `worldFeaturesAlongZ`). No 2D spec code
+  changed: a 2D spec's gravity is a number along y, as before.
 - **Round trips.** describe → `World.load` → describe is the same document. Axes and rests are written as a
   load stores them (settled under the World's division by their length: a value that alternates between
   two bit patterns is written as the lesser), and a swing-twist joint's `swingAxisA` is the axis it was
   given (absent when none was), not the frame's y read back, which moves by a bit on every pass. A hinge
   with a position motor that has turned past ±π is refused by describe: a loaded hinge starts within a half
   turn of its angle-0 pose, and its target would be whole turns off.
-- **Not in version 4 yet:** gravity off the up axis (pending the up-axis decision), static meshes,
+- **Gravity, exactly.** describe writes a vector gravity as the World holds it (a direction and a size,
+  read back as their product), settled as axes are, and a zero read back as −0 (zero gravity is) as 0.
+  A World set to zero gravity keeps the previous direction for its aero gusts (STE-3736); the spec writes 0.
+- **Not in version 4 yet:** static meshes,
   heightfields and compounds (items 3 and 6: geometry by asset reference, design note first), sensors,
   world joints, and the cloth and particle options describe still refuses.

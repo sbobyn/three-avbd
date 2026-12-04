@@ -138,7 +138,7 @@ test('describe: a joint that was removed is left out', async () => {
 });
 
 test('describe: a World a spec cannot hold is refused, every gap listed in one error', async () => {
-  const world = await World.create({ device: fakeDevice(9), maxBodies: 16, maxParticles: 8 }); // default gravity: along -y
+  const world = await World.create({ device: fakeDevice(9), maxBodies: 16, maxParticles: 8 }); // default gravity, along -y: no gap since version 4 takes it (STE-3733)
   try {
     const floor = world.addBox({ size: [10, 1, 10], position: [0, -0.5, 0], fixed: true })!;
     const grouped = [0, 1, 2, 3, 4, 5, 6].map((k) => world.addBox({ size: [0.5, 0.5, 0.5], position: [k, 1, 0], group: 2 })!);
@@ -162,17 +162,16 @@ test('describe: a World a spec cannot hold is refused, every gap listed in one e
     assert.ok(error instanceof World.DescribeError, String(error));
     const whys = error.gaps.map((g) => `${g.at}: ${g.why}`);
     for (const expected of [
-      /^world: gravity \[0, -9\.81, 0\] is not along z/,
       /^world: 1 world joint /,
       /^bodies\[10\]: is a compound/,
       /^distance constraints \(made \d+\): have a strain limit/,
       /^bodies\[1\]: has a standing force/,
       /^bodies\[7\]: has a standing force/,
     ]) assert.ok(whys.some((w) => expected.test(w)), `${expected} in:\n${whys.join('\n')}`);
-    assert.ok(!whys.some((w) => /group|sleep|gravity scale|damping|torque|swing|motor/.test(w)), whys.join('\n'));
-    assert.equal(error.gaps.length, 11, whys.join('\n'));
+    assert.ok(!whys.some((w) => /group|sleep|gravity|damping|torque|swing|motor/.test(w)), whys.join('\n'));
+    assert.equal(error.gaps.length, 10, whys.join('\n'));
     // The message groups by why: seven pushed bodies, five named and the rest counted
-    assert.match(error.message, /^World\.describe: a scene spec cannot hold 11 things in this World/);
+    assert.match(error.message, /^World\.describe: a scene spec cannot hold 10 things in this World/);
     assert.match(error.message, /bodies\[1\], bodies\[2\], bodies\[3\], bodies\[4\], bodies\[5\] and 2 more: has a standing force/);
   } finally {
     world.destroy();

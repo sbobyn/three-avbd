@@ -11,8 +11,8 @@
 // removed holds nothing and is left out.
 //
 // Version 4 (STE-3733, 2026-12-04): a body's collision groups, gravity scale, damping and allowSleep false,
-// a joint's torque thresholds and swing-twist limits, and hinge position motors are written, each only when
-// it is not the default, so a World without them describes at the version it did. Axes and rests are
+// a joint's torque thresholds and swing-twist limits, hinge position motors, and gravity off z (a vector;
+// the number when it is [0, 0, g]) are written, each only when it is not the default, so a World without them describes at the version it did. Axes and rests are
 // written as the World stores them after a load (`unit`, `unitAxis`: settled under the World's
 // normalization), so a load does not move them by a bit; a swing-twist joint's swing axis as it was given.
 
@@ -102,14 +102,26 @@ const unit = (q: ArrayLike<number>): [number, number, number, number] =>
 /** A unit axis as addJoint stores one (`unitVector`: divided by its length), settled. */
 const unitAxis = (v: ArrayLike<number>): Vec3 => settle(vec(v), (r) => { const n = Math.hypot(...r); return r.map((x) => x / n) as Vec3; });
 
+/**
+ * A gravity vector as the World holds one (World.gravity: set as a direction and a size, read back as their
+ * product), settled: loading it gives it back.
+ */
+const settledGravity = (g: Vec3): Vec3 => settle(vec(g), (x) => {
+  const size = Math.hypot(...x);
+  const up = [-x[0] / size, -x[1] / size, -x[2] / size];
+  return [up[0] * -size, up[1] * -size, up[2] * -size] as Vec3;
+});
+
 /** @internal The spec of a World's parts, or WorldDescribeError listing every gap. */
 export function describeWorld(parts: DescribeParts, options: DescribeOptions): SceneSpec3D {
   const gaps: DescribeGap[] = [];
   const gap = (at: string, why: string) => gaps.push({ at, why });
 
   // World-wide
+  // Gravity: the number along z when it is [0, 0, g] (versions 1 to 3 keep their documents), else the vector (version 4)
   const [gx, gy, gz] = parts.gravity;
-  if (gx !== 0 || gy !== 0) gap('world', `gravity [${gx}, ${gy}, ${gz}] is not along z (a spec's gravity is along its up axis, z)`);
+  // (+ 0: a zero read back as −0, as zero gravity is, is written as 0, which JSON keeps)
+  const gravity = gx === 0 && gy === 0 ? gz + 0 : settledGravity(parts.gravity).map((g) => g + 0) as Vec3;
   if (parts.sdf) gap('world', 'SDF collisions (a spec names fields by asset; the World loader does not build them)');
   if (parts.pools) gap('world', 'body pools (reserved slots)');
   if (parts.worldJoints) gap('world', `${parts.worldJoints} world joint${parts.worldJoints === 1 ? '' : 's'} (addWorldJoint: a spec's constraints join two bodies)`);
@@ -301,7 +313,7 @@ export function describeWorld(parts: DescribeParts, options: DescribeOptions): S
   if (gaps.length) throw new WorldDescribeError(gaps);
 
   const spec: SceneSpec3D = {
-    version: 1, dimension: '3d', name: options.name ?? 'world', seed: options.seed ?? null, up: 'z', gravity: gz,
+    version: 1, dimension: '3d', name: options.name ?? 'world', seed: options.seed ?? null, up: 'z', gravity,
     hulls, bodies, constraints: constraintsMade.map((c) => c.spec),
     ...(particles.length ? { particles } : {}),
     ...(particles.length && !sameRuns ? { particleSets } : {}),
