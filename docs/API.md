@@ -4309,8 +4309,8 @@ const again = await World.load(spec, { device, dt }); // starts afresh where the
   gravity not along z (the World's default, −y, is refused: a spec's gravity is along z; since STE-3733 a
   version 4 vector instead), SDF
   collisions, body pools, world joints, bending and aero elements, self-colliding sets; empty slots
-  before a live body and disabled bodies (a spec numbers bodies from 0 with no gap), static meshes,
-  heightfields, compounds, collision groups, sensors, gravity scales, damping, `allowSleep` false,
+  before a live body and disabled bodies (a spec numbers bodies from 0 with no gap), static meshes and
+  heightfields (since STE-3733's third PR, only those added without an `asset` id), compounds, collision groups, sensors, gravity scales, damping, `allowSleep` false,
   standing forces, impulses not yet applied, `moveTo`; `breakTorque`, `yieldTorque`, swing-twist limits,
   position motors, a fixed joint that has yielded; distance constraints that are disabled, have a strain
   limit or damping, or have no particle end. The ranked list for a spec version 4 is in
@@ -4381,7 +4381,44 @@ HingePositionMotor              -> hinge motor { type: 'position' }  both (refus
   device), `tests-gpu/world-gravity.gpu.test.ts` (a y-up World with the default gravity, written by hand,
   describes, loads from JSON and describes to the same document, and steps bit for bit as by hand for 240
   steps on Dawn, M4 Max). Branch `ste-3733-spec-gravity` from `main` at `c36203d`.
-- **Not yet:** static meshes, heightfields and compounds (by asset reference: the approved design, next).
+- **Meshes and heightfields by asset (STE-3733, third PR, 2026-12-04):** branch `ste-3733-spec-assets` from
+  `main` at `61aac12`. Additive: no solver call, WGSL, buffer or default result changed; a World that never
+  passes `asset` does no new work. New: [`asset-hash.ts`](../src/scene/asset-hash.ts) (`sceneAssetHash`, a
+  synchronous SHA-256 over the documented layout), `SceneAssets` / `SceneAssetError` / `resolveSceneAssets` /
+  `sceneAssetProblems` in [`world3d.ts`](../src/scene/world3d.ts), `mesh` / `heightfield` bodies in
+  [`spec.ts`](../src/scene/spec.ts), `geometrySpec` in [`describe.ts`](../src/lib/describe.ts), the `asset`
+  option and `Body.asset` in [`world.ts`](../src/lib/world.ts), [`static-mesh.ts`](../src/lib/static-mesh.ts)
+  (`StaticMeshInfo.options`, the cook options as given) and [`heightfield.ts`](../src/lib/heightfield.ts).
+  Root exports: `sceneAssetHash`, `SceneAssetError`, types `SceneAsset`, `MeshAsset`, `HeightfieldAsset`,
+  `SceneAssets`, `SceneAssetProblem`, `MeshSpec`, `HeightfieldSpec`. Format, hash layout and rules:
+  [SCENE_SPEC](SCENE_SPEC.md#meshes-and-heightfields-by-asset-2026-12-04-ste-3733-slice-3).
+
+  ```
+  World.addStaticMesh(geometry, { asset, doubleSided?, edgeAngle?, weld?, position, rotation, ... })
+    <-> bodies[i] { shape: 'mesh', position/rotation (the geometry's own frame), mesh: { asset, hash, cook options } }
+  World.addHeightfield({ asset, heights, rows, columns, size, holes?, precision?, position, rotation, ... })
+    <-> bodies[i] { shape: 'heightfield', heightfield: { asset, hash, rows, columns, size, precision } }
+  World.load(spec, { assets })      assets: Record | Map | (id) => asset | Promise<asset>
+    resolve every id -> check type, grid, sceneAssetHash -> one SceneAssetError listing every problem
+    (nothing made) -> World.create -> addStaticMesh / addHeightfield with the asset id
+  world.describe()                  Body.asset { id, hash } (hashed when added) -> { asset, hash };
+                                    no asset id -> a gap
+  ```
+
+  - **A kinematic mesh** (moved since WC-11) is written at its pose as of the last readback; its velocity is
+    not authored content and is written 0 (the validator refuses a nonzero one).
+  - **Frame pose, exactly:** a spec's mesh or heightfield pose is its own frame's (what `addStaticMesh` takes),
+    and describe chooses it per axis so the loader's sum gives the body's position to the bit; where none does,
+    describe → load → describe still repeats (the body then within an ulp).
+  - **Tests:** `tests/scene-spec-assets.test.ts` (SHA-256 vectors and node:crypto to 300 bytes and 1 MB; the
+    committed `sceneAssetHash` vectors and the layout built with Buffer; spec validation; the reference,
+    `avbd-gpu-3d` and Rapier refusals; describe → load → describe with an offset, turned mesh and heightfield
+    through a record, a Map and a resolver; every asset problem in one error with no buffer made; a resolver
+    called once per id; the no-asset gap; a kinematic mesh; 200 random poses). `tests-gpu/world-load-assets.gpu.test.ts`:
+    a spec written by hand naming a terrain mesh and a heightfield by hash, loaded from JSON, equals the same
+    World written call by call bit for bit after 480 steps on Dawn (M4 Max), with spheres and boxes at rest on
+    both, and describes after stepping to the spec's assets and frames.
+- **Not yet:** compounds (primitive parts inline, hull parts through `hulls[]`: next).
 
 ### Save and restore (L2 slice 1, 2026-12-04, STE-3347)
 

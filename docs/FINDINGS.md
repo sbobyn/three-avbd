@@ -2,6 +2,25 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — A mesh or heightfield's frame pose round trips to the bit except where the World normalizes its rotation twice (STE-3733, third PR)
+
+Source: branch `ste-3733-spec-assets` from `main` at `61aac12`. Measured on the fake device (CPU) by
+`tests/scene-spec-assets.test.ts`; nothing here was timed or is for the M1 or the GTX 1080.
+
+A spec places a static mesh or heightfield by its own frame (what `addStaticMesh` / `addHeightfield` take); the
+World holds the body at its box centre, `frame + rotate(q, center)`. describe writes the frame position, so it
+must undo that sum: it searches, per axis, for a frame value whose sum is the body's position exactly. Some
+positions cannot be met by any frame value: `addStaticMesh` normalizes the given rotation and places the frame
+with it, then `add` normalizes it again and stores that, so a load (which places with the stored rotation's
+normalization) can use a centre offset an ulp off the original's. In one such case the offset, in units of the
+position's ulp, ended in exactly one half, so every sum was a tie rounding to even and the original, odd position
+was unreachable. Where that happens describe writes a frame position the load maps to itself, so describe → load
+→ describe repeats and the body is within an ulp. Over 200 seeded poses (unnormalized rotations, positions within
+±100 m), 195 load both bodies bit for bit. The double normalization is existing behaviour, unchanged here
+(changing it would move existing meshes and heightfields by up to an ulp). A World loaded from a spec still steps
+bit for bit as the same calls made by hand (`tests-gpu/world-load-assets.gpu.test.ts`, 480 steps, Dawn): both
+make the same calls.
+
 ## 2026-12-04 — Scene spec version 4 takes the World's body and joint options; gravity off z waits on the up axis, which the spec reaches beyond its gravity vector (STE-3733 slice 1)
 
 Source: branch `ste-3733-spec-v4` from `main` at `ea46e4c`. Measured by the tests named below, on the fake

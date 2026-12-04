@@ -4,6 +4,7 @@
 
 import { heightfieldQueryMesh, type Heightfield } from '../queries/heightfield.ts';
 import type { CookedMesh } from '../queries/mesh-cook.ts';
+import { checkAssetId } from './static-mesh.ts';
 import type { Quat, Vec3 } from './world.ts';
 
 export interface HeightfieldOptions {
@@ -25,6 +26,12 @@ export interface HeightfieldOptions {
   group?: number;
   collidesWith?: number;
   reportContacts?: boolean;
+  /**
+   * The id a scene spec names this grid by (STE-3733, docs/SCENE_SPEC.md "Version 4"): `world.describe()` writes
+   * the heightfield as `{ asset, hash }`, the hash `sceneAssetHash` of its rows, columns, heights and holes.
+   * Without one, a World holding it does not describe (a spec does not hold heights).
+   */
+  asset?: string;
 }
 
 /** What a heightfield body keeps: the prepared grid, and where its record is. */
@@ -56,4 +63,5 @@ export function checkHeightfieldOptions(options: HeightfieldOptions & Record<str
     if (options[key] !== undefined) throw new Error(`${what}: heightfields are fixed and never sensors; '${key}' does not apply`);
   }
   if (options.fixed === false) throw new Error(`${what}: heightfields are fixed (dynamic heightfields are not supported)`);
+  checkAssetId(options.asset, what);
 }

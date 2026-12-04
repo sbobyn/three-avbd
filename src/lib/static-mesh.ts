@@ -33,6 +33,12 @@ export interface StaticMeshOptions {
   edgeAngle?: number;
   /** Weld tolerance, relative to the bounding box diagonal. Default 1e-5. */
   weld?: number;
+  /**
+   * The id a scene spec names this geometry by (STE-3733, docs/SCENE_SPEC.md "Version 4"): `world.describe()`
+   * writes the mesh as `{ asset, hash }`, the hash `sceneAssetHash` of its positions and indices. Without one, a
+   * World holding the mesh does not describe (a spec does not hold triangles).
+   */
+  asset?: string;
 }
 
 /** What a mesh body keeps: the cook's report, and where its record is. */
@@ -45,6 +51,8 @@ export interface StaticMeshInfo {
   readonly vec4s: number;
   /** Mesh-local position of the input frame's point p is p - center. */
   readonly center: Readonly<Vec3>;
+  /** The cook options as given (doubleSided as cooked), for `world.describe()`. */
+  readonly options: Readonly<{ doubleSided: boolean; edgeAngle?: number; weld?: number }>;
 }
 
 /** The cook input of a geometry (copied), or a TypeError naming what is wrong. */
@@ -80,6 +88,12 @@ export function checkStaticMeshOptions(options: StaticMeshOptions & Record<strin
   if (options.doubleSided !== undefined && typeof options.doubleSided !== 'boolean') throw new TypeError(`${what}: doubleSided must be a boolean`);
   if (options.edgeAngle !== undefined && !(typeof options.edgeAngle === 'number' && options.edgeAngle >= 0 && options.edgeAngle <= 180)) throw new RangeError(`${what}: edgeAngle must be degrees from 0 to 180`);
   if (options.weld !== undefined && !(typeof options.weld === 'number' && options.weld >= 0 && Number.isFinite(options.weld))) throw new RangeError(`${what}: weld must be finite and at least 0`);
+  checkAssetId(options.asset, what);
+}
+
+/** An `asset` id (addStaticMesh, addHeightfield): a non-empty string when given. */
+export function checkAssetId(asset: unknown, what: string): void {
+  if (asset !== undefined && !(typeof asset === 'string' && asset.length > 0)) throw new TypeError(`${what}: asset must be a non-empty string (the id a scene spec names the geometry by)`);
 }
 
 /**
