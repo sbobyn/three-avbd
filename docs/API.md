@@ -2450,7 +2450,8 @@ flowchart LR
   `world.onContact(cb)`: `{ type: 'begin' | 'end', a, b, point, normal, impulse, step }` when it
   starts or stops touching another body. A begin says where (the contact points' average), the
   normal (from b towards a) and how hard (the normal impulse of the step they met in: a landing's
-  is about m·v), for sounds, damage and triggers.
+  is about m·v), for sounds, damage and triggers. With CCD on (2026-12-04, WC-13 slice 3) a
+  speculative contact is not touching; see [Continuous collision](#continuous-collision-first-slice-wc-12-2026-12-04-ste-3343).
 - On the GPU (`src/lib/contacts.ts`), after each step while any body reports: the step's pairs
   with a reporting body go into a hash set, and are checked against last step's set; only the
   changes are written out. So a resting pile costs a small pass a step, not a readback, and no
@@ -3890,8 +3891,21 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
   - Speculative manifolds from meshes, heightfields and compounds are read back like the others.
   - An open contact stores `c0x = (gap + margin)/(1 − α)` and has `lam` 0. `readContactList` returns it like a
     touching contact.
-  - Contact events count any manifold as touching. With CCD, a fast body's begin event comes one step early, from the
-    speculative manifold, with the impulse of that step: 0.43 of a 5 N·s impact in the events test.
+  - **Contact events** (since WC-13 slice 3, 2026-12-04; branch `ste-3343-wc13-ccd-events` from `main` at
+    `aeb2557`). With CCD on, a contact found with its surfaces apart (a speculative one) does not touch: a pair
+    begins at the first step that finds one of its contacts closed. `ContactWatch.run` takes `open`, the margin over
+    `(1 − α)`, and the World passes it while `ccdMinSpeed > 0`.
+    - The first such step compiles a second touching pass, `OPEN_WGSL`, a rewrite of the events module.
+    - Without `open`, the module, its params and its dispatch are what they were. The fake-device World
+      fingerprints are unchanged.
+    - A fast body's begin comes at the step after the speculative contact stopped it, the step a World without CCD
+      reports it at. In the events test's landing (5 m/s) it is step 31 at 4.64 N·s, against step 31 at 5.07 without
+      CCD. Before this slice, with CCD it was step 30 at 0.43 N·s.
+    - **How hard** is still the begin step's final normal force times dt. The stopping step's push is not in it.
+      Bullets at 50 m/s begin with 0.84-0.85 of m·v, at 100 m/s 0.67-0.68, and at 200 m/s 0: the stopping step
+      took 183 of the 200 m/s, and the next step's final force was 0
+      ([`tests-gpu/ccd-events.gpu.test.ts`](../tests-gpu/ccd-events.gpu.test.ts)).
+    - A pair whose contacts are all speculative after it began ends, as a separating one does.
 - **Cost.** Nothing while off: no module is compiled.
   - Once on, on the M4 Max (FINDINGS): a settled pile of 10,000 boxes is 5-8% slower (1.70 to 1.83 ms a step), and
     WC-6's 4,096-body mesh pour 1-2% slower.

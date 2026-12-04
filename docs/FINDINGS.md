@@ -63,6 +63,52 @@ Not for a spec at all, to be refused as now: body pools, empty slots and disable
 state), standing forces, unapplied impulses and `moveTo` (commands in flight), and a yielded plastic joint
 (solver state; the spec's `restStart` is the hook if a checkpoint ever needs it).
 
+## 2026-12-04 — Contact events with continuous collision: a fast body begins at the step after its speculative stop, as without CCD; how hard loses the stopping step's share (STE-3343 WC-13 slice 3)
+
+With `ccd` on, a contact found with its surfaces apart (speculative) no longer counts as touching. A pair begins at
+the first step that finds one of its contacts closed: `c0x` ≤ margin/(1 − α). Measured on the M4 Max only
+(Dawn/Metal), branch `ste-3343-wc13-ccd-events` from `main` at `aeb2557`. Test:
+[`tests-gpu/ccd-events.gpu.test.ts`](../tests-gpu/ccd-events.gpu.test.ts) (bounds stated in its header before the
+first run, with the corrections after it).
+
+**Why the gap and not the force.** A scratch run first counted a contact once it pushed (its λ nonzero), as WC-12
+proposed. It changed nothing for the events test's landing (a 1 kg box at 5 m/s):
+
+| rule | begin | how hard |
+|---|---|---|
+| without CCD | step 31 | 5.07 N·s |
+| CCD, any manifold (WC-12) | step 30 | 0.43 N·s |
+| CCD, a pushing contact | step 30 | 0.43 N·s |
+| CCD, a closed contact (this slice) | step 31 | 4.64 N·s |
+
+In the step that closes the gap, the speculative contact pushes only the overshoot: the body stops at the surface
+keeping most of its velocity (4.48 of 4.91 m/s). The next step's closed contact takes the rest of the impact.
+
+**Bullets** (a 10 cm box, a 5 cm sphere, a 10 cm hull cube, a box-and-sphere compound; density 1) at 50, 100 and
+200 m/s into a 2 cm fixed box wall and a static mesh wall, 24 shots:
+- **When:** each begins once, at the step after the one that stopped it, and no earlier.
+- **Ends:** 6 shots also ended within 10 steps, after leaving the wall 11-14 mm.
+  - The compounds at 200 m/s rebounded at 0.65 m/s the step after the impact.
+  - The 50 m/s shots at the mesh wall drifted off it by step 10.
+- **How hard** is the begin step's final normal force times dt, as without CCD. The stopping step's push is lost:
+
+  | speed | how hard, of m·v |
+  |---|---|
+  | 50 m/s | 0.84-0.85 |
+  | 100 m/s | 0.67-0.68 |
+  | 200 m/s | 0 |
+
+  At 200 m/s the stopping step took 183 of the 200 m/s (λ −2.74 N at each of 4 points), and the next step absorbed
+  the other 17 m/s but ended with λ 0. Reporting the whole impact would need the stopping step's force kept per
+  pair. That is not built: the events pass has 8 bindings, and the sets hold lifetime IDs only.
+
+**Slow landings** (1 m/s, below `minSpeed` 2): events identical to a World without CCD, step for step, impulse to
+1e-6.
+
+**Heavier bullets rebound.** At density 1000, a 1 kg box at 50 m/s into the box wall rebounded at 1.79 m/s the step
+after the impact. That is past the 0.5 m/s bound `tests-gpu/ccd.gpu.test.ts` holds at density 1. It is recorded
+here, not investigated: it is the solve's stiffness against a large impulse, not the contacts.
+
 ## 2026-12-04 — Compound hull vertex contacts: hull parts take the native hulls' vertex contacts, and their twins match to the bit with the option on (STE-3343 WC-10)
 
 `hullVertexContacts` (on by default since STE-3702) now rewrites the hull narrowphase that collides compound hull parts,

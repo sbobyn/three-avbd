@@ -21,6 +21,7 @@ import { particleMarginWGSL } from '../src/avbd3d/gpu/wgsl-particle-margin.ts';
 import { contactsHullWGSL, contactsWGSL, makeBoxWitnessContactsWGSL, makeBroadphaseWGSL, makeCapsuleContactsWGSL, makeParticleContactsWGSL, nativeSensorContactsHullWGSL, nativeSensorContactsWGSL } from '../src/avbd3d/gpu/wgsl-collision.ts';
 import { hullVertexContactsWGSL } from '../src/avbd3d/gpu/wgsl-hull-vertices.ts';
 import { selfCollisionBroadphaseWGSL } from '../src/avbd3d/gpu/wgsl-self-collision.ts';
+import { OPEN_WGSL } from '../src/lib/contacts.ts';
 import { CCD_SWEEP } from '../src/lib/world-validation.ts';
 import { World, type WorldOptions } from '../src/lib/world.ts';
 import { L_PARTS } from './helpers/compounds.ts';
@@ -256,4 +257,10 @@ test('ccd: true is the recommended speed, a sweep of CCD_SWEEP (8 cm) a step, an
   const late = await World.create({ device: f.device, maxBodies: 4, dt: 1 / 240, ccd: true });
   assert.deepEqual(late.ccd, { minSpeed: CCD_SWEEP * 240 }, 'from the created dt');
   late.destroy();
+});
+
+test('contact events with CCD (WC-13 slice 3): the touching pass counts closed contacts only, in a module of its own', () => {
+  assert.equal(OPEN_WGSL.split('c0x <= params.open').length - 1, 1);
+  assert.equal(OPEN_WGSL.split('dt: f32, open: f32 }').length - 1, 1);
+  assert.equal(OPEN_WGSL.split('pad: u32').length - 1, 0, 'the last word is open');
 });
