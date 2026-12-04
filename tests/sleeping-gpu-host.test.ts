@@ -118,14 +118,15 @@ test('a World with sleep: everything it did without is still done, in order; the
 test('a World with sleep (directPrimal by default since 2026-12-04): what the World without sleep and with directPrimal did, plus the sleep stage', async () => {
   const plain = await rigidWorld({ dispatch: { directPrimal: true } });
   const split = withoutSleep(await rigidWorld({ sleep: true }));
-  // (With sleep, the direct primal brings the direct dual and primal tail: their own module and pipelines, compiled only there)
-  const isDualDirect = (l: string) => (l.startsWith('module') && l.includes('fn dualDirect(')) || l.startsWith('pipeline dualDirect ') || l.startsWith('pipeline primalTail ');
+  // (With sleep, the direct primal brings the direct dual: its own module and pipeline, compiled only there;
+  // 2026-12-04, the primal tail's pipeline, counted here as a third line, is removed: STE-3332)
+  const isDualDirect = (l: string) => (l.startsWith('module') && l.includes('fn dualDirect(')) || l.startsWith('pipeline dualDirect ');
   // (and the sleep stage's direct variants: their modules hold the sleep stage's, so they are sleep lines already)
   const directSleep = ['unparkContactsDirect', 'unparkJointsDirect', 'sleepEdgesDirect', 'parkContactsDirect', 'parkJointsDirect'];
   const isDirectSleep = (l: string) => directSleep.some((e) => l.startsWith(`pipeline ${e} `));
   const rest = split.rest.filter((l) => !isDualDirect(l) && !isDirectSleep(l));
   const sleep = split.sleep;
-  assert.equal(split.rest.filter(isDualDirect).length, 3, 'the direct dual and primal tail compiled');
+  assert.equal(split.rest.filter(isDualDirect).length, 2, 'the direct dual compiled');
   assert.equal(split.rest.filter(isDirectSleep).length, directSleep.length, 'the sleep stage\'s direct variants compiled');
   const isPush = (l: string) => l.startsWith('module') && l.includes('struct Push');
   const normal = (log: string[]) => log.map((l) => (isPush(l) ? 'module pushes' : l === 'bind auto bodies 3d,pushes,push count,sleep state' ? 'bind auto bodies 3d,pushes,push count' : l));

@@ -920,6 +920,8 @@ export class SleepStage3D {
   private readonly pipes: Record<string, GPUComputePipeline> = {};
   /** Whether the direct variants are compiled (directPrimal with sleep, STE-3332; makeSleepDirectWGSL). */
   readonly direct: boolean;
+  /** @internal The most workgroups a direct gated pass launches (SLEEP_GATED_WORKGROUPS; measurement scripts vary it). */
+  gatedCap = SLEEP_GATED_WORKGROUPS;
   private groups: { start: GPUBindGroup[]; end: GPUBindGroup[]; probe: GPUBindGroup; args: GPUBindGroup } | null = null;
   /** Requests not yet written (slot → bits), applied by the next step. */
   readonly requests = new Map<number, number>();
@@ -991,7 +993,7 @@ export class SleepStage3D {
    * steps (no readback), and the passes' loops cover the rest on the rare wake or fall step of a large World.
    */
   gatedWorkgroups(joints: number, manifolds: number): number {
-    return Math.max(1, Math.min(SLEEP_GATED_WORKGROUPS, Math.ceil(Math.max(this.parkedManifolds, manifolds, joints) / WORKGROUP_SIZE)));
+    return Math.max(1, Math.min(this.gatedCap, Math.ceil(Math.max(this.parkedManifolds, manifolds, joints) / WORKGROUP_SIZE)));
   }
 
   /** Grow the parked store (each half's records keep their place in it). */
