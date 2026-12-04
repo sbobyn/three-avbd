@@ -106,6 +106,23 @@ export class Solver implements SolverParams {
    * fixed world axis at constant ω, so the tennis-racket flip never shows).
    */
   gyroscopic = true;
+  /**
+   * Depenetration speed cap (m/s; STE-3702), not in the demo: 0 (the default) runs the ported code. Above 0, the
+   * correction a contact's normal row asks for in a step, (1 - alpha) of its step-start depth past the collision margin
+   * (Eq. 18), is at most `depenetrationSpeed · dt`: other engines' maximum depenetration velocity. With alpha 0.99 it
+   * binds only past `depenetrationSpeed · dt / 0.01` deep (1.7 m at 1 m/s); it is the limit for a faster correction
+   * (`deepAlpha`). Box contacts (./manifold.ts) only.
+   */
+  depenetrationSpeed = 0;
+  /**
+   * Depth-dependent stabilisation (STE-3702), not in the demo: null (the default) runs the ported code. A number is the
+   * alpha for the part of a contact's step-start depth (beyond the collision margin) deeper than `deepDepth`; the
+   * first `deepDepth` keeps `alpha`. 0.9 removes a tenth of a deep body's excess depth a step instead of a hundredth.
+   * Box contacts (./manifold.ts) only.
+   */
+  deepAlpha: number | null = null;
+  /** With `deepAlpha`: the depth (m, beyond the collision margin) up to which `alpha` applies. */
+  deepDepth = 0.01;
   private sleepBook: SleepState | null = null;
 
   /** In creation order; iterated newest-first to match the C++ linked lists. */

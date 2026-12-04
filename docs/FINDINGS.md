@@ -2,6 +2,95 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — Friction anisotropy and deep-contact recovery (STE-3702)
+
+What was run: `scripts/contact-stability.ts` (new cases `stop` and `fused`, pour traces and top speeds, every case
+keeping its duration at another dt), the four GPU tests the up-aware contact basis failed ("Hull and box contact stability", below), the
+settling suites (`avbd3d-gpu`, `body-frame-inertia-stability`, `capsules`, `ragdoll-pile`, `box-hull-mesh`, `hulls`,
+`showcase-mass-ratio`), with prototype shader changes switched by hand and reverted (none of them is in the shaders).
+M4 Max, Dawn/Metal, `main` at `02da7fd`; GPU shared with other runs, so no timings. GPU pours are not bit-reproducible.
+
+**A. Why a stable friction basis made four scenes worse.**
+
+- *Not a square clamp.* Friction is clamped to a circle in both the reference (`manifold.ts` evaluate) and the
+  shader (`evalContact`): |F_t| ≤ μ|F_n| on the two tangent rows together.
+- *The anisotropy is `massPenalty`'s.* A 0.4 m box set down sliding at 3 m/s (μ 0.5; Coulomb 0.900 m) on a fixed
+  floor: the reference stops at 0.8747 m at every heading. The GPU with World defaults: 1.3240 m at 0° to the
+  basis, 1.2625 m at 22.5° (ending 5.6° off its heading), 1.1263 m at 45°, the same with z up and y up (a fixed
+  floor's normal never flips). Turning the GPU-only rules off one at a time, only `massPenalty: false` restores
+  0.874 m at every heading. With it, a contact's normal row starts at the lighter body's m/dt² but the friction rows
+  still start at PENALTY_MIN and ramp per axis (β|C_y|, β|C_z|): friction stays inside the cone, penalty-limited,
+  F_t = (k_y C_y, k_z C_z) is not along the slip, and how strong it is depends on the heading in the basis.
+- *What the flips did.* On a dynamic slab (a turned face: a noisy normal) with y up, the old basis's random flips
+  mix the two axes: +17.8 / +19.4 / +22.5 / +22.8% at 0 / 22.5 / 45 / 67.5°; the up-aware basis gives the z-up
+  numbers, +12.5 / +23.9 / +14.0 / +23.9% (5.47° off heading at 22.5° and 67.5°); `massPenalty` off: +1.1% at every
+  heading with either basis. A flip also turns the warm-started tangential λ by 90°, which releases static friction:
+  with the up-aware basis and tangential λ not warm-started, the chair pile settles (0.000028 J) but the cylinder
+  dips further (0.2403).
+- *Two of the four bounds are inside the scenes' chaos.* Shipped code (old basis), gravity scaled by 1 ± 1e-6 to
+  1e-5 (ten runs): the showcase 1,000-body pile with the ball passes 1 of 10 (farthest 6.30 m unperturbed, 8.76-15.38
+  m otherwise, bound 6.5), the 200 ragdolls 6 of 10 (past a limit 19.9° or 66.3°, bound 30°; still moving up to
+  4.3%, bound 2%). The chair pile and the tilted cylinder do not move with these perturbations (0.00021 J, 0.24703 m).
+  So the showcase and ragdoll bounds pass on one trajectory; any change to contact arithmetic re-rolls them.
+- *Remedies prototyped (GPU only: the reference has no `massPenalty` and is already isotropic).*
+  V1, friction rows start at the same m/dt² as the normal row (at the four warm-start sites: contact reuse,
+  narrowphase, staged geometry contacts, SDF bridge): 0.9808 m at every heading (+9.0%), z up and y up, both bases,
+  fixed floor and slab, under 0.001° off heading. V2, both tangent penalties ramped together by β|C_t|: isotropic on
+  the fixed floor but still +47%, and 12.5-28.7% by heading on the slab.
+
+| Test (bound) | Shipped | Up-aware | V1 | Up-aware + V1 | V2 | Up-aware + V2 |
+|---|---|---|---|---|---|---|
+| ragdolls, past a limit (< 30°) / moving (≤ 2%) | 19.9° / 1.77% | pass / 2.41% | 155.9° | 198.0° | 16.0° / 1.45% | 16.0° / 1.05% |
+| chair pile, energy (< 0.01 J) | 0.0002 | 0.0398 | 0.0000066 | 0.0000034 | pass | 0.0101 |
+| cylinder, lowest centre (> 0.245 m) | 0.2470 | 0.2444 | 0.2503 | 0.2503 | 0.2386 | 0.2386 |
+| showcase with the ball, farthest (< 6.5 m) | 6.30 | 10.87 | 9.45 | 6.29 | 6.30 | 11.87 |
+
+  Over the same ten gravity perturbations, up-aware + V1 passes the showcase bound 10 of 10 (6.27-6.30 m; shipped 1)
+  and the ragdoll bound 1 of 10 (past a limit 11.5-227.7°, separation up to 250 mm against 72.6; shipped 6 of 10).
+- *Outcome.* No combination meets all four bounds. Up-aware + V1 meets three with margin (chair and cylinder better
+  than shipped, the showcase on every perturbation) and makes Coulomb friction direction- and up-independent, but with
+  friction at full strength the ragdolls' joints are overrun: what that needs (joint rows' own penalties, limb
+  masses, the ragdoll bounds) is a separate question. Both stay off; nothing in this entry changes a default.
+
+**B. Deep-contact recovery.** Two opt-ins in the reference (`Solver.depenetrationSpeed`, `deepAlpha`, `deepDepth`;
+off by default, the oracle unchanged; `tests/contact-recovery-ref.test.ts`): the correction a normal row asks for in a
+step is at most `depenetrationSpeed · dt` (a first version cut a row's force when the bodies separated faster than
+that beyond the correction; it changed nothing anywhere and was replaced), and the depth past `deepDepth` is corrected
+at `deepAlpha` instead of α. GPU numbers from a prototype of the same two lines in `evalContact` (reverted).
+
+| Case | Shipped | Cap 1 m/s | deepAlpha 0.9 (5 mm) + cap 1 | α 0.95 | dt 1/120 |
+|---|---|---|---|---|---|
+| reference, 0.1 m cube at 8 m/s ×100: below the floor | 4 | 4 | 4 | 6 | 0 |
+| reference slap at 8 rad/s: deepest / left at 2 s | 2.58 / 1.12 cm | same | 1.41 / 0.48 cm | 0.90 / 0.01 cm | 0.45 / 0.08 cm |
+| reference 1,000-box drop: contacts deeper than 0.1 m at 2 / 4 s (deepest at 4 s) | 12 / 5 (0.568 m) | 12 / 5 (0.568 m) | 0 / 0 (0.031 m) | 0 / 0 (0.075 m) | 0 / 0 (0.037 m) |
+| GPU cube pour, lost per seed 37 / 1 / 2 (fastest m/s) | 1 / 6 / 2 (119) | - | 2 / 1 / 1 (26) | 2 / 3 / 4 (108) | 0 / 0 / 0 (12) |
+| GPU hull pour, lost (fastest m/s) | 67 / 55 / 67 (23,186) | - | 35 / 39 / 103 (2.3e6) | 39 / 71 / 49 (19,489) | 1 / 0 / 0 (12) |
+| GPU 0.1 m tetrahedron at 8 m/s ×100: below the floor | 55 | - | 10 | - | 26 |
+
+- *Why neither opt-in stops the launches.* Traced (pour, seed 2, hulls; `--trace 207`): a 0.1 m tetrahedron
+  (1.7e-4 kg) falling at 6.8 m/s meets the floor; in that one step its normal penalty ramps to 4.7e5 and λ to -5.6e6
+  N (stopping it takes about 0.07 N), λ/k ≈ 12 m, and it leaves at 2,315 m/s. The rows' Taylor error stays negative
+  while the body, whose inertia is ~1e-7 kg m², turns through radians an iteration, so the dual keeps adding k·C. The
+  correction target is not what launches it (at α 0.99 the target is 1% of the depth), so a cap on it cannot help; a
+  faster correction feeds the same ramp (hull launches up to 6.9e5 m/s with deepAlpha alone).
+- *Settling with deepAlpha 0.9 (5 mm) on the GPU, with or without the cap:* the 1,200 and 1,000-capsule piles settle
+  as well or better (2 moving, fastest 0.026 against 7 and 0.066); regressions: 10,000:1 slabs drift 20.6 mm sideways
+  (bound exceeded; shipped 6.5), the ragdoll pile's sweep separates a joint 176 mm (shipped 62), a box tumbling over a
+  mesh travels 1.388 m against 1.127 on a box. It also fails the tests that compare with the reference's defaults, as
+  expected.
+- *dt 1/120 through World.* A pour of 4,096 boxes of 0.12-0.2 m: 1 lost (dt 1/60: 100-107), held by the new
+  `tests-gpu/small-fast-bodies.gpu.test.ts`. The WC-6 first-run pour (half 0.1 m hulls) through World at 1/120:
+  87-178 lost, launches up to 4.6e13 m/s, and one y-up run went non-finite at its sixth read (a defect of its own:
+  buffers must stay finite); tetrahedra only: 377 of 4,096 (seeded from the reference: 52). The earlier note that
+  `World.create({ dt: 1 / 120 })` lost 1 of the WC-6 hull pour came from the reference-seeded solver; API.md is
+  corrected.
+- *Recommendation.* For boxes and cube-like hulls: dt 1/120 (already an option; twice the steps). For bodies as light
+  and sharp as a 0.1 m tetrahedron nothing measured here is enough; the next candidates are a per-iteration limit on a
+  body's rotation (the linearisation is what fails) or penalties ramped relative to the pair's mass, and WC-12's
+  speculative contacts for tunnelling. `deepAlpha` with the cap (reference only) is the tool for bodies that stay
+  fused; making it a GPU default would change every resting contact deeper than 5 mm past the margin, so every
+  fingerprint and pin that has one, the stack-height comparison with the reference, and the four regressions above.
+
 ## 2026-12-04 — f32 position precision away from the origin (STE-3701)
 
 Source: `main` at `e3e305c` plus the `f32-origin-precision` branch. API:

@@ -6,8 +6,9 @@
 //   node --experimental-transform-types scripts/contact-stability.ts <case> [--mode ref|f32|gpu] [options]
 //
 //   pour   4,096 bodies (0.1 m cubes, or `--hulls` 0.1 m hulls of four shapes, `--hull-scale`) thrown into a closed room
-//          of six fixed boxes; counts bodies lost (faster than 15 m/s or past a wall) and prints the first ones.
-//          `--n`, `--seed`, `--steps`. Slow in the reference (minutes).
+//          of six fixed boxes; counts bodies lost (faster than 15 m/s or past a wall), the fastest seen (every 10th
+//          step) and prints the first ones. `--n`, `--seed`, `--steps`; `--trace i` prints body i (and on the GPU its
+//          contacts) every step from `--trace-from` until it is lost. Slow in the reference (minutes).
 //   drop   one body (`--box '[x,y,z]'` or `--hull <shape>`) dropped turned at random onto a floor at `--v` m/s,
 //          `--trials` times: how many end below the floor's top or leave faster than they came.
 //   hit    a 0.18 m box at `--v` m/s hits a light body (`--light box|tetrahedron`) in zero gravity: its top speed.
@@ -15,12 +16,22 @@
 //   slide  a box slides at 3 m/s across a dynamic slab; `--y-up` builds the same scene with y up (GPU only).
 //   stack  a 10-box stack, each box turned 17° more about up, 600 steps; `--y-up` as above. Counts contact basis
 //          branch changes per pair (the rule the GPU's shader uses, or `--legacy-count` orthonormal()'s).
+//   stop   a 0.4 m box set down sliding at `--v` m/s (μ `--mu`) at each of `--headings` degrees from the basis's x axis
+//          on a fixed floor (or `--slab`, a dynamic slab whose face gives a noisy normal); `--y-up` as above. Its
+//          stopping distance against v² / (2 μ g) and how far off its heading it ends.
+//   fused  the 1,000-box dense drop of scripts/sleep-s2b.ts (reference only): its deepest contact and how many are
+//          deeper than 0.1 m each second for `--seconds`.
+//
+// `--refopts '{...}'` sets reference Solver fields (alpha, dt, depenetrationSpeed, deepAlpha, deepDepth); with a dt in
+// it or in `--params`, every case keeps its duration in seconds.
 //
 // M4 Max numbers in FINDINGS; nothing here is a claim for other hardware.
 
 import { device, skip } from '../tests-gpu/device.ts';
 import { Solver } from '../src/avbd3d/ref/solver.ts';
 import { Rigid } from '../src/avbd3d/ref/body.ts';
+import { Manifold } from '../src/avbd3d/ref/manifold.ts';
+import { transform, vec3 } from '../src/avbd3d/ref/math.ts';
 import { hull } from '../src/avbd3d/shapes.ts';
 import { convexHull, type HullShape } from '../src/avbd3d/hull.ts';
 import { GpuSolver3D, gpuParams3D, REF_UP } from '../src/avbd3d/gpu/solver.ts';
@@ -47,11 +58,15 @@ function hullPoints(): Record<string, number[]> {
 }
 const hullOf = (name: string, s: number): HullShape => convexHull(hullPoints()[name].map((x) => x * s))!;
 
+/** The GPU solver run() is stepping (for traces), or null. */
+let current: GpuSolver3D | null = null;
+
 /** Steps a scene built in `ref` in the chosen mode; `each` sees every step's bodies (GPU layout, z up). */
 async function run(ref: Solver, steps: number, each: (bodies: Float32Array | null, step: number) => void | Promise<void>, read = 1, options: { up?: V; gravity?: number } = {}) {
   if (mode === 'gpu') {
     if (!device) throw new Error(`GPU unavailable: ${skip}`);
     const gpu = new GpuSolver3D(device, ref, { spatialSort: false, overflowGuard: 'hold' });
+    current = gpu;
     Object.assign(gpu.params, gpuParams3D(), { up: options.up ?? REF_UP, gravity: options.gravity ?? ref.gravity }, flag('--ref-options') ? REF_OPTIONS : {}, JSON.parse(arg('--params', '{}')));
     try {
       for (let s = 0; s < steps; s++) {
@@ -77,6 +92,8 @@ async function run(ref: Solver, steps: number, each: (bodies: Float32Array | nul
     }
   }
 }
+/** Steps per 1/60 s at the dt given with --refopts or --params (default 1/60): scenes keep their durations. */
+const per60 = Math.round(1 / 60 / (JSON.parse(arg('--refopts', '{}')).dt ?? JSON.parse(arg('--params', '{}')).dt ?? 1 / 60));
 const speed = (d: Float32Array, i: number) => Math.hypot(d[i * BODY_FLOATS + B_VEL], d[i * BODY_FLOATS + B_VEL + 1], d[i * BODY_FLOATS + B_VEL + 2]);
 const spin = (d: Float32Array, i: number) => Math.hypot(d[i * BODY_FLOATS + B_ANGVEL], d[i * BODY_FLOATS + B_ANGVEL + 1], d[i * BODY_FLOATS + B_ANGVEL + 2]);
 
@@ -111,14 +128,26 @@ async function pour() {
     }
   }
   const lost = new Map<number, string>();
-  await run(ref, +arg('--steps', '300'), (d, step) => {
+  let top = 0;
+  // --trace i: body i's state and (GPU) contacts every step from --trace-from until it is lost
+  const traced = +arg('--trace', '-1'), from = +arg('--trace-from', '1');
+  await run(ref, +arg('--steps', '300') * per60, async (d, step) => {
+    if (traced >= 0 && step >= from && !lost.has(traced)) {
+      const o = traced * BODY_FLOATS;
+      console.log(`step ${step}: body ${traced} at ${[d![o], d![o + 1], d![o + 2]].map((x) => x.toFixed(3))}, ${speed(d!, traced).toFixed(2)} m/s, ${spin(d!, traced).toFixed(1)} rad/s`);
+      if (current) for (const c of await current.readContactList()) {
+        if (c.a !== traced && c.b !== traced) continue;
+        console.log(`  ${c.a}-${c.b} feature ${c.feature.toString(16)} n ${[...c.normal].map((x) => x.toFixed(3))} pen ${[...c.pen].map((x) => x.toExponential(1))} λ ${[...c.lam].map((x) => x.toExponential(2))}${c.stick ? ' stick' : ''}`);
+      }
+    }
     for (let i = 6; i < 6 + N; i++) {
       const o = i * BODY_FLOATS;
+      top = Math.max(top, speed(d!, i));
       const out = Math.max(Math.abs(d![o]), Math.abs(d![o + 1]), Math.abs(d![o + 2]));
       if (!lost.has(i) && (!(speed(d!, i) < 15) || !(out < half + 0.2))) lost.set(i, `step ${step}: body ${i} (${kinds[i - 6]}) ${speed(d!, i).toFixed(2)} m/s, ${spin(d!, i).toFixed(1)} rad/s at ${[d![o], d![o + 1], d![o + 2]].map((x) => x.toFixed(2))}`);
     }
-  }, 10);
-  console.log(`pour (${mode}${flag('--ref-options') ? ', reference options' : ''}), ${N} ${hulls ? `boxes and ${scale} m hulls` : '0.1 m cubes'}, seed ${arg('--seed', '37')}: ${lost.size} lost`);
+  }, traced >= 0 ? 1 : 10 * per60);
+  console.log(`pour (${mode}${flag('--ref-options') ? ', reference options' : ''}), ${N} ${hulls ? `boxes and ${scale} m hulls` : '0.1 m cubes'}, seed ${arg('--seed', '37')}${arg('--refopts', '') || arg('--params', '')}: ${lost.size} lost, fastest ${top.toFixed(1)} m/s (every 10th step)`);
   for (const line of [...lost.values()].slice(0, 6)) console.log(`  ${line}`);
 }
 
@@ -135,12 +164,12 @@ async function drop() {
     if (shape) hull(ref, shape, 1, 0.4, [0, 0, 0.3], rotation, [0, 0, -v]);
     else new Rigid(ref, size, 1, 0.4, [0, 0, 0.3], [0, 0, -v]).positionAng.set(rotation);
     let low = 1, fast = 0, last = 0;
-    await run(ref, 90, (d, step) => { low = Math.min(low, d![BODY_FLOATS + 2]); last = d![BODY_FLOATS + 2]; if (step > 4) fast = Math.max(fast, speed(d!, 1)); });
+    await run(ref, 90 * per60, (d, step) => { low = Math.min(low, d![BODY_FLOATS + 2]); last = d![BODY_FLOATS + 2]; if (step > 4 * per60) fast = Math.max(fast, speed(d!, 1)); });
     deepest = Math.min(deepest, low);
     if (last < 0) through++;
     else if (fast > v + 1) launched++;
   }
-  console.log(`drop (${mode}${flag('--ref-options') ? ', reference options' : ''}): ${shape ? `${arg('--hull', 'tetrahedron')} hull of ${arg('--hull-scale', '0.1')}` : `box ${size}`} at ${v} m/s, ${trials} drops: ${through} end below the floor's top, ${launched} launched; lowest centre ${deepest.toFixed(3)} m`);
+  console.log(`drop (${mode}${flag('--ref-options') ? ', reference options' : ''}${arg('--refopts', '') || arg('--params', '')}): ${shape ? `${arg('--hull', 'tetrahedron')} hull of ${arg('--hull-scale', '0.1')}` : `box ${size}`} at ${v} m/s, ${trials} drops: ${through} end below the floor's top, ${launched} launched; lowest centre ${deepest.toFixed(3)} m`);
 }
 
 async function hit() {
@@ -181,12 +210,12 @@ async function slap() {
   const margin = mode === 'gpu' && !flag('--ref-options') ? 0.01 : 0;
   // Its own rest: the same cube set down flat, after 2 s
   let rest = 0;
-  await run(slapScene(0, 0, margin), 120, (d) => { rest = d![BODY_FLOATS + 2]; }, 1, { gravity: -9.81 });
+  await run(slapScene(0, 0, margin), 120 * per60, (d) => { rest = d![BODY_FLOATS + 2]; }, 1, { gravity: -9.81 });
   for (const w of (arg('--w', '4,8,12')).split(',').map(Number)) {
     const z: number[] = [];
-    await run(slapScene(w, (30 * Math.PI) / 180, margin), 120, (d) => { z.push(d![BODY_FLOATS + 2]); }, 1, { gravity: -9.81 });
+    await run(slapScene(w, (30 * Math.PI) / 180, margin), 120 * per60, (d) => { z.push(d![BODY_FLOATS + 2]); }, 1, { gravity: -9.81 });
     const low = Math.min(...z);
-    console.log(`slap (${mode}${flag('--ref-options') ? ', reference options' : ''}${arg('--refopts', '') || arg('--params', '')}) at ${w} rad/s: deepest ${((rest - low) * 100).toFixed(2)} cm below its rest (${rest.toFixed(4)} m) at step ${z.indexOf(low) + 1}; ${[29, 59, 119].map((k) => ((rest - z[k]) * 100).toFixed(2)).join(' / ')} cm at 0.5 / 1 / 2 s`);
+    console.log(`slap (${mode}${flag('--ref-options') ? ', reference options' : ''}${arg('--refopts', '') || arg('--params', '')}) at ${w} rad/s: deepest ${((rest - low) * 100).toFixed(2)} cm below its rest (${rest.toFixed(4)} m) at ${((z.indexOf(low) + 1) / (60 * per60)).toFixed(3)} s; ${[30, 60, 120].map((k) => ((rest - z[k * per60 - 1]) * 100).toFixed(2)).join(' / ')} cm at 0.5 / 1 / 2 s`);
   }
 }
 
@@ -214,6 +243,70 @@ async function slide() {
   const qz = yUp ? [q[0], -q[2], q[1], q[3]] : [...q];
   const turned = 2 * Math.atan2(qz[2], qz[3]) - yaw;
   console.log(`slide (${mode}, ${yUp ? 'y' : 'z'} up): ${Math.hypot(p[0], p[1]).toFixed(4)} m in 1 s, ${(((Math.atan2(p[1], p[0]) - heading) * 180) / Math.PI).toFixed(3)}° off its heading, turned ${((turned * 180) / Math.PI).toFixed(3)}°`);
+}
+
+async function stop() {
+  // A box set down sliding at v along `heading` from the basis's x axis on a floor (fixed, or a dynamic slab with
+  // --slab, whose turned face supplies a noisy normal); its stopping distance against v² / (2 μ g)
+  const v = +arg('--v', '3'), mu = +arg('--mu', '0.5'), g = 10;
+  const rows: string[] = [];
+  for (const deg of arg('--headings', '0,22.5,45').split(',').map(Number)) {
+    const heading = (deg * Math.PI) / 180;
+    const ref = new Solver();
+    ref.gravity = -g;
+    new Rigid(ref, sizeUp([40, 40, 1]), 0, mu, sw([0, 0, -0.5]));
+    const slab = flag('--slab');
+    if (slab) new Rigid(ref, sizeUp([12, 12, 0.2]), 50, mu, sw([0, 0, 0.1 - 0.01]));
+    const base = slab ? 0.2 - 0.01 : 0;
+    const yaw = (+arg('--yaw', '0') * Math.PI) / 180;
+    const b = new Rigid(ref, sizeUp([0.4, 0.4, 0.4]), 1, mu, sw([0, 0, base + 0.2 - 0.01]), sw([v * Math.cos(heading), v * Math.sin(heading), 0]));
+    b.positionAng.set(swq([0, 0, Math.sin(yaw / 2), Math.cos(yaw / 2)]));
+    const i = slab ? 2 : 1;
+    let end = new Float32Array(), t = 0;
+    await run(ref, +arg('--steps', '90'), (d, step) => { end = d!.slice(); if (!t && speed(d!, i) < 1e-3) t = step; }, 1, { up: yUp ? [0, 1, 0] : REF_UP, gravity: -g });
+    const p = unsw(end.subarray(i * BODY_FLOATS, i * BODY_FLOATS + 3));
+    const dist = Math.hypot(p[0], p[1]), off = ((Math.atan2(p[1], p[0]) - heading) * 180) / Math.PI;
+    rows.push(`${deg}°: ${dist.toFixed(4)} m (${((dist / ((v * v) / (2 * mu * g)) - 1) * 100).toFixed(2)}% from theory), ${off.toFixed(3)}° off heading, stopped at step ${t || '-'}`);
+  }
+  console.log(`stop (${mode}${flag('--ref-options') ? ', reference options' : ''}, ${yUp ? 'y' : 'z'} up${flag('--slab') ? ', on a dynamic slab' : ''}, basis ${UP_AWARE_CONTACT_BASIS ? 'up-aware' : 'orthonormal()'}) at ${v} m/s, μ ${mu}, theory ${((v * v) / (2 * mu * g)).toFixed(4)} m: ${rows.join('; ')}`);
+}
+
+async function fused() {
+  // The 1,000-box dense drop of scripts/sleep-s2b.ts (pile(): 10 × 10 × 10 boxes of 0.8-1 × 0.8-1 × 0.6 m), reference
+  // only: its deepest contact and how many are deeper than 0.1 m, each second
+  if (mode === 'gpu') throw new Error('fused reads the reference manifolds: --mode ref or f32');
+  const ref = new Solver();
+  new Rigid(ref, [200, 200, 1], 0, 0.5, [0, 0, 0]);
+  let state = 1;
+  const rnd = (): number => ((state = (state * 1664525 + 1013904223) >>> 0) / 2 ** 32) * 2 - 1;
+  for (let k = 0; k < 10; k++) for (let j = 0; j < 10; j++) for (let i = 0; i < 10; i++) {
+    const b = new Rigid(ref, [0.8 + 0.2 * rnd(), 0.8 + 0.2 * rnd(), 0.6], 1, 0.5, [i * 1.2 + 0.2 * rnd(), j * 1.2 + 0.2 * rnd(), 1 + k * 0.9]);
+    const a = 0.3 * rnd();
+    b.positionAng.set([0, 0, Math.sin(a / 2), Math.cos(a / 2)]);
+  }
+  const xA = vec3(), xB = vec3();
+  const depths = () => {
+    const out: number[] = [];
+    for (const f of ref.forces) {
+      if (!(f instanceof Manifold)) continue;
+      for (const c of f.contacts) {
+        transform(xA, f.bodyA!.positionLin, f.bodyA!.positionAng, c.rA);
+        transform(xB, f.bodyB.positionLin, f.bodyB.positionAng, c.rB);
+        out.push(-(f.basis[0] * (xA[0] - xB[0]) + f.basis[1] * (xA[1] - xB[1]) + f.basis[2] * (xA[2] - xB[2])));
+      }
+    }
+    return out;
+  };
+  const rows: string[] = [];
+  let top = 0;
+  await run(ref, +arg('--seconds', '6') * 60 * per60, (d, step) => {
+    for (let i = 1; i < ref.bodies.length; i++) top = Math.max(top, speed(d!, i));
+    if (step % (60 * per60) === 0) {
+      const ds = depths();
+      rows.push(`${step / (60 * per60)} s: deepest ${Math.max(...ds).toFixed(3)} m, ${ds.filter((x) => x > 0.1).length} deeper than 0.1 m`);
+    }
+  });
+  console.log(`fused (${mode}${arg('--refopts', '')}), 1,000 boxes: ${rows.join('; ')}; fastest ${top.toFixed(2)} m/s`);
 }
 
 async function stack() {
@@ -250,6 +343,6 @@ async function stack() {
   }
 }
 
-const cases: Record<string, () => Promise<void>> = { pour, drop, hit, slap, slide, stack };
+const cases: Record<string, () => Promise<void>> = { pour, drop, hit, slap, slide, stack, stop, fused };
 if (!cases[which]) throw new Error(`contact-stability: one of ${Object.keys(cases).join(', ')}`);
 await cases[which]();
