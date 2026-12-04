@@ -10,7 +10,11 @@
 //   whatever the turn about the axis, and their gradient is exact (±L·nA × u), so a hinge spinning
 //   any number of turns is held the same way. Hard, as the joint's angle lock;
 // - a limit row on the free axis, C = L·(θ − bound), one-sided (the multiplier clamped to the side
-//   that pushes back, as a contact's normal), stabilized only on its violation;
+//   that pushes back, as a contact's normal), stabilized only on its violation. While it carries
+//   force (λ ≠ 0, from the warm start on) it is in contact: clamped to 0 it still adds its
+//   stiffness, with no force (as a contact's clamped normal, and SwingTwist's limit rows), so it
+//   does not flip between acting and not from one iteration to the next (STE-3697: a body light
+//   about the axis crept through its limit at about 0.1 rad/s);
 // - a velocity motor row, C = L·(Δθ − speed·dt) over the step (the 2D demo's Motor), its force
 //   clamped to ± maxTorque / L.
 // L is the joint's torque arm (|size_a + size_b|², as `Joint`), which puts angular rows in the
@@ -376,8 +380,11 @@ export class Hinge extends Force {
     if (limited) {
       const { side: s, c } = this.limitRow(a[0], alpha);
       const fRaw = this.penaltyLimit * c + this.lambdaLimit;
-      // A row clamped to 0 is not acting: it adds nothing (not even stiffness)
-      if (Hinge.clampLimit(s, fRaw) === fRaw) stampAngular(sys, ja, this.penaltyLimit, fRaw);
+      const f = Hinge.clampLimit(s, fRaw);
+      // A row clamped to 0 adds nothing, unless it carries force (λ ≠ 0): then its stiffness, with no
+      // force. Not SwingTwist's "or at or past the bound at the step start": on the ragdolls that
+      // drove about three times as many hinges more than 30° past (docs/FINDINGS.md 2026-12-03, hinge limit creep)
+      if (f === fRaw || this.lambdaLimit !== 0) stampAngular(sys, ja, this.penaltyLimit, f);
     }
     if (motor) {
       const cap = this.motorMaxTorque / L;

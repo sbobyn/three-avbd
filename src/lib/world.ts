@@ -40,6 +40,7 @@ import { snapshotSdfField } from '../avbd3d/gpu/sdf-snapshot.ts';
 import type { CollisionParams } from '../avbd3d/ref/sdf/manifold.ts';
 import { packMatrices, packPoses } from './target-poses.ts';
 import { SkeletonBinding, type SkeletonBindingOptions } from './skeleton-binding.ts';
+import { buildCloth, type Cloth, type ClothOptions } from './cloth.ts';
 import { Attachment, DistanceConstraints, ParticleSet, Target, TargetGroup, type AttachmentInfluence, type AttachOptions, type DistanceEnd, type DistanceOptions, type ParticleOptions, type PlacedEnd, type Skin, type TargetPose } from './particles.ts';
 
 export type Vec3 = [number, number, number];
@@ -121,6 +122,16 @@ export interface WorldOptions {
    * mechanisms, not ragdolls. Measured on an M4 Max only; docs/FINDINGS.md (2026-12-03, STE-3697).
    */
   joints?: { alpha?: number; loadPenalty?: number };
+  /**
+   * Opt-in, default false (STE-3696; absent or false: the World compiles exactly what it did). The
+   * solver then applies each body's principal moments about the body's own axes (R diag(I) Rᵀ at
+   * the step-start rotation) and predicts rotations with an implicit gyroscopic term. Without it the
+   * moments act about the world axes, as upstream avbd-demo3d does: right for cubes and spheres and
+   * for any body still in its creation pose, wrong for a rotated long box, capsule, hull or compound
+   * (a capsule on its side rolls at 0.466 m/s² down 10° where 1.155 is right). Bodies with three equal
+   * moments are bit-identical either way. Measured on an M4 Max only; docs/API.md "Body-frame inertia".
+   */
+  bodyFrameInertia?: boolean;
 }
 
 /** Body slots the buffer holds: `maxBodies`, and with particles room up to a multiple of 256, then the particle region. */
@@ -1279,6 +1290,7 @@ export class World {
       ...(options.dispatch?.directPrimal ? { directPrimal: true } : {}),
       ...(options.dispatch?.skipRigidPrimal ? { skipRigidPrimal: true } : {}),
       ...(jointTuning ? { joints: jointTuning } : {}),
+      ...(options.bodyFrameInertia ? { bodyFrameInertia: true } : {}),
     });
     this.solver.lifecyclePending = () => this.resets.size > 0 || this.lifecycleDirty.size > 0;
     Object.assign(this.solver.params, gpuParams3D(), { dt: options.dt ?? 1 / 60, iterations: options.iterations ?? 10 });
@@ -1330,6 +1342,7 @@ export class World {
       }
     }
     if (options.contactOverflowGuard !== undefined && typeof options.contactOverflowGuard !== 'boolean') throw new TypeError(`World.create: contactOverflowGuard must be true or false, not ${String(options.contactOverflowGuard)}`);
+    if (options.bodyFrameInertia !== undefined && typeof options.bodyFrameInertia !== 'boolean') throw new TypeError(`World.create: bodyFrameInertia must be true or false, not ${String(options.bodyFrameInertia)}`);
     for (const key of ['maxParticles', 'maxTargets'] as const) {
       const n = options[key];
       if (n !== undefined && !(Number.isSafeInteger(n) && n >= 0)) throw new Error(`World.create: ${key} must be a nonnegative safe integer`);
@@ -2451,6 +2464,20 @@ export class World {
     this.particleWrites.add(set);
     this.liveVersion++;
     return set;
+  }
+
+  /**
+   * Add a cloth (D3-1, 2026-12-03, STE-3653, docs/CLOTH_DESIGN.md §5): a Three.js triangle mesh
+   * (indexed or not) welded into particles of area-density mass, with a distance constraint on each
+   * edge (and, with `bend`, a cross spring across each interior edge), painted stiffness, pin and
+   * mass per vertex, and pins in place or on a skeleton's skin. Built from today's particles and
+   * distance constraints through this World's own methods, so a World that never calls it is
+   * unchanged. Returns a `Cloth` (its set, constraints, topology and the render-vertex map), or null
+   * when the particle region has no run of free slots that long (nothing is then made). Inputs are
+   * checked before a slot is taken. Draw it with `ClothMesh`.
+   */
+  addCloth(geometry: THREE.BufferGeometry, options: ClothOptions = {}): Cloth | null {
+    return buildCloth(this, geometry, options);
   }
 
   /** The particle sets in the world. */

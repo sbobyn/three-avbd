@@ -1,5 +1,7 @@
 import { capsuleContact, sweepCapsuleTriangle } from './capsule.ts';
 import { TriangleBvh, type QueryStats } from './bvh.ts';
+import { CookedGeometry } from './cooked-geometry.ts';
+import type { CookedMesh } from './mesh-cook.ts';
 import { add, sub, mul, cross, dot, length, unit, normal, vector, tolerance, contact, rayTriangle, sweepTriangle, type Triangle, type Vec3 } from './geometry.ts';
 export type { Vec3, QueryStats };
 export interface MeshInput {
@@ -29,8 +31,34 @@ export interface Capsule { start: ArrayLike<number>; end: ArrayLike<number>; rad
 export interface CapsuleSweep extends Capsule { translation: ArrayLike<number> }
 export interface CapsuleSweepOptions extends QueryOptions { maxIterations?: number }
 export type CapsuleSweepResult = SweepResult | { status: 'indeterminate'; fraction: number };
+/** A cooked mesh placed in the scene (`addCookedMesh`): its cook's frame lands at `position`, turned by `rotation`. */
+export interface CookedMeshInput {
+  position?: ArrayLike<number>;
+  /** Quaternion xyzw; normalized on entry. */
+  rotation?: ArrayLike<number>;
+  group?: number;
+  collidesWith?: number;
+}
+/** What a mesh answers from: its triangles in world space by slot, the index results report for a slot, and the tree walk. */
+interface Geometry {
+  triangle(i: number): Triangle;
+  id(i: number): number;
+  visit(origin: Vec3, direction: Vec3, radius: number, limit: () => number, test: (triangle: number) => void, stats?: QueryStats): void;
+}
+/** The scene's own build: arrays of world-space triangles and a TriangleBvh over them. */
+class OwnedGeometry implements Geometry {
+  private readonly triangles: Triangle[];
+  private readonly indices: number[];
+  private readonly bvh: TriangleBvh;
+  constructor(triangles: Triangle[], indices: number[], bvh: TriangleBvh) { this.triangles = triangles; this.indices = indices; this.bvh = bvh; }
+  triangle(i: number): Triangle { return this.triangles[i]; }
+  id(i: number): number { return this.indices[i]; }
+  visit(origin: Vec3, direction: Vec3, radius: number, limit: () => number, test: (triangle: number) => void, stats?: QueryStats): void {
+    this.bvh.visit(origin, direction, radius, limit, test, stats);
+  }
+}
 interface Mesh {
-  handle: MeshHandle; triangles: Triangle[]; indices: number[]; bvh: TriangleBvh;
+  handle: MeshHandle; geometry: Geometry;
   group: number; collidesWith: number; epsilon: number;
 }
 function mask(value: number, name: string): number {
@@ -40,6 +68,14 @@ function mask(value: number, name: string): number {
 function radiusValue(radius: number): number {
   if (!Number.isFinite(radius) || radius < 0) throw new Error('radius must be finite and nonnegative');
   return radius;
+}
+/** The group, mask, position and unit quaternion of a placement, validated. */
+function placement(input: { position?: ArrayLike<number>; rotation?: ArrayLike<number>; group?: number; collidesWith?: number }) {
+  const group = mask(input.group ?? 1, 'group'), collidesWith = mask(input.collidesWith ?? 0xffffffff, 'collidesWith');
+  const position = vector(input.position ?? [0, 0, 0], 'position'), q = Array.from(input.rotation ?? [0, 0, 0, 1]);
+  if (q.length !== 4 || !q.every(Number.isFinite) || !(Math.hypot(...q) > 0) || !Number.isFinite(Math.hypot(...q))) throw new Error('rotation must be a finite nonzero quaternion');
+  const ql = Math.hypot(...q); for (let i = 0; i < 4; i++) q[i] /= ql;
+  return { group, collidesWith, position, q };
 }
 const order = (a: { meshId: number; triangle: number }, b: { meshId: number; triangle: number }) => a.meshId - b.meshId || a.triangle - b.triangle;
 
@@ -54,10 +90,7 @@ export class StaticQueryScene {
   addMesh(input: MeshInput): MeshHandle {
     this.live();
     if ('side' in input) throw new Error('side is unsupported; surfaces are double-sided');
-    const group = mask(input.group ?? 1, 'group'), collidesWith = mask(input.collidesWith ?? 0xffffffff, 'collidesWith');
-    const position = vector(input.position ?? [0, 0, 0], 'position'), q = Array.from(input.rotation ?? [0, 0, 0, 1]);
-    if (q.length !== 4 || !q.every(Number.isFinite) || !(Math.hypot(...q) > 0) || !Number.isFinite(Math.hypot(...q))) throw new Error('rotation must be a finite nonzero quaternion');
-    const ql = Math.hypot(...q); for (let i = 0; i < 4; i++) q[i] /= ql;
+    const { group, collidesWith, position, q } = placement(input);
     const u: Vec3 = [q[0], q[1], q[2]], positions = Array.from(input.positions);
     if (positions.length % 3 || !positions.every(Number.isFinite)) throw new Error('positions must contain complete finite vertices');
     const vertices: Vec3[] = [];
@@ -80,7 +113,27 @@ export class StaticQueryScene {
     }
     if (this.nextId > 0xffffffff) throw new Error('mesh IDs exhausted');
     const bvh = new TriangleBvh(triangles), handle = Object.freeze({ id: this.nextId++, discardedTriangles });
-    this.meshes.set(handle, { handle, triangles, indices, bvh, group, collidesWith, epsilon }); this.handles.add(handle); this.version++;
+    this.meshes.set(handle, { handle, geometry: new OwnedGeometry(triangles, indices, bvh), group, collidesWith, epsilon }); this.handles.add(handle); this.version++;
+    return handle;
+  }
+  /**
+   * Adopt a cooked mesh (`cookTriangleMesh`) instead of building a BVH of this scene's own: the cook's
+   * typed arrays and tree are referenced, not copied (only the world-space vertices are made). Its frame
+   * is the input frame of the cook: a point p of the geometry given to the cook lands at
+   * `position + rotate(rotation, p)`, as an `addMesh` of the same positions places it. Queries answer as they
+   * do for a mesh built from the same triangles (see docs/API.md for what that means for ties); surfaces
+   * stay double-sided whatever the cook's `doubleSided`, and `triangle` is the cook's input triangle index.
+   * The cook must not be modified; one cook can be adopted any number of times.
+   */
+  addCookedMesh(cook: CookedMesh, input: CookedMeshInput = {}): MeshHandle {
+    this.live();
+    if ('side' in input) throw new Error('side is unsupported; surfaces are double-sided');
+    if (!cook || !(cook.triangleCount > 0) || !(cook.nodes instanceof Float32Array) || !(cook.triangles instanceof Uint32Array)) throw new Error('addCookedMesh takes the result of cookTriangleMesh');
+    const { group, collidesWith, position, q } = placement(input);
+    if (this.nextId > 0xffffffff) throw new Error('mesh IDs exhausted');
+    const geometry = new CookedGeometry(cook, position, q);
+    const handle = Object.freeze({ id: this.nextId++, discardedTriangles: cook.report.inputTriangles - cook.report.triangles });
+    this.meshes.set(handle, { handle, geometry, group, collidesWith, epsilon: geometry.epsilon }); this.handles.add(handle); this.version++;
     return handle;
   }
   remove(handle: MeshHandle): boolean {
@@ -106,10 +159,10 @@ export class StaticQueryScene {
     const dir = unit(d), max = options.maxDistance ?? Infinity;
     if (max < 0 || (max !== Infinity && !Number.isFinite(max))) throw new Error('maxDistance must be nonnegative');
     let best: RayHit | null = null;
-    for (const m of meshes) m.bvh.visit(o, dir, m.epsilon, () => best?.distance ?? max, i => {
-      const distance = rayTriangle(o, dir, m.triangles[i], best?.distance ?? max);
+    for (const m of meshes) m.geometry.visit(o, dir, m.epsilon, () => best?.distance ?? max, i => {
+      const t = m.geometry.triangle(i), distance = rayTriangle(o, dir, t, best?.distance ?? max);
       if (distance === null) return;
-      const hit = { meshId: m.handle.id, triangle: m.indices[i], distance, point: add(o, mul(dir, distance)), normal: normal(m.triangles[i]) };
+      const hit = { meshId: m.handle.id, triangle: m.geometry.id(i), distance, point: add(o, mul(dir, distance)), normal: normal(t) };
       if (dot(hit.normal, dir) > 0) hit.normal = mul(hit.normal, -1);
       if (!best || distance < best.distance || (distance === best.distance && order(hit, best) < 0)) best = hit;
     }, options.stats);
@@ -120,12 +173,12 @@ export class StaticQueryScene {
     const max = options.maxResults ?? 64;
     if (!Number.isSafeInteger(max) || max < 0) throw new Error('maxResults must be a nonnegative safe integer');
     const hits: OverlapHit[] = []; let count = 0;
-    for (const m of meshes) m.bvh.visit(c, [0, 0, 0], radius + m.epsilon + 1e-10 * radius, () => 0, i => {
-      const hit = contact(c, m.triangles[i]);
-      if (hit.distance > radius + tolerance(m.triangles[i], radius)) return;
+    for (const m of meshes) m.geometry.visit(c, [0, 0, 0], radius + m.epsilon + 1e-10 * radius, () => 0, i => {
+      const t = m.geometry.triangle(i), hit = contact(c, t);
+      if (hit.distance > radius + tolerance(t, radius)) return;
       count++;
       if (max === 0) return;
-      hits.push({ meshId: m.handle.id, triangle: m.indices[i], ...hit }); hits.sort(order);
+      hits.push({ meshId: m.handle.id, triangle: m.geometry.id(i), ...hit }); hits.sort(order);
       if (hits.length > max) hits.pop();
     }, options.stats);
     return { hits, complete: count <= max };
@@ -144,13 +197,13 @@ export class StaticQueryScene {
     const max = options.maxResults ?? 64;
     if (!Number.isSafeInteger(max) || max < 0) throw new Error('maxResults must be a nonnegative safe integer');
     const hits: OverlapHit[] = []; let count = 0;
-    for (const m of meshes) m.bvh.visit(c.center, [0, 0, 0], c.bound + m.epsilon + 1e-10 * c.bound, () => 0, i => {
-      const hit = capsuleContact(c.start, c.end, m.triangles[i]);
+    for (const m of meshes) m.geometry.visit(c.center, [0, 0, 0], c.bound + m.epsilon + 1e-10 * c.bound, () => 0, i => {
+      const t = m.geometry.triangle(i), hit = capsuleContact(c.start, c.end, t);
       if (!Number.isFinite(hit.distance) || !hit.normal.every(Number.isFinite)) throw new Error('capsule distance exceeds numeric range');
-      if (hit.distance > c.radius + tolerance(m.triangles[i], c.radius)) return;
+      if (hit.distance > c.radius + tolerance(t, c.radius)) return;
       count++;
       if (max === 0) return;
-      hits.push({ meshId: m.handle.id, triangle: m.indices[i], ...hit }); hits.sort(order);
+      hits.push({ meshId: m.handle.id, triangle: m.geometry.id(i), ...hit }); hits.sort(order);
       if (hits.length > max) hits.pop();
     }, options.stats);
     return { hits, complete: count <= max };
@@ -162,12 +215,12 @@ export class StaticQueryScene {
     if (!Number.isFinite(length(translation)) || !add(c.start, translation).every(Number.isFinite) || !add(c.end, translation).every(Number.isFinite)) throw new Error('sweep exceeds numeric range');
     if (c.segmentLength === 0) return this.sweepSphere({ center: c.start, radius: c.radius, translation }, options);
     let best: SweepHit | null = null, unresolved = Infinity;
-    for (const m of meshes) m.bvh.visit(c.center, translation, c.bound + 2 * (m.epsilon + 1e-10 * c.bound), () => best?.fraction ?? 1, i => {
-      const result = sweepCapsuleTriangle(c.start, c.end, c.radius, translation, m.triangles[i], budget);
+    for (const m of meshes) m.geometry.visit(c.center, translation, c.bound + 2 * (m.epsilon + 1e-10 * c.bound), () => best?.fraction ?? 1, i => {
+      const result = sweepCapsuleTriangle(c.start, c.end, c.radius, translation, m.geometry.triangle(i), budget);
       if (result.status === 'indeterminate') { unresolved = Math.min(unresolved, result.fraction); return; }
       if (result.status === 'miss') return;
       const { status: _, ...contact } = result;
-      const hit = { meshId: m.handle.id, triangle: m.indices[i], ...contact };
+      const hit = { meshId: m.handle.id, triangle: m.geometry.id(i), ...contact };
       if (!best || hit.fraction < best.fraction || (hit.fraction === best.fraction && order(hit, best) < 0)) best = hit;
     }, options.stats);
     // An unresolved earlier candidate prevents a claim that a known hit is nearest.
@@ -178,10 +231,10 @@ export class StaticQueryScene {
     const meshes = this.selected(options), center = vector(input.center, 'center'), translation = vector(input.translation, 'translation'), radius = radiusValue(input.radius);
     if (!Number.isFinite(length(translation)) || !add(center, translation).every(Number.isFinite)) throw new Error('sweep exceeds numeric range');
     let best: SweepHit | null = null;
-    for (const m of meshes) m.bvh.visit(center, translation, radius + m.epsilon + 1e-10 * radius, () => best?.fraction ?? 1, i => {
-      const result = sweepTriangle(center, radius, translation, m.triangles[i]);
+    for (const m of meshes) m.geometry.visit(center, translation, radius + m.epsilon + 1e-10 * radius, () => best?.fraction ?? 1, i => {
+      const result = sweepTriangle(center, radius, translation, m.geometry.triangle(i));
       if (!result) return;
-      const hit = { meshId: m.handle.id, triangle: m.indices[i], ...result };
+      const hit = { meshId: m.handle.id, triangle: m.geometry.id(i), ...result };
       if (!best || hit.fraction < best.fraction || (hit.fraction === best.fraction && order(hit, best) < 0)) best = hit;
     }, options.stats);
     return best ? { status: 'hit', hit: best } : { status: 'miss' };

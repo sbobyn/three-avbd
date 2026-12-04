@@ -87,3 +87,26 @@ test('limits by the ±π seam hold on their own side', () => {
   }
   assert.ok(Math.abs(hinge.angle + 3) < Math.PI / 180, `${hinge.angle}`);
 });
+
+test('a limit holds a body light about the axis: a rod spun about its own long axis does not creep through (STE-3697)', () => {
+  // A 1 kg 0.1 x 0.1 x 1 rod hanging along -z from a static block, hinged about its own long axis
+  // (its moment there is 1/50 of the others), spun into ±0.5 rad, no gravity. Before the fix the
+  // limit row flipped between acting and not from one iteration to the next and the rod crept
+  // through at about 0.1 rad/s (22° past after 4 s at 6 rad/s).
+  for (const w of [2, 6, -6, 20]) {
+    const solver = new Solver();
+    solver.gravity = 0;
+    const top = new Rigid(solver, [0.2, 0.2, 0.2], 0, 0.5, [0, 0, 5]);
+    const body = new Rigid(solver, [0.1, 0.1, 1], 100, 0.5, [0, 0, 4.5]);
+    body.velocityAng.set([0, 0, w]);
+    const hinge = new Hinge(solver, top, body, [0, 0, 0], [0, 0, 0.5], [0, 0, -1]);
+    hinge.lower = -0.5;
+    hinge.upper = 0.5;
+    let past = 0;
+    for (let s = 0; s < 240; s++) {
+      solver.step();
+      past = Math.max(past, hinge.angle - 0.5, -0.5 - hinge.angle);
+    }
+    assert.ok(past < Math.PI / 180, `spun at ${w} rad/s: ${(past * 180) / Math.PI}° past the limit`);
+  }
+});

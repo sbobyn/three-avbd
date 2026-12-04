@@ -1,15 +1,21 @@
 // The CPU-side copy of the bodies a query snapshot answers from, as flat typed arrays (no object per
 // body), and the contract a per-shape kernel fulfils. Every shape lives in its own file (box.ts,
-// sphere.ts, capsule.ts, hull.ts) with one entry in the table in kernels.ts: adding a world shape is a new
+// sphere.ts, capsule.ts, hull.ts, mesh.ts) with one entry in the table in kernels.ts: adding a world shape is a new
 // file and that entry, nothing else (docs/API.md "Queries").
+
+import type { CookedMesh } from '../mesh-cook.ts';
+import type { QuerySupport } from './query-shape.ts';
+import type { BodySupport } from './support.ts';
 
 /** What the snapshot needs of a body handle to copy its shape (a structural subset of `Body`). */
 export interface SnapshotShapeSource {
-  /** The shape's name: 'box', 'sphere', 'capsule', 'hull' (and later shapes: their kernel's `shape`). */
+  /** The shape's name: 'box', 'sphere', 'capsule', 'hull', 'mesh' (and later shapes: their kernel's `shape`). */
   readonly shape: string;
   /** Full widths, as `Body.size`. */
   readonly size: ArrayLike<number>;
   readonly hull: HullSource | null;
+  /** A 'mesh' body's cooked triangle mesh (`cookTriangleMesh`), shared by every snapshot and never copied; its pose is `cookedMeshPose`'s. */
+  readonly mesh?: CookedMesh | null;
 }
 
 /** A hull's faces and vertices in the body's own (principal) frame, as `HullShape` holds them. */
@@ -41,6 +47,8 @@ export interface SnapshotData {
   /** Radius around the body's core: a sphere's or capsule's; 0 for polytopes. */
   radius: Float64Array;
   hulls: HullData[];
+  /** Cooked meshes, once per distinct mesh (referenced, not copied). */
+  meshes: CookedMesh[];
 }
 
 /** Everything a kernel writes goes to caller-owned scratch: nothing here allocates. */
@@ -71,9 +79,35 @@ export interface ShapeKernel {
   ray(d: SnapshotData, i: number, ray: Float64Array, out: Float64Array): boolean;
   /** The outward unit normal of the surface nearest a point inside the solid (p[0..3], body frame), into out[0..3]. */
   exitNormal(d: SnapshotData, i: number, p: Float64Array, out: Float64Array): void;
+  /** Results carry `subshape` (this body's part that was hit: a mesh's source triangle). */
+  readonly subshapes?: boolean;
+  /**
+   * A shape that is not a convex core (a mesh) answers overlaps, sweeps and closest points itself
+   * instead of through `support` and GJK. A body of such a shape is a surface: it has no inside.
+   */
+  readonly concave?: ConcaveOps;
+}
+
+/** A body that answers the snapshot's queries without a convex core. Every query shape is in the world frame. */
+export interface ConcaveOps {
+  /** The part (source triangle) of body i the query shape touches, or -1. */
+  overlap(d: SnapshotData, i: number, bs: BodySupport, qs: QuerySupport): number;
+  /**
+   * The shape moved along the unit direction (ux, uy, uz) against body i: the travel at which it first
+   * touches (no more than `limit`), or -1. `out`: touch point xyz, normal xyz (body to shape), 1 when it
+   * started touching, the part hit.
+   */
+  sweep(d: SnapshotData, i: number, bs: BodySupport, qs: QuerySupport, ux: number, uy: number, uz: number, limit: number, out: Float64Array): number;
+  /**
+   * The nearest point of body i to a world point, no farther than `limit`: the distance (Infinity if
+   * none), and into `out` the point xyz, the normal xyz (from the point toward the query point) and the part.
+   */
+  closest(d: SnapshotData, i: number, bs: BodySupport, px: number, py: number, pz: number, limit: number, out: Float64Array): number;
 }
 
 export interface EncodeContext {
   /** The index in `hulls` of this hull's data, copying it on first sight. */
   hull(source: HullSource): number;
+  /** The index in `meshes` of this cooked mesh, adding it on first sight. */
+  mesh(source: CookedMesh): number;
 }
