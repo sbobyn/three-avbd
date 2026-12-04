@@ -1328,6 +1328,56 @@ export const solveWGSLWithDistance = (distance: DistanceCode, sensorProof = fals
 export const solveWGSLFor = (distance: DistanceCode, hinge: boolean, sensorProof = false, swingTwist = false): string => makeSolveWGSL(true, sensorProof, distance, hinge, swingTwist);
 
 /**
+ * @internal Direct primal tail (STE-3332: solvers with both directPrimal and sleep, in the direct dual's
+ * module). The rigid primal's colours from pc.color up to the cap, one after another in one workgroup
+ * (as primalSparse runs its colours): the host dispatches the colours the last readback saw used one
+ * by one, and this one dispatch for the spare colours above them, which are empty unless something
+ * woke or joined since. A body in one is solved here exactly as its own dispatch would (a colour's
+ * bodies are independent; a clashing colour runs in one workgroup either way), so a stale count costs
+ * time, never a body.
+ */
+export const DIRECT_TAIL_WGSL = /* wgsl */ `
+var<workgroup> tailThreads: u32;
+@compute @workgroup_size(64)
+fn primalTail(@builtin(local_invocation_id) lid: vec3u) {
+  for (var c = pc.color; c < params.colorCap; c++) {
+    if (lid.x == 0u) {
+      serialColor = select(0u, 1u, clashingColor(c));
+      let count = color[params.colorStartOffset + c + 1u] - color[params.colorStartOffset + c];
+      tailThreads = count * lanesFor(count);
+    }
+    let serial = workgroupUniformLoad(&serialColor);
+    let threads = workgroupUniformLoad(&tailThreads);
+    if (serial != 0u) {
+      primalChunks(c, lid.x);
+    } else {
+      for (var chunk = 0u; chunk < groupsFor(threads); chunk++) { primalColor(c, lid.x, chunk, 0u); }
+    }
+    storageBarrier();
+  }
+}
+`;
+
+/**
+ * @internal Direct dual (STE-3332, docs/SLEEPING_AND_DISPATCH_DESIGN.md §7: solvers with both directPrimal and
+ * sleep, appended to a module of its own so no other module's text changes). `dualDirect` updates every
+ * constraint `dual` would, whatever number of workgroups the host launches: thread t takes constraints
+ * t, t + T, ... (T the threads launched), so a count from a stale readback costs time, never a
+ * constraint. Each constraint's update reads and writes only its own record, so which thread runs it
+ * does not change a bit of the result.
+ */
+export const DIRECT_DUAL_WGSL = /* wgsl */ `
+@compute @workgroup_size(64)
+fn dualDirect(@builtin(global_invocation_id) gid: vec3u, @builtin(num_workgroups) launched: vec3u) {
+  let total = params.jointCount + manifoldCount();
+  for (var id = gid.x; id < total; id += launched.x * 64u) {
+    if (id < params.jointCount) { dualJoint(id); }
+    else { dualManifold(id - params.jointCount); }
+  }
+}
+`;
+
+/**
  * @internal Opt-in direct primal (GpuSolverOptions.directPrimal, STE-3690 D1,
  * docs/SLEEPING_AND_DISPATCH_DESIGN.md §3 B and §7), appended to the solve module only when the
  * option is on: a default solver never compiles it. `primalDirect` solves colour pc.color as

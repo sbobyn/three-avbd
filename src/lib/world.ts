@@ -103,7 +103,8 @@ export interface WorldOptions {
   /**
    * Opt-in dispatch reductions (STE-3690; both default false, and absent the World encodes exactly
    * what it did). `directPrimal`: per-colour primal passes as direct dispatches sized from the
-   * World's periodic counters readback, bit-identical to the default; `skipRigidPrimal`: with
+   * World's periodic counters readback, bit-identical to the default; true by default in a World made
+   * with `sleep` (2026-12-04), where `false` keeps the indirect encoding; `skipRigidPrimal`: with
    * particles, no rigid primal while no rigid body has mass. Measured only on an M4 Max (Dawn);
    * unmeasured on the M1 and GTX 1080. See GpuSolverOptions.directPrimal / skipRigidPrimal.
    */
@@ -1433,7 +1434,9 @@ export class World {
       ...(options.contactOverflowGuard === false ? {} : { overflowGuard: fixed ? 'count' as const : 'hold' as const }),
       ...(this.maxParticles > 0 ? { maxParticles: this.maxParticles, distanceElements: true } : {}),
       ...(this.maxTargets > 0 ? { maxTargets: this.maxTargets } : {}),
-      ...(options.dispatch?.directPrimal ? { directPrimal: true } : {}),
+      // A World made with sleep defaults to the direct primal (2026-12-04, lead decision; bit-identical, and
+      // a mostly-asleep step's indirect dispatches are most of its cost: docs/FINDINGS.md)
+      ...((options.dispatch?.directPrimal ?? sleep !== null) ? { directPrimal: true } : {}),
       ...(options.dispatch?.skipRigidPrimal ? { skipRigidPrimal: true } : {}),
       ...(jointTuning ? { joints: jointTuning } : {}),
       ...(options.bodyFrameInertia ? { bodyFrameInertia: true } : {}),

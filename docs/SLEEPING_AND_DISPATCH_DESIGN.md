@@ -555,6 +555,12 @@ Option H of §3 is the remedy:
 
 **No speedup is claimed until (1)–(2) are built and measured**, as AD-4 already says.
 
+**Deferred (2026-12-04, lead decision).** Measured on the M4 Max (S6, `FINDINGS.md` 2026-12-04 "Where a
+mostly-asleep step's time goes"), the per-slot passes cost about 0.26 ms of GPU time a step at 100,000
+bodies and under 0.03 ms at 10,000, while a mostly-asleep step is bound by its dispatch count. Compaction
+is worth building at 100,000 bodies and more; below that, the direct encodings (S6 direct, §7 note
+below) are the saving. Revisit with a measured threshold on the target hardware.
+
 ## 5. Public API (additive)
 
 ```ts
@@ -1021,6 +1027,26 @@ dispatches cost, not what its slots cost.
   - `directPrimal` as the default for Worlds made with sleep (its host trace pin would change);
   - direct encodings for the 19 remaining indirect dispatches (dual, the sleep stage's park and unpark);
   - compaction for worlds of 100,000 and more.
+
+**S6 direct encodings (2026-12-04, lead decisions; branch `ste-3332-sleep-direct` from `main` `dfb2214`;
+`FINDINGS.md` 2026-12-04 "Sleep Worlds encode directly"):**
+- A World made with `sleep` defaults to `dispatch: { directPrimal: true }`; `false` is the opt-out, with
+  the old host trace (the authorised re-recorded pin keeps it, with the old value).
+- With `directPrimal` and `sleep`, a solver also encodes directly the dual, the sleep stage's
+  `sleepEdges`, its park and unpark passes, and the rigid primal's spare colours. 19 indirect dispatches
+  of a mostly-asleep step become 4 (collision and adjacency, left indirect), and 103 dispatches become 83.
+  Every direct kernel loops over its items by the threads launched (gated passes read their own gate),
+  so a stale count costs time, never an item; results are bit-identical, tested through a wake between
+  readbacks and with every count forced to one workgroup.
+- Spare colours (the lead's item 3): skipping a colour slot below the cap is **not** safe, since the
+  colouring may put a body in any colour under the cap and a skipped slot would leave it unsolved that
+  step. What is safe, and done: the colours the last readback saw used are dispatched one by one, and
+  those above them up to the cap run as one `primalTail` dispatch in a single workgroup (as
+  `primalSparse` runs its colours). A body that lands there after a wake is solved exactly as its own
+  dispatch would solve it. The cost of a wrong guess is that colour's bodies in one workgroup until the
+  next readback; a topology change, a clash or a cap change falls back to the full indirect encoding as
+  before.
+- §4.9's compaction is deferred (lead decision): worth building at 100,000 bodies and more.
 
 **`defaultSleep()` adopts spinners (2026-12-04, lead decision; branch `ste-3332-default-spinners`;
 `FINDINGS.md` 2026-12-04 "defaultSleep adopts spinners"):** `defaultSleep()`, and so `sleep: true`, is

@@ -28,8 +28,8 @@ const STAGE_OF: Record<string, DispatchStage> = {
   colorCompact: 'coloring', colorMark: 'coloring', colorRoundAB: 'coloring', colorRoundBA: 'coloring', colorCount: 'coloring',
   colorStarts: 'coloring', colorScatter: 'coloring', argsColors: 'coloring',
   warmStartJoints: 'prePasses', prepareWorldAnchors: 'prePasses', warmStartBodies: 'prePasses', applyTargets: 'prePasses', moveTargetAnchors: 'prePasses',
-  primal: 'primal', primalParticles: 'primal', primalSparse: 'primal', primalDirect: 'primal', primalParticlesDirect: 'primal',
-  dual: 'dual',
+  primal: 'primal', primalParticles: 'primal', primalSparse: 'primal', primalDirect: 'primal', primalParticlesDirect: 'primal', primalTail: 'primal',
+  dual: 'dual', dualDirect: 'dual',
   updateVelocities: 'post',
   // GpuSolverOptions.islands only (./gpu/islands.ts)
   islandInit: 'islands', islandHook: 'islands', islandFlatten: 'islands',
@@ -37,6 +37,7 @@ const STAGE_OF: Record<string, DispatchStage> = {
   sleepBegin: 'sleep', wakeRequests: 'sleep', probeMovers: 'sleep', wakeApply: 'sleep', wakeArgs: 'sleep', unparkContacts: 'sleep',
   unparkJoints: 'sleep', sleepFlip: 'sleep', sleepInit: 'sleep', sleepEdges: 'sleep', sleepFlatten: 'sleep', sleepTally: 'sleep',
   sleepDecide: 'sleep', parkArgs: 'sleep', parkContacts: 'sleep', parkJoints: 'sleep',
+  unparkContactsDirect: 'sleep', unparkJointsDirect: 'sleep', sleepEdgesDirect: 'sleep', parkContactsDirect: 'sleep', parkJointsDirect: 'sleep',
 };
 
 /** The prefix scan's kernels belong to whichever stage dispatched the kernel before them. */

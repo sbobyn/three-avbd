@@ -1528,6 +1528,27 @@ exactly what it did (fake-device logs in `tests/world-particles.test.ts`). Resul
   lifecycle state counts, so a disabled dynamic body keeps the rigid primal) encodes no rigid
   `primal` per colour and no sparse tail: those dispatches launch nothing. Known on the host
   exactly; no readback. No effect in a rigid-only solver or once any rigid body has mass.
+- **With sleep** (2026-12-04, STE-3332, branch `ste-3332-sleep-direct`; lead decision): a World made
+  with `sleep` defaults to `directPrimal: true`; `dispatch: { directPrimal: false }` keeps the indirect
+  encoding (its host trace is the World without sleep plus the sleep stage's lines, as before). A
+  solver with both `directPrimal` and `sleep` also encodes directly, once a readback has sized them:
+  - the dual (`dualDirect`, workgroups from the last readback's joints and manifolds);
+  - the sleep stage's `sleepEdges` (the dual's count) and its gated park and unpark passes (a fixed
+    count, at most 64 workgroups; each reads its own woke or fell gate, as `wakeArgs` and `parkArgs` do);
+  - the rigid primal's colours above those the last readback saw used, as one single-workgroup
+    `primalTail` dispatch (rigid-only solvers, not with the sparse tail).
+
+  Each direct kernel loops over its items by the number of threads launched, so a stale count
+  costs time, never an item; results stay bit-identical to the indirect encoding
+  (`tests-gpu/direct-primal.gpu.test.ts`, `tests-gpu/sleeping.gpu.test.ts`, and the World's wake
+  between readbacks in `tests-gpu/world-sleeping.gpu.test.ts`). Their WGSL is appended in modules of
+  their own (`DIRECT_DUAL_WGSL` + `DIRECT_TAIL_WGSL` on the solve module, `makeSleepDirectWGSL` on
+  the sleep start and end modules), on the same layouts: no module, binding or layout of a solver
+  without sleep changes, and the sleep modules' own text is unchanged. Collision and adjacency
+  dispatches (`narrowphase`, `hashInsert`, `degreeContacts`, `fillContacts`) stay indirect.
+  Measured (M4 Max only): 1 awake of 10,000 goes from 0.623 to 0.354 ms a step (0.43× of the fully
+  awake step), 103 dispatches (59 indirect) to 83 (4); nothing asleep is 18% faster at 10,000 and
+  level at 100,000. docs/FINDINGS.md 2026-12-04 "Sleep Worlds encode directly".
 
 Measured only on the M4 Max (Dawn, Node):
 [`measurements/direct-primal-2026-12-03.md`](measurements/direct-primal-2026-12-03.md). **Not

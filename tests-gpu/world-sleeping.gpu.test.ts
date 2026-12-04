@@ -403,8 +403,11 @@ gpuTest('World sleep on a heightfield: capsules resting on it (lying across cell
 gpuTest('World sleep, mostly asleep: dispatch.directPrimal gives the same poses and sleep counts to the bit, through a wake by contact between readbacks', async (device) => {
   // 40 columns of 3 asleep, a lone box kept awake; at step 150 a box dropped on one column wakes it on
   // the GPU, so its colours grow past the direct primal's counts from the last readback (every 10 steps)
+  // 2026-12-04, "sleep Worlds default to directPrimal, lead decision": `false` was the default and is
+  // now the opt-out; `true` is the default, which also launches the direct dual (its contacts grow past
+  // its count from the last readback the same way)
   const run = async (direct: boolean) => {
-    const world = await World.create({ device, maxBodies: 160, sleep: true, ...(direct ? { dispatch: { directPrimal: true } } : {}) });
+    const world = await World.create({ device, maxBodies: 160, sleep: true, dispatch: { directPrimal: direct } });
     world.addBox({ size: [60, 1, 60], position: [0, -0.5, 0], fixed: true });
     const all: Body[] = [];
     for (let c = 0; c < 40; c++) for (let k = 0; k < 3; k++) all.push(world.addBox({ size: [1, 1, 1], position: [(c % 8) * 2.5 - 10, 0.5 + k, Math.floor(c / 8) * 2.5 - 5] })!);

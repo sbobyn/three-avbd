@@ -2,6 +2,63 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — Sleep Worlds encode directly: 1 awake of 10,000 at 0.43× of the fully awake step (STE-3332 S6)
+
+Lead decisions after S6's measurement (2026-12-04 "Where a mostly-asleep step's time goes"), on branch `ste-3332-sleep-direct`:
+- a World made with `sleep` defaults to `dispatch: { directPrimal: true }` (`false` is the opt-out);
+- with `directPrimal` and `sleep`, the dual, the sleep stage's `sleepEdges`, park and unpark passes,
+  and the rigid primal's spare colours are encoded directly too.
+
+Every direct kernel loops over its items by the number of threads launched, and the gated passes read
+their own gate, so a stale count costs time, never an item. Results are bit-identical to the indirect
+encoding:
+- `tests-gpu/world-sleeping.gpu.test.ts`: the World's wake by contact between readbacks, the opt-out
+  against the default;
+- `tests-gpu/sleeping.gpu.test.ts`: every count forced to one workgroup, through a fall, a park and a
+  warm wake (Stack, chain on slabs);
+- `tests-gpu/direct-primal.gpu.test.ts`: Wall smash 2k with the dual at 1 and 300 workgroups and the
+  primal tail from colour 1, through step 1's clashing colour.
+
+**Spare colours.** Not encoding a colour slot below the cap is not safe: the colouring may put a body
+in any colour under the cap, and a skipped slot leaves it unsolved that step. The safe form, which is
+built: the colours the last readback saw used get one direct dispatch each, and those above them up to
+the cap run as one `primalTail` dispatch in a single workgroup. A body that lands there after a wake is
+solved exactly as its own dispatch would solve it (a colour's bodies are independent; a clashing colour
+runs in one workgroup either way). With 1 awake that is 2 primal dispatches per iteration instead of 4.
+
+**Measured** with `scripts/sleep-profile.ts`, solver level, as in "Where a mostly-asleep step's time goes":
+- before: the solvers made with sleep use the default encoding, which is `main`'s sleep World;
+- after: `SLEEP_OPTIONS='{"directPrimal":true}'`, the new sleep World default.
+
+Each configuration ran 3 times, interleaved. Medians are of the 3 runs (each run's own median of 5
+rounds). M4 Max (Dawn/Metal, Node). No other GPU work was running before or after any counted run;
+3 runs that overlapped other sessions' GPU tests were discarded and rerun.
+
+ms/step, of the fully awake step, host ms (`step()`), GPU ms:
+
+| Case | 10,000 before | 10,000 after | 100,000 before | 100,000 after |
+|---|---|---|---|---|
+| fully awake, no sleep (unchanged code) | 0.820 (0.747, 0.773) | 0.820 (0.751, 0.786) | 4.796 (0.810, 4.725) | 4.804 (0.818, 4.738) |
+| sleep, nothing allowed | 0.874, 1.068× (0.813, 0.839) | **0.720, 0.882×** (0.243, 0.701) | 5.025, 1.046× (0.897, 5.000) | 5.019, 1.040× (0.263, 5.007) |
+| 1 awake | 0.623, 0.752× (0.605, 0.413) | **0.354, 0.432×** (0.210, 0.341) | 0.687, 0.143× (0.633, 0.649) | **0.598, 0.124×** (0.222, 0.583) |
+| 10 awake | 0.626, 0.759× (0.607, 0.446) | 0.383, 0.468× (0.211, 0.374) | 0.712, 0.149× (0.633, 0.682) | 0.623, 0.130× (0.219, 0.616) |
+| 100 awake | 0.628, 0.764× (0.608, 0.498) | 0.407, 0.497× (0.209, 0.393) | 0.780, 0.162× (0.644, 0.773) | 0.657, 0.136× (0.219, 0.655) |
+| 1,000 awake | 0.628, 0.765× (0.606, 0.518) | 0.439, 0.536× (0.208, 0.426) | 0.800, 0.167× (0.647, 0.767) | 0.685, 0.142× (0.217, 0.668) |
+| all asleep, encoded | 0.543, 0.656× (0.530, 0.249) | 0.221, 0.270× (0.211, 0.203) | 0.556, 0.116× (0.535, 0.498) | 0.459, 0.095× (0.216, 0.446) |
+
+- **Dispatches** in a mostly-asleep step: 103 → 83 at 10,000 and 105 → 85 at 100,000. Indirect ones
+  drop from 59 (34 empty) to 4: `narrowphase`, `hashInsert`, `degreeContacts`, `fillContacts`, which
+  stay indirect (collision and adjacency, outside this change). With nothing asleep: 123 → 103.
+- **Against `directPrimal` alone** (`main` at `dfb2214`, "Where a mostly-asleep step's time goes", an earlier session): 1 awake of
+  10,000 goes from 0.450 to 0.354 ms, the host from 0.343 to 0.210 ms, and the GPU from 0.433 to 0.341.
+- **Nothing asleep:** no regression. 18% faster at 10,000 (host 0.813 → 0.243 ms), level at 100,000
+  (5.025 → 5.019; GPU-bound). The step without sleep runs code this change does not touch (0.820 both).
+- **The host is no longer the floor.** A mostly-asleep step now takes about 0.21 ms of host time and is
+  GPU-bound: at 10,000 its GPU time is the solve's chain of 30 dependent dispatches (10 iterations
+  of one colour, the tail and the dual) and the per-slot passes. At 100,000 the per-slot passes
+  (§4.9's compaction, deferred) are the next 0.26 ms.
+- **The showcase sleeps at the same steps** (page settings, the new default, 3 runs each): 1,000 bodies
+  at 1,090 and 10,000 at 3,210, as before.
 ## 2026-12-04 — The aero flag's strain, read every step: 3.83% on release at 20 iterations, 1.39% in the gusts; the excess is iteration-limited, not a defect (STE-3653, D3-5 follow-up)
 
 Source: branch `ste-3653-flag-strain` from `main` at `ec132e5` (World default positions, compensated for aero
