@@ -4,7 +4,7 @@
 
 import { qangle } from '../ref/math.ts';
 import {
-  J_HINGE_ANGLE, J_HINGE_ANGULAR_VELOCITY, J_HINGE_LIMIT_LAMBDA, J_HINGE_MOTOR_LAMBDA, J_HINGE_MOTOR_MAX_TORQUE, J_LAM_ANG, J_LAM_LIN, J_PEN_ANG, J_PEN_LIN, J_REST,
+  J_HINGE_ANGLE, J_HINGE_ANGULAR_VELOCITY, J_HINGE_LIMIT_LAMBDA, J_HINGE_MOTOR_LAMBDA, J_HINGE_MOTOR_MAX_TORQUE, J_HINGE_MOTOR_PENALTY, J_HINGE_MOTOR_SPEED, J_LAM_ANG, J_LAM_LIN, J_PEN_ANG, J_PEN_LIN, J_REST,
   J_REST_START, J_ST_SWING, J_ST_SWING_LAMBDA, J_ST_TWIST, J_ST_TWIST_LAMBDA, JOINT_FLOATS,
 } from './layout.ts';
 
@@ -61,7 +61,7 @@ export interface HingeState {
   angularVelocity: number;
   /** Its limit row carries force: it rests on (or is driven into) a limit. */
   atLimit: boolean;
-  /** The motor's torque on b about the axis (N·m; + turns the angle up), -L·λ_motor; 0 without a motor. */
+  /** The motor's torque on b about the axis (N·m; + turns the angle up), -L·λ_motor (a soft position motor: its PD torque at the angle and rate read); 0 without a motor. */
   motorTorque: number;
 }
 
@@ -72,7 +72,14 @@ export function decodeHinge(joints: ArrayLike<number>, slot: number, into?: Hing
   state.angle = joints[o + J_HINGE_ANGLE];
   state.angularVelocity = joints[o + J_HINGE_ANGULAR_VELOCITY];
   state.atLimit = joints[o + J_HINGE_LIMIT_LAMBDA] !== 0;
-  state.motorTorque = joints[o + J_HINGE_MOTOR_MAX_TORQUE] > 0 ? -joints[o + J_HINGE_MOTOR_LAMBDA] * joints[o + J_LAM_ANG + 3] : 0;
+  const cap = joints[o + J_HINGE_MOTOR_MAX_TORQUE];
+  const L = joints[o + J_LAM_ANG + 3];
+  if (cap < 0 && joints[o + J_HINGE_MOTOR_PENALTY] < 0) {
+    // A soft position motor (./wgsl-hinge-servo.ts): its PD torque at the angle and rate read, capped
+    const k = -joints[o + J_HINGE_MOTOR_PENALTY] * L * L, d = joints[o + J_HINGE_MOTOR_LAMBDA] * L * L;
+    const t = -k * (state.angle - joints[o + J_HINGE_MOTOR_SPEED]) - d * state.angularVelocity;
+    state.motorTorque = Math.min(-cap, Math.max(cap, t));
+  } else state.motorTorque = cap !== 0 ? -joints[o + J_HINGE_MOTOR_LAMBDA] * L : 0;
   return state;
 }
 

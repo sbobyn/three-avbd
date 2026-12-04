@@ -22,7 +22,7 @@ import { decodeHinge, decodeJoint, decodeSwingTwist, type HingeState, type Joint
 import { checkJointTuning } from '../avbd3d/gpu/wgsl-joint-tuning.ts';
 import { checkStability } from '../avbd3d/gpu/wgsl-stability.ts';
 import { checkParticleMarginFraction } from '../avbd3d/gpu/wgsl-particle-margin.ts';
-import { checkBreakBend, checkHingeLimits, checkHingeMotor, checkRayleighDamping, checkStrainLimit, checkSwingLimit, GpuSolver3D, gpuParams3D, unitRotation, type GpuCounters3D, type GpuSleep3D, type GpuStepOptions } from '../avbd3d/gpu/solver.ts';
+import { checkBreakBend, checkHingeLimits, checkHingeMotor, checkHingeServo, checkRayleighDamping, checkStrainLimit, checkSwingLimit, GpuSolver3D, gpuParams3D, unitRotation, type GpuCounters3D, type GpuSleep3D, type GpuStepOptions, type HingeServo, type HingeSpec } from '../avbd3d/gpu/solver.ts';
 import { checkSleepParams } from '../avbd3d/gpu/sleeping.ts';
 import { defaultSleep, type SleepParams } from '../avbd3d/ref/sleep.ts';
 import { Particle, Rigid } from '../avbd3d/ref/body.ts';
@@ -380,7 +380,10 @@ export interface JointOptions {
   /**
    * A hinge's motor: `{ type: 'velocity', speed, maxTorque }` turns b relative to a about the axis
    * at `speed` (rad/s) with at most `maxTorque` (N·m, above 0); `Joint.setMotor` changes it later.
-   * Position motors are not supported yet.
+   * `{ type: 'position', targetAngle, maxTorque, stiffness?, damping? }` (STE-3338, 2026-12-04) holds
+   * the hinge angle at `targetAngle` (rad, as `Joint.angle`: unwrapped, it counts turns) with at most
+   * `maxTorque`: hard (no stiffness) it aims at the target every step; with `stiffness` (N·m/rad,
+   * above 0) and `damping` (N·m·s/rad, at least 0) it is a PD servo, -k(θ - target) - d·θ̇, capped.
    */
   motor?: HingeMotor | null;
   /**
@@ -470,13 +473,29 @@ export interface SwingTwistInfo {
   readonly twist: readonly [number, number] | null;
 }
 
-/** A hinge's velocity motor (JointOptions.motor). */
-export interface HingeMotor {
+/** A hinge's motor (JointOptions.motor): a velocity motor, or (STE-3338) a position motor. */
+export type HingeMotor = HingeVelocityMotor | HingePositionMotor;
+
+/** A hinge's velocity motor. */
+export interface HingeVelocityMotor {
   type: 'velocity';
   /** Target rate of the hinge angle (rad/s): b relative to a about the axis. */
   speed: number;
   /** The most torque it gives (N·m, above 0); stalled, it gives exactly this. */
   maxTorque: number;
+}
+
+/** A hinge's position motor (servo): holds the angle at `targetAngle`. */
+export interface HingePositionMotor {
+  type: 'position';
+  /** The hinge angle it holds (rad, as Joint.angle: b relative to a about the axis, unwrapped). */
+  targetAngle: number;
+  /** The most torque it gives (N·m, above 0). */
+  maxTorque: number;
+  /** A PD servo's stiffness (N·m/rad, above 0). Left out: hard, the target held every step. */
+  stiffness?: number;
+  /** A PD servo's damping (N·m·s/rad, at least 0; needs a stiffness). */
+  damping?: number;
 }
 
 export interface SpringOptions {
@@ -557,12 +576,21 @@ function shortestTurn(u: Vec3, v: Vec3): Quat {
   return normalised([p[0], p[1], p[2], 0]);
 }
 
-/** A copy of a hinge motor, checked (naming `what`): a velocity motor with a finite speed and a torque cap above 0. */
+/** A copy of a hinge motor, checked (naming `what`): a velocity motor with a finite speed and a torque cap above 0, or a position motor. */
 function checkMotor(motor: HingeMotor, what: string): HingeMotor {
-  if (motor === null || typeof motor !== 'object') throw new Error(`${what}: a motor is { type: 'velocity', speed, maxTorque }`);
-  if (motor.type !== 'velocity') throw new Error(`${what}: only velocity motors ({ type: 'velocity', speed, maxTorque }) are supported, not '${String(motor.type)}'`);
+  if (motor === null || typeof motor !== 'object') throw new Error(`${what}: a motor is { type: 'velocity', speed, maxTorque } or { type: 'position', targetAngle, maxTorque, stiffness?, damping? }`);
+  if (motor.type === 'position') {
+    checkHingeServo(motor, what);
+    return { type: 'position', targetAngle: motor.targetAngle, maxTorque: motor.maxTorque, ...(motor.stiffness !== undefined ? { stiffness: motor.stiffness } : {}), ...(motor.damping !== undefined ? { damping: motor.damping } : {}) };
+  }
+  if (motor.type !== 'velocity') throw new Error(`${what}: a motor's type is 'velocity' or 'position', not '${String((motor as { type?: unknown }).type)}'`);
   checkHingeMotor(motor.speed, motor.maxTorque, what);
   return { type: 'velocity', speed: motor.speed, maxTorque: motor.maxTorque };
+}
+
+/** A motor as GpuSolver3D's HingeSpec takes it. */
+function motorSpec(m: HingeMotor): HingeSpec['motor'] {
+  return m.type === 'position' ? { targetAngle: m.targetAngle, maxTorque: m.maxTorque, ...(m.stiffness !== undefined ? { stiffness: m.stiffness } : {}), ...(m.damping !== undefined ? { damping: m.damping } : {}) } : { speed: m.speed, maxTorque: m.maxTorque };
 }
 
 export interface ReadResult { step: number }
@@ -1199,16 +1227,19 @@ export class Joint {
   }
 
   /**
-   * Drive a hinge with a velocity motor from the next step (null: switch it off). Throws for other
-   * joints, a joint no longer held, or a motor it cannot take (see JointOptions.motor).
+   * Drive a hinge with a velocity or position motor from the next step (null: switch it off).
+   * Throws for other joints, a joint no longer held, or a motor it cannot take (see
+   * JointOptions.motor). A hard position motor given a new target or cap keeps its held force, so a
+   * target set every step is tracked; any other change starts the motor afresh.
    */
   setMotor(motor: HingeMotor | null): void {
     if (this.type !== 'hinge') throw new Error('Joint.setMotor: only a hinge has a motor');
     if (this.state !== 'held') throw new Error('Joint.setMotor: the joint is no longer held');
     this.world.assertLive('Joint.setMotor');
     const copy = motor ? checkMotor(motor, 'Joint.setMotor') : null;
+    const before = this.hingeMotor;
     this.hingeMotor = copy;
-    this.world.retargetMotor(this);
+    this.world.retargetMotor(this, before);
   }
 
   /** It broke (seen at a readback: World.read). */
@@ -2591,11 +2622,13 @@ export class World {
     return joint;
   }
 
-  /** @internal Joint.setMotor: a placed hinge's motor goes to the solver now; a queued one's with it. */
-  retargetMotor(joint: Joint): void {
+  /** @internal Joint.setMotor: a placed hinge's motor goes to the solver now; a queued one's with it. `before`: the motor it replaces. */
+  retargetMotor(joint: Joint, before: HingeMotor | null = null): void {
     if (joint.slot < 0 || this.destroyed || this.gpuError) return;
     const m = joint.motor;
-    this.solver.setHingeMotor(joint.slot, m?.speed ?? 0, m?.maxTorque ?? 0);
+    const hard = (x: HingeMotor | null) => x?.type === 'position' && x.stiffness === undefined;
+    if (m?.type === 'position') this.solver.setHingeServo(joint.slot, motorSpec(m) as HingeServo, hard(m) && hard(before));
+    else this.solver.setHingeMotor(joint.slot, m?.speed ?? 0, m?.maxTorque ?? 0, before?.type === 'position');
   }
 
   /** A spring between two bodies' anchors, pulling (or pushing) them towards its rest length. */
@@ -3960,6 +3993,8 @@ export class World {
       const states = sections.get('world.sleepStates');
       this.sleepStates = states ? new Uint32Array(states.slice().buffer) : null;
       for (const { placed, observed } of w.joints) byPlaced.get(placed)!.restoreObserved(observed);
+      // Position motors set since the build: their records come with the snapshot, and the rows with them
+      if ([...this.joints].some((j) => j.motor?.type === 'position')) this.solver.enableHingeServo();
       const worldJoints = new Map([...this.worldJoints].map((j) => [j.slot, j]));
       for (const { slot, anchorWorld } of w.worldJoints) worldJoints.get(slot)?.setTarget([...anchorWorld]);
       this.coldBodies.clear();
@@ -4476,7 +4511,7 @@ export class World {
                 linear: j.breakOnPull,
                 lower: j.limits![0],
                 upper: j.limits![1],
-                motor: j.motor ? { speed: j.motor.speed, maxTorque: j.motor.maxTorque } : undefined,
+                motor: j.motor ? motorSpec(j.motor) : undefined,
               })),
             ),
           );

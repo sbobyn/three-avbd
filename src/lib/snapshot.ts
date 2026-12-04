@@ -29,7 +29,8 @@ export interface JointSnapshot {
   bent: number;
   hinge: { angle: number; angularVelocity: number; atLimit: boolean; motorTorque: number };
   swingTwist: { swing: number; twist: number; atLimit: boolean };
-  motor: { type: 'velocity'; speed: number; maxTorque: number } | null;
+  /** Its motor; a position motor (STE-3338, 2026-12-04) is new in version 2's header, no bump: older snapshots hold none. */
+  motor: { type: 'velocity'; speed: number; maxTorque: number } | { type: 'position'; targetAngle: number; maxTorque: number; stiffness?: number; damping?: number } | null;
 }
 
 /** @internal The World's part: what steps, commands since the build, and readbacks change on the host. */
