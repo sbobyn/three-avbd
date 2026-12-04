@@ -641,7 +641,10 @@ export const geometryContactsWGSL = makeGeometryContactsWGSL(false);
  * place of the pairs, read-only). The text of the contacts module is not touched: this is its own module. With
  * `compounds` (STE-3343 WC-10), a manifold staged as a compound child pair's (STAGED_COMPOUND) warm-starts from last
  * step's manifold of the same pair and child pair (its first contact's key, compound-keys.ts), whatever its normal;
- * without, the text is WC-4's.
+ * a child pair against a body (not a mesh) warm-starts as the contacts module's pairs do (2026-12-04): with
+ * FLAG_REUSE_CONTACTS it keeps that manifold when it was generated no earlier than both bodies last moved
+ * (reuseContacts, copyContacts), nearest matching is scaled by the smaller of both bodies' smallest sides, and a lone
+ * contact does not follow a lone contact. Without, the text is WC-4's.
  */
 export const makeEmitStagedWGSL = (compounds = false): string => /* wgsl */ `
 ${PRELUDE_3D}${CONSTANTS}
@@ -729,8 +732,23 @@ fn emitStaged(@builtin(global_invocation_id) gid: vec3u) {
   let head = staging[at];
   let a = head.x;
   let b = head.y;
-  let count = min(head.z, ${STAGED_POINTS}u);
-  let geo = bitcast<vec4f>(staging[at + 1u]);
+  ${compounds ? /* wgsl */ `var count = min(head.z, ${STAGED_POINTS}u);
+  var geo = bitcast<vec4f>(staging[at + 1u]);
+  // A compound child pair against a body (not a mesh) keeps its last manifold as the contacts module's pairs do
+  // (reuseContacts): when it was generated no earlier than both bodies last moved, its points, normal and generating
+  // step, skipping the staged points
+  let childPair = (head.w & (STAGED_COMPOUND | STAGED_COMPOUND_MESH)) == STAGED_COMPOUND;
+  // Its last manifold (one a child pair, whatever its normal), found once for the reuse and the warm start below
+  var childPm = -1;
+  if (childPair) { childPm = previousChildManifold(a, b, COMPOUND_CHILD_MASK, staging[at + 2u].w & COMPOUND_CHILD_MASK, geo.xyz, false); }
+  var reuse = -1;
+  if (childPm >= 0 && (params.flags & FLAG_REUSE_CONTACTS) != 0u && (head.w & 1u) == 0u
+      && (prevManifolds[childPm].ids.w >> 4u) >= max(bitcast<u32>(bodies[a].inertialPos.w), bitcast<u32>(bodies[b].inertialPos.w))) {
+    reuse = childPm;
+    count = pairCount(prevManifolds[childPm]);
+    geo = prevManifolds[childPm].geo;
+  }` : /* wgsl */ `let count = min(head.z, ${STAGED_POINTS}u);
+  let geo = bitcast<vec4f>(staging[at + 1u]);`}
   let n = geo.xyz;
   let m = atomicAdd(&counters[C_MANIFOLDS], 1u);
   if (m >= params.manifoldCapacity) {
@@ -743,7 +761,7 @@ fn emitStaged(@builtin(global_invocation_id) gid: vec3u) {
     atomicOr(&counters[C_OVERFLOW], 2u);
     kept = 0u;
   }
-  manifolds[m] = Manifold(vec4u(a, b, base, kept | (params.step << 4u)), geo);
+  manifolds[m] = Manifold(vec4u(a, b, base, ${compounds ? 'select(kept | (params.step << 4u), (prevManifolds[reuse].ids.w & ~15u) | kept, reuse >= 0)' : 'kept | (params.step << 4u)'}), geo);
   if (kept == 0u) { return; }
 
   let pA = bodies[a].pos.xyz;
@@ -754,7 +772,8 @@ fn emitStaged(@builtin(global_invocation_id) gid: vec3u) {
   var prevFirst = 0u;
   var prevCount = 0u;
   ${compounds ? /* wgsl */ `var pm = -1;
-  if ((head.w & STAGED_COMPOUND) != 0u) {
+  if (childPair) { pm = childPm; }
+  else if ((head.w & STAGED_COMPOUND) != 0u) {
     let mesh = (head.w & STAGED_COMPOUND_MESH) != 0u;
     let mask = select(COMPOUND_CHILD_MASK, COMPOUND_MESH_CHILD_MASK, mesh);
     pm = previousChildManifold(a, b, mask, staging[at + 2u].w & mask, n, mesh);
@@ -765,21 +784,42 @@ fn emitStaged(@builtin(global_invocation_id) gid: vec3u) {
     prevCount = pairCount(prevManifolds[pm]);
   }
   let matchNearest = (params.flags & FLAG_MATCH_NEAREST) != 0u;
-  // The non-geometry body's smallest side (a mesh's box can be flat)${compounds ? ' (a compound against a mesh: the compound\'s)' : ''}
+  // The non-geometry body's smallest side (a mesh's box can be flat)${compounds ? ' (a compound against a mesh: the compound\'s; a compound child pair against a body: the smaller of both bodies\', as the contacts module\'s)' : ''}
   let other = ${compounds ? 'select(select(a, b, isGeometry(a)), a, (head.w & STAGED_COMPOUND_A) != 0u)' : 'select(a, b, isGeometry(a))'};
-  let minSide = min(min(bodies[other].size.x, bodies[other].size.y), bodies[other].size.z);
+  ${compounds ? /* wgsl */ `var minSide = min(min(bodies[other].size.x, bodies[other].size.y), bodies[other].size.z);
+  if (childPair) { minSide = min(min(min(bodies[a].size.x, bodies[a].size.y), bodies[a].size.z), min(min(bodies[b].size.x, bodies[b].size.y), bodies[b].size.z)); }` : 'let minSide = min(min(bodies[other].size.x, bodies[other].size.y), bodies[other].size.z);'}
   let penaltyMin = contactPenaltyMin(a, b);
   let speculative = (head.w & 1u) != 0u;
 
   for (var i = 0u; i < kept; i++) {
+    ${compounds ? /* wgsl */ `var key = 0u;
+    var rA = vec3f(0.0);
+    var rB = vec3f(0.0);
+    var pen = vec3f(0.0);
+    var lam = vec3f(0.0);
+    var stick = 0u;
+    if (reuse >= 0) {
+      // As copyContacts: the point, its key and its warm start as they were; C(x-) below at the current poses
+      let k = prevContacts[prevManifolds[reuse].ids.z + i];
+      key = k.key & ~STICK_BIT;
+      stick = k.key & STICK_BIT;
+      rA = k.rA;
+      rB = k.rB;
+      pen = k.pen;
+      lam = k.lam;
+    } else {
     let pa = staging[at + 2u + 2u * i];
+    let pb = staging[at + 3u + 2u * i];
+    key = pa.w;
+    rA = qrotate(qconj(qA), bitcast<vec3f>(pa.xyz) - pA);
+    rB = qrotate(qconj(qB), bitcast<vec3f>(pb.xyz) - pB);` : /* wgsl */ `let pa = staging[at + 2u + 2u * i];
     let pb = staging[at + 3u + 2u * i];
     let key = pa.w;
     var rA = qrotate(qconj(qA), bitcast<vec3f>(pa.xyz) - pA);
     var rB = qrotate(qconj(qB), bitcast<vec3f>(pb.xyz) - pB);
     var pen = vec3f(0.0);
     var lam = vec3f(0.0);
-    var stick = 0u;
+    var stick = 0u;`}
     // Warm start: the same key in the matched manifold; a lone contact follows a lone contact (a sphere
     // rolling onto the next triangle); with matchNearest, the nearest A-local anchor
     var j = -1;
@@ -792,7 +832,7 @@ fn emitStaged(@builtin(global_invocation_id) gid: vec3u) {
         if (dist <= NEAREST_FRACTION * minSide && (j < 0 || dist < length(prevContacts[j].rA - rA))) { j = i32(c); }
       }` : `if ((prevContacts[c].key & ~STICK_BIT) == key) { j = i32(c); break; }`}
     }
-    if (j < 0 && prevCount == 1u && kept == 1u) { j = i32(prevFirst); }
+    if (j < 0${compounds ? ' && !childPair' : ''} && prevCount == 1u && kept == 1u) { j = i32(prevFirst); }
     if (j < 0 && matchNearest) {
       var bestDist = NEAREST_FRACTION * minSide;
       for (var c = prevFirst; c < prevFirst + prevCount; c++) {
@@ -810,7 +850,8 @@ fn emitStaged(@builtin(global_invocation_id) gid: vec3u) {
         rA = prev.rA;
         rB = prev.rB;
       }
-    }
+    }${compounds ? `
+    }` : ''}
     let d = (qrotate(qA, rA) + pA) - (qrotate(qB, rB) + pB);
     var c0 = vec3f(dot(basis[0], d) + params.contactMargin, dot(basis[1], d), dot(basis[2], d));
     // A speculative particle's gap: the whole of it, not 1 - alpha of it (as the narrowphase)
