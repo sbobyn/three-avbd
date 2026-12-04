@@ -1034,3 +1034,107 @@ design calls for; `tests/capabilities.test.ts`'s `compounds === false` assertion
 **Unverified.** Nothing here runs on a GPU or on the M1 or GTX 1080. The fake-device test shows the refusal changes
 no recorded buffer, write, module or dispatch; it does not show the pinned fingerprints of other tests (those are
 the unedited existing tests in `pnpm check`).
+
+### 2026-12-03, STE-3343: WC-7 (mesh query kernels, `StaticQueryScene` adopting a cook)
+
+Source: `main` at `9c8c62b` (WC-1, WC-2). Code: [`src/queries/snapshot/mesh.ts`](../src/queries/snapshot/mesh.ts) (the
+kernel), [`src/queries/cooked-geometry.ts`](../src/queries/cooked-geometry.ts) and `addCookedMesh` in
+[`src/queries/scene.ts`](../src/queries/scene.ts); tests `tests/mesh-queries.test.ts`,
+`tests/mesh-queries-mixed.test.ts`, `tests/cooked-scene.test.ts`; times in
+[`mesh-queries-2026-12-03.json`](measurements/mesh-queries-2026-12-03.json) from
+[`scripts/mesh-queries-measure.ts`](../scripts/mesh-queries-measure.ts). CPU only: no shader, solver or buffer
+change, the cook's output layout is as WC-2 left it, and `world.addStaticMesh` does not exist yet (the other
+worker's step). Docs/API.md has the dated map and the contract.
+
+- **How a mesh sits in a snapshot.** A body of `shape: 'mesh'` with `mesh: CookedMesh` on its handle is one body
+  (one box in the body BVH, one `ShapeKernel`) whose kernel is *concave*: it has no support function, it walks
+  the cook's BVH itself and runs GJK per candidate triangle (a three-point support set) in the mesh's frame,
+  with the query shape turned into it. The snapshot calls the kernel's `concave.overlap / sweep / closest`
+  instead of its convex GJK path, and rays go to `rayMesh`. The module split `query-shape.ts` out of `support.ts`
+  (same exports, `support.ts` re-exports them) only to break an import cycle (kernels → mesh → query shape →
+  kernels).
+- **The pose is the cook's centre.** The cook stores vertices relative to the box centre, so the body's pose is
+  `cookedMeshPose(mesh, position, rotation)` = `[position + R·center, rotation]` (rotation normalised). A caller
+  that passes the *input-frame* pose places the geometry where the input says; the body's own origin is the centre.
+- **One-sided (design §1.3) and how each query treats a back face.** Triangles are one-sided unless the cook
+  marked them `TRI_DOUBLE_SIDED` (the cook's `doubleSided` option). *Ray:* a hit needs `dir·n < 0` (parallel
+  threshold `1e-14·|n|`, barycentric slack `1e-9`); a back face is passed through, and a ray that starts behind a
+  face and runs away from it does not hit it. There is no "inside" hit for a mesh (the ray reports the next front
+  face, or nothing). *Sweep:* a triangle with `dir·n̂ > 1e-9` (the shape moving along its normal, i.e. leaving or
+  crossing it from behind) is culled; reaching a front face, or sliding along one, hits; a swept shape that starts
+  touching a front face reports `started`. A double-sided triangle is never culled. *Overlap* and *closest point*
+  are side-independent (a body sitting in the back of a face overlaps it; the closest point is the nearest on any
+  triangle). *Normals:* the face normal (flipped toward the ray or the query for a double-sided triangle), except a
+  sweep whose swept core crosses the triangle plane, which reports `-direction` exactly.
+- **Results.** `subshape` is the **input triangle index** (`sourceTriangle[slot]`), set on a hit, an overlap, a
+  sweep and a closest point; it is *absent* (not `null`) for the other shapes, as `SnapshotBodyRef.subshape?` is
+  optional. Overlap's `subshape` is the first touching triangle the walk found, not the lowest or nearest. A
+  mesh is listed once in `raycastAll` / overlaps however many triangles it touches (nearest hit of that mesh).
+  `closestPoint` of a mesh has no `inside` (it is `false`).
+- **Cook bounds, not f64 bounds.** The design's "triangle bounds f64" was not built: the walk uses the cook's f32
+  node boxes (rounded outward, WC-2), which are conservative, and the per-triangle tests run in f64 on the f32
+  vertices as stored. Only conservative bounds matter to correctness; nothing was measured that this costs.
+- **`StaticQueryScene` adoption.** `scene.addCookedMesh(cook, { position, rotation, group, collidesWith })`
+  places the cook's vertices with the same f64 operations as `addMesh` (`p = local + center`, rotate, translate)
+  and answers through a `Geometry` that walks the cook's tree in the cook's frame with the same slab test and
+  inflation as `TriangleBvh.visit`; the exact triangle tests are the scene's own. It rejects a `side` option
+  (the scene's surfaces stay double-sided, as for `addMesh`: a cook's one-sided flags govern the snapshot, not the
+  scene) and reports `discardedTriangles = inputTriangles − triangles` (the cook drops
+  degenerate and duplicate triangles; `addMesh` keeps degenerates and tolerates them). `addMesh` is unchanged
+  (`OwnedGeometry` wraps the same `TriangleBvh` and arrays).
+- **What "identical" means** (`tests/cooked-scene.test.ts`): for the same input triangles, with coordinates that are
+  multiples of 1/64 and `weld: 0`, so the cook's f32 relative vertices are exact and the world vertices equal the
+  own build's bit for bit, `deepStrictEqual` of every result field of `raycast`, `overlapSphere`, `overlapCapsule`,
+  `sweepSphere`, `sweepCapsule` between a scene that built the triangles and one that adopted the cook, including
+  `triangle` (the input index) and the order of overlap hits. **Ties** (a ray through a shared vertex or edge, a
+  coplanar grid, `maxResults` cut-offs) go to the lower input triangle in both, because the scene already orders
+  by `(mesh, triangle)`. For general input (not dyadic) the vertices differ by the f32 rounding of the cook (about
+  6e-8 relative to the box), so results agree to that, not bit for bit.
+- **Bounds** (stated in the test headers before the first run, in line with the box, sphere and capsule kernels)
+  **and measured** (M4 Max; five meshes: flat grid, bumpy terrain, closed room, rough sphere, rough sphere
+  double-sided; three poses: none, translated, turned and 480 m away):
+
+| Check | Bound | Measured |
+|---|---|---|
+| Ray distance, where the reference window is a point | 1e-9 | worst 6.9e-12 (4,297 rays compared, 203 near-parallel at 480 m skipped as undecidable; 750 each through vertices, along edges, in a face plane, from inside) |
+| Ray: no miss outside the strict window, no hit outside the loose one, normal and point | exact / 1e-8 on the triangle | none violated; 6,912 rays through every vertex and edge midpoint: no seam leak |
+| Overlap sets, sphere / box / capsule (4,500 each), from either side | exact outside a 1e-7 touching band | exact; 0 unsure |
+| Sweep time of impact, sphere and capsule (1,500 each; 1,248 started in contact) | 1e-6 | worst 3.2e-9; excess over the reference window 0 |
+| Closest point: distance, point | 1e-9, 1e-8 | worst 4.7e-14, 6.3e-13 (4,500 queries) |
+| Mixed snapshot (box, sphere, capsule, hull, mesh): nearest ray, overlap sets, first sweep, closest | 1e-8 (hulls 5e-7), exact, 1e-6, 1e-8 | all within; 0 ambiguous rays, 0 unsure overlaps |
+| Scene adopting a cook against its own build | identical, bit for bit | identical (1,800 queries of each kind, 17,169 hits) |
+
+- **Cost** (single thread, mean µs over 3,000 seeded queries, best of three passes; terrain grid, M4 Max, **the
+  machine was busy** — load average 4.8 / 15.6 / 18.4 before and 5.3 / 15.2 / 18.2 after, other jobs including
+  a `pnpm check`; read them as upper bounds, ratios more than absolutes):
+
+| Triangles | Own build (`addMesh`) | Cook + adopt (`cookTriangleMesh` + `addCookedMesh`) | Heap per triangle, own / cooked |
+|---|---|---|---|
+| 20,000 | 58 ms | 40 + 2 = 42 ms | 159 B / not measurable (GC noise) |
+| 199,712 | 591 ms | 97 + 11 = 108 ms | 154 B / 56 B |
+| 999,698 | 3,275 ms | 570 + 39 = 609 ms | 150 B / 56 B |
+
+| Query, µs (own / cooked scene; snapshot kernel) | 20k | 200k | 1M |
+|---|---|---|---|
+| downward ray | 5.5 / 2.9; 1.0 | 7.7 / 3.6; 1.7 | 9.4 / 3.8; 1.2 |
+| 0.5 m sphere overlap | 17 / 10.3; 0.8 | 20.8 / 11.8; 1.1 | 23.1 / 11.9; 0.9 |
+| 0.3 m sphere sweep of 4 m | 26 / 15.8; 2.3 | 31 / 18.1; 2.8 | 36 / 18.6; 3.1 |
+
+  The snapshot kernel also: box overlap 0.9, capsule overlap 0.8, capsule sweep 5.2, closest point 1.7 µs at 1M.
+  Not profiled: why the scene's own path is slower than the cooked one (guess: leaves of 8 against the cook's 4,
+  and a triangle allocated per candidate) or the snapshot's lead over the scene (the scene computes more per hit).
+- **Departures from the design.** (1) `subshape` is absent, not `null`, and is the input triangle index, not the cook's slot.
+  (2) Cook bounds (f32, outward) rather than f64 bounds. (3) Overlap's `subshape` is the first touching
+  triangle. (4) `closestPoint` has no `inside` for a mesh. (5) The scene takes `addCookedMesh` (a new method),
+  not an option on `addMesh`, because the cook is a different input type. (6) `cookTriangleMesh` and the cook
+  types are now exported from `three-avbd/queries` (they were internal after WC-2). (7) `query-shape.ts` split out.
+- **What `addStaticMesh` must call.** Cook once (`cookTriangleMesh`), keep the `CookedMesh` on the body handle
+  (`shape: 'mesh'`, `mesh: cook`, `size` = the cook's box size for the body BVH, `group`/`collidesWith` as
+  other bodies) and give the snapshot the body's pose as `cookedMeshPose(cook, position, rotation)`. The
+  kernel needs nothing else. It must not pass a mesh to `QuerySnapshot` through any convex path (the mesh kernel's
+  `support` throws on purpose). A body mesh handle registered with the scene instead calls `addCookedMesh`.
+- **Existing assertions edited:** none. `TriangleBvh`, `StaticQueryScene` and snapshot tests pass unedited.
+- **Unverified.** Nothing runs on a GPU, the M1 or the GTX 1080 here; the sweep oracle skips triangles whose
+  distance to the swept core exceeds 1e-6 of the travel at the start, which assumes the convex-in-time search
+  finds the first touch of each triangle (checked by a mutation of the kernel, not by a second oracle); the 20k
+  heap row is noise; timings are from a loaded machine.

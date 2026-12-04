@@ -18,6 +18,7 @@ import { Solver } from '../src/avbd3d/ref/solver.ts';
 import { GpuSolver3D } from '../src/avbd3d/gpu/solver.ts';
 import { World, type WorldOptions } from '../src/lib/world.ts';
 import { JOINT_FLOATS, J_DIST_LIMIT, J_DIST_LIMIT_PENALTY, J_LAM_LIN } from '../src/avbd3d/gpu/layout.ts';
+import { bodyFrameInertiaWGSL } from '../src/avbd3d/gpu/wgsl-body-inertia.ts';
 import { checkJointTuning, tuneJointsWGSL } from '../src/avbd3d/gpu/wgsl-joint-tuning.ts';
 import { makeParticleSolveWGSL } from '../src/avbd3d/gpu/wgsl-particles.ts';
 import { solveBodyAuxWGSL, solveWGSLFor } from '../src/avbd3d/gpu/wgsl-solve.ts';
@@ -200,6 +201,9 @@ test('the strain limit is a variant: the default modules hold none of it; the re
         for (const fn of ['fn limitC(', 'fn limitForce(', 'fn limitPenalty(', 'limitPenalty(k, length(']) assert.ok(on.includes(fn), `${distance} ${hinge} ${sensorProof}: ${fn}`);
         // Joint tuning still applies on top (its rewrites touch joint rows only)
         assert.ok(tuneJointsWGSL(on, checkJointTuning({ alpha: 0.9, loadPenalty: 1 }, 't')).includes('JOINT_ALPHA'));
+        // and body-frame inertia (merged from main with it; its rewrites touch the rigid accumulate only)
+        const both = bodyFrameInertiaWGSL(tuneJointsWGSL(on, null), true);
+        assert.ok(both.includes('fn limitPenalty(') && both !== on);
       }
     }
   }
