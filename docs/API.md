@@ -147,7 +147,15 @@ flowchart TD
   teleport sets it there at rest), and `warmStartBodies` moves it as a kinematic body; only the
   targets module's WGSL changed (compiled only with targets). `linkTarget` takes `{ particle }` (a
   region slot of mass 0), and `World.attach` makes pins (`stiffness: 'pin'`: `setParticleMass(k, 0)`
-  then `linkTarget`, no joint) and batches of particles as one `Attachment`. [`ParticleMesh`](../src/lib/mesh.ts)
+  then `linkTarget`, no joint) and batches of particles as one `Attachment`. Since D2-3 (2026-12-03,
+  STE-3655, SKELETON_COUPLING_DESIGN §5.2-5.3) skinned links: `linkSkin` writes a head record
+  (`LINK_SKINNED_PIN` or `LINK_SKINNED_ANCHOR`) and its `LINK_INFLUENCE` records (two influences
+  each) in one run of the `target links` buffer (same 12-word stride, no new binding or descriptor
+  row), and the stage switches both passes to a skinned variant of the targets module
+  (`makeTargetsWGSL(true)`) at the first; the pass blends up to four interpolated targets for a pin
+  or a world anchor and skips influence records. A solver without a skinned link compiles the D2-2
+  module text byte for byte (`targetsWGSL`, hash pinned in `tests/gpu-targets.test.ts`); `World.attach`
+  takes a `Skin` and calls `linkSkin`. [`ParticleMesh`](../src/lib/mesh.ts)
   draws the region from the body buffer. A World made without either option makes, compiles,
   writes and dispatches what it did before (fake-device fingerprint against `main`,
   `tests/world-particles.test.ts`). The 2D GPU solver (`GpuSolver2D`, not exported from the package) took the first
@@ -722,7 +730,7 @@ device, settings and provenance must accompany performance claims.
 | `src/avbd3d/ref/`, `src/avbd2d/ref/` | Reference/oracle implementations; SDF preparation under `ref/sdf/` |
 | `src/avbd3d/gpu/`, `src/avbd2d/gpu/`, `src/avbd2d/soa/` | GPU kernels/layouts and 2D CPU SoA validation path (test and benchmark only: the 2D playground offers the reference and the WebGPU solver, 2026-12-03) |
 | `src/avbd3d/gpu/solve-stage.ts` | The 3D solve stage's host (layouts, pipelines, solve, integrate and pass-constant groups, pre-pass and primal-pass lists, solve encode and pass-constant upload over a `SolveStorage`; 2026-12-03) |
-| `src/avbd3d/gpu/targets.ts`, `wgsl-targets.ts` | Kinematic targets (D1-6, STE-3654, 2026-12-03): the `applyTargets` (before `warmStartJoints`) and `moveTargetAnchors` (after it) pre-passes, their layout and group, and the host copies of the target and link records; link kinds world anchor, fixed body and (D2-2, STE-3655, 2026-12-03) pinned particle; made only with `maxTargets > 0` |
+| `src/avbd3d/gpu/targets.ts`, `wgsl-targets.ts` | Kinematic targets (D1-6, STE-3654, 2026-12-03): the `applyTargets` (before `warmStartJoints`) and `moveTargetAnchors` (after it) pre-passes, their layout and group, and the host copies of the target and link records; link kinds world anchor, fixed body, (D2-2, STE-3655, 2026-12-03) pinned particle and (D2-3, 2026-12-03) skinned pin and anchor, a head and influence records, driven by a skinned variant of the module compiled at the first; made only with `maxTargets > 0` |
 | `src/lib/target-poses.ts` | Target groups' bulk poses (D2-1, STE-3655, 2026-12-03): validation and packing of 7-number poses and column-major 4x4 matrices into a group's preallocated `Float64Array`, with no allocation per target |
 | `src/avbd3d/gpu/collision-stage.ts` | The 3D collision stage's host (broadphase, contacts, args, refs and sensor layouts, pipelines and groups, collision encode over a `CollisionStorage`, the backend's context built there; 2026-12-03) |
 | `src/core/` | Dimension-neutral GPU helpers shared by the 2D and 3D pipelines: shared layout constants and WGSL, prefix scan, topology kernels (2026-12-02); `topology-stage.ts`, the topology stage's host (layout, pipelines, bind groups, adjacency and colouring encode over a `TopologyStorage`; used by the 3D and 2D solvers, 2D since PR 7 part 1, 2026-12-03); `buffer-spec.ts`, the buffer descriptor's row type, record helpers and label, usage and scan-size functions that both dimensions' descriptor tables use (2026-12-03) |
@@ -844,6 +852,15 @@ preparation API also include the reference utilities they depend on.
   particle's body slot, `localRot` identity. One given a mass later is left alone; `unlinkTarget`
   zeroes its velocity; writing or releasing the slot (`writeParticleSlots`, `releaseParticleSlots`)
   drops its link. `{ body }` still refuses a particle's slot.
+  **Skinned links (2026-12-03, STE-3655, D2-3; additive):** `linkSkin({ joint } | { particle },
+  influences)` with 1 to `SKIN_INFLUENCES` (4) `{ target, weight, position? }` drives a world anchor
+  or a pin to the linear blend Σ wᵢ Tᵢ(positionᵢ), each target interpolated before blending; weights
+  finite and at least 0, normalised (a sum of 0 throws), weight-0 influences left out. Records: a
+  head (`ids`: kind `LINK_SKINNED_PIN` 4 or `LINK_SKINNED_ANCHOR` 5, its first influence record,
+  the item slot, the count) followed by `LINK_INFLUENCE` (6) records (`ids`: kind, target a, target
+  b, 0; `local`: a's point and weight; `localRot`: b's), all exported from `three-avbd/advanced`
+  with `SKIN_INFLUENCES`. `unlinkTarget` frees every record of a skinned link; the same refusals and
+  slot rules as `linkTarget` (a body is refused).
   **Breaking in 0.3:** a joint record is `JOINT_FLOATS` = 40 floats, not 32 (it gained the rest
   rotation, `J_REST`, the rest it started with, `J_REST_START`, a yield word, `J_YIELD`, and a bend
   limit, `J_BREAK_BEND`): code reading the raw joint buffer (`readJoints`) must stride by the
@@ -1518,11 +1535,82 @@ collar.remove();                                                    // the colla
   m/s over five steps (an ordinary set of the same move: pins 60 m/s, sheet 38.5 m/s), after which it
   swings as a pendulum let go aside. Unpinned and reused-slot particles fall as free particles
   (within 5.5e-5 m of implicit Euler over 30 steps). Pins on target-group members within 1.0e-7 m.
-- Limits: a pin is a point (no rotation; a particle has none). Skinned pins over several bones are
-  D2-3. A teleport moves the pins only: the rest of the sheet is pulled across over steps and then
+- Limits: a pin is a point (no rotation; a particle has none). Skinned pins over several bones:
+  see "Skinned pins and anchors" below (D2-3). A teleport moves the pins only: the rest of the sheet is pulled across over steps and then
   swings (moving the whole cloth is D2-6's `ParticleSet.transform`). Attaching uses the particle's
   position as the World last knew it (a readback or as added): a pin made far from that jumps there
   at its first step.
+
+### Skinned pins and anchors (D2-3, 2026-12-03, STE-3655)
+
+Additive on a World made with `maxParticles` and `maxTargets`; a World with no skinned attachment
+compiles the D2-2 targets module text byte for byte and makes, writes and dispatches what it did
+(`tests/world-particles.test.ts`, `tests/gpu-targets.test.ts`). Source: [`world.ts`](../src/lib/world.ts),
+[`particles.ts`](../src/lib/particles.ts), [`targets.ts`](../src/avbd3d/gpu/targets.ts),
+[`wgsl-targets.ts`](../src/avbd3d/gpu/wgsl-targets.ts); design: [SKELETON_COUPLING_DESIGN](SKELETON_COUPLING_DESIGN.md)
+§5.2, §5.3 and §7.1 (with its D2-3 progress note in §10).
+
+```ts
+const bones = world.addTargets(20)!;                              // a skeleton's bound bones
+// Collar: pinned on the skin, four bones per particle as a Three.js geometry stores them
+world.attach(cape, collar, { targets: bones, bones: skinIndex, weights: skinWeight }, { stiffness: 'pin' });
+// Hem: a soft follow (ramped to 2e3 N/m) of a blend of two bones, the same weights for each particle
+world.attach(cape, hem, { targets: [bones.target(3), bones.target(4)], weights: [0.3, 0.7] }, { stiffness: 2e3 });
+bones.setMatrices(boneMatrices);                                  // each frame, then world.update
+```
+
+- `world.attach(set, index | indices, skin, { local?, stiffness? })` with `skin` a `Skin`:
+  `{ targets, weights, bones? }`. `targets` is a `TargetGroup` (its members, in order) or a list of
+  `Target`s, all live in this World. **With `bones`**: four indices into `targets` per particle and
+  `weights` four per particle (Three.js `skinIndex.array` and `skinWeight.array` for the particles,
+  in `indices` order). **Without**: `targets` (1 to 4) are every particle's influences and `weights`
+  one per target. Weights are finite and at least 0, normalised per particle (a sum of 0 throws
+  `RangeError` naming the particle); influences of weight 0 are left out and their bone index is not
+  read. Everything is checked before anything is taken.
+- Each particle follows **Σ wᵢ Tᵢ(localᵢ)** over its influences, each target interpolated across the
+  frame's steps (lerp and slerp, as for one target) before blending. `local` (optional) is each
+  particle's point in each influence's frame, flat, x, y, z per influence slot (4 slots with `bones`,
+  else one per target); by default it is where the particle is now in each target's frame (as its
+  record holds it when the next step starts), so the blend starts on the particle.
+- `stiffness: 'pin'`: a skinned pin, mass 0 while pinned, landing exactly on the blend at the end of
+  every step; if any of its targets is teleported, it is set on the blend at rest. `'hard'`
+  (default) or a stiffness (N/m): a world ball joint whose anchor the blend moves (a skinned anchor,
+  after `warmStartJoints` as for a target's attachment, or before it on a teleport); a finite
+  stiffness is the soft "follow the skin" of §5.3, ramped as any finite attachment.
+- `Attachment.skin` (`AttachmentSkin`): `targets`, and per particle its `influences` (`target`, an
+  index into `targets`; `weight`, normalised; `local`), frozen; `to` is null; `local` / `locals` are
+  where the blend put each particle when attached (world). Removing the attachment, **any target it
+  uses**, its group or its set removes it, frees its records (a head and one per two influences) and
+  gives pins their mass back from rest. Types `Skin`, `AttachmentSkin` and `AttachmentInfluence` are
+  exported; no class was added.
+- Measured (M4 Max, Dawn, 2026-12-03, `tests-gpu/world-skinned-links.gpu.test.ts`; other GPU jobs
+  running on the machine; no claim for the M1 or GTX 1080):
+  - Pins on two and four influences of a target group posed with Three.js `Matrix4.compose` matrices
+    (scale 1.3, dropped), four bones moving and turning differently, weights summing to 4 and 3.5:
+    largest distance from the blend computed in the test (f64, from the poses it set) after every
+    step, 3.6e-7 / 2.7e-7 m at 1 step a frame, the same at 2, 4.8e-7 / 2.7e-7 m at 4 (bound 1e-6 m).
+  - A 9 × 3 strip pinned across an elbow (forearm turning 90° about y over 1 s; forearm weight rising
+    linearly from 0 to 1 over 0.2 m): pins within 4.8e-8 m of the blend, the pinned row's turning at
+    each pin within 1.9e-6 rad of the blend's (largest turn 0.93 rad), the free rows stretched at most
+    0.89%, the bottom row on average 1.1 cm from straight below its pin over 1.25 s (bound 2 cm, set
+    after this measurement: the blend lengthens the pinned row to 0.4065 m over the free rows' 0.4 m).
+  - A hard skinned anchor (two targets either side of a point on a 0.5 m circle at π m/s) trails
+    exactly as a plain hard attachment to a target on the point: 1.148e-2 m at 2 steps a frame, 9.32e-3
+    m at 4, both ways; the anchor read back is within 2.2e-8 m of the blend.
+  - Soft follow, a 0.1 kg particle at rest: at 1e3 N/m it sags 9.81e-4 m, **an effective stiffness
+    of 999.9 N/m**; at 1e5 N/m it sags 1.185e-4 m, **8.28e3 N/m (8.3%)**, the ramp's equilibrium of
+    §5.3. A plain ramped attachment of the same stiffness sags the same in both cases.
+  - Teleporting one of two influences 0.5 m: pins on the new blend (3.2e-7 m) at exactly 0 m/s, the
+    sheet's peak speed 0.76 m/s (an ordinary set: pins 60 m/s, sheet 54 m/s).
+  - Removing one influence's target frees its pins, which fall freely (5.5e-5 m from implicit Euler
+    over 30 steps) while the others stay put; removing the group frees the rest; a set in the reused
+    particle slots falls freely while new targets in the freed records move; a new skinned pin there
+    lands on its blend.
+- Limits: linear blend skinning only (no dual quaternions), no bone scale (a target has none), and a
+  skinned pin is exactly on the blend of the bind data given: whether that matches a rendered skinned
+  mesh depends on the same weights and bind points. A soft follow much stiffer than its load needs
+  settles below its stiffness (above). No damping relative to the skin (§5.3). `local` takes points in
+  each bone's frame in world units, not a bind pose (`bind`, §7.1, was not built).
 
 ### Drawing: `BodyMesh`
 
