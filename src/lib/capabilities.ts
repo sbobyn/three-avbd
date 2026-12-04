@@ -24,7 +24,18 @@ export interface WorldCapabilities extends DeviceCapabilities {
   readonly boxes: boolean;
   readonly spheres: boolean;
   readonly sdfFields: boolean;
-  readonly capsules: false;
+  /**
+   * Capsules (World.addCapsule): fixed, kinematic and dynamic, collided against boxes, spheres,
+   * particles and capsules, and hit by raycasts. The standard backend with built-in shaders only; SDF
+   * collisions refuse them.
+   */
+  readonly capsules: boolean;
+  /**
+   * Capsule-hull pairs are never collided: a World refuses capsules while native hulls are live or
+   * reserved, and native hulls while capsules are live (where hulls fall back to boxes, they collide
+   * with capsules as boxes).
+   */
+  readonly capsuleHullCollisions: false;
   readonly compounds: false;
   readonly sensors: boolean;
   /** Body gravityScale on built-in solve shaders, independent of the collision backend. */
@@ -48,7 +59,7 @@ export function worldCapabilities(device: DeviceCapabilities, backend: WorldCapa
     bodyPooling: fixedStorage && backend === 'standard' && !customShaders, nativeSleeping: false, lifecycleAbi: 1,
     hullCollisions: backend === 'sdf' ? 'explicit-sdf-field' : backend === 'custom' ? 'unknown' : hulls ? 'native' : 'box-fallback',
     boxes: backend !== 'custom', spheres: backend !== 'custom', sdfFields: backend === 'sdf',
-    capsules: false, compounds: false, sensors: backend === 'standard' && !customShaders && nativeSensors,
+    capsules: backend === 'standard' && !customShaders, capsuleHullCollisions: false, compounds: false, sensors: backend === 'standard' && !customShaders && nativeSensors,
     gravityScale: !customShaders && bodyAux,
     damping: !customShaders && bodyAux,
     particles: particles && backend === 'standard' && !customShaders && !fixedStorage,
