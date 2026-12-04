@@ -3,18 +3,18 @@
 // compiles the module it did, byte for byte. Each rewrite names the exact line it replaces and fails loudly if a later
 // edit of ./wgsl-solve.ts moved it, so a variant never drops half of itself silently.
 //
-// - `updateGuard` (default layout.ts BODY_UPDATE_GUARD, false): a body's primal update stays written only when it is
-//   finite, moved the body at most MAX_ITERATION_MOVE m and left a unit rotation; otherwise the body is put back to
-//   its previous iterate. A 1.7e-4 kg tetrahedron launched in a pour ran away by kilometres an iteration; its rotation
-//   update passed 1e19 rad, qadd's normalize overflowed to the quaternion (0, 0, 0, 0), the next iteration's
-//   normalize(0) was NaN, and the dual's NaN λ reached every body it touched the next step. The test follows the
-//   writes and reads the stored pose back, so the update's arithmetic compiles as before: a guarded solver whose guard
-//   never fires runs the default's trajectory bit for bit (an earlier form that tested before writing did not: Metal
-//   then compiled the solve differently, and two chaotic GPU tests changed outcome). The guard also covers the
-//   step's prediction and the particle primal (STE-3703): warmStartBodies puts a body back to its step-start pose,
-//   with that pose as its inertial target, when the predicted move or turn is not sane (a body given a 1e30 m/s
-//   velocity ran 1.7e28 m in one step), and finishParticle (stabilityParticlesWGSL) puts a particle back as
-//   finishBody does. Both read their writes back too, except with position precision, where they test first.
+// - `updateGuard` (default layout.ts BODY_UPDATE_GUARD, on since 2026-12-04, STE-3702): a body's primal update stays
+//   written only when it is finite, moved the body at most MAX_ITERATION_MOVE m and left a unit rotation; otherwise
+//   the body is put back to its previous iterate. A 1.7e-4 kg tetrahedron launched in a pour ran away by kilometres
+//   an iteration; its rotation update passed 1e19 rad, qadd's normalize overflowed to the quaternion (0, 0, 0, 0),
+//   the next iteration's normalize(0) was NaN, and the dual's NaN λ reached every body it touched the next step. The
+//   test follows the writes and reads the stored pose back, so the update's arithmetic compiles as before: a guarded
+//   solver whose guard never fires runs the default's trajectory bit for bit (an earlier form that tested before
+//   writing did not: Metal then compiled the solve differently, and two chaotic GPU tests changed outcome). The
+//   guard also covers the step's prediction and the particle primal (STE-3703): warmStartBodies puts a body back to
+//   its step-start pose, with that pose as its inertial target, when the predicted move or turn is not sane (a body
+//   given a 1e30 m/s velocity ran 1.7e28 m in one step), and finishParticle (stabilityParticlesWGSL) puts a particle
+//   back as finishBody does. Both read their writes back too, except with position precision, where they test first.
 // - `trustRegion` (opt-in, the reference's Solver.trustRegion): finishBody scales a body's update down so that one
 //   iteration turns the body at most `rotation` radians and moves it at most `translation` times its bounding radius
 //   (moment.w), the move and the turn each by its own factor: one shared factor let a contact's friction spin a ball

@@ -79,9 +79,9 @@ const sha = (log: string[]) => createHash('sha256').update(log.join('\n')).diges
 const modules = (log: string[]) => log.filter((l) => l.startsWith('module ')).map((l) => l.slice(7));
 
 /** tests/cloth-strain-limit.test.ts's scenario: a painted 6 × 6 plane (stretch, cross springs, two pins), stepped, repainted, disabled and enabled, stepped. */
-async function scenario(options: object) {
+async function scenario(options: object, worldOptions: object = {}) {
   const { device, log, writes } = loggingDevice();
-  const world = await World.create({ device, maxBodies: 4, maxParticles: 128 });
+  const world = await World.create({ device, maxBodies: 4, maxParticles: 128, ...worldOptions });
   world.addBox({ size: [4, 0.2, 4], position: [0, -1, 0], fixed: true });
   const g = new THREE.PlaneGeometry(1, 1, 5, 5);
   const paint = Float32Array.from({ length: 36 }, (_, v) => (v % 6 < 3 ? 0.5 : 1));
@@ -100,6 +100,12 @@ async function scenario(options: object) {
 // The same log's fingerprint on origin/main (967ed50), before any change of this work (pinned there by
 // tests/cloth-strain-limit.test.ts on the D3-2 follow-up branch; the scenario is copied unchanged).
 const MAIN = '8e183eb633e5b3117514ff8f6bb14634d28c79d5749965966fb3ebcc7c6b9432';
+
+// 2026-12-04, lead-authorised: update guard and hull vertex contacts on by default, STE-3702. MAIN is now the
+// scenario's fingerprint with their opt-outs (OPT_OUT, asserted below to reproduce it exactly); DEFAULT is the default
+// World's, whose solve and particle modules hold the guard's lines.
+const OPT_OUT = { stability: { updateGuard: false }, hullVertexContacts: false };
+const DEFAULT = '33216a85a9bee9461e9ee69cc5d7e769f7797147505d165f50d0c0dda6c10fde';
 
 test('bending is a variant: the default modules hold none of it; the rewrites apply once to every module and compose', () => {
   const marks = ['fn bendS(', 'T_BEND', 'endpoints4'];
@@ -139,8 +145,10 @@ test('bending is a variant: the default modules hold none of it; the rewrites ap
 });
 
 test('addCloth without bending (absent or 0) makes, writes, compiles and dispatches what origin/main did', async () => {
-  assert.equal(sha((await scenario({})).log), MAIN);
-  assert.equal(sha((await scenario({ bending: 0 })).log), MAIN);
+  assert.equal(sha((await scenario({}, OPT_OUT)).log), MAIN);
+  assert.equal(sha((await scenario({ bending: 0 }, OPT_OUT)).log), MAIN);
+  assert.equal(sha((await scenario({})).log), DEFAULT);
+  assert.equal(sha((await scenario({ bending: 0 })).log), DEFAULT);
 });
 
 test('addCloth with bending: an element on every hinge, the bending modules, a four-entry adjacency, the records', async () => {

@@ -130,7 +130,9 @@ test('without positionPrecision every built-in solve and particle module is retu
 });
 
 test('with positionPrecision a World differs in solve and particle module texts only, and each holds the variant', async () => {
-  for (const extra of [{}, { maxParticles: 16 }, { maxParticles: 16, dispatch: { directPrimal: true } }] as Partial<WorldOptions>[]) {
+  // With the update guard's opt-out (2026-12-04, lead-authorised: update guard and hull vertex contacts on by default,
+  // STE-3702; these Worlds were made without it): the guard composes on top of the precision, below
+  for (const extra of [{}, { maxParticles: 16 }, { maxParticles: 16, dispatch: { directPrimal: true } }].map((e) => ({ ...e, stability: { updateGuard: false } })) as Partial<WorldOptions>[]) {
     for (const mode of ['compensated', 'displacement'] as const) {
       const off = await world(extra);
       const on = await world({ ...extra, positionPrecision: mode });
@@ -252,7 +254,8 @@ test('stability composes with the precision the first bending element turns on (
   // stabilityParticlesWGSL (STE-3703); every other module is the same
   const stability = { updateGuard: true, trustRegion: { rotation: 0.25, translation: 0.25 } };
   for (const positionPrecision of [undefined, 'f32'] as const) {
-    const plain = await clothWorld(2e-3, positionPrecision);
+    // The guard's opt-out (2026-12-04, STE-3702: was made without stability, the guard then off by default)
+    const plain = await clothWorld(2e-3, positionPrecision, {}, { stability: { updateGuard: false } });
     const both = await clothWorld(2e-3, positionPrecision, {}, { stability });
     assert.equal(both.modules.length, plain.modules.length);
     let changed = 0;

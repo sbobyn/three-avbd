@@ -146,5 +146,8 @@ gpuTest('update guard: a cloth where it never fires runs the default\'s trajecto
       world.destroy();
     }
   };
-  assert.deepEqual(await run({ updateGuard: true }), await run());
+  // Against the opt-out (2026-12-04, lead-authorised: update guard and hull vertex contacts on by default, STE-3702;
+  // this compared with run(), the default, while the guard was off by default)
+  assert.deepEqual(await run({ updateGuard: true }), await run({ updateGuard: false }));
+  assert.deepEqual(await run(), await run({ updateGuard: true }), 'the default is the guard');
 });

@@ -1,9 +1,10 @@
 // The contact-stability variants of the solve module (STE-3702, src/avbd3d/gpu/wgsl-stability.ts, docs/API.md
 // "Update guard") on a recording fake device (tests/helpers/fake-gpu-log.ts; no GPU, no shader compilation):
-//   - a World or GpuSolver3D with `stability` absent, {} or { updateGuard: false } makes, writes, compiles and
-//     dispatches exactly what it does without the option (the module-text fingerprint tests elsewhere pin that to
-//     origin/main), while layout.ts BODY_UPDATE_GUARD is off;
-//   - with updateGuard on, the log differs in solve module texts only, each the default's with the guard's lines added
+//   - layout.ts BODY_UPDATE_GUARD is on (2026-12-04, lead-authorised: update guard and hull vertex contacts on by
+//     default, STE-3702): `stability` absent or {} is { updateGuard: true }, and { updateGuard: false } makes, writes,
+//     compiles and dispatches what the default did before (the module-text fingerprint tests elsewhere pin that to
+//     their old values);
+//   - with updateGuard on, the log differs from the opt-out's in solve module texts only, each the default's with the guard's lines added
 //     after finishBody's update and at warmStartBodies' end (finishBody's before its update with position precision),
 //     and nothing else; in a particle World the particle module too, by its guard's lines after finishParticle's
 //     update (STE-3703);
@@ -44,19 +45,25 @@ const WARM_GUARD_LINES =
   '  if (!saneUpdate(bodies[i].inertialPos.xyz - pos.xyz, bodies[i].inertialRot) || !saneUpdate(bodies[i].pos.xyz - pos.xyz, bodies[i].rot)) {\n' +
   '    bodies[i].pos = pos;\n    bodies[i].rot = rot;\n    bodies[i].inertialPos = vec4f(pos.xyz, bodies[i].inertialPos.w);\n    bodies[i].inertialRot = rot;\n  }\n';
 
-test('stability absent, {} or updateGuard false is the option\'s absence (BODY_UPDATE_GUARD off)', async () => {
-  assert.equal(BODY_UPDATE_GUARD, false);
-  assert.equal(checkStability(undefined, 't'), null);
-  assert.equal(checkStability({}, 't'), null);
+// 2026-12-04, lead-authorised: update guard and hull vertex contacts on by default, STE-3702. This test was
+// "stability absent, {} or updateGuard false is the option's absence (BODY_UPDATE_GUARD off)", asserting
+// BODY_UPDATE_GUARD false, checkStability(undefined) and checkStability({}) null, and every World below equal to
+// world({}); { updateGuard: false } is now what absent was.
+test('stability absent or {} is updateGuard on (BODY_UPDATE_GUARD on); updateGuard false is the opt-out', async () => {
+  assert.equal(BODY_UPDATE_GUARD, true);
+  assert.deepEqual(checkStability(undefined, 't'), { updateGuard: true });
+  assert.deepEqual(checkStability({}, 't'), { updateGuard: true });
   assert.equal(checkStability({ updateGuard: false }, 't'), null);
   for (const code of [solveBodyAuxWGSL, sensorProofSolveWGSL, nativeSensorSolveWGSL, solveWGSLFor('rigid', true, false, true)]) assert.equal(stabilityWGSL(code, null), code);
-  const plain = await world({});
-  for (const stability of [{}, { updateGuard: false }]) assert.deepEqual(await world({ stability }), plain);
+  const guarded = await world({ stability: { updateGuard: true } });
+  for (const stability of [undefined, {}]) assert.deepEqual(await world(stability ? { stability } : {}), guarded);
+  assert.notDeepEqual(await world({ stability: { updateGuard: false } }), guarded);
 });
 
 test('updateGuard: only the solve module texts change, each by the guard\'s lines after finishBody\'s update', async () => {
-  const plain = await world({});
-  const guarded = await world({ stability: { updateGuard: true } });
+  // The opt-out against the default (2026-12-04, STE-3702: was world({}) against { updateGuard: true })
+  const plain = await world({ stability: { updateGuard: false } });
+  const guarded = await world({});
   assert.equal(guarded.length, plain.length);
   let solveModules = 0;
   guarded.forEach((entry, k) => {
@@ -90,8 +97,9 @@ test('updateGuard in a particle World: the particle module changes too, by its g
     w.destroy();
     return f.log;
   };
-  const plain = await run();
-  const guarded = await run({ updateGuard: true });
+  // The opt-out against the default (2026-12-04, STE-3702: was run() against { updateGuard: true })
+  const plain = await run({ updateGuard: false });
+  const guarded = await run();
   assert.equal(guarded.length, plain.length);
   const PARTICLE_GUARD = '  bodies[i].pos = vec4f(pos.xyz - vec3f(v1, v2, v3), pos.w);\n  if (!saneUpdate(bodies[i].pos.xyz - pos.xyz, vec4f(0.0, 0.0, 0.0, 1.0))) {\n    bodies[i].pos = pos;\n  }\n}\n';
   let particles = 0, solves = 0;
@@ -120,7 +128,8 @@ test('updateGuard in a particle World: the particle module changes too, by its g
 });
 
 test('trustRegion and contactPenaltyMass: only the solve module texts change, by their rewrites', async () => {
-  const plain = await world({});
+  // Against the guard's opt-out (2026-12-04, STE-3702: was world({})); each stability below has the guard by default
+  const plain = await world({ stability: { updateGuard: false } });
   for (const stability of [{ trustRegion: { rotation: 0.25, translation: 0.5 } }, { contactPenaltyMass: 10 }, { updateGuard: true, trustRegion: { rotation: 0.25, translation: 0.5 }, contactPenaltyMass: 10 }]) {
     const changed = await world({ stability });
     assert.equal(changed.length, plain.length);
