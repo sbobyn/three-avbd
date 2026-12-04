@@ -25,6 +25,9 @@ The diagram is editable Mermaid; arrows describe source-inspected responsibiliti
 flowchart TD
   App[Consumer or examples] --> World[World / Body / Joint / WorldJoint]
   App --> Deformable[ParticleSet / DistanceConstraints / Attachment / Target / TargetGroup]
+  App --> Skeleton[SkeletonBinding: Three.js Skeleton / SkinnedMesh]
+  Skeleton --> Deformable
+  Skeleton --> World
   Deformable --> World
   World --> Commands[Masked commands, lifetime identity, capacity checks]
   World --> TimeDebt[CPU time debt / droppedTime; not GPU timing]
@@ -164,7 +167,11 @@ flowchart TD
   (`makeTargetsWGSL(true)`) at the first; the pass blends up to four interpolated targets for a pin
   or a world anchor and skips influence records. A solver without a skinned link compiles the D2-2
   module text (`targetsWGSL`; changed once, STE-3655, 2026-12-03, to normalise its interpolated rotation; hash pinned in `tests/gpu-targets.test.ts`); `World.attach`
-  takes a `Skin` and calls `linkSkin`. [`ParticleMesh`](../src/lib/mesh.ts)
+  takes a `Skin` and calls `linkSkin`. Since D2-6 (2026-12-03, STE-3655, SKELETON_COUPLING_DESIGN §7.2)
+  `World.bindSkeleton` returns a [`SkeletonBinding`](../src/lib/skeleton-binding.ts), a host-only
+  composition of the public calls above (`addTargets`, `TargetGroup.setMatrices`, `addCapsule`/`addSphere`/
+  `addBox` with `Target.drive`, `attach` with a target or a `Skin`) over a Three.js `Skeleton`; it adds
+  no solver call, WGSL, buffer or descriptor row. [`ParticleMesh`](../src/lib/mesh.ts)
   draws the region from the body buffer. A World made without either option makes, compiles,
   writes and dispatches what it did before (fake-device fingerprint against `main`,
   `tests/world-particles.test.ts`). Since STE-3340 (2026-12-03, [SKELETON_COUPLING_DESIGN](SKELETON_COUPLING_DESIGN.md)
@@ -753,7 +760,8 @@ device, settings and provenance must accompany performance claims.
 | `src/avbd3d/gpu/`, `src/avbd2d/gpu/`, `src/avbd2d/soa/` | GPU kernels/layouts and 2D CPU SoA validation path (test and benchmark only: the 2D playground offers the reference and the WebGPU solver, 2026-12-03) |
 | `src/avbd3d/gpu/solve-stage.ts` | The 3D solve stage's host (layouts, pipelines, solve, integrate and pass-constant groups, pre-pass and primal-pass lists, solve encode and pass-constant upload over a `SolveStorage`; 2026-12-03) |
 | `src/avbd3d/gpu/targets.ts`, `wgsl-targets.ts` | Kinematic targets (D1-6, STE-3654, 2026-12-03): the `applyTargets` (before `warmStartJoints`) and `moveTargetAnchors` (after it) pre-passes, their layout and group, and the host copies of the target and link records; link kinds world anchor, fixed body, (D2-2, STE-3655, 2026-12-03) pinned particle and (D2-3, 2026-12-03) skinned pin and anchor, a head and influence records, driven by a skinned variant of the module compiled at the first; made only with `maxTargets > 0` |
-| `src/lib/target-poses.ts` | Target groups' bulk poses (D2-1, STE-3655, 2026-12-03): validation and packing of 7-number poses and column-major 4x4 matrices into a group's preallocated `Float64Array`, with no allocation per target |
+| `src/lib/target-poses.ts` | Target groups' bulk poses (D2-1, STE-3655, 2026-12-03): validation and packing of 7-number poses and column-major 4x4 matrices into a group's preallocated `Float64Array`, with no allocation per target (since D2-6, 2026-12-03: lengths by `Math.sqrt` of the sum of squares, `Math.hypot` only on over- or underflow, as `Math.hypot` boxed its arguments, ~300 B a matrix) |
+| `src/lib/skeleton-binding.ts` | Skeleton binding (D2-6, STE-3655, 2026-12-03): `SkeletonBinding` (`World.bindSkeleton`), bound bones to a target group, capsule/sphere/box proxies driven by their bones, pins and attachments of particles to bones or to a SkinnedMesh's skin weights remapped to the bound targets; public World API only |
 | `src/avbd3d/gpu/collision-stage.ts` | The 3D collision stage's host (broadphase, contacts, args, refs and sensor layouts, pipelines and groups, collision encode over a `CollisionStorage`, the backend's context built there; 2026-12-03) |
 | `src/core/` | Dimension-neutral GPU helpers shared by the 2D and 3D pipelines: shared layout constants and WGSL, prefix scan, topology kernels (2026-12-02); `topology-stage.ts`, the topology stage's host (layout, pipelines, bind groups, adjacency and colouring encode over a `TopologyStorage`; used by the 3D and 2D solvers, 2D since PR 7 part 1, 2026-12-03); `buffer-spec.ts`, the buffer descriptor's row type, record helpers and label, usage and scan-size functions that both dimensions' descriptor tables use (2026-12-03) |
 | `src/scene/` | Scene spec: plain versioned scene data, hash and JSON (`spec.ts`, no solver imports), and the reference snapshots and loaders (`reference3d.ts`, `reference2d.ts`). Not a package entry point (2026-12-02; see [SCENE_SPEC](SCENE_SPEC.md)). Version 2 adds optional 3D `particles`, `elements` (`distance`, `attachment`), `materials` and `targets`, built by the 3D reference loader only; the Rapier backend refuses them, and the GPU backend refuses `materials` and `targets` since D1-4 and only `materials` since D1-6 (2026-12-03, STE-3654) |
@@ -1739,6 +1747,114 @@ bones.setMatrices(boneMatrices);                                  // each frame,
 - **Not yet:** scene spec capsules (version 2, D2-7), the harness's backends, speculative particle
   contacts (D2-5) and a capsule SDF body binding. (Query snapshots cover capsule bodies since
   2026-12-03, STE-3344: [Query snapshots](#query-snapshots--2026-12-03-ste-3344).)
+
+### Skeleton binding (D2-6, 2026-12-03, STE-3655)
+
+Additive: a World that never calls `bindSkeleton` is unchanged (the binding is a composition of the
+public calls in the three sections above and "Capsules"; no solver call, WGSL, buffer or descriptor
+row was added). Source: [`skeleton-binding.ts`](../src/lib/skeleton-binding.ts) (and a one-method
+forward in [`world.ts`](../src/lib/world.ts)), `main` at `caf203c` plus the `ste-3655-skeleton-binding`
+branch; design: [SKELETON_COUPLING_DESIGN](SKELETON_COUPLING_DESIGN.md) §7.2 (with its D2-6 progress
+note in §10).
+
+```ts
+const world = await World.create({ renderer, maxBodies: 64, maxParticles: 1200, maxTargets: 32, dt: 1 / 120 });
+root.updateMatrixWorld(true);                            // the bones' matrixWorld, current
+const body = world.bindSkeleton({
+  skeleton: character.skeleton,                          // a Three.js Skeleton (or a bone count, with pose)
+  bones: ['Hips', 'Spine', 'Chest', 'Neck', 'LeftArm', 'LeftForeArm'], // default: every bone
+  proxies: [                                             // in each bone's frame, world units
+    { bone: 'Chest', capsule: { from: [0, -0.1, 0], to: [0, 0.15, 0], radius: 0.14 } },
+    { bone: 'LeftForeArm', capsule: { from: [0, 0, 0], to: [0, 0.25, 0], radius: 0.04 } },
+  ],
+  group: 2, collidesWith: ~0,                            // the proxies' collision groups
+})!;                                                     // null when target records or body slots run out
+body.pin(cape, collar, { mesh: capeMesh });              // skinned pins from the mesh's skinIndex/skinWeight
+body.attach(cape, hem, { bone: 'Hips' }, { stiffness: 2e3 }); // a soft follow of one bone
+// each frame: animate, root.updateMatrixWorld(true), then
+body.update();                                           // reads bound bones' matrixWorld; allocates nothing
+world.update(frameSeconds);
+body.update({ teleport: true });                         // on an animation cut or a respawn
+body.remove();                                           // targets, proxies and attachments go
+```
+
+- `world.bindSkeleton({ skeleton, bones?, pose?, proxies?, group?, collidesWith?, friction? }) →
+  SkeletonBinding | null`. `skeleton` is a Three.js `Skeleton` (poses read from `bone.matrixWorld`) or a
+  bone count (then `pose`, 16 numbers per bone, is required). `bones` (indices or names; a name held
+  by two bones throws) picks the bones that get a target, in target order; default all. The starting
+  pose is the bones' `matrixWorld` (or `pose`) checked as `setMatrices` checks it. Everything is
+  checked before anything is made; if a record or body slot runs out, what was made is taken back and
+  the result is null; a proxy the World refuses (a bad radius, a capsule under SDF) throws, likewise
+  leaving nothing.
+- `SkeletonBinding`: `skeleton`, `boneCount`, `bound` (skeleton indices, in target order), `targets`
+  (its `TargetGroup`), `proxies` (`Body[]`, in the order given), `attachments` (those made through it
+  that still hold), `alive`, `bone(index | name) → Target | null` (null for an unbound bone).
+- Per frame: `update({ teleport? })` reads the bound bones' `matrixWorld` into the binding's own
+  buffer and calls `TargetGroup.setMatrices`; `setMatrices(m, { teleport? })` (16 numbers per
+  **skeleton** bone, only bound bones' read) and `setPoses(p, { teleport? })` (7 per skeleton bone) for
+  a skeleton without Three.js; `SkeletonBinding.matricesOf(skeleton, out)` fills `out` with every
+  bone's `matrixWorld`. Read the matrices after the animation and `root.updateMatrixWorld(true)`, or
+  they are a frame old.
+- **Scale.** A target has a position and a rotation only (D2-1): a uniform bone scale, including
+  one inherited from a scaled parent, is dropped from the targets, so proxy offsets and radii are in
+  world units, not bone units. Non-uniform scale, shear and mirrors throw (as `setMatrices`). Skinned
+  points from a mesh carry the bone's scale **as it is when attached**, so pins stay on Three.js's skin
+  while each bone keeps that scale; an animated scale is not reproduced.
+- **Proxies**: `{ bone, capsule: { from, to, radius } | sphere: { center?, radius } | box: { size,
+  position?, rotation? }, friction? }`, each on a bound bone (else it throws), the shape's pose in the
+  bone's frame: a capsule is centred on its segment with its axis along it. Each is a fixed body made
+  at its bone's pose times the offset and driven by the bone's target (`Target.drive`), so it moves by
+  velocity, pushes and carries what it touches, and a teleport sets it there at rest. `group`,
+  `collidesWith` and `friction` apply to every proxy (a proxy's own `friction` wins).
+- **Particles**: `attach(set, indices, skin, { stiffness?, local?, unbound? })` and `pin(set,
+  indices, skin, options)` (`stiffness: 'pin'`), returning the `World.attach` `Attachment`:
+  - `{ bone }`: one bone's target, as `World.attach` with a target (`local` as there).
+  - `{ bones, weights }`: four **skeleton** bone indices and four weights per particle (a geometry's
+    `skinIndex.array` and `skinWeight.array` for those vertices), remapped to the bound targets; `local`
+    as `World.attach` takes it with a skin (default where each particle is now in each bone's frame).
+  - `{ mesh, vertices? }`: a `SkinnedMesh` on this skeleton; particle `indices[k]` takes vertex
+    `vertices[k]` (default the particle's own index: a set made from the geometry's vertices in
+    order), its `skinIndex`/`skinWeight`, and its point in each bone's frame from the geometry's bind
+    position, so the pin lands where Three.js skins the vertex (`applyBoneTransform`, then
+    `matrixWorld`); a particle placed elsewhere jumps there at its first step. Exact in Three.js's
+    default attached bind mode; in detached mode, while the mesh's `matrixWorld · bindMatrixInverse`
+    stays as it was when attached. Morph targets are not read; weights are normalised (Three.js
+    applies them as stored, the same when they sum to 1).
+  - `unbound: 'throw'` (default) throws for an influence of weight above 0 on an unbound bone, naming
+    the particle and bone; `'drop'` leaves such influences out and renormalises the rest (a particle
+    left with none throws).
+- `remove()`: its attachments, its proxies (bodies removed, slots freed) and its target group
+  (records freed) go; the particle set stays (pins get their mass back from rest). A rebind reuses the
+  records and slots. Removing the group or a proxy by hand also works; `remove` skips what is gone.
+- Measured (M4 Max; GPU on Dawn with other GPU jobs on the machine; 2026-12-03,
+  `tests-gpu/skeleton-binding.gpu.test.ts`, `tests/skeleton-binding.test.ts`; no claim for the M1 or
+  GTX 1080):
+  - A 24-bone chain with a branch (non-identity bind pose), 30 animated frames at 2 steps a frame, a
+    5 mm proxy on every bone read back against Three.js's `matrixWorld.decompose`: within 7.3e-8 m and
+    2.9e-7 rad, and 7.9e-8 m and 2.9e-7 rad under a parent scaled 1.3 (bound 1e-5 m, 1e-5 rad). The
+    uploaded target records against the same decomposition (fake device): 1.1e-7 m, 7.2e-8 rad.
+  - A capsule proxy (offset 0.15 m from its bone, across the push) moved 1.2 m at 0.6 m/s follows its
+    bone within 7.2e-8 m and pushes a 0.3 m dynamic box to x 0.92 m, their centres never closer than
+    0.2215 m (touching at the margin: 0.22). Particles resting on box, sphere and capsule proxies of
+    turned bones for 3 s: 3.9e-6, 6.1e-6 and 3.7e-6 m from surface plus radius less the margin (bound
+    2e-5 m, D2-4's case 3).
+  - Pins through a `SkinnedMesh` (72 vertices, 2 to 4 influences, 24 bones), 60 animated frames:
+    largest distance from Three.js's skinned vertex 2.2e-7 m at 1 and 2 steps a frame, 2.6e-7 m under a
+    parent scaled 1.3 (bound 1e-5 m). Soft follows at 2e3 N/m: within 1.1 to 1.4 cm (sag and lag; no
+    bound beyond 5 cm).
+  - An animation cut of 0.54 m written with `teleport`: proxy and pins at exactly 0 m/s, 1.4e-7 m
+    (pins) and 1.7e-7 (proxy, m plus rad) from the new pose; written as motion: proxy 47.9 m/s, pins
+    72.5 m/s. After `remove`, a pin falls as a free particle (1.4306e-2 m in 6 steps, implicit Euler's
+    value); a rebind takes the same records and its pins land within 1.3e-7 m of the skin.
+  - Host JavaScript, `update()` (fake device, Node 25, median of 15 runs of 2,000; three runs, other
+    jobs on the machine): 2.6 to 3.5 µs at 60 bones, 9.5 to 12.8 µs at 200. Allocation, by V8's
+    `total_allocated_bytes` over 100,000 updates: 3.6 to 9.0 B per update on average, the measurement's
+    own noise (an empty call measured the same way: 1.8 to 5.6 B; one object would be 16 B or more). Before this change the matrix packing (`target-poses.ts`, D2-1) allocated about 300 B
+    per bone (17.7 kB per update at 60 bones), all from `Math.hypot` boxing its arguments.
+- Limits: linear blend skinning only, as D2-3; no bone scale; proxies are fixed (kinematic), never
+  dynamic; fast proxies can still push particles through (speculative contacts are D2-5); a hard
+  attachment to a moving bone trails it (use `pin` for collars). Not built: `ParticleSet.transform`
+  (moving a whole cloth on a respawn, §2.4) and a headless example.
 
 ### Drawing: `BodyMesh`
 
