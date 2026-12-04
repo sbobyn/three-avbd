@@ -909,6 +909,71 @@ Reference: [API.md](API.md) "Skeleton binding".
   strain), and any bench row. Proxies on many characters and the mixed-size broadphase (§3.2) are
   unmeasured.
 
+**D2-7 progress, 2026-12-03 (STE-3655; branch `ste-3655-scene-spec-v2`, from `main` at `1d4ec61`).**
+Scene spec **version 3** ([SCENE_SPEC](SCENE_SPEC.md) "Version 3"), a World loader, the harness
+backend that runs it and a bench script. No solver, shader, buffer or `src/avbd*/ref/` file changed;
+versions 1 and 2 read, write and hash as before (`tests/scene-spec-v2.test.ts` pins 57 version 1 hashes,
+unedited). Reference: [API.md](API.md) "Scene spec version 3 and the World loader".
+- **What version 3 holds:** capsule bodies; hinges (limits, velocity motor, break force); particle
+  sets; targets with tracks; target groups; drives (`Target.drive`); plain (`'pin'`), skinned (`skin`)
+  and ordinary attachments; distance elements; `particleContactDistance`. A writer gives a spec version
+  3 only when it uses one of these.
+- **Departures from §8.** (1) It is a new **version 3**, not more of version 2: §8 put capsules and
+  tracks under version 2, but version 2 documents that already exist must stay valid and an older
+  reader must refuse a spec it cannot run, so version 2 stays as D1 wrote it. (2) **Dynamic capsules
+  are allowed** (§8 refused them); the World and the reference both have them from D2-4, so the spec
+  says what is simulated. Drives still need a fixed body. (3) `toReference3D` **does not refuse
+  capsules**: the reference has a `Capsule` (`src/avbd3d/ref/capsule.ts`) and builds them and hinges;
+  it refuses what it has no code for (tracks, pins, skins, drives, `particleContactDistance`) naming
+  the entry, and points to the World loader. (4) Added `particleSets`, `targetGroups` and
+  `particleContactDistance`, which §8 omitted: a World's particle sets, its group run of target records
+  and the speculative distance cannot be recovered from the flat lists. (5) `skin` is stored on the
+  particle's attachment element (§8's shape), with `stiffness: 'pin'` for pins and `null` or a number
+  otherwise; `TwoEndpoints` no longer carries `stiffness` (each element type does). (6) A hinge's `rest`
+  is always explicit. (7) All tracks share one `stepsPerFrame` (the loader takes one clock); members of
+  a group must have equal frame counts and teleports. (8) A capsule's size is `[2r, 2(h + r), 2r]`
+  (§8), so `halfLength = size[1]/2 − r` is exact only when the values are binary fractions and is
+  otherwise off by an ulp (tested to 1e-9 over 30 steps). (9) The bench is a script
+  (`scripts/bench-skeleton.ts`, as D2-5's), not a `bench-deformables` row: the three §9.3 rows are not
+  all built (see below).
+- **Loaders.** `src/scene/world3d.ts` (`createSceneWorld`, `loadSceneIntoWorld`) builds a World from a
+  spec through the public API only, in this order: bodies, particle sets, targets (groups with
+  `addTargets`), drives, constraints, elements; `step()` follows the track clock (frame f's poses are
+  written before step f·n and step k ends (k+1)/n of the way). The harness backend `avbd-world-3d` runs
+  it. It refuses (naming the entry) SDF, materials, spawns, hull and sail bodies, `ignoreCollision`,
+  world-attached constraints, hard springs, soft joints, a distance element on a target, rigid–rigid
+  distance elements and particle–particle attachments. `avbd-gpu-3d` refuses what the reference cannot
+  build (same list as `toReference3D`) and says to use `avbd-world-3d`; `rapier-3d` refuses version 3
+  features. The spec's per-body `radius` and the hinge's torque arm are not used by the World.
+- **Verified (M4 Max, Dawn):** a World loaded from a spec document holds **bit-identical** body and
+  particle data to the same World written call by call, after 150 to 240 steps, for capsules (fixed,
+  kinematic, dynamic), hinges (limits, motor, one open side, break force), particle sets with ramped
+  and hard distance constraints and world-point, body and attachment ends, targets and groups with
+  tracks and a teleport, plain and skinned pins, soft attachments and drives, `particleContactDistance`
+  (it also changes the run), and the example document `examples/skeleton-sheet.scene.json` (36 steps;
+  `overflow` 0). The hand-written side used one batched `addDistanceConstraints` where the loader makes one call per element, with no difference in the bits.
+  `tests-gpu/scene-spec-v3.gpu.test.ts`, `tests/scene-spec-v3.test.ts`.
+- **Bench (`scripts/bench-skeleton.ts`, M4 Max, Dawn, other jobs on the machine; no claim for the M1 or
+  GTX 1080).** A 35 × 35 sheet (1,225 particles) behind a 20-bone skeleton, 13 capsule proxies, 20 pins
+  skinned on two bones, 2 steps a frame at dt 1/120, per-frame pose writes inside the wall time; three
+  rows in lockstep: `none` (20 pins on one static target), `bound` (`bindSkeleton`) and `spec` (the same
+  scene as a version 3 document through the loader). Wall time per step, medians of 30 batches of 30
+  steps, runs 1 and 2: none 2.635 and 3.022 ms, bound 2.659 and 3.053 (+0.9%, +1.0%), spec 2.626 and
+  3.009 (-0.3%, -0.4%); GPU (timestamps, median of 10 steps) none 1.376 and 1.245, bound 1.507 and
+  1.442, spec 1.507 and 1.442 ms; bound and spec agree in pairs (112 mean, 514 max) and contacts (31
+  mean, 105 max) a step, as they should. At 50 × 50 (2,500 particles): wall 2.888, 2.867 and 2.845 ms;
+  GPU 1.769, 1.966, 2.097; 397 pairs, 93 contacts mean. Two earlier runs of this script, before the sheet touched the
+  proxies and before the `spec` row started its bones where `bound` did (so the rows moved differently),
+  are not reported. The wall time is within about ±1.5% across rows and does not follow the GPU time: at this
+  size the host's per-step submit and read path dominates, so the coupling's cost (target writes, 13
+  proxies, the target passes) is below what wall time resolves here; the GPU phases show it at 0.1 to
+  0.2 ms a step. Not built: the second (ten capes, 12,000 particles) and third (swept sheet at 6 m/s)
+  §9.3 rows; the third is D2-5's `bench-speculative.ts`.
+- **Not described by the spec:** SDF, materials with energy elements (still nothing reads them), skeleton
+  or bone structure (a skeleton is targets with tracks, §8), a `ParticleSet.transform`, joints
+  between a body and the world in the World loader, per-track clocks, looping tracks (a track that runs
+  out holds still), and bodies added at run time.
+
 ## 11. Risks, and what I could not determine
 
 **Risks**

@@ -3,7 +3,9 @@
 // (code that fills a Solver) produce a spec unchanged.
 
 import { Particle, Rigid } from '../avbd3d/ref/body.ts';
+import { Capsule, isCapsule } from '../avbd3d/ref/capsule.ts';
 import { DistanceConstraint, IgnoreCollision, Joint, Spring } from '../avbd3d/ref/forces.ts';
+import { Hinge } from '../avbd3d/ref/hinge.ts';
 import { Manifold } from '../avbd3d/ref/manifold.ts';
 import { transform, vec3 } from '../avbd3d/ref/math.ts';
 import { Solver } from '../avbd3d/ref/solver.ts';
@@ -11,7 +13,7 @@ import { SdfCollisionAdapter } from '../avbd3d/ref/sdf/adapter.ts';
 import { collisionParams, type CollisionParams } from '../avbd3d/ref/sdf/manifold.ts';
 import { AnalyticField, type AnalyticSpec, type Field } from '../avbd3d/ref/sdf/shapes.ts';
 import { hull, hullOf, isSail, isSphere, sail, sphere, type HullShape } from '../avbd3d/shapes.ts';
-import { initialBodyCount, SCENE_SPEC_VERSION, sceneSpecVersion, type BlockRef, type BodySpec3D, type ElementSpec, type FieldSpec, type ConstraintSpec3D, type HullSpec, type ParticleSpec, type Quat4, type SceneSpec3D, type SpawnSpec, type Vec3 } from './spec.ts';
+import { initialBodyCount, SCENE_SPEC_VERSION, sceneSpecVersion, type BlockRef, type HingeSpec3D, type BodySpec3D, type ElementSpec, type FieldSpec, type ConstraintSpec3D, type HullSpec, type ParticleSpec, type Quat4, type SceneSpec3D, type SpawnSpec, type Vec3 } from './spec.ts';
 
 const v3 = (a: ArrayLike<number>): Vec3 => [a[0], a[1], a[2]];
 const q4 = (a: ArrayLike<number>): Quat4 => [a[0], a[1], a[2], a[3]];
@@ -27,7 +29,7 @@ function bodySnapshot(hulls: HullSpec[]): (b: Rigid) => BodySpec3D {
   return (b) => {
     const shape = hullOf(b);
     const spec: BodySpec3D = {
-      shape: shape ? 'hull' : isSphere(b) ? 'sphere' : 'box',
+      shape: shape ? 'hull' : isSphere(b) ? 'sphere' : isCapsule(b) ? 'capsule' : 'box',
       size: v3(b.size), position: v3(b.positionLin), rotation: q4(b.positionAng),
       velocity: v3(b.velocityLin), angularVelocity: v3(b.velocityAng),
       mass: b.mass, inertia: v3(b.moment), friction: b.friction, radius: b.radius,
@@ -81,7 +83,8 @@ function fieldSpec(field: Field, meshes: SdfSource['meshes']): FieldSpec {
  * snapshot a scene before stepping it. With `emitter`, the bodies it adds as the scene runs are
  * recorded as the spec's spawns.
  *
- * Particles, distance elements and joints on a particle (attachments) make a version 2 spec.
+ * Capsule bodies and hinges make a version 3 spec. Particles, distance elements and joints on a
+ * particle (attachments) make a version 2 spec.
  * The loader creates particles after every body and elements after every constraint, so a
  * solver built in another order is refused rather than recorded as a scene that steps differently.
  */
@@ -137,6 +140,15 @@ export function specFromSolver3D(solver: Solver, name: string, seed: number | nu
       constraints.push({ type: 'spring', a: at(f.bodyA)!, b: at(f.bodyB)!, anchorA: v3(f.rA), anchorB: v3(f.rB), stiffness: bounded(f.stiffness), rest: f.rest });
     } else if (f instanceof IgnoreCollision) {
       constraints.push({ type: 'ignoreCollision', a: at(f.bodyA), b: at(f.bodyB)! });
+    } else if (f instanceof Hinge) {
+      if (f.stiffnessLin !== Infinity || f.stiffnessAng !== Infinity) throw new Error('specFromSolver3D: a hinge with a finite stiffness is not supported (a spec hinge is hard)');
+      const hinge: HingeSpec3D = {
+        type: 'hinge', a: at(f.bodyA), b: at(f.bodyB)!, anchorA: v3(f.rA), anchorB: v3(f.rB), axisA: v3(f.axisA), rest: q4(f.rest),
+        fracture: bounded(f.fracture), fractureLinear: f.fractureLinear,
+      };
+      if (f.limited) hinge.limits = [bounded(f.lower), bounded(f.upper)];
+      if (f.motorMaxTorque > 0) hinge.motor = { type: 'velocity', speed: f.motorSpeed, maxTorque: f.motorMaxTorque };
+      constraints.push(hinge);
     } else {
       throw new Error(`specFromSolver3D: unsupported force ${f.constructor.name}`);
     }
@@ -198,7 +210,9 @@ function hullShapes(spec: SceneSpec3D): HullShape[] {
 }
 
 function addBody(solver: Solver, b: BodySpec3D, hulls: HullShape[]): void {
-  const body = b.shape === 'hull' ? hull(solver, hulls[b.hull!], 1, b.friction, b.position, b.rotation, b.velocity)
+  const radius = b.size[0] / 2;
+  const body = b.shape === 'capsule' ? new Capsule(solver, radius, b.size[1] / 2 - radius, 1, b.friction, b.position, b.rotation, b.velocity)
+    : b.shape === 'hull' ? hull(solver, hulls[b.hull!], 1, b.friction, b.position, b.rotation, b.velocity)
     : b.shape === 'sphere' ? sphere(solver, b.size[0] / 2, 1, b.friction, b.position, b.velocity)
       : new Rigid(solver, b.size, 1, b.friction, b.position, b.velocity);
   body.size.set(b.size);
@@ -266,7 +280,24 @@ export function toSdfReference3D(spec: SceneSpec3D, mesh?: (field: Extract<Field
   return { solver, adapter };
 }
 
+/** What `spec` uses that the CPU reference has no code for (a moving target, a pin, a skin, a drive, a speculative contact distance), each as the entry and field. */
+export function referenceUnsupported(spec: SceneSpec3D): string[] {
+  const found: string[] = [];
+  const at = (list: unknown[] | undefined, test: (x: any) => boolean, name: (i: number) => string) => {
+    const i = list ? list.findIndex(test) : -1;
+    if (i >= 0) found.push(name(i));
+  };
+  at(spec.targets, (t) => t.track !== undefined, (i) => `targets[${i}].track`);
+  at(spec.elements, (e) => e.stiffness === 'pin', (i) => `elements[${i}].stiffness (pin)`);
+  at(spec.elements, (e) => e.skin !== undefined, (i) => `elements[${i}].skin`);
+  if (spec.drives) found.push('drives');
+  if (spec.particleContactDistance) found.push('particleContactDistance');
+  return found;
+}
+
 function build(spec: SceneSpec3D, solver: Solver): Solver {
+  const unsupported = referenceUnsupported(spec);
+  if (unsupported.length) throw new Error(`toReference3D: the CPU reference has no code for ${unsupported.join(', ')}; the World loader (src/scene/world3d.ts) runs them`);
   solver.gravity = spec.gravity;
   const hulls = hullShapes(spec);
   for (let i = 0, n = initialBodyCount(spec); i < n; i++) addBody(solver, spec.bodies[i], hulls);
@@ -283,6 +314,15 @@ function build(spec: SceneSpec3D, solver: Solver): Solver {
       j.breakBend = unbounded(c.breakBend);
     } else if (c.type === 'spring') {
       new Spring(solver, at(c.a)!, at(c.b)!, c.anchorA, c.anchorB, unbounded(c.stiffness), c.rest);
+    } else if (c.type === 'hinge') {
+      const h = new Hinge(solver, at(c.a), at(c.b)!, c.anchorA, c.anchorB, c.axisA, c.rest, Infinity, unbounded(c.fracture));
+      h.fractureLinear = c.fractureLinear;
+      h.lower = c.limits?.[0] ?? -Infinity;
+      h.upper = c.limits?.[1] ?? Infinity;
+      if (c.motor) {
+        h.motorSpeed = c.motor.speed;
+        h.motorMaxTorque = c.motor.maxTorque;
+      }
     } else {
       new IgnoreCollision(solver, at(c.a), at(c.b)!);
     }
@@ -294,7 +334,7 @@ function build(spec: SceneSpec3D, solver: Solver): Solver {
     const t = e.target === undefined ? null : spec.targets![e.target];
     const pointA = t ? transform(vec3(), t.position, t.rotation, rA) : rA;
     if (e.type === 'distance') new DistanceConstraint(solver, a, b, pointA, rB, unbounded(e.stiffness), e.rest ?? -1);
-    else new Joint(solver, a, b, pointA, rB, unbounded(e.stiffness), 0);
+    else new Joint(solver, a, b, pointA, rB, unbounded(e.stiffness as number | null), 0); // 'pin' was refused above
   }
   return solver;
 }

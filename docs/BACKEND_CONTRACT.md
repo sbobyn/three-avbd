@@ -238,3 +238,10 @@ These revise migration step 5 ("remove `Sim3D` and `Sim2D`") for the 3D playgrou
   world-point distance element and a box corner: one step within 4.2e-7 of the reference backend).
   The `tests/scene-spec-v2.test.ts` and `tests-gpu/distance.gpu.test.ts` assertions that expected
   targets to be refused now expect them to load.
+- 2026-12-03 (STE-3655, D2-7): the `avbd-world-3d` backend ([`backend.ts`](../src/harness/backend.ts))
+  builds a scene spec into a `World` ([`src/scene/world3d.ts`](../src/scene/world3d.ts)) and steps it
+  on the spec's track clock; it runs version 3 features (tracks, groups, pins, skins, drives,
+  `particleContactDistance`) that `avbd-gpu-3d` (built from the reference) refuses. Needs a `device`;
+  settings `dt` and `iterations` only (anything else is `unknown setting`); a host `bodyBuffer` is
+  refused; capability `counters`. State is 13 numbers per body then per particle. `avbd-gpu-3d` and
+  `rapier-3d` refuse version 3 features they cannot run, naming the entry.
