@@ -3000,6 +3000,15 @@ Opt-in, absent everywhere by default. Design, departures and acceptance: [CLOTH_
   travelling sines, along the wind, across it and along up (from `gravity`); their phases follow the
   step count. Only aero elements feel it in a World (the internal sail bodies of the viewer's scenes
   read the same parameters, `windZ` included; no World shape is a sail).
+- `world.wind.up` (STE-3736, 2026-12-04; three finite numbers, not all zero, scaled to unit length; default
+  `[0, 1, 0]`): the up aero takes **while gravity is zero** (gusts across and along up, height, lift). With
+  gravity, up is against gravity, as before, whatever `wind.up` says. So a zero-gravity World's aero depends on
+  its state alone: a World set to zero gravity and one made with it step bit for bit alike (before, the first
+  kept the up of the gravity it had). Nothing else reads up when gravity is zero (integration, the adaptive
+  gravity weight and the CCD sweep all multiply it by the gravity, 0). `save`/`restore` carry it: a World saved
+  with zero gravity restores its up, and its `wind.up` reads it back. Worlds with gravity, and every shader,
+  are unchanged: no WGSL, buffer or parameter word changed (the CPU World chooses which up it uploads).
+  Tests: `tests/aero.test.ts`, `tests-gpu/zero-gravity-up.gpu.test.ts` (the issue's reproduction on Dawn).
 - `world.addAero(set, triangles, { drag }) → AeroElements`: one element per triangle of particles on
   `set` (flat, or `[i, j, k]` each). Each feels the wind at its centroid less its own mean velocity over
   the step, `u`: pressure drag `k (n·u)|n·u|` along its normal and skin friction `0.06 k |u_t| u_t`
