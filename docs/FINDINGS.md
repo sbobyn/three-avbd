@@ -3186,3 +3186,22 @@ unavailable fields, cleanup/failure fixtures and private raw evidence. It does n
 measure compiler time or expose browser cache hits. See [protocol, exact candidate,
 hardware observations and limits](STARTUP_PROFILING.md#14-hardware-attribution-and-decision--2026-11-10).
 Other devices, production bundles and large-scene startup remain unqualified.
+
+## 2026-12-03 — hinge penalty floors (STE-3336)
+
+At World defaults (60 Hz, 10 iterations) a hinge's rows started each step from the demo's ramp
+(penalty 1, then β|C| an iteration), as a ball joint's do. A 1 m, 2 kg rod pendulum then opened its
+anchors by 6.2 mm and gained up to 9.7 mJ in a step while the ramp caught up (a ball joint in its
+place: the same 5.7 mm; 120 and 240 Hz and 20 iterations only shortened it). With
+`massPenalty` (the default) the hinge's linear rows now start at the heavier dynamic end's
+mass over dt² and its off-axis rows at the heavier end's largest moment over (dt L)²: the same
+pendulum keeps its anchors within 0.0027 mm and loses energy every step. On a cantilevered
+door pair (a 1 kg arm on a post, a 10 kg leaf on the arm, both on vertical hinges, swinging) the
+anchors open 4.6 mm and the axes 3.6° at defaults (the lighter-end floor: 6.7 mm, 7.3°; a fixed
+joint on the rig: 19.7 mm), 0.58 mm and 0.57° at 120 Hz and 20 iterations, 0.14 mm and 0.15° at
+240 Hz and 20: the error is the start-up transient of the post's hinge, which carries the leaf
+through the light arm and whose floor counts only the arm. The same off-axis floor on the limit
+row held a ragdoll's neck worse at rest (0.67 rad past its limit against 0.05), so the limit and
+the motor keep the lighter end's moment about the axis. GPU only, as the contacts'
+`massPenalty`: the reference has no such rule and the parity tests switch it off. M4 Max, Dawn;
+not measured on the M1 or GTX 1080.
