@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { J_PEN_LIN, JOINT_FLOATS } from '../src/avbd3d/gpu/layout.ts';
 import * as root from '../src/lib/index.ts';
-import { World } from '../src/lib/index.ts';
+import { World, type Joint } from '../src/lib/index.ts';
 import type { BodySpec3D, ConstraintSpec3D, SceneSpec3D } from '../src/scene/spec.ts';
 import { fakeDevice } from './helpers/fake-device.ts';
 
@@ -117,7 +117,7 @@ test('World.load passes World options through: a spec loaded with joints.initial
     try {
       scene.world.step();
       const placed = (slot: number) => [0, 1, 2].map((k) => words.get((slot * JOINT_FLOATS + J_PEN_LIN + k) * 4));
-      const [ball, fixed, spring] = scene.joints;
+      const [ball, fixed, spring] = scene.joints as Joint[];
       for (const [what, j] of [['ball', ball], ['fixed', fixed]] as const) {
         assert.equal(j.initialPenalty, initialPenalty ?? 0, what);
         assert.deepEqual(placed(j.slot), Array(3).fill(initialPenalty ?? 0), `${what}: pull rows as placed`);

@@ -10,7 +10,7 @@ import type { SdfCollisionBridge } from '../avbd3d/gpu/sdf-bridge.ts';
 import * as THREE from 'three/webgpu';
 import { releaseStorageAttribute } from './storage.ts';
 import { bodyFields, copyBodyPatch, observedField, assignBodyPatch, type BodyField, type BodyPatch } from './body-commands.ts';
-import { composeCompound, placeCompound, type CompoundPart } from './compound.ts';
+import { composeCompound, compoundGiven, placeCompound, type CompoundGiven, type CompoundPart } from './compound.ts';
 import { checkBodyMaterial, checkBodySize, checkDamping, checkDelta, checkDt, checkEffectiveDamping, checkEffectiveGravity, checkGravity, checkGravityScale, checkIterations, checkHalfLength, checkMaxSubsteps, checkParticleContactDistance, checkCcd, CCD_SWEEP, checkRadius, checkSensor, type BodyDamping, type DampingOptions } from './world-validation.ts';
 import { deviceCapabilities, worldCapabilities, checkRequiredHulls, type WorldCapabilities } from './capabilities.ts';
 import { BodyReset } from '../avbd3d/gpu/body-reset.ts';
@@ -36,6 +36,7 @@ import { cookTriangleMesh, type CookReport } from '../queries/mesh-cook.ts';
 import { heightfieldRecordVec4s, meshRecordVec4s, packHeightfieldRecord, packMeshRecord } from '../avbd3d/gpu/geometry-buffer.ts';
 import { HEIGHTFIELD_U16_QUANTUM, prepareHeightfield } from '../queries/heightfield.ts';
 import { checkHeightfieldOptions, heightfieldInfo, type HeightfieldInfo, type HeightfieldOptions } from './heightfield.ts';
+import { sceneAssetHash } from '../scene/asset-hash.ts';
 import { checkStaticMeshOptions, staticMeshInput, staticMeshSize, type StaticMeshGeometry, type StaticMeshInfo, type StaticMeshOptions } from './static-mesh.ts';
 import { BodyIds, RetiredBodies, assertOwner, sameReadStep, orderedEvents } from './identity.ts';
 import { BEGIN, ContactWatch } from './contacts.ts';
@@ -223,6 +224,16 @@ export interface WorldOptions {
    * docs/API.md "Particle contact margin".
    */
   particleMarginFraction?: number;
+  /**
+   * Opt-in, absent by default (2026-12-04, STE-3653; absent, or equal to `iterations`: the World compiles and
+   * encodes exactly what it did). Iterations of the particle (cloth) solve a step, apart from `iterations`, which
+   * then counts the rigid bodies' only: cloth that needs more iterations than the rigid bodies beside it (or
+   * fewer) pays for them alone. One loop runs the larger count; an iteration past one kind's count solves the
+   * other kind only, and updates only the constraints it moved a body of. A nonnegative integer; needs
+   * `maxParticles`; also settable as `world.particleIterations` (null: as `iterations`). Not carried by
+   * snapshots. Measured on an M4 Max only; docs/API.md "Particle iterations".
+   */
+  particleIterations?: number;
   /**
    * Opt-in island sleeping (STE-3332, docs/SLEEPING_AND_DISPATCH_DESIGN.md §5; absent or false: the
    * World compiles and encodes exactly what it did). `true` is the recommended rule, defaultSleep();
@@ -740,8 +751,10 @@ export class Body {
   mesh: StaticMeshInfo | null = null;
   /** A heightfield's grid and record (World.addHeightfield), else null. */
   heightfield: HeightfieldInfo | null = null;
+  /** @internal A mesh's or heightfield's asset id and the hash of its source arrays (their `asset` option), else null. */
+  assetRef: Readonly<{ id: string; hash: string }> | null = null;
   /** @internal A compound's children (in its principal frame; one record the shape, shared by its bodies) and composed mass properties (World.addCompound), else null. */
-  compound: { shape: CompoundShape; mass: number; moments: Vec3 } | null = null;
+  compound: { shape: CompoundShape; mass: number; moments: Vec3; given?: CompoundGiven } | null = null;
   /** A hull body's shape (its vertices and faces in the body's own frame). */
   readonly hull: HullShape | null;
   /** Full widths (a sphere's: its diameter on every axis; a hull's: its bounds on its principal axes; a capsule's: its bounding box, [2r, 2(h + r), 2r]). */
@@ -818,6 +831,13 @@ export class Body {
   /** A static mesh's cook report (what welding and cleaning removed, its edges and BVH), else null. */
   get cook(): Readonly<CookReport> | null {
     return this.mesh?.cook ?? null;
+  }
+  /**
+   * The asset id a static mesh or heightfield was added with (their `asset` option) and the hash of its source
+   * arrays (`sceneAssetHash`, computed when it was added): what `world.describe()` writes. Null otherwise.
+   */
+  get asset(): Readonly<{ id: string; hash: string }> | null {
+    return this.assetRef;
   }
   /** Its collision groups, and the groups it collides with (bitmasks). */
   get group(): number {
@@ -1486,6 +1506,8 @@ export class World {
   private placements = 0;
   /** Joints, distance constraints and attachments made so far (their `made` ordinals). */
   private ordinals = 0;
+  /** The unit up aero takes while gravity is zero (World.wind's `up`; STE-3736): the solver's up then. */
+  private windUp: Vec3 = [0, 1, 0];
   /** The kinds of warning already given (warnOnce). */
   private readonly warned = new Set<string>();
   private readonly scratch = new Solver();
@@ -1659,6 +1681,7 @@ export class World {
     Object.assign(this.solver.params, gpuParams3D(), { dt: options.dt ?? 1 / 60, iterations: options.iterations ?? 10 });
     if (options.particleContactDistance) this.solver.params.particleContactDistance = options.particleContactDistance;
     if (options.ccd) this.setCcd(options.ccd === true ? true : options.ccd.minSpeed);
+    if (options.particleIterations !== undefined) this.solver.particleIterations = options.particleIterations;
     this.gravity = options.gravity ?? [0, -9.81, 0];
     this.contactOptions = { pairs: options.maxContactPairs ?? 8192, events: options.maxContactEvents ?? 4096 };
     let pusher: Pusher | undefined;
@@ -1737,11 +1760,12 @@ export class World {
         return { mass: r.mass, moments: [r.moment[0], r.moment[1], r.moment[2]] };
       },
       joints: [...this.joints, ...this.pendingJoints],
-      worldJoints: this.worldJoints.size + this.pendingWorldJoints.length,
+      worldJoints: [...[...this.worldJoints].sort((x, y) => x.slot - y.slot), ...this.pendingWorldJoints],
       sets: [...this.liveSets],
       distances: [...this.distances, ...this.pendingDistances],
-      bends: this.bends.size + this.pendingBends.length,
-      aeros: this.aeros.size + this.pendingAeros.length,
+      bends: [...this.bends, ...this.pendingBends],
+      aeros: [...this.aeros, ...this.pendingAeros],
+      wind: this.wind,
       selfColliding: this.selfColliding.size,
       attachments: [...this.attachments, ...this.pendingAttachments],
       targets: [...this.targetSet],
@@ -1752,6 +1776,7 @@ export class World {
       pools: [...this.reservations].filter((r) => r.state === 'active').length,
       gravity: this.gravity,
       particleContactDistance: this.particleContactDistance,
+      rotate,
     };
   }
 
@@ -1780,6 +1805,10 @@ export class World {
     if (options.positionPrecision !== undefined && options.positionPrecision !== 'compensated' && options.positionPrecision !== 'displacement' && options.positionPrecision !== 'f32') throw new TypeError(`World.create: positionPrecision must be 'compensated', 'displacement' or 'f32', not ${String(options.positionPrecision)}`);
     checkStability(options.stability, 'World.create');
     if (checkParticleMarginFraction(options.particleMarginFraction, 'World.create') !== undefined && !(options.maxParticles! > 0)) throw new Error('World.create: particleMarginFraction needs maxParticles');
+    if (options.particleIterations !== undefined) {
+      checkIterations(options.particleIterations, 'World.create: particleIterations');
+      if (!(options.maxParticles! > 0)) throw new Error('World.create: particleIterations needs maxParticles');
+    }
     worldSleep(options);
     for (const key of ['maxParticles', 'maxTargets'] as const) {
       const n = options[key];
@@ -1885,7 +1914,9 @@ export class World {
     checkEffectiveGravity(-size, this.maxGravityScale(), 'World.gravity');
     const p = this.solver.params;
     p.gravity = -size;
-    if (size > 0) p.up = [-g[0] / size, -g[1] / size, -g[2] / size];
+    // Against gravity; with none, the wind's up (default +y), so a zero-gravity World's aero frame depends on its
+    // state alone, not on the gravity it had before (STE-3736). Only aero reads up when gravity is zero.
+    p.up = size > 0 ? [-g[0] / size, -g[1] / size, -g[2] / size] : [...this.windUp];
   }
   /**
    * The wind (2026-12-04, STE-3653 D3-5): `velocity` (m/s, world axes), `gust` (a fraction of its
@@ -1893,14 +1924,21 @@ export class World {
    * kg/m³, default 0.72, a flat plate in air). Felt by aero elements (addAero, addCloth's `aero`)
    * only. Default still air. Setting merges the fields given; each is checked (finite; gust and
    * pressure at least 0).
+   *
+   * `up` (STE-3736): the direction aero takes as up (gusts across and up, height, lift) while gravity is zero,
+   * scaled to unit length; default +y. With gravity, up is against gravity, as before, whatever `up` says. So a
+   * zero-gravity World's aero depends on its state alone: a World set to zero gravity and one made with it step
+   * alike. Not zero.
    */
-  get wind(): { velocity: Vec3; gust: number; pressure: number } {
+  get wind(): { velocity: Vec3; gust: number; pressure: number; up: Vec3 } {
     const p = this.solver.params;
-    return { velocity: [p.windSpeed * Math.cos(p.windAngle), p.windSpeed * Math.sin(p.windAngle), p.windZ], gust: p.windGust, pressure: p.windPressure };
+    return { velocity: [p.windSpeed * Math.cos(p.windAngle), p.windSpeed * Math.sin(p.windAngle), p.windZ], gust: p.windGust, pressure: p.windPressure, up: [...this.windUp] };
   }
-  set wind(value: { velocity?: Vec3; gust?: number; pressure?: number }) {
-    if (value === null || typeof value !== 'object') throw new TypeError('World.wind: { velocity?, gust?, pressure? }');
-    const { velocity, gust, pressure } = value;
+  set wind(value: { velocity?: Vec3; gust?: number; pressure?: number; up?: Vec3 }) {
+    if (value === null || typeof value !== 'object') throw new TypeError('World.wind: { velocity?, gust?, pressure?, up? }');
+    const { velocity, gust, pressure, up } = value;
+    const length = Array.isArray(up) && up.length === 3 && up.every((v) => typeof v === 'number' && Number.isFinite(Math.fround(v))) ? Math.hypot(up[0], up[1], up[2]) : NaN;
+    if (up !== undefined && !(length > 0 && Number.isFinite(length))) throw new TypeError('World.wind: up is three finite numbers, not all zero');
     if (velocity !== undefined && !(Array.isArray(velocity) && velocity.length === 3 && velocity.every((v) => typeof v === 'number' && Number.isFinite(Math.fround(v))))) throw new TypeError('World.wind: velocity is three finite numbers (m/s)');
     if (gust !== undefined && !(typeof gust === 'number' && gust >= 0 && Number.isFinite(Math.fround(gust)))) throw new RangeError('World.wind: gust is finite and at least 0');
     if (pressure !== undefined && !(typeof pressure === 'number' && pressure >= 0 && Number.isFinite(Math.fround(pressure)))) throw new RangeError('World.wind: pressure is finite and at least 0 (kg/m³)');
@@ -1908,6 +1946,10 @@ export class World {
     if (velocity) Object.assign(p, { windSpeed: Math.hypot(velocity[0], velocity[1]), windAngle: Math.atan2(velocity[1], velocity[0]), windZ: velocity[2] });
     if (gust !== undefined) p.windGust = gust;
     if (pressure !== undefined) p.windPressure = pressure;
+    if (up) {
+      this.windUp = [up[0] / length, up[1] / length, up[2] / length];
+      if (p.gravity === 0) p.up = [...this.windUp];
+    }
   }
   get dt(): number {
     return this.solver.params.dt;
@@ -1925,6 +1967,15 @@ export class World {
   }
   set iterations(n: number) {
     this.solver.params.iterations = checkIterations(n);
+  }
+  /** WorldOptions.particleIterations: the particle solve's own count, or null (as `iterations`). */
+  get particleIterations(): number | null {
+    return this.solver.particleIterations;
+  }
+  set particleIterations(n: number | null) {
+    if (n !== null) checkIterations(n, 'World.particleIterations');
+    if (n !== null && !(this.maxParticles > 0)) throw new Error('World.particleIterations needs maxParticles');
+    this.solver.particleIterations = n;
   }
   /** WorldOptions.particleContactDistance (m); set above 0, the speculative variants compile at the next step and stay. */
   get particleContactDistance(): number {
@@ -2162,11 +2213,14 @@ export class World {
     if (this.fixed) throw new Error(`${what}: static meshes need adaptive storage (fixed storage does not plan their contacts yet)`);
     if (this.solver.nativeSensorsActive) throw new Error(`${what}: static meshes are not supported in a World with sensors`);
     const pose = copyBodyPatch({ position: options.position, rotation: options.rotation });
-    const cooked = cookTriangleMesh(staticMeshInput(geometry, what), {
+    const input = staticMeshInput(geometry, what);
+    const cooked = cookTriangleMesh(input, {
       ...(options.weld !== undefined ? { weld: options.weld } : {}),
       ...(options.edgeAngle !== undefined ? { edgeAngle: options.edgeAngle } : {}),
       doubleSided: options.doubleSided ?? false,
     });
+    // The hash of the arrays as read (a BufferGeometry's attribute values), so describe can name them
+    const assetRef = options.asset === undefined ? null : Object.freeze({ id: options.asset, hash: sceneAssetHash({ type: 'mesh', positions: input.positions, ...(input.indices ? { indices: input.indices } : {}) }) });
     const vec4s = meshRecordVec4s(cooked.triangleCount, cooked.nodeCount, cooked.vertexCount);
     const q = pose.rotation ?? [0, 0, 0, 1];
     const p = pose.position ?? [0, 0, 0];
@@ -2179,7 +2233,8 @@ export class World {
       // Compiled before any slot is taken, so the flush that uploads the mesh cannot fail on it
       this.solver.prepareGeometry();
       this.solver.writeGeometry(offset, packMeshRecord(cooked));
-      const info: StaticMeshInfo = Object.freeze({ cook: Object.freeze({ ...cooked.report }), cooked, offset, vec4s, center: Object.freeze([...cooked.center]) as Readonly<Vec3> });
+      const given = Object.freeze({ doubleSided: options.doubleSided ?? false, ...(options.edgeAngle !== undefined ? { edgeAngle: options.edgeAngle } : {}), ...(options.weld !== undefined ? { weld: options.weld } : {}) });
+      const info: StaticMeshInfo = Object.freeze({ cook: Object.freeze({ ...cooked.report }), cooked, offset, vec4s, center: Object.freeze([...cooked.center]) as Readonly<Vec3>, options: given });
       body = this.add('mesh', staticMeshSize(cooked.boxMin, cooked.boxMax), {
         position, rotation: q as Quat, fixed: true,
         ...(options.friction !== undefined ? { friction: options.friction } : {}),
@@ -2187,6 +2242,7 @@ export class World {
         ...(options.collidesWith !== undefined ? { collidesWith: options.collidesWith } : {}),
         ...(options.reportContacts !== undefined ? { reportContacts: options.reportContacts } : {}),
       }, null, info);
+      if (body) body.assetRef = assetRef;
     } finally {
       if (!body) this.solver.freeGeometry(offset);
     }
@@ -2219,6 +2275,8 @@ export class World {
     if (this.solver.nativeSensorsActive) throw new Error(`${what}: heightfields are not supported in a World with sensors`);
     const pose = copyBodyPatch({ position: options.position, rotation: options.rotation });
     const hf = prepareHeightfield({ heights: options.heights, rows: options.rows, columns: options.columns, size: options.size, holes: options.holes, precision: options.precision }, what);
+    const { rows, columns, heights, holes } = options;
+    const assetRef = options.asset === undefined ? null : Object.freeze({ id: options.asset, hash: sceneAssetHash({ type: 'heightfield', rows, columns, heights, ...(holes != null ? { holes } : {}) }) });
     const vec4s = heightfieldRecordVec4s(hf.rows, hf.columns, hf.precision === 'f32', hf.holes !== null);
     const q = pose.rotation ?? [0, 0, 0, 1];
     const p = pose.position ?? [0, 0, 0];
@@ -2236,6 +2294,7 @@ export class World {
         ...(options.collidesWith !== undefined ? { collidesWith: options.collidesWith } : {}),
         ...(options.reportContacts !== undefined ? { reportContacts: options.reportContacts } : {}),
       }, null, null, heightfieldInfo(hf, offset, vec4s));
+      if (body) body.assetRef = assetRef;
     } finally {
       if (!body) this.solver.freeGeometry(offset);
     }
@@ -2292,7 +2351,11 @@ export class World {
     const place = placeCompound(compound, pose.position ?? [0, 0, 0], pose.rotation ?? [0, 0, 0, 1]);
     // Compiled before any slot is taken, so the flush that uploads the compound cannot fail on it
     this.solver.prepareCompounds(hasHull || nativeHulls);
-    return this.add('compound', [...shape.size] as Vec3, { ...options, position: place.position, rotation: place.rotation }, null, null, null, { shape, mass: compound.mass, moments: compound.moments });
+    // What it was given, for describe (STE-3733): parts resolved, the pose as given, and the body's pose as added
+    const given = compoundGiven(options.parts, compound, { density: options.density, friction: options.friction }, options.position, options.rotation);
+    const body = this.add('compound', [...shape.size] as Vec3, { ...options, position: place.position, rotation: place.rotation }, null, null, null, { shape, mass: compound.mass, moments: compound.moments, given });
+    if (body) given.at = { position: [...body.position] as Vec3, rotation: [...body.rotation] as Quat };
+    return body;
   }
 
   /** A live compound exists. */
@@ -3291,7 +3354,8 @@ export class World {
    * from where the particles are now (as the World knows them). The rest shape is flat: an element
    * added on a folded hinge pulls it flat (no curved rest yet). Opt-in: the World compiles the
    * bending variant of its solve, particle and topology modules at the first call. Placed at the
-   * next step. Opt-in `damping` (2026-12-04, STE-3653 D3-6): see BendingOptions.damping. Measured on
+   * next step. Opt-in `damping` (2026-12-04, STE-3653 D3-6): see BendingOptions.damping. Opt-in `weights`
+   * (STE-3733): the weights as given instead of from the particles (BendingOptions.weights). Measured on
    * the M4 Max only (docs/FINDINGS.md, STE-3653 D3-4, D3-6).
    */
   addBending(set: ParticleSet, quads: ArrayLike<number> | readonly (readonly [number, number, number, number])[], options: BendingOptions): BendingElements {
@@ -3313,9 +3377,23 @@ export class World {
     const damping = options.damping ?? 0;
     checkRayleighDamping(damping, what);
     for (const i of flat) this.checkParticle(set, i, what);
+    const count = flat.length / 4;
+    const given = options.weights;
+    if (given !== undefined) {
+      // The weights as given (STE-3733): K four per element, c one, each finite as f32
+      const shape = `${what}: weights are { K: four numbers per element, c: one per element }, each finite as f32, c above 0`;
+      if (given === null || typeof given !== 'object' || given.K == null || given.c == null || given.K.length !== 4 * count || given.c.length !== count) throw new TypeError(shape);
+      const K = Float32Array.from(given.K), c = Float32Array.from(given.c);
+      if (!K.every(Number.isFinite) || !c.every((x) => Number.isFinite(x) && x > 0) || !Array.from(given.K).every((x) => typeof x === 'number') || !Array.from(given.c).every((x) => typeof x === 'number')) throw new RangeError(shape);
+      for (let e = 0; e < count; e++) if (new Set(flat.slice(4 * e, 4 * e + 4)).size !== 4) throw new Error(`${what}: element ${e}: four different particles`);
+      this.solver.enableBending();
+      if (damping > 0) this.solver.enableDamping();
+      const bending = new BendingElements(this, set, Uint32Array.from(flat), K, c, stiffness, damping);
+      this.pendingBends.push(bending);
+      return bending;
+    }
     const positions = this.particleState(set, 'positions');
     const at = (i: number) => positions.subarray(3 * i, 3 * i + 3);
-    const count = flat.length / 4;
     const K = new Float32Array(4 * count);
     const c = new Float32Array(count);
     for (let e = 0; e < count; e++) {
@@ -4180,6 +4258,8 @@ export class World {
       this.brokenPlaced.length = 0;
       this.brokenPlaced.push(...w.broken);
       Object.assign(this.solver.params, structuredClone(w.params));
+      // Saved with no gravity, its up was the wind's up (STE-3736): this World's wind takes it
+      if (this.solver.params.gravity === 0) this.windUp = [...this.solver.params.up] as Vec3;
       this.solver.prepareRestore(header.solver, need('statics', sections.get('statics')?.byteLength ?? 0).byteLength);
       const ranged = new Map(header.sections.filter((e) => e.ranges).map((e) => [e.name, e.ranges!]));
       for (const { name, buffer } of this.solver.snapshotBuffers()) {

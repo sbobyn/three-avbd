@@ -13,7 +13,7 @@ import { avbdGpu3D, avbdWorld3D } from '../src/harness/backend.ts';
 import { World, type Body, type Joint, type Quat, type Vec3 } from '../src/lib/world.ts';
 import type { ParticleSet, Target, TargetGroup } from '../src/lib/particles.ts';
 import { createSceneWorld, loadSceneIntoWorld, sceneWorldOptions } from '../src/scene/world3d.ts';
-import { sceneSpecFromJSON, type BodySpec3D, type ElementSpec, type ParticleSpec, type SceneSpec3D, type TargetSpec } from '../src/scene/spec.ts';
+import { sceneSpecFromJSON, type BodySpec3D, type ElementSpec, type ParticleSpec, type SceneSpec3D, type TargetSpec, type TwoEndedElementSpec } from '../src/scene/spec.ts';
 
 const DT = 1 / 120;
 const IDENTITY: Quat = [0, 0, 0, 1];
@@ -128,7 +128,7 @@ gpuTest('hinges: a spec World equals the World built with addJoint type hinge (l
     await world.read();
     await scene.world.read();
     // The limits held (the door driven into its upper stop, the arm swung down against its open side's other limit), the same angle both ways
-    assert.deepEqual(scene.joints.map((j) => j.angle), joints.map((j) => j.angle));
+    assert.deepEqual(scene.joints.map((j) => (j as Joint).angle), joints.map((j) => j.angle));
     assert.ok(joints[0].angle > 0.4 && joints[0].angle < 0.55, `door angle ${joints[0].angle}`);
     assert.ok(joints[1].angle <= 0.75, `arm angle ${joints[1].angle}`);
     assert.ok(joints[0].motor?.type === 'velocity' && joints[0].motor.speed === 1);
@@ -360,7 +360,7 @@ gpuTest('particleContactDistance: the spec carries the World option, and it chan
     const set = world.addParticles({ positions: p.flatMap((x) => x.position), masses: p.map((x) => x.mass), velocities: p.flatMap((x) => x.velocity), radius: 0.03, friction: 0.4 })!;
     const sweeper = world.addTarget({ position: [0, -0.4, 1] })!;
     sweeper.drive(capsule);
-    for (const e of spec.elements!) {
+    for (const e of spec.elements! as TwoEndedElementSpec[]) {
       if (e.type === 'distance') world.addDistanceConstraints(set, [[(e.blocks[0] as { particle: number }).particle, (e.blocks[1] as { particle: number }).particle]], { stiffness: 2000 });
       else world.attach(set, (e.blocks[1] as { particle: number }).particle, e.anchors![0], { stiffness: 'hard' });
     }
@@ -397,7 +397,7 @@ async function skeletonSheetDirect(device: GPUDevice, spec: SceneSpec3D): Promis
   club0.drive(bodies[3]);
   const h = spec.constraints[0] as Extract<SceneSpec3D['constraints'][number], { type: 'hinge' }>;
   world.addJoint(bodies[4], bodies[5], { type: 'hinge', anchorA: h.anchorA, anchorB: h.anchorB, axisA: h.axisA, rest: h.rest, limits: [-0.8, 0.8], motor: { type: 'velocity', speed: 0.5, maxTorque: 0.2 } });
-  for (const e of spec.elements!) {
+  for (const e of spec.elements! as TwoEndedElementSpec[]) {
     if (e.type === 'distance') {
       world.addDistanceConstraints(set, [[(e.blocks[0] as { particle: number }).particle, (e.blocks[1] as { particle: number }).particle]], { stiffness: e.stiffness as number });
     } else if (e.skin) {

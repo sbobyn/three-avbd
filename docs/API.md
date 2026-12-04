@@ -50,6 +50,7 @@ flowchart TD
   Solver --> SDF
   Collision --> Guard[Overflow guard: count, or hold the step until storage grows]
   Guard --> Solve[GPU adjacency, coloring, primal / dual iterations]
+  Commands -. "WorldOptions.particleIterations, 2026-12-04 STE-3653: split duals compiled at the first unequal step" .-> Solve
   Solve -. opt-in GpuSolverOptions.islands .-> Islands[Island labels diagnostic: union-find passes, readIslands]
   Solver -. opt-in GpuSolverOptions.sleep, 2026-12-03 S3 .-> Sleep[Island sleeping: wake, park and probe passes; readSleep, wake, setAllowSleep]
   Sleep --> Collision
@@ -284,6 +285,15 @@ flowchart TD
   particle's radius when exactly one body is a particle) and appends that function with the fraction as a constant;
   no binding, layout, buffer, Params word or solve module changes, and a solver or World without it compiles what it
   did (`tests/particle-margin-variant.test.ts`; the default Worlds' fingerprints in `tests/capsule-variant.test.ts`).
+  Since STE-3653 (2026-12-04, source branch `ste-3653-split-iterations` from `main` at `bfee84a`) opt-in
+  `particleIterations` (`WorldOptions`, `World.particleIterations`, `GpuSolver3D.particleIterations`; particle solvers
+  only) changes only `SolveStage3D.encode`: with a count unequal to `iterations` the loop runs the larger, an
+  iteration past the rigid count encodes the particle primal passes and `dualParticleRows`, one past the particle
+  count the rigid primal, the rigid sparse tail and `dualRigidRows`. The two duals
+  ([`wgsl-split-iterations.ts`](../src/avbd3d/gpu/wgsl-split-iterations.ts)) update only the rows with a dynamic body
+  of that iteration's kind; they live in a second module made from the current solve module's text plus that WGSL,
+  lazily at the first unequal step and again after a recompile. No binding, layout, buffer or Params word changes;
+  equal, absent or null counts encode the default calls and compile nothing new (`tests/split-iterations-variant.test.ts`).
   Since STE-3690 (2026-12-03, D1 and D2 of
   [SLEEPING_AND_DISPATCH_DESIGN](SLEEPING_AND_DISPATCH_DESIGN.md) §7) two opt-in solver options
   change only the solve phase's primal encoding: `directPrimal` makes `SolveStage3D` compile a
@@ -1540,7 +1550,8 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
 - **`iterations`** (default 10): more is stiffer and costs more. Tall stacks and walls hold best at
   10; 4 is the paper's large-scene setting, where walls stand unhit but fall more under impact
   ([FINDINGS 8m](FINDINGS.md#2026-09-24--stage-8m-tall-brick-walls-at-4-iterations-slow-bodies-start-at-rest)).
-  `world.iterations` can change between steps.
+  `world.iterations` can change between steps. A World with particles can give the cloth its own count
+  (`particleIterations`, "Particle iterations" below).
 - **Contact margin** (`world.solver.params.contactMargin`, default 0.01 m): a resting contact
   sits about this deep. 0.001 rests about 1.9 mm deep instead of 10.4 mm (one box on a floor,
   M4 Max); its effect on tall-wall stability is not yet re-measured, so the default is unchanged.
@@ -2938,7 +2949,9 @@ Opt-in, absent everywhere by default. Design and measurements: [CLOTH_DESIGN](CL
 
 - `world.addBending(set, quads, { stiffness }) → BendingElements`: one element per hinge of a triangle
   mesh on `set`, four particle indices each (flat, or `[i, j, k, l]` each): the shared edge i–j, then
-  the vertices k and l opposite it (`ClothTopology.hinges`' order). Energy `½ k c |s|²`,
+  the vertices k and l opposite it (`ClothTopology.hinges`' order). Opt-in `weights: { K, c }` (STE-3733,
+  2026-12-04): four K and one c per element, finite as f32, taken as given instead of from the particles
+  (`World.load` passes a spec's, so a cloth described mid-run bends about the shape it was made in). Energy `½ k c |s|²`,
   `s = Σ K_l x_l` (Bergou et al. 2006's quadratic bending; its constants as published, not checked
   against their code), the cotangent weights `K` and `c` from where the particles are when added (as
   the World knows them), so the **rest shape is flat**: an element added on a folded hinge pulls it
@@ -2990,6 +3003,15 @@ Opt-in, absent everywhere by default. Design, departures and acceptance: [CLOTH_
   travelling sines, along the wind, across it and along up (from `gravity`); their phases follow the
   step count. Only aero elements feel it in a World (the internal sail bodies of the viewer's scenes
   read the same parameters, `windZ` included; no World shape is a sail).
+- `world.wind.up` (STE-3736, 2026-12-04; three finite numbers, not all zero, scaled to unit length; default
+  `[0, 1, 0]`): the up aero takes **while gravity is zero** (gusts across and along up, height, lift). With
+  gravity, up is against gravity, as before, whatever `wind.up` says. So a zero-gravity World's aero depends on
+  its state alone: a World set to zero gravity and one made with it step bit for bit alike (before, the first
+  kept the up of the gravity it had). Nothing else reads up when gravity is zero (integration, the adaptive
+  gravity weight and the CCD sweep all multiply it by the gravity, 0). `save`/`restore` carry it: a World saved
+  with zero gravity restores its up, and its `wind.up` reads it back. Worlds with gravity, and every shader,
+  are unchanged: no WGSL, buffer or parameter word changed (the CPU World chooses which up it uploads).
+  Tests: `tests/aero.test.ts`, `tests-gpu/zero-gravity-up.gpu.test.ts` (the issue's reproduction on Dawn).
 - `world.addAero(set, triangles, { drag }) → AeroElements`: one element per triangle of particles on
   `set` (flat, or `[i, j, k]` each). Each feels the wind at its centroid less its own mean velocity over
   the step, `u`: pressure drag `k (n·u)|n·u|` along its normal and skin friction `0.06 k |u_t| u_t`
@@ -3093,6 +3115,33 @@ Opt-in, absent by default (C1 of [CLOTH_DESIGN](CLOTH_DESIGN.md) §4.3; departur
   40k particles), a crumpled one 1.44× to 1.95× (its contacts and colours). Two sheets dropped crosswise
   keep every non-excluded pair 21.7 mm apart or more (r 25 mm) at 10, 20 and 40 iterations; piles of
   16 to 64 sheets of 32 × 32 stay finite with no pair under 12 mm (r 16.1 mm).
+
+#### Particle iterations (2026-12-04, STE-3653)
+
+```ts
+const world = await World.create({ renderer, maxBodies: 64, maxParticles: 4096, iterations: 10, particleIterations: 24 });
+world.particleIterations = 30;    // between steps; null: as `iterations` again
+```
+
+Opt-in, absent by default (absent, null or equal to `iterations`: the same modules and the same dispatches as before).
+
+- `particleIterations` counts the particle (cloth) solve's iterations a step; `iterations` then counts the rigid
+  bodies'. One loop runs the larger count. An iteration past the rigid count runs the particle primal passes and
+  updates only the rows with a dynamic particle (cloth edges, strain limits, bending, particle contacts with rigid
+  bodies and with each other); one past the particle count runs the rigid primal and updates only the rows with a
+  dynamic rigid body (joints, rigid contacts, and again particle–rigid contacts). A row with neither keeps what the
+  last full iteration left. So the cloth's extra iterations cost the cloth's passes only, and a rigid stack apart
+  from any cloth is bit for bit what `iterations` alone gives (and the reverse; `tests-gpu/split-iterations.gpu.test.ts`).
+- A nonnegative safe integer; needs `maxParticles` (throws otherwise, at `World.create` and on the setter);
+  refused with custom solve shaders. Not carried by snapshots (set it again after `restore`). The first step with
+  unequal counts compiles the split duals once (a second solve module).
+- Solver level (`three-avbd/advanced`): `GpuSolver3D.particleIterations` (null: as `params.iterations`).
+- Measured (M4 Max only, [FINDINGS](FINDINGS.md) 2026-12-04, "Particle iterations apart from rigid ones"):
+  - The running garment crowd's capes reach 2.68% with `iterations: 10, particleIterations: 24`, at +77% over
+    10 iterations (6.2 against 3.5 ms a step at 64 figures), against +106% for 24 uniform.
+  - The ragdolls on cloth keep no body through, up to 200 ragdolls, with `iterations: 10, particleIterations: 30`, at
+    63% of the all-30 cost. At 450 that is marginal.
+  - The reverse (rigid 30, particles 10) lets bodies through.
 
 ### Target groups (D2-1, 2026-12-03, STE-3655)
 
@@ -4325,9 +4374,11 @@ const again = await World.load(spec, { device, dt }); // starts afresh where the
   each; the message groups them by why, five named and the rest counted), never leaving one out:
   gravity not along z (the World's default, −y, is refused: a spec's gravity is along z; since STE-3733 a
   version 4 vector instead), SDF
-  collisions, body pools, world joints, bending and aero elements, self-colliding sets; empty slots
-  before a live body and disabled bodies (a spec numbers bodies from 0 with no gap), static meshes,
-  heightfields, compounds, collision groups, sensors, gravity scales, damping, `allowSleep` false,
+  collisions, body pools, world joints, bending and aero elements, self-colliding sets (since STE-3733's last slice,
+  only self-colliding sets of these); empty slots
+  before a live body and disabled bodies (a spec numbers bodies from 0 with no gap), static meshes and
+  heightfields (since STE-3733's third PR, only those added without an `asset` id), compounds (since its fourth
+  PR, none), collision groups, sensors, gravity scales, damping, `allowSleep` false,
   standing forces, impulses not yet applied, `moveTo`; `breakTorque`, `yieldTorque`, swing-twist limits,
   position motors, a fixed joint that has yielded; distance constraints that are disabled, have a strain
   limit or damping, or have no particle end. The ranked list for a spec version 4 is in
@@ -4398,7 +4449,106 @@ HingePositionMotor              -> hinge motor { type: 'position' }  both (refus
   device), `tests-gpu/world-gravity.gpu.test.ts` (a y-up World with the default gravity, written by hand,
   describes, loads from JSON and describes to the same document, and steps bit for bit as by hand for 240
   steps on Dawn, M4 Max). Branch `ste-3733-spec-gravity` from `main` at `c36203d`.
-- **Not yet:** static meshes, heightfields and compounds (by asset reference: the approved design, next).
+- **Meshes and heightfields by asset (STE-3733, third PR, 2026-12-04):** branch `ste-3733-spec-assets` from
+  `main` at `61aac12`. Additive: no solver call, WGSL, buffer or default result changed; a World that never
+  passes `asset` does no new work. New: [`asset-hash.ts`](../src/scene/asset-hash.ts) (`sceneAssetHash`, a
+  synchronous SHA-256 over the documented layout), `SceneAssets` / `SceneAssetError` / `resolveSceneAssets` /
+  `sceneAssetProblems` in [`world3d.ts`](../src/scene/world3d.ts), `mesh` / `heightfield` bodies in
+  [`spec.ts`](../src/scene/spec.ts), `geometrySpec` in [`describe.ts`](../src/lib/describe.ts), the `asset`
+  option and `Body.asset` in [`world.ts`](../src/lib/world.ts), [`static-mesh.ts`](../src/lib/static-mesh.ts)
+  (`StaticMeshInfo.options`, the cook options as given) and [`heightfield.ts`](../src/lib/heightfield.ts).
+  Root exports: `sceneAssetHash`, `SceneAssetError`, types `SceneAsset`, `MeshAsset`, `HeightfieldAsset`,
+  `SceneAssets`, `SceneAssetProblem`, `MeshSpec`, `HeightfieldSpec`. Format, hash layout and rules:
+  [SCENE_SPEC](SCENE_SPEC.md#meshes-and-heightfields-by-asset-2026-12-04-ste-3733-slice-3).
+
+  ```
+  World.addStaticMesh(geometry, { asset, doubleSided?, edgeAngle?, weld?, position, rotation, ... })
+    <-> bodies[i] { shape: 'mesh', position/rotation (the geometry's own frame), mesh: { asset, hash, cook options } }
+  World.addHeightfield({ asset, heights, rows, columns, size, holes?, precision?, position, rotation, ... })
+    <-> bodies[i] { shape: 'heightfield', heightfield: { asset, hash, rows, columns, size, precision } }
+  World.load(spec, { assets })      assets: Record | Map | (id) => asset | Promise<asset>
+    resolve every id -> check type, grid, sceneAssetHash -> one SceneAssetError listing every problem
+    (nothing made) -> World.create -> addStaticMesh / addHeightfield with the asset id
+  world.describe()                  Body.asset { id, hash } (hashed when added) -> { asset, hash };
+                                    no asset id -> a gap
+  ```
+
+  - **A kinematic mesh** (moved since WC-11) is written at its pose as of the last readback; its velocity is
+    not authored content and is written 0 (the validator refuses a nonzero one).
+  - **Frame pose, exactly:** a spec's mesh or heightfield pose is its own frame's (what `addStaticMesh` takes),
+    and describe chooses it per axis so the loader's sum gives the body's position to the bit; where none does,
+    describe → load → describe still repeats (the body then within an ulp).
+  - **Tests:** `tests/scene-spec-assets.test.ts` (SHA-256 vectors and node:crypto to 300 bytes and 1 MB; the
+    committed `sceneAssetHash` vectors and the layout built with Buffer; spec validation; the reference,
+    `avbd-gpu-3d` and Rapier refusals; describe → load → describe with an offset, turned mesh and heightfield
+    through a record, a Map and a resolver; every asset problem in one error with no buffer made; a resolver
+    called once per id; the no-asset gap; a kinematic mesh; 200 random poses). `tests-gpu/world-load-assets.gpu.test.ts`:
+    a spec written by hand naming a terrain mesh and a heightfield by hash, loaded from JSON, equals the same
+    World written call by call bit for bit after 480 steps on Dawn (M4 Max), with spheres and boxes at rest on
+    both, and describes after stepping to the spec's assets and frames.
+- **Compounds (STE-3733, fourth PR, 2026-12-04):** branch `ste-3733-spec-compounds` from `main` at `749b37a`.
+  Additive: no solver call, WGSL, buffer or default result changed. New: `compound` bodies, `CompoundSpec` and
+  `CompoundPartSpec` (root type exports) in [`spec.ts`](../src/scene/spec.ts); the loader's compound branch and the
+  capsule-hull rule over parts in [`world3d.ts`](../src/scene/world3d.ts); `compoundPose` and `hullOf` in
+  [`describe.ts`](../src/lib/describe.ts); `compoundGiven` / `CompoundGiven` and `compoundFrame` in
+  [`compound.ts`](../src/lib/compound.ts), recorded by `addCompound` on `Body.compound.given` (internal).
+  Format: [SCENE_SPEC](SCENE_SPEC.md#compounds-2026-12-04-ste-3733-slice-4).
+
+  ```
+  World.addCompound({ parts, position, rotation, density?, friction?, massProperties?, ... })
+    -> Body.compound.given (internal): the parts (density and friction resolved; a hull part's hull, built
+       from points if given points), the pose as given, the centre of mass and principal turn, the body as added
+  world.describe() -> bodies[i] { shape: 'compound', position/rotation (the parts' frame), mass/inertia,
+                                  compound: { parts: [{ shape, position, rotation, density, friction, size | radius |
+                                  radius + halfLength | hull (index into hulls, with its centre and rotation) }] } }
+  World.load -> addCompound({ parts as written, pose, massProperties: { mass, inertia } or fixed, ... })
+  ```
+
+  - **Exactly:** a compound that has not moved since it was added describes by the pose it was given, so the
+    loaded one composes and places identically; one that has moved describes by its parts' frame there and loads
+    within an ulp. Stated mass properties load the same body as composition from densities (bit for bit on Dawn).
+  - **Tests:** `tests/scene-spec-compounds.test.ts` (validation of each part field; the reference, `avbd-gpu-3d`
+    and Rapier refusals; capsules meeting hulls as parts refused before any World; primitive compounds with
+    per-part density and friction, version 4 options, fixed and stated mass round-tripped to the bit; hull parts
+    from points and a shared prebuilt hull beside a native hull body; 50 moved poses).
+    `tests-gpu/world-load-compounds.gpu.test.ts`: two Worlds built by hand (hull parts with a native hull body;
+    capsule, sphere and box parts with a hinge), described and loaded from JSON, step bit for bit as the
+    originals for 480 steps on Dawn (M4 Max). `tests/world-describe.test.ts`: a compound is no longer a gap (9).
+- **Sensors, world joints and cloth elements (STE-3733, last slice, 2026-12-04):** branch `ste-3733-spec-v4-cloth`
+  from `main` at `ea61d28`. Additive: no solver call, WGSL, buffer or default result changed; no 2D spec code. New:
+  `bodies[].sensor`, `worldAnchorPolicy`, a distance element's `strainLimit` and `damping`, `BendingElementSpec`,
+  `AeroElementSpec`, `WindSpec` and `TwoEndedElementSpec` / `twoEnded` (the elements with `blocks`; root type exports)
+  in [`spec.ts`](../src/scene/spec.ts); world joints, sensors, runs of bending and aero elements and the wind in the
+  loader ([`world3d.ts`](../src/scene/world3d.ts); `SceneWorld.joints` holds a `WorldJoint` for a world joint, and
+  `SceneWorld.bends` / `aeros` are new); describe writes them ([`describe.ts`](../src/lib/describe.ts), with
+  `QuadraticBending.weights` to decide whether bending weights must be written). Public: `BendingOptions.weights`
+  (opt-in; absent, `addBending` computes the weights exactly as before) and `BendingElements.K` / `.c` documented
+  as readable. Format and the list of what describe still refuses, with why:
+  [SCENE_SPEC](SCENE_SPEC.md#sensors-world-joints-and-cloth-elements-2026-12-04-ste-3733s-last-slice).
+
+  ```
+  BodyOptions.sensor                -> bodies[].sensor: true                       both
+  World.addWorldJoint (legacy)      -> constraints[] { type: 'joint', a: null, ... } both (version 1: every loader reads it)
+  WorldJointOptions.policy          -> worldAnchorPolicy: 'inertial-hard'           both
+  DistanceOptions.strainLimit, damping -> distance element strainLimit, damping    both (rest as written, never re-measured)
+  World.addBending                  -> elements[] { type: 'bending', particles, stiffness, damping?, weights? }
+                                       (weights: a handle's, unless the positions give them to the bit)
+  World.addAero                     -> elements[] { type: 'aero', particles, drag? }
+  World.wind                        -> wind { velocity, gust, pressure, up? }       both (only with aero elements)
+  World.load: one addBending / addAero call per run of consecutive elements on one set with equal parameters
+  ```
+
+  - **Why runs:** `appendBends` and `appendAeros` raise the colour cap to their own call's largest degree + 1 + 3,
+    so elements loaded one per call coloured differently from the cloth's one call and the flag diverged on its
+    first step (measured on Dawn before the fix); runs load bit for bit.
+  - **Still refused** (`World.DescribeError`): self-colliding sets (no public per-set API), and the rest listed in
+    SCENE_SPEC. The gust phase (the World's step count) restarts at a load.
+  - **Tests:** `tests/scene-spec-world-elements.test.ts`; `tests-gpu/world-load-elements.gpu.test.ts` (a sensor,
+    a legacy and an 'inertial-hard' world joint, and a flag with every element kind in gusty wind: 240 steps bit
+    for bit against the World built by hand on Dawn, M4 Max; mid-run, the weights are written and describe → load →
+    describe repeats). `tests/world-describe.test.ts`: world joints and strain limits are no longer gaps; a
+    self-colliding set is (8). `tests/scene-spec-v2.test.ts`: `bending` and `aero` in a version 2 document now
+    need version 4 (they were "not supported yet").
 
 ### Save and restore (L2 slice 1, 2026-12-04, STE-3347)
 
