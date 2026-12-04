@@ -4,7 +4,8 @@
 export { World, Body, Joint, WorldJoint, recommendedLimits } from './world.ts';
 export type { ReadResult, ContactStorageStats, StepOptions, WorldOptions, SdfBodyBinding, BodyState, BodyOptions, BoxOptions, SphereOptions, CapsuleOptions, HullOptions, CompoundOptions, RayHit, RaycastOptions, JointOptions, HingeMotor, SwingTwistLimits, SwingTwistInfo, WorldJointOptions, SpringOptions, ContactEvent, Vec3, Quat } from './world.ts';
 export type { CompoundPart, BoxPart, SpherePart, CapsulePart, HullPart } from './compound.ts';
-export { BodyMesh, ParticleMesh, hullGeometry } from './mesh.ts';
+export { BodyMesh, ParticleMesh, ClothMesh, hullGeometry } from './mesh.ts';
+export { Cloth } from './cloth.ts';
 export { ParticleSet, DistanceConstraints, Attachment, Target, TargetGroup } from './particles.ts';
 export type { ParticleOptions, DistanceEnd, DistanceOptions, AttachOptions, TargetPose, Skin, AttachmentSkin, AttachmentInfluence } from './particles.ts';
 export { SkeletonBinding } from './skeleton-binding.ts';
@@ -13,7 +14,9 @@ export type { Ray } from '../avbd3d/gpu/raycast.ts';
 export { QuerySnapshot, QuerySnapshotStaleError, QuerySnapshotDisposedError } from './query-snapshot.ts';
 export type { QuerySnapshotOptions, QueryShape, QuerySphere, QueryBox, QueryCapsule, SweepShape, QueryPose, QueryFilter, ListQueryOptions, ClosestPointOptions, SnapshotBodyRef, SnapshotRayHit, SnapshotOverlapHit, SnapshotSweepHit, SnapshotClosestHit, SnapshotList } from './query-snapshot.ts';
 export { convexHull, type HullShape } from '../avbd3d/shapes.ts';
-export type { BodyMeshOptions, ParticleMeshOptions } from './mesh.ts';
+export type { BodyMeshOptions, ParticleMeshOptions, ClothMeshOptions } from './mesh.ts';
+export type { ClothOptions, ClothPaintOptions, ClothPaint, ClothSkin, ClothMatrix, ClothConstraints } from './cloth.ts';
+export type { ClothTopology } from './cloth-topology.ts';
 
 export type { SdfBroadphaseOptions } from '../avbd3d/gpu/sdf-broadphase.ts';
 

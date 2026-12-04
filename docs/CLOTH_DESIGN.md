@@ -752,3 +752,82 @@ Each row says what deferring the decision costs. Defaults never change without a
 | 10 | Scene spec | (a) version 4 with limits, bending, aero and cloth meshes (D3-8); (b) keep cloth out of specs | **(a)** after D3-2, D3-4 and D3-5 | Benches and repro scenes need it; v1–v3 stay hash-identical | Cloth benches are scripts only until then |
 | 11 | Demo set | the five demos of §7; or fewer | **Demos 1–3 first** (flags, tablecloth, garment crowd), 4–5 after C1 | 1–3 exercise the limit, bending and aero together and upgrade existing pages | None to the library |
 | 12 | Hardware measurement | owner runs §6.5 on the M1 and GTX 1080 after D3-2 and after D3-8 | **after D3-2** (iteration cost) **and after D3-8** (bench rows) | The 20-iteration recommendation is dispatch-bound on the M4 Max today; the M1's dispatch cost decides it | Iteration and dispatch defaults for cloth stay provisional |
+
+## D3-1 progress note (2026-12-03, STE-3653)
+
+D3-1 is built: `world.addCloth(geometry, options)`, the `Cloth` handle and `ClothMesh`, on today's
+elements (edges and cross-spring bending), host and render only. Source: `src/lib/cloth.ts`,
+`src/lib/cloth-topology.ts`, `ClothMesh` in `src/lib/mesh.ts`; usage and measurements:
+[API.md](API.md) "Cloth". No solver, shader, buffer layout or `src/avbd*/ref/` file changed; the
+fake-device fingerprints and pinned hashes are unedited, and the one existing assertion edited is the
+public export list in `tests/world-particles.test.ts` (it gained `Cloth` and `ClothMesh`). The
+decisions in §11 were taken as recommended (the 2% strain limit and cross-spring replacement wait for
+D3-2 and D3-4). Where the design was silent or differs from the code on `main` at `ecaa395`:
+
+1. **No `strainLimit` option yet.** The D3-1 row does not list it, so it is omitted rather than
+   accepted: naming `strainLimit`, `damping`, `selfCollision` or `aero` throws "not available yet"
+   with the step that adds it (and any other unknown name throws). The pass-through point is the
+   `makeGroups` call to `addDistanceConstraints` in `cloth.ts` (marked `D3-2`): D3-2 adds the option
+   (default 0.02 in `addCloth`, 0 elsewhere, decision 2) and passes it there.
+2. **`bend` is today's cross spring, in N/m.** It puts a distance constraint between the two
+   vertices opposite each interior edge (what today's sheets' bend springs are on a triangulated
+   grid), default 0: none. The design's example `bend: 1e-3` is quadratic bending's N·m; D3-4 changes
+   the meaning and unit of this option (a breaking change to note then).
+3. **Defaults** where the design's example gives only a value: `stretch` 2e4 N/m (ramped), `density`
+   1 kg/m² (the bench's and the stretch study's), `thickness` `'auto'`, `friction` the World's
+   particle default, `weld` 1e-5 m.
+4. **`nonManifold` is `'error'` (default, the edge named) or `'allow'`; `'split'` is not built.**
+   Splitting needs new particles and a render remap, which §5.4 assigns to D9. `'allow'` keeps the
+   edge as one structural edge with no bend pair. A doubled triangle (two triangles with the same
+   three particles) is a hinge with one opposite vertex on both sides: skipped, counted in
+   `topology.coincidentHinges`.
+5. **Degenerate triangles:** dropped when two corners weld together or the cross product is below
+   `1e-9` of the longest edge squared (internal, scale-free); listed in `topology.droppedTriangles`.
+   A render vertex only dropped triangles use has no particle (`renderToParticle` −1), and
+   `ClothMesh` leaves the dropped triangles out of its index.
+6. **Painted stiffness through today's API.** A `DistanceConstraints` has one stiffness, so a painted
+   cloth makes one per distinct edge stiffness, and more than `stiffnessLevels` (16) values are
+   rounded to geometric levels (the worst rounding factor is asserted). An element takes the mean of
+   its ends' scales; a cross spring the mean of its two ends'. A per-element stiffness would need a
+   per-record write the public World does not have.
+7. **Pin weights:** 1 pins (`ParticleSet.pin`, or `binding.pin` with a skin); between, a soft follow
+   at `weight × followStiffness` as one `Attachment` a particle (each to its own start point, which
+   `World.attach` takes one of at a time); a welded particle takes the largest weight of its render
+   vertices (the mean for stiffness and mass, as §5.1).
+8. **`repaint` is stiffness only, and replaces constraints.** `cloth.repaint({ stiffness })` removes
+   the stretch and bend constraints and makes new ones (they ramp afresh from the next step), because
+   the public World has no per-constraint stiffness write; §5.1's "rewrites the affected records with
+   one upload" is a solver-level operation left for when elements have records of their own (D3-2
+   onward). Host cost at 100k elements is recorded below.
+9. **`ClothMesh` normals:** from the particle's welded one-ring (so smooth across UV seams, where the
+   render topology's own ring would leave a lighting crease), 8 entries per particle padded with the
+   particle itself, so no count attribute is needed; a fan too long keeps evenly spaced spokes
+   (a closed fan's planar boundary then gives the exact normal at a cone's apex, as a UV sphere's
+   poles), counted in `droppedRingTriangles`. The design's optional `thicknessOffset` is not built.
+   Slot attributes are f32, exact below 2^24 slots (checked), as the cape demo's.
+10. **Rest lengths** are worked out in `addCloth` from the set's f32 positions, with the formula the
+    World's default uses (`Math.hypot` of the f32 differences). The default itself copies the whole
+    set at each end of each pair (`particleState` slices for a set not yet read back), which made a first
+    version take 127 ms at 10k triangles (quadratic in size); with explicit rests it takes 9 ms and
+    the constraints are bit for bit those of a hand-built sheet. The default's cost is the World's, not
+    changed here (it affects any `addDistanceConstraints` call without `rest`).
+
+**Acceptance** (M4 Max, `pnpm check`; bounds stated before measuring):
+
+| Case | Bound | Measured |
+|---|---|---|
+| Counts (particles, edges, triangles, boundary, hinges, bend pairs) on a plane (4 sizes), a cylinder with a UV seam (3), a sphere (3), icosahedra (detail 0 to 3, non-indexed), a mesh with duplicates, a collinear and a coincident-vertex triangle | exact against closed forms; Euler V − E + F = 2 (closed), 1 (disc), 0 (annulus) | all exact; every case asserted (`tests/cloth.test.ts`) |
+| Welding | below tolerance welds, above does not; 0 welds equal positions only; across cell boundaries | exact at 0.9× and 1.1× the tolerance, 0 and 1e-12 with weld 0, 40 offset pairs welded |
+| Non-manifold and degenerate | error names the edge and render vertices; 3 degenerate triangles of 7 dropped and listed | as stated |
+| Mass | total = ρ × area within 1e-9 (f64); a vertex's a third of its triangles; painted scale applied | f64 total within 1e-9 of the independently summed area; the f32 set within 1e-6 (rounding); a vertex's mass within 1e-12 relative |
+| Equivalence | a 12 × 12 plane, 385 edges and 341 cross springs, 90 steps with a floor, bit for bit against `addParticles` + `addDistanceConstraints` | identical positions and velocities, the library's topology equal to an independent derivation |
+| Painted stiffness | the soft half stretches more than 4× the stiff half | 0.0391 m against 0.0028 m (14×); unpainted halves within 0.01 m (0.0024 m both) |
+| Pin weights | pins hold within 1e-6 m; a 0.4 weight holds a vertex to less than half a free one's sag | corners 0 m; 0.0012 m against 0.0181 m |
+| Skeleton path | pins within 1e-5 m of Three.js's skinned vertex, through the weld map, plane and seamed cylinder, scales 1 and 1.3 | 1.8e-7 to 2.2e-7 m (seam copies included); soft follows within 0.17 m |
+| `ClothMesh` | render vertex count = source's; seam vertices share slot and ring; shader-formula normals unit and equal to the CPU's; against the geometries' own normals within 18° | counts and seams exact; unit within 1e-12; 5.7° (a rippled sheet, analytic normal), 3.0° (cylinder), 2.0° (sphere), 1.0° (icosahedron); flat exactly +z; **not rendered** |
+| Cape comparison | grid normal equals the cape's four-neighbour normal within 1e-6 (direction) | flat: 1 − cos = 0; a 3 cm ripple on 12.5 cm cells: 4.9e-5 (the two formulas differ off a plane) |
+| Cost | linear in triangles | `addCloth`: 9 ms (10k), 46 ms (100k), 638 ms (1M) with edges only; 8.5, 59, 1,116 ms with cross springs; `repaint` 4.6, 23, 252 ms (edges only) |
+
+Unverified: nothing here was drawn (no browser on the development machine), so `ClothMesh`'s vertex
+and fragment nodes, attribute binding and lighting are untested beyond construction; Three.js's node
+builder has not compiled them here. Nothing is claimed for the M1 or the GTX 1080.
