@@ -5,6 +5,8 @@
 // Every number is finite, so a spec survives JSON: an unbounded value (a hard stiffness, a
 // joint that never breaks) is null.
 
+import { ASSET_HASH } from './asset-hash.ts';
+
 /** The version of every 2D spec, and of a 3D spec without particles, elements, materials, targets or any version 3 feature. */
 export const SCENE_SPEC_VERSION = 1;
 /**
@@ -72,7 +74,7 @@ export interface BodySpec3D {
    * reference's bounding radius h + r. Fixed, kinematic (a drive moves it) or dynamic, with the mass and
    * inertia the spec states, as for any body. It has no `hull`, `sail` or `field`.
    */
-  shape: 'box' | 'sphere' | 'hull' | 'capsule';
+  shape: 'box' | 'sphere' | 'hull' | 'capsule' | 'mesh' | 'heightfield';
   /** Index into SceneSpec3D.hulls, for a hull. */
   hull?: number;
   /** Full widths along the local axes (a sphere's is its diameter three times). */
@@ -105,6 +107,41 @@ export interface BodySpec3D {
   damping?: { linear: number; angular: number };
   /** Version 4: false keeps the body, and so its island, awake when the World sleeps (Body.allowSleep). Absent: it may sleep. */
   allowSleep?: false;
+  /**
+   * Version 4, `shape: 'mesh'`: a static triangle mesh (World.addStaticMesh) named by asset (see `MeshSpec`). Its
+   * `position` and `rotation` place the mesh's own frame (as addStaticMesh takes them), not its box centre; `size`
+   * and `radius` are its box's, for reading only; mass 0, no velocity (a kinematic mesh's velocity is not authored
+   * content), no gravity scale or damping.
+   */
+  mesh?: MeshSpec;
+  /** Version 4, `shape: 'heightfield'`: a heightfield (World.addHeightfield) named by asset (see `HeightfieldSpec`), placed as a mesh is. */
+  heightfield?: HeightfieldSpec;
+}
+
+/** A static mesh's geometry by reference (version 4): the asset World.load resolves, its content hash, and the cook options given. */
+export interface MeshSpec {
+  /** The id World.load's `assets` resolves to the mesh's { type: 'mesh', positions, indices? }. */
+  asset: string;
+  /** sceneAssetHash of that asset: `sha256:` and 64 hex digits. */
+  hash: string;
+  /** StaticMeshOptions: both sides collide (absent: false), the active-edge angle (degrees), the weld tolerance; absent, the World's defaults. */
+  doubleSided?: true;
+  edgeAngle?: number;
+  weld?: number;
+}
+
+/** A heightfield's grid by reference (version 4): the asset, its hash, its grid and extent, and its storage. */
+export interface HeightfieldSpec {
+  /** The id World.load's `assets` resolves to { type: 'heightfield', rows, columns, heights, holes? }. */
+  asset: string;
+  hash: string;
+  /** Samples along z and along x (2 to 1025), as the asset's. */
+  rows: number;
+  columns: number;
+  /** [x, z] extent in metres, the grid centred on its own origin, local up +y whatever gravity is. */
+  size: [number, number];
+  /** How heights are stored ('u16' quanta or 'f32'); absent, the World's choice (u16 when 1 mm or finer). describe states it. */
+  precision?: 'u16' | 'f32';
 }
 
 /**
@@ -334,9 +371,13 @@ export interface SceneSpec3D {
   name: string;
   /** The seed the scene was built from, when it has one. */
   seed: number | null;
+  /** The axis a number `gravity` is along (a vector gravity is in world axes). */
   up: 'z';
-  /** Acceleration along up (negative: down). */
-  gravity: number;
+  /**
+   * m/s²: a number is the acceleration along up (negative: down). Version 4: a vector in world axes, for
+   * gravity off z (a World's default is [0, -9.81, 0]); a writer writes the number whenever it is [0, 0, g].
+   */
+  gravity: number | Vec3;
   hulls: HullSpec[];
   /** In creation order, which the solvers' results depend on. */
   bodies: BodySpec3D[];
@@ -420,7 +461,12 @@ export const hasSkeletonFeatures = (spec: SceneSpec): boolean => skeletonFeature
 export function worldFeatures(spec: SceneSpec): string[] {
   if (spec.dimension !== '3d') return [];
   const found: string[] = [];
+  if (Array.isArray(spec.gravity)) found.push('gravity (vector)');
   const has = (x: unknown, k: string) => !!x && typeof x === 'object' && (x as Record<string, unknown>)[k] !== undefined;
+  for (const shape of ['mesh', 'heightfield'] as const) {
+    const i = Array.isArray(spec.bodies) ? spec.bodies.findIndex((b) => b && b.shape === shape) : -1;
+    if (i >= 0) found.push(`bodies[${i}].shape (${shape})`);
+  }
   for (const k of ['group', 'collidesWith', 'gravityScale', 'damping', 'allowSleep'] as const) {
     const i = Array.isArray(spec.bodies) ? spec.bodies.findIndex((b) => has(b, k)) : -1;
     if (i >= 0) found.push(`bodies[${i}].${k}`);
@@ -434,6 +480,28 @@ export function worldFeatures(spec: SceneSpec): string[] {
   if (position >= 0) found.push(`constraints[${position}].motor (position)`);
   return found;
 }
+
+/** A 3D spec's gravity as a vector in world axes: [0, 0, gravity] for a number. */
+export const gravityVector = (spec: SceneSpec3D): Vec3 => (Array.isArray(spec.gravity) ? [spec.gravity[0], spec.gravity[1], spec.gravity[2]] : [0, 0, spec.gravity]);
+
+/**
+ * For a loader whose gravity is a number along z (the CPU reference, Rapier): the spec's gravity as that
+ * number, or null when it is a vector off z (which such a loader refuses, naming `gravityOffZ`).
+ */
+export const gravityAlongZ = (spec: SceneSpec3D): number | null => {
+  const [x, y, z] = gravityVector(spec);
+  return x === 0 && y === 0 ? z : null;
+};
+
+/** How a loader that takes gravity along z names a spec's gravity it refuses. */
+export const gravityOffZ = (spec: SceneSpec3D): string => `gravity [${gravityVector(spec).join(', ')}] (off z)`;
+
+/**
+ * `worldFeatures` as a loader whose gravity is a number along z sees them: a vector gravity along z is no
+ * feature (it is that number), and one off z is named with its value (`gravityOffZ`).
+ */
+export const worldFeaturesAlongZ = (spec: SceneSpec3D): string[] =>
+  worldFeatures(spec).flatMap((f) => (f !== 'gravity (vector)' ? [f] : gravityAlongZ(spec) === null ? [gravityOffZ(spec)] : []));
 
 /** Whether a spec uses a version 4 feature: what makes it version 4. */
 export const hasWorldFeatures = (spec: SceneSpec): boolean => worldFeatures(spec).length > 0;
@@ -551,7 +619,8 @@ export function validateSceneSpec(value: unknown): SceneSpec {
   if (!v3 && !v4 && skeleton.length) throw new Error(`scene spec: ${skeleton.join(', ')} need version ${SCENE_SPEC_VERSION_SKELETON}`);
   const world = worldFeatures(spec);
   if (!v4 && world.length) throw new Error(`scene spec: ${world.join(', ')} need version ${SCENE_SPEC_VERSION_WORLD}`);
-  if (v4 && !world.length) throw new Error(`scene spec: version ${SCENE_SPEC_VERSION_WORLD} is for a 3D spec that uses a version 4 feature (a body's group, collidesWith, gravityScale, damping or allowSleep; a joint's fractureTorque, yieldTorque or swingTwist; a hinge position motor); write version ${spec.dimension === '3d' ? sceneSpecVersion(spec) : SCENE_SPEC_VERSION}`);
+  if (spec.dimension === '3d' && Array.isArray(spec.gravity) && !isVec3(spec.gravity)) throw new Error('scene spec: gravity must be a number or [x, y, z]');
+  if (v4 && !world.length) throw new Error(`scene spec: version ${SCENE_SPEC_VERSION_WORLD} is for a 3D spec that uses a version 4 feature (gravity as a vector; mesh and heightfield bodies; a body's group, collidesWith, gravityScale, damping or allowSleep; a joint's fractureTorque, yieldTorque or swingTwist; a hinge position motor); write version ${spec.dimension === '3d' ? sceneSpecVersion(spec) : SCENE_SPEC_VERSION}`);
   if (v2 && !hasDeformables(spec)) throw new Error(`scene spec: version ${SCENE_SPEC_VERSION_DEFORMABLES} is for a 3D spec with particles, elements, materials or targets; write version ${SCENE_SPEC_VERSION}`);
   if (v3 && !skeleton.length) throw new Error(`scene spec: version ${SCENE_SPEC_VERSION_SKELETON} is for a 3D spec that uses a version 3 feature (capsule bodies, hinges, target tracks, particleSets, targetGroups, drives, pin or skinned attachments, particleContactDistance); write version ${spec.dimension === '3d' ? sceneSpecVersion(spec) : SCENE_SPEC_VERSION}`);
   for (const k of ['particleSets', 'targetGroups', 'drives'] as const) {
@@ -661,6 +730,8 @@ function checkWorldFeatures(spec: SceneSpec3D): void {
       if (!d || typeof d !== 'object' || !rate(d.linear) || !rate(d.angular)) throw new Error(`${at}.damping must be { linear, angular }, each a rate within [0, 1000] (1/s)`);
     }
     if (b.allowSleep !== undefined && (b.allowSleep as unknown) !== false) throw new Error(`${at}.allowSleep is false or absent (a body may sleep by default)`);
+    if (b.shape === 'mesh' || b.shape === 'heightfield') checkGeometryBody(b, at);
+    else for (const k of ['mesh', 'heightfield'] as const) if (b[k] !== undefined) throw new Error(`${at}.${k} is for a body of shape '${k}'`);
   });
   spec.constraints.forEach((c, i) => {
     const at = `scene spec: constraints[${i}]`;
@@ -686,6 +757,27 @@ function checkWorldFeatures(spec: SceneSpec3D): void {
     if (c.swingTwist !== undefined) checkSwingTwist(c, at);
     else if (ball && c.fractureTorque !== undefined) throw new Error(`${at}.fractureTorque on a ball joint needs swingTwist (a plain ball joint has no angle lock to carry a torque)`);
   });
+}
+
+/** A mesh or heightfield body (version 4): fixed and still, its asset named with a hash, and its own fields in range. */
+function checkGeometryBody(b: BodySpec3D, at: string): void {
+  const shape = b.shape as 'mesh' | 'heightfield', other = shape === 'mesh' ? 'heightfield' : 'mesh';
+  if (b.mass !== 0 || nonzero(b.velocity) || nonzero(b.angularVelocity)) throw new Error(`${at}: a ${shape} is fixed: mass 0, velocity and angularVelocity 0 (a kinematic mesh's velocity is not authored content)`);
+  for (const k of ['hull', 'sail', 'field', 'gravityScale', 'damping', other] as const) if (b[k] !== undefined) throw new Error(`${at}.${k} does not apply to a ${shape}`);
+  const g = b[shape] as Partial<MeshSpec & HeightfieldSpec> | undefined;
+  if (!g || typeof g !== 'object') throw new Error(`${at}.${shape} must be { asset, hash, ... }: a ${shape} is named by asset`);
+  if (typeof g.asset !== 'string' || !g.asset) throw new Error(`${at}.${shape}.asset must be a non-empty string (the id World.load's assets resolve)`);
+  if (typeof g.hash !== 'string' || !ASSET_HASH.test(g.hash)) throw new Error(`${at}.${shape}.hash must be 'sha256:' and 64 lowercase hex digits (sceneAssetHash)`);
+  if (shape === 'mesh') {
+    if (g.doubleSided !== undefined && g.doubleSided !== true) throw new Error(`${at}.mesh.doubleSided is true or absent`);
+    if (g.edgeAngle !== undefined && !(typeof g.edgeAngle === 'number' && g.edgeAngle >= 0 && g.edgeAngle <= 180)) throw new Error(`${at}.mesh.edgeAngle must be degrees from 0 to 180`);
+    if (g.weld !== undefined && !(typeof g.weld === 'number' && g.weld >= 0)) throw new Error(`${at}.mesh.weld must be at least 0`);
+    return;
+  }
+  const side = (n: unknown) => Number.isInteger(n) && (n as number) >= 2 && (n as number) <= 1025;
+  if (!side(g.rows) || !side(g.columns)) throw new Error(`${at}.heightfield.rows and columns must be whole numbers from 2 to 1025`);
+  if (!Array.isArray(g.size) || g.size.length !== 2 || !g.size.every((x) => typeof x === 'number' && x > 0)) throw new Error(`${at}.heightfield.size must be [x, z], each above 0 (metres)`);
+  if (g.precision !== undefined && g.precision !== 'u16' && g.precision !== 'f32') throw new Error(`${at}.heightfield.precision is 'u16', 'f32' or absent`);
 }
 
 /** A ball joint's swing-twist limits: on a ball joint with a stated rest, a nonzero twist axis, a swing axis off it, at least one limit. */

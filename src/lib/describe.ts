@@ -11,10 +11,12 @@
 // removed holds nothing and is left out.
 //
 // Version 4 (STE-3733, 2026-12-04): a body's collision groups, gravity scale, damping and allowSleep false,
-// a joint's torque thresholds and swing-twist limits, and hinge position motors are written, each only when
-// it is not the default, so a World without them describes at the version it did. Axes and rests are
+// a joint's torque thresholds and swing-twist limits, hinge position motors, and gravity off z (a vector;
+// the number when it is [0, 0, g]) are written, each only when it is not the default, so a World without them describes at the version it did. Axes and rests are
 // written as the World stores them after a load (`unit`, `unitAxis`: settled under the World's
 // normalization), so a load does not move them by a bit; a swing-twist joint's swing axis as it was given.
+// Static meshes and heightfields added with an `asset` id are written by asset and hash (`geometrySpec`);
+// without one they are a gap.
 
 import { Target, type Attachment, type DistanceConstraints, type ParticleSet, type PlacedEnd } from './particles.ts';
 import type { Body, Joint, Vec3 } from './world.ts';
@@ -69,6 +71,8 @@ export interface DescribeParts {
   pools: number;
   gravity: Vec3;
   particleContactDistance: number;
+  /** v turned by the unit quaternion q, as addStaticMesh and addHeightfield place their frames. */
+  rotate(q: ArrayLike<number>, v: ArrayLike<number>): Vec3;
 }
 
 const finite = (v: number): number | null => (Number.isFinite(v) ? v : null);
@@ -102,14 +106,88 @@ const unit = (q: ArrayLike<number>): [number, number, number, number] =>
 /** A unit axis as addJoint stores one (`unitVector`: divided by its length), settled. */
 const unitAxis = (v: ArrayLike<number>): Vec3 => settle(vec(v), (r) => { const n = Math.hypot(...r); return r.map((x) => x / n) as Vec3; });
 
+/**
+ * A gravity vector as the World holds one (World.gravity: set as a direction and a size, read back as their
+ * product), settled: loading it gives it back.
+ */
+const settledGravity = (g: Vec3): Vec3 => settle(vec(g), (x) => {
+  const size = Math.hypot(...x);
+  const up = [-x[0] / size, -x[1] / size, -x[2] / size];
+  return [up[0] * -size, up[1] * -size, up[2] * -size] as Vec3;
+});
+
+const bits = new Float64Array(1), word = new BigInt64Array(bits.buffer);
+/** The double after x (towards +∞). */
+function nextUp(x: number): number {
+  if (x === 0) return Number.MIN_VALUE;
+  bits[0] = x;
+  word[0] += x > 0 ? 1n : -1n;
+  return bits[0];
+}
+/**
+ * An x whose sum with c rounds to `sum` exactly, else null: sum − c, else the nearest of the doubles within 8 steps
+ * of it either way, a step the larger of an ulp of sum − c and half an ulp of sum (where c is much larger than x,
+ * the x that work lie many of their own ulps away). Determined by sum and c alone.
+ */
+function preimage(sum: number, c: number): number | null {
+  const x = sum - c;
+  if (x + c === sum) return x;
+  const ulp = (v: number) => nextUp(Math.abs(v)) - Math.abs(v);
+  const step = Math.max(ulp(x), ulp(sum) / 2);
+  for (let k = 1; k <= 8; k++) {
+    for (const y of [x + k * step, x - k * step]) if (y + c === sum) return y;
+  }
+  return null;
+}
+
+/**
+ * A static mesh or heightfield added with an asset id (version 4): its asset and hash, its cook options or grid,
+ * and the pose of its own frame (what addStaticMesh / addHeightfield take: the body's box centre less the
+ * frame's centre offset, turned), chosen so a load places the body where it is. A kinematic mesh is written
+ * at its pose as of the last readback; its velocity is not authored content and is written 0.
+ */
+function geometrySpec(b: Body, parts: DescribeParts): BodySpec3D {
+  const rotation = unit(b.rotation);
+  // The rotation the loader's addStaticMesh / addHeightfield will hold (copyBodyPatch: divided by its length)
+  const n = Math.hypot(...rotation);
+  const held = rotation.map((v) => v / n);
+  const center = parts.rotate(held, b.mesh ? b.mesh.center : b.heightfield!.center);
+  // The frame position the loader turns into the body's, p + center (as addStaticMesh computes it), per axis: one
+  // whose sum is the body's position exactly, so the loaded body is where this one is to the bit; where there is
+  // none (the load's rotation, so its centre offset, can differ by an ulp from the one this body was placed with),
+  // one for the position the load gives, which the load gives again, so the document repeats
+  const position = vec(b.position).map((x, k) => {
+    const c = center[k];
+    return (preimage(x, c) ?? preimage((x - c) + c, c) ?? x - c) + 0;
+  }) as Vec3;
+  const size = vec(b.size);
+  const { id, hash } = b.asset!;
+  const spec: BodySpec3D = {
+    shape: b.shape as 'mesh' | 'heightfield', size, position, rotation, velocity: [0, 0, 0], angularVelocity: [0, 0, 0],
+    mass: 0, inertia: [0, 0, 0], friction: b.friction, radius: Math.hypot(...size) / 2,
+    ...(b.group >>> 0 !== 1 ? { group: b.group >>> 0 } : {}), ...(b.collidesWith >>> 0 !== 0xffffffff ? { collidesWith: b.collidesWith >>> 0 } : {}),
+    ...(!b.allowSleep ? { allowSleep: false as const } : {}),
+  };
+  if (b.mesh) {
+    const o = b.mesh.options;
+    spec.mesh = { asset: id, hash, ...(o.doubleSided ? { doubleSided: true as const } : {}), ...(o.edgeAngle !== undefined ? { edgeAngle: o.edgeAngle } : {}), ...(o.weld !== undefined ? { weld: o.weld } : {}) };
+  } else {
+    const hf = b.heightfield!.heightfield;
+    spec.heightfield = { asset: id, hash, rows: hf.rows, columns: hf.columns, size: [hf.size[0], hf.size[1]], precision: hf.precision };
+  }
+  return spec;
+}
+
 /** @internal The spec of a World's parts, or WorldDescribeError listing every gap. */
 export function describeWorld(parts: DescribeParts, options: DescribeOptions): SceneSpec3D {
   const gaps: DescribeGap[] = [];
   const gap = (at: string, why: string) => gaps.push({ at, why });
 
   // World-wide
+  // Gravity: the number along z when it is [0, 0, g] (versions 1 to 3 keep their documents), else the vector (version 4)
   const [gx, gy, gz] = parts.gravity;
-  if (gx !== 0 || gy !== 0) gap('world', `gravity [${gx}, ${gy}, ${gz}] is not along z (a spec's gravity is along its up axis, z)`);
+  // (+ 0: a zero read back as −0, as zero gravity is, is written as 0, which JSON keeps)
+  const gravity = gx === 0 && gy === 0 ? gz + 0 : settledGravity(parts.gravity).map((g) => g + 0) as Vec3;
   if (parts.sdf) gap('world', 'SDF collisions (a spec names fields by asset; the World loader does not build them)');
   if (parts.pools) gap('world', 'body pools (reserved slots)');
   if (parts.worldJoints) gap('world', `${parts.worldJoints} world joint${parts.worldJoints === 1 ? '' : 's'} (addWorldJoint: a spec's constraints join two bodies)`);
@@ -130,10 +208,13 @@ export function describeWorld(parts: DescribeParts, options: DescribeOptions): S
       continue;
     }
     if (!b.enabled) gap(at, 'is disabled (setEnabled(false))');
-    if (b.shape === 'mesh') gap(at, 'is a static mesh');
-    else if (b.shape === 'heightfield') gap(at, 'is a heightfield');
+    if ((b.shape === 'mesh' || b.shape === 'heightfield') && !b.asset) gap(at, `is a ${b.shape === 'mesh' ? 'static mesh' : 'heightfield'} added without an asset id (the \`asset\` option: a spec names geometry by asset and hash)`);
     else if (b.shape === 'compound') gap(at, 'is a compound');
     if (b.sensor) gap(at, 'is a sensor');
+    if (b.shape === 'mesh' || b.shape === 'heightfield') {
+      if (b.asset) bodies.push(geometrySpec(b, parts));
+      continue;
+    }
     if (b.shape !== 'box' && b.shape !== 'sphere' && b.shape !== 'capsule' && b.shape !== 'hull') continue;
     const { mass, moments } = parts.massOf(b);
     const size = vec(b.size);
@@ -301,7 +382,7 @@ export function describeWorld(parts: DescribeParts, options: DescribeOptions): S
   if (gaps.length) throw new WorldDescribeError(gaps);
 
   const spec: SceneSpec3D = {
-    version: 1, dimension: '3d', name: options.name ?? 'world', seed: options.seed ?? null, up: 'z', gravity: gz,
+    version: 1, dimension: '3d', name: options.name ?? 'world', seed: options.seed ?? null, up: 'z', gravity,
     hulls, bodies, constraints: constraintsMade.map((c) => c.spec),
     ...(particles.length ? { particles } : {}),
     ...(particles.length && !sameRuns ? { particleSets } : {}),

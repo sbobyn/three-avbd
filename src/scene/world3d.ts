@@ -15,11 +15,18 @@
 // joint holds a body to a point, `addWorldJoint`, which a spec does not describe), soft or plastic joints
 // beyond what `addJoint` takes, springs with no stiffness, ignoreCollision (groups are the World's way),
 // and elements the World's `attach` and `addDistanceConstraints` have no form for.
+//
+// Meshes and heightfields (version 4, STE-3733, 2026-12-04) name their geometry by asset id and content hash;
+// the caller hands the geometry over in `assets` (a record, a map or a resolver). Every asset is resolved
+// and checked against its hash before the World is made, and one SceneAssetError lists every missing,
+// mismatched or malformed one. A mesh or heightfield is then `addStaticMesh` / `addHeightfield` with the spec's
+// pose (its own frame's), cook options or grid, and its asset id, so the World describes it again.
 
 import { World, type Body, type Joint, type Quat, type Vec3, type WorldOptions } from '../lib/world.ts';
 import type { HullShape } from '../avbd3d/hull.ts';
 import type { Attachment, DistanceConstraints, DistanceEnd, ParticleSet, Target, TargetGroup } from '../lib/particles.ts';
-import { sceneSpecFromJSON, validateSceneSpec, type BlockRef, type ElementSpec, type SceneSpec, type SceneSpec3D, type TargetSpec } from './spec.ts';
+import { sceneAssetHash, type SceneAsset } from './asset-hash.ts';
+import { gravityVector, sceneSpecFromJSON, validateSceneSpec, type BlockRef, type ElementSpec, type SceneSpec, type SceneSpec3D, type TargetSpec } from './spec.ts';
 
 /** The World options a spec determines: capacities and the collision setting it carries. Add a device or renderer, `dt` and `iterations`. */
 export type SceneWorldOptions = Pick<WorldOptions, 'maxBodies' | 'maxParticles' | 'maxTargets' | 'gravity' | 'particleContactDistance'>;
@@ -63,21 +70,110 @@ export function sceneWorldOptions(spec: SceneSpec3D, headroom = 0): SceneWorldOp
     maxBodies: Math.max(1, spec.bodies.length + headroom),
     ...(particles ? { maxParticles: particles } : {}),
     ...(targets ? { maxTargets: targets } : {}),
-    gravity: [0, 0, spec.gravity],
+    gravity: gravityVector(spec),
     ...(spec.particleContactDistance !== undefined ? { particleContactDistance: spec.particleContactDistance } : {}),
   };
 }
 
-/** What `World.load` and `createSceneWorld` take besides the spec: every World option but those the spec sets (`SceneWorldOptions`), and `headroom`, body slots beyond the spec's. */
-export type SceneLoadOptions = Omit<WorldOptions, keyof SceneWorldOptions> & { headroom?: number };
+/** The assets a spec's meshes and heightfields name, by id: a record, a map, or a resolver (which may return a promise). */
+export type SceneAssets =
+  | Readonly<Record<string, SceneAsset>>
+  | ReadonlyMap<string, SceneAsset>
+  | ((id: string) => SceneAsset | undefined | null | Promise<SceneAsset | undefined | null>);
 
-/** Creates the World a spec needs (`options`: a device or renderer, dt, iterations, ...) and loads the spec into it. */
+/** Assets already in hand, as `loadSceneIntoWorld` takes them (synchronously). */
+export type ResolvedSceneAssets = Readonly<Record<string, SceneAsset>> | ReadonlyMap<string, SceneAsset>;
+
+/** One asset a spec names that cannot be used: the body (`bodies[3]`), the asset id, and why. */
+export interface SceneAssetProblem {
+  at: string;
+  asset: string;
+  why: string;
+}
+
+/** What loading a spec throws when its assets do not resolve or match: every problem, before anything is made. */
+export class SceneAssetError extends Error {
+  readonly problems: readonly SceneAssetProblem[];
+  constructor(problems: readonly SceneAssetProblem[]) {
+    super(`scene spec assets: ${problems.length} asset${problems.length === 1 ? '' : 's'} cannot be used (nothing was made):\n${problems.map((p) => `  - ${p.at} '${p.asset}': ${p.why}`).join('\n')}`);
+    this.name = 'SceneAssetError';
+    this.problems = problems;
+  }
+}
+
+/** What `World.load` and `createSceneWorld` take besides the spec: every World option but those the spec sets (`SceneWorldOptions`), `headroom`, body slots beyond the spec's, and `assets`, the geometry its meshes and heightfields name. */
+export type SceneLoadOptions = Omit<WorldOptions, keyof SceneWorldOptions> & { headroom?: number; assets?: SceneAssets };
+
+const lookup = (assets: ResolvedSceneAssets | undefined, id: string): SceneAsset | undefined =>
+  !assets ? undefined : assets instanceof Map ? assets.get(id) : Object.hasOwn(assets, id) ? (assets as Record<string, SceneAsset>)[id] : undefined;
+
+/**
+ * Every problem with the assets `spec`'s meshes and heightfields name, in body order: an id `assets` does not
+ * hold, an asset of the other type, one that is not a valid asset, a heightfield whose rows and columns are not
+ * the spec's, and an asset whose `sceneAssetHash` is not the spec's hash. Empty when every one can be loaded.
+ */
+export function sceneAssetProblems(spec: SceneSpec3D, assets: ResolvedSceneAssets | undefined, missing = 'is not in the assets (World.load\'s `assets` option)'): SceneAssetProblem[] {
+  const problems: SceneAssetProblem[] = [];
+  const hashes = new Map<SceneAsset, string | Error>();
+  spec.bodies.forEach((b, i) => {
+    if (b.shape !== 'mesh' && b.shape !== 'heightfield') return;
+    const ref = (b.shape === 'mesh' ? b.mesh : b.heightfield)!;
+    const problem = (why: string) => problems.push({ at: `bodies[${i}]`, asset: ref.asset, why });
+    const asset = lookup(assets, ref.asset);
+    if (asset == null) return problem(missing);
+    if (typeof asset !== 'object' || asset.type !== b.shape) return problem(`is ${typeof asset === 'object' && typeof asset.type === 'string' ? `a ${asset.type} asset` : 'not an asset'}; the body is a ${b.shape}`);
+    if (asset.type === 'heightfield' && (asset.rows !== b.heightfield!.rows || asset.columns !== b.heightfield!.columns)) return problem(`has ${asset.rows} rows and ${asset.columns} columns; the spec's heightfield has ${b.heightfield!.rows} and ${b.heightfield!.columns}`);
+    if (!hashes.has(asset)) {
+      try {
+        hashes.set(asset, sceneAssetHash(asset));
+      } catch (error) {
+        hashes.set(asset, error as Error);
+      }
+    }
+    const hash = hashes.get(asset)!;
+    if (hash instanceof Error) return problem(`is not a valid asset (${hash.message.replace(/^sceneAssetHash: /, '')})`);
+    if (hash !== ref.hash) problem(`hashes to ${hash}; the spec names ${ref.hash} (the geometry is not the one the spec was written with)`);
+  });
+  return problems;
+}
+
+/**
+ * The assets `spec` names, resolved through `assets` (a resolver is called once per id, all at once) and
+ * checked (`sceneAssetProblems`; a resolver that throws or rejects is a problem too): a map by id, or a
+ * SceneAssetError listing every problem. A spec with no mesh or heightfield resolves nothing.
+ */
+export async function resolveSceneAssets(spec: SceneSpec3D, assets: SceneAssets | undefined): Promise<Map<string, SceneAsset>> {
+  const ids = [...new Set(spec.bodies.flatMap((b) => (b.shape === 'mesh' ? [b.mesh!.asset] : b.shape === 'heightfield' ? [b.heightfield!.asset] : [])))];
+  const resolved = new Map<string, SceneAsset>();
+  if (!ids.length) return resolved;
+  const failed = new Map<string, string>();
+  if (typeof assets === 'function') {
+    await Promise.all(ids.map(async (id) => {
+      try {
+        const asset = await assets(id);
+        if (asset != null) resolved.set(id, asset);
+      } catch (error) {
+        failed.set(id, `could not be resolved (${(error as Error)?.message ?? String(error)})`);
+      }
+    }));
+  } else for (const id of ids) {
+    const asset = lookup(assets, id);
+    if (asset != null) resolved.set(id, asset);
+  }
+  const problems = sceneAssetProblems(spec, resolved, typeof assets === 'function' ? 'the assets resolver gave nothing for it' : undefined)
+    .map((p) => (failed.has(p.asset) ? { ...p, why: failed.get(p.asset)! } : p));
+  if (problems.length) throw new SceneAssetError(problems);
+  return resolved;
+}
+
+/** Creates the World a spec needs (`options`: a device or renderer, dt, iterations, ...) and loads the spec into it. Its assets are resolved and checked first: a SceneAssetError makes no World. */
 export async function createSceneWorld(spec: SceneSpec3D, options: SceneLoadOptions): Promise<SceneWorld> {
   validateSceneSpec(spec);
-  const { headroom, ...rest } = options;
+  const { headroom, assets, ...rest } = options;
+  const resolved = await resolveSceneAssets(spec, assets);
   const world = await World.create({ ...rest, ...sceneWorldOptions(spec, headroom) });
   try {
-    return loadSceneIntoWorld(world, spec);
+    return loadSceneIntoWorld(world, spec, resolved);
   } catch (error) {
     world.destroy();
     throw error;
@@ -123,7 +219,7 @@ export function worldUnsupported(spec: SceneSpec3D): { at: string; why: string }
   if (spec.materials?.length) return { at: 'materials', why: 'are not supported through the scene spec yet' };
   if (spec.spawns?.length) return { at: 'spawns', why: 'are not supported by the World loader (bodies are added with the World)' };
   for (const [i, b] of spec.bodies.entries()) {
-    if (b.sail) return { at: `bodies[${i}]`, why: 'is a sail; the World loader makes boxes, spheres, capsules and hulls' };
+    if (b.sail) return { at: `bodies[${i}]`, why: 'is a sail; the World loader makes boxes, spheres, capsules, hulls, meshes and heightfields' };
   }
   const hullAt = spec.bodies.findIndex((b) => b.shape === 'hull');
   const capsuleAt = spec.bodies.findIndex((b) => b.shape === 'capsule');
@@ -153,14 +249,17 @@ export function worldUnsupported(spec: SceneSpec3D): { at: string; why: string }
 /**
  * Loads `spec` into `world`, which has the capacities `sceneWorldOptions` names (and no bodies, particles
  * or targets yet: the spec's indices are slots of an empty World). Sets the World's gravity and
- * particleContactDistance from the spec. Throws, naming the entry, for what a World cannot hold (see
- * the top of this file); the World is then partly loaded, so destroy it.
+ * particleContactDistance from the spec. Its meshes' and heightfields' assets come from `assets`, checked
+ * before the World is touched (a SceneAssetError lists every problem). Throws, naming the entry, for what a
+ * World cannot hold (see the top of this file); the World is then partly loaded, so destroy it.
  */
-export function loadSceneIntoWorld(world: World, spec: SceneSpec3D): SceneWorld {
+export function loadSceneIntoWorld(world: World, spec: SceneSpec3D, assets?: ResolvedSceneAssets): SceneWorld {
   validateSceneSpec(spec);
   const unsupported = worldUnsupported(spec);
   if (unsupported) refuse(unsupported.at, unsupported.why);
-  world.gravity = [0, 0, spec.gravity];
+  const problems = sceneAssetProblems(spec, assets);
+  if (problems.length) throw new SceneAssetError(problems);
+  world.gravity = gravityVector(spec);
   if (spec.particleContactDistance !== undefined) world.particleContactDistance = spec.particleContactDistance;
 
   // Each spec hull once, made on first use, in its own principal frame (the body's pose is that frame)
@@ -181,7 +280,19 @@ export function loadSceneIntoWorld(world: World, spec: SceneSpec3D): SceneWorld 
       ...(b.gravityScale !== undefined ? { gravityScale: b.gravityScale } : {}), ...(b.damping ? { damping: { linear: b.damping.linear, angular: b.damping.angular } } : {}),
     };
     const radius = b.size[0] / 2;
-    const body = b.shape === 'capsule' ? world.addCapsule({ ...options, radius, halfLength: b.size[1] / 2 - radius })
+    // A mesh or heightfield: fixed and still (the validator holds it so), placed by its own frame's pose
+    const placed = { position: b.position, rotation: b.rotation, friction: b.friction, ...(b.group !== undefined ? { group: b.group } : {}), ...(b.collidesWith !== undefined ? { collidesWith: b.collidesWith } : {}) };
+    const body = b.shape === 'mesh' ? (({ asset, doubleSided, edgeAngle, weld }) => {
+      const a = lookup(assets, asset) as Extract<SceneAsset, { type: 'mesh' }>;
+      return world.addStaticMesh({ positions: a.positions, ...(a.indices !== undefined ? { indices: a.indices } : {}) }, {
+        ...placed, asset, ...(doubleSided ? { doubleSided } : {}), ...(edgeAngle !== undefined ? { edgeAngle } : {}), ...(weld !== undefined ? { weld } : {}),
+      });
+    })(b.mesh!)
+      : b.shape === 'heightfield' ? (({ asset, rows, columns, size, precision }) => {
+        const a = lookup(assets, asset) as Extract<SceneAsset, { type: 'heightfield' }>;
+        return world.addHeightfield({ ...placed, asset, heights: a.heights, rows, columns, size, ...(a.holes !== undefined ? { holes: a.holes } : {}), ...(precision ? { precision } : {}) });
+      })(b.heightfield!)
+      : b.shape === 'capsule' ? world.addCapsule({ ...options, radius, halfLength: b.size[1] / 2 - radius })
       : b.shape === 'sphere' ? world.addSphere({ ...options, radius })
         : b.shape === 'hull' ? world.addHull({ ...options, shape: hullShape(b.hull!) })
           : world.addBox({ ...options, size: b.size });

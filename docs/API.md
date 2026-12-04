@@ -146,12 +146,19 @@ flowchart TD
   ([`overlap-estimate.ts`](../src/avbd3d/gpu/overlap-estimate.ts)); `adapt` scales the demand an
   upstream overflow hid. The World turns the guard on (`'hold'` adaptive, `'count'` fixed). Since
   STE-3729 (2026-12-04, source `main` at `c207236` plus the `ste-3729-held-step-determinism` branch) an
-  opt-in `'rewind'` (`World.create({ contactOverflowGuard: 'rewind' })`; adaptive storage, not with sleep)
+  opt-in `'rewind'` (`World.create({ contactOverflowGuard: 'rewind' })`; adaptive storage; with sleep
+  since the `ste-3729-rewind-sleep` branch, below)
   holds as `'hold'` does and also gives back the colour state (saved after collision, before the
   colouring that starts from it) and the contact half the held step wrote (last step's half copied over
   it by a second module with one group per parity, one dispatch made indirectly with workgroups the latch
   writes, none unless held; its first thread sets the counts back). Eight bindings in the guard group,
-  five in the rewind group; `'hold'` and `'count'` compile the text they did. Since D1-3 (2026-12-03, STE-3654, [DEFORMABLES_DESIGN](DEFORMABLES_DESIGN.md)
+  five in the rewind group; `'hold'` and `'count'` compile the text they did. Since 2026-12-04 (lead
+  decision, STE-3729, source `main` at `587bd24` plus the `ste-3729-rewind-default` branch) the World's
+  default on adaptive storage without sleep is `'rewind'`; a World with sleep keeps `'hold'` (it takes
+  `'rewind'` when asked for since the `ste-3729-rewind-sleep` branch: the sleep stage's end module then
+  keeps S_FELL through a held step, and its island-edge passes return on one; `'hold'` compiles the text
+  it did), fixed storage `'count'`, and `contactOverflowGuard: 'hold'`
+  makes what the default made before. Since D1-3 (2026-12-03, STE-3654, [DEFORMABLES_DESIGN](DEFORMABLES_DESIGN.md)
   §2) a `GpuSolver3D` built from a reference holding `Particle`s reserves a particle region in
   the body buffer (`maxParticles` slots from `particleBase`, a multiple of 256, at the top of
   `bodyCapacity`; rigid bodies keep `0 .. bodyCount`); its `TopologyStage` compiles a
@@ -1429,14 +1436,23 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
   sizing from added bodies and the one-readback growth still apply, and what is lost is the guarantee
   and the count: an overflowing step is solved with the records that fit, so bodies can sink into or
   pass through each other until a readback grows storage, and `overflowSteps` / `heldSteps` are null.
-  `contactOverflowGuard: 'rewind'` (opt-in, STE-3729, 2026-12-04; adaptive storage, not with sleep):
+  `contactOverflowGuard: 'rewind'` (STE-3729, 2026-12-04: opt-in at `587bd24`, the default on adaptive
+  storage without sleep since the `ste-3729-rewind-default` branch; not with fixed storage; with sleep
+  when asked for since the `ste-3729-rewind-sleep` branch, FINDINGS 2026-12-04 "The rewinding overflow
+  guard with sleep"):
   which records fit an overflowing step depends on thread timing, and a held step leaves the next step
-  its contact half (read as last step's: warm start and reuse) and its colours, so under `true` a run
+  its contact half (read as last step's: warm start and reuse) and its colours, so under `'hold'` a run
   with a held step diverges from another of the same scene from that step on. `'rewind'` gives both
   back: a run repeats bit for bit through held steps (the ccd pour and the compound pile at default
   storage, `tests-gpu/overflow-rewind.gpu.test.ts`), and a held step's contacts no longer carry its
-  incomplete solve's penalties forward. Its readback reports the held step's manifold and contact counts
-  only where no storage upstream overflowed (last step's otherwise) and adapts no colours. FINDINGS
+  incomplete solve's penalties forward (with growth withheld, the pour's largest penalty stays at 2.0e3
+  where `'hold'` ramps it about 7e3 every 10 held steps; the rare run-away that lost hundreds of boxes
+  held 2.6e7). `contactOverflowGuard: 'hold'` is the opt-out (the default with sleep; `true` is the
+  default for the World's storage and sleep). Its readback reports the held step's manifold and contact counts
+  where no storage upstream overflowed, and otherwise bounds that do not depend on thread timing (one
+  manifold a pair at most, at the points a manifold the storage was sized for; since the
+  `ste-3729-rewind-default` branch, where it was last step's counts, which took three readbacks to
+  grow a woken pile), and adapts no colours. FINDINGS
   2026-12-04 "Held steps leave nothing behind"; M4 Max only.
   Geometry Worlds (STE-3699, 2026-12-04, source branch `ste-3699-held-steps` from `main` at `dd337c8`): with a
   static mesh or heightfield, each step first keeps the geometry staging buffer at 1.5 staged manifolds a body slot
@@ -4344,10 +4360,11 @@ const again = await World.load(spec, { device, dt }); // starts afresh where the
   kind made in an interleaved order; GPU: a stepped World read back).
 - **What it refuses**, listing every thing found in one `World.DescribeError` (`gaps`: `{ at, why }`
   each; the message groups them by why, five named and the rest counted), never leaving one out:
-  gravity not along z (the World's default, −y, is refused: a spec's gravity is along z), SDF
+  gravity not along z (the World's default, −y, is refused: a spec's gravity is along z; since STE-3733 a
+  version 4 vector instead), SDF
   collisions, body pools, world joints, bending and aero elements, self-colliding sets; empty slots
-  before a live body and disabled bodies (a spec numbers bodies from 0 with no gap), static meshes,
-  heightfields, compounds, collision groups, sensors, gravity scales, damping, `allowSleep` false,
+  before a live body and disabled bodies (a spec numbers bodies from 0 with no gap), static meshes and
+  heightfields (since STE-3733's third PR, only those added without an `asset` id), compounds, collision groups, sensors, gravity scales, damping, `allowSleep` false,
   standing forces, impulses not yet applied, `moveTo`; `breakTorque`, `yieldTorque`, swing-twist limits,
   position motors, a fixed joint that has yielded; distance constraints that are disabled, have a strain
   limit or damping, or have no particle end. The ranked list for a spec version 4 is in
@@ -4382,6 +4399,7 @@ Source: [`spec.ts`](../src/scene/spec.ts) (`SCENE_SPEC_VERSION_WORLD`, `worldFea
 
 ```
 World options                      spec version 4 field                World.load / describe
+WorldOptions.gravity off z      -> gravity [x, y, z]                 both (the number when [0, 0, g])
 BodyOptions.group, collidesWith -> bodies[].group, collidesWith     both (u32 words: describe writes x >>> 0)
 BodyOptions.gravityScale        -> bodies[].gravityScale             both
 BodyOptions.damping             -> bodies[].damping                  both
@@ -4409,8 +4427,52 @@ HingePositionMotor              -> hinge motor { type: 'position' }  both (refus
   `tests-gpu/world-load-v4.gpu.test.ts`: an 11-body scene with every field, loaded from JSON in a World with
   `sleep`, equals the same World written call by call bit for bit after 720 steps on Dawn (M4 Max); six
   bodies sleep and the capsule with `allowSleep: false` does not.
-- **Not yet:** gravity off the up axis (pending the up-axis decision), static meshes, heightfields and
-  compounds (a geometry-reference design comes first).
+- **Gravity (STE-3733, second PR, 2026-12-04):** `gravity` is a number along `up` (`'z'`) or, in version 4,
+  a vector in world axes; describe writes the number whenever gravity is `[0, 0, g]`, so z-up documents keep
+  their version and hash, and the vector otherwise (the default World's `[0, -9.81, 0]` now describes). The
+  reference, `avbd-gpu-3d` and Rapier take a vector along z as its number and refuse one off z with its value.
+  Tests: `tests/scene-spec-gravity.test.ts` (spec rules, those loaders, five gravities round-tripped on the fake
+  device), `tests-gpu/world-gravity.gpu.test.ts` (a y-up World with the default gravity, written by hand,
+  describes, loads from JSON and describes to the same document, and steps bit for bit as by hand for 240
+  steps on Dawn, M4 Max). Branch `ste-3733-spec-gravity` from `main` at `c36203d`.
+- **Meshes and heightfields by asset (STE-3733, third PR, 2026-12-04):** branch `ste-3733-spec-assets` from
+  `main` at `61aac12`. Additive: no solver call, WGSL, buffer or default result changed; a World that never
+  passes `asset` does no new work. New: [`asset-hash.ts`](../src/scene/asset-hash.ts) (`sceneAssetHash`, a
+  synchronous SHA-256 over the documented layout), `SceneAssets` / `SceneAssetError` / `resolveSceneAssets` /
+  `sceneAssetProblems` in [`world3d.ts`](../src/scene/world3d.ts), `mesh` / `heightfield` bodies in
+  [`spec.ts`](../src/scene/spec.ts), `geometrySpec` in [`describe.ts`](../src/lib/describe.ts), the `asset`
+  option and `Body.asset` in [`world.ts`](../src/lib/world.ts), [`static-mesh.ts`](../src/lib/static-mesh.ts)
+  (`StaticMeshInfo.options`, the cook options as given) and [`heightfield.ts`](../src/lib/heightfield.ts).
+  Root exports: `sceneAssetHash`, `SceneAssetError`, types `SceneAsset`, `MeshAsset`, `HeightfieldAsset`,
+  `SceneAssets`, `SceneAssetProblem`, `MeshSpec`, `HeightfieldSpec`. Format, hash layout and rules:
+  [SCENE_SPEC](SCENE_SPEC.md#meshes-and-heightfields-by-asset-2026-12-04-ste-3733-slice-3).
+
+  ```
+  World.addStaticMesh(geometry, { asset, doubleSided?, edgeAngle?, weld?, position, rotation, ... })
+    <-> bodies[i] { shape: 'mesh', position/rotation (the geometry's own frame), mesh: { asset, hash, cook options } }
+  World.addHeightfield({ asset, heights, rows, columns, size, holes?, precision?, position, rotation, ... })
+    <-> bodies[i] { shape: 'heightfield', heightfield: { asset, hash, rows, columns, size, precision } }
+  World.load(spec, { assets })      assets: Record | Map | (id) => asset | Promise<asset>
+    resolve every id -> check type, grid, sceneAssetHash -> one SceneAssetError listing every problem
+    (nothing made) -> World.create -> addStaticMesh / addHeightfield with the asset id
+  world.describe()                  Body.asset { id, hash } (hashed when added) -> { asset, hash };
+                                    no asset id -> a gap
+  ```
+
+  - **A kinematic mesh** (moved since WC-11) is written at its pose as of the last readback; its velocity is
+    not authored content and is written 0 (the validator refuses a nonzero one).
+  - **Frame pose, exactly:** a spec's mesh or heightfield pose is its own frame's (what `addStaticMesh` takes),
+    and describe chooses it per axis so the loader's sum gives the body's position to the bit; where none does,
+    describe → load → describe still repeats (the body then within an ulp).
+  - **Tests:** `tests/scene-spec-assets.test.ts` (SHA-256 vectors and node:crypto to 300 bytes and 1 MB; the
+    committed `sceneAssetHash` vectors and the layout built with Buffer; spec validation; the reference,
+    `avbd-gpu-3d` and Rapier refusals; describe → load → describe with an offset, turned mesh and heightfield
+    through a record, a Map and a resolver; every asset problem in one error with no buffer made; a resolver
+    called once per id; the no-asset gap; a kinematic mesh; 200 random poses). `tests-gpu/world-load-assets.gpu.test.ts`:
+    a spec written by hand naming a terrain mesh and a heightfield by hash, loaded from JSON, equals the same
+    World written call by call bit for bit after 480 steps on Dawn (M4 Max), with spheres and boxes at rest on
+    both, and describes after stepping to the spec's assets and frames.
+- **Not yet:** compounds (primitive parts inline, hull parts through `hulls[]`: next).
 
 ### Save and restore (L2 slice 1, 2026-12-04, STE-3347)
 

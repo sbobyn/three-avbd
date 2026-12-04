@@ -139,6 +139,9 @@ The exact field names, the 2D and 3D record differences, and how visuals key ont
   `allowSleep: false`; a joint's torque thresholds and swing-twist limits; hinge position motors. Gravity in
   any direction (item 1 of the ranked list) is not in it yet: the up axis appears beyond the gravity vector,
   and that decision is the lead's (FINDINGS, 2026-12-04, STE-3733).
+- 2026-12-04 (STE-3733, gravity): version 4 takes gravity in any direction as a vector in world axes,
+  approved by the lead: `up` stays `'z'`, writers write the number whenever gravity is `[0, 0, g]`, and the
+  loaders whose gravity is a number along z refuse a vector off z by name. The default World (−y) describes.
 - 2026-12-03 (D1-6): the GPU backend runs `targets` too, as kinematic targets at their spec
   poses (`GpuSolverOptions.maxTargets`), each element with a `target` linked to it, so its anchor
   is written on the GPU each step. It still refuses `materials`. A spec's targets stay static: the
@@ -239,6 +242,7 @@ World's bounds, so a valid document does not fail at load on them.
 
 | Entity | Holds (World option) |
 |---|---|
+| `gravity` as `[x, y, z]` | m/s² in world axes (`WorldOptions.gravity`); written only when it is not `[0, 0, g]`, which stays the number along `up` (`'z'`, the axis a number gravity is along). A heightfield's own frame stays y-up whatever gravity is (its `rotation` places it) |
 | `bodies[].group`, `collidesWith` | bitmasks, whole numbers 0 to 2³² − 1; absent: 1 and `0xffffffff` (`BodyOptions.group`, `collidesWith`) |
 | `bodies[].gravityScale` | within [-1000, 1000]; absent: 1 |
 | `bodies[].damping` | `{ linear, angular }`, each within [0, 1000] (1/s); absent: none |
@@ -256,13 +260,66 @@ World's bounds, so a valid document does not fail at load on them.
   document listing which (`worldFeatures`), and a version 4 document that uses none.
 - **Loaders.** The World loader runs all of it; `world.describe()` writes it. `toReference3D`, the
   `avbd-gpu-3d` backend (built from the reference) and the Rapier backend refuse version 4 features,
-  naming them. No 2D spec code changed.
+  naming them. Their gravity is a number along z: a vector along z is taken as that number, and one off z
+  is refused with its value (`gravity [0, -9.81, 0] (off z)`; `worldFeaturesAlongZ`). No 2D spec code
+  changed: a 2D spec's gravity is a number along y, as before.
 - **Round trips.** describe → `World.load` → describe is the same document. Axes and rests are written as a
   load stores them (settled under the World's division by their length: a value that alternates between
   two bit patterns is written as the lesser), and a swing-twist joint's `swingAxisA` is the axis it was
   given (absent when none was), not the frame's y read back, which moves by a bit on every pass. A hinge
   with a position motor that has turned past ±π is refused by describe: a loaded hinge starts within a half
   turn of its angle-0 pose, and its target would be whole turns off.
-- **Not in version 4 yet:** gravity off the up axis (pending the up-axis decision), static meshes,
-  heightfields and compounds (items 3 and 6: geometry by asset reference, design note first), sensors,
-  world joints, and the cloth and particle options describe still refuses.
+- **Gravity, exactly.** describe writes a vector gravity as the World holds it (a direction and a size,
+  read back as their product), settled as axes are, and a zero read back as −0 (zero gravity is) as 0.
+  A World set to zero gravity keeps the previous direction for its aero gusts (STE-3736); the spec writes 0.
+- **Not in version 4 yet:** compounds (item 6), sensors, world joints, and the cloth and particle options
+  describe still refuses.
+
+### Meshes and heightfields by asset (2026-12-04, STE-3733 slice 3)
+
+A static mesh (`World.addStaticMesh`) or heightfield (`World.addHeightfield`) is a body of `shape: 'mesh'` or
+`'heightfield'` in a version 4 document. The document does not hold the triangles or heights: it names them by
+asset id and content hash, and the caller hands the geometry to `World.load`.
+
+| Field | Holds |
+|---|---|
+| `bodies[].shape` | `'mesh'` or `'heightfield'` (a version 4 feature, `bodies[i].shape (mesh)`) |
+| `bodies[].position`, `rotation` | the pose of the geometry's own frame, as `addStaticMesh` / `addHeightfield` take it (not the body's box centre, which `Body.position` reads) |
+| `bodies[].size`, `radius` | the body's box and its half diagonal, for reading only (the loader cooks the geometry again) |
+| `mass`, `inertia`, `velocity`, `angularVelocity` | 0: fixed and still. A kinematic mesh (moved with `set`, `moveTo` or a drive since WC-11) is written at its pose as of the last readback; its velocity is not authored content and is written 0 |
+| `friction`, `group`, `collidesWith`, `allowSleep` | as for any body; no `gravityScale`, `damping`, `hull`, `sail` or `field` |
+| `bodies[].mesh` | `{ asset, hash, doubleSided?: true, edgeAngle?, weld? }`: the cook options given (absent: the World's defaults, false, 5°, 1e-5) |
+| `bodies[].heightfield` | `{ asset, hash, rows, columns, size: [x, z], precision? }`: rows and columns 2 to 1025, as the asset's; `precision` `'u16'` or `'f32'` (absent: the World's choice; describe always states it) |
+
+**The hash** (`sceneAssetHash`, exported from the package root, `src/scene/asset-hash.ts`) is `sha256:` and 64
+lowercase hex digits: SHA-256 (synchronous, no dependency, the same in Node and browsers) of the asset in a fixed
+layout, every count a u32 and every number little-endian:
+
+- mesh `{ type: 'mesh', positions, indices? }`: the bytes of `"three-avbd mesh 1\0"`, the vertex count, the index
+  count (0: no indices, every three vertices a triangle), positions as f64 (x, y, z per vertex), indices as u32;
+- heightfield `{ type: 'heightfield', rows, columns, heights, holes? }`: `"three-avbd heightfield 1\0"`, rows,
+  columns, the hole count (0: no holes, else (rows − 1) × (columns − 1)), heights as f64 row-major, holes as u8
+  (1 a hole, 0 not; any nonzero value is a hole).
+
+Numbers hash as the doubles given, so an f32 array and the same values in a plain array hash alike. Two vectors
+are committed in `tests/scene-spec-assets.test.ts` (one triangle; a 2 × 3 grid with a hole) and checked against
+node:crypto over bytes built from this layout, so a caller writing a spec by hand can check their hasher.
+
+**Loading.** `World.load(spec, { assets })` takes the assets as a record, a `Map` or a resolver
+`(id) => asset | Promise<asset>` (called once per id, all at once). Every asset is resolved and checked before
+any World exists: an id the assets do not hold (a record's own keys only), an asset of the other type, one that
+is not a valid asset, a heightfield whose rows and columns are not the spec's, a resolver that throws or rejects,
+and an asset whose hash is not the spec's are each a problem, and one `SceneAssetError` lists every problem
+(`problems: { at, asset, why }[]`). `loadSceneIntoWorld(world, spec, assets)` checks the same, before it touches
+the World. The loader then calls `addStaticMesh` / `addHeightfield` with the spec's pose, options or grid and
+the asset id. The CPU reference, `avbd-gpu-3d` and Rapier refuse mesh and heightfield bodies, naming them; the
+harness's `avbd-world-3d` backend loads specs without assets, so it refuses them with a SceneAssetError.
+
+**Describing.** `world.describe()` writes a mesh or heightfield added with the `asset` option (the id, and the
+hash of the arrays it was added with, computed when it was added: `Body.asset`); one added without is a gap
+(`is a static mesh added without an asset id`). The frame position is the body's position less its centre
+offset turned, chosen per axis so the loader's sum gives the body's position back to the bit; where no frame
+position does (the World normalizes a given rotation twice, in `addStaticMesh` and again in `add`, so a load can
+place the frame with a rotation an ulp off the one the original was placed with), one the load maps to itself,
+so describe → load → describe is the same document (200 random poses: 195 loaded both bodies bit for bit, the rest
+within an ulp; `tests/scene-spec-assets.test.ts`).
