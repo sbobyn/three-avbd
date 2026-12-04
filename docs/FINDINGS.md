@@ -61,6 +61,20 @@ were discarded, 8 of 11). Bound: within 2% on every scene, stated before measuri
 - `main` moved 17 commits (`425286c` to `98fca7d`) while the pairs ran. They were not re-run on it: the rewrites and
   the scenes timed are the same on both.
 
+Two chaotic GPU tests from `main` failed once each in a gate here, one on each branch, and passed on re-runs. Neither
+bound was edited. The CCD pour (`ccd.gpu.test.ts`, at most 4 of 4,096 lost) failed on the guard's opt-in branch,
+whose defaults are `main`'s. The compound pile (`compounds.gpu.test.ts`, at most 20 of 1,000 above 2 cm/s) failed
+with 24 on this branch. Over 28 alternating runs of each, bodies above 2 cm/s were:
+
+| Branch | Median | Mean | Over 20 | Largest |
+|---|---|---|---|---|
+| Old defaults (`main`'s) | 2 | 3.18 | 0 (one at 20) | 20 |
+| New defaults | 2 | 3.82 | 1 | 35 |
+
+The distributions are indistinguishable (Mann-Whitney z = 0.07), and both have the tail. The pile has no hulls, so
+only the guard could affect it. The CCD pour lost 1-2 per run with the old defaults and 0-4 with the new, over 5
+runs each. Every run stayed within its bound.
+
 Not covered: compound hull parts (STE-3343 WC-10, `main` at `e377947`, merged after measuring) collide in
 `geometryContacts`' own hull narrowphase, which the vertex rows do not rewrite; they keep the clipped-face contacts,
 so an irregular hull part may still lose vertices behind a floor that the same native hull now keeps (not measured).
