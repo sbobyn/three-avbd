@@ -127,6 +127,36 @@ gpuTest('ccd with particleMarginFraction: both variants compile together, and a 
   assert.equal(await device.popErrorScope(), null, 'no validation error');
 });
 
+gpuTest('ccd: a snapshot carries it (in the solver\'s params; the structure fingerprint ignores it) and the restored World continues bit for bit', async (device) => {
+  const build = async (ccd: boolean) => {
+    const world = await wallWorld(device, ccd, 16);
+    const shots = [0, 1, 2].map((k) => addShot(world, (['sphere', 'box', 'capsule'] as Kind[])[k], [3 + k, 2, -1 + k], [-100, 0, 0]));
+    return { world, shots };
+  };
+  const a = await build(true);
+  const b = await build(false);
+  try {
+    for (let s = 0; s < 2; s++) a.world.step();
+    const snapshot = await a.world.save();
+    await b.world.restore(World.decodeSnapshot(World.encodeSnapshot(snapshot)));
+    assert.deepEqual(b.world.ccd, { minSpeed: 2 });
+    for (let s = 0; s < 40; s++) {
+      a.world.step();
+      b.world.step();
+    }
+    await a.world.read();
+    await b.world.read();
+    assert.equal(b.world.solver.hasCcd, true);
+    for (let k = 0; k < 3; k++) {
+      assert.ok(a.shots[k].position[0] > 0, `shot ${k} crossed`);
+      assert.deepEqual([...b.shots[k].position, ...b.shots[k].velocity], [...a.shots[k].position, ...a.shots[k].velocity], `shot ${k}`);
+    }
+  } finally {
+    a.world.destroy();
+    b.world.destroy();
+  }
+});
+
 gpuTest('ccd: bullets at 50-200 m/s stop at a 2 cm wall without passing, stopping short, bouncing or sticking to it', async (device) => {
   const rows: string[] = [];
   const creeping: string[] = [];

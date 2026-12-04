@@ -3554,6 +3554,9 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
   - A step with it above 0 throws, before compiling anything, when `params.alpha > 0.999`, with a collision backend
     (SDF), or with a caller's contacts module.
   - `solver.hasCcd` says whether the variants are compiled.
+  - **Snapshots.** `World.save` carries the setting in the solver's params, and format version 2's structure
+    fingerprint does not include it. A snapshot saved with `ccd` therefore turns it on in the World that restores it,
+    and that World continues bit for bit (`tests-gpu/ccd.gpu.test.ts`).
 - **Grid reach.** A small fixed body in the broadphase grid is found by a walk of the mover's 27 cells plus up to
   `CCD_MAX_REACH` (2) more cells along each axis the sweep moves.
   - A sweep longer than that is capped, and `readCounters().ccdReachCapped` is 1 for that step. The flag is
