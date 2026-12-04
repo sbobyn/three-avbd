@@ -13,7 +13,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
-import { World } from '../src/lib/world.ts';
+import { World, type WorldOptions } from '../src/lib/world.ts';
 import { makeRaycastWGSL } from '../src/avbd3d/gpu/raycast.ts';
 import { makeBroadphaseWGSL } from '../src/avbd3d/gpu/wgsl-collision.ts';
 import { emitStagedWGSL, geometryArgsWGSL, geometryContactsWGSL, makeGeometryContactsWGSL } from '../src/avbd3d/gpu/wgsl-geometry.ts';
@@ -242,9 +242,9 @@ const floor = () => gridMesh(4, 4, 1);
 const field = () => ({ heights: bumpy(9, 9), rows: 9, columns: 9, size: [8, 8] as [number, number] });
 
 /** A World's life with static meshes and no heightfield: meshes added, stepped, cast at, removed and added again. */
-async function meshWorld(storage: number) {
+async function meshWorld(storage: number, extra: Partial<WorldOptions> = {}) {
   const f = fakeDevice(storage);
-  const world = await World.create({ device: f.device, maxBodies: 32, maxParticles: 8 });
+  const world = await World.create({ device: f.device, maxBodies: 32, maxParticles: 8, ...extra });
   world.addBox({ size: [10, 1, 10], position: [0, -0.5, 0], fixed: true });
   world.addSphere({ radius: 0.2, position: [0, 1, 0] });
   const mesh = world.addStaticMesh(floor(), { position: [0, 0.01, 0] })!;
@@ -275,11 +275,25 @@ const MAIN_MESH_FINGERPRINTS: Record<number, [string, number]> = {
   9: ['7a65d73ec78c24ac78b63dd34643cb5db2a518f91347ba35a8ed04faecfb5fb0', 2585],
 };
 
+/**
+ * 2026-12-04, lead-authorised: update guard and hull vertex contacts on by default, STE-3702. MAIN_MESH_FINGERPRINTS
+ * are now those of the update guard's and hull vertex contacts' opt-outs (OPT_OUT, asserted to reproduce them
+ * exactly); these are the default World's, whose solve and particle modules hold the guard's lines.
+ */
+const OPT_OUT = { stability: { updateGuard: false }, hullVertexContacts: false };
+const DEFAULT_MESH_FINGERPRINTS: Record<number, [string, number]> = {
+  8: ['54833106d50a8535c02c93ad16b1ec3b4ae3974c1ff03830083d1bde81193c9f', 2585],
+  9: ['037f27940199f471e16a0224c5b135e3e3c060115568361e898945845f692c78', 2585],
+};
+
 test('a World with static meshes and no heightfield makes, writes, compiles and dispatches what origin/main did (case 11)', async () => {
   for (const storage of [8, 9]) {
-    const { log } = await meshWorld(storage);
-    assert.deepEqual((await meshWorld(storage)).log, log, 'deterministic');
+    const { log } = await meshWorld(storage, OPT_OUT);
+    assert.deepEqual((await meshWorld(storage, OPT_OUT)).log, log, 'deterministic');
     assert.deepEqual([sha(log.join('\n')), log.length], MAIN_MESH_FINGERPRINTS[storage], `${storage} storage buffers`);
+    const plain = (await meshWorld(storage)).log;
+    assert.deepEqual((await meshWorld(storage)).log, plain, 'default: deterministic');
+    assert.deepEqual([sha(plain.join('\n')), plain.length], DEFAULT_MESH_FINGERPRINTS[storage], `${storage} storage buffers, default`);
   }
 });
 

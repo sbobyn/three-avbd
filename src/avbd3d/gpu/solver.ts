@@ -15,7 +15,7 @@
 
 import { makeArgsWGSL, ARGS_WORDS, BIG, C_CLASHES, C_CONTACTS, C_PREV_CONTACTS, C_NUM_COLORS, C_OVERFLOW, C_PAIRS, COLOR_WG, COUNTER_WORDS, IA_COLOR, MAX_COLORS, NO_COLOR, T_NONE, WORKGROUP_SIZE } from '../../core/gpu-layout.ts';
 import { checkWorldAnchorPolicy, checkWorldAnchorCoordinates, worldAnchorFloor, type WorldAnchorPolicy, type WorldAnchorMaterial } from './world-anchor-policy.ts';
-import { C_PREV_MANIFOLDS, WORLD_ANCHOR_INERTIAL_HARD } from './layout.ts';
+import { C_PREV_MANIFOLDS, HULL_VERTEX_CONTACTS, WORLD_ANCHOR_INERTIAL_HARD } from './layout.ts';
 import type { BodyField } from './layout.ts';
 import { type GpuCounters, PHASES, type StepProfile } from '../../core/gpu-layout.ts';
 import { makeTopologyWGSL, PARTICLE_BUCKET_WGSL } from '../../core/wgsl-topology.ts';
@@ -692,17 +692,20 @@ export interface GpuSolverOptions {
   /**
    * Contact-stability variants of the built-in solve module (STE-3702, ./wgsl-stability.ts, docs/API.md "Update
    * guard"). `updateGuard`: a body whose primal update is not finite, moves it more than layout.ts MAX_ITERATION_MOVE
-   * or leaves a rotation that is not unit is put back to its previous iterate; its default is layout.ts
-   * BODY_UPDATE_GUARD (false). `trustRegion` and `contactPenaltyMass`: opt-in, see SolveStability (docs/API.md
-   * "Trust region"). Absent (or false), the solve modules are exactly the default's. Not with a custom solve module.
+   * or leaves a rotation that is not unit is put back to its previous iterate (and likewise a body's step prediction
+   * and a particle's update, STE-3703); its default is layout.ts BODY_UPDATE_GUARD, on since 2026-12-04 (STE-3702),
+   * and `{ updateGuard: false }` compiles the solve and particle modules of before. `trustRegion` and
+   * `contactPenaltyMass`: opt-in, see SolveStability (docs/API.md "Trust region"). With a custom solve module only
+   * when absent (then nothing applies).
    */
   stability?: SolveStability;
   /**
-   * Opt-in, default false (STE-3702, ./wgsl-hull-vertices.ts, docs/API.md "Hulls"): a hull's face contact also
+   * Default layout.ts HULL_VERTEX_CONTACTS, on since 2026-12-04 (STE-3702, ./wgsl-hull-vertices.ts, docs/API.md
+   * "Hulls"); absent with a custom contacts module, off. A hull's face contact also
    * keeps the incident shape's vertices behind the reference face that are not on the one incident face it clips
    * (an irregular hull's lowest vertices need not share a face: 2 mm or 3 cm into a box floor, a 20-point hull lost
-   * such vertices in 167 of 400 poses, and slow irregular hulls sank through the floor of a mixed pour). Absent or
-   * false, every contacts module is exactly the default's. Not with a custom contacts module.
+   * such vertices in 167 of 400 poses, and slow irregular hulls sank through the floor of a mixed pour). False: every
+   * contacts module is exactly the one of before. True is refused with a custom contacts module.
    */
   hullVertexContacts?: boolean;
   /**
@@ -1320,7 +1323,8 @@ export class GpuSolver3D {
     if (this.stability && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: stability needs the built-in solve shaders');
     if (options.hullVertexContacts !== undefined && typeof options.hullVertexContacts !== 'boolean') throw new Error('GpuSolver3D: hullVertexContacts must be boolean');
     if (options.hullVertexContacts && options.shaders?.contacts !== undefined) throw new Error('GpuSolver3D: hullVertexContacts needs the built-in contact shaders');
-    this.hullVertexContacts = options.hullVertexContacts ?? false;
+    // layout.ts HULL_VERTEX_CONTACTS' default applies to the built-in contacts modules; a custom one refuses only an explicit option
+    this.hullVertexContacts = options.hullVertexContacts ?? (options.shaders?.contacts === undefined && HULL_VERTEX_CONTACTS);
     this.particleMarginFraction = checkParticleMarginFraction(options.particleMarginFraction, 'GpuSolver3D');
     if (this.particleMarginFraction !== undefined && options.shaders?.contacts !== undefined) throw new Error('GpuSolver3D: particleMarginFraction needs the built-in contact shaders');
     this.distance = options.distanceElements ? 'rigid' : distanceCode(ref);

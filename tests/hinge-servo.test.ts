@@ -19,6 +19,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { servoSolveWGSL } from '../src/avbd3d/gpu/wgsl-hinge-servo.ts';
 import { solveBodyAuxWGSL, solveWGSLFor } from '../src/avbd3d/gpu/wgsl-solve.ts';
+import { stabilityWGSL } from '../src/avbd3d/gpu/wgsl-stability.ts';
 import { Rigid } from '../src/avbd3d/ref/body.ts';
 import { Hinge } from '../src/avbd3d/ref/hinge.ts';
 import { Solver } from '../src/avbd3d/ref/solver.ts';
@@ -148,9 +149,9 @@ const modules = (log: string[]): string[] => log.filter((l) => l.startsWith('mod
 const layouts = (log: string[]): string[] => log.filter((l) => l.startsWith('layout '));
 
 /** A World with two hinges, the second with `motor`, stepped; then the first's motor set to `later`, stepped. */
-async function scenario(motor: HingeMotor | undefined, later: HingeMotor | null) {
+async function scenario(motor: HingeMotor | undefined, later: HingeMotor | null, extra: object = {}) {
   const f = fakeDevice();
-  const world = await World.create({ device: f.device, maxBodies: 8 });
+  const world = await World.create({ device: f.device, maxBodies: 8, ...extra });
   const a = world.addBox({ size: [1, 1, 1], position: [0, 0, 0], fixed: true })!;
   const b = world.addBox({ size: [1, 1, 1], position: [1, 0, 0] })!;
   const c = world.addBox({ size: [1, 1, 1], position: [2, 0, 0] })!;
@@ -173,21 +174,27 @@ test('servo (host): the position-motor rows are a variant, compiled only with th
   for (const distance of ['none', 'particles', 'rigid'] as const) for (const sensorProof of [false, true]) for (const swingTwist of [false, true]) servoSolveWGSL(solveWGSLFor(distance, true, sensorProof, swingTwist));
   assert.throws(() => servoSolveWGSL(solveBodyAuxWGSL), /hinge servo/);
 
-  const control = await scenario(undefined, { type: 'velocity', speed: 2, maxTorque: 3 });
-  const built = await scenario({ type: 'position', targetAngle: 0.3, maxTorque: 5 }, null);
-  const later = await scenario(undefined, { type: 'position', targetAngle: 0.3, maxTorque: 5, stiffness: 100, damping: 1 });
-  // Velocity motors only: no servo code at all
-  assert.ok(modules([...control.before, ...control.after]).every((m) => !m.includes('fn servoRow')));
-  // A position motor at the build: the hinge module comes servoed, once; setMotor later compiles nothing
-  assert.deepEqual(modules(built.before).filter((m) => m.includes('fn servoRow')), [servo]);
-  assert.deepEqual(modules(built.after), []);
-  // The first position motor set later: the servoed module, once, at that setMotor
-  assert.deepEqual(modules(later.before).filter((m) => m.includes('fn servoRow')), []);
-  assert.deepEqual(modules(later.after).filter((m) => m.includes('fn servoRow')), [servo]);
-  // No buffer, layout or binding added: the bind group layouts are the control's, 8 storage buffers at most
-  assert.deepEqual(layouts(built.before), layouts(control.before));
-  for (const l of layouts(built.before)) assert.ok((l.match(/"storage"|"read-only-storage"/g) ?? []).length <= 8, l);
-  assert.deepEqual(built.before.filter((l) => l.startsWith('buf ')), control.before.filter((l) => l.startsWith('buf ')));
+  // 2026-12-04, lead-authorised: update guard and hull vertex contacts on by default, STE-3702.
+  // With the guard's opt-out the module texts this test asserted before; by default the servoed module's guarded variant
+  for (const optOut of [true, false]) {
+    const extra = optOut ? { stability: { updateGuard: false }, hullVertexContacts: false } : {};
+    const expected = optOut ? servo : stabilityWGSL(servo, { updateGuard: true });
+    const control = await scenario(undefined, { type: 'velocity', speed: 2, maxTorque: 3 }, extra);
+    const built = await scenario({ type: 'position', targetAngle: 0.3, maxTorque: 5 }, null, extra);
+    const later = await scenario(undefined, { type: 'position', targetAngle: 0.3, maxTorque: 5, stiffness: 100, damping: 1 }, extra);
+    // Velocity motors only: no servo code at all
+    assert.ok(modules([...control.before, ...control.after]).every((m) => !m.includes('fn servoRow')));
+    // A position motor at the build: the hinge module comes servoed, once; setMotor later compiles nothing
+    assert.deepEqual(modules(built.before).filter((m) => m.includes('fn servoRow')), [expected]);
+    assert.deepEqual(modules(built.after), []);
+    // The first position motor set later: the servoed module, once, at that setMotor
+    assert.deepEqual(modules(later.before).filter((m) => m.includes('fn servoRow')), []);
+    assert.deepEqual(modules(later.after).filter((m) => m.includes('fn servoRow')), [expected]);
+    // No buffer, layout or binding added: the bind group layouts are the control's, 8 storage buffers at most
+    assert.deepEqual(layouts(built.before), layouts(control.before));
+    for (const l of layouts(built.before)) assert.ok((l.match(/"storage"|"read-only-storage"/g) ?? []).length <= 8, l);
+    assert.deepEqual(built.before.filter((l) => l.startsWith('buf ')), control.before.filter((l) => l.startsWith('buf ')));
+  }
 });
 
 test('servo (host): what a position motor refuses', async () => {

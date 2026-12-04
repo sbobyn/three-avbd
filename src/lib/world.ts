@@ -169,16 +169,19 @@ export interface WorldOptions {
   /**
    * Contact-stability variants of the solve (GpuSolverOptions.stability, docs/API.md "Update guard"; STE-3702).
    * `updateGuard: true`: a body whose solver update is not finite, moves it more than 1 km in one iteration or leaves
-   * its rotation degenerate is put back where it was, so a launched body cannot turn the World's buffers non-finite.
+   * its rotation degenerate is put back where it was (a body's step prediction and a particle's update likewise), so a
+   * launched body cannot turn the World's buffers non-finite. On by default since 2026-12-04 (STE-3702, layout.ts
+   * BODY_UPDATE_GUARD); `updateGuard: false` compiles exactly what the World did before.
    * `trustRegion: { rotation, translation }`: each solver iteration turns a body at most `rotation` rad and moves it
    * at most `translation` times its bounding radius, which stops light, sharp bodies being launched from a crowd
    * (0.25 and 0.25 measured; docs/API.md "Trust region"). `contactPenaltyMass`: contact penalties capped at that many
-   * times the lighter body's mass over dt² (measured, not recommended). Absent: the default (layout.ts BODY_UPDATE_GUARD, off), and the World compiles exactly what it did. Measured on an
-   * M4 Max only.
+   * times the lighter body's mass over dt² (measured, not recommended). Absent: the default (the update guard alone).
+   * Measured on an M4 Max only.
    */
   stability?: { updateGuard?: boolean; trustRegion?: { rotation: number; translation: number }; contactPenaltyMass?: number };
   /**
-   * Opt-in, default false (STE-3702; absent or false: the World compiles exactly what it did). A hull's face contact
+   * On by default since 2026-12-04 (STE-3702, layout.ts HULL_VERTEX_CONTACTS; false: the World compiles exactly what
+   * it did before). A hull's face contact
    * also keeps the other shape's vertices behind the face that the one clipped incident face leaves out, so an
    * irregular hull (one whose lowest vertices do not share a face) rests on all of them instead of sinking. Hulls
    * against boxes and hulls; not meshes or heightfields. Measured on an M4 Max only; docs/API.md "Hulls".
@@ -1579,7 +1582,7 @@ export class World {
       ...(options.bodyFrameInertia ? { bodyFrameInertia: true } : {}),
       ...(options.positionPrecision ? { positionPrecision: options.positionPrecision } : {}),
       ...(options.stability ? { stability: options.stability } : {}),
-      ...(options.hullVertexContacts ? { hullVertexContacts: true } : {}),
+      ...(options.hullVertexContacts !== undefined ? { hullVertexContacts: options.hullVertexContacts } : {}),
       ...(options.particleMarginFraction !== undefined ? { particleMarginFraction: options.particleMarginFraction } : {}),
       ...(sleep ? { sleep } : {}),
     });

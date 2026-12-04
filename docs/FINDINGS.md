@@ -38,6 +38,121 @@ and a probe on the same rig, on Dawn (`apple · metal-3`), M4 Max. Nothing here 
   With 500 kg the 1 m joint broke at 0.94 of its `breakTorque`, and so would a `breakForce` joint:
   this is convergence, not units. The test uses equal 1 kg masses to measure the units alone.
   It bears on the collapse building, whose joints break in the first second at 10 iterations.
+## 2026-12-04 — Update guard and hull vertex contacts on by default (STE-3702)
+
+Source: branch `ste-3702-default-guard-hull-vertices` from `ste-3703-guard-warm-start-and-particles` (`main` at
+`98fca7d` merged in). M4 Max, Dawn/Metal only; nothing measured on the M1 or GTX 1080. Lead-authorised on three
+conditions stated before measuring: (a) no behavioural bound fails (bar the showcase single-trajectory test, if its
+count-based version passes); (b) ms/step within 2% on every scene; (c) every failing seeded-step comparison fails
+only because the shader text or contact set changed as intended. All three held, so `layout.ts` `BODY_UPDATE_GUARD`
+and the new `HULL_VERTEX_CONTACTS` are true. **This changes default behaviour for hull bodies**: a default World's
+irregular hulls rest on their lowest vertices instead of sinking (FINDINGS 2026-12-04 "Hull face contacts drop
+vertices"). The trust region stays opt-in (capsule ragdolls settle slower with it).
+
+**What fails with both on, on the merged tree** (forced through the defaults before re-recording):
+
+| Category | Count | Which |
+|---|---|---|
+| Module-text pins and fingerprints | 35 CPU, and 1 after merging `878ff6b` | aero, bending, body-frame-inertia-variant, box-witness-variant ×2, capsule-variant, cloth-strain-limit, cloth-tethers, gpu-particles, heightfield, islands, mesh-variant, particle-collision ×3, position-precision-variant (precision-only diff), rayleigh-damping, self-collision, sensor-preparation ×2, sleeping-gpu-host ×3, speculative-variant ×2, strain-limit ×3, world-hinge, world-particles ×2, world-swing-twist ×4; then hinge-servo (#230's servo module text) |
+| Default-off assertions | 6 CPU | stability-variant ×4, position-precision-variant (stability composes), hull-vertices-variant (off) |
+| Seeded-step comparisons | 1 GPU, after merging `e377947` | compound-hulls: a one-hull-part compound against its native hull twin, contact for contact (2 against 3 at step 13 on the floor): the native hull gained a vertex row, the part's narrowphase has none. Its twin is now made with `hullVertexContacts: false`, and the file passes 5 of 5. Every GPU-versus-reference single step passes |
+| Behavioural bounds | none | every GPU test passes, the showcase single-trajectory test included |
+
+Each module-text failure is the guard's lines in the solve and particle modules, or the vertex rows in the hull
+contacts modules: every re-recorded default log whose length is pinned has the opt-out's length, and the
+text-composition tests assert the default's modules equal `stabilityWGSL`, `stabilityParticlesWGSL` or
+`hullVertexContactsWGSL` of the opt-out's.
+
+**How it was re-recorded.** No fixture was regenerated and no bound edited. Every pin keeps its old value, now
+asserted for the opt-out `{ stability: { updateGuard: false }, hullVertexContacts: false }` (reproduced exactly); the
+default's value is pinned beside it with the comment "2026-12-04, lead-authorised: update guard and hull vertex
+contacts on by default, STE-3702". The default-off assertions are rewritten as default-on, with the opt-out asserted
+to give the old text. `src/avbd3d/ref/` is untouched: the reference has no guard and no hull narrowphase (it collides
+a hull as its bounding box). GPU-versus-reference comparisons stay like for like because the guard's default form
+reads its writes back, so where it never fires the solve's arithmetic and trajectory are the old default's bit for
+bit (hashed: the scale showcase with `finishBody`'s guard, STE-3702; a pinned cloth with a box with all three
+guards, STE-3703); and the vertex rows apply only to the hull
+narrowphase, which the reference comparisons never compare (hull behaviour is checked against exact geometry,
+`tests-gpu/hull-vertices.gpu.test.ts`). `scripts/contact-stability.ts` passes `hullVertexContacts` from its
+`--hull-vertices` flag, so it stays off there unless flagged, and its results stay comparable with earlier runs.
+
+**Cost** (ms/step, medians of 3 quiet pairs, before = `main` at `425286c` plus the guard's opt-in work (STE-3703),
+after = the same with both defaults on; each run gated on no other GPU job from any session; runs that overlapped one
+were discarded, 8 of 11). Bound: within 2% on every scene, stated before measuring.
+
+| Scene | Before | After | Change | Per pair |
+|---|---|---|---|---|
+| Showcase pile 1k | 0.883 | 0.887 | +0.4% | +1.0 / +0.4 / +0.4% |
+| Showcase pile 10k | 1.260 | 1.276 | +1.3% | +1.7 / +4.0 / +1.3% |
+| Showcase pile 100k | 6.795 | 6.826 | +0.5% | +0.6 / +3.7 / +0.1% |
+| Wall smash 2k | 2.447 | 2.450 | +0.1% | +1.7 / −1.4 / +3.7% |
+| Ragdoll pile 200 | 1.667 | 1.690 | +1.4% | +1.7 / +1.2 / +1.5% |
+| Cape crowd 64 (host posing included) | 2.993 | 2.905 | −2.9% | −3.2 / −2.4 / −1.2% |
+| Hull pour 4k (tetrahedra and 20-point hulls) | 3.303 | 2.332 | −29% | −0.5 / −29.5 / −29.4% |
+
+- The hull pour's change is the contact set, not cost: hull vertex contacts change which contacts form, and its
+  runs are bimodal.
+- Single pairs vary by up to 4%. An earlier single pass, under load, put the cape crowd at +7%; quiet pairs did not
+  repeat it.
+- `main` moved 17 commits (`425286c` to `98fca7d`) while the pairs ran. They were not re-run on it: the rewrites and
+  the scenes timed are the same on both.
+
+Two chaotic GPU tests from `main` failed once each in a gate here, one on each branch, and passed on re-runs. Neither
+bound was edited. The CCD pour (`ccd.gpu.test.ts`, at most 4 of 4,096 lost) failed on the guard's opt-in branch,
+whose defaults are `main`'s. The compound pile (`compounds.gpu.test.ts`, at most 20 of 1,000 above 2 cm/s) failed
+with 24 on this branch. Over 28 alternating runs of each, bodies above 2 cm/s were:
+
+| Branch | Median | Mean | Over 20 | Largest |
+|---|---|---|---|---|
+| Old defaults (`main`'s) | 2 | 3.18 | 0 (one at 20) | 20 |
+| New defaults | 2 | 3.82 | 1 | 35 |
+
+The distributions are indistinguishable (Mann-Whitney z = 0.07), and both have the tail. The pile has no hulls, so
+only the guard could affect it. The CCD pour lost 1-2 per run with the old defaults and 0-4 with the new, over 5
+runs each. Every run stayed within its bound.
+
+Not covered: compound hull parts (STE-3343 WC-10, `main` at `e377947`, merged after measuring) collide in
+`geometryContacts`' own hull narrowphase, which the vertex rows do not rewrite; they keep the clipped-face contacts,
+so an irregular hull part may still lose vertices behind a floor that the same native hull now keeps (not measured).
+
+## 2026-12-04 — The update guard covers the step's prediction and the particle primal (STE-3703)
+
+Source: `main` at `425286c` plus `ste-3703-guard-warm-start-and-particles`. M4 Max, Dawn/Metal; other sessions shared
+the GPU at times (no timings here). Still opt-in: `stability.updateGuard`, default `BODY_UPDATE_GUARD` false; every
+default module is byte-identical (the CPU fingerprint pins pass unchanged).
+
+**What was not covered.** The guard (STE-3702) checked `finishBody`'s write only. Two gaps (STE-3703):
+- `warmStartBodies` predicts from the stored velocity with no check. A box set moving at 1e30 m/s is predicted 1.7e28 m
+  away, with its inertial target there too, so the primal's update from there is small and `finishBody`'s check alone
+  would pass it. Without the guard the box is at 1.0e30 m after 60 steps (measured).
+- The particle primal (`finishParticle`) writes its update unchecked. A chain of four particles whose first has
+  mass 1e38 kg (finite in f32, but m/dt² overflows) is NaN in every particle after one step.
+
+**The change.** With `updateGuard`:
+- `warmStartBodies` reads its writes back (the inertial target and the warm-started pose against the step-start pose,
+  by `saneUpdate`) and, when either is not sane, puts the body back: pose and inertial target at the step-start pose,
+  so the step's velocity is the solve's. With position precision (x̃ − x⁻ in `vel.xyz`, lo in `inertialPos.xyz`) the
+  same test reads those fields and the put-back sets x̃ = x⁻ with lo at its start.
+- `finishParticle` reads its write back and puts the particle back to its previous iterate (`stabilityParticlesWGSL`,
+  applied last in the solve stage's particle module); with position precision it tests before writing, as
+  `finishBody` does.
+
+**Measured** (`tests-gpu/update-guard.gpu.test.ts`; bounds set after a probe of these numbers):
+
+| Case | Guard off | Guard on |
+|---|---|---|
+| a box at 1e30 m/s in a row of four, 60 steps | at 1.0e30 m | at -0.2500 m (where it started), 0 m/s; the other three unmoved |
+| a particle chain with a 1e38 kg end | NaN after one step | finite; the heavy end put back each iteration (it stays at its start) |
+| a pinned cloth and a box, 120 steps, never firing | | hashes equal to off at all four samples |
+
+**Cloth and aero bounds with the guard on.** The 16 particle, cloth, aero, bending, damping, strain-limit, flag and
+garment GPU test files run with `BODY_UPDATE_GUARD` forced true (temporary, reverted): 83 of 83 pass, as with it off,
+and every logged value is identical to the off run except the timing columns.
+
+**Not bit-identical with position precision.** An aero cloth with a box in wind (compensated, as aero turns on)
+differs from the default by 3.2e-4 m after 2 s with the guard on, and by the same with this change's two rewrites
+disabled: it comes from `finishBody`'s precision form, which tests before writing (STE-3702 measured 4.0e-9 m on a
+pile; a flapping cloth amplifies it). The suites' aero values above did not move.
 
 ## 2026-12-04 — Hinge position motors: a hard servo reaches a target in about 5 steps with under 1 % overshoot once its penalty floor counts the moment about the hinge; capped, it gives exactly its cap (STE-3338)
 
@@ -1453,6 +1568,7 @@ meeting a compound still collide as the contacts module collides them (the refer
 steps (the first attempt), adaptive storage never learned of the overflow, staged manifolds were dropped every step
 and the pile blew apart (998 bodies moving, up to 10 m/s): a World holding many compounds must read back, as every
 adaptive World must; slice 4's page reads each frame. ms/step at 1k and 10k compounds are slice 4's.
+
 ## 2026-12-04 — A ball through a mesh wall: the trust region bounds the move and the turn separately; count-based chaotic bounds (STE-3702)
 
 What was run: static-mesh case 4's pour (4,096 spheres of 0.1 m into a room of 10,800 triangles, seed 29, read every

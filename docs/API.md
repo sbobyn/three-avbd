@@ -237,12 +237,15 @@ flowchart TD
   solver or World that never sets it compiles, makes, writes and dispatches what it did (fake-device
   fingerprints against `main` at `caf203c`, taken again at `2027347` when it was merged in,
   `tests/speculative-variant.test.ts`). Since STE-3702 (2026-12-04, source branch `ste-3702-hull-contact` from
-  `main` at `b46c55f`, measured at `3d64f44`) opt-in `hullVertexContacts` (`GpuSolverOptions`, `WorldOptions`; default false) makes
+  `main` at `b46c55f`, measured at `3d64f44`) `hullVertexContacts` (`GpuSolverOptions`, `WorldOptions`; opt-in until
+  2026-12-04, then on by default: `layout.ts` `HULL_VERTEX_CONTACTS`, lead-authorised, source branch
+  `ste-3702-default-guard-hull-vertices` from `main` at `98fca7d` plus `ste-3703-guard-warm-start-and-particles`) makes
   `CollisionStage3D.contactsCode` pass every contacts module that holds the hull narrowphase (plain, native-sensor,
   witness, particle and capsule compositions) through `hullVertexContactsWGSL`
   ([`wgsl-hull-vertices.ts`](../src/avbd3d/gpu/wgsl-hull-vertices.ts)), which extends `hullFaceContact`'s kept
-  points in place; nothing else changes, and a solver or World without it compiles what it did (the contacts
-  modules' hashes pinned in `tests/box-witness-variant.test.ts`; `tests/hull-vertices-variant.test.ts`).
+  points in place; nothing else changes, and a solver or World with `hullVertexContacts: false` compiles what it did
+  before (the contacts modules' hashes pinned in `tests/box-witness-variant.test.ts`;
+  `tests/hull-vertices-variant.test.ts`). Absent with a custom contacts module, it is off (true is refused there).
   Since STE-3343 WC-12 (2026-12-04, source branch `ste-3343-wc12-speculative` from `main` at `66b31bb`, merged with
   `bff294c`) a solver's first step with `params.ccdMinSpeed > 0` makes `CollisionStage3D.useCcd` remake the broadphase
   and every contacts kernel (and the witness narrowphase if on) through `ccdBroadphaseWGSL` and `ccdContactsWGSL`
@@ -301,11 +304,14 @@ flowchart TD
   `ste-3701-bending-precision` branch (2026-12-04, source `main` at `f7a7491`) a solver with bending elements
   takes `'compensated'` unless `'f32'` is given: `enableBending` (and `enableAero`, through it) passes it to the
   recompile it already does, so a World without bending or aero compiles exactly what it did.
-  Since STE-3702 (2026-12-04, source `main` at `2e6641e` plus the `ste-3702-light-bodies-and-friction-1-nonfinite` branch) an opt-in
+  Since STE-3702 (2026-12-04, source `main` at `2e6641e` plus the `ste-3702-light-bodies-and-friction-1-nonfinite` branch)
   `stability.updateGuard` compiles every solve module (last, after the position-precision rewrite) through
-  [`wgsl-stability.ts`](../src/avbd3d/gpu/wgsl-stability.ts), a fourth text rewrite of named lines in `finishBody`;
-  its default is `layout.ts` `BODY_UPDATE_GUARD` (off). Without it every module, write, layout and dispatch is
-  unchanged ([Update guard](#update-guard-opt-in--2026-12-04-ste-3702)). The same rewrite (source: the
+  [`wgsl-stability.ts`](../src/avbd3d/gpu/wgsl-stability.ts), a fourth text rewrite of named lines in `finishBody`
+  and `warmStartBodies`, and the particle primal through `stabilityParticlesWGSL` (STE-3703); its default is
+  `layout.ts` `BODY_UPDATE_GUARD`, on since 2026-12-04 (lead-authorised; source branch
+  `ste-3702-default-guard-hull-vertices` from `main` at `98fca7d` plus `ste-3703-guard-warm-start-and-particles`).
+  With `updateGuard: false` every module, write, layout and dispatch is what it was before
+  ([Update guard](#update-guard-on-by-default--2026-12-04-ste-3702)). The same rewrite (source: the
   `ste-3702-light-bodies-and-friction-2-launch` branch, 2026-12-04) holds the opt-in `stability.trustRegion` (more lines
   after `finishBody`'s update) and `stability.contactPenaltyMass` (`dualManifold`'s ramp capped per pair); neither adds
   a buffer or binding ([Trust region](#trust-region-and-contact-penalty-cap-opt-in--2026-12-04-ste-3702)).
@@ -1501,7 +1507,7 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
   m/s at dt 1/120 (the WC-6 first-run pour through World: 87-178 lost; the 4,096-body pour seeded from the reference
   lost 0-1, an earlier version of this note quoted that one), and no default does (FINDINGS
   2026-12-04 "Friction anisotropy and deep-contact recovery"). Such a pour could also turn the World's buffers non-finite;
-  `stability.updateGuard` (opt-in) prevents that ([Update guard](#update-guard-opt-in--2026-12-04-ste-3702)), and
+  `stability.updateGuard` (on by default since 2026-12-04) prevents that ([Update guard](#update-guard-on-by-default--2026-12-04-ste-3702)), and
   `stability.trustRegion` (opt-in) stops the launches: 0-1 lost of the tetrahedra at dt 1/60
   ([Trust region](#trust-region-and-contact-penalty-cap-opt-in--2026-12-04-ste-3702)). `world.solver.params.alpha` (default 0.99, the share
   of a step's starting penetration left uncorrected) at 0.95 recovers a box that lands 2-3 cm deep within 1 s
@@ -1524,9 +1530,10 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
   or a dynamic slab: the reference's 0.8747 m. It also fails ten GPU settling tests (the chair pile, the tilted
   cylinder and the stairs ragdolls among them), so it stays off; false gives the shader text and traces of before.
   See FINDINGS 2026-12-04 "Friction under massPenalty".
-- **Hull vertex contacts** (`hullVertexContacts`, 2026-12-04, STE-3702; `WorldOptions` and `GpuSolverOptions`,
-  default false). A hull's face contact clips one face of the other shape (the most anti-parallel of those holding
-  its deepest vertex) and keeps the clipped points behind the reference face. An irregular hull's lowest vertices
+- **Hull vertex contacts** (`hullVertexContacts`, 2026-12-04, STE-3702; `WorldOptions` and `GpuSolverOptions`;
+  on by default since 2026-12-04, lead-authorised, `hullVertexContacts: false` to opt out). A hull's face contact
+  clips one face of the other shape (the most anti-parallel of those holding its deepest vertex) and keeps the
+  clipped points behind the reference face. An irregular hull's lowest vertices
   need not share a face, so the rest are dropped: a 20-point hull 2 mm or 3 cm into a box floor lost vertices in
   167 of 400 poses, up to 3.0 cm deep, and in a pour of 4,096 boxes and hulls at dt 1/60, 48-76 slow irregular
   hulls sank through the floor per seed. With the option, the other vertices behind the reference face and inside
@@ -1534,10 +1541,11 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
   seeds. Tetrahedra, octahedra, prisms and box-shaped hulls already find every vertex. Launches from crowds (a
   separate property) stay chaotic either way; with the trust region (`stability: { trustRegion }`) as well, 0-1
   bodies of 4,096 were lost per seed, against 13-15 sinking with the trust region alone. Hulls against boxes, spheres
-  and hulls only: hull-triangle contacts (meshes, heightfields) are WC-6's code and unchanged. Off until a
-  default change is authorised (it re-records the hull settling tests listed in FINDINGS 2026-12-04 "Hull face
-  contacts drop vertices"). Measured on an M4 Max only. The CPU reference collides a hull as its bounding box, so
-  it is no oracle here; `tests-gpu/hull-vertices.gpu.test.ts` checks exact geometry.
+  and hulls only: hull-triangle contacts (meshes, heightfields) are WC-6's code and unchanged, and so are compound hull
+  parts (WC-10, `geometryContacts`' own hull narrowphase, which the variant does not rewrite). **This changed the
+  default behaviour of hull bodies** on 2026-12-04: a default World's hulls rest on their lowest vertices instead of
+  sinking (FINDINGS 2026-12-04 "Update guard and hull vertex contacts on by default"). Measured on an M4 Max only.
+  The CPU reference collides a hull as its bounding box, so it is no oracle here; `tests-gpu/hull-vertices.gpu.test.ts` checks exact geometry.
 - **Experimental box witness** (`world.solver.params.deepestBoxWitness`, default `false`):
   protects the deepest fresh box-face contact from retained sticking-anchor replacement.
   Built-in contact shaders only; does not add contacts or change the reference solver.
@@ -1865,12 +1873,18 @@ dispatches. On bending sheets it is more: 20% to 25% of the solve phase, which i
 particles and lost in dispatch overhead at 2.5k and 10k (FINDINGS "Bending Worlds default to compensated
 positions"). Not measured on the M1 or GTX 1080.
 
-### Update guard (opt-in) — 2026-12-04, STE-3702
+### Update guard (on by default) — 2026-12-04, STE-3702
 
 ```ts
-const world = await World.create({ device, maxBodies, stability: { updateGuard: true } });
-// on the solver: new GpuSolver3D(device, ref, { stability: { updateGuard: true } })
+const world = await World.create({ device, maxBodies }); // the guard is on
+// the shader text of before: World.create({ ..., stability: { updateGuard: false } })
+// on the solver: new GpuSolver3D(device, ref, { stability: { updateGuard: false } })
 ```
+
+On by default since 2026-12-04 (lead-authorised, STE-3702; source branch `ste-3702-default-guard-hull-vertices`
+from `main` at `98fca7d` plus `ste-3703-guard-warm-start-and-particles`): `layout.ts` `BODY_UPDATE_GUARD` is true,
+so `stability` absent or `{}` is `{ updateGuard: true }`. It was opt-in until then; what follows describes the
+guard itself.
 
 Source: `main` at `2e6641e` plus the `ste-3702-light-bodies-and-friction-1-nonfinite` branch; measured on an M4 Max (Dawn/Metal) only.
 GPU buffers must never hold a non-finite value, but a launched light body could put one there. In a pour of 0.1 m
@@ -1887,14 +1901,24 @@ default's trajectory bit for bit (the scale showcase, hashed every 30 steps). A 
 not: Metal compiled the solve differently, and two chaotic GPU tests changed outcome. With position precision the
 update goes partly into `inertialPos`, so there the guard tests before writing.
 
-Not covered: the particle primal (`finishParticle`), and `warmStartBodies` (a user-set angular velocity above about
-1e21 rad/s overflows the same way there). Nothing is counted. No counter fits: the solve module binds `counters`
+The step's prediction and the particle primal (2026-12-04, STE-3703; `main` at `425286c` plus
+`ste-3703-guard-warm-start-and-particles`). `warmStartBodies` reads its writes back too: when the predicted move or
+turn (the inertial target, or the warm-started pose) is not sane by the same test, the body starts the step where
+it ended the last, with that pose as its target, so its velocity is then the solve's. A box set moving at 1e30 m/s
+stays where it was instead of running to 1e30 m. `finishParticle` puts a particle back as `finishBody` does: a chain
+whose heavy end's m/dt² overflows f32 stays finite instead of going NaN in one step. Both take the guard's
+position-precision form (tested before writing) in compensated or displacement Worlds. A pinned cloth where the guard
+never fires runs the default's trajectory bit for bit; with position precision (aero or bending Worlds) no guard form
+is bit-identical (an aero cloth in wind: 3.2e-4 m after 2 s, from `finishBody`'s precision form alone). Nothing is
+counted. No counter fits: the solve module binds `counters`
 read-only, and a new binding would take the primal past eight storage buffers. Not with a custom solve module
-(refused). Absent (or `{}`, or `updateGuard: false`), every module is the default's
+(refused); absent with one, nothing applies. With `updateGuard: false`, every module is the one of before
 (`tests/stability-variant.test.ts`); behaviour is in `tests-gpu/update-guard.gpu.test.ts`.
 
-Making it the default (`BODY_UPDATE_GUARD = true`) changes the text of every default solve module, so 28 CPU tests
-that pin module text fail and would be re-recorded (FINDINGS lists them); all 626 GPU tests pass with it on.
+Making it the default changed the text of every default solve and particle module. The CPU tests that pin module
+text keep their old values for the opt-out (`{ stability: { updateGuard: false }, hullVertexContacts: false }`,
+asserted to reproduce them exactly) and pin the default's beside them, dated; no GPU test's outcome changed
+(FINDINGS 2026-12-04 "Update guard and hull vertex contacts on by default").
 
 ### Trust region and contact penalty cap (opt-in) — 2026-12-04, STE-3702
 
