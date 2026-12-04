@@ -4,13 +4,17 @@
 // (GpuSolverOptions.maxTargets), puts applyTargets at the front of SolveStage3D.prePasses and
 // moveTargetAnchors just after warmStartJoints, and checks the items linked; the buffers are the
 // storage's (./solver-storage.ts). Pins (LINK_PARTICLE, 2026-12-03, D2-2): a pinned particle moved
-// onto the target's pose as a driven body is (docs/SKELETON_COUPLING_DESIGN.md §5.1).
+// onto the target's pose as a driven body is (docs/SKELETON_COUPLING_DESIGN.md §5.1). Skinned
+// links (LINK_SKINNED_PIN, LINK_SKINNED_ANCHOR, 2026-12-03, D2-3, §5.2): a pin or a world anchor on
+// the linear blend of up to four targets, a head record and its influence records in one run; the
+// module's skinned variant is compiled when the first one is linked, so a solver without one makes
+// and compiles what it did.
 
 import { WORKGROUP_SIZE } from '../../core/gpu-layout.ts';
-import { LINK_ATTACHMENT, LINK_BODY, LINK_PARTICLE, TARGET_FLOATS, TARGET_LINK_WORDS, TARGET_TELEPORT, TARGET_VALID, TG_POS, TG_PREV_POS, TG_PREV_ROT, TG_ROT, TL_IDS, TL_LOCAL, TL_LOCAL_ROT } from './layout.ts';
+import { LINK_ATTACHMENT, LINK_BODY, LINK_INFLUENCE, LINK_PARTICLE, LINK_SKINNED_ANCHOR, LINK_SKINNED_PIN, SKIN_INFLUENCES, TARGET_FLOATS, TARGET_LINK_WORDS, TARGET_TELEPORT, TARGET_VALID, TG_POS, TG_PREV_POS, TG_PREV_ROT, TG_ROT, TL_IDS, TL_LOCAL, TL_LOCAL_ROT } from './layout.ts';
 import type { PrePass } from './solve-stage.ts';
 import type { SolverStorage3D } from './solver-storage.ts';
-import { targetsWGSL } from './wgsl-targets.ts';
+import { makeTargetsWGSL, targetsWGSL } from './wgsl-targets.ts';
 
 /**
  * What a link drives: a world anchor (joint slot), a fixed rigid body (body slot) held at a pose
@@ -23,6 +27,13 @@ export type TargetItem = { joint: number } | { body: number } | { particle: numb
 export interface TargetOffset {
   position?: ArrayLike<number>;
   rotation?: ArrayLike<number>;
+}
+
+/** One target of a skinned link (linkSkin): its weight, and the point in its frame (`position`, default its origin). */
+export interface SkinInfluence {
+  target: number;
+  weight: number;
+  position?: ArrayLike<number>;
 }
 
 const key = (item: TargetItem): string => ('joint' in item ? `j${item.joint}` : 'body' in item ? `b${item.body}` : `p${item.particle}`);
@@ -52,9 +63,12 @@ export class TargetStage3D {
   private readonly records: Float32Array<ArrayBuffer>;
   private links: Float32Array<ArrayBuffer>;
   private linkIds: Int32Array<ArrayBuffer>;
-  /** Link record of each linked item (key), and the records dispatched (one past the highest in use). */
-  private readonly byItem = new Map<string, number>();
+  /** First link record of each linked item (key) and how many records it has (1, or a skinned link's head and influences), and the records dispatched (one past the highest in use). */
+  private readonly byItem = new Map<string, { at: number; records: number }>();
   private linkTop = 0;
+  /** The pipelines' layout, and whether they run the skinned variant (made with the first skinned link). */
+  private readonly pipelineLayout: GPUPipelineLayout;
+  private skinned = false;
 
   private readonly device: GPUDevice;
   private readonly storage: SolverStorage3D;
@@ -72,6 +86,7 @@ export class TargetStage3D {
       entries: (['uniform', W, W, R, R] as GPUBufferBindingType[]).map((type, binding) => ({ binding, visibility: GPUShaderStage.COMPUTE, buffer: { type } })),
     });
     const layout = device.createPipelineLayout({ bindGroupLayouts: [this.layout, passLayout] });
+    this.pipelineLayout = layout;
     const module = device.createShaderModule({ code: targetsWGSL });
     this.records = new Float32Array(storage.targetCapacity * TARGET_FLOATS);
     this.links = new Float32Array(storage.targetLinkCapacity * TARGET_LINK_WORDS);
@@ -141,46 +156,119 @@ export class TargetStage3D {
 
   /** Link `target` to the item (checked by the solver), growing the link storage (and binding it) if it is full. */
   link(target: number, item: TargetItem, offset: TargetOffset = {}): void {
-    if (!(Number.isInteger(target) && target >= 0 && target < this.storage.targetCapacity)) throw new RangeError(`linkTarget: no target ${target} (maxTargets ${this.storage.targetCapacity})`);
+    this.checkTarget(target, 'linkTarget');
     if (this.byItem.has(key(item))) throw new Error(`linkTarget: ${itemName(item)} is already linked to a target`);
     const body = 'body' in item;
     const position = vector(offset.position, 3, 'linkTarget: an offset position', [0, 0, 0]);
     const rotation = unit(vector(offset.rotation, 4, 'linkTarget: an offset rotation', [0, 0, 0, 1]), 'linkTarget');
     if (!body && offset.rotation !== undefined) throw new Error(`linkTarget: ${'joint' in item ? 'an attachment' : 'a pin'} follows a point; it takes no rotation`);
-    let l = 0;
-    while (l < this.linkTop && this.linkIds[l * TARGET_LINK_WORDS + TL_IDS] !== 0) l++;
+    const [kind, slot] = 'joint' in item ? [LINK_ATTACHMENT, item.joint] : 'body' in item ? [LINK_BODY, item.body] : [LINK_PARTICLE, this.particleBase + item.particle];
+    const { at: o, grew } = this.place(item, 1);
+    this.linkIds.set([kind, target, slot, 0], o + TL_IDS);
+    this.links.set([...position, 0], o + TL_LOCAL);
+    this.links.set(rotation, o + TL_LOCAL_ROT);
+    this.upload(o, 1, grew);
+  }
+
+  /**
+   * A skinned link (2026-12-03, D2-3): a world anchor (`{ joint }`) or a pin (`{ particle }`) on
+   * Σ wᵢ Tᵢ(positionᵢ) over 1 to SKIN_INFLUENCES targets, the weights normalised here (each
+   * finite and at least 0, their sum above 0; influences of weight 0 are left out). A head record
+   * and one influence record per two influences, in one run of free records (grown as linkTarget's,
+   * one upload); the first switches the passes to the module's skinned variant. Checked here, before
+   * anything changes; the item is checked by the solver.
+   */
+  linkSkin(item: { joint: number } | { particle: number }, influences: ArrayLike<SkinInfluence>): void {
+    const what = 'linkSkin';
+    if (influences == null || typeof influences.length !== 'number' || influences.length < 1 || influences.length > SKIN_INFLUENCES) throw new RangeError(`${what}: 1 to ${SKIN_INFLUENCES} influences`);
+    if (this.byItem.has(key(item))) throw new Error(`${what}: ${itemName(item)} is already linked to a target`);
+    const given = Array.from(influences, (inf, k) => {
+      if (inf === null || typeof inf !== 'object') throw new TypeError(`${what}: influence ${k} is { target, weight, position? }`);
+      this.checkTarget(inf.target, what);
+      if (!(typeof inf.weight === 'number' && inf.weight >= 0 && Number.isFinite(Math.fround(inf.weight)))) throw new RangeError(`${what}: influence ${k}'s weight is a finite number at least 0, not ${inf.weight}`);
+      return { target: inf.target, weight: inf.weight, position: vector(inf.position, 3, `${what}: influence ${k}'s position`, [0, 0, 0]) };
+    });
+    const sum = given.reduce((a, inf) => a + inf.weight, 0);
+    if (!(sum > 0)) throw new RangeError(`${what}: the weights sum to 0`);
+    const used = given.filter((inf) => inf.weight > 0);
+    const n = used.length;
+    const records = 1 + Math.ceil(n / 2);
+    const { at: o, grew } = this.place(item, records);
+    const [kind, slot] = 'joint' in item ? [LINK_SKINNED_ANCHOR, item.joint] : [LINK_SKINNED_PIN, this.particleBase + item.particle];
+    this.links.fill(0, o, o + records * TARGET_LINK_WORDS);
+    this.linkIds.set([kind, o / TARGET_LINK_WORDS + 1, slot, n], o + TL_IDS);
+    for (let r = 1; r < records; r++) {
+      const at = o + r * TARGET_LINK_WORDS;
+      const [a, b] = [used[2 * r - 2], used[2 * r - 1]];
+      this.linkIds.set([LINK_INFLUENCE, a.target, b?.target ?? 0, 0], at + TL_IDS);
+      this.links.set([...a.position, a.weight / sum], at + TL_LOCAL);
+      if (b) this.links.set([...b.position, b.weight / sum], at + TL_LOCAL_ROT);
+    }
+    this.useSkinned();
+    this.upload(o, records, grew);
+  }
+
+  /** Free the item's link records (a skinned link's influences too); false if it had none. */
+  unlink(item: TargetItem): boolean {
+    const span = this.byItem.get(key(item));
+    if (span === undefined) return false;
+    this.byItem.delete(key(item));
+    const o = span.at * TARGET_LINK_WORDS;
+    const words = span.records * TARGET_LINK_WORDS;
+    this.links.fill(0, o, o + words);
+    while (this.linkTop > 0 && this.linkIds[(this.linkTop - 1) * TARGET_LINK_WORDS + TL_IDS] === 0) this.linkTop--;
+    this.device.queue.writeBuffer(this.storage.targetLinkBuffer!, o * 4, this.links, o, words);
+    return true;
+  }
+
+  private checkTarget(target: number, what: string): void {
+    if (!(Number.isInteger(target) && target >= 0 && target < this.storage.targetCapacity)) throw new RangeError(`${what}: no target ${target} (maxTargets ${this.storage.targetCapacity})`);
+  }
+
+  /**
+   * The first run of `records` free records (freed ones first, then the tail), taken for the item:
+   * its first word. The link storage is doubled (and its host copy carried over) until the run fits.
+   */
+  private place(item: TargetItem, records: number): { at: number; grew: boolean } {
+    let l = -1;
+    for (let i = 0, run = 0; i < this.linkTop && l < 0; i++) {
+      run = this.linkIds[i * TARGET_LINK_WORDS + TL_IDS] === 0 ? run + 1 : 0;
+      if (run === records) l = i - records + 1;
+    }
+    if (l < 0) {
+      // The free records at the top, and the tail above them
+      l = this.linkTop;
+      while (l > 0 && this.linkIds[(l - 1) * TARGET_LINK_WORDS + TL_IDS] === 0) l--;
+    }
     let grew = false;
-    if (l >= this.storage.targetLinkCapacity) {
-      const links = new Float32Array(Math.max(2 * this.storage.targetLinkCapacity, 1) * TARGET_LINK_WORDS);
+    if (l + records > this.storage.targetLinkCapacity) {
+      let capacity = this.storage.targetLinkCapacity;
+      while (capacity < l + records) capacity = Math.max(2 * capacity, 1);
+      const links = new Float32Array(capacity * TARGET_LINK_WORDS);
       links.set(this.links);
-      this.storage.allocateTargetLinks(links.length / TARGET_LINK_WORDS);
+      this.storage.allocateTargetLinks(capacity);
       this.links = links;
       this.linkIds = new Int32Array(links.buffer);
       grew = true;
     }
-    const o = l * TARGET_LINK_WORDS;
-    const [kind, slot] = 'joint' in item ? [LINK_ATTACHMENT, item.joint] : 'body' in item ? [LINK_BODY, item.body] : [LINK_PARTICLE, this.particleBase + item.particle];
-    this.linkIds.set([kind, target, slot, 0], o + TL_IDS);
-    this.links.set([...position, 0], o + TL_LOCAL);
-    this.links.set(rotation, o + TL_LOCAL_ROT);
-    this.byItem.set(key(item), l);
-    this.linkTop = Math.max(this.linkTop, l + 1);
-    // A new buffer takes every record, and a group over it; else this record
+    this.byItem.set(key(item), { at: l, records });
+    this.linkTop = Math.max(this.linkTop, l + records);
+    return { at: l * TARGET_LINK_WORDS, grew };
+  }
+
+  /** A new buffer takes every record, and a group over it; else the records written. */
+  private upload(o: number, records: number, grew: boolean): void {
     if (grew) {
       this.device.queue.writeBuffer(this.storage.targetLinkBuffer!, 0, this.links);
       this.bind();
-    } else this.device.queue.writeBuffer(this.storage.targetLinkBuffer!, o * 4, this.links, o, TARGET_LINK_WORDS);
+    } else this.device.queue.writeBuffer(this.storage.targetLinkBuffer!, o * 4, this.links, o, records * TARGET_LINK_WORDS);
   }
 
-  /** Free the item's link record; false if it had none. */
-  unlink(item: TargetItem): boolean {
-    const l = this.byItem.get(key(item));
-    if (l === undefined) return false;
-    this.byItem.delete(key(item));
-    const o = l * TARGET_LINK_WORDS;
-    this.links.fill(0, o, o + TARGET_LINK_WORDS);
-    while (this.linkTop > 0 && this.linkIds[(this.linkTop - 1) * TARGET_LINK_WORDS + TL_IDS] === 0) this.linkTop--;
-    this.device.queue.writeBuffer(this.storage.targetLinkBuffer!, o * 4, this.links, o, TARGET_LINK_WORDS);
-    return true;
+  /** The passes' pipelines over the skinned variant of the module, once (the group and layout stay). */
+  private useSkinned(): void {
+    if (this.skinned) return;
+    const module = this.device.createShaderModule({ code: makeTargetsWGSL(true) });
+    for (const p of this.prePasses) p.pipeline = this.device.createComputePipeline({ label: p.label, layout: this.pipelineLayout, compute: { module, entryPoint: p.label } });
+    this.skinned = true;
   }
 }

@@ -38,7 +38,7 @@ import { IGNORE_SLOT, NoCollideTable } from './no-collide.ts';
 import { type FixedStoragePlan, hullVec4s as hullSize, StorageCapacityError } from './storage-budget.ts';
 import { bodyBytes, BUFFER_DESCRIPTOR_VERSION, type SolverBuffers3D } from './buffer-descriptor.ts';
 import { SolverStorage3D } from './solver-storage.ts';
-import { itemName, TargetStage3D, type TargetItem, type TargetOffset } from './targets.ts';
+import { itemName, TargetStage3D, type SkinInfluence, type TargetItem, type TargetOffset } from './targets.ts';
 import { STANDARD_SENSOR_BIT } from './sensor-preparation.ts';
 
 export { PHASES, type StepProfile };
@@ -2113,25 +2113,46 @@ ${particleArgs}    ` }),
    */
   linkTarget(target: number, item: TargetItem, offset?: TargetOffset): void {
     const targets = this.targetStage('linkTarget');
-    if ('joint' in item) {
-      const j = item.joint;
-      if (!(Number.isInteger(j) && j >= 0 && j < this.jointCount)) throw new RangeError(`linkTarget: no joint slot ${j}`);
-      const [type, a] = [this.info[j * 4], this.info[j * 4 + 1]];
-      if ((type !== T_JOINT && type !== T_DISTANCE) || a !== -1) throw new Error(`linkTarget: joint slot ${j} is not a world joint or world-point distance element (an anchor in the world)`);
-    } else if ('body' in item) {
-      const b = item.body;
-      if (!(Number.isInteger(b) && b >= 0 && b < this.bodyCount)) throw new RangeError(`linkTarget: no rigid body slot ${b} (a particle is linked as { particle }, its region slot)`);
-      if (this.bodies[b].dynamic) throw new Error(`linkTarget: body ${b} moves under forces; a target drives a fixed body`);
-    } else if ('particle' in item) {
-      const k = item.particle;
-      if (!(Number.isInteger(k) && k >= 0 && k < this.particleCount && this.particleInfo[k] && this.lifecycle[this.particleBase + k] !== BODY_DISABLED)) throw new RangeError(`linkTarget: no particle in region slot ${k}`);
-      if (this.particleInfo[k].mass > 0) throw new Error(`linkTarget: particle ${k} has mass; a target drives a pinned particle (setParticleMass(${k}, 0) first)`);
-    } else throw new TypeError('linkTarget: the item is { joint } or { body }, or { particle }');
+    this.checkLinkItem(item, 'linkTarget');
     targets.link(target, item, offset);
   }
 
   /**
-   * Stop driving an item. A body or pinned particle stops where the last step left it (its
+   * Drive an item from a skin (2026-12-03, D2-3, docs/SKELETON_COUPLING_DESIGN.md §5.2), until
+   * unlinkTarget: the linear blend Σ wᵢ Tᵢ(positionᵢ) of 1 to 4 targets, each interpolated
+   * across the frame's steps before blending (its frame's pose when teleported). `{ joint }`: a
+   * world anchor, as linkTarget's, moved to the blend; `{ particle }`: a pin (mass 0), as
+   * linkTarget's, landing exactly on the blend at the end of every step, set there at rest when
+   * any of its targets teleported. Weights: finite, at least 0, normalised here (a sum of 0
+   * throws); influences of weight 0 are left out. A body is not skinned. An item has one link.
+   */
+  linkSkin(item: { joint: number } | { particle: number }, influences: ArrayLike<SkinInfluence>): void {
+    const targets = this.targetStage('linkSkin');
+    if (item !== null && typeof item === 'object' && 'body' in item) throw new TypeError('linkSkin: the item is { joint } or { particle } (a body follows one target: linkTarget)');
+    this.checkLinkItem(item, 'linkSkin');
+    targets.linkSkin(item, influences);
+  }
+
+  /** linkTarget's and linkSkin's checks of the item (a world anchor, a fixed body, a pinned particle). */
+  private checkLinkItem(item: TargetItem, what: string): void {
+    if ('joint' in item) {
+      const j = item.joint;
+      if (!(Number.isInteger(j) && j >= 0 && j < this.jointCount)) throw new RangeError(`${what}: no joint slot ${j}`);
+      const [type, a] = [this.info[j * 4], this.info[j * 4 + 1]];
+      if ((type !== T_JOINT && type !== T_DISTANCE) || a !== -1) throw new Error(`${what}: joint slot ${j} is not a world joint or world-point distance element (an anchor in the world)`);
+    } else if ('body' in item) {
+      const b = item.body;
+      if (!(Number.isInteger(b) && b >= 0 && b < this.bodyCount)) throw new RangeError(`${what}: no rigid body slot ${b} (a particle is linked as { particle }, its region slot)`);
+      if (this.bodies[b].dynamic) throw new Error(`${what}: body ${b} moves under forces; a target drives a fixed body`);
+    } else if ('particle' in item) {
+      const k = item.particle;
+      if (!(Number.isInteger(k) && k >= 0 && k < this.particleCount && this.particleInfo[k] && this.lifecycle[this.particleBase + k] !== BODY_DISABLED)) throw new RangeError(`${what}: no particle in region slot ${k}`);
+      if (this.particleInfo[k].mass > 0) throw new Error(`${what}: particle ${k} has mass; a target drives a pinned particle (setParticleMass(${k}, 0) first)`);
+    } else throw new TypeError(`${what}: the item is { joint } or { body }, or { particle }`);
+  }
+
+  /**
+   * Stop driving an item (linked by linkTarget or linkSkin). A body or pinned particle stops where the last step left it (its
    * velocity is zeroed; a particle given its mass back then starts from rest). Throws if it has no
    * target.
    */

@@ -13,7 +13,7 @@ export { sphere, hull } from '../avbd3d/shapes.ts';
 export { convexHull, hullFromTriangles, MAX_HULL_VERTICES, type HullShape } from '../avbd3d/hull.ts';
 export type { GpuStepOptions, GpuParams3D, GpuSolverOptions, GpuCounters3D, GpuContact, JointSpec } from '../avbd3d/gpu/solver.ts';
 // What GpuSolver3D.linkTarget drives, and where in the target's frame
-export type { TargetItem, TargetOffset } from '../avbd3d/gpu/targets.ts';
+export type { TargetItem, TargetOffset, SkinInfluence } from '../avbd3d/gpu/targets.ts';
 // A joint record read back (GpuSolver3D.readJoints) decoded: the forces it carries, whether it
 // broke, the rest it holds and how far it has bent
 export { decodeJoint, type JointState } from '../avbd3d/gpu/joints.ts';
@@ -48,8 +48,10 @@ export {
   J_DIST_PENALTY, J_DIST_STIFFNESS, J_DIST_LAMBDA, J_DIST_C0, J_DIST_REST,
   // Kinematic target records (buffers().targets, written by GpuSolver3D.writeTargets or a pass of
   // your own): TARGET_FLOATS strides the buffer, these are field offsets and the flag values
-  // (layout.ts TARGET_FLOATS); the link kinds GpuSolver3D.linkTarget makes
+  // (layout.ts TARGET_FLOATS); the link kinds GpuSolver3D.linkTarget makes, and (2026-12-03, D2-3)
+  // linkSkin's head and influence kinds and its most influences
   TARGET_FLOATS, TG_PREV_POS, TG_PREV_ROT, TG_POS, TG_ROT, TARGET_VALID, TARGET_TELEPORT, LINK_ATTACHMENT, LINK_BODY, LINK_PARTICLE,
+  LINK_SKINNED_PIN, LINK_SKINNED_ANCHOR, LINK_INFLUENCE, SKIN_INFLUENCES,
 } from '../avbd3d/gpu/layout.ts';
 // The contact and manifold records and the solver counters a GpuSolver3D reads back
 // (readContactList and readCounters decode them; these are for reading the raw buffers in your
