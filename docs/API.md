@@ -106,6 +106,8 @@ flowchart TD
   row of [`buffer-descriptor.ts`](../src/avbd3d/gpu/buffer-descriptor.ts) (label, record fields,
   one size formula, usage, ping-pong, growth, stage access, stability), and both the solver's
   allocations and [`storage-budget.ts`](../src/avbd3d/gpu/storage-budget.ts) size from it.
+  `WorldOptions.storage` (typed there) reaches the solver as its `fixed` plan or, with adaptive `perBody`
+  (opt-in, STE-3699, 2026-12-04), as its starting `capacity` (per body slot × slots), which `World` computes.
   `GpuSolver3D.buffers()` (PR 2) hands out the live stable buffers with a `generation`; the
   table, records, flag and key bits and the live-view type are exported from `advanced`. Since
   PR 3 (2026-12-03) the solver holds a [`SolverStorage3D`](../src/avbd3d/gpu/solver-storage.ts)
@@ -1242,6 +1244,23 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
   the 1,024-manifold staging buffer still covers them; such Worlds allocate exactly as before); 4,096 bodies: 1.69
   MiB of staging; 64,000: 26.4 MiB. Worlds without geometry do none of this. Measured: [FINDINGS](FINDINGS.md)
   "Held steps in geometry Worlds".
+  Worlds without geometry (STE-3699, 2026-12-04, source branch `ste-3699-contact-presize` from `main` at `c4c4528`):
+  storage starts at max(4,096 pairs, 4 a slot), max(4,096 manifolds, 1 a slot) and max(8,192 contacts, 4 a slot),
+  and grows only from readbacks. A pour that spreads over a second outgrows manifolds first (the scale showcase's
+  settled pile needs 2.7 a body, 2.9 pairs and 3.8 contacts), so it is held for two growth rounds: 321 and 317 of the
+  first 600 steps at 10,000 and 100,000 bodies in a loop yielding every 100 steps, 173 and 230 in one yielding every
+  step without waiting for the GPU, 4 and 2 in one awaiting the GPU each step. Opt-in
+  `storage: { growth: 'adaptive', perBody: { pairs?, manifolds?, contacts? } }` starts each count at that many a body
+  slot (`maxBodies`, plus `maxParticles`) where that is more than the above (World passes it as the solver's
+  `capacity`; manifolds are capped at the pairs). It is a starting size only: `adapt` still grows storage past it, and
+  absent, the World allocates and runs exactly as before. The scale showcase page uses `{ manifolds: 4, contacts: 6 }`
+  (its `STORAGE`): no step held at 10,000 or 100,000 in any of the three loops, and no reallocation. Cost against
+  the default's start: nothing at 1,000 bodies (the minimums cover it), +4.9 MiB at 10,000, +48 MiB at 100,000; against
+  the default after it has grown in the pour, 1.2 MiB and 13 MiB less (10.9 against 12.1 MiB, 107.8 against 121.2).
+  Pairs, manifolds (64 B double-buffered, 8 B of adjacency, the hash's 8 to 16 B) and contacts (128 B) only.
+  Not the default: forced on every World it fails no pinned fingerprint, but costs about 0.5 KiB a slot past 1,024
+  whether the slots fill or not, and three GPU tests whose subject is a held pour no longer hold. Measured:
+  [FINDINGS](FINDINGS.md) "Held steps in Worlds without geometry".
   `world.contactStorage` gives `{ growth, capacity: { pairs, manifolds, contacts }, demand, overflowSteps,
   heldSteps, step }` as of the last readback (`demand`: what that step asked for, records that did
   not fit included); `await world.readContactStorage()` reads it now. The counts are kept on the
@@ -1327,6 +1346,10 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
   repaired or held, so size for the worst case. The
   default adaptive storage grows contacts, pairs and joints on its own and suits most scenes. See
   [Body pools](BODY_LIFECYCLE.md#body-pools).
+- **Starting contact storage** (`storage: { growth: 'adaptive', perBody: { manifolds, contacts, pairs } }`, opt-in,
+  STE-3699): adaptive storage sized from the start for a pile, per body slot, then grown as usual. For scenes that
+  pour or pile many bodies at once between yields (see Contact storage above); `{ manifolds: 4, contacts: 6 }` held
+  no step of the scale showcase's pour.
 
 How these compare with Rapier's defaults: [three-avbd vs Rapier](COMPARISON.md).
 

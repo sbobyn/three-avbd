@@ -7,8 +7,14 @@
 // Each scene runs here in the loop that holds most: 100 steps between yields (as the scale tests run). Bounds stated
 // before measuring: at most 10 held steps a scene, none lost (a non-finite pose, or through the geometry by more
 // than 0.1 m at any read); the deepest penetration at the reads is reported (docs/FINDINGS.md "Held steps").
+//
+// Worlds without geometry start contact storage at a manifold and four contacts a body slot and grow it from the same
+// readbacks: the scale showcase's pour held 321 (10,000 bodies) and 317 (100,000) of its first 600 steps in this loop.
+// WorldOptions.storage.perBody (opt-in) starts it larger; the showcase page's STORAGE is checked here with the same
+// bounds, and every overflowing step held (none solved with contacts left out).
 
 import assert from 'node:assert/strict';
+import { buildScale, scaleLayout, STORAGE, worldOptions as scaleOptions } from '../examples/showcase-scale-scene.ts';
 import { buildTerrain, terrainHeights, terrainLayout, worldOptions } from '../examples/terrain-scene.ts';
 import { heightfieldCorners, prepareHeightfield, type Heightfield } from '../src/queries/heightfield.ts';
 import { type Body, type Quat, World } from '../src/lib/index.ts';
@@ -70,8 +76,8 @@ async function run(name: string, make: () => Promise<Scene>, steps: number) {
     // The staging buffer's capacity is internal (solver storage): read for the log only
     const staging = (world.solver as unknown as { storage: { stagingCapacity: number } }).storage.stagingCapacity;
     const solver = world.solver;
-    console.log(`held steps, ${name}: ${heldSteps} held of ${overflowSteps} overflowing in ${steps} steps (${BATCH} between yields), lost ${gone.size}, deepest ${(100 * deepest).toFixed(2)} cm at the reads; staging ${staging} manifolds (${((staging * 288) / 2 ** 20).toFixed(2)} MiB), manifold storage ${solver.manifoldCapacity}`);
-    return { held: heldSteps ?? 0, lost: gone.size };
+    console.log(`held steps, ${name}: ${heldSteps} held of ${overflowSteps} overflowing in ${steps} steps (${BATCH} between yields), lost ${gone.size}, deepest ${(100 * deepest).toFixed(2)} cm at the reads; staging ${staging} manifolds (${((staging * 288) / 2 ** 20).toFixed(2)} MiB), storage ${solver.pairCapacity} pairs, ${solver.manifoldCapacity} manifolds, ${solver.contactCapacity} contacts`);
+    return { held: heldSteps ?? 0, lost: gone.size, overflowing: overflowSteps ?? 0 };
   } finally {
     world.destroy();
   }
@@ -129,5 +135,28 @@ gpuTest('held steps: geometry pours hold at most 10 steps while storage grows, i
   for (const [name, r] of results) {
     assert.equal(r.lost, 0, `${name}: lost`);
     assert.ok(r.held <= 10, `${name}: ${r.held} held steps`);
+  }
+});
+
+gpuTest('held steps: the scale showcase pour with storage.perBody holds at most 10 steps, in a loop that yields every 100 steps', async (device) => {
+  for (const count of [10_000, 100_000]) {
+    const layout = scaleLayout(count);
+    const r = await run(`scale showcase, ${count.toLocaleString('en-US')} bodies, storage.perBody ${JSON.stringify(STORAGE.perBody)}`, async () => {
+      const world = await World.create({ device, ...scaleOptions(layout), storage: STORAGE });
+      const scene = buildScale(world, count);
+      scene.fill();
+      // The lowest point of a box or sphere (vertical), against the floor's top face at y = 0
+      const lowest = (b: Body) => {
+        const [x, y, z, w] = b.rotation, h = b.size.map((e) => e / 2);
+        if (b.shape === 'sphere') return b.position[1] - h[0];
+        return b.position[1] - (Math.abs(2 * (x * y + w * z)) * h[0] + Math.abs(1 - 2 * (x * x + z * z)) * h[1] + Math.abs(2 * (y * z - w * x)) * h[2]);
+      };
+      // Outside the arena's walls or with its centre under the floor
+      const lost = (b: Body) => Math.max(Math.abs(b.position[0]), Math.abs(b.position[2])) > layout.half || b.position[1] < 0;
+      return { world, bodies: scene.pile, lost, depth: (b) => -lowest(b) };
+    }, 600);
+    assert.equal(r.lost, 0, `${count}: lost`);
+    assert.equal(r.overflowing, r.held, `${count}: every overflowing step held`);
+    assert.ok(r.held <= 10, `${count}: ${r.held} held steps`);
   }
 });
