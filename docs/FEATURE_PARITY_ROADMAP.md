@@ -726,6 +726,14 @@ snapshot queries and contact events see the shape, and its numeric limits per de
   incompatible capacity, schema or backend throws; another device restores with `exact: false`.
 - Rule: once this lands, every state-adding ticket updates the manifest and its test.
 - Deps: F1, G5. First slice: body and joint buffers on a fixed-storage World without contacts.
+- 2026-12-04, slice 1 (rigid bodies, joints, sleep; adaptive or fixed storage, contacts included):
+  `await world.save()` → `WorldSnapshot` and `await world.restore(snapshot)` into a World rebuilt by
+  the same code (not `World.restore(checkpoint)`: structure that is not data waits for L1), checked by a
+  structure fingerprint. 600 resumed steps bit-identical on the same device given the same awaits
+  (pile with sleep, ragdoll pile, breaking chain). Departures: queued commands are flushed by `save`,
+  not refused (a queued wake or `allowSleep` change is); IDs are reallocated identically by the
+  rebuild rather than saved (contact reporting is refused); no `exact: false`. docs/API.md "Save and
+  restore", FINDINGS 2026-12-04.
 
 **L3 · SDF lifecycle parity** — Backlog, Medium. Fit: Opus Medium.
 - Scope: `setEnabled`, `reset`, fixed storage and pools under SDF; teleport warm-start

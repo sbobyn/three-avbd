@@ -451,6 +451,31 @@ export const gpuParams3D = (): GpuParams3D => ({
   up: [0, 1, 0],
 });
 
+/**
+ * @internal The solver's part of a World snapshot (STE-3347, World.save): the CPU state steps and
+ * readbacks change, as plain JSON-safe data. See GpuSolver3D.snapshotState.
+ */
+export interface SolverSnapshotState {
+  bodyCount: number;
+  jointCount: number;
+  stepCount: number;
+  skippedSteps: number;
+  colorCap: number;
+  colorRounds: number;
+  shrinkVotes: number;
+  /** null: Infinity (no readback yet). */
+  tailBodies: number | null;
+  demand: { pairs: number; manifolds: number; contacts: number };
+  storageAtLimit: boolean;
+  manifoldsValid: boolean;
+  previousDeepestBoxWitness: boolean;
+  parity: number;
+  /** Joint slots released and not yet reused (appendJoints fills them first), in the order it takes them. */
+  freeSlots: number[];
+  capacities: { contacts: number; pairs: number; manifolds: number; parkedManifolds: number; parkedContacts: number };
+  sleep: { epoch: number; encoded: number; quiet: number; paramsKey: string; step: number } | null;
+}
+
 export interface GpuSolverOptions {
   /** Pre-allocated body buffer (STORAGE | COPY_SRC | COPY_DST), e.g. one Three.js renders from. */
   bodyBuffer?: GPUBuffer;
@@ -3954,6 +3979,153 @@ ${particleArgs}    ` }),
         if (this.destroyed) this.storage.releaseTiming();
       });
     }
+  }
+
+  // --- Snapshots (World.save / World.restore, STE-3347) ------------------------------------------
+
+  /** @internal A wake or allowSleep change is queued for the next step (World.save refuses to save it). */
+  get sleepRequestsPending(): boolean {
+    return this.sleepStage?.pending ?? false;
+  }
+
+  /**
+   * @internal Every buffer whose contents carry from one step to the next, by section name: the
+   * storage buffers of SolverStorage3D and the sleep stage's state and parked store. Left out, as
+   * each step (or the host) writes them whole before reading them: params and pass constants
+   * (uniforms, from CPU state), the sleep stage's dispatch arguments, scan sums, the overflow
+   * guard's latch, staging buffers and the body mover's and reset's command lists.
+   */
+  snapshotBuffers(): { name: string; buffer: GPUBuffer }[] {
+    const s = this.storage;
+    const list: [string, GPUBuffer | null][] = [
+      ['bodies', this.bodyBuffer], ['filters', s.filterBuffer], ['bodyAux', s.auxBuffer], ['grid', s.gridBuffer],
+      ['counters', s.counterBuffer], ['args', s.argsBuffer], ['colors', s.colorBuffer], ['refs', s.refBuffer],
+      ['hulls', s.hullBuffer], ['statics', s.staticBuffer], ['joints', s.jointBuffer], ['jointInfo', s.infoBuffer],
+      ['pairs', s.pairBuffer], ['manifoldHash', s.tableBuffer], ['adjacency', s.adjBuffer],
+      ['contacts0', s.contactBuffers[0]], ['contacts1', s.contactBuffers[1]],
+      ['manifolds0', s.manifoldBuffers[0]], ['manifolds1', s.manifoldBuffers[1]],
+    ];
+    if (this.sleepStage) list.push(['sleepState', this.sleepStage.sleepBuffer], ['parked', this.sleepStage.parkedBuffer]);
+    return list.map(([name, buffer]) => {
+      if (!buffer) throw new Error(`GpuSolver3D: no ${name} buffer to snapshot`);
+      return { name, buffer };
+    });
+  }
+
+  /**
+   * @internal World.save: the CPU state a step reads that steps (and readbacks) change, as plain
+   * data. Infinity (tailBodies before a readback) is null. The direct encoding's sizes are not kept:
+   * they change only how many workgroups launch, never a result (GpuSolverOptions.directPrimal).
+   */
+  snapshotState(): SolverSnapshotState {
+    const s = this.storage;
+    return {
+      bodyCount: this.bodyCount, jointCount: this.jointCount, stepCount: this.stepCount, skippedSteps: this.skippedSteps,
+      colorCap: this.colorCap, colorRounds: this.colorRounds, shrinkVotes: this.shrinkVotes,
+      tailBodies: Number.isFinite(this.tailBodies) ? this.tailBodies : null,
+      demand: { ...this.demand }, storageAtLimit: this.storageAtLimit, manifoldsValid: this.manifoldsValid,
+      previousDeepestBoxWitness: this.previousDeepestBoxWitness, parity: s.parity, freeSlots: [...this.freeSlots],
+      capacities: {
+        contacts: s.contactCapacity, pairs: s.pairCapacity, manifolds: s.manifoldCapacity,
+        parkedManifolds: this.sleepStage?.parkedManifolds ?? 0, parkedContacts: this.sleepStage?.parkedContacts ?? 0,
+      },
+      sleep: this.sleepStage ? { epoch: this.sleepEpoch, encoded: this.encodedEpoch, quiet: this.quietEpoch, paramsKey: this.sleepParamsKey, step: this.sleepStep } : null,
+    };
+  }
+
+  /**
+   * @internal World.save: every snapshotBuffers() buffer read back in one submission, after the
+   * work already submitted (a step's), as bytes. One map-read staging buffer per section.
+   */
+  async readSnapshotBuffers(): Promise<{ name: string; bytes: Uint8Array }[]> {
+    const list = this.snapshotBuffers();
+    const staging = list.map(({ buffer }) => this.device.createBuffer({ label: 'snapshot staging', size: buffer.size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }));
+    try {
+      const encoder = this.device.createCommandEncoder({ label: 'snapshot read' });
+      list.forEach(({ buffer }, i) => encoder.copyBufferToBuffer(buffer, 0, staging[i], 0, buffer.size));
+      this.device.queue.submit([encoder.finish()]);
+      await Promise.all(staging.map((b) => b.mapAsync(GPUMapMode.READ)));
+      return list.map(({ name }, i) => ({ name, bytes: new Uint8Array(staging[i].getMappedRange().slice(0)) }));
+    } finally {
+      for (const b of staging) b.destroy();
+    }
+  }
+
+  /**
+   * @internal World.restore, first half: storage sized as the snapshot's (contact, pair and manifold
+   * capacities exactly; the parked store too; the statics buffer at least the saved one's size) and
+   * the statics a first step would upload, so that snapshotBuffers() then has the snapshot's sizes.
+   * Its writes go before restoreBuffers'.
+   */
+  prepareRestore(state: SolverSnapshotState, staticsBytes: number): void {
+    const c = state.capacities;
+    const s = this.storage;
+    if (c.contacts !== s.contactCapacity || c.pairs !== s.pairCapacity || c.manifolds !== s.manifoldCapacity) {
+      if (this.fixed) throw new Error(`fixed storage holds ${s.contactCapacity} contacts, ${s.pairCapacity} pairs and ${s.manifoldCapacity} manifolds; the snapshot ${c.contacts}, ${c.pairs} and ${c.manifolds}`);
+      this.allocateContacts(c.contacts, c.pairs, c.manifolds, true);
+    }
+    this.sleepStage?.restoreTo(c.parkedManifolds, c.parkedContacts);
+    this.particleSpeculation = this.speculativeDistance();
+    this.syncStatics();
+    // The statics buffer only grows, at uploads (the steps'): the saved World's may be larger than this one's table needs
+    if (!this.fixed && this.storage.staticBuffer!.size < staticsBytes) {
+      this.storage.growStatics(staticsBytes / 4);
+      this.rebuildBindings();
+    }
+  }
+
+  /**
+   * @internal World.save, before the read: the statics a next step would upload (a joint released
+   * since the last step changes the no-collide table, and with it the buffer's size), uploaded now
+   * as that step would, so a saved statics section is the one the next step reads.
+   */
+  prepareSave(): void {
+    this.syncStatics();
+  }
+
+  /** The statics upload at the top of a step (step, from the same flags), for prepareSave and prepareRestore. */
+  private syncStatics(): void {
+    if (this.particleSpeculation !== this.gridSpeculation) this.radiiDirty = true;
+    if (this.skipRigidPrimal && this.radiiDirty) {
+      this.anyDynamicRigid = false;
+      for (let i = 0; i < this.bodyCount && !this.anyDynamicRigid; i++) if (this.bodies[i].dynamic) this.anyDynamicRigid = true;
+    }
+    if (this.radiiDirty || this.noCollideTable.dirty || this.selfRangesDirty) this.uploadStatics();
+  }
+
+  /**
+   * @internal World.restore, second half: every section written over its buffer (the caller checked
+   * names and sizes against snapshotBuffers()), then the CPU state. The direct encoding starts again
+   * from the indirect one until the next counters readback sizes it (bit-identical either way).
+   */
+  restoreBuffers(state: SolverSnapshotState, sections: ReadonlyMap<string, Uint8Array>): void {
+    for (const { name, buffer } of this.snapshotBuffers()) {
+      const bytes = sections.get(name)!;
+      this.device.queue.writeBuffer(buffer, 0, bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    }
+    this.stepCount = state.stepCount;
+    this.skippedSteps = state.skippedSteps;
+    this.colorCap = state.colorCap;
+    this.colorRounds = state.colorRounds;
+    this.shrinkVotes = state.shrinkVotes;
+    this.tailBodies = state.tailBodies ?? Infinity;
+    this.demand = { ...state.demand };
+    this.storageAtLimit = state.storageAtLimit;
+    this.manifoldsValid = state.manifoldsValid;
+    this.previousDeepestBoxWitness = state.previousDeepestBoxWitness;
+    this.storage.parity = state.parity;
+    this.freeSlots = [...state.freeSlots];
+    if (state.sleep) {
+      this.sleepEpoch = state.sleep.epoch;
+      this.encodedEpoch = state.sleep.encoded;
+      this.quietEpoch = state.sleep.quiet;
+      this.sleepParamsKey = state.sleep.paramsKey;
+      this.sleepStep = state.sleep.step;
+    }
+    this.directEpoch++;
+    this.directSizes = null;
+    this.dualWorkgroups = null;
+    this.forcedGated = null;
   }
 
   // --- Readback ----------------------------------------------------------------------------------
