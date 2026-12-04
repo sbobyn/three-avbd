@@ -3,7 +3,8 @@
 // its shape, which the hull narrowphase (src/avbd3d/gpu/wgsl-hull.ts) and WC-6 validated:
 //   - a one-hull-part compound dropped onto a box floor, a bumpy mesh and the same heightfield, with a sphere, a box and
 //     a second hull dropped onto it, takes the native hull's contacts every step (same points, keys compoundHullKey or
-//     compoundMeshKey of the body's) and its path, with the contacts module's warm-start policies (reuseContacts,
+//     compoundMeshKey of the body's; hull vertex contacts among them since 2026-12-04, hullVertexContacts' default in
+//     both worlds) and its path, with the contacts module's warm-start policies (reuseContacts,
 //     matchNearest) off in both worlds; with the defaults (since 2026-12-04 the compound path warm-starts as the
 //     contacts module does, tests-gpu/compound-warm-start.gpu.test.ts), it takes its path within 1 cm, and on the mesh
 //     and the heightfield its contacts every step;
@@ -11,16 +12,19 @@
 //     a warm start: two 31-sided cones base to base, the top one spinning, lose no contact and follow the native hulls
 //     (contact reuse off, so that every step clips anew, and with the defaults);
 //   - rays hit a hull part where they hit the native hull;
-//   - every hull part variant of geometryContacts compiles, and a World with particles and particleMarginFraction set
-//     steps one;
+//   - every hull part variant of geometryContacts compiles (with hull vertex contacts too), and a World with particles
+//     and particleMarginFraction set steps one;
+//   - with ccd on and hull vertex contacts, a thin compound with a hull part stops at a thin wall and at rest takes
+//     vertex contacts (2026-12-04);
 //   - a pile of 600 compounds with hull parts settles in a bin.
 // Bounds are stated before measuring and hold for the M4 Max only (docs/FINDINGS.md "Compound hull parts").
 
 import assert from 'node:assert/strict';
-import { COMPOUND_MESH_FOLDED_BIT, compoundHullKey, compoundMeshKey } from '../src/avbd3d/gpu/compound-keys.ts';
+import { COMPOUND_HULL_VERTEX_BIT, COMPOUND_MESH_FOLDED_BIT, compoundHullKey, compoundMeshKey } from '../src/avbd3d/gpu/compound-keys.ts';
 import { SDF_ROLLING_BIT } from '../src/avbd3d/gpu/layout.ts';
 import { makeRaycastWGSL } from '../src/avbd3d/gpu/raycast.ts';
 import { makeGeometryContactsWGSL } from '../src/avbd3d/gpu/wgsl-geometry.ts';
+import { compoundHullVertexContactsWGSL } from '../src/avbd3d/gpu/wgsl-hull-vertices.ts';
 import { convexHull, type HullShape } from '../src/avbd3d/hull.ts';
 import type { GpuContact } from '../src/avbd3d/gpu/solver.ts';
 import { type Body, type CompoundPart, type Quat, type Vec3, World } from '../src/lib/index.ts';
@@ -103,10 +107,10 @@ gpuTest('a one-hull-part compound takes the native hull body\'s contacts and pat
   const upper = rock(19, 12, [0.2, 0.15, 0.2]);
   const tilt = axisAngle([0.3, 0.2, 0.93], 0.6) as Quat;
   for (const defaults of [false, true]) for (const surface of ['floor', 'mesh', 'heightfield'] as const) {
-    // 2026-12-04, lead-authorised: update guard and hull vertex contacts on by default, STE-3702. A hull part takes
-    // geometryContacts' hull narrowphase, which has no hull vertex contacts, so its twin is the native hull without
-    // them (these Worlds were made without the option while it was off by default)
-    const worlds = await Promise.all([World.create({ device, maxBodies: 8, hullVertexContacts: false }), World.create({ device, maxBodies: 8, hullVertexContacts: false })]);
+    // 2026-12-04, lead-authorised: update guard and hull vertex contacts on by default, STE-3702. Hull parts had no hull
+    // vertex contacts then, so these Worlds passed `hullVertexContacts: false`; since STE-3343 (2026-12-04) hull parts
+    // take them with the option (wgsl-hull-vertices.ts compoundHullVertexContactsWGSL), and both Worlds have the default
+    const worlds = await Promise.all([World.create({ device, maxBodies: 8 }), World.create({ device, maxBodies: 8 })]);
     // Contacts compared every step but on the floor with the defaults: there a pair's reuse is decided by a tolerance on
     // the bodies' moves, which f32 round-off between the two paths' modules can tip one step apart
     const contacts = !defaults || surface !== 'floor';
@@ -146,6 +150,7 @@ gpuTest('a one-hull-part compound takes the native hull body\'s contacts and pat
       const pairs = new Set<string>();
       const surfaceIndex = surface === 'floor' ? null : ground.index;
       let firstContact = -1;
+      let vertexContacts = 0;
       let worstPoint = 0;
       let worst = 0;
       for (let step = 0; step < 180; step++) {
@@ -153,6 +158,8 @@ gpuTest('a one-hull-part compound takes the native hull body\'s contacts and pat
         const [a, b] = await Promise.all(worlds.map((w) => w.solver.readContactList()));
         if (firstContact < 0 && a.some((c) => hulls.has(c.a) || hulls.has(c.b))) firstContact = step;
         for (const c of a) if (hulls.has(c.a) || hulls.has(c.b)) pairs.add(`${c.a}-${c.b}`);
+        // Hull vertex contacts (wgsl-hull-vertices.ts: a face contact's clipped point index 128 + the vertex)
+        vertexContacts += a.filter((c) => (hulls.has(c.a) || hulls.has(c.b)) && ((c.feature >>> 24) & 3) < 2 && (c.feature & 0xff) >= 128).length;
         // Contact for contact: as many, each native one's twin under the part's key
         if (contacts) {
           assert.equal(b.length, a.length, `${where}, step ${step}: contact count`);
@@ -167,9 +174,11 @@ gpuTest('a one-hull-part compound takes the native hull body\'s contacts and pat
           for (let k = 0; k < 4; k++) worst = Math.max(worst, dist(native[k].position, parts[k].position));
         }
       }
-      report.push(`${where}: hull pairs touched ${[...pairs].join(', ')}; first contact at step ${firstContact}; contact points ${contacts ? `within ${worstPoint.toExponential(2)} m` : 'not compared'}, paths within ${worst.toExponential(2)} m over 3 s (at rest: lower hull y ${parts[0].position[1].toFixed(3)}, upper ${parts[3].position[1].toFixed(3)})`);
+      report.push(`${where}: hull pairs touched ${[...pairs].join(', ')}; first contact at step ${firstContact}; ${vertexContacts} hull vertex contacts; contact points ${contacts ? `within ${worstPoint.toExponential(2)} m` : 'not compared'}, paths within ${worst.toExponential(2)} m over 3 s (at rest: lower hull y ${parts[0].position[1].toFixed(3)}, upper ${parts[3].position[1].toFixed(3)})`);
       // The construction: the lower hull met the ground, the sphere, the box and the upper hull
       assert.ok(pairs.size >= 4, `${where}: hull pairs ${[...pairs]}`);
+      // and took hull vertex contacts (since 2026-12-04 in both worlds; 156-800 measured)
+      assert.ok(vertexContacts > 0, `${where}: no hull vertex contacts`);
       // Bounds stated before measuring: contacts 1e-5 m (f32 round-off of the part's pose), paths 1 mm over 3 s with the
       // policies off; with the defaults, the first run's 1 cm (restored 2026-12-04 with the compound warm-start fix:
       // it failed before it at 4.4 cm on the heightfield) and contacts 1e-5 m
@@ -296,11 +305,12 @@ gpuTest('a ray hits a hull part where it hits the native hull', async (device) =
   }
 });
 
-gpuTest('every hull part variant of geometryContacts and the raycast compiles; particles with a margin step beside one', async (device) => {
+gpuTest('every hull part variant of geometryContacts (with and without hull vertex contacts) and the raycast compiles; particles with a margin step beside one', async (device) => {
   const codes: [string, string][] = [];
   for (let k = 0; k < 32; k++) {
     const [capsules, heightfields, boxes, hulls, meshes] = [1, 2, 4, 8, 16].map((b) => (k & b) !== 0);
     codes.push([`geometryContacts ${k.toString(2)}`, makeGeometryContactsWGSL(capsules, heightfields, boxes, hulls, true, meshes, true)]);
+    codes.push([`geometryContacts ${k.toString(2)} with hull vertex contacts`, compoundHullVertexContactsWGSL(makeGeometryContactsWGSL(capsules, heightfields, boxes, hulls, true, meshes, true), true)]);
     if (k < 4) codes.push([`raycast ${k.toString(2)}`, makeRaycastWGSL(capsules, true, heightfields, true)]);
   }
   for (const [name, code] of codes) {
@@ -319,6 +329,60 @@ gpuTest('every hull part variant of geometryContacts and the raycast compiles; p
   } finally {
     world.destroy();
   }
+});
+
+gpuTest('with ccd on and hull vertex contacts (the default), a thin compound with a hull part stops at a thin wall at 30 and 100 m/s, and at rest takes vertex contacts', async (device) => {
+  // STE-3343, 2026-12-04: the geometry module with hull parts carries both rewrites (CCD's, WC-13 slice 2, then the hull
+  // vertex contacts; tests/compound-variant.test.ts checks the text). A flat rock and a rod; bounds stated before
+  // measuring: with CCD the centre never crosses the wall's mid-plane, without it some run does (so the scene can pass),
+  // and at rest the rock takes hull vertex contacts (bit 27 keys)
+  const parts: CompoundPart[] = [{ shape: 'hull', hull: rock(23, 12, [0.15, 0.03, 0.15]) }, { shape: 'box', size: [0.03, 0.03, 0.3], position: [0, 0.03, 0.1] }];
+  const rows: string[] = [];
+  let passedOff = 0;
+  for (const speed of [30, 100]) {
+    for (const ccd of [false, true]) {
+      const world = await World.create({ device, maxBodies: 8, ...(ccd ? { ccd: { minSpeed: 2 } } : {}) });
+      try {
+        world.addBox({ size: [40, 1, 40], position: [0, -0.5, 0], fixed: true });
+        world.addBox({ size: [0.02, 4, 4], position: [0, 2, 0], fixed: true });
+        const b = world.addCompound({ parts, position: [2.3, 2, 0], velocity: [-speed, 0, 0] })!;
+        let least = Infinity;
+        for (let step = 0; step < 60; step++) {
+          world.step();
+          await world.read();
+          least = Math.min(least, b.position[0]);
+        }
+        if (!ccd) {
+          if (least < 0) passedOff++;
+          continue;
+        }
+        rows.push(`${speed} m/s: centre at least ${(1000 * least).toFixed(1)} mm from the wall's mid-plane`);
+        assert.ok(least > 0, `at ${speed} m/s: crossed the wall (x ${least})`);
+      } finally {
+        world.destroy();
+      }
+    }
+  }
+  // Its resting twin, CCD on: set down tilted just above the floor
+  const world = await World.create({ device, maxBodies: 8, ccd: { minSpeed: 2 } });
+  let vertexContacts = 0;
+  try {
+    assert.equal(world.solver.hullVertexContacts, true);
+    world.addBox({ size: [40, 1, 40], position: [0, -0.5, 0], fixed: true });
+    const b = world.addCompound({ parts, position: [0, 0.2, 0], rotation: axisAngle([1, 0, 0.4], 0.3) as Quat })!;
+    for (let step = 0; step < 120; step++) {
+      world.step();
+      const contacts = await world.solver.readContactList();
+      vertexContacts += contacts.filter((c) => (c.a === b.index || c.b === b.index) && (c.feature & COMPOUND_HULL_VERTEX_BIT) !== 0).length;
+    }
+    await world.read();
+    rows.push(`at rest: ${vertexContacts} hull vertex contacts over 2 s, centre y ${b.position[1].toFixed(4)}`);
+  } finally {
+    world.destroy();
+  }
+  console.log(`ccd and hull vertex contacts on a hull part: ${rows.join('; ')}; without CCD ${passedOff} of 2 passed`);
+  assert.ok(passedOff > 0, 'without CCD none passed the wall');
+  assert.ok(vertexContacts > 0, 'no hull vertex contacts at rest');
 });
 
 gpuTest('a pile of 600 compounds with hull parts (rock pairs, mallets, rock-and-ball) in a bin stays finite and settles', async (device) => {

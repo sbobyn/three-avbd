@@ -48,6 +48,52 @@ keeping most of its velocity (4.48 of 4.91 m/s). The next step's closed contact 
 after the impact. That is past the 0.5 m/s bound `tests-gpu/ccd.gpu.test.ts` holds at density 1. It is recorded
 here, not investigated: it is the solve's stiffness against a large impulse, not the contacts.
 
+## 2026-12-04 — Compound hull vertex contacts: hull parts take the native hulls' vertex contacts, and their twins match to the bit with the option on (STE-3343 WC-10)
+
+`hullVertexContacts` (on by default since STE-3702) now rewrites the hull narrowphase that collides compound hull parts,
+as it does the contacts modules'. Measured on the M4 Max only (Dawn/Metal), branch `ste-wc10-hull-part-vertices` from
+`main` at `bfee84a`, merged with #241 and `main` at `c207236`. Usage: API.md "Compound hull vertex contacts".
+
+**The change.** Only the geometry module with compounds and hull parts changes. Every other module is byte-identical,
+and with `hullVertexContacts: false` so is that one.
+- A hull part's face contact keeps the incident shape's other vertices behind the reference face, as a native hull's
+  does.
+- Its key keeps the vertex exactly (bit 27, `COMPOUND_HULL_VERTEX_BIT`). The existing packing would have hashed index
+  128 + v into the folded keys, which warm-start by nearest matching only.
+
+**Twins, now with the default `hullVertexContacts` in both worlds** (until now both passed `false`):
+
+| test | with the policies off | with the defaults |
+|---|---|---|
+| stacked-hull twin, floor | contacts and path bit-identical; 169 vertex contacts | path within 4.2e-5 m (2.4e-4 with the option off, #241); 156 vertex contacts |
+| stacked-hull twin, mesh / heightfield | bit-identical; 396 / 791 vertex contacts | bit-identical; 311 / 800 vertex contacts |
+| one-part hull (compound-warm-start), floor / slab | | at rest 3.6e-7 / 5.6e-6 m, landing 2.4e-7 / 9.6e-7 m (bound 1 mm) |
+| one-part hull, mesh / heightfield | | 0 (bound 1e-6 m) |
+| cones | 1.0e-4 m after 2 s | 8.4e-8 m |
+
+The twin's contact check now also asserts that vertex contacts occurred, so it cannot pass without exercising them.
+
+**Pile of 600 compounds with hull parts** (rock pairs, mallets, rock-and-ball; 3 interleaved runs each, all identical
+within each setting):
+- with the option: 1 body above 2 cm/s (0.0625 m/s), 1,783 manifolds, 3,172 contacts;
+- with `hullVertexContacts: false`: 0 (fastest 0.0138 m/s), 1,801 manifolds, 3,239 contacts;
+- step time 2.77-2.86 ms on, 2.78-2.82 ms off. Two runs overlapped other GPU work (9.96 and 3.80 ms) and are not
+  counted.
+- So no measurable cost; one slow mover more, inside the test's bound.
+
+**1,000-compound pile** (L-blocks and dumbbells, no hull part): its modules are byte-identical to `main`'s, so this
+change cannot move its count. Measured before merging #239's deterministic runs: 7, 0 and 4 above 2 cm/s, against
+1-7 on #241's branch, which is run-to-run spread. On #239's three deterministic runs (k = 0, 1, 2) the gate at
+`4e08dc1` gave 1, 2 and 4, and `main` at `c207236` gives the same 1, 2 and 4 (#239's own 2, 0, 7 predate #241).
+
+**With CCD** (merged with #245, 2026-12-04): the geometry module with hull parts takes CCD's rewrite, then this one.
+- The two commute on all 64 hull part variants.
+- A thin compound (a flat rock and a rod) shot at a 2 cm box wall, with `ccd: { minSpeed: 2 }`: its centre stays
+  45.5 mm (30 m/s) and 36.9 mm (100 m/s) short of the wall's mid-plane. Without CCD it passed in both runs.
+- Resting on the floor with CCD on, it took 288 hull vertex contacts over 2 s.
+
+**Unverified.** The M1 and GTX 1080.
+
 ## 2026-12-04 — Continuous collision, second slice: meshes, heightfields and compounds; the compounds page's losses are slow sinkers that CCD does not touch (STE-3343 WC-13)
 
 With `ccd` on, fast bodies now get speculative contacts against static meshes and heightfields, and dynamic
@@ -423,7 +469,7 @@ No change beyond run-to-run spread.
 No measurable cost. A branch run that overlapped other GPU work read 4.49 ms at 1,000.
 
 **Unverified.** The M1 and GTX 1080. Hull parts have no hull vertex contacts, so their twins run with
-`hullVertexContacts: false` (STE-3702).
+`hullVertexContacts: false` (STE-3702). (Since fixed, 2026-12-04: "Compound hull vertex contacts" above.)
 
 ## 2026-12-04 — Break and yield thresholds in N·m: joints 25 times apart in torque arm break at the same torque; a heavy body on a fixed joint rings to twice the applied torque (STE-3338)
 

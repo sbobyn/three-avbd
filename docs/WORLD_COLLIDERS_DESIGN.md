@@ -1657,6 +1657,18 @@ Source: branch `ste-wc10-compound-warmstart` (`main` at `e377947`, merged with `
     turn them off);
   - native hull bodies alongside compounds.
 
+### 2026-12-04, STE-3343: WC-10, hull vertex contacts for hull parts
+
+Source: branch `ste-wc10-hull-part-vertices` (`main` at `bfee84a`, merged with #241 and `c207236`). Measured values:
+FINDINGS "Compound hull vertex contacts"; usage: API.md "Compound hull vertex contacts".
+
+- **Built.** `hullVertexContacts` rewrites the hull part narrowphase too, keying vertex contacts exactly (bit 27). On
+  with the option's default; `false` gives the geometry modules of before.
+- **Twins back to defaults.** The compound-hulls and compound-warm-start hull twins no longer turn the option off.
+  With the policies off they match the native hulls to the bit, vertex contacts included.
+- **Next in WC-10:** native hull bodies alongside compounds, with the mixed pile's step time measured before the
+  refusal is lifted.
+
 ### 2026-12-04, STE-3343: WC-12 (CCD first slice: speculative rigid contacts against fixed shapes)
 
 Source: branch `ste-3343-wc12-speculative`, from `main` at `66b31bb` and merged with `main` at `bff294c`.

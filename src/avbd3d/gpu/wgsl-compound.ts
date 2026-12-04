@@ -31,8 +31,11 @@
 // module: against boxes and hulls by collidePoly, against spheres (sphere bodies, particles, sphere children) by
 // sphereHull; capsules never meet it (World refuses them together, as where hulls are native). Its contact keys are
 // compound-keys.ts compoundHullKey's. Against meshes and heightfields it is childPolyContacts with its hull
-// (polyContactsText `childHulls`). Variants without the flag are the text they were. Not here yet: native hull bodies
-// against compounds (World refuses them together).
+// (polyContactsText `childHulls`). Variants without the flag are the text they were. With hullVertexContacts (on by
+// default, 2026-12-04) the solver compiles this variant through wgsl-hull-vertices.ts compoundHullVertexContactsWGSL:
+// a hull part's face contacts keep the incident shape's vertices as a native hull's do, keyed exactly
+// (compound-keys.ts HULL_VERTEX_INDEX). Not here yet: native hull bodies against compounds (World refuses them
+// together).
 
 import { CAPSULE_WGSL, CLOSEST_SEGMENT_PARAMS_WGSL } from './wgsl-capsule.ts';
 import { makeBoxNarrowphaseWGSL } from './wgsl-collision.ts';

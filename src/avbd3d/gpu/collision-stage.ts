@@ -16,7 +16,7 @@ import { ccdBroadphaseWGSL, ccdContactsWGSL, ccdEmitStagedWGSL, ccdGeometryWGSL 
 import { broadphaseWGSL, contactsHullWGSL, contactsWGSL, makeBoxWitnessContactsWGSL, makeBroadphaseWGSL, makeCapsuleContactsWGSL, makeParticleContactsWGSL, nativeSensorContactsHullWGSL, nativeSensorContactsWGSL, refsWGSL, sensorProofContactsWGSL } from './wgsl-collision.ts';
 import { sensorPreparationWGSL } from './sensor-preparation.ts';
 import { geometryArgsWGSL, makeEmitStagedWGSL, makeGeometryContactsWGSL } from './wgsl-geometry.ts';
-import { hullVertexContactsWGSL } from './wgsl-hull-vertices.ts';
+import { compoundHullVertexContactsWGSL, hullVertexContactsWGSL } from './wgsl-hull-vertices.ts';
 import { particleMarginWGSL } from './wgsl-particle-margin.ts';
 import type { GpuCollisionBackend3D } from './solver.ts';
 
@@ -59,7 +59,7 @@ export interface CollisionStageOptions {
    * Not with `contacts`. Without, every module is what a rigid-only solver compiled before.
    */
   particles?: boolean;
-  /** Every hull contacts module is its hull vertex contacts variant (GpuSolverOptions.hullVertexContacts, ./wgsl-hull-vertices.ts). */
+  /** Every hull contacts module is its hull vertex contacts variant, and so is the geometry module with hull parts (GpuSolverOptions.hullVertexContacts, ./wgsl-hull-vertices.ts). */
   hullVertexContacts?: boolean;
   /** Every contacts module and emitStaged cap a particle pair's margin at this fraction of its radius (GpuSolverOptions.particleMarginFraction, ./wgsl-particle-margin.ts). With `particles` only. */
   particleMarginFraction?: number;
@@ -204,10 +204,15 @@ export class CollisionStage3D {
     return particleMarginWGSL(hullVertexContactsWGSL(this.ccdShaders ? ccdContactsWGSL(base) : base, hulls && this.hullVertices), this.particleMargin, 2);
   }
 
-  /** geometryContacts (makeGeometryContactsWGSL's choices), with CCD's per-triangle pads once the CCD variants are on (STE-3343 WC-13). */
+  /**
+   * geometryContacts (makeGeometryContactsWGSL's choices): CCD's per-triangle pads once the CCD variants are on (STE-3343
+   * WC-13), then hull vertex contacts for hull parts as asked (compoundHullVertexContactsWGSL), the order of the contacts
+   * modules' rewrites (contactsCode).
+   */
   private geometryCode(...choices: Parameters<typeof makeGeometryContactsWGSL>): string {
+    const [, , , , compounds, , compoundHulls] = choices;
     const code = makeGeometryContactsWGSL(...choices);
-    return this.ccdShaders ? ccdGeometryWGSL(code) : code;
+    return compoundHullVertexContactsWGSL(this.ccdShaders ? ccdGeometryWGSL(code) : code, (compounds ?? false) && (compoundHulls ?? false) && this.hullVertices);
   }
 
   /** emitStaged (its compound variant with `compounds`), CCD's anchors rule once the CCD variants are on (WC-13), then the particle margin. */
