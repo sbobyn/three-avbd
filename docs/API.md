@@ -1635,6 +1635,9 @@ flowchart LR
   the cook's frame, `cookedMeshPose(cook, position, rotation)` = the geometry origin's `position` and `rotation`
   turned into the body at the box centre (`position + R · cook.center`, then `rotation`): exactly the pose the GPU
   body must have, so `read()`'s pose is already that. `SnapshotShapeSource.mesh` carries the cook; `size` is not read.
+  **Done 2026-12-03 (STE-3343, with WC-4's merge):** `World.addStaticMesh` keeps the cook on the body
+  (`StaticMeshInfo.cooked`) and `QuerySnapshot` passes it as the source's `mesh`, so `world.querySnapshot()`
+  answers rays, overlaps, sweeps and closest points on static mesh bodies, with `subshape`.
   The cook is never modified or copied by a snapshot.
 - **Results** gain `subshape` on a mesh body only (absent, not `null`, on every other body, so existing results are
   byte-identical): the **input** triangle index (`CookedMesh.sourceTriangle`, the index into the geometry the cook was

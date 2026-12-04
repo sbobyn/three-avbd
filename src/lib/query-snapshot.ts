@@ -248,7 +248,9 @@ export class QuerySnapshot {
     for (let i = 0; i < n; i++) {
       const h = init.handles[i];
       const asBox = h.shape === 'hull' && !init.hullsCollide;
-      const source: SnapshotShapeSource = asBox ? { shape: 'box', size: h.size, hull: null } : h;
+      // A static mesh's body pose is `cookedMeshPose`'s already (World.addStaticMesh puts the body at the box centre)
+      const source: SnapshotShapeSource = asBox ? { shape: 'box', size: h.size, hull: null }
+        : { shape: h.shape, size: h.size, hull: h.hull, mesh: h.mesh?.cooked ?? null };
       const kind = KERNEL_INDEX.get(source.shape);
       if (kind === undefined) throw new Error(`querySnapshot: no query kernel for the '${source.shape}' shape (every shape needs one in src/queries/snapshot before queries support it)`);
       data.kinds[i] = kind;

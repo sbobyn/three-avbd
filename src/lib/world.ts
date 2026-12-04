@@ -1689,7 +1689,7 @@ export class World {
       // Compiled before any slot is taken, so the flush that uploads the mesh cannot fail on it
       this.solver.prepareGeometry();
       this.solver.writeGeometry(offset, packMeshRecord(cooked));
-      const info: StaticMeshInfo = Object.freeze({ cook: Object.freeze({ ...cooked.report }), offset, vec4s, center: Object.freeze([...cooked.center]) as Readonly<Vec3> });
+      const info: StaticMeshInfo = Object.freeze({ cook: Object.freeze({ ...cooked.report }), cooked, offset, vec4s, center: Object.freeze([...cooked.center]) as Readonly<Vec3> });
       body = this.add('mesh', staticMeshSize(cooked.boxMin, cooked.boxMax), {
         position, rotation: q as Quat, fixed: true,
         ...(options.friction !== undefined ? { friction: options.friction } : {}),

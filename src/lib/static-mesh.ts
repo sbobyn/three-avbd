@@ -2,7 +2,7 @@
 // input (a three.js BufferGeometry or plain arrays) read into cook input, the options checked, and the cooked
 // mesh's body box. The cook is src/queries/mesh-cook.ts; the record and its upload, ../avbd3d/gpu/geometry-buffer.ts.
 
-import type { CookInput, CookReport } from '../queries/mesh-cook.ts';
+import type { CookInput, CookReport, CookedMesh } from '../queries/mesh-cook.ts';
 import type { Quat, Vec3 } from './world.ts';
 
 /** A triangle mesh as arrays: x, y, z per vertex, and three indices per triangle (omitted: every three vertices). */
@@ -38,6 +38,8 @@ export interface StaticMeshOptions {
 /** What a mesh body keeps: the cook's report, and where its record is. */
 export interface StaticMeshInfo {
   readonly cook: Readonly<CookReport>;
+  /** The cooked arrays, kept for query snapshots (`World.querySnapshot`), which share and never copy them. */
+  readonly cooked: CookedMesh;
   /** The record's header in the geometry buffer (vec4s) and its size. */
   readonly offset: number;
   readonly vec4s: number;

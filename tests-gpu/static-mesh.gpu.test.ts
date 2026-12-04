@@ -525,3 +525,40 @@ gpuTest('a ball resting in a triangulated V groove has two manifolds with the me
     world.destroy();
   }
 });
+
+gpuTest('case 6b: a query snapshot answers rays on a static mesh body where the GPU ray does, with the triangle hit', async (device) => {
+  const world = await World.create({ device, maxBodies: 4 });
+  try {
+    const g = terrainMesh(2000, 20, 1.5, 11);
+    const placed = place(world, g, [3, -2, 5], axisAngle([0.3, 1, 0.2], 0.6));
+    const { q, origin } = placed;
+    const rand = random(43);
+    // From above, so the one-sided snapshot ray and the GPU's (both sides) agree on what is hit
+    const rays = Array.from({ length: 400 }, () => {
+      const target = add(origin, turn(q, [(rand() - 0.5) * 18, 0, (rand() - 0.5) * 18]));
+      const from = add(target, turn(q, [rand() - 0.5, 12, rand() - 0.5]));
+      return { origin: from, direction: unit(sub(target, from)), maxDistance: 40 };
+    });
+    const gpu = await world.raycasts(rays);
+    const snap = await world.querySnapshot();
+    let both = 0, mismatch = 0, distance = 0;
+    rays.forEach((ray, i) => {
+      const hit = snap.raycast(ray);
+      if (!hit || !gpu[i]) {
+        if (!!hit !== !!gpu[i]) mismatch++;
+        return;
+      }
+      both++;
+      assert.equal(hit.body, placed.body);
+      assert.ok(Number.isInteger(hit.subshape) && hit.subshape! >= 0 && hit.subshape! < g.indices.length / 3, `subshape ${hit.subshape}`);
+      distance = Math.max(distance, Math.abs(hit.distance - gpu[i]!.distance));
+    });
+    console.log(`case 6b (snapshot rays on a mesh body): ${JSON.stringify({ rays: rays.length, both, mismatch, distance })}`);
+    // Bounds stated before measuring: distance 1e-4 m (the pose is read back in f32), at most 1% hit/miss differences
+    assert.ok(both > 300, `${both} hits`);
+    assert.ok(distance < 1e-4, `distance ${distance}`);
+    assert.ok(mismatch <= 0.01 * rays.length, `${mismatch} hit/miss differences`);
+  } finally {
+    world.destroy();
+  }
+});
