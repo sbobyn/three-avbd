@@ -2,6 +2,113 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — Continuous collision, first slice: fast rigid bodies against fixed boxes, spheres, capsules and hulls (STE-3343 WC-12)
+
+`World.create({ ccd: { minSpeed } })` (opt-in; off by default) gives every dynamic body faster than `minSpeed`
+speculative contacts against fixed bodies: the D2-5 form, `c0x = (gap + margin)/(1 − α)`, so a row pushes only once
+the step closes the gap. Measured on the M4 Max only (Dawn/Metal), branch `ste-3343-wc12-speculative` from `main` at
+`66b31bb`, merged with `main` at `bff294c`. Code: [`wgsl-ccd.ts`](../src/avbd3d/gpu/wgsl-ccd.ts); tests:
+[`tests-gpu/ccd.gpu.test.ts`](../tests-gpu/ccd.gpu.test.ts) (bounds stated in its header before the first run, with
+the corrections after it) and [`tests/ccd-variant.test.ts`](../tests/ccd-variant.test.ts).
+
+**What it is.**
+- **Mover:** a dynamic box, sail, sphere, capsule or hull moving faster than `minSpeed`. Its sweep is
+  `w = v·dt + g·dt²`; its pad is `|w|` plus `|ω|·r·dt` for turning.
+- **Broadphase:** the pad widens the mover's pair test. The 27-cell walk adds up to 2 more cells along each axis the
+  sweep moves. A longer sweep is capped and reported (`readCounters().ccdReachCapped`).
+- **Contacts:** a pair gets the pad only when the fixed body is not a particle, the pair is not two hulls, and the
+  mover's own box swept along `w` overlaps the fixed body's box (a slab test, no margin).
+  - A round mover (sphere, capsule) is grown by the pad. A box or hull mover grows the fixed shape instead; against
+    a fixed hull, a box mover grows itself.
+  - The points are then moved back to the true surfaces, and open contacts store `c0x/(1 − α)`. Static-friction
+    anchors are not kept for padded contacts.
+- **Default text:** byte-identical. The variants are text rewrites of whatever broadphase and contacts modules the
+  solver already uses. Each anchor must match exactly once, or the rewrite throws. They compile at the first step
+  with `minSpeed > 0` and stay compiled.
+
+**Bullets** (sphere r 5 cm, box 10 cm, capsule r 5 cm and half segment 10 cm) at 50, 100 and 200 m/s, dt 1/60,
+three phases, into a fixed wall 2 cm thick:
+- **Without CCD:** every shot passes.
+- **With CCD:** none crosses.
+  - The deepest point is 10.00 mm, the margin. Every impact step ends 10.00 mm in, so no shot is stopped short
+    (the "ghost" error of a speculative contact stopping a body early).
+  - None leaves the wall faster than 0.29 m/s.
+- **Tilted 30° and 60°:** none crosses.
+- **Misses past the wall's edge** (clearances 1, 3 and 10 cm, and a box turned 45°): 0.000° deflection, 100.00% of
+  the speed kept.
+  - The first version padded by the bounding sphere and deflected these. The swept-box slab test fixed that.
+  - Growing a box mover isotropically lost its closing corners, and a tilted box crossed at 30°. Growing the fixed
+    shape fixed that.
+- **Small fixed plates in the grid** (0.3 m × 2 cm), struck at 10, 20 and 50 m/s: none crosses. Scratch runs
+  stopped 100 m/s as well. Without CCD the plates are crossed.
+- **After the impact:**
+  - 7 of 9 box shots and 1 capsule shot creep down the wall at 2.7-7.6 cm/s instead of falling.
+  - This is the solver's existing wall friction after a firm push, not CCD. The same box pushed into the wall at
+    3 m/s without CCD creeps at 4.9 cm/s.
+  - The test accepts "on the floor or still descending ≥ 2 cm in the last second". The changed bounds are in its
+    header.
+
+**The 4,096-box pour** (STE-3702's: boxes of 0.12-0.2 m into a closed room of six fixed boxes):
+
+| dt | without CCD | with CCD |
+|---|---|---|
+| 1/60 | 100-109 lost | 0-2 lost (the test's run: 0; bound 4) |
+| 1/120 | — | 0 lost |
+
+The losses with CCD sink slowly (1.4 m/s) through a wall they rest on. That is deep-contact recovery (STE-3702), not
+a missed sweep.
+
+**Hull plates dropped onto a floor:** CCD reduces the losses but does not end them. A 1 m floor at 10 m/s loses 17
+without CCD and 6 with it.
+- Tilted plates are still lost because they rotate within the step. One rim facet is the incident face, and the plate
+  turns about `v/R` ≈ 1.4 rad a step.
+- Rotation is not swept beyond the `|ω|·r·dt` pad.
+
+**The tablecloth** (16 tables, fast pull, 3 s, `scripts/tablecloth.ts` scene with `ccd: { minSpeed: 2 }`):
+
+| | without CCD | with CCD |
+|---|---|---|
+| props through the floor | 4 | 1 |
+| props ever more than 12 mm into the floor | 26 | 15 |
+
+The remaining sinkers are cups and bowls spinning at 50-110 rad/s and sinking at 1-2 m/s while their contacts are
+detected. That is contact stability (STE-3702), not a CCD miss. So "the flung props no longer pass through the
+floor" is not met.
+
+**CCD forced on everywhere.**
+- **Every World GPU test**, with `ccd: { minSpeed: 2 }` injected into each `World.create` in scratch copies (not
+  committed): 361 of 375 passed. The 14 failures:
+  - 7 are SDF tests: CCD refuses a collision backend by design.
+  - 2 are spec-equals-calls comparisons: an artifact of the injection.
+  - **Contact events "how hard":** 0.43 instead of 5 N·s. The begin event comes one step early, from the speculative
+    manifold, carrying a partial impulse. Events count any manifold as touching (`src/lib/contacts.ts`).
+  - **V groove:** the box-groove twin rests 6 mm higher, at a single face's margin depth.
+  - **Capsule ragdolls on stairs:** 2.59% still moving, against a 2% bound. The body-frame-inertia ragdoll variant
+    improved instead.
+  - **World sleep spinners:** the 1,000-body pile never sleeps at `minSpeed` 2, because two spheres keep spinning at
+    0.7 rad/s (the cap is 0.5). This is chaotic divergence: at `minSpeed` 5, and with CCD off, the pile sleeps by
+    step 1,200.
+  - The ragdoll pile, resting stacks, pyramids on terrain and every capsule, hull, mesh and heightfield test held
+    their bounds.
+- **Reference scenes through `GpuSolver3D` with `ccdMinSpeed` 2** (300 frames; two runs with CCD off are
+  bit-identical to each other):
+  - Stack, Stack Ratio, Rope and Heavy Rope: bit-identical to off. No body is fast near a fixed one.
+  - Pyramid: top brick at 7.5507 against 7.5505, fastest 0.035 m/s, 0 clashes, inside its bounds (7.523 ± 0.05,
+    under 0.1 m/s).
+  - Ground, Dynamic Friction and Static Friction: within 1e-3, apart from 4.7e-2 at `minSpeed` 0.5 for Static
+    Friction.
+  - Bridge, Breakable and Soft Body diverge (the bridge's top body ends 0.26 m lower). In these scenes bodies are
+    dropped faster than 2 m/s onto fixed bodies, and the earlier landing then grows through a chaotic scene.
+
+**Cost.** <!-- CCD-COST -->
+
+**Not covered by this slice** (WORLD_COLLIDERS_DESIGN progress note "WC-12"):
+- static meshes and heightfields: no swept geometry query yet (WC-13);
+- two dynamic bodies;
+- hull against hull;
+- tunnelling driven by rotation (long thin or flat bodies turning through a surface within a step);
+- particles (D2-5 covers them).
+
 ## 2026-12-04 — Direct dispatch for Worlds without sleep: 0.90-0.95× up to 34,000 bodies, level at 100,000 (STE-3690)
 
 The lead asked whether a World without sleep should encode as a sleep World now does: the per-colour primal and

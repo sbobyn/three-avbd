@@ -240,6 +240,14 @@ flowchart TD
   ([`wgsl-hull-vertices.ts`](../src/avbd3d/gpu/wgsl-hull-vertices.ts)), which extends `hullFaceContact`'s kept
   points in place; nothing else changes, and a solver or World without it compiles what it did (the contacts
   modules' hashes pinned in `tests/box-witness-variant.test.ts`; `tests/hull-vertices-variant.test.ts`).
+  Since STE-3343 WC-12 (2026-12-04, source branch `ste-3343-wc12-speculative` from `main` at `66b31bb`, merged with
+  `bff294c`) a solver's first step with `params.ccdMinSpeed > 0` makes `CollisionStage3D.useCcd` remake the broadphase
+  and every contacts kernel (and the witness narrowphase if on) through `ccdBroadphaseWGSL` and `ccdContactsWGSL`
+  ([`wgsl-ccd.ts`](../src/avbd3d/gpu/wgsl-ccd.ts)): text rewrites over the current particle, speculative, geometry,
+  self-collision, hull, sensor and capsule composition, each anchor matched once or the rewrite throws. The threshold
+  rides in `Params.fineGrid.w` (written 0 before); no binding, layout, buffer, solve or reference text changes, and a
+  solver or World without it compiles what it did (the module pins above pass unedited; `tests/ccd-variant.test.ts`;
+  [Continuous collision](#continuous-collision-first-slice-wc-12-2026-12-04-ste-3343)).
   Since STE-3690 (2026-12-03, D1 and D2 of
   [SLEEPING_AND_DISPATCH_DESIGN](SLEEPING_AND_DISPATCH_DESIGN.md) §7) two opt-in solver options
   change only the solve phase's primal encoding: `directPrimal` makes `SolveStage3D` compile a
@@ -559,6 +567,8 @@ flowchart TD
     Cc --> Sv3
     G3 -->|"particleContactDistance > 0"| Cs[broadphase and contacts:<br/>speculative particle variants;<br/>distance in Params.up.w]
     Cs --> Sv3
+    G3 -->|"ccdMinSpeed > 0"| Cd[broadphase and contacts:<br/>CCD rewrites, wgsl-ccd.ts;<br/>threshold in Params.fineGrid.w]
+    Cd --> Sv3
     G3 -->|"distance code from the reference"| M3[solve module:<br/>none, particles or rigid]
     M3 --> Sv3
     G3 -->|"maxTargets > 0"| Tg[TargetStage3D<br/>applyTargets, moveTargetAnchors]
@@ -574,7 +584,8 @@ flowchart TD
   D1-5 branch (STE-3654), 2026-12-03. The `TargetStage3D` node: `main` at `1ec39b9` plus the
   D1-6 branch (STE-3654) with its two passes, 2026-12-03. The capsule node: `main` at `46a00a8` plus
   the `ste-3340-capsule` branch (STE-3340), 2026-12-03. The speculative node: `main` at `caf203c` plus
-  the `ste-3655-speculative-contacts` branch (STE-3655, D2-5), 2026-12-03.
+  the `ste-3655-speculative-contacts` branch (STE-3655, D2-5), 2026-12-03. The CCD node: `main` at `bff294c` plus
+  the `ste-3343-wc12-speculative` branch (STE-3343 WC-12), 2026-12-04.
 - **One `SceneSpec`** (plain data, hashed, dimension-tagged) replaces the separate reference,
   bench, comparison and SDF scene registries. 2D and 3D both use it.
 - **One backend contract** in the harness replaces the comparison `Adapter`. Revised
@@ -3414,6 +3425,65 @@ world.particleContactDistance = 0.1;   // or later; 0 turns it off (the variants
 - **Not covered:** the normal is fixed at the step's start (rotation and grazing within the step),
   particles against dynamic bodies, rigid bodies against each other (`docs/FEATURE_PARITY_ROADMAP.md`
   G4), and full continuous detection.
+
+### Continuous collision, first slice (WC-12, 2026-12-04, STE-3343)
+
+Opt-in, off by default. Source: branch `ste-3343-wc12-speculative`, from `main` at `66b31bb` and merged with `main`
+at `bff294c`:
+- [`wgsl-ccd.ts`](../src/avbd3d/gpu/wgsl-ccd.ts): `ccdBroadphaseWGSL`, `ccdContactsWGSL`, `CCD_MAX_REACH`;
+- [`collision-stage.ts`](../src/avbd3d/gpu/collision-stage.ts): `useCcd`;
+- [`solver.ts`](../src/avbd3d/gpu/solver.ts): `GpuParams3D.ccdMinSpeed`, `hasCcd`, `GpuCounters3D.ccdReachCapped`;
+- [`world.ts`](../src/lib/world.ts).
+
+Design: [WORLD_COLLIDERS_DESIGN](WORLD_COLLIDERS_DESIGN.md) §5, with its WC-12 progress note. Measured on the M4 Max
+only ([FINDINGS](FINDINGS.md) 2026-12-04 "Continuous collision, first slice").
+
+```ts
+const world = await World.create({ renderer, maxBodies: 4096, ccd: { minSpeed: 2 } });
+world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (the variants stay compiled)
+```
+
+- **What it does.** Contacts are found where bodies are at the start of a step. Without the option, a body that moves
+  further in one step than its own size plus a wall's thickness passes through the wall. At dt 1/60, every 5 cm
+  bullet at 50 m/s passes a 2 cm wall, and capsules pass it from 5 m/s.
+  - With the option, a dynamic body faster than `minSpeed` (m/s) gets a contact with each fixed body its sweep
+    could reach this step. The sweep is `v·dt` plus gravity's share.
+  - The contact stores its true gap and pushes only once the step closes it, as speculative particle contacts do.
+  - Bullets at 50-200 m/s stop at the wall's margin. Bodies passing a wall's edge are not deflected.
+- **Which pairs.**
+  - Movers: a dynamic box, sail, sphere, capsule or hull.
+  - Against: fixed (or kinematic) boxes, spheres, capsules and hulls, including floors and walls.
+  - Not covered:
+    - hull against hull;
+    - static meshes and heightfields (WC-13);
+    - two dynamic bodies;
+    - particles (see [Speculative particle contacts](#speculative-particle-contacts-d2-5-2026-12-03-ste-3655));
+    - rotation within the step beyond a pad of `|ω|·r·dt` (a flat or long body turning through a surface).
+  - Fast bodies still collide with each other as before, discretely.
+- **Values.**
+  - `WorldOptions.ccd` and `world.ccd` take `{ minSpeed }` or `null`. `minSpeed` must be finite and at least 0
+    (`RangeError`; anything but an object or null is a `TypeError`), and 0 is off.
+  - The solver's `params.ccdMinSpeed` is the same value, written to `Params.fineGrid.w` (0 before).
+  - A step with it above 0 throws, before compiling anything, when `params.alpha > 0.999`, with a collision backend
+    (SDF), or with a caller's contacts module.
+  - `solver.hasCcd` says whether the variants are compiled.
+- **Grid reach.** A small fixed body in the broadphase grid is found by a walk of the mover's 27 cells plus up to
+  `CCD_MAX_REACH` (2) more cells along each axis the sweep moves.
+  - A sweep longer than that is capped, and `readCounters().ccdReachCapped` is 1 for that step. The flag is
+    conservative: the fine level often reports it with nothing there.
+  - Large fixed bodies (floors, walls, slabs) are tested against every body, so they need no walk.
+- **Contacts read back and events.**
+  - An open contact stores `c0x = (gap + margin)/(1 − α)` and has `lam` 0. `readContactList` returns it like a
+    touching contact.
+  - Contact events count any manifold as touching. With CCD, a fast body's begin event comes one step early, from the
+    speculative manifold, with the impulse of that step: 0.43 of a 5 N·s impact in the events test.
+- **Cost.** <!-- CCD-COST-API -->
+- **Behaviour changes when on.**
+  - Scenes that drop bodies faster than `minSpeed` onto fixed bodies land differently from the start, and chaotic ones
+    then diverge (FINDINGS).
+  - A box resting in a V groove sits 6 mm higher.
+  - A large pile may not sleep at a low `minSpeed`.
+  - Size `minSpeed` above the speeds of resting and rolling bodies: 2-5 m/s measured.
 
 ### Skeleton binding (D2-6, 2026-12-03, STE-3655)
 
