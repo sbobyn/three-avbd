@@ -4306,7 +4306,8 @@ const again = await World.load(spec, { device, dt }); // starts afresh where the
   kind made in an interleaved order; GPU: a stepped World read back).
 - **What it refuses**, listing every thing found in one `World.DescribeError` (`gaps`: `{ at, why }`
   each; the message groups them by why, five named and the rest counted), never leaving one out:
-  gravity not along z (the World's default, −y, is refused: a spec's gravity is along z), SDF
+  gravity not along z (the World's default, −y, is refused: a spec's gravity is along z; since STE-3733 a
+  version 4 vector instead), SDF
   collisions, body pools, world joints, bending and aero elements, self-colliding sets; empty slots
   before a live body and disabled bodies (a spec numbers bodies from 0 with no gap), static meshes,
   heightfields, compounds, collision groups, sensors, gravity scales, damping, `allowSleep` false,
@@ -4344,6 +4345,7 @@ Source: [`spec.ts`](../src/scene/spec.ts) (`SCENE_SPEC_VERSION_WORLD`, `worldFea
 
 ```
 World options                      spec version 4 field                World.load / describe
+WorldOptions.gravity off z      -> gravity [x, y, z]                 both (the number when [0, 0, g])
 BodyOptions.group, collidesWith -> bodies[].group, collidesWith     both (u32 words: describe writes x >>> 0)
 BodyOptions.gravityScale        -> bodies[].gravityScale             both
 BodyOptions.damping             -> bodies[].damping                  both
@@ -4371,8 +4373,15 @@ HingePositionMotor              -> hinge motor { type: 'position' }  both (refus
   `tests-gpu/world-load-v4.gpu.test.ts`: an 11-body scene with every field, loaded from JSON in a World with
   `sleep`, equals the same World written call by call bit for bit after 720 steps on Dawn (M4 Max); six
   bodies sleep and the capsule with `allowSleep: false` does not.
-- **Not yet:** gravity off the up axis (pending the up-axis decision), static meshes, heightfields and
-  compounds (a geometry-reference design comes first).
+- **Gravity (STE-3733, second PR, 2026-12-04):** `gravity` is a number along `up` (`'z'`) or, in version 4,
+  a vector in world axes; describe writes the number whenever gravity is `[0, 0, g]`, so z-up documents keep
+  their version and hash, and the vector otherwise (the default World's `[0, -9.81, 0]` now describes). The
+  reference, `avbd-gpu-3d` and Rapier take a vector along z as its number and refuse one off z with its value.
+  Tests: `tests/scene-spec-gravity.test.ts` (spec rules, those loaders, five gravities round-tripped on the fake
+  device), `tests-gpu/world-gravity.gpu.test.ts` (a y-up World with the default gravity, written by hand,
+  describes, loads from JSON and describes to the same document, and steps bit for bit as by hand for 240
+  steps on Dawn, M4 Max). Branch `ste-3733-spec-gravity` from `main` at `c36203d`.
+- **Not yet:** static meshes, heightfields and compounds (by asset reference: the approved design, next).
 
 ### Save and restore (L2 slice 1, 2026-12-04, STE-3347)
 

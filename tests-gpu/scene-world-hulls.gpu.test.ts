@@ -31,7 +31,7 @@ gpuTest('a hull scene loaded from its spec steps as the same scene built by hand
   const byHand = await World.create({ device, maxBodies: 8, requireHulls: true });
   try {
     const scene = loadSceneIntoWorld(loaded, doc);
-    byHand.gravity = [0, 0, doc.gravity];
+    byHand.gravity = [0, 0, doc.gravity as number];
     const hand = HULL_BODIES.map((b, i) => {
       const s = doc.bodies[i];
       const options = { position: b.position, rotation: b.rotation, friction: s.friction, ...(b.mass ? { massProperties: { mass: s.mass, moments: s.inertia } } : { fixed: true }) };

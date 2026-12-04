@@ -334,9 +334,13 @@ export interface SceneSpec3D {
   name: string;
   /** The seed the scene was built from, when it has one. */
   seed: number | null;
+  /** The axis a number `gravity` is along (a vector gravity is in world axes). */
   up: 'z';
-  /** Acceleration along up (negative: down). */
-  gravity: number;
+  /**
+   * m/s²: a number is the acceleration along up (negative: down). Version 4: a vector in world axes, for
+   * gravity off z (a World's default is [0, -9.81, 0]); a writer writes the number whenever it is [0, 0, g].
+   */
+  gravity: number | Vec3;
   hulls: HullSpec[];
   /** In creation order, which the solvers' results depend on. */
   bodies: BodySpec3D[];
@@ -420,6 +424,7 @@ export const hasSkeletonFeatures = (spec: SceneSpec): boolean => skeletonFeature
 export function worldFeatures(spec: SceneSpec): string[] {
   if (spec.dimension !== '3d') return [];
   const found: string[] = [];
+  if (Array.isArray(spec.gravity)) found.push('gravity (vector)');
   const has = (x: unknown, k: string) => !!x && typeof x === 'object' && (x as Record<string, unknown>)[k] !== undefined;
   for (const k of ['group', 'collidesWith', 'gravityScale', 'damping', 'allowSleep'] as const) {
     const i = Array.isArray(spec.bodies) ? spec.bodies.findIndex((b) => has(b, k)) : -1;
@@ -434,6 +439,28 @@ export function worldFeatures(spec: SceneSpec): string[] {
   if (position >= 0) found.push(`constraints[${position}].motor (position)`);
   return found;
 }
+
+/** A 3D spec's gravity as a vector in world axes: [0, 0, gravity] for a number. */
+export const gravityVector = (spec: SceneSpec3D): Vec3 => (Array.isArray(spec.gravity) ? [spec.gravity[0], spec.gravity[1], spec.gravity[2]] : [0, 0, spec.gravity]);
+
+/**
+ * For a loader whose gravity is a number along z (the CPU reference, Rapier): the spec's gravity as that
+ * number, or null when it is a vector off z (which such a loader refuses, naming `gravityOffZ`).
+ */
+export const gravityAlongZ = (spec: SceneSpec3D): number | null => {
+  const [x, y, z] = gravityVector(spec);
+  return x === 0 && y === 0 ? z : null;
+};
+
+/** How a loader that takes gravity along z names a spec's gravity it refuses. */
+export const gravityOffZ = (spec: SceneSpec3D): string => `gravity [${gravityVector(spec).join(', ')}] (off z)`;
+
+/**
+ * `worldFeatures` as a loader whose gravity is a number along z sees them: a vector gravity along z is no
+ * feature (it is that number), and one off z is named with its value (`gravityOffZ`).
+ */
+export const worldFeaturesAlongZ = (spec: SceneSpec3D): string[] =>
+  worldFeatures(spec).flatMap((f) => (f !== 'gravity (vector)' ? [f] : gravityAlongZ(spec) === null ? [gravityOffZ(spec)] : []));
 
 /** Whether a spec uses a version 4 feature: what makes it version 4. */
 export const hasWorldFeatures = (spec: SceneSpec): boolean => worldFeatures(spec).length > 0;
@@ -551,7 +578,8 @@ export function validateSceneSpec(value: unknown): SceneSpec {
   if (!v3 && !v4 && skeleton.length) throw new Error(`scene spec: ${skeleton.join(', ')} need version ${SCENE_SPEC_VERSION_SKELETON}`);
   const world = worldFeatures(spec);
   if (!v4 && world.length) throw new Error(`scene spec: ${world.join(', ')} need version ${SCENE_SPEC_VERSION_WORLD}`);
-  if (v4 && !world.length) throw new Error(`scene spec: version ${SCENE_SPEC_VERSION_WORLD} is for a 3D spec that uses a version 4 feature (a body's group, collidesWith, gravityScale, damping or allowSleep; a joint's fractureTorque, yieldTorque or swingTwist; a hinge position motor); write version ${spec.dimension === '3d' ? sceneSpecVersion(spec) : SCENE_SPEC_VERSION}`);
+  if (spec.dimension === '3d' && Array.isArray(spec.gravity) && !isVec3(spec.gravity)) throw new Error('scene spec: gravity must be a number or [x, y, z]');
+  if (v4 && !world.length) throw new Error(`scene spec: version ${SCENE_SPEC_VERSION_WORLD} is for a 3D spec that uses a version 4 feature (gravity as a vector; a body's group, collidesWith, gravityScale, damping or allowSleep; a joint's fractureTorque, yieldTorque or swingTwist; a hinge position motor); write version ${spec.dimension === '3d' ? sceneSpecVersion(spec) : SCENE_SPEC_VERSION}`);
   if (v2 && !hasDeformables(spec)) throw new Error(`scene spec: version ${SCENE_SPEC_VERSION_DEFORMABLES} is for a 3D spec with particles, elements, materials or targets; write version ${SCENE_SPEC_VERSION}`);
   if (v3 && !skeleton.length) throw new Error(`scene spec: version ${SCENE_SPEC_VERSION_SKELETON} is for a 3D spec that uses a version 3 feature (capsule bodies, hinges, target tracks, particleSets, targetGroups, drives, pin or skinned attachments, particleContactDistance); write version ${spec.dimension === '3d' ? sceneSpecVersion(spec) : SCENE_SPEC_VERSION}`);
   for (const k of ['particleSets', 'targetGroups', 'drives'] as const) {
