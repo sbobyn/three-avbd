@@ -20,6 +20,7 @@ import { B_ANGVEL, B_INERTIAL_POS, B_POS, B_ROT, B_SIZE, B_VEL, BODY_FLOATS, BOD
 import { COLOR_WG } from '../core/gpu-layout.ts';
 import { decodeHinge, decodeJoint, decodeSwingTwist, type HingeState, type JointState, type SwingTwistState } from '../avbd3d/gpu/joints.ts';
 import { checkJointTuning } from '../avbd3d/gpu/wgsl-joint-tuning.ts';
+import { checkStability } from '../avbd3d/gpu/wgsl-stability.ts';
 import { checkBreakBend, checkHingeLimits, checkHingeMotor, checkRayleighDamping, checkStrainLimit, checkSwingLimit, GpuSolver3D, gpuParams3D, unitRotation, type GpuCounters3D, type GpuSleep3D, type GpuStepOptions } from '../avbd3d/gpu/solver.ts';
 import { checkSleepParams } from '../avbd3d/gpu/sleeping.ts';
 import { defaultSleep, type SleepParams } from '../avbd3d/ref/sleep.ts';
@@ -149,6 +150,17 @@ export interface WorldOptions {
    * only; it is kept for comparison (docs/FINDINGS.md) and settles worse far out.
    */
   positionPrecision?: 'compensated' | 'displacement' | 'f32';
+  /**
+   * Contact-stability variants of the solve (GpuSolverOptions.stability, docs/API.md "Update guard"; STE-3702).
+   * `updateGuard: true`: a body whose solver update is not finite, moves it more than 1 km in one iteration or leaves
+   * its rotation degenerate is put back where it was, so a launched body cannot turn the World's buffers non-finite.
+   * `trustRegion: { rotation, translation }`: each solver iteration turns a body at most `rotation` rad and moves it
+   * at most `translation` times its bounding radius, which stops light, sharp bodies being launched from a crowd
+   * (0.25 and 0.25 measured; docs/API.md "Trust region"). `contactPenaltyMass`: contact penalties capped at that many
+   * times the lighter body's mass over dt² (measured, not recommended). Absent: the default (layout.ts BODY_UPDATE_GUARD, off), and the World compiles exactly what it did. Measured on an
+   * M4 Max only.
+   */
+  stability?: { updateGuard?: boolean; trustRegion?: { rotation: number; translation: number }; contactPenaltyMass?: number };
   /**
    * Opt-in island sleeping (STE-3332, docs/SLEEPING_AND_DISPATCH_DESIGN.md §5; absent or false: the
    * World compiles and encodes exactly what it did). `true` is the recommended rule, defaultSleep();
@@ -1426,6 +1438,7 @@ export class World {
       ...(jointTuning ? { joints: jointTuning } : {}),
       ...(options.bodyFrameInertia ? { bodyFrameInertia: true } : {}),
       ...(options.positionPrecision ? { positionPrecision: options.positionPrecision } : {}),
+      ...(options.stability ? { stability: options.stability } : {}),
       ...(sleep ? { sleep } : {}),
     });
     this.solver.lifecyclePending = () => this.resets.size > 0 || this.lifecycleDirty.size > 0;
@@ -1481,6 +1494,7 @@ export class World {
     if (options.contactOverflowGuard !== undefined && typeof options.contactOverflowGuard !== 'boolean') throw new TypeError(`World.create: contactOverflowGuard must be true or false, not ${String(options.contactOverflowGuard)}`);
     if (options.bodyFrameInertia !== undefined && typeof options.bodyFrameInertia !== 'boolean') throw new TypeError(`World.create: bodyFrameInertia must be true or false, not ${String(options.bodyFrameInertia)}`);
     if (options.positionPrecision !== undefined && options.positionPrecision !== 'compensated' && options.positionPrecision !== 'displacement' && options.positionPrecision !== 'f32') throw new TypeError(`World.create: positionPrecision must be 'compensated', 'displacement' or 'f32', not ${String(options.positionPrecision)}`);
+    checkStability(options.stability, 'World.create');
     worldSleep(options);
     for (const key of ['maxParticles', 'maxTargets'] as const) {
       const n = options[key];
