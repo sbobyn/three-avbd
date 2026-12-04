@@ -58,6 +58,9 @@ flowchart TD
   Queries2 --> App
   Static[Static triangle geometry] --> Queries[CPU StaticQueryScene BVH queries]
   Queries --> App
+  Static --> Cook["cookTriangleMesh: weld, active edges, BVH, flat arrays (WC-2, not yet used by World)"]
+  Cook -. "later: WC-4 upload" .-> GeoBuf["Geometry buffer = hull buffer (WC-1)"]
+  Solver --> GeoBuf
   Oracle[Upstream C++ oracle fixtures] --> Tests[Reference parity and metric envelopes]
   Solver -. validation .-> Tests
   Fields -. validation .-> Tests
@@ -238,6 +241,17 @@ flowchart TD
   No shader, layout, buffer, descriptor row or pinned hash changed, and no body has a geometry code yet: a
   World or solver without a geometry block makes, writes and dispatches what it did (the unedited fake-device
   fingerprint tests; a hull pin/unpin churn log hashes identically on `main` and here).
+- **Mesh cook (WC-2, 2026-12-03, STE-3343, §1.1, §1.4; same source, CPU only, not exported from the package
+  yet):** [`cookTriangleMesh`](../src/queries/mesh-cook.ts) turns `{ positions, indices? }` into typed arrays
+  laid out as the geometry buffer's mesh records (nodes, triangles, vertices; header kind and word layout in
+  `geometry-buffer.ts`): weld by a hash grid, drop degenerate and duplicate triangles, adjacency by sorted
+  half-edges, active-edge and active-vertex flags (boundary, non-manifold, inconsistent and convex creases above
+  `edgeAngle` only), a median-split BVH with a leaf-size option and f32 bounds rounded outward, vertices stored
+  relative to the box centre. Pure and deterministic. Nothing calls it yet: `World`, `StaticQueryScene`
+  (which keeps its own `TriangleBvh`) and the solver are unchanged; WC-3 (GPU traversal), WC-4 (`addStaticMesh`)
+  and WC-7 (shared CPU queries) consume it. Reference traversals (`meshBoxCandidates`, `meshRayCandidates`,
+  `meshRayClosest`) are the oracle for the GPU kernel. Cook times and memory:
+  [`mesh-cook-2026-12-03.json`](measurements/mesh-cook-2026-12-03.json).
 - **Rendering and observations:** [`BodyMesh`](../src/lib/mesh.ts) reads solver-backed
   storage with the same renderer/device. Contact events and raycasts cross the asynchronous
   observation boundary through [`contacts.ts`](../src/lib/contacts.ts) and
