@@ -531,7 +531,11 @@ export interface GpuSolverOptions {
    * thread timing. A deterministic run sizes these for its worst case and never calls adapt,
    * whose growth follows readbacks that land at different steps from run to run.
    */
-  capacity?: { contacts?: number; pairs?: number; manifolds?: number; colors?: number; joints?: number };
+  capacity?: {
+    contacts?: number; pairs?: number; manifolds?: number; colors?: number; joints?: number;
+    /** Geometry manifolds staged a step (static meshes, heightfields, compounds), from the first geometry step: fitStaging's floor. */
+    staging?: number;
+  };
   /**
    * A/B timing of kernel variants: replacement WGSL for an entire module. Solve overrides
    * must retain primalChunks and route clashing colours through it, including primalSparse
@@ -1116,6 +1120,8 @@ export class GpuSolver3D {
   /** Whether a rigid slot holds a body with mass (D2), refreshed when radiiDirty says bodies changed. */
   private anyDynamicRigid = true;
   private tailBodies = Infinity;
+  /** GpuSolverOptions.capacity.staging (0: absent): the staging buffer's least size once the geometry path is in use. */
+  private readonly leastStaging: number;
   private shrinkVotes = 0;
   /** Jones-Plassmann rounds per step (even); adapted to the clash count by `adapt`. */
   colorRounds: number;
@@ -1273,6 +1279,7 @@ export class GpuSolver3D {
     this.directDual = this.directPrimal && (options.directDual ?? options.sleep !== undefined);
     this.directFloor = this.directPrimal && options.sleep !== undefined ? DIRECT_FLOOR : 1;
     this.skipRigidPrimal = options.skipRigidPrimal ?? false;
+    this.leastStaging = Math.ceil(options.capacity?.staging ?? 0);
     if (options.shaders?.solve !== undefined && !/\bfn\s+primalChunks\s*\(/.test(options.shaders.solve)) {
       throw new Error('GpuSolver3D shaders.solve must retain primalChunks and serialize clashing colours in primal/primalSparse; derive the module from the current solveWGSL.');
     }
@@ -3440,10 +3447,11 @@ ${particleArgs}    ` }),
   /**
    * Grow the staging buffer to STAGING_PER_BODY a body slot and particle in use, before encoding a step (STE-3699),
    * and manifold storage with it: staged manifolds are emitted there, beside the body pairs' (the constructor's
-   * floor). Below INITIAL_STAGING / STAGING_PER_BODY bodies nothing changes.
+   * floor). Below INITIAL_STAGING / STAGING_PER_BODY bodies nothing changes. `capacity.staging` raises the floor
+   * (STE-3702: a run whose staging never overflows holds no step, so it is deterministic).
    */
   private fitStaging(): void {
-    const floor = Math.ceil(STAGING_PER_BODY * (this.bodyCount + this.particleCount));
+    const floor = Math.max(Math.ceil(STAGING_PER_BODY * (this.bodyCount + this.particleCount)), this.leastStaging);
     if (floor <= this.storage.stagingCapacity) return;
     this.storage.allocateStaging(Math.max(floor, 1.25 * this.storage.stagingCapacity));
     if (!this.storage.contactBuffers) return;
