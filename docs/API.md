@@ -436,9 +436,9 @@ flowchart TD
   recompiles only the `geometryContacts` pipeline (same 5-buffer layout) once a mesh exists, either order
   (`prepareGeometry` calls `useGeometryMeshes`; a heightfield alone compiles none of it). The
   walk queries the shape's own box turned into the mesh's frame and `GEOMETRY_OBB_WGSL`'s `obbTouches` drops
-  candidates that miss the box before they count toward the 64-triangle cap (boxes and hulls only: the capsule
-  walk keeps its axis-aligned box, its module pinned by WC-8). Every variant without boxes or hulls is
-  byte-identical to `main`'s; `emitStaged`, the args kernels and the routing broadphase are unchanged. Boxes and
+  candidates that miss the box before they count toward the 64-triangle cap (capsules too since 2026-12-04, branch
+  `ste-3343-capsule-query-volume` from `4235833`, which changed the capsule variants; before, the capsule walk kept
+  its axis-aligned box). WC-6 left every variant without boxes or hulls byte-identical to its `main`; `emitStaged`, the args kernels and the routing broadphase are unchanged. Boxes and
   hulls collide with heightfields since WC-8's box and hull slice (below). GPU cases in
   [`tests-gpu/box-hull-mesh.gpu.test.ts`](../tests-gpu/box-hull-mesh.gpu.test.ts); the f64 oracle in
   [`tests-gpu/poly-oracle.ts`](../tests-gpu/poly-oracle.ts) (moved there unchanged, 2026-12-04, for the heightfield cases).
