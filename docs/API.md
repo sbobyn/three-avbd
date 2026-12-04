@@ -57,6 +57,7 @@ flowchart TD
   Commands -. "WorldOptions.sleep, 2026-12-03 S3 part 2: wakes, allowSleep, sleeping pushes, readSleep every 10 steps" .-> Sleep
   App -. "World.save / restore, 2026-12-04 STE-3347 slice 1: every carried buffer + CPU state, fingerprinted" .-> Snapshot[WorldSnapshot: JSON header + byte sections]
   Snapshot -. restore into a World rebuilt the same way .-> Buffers
+  Snapshot -. "2026-12-04 slice 2: format 2 (contact stores to their in-use ranges), particle region, target records and host poses" .-> Deformable
   Sleep -. "sleep state, 2026-12-03 S4: contact events hold pairs across sleep (holdNote, holdCarry)" .-> Events[ContactWatch event pass]
   SDF --> Solve
   Solve --> Buffers[GPU body, joint and contact buffers]
@@ -1421,7 +1422,7 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
   terms (`alpha`, `betaLin`, `betaAng`, `gamma`), with the paper's defaults.
 - `wind` (2026-12-04, STE-3653 D3-5): `{ velocity, gust, pressure }`, felt only by aero elements
   ([Aerodynamics](#aerodynamics-d3-5-2026-12-04-ste-3653)); default still air.
-- `save()` / `restore(snapshot)` (2026-12-04, STE-3347 slice 1): the simulation's state as plain data,
+- `save()` / `restore(snapshot)` (2026-12-04, STE-3347 slices 1 to 4): the simulation's state as plain data,
   restored into a World built the same way ([Save and restore](#save-and-restore-l2-slice-1-2026-12-04-ste-3347));
   `World.encodeSnapshot` / `World.decodeSnapshot` turn it into bytes and back; `World.SnapshotError`.
 - `destroy()` releases the GPU buffers. After it, `step`, `update`, adding or removing bodies and
@@ -3434,6 +3435,13 @@ flowchart LR
   `tests-gpu/compound-draw.gpu.test.ts` (BodyMesh instance data places box corners, sphere centres and capsule ends
   where `addCompound` put the parts, within 1e-5 m; growth past `maxBodies`; lists, tests and `parts`; a snapshot of a
   settled pile of 96 compounds answers 400 rays as `World.raycast` does on the GPU, within 1e-4 m).
+- **Example (WC-10 slice 4, 2026-12-04; `main` at `39786f1` plus the `ste-wc10-compound-gallery` branch):**
+  [`examples/compounds.ts`](../examples/compounds.ts) (scene in `examples/compounds-scene.ts`): 250 to 10,000 chairs,
+  tables, jacks and L-blocks, each one compound, poured onto a 257² heightfield generated in code and drawn by three
+  shape `BodyMesh`es. No interface changes: the page reads back only the World's own contact counters (every 10
+  steps, `ADAPT_EVERY`), never poses. Not render-verified: nobody has viewed it in a browser. Measurements, the
+  4-part-pair truncation and the thin-part tunnelling the furniture is sized around: [FINDINGS](FINDINGS.md)
+  "Compounds page".
 
 ### Speculative particle contacts (D2-5, 2026-12-03, STE-3655)
 
@@ -3766,6 +3774,158 @@ flowchart LR
   store and the two contact buffers are 82% of it: sections are whole buffers at capacity (adaptive
   storage holds headroom), not compacted to what is in use.
 
+#### Slice 2: format 2, particles, cloth and targets (2026-12-04, STE-3347)
+
+Source: branch `ste-3347-snapshot-particles` from `main` at `3b31785`; `readSnapshotBuffers` and
+`readRanges` in [`solver.ts`](../src/avbd3d/gpu/solver.ts), `TargetStage3D.restoreRecords` in
+[`targets.ts`](../src/avbd3d/gpu/targets.ts), `targetsState` / `restoreTargets` /
+`fingerprintParticles` in [`world.ts`](../src/lib/world.ts). Still no WGSL or bind-group change.
+The slice 1 refusal list above is superseded by the one here.
+
+- **Format version 2.** A section may hold only parts of its buffer: `ranges`, each a byte offset
+  and length, 4-byte aligned, in order. Version 1 (every buffer whole, never shipped) is refused by
+  number, like any other.
+- **Trimmed sections.** `save` now reads the counters and the sleep state first (one more
+  submission and map). It then reads the two contact buffers and the two manifold buffers only up to
+  the larger of the current and previous counts, and the parked store's two halves only up to their
+  manifold and contact counts. A step never reads past those counts. Restore writes the ranges into
+  storage at the saved capacities, exactly as before.
+
+  | bodies | slice 1 (whole buffers) | slice 2 (in-use extent) |
+  |---|---|---|
+  | 10,000 | 28.9 MiB | 9.7 MiB |
+  | 100,000 | 287 MiB | 94.7 MiB (contacts 2 × 24.4, bodies 15.3, sleep state 6.1) |
+
+  Measured with `tools/snapshot-measure.ts`, M4 Max.
+- **Particles and cloth.** Particle records are body-buffer slots past the rigid bodies, including
+  their compensated positions' low words. Distance (tethers included), bending, aero and attachment
+  elements are joint-buffer records. So both were already in the snapshot. Newly kept: the particle
+  readback (`ParticleSet.positions` and `velocities` read the restored region), and the wind (in the
+  solver parameters).
+- **Targets.** The target records and link buffers are saved, and so is the host's copy of the
+  records (the next `writeTargets` moves each target on from it). For targets outside groups:
+  - the pose set last and the pose last written;
+  - which targets hold still at the next step, and which move in the current frame;
+  - writes and placements queued since the last step.
+
+  For groups: their poses, written poses, placement and frame flags.
+- **Fingerprint.** It adds:
+  - particle sets: region, radius, friction, masses, pins, self-collision;
+  - every element's slots and settings, and whether it is on;
+  - attachments and what they hold to;
+  - target records and groups;
+  - drives.
+- **Resume test:** a 25 × 17 flag in a 8 m/s gusting wind, with aero, bending, damping, a 2% strain
+  limit, tethers and compensated positions. It holds three pins: a world pin, a pin to a target
+  swayed every step, and a soft hold to a target group member set every step. A sphere drops
+  through it onto a box. Saved at 120 and run 600 more steps, it is bit-identical except the grid's
+  append order (`tests-gpu/world-snapshot.gpu.test.ts`). With the host copy of the target records
+  left unrestored, the same test fails (bodies, joints and refs differ).
+- **Refused, by name:**
+  - static meshes, heightfields and compounds (slice 3);
+  - SDF collisions;
+  - contact reporting, native sensors and body pools;
+  - forces or impulses set;
+  - a `moveTo` in progress;
+  - a queued wake or `allowSleep` change.
+
+#### Slice 3: static meshes, heightfields and compounds (2026-12-04, STE-3347)
+
+Source: branch `ste-3347-snapshot-colliders`, stacked on slice 2 (`fa0b174`), merged with `main`
+at `39786f1`; `readGeometry` and the `staging` capacity in [`solver.ts`](../src/avbd3d/gpu/solver.ts),
+`geometryDigest` in [`world.ts`](../src/lib/world.ts). Still no WGSL or bind-group change, and the
+format stays version 2 (a header field and one section fewer; version 2 has not shipped either).
+
+- **Geometry by reference, not embedded.** The geometry buffer holds hull planes and vertices,
+  static-mesh triangles and BVH nodes, heightfield samples and compound parts. Only the host writes
+  it, when a body is added; no step does. A World rebuilt by the same code uploads the same bytes. So
+  the snapshot keeps the geometry region's byte length and a 64-bit FNV-1a hash (`world.geometry`)
+  instead of the bytes (the `hulls` section of slices 1 and 2 is gone). `restore` reads the rebuilt
+  World's region back, hashes it and throws `World.SnapshotError` ("its hulls, static meshes,
+  heightfields or compounds differ") before writing anything. Embedding was the other choice: the
+  test terrain's region is 9.5 KB, but a cooked static mesh's triangles and BVH reach megabytes, and
+  every copy of the snapshot would carry them. The hash is over what the GPU holds, so a heightfield
+  one sample different is caught even where the body records, and so the structure fingerprint,
+  are the same.
+- **Staging capacity.** Static-mesh, heightfield and compound contacts are staged before they join
+  the manifolds, in a buffer adaptive storage grows. Its capacity is now in `capacities.staging` and
+  restored exactly, like the contact capacities.
+- **Resume test:** a 17 × 17 heightfield, a static 8 × 8 grid mesh beside it, 18 compounds (an L, a
+  dumbbell, a chair) dropped onto the heightfield and 6 boxes onto the mesh, with sleep (26 bodies).
+  Saved at 90 and run 600 more steps: bit-identical except the append-ordered sections. The
+  snapshot is 186,796 bytes of sections; the geometry it refers to is 9,536 bytes. The same terrain
+  with one interior height 0.01 m higher (same bounds, so the same body records and fingerprint) is
+  refused by the geometry hash. The slice 1 pile now carries four hulls, which slices 1 and 2 saved
+  as a section.
+- **Refused, by name** (supersedes the slice 2 list):
+  - SDF collisions;
+  - contact reporting, native sensors and body pools;
+  - forces or impulses set;
+  - a `moveTo` in progress;
+  - a queued wake or `allowSleep` change.
+
+#### Slice 4: forces, `moveTo`, body pools, sensors and contact reporting (2026-12-04, STE-3347)
+
+Source: branch `ste-3347-snapshot-refusals`, stacked on slice 3 (`24a1f39`); `World.save` /
+`restore` / `fingerprint` in [`world.ts`](../src/lib/world.ts), `ContactWatch.snapshotBuffers` and
+`parity` in [`contacts.ts`](../src/lib/contacts.ts), `RetiredBodies.entries` / `restoreEntries` in
+[`identity.ts`](../src/lib/identity.ts). Still no WGSL, bind-group or buffer-usage change (the
+contact watch's buffers already had `COPY_SRC`). The format stays version 2 (header fields added).
+
+- **Forces and impulses.** Standing forces (`applyForce`, `applyTorque`) and impulses queued for the
+  next step (`applyImpulse`, `applyAngularImpulse`) are host-side sums per body. They are saved by
+  slot, in the order first set, and restore replaces the rebuilt World's with them.
+- **`moveTo`.** Moves queued since the last step and moves sliding (steps left) are saved by slot,
+  with their targets. The mover holds no state between steps.
+- **Body pools.** A pool's slots, leases and vacant records are body slots, already in the snapshot.
+  The fingerprint now adds each pool's capacity, slots, the order leases take vacant slots, its live
+  leases and its template (hull, gravity scale, damping, sensor), and the World's free slots in the
+  order adds take them. So a rebuilt World whose pools were leased or given back differently is
+  refused, and the next lease after a restore takes the slot the saved World's would have.
+- **Native sensors.** The sensor flag is in the body and aux records (already saved). The
+  fingerprint adds whether the World has turned native sensors on (and each body's flag, as before).
+- **Contact reporting.** Saved as four more sections: the watch (each slot's lifetime ID and
+  reporting bit), both touching sets, the events not yet read, and, with sleep, the pairs held across
+  sleep. Also saved: which set is the current one, the watch's size (`maxContactPairs` grows as sets
+  overflow: restore makes the rebuilt World's watch that size), `contactSetOverflows`,
+  `droppedContactEvents`, a planned growth, and whether contacts were live. Removed bodies whose end
+  events may still come are kept by lifetime ID. A rebuilt World removed the same bodies, so it holds
+  them too. Restore keeps those (refusing if one is missing) with their saved removal steps. Lifetime
+  IDs are carried because a World built by the same code allocates the same IDs. The fingerprint adds
+  each body's `reportContacts`.
+- **Resume test** (`tests-gpu/world-snapshot.gpu.test.ts`, twice: fixed storage with a body pool, and
+  adaptive storage with sleep): a ground, a fixed sensor gate reporting contacts, a platform moved by
+  `moveTo`, 8 boxes (half reporting) with a standing force on one, and, with the pool, 4 leases with
+  one given back. Saved at step 61 (odd, so the watch's current set is the second) with an impulse
+  and a `moveTo` queued; with the pool, a reporting box removed since the last readback. Then 300 more
+  steps with more leases, a release, impulses, another `moveTo` and `clearForces`.
+  - Results: every section bit-identical, append-ordered ones included. The contact events after
+    the save are the same in both runs (16 with the pool, 21 with sleep, compared as sorted lists),
+    including the sensor's and the removed box's end event.
+  - Mutation checks: with the restored forces, the impulses, the queued move or the watch's buffers
+    left out, the test fails; with the set parity left out, it fails on the saved parity.
+  - Not covered: with a readback every step, the removal step kept with a removed body changes
+    nothing observable, since the next read takes it either way.
+- **Still refused, by name:**
+  - SDF collisions. Saving them needs the SDF bridge's host-side pairs (current and prior), its
+    per-pair warm-start buffers and its event buffers, and the fields by reference with a hash (as
+    the geometry is). A bridge still preparing would have to be refused.
+  - A queued wake or `allowSleep` change, including a removal in a sleeping World: step once first.
+    The sleep stage's request list is not saved.
+  - A contact watch replaced at the last step whose old events are still unread: step once more.
+- **Time on a quiet GPU** (`tools/snapshot-measure.ts`, M4 Max, 2026-12-04, no other node test or
+  bench job running; 10-box columns with sleep, after 60 steps):
+
+  | bodies | snapshot | save | restore (fingerprint) | encode / decode |
+  |---|---|---|---|---|
+  | 10,000 | 9.6 MiB | 4.2 ms | 12.1 ms (1.5) | 0.7 / 0.6 ms |
+  | 100,000 | 94.6 MiB | 36.9 ms | 118 ms (21.7) | 5.6 / 7.2 ms |
+
+  Save is two GPU round trips (counters and sleep state, then the trimmed buffers), plus the geometry
+  hash's read and, with contact reporting, the watch's. Restore is one round trip (the geometry read for its hash) plus the writes. These are
+  medians of 5 saves and 3 restores. Earlier figures in this section were taken with other jobs
+  running.
+
 ### Cloth: `addCloth` and `ClothMesh` (D3-1, 2026-12-03, STE-3653)
 
 Additive and host-side: built from today's particles and distance constraints through the public
@@ -4037,6 +4197,12 @@ Source: [`cloth-tethers.ts`](../src/lib/cloth-tethers.ts) (the generator, host s
   heightfield, none lost (non-finite, under the ground or off it at any read), every overflowing step held,
   "pour again" restacks them; step time reported. `FINDINGS.md` (2026-12-04, "Heightfields: capsules") has
   the numbers. The page was not viewed in a browser when added.
+- The compounds page's scene through `World` only (STE-3343 WC-10 slice 4, 2026-12-04;
+  `tests-gpu/compounds-page.gpu.test.ts`, with the slider, lattice, furniture radii and generated ground in
+  `tests/compounds-page.test.ts`): 2,000 compounds for 10 s and 10,000 for 3 s on a 257² heightfield, at most 1 in
+  1,000 lost (a part's lowest point more than 0.2 m under the ground, non-finite or off it at any read), every
+  overflowing step held, "pour again" restacks them; step time reported. `FINDINGS.md` (2026-12-04, "Compounds
+  page") has the numbers. The page was not viewed in a browser when added.
 - `pnpm build:lib` then `pnpm pack`: installed into a blank Vite project, it typechecks with
   full library checking on TypeScript 5.9 (with `@webgpu/types`) and 7, and builds. The first
   publish is `0.1.0`, with the README's section on using it.

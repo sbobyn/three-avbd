@@ -69,6 +69,159 @@ surface; no speculative sweep crosses more than without; the cape and garment cr
   `tests/capsule-variant.test.ts` and the other variant tests pass unchanged); particle–particle pairs keep the World
   margin.
 
+## 2026-12-04 — Compounds page: 2,000 compounds at 4.1 ms a step and 10,000 at 6.0-6.3 on a heightfield; 1 to 4 % of touching compound pairs lose part pairs past 4, and keeping the 4 deepest would cover most (STE-3343 WC-10 slice 4)
+
+Measured on the M4 Max (Dawn through the `webgpu` package, Node 25), `main` at `39786f1` plus
+`ste-wc10-compound-gallery`, with no other GPU work before or after each timed run (`pgrep`). No M1 or GTX 1080
+claim. The page (`examples/compounds.ts`) has not been viewed in a browser; these numbers are its scene run headless
+(`scripts/compound-gallery.ts`, `tests-gpu/compounds-page.gpu.test.ts`).
+
+**The scene.** Chairs (6 parts: seat, back, 4 capsule legs), tables (5 boxes), jacks (3 capsules, 6 spheres) and
+L-blocks (2 boxes), density 500, one compound body each, in a lattice 1.6 m apart over a 257² heightfield 128 m
+across, two layers deep until the lattice is 96 m wide (10,000 are three), dropped together, 10 iterations at 1/60.
+**Readback cadence:** none but the World's own counter read every 10 steps (`ADAPT_EVERY`), which grows contact
+storage; the page reads no poses (the slice-2 entry below said "reads each frame": it is this counter read). Storage
+grew to 4,432 / 8,848 / 46,784 manifolds at 1,000 / 2,000 / 10,000 and every overflowing step was held (18, 18, 15).
+
+| compounds | parts | pour ms/step (median of blocks of 10, a wait each) | settled ms/step (median of 20 blocks, no wait) |
+|---|---|---|---|
+| 1,000 | 4,999 | 3.77 | 3.76 |
+| 2,000 | 9,998 | 4.15 | 4.14 |
+| 10,000 | 49,999 | 6.03 | 6.26 |
+
+**Thin parts through the ground.** The first lattice (thin furniture: 5 cm seat and back, r 2.5 cm chair legs, 6 cm
+table top; 2,000 compounds 4 layers deep) lost 4 chairs of 2,000 with a part 0.27-0.46 m under the ground, at rest.
+A step-by-step trace of one, replayed alone on the terrain from its state at step 29, did the same: landing at 4.6
+m/s and turning at 8.5 rad/s, its back's centre went from 46 mm above the ground to 34 mm under in one step, past
+the 25 mm one-sided thickness of a box part (its smallest half extent, `wgsl-geometry-poly.ts`), and the triangle let
+it go. That is the documented tunnelling limit (no continuous collision against meshes or heightfields yet, WC-13),
+not a compound narrowphase error. Thicker legs alone (r 4 cm) still lost 3 chairs (their 5 cm backs); 10 cm plates,
+8 cm table legs and r 4 cm chair legs lost none of 2,000 but 13-20 of 10,000 at 10 layers (the top fell up to 15 m;
+tables and a jack through the ground). The page keeps the chunky furniture and pours two layers deep; it still loses
+1 of 2,000 (a table leg 0.33 m under) and 3 of 10,000 (a chair leg 0.27 m under, at rest), the same count in five
+runs of the page test: second-layer compounds that fell past the heap's edge to the ground at about 7 m/s (12 cm a
+step against 4-5 cm). The page test's bound, at most 1 in 1,000, was chosen after these exploratory runs.
+
+**Truncation: more than 4 touching part pairs.** A compound pair stages the first 4 touching part pairs (A's parts
+outer, B's inner) and drops the rest (`wgsl-compound.ts` `compoundContacts`, the `STAGED_SLOTS` bit, set at every
+read at every count). Measured from the read poses with the reference narrowphase (`collideChildren`, f64) in the
+GPU's order, depth past the 1 cm collision margin (0 at rest, positive further in), at 10 s:
+
+| compounds | pairs over 4 | part pairs dropped | dropped depth: median / 90th / deepest | over 2 cm | kept depth: 90th / deepest |
+|---|---|---|---|---|---|
+| 1,000 | 8 of 277 (2.9 %) | 17 (chair-jack 9) | 24.1 / 42.5 / 77.6 mm | 10 | 0.3 / 40.8 mm |
+| 2,000 | 8 of 576 (1.4 %) | 12 (chair-L 4, chair-jack 4) | -5.0 / 31.5 / 54.9 mm | 2 | 0.2 / 80.7 mm |
+| 10,000 | 177 of 4,845 (3.7 %) | 681 (jack-jack 611, chair-chair 63) | 5.8 / 35.5 / 127.6 mm | 179 | 0.1 / 176.9 mm |
+
+(At 2 s and 5 s the shares were 0.6-3.4 %.) It is visible: at rest the dropped part pairs sit centimetres in (a ball
+of one jack inside another's arms, a jack through a chair seat) where the kept ones rest at the margin. Of the 177
+pairs over 4 at 10,000, 126 have 5 to 8 touching part pairs and 51 more than 8 (up to 21: two jacks interlocked).
+**Proposed fix, not built: keep the 4 deepest instead of the first 4.** The loop already collides every part pair
+(it only stops staging them), so this adds no narrowphase work and no memory: the thread keeps its 4 staged slots'
+indices and depths (8 registers) and overwrites the shallowest slot in place when a deeper part pair comes. A slot
+replaced mid-loop changes that manifold's key, which costs its warm start, never a wrong contact. Estimated on the
+same poses (static: the poses are the current policy's): the dropped part pairs' deepest falls from 77.6 to 2.1 mm
+at 1,000, 54.9 to -0.1 mm at 2,000 and 127.6 to 49.1 mm at 10,000; over 2 cm from 10 to 0, 2 to 0 and 179 to 34.
+What remains is jack-jack pairs past 8; 8 slots a compound pair (the other proposal) would cover 126 of the 177
+pairs over 4 but not those, and adds up to 4 manifolds a pair to staging and the solver.
+
+**The slice-2 pile test's fastest body** ("a pile of 1,000 compounds … settles", bound `fastest < 0.5` m/s at 20 s;
+once 0.57 in a cut-off run). Thirty runs, all passing: 10 on a quiet GPU, 10 beside a looping
+`tests-gpu/terrain.gpu.test.ts` and 10 beside another worktree's GPU suite (7-16 processes). Fastest body, m/s:
+quiet 0.012, 0.015, 0.022, 0.024, 0.028, 0.042, 0.051, 0.124, 0.158, 0.259; beside the terrain test 0.014, 0.016,
+0.020, 0.022, 0.025, 0.047, 0.053, 0.060, 0.134, 0.212; beside the suite 0.013, 0.016, 0.020, 0.025, 0.026, 0.036,
+0.051, 0.061, 0.120, 0.325. Load makes no visible difference (the steps and reads are the same; only the order of GPU
+atomics differs). The median is about 0.03 m/s, 3 of 30 exceed 0.2, and 1 of about 38 runs seen so far exceeded 0.5:
+the maximum over 1,000 bodies is the tail of a long-tailed distribution (one body still rolling), so the bound fails
+about 1 run in 40 with no code change and is not an honest gate. Bodies above 2 cm/s: at most 9 in the 30 runs
+(bound 20). The bound is unchanged here; the replacement proposed is to drop the maximum and keep the moving count.
+
+## 2026-12-04 — World snapshots, slice 4: forces, moveTo, body pools, sensors and contact reporting resume bit-identically, events included; 36.9 ms to save and 118 ms to restore at 100,000 bodies on a quiet GPU (STE-3347)
+
+Source: branch `ste-3347-snapshot-refusals` (stacked on slice 3 at `24a1f39`). Measured with
+`tests-gpu/world-snapshot.gpu.test.ts` and `tools/snapshot-measure.ts` on Dawn (`apple · metal-3`),
+M4 Max. Nothing here is for the M1 or the GTX 1080.
+
+- Scene: a sensor gate reporting contacts, a platform moved by `moveTo`, boxes with a standing force,
+  and either a body pool (fixed storage) or sleep (adaptive storage). Saved at step 61 with an
+  impulse and a `moveTo` queued (and, with the pool, a reporting box just removed). Then 300 more
+  steps with leases, a release, impulses, a move and `clearForces`.
+  - Every section is bit-identical, including the append-ordered ones and the four contact-watch
+    sections.
+  - The contact events after the save match as sorted lists: 16 with the pool and 21 with sleep,
+    including the sensor's events and the removed box's end event.
+- Mutation checks: leaving out the restored forces, the impulses, the queued move or the watch's
+  buffers fails the test. Leaving out the watch's set parity fails it only through the saved parity
+  (the events still matched: a scene at rest has the same pairs in both sets).
+- A first version diverged after the save. The cause was the test, not the snapshot: with no
+  readbacks, `Body.position` (an impulse's point) read the build-time pose in the saved World and
+  the restored pose in the rebuilt one. With a readback every step, both read the current pose.
+  A restore updates what bodies read, as a readback of every body would.
+- Quiet-GPU timing (first run with no other node test or bench job running), medians of 5 saves and
+  3 restores:
+  - 10,000 bodies: 9.6 MiB, save 4.2 ms, restore 12.1 ms (fingerprint 1.5).
+  - 100,000 bodies: 94.6 MiB, save 36.9 ms, restore 118 ms (fingerprint 21.7).
+
+  The busy-machine figures from slices 1 and 2 were 7.0 / 12.6 ms and 45.7 / 127 ms.
+- Still refused: SDF collisions (they need the bridge's pairs, warm-start and event buffers, and the
+  fields by hash), a queued wake (the sleep stage's requests are not saved), and an unread replaced
+  contact watch.
+
+## 2026-12-04 — World snapshots, slice 3: compounds on a heightfield resume bit-identically; geometry is kept by hash, not bytes (STE-3347)
+
+Source: branch `ste-3347-snapshot-colliders` (stacked on slice 2 at `fa0b174`, merged with `main` at
+`39786f1`). Measured with `tests-gpu/world-snapshot.gpu.test.ts` on Dawn (`apple · metal-3`), M4 Max.
+Sizes and bit comparisons are exact. Nothing here is for the M1 or the GTX 1080.
+
+- Scene: a 17 × 17 heightfield, a static 8 × 8 grid mesh, 18 compounds (three shapes) and 6 boxes,
+  with sleep; 26 bodies. Saved at step 90, then 600 more steps in the saved World and in a rebuilt,
+  restored one: every non-append-ordered section bit-identical.
+- Snapshot sections 186,796 bytes. The geometry region they refer to (hull, mesh, heightfield and
+  compound records) is 9,536 bytes, kept as a length and a 64-bit hash.
+- Decision: by reference. Only the host writes the geometry buffer (at adds), so a World rebuilt by
+  the same code holds the same bytes. A cooked mesh can be megabytes, and embedding would copy it
+  into every snapshot. Restore hashes the rebuilt World's region first.
+- Check: the same terrain with one interior height raised 0.01 m keeps its bounds, so its body records
+  and structure fingerprint are unchanged. Restore refuses it by the geometry hash, before any write.
+- The geometry staging capacity (adaptive storage grows it) is now saved and restored exactly, like the
+  contact capacities.
+
+## 2026-12-04 — World snapshots, slice 2: contact stores saved to their in-use extent (287 → 94.7 MiB at 100,000 bodies); a flag in the wind with three kinds of pin resumes bit-identically (STE-3347)
+
+Source: branch `ste-3347-snapshot-particles` from `main` at `3b31785`. Measured with
+`tools/snapshot-measure.ts` and `tests-gpu/world-snapshot.gpu.test.ts` on Dawn (`apple · metal-3`),
+M4 Max. Other agents' node processes ran at 70–130% CPU throughout, so milliseconds here are not
+quiet-GPU numbers; sizes and bit comparisons are exact. Nothing here is for the M1 or the GTX 1080.
+
+- **Size.** Slice 1 saved the parked store and the contact and manifold buffers whole, at capacity.
+  They are now read only to the counts a step reads them to:
+  - contacts and manifolds to the larger of the current and previous counts, in both parities;
+  - each parked half to its manifold and contact counts.
+
+  The counts come from a first read of the counters and the sleep state. The format records the
+  ranges, so it is version 2, and version 1 is refused.
+
+  | bodies | before | after | after, largest sections |
+  |---|---|---|---|
+  | 10,000 | 28.9 MiB | 9.7 MiB | contacts 2 × 2.4, bodies 1.5 MiB |
+  | 100,000 | 287 MiB | 94.7 MiB | contacts 2 × 24.4, bodies 15.3, sleep state 6.1 MiB |
+
+  The scene is 10-box columns with sleep, 60 steps. The pile with sleep in the tests went from
+  3.2 MB to 256 KB. All slice 1 resume tests stay bit-identical with what was left out zero-filled
+  on restore, which is the evidence that nothing past the counts is read.
+- **Time (busy machine, one run).**
+  - 10,000 bodies: save 7.0 ms, restore 12.6 ms.
+  - 100,000 bodies: save 45.7 ms, restore 127 ms, fingerprint 22 ms.
+  - The extra counters read is in these.
+- **Particles, cloth and targets.**
+  - A 25 × 17 flag in an 8 m/s gusting wind, with aero, bending, damping, a 2% strain limit,
+    tethers and compensated positions. One corner is pinned in the world, one to a target moved
+    every step, one held softly by a target-group member set every step. A sphere drops through it.
+  - Saved at step 120 and run 600 more steps: identical to the byte except the grid's append order.
+  - Mutation check: with the host copy of the target records not restored, the same test fails
+    (bodies, joints and refs differ). That copy is what the next `writeTargets` moves each target
+    from.
+
 ## 2026-12-04 — The tablecloth's props move at zero friction because they rest half a radius into the cloth's particles: the 1 cm contact margin, not friction or a contact defect (STE-3653)
 
 Source: branch `ste-3653-one-prop` from `main` at `6a24c43`. Measured with `scripts/one-prop.ts`
