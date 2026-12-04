@@ -1,0 +1,1054 @@
+{
+ "adapter": "apple · metal-3 · apple-m4-max · Metal driver on macOS Version 26.6.2 (Build 25G83)",
+ "date": "2026-12-04",
+ "source": "headless: Node v25.2.1, Dawn (webgpu package)",
+ "rows": [
+  {
+   "scene": "Wall smash 2k",
+   "tier": "small",
+   "iterations": 10,
+   "blocks": 2002,
+   "particles": 0,
+   "colorCap": 22,
+   "colors": 17,
+   "clashes": [
+    0,
+    0
+   ],
+   "overflow": [
+    0,
+    0
+   ],
+   "stepsCompared": 220,
+   "wallMs": {
+    "default": 2.5678042000000003,
+    "direct": 2.040929200000005
+   },
+   "gpuMs": {
+    "default": {
+     "total": 2.031616,
+     "solve": 1.703936
+    },
+    "direct": {
+     "total": 2.097152,
+     "solve": 1.703936
+    }
+   },
+   "dispatches": {
+    "default": {
+     "total": 277,
+     "indirect": 234,
+     "empty": 100,
+     "primal": 220,
+     "primalIndirect": 220,
+     "primalWorkgroups": 2550
+    },
+    "direct": {
+     "total": 277,
+     "indirect": 14,
+     "empty": 0,
+     "primal": 220,
+     "primalIndirect": 0,
+     "primalWorkgroups": 2660
+    }
+   },
+   "differingWords": {
+    "direct": 0
+   },
+   "otherGpuWork": {
+    "before": [],
+    "after": [],
+    "waitedS": 0
+   }
+  },
+  {
+   "scene": "Chain mail 1.6k",
+   "tier": "small",
+   "iterations": 10,
+   "blocks": 1602,
+   "particles": 0,
+   "colorCap": 8,
+   "colors": 5,
+   "clashes": [
+    0,
+    0
+   ],
+   "overflow": [
+    0,
+    0
+   ],
+   "stepsCompared": 250,
+   "wallMs": {
+    "default": 1.053045800000018,
+    "direct": 0.8055207999999994
+   },
+   "gpuMs": {
+    "default": {
+     "total": 0.98304,
+     "solve": 0.589824
+    },
+    "direct": {
+     "total": 0.917504,
+     "solve": 0.524288
+    }
+   },
+   "dispatches": {
+    "default": {
+     "total": 138,
+     "indirect": 94,
+     "empty": 30,
+     "primal": 80,
+     "primalIndirect": 80,
+     "primalWorkgroups": 2010
+    },
+    "direct": {
+     "total": 138,
+     "indirect": 14,
+     "empty": 0,
+     "primal": 80,
+     "primalIndirect": 0,
+     "primalWorkgroups": 2040
+    }
+   },
+   "differingWords": {
+    "direct": 0
+   },
+   "otherGpuWork": {
+    "before": [],
+    "after": [],
+    "waitedS": 0
+   }
+  },
+  {
+   "scene": "Brick ring 9k",
+   "tier": "small",
+   "iterations": 4,
+   "blocks": 9132,
+   "particles": 0,
+   "colorCap": 13,
+   "colors": 10,
+   "clashes": [
+    0,
+    0
+   ],
+   "overflow": [
+    0,
+    0
+   ],
+   "stepsCompared": 250,
+   "wallMs": {
+    "default": 1.5036875000000236,
+    "direct": 1.4528083999999581
+   },
+   "gpuMs": {
+    "default": {
+     "total": 1.441792,
+     "solve": 0.65536
+    },
+    "direct": {
+     "total": 1.441792,
+     "solve": 0.65536
+    }
+   },
+   "dispatches": {
+    "default": {
+     "total": 119,
+     "indirect": 60,
+     "empty": 12,
+     "primal": 52,
+     "primalIndirect": 52,
+     "primalWorkgroups": 4584
+    },
+    "direct": {
+     "total": 119,
+     "indirect": 8,
+     "empty": 0,
+     "primal": 52,
+     "primalIndirect": 0,
+     "primalWorkgroups": 4600
+    }
+   },
+   "differingWords": {
+    "direct": 0
+   },
+   "otherGpuWork": {
+    "before": [],
+    "after": [],
+    "waitedS": 0
+   }
+  },
+  {
+   "scene": "Brick gables 6.7k",
+   "tier": "small",
+   "iterations": 3,
+   "blocks": 6723,
+   "particles": 0,
+   "colorCap": 13,
+   "colors": 7,
+   "clashes": [
+    0,
+    0
+   ],
+   "overflow": [
+    0,
+    0
+   ],
+   "stepsCompared": 250,
+   "wallMs": {
+    "default": 0.7978707999999642,
+    "direct": 0.7770250000000487
+   },
+   "gpuMs": {
+    "default": {
+     "total": 0.786432,
+     "solve": 0.32768
+    },
+    "direct": {
+     "total": 0.720896,
+     "solve": 0.32768
+    }
+   },
+   "dispatches": {
+    "default": {
+     "total": 105,
+     "indirect": 46,
+     "empty": 18,
+     "primal": 39,
+     "primalIndirect": 39,
+     "primalWorkgroups": 2526
+    },
+    "direct": {
+     "total": 105,
+     "indirect": 7,
+     "empty": 0,
+     "primal": 39,
+     "primalIndirect": 0,
+     "primalWorkgroups": 2547
+    }
+   },
+   "differingWords": {
+    "direct": 0
+   },
+   "otherGpuWork": {
+    "before": [],
+    "after": [],
+    "waitedS": 0
+   }
+  },
+  {
+   "scene": "Jointed drop 6k",
+   "tier": "small",
+   "iterations": 10,
+   "blocks": 6025,
+   "particles": 0,
+   "colorCap": 24,
+   "colors": 19,
+   "clashes": [
+    0,
+    0
+   ],
+   "overflow": [
+    0,
+    0
+   ],
+   "stepsCompared": 250,
+   "wallMs": {
+    "default": 2.9754750000000056,
+    "direct": 2.5805083999999625
+   },
+   "gpuMs": {
+    "default": {
+     "total": 2.62144,
+     "solve": 1.900544
+    },
+    "direct": {
+     "total": 2.490368,
+     "solve": 1.835008
+    }
+   },
+   "dispatches": {
+    "default": {
+     "total": 299,
+     "indirect": 254,
+     "empty": 110,
+     "primal": 240,
+     "primalIndirect": 240,
+     "primalWorkgroups": 7430
+    },
+    "direct": {
+     "total": 299,
+     "indirect": 14,
+     "empty": 0,
+     "primal": 240,
+     "primalIndirect": 0,
+     "primalWorkgroups": 7550
+    }
+   },
+   "differingWords": {
+    "direct": 0
+   },
+   "otherGpuWork": {
+    "before": [],
+    "after": [],
+    "waitedS": 0
+   }
+  },
+  {
+   "scene": "Brick ring 110k",
+   "tier": "paper",
+   "iterations": 4,
+   "blocks": 110442,
+   "particles": 0,
+   "colorCap": 13,
+   "colors": 11,
+   "clashes": [
+    0,
+    0
+   ],
+   "overflow": [
+    0,
+    0
+   ],
+   "stepsCompared": 250,
+   "wallMs": {
+    "default": 9.362645899999915,
+    "direct": 9.495179199999985
+   },
+   "gpuMs": {
+    "default": {
+     "total": 9.109504,
+     "solve": 5.177344
+    },
+    "direct": {
+     "total": 9.306112,
+     "solve": 5.373952
+    }
+   },
+   "dispatches": {
+    "default": {
+     "total": 121,
+     "indirect": 60,
+     "empty": 8,
+     "primal": 52,
+     "primalIndirect": 52,
+     "primalWorkgroups": 21012
+    },
+    "direct": {
+     "total": 121,
+     "indirect": 8,
+     "empty": 0,
+     "primal": 52,
+     "primalIndirect": 0,
+     "primalWorkgroups": 20864
+    }
+   },
+   "differingWords": {
+    "direct": 0
+   },
+   "otherGpuWork": {
+    "before": [],
+    "after": [
+     "3316 node --experimental-transform-types --test tests-gpu/speculative-particles.gpu.test.ts",
+     "3321 /opt/homebrew/Cellar/node/25.2.1/bin/node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-sig",
+     "5247 node --experimental-transform-types --no-warnings --test tests-gpu/contact-growth.gpu.test.ts",
+     "5252 /opt/homebrew/Cellar/node/25.2.1/bin/node --test-concurrency=0 --heap-prof-interval=524288 --max-http-header-size=16384 --stack-trace-limit=10 --report-sig"
+    ],
+    "waitedS": 0
+   }
+  },
+  {
+   "scene": "Jointed drop 34k (71k joints)",
+   "tier": "paper",
+   "iterations": 10,
+   "blocks": 34097,
+   "particles": 0,
+   "colorCap": 35,
+   "colors": 30,
+   "clashes": [
+    0,
+    0
+   ],
+   "overflow": [
+    0,
+    0
+   ],
+   "stepsCompared": 250,
+   "wallMs": {
+    "default": 5.8168499999999765,
+    "direct": 5.511370799998986
+   },
+   "gpuMs": {
+    "default": {
+     "total": 5.832704,
+     "solve": 4.653056
+    },
+    "direct": {
+     "total": 5.767168,
+     "solve": 4.521984
+    }
+   },
+   "dispatches": {
+    "default": {
+     "total": 409,
+     "indirect": 364,
+     "empty": 210,
+     "primal": 350,
+     "primalIndirect": 350,
+     "primalWorkgroups": 32850
+    },
+    "direct": {
+     "total": 409,
+     "indirect": 14,
+     "empty": 0,
+     "primal": 350,
+     "primalIndirect": 0,
+     "primalWorkgroups": 30490
+    }
+   },
+   "differingWords": {
+    "direct": 0
+   },
+   "otherGpuWork": {
+    "before": [],
+    "after": [],
+    "waitedS": 230
+   }
+  },
+  {
+   "scene": "Hanging sheet 2.5k",
+   "tier": "deformable",
+   "iterations": 10,
+   "blocks": 2501,
+   "particles": 2500,
+   "colorCap": 19,
+   "colors": 16,
+   "clashes": [
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "overflow": [
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "stepsCompared": 310,
+   "wallMs": {
+    "default": 3.817270799999824,
+    "direct": 1.6233583999972325,
+    "skipRigid": 2.045191700005671,
+    "direct+skipRigid": 1.1365042000019456,
+    "direct, experiment bound": 1.8198499999998603
+   },
+   "gpuMs": {
+    "default": {
+     "total": 1.703936,
+     "solve": 1.507328
+    },
+    "direct": {
+     "total": 1.6384,
+     "solve": 1.441792
+    },
+    "skipRigid": {
+     "total": 1.245184,
+     "solve": 1.048576
+    },
+    "direct+skipRigid": {
+     "total": 1.179648,
+     "solve": 0.917504
+    },
+    "direct, experiment bound": {
+     "total": 1.835008,
+     "solve": 1.572864
+    }
+   },
+   "dispatches": {
+    "default": {
+     "total": 435,
+     "indirect": 394,
+     "empty": 284,
+     "primal": 380,
+     "primalIndirect": 380,
+     "primalWorkgroups": 3110
+    },
+    "direct": {
+     "total": 435,
+     "indirect": 14,
+     "empty": 4,
+     "primal": 380,
+     "primalIndirect": 0,
+     "primalWorkgroups": 3390
+    },
+    "skipRigid": {
+     "total": 245,
+     "indirect": 204,
+     "empty": 94,
+     "primal": 190,
+     "primalIndirect": 190,
+     "primalWorkgroups": 3110
+    },
+    "direct+skipRigid": {
+     "total": 245,
+     "indirect": 14,
+     "empty": 4,
+     "primal": 190,
+     "primalIndirect": 0,
+     "primalWorkgroups": 3200
+    },
+    "direct, experiment bound": {
+     "total": 435,
+     "indirect": 14,
+     "empty": 4,
+     "primal": 380,
+     "primalIndirect": 0,
+     "primalWorkgroups": 118940
+    }
+   },
+   "differingWords": {
+    "direct": 0,
+    "skipRigid": 0,
+    "direct+skipRigid": 0,
+    "direct, experiment bound": 0
+   },
+   "otherGpuWork": {
+    "before": [],
+    "after": [],
+    "waitedS": 0
+   }
+  },
+  {
+   "scene": "Hanging sheet 10k",
+   "tier": "deformable",
+   "iterations": 10,
+   "blocks": 10001,
+   "particles": 10000,
+   "colorCap": 19,
+   "colors": 16,
+   "clashes": [
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "overflow": [
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "stepsCompared": 310,
+   "wallMs": {
+    "default": 3.7932874999998605,
+    "direct": 1.9500832999998239,
+    "skipRigid": 2.064966699999059,
+    "direct+skipRigid": 1.5030875000054948,
+    "direct, experiment bound": 2.367745899996953
+   },
+   "gpuMs": {
+    "default": {
+     "total": 2.031616,
+     "solve": 1.769472
+    },
+    "direct": {
+     "total": 2.031616,
+     "solve": 1.769472
+    },
+    "skipRigid": {
+     "total": 1.507328,
+     "solve": 1.31072
+    },
+    "direct+skipRigid": {
+     "total": 1.441792,
+     "solve": 1.245184
+    },
+    "direct, experiment bound": {
+     "total": 2.359296,
+     "solve": 2.097152
+    }
+   },
+   "dispatches": {
+    "default": {
+     "total": 435,
+     "indirect": 394,
+     "empty": 274,
+     "primal": 380,
+     "primalIndirect": 380,
+     "primalWorkgroups": 12420
+    },
+    "direct": {
+     "total": 435,
+     "indirect": 14,
+     "empty": 4,
+     "primal": 380,
+     "primalIndirect": 0,
+     "primalWorkgroups": 12690
+    },
+    "skipRigid": {
+     "total": 245,
+     "indirect": 204,
+     "empty": 84,
+     "primal": 190,
+     "primalIndirect": 190,
+     "primalWorkgroups": 12420
+    },
+    "direct+skipRigid": {
+     "total": 245,
+     "indirect": 14,
+     "empty": 4,
+     "primal": 190,
+     "primalIndirect": 0,
+     "primalWorkgroups": 12500
+    },
+    "direct, experiment bound": {
+     "total": 435,
+     "indirect": 14,
+     "empty": 4,
+     "primal": 380,
+     "primalIndirect": 0,
+     "primalWorkgroups": 237880
+    }
+   },
+   "differingWords": {
+    "direct": 0,
+    "skipRigid": 0,
+    "direct+skipRigid": 0,
+    "direct, experiment bound": 0
+   },
+   "otherGpuWork": {
+    "before": [],
+    "after": [],
+    "waitedS": 0
+   }
+  },
+  {
+   "scene": "Hanging sheet 40k",
+   "tier": "deformable",
+   "iterations": 10,
+   "blocks": 40001,
+   "particles": 40000,
+   "colorCap": 19,
+   "colors": 16,
+   "clashes": [
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "overflow": [
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "stepsCompared": 310,
+   "wallMs": {
+    "default": 5.161304200004087,
+    "direct": 4.690387500001816,
+    "skipRigid": 4.406125000002794,
+    "direct+skipRigid": 4.162166599999182,
+    "direct, experiment bound": 6.254004200000781
+   },
+   "gpuMs": {
+    "default": {
+     "total": 4.653056,
+     "solve": 4.063232
+    },
+    "direct": {
+     "total": 4.653056,
+     "solve": 4.063232
+    },
+    "skipRigid": {
+     "total": 4.194304,
+     "solve": 3.60448
+    },
+    "direct+skipRigid": {
+     "total": 4.128768,
+     "solve": 3.538944
+    },
+    "direct, experiment bound": {
+     "total": 6.22592,
+     "solve": 5.636096
+    }
+   },
+   "dispatches": {
+    "default": {
+     "total": 435,
+     "indirect": 394,
+     "empty": 274,
+     "primal": 380,
+     "primalIndirect": 380,
+     "primalWorkgroups": 30030
+    },
+    "direct": {
+     "total": 435,
+     "indirect": 14,
+     "empty": 4,
+     "primal": 380,
+     "primalIndirect": 0,
+     "primalWorkgroups": 30300
+    },
+    "skipRigid": {
+     "total": 245,
+     "indirect": 204,
+     "empty": 84,
+     "primal": 190,
+     "primalIndirect": 190,
+     "primalWorkgroups": 30030
+    },
+    "direct+skipRigid": {
+     "total": 245,
+     "indirect": 14,
+     "empty": 4,
+     "primal": 190,
+     "primalIndirect": 0,
+     "primalWorkgroups": 30110
+    },
+    "direct, experiment bound": {
+     "total": 435,
+     "indirect": 14,
+     "empty": 4,
+     "primal": 380,
+     "primalIndirect": 0,
+     "primalWorkgroups": 778240
+    }
+   },
+   "differingWords": {
+    "direct": 0,
+    "skipRigid": 0,
+    "direct+skipRigid": 0,
+    "direct, experiment bound": 0
+   },
+   "otherGpuWork": {
+    "before": [],
+    "after": [],
+    "waitedS": 0
+   }
+  },
+  {
+   "scene": "Draped sheet 10k",
+   "tier": "deformable",
+   "iterations": 10,
+   "blocks": 10003,
+   "particles": 10000,
+   "colorCap": 19,
+   "colors": 16,
+   "clashes": [
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "overflow": [
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "stepsCompared": 310,
+   "wallMs": {
+    "default": 3.9519708000007086,
+    "direct": 2.15048329999554,
+    "skipRigid": 2.1449250000005122,
+    "direct+skipRigid": 1.644254199997522,
+    "direct, experiment bound": 2.526729200000409
+   },
+   "gpuMs": {
+    "default": {
+     "total": 2.162688,
+     "solve": 1.835008
+    },
+    "direct": {
+     "total": 2.162688,
+     "solve": 1.835008
+    },
+    "skipRigid": {
+     "total": 1.769472,
+     "solve": 1.441792
+    },
+    "direct+skipRigid": {
+     "total": 1.6384,
+     "solve": 1.31072
+    },
+    "direct, experiment bound": {
+     "total": 2.490368,
+     "solve": 2.228224
+    }
+   },
+   "dispatches": {
+    "default": {
+     "total": 435,
+     "indirect": 394,
+     "empty": 270,
+     "primal": 380,
+     "primalIndirect": 380,
+     "primalWorkgroups": 12560
+    },
+    "direct": {
+     "total": 435,
+     "indirect": 14,
+     "empty": 0,
+     "primal": 380,
+     "primalIndirect": 0,
+     "primalWorkgroups": 12830
+    },
+    "skipRigid": {
+     "total": 245,
+     "indirect": 204,
+     "empty": 80,
+     "primal": 190,
+     "primalIndirect": 190,
+     "primalWorkgroups": 12560
+    },
+    "direct+skipRigid": {
+     "total": 245,
+     "indirect": 14,
+     "empty": 0,
+     "primal": 190,
+     "primalIndirect": 0,
+     "primalWorkgroups": 12640
+    },
+    "direct, experiment bound": {
+     "total": 435,
+     "indirect": 14,
+     "empty": 0,
+     "primal": 380,
+     "primalIndirect": 0,
+     "primalWorkgroups": 237880
+    }
+   },
+   "differingWords": {
+    "direct": 0,
+    "skipRigid": 0,
+    "direct+skipRigid": 0,
+    "direct, experiment bound": 0
+   },
+   "otherGpuWork": {
+    "before": [],
+    "after": [],
+    "waitedS": 0
+   }
+  },
+  {
+   "scene": "Loaded sheet 10k + 2.6k boxes",
+   "tier": "deformable",
+   "iterations": 10,
+   "blocks": 12565,
+   "particles": 10000,
+   "colorCap": 19,
+   "colors": 16,
+   "clashes": [
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "overflow": [
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "stepsCompared": 310,
+   "wallMs": {
+    "default": 5.465616600000066,
+    "direct": 4.997166599996854,
+    "skipRigid": 5.486745899997186,
+    "direct+skipRigid": 5.025854100001743,
+    "direct, experiment bound": 5.342458300001454
+   },
+   "gpuMs": {
+    "default": {
+     "total": 5.373952,
+     "solve": 3.801088
+    },
+    "direct": {
+     "total": 5.308416,
+     "solve": 3.735552
+    },
+    "skipRigid": {
+     "total": 5.373952,
+     "solve": 3.866624
+    },
+    "direct+skipRigid": {
+     "total": 5.24288,
+     "solve": 3.735552
+    },
+    "direct, experiment bound": {
+     "total": 5.505024,
+     "solve": 3.93216
+    }
+   },
+   "dispatches": {
+    "default": {
+     "total": 435,
+     "indirect": 394,
+     "empty": 150,
+     "primal": 380,
+     "primalIndirect": 380,
+     "primalWorkgroups": 15310
+    },
+    "direct": {
+     "total": 435,
+     "indirect": 14,
+     "empty": 0,
+     "primal": 380,
+     "primalIndirect": 0,
+     "primalWorkgroups": 15450
+    },
+    "skipRigid": {
+     "total": 435,
+     "indirect": 394,
+     "empty": 150,
+     "primal": 380,
+     "primalIndirect": 380,
+     "primalWorkgroups": 15310
+    },
+    "direct+skipRigid": {
+     "total": 435,
+     "indirect": 14,
+     "empty": 0,
+     "primal": 380,
+     "primalIndirect": 0,
+     "primalWorkgroups": 15450
+    },
+    "direct, experiment bound": {
+     "total": 435,
+     "indirect": 14,
+     "empty": 0,
+     "primal": 380,
+     "primalIndirect": 0,
+     "primalWorkgroups": 298680
+    }
+   },
+   "differingWords": {
+    "direct": 0,
+    "skipRigid": 0,
+    "direct+skipRigid": 0,
+    "direct, experiment bound": 0
+   },
+   "otherGpuWork": {
+    "before": [],
+    "after": [],
+    "waitedS": 0
+   }
+  },
+  {
+   "scene": "Flag 1.5k on a jointed pole",
+   "tier": "deformable",
+   "iterations": 10,
+   "blocks": 1505,
+   "particles": 1500,
+   "colorCap": 19,
+   "colors": 16,
+   "clashes": [
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "overflow": [
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "stepsCompared": 310,
+   "wallMs": {
+    "default": 4.5865624999976715,
+    "direct": 2.015741699998034,
+    "skipRigid": 4.21589999999851,
+    "direct+skipRigid": 2.0031333999999332,
+    "direct, experiment bound": 2.0225875000003724
+   },
+   "gpuMs": {
+    "default": {
+     "total": 2.228224,
+     "solve": 1.900544
+    },
+    "direct": {
+     "total": 2.031616,
+     "solve": 1.703936
+    },
+    "skipRigid": {
+     "total": 2.162688,
+     "solve": 1.835008
+    },
+    "direct+skipRigid": {
+     "total": 2.031616,
+     "solve": 1.703936
+    },
+    "direct, experiment bound": {
+     "total": 2.031616,
+     "solve": 1.703936
+    }
+   },
+   "dispatches": {
+    "default": {
+     "total": 436,
+     "indirect": 394,
+     "empty": 230,
+     "primal": 380,
+     "primalIndirect": 380,
+     "primalWorkgroups": 1960
+    },
+    "direct": {
+     "total": 436,
+     "indirect": 14,
+     "empty": 0,
+     "primal": 380,
+     "primalIndirect": 0,
+     "primalWorkgroups": 2190
+    },
+    "skipRigid": {
+     "total": 436,
+     "indirect": 394,
+     "empty": 230,
+     "primal": 380,
+     "primalIndirect": 380,
+     "primalWorkgroups": 1960
+    },
+    "direct+skipRigid": {
+     "total": 436,
+     "indirect": 14,
+     "empty": 0,
+     "primal": 380,
+     "primalIndirect": 0,
+     "primalWorkgroups": 2190
+    },
+    "direct, experiment bound": {
+     "total": 436,
+     "indirect": 14,
+     "empty": 0,
+     "primal": 380,
+     "primalIndirect": 0,
+     "primalWorkgroups": 71820
+    }
+   },
+   "differingWords": {
+    "direct": 0,
+    "skipRigid": 0,
+    "direct+skipRigid": 0,
+    "direct, experiment bound": 0
+   },
+   "otherGpuWork": {
+    "before": [],
+    "after": [],
+    "waitedS": 0
+   }
+  }
+ ]
+}

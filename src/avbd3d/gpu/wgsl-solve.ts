@@ -814,3 +814,35 @@ export const nativeSensorSolveWGSL = makeSolveWGSL(true, true);
  * solver's distance-element code; with 'none', the module every rigid-only solver compiles.
  */
 export const solveWGSLWithDistance = (distance: DistanceCode, sensorProof = false): string => makeSolveWGSL(true, sensorProof, distance);
+
+/**
+ * @internal Opt-in direct primal (GpuSolverOptions.directPrimal, STE-3690 D1,
+ * docs/SLEEPING_AND_DISPATCH_DESIGN.md §3 B and §7), appended to the solve module only when the
+ * option is on: a default solver never compiles it. `primalDirect` solves colour pc.color as
+ * `primal` does, whatever number of workgroups the host launches: each workgroup takes chunks
+ * wid, wid + W, ... of the chunks the indirect arguments would have launched (one each when W is
+ * that count), so a workgroup past them does nothing, and a clashing colour (pending bodies, which
+ * `primal` solves serially in the one workgroup its arguments launch) runs only in workgroup 0.
+ * The work done is the indirect dispatch's; bodies of a proper colour are independent, so which
+ * workgroup solves a chunk does not change a bit of the result.
+ */
+export const DIRECT_PRIMAL_WGSL = /* wgsl */ `
+var<workgroup> directThreads: u32;
+@compute @workgroup_size(64)
+fn primalDirect(@builtin(local_invocation_id) lid: vec3u, @builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) launched: vec3u) {
+  if (lid.x == 0u) {
+    serialColor = select(0u, 1u, clashingColor(pc.color));
+    let count = color[params.colorStartOffset + pc.color + 1u] - color[params.colorStartOffset + pc.color];
+    directThreads = count * lanesFor(count);
+  }
+  let serial = workgroupUniformLoad(&serialColor);
+  let threads = workgroupUniformLoad(&directThreads);
+  if (serial != 0u) {
+    if (wid.x == 0u) { primalChunks(pc.color, lid.x); }
+    return;
+  }
+  for (var chunk = wid.x; chunk < groupsFor(threads); chunk += launched.x) {
+    primalColor(pc.color, lid.x, chunk, 0u);
+  }
+}
+`;

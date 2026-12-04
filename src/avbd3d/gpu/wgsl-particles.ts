@@ -223,3 +223,33 @@ fn primalParticles(@builtin(local_invocation_id) lid: vec3u, @builtin(workgroup_
 
 /** The particle primal of a solver without sensors. */
 export const particleSolveWGSL = makeParticleSolveWGSL(false);
+
+/**
+ * @internal Opt-in direct primal (GpuSolverOptions.directPrimal, STE-3690 D1), appended to the
+ * particle module only when the option is on: `primalParticlesDirect` is primalParticles over any
+ * number of launched workgroups, as primalDirect (./wgsl-solve.ts) is for the rigid part.
+ */
+export const DIRECT_PRIMAL_PARTICLES_WGSL = /* wgsl */ `
+@compute @workgroup_size(64)
+fn primalParticlesDirect(@builtin(local_invocation_id) lid: vec3u, @builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) launched: vec3u) {
+  if (lid.x == 0u) {
+    serialColor = select(0u, 1u, clashingColor(pc.color));
+    let count = particleBucket(pc.color).y;
+    serialThreads = count * lanesFor(count);
+  }
+  let serial = workgroupUniformLoad(&serialColor);
+  let threads = workgroupUniformLoad(&serialThreads);
+  if (serial != 0u) {
+    if (wid.x == 0u) {
+      for (var chunk = 0u; chunk < groupsFor(threads); chunk++) {
+        particleColor(pc.color, lid.x, chunk, 1u);
+        storageBarrier();
+      }
+    }
+    return;
+  }
+  for (var chunk = wid.x; chunk < groupsFor(threads); chunk += launched.x) {
+    particleColor(pc.color, lid.x, chunk, 0u);
+  }
+}
+`;

@@ -11,7 +11,7 @@
 // Scenes are built with the 3D CPU reference (../ref) and loaded from it. The host keeps what
 // the CPU owns: body shapes (broadphase configuration), joint endpoints and no-collide pairs.
 
-import { makeArgsWGSL, ARGS_WORDS, BIG, C_CLASHES, C_CONTACTS, C_NUM_COLORS, C_OVERFLOW, C_PAIRS, COLOR_WG, COUNTER_WORDS, MAX_COLORS, NO_COLOR, T_NONE } from '../../core/gpu-layout.ts';
+import { makeArgsWGSL, ARGS_WORDS, BIG, C_CLASHES, C_CONTACTS, C_NUM_COLORS, C_OVERFLOW, C_PAIRS, COLOR_WG, COUNTER_WORDS, IA_COLOR, MAX_COLORS, NO_COLOR, T_NONE } from '../../core/gpu-layout.ts';
 import { checkWorldAnchorPolicy, checkWorldAnchorCoordinates, worldAnchorFloor, type WorldAnchorPolicy, type WorldAnchorMaterial } from './world-anchor-policy.ts';
 import { WORLD_ANCHOR_INERTIAL_HARD } from './layout.ts';
 import type { BodyField } from './layout.ts';
@@ -359,6 +359,25 @@ export interface GpuSolverOptions {
    * (storage adapts as before).
    */
   fixed?: FixedStoragePlan;
+  /**
+   * Opt-in, default false (STE-3690 D1, docs/SLEEPING_AND_DISPATCH_DESIGN.md §7): encode the
+   * per-colour primal passes as direct dispatches with workgroup counts from the last counters
+   * readback (readCounters, which then also reads the colours' dispatch arguments), instead of
+   * indirect ones, whose argument validation costs Dawn about 8 µs each on the M4 Max. Results are
+   * bit-identical to the indirect encoding (the direct kernels never do more work than it would:
+   * workgroups past its count exit, and a clashing colour runs in workgroup 0 only). A step falls
+   * back to the default indirect encoding while no valid counts are known: before the first
+   * readback, after bodies, particles, joints or a lifecycle change, storage growth, a colour-cap
+   * or primalLanes change since that readback, or when it reported pending (clashing) bodies.
+   * Unmeasured on the M1 and GTX 1080, hence opt-in. Not with a custom solve module.
+   */
+  directPrimal?: boolean;
+  /**
+   * Opt-in, default false (STE-3690 D2): a particle solver encodes no rigid primal (and no sparse
+   * tail) while none of its rigid bodies has mass, as the host knows exactly (a body counts
+   * whatever its lifecycle): those dispatches can launch nothing. No effect without particles.
+   */
+  skipRigidPrimal?: boolean;
   /**
    * What a step does when its collision overflows pair, manifold or contact storage
    * (./overflow-guard.ts): 'count' counts it (readCounters().overflowSteps); 'hold' also leaves
@@ -717,6 +736,23 @@ export class GpuSolver3D {
    */
   fuseSparseColors = false;
   private useSparseColors = false;
+  /** GpuSolverOptions.directPrimal and skipRigidPrimal (STE-3690). */
+  readonly directPrimal: boolean;
+  readonly skipRigidPrimal: boolean;
+  /**
+   * @internal Direct primal: workgroups per colour are the last readback's times this (at least
+   * 1, at most the device limit). Any value gives the same bits; it only trades launched
+   * workgroups against chunks per workgroup when a colour grows between readbacks.
+   */
+  directHeadroom = 1;
+  /** Bumped by every change after which the last readback's colour sizes are stale. */
+  private directEpoch = 0;
+  /** The epoch, colour cap and lanes rule the last encoded step ran with (readCounters takes them). */
+  private stepDirect = { epoch: -1, cap: 0, lanes: '' };
+  /** The colour sizes from the last valid readback, as workgroups (k * MAX_COLORS + colour), with what they are valid for. */
+  private directSizes: { epoch: number; cap: number; lanes: string; workgroups: Uint32Array; forced?: boolean } | null = null;
+  /** Whether a rigid slot holds a body with mass (D2), refreshed when radiiDirty says bodies changed. */
+  private anyDynamicRigid = true;
   private tailBodies = Infinity;
   private shrinkVotes = 0;
   /** Jones-Plassmann rounds per step (even); adapted to the clash count by `adapt`. */
@@ -796,7 +832,7 @@ export class GpuSolver3D {
   /** The collision's host scalars, rewritten each step */
   private readonly collisionInput: CollisionInput = { parity: 0, bodyCount: 0, backend: null, updateRefs: false, reuseManifolds: false, fixedLarge: false, prepareSensors: false };
   /** The solve's host scalars, rewritten each step */
-  private readonly solveInput: SolveInput = { parity: 0, bodyCount: 0, jointCount: 0, iterations: 0, colorCap: 0, sparseTail: false, liveWorldAnchors: false };
+  private readonly solveInput: SolveInput = { parity: 0, bodyCount: 0, jointCount: 0, iterations: 0, colorCap: 0, sparseTail: false, liveWorldAnchors: false, direct: null, rigidPrimal: true };
 
   private cellSize = 1;
   private coarseDynamic = false;
@@ -840,6 +876,12 @@ export class GpuSolver3D {
     if (options.sensorProof !== undefined && typeof options.sensorProof !== 'boolean') throw new Error('sensorProof must be boolean');
     if (options.sensorProof && (options.hulls !== false || options.shaders !== undefined)) throw new Error('sensorProof requires explicit hulls:false and built-in shaders');
     this.sensorProof = options.sensorProof ?? false;
+    for (const key of ['directPrimal', 'skipRigidPrimal'] as const) {
+      if (options[key] !== undefined && typeof options[key] !== 'boolean') throw new Error(`GpuSolver3D: ${key} must be boolean`);
+    }
+    if (options.directPrimal && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: directPrimal needs the built-in solve shaders (a custom solve module has no direct primal)');
+    this.directPrimal = options.directPrimal ?? false;
+    this.skipRigidPrimal = options.skipRigidPrimal ?? false;
     if (options.shaders?.solve !== undefined && !/\bfn\s+primalChunks\s*\(/.test(options.shaders.solve)) {
       throw new Error('GpuSolver3D shaders.solve must retain primalChunks and serialize clashing colours in primal/primalSparse; derive the module from the current solveWGSL.');
     }
@@ -1076,7 +1118,7 @@ ${particleArgs}    ` }),
     });
     // Rigid-only solvers (no distance element) compile exactly the modules they did before D1-4
     const builtIn = this.distance === 'none' ? (this.sensorProof ? sensorProofSolveWGSL : solveBodyAuxWGSL) : solveWGSLWithDistance(this.distance, this.sensorProof);
-    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? builtIn, custom: !!shaders.solve, particles, distance: this.distance, sensorProof: this.sensorProof });
+    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? builtIn, custom: !!shaders.solve, particles, distance: this.distance, sensorProof: this.sensorProof, ...(this.directPrimal ? { directPrimal: true } : {}) });
   }
 
   private allocateJoints(capacity: number): void {
@@ -1100,6 +1142,7 @@ ${particleArgs}    ` }),
   /** Adjacency storage and every bind group (they reference reallocated buffers). */
   private rebuildBindings(): void {
     this.storage.assertCanAllocate('bindings');
+    this.directEpoch++;
     this.storage.remakeAdjacency(this.blockSlots);
 
     const [c0, c1] = this.storage.contactBuffers;
@@ -1121,6 +1164,7 @@ ${particleArgs}    ` }),
     // Before anything changes: a capsule needs the capsule narrowphase (compiled once, or refused)
     if (bodies.some(isCapsule)) this.useCapsules();
     this.manifoldsValid = false;
+    this.directEpoch++;
     const f = new Float32Array(Math.max(bodies.length, 1) * BODY_FLOATS);
     bodies.forEach((b, k) => {
       const info = this.pack(b, f, k * BODY_FLOATS, this.bodies[first + k]?.hull);
@@ -1159,6 +1203,7 @@ ${particleArgs}    ` }),
     if (!(Number.isInteger(first) && first >= 0 && first + particles.length <= this.particleCapacity)) throw new RangeError(`writeParticleSlots: slots ${first} to ${first + particles.length - 1} are not in the ${this.particleCapacity} particle slots`);
     if (!particles.length) return;
     this.manifoldsValid = false;
+    this.directEpoch++;
     const f = new Float32Array(particles.length * BODY_FLOATS);
     particles.forEach((p, k) => {
       this.particleInfo[first + k] = this.pack(p, f, k * BODY_FLOATS);
@@ -1181,6 +1226,7 @@ ${particleArgs}    ` }),
     if (!(Number.isInteger(first) && Number.isInteger(count) && first >= 0 && count >= 0 && first + count <= this.particleCapacity)) throw new RangeError(`releaseParticleSlots: slots ${first} to ${first + count - 1} are not in the ${this.particleCapacity} particle slots`);
     if (!count) return;
     this.manifoldsValid = false;
+    this.directEpoch++;
     const f = new Float32Array(count * BODY_FLOATS);
     for (let k = 0; k < count; k++) {
       const o = k * BODY_FLOATS;
@@ -1206,6 +1252,7 @@ ${particleArgs}    ` }),
     this.particleCount = count;
     this.radiiDirty = true;
     this.manifoldsValid = false;
+    this.directEpoch++;
     this.storage.rescanAdjacency(this.blockSlots);
   }
 
@@ -1224,6 +1271,7 @@ ${particleArgs}    ` }),
     if (mass === 0) write(B_VEL, [0, 0, 0, 0]);
     write(B_INITIAL_POS + 3, [BODY_DIRTY | this.lifecycle[slot]]);
     this.particleInfo[k] = { ...info, mass: Math.fround(mass), dynamic: mass > 0 };
+    this.directEpoch++;
     this.device.queue.writeBuffer(this.storage.colorBuffer, slot * 4, new Uint32Array([NO_COLOR]));
     this.radiiDirty = true;
     this.manifoldsValid = false;
@@ -1257,6 +1305,7 @@ ${particleArgs}    ` }),
       this.bodies[index].mass = info.mass;
       this.bodies[index].moments = info.moments;
       this.radiiDirty = true;
+      this.directEpoch++;
       this.device.queue.writeBuffer(this.storage.colorBuffer, index * 4, new Uint32Array([NO_COLOR]));
     }
     if (marker) {
@@ -1274,6 +1323,7 @@ ${particleArgs}    ` }),
    */
   rewriteFixed(indices: ArrayLike<number>, positions: ArrayLike<number>, size: ArrayLike<number>, friction: number, rotations?: ArrayLike<number>): void {
     this.manifoldsValid = false;
+    this.directEpoch++;
     if (!indices.length) return;
     const template = new Float32Array(BODY_FLOATS);
     // What a Rigid of density 0 packs to (initial and inertial poses start at rest, as there)
@@ -1954,6 +2004,7 @@ ${particleArgs}    ` }),
     while (this.jointCount + fresh > capacity) capacity *= 2;
     if (capacity > this.storage.jointCapacity) this.allocateJoints(capacity);
     for (let k = 0; k < fresh; k++) slots.push(this.jointCount++);
+    this.directEpoch++;
     const o = new Float32Array(n * JOINT_FLOATS);
     for (let k = 0; k < n; k++) {
       const [type, a, b] = fill(k, o.subarray(k * JOINT_FLOATS, (k + 1) * JOINT_FLOATS));
@@ -1977,6 +2028,7 @@ ${particleArgs}    ` }),
    */
   releaseJoints(slots: ArrayLike<number>): void {
     this.manifoldsValid = false;
+    this.directEpoch++;
     const order = [...new Set(Array.from(slots))].filter((slot) => slot < this.jointCount && this.info[slot * 4] !== T_NONE).sort((x, y) => x - y);
     if (!order.length) return;
     for (const slot of order) {
@@ -2281,6 +2333,7 @@ ${particleArgs}    ` }),
   /** Stop a joint acting: zero its penalties, stiffness and lambdas (keeps fracture/torque arm). */
   disableConstraint(slot: number): void {
     this.manifoldsValid = false;
+    this.directEpoch++;
     this.device.queue.writeBuffer(this.storage.jointBuffer, (slot * JOINT_FLOATS + J_PEN_LIN) * 4, new Float32Array(8));
     this.device.queue.writeBuffer(this.storage.jointBuffer, (slot * JOINT_FLOATS + J_LAM_LIN) * 4, new Float32Array(3));
     this.device.queue.writeBuffer(this.storage.jointBuffer, (slot * JOINT_FLOATS + J_LAM_ANG) * 4, new Float32Array(3));
@@ -2385,6 +2438,7 @@ ${particleArgs}    ` }),
     if (!Number.isInteger(index) || index < 0 || index >= this.bodyCount || !Number.isInteger(bits) || bits < 0 || bits > 6 || (bits & ~(BODY_DISABLED | BODY_COLD)) !== 0) throw new Error('Invalid body lifecycle flags/index');
     if (this.collisionBackend || this.customShaders) throw new Error('Body lifecycle requires built-in standard shaders');
     this.lifecycle[index] = bits;
+    this.directEpoch++;
     this.device.queue.writeBuffer(this.bodyBuffer, (index * BODY_FLOATS + B_INITIAL_POS + 3) * 4, new Float32Array([BODY_DIRTY | bits]));
     this.device.queue.writeBuffer(this.storage.colorBuffer, index * 4, new Uint32Array([NO_COLOR]));
     this.manifoldsValid = false;
@@ -2399,6 +2453,7 @@ ${particleArgs}    ` }),
     backend?.prepare(this);
     this.collisionBackend?.destroy();
     this.collisionBackend = backend;
+    this.directEpoch++;
     // A backend's contacts are not built-in manifolds: the next built-in step must detect afresh.
     this.manifoldsValid = false;
     const encoder = this.device.createCommandEncoder();
@@ -2422,6 +2477,11 @@ ${particleArgs}    ` }),
     if (witnessChanged) this.collision.useBoxWitness(this.params.deepestBoxWitness);
     // An SDF backend writes its own contacts each step; manifold reuse applies to the built-in narrowphase.
     const reuseManifolds = !witnessChanged && !this.sensorProof && !this.nativeSensors && !this.collisionBackend && !!options.reuseManifolds && this.manifoldsValid && this.collision.hasReuseManifolds;
+    // D2: whether any rigid slot holds a body with mass; every change to one sets radiiDirty
+    if (this.skipRigidPrimal && this.radiiDirty) {
+      this.anyDynamicRigid = false;
+      for (let i = 0; i < this.bodyCount && !this.anyDynamicRigid; i++) if (this.bodies[i].dynamic) this.anyDynamicRigid = true;
+    }
     if (this.radiiDirty || this.noCollideTable.dirty) this.uploadStatics();
     const p = this.params;
     if (this.fixedColors) {
@@ -2509,6 +2569,8 @@ ${particleArgs}    ` }),
     input.colorCap = this.colorCap;
     input.sparseTail = this.useSparseColors;
     input.liveWorldAnchors = liveWorldAnchors;
+    input.direct = this.directPrimal ? this.directWorkgroups() : null;
+    input.rigidPrimal = !(this.skipRigidPrimal && this.particleCapacity > 0 && !this.anyDynamicRigid);
     this.solve.encode(pass, input);
     if (hold) this.guard!.encodeRestore(pass, B, J);
     // Island labels from this step's constraints (opt-in diagnostic): after the solve, in its pass
@@ -2568,7 +2630,7 @@ ${particleArgs}    ` }),
   }
 
   async readCounters(): Promise<GpuCounters3D> {
-    const c = new Uint32Array(await this.read(this.storage.counterBuffer, COUNTER_WORDS * 4));
+    const c = this.directPrimal ? await this.readCountersAndSizes() : new Uint32Array(await this.read(this.storage.counterBuffer, COUNTER_WORDS * 4));
     const counters: GpuCounters3D = { tailBodies: c[C_TAIL_BODIES], pairs: c[C_PAIRS], contacts: c[C_CONTACTS], manifolds: c[C_MANIFOLDS], overflow: c[C_OVERFLOW], clashes: c[C_CLASHES], colors: c[C_NUM_COLORS] };
     if (this.guard) {
       counters.overflowSteps = c[C_OVERFLOW_STEPS];
@@ -2642,6 +2704,76 @@ ${particleArgs}    ` }),
    * Metadata v1: 0 legacy; 1 inertial-hard world ball row. Stride remains 16 bytes. */
   jointInfo(): Int32Array {
     return this.info.subarray(0, this.jointCount * 4);
+  }
+
+  /** The lanes rule as a key (a change makes the readback's workgroup counts stale). */
+  private lanesKey(): string {
+    return this.primalLanes.join(',');
+  }
+
+  /**
+   * Direct primal: this step's workgroups per primal pass and colour from the last valid
+   * readback, or null for the indirect encoding (no valid sizes; see GpuSolverOptions.directPrimal).
+   */
+  private directWorkgroups(): Uint32Array | null {
+    const lanes = this.lanesKey();
+    this.stepDirect.epoch = this.directEpoch;
+    this.stepDirect.cap = this.colorCap;
+    this.stepDirect.lanes = lanes;
+    const sizes = this.directSizes;
+    if (!sizes || this.fixedColors) return null;
+    if (!sizes.forced && (sizes.epoch !== this.directEpoch || sizes.cap !== this.colorCap || sizes.lanes !== lanes)) return null;
+    return sizes.workgroups;
+  }
+
+  /**
+   * Direct primal: the counters and, from the same copy, the colours' dispatch arguments the last
+   * step wrote. Kept as the next steps' workgroup counts if nothing has changed since that step
+   * and no body was pending; otherwise the steps stay indirect until a later readback.
+   */
+  private async readCountersAndSizes(): Promise<Uint32Array> {
+    const step = { ...this.stepDirect };
+    const kinds = this.particleCapacity > 0 ? 2 : 1;
+    const counterBytes = COUNTER_WORDS * 4;
+    const argsWords = (kinds === 2 ? IA_PCOLOR + 3 * MAX_COLORS : ARGS_WORDS) - IA_COLOR;
+    const staging = this.device.createBuffer({ size: counterBytes + argsWords * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    const encoder = this.device.createCommandEncoder();
+    encoder.copyBufferToBuffer(this.storage.counterBuffer, 0, staging, 0, counterBytes);
+    encoder.copyBufferToBuffer(this.storage.argsBuffer, IA_COLOR * 4, staging, counterBytes, argsWords * 4);
+    this.device.queue.submit([encoder.finish()]);
+    let words: Uint32Array;
+    try {
+      await staging.mapAsync(GPUMapMode.READ);
+      words = new Uint32Array(staging.getMappedRange().slice(0));
+    } finally {
+      staging.destroy();
+    }
+    const c = words.subarray(0, COUNTER_WORDS);
+    if (c[C_CLASHES] > 0 || step.epoch !== this.directEpoch) {
+      this.directSizes = null;
+      return c;
+    }
+    const limit = this.device.limits.maxComputeWorkgroupsPerDimension;
+    const workgroups = new Uint32Array(2 * MAX_COLORS);
+    for (let k = 0; k < kinds; k++) {
+      const base = COUNTER_WORDS + (k === 0 ? 0 : IA_PCOLOR - IA_COLOR);
+      for (let col = 0; col < MAX_COLORS; col++) {
+        workgroups[k * MAX_COLORS + col] = Math.min(limit, Math.max(1, Math.ceil(words[base + 3 * col] * this.directHeadroom)));
+      }
+    }
+    this.directSizes = { epoch: step.epoch, cap: step.cap, lanes: step.lanes, workgroups };
+    return c;
+  }
+
+  /**
+   * @internal Tests only: use `workgroups` (k * MAX_COLORS + colour, each at least 1) as the direct
+   * primal's counts from the next step until the next readCounters, whatever the scene, cap, lanes
+   * or clash state (the kernels' own guard is what keeps clashing colours exact).
+   */
+  forceDirectWorkgroups(workgroups: ArrayLike<number>): void {
+    if (!this.directPrimal) throw new Error('forceDirectWorkgroups: directPrimal is off');
+    const w = Uint32Array.from({ length: 2 * MAX_COLORS }, (_, i) => Math.max(1, workgroups[i] ?? 1));
+    this.directSizes = { epoch: this.directEpoch, cap: this.colorCap, lanes: this.lanesKey(), workgroups: w, forced: true };
   }
 
   /** Bodies per colour below which two threads per body pay off (measured, docs/FINDINGS.md). */

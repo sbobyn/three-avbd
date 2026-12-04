@@ -78,6 +78,14 @@ export interface WorldOptions {
   /** Kinematic targets at once (addTarget; default 0: none). Adaptive storage only, no SDF. */
   maxTargets?: number;
   /**
+   * Opt-in dispatch reductions (STE-3690; both default false, and absent the World encodes exactly
+   * what it did). `directPrimal`: per-colour primal passes as direct dispatches sized from the
+   * World's periodic counters readback, bit-identical to the default; `skipRigidPrimal`: with
+   * particles, no rigid primal while no rigid body has mass. Measured only on an M4 Max (Dawn);
+   * unmeasured on the M1 and GTX 1080. See GpuSolverOptions.directPrimal / skipRigidPrimal.
+   */
+  dispatch?: { directPrimal?: boolean; skipRigidPrimal?: boolean };
+  /**
    * The contact overflow guard (default true, STE-3695): every step whose collision finds more than
    * contact storage holds is counted on the GPU, and on adaptive storage held (bodies and joints
    * left as found) until storage has grown, so no contact is lost. It costs a second copy of the
@@ -1017,6 +1025,8 @@ export class World {
       ...(options.contactOverflowGuard === false ? {} : { overflowGuard: fixed ? 'count' as const : 'hold' as const }),
       ...(this.maxParticles > 0 ? { maxParticles: this.maxParticles, distanceElements: true } : {}),
       ...(this.maxTargets > 0 ? { maxTargets: this.maxTargets } : {}),
+      ...(options.dispatch?.directPrimal ? { directPrimal: true } : {}),
+      ...(options.dispatch?.skipRigidPrimal ? { skipRigidPrimal: true } : {}),
     });
     this.solver.lifecyclePending = () => this.resets.size > 0 || this.lifecycleDirty.size > 0;
     Object.assign(this.solver.params, gpuParams3D(), { dt: options.dt ?? 1 / 60, iterations: options.iterations ?? 10 });
@@ -1058,6 +1068,13 @@ export class World {
     if (options.gravity !== undefined) checkGravity(options.gravity, 'World.create: gravity');
     const growth = options.storage?.growth ?? 'adaptive';
     if (growth !== 'adaptive' && growth !== 'fixed') throw new Error(`World.create: storage.growth must be 'adaptive' or 'fixed', not ${String(growth)}`);
+    if (options.dispatch !== undefined) {
+      if (options.dispatch === null || typeof options.dispatch !== 'object') throw new Error('World.create: dispatch must be an object');
+      for (const key of ['directPrimal', 'skipRigidPrimal'] as const) {
+        const v = options.dispatch[key];
+        if (v !== undefined && typeof v !== 'boolean') throw new Error(`World.create: dispatch.${key} must be boolean`);
+      }
+    }
     if (options.contactOverflowGuard !== undefined && typeof options.contactOverflowGuard !== 'boolean') throw new TypeError(`World.create: contactOverflowGuard must be true or false, not ${String(options.contactOverflowGuard)}`);
     for (const key of ['maxParticles', 'maxTargets'] as const) {
       const n = options[key];

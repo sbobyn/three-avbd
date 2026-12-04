@@ -27,7 +27,7 @@ const STAGE_OF: Record<string, DispatchStage> = {
   colorCompact: 'coloring', colorMark: 'coloring', colorRoundAB: 'coloring', colorRoundBA: 'coloring', colorCount: 'coloring',
   colorStarts: 'coloring', colorScatter: 'coloring', argsColors: 'coloring',
   warmStartJoints: 'prePasses', prepareWorldAnchors: 'prePasses', warmStartBodies: 'prePasses', applyTargets: 'prePasses', moveTargetAnchors: 'prePasses',
-  primal: 'primal', primalParticles: 'primal', primalSparse: 'primal',
+  primal: 'primal', primalParticles: 'primal', primalSparse: 'primal', primalDirect: 'primal', primalParticlesDirect: 'primal',
   dual: 'dual',
   updateVelocities: 'post',
   // GpuSolverOptions.islands only (./gpu/islands.ts)
