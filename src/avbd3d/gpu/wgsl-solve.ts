@@ -3,7 +3,7 @@
 // ../ref (forces.ts, manifold.ts, solver.ts); rows are folded into a register accumulator as
 // outer products instead of the reference's 3x3 matrix products.
 
-import { BODY_LIFECYCLE_WGSL, PRELUDE_3D, PRIMAL_LANES_WGSL, T_DISTANCE } from './layout.ts';
+import { BODY_LIFECYCLE_WGSL, PRELUDE_3D, PRIMAL_LANES_WGSL, T_DISTANCE, T_HINGE } from './layout.ts';
 
 /**
  * Built-in aux variant only: a dynamic body's incoming velocities decay by exp(-rate dt) (aux.y
@@ -230,7 +230,258 @@ fn evalContact(k: Contact, basis: mat3x3f, friction: f32, A: PairBody, B: PairBo
 }
 `;
 
-function makeSolveWGSL(bodyAux: boolean, sensorProof = false, distance: DistanceCode = 'none'): string {
+/**
+ * The hinge (T_HINGE, layout.ts; ../ref/hinge.ts Hinge, operation for operation): its warm start,
+ * its angular rows on the primal (after the ball-socket rows it shares with T_JOINT) and its dual
+ * update. Only in the solve module of a solver that has a hinge (GpuSolver3D.enableHinges): every
+ * other solver compiles the modules it did before.
+ */
+const HINGE_WGSL = /* wgsl */ `const T_HINGE = ${T_HINGE};
+const TAU = 6.283185307179586;
+
+/** x wrapped into [-pi, pi). */
+fn wrapAngle(x: f32) -> f32 {
+  return x - TAU * floor(x / TAU + 0.5);
+}
+
+fn rotA0(a: i32) -> vec4f {
+  if (a < 0) { return vec4f(0.0, 0.0, 0.0, 1.0); }
+  return bodies[a].initialRot;
+}
+
+/** The axis as B holds it, in B's frame: rest^-1 axisA. */
+fn hingeAxisB(k: Joint) -> vec3f {
+  return qrotate(qconj(k.rest), k.restStart.xyz);
+}
+
+/** The twist of qb relative to qa rest about the axis (A's frame), wrapped: 2 atan2(d.xyz . axis, d.w) of qa^-1 qb rest^-1. */
+fn hingeTwist(k: Joint, qa: vec4f, qb: vec4f) -> f32 {
+  let d = qmul(qmul(qconj(qa), qb), qconj(k.rest));
+  return wrapAngle(2.0 * atan2(dot(d.xyz, k.restStart.xyz), d.w));
+}
+
+/** The off-axis rows' error at rotations qa, qb: L (nA . u, nA . v), u and v fixed in B, across the axis. */
+fn hingeOff(k: Joint, qa: vec4f, qb: vec4f) -> vec2f {
+  let n = qrotate(qa, k.restStart.xyz);
+  let basis = orthonormal(hingeAxisB(k));
+  return vec2f(dot(n, qrotate(qb, basis[1])) * k.lamAng.w, dot(n, qrotate(qb, basis[2])) * k.lamAng.w);
+}
+
+/**
+ * x: the angle now, unwrapped against the step start; y: the step's turn; z: the angle at the step
+ * start, unwrapped against the angle tracked (J_HINGE_ANGLE, the last iteration's).
+ */
+fn hingeAngles(k: Joint, a: i32, b: i32) -> vec3f {
+  let raw0 = hingeTwist(k, rotA0(a), bodies[b].initialRot);
+  let theta0 = k.c0Ang.w + wrapAngle(raw0 - k.c0Ang.w);
+  let d = wrapAngle(hingeTwist(k, rotA(a), bodies[b].rot) - raw0);
+  return vec3f(theta0 + d, d, theta0);
+}
+
+/**
+ * The limit row at angle theta: x its error, stabilized on its violation at the step start only
+ * (Eq. 18), y its side: 0 none, 1 the lower bound (force <= 0), 2 the upper (>= 0), 3 both (locked).
+ */
+fn hingeLimit(k: Joint, theta: f32, theta0: f32, alpha: f32) -> vec2f {
+  let lower = k.rA.w;
+  let upper = k.rB.w;
+  let lo = lower > -HARD;
+  let hi = upper < HARD;
+  var side = 0.0;
+  if (lo && hi && lower == upper) { side = 3.0; }
+  else if (hi && (!lo || theta > 0.5 * (lower + upper))) { side = 2.0; }
+  else if (lo) { side = 1.0; }
+  if (side == 0.0) { return vec2f(0.0); }
+  let bound = select(upper, lower, side == 1.0);
+  let L = k.lamAng.w;
+  let c0 = L * (theta0 - bound);
+  var err = c0;
+  if (side == 2.0) { err = max(c0, 0.0); }
+  else if (side == 1.0) { err = min(c0, 0.0); }
+  return vec2f(L * (theta - bound) - alpha * err, side);
+}
+
+fn clampLimit(side: f32, f: f32) -> f32 {
+  if (side == 2.0) { return max(f, 0.0); }
+  if (side == 1.0) { return min(f, 0.0); }
+  return f;
+}
+
+/** The free-axis rows' penalty floor: the lighter dynamic end's moment about the axis over dt^2 L^2. */
+fn hingeFloor(k: Joint, a: i32, b: i32) -> f32 {
+  var I = BIG;
+  if (a >= 0 && bodies[a].size.w > 0.0) {
+    let x = k.restStart.xyz;
+    I = dot(bodies[a].moment.xyz, x * x);
+  }
+  if (bodies[b].size.w > 0.0) {
+    let x = hingeAxisB(k);
+    I = min(I, dot(bodies[b].moment.xyz, x * x));
+  }
+  if (I >= BIG) { return PENALTY_MIN; }
+  let L = k.lamAng.w;
+  return max(PENALTY_MIN, I / (params.dt * params.dt * L * L));
+}
+
+/**
+ * The least penalties of a hinge's rows with FLAG_MASS_PENALTY (GpuParams3D.massPenalty; the
+ * reference has no such rule, as for contacts, and the parity tests switch it off). The demo's
+ * ramp from PENALTY_MIN (β|C| an iteration) takes many steps to catch up with a load, and the
+ * joint gives meanwhile (a pendulum's anchors opened by 6 mm). A hinge's linear rows start at the
+ * heavier dynamic end's mass over dt², its off-axis rows at the heavier end's largest principal
+ * moment over (dt L)², the inertia terms of the primal Hessian. The limit and the motor keep
+ * hingeFloor (the lighter end's moment about the axis): the off-axis floor on the limit too held a
+ * ragdoll's neck worse (0.67 rad past its limit at rest, against 0.05 rad), so it is not used
+ * there. The hinge's rows only: ball and fixed joints keep the demo's ramp.
+ */
+fn hingeLinFloor(a: i32, b: i32) -> f32 {
+  if ((params.flags & FLAG_MASS_PENALTY) == 0u) { return PENALTY_MIN; }
+  var m = max(bodies[b].size.w, 0.0);
+  if (a >= 0) { m = max(m, bodies[a].size.w); }
+  return clamp(m / (params.dt * params.dt), PENALTY_MIN, PENALTY_MAX);
+}
+
+fn hingeAngFloor(k: Joint, a: i32, b: i32) -> f32 {
+  if ((params.flags & FLAG_MASS_PENALTY) == 0u) { return PENALTY_MIN; }
+  var I = 0.0;
+  if (bodies[b].size.w > 0.0) { let m = bodies[b].moment.xyz; I = max(m.x, max(m.y, m.z)); }
+  if (a >= 0 && bodies[a].size.w > 0.0) { let m = bodies[a].moment.xyz; I = max(I, max(m.x, max(m.y, m.z))); }
+  let L = k.lamAng.w;
+  return clamp(I / (params.dt * params.dt * L * L), PENALTY_MIN, PENALTY_MAX);
+}
+
+fn warmStartHinge(j: u32) {
+  let k = joints[j];
+  let a = info[j].y;
+  let b = info[j].z;
+  if ((a >= 0 && !bodyEnabled(u32(a))) || !bodyEnabled(u32(b))) { return; }
+  // Broken or switched off: the motor and the limit stop with the rest
+  if (k.penLin.w == 0.0 && k.penAng.w == 0.0) { return; }
+  let floor = hingeFloor(k, a, b);
+  let linFloor = hingeLinFloor(a, b);
+  let offFloor = hingeAngFloor(k, a, b);
+  if ((a >= 0 && bodyCold(u32(a))) || bodyCold(u32(b))) {
+    joints[j].c0Lin = vec4f(jointLinC(k, a, b), 0.0);
+    joints[j].c0Ang = vec4f(floor, k.c0Ang.yzw);
+    joints[j].lamLin = vec4f(vec3f(0.0), k.lamLin.w);
+    joints[j].lamAng = vec4f(vec3f(0.0), k.lamAng.w);
+    joints[j].penLin = vec4f(vec3f(min(linFloor, k.penLin.w)), k.penLin.w);
+    joints[j].penAng = vec4f(vec2f(min(offFloor, k.penAng.w)), floor, k.penAng.w);
+    return;
+  }
+  let decay = params.alpha * params.gamma;
+  joints[j].c0Lin = vec4f(jointLinC(k, a, b), k.c0Lin.w * decay);
+  joints[j].c0Ang = vec4f(min(max(max(k.c0Ang.x * params.gamma, PENALTY_MIN), floor), PENALTY_MAX), k.c0Ang.yzw);
+  joints[j].lamLin = vec4f(k.lamLin.xyz * decay, k.lamLin.w);
+  joints[j].lamAng = vec4f(k.lamAng.xyz * decay, k.lamAng.w);
+  joints[j].penLin = vec4f(min(clamp(k.penLin.xyz * params.gamma, vec3f(linFloor), vec3f(PENALTY_MAX)), vec3f(k.penLin.w)), k.penLin.w);
+  let off = min(clamp(k.penAng.xy * params.gamma, vec2f(offFloor), vec2f(PENALTY_MAX)), vec2f(k.penAng.w));
+  joints[j].penAng = vec4f(off, min(max(max(k.penAng.z * params.gamma, PENALTY_MIN), floor), PENALTY_MAX), k.penAng.w);
+}
+
+/**
+ * The hinge's angular rows on body i (sg: +1 on A): the off-axis pair, gradient sg L (nA x u), then
+ * the limit (only while it acts: clamped to 0 it adds nothing) and the motor (at its cap a constant
+ * torque: its force and no stiffness), gradient -sg L nA.
+ */
+fn addHingeRows(acc: ptr<function, Acc>, k: Joint, a: i32, b: i32, sg: f32, alpha: f32) {
+  let L = k.lamAng.w;
+  let qb = bodies[b].rot;
+  let n = qrotate(rotA(a), k.restStart.xyz);
+  if (k.penAng.x > 0.0 || k.penAng.y > 0.0) {
+    let basis = orthonormal(hingeAxisB(k));
+    let u = qrotate(qb, basis[1]);
+    let v = qrotate(qb, basis[2]);
+    let c0 = select(vec2f(0.0), hingeOff(k, rotA0(a), bodies[b].initialRot) * alpha, k.penAng.w >= HARD);
+    let C = vec2f(dot(n, u) * L, dot(n, v) * L) - c0;
+    let F = k.penAng.xy * C + k.lamAng.xy;
+    addRow(acc, vec3f(0.0), cross(n, u) * (sg * L), k.penAng.x, F.x);
+    addRow(acc, vec3f(0.0), cross(n, v) * (sg * L), k.penAng.y, F.y);
+  }
+  let limited = k.rA.w > -HARD || k.rB.w < HARD;
+  let motor = k.c0Ang.z > 0.0;
+  if (!limited && !motor) { return; }
+  let ja = n * (-sg * L);
+  let ang = hingeAngles(k, a, b);
+  if (limited) {
+    let lim = hingeLimit(k, ang.x, ang.z, alpha);
+    let f = k.penAng.z * lim.x + k.lamAng.z;
+    if (clampLimit(lim.y, f) == f) { addRow(acc, vec3f(0.0), ja, k.penAng.z, f); }
+  }
+  if (motor) {
+    let cap = k.c0Ang.z / L;
+    let fRaw = k.c0Ang.x * (L * (ang.y - k.c0Ang.y * params.dt)) + k.c0Lin.w;
+    let f = clamp(fRaw, -cap, cap);
+    addRow(acc, vec3f(0.0), ja, select(0.0, k.c0Ang.x, f == fRaw), f);
+  }
+}
+
+fn dualHinge(j: u32) {
+  let a = info[j].y;
+  let b = info[j].z;
+  if ((a >= 0 && !bodyEnabled(u32(a))) || !bodyEnabled(u32(b))) { return; }
+  let k = joints[j];
+  if (k.penLin.w == 0.0 && k.penAng.w == 0.0) { return; }
+  let alpha = pc.alpha;
+  var penLin = k.penLin;
+  var penAng = k.penAng;
+  var lamLin = k.lamLin;
+  var lamAng = k.lamAng;
+  var c0Lin = k.c0Lin;
+  var c0Ang = k.c0Ang;
+  // Ball-socket rows, as dualJoint's
+  if (dot(penLin.xyz, penLin.xyz) > 0.0) {
+    let C = jointLinRows(k, a, b, alpha);
+    if (penLin.w >= HARD) { lamLin = vec4f(penLin.xyz * C + lamLin.xyz, lamLin.w); }
+    penLin = vec4f(min(penLin.xyz + abs(C) * params.betaLin, vec3f(min(penLin.w, PENALTY_MAX))), penLin.w);
+  }
+  // Off-axis rows
+  if (penAng.x > 0.0 || penAng.y > 0.0) {
+    let hard = penAng.w >= HARD;
+    let C = hingeOff(k, rotA(a), bodies[b].rot) - select(vec2f(0.0), hingeOff(k, rotA0(a), bodies[b].initialRot) * alpha, hard);
+    if (hard) { lamAng = vec4f(penAng.xy * C + lamAng.xy, lamAng.zw); }
+    penAng = vec4f(min(penAng.xy + abs(C) * params.betaAng, vec2f(min(penAng.w, PENALTY_MAX))), penAng.zw);
+  }
+  // The free axis: the limit (Eq. 11 clamped to its side, ramped only while it acts) and the motor
+  let ang = hingeAngles(k, a, b);
+  if (k.rA.w > -HARD || k.rB.w < HARD) {
+    let lim = hingeLimit(k, ang.x, ang.z, alpha);
+    let lambda = clampLimit(lim.y, penAng.z * lim.x + lamAng.z);
+    lamAng.z = lambda;
+    if (lambda != 0.0 || lim.y == 3.0) { penAng.z = min(penAng.z + abs(lim.x) * params.betaAng, PENALTY_MAX); }
+  }
+  if (c0Ang.z > 0.0) {
+    let L = k.lamAng.w;
+    let cap = c0Ang.z / L;
+    let c = L * (ang.y - c0Ang.y * params.dt);
+    let lambda = clamp(c0Ang.x * c + c0Lin.w, -cap, cap);
+    c0Lin.w = lambda;
+    if (lambda > -cap && lambda < cap) { c0Ang.x = min(c0Ang.x + abs(c) * params.betaAng, PENALTY_MAX); }
+  }
+  c0Ang.w = ang.x;
+  // Fracture on the angular force (off-axis rows and limit), with a negative threshold the linear too
+  let frac = lamLin.w;
+  let limit = abs(frac);
+  let linear = frac < 0.0 && dot(lamLin.xyz, lamLin.xyz) > limit * limit;
+  if (limit < BIG && (dot(lamAng.xyz, lamAng.xyz) > limit * limit || linear)) {
+    penLin = vec4f(0.0);
+    penAng = vec4f(0.0);
+    lamLin = vec4f(0.0, 0.0, 0.0, frac);
+    lamAng = vec4f(0.0, 0.0, 0.0, lamAng.w);
+    c0Lin.w = 0.0;
+    c0Ang.x = 0.0;
+  }
+  joints[j].penLin = penLin;
+  joints[j].penAng = penAng;
+  joints[j].lamLin = lamLin;
+  joints[j].lamAng = lamAng;
+  joints[j].c0Lin = c0Lin;
+  joints[j].c0Ang = c0Ang;
+  joints[j].restStart = vec4f(k.restStart.xyz, ang.y / params.dt);
+}
+`;
+
+function makeSolveWGSL(bodyAux: boolean, sensorProof = false, distance: DistanceCode = 'none', hinge = false): string {
   return /* wgsl */ `
 ${PRELUDE_3D}
 ${PRIMAL_LANES_WGSL}
@@ -288,7 +539,7 @@ fn addRow(acc: ptr<function, Acc>, l: vec3f, a: vec3f, k: f32, f: f32) {
 // --- Joints and springs -----------------------------------------------------------------------
 
 ${JOINT_ERRORS_WGSL}
-${distance === 'none' ? '' : DISTANCE_MODULE_WGSL}${distance === 'rigid' ? RIGID_DISTANCE_WGSL : ''}fn addJoint(acc: ptr<function, Acc>, j: u32, alpha: f32, i: u32) {
+${distance === 'none' ? '' : DISTANCE_MODULE_WGSL}${distance === 'rigid' ? RIGID_DISTANCE_WGSL : ''}${hinge ? HINGE_WGSL : ''}fn addJoint(acc: ptr<function, Acc>, j: u32, alpha: f32, i: u32) {
   let t = info[j].x;
 ${distance === 'rigid' ? '  if (t == T_DISTANCE) {\n    addDistance(acc, j, alpha, i);\n    return;\n  }\n' : ''}  let a = info[j].y;
   let b = info[j].z;
@@ -329,7 +580,7 @@ ${distance === 'rigid' ? '  if (t == T_DISTANCE) {\n    addDistance(acc, j, alph
       length(r * F.z - vec3f(0.0, 0.0, rf)));
     (*acc).ang += mat3x3f(vec3f(g.x, 0.0, 0.0), vec3f(0.0, g.y, 0.0), vec3f(0.0, 0.0, g.z));
   }
-
+${hinge ? '  if (t == T_HINGE) {\n    addHingeRows(acc, k, a, b, sg, alpha);\n    return;\n  }\n' : ''}
   // Angle-lock rows: Jacobian sg·torqueArm·I on the angular part
   if (dot(k.penAng.xyz, k.penAng.xyz) > 0.0) {
     let F = k.penAng.xyz * jointAngRows(k, a, b, alpha) + k.lamAng.xyz;
@@ -348,7 +599,7 @@ ${CONTACT_EVAL_WGSL}
 @compute @workgroup_size(64)
 fn warmStartJoints(@builtin(global_invocation_id) gid: vec3u) {
   let j = gid.x;
-${distance === 'none' ? '' : '  if (j < params.jointCount && info[j].x == T_DISTANCE) {\n    warmStartDistance(j);\n    return;\n  }\n'}  if (j >= params.jointCount || info[j].x != T_JOINT) { return; }
+${distance === 'none' ? '' : '  if (j < params.jointCount && info[j].x == T_DISTANCE) {\n    warmStartDistance(j);\n    return;\n  }\n'}${hinge ? '  if (j < params.jointCount && info[j].x == T_HINGE) {\n    warmStartHinge(j);\n    return;\n  }\n' : ''}  if (j >= params.jointCount || info[j].x != T_JOINT) { return; }
   let k = joints[j];
   let a = info[j].y;
   let b = info[j].z;
@@ -674,7 +925,7 @@ fn finishBody(i: u32, acc: Acc) {
 
 fn dualJoint(j: u32) {
   let t = info[j].x;
-${distance === 'none' ? '' : '  if (t == T_DISTANCE) {\n    dualDistance(j);\n    return;\n  }\n'}  if (t != T_JOINT) { return; }
+${distance === 'none' ? '' : '  if (t == T_DISTANCE) {\n    dualDistance(j);\n    return;\n  }\n'}${hinge ? '  if (t == T_HINGE) {\n    dualHinge(j);\n    return;\n  }\n' : ''}  if (t != T_JOINT) { return; }
   let a = info[j].y;
   let b = info[j].z;
   if ((a >= 0 && !bodyEnabled(u32(a))) || !bodyEnabled(u32(b))) { return; }
@@ -814,6 +1065,13 @@ export const nativeSensorSolveWGSL = makeSolveWGSL(true, true);
  * solver's distance-element code; with 'none', the module every rigid-only solver compiles.
  */
 export const solveWGSLWithDistance = (distance: DistanceCode, sensorProof = false): string => makeSolveWGSL(true, sensorProof, distance);
+
+/**
+ * @internal The built-in solve module holding a solver's distance-element code and, with `hinge`,
+ * the hinge rows (T_HINGE): what GpuSolver3D compiles once it holds a hinge. Without `hinge`, the
+ * text of solveWGSLWithDistance (and with distance 'none', of the default built-in module).
+ */
+export const solveWGSLFor = (distance: DistanceCode, hinge: boolean, sensorProof = false): string => makeSolveWGSL(true, sensorProof, distance, hinge);
 
 /**
  * @internal Opt-in direct primal (GpuSolverOptions.directPrimal, STE-3690 D1,

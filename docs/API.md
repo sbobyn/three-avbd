@@ -36,6 +36,8 @@ flowchart TD
   Integrate --> Solver
   Commands --> Solver[GpuSolver3D.step]
   Solver --> AnchorPrep[Optional world-anchor preparation after joint warm start]
+  Commands --> HingeVariant[Hinge solve variant, compiled at the first hinge]
+  HingeVariant --> Solve
   AnchorPrep --> Solve
   Solver --> Collision[Built-in broadphase and narrowphase]
   Mesh[Input triangle mesh or analytic shape] --> Bake[CPU SDF bake / optional worker]
@@ -202,7 +204,15 @@ flowchart TD
   later steps dispatch those variants directly; `skipRigidPrimal` leaves the rigid primal out of a
   particle solver none of whose rigid bodies has mass. Both are off by default, and off, nothing is
   compiled, written, read or encoded differently ([Dispatch options](#dispatch-options-opt-in--2026-12-03-ste-3690)).
-  The 2D GPU solver (`GpuSolver2D`, not exported from the package) took the first
+  Since STE-3336 (2026-12-03) hinges are `T_HINGE` records in
+  the joint table, solved by a variant of the solve module (`solveWGSLFor(distance, true)`, the
+  hinge text inserted only when enabled: `warmStartJoints`, the joint rows and the dual branch to
+  it, and the joint's own functions). A `GpuSolver3D` whose reference holds a [`Hinge`](../src/avbd3d/ref/hinge.ts)
+  compiles it at construction; one without compiles the module it did before, and its first
+  `appendHinges` recompiles the solve stage's warm-start, primal, dual and velocity pipelines on the
+  variant (`SolveStage3D.recompile`, adopting them only once all are made), the native-sensor ones
+  too where those exist, and with `directPrimal` its direct variant. No binding, buffer or record stride changed. A custom solve module refuses
+  hinges. The 2D GPU solver (`GpuSolver2D`, not exported from the package) took the first
   parts of the same shape in PR 7 (2026-12-03, see the structure map below): its buffers are rows of
   [`avbd2d/gpu/buffer-descriptor.ts`](../src/avbd2d/gpu/buffer-descriptor.ts), made and grown by a
   [`SolverStorage2D`](../src/avbd2d/gpu/solver-storage.ts), and it encodes adjacency and colouring
@@ -783,6 +793,7 @@ device, settings and provenance must accompany performance claims.
 | `src/avbd3d/gpu/targets.ts`, `wgsl-targets.ts` | Kinematic targets (D1-6, STE-3654, 2026-12-03): the `applyTargets` (before `warmStartJoints`) and `moveTargetAnchors` (after it) pre-passes, their layout and group, and the host copies of the target and link records; link kinds world anchor, fixed body, (D2-2, STE-3655, 2026-12-03) pinned particle and (D2-3, 2026-12-03) skinned pin and anchor, a head and influence records, driven by a skinned variant of the module compiled at the first; made only with `maxTargets > 0` |
 | `src/lib/target-poses.ts` | Target groups' bulk poses (D2-1, STE-3655, 2026-12-03): validation and packing of 7-number poses and column-major 4x4 matrices into a group's preallocated `Float64Array`, with no allocation per target (since D2-6, 2026-12-03: lengths by `Math.sqrt` of the sum of squares, `Math.hypot` only on over- or underflow, as `Math.hypot` boxed its arguments, ~300 B a matrix) |
 | `src/lib/skeleton-binding.ts` | Skeleton binding (D2-6, STE-3655, 2026-12-03): `SkeletonBinding` (`World.bindSkeleton`), bound bones to a target group, capsule/sphere/box proxies driven by their bones, pins and attachments of particles to bones or to a SkinnedMesh's skin weights remapped to the bound targets; public World API only |
+| `src/avbd3d/ref/hinge.ts`, the hinge text of `src/avbd3d/gpu/wgsl-solve.ts` | Hinges (STE-3336/3337/3338, 2026-12-03): the reference `Hinge` (opt-in: the oracle's forces are untouched) and the GPU variant it validates; `examples/hinges-scene.ts` (20-link chain, 200 ragdolls on stairs) through `World` |
 | `src/avbd3d/gpu/collision-stage.ts` | The 3D collision stage's host (broadphase, contacts, args, refs and sensor layouts, pipelines and groups, collision encode over a `CollisionStorage`, the backend's context built there; 2026-12-03) |
 | `src/core/` | Dimension-neutral GPU helpers shared by the 2D and 3D pipelines: shared layout constants and WGSL, prefix scan, topology kernels (2026-12-02); `topology-stage.ts`, the topology stage's host (layout, pipelines, bind groups, adjacency and colouring encode over a `TopologyStorage`; used by the 3D and 2D solvers, 2D since PR 7 part 1, 2026-12-03); `buffer-spec.ts`, the buffer descriptor's row type, record helpers and label, usage and scan-size functions that both dimensions' descriptor tables use (2026-12-03) |
 | `src/scene/` | Scene spec: plain versioned scene data, hash and JSON (`spec.ts`, no solver imports), and the reference snapshots and loaders (`reference3d.ts`, `reference2d.ts`). Not a package entry point (2026-12-02; see [SCENE_SPEC](SCENE_SPEC.md)). Version 2 adds optional 3D `particles`, `elements` (`distance`, `attachment`), `materials` and `targets`, built by the 3D reference loader only; the Rapier backend refuses them, and the GPU backend refuses `materials` and `targets` since D1-4 and only `materials` since D1-6 (2026-12-03, STE-3654) |
@@ -896,6 +907,26 @@ preparation API also include the reference utilities they depend on.
   default 1) is where the step ends within the frame. `linkTarget(target, { joint } | { body },
   offset)` drives a world joint's or world-point distance element's anchor, or a fixed rigid
   body's velocity; `unlinkTarget` stops it. No existing row, field or bit changed meaning.
+  **Hinges (2026-12-03, STE-3336/3337/3338; additive, version stays 2):** a joint slot may hold
+  type `T_HINGE` (4). Its record is the 40-float joint record (`JOINT_FLOATS` unchanged), read as
+  `HINGE_RECORD`: the joint's linear rows and anchors where a joint's are (`J_PEN_LIN`,
+  `J_LAM_LIN`, `J_C0_LIN`, `J_RA`, `J_RB`; `J_PEN_LIN + 3` BIG: hard), `J_REST` the angle-0 pose
+  (`rotB = rotA·rest`); the two off-axis rows in `J_PEN_ANG` and `J_LAM_ANG` x and y (`J_PEN_ANG + 3`
+  BIG, `J_LAM_ANG + 3` the torque arm, `J_LAM_LIN + 3` the signed fracture threshold, as a
+  joint's); the limit row's penalty and multiplier at `J_HINGE_LIMIT_PENALTY` (= `J_PEN_ANG + 2`)
+  and `J_HINGE_LIMIT_LAMBDA` (= `J_LAM_ANG + 2`), its bounds at `J_HINGE_LOWER` (= `J_RA + 3`) and
+  `J_HINGE_UPPER` (= `J_RB + 3`), ±BIG for none; the motor's multiplier `J_HINGE_MOTOR_LAMBDA`
+  (= `J_C0_LIN + 3`), penalty `J_HINGE_MOTOR_PENALTY` (= `J_C0_ANG`), speed `J_HINGE_MOTOR_SPEED`
+  (= `J_C0_ANG + 1`) and cap `J_HINGE_MOTOR_MAX_TORQUE` (= `J_C0_ANG + 2`, 0: no motor); the angle,
+  written by the dual, at `J_HINGE_ANGLE` (= `J_C0_ANG + 3`) and its rate at
+  `J_HINGE_ANGULAR_VELOCITY` (= `J_REST_START + 3`); the axis in a's frame at `J_HINGE_AXIS`
+  (= `J_REST_START`, xyz). `decodeHinge(joints, slot)` reads `{ angle, angularVelocity, atLimit,
+  motorTorque }`; `decodeJoint` reads a hinge's `linear` and `angular` (|λ| of the linear and of
+  the off-axis and limit rows: x, y and the limit's in `J_LAM_ANG`), and its `bend` means nothing
+  (the axis sits where a joint's start rest does). `GpuSolver3D.appendHinges(specs)` (`HingeSpec`:
+  `{ a, b, rA, rB, axis, rest, fracture?, linear?, lower?, upper?, motor? }`) and
+  `setHingeMotor(slot, speed, maxTorque)` write them. Version 2 already allowed joint types a
+  version 1 reader does not know, so `BUFFER_DESCRIPTOR_VERSION` stays 2.
   **Pins (2026-12-03, STE-3655, D2-2; additive):** `linkTarget(target, { particle: k }, { position })`
   drives particle region slot `k` (mass 0 when linked: `setParticleMass(k, 0)` first) onto the
   target's pose applied to `position`, by its velocity (no rotation; a teleport sets it there at
@@ -1504,6 +1535,46 @@ Do not pair a raw-buffer consumer with a different library artifact without comp
   every later flush) and says once per world, with `console.warn`, when `yieldForce` is not below
   `breakForce`: the joint breaks before it can yield, so it never bends.
 
+#### Hinges, limits and velocity motors (STE-3336/3337/3338, current source, 2026-12-03)
+
+- `addJoint(a, b, { type: 'hinge', anchorA, anchorB, axisA, axisB?, limits?, motor?, rest?,
+  breakForce?, breakOnPull? })`: the bodies hold together at the anchors and turn about `axisA`
+  (a's frame, any length but 0) only. `rest` (default `'current'`) is the angle-0 pose, b's
+  orientation in a's frame; given `axisB`, that pose is turned the least that takes b's axis onto
+  a's. `joint.angle` (rad, from the angle-0 pose, b turning about the axis the right-handed way
+  counted up; it counts whole turns) and `joint.angularVelocity` (rad/s, over the last step) come
+  with each readback (`world.read()` reads joints while the world holds a hinge). A hinge has no
+  `yieldForce` or `breakBend` (throws). `breakForce` limits the angular force of its off-axis and
+  limit rows together (`joint.force.angular`, the torque over the torque arm), and with
+  `breakOnPull` its pull in newtons, as a fixed joint's.
+- Limits (K2): `limits: [lower, upper]`, each inside (-π, π) (or -Infinity / Infinity for none on
+  that side), lower ≤ upper (equal: locked); outside that `addJoint` throws. One-sided hard rows,
+  stabilized on their violation only; `joint.atLimit` says when one carries force. The angle is
+  tracked across steps (wrap-safe), so a rotated angle-0 pose and limits by the ±π seam hold on
+  their own side; the row acts on the nearer bound.
+- Velocity motor (K3, first slice): `motor: { type: 'velocity', speed, maxTorque }` (rad/s, N·m
+  above 0) turns b relative to a about the axis at `speed` with at most `maxTorque`;
+  `joint.setMotor(motor | null)` changes it from the next step; `joint.motorTorque` reads the
+  torque it gives (N·m, + drives the angle up). Position motors are not supported (throw).
+- `world.capabilities.hinges` is true on the built-in standard backend without custom shaders.
+  SDF collisions refuse hinges both ways (`enableSdfCollisions` throws while a hinge exists, and
+  `addJoint` throws for a hinge while SDF collisions are on or preparing), as do custom shaders.
+  Fixed storage takes hinges within its joint capacity.
+- With `massPenalty` (the World default) a hinge's linear rows start each step at the heavier
+  dynamic end's mass over dt² and its off-axis rows at the heavier end's largest moment over
+  (dt L)², not the demo's ramp from 1 (GPU only, as the contacts' `massPenalty`; the reference
+  and the parity tests have none). Ball and fixed joints are unchanged.
+- Measured (M4 Max, Dawn, 2026-12-03, `tests-gpu/world-hinge.gpu.test.ts`): a 1 m, 2 kg rod
+  pendulum at World defaults keeps its anchors within 0.0027 mm, its period within 0.16 %, and
+  loses energy every step. **Under a 10:1 cantilevered load the 1 mm/m and 0.5° bounds are not
+  met at World defaults** (4.6 mm, 3.6°; 0.58 mm, 0.57° at 120 Hz and 20 iterations): they hold
+  at 240 Hz and 20 iterations (0.14 mm, 0.15°). At 100:1 the hinge holds (finite, unbroken) with
+  30 mm and 20° at defaults. The error is the start-up transient while penalties ramp (a fixed
+  joint on the same rig opens 19.7 mm at 10:1). A limit stops a 4.7 rad/s rod within 0.34°,
+  rebounding at 4 % of the impact speed. In the 200-ragdoll scene at defaults a knee or elbow
+  folded by a landing goes up to 20° past its limit before the row recovers it. Not measured on
+  the M1 or GTX 1080 targets.
+
 ### Particles, distance constraints and targets (D1-7, 2026-12-03, STE-3654)
 
 Additive and opt-in: a World made without `maxParticles` and `maxTargets` (both default 0) is
@@ -2077,6 +2148,8 @@ and are false (unverified) for custom backends. `capsules` (2026-12-03, STE-3340
 the standard backend with built-in shaders; `capsuleHullCollisions` is false (capsule–hull
 pairs are refused, see [Capsules](#capsules)); `compounds` remains false. `particles` and `targets` (2026-12-03, D1-7) are true only for a World made with
 `maxParticles` / `maxTargets` on adaptive storage, built-in shaders and the standard backend.
+`hinges` (2026-12-03, STE-3336) is true on the standard backend without custom shaders: SDF
+and custom report false, and SDF collisions refuse hinges.
 `sensors` reports built-in standard native support as described above;
 SDF/custom are false and hull sensors require native hull collision. An
 analytic capsule SDF field does not provide a native capsule body API.
