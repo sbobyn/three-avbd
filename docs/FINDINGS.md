@@ -2,6 +2,45 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — The update guard covers the step's prediction and the particle primal (STE-3703)
+
+Source: `main` at `425286c` plus `ste-3703-guard-warm-start-and-particles`. M4 Max, Dawn/Metal; other sessions shared
+the GPU at times (no timings here). Still opt-in: `stability.updateGuard`, default `BODY_UPDATE_GUARD` false; every
+default module is byte-identical (the CPU fingerprint pins pass unchanged).
+
+**What was not covered.** The guard (STE-3702) checked `finishBody`'s write only. Two gaps (STE-3703):
+- `warmStartBodies` predicts from the stored velocity with no check. A box set moving at 1e30 m/s is predicted 1.7e28 m
+  away, with its inertial target there too, so the primal's update from there is small and `finishBody`'s check alone
+  would pass it. Without the guard the box is at 1.0e30 m after 60 steps (measured).
+- The particle primal (`finishParticle`) writes its update unchecked. A chain of four particles whose first has
+  mass 1e38 kg (finite in f32, but m/dt² overflows) is NaN in every particle after one step.
+
+**The change.** With `updateGuard`:
+- `warmStartBodies` reads its writes back (the inertial target and the warm-started pose against the step-start pose,
+  by `saneUpdate`) and, when either is not sane, puts the body back: pose and inertial target at the step-start pose,
+  so the step's velocity is the solve's. With position precision (x̃ − x⁻ in `vel.xyz`, lo in `inertialPos.xyz`) the
+  same test reads those fields and the put-back sets x̃ = x⁻ with lo at its start.
+- `finishParticle` reads its write back and puts the particle back to its previous iterate (`stabilityParticlesWGSL`,
+  applied last in the solve stage's particle module); with position precision it tests before writing, as
+  `finishBody` does.
+
+**Measured** (`tests-gpu/update-guard.gpu.test.ts`; bounds set after a probe of these numbers):
+
+| Case | Guard off | Guard on |
+|---|---|---|
+| a box at 1e30 m/s in a row of four, 60 steps | at 1.0e30 m | at -0.2500 m (where it started), 0 m/s; the other three unmoved |
+| a particle chain with a 1e38 kg end | NaN after one step | finite; the heavy end put back each iteration (it stays at its start) |
+| a pinned cloth and a box, 120 steps, never firing | | hashes equal to off at all four samples |
+
+**Cloth and aero bounds with the guard on.** The 16 particle, cloth, aero, bending, damping, strain-limit, flag and
+garment GPU test files run with `BODY_UPDATE_GUARD` forced true (temporary, reverted): 83 of 83 pass, as with it off,
+and every logged value is identical to the off run except the timing columns.
+
+**Not bit-identical with position precision.** An aero cloth with a box in wind (compensated, as aero turns on)
+differs from the default by 3.2e-4 m after 2 s with the guard on, and by the same with this change's two rewrites
+disabled: it comes from `finishBody`'s precision form, which tests before writing (STE-3702 measured 4.0e-9 m on a
+pile; a flapping cloth amplifies it). The suites' aero values above did not move.
+
 ## 2026-12-04 — A ball through a mesh wall: the trust region bounds the move and the turn separately; count-based chaotic bounds (STE-3702)
 
 What was run: static-mesh case 4's pour (4,096 spheres of 0.1 m into a room of 10,800 triangles, seed 29, read every

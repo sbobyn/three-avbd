@@ -1820,8 +1820,16 @@ default's trajectory bit for bit (the scale showcase, hashed every 30 steps). A 
 not: Metal compiled the solve differently, and two chaotic GPU tests changed outcome. With position precision the
 update goes partly into `inertialPos`, so there the guard tests before writing.
 
-Not covered: the particle primal (`finishParticle`), and `warmStartBodies` (a user-set angular velocity above about
-1e21 rad/s overflows the same way there). Nothing is counted. No counter fits: the solve module binds `counters`
+The step's prediction and the particle primal (2026-12-04, STE-3703; `main` at `425286c` plus
+`ste-3703-guard-warm-start-and-particles`). `warmStartBodies` reads its writes back too: when the predicted move or
+turn (the inertial target, or the warm-started pose) is not sane by the same test, the body starts the step where
+it ended the last, with that pose as its target, so its velocity is then the solve's. A box set moving at 1e30 m/s
+stays where it was instead of running to 1e30 m. `finishParticle` puts a particle back as `finishBody` does: a chain
+whose heavy end's m/dt² overflows f32 stays finite instead of going NaN in one step. Both take the guard's
+position-precision form (tested before writing) in compensated or displacement Worlds. A pinned cloth where the guard
+never fires runs the default's trajectory bit for bit; with position precision (aero or bending Worlds) no guard form
+is bit-identical (an aero cloth in wind: 3.2e-4 m after 2 s, from `finishBody`'s precision form alone). Nothing is
+counted. No counter fits: the solve module binds `counters`
 read-only, and a new binding would take the primal past eight storage buffers. Not with a custom solve module
 (refused). Absent (or `{}`, or `updateGuard: false`), every module is the default's
 (`tests/stability-variant.test.ts`); behaviour is in `tests-gpu/update-guard.gpu.test.ts`.
