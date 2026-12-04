@@ -46,6 +46,8 @@ export default defineConfig({
         exampleParticleSheet: 'examples/particle-sheet.html',
         exampleFlagPole: 'examples/flag-pole.html',
         examplePaperCases: 'examples/paper-cases.html',
+        exampleShowcaseScale: 'examples/showcase-scale.html',
+        exampleShowcaseMassRatio: 'examples/showcase-mass-ratio.html',
       },
     },
   },

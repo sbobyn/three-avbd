@@ -104,7 +104,7 @@ export const COUNTER_RECORD = record(COUNTER_WORDS, {
 });
 /** Kinematic targets (layout.ts TARGET_FLOATS): the frame's previous and current pose; prevPos.w the flags, pos.w the scalar lane (unused until D7). */
 export const TARGET_RECORD = record(TARGET_FLOATS, { prevPos: f32(TG_PREV_POS), prevRot: f32(TG_PREV_ROT), pos: f32(TG_POS), rot: f32(TG_ROT) });
-/** What each link drives (layout.ts TARGET_LINK_WORDS): kind (0 free, LINK_ATTACHMENT, LINK_BODY), target, item slot; the pose in the target's frame. */
+/** What each link drives (layout.ts TARGET_LINK_WORDS): kind (0 free, LINK_ATTACHMENT, LINK_BODY, LINK_PARTICLE), target, item slot; the pose in the target's frame. */
 export const TARGET_LINK_RECORD = record(TARGET_LINK_WORDS, { kind: i32(TL_IDS), target: i32(TL_IDS + 1), item: i32(TL_IDS + 2), local: f32(TL_LOCAL, 3), localRot: f32(TL_LOCAL_ROT) });
 /** Per body: the collision groups it is in and the groups it collides with. */
 export const FILTER_RECORD = record(2, { groups: u32(0), collidesWith: u32(1) });
