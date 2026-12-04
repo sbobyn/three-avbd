@@ -3,24 +3,32 @@
 // host copies of the target and link records. GpuSolver3D makes one only when it has targets
 // (GpuSolverOptions.maxTargets), puts applyTargets at the front of SolveStage3D.prePasses and
 // moveTargetAnchors just after warmStartJoints, and checks the items linked; the buffers are the
-// storage's (./solver-storage.ts).
+// storage's (./solver-storage.ts). Pins (LINK_PARTICLE, 2026-12-03, D2-2): a pinned particle moved
+// onto the target's pose as a driven body is (docs/SKELETON_COUPLING_DESIGN.md §5.1).
 
 import { WORKGROUP_SIZE } from '../../core/gpu-layout.ts';
-import { LINK_ATTACHMENT, LINK_BODY, TARGET_FLOATS, TARGET_LINK_WORDS, TARGET_TELEPORT, TARGET_VALID, TG_POS, TG_PREV_POS, TG_PREV_ROT, TG_ROT, TL_IDS, TL_LOCAL, TL_LOCAL_ROT } from './layout.ts';
+import { LINK_ATTACHMENT, LINK_BODY, LINK_PARTICLE, TARGET_FLOATS, TARGET_LINK_WORDS, TARGET_TELEPORT, TARGET_VALID, TG_POS, TG_PREV_POS, TG_PREV_ROT, TG_ROT, TL_IDS, TL_LOCAL, TL_LOCAL_ROT } from './layout.ts';
 import type { PrePass } from './solve-stage.ts';
 import type { SolverStorage3D } from './solver-storage.ts';
 import { targetsWGSL } from './wgsl-targets.ts';
 
-/** What a link drives: a world anchor (joint slot), or a fixed rigid body (body slot) held at a pose in the target's frame. */
-export type TargetItem = { joint: number } | { body: number };
+/**
+ * What a link drives: a world anchor (joint slot), a fixed rigid body (body slot) held at a pose
+ * in the target's frame, or a pinned particle (particle region slot k, body slot particleBase + k)
+ * held at a point in it.
+ */
+export type TargetItem = { joint: number } | { body: number } | { particle: number };
 
-/** Where the item sits in the target's frame: an attachment's anchor (`position`), a body's pose. Default: the target's own pose. */
+/** Where the item sits in the target's frame: an attachment's anchor or a pin's point (`position`), a body's pose. Default: the target's own pose. */
 export interface TargetOffset {
   position?: ArrayLike<number>;
   rotation?: ArrayLike<number>;
 }
 
-const key = (item: TargetItem): string => ('joint' in item ? `j${item.joint}` : `b${item.body}`);
+const key = (item: TargetItem): string => ('joint' in item ? `j${item.joint}` : 'body' in item ? `b${item.body}` : `p${item.particle}`);
+
+/** The item as an error message names it. */
+export const itemName = (item: TargetItem): string => ('joint' in item ? `joint ${item.joint}` : 'body' in item ? `body ${item.body}` : `particle ${item.particle}`);
 
 function vector(v: ArrayLike<number> | undefined, n: number, what: string, fallback: number[]): number[] {
   if (v === undefined) return fallback;
@@ -50,10 +58,13 @@ export class TargetStage3D {
 
   private readonly device: GPUDevice;
   private readonly storage: SolverStorage3D;
+  /** The body slot of particle region slot 0 (GpuSolver3D.particleBase). */
+  private readonly particleBase: number;
 
-  constructor(device: GPUDevice, storage: SolverStorage3D, passLayout: GPUBindGroupLayout) {
+  constructor(device: GPUDevice, storage: SolverStorage3D, passLayout: GPUBindGroupLayout, particleBase = 0) {
     this.device = device;
     this.storage = storage;
+    this.particleBase = particleBase;
     const R: GPUBufferBindingType = 'read-only-storage';
     const W: GPUBufferBindingType = 'storage';
     this.layout = device.createBindGroupLayout({
@@ -97,26 +108,29 @@ export class TargetStage3D {
     const capacity = this.storage.targetCapacity;
     if (!(Number.isInteger(n) && n > 0)) throw new TypeError('writeTargets: poses hold 7 numbers per target (position xyz, rotation xyzw)');
     if (!(Number.isInteger(first) && first >= 0 && first + n <= capacity)) throw new RangeError(`writeTargets: targets ${first} to ${first + n - 1} are not all within the ${capacity} target records (maxTargets)`);
-    const fresh: number[][] = [];
+    // Every pose is checked before any record changes (no allocation per pose)
     for (let k = 0; k < n; k++) {
-      const pose = vector(Array.from({ length: 7 }, (_, i) => poses[7 * k + i]), 7, 'writeTargets: a pose', []);
-      fresh.push([...pose.slice(0, 3), ...unit(pose.slice(3), 'writeTargets')]);
+      const o = 7 * k;
+      for (let i = 0; i < 7; i++) if (typeof poses[o + i] !== 'number' || !Number.isFinite(Math.fround(poses[o + i]))) throw new TypeError('writeTargets: a pose: 7 finite f32 numbers');
+      if (!(Math.hypot(poses[o + 3], poses[o + 4], poses[o + 5], poses[o + 6]) > 1e-12)) throw new RangeError('writeTargets: a rotation quaternion is not zero');
     }
     const r = this.records;
-    fresh.forEach((pose, k) => {
+    for (let k = 0; k < n; k++) {
+      const p = 7 * k;
       const o = (first + k) * TARGET_FLOATS;
+      const norm = Math.hypot(poses[p + 3], poses[p + 4], poses[p + 5], poses[p + 6]);
       const jump = teleport || (r[o + TG_PREV_POS + 3] & TARGET_VALID) === 0;
       if (jump) {
-        r.set(pose.slice(0, 3), o + TG_PREV_POS);
-        r.set(pose.slice(3), o + TG_PREV_ROT);
+        for (let i = 0; i < 3; i++) r[o + TG_PREV_POS + i] = poses[p + i];
+        for (let i = 0; i < 4; i++) r[o + TG_PREV_ROT + i] = poses[p + 3 + i] / norm;
       } else {
-        r.copyWithin(o + TG_PREV_POS, o + TG_POS, o + TG_POS + 3);
-        r.copyWithin(o + TG_PREV_ROT, o + TG_ROT, o + TG_ROT + 4);
+        for (let i = 0; i < 3; i++) r[o + TG_PREV_POS + i] = r[o + TG_POS + i];
+        for (let i = 0; i < 4; i++) r[o + TG_PREV_ROT + i] = r[o + TG_ROT + i];
       }
       r[o + TG_PREV_POS + 3] = TARGET_VALID | (jump ? TARGET_TELEPORT : 0);
-      r.set(pose.slice(0, 3), o + TG_POS);
-      r.set(pose.slice(3), o + TG_ROT);
-    });
+      for (let i = 0; i < 3; i++) r[o + TG_POS + i] = poses[p + i];
+      for (let i = 0; i < 4; i++) r[o + TG_ROT + i] = poses[p + 3 + i] / norm;
+    }
     this.device.queue.writeBuffer(this.storage.targetBuffer!, first * TARGET_FLOATS * 4, r, first * TARGET_FLOATS, n * TARGET_FLOATS);
   }
 
@@ -128,11 +142,11 @@ export class TargetStage3D {
   /** Link `target` to the item (checked by the solver), growing the link storage (and binding it) if it is full. */
   link(target: number, item: TargetItem, offset: TargetOffset = {}): void {
     if (!(Number.isInteger(target) && target >= 0 && target < this.storage.targetCapacity)) throw new RangeError(`linkTarget: no target ${target} (maxTargets ${this.storage.targetCapacity})`);
-    if (this.byItem.has(key(item))) throw new Error(`linkTarget: ${'joint' in item ? `joint ${item.joint}` : `body ${item.body}`} is already linked to a target`);
+    if (this.byItem.has(key(item))) throw new Error(`linkTarget: ${itemName(item)} is already linked to a target`);
     const body = 'body' in item;
     const position = vector(offset.position, 3, 'linkTarget: an offset position', [0, 0, 0]);
     const rotation = unit(vector(offset.rotation, 4, 'linkTarget: an offset rotation', [0, 0, 0, 1]), 'linkTarget');
-    if (!body && offset.rotation !== undefined) throw new Error('linkTarget: an attachment follows a point; it takes no rotation');
+    if (!body && offset.rotation !== undefined) throw new Error(`linkTarget: ${'joint' in item ? 'an attachment' : 'a pin'} follows a point; it takes no rotation`);
     let l = 0;
     while (l < this.linkTop && this.linkIds[l * TARGET_LINK_WORDS + TL_IDS] !== 0) l++;
     let grew = false;
@@ -145,7 +159,8 @@ export class TargetStage3D {
       grew = true;
     }
     const o = l * TARGET_LINK_WORDS;
-    this.linkIds.set([body ? LINK_BODY : LINK_ATTACHMENT, target, body ? item.body : item.joint, 0], o + TL_IDS);
+    const [kind, slot] = 'joint' in item ? [LINK_ATTACHMENT, item.joint] : 'body' in item ? [LINK_BODY, item.body] : [LINK_PARTICLE, this.particleBase + item.particle];
+    this.linkIds.set([kind, target, slot, 0], o + TL_IDS);
     this.links.set([...position, 0], o + TL_LOCAL);
     this.links.set(rotation, o + TL_LOCAL_ROT);
     this.byItem.set(key(item), l);
