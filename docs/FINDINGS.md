@@ -84,6 +84,42 @@ No measurable cost. A branch run that overlapped other GPU work read 4.49 ms at 
 **Unverified.** The M1 and GTX 1080. Hull parts have no hull vertex contacts, so their twins run with
 `hullVertexContacts: false` (STE-3702).
 
+## 2026-12-04 — Break and yield thresholds in N·m: joints 25 times apart in torque arm break at the same torque; a heavy body on a fixed joint rings to twice the applied torque (STE-3338)
+
+Source: branch `ste-3338-torque-thresholds` from `main` at `878ff6b`. Measured with `tests-gpu/break-torque.gpu.test.ts`
+and a probe on the same rig, on Dawn (`apple · metal-3`), M4 Max. Nothing here is for the M1 or the GTX 1080.
+
+- Why: `breakForce` and `yieldForce` limit |λ_ang|, the torque over the torque arm
+  L = |size_a + size_b|², so one number is a different torque on different body sizes.
+  three-destruction needs thresholds in real units.
+- Change: opt-in `breakTorque` and `yieldTorque` (N·m), divided by L as written (f32) when the joint
+  is placed.
+  - Same record words, no shader change.
+  - Not mixable with the force thresholds. `breakTorque` refuses `breakOnPull`, because the pull
+    needs its own threshold in newtons, and that needs a second word and a shader change.
+  - A World without them writes what it did.
+- Chosen over exposing `Joint.torqueArm`: the arm is a solver scaling in m², not a lever arm. A
+  torque is what a caller has.
+- Rig: no gravity; a fixed cube and a cube of the same size joined face to face. A pure torque on the
+  free cube grows 1 % a step, read every step. Bound, stated first: within 3 %.
+  - Cubes of 0.2 m (L 0.48) and 1 m (L 12), both 1 kg:
+
+    | Threshold | 0.2 m cube | 1 m cube |
+    |---|---|---|
+    | `breakTorque` 2 N·m: breaks at | 2.02 N·m | 2.00 N·m |
+    | `yieldTorque` 2 N·m: first bends at | 2.02 N·m | 2.04 N·m |
+    | `breakForce` 2 / 0.48 (control): breaks at | 2.02 N·m | 49.8 N·m (24.6 ×; the arms are 25 × apart) |
+- Found on the way: **a heavy body on a fixed joint rings.** The torque the joint carries (|λ_ang|·L)
+  overshoots the applied torque while the joint's penalty ramps from its minimum (fixed and ball
+  joints have no `massPenalty` floor; hinges do). Worst ratio of carried to applied torque over 120
+  steps of the ramp:
+  - 500 kg: 2.12 (1 m cube), 1.62 (0.2 m cube);
+  - 4 kg: 1.21 (1 m cube), 1.45 (0.2 m cube);
+  - after the first few steps, light bodies track within 0.1 %.
+
+  With 500 kg the 1 m joint broke at 0.94 of its `breakTorque`, and so would a `breakForce` joint:
+  this is convergence, not units. The test uses equal 1 kg masses to measure the units alone.
+  It bears on the collapse building, whose joints break in the first second at 10 iterations.
 ## 2026-12-04 — Update guard and hull vertex contacts on by default (STE-3702)
 
 Source: branch `ste-3702-default-guard-hull-vertices` from `ste-3703-guard-warm-start-and-particles` (`main` at
