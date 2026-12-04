@@ -5,13 +5,20 @@
 // Every number is finite, so a spec survives JSON: an unbounded value (a hard stiffness, a
 // joint that never breaks) is null.
 
-/** The version of every 2D spec, and of a 3D spec without particles, elements, materials or targets. */
+/** The version of every 2D spec, and of a 3D spec without particles, elements, materials, targets or any version 3 feature. */
 export const SCENE_SPEC_VERSION = 1;
 /**
  * The version of a 3D spec with particles, elements, materials or targets (docs/SCENE_SPEC.md,
  * version 2). Only those specs are written as version 2, so every other spec keeps its bytes and hash.
  */
 export const SCENE_SPEC_VERSION_DEFORMABLES = 2;
+/**
+ * The version of a 3D spec that uses a skeleton-coupling feature (docs/SCENE_SPEC.md, version 3, D2-7 of
+ * docs/SKELETON_COUPLING_DESIGN.md): capsule bodies, hinges, target tracks, target groups, drives, particle
+ * sets, pin or skinned attachments, or `particleContactDistance`. Only those specs are written as
+ * version 3, so every other spec keeps its version, bytes and hash.
+ */
+export const SCENE_SPEC_VERSION_SKELETON = 3;
 
 export type Vec3 = [number, number, number];
 /** Rotation quaternion (x, y, z, w). */
@@ -52,7 +59,13 @@ export interface SdfSpec {
 }
 
 export interface BodySpec3D {
-  shape: 'box' | 'sphere' | 'hull';
+  /**
+   * 'capsule' (version 3): the points within r of a segment along local y; `size` is its bounding box,
+   * [2r, 2(h + r), 2r] for half segment h (the solver's record, src/avbd3d/ref/capsule.ts), `radius` the
+   * reference's bounding radius h + r. Fixed, kinematic (a drive moves it) or dynamic, with the mass and
+   * inertia the spec states, as for any body. It has no `hull`, `sail` or `field`.
+   */
+  shape: 'box' | 'sphere' | 'hull' | 'capsule';
   /** Index into SceneSpec3D.hulls, for a hull. */
   hull?: number;
   /** Full widths along the local axes (a sphere's is its diameter three times). */
@@ -113,7 +126,33 @@ export interface IgnoreCollisionSpec {
   b: number;
 }
 
-export type ConstraintSpec3D = JointSpec3D | SpringSpec3D | IgnoreCollisionSpec;
+/**
+ * A hinge (version 3; src/avbd3d/ref/hinge.ts): the anchors hold together and `b` turns about `axisA` (a's
+ * frame) only. `rest` is b's orientation in a's frame at angle 0, always stated (the World's default
+ * 'current' depends on the bodies' state when it is built). An absent `limits` has none; a null side of it
+ * is open (no number is infinite in a spec). `motor` is a velocity motor. The off-axis rows and the anchors
+ * are hard; there is no yield or bend.
+ */
+export interface HingeSpec3D {
+  type: 'hinge';
+  /** Body index; null attaches b to the world, and anchorA is then a world point (the World cannot load that). */
+  a: number | null;
+  b: number;
+  anchorA: Vec3;
+  anchorB: Vec3;
+  /** Any length but 0. */
+  axisA: Vec3;
+  /** Nonzero quaternion (x, y, z, w); loaders normalise it. */
+  rest: Quat4;
+  /** [lower, upper] in rad, each inside (-π, π) or null for none on that side; lower <= upper. */
+  limits?: [number | null, number | null];
+  motor?: { type: 'velocity'; speed: number; maxTorque: number };
+  /** Angular force past which it breaks (with `fractureLinear`, its pull in newtons too); null: never. */
+  fracture: number | null;
+  fractureLinear: boolean;
+}
+
+export type ConstraintSpec3D = JointSpec3D | SpringSpec3D | IgnoreCollisionSpec | HingeSpec3D;
 
 /** A block with 3 DOF, position only (src/avbd3d/ref/body.ts Particle). It never rotates. */
 export interface ParticleSpec {
@@ -138,15 +177,28 @@ interface TwoEndpoints {
   /** Index into SceneSpec3D.targets. */
   target?: number;
   anchors?: [Vec3, Vec3];
-  /** null: hard (a multiplier λ, paper Eq. 12). A number: the penalty ramps up to it (Eq. 16). 0: off. */
-  stiffness: number | null;
 }
 
 /** Holds the anchors' distance (src/avbd3d/ref/forces.ts DistanceConstraint): a rope or rod between a particle and anything. */
 export interface DistanceElementSpec extends TwoEndpoints {
   type: 'distance';
+  /** null: hard (a multiplier λ, paper Eq. 12). A number: the penalty ramps up to it (Eq. 16). 0: off. */
+  stiffness: number | null;
   /** Absent: the distance at the start. */
   rest?: number;
+}
+
+/**
+ * A particle's follow of several targets (version 3; World.attach with a Skin): Σ wᵢ Tᵢ(anchorᵢ) over 1 to 4
+ * distinct targets, each interpolated across the frame's steps before blending. `weights` are finite, at
+ * least 0, and sum to more than 0 (the World normalises them); `anchors` are the particle's point in each
+ * target's frame, which a spec always states.
+ */
+export interface SkinSpec {
+  /** Indices into SceneSpec3D.targets. */
+  targets: number[];
+  weights: number[];
+  anchors: Vec3[];
 }
 
 /**
@@ -155,6 +207,17 @@ export interface DistanceElementSpec extends TwoEndpoints {
  */
 export interface AttachmentElementSpec extends TwoEndpoints {
   type: 'attachment';
+  /**
+   * null: hard (a multiplier λ, paper Eq. 12). A number: the penalty ramps up to it (Eq. 16). 0: off.
+   * 'pin' (version 3): the particle has mass 0 and its target (or skin) puts it on its point at the end of
+   * every step, with no lag; `blocks` is [null, particle] with a `target` or a `skin`.
+   */
+  stiffness: number | null | 'pin';
+  /**
+   * Version 3: the particle follows a blend of targets instead of one. `blocks` is [null, particle], and
+   * there is no `target` or `anchors` (the skin holds the points).
+   */
+  skin?: SkinSpec;
 }
 
 /** Anything that touches a particle or a target, and the distance element between any blocks. */
@@ -169,16 +232,53 @@ export interface MaterialSpec {
   params: Record<string, number>;
 }
 
-/** A kinematic target: a pose set from outside the solver. A spec holds its starting pose. */
+/**
+ * A kinematic target's poses frame by frame (version 3). Frame f is written before step f·stepsPerFrame,
+ * and step k of its `stepsPerFrame` ends (k + 1)/stepsPerFrame of the way from the last frame's pose to it
+ * (World.step's `targetFraction`). Past the last frame a target holds still. Every track in a spec has the
+ * same `stepsPerFrame`.
+ */
+export interface TrackSpec {
+  stepsPerFrame: number;
+  /** 7 per frame: position xyz, rotation xyzw (nonzero; the World normalises it). */
+  poses: number[];
+  /** Frame indices written as a teleport (a respawn or cut: driven bodies and pins are set there at rest), ascending. */
+  teleport?: number[];
+}
+
+/** A kinematic target: a pose set from outside the solver. A spec holds its starting pose, and from version 3 optionally a track. */
 export interface TargetSpec {
   name: string;
   position: Vec3;
   rotation: Quat4;
+  track?: TrackSpec;
+}
+
+/** A run of `count` targets from `first` made and posed together (World.addTargets, version 3): a skeleton's bones. */
+export interface TargetGroupSpec {
+  first: number;
+  count: number;
+}
+
+/** A run of `count` particles from `first` that share a radius and friction (World.addParticles, version 3). */
+export interface ParticleSetSpec {
+  first: number;
+  count: number;
+}
+
+/**
+ * A target drives a fixed body (Target.drive, version 3): each step's velocity takes the body onto the
+ * target's pose times `offset` (default none). A body has one target.
+ */
+export interface DriveSpec {
+  target: number;
+  body: number;
+  offset?: { position: Vec3; rotation: Quat4 };
 }
 
 export interface SceneSpec3D {
-  /** SCENE_SPEC_VERSION_DEFORMABLES when it has particles, elements, materials or targets; otherwise SCENE_SPEC_VERSION. */
-  version: typeof SCENE_SPEC_VERSION | typeof SCENE_SPEC_VERSION_DEFORMABLES;
+  /** SCENE_SPEC_VERSION_SKELETON when it uses a version 3 feature; else SCENE_SPEC_VERSION_DEFORMABLES when it has particles, elements, materials or targets; otherwise SCENE_SPEC_VERSION. */
+  version: typeof SCENE_SPEC_VERSION | typeof SCENE_SPEC_VERSION_DEFORMABLES | typeof SCENE_SPEC_VERSION_SKELETON;
   dimension: '3d';
   name: string;
   /** The seed the scene was built from, when it has one. */
@@ -207,6 +307,20 @@ export interface SceneSpec3D {
   elements?: ElementSpec[];
   materials?: MaterialSpec[];
   targets?: TargetSpec[];
+  /**
+   * Version 3 (absent otherwise, never empty arrays). Sets partition `particles` in order and
+   * groups are runs of `targets`: how the World is asked for them, with no effect on the solver's
+   * result (slots are given in order either way). Without `particleSets` the World loader makes
+   * a set of each run of particles that share a radius and friction.
+   */
+  particleSets?: ParticleSetSpec[];
+  targetGroups?: TargetGroupSpec[];
+  drives?: DriveSpec[];
+  /**
+   * Version 3: the World's `particleContactDistance` (m, at least 0; docs/API.md "Speculative
+   * particle contacts"): a collision setting of the scene, as `sdf.params` is. Needs particles.
+   */
+  particleContactDistance?: number;
 }
 
 export interface SpawnSpec {
@@ -225,9 +339,32 @@ const DEFORMABLES = ['particles', 'elements', 'materials', 'targets'] as const;
 export const hasDeformables = (spec: SceneSpec): boolean =>
   spec.dimension === '3d' && DEFORMABLES.some((k) => (spec[k]?.length ?? 0) > 0);
 
+/**
+ * The version 3 features a spec uses, each as the first entry and field that uses it (`bodies[2].shape
+ * (capsule)`), in a fixed order. Empty for a spec of version 1 or 2 content.
+ */
+export function skeletonFeatures(spec: SceneSpec): string[] {
+  if (spec.dimension !== '3d') return [];
+  const found: string[] = [];
+  const first = <T>(list: T[] | undefined, test: (x: T) => boolean, at: (i: number) => string) => {
+    const i = Array.isArray(list) ? list.findIndex((x) => x && typeof x === 'object' && test(x)) : -1;
+    if (i >= 0) found.push(at(i));
+  };
+  first(spec.bodies, (b) => b.shape === 'capsule', (i) => `bodies[${i}].shape (capsule)`);
+  first(spec.constraints, (c) => c.type === 'hinge', (i) => `constraints[${i}].type (hinge)`);
+  first(spec.targets, (t) => t.track !== undefined, (i) => `targets[${i}].track`);
+  first(spec.elements, (e) => e.type === 'attachment' && e.stiffness === 'pin', (i) => `elements[${i}].stiffness (pin)`);
+  first(spec.elements, (e) => e.type === 'attachment' && e.skin !== undefined, (i) => `elements[${i}].skin`);
+  for (const k of ['particleSets', 'targetGroups', 'drives', 'particleContactDistance'] as const) if (spec[k] !== undefined) found.push(k);
+  return found;
+}
+
+/** Whether a spec uses a version 3 feature: what makes it version 3. */
+export const hasSkeletonFeatures = (spec: SceneSpec): boolean => skeletonFeatures(spec).length > 0;
+
 /** The version a writer gives `spec`. */
 export const sceneSpecVersion = (spec: SceneSpec): SceneSpec3D['version'] =>
-  (hasDeformables(spec) ? SCENE_SPEC_VERSION_DEFORMABLES : SCENE_SPEC_VERSION);
+  (hasSkeletonFeatures(spec) ? SCENE_SPEC_VERSION_SKELETON : hasDeformables(spec) ? SCENE_SPEC_VERSION_DEFORMABLES : SCENE_SPEC_VERSION);
 
 export interface BodySpec2D {
   shape: 'box';
@@ -327,13 +464,21 @@ export function sceneHash(spec: SceneSpec): string {
 export function validateSceneSpec(value: unknown): SceneSpec {
   const spec = value as SceneSpec;
   if (!spec || typeof spec !== 'object') throw new Error('scene spec: not an object');
-  const v2 = spec.version === SCENE_SPEC_VERSION_DEFORMABLES;
-  if (spec.version !== SCENE_SPEC_VERSION && !v2) throw new Error(`scene spec: version ${String(spec.version)} (this build reads ${SCENE_SPEC_VERSION} and ${SCENE_SPEC_VERSION_DEFORMABLES})`);
+  const version: unknown = spec.version;
+  const v2 = version === SCENE_SPEC_VERSION_DEFORMABLES, v3 = version === SCENE_SPEC_VERSION_SKELETON;
+  if (version !== SCENE_SPEC_VERSION && !v2 && !v3) throw new Error(`scene spec: version ${String(version)} (this build reads ${SCENE_SPEC_VERSION}, ${SCENE_SPEC_VERSION_DEFORMABLES} and ${SCENE_SPEC_VERSION_SKELETON})`);
   if (spec.dimension !== '3d' && spec.dimension !== '2d') throw new Error(`scene spec: dimension ${String((spec as { dimension?: unknown }).dimension)} is not supported`);
   const present = DEFORMABLES.filter((k) => (spec as SceneSpec3D)[k] !== undefined);
-  if (!v2 && present.length) throw new Error(`scene spec: ${present.join(', ')} need version ${SCENE_SPEC_VERSION_DEFORMABLES}`);
+  if (!v2 && !v3 && present.length) throw new Error(`scene spec: ${present.join(', ')} need version ${SCENE_SPEC_VERSION_DEFORMABLES}`);
   for (const k of present) if (!Array.isArray((spec as SceneSpec3D)[k]) || !(spec as SceneSpec3D)[k]!.length) throw new Error(`scene spec: ${k} must be a non-empty array (omit it when empty)`);
+  const skeleton = skeletonFeatures(spec);
+  if (!v3 && skeleton.length) throw new Error(`scene spec: ${skeleton.join(', ')} need version ${SCENE_SPEC_VERSION_SKELETON}`);
   if (v2 && !hasDeformables(spec)) throw new Error(`scene spec: version ${SCENE_SPEC_VERSION_DEFORMABLES} is for a 3D spec with particles, elements, materials or targets; write version ${SCENE_SPEC_VERSION}`);
+  if (v3 && !skeleton.length) throw new Error(`scene spec: version ${SCENE_SPEC_VERSION_SKELETON} is for a 3D spec that uses a version 3 feature (capsule bodies, hinges, target tracks, particleSets, targetGroups, drives, pin or skinned attachments, particleContactDistance); write version ${spec.dimension === '3d' ? sceneSpecVersion(spec) : SCENE_SPEC_VERSION}`);
+  for (const k of ['particleSets', 'targetGroups', 'drives'] as const) {
+    const list = (spec as SceneSpec3D)[k];
+    if (list !== undefined && (!Array.isArray(list) || !list.length)) throw new Error(`scene spec: ${k} must be a non-empty array (omit it when empty)`);
+  }
   if (!Array.isArray(spec.bodies) || !Array.isArray(spec.constraints) || (spec.dimension === '3d' && !Array.isArray(spec.hulls))) throw new Error('scene spec: bodies, constraints and hulls must be arrays');
   const finite = (v: unknown, path: string): void => {
     if (typeof v === 'number') {
@@ -359,15 +504,128 @@ export function validateSceneSpec(value: unknown): SceneSpec {
     if (!Number.isInteger(i) || i! < 0 || i! >= initial) throw new Error(`scene spec: ${path} is not a body index`);
   };
   if (spec.dimension === '3d') spec.bodies.forEach((b, i) => {
+    if (b.shape === 'capsule') checkCapsule(b, i);
     if (b.field !== undefined && !(Number.isInteger(b.field) && b.field >= 0 && b.field < (spec.sdf?.fields.length ?? 0))) throw new Error(`scene spec: bodies[${i}].field is not a field index`);
     if (b.shape === 'hull' && !(Number.isInteger(b.hull) && b.hull! >= 0 && b.hull! < spec.hulls.length)) throw new Error(`scene spec: bodies[${i}].hull is not a hull index`);
   });
   spec.constraints.forEach((c, i) => {
     body(c.a, `constraints[${i}].a`, c.type !== 'spring');
     body(c.b, `constraints[${i}].b`, false);
+    if (c.type === 'hinge') checkHinge(c, `constraints[${i}]`);
   });
-  if (spec.dimension === '3d' && v2) checkDeformables(spec, initial);
+  if (spec.dimension === '3d' && (v2 || v3)) checkDeformables(spec, initial);
+  if (spec.dimension === '3d' && v3) checkSkeleton(spec, initial);
   return spec;
+}
+
+const isVec3 = (v: unknown): boolean => Array.isArray(v) && v.length === 3 && v.every((x) => typeof x === 'number');
+const isQuat = (v: unknown): boolean => Array.isArray(v) && v.length === 4 && v.every((x) => typeof x === 'number');
+const nonzero = (v: number[]): boolean => v.some((x) => x !== 0);
+
+/** A capsule body: its size is [2r, 2(h + r), 2r], and none of a hull's, a sail's or a field's. */
+function checkCapsule(b: BodySpec3D, i: number): void {
+  const at = `scene spec: bodies[${i}]`;
+  if (!isVec3(b.size) || !(b.size[0] > 0) || b.size[0] !== b.size[2] || !(b.size[1] >= b.size[0])) throw new Error(`${at}.size must be [2r, 2(h + r), 2r] for a capsule (r above 0, h at least 0)`);
+  for (const k of ['hull', 'sail', 'field'] as const) if (b[k] !== undefined) throw new Error(`${at}.${k} does not apply to a capsule`);
+}
+
+/** A hinge: finite vectors, a nonzero axis and rest, limits inside (-π, π) or null, a velocity motor with a torque cap above 0. */
+function checkHinge(h: HingeSpec3D, at: string): void {
+  at = `scene spec: ${at}`;
+  for (const k of ['anchorA', 'anchorB', 'axisA'] as const) if (!isVec3(h[k])) throw new Error(`${at}.${k} must be [x, y, z]`);
+  if (!nonzero(h.axisA)) throw new Error(`${at}.axisA must not be zero`);
+  if (!isQuat(h.rest) || !nonzero(h.rest)) throw new Error(`${at}.rest must be a nonzero quaternion [x, y, z, w] (the angle-0 pose is always stated)`);
+  if (h.limits !== undefined) {
+    const [lo, hi] = Array.isArray(h.limits) && h.limits.length === 2 ? h.limits : [NaN, NaN];
+    const side = (x: unknown) => x === null || (typeof x === 'number' && x > -Math.PI && x < Math.PI);
+    if (!side(lo) || !side(hi) || (lo !== null && hi !== null && lo > hi)) throw new Error(`${at}.limits must be [lower, upper], each an angle inside (-π, π) or null, lower at most upper`);
+  }
+  if (h.motor !== undefined) {
+    const m = h.motor as Partial<NonNullable<HingeSpec3D['motor']>> | null;
+    if (!m || typeof m !== 'object' || m.type !== 'velocity' || typeof m.speed !== 'number' || !(typeof m.maxTorque === 'number' && m.maxTorque > 0)) throw new Error(`${at}.motor must be { type: 'velocity', speed, maxTorque } with maxTorque above 0`);
+  }
+  if (h.fracture !== null && !(typeof h.fracture === 'number' && h.fracture >= 0)) throw new Error(`${at}.fracture must be null (never) or at least 0`);
+  if (typeof h.fractureLinear !== 'boolean') throw new Error(`${at}.fractureLinear must be true or false`);
+}
+
+/** Version 3 content that is not an element: target tracks and groups, particle sets, drives, `particleContactDistance`. */
+function checkSkeleton(spec: SceneSpec3D, initial: number): void {
+  const targets = spec.targets ?? [], particles = spec.particles ?? [];
+  const frames = (t: TargetSpec): number => t.track!.poses.length / 7;
+  let clock: { stepsPerFrame: number; at: number } | null = null;
+  targets.forEach((t, i) => {
+    const k = t.track;
+    if (k === undefined) return;
+    const at = `scene spec: targets[${i}].track`;
+    if (!k || typeof k !== 'object') throw new Error(`${at} must be { stepsPerFrame, poses, teleport? }`);
+    if (!Number.isInteger(k.stepsPerFrame) || k.stepsPerFrame < 1) throw new Error(`${at}.stepsPerFrame must be a positive whole number`);
+    if (clock && clock.stepsPerFrame !== k.stepsPerFrame) throw new Error(`${at}.stepsPerFrame is ${k.stepsPerFrame}, targets[${clock.at}].track's is ${clock.stepsPerFrame}: every track shares one frame clock`);
+    clock ??= { stepsPerFrame: k.stepsPerFrame, at: i };
+    if (!Array.isArray(k.poses) || !k.poses.length || k.poses.length % 7 || !k.poses.every((x) => typeof x === 'number')) throw new Error(`${at}.poses must be numbers, 7 per frame (position xyz, rotation xyzw), at least one frame`);
+    for (let f = 0; f < k.poses.length / 7; f++) if (!nonzero(k.poses.slice(7 * f + 3, 7 * f + 7))) throw new Error(`${at}.poses: the rotation of frame ${f} is zero`);
+    if (k.teleport !== undefined) {
+      const n = k.poses.length / 7;
+      if (!Array.isArray(k.teleport) || !k.teleport.length || !k.teleport.every((f, j) => Number.isInteger(f) && f >= 0 && f < n && (j === 0 || f > k.teleport![j - 1]))) throw new Error(`${at}.teleport must be frame indices below ${n}, ascending, no repeats (omit it when empty)`);
+    }
+  });
+  const grouped = new Map<number, number>();
+  spec.targetGroups?.forEach((g, i) => {
+    const at = `scene spec: targetGroups[${i}]`;
+    if (!g || !Number.isInteger(g.first) || !Number.isInteger(g.count) || g.first < 0 || g.count < 1 || g.first + g.count > targets.length) throw new Error(`${at} must be { first, count }: a run of targets (${targets.length})`);
+    for (let j = g.first; j < g.first + g.count; j++) {
+      if (grouped.has(j)) throw new Error(`${at} overlaps targetGroups[${grouped.get(j)}] at targets[${j}]`);
+      grouped.set(j, i);
+    }
+    const members = targets.slice(g.first, g.first + g.count);
+    const tracked = members.filter((t) => t.track !== undefined).length;
+    if (tracked !== 0 && tracked !== g.count) throw new Error(`${at}: its targets must all have a track, or none (a group is posed whole)`);
+    if (tracked) members.forEach((t, k) => {
+      const lead = members[0];
+      if (frames(t) !== frames(lead) || JSON.stringify(t.track!.teleport) !== JSON.stringify(lead.track!.teleport)) throw new Error(`scene spec: targets[${g.first + k}].track must have the frames and teleport of targets[${g.first}].track (targetGroups[${i}] is posed whole)`);
+    });
+  });
+  let next = 0;
+  spec.particleSets?.forEach((s, i) => {
+    const at = `particleSets[${i}]`;
+    if (!s || !Number.isInteger(s.first) || !Number.isInteger(s.count) || s.count < 1 || s.first + s.count > particles.length) throw new Error(`scene spec: ${at} must be { first, count }: a run of particles (${particles.length})`);
+    if (s.first !== next) throw new Error(`scene spec: ${at}.first must be ${next}: sets partition the particles in order`);
+    for (let j = s.first + 1; j < s.first + s.count; j++) {
+      for (const k of ['radius', 'friction'] as const) if (particles[j][k] !== particles[s.first][k]) throw new Error(`scene spec: particles[${j}].${k} differs from particles[${s.first}] in ${at}: a set shares one radius and friction`);
+    }
+    next = s.first + s.count;
+  });
+  if (spec.particleSets && next !== particles.length) throw new Error(`scene spec: particleSets cover ${next} of ${particles.length} particles`);
+  const driven = new Map<number, number>();
+  spec.drives?.forEach((d, i) => {
+    const at = `scene spec: drives[${i}]`;
+    if (!d || !Number.isInteger(d.target) || d.target < 0 || d.target >= targets.length) throw new Error(`${at}.target is not a target index`);
+    if (!Number.isInteger(d.body) || d.body < 0 || d.body >= initial) throw new Error(`${at}.body is not a body index`);
+    if (spec.bodies[d.body].mass !== 0) throw new Error(`${at}.body: a target drives a fixed body, and bodies[${d.body}].mass is not 0`);
+    if (driven.has(d.body)) throw new Error(`${at}.body is already driven by drives[${driven.get(d.body)}]`);
+    driven.set(d.body, i);
+    if (d.offset !== undefined && (!d.offset || !isVec3(d.offset.position) || !isQuat(d.offset.rotation) || !nonzero(d.offset.rotation))) throw new Error(`${at}.offset must be { position: [x, y, z], rotation: [x, y, z, w] }, rotation nonzero`);
+  });
+  if (spec.particleContactDistance !== undefined) {
+    if (!(typeof spec.particleContactDistance === 'number' && spec.particleContactDistance >= 0)) throw new Error('scene spec: particleContactDistance must be at least 0');
+    if (!particles.length) throw new Error('scene spec: particleContactDistance needs particles');
+  }
+}
+
+/** An attachment's skin: one to four distinct targets, weights, a point in each target's frame; on a particle, with no target or anchors of its own. */
+function checkSkin(e: AttachmentElementSpec, at: string, a: string | null, b: string, targets: number): void {
+  const skin = e.skin as Partial<SkinSpec> | null;
+  if (a !== null || !b.startsWith('particle')) throw new Error(`scene spec: ${at}.skin needs blocks [null, a particle]`);
+  if (e.target !== undefined) throw new Error(`scene spec: ${at} has a target and a skin; give one`);
+  if (e.anchors !== undefined) throw new Error(`scene spec: ${at}.anchors must be absent with a skin (skin.anchors hold the points)`);
+  if (!skin || typeof skin !== 'object' || !Array.isArray(skin.targets) || !Array.isArray(skin.weights) || !Array.isArray(skin.anchors)) throw new Error(`scene spec: ${at}.skin must be { targets, weights, anchors }, arrays`);
+  const n = skin.targets.length;
+  if (n < 1 || n > 4) throw new Error(`scene spec: ${at}.skin.targets holds 1 to 4 targets, not ${n}`);
+  skin.targets.forEach((t, k) => {
+    if (!Number.isInteger(t) || t < 0 || t >= targets) throw new Error(`scene spec: ${at}.skin.targets[${k}] is not a target index`);
+    if (skin.targets!.indexOf(t) !== k) throw new Error(`scene spec: ${at}.skin.targets[${k}] repeats target ${t}`);
+  });
+  if (skin.weights.length !== n || !skin.weights.every((w) => typeof w === 'number' && w >= 0) || !(skin.weights.reduce((x, w) => x + w, 0) > 0)) throw new Error(`scene spec: ${at}.skin.weights must be ${n} numbers, each at least 0, summing above 0`);
+  if (skin.anchors.length !== n || !skin.anchors.every(isVec3)) throw new Error(`scene spec: ${at}.skin.anchors must be ${n} points [x, y, z], one per target`);
 }
 
 /** Version 2 content: particles, element types, arity, block and target references, anchors. */
@@ -405,7 +663,11 @@ function checkDeformables(spec: SceneSpec3D, initial: number): void {
         if (k?.startsWith('particle') && e.anchors![j].some((x) => x !== 0)) throw new Error(`scene spec: ${at}.anchors[${j}] must be 0 on a particle (a particle does not rotate)`);
       });
     }
-    if (e.stiffness !== null && !(e.stiffness >= 0)) throw new Error(`scene spec: ${at}.stiffness must be null (hard) or at least 0`);
+    if (e.stiffness === 'pin') {
+      if (e.type !== 'attachment') throw new Error(`scene spec: ${at}.stiffness 'pin' is for attachments`);
+      if (a !== null || !b.startsWith('particle') || (e.target === undefined) === (e.skin === undefined)) throw new Error(`scene spec: ${at}.stiffness 'pin' needs blocks [null, a particle] and a target or a skin (not both)`);
+    } else if (e.stiffness !== null && !(e.stiffness >= 0)) throw new Error(`scene spec: ${at}.stiffness must be null (hard)${e.type === 'attachment' ? ", 'pin'" : ''} or at least 0`);
+    if (e.type === 'attachment' && e.skin !== undefined) checkSkin(e, at, a, b, targets.length);
     if (e.type === 'distance' && e.rest !== undefined && !(e.rest >= 0)) throw new Error(`scene spec: ${at}.rest must be at least 0`);
     if (e.type === 'attachment' && e.target === undefined && !a?.startsWith('particle') && !b.startsWith('particle')) {
       throw new Error(`scene spec: ${at} is an attachment between rigid bodies or to the world; that is a joint constraint`);

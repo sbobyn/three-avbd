@@ -1,0 +1,1144 @@
+{
+ "about": "docs/WORLD_COLLIDERS_DESIGN.md \u00a78 (STE-3343). Produced by scripts/world-colliders-measure.ts on the M4 Max dev machine, Node, headless Dawn (Metal). CPU part: --cpu-only --big with --expose-gc. GPU part: two runs (--gpu-only); other sessions' GPU jobs ran during both (listed per row in otherGpuJobsAtStart); run 3 was heavily contended and is kept only as evidence of the spread. Timestamp phase times on this adapter came back in steps of about 65.5 microseconds, so timestampCollisionMs is coarse. No figure here applies to an M1 or a GTX 1080.",
+ "date": "2026-12-04",
+ "node": "v25.2.1",
+ "cpu": "Apple M4 Max",
+ "cpu_part": {
+  "loadAverageAtStart": [
+   3.58,
+   11.95,
+   18.52
+  ],
+  "meshes": [
+   {
+    "triangles": 2048,
+    "vertices": 1089,
+    "bvhBuildMs": 7.9,
+    "bvhNodes": 511,
+    "bvhDepth": 9,
+    "cookAdjacencyMs": 1.4,
+    "activeEdgeFraction": 0.0208,
+    "boundaryEdges": 128,
+    "nonManifoldEdges": 0,
+    "staticQuerySceneAddMs": 9.9,
+    "staticQuerySceneHeapBytesPerTriangle": 217.5,
+    "raycastUs": 7.1,
+    "overlapSphereUs": 13.48,
+    "sweepSphereUs": 31.59
+   },
+   {
+    "triangles": 20000,
+    "vertices": 10201,
+    "bvhBuildMs": 52.8,
+    "bvhNodes": 8191,
+    "bvhDepth": 13,
+    "cookAdjacencyMs": 3.7,
+    "activeEdgeFraction": 0.0067,
+    "boundaryEdges": 400,
+    "nonManifoldEdges": 0,
+    "staticQuerySceneAddMs": 55.2,
+    "staticQuerySceneHeapBytesPerTriangle": 125.1,
+    "raycastUs": 6.42,
+    "overlapSphereUs": 15.27,
+    "sweepSphereUs": 34.87
+   },
+   {
+    "triangles": 199712,
+    "vertices": 100489,
+    "bvhBuildMs": 508.9,
+    "bvhNodes": 65535,
+    "bvhDepth": 16,
+    "cookAdjacencyMs": 45.9,
+    "activeEdgeFraction": 0.0021,
+    "boundaryEdges": 1264,
+    "nonManifoldEdges": 0,
+    "staticQuerySceneAddMs": 592.7,
+    "staticQuerySceneHeapBytesPerTriangle": 129.1,
+    "raycastUs": 8.59,
+    "overlapSphereUs": 20.24,
+    "sweepSphereUs": 42.49
+   },
+   {
+    "triangles": 999698,
+    "vertices": 501264,
+    "bvhBuildMs": 2938,
+    "bvhNodes": 262143,
+    "bvhDepth": 18,
+    "cookAdjacencyMs": 369,
+    "activeEdgeFraction": 0.0009,
+    "boundaryEdges": 2828,
+    "nonManifoldEdges": 0,
+    "staticQuerySceneAddMs": 3285.2,
+    "staticQuerySceneHeapBytesPerTriangle": 128.9,
+    "raycastUs": 9.87,
+    "overlapSphereUs": 22.42,
+    "sweepSphereUs": 47.29
+   }
+  ]
+ },
+ "adapter": "apple \u00b7 metal-3 \u00b7 apple-m4-max \u00b7 Metal driver on macOS Version 26.6.2 (Build 25G83)",
+ "adapterLimits": {
+  "maxStorageBuffersPerShaderStage": 10,
+  "maxStorageBufferBindingSize": 4294967292,
+  "maxBufferSize": 4294967295,
+  "maxBindGroups": 4,
+  "maxComputeWorkgroupStorageSize": 32768
+ },
+ "defaultDeviceLimits": {
+  "maxStorageBuffersPerShaderStage": 8,
+  "maxStorageBufferBindingSize": 134217728,
+  "maxBufferSize": 268435456,
+  "maxBindGroups": 4
+ },
+ "gpu_run2": {
+  "loadAverageAtStart": [
+   6.35,
+   9.69,
+   13.93
+  ],
+  "loadAverageAtEnd": [
+   6.71,
+   9.61,
+   13.82
+  ],
+  "rows": [
+   {
+    "shape": "sphere",
+    "bodies": 4000,
+    "floorTiles": 1,
+    "reuseContacts": true,
+    "pairs": 4000,
+    "manifolds": 4000,
+    "contacts": 4000,
+    "overflow": 0,
+    "wallMsPerStep": 0.344,
+    "wallMsSpread": [
+     0.341,
+     0.359
+    ],
+    "timestampCollisionMs": 0.1311,
+    "timestampStepMs": 0.3277,
+    "otherGpuJobsAtStart": [
+     "--test"
+    ]
+   },
+   {
+    "shape": "sphere",
+    "bodies": 4000,
+    "floorTiles": 1,
+    "reuseContacts": false,
+    "pairs": 4000,
+    "manifolds": 4000,
+    "contacts": 4000,
+    "overflow": 0,
+    "wallMsPerStep": 0.344,
+    "wallMsSpread": [
+     0.342,
+     0.359
+    ],
+    "timestampCollisionMs": 0.0655,
+    "timestampStepMs": 0.3277,
+    "otherGpuJobsAtStart": [
+     "--test"
+    ]
+   },
+   {
+    "shape": "sphere",
+    "bodies": 4000,
+    "floorTiles": 64,
+    "reuseContacts": true,
+    "pairs": 4388,
+    "manifolds": 4388,
+    "contacts": 4388,
+    "overflow": 0,
+    "wallMsPerStep": 0.377,
+    "wallMsSpread": [
+     0.373,
+     0.38
+    ],
+    "timestampCollisionMs": 0.1311,
+    "timestampStepMs": 0.3277,
+    "otherGpuJobsAtStart": [
+     "--test"
+    ]
+   },
+   {
+    "shape": "sphere",
+    "bodies": 4000,
+    "floorTiles": 64,
+    "reuseContacts": false,
+    "pairs": 4388,
+    "manifolds": 4388,
+    "contacts": 4388,
+    "overflow": 0,
+    "wallMsPerStep": 0.378,
+    "wallMsSpread": [
+     0.375,
+     0.379
+    ],
+    "timestampCollisionMs": 0.1311,
+    "timestampStepMs": 0.3277,
+    "otherGpuJobsAtStart": [
+     "--test"
+    ]
+   },
+   {
+    "shape": "sphere",
+    "bodies": 16000,
+    "floorTiles": 1,
+    "reuseContacts": true,
+    "pairs": 16000,
+    "manifolds": 16000,
+    "contacts": 16000,
+    "overflow": 0,
+    "wallMsPerStep": 0.419,
+    "wallMsSpread": [
+     0.416,
+     0.422
+    ],
+    "timestampCollisionMs": 0.1311,
+    "timestampStepMs": 0.3932,
+    "otherGpuJobsAtStart": [
+     "--test"
+    ]
+   },
+   {
+    "shape": "sphere",
+    "bodies": 16000,
+    "floorTiles": 1,
+    "reuseContacts": false,
+    "pairs": 16000,
+    "manifolds": 16000,
+    "contacts": 16000,
+    "overflow": 0,
+    "wallMsPerStep": 0.422,
+    "wallMsSpread": [
+     0.416,
+     0.431
+    ],
+    "timestampCollisionMs": 0.1311,
+    "timestampStepMs": 0.3932,
+    "otherGpuJobsAtStart": [
+     "--test"
+    ]
+   },
+   {
+    "shape": "sphere",
+    "bodies": 16000,
+    "floorTiles": 64,
+    "reuseContacts": true,
+    "pairs": 16764,
+    "manifolds": 16254,
+    "contacts": 16254,
+    "overflow": 0,
+    "wallMsPerStep": 0.446,
+    "wallMsSpread": [
+     0.442,
+     0.45
+    ],
+    "timestampCollisionMs": 0.1311,
+    "timestampStepMs": 0.3932,
+    "otherGpuJobsAtStart": [
+     "--test"
+    ]
+   },
+   {
+    "shape": "sphere",
+    "bodies": 16000,
+    "floorTiles": 64,
+    "reuseContacts": false,
+    "pairs": 16764,
+    "manifolds": 16254,
+    "contacts": 16254,
+    "overflow": 0,
+    "wallMsPerStep": 0.448,
+    "wallMsSpread": [
+     0.444,
+     0.459
+    ],
+    "timestampCollisionMs": 0.1311,
+    "timestampStepMs": 0.4588,
+    "otherGpuJobsAtStart": [
+     "--test"
+    ]
+   },
+   {
+    "shape": "sphere",
+    "bodies": 64000,
+    "floorTiles": 1,
+    "reuseContacts": true,
+    "pairs": 64000,
+    "manifolds": 64000,
+    "contacts": 64000,
+    "overflow": 0,
+    "wallMsPerStep": 0.82,
+    "wallMsSpread": [
+     0.818,
+     0.822
+    ],
+    "timestampCollisionMs": 0.2621,
+    "timestampStepMs": 0.7864,
+    "otherGpuJobsAtStart": [
+     "--test"
+    ]
+   },
+   {
+    "shape": "sphere",
+    "bodies": 64000,
+    "floorTiles": 1,
+    "reuseContacts": false,
+    "pairs": 64000,
+    "manifolds": 64000,
+    "contacts": 64000,
+    "overflow": 0,
+    "wallMsPerStep": 0.881,
+    "wallMsSpread": [
+     0.874,
+     0.907
+    ],
+    "timestampCollisionMs": 0.2621,
+    "timestampStepMs": 0.7864,
+    "otherGpuJobsAtStart": [
+     "--test"
+    ]
+   },
+   {
+    "shape": "sphere",
+    "bodies": 64000,
+    "floorTiles": 64,
+    "reuseContacts": true,
+    "pairs": 65523,
+    "manifolds": 64507,
+    "contacts": 64507,
+    "overflow": 0,
+    "wallMsPerStep": 0.882,
+    "wallMsSpread": [
+     0.875,
+     0.896
+    ],
+    "timestampCollisionMs": 0.3277,
+    "timestampStepMs": 0.852,
+    "otherGpuJobsAtStart": [
+     "--test",
+     "scripts/cape-crowd-host-profile.ts"
+    ]
+   },
+   {
+    "shape": "sphere",
+    "bodies": 64000,
+    "floorTiles": 64,
+    "reuseContacts": false,
+    "pairs": 65523,
+    "manifolds": 64507,
+    "contacts": 64507,
+    "overflow": 0,
+    "wallMsPerStep": 1.775,
+    "wallMsSpread": [
+     1.647,
+     1.969
+    ],
+    "timestampCollisionMs": 0.3932,
+    "timestampStepMs": 1.1141,
+    "otherGpuJobsAtStart": [
+     "scripts/cape-crowd-host-profile.ts",
+     "scripts/cloth-colours.ts"
+    ]
+   },
+   {
+    "shape": "box",
+    "bodies": 4000,
+    "floorTiles": 1,
+    "reuseContacts": true,
+    "pairs": 4000,
+    "manifolds": 4000,
+    "contacts": 16000,
+    "overflow": 0,
+    "wallMsPerStep": 0.428,
+    "wallMsSpread": [
+     0.419,
+     0.433
+    ],
+    "timestampCollisionMs": 0.1311,
+    "timestampStepMs": 0.3932,
+    "otherGpuJobsAtStart": [
+     "scripts/cape-crowd-host-profile.ts",
+     "scripts/cloth-colours.ts"
+    ]
+   },
+   {
+    "shape": "box",
+    "bodies": 4000,
+    "floorTiles": 1,
+    "reuseContacts": false,
+    "pairs": 4000,
+    "manifolds": 4000,
+    "contacts": 16000,
+    "overflow": 0,
+    "wallMsPerStep": 0.453,
+    "wallMsSpread": [
+     0.447,
+     0.456
+    ],
+    "timestampCollisionMs": 0.1311,
+    "timestampStepMs": 0.4588,
+    "otherGpuJobsAtStart": [
+     "scripts/cape-crowd-host-profile.ts",
+     "scripts/cloth-colours.ts"
+    ]
+   },
+   {
+    "shape": "box",
+    "bodies": 4000,
+    "floorTiles": 64,
+    "reuseContacts": true,
+    "pairs": 4388,
+    "manifolds": 4388,
+    "contacts": 17552,
+    "overflow": 0,
+    "wallMsPerStep": 0.421,
+    "wallMsSpread": [
+     0.418,
+     0.424
+    ],
+    "timestampCollisionMs": 0.1311,
+    "timestampStepMs": 0.3932,
+    "otherGpuJobsAtStart": [
+     "scripts/cape-crowd-host-profile.ts",
+     "scripts/cloth-colours.ts"
+    ]
+   },
+   {
+    "shape": "box",
+    "bodies": 4000,
+    "floorTiles": 64,
+    "reuseContacts": false,
+    "pairs": 4388,
+    "manifolds": 4388,
+    "contacts": 17552,
+    "overflow": 0,
+    "wallMsPerStep": 0.451,
+    "wallMsSpread": [
+     0.449,
+     0.46
+    ],
+    "timestampCollisionMs": 0.1966,
+    "timestampStepMs": 0.4588,
+    "otherGpuJobsAtStart": [
+     "scripts/cape-crowd-host-profile.ts",
+     "scripts/cloth-colours.ts"
+    ]
+   },
+   {
+    "shape": "box",
+    "bodies": 16000,
+    "floorTiles": 1,
+    "reuseContacts": true,
+    "pairs": 16000,
+    "manifolds": 16000,
+    "contacts": 64000,
+    "overflow": 0,
+    "wallMsPerStep": 0.525,
+    "wallMsSpread": [
+     0.523,
+     0.534
+    ],
+    "timestampCollisionMs": 0.1311,
+    "timestampStepMs": 0.5243,
+    "otherGpuJobsAtStart": [
+     "scripts/cape-crowd-host-profile.ts",
+     "scripts/cloth-colours.ts"
+    ]
+   },
+   {
+    "shape": "box",
+    "bodies": 16000,
+    "floorTiles": 1,
+    "reuseContacts": false,
+    "pairs": 16000,
+    "manifolds": 16000,
+    "contacts": 64000,
+    "overflow": 0,
+    "wallMsPerStep": 0.576,
+    "wallMsSpread": [
+     0.574,
+     0.583
+    ],
+    "timestampCollisionMs": 0.1966,
+    "timestampStepMs": 0.5898,
+    "otherGpuJobsAtStart": [
+     "scripts/cape-crowd-host-profile.ts",
+     "scripts/cloth-colours.ts"
+    ]
+   },
+   {
+    "shape": "box",
+    "bodies": 16000,
+    "floorTiles": 64,
+    "reuseContacts": true,
+    "pairs": 16768,
+    "manifolds": 16766,
+    "contacts": 67058,
+    "overflow": 0,
+    "wallMsPerStep": 0.58,
+    "wallMsSpread": [
+     0.57,
+     0.616
+    ],
+    "timestampCollisionMs": 0.1966,
+    "timestampStepMs": 0.5243,
+    "otherGpuJobsAtStart": [
+     "scripts/cape-crowd-host-profile.ts",
+     "scripts/cloth-colours.ts"
+    ]
+   },
+   {
+    "shape": "box",
+    "bodies": 16000,
+    "floorTiles": 64,
+    "reuseContacts": false,
+    "pairs": 16768,
+    "manifolds": 16768,
+    "contacts": 67064,
+    "overflow": 0,
+    "wallMsPerStep": 0.732,
+    "wallMsSpread": [
+     0.714,
+     0.805
+    ],
+    "timestampCollisionMs": 0.2621,
+    "timestampStepMs": 0.7209,
+    "otherGpuJobsAtStart": [
+     "scripts/cape-crowd-host-profile.ts",
+     "scripts/cloth-colours.ts"
+    ]
+   },
+   {
+    "shape": "box",
+    "bodies": 64000,
+    "floorTiles": 1,
+    "reuseContacts": true,
+    "pairs": 64000,
+    "manifolds": 64000,
+    "contacts": 256000,
+    "overflow": 0,
+    "wallMsPerStep": 1.141,
+    "wallMsSpread": [
+     1.129,
+     1.176
+    ],
+    "timestampCollisionMs": 0.3932,
+    "timestampStepMs": 1.1141,
+    "otherGpuJobsAtStart": [
+     "scripts/cape-crowd-host-profile.ts",
+     "scripts/cloth-colours.ts",
+     "--test"
+    ]
+   },
+   {
+    "shape": "box",
+    "bodies": 64000,
+    "floorTiles": 1,
+    "reuseContacts": false,
+    "pairs": 64000,
+    "manifolds": 64000,
+    "contacts": 256000,
+    "overflow": 0,
+    "wallMsPerStep": 1.458,
+    "wallMsSpread": [
+     1.446,
+     1.467
+    ],
+    "timestampCollisionMs": 0.5243,
+    "timestampStepMs": 1.3763,
+    "otherGpuJobsAtStart": [
+     "scripts/cape-crowd-host-profile.ts",
+     "scripts/cloth-colours.ts",
+     "--test"
+    ]
+   },
+   {
+    "shape": "box",
+    "bodies": 64000,
+    "floorTiles": 64,
+    "reuseContacts": true,
+    "pairs": 65527,
+    "manifolds": 65527,
+    "contacts": 262100,
+    "overflow": 0,
+    "wallMsPerStep": 1.329,
+    "wallMsSpread": [
+     1.302,
+     1.359
+    ],
+    "timestampCollisionMs": 0.4588,
+    "timestampStepMs": 1.2452,
+    "otherGpuJobsAtStart": [
+     "scripts/cape-crowd-host-profile.ts",
+     "scripts/cloth-colours.ts",
+     "--test"
+    ]
+   },
+   {
+    "shape": "box",
+    "bodies": 64000,
+    "floorTiles": 64,
+    "reuseContacts": false,
+    "pairs": 65527,
+    "manifolds": 65524,
+    "contacts": 262088,
+    "overflow": 0,
+    "wallMsPerStep": 1.367,
+    "wallMsSpread": [
+     1.362,
+     1.372
+    ],
+    "timestampCollisionMs": 0.5898,
+    "timestampStepMs": 1.3107,
+    "otherGpuJobsAtStart": [
+     "scripts/cape-crowd-host-profile.ts",
+     "scripts/cloth-colours.ts",
+     "--test"
+    ]
+   }
+  ]
+ },
+ "gpu_run3_contended": {
+  "loadAverageAtStart": [
+   10.72,
+   10.35,
+   14.04
+  ],
+  "loadAverageAtEnd": [
+   36.37,
+   17.1,
+   16.36
+  ],
+  "rows": [
+   {
+    "shape": "sphere",
+    "bodies": 4000,
+    "floorTiles": 1,
+    "reuseContacts": true,
+    "pairs": 4000,
+    "manifolds": 4000,
+    "contacts": 4000,
+    "overflow": 0,
+    "wallMsPerStep": 2.423,
+    "wallMsSpread": [
+     2.136,
+     3.07
+    ],
+    "timestampCollisionMs": 0.852,
+    "timestampStepMs": 3.3423,
+    "otherGpuJobsAtStart": [
+     "scripts/cape-crowd-host-profile.ts",
+     "scripts/cloth-colours.ts",
+     "--test"
+    ]
+   },
+   {
+    "shape": "sphere",
+    "bodies": 4000,
+    "floorTiles": 1,
+    "reuseContacts": false,
+    "pairs": 4000,
+    "manifolds": 4000,
+    "contacts": 4000,
+    "overflow": 0,
+    "wallMsPerStep": 2.109,
+    "wallMsSpread": [
+     0.63,
+     2.81
+    ],
+    "timestampCollisionMs": 1.0486,
+    "timestampStepMs": 3.8666,
+    "otherGpuJobsAtStart": [
+     "scripts/cape-crowd-host-profile.ts",
+     "scripts/cloth-colours.ts",
+     "--test"
+    ]
+   },
+   {
+    "shape": "sphere",
+    "bodies": 4000,
+    "floorTiles": 64,
+    "reuseContacts": true,
+    "pairs": 4388,
+    "manifolds": 4388,
+    "contacts": 4388,
+    "overflow": 0,
+    "wallMsPerStep": 2.873,
+    "wallMsSpread": [
+     1.002,
+     3.276
+    ],
+    "timestampCollisionMs": 1.1141,
+    "timestampStepMs": 3.67,
+    "otherGpuJobsAtStart": [
+     "scripts/cape-crowd-host-profile.ts",
+     "scripts/cloth-colours.ts",
+     "--test"
+    ]
+   },
+   {
+    "shape": "sphere",
+    "bodies": 4000,
+    "floorTiles": 64,
+    "reuseContacts": false,
+    "pairs": 4388,
+    "manifolds": 4388,
+    "contacts": 4388,
+    "overflow": 0,
+    "wallMsPerStep": 2.699,
+    "wallMsSpread": [
+     2.235,
+     3.004
+    ],
+    "timestampCollisionMs": 0.9175,
+    "timestampStepMs": 3.7356,
+    "otherGpuJobsAtStart": [
+     "scripts/cape-crowd-host-profile.ts",
+     "scripts/cloth-colours.ts",
+     "--test"
+    ]
+   },
+   {
+    "shape": "sphere",
+    "bodies": 16000,
+    "floorTiles": 1,
+    "reuseContacts": true,
+    "pairs": 16000,
+    "manifolds": 16000,
+    "contacts": 16000,
+    "overflow": 0,
+    "wallMsPerStep": 2.781,
+    "wallMsSpread": [
+     1.526,
+     3.052
+    ],
+    "timestampCollisionMs": 0.1311,
+    "timestampStepMs": 0.3932,
+    "otherGpuJobsAtStart": [
+     "scripts/cape-crowd-host-profile.ts",
+     "scripts/cloth-colours.ts",
+     "--test"
+    ]
+   },
+   {
+    "shape": "sphere",
+    "bodies": 16000,
+    "floorTiles": 1,
+    "reuseContacts": false,
+    "pairs": 16000,
+    "manifolds": 16000,
+    "contacts": 16000,
+    "overflow": 0,
+    "wallMsPerStep": 0.624,
+    "wallMsSpread": [
+     0.586,
+     1.045
+    ],
+    "timestampCollisionMs": 0.1311,
+    "timestampStepMs": 0.3932,
+    "otherGpuJobsAtStart": [
+     "scripts/cloth-colours.ts",
+     "--test"
+    ]
+   },
+   {
+    "shape": "sphere",
+    "bodies": 16000,
+    "floorTiles": 64,
+    "reuseContacts": true,
+    "pairs": 16764,
+    "manifolds": 16254,
+    "contacts": 16254,
+    "overflow": 0,
+    "wallMsPerStep": 0.666,
+    "wallMsSpread": [
+     0.57,
+     0.779
+    ],
+    "timestampCollisionMs": 0.1311,
+    "timestampStepMs": 0.4588,
+    "otherGpuJobsAtStart": [
+     "scripts/cloth-colours.ts",
+     "--test",
+     "scripts/cape-crowd-host-profile.ts"
+    ]
+   },
+   {
+    "shape": "sphere",
+    "bodies": 16000,
+    "floorTiles": 64,
+    "reuseContacts": false,
+    "pairs": 16764,
+    "manifolds": 16254,
+    "contacts": 16254,
+    "overflow": 0,
+    "wallMsPerStep": 0.582,
+    "wallMsSpread": [
+     0.482,
+     1.259
+    ],
+    "timestampCollisionMs": 0.1966,
+    "timestampStepMs": 0.5243,
+    "otherGpuJobsAtStart": [
+     "scripts/cloth-colours.ts",
+     "--test",
+     "scripts/cape-crowd-host-profile.ts"
+    ]
+   },
+   {
+    "shape": "sphere",
+    "bodies": 64000,
+    "floorTiles": 1,
+    "reuseContacts": true,
+    "pairs": 64000,
+    "manifolds": 64000,
+    "contacts": 64000,
+    "overflow": 0,
+    "wallMsPerStep": 0.867,
+    "wallMsSpread": [
+     0.845,
+     0.95
+    ],
+    "timestampCollisionMs": 0.3277,
+    "timestampStepMs": 0.852,
+    "otherGpuJobsAtStart": [
+     "scripts/cloth-colours.ts",
+     "--test",
+     "scripts/cape-crowd-host-profile.ts"
+    ]
+   },
+   {
+    "shape": "sphere",
+    "bodies": 64000,
+    "floorTiles": 1,
+    "reuseContacts": false,
+    "pairs": 64000,
+    "manifolds": 64000,
+    "contacts": 64000,
+    "overflow": 0,
+    "wallMsPerStep": 0.893,
+    "wallMsSpread": [
+     0.881,
+     0.919
+    ],
+    "timestampCollisionMs": 0.3277,
+    "timestampStepMs": 0.852,
+    "otherGpuJobsAtStart": [
+     "scripts/cloth-colours.ts",
+     "--test",
+     "scripts/cape-crowd-host-profile.ts"
+    ]
+   },
+   {
+    "shape": "sphere",
+    "bodies": 64000,
+    "floorTiles": 64,
+    "reuseContacts": true,
+    "pairs": 65523,
+    "manifolds": 64507,
+    "contacts": 64507,
+    "overflow": 0,
+    "wallMsPerStep": 1.228,
+    "wallMsSpread": [
+     0.892,
+     1.513
+    ],
+    "timestampCollisionMs": 0.4588,
+    "timestampStepMs": 1.1141,
+    "otherGpuJobsAtStart": [
+     "scripts/cloth-colours.ts",
+     "--test",
+     "scripts/cape-crowd-host-profile.ts"
+    ]
+   },
+   {
+    "shape": "sphere",
+    "bodies": 64000,
+    "floorTiles": 64,
+    "reuseContacts": false,
+    "pairs": 65523,
+    "manifolds": 64507,
+    "contacts": 64507,
+    "overflow": 0,
+    "wallMsPerStep": 0.897,
+    "wallMsSpread": [
+     0.889,
+     1.111
+    ],
+    "timestampCollisionMs": 0.3277,
+    "timestampStepMs": 0.852,
+    "otherGpuJobsAtStart": [
+     "scripts/cloth-colours.ts",
+     "--test",
+     "scripts/cape-crowd-host-profile.ts"
+    ]
+   },
+   {
+    "shape": "box",
+    "bodies": 4000,
+    "floorTiles": 1,
+    "reuseContacts": true,
+    "pairs": 4000,
+    "manifolds": 4000,
+    "contacts": 16000,
+    "overflow": 0,
+    "wallMsPerStep": 0.397,
+    "wallMsSpread": [
+     0.392,
+     0.412
+    ],
+    "timestampCollisionMs": 0.1311,
+    "timestampStepMs": 0.3932,
+    "otherGpuJobsAtStart": [
+     "scripts/cloth-colours.ts",
+     "--test",
+     "scripts/cape-crowd-host-profile.ts"
+    ]
+   },
+   {
+    "shape": "box",
+    "bodies": 4000,
+    "floorTiles": 1,
+    "reuseContacts": false,
+    "pairs": 4000,
+    "manifolds": 4000,
+    "contacts": 16000,
+    "overflow": 0,
+    "wallMsPerStep": 0.42,
+    "wallMsSpread": [
+     0.412,
+     0.427
+    ],
+    "timestampCollisionMs": 0.1311,
+    "timestampStepMs": 0.3932,
+    "otherGpuJobsAtStart": [
+     "scripts/cloth-colours.ts",
+     "--test",
+     "scripts/cape-crowd-host-profile.ts"
+    ]
+   },
+   {
+    "shape": "box",
+    "bodies": 4000,
+    "floorTiles": 64,
+    "reuseContacts": true,
+    "pairs": 4388,
+    "manifolds": 4388,
+    "contacts": 17552,
+    "overflow": 0,
+    "wallMsPerStep": 0.426,
+    "wallMsSpread": [
+     0.419,
+     0.432
+    ],
+    "timestampCollisionMs": 0.1311,
+    "timestampStepMs": 0.3932,
+    "otherGpuJobsAtStart": [
+     "scripts/cloth-colours.ts",
+     "--test",
+     "scripts/cape-crowd-host-profile.ts"
+    ]
+   },
+   {
+    "shape": "box",
+    "bodies": 4000,
+    "floorTiles": 64,
+    "reuseContacts": false,
+    "pairs": 4388,
+    "manifolds": 4388,
+    "contacts": 17552,
+    "overflow": 0,
+    "wallMsPerStep": 0.448,
+    "wallMsSpread": [
+     0.445,
+     0.458
+    ],
+    "timestampCollisionMs": 0.1966,
+    "timestampStepMs": 0.4588,
+    "otherGpuJobsAtStart": [
+     "scripts/cloth-colours.ts",
+     "--test",
+     "scripts/cape-crowd-host-profile.ts"
+    ]
+   },
+   {
+    "shape": "box",
+    "bodies": 16000,
+    "floorTiles": 1,
+    "reuseContacts": true,
+    "pairs": 16000,
+    "manifolds": 16000,
+    "contacts": 64000,
+    "overflow": 0,
+    "wallMsPerStep": 0.53,
+    "wallMsSpread": [
+     0.521,
+     0.548
+    ],
+    "timestampCollisionMs": 0.1311,
+    "timestampStepMs": 0.5243,
+    "otherGpuJobsAtStart": [
+     "scripts/cloth-colours.ts",
+     "--test",
+     "scripts/cape-crowd-host-profile.ts"
+    ]
+   },
+   {
+    "shape": "box",
+    "bodies": 16000,
+    "floorTiles": 1,
+    "reuseContacts": false,
+    "pairs": 16000,
+    "manifolds": 16000,
+    "contacts": 64000,
+    "overflow": 0,
+    "wallMsPerStep": 0.587,
+    "wallMsSpread": [
+     0.566,
+     0.6
+    ],
+    "timestampCollisionMs": 0.1966,
+    "timestampStepMs": 0.5243,
+    "otherGpuJobsAtStart": [
+     "scripts/cloth-colours.ts",
+     "--test",
+     "scripts/cape-crowd-host-profile.ts"
+    ]
+   },
+   {
+    "shape": "box",
+    "bodies": 16000,
+    "floorTiles": 64,
+    "reuseContacts": true,
+    "pairs": 16768,
+    "manifolds": 16766,
+    "contacts": 67058,
+    "overflow": 0,
+    "wallMsPerStep": 1.912,
+    "wallMsSpread": [
+     1.392,
+     2.774
+    ],
+    "timestampCollisionMs": 0.1966,
+    "timestampStepMs": 0.5898,
+    "otherGpuJobsAtStart": [
+     "scripts/cloth-colours.ts",
+     "--test",
+     "scripts/cape-crowd-host-profile.ts"
+    ]
+   },
+   {
+    "shape": "box",
+    "bodies": 16000,
+    "floorTiles": 64,
+    "reuseContacts": false,
+    "pairs": 16768,
+    "manifolds": 16768,
+    "contacts": 67064,
+    "overflow": 0,
+    "wallMsPerStep": 2.915,
+    "wallMsSpread": [
+     2.037,
+     5.018
+    ],
+    "timestampCollisionMs": 0.4588,
+    "timestampStepMs": 3.3423,
+    "otherGpuJobsAtStart": [
+     "scripts/cloth-colours.ts",
+     "scripts/cape-crowd-host-profile.ts",
+     "--test"
+    ]
+   },
+   {
+    "shape": "box",
+    "bodies": 64000,
+    "floorTiles": 1,
+    "reuseContacts": true,
+    "pairs": 64000,
+    "manifolds": 64000,
+    "contacts": 256000,
+    "overflow": 0,
+    "wallMsPerStep": 11.526,
+    "wallMsSpread": [
+     10.482,
+     12.433
+    ],
+    "timestampCollisionMs": 0.5243,
+    "timestampStepMs": 8.3231,
+    "otherGpuJobsAtStart": [
+     "scripts/cloth-colours.ts",
+     "scripts/cape-crowd-host-profile.ts",
+     "--test"
+    ]
+   },
+   {
+    "shape": "box",
+    "bodies": 64000,
+    "floorTiles": 1,
+    "reuseContacts": false,
+    "pairs": 64000,
+    "manifolds": 64000,
+    "contacts": 256000,
+    "overflow": 0,
+    "wallMsPerStep": 9.299,
+    "wallMsSpread": [
+     7.116,
+     12.805
+    ],
+    "timestampCollisionMs": 0.6554,
+    "timestampStepMs": 4.3254,
+    "otherGpuJobsAtStart": [
+     "scripts/cloth-colours.ts",
+     "scripts/cape-crowd-host-profile.ts",
+     "--test"
+    ]
+   },
+   {
+    "shape": "box",
+    "bodies": 64000,
+    "floorTiles": 64,
+    "reuseContacts": true,
+    "pairs": 65527,
+    "manifolds": 65527,
+    "contacts": 262100,
+    "overflow": 0,
+    "wallMsPerStep": 4.265,
+    "wallMsSpread": [
+     3.395,
+     6.299
+    ],
+    "timestampCollisionMs": 0.5243,
+    "timestampStepMs": 2.2938,
+    "otherGpuJobsAtStart": [
+     "scripts/cape-crowd-host-profile.ts",
+     "--test"
+    ]
+   },
+   {
+    "shape": "box",
+    "bodies": 64000,
+    "floorTiles": 64,
+    "reuseContacts": false,
+    "pairs": 65527,
+    "manifolds": 65524,
+    "contacts": 262088,
+    "overflow": 0,
+    "wallMsPerStep": 8.217,
+    "wallMsSpread": [
+     7.184,
+     9.327
+    ],
+    "timestampCollisionMs": 0.6554,
+    "timestampStepMs": 6.6847,
+    "otherGpuJobsAtStart": [
+     "scripts/cape-crowd-host-profile.ts",
+     "--test"
+    ]
+   }
+  ]
+ }
+}

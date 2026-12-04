@@ -195,6 +195,71 @@ export const J_DIST_C0 = J_C0_LIN;
 export const J_DIST_REST = J_RA + 3;
 
 /**
+ * A hinge (STE-3336; ../ref/hinge.ts Hinge): the Joint record, its stride and its linear lanes
+ * unchanged (penLin, lamLin, c0Lin.xyz, rA.xyz, rB.xyz: the ball socket, as T_JOINT's), and the
+ * lanes a hinge never uses (it neither yields nor bends, and its step-start angular error is
+ * worked out from the bodies' step-start rotations) holding the free axis:
+ * - J_PEN_ANG xy, J_LAM_ANG xy: the two off-axis rows' penalties and multipliers; J_PEN_ANG + 3
+ *   their stiffness (BIG: hard); J_LAM_ANG + 3 the torque arm L, as a joint's
+ * - J_HINGE_LIMIT_PENALTY, J_HINGE_LIMIT_LAMBDA (penAng.z, lamAng.z): the limit row's; its force
+ *   counts with the off-axis rows' towards fracture
+ * - J_HINGE_MOTOR_LAMBDA (c0Lin.w), J_HINGE_MOTOR_PENALTY (c0Ang.x): the motor row's
+ * - J_HINGE_MOTOR_SPEED (c0Ang.y, rad/s), J_HINGE_MOTOR_MAX_TORQUE (c0Ang.z, N·m; 0: no motor)
+ * - J_HINGE_ANGLE (c0Ang.w): the hinge angle (rad, unwrapped: it counts turns) at the last iteration
+ * - J_HINGE_LOWER (rA.w), J_HINGE_UPPER (rB.w): the limits (rad, -BIG / BIG: none on that side)
+ * - J_REST: B's orientation in A's frame at angle 0 (rotB = rotA·rest there)
+ * - J_HINGE_AXIS (restStart.xyz): the axis in A's frame (unit); J_HINGE_ANGULAR_VELOCITY
+ *   (restStart.w): the angle's rate over the last step (rad/s)
+ * The motor's torque on B about the axis is -L·λ_motor; the limit acts while its λ is not 0.
+ */
+export const T_HINGE = 4;
+export const J_HINGE_LIMIT_PENALTY = J_PEN_ANG + 2;
+export const J_HINGE_LIMIT_LAMBDA = J_LAM_ANG + 2;
+export const J_HINGE_MOTOR_LAMBDA = J_C0_LIN + 3;
+export const J_HINGE_MOTOR_PENALTY = J_C0_ANG;
+export const J_HINGE_MOTOR_SPEED = J_C0_ANG + 1;
+export const J_HINGE_MOTOR_MAX_TORQUE = J_C0_ANG + 2;
+export const J_HINGE_ANGLE = J_C0_ANG + 3;
+export const J_HINGE_LOWER = J_RA + 3;
+export const J_HINGE_UPPER = J_RB + 3;
+export const J_HINGE_AXIS = J_REST_START;
+export const J_HINGE_ANGULAR_VELOCITY = J_REST_START + 3;
+
+/**
+ * A ball joint with swing-twist limits (STE-3697; ../ref/swing-twist.ts SwingTwist): the Joint
+ * record, its stride and its ball-socket lanes unchanged (penLin, lamLin, c0Lin.xyz, rA.xyz, rB.xyz,
+ * the fracture threshold at J_LAM_LIN + 3 and the torque arm at J_LAM_ANG + 3, as a ball joint's,
+ * whose rows these are, operation for operation), and the lanes a ball joint never uses (it has no
+ * angle lock, so it neither yields nor bends) holding the limits:
+ * - J_ST_SWING_PENALTY, J_ST_SWING_LAMBDA (penAng.x, lamAng.x): the swing row's;
+ *   J_ST_TWIST_PENALTY, J_ST_TWIST_LAMBDA (penAng.y, lamAng.y): the twist row's (z lanes 0); their
+ *   forces count towards fracture; J_PEN_ANG + 3: BIG (0 once broken, as a joint's)
+ * - J_ST_SWING_Y, J_ST_SWING_Z (c0Ang.x, c0Ang.y): the swing cone's half-angles about the joint's y
+ *   and z (rad, in (0, π); BIG: no swing limit)
+ * - J_ST_SWING (c0Ang.z): the swing (rad, 0 to π) at the last iteration
+ * - J_ST_TWIST (c0Ang.w): the twist (rad, unwrapped: it counts turns) at the last iteration
+ * - J_ST_TWIST_LOWER (rA.w), J_ST_TWIST_UPPER (rB.w): the twist limits (rad, -BIG / BIG: none)
+ * - J_REST: B's orientation in A's frame with no swing and no twist (rotB = rotA·rest there)
+ * - J_ST_FRAME (restStart): the joint frame in A's frame, a unit quaternion whose x is the twist axis
+ * - J_ST_TOUCH (c0Lin.w): which limit rows are in contact this step (bit 1 swing, 2 twist, as a
+ *   float), set by the warm start: in contact, a row clamped to 0 still adds its stiffness
+ * A limit acts while its λ is not 0.
+ */
+export const T_SWING_TWIST = 5;
+export const J_ST_SWING_PENALTY = J_PEN_ANG;
+export const J_ST_TWIST_PENALTY = J_PEN_ANG + 1;
+export const J_ST_SWING_LAMBDA = J_LAM_ANG;
+export const J_ST_TWIST_LAMBDA = J_LAM_ANG + 1;
+export const J_ST_SWING_Y = J_C0_ANG;
+export const J_ST_SWING_Z = J_C0_ANG + 1;
+export const J_ST_SWING = J_C0_ANG + 2;
+export const J_ST_TWIST = J_C0_ANG + 3;
+export const J_ST_TWIST_LOWER = J_RA + 3;
+export const J_ST_TWIST_UPPER = J_RB + 3;
+export const J_ST_FRAME = J_REST_START;
+export const J_ST_TOUCH = J_C0_LIN + 3;
+
+/**
  * Kinematic targets (docs/DEFORMABLES_DESIGN.md §4, D1-6): one 16-float record per target, written
  * from outside the solver (GpuSolver3D.writeTargets, or a pass of the application's own on
  * buffers().targets) and read on the GPU only by applyTargets (./wgsl-targets.ts), before the

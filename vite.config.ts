@@ -48,6 +48,7 @@ export default defineConfig({
         examplePaperCases: 'examples/paper-cases.html',
         exampleShowcaseScale: 'examples/showcase-scale.html',
         exampleShowcaseMassRatio: 'examples/showcase-mass-ratio.html',
+        exampleCapeCrowd: 'examples/cape-crowd.html',
       },
     },
   },
