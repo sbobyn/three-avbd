@@ -3720,6 +3720,9 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
     heightfield; thin compounds at 10-100 m/s stop at box and mesh walls.
   - On a slope, the step after a fast impact turns the speed along the surface, and the body can sink up to about
     its radius into a curved surface in that step before the next step's sweep holds it (FINDINGS).
+  - Cost on the M4 Max at `minSpeed` 4.8: WC-6's mesh pour within 1%; the compounds page's pour 2-3% at 2,000 and
+    3-6% at 10,000. The page leaves `ccd` off: its few lost compounds sink slowly under the pile, below the
+    threshold, and CCD does not remove them.
 - **With `particleMarginFraction`** (STE-3723): the two compose.
   - `CollisionStage3D.contactsCode` applies the CCD rewrite first, then the hull vertex fallback, then the margin
     rewrite over both. The other order cannot work, because CCD's anchors hold the margin expression the margin

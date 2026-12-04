@@ -72,18 +72,20 @@ than 20 cm under the ground):
 The 57-66 mm comes 20 or more steps after the landing, as the landed compound settles. A pour with no speed
 reaches 97 mm, so that depth is deep-contact recovery, not a pass.
 
-**The compounds page's own pour** (`tests-gpu/compounds-page.gpu.test.ts` criteria; `ccd: true`, 4.8 m/s at 1/60):
+**The compounds page's own pour** (`tests-gpu/compounds-page.gpu.test.ts` criteria; `ccd: true`, 4.8 m/s at 1/60;
+two runs at `e377947`, the third after merging `main` at `43bcb63`, with the update guard on by default):
 
 | pour | without CCD | with CCD |
 |---|---|---|
-| 2,000 for 10 s | 1 lost (two runs) | 0 lost (two runs) |
-| 10,000 for 3 s | 2 and 3 lost | 3 and 4 lost |
+| 2,000 for 10 s | 1, 1 and 1 lost | 0, 0 and 0 lost |
+| 10,000 for 3 s | 2, 3 and 2 lost | 3, 4 and 2 lost |
 
 - **CCD does not remove these losses.** Read every 5 steps, every lost compound, with or without CCD, was sinking at
   0.1-4.2 m/s when it went under: below the 4.8 m/s threshold, and pressed by the pile. They are deep-contact
   recovery (STE-3702), not tunnelling.
 - The counts move by one or two between runs of the same pour, which is chaotic.
-- So `ccd` stays off in the page's scene (`examples/compounds-scene.ts`), and its bound of 1 in 1,000 stays.
+- So `ccd` stays off in the page's scene (`examples/compounds-scene.ts`), and its bound of 1 in 1,000 stays. It
+  would cost 2-6% a step (below).
 
 **The tablecloth's flung props** (16 tables, fast pull, 3 s, a scratch copy of `scripts/tablecloth.ts` with `ccd`
 set), re-measured on `main` at `e377947`:
@@ -99,7 +101,24 @@ set), re-measured on `main` at `e377947`:
 - The remaining sinkers are spinning cups and bowls, a contact stability case (STE-3702), as WC-12 found.
   "The flung props no longer pass through the floor" is still not met.
 
-COST_PLACEHOLDER
+**Cost** (`scripts/ccd-cost.ts 4.8 5 mesh,compounds2k,compounds10k`, after merging `main` at `43bcb63`; `minSpeed`
+4.8 m/s, as `ccd: true` at 1/60; on and off Worlds of the same scene, interleaved batches of 30 steps, median ms
+per step and min–max of the batch means). The run was retried until no other GPU test or script was on the machine
+from start to end, checked every 3 s; six earlier attempts overlapped other sessions' runs and are discarded.
+
+| scene | off | ccd | ratio |
+|---|---|---|---|
+| mesh pour, falling (from step 30) | 5.724 (5.359–5.739) | 5.762 (5.683–5.847) | 1.006 |
+| mesh pour, settled (after 900 steps) | 5.551 (5.536–5.560) | 5.441 (5.400–5.456) | 0.980 |
+| compounds page, 2,000, falling | 3.741 (3.623–4.042) | 3.847 (3.737–4.071) | 1.028 |
+| compounds page, 2,000, settled (after 600 steps) | 4.114 (4.075–4.232) | 4.199 (4.167–4.229) | 1.021 |
+| compounds page, 10,000, falling | 5.165 (4.335–5.776) | 5.477 (4.588–5.878) | 1.060 |
+| compounds page, 10,000, settled | 6.317 (6.286–6.388) | 6.515 (6.477–6.556) | 1.031 |
+
+- The mesh pour now goes through the rewritten `geometryContacts`. It costs within 1% falling. Settled with CCD
+  it is 2% faster, because it settled differently: 2% fewer manifolds.
+- The compounds page pays 2-6%. Manifold counts are within 1% of off and no sweep capped its reach.
+- One run of each; the run-to-run spread is not measured. The M1 and GTX 1080 are not measured.
 
 **Not covered:** hull against hull (and hull part against fixed hull part), rotation beyond the `|ω|·r·dt` pad, and
 two dynamic bodies.

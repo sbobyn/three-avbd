@@ -1724,7 +1724,7 @@ Source: branch `ste-3343-wc13-ccd-geometry`, from `main` at `578b71c` and merged
 | Bullets against a heightfield | None passes; spheres at 200 m/s sink up to 38 mm on a slope in the step after impact, then recover |
 | Edge misses | Met: 0.000°, 100.00% of the speed |
 | The compounds page's thin legs through terrain | Met for fast drops (19 and 25 of 32 lost at 20 and 40 m/s without CCD, none with it) |
-| `ccd` on in the compounds page if it removes the lost bodies | Not done: its losses are slow sinkers (under 4.2 m/s) that CCD does not reach; 2,000: 1 lost off, 0 on; 10,000: 2-3 off, 3-4 on |
+| `ccd` on in the compounds page if it removes the lost bodies | Not done: its losses are slow sinkers (under 4.2 m/s) that CCD does not reach; 2,000: 1 lost off, 0 on; 10,000: 2-3 off, 2-4 on |
 | The tablecloth's flung props re-measured | 8 through the floor off, 7 with `ccd: true`, 3 with `minSpeed` 2; slice 2 does not touch its fixed boxes |
 
 **Next (WC-13, in order):** contact events ignore speculative manifolds until they push (slice 3); hull against
