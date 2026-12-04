@@ -37,6 +37,7 @@ import { snapshotSdfField } from '../avbd3d/gpu/sdf-snapshot.ts';
 import type { CollisionParams } from '../avbd3d/ref/sdf/manifold.ts';
 import { packMatrices, packPoses } from './target-poses.ts';
 import { SkeletonBinding, type SkeletonBindingOptions } from './skeleton-binding.ts';
+import { buildCloth, type Cloth, type ClothOptions } from './cloth.ts';
 import { Attachment, DistanceConstraints, ParticleSet, Target, TargetGroup, type AttachmentInfluence, type AttachOptions, type DistanceEnd, type DistanceOptions, type ParticleOptions, type PlacedEnd, type Skin, type TargetPose } from './particles.ts';
 
 export type Vec3 = [number, number, number];
@@ -2373,6 +2374,20 @@ export class World {
     this.particleWrites.add(set);
     this.liveVersion++;
     return set;
+  }
+
+  /**
+   * Add a cloth (D3-1, 2026-12-03, STE-3653, docs/CLOTH_DESIGN.md §5): a Three.js triangle mesh
+   * (indexed or not) welded into particles of area-density mass, with a distance constraint on each
+   * edge (and, with `bend`, a cross spring across each interior edge), painted stiffness, pin and
+   * mass per vertex, and pins in place or on a skeleton's skin. Built from today's particles and
+   * distance constraints through this World's own methods, so a World that never calls it is
+   * unchanged. Returns a `Cloth` (its set, constraints, topology and the render-vertex map), or null
+   * when the particle region has no run of free slots that long (nothing is then made). Inputs are
+   * checked before a slot is taken. Draw it with `ClothMesh`.
+   */
+  addCloth(geometry: THREE.BufferGeometry, options: ClothOptions = {}): Cloth | null {
+    return buildCloth(this, geometry, options);
   }
 
   /** The particle sets in the world. */
