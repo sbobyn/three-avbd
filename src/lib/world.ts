@@ -50,6 +50,7 @@ import { packMatrices, packPoses } from './target-poses.ts';
 import { checkSnapshot, decodeSnapshot, encodeSnapshot, Fingerprint, SNAPSHOT_FORMAT, SNAPSHOT_VERSION, WorldSnapshotError, type JointSnapshot, type PushSnapshot, type SnapshotSection, type TargetsSnapshot, type WorldSnapshot, type WorldSnapshotState } from './snapshot.ts';
 import { SkeletonBinding, type SkeletonBindingOptions } from './skeleton-binding.ts';
 import { loadWorld, type SceneLoadOptions, type SceneWorld } from '../scene/world3d.ts';
+import { describeWorld, WorldDescribeError, type DescribeOptions, type DescribeParts } from './describe.ts';
 import type { SceneSpec3D } from '../scene/spec.ts';
 import { buildCloth, type Cloth, type ClothOptions } from './cloth.ts';
 import { AeroElements, Attachment, BendingElements, DistanceConstraints, ParticleSet, Target, TargetGroup, type AeroOptions, type AttachmentInfluence, type AttachOptions, type BendingOptions, type DistanceEnd, type DistanceOptions, type ParticleOptions, type PlacedEnd, type Skin, type TargetPose } from './particles.ts';
@@ -1170,6 +1171,8 @@ export class Joint {
   readonly rest: number;
   /** @internal The solver's joint slot (-1 until the next step adds it). */
   slot = -1;
+  /** @internal Its place in the order joints, distance constraints and attachments were made (World.describe). */
+  readonly made: number;
   /**
    * @internal The order it was placed in the solver in (World.flush): 1 for the first joint. A
    * readback speaks only for the joints placed before it began: a later joint may sit in the slot
@@ -1187,6 +1190,7 @@ export class Joint {
   /** @internal Made by World.addJoint and addSpring. */
   constructor(world: World, a: Body, b: Body, options: JointInit) {
     this.world = world;
+    this.made = world.nextOrdinal();
     this.a = a;
     this.b = b;
     this.type = options.spring ? 'spring' : (options.type ?? 'fixed');
@@ -1451,6 +1455,8 @@ export class World {
   private readonly joints = new Set<Joint>();
   /** Joints placed in the solver so far (Joint.placed). */
   private placements = 0;
+  /** Joints, distance constraints and attachments made so far (their `made` ordinals). */
+  private ordinals = 0;
   /** The kinds of warning already given (warnOnce). */
   private readonly warned = new Set<string>();
   private readonly scratch = new Solver();
@@ -1664,6 +1670,59 @@ export class World {
    */
   static load(spec: SceneSpec3D | string, options: SceneLoadOptions): Promise<SceneWorld> {
     return loadWorld(spec, options);
+  }
+
+  /** What `describe` throws for a World a scene spec cannot hold: `gaps` lists every such thing found. */
+  static readonly DescribeError = WorldDescribeError;
+
+  /**
+   * This World as a scene spec (STE-3346; docs/API.md "Describing a World"), the input of `World.load`:
+   * its bodies (slot order), joints, springs and hinges, particle sets, distance constraints and
+   * attachments (in the order they were made), targets (record order) and drives, with poses and
+   * velocities as of the last readback (or as last set), at the lowest spec version that holds them.
+   * Solver settings, tuning and observers are not described (dt, iterations, `joints`, `ccd`, sleep,
+   * contact reporting): load with the same options. A joint that broke or was removed holds nothing
+   * and is left out. Throws `World.DescribeError`, listing every thing found that a spec cannot
+   * hold, rather than leave anything out silently. A spec is not a checkpoint: loading it starts
+   * afresh (no warm start, contacts or ramped penalties); `save` and `restore` continue a run.
+   */
+  describe(options: DescribeOptions = {}): SceneSpec3D {
+    // Not assertLive: after a GPU error (world.error) the host's last readback is what a rebuild starts from
+    if (this.destroyed) throw new Error('World destroyed: World.describe after destroy()');
+    return describeWorld(this.describeParts(), options);
+  }
+
+  /** @internal The next creation ordinal (Joint, DistanceConstraints and Attachment `made`). */
+  nextOrdinal(): number {
+    return ++this.ordinals;
+  }
+
+  /** @internal World.describe's view of the World. */
+  describeParts(): DescribeParts {
+    return {
+      slots: this.slots,
+      massOf: (body) => {
+        if (body.fixed) return { mass: 0, moments: [0, 0, 0] };
+        const r = this.rigid(body);
+        return { mass: r.mass, moments: [r.moment[0], r.moment[1], r.moment[2]] };
+      },
+      joints: [...this.joints, ...this.pendingJoints],
+      worldJoints: this.worldJoints.size + this.pendingWorldJoints.length,
+      sets: [...this.liveSets],
+      distances: [...this.distances, ...this.pendingDistances],
+      bends: this.bends.size + this.pendingBends.length,
+      aeros: this.aeros.size + this.pendingAeros.length,
+      selfColliding: this.selfColliding.size,
+      attachments: [...this.attachments, ...this.pendingAttachments],
+      targets: [...this.targetSet],
+      forces: [...this.forces.keys()],
+      impulses: [...this.impulses.keys()],
+      moves: [...new Set([...this.moves, ...this.sliding.keys()])],
+      sdf: this.sdfState !== 'off' || this.sdfBindings.size > 0,
+      pools: [...this.reservations].filter((r) => r.state === 'active').length,
+      gravity: this.gravity,
+      particleContactDistance: this.particleContactDistance,
+    };
   }
 
   static async create(options: WorldOptions): Promise<World> {
@@ -4377,7 +4436,10 @@ export class World {
     this.steps++;
     if (this.contactGrowTo && !this.reading && !this.retiredWatch) this.growContactWatch();
     if (this.contactWatch && (this.reporting.size || this.contactsLive)) {
-      this.contactWatch.run(this.sdfBridge?.contactEventStorage() ?? this.solver.contactStorage, this.solver.manifoldCapacity, this.steps, this.dt);
+      // With CCD on, a speculative contact touches once a step finds its gap closed (WC-13 slice 3)
+      const p = this.solver.params;
+      const open = p.ccdMinSpeed > 0 ? p.contactMargin / (1 - p.alpha) : undefined;
+      this.contactWatch.run(this.sdfBridge?.contactEventStorage() ?? this.solver.contactStorage, this.solver.manifoldCapacity, this.steps, this.dt, open);
       this.contactsLive = this.reporting.size > 0;
     }
     if ((this.steps % ADAPT_EVERY === 0 || this.adaptSoon) && !this.adapting) {
