@@ -2165,6 +2165,13 @@ scene.world.destroy();
   64 towers of a heavy slab on 16 piers of light blocks hold at 10:1 to 10,000:1 within stated
   drifts and a pulled tower falls without disturbing the rest. `FINDINGS.md` (2026-12-03) has the
   numbers and the `maxBodies` finding. Neither page was viewed in a browser when added.
+- The cape crowd's scene through `World` only (STE-3655, D2-8, 2026-12-03;
+  `tests-gpu/cape-crowd.gpu.test.ts`, with the layout, slider and pose purity in
+  `tests/cape-crowd.test.ts`): 16 walking figures bound with `bindSkeleton` keep their skinned collar
+  pins within 1e-5 m of the skin and their capes out of every proxy and in one piece, push the props
+  and overflow nothing; a gait sweep with and without `particleContactDistance`; step time and counts
+  at 1 to 256 figures (`CAPE_CROWD_SCALE=1` goes further). `FINDINGS.md` (2026-12-03, "Cape crowd")
+  has the scale table. The page was not viewed in a browser when added.
 - `pnpm build:lib` then `pnpm pack`: installed into a blank Vite project, it typechecks with
   full library checking on TypeScript 5.9 (with `@webgpu/types`) and 7, and builds. The first
   publish is `0.1.0`, with the README's section on using it.

@@ -974,6 +974,40 @@ unedited). Reference: [API.md](API.md) "Scene spec version 3 and the World loade
   between a body and the world in the World loader, per-track clocks, looping tracks (a track that runs
   out holds still), and bodies added at run time.
 
+**D2-8 progress, 2026-12-03 (STE-3655; branch `ste-3655-cape-crowd-demo`, from `main` at `32d0f0f`,
+with `main` at `1d4ec61` (D2-5) merged in).** The cape demo, built to show scale: `examples/cape-crowd.*`
+(page) and `examples/cape-crowd-scene.ts` (scene, public API only), `tests-gpu/cape-crowd.gpu.test.ts`,
+`tests/cape-crowd.test.ts`, a gallery entry. Figures march round concentric rings, each a 14-bone
+Three.js `Skeleton` built in code and posed by a walk or run cycle that is a pure function of time
+(no character asset); `bindSkeleton` gives each 11 proxies (capsules on hips, torso and limbs, a sphere
+head); each wears a 10 × 16 particle cape (832 distance elements) whose collar row is pinned with
+`binding.pin(cape, collar, { bones, weights })` across spine, shoulder and neck bones; one crate or ball
+per figure stands in the path; one World holds them all. The page draws figures as their proxies
+(`BodyMesh`) and the capes as one surface read from the particle records in the vertex shader
+(`three-avbd/advanced` `B_POS`, `BODY_FLOATS`, `world.bodyAttribute`, `ParticleSet.slot`); it was **not
+viewed** in a browser (no browser on this machine). Measured on the M4 Max (Dawn), no claim for the M1
+or GTX 1080; numbers and the scale table in [FINDINGS](FINDINGS.md) 2026-12-03 "Cape crowd".
+- **Case 9, in part:** collar pins on a walking skeleton (16 figures, 480 steps) within 6.6e-7 m of
+  the linear-blend skin computed in f64 from the bones' `matrixWorld` (the brief's bound 1e-5 m; §9.2's
+  1e-6 m). The hard-attachment lag comparison at 1, 2 and 4 steps was not run.
+- **The demo's choice of `s` (D2-5 "Remaining"):** `particleContactDistance` = the fastest limb end's
+  world travel in one step, rounded up to the millimetre (`contactDistanceFor`): 0.031 m walking,
+  0.074 m running at dt 1/120. With it no cape particle centre entered a proxy up to twice the run's
+  limb speed (15.1 m/s); without it, from 1.5 times (11.8 m/s). Its cost at 2,048 figures: +4 to +9% a
+  step (the proxies sit in the grid as small fixed bodies once there are more than 64 large ones, so
+  cells grow by `s`).
+- **dt 1/120 for both gaits.** At 1/60 the run stretches its cape by a third to two thirds with or without `s`, and
+  without `s` particle centres enter the proxies. The walk alone would hold at 1/60 with `s` 0.062 m
+  (depth 0.2 mm, 9.5% stretch), for about 0.6 times the frame cost; not taken, so both gaits share one
+  step.
+- **Found (library, not changed):** each `SkeletonBinding` is its own target group, and the World
+  uploads each group with its own `writeBuffer` every step (`world.ts` target flush,
+  `TargetStage3D.write`, which checks every pose with `Math.hypot`): at 2,048 skeletons, 12 ms of
+  `binding.update` and 14 ms of `world.update` host time a frame. Coalescing adjacent groups' records
+  into one upload is a library change, left for the owner.
+- **Not done here:** the bone-driven flag paper case (case 11), `ParticleSet.transform` and respawn
+  (case 10), bench rows (§9.3), anything on the M1 or GTX 1080.
+
 ## 11. Risks, and what I could not determine
 
 **Risks**
