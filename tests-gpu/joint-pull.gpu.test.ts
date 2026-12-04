@@ -270,3 +270,65 @@ gpuTest('pull threshold apart: a World described and loaded from JSON steps bit 
     world.destroy();
   }
 });
+
+gpuTest('pull threshold apart: a snapshot restored into a World whose pulled joint is not placed yet compiles the variant, and the joint breaks at the pull', async (device) => {
+  // Bounds, stated first: the World restored into was built as the saved one and never stepped, so its pulled joint
+  // waits in the queue and no pull code is compiled (pullThresholdCode false). After the restore the variant is
+  // compiled, and under the same pull growing 1 % a step from 0.5 P the restored World steps bit for bit as the
+  // saved one did after its save, breaking in the same step, at an applied pull within 3 % of P (0.2 m cube, the rig
+  // above). World.restore flushes the queue first, and placing the joint compiles the variant (appendJoints); the
+  // restore's own enablePullThreshold line is a second guard (this passes without it, checked 2026-12-04).
+  const side = 0.2;
+  const build = async () => {
+    const world = await World.create({ device, maxBodies: 4, gravity: [0, 0, 0] });
+    const size: Vec3 = [side, side, side];
+    const base = world.addBox({ size, position: [0, 0, 0], fixed: true })!;
+    const I = moment(side);
+    const cube = world.addBox({ size, position: [side, 0, 0], massProperties: { mass: 1, moments: [I, I, I] } })!;
+    const joint = world.addJoint(base, cube, { type: 'fixed', anchorA: [side, 0, 0], anchorB: [0, 0, 0], ...THRESHOLDS });
+    return { world, cube, joint };
+  };
+  const pullCode = (w: World) => (w as unknown as { solver: GpuSolver3D }).solver.pullThresholdCode;
+  /** Steps under a pull growing 1 % a step from 0.5 P until the joint breaks: each step's pose and bend, the step and pull it broke at. */
+  const pullUntilBroken = async (r: Awaited<ReturnType<typeof build>>) => {
+    const trace: number[] = [];
+    for (let s = 0; s < 200; s++) {
+      const force = 0.5 * P * 1.01 ** s;
+      r.cube.clearForces();
+      r.cube.applyForce([force, 0, 0]);
+      r.world.step();
+      await r.world.read();
+      trace.push(...r.cube.position, ...r.cube.rotation, r.joint.bend, r.joint.force.linear);
+      if (r.joint.broken) return { trace, step: s, force };
+    }
+    return { trace, step: -1, force: Infinity };
+  };
+  const saved = await build();
+  const restored = await build();
+  try {
+    for (let s = 0; s < 20; s++) {
+      saved.cube.clearForces();
+      saved.cube.applyForce([0.5 * P, 0, 0]);
+      saved.world.step();
+    }
+    await saved.world.read();
+    assert.equal(saved.joint.broken, false);
+    const snapshot = await saved.world.save();
+    const after = await pullUntilBroken(saved);
+    assert.ok(after.step >= 0, 'the saved World broke');
+
+    assert.equal(pullCode(restored.world), false, 'the joint waits in the queue: nothing compiled yet');
+    await restored.world.restore(snapshot);
+    assert.equal(pullCode(restored.world), true, 'the restore compiled the pull variant');
+    const again = await pullUntilBroken(restored);
+    assert.equal(again.step, after.step, `broke in step ${again.step} after the restore, ${after.step} after the save`);
+    const mismatch = again.trace.findIndex((x, i) => !Object.is(x, after.trace[i]));
+    assert.equal(mismatch, -1, `first difference at ${mismatch}: restored ${again.trace[mismatch]}, saved ${after.trace[mismatch]}`);
+    within(again.force, P, 0.03, 'restored: the pull at the break');
+    assert.ok(restored.joint.broken && restored.joint.bend === 0, 'broken on the pull, not the bend');
+    console.log(`restore before the pulled joint was placed: the variant compiled at the restore; broke ${again.step + 1} steps on at a pull of ${again.force.toFixed(3)} N (P ${P}), bit for bit with the saved World`);
+  } finally {
+    saved.world.destroy();
+    restored.world.destroy();
+  }
+});
