@@ -2,6 +2,39 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — Aerodynamic triangles: parity in steady wind, flags hold a 2% strain limit in gusts, 1,024 flags at 34 ms a step (STE-3653, D3-5)
+
+Opt-in aero elements on cloth triangles in the World's wind (API: [Aerodynamics](API.md#aerodynamics-d3-5-2026-12-04-ste-3653);
+design, departures and the acceptance table: [CLOTH_DESIGN](CLOTH_DESIGN.md) "D3-5 progress note"). Measured with
+`tests/aero-ref.test.ts`, `tests/aero.test.ts`, `tests-gpu/aero.gpu.test.ts`, `tests-gpu/flag-field.gpu.test.ts` and a
+scratch timing script (not committed; its numbers are in `docs/measurements/cloth-aero-2026-12-04.json`). M4 Max, Node,
+Dawn (`apple · metal-3`), branch `ste-3653-aero` from `main` at `5ae4d68`. Every scene is within 40 m of the origin
+(STE-3701 covers f32 far from it). Nothing here is for the M1 or the GTX 1080.
+
+- **Parity.** Seeded single steps on an 8 × 8 corner-hung sheet of hard edges with an element on every triangle, in
+  steady wind ([0, 4, 1] and [3, −6, 0] m/s): poses within 6.2e-7 and 5.0e-7 m over two steps (bound 1e-6 a step).
+  Gusts are not in the parity runs: their phases follow the GPU's step count, which a seeded solver does not share
+  with the reference.
+- **A flag in gusty wind holds its strain limit.** A 1.2 × 0.8 m flag of 0.15 kg/m² (bending 1e-4 N·m, two hoist
+  corners pinned) in 12 m/s with gusts of 40%, 120 Hz, 20 iterations, 10 s: finite, no overflow, largest edge
+  strain 2.12% with `strainLimit` 0.02 (2.61% without), centroid at least 0.58 m downwind from 2 s.
+- **A sheet in the plane of gravity does not fold by itself.** The still-air control first kept its centroid at
+  0.60 m (where it started): stiff in its plane and with nothing out of it, it had nothing to fold it. Tilted 0.05 rad
+  it hangs, 0.38 m at 10 s (bound 0.45). The same holds for the flag field's flags, pinned along the whole hoist: their
+  mean centroid stayed at 0.479 m along the wind at every speed and count, so that measure shows the flags stream
+  but not how hard the wind pushes.
+- **The flag field at scale.** 16 × 11 flags (0.9 × 0.6 m), whole hoist pinned, 2% strain limit, bending 1e-4 N·m,
+  120 Hz, 10 iterations: 16 flags at 9 m/s for 10 s and at 20 m/s for 5 s, and 1,024 flags (180,224 particles,
+  307,200 aero triangles) for 2 s: all finite, no overflow, largest strain 1.51%, 2.11% and 2.65% (bound 3%). Step
+  time 2.91 ms at 16 flags and 33.6 ms at 1,024 (wall clock, a wait for the GPU every 10 steps, no other GPU work
+  seen). An earlier run of the same test beside another worker's GPU suite read 216 ms a step at 1,024 flags.
+- **What a step costs.** On the same field at 10 iterations, the same flags without aero take 3.2, 5.9 and 26.1 ms
+  at 16, 256 and 1,024 flags, with it 3.2, 7.6 and 32.5 (1.0×, 1.29×, 1.24×); quadratic bending is the larger cost
+  (aero without bending: 2.1, 4.2 and 19.5 ms); the strain limit costs nothing measurable here. Stretch alone: 1.8,
+  2.8 and 12.8 ms. Either variant raises the colouring to 28 rounds after warm-up, against 12 for stretch alone.
+- **With self-collision (D3-7).** Two self-colliding flags 55 mm apart across a crosswind, the near one at three times
+  the drag, 120 Hz, 20 iterations, 10 s: closest unjoined pair 42.7 mm (r 25 mm, bound 14 mm), strain 2.16%; without
+  self-collision they pass through each other (1.1 mm, strain 3.20%).
 ## 2026-12-04 — Friction anisotropy and deep-contact recovery (STE-3702)
 
 What was run: `scripts/contact-stability.ts` (new cases `stop` and `fused`, pour traces and top speeds, every case

@@ -398,7 +398,7 @@ test('addCloth: validated before a slot is taken, with errors that name the opti
   refuses({ strainLimit: -0.02 }, /strainLimit is a finite fraction of at least 0/); // available since the D3-2 follow-up (tests/cloth-strain-limit.test.ts)
   refuses({ damping: 1 }, /damping is not available yet \(D3-6/);
   refuses({ selfCollision: 1 }, /selfCollision is true or false/); // available since D3-7 (tests/self-collision.test.ts)
-  refuses({ aero: {} }, /aero is not available yet \(D3-5/);
+  refuses({ aero: 1 }, /aero is true, false or \{ drag\? \}/); // available since D3-5 (tests/aero.test.ts)
   refuses({ wobble: 1 }, /unknown option 'wobble'/);
   refuses({ stretch: 0 }, /stretch is 'hard' or/);
   refuses({ stretch: -5 }, /stretch is 'hard' or/);

@@ -298,6 +298,17 @@ flowchart TD
   buffers. With no bending element every module and buffer size is byte-identical to `main` at
   `967ed50` (`tests/bending.test.ts` checks the cloth fingerprint pinned there; the existing
   fingerprints are unedited) ([Bending](#bending-d3-3-and-d3-4-2026-12-03-ste-3653)).
+  Since STE-3653 D3-5 (2026-12-04, branch `ste-3653-aero` from `main` at `5ae4d68`) a record may have
+  **three endpoints**: an aerodynamic triangle (`T_AERO`), its third particle in `restStart.x`
+  (`restStart.y` −1). It is an external force, not a constraint: no λ, no penalty; warm start and dual
+  skip it. A solver whose reference holds an `Aero`, or at its first `appendAeros` (`enableAero`),
+  compiles the bending variants (for the four-endpoint topology) and two more rewrites of named lines
+  from [`wgsl-aero.ts`](../src/avbd3d/gpu/wgsl-aero.ts): the particle primal (the element's rows, with the
+  wind and gusts at its centroid) and the topology's `endpoints4` (a `T_AERO` record's three particles).
+  The wind is the solver's existing `wind`/`gust` parameters plus a new `windZ` (default 0, written to a
+  word that was already 0). Solve and topology bind groups stay at 8 storage buffers. With no aero
+  element every module and buffer is byte-identical to `main` (`tests/aero.test.ts` checks the cloth
+  fingerprint pinned on `967ed50`) ([Aerodynamics](#aerodynamics-d3-5-2026-12-04-ste-3653)).
   Since STE-3653 D3-7 (2026-12-04, source: branch `ste-3653-self-collision` on `main` at `e3e305c`)
   particles may collide with each other (self-collision C1): `CollisionStage3D.useSelfCollision`
   compiles the particle broadphase (any of its speculative and geometry variants) through
@@ -994,7 +1005,7 @@ device, settings and provenance must accompany performance claims.
 | `src/avbd3d/gpu/targets.ts`, `wgsl-targets.ts` | Kinematic targets (D1-6, STE-3654, 2026-12-03): the `applyTargets` (before `warmStartJoints`) and `moveTargetAnchors` (after it) pre-passes, their layout and group, and the host copies of the target and link records; link kinds world anchor, fixed body, (D2-2, STE-3655, 2026-12-03) pinned particle and (D2-3, 2026-12-03) skinned pin and anchor, a head and influence records, driven by a skinned variant of the module compiled at the first; made only with `maxTargets > 0` |
 | `src/lib/target-poses.ts` | Target groups' bulk poses (D2-1, STE-3655, 2026-12-03): validation and packing of 7-number poses and column-major 4x4 matrices into a group's preallocated `Float64Array`, with no allocation per target (since D2-6, 2026-12-03: lengths by `Math.sqrt` of the sum of squares, `Math.hypot` only on over- or underflow, as `Math.hypot` boxed its arguments, ~300 B a matrix) |
 | `src/lib/skeleton-binding.ts` | Skeleton binding (D2-6, STE-3655, 2026-12-03): `SkeletonBinding` (`World.bindSkeleton`), bound bones to a target group, capsule/sphere/box proxies driven by their bones, pins and attachments of particles to bones or to a SkinnedMesh's skin weights remapped to the bound targets; public World API only |
-| `src/lib/cloth.ts`, `cloth-topology.ts` | Cloth (D3-1, STE-3653, 2026-12-03): `World.addCloth` and the `Cloth` handle (`cloth.ts`: option checks, painted attributes, masses, constraint groups, pins, `repaint`), and the pure host extraction behind it (`cloth-topology.ts`: weld, degenerate triangles, edges, hinges and bend pairs, area, one-rings for normals); public World API only, no solver, WGSL, buffer or descriptor row. Since D3-4 (2026-12-03) `bending` makes `World.addBending` elements on the hinges (`ClothBending` groups); the bending record, its WGSL variants (`avbd3d/gpu/wgsl-bending.ts`) and the CPU reference (`avbd3d/ref/bending.ts`) are the solver's |
+| `src/lib/cloth.ts`, `cloth-topology.ts` | Cloth (D3-1, STE-3653, 2026-12-03): `World.addCloth` and the `Cloth` handle (`cloth.ts`: option checks, painted attributes, masses, constraint groups, pins, `repaint`), and the pure host extraction behind it (`cloth-topology.ts`: weld, degenerate triangles, edges, hinges and bend pairs, area, one-rings for normals); public World API only, no solver, WGSL, buffer or descriptor row. Since D3-4 (2026-12-03) `bending` makes `World.addBending` elements on the hinges (`ClothBending` groups); the bending record, its WGSL variants (`avbd3d/gpu/wgsl-bending.ts`) and the CPU reference (`avbd3d/ref/bending.ts`) are the solver's. Since D3-5 (2026-12-04) `aero` makes `World.addAero` elements on the triangles (`cloth.aero`); the record, `avbd3d/gpu/wgsl-aero.ts` and `avbd3d/ref/aero.ts` are the solver's |
 | `src/avbd3d/ref/hinge.ts`, the hinge text of `src/avbd3d/gpu/wgsl-solve.ts` | Hinges (STE-3336/3337/3338, 2026-12-03): the reference `Hinge` (opt-in: the oracle's forces are untouched) and the GPU variant it validates; `examples/hinges-scene.ts` (20-link chain, 200 ragdolls on stairs) through `World` |
 | `src/avbd3d/ref/swing-twist.ts`, the swing-twist text of `src/avbd3d/gpu/wgsl-solve.ts` | Swing-twist limits on ball joints (STE-3697, 2026-12-03): the reference `SwingTwist` (opt-in: the oracle's forces are untouched) and the GPU variant it validates (`tests-gpu/swing-twist.gpu.test.ts`); `examples/capsule-ragdolls-scene.ts` (200 capsule ragdolls on the hinge scenes' stairs) through `World` |
 | `src/avbd3d/gpu/collision-stage.ts` | The 3D collision stage's host (broadphase, contacts, args, refs and sensor layouts, pipelines and groups, collision encode over a `CollisionStorage`, the backend's context built there; 2026-12-03) |
@@ -1107,6 +1118,10 @@ preparation API also include the reference utilities they depend on.
   The constants are in `avbd3d/gpu/layout.ts`, not yet exported from `advanced`. A reader that does
   not know `T_BEND` must not take its record for a two-endpoint joint: `restStart.xy` are endpoints.
   The adjacency row takes an optional `jointArity` capacity (4 with bending elements).
+  **Aero elements (2026-12-04, STE-3653, D3-5; additive, version stays 2):** joint type `T_AERO` (7):
+  info `(T_AERO, x0, x1, 0)`, `J_AERO_ENDS` (`restStart.x`) the third particle x2 as a float of its slot
+  and `restStart.y` −1, `J_AERO_DRAG` (`penLin.w`) the scale on the wind's pressure coefficient (0:
+  off); every other word 0. Constants in `avbd3d/gpu/layout.ts`, not yet exported from `advanced`.
   **Particle contacts (2026-12-03, STE-3654, D1-5; version stays 2):** a manifold may name a
   particle slot, always as its higher slot (`ids.x`, since `particleBase` is above every rigid
   body), with a rigid body as `ids.y`, and one `SPHERE_FEATURE` contact point; never two
@@ -1352,6 +1367,8 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
   retain the last detecting step's broadphase results; contact counts describe the current step.
 - `params`: `gravity` (a vector, default `[0, -9.81, 0]`), `dt`, `iterations`, and the solver's stiffness
   terms (`alpha`, `betaLin`, `betaAng`, `gamma`), with the paper's defaults.
+- `wind` (2026-12-04, STE-3653 D3-5): `{ velocity, gust, pressure }`, felt only by aero elements
+  ([Aerodynamics](#aerodynamics-d3-5-2026-12-04-ste-3653)); default still air.
 - `destroy()` releases the GPU buffers. After it, `step`, `update`, adding or removing bodies and
   joints (also through retained `Body`/`Joint` handles), `read`, `readJoints` and `raycasts`
   throw or reject with "World destroyed"; a read in flight at `destroy()` rejects without
@@ -2485,6 +2502,47 @@ Opt-in, absent everywhere by default. Design and measurements: [CLOTH_DESIGN](CL
   21 × 21 sheet at 20 iterations reaches 13% of its droop in 20 s while its kinetic energy reads
   settled).
 
+#### Aerodynamics (D3-5, 2026-12-04, STE-3653)
+
+```ts
+world.wind = { velocity: [9, 0, 1.4], gust: 0.4 };                          // m/s, world axes; gusts ±40%
+const cloth = world.addCloth(geometry, { stretch: 2e4, strainLimit: 0.02, aero: true });
+const aero = world.addAero(sheet, cloth.topology.triangles, { drag: 1.5 }); // or on any particle triangles
+```
+
+Opt-in, absent everywhere by default. Design, departures and acceptance: [CLOTH_DESIGN](CLOTH_DESIGN.md)
+"D3-5 progress note"; measurements: [FINDINGS](FINDINGS.md) (M4 Max only); the page: `examples/flag-field`.
+
+- `world.wind` (get/set): `velocity` (three finite numbers, m/s, world axes), `gust` (≥ 0, a fraction of
+  the speed; 0 steady) and `pressure` (½ρC_d, kg/m³, ≥ 0; default 0.72, a flat plate in air); a set may
+  give any of them and changes the rest not; a refused value changes nothing. Gusts are the sail's few
+  travelling sines, along the wind, across it and along up (from `gravity`); their phases follow the
+  step count. Only aero elements feel it in a World (the internal sail bodies of the viewer's scenes
+  read the same parameters, `windZ` included; no World shape is a sail).
+- `world.addAero(set, triangles, { drag }) → AeroElements`: one element per triangle of particles on
+  `set` (flat, or `[i, j, k]` each). Each feels the wind at its centroid less its own mean velocity over
+  the step, `u`: pressure drag `k (n·u)|n·u|` along its normal and skin friction `0.06 k |u_t| u_t`
+  along it, `k = pressure × drag × area`, a third on each vertex, with the implicit damping block
+  `∂F/∂u / (9 dt)` on each (so strong wind on light cloth stays stable). No lift. `drag` is finite and
+  above 0 (default 1). Throws on a repeated particle or an index outside the set; refused where
+  bending is (sleep, islands, fixed storage, a custom solve module; the first call compiles both
+  variants). Placed at the next step; a degenerate triangle feels nothing.
+- `AeroElements`: `count`, `drag`, `holding`, `enabled`, `setEnabled(on)` (off: drag 0 written),
+  `remove()`; removed with its set. Exported as a type only.
+- `addCloth({ aero })`: `true` or `{ drag }`: elements on every triangle (`cloth.aero`); `lift` other
+  than 0 throws (not built); absent or `false` makes nothing and compiles nothing.
+- With `selfCollision` (D3-7): supported (2026-12-04). Both variants compile together; at 120 Hz two
+  self-colliding flags blown into each other keep every unjoined pair 42.7 mm apart (r 25 mm; bound
+  r − margin − 1 mm) and within 2.16% strain, where without `selfCollision` they pass through each
+  other (`tests-gpu/aero.gpu.test.ts`). Fast folds need 120 Hz, as for self-collision alone.
+- Solver level: `GpuSolver3D.appendAeros([{ x, drag }])`, `setAeroDrag`, `enableAero`, `aeroCode`,
+  `params.windZ`; the CPU reference `Aero` and `aeroForce` in [`ref/aero.ts`](../src/avbd3d/ref/aero.ts)
+  (opt-in, not in the oracle's scenes), against which the GPU is validated
+  (`tests-gpu/aero.gpu.test.ts`, at gust 0: the reference takes the gusts' time from its own clock).
+- Cost (M4 Max only, [FINDINGS](FINDINGS.md) 2026-12-04): on the flag field at 10 iterations, aero adds
+  1.0×, 1.29× and 1.24× the step time of the same flags without it at 16, 256 and 1,024 flags (3.2,
+  7.6 and 32.5 ms a step for 2.8k, 45k and 180k particles); quadratic bending costs more than aero.
+
 #### Self-collision (D3-7, 2026-12-04, STE-3653)
 
 ```ts
@@ -3125,8 +3183,8 @@ cloth.remove();                                                         // the s
 
 - `world.addCloth(geometry, options) → Cloth | null`. Everything is checked, and the masses and
   topology computed, before a particle slot is taken (null when the region has no run that long,
-  with nothing made). Options (a name not in this list throws; `damping` and `aero` throw "not
-  available yet" naming the step that adds them):
+  with nothing made). Options (a name not in this list throws; `damping` throws "not available
+  yet" naming the step that adds it):
   `matrix` (Matrix4 or 16 numbers; default identity), `weld` (m, default `1e-5`; 0: equal positions
   only), `density` (kg/m², default 1) or `massPerVertex` (kg), `stretch` (N/m, ramped, default
   `2e4`; or `'hard'`), `strainLimit` (D3-2 follow-up, 2026-12-03, STE-3653: ε on every stretch
@@ -3137,7 +3195,9 @@ cloth.remove();                                                         // the s
   shear; bend springs never take it; `repaint` keeps it; with it absent or 0 a cloth World makes,
   writes and compiles what it did, `tests/cloth-strain-limit.test.ts`), `bend` (N/m of a cross spring between the two vertices opposite each
   interior edge, default 0: none), `bending` (N·m of quadratic bending on every hinge, default 0:
-  none; D3-4, [Bending](#bending-d3-3-and-d3-4-2026-12-03-ste-3653)), `selfCollision` (true or
+  none; D3-4, [Bending](#bending-d3-3-and-d3-4-2026-12-03-ste-3653)), `aero` (`true` or
+  `{ drag }`: aerodynamic triangles in the World's wind, default none; D3-5,
+  [Aerodynamics](#aerodynamics-d3-5-2026-12-04-ste-3653)), `selfCollision` (true or
   false, default false; D3-7, [Self-collision](#self-collision-d3-7-2026-12-04-ste-3653)), `thickness`
   (particle radius in m, or `'auto'`: half the median edge length), `friction`, `paint`,
   `pins`, `followStiffness`, `skin`, `nonManifold` and `stiffnessLevels`.
@@ -3211,7 +3271,8 @@ cloth.remove();                                                         // the s
   constraint handles dominate); the figures carry the other jobs' load and the first row of each
   size its JIT warm-up. The cost is linear in triangles; nothing is quadratic.
 - Limits: contact is per particle (vertex-only, as for any particle set); no strain limit (D3-2),
-  quadratic bending (D3-4), aerodynamics (D3-5), damping (D3-6) or self-collision (D3-7); a painted
+  quadratic bending (D3-4), damping (D3-6) or self-collision (D3-7) (strain limits, bending and
+  aerodynamics have since been added: see their sections); a painted
   `pin` or `mass` cannot be repainted; a soft follow is one `Attachment` a particle; a painted
   stiffness over many distinct values is rounded to `stiffnessLevels`; no scene-spec form of a
   cloth (D3-8); `ClothMesh` has no thickness offset or tangents. Cloth wants more iterations than

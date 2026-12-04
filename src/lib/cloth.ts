@@ -9,7 +9,7 @@
 import type * as THREE from 'three/webgpu';
 import { buildClothTopology, type ClothTopology } from './cloth-topology.ts';
 import { checkStrainLimit } from '../avbd3d/gpu/solver.ts';
-import type { Attachment, BendingElements, DistanceConstraints, ParticleSet } from './particles.ts';
+import type { AeroElements, Attachment, BendingElements, DistanceConstraints, ParticleSet } from './particles.ts';
 import type { SkeletonBinding } from './skeleton-binding.ts';
 import type { Vec3, World } from './world.ts';
 
@@ -72,6 +72,14 @@ export interface ClothOptions {
    */
   bending?: number;
   /**
+   * Opt-in aerodynamics (2026-12-04, STE-3653 D3-5, docs/CLOTH_DESIGN.md §5.5; default none): an aero
+   * element on every triangle (World.addAero), pushed by the World's wind (World.wind) with pressure
+   * drag along its normal and skin friction along it. `true` or `{ drag }` (the scale on the wind's
+   * pressure coefficient, default 1); `lift` other than 0 throws (not built). `cloth.aero` holds the
+   * elements. Measured on the M4 Max only (docs/FINDINGS.md).
+   */
+  aero?: boolean | { drag?: number; lift?: number };
+  /**
    * Opt-in particle self-collision (2026-12-04, STE-3653 D3-7, docs/CLOTH_DESIGN.md §4.3 C1; default
    * false): its particles collide with each other and with every other self-colliding cloth's, as
    * spheres of `thickness`, vertex against vertex. Pairs joined by an edge or a cross spring stay apart
@@ -104,9 +112,8 @@ export interface ClothOptions {
 /** Options named in docs/CLOTH_DESIGN.md §5.1 that a later step adds; naming one now throws. */
 const LATER = new Map<string, string>([
   ['damping', 'D3-6'],
-  ['aero', 'D3-5'],
 ]);
-const KNOWN = new Set(['matrix', 'weld', 'density', 'massPerVertex', 'stretch', 'strainLimit', 'bend', 'bending', 'selfCollision', 'thickness', 'friction', 'paint', 'pins', 'followStiffness', 'skin', 'nonManifold', 'stiffnessLevels']);
+const KNOWN = new Set(['matrix', 'weld', 'density', 'massPerVertex', 'stretch', 'strainLimit', 'bend', 'bending', 'aero', 'selfCollision', 'thickness', 'friction', 'paint', 'pins', 'followStiffness', 'skin', 'nonManifold', 'stiffnessLevels']);
 
 /** One DistanceConstraints the cloth made, and what its pairs are. */
 export interface ClothConstraints {
@@ -161,8 +168,11 @@ export class Cloth {
   readonly radius: number;
 
   /** @internal Made by World.addCloth. */
-  constructor(world: World, set: ParticleSet, topology: ClothTopology, geometry: THREE.BufferGeometry, groups: ClothConstraints[], attachments: Attachment[], masses: Float64Array, build: { stretch: number | 'hard'; strainLimit: number; bend: number; bending: number; levels: number }, bending: ClothBending[] = []) {
+  /** Its aero elements (`aero`; null without): `setEnabled` on them turns the wind on it off and on. Not touched by Cloth.setEnabled or repaint. */
+  readonly aero: AeroElements | null;
+  constructor(world: World, set: ParticleSet, topology: ClothTopology, geometry: THREE.BufferGeometry, groups: ClothConstraints[], attachments: Attachment[], masses: Float64Array, build: { stretch: number | 'hard'; strainLimit: number; bend: number; bending: number; levels: number }, bending: ClothBending[] = [], aero: AeroElements | null = null) {
     this.world = world;
+    this.aero = aero;
     this.set = set;
     this.topology = topology;
     this.geometry = geometry;
@@ -353,6 +363,16 @@ export function buildCloth(world: World, geometry: THREE.BufferGeometry, options
   if (!(typeof bend === 'number' && bend >= 0 && Number.isFinite(Math.fround(bend)))) throw new RangeError(`${what}: bend is a finite stiffness of at least 0 (N/m; 0: none)`);
   const bending = options.bending ?? 0;
   if (!(typeof bending === 'number' && bending >= 0 && Number.isFinite(Math.fround(bending)))) throw new RangeError(`${what}: bending is a finite stiffness of at least 0 (N·m; 0: none)`);
+  const aeroOption = options.aero ?? false;
+  let aeroDrag = 0;
+  if (aeroOption === true) aeroDrag = 1;
+  else if (aeroOption !== false) {
+    if (aeroOption === null || typeof aeroOption !== 'object') throw new TypeError(`${what}: aero is true, false or { drag? }`);
+    for (const key of Object.keys(aeroOption)) if (key !== 'drag' && key !== 'lift') throw new TypeError(`${what}: aero has no option '${key}' (drag)`);
+    if (aeroOption.lift !== undefined && aeroOption.lift !== 0) throw new Error(`${what}: aero.lift is not built (D3-5 makes pressure drag and skin friction only)`);
+    aeroDrag = aeroOption.drag ?? 1;
+    if (!(typeof aeroDrag === 'number' && aeroDrag > 0 && Number.isFinite(Math.fround(aeroDrag)))) throw new RangeError(`${what}: aero.drag is finite and above 0`);
+  }
   const selfCollision = options.selfCollision ?? false;
   if (typeof selfCollision !== 'boolean') throw new TypeError(`${what}: selfCollision is true or false`);
   const levels = options.stiffnessLevels ?? 16;
@@ -433,9 +453,11 @@ export function buildCloth(world: World, geometry: THREE.BufferGeometry, options
   const groups: ClothConstraints[] = [];
   const bendingGroups: ClothBending[] = [];
   const attachments: Attachment[] = [];
+  let aero: AeroElements | null = null;
   try {
     groups.push(...makeGroups(world, set, topology, stiffnessOf, stretch, strainLimit, bend, levels));
     bendingGroups.push(...makeBending(world, set, topology, stiffnessOf, bending, levels));
+    if (aeroDrag > 0) aero = world.addAero(set, topology.triangles, { drag: aeroDrag });
     // Pins: weight 1 holds the particle (in place, or on the skin); a weight between is a soft follow
     const full: number[] = [];
     const weights = new Float64Array(P);
@@ -463,7 +485,7 @@ export function buildCloth(world: World, geometry: THREE.BufferGeometry, options
     set.remove();
     throw error;
   }
-  return new Cloth(world, set, topology, geometry, groups, attachments, masses, { stretch, strainLimit, bend, bending, levels }, bendingGroups);
+  return new Cloth(world, set, topology, geometry, groups, attachments, masses, { stretch, strainLimit, bend, bending, levels }, bendingGroups, aero);
 }
 
 /**

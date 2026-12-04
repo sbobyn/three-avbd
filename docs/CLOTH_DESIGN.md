@@ -1037,6 +1037,77 @@ measuring, with its revisions):
 Not done: rest curvature, damping (D3-6), aero (D3-5), the scene spec (D3-8), and switching
 `addCloth`'s default from cross springs to bending.
 
+## D3-5 progress note (2026-12-04, STE-3653)
+
+D3-5 is built: aerodynamic triangles `T_AERO` in the World's wind, opt-in and compiled only into
+solvers that hold one. Source: `Aero`, `aeroForce` and `aeroWindAt` in `src/avbd3d/ref/aero.ts` (CPU
+reference), `src/avbd3d/gpu/wgsl-aero.ts` (particle and topology variants), `T_AERO` and `J_AERO_*` in
+`src/avbd3d/gpu/layout.ts`, `GpuSolver3D.appendAeros`, `world.wind`, `world.addAero` and
+`addCloth({ aero })`; the demo `examples/flag-field` (scene in `flag-field-scene.ts`); usage:
+[API.md](API.md) "Aerodynamics"; measurements: [FINDINGS](FINDINGS.md) and
+`docs/measurements/cloth-aero-2026-12-04.json`. With no aero element a World or solver compiles
+byte-identical modules and makes, writes and dispatches what `main` did: a cloth World without `aero`
+(absent or `false`) matches the fake-device log pinned on `967ed50` (`tests/aero.test.ts`); the pinned
+fingerprints, hashes and fixtures are unedited and `oracle3d` is unchanged. One existing assertion was
+edited: `tests/cloth.test.ts`' refusal of `aero` as "not available yet (D3-5)" now checks the option's
+validation instead. Departures and choices:
+
+1. **Aero implies the bending variants.** A triangle needs the four-endpoint topology of D3-3, which
+   ships inside the bending rewrite; an aero solver compiles it (its bending rows act only on `T_BEND`
+   records) and the aero rewrites on top. So aero is refused where bending is (sleep, islands, fixed
+   storage, a custom solve module), and `bendingCode` reads true on an aero-only solver.
+2. **An external force, not a constraint.** No λ, no penalty, no warm start or dual; the element adds
+   `−F/3` to each vertex's gradient and `∂F/∂u / (9 dt)` to its Hessian. §5.5 proposed
+   `(c/dt) A |n·u| n nᵀ / 3`; the block used is the exact derivative through the mean velocity, with the
+   skin-friction term too: `2k|n·u| n nᵀ + 0.06k (|u_t| P + u_t u_tᵀ/|u_t|)`, positive semidefinite.
+   The normal's and the area's dependence on the positions is left out of the Hessian (the force uses
+   the current ones).
+3. **The wind gains a z component.** The World's wind is three-dimensional; the solver kept only a
+   speed and an angle in x–y, so `GpuParams3D.windZ` (default 0) fills the third lane of `params.wind`,
+   which was written 0 before. Default params write the same bytes.
+4. **Gusts take their frame from `up`,** not z: the sail's `windAccel` assumes z up; the aero variant
+   uses `params.up` (y in a World), so gusts lift along up and travel downwind.
+5. **No lift.** A flat plate's lift (the `lift` key of §5.1's `aero`) is not built; `lift` other than 0
+   throws.
+6. **A no-collide entry per element's first edge.** `appendConstraints` records the first two
+   particles of every joint as a non-colliding pair; for a triangle that edge is a cloth edge, already
+   excluded by its distance element. Harmless, not removed.
+7. **Parity at gust 0 only.** The gusts' phases follow the GPU's step count; a seeded solver does not
+   share the reference's clock, so §8.2 parity runs in steady wind (two winds, four frames each); gusts
+   are checked on the CPU (mean and bound) and in the flag runs.
+
+**Acceptance** (M4 Max only, near the origin; `pnpm check`; bounds in each test's header, stated
+before measuring, with their revisions):
+
+| Case | Bound | Measured |
+|---|---|---|
+| §8.3 aero: flat triangle, normal wind | `½ρC_d A u²` within 1e-4 | held at 0.5, 3, 12 m/s, both sides |
+| §8.3 aero: parallel wind | skin friction only | nothing along the normal (1e-12); friction within 1e-4 |
+| §8.3 rigid motion, no wind | zero within 1e-9 | held at eight placements; force turns with triangle and wind |
+| ∂F/∂u against central differences | 1e-6 relative, PSD | held (plus the difference's own error k·h where n·u = 0, revised after the first run) |
+| §8.2 parity (8 × 8 sheet, hard edges, gust 0) | 1e-6 m a step, 2e-6 over two | 6.2e-7 and 5.0e-7 m over two steps |
+| Flag in gusty wind (12 m/s, gust 0.4, 120 Hz, 20 iterations, 10 s) | finite; no overflow; strain ≤ 3% with `strainLimit` 0.02; centroid ≥ 0.5 m downwind | finite, no overflow, 2.12% (2.61% without the limit), 0.58 m |
+| Still-air control (same flag, tilted 0.05 rad) | centroid under 0.45 m at 10 s | 0.38 m (untilted it stayed in its plane at 0.60 m: nothing folds a sheet in the plane of gravity) |
+| Flag field (16 flags, 9 m/s, 10 s; 20 m/s, 5 s; 1,024 flags, 2 s; 120 Hz, 10 iterations) | finite; no overflow; strain ≤ 3% | finite, no overflow; 1.51%, 2.11%, 2.65% |
+| Cost on the flag field (not a gate) | — | aero 1.0×, 1.29×, 1.24× the same flags without it at 16, 256, 1,024 flags; 2.9 and 33.6 ms a step at 16 and 1,024 flags |
+
+The flag field's own "blown downwind" bound (mean centroid ≥ 0.36 m along the wind) held at 0.479 m
+but is weak: a flag pinned along its whole hoist is stiff in its plane and keeps its centroid with or
+without wind unless it folds, so the wind's effect is shown by the still-air control above, not by the
+field. The page has not been seen in a browser; its scene runs headless in
+`tests-gpu/flag-field.gpu.test.ts`.
+
+**With self-collision (D3-7), merged after this note was first written:** supported. Both variants
+compile together (`tests/aero.test.ts`). Two self-colliding flags hoisted 55 mm apart across a
+crosswind (10 m/s, 3 m/s across, gusts 40%), the near one at three times the drag, at 120 Hz and 20
+iterations for 10 s: finite, no overflow, every pair that neither an edge nor a hinge joins at least
+42.7 mm apart (r 25 mm; bound r − margin − 1 mm, 14 mm) and strain 2.16% (bound 3%); without
+`selfCollision` the same flags pass through each other (1.1 mm). A single flag in the same wind never
+came near itself (79 mm), so it was not used as the case.
+
+Not done: lift, the flag-pole page's wind (it keeps its distance
+constraints), the scene spec (D3-8), and measurements on the M1 or the GTX 1080.
+
 ## D3-7 progress note (2026-12-04, STE-3653)
 
 D3-7 is built: particle self-collision C1, opt-in per cloth (`addCloth({ selfCollision: true })`),
