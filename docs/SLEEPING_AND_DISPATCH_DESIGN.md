@@ -2,7 +2,9 @@
 
 Status: **proposal, awaiting the owner's approval. No solver behaviour, shader text, fixture, pinned
 hash or test expectation is changed by it.** Source inspected: `main` at `46a00a8` ("STE-3655:
-Design proposal for skeleton coupling (D2)"); every `file:line` below is at that commit. The only
+Design proposal for skeleton coupling (D2)"); every `file:line` below is at that commit. The branch
+later merged `main` at `8a6532f`, which adds pinned particles driven by targets (§4.8) and changes
+nothing measured here. The only
 code added is an opt-in diagnostic: a dispatch counter (`src/avbd3d/dispatch-count.ts`), a
 `--dispatches` column for `pnpm bench3d:gpu` (§1.3), and an isolation script
 (`scripts/dispatch-isolation.ts`, §2). A solver that is not counted builds and encodes exactly
@@ -503,7 +505,7 @@ overlapping a sensor stays reported inside, and a body entering a sensor does no
 | Body pooling and fixed storage (`capabilities.ts:48`; `fixedColors` path `solver.ts:2273-2277`) | Fixed storage uploads colours from the host; sleeping changes which bodies are coloured | Refuse `sleep` with fixed storage in the first release; a pooled body acquired from the pool starts awake |
 | SDF backend (`collision-stage.ts:291-297`) | The backend replaces the built-in broadphase and narrowphase, which §4.4 relies on | Refuse `sleep` with the SDF backend in the first release |
 | Particles | Blocks like bodies; the particle region's per-colour split is unaffected (sleeping blocks get no colour) | Allowed; flag in docs that cloth rarely sleeps at default thresholds |
-| Kinematic targets (`targets.ts:68-77`) | A driven fixed body or particle moves every step | Counts as awake for wake (§4.5); targets themselves never sleep |
+| Kinematic targets (`targets.ts:68-77`) | A driven fixed body, or a pinned particle (`LINK_PARTICLE`, added on `main` after `46a00a8`), moves every step | Counts as awake for wake (§4.5) and searches against sleeping bodies (§4.4); targets themselves never sleep |
 | World anchors (`solver.ts:2260-2264`) | A world anchor joint's body is in no island with the world | It sleeps like any body; the anchor row is skipped while it sleeps |
 | Sensors (native) | Not constraints | A sleeping body overlapping a sensor stays reported inside (§4.7) |
 | Contact reuse and `startAtRest` (`layout.ts:237`) | Both assume a step's start pose; a woken body's start pose is its frozen pose | Compatible; nothing to do |
