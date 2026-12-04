@@ -163,6 +163,13 @@ export interface WorldOptions {
    */
   stability?: { updateGuard?: boolean; trustRegion?: { rotation: number; translation: number }; contactPenaltyMass?: number };
   /**
+   * Opt-in, default false (STE-3702; absent or false: the World compiles exactly what it did). A hull's face contact
+   * also keeps the other shape's vertices behind the face that the one clipped incident face leaves out, so an
+   * irregular hull (one whose lowest vertices do not share a face) rests on all of them instead of sinking. Hulls
+   * against boxes and hulls; not meshes or heightfields. Measured on an M4 Max only; docs/API.md "Hulls".
+   */
+  hullVertexContacts?: boolean;
+  /**
    * Opt-in island sleeping (STE-3332, docs/SLEEPING_AND_DISPATCH_DESIGN.md §5; absent or false: the
    * World compiles and encodes exactly what it did). `true` is the recommended rule, defaultSleep();
    * or thresholds of your own (SleepParams: linear and angular speed limits, the time an island must
@@ -1442,6 +1449,7 @@ export class World {
       ...(options.bodyFrameInertia ? { bodyFrameInertia: true } : {}),
       ...(options.positionPrecision ? { positionPrecision: options.positionPrecision } : {}),
       ...(options.stability ? { stability: options.stability } : {}),
+      ...(options.hullVertexContacts ? { hullVertexContacts: true } : {}),
       ...(sleep ? { sleep } : {}),
     });
     this.solver.lifecyclePending = () => this.resets.size > 0 || this.lifecycleDirty.size > 0;
@@ -1496,6 +1504,7 @@ export class World {
     }
     if (options.contactOverflowGuard !== undefined && typeof options.contactOverflowGuard !== 'boolean') throw new TypeError(`World.create: contactOverflowGuard must be true or false, not ${String(options.contactOverflowGuard)}`);
     if (options.bodyFrameInertia !== undefined && typeof options.bodyFrameInertia !== 'boolean') throw new TypeError(`World.create: bodyFrameInertia must be true or false, not ${String(options.bodyFrameInertia)}`);
+    if (options.hullVertexContacts !== undefined && typeof options.hullVertexContacts !== 'boolean') throw new TypeError(`World.create: hullVertexContacts must be true or false, not ${String(options.hullVertexContacts)}`);
     if (options.positionPrecision !== undefined && options.positionPrecision !== 'compensated' && options.positionPrecision !== 'displacement' && options.positionPrecision !== 'f32') throw new TypeError(`World.create: positionPrecision must be 'compensated', 'displacement' or 'f32', not ${String(options.positionPrecision)}`);
     checkStability(options.stability, 'World.create');
     worldSleep(options);
