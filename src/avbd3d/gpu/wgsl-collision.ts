@@ -8,7 +8,7 @@
 //   warm-started from last step's point with the same feature in the same pair, found
 //   through a hash table of last step's pairs.
 
-import { BODY_LIFECYCLE_WGSL, BOX_DEPTH_WITNESS_FEATURE, C_GEOMETRY_PAIRS, C_STAGED, PRELUDE_3D, REUSE_ANG_TOL, REUSE_LIN_TOL, SHAPE_GEOMETRY, SHAPE_PARTICLE } from './layout.ts';
+import { BODY_LIFECYCLE_WGSL, BOX_DEPTH_WITNESS_FEATURE, C_GEOMETRY_PAIRS, C_STAGED, contactBasis, PRELUDE_3D, REUSE_ANG_TOL, REUSE_LIN_TOL, SHAPE_GEOMETRY, SHAPE_PARTICLE } from './layout.ts';
 import { CAPSULE_WGSL } from './wgsl-capsule.ts';
 import { HULL_WGSL } from './wgsl-hull.ts';
 
@@ -794,7 +794,7 @@ fn copyContacts(prev: Manifold) {
   let qA = bodies[a].rot;
   let pB = bodies[b].pos.xyz;
   let qB = bodies[b].rot;
-  let basis = orthonormal(prev.geo.xyz);${speculative ? `
+  let basis = ${contactBasis('prev.geo.xyz')};${speculative ? `
   let speculative = speculativeParticle(a, b) || speculativeParticle(b, a);` : ''}
   for (var i = 0u; i < count; i++) {
     var k = prevContacts[prev.ids.z + i];
@@ -914,7 +914,7 @@ fn narrowphase(@builtin(global_invocation_id) gid: vec3u) {
 
   let qA = bodies[a].rot;
   let qB = bodies[b].rot;
-  let basis = orthonormal(n);
+  let basis = ${contactBasis('n')};
   let anySphere = sphereA || sphereB${capsules ? ' || isCapsule(a) || isCapsule(b)' : ''};
   // Last step's contacts of this pair (at most 8, consecutive)
   var prevFirst = 0u;

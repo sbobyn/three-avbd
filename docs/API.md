@@ -1362,6 +1362,18 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
 - **Contact margin** (`world.solver.params.contactMargin`, default 0.01 m): a resting contact
   sits about this deep. 0.001 rests about 1.9 mm deep instead of 10.4 mm (one box on a floor,
   M4 Max); its effect on tall-wall stability is not yet re-measured, so the default is unchanged.
+- **Small, fast bodies** (2026-12-04, STE-3702): a body that travels more than its own thickness in a step (a
+  0.1 m box or hull falling at 6-8 m/s at dt 1/60) can tunnel through the floor or, squeezed in a pile, leave at
+  tens of m/s; the CPU reference does the same (contacts come from the step's start; there are no speculative
+  contacts yet, WC-12). `World.create({ dt: 1 / 120 })` (twice the steps) lost none of 4,096 such cubes or of the
+  WC-6 hull pour where dt 1/60 lost 4-109 and 104. `world.solver.params.alpha` (default 0.99, the share of a step's
+  starting penetration left uncorrected) at 0.95 recovers a box that lands 2-3 cm deep within 1 s instead of
+  several. [FINDINGS](FINDINGS.md#2026-12-04--hull-and-box-contact-stability-small-fast-bodies-deep-landings-and-the-y-up-contact-basis-ste-3702);
+  `scripts/contact-stability.ts` reproduces each case.
+- **Contact basis** (2026-12-04, STE-3702): `layout.ts` `UP_AWARE_CONTACT_BASIS` (off) builds every contact's
+  tangent basis in a frame whose z is the solver's up (`params.up`), so a y-up World's resting normals are not on
+  `orthonormal()`'s branch boundary; with z up (reference-seeded scenes) it is `orthonormal()` bit for bit. Off
+  until its fingerprint changes are authorised (same FINDINGS entry).
 - **Experimental box witness** (`world.solver.params.deepestBoxWitness`, default `false`):
   protects the deepest fresh box-face contact from retained sticking-anchor replacement.
   Built-in contact shaders only; does not add contacts or change the reference solver.

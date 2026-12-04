@@ -32,7 +32,7 @@
 import { TRI_ACTIVE_EDGE_0, TRI_ACTIVE_VERTEX_0, TRI_DOUBLE_SIDED } from '../../queries/mesh-cook.ts';
 import { GEOMETRY_KIND, MESH_FLAG_DOUBLE_SIDED } from './geometry-buffer.ts';
 import { CAPSULE_PARALLEL } from '../ref/capsule.ts';
-import { C_GEOMETRY_PAIRS, C_STAGED, OVERFLOW_GEOMETRY, PRELUDE_3D, SHAPE_CAPSULE, SHAPE_GEOMETRY, SHAPE_PARTICLE } from './layout.ts';
+import { C_GEOMETRY_PAIRS, C_STAGED, contactBasis, OVERFLOW_GEOMETRY, PRELUDE_3D, SHAPE_CAPSULE, SHAPE_GEOMETRY, SHAPE_PARTICLE } from './layout.ts';
 import { CLOSEST_SEGMENT_PARAMS_WGSL } from './wgsl-capsule.ts';
 import { GEOMETRY_OBB_WGSL, makePolyBranchWGSL, makePolyTriangleWGSL } from './wgsl-geometry-poly.ts';
 import { makeMeshWalkWGSL } from './wgsl-mesh.ts';
@@ -684,7 +684,7 @@ fn emitStaged(@builtin(global_invocation_id) gid: vec3u) {
   let qA = bodies[a].rot;
   let pB = bodies[b].pos.xyz;
   let qB = bodies[b].rot;
-  let basis = orthonormal(n);
+  let basis = ${contactBasis('n')};
   var prevFirst = 0u;
   var prevCount = 0u;
   let pm = previousManifold(a, b, n);

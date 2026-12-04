@@ -1,5 +1,5 @@
 // Internal bridge: preserve the production contact ABI with one manifold per SDF point.
-import { PRELUDE_3D } from './layout.ts';
+import { contactBasis, PRELUDE_3D } from './layout.ts';
 import { IGNORE_PAIRS_WGSL } from './wgsl-collision.ts';
 import { SDF_MAX_POINTS } from './sdf-layout.ts';
 
@@ -49,7 +49,7 @@ struct BridgeParams { counts: vec4u, distances: vec4f }
   for(var i=0u;i<result.identity.w;i++) {
     let point=result.points[i]; results[slot].points[i].flags.w=0u;
     if(point.flags.x==0u) { continue; }
-    let n=-point.normal.xyz; let basis=orthonormal(n);
+    let n=-point.normal.xyz; let basis=${contactBasis('n')};
     var rA=point.anchorA.xyz; var rB=point.anchorB.xyz;
     var lam=vec3f(0); var pen=vec3f(0); var stick=0u;
     // Only the previous SDF result can identify the solved production point.
@@ -61,7 +61,7 @@ struct BridgeParams { counts: vec4u, distances: vec4f }
           let prior=previous[pair.w].points[j];
           if(prior.flags.z==point.flags.z && prior.flags.w>0u && prior.flags.w<=arrayLength(&prevContacts)) {
             let k=prevContacts[prior.flags.w-1u];
-            let oldBasis=orthonormal(-prior.normal.xyz);
+            let oldBasis=${contactBasis('-prior.normal.xyz')};
             lam=transpose(basis)*(oldBasis*k.lam); pen=k.pen;
             stick=select(k.key&STICK_BIT,0u,result.stats.w!=0u);
             if(stick!=0u && bridge.distances.z>0.0) {
