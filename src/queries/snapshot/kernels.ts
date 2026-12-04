@@ -6,8 +6,9 @@ import type { ShapeKernel } from './data.ts';
 import { boxKernel } from './box.ts';
 import { capsuleKernel } from './capsule.ts';
 import { hullKernel } from './hull.ts';
+import { meshKernel } from './mesh.ts';
 import { sphereKernel } from './sphere.ts';
 
-export const KERNELS: readonly ShapeKernel[] = [boxKernel, sphereKernel, hullKernel, capsuleKernel];
+export const KERNELS: readonly ShapeKernel[] = [boxKernel, sphereKernel, hullKernel, capsuleKernel, meshKernel];
 
 export const KERNEL_INDEX: ReadonlyMap<string, number> = new Map(KERNELS.map((k, i) => [k.shape, i]));
