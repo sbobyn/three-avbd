@@ -3966,9 +3966,16 @@ scene.world.destroy();
   Both return a `SceneWorld`: `world`, `bodies`, `particleSets`, `particle(i)`, `targets`, `groups`,
   `steps`, `step()`, `snapshot()`. Creation order: bodies, particle sets, targets, drives, constraints,
   elements. `worldUnsupported(spec)` names the first entry the loader cannot build.
-- Refused, naming the entry: SDF, materials, spawns, hull and sail bodies, `ignoreCollision`,
-  constraints attached to the world, hard springs, soft joints, a distance element on a target,
-  distance elements between rigid bodies, attachments between particles.
+- Hull bodies (since 2026-12-04, STE-3664; source `main` at `878ff6b` plus the `ste-3664-loader-hulls`
+  branch): `addHull` at the spec's pose, which is the hull's principal frame (the spec's vertices are in
+  it, as the reference's), so each spec hull is one shape with no centre or rotation offset, shared by
+  its bodies. Native where the device allows, else boxes, as `addHull` everywhere (`requireHulls` refuses
+  the fallback). Matches a scene built with `addHull({ points, position, rotation })` bit for bit over 120
+  steps on Dawn (`tests-gpu/scene-world-hulls.gpu.test.ts`); `scripts/collapse-bench.ts` loads through it.
+- Refused, naming the entry: SDF, materials, spawns, sail bodies, hulls and capsules in one spec
+  (capsule-hull pairs are not collided where hulls are native), `ignoreCollision`, constraints attached
+  to the world, hard springs, soft joints, a distance element on a target, distance elements between
+  rigid bodies, attachments between particles.
 - **Matches the call-by-call World bit for bit** on Dawn (M4 Max): capsules, hinges, particle sets
   with distance constraints, targets, groups, tracks, teleports, pins, skinned pins, drives,
   `particleContactDistance` and the example document (`tests-gpu/scene-spec-v3.gpu.test.ts`). A

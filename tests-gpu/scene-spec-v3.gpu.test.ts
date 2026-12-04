@@ -475,7 +475,7 @@ gpuTest('loading into a World without room names the entry that does not fit, an
     hull.bodies[4].shape = 'hull';
     hull.bodies[4].hull = 0;
     hull.hulls = [{ vertices: [], faces: [], edges: [], volume: 1, moments: [1, 1, 1], size: [1, 1, 1], radius: 1, center: [0, 0, 0], rotation: IDENTITY }];
-    assert.throws(() => loadSceneIntoWorld(world, hull), /loadSceneIntoWorld: bodies\[4\] is a hull; the World loader makes boxes, spheres and capsules/);
+    assert.throws(() => loadSceneIntoWorld(world, hull), /loadSceneIntoWorld: bodies\[\d+\] is a (hull|capsule) in a spec with (capsules|hulls)/);
     assert.equal(world.bodies.length, 0);
   } finally {
     world.destroy();
