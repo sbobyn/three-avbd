@@ -5,8 +5,10 @@
 //     origin/main), while layout.ts BODY_UPDATE_GUARD is off;
 //   - with updateGuard on, the log differs in solve module texts only, each the default's with the guard's lines added
 //     after finishBody's update (or before it with position precision), and nothing else;
+//   - trustRegion and contactPenaltyMass likewise change only the solve module texts: every use of finishBody's update
+//     scaled by the trust region's factor, and dualManifold's ramp capped per pair;
 //   - what the option refuses.
-// GPU behaviour is in tests-gpu/update-guard.gpu.test.ts.
+// GPU behaviour is in tests-gpu/update-guard.gpu.test.ts and tests-gpu/launch.gpu.test.ts.
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -69,8 +71,49 @@ test('updateGuard with position precision tests the update before writing it', (
   assert.ok(!code.includes(GUARD_LINES));
 });
 
+test('trustRegion and contactPenaltyMass: only the solve module texts change, by their rewrites', async () => {
+  const plain = await world({});
+  for (const stability of [{ trustRegion: { rotation: 0.25, translation: 0.5 } }, { contactPenaltyMass: 10 }, { updateGuard: true, trustRegion: { rotation: 0.25, translation: 0.5 }, contactPenaltyMass: 10 }]) {
+    const changed = await world({ stability });
+    assert.equal(changed.length, plain.length);
+    let solveModules = 0;
+    changed.forEach((entry, k) => {
+      if (entry === plain[k]) return;
+      assert.ok(entry.startsWith('module ') && plain[k].startsWith('module '), `entry ${k} is a module: ${entry.slice(0, 60)}`);
+      assert.equal(entry.slice(7), stabilityWGSL(plain[k].slice(7), checkStability(stability, 't')));
+      solveModules++;
+    });
+    assert.ok(solveModules >= 2, `${JSON.stringify(stability)}: ${solveModules} solve modules changed`);
+  }
+  // Written as before, then read back and rewritten scaled only when over the bound
+  const trust = stabilityWGSL(solveBodyAuxWGSL, { trustRegion: { rotation: 0.25, translation: 0.5 } });
+  const UPDATE = '  bodies[i].pos = vec4f(pos.xyz - vec3f(v1, v2, v3), pos.w);\n  bodies[i].rot = qadd(rot, -vec3f(w1, w2, w3));\n';
+  assert.ok(trust.includes(`${UPDATE}  let moved = bodies[i].pos.xyz - pos.xyz;\n`) && trust.includes('  if (trust < 1.0) {\n    bodies[i].pos = vec4f(pos.xyz + moved * trust, pos.w);\n    bodies[i].rot = normalize(rot + (u - rot) * trust);\n  }\n}\n'));
+  assert.equal(trust.split('\n// Trust region (wgsl-stability.ts)')[0].replace(/  let moved = [^]*?  }\n(?=}\n)/, ''), solveBodyAuxWGSL);
+  assert.ok(trust.includes('min(0.25 / max(turn, 1e-30), 0.5 * radius / max(length(d), 1e-30))'));
+  // With the guard too: the trust region's lines, then the guard's
+  const both = stabilityWGSL(solveBodyAuxWGSL, { updateGuard: true, trustRegion: { rotation: 0.25, translation: 0.5 } });
+  assert.ok(both.includes(`  }\n${GUARD_LINES}}\n`) && both.indexOf('let moved') < both.indexOf('if (!saneUpdate('));
+  // With position precision every use of the update in finishBody's tail is scaled
+  const precise = stabilityWGSL(positionPrecisionWGSL(solveBodyAuxWGSL, 'compensated'), { trustRegion: { rotation: 0.25, translation: 0.5 } });
+  const at = precise.indexOf('  let trust = trustScale(');
+  const tail = precise.slice(precise.indexOf('\n', at), precise.indexOf('\n}\n', at));
+  for (const u of ['vec3f(v1, v2, v3)', 'vec3f(w1, w2, w3)']) {
+    assert.ok(tail.split(u).length > 1 && tail.split(u).length === tail.split(`(${u} * trust)`).length, `every ${u} scaled`);
+  }
+  const capped = stabilityWGSL(solveBodyAuxWGSL, { contactPenaltyMass: 10 });
+  assert.equal(capped.split('PENALTY_MAX').length, solveBodyAuxWGSL.split('PENALTY_MAX').length - 3 + 1);
+  assert.ok(capped.includes('  let cap = contactPenaltyCap(A.index, B.index);\n') && capped.includes('clamp(10.0 * min(mA, mB) / (params.dt * params.dt), PENALTY_MIN, PENALTY_MAX)'));
+});
+
 test('what stability refuses', async () => {
   assert.throws(() => checkStability(3 as never, 'World.create'), /World.create: stability must be an object/);
   assert.throws(() => checkStability({ updateGuard: 1 as never }, 'World.create'), /stability.updateGuard must be boolean/);
   await assert.rejects(World.create({ device: fakeDevice().device, maxBodies: 8, stability: { updateGuard: 'yes' as never } }), /World.create: stability.updateGuard must be boolean/);
+  for (const trustRegion of [{ rotation: 0, translation: 1 }, { rotation: 1, translation: Infinity }, { rotation: 1 }, 0.5]) {
+    assert.throws(() => checkStability({ trustRegion: trustRegion as never }, 't'), /t: stability.trustRegion must be \{ rotation, translation \}, both finite numbers > 0/);
+  }
+  for (const contactPenaltyMass of [0, -1, NaN, 1e39, '10']) {
+    assert.throws(() => checkStability({ contactPenaltyMass: contactPenaltyMass as never }, 't'), /t: stability.contactPenaltyMass must be a finite number > 0/);
+  }
 });

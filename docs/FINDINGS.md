@@ -2,6 +2,119 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — Light-body launch: a trust region on the primal update (STE-3702)
+
+What was run: `scripts/contact-stability.ts` (`world`, `pour`, `drop`; new `--stability '{...}'` for the GPU modes),
+the new `scripts/chaotic-bounds.ts` (a chaotic test bound's pass rate over ten runs with gravity scaled by
+1 ± k·1e-6), the CPU and GPU suites with each option forced on as the default (a temporary edit, reverted), and the
+scale showcase hashed every 30 steps. M4 Max, Dawn/Metal, source `main` at `2e6641e` plus the part 1 and part 2
+branches. Other sessions' GPU suites ran at the same time, so there are no timings here. GPU pours are not
+bit-reproducible run to run: the same pour gave 17 and 23 lost in two runs.
+
+**What launches.** A single 0.1 m tetrahedron (1.7e-4 kg) dropped onto a floor is never launched: in the reference
+none of 100 drops at 8 m/s is, and on the GPU none of 40 is at 3 or 8 m/s. Launches come from crowds. As traced in
+"Friction anisotropy" (below): the contact rows' linearisation fails while a light body turns through radians in one
+iteration, and the dual keeps adding k·C. Two opt-ins were built, first in the reference and then as GPU variants
+compiled only when asked for (`stability.trustRegion`, `stability.contactPenaltyMass`, `wgsl-stability.ts`):
+
+- *(a) Trust region* (`Solver.trustRegion`): each iteration's update (Eq. 4) is scaled down, its direction kept, to
+  turn the body at most `rotation` rad and move it at most `translation` bounding radii.
+- *(b) Penalty relative to mass* (`Solver.contactPenaltyMass` κ): every contact row's penalty is capped at κ m/dt²,
+  m the lighter dynamic body's mass (the scale at which `massPenalty` starts a normal row). A first form used the
+  contact's effective mass, rotation included. For vertex contacts it fell to PENALTY_MIN, and drops tunnelled.
+
+**The WC-6 first-run pour through World** (4,096 bodies, y up, 5 s, read every 1/6 s; lost: 0.2 m past a wall, faster
+than 15 m/s, or non-finite). Each cell gives lost for seeds 37 / 1 / 2, then the fastest body in m/s.
+
+| Variant | Mixed, dt 1/60 | Mixed, dt 1/120 | Tetrahedra, dt 1/60 | Tetrahedra, dt 1/120 |
+|---|---|---|---|---|
+| default | 78 / 56 / 59; 1.2e4 | 0 / 1 / 0; 16 | 123 / 177 / 171; 1.0e7 | 19 / 15 / 39; 3.4e4 (2 non-finite) |
+| updateGuard | 66 / 56 / 69; 2.2e3 | 1 / 0 / 5; 1.3e3 | 142 / 179 / 163; 1.2e5 | 17 / 23 / 8; 1.0e5 |
+| **trust region 0.25 rad, 0.25 radii** | 20 / 19 / 17; 40 | 0 / 1 / 2; 15 | 0 / 0 / 1; 15 | 1 / 2 / 1; 27 |
+| trust region 1 rad, 0.25 radii | 29 / 20 / 27; 40 | 1 / 1 / 0; 13 | 0 / 0 / 0; 14 | 0 / 0 / 0; 15 |
+| trust region 0.25 rad, 1 radius | 19 / 17 / 17; 42 | 1 / 0 / 1; 16 | 1 / 7 / 7; 26 | 1 / 2 / 0; 23 |
+| trust region 0.1, 0.1 | 14 / 23 / 26; 14 | 0 / 0 / 0; 13 | 95 / 118 / 106; 13 | 0 / 1 / 0; 17 |
+| guard + cap κ 10 | 85 / 74 / 80; 220 | 0 / 0 / 0; 12 | 36 / 173 / 135; 1.8e5 | 0 / 2 / 0; 1.2e3 |
+| guard + cap κ 100 | 111 / 74 / 946; 1.3e5 | 0 / 1 / 0; 29 | 79 / 132 / 112; 1.8e5 | 13 / 27 / 41; 2.7e5 |
+
+(The 0.25 rad / 1 radius and 0.1 / 0.1 rows were run with the first form of the GPU trust region, described below,
+the others with the shipped form. 0.25 / 0.25 in the first form: 23 / 16 / 11, 1 / 1 / 0, 0 / 1 / 2, 0 / 0 / 1, the
+same within run-to-run spread. With the guard, 0.5 / 0.5 in the first form: 29 / 26 / 27, 2 / 1 / 0, 0 / 0 / 0,
+0 / 2 / 4, fastest 43.)
+
+- The trust region ends the launches: no body faster than 44 m/s in any trust-region run, against 1e4-1e7 by default.
+  Translation matters most for tetrahedra; rotation helps the mixed pour.
+- At dt 1/60 the mixed pour still loses 17-20. These are not launches: slow irregular hulls sink through the floor
+  (seed 37: 16 of 17; by default 60 of 80 are such, and 10 are launched tetrahedra and octahedra).
+- 0.1 radii is too tight. Tetrahedra at dt 1/60 then sink (95-118 lost, none fast): contacts cannot push a body out
+  fast enough.
+- The penalty cap does not help: the launch is not from stiffness alone.
+
+**Reference, f64 and f32** (pour of 4,096 tetrahedra, seed 2, `--refopts`): trust region 0.25 / 0.25, lost 3 → 0
+(fastest 19.1 → 12.9 m/s); rounded to f32 each step, 5 → 0 (33.3 → 13.3). Drops, 100 at each speed:
+
+| | 3 m/s: below the floor | 8 m/s: below the floor |
+|---|---|---|
+| reference default | 2 (lowest -0.95 m) | 9 |
+| reference, trust region 0.25 / 0.25 | 0 (lowest -0.013 m) | 15 |
+| reference, trust region 0.2 / 0.25 or 0.5 / 0.5 | | 11 or 16 |
+| reference, cap κ 1 / 10 / 100 | | 45 / 19 / 14 |
+| GPU default (40 drops) | 20 | 21 |
+| GPU, trust region 0.25 / 0.25 (40 drops) | 7 | 8 |
+
+At 8 m/s a 0.1 m body travels more than its size in a step, so this is tunnelling (speculative contacts, WC-12). The
+trust region bounds how fast a contact can push a body back, so in the reference it tunnels slightly more. On the GPU,
+where tetrahedra end embedded in the floor more often than in the reference (a defect of its own, below), it helps.
+
+**How the GPU variant is written.** In its first form, finishBody's update was scaled in place
+(`pos - v * trust`). It had the same effect on the pours. But a pile it never bound in (the 1,000-body showcase pile:
+rows identical for three different bounds) no longer slept by step 2,400. Its hashes differed from the default's from
+step 30, as did those of bounds of 1e30. As with the part 1 guard, Metal compiled the default's update differently.
+Computing the factor after the write from the update's registers, or with `qmul` or `qadd`, did the same. The shipped
+form writes the update as before, then reads the stored pose back: the move is `stored − pos`, and the turn is
+recovered from `u = stored · |rot|² / (stored · rot)`, which equals rot + ½(t, 0)·rot. Only when the update is over
+the bound does it rewrite `pos + k·move` and `normalize(rot + k (u − rot))`. With bounds of 1e30 the showcase's
+hashes equal the default's at all ten samples. With 0.25 / 0.25 they are equal until the ball is fired at step 180,
+where it binds. The position-precision form still scales in place (not measured for bit-identity).
+
+**With the trust region (0.25 / 0.25) forced on as the default.**
+- *CPU:* 31 of 1,132 fail.
+  - 28 are the module-text pins listed under "Non-finite positions" (the same 28 the guard fails).
+  - 3 are this work's `stability-variant` tests, which assert the default.
+- *GPU:* 622 of 628 pass. Of the 6 failures:
+  - Five compare one seeded step with the reference or with a custom module, in scenes whose first step it binds in (joints or rows starting far from satisfied).
+  - The five are `distance` seeded single step ("two rigid" frame 1, 2.8 mm), `pending-colors` within-chunk Jacobi ×2 and proper colouring bit-exact, and `targets` seeded step (1.9e-5).
+  - With bounds of 1e30 forced on, all 23 tests of those files pass.
+  - The sixth is the scale showcase with the ball: farthest 8.96 m, bound 6.5. That bound is chaotic:
+    - default: passes unperturbed, but 0 of 10 perturbed runs pass (8.73-15.38 m);
+    - trust region: fails unperturbed, but 5 of 10 perturbed runs pass (6.29-13.07 m).
+- *Held, forced on:* stack of 20 and pyramid; the 1,000-body pile asleep by step 2,400; mass ratio 10:1 to 10,000:1 and the pulled tower; the box ragdolls on stairs (19.99° past a limit, 1.73% moving); the capsule ragdolls; the flag pole; and every sleeping, hull, capsule, SDF and cloth test.
+
+**The two chaotic bounds over ten perturbed runs** (`scripts/chaotic-bounds.ts`, gravity × (1 + (−1)^k k·1e-6),
+k = 1..10; the earlier entry's ten perturbations were not recorded exactly, so its counts differ):
+
+| Bound | Default: unperturbed / perturbed passing | Trust region 0.25 / 0.25 |
+|---|---|---|
+| showcase 1,000 with the ball, farthest < 6.5 m | pass (6.30) / 0 of 10 (8.73-15.38 m) | fail (8.96) / 5 of 10 (6.29-13.07 m) |
+| 200 hinge ragdolls on stairs: moving ≤ 2%, fastest < 10, < 30° past a limit | pass / 4 of 10 (five runs 66.3° past a limit) | pass / 5 of 10 (at most 20.0° past a limit; fails on moving or fastest) |
+
+The trust region never overran a ragdoll's limit by more than 20° in these runs; the default did by 66.3° in five.
+
+**Recommendation.** The trust region, at 0.25 rad and 0.25 bounding radii a step's iteration. As a default it would:
+- *Re-record:* the 28 CPU module-text pins, and this work's 3 `stability-variant` assertions about the default.
+- *Reseed:* the four seeded-step GPU comparisons. Their reference would need `Solver.trustRegion` set too, because the reference and the GPU differ in the first step of a far-from-satisfied joint scene. The custom-module comparison would need the same rewrite applied to its module, or the trust region excluded there.
+- *Showcase bound:* replace it with a statistical one (STE-3702 part 3 proposes one).
+- *Behaviour:* corrections larger than a quarter radius per iteration are spread over more iterations and steps. Hard impacts (the ball into the pile) and joints that start far apart converge more slowly.
+- *Not measured:* how it changes a sharp collision's restitution, and particles (not covered: the particle primal has no trust region).
+
+Not done: the same in `finishParticle`; κ caps on friction rows only; a trust region scaled by contact count.
+
+**Found on the way, worth their own tickets.**
+- GPU tetrahedra end embedded in the floor: at 3 m/s, 20 of 40 GPU drops end with the centre below the floor's top
+  (lowest -0.09 m), against 2 of 100 in the reference.
+- Slow irregular hulls sink through the floor in the mixed pour at dt 1/60 (11-60 per run).
+- The part 1 note on which tests the guard's default would re-record listed a wrong set (corrected there).
+
 ## 2026-12-04 — Non-finite positions in a tetrahedron pour (STE-3702)
 
 What was run: `scripts/contact-stability.ts world` (new: the WC-6 first-run pour through `World`, y up, at any dt; `--only-hulls`,

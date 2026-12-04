@@ -551,8 +551,8 @@ export interface GpuSolverOptions {
    * Contact-stability variants of the built-in solve module (STE-3702, ./wgsl-stability.ts, docs/API.md "Update
    * guard"). `updateGuard`: a body whose primal update is not finite, moves it more than layout.ts MAX_ITERATION_MOVE
    * or leaves a rotation that is not unit is put back to its previous iterate; its default is layout.ts
-   * BODY_UPDATE_GUARD (false). Absent (or false), the solve modules are exactly the default's. Not with a custom solve
-   * module.
+   * BODY_UPDATE_GUARD (false). `trustRegion` and `contactPenaltyMass`: opt-in, see SolveStability (docs/API.md
+   * "Trust region"). Absent (or false), the solve modules are exactly the default's. Not with a custom solve module.
    */
   stability?: SolveStability;
   /**

@@ -1,7 +1,8 @@
 // Rigid contact stability probes (STE-3702; docs/FINDINGS.md 2026-12-04 "Hull and box contact stability"). Each case
 // builds one scene in the 3D CPU reference (z up) and runs it there in f64 (`--mode ref`), there with every body's
 // state rounded to f32 after each step (`--mode f32`), or on GpuSolver3D seeded from it (`--mode gpu`, the World's
-// default GPU options, `--params '{...}'` to change them; `--ref-options` turns the GPU-only rules off).
+// default GPU options, `--params '{...}'` to change them; `--ref-options` turns the GPU-only rules off; `--stability
+// '{...}'` its contact-stability variants, src/avbd3d/gpu/wgsl-stability.ts).
 //
 //   node --experimental-transform-types scripts/contact-stability.ts <case> [--mode ref|f32|gpu] [options]
 //
@@ -67,7 +68,7 @@ let current: GpuSolver3D | null = null;
 async function run(ref: Solver, steps: number, each: (bodies: Float32Array | null, step: number) => void | Promise<void>, read = 1, options: { up?: V; gravity?: number } = {}) {
   if (mode === 'gpu') {
     if (!device) throw new Error(`GPU unavailable: ${skip}`);
-    const gpu = new GpuSolver3D(device, ref, { spatialSort: false, overflowGuard: 'hold' });
+    const gpu = new GpuSolver3D(device, ref, { spatialSort: false, overflowGuard: 'hold', stability: JSON.parse(arg('--stability', 'null')) ?? undefined });
     current = gpu;
     Object.assign(gpu.params, gpuParams3D(), { up: options.up ?? REF_UP, gravity: options.gravity ?? ref.gravity }, flag('--ref-options') ? REF_OPTIONS : {}, JSON.parse(arg('--params', '{}')));
     try {
@@ -170,6 +171,7 @@ async function drop() {
     await run(ref, 90 * per60, (d, step) => { low = Math.min(low, d![BODY_FLOATS + 2]); last = d![BODY_FLOATS + 2]; if (step > 4 * per60) fast = Math.max(fast, speed(d!, 1)); });
     deepest = Math.min(deepest, low);
     top = Math.max(top, fast);
+    if (flag('--show')) console.log(`  trial ${t}: final centre height ${last.toFixed(4)} m, lowest ${low.toFixed(4)}`);
     if (last < 0) through++;
     else if (fast > v + 1) launched++;
   }

@@ -153,10 +153,13 @@ export interface WorldOptions {
    * Contact-stability variants of the solve (GpuSolverOptions.stability, docs/API.md "Update guard"; STE-3702).
    * `updateGuard: true`: a body whose solver update is not finite, moves it more than 1 km in one iteration or leaves
    * its rotation degenerate is put back where it was, so a launched body cannot turn the World's buffers non-finite.
-   * Absent: the default (layout.ts BODY_UPDATE_GUARD, off), and the World compiles exactly what it did. Measured on an
+   * `trustRegion: { rotation, translation }`: each solver iteration turns a body at most `rotation` rad and moves it
+   * at most `translation` times its bounding radius, which stops light, sharp bodies being launched from a crowd
+   * (0.25 and 0.25 measured; docs/API.md "Trust region"). `contactPenaltyMass`: contact penalties capped at that many
+   * times the lighter body's mass over dt² (measured, not recommended). Absent: the default (layout.ts BODY_UPDATE_GUARD, off), and the World compiles exactly what it did. Measured on an
    * M4 Max only.
    */
-  stability?: { updateGuard?: boolean };
+  stability?: { updateGuard?: boolean; trustRegion?: { rotation: number; translation: number }; contactPenaltyMass?: number };
   /**
    * Opt-in island sleeping (STE-3332, docs/SLEEPING_AND_DISPATCH_DESIGN.md §5; absent or false: the
    * World compiles and encodes exactly what it did). `true` is the recommended rule, defaultSleep();
