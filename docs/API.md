@@ -2626,7 +2626,9 @@ solver.releaseSlidingAnchors = true; // the CPU reference
   contacts (`emitStaged`). Contacts from an SDF backend keep their anchors as without it, so a box that slides on an
   SDF body is still drawn back after it stops (measured: up to 369 mm). The SDF bridge
   ([`wgsl-sdf-bridge.ts`](../src/avbd3d/gpu/wgsl-sdf-bridge.ts) `exportContacts`) keeps anchors on its own stick
-  test; covering it is a later slice.
+  test. The same rule was tried on SDF contacts (STE-3764 slice 3, 2026-12-05) and failed its bounds, moving a resting
+  stack by 3 mm among them, so it was not merged ([FINDINGS](FINDINGS.md) 2026-12-05 "`releaseSlidingAnchors` on SDF
+  contacts").
 
 Source: `main` at `a6600de` plus the `ste-3764-release-sliding-anchors` branch, merged with `main` at `2cb5adf`:
 [`wgsl-release-sliding-anchors.ts`](../src/avbd3d/gpu/wgsl-release-sliding-anchors.ts) (`releaseSlidingAnchorsWGSL`),
