@@ -2643,6 +2643,12 @@ surfaces, with at most 256 rays per call. Field rotation maps into the body prin
   velocity after the final movement step. Dynamic `moveTo` sets the supplied pose fields instead.
   A fixed body given a velocity with `set` keeps moving (a conveyor). Only active move commands
   use the bounded command compute pass; worlds without commands dispatch no extra pass.
+  Known limit (2026-12-05, STE-3761, [FINDINGS](FINDINGS.md) "A rider left behind on a reversing platform"): at the
+  default settings a body riding a platform that reverses can be left behind: once it is slower than 0.1 m/s it keeps
+  its speed while the platform turns away, and slides off. In the measured scene (`scripts/rider-reversal.ts`) 40
+  iterations (`WorldOptions.iterations` or `world.iterations`), or `startAtRest` off, avoids it; what either costs
+  elsewhere is not measured. `startAtRest` is not a World option: it is reached only as
+  `world.solver.params.startAtRest` (GpuSolver3D's parameter, on by default, read each step).
 - Collision groups (0.2): `group` and `collidesWith` bitmasks (32 groups) on a body, or
   `body.setCollisionGroups(group, collidesWith)` later; two bodies collide when each is in a group
   the other collides with (default: group 1, colliding with all). The broadphase reads them from a
