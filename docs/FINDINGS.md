@@ -2,6 +2,91 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-05 — Why a slab slides on a creased cell: #366's stick lock-out, in a steady creep of 11–14 µm a step that never gets under the 10 µm stick threshold; not two manifolds fighting (there is one), not a point at the cone, not the margin; the rate does not depend on the crease angle (0.5°–4°); `stickByForce` (#372, comparison only) stops the valley and the ridge (STE-3769, measurement only, no solver change)
+
+Source: `main` at `830cccc`; `src/` and `tests/` unchanged. The record is `scripts/valley-slab.ts`, parts `trace`,
+`one`, `angles` and `sbf`. The predictions are in its header, committed (`122077c`) before any part ran. The scene is
+#374's `slab`, the same code. Default World unless stated. Headless Dawn on the M4 Max (`apple · metal-3`): poses and
+contact records, no timings. **No M1 or GTX 1080 figures.** Every figure is a measurement.
+
+`sbf` ran from a detached scratch worktree of #372's branch (`ste-3767-gpu-stick-by-force` at `29414de`, STE-3767, a
+draft) with this script copied in uncommitted; nothing was committed to that branch and the worktree was removed.
+
+**Checks, all held.**
+- `trace` reproduces #374's valley: 8.44 and 7.81 mm over 600–1,200 and 1,200–1,800.
+- `sbf`'s default runs on #372's solver reproduce #374 exactly: coplanar 0.02/0.00, ridge 5.94/6.62, valley 8.44/7.81 mm.
+
+**1. The valley's contacts (`trace`, 1.13°, every step read; steps 1,200–1,230 listed, shares over 600–1,800).**
+- **One manifold, not two.** All 1,200 steps have a single slab–terrain manifold, with the raised triangle's (half 0's)
+  normal to 0.0001°. It holds three loaded points and one unloaded:
+  - 1/5: a slab vertex keyed to **triangle 1** (half 1), under half 0's normal (1.12° off its own triangle);
+    146.7 N, C0_n 0.039 mm, ratio |λ_t|/μ|λ_n| 0.200, friction penalty 1.3e3.
+  - 0/2: 143.5 N, C0_n 0.067 mm, ratio 0.190, penalty 1.3e3.
+  - 0/6: 2.0 N, C0_n −0.066 mm, ratio 0.922, penalty 9.1e2.
+  - 1/1: unloaded, C0_n 5.06 mm.
+  - Two points carry 290 of the slab's 292 N. Every value above is the same to the printed digits at every listed step.
+- **The lock-out's three signs, all at 100%.** The slab moves more than 10 µm on 1,200 of 1,200 steps (13.3 µm a step:
+  12.3 downhill, 5.0 across; 13.5 µm a step net over 600–1,800). The stick bit is clear on 100% of the load. Every
+  loaded point is re-anchored every step (anchor age 0 on 100%); the anchor offset at step start |C0_t| is 0.0–0.2 µm.
+- **No point at the cone.** 0% of the load is at ratio ≥ 0.99. The heavy points sit at 0.19–0.20; the 2 N point at 0.92.
+- So the slab creeps at a steady speed with friction well inside the cone. Its anchors are re-taken every step, because
+  its speed stays above #366's 10 µm stick threshold, so the stick bit is never set.
+
+**2. One triangle (`one`, 4 m cells, the same 1.13° crease).** The slab wholly on the raised triangle holds: 10.44,
+0.02, 0.01 mm a window. On the base triangle it also holds: 9.91, 0.02, 0.00 mm.
+
+**3. The crease angle (`angles`, 3,000 steps).** |d| per window, and per step at 2,400–3,000:
+
+| Crease | 0–600 | 600–1,200 | 1,200–1,800 | 1,800–2,400 | 2,400–3,000 | per step, last window |
+|---|---|---|---|---|---|---|
+| 0.5° | 18.34 | 7.66 | 7.27 | 7.16 | 7.14 mm | 11.9 µm |
+| 1.13° | 21.37 | 8.44 | 7.81 | 7.65 | 7.62 mm | 12.7 µm |
+| 2° | 23.65 | 8.50 | 8.26 | 8.21 | 8.20 mm | 13.7 µm |
+| 4° | 32.20 | 6.61 | 6.70 | 6.74 | 6.74 mm | 11.2 µm |
+
+- After the first window, the rate is within 1.22× across an 8× range of angle, and 4° is the slowest.
+- From step 1,200 the loaded points' C0_n does not change at any angle (1.13°: 0.040/−0.066/0.067 mm at 1,800, 2,400
+  and 3,000). There is no approach to the margin and no decay.
+- The first window is larger with the angle (18–32 mm): the settle, not the creep.
+
+**4. `stickByForce` (#372's branch, comparison only; 1,800 steps).** |d| per window and the load with the stick bit
+over 600–1,800:
+
+| Slab | default | `stickByForce` |
+|---|---|---|
+| coplanar | 9.91, 0.02, 0.00 mm; stick 100% | 8.30, 0.02, 0.00 mm; stick 100% |
+| ridge | 19.20, 5.94, 6.62 mm; stick 43% | 11.41, 0.02, 0.01 mm; stick 100% |
+| valley | 21.37, 8.44, 7.81 mm; stick 0% | 14.22, 0.29, 0.05 mm; stick 100% |
+
+**Candidates.**
+- **(a) #366's stick lock-out: this is the mechanism.** All three signs hold at 100%. The option that sets the stick bit
+  by force instead of by a 10 µm move stops the valley (0.05 mm over 1,200–1,800) and the ridge.
+- **(b) two manifolds fighting or under-constraining: ruled out as stated.** There is one manifold. The 1.13° shows up
+  differently: one loaded point on the base triangle sits in the raised triangle's manifold under that triangle's normal.
+  A slab on one triangle holds, as the coplanar one does. That is consistent with (a) too, since those slabs settle and stick.
+- **(c) uneven load, one point at the cone (the 224 pattern): ruled out.** The load is uneven (two points carry 99%),
+  but no loaded point reaches the cone, and the heavy points sit at 0.2 of it.
+- **(d) the margin approach along two normals: ruled out.** The rate does not rise with the angle and does not decay.
+  C0_n is constant.
+
+**Open, not measured here.** The crease's part is to change the support: two points, one per triangle, in one manifold.
+Why that support's steady creep stays above 10 µm a step, while the coplanar and one-triangle slabs fall under it and
+stick, was not measured. No fix was designed.
+
+**Predictions** (committed in `122077c`):
+
+| Prediction | Result |
+|---|---|
+| (a)'s signs | **Held** (100% / 100% / 100%; 13.5 µm a step net) |
+| Not (c): the heavy points under 0.9 of the cone | **Held** (0.19, 0.20) |
+| "The valley's points sit in two manifolds, one per triangle" | **Missed**: one manifold, half 0's normal |
+| `one`: both hold under 0.1 mm a window over 600–1,800 | **Held** (0.02/0.01, 0.02/0.00) |
+| Not (d): rates within 2× and not falling | **Held** (1.12–1.37 mm per 100 steps at 2,400–3,000; window ratios 0.92–1.01 after 1,200) |
+| `sbf`: the coplanar holds with `stickByForce` | **Held** (0.02/0.00) |
+| `sbf`: the valley holds under 0.1 mm a window over 600–1,800 | **Missed** on 600–1,200 (0.29 mm); 0.05 mm over 1,200–1,800 |
+| `sbf`: "the ridge still slides (its two clipped points change key every step)" | **Missed**: it holds (0.02/0.01 mm; stick 100%) |
+| (a)'s `stickByForce` sign (the valley under 0.1 mm a window over 600–1,800) | **Missed** on 600–1,200, as above |
+
 ## 2026-12-05 — Friction state lost at a heightfield triangle change: at all 435 of table 1166's restarts the nearest-point distance test fails (185–317 mm against 30 mm); in the pour, 96% of such restarts are clipped points on the triangle's face, at 2% of their contact-steps, on 12% of the movers; the crease under the table drives its rocking; a slab on a crease slides where a coplanar one holds (STE-3769, measurement only, no solver change)
 
 Source: `main` at `eea437e`; `src/` and `tests/` unchanged. The record is `scripts/triangle-change.ts`, parts
