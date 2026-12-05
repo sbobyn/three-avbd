@@ -2,6 +2,59 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — Re-enabling self-collision on overlapping layers: held only until a counters readback lands, as documented; the cloth-pile toggle test never yielded (STE-3749, cause only, no library change)
+
+Source: `main` at `f6d8fd5`, with #288's head `0ffb4b7` merged (the cloth-pile toggle). Branch
+`ste-3749-reenable-overflow`. M4 Max, Dawn only, with other sessions' GPU tests running. Nothing in the library, no
+default, no shader and no pin changed.
+
+Question (lead): after `World.setSelfCollision` turns back on with layers overlapping, why does every step overflow
+manifold storage and get held, while demand (12,259) is under capacity (17,408) and capacity does not grow? (#288's toggle
+test: 4 cloth-pile sheets at 120 Hz, self-collision off from 0.25 s to 2.25 s, then on for 1 s.)
+
+**Cause: adaptive storage grows only from a counters readback that has landed, and the test never let one land.**
+- **Raw counters, read after each step** (the 4-sheet pile):
+  - Re-enabling took manifold demand from 1,262 to 12,259 against a manifold capacity of **4,352**, not 17,408.
+  - Every step set overflow bit 4 (manifold storage) and was held (rewind), as the guard does.
+  - The World's own counters readback, every 10 steps, landed after step 10, grew manifolds to 17,408 and contacts to
+    98,072. From step 11 on, no step overflowed: 10 held steps in all.
+- **The test's 120 held steps.** It stepped that second in one synchronous loop, so no readback landed until its final
+  `await`. Every step was held. That is the documented behaviour (docs/API.md, contact storage: "a loop that never
+  yields holds until it does").
+- **The 17,408 it printed** was the capacity after that final readback had grown it. The demand it printed (12,259) was
+  the held step's own count.
+- **The 0.7 mm "stuck" layers** were simply held steps: nothing moved.
+- **My misreading in #288.** `World.contactStorage.overflowSteps` and `heldSteps` count since creation, not per readback.
+  A scratch run reading every 30 steps showed "30 overflowed, 30 held" at every read, and I took that as every step
+  overflowing. Its raw counters show 30 held steps in all and no overflow after the first readback.
+- **The same with two sheets** (scratch script, not committed).
+  - The setup: two 40 × 40 sheets in the same plane, one turned 45° in it (pressed through each other), self-collision
+    off for a step and then on, 120 steps at 120 Hz.
+  - Never yielding, 120 of 120 steps were held, with demand 4,353 against a capacity of 4,096.
+  - Awaiting `device.queue.onSubmittedWorkDone()` after every step, or every 10 steps, 10 were held, and afterwards
+    5,345 manifolds against a capacity of 8,706, with no overflow.
+  - Two 20 × 20 sheets set up the same way stay under the default capacity and never overflow.
+
+**Fix (tests and text only).**
+- **The toggle test** (`tests-gpu/cloth-pile.gpu.test.ts`) steps the second after re-enabling as the page does: two
+  steps a frame, with the GPU work awaited after each frame.
+- **Its bounds.** It holds the bound stated in STE-3737 (no contact overflow at the end of that second, every particle
+  finite), and one stated before this version first ran: at most 30 steps held after re-enabling.
+- **Read** (three runs, the same each time, since rewind is deterministic): 12 steps held, overflow 0, closest pair
+  7.2 mm after 1 s (from 0.3 mm), 11,073 manifolds against 17,408.
+- **Text.** The catalog limits and the page text said layers "part slowly or stay stuck", with every step overflowing.
+  They now say the first few frames are held while contact storage grows, then the layers part over a second or more.
+
+**Options, not built (each changes behaviour).**
+1. **Leave it** (recommended). It is the documented behaviour of adaptive storage, and a frame loop holds about
+   10-12 steps, about a tenth of a second.
+2. **Pre-size storage when self-collision turns on**, as bodies added before a step are sized from their overlapping
+   pairs. This needs the sets' current positions (a readback) or a CPU estimate of the pairs. The cost is a
+   readback or an over-allocation at the toggle.
+3. **Have a toggle ask for the next readback early.** The World already reads again at the next step once it has
+   seen an overflow. That read still lands only when the caller yields, so this changes nothing for a loop that never
+   yields.
+
 ## 2026-12-04 — A pile that never sleeps also uses 7 colours: keeping colours through sleep preserves the awake colouring, and a wake coloured afresh gets 5 as a side benefit (STE-3738)
 
 Source: `main` at `c0107e3` (#284 merged); measured on the #284 branch before it merged. M4 Max, Dawn/Metal only;
