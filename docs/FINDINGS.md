@@ -2,6 +2,109 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-05 — Stick by force and carried round slip in the reference: two opt-ins, `stickByForce` (A) and `carryRoundSlip` (D); the capsule holds with D, the 20° slide-back is gone with A; the lead's ruling on #368's bounds 2 and 4 (STE-3767)
+
+Source: `main` at `54a0fce` plus this branch. `src/avbd3d/ref/` gains two options, both off by default. No GPU
+change. No fixture, pinned hash, digest or bound was touched, and no existing test was edited.
+
+CPU reference only, on the M4 Max: poses and contact records, no timings. **No GPU run, and no M1 or GTX 1080
+figures.** Every figure is a measurement unless it is labelled as a bound.
+
+**The lead's ruling on #368's bounds** (2026-12-05, after #368's first run; the #368 entry is left as written).
+- **Bound 2, flat half.** It is missed as written ("within 2% of v²/(2μg)") by every rule, the default included. The
+  default stops at 507.8 mm against Coulomb's 407.7 (+24.5%), the known rested-push excess of STE-3763.
+  - The lead's replacement is comparative: a candidate's stop distance within 2% of the default's.
+  - All candidates meet it (at most +0.60%). This is not a pass of the original.
+- **Bound 4.** The 0.22 mm was a GPU figure with `releaseSlidingAnchors`; the reference default gives 0.305 mm. It is
+  missed as written by every rule, the default included.
+  - The replacement is comparative: a candidate at most the default's + 0.01 mm, with release off and on.
+  - All candidates meet it: the largest excess is 0.002 mm.
+- **Bound 1's fallback box** is recorded as measuring the wrong thing: the default settles 0.078 mm uphill with no
+  nudge. There is no replacement. The evidence is the capsule and the first-600-step nudge figure.
+
+**What was built** (`ref/solver.ts`, `ref/manifold.ts`, `ref/body.ts`).
+- **`Solver.stickByForce`.** After each dual, the stick bit is set when λ_n < 0 and |λ_t| < `STICK_FORCE_FRACTION`
+  (0.99) · μ|λ_n|. Otherwise it is cleared.
+- **`Solver.carryRoundSlip`.** A round pair's last dual records `Contact.slip` = C_t + α·C0_t. While the contact
+  sticks, the next step's tangential C0 is that slip. The anchors are fresh, as now.
+- **The names** follow the lead's suggestion. Each names what the option does (where the bit comes from; what a
+  round pair carries), as `stepStartArms` and `releaseSlidingAnchors` do.
+- **Strict inequality, changed after this branch's first run.** The first version tested ≤, as #368's candidate A
+  did. It counted a frictionless contact as held (0 ≤ 0) and kept its anchors.
+  - Dynamic Friction's μ 0 box then went 158,471.6 mm against 159,216.2 (−0.47%).
+  - With `<` it is equal to the default to the digits printed. `<` differs from ≤ only there and at exact equality.
+- **Equivalence with #368's run-time patch** (scratch, not committed). `scripts/stick-rules-probe.ts` was copied with
+  its solver setting the new options and no patch installed.
+  - Under A, D and A+D, every figure it printed equals the patch's under the same rule (A then still used ≤): b1, the
+    nudged box, b2, b3, b4, ramp, D and D2.
+
+**Tests.** `tests/stick-by-force-ref.test.ts` and `tests/carry-round-slip-ref.test.ts`, 11 cases.
+- **Off.** The default is held by `tests/avbd3d-ref.test.ts` against the upstream fixtures. The new file checks
+  every reference scene with both options set false: equal to a default solver bit for bit over 120 steps.
+- **Bounds set by the lead after the scratch figures had been seen**, labelled so in the test headers:
+
+| Case | Bound | Measured |
+|---|---|---|
+| Capsule at rest on 6°, D (and A+D) | ≤ 0.05 mm per 600 steps after step 600 | −0.014, −0.004, −0.001 (A+D −0.016, −0.004, −0.001); default 0.748, 0.712, 0.703 |
+| Sphere and cross-slope capsule, 300 steps, D and A+D, 6° and 2° | within 0.1% of the default | within 0.011% |
+| 35° box, A | within 0.5% of Coulomb | 1.6074 against 1.6088 m/s² (−0.09%) |
+| Flat push, A | stop within 2% of the default | 510.8 against 507.8 mm (+0.60%) |
+| 20° slide-back, release off, A | ≤ 1 mm | 0.00 mm (default 221.40) |
+| Stack of 10, pile 3 × 3 × 3, A and A+D | within 0.05 mm of the default at step 300 | 0.0000 mm |
+
+**Interactions** (expectations in the test headers, written before the files first ran; all held).
+- **A with `releaseSlidingAnchors`: redundant.** It equals A alone bit for bit: flat push, 20° push, stack, pile.
+  - A contact A leaves stuck is under 0.99 of the cone, below the release's 0.999.
+  - A contact at the cone already has its bit cleared.
+- **A on round pairs alone: no effect.** A capsule at rest and a sphere rolling on 6°, 600 steps, equal the default bit for bit. The bit
+  is set, but a round pair's anchors are never kept, and nothing else reads the bit.
+- **A with `stepStartArms`:** 35° −0.09%, and 20° slide-back 0.00 mm (default with `stepStartArms` 221.40), as
+  without it.
+- **D with `stepStartArms`:** the capsule holds (−0.014, −0.004, −0.001). The box beside it equals `stepStartArms`
+  alone bit for bit; D's box is also the default's bit for bit.
+- **D with `releaseSlidingAnchors`:** the capsule holds, figure for figure.
+- **vbd mode:** both options leave the capsule-and-box scene bit for bit as vbd alone.
+
+**New measurements** (`scripts/ref-stick-options.ts`; expectations in its header, committed before each run; outcomes
+dated there).
+
+**(i) A tipped table's slab.** A 1.2 × 0.8 × 0.05 m box (density 500, μ 0.6) on 12° (g 10), rested 300 steps, then
+nudged down the slope to 0.003 m/s (50 µm a step) or 0.03 m/s, or not at all.
+- **The slab had not settled by step 300.** Nudged or not:
+  - By default it is at rest from step 250–258 after the nudge (every later step under 1 µm). It moves 1.14–1.18 mm,
+    downhill.
+  - With A it is at rest from step 140 (both small nudges) and step 157 (0.03 m/s). It moves 0.42–0.45 mm, uphill.
+- **MISSED:** I expected A at rest within 5 steps and the default sliding for 10–60. The nudge itself is gone within
+  a few steps in both. What these figures time is the slab's own settle, which A shortens by about 110 steps.
+- A+D equals A, bit for bit.
+
+**(ii) The reference scenes that pin friction**, at their own settings, with A and A+D against the default.
+- **A+D equals A bit for bit in all four.**
+- **Static Friction:** every box slides by step 600 in both, so there is no held box to compare. Sliding distances are
+  within 0.16% (expected within 1%: held).
+- **Dynamic Friction** (after the strict change): every stop is within 0.004%. The largest body difference is 0.45 mm.
+- **Stack:** 0.0000 mm.
+- **Pyramid:** 16.07 / 22.02 mm from the default at steps 300 / 600. **MISSED** (expected within 1 mm), not
+  explained.
+
+**(iii) A's larger settle on the 12° box** (no nudge, steps 300–1,500).
+- **My first guess MISSED.** I expected the default to re-anchor now and then. Neither re-anchors after step 300: all
+  4,800 matched contact-steps keep their anchors, in both.
+- **What differs is the anchors' age and error.** At step 300:
+  - by default, all four anchors date from step 39, with |C0_t| 0.730–0.732 mm;
+  - with A, two date from step 8 (0.783 mm) and two from step 169 (0.981 mm). Those two were re-anchored mid-settle,
+    when their force passed 0.99 of the cone.
+- **So the cause is unequal errors from two anchorings.** A's contacts carry unequal tangential errors (median 0.98
+  then 1.10 mm against 0.71 then 0.65), from one anchoring in the landing and one at step 169. The uphill moves are
+  −0.026 then 0.092 mm, against 0.216 then 0.060 by default. Why the force passes 0.99 of the cone at step 169 was not
+  looked into.
+
+**Not covered.**
+- Compounds' round children: D's gate covers them, but none was run.
+- Heightfields and meshes (the reference has neither).
+- The GPU.
+- Whether either option should become a default.
+
 ## 2026-12-05 — Stick rules against the creep, in the CPU reference: no rule for the stick bit reaches a round part, and keeping a round part's anchors starts it rolling; carrying its slip instead (D) removes the capsule's creep; A (stick by force) equals C and removes the 20° slide-back; bounds 2 and 4 as written fail for the default too (STE-3767, measurement only, no solver change)
 
 Source: `main` at `1655dd7`; `src/` and `tests/` unchanged.

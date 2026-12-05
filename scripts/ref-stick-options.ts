@@ -48,6 +48,11 @@
 //   within the landing's first 10 steps (the bit is set by force from the first in-cone step); by default later, the
 //   first step with |C_t| under 1e-5 m. So A's anchors hold the slip of the whole landing, the default's only what
 //   came after; that is the larger |C0_t| and the different settle.
+// age outcome (2026-12-05): partly held. By default all four anchors date from step 39 (|C0_t| 0.730-0.732 mm at step
+//   300): held, later than A's first. With A two date from step 8 (held, 0.783 mm) and two from step 169 (MISSED: those
+//   two were re-anchored mid-settle, their force having passed 0.99 of the cone; 0.981 mm). So A's settle differs
+//   because its contacts carry unequal errors from two anchorings, one in the landing and one at step 169, not only
+//   the landing's slip.
 
 import { Rigid } from '../src/avbd3d/ref/body.ts';
 import { Manifold } from '../src/avbd3d/ref/manifold.ts';

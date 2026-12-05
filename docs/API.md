@@ -2687,6 +2687,62 @@ file, applied in `collision-stage.ts` `emitCode`, bounds in `tests-gpu/release-s
     (the compounds page's L-block at density 500, dt 1/60 and 10 iterations: 2.70 mm, which is a backward overshoot from the friction force carried past the stop, STE-3765), and a body settles 0.05 mm (dt
     1/30) to 3.1–3.8 mm (1/60) along the normal after a stop, as without it.
 
+### Stick by force and carried round slip (opt-in, CPU reference) — 2026-12-05, STE-3767
+
+```ts
+const solver = new Solver();
+solver.stickByForce = true;   // A: the stick bit from the force, not the error
+solver.carryRoundSlip = true; // D: a round pair carries its slip, not its anchors
+```
+
+Source: `main` at `54a0fce` plus the `ste-3767-ref-stick-options` branch:
+[`solver.ts`](../src/avbd3d/ref/solver.ts) (`Solver.stickByForce`, `Solver.carryRoundSlip`),
+[`manifold.ts`](../src/avbd3d/ref/manifold.ts) (`initialize`, `updateDual`, `Contact.slip`) and
+`STICK_FORCE_FRACTION` ([`body.ts`](../src/avbd3d/ref/body.ts)). **CPU reference only: there is no GPU counterpart**, and
+neither option is a default. Measured on an M4 Max only. The evidence is in [FINDINGS](FINDINGS.md), 2026-12-05
+"Stick rules against the creep" and "Stick by force and carried round slip in the reference".
+
+- **Why.**
+  - The ported code sets a contact's stick bit only while the force is inside the cone and |C_t| < 1e-5 m. A body that
+    moves more than 10 µm in a step is therefore never stuck. Its anchors are taken afresh each step, friction resists
+    only that step's motion, and the body creeps.
+  - A round pair (a capsule on either side, compounds' round children included) never keeps its anchors at all. A
+    capsule at rest on 6° (μ 0.6) creeps 0.70–0.75 mm per 600 steps.
+  - Keeping a round pair's anchors does not help: kept anchors spin it up into a roll.
+- **`stickByForce`.**
+  - After each dual, the bit is set when λ_n pushes and |λ_t| < `STICK_FORCE_FRACTION` (0.99) of μ|λ_n|, whatever
+    |C_t| is. Otherwise the bit is cleared, at the cone too. A frictionless contact never sticks.
+  - Anchors are kept as the bit says, as without the option.
+  - With it, `releaseSlidingAnchors` is redundant: the two together equal `stickByForce` alone, bit for bit.
+  - On its own it changes nothing for a round pair.
+- **`carryRoundSlip`.**
+  - Applies to round pairs only; boxes are untouched, bit for bit.
+  - While a round pair's contact sticks (by its bit, with or without `stickByForce`), its next step's tangential C0
+    is the slip so far, C_t + α·C0_t from its last dual. Its anchors are fresh, and the normal row is unchanged.
+  - A pure roll slips about nothing, so rolling is unchanged.
+  - The bit gates it after `releaseSlidingAnchors` has released a contact.
+- **Composition.**
+  - The two options compose with each other, with `stepStartArms` and with `releaseSlidingAnchors`.
+  - Neither does anything in vbd mode, which has no dual variable.
+- **Measured** (dt 1/60, 10 iterations). The bounds were set after the scratch figures were seen.
+  - The capsule holds: −0.014 to −0.001 mm per 600 steps (−0.016 to −0.001 with both options).
+  - A sphere and a capsule lying across the slope roll within 0.011% of the default on 6° and on 2°.
+  - A box slides down 35° at Coulomb −0.09%.
+  - A flat push stops +0.60% from the default.
+  - The 20° slide-back after a push up the slope is 0.00 mm, against 221.4 mm by default, without
+    `releaseSlidingAnchors`.
+  - The stack and the pile end 0.0000 mm from the default.
+  - Validated by `tests/stick-by-force-ref.test.ts` and `tests/carry-round-slip-ref.test.ts`. The measurements are in
+    `scripts/stick-rules-probe.ts` (the run-time patch these options reproduce) and `scripts/ref-stick-options.ts`.
+- **Limits.**
+  - With `stickByForce`:
+    - Pyramid ends 16–22 mm from the default by steps 300–600, unexplained.
+    - A box at rest on 12° settles uphill 0.092 mm against 0.060 mm over steps 900–1,500. Two of its four contacts are
+      re-anchored at step 169, when their force passes 0.99 of the cone.
+  - A tipped-table slab on 12° comes to rest at step 140–157 after the nudge with the option, against 250–258
+    without, nudged or not. That motion is the slab still settling, not the nudge.
+  - Not on heightfields or meshes (the reference has neither), and not measured on compounds.
+
 ### Island sleeping (opt-in) — 2026-12-03, STE-3332
 
 ```ts
