@@ -2,6 +2,54 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-05 — `static-mesh` case 4 times its two rooms alternately: timed one after the other, the gate ran other test files beside one room and not the other (STE-3756)
+
+Source: branch `ste-3756-case4-interleaved` from `main` at `fa8b99e`. M4 Max, Dawn/Metal only. Only
+`tests-gpu/static-mesh.gpu.test.ts` changed. No library code changed. No bound, pin or fixture changed.
+
+**The failure.** Case 4 asserts `mesh.ms < 3 * box.ms + 0.5`: the mesh room's step time at most 3 times the box walls'.
+Each room was poured and then timed for 200 steps on the wall clock, the mesh room first and the box walls after.
+`node --test` runs the gate's test files side by side, so the two rooms were timed under whatever other files were
+running at the time. The readings (lead):
+
+| Run | Mesh room (ms a step) | Box walls (ms a step) | Mesh ÷ box | Bound (3 × box + 0.5) |
+|---|---|---|---|---|
+| Gate for #313 + #314, first | 8.666 | 2.706 | 3.20 | 8.618: failed |
+| Gate for #313 + #314, second | 8.585 | 2.493 | 3.44 | 7.979: failed |
+| Earlier gate | 6.8 | 6.2 | 1.10 | passed |
+| Earlier gate | 10.4 | 9.7 | 1.07 | passed |
+| Earlier gate | 9.5 | 10.6 | 0.90 | passed |
+| The test file alone, same tree | 1.256 | 1.139 | 1.10 | passed |
+| The test file alone, same tree | 1.259 | 1.135 | 1.11 | passed |
+
+The two failures are 7 times the time alone for the mesh room and about 2 times for the box walls. In the earlier gates
+both rooms were slowed alike. The new test files in #313 and #314 changed which files run beside each room. This is a
+fault in the measurement, not a change in cost.
+
+**The change.**
+- Both rooms are poured as before, one after the other, and then held at once.
+- **Wall clock.** Their step times are measured alternately: 20 blocks of 10 steps each, mesh room, box walls, mesh
+  room, …, each block timed to `onSubmittedWorkDone`. The figure is the median block's ms a step. That is 200 steps a
+  room, as before.
+- **The counters and contact storage** are read after those 200 steps, as before.
+- **GPU time.** Where the device has timestamp queries, 20 single steps of each room follow, alternating. The figure is
+  the median GPU time a step, as in the box-and-hull pour (`tests-gpu/box-hull-mesh.gpu.test.ts`, 2026-12-04).
+- **The bound.** `mesh.ms < 3 * box.ms + 0.5` is unchanged. It reads the GPU time where the device has timestamp
+  queries, else the wall clock.
+- **Every physical assertion is unchanged.** These are lost, deepest past the resting line, overflow and truncated.
+- **The printout.** Each room's line keeps its ms figure, the bound's. A third line prints both measures for both rooms.
+
+**Bounds** (lead, stated 2026-12-05 before any run):
+- **Alone,** the mesh ÷ box ratio is within 10% of today's alone figure, 1.10.
+- **Under deliberate load** (the whole `tests-gpu` suite, 3 times), the test passes 3 of 3, and the ratio stays within
+  25% of 1.10.
+- **The physics.** Holding two Worlds at once leaves each pour's asserted physical values bit-identical to today's:
+  lost, deepest and the counters, compared at full precision, with a hash of the body records at step 900 and after the
+  timed steps (a scratch print, not committed).
+- If any of these fails, stop and report.
+
+**Results:** pending the lead's word after the quiet slot.
+
 ## 2026-12-04 — The tet stress from the displacement gradient: a lone tet at rest moves 0 m under every position precision; forming P first had fixed only f32; one-step parity and three precision cells missed bounds pinned to slice 2's own figures (STE-3658, slice 3 item 1)
 
 Source: branch `ste-3658-tet-slice3` from `main` at `e4edc36`, merged with `main` at `487f6db`. M4 Max, Dawn/Metal
