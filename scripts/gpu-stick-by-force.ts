@@ -97,6 +97,34 @@
 //   settling from being placed, as the 12° slab was: Σ|d| per chunk falling at least 10× from the first chunk after
 //   600 to the last before 1,800, the turn a large part early (over 1° a chunk in the first), not a steady creep (a
 //   steady rate then a sudden stop would be a lock that ended).
+//
+// Added 2026-12-05 after trace's first run, before its second (the one rerun):
+//   Readout errors in the first run, corrected here (the first run's other figures stand):
+//     - Σθ, the sum of per-step turns 2 acos|q0·q1|, is f32 noise: about 0.04° a step for a still body (the step turns
+//       printed 0.000, 0.017, 0.023, 0.040, 0.047°), so 1.5-2.9° per 100 steps whatever the body did. Replaced by the
+//       net turn over each chunk (start to end), and its axis's angle from vertical (a turn about the normal is a yaw).
+//     - Σ|d| sums per-step moves, jitter included (998: 4.5-6.9 mm per 100 steps against 2.04 mm net over 600-1,200).
+//       The net move over each chunk is added beside it.
+//     - Step 1's start poses were read before the first upload (NaN): taken from the bodies' own poses now.
+//   Added readouts: per contact its tangential penalty (the larger of pen.y, pen.z) and |λ_t|; per window for 1166
+//   and 224 with the option, the fresh-key events by what changed against the same child's keys the step before (the
+//   triangle, bits 5-21; the feature, bits 0-4; both); a per-step listing of every loaded contact (child, triangle,
+//   feature, kept or why not, age, λ_n, |λ_t| / μ|λ_n|, the tangential penalty, |C0_t|) for 1166 over steps
+//   1,150-1,185 and for 224 over 2,240-2,260, with the child's keys the step before when a key is fresh.
+//   What the first run showed, which these predictions follow: 1166 keeps 91% of its load's anchors and is 98% stuck
+//   with 2% at the cone, yet moves; its heaviest point (child 0, about 250 N, 70% of the load) is 9 steps old at each
+//   of the five largest steps with |C0_t| 1.2 mm and |λ_t| 1% of μ|λ_n|. 224's late motion: one child-0 point at the
+//   cone, re-anchored each step, beside kept points with |C0_t| up to 5.5 mm at 13-18% of the cone.
+//   Predictions (the reference's β 1e4 ramps a friction penalty by 1e4 |C| an iteration, so a row slipping 0.1 mm a
+//   step stays soft, and λ_t, warm-started at αγ = 0.989, needs a slip every step to keep its size):
+//     1166: its heaviest point's key changes every 8-12 steps, the triangle alternating between two values (child and
+//       feature the same), and its anchors are re-taken at each change; between changes its tangential penalty stays
+//       under 1e3 and its |λ_t| under 5% of μ|λ_n| while |C0_t| grows by the body's move. That is (i) in a periodic
+//       form: a contact-identity problem on that terrain (the point sits where two triangles meet).
+//     224, late: the point at the cone has a tangential penalty at least 10× each kept point's: the tangential load
+//       goes to the stiffest point, which slides, while the soft kept points hold little: (iv).
+//     The five, over 600-1,800, the net move per 100 steps: settling, falling at least 10× from the first chunk after
+//       600 (or after a slide inside 600-1,200) to the last before 1,800, for at least 4 of 5.
 
 import { buildCompounds, COUNTS, groundHeight, groundHeights, KINDS, PILE, pileLayout, TERRAIN, worldOptions } from '../examples/compounds-scene.ts';
 import { B_POS, B_ROT, BODY_FLOATS, CONTACT_WORDS, K_LAM, K_PEN, K_RA, K_RB, M_GEO, MANIFOLD_WORDS, STICK_BIT } from '../src/avbd3d/gpu/layout.ts';
@@ -256,7 +284,7 @@ if (want('tables')) {
 
 // ---- trace (after the lead's ruling) --------------------------------------------------------------------------------------
 
-type Pt = { key: number; child: number; rA: V; rB: V; c0t: number; lam: V; stick: boolean };
+type Pt = { key: number; child: number; rA: V; rB: V; c0t: number; lam: V; pen: V; stick: boolean };
 type Mf = { a: number; b: number; n: V; mu: number; points: Pt[] };
 /** The last step's manifolds with every point's anchors, C0, λ and stick bit. */
 async function readFull(world: World): Promise<Mf[]> {
@@ -275,7 +303,7 @@ async function readFull(world: World): Promise<Mf[]> {
       points.push({
         key: (key & ~STICK_BIT) >>> 0, child: (key >>> 22) & 15, stick: (key & STICK_BIT) !== 0,
         rA: Array.from(cf.subarray(wd + K_RA, wd + K_RA + 3)), rB: Array.from(cf.subarray(wd + K_RB, wd + K_RB + 3)),
-        c0t: Math.hypot(cf[wd + K_PEN + 3], cf[wd + K_LAM + 3]), lam: Array.from(cf.subarray(wd + K_LAM, wd + K_LAM + 3)),
+        c0t: Math.hypot(cf[wd + K_PEN + 3], cf[wd + K_LAM + 3]), lam: Array.from(cf.subarray(wd + K_LAM, wd + K_LAM + 3)), pen: Array.from(cf.subarray(wd + K_PEN, wd + K_PEN + 3)),
       });
     }
     out.push({ a: mu[o], b: mu[o + 1], n: Array.from(mf.subarray(o + M_GEO, o + M_GEO + 3)), mu: mf[o + M_GEO + 3], points });
@@ -292,8 +320,8 @@ const turn = (q0: V, q1: V) => 2 * Math.acos(Math.min(1, Math.abs(q0[0] * q1[0] 
 const tangential = (v: V, n: V) => { const d = dot(v, n); return [v[0] - d * n[0], v[1] - d * n[1], v[2] - d * n[2]]; };
 
 /** One loaded point of a table against the terrain, with what the trace derives. */
-type Row = { key: number; child: number; w: number; ratio: number; stick: boolean; force: boolean; dflt: boolean; persisted: boolean; kept: boolean; why: 'kept' | 'fresh key' | 'bit clear' | 'other'; age: number; c0t: number; slope: number; prevAge: number };
-type StepRec = { d: number; th: number; rows: Row[]; prevKeys: number[] };
+type Row = { key: number; child: number; w: number; lt: number; penT: number; ratio: number; stick: boolean; force: boolean; dflt: boolean; persisted: boolean; kept: boolean; why: 'kept' | 'fresh key' | 'bit clear' | 'other'; age: number; c0t: number; slope: number; prevAge: number };
+type StepRec = { d: number; th: number; p: V; q: V; rows: Row[]; prevKeys: number[] };
 
 async function traceAlone(list: Pick[], on: boolean) {
   const w = await World.create({ device: gpu, ...worldOptions(pileLayout(COUNTS.start)), maxBodies: list.length + 1, ...option(on) });
@@ -310,6 +338,9 @@ async function traceAlone(list: Pick[], on: boolean) {
     const recs: StepRec[][] = list.map(() => []);
     const prev: Map<number, { rA: V; rB: V; stick: boolean; age: number }>[] = list.map(() => new Map());
     let poses = await w.solver.readBodies().then((b) => [...slots, T].map((i) => poseOf(b, i)));
+    // Before the first upload the records are not the bodies' yet: the tables' own poses (the terrain's from step 1)
+    let first = poses.some((x) => !x.p.every(Number.isFinite));
+    if (first) poses = [...bodies.map((b) => ({ p: Array.from(b.position), q: Array.from(b.rotation) })), poses[list.length]];
     const at = new Map<number, V[]>([[0, positions(bodies)]]);
     let checked = 0, agree = 0, c0worst = 0;
     for (let step = 1; step <= 2400; step++) {
@@ -318,6 +349,7 @@ async function traceAlone(list: Pick[], on: boolean) {
       if (step % WIN === 0) at.set(step, positions(bodies));
       const [b, ms] = await Promise.all([w.solver.readBodies(), readFull(w)]);
       const now = [...slots, T].map((i) => poseOf(b, i));
+      if (first) { poses[list.length] = now[list.length]; first = false; }
       const world = (pose: PoseT, r: V) => { const x = qrot(pose.q, r); return [x[0] + pose.p[0], x[1] + pose.p[1], x[2] + pose.p[2]]; };
       list.forEach((_, k) => {
         const rows: Row[] = [];
@@ -344,12 +376,12 @@ async function traceAlone(list: Pick[], on: boolean) {
             if (!on && ln > 0) { checked++; if (dflt === pt.stick) agree++; c0worst = Math.max(c0worst, Math.abs(len(tS) - pt.c0t)); }
             if (ln <= 0) continue;
             rows.push({
-              key: pt.key, child: pt.child, w: ln, ratio, stick: pt.stick, force: pt.lam[0] < 0 && lt < 0.99 * m.mu * ln, dflt,
+              key: pt.key, child: pt.child, w: ln, lt, penT: Math.max(pt.pen[1], pt.pen[2]), ratio, stick: pt.stick, force: pt.lam[0] < 0 && lt < 0.99 * m.mu * ln, dflt,
               persisted: !!old, kept, why: kept ? 'kept' : !old ? 'fresh key' : !old.stick ? 'bit clear' : 'other', age, c0t: pt.c0t, slope, prevAge: old?.age ?? -1,
             });
           }
         }
-        recs[k].push({ d: len(sub(now[k].p, poses[k].p)), th: turn(poses[k].q, now[k].q), rows, prevKeys: [...prev[k].keys()] });
+        recs[k].push({ d: len(sub(now[k].p, poses[k].p)), th: turn(poses[k].q, now[k].q), p: now[k].p, q: now[k].q, rows, prevKeys: [...prev[k].keys()] });
         prev[k] = next;
       });
       poses = now;
@@ -378,9 +410,19 @@ function shares(steps: StepRec[]) {
     maxSlope: Math.max(0, ...steps.flatMap((s) => { const t = s.rows.reduce((a, r) => a + r.w, 0); return s.rows.filter((r) => r.w > 0.01 * t).map((r) => r.slope); })),
   };
 }
-function chunkLine(steps: StepRec[], from: number) {
+/** The net turn from q0 to q1 (degrees) and its axis's angle from vertical (degrees). */
+function netTurn(q0: V, q1: V): [number, number] {
+  // q1 q0⁻¹
+  const [ax, ay, az, aw] = q1, [bx, by, bz, bw] = [-q0[0], -q0[1], -q0[2], q0[3]];
+  const r = [aw * bx + ax * bw + ay * bz - az * by, aw * by - ax * bz + ay * bw + az * bx, aw * bz + ax * by - ay * bx + az * bw, aw * bw - ax * bx - ay * by - az * bz];
+  const v = Math.hypot(r[0], r[1], r[2]);
+  return [(2 * Math.atan2(v, Math.abs(r[3])) * 180) / Math.PI, v > 0 ? (Math.acos(Math.min(1, Math.abs(r[1]) / v)) * 180) / Math.PI : NaN];
+}
+function chunkLine(steps: StepRec[], from: number, start: StepRec | undefined) {
   const s = shares(steps);
-  return `    ${from}-${from + steps.length}: Σ|d| ${mm(steps.reduce((a, x) => a + x.d, 0))} mm, Σθ ${f((steps.reduce((a, x) => a + x.th, 0) * 180) / Math.PI, 2)}°; cone ${pc(s.cone)}, stuck ${pc(s.stick)} (force rule ${pc(s.force)}, default rule ${pc(s.dflt)}), kept ${pc(s.kept)}, not kept: fresh key ${pc(s.fresh)}, bit clear ${pc(s.bitClear)}, other ${pc(s.other)}; kept ≥ 60 steps with |C0_t| ≥ 1 mm ${pc(s.stale)}, released after ≥ 60 ${pc(s.released)}; age ${f(s.age, 0)}; slope ${f(s.slope, 1)}° (largest ${f(s.maxSlope, 1)}°)`;
+  const p0 = start?.p ?? steps[0].p, q0 = start?.q ?? steps[0].q, last = steps[steps.length - 1];
+  const [nt, axis] = netTurn(q0, last.q);
+  return `    ${from}-${from + steps.length}: net ${mm(len(sub(last.p, p0)), 3)} mm, turn ${f(nt, 3)}° (axis ${f(axis, 0)}° from vertical), path Σ|d| ${mm(steps.reduce((a, x) => a + x.d, 0))} mm; cone ${pc(s.cone)}, stuck ${pc(s.stick)} (force rule ${pc(s.force)}, default rule ${pc(s.dflt)}), kept ${pc(s.kept)}, not kept: fresh key ${pc(s.fresh)}, bit clear ${pc(s.bitClear)}, other ${pc(s.other)}; kept ≥ 60 steps with |C0_t| ≥ 1 mm ${pc(s.stale)}, released after ≥ 60 ${pc(s.released)}; age ${f(s.age, 0)}; slope ${f(s.slope, 1)}° (largest ${f(s.maxSlope, 1)}°)`;
 }
 const hex = (x: number) => `0x${(x >>> 0).toString(16)}`;
 
@@ -397,7 +439,7 @@ if (want('trace')) {
     if (k === undefined) { console.log(`table ${id}: not picked`); continue; }
     for (const [name, run] of [['default', off], ['stickByForce', on]] as const) {
       console.log(`table ${id}, ${name}, per 100 steps:`);
-      for (let c = 0; c < 2400; c += 100) console.log(chunkLine(run.recs[k].slice(c, c + 100), c));
+      for (let c = 0; c < 2400; c += 100) console.log(chunkLine(run.recs[k].slice(c, c + 100), c, c > 0 ? run.recs[k][c - 1] : undefined));
     }
     if (id !== 1166 && id !== 224) continue;
     for (let w0 = 600; w0 < 2400; w0 += WIN) {
@@ -417,6 +459,18 @@ if (want('trace')) {
         const was = (r: Row) => { const near = x.prevKeys.filter((q) => ((q >>> 22) & 15) === r.child).map(hex); return near.length ? near.join(' ') : '-'; };
         console.log(`    step ${step}: |d| ${mm(x.d, 3)} mm, θ ${f((x.th * 180) / Math.PI, 3)}°; ${x.rows.map((r) => `[child ${r.child} key ${hex(r.key)} ${r.why}${r.why === 'kept' ? ` age ${r.age}` : r.prevAge >= 0 ? ` (was ${r.prevAge})` : ''} λn ${f(r.w, 1)} N ratio ${f(r.ratio, 3)} bit ${r.stick ? 1 : 0}/${r.dflt ? 1 : 0} |C0_t| ${mm(r.c0t, 3)} mm slope ${f(r.slope, 1)}°]`).join(' ')}${fresh.length ? `; the child's keys the step before: ${[...new Set(fresh.map((r) => `child ${r.child}: ${was(r)}`))].join('; ')}` : ''}`);
       }
+      // Fresh-key events by what changed against the same child's keys the step before
+      const changed = new Map<string, number>();
+      steps.forEach((x) => { for (const r of x.rows) if (r.why === 'fresh key') { const was = x.prevKeys.filter((q) => ((q >>> 22) & 15) === r.child); const what = !was.length ? 'the child had none' : was.some((q) => ((q >>> 5) & 0x1ffff) === ((r.key >>> 5) & 0x1ffff)) ? 'the feature' : was.some((q) => (q & 31) === (r.key & 31)) ? 'the triangle' : 'both'; changed.set(what, (changed.get(what) ?? 0) + 1); } });
+      console.log(`  fresh-key events ${[...changed].map(([w, c]) => `${w} ${c}`).join(', ') || 'none'}`);
+    }
+    // Per-step listing
+    const [a0, a1] = id === 1166 ? [1150, 1185] : [2240, 2260];
+    console.log(`table ${id}, stickByForce, every step ${a0}-${a1} (child/triangle/feature; λ_n N; ratio |λ_t|/μ|λ_n|; penalty_t; |C0_t| mm):`);
+    const fk = (q: number) => `${(q >>> 22) & 15}/${(q >>> 5) & 0x1ffff}/${q & 31}`;
+    for (let st = a0; st <= a1; st++) {
+      const x = on.recs[k][st - 1];
+      console.log(`    ${st}: |d| ${mm(x.d, 3)} mm; ${x.rows.map((r) => `[${fk(r.key)} ${r.why}${r.why === 'kept' ? ` ${r.age}` : ''} ${f(r.w, 0)} ${f(r.ratio, 3)} ${e(r.penT)} ${mm(r.c0t, 3)}]`).join(' ')}${x.rows.some((r) => r.why === 'fresh key') ? `; before: ${x.prevKeys.map(fk).join(' ')}` : ''}`);
     }
   }
 }
