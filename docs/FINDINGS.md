@@ -2,6 +2,69 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — CCD bullets: the begin's impulse misses the stopping step, the rebound is the impact's warm start, and dense bullets at 100-200 m/s can pass (STE-3732, causes only)
+
+Source: `main` at `0e94c60`, branch `ste-3732-ccd-bullet-events`. M4 Max, Dawn (`apple · metal-3`) only. Measured with
+`scripts/ccd-bullets.ts` and scratch variants of it. Nothing in the library changed; the fixes are proposals (below).
+
+**Scene.** A 10 cm box, a 5 cm sphere and a 10 cm hull cube, reporting contacts, are shot at 50, 100 and 200 m/s and
+density 1 and 1000 into a 2 cm fixed box wall and a static mesh wall. The World uses `ccd: true` and its gravity.
+
+**Expected before the runs:**
+- every shot that hits has exactly one begin;
+- the begin plus the pair's earlier speculative pushes make up m·v within 10%;
+- a dense box rebounds about 1.8 m/s at 50 m/s.
+
+**Hits and events.** All 31 shots that hit have exactly one begin, at the step after the stop. The other 5 shots
+passed the wall (below). Events are not lost; the impulse is short.
+
+**Cause 1: the begin's impulse is only its own step's.** The begin comes at the first step with a closed contact.
+Its impulse is that step's final Σ|λ|·dt. The speculative steps before it did part of the stopping, and none of that
+is reported.
+- Stopping push plus begin, of m·v (density 1, every shape, both walls):
+
+  | Speed | Begin | Before it | Sum |
+  |---|---|---|---|
+  | 50 m/s | 0.84-0.85 | 0.15-0.16 | 1.000 |
+  | 100 m/s | 0.67-0.68 | 0.32-0.33 | 1.000 |
+  | 200 m/s | 0 | 0.912-0.915 | 0.912-0.915 |
+
+- At 200 m/s the begin step does absorb the last 17 m/s, but its final λ is 0: the body ends just clear of the
+  margin, and the last dual update sets λ to 0. So 0.085 of m·v is in no final λ.
+
+**Cause 2: the rebound is the impact step's warm start.** The step that absorbs the impact ends with a normal λ of
+about m·v/dt. The next step warm-starts it at α·γ = 0.98 through contact reuse (`copyContacts`), since the stopped
+body has barely moved. With nothing left to stop, that force pushes the body back out.
+- Zeroing λ's warm start in both the narrowphase and `copyContacts` removed the rebound entirely (scratch edit,
+  reverted). A 1 kg box at 50 m/s went from 1.036 m/s to 0.000, gravity off.
+- Zeroing it in the narrowphase alone changed nothing: the reuse path carried it.
+- Not specific to CCD. Without CCD a 1 kg box hitting the wall at 1-4 m/s rebounds at 2.7-3.1% of its speed, and a
+  1 g box at 0.8-2.2%.
+  - At 4 m/s the rebound falls with iterations: 0.475 m/s at 1, 0.340 at 5, 0.126 at 10, 0.022 at 20.
+  - CCD makes 50-200 m/s impacts reachable, so the same few percent becomes 1.4-7.7 m/s.
+  - With gravity, dense bullets at 50 m/s rebound 1.37-1.82 m/s, and dense boxes and hulls at 100 m/s 7.55-7.75.
+
+**Cause 3 (new): dense bullets at 100-200 m/s can pass.** At density 1000 (1 kg boxes and hulls), 5 of 12 box and
+hull shots at 100-200 m/s passed: box and hull at 200 m/s into both walls, and the hull at 100 m/s into the box wall.
+No sphere passed.
+- In the stopping step the speculative contacts' constraint error is the whole overshoot (up to 3 m). The penalty
+  ramps by β|C|, and λ grows to 5.4 times m·v/dt.
+- The four points' λ differ by about 20% (−14.8 to −17.9 kN). The torque spins the box at about 100 rad/s, and it
+  slips past at 35 m/s.
+- At density 1 the same step converges evenly (−3 N at each point). A sphere has one point, so no torque.
+- More iterations do not fix it reliably. At 20, the 200 m/s shots hold but boxes at 120 and 150 m/s pass. At 40, the
+  hull at 100 m/s passes. One begin reported 274 N·s for an m·v of 120.
+
+**Proposed fixes** (none built):
+1. **Events, CCD only.** Add a pair's speculative pushes since its last closed step to its begin's impulse, kept per
+   pair in a pending set beside the event sets. The event contract would change under CCD only. Expected from the
+   sums above: 1.000 at 50 and 100 m/s, and 0.912-0.915 at 200.
+2. **Rebound, CCD only.** Mark a padded pair's closed contacts in the impact step, and warm-start them with λ 0 in the
+   next step. A general change instead (warm-start only the holding part of λ) would alter default behaviour.
+3. **Dense passes, CCD only.** Collapse a speculative (open) manifold to one point on the line through the body's
+   centre, as a sphere's is, so the stopping push makes no torque. The next step's closed contacts keep the full
+   manifold.
+
 ## 2026-12-04 — Continuous collision against moving fixed bodies: mesh, box and hull walls push a resting box at 40 and 100 m/s; no measurable cost when nothing fixed moves fast (STE-3734)
 
 Source: branch `ste-3734-ccd-moving-fixed` from `main` at `749b37a`, merged with `main` at `fabd74a`. M4 Max, Dawn
