@@ -720,7 +720,9 @@ export interface GpuSolverOptions {
    * `loadPenalty`, a warm-start penalty floor of s·|λ|/(|g| dt²) on hard joint and hinge rows;
    * `limitFloor` (2026-12-04, STE-3702), a warm-start floor of s·m/dt² on hinge limit rows, m the lighter end's mass;
    * `alignHinges` (2026-12-04, STE-3745), hinge off-axis rows that are 0 only with the axes aligned, so a
-   * flipped hinge is turned back (the reference's Solver.alignHinges). Absent
+   * flipped hinge is turned back (the reference's Solver.alignHinges); `boundedYield` (2026-12-04, STE-3753), a
+   * yielding fixed joint's angle lock as a bounded row, its force clamped to the yield with no stiffness while
+   * clamped, so a plastic joint with a large torque arm no longer gains energy (the reference's Solver.boundedYield). Absent
    * (or changing nothing), the solve modules are exactly the default's. Not with a custom solve
    * module. Measured on an M4 Max only (docs/FINDINGS.md, 2026-12-03, STE-3697).
    */

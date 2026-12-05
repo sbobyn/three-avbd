@@ -129,6 +129,18 @@ export class Solver implements SolverParams {
    */
   alignHinges = false;
   /**
+   * Bounded yield (STE-3753, 2026-12-04), not in the demo: false (the default) gives a plastic angle lock (a fixed
+   * joint with a finite `yield`) the primal force K·C + λ, though its dual caps |λ| at the yield, so in the primal a
+   * joint that is giving resists with more than its yield (kL² times any further turn on top), and its force unloads,
+   * then pushes the bodies on, once they sit behind the rest a yield moved: with a large torque arm a beam under a
+   * sustained overload gains energy and spins (docs/FINDINGS.md 2026-12-04 "A plastic joint gains energy when its
+   * torque arm is large"). true treats it as a bounded row, as a contact's friction is: its primal force is clamped
+   * to |F| ≤ yield and, while clamped, its stiffness is left out of the left-hand side (a joint that is giving pushes
+   * back with the yield and nothing more). Joints without a yield are untouched. The GPU solver takes it as
+   * GpuSolverOptions.joints.boundedYield. See docs/API.md "Joint tuning".
+   */
+  boundedYield = false;
+  /**
    * Exact spin (STE-3698, 2026-12-04), not in the demo: false (the default) reads each body's angular
    * velocity back as the demo does, 2·vec(q·q⁻⁻¹)/h, which is not the inverse of the step's
    * q + ωh = normalize(q + ½(ωh, 0)·q): a free spin reads back ω / √(1 + (ωh)²/4) and decays (×0.9258 of

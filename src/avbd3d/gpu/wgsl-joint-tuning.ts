@@ -30,6 +30,13 @@
 //   dual take them, with the step-start error c0, whenever the hinge is past 90° now or at the step start; otherwise
 //   the default lines run as they are, in their own branch, so a hinge within 90° steps bit for bit as without the
 //   option (200 capsule ragdolls: the default's numbers exactly). Same as ../ref Solver.alignHinges. Hinges only.
+// - `boundedYield` (2026-12-04, STE-3753): a plastic fixed joint's angle lock (a T_JOINT with a yield, layout.ts
+//   J_YIELD, c0Ang.w) is a bounded row, as a contact's friction is: in addJoint its force K·C + λ is clamped to
+//   |F| ≤ yield and, while clamped, its penalty is left out of the left-hand side. Without it the dual caps |λ| at the
+//   yield but the primal pushes with kL² times any further turn on top, and a lock with a large torque arm L unloads
+//   and pushes its bodies on: energy enters (docs/FINDINGS.md 2026-12-04 "A plastic joint gains energy when its
+//   torque arm is large"). A joint without a yield (c0Ang.w at BIG) or a soft lock takes the default branch. Same as
+//   ../ref Solver.boundedYield. Fixed joints only; every built-in solve module holds addJoint.
 
 /** Opt-in joint tuning of the built-in solve module (GpuSolverOptions.joints, WorldOptions.joints). */
 export interface JointTuning {
@@ -41,6 +48,8 @@ export interface JointTuning {
   limitFloor?: number;
   /** Hinge off-axis rows that are 0 only when the axes are aligned (default false). */
   alignHinges?: boolean;
+  /** A yielding fixed joint's angle lock as a bounded row: its force clamped to the yield, no stiffness while clamped (default false). */
+  boundedYield?: boolean;
 }
 
 /** Throws unless `t` is a JointTuning this solver takes (naming `what`); returns a frozen copy, or null when it changes nothing. */
@@ -68,7 +77,11 @@ export function checkJointTuning(t: JointTuning | undefined | null, what: string
     if (typeof t.alignHinges !== 'boolean') throw new Error(`${what}: joints.alignHinges must be a boolean, not ${String(t.alignHinges)}`);
     if (t.alignHinges) out.alignHinges = true;
   }
-  return out.alpha === undefined && out.loadPenalty === undefined && out.limitFloor === undefined && out.alignHinges === undefined ? null : Object.freeze(out);
+  if (t.boundedYield !== undefined) {
+    if (typeof t.boundedYield !== 'boolean') throw new Error(`${what}: joints.boundedYield must be a boolean, not ${String(t.boundedYield)}`);
+    if (t.boundedYield) out.boundedYield = true;
+  }
+  return out.alpha === undefined && out.loadPenalty === undefined && out.limitFloor === undefined && out.alignHinges === undefined && out.boundedYield === undefined ? null : Object.freeze(out);
 }
 
 /** An f32 literal of x (finite). */
@@ -215,6 +228,30 @@ ${rows}    }
 `, "addHingeRows' off-axis rows");
   }
   // limitFloor or alignHinges alone on a module without hinges changes nothing
+  if (t.boundedYield) {
+    header.push('const JOINT_BOUNDED_YIELD: bool = true;');
+    // addJoint's angle-lock rows (T_JOINT only: a hinge and a swing-twist row return before them)
+    s = rewrite(s,
+      '    let F = k.penAng.xyz * jointAngRows(k, a, b, alpha) + k.lamAng.xyz;\n' +
+      '    let s = sg * k.lamAng.w;\n' +
+      '    addRow(acc, vec3f(0.0), vec3f(s, 0.0, 0.0), k.penAng.x, F.x);\n' +
+      '    addRow(acc, vec3f(0.0), vec3f(0.0, s, 0.0), k.penAng.y, F.y);\n' +
+      '    addRow(acc, vec3f(0.0), vec3f(0.0, 0.0, s), k.penAng.z, F.z);\n',
+      '    var F = k.penAng.xyz * jointAngRows(k, a, b, alpha) + k.lamAng.xyz;\n' +
+      '    var pen = k.penAng.xyz;\n' +
+      '    // boundedYield: a rigid lock with a yield (c0Ang.w) pushes with no more than it, and no stiffness while it does\n' +
+      '    let yieldForce = k.c0Ang.w;\n' +
+      '    let force = length(F);\n' +
+      '    if (k.penAng.w >= HARD && yieldForce < BIG && force > yieldForce) {\n' +
+      '      F = F * (yieldForce / force);\n' +
+      '      pen = vec3f(0.0);\n' +
+      '    }\n' +
+      '    let s = sg * k.lamAng.w;\n' +
+      '    addRow(acc, vec3f(0.0), vec3f(s, 0.0, 0.0), pen.x, F.x);\n' +
+      '    addRow(acc, vec3f(0.0), vec3f(0.0, s, 0.0), pen.y, F.y);\n' +
+      '    addRow(acc, vec3f(0.0), vec3f(0.0, 0.0, s), pen.z, F.z);\n',
+      "addJoint's angle-lock rows");
+  }
   if (!header.length) return code;
   return `// Joint tuning (wgsl-joint-tuning.ts)\n${header.join('\n')}\n${s}`;
 }

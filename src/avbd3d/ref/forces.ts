@@ -284,10 +284,21 @@ export class Joint extends Force {
       mulv(F, K, C);
       addScaled3(F, F, this.lambdaAng, 1);
 
+      // Bounded yield (Solver.boundedYield, STE-3753): a plastic lock's force clamped to the yield, and, while
+      // clamped, no stiffness on the left-hand side (as a bounded row's force, a constant once at its bound)
+      let atYield = false;
+      if (this.solver.boundedYield && this.stiffnessAng === Infinity && this.yield < Infinity) {
+        const force2 = lengthSq(F);
+        if (force2 > this.yield * this.yield) {
+          scale3(F, F, this.yield / Math.sqrt(force2));
+          atYield = true;
+        }
+      }
+
       const s = (isA ? 1 : -1) * this.torqueArm;
       diagonal(jAng, s, s, s);
       transpose(jAngT, jAng);
-      addm(sys.lhsAng, mul(tmp, mul(tmp, jAngT, K), jAng));
+      if (!atYield) addm(sys.lhsAng, mul(tmp, mul(tmp, jAngT, K), jAng));
       addScaled3(sys.rhsAng, sys.rhsAng, mulv(r, jAngT, F), 1);
     }
   }
