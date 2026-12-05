@@ -38,6 +38,16 @@ const MARGIN = 0.01;
 const steps = (world: World, n: number) => {
   for (let k = 0; k < n; k++) world.step();
 };
+/**
+ * `n` steps, waiting for the GPU every 10: the World's counters readback (every 10 steps) then lands and contact
+ * storage grows as the pour needs it, instead of holding steps until the next read (STE-3746)
+ */
+const stepsWaiting = async (world: World, n: number) => {
+  for (let k = 1; k <= n; k++) {
+    world.step();
+    if (k % 10 === 0) await world.device.queue.onSubmittedWorkDone();
+  }
+};
 
 // --- The oracle (f64): a sphere against every triangle, by the rules of WORLD_COLLIDERS_DESIGN §1.3-§1.5 -----------
 
@@ -364,9 +374,12 @@ async function pour(device: GPUDevice, walls: 'mesh' | 'box') {
     const crossed = new Set<Body>();
     let crossing = 0;
     let worst = 0;
+    // Until 2026-12-04 these 100-step blocks never waited, so storage grew only at each read: the mesh room held 51 of
+    // its 1,100 steps and the box walls 347 (STE-3746), and "at 15 s" was up to 0.85 s and 5.8 s short of simulated
+    // time there. Now they wait every 10 steps
     const reads = 9;
     for (let k = 0; k < reads; k++) {
-      steps(world, 100);
+      await stepsWaiting(world, 100);
       await world.read();
       worst = 0;
       for (const b of balls) {
