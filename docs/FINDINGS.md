@@ -2,6 +2,97 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — Colour compaction with a re-hashed priority: a resting scene drops to about the colours colouring afresh finds (jointed drop 30 to 10, its steps 0.73 of the time); with 8 Jones-Plassmann rounds it never clashes more often than the default (STE-3748, opt-in `rotatingCompaction`)
+
+Source: `main` at `fcccd86` plus the `ste-3748-rotating-compaction` branch. M4 Max, Dawn only, with other sessions' GPU
+tests running throughout (2 to 42 processes at a scene's start or end): colour and pending counts are exact; times are
+paired and interleaved but indicative only, and no scene met the quiet bound, so there is no timing verdict.
+Not measured on the M1, M1 Pro or GTX 1080.
+
+**Why step-by-step colouring keeps more colours.** Each step starts from the last step's colours. `colorCompact` lets
+a body drop to its lowest free colour only when it beats every neighbour under a fixed hash priority. In a resting
+scene the graph is fixed, so the same bodies pass every step and the others keep the colours they had while the scene
+moved. On top of that, a body that finds no free colour below the cap in Jones-Plassmann takes the cap's last colour
+(pending); when the cap then grows, it stays there. The 34k jointed drop ends with 21 bodies at colour 29 and colours
+13 to 28 empty: 30 colours where colouring afresh finds 10.
+
+**Candidates** (all measured by `scripts/recolour-scenes.ts`, run 4 below):
+
+| Copy | What | Gain | Worst step | Same every run | Pins touched as a default |
+|---|---|---|---|---|---|
+| B | colour afresh (colour words to none, 32 rounds that step) | colours as found afresh | the recolour step 0.7 to 1.5 times A's | yes | needs a trigger (when to recolour); host writes |
+| C | host resets the top colour every 10 readbacks | partial (jointed 30 to 12, ragdolls 12 to 8–10, box piles 8 to 7 or 8) | small | depends on readback timing in a World | host writes |
+| D | `rotatingCompaction`: compaction's priority re-hashed by `params.step` | about B's, a few bodies a step, no extra pass | see (c) | yes | topology module text |
+
+D was built. The pending-neighbour rule (a body may also compact when its only stronger neighbours are pending) did
+not help (b) and is dropped; its diff is kept as a local patch outside the repository.
+
+**What the option is.** `makeTopologyWGSL`'s eighth argument adds `compactionBeats` (the priority hashed with the step)
+and uses it in `colorCompact` only; Jones-Plassmann's order and the pending test keep the fixed priority. With the
+option the host adaptation keeps at least 8 Jones-Plassmann rounds instead of 4. Absent or false, every module, write
+and dispatch is the default's, and the adaptation gives the default's cap and rounds after every readback
+(`tests/rotating-compaction.test.ts` pins the sequence from the code before the change). 2D is untouched.
+
+**Bounds** (stated before each run, amended by the lead before the runs they govern):
+(a) every round of every scene, colours in use D ≤ B + 1; (b) every scene, settle and windows together, steps with
+pending bodies D ≤ A and the largest pending count in a step D ≤ A's (hard); (c) D's worst step ≤ 1.10 × A's on a quiet
+GPU, and for the mixed scene 5 interleaved traces counting spikes over 3× the median; (d) brick ring 28k accepted as
+noise (D ÷ A median 1.005 over 10 rounds); (e) the sleep tests pass with the option forced on (24 of 24).
+
+**The rounds floor.** The first build (4 rounds kept) missed (b) on three scenes: ragdolls on cloth 14 steps (most 4)
+against 8 (most 3), jointed drop 21 against 2, box pile 32k 1 against 0. The pending steps came at a tight cap (in use
++ 3 to 5) with 4 rounds, after the adaptation shrank. Measured on those three, 1,500 settle steps plus 300, pending read
+every step (pending steps, most in a step; settled time ÷ A, paired):
+
+| Scene | A default | D, 4 rounds | cap ≥ in use + 6 | rounds ≥ 8 | both |
+|---|---|---|---|---|---|
+| box pile 32k | 0 | 0, 0.972 | 1 (most 1), 1.089 | 0, 0.996 | 0, 0.996 |
+| ragdolls on cloth 24k | 7 (most 3) | 11 (most 3), 0.966 | 9 (most 3), 0.988 | 1 (most 1), 0.951 | 0, 0.987 |
+| jointed drop 34k | 2 (most 37) | 11 (most 37), 0.785 | 12 (most 37), 0.889 | 1 (most 37), 0.773 | 1 (most 37), 0.795 |
+
+The jointed drop's 37 is step 1 colouring 34k bodies from none, in every build. Rounds ≥ 8 alone is the smallest change
+that meets (b); the cap floor alone misses it on all three and costs time. "Clearly under the default" for the
+jointed drop turned out to be 0.73 to 0.77 (run 4 and this run), against 0.95 to 1.05 for paired noise elsewhere.
+
+**Run 4** (the chosen setting; `scripts/recolour-scenes.ts`, 1,500 settle steps then 3 rounds of 100 interleaved steps;
+colours in use per round A / B / C / D; settled time ÷ A, median of the rounds):
+
+| Scene | Bodies | Colours (rounds 0, 1, 2) | Pending steps A / D (most) | B | C | D |
+|---|---|---|---|---|---|---|
+| box pile 10k | 10,001 | 8/6/7/6 ×3 | 0 / 0 | 0.961 | 0.926 | 1.008 |
+| box pile 32k | 32,001 | 8/6/8/7 ×3 | 0 / 0 | 0.957 | 1.022 | 0.993 |
+| ragdolls on cloth 24k | 23,617 | 12/8/8/7, 12/10/10/9, 12/9/9/7 | 8 (3) / 1 (1) | 0.884 | 0.951 | 0.920 |
+| jointed drop 34k | 34,097 | 30/10/12/9, 30/10/12/10, 30/10/12/9 | 2 (37) / 1 (37) | 0.748 | 0.752 | 0.730 |
+| brick ring 28k | 28,114 | 5/5/5/5 ×3 | 0 / 0 | 0.995 | 0.999 | 1.022 |
+| brick ring 110k | 110,442 | 7/6/7/6 ×3 | 0 / 0 | 0.991 | 1.001 | 0.992 |
+| mixed shapes 10k | 10,005 | 8/6/8/7 ×3 | 0 / 0 | 0.989 | 0.983 | 0.977 |
+| compounds pour 10k | 10,005 | 9/8/9/7 ×3 | 0 / 0 | 0.993 | 1.027 | 0.965 |
+
+(a) holds in every round (D ≤ B + 1; D below B in two scenes). (b) holds in every scene. (c): not quiet anywhere. Per-step
+traces (time, colours, cap, rounds, bodies that changed colour, pending) found no worst step on a cap or rounds change
+in either build on box pile 10k and brick ring 110k (lead: accepted). Box pile 32k's worst step in run 4 (D 205 ms
+against A 33) came with 42 other GPU processes and no colour, cap or pending change. Mixed shapes, 5 interleaved
+300-step traces after a 1,500-step settle (spikes over 3× the run's median, A / D): 0 / 1, 0 / 1, 2 / 1, 3 / 4, 2 / 2;
+runs with a spike A 3 of 5, D 5 of 5; spikes A 7, D 9. With the earlier trace, A 3 of 6 and D 6 of 6. None came with
+a colour, cap or rounds change or a pending body (D's rounds stayed 8 and its cap fixed); D's spikes in the two runs
+without an A spike were 3.3 and 3.4 times the median. Recorded as unexplained, with the counts.
+
+**GPU test.** `tests-gpu/rotating-compaction.gpu.test.ts`: `jointedDrop(3, 2, 16)` (1,157 bodies), 300 steps with the
+adaptation awaited every 10: 19 colours by default, 8 with the option, nothing pending at the end, never more pending at
+a readback than the default, and two runs with the option bit-identical in bodies and colour words.
+
+**Recommendation on a default.** Not yet. The option uses fewer colours than the default in seven of eight scenes
+(equal on brick ring 28k), never clashes more often, and costs a quarter less time on the jointed drop, but every
+timing here was taken on a shared GPU, the mixed scene's spike counts lean against it without a cause found, and the
+target hardware (M1, GTX 1080) is unmeasured. Measure those quiet and on the target first. A default change would
+re-record: the topology module text and its fingerprints in `tests/islands.test.ts`, `tests/break-torque.test.ts`,
+`tests/body-frame-inertia-variant.test.ts`, `tests/box-witness-variant.test.ts`, `tests/sensor-preparation.test.ts`,
+`tests/world-anchors.test.ts`; `tests-gpu/kinematic-mesh`, `overflow-rewind`, `update-guard` and `step-allocations`;
+the GPU metric envelopes; and the composition rewrites in `tests/sleeping-gpu-host.test.ts`. The cap−1 straggler on its
+own (the default's 21 bodies at colour 29) is a smaller, separate fix: with the option it does not occur.
+
+Limits: one machine, a shared GPU, seeded scenes. Gate below in the PR.
+
 ## 2026-12-04 — CCD movers count their own turn: a thin part turned into a surface under `minSpeed` is padded (STE-3746 step 1)
 
 Source: branch `ste-3746-ccd-mover-turn` from `main` at `c6978c8`. M4 Max, Dawn (`apple · metal-3`) only. Test: the
