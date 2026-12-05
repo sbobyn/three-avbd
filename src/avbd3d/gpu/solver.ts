@@ -62,7 +62,7 @@ import { type PositionPrecision, positionPrecisionWGSL } from './wgsl-position-p
 import { checkStability, type SolveStability, stabilityWGSL } from './wgsl-stability.ts';
 import { checkParticleMarginFraction, checkParticlePairMarginFraction } from './wgsl-particle-margin.ts';
 import { C_PCCD_REACH, PCCD_COUNTER_WORDS } from './wgsl-particle-ccd.ts';
-import { LARGE_FACTOR, largestSmall } from './radii.ts';
+import { fineLevel, largestSmall } from './radii.ts';
 import { estimateOverlaps } from './overlap-estimate.ts';
 import { IGNORE_SLOT, NoCollideTable } from './no-collide.ts';
 import { type FixedStoragePlan, hullVec4s as hullSize, StorageCapacityError } from './storage-budget.ts';
@@ -835,6 +835,20 @@ export interface GpuSolverOptions {
    */
   solidHeightfields?: boolean | 'columns';
   /**
+   * The rule picking the broadphase grid's fine level (./radii.ts fineLevel, docs/API.md "Grid levels"): bodies up to
+   * its largest radius are in small cells, the rest of the grid's in cells sized by the largest small body.
+   * 'largest' (the default): the fine level takes bodies up to LARGE_FACTOR × the moving bodies' largest small radius
+   * (radii.ts largestSmall: with more than MAX_LARGE larger movers, the largest left). 'median' (opt-in, STE-3757): up to
+   * LARGE_FACTOR × the median moving radius, so dozens of slabs among small pieces no longer put the pieces in
+   * slab-sized cells. Moving: bodies and particles with mass, asleep or not; particles count in the median, so many
+   * particles with a few rigid bodies put the particles alone in the fine level. Picked again whenever a body's radius
+   * or mass changes (added, removed, resized, fixed or freed), not when a joint breaks or a body sleeps. 'median' does
+   * nothing (the levels are the default's) when there is no useful split: when the largest radius up to that bound is
+   * not under half the largest in the coarse cells (a few small bodies among many large ones, or one size). It finds
+   * the same pairs as the default; only host-written params change, every module is the default's.
+   */
+  gridLevels?: 'largest' | 'median';
+  /**
    * Opt-in, absent by default (STE-3723, ./wgsl-particle-margin.ts, docs/API.md "Particle contact margin"): a contact
    * between a particle and a non-particle body takes min(params.contactMargin, fraction × the particle's radius) as
    * its margin, the overlap it rests at; every other pair keeps contactMargin. A number in (0, 1], compiled into the
@@ -1206,6 +1220,8 @@ export class GpuSolver3D {
   readonly hullVertexContacts: boolean;
   /** GpuSolverOptions.solidHeightfields. */
   readonly solidHeightfields: boolean | 'columns';
+  /** GpuSolverOptions.gridLevels. */
+  readonly gridLevels: 'largest' | 'median';
   /** GpuSolverOptions.particleMarginFraction (undefined: off). */
   readonly particleMarginFraction: number | undefined;
   /** GpuSolverOptions.particlePairMarginFraction (undefined: off). */
@@ -1542,6 +1558,8 @@ export class GpuSolver3D {
     this.hullVertexContacts = options.hullVertexContacts ?? (options.shaders?.contacts === undefined && HULL_VERTEX_CONTACTS);
     if (options.solidHeightfields !== undefined && typeof options.solidHeightfields !== 'boolean' && options.solidHeightfields !== 'columns') throw new Error("GpuSolver3D: solidHeightfields must be boolean or 'columns'");
     this.solidHeightfields = options.solidHeightfields ?? SOLID_HEIGHTFIELDS;
+    if (options.gridLevels !== undefined && options.gridLevels !== 'largest' && options.gridLevels !== 'median') throw new Error("GpuSolver3D: gridLevels must be 'largest' or 'median'");
+    this.gridLevels = options.gridLevels ?? 'largest';
     this.particleMarginFraction = checkParticleMarginFraction(options.particleMarginFraction, 'GpuSolver3D');
     if (this.particleMarginFraction !== undefined && options.shaders?.contacts !== undefined) throw new Error('GpuSolver3D: particleMarginFraction needs the built-in contact shaders');
     this.particlePairMarginFraction = checkParticlePairMarginFraction(options.particlePairMarginFraction, 'GpuSolver3D');
@@ -2313,12 +2331,10 @@ ${particleArgs}    ` }),
       // existing coarse level and large-body list, adding a fine level only for a useful
       // size separation. Cross-level pairs are always probed by the finer body.
       const moving = Float64Array.from(infos.slice(0, n).filter(b => b.dynamic), b => b.radius);
-      const target = moving.length ? Math.min(maxSmall, LARGE_FACTOR * largestSmall(moving)) : maxSmall;
-      let fine = 0;
-      for (let i = 0; i < n; i++) if (radii[i] <= target) fine = Math.max(fine, radii[i]);
+      const fine = fineLevel(radii, moving, maxSmall, this.gridLevels);
       this.fineCellSize = this.cellSize;
       this.fineRadius = threshold;
-      if (fine > 0 && fine * 2 < maxSmall) {
+      if (fine > 0) {
         let next = Infinity;
         for (let i = 0; i < n; i++) if (radii[i] > fine) next = Math.min(next, radii[i]);
         this.fineCellSize = Math.max(2 * fine * (1 + 1e-4), 1e-3) + pad;

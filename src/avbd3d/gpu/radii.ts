@@ -53,3 +53,17 @@ export function largestSmall(radii: Float64Array): number {
   if (n > MAX_LARGE) maxSmall = Math.max(maxSmall, select(radii, n - MAX_LARGE - 1));
   return maxSmall;
 }
+
+/**
+ * The fine grid level's largest radius (GpuSolver3D.uploadStatics), or 0 for none: the largest radius at most a
+ * target, kept only when twice it is below `maxSmall` (a useful split). The target is at most `maxSmall`, and
+ * LARGE_FACTOR × a moving radius: by rule 'largest' (the default) the largest small one (largestSmall, so with more
+ * than MAX_LARGE larger movers the largest left), by 'median' (GpuSolverOptions.gridLevels, STE-3757) the median.
+ * `moving` holds the radii of the bodies with mass. Reorders `radii` and `moving`.
+ */
+export function fineLevel(radii: Float64Array, moving: Float64Array, maxSmall: number, rule: 'largest' | 'median' = 'largest'): number {
+  const target = moving.length ? Math.min(maxSmall, LARGE_FACTOR * (rule === 'median' ? select(moving, moving.length >> 1) : largestSmall(moving))) : maxSmall;
+  let fine = 0;
+  for (let i = 0; i < radii.length; i++) if (radii[i] <= target) fine = Math.max(fine, radii[i]);
+  return fine > 0 && fine * 2 < maxSmall ? fine : 0;
+}

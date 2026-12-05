@@ -13,9 +13,10 @@
 //               10 steps on the same live state
 //   bodies      pile500, pile, pile8000 at 7 iterations, bodyCapacity 16384
 //   options     the collapse at 7 iterations: default, directPrimal, directPrimal + directDual (and a readback every step)
-//   grid        7 iterations: the default broadphase levels against a fine level from the median moving radius, set
-//               from outside the solver (fineFromMedian: a measurement, not a proposed implementation); the pair,
-//               manifold and contact counts of both compared step by step, then timed
+//   grid        7 iterations, every scene (pile500, pile, pile8000, collapse): the default broadphase levels against
+//               GpuSolverOptions.gridLevels 'median' (STE-3757; until 2026-12-05 the same rule set from outside the
+//               solver, fineFromMedian, #321); the pair, manifold and contact counts of both compared step by step,
+//               then timed (./grid-levels.ts compares the bodies bit for bit)
 //   kernels     7 iterations, each dispatch timed in a pass of its own (./dispatch-timer.ts: an upper bound per kernel)
 // Each solver prints: dispatches (indirect, empty), compute passes, clears and copies of one step
 // (src/avbd3d/dispatch-count.ts) and the workgroups of the dispatches sized by body capacity; ms a step pipelined (the
@@ -33,7 +34,6 @@ import { readFileSync } from 'node:fs';
 import { loadavg } from 'node:os';
 import { boxPile } from '../src/avbd3d/bench-scenes.ts';
 import { dispatchCounter, type DispatchCount } from '../src/avbd3d/dispatch-count.ts';
-import { LARGE_FACTOR } from '../src/avbd3d/gpu/radii.ts';
 import { GpuSolver3D, type GpuSolverOptions, PHASES, type StepProfile } from '../src/avbd3d/gpu/solver.ts';
 import { Solver } from '../src/avbd3d/ref/solver.ts';
 import { toReference3D } from '../src/scene/reference3d.ts';
@@ -87,38 +87,13 @@ function build(scene: string): Solver {
 
 interface Made { solver: GpuSolver3D; overflowReads: number }
 
-/**
- * Measurement only (the `grid` part), from outside the solver: after its first step (uploadStatics has run), give the
- * broadphase's fine level the bodies up to LARGE_FACTOR × the median moving radius, instead of the largest radius not
- * among the 64 largest (src/avbd3d/gpu/radii.ts largestSmall), with uploadStatics' own formulas for the level's cell,
- * its radius bound and whether a dynamic body sits in the coarse level. The GPU reads all three from the params each
- * step (wgsl-collision.ts levelOf, cellAt, findFixedLarge); nothing recomputes them while no radius changes.
- */
-function fineFromMedian(solver: GpuSolver3D): string {
-  const s = solver as unknown as { bodies: { radius: number; dynamic: boolean }[]; bodyCount: number; cellSize: number; fineCellSize: number; fineRadius: number; maxSmallRadius: number; coarseDynamic: boolean };
-  const bodies = s.bodies.slice(0, s.bodyCount);
-  const moving = bodies.filter((b) => b.dynamic).map((b) => b.radius).sort((a, b) => a - b);
-  const target = LARGE_FACTOR * moving[moving.length >> 1];
-  let fine = 0;
-  for (const b of bodies) if (b.radius <= target) fine = Math.max(fine, b.radius);
-  let next = Infinity;
-  for (const b of bodies) if (b.radius > fine) next = Math.min(next, b.radius);
-  const was = `cells ${s.fineCellSize.toFixed(3)} / ${s.cellSize.toFixed(3)} m, fine radius ≤ ${s.fineRadius.toFixed(3)}`;
-  if (!(fine > 0 && fine * 2 < s.cellSize / 2)) return `${was} (kept: no useful split)`;
-  s.fineCellSize = Math.max(2 * fine * (1 + 1e-4), 1e-3);
-  s.fineRadius = (fine + next) / 2;
-  s.coarseDynamic = s.fineCellSize < s.cellSize && bodies.some((b) => b.dynamic && b.radius > s.fineRadius && b.radius <= s.maxSmallRadius);
-  return `${was} → cells ${s.fineCellSize.toFixed(3)} / ${s.cellSize.toFixed(3)} m, fine radius ≤ ${s.fineRadius.toFixed(3)} (${bodies.filter((b) => b.radius <= s.fineRadius).length} bodies fine), coarse dynamic ${s.coarseDynamic}`;
-}
-
-async function make(scene: string, bodyCapacity: number, iterations: number, options: GpuSolverOptions = {}, fine = false): Promise<Made & { grid?: string }> {
+async function make(scene: string, bodyCapacity: number, iterations: number, options: GpuSolverOptions = {}): Promise<Made> {
   const ref = build(scene);
   const solver = new GpuSolver3D(gpu, ref, { bodyCapacity: Math.max(bodyCapacity, ref.bodies.length), spatialSort: false, ...options });
   Object.assign(solver.params, { dt: 1 / 60, iterations });
-  const made: Made & { grid?: string } = { solver, overflowReads: 0 };
+  const made: Made = { solver, overflowReads: 0 };
   for (let k = 1; k <= 60; k++) {
     solver.step();
-    if (k === 1 && fine) made.grid = fineFromMedian(solver);
     if (k % 10 === 0) await readAndAdapt(made, false);
   }
   return made;
@@ -283,11 +258,18 @@ if (parts.includes('options') && collapseSpec) {
   await group('== options a user can set today: the collapse at 7 iterations, bodyCapacity 16384', ([['default', {}], ['directPrimal', { directPrimal: true }], ['directPrimal + directDual', { directPrimal: true, directDual: true }]] as const).map(([label, options]) => ({ label, make: () => make('collapse', 16384, 7, options) })), true);
 }
 
+/** The broadphase levels uploadStatics picked: cells fine / coarse, the fine level's radius bound and how many are in it. */
+function levels(solver: GpuSolver3D): string {
+  const s = solver as unknown as { bodies: { radius: number }[]; bodyCount: number; cellSize: number; fineCellSize: number; fineRadius: number; coarseDynamic: boolean };
+  const fine = s.bodies.slice(0, s.bodyCount).filter((b) => b.radius <= s.fineRadius).length;
+  return `cells ${s.fineCellSize.toFixed(3)} / ${s.cellSize.toFixed(3)} m, fine radius ≤ ${s.fineRadius.toFixed(3)} (${fine} bodies), coarse dynamic ${s.coarseDynamic}`;
+}
+
 if (parts.includes('grid')) {
-  for (const scene of scenes) {
+  for (const scene of ['pile500', 'pile', 'pile8000', ...(collapseSpec ? ['collapse'] : [])]) {
     // The same pairs, manifolds and contacts are expected: step both from the same start and compare the counts
-    const a = await make(scene, 16384, 7), b = await make(scene, 16384, 7, {}, true);
-    console.log(`\n== grid: ${scene}, 7 iterations, bodyCapacity 16384: the default levels against a fine level from the median moving radius (measurement only)\n${b.grid}`);
+    const a = await make(scene, 16384, 7), b = await make(scene, 16384, 7, { gridLevels: 'median' });
+    console.log(`\n== grid: ${scene}, 7 iterations, bodyCapacity 16384: the default levels against gridLevels 'median'\n  default: ${levels(a.solver)}\n  median:  ${levels(b.solver)}`);
     let same = 0, differ = 0;
     const shown: string[] = [];
     for (let k = 0; k < 30; k++) {
@@ -298,10 +280,10 @@ if (parts.includes('grid')) {
       else differ++;
       if (k % 10 === 9) shown.push(`step ${k + 61}: pairs ${ca.pairs} / ${cb.pairs}, manifolds ${ca.manifolds} / ${cb.manifolds}, contacts ${ca.contacts} / ${cb.contacts}`);
     }
-    console.log(`  counts over 30 steps (default / median fine level): equal in ${same}, different in ${differ}; ${shown.join('; ')}`);
+    console.log(`  counts over 30 steps (default / median): equal in ${same}, different in ${differ}; ${shown.join('; ')}`);
     a.solver.destroy();
     b.solver.destroy();
-    await group(`== grid timing: ${scene}`, [{ label: 'default levels', make: () => make(scene, 16384, 7) }, { label: 'median fine level', make: () => make(scene, 16384, 7, {}, true) }]);
+    await group(`== grid timing: ${scene}`, [{ label: 'default levels', make: () => make(scene, 16384, 7) }, { label: "gridLevels 'median'", make: () => make(scene, 16384, 7, { gridLevels: 'median' }) }]);
   }
 }
 
