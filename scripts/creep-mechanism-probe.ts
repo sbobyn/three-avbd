@@ -102,6 +102,9 @@
 //   support through round parts, against at most 30% of the still ones. (ii) carried: the moving tables' main supporter
 //   is itself a mover (> 10 mm) for at least 70% of them, through box parts (rolling share under 20%). (iii) neither:
 //   the moving tables stand on the terrain alone. (i) and (ii) can both hold. My guess: (i).
+//   Added 2026-12-05 after the first run, which found no table moving more than 10 mm where #362's drift found 155 in
+//   the same window: the movers by kind (> 1 mm, > 10 mm), and the same pour again reading every 10 steps (`await
+//   World.read()`, as #362's drift did) besides the default (no read but at steps 1,800 and 2,400). No prediction.
 //
 // ref (stated before the run): the CPU reference (src/avbd3d/ref) has capsules and compounds but no heightfield or mesh,
 //   and no contact reuse (each step's manifold is collided afresh; anchors kept only while stuck and not rolling,
@@ -451,7 +454,7 @@ if (want('hold17')) {
 
 // ---- pile ---------------------------------------------------------------------------------------------------------------
 
-if (want('pile')) {
+for (const every of want('pile') ? [0, 10] : []) {
   const T = 1800, END = 2400;
   const w = await World.create({ device: gpu, ...worldOptions(pileLayout(COUNTS.start)) });
   const built = buildCompounds(w, COUNTS.start, groundHeights());
@@ -463,6 +466,7 @@ if (want('pile')) {
     let at: Float32Array | null = null;
     for (let step = 1; step <= END; step++) {
       w.step();
+      if (every && step % every === 0 && step !== T) await w.read();
       if (step === T) {
         ms = await readManifolds(w, (a, b) => indexOf.has(a) || indexOf.has(b));
         await w.read();
@@ -485,7 +489,11 @@ if (want('pile')) {
       if (!indexOf.has(other)) s.terrain += weight;
       s.by.set(other, (s.by.get(other) ?? 0) + weight);
     }
-    console.log(`pile, the pour of ${pile.length}, contacts at step ${T}, moves ${T}-${END}:`);
+    console.log(`pile, the pour of ${pile.length}, ${every ? `read every ${every} steps` : 'read at steps 1,800 and 2,400 only'}, contacts at step ${T}, moves ${T}-${END}:`);
+    for (const kind of [...new Set(kinds)]) {
+      const own = pile.map((_, i) => i).filter((i) => kinds[i] === kind);
+      console.log(`  ${kind}: ${own.length}; > 1 mm ${own.filter((i) => move[i] > 1).length}, > 10 mm ${own.filter((i) => move[i] > 10).length}, median ${f(median(own.map((i) => move[i])), 3)} mm`);
+    }
     for (const [label, pick] of [['moving tables (> 10 mm)', (x: number) => x > 10], ['still tables (< 1 mm)', (x: number) => x < 1]] as const) {
       const tables = pile.map((_, i) => i).filter((i) => kinds[i] === 'table' && pick(move[i]));
       const rows = tables.map((i) => {
