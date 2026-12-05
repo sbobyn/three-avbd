@@ -66,6 +66,8 @@
 //            most 1e-5 m above the reference plane, PLANE_EPSILON / POLY_PLANE_EPSILON; contactMargin enters C0 only;
 //            'columns' adds only vertices behind the plane); the −2 mm control and the near corners get a contact,
 //            C0 about margin − depth (+0.008 and +0.005).
+//            (Right, every ground and h. The first run read the bar's top corners as the far ones, a selection bug in
+//            this part, fixed before the second run with the same definitions.)
 //   node --experimental-transform-types --no-warnings scripts/spin-probe.ts margin
 //   node --experimental-transform-types --no-warnings scripts/spin-probe.ts trace 10000 10002 on 2208 43
 //   node --experimental-transform-types --no-warnings scripts/spin-probe.ts trace 2000 2002 off 1550 56 40
