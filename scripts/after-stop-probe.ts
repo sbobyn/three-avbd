@@ -2,7 +2,7 @@
 // entries of #351, #354, #355). Measurement only: no solver change, every run is the default solver. Headless Dawn on
 // the M4 Max only; poses, velocities and contact records, no timings.
 //
-//   node --experimental-transform-types --no-warnings scripts/after-stop-probe.ts [drift] [depth] [settle] [gap] [heavy] [pile]
+//   node --experimental-transform-types --no-warnings scripts/after-stop-probe.ts [drift] [depth] [settle] [gap] [heavy] [lam] [pile]
 //
 // Each part's candidate mechanisms and what each predicts for its readout were written in this header before that part
 // first ran (the commit that adds a part precedes its run); results and misses are in docs/FINDINGS.md 2026-12-05
@@ -88,6 +88,53 @@
 //       one end) turns that sinking into motion along +x: predicts the move along +x accumulating as 1 − 0.99^k
 //       (about 26% by +30, 70% by +120, 95% by +300), with stick bits set and ratios inside the cone.
 //   My guess: rock. The CPU reference: the same, if the GPU follows its rules (upstream).
+//
+// lam (item 2, added 2026-12-05 after heavy's run: in every scene the L reversed after its stop, to -2.70 mm at +3
+//   (World) and -3.34 mm at +4 (CPU reference), rebounded and settled, with no stick bit on its 4 contacts until +15
+//   (density 500) and no turn in World; at density 1 its stick bits were set at the cone before the stop and it went
+//   back 8.66 mm, then held): the CPU reference box-floor L at density 500 (deterministic; it reverses as World does),
+//   per step from 2 before the stop to 12 after it: the velocity along +x, the net force along +x from the velocity
+//   change (m·Δv/dt), the contact force on the L along +x from each row's λ after the step (all rows, and the friction
+//   rows alone), the sum of the friction rows' penalties Σk_t (mean of the two tangent rows per contact) and Σk_t·dt²/m.
+//   Candidates (stated before this run):
+//     carried force (my guess): the friction rows' penalties are small (the ramp, Eq. 16, runs only inside the cone;
+//       the rows slid at the cone through the push), so each row acts as its warm-started λ_t, which changes by about
+//       k_t·C per iteration: a near-constant force at the cone pointing -x carried through the stop. Predicts
+//       Σk_t·dt²/m < 0.05 at the stop; the friction force on the L along +x negative at +0 and +1 while the velocity at
+//       +1 is negative (friction pushing along the motion); m·Δv/dt within 15% of the contact force at +0 to +3; and an
+//       oscillation of λ as an integrator of the slip, ω ≈ √(10·Σk_t/m) (10 iterations), so a half period π/(ω·dt)
+//       steps within a factor 2 of the heavy run's 5 (backward peak at +1, forward peak at +6), with Σk_t averaged
+//       over +0 to +5.
+//     stiff spring: the rows are stiff (Σk_t·dt²/m ≥ 1) and the reversal is their overshoot: predicts the friction
+//       force following -k_t·C, changing sign with the velocity within a step.
+//     stale anchors: ruled out for density 500 by heavy (no stick bit, so no kept anchors, through +15).
+//
+// pile (item 3): settled piles keep a rising count of contacts at the friction limit with the stick bit set
+//   (scripts/release-sliding-anchors-geometry.ts `count`, default arm: the compounds page's pour of 2,000, 37,753 over
+//   600 steps, peak 103 at step 536, still rising at 600). Predicate as `count`: stick bit set, λ_t not zero,
+//   |λ_t| ≥ SLIDING_CONE_FRACTION·μ|λ_n|, μ 0.6. Scenes: P, that pour, default options, 600 steps; Q, 27 cubes of
+//   0.3 m (density 1, μ 0.6) dropped from a seeded 3 × 3 × 3 grid (0.55 m pitch, random rotations) onto a fixed box
+//   floor (μ 0.6), 600 steps, in World and in the CPU reference (z up, the same poses turned +90° about x).
+//   Readout: the count per step (total, peak, every 50 steps) and, over the counted contacts, the share
+//     clamped in the last dual: the GPU's ratio ≥ 1 - 1e-5 (the clamp leaves it at 1 in f32), against inside the cone
+//       (0.999 ≤ ratio < 1 - 1e-5), where the dual wrote the bit itself;
+//     carried: the same contact (pair and feature) had its stick bit set after the previous step;
+//     slipping: the contact point's relative tangential velocity after the step × dt above STICK_THRESH (1e-5 m);
+//     light: |λ_n| below 1% of that step's median |λ_n| over all contacts;
+//   the contacts entering and leaving the counted set per step; and on the CPU, from each dual iteration, where the
+//   bit came from: never written in the step (clamped in every iteration: carried in from the step's start), written
+//   in an earlier iteration and clamped in the last, or written by the last (inside the cone).
+//   Candidates (stated before the run):
+//     stale bit (my guess): the dual writes the stick bit only inside the cone (ref manifold.ts updateDual; GPU
+//       wgsl-solve.ts dualManifold), so at the cone it keeps its last value, and a contact that stuck once and then
+//       slides at the cone keeps its bit and its old anchors. Predicts over 80% of counted contacts clamped in the last
+//       dual, over half carried and slipping, and on the CPU most never written in the step; the count rises while
+//       entries outnumber exits.
+//     light contacts: the counted contacts are mostly near-zero normal force, where any λ_t reaches the cone:
+//       predicts over half light.
+//     creep inside the cone: predicts over half inside the cone in the last dual and not slipping.
+//   Expected: P reproduces 37,753 within 5% (else the harness is not the recorded one: say so); the reference counts
+//   the same kind in Q as World (the rule is upstream's), the two Q totals within a factor 3.
 
 import type { GpuContact } from '../src/avbd3d/gpu/solver.ts';
 import { BODY_FLOATS, B_POS, B_VEL } from '../src/avbd3d/gpu/layout.ts';
@@ -399,7 +446,7 @@ async function heavyWorld(floor: 'heightfield' | 'box floor', density: number) {
 }
 
 /** The same L in the CPU reference, z up, on a [100, 100, 1] box floor (top at z 0.5): World's pose turned +90° about x. */
-async function heavyRef(shape: Awaited<ReturnType<typeof heavyWorld>>['shape']) {
+async function heavyRef(shape: Awaited<ReturnType<typeof heavyWorld>>['shape'], each?: (L: Rigid, ms: Manifold[]) => void) {
   const { Compound } = await import('../src/avbd3d/ref/compound.ts');
   const s = refSolver();
   new Rigid(s, [100, 100, 1], 0, MU, [0, 0, 0]);
@@ -413,6 +460,7 @@ async function heavyRef(shape: Awaited<ReturnType<typeof heavyWorld>>['shape']) 
   for (let k = 1; k <= 400 && !(stop && k > stop + 300); k++) {
     s.step();
     const ms = s.forces.filter((f): f is Manifold => f instanceof Manifold && (f.bodyA === L || f.bodyB === L));
+    each?.(L, ms);
     run.push({ p: [...L.positionLin], v: [...L.velocityLin], w: [...L.velocityAng], q: [...L.positionAng], contacts: ms.flatMap((m) => m.contacts.map((c) => ({ stick: c.stick, ratio: Math.hypot(c.lambda[1], c.lambda[2]) / (MU_L * Math.abs(c.lambda[0]) || 1), n: c.lambda[0] }))) });
     if (!stop && L.velocityLin[0] <= 0) stop = k;
   }
@@ -428,6 +476,214 @@ if (want('heavy')) {
       showL(`heavy, CPU reference box floor, L density ${density}`, c.run, c.stop, [1, 0, 0]);
     }
   }
+}
+
+// ---- lam (item 2, after heavy's run) ----------------------------------------------------------------------------------
+
+if (want('lam')) {
+  const { shape } = await heavyWorld('box floor', 500);
+  type LamRow = { vx: number; fAll: number; fT: number; kT: number; clear: number; ratios: number[] };
+  const rows: LamRow[] = [];
+  let m = 0;
+  const { stop } = await heavyRef(shape, (L, ms) => {
+    m = L.mass;
+    let fAll = 0, fT = 0, kT = 0, clear = 0;
+    const ratios: number[] = [];
+    for (const f of ms) {
+      const sign = f.bodyA === L ? 1 : -1, b = f.basis;
+      for (const c of f.contacts) {
+        fAll += sign * (c.lambda[0] * b[0] + c.lambda[1] * b[3] + c.lambda[2] * b[6]);
+        fT += sign * (c.lambda[1] * b[3] + c.lambda[2] * b[6]);
+        kT += (c.penalty[1] + c.penalty[2]) / 2;
+        if (!c.stick) clear++;
+        ratios.push(Math.hypot(c.lambda[1], c.lambda[2]) / (f.friction * Math.abs(c.lambda[0]) || 1));
+      }
+    }
+    rows.push({ vx: L.velocityLin[0], fAll, fT, kT, clear, ratios });
+  });
+  const dt = 1 / 60;
+  console.log(`lam, CPU reference box floor, L density 500: mass ${m.toFixed(3)} kg, m/dt² ${(m / dt / dt).toFixed(0)} N/m, μ m g ${(MU_L * m * G).toFixed(2)} N; stop at step ${stop} of the push`);
+  for (let k = stop - 2; k <= stop + 12; k++) {
+    const r = rows[k - 1], prev = rows[k - 2];
+    console.log(`  ${k - stop >= 0 ? '+' : ''}${k - stop}: v ${(r.vx * 1000).toFixed(2)} mm/s, m·Δv/dt ${((m * (r.vx - prev.vx)) / dt).toFixed(3)} N, contact force along +x ${r.fAll.toFixed(3)} N (friction rows ${r.fT.toFixed(3)} N), Σk_t ${r.kT.toFixed(2)} N/m, Σk_t·dt²/m ${((r.kT * dt * dt) / m).toExponential(2)}, ${r.clear} without stick, ratios ${r.ratios.map((x) => x.toFixed(2)).join(' ')}`);
+  }
+  const kMean = rows.slice(stop - 1, stop + 5).reduce((a, r) => a + r.kT, 0) / 6;
+  console.log(`  mean Σk_t over +0..+5 ${kMean.toFixed(2)} N/m: integrator half period π/(ω·dt) = ${(Math.PI / (Math.sqrt((10 * kMean) / m) * dt)).toFixed(1)} steps (heavy run: 5)`);
+}
+
+// ---- pile (item 3) ----------------------------------------------------------------------------------------------------
+
+const MU_P = 0.6;
+const CONE = 0.999; // SLIDING_CONE_FRACTION
+/** Rotate v by the unit quaternion q ([x, y, z, w]). */
+function rotq(q: ArrayLike<number>, v: ArrayLike<number>): V {
+  const [x, y, z, w] = [q[0], q[1], q[2], q[3]], tx = 2 * (y * v[2] - z * v[1]), ty = 2 * (z * v[0] - x * v[2]), tz = 2 * (x * v[1] - y * v[0]);
+  return [v[0] + w * tx + (y * tz - z * ty), v[1] + w * ty + (z * tx - x * tz), v[2] + w * tz + (x * ty - y * tx)];
+}
+const cross = (a: V, b: V) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const median = (xs: number[]) => { const s = [...xs].sort((a, b) => a - b); return s.length ? s[s.length >> 1] : 0; };
+
+/** One counted contact's classification. */
+type Counted = { clamped: boolean; carried: boolean; slipping: boolean; light: boolean; origin?: 'never written' | 'earlier iteration' | 'last iteration' };
+class PileTally {
+  total = 0; peak = 0; peakStep = 0; by: number[] = []; entries = 0; exits = 0;
+  clamped = 0; carried = 0; slipping = 0; light = 0; origin = { 'never written': 0, 'earlier iteration': 0, 'last iteration': 0 };
+  private last = new Set<string>();
+  add(step: number, counted: Map<string, Counted>) {
+    const n = counted.size;
+    this.total += n;
+    if (n > this.peak) { this.peak = n; this.peakStep = step; }
+    if (step % 50 === 0) this.by.push(n);
+    for (const k of counted.keys()) if (!this.last.has(k)) this.entries++;
+    for (const k of this.last) if (!counted.has(k)) this.exits++;
+    this.last = new Set(counted.keys());
+    for (const c of counted.values()) {
+      if (c.clamped) this.clamped++;
+      if (c.carried) this.carried++;
+      if (c.slipping) this.slipping++;
+      if (c.light) this.light++;
+      if (c.origin) this.origin[c.origin]++;
+    }
+  }
+  show(name: string, cpu: boolean) {
+    const pc = (x: number) => `${this.total ? ((100 * x) / this.total).toFixed(1) : '-'}%`;
+    console.log(`${name}: counted ${this.total} over 600 steps, peak ${this.peak} at step ${this.peakStep}; at steps 50, 100, ..., 600: ${this.by.join(', ')}`);
+    console.log(`  of the counted: clamped in the last dual ${pc(this.clamped)}, carried ${pc(this.carried)}, slipping ${pc(this.slipping)}, light ${pc(this.light)}; entries ${this.entries}, exits ${this.exits}`);
+    if (cpu) console.log(`  the bit: never written in the step ${pc(this.origin['never written'])}, written in an earlier iteration and clamped in the last ${pc(this.origin['earlier iteration'])}, written by the last ${pc(this.origin['last iteration'])}`);
+  }
+}
+
+/** Classify a World's contacts after a step (the World read first). */
+async function pileStepGpu(w: World, bySlot: Map<number, Body>, prevStick: Set<string>): Promise<{ counted: Map<string, Counted>; stuck: Set<string> }> {
+  const cs = await w.solver.readContactList();
+  const med = median(cs.map((c) => Math.abs(c.lam[0])));
+  const counted = new Map<string, Counted>(), stuck = new Set<string>();
+  const dt = w.dt;
+  const pointVel = (slot: number, r: number[]) => {
+    const b = bySlot.get(slot);
+    if (!b || b.fixed) return [0, 0, 0];
+    const arm = rotq(b.rotation, r), om = [...b.angularVelocity], v = [...b.velocity], wx = cross(om, arm);
+    return [v[0] + wx[0], v[1] + wx[1], v[2] + wx[2]];
+  };
+  for (const c of cs) {
+    const key = `${c.a}:${c.b}:${c.feature}`;
+    if (c.stick) stuck.add(key);
+    const t = Math.hypot(c.lam[1], c.lam[2]), bound = MU_P * Math.abs(c.lam[0]);
+    if (!(c.stick && t > 0 && t >= Math.fround(CONE) * bound)) continue;
+    const va = pointVel(c.a, c.rA), vb = pointVel(c.b, c.rB), rel = sub(va, vb), vn = dot(rel, c.normal);
+    const slip = Math.hypot(rel[0] - vn * c.normal[0], rel[1] - vn * c.normal[1], rel[2] - vn * c.normal[2]) * dt;
+    counted.set(key, { clamped: t >= (1 - 1e-5) * bound, carried: prevStick.has(key), slipping: slip > 1e-5, light: Math.abs(c.lam[0]) < 0.01 * med });
+  }
+  return { counted, stuck };
+}
+
+/** The seeded 3 × 3 × 3 drop of Q in World coordinates (y up, floor top at y 0). */
+function qDrop(): { p: V; q: V }[] {
+  let seed = 0x3765;
+  const rnd = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32);
+  const out: { p: V; q: V }[] = [];
+  for (let i = 0; i < 27; i++) {
+    const u1 = rnd(), u2 = rnd(), u3 = rnd(), a = Math.sqrt(1 - u1), b = Math.sqrt(u1);
+    const q = [a * Math.sin(2 * Math.PI * u2), a * Math.cos(2 * Math.PI * u2), b * Math.sin(2 * Math.PI * u3), b * Math.cos(2 * Math.PI * u3)];
+    out.push({ p: [((i % 3) - 1) * 0.55, 0.35 + Math.floor(i / 9) * 0.55, ((Math.floor(i / 3) % 3) - 1) * 0.55], q });
+  }
+  return out;
+}
+
+async function pileWorld(scene: 'P' | 'Q'): Promise<PileTally> {
+  const tally = new PileTally();
+  let w: World;
+  if (scene === 'P') {
+    const { buildCompounds, COUNTS, groundHeights, pileLayout, worldOptions } = await import('../examples/compounds-scene.ts');
+    w = await World.create({ device: gpu, ...worldOptions(pileLayout(COUNTS.start)) });
+    buildCompounds(w, COUNTS.start, groundHeights()).fill();
+  } else {
+    w = await World.create({ device: gpu, maxBodies: 32, sleep: false, dt: 1 / 60, iterations: 10, gravity: [0, -G, 0] });
+    w.addBox({ size: [100, 1, 100], position: [0, -0.5, 0], fixed: true, friction: MU_P });
+    for (const d of qDrop()) w.addBox({ size: [SIDE, SIDE, SIDE], position: d.p as never, rotation: d.q as never, friction: MU_P });
+  }
+  try {
+    const bySlot = new Map(w.bodies.map((b) => [(b as unknown as { index: number }).index, b]));
+    let prev = new Set<string>();
+    for (let s = 1; s <= 600; s++) {
+      w.step();
+      await w.read();
+      const r = await pileStepGpu(w, bySlot, prev);
+      tally.add(s, r.counted);
+      prev = r.stuck;
+    }
+  } finally {
+    w.destroy();
+  }
+  return tally;
+}
+
+function pileRef(): PileTally {
+  const tally = new PileTally();
+  type Rec = { bitIn: boolean; wrote: boolean; lastClamped: boolean };
+  const recs = new WeakMap<object, Rec>();
+  const dual = Manifold.prototype.updateDual;
+  Manifold.prototype.updateDual = function (this: Manifold, alpha: number) {
+    const before = this.contacts.map((c) => c.stick);
+    dual.call(this, alpha);
+    this.contacts.forEach((c, i) => {
+      let r = recs.get(c);
+      if (!r) recs.set(c, (r = { bitIn: before[i], wrote: false, lastClamped: false }));
+      const t = Math.hypot(c.lambda[1], c.lambda[2]), bound = this.friction * Math.abs(c.lambda[0]);
+      r.lastClamped = t > 0 && t >= bound * (1 - 1e-9);
+      if (!r.lastClamped) r.wrote = true;
+    });
+  };
+  try {
+    const s = refSolver();
+    new Rigid(s, [100, 100, 1], 0, MU_P, [0, 0, 0]);
+    const h = Math.SQRT1_2, qx = [h, 0, 0, h];
+    const mul = (a: V, b: V) => [a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1], a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0], a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3], a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]];
+    const boxes = qDrop().map((d) => {
+      const b = new Rigid(s, [SIDE, SIDE, SIDE], 1, MU_P, [d.p[0], -d.p[2], d.p[1] + 0.5]);
+      b.positionAng.set(mul(qx, d.q));
+      return b;
+    });
+    const ids = new Map(boxes.map((b, i) => [b, i]));
+    let prev = new Set<string>();
+    for (let step = 1; step <= 600; step++) {
+      s.step();
+      const ms = s.forces.filter((f): f is Manifold => f instanceof Manifold);
+      const all = ms.flatMap((m) => m.contacts.map((c) => Math.abs(c.lambda[0])));
+      const med = median(all);
+      const counted = new Map<string, Counted>(), stuck = new Set<string>();
+      for (const m of ms) {
+        const A = m.bodyA!, B = m.bodyB, b = m.basis;
+        for (const c of m.contacts) {
+          const key = `${ids.get(A) ?? -1}:${B ? (ids.get(B) ?? -1) : -1}:${c.feature}`;
+          if (c.stick) stuck.add(key);
+          const t = Math.hypot(c.lambda[1], c.lambda[2]), bound = m.friction * Math.abs(c.lambda[0]);
+          if (!(c.stick && t > 0 && t >= CONE * bound)) continue;
+          const move = (body: Rigid | null, r: ArrayLike<number>) => {
+            if (!body) return [0, 0, 0];
+            const now = rotq(body.positionAng, r), then = rotq(body.initialAng, r);
+            return [0, 1, 2].map((i) => body.positionLin[i] + now[i] - body.initialLin[i] - then[i]);
+          };
+          const d = sub(move(A, c.rA), move(B, c.rB));
+          const slip = Math.hypot(b[3] * d[0] + b[4] * d[1] + b[5] * d[2], b[6] * d[0] + b[7] * d[1] + b[8] * d[2]);
+          const r = recs.get(c);
+          const origin = !r ? undefined : !r.wrote ? 'never written' : r.lastClamped ? 'earlier iteration' : 'last iteration';
+          counted.set(key, { clamped: !!r?.lastClamped, carried: prev.has(key), slipping: slip > 1e-5, light: Math.abs(c.lambda[0]) < 0.01 * med, origin });
+        }
+      }
+      tally.add(step, counted);
+      prev = stuck;
+    }
+  } finally {
+    Manifold.prototype.updateDual = dual;
+  }
+  return tally;
+}
+
+if (want('pile')) {
+  (await pileWorld('P')).show('pile P, World, the pour of 2,000', false);
+  (await pileWorld('Q')).show('pile Q, World box floor, 27 cubes', false);
+  pileRef().show('pile Q, CPU reference box floor, 27 cubes', true);
 }
 
 process.exit(0);
