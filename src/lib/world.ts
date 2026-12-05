@@ -216,6 +216,14 @@ export interface WorldOptions {
    */
   hullVertexContacts?: boolean;
   /**
+   * On by default since 2026-12-04 (STE-3730, layout.ts SOLID_HEIGHTFIELDS; false: the World compiles exactly what it
+   * did before). A heightfield is solid below: its triangles let a box, hull, capsule or compound part go only once all
+   * of it can be under the surface, instead of once its centre is past its smallest half extent (capped at 10 cm). A
+   * part landing past that in one step (a thin leg at 3-7.5 m/s) is pushed back up instead of let go and carried
+   * through the ground. Meshes and spheres are unchanged. Measured on an M4 Max only; docs/API.md "Heightfields".
+   */
+  solidHeightfields?: boolean;
+  /**
    * Opt-in, absent by default (STE-3723; absent: the World compiles exactly what it did). A contact between a
    * particle and a rigid body rests at most this fraction of the particle's radius deep, instead of the World's
    * contact margin (0.01 m, half a 1 cm cloth particle): a rigid body on cloth then sits on the particles instead
@@ -1718,6 +1726,7 @@ export class World {
       ...(options.positionPrecision ? { positionPrecision: options.positionPrecision } : {}),
       ...(options.stability ? { stability: options.stability } : {}),
       ...(options.hullVertexContacts !== undefined ? { hullVertexContacts: options.hullVertexContacts } : {}),
+      ...(options.solidHeightfields !== undefined ? { solidHeightfields: options.solidHeightfields } : {}),
       ...(options.particleMarginFraction !== undefined ? { particleMarginFraction: options.particleMarginFraction } : {}),
       ...(options.particleCcd ? { particleCcd: true } : {}),
       ...(sleep ? { sleep } : {}),
@@ -1848,6 +1857,7 @@ export class World {
     if (options.contactOverflowGuard === 'rewind' && growth === 'fixed') throw new Error("World.create: contactOverflowGuard 'rewind' needs adaptive storage (fixed storage counts an overflowing step and never holds it)");
     if (options.bodyFrameInertia !== undefined && typeof options.bodyFrameInertia !== 'boolean') throw new TypeError(`World.create: bodyFrameInertia must be true or false, not ${String(options.bodyFrameInertia)}`);
     if (options.hullVertexContacts !== undefined && typeof options.hullVertexContacts !== 'boolean') throw new TypeError(`World.create: hullVertexContacts must be true or false, not ${String(options.hullVertexContacts)}`);
+    if (options.solidHeightfields !== undefined && typeof options.solidHeightfields !== 'boolean') throw new TypeError(`World.create: solidHeightfields must be true or false, not ${String(options.solidHeightfields)}`);
     if (options.positionPrecision !== undefined && options.positionPrecision !== 'compensated' && options.positionPrecision !== 'displacement' && options.positionPrecision !== 'f32') throw new TypeError(`World.create: positionPrecision must be 'compensated', 'displacement' or 'f32', not ${String(options.positionPrecision)}`);
     checkStability(options.stability, 'World.create');
     if (checkParticleMarginFraction(options.particleMarginFraction, 'World.create') !== undefined && !(options.maxParticles! > 0)) throw new Error('World.create: particleMarginFraction needs maxParticles');
