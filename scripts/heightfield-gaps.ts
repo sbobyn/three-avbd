@@ -15,6 +15,13 @@
 //         `--solid true|false|columns`: the World's solidHeightfields (default: the World's default). `--shape capsule`
 //         or `sphere`: the leg as a capsule of the same length and 4 cm radius, or a sphere of 4 cm radius (its whole
 //         surface the foot), a body of its own (not with --table).
+//   pour  the compounds page's pour (scripts/deep-contacts.ts pour: a part point 0.2 m under the ground at a read every
+//         60 steps is lost) of `count` (10,000) for `steps` (180), without CCD, `--solid` as above. Every step it also
+//         reads the poses: per lost body, each step from its first part 5 cm under the ground, the deepest part, its
+//         shape, its lowest point's depth and whether all of the part is under the surface (wholly buried) or not.
+//         The overflow and truncation counters are read every step. Triangle visits per part-heightfield walk, a CPU
+//         estimate at steps 60, 120 and 180: the triangles of the cells under the part's world box (5 mm pad) whose box
+//         meets it (as the walk's under `true`) and those meeting it raised to the heightfield's top (`'columns'`).
 //
 // STE-3747 opt-in `solidHeightfields: 'columns'`, bounds stated 2026-12-04 before its first run (lead-set): on this
 // grid, 0 partly buried legs whose foot has no point and every wholly buried leg with a contact (box alone and in a
@@ -22,8 +29,10 @@
 //
 //   node --experimental-transform-types --no-warnings scripts/heightfield-gaps.ts fall
 //   node --experimental-transform-types --no-warnings scripts/heightfield-gaps.ts pose [--table] [--no-bias] [--solid columns] [--shape capsule]
+//   node --experimental-transform-types --no-warnings scripts/heightfield-gaps.ts pour [count] [steps] [--solid columns]
 
-import { KINDS, PILE } from '../examples/compounds-scene.ts';
+import { buildCompounds, groundHeights, KINDS, PILE, pileLayout, worldOptions } from '../examples/compounds-scene.ts';
+import { heightfieldCorners, type Heightfield } from '../src/queries/heightfield.ts';
 import { CONTACT_WORDS, MANIFOLD_WORDS } from '../src/avbd3d/gpu/layout.ts';
 import { transform, vec3 } from '../src/avbd3d/ref/math.ts';
 import { type Body, type Quat, type Vec3, World } from '../src/lib/index.ts';
@@ -212,6 +221,93 @@ async function pose() {
   console.log(`their deepest point against the foot's depth: ${tally((r) => (r.deepestPoint === 0 ? 'no point' : `${Math.round((100 * -r.deepestPoint) / r.D / 10) * 10}%`))}`);
 }
 
+/** The ground's height under (x, z) (the triangle's plane), or null off the grid (scripts/deep-contacts.ts). */
+function groundY(hf: Heightfield, x: number, z: number): number | null {
+  const u = (x - hf.xs[0]) / hf.cell[0], v = (z - hf.zs[0]) / hf.cell[1];
+  if (!(u >= 0 && v >= 0 && u <= hf.columns - 1 && v <= hf.rows - 1)) return null;
+  const j = Math.min(Math.floor(u), hf.columns - 2), i = Math.min(Math.floor(v), hf.rows - 2);
+  const t = 2 * (i * (hf.columns - 1) + j) + (u - j >= v - i ? 0 : 1);
+  const [a, b, c] = heightfieldCorners(hf, t).map(([r, s]) => [hf.xs[s], hf.local[r * hf.columns + s], hf.zs[r]]);
+  const e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+  const n = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+  return a[1] - (n[0] * (x - a[0]) + n[2] * (z - a[2])) / n[1] + hf.center[1];
+}
+
+/** A compound's parts as point sets: a box's corners, a capsule's or sphere's centres with their radius. */
+function partPoints(body: Body): { shape: string; pts: { p: number[]; r: number }[] }[] {
+  return body.compound!.shape.children.map((c) => {
+    const at = (p: Vec3) => [...transform(vec3(), body.position, body.rotation, [...transform(vec3(), c.position, c.rotation, p)] as Vec3)];
+    const [x, y, z] = c.size;
+    if (c.shape === 'box') return { shape: 'box', pts: Array.from({ length: 8 }, (_, k) => ({ p: at([(k & 1 ? 0.5 : -0.5) * x, (k & 2 ? 0.5 : -0.5) * y, (k & 4 ? 0.5 : -0.5) * z]), r: 0 })) };
+    return { shape: c.shape, pts: [-1, 1].map((s) => ({ p: at([0, s * Math.max(y / 2 - x / 2, 0), 0]), r: x / 2 })) };
+  });
+}
+
+async function pourRun() {
+  const numbers = process.argv.slice(3).filter((a, i, all) => /^\d+$/.test(a) && !all[i - 1]?.startsWith('--'));
+  const count = Number(numbers[0] ?? 10000), steps = Number(numbers[1] ?? 180);
+  const world = await World.create({ device: gpu, ...worldOptions(pileLayout(count)), ...SOLID });
+  const scene = buildCompounds(world, count, groundHeights());
+  scene.fill();
+  const hf = scene.terrain.heightfield!.heightfield;
+  const lost = new Set<number>();
+  const trace = new Map<number, string[]>();
+  let overflow = 0, staged = 0;
+  const top = hf.local.reduce((a, x) => Math.max(a, x), -Infinity) + hf.center[1], bottom = hf.local.reduce((a, x) => Math.min(a, x), Infinity) + hf.center[1];
+  const visits = { walks: 0, base: 0, raised: 0, maxBase: 0, maxRaised: 0 };
+  const hy = (i: number, j: number) => hf.local[i * hf.columns + j] + hf.center[1];
+  for (let k = 1; k <= steps; k++) {
+    world.step();
+    await world.read();
+    for (const b of scene.pile) {
+      let worst = 0, line = '';
+      partPoints(b).forEach((part, i) => {
+        let low = -Infinity, wholly = true;
+        for (const { p, r } of part.pts) {
+          const g = p.every(Number.isFinite) ? groundY(hf, p[0], p[2]) : null;
+          if (g === null) return;
+          low = Math.max(low, g - (p[1] - r));
+          if (p[1] + r > g) wholly = false;
+        }
+        if (low > worst) { worst = low; line = `step ${k}: part ${i} (${part.shape}) ${(1000 * low).toFixed(0)} mm, ${wholly ? 'wholly' : 'partly'} buried`; }
+      });
+      if (worst > 0.05 || trace.has(b.index)) {
+        if (!trace.has(b.index)) trace.set(b.index, []);
+        trace.get(b.index)!.push(line || `step ${k}: above`);
+      }
+      if (k % 60 === 0 && worst > 0.2) lost.add(b.index);
+    }
+    const c = await world.solver.readCounters();
+    overflow |= c.overflow ?? 0;
+    staged |= c.geometryTruncated ?? 0;
+    if (k % 60 === 0) for (const b of scene.pile) for (const part of partPoints(b)) {
+      const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+      for (const { p, r } of part.pts) for (let a = 0; a < 3; a++) { lo[a] = Math.min(lo[a], p[a] - r - 0.005); hi[a] = Math.max(hi[a], p[a] + r + 0.005); }
+      if (!lo.every(Number.isFinite) || hi[1] < bottom || lo[1] > top) continue;
+      const j0 = Math.max(0, Math.floor((lo[0] - hf.xs[0]) / hf.cell[0])), j1 = Math.min(hf.columns - 2, Math.floor((hi[0] - hf.xs[0]) / hf.cell[0]));
+      const i0 = Math.max(0, Math.floor((lo[2] - hf.zs[0]) / hf.cell[1])), i1 = Math.min(hf.rows - 2, Math.floor((hi[2] - hf.zs[0]) / hf.cell[1]));
+      if (j0 > j1 || i0 > i1) continue;
+      let base = 0, raised = 0;
+      for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) for (const half of [0, 1]) {
+        const ys = [hy(i, j), half === 0 ? hy(i, j + 1) : hy(i + 1, j), hy(i + 1, j + 1)];
+        const ylo = Math.min(...ys), yhi = Math.max(...ys);
+        if (yhi >= lo[1] && ylo <= hi[1]) base++;
+        if (yhi >= lo[1] && ylo <= Math.max(hi[1], top)) raised++;
+      }
+      visits.walks++; visits.base += base; visits.raised += raised;
+      visits.maxBase = Math.max(visits.maxBase, base); visits.maxRaised = Math.max(visits.maxRaised, raised);
+    }
+  }
+  console.log(`the compounds page's pour of ${count} for ${steps} steps, no CCD, solidHeightfields ${solidArg ?? 'default'}: lost ${lost.size} [${[...lost].join(' ')}]; overflow flags ${overflow}, staged flags ${staged}; M4 Max`);
+  console.log(`triangle visits per part walk (CPU estimate, ${visits.walks} walks at steps 60/120/180): \`true\` mean ${(visits.base / visits.walks).toFixed(2)}, max ${visits.maxBase}; raised to the top mean ${(visits.raised / visits.walks).toFixed(2)}, max ${visits.maxRaised}`);
+  for (const i of lost) {
+    const t = trace.get(i)!;
+    console.log(`body ${i} (${scene.pile.find((b) => b.index === i)!.compound!.shape.children.length} parts):\n  ${t.filter((l, n) => n < 3 || /[1-9][0-9]{2} mm/.test(l) || n % 5 === 0).join('\n  ')}`);
+  }
+  world.destroy();
+}
+
 if (process.argv[2] === 'fall') await fall();
+else if (process.argv[2] === 'pour') await pourRun();
 else await pose();
 process.exit(0);
