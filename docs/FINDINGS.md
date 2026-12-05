@@ -2,6 +2,106 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-05 — `frictionRescale`: Eq. 14 on the cone-clamped friction rows does not stop the reference rider slipping; under the fixed thresholds it refutes the clamped row as the cause there, but the reference rider also slips at 40 iterations, where Coulomb has it stick (STE-3763, reference, a script-only override; no solver change)
+
+Source: branch `ste-3763-clamped-rescale` (from `main` at `4d318fa`, `origin/main` `2851d17` merged in, the figures the
+same before and after), `scripts/friction-rescale.ts` (parts `rider` and `cases`; `--per-step` for the stamp counts a
+step). The script's header, with the lead's thresholds and every expectation, was committed before the first run
+(`a25146d`). The scene traces quoted under "The scene" are a scratch script, not committed. CPU, f64; no GPU slice.
+M4 Max.
+
+**The rescale.** In a box contact's primal stamp only, a tangential row the cone clamped stamps k̃ = |F − λ| / |C|
+(Eq. 14) instead of its penalty, capped at the penalty. The force F, the dual update and the normal row are unchanged.
+A row with C = 0 keeps its penalty. **The cap is a deviation** from the 2D oracle's `stiffnessRescale`, which has none:
+with λ inside the current cone, |F − λ| ≤ penalty·|C| already; the cap bites only when the previous iterate's λ lies
+outside the current cone (the normal force shrank), where Eq. 14 would make the row stiffer than its penalty, without
+bound as C goes to 0.
+
+It was measured as an opt-in `Solver.frictionRescale` in `src/avbd3d/ref` (branch at `4b67a6f`, with
+`tests/friction-rescale-ref.test.ts`: Eq. 14 to 1e-9, and a box given 5 m/s on static ground stopping within 5% of
+v²/(2μg) = 2.548 m; both passed), and **withdrawn by the lead on 2026-12-05 because the result refuted it**. It now lives
+in the script only, as an override of `Manifold.prototype.updatePrimal` (a copy of main's code with the one insertion),
+labelled script-only, not solver behaviour; `src/` has no change. Without its insertion the override reproduces the
+reference bit for bit (the script checks this first, on the rider scene and the pyramid), and with it every figure
+below is the same to the printed digit as the option's committed run.
+
+**The rider** (the GPU's rider scene, z up): a 2 × 2 × 0.2 m platform, a 0.3 m box of density 1 (0.027 kg) on it,
+μ 0.5, dt 1/30, g 9.81, the platform at x = −4 + sin(k/30) for 300 steps. The platform is a 1e6 kg dynamic body given
+its previous target as pose and (target − previous)/dt + g·dt·ẑ as velocity each step; it ended every step within
+6.5e-10 m of its target (check 1e-6). Slip: |Δ(rider − platform) − Δ(Coulomb block)| over steps 200→300 (the GPU,
+`startAtRest` off: 0.0842 m). μ_eff: mean |Δv| a step over steps 1-20 still slipping at their end, over g·dt (the
+GPU: 0.19; Coulomb 0.5).
+
+| Run | Iterations | Option | Slip 200→300 (m) | μ_eff 1-20 (slipping steps) | Largest gap (m, step) | Expected |
+|---|---|---|---|---|---|---|
+| A | 10 | off | 0.0631 | 0.156 (17) | 0.0671 (156) | about 0.08, μ about 0.2 |
+| B | 10 | on | 0.1574 | 0.160 (20) | 0.1164 (34) | ≤ 0.02, μ ≥ 0.45: **missed** |
+| T | 40 | off | 0.2645 | 0.409 (7) | 0.1691 (281) | ≤ 0.01: **missed** |
+| BT | 40 | on | 0.0030 | 0.414 (8) | 0.9992 (152) | within 0.005 m of T: **missed** (0.2615 apart) |
+
+- Precondition (A slips ≥ 0.04 m, μ_eff ≤ 0.3): **met**.
+- Verdict under the fixed thresholds: **refutes** (B's slip 249% of A's, ≥ 80%; and B's μ_eff 0.160 < 0.3).
+- Mechanism (B): the rescale acted. Steps 1-20: 2,400 tangential stamps, 1,812 clamped (75.5%), 26 capped; steps
+  200-300: 12,080, 7,608 clamped (63.0%), 32 capped; 65.1% together, far above the 5% floor. The median k̃/penalty
+  of the clamped stamps is 0 in both windows (and in every 10-step window): a clamped row's F − λ is 0 once λ sits on
+  the cone, so its stamp drops to nothing, as Eq. 14 intends.
+- BT's slip 200→300 is small because it had already lost 0.9 m: it slid with the platform's reversal over steps
+  60-120 (gap 0.905 at step 120) and stuck from there on.
+
+**The scene: the reference rider does not behave as the GPU's does, and does not stick where Coulomb says it must.**
+The platform's acceleration is at most 1 m/s², under μg = 4.9 m/s², so the Coulomb block catches up in about 6 steps
+and never slips again: every run's slip over 200→300 is a failure, T's included. From the per-step counts and a
+scratch trace of the four runs (the rider's state at 17 chosen steps):
+- At 10 iterations, with and without the option, the contact chatters: the manifold has 4, 2 or 0 points from step to
+  step (stamps 160, 80 or 0 a step in `--per-step`), Σλ_n is 0 at steps 3, 30, 90, 230 and 300 in A with 4 or 2
+  points present, and at the traced steps the rider spins at up to 1.1 rad/s (A) and 1.5 rad/s (B). The weight is 0.265 N.
+- The tangential penalty reads 1.0 (two digits; `PENALTY_MIN`) at every traced step in all four runs, sticking or
+  sliding, against the rider's m/dt² of 24 N/m. The rider (0.027 kg) sits on a 1e6 kg dynamic platform; its rows'
+  stamps go to both bodies, and on the rider's side a penalty of 1.0 N/m is about 4% of its m/dt².
+- T sticks from step 8 to 60 (relative position −0.0986 throughout), then slides after the platform turns back and
+  again after 200, with the normal force down to 0.034 N of 0.265 at step 260 while 4 points are present, and the
+  rider 13 mm into the platform by then (z 0.2369 over a rest of 0.25).
+- On static ground the default reference shows no slow sliding friction: the 30° incline (below) accelerates at
+  0.657 m/s², Coulomb's figure, and the option's Coulomb test passed.
+
+So this is the answer for the reference rider, under the rule fixed beforehand: the clamped row's stamp is not what
+makes it slip, and removing it makes the 10-iteration rider slip more. It does not settle what slows the GPU's sliding
+friction: the reference rider fails differently (contact chatter, a normal force that drops, sinking), and the
+reference incline does not show the defect at all.
+
+**Why this test could not have confirmed the GPU hypothesis.** The hypothesis is that a clamped friction row keeps a
+large tangential penalty in the Hessian, which the GPU's rider has: 120-386 against m/dt² 24 ("A rider left behind on
+a reversing platform", below). In the reference the tangential penalty stayed at `PENALTY_MIN` (1.0) in every run, so
+its clamped row carried almost no Hessian weight to begin with (about 4% of the rider's m/dt²), and taking it away
+(Eq. 14's k̃, median 0) could change little of what the GPU's row does. Where the GPU's tangential penalty comes from
+is not `massPenalty` directly: on the GPU it floors only the normal row at m/dt² (`contactPenaltyMin`; the friction
+rows get a floor only under `FRICTION_MASS_PENALTY`, off, `src/avbd3d/gpu/layout.ts`), so the friction rows start at
+`PENALTY_MIN` there too and reach their 120-386 by the ramp while sticking, carried by the contact history. (Corrected
+before the PR merged: an earlier draft of this paragraph said `massPenalty` starts the GPU's rows at m/dt².) A
+reference run whose friction rows carry such a penalty into a slide would be the comparable one; none was made here.
+
+**Expectations that were wrong** (stated in the header before the run, kept as written): B ≤ 0.02 m with μ_eff ≥ 0.45
+(0.1574 m, 0.160); T ≤ 0.01 m (0.2645); BT within 0.005 m of T (0.2615 apart); the 30° incline's default about
+2.6 m/s² (0.657). A's "about 0.08 m, μ_eff about 0.2" came out 0.0631 m and 0.156.
+
+**Must not get worse** (dt 1/60, g 9.81, 10 iterations, 600 steps; bounds in the script's header, a miss without the
+option is the default's):
+
+| Case | Bound | Without | With |
+|---|---|---|---|
+| Stack of 10, top box over steps 60-600 | ≤ 5 mm across, ≤ 5 mm down, none out of column | 0.000 mm across, 30.884 mm down, 0 out: **missed** (the default's) | the same to the printed digits: **missed** (as the default) |
+| Stack of 10, top box height at step 60 (built 10.00000 m) | logged | 9.92035 m | 9.92035 m |
+| Pile 3 × 3 × 3 | ≤ 2 cm from step 60, none falls | 16.254 mm, 0 | 17.986 mm, 0 |
+| Incline 20° (tan = 0.364 < 0.5) | ≤ 1 cm along the slope, steps 30-330 | 0.230 mm | 0.232 mm |
+| Incline 30°, mean acceleration steps 30-150 | with: within 10% of 0.657 m/s² | 0.657 (expected about 2.6: **the reference incline does not show the defect**) | 0.656 |
+| Pyramid of base 5 (15 bricks) | ≤ 2 cm from step 60, none falls | 84.767 mm, 0: **missed** (the default's) | 84.729 mm, 0: **missed** (as the default) |
+
+No bound was missed with the option alone, so the script's stop rule did not fire. The stack's and the pyramid's
+bounds are missed by the ported default itself: its 10-iteration stack keeps sinking (31 mm over 9 s) and its pyramid
+moves 85 mm; the bounds stay as committed.
+
+The rescale is withdrawn from the reference; nothing here proposes it as a default (Steven's call).
+
 ## 2026-12-05 — Lever arms at the step start: the safety runs. Only step-start arms give the impulse answer; on resting, tipping, sliding, spinning and tumbling cases they pass wherever the default passes, except one fall-over depth (STE-3762, no solver change)
 
 Source: `main` at `2851d17`, `scripts/arm-forms-probe.ts` (parts `check`, `landings`, `cases`, `sweep`), branch
