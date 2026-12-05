@@ -2,6 +2,118 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — A plastic joint gains energy when its torque arm is large: a yielding angle lock pushes with more than its yield in the primal, and a yield keeps the rest wherever an early iterate put it (STE-3753; cause and options, no fix)
+
+Source: `main` at `635dd11` (the same numbers at `ca297b3`). M4 Max, Dawn; the reference and the GPU solver.
+`scripts/plastic-yield-energy.ts` is our own version of the scene the three-destruction lead reported on 0.4.0-rc.1
+(STE-3664). Their standalone repro was read and run unchanged against a `build:lib` of `ca297b3`, and it printed
+their output digit for digit. It is not in this repository. Units are tonnes, metres and seconds (kN, kN·m, kJ), as
+theirs. The solver sees only numbers, but its penalty floor (`PENALTY_MIN` 1) and ramps (`betaAng` 100) are absolute.
+Our first version of the scene, a 5 kg beam in SI units with torque arms 0.44 and 6.27 m², did not run away. Read in
+tonnes, the same 1.2 m wall over-bent once the beam was 2.7 to 20 times heavier: 1.47 to 2.10 rad, against 1.12.
+
+**The scene.**
+- A static cube wall of side w, with its +x face at x = 0.
+- A beam 1 m × t × t of 0.2 t, along +x from that face.
+- One fixed joint at the face's centre: rA (w/2, 0, 0), rB (−0.5, 0, 0), rest the identity, a yield torque, no break.
+- The torque arm is |size_a + size_b|²: 1.93 m² with w = 0.1 and 10.62 m² with w = 1.2 (t = 0.5).
+- Load: gravity −9.81 and Y = 0.8 M g D. A perfectly plastic hinge stops where sin θ = 0.8 θ, at 1.131 rad.
+- Hit: no gravity, Y = 0.5 kN·m, and a start spin with ½ I ω² = Y × 0.3 rad, so it should bend 0.3 rad.
+- E is kinetic + potential + Y × bend. It should only fall.
+
+| Case | Wall | Substeps | Reference peak bend | GPU peak bend | E − E0 (reference, up to the peak) |
+|---|---|---|---|---|---|
+| load | 1.2 | 6 | 3.138 rad (spins past a half turn at frame 81) | 3.089 | +4.64 kJ (the plastic work predicted is 0.888) |
+| load | 0.1 | 6 | 1.134 | 1.130 | +0.001 kJ |
+| hit, t 0.06 | 1.2 / 0.1 | 3 | 0.371 / 0.293 | 0.371 / 0.293 | +0.036 / 0 kJ |
+| hit, t 0.5 | 1.2 / 0.1 | 3 | 0.464 / 0.294 | 0.464 / 0.294 | +0.083 / 0 kJ |
+| hit, all four | both | 6 | 0.296–0.304 | 0.296–0.304 | at most +0.002 kJ |
+
+The GPU matches the reference until the runaway: up to frame 60 the bends agree to 0.01 rad. So the fault is in the
+algorithm, and `src/avbd3d/ref/` has it as well.
+
+**Only the torque arm decides.** These were run in the reference with the load case at 6 substeps:
+- Swapping A and B changes nothing (3.138 and 1.134 again).
+- Moving the anchor without changing the wall changes nothing: rA 0.05 on the 1.2 m wall gives 3.138, and rA 0.6 on
+  the 0.1 m wall gives 1.134. (rA's length looked like the cause only because rA = w/2 changes with the wall.)
+- The torque arm alone flips the result. Forced to 1.93 m² on the 1.2 m wall, the beam stops at 1.134. Forced to
+  10.62 m² on the 0.1 m wall, it reaches 3.138.
+- With `ARM` set to 4, 6, 8 and 10.62 m², the load case peaks at 1.130, 1.132, 1.167 and 3.138 rad.
+- The hit at 3 substeps is not monotonic in the arm: 0.301, 0.367, 0.322 and 0.464 rad for the same four arms.
+
+**Where the energy enters (the load case at 1.2 m, frame 60, iteration by iteration in the reference).**
+- The angle lock's primal force is F = K·C + λ, with C = L·2vec(Δq) (`src/avbd3d/ref/forces.ts:284–285`; GPU
+  `src/avbd3d/gpu/wgsl-solve.ts:838`). The yield caps only the dual, at |λ| ≤ yield (`forces.ts:324–329`;
+  `wgsl-solve.ts:1207–1212`). So in the primal a yielding joint resists with Y plus kL² times any further turn.
+  Contact rows instead clamp their primal force: the normal pushes only and friction stays in the cone
+  (`src/avbd3d/ref/manifold.ts:209`).
+- In each substep, iterations 0 to 5 yield, and every yield moves the rest to that iterate (`forces.ts:327`). From
+  iteration 6 the pose sits 5 to 9·10⁻⁵ rad behind the rest.
+- With kL² ≈ 33 × 113 ≈ 3700 kN·m/rad, each dual update (λ += K·C) then shifts the carried torque by about 0.18 kN·m.
+  By iteration 9 it has gone from −0.785 (= −Y, resisting) through 0 to +0.29 to +0.40 kN·m: the joint pushes the
+  beam on.
+- That λ is warm-started into the next substep (×αγ, `forces.ts:225`). In that substep's first iteration the joint
+  drives the beam forward, and the yield books the result as plastic bend.
+- The penalty also ramps in the non-yielding iterations, by βAng·|C| = βAng·L·δθ (`forces.ts:335`). It rose from 7.8
+  to 34 between frames 30 and 60. The same ramp in torque units is ∝ L³.
+- With the 0.1 m wall (kL² ≈ 25), the joint ends every substep still carrying −0.785, and E holds within 0.02%. With
+  the 1.2 m wall, the end-of-substep torque is −0.73 at frame 30, −0.45 at frame 48 and +0.40 at frame 60. E rises
+  from 7.85 to 8.81 kJ by frame 66, by more than all the plastic work predicted.
+
+**Why coarse substeps over-bend.** The rest is moved to an early iterate that runs ahead of the plastic pose, and the
+hard row then holds the beam there.
+- The primal's left-hand side always includes the lock's stiffness kL² (`forces.ts:290`), even while its force is at
+  the yield.
+- The first iterate therefore stops ahead of the plastic pose, by about Y dt²/I × kL² / (I/dt² + kL²).
+- The yield moves the rest there. Nothing moves a rest back short of a yield the other way, so the hard row holds the
+  beam at that rest by unloading λ.
+- In the hit at 3 substeps on the 1.2 m wall, the substep ends carrying −0.41, then −0.19 kN·m (Y = 0.5). The beam
+  keeps too much speed.
+- At 3 substeps, I/dt² ≈ 2300 against kL² ≈ 350 to 460; at 6 substeps, I/dt² ≈ 9200. The overshoot falls with both
+  dt² and the stiffness ratio, so 6 substeps are close and 3 are not.
+
+**Experiments (temporary env-gated edits to the reference, reverted; none of this is in the PR).** Load: peak bend at
+6 substeps. Hit: peak bend for t 0.5 at 3 substeps, then t 0.06 at 3 substeps.
+
+| Change to a yielding angle lock | Load, 1.2 / 0.1 m | Hit, 1.2 / 0.1 m | Hit, t 0.06, 1.2 m |
+|---|---|---|---|
+| none (as on `main`) | 3.138 / 1.134 | 0.464 / 0.294 | 0.371 |
+| warm start not decayed once it has yielded | 3.107 / 1.134 | 0.466 / 0.294 | — |
+| warm start reset to the yield after a yielding step | 3.103 / 1.134 | 0.514 / 0.294 | 0.393 |
+| primal force clamped at the yield | 1.133 / 1.134 | 0.366 / 0.294 | — |
+| clamped, and its stiffness left out of the left-hand side while clamped | 1.129 / 1.134 | 0.296 / 0.293 | 0.295 |
+| clamped, and the rest moved only after the last iteration | 1.128 / 1.134 | 0.292 / 0.292 | 0.292 |
+| rest moved only after the last iteration, not clamped | 0.392 / 0.910 | 0.114 / 0.208 | — |
+
+With the primal force clamped, the load case's E holds within 0.01% (7.847 to 7.848 kJ over 120 frames). The two
+complete variants give 0.295 to 0.297 and 0.292 to 0.295 rad in the hit at 6 substeps.
+
+**Options (opt-in, reference first, then a GPU variant like `wgsl-joint-pull.ts`).**
+- A. Treat a yielding angle lock as a bounded row:
+  - Clamp its primal force to |F| ≤ yield.
+  - Leave its K out of the left-hand side while clamped, so a joint that is giving pushes back with a constant Y.
+  - On the GPU it is the angle-lock rows in `addJoint` (`wgsl-solve.ts:836–843`). The yield is already in the record
+    the primal reads (`c0Ang.w`).
+  - Risks to test: chatter between clamped and unclamped iterations, and the move from elastic to plastic.
+- B. Clamp as in A, but move the rest only once per step, after the last iteration, to the converged pose.
+  - The numbers are as good.
+  - The dual would need to know which iteration is the last. Whether the GPU dual pass has that is not checked.
+- Not options: changing the warm start of λ, which made no difference or a worse one.
+
+**Bounds a fix will be tested against** (this script, reference and GPU, opt-in on):
+1. Load at 6 substeps:
+   - Peak bend 1.131 ± 0.02 rad for torque arms 1.93 and 10.62 m².
+   - E − E0 up to the peak at most 0.01 kJ (about 1% of the 0.888 kJ of plastic work).
+2. Hit:
+   - Peak bend 0.300 ± 0.015 rad for all four beam and wall pairs at 3 and at 6 substeps.
+   - E − E0 at most 0.0015 kJ.
+3. Below the yield nothing gives: with Y = 1.25 × the weight torque, the bend stays under 10⁻⁴ rad over 120 frames
+   for both arms.
+4. With the option off, nothing changes:
+   - Plastic joints give this entry's numbers.
+   - Joints without a yield, and the default shaders, are byte-identical.
+   - The oracle fixtures are untouched.
+
 ## 2026-12-04 — Heightfield columns: a part under the ground gets the contact of the triangle over it (opt-in `solidHeightfields: 'columns'`); the pour of 10,000 without CCD loses 0, against 2 (STE-3747)
 
 Source: branch `ste-3747-columns` from `main` at `f6d8fd5`, `main` at `70b4083` merged in (measured there; `main` at
