@@ -5805,7 +5805,7 @@ Source: [`cloth-tethers.ts`](../src/lib/cloth-tethers.ts) (the generator, host s
 
 ### Drawing between steps (opt-in) — 2026-12-05, STE-3757
 
-Source: the `ste-3757-interpolate` branch from `main` at `a5c5ca2`
+Source: the `ste-3757-interpolate` branch on `main` at `6631fce`
 ([`interpolate.ts`](../src/lib/interpolate.ts), [`mesh.ts`](../src/lib/mesh.ts) `BodyMesh`,
 [`world.ts`](../src/lib/world.ts) `interpolate`, `alpha`, `update`, `rigid`). Measured on an M4 Max under headless Dawn
 only; not viewed in a browser.

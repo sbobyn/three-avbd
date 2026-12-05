@@ -4,9 +4,9 @@ Measured results that drive design decisions. Newest first. Each entry says how 
 
 ## 2026-12-05 — Drawing between steps: the body record already holds the step-start pose; BodyMesh blends it at world.alpha with no new buffer, and the physics is the same bit for bit (STE-3757, opt-in `interpolate`, rigid bodies only)
 
-Source: the `ste-3757-interpolate` branch from `main` at `a5c5ca2`. M4 Max, headless Dawn; BodyMesh on a stub
+Source: the `ste-3757-interpolate` branch, on `main` at `6631fce`. M4 Max, headless Dawn; BodyMesh on a stub
 renderer, its shader not run. No visual check was possible. Bounds stated in each test's header and committed
-before the first run (f4c841c).
+before the first run (886002d; f4c841c before the branch was rebased on main, unpushed).
 
 **What the record holds between steps** (read, then tested):
 - `warmStartBodies` writes `initialPos` and `initialRot` at every step start for every enabled slot, so between steps
