@@ -236,6 +236,11 @@ Smallest first; each is its own PR; defaults byte-identical throughout.
    - Single-step diffs against slice 1's reference on Dawn, and a metric envelope over 2 s.
    - Every default module byte-identical (fingerprint pins unchanged).
    - Colour count and step cost of one cube and of 1,000 cubes recorded (M4 Max only).
+   - **As built (2026-12-04, STE-3658).** `T_TET` holds D_m⁻¹'s rows, V₀, μ, λ and an on flag; `World.addTets(set, tets, { youngs, poisson, rest? })` (a `rest` shape so a body can start deformed), `TetElements`, and `latticeTets`/`snhParameters` exported (decision 5).
+     - No damping yet: the reference has none to validate against, so `damping` moves to a later slice.
+     - Single steps match the reference to 3.6e-8 m; the World envelopes pass; every test repeats bit for bit.
+     - Two bounds missed and recorded (docs/FINDINGS.md): a lone tet at rest drifts (each corner's force rounded on its own; forming P first would fix it, not done), and the drop's depth over all steps, which the real contact path's margin and the landing speed decide, not the element.
+     - Colours 7–10 on lattice cubes (CPU greedy 5); the step cost of many cubes is in docs/FINDINGS.md.
 3. **Builder.** `World.addSoftBody({ positions, tets } | lattice options)`: particles (masses from rest volume × density, a quarter per tet corner), tets, interior filter (§3.1), surface map for rendering, painted μ/λ.
    - A `SoftBodyMesh` renderer, or reuse `ClothMesh`'s surface path.
 4. **Between-sets collision and the demo.** §3.2 b, then the jelly pour page with its stated bounds. Measure:

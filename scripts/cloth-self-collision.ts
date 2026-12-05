@@ -42,6 +42,7 @@ import { dispatchCounter } from '../src/avbd3d/dispatch-count.ts';
 import { type Cloth } from '../src/lib/cloth.ts';
 import { World } from '../src/lib/world.ts';
 import { device, skip } from '../tests-gpu/device.ts';
+import { assertFewHeld } from './held-guard.ts';
 
 if (!device) {
   console.log(`skipped: ${skip}`);
@@ -263,6 +264,10 @@ if (parts.includes('pile')) {
       if (f % 60 === 0) {
         await world.read();
         finite &&= sheets.every((c) => c.set.positions.every(Number.isFinite));
+      } else if (f % 10 === 0) {
+        // The counters readback (every 10 steps) lands, so contact storage grows (STE-3746, 2026-12-04: with a read
+        // only every 60 frames, 852 of the three piles' 1,800 steps were held waiting for it)
+        await gpu.queue.onSubmittedWorkDone();
       }
     }
     await world.read();
@@ -271,11 +276,14 @@ if (parts.includes('pile')) {
     let top = -Infinity;
     for (const s of sheets) for (let i = 1; i < s.set.positions.length; i += 3) top = Math.max(top, s.set.positions[i]);
     const counters = await world.solver.readCounters();
+    // Held steps: more than 15% fails the run (stated 2026-12-04 before this check's first run; the piles held 5.5-9.3%
+    // while their storage grew, waiting every 10 steps, and 35-54% when they never waited, STE-3746)
+    const heldSteps = (await assertFewHeld(world, { share: 0.15, label: `pile ${S} sheets` })).held;
     const ke = specificKE(sheets);
     world.destroy();
     const held = finite && c.finite && !counters.overflow && c.min >= r - MARGIN - 1e-3;
-    rows.push({ sheets: S, particles: S * 1024, r, endMin: c.min, under: c.under, top, stacked: S * (2 * r - MARGIN), ke, finite: finite && c.finite, overflow: counters.overflow, contacts: counters.contacts, colors: counters.colors, wallMsPerStep: wallMs, held });
-    console.log(`pile ${String(S).padStart(2)} sheets (${S * 1024} particles): closest non-excluded pair ${(1e3 * c.min).toFixed(1)} mm (${c.under} under ${(1e3 * (r - MARGIN - 1e-3)).toFixed(1)} mm), top ${(1e3 * top).toFixed(0)} mm (S × (2r − margin) ${(1e3 * S * (2 * r - MARGIN)).toFixed(0)} mm), ${counters.contacts} contacts, ${counters.colors} colours, KE ${ke.toExponential(1)} J/kg, ${wallMs.toFixed(2)} ms/step (wall, with reads)${finite && c.finite ? '' : ' NON-FINITE'}${counters.overflow ? ` overflow ${counters.overflow}` : ''}: ${held ? 'held' : 'NOT HELD'}`);
+    rows.push({ sheets: S, particles: S * 1024, r, endMin: c.min, under: c.under, top, stacked: S * (2 * r - MARGIN), ke, finite: finite && c.finite, overflow: counters.overflow, contacts: counters.contacts, colors: counters.colors, wallMsPerStep: wallMs, heldSteps, held });
+    console.log(`pile ${String(S).padStart(2)} sheets (${S * 1024} particles): closest non-excluded pair ${(1e3 * c.min).toFixed(1)} mm (${c.under} under ${(1e3 * (r - MARGIN - 1e-3)).toFixed(1)} mm), top ${(1e3 * top).toFixed(0)} mm (S × (2r − margin) ${(1e3 * S * (2 * r - MARGIN)).toFixed(0)} mm), ${counters.contacts} contacts, ${counters.colors} colours, KE ${ke.toExponential(1)} J/kg, ${wallMs.toFixed(2)} ms/step (wall, with reads), ${heldSteps} of ${seconds * 60} steps held${finite && c.finite ? '' : ' NON-FINITE'}${counters.overflow ? ` overflow ${counters.overflow}` : ''}: ${held ? 'held' : 'NOT HELD'}`);
   }
   out.pile = rows;
 }

@@ -18,6 +18,7 @@
 import { dispatchCounter, type DispatchCount } from '../src/avbd3d/dispatch-count.ts';
 import { type Quat, World } from '../src/lib/index.ts';
 import { device, skip } from '../tests-gpu/device.ts';
+import { advance, assertFewHeld } from './held-guard.ts';
 
 if (skip || !device) {
   console.log(`skipped: ${skip}`);
@@ -54,11 +55,13 @@ for (const b of noSleep.bodies) b.allowSleep = false;
 
 const t0 = performance.now();
 let fell = -1;
-for (let i = 1; i <= lead; i++) {
-  for (const w of [off, noSleep, asleep]) w.step();
-  if (i % 30 === 0 && fell < 0 && (await asleep.readSleep()).awake === 0) fell = i;
+// In lockstep, waiting for the GPU every 10 steps (scripts/held-guard.ts advance), so the Worlds' counters readbacks
+// land and storage grows after the pile is asleep too (STE-3746, 2026-12-04: until then only the sleep check waited);
+// the sleep check every 30
+for (let i = 30; i <= lead; i += 30) {
+  await advance([off, noSleep, asleep], 30);
+  if (fell < 0 && (await asleep.readSleep()).awake === 0) fell = i;
 }
-await gpu.queue.onSubmittedWorkDone();
 console.log(`${count} boxes, ${lead} steps (${((performance.now() - t0) / 1000).toFixed(1)} s): the pile asleep at step ${fell}`);
 console.log('asleep:', JSON.stringify(await asleep.readSleep()));
 console.log('no sleep:', JSON.stringify(await noSleep.readSleep()));
@@ -103,4 +106,9 @@ for (const [name] of cases) {
   console.log(`| ${name} | ${median(v).toFixed(3)} | ${Math.min(...v).toFixed(3)}-${Math.max(...v).toFixed(3)} | ${(median(v) / base).toFixed(3)} | ${d.dispatches} | ${d.indirect} (${d.empty}) | ${d.computePasses} |`);
 }
 console.log(`\nasleep World: ${asleep.solver.skippedSteps - skippedBefore} of ${asleepSteps} timed steps not encoded`);
+// Held steps, each World's: more than 1% fails the run (the timings would include them)
+for (const [name, w] of cases) {
+  const h = await assertFewHeld(w, { share: 0.01, label: name });
+  console.log(`${name}: ${h.held} of ${h.step} steps held`);
+}
 for (const w of [off, noSleep, asleep]) w.destroy();

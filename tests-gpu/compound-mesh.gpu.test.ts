@@ -396,7 +396,9 @@ function surfaceUnder(hf: Heightfield, x: number, z: number): number | null {
 
 gpuTest('L-blocks of boxes on smooth terrain (#216: vertex fallback, identity keys) are not lost and rest within its bounds, on a heightfield and as a mesh', async (device) => {
   // #216's terrain (every edge inactive: 257² samples, 0.5 m cells over 128 m) and its bounds; 576 L-blocks, one per
-  // 5 m square, dropped 0.6-1.6 m turned at random
+  // 5 m square, dropped 0.6-1.6 m turned at random. The steps wait for the GPU every 10, so storage grows as the drop
+  // needs it; until 2026-12-04 the 100-step blocks never waited, each World held 167 of its 600 steps, and "at 10 s" was
+  // about 7.2 s simulated (STE-3746)
   const rows = 257, size = 128;
   const heights = smoothGrid(rows, size, (x, z) => 2 * Math.sin(x / 9) * Math.cos(z / 13) + 0.3 * Math.sin(x / 1.7 + z / 2.3));
   const hf = prepareHeightfield({ heights, rows, columns: rows, size: [size, size] });
@@ -417,7 +419,10 @@ gpuTest('L-blocks of boxes on smooth terrain (#216: vertex fallback, identity ke
       const bodies = drops.map((d) => world.addCompound({ parts: L_PARTS, position: [d.x, surfaceUnder(hf, d.x, d.z)! + hf.center[1] + d.up, d.z], rotation: d.rotation, velocity: d.velocity, density: 500, friction: 0.5 })!);
       const lost = new Set<number>();
       for (let r = 0; r < 6; r++) {
-        for (let k = 0; k < 100; k++) world.step();
+        for (let k = 1; k <= 100; k++) {
+          world.step();
+          if (k % 10 === 0) await device.queue.onSubmittedWorkDone();
+        }
         await world.read();
         bodies.forEach((b, i) => {
           const [x, y, z] = b.position;

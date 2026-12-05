@@ -61,6 +61,8 @@ export class TetElement extends Force {
   readonly restInverse: Float64Array;
   /** Rest volume V₀ (m³), above 0. */
   readonly restVolume: number;
+  /** The rest edges X_l − X_0 (l = 1..3), three after another: D_m's columns (the GPU record keeps them). */
+  readonly restEdges: Float64Array;
   /** μ and λ of the energy (Pa); see `snhParameters`. */
   mu: number;
   lambda: number;
@@ -80,16 +82,17 @@ export class TetElement extends Force {
     x3.forces.push(this);
     this.restInverse = rest.inverse;
     this.restVolume = rest.volume;
+    this.restEdges = rest.edges;
     this.mu = material.mu;
     this.lambda = material.lambda;
   }
 
   /**
-   * D_m⁻¹ and V₀ of a tet placed at p0..p3. Throws unless it is positively oriented
+   * D_m⁻¹, V₀ and the rest edges p_l − p0 (in f64) of a tet placed at p0..p3. Throws unless it is positively oriented
    * ((p1 − p0) · ((p2 − p0) × (p3 − p0)) > 0) and not degenerate (V₀ above 1e-9 of the longest edge
    * cubed over 6).
    */
-  static rest(p0: ArrayLike<number>, p1: ArrayLike<number>, p2: ArrayLike<number>, p3: ArrayLike<number>): { inverse: Float64Array; volume: number } {
+  static rest(p0: ArrayLike<number>, p1: ArrayLike<number>, p2: ArrayLike<number>, p3: ArrayLike<number>): { inverse: Float64Array; volume: number; edges: Float64Array } {
     const a = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
     const b = [p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]];
     const c = [p3[0] - p0[0], p3[1] - p0[1], p3[2] - p0[2]];
@@ -100,7 +103,7 @@ export class TetElement extends Force {
     const inverse = new Float64Array(9);
     const rows = [cross(vec3(), b, c), cross(vec3(), c, a), cross(vec3(), a, b)];
     for (let r = 0; r < 3; r++) for (let k = 0; k < 3; k++) inverse[r * 3 + k] = rows[r][k] / det;
-    return { inverse, volume: det / 6 };
+    return { inverse, volume: det / 6, edges: Float64Array.of(...a, ...b, ...c) };
   }
 
   /** The four particles, in D_m's order. */
