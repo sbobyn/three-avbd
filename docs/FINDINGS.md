@@ -2,6 +2,78 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-05 — `releaseSlidingAnchors` on SDF contacts: MISSED, not merged; the same rule cuts the pull-back on an SDF floor (≤ 6.39 mm after a stop, against up to 369 mm) but misses four bounds, among them a resting stack of 5 moved 3.04 mm with stick bits changed; SDF stays uncovered (STE-3764, slice 3)
+
+Source: `main` at `70cc782`; the variant lived in `src/` on branch `ste-3764-sdf-release` at `4ae644b` (an edit of the
+SDF bridge's `exportContacts`, [`wgsl-sdf-bridge.ts`](../src/avbd3d/gpu/wgsl-sdf-bridge.ts), and of the reference's
+`PointForce.refresh`, [`sdf/adapter.ts`](../src/avbd3d/ref/sdf/adapter.ts)) and **was not merged, by the lead's ruling
+of 2026-12-05**. The record is `scripts/release-sliding-anchors-sdf.ts` (parts `b1`-`b5`, `i7`-`i9`), with the bounds
+header as committed in `4ae644b` before the first run and the misses marked in it. There both edits are script-only
+overrides (a shader-text rewrite of `exportContacts` through `createShaderModule`, a wrapper of `PointForce.refresh`),
+not solver behaviour, and every figure below reproduces that first run. Headless Dawn on the M4 Max
+(`apple · metal-3`); poses, contact records and counts, no timings. **No cost claimed, and no M1 or GTX 1080 figures.**
+
+**The edit.** `exportContacts` keeps a matched SDF point's anchors (same pair and point identity in the previous
+result) while its stick bit is set; rolling pairs (a sphere, capsule, cylinder, cone or torus field) keep none. The
+variant cleared the stick bit after that read when the previous contact's λ (in its own basis) was at the cone,
+|λ_t| ≥ 0.999 √(μAμB)|λ_n|, so the point was exported fresh: the optimizer's anchors, tangential C0 zero, normal C0
+from the optimizer's separation. The reference made the same test on `old.lambda`. SDF has no reuse branch. No binding
+was added (8 storage buffers).
+
+**Bounds** (fixed by the lead after the scratch figures were seen, committed before the first run). Box: 0.3 m,
+density 1, μ 0.5, on a fixed 8 × 0.4 × 8 box floor (μ 0.5) through `enableSdfCollisions()`, rested 60 steps, then
+2 m/s with its contact history kept. Every GPU stop crossed zero, so none took the 1e-3 m/s rest threshold.
+
+| Bound | Option | Default |
+|---|---|---|
+| 1(a). Move after the stop ≤ default + 0.1 mm, 8 cells | held in all 8 | — |
+| 1(b). Under 1 mm where the default is stale | **MISSED in 4 of 8**: every 10-iteration cell, 6.39 mm (dt 1/30 and 1/60, `refreshDeeperContacts` off and on); 40 iterations 0.00 / 0.01 mm | stale 4 of 4 in every cell; 67.56 / 352.79 mm at dt 1/30, 10 / 40 it; 16.49 / 369.14 at 1/60 (19.14 at 1/60, 10 it with `refreshDeeperContacts`) |
+| 2. GPU, up a 20° SDF floor, dt 1/60, ≤ 10 mm | 10 it 1.97 mm; **40 it MISSED, 18.24 mm** | 13.05 (stale 3 of 4) / 220.60 mm (4 of 4) |
+| 3. Reference (`SdfCollisionAdapter`, z up), dt 1/60 | flat 0.01 / 0.00 mm; 20° 40 it 0.00; **20° 10 it MISSED, 28.49 mm** | flat 370.71 / 370.74 (stale 4 of 4); 20° 70.26 (stale 2 of 3) / 220.63 (4 of 4) |
+| 4. Module text and wiring | held: the edit once at every point capacity 2-20, 8 storage buffers; a World compiles 20 modules, only `exportContacts` and the contacts module differing by the variant's lines | — |
+| 5. Still scenes, within 0.1 mm, stick bits equal on matched identities | **MISSED in both**: box on 20° 0.0702 mm, stick bits differ on 4 of 144 contact-reads; stack of 5 **3.04 mm**, 37 of 1,198 differ | — |
+
+Expectations stated before the run that missed: the option under 1 mm in every bound-1 cell and every reference cell;
+with `refreshDeeperContacts` the default within 1 mm of the arm without it (19.14 against 16.49 mm at dt 1/60, 10 it).
+The `refreshDeeperContacts` arm was stale in every cell, as expected.
+
+**Three traces after the misses (scratch, measurement only).**
+- **Reference, 20°, 10 iterations (bound 3).** Not a pull-back to the rest anchors. The load-carrying contacts lose
+  their stick bits during the slide (released at steps 2 and 8 of the push) and slide at the limit to the stop (step
+  16, at 0.62 of it with no stick bit, so on fresh anchors). From the next step the two carrying the load stay stuck
+  at 0.54-0.67 of the friction limit on those anchors, while holding the box on 20° needs tan 20° / μ = 0.73, so it
+  accelerates down the slope for 16 steps. (Corrected 2026-12-05 from my report to the lead, which said the contacts
+  were released one step before the stop.) Then the SDF points relocate under new identities, slide at the limit and stop 26.6 mm down. At 40 iterations
+  the same contacts reach 0.72-0.77 and the box holds.
+- **GPU, flat, dt 1/60, 10 iterations (bound 1(b)).** At the stop the contacts sit at 0.72 of the limit with no stick
+  bit, and the box keeps moving backward, to −0.097 m/s and 6.39 mm over 7 steps, then creeps forward 0.05-0.07 mm a step.
+  The anchors are fresh, so it is not the old pull-back; my unverified reading is that the warm-started friction force
+  is carried past the stop.
+- **Stack of 5 (bound 5).** In the default arm no contact is stuck at the limit at steps 100, 300 or 600, so the 3 mm
+  difference arises earlier, in the settle; not traced further.
+
+**Logged items.**
+- **Item 7, `examples/sdf-hollow.ts`** (40 balls into a torus): the expectation (0 at the limit in both arms, since
+  rolling SDF contacts keep no stick bit) **was wrong**. The solve sets a rolling contact's stick bit within the step
+  and `exportContacts` clears it at the next, so both arms count 8,793 at the limit with the stick bit set (peak 29);
+  the option cannot act there, and the end poses are equal to 0.00 mm. None lost, deepest 1.50 mm.
+- **Item 7, a pile of 27 0.3 m SDF boxes** (added before the run): option 4,158 at the limit with the stick bit set
+  (peak 15 at step 340; at steps 50-600: 0, 3, 10, 8, 8, 7, 14, 10, 9, 5, 3, 6); **default 17,338 (peak 53 at step
+  474; 1, 6, 6, 13, 22, 30, 40, 46, 49, 51, 52, 53: still rising at step 600)**, as the compounds pour's count rose
+  (slice 2, item 7). None lost; deepest 1.60 against 1.93 mm; end poses differ by up to 43.54 mm.
+- **Item 8, GPU beside the reference** (option, dt 1/60, 10 / 40 iterations): flat 6.39 / 0.01 mm on the GPU, 0.01 /
+  0.00 in the reference; 20° 1.97 / 18.24 mm on the GPU, 28.49 / 0.00 in the reference. **They disagree in opposite
+  iteration counts.** The defaults agree on the 40-iteration cells (369.14 against 370.74 mm flat, 220.60 against
+  220.63 on 20°), not at 10 (16.49 against 370.71 flat, 13.05 against 70.26 on 20°).
+- **Item 9, the non-convex ring** (a torus field on the box floor, dt 1/30, 10 iterations): 0.18 mm after the stop in
+  both arms, no stale anchors. As expected: torus contacts are rolling.
+
+**Untested ideas** (not ruled, not measured): zero the tangential λ along with the anchors when a contact is released;
+release only where |λ_n| is above a floor.
+
+The SDF variant existed at `4ae644b` and was not merged by the lead's ruling on 2026-12-05. SDF contacts keep their
+anchors under `releaseSlidingAnchors` ([API](API.md) "Release sliding anchors").
+
 ## 2026-12-05 — `releaseSlidingAnchors` on the geometry path: meshes, heightfields and compounds are covered; no pull-back after a stop where the default has stale anchors (0.00 mm, against 8.7-353 mm), the pours as the default; the scratch's G1 missed in 3 of 36 cells, and the pour's release count does not fall by step 600 (STE-3764, slice 2)
 
 Source: `main` at `c74f42a` plus the `ste-3764-geometry-release` branch:
