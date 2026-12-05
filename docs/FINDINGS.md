@@ -30,6 +30,261 @@ on `rolling` alone). The evidence for it is the two entries below, "Lever arms a
 - **Not on the GPU yet.** That is slice 2: `wgsl-step-start-arms.ts` and a `World` option, with its bounds sent for
   reading first.
 
+## 2026-12-05 — The tet solve's momentum leak is the per-particle pass's unconverged residual and nothing else: about quadratic in the strain (mm/s after a 2% release), gone with convergence, present on a contact too, and ten times smaller in linear drift under the GPU's own colouring (STE-3758; no solver change)
+
+Source: `scripts/tet-momentum-leak.ts` run on `main` at `077713c` (branch `ste-3758-momentum-leak`, on `b9dc133`, no `src/`
+change between them); expectations E1–E7 in
+its header, written to a timestamped scratch file before the first run (`20261205T112154Z`, sha256
+`5458f6ecc7929ee7dc1dc518aeb7c137e76282ec16138245f71c425451f406aa`), missed ones marked there. The committed script's
+CPU output is the scratch run's byte for byte. M4 Max, CPU reference (f64) and headless Dawn (Metal); 16 other GPU
+test processes were running during the GPU part, which measures no time.
+
+Scene (the issue's): a 3³ lattice cube of 0.1 m (64 particles, 135 tets, 1 kg, E 1e5 Pa, ν 0.3) released at rest from a
+uniform stretch s about its centre, gravity 0, 60 Hz, 2 s, no damping. The exact answer is p = 0 and L = 0 for ever.
+
+**Mechanism (E1).** At the end of every step the elastic forces sum to zero and have no moment (3.1e-13 to 1.2e-11 of
+their magnitudes at 10, 20 and 40 iterations: the energy is invariant to rigid motion), so the step's momentum change
+Σ m(x − x̃)/h equals h Σ r_i, r_i = m_i(x_i − x̃_i)/h² + ∇_i E the particle's residual, to 4.2e-11. The leak is the
+residual the per-particle pass leaves unconverged, nothing else. (E1 missed at 160 and 1600 iterations as stated: the
+measures were relative to Σ|∇E| and hΣ|r|, which vanish as the converged cube comes to rest; added after the first run,
+the absolute |Δp| per step there: 5.2e-8 kg·m/s late at 160, 8.4e-15 to 3.4e-17 at 1600, round-off.)
+
+**Convergence (E2, s = 30%, CPU).**
+
+| Iterations | Drift at 2 s (m/s) | Spin at 2 s (rad/s) | \|Δp\| step 1 | Steady \|Δp\| a step, steps 61-120 |
+|---|---|---|---|---|
+| 10 | 0.403 | 1.98 | 0.601 | 1.18e-3 |
+| 20 | 0.350 | 1.19 | 0.482 | 3.33e-4 |
+| 40 | 0.220 | 0.326 | 0.310 | 1.56e-5 |
+| 160 | 1.51e-2 | 7.08e-2 | 2.12e-2 | 5.2e-8 |
+| 1600 | 9.9e-15 | 6.7e-13 | 8.4e-15 | 3.4e-17 |
+
+Two parts: the release, most of it in steps 1 to 5, and a steady leak for as long as the cube spins (the spinning cube
+of the damping reference's D6 leaks the same way). E2 missed one figure: spin at 160 iterations is 5.97% of 20's
+against below 5% (drift 4.3%, met). Within the release step stopped after k iterations (E3): |p| 0.57, 0.66, 0.69 at
+k = 1, 2, 3, then 0.60, 0.48, 0.31, 0.13, 0.021 at k = 10, 20, 40, 80, 160; the largest residual over the largest elastic
+force 1.02, 0.64, 0.42, 0.18, 0.031 at k = 1, 20, 40, 80, 160. The rigid modes are the ones Gauss–Seidel converges
+slowest.
+
+**Strain (E4).** Drift and spin at 2 s:
+
+| s | CPU 60 Hz, 20 it. | CPU 120 Hz, 10 it. (the pour's) | GPU own colouring, 120 Hz, 10 it. |
+|---|---|---|---|
+| 2% | 1.56e-3 m/s, 4.1e-3 rad/s | 2.11e-3 m/s, 2.4e-3 rad/s | 1.84e-4 m/s, 4.6e-3 rad/s |
+| 10% | 3.92e-2, 0.111 | 5.26e-2, 6.8e-2 | 4.61e-3, 0.126 |
+| 30% | 0.350, 1.19 | 0.461, 0.764 | 3.99e-2, 1.42 |
+
+About quadratic in the strain: drift ×25 from 2% to 10% and ×8.9 from 10% to 30% (CPU, 20 iterations). E4 missed as
+stated: speed(10%)/speed(2%) 25.1 against [3, 10] (a linear leak expected). At ordinary strains the leak is mm/s.
+
+**Contact (E5, met).** The same cube released onto a frictionless plane (ParticlePlane, gravity −10): the horizontal
+momentum and L_z are conserved by the physics, so all of it is leak. Horizontal drift at 2 s 0.266, 0.165, 1.12e-2 m/s
+at 20, 40, 160 iterations; ω_z 0.47, 0.081, −0.039 rad/s. The leak is not a free-body effect.
+
+**The GPU (E6).** Seeded from the same reference scene. With sequential colours (the reference's order, 64 colours) the
+end drift and spin equal the reference's to four figures at 10, 20, 40 and 160 iterations. With its own colouring (8
+colours): 3.98e-2, 3.14e-2, 1.97e-2, 1.33e-3 m/s and 1.86, 1.31, 0.632, 1.24e-2 rad/s. Both fall with iterations
+(met). E6 missed as stated: at 20 iterations the own colouring's drift is 0.090× the reference's (spin 1.10×), against
+within a factor 3. The order of the pass changes the linear leak by an order of magnitude, not the spin.
+
+**Remedies (none built; the lead's decision 2026-12-05: none now, the priority to Steven).**
+- Document (now): the leak is mm/s at ordinary strains and grows about quadratically (the `damping` option's comment,
+  docs/API.md).
+- The candidate: a rigid-mode (coarse) correction each iteration. Per body, the rigid translation and rotation that zero
+  Σ r and Σ (x − c) × r, from M/h², the inertia over h² and the body's contact rows' stiffness. It aims at the slow modes
+  directly, converges to the default solver's answer (nothing changes at convergence) and applies to bodies in contact,
+  the pour's case. Its cost: a reduction per body per iteration and a 6 × 6 solve per body with its contacts; the most
+  plumbing. Opt-in; every opted-in trajectory changes before convergence. Open: whether the angular target is the
+  converged step's (backward Euler's own spin change, h Σ m v_{n+1} × v_n) or L⁻.
+- Not built: a momentum projection per free body after the solve (one reduction a step). It makes linear momentum exact
+  for free bodies only: it must skip any body with a contact, an attachment or pin, a fixed particle, aero or wind, so it
+  does nothing for the pour or anything resting, and it changes opted-in hashes for a free-flight benefit nobody has
+  asked for.
+- Not built: more iterations for the tet colours only. No plumbing, but 2× the work cut drift 0.35 to 0.22 m/s and 8×
+  the work 23× (s = 30%), never to zero.
+
+## 2026-12-05 — Where the GPU's slow sliding friction lives: a fresh or history-dropped slide and the 30° incline are Coulomb's; a slide pushed from a kept contact ramps its tangential penalty to 3.3× m/dt² in its first step and runs 1.25× long at 10 iterations; the rider's row starts at 10× m/dt²; and kept stick anchors pull a stopped box back (STE-3763, GPU measurement only, no solver change)
+
+Source: `main` at `077713c`, `scripts/gpu-sliding-friction.ts` (parts `flat`, `incline`, `rider`; `trace` added after
+the first run), branch `ste-3763-gpu-friction`. The header, with every expectation and the stop rules (the lead's
+plan with its additions), was committed before the first run (`21082d9`). Headless Dawn on the M4 Max (adapter
+`apple · metal-3`); World level, Y up, GPU defaults otherwise. Poses and contact records, no timings. No stop rule
+fired: no lost contact, no fresh cell outside 15%.
+
+Box: a 0.3 m cube of density 1 (0.027 kg, the rider's; m/dt² 97 N/m at dt 1/60, 24 at 1/30), contact μ 0.5,
+g 9.81. "pen_t": the largest tangential penalty over the pair's contacts (`readContactList`); "cone": Σ|λ_t| / (μΣ|λ_n|).
+`massPenalty` floors only the normal row, so it is a control here.
+
+**(i) Flat floor, 2 m/s** (Coulomb 0.4077 m; massPenalty on, off agreeing within 0.6% in every cell):
+
+| dt, iterations | fresh | settled (history kept) | dropped (history dropped, `Body.set`) |
+|---|---|---|---|
+| 1/60, 10 | 0.96×, μ_eff 0.496, pen_t 1.00 | **1.25×**, μ_eff 0.402; pen_t 1.00 before the push, **320 at slide step 1**, 314 at 20 | 0.96×, μ_eff 0.498, pen_t 1.00 |
+| 1/60, 40 | 0.96×, 0.496 | 0.96×, 0.497; pen_t 320 at step 1 | 0.96×, 0.498 |
+| 1/30, 10 | 0.92×, 0.499 | 0.68× (see the pull-back), 0.500; pen_t 1.00 to step 10, 43 at 20 | 0.92×, 0.500 |
+| 1/30, 40 | 0.92×, 0.499 | 0.01× (see the pull-back), 0.500 | 0.92×, 0.500 |
+
+(μ_eff over the slide's first 5 steps.) Every fresh and dropped cell is within 15% of Coulomb (0.92-0.96×), with the
+tangential penalty at `PENALTY_MIN` throughout.
+
+**The settled push.** A box resting on a flat floor has no tangential C, so its tangential penalty does not ramp while
+it sticks: 1.00 just before the push in every settled cell. All 4 contacts carry the stick bit then, so the
+narrowphase keeps their old anchors (`wgsl-collision.ts`), and the dual updates the stick bit only for a row inside
+the cone (`wgsl-solve.ts`). From there (`trace`):
+- dt 1/60: in the push step the rows are inside the cone for part of the iterations with a large C, ramp to 320
+  (3.3× m/dt²) and clear 2 of the 4 stick bits; then they stay clamped and the 320 only decays, by γ a step (314 at
+  step 20). The slide loses 0.062 m/s a step at 10 iterations against Coulomb's 0.0818 (μ_eff 0.38-0.40) and runs
+  1.25× long; at 40 iterations it loses 0.0817 a step and is Coulomb's.
+- dt 1/30: no ramp (pen_t 1.00) and a Coulomb slide: the box stops at 0.3752 m at step 12, as fresh. All 4 stick bits
+  stay set through the slide (the rows are clamped from the first iteration), so the anchors stay where the box
+  rested. **Once it stops, they pull it back**: −0.113 m/s at step 13, −0.109 at step 16, the penalty ramping to 43;
+  at 40 iterations it ended 0.0032 m from where it was pushed, after 486 steps. The committed "distance to stopping"
+  measures this pull-back in those two cells, not slow friction. Not investigated beyond the trace.
+- The dropped cell (the same settle, history dropped) is within 0.0005 m of fresh in every cell, pen_t 1.00. So what a kept
+  contact carries into the slide is its anchors and stick bit, not a ramped penalty; the penalty is ramped in the
+  slide's first step, from those anchors.
+
+**(ii) 30° incline** (dt 1/60; Coulomb a 0.657 m/s²): 0.657, 0.656, 0.657, 0.657 m/s² (10 and 40 iterations,
+massPenalty on and off), μ_eff 0.500 in all four. The release ramps pen_t to 30 in step 1 (0.31× m/dt²), decaying to
+26 by step 150, clamped throughout (cone 1.00).
+
+**(iii) Rider** (drive (c), `startAtRest` off, dt 1/30):
+
+| Iterations, massPenalty | μ_eff 1-20 (slipping steps) | Slip beyond the block 200→300 | pen_t at steps 1, 20, 100, 300 |
+|---|---|---|---|
+| 10, on | 0.235 (12) | 0.0842 m | 243 (10× m/dt²), 256, 343, 386 |
+| 10, off | 0.197 (14) | 0.0928 m | 278, 286, 371, 400 |
+| 40, on | 0.443 (6) | 0.0000 m | 243, 263, 339, 430 |
+| 40, off | 0.410 (7) | 0.0000 m | 278, 294, 364, 447 |
+
+The slip ties to STE-3761's 0.0842 m exactly. The rider's row is ramped to 243 in step 1, where the platform jumps
+from rest to 1 m/s.
+
+**Expectations** (stated before the run):
+- Fresh within 15% in every cell: held (0.92-0.96×).
+- Settled weak, at least 2× at dt 1/30 and 10 iterations, about 1.2× at 40: **missed**. dt 1/30 slid as Coulomb (the
+  shortfall is the pull-back); dt 1/60 was 1.25× at 10 iterations and 0.96× at 40.
+- Settled: tangential penalty well above `PENALTY_MIN` before the push: **missed** (1.00 in every cell); "then not
+  ramping while clamped": held (it ramps in the push step, then only decays).
+- Dropped as fresh: held.
+- massPenalty off within 10% of on: held for (i) and (ii); **missed** for the rider at 10 iterations (μ_eff 0.197
+  against 0.235, −16%; slip 0.0928 against 0.0842, +10.2%); held at 40 (−7.4%).
+- Incline within 10% of 0.657 in every cell: held.
+- Rider at 10 iterations μ_eff 0.19 ± 0.02: **missed** (0.235); slip 0.0842 ± 0.005: held. At 40, μ_eff about 0.4
+  (0.443) and slip under 0.01 m (0.0000): held.
+
+**What it says.** Under the lead's rule: fresh slides and the incline are Coulomb's; the weak cells are the ones where
+a step's iterations met the friction row inside the cone with a large C and ramped its penalty above the body's m/dt²
+before the slide clamped it: the rider's first step (10× m/dt², μ_eff 0.235 at 10 iterations) and a slide pushed from
+a kept, sticking contact at dt 1/60 (3.3×, 1.25× long). The incline's 0.31× had no measurable effect. So the clamped
+row's stiffness is back in play on the GPU, on a still floor as well as on a moving support, and the moving support
+is not what makes it weak: the rider's first step is where its penalty is made. That the shortfall follows
+pen_t / (m/dt²) is a reading of these cells, not a fitted law. A GPU variant is the lead's decision.
+
+Separately, not part of the question: **kept stick anchors pull a stopped box back** after a slide whose friction
+rows were clamped from the first iteration (dt 1/30 above: back at about 0.11 m/s for at least 4 steps, and to within
+3.2 mm of the push point by step 486 at 40 iterations).
+
+## 2026-12-05 — `frictionRescale`: Eq. 14 on the cone-clamped friction rows does not stop the reference rider slipping; under the fixed thresholds it refutes the clamped row as the cause there, but the reference rider also slips at 40 iterations, where Coulomb has it stick (STE-3763, reference, a script-only override; no solver change)
+
+Source: branch `ste-3763-clamped-rescale` (from `main` at `4d318fa`, `origin/main` `2851d17` merged in, the figures the
+same before and after), `scripts/friction-rescale.ts` (parts `rider` and `cases`; `--per-step` for the stamp counts a
+step). The script's header, with the lead's thresholds and every expectation, was committed before the first run
+(`a25146d`). The scene traces quoted under "The scene" are a scratch script, not committed. CPU, f64; no GPU slice.
+M4 Max.
+
+**The rescale.** In a box contact's primal stamp only, a tangential row the cone clamped stamps k̃ = |F − λ| / |C|
+(Eq. 14) instead of its penalty, capped at the penalty. The force F, the dual update and the normal row are unchanged.
+A row with C = 0 keeps its penalty. **The cap is a deviation** from the 2D oracle's `stiffnessRescale`, which has none:
+with λ inside the current cone, |F − λ| ≤ penalty·|C| already; the cap bites only when the previous iterate's λ lies
+outside the current cone (the normal force shrank), where Eq. 14 would make the row stiffer than its penalty, without
+bound as C goes to 0.
+
+It was measured as an opt-in `Solver.frictionRescale` in `src/avbd3d/ref` (branch at `4b67a6f`, with
+`tests/friction-rescale-ref.test.ts`: Eq. 14 to 1e-9, and a box given 5 m/s on static ground stopping within 5% of
+v²/(2μg) = 2.548 m; both passed), and **withdrawn by the lead on 2026-12-05 because the result refuted it**. It now lives
+in the script only, as an override of `Manifold.prototype.updatePrimal` (a copy of main's code with the one insertion),
+labelled script-only, not solver behaviour; `src/` has no change. Without its insertion the override reproduces the
+reference bit for bit (the script checks this first, on the rider scene and the pyramid), and with it every figure
+below is the same to the printed digit as the option's committed run.
+
+**The rider** (the GPU's rider scene, z up): a 2 × 2 × 0.2 m platform, a 0.3 m box of density 1 (0.027 kg) on it,
+μ 0.5, dt 1/30, g 9.81, the platform at x = −4 + sin(k/30) for 300 steps. The platform is a 1e6 kg dynamic body given
+its previous target as pose and (target − previous)/dt + g·dt·ẑ as velocity each step; it ended every step within
+6.5e-10 m of its target (check 1e-6). Slip: |Δ(rider − platform) − Δ(Coulomb block)| over steps 200→300 (the GPU,
+`startAtRest` off: 0.0842 m). μ_eff: mean |Δv| a step over steps 1-20 still slipping at their end, over g·dt (the
+GPU: 0.19; Coulomb 0.5).
+
+| Run | Iterations | Option | Slip 200→300 (m) | μ_eff 1-20 (slipping steps) | Largest gap (m, step) | Expected |
+|---|---|---|---|---|---|---|
+| A | 10 | off | 0.0631 | 0.156 (17) | 0.0671 (156) | about 0.08, μ about 0.2 |
+| B | 10 | on | 0.1574 | 0.160 (20) | 0.1164 (34) | ≤ 0.02, μ ≥ 0.45: **missed** |
+| T | 40 | off | 0.2645 | 0.409 (7) | 0.1691 (281) | ≤ 0.01: **missed** |
+| BT | 40 | on | 0.0030 | 0.414 (8) | 0.9992 (152) | within 0.005 m of T: **missed** (0.2615 apart) |
+
+- Precondition (A slips ≥ 0.04 m, μ_eff ≤ 0.3): **met**.
+- Verdict under the fixed thresholds: **refutes** (B's slip 249% of A's, ≥ 80%; and B's μ_eff 0.160 < 0.3).
+- Mechanism (B): the rescale acted. Steps 1-20: 2,400 tangential stamps, 1,812 clamped (75.5%), 26 capped; steps
+  200-300: 12,080, 7,608 clamped (63.0%), 32 capped; 65.1% together, far above the 5% floor. The median k̃/penalty
+  of the clamped stamps is 0 in both windows (and in every 10-step window): a clamped row's F − λ is 0 once λ sits on
+  the cone, so its stamp drops to nothing, as Eq. 14 intends.
+- BT's slip 200→300 is small because it had already lost 0.9 m: it slid with the platform's reversal over steps
+  60-120 (gap 0.905 at step 120) and stuck from there on.
+
+**The scene: the reference rider does not behave as the GPU's does, and does not stick where Coulomb says it must.**
+The platform's acceleration is at most 1 m/s², under μg = 4.9 m/s², so the Coulomb block catches up in about 6 steps
+and never slips again: every run's slip over 200→300 is a failure, T's included. From the per-step counts and a
+scratch trace of the four runs (the rider's state at 17 chosen steps):
+- At 10 iterations, with and without the option, the contact chatters: the manifold has 4, 2 or 0 points from step to
+  step (stamps 160, 80 or 0 a step in `--per-step`), Σλ_n is 0 at steps 3, 30, 90, 230 and 300 in A with 4 or 2
+  points present, and at the traced steps the rider spins at up to 1.1 rad/s (A) and 1.5 rad/s (B). The weight is 0.265 N.
+- The tangential penalty reads 1.0 (two digits; `PENALTY_MIN`) at every traced step in all four runs, sticking or
+  sliding, against the rider's m/dt² of 24 N/m. The rider (0.027 kg) sits on a 1e6 kg dynamic platform; its rows'
+  stamps go to both bodies, and on the rider's side a penalty of 1.0 N/m is about 4% of its m/dt².
+- T sticks from step 8 to 60 (relative position −0.0986 throughout), then slides after the platform turns back and
+  again after 200, with the normal force down to 0.034 N of 0.265 at step 260 while 4 points are present, and the
+  rider 13 mm into the platform by then (z 0.2369 over a rest of 0.25).
+- On static ground the default reference shows no slow sliding friction: the 30° incline (below) accelerates at
+  0.657 m/s², Coulomb's figure, and the option's Coulomb test passed.
+
+So this is the answer for the reference rider, under the rule fixed beforehand: the clamped row's stamp is not what
+makes it slip, and removing it makes the 10-iteration rider slip more. It does not settle what slows the GPU's sliding
+friction: the reference rider fails differently (contact chatter, a normal force that drops, sinking), and the
+reference incline does not show the defect at all.
+
+**Why this test could not have confirmed the GPU hypothesis.** The hypothesis is that a clamped friction row keeps a
+large tangential penalty in the Hessian, which the GPU's rider has: 120-386 against m/dt² 24 ("A rider left behind on
+a reversing platform", below). In the reference the tangential penalty stayed at `PENALTY_MIN` (1.0) in every run, so
+its clamped row carried almost no Hessian weight to begin with (about 4% of the rider's m/dt²), and taking it away
+(Eq. 14's k̃, median 0) could change little of what the GPU's row does. Where the GPU's tangential penalty comes from
+is not `massPenalty` directly: on the GPU it floors only the normal row at m/dt² (`contactPenaltyMin`; the friction
+rows get a floor only under `FRICTION_MASS_PENALTY`, off, `src/avbd3d/gpu/layout.ts`), so the friction rows start at
+`PENALTY_MIN` there too and reach their 120-386 by the ramp while sticking, carried by the contact history. (Corrected
+before the PR merged: an earlier draft of this paragraph said `massPenalty` starts the GPU's rows at m/dt².) A
+reference run whose friction rows carry such a penalty into a slide would be the comparable one; none was made here.
+
+**Expectations that were wrong** (stated in the header before the run, kept as written): B ≤ 0.02 m with μ_eff ≥ 0.45
+(0.1574 m, 0.160); T ≤ 0.01 m (0.2645); BT within 0.005 m of T (0.2615 apart); the 30° incline's default about
+2.6 m/s² (0.657). A's "about 0.08 m, μ_eff about 0.2" came out 0.0631 m and 0.156.
+
+**Must not get worse** (dt 1/60, g 9.81, 10 iterations, 600 steps; bounds in the script's header, a miss without the
+option is the default's):
+
+| Case | Bound | Without | With |
+|---|---|---|---|
+| Stack of 10, top box over steps 60-600 | ≤ 5 mm across, ≤ 5 mm down, none out of column | 0.000 mm across, 30.884 mm down, 0 out: **missed** (the default's) | the same to the printed digits: **missed** (as the default) |
+| Stack of 10, top box height at step 60 (built 10.00000 m) | logged | 9.92035 m | 9.92035 m |
+| Pile 3 × 3 × 3 | ≤ 2 cm from step 60, none falls | 16.254 mm, 0 | 17.986 mm, 0 |
+| Incline 20° (tan = 0.364 < 0.5) | ≤ 1 cm along the slope, steps 30-330 | 0.230 mm | 0.232 mm |
+| Incline 30°, mean acceleration steps 30-150 | with: within 10% of 0.657 m/s² | 0.657 (expected about 2.6: **the reference incline does not show the defect**) | 0.656 |
+| Pyramid of base 5 (15 bricks) | ≤ 2 cm from step 60, none falls | 84.767 mm, 0: **missed** (the default's) | 84.729 mm, 0: **missed** (as the default) |
+
+No bound was missed with the option alone, so the script's stop rule did not fire. The stack's and the pyramid's
+bounds are missed by the ported default itself: its 10-iteration stack keeps sinking (31 mm over 9 s) and its pyramid
+moves 85 mm; the bounds stay as committed.
+
+The rescale is withdrawn from the reference; nothing here proposes it as a default (Steven's call).
+
 ## 2026-12-05 — Lever arms at the step start: the safety runs. Only step-start arms give the impulse answer; on resting, tipping, sliding, spinning and tumbling cases they pass wherever the default passes, except one fall-over depth (STE-3762, no solver change)
 
 Source: `main` at `2851d17`, `scripts/arm-forms-probe.ts` (parts `check`, `landings`, `cases`, `sweep`), branch
