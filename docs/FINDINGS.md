@@ -2,6 +2,129 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — Body-frame inertia's gyroscopic step damps every spin off a principal axis; the implicit midpoint rule keeps |L| and energy, at no measurable cost (STE-3696 follow-on)
+
+Source: branch `ste-3696-gyro-damping` from `main` at `e427901`. M4 Max only (Dawn/Metal for the GPU, Node for the
+reference); nothing measured on the M1 or GTX 1080.
+
+Question (lead): how much |L| and energy do off-axis spins lose with `bodyFrameInertia`, across aspect ratios, at 60
+and 120 Hz, with and without `exactSpin`? Does a T-handle flip at the right period? Which integrator options remove the
+loss, and at what cost?
+
+**Rig.**
+- Free boxes of density 1 spin along (1, 2, 3) in the body frame, with no gravity and no contacts.
+- A scratch harness reproduces the solver's free-body step exactly (predict the spin, turn by `qaddv`, read back): it
+  matched `Solver` to 8 digits. It compares the candidate rules in f64.
+- The chosen rule was then built in the reference and on the GPU and measured there.
+- Bounds were stated in each test before measuring.
+
+**Implicit Euler's loss, not under-solving.** `|L|` / energy after 10 s, f64, `exactSpin` on:
+
+| Box | 3 rad/s, 60 Hz | 3 rad/s, 120 Hz | 10 rad/s, 60 Hz | 10 rad/s, 120 Hz |
+|---|---|---|---|---|
+| 1 × 2 × 3 | 0.898 / 0.856 | 0.946 / 0.922 | 0.565 / 0.497 | 0.648 / 0.572 |
+| plank 0.2 × 0.5 × 1 | 0.783 / 0.712 | 0.882 / 0.835 | 0.352 / 0.351 | 0.398 / 0.378 |
+| long 1 × 1 × 3 | 0.755 / 0.662 | 0.867 / 0.805 | 0.261 / 0.266 | 0.312 / 0.289 |
+| flat 1 × 3 × 3 | 0.973 / 0.942 | 0.986 / 0.970 | 0.757 / 0.532 | 0.864 / 0.722 |
+
+- Without `exactSpin` the read-back decay comes on top: for example 0.782 / 0.643 for the 1 × 2 × 3 box at 3 rad/s,
+  60 Hz.
+- A needle (0.05 × 0.05 × 1) at 30 rad/s keeps 0.7 % of `|L|`.
+- Solving implicit Euler to convergence (8 Newton steps) changes these in the 4th digit.
+
+**Candidate rules** (the same cases, f64, `exactSpin` on):
+
+| Rule | Result | Cost |
+|---|---|---|
+| Implicit Euler, 1 Newton step (default) | Loses `|L|` and energy (table above) | — |
+| Implicit Euler, converged | The same loss | ×8 the step's cost |
+| Explicit (`ω − h I⁻¹ ω × I ω`) | Gains: ×1.03 to ×1.34 in `|L|` at 3 rad/s, 60 Hz; up to ×33 at 10 rad/s | Cheapest |
+| Implicit Euler, then `|L|` rescaled | Keeps `|L|`; energy drifts ×0.89 to ×3.9 | One more length |
+| Implicit midpoint, `I (ω' − ω) + h m × I m = 0`, `m = (ω + ω')/2` | Keeps both: they are quadratic in `ω`, which the rule conserves | Newton steps (below) |
+
+Newton steps for the midpoint rule:
+- 1 step: within 2e-4.
+- 2 steps: within 1e-5 at 3 and 10 rad/s, but past about 1 rad a step they gain energy (plank at 120 rad/s, 60 Hz: ×4.8).
+- 3 steps: within 1e-5 up to 2 rad a step (120 rad/s at 60 Hz).
+- Keeping the existing never-grow-`|L|` clamp after 3 steps changes nothing measurable.
+
+A symplectic splitting of the free-rigid-body flow (exact rotations about each principal axis in turn) would also
+conserve both. It was not measured and not taken: it replaces the predictor's interface (it also turns the body), and the midpoint rule
+already conserves both inside the existing call.
+
+**Chosen: opt-in `gyroscopicMidpoint`** (World, GpuSolver3D, reference Solver; needs `bodyFrameInertia`).
+- Implicit midpoint, 3 Newton steps, the same safeguards as before.
+- Default shaders are byte-identical and the oracle is untouched: fake-device logs are identical with the option
+  false; equal moments are bit-identical on and off.
+- GPU, f32, 10 s, `exactSpin`: `|L|` and energy within 5e-5 of 1 for 1 × 2 × 3 and the plank at 3 and 10 rad/s, 60
+  and 120 Hz (bound 2e-3). The default under the same conditions: 0.35 to 0.95.
+- Seeded single steps against the reference, `exactSpin` on and off: ≤ 4.9e-6.
+- It composes with `exactSpin` and needs it to conserve. Without it the midpoint rule still damps through the
+  read-back: 0.851 against 0.782 (1 × 2 × 3, 3 rad/s, 60 Hz).
+- `L`'s world direction still drifts (first-order rotation splitting): 0.1° to 4.2° in 10 s, against 0.1° to 4.6° for
+  implicit Euler.
+
+**T-handle.**
+- Shape: a 0.1 × 0.6 × 0.1 handle with a 0.6 × 0.1 × 0.1 crossbar at y = 0.35, so I = (5.63, 1.95, 7.38) × 10⁻⁴.
+  It spins at 10 rad/s about the intermediate axis, with a perturbation about the next axis, for 20 s.
+- RK4 at 1e-5 s is the truth.
+- **0.05 rad/s perturbation** (as the reference test). RK4: first flip 0.994 s, period 3.977 s.
+  - Reference with midpoint: 1.000 s (+0.58 %, one frame) and 3.974 s (−0.07 %) at 60 Hz; 3.976 s (−0.02 %) at
+    120 Hz.
+  - Reference with implicit Euler: the period stays within 0.1 % because the flip times survive the decay, but `|L|`
+    ends at 0.47 (60 Hz).
+  - Without `exactSpin` half the flips are lost.
+- **The same start on the GPU** failed one stated bound: 120 Hz gave +11.4 % (bound 2 %); 60 Hz gave −2.3 % (bound
+  5 %, held). That start lies 5.7e-6 (relative, `E·I_mid − |L|²`) from the separatrix, below the f32 drift of the
+  invariants over the run (3e-5). The period goes with the log of that distance (RK4: 4.110 s at 0.04 rad/s, 3.868 s
+  at 0.06), so f32 cannot resolve it.
+- **The GPU and World tests now use 0.5 rad/s** (5.7e-4 away), with the same bounds. RK4: first 0.650 s, period
+  2.598 s, 15 sign changes.
+  - Midpoint on the GPU: 0.650 s, and 2.600 s at 60 Hz / 2.595 s at 120 Hz.
+  - A World compound at 60 Hz: 0.650 s and 2.600 s.
+  - Implicit Euler: period 2.595 s, but the spin is down to 3.4 rad/s by the last cycle (`|L|` 0.33).
+
+**Cost.** Two more Newton steps (about 100 flops) once per body per step, in `warmStartBodies`. Measured with the
+scratch copy of `scripts/body-frame-inertia-bench.ts` (bodyFrameInertia both sides, the midpoint against implicit
+Euler, interleaved), while another session's process was running on this machine:
+- Brick ring 110k (110,440 boxes with unequal moments), 4 iterations: 8.753 → 8.662 ms a step (GPU 8.585 → 8.520).
+- Jointed drop 6k (900 such boxes), three runs: implicit 3.168 / 3.127 / 3.098 ms, midpoint 4.233 / 3.082 / 3.211 ms.
+  The first midpoint run is an outlier; GPU time was lower in all three.
+- No measurable cost.
+
+**Should `exactSpin` be the World default? Not yet.** Measured by a trial: the World's default flipped to `exactSpin` in
+the working tree only, never committed, and both suites run.
+
+| Suite | Tests | Pass | Fail | Skipped |
+|---|---|---|---|---|
+| CPU | 1,322 | 1,296 | 26 | 0 |
+| GPU | 787 | 778 | 9 | 0 |
+
+- CPU: all 26 failures are fake-device fingerprints or module-text comparisons of the default World, in 18 files:
+  `aero`, `bending`, `body-frame-inertia-variant`, `capsule-variant`, `cloth-strain-limit`, `cloth-tethers`,
+  `exact-spin`, `heightfield`, `hinge-servo`, `mesh-variant`, `rayleigh-damping`, `self-collision`,
+  `sleeping-gpu-host`, `speculative-variant`, `strain-limit`, `world-hinge`, `world-particles` and `world-swing-twist`.
+  These would be re-recorded.
+- GPU, the old default pinned by design (three tests):
+  - `body-frame-inertia` torque-free spin, which expects the ×0.9258 decay.
+  - `exact-spin`, the World's default decay.
+  - `hinge limit floor`, which expects the default to open the elbow 66° past its limit; with `exactSpin` it opens 0°.
+- GPU, a 1-ulp difference in a stepped rotation on `describe → World.load → describe`. Not investigated.
+- GPU, five bounds broken, behaviour that got worse:
+
+| Test | Bound | With `exactSpin` |
+|---|---|---|
+| CCD pour of 4,096 boxes at 60 Hz | Mean ≤ 5 lost a run | 27 |
+| CCD tilted bullet, 50 m/s at 30°, tilt 0.7 | Does not cross the wall | Crosses |
+| 2,304 hulls on a heightfield | Deepest within 2 cm | 7.8 cm |
+| One-part compound sphere landing on a slab at 3 m/s | Follows the native sphere (spread 1.6e-5 m) | 1.4 cm away |
+| 200 ragdolls on stairs, with `bodyFrameInertia` | Anchor separation < 0.1 m | 0.132 m |
+
+The read-back decay is `ω² h / 8` of `|ω|` a second, a damping that grows with spin (a free
+body at 30 rad/s and 60 Hz is down to 14 rad/s after 1 s). These contact scenes have been relying on it. Before the default changes they need their own fix or an
+explicit angular damping. The ×0.9258 and ×0.44 decays it removes are the measured cost of keeping it.
+
+
 ## 2026-12-04 — A free spin decays in upstream AVBD too: the velocity update is not the inverse of the rotation step; an opt-in exact read-back keeps the rate (STE-3698)
 
 Source: branch `ste-3698-free-spin` from `main` at `fabd74a`. M4 Max only (Dawn/Metal for the GPU, Node for the

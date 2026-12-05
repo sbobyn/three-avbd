@@ -192,6 +192,15 @@ export interface WorldOptions {
    */
   exactSpin?: boolean;
   /**
+   * Opt-in, default false, with `bodyFrameInertia` only (STE-3696 follow-on; absent or false: the World compiles
+   * exactly what it did). The gyroscopic term then predicts each turned body's spin by the implicit midpoint rule
+   * instead of one step of implicit Euler, which damps a spin off a principal axis (a 1 x 2 x 3 box at 3 rad/s keeps
+   * 0.90 of its angular momentum after 10 s at 60 Hz with exactSpin, 0.78 without). With it and exactSpin a free
+   * body keeps its angular momentum and energy, and a T-handle flips at the right period. Measured on an M4 Max only;
+   * docs/API.md "Gyroscopic midpoint".
+   */
+  gyroscopicMidpoint?: boolean;
+  /**
    * Position precision (GpuSolverOptions.positionPrecision, docs/API.md "Position precision"). 'compensated' keeps
    * each dynamic body's position as its f32 plus the part below its ulp, so a stiff strip, sheet or resting stack
    * far from the origin settles as it does at the origin (f32 rounds away updates under half an ulp: 7.6 µm at
@@ -1729,6 +1738,7 @@ export class World {
       ...(jointTuning ? { joints: jointTuning } : {}),
       ...(options.bodyFrameInertia ? { bodyFrameInertia: true } : {}),
       ...(options.exactSpin ? { exactSpin: true } : {}),
+      ...(options.gyroscopicMidpoint ? { gyroscopicMidpoint: true } : {}),
       ...(options.positionPrecision ? { positionPrecision: options.positionPrecision } : {}),
       ...(options.stability ? { stability: options.stability } : {}),
       ...(options.hullVertexContacts !== undefined ? { hullVertexContacts: options.hullVertexContacts } : {}),
@@ -1862,6 +1872,8 @@ export class World {
     if (options.contactOverflowGuard === 'rewind' && growth === 'fixed') throw new Error("World.create: contactOverflowGuard 'rewind' needs adaptive storage (fixed storage counts an overflowing step and never holds it)");
     if (options.bodyFrameInertia !== undefined && typeof options.bodyFrameInertia !== 'boolean') throw new TypeError(`World.create: bodyFrameInertia must be true or false, not ${String(options.bodyFrameInertia)}`);
     if (options.exactSpin !== undefined && typeof options.exactSpin !== 'boolean') throw new TypeError(`World.create: exactSpin must be true or false, not ${String(options.exactSpin)}`);
+    if (options.gyroscopicMidpoint !== undefined && typeof options.gyroscopicMidpoint !== 'boolean') throw new TypeError(`World.create: gyroscopicMidpoint must be true or false, not ${String(options.gyroscopicMidpoint)}`);
+    if (options.gyroscopicMidpoint && !options.bodyFrameInertia) throw new Error('World.create: gyroscopicMidpoint needs bodyFrameInertia (the gyroscopic term is part of it)');
     if (options.hullVertexContacts !== undefined && typeof options.hullVertexContacts !== 'boolean') throw new TypeError(`World.create: hullVertexContacts must be true or false, not ${String(options.hullVertexContacts)}`);
     if (options.solidHeightfields !== undefined && typeof options.solidHeightfields !== 'boolean') throw new TypeError(`World.create: solidHeightfields must be true or false, not ${String(options.solidHeightfields)}`);
     if (options.positionPrecision !== undefined && options.positionPrecision !== 'compensated' && options.positionPrecision !== 'displacement' && options.positionPrecision !== 'f32') throw new TypeError(`World.create: positionPrecision must be 'compensated', 'displacement' or 'f32', not ${String(options.positionPrecision)}`);
