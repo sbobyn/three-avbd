@@ -117,12 +117,65 @@ function withoutSleep(log: string[]): { rest: string[]; sleep: string[] } {
   return { rest, sleep };
 }
 
+// 2026-12-04, lead-authorised (STE-3738): a sleep solver's topology module is the no-sleep one with exactly these rewrites
+// (makeTopologyWGSL uncolouredApart): a body not yet coloured keeps no colour for the next step and is counted neither as
+// a colour in use nor as a clash. The three composition cases below asserted the no-sleep module unchanged (`rest`
+// equal to the plain log); they now apply this rewrite to the plain log's topology modules, so any other drift fails.
+const UNCOLOURED_APART: [string, string][] = [
+  [`    if ((s & PENDING) != 0u) { atomicAdd(&counters[C_CLASHES], 1u); }
+    if (col == NO_COLOR) { col = params.colorCap - 1u; }
+    atomicStore(&color[b], col | (s & PENDING));
+    atomicMax(&counters[C_NUM_COLORS], col + 1u);
+`, `    let uncoloured = col == NO_COLOR;
+    if ((s & PENDING) != 0u && !uncoloured) { atomicAdd(&counters[C_CLASHES], 1u); }
+    if (uncoloured) { col = params.colorCap - 1u; }
+    atomicStore(&color[b], select(col, NO_COLOR, uncoloured) | (s & PENDING));
+    if (!uncoloured) { atomicMax(&counters[C_NUM_COLORS], col + 1u); }
+`],
+  [`  if (b >= params.bodyCount || !dynamicBody(i32(b))) { return; }
+  let col = state(0u, b) & 0xffu;
+`, `  if (b >= params.bodyCount || !dynamicBody(i32(b))) { return; }
+  var col = state(0u, b) & 0xffu;
+  if (col == NO_COLOR) { col = params.colorCap - 1u; }
+`],
+];
+// 2026-12-04, lead-authorised (STE-3738 follow-up): a sleeping body also keeps its colour (makeTopologyWGSL
+// keepColours), so these two rewrites apply too, each matching the no-sleep topology module once. Before, the three
+// composition cases applied UNCOLOURED_APART alone.
+const KEEP_COLOURS: [string, string][] = [
+  [`  if (!dynamicBody(i32(b))) { atomicStore(&color[dst + b], NO_COLOR); return; }
+  var col = state(0u, b) & 0xffu;
+`, `  if (!dynamicBody(i32(b))) { atomicStore(&color[dst + b], state(0u, b) & 0xffu); return; }
+  var col = state(0u, b) & 0xffu;
+  if (col >= params.colorCap) { col = NO_COLOR; }
+`],
+  [`  if (!dynamicBody(i32(b))) { atomicStore(&color[b], NO_COLOR); return; }
+  var pending`, `  if (!dynamicBody(i32(b))) { atomicStore(&color[b], col); return; }
+  var pending`],
+];
+const isTopology = (l: string) => l.startsWith('module') && l.includes('fn colorCount(');
+/** The plain log with UNCOLOURED_APART and KEEP_COLOURS applied to each topology module (each rewrite matching exactly once). */
+function uncolouredApart(log: string[]): string[] {
+  let modules = 0;
+  const out = log.map((l) => {
+    if (!isTopology(l)) return l;
+    modules++;
+    for (const [from, to] of [...UNCOLOURED_APART, ...KEEP_COLOURS]) {
+      assert.equal(l.split(from).length, 2, 'each rewrite matches the no-sleep topology module once');
+      l = l.replace(from, to);
+    }
+    return l;
+  });
+  assert.ok(modules > 0, 'a topology module');
+  return out;
+}
+
 test('with sleep, everything a solver did without it is still done, in order; what is added is the sleep stage\'s', () => {
   // (The rigid scenario steps with manifold reuse, which sleep ignores, and fixed colours, which it refuses)
   for (const name of ['particles', 'joints']) {
     const plain = solverScenarios[name]({});
     const { rest, sleep } = withoutSleep(solverScenarios[name]({ sleep: defaultSleep() }));
-    assert.deepEqual(rest, plain, `${name}: the default's lines`);
+    assert.deepEqual(rest, uncolouredApart(plain), `${name}: the default's lines`);
     assert.ok(sleep.some((l) => l.startsWith('pipe sleepDecide')) && sleep.some((l) => l.startsWith('buf parked contacts')), `${name}: the sleep stage ran`);
   }
 });
@@ -149,7 +202,7 @@ test('a World with sleep: everything it did without is still done, in order; the
       '  if (mass <= 0.0 && (sleep[Nu + slot] & 1u) != 0u) { mass = bitcast<f32>(sleep[Nu + slot]); }',
     ]);
     const normal = (log: string[]) => log.map((l) => (isPush(l) ? 'module pushes' : l === 'bind auto bodies 3d,pushes,push count,sleep state' ? 'bind auto bodies 3d,pushes,push count' : l));
-    assert.deepEqual(normal(rest), normal(plain), guard);
+    assert.deepEqual(normal(rest), normal(uncolouredApart(plain)), guard);
     assert.ok(sleep.some((l) => l.startsWith('pipe sleepDecide')), 'the sleep stage ran');
   }
 });
@@ -170,7 +223,7 @@ test('a World with sleep (directPrimal by default since 2026-12-04): what the Wo
     assert.equal(split.rest.filter(isDirectSleep).length, directSleep.length, 'the sleep stage\'s direct variants compiled');
     const isPush = (l: string) => l.startsWith('module') && l.includes('struct Push');
     const normal = (log: string[]) => log.map((l) => (isPush(l) ? 'module pushes' : l === 'bind auto bodies 3d,pushes,push count,sleep state' ? 'bind auto bodies 3d,pushes,push count' : l));
-    assert.deepEqual(normal(rest), normal(plain), guard);
+    assert.deepEqual(normal(rest), normal(uncolouredApart(plain)), guard);
     // (Compiled; its dispatches start once a counters readback sizes them, which this fake device never returns)
     assert.ok(rest.some((l) => l.startsWith('module') && l.includes('fn primalDirect(')), 'the direct primal compiled');
     assert.ok(sleep.some((l) => l.startsWith('pipe sleepDecide')), 'the sleep stage ran');

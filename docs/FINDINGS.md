@@ -2,6 +2,613 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — A hinge limit under contact pressure: the limit row swings within the step when its own ragdoll's contacts pinch the forearm; `limitFloor` 0.25 holds the stairs' guards in 16 of 16 runs but not the pinch, and a hold band holds the pinch but breaks the stairs (STE-3745, cause only, no fix)
+
+Source: `main` at `96e3217`; the restored-state runs (`iters`, `swap`) repeated on `1300009` with the same numbers.
+Branch `ste-3745-hinge-limit-contact`. M4 Max, Dawn
+(`apple · metal-3`) only. Measured with `scripts/hinge-limit-contact.ts`. Nothing in the library, no default, no shader
+and no pin changed. The hold band below was a scratch shader edit, reverted; it is not in the PR.
+
+Question (lead): reproduce ragdoll 124's elbow (entry "Exact spin in contact scenes") in a small scene, default World
+and `exactSpin`. Is the cause the limit row's activation step, its penalty start (`joints.limitFloor`,
+`joints.initialPenalty`), or the contact rows in the same colour pass? Does `limitFloor` 0.25 already prevent it, and
+at what cost?
+
+**Bounds** (stated before measuring):
+- Restored state and small scene: the elbow at most 5° past its limit, and the forearm under 10 rad/s, over 120 steps
+  (small scene: 600).
+- Stairs: the test's own guards (anchor separation < 0.1 m, no hinge 30° past) and settle bounds (at most 2% of bodies
+  faster than 0.1 over the last second, none faster than 10), over gravity runs k 1-8 (`perturbedGravity`).
+- None was restated.
+
+**Reproduction.**
+- **The saved state reproduces it.** The `exactSpin` stairs run, saved at step 1495 (`World.save`) and restored into
+  Worlds built the same way. There, ragdoll 124's left forearm has two contacts, with its own torso and its own left
+  thigh (Σλn ≈ −20, penalties 4.6e3 and 5.2e3). The elbow is at −136.8°, 0.7° inside its −137.5° limit; the limit row's
+  penalty is 1.77e3, λ 0.
+- **Not reproduced in a small scene.** A fixed upper arm, its forearm level at the elbow's limit with gravity closing it,
+  and boxes set down on the forearm: 24 kg; 24 + 3.6 kg; 50 + 10 kg (`small`). The limit holds in every variant: at most
+  0.73° past (0.03° with `limitFloor` 0.25). The forearm peaks at 9.0-11.8 rad/s in every variant alike, as the loads
+  settle (not traced), so that bound fails for all and tells nothing apart. A load pressed into the limit from outside
+  does not do it.
+- **Not the same event when rebuilt.** Ragdoll 124 rebuilt alone from its saved poses (`replica`, no warm start) also
+  blows up (default 91.24°, `exactSpin` 28.60° past). It does so through the limit's cold-start penalty (245) while the
+  ragdoll rolls, which is the STE-3702 impact case, not this one.
+- So no small-scene test is added. The saved state is 2.5 MB; it is not committed. The script regenerates it in about
+  a minute.
+
+**The step, restored into a default World** (`swap`; the same in `exactSpin`, larger):
+
+| Step | Elbow | Limit λ | Limit penalty | Forearm \|ω\| | Forearm contacts Σλn |
+|---|---|---|---|---|---|
+| 1500 | −137.13° (0.38° inside) | 0 | 1.77e3 | 0.08 | −20.3 |
+| 1501 | −137.58° (0.07° past) | −0.77 | 1.77e3 | 0.36 | −21.9 |
+| 1502 | −137.86° (0.35° past) | −9.6 | 1.77e3 | 0.37 | −26.5 |
+| 1503 | −169.61° (32.10° past) | −340 | 1.84e3 | 1.27 | −245 |
+| 1504 | −88.92° (48.6° inside) | 0 | 1.94e3 | 25.7 | −588 |
+
+**The cause: the limit row swings within the step.** Step 1503, taken at n = 1-12 iterations after the same 7 steps
+(`iters`, default World): the elbow ends at −144.85° (n 1), −96.41° (n 3), −200.31° (n 7), −246.12° (n 12). λ goes
+between 0 and growing values (−82 at n 1, −655 at n 7, −1,170 at n 12). `exactSpin` gives nearly the same (−144.95°,
+−95.25°, −205.93°, −216.07°). The error grows with the step's own iterations, so the step does not start wrong; its
+iterations diverge. With `limitFloor` 0.25 the default still swings (−92.36° to −155.73°); `exactSpin` with it stays
+within −135.21° and −139.49°.
+- A one-sided limit row is stamped only while its force is unclamped or its λ is nonzero (`wgsl-solve.ts`, as the
+  reference). An iteration that clamps it to 0 drops its stiffness from the next primal solve.
+- The forearm's two contact rows, stiffer than the limit (4.6e3 and 5.2e3 against 1.77e3), then drive the elbow back
+  through. The row re-engages with a larger violation, and the swing grows.
+- The two contacts are the ragdoll's own torso and thigh, and the torso reaches the upper arm through the shoulder. A
+  closed loop through the ragdoll's joints seems needed: the small scene's outside loads do not do it (inference).
+- **Not the penalty start.** `joints.initialPenalty` applies to fixed and ball pull rows only; it compiles nothing for
+  a hinge. The elbow's penalty is 1.77e3 in the default and with `limitFloor` 0.25, above that floor (0.25 m/dt² =
+  1.14e3, m the forearm's 1.27 kg). `limitFloor` 1 and 2 (4.6e3, 9.1e3) still launch the forearm. With 2 the limit no
+  longer engages, and the contacts explode instead (Σλn −11,236).
+- **No existing opt-in stops the pinch.** Restored, 120 steps, worst past the limit and the forearm's peak:
+
+| Variant | Default World | `exactSpin` |
+|---|---|---|
+| As is | 51.01°, 100.8 rad/s | 295.50°, 238.5 |
+| `limitFloor` 0.25 | 0.16°, 112.2 | 0.00°, 0.4 |
+| Iterations 20 | 63.55°, 104.1 | 197.53°, 238.0 |
+| Iterations 40 | 162.87°, 119.7 | 0.01°, 221.7 |
+| `limitFloor` 1 | 0.07°, 115.7 | 3.87°, 233.8 |
+| `limitFloor` 2 | 0.00°, 119.9 | 37.66°, 197.9 |
+| Joint `alpha` 0.9 | 48.58°, 119.2 | 20.00°, 215.3 |
+| `loadPenalty` 1 | 134.23°, 118.4 | 128.08°, 238.6 |
+| Trust region 0.25 (rotation and translation) | 144.58°, 120.0 | 240.81°, 199.8 |
+
+With `limitFloor` 0.25 in a default World the limit holds, but the pinch throws the elbow open instead: −137.56° to
+−92.36° in step 1503, and the forearm reaches 112 rad/s. Its trajectory parts from the default's from step 1498 (by
+0.01°) while the elbow's penalty is the same, so the floor acts through the ragdoll's other limits. The right knee is
+0.7° past its limit at the saved step (not traced).
+
+**`limitFloor` 0.25 on the stairs** (`stairs`, 1,800 steps, k 1-8):
+
+| Variant | Runs outside a bound | Guards broken | Worst past a limit | Settle bounds missed | Peak \|ω\| |
+|---|---|---|---|---|---|
+| Default | 5 of 8 | 4 (k even: 66.31°, ragdoll 131's elbow) | 66.31° | 5 (moving 2.23-2.91%, or fastest 10.5-12.4) | 33-62 |
+| `exactSpin` | 7 of 8 | 7 (ragdoll 124's elbow in 6) | 225.83° | 3 (moving 3.64-5.59%, or fastest 10.9-195) | 34-231 |
+| Default, `limitFloor` 0.25 | 3 of 8 | 0 | 6.79° | 3 (moving 2.09-2.59%) | 29-32 |
+| `exactSpin`, `limitFloor` 0.25 | 3 of 8 | 0 | 10.34° | 3 (moving 2.32-4.64%) | 34 |
+
+- `limitFloor` 0.25 holds both guards in all 16 runs, in both modes.
+- Its cost, here: the settle bound, missed in 3 of 8 runs either way, against 5 of 8 for the default (mixed with guard
+  failures). Its cost before (entry "A hinge limit gives under its ragdoll's weight"): the capsule ragdolls miss settle
+  (2.36% moving against 2%, fastest 10.2 against 10), and 7 reference comparisons would fail if it were the default.
+- It does not stop the pinch itself (above): it prevents this test's guard failures, not the defect.
+
+**A hold band, tried and rejected** (scratch, reverted). The clamped limit row was stamped while within band·L of its
+bound (C = L(θ − bound), so band 0.1 is 5.7°), keeping its stiffness through an iteration's clamp.
+- On the saved state it works. At band 0.1 the n = 1-12 sweep converges (−137.1° to −137.6°), and `exactSpin` holds
+  (0.11°, 0.7 rad/s). The default fails: 5.24° past, 112.6 rad/s. Its limit engages at 1508, then snaps open with
+  neighbours 83 and 123 in contact. Band 0.25 gives the default 0.79°, 63.4; band 0.5, 19.18°, 120. With `limitFloor`
+  0.25 every band holds: 0.00°, 0.1.
+- On the stairs, band 0.1 is much worse:
+
+| Variant | Runs outside a bound | Guards broken | Worst past a limit | Peak \|ω\| |
+|---|---|---|---|---|
+| Default | 8 of 8 | 8 (ragdoll 82's right elbow in all 8) | 380.26° | 117-119 |
+| `exactSpin` | 5 of 8 | 2 | 46.43° | 32-240 |
+| Default, `limitFloor` 0.25 | 7 of 8 | 7 | 174.88° | 67-118 |
+| `exactSpin`, `limitFloor` 0.25 | 8 of 8 | 8 | 180.04° | 127-235 |
+
+  Why it breaks them is not traced. One candidate: it applies the limit's grown penalty while the joint is still free
+  inside the band, stiffening an elbow that is not at its limit.
+
+**Verdict.** The defect is a one-sided limit row whose stiffness comes and goes between iterations while two stiffer
+contact rows pinch the same body, inside a loop through the ragdoll's own joints. It is not the penalty start. No
+existing opt-in fixes it. `limitFloor` 0.25 keeps this test's guards (16 of 16 runs), at the settle cost above. No fix
+is proposed in code.
+
+**Proposals** (none built or measured):
+1. **Keep the limit stamped for the rest of the step once it engages** (per-step hysteresis) instead of a distance
+   band. It targets the swing without stiffening a free joint. It needs one flag per joint for the step; the joint
+   record is full at 40 floats, so the flag would go in λ's sign or a spare word. Measure it against the saved state,
+   the stairs (k 1-8) and the capsule ragdolls.
+2. **A small scene with the loop**: a torso, a ball-jointed upper arm and a forearm folded back onto the torso, before
+   building (1). The outside-load scene does not reproduce it.
+3. If the stairs test's guards are wanted now: `limitFloor` 0.25 on that test only. That is a test change; the settle
+   cost above applies.
+
+## 2026-12-04 — A sleeping body keeps its colour: a wake's first step falls from 4.3 to 1.2 times a settled step; steps 4-6 are 1.3 times either way (STE-3738)
+
+Source: branch `ste-3738-colour-through-sleep`, measured on `ste-3738-colour-cap-sleep` (#278) and moved onto `main`
+at `96e3217` after #278 merged. M4 Max, Dawn/Metal only; nothing measured on the M1 or GTX 1080. This is the follow-up the entry below names: keep a body's
+colour through sleep.
+
+**Change (sleep Worlds only, `makeTopologyWGSL`'s `keepColours`).**
+- `colorCompact` and `colorMark` reset a body that is not dynamic (a sleeping body's record holds mass 0) to no
+  colour. With sleep, such a body now keeps its colour.
+- A woken body is then checked against its awake neighbours by `colorMark`, as every body is each step, and recoloured
+  only on a clash.
+- Colours at or above the cap are never dispatched. So a kept colour at or above the cap counts as none: the cap could
+  have shrunk after the body fell asleep but before a sleep read saw it.
+- A World without sleep compiles byte-identical modules. With `keepColours` off, the generated WGSL is #278's for every
+  argument combination.
+
+**Bounds** (stated before measuring, at 10,000 boxes):
+- For each wake, the median of steps 4-6 after it divided by the median of steps 11-20 is under 1.5, as a median over 10
+  wakes, in both orders. This replaces the single 4th step that #278 missed.
+- The cap stays within 5 of the cap the pile fell asleep with.
+- Settling costs within 2%.
+- The two-run test stays bit for bit.
+
+**Method.** `_keep.ts`, a scratch script (not committed): #278's `_fix.ts` with the toggle on `keepColours` only. F is
+colours kept; O is #278's behaviour. Both orders, with 0 other GPU test processes at each run's start and end.
+
+| | F (colours kept) | O (#278) |
+|---|---|---|
+| wake step ÷ settled, median (range) | 1.24 (1.16-1.41) and 1.22 (1.18-1.41) | 4.27 (3.96-8.87) and 4.35 (4.12-5.82) |
+| steps 4-6 ÷ settled, median over 10 wakes (range) | 1.34 (1.30-1.39) and 1.34 (1.26-1.36) | 1.31 (1.26-1.40) and 1.28 (1.11-1.35) |
+| cap at the 10 wakes | 12 throughout, in both | 12 throughout; 12, then 8 from the 4th wake |
+| settled ms a step | 2.75-3.02 and 2.81-2.96 | 2.52-2.75 and 2.38-2.77 |
+| settling, F ÷ O, paired median | 0.990 and 1.003 (last third 0.999, 1.011) | |
+
+- **Recovery: met in both builds** by the multi-sample measure. #278's miss was single steps: its 4th step alone reached
+  2.26. Keeping colours removes most of the wake step itself, about 3.5 ms against 11 ms.
+- **The remaining 1.3 is not colouring.** Steps 4-6 cost the same with colours kept or not. Steps 11-20 are cheaper,
+  presumably because the woken pile has come to rest; I did not measure what changed.
+- **Settled steps were 5-10% slower with colours kept** (2.75-3.02 against 2.38-2.77 ms). F's piles fell asleep later
+  (step 3,390 against 2,460), so that comparison is a different trajectory at the same cap, not a measured cost.
+- **Like for like, keeping colours costs about 9% a settled step.** Measured with `_lfl.ts` (scratch, not committed):
+  one pile settles asleep under F and is saved (`World.save`). Each of 10 rounds restores it into an F World and an O
+  World. O's colour words are set to none, which is what #278 leaves a sleeping body. Both are woken, and their steps
+  alternate, each timed to completion. The ratio is F ÷ O, the median over rounds of each round's step-median ratio:
+
+  | run | GPU | wake step | steps 2-3 | steps 4-6 | steps 11-20 | steps 21-30 |
+  |---|---|---|---|---|---|---|
+  | 1 | under load | 0.30 | 0.98 | 1.09 | 1.09 (0.80-1.31) | 1.09 |
+  | 2 | quiet | 0.27 | 0.94 | 1.09 | 1.10 (1.08-1.12) | 1.11 |
+  | 3 | quiet | 0.28 | 0.93 | 1.07 | 1.09 (1.06-1.13) | 1.10 |
+  | 4 | under load | 0.27 | 0.96 | 1.08 | 1.09 (1.02-1.11) | 1.10 |
+
+  The cause is the colouring. After 30 steps, F uses 7 colours and O uses 5, in every round, with no clashes and 4
+  Jones-Plassmann rounds in both. F keeps the colouring the pile fell asleep with, because `colorMark` recolours only
+  on a clash. O colours the woken pile from none and finds fewer colours. Each colour below the cap costs a dispatch
+  per iteration. The cap was 12 in both, except O's in two rounds (8).
+  So the wake step saves about 10 ms once, and each later step costs about 0.2 ms (2.5 against 2.3 ms) until the
+  colouring changes. I did not measure how long that lasts, or whether a World that never slept has the same 7.
+- **Cap and bit for bit: met.** Both STE-3738 tests pass.
+- **New test**: "a sleeping body keeps its colour, and one kept at or above a cap lowered since counts as none on
+  waking". It forces the cap to 2 below the kept colours. It fails without the cap check: a woken body keeps colour 2.
+
+**Composition cases** (`tests/sleeping-gpu-host.test.ts`): they need a second named rewrite, `KEEP_COLOURS`, of two
+more exact hunks in the no-sleep topology module. The lead authorised it, and a dated comment records that the
+three cases applied `UNCOLOURED_APART` alone before.
+
+Limits: one machine, one seeded pile. Steps 11-20 stand in for "settled".
+
+## 2026-12-04 — Exact spin in contact scenes: what the five broken bounds need; angular damping is not the fix, and three of the five are defects the decay was hiding (STE-3698, measurement only)
+
+Source: `main` at `58b0634`, rechecked on `45c3260` (bullet and compound bit-identical), branch `ste-3698-contact-spin`.
+M4 Max, Dawn (`apple · metal-3`) only. Measured with `scripts/exact-spin-contacts.ts`. Nothing in the library, no
+default and no pin changed.
+
+Question (lead): five GPU tests broke their bounds when `exactSpin` was tried as the World's default (#276). For each,
+with `exactSpin` per World:
+1. which bodies carry the extra spin, and where it comes from;
+2. does the existing per-body angular `damping` restore the bound, at what rate, and what does that rate cost a free
+   body;
+3. is any of them a contact-solver defect that the read-back decay was hiding?
+
+**Method.** The script rebuilds each scene as its test does and runs three ways: the default, `exactSpin`, and
+`exactSpin` with every dynamic body's angular damping raised to c ∈ {1, 2, 4, 8, 16} /s (`Body.setDamping`; a larger own
+rate is kept). The bounds are the tests' own, unchanged; none was restated. Attribution reads every body every step: its
+largest |ω|, the step where |ω| rose most, whether that was its stopping step (speed halved from above 1 m/s), and its
+contacts' angular impulse there. A stopping step's final λ can be 0 (STE-3732), so for the bullet the spin is checked
+against a rigid-impulse estimate instead. Each scene is then perturbed to tell a defect from a lucky trajectory:
+- gravity × (1 ± k·10⁻⁶), as `tests-gpu/chaotic-counts.ts` does;
+- or the landing velocity moved by 1-16 mm/s;
+- or a run at 120 Hz;
+- or a `World.save` of the `exactSpin` run, restored into a default World.
+
+**What the default's read-back costs, and what damping costs.** The read-back takes `ω² h / 8` of |ω| a second. At 60
+Hz that is 0.21/s at 10 rad/s, 1.9/s at 30, 21/s at 100 and 48/s at 152. It is a damping that grows with spin and is
+nearly nothing for slow bodies. Angular damping c is the same rate at every spin.
+
+| Free body, 1 s at 60 Hz | 2 rad/s | 10 rad/s | 30 rad/s | 100 rad/s |
+|---|---|---|---|---|
+| Default (read-back decay) keeps | 0.992 | 0.840 | 0.459 | 0.153 |
+| `exactSpin` keeps | 1 | 1 | 1 | 1 |
+| `exactSpin` + damping c 2 keeps | 0.135 | 0.135 | 0.135 | 0.135 |
+| `exactSpin` + damping c 8 keeps | 3.4e-4 | 3.4e-4 | 3.4e-4 | 3.4e-4 |
+| `exactSpin` + damping c 16 keeps | 1.1e-7 | 1.1e-7 | 1.1e-7 | 1.1e-7 |
+
+**Results.**
+
+| Scene (test bound) | Default | `exactSpin` | c 1 | c 2 | c 4 | c 8 | c 16 |
+|---|---|---|---|---|---|---|---|
+| Tilted bullets, 24 shots (none crosses) | 0 | 1 | 1 | 1 | 1 | 1 | **0** |
+| Pour, lost a run over k 0-2 (mean ≤ 5) | 1 2 5 | 28 22 31 | 17 16 17 | 14 14 6 | 8 4 7 | **3 2 6** | **4 5 3** |
+| Terrain, deepest past the margin (< 2 cm) | 1.12 cm | 7.77 cm | 7.71 | **0.51** | 2.83 | 3.16 | 3.16 |
+| Compound on the slab, distance (< 1 mm) | 0.12 mm | 14.5 mm | **0.04** | **0.50** | **0.02** | **0.02** | **0.02** |
+| Ragdolls, past a limit (< 30°) | 19.85° | 219.67° | 219.67° | **17.95°** | 54.28° | **14.92°** | **14.94°** |
+| Ragdolls, anchor separation (< 100 mm) | 72.6 | 132.0 | 132.0 | **74.0** | 111.3 | **70.3** | **69.9** |
+
+Bold: within the bound with `exactSpin`. The ragdolls already damp at 1/s, so c 1 is the same run as `exactSpin`.
+
+**Tilted bullet (box, 50 m/s, 30°, tilt 0.7).**
+- **Where the spin comes from:** the stopping step's contact impulse, at step 2. It is identical in both modes up to
+  the end of that step, a turn of 1.81 rad. The read-back makes it 152 rad/s with `exactSpin` and 94 rad/s with the
+  default, which then decays (72, 62, 55 … 31 rad/s at step 9).
+- **The spin is physical.** A frictionless, e = 0 impulse at that cube's first corner would leave it spinning at 521
+  rad/s. So this is not the uneven-λ torque of STE-3732.
+- **Why it crosses:** at 152 rad/s the box turns 2.5 rad a step. That is far past what contacts linearised at the step
+  start can hold, and CCD sweeps the centre (its own header: "Not covered: … rotation"). By step 4 its centre is inside
+  the 2 cm wall, and it leaves at 15 m/s.
+- **At 120 Hz:** this shot holds in both modes (peak 81 rad/s). But a 200 m/s box at 30°, tilt 1.3, crosses in both,
+  the default included (163 rad/s default, 223 with `exactSpin`).
+- **Damping:** c 16 restores the bound; c 8 does not.
+
+**Pour.**
+- **The lost boxes:** 37 of 4,096 with `exactSpin`, 4 with the default (k 0, read every step).
+  - Every lost box made its largest spin rise in ongoing contact, not in a stopping step.
+  - With `exactSpin`, 31 of the 37 peaked above 100 rad/s (median 115, max 223). Each was gone 0-10 steps later.
+  - Across all boxes, 115 pass 100 rad/s with `exactSpin` and 4 with the default.
+- **No energy is injected.** The pour's total energy (½mv², spin, and height above the floor) never rose in any step in
+  either mode. From 833 J at the start, spin energy peaked at 15 J with `exactSpin` and 6 J with the default. The spin
+  moves between boxes inside the pile.
+- **The mechanism is the per-step turn,** as for the bullet. At 120 Hz the pour loses 0 in each of k 0-2 in both modes.
+- **Damping:** c 8 restores the mean (3.67); c 4 does not (6.33).
+- **Caveat:** reading every step changes the pour itself (4 and 37 lost at k 0, against 1 and 28 with the test's reads
+  every 10 steps). The table uses the test's reads.
+
+**Terrain (2,304 hulls).**
+- **Not spin.** The spin distributions match: median peak 10.1 rad/s with the default and 10.2 with `exactSpin`; max 27
+  and 29.
+- The two deep hulls (494 at 7.77 cm, 1046 at 4.90 cm) peaked at 10-12 rad/s on landing and rest at |ω| 0.00.
+- **The default does it too.** With gravity perturbed (k 2 and k 4), the default rests hull 593 8.04 cm deep. With
+  `exactSpin`, k 1-4 give 7.77, 4.91, 7.77 and 11.09 cm.
+- Damping does not help in order: c 2 passes, c 4-16 fail.
+- **Verdict:** a resting hull on the heightfield can sit 5-11 cm past the margin. That is a contact defect that exists
+  with the default. The test passes only on its own trajectory.
+
+**Compound sphere on the slab.**
+- **Not spin:** 2-4 rad/s, so the read-back's equivalent damping is 0.03/s.
+- The two bodies part at step ~100, as the sphere rolls over the slab's edge at x ≈ 1.9. The native sphere and the
+  one-part compound meet a box edge differently, and the spin then jumps from 2 to 4 rad/s.
+- **The default does it too.** Moving the landing vx by 1-16 mm/s, the default breaks the bound in 5 of 16 landings
+  (up to 14.5 mm), and `exactSpin` in 7 of 16.
+- Every damping rate passes on the test's own landing.
+- **Verdict:** the bound is fragile at that edge in the default. Not something the decay was hiding.
+
+**Ragdolls (`hinges-scene.gpu.test.ts`, World defaults).**
+- **Not the impact.** The `exactSpin` failure is ragdoll 124's left elbow, late in the run (step ~1500 of 1,800).
+- **The mechanism:**
+  - Two contacts press its forearm slowly (0.07-0.1 rad/s) into the elbow's −137.5° limit. The upper arm has none.
+  - On engagement (step 1503) the hinge jumps 36° past the limit in one step, with no new contact on the arm.
+  - Two steps later the forearm spins at 220 rad/s.
+- In the default run the same elbow rests at −56.6° and never reaches its limit.
+- **The default blows up from the same state.** Saved from the `exactSpin` run at step 1495 and restored into a default
+  World, the elbow goes 51.01° past its limit and the forearm reaches 100.8 rad/s. The `exactSpin` World goes 295.50°
+  past and reaches 238.5 rad/s. The decay only shrinks the blow-up.
+- **With gravity perturbed (k 1-8):**
+  - the default breaks the 30° guard in 4 of 8 runs (66.31° at the impact, step 40, ragdoll 131's elbow). This is the
+    same ~66° impact overshoot that the hinge-limit-floor test pins;
+  - `exactSpin` breaks a guard in all 8, ragdoll 124's elbow in 6 of them.
+- **Damping:** c 2, 8 and 16 pass; c 4 fails (54.28°).
+- **Verdict:** a hinge limit that meets contact pressure. That is a joint defect `exactSpin`'s trajectory reaches; it
+  does not create it.
+
+**Answers.**
+1. **Where the spin comes from.**
+   - Bullet: the stopping step's contact impulse, physical.
+   - Pour: contact inside the pile, where energy moves between boxes.
+   - Terrain and compound: no extra spin worth the name.
+   - Ragdolls: a hinge limit engaging under contact pressure.
+   - The step after a stop, where the impact's warm start acts (STE-3732), is the largest rise for only 30-39 of about
+     3,000 pour boxes past 20 rad/s.
+   - In the steps where spin rises most, friction's angular impulse is 0.5-0.6 of the normal rows' (pour and terrain).
+2. **Damping is not the fix.** No single rate restores all five. Pour needs c ≥ 8 and the bullet c ≥ 16; that keeps
+   3.4e-4 and 1.1e-7 of a free spin after 1 s, so it removes free spin altogether. Terrain and ragdolls pass at some
+   rates and fail at higher ones, so the outcome is luck, not a margin.
+3. **Defects the decay was hiding.**
+   - **Bullet and pour:** a large turn per step (ω·h past about 1.5-2.5 rad) that neither contacts nor CCD handle.
+     This is not uneven λ. At 120 Hz both bounds hold for this shot and pour. A 200 m/s box crosses with the default
+     too.
+   - **Ragdolls:** a hinge-limit defect. The default fails from the same state.
+   - **Terrain and compound:** failures the default also shows when its trajectory is perturbed. The tests pass on their
+     own trajectory only.
+
+**Proposals** (none built or measured; each would be opt-in or a test change):
+1. **The per-step turn.** Either cap |ω|·h for a body moving with contacts, or add the turn to CCD's handling of boxes
+   and hulls against fixed bodies. Measure against the pour and the 200 m/s tilted box.
+2. **The hinge limit under contact.** Reproduce ragdoll 124's elbow from its saved state in a small scene, then look at
+   the limit row's step-start stabilisation and its penalty ramp.
+3. **Terrain and compound tests.** Their bounds hold on one trajectory only. Running them over perturbations as
+   `chaotic-counts.ts` does, as the pour test now does, would show the real spread. Lead's call.
+4. **`exactSpin` as the default** stays blocked by 1 and 2. Angular damping would trade free spin for contact scenes,
+   which is the decay again at a fixed rate.
+
+**Correction to the 2026-12-04 `gyroscopicMidpoint` entry.** That entry and #276 list "200 ragdolls on stairs, with
+`bodyFrameInertia`". The failing test is `hinges-scene.gpu.test.ts` at World defaults, with no `bodyFrameInertia`. It
+broke both guards: anchor separation 0.132 m, and a hinge 3.83 rad (219.67°) past its limit. The earlier report gave
+the second number without its unit. Measured again here: 132.0 mm and 219.67°.
+
+
+## 2026-12-04 — CCD rebound: an impact's push is no longer warm-started (boxes and hulls 0-0.05 m/s); three ways to stop dense bullets evenly each broke a CCD bound, so that fix is parked (STE-3732)
+
+Source: branch `ste-3732-ccd-rebound` from `main` at `58b0634` (the rebound), and the local hold branches
+`ste-3732-ccd-one-point` and `ste-3732-ccd-equal-gaps` from `main` at `d0c82f0` (dense passes, not merged). M4 Max,
+Dawn (`apple · metal-3`) only; nothing measured on the M1 or GTX 1080. Follows "CCD bullets" (below), causes 2 and 3.
+
+**Rebound (cause 2), built, CCD only.** A padded pair's closed contacts are marked in the step that stops the body
+(contact key bit 30, `CCD_IMPACT_BIT`), and the next step warm-starts their λ at 0. With `ccd` off no module changes.
+- Bounds were stated in `tests-gpu/ccd-rebound.gpu.test.ts` before its first run: 10 cm boxes and hull cubes into
+  the box and mesh walls, gravity on and off, density 1 at 50-200 m/s and density 1000 at 50 m/s, all stop and none
+  moves back out at 0.1 m/s or more. A resting stack is bit for bit the same with `ccd` on and off.
+- Fastest back out, with gravity (`scripts/ccd-bullets.ts`; the same on both walls within 0.002 unless shown):
+
+  | Shot | `main` | Marked |
+  |---|---|---|
+  | Box, hull, density 1, 50 m/s | 0.136-0.138 | 0.003 |
+  | Box, hull, density 1, 100 m/s | 0.053-0.055 | 0.001 |
+  | Box, hull, density 1, 200 m/s | 0.001-0.002 | 0.001-0.002 |
+  | Box, hull, density 1000, 50 m/s | 1.79-1.82 | 0.002-0.051 |
+  | Box, hull, density 1000, 100 m/s | 7.55-7.75 | 7.55-7.75 |
+  | Sphere, density 1000, 50 / 100 m/s | 1.37-1.40 / 2.70-2.73 | the same |
+
+  Without gravity every marked shot is at most 0.002.
+- **Not fixed:**
+  - Dense boxes and hulls at 100 m/s are thrown out by the impact step itself. Its closed points take uneven pushes
+    (−1716 N at the top, −607 at the bottom, with −335 of friction), which spin the box 77° within the step. That is
+    cause 3, not the warm start.
+  - Spheres are not marked. The solve finds a sphere's contact by comparing its whole key to `SPHERE_FEATURE`. A CCD
+    variant of the solve would need it rebuilt when CCD turns on, which nothing does yet.
+  - Another way, not built: mark a sphere's contact `SPHERE_FEATURE | SDF_ROLLING_BIT` (which is `CAPSULE_FEATURE`)
+    plus bit 30. The solve treats rolling keys alike, but it gives the rolling bit a second meaning.
+- The begin's impulse and the passes are unchanged (31 hits, each with exactly one begin; 5 dense shots pass).
+
+**Dense passes (cause 3), parked.** The new bounds: all 72 shots stop (box, sphere and hull cube; 50, 100 and 200 m/s;
+density 1 and 1000; box and mesh wall; gravity on and off). Dense boxes at 120 and 150 m/s and the dense hull at
+100 m/s stop too. Every existing CCD bound holds. On `main` 6 of the 72 fail, as do the box at 150 m/s on both walls and
+the hull at 100 m/s on the box wall. Three ways of stopping a fully open (speculative) manifold were tried:
+
+| Variant | Of 72 failing | 120/150/hull 100 failing | Existing CCD bounds missed |
+|---|---|---|---|
+| One point at the body's centre; the next step's closed points share its push 1/N | 0 | 0 | 2 |
+| Every point at the nearest point's gap | 6 (as `main`) | 3 (as `main`) | 0 |
+| The same, with the points moved along the normal into the plane through the body's centre | 2 | 1 | 2 |
+
+- **Why `main` spins dense bullets.** The four points' gaps are equal in a flat shot. Gravity's downward drift brings
+  in friction at the face, 5 cm from the centre along the normal, so friction tips the box. The normal rows' pushes
+  then differ (−4051 N at the top two points, −2427 at the bottom two at 150 m/s), and the box turns about 220° in one
+  step. Equal gaps alone therefore changes nothing.
+- **One point at the surface** (the first form of the first variant) had no rotational stiffness and still had that
+  lever: with gravity a box at 50 m/s spun at −94 rad/s and passed. Moving the point to the centre removed the lever.
+- **One point at the centre**, though, leaves the wall no resistance to tipping. The existing head-on test (a 0.5 m box
+  sliding at 40 m/s into a mesh moving at 40 m/s) failed: ground friction (0.5) at the base tipped it about 36° in the
+  impact step, and its corner ended 140 mm behind the wall (bound 20 mm). With ground friction 0 it stays square. The
+  bullets test's 10 cm box at 50 m/s also crept down the wall at 1.93 cm/s (bound 2).
+- **Points in the centre plane** keep the wall's tipping resistance and lose friction's lever: the dense box at
+  150 m/s took four equal pushes (−1620 N) and stopped. The mesh wall still failed. Dense boxes and hulls at 100 m/s
+  passed it, a hull at 200 m/s went 15.8 mm into a double-sided mesh (bound 12), and the raised mesh wall turned its
+  box 9.7° (bound 5). Untested guess: the box meets the grid at a vertex and takes one manifold per triangle, each at
+  its own gap.
+- **Not a CCD effect:** a dense box landing flat on the wall at 50 m/s with gravity tumbles 110-168° after the wall
+  contact closes, on `main` and every variant alike. Without gravity it stays square (0.13-0.21°).
+
+
+## 2026-12-04 — CCD begin impulse: a bullet's begin now holds its speculative steps' push (1.000 of m·v at 50-100 m/s, 0.912-0.915 at 200) (STE-3732)
+
+Source: branch `ste-3732-ccd-impulse` from `main` at `96e3217`. M4 Max, Dawn (`apple · metal-3`) only; nothing
+measured on the M1 or GTX 1080. Follows "CCD bullets" (cause 1, the proposed fix 1, as built).
+
+**Change, CCD only.** With CCD on, the contact events' touching pass adds a pair's all-open manifolds' push
+(|Σ λ.x|·dt) to the pair's entry in a pending set each step, `pendingCarry` carries last step's entry while the pair
+stays all open, and a begin adds last step's entry to its own step's impulse (`src/lib/contacts.ts`). The pending sets
+are the CCD events pipeline's eighth storage binding, made with the CCD pass. With CCD off nothing is compiled, made or
+dispatched.
+
+**Bounds** (`tests-gpu/ccd-impulse.gpu.test.ts`, stated before its first run): box, sphere and hull cube bullets into
+the box and mesh walls with gravity, at density 1 at 50-200 m/s, density 1000 at 50 m/s and dense spheres at 100 and
+200 m/s. Each hit has exactly one begin; its impulse is m·v within 2% at 50 and 100 m/s, and 0.9-1.02 of m·v at 200.
+
+| Shots | Begin / m·v, before | Now |
+|---|---|---|
+| Density 1, 50 m/s | 0.84-0.85 | 1.000 |
+| Density 1, 100 m/s | 0.67-0.68 | 1.000 |
+| Density 1, 200 m/s | 0 | 0.912-0.915 |
+| Density 1000, 50 m/s | 0.84-0.85 | 1.000-1.005 |
+| Dense spheres, 100 / 200 m/s | 0.67-0.68 / 0.08-0.09 | 1.000 / 0.997-0.998 |
+
+- At 200 m/s the stopping step's last 17 m/s ends with λ 0 (FINDINGS "CCD bullets"), so 0.085 of m·v is in no final λ
+  and no event.
+- Not asserted: dense boxes and hulls at 100 m/s are spun by the impact step and thrown back at 7.6-7.8 m/s, so their
+  begin is above m·v (1.032-1.102); at 200 m/s they pass (cause 3, parked).
+- The events test's 5 m/s landing begins at 5.069 N·s (m·v = 5; it was 4.64, and is 5.07 without CCD).
+
+**Snapshots.** A snapshot saved between the speculative step and the begin (a 1 g box at 100 m/s) restores into a
+World that never stepped with the begin exactly the uninterrupted run's (1.000 of m·v). The same snapshot without its
+`contactPending` section, as one saved before this change, loads into that World and into one whose pending sets
+exist, with them empty: the begin then holds its own step only (0.670, as before). So an older CCD snapshot loads; it
+is not refused.
+
+- First run of the snapshot test: its scene was a 1 kg box, a shot the impact step spins (begin 1.102, 0.772 without
+  the pending push). It was corrected to the 1 g box that the bounds' figures came from; no bound changed.
+
+## 2026-12-04 — A sleep World holds its colour cap while bodies sleep, and keeps woken bodies uncoloured until coloured: the cap stays put through wakes, a wake's 4th step is 1.1-1.3 times settled against 5-7 before; the 1.5-times bound is still missed in some wakes (STE-3738)
+
+Source: branch `ste-3738-colour-cap-sleep` from `main` at `a62dd7d`. M4 Max, Dawn/Metal only; nothing measured on the
+M1 or GTX 1080. This follows the entry "A sleeping pile's colour cap shrinks to its spare" below. Lead decisions:
+option 1 below, with the fix for uncoloured bodies; the recovery bound is reported as missed, not asserted.
+
+**Change (sleep Worlds only).**
+- `adaptColors` casts no shrink vote while the last sleep read found any body asleep. The colours in use then are only
+  the awake bodies', and a wake needs the sleepers' too.
+- A body not yet coloured (just woken, or added) is solved in the cap's last colour as before. It no longer keeps that
+  colour for the next step's colouring, and it counts neither as a colour in use nor as a clash. This is
+  `makeTopologyWGSL`'s `uncolouredApart`, which only sleep solvers turn on. On `main` such a body kept the last colour:
+  `colorCompact` and `colorMark` then treat it as settled, so it stayed there unless it was a local maximum. So every
+  wake left bodies in the top colour, the readback found the cap full, and the cap grew by 5.
+- A World without sleep compiles byte-identical modules. The generated WGSL was compared with `main`'s for every
+  argument combination, and every pin is unchanged. `sim.ts`'s `deterministic` mode is not affected: `createGpuSim3D`
+  makes its solver without sleep, and that mode skips `adapt` anyway.
+
+**Option 2 dropped.** It ignored only readbacks with no body coloured (a pile asleep whole). With the uncoloured fix the
+cap shrinks while islands fall asleep one by one, so by the time the pile was asleep whole it was 4. Over 10 wakes the
+cap went up to 10, and a wake's 4th step was 0.68-3.91 times settled.
+
+**Bounds** (stated before measuring): the burst and yielding runs agree bit for bit 30 steps after the wake; after 10
+wakes 20 steps apart, the cap is at most the cap the pile fell asleep with plus 5; settling costs within 2%; a wake
+step is back under 1.5 times settled within 3 steps, at 10,000 boxes.
+
+**Method.** `_fix.ts`, a scratch script (not committed), compares the fix (F) with the same build with the fix off
+(O, a scratch toggle, which is `main`'s behaviour). Scene: `scripts/sleep-world.ts`'s pile, 10,000 boxes, with room
+for 6 pairs, 4 manifolds and 12 contacts a body.
+- Settle: both Worlds are stepped alternately in blocks of 10, each block timed to completion, until both are asleep
+  whole. The result is the paired median ratio.
+- Wakes, 10 for each World: `wakeAll`; 20 steps, each timed and yielded; stepped until asleep whole, then 30 more.
+- "Settled" is the median of steps 11-20 after the same wake. The 4th-step ratio is one step over that median.
+- Both orders. The F-first run had 0 other GPU test processes at its start and 13 by its end; the O-first run, 0 and 2.
+
+| | F (fix) | O (`main`'s behaviour) |
+|---|---|---|
+| cap when the pile fell asleep whole | 12 | 17 |
+| cap at the 10 wakes | 12 throughout (8 at the last two in one run) | 3 (5 once): shrunk while asleep |
+| wake step ÷ settled, median (range) | 4.23 (4.07-8.60) and 3.49 (2.69-4.07) | 7.73 (3.31-8.14) and 5.73 (3.69-6.43) |
+| 4th step after the wake ÷ settled, median (range) | 1.31 (1.26-2.26) and 1.14 (0.94-2.13) | 7.16 (2.39-8.70) and 5.02 (2.81-6.04) |
+| settled ms a step | 2.48-2.67 and 3.32-4.30 | 3.01-5.51 and 4.14-7.23 |
+| settling, F ÷ O, paired median | 0.906 and 0.898 (last third 0.896, 0.885) | |
+
+- **Cap: met.** At most 12, against the cap the pile fell asleep with, 12. The committed test checks this on a 64-box
+  pile through 10 wakes, and it fails with the uncoloured fix off (13, 18, … 58).
+- **Bit for bit: met.** The test "World sleep (STE-3738): readbacks landing while a pile sleeps leave its colour cap…"
+  has its last two assertions re-recorded (lead-authorised).
+- **Settling: met.** F was faster. The two Worlds fall asleep at different steps (2,460 and 2,760), so this is not a
+  like-for-like cost.
+- **Recovery: missed.** The median 4th step is 1.31 and 1.14 times settled, but single wakes reach 2.13-2.26. The rest
+  is the woken bodies' colouring: they start uncoloured, sit pending in the last colour, and run serially until
+  Jones-Plassmann (4 rounds a step) colours them. 32 rounds after a wake (scratch) did no better: 0.93-1.91. Follow-up
+  on STE-3738: keep a body's colour through sleep.
+
+**Re-recorded** (lead-authorised): the three composition cases in `tests/sleeping-gpu-host.test.ts`. They asserted
+the sleep solver's and sleep World's logs, without the sleep stage, equal to the logs without sleep. They now assert
+them equal after `UNCOLOURED_APART`, which applies exactly two text rewrites, each matching once, to the no-sleep
+topology module. Any other difference fails. No other pin, fixture or bound changed.
+
+Limits: one machine, one seeded pile. Wake ratios are single steps over a 10-step median. A restored World starts with
+no sleep read, so it may cast one shrink vote before its first read lands (three are needed).
+
+
+## 2026-12-04 — A deep contact recovers 1% a step: the contacts' α (0.99) alone, on every floor, shape and iteration count; the reference's deep-contact opt-in on the GPU (`deepContacts`, opt-in) loses none of the compounds page's pour (STE-3739)
+
+Source: branch `ste-3739-deep-pushout` from `main` at `619cd06`. Measured on Dawn (`apple · metal-3`), M4 Max;
+nothing here is for the M1 or the GTX 1080. Script: `scripts/deep-contacts.ts` (`isolation`, `pour`, `cost`). Code:
+[`wgsl-deep-contacts.ts`](../src/avbd3d/gpu/wgsl-deep-contacts.ts); API: [API.md](API.md) "Deep contacts". No default
+changes.
+
+**The question.** A compound part kept 0.2 m deep in the compounds page's pour (chair 9394 at 10,000, "Compounds sink
+through terrain" above) came back out at about 1.5 mm a step (203 to 187 mm in 13 steps), and the page test counts a
+part 0.2 m under the ground as lost. Candidates: the penalty ramp, a depth clamp, the update guard, the α
+regularisation, or the push-out shared across a compound's parts.
+
+Bounds stated before the first run (one body at rest, its lowest point D under a flat floor at y = 0, gravity on, the
+excess depth past the 1 cm contact margin read each step): if α is the cause, the excess shrinks by 0.99 a step
+(within [0.985, 0.995]) on a heightfield, a static mesh (the same triangles) and a fixed box alike (within 0.002 of
+each other); the same factor at D 50, 100 and 400 mm (within 0.003: a clamp or cap would show constant mm a step);
+α 0.95 gives [0.94, 0.96] and 0.9 [0.88, 0.92]; gravity off within 0.003; at dt 1/120 0.99 a step. A penalty-limited
+recovery would move with 30 iterations by more than 0.003; push-out shared across parts would make a chair slower than
+a lone leg by more than 0.003. The update guard acts only on moves over 1 km (`MAX_ITERATION_MOVE`).
+
+| case (D 200 mm unless noted) | excess at steps 0 / 1 / 10 / 30 / 60 (mm) | factor a step | first step (mm) |
+|---|---|---|---|
+| 0.4 m box: heightfield, mesh, box (each) | 190.0 / 188.1 / 171.8 / 140.5 / 104.0 | 0.9900 | 1.90 |
+| chair's leg (capsule r 0.04): heightfield, mesh, box | 190.0 / 188.1 / 171.8 / 140.6 / 104.1 | 0.9900 | 1.90-1.92 |
+| chair, level (four legs in): heightfield, mesh, box | 190.0 / 188.1 / 171.8 / 140.5 / 103.9 | 0.9900 | 1.90 |
+| chair, one leg lowest (the rest 0.19 m higher) | 190.0 / 188.1 / 171.8 / 140.5 / 103.9 | 0.9900 | 1.89-1.92 |
+| table: heightfield, mesh, box | 190.0 / 188.1 / 171.8 / 140.5 / 104.0 | 0.9900 | 1.90 |
+| box, D 50 / 100 / 400 mm | 40.0, 90.0, 390.0 at 0; 21.9, 49.2, 213.4 at 60 | 0.9900 | 0.40 / 0.90 / 3.90 |
+| box and chair, 30 iterations | as with 10 | 0.9900 | 1.90 |
+| box, gravity off | 190.0 / 188.1 / 170.6 / 131.6 / 73.1 | 0.9893 | 1.90 |
+| box, dt 1/120 | as at 1/60, step for step | 0.9900 | 1.90 |
+| box, α 0.95 / 0.9 (`solver.params.alpha`) | 113.8 / 66.3 at 10; 8.8 / 0.3 at 60 | 0.9500 / 0.9001 | 9.50 / 19.00 |
+
+**The cause is the α regularisation, and only it.** A contact's normal row is solved against C = C0 (1 − α) + J Δx
+(Eq. 18, `evalContact` in `wgsl-solve.ts`; the 3D reference's `manifold.ts` evaluate is the same): each step asks for
+(1 − α) of the step-start depth past the margin, and gets it (the factor is 0.9900 to four digits wherever the body is
+free to move). At α 0.99 that is 1% of what is left: a time constant of 100 steps, 1.7 s at 60 Hz (0.83 s at 1/120).
+Not the penalty ramp (30 iterations change nothing), not a clamp (the first step's correction is proportional to the
+depth), not per-body sharing (a lone leg, a level chair, a chair on one leg and a table recover exactly as the box),
+not the floor (heightfield, mesh and box are identical). The chair in the pour recovered slower (0.9937 a step) under
+the pile's load. The 3D reference and the GPU have no post-stabilisation (the 2D reference's default), so nothing else
+removes the error.
+
+**The opt-in.** STE-3702 gave the 3D reference `deepAlpha`, `deepDepth` and `depenetrationSpeed` (box contacts; FINDINGS
+"Friction anisotropy and deep-contact recovery" B) and prototyped them on the GPU (reverted). `World.create({
+deepContacts: { alpha, depth, speed } })` now compiles the same lines into `evalContact` (the primal, the dual and the
+particle primal): the depth past `depth` is corrected at (1 − alpha) a step, the first `depth` at the step's α, and the
+correction asked in a step is at most speed·dt. Absent, every module is the default's
+(`tests/deep-contacts-variant.test.ts`). Bounds stated before the first run of `tests-gpu/deep-contacts.gpu.test.ts`
+(all met):
+
+- one seeded step against the reference with the same opt-in (four boxes 2-30 cm into a box, at frames 0, 5 and 20):
+  poses within 3.4e-8, 4.6e-8 and 2.2e-8 (bound 1e-5); the GPU without the opt-in is 1.5e-2, 2.4e-3 and 2.0e-3 from it;
+- `{ alpha: 0.9, depth: 0.05, speed: 1 }`, a box, a capsule and a chair 0.2 m into a heightfield, a mesh and a box: the
+  first step corrects 14.49-14.51 mm (the formula: 0.05 m at 1% and 0.14 m at 10%, 14.50; the default 1.90), 105.6 mm in
+  after 10 steps (default 181.8); a box 0.4 m in rises at 1.0000 m/s (the cap); one 4 cm in (within `depth`) is within
+  4.5e-8 m of the default over 60 steps.
+
+With it (`isolation`): factor 0.9336 a step over the first 10, 37.7 mm left after 60 steps (default 104.0), fastest rise
+0.87 m/s; the chair on one leg 22.9-27.3 mm.
+
+**The compounds page's pour** (`pour`: the page test's scene and criteria, a part point 0.2 m under the ground at a read
+every 60 steps; one run each, deterministic since the rewinding guard):
+
+| pour | default | `deepContacts` | default, `ccd: true` | `deepContacts`, `ccd: true` |
+|---|---|---|---|---|
+| 2,000 for 10 s: lost; deepest kept part point | 0; 22 mm | 0; 14 mm | 0; 22 mm | 0; 19 mm |
+| 10,000 for 3 s | 2 (5923, 7473); 72 mm | 0; 45 mm | 1 (table 5607); 74 mm | 0; 49 mm |
+
+Read every 5 steps (the STE-3730 diagnostic), the default loses 3 at 10,000 (9394, 5923, 7473) and `deepContacts` 0
+(deepest kept 56 mm). Table 5607 (STE-3740), lost only with CCD: still lost on `main` at `619cd06`, at both read rates;
+its leg goes from 110 mm at step 60 to 323 mm at step 180, sinking at 1.7 then 0.5 m/s. That is not slow recovery (it
+moves the wrong way); with `deepContacts` it is kept, but why it sinks under CCD is not traced (STE-3740).
+
+**Cost** (`cost`: the pour of 2,000 with and without, in turns, 5 rounds, no other GPU job running): median 4.637 against
+4.894 ms a step (−5.3%); both settings spread 4.36-5.29 ms, so no measurable cost.
+
+**As a default (not proposed yet).** A trial with `{ alpha: 0.9, depth: 0.05, speed: 1 }` as every solver's default
+(local, not committed): CPU 43 of 1,315 fail, every one a module-text pin, a fake-device fingerprint or a custom solve
+module refused (expected of any default change). GPU 18 of 774 fail:
+
+- expected (12): 6 custom-module tests (the option refuses a custom solve module); the seeded single step against the
+  reference's defaults (`avbd3d-gpu`); sleeping against the reference (two tests: Stack asleep at step 274 against
+  369); the frozen sensor flight (`sensors`); this change's own negative control; and the Breakable scene with the
+  demo's SAT rule (`faceBias: false`), whose jittering box the test expects as its control and which now settles
+  (1.2e-6 J);
+- behaviour to look at (6): compounds on a mesh 145 mm deep against 111 mm on a box (`compound-mesh`, bound: no deeper
+  than on the box); 2,304 hulls on smooth terrain 78 mm deep (`heightfield-box-hull`, bound 2 cm past the margin);
+  4,096 spheres on the 513² field 24.2 mm against the mesh's 14.1 (`heightfield`, bound the mesh's + 1 mm); the
+  released chair pile's kinetic energy 0.0107 J (`sdf-released`, bound 0.01); a 1,000-compound pile overflowing
+  storage on its second run (`compounds`); the showcase ball's farthest body 9.66 m (`showcase-scale`, bound 6.5 m; a
+  chaotic bound that 1 of 10 perturbed runs of the default passed in STE-3702).
+- So a faster push-out changes how piles land and settle, not only how deep parts recover: some end deeper than with
+  the default, which needs tracing before any default.
+
+Follow-ups: trace the deeper settled depths above (a faster correction feeding later impacts, as STE-3702 saw with
+`deepDepth` 5 mm?); a narrower default (a larger `depth`, a lower `speed`) measured against those tests; STE-3740's
+table under CCD.
 ## 2026-12-04 — Body-frame inertia's gyroscopic step damps every spin off a principal axis; the implicit midpoint rule keeps |L| and energy, at no measurable cost (STE-3696 follow-on)
 
 Source: branch `ste-3696-gyro-damping` from `main` at `e427901`. M4 Max only (Dawn/Metal for the GPU, Node for the
@@ -119,6 +726,10 @@ the working tree only, never committed, and both suites run.
 | 2,304 hulls on a heightfield | Deepest within 2 cm | 7.8 cm |
 | One-part compound sphere landing on a slab at 3 m/s | Follows the native sphere (spread 1.6e-5 m) | 1.4 cm away |
 | 200 ragdolls on stairs, with `bodyFrameInertia` | Anchor separation < 0.1 m | 0.132 m |
+
+Correction (2026-12-04, STE-3745): the last row's test is `hinges-scene.gpu.test.ts` at World defaults, without
+`bodyFrameInertia`. It broke both guards: anchor separation 0.132 m, and a hinge 3.83 rad (219.67°) past its limit
+(entry "Exact spin in contact scenes", above).
 
 The read-back decay is `ω² h / 8` of `|ω|` a second, a damping that grows with spin (a free
 body at 30 rad/s and 60 Hz is down to 14 rad/s after 1 s). These contact scenes have been relying on it. Before the default changes they need their own fix or an

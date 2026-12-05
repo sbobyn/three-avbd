@@ -21,6 +21,7 @@ import { COLOR_WG } from '../core/gpu-layout.ts';
 import { decodeHinge, decodeJoint, decodeSwingTwist, type HingeState, type JointState, type SwingTwistState } from '../avbd3d/gpu/joints.ts';
 import { checkJointTuning } from '../avbd3d/gpu/wgsl-joint-tuning.ts';
 import { checkStability } from '../avbd3d/gpu/wgsl-stability.ts';
+import { checkDeepContacts, type DeepContacts } from '../avbd3d/gpu/wgsl-deep-contacts.ts';
 import { checkParticleMarginFraction } from '../avbd3d/gpu/wgsl-particle-margin.ts';
 import { checkBreakBend, checkHingeLimits, checkHingeMotor, checkHingeServo, checkTorqueThresholds, checkRayleighDamping, checkStrainLimit, checkSwingLimit, GpuSolver3D, gpuParams3D, unitRotation, type GpuCounters3D, type GpuSleep3D, type GpuStepOptions, type HingeServo, type HingeSpec } from '../avbd3d/gpu/solver.ts';
 import { checkSleepParams } from '../avbd3d/gpu/sleeping.ts';
@@ -240,6 +241,15 @@ export interface WorldOptions {
    * through the ground. Meshes and spheres are unchanged. Measured on an M4 Max only; docs/API.md "Heightfields".
    */
   solidHeightfields?: boolean;
+  /**
+   * Opt-in deep-contact recovery (STE-3739, 2026-12-04; absent: the World compiles exactly what it did). A contact's
+   * normal row corrects (1 − alpha) of its step-start depth a step, 1% at the step's 0.99: a part found 0.2 m deep
+   * comes back out at 2 mm a step. `alpha` in [0, 1]: the stabilization of the depth past `depth` (m past the contact
+   * margin, default 0.01), so resting contacts within `depth` are solved as before; `speed` (m/s): the correction a
+   * normal row asks for in a step is at most speed·dt. The 3D reference's deepAlpha, deepDepth and depenetrationSpeed.
+   * Measured on an M4 Max only; docs/API.md "Deep contacts".
+   */
+  deepContacts?: DeepContacts;
   /**
    * Opt-in, absent by default (STE-3723; absent: the World compiles exactly what it did). A contact between a
    * particle and a rigid body rests at most this fraction of the particle's radius deep, instead of the World's
@@ -1749,6 +1759,7 @@ export class World {
       ...(options.stability ? { stability: options.stability } : {}),
       ...(options.hullVertexContacts !== undefined ? { hullVertexContacts: options.hullVertexContacts } : {}),
       ...(options.solidHeightfields !== undefined ? { solidHeightfields: options.solidHeightfields } : {}),
+      ...(options.deepContacts !== undefined ? { deepContacts: options.deepContacts } : {}),
       ...(options.particleMarginFraction !== undefined ? { particleMarginFraction: options.particleMarginFraction } : {}),
       ...(options.particleCcd ? { particleCcd: options.particleCcd } : {}),
       ...(sleep ? { sleep } : {}),
@@ -1885,6 +1896,7 @@ export class World {
     if (options.solidHeightfields !== undefined && typeof options.solidHeightfields !== 'boolean') throw new TypeError(`World.create: solidHeightfields must be true or false, not ${String(options.solidHeightfields)}`);
     if (options.positionPrecision !== undefined && options.positionPrecision !== 'compensated' && options.positionPrecision !== 'displacement' && options.positionPrecision !== 'f32') throw new TypeError(`World.create: positionPrecision must be 'compensated', 'displacement' or 'f32', not ${String(options.positionPrecision)}`);
     checkStability(options.stability, 'World.create');
+    checkDeepContacts(options.deepContacts, 'World.create');
     if (checkParticleMarginFraction(options.particleMarginFraction, 'World.create') !== undefined && !(options.maxParticles! > 0)) throw new Error('World.create: particleMarginFraction needs maxParticles');
     if (options.particleCcd !== undefined && typeof options.particleCcd !== 'boolean' && options.particleCcd !== 'particles') throw new TypeError(`World.create: particleCcd must be true, false or 'particles', not ${String(options.particleCcd)}`);
     if (options.particleCcd && !(options.maxParticles! > 0)) throw new Error('World.create: particleCcd needs maxParticles');
@@ -4338,7 +4350,9 @@ export class World {
           this.contactWatch.prewarm(this.solver.contactStorages());
           this.contactOptions.pairs = c.pairs;
         }
-        for (const { name, buffer } of this.contactWatch.snapshotBuffers()) need(name, buffer.size);
+        for (const { name, buffer } of this.contactWatch.snapshotBuffers(false)) need(name, buffer.size);
+        // CCD's pending sets (STE-3732): optional; a snapshot without them restores them empty
+        if (sections.has('contactPending')) need('contactPending', this.contactWatch.pendingBytes);
       }
 
       // Joints the saved World saw break let go here too (their records come with the snapshot)
@@ -4364,7 +4378,8 @@ export class World {
       this.solver.lifecycle.set(sections.get('world.lifecycle')!);
       if (c) {
         const watch = this.contactWatch!;
-        for (const { name, buffer } of watch.snapshotBuffers()) this.device.queue.writeBuffer(buffer, 0, sections.get(name)!.slice());
+        for (const { name, buffer } of watch.snapshotBuffers(false)) this.device.queue.writeBuffer(buffer, 0, sections.get(name)!.slice());
+        watch.restorePending(sections.get('contactPending') ?? null);
         watch.parity = c.flip;
         this.contactsLive = c.live;
         this.contactOverflows = c.overflows;
