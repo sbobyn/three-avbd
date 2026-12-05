@@ -36,6 +36,10 @@
 //      history kept (dt 1/60, 10 iterations): with the option it stops (its velocity up the slope ≤ 0) and then moves
 //      at most 1 cm from that pose over the next 300 steps. Without the option: reported. Expected: both hold (the
 //      reset makes a re-stuck contact re-ramp from PENALTY_MIN, but λ carries the static load).
+//      MISSED with the option (99.8 mm) and without it (111.3 mm); see the second run below. Not asserted.
+//   5'. Added after the first run by the lead's ruling (2026-12-05), replacing bound 5's assertion: after the stop, the
+//      box with the option moves no farther than without it (no margin), and both come to rest (speed under 1e-3 m/s
+//      in each of the last 60 of the 300 steps).
 // Logged, not bounded: each bound's figure without the option.
 //
 // First run (2026-12-05): bounds 2, 3 (incline), 4 and 5 ran; bound 1 failed at 0× Coulomb with the option AND without
@@ -46,7 +50,9 @@
 // held (0.921-0.962×), the incline held (0.656-0.657). Bound 5 MISSED: with the option the box stopped at step 16 and
 // then moved 99.8 mm (without: step 16, 111.3 mm); expected both to hold, missed for both. A scratch trace (not part of
 // this file) shows a slide back down the slope at 140 mm/s from the stop step, stuck after about 60 steps with the
-// option (about 120 without), then still; rested without the push, both move 0.01 mm. Stopped for the lead's ruling.
+// option (about 120 without), then still; rested without the push, both move 0.01 mm. Stopped for the lead's ruling:
+// the miss is the default's, recorded and not fixed here (STE-3764); bound 5' asserts instead. Bounds 2 and 4 never
+// used the push helper (only bounds 1, 3's fresh cells and 5 do), so their first-run figures stand.
 
 import assert from 'node:assert/strict';
 import { createGpuSim3D, GpuSim3D } from '../src/avbd3d/gpu/sim.ts';
@@ -150,19 +156,20 @@ async function holdAfterSlide(device: GPUDevice, reset: boolean) {
       if (dot(box.velocity) <= 0) stop = k;
     }
     const p = [...box.position];
-    let worst = 0;
+    let worst = 0, restSpeed = 0;
     for (let k = 1; k <= 300; k++) {
       world.step();
       await world.read();
       worst = Math.max(worst, Math.hypot(box.position[0] - p[0], box.position[1] - p[1], box.position[2] - p[2]));
+      if (k > 240) restSpeed = Math.max(restSpeed, Math.hypot(box.velocity[0], box.velocity[1], box.velocity[2]));
     }
-    return { stop, worst };
+    return { stop, worst, restSpeed };
   } finally {
     world.destroy();
   }
 }
 
-gpuTest('frictionPenaltyReset: the 30° incline within 10% of Coulomb in four cells; slide up a 20° incline then hold (bounds 3 and 5)', async (device) => {
+gpuTest('frictionPenaltyReset: the 30° incline within 10% of Coulomb in four cells; slide up a 20° incline, stop, come to rest no farther than without it (bounds 3 and 5\')', async (device) => {
   const lines: string[] = [];
   for (const iterations of [10, 40]) for (const massPenalty of [true, false]) {
     const world = await make(device, 1 / 60, iterations, true, massPenalty);
@@ -184,9 +191,10 @@ gpuTest('frictionPenaltyReset: the 30° incline within 10% of Coulomb in four ce
   console.log(`incline 30° with the option (Coulomb ${f(COULOMB_A, 3)} m/s²): ${lines.join('; ')}`);
   const on = await holdAfterSlide(device, true);
   const off = await holdAfterSlide(device, false);
-  console.log(`slide then hold, 20°: with the option stopped at step ${on.stop}, then moved ${f(on.worst * 1000, 3)} mm; without, step ${off.stop}, ${f(off.worst * 1000, 3)} mm`);
-  assert.ok(on.stop > 0, 'stopped');
-  assert.ok(on.worst <= 0.01, `moved ${on.worst} m after stopping`);
+  console.log(`slide then hold, 20°: with the option stopped at step ${on.stop}, then moved ${f(on.worst * 1000, 3)} mm, last-60-step speed ${f(on.restSpeed * 1000, 3)} mm/s; without, step ${off.stop}, ${f(off.worst * 1000, 3)} mm, ${f(off.restSpeed * 1000, 3)} mm/s (bound 5, 10 mm: missed by both, not asserted)`);
+  assert.ok(on.stop > 0 && off.stop > 0, 'stopped');
+  assert.ok(on.worst <= off.worst, `bound 5': moved ${on.worst} m after stopping with the option, ${off.worst} m without`);
+  assert.ok(on.restSpeed < 1e-3 && off.restSpeed < 1e-3, `bound 5': at rest, ${on.restSpeed} and ${off.restSpeed} m/s`);
 });
 
 const RDT = 1 / 30;
