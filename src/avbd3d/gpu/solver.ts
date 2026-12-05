@@ -26,6 +26,7 @@ import { PENALTY_MAX, type Rigid } from '../ref/body.ts';
 import { DistanceConstraint, IgnoreCollision, Joint, Spring } from '../ref/forces.ts';
 import { Hinge } from '../ref/hinge.ts';
 import { Aero } from '../ref/aero.ts';
+import { TetElement } from '../ref/tet.ts';
 import { QuadraticBending } from '../ref/bending.ts';
 import { SwingTwist } from '../ref/swing-twist.ts';
 import { Manifold } from '../ref/manifold.ts';
@@ -33,7 +34,7 @@ import { defaultParams, type Solver, type SolverParams } from '../ref/solver.ts'
 import {
   BODY_DIRTY, BODY_DISABLED, BODY_COLD, ARGS_ITEMS_3D, B_ANGVEL, B_INERTIAL_POS, B_INERTIAL_ROT, B_INITIAL_POS, B_INITIAL_ROT, B_MOMENT, B_POS, B_ROT, B_SIZE, B_VEL, BODY_FLOATS,
   C_CLASHING_COLORS, C_HELD_STEPS, C_MANIFOLDS, C_OVERFLOW_STEPS, C_STEP_HELD, C_TAIL_BODIES, CONTACT_WORDS, FLAG_DEEPEST_BOX_WITNESS, FLAG_FACE_BIAS, FLAG_SPARSE_COLORS, FLAG_MASS_PENALTY, FLAG_MATCH_NEAREST, FLAG_REUSE_CONTACTS, FLAG_REUSE_MANIFOLDS, FLAG_START_AT_REST, J_C0_ANG, J_C0_LIN, J_LAM_ANG, K_LAM, K_PEN, K_RA, K_RB, M_GEO, MANIFOLD_WORDS, SDF_ROLLING_BIT, SPARSE_COLOR_START, STICK_BIT,
-  J_AERO_DRAG, J_AERO_ENDS, J_BEND_C, J_BEND_DAMPING, J_BEND_ENDS, J_BEND_K, J_BEND_PENALTY, J_BEND_STIFFNESS, J_BREAK_BEND, J_DIST_C0, J_DIST_DAMPING, J_DIST_LAMBDA, J_DIST_LIMIT, J_DIST_LIMIT_PENALTY, J_DIST_PENALTY, J_DIST_REST, J_DIST_STIFFNESS, J_LAM_LIN, J_PEN_ANG, J_PEN_LIN, J_PULL, J_RA, J_RB, J_REST, J_REST_START, J_YIELD, JOINT_FLOATS, PARAM_WORDS, PRELUDE_3D, SHAPE_BOX, SHAPE_CAPSULE, SHAPE_HULL, SHAPE_PARTICLE, SHAPE_SAIL, SHAPE_SPHERE, T_AERO, T_BEND, T_DISTANCE, T_JOINT, T_SPRING,
+  J_AERO_DRAG, J_AERO_ENDS, J_TET_B0, J_TET_B1, J_TET_B2, J_TET_ENDS, J_TET_LAMBDA, J_TET_MU, J_TET_ON, J_TET_VOLUME, T_TET, J_BEND_C, J_BEND_DAMPING, J_BEND_ENDS, J_BEND_K, J_BEND_PENALTY, J_BEND_STIFFNESS, J_BREAK_BEND, J_DIST_C0, J_DIST_DAMPING, J_DIST_LAMBDA, J_DIST_LIMIT, J_DIST_LIMIT_PENALTY, J_DIST_PENALTY, J_DIST_REST, J_DIST_STIFFNESS, J_LAM_LIN, J_PEN_ANG, J_PEN_LIN, J_PULL, J_RA, J_RB, J_REST, J_REST_START, J_YIELD, JOINT_FLOATS, PARAM_WORDS, PRELUDE_3D, SHAPE_BOX, SHAPE_CAPSULE, SHAPE_HULL, SHAPE_PARTICLE, SHAPE_SAIL, SHAPE_SPHERE, T_AERO, T_BEND, T_DISTANCE, T_JOINT, T_SPRING,
   T_SWING_TWIST, J_ST_FRAME, J_ST_SWING, J_ST_SWING_LAMBDA, J_ST_SWING_PENALTY, J_ST_SWING_Y, J_ST_SWING_Z, J_ST_TWIST, J_ST_TWIST_LAMBDA, J_ST_TWIST_LOWER, J_ST_TWIST_PENALTY, J_ST_TWIST_UPPER,
   T_HINGE, J_HINGE_ANGLE, J_HINGE_AXIS, J_HINGE_LIMIT_LAMBDA, J_HINGE_LIMIT_PENALTY, J_HINGE_LOWER, J_HINGE_MOTOR_LAMBDA, J_HINGE_MOTOR_MAX_TORQUE, J_HINGE_MOTOR_PENALTY, J_HINGE_MOTOR_SPEED, J_HINGE_UPPER, J_HINGE_ANGULAR_VELOCITY,
   IA_PCOLOR,
@@ -51,6 +52,7 @@ import { limitSolveWGSL } from './wgsl-strain-limit.ts';
 import { servoSolveWGSL, servoWords } from './wgsl-hinge-servo.ts';
 import { pullSolveWGSL } from './wgsl-joint-pull.ts';
 import { aeroTopologyWGSL } from './wgsl-aero.ts';
+import { tetTopologyWGSL } from './wgsl-tet.ts';
 import { bendSolveWGSL, bendTopologyWGSL } from './wgsl-bending.ts';
 import { bodyFrameInertiaWGSL } from './wgsl-body-inertia.ts';
 import { exactSpinWGSL } from './wgsl-exact-spin.ts';
@@ -314,9 +316,22 @@ export function checkBreakBend(angle: number, what: string): void {
 }
 
 /** The reference's forces the joint table holds (T_JOINT, T_SPRING, T_DISTANCE, T_HINGE, T_SWING_TWIST, T_BEND, T_AERO), in creation order. */
-type TableForce = Joint | Spring | DistanceConstraint | Hinge | SwingTwist | QuadraticBending | Aero;
+/** A tet record's words (layout.ts T_TET) other than its ends: acting, D_m⁻¹'s rows, V₀, μ, λ. */
+function writeTetWords(o: Float32Array, inverse: ArrayLike<number>, volume: number, mu: number, lambda: number): void {
+  o[J_TET_ON] = 1;
+  for (let k = 0; k < 3; k++) {
+    o[J_TET_B0 + k] = inverse[k];
+    o[J_TET_B1 + k] = inverse[3 + k];
+    o[J_TET_B2 + k] = inverse[6 + k];
+  }
+  o[J_TET_VOLUME] = volume;
+  o[J_TET_MU] = mu;
+  o[J_TET_LAMBDA] = lambda;
+}
+
+type TableForce = Joint | Spring | DistanceConstraint | Hinge | SwingTwist | QuadraticBending | Aero | TetElement;
 const tableForce = (f: unknown): f is TableForce =>
-  f instanceof Joint || f instanceof Spring || f instanceof DistanceConstraint || f instanceof Hinge || f instanceof SwingTwist || f instanceof QuadraticBending || f instanceof Aero;
+  f instanceof Joint || f instanceof Spring || f instanceof DistanceConstraint || f instanceof Hinge || f instanceof SwingTwist || f instanceof QuadraticBending || f instanceof Aero || f instanceof TetElement;
 
 /**
  * The distance-element code the solve module needs for `ref` (./wgsl-solve.ts DistanceCode): the
@@ -805,8 +820,11 @@ export interface GpuSolverOptions {
    * of it can be behind the triangle's plane (its extent), instead of once its centre is past its smallest half extent
    * (capped at 10 cm), so a part landing past that in one step is pushed back up instead of let go for good. Meshes
    * and spheres keep the rule of before. False: every geometry module is exactly the one of before.
+   * 'columns' (opt-in, STE-3747, ./wgsl-heightfield-columns.ts, docs/API.md "Heightfields"): true, and a box's or
+   * hull's vertices under a heightfield triangle (in its column, behind its plane) that made no point take its face,
+   * so a part partly or wholly under the ground has a contact pushing it up. True and false compile what they did.
    */
-  solidHeightfields?: boolean;
+  solidHeightfields?: boolean | 'columns';
   /**
    * Opt-in, absent by default (STE-3723, ./wgsl-particle-margin.ts, docs/API.md "Particle contact margin"): a contact
    * between a particle and a non-particle body takes min(params.contactMargin, fraction × the particle's radius) as
@@ -1143,6 +1161,12 @@ export class GpuSolver3D {
    */
   private aero = false;
   /**
+   * Whether the particle and topology modules hold the tet elements (T_TET, ./wgsl-tet.ts, STE-3658 D5):
+   * from the reference at construction, or since the first appendTets (enableTets). Implies `bending`
+   * (the four-endpoint variants).
+   */
+  private tet = false;
+  /**
    * Whether the particle module holds the damping rows (./wgsl-damping.ts, STE-3653 D3-6): from the
    * reference at construction, or since the first damped appendDistances or appendBends
    * (enableDamping). Without one every module is as before.
@@ -1165,7 +1189,7 @@ export class GpuSolver3D {
   /** GpuSolverOptions.hullVertexContacts. */
   readonly hullVertexContacts: boolean;
   /** GpuSolverOptions.solidHeightfields. */
-  readonly solidHeightfields: boolean;
+  readonly solidHeightfields: boolean | 'columns';
   /** GpuSolverOptions.particleMarginFraction (undefined: off). */
   readonly particleMarginFraction: number | undefined;
   /** GpuSolverOptions.particleCcd (false: off). */
@@ -1498,7 +1522,7 @@ export class GpuSolver3D {
     if (options.hullVertexContacts && options.shaders?.contacts !== undefined) throw new Error('GpuSolver3D: hullVertexContacts needs the built-in contact shaders');
     // layout.ts HULL_VERTEX_CONTACTS' default applies to the built-in contacts modules; a custom one refuses only an explicit option
     this.hullVertexContacts = options.hullVertexContacts ?? (options.shaders?.contacts === undefined && HULL_VERTEX_CONTACTS);
-    if (options.solidHeightfields !== undefined && typeof options.solidHeightfields !== 'boolean') throw new Error('GpuSolver3D: solidHeightfields must be boolean');
+    if (options.solidHeightfields !== undefined && typeof options.solidHeightfields !== 'boolean' && options.solidHeightfields !== 'columns') throw new Error("GpuSolver3D: solidHeightfields must be boolean or 'columns'");
     this.solidHeightfields = options.solidHeightfields ?? SOLID_HEIGHTFIELDS;
     this.particleMarginFraction = checkParticleMarginFraction(options.particleMarginFraction, 'GpuSolver3D');
     if (this.particleMarginFraction !== undefined && options.shaders?.contacts !== undefined) throw new Error('GpuSolver3D: particleMarginFraction needs the built-in contact shaders');
@@ -1512,7 +1536,8 @@ export class GpuSolver3D {
     if (this.pull && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: a custom solve module (shaders.solve) has no pull threshold: use the built-in solve shaders, or no Joint fracturePull');
     this.strainLimit = strainLimitCode(ref, 'GpuSolver3D');
     this.aero = ref.forces.some((f) => f instanceof Aero);
-    this.bending = this.aero || ref.forces.some((f) => f instanceof QuadraticBending);
+    this.tet = ref.forces.some((f) => f instanceof TetElement);
+    this.bending = this.aero || this.tet || ref.forces.some((f) => f instanceof QuadraticBending);
     if (this.bending) GpuSolver3D.checkBendingOptions(options, 'GpuSolver3D');
     this.precision = this.precisionFor(this.bending);
     this.damping = dampingCode(ref, 'GpuSolver3D');
@@ -1752,7 +1777,7 @@ export class GpuSolver3D {
       contacts: shaders.contacts,
       particles,
       ...(this.hullVertexContacts ? { hullVertexContacts: true } : {}),
-      ...(this.solidHeightfields ? { solidHeightfields: true } : {}),
+      ...(this.solidHeightfields ? { solidHeightfields: this.solidHeightfields } : {}),
       ...(this.particleMarginFraction !== undefined ? { particleMarginFraction: this.particleMarginFraction } : {}),
       ...(this.particleCcd ? { particleCcd: this.particleCcd } : {}),
       argsCode: makeArgsWGSL(PRELUDE_3D, { ...ARGS_ITEMS_3D, colorThreads: ARGS_ITEMS_3D.colorThreads + (particles ? PARTICLE_BUCKET_WGSL : ''), colors: `
@@ -1769,7 +1794,7 @@ ${particleArgs}    ` }),
     this.topologyBase = makeTopologyWGSL(PRELUDE_3D, TOPOLOGY_ACCESSORS_3D, `atomicStore(&counters[${C_TAIL_BODIES}u], atomicLoad(&color[params.colorHistOffset + MAX_COLORS * ${histRow}]) - atomicLoad(&color[params.colorHistOffset + ${SPARSE_COLOR_START}u * ${histRow}]));`, C_CLASHING_COLORS, particles, this.uncolouredApart, this.uncolouredApart, this.rotatingCompaction);
     this.topology = new TopologyStage(d, this.storage, {
       label: 'topology 3d',
-      code: this.topologyCode(this.bending, this.aero),
+      code: this.topologyCode(this.bending, this.aero, this.tet),
       extra: ['read-only-storage'],
     });
     // Rigid-only solvers (no distance element) compile exactly the modules they did before D1-4
@@ -1777,7 +1802,7 @@ ${particleArgs}    ` }),
     const pulled = this.pull ? pullSolveWGSL(builtIn) : builtIn;
     const servoed = this.servo ? servoSolveWGSL(pulled) : pulled;
     const limited = this.strainLimit ? limitSolveWGSL(servoed) : servoed;
-    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? deepContactsWGSL(exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(gyroscopicMidpointWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), this.gyroscopicMidpoint), this.precision), this.stability), this.exactSpin), this.deepContacts), custom: !!shaders.solve, particles, distance: this.distance, hinge: this.hinge, ...(this.swingTwist ? { swingTwist: true } : {}), sensorProof: this.sensorProof, ...(this.directPrimal ? { directPrimal: true, ...(this.directDual ? { directDual: true } : {}) } : {}), ...(this.jointTuning ? { joints: this.jointTuning } : {}), ...(this.deepContacts ? { deepContacts: this.deepContacts } : {}), ...(this.bodyFrameInertia ? { bodyFrameInertia: true } : {}), ...(this.exactSpin ? { exactSpin: true } : {}), ...(this.gyroscopicMidpoint ? { gyroscopicMidpoint: true } : {}), ...(this.precision ? { positionPrecision: this.precision } : {}), ...(this.stability ? { stability: this.stability } : {}), ...(this.strainLimit ? { strainLimit: true } : {}), ...(this.bending ? { bending: true } : {}), ...(this.aero ? { aero: true } : {}), ...(this.damping ? { damping: true } : {}) });
+    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? deepContactsWGSL(exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(gyroscopicMidpointWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), this.gyroscopicMidpoint), this.precision), this.stability), this.exactSpin), this.deepContacts), custom: !!shaders.solve, particles, distance: this.distance, hinge: this.hinge, ...(this.swingTwist ? { swingTwist: true } : {}), sensorProof: this.sensorProof, ...(this.directPrimal ? { directPrimal: true, ...(this.directDual ? { directDual: true } : {}) } : {}), ...(this.jointTuning ? { joints: this.jointTuning } : {}), ...(this.deepContacts ? { deepContacts: this.deepContacts } : {}), ...(this.bodyFrameInertia ? { bodyFrameInertia: true } : {}), ...(this.exactSpin ? { exactSpin: true } : {}), ...(this.gyroscopicMidpoint ? { gyroscopicMidpoint: true } : {}), ...(this.precision ? { positionPrecision: this.precision } : {}), ...(this.stability ? { stability: this.stability } : {}), ...(this.strainLimit ? { strainLimit: true } : {}), ...(this.bending ? { bending: true } : {}), ...(this.aero ? { aero: true } : {}), ...(this.tet ? { tet: true } : {}), ...(this.damping ? { damping: true } : {}) });
   }
 
   private allocateJoints(capacity: number): void {
@@ -2216,13 +2241,18 @@ ${particleArgs}    ` }),
       o[J_AERO_DRAG] = f.drag;
       o[J_AERO_ENDS] = index.get(f.bodyC)!;
       o[J_AERO_ENDS + 1] = -1;
+    } else if (f instanceof TetElement) {
+      // T_TET (layout.ts): the third and fourth particles as floats of their slots, D_m⁻¹'s rows, V₀, μ, λ
+      writeTetWords(o, f.restInverse, f.restVolume, f.mu, f.lambda);
+      o[J_TET_ENDS] = index.get(f.bodyC)!;
+      o[J_TET_ENDS + 1] = index.get(f.bodyD)!;
     } else {
       o[J_PEN_LIN + 3] = f.stiffness;
       o.set(f.rA, J_RA);
       o[J_RA + 3] = f.rest;
       o.set(f.rB, J_RB);
     }
-    this.info.set([f instanceof Joint ? T_JOINT : f instanceof DistanceConstraint ? T_DISTANCE : f instanceof Hinge ? T_HINGE : f instanceof SwingTwist ? T_SWING_TWIST : f instanceof QuadraticBending ? T_BEND : f instanceof Aero ? T_AERO : T_SPRING, a, b, 0], slot * 4);
+    this.info.set([f instanceof Joint ? T_JOINT : f instanceof DistanceConstraint ? T_DISTANCE : f instanceof Hinge ? T_HINGE : f instanceof SwingTwist ? T_SWING_TWIST : f instanceof QuadraticBending ? T_BEND : f instanceof Aero ? T_AERO : f instanceof TetElement ? T_TET : T_SPRING, a, b, 0], slot * 4);
     this.device.queue.writeBuffer(this.storage.jointBuffer, slot * JOINT_FLOATS * 4, o);
     this.device.queue.writeBuffer(this.storage.infoBuffer, slot * 16, this.info, slot * 4, 4);
     this.noCollide(a, b, slot);
@@ -2315,6 +2345,7 @@ ${particleArgs}    ` }),
     if (strainLimitCode(ref, 'seedFrom') && !this.strainLimit) throw new Error('seedFrom: the reference has strain limits this solver was not made with');
     if (ref.forces.some((f) => f instanceof QuadraticBending) && !this.bending) throw new Error('seedFrom: the reference has bending elements this solver was not made with');
     if (ref.forces.some((f) => f instanceof Aero) && !this.aero) throw new Error('seedFrom: the reference has aero elements this solver was not made with');
+    if (ref.forces.some((f) => f instanceof TetElement) && !this.tet) throw new Error('seedFrom: the reference has tet elements this solver was not made with');
     if (dampingCode(ref, 'seedFrom') && !this.damping) throw new Error('seedFrom: the reference has damped elements this solver was not made with');
     const rigid = ref.bodies.filter((b) => !b.particle);
     const particles = ref.bodies.filter((b) => b.particle);
@@ -2987,7 +3018,7 @@ ${particleArgs}    ` }),
     if (this.islands) throw new Error('GpuSolver3D: bending elements are refused with islands (island labels read two endpoints a joint)');
     if (this.sleepStage) throw new Error('GpuSolver3D: bending elements are refused with sleep (its kernels read two endpoints a joint)');
     // Every text first (a rewrite that misses throws before anything changes)
-    const topology = this.topologyCode(true, this.aero);
+    const topology = this.topologyCode(true, this.aero, this.tet);
     // With the option absent the modules turn compensated here too (no other work: between steps every lo
     // field still holds the f32 solver's inertial target, which the variant reads as lo = 0)
     const precision = this.precisionFor(true);
@@ -3005,11 +3036,12 @@ ${particleArgs}    ` }),
     return this.bending;
   }
 
-  /** The topology kernels: the default, or the four-endpoint (bending) variant, with the aero records' three endpoints. */
-  private topologyCode(bending: boolean, aero: boolean): string {
+  /** The topology kernels: the default, or the four-endpoint (bending) variant, with the aero records' three endpoints and the tet records' four. */
+  private topologyCode(bending: boolean, aero: boolean, tet: boolean): string {
     if (!bending) return this.topologyBase;
     const four = bendTopologyWGSL(this.topologyBase);
-    return aero ? aeroTopologyWGSL(four) : four;
+    const aired = aero ? aeroTopologyWGSL(four) : four;
+    return tet ? tetTopologyWGSL(aired) : aired;
   }
 
   /**
@@ -3021,10 +3053,82 @@ ${particleArgs}    ` }),
   enableAero(): void {
     if (this.aero) return;
     this.enableBending();
-    const topology = this.topologyCode(true, true);
+    const topology = this.topologyCode(true, true, this.tet);
     this.solve.recompile(this.builtInSolveCode(this.hinge, this.swingTwist, this.strainLimit, true), this.hinge, this.nativeSensors, this.swingTwist, this.strainLimit, true, true);
     this.topology.recompile(topology);
     this.aero = true;
+  }
+
+  /**
+   * Compile the tet variants (STE-3658 D5, ./wgsl-tet.ts): the four-endpoint variants first (enableBending,
+   * whose rows act on bending records only), then the particle primal with the tet rows and the topology with a
+   * tet record's four endpoints, once; appendTets does on its first element. Refused where bending is.
+   */
+  enableTets(): void {
+    if (this.tet) return;
+    this.enableBending();
+    const topology = this.topologyCode(true, this.aero, true);
+    this.solve.recompile(this.builtInSolveCode(this.hinge, this.swingTwist, this.strainLimit, true), this.hinge, this.nativeSensors, this.swingTwist, this.strainLimit, true, this.aero, this.damping, this.precision, true);
+    this.topology.recompile(topology);
+    this.tet = true;
+  }
+
+  /** Whether the particle and topology modules hold the tet elements (enableTets). */
+  get tetCode(): boolean {
+    return this.tet;
+  }
+
+  /**
+   * @internal World (STE-3658 D5): Stable Neo-Hookean tet elements (T_TET, ./layout.ts; ../ref/tet.ts
+   * TetElement), one per tet on four particle slots `x` (positively oriented at rest), with `inverse` its rest
+   * shape's D_m⁻¹ (row-major, 9 numbers), `volume` its rest volume V₀ and `mu`, `lambda` the energy's
+   * parameters (TetElement's; snhParameters), `on` false to place it disabled. In one upload. The first one
+   * compiles the tet variants (enableTets). Checked before any slot is taken. Returns their slots.
+   */
+  appendTets(specs: { x: ArrayLike<number>; inverse: ArrayLike<number>; volume: number; mu: number; lambda: number; on?: boolean }[]): number[] {
+    if (this.destroyed) throw new Error('Solver is destroyed');
+    for (const [k, { x, inverse, volume, mu, lambda }] of specs.entries()) {
+      const ends = Array.from(x ?? []);
+      if (ends.length !== 4 || new Set(ends).size !== 4 || !ends.every((i) => this.particleCapacity > 0 && i >= this.particleBase && this.isBlock(i) && i < 2 ** 24)) {
+        throw new Error(`appendTets: spec ${k}: x is four different particle slots`);
+      }
+      if (!(inverse?.length === 9 && Array.from(inverse).every((v) => Number.isFinite(Math.fround(v))))) throw new RangeError(`appendTets: spec ${k}: inverse is nine numbers, finite as f32`);
+      if (!(volume > 0 && Number.isFinite(Math.fround(volume)) && Math.fround(volume) > 0)) throw new RangeError(`appendTets: spec ${k}: volume is finite and above 0 as f32, not ${volume}`);
+      for (const [name, v] of [['mu', mu], ['lambda', lambda]] as const) {
+        if (!(v > 0 && Number.isFinite(Math.fround(v)) && Math.fround(v) > 0)) throw new RangeError(`appendTets: spec ${k}: ${name} is finite and above 0 as f32, not ${v}`);
+      }
+    }
+    if (specs.length) this.enableTets();
+    // Colour cap and rounds as appendBends raises them, for the tets' graph (each corner a neighbour of the other three)
+    if (specs.length && !this.fixedColors) {
+      this.colorRounds = Math.max(this.colorRounds, 32);
+      const neighbours = new Map<number, Set<number>>();
+      for (const { x } of specs) {
+        for (let a = 0; a < 4; a++) {
+          let set = neighbours.get(x[a]);
+          if (!set) neighbours.set(x[a], (set = new Set()));
+          for (let b = 0; b < 4; b++) if (b !== a) set.add(x[b]);
+        }
+      }
+      let maxDegree = 0;
+      for (const set of neighbours.values()) maxDegree = Math.max(maxDegree, set.size);
+      this.colorCap = Math.max(this.colorCap, Math.min(MAX_COLORS, maxDegree + 1 + COLOR_SPARE));
+    }
+    return this.appendConstraints(specs.length, (k, o) => {
+      const { x, inverse, volume, mu, lambda, on } = specs[k];
+      writeTetWords(o, inverse, volume, mu, lambda);
+      if (on === false) o[J_TET_ON] = 0;
+      o[J_TET_ENDS] = x[2];
+      o[J_TET_ENDS + 1] = x[3];
+      return [T_TET, x[0], x[1]];
+    });
+  }
+
+  /** @internal World: tet elements on (acting) or off from the next step. */
+  setTetsEnabled(slots: readonly number[], on: boolean): void {
+    for (const slot of slots) if (!(Number.isInteger(slot) && slot >= 0 && slot < this.jointCount && this.info[slot * 4] === T_TET)) throw new Error(`setTetsEnabled: joint slot ${slot} is not a tet element`);
+    const word = new Float32Array([on ? 1 : 0]);
+    for (const slot of slots) this.device.queue.writeBuffer(this.storage.jointBuffer, (slot * JOINT_FLOATS + J_TET_ON) * 4, word);
   }
 
   /** Whether the particle and topology modules hold the aero elements (enableAero). */

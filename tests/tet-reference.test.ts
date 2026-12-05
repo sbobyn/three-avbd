@@ -25,6 +25,13 @@
 //     converging, not the element: implicit Euler keeps momentum only at convergence, and a scratch run of the
 //     same cube (worst |Δp| over the second) read 11.5%, 4.8%, 0.33% and 0.0000% at 10, 20, 50 and 200
 //     iterations, nearly all of it from releasing the stretch (spinning alone, 0.60% at 20).
+//     Lead's ruling (2026-12-04): (f) stays as stated, recorded as missed and logged, not asserted.
+// Since 2026-12-04 (STE-3658 slice 2), stated before these first ran:
+// - the element's momentum property, over the 400 tets of (a): the four gradients sum to 0 within 1e-12 of Σ|∇_i E|,
+//   and their moments about a random point p (within 1 m of the origin) sum to 0 within 1e-12 of Σ|x_i − p| |∇_i E|;
+// - (f)'s spinning, stretched cube at 200 iterations: linear momentum within 1e-5 of its start's magnitude at every
+//   step of 1 s (the scratch run's worst over the second read under 5e-7), and angular momentum within 5% at 1 s
+//   (implicit Euler's own loss of spin remains when converged; not measured at 200 iterations).
 // Also: the lattice mesh is conforming (every face in one or two tets, the boundary's count as a box's), and
 // the energy's stress linearises to Hooke's law with the Lamé parameters (Smith et al. 2018 §3.4).
 
@@ -203,18 +210,16 @@ test('tet: the energy\'s stress linearises to Hooke\'s law with the Lamé parame
   }
 });
 
-test('tet: gradient and Hessian against finite differences, PSD over random, inverted, flat and collapsed tets', () => {
+type Kind = 'random' | 'inverted' | 'flat' | 'line' | 'point';
+
+/**
+ * The 400 deformed tets of the finite-difference test (seed 3658), 80 of each kind: random, inverted (J < 0),
+ * flattened (J = 0), crushed to a line and to a point. `each` sees each tet at its deformed positions.
+ */
+function deformedTets(each: (tet: TetElement, kind: Kind, ps: Rigid[]) => void): void {
   const r = rng(3658);
   const s = solver();
   const ps = [0, 1, 2, 3].map(() => new Particle(s, 1, 0.01, [0, 0, 0]));
-  const grad = new Float64Array(3);
-  const hess = new Float64Array(9);
-  const gp = new Float64Array(3);
-  const gm = new Float64Array(3);
-  const kinds = { random: 0, inverted: 0, flat: 0, line: 0, point: 0 };
-  let worstGrad = 0;
-  let worstHess = 0;
-  let worstEig = Infinity;
   for (let trial = 0; trial < 400; trial++) {
     // A rest tet: a random, reasonably shaped one about 0.1 m across
     let rest: P[];
@@ -256,6 +261,21 @@ test('tet: gradient and Hessian against finite differences, PSD over random, inv
     const j = tet.volumeRatio();
     if (kind === 'inverted') assert.ok(j < 0, `inverted J ${j}`);
     if (kind !== 'random' && kind !== 'inverted') assert.ok(Math.abs(j) < 1e-9, `${kind} J ${j}`);
+    each(tet, kind, ps);
+    tet.destroy();
+  }
+}
+
+test('tet: gradient and Hessian against finite differences, PSD over random, inverted, flat and collapsed tets', () => {
+  const grad = new Float64Array(3);
+  const hess = new Float64Array(9);
+  const gp = new Float64Array(3);
+  const gm = new Float64Array(3);
+  const kinds = { random: 0, inverted: 0, flat: 0, line: 0, point: 0 };
+  let worstGrad = 0;
+  let worstHess = 0;
+  let worstEig = Infinity;
+  deformedTets((tet, kind, ps) => {
     kinds[kind]++;
     for (let corner = 0; corner < 4; corner++) {
       tet.block(corner, grad, hess);
@@ -282,8 +302,7 @@ test('tet: gradient and Hessian against finite differences, PSD over random, inv
       for (let a = 0; a < 3; a++) for (let b = 0; b < 3; b++) assert.equal(hess[a * 3 + b], hess[b * 3 + a], 'symmetric');
       worstEig = Math.min(worstEig, Math.min(...eigenvalues(hess)) / hnorm);
     }
-    tet.destroy();
-  }
+  });
   console.log(`tet FD: ${JSON.stringify(kinds)}; worst gradient error ${worstGrad.toExponential(2)}, Hessian ${worstHess.toExponential(2)}, smallest eigenvalue over norm ${worstEig.toExponential(2)}`);
   assert.ok(worstGrad <= 1e-6, `gradient ${worstGrad}`);
   assert.ok(worstHess <= 1e-5, `Hessian ${worstHess}`);
@@ -400,6 +419,61 @@ test('tet: momentum in free flight', () => {
     // The stated 1% on linear momentum was missed on the first run (see the header); logged, not asserted
     assert.ok(ang <= 0.05, `angular ${ang}`);
   }
+});
+
+test('tet: the four gradients sum to zero and so do their moments (linear and angular momentum of the element)', () => {
+  const r = rng(3751);
+  const grad = new Float64Array(3);
+  const hess = new Float64Array(9);
+  let worstSum = 0;
+  let worstMoment = 0;
+  deformedTets((tet, _kind, ps) => {
+    const p = [r() * 2 - 1, r() * 2 - 1, r() * 2 - 1].map((v) => v / Math.sqrt(3));
+    const sum = [0, 0, 0];
+    const moment = [0, 0, 0];
+    let sumScale = 0;
+    let momentScale = 0;
+    for (let corner = 0; corner < 4; corner++) {
+      tet.block(corner, grad, hess);
+      const x = ps[corner].positionLin;
+      const d = [x[0] - p[0], x[1] - p[1], x[2] - p[2]];
+      for (let k = 0; k < 3; k++) sum[k] += grad[k];
+      moment[0] += d[1] * grad[2] - d[2] * grad[1];
+      moment[1] += d[2] * grad[0] - d[0] * grad[2];
+      moment[2] += d[0] * grad[1] - d[1] * grad[0];
+      sumScale += norm(grad);
+      momentScale += norm(d) * norm(grad);
+    }
+    // A tet crushed to a point has no force at all (F = 0): its sums are then exactly 0
+    worstSum = Math.max(worstSum, sumScale > 0 ? norm(sum) / sumScale : norm(sum));
+    worstMoment = Math.max(worstMoment, momentScale > 0 ? norm(moment) / momentScale : norm(moment));
+  });
+  console.log(`tet momentum property: worst |Σ ∇_i E| ${worstSum.toExponential(2)} of Σ|∇_i E|, worst |Σ (x_i − p) × ∇_i E| ${worstMoment.toExponential(2)} of Σ|x_i − p| |∇_i E|`);
+  assert.ok(worstSum <= 1e-12, `sum ${worstSum}`);
+  assert.ok(worstMoment <= 1e-12, `moment ${worstMoment}`);
+});
+
+test('tet: momentum in free flight at 200 iterations (converged)', () => {
+  const s = solver();
+  s.iterations = 200;
+  const axis = [0.3, 0.5, 1];
+  const l = norm(axis);
+  const w = axis.map((v) => v / l); // 1 rad/s
+  const c = [0.5 * SIDE * 1.1, 0.5 * SIDE, 0.5 * SIDE];
+  const body = cube(s, ([x, y, z]) => [1.1 * x, y, z], (p) => {
+    const r = [p[0] - c[0], p[1] - c[1], p[2] - c[2]];
+    return [0.5 + w[1] * r[2] - w[2] * r[1], w[2] * r[0] - w[0] * r[2], w[0] * r[1] - w[1] * r[0]];
+  });
+  const m0 = momentum(body);
+  let lin = 0;
+  for (let k = 0; k < HZ; k++) {
+    s.step();
+    lin = Math.max(lin, diff(momentum(body).linear, m0.linear) / norm(m0.linear));
+  }
+  const ang = diff(momentum(body).angular, m0.angular) / norm(m0.angular);
+  console.log(`tet free flight at 200 iterations, spinning and stretched: linear momentum off by at most ${lin.toExponential(2)} over 1 s, angular ${(100 * ang).toFixed(3)}% at 1 s`);
+  assert.ok(lin <= 1e-5, `linear ${lin}`);
+  assert.ok(ang <= 0.05, `angular ${ang}`);
 });
 
 test('tet: construction checks', () => {
