@@ -120,6 +120,24 @@
 //   flat  b4's 0.3 mm after the stop is backward, against the push (a pull-back of anchors kept in the last steps).
 //   AC    A and C give equal poses in every box scene, bit for bit (A's bit after the last dual is C's test on the
 //        same λ at the next initialize, and nothing else reads the bit in the reference).
+// diag outcomes (2026-12-05):
+//   capsule  MISSED: keys matched (0 of 1,200 unmatched) and every bit set, as expected; but under the default the
+//        capsule's local point moves 5.7e-10 m a step (median; max 1.5e-9), and under R 1.02e-5 m (max 1.03e-5),
+//        just over ε, so R keeps nothing over steps 601-1200. The points do not turn with the capsule by default.
+//   control  held: unnudged 0.0776 mm (uphill 0.0595) against the nudged 0.0760 (0.0574); A 0.1044 / 0.1046, B
+//        0.0776 / 0.0773. So bound 1's fallback window is the slope settle, the same without a nudge.
+//   flat  held: backward, −0.305 mm (default, off), −0.307 (on; A and C both; B as the default).
+//   AC    held: equal in all nine scenes.
+//
+// diag2 and R's one retry, R2 (written 2026-12-05 before they ran):
+//   diag2  b1's capsule under R moves sideways (across the slope, y) about 1.02e-5 m a step from early on, rolling
+//        about its own axis, so its contact point moves; under the default it moves sideways under 0.01 mm a window.
+//        R's kept anchors started that roll (R keeps nothing after it starts).
+//   R2   R with ε = v_rest · dt (0.167 mm at 1/60, B's threshold and reason) instead of 1e-5 m, the one retry for R
+//        (and A+R, B+R, C+R). Predictions: b1 capsule ≤ 0.05 mm per window in every R2 combination (its sideways
+//        roll, if any, is now held too); b3 within 2% of the default (a sphere's first step down 6° is 2.1e-4 m, a
+//        capsule's 1.9e-4, both over ε, so neither is held), but marginal. Extra, not a bound: a sphere on 2° (first
+//        step 6.9e-5 m, under ε) is held at rest by R2: under 1 mm in 300 steps against over 1 m by default.
 
 import { COLLISION_MARGIN, Rigid, STICK_THRESH } from '../src/avbd3d/ref/body.ts';
 import { Capsule, isCapsule } from '../src/avbd3d/ref/capsule.ts';
@@ -149,7 +167,7 @@ const aboutY = (a: number): Q => [0, Math.sin(a / 2), 0, Math.cos(a / 2)];
 
 // ---- the rules ----------------------------------------------------------------------------------------------------------
 
-type Rule = { dual: 'ported' | 'A' | 'B'; keep: 'stick' | 'cone'; R: boolean };
+type Rule = { dual: 'ported' | 'A' | 'B'; keep: 'stick' | 'cone'; R: boolean; eps?: number };
 const RULES: Record<string, Rule | null> = {
   default: null,
   R: { dual: 'ported', keep: 'stick', R: true },
@@ -160,6 +178,8 @@ const RULES: Record<string, Rule | null> = {
   C: { dual: 'ported', keep: 'cone', R: false },
   'C+R': { dual: 'ported', keep: 'cone', R: true },
 };
+/** R's one retry: ε = v_rest · dt. */
+const R2: Record<string, Rule> = Object.fromEntries(Object.entries(RULES).filter(([n]) => n.includes('R')).map(([n, r]) => [n.replace('R', 'R2'), { ...r!, eps: 0.01 / 60 }]));
 const WRAP_DEFAULT: Rule = { dual: 'ported', keep: 'stick', R: false };
 const INSIDE = 0.99, V_REST = 0.01, EPS = 1e-5, CONE = 0.999;
 
@@ -187,7 +207,7 @@ function install(rule: Rule): void {
       c.stick = prev.stick && !(s.releaseSlidingAnchors && atCone(prev.lambda, this.friction));
       let keep = rule.keep === 'stick' ? c.stick : inside(prev.lambda, this.friction);
       const moved = Math.max(isCapsule(A) ? len3(sub(c.rA, prev.rA)) : 0, isCapsule(B) ? len3(sub(c.rB, prev.rB)) : 0);
-      if (rolling(this)) keep &&= rule.R && moved < EPS;
+      if (rolling(this)) keep &&= rule.R && moved < (rule.eps ?? EPS);
       onMatch?.(this, c, prev, moved, keep);
       if (!keep) continue;
       c.rA = prev.rA;
@@ -351,9 +371,9 @@ function push(deg: number, release: boolean, stopBelow = 0): { stop: number; dis
 }
 
 /** b3: a sphere and a capsule (axis across the slope) on 6° from rest; downhill after 300 steps (mm). */
-function roll(): { sphere: number; capsule: number } {
+function roll(deg = 6): { sphere: number; capsule: number } {
   const s = solver(10);
-  const { tilt, down, at } = tilted(s, 6, 0.6);
+  const { tilt, down, at } = tilted(s, deg, 0.6);
   const sphere = new Capsule(s, 0.04, 0, 500, 0.6, at(0.04, -2), tilt);
   const capsule = new Capsule(s, 0.04, 0.15, 500, 0.6, at(0.04, 2), tilt);
   const s0 = Array.from(sphere.positionLin), c0 = Array.from(capsule.positionLin);
@@ -474,6 +494,35 @@ if (want('diag')) {
   const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
   const scenes: [string, () => unknown][] = [['nudge 0.003', () => nudge(0.003)], ['nudge 0.03', () => nudge(0.03)], ['incline', incline], ['flat', () => push(0, false)], ['flat release', () => push(0, true)], ['ramp', () => push(20, false, 1e-3)], ...STILL.map(([n, b]): [string, () => unknown] => [n, () => still(b)])];
   console.log(`diag AC: A and C ${scenes.map(([n, run]) => `${n} ${same(under(RULES.A, run), under(RULES.C, run)) ? 'equal' : 'DIFFER'}`).join(', ')}`);
+}
+
+if (want('diag2')) {
+  for (const n of ['default', 'R']) under(RULES[n], () => {
+    const s = solver(10);
+    const { tilt, at } = tilted(s, 6, 0.6);
+    const capsule = new Capsule(s, 0.04, 0.15, 500, 0.6, at(0.041, -2), qmul(tilt, aboutZ(-Math.PI / 2)));
+    let kept = 0, last = 0;
+    onMatch = (_m, _c, _p, _moved, keep) => { if (keep) { kept++; last = step; } };
+    const y: number[] = [capsule.positionLin[1]];
+    let step = 0;
+    for (step = 1; step <= 2400; step++) { s.step(); if (step % 600 === 0) y.push(capsule.positionLin[1]); }
+    onMatch = null;
+    console.log(`diag2 ${n}: sideways ${y.slice(1).map((v, i) => f((v - y[i]) * 1000, 3)).join(', ')} mm per window (0-2400); spin about the axis ${f(len3(capsule.velocityAng), 5)} rad/s at step 2400 (× r = ${(len3(capsule.velocityAng) * 0.04 / 60).toExponential(2)} m a step); contact-steps kept ${kept}, the last at step ${last}`);
+  });
+}
+
+if (want('R2')) {
+  for (const [n, rule] of Object.entries(R2)) {
+    const r = under(rule, b1);
+    console.log(`R2 b1 ${n}: capsule downhill ${r.capsule.map((x) => f(x, 3)).join(', ')} mm per window (600-2400); box ${r.box.map((x) => f(x, 3)).join(', ')}`);
+  }
+  for (const deg of [6, 2]) {
+    const base = under(null, () => roll(deg));
+    for (const [n, rule] of Object.entries(R2)) {
+      const r = under(rule, () => roll(deg));
+      console.log(`R2 b3 ${deg}° ${n}: sphere ${f(r.sphere, 2)} mm (${f((r.sphere / base.sphere - 1) * 100, 3)}%), capsule ${f(r.capsule, 2)} mm (${f((r.capsule / base.capsule - 1) * 100, 3)}%); default ${f(base.sphere, 2)} / ${f(base.capsule, 2)}`);
+    }
+  }
 }
 
 if (bRan) console.log(`B's recomputation: λ_t inside the cone to ${bCheck.toExponential(2)} relative; bits the dual set otherwise than |C_t| < 1e-5 m: ${bChecked} of ${bRan}`);
