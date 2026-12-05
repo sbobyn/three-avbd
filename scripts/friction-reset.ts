@@ -56,8 +56,9 @@ const opt = (on: boolean) => (on ? 'on ' : 'off');
 type Raw = { index: number; state: { velocity: number[] } };
 const raw = (b: Body) => b as unknown as Raw;
 function pushKeep(world: World, b: Body, v: [number, number, number]): void {
-  const rigid = (world as unknown as { rigid(b: Body): Rigid }).rigid(b);
   raw(b).state = { ...raw(b).state, velocity: v };
+  // The reference body is built from the state, so after it is set (a first version built it before: it patched 0)
+  const rigid = (world as unknown as { rigid(b: Body): Rigid }).rigid(b);
   world.solver.patchBody(raw(b).index, new Set<BodyField>(['velocity']), rigid, { freshContacts: false });
 }
 

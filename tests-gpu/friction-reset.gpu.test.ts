@@ -37,6 +37,16 @@
 //      at most 1 cm from that pose over the next 300 steps. Without the option: reported. Expected: both hold (the
 //      reset makes a re-stuck contact re-ramp from PENALTY_MIN, but λ carries the static load).
 // Logged, not bounded: each bound's figure without the option.
+//
+// First run (2026-12-05): bounds 2, 3 (incline), 4 and 5 ran; bound 1 failed at 0× Coulomb with the option AND without
+// it (#344 measured 1.25× without), and bound 5's stops came at steps 6 and 2. The harness's pushKeep built the
+// reference body before setting its velocity, so the patch wrote the old velocity (0): no push happened in bounds 1 and
+// 5. Fixed (the velocity is set first, as scripts/gpu-sliding-friction.ts does); the bounds are unchanged.
+// Second run (2026-12-05, after the fix): bound 1 held (0.954× with the option, 1.254× without), the eight fresh cells
+// held (0.921-0.962×), the incline held (0.656-0.657). Bound 5 MISSED: with the option the box stopped at step 16 and
+// then moved 99.8 mm (without: step 16, 111.3 mm); expected both to hold, missed for both. A scratch trace (not part of
+// this file) shows a slide back down the slope at 140 mm/s from the stop step, stuck after about 60 steps with the
+// option (about 120 without), then still; rested without the push, both move 0.01 mm. Stopped for the lead's ruling.
 
 import assert from 'node:assert/strict';
 import { createGpuSim3D, GpuSim3D } from '../src/avbd3d/gpu/sim.ts';
@@ -62,8 +72,9 @@ const raw = (b: Body) => b as unknown as Raw;
 
 /** A velocity with the contact history kept: patchBody, freshContacts false (scripts/rider-reversal.ts `slide` h). */
 function pushKeep(world: World, b: Body, v: [number, number, number]): void {
-  const rigid = (world as unknown as { rigid(b: Body): Rigid }).rigid(b);
   raw(b).state = { ...raw(b).state, velocity: v };
+  // The reference body is built from the state, so after it is set (a first version built it before: it patched 0)
+  const rigid = (world as unknown as { rigid(b: Body): Rigid }).rigid(b);
   world.solver.patchBody(raw(b).index, new Set<BodyField>(['velocity']), rigid, { freshContacts: false });
 }
 
