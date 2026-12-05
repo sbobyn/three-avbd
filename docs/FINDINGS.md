@@ -2,6 +2,173 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-05 — After a stop and in settled piles: the 5.4 mm "drift" and the 3.1–4.6 mm settles are the contact margin being reached at 1% a step; the heavy L's 2.70 mm is a backward overshoot driven by the carried friction force; most pile contacts at the friction limit with the stick bit set are not sliding; the CPU reference does the same in all four (STE-3765, measurement only, no solver change)
+
+Source: `main` at `484b1cb`; `src/` and `tests/` unchanged. The record is `scripts/after-stop-probe.ts`, parts `drift`,
+`depth`, `settle`, `gap`, `heavy`, `lam` and `pile`. Each part's candidates and predictions are in the script header,
+committed before that part first ran. Headless Dawn on the M4 Max (`apple · metal-3`): poses, velocities and contact
+records, no timings. **No M1 or GTX 1080 figures.** Every figure below is a measurement, not a bound.
+
+**Item 4: the 20° box's "5.4 mm drift" is sinking along the normal.**
+- The box does not drift along the slope. In all six scenes it moves 0.00–0.01 mm along the slope over steps 60–600.
+  The scenes are the reference-built GPU path at the ramp's centre and 5 m down (R0, R5), `World` at both (W0, W5),
+  and the CPU reference at both (C0, C5).
+- The 5.45 mm is along the normal: the box sinks toward the contact margin, with the GPU and World figures identical.
+  The contact row's C0 carries `+contactMargin`: 0.01 m on the GPU, the reference's `COLLISION_MARGIN`.
+- A flush-placed box sinks (1 − α) = 1% of the remaining gap a step. The prediction was depth(k) = 10(1 − 0.99^k) mm.
+
+| Step | 1 | 30 | 60 | 120 | 300 | 600 |
+|---|---|---|---|---|---|---|
+| Predicted (mm below flush) | 0.10 | 2.60 | 4.53 | 7.01 | 9.51 | 9.98 |
+| R0, R5, W5, W0, C5 | 0.10 | 2.60–2.61 | 4.52–4.53 | 7.01–7.02 | 9.51–9.52 | 9.97–9.99 |
+| C0 (CPU reference, ramp centre) | **2.56** | 4.44 | 5.89 | 7.75 | 9.63 | 9.98 |
+
+This is the margin approach that STE-3700 recorded in docs/API.md for a body arriving touching.
+
+**Correction to #351.** The open item there said "5.4 mm against 0.01 mm through `World`". That compared two different
+quantities:
+- The 5.447 mm is the box's whole move, nearly all of it along the normal.
+- The 0.01 mm is a pose difference between the option's arm and the default's.
+- `World` sinks the same 5.45 mm.
+
+I misread it as a drift when writing #351.
+
+**Predictions that missed (2026-12-05, before the first run):**
+- config: only `up` differs between the two paths.
+- placement and path: the centre and 5 m down are equal, and so are the two paths.
+- My guess, key changes at the ramp's centre: none. Over steps 61–600 no scene had a contact-set change or a stick bit
+  cleared.
+
+**The CPU reference.** C5 does the same to 0.01 mm. C0 matches from step 1 on at 1% a step. The header predicted the
+reference 5.9 mm deep at step 60, and it was 5.89.
+
+**Unexplained:** C0's first-step sink of 2.56 mm, against 0.10 mm everywhere else.
+
+**Item 1: the normal settle after a stop is the same margin approach, started from the depth at the stop.**
+- The settle over 300 steps is 0.951 × (10 − d_stop) mm, where d_stop is the depth at the stop.
+- The box floor, flat heightfield and flat mesh give the same figures to 0.01 mm. The CPU reference box floor gives
+  the same in the flush cells where it ran.
+
+| Placement, dt, iterations | Depth at the stop | Settle measured | 0.951 × (10 − d_stop) |
+|---|---|---|---|
+| Flush, 1/30, 10 and 40 (as #351) | 5.20 mm | 4.56–4.57 mm | 4.56–4.57 |
+| Flush, 1/60, 40 | 5.75 | 4.04–4.05 | 4.04 |
+| Flush, 1/60, 10 | 6.26–6.27 (reference 6.40) | 3.77 (reference 3.73) | 3.55 (3.43) |
+| 1 mm above, 1/30, 10 and 40 (as #354) | 9.95–9.96 | 0.04–0.05 | 0.04–0.05 |
+| 1 mm above, 1/60, 40 | 6.45 | 3.38 | 3.38 |
+| 1 mm above, 1/60, 10 | 6.90 | 3.15 | 2.94–2.95 |
+
+#354's 0.05 mm at dt 1/30 comes from the 1 mm fall:
+- A step's fall at dt 1/30 is 10.9 mm, so the fall lands the box 9.90 mm deep in its first step. At dt 1/60 it lands
+  1.72 mm deep.
+- The box is therefore at the margin depth before the push.
+
+**Predictions that missed (2026-12-05):**
+- tilt: 0.088–0.122° at the stop, not about 1.5°.
+- My guess that the dt 1/30 mesh and heightfield cells stop deeper than the box floor: all three are 5.20 mm.
+- gap: a stop depth of 6.3–6.7 mm at dt 1/60 and 10 iterations. It was **6.90**. The same cell's settle, 3.15 mm,
+  held within the predicted 3.1–3.5. Its residual, 0.20–0.21 mm, held within 0.25.
+
+**Unexplained:**
+- The 6.90 mm stop depth.
+- The 0.20–0.30 mm left over in the dt 1/60, 10-iteration cells. My unverified reading is that the box's tilt at the
+  stop relaxes after it: 0.15 m × tan 0.088° ≈ 0.23 mm, with the tilt falling to 0.004°. Not tested.
+
+**Item 2: the heavy L goes backward after its stop.**
+- The L is the compounds page's at density 500 (20 kg), with μ 0.6 on μ 0.5, dt 1/60 and 10 iterations.
+- After its stop it goes against the push: −2.70 mm at +3 in `World`, then rebounds and settles.
+- #354's "2.70 mm along the push" is the largest distance from the stop pose, reached backward.
+
+| Steps from the stop | 0 | +1 | +2 | +3 | +4 | +8 | +16 | +300 |
+|---|---|---|---|---|---|---|---|---|
+| `World` heightfield, v (mm/s) | −39.8 | −71.0 | −61.4 | −29.8 | | | | |
+| `World` heightfield, move (mm) | | −1.18 | −2.21 | −2.70 | | −1.89 | −2.05 | −2.05 |
+| CPU reference box floor, v (mm/s) | −40.4 | −74.1 | −71.0 | −44.0 | −11.2 | +12.3 | +2.7 | +0.02 |
+| CPU reference box floor, move (mm) | | −1.23 | −2.42 | −3.15 | −3.34 | −2.13 | −2.36 | −1.86 |
+
+- The `World` box floor gives −2.69 mm at +3 and −2.18 mm at +300.
+- No contact has a stick bit until +16 in `World`, and until a step between +17 and +20 in the reference.
+- The L turns 0.0000° from the stop on the `World` heightfield and at most 0.03° on the box floor. In the reference it
+  turns up to 0.21°, which then relaxes.
+
+`lam` reads the reference's rows:
+- The friction rows are soft relative to the L: Σk_t·dt²/m = 0.021 through the push and 0.023 at the stop, against
+  m/dt² = 72,000 N/m.
+- So each row acts about as its warm-started λ_t, which changes by about k_t·C each iteration. The penalty ramps
+  (Eq. 16) only inside the cone, and the rows slid at the cone through the push.
+- The cone force of −107.5 N is carried through the stop. At +1 the friction force on the L is −40.3 N while the L
+  moves at −74 mm/s: friction pushing along the motion.
+- m·Δv/dt equals the contact force to 0.001 N at every step.
+- The integrator reading predicts ω ≈ √(10·Σk_t/m) with the mean Σk_t over +0 to +5 (2,091 N/m). That gives a half
+  period of 5.8 steps, against the 5 steps between the backward peak at +1 and the forward peak at +6.
+- So the "carried force" candidate held on all four of its predictions.
+
+Note on `lam`'s output: its column "contact force along +x" prints Σλ·basis, which is the negative of the force on
+the L (−Jᵀλ). The figures above are the force on the L.
+
+**Missed (2026-12-05):**
+- rock, my guess: no turn in `World`.
+- creep.
+- margin.
+- stiff spring: Σk_t·dt²/m was 0.02–0.035, not ≥ 1.
+- slide-on held in part: there were no stick bits and a second sign change, but the ratios fell to 0.05–0.67 rather
+  than staying near 1.
+
+**The light L (density 1) is a different case.**
+- Its stick bits were set at the cone before the stop: 0 of 4 clear, ratios 1.00.
+- It goes back 8.66 mm in 4 steps and then holds. This is the stale-anchor pull-back that `releaseSlidingAnchors`
+  removes (#351, #354), not the carried force.
+
+**The CPU reference does the same:** −3.34 mm at +4.
+
+**Item 3: contacts at the friction limit with the stick bit set are mostly not sliding.**
+
+Predicate as `scripts/release-sliding-anchors-geometry.ts` `count`. Scenes:
+- P: the pour of 2,000. It reproduces the recorded 37,753, peak 103 at step 536, exactly.
+- Q: 27 cubes dropped onto a box floor, run in `World` and in the CPU reference.
+
+| | P, `World` | Q, `World` | Q, CPU reference |
+|---|---|---|---|
+| Counted over 600 steps (peak, step) | 37,753 (103, 536) | 18,919 (55, 538) | 18,493 (40, 433) |
+| At steps 300 / 600 | 81 / 99 | 39 / 55 | 36 / 37 |
+| Clamped in the last dual | 94.2% | 98.9% | 97.6% |
+| Stick bit carried from the previous step | 88.6% | 99.6% | 99.8% |
+| Slipping (> 1e-5 m in the step) | 25.6% | 6.8% | 4.7% |
+| Light (|λ_n| < 1% of the step's median) | 1.4% | 1.2% | 0.3% |
+
+The rule is the same in both solvers: the dual writes the stick bit only inside the cone and leaves it unchanged at
+the cone. The sites are the reference's `Manifold.updateDual` and the GPU's `dualManifold`, `wgsl-solve.ts`
+1270–1274.
+
+On the CPU, here is where each counted contact's bit came from:
+- 69.7%: written inside the cone in an earlier iteration of the same step, then clamped in the last.
+- 27.9%: never written in the step.
+- 2.4%: written by the last iteration.
+
+So most counted contacts do not move. They hold still, and the step's last iteration ends with the friction force at
+the cone. They are not slides on stale anchors.
+
+**Missed (2026-12-05):**
+- The stale-bit candidate's "over half slipping" and "most never written in the step". Its "over 80% clamped" and
+  "over half carried" held.
+- light.
+- creep inside the cone: 1.1–5.8% inside the cone in the last dual.
+
+**The reference counts the same kind**, with Q totals within 3%. But the reference's count levels off at 36–39 from
+step 300, while `World`'s Q count keeps rising to 55 at step 600. That difference is **unexplained**.
+
+Entries minus exits only restate the final count, so they show nothing about the rise.
+
+**Not found:** why a static contact's last iteration ends at the cone. Two candidates, neither tested:
+- The ramped tangential penalty may turn a tangential C under 1e-5 m into a force above μ|λ_n|.
+- The normal force may fall in the last iteration under an unchanged λ_t.
+
+**An observation for STE-3764, not tested further.** `releaseSlidingAnchors` selects contacts by this same predicate.
+In the pour, about three quarters of the contacts it selects did not slip in that step.
+
+Also, the 20° box of item 4 has some contact reach ratio 1.000 during steps 61–600, with every stick bit set, and it
+does not move along the slope.
+
 ## 2026-12-05 — `releaseSlidingAnchors` on SDF contacts: MISSED, not merged; the same rule cuts the pull-back on an SDF floor (≤ 6.39 mm after a stop, against up to 369 mm) but misses four bounds, among them a resting stack of 5 moved 3.04 mm with stick bits changed; SDF stays uncovered (STE-3764, slice 3)
 
 Source: `main` at `70cc782`; the variant lived in `src/` on branch `ste-3764-sdf-release` at `4ae644b` (an edit of the

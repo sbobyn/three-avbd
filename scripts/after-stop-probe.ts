@@ -108,6 +108,8 @@
 //     stiff spring: the rows are stiff (Σk_t·dt²/m ≥ 1) and the reversal is their overshoot: predicts the friction
 //       force following -k_t·C, changing sign with the velocity within a step.
 //     stale anchors: ruled out for density 500 by heavy (no stick bit, so no kept anchors, through +15).
+//   (2026-12-05, after the run: the column printed "contact force along +x" is Σλ·basis, the negative of the force on
+//   the L, -Jᵀλ; m·Δv/dt equals its negative. Kept as run.)
 //
 // pile (item 3): settled piles keep a rising count of contacts at the friction limit with the stick bit set
 //   (scripts/release-sliding-anchors-geometry.ts `count`, default arm: the compounds page's pour of 2,000, 37,753 over
