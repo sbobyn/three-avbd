@@ -2,24 +2,28 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
-## 2026-12-05 — `frictionRescale`: Eq. 14 on the cone-clamped friction rows does not stop the reference rider slipping; under the fixed thresholds it refutes the clamped row as the cause there, but the reference rider also slips at 40 iterations, where Coulomb has it stick (STE-3763, reference only, opt-in)
+## 2026-12-05 — `frictionRescale`: Eq. 14 on the cone-clamped friction rows does not stop the reference rider slipping; under the fixed thresholds it refutes the clamped row as the cause there, but the reference rider also slips at 40 iterations, where Coulomb has it stick (STE-3763, reference, a script-only override; no solver change)
 
 Source: branch `ste-3763-clamped-rescale` (from `main` at `4d318fa`, `origin/main` `2851d17` merged in, the figures the
 same before and after), `scripts/friction-rescale.ts` (parts `rider` and `cases`; `--per-step` for the stamp counts a
 step). The script's header, with the lead's thresholds and every expectation, was committed before the first run
-(`a25146d`). The scene traces quoted under "The scene" are a scratch script, not committed. CPU, f64; no GPU slice
-(not started until the lead has read this). M4 Max.
+(`a25146d`). The scene traces quoted under "The scene" are a scratch script, not committed. CPU, f64; no GPU slice.
+M4 Max.
 
-**The option.** `Solver.frictionRescale` (false by default; `src/avbd3d/ref/solver.ts`, applied in
-`src/avbd3d/ref/manifold.ts` `updatePrimal`). In a box contact's primal stamp only, a tangential row the cone clamped
-stamps k̃ = |F − λ| / |C| (Eq. 14) instead of its penalty, capped at the penalty. The force F, the dual update and the
-normal row are unchanged. A row with C = 0 keeps its penalty. **The cap is a deviation** from the 2D oracle's
-`stiffnessRescale`, which has none: with λ inside the current cone, |F − λ| ≤ penalty·|C| already; the cap bites only
-when the previous iterate's λ lies outside the current cone (the normal force shrank), where Eq. 14 would make the row
-stiffer than its penalty, without bound as C goes to 0. Off, the path is the ported code (the oracle3d fixtures pass
-untouched). Tests whose numbers come from the formula or Coulomb (`tests/friction-rescale-ref.test.ts`): every clamped
-uncapped row with C ≠ 0 stamps k with k·|C| = |F − λ| to 1e-9 and k < penalty, other rows their penalty; and a box
-given 5 m/s on static ground stops within 5% of v²/(2μg) = 2.548 m. Both pass.
+**The rescale.** In a box contact's primal stamp only, a tangential row the cone clamped stamps k̃ = |F − λ| / |C|
+(Eq. 14) instead of its penalty, capped at the penalty. The force F, the dual update and the normal row are unchanged.
+A row with C = 0 keeps its penalty. **The cap is a deviation** from the 2D oracle's `stiffnessRescale`, which has none:
+with λ inside the current cone, |F − λ| ≤ penalty·|C| already; the cap bites only when the previous iterate's λ lies
+outside the current cone (the normal force shrank), where Eq. 14 would make the row stiffer than its penalty, without
+bound as C goes to 0.
+
+It was measured as an opt-in `Solver.frictionRescale` in `src/avbd3d/ref` (branch at `4b67a6f`, with
+`tests/friction-rescale-ref.test.ts`: Eq. 14 to 1e-9, and a box given 5 m/s on static ground stopping within 5% of
+v²/(2μg) = 2.548 m; both passed), and **withdrawn by the lead on 2026-12-05 because the result refuted it**. It now lives
+in the script only, as an override of `Manifold.prototype.updatePrimal` (a copy of main's code with the one insertion),
+labelled script-only, not solver behaviour; `src/` has no change. Without its insertion the override reproduces the
+reference bit for bit (the script checks this first, on the rider scene and the pyramid), and with it every figure
+below is the same to the printed digit as the option's committed run.
 
 **The rider** (the GPU's rider scene, z up): a 2 × 2 × 0.2 m platform, a 0.3 m box of density 1 (0.027 kg) on it,
 μ 0.5, dt 1/30, g 9.81, the platform at x = −4 + sin(k/30) for 300 steps. The platform is a 1e6 kg dynamic body given
@@ -51,18 +55,30 @@ scratch trace of the four runs (the rider's state at 17 chosen steps):
 - At 10 iterations, with and without the option, the contact chatters: the manifold has 4, 2 or 0 points from step to
   step (stamps 160, 80 or 0 a step in `--per-step`), Σλ_n is 0 at steps 3, 30, 90, 230 and 300 in A with 4 or 2
   points present, and at the traced steps the rider spins at up to 1.1 rad/s (A) and 1.5 rad/s (B). The weight is 0.265 N.
-- The tangential penalty reads 1.0 (two digits) at every traced step in all four runs, sticking or sliding; the
-  rider's m/dt² is 24 N/m.
+- The tangential penalty reads 1.0 (two digits; `PENALTY_MIN`) at every traced step in all four runs, sticking or
+  sliding, against the rider's m/dt² of 24 N/m. The rider (0.027 kg) sits on a 1e6 kg dynamic platform; its rows'
+  stamps go to both bodies, and on the rider's side a penalty of 1.0 N/m is about 4% of its m/dt².
 - T sticks from step 8 to 60 (relative position −0.0986 throughout), then slides after the platform turns back and
   again after 200, with the normal force down to 0.034 N of 0.265 at step 260 while 4 points are present, and the
   rider 13 mm into the platform by then (z 0.2369 over a rest of 0.25).
 - On static ground the default reference shows no slow sliding friction: the 30° incline (below) accelerates at
-  0.657 m/s², Coulomb's figure, and the option's Coulomb test passes.
+  0.657 m/s², Coulomb's figure, and the option's Coulomb test passed.
 
 So this is the answer for the reference rider, under the rule fixed beforehand: the clamped row's stamp is not what
 makes it slip, and removing it makes the 10-iteration rider slip more. It does not settle what slows the GPU's sliding
 friction: the reference rider fails differently (contact chatter, a normal force that drops, sinking), and the
 reference incline does not show the defect at all.
+
+**Why this test could not have confirmed the GPU hypothesis.** The hypothesis is that a clamped friction row keeps a
+large tangential penalty in the Hessian, which the GPU has: with `massPenalty` a contact's rows start at m/dt². In the
+reference the tangential penalty stayed at `PENALTY_MIN` (1.0) in every run, so its clamped row carried almost no
+Hessian weight to begin with (about 4% of the rider's m/dt²), and taking it away (Eq. 14's k̃, median 0) could change
+little of what the GPU's row does. A reference run that starts the rows at m/dt² would be the comparable one; none was
+made here.
+
+**Expectations that were wrong** (stated in the header before the run, kept as written): B ≤ 0.02 m with μ_eff ≥ 0.45
+(0.1574 m, 0.160); T ≤ 0.01 m (0.2645); BT within 0.005 m of T (0.2615 apart); the 30° incline's default about
+2.6 m/s² (0.657). A's "about 0.08 m, μ_eff about 0.2" came out 0.0631 m and 0.156.
 
 **Must not get worse** (dt 1/60, g 9.81, 10 iterations, 600 steps; bounds in the script's header, a miss without the
 option is the default's):
@@ -80,7 +96,7 @@ No bound was missed with the option alone, so the script's stop rule did not fir
 bounds are missed by the ported default itself: its 10-iteration stack keeps sinking (31 mm over 9 s) and its pyramid
 moves 85 mm; the bounds stay as committed.
 
-Whether `frictionRescale` is ever a default is Steven's call; nothing here proposes it.
+The rescale is withdrawn from the reference; nothing here proposes it as a default (Steven's call).
 
 ## 2026-12-05 — A landing on an edge keeps too much energy: the contact row takes a box's lever arms at the current rotation; at the step-start rotation the reference lands on the rigid no-bounce answer (STE-3762, controlled case, no solver change)
 

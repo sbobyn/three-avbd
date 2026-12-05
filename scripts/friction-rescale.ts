@@ -1,6 +1,7 @@
 // STE-3763: does the clamped friction row's Hessian penalty cause the slow sliding friction? The 3D CPU reference
-// (src/avbd3d/ref, f64), with and without Solver.frictionRescale (Eq. 14 on cone-clamped tangential rows, capped at
-// the penalty; docs/FINDINGS.md 2026-12-05 "frictionRescale"). Reference only; no GPU.
+// (src/avbd3d/ref, f64), with and without frictionRescale (Eq. 14 on cone-clamped tangential rows, capped at the
+// penalty; a script-only override, below, not solver behaviour; docs/FINDINGS.md 2026-12-05 "frictionRescale").
+// Reference only; no GPU.
 //
 //   node --experimental-transform-types --no-warnings scripts/friction-rescale.ts [rider] [cases] [--per-step]
 //
@@ -39,10 +40,131 @@
 //           expectation about the default, not a bound; if the default is within 10% of 0.657 the reference incline
 //           does not show the defect, said so).
 //        5. A brick pyramid of base 5 (scenePyramid's bricks): as the pile, 2 cm and none falls.
-import { Rigid } from '../src/avbd3d/ref/body.ts';
-import { addScaled3, normalize3, rotate, vec3 } from '../src/avbd3d/ref/math.ts';
+import { Rigid, type BodySystem } from '../src/avbd3d/ref/body.ts';
+import { type Contact, Manifold } from '../src/avbd3d/ref/manifold.ts';
+import {
+  addm,
+  addScaled3,
+  cross,
+  diagonal,
+  mat3,
+  min,
+  mul,
+  mulv,
+  negm,
+  normalize3,
+  qsub,
+  rotate,
+  scale3,
+  sub3,
+  transpose,
+  vec3,
+  type M3,
+  type V3,
+} from '../src/avbd3d/ref/math.ts';
 import { scenePyramid } from '../src/avbd3d/ref/scenes.ts';
-import { Solver, type FrictionRescaleRow } from '../src/avbd3d/ref/solver.ts';
+import { Solver } from '../src/avbd3d/ref/solver.ts';
+
+// ---- The rescale: a script-only override of the reference's primal stamp, NOT solver behaviour ----------------------
+// (2026-12-05, after the result: the option first lived in src/avbd3d/ref as Solver.frictionRescale, branch
+// ste-3763-clamped-rescale at 4b67a6f; withdrawn by the lead because the result refuted it, and moved here unchanged.)
+// For a solver in `rescaled`, Manifold.updatePrimal runs the copy below of its code on main at 2851d17 (computeDisplacements,
+// evaluate and the stamp, in the same floating-point order), with one insertion after evaluate: a tangential row the
+// cone clamped stamps Eq. 14's |F − λ| / |C| instead of its penalty, capped at the penalty. The cap is a deviation from
+// the 2D oracle's stiffnessRescale: it bites only when λ lies outside the current cone (the normal force fell since λ
+// was clamped), where Eq. 14 would make the row stiffer than its penalty, without bound as C goes to 0. A row with
+// C = 0 keeps its penalty. The force, the dual and the normal row are unchanged; box contacts only. Every other solver
+// runs the reference's own updatePrimal. Checked: the override without the insertion reproduces the reference bit for
+// bit (`check` below, run first by every part).
+
+interface RescaleRow { clamped: boolean; capped: boolean; penalty: number; stiffness: number }
+
+const rescaled = new WeakSet<Solver>();
+let probe: ((row: RescaleRow) => void) | null = null;
+let insertion = true;
+
+const dqALin = vec3(), dqAAng = vec3(), dqBLin = vec3(), dqBAng = vec3();
+const rAWorld = vec3(), rBWorld = vec3();
+const jBLin = mat3(), jAAng = mat3(), jBAng = mat3(), K = mat3();
+const jLinT = mat3(), jAngT = mat3(), jAngTk = mat3(), tmp = mat3();
+const C = vec3(), F = vec3(), v = vec3(), row = vec3();
+
+function angularJacobian(out: M3, r: V3, lin: M3): M3 {
+  for (let k = 0; k < 3; k++) {
+    row[0] = lin[k * 3];
+    row[1] = lin[k * 3 + 1];
+    row[2] = lin[k * 3 + 2];
+    cross(row, r, row);
+    out[k * 3] = row[0];
+    out[k * 3 + 1] = row[1];
+    out[k * 3 + 2] = row[2];
+  }
+  return out;
+}
+
+interface ManifoldInside { rolling: boolean; sensor: boolean; contacts: Contact[]; friction: number; bodyA: Rigid | null; bodyB: Rigid; basis: M3; solver: Solver }
+
+const referencePrimal = Manifold.prototype.updatePrimal;
+Manifold.prototype.updatePrimal = function (this: Manifold, body: Rigid, alpha: number, sys: BodySystem): void {
+  if (!rescaled.has(this.solver)) return referencePrimal.call(this, body, alpha, sys);
+  const m = this as unknown as ManifoldInside;
+  if (m.sensor) return;
+  const bodyA = m.bodyA!, bodyB = m.bodyB, basis = m.basis, solver = m.solver;
+  sub3(dqALin, bodyA.positionLin, bodyA.initialLin);
+  qsub(dqAAng, bodyA.positionAng, bodyA.initialAng);
+  sub3(dqBLin, bodyB.positionLin, bodyB.initialLin);
+  qsub(dqBAng, bodyB.positionAng, bodyB.initialAng);
+  const isA = body === bodyA;
+  for (const c of m.contacts) {
+    // evaluate(c, alpha)
+    rotate(rAWorld, m.rolling ? bodyA.initialAng : bodyA.positionAng, c.rA);
+    rotate(rBWorld, m.rolling ? bodyB.initialAng : bodyB.positionAng, c.rB);
+    negm(jBLin, basis);
+    angularJacobian(jAAng, rAWorld, basis);
+    angularJacobian(jBAng, rBWorld, jBLin);
+    diagonal(K, c.penalty[0], c.penalty[1], c.penalty[2]);
+    scale3(C, c.C0, 1 - alpha);
+    const { deepAlpha, deepDepth, depenetrationSpeed } = solver;
+    if (deepAlpha !== null && !solver.vbd && c.C0[0] < -deepDepth) C[0] = -deepDepth * (1 - alpha) + (c.C0[0] + deepDepth) * (1 - deepAlpha);
+    if (depenetrationSpeed > 0) C[0] = Math.max(C[0], -depenetrationSpeed * solver.dt);
+    addScaled3(C, C, mulv(v, basis, dqALin), 1);
+    addScaled3(C, C, mulv(v, jBLin, dqBLin), 1);
+    addScaled3(C, C, mulv(v, jAAng, dqAAng), 1);
+    addScaled3(C, C, mulv(v, jBAng, dqBAng), 1);
+    mulv(F, K, C);
+    addScaled3(F, F, c.lambda, 1);
+    F[0] = min(F[0], 0);
+    const bounds = Math.abs(F[0]) * m.friction;
+    const frictionScale = Math.sqrt(F[1] * F[1] + F[2] * F[2]);
+    if (frictionScale > bounds && frictionScale > 0) {
+      F[1] *= bounds / frictionScale;
+      F[2] *= bounds / frictionScale;
+    }
+
+    // The insertion
+    if (insertion) {
+      const clamped = frictionScale > bounds;
+      for (let i = 1; i < 3; i++) {
+        const penalty = K[i * 4];
+        const stiffness = clamped && C[i] !== 0 ? min(penalty, Math.abs(F[i] - c.lambda[i]) / Math.abs(C[i])) : penalty;
+        K[i * 4] = stiffness;
+        probe?.({ clamped, capped: clamped && stiffness === penalty, penalty, stiffness });
+      }
+    }
+
+    // The stamp
+    const jLin = isA ? basis : jBLin;
+    const jAng = isA ? jAAng : jBAng;
+    transpose(jLinT, jLin);
+    transpose(jAngT, jAng);
+    mul(jAngTk, jAngT, K);
+    addm(sys.lhsLin, mul(tmp, mul(tmp, jLinT, K), jLin));
+    addm(sys.lhsAng, mul(tmp, jAngTk, jAng));
+    addm(sys.lhsCross, mul(tmp, jAngTk, jLin));
+    addScaled3(sys.rhsLin, sys.rhsLin, mulv(v, jLinT, F), 1);
+    addScaled3(sys.rhsAng, sys.rhsAng, mulv(v, jAngT, F), 1);
+  }
+};
 
 const args = process.argv.slice(2);
 const PER_STEP = args.includes('--per-step');
@@ -77,13 +199,13 @@ function ride(iterations: number, rescale: boolean) {
   s.dt = RIDER_DT;
   s.gravity = -G;
   s.iterations = iterations;
-  s.frictionRescale = rescale;
+  if (rescale) rescaled.add(s);
   new Rigid(s, [40, 40, 1], 0, 0.5, [0, 0, 0]);
   const platform = new Rigid(s, [2, 2, 0.2], 1e6 / 0.8, 0.5, [SINE(0), 0, 1]);
   const rider = new Rigid(s, [0.3, 0.3, 0.3], 1, 0.5, [SINE(0), 0, 1.25]);
   const rows: StepRows[] = [];
   let now: StepRows = { stamps: 0, clamped: 0, capped: 0, ratios: [] };
-  s.frictionRescaleProbe = (r: FrictionRescaleRow) => {
+  probe = (r: RescaleRow) => {
     now.stamps++;
     if (!r.clamped) return;
     now.clamped++;
@@ -131,6 +253,42 @@ function mechanism(rows: StepRows[], from: number, to: number) {
 }
 const fmt = (m: ReturnType<typeof mechanism>) => `stamps ${m.stamps}, clamped ${m.clamped} (${((100 * m.clamped) / Math.max(1, m.stamps)).toFixed(1)}%), capped ${m.capped}, stiffness/penalty min ${m.min.toExponential(2)} median ${m.median.toExponential(2)}`;
 
+// The override without its insertion is the reference, bit for bit: the rider scene (10 iterations, platform given
+// 1 m/s once) and the pyramid, every body's pose and velocity at every step. A difference stops the script.
+{
+  const trace = (copy: boolean, build: (s: Solver) => void, steps: number) => {
+    const s = new Solver();
+    if (copy) rescaled.add(s);
+    build(s);
+    const out: number[] = [];
+    insertion = !copy;
+    for (let k = 0; k < steps; k++) {
+      s.step();
+      for (const b of s.bodies) out.push(...b.positionLin, ...b.positionAng, ...b.velocityLin, ...b.velocityAng);
+    }
+    insertion = true;
+    return out;
+  };
+  const riderScene = (s: Solver) => {
+    s.dt = RIDER_DT;
+    s.gravity = -G;
+    new Rigid(s, [40, 40, 1], 0, 0.5, [0, 0, 0]);
+    new Rigid(s, [2, 2, 0.2], 1e6 / 0.8, 0.5, [SINE(0), 0, 1]).velocityLin.set([1, 0, 0]);
+    new Rigid(s, [0.3, 0.3, 0.3], 1, 0.5, [SINE(0), 0, 1.25]);
+  };
+  const pyramid = (s: Solver) => {
+    scenePyramid(s, 5);
+    s.dt = 1 / 60;
+    s.gravity = -G;
+  };
+  for (const [what, build, steps] of [['rider', riderScene, 300], ['pyramid', pyramid, 600]] as const) {
+    const a = trace(false, build, steps), b = trace(true, build, steps);
+    const same = a.length === b.length && a.every((x, i) => Object.is(x, b[i]));
+    console.log(`override check, ${what}: ${same ? 'bit-identical to the reference' : 'DIFFERS: STOP'}`);
+    if (!same) process.exit(1);
+  }
+}
+
 if (want('rider')) {
   const runs = { A: ride(10, false), B: ride(10, true), T: ride(40, false), BT: ride(40, true) };
   for (const [name, r] of Object.entries(runs)) {
@@ -160,7 +318,7 @@ function base(rescale: boolean): Solver {
   s.dt = 1 / 60;
   s.gravity = -G;
   s.iterations = 10;
-  s.frictionRescale = rescale;
+  if (rescale) rescaled.add(s);
   return s;
 }
 const ground = (s: Solver) => new Rigid(s, [100, 100, 1], 0, 0.5, [0, 0, 0]);
@@ -256,7 +414,7 @@ if (want('cases')) {
       s.dt = 1 / 60;
       s.gravity = -G;
       s.iterations = 10;
-      s.frictionRescale = rescale;
+      if (rescale) rescaled.add(s);
       const bricks = s.bodies.filter((b) => b.mass > 0);
       const r = settle(s, bricks);
       console.log(`pyramid base 5, ${tag}: ${bricks.length} bricks, largest move from step 60 ${(r.worst * 1000).toFixed(3)} mm, fallen ${r.fell}: ${bound('pyramid', r.worst <= 0.02 && r.fell === 0, rescale)}`);
