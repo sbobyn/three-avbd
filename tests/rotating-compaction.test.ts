@@ -73,3 +73,23 @@ test('rotatingCompaction must be a boolean', async () => {
     await assert.rejects(rigidWorld({ rotatingCompaction: bad as never }), /rotatingCompaction must be true or false/);
   }
 });
+
+test('rotatingCompaction: off, the colour adaptation is the default exactly; on, rounds never shrink below 8', () => {
+  // Readbacks (colours in use, clashes): a quiet start, clashes, a quiet stretch, more colours, then a long quiet tail
+  const reads: [number, number][] = [[3, 0], [3, 0], [3, 0], [3, 0], [9, 2], [9, 1], ...Array<[number, number]>(9).fill([9, 0]), [12, 0], [12, 0], ...Array<[number, number]>(16).fill([5, 0]), [4, 0]];
+  const trace = (options: { rotatingCompaction?: boolean }) => {
+    const s = new GpuSolver3D(fakeDevice(8).device, rigidScene(), options);
+    const out = [[s.colorCap, s.colorRounds]];
+    for (const [colors, clashes] of reads) {
+      s.adaptColors({ pairs: 0, contacts: 0, overflow: 0, manifolds: 0, colors, clashes });
+      out.push([s.colorCap, s.colorRounds]);
+    }
+    return out;
+  };
+  // (cap, rounds) after each read, as the adaptation before the option gave them (2026-12-04)
+  const plain = [[8, 16], [8, 16], [8, 16], [6, 12], [6, 12], [14, 24], [18, 32], [18, 32], [18, 32], [12, 28], [12, 28], [12, 28], [12, 24], [12, 24], [12, 24], [12, 20], [17, 20], [17, 20], [17, 20], [8, 16], [8, 16], [8, 16], [8, 12], [8, 12], [8, 12], [8, 8], [8, 8], [8, 8], [8, 4], [8, 4], [8, 4], [8, 4], [8, 4], [8, 4], [8, 4]];
+  assert.deepEqual(trace({}), plain);
+  assert.deepEqual(trace({ rotatingCompaction: false }), plain);
+  // On: the same caps, and the rounds stop at 8
+  assert.deepEqual(trace({ rotatingCompaction: true }), plain.map(([cap, rounds]) => [cap, Math.max(8, rounds)]));
+});

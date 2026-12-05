@@ -196,8 +196,9 @@ export interface WorldOptions {
    * Opt-in, default false (STE-3748; absent or false: the World compiles exactly what it did). Colour compaction then
    * tests each body against its neighbours with a priority re-hashed every step, so a resting scene drops to about as
    * few colours as colouring it afresh would find, a little at a time and with no extra pass. Without it a resting
-   * scene keeps the colours it had while it moved (a jointed pile 30 against 10, its steps about 25% slower). The
-   * same every run. Measured on an M4 Max only; docs/API.md "Colour compaction".
+   * scene keeps the colours it had while it moved (a 34k jointed drop at rest: 30 colours against 10, its steps 0.73 of
+   * the time with the option, GPU shared). The colour adaptation then keeps at least 8 Jones-Plassmann rounds. The same
+   * every run. Measured on an M4 Max only; docs/API.md "Colour compaction".
    */
   rotatingCompaction?: boolean;
   /**
