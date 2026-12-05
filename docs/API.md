@@ -3414,8 +3414,9 @@ Opt-in, absent everywhere by default. Design and plan: [SOFT_BODY_DESIGN](SOFT_B
     (`particleMarginFraction` changes that), and a body landing faster than about one radius a step sinks in on
     impact (no particle CCD): a 5 cm drop of 8.3 mm particles reaches 9.9 mm into a box before settling.
   - Particles of different sets do not collide yet (slice 3), nor within a set without `setSelfCollision`.
-  - Cost: in a 60 Hz frame of two 120 Hz steps, about 450 cubes of 64 particles at 10 iterations and about 64 at
-    20 fit in 16 ms on an M4 Max ([FINDINGS](FINDINGS.md); no M1 or GTX 1080 figure).
+  - Cost (indicative, not yet measured on a quiet GPU): in a 60 Hz frame of two 120 Hz steps, about 1,000 cubes of
+    64 particles at 10 iterations and 128 to 256 at 20 fit in 16 ms on an M4 Max ([FINDINGS](FINDINGS.md); no M1 or
+    GTX 1080 figure).
 - Solver level: `GpuSolver3D.appendTets([{ x, inverse, volume, mu, lambda, on? }])`, `setTetsEnabled`,
   `enableTets`, `tetCode`; a reference holding `TetElement`s compiles them at construction.
 

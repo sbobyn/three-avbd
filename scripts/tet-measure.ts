@@ -39,12 +39,10 @@ const run = (m: string) => modes.length === 0 || modes.includes(m);
 const info = device.adapterInfo;
 console.log(`adapter: ${[info?.vendor, info?.architecture, info?.description].filter(Boolean).join(' · ') || 'unknown'}`);
 
+/** Other node processes that may use the GPU: GPU tests, benches and scripts (not this one). */
 function otherGpuWork(): number {
-  try {
-    return execSync(`pgrep -f "tests-gpu/|scripts/bench|gpu.test"`, { encoding: 'utf8' }).split('\n').filter(Boolean).length;
-  } catch {
-    return 0;
-  }
+  const ps = execSync('ps -axo pid=,command=', { encoding: 'utf8' }).split('\n');
+  return ps.filter((l) => /node( |$)/.test(l) && /gpu[.]test|bench[23]d|scripts\//.test(l) && !l.includes('tet-measure') && !l.startsWith(` ${process.pid} `) && !l.trim().startsWith(`${process.pid} `)).length;
 }
 
 const E = 1e5, NU = 0.3, RHO = 1000, SIDE = 0.1, CELLS = 3, R = 0.25 * (SIDE / CELLS);
