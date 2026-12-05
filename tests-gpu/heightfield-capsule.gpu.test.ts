@@ -133,9 +133,13 @@ function segmentParams(p0: V, d1: V, q0: V, d2: V): [number, number] {
 interface Point { q: Vec3; w: Vec3; t: number; feature: number }
 interface TriHit { n: Vec3; points: Point[] }
 
-/** One triangle (one-sided: heightfields have no double-sided flag) against segment p0 + t d, radius r. */
-function capsuleTriangle(p0: Vec3, d: Vec3, r: number, a: Vec3, b: Vec3, c: Vec3, flags: number): TriHit | null {
-  const thickness = Math.min(r, 0.1);
+/**
+ * One triangle (one-sided: heightfields have no double-sided flag) against segment p0 + t d, radius r. `solidBelow`: the
+ * World's solidHeightfields (the default since 2026-12-04, STE-3730): the capsule is let go only once its centre is
+ * past its half length plus radius behind the triangle; false, past min(r, 10 cm) (the rule of before, and meshes').
+ */
+function capsuleTriangle(p0: Vec3, d: Vec3, r: number, a: Vec3, b: Vec3, c: Vec3, flags: number, solidBelow: boolean): TriHit | null {
+  const thickness = solidBelow ? 0.5 * norm(d) + r : Math.min(r, 0.1);
   const cr = cross(sub(b, a), sub(c, a));
   const nf = unit(cr);
   const s0 = dot(sub(p0, a), nf), sd = dot(d, nf);
@@ -210,7 +214,7 @@ interface OracleContact { key: number; n: Vec3; depth: number; onField: Vec3; ti
 interface Slot { n: Vec3; deepest: number; lo: Point & { key: number }; hi: Point & { key: number }; all: { depth: number; n: Vec3 }[] }
 
 /** Every contact geometryContacts would stage for the capsule (local segment p0 + t d, radius r): triangles in id order. */
-function oracle(hf: Heightfield, flags: Map<number, number>, p0: Vec3, d: Vec3, r: number): { contacts: OracleContact[]; manifolds: number; merged: boolean } {
+function oracle(hf: Heightfield, flags: Map<number, number>, p0: Vec3, d: Vec3, r: number, solidBelow: boolean): { contacts: OracleContact[]; manifolds: number; merged: boolean } {
   const slots: Slot[] = [];
   let merged = false;
   const lo = [Math.min(p0[0], p0[0] + d[0]) - r, Math.min(p0[2], p0[2] + d[2]) - r];
@@ -224,7 +228,7 @@ function oracle(hf: Heightfield, flags: Map<number, number>, p0: Vec3, d: Vec3, 
     const [a, b, c] = heightfieldCorners(hf, t).map((k) => corner(hf, k));
     let f = flags.get(t);
     if (f === undefined) flags.set(t, (f = heightfieldTriangleFlags(hf, t)));
-    const hit = capsuleTriangle(p0, d, r, a, b, c, f);
+    const hit = capsuleTriangle(p0, d, r, a, b, c, f, solidBelow);
     if (!hit) continue;
     let best = 0, bestDot = -2;
     slots.forEach((s, k) => { const x = dot(s.n, hit.n); if (x > bestDot) { bestDot = x; best = k; } });
@@ -296,9 +300,9 @@ gpuTest('case 2: capsule-heightfield contacts agree with an f64 oracle on 3,000 
     const dir = unit(add(scale(nf, 1.5 * rand() - 0.3), scale(jitter, 0.6)));
     poses.push({ local: add(add(onTri, scale(dir, r * (1.6 * rand() - 0.4))), scale(axis, h * (2 * rand() - 1))), axis, r, h });
   }
-  /** One World: the surface as a heightfield or a static mesh, the capsules, one step's contacts by capsule. */
-  const run = async (as: 'heightfield' | 'mesh') => {
-    const world = await World.create({ device, maxBodies: 4096, gravity: [0, 0, 0], iterations: 0 });
+  /** One World: the surface as a heightfield (solid or not, solidHeightfields) or a static mesh, the capsules, one step's contacts by capsule. */
+  const run = async (as: 'heightfield' | 'mesh', solid = true) => {
+    const world = await World.create({ device, maxBodies: 4096, gravity: [0, 0, 0], iterations: 0, ...(solid ? {} : { solidHeightfields: false }) });
     try {
       const body = as === 'heightfield' ? world.addHeightfield({ heights, rows, columns, size, holes, position, rotation: q, group: 1 })!
         : world.addStaticMesh(surface, { position, rotation: q, group: 1 })!;
@@ -331,116 +335,126 @@ gpuTest('case 2: capsule-heightfield contacts agree with an f64 oracle on 3,000 
       world.destroy();
     }
   };
-  const field = await run('heightfield');
+  // Since 2026-12-04 (STE-3730): the heightfield under both rules against the oracle's; the mesh against the heightfield
+  // with `solidHeightfields: false` (the rule meshes keep)
+  const solid = await run('heightfield');
+  const before = await run('heightfield', false);
   const mesh = await run('mesh');
   const flags = new Map<number, number>();
-  const stats = { capsules: poses.length, touching: 0, contacts: 0, twoPoint: 0, matched: 0, shared: 0, slotsMerged: 0, normalTies: 0, borderline: 0, featureMismatch: 0, countMismatch: 0, outliers: [] as number[], normal: 0, normalNear: 0, depth: 0, point: 0, deepest: 0, deepestOff: 0, truncated: field.truncated };
-  const vsMesh = { touchDiff: 0, deepestDiffer: 0, merged: 0, meshOff: 0, bothOff: 0, fieldOffOnly: 0, worst: 0, otherContacts: 0, compared: 0, sharedDepth: 0 };
-  const off = (a: number, b: number) => Math.abs(a - b) > 5e-5;
-  poses.forEach((p, k) => {
-    const { p0, d } = field.segments[k];
-    const o = oracle(hf, flags, p0, d, p.r);
-    const gpu = field.contacts[k];
-    const deepestOracle = Math.max(-Infinity, ...o.contacts.map((h) => h.depth));
-    const deepestGpu = Math.max(-Infinity, ...gpu.map((h) => h.depth));
-    if (deepestOracle > 1e-4) {
-      stats.touching++;
-      assert.ok(gpu.length > 0, `capsule ${k}: the oracle touches (depth ${deepestOracle}), the GPU does not`);
-      stats.deepest = Math.max(stats.deepest, Math.abs(deepestGpu - deepestOracle));
-      if (off(deepestGpu, deepestOracle)) stats.deepestOff++;
-      if (gpu.length !== o.contacts.length) stats.countMismatch++;
-    } else if (o.contacts.length === 0) {
-      assert.ok(gpu.every((h) => h.depth < 1e-4), `capsule ${k}: GPU contacts ${gpu.map((h) => h.depth)} where the oracle has none`);
-    }
-    if (gpu.length > field.manifolds[k]) stats.twoPoint++;
-    if (o.merged) stats.slotsMerged++;
-    // This capsule's worst compared contact (folded into the maxima unless it is an outlier, below)
-    let normal = 0, normalNear = 0, depth = 0, point = 0;
-    for (const h of gpu) {
-      stats.contacts++;
-      let x = o.contacts.find((c) => c.key === h.key);
-      if (!x) {
-        x = o.contacts.find((c) => norm(sub(c.onField, h.onField)) < 1e-4 && angle(c.n, h.n) < 1e-3);
-        if (x) stats.shared++;
+  check(solid, true, null);
+  check(before, false, mesh);
+
+  function check(field: typeof solid, solidBelow: boolean, mesh: typeof solid | null) {
+    const stats = { capsules: poses.length, touching: 0, contacts: 0, twoPoint: 0, matched: 0, shared: 0, slotsMerged: 0, normalTies: 0, borderline: 0, featureMismatch: 0, countMismatch: 0, outliers: [] as number[], normal: 0, normalNear: 0, depth: 0, point: 0, deepest: 0, deepestOff: 0, truncated: field.truncated };
+    const vsMesh = { touchDiff: 0, deepestDiffer: 0, merged: 0, meshOff: 0, bothOff: 0, fieldOffOnly: 0, worst: 0, otherContacts: 0, compared: 0, sharedDepth: 0 };
+    const off = (a: number, b: number) => Math.abs(a - b) > 5e-5;
+    poses.forEach((p, k) => {
+      const { p0, d } = field.segments[k];
+      const o = oracle(hf, flags, p0, d, p.r, solidBelow);
+      const gpu = field.contacts[k];
+      const deepestOracle = Math.max(-Infinity, ...o.contacts.map((h) => h.depth));
+      const deepestGpu = Math.max(-Infinity, ...gpu.map((h) => h.depth));
+      if (deepestOracle > 1e-4) {
+        stats.touching++;
+        assert.ok(gpu.length > 0, `capsule ${k}: the oracle touches (depth ${deepestOracle}), the GPU does not`);
+        stats.deepest = Math.max(stats.deepest, Math.abs(deepestGpu - deepestOracle));
+        if (off(deepestGpu, deepestOracle)) stats.deepestOff++;
+        if (gpu.length !== o.contacts.length) stats.countMismatch++;
+      } else if (o.contacts.length === 0) {
+        assert.ok(gpu.every((h) => h.depth < 1e-4), `capsule ${k}: GPU contacts ${gpu.map((h) => h.depth)} where the oracle has none`);
       }
-      if (o.merged) continue;
-      if (!x) {
-        if (h.depth < 1e-4) stats.borderline++;
-        else stats.featureMismatch++;
-        continue;
-      }
-      stats.matched++;
-      if (x.tie) {
-        stats.normalTies++;
-        continue;
-      }
-      if (p.r - x.depth >= 0.01) normal = Math.max(normal, angle(h.n, x.n));
-      else normalNear = Math.max(normalNear, angle(h.n, x.n) * Math.max(p.r - x.depth, 0));
-      depth = Math.max(depth, Math.abs(h.depth - x.depth));
-      point = Math.max(point, norm(sub(h.onField, x.onField)));
-    }
-    if (normal >= 1e-3 || normalNear >= 1e-5 || depth >= 5e-5 || point >= 1e-3) stats.outliers.push(k);
-    else {
-      stats.normal = Math.max(stats.normal, normal);
-      stats.normalNear = Math.max(stats.normalNear, normalNear);
-      stats.depth = Math.max(stats.depth, depth);
-      stats.point = Math.max(stats.point, point);
-    }
-    // The same capsule on the same triangles as a mesh: touching alike; where the deepest contacts differ, whose is
-    // the oracle's
-    const theirs = mesh.contacts[k];
-    const deepestMesh = Math.max(-Infinity, ...theirs.map((h) => h.depth));
-    if ((deepestGpu > 1e-4) !== (deepestMesh > 1e-4)) vsMesh.touchDiff++;
-    else if (deepestOracle > 1e-4 && off(deepestGpu, deepestMesh)) {
-      vsMesh.deepestDiffer++;
-      vsMesh.worst = Math.max(vsMesh.worst, Math.abs(deepestGpu - deepestMesh));
-      if (o.merged) vsMesh.merged++;
-      if (off(deepestMesh, deepestOracle) && off(deepestGpu, deepestOracle)) vsMesh.bothOff++;
-      else if (off(deepestMesh, deepestOracle)) vsMesh.meshOff++;
-      else vsMesh.fieldOffOnly++;
-    }
-    if (deepestOracle > 1e-4 && !o.merged && !off(deepestGpu, deepestMesh)) {
-      vsMesh.compared++;
-      const same = (a: Found, b: Found) => angle(a.n, b.n) * Math.min(1, p.r - a.depth) < 1e-5 && Math.abs(a.depth - b.depth) < 5e-5;
-      if (gpu.some((h) => h.depth >= 1e-4 && !theirs.some((x) => same(h, x))) || theirs.some((h) => h.depth >= 1e-4 && !gpu.some((x) => same(h, x)))) vsMesh.otherContacts++;
+      if (gpu.length > field.manifolds[k]) stats.twoPoint++;
+      if (o.merged) stats.slotsMerged++;
+      // This capsule's worst compared contact (folded into the maxima unless it is an outlier, below)
+      let normal = 0, normalNear = 0, depth = 0, point = 0;
       for (const h of gpu) {
-        const m = theirs.find((x) => x.key === h.key);
-        if (m) vsMesh.sharedDepth = Math.max(vsMesh.sharedDepth, Math.abs(h.depth - m.depth));
+        stats.contacts++;
+        let x = o.contacts.find((c) => c.key === h.key);
+        if (!x) {
+          x = o.contacts.find((c) => norm(sub(c.onField, h.onField)) < 1e-4 && angle(c.n, h.n) < 1e-3);
+          if (x) stats.shared++;
+        }
+        if (o.merged) continue;
+        if (!x) {
+          if (h.depth < 1e-4) stats.borderline++;
+          else stats.featureMismatch++;
+          continue;
+        }
+        stats.matched++;
+        if (x.tie) {
+          stats.normalTies++;
+          continue;
+        }
+        if (p.r - x.depth >= 0.01) normal = Math.max(normal, angle(h.n, x.n));
+        else normalNear = Math.max(normalNear, angle(h.n, x.n) * Math.max(p.r - x.depth, 0));
+        depth = Math.max(depth, Math.abs(h.depth - x.depth));
+        point = Math.max(point, norm(sub(h.onField, x.onField)));
       }
-    }
-  });
-  console.log(`case 2 (capsule-heightfield against the oracle): ${JSON.stringify(stats)}`);
-  console.log(`case 2 (capsule-heightfield against the same surface as a static mesh): ${JSON.stringify(vsMesh)}`);
-  // Bounds stated before measuring: the WC-5 case's, with its documented treatment (slots that merged a fifth normal
-  // and tied normals counted, not compared; normals of features within 1 cm bounded as a lateral offset of 1e-5 m):
-  // normal 1e-3 rad, depth 5e-5 m, point 1e-3 m, the deepest contact off by more than 5e-5 m for at most 1% of
-  // touching capsules, other features at most 1% of matched contacts, another contact count at most 2% of touching
-  // capsules. Against the mesh: touching alike for every capsule, the deepest contact off by more than 5e-5 m for at
-  // most 1%, and of capsules without a merged slot or four manifolds at most 2% with a contact on one surface only.
-  // The first run broke these on few capsules each, all placed on an edge or a corner (a third of the poses) and
-  // buried: against the oracle, 4 of 2,844 touching capsules had a contact off (0.075 rad, 8.8 mm in depth: f32 takes
-  // the other of two tied closest points, or a clip end of a segment grazing a side plane, as WC-5's first run
-  // found), within the bounds on every other capsule. Against the mesh, the deepest contact differed on 145 (5.1%;
-  // 5.4 cm at worst) and 76 of 1,120 compared capsules had a contact on one surface only. The cooked mesh's flags are
-  // the heightfield's on all 604 triangles; the differences are the walk order (id order against BVH order) deciding
-  // which points a slot that merged a fifth normal keeps (92), and f32 deciding a face-or-edge tie with the mesh's
-  // corner order (the oracle uses the heightfield's): on every capsule where the two differ, the heightfield's deepest
-  // contact is the oracle's. So: capsules with a contact outside the normal, depth or point bounds
-  // are counted (at most 0.5% of touching capsules) and the bounds hold on the rest; against the mesh, touching alike,
-  // and no capsule whose deepest contact is off from the oracle on the heightfield only (contact sets are logged)
-  assert.ok(stats.touching > 1500, `${stats.touching} touching capsules`);
-  assert.ok(stats.twoPoint > 300, `${stats.twoPoint} capsules with a two-point manifold`);
-  assert.ok(stats.matched > 0.5 * stats.contacts, `${stats.matched} of ${stats.contacts} contacts compared`);
-  assert.ok(stats.outliers.length <= 0.005 * stats.touching, `${stats.outliers.length} capsules with a contact off: ${stats.outliers}`);
-  assert.ok(stats.normal < 1e-3, `normal ${stats.normal} rad`);
-  assert.ok(stats.normalNear < 1e-5, `normal near a feature ${stats.normalNear} m`);
-  assert.ok(stats.depth < 5e-5, `depth ${stats.depth} m`);
-  assert.ok(stats.point < 1e-3, `point ${stats.point} m`);
-  assert.ok(stats.deepestOff <= 0.01 * stats.touching, `${stats.deepestOff} capsules whose deepest contact is off by more than 5e-5 m (worst ${stats.deepest})`);
-  assert.ok(stats.featureMismatch <= 0.01 * stats.matched, `${stats.featureMismatch} feature mismatches`);
-  assert.ok(stats.countMismatch <= 0.02 * stats.touching, `${stats.countMismatch} contact count mismatches`);
-  assert.equal(vsMesh.touchDiff, 0, 'touching on one surface only');
-  assert.equal(vsMesh.fieldOffOnly, 0, 'deepest contacts off from the oracle on the heightfield where the mesh has the oracle\'s');
+      if (normal >= 1e-3 || normalNear >= 1e-5 || depth >= 5e-5 || point >= 1e-3) stats.outliers.push(k);
+      else {
+        stats.normal = Math.max(stats.normal, normal);
+        stats.normalNear = Math.max(stats.normalNear, normalNear);
+        stats.depth = Math.max(stats.depth, depth);
+        stats.point = Math.max(stats.point, point);
+      }
+      // The same capsule on the same triangles as a mesh: touching alike; where the deepest contacts differ, whose is
+      // the oracle's
+      if (!mesh) return;
+      const theirs = mesh.contacts[k];
+      const deepestMesh = Math.max(-Infinity, ...theirs.map((h) => h.depth));
+      if ((deepestGpu > 1e-4) !== (deepestMesh > 1e-4)) vsMesh.touchDiff++;
+      else if (deepestOracle > 1e-4 && off(deepestGpu, deepestMesh)) {
+        vsMesh.deepestDiffer++;
+        vsMesh.worst = Math.max(vsMesh.worst, Math.abs(deepestGpu - deepestMesh));
+        if (o.merged) vsMesh.merged++;
+        if (off(deepestMesh, deepestOracle) && off(deepestGpu, deepestOracle)) vsMesh.bothOff++;
+        else if (off(deepestMesh, deepestOracle)) vsMesh.meshOff++;
+        else vsMesh.fieldOffOnly++;
+      }
+      if (deepestOracle > 1e-4 && !o.merged && !off(deepestGpu, deepestMesh)) {
+        vsMesh.compared++;
+        const same = (a: Found, b: Found) => angle(a.n, b.n) * Math.min(1, p.r - a.depth) < 1e-5 && Math.abs(a.depth - b.depth) < 5e-5;
+        if (gpu.some((h) => h.depth >= 1e-4 && !theirs.some((x) => same(h, x))) || theirs.some((h) => h.depth >= 1e-4 && !gpu.some((x) => same(h, x)))) vsMesh.otherContacts++;
+        for (const h of gpu) {
+          const m = theirs.find((x) => x.key === h.key);
+          if (m) vsMesh.sharedDepth = Math.max(vsMesh.sharedDepth, Math.abs(h.depth - m.depth));
+        }
+      }
+    });
+    console.log(`case 2 (capsule-heightfield against the oracle, ${solidBelow ? 'solid heightfields' : 'solidHeightfields false'}): ${JSON.stringify(stats)}`);
+    if (mesh) console.log(`case 2 (capsule-heightfield against the same surface as a static mesh): ${JSON.stringify(vsMesh)}`);
+    // Bounds stated before measuring: the WC-5 case's, with its documented treatment (slots that merged a fifth normal
+    // and tied normals counted, not compared; normals of features within 1 cm bounded as a lateral offset of 1e-5 m):
+    // normal 1e-3 rad, depth 5e-5 m, point 1e-3 m, the deepest contact off by more than 5e-5 m for at most 1% of
+    // touching capsules, other features at most 1% of matched contacts, another contact count at most 2% of touching
+    // capsules. Against the mesh: touching alike for every capsule, the deepest contact off by more than 5e-5 m for at
+    // most 1%, and of capsules without a merged slot or four manifolds at most 2% with a contact on one surface only.
+    // The first run broke these on few capsules each, all placed on an edge or a corner (a third of the poses) and
+    // buried: against the oracle, 4 of 2,844 touching capsules had a contact off (0.075 rad, 8.8 mm in depth: f32 takes
+    // the other of two tied closest points, or a clip end of a segment grazing a side plane, as WC-5's first run
+    // found), within the bounds on every other capsule. Against the mesh, the deepest contact differed on 145 (5.1%;
+    // 5.4 cm at worst) and 76 of 1,120 compared capsules had a contact on one surface only. The cooked mesh's flags are
+    // the heightfield's on all 604 triangles; the differences are the walk order (id order against BVH order) deciding
+    // which points a slot that merged a fifth normal keeps (92), and f32 deciding a face-or-edge tie with the mesh's
+    // corner order (the oracle uses the heightfield's): on every capsule where the two differ, the heightfield's deepest
+    // contact is the oracle's. So: capsules with a contact outside the normal, depth or point bounds
+    // are counted (at most 0.5% of touching capsules) and the bounds hold on the rest; against the mesh, touching alike,
+    // and no capsule whose deepest contact is off from the oracle on the heightfield only (contact sets are logged)
+    assert.ok(stats.touching > 1500, `${stats.touching} touching capsules`);
+    assert.ok(stats.twoPoint > 300, `${stats.twoPoint} capsules with a two-point manifold`);
+    assert.ok(stats.matched > 0.5 * stats.contacts, `${stats.matched} of ${stats.contacts} contacts compared`);
+    assert.ok(stats.outliers.length <= 0.005 * stats.touching, `${stats.outliers.length} capsules with a contact off: ${stats.outliers}`);
+    assert.ok(stats.normal < 1e-3, `normal ${stats.normal} rad`);
+    assert.ok(stats.normalNear < 1e-5, `normal near a feature ${stats.normalNear} m`);
+    assert.ok(stats.depth < 5e-5, `depth ${stats.depth} m`);
+    assert.ok(stats.point < 1e-3, `point ${stats.point} m`);
+    assert.ok(stats.deepestOff <= 0.01 * stats.touching, `${stats.deepestOff} capsules whose deepest contact is off by more than 5e-5 m (worst ${stats.deepest})`);
+    assert.ok(stats.featureMismatch <= 0.01 * stats.matched, `${stats.featureMismatch} feature mismatches`);
+    assert.ok(stats.countMismatch <= 0.02 * stats.touching, `${stats.countMismatch} contact count mismatches`);
+    if (!mesh) return;
+    assert.equal(vsMesh.touchDiff, 0, 'touching on one surface only');
+    assert.equal(vsMesh.fieldOffOnly, 0, 'deepest contacts off from the oracle on the heightfield where the mesh has the oracle\'s');
+  }
 });
 
 // --- Case 8: no ghost collisions across cell seams ---------------------------------------------------------------
