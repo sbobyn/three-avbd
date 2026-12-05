@@ -2,6 +2,145 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-05 — How often the shipped scenes leave bodies pending at the colour cap: 9 of 47 reach the cap, 7 only in steps 1-10; two playground scenes are at the cap later (Brick Ring 110k, Custom) at 20-32 times their median step, and five stall at 6-44 times from bodies the colouring rounds leave pending; one pending body serialises its whole colour
+
+Source: branch `ste-3766-cap-hits` from `main` at `59f0322`: `scripts/cap-hits.ts` only (no `src/` or test change; the
+solver and the colour rule are the shipped ones, nothing patched). Predictions were committed in the script header before
+each run; misses are marked below. Headless Dawn, **M4 Max only**; nothing here says anything about an M1 or a GTX 1080.
+**Load:** run 1 (every scene) 3.9-6.5, the 15-minute average 12-17 from other sessions' work; run 2 (the 12 scenes with
+pending steps, again, as an A/A) 3.2-4.7. No benchmark and no other GPU test process at any scene's start. Counts of
+pending bodies, colours and cap paths stand either way; a step-time ratio counts only where the scene's median step
+agreed within 1% between the two runs (marked ✓ below).
+
+**Method.** Each scene runs its first 600 steps at its page's settings. The playground scenes go through `createGpuSim3D`
+with the parameters `src/app3d/main.ts` sets; the example pages run a World built by their scene module at the start
+count and URL defaults. Before each step the script notes the cap and the Jones-Plassmann rounds. It times the step from
+submit to queue done, then reads the counter buffer raw (no side effect on the solver):
+- bodies pending after the rounds (`C_CLASHES`);
+- colours counted (`C_NUM_COLORS`);
+- the clashing-colour mask (`C_CLASHING_COLORS`), i.e. the colours dispatched serially.
+
+On a pending step it also counts the bodies and particles in the cap's last colour. "At the cap" means the mask holds
+colour cap − 1 and the colours counted reach the cap: a body found no free colour under the cap. Other pending bodies
+are the rounds': their colouring was unfinished when the rounds ran out. A step counted at the cap may also hold some of
+the rounds' pending bodies. The median is over steps 11-600, since steps 1-10 include pipeline compilation. Steps 1-10
+are listed but not compared.
+
+**Readback cadence (assumed from the code).** The playground (`GpuSim3D`) reads the counters back every 10 steps and
+adapts on them. It steps up to 4 times a 60 Hz frame (once when a step costs over half its dt). The World pages step
+once a frame and adapt every 10 steps (`ADAPT_EVERY`, `src/lib/world.ts`). Here the GPU is awaited after every step, so
+a readback lands before the next step. On the page it can land up to 3 steps later, and a run of at-cap steps can last
+that much longer there.
+
+**Interactions driven:**
+- Pour again / Restack before step 301 (compounds, terrain, kinematic meshes);
+- Drop again (ragdoll pile);
+- three heavy balls at steps 301, 341 and 381 (showcase scale, aimed at the pile's centre from 30 m out and 20 m up;
+  the page aims from the camera);
+- Pull out supports (showcase mass ratio, the tower nearest the middle);
+- Pull at the page's default speed (tablecloth);
+- two thrown balls (flag pole);
+- the jelly pour's waves and the basic page's rain, as the pages make them.
+
+**Results** (run 1; run 2 repeated every count on every step listed, with the same totals):
+
+| Scene | Steps pending (at the cap) | After step 10 (at the cap) | Most pending | Median step, run 1 / 2 | Pending steps after step 10 vs median |
+|---|---|---|---|---|---|
+| Brick Ring (28k) | 2 (1) | 1 (0) | 12, step 10 | 3.22 / 3.19 ms ✓ | step 231, 1 body: 7.2× (7.3×) |
+| Brick Ring (110k) | 38 (7) | 38 (7) | 41, step 20 | 9.46 / 9.44 ms ✓ | at the cap, steps 14-20 (1-41 bodies): median 20×, up to 32×; the rounds', steps 263 on (2-11 bodies): up to 44× |
+| Brick Walls (27k) | 6 (0) | 6 (0) | 3, step 198 | 1.73 / 1.71 ms | the rounds', 1-3 bodies: about 9× (does not count) |
+| Ragdolls on Cloth (24k) | 7 (0) | 7 (0) | 3, step 105 | 6.01 / 5.99 ms ✓ | the rounds', steps 101-110, 1-3 bodies: about 12× |
+| Wall Smash (2k) | 1 (1) | 0 | 176, step 1 | 4.61 / 4.69 ms | - |
+| Jointed Drop (34k) | 2 (1) | 1 (0) | 37, step 1 | 9.01 / 9.57 ms | step 101, 1 body: 6.2× (does not count) |
+| Custom (kind 0, 23k slots) | 2 (2) | 1 (1) | 34, step 14 | 3.10 / 3.24 ms | at the cap, step 14: 25× (does not count) |
+| showcase-mass-ratio | 10 (10) | 0 | 799, step 2 | 10.55 / 10.49 ms ✓ | - (steps 2-10: 113-143 ms, about 13×, both runs) |
+| cape-crowd | 10 (10) | 0 | 113, step 1 | 4.62 / 4.61 ms ✓ | - (steps 2-10 at the median: the serial colour holds 165 particles) |
+| flag-pole | 10 (10) | 0 | 58, step 1 | 4.66 / 6.81 ms | - |
+| particle-sheet | 10 (10) | 0 | 24, step 1 | 4.04 / 4.81 ms | - |
+| dense landing (reference, not shipped) | 2 (2) | 2 (2) | 85, step 70 | 3.86 / 4.10 ms | steps 69-70 at the cap: 18.2 and 22.5 ms (18.1, 22.3 in run 2), 4.7× and 5.8× (does not count) |
+
+These scenes had no pending body in 600 steps:
+- the playground's reference scenes: Empty, Ground, Dynamic Friction, Static Friction, Pyramid, Rope, Heavy Rope,
+  Spring, Spring Ratio, Stack, Stack Ratio, Soft Body, Bridge, Breakable, Heavy Pendulum and Plastic Beam;
+- the playground's Flag in the Wind, Breakable Wall, Chain Mail, Box Pile 4k and 32k, Box Columns 100k, Starry Night
+  and Mona Lisa Tower;
+- the pages basic, compounds 2,000, terrain 4,000, kinematic meshes 2,000, showcase scale 20,000, ragdoll pile,
+  ragdoll cloth, cloth pile, jelly pour, garment crowd, flag field and tablecloth.
+
+No interaction left a body pending: in the 120 steps after each one, every count was 0.
+
+The cloth and jelly pages' cap jumps (to 16-22, rounds 32, at step 2 and after each jelly wave) are not clashes.
+`appendBends` and `appendTets` raise the cap to the constraint graph's degree + 4 and the rounds to 32 as constraints
+are added (`src/avbd3d/gpu/solver.ts:3497-3508`, `:3299-3311`).
+
+Two kinds of steps, from the lists:
+- **At the cap, in the first readback interval.** The start cap is max(8, joint degree + 4), and it grows only at a
+  readback. Wall Smash and Jointed Drop are at the cap at step 1 only, Brick Ring 28k at step 10.
+  Mass-ratio, cape crowd, flag pole and particle sheet stay there on every step 1-10, until the first readback. Brick Ring 110k and Custom grow once at step 10 and are at the cap
+  again by step 14, until the next readback at step 20.
+- **The rounds' pending bodies, in settled scenes.** These come after the rounds have shrunk to 4 (step 101 or later),
+  with 3-5 spare colours: 1-11 bodies, the cap not reached.
+
+**What happens to a pending body within a step (code reading, no run).** A pending body is neither skipped nor
+deferred. It is solved in its colour's turn, but its whole colour is solved serially:
+1. `round` (`src/core/wgsl-topology.ts:269-283`): a body with no free colour under the cap takes the cap's last colour
+   and stays pending (`:281`). A body the rounds did not reach keeps its colour from last step and its PENDING mark
+   (`colorMark`, `:264`).
+2. The count pass adds every pending body to `C_CLASHES` and keeps its colour (`:318`, `:322`). The scatter sets that
+   colour's bit in `C_CLASHING_COLORS` (`:367`).
+3. The arguments pass launches a clashing colour as one workgroup instead of its bucket's count
+   (`src/avbd3d/gpu/solver.ts:1932`, `select(n, 64u, clashing)`).
+4. `primal` (`src/avbd3d/gpu/wgsl-solve.ts:967`) sends a clashing colour to `primalChunks` (`:979`). That loops over all
+   ceil(bodies × lanes / 64) chunks of the colour, one after another, with a `storageBarrier` after each (`:985-989`),
+   and `primalColor` adds one more per chunk (`:1013`, the `serial` barrier). The direct primal does the same in
+   workgroup 0 only (`DIRECT_PRIMAL_WGSL`, `:1360`), and the particle colours check the same mask
+   (`src/avbd3d/gpu/wgsl-particles.ts:194-212`).
+5. `lanesFor` (`src/avbd3d/gpu/layout.ts:787`) with the default `primalLanes` (`solver.ts:1393`) gives a colour under
+   4,096 bodies 8 lanes, so 8 bodies a chunk; 2 lanes from 32,768 bodies; never 1.
+
+So a step's extra cost scales with the bodies in its clashing colours, not with the number of pending bodies. The
+cost is about (bodies in clashing colours × lanes / 64) chunks in sequence per iteration, where a normal colour runs
+those chunks as parallel workgroups. The lists show it:
+- one pending body cost Brick Ring 28k 20 ms (step 231, one serial colour; its 28,000 bodies over 11 colours
+  average about 2,500 a colour, not measured);
+- 48 pending cape-crowd particles cost nothing measurable (one serial colour of 165 particles);
+- the dense landing's step 70 had all 6 of its colours serial. Its 3,328 bodies make about 420 chunks per iteration
+  and 4,200 in sequence over 10 iterations: about 4.4 µs each for the 18 ms over the median. This is arithmetic from
+  the code; the buckets were not measured except the cap's last colour.
+
+So the dense landing's 17-18 ms is one mechanism: the serial chunk loop of `primalChunks` over whole colours. Its 4 and
+6 serial colours on steps 69 and 70 were not only the cap's last one, so the rounds' leftovers add to the at-cap clash
+there.
+
+**Reading, not a proposal.** "Grow faster" acts only on the at-cap kind, and only from the next readback. In these
+scenes that kind is mostly in steps 1-20. It does not touch the rounds' pending bodies, which stall five of the scenes
+above after step 100: Brick Ring 110k at up to 44×, Ragdolls on Cloth at about 12×. A cheaper fallback, one that does
+not serialise a whole colour for one body, would act on both kinds. No rule or fix is proposed in this slice.
+
+**Predictions** (script header):
+- P1 held: no reference scene had a pending body.
+- **P2 missed:** 5 playground GPU scenes were at the cap, not 0-3, and 2 of them after step 10.
+- P3 held for the pours. The cloth/particle pages were at the cap in steps 1-10 only, as allowed.
+- P4 held: no interaction caused one.
+- **P5 missed:** the steps at the cap after step 10 cost 20-32×, not 2-10× (Brick Ring 110k ✓; Custom 25× does not count).
+- P6 held for the steps (69-70) and their ratio (4.7-5.8×, which does not count by the A/A rule), but **missed** "several
+  hundred" bodies in the last colour: it held 52 and 96.
+- Not predicted: the rounds' pending steps after step 10 in five scenes, and mass-ratio at the cap in steps 1-10 (438-799
+  bodies).
+- Run 2: P7 held, and went further than predicted: every listed step repeated, the later rounds' steps too, with the same
+  counts. P8 held: 5 of the 12 medians agreed within 1%, and the repeated steps' ratios within 7%.
+
+**Not built** (and why):
+- the 2D playground and 2D gallery scenes: a different solver and rule (`src/avbd2d/gpu/solver.ts:508-512`);
+- the SDF pages (`sdf-gear`, `sdf-hollow`, `sdf-from-mesh`, `sdf.html`, `sdf-gears.html`, `sdf-released.html`): their
+  scenes are built inline in renderer pages, with no headless builder to call;
+- `interlocking-rapier` / `interlocking-avbd`: a comparison against Rapier;
+- `paper-cases`: CPU reference cases;
+- `pose-playback`: no simulation;
+- `body-lifecycle` and `body-pool`: API examples of a few bodies;
+- `startup-profile`, the bench and results pages, and the compare pages: measurements, not scenes;
+- the playground's Custom in kinds other than 0, and showcase-scale's `?sleep` mode (off by default).
+
 ## 2026-12-05 — Why the pour's tables creep: it is the terrain, not the neighbours; 94% of the tables lie tipped, and a tipped table moving more than 10 µm a step never gets the stick bit, so its anchors are taken afresh each step; where a round part's anchors are dropped (STE-3767, measurement only, no solver change)
 
 Source: `main` at `9cb646e`; `src/` and `tests/` unchanged.
