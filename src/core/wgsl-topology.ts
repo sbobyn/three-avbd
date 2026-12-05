@@ -65,9 +65,8 @@ fn particleBucket(c: u32) -> vec2u {
  * rotatingCompaction (3D solvers, opt-in, STE-3748; needs Params.step): compaction's test of whether a body beats all
  * its neighbours uses a priority re-hashed with the step number, so every body passes it now and then and drops to its
  * lowest free colour. With the fixed priority the same few bodies pass it while the contacts stay put, and a resting
- * scene keeps the colours it had while it moved. A body next to one still pending or uncoloured when the last
- * step's colouring ended does not compact. The Jones-Plassmann order and the pending test keep the fixed priority.
- * Off, the output is unchanged.
+ * scene keeps the colours it had while it moved. The Jones-Plassmann order and the pending test keep the fixed
+ * priority. Off, the output is unchanged.
  */
 export const makeTopologyWGSL = (prelude: string, accessors: string, colorStats = '', clashingColors?: number, particleHistogram = false, uncolouredApart = false, keepColours = false, rotatingCompaction = false): string => /* wgsl */ `
 ${prelude}
@@ -196,13 +195,6 @@ fn compactionBeats(i: u32, j: u32) -> bool {
   let pj = hash32(j ^ seed);
   return pi > pj || (pi == pj && i > j);
 }
-
-// A neighbour still pending or uncoloured when the last step's colouring ended: no compaction next to it
-// (rotatingCompaction), which leaves its colours to the Jones-Plassmann rounds
-fn unsettled(j: u32) -> bool {
-  let s = state(0u, j);
-  return (s & PENDING) != 0u || (s & 0xffu) == NO_COLOR;
-}
 ` : ''}
 fn neighbour(b: u32, e: u32) -> i32 {
   let ends = endpoints(atomicLoad(&adj[params.adjListOffset + e]));
@@ -249,7 +241,7 @@ ${keepColours ? `  if (col >= params.colorCap) { col = NO_COLOR; }
     var isMax = true;
     for (var e = atomicLoad(&adj[b]); e < atomicLoad(&adj[b + 1u]) && isMax; e++) {
       let j = neighbour(b, e);
-      ${rotatingCompaction ? 'if (j >= 0 && (!compactionBeats(b, u32(j)) || unsettled(u32(j)))) { isMax = false; }' : 'if (j >= 0 && !beats(b, u32(j))) { isMax = false; }'}
+      if (j >= 0 && !${rotatingCompaction ? 'compactionBeats' : 'beats'}(b, u32(j))) { isMax = false; }
     }
     if (isMax) { col = min(col, smallestFree(b, 0u, false)); }
   }
