@@ -57,6 +57,16 @@
 //   classes: h0 0.006 m, within the margin, no terrain contact on that part within 0.438 m, so the selection or
 //   truncation variant of candidate 3. The same in default and option.)
 //
+// STE-3762, 2208's corner inside the margin (2026-12-05), stated before the run:
+//   margin   the pour's L-block on flat ground (a box floor; a heightfield, the default solid mode; 'columns'), its
+//            bar tilted about z so its near bottom corners are 5 mm in the ground and its far ones at h = −2 (a
+//            control), +2, +6, +9 and +12 mm; one World step; the step's ground contacts on the bar near each far
+//            corner (anchor within 0.05 m, body frame) and their C0. Expected from the code: no contact at any h > 0 in
+//            any ground mode (box-box clipping and the triangle's face and vertex paths keep a point only when it is at
+//            most 1e-5 m above the reference plane, PLANE_EPSILON / POLY_PLANE_EPSILON; contactMargin enters C0 only;
+//            'columns' adds only vertices behind the plane); the −2 mm control and the near corners get a contact,
+//            C0 about margin − depth (+0.008 and +0.005).
+//   node --experimental-transform-types --no-warnings scripts/spin-probe.ts margin
 //   node --experimental-transform-types --no-warnings scripts/spin-probe.ts trace 10000 10002 on 2208 43
 //   node --experimental-transform-types --no-warnings scripts/spin-probe.ts trace 2000 2002 off 1550 56 40
 //   node --experimental-transform-types --no-warnings scripts/spin-probe.ts count 10000,10002
@@ -365,6 +375,40 @@ if (part === 'twin') {
     await t.world.restore(snapshot);
     await stepAt(t, arms ? 'restored into a World with stepStartArms' : 'restored into a default World (control)');
     t.world.destroy();
+  }
+}
+
+if (part === 'margin') {
+  // The pour's L-block tilted about z on flat ground: its bar's near bottom corners 5 mm in the ground, its far ones
+  // held at +h; one World step from that pose; the step's ground contacts on the bar (part 0) near each far corner
+  for (const ground of ['box', 'heightfield', 'columns'] as const) for (const h of [-0.002, 0.002, 0.006, 0.009, 0.012]) {
+    const world = await World.create({ device: gpu, maxBodies: 4, ...(ground === 'columns' ? { solidHeightfields: 'columns' as const } : {}) });
+    try {
+      const n = 33;
+      const floor = ground === 'box'
+        ? world.addBox({ size: [10, 1, 10], position: [0, -0.5, 0], fixed: true, friction: PILE.friction })!
+        : world.addHeightfield({ heights: new Float32Array(n * n), rows: n, columns: n, size: [10, 10], friction: PILE.friction })!;
+      const th = Math.asin((h + 0.005) / 0.6);
+      const y0 = -0.005 + 0.3 * Math.sin(th) + 0.1 * Math.cos(th);
+      const body = world.addCompound({ parts: [...KINDS.lBlock], position: [0, y0, 0], rotation: [0, 0, Math.sin(th / 2), Math.cos(th / 2)], ...PILE })!;
+      const p0 = [...body.position], q0 = [...body.rotation];
+      const bar = taggedPoints(body, p0, q0).filter((t) => t.part === 0).sort((a, b) => a.world[1] - b.world[1]);
+      // The bar's bottom face: its four lowest corners; the far ones the higher two
+      const far = bar.slice(2, 4), near = bar.slice(0, 2);
+      world.step();
+      const b = await world.solver.readBodies();
+      await world.read();
+      const cs = (await contactsOf(world, body.index, b)).filter((c) => c.other === floor.index);
+      const mine: { local: number[]; c0: number }[] = [];
+      for (const c of cs) c.key.forEach((key, k) => { if (((key >>> 22) & 0xf) === 0) mine.push({ local: c.local[k], c0: c.c0[k] }); });
+      const readout = (t: { local: number[]; world: number[] }) => {
+        const d = mine.map((m) => ({ d: len(m.local.map((x, a) => x - t.local[a])), c0: m.c0 })).sort((x, y) => x.d - y.d)[0];
+        return `y ${f(t.world[1], 4)}: ${d && d.d <= 0.05 ? `contact at ${f(d.d, 3)} m, C0 ${f(d.c0, 4)}` : `no contact within 0.05 m${d ? ` (nearest ${f(d.d, 3)} m)` : ''}`}`;
+      };
+      console.log(`${ground.padEnd(11)} far corners at +${f(h * 1e3, 0)} mm: ${far.map(readout).join('; ')} | near corners: ${near.map(readout).join('; ')} | bar contacts ${mine.length}`);
+    } finally {
+      world.destroy();
+    }
   }
 }
 
