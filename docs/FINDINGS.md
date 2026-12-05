@@ -41,14 +41,32 @@ colours kept; O is #278's behaviour. Both orders, with 0 other GPU test processe
 - **The remaining 1.3 is not colouring.** Steps 4-6 cost the same with colours kept or not. Steps 11-20 are cheaper,
   presumably because the woken pile has come to rest; I did not measure what changed.
 - **Settled steps were 5-10% slower with colours kept** (2.75-3.02 against 2.38-2.77 ms). F's piles fell asleep later
-  (step 3,390 against 2,460), so this is a different trajectory at the same cap, not a measured cost of keeping colours.
+  (step 3,390 against 2,460), so that comparison is a different trajectory at the same cap, not a measured cost.
+- **Like for like, keeping colours costs about 9% a settled step.** Measured with `_lfl.ts` (scratch, not committed):
+  one pile settles asleep under F and is saved (`World.save`). Each of 10 rounds restores it into an F World and an O
+  World. O's colour words are set to none, which is what #278 leaves a sleeping body. Both are woken, and their steps
+  alternate, each timed to completion. The ratio is F ÷ O, the median over rounds of each round's step-median ratio:
+
+  | run | GPU | wake step | steps 2-3 | steps 4-6 | steps 11-20 | steps 21-30 |
+  |---|---|---|---|---|---|---|
+  | 1 | under load | 0.30 | 0.98 | 1.09 | 1.09 (0.80-1.31) | 1.09 |
+  | 2 | quiet | 0.27 | 0.94 | 1.09 | 1.10 (1.08-1.12) | 1.11 |
+  | 3 | quiet | 0.28 | 0.93 | 1.07 | 1.09 (1.06-1.13) | 1.10 |
+  | 4 | under load | 0.27 | 0.96 | 1.08 | 1.09 (1.02-1.11) | 1.10 |
+
+  The cause is the colouring. After 30 steps, F uses 7 colours and O uses 5, in every round, with no clashes and 4
+  Jones-Plassmann rounds in both. F keeps the colouring the pile fell asleep with, because `colorMark` recolours only
+  on a clash. O colours the woken pile from none and finds fewer colours. Each colour below the cap costs a dispatch
+  per iteration. The cap was 12 in both, except O's in two rounds (8).
+  So the wake step saves about 10 ms once, and each later step costs about 0.2 ms (2.5 against 2.3 ms) until the
+  colouring changes. I did not measure how long that lasts, or whether a World that never slept has the same 7.
 - **Cap and bit for bit: met.** Both STE-3738 tests pass.
 - **New test**: "a sleeping body keeps its colour, and one kept at or above a cap lowered since counts as none on
   waking". It forces the cap to 2 below the kept colours. It fails without the cap check: a woken body keeps colour 2.
 
 **Composition cases** (`tests/sleeping-gpu-host.test.ts`): they need a second named rewrite, `KEEP_COLOURS`, of two
-more exact hunks in the no-sleep topology module. That is on the branch as its own commit, pending the lead's
-authorisation.
+more exact hunks in the no-sleep topology module. The lead authorised it, and a dated comment records that the
+three cases applied `UNCOLOURED_APART` alone before.
 
 Limits: one machine, one seeded pile. Steps 11-20 stand in for "settled".
 
