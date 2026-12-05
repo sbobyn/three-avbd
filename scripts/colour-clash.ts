@@ -75,6 +75,24 @@
 // step 330 and the contacts under -0.05 m then are reported too (the pour's deepest contact stayed under -0.05 m from
 // the landing to the end in every rule, so the run's least says little on its own).
 //
+// Second run (2026-12-05, load averages 14-51: another session's work, not a quiet slot; GPU jobs 0): pour (its counts
+// the first run's, line for line), hub's count pass, cloth and sleep. The shipped rule clashed at the pour's landing
+// (72 and 85 bodies at the cap, steps 69-70; in the time pass, where readbacks land once a batch, until the step-90
+// readback) and that batch ran 17 ms a step in every World against 2.2 after it; tight's clashing batches ran 12-14
+// times shipped's. Added after it, to separate the clash's cost from the landing's, and to price the cap that sleep
+// keeps high:
+//   roomy     growth max(used + 12, cap + 4), shrink to used + 10 (the shipped tests): room for the landing, so no
+//             clash at the cap; pour only, both passes.
+//   sleepCost three box pours (seed 39) with sleep on, stepped 900 steps (all 4,096 asleep by step 600 in the second
+//             run, the cap 11 and `used` 0); then one World's cap set from here to used + 3 (what a shrink would
+//             leave; the shipped rule neither grows it, with 3 spare, nor shrinks it, with bodies asleep), and the three
+//             timed interleaved, 5 rounds of 30 steps (the third an A/A).
+// Predictions, before their run: roomy counts no clash at the cap on the pour, and some of the rounds' (colours
+// below the cap) on the landing's first steps; its batch over steps 61-90 0.2-0.3 of shipped's (shipped's 17 ms a step
+// being mostly its clashing steps), its later batches 1.05-1.15 of shipped's (about 7 more colours, 0.08 ms each on
+// a 2.2 ms step). sleepCost: the World at cap 3 0.5-0.8 of the World at 11 (8 fewer colour dispatches an iteration on
+// a step with nothing awake), the A/A within 1%.
+//
 //   node --experimental-transform-types --no-warnings scripts/colour-clash.ts [parts]
 // `parts`: a comma list of pour, hub, cloth (each a count and a time pass), pourCount, pourTime (and so on), sleep
 // (default all).
@@ -214,6 +232,7 @@ const RULES: Record<string, Rule | null> = {
   copy: { grow: (used, cap) => Math.max(used + COLOR_SPARE + 2, cap + 4), votes: 3 },
   g2: { grow: (used, cap) => Math.max(used + COLOR_SPARE, cap + 2), votes: 3 },
   tight: { grow: (used, cap) => Math.max(used + 1, cap + 1), votes: 3, spare: 1 },
+  roomy: { grow: (used, cap) => Math.max(used + 12, cap + 4), votes: 3, spare: 10 },
 };
 
 type Inner = {
@@ -332,7 +351,7 @@ async function control(label: string, a: World, b: World, wa: Watch, wb: Watch):
 
 // --- Count pass --------------------------------------------------------------------------------
 
-const COUNT_ORDER = ['shipped', 'copy', 'g2', 'tight'];
+let COUNT_ORDER = ['shipped', 'copy', 'g2', 'tight'];
 async function count(label: string, make: () => Promise<Scene>): Promise<void> {
   const scenes: Scene[] = [];
   for (let k = 0; k < COUNT_ORDER.length; k++) scenes.push(await make());
@@ -380,7 +399,7 @@ async function count(label: string, make: () => Promise<Scene>): Promise<void> {
 
 // --- Time pass ---------------------------------------------------------------------------------
 
-const TIME_ORDER = ['shipped', 'copy', 'g2', 'tight', 'A/A'];
+let TIME_ORDER = ['shipped', 'copy', 'g2', 'tight', 'A/A'];
 async function batches(worlds: World[]): Promise<{ ms: number[][]; from: number[] }> {
   const ms: number[][] = worlds.map(() => []);
   const from: number[] = [];
@@ -466,6 +485,32 @@ console.log(`colour cap clash scenes, M4 Max (${load()}, other GPU jobs ${gpuJob
 for (const [name, make] of [['pour', pour], ['hub', hub], ['cloth', cloth]] as const) {
   if (has(name, 'Count')) await count(name, make);
   if (has(name, 'Time')) await time(name, make);
+}
+if (parts.includes('roomy')) {
+  COUNT_ORDER = ['shipped', 'copy', 'roomy'];
+  TIME_ORDER = ['shipped', 'copy', 'roomy', 'A/A'];
+  await count('pour, roomy', pour);
+  await time('pour, roomy', pour);
+}
+if (parts.includes('sleepCost')) {
+  const worlds = [await boxes(39, true), await boxes(39, true), await boxes(39, true)];
+  const watches = worlds.map((w) => watch(w, null));
+  await advance(worlds, 900);
+  const s = worlds[1].solver as unknown as Inner;
+  const last = watches[1].reads[watches[1].reads.length - 1];
+  const caps = worlds.map((w) => (w.solver as unknown as Inner).colorCap);
+  s.colorCap = last.used + COLOR_SPARE;
+  const { ms } = await batches(worlds);
+  await advance(worlds, 0);
+  const held: string[] = [];
+  for (const [k, w] of worlds.entries()) await assertFewHeld(w, { label: `sleepCost ${k}` }).catch((e: Error) => held.push(e.message));
+  const after = worlds.map((w) => (w.solver as unknown as Inner).colorCap);
+  for (const w of worlds) w.destroy();
+  if (held.length) throw new Error(held.join('; '));
+  const m = ms.map(median);
+  console.log(`\n### sleepCost: box pour 4,096, seed 39, sleep on, 900 steps then 5 rounds of 30 (${load()}, other GPU jobs ${gpuJobs()})`);
+  console.log(`last readback before: used ${last.used}, asleep ${last.sleeping}; caps ${caps.join(', ')} → World 1 set to ${last.used + COLOR_SPARE}; caps after the batches ${after.join(', ')}`);
+  console.log(`median ms a step: ${m.map(f3).join(', ')}; World 1 ÷ World 0 ${f3(m[1] / m[0])} (batches ${ms[1].map((x, r) => f3(x / ms[0][r])).join(' ')}); A/A ${f3(m[2] / m[0])}${Math.abs(m[2] / m[0] - 1) > 0.01 ? ' — A/A off by more than 1%: does not count' : ''}`);
 }
 if (parts.includes('sleep')) {
   await sleepRun('compounds 2,000, seed 2002', (sleep) => compounds(2002, sleep), 1800);
