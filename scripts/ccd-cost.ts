@@ -22,6 +22,7 @@
 // storage grows (STE-3746, 2026-12-04: before, the lead-in never waited, and 543 of the pile's first 600 steps were
 // held, its "settled" rows timing a pile frozen mid-fall; docs/FINDINGS.md "Step loops that never let a readback
 // land"). Each row ends with the World's held steps (lead-in / timed); more than 1% of its steps held fails the run.
+// Stepping, rest and the held check are scripts/held-guard.ts' (advance, atRest, assertFewHeld).
 //
 // Wall time on a shared GPU: run alone (pgrep -fl "bench3d|bench2d|tests-gpu" first).
 //
@@ -34,6 +35,7 @@ import { type Body, type Quat, type Vec3, World } from '../src/lib/index.ts';
 import { device, skip } from '../tests-gpu/device.ts';
 import { addHullAt, hullOf, hullPoints } from '../tests-gpu/poly-oracle.ts';
 import { gridMesh, random, roomMesh } from '../tests/helpers/meshes.ts';
+import { advance, assertFewHeld, atRest, type Moving } from './held-guard.ts';
 
 if (skip || !device) {
   console.log(`skipped: ${skip}`);
@@ -130,52 +132,17 @@ const HELD_SHARE = 0.01;
 /** At rest: at most a stated share of the dynamic bodies (settle's `share`; none by default) at or over REST (m/s). */
 const REST = 0.05;
 
-/**
- * Step the Worlds in lockstep `n` times, waiting for the GPU every 10 steps: the World's counters readback (every 10
- * steps) then lands, so contact storage grows and no step stays held waiting for it.
- */
-async function advance(worlds: [string, World][], n: number): Promise<void> {
-  for (let i = 1; i <= n; i++) {
-    for (const [, w] of worlds) w.step();
-    if (i % 10 === 0) await gpu.queue.onSubmittedWorkDone();
-  }
-  await gpu.queue.onSubmittedWorkDone();
-}
-
-/** Dynamic bodies at or over REST, and the fastest one's speed. */
-async function moving(w: World): Promise<{ count: number; bodies: number; fastest: number }> {
-  const b = await w.solver.readBodies();
-  let count = 0, bodies = 0, fastest = 0;
-  for (let i = 0; i < b.length / 40; i++) {
-    if (!(b[40 * i + 19] > 0)) continue;
-    const v = Math.hypot(b[40 * i + 32], b[40 * i + 33], b[40 * i + 34]);
-    bodies++;
-    if (v >= REST) count++;
-    fastest = Math.max(fastest, v);
-  }
-  return { count, bodies, fastest };
-}
+const worldsOf = (worlds: [string, World][]) => worlds.map(([, w]) => w);
+const moving = (m: Moving[]) => m.map((x) => `${x.count} of ${x.bodies} at or over ${REST} m/s, fastest ${x.fastest.toFixed(3)}`).join('; ');
 
 /**
  * Step until every World has reached step `least` and is at rest (checked every 300 steps, at most to step 6,000): at
  * most `share` of its dynamic bodies at or over REST.
  */
 async function settle(worlds: [string, World][], least: number, share = 0): Promise<void> {
-  let at = (await worlds[0][1].readContactStorage()).step;
-  if (at < least) await advance(worlds, least - at);
-  at = Math.max(at, least);
-  for (;;) {
-    const m = await Promise.all(worlds.map(([, w]) => moving(w)));
-    const say = m.map((x) => `${x.count} of ${x.bodies} at or over ${REST} m/s, fastest ${x.fastest.toFixed(3)}`).join('; ');
-    if (process.env.CCD_COST_VERBOSE) console.log(`(step ${at}: ${say})`);
-    if (m.every((x) => x.count <= share * x.bodies)) {
-      console.log(`(${worlds.map(([name]) => name).join(' and ')}: at rest by step ${at}: ${say})`);
-      return;
-    }
-    if (at >= 6000) throw new Error(`${worlds[0][0]}: not at rest by step ${at} (${say})`);
-    await advance(worlds, 300);
-    at += 300;
-  }
+  const verbose = process.env.CCD_COST_VERBOSE ? (at: number, m: Moving[]) => console.log(`(step ${at}: ${moving(m)})`) : undefined;
+  const rest = await atRest(worldsOf(worlds), { speed: REST, share, least, label: worlds[0][0], onCheck: verbose });
+  console.log(`(${worlds.map(([name]) => name).join(' and ')}: at rest by step ${rest.step}: ${moving(rest.moving)})`);
 }
 
 /**
@@ -183,7 +150,7 @@ async function settle(worlds: [string, World][], least: number, share = 0): Prom
  * counters, and its held steps (lead / timed). Fails when a World held more than HELD_SHARE of its steps.
  */
 async function time(worlds: [string, World][], lead: number, batches = 3): Promise<void> {
-  await advance(worlds, lead);
+  await advance(worldsOf(worlds), lead);
   const before = await Promise.all(worlds.map(([, w]) => w.readContactStorage()));
   const samples: Record<string, number[]> = Object.fromEntries(worlds.map(([name]) => [name, []]));
   for (let r = 0; r < rounds; r++) {
@@ -198,16 +165,17 @@ async function time(worlds: [string, World][], lead: number, batches = 3): Promi
     }
   }
   const base = median(samples[worlds[0][0]]);
-  const failed: string[] = [];
   for (const [k, [name, w]] of worlds.entries()) {
     const v = samples[name];
     const c = await w.solver.readCounters();
     const after = await w.readContactStorage();
     const held = after.heldSteps ?? 0, timed = held - (before[k].heldSteps ?? 0);
     console.log(`| ${name} | ${median(v).toFixed(3)} | ${Math.min(...v).toFixed(3)}-${Math.max(...v).toFixed(3)} | ${(median(v) / base).toFixed(3)} | ${c.manifolds} | ${c.contacts} | ${c.ccdReachCapped ?? '-'} | ${held - timed}/${timed} |`);
-    if (held > HELD_SHARE * after.step) failed.push(`${name}: ${held} of ${after.step} steps held`);
   }
-  if (failed.length) throw new Error(`more than ${100 * HELD_SHARE}% of steps held (the timings include them): ${failed.join('; ')}`);
+  // Every row printed first, then every World checked: the timings include any held steps
+  const failed: string[] = [];
+  for (const [name, w] of worlds) await assertFewHeld(w, { share: HELD_SHARE, label: name }).catch((e: Error) => failed.push(e.message));
+  if (failed.length) throw new Error(failed.join('; '));
 }
 
 console.log(`minSpeed ${minSpeed} m/s, ${rounds} rounds of 3 batches of ${per} steps per World\n`);
