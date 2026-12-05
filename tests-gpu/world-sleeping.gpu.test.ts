@@ -219,6 +219,52 @@ gpuTest('World sleep: woken after 1 or 40 asleep steps, the stack resumes the sa
   assert.deepEqual(a.poses, b.poses, 'woken after 1 or 40 asleep steps: the same trajectory');
 });
 
+/** A pile of n × n × layers flat boxes on a ground box (y up), seeded. */
+async function pileWorld(device: GPUDevice, n = 4, layers = 4): Promise<{ world: World; boxes: Body[] }> {
+  const world = await World.create({ device, maxBodies: n * n * layers + 2, sleep: true });
+  world.addBox({ size: [40, 1, 40], position: [0, -0.5, 0], fixed: true });
+  let state = 1;
+  const rnd = (): number => ((state = (state * 1664525 + 1013904223) >>> 0) / 2 ** 32) * 2 - 1;
+  const boxes: Body[] = [];
+  for (let k = 0; k < layers; k++) for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+    const a = 0.3 * rnd();
+    boxes.push(world.addBox({ size: [0.8 + 0.2 * rnd(), 0.6, 0.8 + 0.2 * rnd()], position: [i * 0.9 + 0.1 * rnd(), 0.5 + k * 0.7, j * 0.9 + 0.1 * rnd()], rotation: [0, Math.sin(a / 2), 0, Math.cos(a / 2)] })!);
+  }
+  return { world, boxes };
+}
+
+// STE-3738 (open; this records today's behaviour, which a fix changes): the colour cap adapts to counters
+// readbacks, and a readback taken while the pile sleeps whole finds no body coloured, so three of them shrink the
+// cap to its spare (3). A wake then colours the pile under that cap until the next readback (10 steps) raises it:
+// on the 10,000-box pile 22 ms a step against 3 ms after (docs/FINDINGS.md 2026-12-04). Whether those readbacks
+// land depends on whether the host yields while the pile sleeps, so the trajectory after the wake does too.
+gpuTest('World sleep (STE-3738, open): readbacks landing while a pile sleeps shrink its colour cap, so its trajectory after a wake depends on whether the host yielded', async (device) => {
+  const run = async (yieldAsleep: boolean) => {
+    const { world, boxes } = await pileWorld(device);
+    const at = await settle(world);
+    const asleep = world.solver.colorCap;
+    for (let k = 0; k < 40; k++) {
+      world.step();
+      if (yieldAsleep) await world.readSleep();
+    }
+    const atWake = world.solver.colorCap;
+    boxes[boxes.length - 1].applyImpulse([0.5, 0, 0]);
+    steps(world, 30);
+    await world.read();
+    const out = { at, asleep, atWake, poses: boxes.map((b) => [...bits(b.position), ...bits(b.rotation)]) };
+    world.destroy();
+    return out;
+  };
+  const burst = await run(false);
+  const yielded = await run(true);
+  assert.deepEqual(await run(true), yielded, 'each run repeats to the bit');
+  assert.ok(burst.at > 0 && burst.at === yielded.at, `asleep whole at step ${burst.at} and ${yielded.at}`);
+  assert.ok(burst.asleep > 3 && burst.asleep === yielded.asleep, `cap ${burst.asleep} as the pile fell asleep`);
+  assert.equal(burst.atWake, burst.asleep, 'no readback landed while it slept: the cap it fell asleep with');
+  assert.equal(yielded.atWake, 3, 'readbacks landed while it slept: the cap shrank to its spare');
+  assert.notDeepEqual(yielded.poses, burst.poses, 'so the two trajectories after the wake differ');
+});
+
 // --- Static meshes -----------------------------------------------------------------------------
 
 /** Spheres resting on a triangulated floor (a static mesh), each alone, and a box column. */
