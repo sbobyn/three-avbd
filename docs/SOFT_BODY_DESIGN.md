@@ -296,7 +296,11 @@ Slice 3 shipped tet contact (#319) and the jelly pour page; `TetMesh` (#322) is 
    f32 does not cancel it near identity, and the clamp as **a principal-minor test first**: wγ ≥ 0 stamps wγ; else
    P + wγI's three leading principal minors, all above 0, stamp wγ; only where that fails is λ_min(P) found (the
    clamp engaged at 0.45–0.82% of stamps on the 25% stretch releases and 0 elsewhere). Off in the VBD comparison
-   mode, as distance and bending.
+   mode, as distance and bending. **Built on the GPU (2026-12-05, branch `ste-3658-tet-damping-gpu`)** as planned:
+   `TetOptions.damping` and `appendTets`' `damping`, the rows compiled only with a damped tet (λ_min by five Jacobi
+   sweeps where the minors fail); parity with the reference within 6.4e-8 m a step, the oscillator's added ratio
+   within 0.14% of backward Euler's (FINDINGS 2026-12-05). The jelly pour's `?damping=` (ms) is not yet seen in a
+   browser.
 3. **Attachments.** `attach` already takes any particle; to prove with bounds (a cube hung by its top layer, a cube
    ball-jointed to a dynamic box, a skinned layer on a bending two-bone group). Known gap: a particle attached to a
    `Body` by a ball joint does not collide with that body (its joint's no-collide entry), but a `'pin'` to a bone's

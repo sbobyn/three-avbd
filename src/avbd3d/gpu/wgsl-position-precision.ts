@@ -197,5 +197,13 @@ export function positionPrecisionParticlesWGSL(code: string, mode: PositionPreci
     "dampStep's displacement",
     -1,
   );
+  // Tet damping (./wgsl-tet.ts, when compiled in; STE-3658 roadmap item 2) likewise
+  s = rewrite(
+    s,
+    '  return bodies[t].pos.xyz - bodies[t].initialPos.xyz;\n',
+    '  return opaque3(bodies[t].pos.xyz - bodies[t].initialPos.xyz) + loMoved(t);\n',
+    "tetStep's displacement",
+    -1,
+  );
   return `${HELPERS_WGSL}\n${s}`;
 }
