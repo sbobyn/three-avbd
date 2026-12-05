@@ -4253,6 +4253,8 @@ ${particleArgs}    ` }),
     // (Checked, and its variants compiled, before anything of this step is written)
     // particleCcd: c0 = (gap + margin) / (1 − α) for an open contact (wgsl-particle-ccd.ts)
     if (this.particleCcd && !(this.params.alpha <= 0.999)) throw new RangeError(`particleCcd needs alpha at most 0.999 (the gap is stored over 1 - alpha), not ${this.params.alpha}`);
+    // deepContacts: its normal row divides by 1 − α (wgsl-deep-contacts.ts)
+    if (this.deepContacts && !(this.params.alpha <= 0.999)) throw new RangeError(`deepContacts needs alpha at most 0.999 (its normal row divides by 1 - alpha), not ${this.params.alpha}`);
     this.particleSpeculation = this.speculativeDistance();
     this.ccdSpeed = this.ccdThreshold();
     let liveWorldAnchors = false;

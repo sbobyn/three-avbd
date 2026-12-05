@@ -7,10 +7,15 @@
 //     fixed box at rest: the first step's correction is the reference's formula, 0.05 m at (1 - 0.99) and the 0.14 m
 //     past it at (1 - 0.9), 14.5 mm, within 0.05 mm, where the default corrects 1.9 mm; a box found 0.4 m in leaves no
 //     faster than the 1 m/s cap (plus 1e-3); one found 4 cm in (within `depth`) moves as without the option, within
-//     1e-6 m over 60 steps.
+//     1e-6 m over 60 steps;
+//   - (2026-12-04, after the row was rewritten without a branch) a setting that does not act steps bit for bit as the
+//     default: that 4 cm box (its lowest point each step), and the released chair pile (scene 6) over 360 frames with
+//     { alpha: 0.9, depth: 10, speed: 1000 } (every body float). With a branch over the row the pile's floats moved,
+//     753 of 1120, though no contact was changed (docs/FINDINGS.md 2026-12-04 "`deepContacts` as a default").
 // Why the default recovers 1% a step: docs/FINDINGS.md 2026-12-04 "A deep contact recovers 1% a step".
 
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { BODY_FLOATS } from '../src/avbd3d/gpu/layout.ts';
 import { GpuSolver3D } from '../src/avbd3d/gpu/solver.ts';
 import { Rigid } from '../src/avbd3d/ref/body.ts';
@@ -18,6 +23,8 @@ import { Solver } from '../src/avbd3d/ref/solver.ts';
 import { KINDS } from '../examples/compounds-scene.ts';
 import { transform, vec3 } from '../src/avbd3d/ref/math.ts';
 import { type Body, World } from '../src/lib/index.ts';
+import { measuredFrame } from '../src/sdf-released/metrics.ts';
+import { instantiateReleased, loadReleasedScene, type ReadAsset } from '../src/sdf-released/scenes.ts';
 import { gpuTest } from './device.ts';
 
 const DEEP = { alpha: 0.9, depth: 0.05, speed: 1 };
@@ -139,4 +146,28 @@ gpuTest('a body found 0.2 m deep is corrected by the formula on a heightfield, a
   const apart = Math.max(...shallowOn.low.map((y, k) => Math.abs(y - shallowOff.low[k])));
   console.log(`box 4 cm in: with and without the option apart by at most ${apart.toExponential(2)} m over 60 steps`);
   assert.ok(apart <= 1e-6, `shallow box ${apart} m apart`);
+  const moved = shallowOn.low.filter((y, k) => !Object.is(y, shallowOff.low[k])).length;
+  assert.equal(moved, 0, `shallow box: ${moved} of ${shallowOn.low.length} steps not bit for bit the default's`);
+});
+
+gpuTest('a setting that never acts steps the released chair pile bit for bit as the default', async (device) => {
+  const read: ReadAsset = async (path) => {
+    const b = await readFile(new URL(`../tests/fixtures/${path}`, import.meta.url));
+    return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer;
+  };
+  const run = async (deep: boolean) => {
+    const scene = await loadReleasedScene(6, read);
+    const { world, bodies } = await instantiateReleased(scene, { device, ...(deep ? { deepContacts: { alpha: 0.9, depth: 10, speed: 1000 } } : {}) });
+    try {
+      for (let frame = 1; frame <= 360; frame++) await measuredFrame(scene, world, bodies, frame, false);
+      return await world.solver.readBodies();
+    } finally {
+      world.destroy();
+      scene.dispose();
+    }
+  };
+  const [on, off] = [await run(true), await run(false)];
+  const differ = on.filter((x, i) => !Object.is(x, off[i])).length;
+  console.log(`released chair pile, 360 frames: ${differ} of ${on.length} body floats differ from the default`);
+  assert.equal(differ, 0);
 });
