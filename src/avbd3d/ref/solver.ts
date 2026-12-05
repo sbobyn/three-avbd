@@ -223,8 +223,8 @@ export class Solver implements SolverParams {
    * contact's stick bit only while its force is inside the cone and its tangential error |C_t| is under STICK_THRESH
    * (1e-5 m), and leaves the bit as it was at the cone. A body that moves more than 10 µm in a step is then never
    * stuck: its anchors are taken afresh each step, so friction resists only that step's motion and it creeps. true sets
-   * the bit after each dual from the force alone: λ_n pushing and |λ_t| at most STICK_FORCE_FRACTION (0.99) of μ|λ_n|;
-   * otherwise it clears it, at the cone included. The anchors are kept as the bit says, as without it; a round pair's
+   * the bit after each dual from the force alone: λ_n pushing and |λ_t| under STICK_FORCE_FRACTION (0.99) of μ|λ_n|;
+   * otherwise it clears it, at the cone included (and always for a frictionless contact). The anchors are kept as the bit says, as without it; a round pair's
    * (capsule) anchors are still never kept, so on its own this changes nothing for a capsule (see carryRoundSlip).
    * With it, releaseSlidingAnchors changes nothing: a contact this leaves stuck is under 0.99 of the cone, below its
    * 0.999. Manifold contacts (./manifold.ts) only; not in vbd mode (no λ there). No GPU counterpart. See docs/API.md

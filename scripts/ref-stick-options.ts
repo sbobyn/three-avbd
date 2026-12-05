@@ -24,6 +24,21 @@
 //           a larger |C0_t| than the default's, and the (1 − α)·C0 term draws the box back uphill toward where it
 //           landed. Readout per 600-step window: re-anchored contact-steps (key matched, anchors not the last step's),
 //           median |C0_t| at the step start, uphill move.
+// First run (2026-12-05), stickByForce then tested ≤ 0.99 μ|λ_n|, as #368's candidate A:
+//   slab  MISSED: the slab is still moving after its 300-step rest, nudge or none. Default: at rest from step 250
+//         (none), 254 (0.003 m/s), 258 (0.03), 1.14-1.18 mm moved, downhill. A: from step 140, 140, 157, 0.42-0.45 mm,
+//         uphill (−0.28 to −0.32). Not within 5 steps; the nudge changes little (first-step moves 34 / 307 µm).
+//         A+D equal to A.
+//   scenes  Static Friction: every box slides in both by step 600 (504-18,942 mm by default), so no held box to
+//         compare; sliding distances within 0.16% (held: within 1%). Dynamic Friction: MISSED, the frictionless box
+//         (μ 0) 158,471.6 mm against 159,216.2 (−0.47%, 955.9 mm); the others within 0.004%. Stack held (0.0000 mm).
+//         Pyramid MISSED: 16.07 / 22.02 mm from the default at 300 / 600. A+D equal to A, bit for bit, in all four
+//         (held). settle: did not run (the readout read the manifold before the box first touched; fixed).
+// Changed after the first run: a frictionless contact counted as held (|λ_t| = 0 ≤ 0.99 · 0 · |λ_n|), so its
+// anchors were kept, which the frictionless box should not feel; the test is now strictly under 0.99 μ|λ_n|, which
+// differs from ≤ only there and at exact equality. Expected of the second run (written before it ran): the
+// frictionless box equal to the default bit for bit... (MISSED or held, below); every other figure as in the first
+// run to the digits printed.
 
 import { Rigid } from '../src/avbd3d/ref/body.ts';
 import { Manifold } from '../src/avbd3d/ref/manifold.ts';
@@ -113,9 +128,9 @@ if (want('settle')) {
     const out: string[] = [];
     for (let k = 1; k <= 1500; k++) {
       s.step();
-      const m = s.forces.find((x) => x instanceof Manifold) as Manifold;
+      const m = s.forces.find((x) => x instanceof Manifold) as Manifold | undefined;
       const now = new Map<number, unknown>();
-      for (const c of m.contacts) {
+      for (const c of m?.contacts ?? []) {
         now.set(c.feature, c.rA);
         if (k > 300 && prev.has(c.feature)) {
           if (prev.get(c.feature) === c.rA) win.kept++;

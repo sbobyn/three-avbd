@@ -18,8 +18,8 @@ export const STICK_THRESH = 0.00001; // Position threshold for sticking contacts
 export const SLIDING_CONE_FRACTION = 0.999;
 /**
  * Stick by force (Solver.stickByForce; not in the demo): the share of the friction cone under which a contact's last
- * force counts as holding. At or below 0.99 of μ|λ_n| (λ_n pushing) the stick bit is set, whatever |C_t| is; above
- * it the bit is cleared, so a contact between 0.99 and 1 of its limit takes fresh anchors each step.
+ * force counts as holding. Under 0.99 of μ|λ_n| (λ_n pushing) the stick bit is set, whatever |C_t| is; otherwise it
+ * is cleared, so a contact between 0.99 and 1 of its limit, or a frictionless one, takes fresh anchors each step.
  */
 export const STICK_FORCE_FRACTION = 0.99;
 

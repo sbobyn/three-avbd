@@ -55,9 +55,12 @@ function slidingAtCone(lambda: V3, friction: number): boolean {
   return t > 0 && t >= SLIDING_CONE_FRACTION * friction * Math.abs(lambda[0]);
 }
 
-/** Stick by force (Solver.stickByForce): the normal pushing and the tangential force at most STICK_FORCE_FRACTION of the cone. */
+/**
+ * Stick by force (Solver.stickByForce): the normal pushing and the tangential force under STICK_FORCE_FRACTION of the
+ * cone. Strictly under, so a frictionless contact (a cone of zero width) never sticks.
+ */
 function heldByForce(lambda: V3, friction: number): boolean {
-  return lambda[0] < 0 && Math.sqrt(lambda[1] * lambda[1] + lambda[2] * lambda[2]) <= STICK_FORCE_FRACTION * friction * Math.abs(lambda[0]);
+  return lambda[0] < 0 && Math.sqrt(lambda[1] * lambda[1] + lambda[2] * lambda[2]) < STICK_FORCE_FRACTION * friction * Math.abs(lambda[0]);
 }
 
 const dqALin = vec3();
