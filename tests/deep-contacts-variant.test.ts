@@ -44,14 +44,16 @@ test('every module holding evalContact rewrites its normal row once, with only t
       assert.equal(count(v, 'const DEEP_DEPTH: f32 = '), 1, what);
       assert.equal(count(v, 'const DEEP_ALPHA: f32 = '), Number(o.alpha !== undefined), what);
       assert.equal(count(v, 'const DEPENETRATION_SPEED: f32 = '), Number(o.speed !== undefined), what);
-      assert.equal(count(v, '  var c0n = k.c0x * keep;\n'), 1, what);
-      assert.equal(count(v, '    c0n + dot(n, A.dLin)'), 1, what);
+      // The default's form, c0 * keep + dot(...), with c0 the step-start depth through a min and a max, no branch
+      assert.equal(count(v, '  var c0 = k.c0x;\n'), 1, what);
+      assert.equal(count(v, '    c0 * keep + dot(n, A.dLin)'), 1, what);
+      assert.ok(!/\bif\b|select\(|\?/.test(v.split('  // Deep contacts ')[1].split('  e.C = vec3f(')[0]), `${what}: no branch or select over the row`);
       assert.equal(count(v, NORMAL), 0, what);
       // Nothing else: the rewritten lines and the header taken out give the default text back
       const back = v
         .replace(/const DEEP_DEPTH: f32 = [^\n]*\n(const DEEP_ALPHA: f32 = [^\n]*\n)?(const DEPENETRATION_SPEED: f32 = [^\n]*\n)?\n(?=fn evalContact\()/, '')
-        .replace(/  \/\/ Deep contacts [^\n]*\n  var c0n = k\.c0x \* keep;\n(  if \(k\.c0x < -DEEP_DEPTH\) [^\n]*\n)?(  c0n = max\(c0n, -DEPENETRATION_SPEED \* params\.dt\);\n)?/, '')
-        .replace('    c0n + dot(n, A.dLin)', NORMAL.slice(0));
+        .replace(/  \/\/ Deep contacts [^\n]*\n  var c0 = k\.c0x;\n(  c0 = c0 \+ min\(c0 \+ DEEP_DEPTH, 0\.0\) \* \(\(1\.0 - DEEP_ALPHA\) \/ keep - 1\.0\);\n)?(  c0 = max\(c0, -DEPENETRATION_SPEED \* params\.dt \/ keep\);\n)?/, '')
+        .replace('    c0 * keep + dot(n, A.dLin)', NORMAL.slice(0));
       assert.equal(back, code, `${what}: nothing else changed`);
     }
   }
@@ -101,4 +103,11 @@ test('World.create refuses a deepContacts out of range', async () => {
   const f = fakeDevice(8);
   await assert.rejects(World.create({ device: f.device, maxBodies: 4, deepContacts: { alpha: 2 } }), /World\.create: deepContacts\.alpha must be a number in \[0, 1\]/);
   await assert.rejects(World.create({ device: f.device, maxBodies: 4, deepContacts: { speed: 0 } }), /deepContacts\.speed must be a finite number > 0/);
+  // The row divides by 1 - alpha: a step at alpha above 0.999 is refused, before anything of it is written
+  const world = await World.create({ device: f.device, maxBodies: 4, deepContacts: { alpha: 0.9 } });
+  world.solver.params.alpha = 0.9995;
+  assert.throws(() => world.step(), /deepContacts needs alpha at most 0\.999/);
+  world.solver.params.alpha = 0.99;
+  world.step();
+  world.destroy();
 });
