@@ -27,8 +27,8 @@ import assert from 'node:assert/strict';
 import { create } from 'webgpu';
 import { buildClothPile, closestPair, pileOverBox, START, worldOptions } from '../examples/cloth-pile-scene.ts';
 import { B_ANGVEL, B_MOMENT, B_POS, B_ROT, B_SIZE, B_VEL, BODY_FLOATS } from '../src/avbd3d/gpu/layout.ts';
-import { GpuSim3D } from '../src/avbd3d/gpu/sim.ts';
-import { GpuSolver3D, REF_UP } from '../src/avbd3d/gpu/solver.ts';
+import { createGpuSim3D, type GpuSim3D } from '../src/avbd3d/gpu/sim.ts';
+import { GpuSolver3D } from '../src/avbd3d/gpu/solver.ts';
 import { particleSolveWGSL } from '../src/avbd3d/gpu/wgsl-particles.ts';
 import { solveWGSL } from '../src/avbd3d/gpu/wgsl-solve.ts';
 import { STEP_START_ARMS_REWRITE, stepStartArmsWGSL } from '../src/avbd3d/gpu/wgsl-step-start-arms.ts';
@@ -37,7 +37,6 @@ import type { Compound } from '../src/avbd3d/ref/compound.ts';
 import { Manifold } from '../src/avbd3d/ref/manifold.ts';
 import { sceneByName } from '../src/avbd3d/ref/scenes.ts';
 import { Solver } from '../src/avbd3d/ref/solver.ts';
-import { loadReference3D, sceneByName3D, sceneData3D } from '../src/avbd3d/sim.ts';
 import { type Quat, World } from '../src/lib/index.ts';
 import { axisAngle, L_PARTS, qmul, refCompound, turn } from '../tests/helpers/compounds.ts';
 import { gpuTest } from './device.ts';
@@ -251,16 +250,8 @@ gpuTest('stepStartArms: seeded single step matches the reference with Solver.ste
   assert.ok(tieFrames <= 2, `${tieFrames} frames with feature ties`);
 });
 
-/** createGpuSim3D's construction (src/avbd3d/gpu/sim.ts) with the option. */
-function simWithArms(device: GPUDevice, name: string): GpuSim3D {
-  const scene = sceneByName3D(name);
-  const data = sceneData3D(name);
-  const ref = loadReference3D(data);
-  const capacity = ref.bodies.length + 4096;
-  const solver = new GpuSolver3D(device, ref, { bodyCapacity: capacity, capacity: scene.capacity?.(scene.options ?? {}), stepStartArms: true });
-  Object.assign(solver.params, { up: REF_UP });
-  return new GpuSim3D(solver, undefined, data.spec, scene.capacity !== undefined);
-}
+/** createGpuSim3D with the option (its solverOptions argument). */
+const simWithArms = (device: GPUDevice, name: string): GpuSim3D => createGpuSim3D(device, name, {}, undefined, undefined, undefined, { stepStartArms: true });
 const speed = (b: Float32Array, i: number) => Math.hypot(b[i * BODY_FLOATS + 32], b[i * BODY_FLOATS + 33], b[i * BODY_FLOATS + 34]);
 
 gpuTest('stepStartArms: stack and pyramid stand (avbd3d-gpu\'s bounds)', async (device) => {
