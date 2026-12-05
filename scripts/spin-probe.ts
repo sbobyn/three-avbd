@@ -35,12 +35,15 @@
 //     more than 0.10 m deep; with ccd fewer deep, not 0. (The deep counts right; the gain count wrong: 3,148-3,513.)
 // STE-3762 slice 2 (bounds fixed with the lead, 2026-12-05):
 //   count 10000,10002 (the control, on main with the option compiled out): reproduces the table above exactly, or stop.
+//     (Right: every cell.)
 //   count 10000,10002 arms: the gain counts 10-40% lower, the ccd-off deep counts about halved (guesses). The rule for
 //     the link to 2208 and 1550, fixed before the run: both ccd-off deep counts ≤ 60 supports it; both ≥ 95 refutes it;
-//     otherwise inconclusive; the ccd-on cells no higher than the default's.
+//     otherwise inconclusive; the ccd-on cells no higher than the default's. (Gains right, 17-19% lower; deep 75 and 71,
+//     37% and 42% lower, short of half: inconclusive; ccd on 9 and 10, lower.)
 //   twin: the control restored step reproduces the recorded one (2208: 22.48 rad/s, 0.163 m deep; 1550: +2.30 J), or
 //     the twins are not used; with stepStartArms, 2208 well below 22.48 rad/s and its deepest part point less than
-//     0.10 m deep, 1550's energy change over the step ≤ 0.
+//     0.10 m deep, 1550's energy change over the step ≤ 0. (Controls exact. 2208 wrong: 23.05 rad/s, 0.154 m, the pair
+//     −121.76 J; 1550 right: −271.32 J, 15.98 rad/s, 0.133 m.)
 //
 //   node --experimental-transform-types --no-warnings scripts/spin-probe.ts trace 10000 10002 on 2208 43
 //   node --experimental-transform-types --no-warnings scripts/spin-probe.ts trace 2000 2002 off 1550 56 40

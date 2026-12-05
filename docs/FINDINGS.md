@@ -2,6 +2,76 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-05 — GPU `stepStartArms` (opt-in): the landing step agrees with the reference to 5e-8; one force row in the Static Friction agreement scene misses its bound; the pour's deep landings fall by about 40%, inconclusive for 2208 and 1550 under the rule fixed before the run (STE-3762, slice 2)
+
+Source: `main` at `5bf4740` plus the `ste-3762-gpu-step-start-arms` branch: `src/avbd3d/gpu/wgsl-step-start-arms.ts`
+(a text rewrite of `evalContact`'s lever arms in the solve and particle modules), `GpuSolverOptions.stepStartArms` and
+`WorldOptions.stepStartArms`; `tests-gpu/step-start-arms.gpu.test.ts`, one test added to
+`tests-gpu/compounds-page.gpu.test.ts`, `scripts/spin-probe.ts` (`count … arms`, `twin`). The bounds were fixed with
+the lead before the first run. Headless Dawn, M4 Max only; counts and poses, not timings.
+
+- **Off: unchanged.** `stepStartArmsWGSL` returns its input; the solve and particle modules hold the arm block once,
+  and undoing the one replacement gives the default text back. No storage binding is added; a World with the option
+  and particles steps on a device limited to 8 storage buffers with no validation error.
+- **Landing step parity.** A box and the L landing on an edge and on a corner at 5 m/s, 1/60 and 1/30, seeded from the
+  reference (`Solver.stepStartArms` on) the step before contact: worst pose difference 5.46e-8 (bound 1e-5). The GPU
+  without the option is 5.83e-3 to 6.51e-2 from it.
+- **Rolling contacts unchanged.** A sphere and a capsule rolling on a fixed box: 0 of 120 body floats differ over 120
+  steps with and without (their contacts already take the step-start arms).
+- **Must not get worse (bound 5).**
+  - avbd3d-gpu's parity scenes with the option on both sides, at frames 60, 120, 300: poses within 1e-5 in all ten
+    scenes (worst 2.82e-6, as the default's), no contact missing, 2 tie frames (the default's 2). **Missed:** with
+    `stepStartArms`, GPU-against-reference contact force agreement in Static Friction at frame 300 misses the agreement
+    bound on two symmetric normal rows (1.04e-3 against 1e-3); poses stay within 1e-5 in all ten scenes; the default
+    is at 0.57 there. By the lead's ruling the test logs that frame's λ instead of asserting it; every other pose and λ
+    assertion keeps the existing bounds. Not a pass: the option's reference and GPU each run their own 300-frame
+    trajectory, and the miss is the option's, not round-off the default already carries (the default's worst row in
+    that scene is 0.624 of the bound).
+  - The λ ratio (|Δλ| over the bound) of Static Friction by frame, from a scratch diagnostic seeded afresh at each
+    frame. Expected before the run: growing steadily, 0.6-1.0 at 180 and 240, no miss before 300. **Wrong:** it
+    appears late.
+
+    | Frame | 60 | 120 | 180 | 240 | 300 |
+    |---|---|---|---|---|---|
+    | default, scene worst | 0.369 | 0.624 | 0.925 | 0.730 | 0.573 |
+    | option, scene worst | 0.583 | 0.504 | 0.421 | 0.613 | **1.041** |
+    | option, contact 9-1 | 0.272 | 0.218 | 0.216 | 0.348 | **1.041** |
+
+    The default's own scene worst reaches 0.925 at frame 180, a frame the test does not check.
+  - Stack and pyramid stand with the option: pass (pyramid top 7.5512 against 7.523 ± 0.05). The cloth pile's page
+    start: pass (closest pair 22.1 mm, r 16.1 mm; height median 0.93; no overflow). The compounds page pour of 2,000:
+    none lost, deepest part point 0.015 m, 17 overflowing steps all held, all 2,000 restacked.
+- **(f2) on the GPU, logged.** The L falling over from 30° at 1/30, 10 iterations, the GPU's defaults: deepest point
+  −0.0101 m off, −0.0628 m on; no energy rise; settled either way. The reference's miss (−0.064 m with the option)
+  carries to the GPU.
+- **The 10,000 pour** (`spin-probe.ts count`, seeds 10000 and 10002, ccd off and on). The control (the option off)
+  reproduced the table in "Landings that keep their energy as spin" exactly, every cell.
+
+  | Seed | `ccd` | Gaining > 10 rad/s: default → option | > 0.10 m deep: default → option | Of those, > 0.02 m deep before | Deepest |
+  |---|---|---|---|---|---|
+  | 10000 | off | 3,513 → 2,925 (−17%) | 119 → **75** | 37 → 10 | 0.220 → 0.198 m |
+  | 10000 | on | 3,267 → 2,649 (−19%) | 23 → 9 | 8 → 1 | 0.156 → 0.133 m |
+  | 10002 | off | 3,462 → 2,833 (−18%) | 123 → **71** | 46 → 13 | 0.198 → 0.163 m |
+  | 10002 | on | 3,148 → 2,572 (−18%) | 14 → 10 | 2 → 0 | 0.174 → 0.161 m |
+
+  Rule fixed before the run: both ccd-off deep counts ≤ 60 supports the link to 2208 and 1550, both ≥ 95 refutes it,
+  otherwise inconclusive; the ccd-on cells no higher than the default's. **Inconclusive** (75 and 71); the ccd-on cells
+  are lower. Expected: gains 10-40% lower (right: 17-19%), the ccd-off deep counts about halved (37% and 42% lower:
+  short of half).
+- **The twins.** The run to the event step, `World.save`, then the event step in the original, in a default World
+  restored from the snapshot, and in one with the option restored from it. Both controls reproduced the recorded step
+  exactly (2208: 22.48 rad/s, 0.163 m, −11.97 J for 2208 and 5808; 1550: 22.43 rad/s, 0.219 m, +2.30 J).
+
+  | Body, step | Default: \|ω\|, deepest, energy over the step | Option: \|ω\|, deepest, energy over the step |
+  |---|---|---|
+  | 2208 (with 5808), 43 | 22.48 rad/s, 0.163 m, −11.97 J | 23.05 rad/s, 0.154 m, −121.76 J |
+  | 1550, 56 | 22.43 rad/s, 0.219 m, +2.30 J | 15.98 rad/s, 0.133 m, −271.32 J |
+
+  Expected with the option: 2208 well below 22.48 rad/s and less than 0.10 m deep (**wrong**: 23.05 rad/s, 0.154 m;
+  the pair now loses 122 J where it lost 12), 1550's energy change ≤ 0 (**right**: −271 J where it gained 2.3 J). The
+  option removes the energy gain at both events but neither part point comes out of the ground in that step.
+- **Not decided here.** Whether the option becomes a default is Steven's call.
+
 ## 2026-12-05 — `Solver.stepStartArms` (opt-in, CPU reference): edge and corner landings keep the rigid no-bounce answer; off, the reference is unchanged (STE-3762, slice 1)
 
 Source: `main` at `dd2e68d` plus the `ste-3762-step-start-arms` branch. The option is in `src/avbd3d/ref/solver.ts`
