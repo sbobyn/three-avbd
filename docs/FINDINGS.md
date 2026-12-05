@@ -2,6 +2,109 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — Tests that pass only on their exact trajectory: four bounds, their margins and failure shares under a 1e-6 gravity perturbation, and proposed gate and distribution bounds (STE-3702, proposal for Steven; no test changed)
+
+Source: `main` at `7958f62`, docs only; nothing was run for this entry. The data:
+- Stairs, perturbed: the raw logs of the 24-run measurement in "Aligned hinges" below (`b24-*.log`, one row per gravity
+  run k 1–24 plus the unperturbed k 0; measured on `3bab3c6`, `main` at `fcccd86` plus `ste-3745-align-hinges`).
+- Stairs, unperturbed, and the other tests' margins today: the values printed in this session's 32 kept gate logs
+  from 2026-12-04, all identical.
+- The other three tests, perturbed: the table in "`deepContacts` as a default" (STE-3739; 5 runs, k 1–5).
+- The showcase ball, earlier runs: "Light-body launch" and "A ball through a mesh wall".
+
+M4 Max, Dawn (`apple · metal-3`) only.
+
+A perturbed run scales gravity by 1 ± k·1e-6. That changes no physics, only the trajectory, so the share of
+perturbed runs that fail is the chance that any change to contact or joint arithmetic makes the test fail without a
+real regression.
+
+**The four tests.** The margin is what the unperturbed run leaves under the bound today.
+
+| Test (file) | Bound | Margin on its exact run | Perturbed runs that fail | Proposed gate bound (one run) | Proposed distribution bound (outside the gate) |
+|---|---|---|---|---|---|
+| 200 ragdolls on stairs (`hinges-scene.gpu.test.ts`) | ≤ 2% of 2,200 bodies moving (> 0.1 m/s or rad/s) over the last second; fastest < 10 | 1.77% (39 bodies: 5 under); fastest 6.14 (3.86 under) | **14 of 24** (moving 13, fastest 2, one run both) | moving ≤ 4%; fastest < 20 | `scripts/chaotic-bounds.ts stairs`, 10 runs: median moving ≤ 2.75%, median fastest < 10 |
+| 2,304 hulls on smooth terrain (`heightfield-box-hull.gpu.test.ts`) | deepest vertex < 2 cm past the margin (and 99th percentile < 0.5 cm, none lost) | heightfield 1.116 cm (0.88 cm under); mesh 0.918 cm | **3 of 5** (8.04, 8.04 cm; mesh 10.5 cm) | no change proposed: the deep hull is a real defect (below) | per run: hulls past 2 cm, and the deepest; tracked until the defect is fixed |
+| 4,096 spheres on a heightfield (`heightfield.gpu.test.ts`, scale) | heightfield's deepest < the mesh's + 1 mm | 9.16 against 14.6 mm (6.4 mm under) | **1 of 5** (25.3 against 12.4 mm) | each deepest < 3 cm on its own (perturbed worst 25.3 mm) | 10 runs: median of (heightfield − mesh) deepest ≤ 1 mm |
+| Showcase scale with the fired ball (`showcase-scale.gpu.test.ts`) | every body within the arena's half width, 6.5 m | 6.30 m (0.20 m under); 6.29 without the ball | **5 of 5** (7.5–12.4 m); 10 of 10 in k 1–10 (8.73–15.38 m) | ball run: finite and above the floor only | already gated: `chaotic-counts.gpu.test.ts`, k 11–20, mean past the half width ≤ 4, no run above 8, at least 20 stirred |
+
+**Stairs, from the raw logs.** Moving is the largest share of bodies over 10 samples in the last second.
+Percentiles are nearest-rank over the 24 perturbed runs.
+
+| Mode | Moving: min / p25 / median / p75 / p90 / p95 / max | Fastest: min / median / p75 / p90 / p95 / max | Unperturbed (k 0) |
+|---|---|---|---|
+| Default | 1.05 / 1.50 / 2.05 / 2.36 / 2.86 / 2.86 / 2.91% | 0.83 / 5.09 / 7.74 / 9.24 / 10.54 / 12.40 | 1.77%, 6.14 |
+| `alignHinges` | 0.68 / 1.50 / 2.05 / 2.77 / 3.45 / 3.45 / 3.82% | 0.58 / 2.39 / 4.44 / 8.24 / 10.54 / 12.66 | 1.45%, 2.68 |
+| `exactSpin` | 0.86 / 1.32 / 1.68 / 2.14 / 3.59 / 3.64 / 5.59% | 0.82 / 3.08 / 5.80 / 10.88 / 15.31 / 195.08 | 2.09%, 2.07 (guards broken) |
+| `exactSpin` + `alignHinges` | 0.95 / 1.41 / 1.77 / 2.55 / 2.82 / 2.82 / 3.23% | 0.82 / 2.61 / 3.66 / 7.82 / 7.85 / 10.88 | 1.59%, 1.94 |
+
+- **The 2% bound is one body below the default's median.** The median, 2.05%, is 45 bodies. It was the median in
+  three separate default sets (k 1–10, k 11–20, k 1–24).
+- **The test's own run is fixed, and so is its pass.** All 32 kept gate logs from today printed 1.77% and 6.14
+  (separation 72.58 mm, 19.854° past a limit). Two experimental runs with an opt-in forced on printed 1.68% and 8.46,
+  and 1.64% and 1.77.
+  - A rounding-only change has already flipped it: the up-aware contact basis gave 2.41% (fail), while an equivalent
+    x-permuted basis gave 1.73% ("Hull and box contact stability").
+- **In the default mode, the settle misses are mostly the 66° elbow runs.**
+  - All 11 runs that break the 30° guard (every even k, ragdoll 131's elbow 66.31° past its limit) also miss the 2%
+    bound: 2.05–2.91% moving.
+  - 11 of the other 13 runs settle (1.05–1.86%; the two misses are 2.05% and 2.73%).
+  - With `alignHinges` no run breaks a guard, yet 13 still miss. So the overshoot raises the moving share, but the
+    bound sits at the median without it too.
+  - The 30° guard is itself trajectory-fragile in the default (11 of 24). It catches a real defect, though, which
+    `alignHinges` removes, so no change to it is proposed here.
+- **The proposed gate bound (moving ≤ 4%, fastest < 20)** clears every run of the three modes that keep their guards.
+  - Over those 72 runs: moving p95 3.23%, max 3.82%; fastest p95 10.54, max 12.66.
+  - The default's own worst runs (2.91%, 12.40) clear it by 1.09 points and 7.6.
+  - None of 72 runs fails it. By the rule of three, the chance that a re-rolled trajectory fails it is below about 4%,
+    against 58% today.
+  - What it gives up: a regression from about 2% to 3.5% moving would no longer fail the gate.
+  - The guards (separation < 0.1 m, no hinge 30° past) stay as they are.
+  - The only run of the 96 above 4% moving or 20 fastest is an `exactSpin` run without the option (5.59%, 195.08).
+    It also breaks a guard.
+- **The proposed distribution bound (median of 10 runs ≤ 2.75% moving, median fastest < 10)** is the discriminating
+  test.
+  - Resampling each mode's 24 runs (20,000 draws of 10 runs) gives these false-fail rates on moving:
+
+    | Mode | False-fail rate |
+    |---|---|
+    | Default | 0.3% |
+    | `exactSpin` | 0.4% |
+    | `exactSpin` + `alignHinges` | 0.1% |
+    | `alignHinges` | 8% (at 3.0%: 0.4%) |
+
+  - At the earlier proposal's 2.5% (STE-3702, "A ball through a mesh wall"), the default's rate is 3% and
+    `alignHinges`' 14%.
+  - Median fastest < 10 fails in under 0.3% of draws in every mode.
+  - Ten stairs runs cost 45 s alone and 144 s or more inside `pnpm check`, so the bound belongs in quiet slots and
+    before default changes, not in the gate.
+  - The resampling cannot represent tails beyond the 24 runs measured.
+
+**The other three.**
+- **Hulls on smooth terrain.** The deep hull is a real contact defect, not chaos. With gravity perturbed, a resting
+  hull sits 5–11 cm past the margin: the default at k 2 and k 4 (hull 593, 8.04 cm); `exactSpin` at k 1–4 (7.77,
+  4.91, 7.77, 11.09 cm). See "Exact spin in contact scenes".
+  - Loosening the gate to clear it would hide the defect. The proposal is to leave the gate as it is and track the
+    count over perturbed runs until the defect is fixed.
+  - The 99th percentile in the perturbed runs was not recorded, so whether that part of the bound is fragile too is
+    unknown.
+- **Spheres on a heightfield.** The bound compares the deepest of 4,096 spheres in two separate pours, each a single
+  body's extreme, so the difference re-rolls with either trajectory.
+  - An absolute bound on each surface (< 3 cm, above the perturbed worst 25.3 mm) keeps the gross check.
+  - The comparison between the two surfaces moves to a median over runs.
+  - Six runs are too few to place a percentile. The 3 cm figure and the 1 mm median should be confirmed over 10 runs
+    before adoption.
+- **Showcase ball.** No perturbed run of the default has passed: 15 of 15 failed (k 1–10 and k 1–5).
+  - Its count-based replacement is already in the gate (`chaotic-counts.gpu.test.ts`). The single-run 6.5 m
+    assertion on the ball run is redundant with it, and fragile.
+  - The proposal keeps the ball run's finite and above-the-floor checks.
+  - The no-ball run's 6.5 m check (6.29 m today) was not measured under perturbation; keep it until it is.
+
+**Not proposed here.** The other chaotic bounds are already count-based or were made deterministic: the CCD pour, the
+compound pile, and the showcase counts ("Two chaotic tests made deterministic"). The compound-sphere edge bound
+(5 of 16 shifted landings fail, "Exact spin in contact scenes") was not part of this list.
+
+Steven's call. No test, bound or pin changed.
+
 ## 2026-12-04 — A plastic joint gains energy when its torque arm is large: a yielding angle lock pushes with more than its yield in the primal, and a yield keeps the rest wherever an early iterate put it (STE-3753; cause and options, no fix)
 
 Source: `main` at `635dd11` (the same numbers at `ca297b3`). M4 Max, Dawn; the reference and the GPU solver.
