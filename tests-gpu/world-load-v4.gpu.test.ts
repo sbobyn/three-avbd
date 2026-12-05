@@ -8,7 +8,7 @@
 
 import assert from 'node:assert/strict';
 import { gpuTest } from './device.ts';
-import { World, sceneSpecToJSON, type Body, type BodySpec3D, type SceneSpec3D, type Vec3 } from '../src/lib/index.ts';
+import { World, sceneSpecToJSON, type Body, type Joint, type BodySpec3D, type SceneSpec3D, type Vec3 } from '../src/lib/index.ts';
 
 const DT = 1 / 120;
 const IDENTITY: [number, number, number, number] = [0, 0, 0, 1];
@@ -87,7 +87,7 @@ gpuTest('World.load version 4: a World loaded from JSON steps bit for bit as the
     assert.equal(a.length, h.length);
     const names = ['x', 'y', 'z', 'qx', 'qy', 'qz', 'qw', 'vx', 'vy', 'vz', 'wx', 'wy', 'wz'];
     for (let i = 0; i < a.length; i++) if (!Object.is(a[i], h[i])) assert.fail(`bodies[${Math.floor(i / 13)}] ${names[i % 13]}: loaded ${a[i]}, by hand ${h[i]}`);
-    assert.deepEqual(scene.joints.map((j) => j.broken), joints.map((j) => j.broken));
+    assert.deepEqual(scene.joints.map((j) => (j as Joint).broken), joints.map((j) => j.broken));
     await Promise.all([scene.world.readSleep(), world.readSleep()]);
     const asleep = scene.bodies.map((x) => x.sleeping);
     assert.deepEqual(asleep, b.map((x) => x.sleeping));
@@ -101,7 +101,7 @@ gpuTest('World.load version 4: a World loaded from JSON steps bit for bit as the
     // Resting bodies fell asleep (the grouped boxes, say); the capsule resting on the floor did not
     assert.ok(asleep[1] && asleep[2], `asleep: ${asleep.join(', ')}`);
     assert.equal(asleep[5], false, 'the capsule that may not sleep is awake');
-    console.log(`World.load v4: ${s.bodies.length} bodies, 4 joints, 720 steps, bit-identical; asleep: bodies ${asleep.flatMap((x, i) => (x ? [i] : [])).join(', ')}; joints broken: ${scene.joints.filter((j) => j.broken).length}`);
+    console.log(`World.load v4: ${s.bodies.length} bodies, 4 joints, 720 steps, bit-identical; asleep: bodies ${asleep.flatMap((x, i) => (x ? [i] : [])).join(', ')}; joints broken: ${scene.joints.filter((j) => (j as Joint).broken).length}`);
   } finally {
     scene.world.destroy();
     world.destroy();

@@ -70,7 +70,7 @@ test('describe: a World of bodies, joints, particles, elements, targets and driv
     assert.deepEqual(d.particles!.map((p) => p.mass), [0, Math.fround(0.1), Math.fround(0.1), Math.fround(0.05), Math.fround(0.05)]);
     assert.equal(d.particleSets, undefined);
     // Elements in the order made: two distances, the pin, the body attachment, the skin, the world-point distance
-    assert.deepEqual(d.elements!.map((e) => `${e.type}${e.stiffness === 'pin' ? ' pin' : ''}${'skin' in e && e.skin ? ' skin' : ''}`), ['distance', 'distance', 'attachment pin', 'attachment', 'attachment skin', 'distance']);
+    assert.deepEqual(d.elements!.map((e) => `${e.type}${'stiffness' in e && e.stiffness === 'pin' ? ' pin' : ''}${'skin' in e && e.skin ? ' skin' : ''}`), ['distance', 'distance', 'attachment pin', 'attachment', 'attachment skin', 'distance']);
     assert.deepEqual(d.elements![2], { type: 'attachment', blocks: [null, { particle: 3 }], target: 0, anchors: [[0, 0, -0.5], [0, 0, 0]], stiffness: 'pin' });
     assert.deepEqual(d.elements![3], { type: 'attachment', blocks: [{ body: 2 }, { particle: 2 }], anchors: [[0.3, 0, 0], [0, 0, 0]], stiffness: 300 });
     assert.deepEqual(d.elements![4], { type: 'attachment', blocks: [null, { particle: 4 }], stiffness: null, skin: { targets: [1, 2], weights: [0.25, 0.75], anchors: [[0, 0, -0.5], [0, 0, -0.5]] } });
@@ -152,6 +152,8 @@ test('describe: a World a spec cannot hold is refused, every gap listed in one e
     world.addWorldJoint(grouped[5], { anchorWorld: [5, 2, 0] } as Any);
     const set = world.addParticles({ positions: [0, 4, 0, 0, 4.2, 0], radius: 0.03 })!;
     world.addDistanceConstraints(set, [[0, 1]], { stiffness: 100, strainLimit: 0.1 });
+    // World joints and strain limits are no gap since STE-3733's last slice; self-collision is (no public per-set API)
+    world.setSelfCollision(set, true);
     for (const b of grouped) b.applyForce([0, 10, 0]);
     let error: unknown;
     try {
@@ -162,17 +164,16 @@ test('describe: a World a spec cannot hold is refused, every gap listed in one e
     assert.ok(error instanceof World.DescribeError, String(error));
     const whys = error.gaps.map((g) => `${g.at}: ${g.why}`);
     for (const expected of [
-      /^world: 1 world joint /,
-      /^distance constraints \(made \d+\): have a strain limit/,
+      /^world: 1 self-colliding particle set \(addCloth selfCollision: self-collision has no public per-set API/,
       /^bodies\[1\]: has a standing force/,
       /^bodies\[7\]: has a standing force/,
     ]) assert.ok(whys.some((w) => expected.test(w)), `${expected} in:\n${whys.join('\n')}`);
-    assert.ok(!whys.some((w) => /group|sleep|gravity|damping|torque|swing|motor/.test(w)), whys.join('\n'));
+    assert.ok(!whys.some((w) => /group|sleep|gravity|damping|torque|swing|motor|world joint|strain/.test(w)), whys.join('\n'));
     // (Compounds are no gap since STE-3733's compounds PR: bodies[10] is written)
     assert.ok(!whys.some((w) => /^bodies\[10\]/.test(w)), whys.join('\n'));
-    assert.equal(error.gaps.length, 9, whys.join('\n'));
+    assert.equal(error.gaps.length, 8, whys.join('\n'));
     // The message groups by why: seven pushed bodies, five named and the rest counted
-    assert.match(error.message, /^World\.describe: a scene spec cannot hold 9 things in this World/);
+    assert.match(error.message, /^World\.describe: a scene spec cannot hold 8 things in this World/);
     assert.match(error.message, /bodies\[1\], bodies\[2\], bodies\[3\], bodies\[4\], bodies\[5\] and 2 more: has a standing force/);
   } finally {
     world.destroy();

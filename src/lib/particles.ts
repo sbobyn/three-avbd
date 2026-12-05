@@ -69,6 +69,13 @@ export interface BendingOptions {
    * such call. Default 0: none (exactly as without the option).
    */
   damping?: number;
+  /**
+   * Opt-in (2026-12-04, STE-3733): the elements' weights as given, instead of from where the particles are now:
+   * `K`, four per element (the cotangent weights, in the quad's order), and `c`, one per element (3 / (A0 + A1), above 0), each
+   * finite as f32: what BendingElements.K and .c hold, so elements made on one World bend about the same shape on
+   * another (World.load passes a spec's). Absent: from the particles' positions, exactly as without the option.
+   */
+  weights?: { K: ArrayLike<number>; c: ArrayLike<number> };
 }
 
 export interface AeroOptions {
@@ -298,7 +305,7 @@ export class BendingElements {
   readonly damping: number;
   /** @internal Each element's particles in the set: the edge, then the two vertices opposite it (4 a hinge). */
   readonly quads: Uint32Array;
-  /** @internal Each element's cotangent weights (4 a hinge) and c = 3 / (A0 + A1), of the shape it was added in. */
+  /** Each element's cotangent weights (4 a hinge) and c = 3 / (A0 + A1), of the shape it was added in (BendingOptions.weights takes them). */
   readonly K: Float32Array;
   readonly c: Float32Array;
   /** @internal Solver slots once placed (empty until the next step). */
