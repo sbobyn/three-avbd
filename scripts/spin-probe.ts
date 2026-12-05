@@ -68,6 +68,37 @@
 //            C0 about margin − depth (+0.008 and +0.005).
 //            (Right, every ground and h. The first run read the bar's top corners as the far ones, a selection bug in
 //            this part, fixed before the second run with the same definitions.)
+//
+// STE-3760, where the deep events start (the lead's rule fixed 2026-12-05, before the run; the rest stated before it):
+//   count    also prints, for each deep event (a body counted in "> 0.10 m deep in that step or the next"), its deepest
+//            part point at the step where it was deepest (the gain step or the next) and that point's height h0 above
+//            the ground at that step's start (the same part point at the pose read after the step before; h0 > 0:
+//            clear of the surface), and how many fall in each class: h0 ≤ 0 (already at or in the ground), 0 < h0 ≤
+//            0.010 m (clear but within a 10 mm band: the only points a band of contactMargin would add), 0.010-0.020
+//            and > 0.020 m. The counts themselves must reproduce the table (119 and 23, 123 and 14), or stop.
+//   f2       the L falling over from 30° at 1/30 (tests-gpu/step-start-arms.gpu.test.ts' logged (f2), GpuSolver3D
+//            defaults, 600 steps), ccd off and on (minSpeed 2.4 m/s, World's ccd: true at 1/30), stepStartArms off
+//            and on: the deepest point over the run, its step and its h0 at that step's start. The ccd-off rows must
+//            reproduce the logged deepest points (−0.0101 and −0.0628 m), or stop.
+//   The rule (the lead's, fixed): if fewer than half of the ccd-on residue (both seeds pooled, 37 events) starts
+//   within 10 mm (0 < h0 ≤ 0.010 m), a speculative band is not worth building.
+//   Expected: with ccd on, at most a third within 10 mm (the band not worth building); with ccd off, most above
+//   0.010 m (late first contacts of falling bodies). (f2): with stepStartArms off its deepest point is the resting
+//   depth, reached in contact (h0 ≤ 0); on, a landing from above, h0 > 0.010 m; ccd on changes neither class (guesses).
+//   (Results, 2026-12-05: counts and (f2) controls exact. ccd on: 12 of 37 within 10 mm, ≤ 0 12, 10-20 mm 7, > 20 mm
+//   6: fewer than half, so by the rule not worth building; a third or less, right. ccd off: 40 of 242 within, 142
+//   above 0.010 m, right. (f2) right but for ccd: off −0.010032 m (≤ 0); on +0.010032 m (> 0.010, by 32 µm); ccd on
+//   removes the arms-on deep landing (−0.0101 m, h0 −0.010048), so it changes that class: wrong.)
+//   Added after the first run (2026-12-05): every one of the 12 ccd-on events with h0 ≤ 0 is deepest in the step after
+//   the gain step, its point already 0.09-0.16 m deep at that step's start (2208 among them: +0.006 m at step 43 in
+//   its twin), so h0 as fixed reads the second step, not the entry. Second reading, `entry h0`: the same point at the
+//   start of the gain step. Stated before it runs: it equals h0 for the events deepest in their gain step; 2208's is
+//   +0.006 m. The fixed rule's verdict flips if 19 or more of the 37 start within 10 mm by this reading (7 or more of
+//   the 12); I expect it does not flip (guess: 3-6 of the 12 within).
+//   (Result: 19 of 37 within 10 mm by entry h0, 7 of the 12: the verdict flips under this reading; my guess wrong.
+//   2208's entry h0 +0.0062 m, right. All 37 ccd-on events start their gain step clear of the ground (entry h0 > 0).
+//   ccd off: 31 of 242 within by entry h0. Which reading the rule applies to is the lead's call.)
+//   node --experimental-transform-types --no-warnings scripts/spin-probe.ts f2
 //   node --experimental-transform-types --no-warnings scripts/spin-probe.ts margin
 //   node --experimental-transform-types --no-warnings scripts/spin-probe.ts trace 10000 10002 on 2208 43
 //   node --experimental-transform-types --no-warnings scripts/spin-probe.ts trace 2000 2002 off 1550 56 40
@@ -81,6 +112,10 @@ import { transform, vec3 } from '../src/avbd3d/ref/math.ts';
 import { heightfieldCorners, type Heightfield } from '../src/queries/heightfield.ts';
 import { type Body, type Quat, type Vec3, World } from '../src/lib/index.ts';
 import { device, skip } from '../tests-gpu/device.ts';
+import { GpuSolver3D } from '../src/avbd3d/gpu/solver.ts';
+import { Rigid } from '../src/avbd3d/ref/body.ts';
+import { Solver } from '../src/avbd3d/ref/solver.ts';
+import { axisAngle, L_PARTS, refCompound, turn } from '../tests/helpers/compounds.ts';
 
 if (!device) {
   console.log(`skipped: ${skip}`);
@@ -416,16 +451,28 @@ if (part === 'margin') {
 
 if (part === 'count') {
   const arms = process.argv[4] === 'arms';
+  const pooled = new Map<string, { events: number; band: number; entry: number }>();
   for (const seed of (process.argv[3] ?? '10000,10002').split(',').map(Number)) for (const ccd of ['off', 'on']) {
     const { world, terrain, pile } = await make(10000, seed, ccd, heights, arms);
     const hf = terrain.heightfield!.heightfield;
-    const deep = (body: Body) => {
-      let w = -Infinity;
-      for (const p of partPoints(body)) {
+    /** The body's deepest part point under the ground: its depth and its index in partPoints (taggedPoints' order). */
+    const deepest = (body: Body) => {
+      let w = -Infinity, k = -1;
+      partPoints(body).forEach((p, i) => {
         const g = groundY(hf, p[0], p[2]);
-        if (g !== null) w = Math.max(w, g - p[1]);
-      }
-      return w;
+        if (g !== null && g - p[1] > w) { w = g - p[1]; k = i; }
+      });
+      return { w, k };
+    };
+    const deep = (body: Body) => deepest(body).w;
+    // STE-3760: every body's pose at the step's start, and for each deep event its deepest point's step and h0
+    const start = new Map<Body, { p: number[]; q: number[] }>();
+    const at = new Map<Body, { step: number; h0: number; k: number }>();
+    const gainStart = new Map<Body, { p: number[]; q: number[] }>();
+    const h0Of = (body: Body, k: number, s0 = start.get(body)!) => {
+      const p = taggedPoints(body, s0.p, s0.q)[k].world;
+      const g = groundY(hf, p[0], p[2]);
+      return g === null ? NaN : p[1] - g;
     };
     const prevW = new Map<Body, number>(), prevDeep = new Map<Body, number>();
     const gained = new Map<Body, { step: number; from: number; to: number; before: number }>();
@@ -433,15 +480,25 @@ if (part === 'count') {
     let pending: Body[] = [];
     try {
       for (let s = 1; s <= 300; s++) {
+        for (const body of pile) start.set(body, { p: [...body.position], q: [...body.rotation] });
         world.step();
         await world.read();
-        for (const body of pending) deepAfter.set(body, Math.max(deepAfter.get(body) ?? -Infinity, deep(body)));
+        for (const body of pending) {
+          const d = deepest(body);
+          if (d.w > (deepAfter.get(body) ?? -Infinity)) {
+            deepAfter.set(body, d.w);
+            at.set(body, { step: s, h0: h0Of(body, d.k), k: d.k });
+          }
+        }
         pending = [];
         for (const body of pile) {
           const w = Math.hypot(...body.angularVelocity), w0 = prevW.get(body) ?? 0;
           if (w - w0 > 10 && !gained.has(body)) {
             gained.set(body, { step: s, from: w0, to: w, before: prevDeep.get(body) ?? -Infinity });
-            deepAfter.set(body, deep(body));
+            const d = deepest(body);
+            deepAfter.set(body, d.w);
+            at.set(body, { step: s, h0: h0Of(body, d.k), k: d.k });
+            gainStart.set(body, start.get(body)!);
             pending.push(body);
           }
           prevW.set(body, w);
@@ -452,8 +509,71 @@ if (part === 'count') {
       const already = deepOnes.filter((body) => gained.get(body)!.before > 0.02).length;
       const steps = [...gained.values()].map((g) => g.step).sort((a, c) => a - c);
       console.log(`seed ${seed}, ccd ${ccd}${arms ? ', stepStartArms' : ''}: bodies gaining > 10 rad/s in a step ${gained.size} (steps ${steps[0]}-${steps.at(-1)}; the largest to ${f(Math.max(...[...gained.values()].map((g) => g.to)))} rad/s); of them > 0.10 m deep in that step or the next ${deepOnes.length}, of which already > 0.02 m deep the step before ${already}; the deepest ${f(Math.max(0, ...deepOnes.map((body) => deepAfter.get(body)!)), 3)} m; for example ${deepOnes.slice(0, 6).map((body) => `#${body.index} step ${gained.get(body)!.step} ${f(gained.get(body)!.from)} → ${f(gained.get(body)!.to)} rad/s, ${f(gained.get(body)!.before, 3)} → ${f(deepAfter.get(body)!, 3)} m`).join('; ')}`);
+      const h0s = deepOnes.map((body) => at.get(body)!.h0);
+      const classes = [h0s.filter((h) => h <= 0).length, h0s.filter((h) => h > 0 && h <= 0.01).length, h0s.filter((h) => h > 0.01 && h <= 0.02).length, h0s.filter((h) => h > 0.02).length];
+      const off = h0s.filter((h) => Number.isNaN(h)).length;
+      console.log(`  h0 of each deep event's deepest point at its step's start: ≤ 0 ${classes[0]}, 0-10 mm ${classes[1]}, 10-20 mm ${classes[2]}, > 20 mm ${classes[3]}${off ? `, off the terrain ${off}` : ''}`);
+      console.log(`  ${deepOnes.map((body) => `#${body.index} step ${at.get(body)!.step} h0 ${f(at.get(body)!.h0, 4)} deep ${f(deepAfter.get(body)!, 3)}`).join('; ')}`);
+      const pool = pooled.get(ccd) ?? { events: 0, band: 0, entry: 0 };
+      // Added after the first run: the same point at the start of the gain step
+      const entry = deepOnes.map((body) => h0Of(body, at.get(body)!.k, gainStart.get(body)!));
+      const later = deepOnes.filter((_body, n) => entry[n] !== h0s[n]);
+      const entryBand = entry.filter((h) => h > 0 && h <= 0.01).length;
+      console.log(`  entry h0 (added after the first run; the gain step's start): ≤ 0 ${entry.filter((h) => h <= 0).length}, 0-10 mm ${entryBand}, 10-20 mm ${entry.filter((h) => h > 0.01 && h <= 0.02).length}, > 20 mm ${entry.filter((h) => h > 0.02).length}; deepest the step after: ${later.map((body) => `#${body.index} ${f(entry[deepOnes.indexOf(body)], 4)}`).join(', ')}`);
+      pooled.set(ccd, { events: pool.events + deepOnes.length, band: pool.band + classes[1], entry: pool.entry + entryBand });
     } finally {
       world.destroy();
+    }
+  }
+  for (const [ccd, p] of pooled) console.log(`ccd ${ccd}, seeds pooled: ${p.band} of ${p.events} deep events start within 10 mm (0 < h0 ≤ 0.010 m)${ccd === 'on' ? `; the rule: ${2 * p.band < p.events ? 'fewer than half, a band is not worth building' : 'half or more, the band is not ruled out'}; by entry h0 ${p.entry} of ${p.events}` : `; by entry h0 ${p.entry}`}`);
+}
+
+if (part === 'f2') {
+  // The (f2) of tests-gpu/step-start-arms.gpu.test.ts (z up, the floor's top at z = 0)
+  const MU = 0.6;
+  type Kid = { position: Iterable<number>; rotation: Iterable<number>; size: Iterable<number> };
+  const cornersAt = (kids: readonly Kid[], p: number[], q: number[]) => {
+    const out: number[][] = [];
+    for (const c of kids) {
+      const cp = [...c.position], cr = [...c.rotation], s = [...c.size];
+      for (let k = 0; k < 8; k++) {
+        const l = [(k & 1 ? 0.5 : -0.5) * s[0], (k & 2 ? 0.5 : -0.5) * s[1], (k & 4 ? 0.5 : -0.5) * s[2]];
+        out.push(turn(q, turn(cr, l).map((x, a) => x + cp[a])).map((x, a) => x + p[a]));
+      }
+    }
+    return out;
+  };
+  for (const ccd of ['off', 'on']) for (const arms of [false, true]) {
+    const ref = new Solver();
+    ref.dt = 1 / 30;
+    ref.gravity = -10;
+    new Rigid(ref, [40, 40, 1], 0, MU, [0, 0, -0.5]);
+    const L = refCompound(ref, L_PARTS, { density: 500, friction: MU, position: [0, 0, 1], rotation: axisAngle([0, 1, 0], Math.PI / 6) });
+    const kids = (L as unknown as { shape: { children: readonly Kid[] } }).shape.children;
+    L.positionLin[2] += -0.0005 - Math.min(...cornersAt(kids, [...L.positionLin], [...L.positionAng]).map((c) => c[2]));
+    const solver = new GpuSolver3D(gpu, ref, arms ? { stepStartArms: true } : {});
+    if (ccd === 'on') solver.params.ccdMinSpeed = 0.08 * 30;
+    try {
+      const i = solver.refToGpu[1], o = i * BODY_FLOATS;
+      let p = [...L.positionLin], q = [...L.positionAng];
+      let deepestZ = 0, step = 0, h0 = NaN;
+      for (let k = 1; k <= 600; k++) {
+        solver.step();
+        const b = await solver.readBodies();
+        const p1 = [...b.subarray(o + B_POS, o + B_POS + 3)], q1 = [...b.subarray(o + B_ROT, o + B_ROT + 4)];
+        const zs = cornersAt(kids, p1, q1).map((c) => c[2]);
+        const low = Math.min(...zs);
+        if (low < deepestZ) {
+          deepestZ = low;
+          step = k;
+          h0 = cornersAt(kids, p, q)[zs.indexOf(low)][2];
+        }
+        p = p1;
+        q = q1;
+      }
+      console.log(`(f2), ccd ${ccd}, stepStartArms ${arms ? 'on ' : 'off'}: deepest point ${f(deepestZ, 4)} m at step ${step}, h0 at that step's start ${f(h0, 6)} m`);
+    } finally {
+      solver.destroy();
     }
   }
 }

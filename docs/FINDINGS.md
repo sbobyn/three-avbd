@@ -2,6 +2,102 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-05 — Where the deep events start: by the reading fixed before the run 12 of the 37 deep events left with `ccd` on start within 10 mm; by a reading added after it, at the step they entered, 19 of 37; the two disagree, so the rule as fixed does not settle the band; a design note on speculative points (STE-3760, measurement only, no solver change)
+
+Source: `main` at `d2a49ec`, `scripts/spin-probe.ts` parts `count` and `f2` (branch `ste-3760-h0-readout`). The
+rule and the expectations were stated before the run (the script's header); the second reading was added after the
+first run, with its own expectation and flip condition stated before it ran. The count pours are the 10,000-compound
+pour of `count` (`solidHeightfields: 'columns'`, World `ccd: true` or off); counts and poses only, no timing. Headless
+Dawn, load averages 24-29 (1 min; another worker's `pnpm check` was running), M4 Max only.
+
+**The rule** (the lead's, fixed before the run): if fewer than half of the `ccd`-on residue (both seeds pooled, 37
+deep events) starts within 10 mm, a speculative band is not worth building. "Within 10 mm": 0 < h0 ≤ 0.010 m, clear of
+the surface but inside a band of `contactMargin`, the only points such a band adds.
+
+**The readings.** A deep event is a body counted in "> 0.10 m deep in that step or the next" (the gain step, where it
+gained more than 10 rad/s, or the step after). Its deepest part point is taken at the step where the body was
+deepest; h0 is that point's height above the ground at that step's start (the same part point at the pose read after
+the step before).
+- **h0** (fixed before the run): at the start of the deepest step.
+- **Entry h0** (added after the first run, 2026-12-05): the same point at the start of the gain step. The fixed h0
+  reads the second step for every event deepest in the step after its gain step: all 12 `ccd`-on events with h0 ≤ 0
+  are such events, their point already 0.09-0.16 m deep at that step's start (2208 among them, +0.006 m at step 43
+  in its twin). Stated before it ran: equal to h0 for the events deepest in their gain step; 2208's +0.006 m; the
+  verdict flips if 19 or more of the 37 start within 10 mm (7 or more of the 12); a guess of 3-6 of the 12.
+
+| Seed, `ccd` | Deep events | h0: ≤ 0, 0-10 mm, 10-20 mm, > 20 mm | Entry h0: ≤ 0, 0-10 mm, 10-20 mm, > 20 mm |
+|---|---|---|---|
+| 10000, off | 119 | 24, 20, 15, 60 | 14, 16, 7, 82 |
+| 10000, on | 23 | 6, 8, 4, 5 | 0, 11, 6, 6 |
+| 10002, off | 123 | 36, 20, 14, 53 | 20, 15, 12, 76 |
+| 10002, on | 14 | 6, 4, 3, 1 | 0, 8, 4, 2 |
+| `ccd` on, pooled | 37 | **12 within 10 mm** | **19 within 10 mm** |
+
+- The counts reproduce the recorded table exactly (119 and 23, 123 and 14), as they had to.
+- **By the rule as fixed: 12 of 37, fewer than half: not worth building.** Expected "at most a third with `ccd` on":
+  right (32%). Expected "most above 0.010 m with `ccd` off": right (142 of 242).
+- **By entry h0: 19 of 37, the verdict flips** (7 of the 12, my guess of 3-6 wrong). 2208's entry h0 is +0.0062 m,
+  as its twin read.
+- **The two readings disagree.** The entry reading is the one that describes the arrival; the rule was fixed on h0 at
+  the start of the deepest step. So **the rule as fixed does not settle the question**, and neither reading is
+  declared a pass.
+- Every one of the 37 `ccd`-on events started its gain step clear of the ground (entry h0 > 0). With `ccd` off, 31 of
+  242 start within 10 mm by entry h0.
+
+**(f2)**, the L falling over from 30° at 1/30 (GpuSolver3D defaults, 600 steps), deepest point and h0:
+
+| `ccd` | `stepStartArms` off | `stepStartArms` on |
+|---|---|---|
+| off | −0.0101 m at step 11, h0 −0.010032 m | −0.0628 m at step 10, h0 +0.010032 m |
+| on (2.4 m/s) | −0.0100 m at step 600, h0 −0.0100 m | −0.0101 m at step 11, h0 −0.010048 m |
+
+- The `ccd`-off rows reproduce the logged deepest points. Off, the deepest point is the resting depth, reached in
+  contact (h0 ≤ 0): right. On, a landing from above, h0 > 0.010 m: right, by 32 µm. "`ccd` on changes neither
+  class": **wrong**; it removes the `stepStartArms` deep landing.
+
+**Design note: speculative points as an opt-in (reasoning from the code, not built).**
+- **Entry points.** Box clipping (the separated-pair return, `wgsl-collision.ts:432`, and the clip test at `:534`,
+  `dist > PLANE_EPSILON`, which would take a band); `polyTriangle`'s `triSep > 0` (`wgsl-geometry-poly.ts:540`) and its
+  three `dist > POLY_PLANE_EPSILON` filters (`:415`, `:451`, `:486`), which `ccd` already rewrites to
+  `POLY_PLANE_EPSILON + ccdKeep` (`wgsl-ccd.ts:613-642`); `'columns'` (`wgsl-heightfield-columns.ts:16-20`), which
+  would need the same band. A band from approach speed × dt is `ccd`'s pad (`ccdPad`, `wgsl-ccd.ts:199-201`); a fixed
+  band reaches only points closing slower than band / dt (0.3 m/s at 10 mm and 1/30).
+- **What the row does with positive clearance:**
+
+  | Concern | Today's code | Guard a band would need |
+  |---|---|---|
+  | Normal force | The default C0 (`dot(n, d) + contactMargin`) times 1 − α gives C = 0.01·(h + 0.01): a force after about 0.16 mm of motion at h = 6 mm. `ccd`'s rule c0x / (1 − α) (`wgsl-collision.ts:811`, `:979`) holds it at zero until the point is margin-deep | `ccd`'s rule |
+  | Carried λ | λ·α·γ is carried for any point matched by key (`:814`, `:982`): a point that pushed last step and has lifted pushes while pen·C < \|λ\|; the first clear step's dual writes it to 0 (`wgsl-solve.ts:1266`) | λ = 0 for points clear at the step start |
+  | Friction | `bounds = abs(F.x) * friction`, F.yz scaled into it (`wgsl-solve.ts:223-226`): zero whenever F.x = 0 | none |
+  | Stick anchors | The dual sets the stick bit when `frictionScale <= bounds` (`wgsl-solve.ts:1270-1274`): 0 ≤ 0 on a plumb drop with no tangential motion; the next step keeps the old anchors (`wgsl-collision.ts:965-972`) | inherit stick only after a pushing step (previous λ.x < 0), in the contacts module |
+  | Stiffness with no force | The primal adds pen to all three rows whatever F is (`addRow`, `wgsl-solve.ts:1111-1113`), as the reference does; with `massPenalty` the floor is min(m)/dt² a row (`wgsl-collision.ts:761-765`). **A rough linear estimate, not measured:** four clear points cut each iteration's move to about 1/5, about 11% of the step lost after 10 iterations | PENALTY_MIN and no carried pen for clear points: a softer new contact (the deep arrivals' cause 2) and `massPenalty`'s territory, a ruling first |
+
+- **Today's `ccd`, a fact from the same code:** its speculative points are rows of this kind. They add penalty
+  stiffness to all three rows while carrying no force. Whether that is a measurable drag on, for example, a body
+  falling beside a wall is unmeasured.
+- **Costs and risks.** `polyPoint` keeps the deepest point and four extremes by position (`:341`), so a far
+  hovering point can take an extreme slot from a touching one. Box clipping keeps up to `MAX_CONTACTS` 8 (`:379`), so
+  touching points would have to be clipped first. There would be more manifolds wherever neighbours are within the
+  band (cost unmeasured). Resting stacks would gain side rows with no force but with stiffness. In sleeping, any
+  manifold with points unites two awake bodies and wakes a sleeping partner (`sleeping.ts` `SLEEP_EDGE`), so piles
+  would wake within 1 cm and sleep later.
+- **What covers what:**
+
+  | | Speeds reached | Pairs | Turns | Correction |
+  |---|---|---|---|---|
+  | `ccd` pad | any, by step-start speed and spin | moving against fixed only | spin at the step start, not one gained in the step | force in the solve |
+  | Turn check | turns made in the step, any size | boxes and hulls against fixed bodies they have contacts with | yes; not compounds, spheres, capsules or sails (`wgsl-ccd.ts:794`) | position push after the solve |
+  | Fixed band | only points already within 1 cm | any, two dynamic bodies and compounds included | only if the point starts within 1 cm | force in the solve |
+
+- **Recommendation (the design note's, before this measurement):** not built as an opt-in of its own. The measured
+  gaps are `ccd`'s: two dynamic bodies (#5808 entered 2208 0.097 m deep) and a spin a compound gains in the step,
+  which the turn check skips.
+- **Lead ruling (2026-12-05).** The rule's recorded verdict is the fixed reading's, 12 of 37, fewer than half; the
+  entry reading stands beside it as a dated addition made after the first run, with its flip threshold and the wrong
+  guess as stated. The decision on the band does not rest on this rule: it stays not built, for the design note's
+  other reasons, and is revisited after the compound turn check (STE-3746), by counting how many of the `ccd`-on
+  residue remain and reading their entry h0.
+
 ## 2026-12-05 — `releaseSlidingAnchors` (opt-in, reference and GPU): a contact whose last friction force was at the cone takes fresh anchors at the step start, so a stopped box is no longer drawn back toward where it rested (≤ 0.22 mm after a stop, against up to 353 mm); bounds 6 and 7 missed as written and were replaced by the lead's ruling (STE-3764)
 
 Source: `main` at `a6600de` plus the `ste-3764-release-sliding-anchors` branch (merged with `main` at `2cb5adf`):
