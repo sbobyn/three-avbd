@@ -211,6 +211,15 @@ export interface WorldOptions {
    */
   exactSpin?: boolean;
   /**
+   * Opt-in, default false (STE-3761, 2026-12-05; absent or false: the World compiles exactly what it did). A body
+   * touching a fixed body that is moving this step (moveTo, or a velocity given with `set`: a platform, a conveyor, a
+   * turntable) is then never started at rest (GpuSolverOptions.startAtRestMovingSupport). Without it a body riding a
+   * platform that turns back can be left behind: slower than 0.1 m/s where the platform turns, it keeps its speed while
+   * the platform turns away (docs/FINDINGS.md "A rider left behind on a reversing platform"). It changes nothing when
+   * `world.solver.params.startAtRest` is off. Measured on an M4 Max only; docs/API.md under `moveTo`.
+   */
+  startAtRestMovingSupport?: boolean;
+  /**
    * Opt-in, default false (STE-3757, 2026-12-05; absent or false: the World draws exactly what it did). BodyMesh then
    * draws each body at a blend of where it was at the start of the last step and where it is now, at `world.alpha`,
    * the share of a step `update` has carried over, so a World stepped below the display rate moves smoothly on screen.
@@ -1831,6 +1840,7 @@ export class World {
       ...(jointTuning ? { joints: jointTuning } : {}),
       ...(options.bodyFrameInertia ? { bodyFrameInertia: true } : {}),
       ...(options.exactSpin ? { exactSpin: true } : {}),
+      ...(options.startAtRestMovingSupport ? { startAtRestMovingSupport: true } : {}),
       ...(options.rotatingCompaction ? { rotatingCompaction: true } : {}),
       ...(options.gyroscopicMidpoint ? { gyroscopicMidpoint: true } : {}),
       ...(options.positionPrecision ? { positionPrecision: options.positionPrecision } : {}),
@@ -1971,6 +1981,7 @@ export class World {
     if (options.contactOverflowGuard === 'rewind' && growth === 'fixed') throw new Error("World.create: contactOverflowGuard 'rewind' needs adaptive storage (fixed storage counts an overflowing step and never holds it)");
     if (options.bodyFrameInertia !== undefined && typeof options.bodyFrameInertia !== 'boolean') throw new TypeError(`World.create: bodyFrameInertia must be true or false, not ${String(options.bodyFrameInertia)}`);
     if (options.exactSpin !== undefined && typeof options.exactSpin !== 'boolean') throw new TypeError(`World.create: exactSpin must be true or false, not ${String(options.exactSpin)}`);
+    if (options.startAtRestMovingSupport !== undefined && typeof options.startAtRestMovingSupport !== 'boolean') throw new TypeError(`World.create: startAtRestMovingSupport must be true or false, not ${String(options.startAtRestMovingSupport)}`);
     if (options.interpolate !== undefined && typeof options.interpolate !== 'boolean') throw new TypeError(`World.create: interpolate must be true or false, not ${String(options.interpolate)}`);
     if (options.rotatingCompaction !== undefined && typeof options.rotatingCompaction !== 'boolean') throw new TypeError(`World.create: rotatingCompaction must be true or false, not ${String(options.rotatingCompaction)}`);
     if (options.gyroscopicMidpoint !== undefined && typeof options.gyroscopicMidpoint !== 'boolean') throw new TypeError(`World.create: gyroscopicMidpoint must be true or false, not ${String(options.gyroscopicMidpoint)}`);
