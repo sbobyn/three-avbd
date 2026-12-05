@@ -1,8 +1,9 @@
 # three-avbd 0.4.0 release notes
 
 **Release date: 2026-11-0X** (set on publication). Source: `main` at or after `0eb5ee1`; changes
-since 0.3.0 (published from `9b9c27b`). The repository keeps no separate CHANGELOG; these notes
-are the 0.4.0 changelog entry.
+since 0.3.0 (published from `9b9c27b`). These notes are the long form;
+the short changelog entry, including the 2026-12-04 pre-release `0.4.0-rc.1`, is in
+[CHANGELOG.md](../CHANGELOG.md).
 
 0.4.0 makes body state safe to write and observe, adds body lifecycle, fixed storage and pools,
 CPU static queries and capability preflight, and ships the experimental SDF entry point. It
