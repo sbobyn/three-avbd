@@ -2,6 +2,141 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-05 — Stick rules against the creep, in the CPU reference: no rule for the stick bit reaches a round part, and keeping a round part's anchors starts it rolling; carrying its slip instead (D) removes the capsule's creep; A (stick by force) equals C and removes the 20° slide-back; bounds 2 and 4 as written fail for the default too (STE-3767, measurement only, no solver change)
+
+Source: `main` at `1655dd7`; `src/` and `tests/` unchanged.
+
+**How.** `scripts/stick-rules-probe.ts` patches the reference's `Manifold.prototype.initialize` and `.updateDual` at
+run time and restores them after each run. No scratch branch was needed.
+- The wrapped `initialize` lets the ported method take fresh anchors. For each contact whose key matches, it then
+  sets the bit the ported method would, applies the rule's keep test, and puts back the kept anchors. It recomputes
+  C0 exactly as the ported code does.
+- `check`: with the default rule, the wrapper reproduces the unpatched reference bit for bit in all nine scenes.
+- B's recomputed C_t reproduces the dual's λ_t inside the cone to 0 relative. It matches the dual's bit in all
+  1,234,620 contact-iterations inside the cone.
+
+Every part's predictions are in the script's header, committed before it ran (five commits). Misses are recorded
+there with their date. This is the CPU reference only, run on the M4 Max: poses, no timings. **No GPU run, and no M1
+or GTX 1080 figures.** Every figure is a measurement, not a bound.
+
+Settings: dt 1/60 and 10 iterations throughout.
+- The capsule scene (#364's): μ 0.6, g 10, a fixed box turned 6°.
+- Bounds 2, 4 and 5 use #351's boxes: μ 0.5, g 9.81.
+
+**Candidates.**
+- **A.** Stick by force. After each dual, the bit is set when λ_n < 0 and |λ_t| ≤ 0.99 μ|λ_n|.
+- **B.** Stick when |C_t| < v_rest·dt, with v_rest = 0.01 m/s (0.167 mm a step).
+  - That speed is the repo's own rest speed (`src/comparison/final-window.ts` `REST_SPEED`). It is above the creep
+    speeds measured so far, but under the pour's tables' fastest steps (0.39 mm).
+- **C.** Keep the anchors when the key matches and the last λ was inside the cone (A's test), ignoring the bit.
+- **R** (added). A round pair keeps its anchors when its round side's body-local contact point moved less than ε
+  (1e-5 m) since the last step. R was run alone and with A, B and C.
+  - **R2** was R's one retry, with ε = v_rest·dt.
+- **D** (added after R2). For a round pair, the anchors are taken fresh, as now. While the contact's bit is set, its
+  tangential slip so far is carried into the next step's C0: C0_t′ = C_t + α·C0_t, which is what kept anchors would
+  give.
+  - **Why D:** the readouts below show that keeping a round pair's anchors spins it up. Fresh anchors with step-start
+    arms already measure the material point's slip over one step, and a pure roll leaves that near zero. What fresh
+    anchors lose is the slip that friction let through.
+  - D was run with the default bit and with A's bit (A+D). Boxes are untouched by construction, and equal bit for bit.
+
+**Results.** Cells give the first figures. Percentages are against the default, except where marked "Coulomb".
+
+| Rule | 1. Creep, mm per 600 steps after step 600 | 2. 35° acceleration; flat stop | 3. Roll 6°, 300 steps | 4. After the flat stop, release off / on | 5. Stack / pile at step 300 |
+|---|---|---|---|---|---|
+| default | capsule 0.748, 0.712, 0.703; nudged box 0.076 / 0.058 over 600–1,200 | 1.6074 m/s² (Coulomb −0.09%); 507.8 mm (Coulomb +24.5%) | sphere 5,048.16 mm, capsule 4,739.40 | 0.305 / 0.307 mm, backward | — |
+| A | capsule unchanged (cannot reach a round pair); nudged box 0.105 / 0.096 | 0.00%; +0.60% (510.8 mm) | 0.000% | 0.307 / 0.307 | 0.0000 / 0.0000 mm |
+| B | capsule unchanged; nudged box 0.077 / 0.058 | 0.00%; 0.00% | 0.000% | 0.305 / 0.307 | 0.0000 / 0.0000 |
+| C | equal to A, bit for bit, in every scene | | | | |
+| R, alone or with A, B, C | capsule 0.747–0.748, 0.712, 0.703 | as the rule without R | 0.000% | as without | as without |
+| R2 (retry) | capsule 0.751–0.753, 0.717, 0.708 | as without | ≤ 0.013% (2°: ≤ 0.065%) | as without | as without |
+| D | capsule −0.014, −0.004, −0.001 | boxes as default; sliding capsule 0.00%, 0.00% | −0.001% / −0.005% (2°: the same) | boxes as default; capsule 0.129 / 0.129 | as default, bit for bit |
+| A+D | capsule −0.016, −0.004, −0.001 | boxes as A; capsule 0.00%, 0.00% | −0.003% / −0.011% (2°: −0.003% / −0.010%) | boxes as A; capsule 0.126 / 0.126 | as A |
+
+Bound 6 holds for every rule. Off, the prototype holds the ported methods, and the wrapper with the default rule is
+bit-identical.
+
+**Bounds as written.**
+- **1.** Only D and A+D meet it, on the capsule.
+  - A, B and C cannot reach a round pair: the reference never keeps a capsule pair's anchors, whatever the bit says.
+    So they were judged on the fallback box, and all fail there, the default too.
+  - The fallback's 600–1,200 window measures a slow uphill settle on the slope, not the nudge. Without any nudge the
+    default moves 0.0776 mm in it, 0.0595 uphill. A moves 0.104 mm without a nudge.
+  - A does hold the nudge itself sooner: 0.120 mm over the first 600 steps after a 0.003 m/s nudge, against the
+    default's 0.593 and B's 0.263.
+- **2.** The incline holds for every rule.
+  - The flat stop fails as written for every row, the default included: 507.8 mm against Coulomb's 407.7. This is
+    STE-3763's defect at 1/60. #351's 1,271.7 mm was its 1/30 trace.
+  - Against the default, every row is within 0.60%.
+  - D's sliding capsule is −4.0% from Coulomb, the default too.
+- **4.** It fails as written for every box row, the default included. The default moves 0.305 mm backward after the
+  stop. Candidates are within 0.002 mm of the default.
+  - The 0.22 mm figure was the GPU's (#351). The sliding capsule moves 0.126–0.129 mm.
+- **3 and 5** hold for every rule.
+- So, as written, bounds 2 and 4 rule out every candidate and the default alike. Read against the default, none is
+  ruled out. **This needs the lead's ruling.**
+
+**What the readouts show.**
+- **A and C are one rule in the reference.** A's bit after the last dual is C's test at the next `initialize`, and
+  nothing else in the reference reads the bit. They are equal bit for bit in all eight box scenes.
+  - On the GPU they could differ only where the bit is read elsewhere: `wgsl-friction-reset.ts`, `wgsl-sdf-bridge.ts`,
+    the CCD rewrite and `sensor-preparation.ts`. I have not read those for this.
+- **A removes the 20° slide-back** (#351's bound 7 scene, pushed up at 2 m/s). After the stop it moves 0.00 mm with
+  release off, against the default's 221.40. In the reference A covers `releaseSlidingAnchors`; B does not (221.39).
+- **Keeping a round pair's anchors starts a roll.**
+  - Under R, the 6° capsule (axis along the fall line) starts rolling sideways about its own axis. R kept 884
+    contact-steps, the last at step 557. From then on the capsule rolls 6.1–6.4 mm a window at 1.09e-5 m a step,
+    just over ε, so R keeps nothing more.
+  - Under R2 it rolls 101–102 mm a window at 1.70e-4 m a step, again just over its ε.
+  - Nothing resists a roll across the slope, so the roll runs on. The creep along the axis is unchanged.
+  - The default capsule's contact point moves 5.7e-10 m a step, with no spin and no sideways motion.
+  - So a "not rolling, keep the anchors" test defeats itself: the kept anchors drive the roll that ends them.
+- **D holds the capsule without a roll:** sideways 0.000 mm in every window. Rolling is unchanged: within 0.011% on
+  6° and 2°.
+
+**Recommendation.**
+- **A+D as one opt-in.**
+  - D is the only rule here that removes the measured round-part creep.
+  - D carries slip only while the bit is set. The pour's tables move more than 10 µm a step and never get the default
+    bit (#366), so they would need A's bit by force for D to act.
+  - A also removes the reference's 20° slide-back without `releaseSlidingAnchors`.
+  - Against it: A's settle on the 12° box is larger (0.104 against 0.078 mm a window). A must also be checked on the
+    GPU's reuse path, which keeps anchors whatever the bit says.
+- **B is not recommended.** It changed nothing measurable here.
+- **R is ruled out by its own readouts.**
+- **The uphill settle of a box on a slope is logged, not explained.** It is 0.06–0.10 mm a window at steps 600–1,500
+  and decays (b1's box: −0.057, −0.015, −0.004).
+
+**What a GPU opt-in would touch** (not built; line numbers at `1655dd7`).
+- **A:**
+  - The dual's bit at `wgsl-solve.ts:1273–1274`. It would be set by force, and cleared at the cone, where today it
+    is left unchanged.
+  - The reuse path at `wgsl-geometry.ts:801–805`. It copies anchors whatever the bit while neither body has moved
+    2 mm (#351), so it would have to honour the bit.
+  - `wgsl-release-sliding-anchors.ts` would then be redundant where A applies.
+  - The other readers of `STICK_BIT` listed above, which I have not read for this.
+- **D:**
+  - **The dual, `wgsl-solve.ts:1273`.** On the last iteration, a round contact with the bit set would write
+    C_t + α·C0_t. Round means the same test as the step-start arms at `wgsl-solve.ts:202`.
+  - **Storage.** The 16-word contact record is full (`layout.ts:162–167`). Its C0 tangents sit in `K_PEN`.w and
+    `K_LAM`.w. The carried slip could go there after the last dual only if nothing later in the step reads them;
+    otherwise it needs a new buffer.
+  - **Where round anchors are taken fresh and C0 is recomputed.** Here the next step would add the previous
+    contact's carried slip when the bit is set:
+    - `wgsl-geometry.ts:845–852` (emitStaged) and the reuse branch at `:801`;
+    - `wgsl-collision.ts:969` (`anySphere` at `:925`);
+    - the CCD rewrites at `wgsl-ccd.ts:346` and `:726–727`.
+  - **The tangent basis.** It can turn between steps on curved ground, a heightfield or a mesh. The carried slip
+    would then need re-projecting. The reference's plane keeps one basis, so this was not tested.
+  - **No change at the rolling-bit sites.** These are `wgsl-geometry.ts:192/589`, `wgsl-compound.ts:139/208/499`,
+    `compound-keys.ts:180/192` and `wgsl-capsule.ts:47`. They already decide which contacts D would apply to.
+
+**Not covered.**
+- Compounds' round children. D's gate in the script uses the pair's `rolling` flag, which covers them, but no
+  compound was run. R's point test reads capsule bodies only.
+- Heightfields and meshes (the reference has neither).
+- The pour itself.
+
 ## 2026-12-05 — How often the shipped scenes leave bodies pending at the colour cap: 9 of 47 reach the cap, 7 only in steps 1-10; two playground scenes are at the cap later (Brick Ring 110k, Custom) at 20-32 times their median step, and five stall at 6-44 times from bodies the colouring rounds leave pending; one pending body serialises its whole colour
 
 Source: branch `ste-3766-cap-hits` from `main` at `59f0322`: `scripts/cap-hits.ts` only (no `src/` or test change; the
