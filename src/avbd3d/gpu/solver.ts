@@ -792,8 +792,11 @@ export interface GpuSolverOptions {
    * of it can be behind the triangle's plane (its extent), instead of once its centre is past its smallest half extent
    * (capped at 10 cm), so a part landing past that in one step is pushed back up instead of let go for good. Meshes
    * and spheres keep the rule of before. False: every geometry module is exactly the one of before.
+   * 'columns' (opt-in, STE-3747, ./wgsl-heightfield-columns.ts, docs/API.md "Heightfields"): true, and a box's or
+   * hull's vertices under a heightfield triangle (in its column, behind its plane) that made no point take its face,
+   * so a part partly or wholly under the ground has a contact pushing it up. True and false compile what they did.
    */
-  solidHeightfields?: boolean;
+  solidHeightfields?: boolean | 'columns';
   /**
    * Opt-in, absent by default (STE-3723, ./wgsl-particle-margin.ts, docs/API.md "Particle contact margin"): a contact
    * between a particle and a non-particle body takes min(params.contactMargin, fraction × the particle's radius) as
@@ -1150,7 +1153,7 @@ export class GpuSolver3D {
   /** GpuSolverOptions.hullVertexContacts. */
   readonly hullVertexContacts: boolean;
   /** GpuSolverOptions.solidHeightfields. */
-  readonly solidHeightfields: boolean;
+  readonly solidHeightfields: boolean | 'columns';
   /** GpuSolverOptions.particleMarginFraction (undefined: off). */
   readonly particleMarginFraction: number | undefined;
   /** GpuSolverOptions.particleCcd (false: off). */
@@ -1479,7 +1482,7 @@ export class GpuSolver3D {
     if (options.hullVertexContacts && options.shaders?.contacts !== undefined) throw new Error('GpuSolver3D: hullVertexContacts needs the built-in contact shaders');
     // layout.ts HULL_VERTEX_CONTACTS' default applies to the built-in contacts modules; a custom one refuses only an explicit option
     this.hullVertexContacts = options.hullVertexContacts ?? (options.shaders?.contacts === undefined && HULL_VERTEX_CONTACTS);
-    if (options.solidHeightfields !== undefined && typeof options.solidHeightfields !== 'boolean') throw new Error('GpuSolver3D: solidHeightfields must be boolean');
+    if (options.solidHeightfields !== undefined && typeof options.solidHeightfields !== 'boolean' && options.solidHeightfields !== 'columns') throw new Error("GpuSolver3D: solidHeightfields must be boolean or 'columns'");
     this.solidHeightfields = options.solidHeightfields ?? SOLID_HEIGHTFIELDS;
     this.particleMarginFraction = checkParticleMarginFraction(options.particleMarginFraction, 'GpuSolver3D');
     if (this.particleMarginFraction !== undefined && options.shaders?.contacts !== undefined) throw new Error('GpuSolver3D: particleMarginFraction needs the built-in contact shaders');
@@ -1733,7 +1736,7 @@ export class GpuSolver3D {
       contacts: shaders.contacts,
       particles,
       ...(this.hullVertexContacts ? { hullVertexContacts: true } : {}),
-      ...(this.solidHeightfields ? { solidHeightfields: true } : {}),
+      ...(this.solidHeightfields ? { solidHeightfields: this.solidHeightfields } : {}),
       ...(this.particleMarginFraction !== undefined ? { particleMarginFraction: this.particleMarginFraction } : {}),
       ...(this.particleCcd ? { particleCcd: this.particleCcd } : {}),
       argsCode: makeArgsWGSL(PRELUDE_3D, { ...ARGS_ITEMS_3D, colorThreads: ARGS_ITEMS_3D.colorThreads + (particles ? PARTICLE_BUCKET_WGSL : ''), colors: `

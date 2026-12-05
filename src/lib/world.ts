@@ -239,8 +239,10 @@ export interface WorldOptions {
    * of it can be under the surface, instead of once its centre is past its smallest half extent (capped at 10 cm). A
    * part landing past that in one step (a thin leg at 3-7.5 m/s) is pushed back up instead of let go and carried
    * through the ground. Meshes and spheres are unchanged. Measured on an M4 Max only; docs/API.md "Heightfields".
+   * 'columns' (opt-in, STE-3747): also, a box's, hull's or compound box/hull part's vertices under a heightfield
+   * triangle that made no contact take its face, so a part partly or wholly under the ground is pushed back up.
    */
-  solidHeightfields?: boolean;
+  solidHeightfields?: boolean | 'columns';
   /**
    * Opt-in deep-contact recovery (STE-3739, 2026-12-04; absent: the World compiles exactly what it did). A contact's
    * normal row corrects (1 − alpha) of its step-start depth a step, 1% at the step's 0.99: a part found 0.2 m deep
@@ -1893,7 +1895,7 @@ export class World {
     if (options.gyroscopicMidpoint !== undefined && typeof options.gyroscopicMidpoint !== 'boolean') throw new TypeError(`World.create: gyroscopicMidpoint must be true or false, not ${String(options.gyroscopicMidpoint)}`);
     if (options.gyroscopicMidpoint && !options.bodyFrameInertia) throw new Error('World.create: gyroscopicMidpoint needs bodyFrameInertia (the gyroscopic term is part of it)');
     if (options.hullVertexContacts !== undefined && typeof options.hullVertexContacts !== 'boolean') throw new TypeError(`World.create: hullVertexContacts must be true or false, not ${String(options.hullVertexContacts)}`);
-    if (options.solidHeightfields !== undefined && typeof options.solidHeightfields !== 'boolean') throw new TypeError(`World.create: solidHeightfields must be true or false, not ${String(options.solidHeightfields)}`);
+    if (options.solidHeightfields !== undefined && typeof options.solidHeightfields !== 'boolean' && options.solidHeightfields !== 'columns') throw new TypeError(`World.create: solidHeightfields must be true or false (or 'columns'), not ${String(options.solidHeightfields)}`);
     if (options.positionPrecision !== undefined && options.positionPrecision !== 'compensated' && options.positionPrecision !== 'displacement' && options.positionPrecision !== 'f32') throw new TypeError(`World.create: positionPrecision must be 'compensated', 'displacement' or 'f32', not ${String(options.positionPrecision)}`);
     checkStability(options.stability, 'World.create');
     checkDeepContacts(options.deepContacts, 'World.create');
