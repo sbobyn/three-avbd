@@ -2664,6 +2664,8 @@ Source: `main` at `a6600de` plus the `ste-3764-release-sliding-anchors` branch, 
   float arithmetic, not a release: the option with its test made inert gives the same poses bit for bit. A seeded
   step agrees with the reference within 3.3e-7.
 - **Limits.**
+  - Turning the option on can change a resting scene by about 0.01 mm even where no contact is released: the rewritten
+    contacts module compiles to slightly different float arithmetic.
   - With `frictionPenaltyReset`, logged not bounded: a box at rest at 99.95% of μ moves more than with
     `frictionPenaltyReset` alone, 9.29 against 6.95 mm over 300 steps at dt 1/60 and 10 iterations (5.81 against
     5.22 mm at dt 1/30 and 40). Not explained.
