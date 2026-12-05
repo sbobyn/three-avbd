@@ -805,9 +805,11 @@ export interface GpuSolverOptions {
    * of it can be behind the triangle's plane (its extent), instead of once its centre is past its smallest half extent
    * (capped at 10 cm), so a part landing past that in one step is pushed back up instead of let go for good. Meshes
    * and spheres keep the rule of before. False: every geometry module is exactly the one of before.
-   * 'columns' (opt-in, STE-3747, ./wgsl-heightfield-columns.ts, docs/API.md "Heightfields"): true, and a box's or
-   * hull's vertices under a heightfield triangle (in its column, behind its plane) that made no point take its face,
-   * so a part partly or wholly under the ground has a contact pushing it up. True and false compile what they did.
+   * 'columns' (opt-in, STE-3747, ./wgsl-heightfield-columns.ts, docs/API.md "Heightfield columns"): true, and a box's
+   * or hull's vertices, a capsule's segment ends and a sphere's centre (bodies and compound parts, not particles)
+   * under a heightfield triangle (in its column, behind its plane) that made no point take its face, so a part partly
+   * or wholly under the ground has a contact pushing it up (World.addHeightfield deepens the heightfield's box so a
+   * body wholly under is paired). True and false compile what they did.
    */
   solidHeightfields?: boolean | 'columns';
   /**
