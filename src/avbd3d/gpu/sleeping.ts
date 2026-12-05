@@ -1033,7 +1033,8 @@ export class SleepStage3D {
   /**
    * @internal World.restore (STE-3347): the parked store at exactly `manifolds` and `contacts` records,
    * its contents left to the caller (a snapshot overwrites them), and no queued request: the snapshot's
-   * state words already hold what the saved World's requests did.
+   * state words already hold what the saved World's applied requests did, and its queue, if any, is put
+   * back by restoreQueue (STE-3759).
    */
   restoreTo(manifolds: number, contacts: number): void {
     if (manifolds !== this.parkedManifolds || contacts !== this.parkedContacts) {
@@ -1075,6 +1076,18 @@ export class SleepStage3D {
 
   get pending(): boolean {
     return this.requests.size > 0 || this.wakeAllPending;
+  }
+
+  /** @internal World.save (STE-3759): the queue as it stands, by slot ascending, and whether every island's wake is queued. */
+  get queue(): { requests: [number, number][]; wakeAll: boolean } {
+    return { requests: [...this.requests].sort((a, b) => a[0] - b[0]), wakeAll: this.wakeAllPending };
+  }
+
+  /** @internal World.restore (STE-3759): the saved queue in place of whatever is queued (the caller checked it). */
+  restoreQueue(requests: readonly (readonly [number, number])[], wakeAll: boolean): void {
+    this.requests.clear();
+    for (const [slot, bits] of requests) this.requests.set(slot, bits);
+    this.wakeAllPending = wakeAll;
   }
 
   /** Write the pending requests (runs of consecutive slots in one write each); whether any. */

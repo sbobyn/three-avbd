@@ -2,6 +2,178 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-05 — A landing on an edge keeps too much energy: the contact row takes a box's lever arms at the current rotation; at the step-start rotation the reference lands on the rigid no-bounce answer (STE-3762, controlled case, no solver change)
+
+Source: `main` at `4d318fa`, `scripts/landing-probe.ts` (parts `landing`, `sweep`, `arms`, `penalty`, `world`), branch
+`ste-3762-landing-probe`; scratch runs first, reproduced by the committed script (the reference and the seeded GPU to
+the digit in all 1,728 `landing` runs; `world` within 0.002, its GPU runs differing run to run by that much). The
+two overrides used below (lever arms at the step-start rotation; a new contact's penalty starting at m/dt²) exist in
+the script only, not in the solver. Expectations were stated before each run, wrong ones marked (the script's
+header). Counts and poses, no timings; another GPU job was running during the GPU parts. M4 Max only.
+
+This follows "Landings that keep their energy as spin" (below). That entry's "cause not yet found" is superseded for
+the controlled case. Whether this cause is the one in the pour (bodies 2208 and 1550) is indirect and not verified:
+they turned about 0.37 rad in their landing step, the range where the error below is large.
+
+**The case.** One body lands on a flat fixed floor, away from any pour, with gravity 0, so a landing at v is exactly
+that. Bodies: a box 0.6 × 0.2 × 0.2, and the L of `tests/helpers/compounds.ts`; density 500, μ 0.6. Poses: flat; edge
+(30° about y); corner (then 20° about x). Speeds 2, 5 and 8 m/s; dt 1/30 and 1/60. Entry: late (the contact made
+already v·dt/2 deep, as in the pour) or touching (the contact exists at the start of the landing step). Solvers:
+- the reference;
+- the GPU as a World runs it;
+- the GPU with `ccd`;
+- the GPU with its five contact flags off (`matchNearest`, `faceBias`, `reuseContacts`, `startAtRest`, `massPenalty`).
+
+**The answer it is held to.** No bounce, Coulomb friction, worked out exactly for each pose. With r the contact point
+less the centre of mass, I_w the world inertia and K = (1/m)1 − [r]× I_w⁻¹ [r]×:
+- sticking: J = K⁻¹(−u0), used if the sideways part of J is at most μ times the normal part;
+- sliding: J = J_n(n − μŝ);
+- frictionless: J = (v / nᵀKn)·n, the most energy any no-bounce landing can keep;
+- flat: 0.
+
+"Kept" below is the kinetic energy after the landing step as a fraction of ½mv², measured with the true inertia.
+
+**The four outcomes, and which happened:**
+
+| If the energy is kept … | it means | Result |
+|---|---|---|
+| at every iteration count | the method or the contact row | **Yes.** 40 and 160 iterations agree, well above the answer |
+| only at 10 iterations | convergence | **Partly, and separately.** 10 keeps more again: the reference's new-contact penalty, below |
+| only when the contact is late | first-contact handling | **No.** Late and touching keep the same to 0.01 in 83 of 96 edge and corner cases at 40 and 160 iterations; where they differ (box corners at 1/30, up to 0.088), late keeps less. The depth differs |
+| on the GPU but not the reference | a GPU difference | **No.** With its flags off the GPU matches the reference on the landing step to 0.005 in 431 of 432 cases; its flags on lower what 10 iterations keep |
+
+The flat landings keep 0 at 40 and 160 iterations; at 10 the reference keeps up to 0.263 (the L, v2, 1/60) and the
+GPU 0. Edge and corner landings (reference, touching, bodyFrameInertia off):
+
+| Case | 10 its | 40 its | 160 its | Sticking answer | Frictionless |
+|---|---|---|---|---|---|
+| box edge v2 1/60 | 0.604 | 0.373 | 0.372 | 0.330 | 0.569 |
+| box edge v5 1/60 | 0.566 | 0.456 | 0.456 | 0.330 | 0.569 |
+| box edge v8 1/30 | 0.717 | 0.715 | 0.715 (18.5 rad/s against 12.59) | 0.330 | 0.569 |
+| box corner v8 1/30 | 0.832 | 0.804 | 0.804 | 0.318 | 0.614 |
+| L edge v8 1/30 | 0.502 | 0.513 | 0.513 (12.4 rad/s against 6.99) | 0.191 | 0.453 |
+| L corner v2 1/60 | 0.733 | 0.248 | 0.211 | 0.196 | 0.504 |
+
+- **With `ccd` on**, the turn check (boxes and hulls only) cuts the box's spin at 1/30 v8 to **below** the answer: box
+  edge 0.198-0.204, box corner 0.156-0.165. It changes nothing for the L, which it does not cover (STE-3746).
+- Some rows fall to 0 two steps after the landing. The box turns onto its face, and that flat landing stops it.
+
+**Step size** (part `sweep`, reference, 160 iterations, touching). The excess about halves as dt halves, so it scales
+with the turn in one step, down to 1/240. At 1/480 it comes back, a separate effect:
+
+| Case | 1/30 | 1/60 | 1/120 | 1/240 | 1/480 | Answer |
+|---|---|---|---|---|---|---|
+| box edge v5 | 0.600 | 0.456 | 0.384 | 0.360 | 0.545 | 0.330 |
+| box edge v8 | 0.715 | 0.547 | 0.426 | 0.373 | 0.488 | 0.330 |
+| L edge v8 | 0.513 | 0.294 | 0.236 | 0.216 | 0.447 | 0.191 |
+
+**Lever arms at the step-start rotation** (part `arms`, reference). The override sets the reference's `rolling` flag after
+`Manifold.initialize`, so `evaluate()` takes every contact's arms at `initialAng`. That is what it already does for
+capsule and sphere contacts; the stick anchors are left as chosen. At 160 iterations with bodyFrameInertia on, 46 of
+the 48 edge and corner landings (both entries) land within 0.005 of the sticking answer, and none above it by more
+than 0.001; with the default arms none of the 48 does. The other two are box corners landing late at 1/30, at 0.305
+against 0.318:
+
+| Case (1/30, touching, 160 its, bodyFrameInertia on) | Arms at current rotation | Arms at step start | Answer |
+|---|---|---|---|
+| box edge v8 | 0.715, 18.52 rad/s | 0.330, 12.58 rad/s | 0.330, 12.59 rad/s |
+| box corner v8 | 0.790, 24.80 rad/s | 0.318, 13.55 rad/s | 0.318, 13.56 rad/s |
+| L edge v8 | 0.513, 12.38 rad/s | 0.191, 6.99 rad/s | 0.191, 6.99 rad/s |
+| L corner v8 | 0.561, 13.71 rad/s | 0.196, 7.78 rad/s | 0.196, 7.78 rad/s |
+
+With bodyFrameInertia off, 24 of the 48 land within 0.005 (the edges). The corners keep 0.305 against 0.318, the
+world-axis inertia, not the row.
+
+**The new contact's penalty** (part `penalty`, reference). The reference starts a new contact at
+`PENALTY_MIN` = 1 and raises it by βLin·|C| an iteration. The GPU's `massPenalty` starts it at m/dt², and the override
+does the same on the reference.
+- The 1/480 residual is this. Box edge v5 at 1/480: 0.545 with the default penalty start; 0.330 with m/dt² and
+  step-start arms; 0.343 with m/dt² and current arms (on the step-size trend above).
+- At 10 iterations (bodyFrameInertia on, box and L, edge and corner, v 2/5/8, 1/30 and 1/60, both entries; 48 runs):
+
+| Arms | Penalty start | Most above the answer | Most below |
+|---|---|---|---|
+| current | `PENALTY_MIN` | 0.541 | 0.000 |
+| current | m/dt² | 0.473 | 0.000 |
+| step start | `PENALTY_MIN` | 0.538 | 0.000 |
+| step start | m/dt² | 0.001 | −0.009 |
+
+  So the reference's 10-iteration excess is the penalty start, on top of the arms. These 10-iteration runs were added
+  after `arms` showed it; no expectation was written before them.
+
+**What the row does with the approach velocity, by reading.** The two solvers match term for term: `evaluate()` in
+`src/avbd3d/ref/manifold.ts`, and `evalContact` in `src/avbd3d/gpu/wgsl-solve.ts`.
+- A new contact starts with λ = 0, at `PENALTY_MIN` on the reference or m/dt² on the GPU with `massPenalty`.
+- Its row is C = C0·(1 − α) + J·Δx, with α = 0.99 and C0 measured at the step start (plus the margin). So it keeps
+  almost all of the depth it was found with: it holds depth rather than undoing it.
+- The row stops the contact point's further inward movement over the step, while the body's predicted pose (position
+  plus velocity times dt) carries the centre on. Velocity is the pose change divided by dt.
+- So the contact point's inward velocity is removed, and the rest of the approach becomes rotation about the point.
+  That part is right: it is a sticking impulse, which the step-start-arm runs reproduce exactly.
+- The error is in J. Its rotation terms use r × n with r turned to the current rotation, while Δθ is measured from the
+  step start. With 0.3-0.6 rad of turn in a step, the row underestimates how far the point has gone down, so the body
+  turns faster.
+- The GPU already takes the step-start rotation for sphere and rolling contacts, for a matching reason (its comment: an
+  arm turned with the body "puts a false separation into the normal row, so the sphere sank through the ground while
+  gaining energy"). Boxes and hulls keep the current rotation "as the reference does for boxes", and the reference
+  ports upstream avbd-demo3d.
+
+**Ruled out:**
+- convergence for the arms effect (40 ≈ 160);
+- late first contact;
+- a GPU difference;
+- the inertia frame (it explains only the corner's 0.305 against 0.318).
+- **The heightfield contact path** (part `world`: World, y up, GPU defaults, the compounds page's L). A box floor and
+  a flat heightfield (`'columns'` and `true`) give the same numbers, all far above the answer: a corner at v10 keeps
+  0.24-0.28 against 0.041 (sticking) and 0.111 (frictionless). The exception is a late edge landing at v 7.68 and 10,
+  which keeps less on a heightfield (0.022-0.037 against 0.112-0.155 on the landing step and the next).
+
+**Not explained or not tried:**
+- **The 1/480 residual:** explained since, by the penalty start (above, the part `penalty`).
+- **The 10-iteration residual of a late start with step-start arms:** explained since, by the same penalty start. With
+  both overrides all 48 runs at 10 iterations are within 0.009.
+- **The GPU was not run with step-start arms.** That would change a shader. Its row reads the same, and with its flags
+  off it matches the reference on the landing step, but that is not a run. Nor is it explained why the GPU's own
+  `massPenalty` at 10 iterations keeps more (L corner v2 1/60 touching, bodyFrameInertia off: 0.415) than the
+  reference given m/dt² (0.211).
+- **Resting stacks with step-start arms: not examined here** (that is the opt-in design note's job, STE-3762).
+- **Where in the pour's step the energy goes into spin:** still as the entry below says.
+
+## 2026-12-05 — `World.save` keeps the sleep stage's queue: an arrival, a removal and a replaced queue resume bit-identically; a build without the fields drops it silently (STE-3759 save option (b))
+
+Source: `main` at `bfff8df` plus the `ste-3759-save-sleep-queue` branch; `tests-gpu/snapshot-sleep-queue.gpu.test.ts`
+(bounds in its header, committed before the first run). Headless Dawn, M4 Max only.
+
+| Bound | Result |
+|---|---|
+| 1. `moveTo` platform every step, a rider, a stack asleep; saved after step 200 with the arrival's request queued | queue `[[1, 13]]` (wake, cold, probe on the platform); body records bit-identical at every step 201-300, snapshots at 300 equal |
+| 2. A shelf removed under a box asleep on it, saved | `wakeAll: true` and `[[1, 75]]`; the same equality; the box falls to 0.233 m in both |
+| 3. Nothing queued | the sleep record holds its old five fields; existing snapshot tests 15 of 15 (one assertion changed: save used to refuse a queued wake) |
+| 4. The restoring World's own queue (its build's six requests and a wake) | replaced by the saved `[[1, 13]]`; continuation as bound 1 |
+| 5. Bad queues (slot past the block slots, negative, unknown or no bits, repeated or unordered, empty, malformed, `wakeAll: false`) | 9 of 9 refused with `World.SnapshotError` |
+
+**A reader without the fields.** `checkSnapshot` checks only the header fields it names and `World.restore` reads only
+those, so a build before this change accepts the snapshot and drops the queue without a word. Bound 2's snapshot with
+`wakeAll` deleted restores and diverges from step 201: the box stays asleep at 1.844 m in the air (World A's fell to
+0.233 m). The format stays version 2, as designed; making old readers refuse it would need a version bump.
+
+**First run: two errors in the test file, no bound moved** (both recorded in its header). Bound 4 did not run
+(`solver.wake` before the World's first flush: a RangeError). Bound 2's step-300 snapshots differed in `colorCap`
+only, with the records bit-identical, because World B read its bodies before its save and World A after; a readback
+adapts the colour capacity (a scratch run gave 5 against 8 from that alone).
+
+**The lead's gate: bound 2 failed once more, by a race in the World, now fixed** (2026-12-05, the branch merged with
+`main` at `9b440a5`). In the lead's gate the step-300 snapshots again differed in `colorCap` alone. Alone, the test
+file failed 1 run in 8. Every `adaptColors` call was logged in both Worlds over 12 repeats; 2 differed, both at
+step 230. World A's call saw `sleepingAtLastRead` 3 and kept the cap at 8; World B's saw 0 and shrank it to 5. At
+every 10th step the World starts its counters readback (which adapts the colour cap) and its sleep readback (which
+sets the sleeping count the adaptation reads) together, and which lands first varies from run to run. This was already
+on `main`, in any sleeping World; neither the merge nor what save and restore carry caused it. Fix (`World.step`): the
+adaptation waits for the sleep read in flight, so it sees that read's count. After it: 0 of 12 repeats differ, and the
+file passes 20 of 20 runs alone and 20 of 20 run four at a time. Still not saved: `sleepingAtLastRead` itself. It
+matters only to an adaptation before the restored World's first sleep read, which is an `adaptSoon` one (an overflow
+off the 10-step cadence); carrying it would add a field to the sleep record, which bound 3 holds at its old five.
+
 ## 2026-12-05 — Landings that keep their energy as spin: a compound landing on an edge or struck at one end spins up to 22 rad/s in one step with no loss of energy, and drives a part that had no contact 0.16-0.22 m into the ground (STE-3762, cause not yet found, no solver change)
 
 Source: `main` at `4efdaf7`, `scripts/spin-probe.ts` (parts `trace` and `count`), branch `ste-3762-spin-probe`; scratch runs

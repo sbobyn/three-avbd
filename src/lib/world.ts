@@ -4424,7 +4424,7 @@ export class World {
    * async; don't step until it resolves (step throws meanwhile). Rigid bodies, joints and sleep
    * only so far: it throws for a World holding particles, targets, static meshes, heightfields,
    * compounds, SDF collisions, contact reporting, sensors, body pools, forces or impulses, or a
-   * moveTo in progress, and for a queued wake or allowSleep change (step once first).
+   * moveTo in progress. A wake or allowSleep change queued for the next step is saved with it (STE-3759).
    */
   async save(): Promise<WorldSnapshot> {
     this.assertLive('save');
@@ -4437,7 +4437,6 @@ export class World {
       this.assertSnapshotable('save');
       // Commands queued since the last step go to the GPU now, as the next step would send them
       this.flush();
-      if (this.solver.sleepRequestsPending) throw new Error('World.save: a wake or allowSleep change is queued for the next step; step once, then save');
       this.solver.prepareSave();
       const world: WorldSnapshotState = {
         steps: this.steps, owed: this.owed, dropped: this.dropped, maxSubsteps: this.substeps, readbackEvery: this.readbackEvery,
@@ -4521,6 +4520,8 @@ export class World {
       const savedCcd = Number(w.params.ccdMinSpeed ?? 0) > 0, hereCcd = this.solver.params.ccdMinSpeed > 0;
       if (savedCcd !== hereCcd) throw new WorldSnapshotError(`World.restore: the snapshot was saved with ccd ${savedCcd ? 'on' : 'off'} and this World has it ${hereCcd ? 'on' : 'off'}; set world.ccd as the saved World had it, then restore`);
       if (this.solver.bodyCount !== header.solver.bodyCount || this.solver.jointCount !== header.solver.jointCount) throw mismatch('solver counts differ');
+      const queue = this.solver.checkSleepQueue(header.solver);
+      if (queue) throw new WorldSnapshotError(`World.restore: ${queue}`);
       // Hulls, static meshes, heightfields and compounds: this World's own upload, by hash (only the host writes them)
       const geometry = geometryDigest(await this.solver.readGeometry());
       this.assertLive('restore');
@@ -4896,16 +4897,30 @@ export class World {
       this.contactWatch.run(this.sdfBridge?.contactEventStorage() ?? this.solver.contactStorage, this.solver.manifoldCapacity, this.steps, this.dt, open);
       this.contactsLive = this.reporting.size > 0;
     }
+    if (this.solver.sleeping && this.steps % ADAPT_EVERY === 0 && !this.sleepReading) {
+      // Sleep states with the counters (ADAPT_EVERY steps): Body.sleeping, and quiescence engages
+      const reading = this.readSleep();
+      this.sleepReading = reading;
+      void reading.then(() => { this.sleepReading = null; }, (error) => {
+        this.sleepReading = null;
+        if (!this.destroyed) this.gpuError ??= error instanceof Error ? error : new Error(String(error));
+      });
+    }
+    // The colour cap's adaptation reads the sleeping count (GpuSolver3D.adaptColors): it waits for the sleep read in
+    // flight (on an ADAPT_EVERY step, the one just issued), so it sees that read's count whichever readback lands first
+    // (STE-3759, 2026-12-05: the two raced, and a restored World's cap could differ from the saved one's, run by run)
+    const sleepGate = this.sleepReading ? this.sleepReading.then(() => {}, () => {}) : null;
     if ((this.steps % ADAPT_EVERY === 0 || this.adaptSoon) && !this.adapting) {
       this.adapting = true;
       this.adaptSoon = false;
       const bridge=this.sdfBridge;
       const readStep = this.steps;
-      const counters=this.solver.readCounters();
-      void counters.then(counters => this.noteCounters(counters, readStep), () => {});
-      void counters.catch(error=>{
+      const read=this.solver.readCounters();
+      void read.then(counters => this.noteCounters(counters, readStep), () => {});
+      void read.catch(error=>{
         if(!this.destroyed)this.gpuError ??= error instanceof Error?error:new Error(String(error));
       });
+      const counters=sleepGate ? read.then(counters => sleepGate.then(() => counters)) : read;
       const adaptation=bridge
         ? counters.then(counters=>{
           if(this.destroyed||this.sdfBridge!==bridge)return false;
@@ -4924,15 +4939,6 @@ export class World {
       });
       const done = settled.finally(()=>{this.adapting=false;this.adaptation=null;});
       this.adaptation = done;
-    }
-    if (this.solver.sleeping && this.steps % ADAPT_EVERY === 0 && !this.sleepReading) {
-      // Sleep states with the counters (ADAPT_EVERY steps): Body.sleeping, and quiescence engages
-      const reading = this.readSleep();
-      this.sleepReading = reading;
-      void reading.then(() => { this.sleepReading = null; }, (error) => {
-        this.sleepReading = null;
-        if (!this.destroyed) this.gpuError ??= error instanceof Error ? error : new Error(String(error));
-      });
     }
     if (this.readbackEvery > 0 && this.steps % this.readbackEvery === 0 && !this.reading) {
       // A listener's error is the application's, not the GPU's: reported, and the world goes on
