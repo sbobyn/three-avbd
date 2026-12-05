@@ -11,14 +11,17 @@
 // shared GPU: each run waits until no other GPU job (another node process running a GPU test, bench or script) is
 // running, and is taken again if one started during it. M4 Max numbers only.
 //
-// `--columns` (STE-3747, 2026-12-04): `solidHeightfields: 'columns'` against the default (true) instead.
+// `--columns` (STE-3747, 2026-12-04): `solidHeightfields: 'columns'` against the default (true) instead. `--pairs`
+// (STE-3747 PR 2): no timing; one run of each scene with 'columns', the poses read every step, counting the pairs its
+// deeper heightfield box adds and how many of them found a contact (./heightfield-pairs.ts).
 //
-//   node --experimental-transform-types --no-warnings scripts/solid-heightfields-cost.ts [scenes] [rounds] [steps] [count] [--columns]
+//   node --experimental-transform-types --no-warnings scripts/solid-heightfields-cost.ts [scenes] [rounds] [steps] [count] [--columns | --pairs]
 //   default: compounds,bodies,capsules 3 300 2000
 
 import { execSync } from 'node:child_process';
 import { buildCompounds, groundHeights, pileLayout, worldOptions } from '../examples/compounds-scene.ts';
-import { type Quat, type Vec3, World } from '../src/lib/index.ts';
+import { type Body, type Quat, type Vec3, World } from '../src/lib/index.ts';
+import { type AddedPairs, addedPairs, countAddedPairs, poses, showAddedPairs } from './heightfield-pairs.ts';
 import { device, skip } from '../tests-gpu/device.ts';
 
 if (skip || !device) {
@@ -26,7 +29,8 @@ if (skip || !device) {
   process.exit(0);
 }
 const gpu = device;
-const columns = process.argv.includes('--columns');
+const pairsOnly = process.argv.includes('--pairs');
+const columns = pairsOnly || process.argv.includes('--columns');
 const args = process.argv.slice(2).filter((a) => !a.startsWith('--'));
 const scenes = (args[0] ?? 'compounds,bodies,capsules').split(',');
 const rounds = Number(args[1] ?? 3);
@@ -64,21 +68,23 @@ const terrain = Array.from({ length: ROWS * ROWS }, (_, s) => height(((s % ROWS)
 const prism = (r: number, h: number) => Array.from({ length: 12 }, (_, k) => [r * Math.cos((Math.floor(k / 2) * Math.PI) / 3), k % 2 ? h : -h, r * Math.sin((Math.floor(k / 2) * Math.PI) / 3)]).flat();
 
 /** One run: the scene under one rule, its ms a step over `timed` steps after 60, and the bodies under the ground. */
-async function run(scene: string, solid: boolean): Promise<{ ms: number; under: number }> {
+async function run(scene: string, solid: boolean, pairs?: AddedPairs): Promise<{ ms: number; under: number }> {
   const opt = solid ? RULES.solid : RULES.before;
   const world = scene === 'compounds' ? await World.create({ device: gpu, ...worldOptions(pileLayout(count)), ...opt }) : await World.create({ device: gpu, maxBodies: 4100, ...opt });
   try {
     let ground: (x: number, z: number) => number;
+    let field: Body;
     if (scene === 'compounds') {
       const s = buildCompounds(world, count, groundHeights());
       s.fill();
+      field = s.terrain;
       const hf = s.terrain.heightfield!.heightfield;
       ground = (x, z) => {
         const j = Math.round((x - hf.xs[0]) / hf.cell[0]), i = Math.round((z - hf.zs[0]) / hf.cell[1]);
         return hf.local[Math.min(Math.max(i, 0), hf.rows - 1) * hf.columns + Math.min(Math.max(j, 0), hf.columns - 1)] + hf.center[1];
       };
     } else {
-      world.addHeightfield({ heights: terrain, rows: ROWS, columns: ROWS, size: [SIZE, SIZE], friction: 0.5 });
+      field = world.addHeightfield({ heights: terrain, rows: ROWS, columns: ROWS, size: [SIZE, SIZE], friction: 0.5 })!;
       ground = height;
       const rand = random(37);
       for (let k = 0; k < 4096; k++) {
@@ -91,6 +97,17 @@ async function run(scene: string, solid: boolean): Promise<{ ms: number; under: 
         else if (k % 2 === 0) world.addBox({ size: [0.2 + 0.3 * rand(), 0.2 + 0.3 * rand(), 0.2 + 0.3 * rand()], ...o });
         else world.addHull({ points: prism(0.1 + 0.1 * rand(), 0.05 + 0.1 * rand()), ...o });
       }
+    }
+    // --pairs: every step's poses and manifolds read (no timing)
+    const step = async () => {
+      const before = poses(world);
+      world.step();
+      await world.read();
+      await countAddedPairs(world, field, before, pairs!);
+    };
+    if (pairs) {
+      for (let k = 1; k <= 60 + timed; k++) await step();
+      return { ms: 0, under: world.bodies.filter((b) => !b.fixed && !(b.position[1] > ground(b.position[0], b.position[2]) - 0.2)).length };
     }
     for (let k = 1; k <= 60; k++) {
       world.step();
@@ -111,6 +128,15 @@ async function run(scene: string, solid: boolean): Promise<{ ms: number; under: 
   }
 }
 
+if (pairsOnly) {
+  for (const scene of scenes) {
+    const t = addedPairs();
+    await quiet();
+    const { under } = await run(scene, true, t);
+    console.log(`${scene}: pairs the deeper heightfield box adds with 'columns' (CPU estimate), 60 + ${timed} steps: ${showAddedPairs(t)}; ${under} centres 0.2 m under at the end`);
+  }
+  process.exit(0);
+}
 console.log(`${columns ? "solidHeightfields 'columns' (solid) against the default (before)" : 'solid heightfields against solidHeightfields false'}: ${scenes.join(', ')}; ${rounds} rounds, 60 + ${timed} steps (compounds: ${count}), M4 Max`);
 const ms: Record<string, Record<'solid' | 'before', number[]>> = {};
 for (const scene of scenes) {

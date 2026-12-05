@@ -18,7 +18,8 @@
 //         (radius 4 cm, half length 0.19, examples/compounds-scene.ts), a wholly buried leg then paired through the
 //         chair's other parts (the pour's 5923). With a capsule, also the consistency of its foot end's points: each
 //         one's c0 against the end's height less the radius (flat ground: the face contact's depth convention), and
-//         points of one manifold sharing a key (a triangle's feature given twice).
+//         points of one manifold sharing a key (a triangle's feature given twice); with a sphere, every point's c0
+//         against its centre's height less the radius, and the same keys.
 //   pour  the compounds page's pour (scripts/deep-contacts.ts pour: a part point 0.2 m under the ground at a read every
 //         60 steps is lost) of `count` (10,000) for `steps` (180), without CCD, `--solid` as above. Every step it also
 //         reads the poses: per lost body, each step from its first part 5 cm under the ground, the deepest part, its
@@ -32,12 +33,17 @@
 // STE-3747 opt-in `solidHeightfields: 'columns'`, bounds stated 2026-12-04 before its first run (lead-set): on this
 // grid, 0 partly buried legs whose foot has no point and every wholly buried leg with a contact (box alone and in a
 // table, faceBias on and off); 10,000 compounds poured without CCD lose 0; no step overflows the default does not.
+// PR 2 (the deeper heightfield box and a sphere's column, stated 2026-12-04 before running, lead-approved): every
+// wholly buried pose within the depth (heightfieldColumnsDepth, 2 m here) gets a contact, box, table, capsule, chair
+// and sphere (0 without a point of the 588 / 196 / 588 / 0 / 1,470 the rule left); a sphere's points keep the face
+// contact's depth convention (c0 against the centre's height less the radius, the 1 cm margin) and no key twice.
 //
 //   node --experimental-transform-types --no-warnings scripts/heightfield-gaps.ts fall
-//   node --experimental-transform-types --no-warnings scripts/heightfield-gaps.ts pose [--table | --chair] [--no-bias] [--solid columns] [--shape capsule]
+//   node --experimental-transform-types --no-warnings scripts/heightfield-gaps.ts pose [--table | --chair] [--no-bias] [--solid columns] [--shape capsule | sphere]
 //   node --experimental-transform-types --no-warnings scripts/heightfield-gaps.ts pour [count] [steps] [--solid columns]
 
 import { writeFileSync } from 'node:fs';
+import { addedPairs, countAddedPairs, poses, showAddedPairs } from './heightfield-pairs.ts';
 import { buildCompounds, groundHeights, KINDS, PILE, pileLayout, worldOptions } from '../examples/compounds-scene.ts';
 import { heightfieldCorners, type Heightfield } from '../src/queries/heightfield.ts';
 import { CONTACT_WORDS, MANIFOLD_WORDS } from '../src/avbd3d/gpu/layout.ts';
@@ -218,8 +224,10 @@ async function pose() {
           if (SHAPE === 'sphere' || l[1] < (SHAPE === 'capsule' ? -capHalf : -HALF) + 0.02) {
             missing = false;
             // A point at the end itself: its anchor the end's centre less the radius along the normal (up)
-            if (SHAPE === 'capsule' && Math.abs(m.normal[1]) > 0.999 && Math.hypot(l[0], l[1] + capHalf, l[2]) < RADIUS + 1e-3 && Math.abs(w[1] - (endY - RADIUS)) < 1e-3) {
-              const e = pt.c0 - (endY - RADIUS);
+            // (A sphere's: every point with an up normal, against its centre's height less the radius)
+            const sphereUp = SHAPE === 'sphere' && Math.abs(m.normal[1]) > 0.999;
+            if (sphereUp || (SHAPE === 'capsule' && Math.abs(m.normal[1]) > 0.999 && Math.hypot(l[0], l[1] + capHalf, l[2]) < RADIUS + 1e-3 && Math.abs(w[1] - (endY - RADIUS)) < 1e-3)) {
+              const e = pt.c0 - ((sphereUp ? at[1] : endY) - RADIUS);
               residual.n++;
               residual.min = Math.min(residual.min, e);
               residual.max = Math.max(residual.max, e);
@@ -246,6 +254,7 @@ async function pose() {
     return [...t].sort((a, b) => b[1] - a[1]).map(([k, n]) => `${k} ${n}`).join(', ');
   };
   console.log(`missing ${missing.length} of ${results.length}: slots ${tally((r) => String(r.slots))}; features ${tally((r) => r.features)}; normals ${tally((r) => (r.up ? 'all up' : 'some not up'))}`);
+  if (SHAPE === 'sphere') console.log(`sphere points with an up normal: ${residual.n}, c0 - (centre height - radius) in [${(1000 * residual.min).toFixed(3)}, ${(1000 * residual.max).toFixed(3)}] mm; manifolds with a key twice: ${doubled.n}`);
   if (SHAPE === 'capsule') console.log(`capsule foot points with an up normal: ${residual.n}, c0 - (end height - radius) in [${(1000 * residual.min).toFixed(3)}, ${(1000 * residual.max).toFixed(3)}] mm; manifolds with a key twice: ${doubled.n}`);
   const buried = results.filter((r) => r.buried);
   console.log(`partly buried with no point at the foot: ${results.filter((r) => !r.buried && r.missing).length} of ${results.length - buried.length}; wholly buried with no contact: ${buried.filter((r) => r.slots === 0).length} of ${buried.length}, with no point at the foot: ${buried.filter((r) => r.missing).length}`);
@@ -289,9 +298,12 @@ async function pourRun() {
   const visits = tally(), buriedVisits = tally();
   const flagLines: string[] = [];
   const hy = (i: number, j: number) => hf.local[i * hf.columns + j] + hf.center[1];
+  const pairs = addedPairs();
   for (let k = 1; k <= steps; k++) {
+    const before = poses(world);
     world.step();
     await world.read();
+    if (solidArg === 'columns') await countAddedPairs(world, scene.terrain, before, pairs);
     for (const b of scene.pile) {
       let worst = 0, line = '';
       partPoints(b).forEach((part, i) => {
@@ -339,6 +351,7 @@ async function pourRun() {
   console.log(`the compounds page's pour of ${count} for ${steps} steps, no CCD, solidHeightfields ${solidArg ?? 'default'}: lost ${lost.size} [${[...lost].join(' ')}]; overflow flags ${overflow}, staged flags ${staged}; M4 Max`);
   const show = (v: ReturnType<typeof tally>) => `${v.walks} walks: \`true\` mean ${(v.base / v.walks).toFixed(3)}, max ${v.maxBase}; raised to the top mean ${(v.raised / v.walks).toFixed(3)}, max ${v.maxRaised}`;
   console.log(`triangle visits per part walk (CPU estimate, steps 55-95, 120, 180), every part: ${show(visits)}; wholly buried parts: ${show(buriedVisits)}`);
+  if (solidArg === 'columns') console.log(`pairs the deeper heightfield box adds (CPU estimate, scripts/heightfield-pairs.ts; box ${scene.terrain.size[1].toFixed(3)} m tall): ${showAddedPairs(pairs)}`);
   console.log(`steps with an overflow flag: ${flagLines.filter((l) => l.split(' ')[1] !== '0').length}; with a truncation flag: ${flagLines.filter((l) => l.split(' ')[2] !== '0').length}`);
   const flagsFile = option('--flags');
   if (flagsFile) writeFileSync(flagsFile, flagLines.join('\n') + '\n');

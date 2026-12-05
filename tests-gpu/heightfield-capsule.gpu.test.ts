@@ -212,10 +212,10 @@ function capsuleTriangle(p0: Vec3, d: Vec3, r: number, a: Vec3, b: Vec3, c: Vec3
 
 /**
  * Heightfield columns (STE-3747, 2026-12-04; capsuleColumn in ../src/avbd3d/gpu/wgsl-heightfield-columns.ts): each
- * segment end in the triangle's column (inside its corners' plan along y) and within r of its plane or behind it, the
- * face point capsuleTriangle gives an end over the face.
+ * segment end in the triangle's column (inside its corners' plan along y) and behind its plane (within r of it until
+ * PR 2), the face point capsuleTriangle gives an end over the face.
  */
-function capsuleColumn(p0: Vec3, d: Vec3, r: number, a: Vec3, b: Vec3, c: Vec3): TriHit | null {
+function capsuleColumn(p0: Vec3, d: Vec3, a: Vec3, b: Vec3, c: Vec3): TriHit | null {
   const cr = cross(sub(b, a), sub(c, a));
   if (!(norm(cr) > 0) || !(cr[1] > 0)) return null;
   const nf = unit(cr);
@@ -224,7 +224,7 @@ function capsuleColumn(p0: Vec3, d: Vec3, r: number, a: Vec3, b: Vec3, c: Vec3):
   for (const e of [0, 1]) {
     const q = add(p0, scale(d, e));
     const s = dot(sub(q, a), nf);
-    if (s > r) continue;
+    if (s > 0) continue;
     const inside = [0, 1, 2].every((k) => {
       const o = cs[k], ed = sub(cs[(k + 1) % 3], o);
       return ed[2] * (q[0] - o[0]) - ed[0] * (q[2] - o[2]) >= -1e-5 * Math.hypot(ed[0], ed[2]);
@@ -252,7 +252,7 @@ function oracle(hf: Heightfield, flags: Map<number, number>, p0: Vec3, d: Vec3, 
     const [a, b, c] = heightfieldCorners(hf, t).map((k) => corner(hf, k));
     let f = flags.get(t);
     if (f === undefined) flags.set(t, (f = heightfieldTriangleFlags(hf, t)));
-    const hit = capsuleTriangle(p0, d, r, a, b, c, f, solidBelow) ?? (columns ? capsuleColumn(p0, d, r, a, b, c) : null);
+    const hit = capsuleTriangle(p0, d, r, a, b, c, f, solidBelow) ?? (columns ? capsuleColumn(p0, d, a, b, c) : null);
     if (!hit) continue;
     let best = 0, bestDot = -2;
     slots.forEach((s, k) => { const x = dot(s.n, hit.n); if (x > bestDot) { bestDot = x; best = k; } });

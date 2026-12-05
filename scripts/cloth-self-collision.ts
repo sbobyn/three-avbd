@@ -42,6 +42,7 @@ import { dispatchCounter } from '../src/avbd3d/dispatch-count.ts';
 import { type Cloth } from '../src/lib/cloth.ts';
 import { World } from '../src/lib/world.ts';
 import { device, skip } from '../tests-gpu/device.ts';
+import { assertFewHeld } from './held-guard.ts';
 
 if (!device) {
   console.log(`skipped: ${skip}`);
@@ -275,7 +276,9 @@ if (parts.includes('pile')) {
     let top = -Infinity;
     for (const s of sheets) for (let i = 1; i < s.set.positions.length; i += 3) top = Math.max(top, s.set.positions[i]);
     const counters = await world.solver.readCounters();
-    const heldSteps = (await world.readContactStorage()).heldSteps;
+    // Held steps: more than 15% fails the run (stated 2026-12-04 before this check's first run; the piles held 5.5-9.3%
+    // while their storage grew, waiting every 10 steps, and 35-54% when they never waited, STE-3746)
+    const heldSteps = (await assertFewHeld(world, { share: 0.15, label: `pile ${S} sheets` })).held;
     const ke = specificKE(sheets);
     world.destroy();
     const held = finite && c.finite && !counters.overflow && c.min >= r - MARGIN - 1e-3;
