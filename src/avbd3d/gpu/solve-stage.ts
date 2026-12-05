@@ -24,6 +24,8 @@ import { worldAnchorPolicyWGSL } from './wgsl-world-anchor-policy.ts';
 import { DIRECT_DUAL_WGSL, DIRECT_PRIMAL_WGSL, nativeSensorSolveWGSL, solveWGSLFor, type DistanceCode } from './wgsl-solve.ts';
 import { tuneJointsWGSL, type JointTuning } from './wgsl-joint-tuning.ts';
 import { bodyFrameInertiaWGSL } from './wgsl-body-inertia.ts';
+import { exactSpinWGSL } from './wgsl-exact-spin.ts';
+import { gyroscopicMidpointWGSL } from './wgsl-gyroscopic-midpoint.ts';
 import { type PositionPrecision, positionPrecisionParticlesWGSL, positionPrecisionWGSL } from './wgsl-position-precision.ts';
 import { type SolveStability, stabilityParticlesWGSL, stabilityWGSL } from './wgsl-stability.ts';
 import { type checkDeepContacts, deepContactsWGSL } from './wgsl-deep-contacts.ts';
@@ -183,6 +185,10 @@ export interface SolveStageOptions {
   damping?: boolean;
   /** Whether `code` was made with body-frame inertia (./wgsl-body-inertia.ts), which the native-sensor variant gets too. Default false. */
   bodyFrameInertia?: boolean;
+  /** Whether `code` was made with the exact spin update (./wgsl-exact-spin.ts), which the native-sensor variant gets too. Default false. */
+  exactSpin?: boolean;
+  /** Whether `code` was made with the gyroscopic midpoint predictor (./wgsl-gyroscopic-midpoint.ts), which the native-sensor variant gets too. Default false. */
+  gyroscopicMidpoint?: boolean;
   /** The position-precision variant `code` was made with (./wgsl-position-precision.ts), which primalParticles and the native-sensor variant get too. Default none. */
   positionPrecision?: PositionPrecision;
   /** The stability variants `code` was made with (./wgsl-stability.ts), which the native-sensor variant gets too. Default none. */
@@ -238,6 +244,8 @@ export class SolveStage3D {
   private aero: boolean;
   private damping: boolean;
   private readonly bodyFrameInertia: boolean;
+  private readonly exactSpin: boolean;
+  private readonly gyroscopicMidpoint: boolean;
   private positionPrecision: PositionPrecision | null;
   private readonly stability: Readonly<SolveStability> | null;
 
@@ -259,6 +267,8 @@ export class SolveStage3D {
     this.aero = options.aero ?? false;
     this.damping = options.damping ?? false;
     this.bodyFrameInertia = options.bodyFrameInertia ?? false;
+    this.exactSpin = options.exactSpin ?? false;
+    this.gyroscopicMidpoint = options.gyroscopicMidpoint ?? false;
     this.positionPrecision = options.positionPrecision ?? null;
     this.stability = options.stability ?? null;
     if (this.directPrimal && options.custom) throw new Error('SolveStage3D: a custom solve module has no direct primal');
@@ -368,7 +378,7 @@ export class SolveStage3D {
     const d = this.device;
     const builtIn = this.distance === 'none' && !this.hinge && !this.swingTwist ? nativeSensorSolveWGSL : solveWGSLFor(this.distance, this.hinge, true, this.swingTwist);
     const limited = this.strainLimit ? limitSolveWGSL(builtIn) : builtIn;
-    const code = deepContactsWGSL(stabilityWGSL(positionPrecisionWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.joints), this.bodyFrameInertia), this.positionPrecision), this.stability), this.deepContacts);
+    const code = deepContactsWGSL(exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(gyroscopicMidpointWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.joints), this.bodyFrameInertia), this.gyroscopicMidpoint), this.positionPrecision), this.stability), this.exactSpin), this.deepContacts);
     const module = d.createShaderModule({ code });
     const layout = d.createPipelineLayout({ bindGroupLayouts: [this.solveLayout, this.passLayout] });
     const make = (entryPoint: string, m = module) => d.createComputePipeline({ label: entryPoint, layout, compute: { module: m, entryPoint } });
