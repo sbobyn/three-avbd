@@ -165,6 +165,13 @@ export interface WorldOptions {
    * ragdoll's weight does not give on impact; 0.25 held every box-ragdoll hinge on the stairs within 7° of
    * its limit (66° without), but capsule ragdolls settle slower (FINDINGS 2026-12-04 "A hinge limit gives
    * under its ragdoll's weight").
+   * `alignHinges` (2026-12-04, STE-3745): a hinge's two off-axis rows are 0 only when its axes are aligned,
+   * not also when they point opposite ways, so a hinge flipped at a hard landing is turned back (about 1% of
+   * its error a step) instead of held flipped, where its angle and its limit mean nothing. Within 90° of
+   * aligned the rows are the default's. 0 hinges flipped and 0 guard breaks on the ragdoll stairs, 24 runs
+   * with and without exactSpin (docs/FINDINGS.md 2026-12-04 "Aligned hinges"). The stairs settle bound (2%
+   * moving) is missed about as often with the option as without (12 and 8 of 24 with exactSpin, 14 and 14
+   * by default; the mean share moving is the same in all four).
    * `initialPenalty` (N/m, 0 to 1e10; STE-3664, 2026-12-04): fixed and ball joints (not hinges, springs or
    * swing-twist limits) are placed with their pull rows at this penalty instead of the demo's 1 N/m, so a
    * load hanging on a joint made at rest is caught at once instead of falling for a few steps while the
@@ -173,7 +180,7 @@ export interface WorldOptions {
    * on slack joints and the building came down at 10 iterations; 3e4 holds it at 10 to 20 iterations
    * (docs/FINDINGS.md 2026-12-04, STE-3664). Break forces tuned for the default start may need re-scaling.
    */
-  joints?: { alpha?: number; loadPenalty?: number; limitFloor?: number; initialPenalty?: number };
+  joints?: { alpha?: number; loadPenalty?: number; limitFloor?: number; alignHinges?: boolean; initialPenalty?: number };
   /**
    * Opt-in, default false (STE-3696; absent or false: the World compiles exactly what it did). The
    * solver then applies each body's principal moments about the body's own axes (R diag(I) Rᵀ at

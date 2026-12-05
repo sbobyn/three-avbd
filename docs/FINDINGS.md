@@ -2,6 +2,144 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — Aligned hinges: off-axis rows that are 0 only when aligned stop every flip and every guard break on the stairs; the settle bound is missed with `exactSpin` (12 of 24 runs against a limit of 11), and the option ships as an opt-in by lead decision with that limit stated (STE-3745)
+
+Source: `main` at `f6d8fd5` for the 8-run measurements, `fcccd86` for the 24-run bound; branch `ste-3745-align-hinges`.
+M4 Max, Dawn (`apple · metal-3`) only. Measured with `scripts/hinge-limit-contact.ts` and the test suites. The
+global toggles and the off-axis floor ×4 below were scratch edits, reverted.
+
+Question (lead): build the root fix from the entry "The elbow that jumps past its limit is a flipped hinge" as an
+opt-in. Bounds first; if (a) or (b) misses, do not ship, and measure the off-axis floor ×4 as the fallback.
+
+**Bounds** (stated before measuring, none restated):
+- (a) Stairs, gravity runs 1-8, default and `exactSpin`, with the option: 0 hinges flipped (swing past 90° at any 30th
+  step) and 0 guard breaks (anchor separation < 0.1 m, no hinge 30° past).
+- (b) Settle misses per mode no more than without the option on the same base, measured in the same session.
+- (c) The restored step-1495 state: report only.
+- (d) The capsule-ragdoll test's bounds with the option on; the reference comparisons with it made global.
+- (e) A hinge started flipped at 175° and 178° on a fixed parent returns within 5° of aligned by step 300, on CPU and
+  GPU; the default stays past 170°.
+
+**The rows** (`joints.alignHinges`, `Solver.alignHinges`):
+- While nA·nB < 0, the two off-axis rows are dir·L·√(1 − nA·nB) instead of L·(nA·u, nA·v), where dir is the unit
+  direction of (nA·u, nA·v). Their Jacobians are dir times the gradient of L·√(1 − nA·nB), which turns the axes back
+  together.
+- The value is continuous at 90°, where it equals the default rows. Exactly flipped (|nA × nB| < 1e-4) it pushes
+  about u.
+- Two continuous rows that are 0 only when aligned cannot exist, so a single point (the exact flip) is a tie-break.
+- Past 90° the step-start error is taken by its size, not its direction. With the vector form, dir turns fast near
+  the flip, and the first build snapped through 180° in one or two steps at 120-240 rad/s.
+- Within 90°, now and at the step start, the default lines run unchanged in their own branch.
+  - The first build merged the two paths into one value. It was not bit-identical on the GPU: in the 200 capsule
+    ragdolls, which have no hinge past 11.7° of swing, settle went from 0.91% to 3.36% moving.
+  - With the branch the capsule numbers are the default's exactly.
+- No record field, binding or buffer is added.
+
+**Results** (the final build):
+
+| Bound | Result |
+|---|---|
+| (a) flips, guards | 0 flipped and 0 guard breaks in all 16 runs. Worst past a limit 19.85° default, 20.34° `exactSpin` (66.31° and 225.83° without). Worst separation 72.6 mm and 68.1 mm |
+| (b) settle | Default: missed in 5 of 8 (k1 fastest 12.66; k2 2.18%, k4 2.77%, k6 3.82%, k8 2.77% moving), as without the option (5). `exactSpin`: 4 of 8 (k1 2.82%, k4 fastest 10.88, k5 2.55%, k7 3.23%), against 3 without (k4, k5, k7). **Misses by one run** |
+| (c) restored state | Default 51.01° past and 100.8 rad/s without the option; `exactSpin` 295.50° and 238.5 rad/s. With it, in both modes, never past the limit and at most 8.3 rad/s; the elbow unfolds from −137° to −34° over 120 steps |
+| (d) capsule ragdolls | Passes: 0.91% moving, fastest 2.16, identical to the default |
+| (d) global, GPU | 792 of 801 pass. 7 fail because a tuning refuses custom solve modules (a toggle artifact). The aligned-hinges test fails because its default arm is no longer the default. The limit-floor test, which pins the 66.3° defect, sees 0.18° |
+| (d) global, CPU | 1311 of 1336 pass. All 25 failures are byte-identity, fingerprint or refusal checks of the default modules. The upstream oracles pass with the reference's option on |
+| (e) flipped rod | CPU and GPU: 175° → 4.06° and 178° → 4.08° at step 300, falling steadily; the default 179.6-179.9°. Seeded GPU step against the reference 3.7e-7 |
+
+- **Settle depends on rounding as much as on the option.** The first build differed from the final one only in
+  rounding within 90°. It missed settle in 3 of 8 runs by default and 2 of 8 with `exactSpin`, with the same 0 flips
+  and 0 guard breaks. So the settle count moves by two runs from rounding alone. Bound (b) was stated on the counts,
+  though, and it misses.
+- **The option also closes STE-3702's 66° elbow.** In the hinge-limit-floor test (stairs run 2, steps 1-60), ragdoll
+  131's elbow is 0.2° past instead of 66.3°. That elbow also flips, between the 30-step census samples.
+- **Side effects.** A flipped hinge comes back at about 1% of its error a step (the rows' α 0.99), like any joint
+  error: 300 steps from 178° to 4°. On the way, the flipped forearm swings freely about its own axis until its limit
+  catches it (13-28 rad/s in the flipped-arm scene). Unflipping from exactly 180° in the reference shifts the
+  unwrapped hinge angle by 2π (−5.141 against 1.141).
+
+**The fallback, off-axis floor ×4** (scratch: `hingeAngFloor` ×4, the mass floor only, every hinge, not opt-in; the
+stairs numbers are in the entry "The elbow that jumps past its limit is a flipped hinge"):
+- Capsule ragdolls: separation 59.73 mm; hinges at most 15.02° past and swing-twist limits 9.83°; 1.41% moving, the
+  fastest 6.73. Default: 0.91% and 2.16.
+- Box ragdolls (default gravity): separation 85.41 mm (72.58 by default), 0.95% moving (1.45%).
+- GPU suite: 800 of 801 pass. The limit-floor test fails because the default elbow now stays 0.07° past instead of
+  66.3°.
+- CPU suite: 1332 of 1336 pass. The 4 failures are origin/main byte-identity checks of the default shader.
+- Its stairs settle counts (5 of 8 default, 4 of 8 `exactSpin`) miss bound (b) in the same way.
+
+**The replacement bound (b'), 2026-12-04 (lead).** (b) on 8 runs cannot discriminate: rounding alone moves the count by
+two runs. The lead replaced it, before it was run, with (b'): stairs runs 1-24 in each mode, with and without the
+option; settle misses with it at most 3 more than without in each mode; and (a) over all 48 runs with it. Measured on
+`3bab3c6` (`main` at `fcccd86` plus this branch):
+
+| Mode | Option | Settle missed | Runs breaking a guard | Hinges flipped (runs) | Worst past a limit | Runs outside any bound |
+|---|---|---|---|---|---|---|
+| Default | none | 14 of 24 | 11 (every even run, 66.24-66.31°) | 0 | 66.31° | 14 |
+| Default | `alignHinges` | 14 of 24 | 0 | 0 | 19.85° | 14 |
+| `exactSpin` | none | 8 of 24 | 17 (to 956.5 mm, 225.83°) | 24 | 225.83° | 20 |
+| `exactSpin` | `alignHinges` | 12 of 24 (moving 2.18-3.23%; run 4 fastest 10.88) | 0 | 0 | 20.35° | 12 |
+
+- (a) holds over all 48 runs.
+- **(b') misses by one run with `exactSpin`: 12 against a limit of 11.** By default the counts are equal.
+- Most `exactSpin` runs without the option break a guard (17 of 24), and many of those still meet the settle bound:
+  bodies thrown far and come to rest count as settled. So the settle count alone favours the runs that blew up.
+- The test's own run (gravity unperturbed) passes with `exactSpin` and the option: 68.15 mm, 17.66° past, 1.59%
+  moving, fastest 1.94. With `exactSpin` alone it fails at 131.97 mm and 219.67°.
+- The real test's run was made through a scratch options hook in `tests-gpu/hinges-scene.gpu.test.ts`, reverted.
+
+**Lead decision, 2026-12-04.** (b') is recorded as missed (12 against a limit of 11, `exactSpin` with the option) and is
+not replaced a second time. `alignHinges` ships as an opt-in anyway, as a lead decision with the miss stated:
+- Defaults, oracles and default shaders are untouched. Within 90° the option changes nothing: in the default mode
+  settle is missed in 14 of 24 runs with it and without it, and the capsule ragdolls are identical.
+- In the default mode it removes every guard break (11 runs to 0) and leaves the settle count unchanged.
+- With `exactSpin` it removes every flip (24 runs to 0) and every guard break (17 to 0); runs outside any bound go
+  from 20 to 12.
+- The settle-only count rises from 8 to 12 because the baseline counts as settled runs that had already thrown bodies
+  past a guard. The 12 misses are narrow: 2.18-3.23% of bodies moving against the 2% bound.
+- **Known limit**, documented in `docs/API.md` and the option's doc comment: with `exactSpin`, ragdoll piles settle
+  less often within the 2% moving bound (12 of 24 runs missed, against 8 of 24 without the option). The cause is not
+  established.
+
+**Why settle is missed with `exactSpin` and the option, 2026-12-04 (follow-up; measurement only, no change).** Lead's
+question: which bodies are still moving, and is it an unflip still recovering at the census or the free swing until a
+limit catches? Measured on the four `exactSpin` runs with the option that miss (1, 7, 13, 22), against the default World
+with and without the option (scratch script, every hinge's swing read every second step):
+- **Neither.**
+  - No hinge is past 90° of swing at any sample in those runs, and none is past 30° after step 1500.
+  - At step 1800, one hinge is past 5° (147's right elbow, 5.1°).
+  - Without the option, ragdoll 124's left elbow reaches 90° at step 44 in every run, in both modes. With the option
+    that event is gone, and the pile diverges from there.
+- **The moving bodies are ordinary residual motion.** They are 60-71 bodies spread over 16-18 ragdolls and every part,
+  mostly under 1 m/s or rad/s; the fastest are 1.7-3.7.
+- **No mode has a higher moving fraction than another** (stairs runs 1-24, the last second's worst sample):
+
+| Mode | Option | Moving, mean | Median | Worst | Settle missed |
+|---|---|---|---|---|---|
+| Default | none | 2.02% | 2.05% | 2.91% | 14 |
+| Default | `alignHinges` | 2.15% | 2.05% | 3.82% | 14 |
+| `exactSpin` | none | 1.98% | 1.68% | 5.59% | 8 |
+| `exactSpin` | `alignHinges` | 1.95% | 1.77% | 3.23% | 12 |
+
+- **The 2% bound sits at the median of every mode**, so about half the runs miss it whatever the options:
+  - The count is a coin toss per run. For 24 runs at p ≈ 0.5, the spread is about ±2.5 runs.
+  - The difference between two such counts spreads about ±3.5, so 8 against 12 is within it.
+  - `exactSpin` with the option settles as the default World does (12 and 14 of 24 missed). It does not settle less
+    than the default.
+- So the known limit as written ("settle less often within the 2% moving bound") reads more into the count than the
+  distributions show. The lead decides whether to reword it.
+- Lead, 2026-12-04: reworded in `docs/API.md` and the option's doc comment at merge. The option does not make piles
+  settle less often; the 2% stairs bound sits at the median in every mode and cannot tell them apart.
+
+**Verdict.** The rows do what they are for:
+- no flips and no guard breaks in 48 runs;
+- the restored state calm;
+- the capsule ragdolls unchanged;
+- `exactSpin` passing the real stairs test.
+
+Both settle bounds missed by one `exactSpin` run: (b) on 8 runs and (b') on 24. The option ships as an opt-in with
+that limit stated. The option-2 floor ×4 is not built.
+
 ## 2026-12-04 — Stable Neo-Hookean tets in the CPU reference: the per-vertex Hessian is exact and PSD as derived, a cube recovers and settles; free-flight linear momentum misses its 1% bound at 20 iterations (Gauss–Seidel, not the element) (STE-3658, D5 slice 1)
 
 Source: `main` at `fcccd86`. Branch `ste-soft-body-cpu-tet`. CPU only (`node --test`); no GPU, World, default or pin
