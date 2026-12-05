@@ -2,6 +2,97 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — CCD movers count their own turn: a thin part turned into a surface under `minSpeed` is padded (STE-3746 step 1)
+
+Source: branch `ste-3746-ccd-mover-turn` from `main` at `c6978c8`. M4 Max, Dawn (`apple · metal-3`) only. Test: the
+last one in `tests-gpu/ccd-geometry.gpu.test.ts` (bounds in its header, one corrected after the first run, below).
+
+**Why.** `ccdMoverTo` decides whether a body is padded against a fixed body. It counted the body's speed relative to
+the fixed body's surface and the fixed body's spin across it, but not the body's own spin, although the pad it grants
+holds that turn (`ccdTurnTo`). The compounds page's table 5607 (STE-3747) brought a leg's foot down at about 6 m/s
+while the table itself moved at 2.9 m/s, turning at 5.9 rad/s: under `ccd: true`'s 4.8 m/s, so no pad, and the foot went
+101-110 mm into the heightfield in one step.
+
+**What.** In `ccdMoverTo` the turn term is `(|ω_i| + |ω_j|)·r_i` (was `|ω_j|·r_i`): the body is padded when
+`|v_rel| + (|ω_i| + |ω_j|)·r_i > minSpeed`. Every pad site uses it (broadphase and contacts pads, triangle pads,
+compound pairs); the swept cell walk (`ccdMover`) still follows the sweep only. With `ccd` off no module changes. The
+CCD text pin is retaken (old value kept in its comment): each of the 59 CCD texts differs at that line and its doc
+comment only, checked by putting both back and getting the old hash.
+
+**Bounds, stated before the first run, and results.** A scratch harness swapped the new line back in the WGSL as it
+was compiled, so "old" and "new" below are the same build.
+
+| Bound | Result |
+|---|---|
+| (a) every existing CCD GPU test passes, bounds unchanged | 41 of 41 pass (42 with the new test); printed values that moved are below |
+| (b) begin impulse and rebound within their bounds | unchanged to the printed digit: m·v 1.000 at 50-100 m/s, 0.912-0.915 at 200, 1.005 for the dense hull; rebound at most 0.051 m/s |
+| (c) the table turned into the floor is caught | the impact step is caught; the stated 60-step bound missed in 6 of 12 (corrected, below) |
+| (d) the compounds page's pour of 10,000 for 3 s with `ccd: true` loses 0 | 0 lost (old: 0); deepest kept part point 54 mm (old 73) |
+| (e) cost, paired with an A/A control | unresolved under load (below) |
+| (f) a settled pile gets no new movers | 0 over 120 steps; drift identical bit for bit (below) |
+
+**(c), the table.** `KINDS.table`, falling at 2.9 m/s and turning at 5.9 rad/s about z, tilted 0.35 and 0.6 rad (and
+0.09 about x), its lowest foot 2 and 20 mm over a flat heightfield, a static mesh and a fixed box; deepest part point
+under the floor:
+
+| | without CCD | `ccd: true`, old | `ccd: true`, new | `minSpeed` 2, old | `minSpeed` 2, new |
+|---|---|---|---|---|---|
+| step 1 (the impact) | 41.2-75.3 mm | 41.2-75.3 mm (bit for bit CCD off) | 12.5-14.0 mm | 12.5-14.0 mm | 12.5-14.0 mm |
+| over 60 steps | same | same | 12.5-42.5 mm; over 20 in 6 of 12 | 12.6-36.5 mm; over 20 in 5 of 12 | 12.5-14.0 mm |
+
+The bound stated before the first run was 20 mm over 60 steps with `ccd: true`; it missed. Traced: the impact is
+caught, then a later landing below 4.8 m/s goes deep. Either the second foot on the same side lands at step 2 (the
+step before it left |v| + |ω|·r at 4.75 m/s), or the table pivots on the caught leg until the opposite leg lands at
+steps 13-16 (3.1-3.3 m/s). Neither is a mover, so CCD does not act on them. With `minSpeed` 2 those landings are movers
+too, and the new test holds them all (the old test does not). The test's bound is now: with `ccd: true` at most 20 mm
+at step 1; with `minSpeed` 2 at most 20 mm over 60 steps; without CCD at least 40 mm at step 1.
+
+**(a), printed values that moved** (all within their unchanged bounds):
+- compounds page's chairs and tables dropped onto its terrain: deepest part 66.4 → 23.6 mm at 10 m/s, 63.3 → 25.6 at 20
+  (57.2 at 40, unchanged; bound 100 mm). Tumbling legs are now padded.
+- bullets onto the hilly heightfield: four capsules' lowest centres moved (50/0.1 37.2 → 45.1 mm over the ground,
+  100/0.1 39.6 → 44.5, 100/0.9 46.0 → 43.8, 200/0.1 40.6 → 43.1); 17 of 36 end heights moved, by at most 7.9 mm
+  (capsule 200/0.9 51.0 → 43.1); the worst cases, spheres at 200 m/s (-19.8 and -37.8 mm), unchanged.
+- 2 cm wall bullets: capsule 50/0.5's floor gap -18.2 → -10.0 mm; everything else unchanged.
+- compounds into the walls: dumbbell 10 m/s 124.6 → 124.5 mm, boxes 30 m/s (mesh) 72.5 → 72.6 mm.
+- a hull part at rest with vertex contacts: 288 → 272 vertex contacts over 2 s, centre y 0.0132 → 0.0149.
+- overflow rewind: the CCD pour's contact capacity 71,672 → 72,376; the growth-withheld pour's penalties (hold 4.44e4
+  → 4.04e4, rewind 1.74e3 → 1.93e3) and the hold runs' differing-word counts (22,923 → 22,795 and similar) moved;
+  held counts (12, 44, 3) and every rewind-agreement check unchanged.
+- unchanged: the CCD pours (0 0 0 lost, with and without `exactSpin`), the events, the impulses and the rebounds.
+
+**(f), resting scenes.** `scripts/sleep-world.ts`'s 10,000-box pile (as `scripts/ccd-cost.ts` builds it, `minSpeed` 2)
+is a tall stack that keeps shedding boxes at up to 12 m/s until about step 3,000; at step 3,600 every body is under
+5 cm/s. Saved there from a World with the old test and restored into one of each: over 120 steps 0 movers by either
+test and 0 new; after 600 steps the two Worlds' body records are bit for bit the same (drift mean 0.21 mm, max 270 mm,
+the same in both: a box still settling at the edge). The mesh and box pours settled (steps 900-960): 0 new movers, at
+2 and 4.8 m/s. The CCD rebound test's resting stack is still bit for bit the same with `ccd` on and off.
+
+While falling, more bodies are movers (share of dynamic bodies, `minSpeed` 2, per step): the pile 50.0 → 50.4% (median
+of steps 31-60), the mesh pour 50.4 → 60.2%, the box pour 50.5 → 60.8%; over steps 2-150, medians 1.1 → 1.8%, 0.3 →
+1.6%, 0.5 → 2.2%.
+
+**(e), cost.** Three Worlds per scene in lockstep (old, old again as the A/A control, new), timed in alternating
+batches of 5 steps, both orders, 20 rounds; ratio median (interquartile; min-max); other GPU processes running:
+
+| Scene (steps) | ms/step old / old / new | new over old | old over old (A/A) | processes |
+|---|---|---|---|---|
+| pile, collapsing (600-700) | 15.66 / 15.87 / 16.25 | 1.059 (0.958-1.149; 0.826-1.395) | 1.073 (0.927-1.122; 0.576-1.158) | 26 |
+| pile, settled (3,600-3,700) | 8.82 / 8.60 / 8.78 | 0.987 (0.922-1.131; 0.814-1.392) | 1.022 (0.806-1.209; 0.774-1.821) | 12 |
+| mesh pour, falling (30-130) | 15.38 / 14.90 / 15.28 | 1.007 (0.892-1.078; 0.715-2.224) | 0.994 (0.899-1.150; 0.803-1.777) | 14 |
+| mesh pour, settled (900-1,000) | 9.68 / 9.60 / 9.57 | 1.007 (0.944-1.082; 0.730-1.194) | 0.998 (0.929-1.075; 0.875-1.088) | 9 |
+| box pour, falling (30-130) | 5.46 / 5.35 / 5.70 | 1.003 (0.948-1.108; 0.657-1.957) | 1.002 (0.910-1.091; 0.806-1.230) | 8 |
+| box pour, settled (900-1,000) | 4.46 / 4.43 / 4.59 | 1.019 (0.985-1.081; 0.845-1.129) | 1.015 (0.973-1.042; 0.872-1.162) | 8 |
+
+Every new-over-old median is inside the A/A control's spread, and the A/A medians themselves reach 1.073: under this
+load the cost is not resolved, neither shown nor ruled out.
+
+**`scripts/ccd-cost.ts` times held steps.** Its lead-in steps never wait for the GPU, so the World's counter readback
+(which grows contact storage) does not land: a check of its pile found 543 of 600 steps held without waiting and 23 when
+waiting every 10 steps. Its "pile 10k settled" is therefore a pile mostly held mid-fall, and the earlier entries that
+used it (the turn check's settled pile, below) timed that. This entry's harness waits every 10 steps (4 held). The
+script itself is not changed here.
+
 ## 2026-12-04 — Aligned hinges: off-axis rows that are 0 only when aligned stop every flip and every guard break on the stairs; the settle bound is missed with `exactSpin` (12 of 24 runs against a limit of 11), and the option ships as an opt-in by lead decision with that limit stated (STE-3745)
 
 Source: `main` at `f6d8fd5` for the 8-run measurements, `fcccd86` for the 24-run bound; branch `ste-3745-align-hinges`.
