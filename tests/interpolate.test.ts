@@ -47,12 +47,15 @@ const angle = (a: number[], b: number[]): number => {
   const s = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3] < 0 ? -1 : 1;
   return 2 * Math.atan2(Math.hypot(...a.map((x, k) => x - s * b[k])), Math.hypot(...a.map((x, k) => x + s * b[k])));
 };
-/** f64 slerp of the short turn from a to b, at t. */
-function slerp(a: number[], b: number[], t: number): number[] {
-  let d = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
+/**
+ * f64 slerp of the short turn from a to b, at t. The f32 inputs are normalized first and the angle taken with atan2:
+ * acos of their dot (corrected 2026-12-05, after the first run) rounds a turn of 1e-4 rad to 0 or to the wrong size.
+ */
+function slerp(a0: number[], b0: number[], t: number): number[] {
+  const a = unit(a0), b = unit(b0);
+  const d = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
   const c = d < 0 ? b.map((x) => -x) : b;
-  d = Math.abs(d);
-  const w = Math.acos(Math.min(1, d));
+  const w = 2 * Math.atan2(Math.hypot(...a.map((x, k) => x - c[k])), Math.hypot(...a.map((x, k) => x + c[k])));
   if (w < 1e-12) return a.slice();
   return unit(a.map((x, k) => (Math.sin((1 - t) * w) * x + Math.sin(t * w) * c[k]) / Math.sin(w)));
 }
