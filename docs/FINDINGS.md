@@ -2,6 +2,107 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-05 — A rider left behind on a reversing platform: `startAtRest` restarts a rider slower than 0.1 m/s from its step-start pose, and a friction row at the cone wins back only its old v·dt in 10 iterations, so the rider keeps its speed whatever the platform does (STE-3761, no solver change)
+
+Source: branch `ste-3761-startatrest-record` from `main` at `af4c24b`, `scripts/rider-reversal.ts` (parts `drives`,
+`reversal`, `probe`, `slide`); first run as scratch at `f145de0`, same figures to the printed digit. Headless Dawn,
+M4 Max only. Expectations were stated before each run; the script's header lists them, and most missed (marked there).
+
+**The scene.** STE-3759 item 2's, with sleep off (that run was the same with sleep on): World, dt 1/30, defaults
+(10 iterations, friction 0.5); a 2 × 0.2 × 2 m fixed platform moving along x(k) = −4 + sin(k/30) (at most 1 m/s and
+1 m/s² after step 1), a 0.3 m box on it (0.027 kg, friction bound 0.132 N, μg·dt 0.1635 m/s a step). It is compared
+with a Coulomb block on the platform's actual positions. Drives: (c) `moveTo` every step (today's); (a) `set({ velocity
+})` every step (the flush marks the platform dirty, so its pairs keep no contact history); (a') the same velocity through
+`patchBody(…, { freshContacts: false })` (no dirty flag, no arrival); (b) one `moveTo` slide per 15 steps.
+
+| Drive (300 steps) | Largest gap to the block | Loses contact | Carried 45→105 of the platform's −1.348 m |
+|---|---|---|---|
+| (c) `moveTo` every step | 1.562 m (step 141) | step 116 | −0.163 m |
+| (a') velocity, history kept | 1.562 m | 116 | −0.163 m |
+| (b) a slide per 15 steps | 1.530 m | 116 | −0.215 m |
+| (a) velocity, dirty every step | 0.104 m (step 12) | never | −1.348 m |
+| (c) at 40 iterations | 0.0087 m | never | −1.348 m |
+| (c), rider settled 60 steps first | 1.830 m | 111 | −0.106 m |
+| (c), gentle start x = −3 − cos(k/30) | 1.646 m (first past 0.02 m at 102) | 157 | — |
+| (c) with `startAtRest: false` | 0.086 m (step 222) | never | −1.348 m |
+| (a') with `startAtRest: false` | 0.086 m | never | −1.348 m |
+| (b) with `startAtRest: false` | 0.099 m (step 261) | never | −1.237 m |
+| gentle start, `startAtRest: false` | 0.0003 m | never | — |
+
+The arrival is not the cause: (a') never arrives and matches (c) to 0.2 mm. Nor are the stuck anchors: clearing every
+contact's STICK_BIT after each step (a scratch write into the buffer the next narrowphase reads) left (c) at 1.573 m.
+(c) with `interpolate` gives (c)'s figures exactly.
+
+**The reversal, step by step** (drive (c) with `interpolate`, so the platform's in-step displacement survives its
+arrival; sums over the rider's 4 contacts; c0 along x is contact 0's, its stuck anchors' tangential gap):
+
+| Step | Sticks | Σλ_n (N) | Σλ along x (N) | Bound μΣ\|λ_n\| | c0 along x (m) | dA − dB (m) | Rider v | Platform v |
+|---|---|---|---|---|---|---|---|---|
+| 45 | 4 | −0.265 | 0.023 | 0.132 | −4.0e-6 | −9.5e-6 | 0.087 | 0.087 |
+| 46 | 0 | −0.265 | 0.038 | 0.132 | −1.1e-5 | 1.0e-4 | 0.057 | 0.054 |
+| 49 | 4 | −0.265 | 0.132 | 0.132 | 8.5e-5 | 9.4e-5 | −0.043 | −0.046 |
+| 55 | 4 | −0.265 | 0.132 | 0.132 | 0.016 | 6.3e-3 | −0.053 | −0.243 |
+| 70 | 4 | −0.265 | 0.132 | 0.132 | 0.217 | 0.021 | −0.054 | −0.679 |
+| 95 | 4 | −0.265 | 0.132 | 0.132 | 0.908 | 0.032 | −0.056 | −1.000 |
+
+From step 49 the friction sits at its bound, pulling the rider the right way, every step, and the rider's velocity
+does not change. The rider dropped below 0.1 m/s after step 45. The stick bit stays set while sliding (`dualManifold`
+updates it only inside the cone, `src/avbd3d/gpu/wgsl-solve.ts`), so the anchors are kept and c0 grows to 1 m; that
+does not matter (above). The rider has no spin. At step 99 the stick bits clear and it is pulled along again, too late.
+
+**One step from a snapshot at N iterations** (`World.save` after step 60, restore, N iterations, one step; the
+10-iteration self-check is bit-identical to the run). The rider moved −1.79e-3 m (its v·dt) in step 60:
+
+| N | 1 | 2 | 3 | 5 | 10 | 20 | 40 | 80 | 160 |
+|---|---|---|---|---|---|---|---|---|---|
+| Δv after step 61 (m/s) | +0.046 | +0.042 | +0.037 | +0.025 | −0.0001 | −0.041 | −0.095 | −0.142 | −0.161 |
+| Its move in step 61 (mm) | −0.25 | −0.38 | −0.57 | −0.95 | −1.79 | −3.16 | −4.95 | −6.52 | −7.17 |
+| Δv after step 4 (from step 3) | 0.012 | 0.015 | 0.022 | 0.035 | 0.063 | 0.102 | 0.140 | 0.160 | 0.163 |
+
+**The cause.** `startAtRest` (on by default, `src/avbd3d/gpu/solver.ts` `gpuParams3D`; the Stage 8m fix below) starts a
+body whose fastest point is under `REST_SPEED` 0.1 m/s from its step-start pose x− instead of x− + v·dt
+(`warmStartBodies`, `src/avbd3d/gpu/wgsl-solve.ts`). The rider at −0.054 m/s is under it, so each step's first iterate
+throws away its v·dt (the move of −0.25 mm at N 1 against v·dt −1.79 mm). A friction row at its bound converges slowly:
+its force is constant but its stiffness is the tangential penalty, which ramped to 120-290 while the rider stuck
+(contact 0's 122, against m/dt² 24). Ten iterations win back about the v·dt that was thrown away and no more, so the rider
+ends each step at the speed it began with: a fixed point under 0.1 m/s, whatever the platform does. With
+`startAtRest: false` every drive carries the rider through the reversal (gap over steps 45-105: 0.071 m for (c) and (a'),
+0.060 m for (b), the steps 1-12 slip carried along; slip beyond the block's over 45→105: −0.0001 m).
+
+**Why (a) carries.** Only because its dirty flag drops the platform's contact history every step: its contacts start
+with a fresh tangential penalty (contact 0's 9-18 over steps 13-60, against 47 rising to 123 with history, the other pair's 290 by the reversal), whose row converges in 10
+iterations even from x−, so the rider never starts to slide. Drive (a) is not a better way to drive a platform.
+
+**Steps 1-20: the effective μ of 0.19 is the sliding row's convergence at 10 iterations, not the penalty ramp.**
+Σλ_n is 0.262 N at step 1 and m·g from step 2; a rider settled for 60 steps first slips as much (0.178 m behind at
+step 20, against 0.155). From the step-3 snapshot one step gives 0.063 of the full 0.1635 m/s at 10 iterations and
+0.163 at 160 (table). 40 iterations stay within 0.0087 m of the block for 300 steps. The gentle start does not slip
+until its own turning point (step 102), where `startAtRest` traps it; with it off it stays within 0.3 mm for 300 steps.
+The same rate shows on a still floor: a box at rest 60 steps, then given 0.5 m/s with its history kept, loses 0.056 m/s a
+step at 10 iterations (0.133 at 40; the block, 0.1635), and stops in 8 steps (`slide`).
+
+**Order within a step** (World.step and GpuSolver3D.step): flush (patches) → `writeTargetPoses` → `slide()` (the mover
+pass sets a sliding body's velocity) → `push()` → collision (`updateRefs`, broadphase, narrowphase from pos/rot and the
+previous contacts) → adjacency → colouring → `applyTargets`, `warmStartJoints`, `prepareWorldAnchors`, `warmStartBodies`
+(initial = pos; a fixed body with a velocity moves by vel·dt; a dynamic body's start per `startAtRest`) → iterations →
+`updateVelocities` (only the w word for a fixed body) → `arrive()` (pos = target, vel = 0, initial = pos unless
+`interpolate`, no dirty flag). No contact row reads a velocity; only `warmStartBodies` does, after `slide()` wrote it.
+
+**How the friction row measures slip.** `evalContact` (`src/avbd3d/gpu/wgsl-solve.ts`): C = c0·(1 − α) plus the
+tangential part of (pos − initial) of both bodies and their turns; c0 is the anchors' gap at the current poses (the
+narrowphase, or `copyContacts` on reuse), α 0.99. It reads no velocity, and nothing in the collision stage reads the
+arrival's initial = pos (#326's reading holds; (c) with and without `interpolate` agree exactly, and (a') agrees with (c)).
+The narrowphase ran every step 51-98; contacts were reused only at steps 47, 49 and 50.
+
+**Not settled.**
+- *Unconfirmed:* with `startAtRest: false` the rider still slips 0.084 m beyond the block over steps 200-300, at the
+  third turning point (steps 226-267): stick bits clear, friction at its bound, tangential penalty 240-386, the rider
+  gaining 0.029 m/s a step against the platform's 0.033. It fits the same slow convergence, worse as the penalty grows
+  (it decays ×0.999 a step); not tested further.
+- *Not investigated:* the rider sinks about 6 mm into the platform in 100 steps (height 0.2499 → 0.2436 m), in every
+  drive, those that carry included (9.4 mm by step 300).
+- Whether the demo's sliding row behaves the same (its Hessian keeps the penalty when clamped) was not compared.
+
 ## 2026-12-05 — Deep arrivals: a box at 17 m/s goes through a 1 m floor with `ccd` off (one contact-free step, a soft new contact, then the normal turns over); 39 boxes of the pour go deeper than 0.25 m, 5 even at 5 m/s; `ccd: true` removes them all and costs 21-24% a step on this pour under load (STE-3760, no solver change)
 
 Source: branch `ste-3760-deep-arrivals` from `main` at `f145de0`, `scripts/deep-arrivals.ts` (parts `trace`, `variants`,
