@@ -2680,9 +2680,10 @@ file, applied in `collision-stage.ts` `emitCode`, bounds in `tests-gpu/release-s
     5.22 mm at dt 1/30 and 40). Not explained.
   - In a 3 × 3 × 3 pile, two side-by-side pairs of boxes carry their contacts on the other box's face for a while
     (a near-tie between parallel faces tipped by that float arithmetic), with poses within 0.003 mm.
-  - After a stop the box still settles 3.7–4.6 mm along the normal, as without the option; unexplained.
+  - After a stop the box still settles 3.7–4.6 mm along the normal, as without the option. This is the contact margin
+    being approached at 1% a step from the depth at the stop (STE-3765, FINDINGS 2026-12-05; see the Contact margin bullet).
   - On a mesh or heightfield, the measured cells without stale anchors move after their stop as without the option
-    (the compounds page's L-block at density 500, dt 1/60 and 10 iterations: 2.70 mm, unexplained), and a body settles 0.05 mm (dt
+    (the compounds page's L-block at density 500, dt 1/60 and 10 iterations: 2.70 mm, which is a backward overshoot from the friction force carried past the stop, STE-3765), and a body settles 0.05 mm (dt
     1/30) to 3.1–3.8 mm (1/60) along the normal after a stop, as without it.
 
 ### Island sleeping (opt-in) — 2026-12-03, STE-3332
