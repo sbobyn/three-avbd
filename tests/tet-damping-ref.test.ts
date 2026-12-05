@@ -5,8 +5,13 @@
 // (D1) 50 seeded random tets (stretched, compressed, sheared, some inverted), random x⁻, β in [1, 10] ms: the
 //      force equals ∂Φ/∂x_i by central differences (h = 1e-7 of the longest edge) within 1e-6 relative; the exact
 //      block (signed geometric term) equals the finite difference of the force within 1e-5 relative; the stamped
-//      block equals its formula (|g_iᵀ S′ g_i| in the last term, computed here independently) to 1e-12 relative and
-//      is symmetric bit for bit; updatePrimal adds exactly the stamp.
+//      block equals its formula (computed here independently) to 1e-12 relative and is symmetric bit for bit;
+//      updatePrimal adds exactly the stamp. The formula until 2026-12-05: |g_iᵀ S′ g_i| in the last term. Since
+//      2026-12-05 (the stamp comparison, docs/FINDINGS.md; the bounds below stated before their first run): the
+//      last term is max(wγ, −λ_min(P)), w = βV₀/dt, γ = g_iᵀ S′ g_i, P the rest of the block, λ_min found here by
+//      bisection on positive definiteness (the class uses Jacobi); the stamped block is positive semi-definite to
+//      round-off, its smallest eigenvalue at least −1e-12 of its largest; and where the clamp does not engage
+//      (wγ ≥ −λ_min(P) + 1e-9 λ_max(P), off the boundary) the stamp equals the exact block bit for bit.
 // (D2) A tet stretched up to 30%, moved over the step by a rotation of up to π about a random axis and a
 //      translation of up to 1 m: each corner's damping force at most 1e-9 of the largest the same tet gives for a
 //      1% stretch over the step.
@@ -34,6 +39,8 @@
 // D8 stretched met. Lead's ruling (2026-12-05): the three are recorded as missed, logged with their stated bound
 // beside them, not asserted; no threshold chosen from the numbers. The cause, probed: the 20-iteration solve's
 // convergence, not the damping force (docs/FINDINGS.md 2026-12-05; the undamped leak is STE-3758).
+// Since the stamp became the clamped form (2026-12-05) the three are re-logged with it, their bounds unchanged and still
+// not asserted.
 // (D9, 2026-12-05, the lead's review of #324) β is finite and at least 0: NaN, ±Infinity and negatives throw a
 //      RangeError and leave β as it was; 0 and a positive β are taken.
 
@@ -123,8 +130,30 @@ function randomMap(r: () => number, lo: number, hi: number, invert = false): num
   return [0, 1, 2].flatMap((i) => [0, 1, 2].map((j) => ad[3 * i] * b[j] + ad[3 * i + 1] * b[3 + j] + ad[3 * i + 2] * b[6 + j]));
 }
 
+/** Whether a symmetric 3×3 (row-major) is positive definite: its leading principal minors all above 0. */
+function positiveDefinite(m: number[]): boolean {
+  const d1 = m[0];
+  const d2 = m[0] * m[4] - m[1] * m[3];
+  const d3 = m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6]) + m[2] * (m[3] * m[7] - m[4] * m[6]);
+  return d1 > 0 && d2 > 0 && d3 > 0;
+}
+
+/** The smallest eigenvalue of a symmetric 3×3 by bisection: m − tI is positive definite exactly when t < λ_min. */
+function bisectSmallest(m: number[]): number {
+  const radius = Math.max(...[0, 1, 2].map((r) => Math.abs(m[3 * r]) + Math.abs(m[3 * r + 1]) + Math.abs(m[3 * r + 2])));
+  let lo = -radius - 1;
+  let hi = Math.min(m[0], m[4], m[8]);
+  for (let k = 0; k < 400 && lo < hi; k++) {
+    const t = 0.5 * (lo + hi);
+    if (t === lo || t === hi) break;
+    if (positiveDefinite(m.map((v, i) => (i % 4 === 0 ? v - t : v)))) lo = t;
+    else hi = t;
+  }
+  return 0.5 * (lo + hi);
+}
+
 /** The stamp, computed here from positions: F, F⁻, ΔE, S′, then the force and block of the class comment. */
-function independentStamp(tet: TetElement, corner: number): { force: P; block: number[] } {
+function independentStamp(tet: TetElement, corner: number): { force: P; block: number[]; wg: number; pMin: number; pMax: number } {
   const bodies = tet.bodies;
   const B = tet.restInverse;
   const Fof = (pos: (k: number) => ArrayLike<number>) => {
@@ -146,18 +175,23 @@ function independentStamp(tet: TetElement, corner: number): { force: P; block: n
   const Fg = [0, 1, 2].map((r) => F[r][0] * g[0] + F[r][1] * g[1] + F[r][2] * g[2]);
   const gamma = g[0] * Sg[0] + g[1] * Sg[1] + g[2] * Sg[2];
   const gg = g[0] * g[0] + g[1] * g[1] + g[2] * g[2];
-  const block = [0, 1, 2].flatMap((r) => [0, 1, 2].map((c) => {
+  const P = [0, 1, 2].flatMap((r) => [0, 1, 2].map((c) => {
     const ffT = F[r][0] * F[c][0] + F[r][1] * F[c][1] + F[r][2] * F[c][2];
-    return w * (mu * gg * ffT + tet.lambda * Fg[r] * Fg[c] + (r === c ? Math.abs(gamma) : 0));
+    return w * (mu * gg * ffT + tet.lambda * Fg[r] * Fg[c]);
   }));
-  return { force, block };
+  const pMin = bisectSmallest(P);
+  const pMax = -bisectSmallest(P.map((v) => -v));
+  const wg = w * gamma;
+  const iso = Math.max(wg, -pMin);
+  const block = P.map((v, k) => (k % 4 === 0 ? v + iso : v));
+  return { force, block, wg, pMin, pMax };
 }
 
 const maxAbs = (a: ArrayLike<number>) => Math.max(...Array.from(a, Math.abs));
 
 test('tet damping reference (D1): force = ∂Φ/∂x by finite differences, exact block = ∂force/∂x, stamped block its formula and symmetric, updatePrimal adds the stamp', () => {
   const r = rng(3658);
-  let worstForce = 0, worstBlock = 0, worstStamp = 0;
+  let worstForce = 0, worstBlock = 0, worstStamp = 0, worstPsd = Infinity, clamped = 0, free = 0, negative = 0;
   for (let trial = 0; trial < 50; trial++) {
     const s = solver();
     const rest = randomRest(r);
@@ -205,6 +239,17 @@ test('tet damping reference (D1): force = ∂Φ/∂x by finite differences, exac
         assert.ok(Math.abs(stamp[k] - mine.block[k]) <= 1e-12 * scaleS, `trial ${trial}: stamp ${k}`);
       }
       for (let c = 0; c < 3; c++) assert.ok(Math.abs(g0[c] - mine.force[c]) <= 1e-12 * scaleF, `trial ${trial}: force ${c}`);
+      // Positive semi-definite to round-off; where the clamp does not engage, the exact block bit for bit
+      const sMin = bisectSmallest(Array.from(stamp));
+      const sMax = -bisectSmallest(Array.from(stamp, (v) => -v));
+      worstPsd = Math.min(worstPsd, sMin / sMax);
+      assert.ok(sMin >= -1e-12 * sMax, `trial ${trial} corner ${corner}: stamp's smallest eigenvalue ${sMin} of ${sMax}`);
+      if (mine.wg < 0) negative++;
+      if (mine.wg < -mine.pMin) clamped++;
+      if (mine.wg >= -mine.pMin + 1e-9 * mine.pMax) {
+        free++;
+        for (let k = 0; k < 9; k++) assert.equal(stamp[k], exact[k], `trial ${trial} corner ${corner}: unclamped stamp ${k} is the exact block`);
+      }
       // updatePrimal adds the energy block and exactly this stamp
       const on = bodySystem();
       const off = bodySystem();
@@ -216,7 +261,7 @@ test('tet damping reference (D1): force = ∂Φ/∂x by finite differences, exac
       for (let c = 0; c < 3; c++) assert.ok(Math.abs(on.rhsLin[c] - off.rhsLin[c] - g0[c]) <= 1e-12 * Math.max(maxAbs(off.rhsLin), scaleF), `updatePrimal rhs ${c}`);
     }
   }
-  console.log(`tet damping D1: worst relative errors: force against ∂Φ/∂x ${worstForce.toExponential(2)} (bound 1e-6), exact block against ∂force/∂x ${worstBlock.toExponential(2)} (1e-5), stamp against its formula ${worstStamp.toExponential(2)} (1e-12)`);
+  console.log(`tet damping D1: worst relative errors: force against ∂Φ/∂x ${worstForce.toExponential(2)} (bound 1e-6), exact block against ∂force/∂x ${worstBlock.toExponential(2)} (1e-5), stamp against its formula ${worstStamp.toExponential(2)} (1e-12); stamp's smallest/largest eigenvalue at worst ${worstPsd.toExponential(2)} (bound −1e-12); of 200 corners γ < 0 at ${negative}, clamp engaged at ${clamped}, ${free} off the boundary and equal to the exact block`);
 });
 
 test('tet damping reference (D2, D3): rigid motion of a stretched tet stamps nothing; the forces carry no net force or torque', () => {

@@ -364,6 +364,12 @@ flowchart TD
   compiles every solve module (last, after the stability rewrite) through
   [`wgsl-exact-spin.ts`](../src/avbd3d/gpu/wgsl-exact-spin.ts), a rewrite of `updateVelocities`' angular velocity line;
   without it every module is unchanged ([Exact spin](#exact-spin-opt-in--2026-12-04-ste-3698)).
+  Since STE-3761 (2026-12-05, source `main` at `795bb7b` plus the `ste-3761-moving-support` branch) an opt-in
+  `startAtRestMovingSupport` makes the `warmStartBodies` pipeline alone from a module of its own,
+  [`wgsl-moving-support.ts`](../src/avbd3d/gpu/wgsl-moving-support.ts)'s rewrite of its rest test in the module the
+  solver would use; its integrate layout gains adjacency (5) and manifolds (8), read-only (four storage buffers), and
+  its group is made per contact parity in `SolveStage3D.bind`. Without it every module, layout and group is unchanged
+  ([Moving support](#moving-support-opt-in--2026-12-05-ste-3761)).
   Since STE-3748 (2026-12-04, source `main` at `fcccd86` plus the `ste-3748-rotating-compaction` branch) an opt-in
   `rotatingCompaction` compiles the topology module with colour compaction's priority re-hashed by the step number
   (`makeTopologyWGSL`'s eighth argument) and keeps the colour adaptation at 8 Jones-Plassmann rounds or more; without
@@ -1170,13 +1176,14 @@ device, settings and provenance must accompany performance claims.
 | `src/lib/skeleton-binding.ts` | Skeleton binding (D2-6, STE-3655, 2026-12-03): `SkeletonBinding` (`World.bindSkeleton`), bound bones to a target group, capsule/sphere/box proxies driven by their bones, pins and attachments of particles to bones or to a SkinnedMesh's skin weights remapped to the bound targets; public World API only |
 | `src/lib/cloth.ts`, `cloth-topology.ts` | Cloth (D3-1, STE-3653, 2026-12-03): `World.addCloth` and the `Cloth` handle (`cloth.ts`: option checks, painted attributes, masses, constraint groups, pins, `repaint`), and the pure host extraction behind it (`cloth-topology.ts`: weld, degenerate triangles, edges, hinges and bend pairs, area, one-rings for normals); public World API only, no solver, WGSL, buffer or descriptor row. Since D3-4 (2026-12-03) `bending` makes `World.addBending` elements on the hinges (`ClothBending` groups); the bending record, its WGSL variants (`avbd3d/gpu/wgsl-bending.ts`) and the CPU reference (`avbd3d/ref/bending.ts`) are the solver's. Since D3-5 (2026-12-04) `aero` makes `World.addAero` elements on the triangles (`cloth.aero`); the record, `avbd3d/gpu/wgsl-aero.ts` and `avbd3d/ref/aero.ts` are the solver's. Since D3-6 (2026-12-04) `damping` passes Rayleigh damping to its finite distance groups and bending groups; the record word, `avbd3d/gpu/wgsl-damping.ts` and the reference's `damping` fields are the solver's. Since 2026-12-04 (STE-3653) `tethers` makes one strain-limited `addDistanceConstraints` group from the anchors (`cloth.tethers`), its pairs from `cloth-tethers.ts` (a multi-source shortest path over the edges, host side, plain arrays); no solver change |
 | `src/avbd3d/ref/hinge.ts`, the hinge text of `src/avbd3d/gpu/wgsl-solve.ts` | Hinges (STE-3336/3337/3338, 2026-12-03): the reference `Hinge` (opt-in: the oracle's forces are untouched) and the GPU variant it validates; `examples/hinges-scene.ts` (20-link chain, 200 ragdolls on stairs) through `World` |
-| `src/avbd3d/ref/tet.ts` | Tetrahedral soft bodies, CPU reference (D5 slice 1, STE-3658, 2026-12-04): `TetElement` (Stable Neo-Hookean, Smith et al. 2018 Eqn. 11 without the log term; per-particle gradient and exact PSD 3 × 3 block in the particle solve; no dual), `snhParameters`/`lame`, `latticeTets` (5 tets a cell) and the test-only `ParticlePlane`; opt-in, so the oracle's forces and solver are untouched; validated by `tests/tet-reference.test.ts`. Since slice 2 (2026-12-04) the reference the GPU element is validated against; `latticeTets` and `snhParameters` are exported from the package. Since 2026-12-05 (branch `ste-3658-tet-damping`) opt-in `TetElement.damping` β: strain-rate (Kelvin–Voigt) damping, reference only (no World option or GPU term yet), validated by `tests/tet-damping-ref.test.ts` (SOFT_BODY_DESIGN §8 item 2); β finite and at least 0, a RangeError otherwise (2026-12-05, branch `ste-3658-tet-damping-check`); the stamp's geometric term stays the magnitude of γ (FINDINGS 2026-12-05, the stamp comparison) |
+| `src/avbd3d/ref/tet.ts` | Tetrahedral soft bodies, CPU reference (D5 slice 1, STE-3658, 2026-12-04): `TetElement` (Stable Neo-Hookean, Smith et al. 2018 Eqn. 11 without the log term; per-particle gradient and exact PSD 3 × 3 block in the particle solve; no dual), `snhParameters`/`lame`, `latticeTets` (5 tets a cell) and the test-only `ParticlePlane`; opt-in, so the oracle's forces and solver are untouched; validated by `tests/tet-reference.test.ts`. Since slice 2 (2026-12-04) the reference the GPU element is validated against; `latticeTets` and `snhParameters` are exported from the package. Since 2026-12-05 (branch `ste-3658-tet-damping`) opt-in `TetElement.damping` β: strain-rate (Kelvin–Voigt) damping, reference only (no World option or GPU term yet), validated by `tests/tet-damping-ref.test.ts` (SOFT_BODY_DESIGN §8 item 2); β finite and at least 0, a RangeError otherwise (2026-12-05, branch `ste-3658-tet-damping-check`); the stamp's geometric term, the magnitude of γ until then, is clamped since 2026-12-05 (branch `ste-3658-tet-damping-clamp`): max(wγ, −λ_min(P)), λ_min by Jacobi (FINDINGS 2026-12-05, the A-against-D comparison) |
 | `src/avbd3d/gpu/wgsl-tet.ts`, `src/lib/particles.ts` `TetElements`, `World.addTets` | Tet elements on the GPU (D5 slice 2, STE-3658, 2026-12-04): the `T_TET` record (`layout.ts`), the particle-primal and topology rewrites compiled at the first tet (`GpuSolver3D.enableTets`, `appendTets`, `setTetsEnabled`), and the World's handle; validated by `tests-gpu/tet.gpu.test.ts` (single steps against `TetElement`, World envelopes); measurements in `scripts/tet-measure.ts`, the lone-tet drift and its fix (the displacement-gradient form, slice 3) emulated in `scripts/tet-rest-drift.ts` |
 | `World.addTets({ collide })`, `tetExclusions` (`src/lib/world.ts`), `particlePairMarginFraction` (`wgsl-particle-margin.ts`) | Tet contact (D5 slice 3, STE-3658, 2026-12-05): colliding tet bodies through the self-collision broadphase, the pairs sharing a tet kept apart through `excludeParticlePairs` (tied to the tet's slot), and the opt-in pair margin; validated by `tests/tet-contact.test.ts`, `tests-gpu/tet-contact.gpu.test.ts` and `tests/particle-margin-variant.test.ts`; the exclusions' cost in `scripts/tet-measure.ts exclusions`; page `examples/jelly-pour.html` (`jelly-pour-scene.ts`) |
 | `src/lib/tet-surface.ts`, `src/lib/mesh.ts` `TetMesh`, `tetGeometry` | Tet bodies drawn (STE-3658, 2026-12-05, soft-body roadmap item 1 step one): `tetSurface` (boundary faces of any tet list, wound outward) and `TetMesh` (one mesh for any number of `TetElements`, each surface particle placed at its slot in the vertex shader, one-ring normals as `ClothMesh`'s, optional `offset` along the normal); validated by `tests/tet-mesh.test.ts`; used by `examples/jelly-pour.html` |
 | `src/avbd3d/gpu/wgsl-joint-pull.ts` | A fixed joint's pull threshold apart from its fracture word (STE-3338, 2026-12-04): the rewrite of the fixed joint's fracture test that reads `J_PULL` (`rA.w`), compiled at the first joint with `JointSpec.breakPull`; the reference is `Joint.fracturePull`; validated by `tests-gpu/joint-pull.gpu.test.ts`, host side in `tests/joint-pull.test.ts` |
 | `src/avbd3d/gpu/wgsl-gyroscopic-midpoint.ts` | Gyroscopic midpoint (STE-3696 follow-on, 2026-12-04): the opt-in rewrite of `warmStartBodies`' `gyroscopicSpin` call to `gyroscopicMidpoint` (implicit midpoint rule, three Newton steps), applied right after the body-frame inertia rewrite with `gyroscopicMidpoint`; the reference is `gyroscopicMidpoint()` in `src/avbd3d/ref/solver.ts`; validated by `tests/gyroscopic-midpoint.test.ts` and `tests-gpu/gyroscopic-midpoint.gpu.test.ts` |
 | `src/avbd3d/gpu/wgsl-exact-spin.ts` | Exact spin (STE-3698, 2026-12-04): the opt-in rewrite of `updateVelocities`' angular velocity line, the exact inverse of `qadd` (`2 vec(Δq) / (Δq.w h)`, `Δq.w` floored at ½), applied last to every built-in solve module with `exactSpin`; the reference is `exactSpin()` in `src/avbd3d/ref/solver.ts`; validated by `tests/exact-spin.test.ts` and `tests-gpu/exact-spin.gpu.test.ts` |
+| `src/avbd3d/gpu/wgsl-moving-support.ts` | Moving support (STE-3761, 2026-12-05): the opt-in rewrite of `warmStartBodies`' rest test with `startAtRestMovingSupport` (not started at rest against a fixed body moving by its velocity), compiled into `warmStartBodies`' own module, whose group gains adjacency and manifolds; no CPU reference (it has no `startAtRest`); validated by `tests/moving-support-variant.test.ts` and `tests-gpu/moving-support.gpu.test.ts`, the brick rings and cost in `scripts/moving-support.ts` |
 | `src/avbd3d/gpu/wgsl-hinge-servo.ts` | Position motors on hinges (STE-3338, 2026-12-04): the rewrite of the hinge variant for `Hinge.motorPosition` (reference, opt-in) and `servoWords`, the motor's four record words; validated by `tests-gpu/hinge-servo.gpu.test.ts`, host side and acceptance in `tests/hinge-servo.test.ts` |
 | `src/avbd3d/ref/swing-twist.ts`, the swing-twist text of `src/avbd3d/gpu/wgsl-solve.ts` | Swing-twist limits on ball joints (STE-3697, 2026-12-03): the reference `SwingTwist` (opt-in: the oracle's forces are untouched) and the GPU variant it validates (`tests-gpu/swing-twist.gpu.test.ts`); `examples/capsule-ragdolls-scene.ts` (200 capsule ragdolls on the hinge scenes' stairs) through `World` |
 | `src/avbd3d/gpu/collision-stage.ts` | The 3D collision stage's host (broadphase, contacts, args, refs and sensor layouts, pipelines and groups, collision encode over a `CollisionStorage`, the backend's context built there; 2026-12-03) |
@@ -2010,6 +2017,29 @@ existing rare elbow-limit burst in the 200 box ragdolls on stairs (a body at res
 rad/s in one step) occurred in 3 of 11 trajectories, against 1 of 11 without. FINDINGS gives the
 recommendation on the World default and the pinned tests a change of default would touch.
 
+### Moving support (opt-in) — 2026-12-05, STE-3761
+
+```ts
+const world = await World.create({ device, maxBodies, startAtRestMovingSupport: true });
+// on the solver: new GpuSolver3D(device, ref, { startAtRestMovingSupport: true }); fixed at construction
+```
+
+Source: `main` at `795bb7b` plus the `ste-3761-moving-support` branch; measured on an M4 Max only
+([FINDINGS](FINDINGS.md) 2026-12-05 "`startAtRestMovingSupport`"). `startAtRest` (on by default) starts a dynamic body
+slower than `REST_SPEED` (0.1 m/s) from its step-start pose. With the option a dynamic body with a contact pair
+against a fixed body whose record holds a nonzero `vel` or `angVel` when `warmStartBodies` runs (a `moveTo` slide, a
+conveyor or turntable given a velocity with `set`) is not started at rest that step. The test walks the body's
+adjacency (built this step) and reads the manifolds' body pairs; it reads no contact, so a sensor pair counts too.
+With `startAtRest` off it does nothing (byte-identical). It is GPU only: the CPU reference has no `startAtRest`.
+Refused with custom solve shaders.
+
+- **What changes.** `warmStartBodies` only, compiled from its own module (the rest-test line rewritten, a named line
+  that fails loudly if moved, and `onMovingSupport` appended); every other pipeline is made from the module it was.
+  Its group gains `adj` and `manifolds`, one group per contact parity.
+- **Measured.** A rider on a platform that turns back stays within 0.0856 m of a Coulomb block (0.0990 m with a slide
+  per 15 steps), the same records as `startAtRest` off; a box at rest, a resting stack and two brick rings (one the
+  40-course Stage 8m wall, 3,600 steps) byte-identical with it on and off; the 110k ring 1.004× a step.
+
 ### Exact spin (opt-in) — 2026-12-04, STE-3698
 
 ```ts
@@ -2648,7 +2678,11 @@ surfaces, with at most 256 rays per call. Field rotation maps into the body prin
   its speed while the platform turns away, and slides off. In the measured scene (`scripts/rider-reversal.ts`) 40
   iterations (`WorldOptions.iterations` or `world.iterations`), or `startAtRest` off, avoids it; what either costs
   elsewhere is not measured. `startAtRest` is not a World option: it is reached only as
-  `world.solver.params.startAtRest` (GpuSolver3D's parameter, on by default, read each step).
+  `world.solver.params.startAtRest` (GpuSolver3D's parameter, on by default, read each step). Since 2026-12-05
+  (STE-3761, branch `ste-3761-moving-support`) `WorldOptions.startAtRestMovingSupport: true` avoids it with
+  `startAtRest` kept on: a body touching a fixed body that moves this step is not started at rest, and the same rider
+  stays within 0.0856 m of a Coulomb block, as with `startAtRest` off; still scenes are byte-identical and the 110k
+  ring costs 1.004× ([Moving support](#moving-support-opt-in--2026-12-05-ste-3761)).
 - Collision groups (0.2): `group` and `collidesWith` bitmasks (32 groups) on a body, or
   `body.setCollisionGroups(group, collidesWith)` later; two bodies collide when each is in a group
   the other collides with (default: group 1, colliding with all). The broadphase reads them from a
