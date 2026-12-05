@@ -9,6 +9,8 @@ export { GpuSolver3D, gpuParams3D, REF_UP } from '../avbd3d/gpu/solver.ts';
 export { Solver } from '../avbd3d/ref/solver.ts';
 export { Rigid, Particle } from '../avbd3d/ref/body.ts';
 export { sphere, hull } from '../avbd3d/shapes.ts';
+// A thin box marked as a sail: params.windSpeed / windAngle push on its local z faces (STE-3750); its angVel.w is SHAPE_SAIL
+export { sail } from '../avbd3d/shapes.ts';
 // Hull shapes for `hull` bodies (convexHull is also on the main entry)
 export { convexHull, hullFromTriangles, MAX_HULL_VERTICES, type HullShape } from '../avbd3d/hull.ts';
 export type { GpuStepOptions, GpuParams3D, GpuSolverOptions, GpuCounters3D, GpuContact, GpuIslands3D, JointSpec, HingeSpec, SwingTwistSpec } from '../avbd3d/gpu/solver.ts';
@@ -36,6 +38,8 @@ export {
   // angVel.w (B_ANGVEL + 3) of a particle's record, in the particle region from
   // GpuSolver3D.particleBase (buffers().particleBase): skip it when reading bodies as rigid ones
   SHAPE_PARTICLE,
+  // angVel.w of a rigid body marked with `sail` (2; STE-3750)
+  SHAPE_SAIL,
   // Joint records: JOINT_FLOATS (40 since 0.3, 32 before) strides the buffer, and these are field
   // offsets in it, each field documented in layout.ts
   JOINT_FLOATS,
