@@ -14,15 +14,21 @@
       <p>Sheets of cloth dropped one above another onto a sphere and a box, 4 to 64 of them. Each sheet is a
       1 m, 32 × 32 particle <code>World.addCloth</code> with <code>selfCollision</code>, so the sheets fold and
       stack on each other and on themselves instead of passing through. The World runs at 120 Hz with 10
-      iterations. Pick how many sheets; Drop again starts over.</p>
+      iterations, or at 60 Hz with 20 and <code>particleCcd: 'particles'</code>, which finds sheets closing fast
+      within the step. Pick how many sheets and the rate; Drop again starts over. Self-collision turns off and on
+      mid-fall through <code>world.setSelfCollision</code>: off, the sheets fall through each other. Turned back on
+      once they have, every step overflows contact storage and is held, and the layers part slowly or stay stuck.</p>
       <div class="row" id="presets" role="group" aria-label="Sheet count"></div>
-      <div class="row"><button type="button" id="drop" disabled>Drop again</button></div>
+      <div class="row" id="rates" role="group" aria-label="Rate"></div>
+      <div class="row"><button type="button" id="drop" disabled>Drop again</button> <button type="button" id="self" disabled aria-pressed="true">Self-collision: on</button></div>
       <div class="status" id="status" aria-live="off">Starting…</div>
       <p class="caption">The first step builds its shaders and buffers and can take a second. The public World API
       has no GPU step timer, so the step cost is shown as steps per second and simulation speed (steps × dt ÷ time).
       Measured headless on an M4 Max (docs/FINDINGS.md, "The cloth pile"): every count settles with no two sheets'
       particles closer than a particle radius, and the layers over the box within a few per cent of their stacked
-      height. At 64 sheets the GPU takes about 8.5 ms a step there, most of it the particle solve.</p>
+      height. At 64 sheets the GPU takes about 8.5 ms a step there, most of it the particle solve. At 60 Hz with
+      <code>particleCcd: 'particles'</code>, 32 and 64 sheets settle the same way (docs/FINDINGS.md, "The
+      particle-pair scope"); without it, 60 Hz lets sheets pass closer than a radius.</p>
       <p><a href="./index.html">Demo gallery</a> · <a href="https://github.com/sbobyn/three-avbd/blob/main/examples/cloth-pile.ts">Source</a></p>
     </aside>
     <script type="module" src="./cloth-pile.ts"></script>
