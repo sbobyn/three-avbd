@@ -3,7 +3,7 @@
 // default with Solver.stickByForce (#370). Measurement only; CPU reference on the M4 Max, poses and contact records,
 // no timings.
 //
-//   node --experimental-transform-types --no-warnings scripts/pyramid-stick-probe.ts [first] [classes] [end] [hyst]
+//   node --experimental-transform-types --no-warnings scripts/pyramid-stick-probe.ts [first] [classes] [end] [hyst] [ke]
 //
 // Contacts are named by body indices (creation order) and feature key. "Kept": a contact whose anchors are last
 // step's (the same rA array). The shadow bit is the ported rule's (inside the cone and |C_t| < 1e-5 m; unchanged at
@@ -31,6 +31,25 @@
 //            only at ≥ 0.999 (SLIDING_CONE_FRACTION) or when λ_n does not push; between, unchanged. Its toggles and
 //            its end state against the default. Expected: band (b) toggles gone (none over 10); the end state still
 //            16-22 mm from the default, because class (a) is what moves the Pyramid.
+//
+// First run (2026-12-05):
+//   first    held in kind: poses first differ at step 23 (not about 16), at the bottom row's ground contacts (bodies
+//            14-16 on 0) that stickByForce keeps and the default re-anchors, their force 0.0000-0.0347 of the cone,
+//            the default's bit clear (|C_t| ≥ 1e-5 m); 100 contacts differ so at that step. Not a 0.99 event.
+//   classes  (a) 14,672 / 115,741 contact-steps (1-60 / 61-600): held, the largest. (b) 0 / 5,992: held, 3.5% of the
+//            differing contact-steps over 61-600. (c) 100 / 49,695 (29%), not predicted. Toggles MISSED: 2,119 contacts
+//            toggle, 1,261 over 10 times (max 132), 4,728 toggles in the 0.98-0.999 band on 1,042 contacts; the
+//            default's bit toggles as much (1,569 contacts over 10 times, max 121). Not a few contacts about 0.99.
+//   end      MISSED in part. Kinetic energy default 5.39e-3 / 3.14e-5 J at 300 / 600, stickByForce 2.68e-3 / 1.96e-3
+//            (60× the default's at 600). Deepest 24.55 / 12.23 mm against 24.95 / 13.41 (1.2 mm deeper at 600, not
+//            within 0.1). Largest horizontal move from built 27.0 against 25.7 mm; bricks over 10 mm 42 against 23
+//            (fewer with the option, not within 20%). Drift 300-600 54.4 against 48.6 mm (held, within 2×). 16.07 /
+//            22.02 mm from the default, as #370.
+//   hyst     MISSED: the band toggles fall from 4,728 to 3,818 (1,010 contacts), not gone; 1,200 contacts over 10.
+//            End state 21.05 / 20.71 mm from the default (held: still 16-22). Kinetic 4.94e-3 / 2.36e-4 J.
+// ke (written before it ran): the stickByForce run's 1.96e-3 J at step 600 is in a few bricks of the top rows: the three
+//   largest hold over 90% of it, and the energy is still falling over steps 500-600 (the Pyramid has not finished
+//   settling with the option by step 600; by default it has).
 
 import { COLLISION_MARGIN, STICK_THRESH, SLIDING_CONE_FRACTION, STICK_FORCE_FRACTION, type Rigid } from '../src/avbd3d/ref/body.ts';
 import { Manifold, type Contact } from '../src/avbd3d/ref/manifold.ts';
@@ -219,6 +238,20 @@ if (want('end') || want('hyst')) {
   console.log(`  toggles: ${base.toggles.size} contacts; over 10 times ${[...base.toggles.values()].filter((n) => n > 10).length} (max ${Math.max(0, ...base.toggles.values())})`);
   show('stickByForce', run(true, false), base);
   if (want('hyst')) show('stickByForce with hysteresis', run(true, true), base);
+}
+
+if (want('ke')) {
+  for (const sbf of [false, true]) {
+    const trend: string[] = [];
+    const r = run(sbf, false, (step, s) => { if (step >= 500 && step % 25 === 0) trend.push(kinetic(s).toExponential(2)); });
+    const per = r.s.bodies.map((b, i) => {
+      if (!(b.mass > 0)) return { i, e: 0, v: 0, z: 0 };
+      const q = b.positionAng, w = rotate(vec3(), [-q[0], -q[1], -q[2], q[3]], b.velocityAng);
+      return { i, e: 0.5 * b.mass * dot(b.velocityLin, b.velocityLin) + 0.5 * (b.moment[0] * w[0] * w[0] + b.moment[1] * w[1] * w[1] + b.moment[2] * w[2] * w[2]), v: len3(b.velocityLin), z: b.positionLin[2] };
+    }).sort((x, y) => y.e - x.e);
+    const total = per.reduce((t, x) => t + x.e, 0);
+    console.log(`ke ${sbf ? 'stickByForce' : 'default'}: ${total.toExponential(2)} J at step 600; trend 500-600 ${trend.join(', ')}; the three largest ${per.slice(0, 3).map((x) => `brick ${x.i} (z ${f(x.z, 2)} m) ${f((x.e / total) * 100, 1)}%, ${f(x.v * 1000, 2)} mm/s`).join('; ')}`);
+  }
 }
 
 process.exit(0);
