@@ -389,6 +389,11 @@ flowchart TD
   [`wgsl-friction-reset.ts`](../src/avbd3d/gpu/wgsl-friction-reset.ts), a rewrite of `dualManifold`'s stick update that
   adds an else branch; without it every module is unchanged, and it adds no buffer, binding or pass
   ([Friction penalty reset](#friction-penalty-reset-opt-in--2026-12-05-ste-3763)).
+  Since STE-3762 slice 2 (2026-12-05, source `main` at `5bf4740` plus the `ste-3762-gpu-step-start-arms` branch) an
+  opt-in `stepStartArms` compiles every solve module and the particle primal (last, after the deep-contacts and friction-reset rewrites)
+  through [`wgsl-step-start-arms.ts`](../src/avbd3d/gpu/wgsl-step-start-arms.ts): `evalContact`'s lever arms at the
+  step-start rotation. Without it every module is unchanged, and it adds no buffer, binding or pass
+  ([Step-start lever arms](#step-start-lever-arms-opt-in--2026-12-05-ste-3762)).
   Also since STE-3697 (2026-12-03) a ball joint with swing-twist limits is a `T_SWING_TWIST`
   record in the same table, solved by a second variant built the same way
   (`solveWGSLFor(distance, hinge, sensorProof, true)`; the angle helpers the hinge text shares are
@@ -2524,11 +2529,13 @@ only ([FINDINGS](FINDINGS.md) 2026-12-05 "`frictionPenaltyReset`"); no cost clai
   bounds. A box slid up a 20° slope slides back about 0.1 m before it sticks, with the option and without it (STE-3764).
   At dt 1/30 a settled push is pulled back to its start at 10 iterations, as the 40-iteration default already does.
 
-### Step-start lever arms (opt-in, CPU reference only) — 2026-12-05, STE-3762
+### Step-start lever arms (opt-in) — 2026-12-05, STE-3762
 
 ```ts
 const solver = new Solver();
-solver.stepStartArms = true; // the reference only; the GPU variant and a World option are a later slice
+solver.stepStartArms = true; // the CPU reference (slice 1)
+
+const world = await World.create({ stepStartArms: true }); // the GPU (slice 2); GpuSolverOptions.stepStartArms too
 ```
 
 Source: `main` at `dd2e68d` plus the `ste-3762-step-start-arms` branch:
@@ -2565,8 +2572,27 @@ the step start: the safety runs".
 
   `scripts/landing-probe.ts` and `scripts/arm-forms-probe.ts` use the option for their step-start runs, and print the
   same figures as their earlier script override.
-- **Not on the GPU yet.** `GpuSolverOptions` and `World` have no such option until the GPU variant
-  (`wgsl-step-start-arms.ts`) lands.
+- **On the GPU (slice 2, 2026-12-05).** Source: `main` at `5bf4740` plus the `ste-3762-gpu-step-start-arms` branch:
+  [`wgsl-step-start-arms.ts`](../src/avbd3d/gpu/wgsl-step-start-arms.ts), `GpuSolverOptions.stepStartArms`
+  ([`solver.ts`](../src/avbd3d/gpu/solver.ts)), `SolveStage3D` ([`solve-stage.ts`](../src/avbd3d/gpu/solve-stage.ts))
+  and `WorldOptions.stepStartArms` ([`world.ts`](../src/lib/world.ts)). Boolean, default false.
+  - A text rewrite of `evalContact`'s lever arms in the solve and particle modules (and their native-sensor and
+    direct variants), last in the chain: after `deepContactsWGSL`, and in the solve modules after
+    `frictionPenaltyResetWGSL` (merged with `main` at `a6600de`; the two rewrites touch different functions). Every
+    contact solved through `evalContact` takes
+    the step-start rotation (`initialRot`): bodies, compound parts, meshes, heightfields, SDFs, and particles against
+    bodies. Particle contacts have no reference counterpart for this option. Stick anchors are untouched. Rolling
+    contacts (sphere, capsule, SDF-rolling) compute what they did. The rewrite throws unless it finds its text once.
+  - Off (absent or false), the modules are the default's byte for byte. No storage binding is added (`bodies` is
+    already bound). Refused with a custom solve module.
+  - Not in the World's snapshot fingerprint: a snapshot restores into a World with either setting and continues with
+    that World's setting.
+  - Checked in [`step-start-arms.gpu.test.ts`](../tests-gpu/step-start-arms.gpu.test.ts) and
+    [`compounds-page.gpu.test.ts`](../tests-gpu/compounds-page.gpu.test.ts); results in FINDINGS 2026-12-05
+    "GPU `stepStartArms`".
+  - **Limit.** With `stepStartArms`, GPU-against-reference contact force agreement in Static Friction at frame 300
+    misses the agreement bound on two symmetric normal rows (1.04e-3 against 1e-3); poses stay within 1e-5 in all ten
+    scenes; the default is at 0.57 there. The test logs that frame's λ instead of asserting it.
 
 ### Island sleeping (opt-in) — 2026-12-03, STE-3332
 
