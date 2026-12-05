@@ -265,3 +265,30 @@ test('aero composes with the position-precision variant (STE-3701): its rewrites
     assert.ok(code.includes('fn transferLo('));
   }
 });
+
+test('World.wind.up (STE-3736): the aero frame while gravity is zero; with gravity, up stays against it', async () => {
+  const up = (w: World) => w.solver.params.up.map((v: number) => v + 0);
+  // Made with gravity, then set to zero: the wind's up (default +y), not the gravity it had
+  const world = await World.create({ device: fakeDevice(), maxBodies: 4, gravity: [0, 0, -9.81] });
+  assert.deepEqual([up(world), world.wind.up], [[0, 0, 1], [0, 1, 0]]);
+  world.gravity = [0, 0, 0];
+  assert.deepEqual(up(world), [0, 1, 0]);
+  // Set while gravity is zero: scaled to unit length and taken at once; the getter gives it back
+  world.wind = { up: [0, 0, 2] };
+  assert.deepEqual([up(world), world.wind.up], [[0, 0, 1], [0, 0, 1]]);
+  // Gravity back: up against it, whatever the wind's; and the wind's up again at zero
+  world.gravity = [3, 0, 0];
+  assert.deepEqual(up(world), [-1, 0, 0]);
+  world.wind = { up: [0, 1, 1] };
+  assert.deepEqual(up(world), [-1, 0, 0]);
+  world.gravity = [0, 0, 0];
+  assert.deepEqual(up(world), [0, 1 / Math.SQRT2, 1 / Math.SQRT2]);
+  // Refused, changing nothing
+  for (const bad of [[0, 0, 0], [1, 2], [0, NaN, 1], 'up'] as Any[]) assert.throws(() => (world.wind = { up: bad }), /World\.wind: up is three finite numbers, not all zero/, String(bad));
+  assert.deepEqual(world.wind.up, [0, 1 / Math.SQRT2, 1 / Math.SQRT2]);
+  world.destroy();
+  // A World made with zero gravity starts as one set to it
+  const zero = await World.create({ device: fakeDevice(), maxBodies: 4, gravity: [0, 0, 0] });
+  assert.deepEqual(up(zero), [0, 1, 0]);
+  zero.destroy();
+});

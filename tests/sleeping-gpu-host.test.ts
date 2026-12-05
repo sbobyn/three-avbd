@@ -46,6 +46,11 @@ const DEFAULT: Record<string, [string, number]> = {
 const HOLD = { contactOverflowGuard: 'hold' } as const;
 const REWIND_WORLD: [string, number] = ['cb96e8789cde7ff22df1966544a84c9a043e7635633805f25157b784f7e5b1df', 2795];
 
+// 2026-12-04, lead-authorised: 'rewind' the sleep World's default too, STE-3729. The two composition cases below run
+// as before under HOLD (each compares the sleep World with the World without sleep, both holding), and again with each
+// World's default, both rewinding; asking for 'rewind' reproduces the default sleep World exactly.
+const GUARDS = [['hold', HOLD], ['default (rewind)', {}]] as const;
+
 test('without sleep, a solver makes, writes, compiles, binds and dispatches exactly what main did', () => {
   for (const [name, run] of Object.entries(solverScenarios)) {
     for (const extra of [{}, { sleep: undefined }]) {
@@ -126,48 +131,50 @@ test('with sleep, everything a solver did without it is still done, in order; wh
 // it reproduces with the opt-out, `dispatch: { directPrimal: false }`, and is kept as the opt-out's pin. The
 // default sleep World is pinned against the no-sleep World with directPrimal in the case after it.
 test('a World with sleep: everything it did without is still done, in order; the pushes read a sleeping body\'s kept mass', async () => {
-  // A World with sleep keeps the guard holding (its default, the opt-out's without sleep since 2026-12-04, STE-3729)
-  const plain = await rigidWorld(HOLD);
-  const asleep = await rigidWorld({ sleep: true, dispatch: { directPrimal: false } });
-  assert.deepEqual(await rigidWorld({ sleep: true, dispatch: { directPrimal: false }, ...HOLD }), asleep, 'hold is the sleep World\'s default');
-  const { rest, sleep } = withoutSleep(asleep);
-  // The one default module that changes with sleep: the pushes, which bind the sleep state (a fourth
-  // binding) and read a sleeping body's kept mass in place of the 0 its record holds; nothing else
-  const isPush = (l: string) => l.startsWith('module') && l.includes('struct Push');
-  const pushPlain = plain.find(isPush)!.split('\n');
-  const pushSleep = rest.find(isPush)!.split('\n');
-  assert.deepEqual(pushPlain.filter((l) => !pushSleep.includes(l)), ['  let mass = bodies[b + 4u].w;']);
-  assert.deepEqual(pushSleep.filter((l) => !pushPlain.includes(l)).map((l) => l.replace(/\d+u \+ slot/g, 'Nu + slot')), [
-    '@group(0) @binding(3) var<storage, read> sleep: array<u32>;',
-    '  var mass = bodies[b + 4u].w;',
-    '  let slot = bitcast<u32>(p.lin.w);',
-    '  if (mass <= 0.0 && (sleep[Nu + slot] & 1u) != 0u) { mass = bitcast<f32>(sleep[Nu + slot]); }',
-  ]);
-  const normal = (log: string[]) => log.map((l) => (isPush(l) ? 'module pushes' : l === 'bind auto bodies 3d,pushes,push count,sleep state' ? 'bind auto bodies 3d,pushes,push count' : l));
-  assert.deepEqual(normal(rest), normal(plain));
-  assert.ok(sleep.some((l) => l.startsWith('pipe sleepDecide')), 'the sleep stage ran');
+  for (const [guard, g] of GUARDS) {
+    const plain = await rigidWorld(g);
+    const asleep = await rigidWorld({ sleep: true, dispatch: { directPrimal: false }, ...g });
+    if (guard !== 'hold') assert.deepEqual(await rigidWorld({ sleep: true, dispatch: { directPrimal: false }, contactOverflowGuard: 'rewind' }), asleep, 'rewind is the sleep World\'s default');
+    const { rest, sleep } = withoutSleep(asleep);
+    // The one default module that changes with sleep: the pushes, which bind the sleep state (a fourth
+    // binding) and read a sleeping body's kept mass in place of the 0 its record holds; nothing else
+    const isPush = (l: string) => l.startsWith('module') && l.includes('struct Push');
+    const pushPlain = plain.find(isPush)!.split('\n');
+    const pushSleep = rest.find(isPush)!.split('\n');
+    assert.deepEqual(pushPlain.filter((l) => !pushSleep.includes(l)), ['  let mass = bodies[b + 4u].w;']);
+    assert.deepEqual(pushSleep.filter((l) => !pushPlain.includes(l)).map((l) => l.replace(/\d+u \+ slot/g, 'Nu + slot')), [
+      '@group(0) @binding(3) var<storage, read> sleep: array<u32>;',
+      '  var mass = bodies[b + 4u].w;',
+      '  let slot = bitcast<u32>(p.lin.w);',
+      '  if (mass <= 0.0 && (sleep[Nu + slot] & 1u) != 0u) { mass = bitcast<f32>(sleep[Nu + slot]); }',
+    ]);
+    const normal = (log: string[]) => log.map((l) => (isPush(l) ? 'module pushes' : l === 'bind auto bodies 3d,pushes,push count,sleep state' ? 'bind auto bodies 3d,pushes,push count' : l));
+    assert.deepEqual(normal(rest), normal(plain), guard);
+    assert.ok(sleep.some((l) => l.startsWith('pipe sleepDecide')), 'the sleep stage ran');
+  }
 });
 
 test('a World with sleep (directPrimal by default since 2026-12-04): what the World without sleep and with directPrimal did, plus the sleep stage', async () => {
-  // (Under HOLD: a World with sleep keeps the guard holding, 2026-12-04, STE-3729)
-  const plain = await rigidWorld({ dispatch: { directPrimal: true }, ...HOLD });
-  const split = withoutSleep(await rigidWorld({ sleep: true }));
-  // (With sleep, the direct primal brings the direct dual: its own module and pipeline, compiled only there;
-  // 2026-12-04, the primal tail's pipeline, counted here as a third line, is removed: STE-3332)
-  const isDualDirect = (l: string) => (l.startsWith('module') && l.includes('fn dualDirect(')) || l.startsWith('pipeline dualDirect ');
-  // (and the sleep stage's direct variants: their modules hold the sleep stage's, so they are sleep lines already)
-  const directSleep = ['unparkContactsDirect', 'unparkJointsDirect', 'sleepEdgesDirect', 'parkContactsDirect', 'parkJointsDirect'];
-  const isDirectSleep = (l: string) => directSleep.some((e) => l.startsWith(`pipeline ${e} `));
-  const rest = split.rest.filter((l) => !isDualDirect(l) && !isDirectSleep(l));
-  const sleep = split.sleep;
-  assert.equal(split.rest.filter(isDualDirect).length, 2, 'the direct dual compiled');
-  assert.equal(split.rest.filter(isDirectSleep).length, directSleep.length, 'the sleep stage\'s direct variants compiled');
-  const isPush = (l: string) => l.startsWith('module') && l.includes('struct Push');
-  const normal = (log: string[]) => log.map((l) => (isPush(l) ? 'module pushes' : l === 'bind auto bodies 3d,pushes,push count,sleep state' ? 'bind auto bodies 3d,pushes,push count' : l));
-  assert.deepEqual(normal(rest), normal(plain));
-  // (Compiled; its dispatches start once a counters readback sizes them, which this fake device never returns)
-  assert.ok(rest.some((l) => l.startsWith('module') && l.includes('fn primalDirect(')), 'the direct primal compiled');
-  assert.ok(sleep.some((l) => l.startsWith('pipe sleepDecide')), 'the sleep stage ran');
+  for (const [guard, g] of GUARDS) {
+    const plain = await rigidWorld({ dispatch: { directPrimal: true }, ...g });
+    const split = withoutSleep(await rigidWorld({ sleep: true, ...g }));
+    // (With sleep, the direct primal brings the direct dual: its own module and pipeline, compiled only there;
+    // 2026-12-04, the primal tail's pipeline, counted here as a third line, is removed: STE-3332)
+    const isDualDirect = (l: string) => (l.startsWith('module') && l.includes('fn dualDirect(')) || l.startsWith('pipeline dualDirect ');
+    // (and the sleep stage's direct variants: their modules hold the sleep stage's, so they are sleep lines already)
+    const directSleep = ['unparkContactsDirect', 'unparkJointsDirect', 'sleepEdgesDirect', 'parkContactsDirect', 'parkJointsDirect'];
+    const isDirectSleep = (l: string) => directSleep.some((e) => l.startsWith(`pipeline ${e} `));
+    const rest = split.rest.filter((l) => !isDualDirect(l) && !isDirectSleep(l));
+    const sleep = split.sleep;
+    assert.equal(split.rest.filter(isDualDirect).length, 2, 'the direct dual compiled');
+    assert.equal(split.rest.filter(isDirectSleep).length, directSleep.length, 'the sleep stage\'s direct variants compiled');
+    const isPush = (l: string) => l.startsWith('module') && l.includes('struct Push');
+    const normal = (log: string[]) => log.map((l) => (isPush(l) ? 'module pushes' : l === 'bind auto bodies 3d,pushes,push count,sleep state' ? 'bind auto bodies 3d,pushes,push count' : l));
+    assert.deepEqual(normal(rest), normal(plain), guard);
+    // (Compiled; its dispatches start once a counters readback sizes them, which this fake device never returns)
+    assert.ok(rest.some((l) => l.startsWith('module') && l.includes('fn primalDirect(')), 'the direct primal compiled');
+    assert.ok(sleep.some((l) => l.startsWith('pipe sleepDecide')), 'the sleep stage ran');
+  }
 });
 
 test('S4: a sleeping World\'s contact watch is the same watch (its module, layout and dispatches) plus its held-pairs pass, at 7 storage buffers', async () => {

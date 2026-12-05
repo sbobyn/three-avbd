@@ -50,6 +50,7 @@ flowchart TD
   Solver --> SDF
   Collision --> Guard[Overflow guard: count, or hold the step until storage grows]
   Guard --> Solve[GPU adjacency, coloring, primal / dual iterations]
+  Commands -. "WorldOptions.particleIterations, 2026-12-04 STE-3653: split duals compiled at the first unequal step" .-> Solve
   Solve -. opt-in GpuSolverOptions.islands .-> Islands[Island labels diagnostic: union-find passes, readIslands]
   Solver -. opt-in GpuSolverOptions.sleep, 2026-12-03 S3 .-> Sleep[Island sleeping: wake, park and probe passes; readSleep, wake, setAllowSleep]
   Sleep --> Collision
@@ -153,11 +154,12 @@ flowchart TD
   writes, none unless held; its first thread sets the counts back). Eight bindings in the guard group,
   five in the rewind group; `'hold'` and `'count'` compile the text they did. Since 2026-12-04 (lead
   decision, STE-3729, source `main` at `587bd24` plus the `ste-3729-rewind-default` branch) the World's
-  default on adaptive storage without sleep is `'rewind'`; a World with sleep keeps `'hold'` (it takes
-  `'rewind'` when asked for since the `ste-3729-rewind-sleep` branch: the sleep stage's end module then
-  keeps S_FELL through a held step, and its island-edge passes return on one; `'hold'` compiles the text
-  it did), fixed storage `'count'`, and `contactOverflowGuard: 'hold'`
-  makes what the default made before. Since D1-3 (2026-12-03, STE-3654, [DEFORMABLES_DESIGN](DEFORMABLES_DESIGN.md)
+  default on adaptive storage without sleep is `'rewind'`; with sleep it took `'rewind'` when asked for
+  since the `ste-3729-rewind-sleep` branch (the sleep stage's end module then keeps S_FELL through a held
+  step, and its island-edge passes return on one; `'hold'` compiles the text it did), and since the
+  `ste-3729-sleep-rewind-default` branch (2026-12-04, lead decision, source `main` at `0618adf`) it is
+  the sleep World's default too. Fixed storage keeps `'count'`, and `contactOverflowGuard: 'hold'` makes
+  what the default made before. Since D1-3 (2026-12-03, STE-3654, [DEFORMABLES_DESIGN](DEFORMABLES_DESIGN.md)
   §2) a `GpuSolver3D` built from a reference holding `Particle`s reserves a particle region in
   the body buffer (`maxParticles` slots from `particleBase`, a multiple of 256, at the top of
   `bodyCapacity`; rigid bodies keep `0 .. bodyCount`); its `TopologyStage` compiles a
@@ -283,6 +285,15 @@ flowchart TD
   particle's radius when exactly one body is a particle) and appends that function with the fraction as a constant;
   no binding, layout, buffer, Params word or solve module changes, and a solver or World without it compiles what it
   did (`tests/particle-margin-variant.test.ts`; the default Worlds' fingerprints in `tests/capsule-variant.test.ts`).
+  Since STE-3653 (2026-12-04, source branch `ste-3653-split-iterations` from `main` at `bfee84a`) opt-in
+  `particleIterations` (`WorldOptions`, `World.particleIterations`, `GpuSolver3D.particleIterations`; particle solvers
+  only) changes only `SolveStage3D.encode`: with a count unequal to `iterations` the loop runs the larger, an
+  iteration past the rigid count encodes the particle primal passes and `dualParticleRows`, one past the particle
+  count the rigid primal, the rigid sparse tail and `dualRigidRows`. The two duals
+  ([`wgsl-split-iterations.ts`](../src/avbd3d/gpu/wgsl-split-iterations.ts)) update only the rows with a dynamic body
+  of that iteration's kind; they live in a second module made from the current solve module's text plus that WGSL,
+  lazily at the first unequal step and again after a recompile. No binding, layout, buffer or Params word changes;
+  equal, absent or null counts encode the default calls and compile nothing new (`tests/split-iterations-variant.test.ts`).
   Since STE-3690 (2026-12-03, D1 and D2 of
   [SLEEPING_AND_DISPATCH_DESIGN](SLEEPING_AND_DISPATCH_DESIGN.md) §7) two opt-in solver options
   change only the solve phase's primal encoding: `directPrimal` makes `SolveStage3D` compile a
@@ -1104,6 +1115,7 @@ device, settings and provenance must accompany performance claims.
 | `src/lib/skeleton-binding.ts` | Skeleton binding (D2-6, STE-3655, 2026-12-03): `SkeletonBinding` (`World.bindSkeleton`), bound bones to a target group, capsule/sphere/box proxies driven by their bones, pins and attachments of particles to bones or to a SkinnedMesh's skin weights remapped to the bound targets; public World API only |
 | `src/lib/cloth.ts`, `cloth-topology.ts` | Cloth (D3-1, STE-3653, 2026-12-03): `World.addCloth` and the `Cloth` handle (`cloth.ts`: option checks, painted attributes, masses, constraint groups, pins, `repaint`), and the pure host extraction behind it (`cloth-topology.ts`: weld, degenerate triangles, edges, hinges and bend pairs, area, one-rings for normals); public World API only, no solver, WGSL, buffer or descriptor row. Since D3-4 (2026-12-03) `bending` makes `World.addBending` elements on the hinges (`ClothBending` groups); the bending record, its WGSL variants (`avbd3d/gpu/wgsl-bending.ts`) and the CPU reference (`avbd3d/ref/bending.ts`) are the solver's. Since D3-5 (2026-12-04) `aero` makes `World.addAero` elements on the triangles (`cloth.aero`); the record, `avbd3d/gpu/wgsl-aero.ts` and `avbd3d/ref/aero.ts` are the solver's. Since D3-6 (2026-12-04) `damping` passes Rayleigh damping to its finite distance groups and bending groups; the record word, `avbd3d/gpu/wgsl-damping.ts` and the reference's `damping` fields are the solver's. Since 2026-12-04 (STE-3653) `tethers` makes one strain-limited `addDistanceConstraints` group from the anchors (`cloth.tethers`), its pairs from `cloth-tethers.ts` (a multi-source shortest path over the edges, host side, plain arrays); no solver change |
 | `src/avbd3d/ref/hinge.ts`, the hinge text of `src/avbd3d/gpu/wgsl-solve.ts` | Hinges (STE-3336/3337/3338, 2026-12-03): the reference `Hinge` (opt-in: the oracle's forces are untouched) and the GPU variant it validates; `examples/hinges-scene.ts` (20-link chain, 200 ragdolls on stairs) through `World` |
+| `src/avbd3d/gpu/wgsl-joint-pull.ts` | A fixed joint's pull threshold apart from its fracture word (STE-3338, 2026-12-04): the rewrite of the fixed joint's fracture test that reads `J_PULL` (`rA.w`), compiled at the first joint with `JointSpec.breakPull`; the reference is `Joint.fracturePull`; validated by `tests-gpu/joint-pull.gpu.test.ts`, host side in `tests/joint-pull.test.ts` |
 | `src/avbd3d/gpu/wgsl-hinge-servo.ts` | Position motors on hinges (STE-3338, 2026-12-04): the rewrite of the hinge variant for `Hinge.motorPosition` (reference, opt-in) and `servoWords`, the motor's four record words; validated by `tests-gpu/hinge-servo.gpu.test.ts`, host side and acceptance in `tests/hinge-servo.test.ts` |
 | `src/avbd3d/ref/swing-twist.ts`, the swing-twist text of `src/avbd3d/gpu/wgsl-solve.ts` | Swing-twist limits on ball joints (STE-3697, 2026-12-03): the reference `SwingTwist` (opt-in: the oracle's forces are untouched) and the GPU variant it validates (`tests-gpu/swing-twist.gpu.test.ts`); `examples/capsule-ragdolls-scene.ts` (200 capsule ragdolls on the hinge scenes' stairs) through `World` |
 | `src/avbd3d/gpu/collision-stage.ts` | The 3D collision stage's host (broadphase, contacts, args, refs and sensor layouts, pipelines and groups, collision encode over a `CollisionStorage`, the backend's context built there; 2026-12-03) |
@@ -1229,6 +1241,11 @@ preparation API also include the reference utilities they depend on.
   `T_DISTANCE` record and `J_BEND_DAMPING` on a `T_BEND` record, both `restStart.z`: β in seconds, 0
   none (the word every existing record holds). Acts on a distance record only while its stiffness is
   below HARD. Constants in `avbd3d/gpu/layout.ts`, not yet exported from `advanced`.
+  **Particle CCD counts (2026-12-04, STE-3728; additive, version stays 2):** with
+  `GpuSolverOptions.particleCcd`, the stable `counters` row is two words longer (18, not `COUNTER_WORDS` 16):
+  word 16 counts probes whose sweep was cut short, word 17 padded pairs dropped past the cap, both cumulative
+  (`C_PCCD_REACH`, `C_PCCD_CAPPED` in `wgsl-particle-ccd.ts`). `BufferCapacities3D` gains an optional
+  `counterWords`, present only then; words 0-15 are unchanged, and without the option so is the row.
   **Particle contacts (2026-12-03, STE-3654, D1-5; version stays 2):** a manifold may name a
   particle slot, always as its higher slot (`ids.x`, since `particleBase` is above every rigid
   body), with a rigid body as `ids.y`, and one `SPHERE_FEATURE` contact point; never two
@@ -1431,7 +1448,7 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
   `contactOverflowGuard: 'rewind'` (STE-3729, 2026-12-04: opt-in at `587bd24`, the default on adaptive
   storage without sleep since the `ste-3729-rewind-default` branch; not with fixed storage; with sleep
   when asked for since the `ste-3729-rewind-sleep` branch, FINDINGS 2026-12-04 "The rewinding overflow
-  guard with sleep"):
+  guard with sleep", and by default since the `ste-3729-sleep-rewind-default` branch):
   which records fit an overflowing step depends on thread timing, and a held step leaves the next step
   its contact half (read as last step's: warm start and reuse) and its colours, so under `'hold'` a run
   with a held step diverges from another of the same scene from that step on. `'rewind'` gives both
@@ -1439,8 +1456,8 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
   storage, `tests-gpu/overflow-rewind.gpu.test.ts`), and a held step's contacts no longer carry its
   incomplete solve's penalties forward (with growth withheld, the pour's largest penalty stays at 2.0e3
   where `'hold'` ramps it about 7e3 every 10 held steps; the rare run-away that lost hundreds of boxes
-  held 2.6e7). `contactOverflowGuard: 'hold'` is the opt-out (the default with sleep; `true` is the
-  default for the World's storage and sleep). Its readback reports the held step's manifold and contact counts
+  held 2.6e7). `contactOverflowGuard: 'hold'` is the opt-out (the default with sleep until the
+  `ste-3729-sleep-rewind-default` branch; `true` is the default for the World's storage). Its readback reports the held step's manifold and contact counts
   where no storage upstream overflowed, and otherwise bounds that do not depend on thread timing (one
   manifold a pair at most, at the points a manifold the storage was sized for; since the
   `ste-3729-rewind-default` branch, where it was last step's counts, which took three readbacks to
@@ -1541,7 +1558,8 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
 - **`iterations`** (default 10): more is stiffer and costs more. Tall stacks and walls hold best at
   10; 4 is the paper's large-scene setting, where walls stand unhit but fall more under impact
   ([FINDINGS 8m](FINDINGS.md#2026-09-24--stage-8m-tall-brick-walls-at-4-iterations-slow-bodies-start-at-rest)).
-  `world.iterations` can change between steps.
+  `world.iterations` can change between steps. A World with particles can give the cloth its own count
+  (`particleIterations`, "Particle iterations" below).
 - **Contact margin** (`world.solver.params.contactMargin`, default 0.01 m): a resting contact
   sits about this deep. 0.001 rests about 1.9 mm deep instead of 10.4 mm (one box on a floor,
   M4 Max); its effect on tall-wall stability is not yet re-measured, so the default is unchanged.
@@ -2650,10 +2668,10 @@ Do not pair a raw-buffer consumer with a different library artifact without comp
   these are divided by L as the solver writes it (f32, `J_LAM_ANG + 3`) when the joint is placed, so
   the joint breaks or yields when its angle lock carries that torque, whatever the bodies' size.
   - `breakTorque`: fixed joints, hinges (off-axis and limit rows) and ball joints with `swingTwist`
-    (limit rows). Not with `breakForce` (the same word), nor `breakOnPull` (the record holds one
-    threshold; a pull needs newtons, a second word, so a shader change), nor a plain ball joint
-    (no angle lock, no torque).
-  - `yieldTorque`: fixed joints, not with `yieldForce` nor with a `breakForce` (mixed units: give
+    (limit rows). Not with `breakForce` (the same word), nor a plain ball joint (no angle lock, no
+    torque). With `breakOnPull`: a fixed joint only, `breakForce` then the pull in newtons (next
+    bullet); a hinge's or ball joint's record holds one threshold, so they refuse it.
+  - `yieldTorque`: fixed joints, not with `yieldForce` nor with a `breakForce` alone (mixed units: give
     `breakTorque`); `breakBend` takes it as it takes `yieldForce`; the yield-above-break warning
     compares like with like.
   - `joint.breakTorque`, `joint.yieldTorque` (Infinity: not set). `joint.force.angular` stays |λ_ang|;
@@ -2668,6 +2686,52 @@ Do not pair a raw-buffer consumer with a different library artifact without comp
     apart, both 1 kg) with breakTorque 2 N·m break at an applied torque of 2.02 and 2.00 N·m (bound
     3 %); with the same breakForce, at 2.02 and 49.8 N·m (24.6 times); yieldTorque 2 N·m first
     bends them at 2.02 and 2.04 N·m.
+- A pull in newtons beside torque thresholds, on fixed joints (opt-in, STE-3338, 2026-12-04; source `main` at
+  `28f8fb5` plus the `ste-3338-fixed-joint-pull` branch). A fixed joint can bend at a torque (`yieldTorque`),
+  tear after bending (`breakBend`) and tear on a pull (`breakForce` in N with `breakOnPull`), each in its own unit
+  and independent of body size; `breakTorque` may stand beside them. `breakForce` with `breakOnPull` beside a
+  finite `yieldTorque` or `breakTorque` is the pull alone. The joint record is not grown: the pull goes to
+  `J_PULL` (= `J_RA + 3`, `rA.w`), which nothing reads on a fixed joint, and the first joint with one compiles a
+  variant of the solve module ([`wgsl-joint-pull.ts`](../src/avbd3d/gpu/wgsl-joint-pull.ts)), a rewrite of the fixed
+  joint's fracture test. A World without one compiles the shaders it did, byte for byte. No layout,
+  binding (8 storage buffers), snapshot or buffer-descriptor version changes; a raw reader decoding a fixed
+  joint's thresholds must know that `rA.w` above 0 is its pull (N): `J_PULL` is exported from `three-avbd/advanced`.
+
+  | On `addJoint` (scene spec version 4) | Fixed | Hinge | Ball, `swingTwist` | Ball |
+  |---|---|---|---|---|
+  | `breakForce` (`fracture`) | yes | yes | yes | yes |
+  | `breakForce` + `breakOnPull` (`fractureLinear`): one threshold for both, N | yes | yes | yes | yes |
+  | `breakTorque` (`fractureTorque`) | yes | yes | yes | refused (no angle lock) |
+  | `yieldForce` (`yield`), `yieldTorque` (`yieldTorque`), `breakBend` | yes | refused | refused | refused |
+  | `yieldTorque` + `breakBend` + `breakForce` + `breakOnPull`: the pull alone, N | **yes (new)** | refused | refused | refused |
+  | `breakTorque` + `breakForce` + `breakOnPull`: the pull alone, N | **yes (new)** | refused | refused | refused |
+  | `yieldTorque` + `breakTorque` + `breakForce` + `breakOnPull` | **yes (new)** | refused | refused | refused |
+  | `breakTorque` + `breakForce` (no `breakOnPull`) | refused (the same limit) | refused | refused | refused |
+  | `yieldTorque` + `breakForce` (no `breakOnPull`) | refused (mixed units) | refused | refused | refused |
+  | `breakTorque` + `breakOnPull` (no `breakForce`) | refused (no pull to break at) | refused | refused | refused |
+  | the pull alone with `breakForce` 0 | refused (a force above 0) | n/a | n/a | n/a |
+  | `yieldForce` + `yieldTorque` | refused (the same limit) | refused | refused | refused |
+
+  The solver takes it as `JointSpec.breakPull` (N, above 0; Infinity: none; fixed joints only, not with
+  `linear`), `GpuSolver3D.enablePullThreshold()` and `pullThresholdCode`; the CPU reference as
+  `Joint.fracturePull` (default Infinity: the demo's joint). The scene spec holds it in the fields it had
+  (`fracture` above 0 with `fractureLinear` true beside `fractureTorque` or `yieldTorque`, on a fixed joint;
+  [SCENE_SPEC](SCENE_SPEC.md)). Fingerprint: unchanged (the joint line already held `breakForce`,
+  `breakOnPull` and the torques).
+  - Why not the one fracture word: it holds one threshold on |λ_ang|, and its sign extends it to |λ_lin| at the
+    same magnitude. With the pull's newtons in it beside a yield as a force (Y / L), an angular force past
+    the pull skips the yield's cut-back and breaks the joint, at a torque of the pull times the arm. Measured
+    (`tests-gpu/joint-pull.gpu.test.ts`, Dawn, M4 Max): with a 3 N pull and Y 2 N·m, the 0.2 m joint broke
+    unbent at 1.45 N·m (3 N × L = 1.44), the 1 m one bent at 2.04 N·m; and a 1,000 N·m jump after holding
+    0.9 Y broke the 1 m joint (50 N pull) and not the 0.2 m one. With the pull apart, the 0.2 m joint bent
+    at 2.02 N·m, and neither broke in the jump.
+  - Measured (same test; 1 kg cubes of 0.2 m and 1 m, solid moments, joint at the free cube's centre, no
+    gravity; Y 2 N·m, B 0.5 rad, P 50 N): first bend at 2.020 and 2.040 N·m (bound 3 %); tear at a bend of
+    0.527 and 0.500 rad, 0.499 and 0.476 a step before (bound B to B + 0.04); break at a pull of 50.30 N at
+    both sizes, carrying 49.80 N of 49.80 applied a step before (bound 3 %). Seeded single steps against
+    the reference (a welded 10 kg arm that bends and tears at 0.3 rad; a 5.5 kg cube whose pull is set to
+    50 N once it has settled): poses within 5.4e-7, broken in the same step. A World described and loaded
+    from JSON steps bit for bit for 180 steps. Not measured on the M1 or GTX 1080 targets.
 
 #### Hinges, limits and velocity and position motors (STE-3336/3337/3338, current source, 2026-12-03; position motors 2026-12-04)
 
@@ -2939,7 +3003,9 @@ Opt-in, absent everywhere by default. Design and measurements: [CLOTH_DESIGN](CL
 
 - `world.addBending(set, quads, { stiffness }) → BendingElements`: one element per hinge of a triangle
   mesh on `set`, four particle indices each (flat, or `[i, j, k, l]` each): the shared edge i–j, then
-  the vertices k and l opposite it (`ClothTopology.hinges`' order). Energy `½ k c |s|²`,
+  the vertices k and l opposite it (`ClothTopology.hinges`' order). Opt-in `weights: { K, c }` (STE-3733,
+  2026-12-04): four K and one c per element, finite as f32, taken as given instead of from the particles
+  (`World.load` passes a spec's, so a cloth described mid-run bends about the shape it was made in). Energy `½ k c |s|²`,
   `s = Σ K_l x_l` (Bergou et al. 2006's quadratic bending; its constants as published, not checked
   against their code), the cotangent weights `K` and `c` from where the particles are when added (as
   the World knows them), so the **rest shape is flat**: an element added on a folded hinge pulls it
@@ -2991,6 +3057,15 @@ Opt-in, absent everywhere by default. Design, departures and acceptance: [CLOTH_
   travelling sines, along the wind, across it and along up (from `gravity`); their phases follow the
   step count. Only aero elements feel it in a World (the internal sail bodies of the viewer's scenes
   read the same parameters, `windZ` included; no World shape is a sail).
+- `world.wind.up` (STE-3736, 2026-12-04; three finite numbers, not all zero, scaled to unit length; default
+  `[0, 1, 0]`): the up aero takes **while gravity is zero** (gusts across and along up, height, lift). With
+  gravity, up is against gravity, as before, whatever `wind.up` says. So a zero-gravity World's aero depends on
+  its state alone: a World set to zero gravity and one made with it step bit for bit alike (before, the first
+  kept the up of the gravity it had). Nothing else reads up when gravity is zero (integration, the adaptive
+  gravity weight and the CCD sweep all multiply it by the gravity, 0). `save`/`restore` carry it: a World saved
+  with zero gravity restores its up, and its `wind.up` reads it back. Worlds with gravity, and every shader,
+  are unchanged: no WGSL, buffer or parameter word changed (the CPU World chooses which up it uploads).
+  Tests: `tests/aero.test.ts`, `tests-gpu/zero-gravity-up.gpu.test.ts` (the issue's reproduction on Dawn).
 - `world.addAero(set, triangles, { drag }) → AeroElements`: one element per triangle of particles on
   `set` (flat, or `[i, j, k]` each). Each feels the wind at its centroid less its own mean velocity over
   the step, `u`: pressure drag `k (n·u)|n·u|` along its normal and skin friction `0.06 k |u_t| u_t`
@@ -3094,6 +3169,33 @@ Opt-in, absent by default (C1 of [CLOTH_DESIGN](CLOTH_DESIGN.md) §4.3; departur
   40k particles), a crumpled one 1.44× to 1.95× (its contacts and colours). Two sheets dropped crosswise
   keep every non-excluded pair 21.7 mm apart or more (r 25 mm) at 10, 20 and 40 iterations; piles of
   16 to 64 sheets of 32 × 32 stay finite with no pair under 12 mm (r 16.1 mm).
+
+#### Particle iterations (2026-12-04, STE-3653)
+
+```ts
+const world = await World.create({ renderer, maxBodies: 64, maxParticles: 4096, iterations: 10, particleIterations: 24 });
+world.particleIterations = 30;    // between steps; null: as `iterations` again
+```
+
+Opt-in, absent by default (absent, null or equal to `iterations`: the same modules and the same dispatches as before).
+
+- `particleIterations` counts the particle (cloth) solve's iterations a step; `iterations` then counts the rigid
+  bodies'. One loop runs the larger count. An iteration past the rigid count runs the particle primal passes and
+  updates only the rows with a dynamic particle (cloth edges, strain limits, bending, particle contacts with rigid
+  bodies and with each other); one past the particle count runs the rigid primal and updates only the rows with a
+  dynamic rigid body (joints, rigid contacts, and again particle–rigid contacts). A row with neither keeps what the
+  last full iteration left. So the cloth's extra iterations cost the cloth's passes only, and a rigid stack apart
+  from any cloth is bit for bit what `iterations` alone gives (and the reverse; `tests-gpu/split-iterations.gpu.test.ts`).
+- A nonnegative safe integer; needs `maxParticles` (throws otherwise, at `World.create` and on the setter);
+  refused with custom solve shaders. Not carried by snapshots (set it again after `restore`). The first step with
+  unequal counts compiles the split duals once (a second solve module).
+- Solver level (`three-avbd/advanced`): `GpuSolver3D.particleIterations` (null: as `params.iterations`).
+- Measured (M4 Max only, [FINDINGS](FINDINGS.md) 2026-12-04, "Particle iterations apart from rigid ones"):
+  - The running garment crowd's capes reach 2.68% with `iterations: 10, particleIterations: 24`, at +77% over
+    10 iterations (6.2 against 3.5 ms a step at 64 figures), against +106% for 24 uniform.
+  - The ragdolls on cloth keep no body through, up to 200 ragdolls, with `iterations: 10, particleIterations: 30`, at
+    63% of the all-30 cost. At 450 that is marginal.
+  - The reverse (rigid 30, particles 10) lets bodies through.
 
 ### Target groups (D2-1, 2026-12-03, STE-3655)
 
@@ -4074,6 +4176,74 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
   - **Thinner bodies or walls** start tunnelling at lower speeds: about (body + wall thickness)·0.7/dt. Lower
     `minSpeed` for them, and expect the changes above.
 
+### Particle CCD: speculative contacts for moving particle pairs (opt-in) — 2026-12-04, STE-3728
+
+Opt-in, off by default (off: the World compiles and allocates exactly what it did). Source: branch
+`ste-3728-particle-ccd` from `main` at `e358da4`:
+- [`wgsl-particle-ccd.ts`](../src/avbd3d/gpu/wgsl-particle-ccd.ts): `particleCcdBroadphaseWGSL`,
+  `particleCcdContactsWGSL`, `PCCD_TUBE` (4), `PCCD_CAP` (8), `C_PCCD_REACH`, `C_PCCD_CAPPED`;
+- [`collision-stage.ts`](../src/avbd3d/gpu/collision-stage.ts): `CollisionStageOptions.particleCcd`, `broadphaseCode`,
+  `contactsCode`;
+- [`solver.ts`](../src/avbd3d/gpu/solver.ts): `GpuSolverOptions.particleCcd`, `GpuCounters3D.particleCcdReachCapped`
+  and `particleCcdCapped`; [`solver-storage.ts`](../src/avbd3d/gpu/solver-storage.ts) and
+  [`buffer-descriptor.ts`](../src/avbd3d/gpu/buffer-descriptor.ts) (`counterWords`);
+- [`world.ts`](../src/lib/world.ts): `WorldOptions.particleCcd`.
+
+Measured on the M4 Max only ([FINDINGS](FINDINGS.md) 2026-12-04 "Speculative contacts for moving particle pairs").
+
+```ts
+const world = await World.create({ renderer, maxBodies: 64, maxParticles: 65536, dt: 1 / 60, particleCcd: true });
+const { particleCcdReachCapped, particleCcdCapped } = await world.solver.readCounters();
+```
+
+- **What it does.** Contacts are found once, at the start of a step. A particle pair that closes by more than about
+  r in a step meets no contact row during it, and ends inside or past the other ([FINDINGS](FINDINGS.md) "The cloth
+  pile at 60 Hz"). With the option, such a pair gets a speculative contact at the step's start, as
+  [speculative particle contacts](#speculative-particle-contacts-d2-5-2026-12-03-ste-3655) give a particle near a
+  moving fixed body: the contact stores its gap and pushes only if the step would close it.
+- **Which pairs.**
+  - A pair with a dynamic particle whose relative travel this step, `s = |v_a − v_b (+ g·dt against a fixed
+    body)|·dt` at last velocities, plus a rigid partner's turn `|ω|·R·dt`, is more than half the particle's radius
+    (of two particles, the smaller). Slower pairs get no pad.
+  - The other body: another particle, of the same set (under `selfCollision`) or another self-colliding set, or a
+    rigid body (box, sphere, capsule, hull; dynamic or fixed).
+  - Exclusions are those of every pair, unchanged: collision groups (`filters`); for two particles, both in a
+    self-colliding range (`setSelfCollision` on each set); the no-collide list (element endpoints, cross springs,
+    hinge pairs from `excludeWhileHeld` while their edge holds, ignored pairs).
+- **Broadphase** (`particleCcdBroadphaseWGSL`, over the speculative particle broadphase, after the self-collision
+  and CCD rewrites).
+  - `testPair` grows the bounding-sphere, box and face-axis tests by the larger of `s` and the D2-5 pad.
+  - A pair found only through the pad is kept if closing (the centres approach at last velocities), and at most
+    `PCCD_CAP` (8) such pairs a probe a step; the excess is counted. Touching pairs are never capped.
+  - A probe whose sweep (`v·dt + g·dt²`) ends two or more grid cells away along its largest axis also walks a
+    3 × 3 tube of cells along that axis, past the 27 (past the CCD reach when `ccd` is on), up to `PCCD_TUBE` (4)
+    layers; a longer sweep is cut short and counted. A dynamic body at the same level in a tube cell is tested by
+    the higher index when its own walk (its 27, CCD reach and tube) reaches back, and otherwise by the finder, so
+    each pair is tested once.
+- **Contacts** (`particleCcdContactsWGSL`, over the speculative particle contacts module, after the CCD rewrite and
+  before the hull vertex and particle margin rewrites). The narrowphase grows one particle (D2-5's, else the first
+  dynamic particle) by the larger pad and moves its points back to its own surface. A contact whose surfaces are
+  apart stores `c0x = (gap + margin)/(1 − α)`; `copyContacts` applies the same rule. A particle collides as a
+  sphere, so these contacts keep no static-friction anchors. Touching pairs come out as without the option, so
+  `particleMarginFraction` applies as before. Contact events never report particles.
+- **Counts.** The counter block is 18 words with the option (two more than `COUNTER_WORDS`). `readCounters()`
+  returns `particleCcdReachCapped` (probes whose sweep was cut short) and `particleCcdCapped` (padded pairs dropped
+  past the cap), cumulative since creation, not carried by snapshots.
+- **Values.** `WorldOptions.particleCcd` (`GpuSolverOptions.particleCcd`): a boolean (`TypeError` otherwise); on only
+  with `maxParticles` (`Error` otherwise) and the built-in contacts module. A step with it throws `RangeError` when
+  `params.alpha > 0.999`. It compiles the speculative particle modules, rewritten, at creation;
+  `particleContactDistance` then only changes Params. Not settable after creation; not carried by snapshots.
+- **Measured** (M4 Max; FINDINGS): the 60 Hz × 20 cloth pile meets its bounds at 32 and 64 sheets (closest pair
+  17.8 and 17.6 mm against r 16.1; height 1.04 and 0.96), at a lower GPU cost than without (fewer pairs); the 120 Hz
+  page's step is 7.7–8.3 ms with it against 8.3–9.2 without. Standing ragdolls at 60 Hz: 3 of 100 through, from 22. The
+  tablecloth's fast pull carries more props off (420 of 480, from 372), so that page leaves it off. The cap drops
+  pairs often during a pile's landing (counted); no sweep was cut short.
+- **Not covered:** particles against meshes and heightfields (`geometryContacts` keeps its D2-5 pad only), rotation
+  within the step beyond the turn pad, and sweeps longer than the tube (counted).
+- **Composition.** Broadphase: self-collision, then CCD, then particleCcd. Contacts: CCD, particleCcd, hull vertex
+  contacts, particle margin. `tests/particle-ccd-variant.test.ts` checks every combination's anchors;
+  `tests-gpu/particle-ccd.gpu.test.ts` the fold at 60 Hz and two sets dropped crosswise.
+
 ### Particle contact margin (opt-in) — 2026-12-04, STE-3723
 
 Opt-in, absent by default (the World compiles exactly what it did). Source: the `ste-3723-particle-margin` branch
@@ -4359,9 +4529,11 @@ const again = await World.load(spec, { device, dt }); // starts afresh where the
   each; the message groups them by why, five named and the rest counted), never leaving one out:
   gravity not along z (the World's default, −y, is refused: a spec's gravity is along z; since STE-3733 a
   version 4 vector instead), SDF
-  collisions, body pools, world joints, bending and aero elements, self-colliding sets; empty slots
+  collisions, body pools, world joints, bending and aero elements, self-colliding sets (since STE-3733's last slice,
+  only self-colliding sets of these); empty slots
   before a live body and disabled bodies (a spec numbers bodies from 0 with no gap), static meshes and
-  heightfields (since STE-3733's third PR, only those added without an `asset` id), compounds, collision groups, sensors, gravity scales, damping, `allowSleep` false,
+  heightfields (since STE-3733's third PR, only those added without an `asset` id), compounds (since its fourth
+  PR, none), collision groups, sensors, gravity scales, damping, `allowSleep` false,
   standing forces, impulses not yet applied, `moveTo`; `breakTorque`, `yieldTorque`, swing-twist limits,
   position motors, a fixed joint that has yielded; distance constraints that are disabled, have a strain
   limit or damping, or have no particle end. The ranked list for a spec version 4 is in
@@ -4403,6 +4575,8 @@ BodyOptions.damping             -> bodies[].damping                  both
 Body.allowSleep = false         -> bodies[].allowSleep: false        both (set after the body is added)
 JointOptions.breakTorque        -> fractureTorque (joint, hinge)     both
 JointOptions.yieldTorque        -> yieldTorque (fixed joint)         both
+breakForce + breakOnPull beside
+  a torque (fixed joint)         -> fracture + fractureLinear       both (the pull in N; STE-3338, 2026-12-04)
 JointOptions.swingTwist         -> swingTwist (ball joint), rest     both (swingAxisA as given)
 HingePositionMotor              -> hinge motor { type: 'position' }  both (refused past ±π by describe)
 ```
@@ -4469,7 +4643,69 @@ HingePositionMotor              -> hinge motor { type: 'position' }  both (refus
     a spec written by hand naming a terrain mesh and a heightfield by hash, loaded from JSON, equals the same
     World written call by call bit for bit after 480 steps on Dawn (M4 Max), with spheres and boxes at rest on
     both, and describes after stepping to the spec's assets and frames.
-- **Not yet:** compounds (primitive parts inline, hull parts through `hulls[]`: next).
+- **Compounds (STE-3733, fourth PR, 2026-12-04):** branch `ste-3733-spec-compounds` from `main` at `749b37a`.
+  Additive: no solver call, WGSL, buffer or default result changed. New: `compound` bodies, `CompoundSpec` and
+  `CompoundPartSpec` (root type exports) in [`spec.ts`](../src/scene/spec.ts); the loader's compound branch and the
+  capsule-hull rule over parts in [`world3d.ts`](../src/scene/world3d.ts); `compoundPose` and `hullOf` in
+  [`describe.ts`](../src/lib/describe.ts); `compoundGiven` / `CompoundGiven` and `compoundFrame` in
+  [`compound.ts`](../src/lib/compound.ts), recorded by `addCompound` on `Body.compound.given` (internal).
+  Format: [SCENE_SPEC](SCENE_SPEC.md#compounds-2026-12-04-ste-3733-slice-4).
+
+  ```
+  World.addCompound({ parts, position, rotation, density?, friction?, massProperties?, ... })
+    -> Body.compound.given (internal): the parts (density and friction resolved; a hull part's hull, built
+       from points if given points), the pose as given, the centre of mass and principal turn, the body as added
+  world.describe() -> bodies[i] { shape: 'compound', position/rotation (the parts' frame), mass/inertia,
+                                  compound: { parts: [{ shape, position, rotation, density, friction, size | radius |
+                                  radius + halfLength | hull (index into hulls, with its centre and rotation) }] } }
+  World.load -> addCompound({ parts as written, pose, massProperties: { mass, inertia } or fixed, ... })
+  ```
+
+  - **Exactly:** a compound that has not moved since it was added describes by the pose it was given, so the
+    loaded one composes and places identically; one that has moved describes by its parts' frame there and loads
+    within an ulp. Stated mass properties load the same body as composition from densities (bit for bit on Dawn).
+  - **Tests:** `tests/scene-spec-compounds.test.ts` (validation of each part field; the reference, `avbd-gpu-3d`
+    and Rapier refusals; capsules meeting hulls as parts refused before any World; primitive compounds with
+    per-part density and friction, version 4 options, fixed and stated mass round-tripped to the bit; hull parts
+    from points and a shared prebuilt hull beside a native hull body; 50 moved poses).
+    `tests-gpu/world-load-compounds.gpu.test.ts`: two Worlds built by hand (hull parts with a native hull body;
+    capsule, sphere and box parts with a hinge), described and loaded from JSON, step bit for bit as the
+    originals for 480 steps on Dawn (M4 Max). `tests/world-describe.test.ts`: a compound is no longer a gap (9).
+- **Sensors, world joints and cloth elements (STE-3733, last slice, 2026-12-04):** branch `ste-3733-spec-v4-cloth`
+  from `main` at `ea61d28`. Additive: no solver call, WGSL, buffer or default result changed; no 2D spec code. New:
+  `bodies[].sensor`, `worldAnchorPolicy`, a distance element's `strainLimit` and `damping`, `BendingElementSpec`,
+  `AeroElementSpec`, `WindSpec` and `TwoEndedElementSpec` / `twoEnded` (the elements with `blocks`; root type exports)
+  in [`spec.ts`](../src/scene/spec.ts); world joints, sensors, runs of bending and aero elements and the wind in the
+  loader ([`world3d.ts`](../src/scene/world3d.ts); `SceneWorld.joints` holds a `WorldJoint` for a world joint, and
+  `SceneWorld.bends` / `aeros` are new); describe writes them ([`describe.ts`](../src/lib/describe.ts), with
+  `QuadraticBending.weights` to decide whether bending weights must be written). Public: `BendingOptions.weights`
+  (opt-in; absent, `addBending` computes the weights exactly as before) and `BendingElements.K` / `.c` documented
+  as readable. Format and the list of what describe still refuses, with why:
+  [SCENE_SPEC](SCENE_SPEC.md#sensors-world-joints-and-cloth-elements-2026-12-04-ste-3733s-last-slice).
+
+  ```
+  BodyOptions.sensor                -> bodies[].sensor: true                       both
+  World.addWorldJoint (legacy)      -> constraints[] { type: 'joint', a: null, ... } both (version 1: every loader reads it)
+  WorldJointOptions.policy          -> worldAnchorPolicy: 'inertial-hard'           both
+  DistanceOptions.strainLimit, damping -> distance element strainLimit, damping    both (rest as written, never re-measured)
+  World.addBending                  -> elements[] { type: 'bending', particles, stiffness, damping?, weights? }
+                                       (weights: a handle's, unless the positions give them to the bit)
+  World.addAero                     -> elements[] { type: 'aero', particles, drag? }
+  World.wind                        -> wind { velocity, gust, pressure, up? }       both (only with aero elements)
+  World.load: one addBending / addAero call per run of consecutive elements on one set with equal parameters
+  ```
+
+  - **Why runs:** `appendBends` and `appendAeros` raise the colour cap to their own call's largest degree + 1 + 3,
+    so elements loaded one per call coloured differently from the cloth's one call and the flag diverged on its
+    first step (measured on Dawn before the fix); runs load bit for bit.
+  - **Still refused** (`World.DescribeError`): self-colliding sets (no public per-set API), and the rest listed in
+    SCENE_SPEC. The gust phase (the World's step count) restarts at a load.
+  - **Tests:** `tests/scene-spec-world-elements.test.ts`; `tests-gpu/world-load-elements.gpu.test.ts` (a sensor,
+    a legacy and an 'inertial-hard' world joint, and a flag with every element kind in gusty wind: 240 steps bit
+    for bit against the World built by hand on Dawn, M4 Max; mid-run, the weights are written and describe → load →
+    describe repeats). `tests/world-describe.test.ts`: world joints and strain limits are no longer gaps; a
+    self-colliding set is (8). `tests/scene-spec-v2.test.ts`: `bending` and `aero` in a version 2 document now
+    need version 4 (they were "not supported yet").
 
 ### Save and restore (L2 slice 1, 2026-12-04, STE-3347)
 

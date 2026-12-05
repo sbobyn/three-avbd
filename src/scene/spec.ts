@@ -23,8 +23,9 @@ export const SCENE_SPEC_VERSION_DEFORMABLES = 2;
 export const SCENE_SPEC_VERSION_SKELETON = 3;
 /**
  * The version of a 3D spec that uses a World feature of version 4 (docs/SCENE_SPEC.md, version 4, STE-3733):
- * a body's collision groups, gravity scale, damping or `allowSleep: false`; a joint's torque thresholds
- * (`fractureTorque`, `yieldTorque`) or swing-twist limits; a hinge position motor. Only those specs are
+ * a body's collision groups, gravity scale, damping, `allowSleep: false` or `sensor`; a joint's torque thresholds
+ * (`fractureTorque`, `yieldTorque`), swing-twist limits or world-anchor policy; a hinge position motor; a
+ * distance element's strain limit or damping; bending and aero elements; the wind. Only those specs are
  * written as version 4, so every other spec keeps its version, bytes and hash.
  */
 export const SCENE_SPEC_VERSION_WORLD = 4;
@@ -74,7 +75,7 @@ export interface BodySpec3D {
    * reference's bounding radius h + r. Fixed, kinematic (a drive moves it) or dynamic, with the mass and
    * inertia the spec states, as for any body. It has no `hull`, `sail` or `field`.
    */
-  shape: 'box' | 'sphere' | 'hull' | 'capsule' | 'mesh' | 'heightfield';
+  shape: 'box' | 'sphere' | 'hull' | 'capsule' | 'mesh' | 'heightfield' | 'compound';
   /** Index into SceneSpec3D.hulls, for a hull. */
   hull?: number;
   /** Full widths along the local axes (a sphere's is its diameter three times). */
@@ -108,6 +109,11 @@ export interface BodySpec3D {
   /** Version 4: false keeps the body, and so its island, awake when the World sleeps (Body.allowSleep). Absent: it may sleep. */
   allowSleep?: false;
   /**
+   * Version 4: a sensor (BodyOptions.sensor, Body.sensor): it reports what it overlaps and pushes nothing. A box,
+   * sphere or hull only (the World refuses a sensor in a World with meshes, heightfields or compounds). Absent: not one.
+   */
+  sensor?: true;
+  /**
    * Version 4, `shape: 'mesh'`: a static triangle mesh (World.addStaticMesh) named by asset (see `MeshSpec`). Its
    * `position` and `rotation` place the mesh's own frame (as addStaticMesh takes them), not its box centre; `size`
    * and `radius` are its box's, for reading only; mass 0, no velocity (a kinematic mesh's velocity is not authored
@@ -116,6 +122,36 @@ export interface BodySpec3D {
   mesh?: MeshSpec;
   /** Version 4, `shape: 'heightfield'`: a heightfield (World.addHeightfield) named by asset (see `HeightfieldSpec`), placed as a mesh is. */
   heightfield?: HeightfieldSpec;
+  /**
+   * Version 4, `shape: 'compound'`: a compound body (World.addCompound) of 1 to 16 parts, written inline (see
+   * `CompoundSpec`). Its `position` and `rotation` place the parts' frame (as addCompound takes them), not the
+   * body's centre of mass; `velocity` and `angularVelocity` are the body's; `mass` and `inertia` are its
+   * principal mass properties as stated (0 when fixed); `size` and `radius` are its box's, for reading only.
+   */
+  compound?: CompoundSpec;
+}
+
+/** A compound's parts (version 4), in the parts' frame, each with its density and friction resolved. */
+export interface CompoundSpec {
+  parts: CompoundPartSpec[];
+}
+
+/**
+ * One part of a compound: a box (`size`, full widths), a sphere (`radius`), a capsule (`radius`, `halfLength`, along
+ * its local y) or a hull (`hull`, an index into `hulls`, whose `center` and `rotation` place its principal frame in
+ * the points' frame, as convexHull gives them). `position` and `rotation` place the part's own frame (a hull's: its
+ * points' frame) in the parts' frame. `density` (kg/m³, its mass and inertia) and `friction` are the part's.
+ */
+export interface CompoundPartSpec {
+  shape: 'box' | 'sphere' | 'capsule' | 'hull';
+  position: Vec3;
+  rotation: Quat4;
+  size?: Vec3;
+  radius?: number;
+  halfLength?: number;
+  hull?: number;
+  density: number;
+  friction: number;
 }
 
 /** A static mesh's geometry by reference (version 4): the asset World.load resolves, its content hash, and the cook options given. */
@@ -183,12 +219,24 @@ export interface JointSpec3D {
   /**
    * Version 4: the break threshold as a torque (N·m, at least 0; JointOptions.breakTorque), with `fracture`
    * null and `fractureLinear` false. On a ball joint only with `swingTwist` (a plain one has no angle lock).
+   * On a fixed joint, also with `fracture` above 0 and `fractureLinear` true: `fracture` is then the
+   * pull alone, in newtons (STE-3338, 2026-12-04; JointOptions.breakOnPull).
    */
   fractureTorque?: number;
-  /** Version 4: a fixed joint's yield as a torque (N·m, at least 0; JointOptions.yieldTorque), with `yield` and `fracture` null. */
+  /**
+   * Version 4: a fixed joint's yield as a torque (N·m, at least 0; JointOptions.yieldTorque), with `yield`
+   * null and `fracture` null, or `fracture` above 0 with `fractureLinear` true: the pull alone, in newtons
+   * (STE-3338, 2026-12-04), so a joint can bend at a torque, tear past `breakBend` and tear on a pull.
+   */
   yieldTorque?: number;
   /** Version 4: a ball joint's (`stiffnessAng` 0) swing-twist limits; `rest` is then their pose with no swing and no twist. */
   swingTwist?: SwingTwistSpec;
+  /**
+   * Version 4, on a world joint only (`a` null, a hard ball joint that never breaks: World.addWorldJoint): its
+   * world-anchor policy 'inertial-hard' (WorldJointOptions.policy). Absent: 'legacy', the World's default, which is
+   * the version 1 world joint every loader reads.
+   */
+  worldAnchorPolicy?: 'inertial-hard';
 }
 
 export interface SpringSpec3D {
@@ -274,6 +322,13 @@ export interface DistanceElementSpec extends TwoEndpoints {
   stiffness: number | null;
   /** Absent: the distance at the start. */
   rest?: number;
+  /**
+   * Version 4: the strain limit ε (DistanceOptions.strainLimit, above 0): a one-sided row pulls the ends together
+   * past (1 + ε)·rest. With a finite stiffness, on particle or world-point ends. Absent: none.
+   */
+  strainLimit?: number;
+  /** Version 4: Rayleigh damping β (s, above 0; DistanceOptions.damping), on the same ends as `strainLimit`. Absent: none. */
+  damping?: number;
 }
 
 /**
@@ -308,11 +363,50 @@ export interface AttachmentElementSpec extends TwoEndpoints {
   skin?: SkinSpec;
 }
 
-/** Anything that touches a particle or a target, and the distance element between any blocks. */
-export type ElementSpec = DistanceElementSpec | AttachmentElementSpec;
+/**
+ * Version 4: a quadratic bending element (World.addBending; Bergou et al. 2006) on four particles of one particle
+ * set: the shared edge's two, then the two vertices opposite it. `weights` are its cotangent weights K (four) and
+ * c = 3 / (A0 + A1), as f32 values, of the shape it was added in: absent, the loader takes them from where the
+ * particles are, which a writer leaves out only when that gives the same values to the bit.
+ */
+export interface BendingElementSpec {
+  type: 'bending';
+  particles: [number, number, number, number];
+  /** k (N·m), above 0. */
+  stiffness: number;
+  /** Rayleigh damping β (s, above 0). Absent: none. */
+  damping?: number;
+  weights?: { K: [number, number, number, number]; c: number };
+}
 
-/** Element types the design names for later phases (docs/DEFORMABLES_DESIGN.md §3.5); this version rejects them. */
-const LATER_ELEMENTS = ['triangle', 'bending', 'strainLimit', 'tet', 'rod', 'muscle'];
+/** Version 4: an aerodynamic triangle (World.addAero) on three particles of one particle set, pushed by `wind`. */
+export interface AeroElementSpec {
+  type: 'aero';
+  particles: [number, number, number];
+  /** The scale on the wind's pressure coefficient, above 0. Absent: 1. */
+  drag?: number;
+}
+
+/** Anything that touches a particle or a target, the distance element between any blocks, and (version 4) bending and aero elements on particles. */
+export type ElementSpec = DistanceElementSpec | AttachmentElementSpec | BendingElementSpec | AeroElementSpec;
+/** An element with two endpoints (`blocks`): a distance element or an attachment. */
+export type TwoEndedElementSpec = DistanceElementSpec | AttachmentElementSpec;
+export const twoEnded = (e: ElementSpec): e is TwoEndedElementSpec => e.type === 'distance' || e.type === 'attachment';
+
+/**
+ * Version 4: the wind aero elements feel (World.wind): `velocity` (m/s, world axes), `gust` (a fraction of its
+ * speed, at least 0), `pressure` (½ρC_d, kg/m³, at least 0) and `up` (nonzero; the aero frame's up while gravity is
+ * zero, STE-3736; absent: +y). Only with aero elements: nothing else feels it.
+ */
+export interface WindSpec {
+  velocity: Vec3;
+  gust: number;
+  pressure: number;
+  up?: Vec3;
+}
+
+/** Element types the design names for later phases (docs/DEFORMABLES_DESIGN.md §3.5); this version rejects them ('bending' is version 4's; a strain limit is a distance element's `strainLimit`). */
+const LATER_ELEMENTS = ['triangle', 'strainLimit', 'tet', 'rod', 'muscle'];
 
 /** Named material parameters, for the energy elements of later phases. */
 export interface MaterialSpec {
@@ -413,6 +507,8 @@ export interface SceneSpec3D {
    * particle contacts"): a collision setting of the scene, as `sdf.params` is. Needs particles.
    */
   particleContactDistance?: number;
+  /** Version 4: the wind (see `WindSpec`). Only with aero elements. */
+  wind?: WindSpec;
 }
 
 export interface SpawnSpec {
@@ -463,7 +559,7 @@ export function worldFeatures(spec: SceneSpec): string[] {
   const found: string[] = [];
   if (Array.isArray(spec.gravity)) found.push('gravity (vector)');
   const has = (x: unknown, k: string) => !!x && typeof x === 'object' && (x as Record<string, unknown>)[k] !== undefined;
-  for (const shape of ['mesh', 'heightfield'] as const) {
+  for (const shape of ['mesh', 'heightfield', 'compound'] as const) {
     const i = Array.isArray(spec.bodies) ? spec.bodies.findIndex((b) => b && b.shape === shape) : -1;
     if (i >= 0) found.push(`bodies[${i}].shape (${shape})`);
   }
@@ -478,6 +574,21 @@ export function worldFeatures(spec: SceneSpec): string[] {
   }
   const position = constraints.findIndex((c) => c && c.type === 'hinge' && has(c, 'motor') && (c.motor as { type?: unknown }).type === 'position');
   if (position >= 0) found.push(`constraints[${position}].motor (position)`);
+  // Sensors, world-anchor policies, strain limits and damping, bending and aero elements, wind (STE-3733's last slice)
+  const sensor = Array.isArray(spec.bodies) ? spec.bodies.findIndex((b) => has(b, 'sensor')) : -1;
+  if (sensor >= 0) found.push(`bodies[${sensor}].sensor`);
+  const policy = constraints.findIndex((c) => has(c, 'worldAnchorPolicy'));
+  if (policy >= 0) found.push(`constraints[${policy}].worldAnchorPolicy`);
+  const elements: ElementSpec[] = Array.isArray(spec.elements) ? spec.elements : [];
+  for (const k of ['strainLimit', 'damping'] as const) {
+    const i = elements.findIndex((e) => has(e, k));
+    if (i >= 0) found.push(`elements[${i}].${k}`);
+  }
+  for (const type of ['bending', 'aero'] as const) {
+    const i = elements.findIndex((e) => e && e.type === type);
+    if (i >= 0) found.push(`elements[${i}].type (${type})`);
+  }
+  if (spec.wind !== undefined) found.push('wind');
   return found;
 }
 
@@ -620,7 +731,7 @@ export function validateSceneSpec(value: unknown): SceneSpec {
   const world = worldFeatures(spec);
   if (!v4 && world.length) throw new Error(`scene spec: ${world.join(', ')} need version ${SCENE_SPEC_VERSION_WORLD}`);
   if (spec.dimension === '3d' && Array.isArray(spec.gravity) && !isVec3(spec.gravity)) throw new Error('scene spec: gravity must be a number or [x, y, z]');
-  if (v4 && !world.length) throw new Error(`scene spec: version ${SCENE_SPEC_VERSION_WORLD} is for a 3D spec that uses a version 4 feature (gravity as a vector; mesh and heightfield bodies; a body's group, collidesWith, gravityScale, damping or allowSleep; a joint's fractureTorque, yieldTorque or swingTwist; a hinge position motor); write version ${spec.dimension === '3d' ? sceneSpecVersion(spec) : SCENE_SPEC_VERSION}`);
+  if (v4 && !world.length) throw new Error(`scene spec: version ${SCENE_SPEC_VERSION_WORLD} is for a 3D spec that uses a version 4 feature (gravity as a vector; mesh, heightfield and compound bodies; a body's group, collidesWith, gravityScale, damping, allowSleep or sensor; a joint's fractureTorque, yieldTorque, swingTwist or worldAnchorPolicy; a hinge position motor; a distance element's strainLimit or damping; bending and aero elements; wind); write version ${spec.dimension === '3d' ? sceneSpecVersion(spec) : SCENE_SPEC_VERSION}`);
   if (v2 && !hasDeformables(spec)) throw new Error(`scene spec: version ${SCENE_SPEC_VERSION_DEFORMABLES} is for a 3D spec with particles, elements, materials or targets; write version ${SCENE_SPEC_VERSION}`);
   if (v3 && !skeleton.length) throw new Error(`scene spec: version ${SCENE_SPEC_VERSION_SKELETON} is for a 3D spec that uses a version 3 feature (capsule bodies, hinges, target tracks, particleSets, targetGroups, drives, pin or skinned attachments, particleContactDistance); write version ${spec.dimension === '3d' ? sceneSpecVersion(spec) : SCENE_SPEC_VERSION}`);
   for (const k of ['particleSets', 'targetGroups', 'drives'] as const) {
@@ -731,7 +842,8 @@ function checkWorldFeatures(spec: SceneSpec3D): void {
     }
     if (b.allowSleep !== undefined && (b.allowSleep as unknown) !== false) throw new Error(`${at}.allowSleep is false or absent (a body may sleep by default)`);
     if (b.shape === 'mesh' || b.shape === 'heightfield') checkGeometryBody(b, at);
-    else for (const k of ['mesh', 'heightfield'] as const) if (b[k] !== undefined) throw new Error(`${at}.${k} is for a body of shape '${k}'`);
+    else if (b.shape === 'compound') checkCompoundBody(b, at, spec.hulls.length);
+    for (const k of ['mesh', 'heightfield', 'compound'] as const) if (b[k] !== undefined && b.shape !== k) throw new Error(`${at}.${k} is for a body of shape '${k}'`);
   });
   spec.constraints.forEach((c, i) => {
     const at = `scene spec: constraints[${i}]`;
@@ -743,7 +855,10 @@ function checkWorldFeatures(spec: SceneSpec3D): void {
       if (v !== undefined && !(typeof v === 'number' && v >= 0)) throw new Error(`${at}.${k} must be a torque of at least 0 (N·m)`);
     };
     torque('fractureTorque', c.fractureTorque);
-    if (c.fractureTorque !== undefined && (c.fracture !== null || c.fractureLinear)) throw new Error(`${at}.fractureTorque replaces fracture: give fracture null and fractureLinear false (a pull is in newtons; the joint holds one threshold)`);
+    // A fixed joint's fracture with fractureLinear beside a torque threshold is its pull alone, in newtons (JointOptions.breakOnPull)
+    const pull = c.type === 'joint' && c.stiffnessAng === null && c.swingTwist === undefined && c.fractureLinear && c.fracture !== null && (c.fractureTorque !== undefined || c.yieldTorque !== undefined);
+    if (pull && !(typeof c.fracture === 'number' && c.fracture > 0)) throw new Error(`${at}.fracture with fractureLinear beside a torque threshold is the pull that breaks the joint, a force above 0 (N)`);
+    if (c.fractureTorque !== undefined && !pull && (c.fracture !== null || c.fractureLinear)) throw new Error(`${at}.fractureTorque replaces fracture: give fracture null and fractureLinear false (a pull is in newtons: only a fixed joint holds one beside a torque, as fracture with fractureLinear)`);
     if (c.type === 'hinge') {
       for (const k of ['yieldTorque', 'swingTwist']) if ((c as unknown as Record<string, unknown>)[k] !== undefined) throw new Error(`${at}.${k} does not apply to a hinge`);
       return;
@@ -752,11 +867,73 @@ function checkWorldFeatures(spec: SceneSpec3D): void {
     torque('yieldTorque', c.yieldTorque);
     if (c.yieldTorque !== undefined) {
       if (ball) throw new Error(`${at}.yieldTorque is for a fixed joint (stiffnessAng null); a ball joint has no angle lock to bend`);
-      if (c.yield !== null || c.fracture !== null) throw new Error(`${at}.yieldTorque replaces yield: give yield null, and fracture null (mixed units: give fractureTorque)`);
+      if (c.yield !== null || (c.fracture !== null && !pull)) throw new Error(`${at}.yieldTorque replaces yield: give yield null, and fracture null (mixed units: give fractureTorque), or fracture with fractureLinear for the pull in newtons`);
     }
     if (c.swingTwist !== undefined) checkSwingTwist(c, at);
     else if (ball && c.fractureTorque !== undefined) throw new Error(`${at}.fractureTorque on a ball joint needs swingTwist (a plain ball joint has no angle lock to carry a torque)`);
+    if (c.worldAnchorPolicy !== undefined) {
+      if ((c.worldAnchorPolicy as unknown) !== 'inertial-hard') throw new Error(`${at}.worldAnchorPolicy is 'inertial-hard' or absent ('legacy')`);
+      const plain = c.a === null && ball && c.stiffnessLin === null && c.fracture === null && !c.fractureLinear && c.rest === null && c.restStart === null && c.yield === null && c.breakBend === null
+        && c.fractureTorque === undefined && c.yieldTorque === undefined && c.swingTwist === undefined;
+      if (!plain) throw new Error(`${at}.worldAnchorPolicy is for a world joint: a null, a hard ball joint (stiffnessLin null, stiffnessAng 0) that never breaks, with no rest, yield or limits`);
+    }
   });
+  if (spec.constraints.some((c) => c.type !== 'joint' && c.type !== 'ignoreCollision' && (c as { worldAnchorPolicy?: unknown }).worldAnchorPolicy !== undefined)) throw new Error('scene spec: worldAnchorPolicy is for world joints');
+  // Sensors (BodyOptions.sensor): boxes, spheres and hulls, in a spec with no mesh, heightfield or compound (the World refuses them together)
+  const sensor = spec.bodies.findIndex((b) => b.sensor !== undefined);
+  if (sensor >= 0) {
+    spec.bodies.forEach((b, i) => {
+      if (b.sensor === undefined) return;
+      const at = `scene spec: bodies[${i}].sensor`;
+      if ((b.sensor as unknown) !== true) throw new Error(`${at} is true or absent`);
+      if ((b.shape !== 'box' && b.shape !== 'sphere' && b.shape !== 'hull') || b.sail || b.field !== undefined) throw new Error(`${at}: a sensor is a box, sphere or hull (the World's native sensors)`);
+    });
+    const geometry = spec.bodies.findIndex((b) => b.shape === 'mesh' || b.shape === 'heightfield' || b.shape === 'compound');
+    if (geometry >= 0) throw new Error(`scene spec: bodies[${geometry}] is a ${spec.bodies[geometry].shape} in a spec with sensors (bodies[${sensor}]); the World holds no meshes, heightfields or compounds with sensors`);
+  }
+  checkWorldElements(spec);
+}
+
+/** Version 4 elements: a distance element's strain limit and damping, bending and aero elements; and the wind they feel. */
+function checkWorldElements(spec: SceneSpec3D): void {
+  const particles = spec.particles?.length ?? 0;
+  const above0 = (x: unknown) => typeof x === 'number' && x > 0;
+  const indices = (list: unknown, n: number, at: string) => {
+    if (!Array.isArray(list) || list.length !== n || !list.every((i) => Number.isInteger(i) && i >= 0 && i < particles) || new Set(list).size !== n) {
+      throw new Error(`${at}.particles must be ${n} different particle indices (of ${particles})`);
+    }
+  };
+  let aero = false;
+  (spec.elements ?? []).forEach((e, i) => {
+    const at = `scene spec: elements[${i}]`;
+    if (e.type === 'distance') {
+      for (const k of ['strainLimit', 'damping'] as const) {
+        if (e[k] === undefined) continue;
+        if (!above0(e[k])) throw new Error(`${at}.${k} must be above 0 (absent: none)`);
+        if (e.stiffness === null) throw new Error(`${at}.${k} needs a finite stiffness (a hard element already holds its length)`);
+        if (e.blocks.some((r) => r !== null && 'body' in r)) throw new Error(`${at}.${k} needs particle or world-point ends, not a rigid body`);
+      }
+    } else if (e.type === 'attachment') {
+      for (const k of ['strainLimit', 'damping']) if ((e as unknown as Record<string, unknown>)[k] !== undefined) throw new Error(`${at}.${k} is for distance elements`);
+    } else if (e.type === 'bending') {
+      indices(e.particles, 4, at);
+      if (!above0(e.stiffness)) throw new Error(`${at}.stiffness must be above 0 (N·m)`);
+      if (e.damping !== undefined && !above0(e.damping)) throw new Error(`${at}.damping must be above 0 (absent: none)`);
+      if (e.weights !== undefined) {
+        const w = e.weights as Partial<{ K: unknown; c: unknown }> | null;
+        if (!w || typeof w !== 'object' || !Array.isArray(w.K) || w.K.length !== 4 || !w.K.every((x) => typeof x === 'number') || !above0(w.c)) throw new Error(`${at}.weights must be { K: [four numbers], c } with c above 0`);
+      }
+    } else if (e.type === 'aero') {
+      indices(e.particles, 3, at);
+      if (e.drag !== undefined && !above0(e.drag)) throw new Error(`${at}.drag must be above 0 (absent: 1)`);
+      aero = true;
+    }
+  });
+  if (spec.wind === undefined) return;
+  const w = spec.wind as Partial<WindSpec> | null;
+  if (!w || typeof w !== 'object' || !isVec3(w.velocity) || !(typeof w.gust === 'number' && w.gust >= 0) || !(typeof w.pressure === 'number' && w.pressure >= 0)) throw new Error('scene spec: wind must be { velocity: [x, y, z], gust, pressure, up? }, gust and pressure at least 0');
+  if (w.up !== undefined && (!isVec3(w.up) || !nonzero(w.up))) throw new Error('scene spec: wind.up must be [x, y, z], not zero');
+  if (!aero) throw new Error('scene spec: wind needs aero elements (nothing else feels it)');
 }
 
 /** A mesh or heightfield body (version 4): fixed and still, its asset named with a hash, and its own fields in range. */
@@ -778,6 +955,29 @@ function checkGeometryBody(b: BodySpec3D, at: string): void {
   if (!side(g.rows) || !side(g.columns)) throw new Error(`${at}.heightfield.rows and columns must be whole numbers from 2 to 1025`);
   if (!Array.isArray(g.size) || g.size.length !== 2 || !g.size.every((x) => typeof x === 'number' && x > 0)) throw new Error(`${at}.heightfield.size must be [x, z], each above 0 (metres)`);
   if (g.precision !== undefined && g.precision !== 'u16' && g.precision !== 'f32') throw new Error(`${at}.heightfield.precision is 'u16', 'f32' or absent`);
+}
+
+/** A compound body (version 4): 1 to 16 parts of the four shapes, each with its own fields in range and nothing else. */
+function checkCompoundBody(b: BodySpec3D, at: string, hulls: number): void {
+  for (const k of ['hull', 'sail', 'field'] as const) if (b[k] !== undefined) throw new Error(`${at}.${k} does not apply to a compound (its hull parts name hulls)`);
+  const parts = (b.compound as Partial<CompoundSpec> | undefined)?.parts;
+  if (!Array.isArray(parts) || parts.length < 1 || parts.length > 16) throw new Error(`${at}.compound must be { parts: [...] } with 1 to 16 parts`);
+  const positive = (x: unknown) => typeof x === 'number' && x > 0;
+  parts.forEach((p: Partial<CompoundPartSpec>, i) => {
+    const pt = `${at}.compound.parts[${i}]`;
+    if (!p || typeof p !== 'object') throw new Error(`${pt} must be an object`);
+    if (p.shape !== 'box' && p.shape !== 'sphere' && p.shape !== 'capsule' && p.shape !== 'hull') throw new Error(`${pt}.shape must be 'box', 'sphere', 'capsule' or 'hull'`);
+    if (!isVec3(p.position)) throw new Error(`${pt}.position must be [x, y, z]`);
+    if (!isQuat(p.rotation) || !nonzero(p.rotation!)) throw new Error(`${pt}.rotation must be a nonzero quaternion [x, y, z, w]`);
+    if (!positive(p.density)) throw new Error(`${pt}.density must be above 0 (kg/m³)`);
+    if (!(typeof p.friction === 'number' && p.friction >= 0)) throw new Error(`${pt}.friction must be at least 0`);
+    const own: Record<string, readonly string[]> = { box: ['size'], sphere: ['radius'], capsule: ['radius', 'halfLength'], hull: ['hull'] };
+    for (const k of ['size', 'radius', 'halfLength', 'hull'] as const) if (p[k] !== undefined && !own[p.shape].includes(k)) throw new Error(`${pt}.${k} does not apply to a ${p.shape} part`);
+    if (p.shape === 'box' && !(isVec3(p.size) && p.size!.every(positive))) throw new Error(`${pt}.size must be [x, y, z], each above 0`);
+    if ((p.shape === 'sphere' || p.shape === 'capsule') && !positive(p.radius)) throw new Error(`${pt}.radius must be above 0`);
+    if (p.shape === 'capsule' && !(typeof p.halfLength === 'number' && p.halfLength >= 0)) throw new Error(`${pt}.halfLength must be at least 0`);
+    if (p.shape === 'hull' && !(Number.isInteger(p.hull) && p.hull! >= 0 && p.hull! < hulls)) throw new Error(`${pt}.hull is not a hull index`);
+  });
 }
 
 /** A ball joint's swing-twist limits: on a ball joint with a stated rest, a nonzero twist axis, a swing axis off it, at least one limit. */
@@ -903,7 +1103,9 @@ function checkDeformables(spec: SceneSpec3D, initial: number): void {
   (spec.elements ?? []).forEach((e, i) => {
     const at = `elements[${i}]`, type: unknown = e.type;
     if (LATER_ELEMENTS.includes(type as string)) throw new Error(`scene spec: ${at}.type ${String(type)} is not supported yet`);
-    if (type !== 'distance' && type !== 'attachment') throw new Error(`scene spec: ${at}.type ${String(type)} is not an element type`);
+    // Bending and aero elements make the spec version 4, so they are checked in checkWorldFeatures
+    if (type === 'bending' || type === 'aero') return;
+    if (!twoEnded(e)) throw new Error(`scene spec: ${at}.type ${String(type)} is not an element type`);
     if (!Array.isArray(e.blocks) || e.blocks.length !== 2) throw new Error(`scene spec: ${at} (${type}) needs 2 blocks, the first may be null`);
     const a = e.blocks[0] === null ? null : block(e.blocks[0], `${at}.blocks[0]`), b = block(e.blocks[1], `${at}.blocks[1]`);
     if (a === b) throw new Error(`scene spec: ${at} joins a block to itself`);
