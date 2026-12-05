@@ -117,6 +117,43 @@ backend keep their anchors as without it, and still pull back.
 - A box resting on 20° in the reference-built GPU path drifts 5.4 mm over steps 60–600 under the default (5.447 mm in
   the script), against 0.01 mm through `World`. The option does not change it.
 
+## 2026-12-05 — Contacts are made only where shapes overlap: a corner held 2-12 mm above the ground, inside the margin or not, gets no contact on a box floor or either heightfield mode; 2208's missing contact is the rule working as written (STE-3760, measurement only, no solver change)
+
+Source: `main` at `2cb5adf`, `scripts/spin-probe.ts margin` (branch `ste-3762-margin-contacts`). Expectations were
+stated before the run (the script's header). Headless Dawn, contacts and C0 only, M4 Max.
+
+- **From the code.** The margin enters C0 only (`wgsl-collision.ts:810` and `:977`, `dot(n, d) + contactMargin`);
+  which points get a contact is decided by overlap:
+  - box against box: a clipped point more than `PLANE_EPSILON` (1e-5 m) above the reference face is dropped
+    (`wgsl-collision.ts:534`; the reference's `ref/collide.ts:282`), and a separated pair exits (`:432`);
+  - against heightfield triangles (`polyTriangle`, `wgsl-geometry-poly.ts`): the triangle is skipped when the part's
+    lowest vertex is above its plane (`:540`), and the clipped face points and the vertex fallbacks keep only points
+    within `POLY_PLANE_EPSILON` (1e-5 m) of it or behind it (`:415`, `:451`, `:486`);
+  - `'columns'` adds only vertices behind a triangle's plane (`wgsl-heightfield-columns.ts:16-20`).
+
+  Point selection (`polyPoint`, `:341`) never sees a point above the plane.
+- **Measured.** The pour's L-block on flat ground, its bar tilted about z so its near bottom corners are 5 mm in the
+  ground and its far ones at h; one World step; the step's ground contacts on the bar near each far corner (an anchor
+  within 0.05 m, body frame).
+
+  | Far corners at h | Box floor | Heightfield (default solid) | `'columns'` |
+  |---|---|---|---|
+  | −2 mm (control) | contact, C0 +0.0080 | contact, C0 +0.0080 | contact, C0 +0.0080 |
+  | +2, +6, +9, +12 mm | none | none | none |
+
+  The near corners had contacts at C0 +0.0050 in every run. On the heightfields the bar also has 1-2 points where its
+  bottom crosses triangle edges, 0.2-0.55 m from the far corners. Expected from the code: all of it. The first run read
+  the bar's top corners as the far ones (a selection bug in the script); the second, with the same definitions, is
+  the table.
+- **For 2208.** Its deep corner was 6 mm above the ground at the step start with no contact: the rule working as
+  written, on all three ground types, not a heightfield gap. For STE-3760: any point clear of the surface at the step
+  start is unchecked for that step, inside the margin or not.
+- **What a contact there would have changed (reasoning, not measurement).** By the margin convention a contact at
+  +6 mm starts with C0 ≈ +0.016 and pushes only once the corner is about 10 mm deep, 16 mm into its 170 mm fall. If the
+  step's 10 iterations held it, the corner would stop near 10 mm deep instead of 163 mm, and the contact would also
+  resist the 22 rad/s turn. A new contact at 10 iterations may not hold fully (the penalty start of the landing runs),
+  so: much less deep, probably not the resting depth.
+
 ## 2026-12-05 — The depth at the two twin events: 1550's deep corner had no contact at the step start and was 2 cm above the ground (late first contact); 2208's was 6 mm above it, inside the margin, with no contact on that end (STE-3762, measurement only, no solver change)
 
 Source: `main` at `65963b6`, `scripts/spin-probe.ts twin` (the readout added on the `ste-3762-twin-depth` branch). The
