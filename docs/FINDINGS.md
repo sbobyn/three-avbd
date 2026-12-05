@@ -2,6 +2,432 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-05 — What keeps the pour moving: a slow drift of about 500 compounds on the pile's surface, plus rare events that gain energy; the largest is a table and a chair spinning up to 30 rad/s; in one run with `stepStartArms` no event gained energy (STE-3765, measurement only, no solver change)
+
+Source: `main` at `96cf058`; `src/` and `tests/` unchanged.
+
+The record is `scripts/pour-unrest-probe.ts`, parts `shape`, `arms` and `ccd`. The predictions and the event classes
+are in its header, committed before the first run.
+
+Headless Dawn on the M4 Max (`apple · metal-3`): poses, velocities and energies, no timings. **No M1 or GTX 1080
+figures.** Every figure below is a measurement, and the controls are comparisons, not bounds.
+
+**The scene.** The compounds page's pour of 2,000, with its `World` options: dt 1/60, 10 iterations, sleep off,
+`ccd` off. `World.read()` is called every 10 steps up to step 600 and every step after it.
+
+The run reproduces the previous entry's largest displacement in each window to 0.1 mm (397.4, 1,024.8 and 949.8 mm),
+although that run read differently: it called `World.read()` and `readContactList` every 10 steps. So in this pour
+these reads did not change the trajectory. Contact storage held no step in any run.
+
+**1. Shape.** Displacement is measured from each window's start to its end.
+
+| Window | Moved > 10 mm | > 100 mm (largest) | Total KE per step: median, largest | Steps above 10× median | Top 1% of steps' share | > 10 mm movers also in the window before |
+|---|---|---|---|---|---|---|
+| 600–1,200 | 584 | 11 (397 mm) | 0.55 J, 64.7 J | 45 | 24.8% | — |
+| 1,200–1,800 | 527 | 7 (1,025 mm) | 0.41 J, 1,760 J | 94 | 35.7% | 458 |
+| 1,800–2,400 | 516 | 9 (950 mm) | 0.68 J, 454 J | 108 | 22.1% | 440 |
+| 2,400–3,000 | 488 | 7 (262 mm) | 0.13 J, 25.3 J | 78 | 20.6% | 430 |
+
+Two kinds of motion share the pour.
+- **A slow drift.** About 500 of the 2,000 compounds move more than 10 mm per window, but only 7–11 move more than
+  100 mm. They are mostly the same bodies every window (85–88%). They are mostly on the pile's surface: 416–507
+  surface, 64–72 inside the pile, 8–11 alone, none at the rim or off the terrain. They are of all four kinds. The
+  total kinetic energy behind the drift is under 1 J for 2,000 bodies.
+- **Rare events on top of the drift.** The largest kinetic energy sample is 118–4,257 times the median. But the top
+  1% of steps hold only 21–36% of each window's summed energy, so the drift carries most of it.
+
+The drift was not traced. The event traces below cover only the largest one-step gains.
+
+**2. The five largest events.** Only 24 compounds gained more than 1 J in one step after step 600. Classes as fixed
+before the run.
+
+The largest two are one event: table 374 (36 kg) and chair 1398 (24.6 kg), 0.2 m apart at (9.4, −7.0).
+- Over steps 1,775–1,779 their spin rises from about 4 to 28–30 rad/s, gaining 7–10 rad/s a step.
+- The table's kinetic energy goes from 72 to 1,280 J, and both bodies rise (potential energy +22 and +28 J).
+- In step 1,778 the group of four compounds gains **+760 J** (2,967 → 3,728 J), against 890 J of kinetic energy
+  before it.
+- So energy is created while they spin up together on the pile, not on a landing.
+- The spin had died down by the 2,400–3,000 window (largest sample 25 J).
+- By the fixed classes this is **(d), energy gain without a spin jump**: no single step adds more than 10 rad/s.
+
+The next three are tables and a chair tipping off the pile's surface:
+- Two (bodies 1958 and 74) gain about 10 J a step from their own potential energy over three steps, then land; their
+  kinetic energy drops from 63 J to 1.3 J in one step.
+- Their groups gain +1.6 and +1.9 J, 0.1–0.5% of the groups' energy, so the fixed rule puts them in (d).
+- The third, chair 1194, loses 0.8 J and is (b).
+
+**Results against the predictions written before the run (2026-12-05):**
+- Held:
+  - Under 30 compounds over 100 mm in each window from step 1,200.
+  - Largest over median above 100: it was 118–4,257.
+  - None off the terrain.
+- Missed:
+  - "Not the same bodies each window": 85–88% are the same.
+  - "The top 1% of steps over half the energy": it was 21–36%.
+  - "The movers on the surface or alone": 12–14% are inside the pile.
+  - My guess, (a) for the five largest events: four are (d) and one is (b).
+- The alternative, a steady level only, missed on its "largest over median under 10" (118–4,257).
+
+**3. Controls, one run each.** Displacement and energy figures per window from step 600; the events are those after
+step 600.
+
+| Run | > 100 mm per window | Largest KE sample per window | Largest one-step gain | Its five largest events |
+|---|---|---|---|---|
+| Default | 11, 7, 9, 7 | 64.7, 1,760, 454, 25.3 J | +509 J | four (d), one (b) |
+| `stepStartArms: true` | 13, 10, 8, 2 | 17.3, 48.0, 91.6, 18.6 J | +9.2 J | **all five (b)**: every group lost energy, 0.2–6 J |
+| `ccd: true` | 13, 7, 6, 3 | 721, 16.8, 89.7, 25.5 J | +186 J | four (d), one (b) |
+
+The drift is the same in all three runs: 462–597 compounds over 10 mm per window, 84–88% the same bodies from window
+to window.
+
+Events with `ccd` on:
+- **Table 62:** spins from 4 to 12.6 rad/s over steps 1,034–1,038, and its group gains +259 J in one step.
+- **Chair 1086:** its group gains +239 J.
+- **Jack 628 (unexplained):** goes from rest to 6.7 m/s in one step (step 2,095). It rises 0.1 m and is back under
+  1 m/s the next step; its group gains +85 J.
+
+**The link to STE-3762.** With `stepStartArms` no event in this run created energy. The events that do create energy
+have the signature of STE-3762's mechanism, a spin that gains energy through the lever arms taken at the current
+rotation. They do not have its recorded form, a landing that spins up in one step. So they belong to that family by
+this one comparison, and the classes fixed before the run do not show it. I am stopping here, as the slice asked; no
+new mechanism is proposed.
+
+**4. Would the page look at rest?** As far as these numbers can say.
+- **The page runs this same pour:** 2,000 compounds, dt 1/60, 10 iterations, sleep, `ccd` and `stepStartArms` all off.
+  It runs one step per frame and does not call `World.read()`. Its trajectory was not checked; the two read cadences
+  above agree to 0.1 mm.
+- **At its starting view:** camera 59.5 m away, 45° vertical field of view. On an assumed viewport 1,080 px high,
+  1 px is about 4.6 cm.
+- **The drift:** 10–100 mm per 10 s is under 2 px over 10 s, so it would not read as motion.
+- **Visible slides:** 7–11 compounds move more than 100 mm per 10 s, up to 1 m, which is up to about 20 px. A
+  viewer would see a few such slides or tips every 10 s.
+- **Rare spin events:** the default run had one, from about 30 s (step ~1,776). A table and a chair spun at about
+  30 rad/s, about 5 turns a second, and moved about 1 m per 10 s, slowing over about 10 s. That is plainly visible.
+- **So:** the pile would look mostly settled, with a few slides and occasional violent spins. In this run the spins
+  stop with `stepStartArms` on and not with `ccd` on.
+- **Not seen in a browser.**
+
+## 2026-12-05 — Static pile contacts at the friction limit: the friction row builds up its force against a kept-anchor offset until it reaches the cone; World's rising count on 27 cubes is not explained; in the 27-cube pile the count stops rising after step 600 and falls; the pour is not at rest by step 3,000 (STE-3765, measurement only, no solver change)
+
+Source: `main` at `6c3a658`; `src/` and `tests/` unchanged.
+
+The record is `scripts/pile-cone-probe.ts`, parts `a`, `b`, `c` and `sink`. Each part's candidates and predictions are
+in the script header, committed before its first run. Part `a` was rerun once to print a size it had left out, and
+the header marks that addition. Every other figure matches the rerun.
+
+Headless Dawn on the M4 Max (`apple · metal-3`): poses, velocities and contact records, no timings. **No M1 or GTX
+1080 figures.** Every figure below is a measurement, not a bound.
+
+Definitions, as in the entry below:
+- Q is the 27-cube pile.
+- P is the pour of 2,000.
+- Counted: a contact with its stick bit set, λ_t not zero, and |λ_t| ≥ 0.999·μ|λ_n| (μ 0.6).
+- Static: the contact moves less than 1e-5 m along the surface in the step.
+
+**A. Why a contact that does not move ends at the friction limit: the dual builds up λ_t against a fixed anchor
+offset until λ_t reaches the cone.**
+
+I read the reference's Q, steps 300–600, at every dual iteration.
+
+**Check.** A wrapper recomputes each row's C as `Manifold.evaluate` does, and from it the force before the clamp. That
+force reproduces every λ after the dual to 3.1e-16 relative.
+
+**Where the stick bit came from**, over 11,248 counted static contact-steps:
+- 74.1%: written inside the cone in an earlier iteration of the same step, then clamped in the last iteration.
+- 22.2%: never written in the step.
+- 3.7%: written by the last iteration.
+
+**The limit does not fall.** Take the iteration that last wrote the bit and compare it with the last iteration:
+- Over the contacts written in an earlier iteration, the median limit changes by Δln −0.00023, and the median demand
+  by +0.0033.
+- The limit's fall is the larger part of the crossing in only 27.8% of them.
+- The limit ends the step below where it began in only 14.2%.
+- Across steps, λ_n after a step against the step before has median 1.00001, and is below 1 in 45.5% of pairs.
+
+**What rises is λ_t itself.** Medians at the last iteration, for contacts written in an earlier iteration:
+
+| Quantity | Value |
+|---|---|
+| λ_t carried into the iteration | 1.00 of the limit |
+| k_t·C_t | 0.0037 of the limit |
+| |C_t| | 1.54 µm |
+| k_t | 105 N/m, growing 0.03% over the step (more than 1% in 1.0% of them) |
+| Share of C_t from the kept-anchor offset, C0_t·(1 − α) | 0.98 (over half in 97.4%) |
+
+So each iteration adds k_t·C0_t·(1 − α) to λ_t: about 0.4% of the limit per iteration, about 4% per step. The warm
+start keeps α·γ = 98.9% of λ_t at the next step's start. While the anchors stay offset and nothing moves, λ_t climbs
+in every step until it meets the cone. In the three traced contacts that happens at iteration 8 of 10; from there it
+is clamped, and the stick bit stays from the earlier iteration.
+
+**The offset**, derived from those medians: about 0.15 mm for contacts written in an earlier iteration, and about
+1.2 mm for those never written in the step (|C_t| 13.5 µm, share 0.91). Why the kept anchors sit that far from the
+resting contact was not measured.
+
+**Mostly the same contacts.** 45 distinct contacts are counted over steps 300–600, with a median run of 238 steps. Of
+the 37 counted at step 600, 28 are counted in every step from 300 to 600.
+
+**Results against the predictions written before the run (2026-12-05):**
+- Missed:
+  - "limit falls" (my guess).
+  - The penalty ramp sub-candidate: k_t·C_t never exceeds λ_t.
+  - Over 80% of the final set present at every step: it was 76%.
+- Held:
+  - "demand rises".
+  - Its anchor-error sub-candidate.
+  - λ_n not trending across steps.
+
+**B. Why World's Q count keeps rising: not found.** Each run is Q over 600 steps.
+
+| Run | Count at 300 / 600 | Change |
+|---|---|---|
+| `World`, default | 39 / 55 (peak 55 at 538) | +16 |
+| `World`, `massPenalty` off | 40 / 50 | +10 |
+| `World`, `startAtRest` off | 56 / 58 | +2 |
+| `World`, `matchNearest` off | 32 / 43 | +11 |
+| `World`, `faceBias` off | 40 / 57 | +17 |
+| `World`, `reuseContacts` off | 42 / 46 | +4 |
+| The reference's Q on the GPU (`GpuSolver3D`), default flags | 34 / 38 | +4 |
+| The same, all five flags off | 36 / 24 | −12 |
+| Reference, as built (control; reproduces 18,493) | 36 / 37 | +1 |
+| Reference, bodies created in reverse order | 34 / 40 | +6 |
+| Reference, one cube moved 1 µm | 35 / 38 | +3 |
+
+What this rules out as a single cause:
+- Any one of the five flags: `World` stays at 43–58 at step 600 with each of them off.
+- GPU arithmetic and colouring: the reference's own scene on the GPU levels off at 38.
+- The reference's sensitivity to order and to a 1 µm change: 37–40, up by 1 to 6.
+
+What is left is the difference between `World`'s build of Q (y up, its own body setup and per-step stages) and the
+same drop built from the reference. That was not tested.
+
+**`World`'s counted set rotates.**
+- Of the 55 counted at step 600, 24 have runs that started before step 300. The others started across every 100-step
+  bin: 15, 12 and 4.
+- There were 54 re-entries over steps 300–600.
+- The pile's contacts stay at 126, and those with a stick bit go from 117 to 120. So the rise is a growing share of
+  stuck contacts reaching the cone, not more contacts.
+
+**All four predictions missed (2026-12-05):**
+- "another pile": the reference variants spread only 37–40, with rises of 6 or less.
+- "a flag": no run lands in 36–42 with a rise under 5.
+- "GPU arithmetic": with all flags off the reference's scene on the GPU fell by 12.
+- Accrual: re-entries came to 98% of the final set. Its "no break since the run began" part is true by the way the
+  readout is built, so it tested nothing.
+
+**Unexplained:** the reference's scene on the GPU falling to 24 with all flags off.
+
+**C. Does it matter?** Steps 1–3,000, read every 10 steps. The table gives each 600-step window's largest body
+displacement and the count at its end.
+
+| Window | Q `World` | Q reference | P `World` |
+|---|---|---|---|
+| 600–1,200 | 0.21 mm, count 47 | 1.64 mm, count 14 | 397 mm, count 72 |
+| 1,200–1,800 | 0.22 mm, 43 | 0.34 mm, 12 | 1,025 mm, 79 |
+| 1,800–2,400 | 0.064 mm, 43 | 0.36 mm, 9 | 950 mm, 78 |
+| 2,400–3,000 | 0.032 mm, 43 | 0.36 mm, 10 | 262 mm, 71 |
+
+**In the 27-cube pile the count does not keep rising.** It peaks near step 600 and falls in both solvers: `World`
+55 → 43, the reference 37 → 10. None of the counted contacts slips at any window's end. Kinetic energy at step 3,000:
+- `World`: 1.6e-12 J.
+- The reference: 1.6e-10 J.
+
+`World`'s largest displacement falls to 0.03 mm a window. The reference's holds at about 0.36 mm a window (largest
+speed 0.045 mm/s at step 3,000). Neither is the predicted rest nor the predicted creep:
+- The "bookkeeping" prediction **missed** as stated: 0.064 mm in `World`'s 1,800–2,400 window, 0.36 in the
+  reference's, and the count fell rather than held.
+- The creep threshold (over 1 mm a window and not falling) is not met either.
+- **Unexplained:** the reference's steady 0.36 mm a window. Which body moves was not read.
+
+**In plain terms:** in the 27-cube pile the rising count is bookkeeping tied to no motion of its own. It stops by
+step 600, and the contacts it counts do not slip.
+
+**The pour is not at rest by step 3,000,** so C cannot be answered there from this readout:
+- Bodies move up to 1.0 m in a window.
+- Kinetic energy samples reach 1.6e3 J (window 1,200–1,800), and speeds reach 1.5 m/s at a window's end.
+- Of the 71–99 counted at the window ends, 8–31 are slipping.
+
+Which bodies move was not read; whether these are the spin events recorded on this pour (STE-3760) was not checked.
+
+**Item 4's leftover: the reference's 2.56 mm first-step sink at the ramp's centre.** The reference forms no contact
+in the first step there, and the box falls freely for one step:
+- One step of fall is g·dt² = 2.73 mm, which is 2.56 mm along the ramp's normal.
+- From step 2 the margin approach takes over: depth = 10 − 7.44 × 0.99^(k−1) mm gives 4.44 and 5.88 at steps 30 and
+  60, against the measured 4.44 and 5.89.
+- 5 m down the ramp, the first step has 4 contacts at C0 10 mm.
+
+The prediction (a different first manifold) held: there is none.
+
+**Why there is no contact: not found within the one run.** My unverified reading is that a flush placement is a tie
+at exactly zero overlap, which round-off puts just outside at the ramp's centre. Contacts are made only where shapes
+overlap (STE-3760).
+
+## 2026-12-05 — After a stop and in settled piles: the 5.4 mm "drift" and the 3.1–4.6 mm settles are the contact margin being reached at 1% a step; the heavy L's 2.70 mm is a backward overshoot driven by the carried friction force; most pile contacts at the friction limit with the stick bit set are not sliding; the CPU reference does the same in all four (STE-3765, measurement only, no solver change)
+
+Source: `main` at `484b1cb`; `src/` and `tests/` unchanged. The record is `scripts/after-stop-probe.ts`, parts `drift`,
+`depth`, `settle`, `gap`, `heavy`, `lam` and `pile`. Each part's candidates and predictions are in the script header,
+committed before that part first ran. Headless Dawn on the M4 Max (`apple · metal-3`): poses, velocities and contact
+records, no timings. **No M1 or GTX 1080 figures.** Every figure below is a measurement, not a bound.
+
+**Item 4: the 20° box's "5.4 mm drift" is sinking along the normal.**
+- The box does not drift along the slope. In all six scenes it moves 0.00–0.01 mm along the slope over steps 60–600.
+  The scenes are the reference-built GPU path at the ramp's centre and 5 m down (R0, R5), `World` at both (W0, W5),
+  and the CPU reference at both (C0, C5).
+- The 5.45 mm is along the normal: the box sinks toward the contact margin, with the GPU and World figures identical.
+  The contact row's C0 carries `+contactMargin`: 0.01 m on the GPU, the reference's `COLLISION_MARGIN`.
+- A flush-placed box sinks (1 − α) = 1% of the remaining gap a step. The prediction was depth(k) = 10(1 − 0.99^k) mm.
+
+| Step | 1 | 30 | 60 | 120 | 300 | 600 |
+|---|---|---|---|---|---|---|
+| Predicted (mm below flush) | 0.10 | 2.60 | 4.53 | 7.01 | 9.51 | 9.98 |
+| R0, R5, W5, W0, C5 | 0.10 | 2.60–2.61 | 4.52–4.53 | 7.01–7.02 | 9.51–9.52 | 9.97–9.99 |
+| C0 (CPU reference, ramp centre) | **2.56** | 4.44 | 5.89 | 7.75 | 9.63 | 9.98 |
+
+This is the margin approach that STE-3700 recorded in docs/API.md for a body arriving touching.
+
+**Correction to #351.** The open item there said "5.4 mm against 0.01 mm through `World`". That compared two different
+quantities:
+- The 5.447 mm is the box's whole move, nearly all of it along the normal.
+- The 0.01 mm is a pose difference between the option's arm and the default's.
+- `World` sinks the same 5.45 mm.
+
+I misread it as a drift when writing #351.
+
+**Predictions that missed (2026-12-05, before the first run):**
+- config: only `up` differs between the two paths.
+- placement and path: the centre and 5 m down are equal, and so are the two paths.
+- My guess, key changes at the ramp's centre: none. Over steps 61–600 no scene had a contact-set change or a stick bit
+  cleared.
+
+**The CPU reference.** C5 does the same to 0.01 mm. C0 matches from step 1 on at 1% a step. The header predicted the
+reference 5.9 mm deep at step 60, and it was 5.89.
+
+**Unexplained:** C0's first-step sink of 2.56 mm, against 0.10 mm everywhere else.
+
+**Item 1: the normal settle after a stop is the same margin approach, started from the depth at the stop.**
+- The settle over 300 steps is 0.951 × (10 − d_stop) mm, where d_stop is the depth at the stop.
+- The box floor, flat heightfield and flat mesh give the same figures to 0.01 mm. The CPU reference box floor gives
+  the same in the flush cells where it ran.
+
+| Placement, dt, iterations | Depth at the stop | Settle measured | 0.951 × (10 − d_stop) |
+|---|---|---|---|
+| Flush, 1/30, 10 and 40 (as #351) | 5.20 mm | 4.56–4.57 mm | 4.56–4.57 |
+| Flush, 1/60, 40 | 5.75 | 4.04–4.05 | 4.04 |
+| Flush, 1/60, 10 | 6.26–6.27 (reference 6.40) | 3.77 (reference 3.73) | 3.55 (3.43) |
+| 1 mm above, 1/30, 10 and 40 (as #354) | 9.95–9.96 | 0.04–0.05 | 0.04–0.05 |
+| 1 mm above, 1/60, 40 | 6.45 | 3.38 | 3.38 |
+| 1 mm above, 1/60, 10 | 6.90 | 3.15 | 2.94–2.95 |
+
+#354's 0.05 mm at dt 1/30 comes from the 1 mm fall:
+- A step's fall at dt 1/30 is 10.9 mm, so the fall lands the box 9.90 mm deep in its first step. At dt 1/60 it lands
+  1.72 mm deep.
+- The box is therefore at the margin depth before the push.
+
+**Predictions that missed (2026-12-05):**
+- tilt: 0.088–0.122° at the stop, not about 1.5°.
+- My guess that the dt 1/30 mesh and heightfield cells stop deeper than the box floor: all three are 5.20 mm.
+- gap: a stop depth of 6.3–6.7 mm at dt 1/60 and 10 iterations. It was **6.90**. The same cell's settle, 3.15 mm,
+  held within the predicted 3.1–3.5. Its residual, 0.20–0.21 mm, held within 0.25.
+
+**Unexplained:**
+- The 6.90 mm stop depth.
+- The 0.20–0.30 mm left over in the dt 1/60, 10-iteration cells. My unverified reading is that the box's tilt at the
+  stop relaxes after it: 0.15 m × tan 0.088° ≈ 0.23 mm, with the tilt falling to 0.004°. Not tested.
+
+**Item 2: the heavy L goes backward after its stop.**
+- The L is the compounds page's at density 500 (20 kg), with μ 0.6 on μ 0.5, dt 1/60 and 10 iterations.
+- After its stop it goes against the push: −2.70 mm at +3 in `World`, then rebounds and settles.
+- #354's "2.70 mm along the push" is the largest distance from the stop pose, reached backward.
+
+| Steps from the stop | 0 | +1 | +2 | +3 | +4 | +8 | +16 | +300 |
+|---|---|---|---|---|---|---|---|---|
+| `World` heightfield, v (mm/s) | −39.8 | −71.0 | −61.4 | −29.8 | | | | |
+| `World` heightfield, move (mm) | | −1.18 | −2.21 | −2.70 | | −1.89 | −2.05 | −2.05 |
+| CPU reference box floor, v (mm/s) | −40.4 | −74.1 | −71.0 | −44.0 | −11.2 | +12.3 | +2.7 | +0.02 |
+| CPU reference box floor, move (mm) | | −1.23 | −2.42 | −3.15 | −3.34 | −2.13 | −2.36 | −1.86 |
+
+- The `World` box floor gives −2.69 mm at +3 and −2.18 mm at +300.
+- No contact has a stick bit until +16 in `World`, and until a step between +17 and +20 in the reference.
+- The L turns 0.0000° from the stop on the `World` heightfield and at most 0.03° on the box floor. In the reference it
+  turns up to 0.21°, which then relaxes.
+
+`lam` reads the reference's rows:
+- The friction rows are soft relative to the L: Σk_t·dt²/m = 0.021 through the push and 0.023 at the stop, against
+  m/dt² = 72,000 N/m.
+- So each row acts about as its warm-started λ_t, which changes by about k_t·C each iteration. The penalty ramps
+  (Eq. 16) only inside the cone, and the rows slid at the cone through the push.
+- The cone force of −107.5 N is carried through the stop. At +1 the friction force on the L is −40.3 N while the L
+  moves at −74 mm/s: friction pushing along the motion.
+- m·Δv/dt equals the contact force to 0.001 N at every step.
+- The integrator reading predicts ω ≈ √(10·Σk_t/m) with the mean Σk_t over +0 to +5 (2,091 N/m). That gives a half
+  period of 5.8 steps, against the 5 steps between the backward peak at +1 and the forward peak at +6.
+- So the "carried force" candidate held on all four of its predictions.
+
+Note on `lam`'s output: its column "contact force along +x" prints Σλ·basis, which is the negative of the force on
+the L (−Jᵀλ). The figures above are the force on the L.
+
+**Missed (2026-12-05):**
+- rock, my guess: no turn in `World`.
+- creep.
+- margin.
+- stiff spring: Σk_t·dt²/m was 0.02–0.035, not ≥ 1.
+- slide-on held in part: there were no stick bits and a second sign change, but the ratios fell to 0.05–0.67 rather
+  than staying near 1.
+
+**The light L (density 1) is a different case.**
+- Its stick bits were set at the cone before the stop: 0 of 4 clear, ratios 1.00.
+- It goes back 8.66 mm in 4 steps and then holds. This is the stale-anchor pull-back that `releaseSlidingAnchors`
+  removes (#351, #354), not the carried force.
+
+**The CPU reference does the same:** −3.34 mm at +4.
+
+**Item 3: contacts at the friction limit with the stick bit set are mostly not sliding.**
+
+Predicate as `scripts/release-sliding-anchors-geometry.ts` `count`. Scenes:
+- P: the pour of 2,000. It reproduces the recorded 37,753, peak 103 at step 536, exactly.
+- Q: 27 cubes dropped onto a box floor, run in `World` and in the CPU reference.
+
+| | P, `World` | Q, `World` | Q, CPU reference |
+|---|---|---|---|
+| Counted over 600 steps (peak, step) | 37,753 (103, 536) | 18,919 (55, 538) | 18,493 (40, 433) |
+| At steps 300 / 600 | 81 / 99 | 39 / 55 | 36 / 37 |
+| Clamped in the last dual | 94.2% | 98.9% | 97.6% |
+| Stick bit carried from the previous step | 88.6% | 99.6% | 99.8% |
+| Slipping (> 1e-5 m in the step) | 25.6% | 6.8% | 4.7% |
+| Light (|λ_n| < 1% of the step's median) | 1.4% | 1.2% | 0.3% |
+
+The rule is the same in both solvers: the dual writes the stick bit only inside the cone and leaves it unchanged at
+the cone. The sites are the reference's `Manifold.updateDual` and the GPU's `dualManifold`, `wgsl-solve.ts`
+1270–1274.
+
+On the CPU, here is where each counted contact's bit came from:
+- 69.7%: written inside the cone in an earlier iteration of the same step, then clamped in the last.
+- 27.9%: never written in the step.
+- 2.4%: written by the last iteration.
+
+So most counted contacts do not move. They hold still, and the step's last iteration ends with the friction force at
+the cone. They are not slides on stale anchors.
+
+**Missed (2026-12-05):**
+- The stale-bit candidate's "over half slipping" and "most never written in the step". Its "over 80% clamped" and
+  "over half carried" held.
+- light.
+- creep inside the cone: 1.1–5.8% inside the cone in the last dual.
+
+**The reference counts the same kind**, with Q totals within 3%. But the reference's count levels off at 36–39 from
+step 300, while `World`'s Q count keeps rising to 55 at step 600. That difference is **unexplained**.
+
+Entries minus exits only restate the final count, so they show nothing about the rise.
+
+**Not found:** why a static contact's last iteration ends at the cone. Two candidates, neither tested:
+- The ramped tangential penalty may turn a tangential C under 1e-5 m into a force above μ|λ_n|.
+- The normal force may fall in the last iteration under an unchanged λ_t.
+
+**An observation for STE-3764, not tested further.** `releaseSlidingAnchors` selects contacts by this same predicate.
+In the pour, about three quarters of the contacts it selects did not slip in that step.
+
+Also, the 20° box of item 4 has some contact reach ratio 1.000 during steps 61–600, with every stick bit set, and it
+does not move along the slope.
+
 ## 2026-12-05 — `releaseSlidingAnchors` on SDF contacts: MISSED, not merged; the same rule cuts the pull-back on an SDF floor (≤ 6.39 mm after a stop, against up to 369 mm) but misses four bounds, among them a resting stack of 5 moved 3.04 mm with stick bits changed; SDF stays uncovered (STE-3764, slice 3)
 
 Source: `main` at `70cc782`; the variant lived in `src/` on branch `ste-3764-sdf-release` at `4ae644b` (an edit of the
