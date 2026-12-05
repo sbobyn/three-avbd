@@ -2,6 +2,56 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — A sleeping body keeps its colour: a wake's first step falls from 4.3 to 1.2 times a settled step; steps 4-6 are 1.3 times either way (STE-3738)
+
+Source: branch `ste-3738-colour-through-sleep`, measured on `ste-3738-colour-cap-sleep` (#278) and moved onto `main`
+at `96e3217` after #278 merged. M4 Max, Dawn/Metal only; nothing measured on the M1 or GTX 1080. This is the follow-up the entry below names: keep a body's
+colour through sleep.
+
+**Change (sleep Worlds only, `makeTopologyWGSL`'s `keepColours`).**
+- `colorCompact` and `colorMark` reset a body that is not dynamic (a sleeping body's record holds mass 0) to no
+  colour. With sleep, such a body now keeps its colour.
+- A woken body is then checked against its awake neighbours by `colorMark`, as every body is each step, and recoloured
+  only on a clash.
+- Colours at or above the cap are never dispatched. So a kept colour at or above the cap counts as none: the cap could
+  have shrunk after the body fell asleep but before a sleep read saw it.
+- A World without sleep compiles byte-identical modules. With `keepColours` off, the generated WGSL is #278's for every
+  argument combination.
+
+**Bounds** (stated before measuring, at 10,000 boxes):
+- For each wake, the median of steps 4-6 after it divided by the median of steps 11-20 is under 1.5, as a median over 10
+  wakes, in both orders. This replaces the single 4th step that #278 missed.
+- The cap stays within 5 of the cap the pile fell asleep with.
+- Settling costs within 2%.
+- The two-run test stays bit for bit.
+
+**Method.** `_keep.ts`, a scratch script (not committed): #278's `_fix.ts` with the toggle on `keepColours` only. F is
+colours kept; O is #278's behaviour. Both orders, with 0 other GPU test processes at each run's start and end.
+
+| | F (colours kept) | O (#278) |
+|---|---|---|
+| wake step ÷ settled, median (range) | 1.24 (1.16-1.41) and 1.22 (1.18-1.41) | 4.27 (3.96-8.87) and 4.35 (4.12-5.82) |
+| steps 4-6 ÷ settled, median over 10 wakes (range) | 1.34 (1.30-1.39) and 1.34 (1.26-1.36) | 1.31 (1.26-1.40) and 1.28 (1.11-1.35) |
+| cap at the 10 wakes | 12 throughout, in both | 12 throughout; 12, then 8 from the 4th wake |
+| settled ms a step | 2.75-3.02 and 2.81-2.96 | 2.52-2.75 and 2.38-2.77 |
+| settling, F ÷ O, paired median | 0.990 and 1.003 (last third 0.999, 1.011) | |
+
+- **Recovery: met in both builds** by the multi-sample measure. #278's miss was single steps: its 4th step alone reached
+  2.26. Keeping colours removes most of the wake step itself, about 3.5 ms against 11 ms.
+- **The remaining 1.3 is not colouring.** Steps 4-6 cost the same with colours kept or not. Steps 11-20 are cheaper,
+  presumably because the woken pile has come to rest; I did not measure what changed.
+- **Settled steps were 5-10% slower with colours kept** (2.75-3.02 against 2.38-2.77 ms). F's piles fell asleep later
+  (step 3,390 against 2,460), so this is a different trajectory at the same cap, not a measured cost of keeping colours.
+- **Cap and bit for bit: met.** Both STE-3738 tests pass.
+- **New test**: "a sleeping body keeps its colour, and one kept at or above a cap lowered since counts as none on
+  waking". It forces the cap to 2 below the kept colours. It fails without the cap check: a woken body keeps colour 2.
+
+**Composition cases** (`tests/sleeping-gpu-host.test.ts`): they need a second named rewrite, `KEEP_COLOURS`, of two
+more exact hunks in the no-sleep topology module. That is on the branch as its own commit, pending the lead's
+authorisation.
+
+Limits: one machine, one seeded pile. Steps 11-20 stand in for "settled".
+
 ## 2026-12-04 — A sleep World holds its colour cap while bodies sleep, and keeps woken bodies uncoloured until coloured: the cap stays put through wakes, a wake's 4th step is 1.1-1.3 times settled against 5-7 before; the 1.5-times bound is still missed in some wakes (STE-3738)
 
 Source: branch `ste-3738-colour-cap-sleep` from `main` at `a62dd7d`. M4 Max, Dawn/Metal only; nothing measured on the
