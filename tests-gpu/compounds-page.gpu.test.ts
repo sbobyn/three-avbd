@@ -61,8 +61,8 @@ function partPoints(body: Body): number[][] {
   return out;
 }
 
-async function run(device: GPUDevice, count: number, steps: number, heights: Float32Array) {
-  const world = await World.create({ device, ...worldOptions(pileLayout(count)) });
+async function run(device: GPUDevice, count: number, steps: number, heights: Float32Array, extra: { stepStartArms?: boolean } = {}) {
+  const world = await World.create({ device, ...worldOptions(pileLayout(count)), ...extra });
   try {
     const scene = buildCompounds(world, count, heights);
     scene.fill();
@@ -123,4 +123,14 @@ gpuTest(`compounds page: ${COUNTS.start.toLocaleString('en-US')} compounds (the 
     assert.ok(s.heldSteps !== null && s.heldSteps === s.overflowSteps, `${count}: every overflowing step held`);
     assert.equal(s.restacked, count, `${count}: restacked`);
   }
+});
+
+// STE-3762 slice 2 (tests-gpu/step-start-arms.gpu.test.ts, bound 5), stated before the first run (2026-12-05): with
+// `stepStartArms` the page's start settles with no body lost (none, where the bound above allows 1 in 1,000) and every
+// overflowing step held
+gpuTest(`compounds page with stepStartArms: ${COUNTS.start.toLocaleString('en-US')} compounds poured onto the heightfield, none lost`, async (device) => {
+  const s = await run(device, COUNTS.start, 600, groundHeights(), { stepStartArms: true });
+  console.log(`compounds ${COUNTS.start} for 10 s with stepStartArms: lost ${s.lost}, deepest part point in the ground ${s.deepest.toExponential(2)} m, ${s.moving} moving faster than 0.5 m/s at the end; overflowing steps ${s.overflowSteps} (held ${s.heldSteps}); restacked ${s.restacked} of ${COUNTS.start}`);
+  assert.equal(s.lost, 0, `lost ${s.lost}`);
+  assert.ok(s.heldSteps !== null && s.heldSteps === s.overflowSteps, 'every overflowing step held');
 });
