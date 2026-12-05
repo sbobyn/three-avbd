@@ -17,6 +17,8 @@ import {
   mulv,
   neg3,
   qaddv,
+  qinverse,
+  qmul,
   qsub,
   rotate,
   rotateInv,
@@ -28,6 +30,7 @@ import {
   solve3,
   solve6,
   type M3,
+  type Quat,
   type V3,
 } from './math.ts';
 
@@ -107,6 +110,15 @@ export class Solver implements SolverParams {
    * fixed world axis at constant ω, so the tennis-racket flip never shows).
    */
   gyroscopic = true;
+  /**
+   * Exact spin (STE-3698, 2026-12-04), not in the demo: false (the default) reads each body's angular
+   * velocity back as the demo does, 2·vec(q·q⁻⁻¹)/h, which is not the inverse of the step's
+   * q + ωh = normalize(q + ½(ωh, 0)·q): a free spin reads back ω / √(1 + (ωh)²/4) and decays (×0.9258 of
+   * |L| after 10 s at 2 rad/s and 60 Hz). true reads it back as the step's exact inverse (exactSpin), so
+   * a free body keeps its rate. Not part of SolverParams: the GPU solver takes it as
+   * GpuSolverOptions.exactSpin. See docs/API.md "Exact spin".
+   */
+  exactSpin = false;
   /**
    * Depenetration speed cap (m/s; STE-3702), not in the demo: 0 (the default) runs the ported code. Above 0, the
    * correction a contact's normal row asks for in a step, (1 - alpha) of its step-start depth past the collision margin
@@ -381,7 +393,8 @@ export class Solver implements SolverParams {
       body.prevVelocityLin.set(body.velocityLin);
       if (body.mass > 0) {
         div3(body.velocityLin, sub3(body.velocityLin, body.positionLin, body.initialLin), dt);
-        div3(body.velocityAng, qsub(body.velocityAng, body.positionAng, body.initialAng), dt);
+        if (this.exactSpin) exactSpin(body.velocityAng, body.positionAng, body.initialAng, dt);
+        else div3(body.velocityAng, qsub(body.velocityAng, body.positionAng, body.initialAng), dt);
       }
     }
 
@@ -416,6 +429,22 @@ const j0 = vec3();
 const j1 = vec3();
 const j2 = vec3();
 const tmp = vec3();
+
+const turnTmp: Quat = new Float64Array(4);
+const inverseTmp: Quat = new Float64Array(4);
+
+/**
+ * The angular velocity that turns `from` into `to` in one step of `dt` through qaddv, exactly
+ * (Solver.exactSpin, STE-3698): 2·vec(Δq) / (Δq.w·dt), Δq = to·from⁻¹ with Δq.w ≥ 0, since
+ * qaddv(q, ωdt) turns q by normalize(½ωdt, 1). Δq.w is floored at ½ (a turn of 120° in one step),
+ * which bounds it at 4/dt. The GPU's counterpart is ../gpu/wgsl-exact-spin.ts, operation for operation.
+ */
+export function exactSpin(out: V3, to: ArrayLike<number>, from: ArrayLike<number>, dt: number): V3 {
+  const d = qmul(turnTmp, to, qinverse(inverseTmp, from));
+  const sign = d[3] < 0 ? -1 : 1;
+  const k = 2 / Math.max(sign * d[3], 0.5);
+  return set3(out, (sign * d[0] * k) / dt, (sign * d[1] * k) / dt, (sign * d[2] * k) / dt);
+}
 
 /**
  * The angular velocity (world) a torque-free body of principal moments I at rotation q turns at

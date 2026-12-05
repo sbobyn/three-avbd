@@ -17,6 +17,7 @@ import { World, type BodyState, type WorldOptions } from '../src/lib/world.ts';
 import { makeRaycastWGSL } from '../src/avbd3d/gpu/raycast.ts';
 import { makeBroadphaseWGSL } from '../src/avbd3d/gpu/wgsl-collision.ts';
 import { emitStagedWGSL, geometryArgsWGSL, geometryContactsWGSL, makeGeometryContactsWGSL } from '../src/avbd3d/gpu/wgsl-geometry.ts';
+import { solidHeightfieldsWGSL } from '../src/avbd3d/gpu/wgsl-solid-heightfields.ts';
 import { GEOMETRY_KIND, HEIGHTFIELD_FLAG_F32, HEIGHTFIELD_HEADER, heightfieldRecordVec4s, packHeightfieldRecord } from '../src/avbd3d/gpu/geometry-buffer.ts';
 import { cookTriangleMesh, meshBoxCandidates, triangleBounds } from '../src/queries/mesh-cook.ts';
 import { heightfieldQueryMesh, heightfieldTriangleFlags, heightfieldTriangles, prepareHeightfield, type Heightfield } from '../src/queries/heightfield.ts';
@@ -271,8 +272,11 @@ async function meshWorld(storage: number, extra: Partial<WorldOptions> = {}) {
  * 9: '73a307ff1d593dd707e9aab0b23fa1ae0d3746fad180b07a1b60a1c6f0d1c734' (2585 entries each).
  */
 const MAIN_MESH_FINGERPRINTS: Record<number, [string, number]> = {
-  8: ['b91bf9bc772f84810800b8a8930fe70a202a838fe8cdcfe9ff37ffc05a6d7e4b', 2585],
-  9: ['7a65d73ec78c24ac78b63dd34643cb5db2a518f91347ba35a8ed04faecfb5fb0', 2585],
+  // Re-recorded 2026-12-04, lead-authorised (STE-3729): the geometry args buffer gained COPY_SRC, which the log
+  // records; simulation results unchanged. Old values: 8: 'b91bf9bc772f84810800b8a8930fe70a202a838fe8cdcfe9ff37ffc05a6d7e4b',
+  // 9: '7a65d73ec78c24ac78b63dd34643cb5db2a518f91347ba35a8ed04faecfb5fb0'.
+  8: ['d14e4da700f1469c0ade3be0204271b289972f08d693824ad99ba2ec36883ec2', 2585],
+  9: ['6e34fe50157a07149c26d868d2c5374910b4f2a187de3c27269e01a54f21aac2', 2585],
 };
 
 /**
@@ -282,8 +286,11 @@ const MAIN_MESH_FINGERPRINTS: Record<number, [string, number]> = {
  */
 const OPT_OUT = { stability: { updateGuard: false }, hullVertexContacts: false };
 const DEFAULT_MESH_FINGERPRINTS: Record<number, [string, number]> = {
-  8: ['54833106d50a8535c02c93ad16b1ec3b4ae3974c1ff03830083d1bde81193c9f', 2585],
-  9: ['037f27940199f471e16a0224c5b135e3e3c060115568361e898945845f692c78', 2585],
+  // Re-recorded 2026-12-04, lead-authorised (STE-3729): the geometry args buffer gained COPY_SRC, which the log
+  // records; simulation results unchanged. Old values: 8: '54833106d50a8535c02c93ad16b1ec3b4ae3974c1ff03830083d1bde81193c9f',
+  // 9: '037f27940199f471e16a0224c5b135e3e3c060115568361e898945845f692c78'.
+  8: ['1f1f42f6e5194e70d1842868f4990e53c1ea4cd700f439afec118c46bbcf32b1', 2585],
+  9: ['017042d733db97c2577cbf05ff864dc1a4294fa494e09e3370fcb665a303f77d', 2585],
 };
 
 /**
@@ -293,8 +300,11 @@ const DEFAULT_MESH_FINGERPRINTS: Record<number, [string, number]> = {
  */
 const HOLD = { contactOverflowGuard: 'hold' } as const;
 const REWIND_MESH_FINGERPRINTS: Record<number, [string, number]> = {
-  8: ['d60132af7175e211883c478227228c7fcc2b078a01d25f8a28b129cf8d95f3c8', 2605],
-  9: ['56d9f08c7493a7bc0288c98dead6c9fdc8f6599886333a0e5ec1e297224a30b4', 2605],
+  // Re-recorded 2026-12-04, lead-authorised (STE-3729): the geometry args buffer gained COPY_SRC, which the log
+  // records; simulation results unchanged. Old values: 8: 'd60132af7175e211883c478227228c7fcc2b078a01d25f8a28b129cf8d95f3c8',
+  // 9: '56d9f08c7493a7bc0288c98dead6c9fdc8f6599886333a0e5ec1e297224a30b4'.
+  8: ['c1253392fc9aaca2b0966dd858c0197adab62b1cda09fb63b973c9ce9d243327', 2605],
+  9: ['4b3261c8ba9b5430cf2125f85561981f5ae25938e8a11a74a0a75983d3b98889', 2605],
 };
 
 test('a World with static meshes and no heightfield makes, writes, compiles and dispatches what origin/main did (case 11)', async () => {
@@ -444,38 +454,44 @@ test('boxes and hulls (WC-8): a heightfield compiles their geometryContacts vari
   console.warn = () => {};
   const layouts = (log: string[]) => log.filter((l) => l.startsWith('layout ') && !l.startsWith('layout undefined ')).length;
   const geometryModules = (modules: string[]) => modules.filter((code) => code.includes('fn geometryContacts('));
+  // 2026-12-04 (STE-3730): the solid heightfields variant by default (layout.ts SOLID_HEIGHTFIELDS); `solidHeightfields:
+  // false` compiles the modules of before, as this test pinned them then
   try {
-    // A dynamic box, then a heightfield: the box and heightfield variant; a later mesh compiles no geometry module
-    const f = fakeDevice(8);
-    const world = await World.create({ device: f.device, maxBodies: 32 });
-    world.addBox({ size: [0.5, 0.5, 0.5], position: [0, 2, 0] });
-    world.step();
-    let before = f.modules.length;
-    world.addHeightfield(field());
-    world.step();
-    assert.deepEqual(geometryModules(f.modules.slice(before)), [makeGeometryContactsWGSL(false, true, true, false)]);
-    before = f.modules.length;
-    world.addStaticMesh(floor(), { position: [0, 5, 0] });
-    world.step();
-    assert.deepEqual(geometryModules(f.modules.slice(before)), [], 'a mesh after a heightfield changes nothing');
-    world.destroy();
-    // A heightfield, then a dynamic box and a native hull: each remakes geometryContacts only, on the same layout
-    const g = fakeDevice(9);
-    const other = await World.create({ device: g.device, maxBodies: 32 });
-    other.addHeightfield(field());
-    other.step();
-    assert.ok(!g.modules.some((code) => code.includes('fn polyContacts(')), 'no box variant before a box');
-    const layoutsBefore = layouts(g.log);
-    before = g.modules.length;
-    other.addBox({ size: [0.5, 0.5, 0.5], position: [0, 2, 0] });
-    other.step();
-    assert.deepEqual(geometryModules(g.modules.slice(before)), [makeGeometryContactsWGSL(false, true, true, false)]);
-    before = g.modules.length;
-    other.addHull({ points: [0, 0, 0, 0.4, 0, 0, 0, 0.4, 0, 0, 0, 0.4], position: [1, 2, 0] });
-    other.step();
-    assert.deepEqual(geometryModules(g.modules.slice(before)), [makeGeometryContactsWGSL(false, true, true, true)]);
-    assert.equal(layouts(g.log), layoutsBefore, 'no layout added');
-    other.destroy();
+    for (const solid of [false, true]) {
+      const expected = (...args: Parameters<typeof makeGeometryContactsWGSL>) => solidHeightfieldsWGSL(makeGeometryContactsWGSL(...args), solid);
+      const opt = solid ? {} : { solidHeightfields: false };
+      // A dynamic box, then a heightfield: the box and heightfield variant; a later mesh compiles no geometry module
+      const f = fakeDevice(8);
+      const world = await World.create({ device: f.device, maxBodies: 32, ...opt });
+      world.addBox({ size: [0.5, 0.5, 0.5], position: [0, 2, 0] });
+      world.step();
+      let before = f.modules.length;
+      world.addHeightfield(field());
+      world.step();
+      assert.deepEqual(geometryModules(f.modules.slice(before)), [expected(false, true, true, false)]);
+      before = f.modules.length;
+      world.addStaticMesh(floor(), { position: [0, 5, 0] });
+      world.step();
+      assert.deepEqual(geometryModules(f.modules.slice(before)), [], 'a mesh after a heightfield changes nothing');
+      world.destroy();
+      // A heightfield, then a dynamic box and a native hull: each remakes geometryContacts only, on the same layout
+      const g = fakeDevice(9);
+      const other = await World.create({ device: g.device, maxBodies: 32, ...opt });
+      other.addHeightfield(field());
+      other.step();
+      assert.ok(!g.modules.some((code) => code.includes('fn polyContacts(')), 'no box variant before a box');
+      const layoutsBefore = layouts(g.log);
+      before = g.modules.length;
+      other.addBox({ size: [0.5, 0.5, 0.5], position: [0, 2, 0] });
+      other.step();
+      assert.deepEqual(geometryModules(g.modules.slice(before)), [expected(false, true, true, false)]);
+      before = g.modules.length;
+      other.addHull({ points: [0, 0, 0, 0.4, 0, 0, 0, 0.4, 0, 0, 0, 0.4], position: [1, 2, 0] });
+      other.step();
+      assert.deepEqual(geometryModules(g.modules.slice(before)), [expected(false, true, true, true)]);
+      assert.equal(layouts(g.log), layoutsBefore, 'no layout added');
+      other.destroy();
+    }
   } finally {
     console.warn = warn;
   }
@@ -486,28 +502,34 @@ test('with capsules, geometryContacts is the capsule and heightfield variant in 
   const warn = console.warn;
   console.warn = (m: string) => warned.push(m);
   try {
-    // Capsules and a mesh first, then a heightfield
-    const f = fakeDevice(8);
-    const world = await World.create({ device: f.device, maxBodies: 32 });
-    world.addCapsule({ radius: 0.1, halfLength: 0.3, position: [0, 1, 0] });
-    world.addStaticMesh(floor());
-    world.step();
-    assert.ok(f.modules.includes(makeGeometryContactsWGSL(true)));
-    const before = f.modules.length;
-    world.addHeightfield({ ...field(), position: [0, -3, 0] });
-    assert.deepEqual(f.modules.slice(before), [makeGeometryContactsWGSL(true, true)]);
-    world.step();
-    world.destroy();
-    // A heightfield first, then a capsule
-    const h = fakeDevice(8);
-    const other = await World.create({ device: h.device, maxBodies: 32 });
-    other.addHeightfield(field());
-    other.step();
-    const n = h.modules.length;
-    other.addCapsule({ radius: 0.1, halfLength: 0.3, position: [0, 3, 0] });
-    assert.ok(h.modules.slice(n).includes(makeGeometryContactsWGSL(true, true)));
-    other.step();
-    other.destroy();
+    // 2026-12-04 (STE-3730): the solid heightfields variant by default (layout.ts SOLID_HEIGHTFIELDS); `solidHeightfields:
+    // false` compiles the module of before, as this test pinned it then
+    for (const solid of [false, true]) {
+      const opt = solid ? {} : { solidHeightfields: false };
+      const capsuleHeightfield = solidHeightfieldsWGSL(makeGeometryContactsWGSL(true, true), solid);
+      // Capsules and a mesh first, then a heightfield
+      const f = fakeDevice(8);
+      const world = await World.create({ device: f.device, maxBodies: 32, ...opt });
+      world.addCapsule({ radius: 0.1, halfLength: 0.3, position: [0, 1, 0] });
+      world.addStaticMesh(floor());
+      world.step();
+      assert.ok(f.modules.includes(makeGeometryContactsWGSL(true)));
+      const before = f.modules.length;
+      world.addHeightfield({ ...field(), position: [0, -3, 0] });
+      assert.deepEqual(f.modules.slice(before), [capsuleHeightfield]);
+      world.step();
+      world.destroy();
+      // A heightfield first, then a capsule
+      const h = fakeDevice(8);
+      const other = await World.create({ device: h.device, maxBodies: 32, ...opt });
+      other.addHeightfield(field());
+      other.step();
+      const n = h.modules.length;
+      other.addCapsule({ radius: 0.1, halfLength: 0.3, position: [0, 3, 0] });
+      assert.ok(h.modules.slice(n).includes(capsuleHeightfield));
+      other.step();
+      other.destroy();
+    }
     // (Capsules collide with heightfields since WC-8's capsule slice: neither World warns)
     assert.equal(warned.filter((m) => m.includes('addHeightfield: only')).length, 0, warned.join('\n'));
     assert.ok(!warned.some((m) => m.includes('addStaticMesh: only')), warned.join('\n'));

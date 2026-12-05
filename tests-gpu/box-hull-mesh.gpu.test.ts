@@ -13,6 +13,7 @@
 // M4 Max only (docs/FINDINGS.md "Boxes and hulls against static meshes").
 
 import assert from 'node:assert/strict';
+import { dispatchCounter } from '../src/avbd3d/dispatch-count.ts';
 import { cookTriangleMesh, meshBoxCandidates, type CookedMesh } from '../src/queries/mesh-cook.ts';
 import type { HullShape } from '../src/avbd3d/hull.ts';
 import { PHASES, type StepProfile } from '../src/avbd3d/gpu/solver.ts';
@@ -676,4 +677,25 @@ gpuTest('scale: 4,096 boxes and hulls (octahedra, prisms, irregular) poured into
   // after the other, which other processes on a shared GPU inflate: it failed gates under load (mesh 25.7 ms against
   // box 8.4 ms a step) with no code change.
   if (gpu) assert.ok(gpu[0] < 3 * gpu[1] + 0.5, `mesh ${gpu[0]} ms against box ${gpu[1]} ms of GPU time a step`);
+});
+
+gpuTest('the dispatch counter counts a step with a static mesh (its geometry argument buffer can be read back)', async (device) => {
+  // STE-3729, 2026-12-04: the geometry args buffer had no COPY_SRC, and the counter's readback of it was a validation error
+  const world = await World.create({ device, maxBodies: 8 });
+  try {
+    world.addStaticMesh(gridMesh(4, 4, 0.5, () => 0, true));
+    world.addBox({ size: [0.5, 0.5, 0.5], position: [0, 0.3, 0] });
+    world.step();
+    const counter = dispatchCounter(device);
+    try {
+      counter.arm();
+      world.step();
+      const d = await counter.collect();
+      assert.ok(d.indirect > 0 && d.records.some((r) => r.indirect && r.workgroups > 0));
+    } finally {
+      counter.restore();
+    }
+  } finally {
+    world.destroy();
+  }
 });

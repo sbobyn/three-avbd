@@ -15,7 +15,7 @@
 
 import { makeArgsWGSL, ARGS_WORDS, BIG, C_CLASHES, C_CONTACTS, C_PREV_CONTACTS, C_NUM_COLORS, C_OVERFLOW, C_PAIRS, COLOR_WG, COUNTER_WORDS, IA_COLOR, MAX_COLORS, NO_COLOR, T_NONE, WORKGROUP_SIZE } from '../../core/gpu-layout.ts';
 import { checkWorldAnchorPolicy, checkWorldAnchorCoordinates, worldAnchorFloor, type WorldAnchorPolicy, type WorldAnchorMaterial } from './world-anchor-policy.ts';
-import { C_PREV_MANIFOLDS, HULL_VERTEX_CONTACTS, WORLD_ANCHOR_INERTIAL_HARD } from './layout.ts';
+import { C_PREV_MANIFOLDS, HULL_VERTEX_CONTACTS, SOLID_HEIGHTFIELDS, WORLD_ANCHOR_INERTIAL_HARD } from './layout.ts';
 import type { BodyField } from './layout.ts';
 import { type GpuCounters, PHASES, type StepProfile } from '../../core/gpu-layout.ts';
 import { makeTopologyWGSL, PARTICLE_BUCKET_WGSL } from '../../core/wgsl-topology.ts';
@@ -52,6 +52,7 @@ import { pullSolveWGSL } from './wgsl-joint-pull.ts';
 import { aeroTopologyWGSL } from './wgsl-aero.ts';
 import { bendSolveWGSL, bendTopologyWGSL } from './wgsl-bending.ts';
 import { bodyFrameInertiaWGSL } from './wgsl-body-inertia.ts';
+import { exactSpinWGSL } from './wgsl-exact-spin.ts';
 import { type PositionPrecision, positionPrecisionWGSL } from './wgsl-position-precision.ts';
 import { checkStability, type SolveStability, stabilityWGSL } from './wgsl-stability.ts';
 import { checkParticleMarginFraction } from './wgsl-particle-margin.ts';
@@ -728,6 +729,14 @@ export interface GpuSolverOptions {
    */
   bodyFrameInertia?: boolean;
   /**
+   * Opt-in, default false (STE-3698, ./wgsl-exact-spin.ts, docs/API.md "Exact spin"): each body's angular
+   * velocity is read back as the exact inverse of the step's rotation update, 2·vec(Δq) / (Δq.w h), so a
+   * free spin keeps its rate instead of decaying as ω / √(1 + (ωh)²/4) per step (as upstream avbd-demo3d
+   * does), as the reference's Solver.exactSpin. Absent or false, the solve modules are exactly the
+   * default's. Not with a custom solve module.
+   */
+  exactSpin?: boolean;
+  /**
    * 2026-12-04, ./wgsl-position-precision.ts, docs/API.md "Position precision": each dynamic body's position
    * kept as the f32 `pos` plus a part below its ulp, so primal updates smaller than half an ulp (which plain f32
    * rounds away away from the origin, stalling stiff systems short of rest) are kept. 'compensated' carries that
@@ -758,6 +767,14 @@ export interface GpuSolverOptions {
    * geometry module is exactly the one of before. True is refused with a custom contacts module.
    */
   hullVertexContacts?: boolean;
+  /**
+   * Default layout.ts SOLID_HEIGHTFIELDS, on since 2026-12-04 (STE-3730, ./wgsl-solid-heightfields.ts, docs/API.md
+   * "Heightfields"): a heightfield triangle lets a box, hull or capsule (a body or a compound's part) go only once all
+   * of it can be behind the triangle's plane (its extent), instead of once its centre is past its smallest half extent
+   * (capped at 10 cm), so a part landing past that in one step is pushed back up instead of let go for good. Meshes
+   * and spheres keep the rule of before. False: every geometry module is exactly the one of before.
+   */
+  solidHeightfields?: boolean;
   /**
    * Opt-in, absent by default (STE-3723, ./wgsl-particle-margin.ts, docs/API.md "Particle contact margin"): a contact
    * between a particle and a non-particle body takes min(params.contactMargin, fraction × the particle's radius) as
@@ -1104,8 +1121,12 @@ export class GpuSolver3D {
   private readonly jointTuning: Readonly<JointTuning> | null;
   /** GpuSolverOptions.bodyFrameInertia. */
   readonly bodyFrameInertia: boolean;
+  /** GpuSolverOptions.exactSpin. */
+  readonly exactSpin: boolean;
   /** GpuSolverOptions.hullVertexContacts. */
   readonly hullVertexContacts: boolean;
+  /** GpuSolverOptions.solidHeightfields. */
+  readonly solidHeightfields: boolean;
   /** GpuSolverOptions.particleMarginFraction (undefined: off). */
   readonly particleMarginFraction: number | undefined;
   /** GpuSolverOptions.particleCcd. */
@@ -1411,6 +1432,9 @@ export class GpuSolver3D {
     if (options.bodyFrameInertia !== undefined && typeof options.bodyFrameInertia !== 'boolean') throw new Error('GpuSolver3D: bodyFrameInertia must be boolean');
     if (options.bodyFrameInertia && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: bodyFrameInertia needs the built-in solve shaders');
     this.bodyFrameInertia = options.bodyFrameInertia ?? false;
+    if (options.exactSpin !== undefined && typeof options.exactSpin !== 'boolean') throw new Error('GpuSolver3D: exactSpin must be boolean');
+    if (options.exactSpin && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: exactSpin needs the built-in solve shaders');
+    this.exactSpin = options.exactSpin ?? false;
     if (options.positionPrecision !== undefined && options.positionPrecision !== 'compensated' && options.positionPrecision !== 'displacement' && options.positionPrecision !== 'f32') throw new Error("GpuSolver3D: positionPrecision must be 'compensated', 'displacement' or 'f32'");
     if ((options.positionPrecision === 'compensated' || options.positionPrecision === 'displacement') && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: positionPrecision needs the built-in solve shaders');
     this.precisionOption = options.positionPrecision;
@@ -1421,6 +1445,8 @@ export class GpuSolver3D {
     if (options.hullVertexContacts && options.shaders?.contacts !== undefined) throw new Error('GpuSolver3D: hullVertexContacts needs the built-in contact shaders');
     // layout.ts HULL_VERTEX_CONTACTS' default applies to the built-in contacts modules; a custom one refuses only an explicit option
     this.hullVertexContacts = options.hullVertexContacts ?? (options.shaders?.contacts === undefined && HULL_VERTEX_CONTACTS);
+    if (options.solidHeightfields !== undefined && typeof options.solidHeightfields !== 'boolean') throw new Error('GpuSolver3D: solidHeightfields must be boolean');
+    this.solidHeightfields = options.solidHeightfields ?? SOLID_HEIGHTFIELDS;
     this.particleMarginFraction = checkParticleMarginFraction(options.particleMarginFraction, 'GpuSolver3D');
     if (this.particleMarginFraction !== undefined && options.shaders?.contacts !== undefined) throw new Error('GpuSolver3D: particleMarginFraction needs the built-in contact shaders');
     if (options.particleCcd !== undefined && typeof options.particleCcd !== 'boolean') throw new Error('GpuSolver3D: particleCcd must be boolean');
@@ -1672,6 +1698,7 @@ export class GpuSolver3D {
       contacts: shaders.contacts,
       particles,
       ...(this.hullVertexContacts ? { hullVertexContacts: true } : {}),
+      ...(this.solidHeightfields ? { solidHeightfields: true } : {}),
       ...(this.particleMarginFraction !== undefined ? { particleMarginFraction: this.particleMarginFraction } : {}),
       ...(this.particleCcd ? { particleCcd: true } : {}),
       argsCode: makeArgsWGSL(PRELUDE_3D, { ...ARGS_ITEMS_3D, colorThreads: ARGS_ITEMS_3D.colorThreads + (particles ? PARTICLE_BUCKET_WGSL : ''), colors: `
@@ -1696,7 +1723,7 @@ ${particleArgs}    ` }),
     const pulled = this.pull ? pullSolveWGSL(builtIn) : builtIn;
     const servoed = this.servo ? servoSolveWGSL(pulled) : pulled;
     const limited = this.strainLimit ? limitSolveWGSL(servoed) : servoed;
-    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? stabilityWGSL(positionPrecisionWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), this.precision), this.stability), custom: !!shaders.solve, particles, distance: this.distance, hinge: this.hinge, ...(this.swingTwist ? { swingTwist: true } : {}), sensorProof: this.sensorProof, ...(this.directPrimal ? { directPrimal: true, ...(this.directDual ? { directDual: true } : {}) } : {}), ...(this.jointTuning ? { joints: this.jointTuning } : {}), ...(this.bodyFrameInertia ? { bodyFrameInertia: true } : {}), ...(this.precision ? { positionPrecision: this.precision } : {}), ...(this.stability ? { stability: this.stability } : {}), ...(this.strainLimit ? { strainLimit: true } : {}), ...(this.bending ? { bending: true } : {}), ...(this.aero ? { aero: true } : {}), ...(this.damping ? { damping: true } : {}) });
+    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), this.precision), this.stability), this.exactSpin), custom: !!shaders.solve, particles, distance: this.distance, hinge: this.hinge, ...(this.swingTwist ? { swingTwist: true } : {}), sensorProof: this.sensorProof, ...(this.directPrimal ? { directPrimal: true, ...(this.directDual ? { directDual: true } : {}) } : {}), ...(this.jointTuning ? { joints: this.jointTuning } : {}), ...(this.bodyFrameInertia ? { bodyFrameInertia: true } : {}), ...(this.exactSpin ? { exactSpin: true } : {}), ...(this.precision ? { positionPrecision: this.precision } : {}), ...(this.stability ? { stability: this.stability } : {}), ...(this.strainLimit ? { strainLimit: true } : {}), ...(this.bending ? { bending: true } : {}), ...(this.aero ? { aero: true } : {}), ...(this.damping ? { damping: true } : {}) });
   }
 
   private allocateJoints(capacity: number): void {
@@ -2850,7 +2877,7 @@ ${particleArgs}    ` }),
     const pulled = this.pull ? pullSolveWGSL(built) : built;
     const code = this.servo && hinge ? servoSolveWGSL(pulled) : pulled;
     const limited = strainLimit ? limitSolveWGSL(code) : code;
-    return stabilityWGSL(positionPrecisionWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), precision), this.stability);
+    return exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), precision), this.stability), this.exactSpin);
   }
 
   /** The precision variant for GpuSolverOptions.positionPrecision with or without bending elements. */

@@ -333,6 +333,13 @@ export const ENTRIES: Entry[] = [
     limits: 'Starts at 2,000 compounds. A pair of compounds collides its 4 deepest pairs of parts; 1 to 5 % of touching pairs have more. Up to 2,000 the parts left over stay within 1.5 cm; at 10,000, jacks interlocked with each other sink up to about 4 cm. Thin parts landing fast can pass through the ground, so the furniture is chunky and the pour two layers deep; a few in 10,000 still end with a leg through it. Not yet checked in a browser.',
   },
   {
+    id: 'kinematic-meshes', title: 'Kinematic meshes', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
+    description: 'A walled tray shuttled by moveTo and a rimmed dish spun by set({ angularVelocity }), each one static mesh moved as a fixed body, carrying 250 to 10,000 boxes.',
+    href: './kinematic-meshes.html', source: 'examples/kinematic-meshes.ts', thumb: 'kinematic-meshes.svg', thumbKind: 'illustration',
+    thumbAlt: 'A grey walled tray and a brown round dish with a raised rim, each holding columns of blue and red boxes, arrows showing the tray sliding and the dish turning',
+    limits: 'Starts at 2,000 boxes. Continuous collision treats a moving mesh as still, so a pan moving faster than about a box a step would pass through boxes; these move under 0.08 m a step. On a flat turntable 54 of 10,000 slid off the edge; the dish\'s rim keeps them. Not yet checked in a browser.',
+  },
+  {
     id: 'flag-field', title: 'Flag field', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
     description: 'Flags on poles in gusty wind, 1 to 1,024 of them: one cloth with aerodynamic triangles pushed by World.wind, a 2% strain limit, drawn straight from the solver.',
     href: './flag-field.html', source: 'examples/flag-field.ts', thumb: 'flag-field.svg', thumbKind: 'illustration',
