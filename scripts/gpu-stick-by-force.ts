@@ -197,6 +197,19 @@
 //      2000 the top 5 bodies hold over half the total KE at the median sample, and the total without them is under
 //      the default's.
 //   4. (Code reading, no run.)
+//
+// Results (2026-12-05, M4 Max; docs/FINDINGS.md "`stickByForce` on the GPU", the kinetic-energy addition): lost 0 in
+//   all eight Worlds. Checks held: the default reproduces #360 (397.4, 1,024.8, 949.8 mm; 24 over 1 J; +508.6 J);
+//   stepStartArms alone reproduces #360's control (13, 10, 8, 2; +9.21 J; all (b)); the option reproduces `pour` (721,
+//   131, 8; 2,683.2 mm; 4.12 J and 976 J).
+//   1. Table 62 and chair 1086 hold 971 of the 976 J at step 670; they spin up together over steps 640-700 (1.7-2.2
+//      rad/s a step), groups +162.9 J (step 666) and +124.5 J (step 667); 62 is the 2,683 mm mover. Class (d). Held:
+//      one event, it or its neighbour the mover, (d), |ω| over 10. MISSED: one compound at least 80% (54%; the pair
+//      99.5%); mostly as spin (rotation 40% and 50%).
+//   2. Held: with stepStartArms too, all five (b), largest +3.49 J; over 1 J 16 at seed 2000 (default 24; seeds 2001
+//      18 / 3, 2002 14 / 8); the option's largest every-step sample above the default's in 3 of 12 windows.
+//   3. Held: per-body median |v| 0.12-0.13 mm/s with the option against 0.69-0.72 by default, and the 95th percentile
+//      lower, in all 12 windows; top 5 share 97% in 600-1,200 at seed 2000; the total without them lower in all 12.
 
 import { buildCompounds, COUNTS, DROP, groundHeight, groundHeights, JITTER, KINDS, MIX, PILE, PITCH, pileLayout, TERRAIN, worldOptions } from '../examples/compounds-scene.ts';
 import { B_POS, B_ROT, BODY_FLOATS, CONTACT_WORDS, K_LAM, K_PEN, K_RA, K_RB, M_GEO, MANIFOLD_WORDS, STICK_BIT } from '../src/avbd3d/gpu/layout.ts';

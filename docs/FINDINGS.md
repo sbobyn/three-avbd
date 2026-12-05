@@ -195,6 +195,112 @@ World, ordered without, with, then without again (the A/A). **M4 Max only.**
   little, stay soft (10¹–10² against 10³ on the others), so the tangential load goes elsewhere. Nothing beyond these
   readouts was measured.
 
+**Added 2026-12-05, the pour's kinetic energy (the lead's second request after the ruling).**
+- The script is `scripts/gpu-stick-by-force.ts`, parts `energy` and `seeds`. Its predictions are in the header,
+  committed before the run (12443b8).
+- The pour is the same 2,000, read every 10 steps to step 600 and every step after, as #360's probe. Eight Worlds:
+  - seed 2000 (the page's), four Worlds: default; `stickByForce`; `stickByForce` with `stepStartArms`; and
+    `stepStartArms` alone;
+  - seeds 2001 and 2002, default and `stickByForce`.
+- M4 Max, `apple · metal-3`. Lost: 0 in all eight. Held steps 7–8 of 3,000.
+- **Checks, all held.**
+  - The default reproduces #360: largest moves 397.4, 1,024.8 and 949.8 mm; 24 compounds over 1 J; largest gain
+    +508.6 J.
+  - `stepStartArms` alone reproduces #360's control: > 100 mm 13, 10, 8, 2; largest gain +9.21 J; all (b).
+  - The option reproduces `pour`: 721, 131 and 8 over 600–1,200; largest move 2,683.2 mm; KE median 4.12 J and
+    largest 976 J. So this change of read cadence left both trajectories alone.
+
+**1. The 976 J sample and the 2,683 mm move are one event: table 62 and chair 1086, class (d).**
+- At step 670 the two hold 971 of the 976 J: chair 1086 has 531.5 J (5.08 m/s, 15.7 rad/s), table 62 has 439.4 J
+  (3.49 m/s, 15.0 rad/s). They are within 0.6 m of each other, at about (23.4, −23.4).
+- **The event.** Over steps 640–700 the two spin up together on the pile.
+  - Their spin rises by 1.7–2.2 rad/s a step, never 10 in one step.
+  - The table rises as it does (centre 0.49 → 0.76 m above the ground over steps 664–670).
+  - The table's KE goes 14 → 310 J (steps 640–680); it is under 0.1 J again by step 760.
+  - Table 62's 2,683 mm is this event.
+- **The energy.** Over one step, the chair's group (2 compounds) gains **+162.9 J** (step 666). The table's group (3)
+  gains **+124.5 J** (step 667). That is 32% and 19% of their groups' KE before the step.
+- By #360's rule this is (d), energy gain without a spin jump, the class of #360's table 374 and chair 1398. Table 62
+  and chair 1086 are also the bodies of #360's `ccd: true` events.
+- The same two of #360's default event, 374 and 1398, gain energy with the option too, later:
+  - chair 1398's group +175.9 J at step 1,620;
+  - table 374's group +205.7 J at step 2,839, giving the 410 J sample at step 2,840.
+- Against the predictions:
+  - Held: one event; it (table 62) is the 2,683 mm mover; class (d); |ω| over 10 rad/s.
+  - **Missed:** "one compound holds at least 80%": one holds 54%, the pair 99.5%. "Mostly as spin": rotation holds
+    40% of the chair's energy and 50% of the table's.
+
+**2. Not the option's: with `stepStartArms` no event gains energy, and over three seeds the option has fewer and
+smaller events.**
+
+| Seed 2000 | Compounds over 1 J in one step | Largest gain | Five largest | Largest sample per window, every step (J) |
+|---|---|---|---|---|
+| Default | 24 | +508.6 J | four (d), one (b) | 64.7, 1,760, 454, 25.3 |
+| `stickByForce` | 16 | +126.7 J | four (d), one (b) | 976, 210, 21.6, 410 |
+| `stickByForce`, `stepStartArms` | 3 | +3.49 J | **all (b)** | 6.5, 1.8, 4.2, 18.7 |
+| `stepStartArms` | 16 | +9.21 J | all (b) | 17.3, 48.0, 91.6, 18.6 |
+
+| Seed | Over 1 J: default / option | Largest sample per window, every step, default / option (J) | KE median per window, default / option (J) |
+|---|---|---|---|
+| 2000 | 24 / 16 | 64.7 / 976, 1,760 / 210, 454 / 21.6, 25.3 / 410 | 0.494 / 4.12, 0.420 / 0.603, 0.606 / 0.468, 0.131 / 0.351 |
+| 2001 | 18 / 3 | 25.8 / 30.1, 36.3 / 4.78, 52.1 / 2.53, 9.55 / 3.04 | 0.463 / 0.614, 0.228 / 0.287, 0.181 / 0.091, 0.179 / 0.071 |
+| 2002 | 14 / 8 | 21.5 / 15.8, 18.7 / 3.78, 11.2 / 10.0, 8.43 / 7.76 | 0.305 / 0.266, 0.202 / 0.153, 0.190 / 0.116, 0.234 / 0.075 |
+
+- **Largest sample.** The option's is above the default's in 3 of the 12 windows: at seed 2000 in 600–1,200 and
+  2,400–3,000, and at seed 2001 in 600–1,200.
+- **KE median.** The option's is higher in 5 of 12 windows: three at seed 2000, two at 2001, none at 2002.
+- **Seeds 2001 and 2002.** No compound gains more than 9 J in one step with either rule. The five largest gains:
+  - by default, three (d) and two (b) at 2001 (groups +0.5 to +2.1 J), and all (b) at 2002;
+  - with the option, all (b) at 2001, and four (b) and one (d) at 2002 (its group +8.7 J).
+- With both options at seed 2000, the KE median per window is 0.184, 0.111, 0.106 and 0.054 J. That is under the
+  default's and under `stepStartArms` alone (0.510, 0.334, 0.216, 0.140) in every window.
+- **Predictions, all held:**
+  - with both options, all five (b) and the largest gain under 20 J;
+  - the option's count over 1 J within 12–48 at seed 2000 (16);
+  - its largest sample above the default's in 3–9 of 12 windows (3).
+- None of the other reading's tests was met: no (a) or (d) with `stepStartArms`; above the default in 3 of 12
+  windows, not 10 or more; the count over 1 J lower, not double, at all three seeds.
+- **So the 976 J event is the trajectory's draw of #360's energy-gaining events, not the option's.** Those are the
+  events `stepStartArms` removes. The option changes which bodies meet them and when: table 62 and chair 1086 met
+  them at 640–700 here, as they did under `ccd`.
+
+**3. The median: a few fast bodies, and the rest are slower with the option.**
+- **Each body's speed is lower.** With the option, the median body speed is **0.12–0.13 mm/s** in every window at
+  every seed. By default it is 0.69–0.72 mm/s, about 5.5× faster.
+- **The fast tail is lower too.** The 95th percentile is 1.4–2.2 mm/s against 2.2–3.0 mm/s, lower in all 12 windows.
+- **A handful of bodies set the total.** At the median sample, the 5 bodies with the most KE hold:
+  - with the option, 87–97% of the total at seed 2000, 65–81% at 2001 and 60–72% at 2002;
+  - by default, 55–90%, 57–65% and 58–66%.
+- **The rest hold less.** The total without those 5 is lower with the option in all 12 windows, for example 0.145 J
+  against 0.154 J in 600–1,200 at seed 2000.
+- **Plainly:** the higher median of the per-step total comes from a handful of moving bodies. The other compounds
+  move about five times slower with the option than without it. Which five hold the 4.12 J median in 600–1,200 at
+  seed 2000 was not listed.
+- The predictions held: median and 95th lower in every window at every seed; the top 5 over half in 600–1,200 at seed
+  2000 (97%); the remainder under the default's.
+
+**4. Carrying a contact over a heightfield triangle change (from the code; nothing built or run).**
+- **Where the match is made.** A compound child's contact with a heightfield is warm-started in `emitStaged`
+  (`src/avbd3d/gpu/wgsl-geometry.ts`), in two steps:
+  - It looks in the child's previous manifold with this heightfield: the same pair and child, and the normal closest
+    to the new one, if within 5° (`previousChildManifold`, `GEOMETRY_MERGE_COS`). There it takes the exact key: child
+    (bits 22–25), hashed triangle (5–21) and feature (0–4).
+  - On a miss, `matchNearest` (on by default) takes that manifold's nearest point within `NEAREST_FRACTION` (0.05)
+    of the compound's smallest side. A match carries the penalty, λ and stick bit, and with the bit the anchors.
+- **So a key change can already carry over,** if the normal is within 5° and the point is that near.
+- **1166's heaviest point is not a body feature.**
+  - Its features 28 and 29 are `POLY_SHAPE_FACE` plus clip index (12, 13). The table's face is the reference, and the
+    point is a clipped corner of the terrain triangle under it, keyed by the triangle and its place in the clip.
+  - So when the support passes to the next row's triangle, both the triangle and the feature change by construction.
+    Only triangle-face points (features 1–15) key a shape vertex.
+  - In the trace this point's penalty restarted (14 at step 1,153, against 130 the step before), so neither match
+    found it. Which condition failed, the 5° normal or the distance, was not measured.
+- **Input for a later issue:**
+  - key the shape-face points by the shape's own feature (face and clip edge) rather than by the triangle; or
+  - widen the nearest match for them.
+  - Either must respect the 2026-12-04 note in `polyTriKey`: a key that moves to another point keeps the first
+    point's anchors.
+
 ## 2026-12-05 — Stick by force and carried round slip in the reference: two opt-ins, `stickByForce` (A) and `carryRoundSlip` (D); the capsule holds with D, the 20° slide-back is gone with A; the lead's ruling on #368's bounds 2 and 4 (STE-3767)
 
 Source: `main` at `54a0fce` plus this branch. `src/avbd3d/ref/` gains two options, both off by default. No GPU

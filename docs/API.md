@@ -2789,6 +2789,10 @@ Max only ([FINDINGS](FINDINGS.md) 2026-12-05 "`stickByForce` on the GPU"). No co
     - Cost on the M4 Max: 0.986–1.014 of the default in three runs. Each run is outside 1%, in both directions.
     - Traced: 1166 rocks, and its heaviest point's key changes every cycle. 224's tangential load goes to its stiff
       point, which slides at the cone. Neither is on a slope steeper than atan μ.
+  - Added 2026-12-05, the pour's energy (FINDINGS):
+    - The 976 J sample is one of #360's energy-gaining spin events. With `stepStartArms` as well, none gains energy.
+    - Over three seeds the option has fewer compounds gaining over 1 J in a step (16, 3, 8 against 24, 18, 14).
+    - Each compound moves slower with the option: median body speed 0.12–0.13 mm/s against 0.69–0.72 mm/s.
 
 ### Island sleeping (opt-in) — 2026-12-03, STE-3332
 
