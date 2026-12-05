@@ -114,6 +114,114 @@ started with per-body storage (pairs 8, manifolds 6, contacts 24), a scene chang
 
 No rule is proposed for merge here. These are comparisons on 330 steps of each scene, not bounds.
 
+## 2026-12-05 — The pour's surface drift is steady downhill creep, and the pile never reaches rest by step 6,000; the smallest scene is one chair on a heightfield tilted 6–12°; jack 628's jump with `ccd` on came from a deep jam between two contact sets with opposite normals, not from CCD (STE-3765, measurement only, no solver change)
+
+Source: `main` at `4202dbc`; `src/` and `tests/` unchanged.
+
+The record is `scripts/pour-drift-probe.ts`, parts `drift`, `jack` and `small`. Each part's candidates and predictions
+are in its header, committed before its first run. `small` was added after `drift`'s run.
+
+Headless Dawn on the M4 Max (`apple · metal-3`): poses, velocities, contact records and energies, no timings. **No M1
+or GTX 1080 figures.** Every figure below is a measurement, not a bound.
+
+**1. The drift is (c), downhill creep, and it never stops.** The scene is the pour of 2,000, default `World`, steps
+600–6,000. Each window is 600 steps, and the movers are compounds that move more than 10 mm in it.
+
+| Window | > 1 mm | > 10 mm | Movers' median |
+|---|---|---|---|
+| 600–1,200 | 1,823 | 584 | 13.6 mm |
+| 1,800–2,400 | 1,872 | 516 | 12.6 mm |
+| 3,600–4,200 | 1,864 | 479 | 12.4 mm |
+| 5,400–6,000 | 1,860 | 465 | 12.5 mm |
+
+The other windows fall within these ranges.
+
+What the movers' motion looks like, in every window:
+- **Tangential.** It lies in the contact plane: the median d·n/|d| is −0.00, with n the movers' |λ_n|-weighted contact
+  normal at the window's start. |d·n| > 0.7|d| in at most 2% of movers.
+- **Downhill.** The median d·t/|d| is 0.97–0.98, with t gravity's part along that plane, and d·t > 0.7|d| in 88–94%.
+  The median d_y/|d| is −0.20 to −0.21, so the path runs about 12° down.
+- **Steady.** The second half of a window against the first: median 1.00 (0.97 in the first window). One window
+  against the one before, for the same bodies: 0.99–1.00.
+- **Not slips.** Over steps 2,401–3,000 the median path is 13.8 mm against a median displacement of 12.6 mm. The top
+  5% of steps carry a median 11% of the path, and over half of it for only 1% of the movers.
+- **Inside the friction cone.** 0% of the movers' contacts are at the cone with the stick bit set, against 1% of the
+  others'.
+- **Who.** 84–86% are on the surface, against 88–89% of the population; 12–14% are inside the pile, against 9%.
+  Chairs and L-blocks are each 31–35% of the movers, tables 26–33% and jacks 2–4%. The population is 33/33/17/17%.
+
+So about 1,860 of the 2,000 compounds move more than 1 mm in every 600-step window up to step 6,000. About 470 of them
+move more than 10 mm, the same bodies at the same rate, about 1.2 mm/s downhill. **The pile does not reach rest.**
+
+**Results against the predictions written before the run (2026-12-05):**
+- (c), my guess, held on all its predictions.
+- Missed:
+  - (a), the margin: |d·n| > 0.7|d| in 0–2%, no decay.
+  - (b), friction releases: slips in 1%, and the movers are at the cone less often than the rest.
+  - (d), compaction: d_y < −0.7|d| in 0–2%, no decay.
+
+**The smallest scene (`small`).** Single bodies, far apart, each placed 1 mm above a surface tilted θ: a fixed box
+plane, or a flat heightfield tilted by its heights. μ 0.6 throughout, density 500. The table gives the downhill move
+in the windows 600–1,200 / 1,200–1,800 / 1,800–2,400.
+
+| Body | Box plane, 6°, 12°, 17° | Heightfield 6° | Heightfield 12° | Heightfield 17° |
+|---|---|---|---|---|
+| Plain 0.3 m box | under 0.07 mm, decaying | under 0.02 mm | under 0.05 mm | under 0.07 mm |
+| One-box compound | under 0.07 mm, decaying | under 0.02 mm | under 0.05 mm | under 0.07 mm |
+| Table | under 0.05 mm, decaying | under 0.02 mm | under 0.03 mm | up to 0.07 mm, decaying |
+| L-block | under 0.05 mm, decaying | under 0.02 mm | under 0.04 mm | 0.32 mm, then 0.02 |
+| Chair | under 0.15 mm, decaying | **4.62, 4.57, 4.56 mm** | **6.98, 6.75, 6.69 mm** | 0.14, 0.08, 0.03 mm |
+| Jack | up to 0.41 mm, 0.02–0.03 mm by the last window | **1.44, 1.79, 1.94 mm** | **1.99, 2.33, 2.46 mm** | slides 875 mm, then **2.24, 2.61 mm** |
+
+**So the creep reproduces with a single chair on a heightfield tilted 6° or 12°:** 4.6–7.0 mm per 600 steps, steady
+(last window against first 0.96–0.99). The jack creeps 1.4–2.6 mm a window. Their parts are capsules and spheres;
+the bodies made only of boxes do not creep. Nothing creeps on the box plane.
+
+**Results against the predictions written before `small`'s run (2026-12-05):**
+- Held: the plain box on the box plane does not creep, and nothing creeps on the box plane.
+- Missed:
+  - My guess, "every body creeps on the heightfield at 12°, 5–20 mm": only the chair (6.7–7.0 mm) and the jack
+    (2.0–2.5 mm) creep.
+  - "More at 17° than at 6°": the chair stops creeping at 17° (0.14 mm, decaying), and the jack slides 875 mm before
+    creeping again.
+  - The alternative, compound-specific: compounds of boxes do not creep, and nothing creeps on the box plane.
+
+**Unexplained:**
+- Why capsule and sphere parts creep on a heightfield and not on a box plane.
+- Why the chair holds at 17°.
+- How the box-only tables and L-blocks creep in the pour (about two thirds of the movers) when alone they do not.
+  They may be carried on creeping neighbours; not measured.
+
+No fix was designed.
+
+**2. Jack 628 with `ccd` on.** The trace is per step, contacts read from the step's buffers. It reproduces #360: the
+jack goes from 0.00 J to 81.98 J at step 2,095.
+
+**Steps 2,090–2,094: a jam.** The jack sits jammed into table 1652.
+- Two of their manifolds have opposite normals (±(0.547, −0.801, 0.243)), each 67.5 mm deep (C0 −0.0675).
+- Each pushes λ_n ≈ −37,000 N, in opposite directions, so the two cancel. That is about 1,000 times the 3.6 kg jack's
+  weight.
+- Its terrain contact carries 139 N with its stick bit set.
+- Nothing moves: the jack's kinetic energy is 0.00 J and the table's 0.00 J.
+
+**Step 2,095: the jam breaks.**
+- One of the two manifolds' normals turns to (0.613, 0.580, 0.536), the other's stays (−0.547, 0.801, −0.243), and
+  every λ on the jack reads 0 after the step.
+- The jack leaves at 6.73 m/s and rises 0.1 m. The jack and table gain **+85.2 J**; the table takes only 0.09 J of it.
+- Step 2,096 gives back −74.0 J as the deep contacts return (λ_n up to −1,008 N, C0 −0.013 to −0.062).
+- The CCD impact bit is set on none of the jack's contacts at any of these steps.
+
+**Results against the candidates written before the run (2026-12-05):**
+- Not a speculative point (my guess, missed): no impact bit.
+- Not the turn check: every partner is the terrain or a compound. With `ccdTurnCompounds: true` the trace is the same
+  at every step, and so are the run's gains over 50 J (table 62 +185.8 J at 1,037, chair 1086 +93.4 J at 1,042, jack
+  628 +82.0 J at 2,095).
+- Not a struck jack: energy rose.
+- It is **something else**: a deep interpenetration held by two contact sets of one pair whose normals oppose and
+  cancel at about 37 kN each. When one normal turns, the balance breaks and the stored push throws the jack.
+  `ccd`'s only part is that it changes the pour's path, so this jam forms in its run.
+- How the jack came to sit 67.5 mm inside the table was not traced.
+
 ## 2026-12-05 — CCD turn check for compounds (`ccdTurnCompounds`, opt-in): the 10,000 pours' deep events with `ccd` fall from 23 and 14 to 2 and 1, and 2208 ends 1 mm above the ground; the cost bound (≤ 2% a step) is missed twice on the one pour seed (2.6-4.8%: the pushed World's colouring, not the check's code) and met over six seeds (median 0.998) under a protocol the lead set afterwards; the push ignores dynamic neighbours and drives 2208 0.198 m into #5808 (STE-3746)
 
 Source: branch `ste-3746-compound-turn` from `main` at `c74f42a`: `makeCcdTurnWGSL(hulls, compounds)` in
