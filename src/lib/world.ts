@@ -165,6 +165,13 @@ export interface WorldOptions {
    * ragdoll's weight does not give on impact; 0.25 held every box-ragdoll hinge on the stairs within 7° of
    * its limit (66° without), but capsule ragdolls settle slower (FINDINGS 2026-12-04 "A hinge limit gives
    * under its ragdoll's weight").
+   * `alignHinges` (2026-12-04, STE-3745): a hinge's two off-axis rows are 0 only when its axes are aligned,
+   * not also when they point opposite ways, so a hinge flipped at a hard landing is turned back (about 1% of
+   * its error a step) instead of held flipped, where its angle and its limit mean nothing. Within 90° of
+   * aligned the rows are the default's. 0 hinges flipped and 0 guard breaks on the ragdoll stairs, 24 runs
+   * with and without exactSpin (docs/FINDINGS.md 2026-12-04 "Aligned hinges"). The stairs settle bound (2%
+   * moving) is missed about as often with the option as without (12 and 8 of 24 with exactSpin, 14 and 14
+   * by default; the mean share moving is the same in all four).
    * `initialPenalty` (N/m, 0 to 1e10; STE-3664, 2026-12-04): fixed and ball joints (not hinges, springs or
    * swing-twist limits) are placed with their pull rows at this penalty instead of the demo's 1 N/m, so a
    * load hanging on a joint made at rest is caught at once instead of falling for a few steps while the
@@ -173,7 +180,7 @@ export interface WorldOptions {
    * on slack joints and the building came down at 10 iterations; 3e4 holds it at 10 to 20 iterations
    * (docs/FINDINGS.md 2026-12-04, STE-3664). Break forces tuned for the default start may need re-scaling.
    */
-  joints?: { alpha?: number; loadPenalty?: number; limitFloor?: number; initialPenalty?: number };
+  joints?: { alpha?: number; loadPenalty?: number; limitFloor?: number; alignHinges?: boolean; initialPenalty?: number };
   /**
    * Opt-in, default false (STE-3696; absent or false: the World compiles exactly what it did). The
    * solver then applies each body's principal moments about the body's own axes (R diag(I) Rᵀ at
@@ -192,6 +199,15 @@ export interface WorldOptions {
    * rate after 10 s at 2 rad/s and 60 Hz, 0.44 at 10 rad/s). Measured on an M4 Max only; docs/API.md "Exact spin".
    */
   exactSpin?: boolean;
+  /**
+   * Opt-in, default false (STE-3748; absent or false: the World compiles exactly what it did). Colour compaction then
+   * tests each body against its neighbours with a priority re-hashed every step, so a resting scene drops to about as
+   * few colours as colouring it afresh would find, a little at a time and with no extra pass. Without it a resting
+   * scene keeps the colours it had while it moved (a 34k jointed drop at rest: 30 colours against 10, its steps 0.73 of
+   * the time with the option, GPU shared). The colour adaptation then keeps at least 8 Jones-Plassmann rounds. The same
+   * every run. Measured on an M4 Max only; docs/API.md "Colour compaction".
+   */
+  rotatingCompaction?: boolean;
   /**
    * Opt-in, default false, with `bodyFrameInertia` only (STE-3696 follow-on; absent or false: the World compiles
    * exactly what it did). The gyroscopic term then predicts each turned body's spin by the implicit midpoint rule
@@ -1756,6 +1772,7 @@ export class World {
       ...(jointTuning ? { joints: jointTuning } : {}),
       ...(options.bodyFrameInertia ? { bodyFrameInertia: true } : {}),
       ...(options.exactSpin ? { exactSpin: true } : {}),
+      ...(options.rotatingCompaction ? { rotatingCompaction: true } : {}),
       ...(options.gyroscopicMidpoint ? { gyroscopicMidpoint: true } : {}),
       ...(options.positionPrecision ? { positionPrecision: options.positionPrecision } : {}),
       ...(options.stability ? { stability: options.stability } : {}),
@@ -1892,6 +1909,7 @@ export class World {
     if (options.contactOverflowGuard === 'rewind' && growth === 'fixed') throw new Error("World.create: contactOverflowGuard 'rewind' needs adaptive storage (fixed storage counts an overflowing step and never holds it)");
     if (options.bodyFrameInertia !== undefined && typeof options.bodyFrameInertia !== 'boolean') throw new TypeError(`World.create: bodyFrameInertia must be true or false, not ${String(options.bodyFrameInertia)}`);
     if (options.exactSpin !== undefined && typeof options.exactSpin !== 'boolean') throw new TypeError(`World.create: exactSpin must be true or false, not ${String(options.exactSpin)}`);
+    if (options.rotatingCompaction !== undefined && typeof options.rotatingCompaction !== 'boolean') throw new TypeError(`World.create: rotatingCompaction must be true or false, not ${String(options.rotatingCompaction)}`);
     if (options.gyroscopicMidpoint !== undefined && typeof options.gyroscopicMidpoint !== 'boolean') throw new TypeError(`World.create: gyroscopicMidpoint must be true or false, not ${String(options.gyroscopicMidpoint)}`);
     if (options.gyroscopicMidpoint && !options.bodyFrameInertia) throw new Error('World.create: gyroscopicMidpoint needs bodyFrameInertia (the gyroscopic term is part of it)');
     if (options.hullVertexContacts !== undefined && typeof options.hullVertexContacts !== 'boolean') throw new TypeError(`World.create: hullVertexContacts must be true or false, not ${String(options.hullVertexContacts)}`);

@@ -17,7 +17,8 @@
       iterations, or at 60 Hz with 20 and <code>particleCcd: 'particles'</code>, which finds sheets closing fast
       within the step. Pick how many sheets and the rate; Drop again starts over. Self-collision turns off and on
       mid-fall through <code>world.setSelfCollision</code>: off, the sheets fall through each other. Turned back on
-      once they have, every step overflows contact storage and is held, and the layers part slowly or stay stuck.</p>
+      once they have, the first few frames are held while contact storage grows, then the layers part over a second
+      or more.</p>
       <div class="row" id="presets" role="group" aria-label="Sheet count"></div>
       <div class="row" id="rates" role="group" aria-label="Rate"></div>
       <div class="row"><button type="button" id="drop" disabled>Drop again</button> <button type="button" id="self" disabled aria-pressed="true">Self-collision: on</button></div>

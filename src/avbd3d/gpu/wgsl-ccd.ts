@@ -34,9 +34,21 @@
 // no pad). Every such manifold is staged speculative (header bit 0), and emitStaged pins no static-friction
 // anchors for them.
 //
-// Not covered: two dynamic bodies, hull against hull, and rotation (the sweep is the centre's).
+// The turn check (STE-3746, makeCcdTurnWGSL, its own pass after the solve): a pad holds the turn at the body's
+// last angular velocity (ccdTurn), but a turn the step itself makes (the stopping step of a tilted box, a box spun up
+// in a pile) is not foreseen, and its corners can end the step through a thin wall. After the solve, a box or hull
+// whose turn this step moved its farthest point faster than the CCD speed has its corners (a hull's vertices) tested
+// against each fixed body it has contacts with; corners that crossed that contact's plane this step are pushed back
+// out. (The centre's move is the sweep's, which the pads already cover.)
+//
+// Turning movers (STE-3746 step 1): against a fixed body (ccdMoverTo: every pad site; the swept cell walk, ccdMover,
+// follows the sweep only), a body sweeps when its speed and its farthest point's turn, |v| + |ω|·r, pass the
+// threshold, as its pad holds both: a thin part turned into a surface at less than the speed is padded too.
+//
+// Not covered: two dynamic bodies, hull against hull, and the turn of spheres, capsules, sails and compounds (the
+// sweep is the centre's; the turn check is for boxes and hulls).
 
-import { C_STAGED, SHAPE_CAPSULE, SHAPE_GEOMETRY, SHAPE_PARTICLE } from './layout.ts';
+import { BODY_LIFECYCLE_WGSL, C_STAGED, PRELUDE_3D, SHAPE_BOX, SHAPE_CAPSULE, SHAPE_GEOMETRY, SHAPE_PARTICLE } from './layout.ts';
 
 /** More grid cells than the 27 a swept body probes along each axis it moves on, at the most. */
 export const CCD_MAX_REACH = 2;
@@ -105,12 +117,16 @@ fn ccdTurnTo(i: u32, j: u32) -> f32 {
   return ccdTurn(i) + length(bodies[j].angVel.xyz) * bodies[i].moment.w * params.dt;
 }
 
-/** Whether body i sweeps against fixed body j: as ccdMover, at its speed relative to j's surface (and j's spin across it). */
+/**
+ * Whether body i sweeps against fixed body j: as ccdMover, at its speed relative to j's surface, and its farthest
+ * point's turn (its own spin and j's across it, at its bounding radius; its own since STE-3746: a thin part turned into
+ * the surface at less than the speed).
+ */
 fn ccdMoverTo(i: u32, j: u32) -> bool {
   let v = bodies[i].vel.xyz - ccdSurface(i, j);
   let shape = bodies[i].angVel.w;
   let t = params.fineGrid.w;
-  let spin = length(bodies[j].angVel.xyz) * bodies[i].moment.w;
+  let spin = (length(bodies[i].angVel.xyz) + length(bodies[j].angVel.xyz)) * bodies[i].moment.w;
   return t > 0.0 && bodies[i].size.w > 0.0 && (shape == ${SHAPE_CAPSULE}.0 || shape > -0.5 || shape < ${SHAPE_GEOMETRY + 0.5}) && (dot(v, v) > t * t || (spin > 0.0 && length(v) + spin > t));
 }
 `;
@@ -727,3 +743,97 @@ export function ccdEmitStagedWGSL(code: string): string {
   );
   return s;
 }
+
+/**
+ * The turn check (STE-3746): one thread per body slot, after the solve (its velocities written), when CCD is on.
+ *
+ * A dynamic box or hull whose turn this step moved its farthest point more than the CCD speed (Params.fineGrid.w) times
+ * dt (the turn, 2·acos|w| of rot·initialRot⁻¹, times its bounding radius; the centre's move is the sweep's, which the
+ * pads cover) walks its adjacency (this step's, sorted, so the order is fixed). For each pair with a fixed body (not a particle), the plane is the pair's normal (out of the fixed body)
+ * through the fixed body's outermost contact point. A corner crossed it this step when it started no deeper than the
+ * contact margin (the overlap a resting contact keeps) and ends deeper than twice it; the body is pushed out along the
+ * normal until the deepest such corner is at the margin again, and its velocity into the plane is removed. Its spin is
+ * not changed, and no λ is: the push is a position correction outside the solve.
+ *
+ * Bindings: params, bodies (read-write), this step's contacts and manifolds, the adjacency, counters, and with `hulls`
+ * the hull buffer (six storage buffers at the most).
+ */
+export const makeCcdTurnWGSL = (hulls: boolean): string => /* wgsl */ `
+${PRELUDE_3D}
+${BODY_LIFECYCLE_WGSL}
+const SHAPE_BOX = ${SHAPE_BOX}.0;
+const SHAPE_PARTICLE = ${SHAPE_PARTICLE}.0;
+
+@group(0) @binding(0) var<uniform> params: Params;
+@group(0) @binding(1) var<storage, read_write> bodies: array<Body>;
+@group(0) @binding(2) var<storage, read> contacts: array<Contact>;
+@group(0) @binding(3) var<storage, read> manifolds: array<Manifold>;
+@group(0) @binding(4) var<storage, read> adj: array<u32>;
+@group(0) @binding(5) var<storage, read> counters: array<u32>;
+${hulls ? '@group(0) @binding(6) var<storage, read> hulls: array<vec4u>;\n' : ''}
+/** Body i's corner count: 8 for a box${hulls ? ', its vertex count for a hull' : ' (a hull collides as its box)'}. */
+fn ccdCornerCount(i: u32) -> u32 {
+${hulls ? '  if (bodies[i].angVel.w >= SHAPE_HULL) { return hulls[u32(bodies[i].angVel.w - SHAPE_HULL + 0.5)].y; }\n' : ''}  return 8u;
+}
+
+/** Body i's corner v in its own frame. */
+fn ccdCorner(i: u32, v: u32) -> vec3f {
+${hulls ? `  if (bodies[i].angVel.w >= SHAPE_HULL) {
+    let h = hulls[u32(bodies[i].angVel.w - SHAPE_HULL + 0.5)];
+    return bitcast<vec4f>(hulls[h.x + v]).xyz;
+  }
+` : ''}  let e = bodies[i].size.xyz * 0.5;
+  return vec3f(select(-e.x, e.x, (v & 1u) != 0u), select(-e.y, e.y, (v & 2u) != 0u), select(-e.z, e.z, (v & 4u) != 0u));
+}
+
+@compute @workgroup_size(64)
+fn ccdTurnCheck(@builtin(global_invocation_id) gid: vec3u) {
+  let i = gid.x;
+  if (i >= params.bodyCount || params.fineGrid.w <= 0.0 || !bodyEnabled(i)) { return; }
+  let b = bodies[i];
+  if (b.size.w <= 0.0 || !(b.angVel.w == SHAPE_BOX || b.angVel.w >= SHAPE_HULL)) { return; }
+  // How far its farthest point turned this step (the turn at the bounding radius; the centre's move is the sweep's)
+  let dq = qmul(b.rot, qconj(b.initialRot));
+  let turn = 2.0 * acos(min(abs(dq.w), 1.0));
+  if (turn * b.moment.w <= params.fineGrid.w * params.dt) { return; }
+  let margin = params.contactMargin;
+  let corners = ccdCornerCount(i);
+  let manifoldCount = min(counters[C_MANIFOLDS], params.manifoldCapacity);
+  var pos = b.pos.xyz;
+  var vel = b.vel.xyz;
+  var pushed = false;
+  for (var e = adj[i]; e < adj[i + 1u]; e++) {
+    let id = adj[params.adjListOffset + e];
+    if (id < params.jointCount || id - params.jointCount >= manifoldCount) { continue; }
+    let mf = manifolds[id - params.jointCount];
+    let count = pairCount(mf);
+    let isA = mf.ids.x == i;
+    let j = select(mf.ids.x, mf.ids.y, isA);
+    if (count == 0u || bodies[j].size.w > 0.0 || bodies[j].angVel.w == SHAPE_PARTICLE) { continue; }
+    // The plane: the pair's normal out of the fixed body, through its outermost contact point
+    let n = select(-mf.geo.xyz, mf.geo.xyz, isA);
+    var plane = -3.0e38;
+    for (var c = mf.ids.z; c < mf.ids.z + count; c++) {
+      let r = select(contacts[c].rA, contacts[c].rB, isA);
+      plane = max(plane, dot(n, bodies[j].pos.xyz + qrotate(bodies[j].rot, r)));
+    }
+    // The deepest corner that crossed it this step
+    var depth = 0.0;
+    for (var v = 0u; v < corners; v++) {
+      let p = ccdCorner(i, v);
+      let before = dot(n, b.initialPos.xyz + qrotate(b.initialRot, p)) - plane;
+      let after = dot(n, pos + qrotate(b.rot, p)) - plane;
+      if (before >= -margin && after < -2.0 * margin) { depth = max(depth, -after - margin); }
+    }
+    if (depth > 0.0) {
+      pos += n * depth;
+      vel -= n * min(dot(vel, n), 0.0);
+      pushed = true;
+    }
+  }
+  if (pushed) {
+    bodies[i].pos = vec4f(pos, b.pos.w);
+    bodies[i].vel = vec4f(vel, b.vel.w);
+  }
+}
+`;

@@ -102,11 +102,14 @@ test('the heightfield columns modules, pinned', () => {
   const PINS: [Parameters<typeof makeGeometryContactsWGSL>, boolean, string][] = [
       [[true, true], false, '248386500289fd6655d38d4636fe153c534b1cc9dbc09370837c27b610c065e9'],
       [[false, true, true, false], false, '5c787dd61321712aa1900147aee86865cb5b686504f8523834b092679cd9ecef'],
-      [[false, true, true, false], true, '5169b131bb83853cf8fd8a0c687b88c7a35cd76b628f1fae9ab444c50a2c06ad'],
+      // Retaken 2026-12-04 when main's CCD text changed (STE-3746 step 1, ccdMoverTo counts the body's own turn); was
+      // '5169b131bb83853cf8fd8a0c687b88c7a35cd76b628f1fae9ab444c50a2c06ad'
+      [[false, true, true, false], true, '339d1ddf105e9d20b79adf500a3d161410e38a96a3bc715bbb58f9f518876cfd'],
       [[true, true, true, true], false, '369ba709d32466f255619f0fc55d5f36d6629f63c641fec1619ba13b5ee071e4'],
       [[false, true, false, false, true, true, false], false, '11d0bcb5dd5f992ec98bb3f8082d61080f7e2afd1a3263eae8e95348247ed6f9'],
       [[true, true, true, true, true, true, true], false, 'b6366dee6b30994b9a4b3afb44f981eabea0dace4713d44b447c547979590a46'],
-      [[true, true, true, true, true, true, true], true, 'ce61f9587abfd152d053189adb601e7f59d4287a8a5740188ef2d7528f58e964'],
+      // Retaken 2026-12-04 with the one above; was 'ce61f9587abfd152d053189adb601e7f59d4287a8a5740188ef2d7528f58e964'
+      [[true, true, true, true, true, true, true], true, '8ff3c4a3c1960857ccf082f1ef2e28245c4352535d22e26ea358995ca4cbfc00'],
   ];
   for (const [choices, ccd, pin] of PINS) {
     const base = makeGeometryContactsWGSL(...choices);

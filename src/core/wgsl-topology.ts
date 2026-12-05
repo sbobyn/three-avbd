@@ -62,8 +62,13 @@ fn particleBucket(c: u32) -> vec2u {
  * keepColours (3D solvers with sleep, STE-3738): a body that is not dynamic (asleep, or disabled) keeps its colour, so
  * a woken body is checked against its awake neighbours and recoloured only on a clash, not coloured afresh; a kept
  * colour at or above the cap (shrunk since) counts as none. Off, the output is unchanged.
+ * rotatingCompaction (3D solvers, opt-in, STE-3748; needs Params.step): compaction's test of whether a body beats all
+ * its neighbours uses a priority re-hashed with the step number, so every body passes it now and then and drops to its
+ * lowest free colour. With the fixed priority the same few bodies pass it while the contacts stay put, and a resting
+ * scene keeps the colours it had while it moved. The Jones-Plassmann order and the pending test keep the fixed
+ * priority. Off, the output is unchanged.
  */
-export const makeTopologyWGSL = (prelude: string, accessors: string, colorStats = '', clashingColors?: number, particleHistogram = false, uncolouredApart = false, keepColours = false): string => /* wgsl */ `
+export const makeTopologyWGSL = (prelude: string, accessors: string, colorStats = '', clashingColors?: number, particleHistogram = false, uncolouredApart = false, keepColours = false, rotatingCompaction = false): string => /* wgsl */ `
 ${prelude}
 ${accessors}
 ${particleHistogram ? PARTICLE_HISTOGRAM_WGSL : ''}
@@ -182,7 +187,15 @@ fn beats(i: u32, j: u32) -> bool {
   let pj = priority(j);
   return pi > pj || (pi == pj && i > j);
 }
-
+${rotatingCompaction ? `
+// Compaction's priority (rotatingCompaction): re-hashed each step, so the bodies that beat all their neighbours change
+fn compactionBeats(i: u32, j: u32) -> bool {
+  let seed = hash32(params.step * 0x9e3779b9u);
+  let pi = hash32(i ^ seed);
+  let pj = hash32(j ^ seed);
+  return pi > pj || (pi == pj && i > j);
+}
+` : ''}
 fn neighbour(b: u32, e: u32) -> i32 {
   let ends = endpoints(atomicLoad(&adj[params.adjListOffset + e]));
   let other = select(ends.x, ends.y, ends.x == i32(b));
@@ -228,7 +241,7 @@ ${keepColours ? `  if (col >= params.colorCap) { col = NO_COLOR; }
     var isMax = true;
     for (var e = atomicLoad(&adj[b]); e < atomicLoad(&adj[b + 1u]) && isMax; e++) {
       let j = neighbour(b, e);
-      if (j >= 0 && !beats(b, u32(j))) { isMax = false; }
+      if (j >= 0 && !${rotatingCompaction ? 'compactionBeats' : 'beats'}(b, u32(j))) { isMax = false; }
     }
     if (isMax) { col = min(col, smallestFree(b, 0u, false)); }
   }

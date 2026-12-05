@@ -120,6 +120,15 @@ export class Solver implements SolverParams {
    */
   gyroscopicMidpoint = false;
   /**
+   * Aligned hinges (STE-3745, 2026-12-04), not in the demo: false (the default) gives a hinge's two off-axis rows as
+   * L·(nA·u, nA·v), u and v across B's axis nB, which are 0 when the axes are opposite as well as aligned, so a hinge
+   * bent past 90° off its axis is held flipped. true: while nA·nB < 0 the rows are dir·L·√(1 − nA·nB) (dir the unit
+   * direction of (nA·u, nA·v)), with Jacobians dir·∇(L·√(1 − nA·nB)), which push the axes back together (about u when
+   * exactly flipped). Within 90° the rows are the default's. The GPU solver takes it as
+   * GpuSolverOptions.joints.alignHinges. See docs/API.md "Joint tuning".
+   */
+  alignHinges = false;
+  /**
    * Exact spin (STE-3698, 2026-12-04), not in the demo: false (the default) reads each body's angular
    * velocity back as the demo does, 2·vec(q·q⁻⁻¹)/h, which is not the inverse of the step's
    * q + ωh = normalize(q + ½(ωh, 0)·q): a free spin reads back ω / √(1 + (ωh)²/4) and decays (×0.9258 of

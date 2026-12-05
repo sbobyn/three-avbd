@@ -73,6 +73,7 @@ import { OverflowGuard3D, type OverflowGuardMode } from './overflow-guard.ts';
 import { itemName, TargetStage3D, type SkinInfluence, type TargetItem, type TargetOffset } from './targets.ts';
 import { STANDARD_SENSOR_BIT } from './sensor-preparation.ts';
 import { IslandStage3D, ISLAND_NONE } from './islands.ts';
+import { CcdTurnStage3D } from './ccd-turn.ts';
 import { checkSleepParams, H_AWAKE, H_DROPPED, H_FELL, H_MOVERS, H_PARK_C, H_PARK_M, H_PARK_OVERFLOW, H_RESTORE_OVERFLOW, H_RESTORED, H_RETRIES, H_SKIPPED, H_SLEEPING, H_STORE, H_WOKE, HEADER_WORDS, R_ALLOW, R_COLD, R_FORBID, R_KEEP_MASS, R_PROBE, R_RESET, R_WAKE, S_SLEEPING, SleepStage3D, sleepArrays, type GpuSleep3D, type SleepDirect, type GpuSleepParams } from './sleeping.ts';
 export type { GpuSleep3D, GpuSleepParams } from './sleeping.ts';
 import type { SleepParams } from '../ref/sleep.ts';
@@ -717,7 +718,9 @@ export interface GpuSolverOptions {
    * Opt-in joint tuning (STE-3697, ./wgsl-joint-tuning.ts): `alpha`, the stabilization of joint and
    * hinge rows apart from the step's α (contacts, springs and distance elements keep that);
    * `loadPenalty`, a warm-start penalty floor of s·|λ|/(|g| dt²) on hard joint and hinge rows;
-   * `limitFloor` (2026-12-04, STE-3702), a warm-start floor of s·m/dt² on hinge limit rows, m the lighter end's mass. Absent
+   * `limitFloor` (2026-12-04, STE-3702), a warm-start floor of s·m/dt² on hinge limit rows, m the lighter end's mass;
+   * `alignHinges` (2026-12-04, STE-3745), hinge off-axis rows that are 0 only with the axes aligned, so a
+   * flipped hinge is turned back (the reference's Solver.alignHinges). Absent
    * (or changing nothing), the solve modules are exactly the default's. Not with a custom solve
    * module. Measured on an M4 Max only (docs/FINDINGS.md, 2026-12-03, STE-3697).
    */
@@ -747,6 +750,16 @@ export interface GpuSolverOptions {
    * default's. Not with a custom solve module.
    */
   exactSpin?: boolean;
+  /**
+   * Opt-in, default false (STE-3748, docs/API.md "Colour compaction"): colour compaction's test of whether a body
+   * beats all its neighbours uses a priority re-hashed with the step number (makeTopologyWGSL rotatingCompaction), so
+   * every body passes it now and then and drops to its lowest free colour. With the fixed priority a resting scene
+   * keeps the colours it had while it moved (a jointed pile 30 where colouring afresh finds 10). Depends only on the
+   * step number, so a run is the same every time. With it the colour adaptation keeps at least 8 Jones-Plassmann rounds
+   * (the default shrinks to 4), which kept its clashes no more frequent than the default's. Absent or false, the
+   * topology module and the adaptation are exactly the default's. No effect with fixed colours, which skip compaction.
+   */
+  rotatingCompaction?: boolean;
   /**
    * Opt-in, default false, with `bodyFrameInertia` only (STE-3696 follow-on, ./wgsl-gyroscopic-midpoint.ts, docs/API.md
    * "Gyroscopic midpoint"): the gyroscopic term predicts the angular velocity by the implicit midpoint rule (three
@@ -1148,6 +1161,8 @@ export class GpuSolver3D {
   readonly bodyFrameInertia: boolean;
   /** GpuSolverOptions.exactSpin. */
   readonly exactSpin: boolean;
+  /** GpuSolverOptions.rotatingCompaction. */
+  readonly rotatingCompaction: boolean;
   /** GpuSolverOptions.gyroscopicMidpoint. */
   readonly gyroscopicMidpoint: boolean;
   /** GpuSolverOptions.hullVertexContacts. */
@@ -1412,6 +1427,8 @@ export class GpuSolver3D {
   private solve!: SolveStage3D;
   /** The island passes (./islands.ts), only with GpuSolverOptions.islands. */
   private islands: IslandStage3D | null = null;
+  /** CCD's turn check after the solve (./ccd-turn.ts, STE-3746), made with CCD's variants. */
+  private ccdTurn: CcdTurnStage3D | null = null;
   /** The step the island labels were last made at, and the block slots they cover. */
   private islandStep = 0;
   private islandSlots = 0;
@@ -1468,6 +1485,8 @@ export class GpuSolver3D {
     if (options.exactSpin !== undefined && typeof options.exactSpin !== 'boolean') throw new Error('GpuSolver3D: exactSpin must be boolean');
     if (options.exactSpin && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: exactSpin needs the built-in solve shaders');
     this.exactSpin = options.exactSpin ?? false;
+    if (options.rotatingCompaction !== undefined && typeof options.rotatingCompaction !== 'boolean') throw new Error('GpuSolver3D: rotatingCompaction must be boolean');
+    this.rotatingCompaction = options.rotatingCompaction ?? false;
     if (options.gyroscopicMidpoint !== undefined && typeof options.gyroscopicMidpoint !== 'boolean') throw new Error('GpuSolver3D: gyroscopicMidpoint must be boolean');
     if (options.gyroscopicMidpoint && !this.bodyFrameInertia) throw new Error('GpuSolver3D: gyroscopicMidpoint needs bodyFrameInertia (the gyroscopic term is part of it)');
     if (options.gyroscopicMidpoint && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: gyroscopicMidpoint needs the built-in solve shaders');
@@ -1750,7 +1769,7 @@ export class GpuSolver3D {
       }
 ${particleArgs}    ` }),
     });
-    this.topologyBase = makeTopologyWGSL(PRELUDE_3D, TOPOLOGY_ACCESSORS_3D, `atomicStore(&counters[${C_TAIL_BODIES}u], atomicLoad(&color[params.colorHistOffset + MAX_COLORS * ${histRow}]) - atomicLoad(&color[params.colorHistOffset + ${SPARSE_COLOR_START}u * ${histRow}]));`, C_CLASHING_COLORS, particles, this.uncolouredApart, this.uncolouredApart);
+    this.topologyBase = makeTopologyWGSL(PRELUDE_3D, TOPOLOGY_ACCESSORS_3D, `atomicStore(&counters[${C_TAIL_BODIES}u], atomicLoad(&color[params.colorHistOffset + MAX_COLORS * ${histRow}]) - atomicLoad(&color[params.colorHistOffset + ${SPARSE_COLOR_START}u * ${histRow}]));`, C_CLASHING_COLORS, particles, this.uncolouredApart, this.uncolouredApart, this.rotatingCompaction);
     this.topology = new TopologyStage(d, this.storage, {
       label: 'topology 3d',
       code: this.topologyCode(this.bending, this.aero),
@@ -1797,6 +1816,7 @@ ${particleArgs}    ` }),
     this.targets?.bind();
     this.guard?.bind(this.storage.counterBuffer, this.bodyBuffer, this.storage.jointBuffer, this.guard.rewinds ? { colors: this.storage.colorBuffer, bodySlots: this.bodyCapacity, contacts: [c0, c1], manifolds: [m0, m1] } : undefined);
     this.islands?.bind();
+    this.ccdTurn?.bind();
     this.sleepStage?.bind();
   }
 
@@ -3613,6 +3633,10 @@ ${particleArgs}    ` }),
     // c0 = (gap + margin) / (1 − α) for an open contact (wgsl-ccd.ts)
     if (!(this.params.alpha <= 0.999)) throw new RangeError(`ccdMinSpeed needs alpha at most 0.999 (the gap is stored over 1 - alpha), not ${this.params.alpha}`);
     this.collision.useCcd();
+    if (!this.ccdTurn) {
+      this.ccdTurn = new CcdTurnStage3D(this.device, this.storage, this.hulls);
+      this.ccdTurn.bind();
+    }
     return v;
   }
 
@@ -4375,6 +4399,8 @@ ${particleArgs}    ` }),
     input.dualWorkgroups = this.directDual ? this.dualWorkgroups : null;
     input.rigidPrimal = !(this.skipRigidPrimal && this.particleCapacity > 0 && !this.anyDynamicRigid);
     this.solve.encode(pass, input);
+    // CCD (STE-3746): corners a step's turn took through a fixed body's contact plane, pushed back out
+    if (this.ccdSpeed > 0) this.ccdTurn!.encode(pass, cur, B);
     if (hold) this.guard!.encodeRestore(pass, B, J, cur);
     // Island labels from this step's constraints (opt-in diagnostic): after the solve, in its pass
     if (this.islands) {
@@ -4966,6 +4992,9 @@ ${particleArgs}    ` }),
     // left to do (16 -> 2 rounds saved ~3% with no clashes, docs/FINDINGS.md), so run few and
     // double them as soon as a readback reports clashes
     const used = counters.colors;
+    // With rotatingCompaction, at least 8 rounds: its colouring keeps the colours down to about what colouring afresh
+    // would need, and 4 rounds left clashes from new contacts unresolved in more steps than the default (STE-3748)
+    const minRounds = this.rotatingCompaction ? 8 : 4;
     if (counters.clashes > 0) this.colorRounds = Math.min(32, this.colorRounds * 2);
     if (counters.clashes > 0 || this.colorCap - used < 2) {
       this.colorCap = Math.min(MAX_COLORS, Math.max(used + COLOR_SPARE + 2, this.colorCap + 4));
@@ -4974,13 +5003,13 @@ ${particleArgs}    ` }),
       // While bodies sleep, the colours in use are the awake ones': a wake needs the colours the sleepers had. Shrinking
       // on them left a woken pile coloured under the spare alone, 7 times slower until the next readback (STE-3738)
       this.shrinkVotes = 0;
-    } else if (used + COLOR_SPARE + 2 < this.colorCap || this.colorRounds > 4) {
+    } else if (used + COLOR_SPARE + 2 < this.colorCap || this.colorRounds > minRounds) {
       if (++this.shrinkVotes >= 3) {
         // (Never past MAX_COLORS: the indirect arguments hold that many colours, and a cap
         // past them read beyond the buffer, which invalidated every step after a dense pile's
         // colouring clashed near the limit: the simulation froze)
         this.colorCap = Math.min(MAX_COLORS, used + COLOR_SPARE);
-        this.colorRounds = Math.max(4, this.colorRounds - 4);
+        this.colorRounds = Math.max(minRounds, this.colorRounds - 4);
         this.shrinkVotes = 0;
       }
     } else {
