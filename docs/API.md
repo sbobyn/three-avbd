@@ -350,6 +350,11 @@ flowchart TD
   compiles every solve module (last, after the stability rewrite) through
   [`wgsl-exact-spin.ts`](../src/avbd3d/gpu/wgsl-exact-spin.ts), a rewrite of `updateVelocities`' angular velocity line;
   without it every module is unchanged ([Exact spin](#exact-spin-opt-in--2026-12-04-ste-3698)).
+  Since the STE-3696 follow-on (2026-12-04, source `main` at `e427901` plus the `ste-3696-gyro-damping` branch) an
+  opt-in `gyroscopicMidpoint`, with `bodyFrameInertia` only, compiles every solve module through
+  [`wgsl-gyroscopic-midpoint.ts`](../src/avbd3d/gpu/wgsl-gyroscopic-midpoint.ts) right after the body-frame inertia
+  rewrite, swapping its one `gyroscopicSpin` call; without it every module is unchanged
+  ([Gyroscopic midpoint](#gyroscopic-midpoint-opt-in--2026-12-04-ste-3696-follow-on)).
   Also since STE-3697 (2026-12-03) a ball joint with swing-twist limits is a `T_SWING_TWIST`
   record in the same table, solved by a second variant built the same way
   (`solveWGSLFor(distance, hinge, sensorProof, true)`; the angle helpers the hinge text shares are
@@ -1120,6 +1125,7 @@ device, settings and provenance must accompany performance claims.
 | `src/lib/cloth.ts`, `cloth-topology.ts` | Cloth (D3-1, STE-3653, 2026-12-03): `World.addCloth` and the `Cloth` handle (`cloth.ts`: option checks, painted attributes, masses, constraint groups, pins, `repaint`), and the pure host extraction behind it (`cloth-topology.ts`: weld, degenerate triangles, edges, hinges and bend pairs, area, one-rings for normals); public World API only, no solver, WGSL, buffer or descriptor row. Since D3-4 (2026-12-03) `bending` makes `World.addBending` elements on the hinges (`ClothBending` groups); the bending record, its WGSL variants (`avbd3d/gpu/wgsl-bending.ts`) and the CPU reference (`avbd3d/ref/bending.ts`) are the solver's. Since D3-5 (2026-12-04) `aero` makes `World.addAero` elements on the triangles (`cloth.aero`); the record, `avbd3d/gpu/wgsl-aero.ts` and `avbd3d/ref/aero.ts` are the solver's. Since D3-6 (2026-12-04) `damping` passes Rayleigh damping to its finite distance groups and bending groups; the record word, `avbd3d/gpu/wgsl-damping.ts` and the reference's `damping` fields are the solver's. Since 2026-12-04 (STE-3653) `tethers` makes one strain-limited `addDistanceConstraints` group from the anchors (`cloth.tethers`), its pairs from `cloth-tethers.ts` (a multi-source shortest path over the edges, host side, plain arrays); no solver change |
 | `src/avbd3d/ref/hinge.ts`, the hinge text of `src/avbd3d/gpu/wgsl-solve.ts` | Hinges (STE-3336/3337/3338, 2026-12-03): the reference `Hinge` (opt-in: the oracle's forces are untouched) and the GPU variant it validates; `examples/hinges-scene.ts` (20-link chain, 200 ragdolls on stairs) through `World` |
 | `src/avbd3d/gpu/wgsl-joint-pull.ts` | A fixed joint's pull threshold apart from its fracture word (STE-3338, 2026-12-04): the rewrite of the fixed joint's fracture test that reads `J_PULL` (`rA.w`), compiled at the first joint with `JointSpec.breakPull`; the reference is `Joint.fracturePull`; validated by `tests-gpu/joint-pull.gpu.test.ts`, host side in `tests/joint-pull.test.ts` |
+| `src/avbd3d/gpu/wgsl-gyroscopic-midpoint.ts` | Gyroscopic midpoint (STE-3696 follow-on, 2026-12-04): the opt-in rewrite of `warmStartBodies`' `gyroscopicSpin` call to `gyroscopicMidpoint` (implicit midpoint rule, three Newton steps), applied right after the body-frame inertia rewrite with `gyroscopicMidpoint`; the reference is `gyroscopicMidpoint()` in `src/avbd3d/ref/solver.ts`; validated by `tests/gyroscopic-midpoint.test.ts` and `tests-gpu/gyroscopic-midpoint.gpu.test.ts` |
 | `src/avbd3d/gpu/wgsl-exact-spin.ts` | Exact spin (STE-3698, 2026-12-04): the opt-in rewrite of `updateVelocities`' angular velocity line, the exact inverse of `qadd` (`2 vec(Δq) / (Δq.w h)`, `Δq.w` floored at ½), applied last to every built-in solve module with `exactSpin`; the reference is `exactSpin()` in `src/avbd3d/ref/solver.ts`; validated by `tests/exact-spin.test.ts` and `tests-gpu/exact-spin.gpu.test.ts` |
 | `src/avbd3d/gpu/wgsl-hinge-servo.ts` | Position motors on hinges (STE-3338, 2026-12-04): the rewrite of the hinge variant for `Hinge.motorPosition` (reference, opt-in) and `servoWords`, the motor's four record words; validated by `tests-gpu/hinge-servo.gpu.test.ts`, host side and acceptance in `tests/hinge-servo.test.ts` |
 | `src/avbd3d/ref/swing-twist.ts`, the swing-twist text of `src/avbd3d/gpu/wgsl-solve.ts` | Swing-twist limits on ball joints (STE-3697, 2026-12-03): the reference `SwingTwist` (opt-in: the oracle's forces are untouched) and the GPU variant it validates (`tests-gpu/swing-twist.gpu.test.ts`); `examples/capsule-ragdolls-scene.ts` (200 capsule ragdolls on the hinge scenes' stairs) through `World` |
@@ -1826,7 +1832,8 @@ pinned on `9c8c62b`); the reference's default is the demo's code (its fixtures u
   comparison flag `solver.gyroscopic = false`, CPU only) a torque-free body spins about a fixed
   world axis at constant `ω`: angular momentum is not conserved for a spin off a principal axis and
   the tennis-racket flip never shows. Its cost is implicit Euler's dissipation where the spin leaves
-  a principal axis (measured below).
+  a principal axis (measured below; opt-in `gyroscopicMidpoint` removes it:
+  [Gyroscopic midpoint](#gyroscopic-midpoint-opt-in--2026-12-04-ste-3696-follow-on)).
 - **Equal moments are untouched.** A body with `I.x == I.y == I.z` takes the default lines, then
   skips the rewritten ones: cubes and spheres are bit-identical on and off (the reference's demo
   scenes of cubes, 200 steps; a World of cubes, spheres and a ball joint, 300 steps on the GPU).
@@ -1904,7 +1911,8 @@ inverse, `2 vec(Δq) / (Δq.w h)` with `Δq = q q⁻⁻¹` taken with `Δq.w ≥
   read-back (exact turn `ωh`) would remove it too, but change the inertial target and the warm start as well.
 - **Not touched: body-frame inertia's gyroscopic term.** With `bodyFrameInertia` (STE-3696), a spin off a
   principal axis still loses `|L|` through the implicit gyroscopic step (10 % in 10 s at 3 rad/s, 60 Hz; see
-  FINDINGS). The default stays world-axis inertia.
+  FINDINGS). The default stays world-axis inertia. Opt-in `gyroscopicMidpoint` removes that loss
+  ([Gyroscopic midpoint](#gyroscopic-midpoint-opt-in--2026-12-04-ste-3696-follow-on)).
 
 Measured on the M4 Max only (Dawn, Node; `tests-gpu/exact-spin.gpu.test.ts`, `tests/exact-spin.test.ts`): a free
 1 m cube (the reference and the GPU), `|ω|/ω0` after 10 s at 10 iterations (1, 4, 10 and 20 iterations agree to
@@ -1923,6 +1931,72 @@ up to 1.3e-3). In a World (y up, g 9.81, 60 Hz, 10 iterations) a thrown cube spi
 10 s (3.7949 without, analytic 3.7947); a sphere rolls down 10° at 1.2269 m/s² (ω r / v 1.005; without: 1.2064, analytic
 5/7 g sin θ 1.2168); a six-box stack after 5 s ends where it does without the option, to the bit. Cost: three
 more operations per body per step, not timed. Not measured on the M1, M1 Pro or GTX 1080. Stays opt-in.
+
+### Gyroscopic midpoint (opt-in) — 2026-12-04, STE-3696 follow-on
+
+```ts
+const world = await World.create({ device, maxBodies, bodyFrameInertia: true, exactSpin: true, gyroscopicMidpoint: true });
+// on the solver: new GpuSolver3D(device, ref, { bodyFrameInertia: true, exactSpin: true, gyroscopicMidpoint: true });
+// in the reference: solver.bodyFrameInertia = solver.exactSpin = solver.gyroscopicMidpoint = true
+```
+
+Source: `main` at `e427901` plus the `ste-3696-gyro-damping` branch. With body-frame inertia the inertial target and
+the warm start turn by an angular velocity predicted with the gyroscopic term. By default that is one Newton step of
+implicit Euler on the body-frame Euler equations, `I ω' + h ω' × I ω' = I ω`. Implicit Euler loses energy and `|L|`
+on every spin off a principal axis, at any Newton count: solved to convergence (8 steps) it loses the same to 4 digits.
+With the option the step is the implicit midpoint rule, `I (ω' − ω) + h m × I m = 0` with `m = (ω + ω') / 2`. Three
+Newton steps from `ω` keep `|L|` and the energy, which are both quadratic in `ω` and so conserved by the rule.
+
+- **What changes.** The one call in `warmStartBodies` and the predictor it calls
+  ([`wgsl-gyroscopic-midpoint.ts`](../src/avbd3d/gpu/wgsl-gyroscopic-midpoint.ts), applied right after the body-frame
+  inertia rewrite; reference `gyroscopicMidpoint()` in `ref/solver.ts`, operation for operation). The safeguards are
+  those of the implicit step:
+  - equal moments, a fixed body, a singular Jacobian or a non-finite result give `ω` back;
+  - a result that would grow `|I ω|` is scaled back to it.
+
+  The primal, the velocity update, contacts and joints are untouched. No buffer, binding, layout or dispatch changes.
+  Absent or false, a World or solver logs exactly what it did (`tests/gyroscopic-midpoint.test.ts`). Equal moments
+  are bit-identical on and off.
+- **Refusals.** It needs `bodyFrameInertia`, since the gyroscopic term is part of it; without it, it is refused. It is
+  also refused with a custom solve module.
+- **Newton steps: three.** Three steps converge to 1e-5 up to 2 rad a step (120 rad/s at 60 Hz). Two are enough up to
+  about 1 rad a step but gain energy past it (a plank at 120 rad/s, 60 Hz: ×4.8 in 10 s). One already keeps an
+  axisymmetric body exactly.
+- **With `exactSpin`.** Needed to keep the invariants. A free body's body-frame `ω` is carried from step to step only
+  through the velocity read-back, and the default read-back loses `(ωh)²/8` a step ([Exact
+  spin](#exact-spin-opt-in--2026-12-04-ste-3698)). Without `exactSpin` the midpoint rule still damps a free spin, but
+  less than implicit Euler: 0.85 of `|L|` after 10 s against 0.78 (1 × 2 × 3 box, 3 rad/s, 60 Hz).
+- **Not conserved exactly: the world direction of `L`.** The rotation update is a first-order splitting, so `L`'s
+  world direction drifts slowly as before: 0.1° to 4.2° in 10 s (f64, the cases below and a 1 × 1 × 3 and a 1 × 3 × 3 box), against 0.1° to 4.6° for implicit
+  Euler.
+
+Measured on the M4 Max only (Dawn, Node; `tests/gyroscopic-midpoint.test.ts`,
+`tests-gpu/gyroscopic-midpoint.gpu.test.ts`). Free boxes of density 1 spinning along (1, 2, 3) in the body frame, no
+gravity, with `exactSpin`. The table gives `|L|` and energy after 10 s:
+
+| Case | Midpoint, reference (f64) | Midpoint, GPU (f32) | Implicit Euler (default), GPU |
+|---|---|---|---|
+| 1 × 2 × 3, 3 rad/s, 60 Hz | 1.00000 / 1.00000 | 0.99995 / 0.99992 | 0.89823 / 0.85605 |
+| 1 × 2 × 3, 10 rad/s, 60 Hz | 1.00000 / 1.00000 | 0.99998 / 0.99997 | 0.56468 / 0.49717 |
+| plank 0.2 × 0.5 × 1, 3 rad/s, 60 Hz | 1.00000 / 1.00000 | 1.00003 / 1.00003 | 0.78249 / 0.71241 |
+| plank, 10 rad/s, 60 Hz | 1.00000 / 1.00000 | 0.99999 / 0.99996 | 0.35230 / 0.35147 |
+| 1 × 2 × 3, 3 rad/s, 120 Hz | 1.00000 / 1.00000 | 1.00003 / 1.00005 | 0.94623 / 0.92185 |
+| plank, 10 rad/s, 120 Hz | 1.00000 / 1.00000 | 1.00001 / 0.99998 | 0.39790 / 0.37772 |
+
+**T-handle.** A 0.1 × 0.6 × 0.1 handle with a 0.6 × 0.1 × 0.1 crossbar at its end, spun at 10 rad/s about its
+intermediate axis, with 0.5 rad/s about the next axis, for 20 s. RK4 gives a first flip at 0.650 s and a period of
+2.598 s.
+- **Midpoint:** first flip 0.650 s, period 2.600 s at 60 Hz and 2.595 s at 120 Hz, the same 15 sign changes. As a
+  World compound at 60 Hz: 0.650 s and 2.600 s.
+- **Implicit Euler** keeps the period (2.595 s), but its spin decays from 10 to 3.4 rad/s by the last cycle.
+- **With 0.05 rad/s about the next axis**, 5.7e-6 from the separatrix: the f64 reference matches RK4 to 0.07 %, but on
+  the GPU f32 drift (3e-5) decides the period: −2.3 % at 60 Hz, +11 % at 120 Hz.
+
+Seeded single steps against the reference, with `exactSpin` on and off: ≤ 4.9e-6; the implicit-Euler module from the
+same seeds is up to 7.9e-3 away. Cost: two more Newton steps once per body per step, in `warmStartBodies`. Measured
+interleaved while another session's process shared the GPU: Brick ring 110k (110,440 boxes with unequal moments)
+8.753 → 8.662 ms a step (GPU 8.585 → 8.520), no measurable difference; Jointed drop 6k within run-to-run noise (±4 %).
+Not measured on the M1, M1 Pro or GTX 1080. Stays opt-in.
 
 ### Position precision — 2026-12-04, STE-3701
 
@@ -3220,6 +3294,20 @@ Opt-in, absent by default (C1 of [CLOTH_DESIGN](CLOTH_DESIGN.md) §4.3; departur
 - **Excluded pairs:** two particles joined by an edge or a cross spring (`bend`), while that element
   holds; the two vertices opposite each interior edge (`topology.bendPairs`), while that edge holds. A
   disabled cloth (`setEnabled(false)`) collides with itself. `repaint` keeps the exclusions.
+- **Per set, public since STE-3737 (2026-12-04):** `addCloth` makes its cloth with these calls, which any
+  particle set can use (`addCloth({ selfCollision })` steps bit for bit as before: the same state hash on
+  `main` at `fabd74a` and after, for `bend` 0 and 20).
+  - `world.setSelfCollision(set, on)`: the set's particles collide with each other and with every other
+    self-colliding set's, from the next step (off again with `false`). The refusals above apply.
+  - `world.excludeWhileHeld(set, d, list)`: `list` a `Uint32Array` of `(k, a, b)` triples; particles `a`
+    and `b` of `set` (different) do not collide while record `k` of distance constraints `d` holds, from
+    the step that places `d`. Gone when `d` (or the set) is removed. The list is copied. Throws for a set
+    or constraint that is not live in this World, or a triple outside them.
+  - `world.isSelfColliding(set)`.
+  - **Limits:** every self-colliding set collides with every other one (no choosing which sets meet
+    which), and every pair kept apart is tied to a distance constraint (none held apart on its own).
+  - Scene spec version 4 holds both (`particleSets[i].selfCollision`, `excludeWhileHeld`): "Self-collision
+    in scene spec version 4" below, and SCENE_SPEC.
 - **Limits:** vertex–vertex only (no vertex–triangle or edge–edge, D8): a vertex passes between another
   layer's spheres where they leave a gap (`thickness` ≥ 0.36 × spacing closes it at rest; 'auto' is
   0.5). Detected once a step, so a pair closing by more than about `thickness + 2 × margin` in one step
@@ -4344,7 +4432,8 @@ const { particleCcdReachCapped, particleCcdCapped } = await world.solver.readCou
 - **Counts.** The counter block is 18 words with the option (two more than `COUNTER_WORDS`). `readCounters()`
   returns `particleCcdReachCapped` (probes whose sweep was cut short) and `particleCcdCapped` (padded pairs dropped
   past the cap), cumulative since creation, not carried by snapshots.
-- **Values.** `WorldOptions.particleCcd` (`GpuSolverOptions.particleCcd`): a boolean (`TypeError` otherwise); on only
+- **Values.** `WorldOptions.particleCcd` (`GpuSolverOptions.particleCcd`): a boolean or `'particles'` (below;
+  `TypeError` otherwise); on only
   with `maxParticles` (`Error` otherwise) and the built-in contacts module. A step with it throws `RangeError` when
   `params.alpha > 0.999`. It compiles the speculative particle modules, rewritten, at creation;
   `particleContactDistance` then only changes Params. Not settable after creation; not carried by snapshots.
@@ -4353,6 +4442,19 @@ const { particleCcdReachCapped, particleCcdCapped } = await world.solver.readCou
   page's step is 7.7–8.3 ms with it against 8.3–9.2 without. Standing ragdolls at 60 Hz: 3 of 100 through, from 22. The
   tablecloth's fast pull carries more props off (420 of 480, from 372), so that page leaves it off. The cap drops
   pairs often during a pile's landing (counted); no sweep was cut short.
+- **Scope `'particles'` (opt-in, 2026-12-04, STE-3728; branch `ste-3728-pccd-particles` from `main` at `fabd74a`).**
+  `particleCcd: 'particles'` pads only a pair of two particles (cloth against cloth under `selfCollision`); a
+  particle and a rigid body are paired and contacted as with D2-5 alone. It is one line more in `pccdPad`
+  (`particleCcdBroadphaseWGSL(code, 'particles')`, `particleCcdContactsWGSL(code, 'particles')`; type
+  `ParticleCcdScope`); the tube, cap, counts and counter block are those of `true`, whose modules are byte for byte
+  what they were (every variant's text hashes as on `fabd74a`). Compiled only when asked. Measured against off and
+  `true` in [FINDINGS](FINDINGS.md) 2026-12-04 "The particle-pair scope".
+  M4 Max, against off and `true`:
+  - It keeps the 60 Hz pile's and the fold's gains.
+  - With the cloth's `selfCollision` off, the tablecloth pull is identical to off (no props lost).
+  - Standing ragdolls are as off (22 of 100 through; 3 with `true`).
+  - Recorded misses: the tablecloth's strain bound (±2 points of off) is missed with self-collision on, lower than off.
+  - Its cost bound was undecided under load.
 - **Not covered:** particles against meshes and heightfields (`geometryContacts` keeps its D2-5 pad only), rotation
   within the step beyond the turn pad, and sweeps longer than the tube (counted).
 - **Composition.** Broadphase: self-collision, then CCD, then particleCcd. Contacts: CCD, particleCcd, hull vertex
@@ -4645,7 +4747,7 @@ const again = await World.load(spec, { device, dt }); // starts afresh where the
   gravity not along z (the World's default, −y, is refused: a spec's gravity is along z; since STE-3733 a
   version 4 vector instead), SDF
   collisions, body pools, world joints, bending and aero elements, self-colliding sets (since STE-3733's last slice,
-  only self-colliding sets of these); empty slots
+  only self-colliding sets of these; since STE-3737, none of these); empty slots
   before a live body and disabled bodies (a spec numbers bodies from 0 with no gap), static meshes and
   heightfields (since STE-3733's third PR, only those added without an `asset` id), compounds (since its fourth
   PR, none), collision groups, sensors, gravity scales, damping, `allowSleep` false,
@@ -4813,14 +4915,38 @@ HingePositionMotor              -> hinge motor { type: 'position' }  both (refus
   - **Why runs:** `appendBends` and `appendAeros` raise the colour cap to their own call's largest degree + 1 + 3,
     so elements loaded one per call coloured differently from the cloth's one call and the flag diverged on its
     first step (measured on Dawn before the fix); runs load bit for bit.
-  - **Still refused** (`World.DescribeError`): self-colliding sets (no public per-set API), and the rest listed in
-    SCENE_SPEC. The gust phase (the World's step count) restarts at a load.
+  - **Still refused** (`World.DescribeError`): self-colliding sets (no public per-set API; written since STE-3737,
+    see below), and the rest listed in SCENE_SPEC. The gust phase (the World's step count) restarts at a load.
   - **Tests:** `tests/scene-spec-world-elements.test.ts`; `tests-gpu/world-load-elements.gpu.test.ts` (a sensor,
     a legacy and an 'inertial-hard' world joint, and a flag with every element kind in gusty wind: 240 steps bit
     for bit against the World built by hand on Dawn, M4 Max; mid-run, the weights are written and describe → load →
     describe repeats). `tests/world-describe.test.ts`: world joints and strain limits are no longer gaps; a
     self-colliding set is (8). `tests/scene-spec-v2.test.ts`: `bending` and `aero` in a version 2 document now
     need version 4 (they were "not supported yet").
+
+#### Self-collision in scene spec version 4 (STE-3737, 2026-12-04)
+
+Source: `ParticleSetSpec`, `worldFeatures` and `checkSelfCollision` in [`spec.ts`](../src/scene/spec.ts), the loader
+in [`world3d.ts`](../src/scene/world3d.ts), [`describe.ts`](../src/lib/describe.ts), and `World.setSelfCollision`,
+`excludeWhileHeld`, `isSelfColliding` (public now) in [`world.ts`](../src/lib/world.ts); branch
+`ste-3737-self-collision` from `main` at `fabd74a`. No solver call, WGSL, buffer or default result changed.
+
+```text
+World.setSelfCollision(set, true) -> particleSets[i].selfCollision: true
+World.excludeWhileHeld(set, d, list) -> particleSets[i].excludeWhileHeld: [element, a, b][]
+  element: the element describe writes for record k of d; a, b: particle indices in set i
+World.load: after the elements, setSelfCollision, then one excludeWhileHeld per element (record 0 of it)
+```
+
+- **Data flow:** the World keeps each `excludeWhileHeld` list (before, it dropped them once placed), with its set
+  and constraint, and drops it with either; `describeParts` hands the self-colliding sets and the lists to describe.
+  `particleSets` is written whenever a set carries either field. The describe gap for self-colliding sets is gone.
+- **Bit for bit:** each distance element loads as its own one-record constraint, and the no-collide list is sorted
+  at upload, so the loaded pairs are the same list: `tests-gpu/world-load-self-collision.gpu.test.ts` steps a
+  folding sheet and a crosswise one (`bend` 0 and 20, 3×3 and 20×20) 120 steps at 120 Hz bit for bit on Dawn
+  (M4 Max), and without either field the 20×20 `bend` 0 document steps differently.
+- **Tests:** also `tests/self-collision-spec.test.ts`; `tests/world-describe.test.ts`: a self-colliding set is no
+  longer a gap (7).
 
 ### Save and restore (L2 slice 1, 2026-12-04, STE-3347)
 

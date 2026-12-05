@@ -395,11 +395,37 @@ version 4 but the legacy world joint, which version 1 already held.
   element kind, in gusty wind, described and loaded from JSON: 240 steps bit for bit against the World built by hand;
   mid-run, the weights are written and describe → load → describe repeats).
 
+### Self-collision per particle set (2026-12-04, STE-3737)
+
+The World's self-collision calls are public (`setSelfCollision`, `excludeWhileHeld`, `isSelfColliding`; docs/API.md
+"Self-collision"), so a set's self-collision is authored content. Both fields are version 4 (no version bump; older
+documents read and write as they did).
+
+| Field | Holds (World call) |
+|---|---|
+| `particleSets[i].selfCollision` | `true` only (`setSelfCollision(set, true)`): the set's particles collide with each other and with every other self-colliding set's |
+| `particleSets[i].excludeWhileHeld` | `[element, a, b]` triples (`excludeWhileHeld`): particles `a` and `b` (particle indices, both in the set, different) do not collide while distance element `element` holds; a non-empty array, omitted when empty |
+
+- **Describe** writes `particleSets` whenever a set carries either field (otherwise, as before, only when the sets
+  differ from the runs of equal radius and friction). A triple's element is the one describe writes for record `k`
+  of the constraint the pair was tied to; pairs tied to a constraint that no longer holds are left out. A cloth with
+  `bend` 0 writes one triple a hinge; with `bend` > 0 its cross springs keep those pairs apart, and it writes none.
+- **The loader** turns self-collision on and gives the triples after making the elements. Each distance element is
+  its own one-record constraint, so a triple is record 0 of its element. A World made with `sleep` refuses it, named
+  (`particleSets[0].selfCollision is refused by this World: …`).
+- **Validation:** `selfCollision` is `true` or absent; each triple an element index of a `distance` element and two
+  different particles of its set.
+- **Not held (World limits too):** choosing which self-colliding sets meet which, and pairs kept apart without a
+  constraint.
+- **Tests.** `tests/self-collision-spec.test.ts` (validation, refusals, describe → load → describe for `bend` 0 and
+  > 0, pairs dropped with their constraint and set) and `tests-gpu/world-load-self-collision.gpu.test.ts`
+  (`bend` 0 and 20 at 3×3 and 20×20, a fold and a crosswise landing: 120 steps at 120 Hz bit for bit against the
+  World built by hand; without either field the 20×20 `bend` 0 document steps differently).
+
 What describe still refuses, and why none of it is authored content a spec should hold as it stands:
 
 | Gap | Why |
 |---|---|
-| self-colliding particle sets | Self-collision has no public per-set API (`setSelfCollision` and `excludeWhileHeld` are internal, used by `addCloth`), so a loader of public calls could not make it. A follow-up adds the call and its exclusion list |
 | the gust phase | Gusts are timed by the World's step count (`params.step × dt`), which a load restarts at 0: a World described mid-run feels its gusts from their start again. Carrying it is one integer, the step count, which the loader would also need a way to start the counter at; the phase also depends on `dt`, a trial setting |
 | `particleMarginFraction`, `particleIterations`, other `WorldOptions` | Solver settings of the World, as `dt` and `iterations` are (a spec holds no solver settings) |
 | SDF collisions, body pools | Built from fields and reserved capacity, not bodies: the World loader builds neither |

@@ -32,7 +32,7 @@ import type { Body, Joint, Vec3, WorldJoint } from './world.ts';
 import { QuadraticBending } from '../avbd3d/ref/bending.ts';
 import type { HullShape } from '../avbd3d/hull.ts';
 import { compoundFrame, type CompoundGiven } from './compound.ts';
-import { sceneSpecVersion, validateSceneSpec, type BlockRef, type BodySpec3D, type CompoundPartSpec, type ConstraintSpec3D, type ElementSpec, type HullSpec, type ParticleSpec, type SceneSpec3D, type SwingTwistSpec, type TargetSpec, type WindSpec } from '../scene/spec.ts';
+import { sceneSpecVersion, validateSceneSpec, type BlockRef, type BodySpec3D, type CompoundPartSpec, type ConstraintSpec3D, type ElementSpec, type HullSpec, type ParticleSetSpec, type ParticleSpec, type SceneSpec3D, type SwingTwistSpec, type TargetSpec, type WindSpec } from '../scene/spec.ts';
 import { worldUnsupported } from '../scene/world3d.ts';
 
 /** World.describe's options: the spec's header. */
@@ -74,7 +74,10 @@ export interface DescribeParts {
   bends: readonly BendingElements[];
   aeros: readonly AeroElements[];
   wind: { velocity: Vec3; gust: number; pressure: number; up: Vec3 };
-  selfColliding: number;
+  /** Self-colliding sets (setSelfCollision). */
+  selfColliding: readonly ParticleSet[];
+  /** excludeWhileHeld's lists, each with its set and constraint. */
+  exclusions: readonly { set: ParticleSet; d: DistanceConstraints; list: Uint32Array }[];
   attachments: readonly Attachment[];
   targets: readonly Target[];
   forces: readonly Body[];
@@ -228,7 +231,6 @@ export function describeWorld(parts: DescribeParts, options: DescribeOptions): S
   const gravity = gx === 0 && gy === 0 ? gz + 0 : settledGravity(parts.gravity).map((g) => g + 0) as Vec3;
   if (parts.sdf) gap('world', 'SDF collisions (a spec names fields by asset; the World loader does not build them)');
   if (parts.pools) gap('world', 'body pools (reserved slots)');
-  if (parts.selfColliding) gap('world', `${parts.selfColliding} self-colliding particle set${parts.selfColliding === 1 ? '' : 's'} (addCloth selfCollision: self-collision has no public per-set API, so a loader could not make it)`);
 
   // Bodies: slots 0 .. n − 1, every one live and enabled
   const last = parts.slots.reduce((at, b, i) => (b?.alive ? i : at), -1);
@@ -317,7 +319,7 @@ export function describeWorld(parts: DescribeParts, options: DescribeOptions): S
       particles.push({ position: [p[3 * k], p[3 * k + 1], p[3 * k + 2]], velocity: [v[3 * k], v[3 * k + 1], v[3 * k + 2]], mass: set.pinned[k] ? 0 : set.masses[k], radius: set.radius, friction: set.friction });
     }
   }
-  const particleSets = sets.map((s) => ({ first: base.get(s)!, count: s.count }));
+  const particleSets: ParticleSetSpec[] = sets.map((s) => ({ first: base.get(s)!, count: s.count, ...(parts.selfColliding.includes(s) ? { selfCollision: true as const } : {}) }));
   // Without particleSets the loader makes a set of each run sharing a radius and friction: state them only when that differs
   const runs: { first: number; count: number }[] = [];
   particles.forEach((p, i) => {
@@ -410,7 +412,7 @@ export function describeWorld(parts: DescribeParts, options: DescribeOptions): S
   // Elements: distance constraints and attachments in the order made, one per particle pair or particle
   const block = (e: PlacedEnd): BlockRef | null => ('point' in e ? null : 'body' in e ? { body: e.body.index } : { particle: base.get(e.set)! + e.index });
   const anchor = (e: PlacedEnd): Vec3 => ('point' in e ? vec(e.point) : 'body' in e ? vec(e.anchor) : [0, 0, 0]);
-  const elementsMade: { made: number; specs: ElementSpec[] }[] = [];
+  const elementsMade: { made: number; specs: ElementSpec[]; d?: DistanceConstraints }[] = [];
   for (const d of [...parts.distances].sort((a, b) => a.made - b.made)) {
     if (!d.holding) continue;
     const at = `distance constraints (made ${d.made})`;
@@ -425,7 +427,7 @@ export function describeWorld(parts: DescribeParts, options: DescribeOptions): S
         ...(d.strainLimit > 0 ? { strainLimit: d.strainLimit } : {}), ...(d.damping > 0 ? { damping: d.damping } : {}),
       };
     });
-    elementsMade.push({ made: d.made, specs });
+    elementsMade.push({ made: d.made, specs, d });
   }
   for (const a of [...parts.attachments].sort((x, y) => x.made - y.made)) {
     if (!a.holding) continue;
@@ -446,6 +448,19 @@ export function describeWorld(parts: DescribeParts, options: DescribeOptions): S
     elementsMade.push({ made: a.made, specs });
   }
   const elements = elementsMade.sort((a, b) => a.made - b.made).flatMap((e) => e.specs);
+  // Pairs kept apart while a distance element holds (version 4, STE-3737): record k of d is element first(d) + k
+  const firstElement = new Map<DistanceConstraints, number>();
+  elementsMade.reduce((at, e) => {
+    if (e.d) firstElement.set(e.d, at);
+    return at + e.specs.length;
+  }, 0);
+  for (const { set, d, list } of parts.exclusions) {
+    const at = firstElement.get(d), first = base.get(set);
+    if (at === undefined || first === undefined) continue; // A constraint no longer holding keeps nothing apart
+    const s = particleSets[sets.indexOf(set)];
+    const triples = (s.excludeWhileHeld ??= []);
+    for (let i = 0; i < list.length; i += 3) triples.push([at + list[i], first + list[i + 1], first + list[i + 2]]);
+  }
   // Bending elements, in the order placed (version 4): a handle's weights for all its elements, unless the described
   // positions give every one of them to the bit (so a handle loads as one run, one addBending call: World.load)
   for (const b of parts.bends) {
@@ -496,7 +511,8 @@ export function describeWorld(parts: DescribeParts, options: DescribeOptions): S
     version: 1, dimension: '3d', name: options.name ?? 'world', seed: options.seed ?? null, up: 'z', gravity,
     hulls, bodies, constraints: [...constraintsMade.map((c) => c.spec), ...worldJoints],
     ...(particles.length ? { particles } : {}),
-    ...(particles.length && !sameRuns ? { particleSets } : {}),
+    // The sets are stated when they differ from the runs, or when one carries self-collision (version 4)
+    ...(particles.length && (!sameRuns || particleSets.some((s) => s.selfCollision || s.excludeWhileHeld)) ? { particleSets } : {}),
     ...(elements.length ? { elements } : {}),
     ...(targetSpecs.length ? { targets: targetSpecs } : {}),
     ...(groupRuns.size ? { targetGroups: [...groupRuns.values()] } : {}),

@@ -232,6 +232,8 @@ export interface TableclothOptions {
   tethers?: number;
   /** Move every cloth (and its grip) this far along x (m; default 0, centred on its table). */
   shift?: number;
+  /** The cloth collides with itself (addCloth `selfCollision`; default false). scripts/tablecloth.ts `scope` only. */
+  selfCollision?: boolean;
 }
 
 /** Build `count` laid tables in `world` (made with worldOptions(count)). Throws if the World runs out of room. */
@@ -253,6 +255,7 @@ export function buildTablecloth(world: World, count: number, options: Tablecloth
   const { geometry, grips: gripParticles } = clothGeometry(layout, options.shift ?? 0);
   const cloth = world.addCloth(geometry, {
     density: CLOTH.density, stretch: CLOTH.stretch, bending: CLOTH.bending, strainLimit: CLOTH.strainLimit, friction: options.clothFriction ?? CLOTH.friction,
+    ...(options.selfCollision ? { selfCollision: true } : {}),
   });
   if (!cloth) throw new Error(`buildTablecloth: the World has no room for ${count} tablecloths`);
   if (cloth.set.count !== count * CLOTH_PARTICLES) throw new Error('buildTablecloth: tablecloths must not weld');

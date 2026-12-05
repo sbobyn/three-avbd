@@ -53,6 +53,7 @@ import { aeroTopologyWGSL } from './wgsl-aero.ts';
 import { bendSolveWGSL, bendTopologyWGSL } from './wgsl-bending.ts';
 import { bodyFrameInertiaWGSL } from './wgsl-body-inertia.ts';
 import { exactSpinWGSL } from './wgsl-exact-spin.ts';
+import { gyroscopicMidpointWGSL } from './wgsl-gyroscopic-midpoint.ts';
 import { type PositionPrecision, positionPrecisionWGSL } from './wgsl-position-precision.ts';
 import { checkStability, type SolveStability, stabilityWGSL } from './wgsl-stability.ts';
 import { checkParticleMarginFraction } from './wgsl-particle-margin.ts';
@@ -737,6 +738,14 @@ export interface GpuSolverOptions {
    */
   exactSpin?: boolean;
   /**
+   * Opt-in, default false, with `bodyFrameInertia` only (STE-3696 follow-on, ./wgsl-gyroscopic-midpoint.ts, docs/API.md
+   * "Gyroscopic midpoint"): the gyroscopic term predicts the angular velocity by the implicit midpoint rule (three
+   * Newton steps) instead of one Newton step of implicit Euler, so a spin off a principal axis keeps |L| and its
+   * energy instead of losing them, as the reference's Solver.gyroscopicMidpoint. Absent or false, the solve modules
+   * are exactly the default's. Not with a custom solve module.
+   */
+  gyroscopicMidpoint?: boolean;
+  /**
    * 2026-12-04, ./wgsl-position-precision.ts, docs/API.md "Position precision": each dynamic body's position
    * kept as the f32 `pos` plus a part below its ulp, so primal updates smaller than half an ulp (which plain f32
    * rounds away away from the origin, stalling stiff systems short of rest) are kept. 'compensated' carries that
@@ -792,8 +801,9 @@ export interface GpuSolverOptions {
    * pairs a step; readCounters counts what each bound cut (particleCcdReachCapped, particleCcdCapped). Needs a
    * particle region; compiles the speculative particle modules, rewritten, from the start, and the counter buffer
    * holds two more words. Off, every module and buffer is exactly the default's. Not with a custom contacts module.
+   * 'particles' (opt-in): pads only a pair of two particles; a particle and a rigid body are as without.
    */
-  particleCcd?: boolean;
+  particleCcd?: boolean | 'particles';
   /**
    * Opt-in island sleeping (docs/SLEEPING_AND_DISPATCH_DESIGN.md §4, S3; ./sleeping.ts), with the
    * reference's thresholds (../ref/sleep.ts SleepParams: defaultSleep() is the recommended rule).
@@ -1123,14 +1133,16 @@ export class GpuSolver3D {
   readonly bodyFrameInertia: boolean;
   /** GpuSolverOptions.exactSpin. */
   readonly exactSpin: boolean;
+  /** GpuSolverOptions.gyroscopicMidpoint. */
+  readonly gyroscopicMidpoint: boolean;
   /** GpuSolverOptions.hullVertexContacts. */
   readonly hullVertexContacts: boolean;
   /** GpuSolverOptions.solidHeightfields. */
   readonly solidHeightfields: boolean;
   /** GpuSolverOptions.particleMarginFraction (undefined: off). */
   readonly particleMarginFraction: number | undefined;
-  /** GpuSolverOptions.particleCcd. */
-  readonly particleCcd: boolean;
+  /** GpuSolverOptions.particleCcd (false: off). */
+  readonly particleCcd: boolean | 'particles';
   /** GpuSolverOptions.positionPrecision as given (undefined: decided by bending, see there). */
   private readonly precisionOption: PositionPrecision | 'f32' | undefined;
   /** The precision variant the modules hold (null: plain f32); changes once, when bending turns 'compensated' on. */
@@ -1439,6 +1451,10 @@ export class GpuSolver3D {
     if (options.exactSpin !== undefined && typeof options.exactSpin !== 'boolean') throw new Error('GpuSolver3D: exactSpin must be boolean');
     if (options.exactSpin && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: exactSpin needs the built-in solve shaders');
     this.exactSpin = options.exactSpin ?? false;
+    if (options.gyroscopicMidpoint !== undefined && typeof options.gyroscopicMidpoint !== 'boolean') throw new Error('GpuSolver3D: gyroscopicMidpoint must be boolean');
+    if (options.gyroscopicMidpoint && !this.bodyFrameInertia) throw new Error('GpuSolver3D: gyroscopicMidpoint needs bodyFrameInertia (the gyroscopic term is part of it)');
+    if (options.gyroscopicMidpoint && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: gyroscopicMidpoint needs the built-in solve shaders');
+    this.gyroscopicMidpoint = options.gyroscopicMidpoint ?? false;
     if (options.positionPrecision !== undefined && options.positionPrecision !== 'compensated' && options.positionPrecision !== 'displacement' && options.positionPrecision !== 'f32') throw new Error("GpuSolver3D: positionPrecision must be 'compensated', 'displacement' or 'f32'");
     if ((options.positionPrecision === 'compensated' || options.positionPrecision === 'displacement') && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: positionPrecision needs the built-in solve shaders');
     this.precisionOption = options.positionPrecision;
@@ -1453,7 +1469,7 @@ export class GpuSolver3D {
     this.solidHeightfields = options.solidHeightfields ?? SOLID_HEIGHTFIELDS;
     this.particleMarginFraction = checkParticleMarginFraction(options.particleMarginFraction, 'GpuSolver3D');
     if (this.particleMarginFraction !== undefined && options.shaders?.contacts !== undefined) throw new Error('GpuSolver3D: particleMarginFraction needs the built-in contact shaders');
-    if (options.particleCcd !== undefined && typeof options.particleCcd !== 'boolean') throw new Error('GpuSolver3D: particleCcd must be boolean');
+    if (options.particleCcd !== undefined && typeof options.particleCcd !== 'boolean' && options.particleCcd !== 'particles') throw new Error("GpuSolver3D: particleCcd must be boolean or 'particles'");
     this.particleCcd = options.particleCcd ?? false;
     if (this.particleCcd && options.shaders?.contacts !== undefined) throw new Error('GpuSolver3D: particleCcd needs the built-in contact shaders');
     this.distance = options.distanceElements ? 'rigid' : distanceCode(ref);
@@ -1705,7 +1721,7 @@ export class GpuSolver3D {
       ...(this.hullVertexContacts ? { hullVertexContacts: true } : {}),
       ...(this.solidHeightfields ? { solidHeightfields: true } : {}),
       ...(this.particleMarginFraction !== undefined ? { particleMarginFraction: this.particleMarginFraction } : {}),
-      ...(this.particleCcd ? { particleCcd: true } : {}),
+      ...(this.particleCcd ? { particleCcd: this.particleCcd } : {}),
       argsCode: makeArgsWGSL(PRELUDE_3D, { ...ARGS_ITEMS_3D, colorThreads: ARGS_ITEMS_3D.colorThreads + (particles ? PARTICLE_BUCKET_WGSL : ''), colors: `
       let sparse = (params.flags & FLAG_SPARSE_COLORS) != 0u;
       let n = colorThreads(color[params.colorStartOffset + c + 1u] - color[params.colorStartOffset + c]);
@@ -1728,7 +1744,7 @@ ${particleArgs}    ` }),
     const pulled = this.pull ? pullSolveWGSL(builtIn) : builtIn;
     const servoed = this.servo ? servoSolveWGSL(pulled) : pulled;
     const limited = this.strainLimit ? limitSolveWGSL(servoed) : servoed;
-    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), this.precision), this.stability), this.exactSpin), custom: !!shaders.solve, particles, distance: this.distance, hinge: this.hinge, ...(this.swingTwist ? { swingTwist: true } : {}), sensorProof: this.sensorProof, ...(this.directPrimal ? { directPrimal: true, ...(this.directDual ? { directDual: true } : {}) } : {}), ...(this.jointTuning ? { joints: this.jointTuning } : {}), ...(this.bodyFrameInertia ? { bodyFrameInertia: true } : {}), ...(this.exactSpin ? { exactSpin: true } : {}), ...(this.precision ? { positionPrecision: this.precision } : {}), ...(this.stability ? { stability: this.stability } : {}), ...(this.strainLimit ? { strainLimit: true } : {}), ...(this.bending ? { bending: true } : {}), ...(this.aero ? { aero: true } : {}), ...(this.damping ? { damping: true } : {}) });
+    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(gyroscopicMidpointWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), this.gyroscopicMidpoint), this.precision), this.stability), this.exactSpin), custom: !!shaders.solve, particles, distance: this.distance, hinge: this.hinge, ...(this.swingTwist ? { swingTwist: true } : {}), sensorProof: this.sensorProof, ...(this.directPrimal ? { directPrimal: true, ...(this.directDual ? { directDual: true } : {}) } : {}), ...(this.jointTuning ? { joints: this.jointTuning } : {}), ...(this.bodyFrameInertia ? { bodyFrameInertia: true } : {}), ...(this.exactSpin ? { exactSpin: true } : {}), ...(this.gyroscopicMidpoint ? { gyroscopicMidpoint: true } : {}), ...(this.precision ? { positionPrecision: this.precision } : {}), ...(this.stability ? { stability: this.stability } : {}), ...(this.strainLimit ? { strainLimit: true } : {}), ...(this.bending ? { bending: true } : {}), ...(this.aero ? { aero: true } : {}), ...(this.damping ? { damping: true } : {}) });
   }
 
   private allocateJoints(capacity: number): void {
@@ -2882,7 +2898,7 @@ ${particleArgs}    ` }),
     const pulled = this.pull ? pullSolveWGSL(built) : built;
     const code = this.servo && hinge ? servoSolveWGSL(pulled) : pulled;
     const limited = strainLimit ? limitSolveWGSL(code) : code;
-    return exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), precision), this.stability), this.exactSpin);
+    return exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(gyroscopicMidpointWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), this.gyroscopicMidpoint), precision), this.stability), this.exactSpin);
   }
 
   /** The precision variant for GpuSolverOptions.positionPrecision with or without bending elements. */

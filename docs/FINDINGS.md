@@ -65,6 +65,192 @@ topology module. Any other difference fails. No other pin, fixture or bound chan
 Limits: one machine, one seeded pile. Wake ratios are single steps over a 10-step median. A restored World starts with
 no sleep read, so it may cast one shrink vote before its first read lands (three are needed).
 
+## 2026-12-04 — Body-frame inertia's gyroscopic step damps every spin off a principal axis; the implicit midpoint rule keeps |L| and energy, at no measurable cost (STE-3696 follow-on)
+
+Source: branch `ste-3696-gyro-damping` from `main` at `e427901`. M4 Max only (Dawn/Metal for the GPU, Node for the
+reference); nothing measured on the M1 or GTX 1080.
+
+Question (lead): how much |L| and energy do off-axis spins lose with `bodyFrameInertia`, across aspect ratios, at 60
+and 120 Hz, with and without `exactSpin`? Does a T-handle flip at the right period? Which integrator options remove the
+loss, and at what cost?
+
+**Rig.**
+- Free boxes of density 1 spin along (1, 2, 3) in the body frame, with no gravity and no contacts.
+- A scratch harness reproduces the solver's free-body step exactly (predict the spin, turn by `qaddv`, read back): it
+  matched `Solver` to 8 digits. It compares the candidate rules in f64.
+- The chosen rule was then built in the reference and on the GPU and measured there.
+- Bounds were stated in each test before measuring.
+
+**Implicit Euler's loss, not under-solving.** `|L|` / energy after 10 s, f64, `exactSpin` on:
+
+| Box | 3 rad/s, 60 Hz | 3 rad/s, 120 Hz | 10 rad/s, 60 Hz | 10 rad/s, 120 Hz |
+|---|---|---|---|---|
+| 1 × 2 × 3 | 0.898 / 0.856 | 0.946 / 0.922 | 0.565 / 0.497 | 0.648 / 0.572 |
+| plank 0.2 × 0.5 × 1 | 0.783 / 0.712 | 0.882 / 0.835 | 0.352 / 0.351 | 0.398 / 0.378 |
+| long 1 × 1 × 3 | 0.755 / 0.662 | 0.867 / 0.805 | 0.261 / 0.266 | 0.312 / 0.289 |
+| flat 1 × 3 × 3 | 0.973 / 0.942 | 0.986 / 0.970 | 0.757 / 0.532 | 0.864 / 0.722 |
+
+- Without `exactSpin` the read-back decay comes on top: for example 0.782 / 0.643 for the 1 × 2 × 3 box at 3 rad/s,
+  60 Hz.
+- A needle (0.05 × 0.05 × 1) at 30 rad/s keeps 0.7 % of `|L|`.
+- Solving implicit Euler to convergence (8 Newton steps) changes these in the 4th digit.
+
+**Candidate rules** (the same cases, f64, `exactSpin` on):
+
+| Rule | Result | Cost |
+|---|---|---|
+| Implicit Euler, 1 Newton step (default) | Loses `|L|` and energy (table above) | — |
+| Implicit Euler, converged | The same loss | ×8 the step's cost |
+| Explicit (`ω − h I⁻¹ ω × I ω`) | Gains: ×1.03 to ×1.34 in `|L|` at 3 rad/s, 60 Hz; up to ×33 at 10 rad/s | Cheapest |
+| Implicit Euler, then `|L|` rescaled | Keeps `|L|`; energy drifts ×0.89 to ×3.9 | One more length |
+| Implicit midpoint, `I (ω' − ω) + h m × I m = 0`, `m = (ω + ω')/2` | Keeps both: they are quadratic in `ω`, which the rule conserves | Newton steps (below) |
+
+Newton steps for the midpoint rule:
+- 1 step: within 2e-4.
+- 2 steps: within 1e-5 at 3 and 10 rad/s, but past about 1 rad a step they gain energy (plank at 120 rad/s, 60 Hz: ×4.8).
+- 3 steps: within 1e-5 up to 2 rad a step (120 rad/s at 60 Hz).
+- Keeping the existing never-grow-`|L|` clamp after 3 steps changes nothing measurable.
+
+A symplectic splitting of the free-rigid-body flow (exact rotations about each principal axis in turn) would also
+conserve both. It was not measured and not taken: it replaces the predictor's interface (it also turns the body), and the midpoint rule
+already conserves both inside the existing call.
+
+**Chosen: opt-in `gyroscopicMidpoint`** (World, GpuSolver3D, reference Solver; needs `bodyFrameInertia`).
+- Implicit midpoint, 3 Newton steps, the same safeguards as before.
+- Default shaders are byte-identical and the oracle is untouched: fake-device logs are identical with the option
+  false; equal moments are bit-identical on and off.
+- GPU, f32, 10 s, `exactSpin`: `|L|` and energy within 5e-5 of 1 for 1 × 2 × 3 and the plank at 3 and 10 rad/s, 60
+  and 120 Hz (bound 2e-3). The default under the same conditions: 0.35 to 0.95.
+- Seeded single steps against the reference, `exactSpin` on and off: ≤ 4.9e-6.
+- It composes with `exactSpin` and needs it to conserve. Without it the midpoint rule still damps through the
+  read-back: 0.851 against 0.782 (1 × 2 × 3, 3 rad/s, 60 Hz).
+- `L`'s world direction still drifts (first-order rotation splitting): 0.1° to 4.2° in 10 s, against 0.1° to 4.6° for
+  implicit Euler.
+
+**T-handle.**
+- Shape: a 0.1 × 0.6 × 0.1 handle with a 0.6 × 0.1 × 0.1 crossbar at y = 0.35, so I = (5.63, 1.95, 7.38) × 10⁻⁴.
+  It spins at 10 rad/s about the intermediate axis, with a perturbation about the next axis, for 20 s.
+- RK4 at 1e-5 s is the truth.
+- **0.05 rad/s perturbation** (as the reference test). RK4: first flip 0.994 s, period 3.977 s.
+  - Reference with midpoint: 1.000 s (+0.58 %, one frame) and 3.974 s (−0.07 %) at 60 Hz; 3.976 s (−0.02 %) at
+    120 Hz.
+  - Reference with implicit Euler: the period stays within 0.1 % because the flip times survive the decay, but `|L|`
+    ends at 0.47 (60 Hz).
+  - Without `exactSpin` half the flips are lost.
+- **The same start on the GPU** failed one stated bound: 120 Hz gave +11.4 % (bound 2 %); 60 Hz gave −2.3 % (bound
+  5 %, held). That start lies 5.7e-6 (relative, `E·I_mid − |L|²`) from the separatrix, below the f32 drift of the
+  invariants over the run (3e-5). The period goes with the log of that distance (RK4: 4.110 s at 0.04 rad/s, 3.868 s
+  at 0.06), so f32 cannot resolve it.
+- **The GPU and World tests now use 0.5 rad/s** (5.7e-4 away), with the same bounds. RK4: first 0.650 s, period
+  2.598 s, 15 sign changes.
+  - Midpoint on the GPU: 0.650 s, and 2.600 s at 60 Hz / 2.595 s at 120 Hz.
+  - A World compound at 60 Hz: 0.650 s and 2.600 s.
+  - Implicit Euler: period 2.595 s, but the spin is down to 3.4 rad/s by the last cycle (`|L|` 0.33).
+
+**Cost.** Two more Newton steps (about 100 flops) once per body per step, in `warmStartBodies`. Measured with the
+scratch copy of `scripts/body-frame-inertia-bench.ts` (bodyFrameInertia both sides, the midpoint against implicit
+Euler, interleaved), while another session's process was running on this machine:
+- Brick ring 110k (110,440 boxes with unequal moments), 4 iterations: 8.753 → 8.662 ms a step (GPU 8.585 → 8.520).
+- Jointed drop 6k (900 such boxes), three runs: implicit 3.168 / 3.127 / 3.098 ms, midpoint 4.233 / 3.082 / 3.211 ms.
+  The first midpoint run is an outlier; GPU time was lower in all three.
+- No measurable cost.
+
+**Should `exactSpin` be the World default? Not yet.** Measured by a trial: the World's default flipped to `exactSpin` in
+the working tree only, never committed, and both suites run.
+
+| Suite | Tests | Pass | Fail | Skipped |
+|---|---|---|---|---|
+| CPU | 1,322 | 1,296 | 26 | 0 |
+| GPU | 787 | 778 | 9 | 0 |
+
+- CPU: all 26 failures are fake-device fingerprints or module-text comparisons of the default World, in 18 files:
+  `aero`, `bending`, `body-frame-inertia-variant`, `capsule-variant`, `cloth-strain-limit`, `cloth-tethers`,
+  `exact-spin`, `heightfield`, `hinge-servo`, `mesh-variant`, `rayleigh-damping`, `self-collision`,
+  `sleeping-gpu-host`, `speculative-variant`, `strain-limit`, `world-hinge`, `world-particles` and `world-swing-twist`.
+  These would be re-recorded.
+- GPU, the old default pinned by design (three tests):
+  - `body-frame-inertia` torque-free spin, which expects the ×0.9258 decay.
+  - `exact-spin`, the World's default decay.
+  - `hinge limit floor`, which expects the default to open the elbow 66° past its limit; with `exactSpin` it opens 0°.
+- GPU, a 1-ulp difference in a stepped rotation on `describe → World.load → describe`. Not investigated.
+- GPU, five bounds broken, behaviour that got worse:
+
+| Test | Bound | With `exactSpin` |
+|---|---|---|
+| CCD pour of 4,096 boxes at 60 Hz | Mean ≤ 5 lost a run | 27 |
+| CCD tilted bullet, 50 m/s at 30°, tilt 0.7 | Does not cross the wall | Crosses |
+| 2,304 hulls on a heightfield | Deepest within 2 cm | 7.8 cm |
+| One-part compound sphere landing on a slab at 3 m/s | Follows the native sphere (spread 1.6e-5 m) | 1.4 cm away |
+| 200 ragdolls on stairs, with `bodyFrameInertia` | Anchor separation < 0.1 m | 0.132 m |
+
+The read-back decay is `ω² h / 8` of `|ω|` a second, a damping that grows with spin (a free
+body at 30 rad/s and 60 Hz is down to 14 rad/s after 1 s). These contact scenes have been relying on it. Before the default changes they need their own fix or an
+explicit angular damping. The ×0.9258 and ×0.44 decays it removes are the measured cost of keeping it.
+
+
+## 2026-12-04 — CCD bullets: the begin's impulse misses the stopping step, the rebound is the impact's warm start, and dense bullets at 100-200 m/s can pass (STE-3732, causes only)
+
+Source: `main` at `0e94c60`, branch `ste-3732-ccd-bullet-events`. M4 Max, Dawn (`apple · metal-3`) only. Measured with
+`scripts/ccd-bullets.ts` and scratch variants of it. Nothing in the library changed; the fixes are proposals (below).
+
+**Scene.** A 10 cm box, a 5 cm sphere and a 10 cm hull cube, reporting contacts, are shot at 50, 100 and 200 m/s and
+density 1 and 1000 into a 2 cm fixed box wall and a static mesh wall. The World uses `ccd: true` and its gravity.
+
+**Expected before the runs:**
+- every shot that hits has exactly one begin;
+- the begin plus the pair's earlier speculative pushes make up m·v within 10%;
+- a dense box rebounds about 1.8 m/s at 50 m/s.
+
+**Hits and events.** All 31 shots that hit have exactly one begin, at the step after the stop. The other 5 shots
+passed the wall (below). Events are not lost; the impulse is short.
+
+**Cause 1: the begin's impulse is only its own step's.** The begin comes at the first step with a closed contact.
+Its impulse is that step's final Σ|λ|·dt. The speculative steps before it did part of the stopping, and none of that
+is reported.
+- Stopping push plus begin, of m·v (density 1, every shape, both walls):
+
+  | Speed | Begin | Before it | Sum |
+  |---|---|---|---|
+  | 50 m/s | 0.84-0.85 | 0.15-0.16 | 1.000 |
+  | 100 m/s | 0.67-0.68 | 0.32-0.33 | 1.000 |
+  | 200 m/s | 0 | 0.912-0.915 | 0.912-0.915 |
+
+- At 200 m/s the begin step does absorb the last 17 m/s, but its final λ is 0: the body ends just clear of the
+  margin, and the last dual update sets λ to 0. So 0.085 of m·v is in no final λ.
+
+**Cause 2: the rebound is the impact step's warm start.** The step that absorbs the impact ends with a normal λ of
+about m·v/dt. The next step warm-starts it at α·γ = 0.98 through contact reuse (`copyContacts`), since the stopped
+body has barely moved. With nothing left to stop, that force pushes the body back out.
+- Zeroing λ's warm start in both the narrowphase and `copyContacts` removed the rebound entirely (scratch edit,
+  reverted). A 1 kg box at 50 m/s went from 1.036 m/s to 0.000, gravity off.
+- Zeroing it in the narrowphase alone changed nothing: the reuse path carried it.
+- Not specific to CCD. Without CCD a 1 kg box hitting the wall at 1-4 m/s rebounds at 2.7-3.1% of its speed, and a
+  1 g box at 0.8-2.2%.
+  - At 4 m/s the rebound falls with iterations: 0.475 m/s at 1, 0.340 at 5, 0.126 at 10, 0.022 at 20.
+  - CCD makes 50-200 m/s impacts reachable, so the same few percent becomes 1.4-7.7 m/s.
+  - With gravity, dense bullets at 50 m/s rebound 1.37-1.82 m/s, and dense boxes and hulls at 100 m/s 7.55-7.75.
+
+**Cause 3 (new): dense bullets at 100-200 m/s can pass.** At density 1000 (1 kg boxes and hulls), 5 of 12 box and
+hull shots at 100-200 m/s passed: box and hull at 200 m/s into both walls, and the hull at 100 m/s into the box wall.
+No sphere passed.
+- In the stopping step the speculative contacts' constraint error is the whole overshoot (up to 3 m). The penalty
+  ramps by β|C|, and λ grows to 5.4 times m·v/dt.
+- The four points' λ differ by about 20% (−14.8 to −17.9 kN). The torque spins the box at about 100 rad/s, and it
+  slips past at 35 m/s.
+- At density 1 the same step converges evenly (−3 N at each point). A sphere has one point, so no torque.
+- More iterations do not fix it reliably. At 20, the 200 m/s shots hold but boxes at 120 and 150 m/s pass. At 40, the
+  hull at 100 m/s passes. One begin reported 274 N·s for an m·v of 120.
+
+**Proposed fixes** (none built):
+1. **Events, CCD only.** Add a pair's speculative pushes since its last closed step to its begin's impulse, kept per
+   pair in a pending set beside the event sets. The event contract would change under CCD only. Expected from the
+   sums above: 1.000 at 50 and 100 m/s, and 0.912-0.915 at 200.
+2. **Rebound, CCD only.** Mark a padded pair's closed contacts in the impact step, and warm-start them with λ 0 in the
+   next step. A general change instead (warm-start only the holding part of λ) would alter default behaviour.
+3. **Dense passes, CCD only.** Collapse a speculative (open) manifold to one point on the line through the body's
+   centre, as a sphere's is, so the stopping push makes no torque. The next step's closed contacts keep the full
+   manifold.
+
 ## 2026-12-04 — A free spin decays in upstream AVBD too: the velocity update is not the inverse of the rotation step; an opt-in exact read-back keeps the rate (STE-3698)
 
 Source: branch `ste-3698-free-spin` from `main` at `fabd74a`. M4 Max only (Dawn/Metal for the GPU, Node for the
@@ -190,6 +376,87 @@ The change costs nothing measurable here: the on-to-off ratios moved by under 1%
 fixed body moves faster than `minSpeed` in these scenes, so nothing is marked. The only extra work is a fixed body's
 two velocity loads at each padded pair and one counter load a probe. An earlier run of the branch overlapped another
 agent's GPU work (1.9 ms a step on the platform, off and on alike) and was discarded.
+
+## 2026-12-04 — The particle-pair scope (`particleCcd: 'particles'`): it keeps the cloth pile's and the fold's gains without the tablecloth's prop loss or the ragdolls' gain; one bound missed in the direction of less strain, and the cost bound could not be decided under load (STE-3728)
+
+**Source:** branch `ste-3728-pccd-particles` from `main` at `fabd74a`, merged with `619cd06`. Measured on the M4 Max only (Dawn, apple metal-3); nothing here is a claim for the M1 or the GTX 1080.
+
+**What it is:** `particleCcd: 'particles'` (opt-in) pads only a pair of two particles. A particle and a rigid body get D2-5's pad alone. It is one line more in `pccdPad`; the tube, cap, counts and counter block are those of `true`, whose modules are unchanged byte for byte.
+
+**Other work on the machine:** other sessions' GPU test suites, a `deep-contacts` cost bench and other scripts ran through every run. Each run's `beside` field lists them, in `docs/measurements/particle-ccd-particles-2026-12-04.json`.
+
+**Bounds**, stated in the design note before the first run (the numbers below are off / `true` / `'particles'`):
+
+| # | Bound | Result | Verdict |
+|---|---|---|---|
+| 1 | Fold at 60 Hz: closest non-excluded pair ≥ r − margin − 1 mm (14 mm) | 10.0 / 31.5 / **30.7** mm | holds |
+| 2 | Pile at 60 Hz × 20, 32 and 64 sheets: closest pair at 8–10 s ≥ r (16.1 mm); median height 0.8–1.2; scoped within ±1 mm of full | 32 sheets: 15.9 / 18.5 / **18.2** mm, height 0.76 / 1.03 / **1.06**. 64 sheets: 15.8 / 17.9 / **17.9** mm, height 0.72 / 0.97 / **0.97** | holds |
+| 3 | Pile at 120 Hz × 10, 4 to 64 sheets: scoped no more than 1 mm below off; height 0.8–1.2 | off 22.1, 22.0, 18.1, 17.8, 18.0 mm; scoped **22.1, 22.1, 21.9, 22.0, 19.1** mm; heights 0.90–1.03 | holds |
+| 4 | Tablecloth fast pull at 16 tables, cloth `selfCollision` off and on: scoped props off within ±8 of off, and largest edge strain within ±2 points of off | Props: holds in all four settings. Strain: holds with self-collision off, **missed with it on** (below) | **missed (strain)** |
+| 5 | Cost at 64 sheets: 120 Hz × 10 settled, scoped ≤ off + 5%; 60 Hz × 20, scoped ≤ off; pairs at rest ≤ off | Pairs at rest: holds (below). GPU ms: **not decided**: the machine was contended | **undecided (time)** |
+| 6 | Overflow 0 and sweeps cut short 0; pairs capped recorded | Every run: overflow 0, sweeps cut short 0 | holds |
+| 7 | Standing ragdolls at 60 Hz × 10 (recorded only; expected: scoped ≈ off) | Through at 10 / 100 ragdolls: 1 / 22, 1 / 3, **1 / 22** | as expected |
+
+**The tablecloth (bound 4)**, 16 tables, fast pull, 2 s, read every 2nd step:
+
+| Tethers | `selfCollision` | particleCcd | Largest edge strain | Props off their table (of 480) | Pairs capped |
+|---|---|---|---|---|---|
+| none | off | off | 180.6% | 372 | – |
+| none | off | true | 188.7% | 420 | 0 |
+| none | off | **'particles'** | **180.6%** | **372** | 0 |
+| none | on | off | 349.6% | 368 | – |
+| none | on | true | 298.4% | 419 | 5,602,219 |
+| none | on | **'particles'** | **189.8%** | **366** | 5,458,781 |
+| 0.02 | off | off | 86.1% | 366 | – |
+| 0.02 | off | true | 105.9% | 448 | 0 |
+| 0.02 | off | **'particles'** | **86.1%** | **366** | 0 |
+| 0.02 | on | off | 104.1% | 363 | – |
+| 0.02 | on | true | 88.8% | 448 | 1,187,992 |
+| 0.02 | on | **'particles'** | **92.5%** | **368** | 674,383 |
+
+- **Without self-collision**, the scope gives the same numbers as off: the cloth has no particle pairs to pad.
+- **With self-collision**, the props hold the bound (366 against 368; 368 against 363).
+- **The strain misses the bound**, both times lower than off: 189.8% against 349.6% without tethers, and 92.5% against 104.1% with them.
+  - The bound was stated two-sided, so these are recorded as misses and the bound is not moved.
+  - The pull runs at 120 Hz, and at 6 m/s the cloth's layers still close fast enough to catch on each other: self-collision alone nearly doubles the peak strain without tethers. The scoped pads keep those layers apart.
+  - The cap drops many pairs here (5.5 million over the run without tethers), where the pile drops about 3.2 million.
+
+**Pairs and counts (bounds 5 and 6).** Pairs at rest at 64 sheets:
+- At 60 Hz × 20: off 205,571; `true` 113,825; scoped **114,025**.
+- At 120 Hz × 10: off 111,080; `true` 98,168; scoped **97,571**.
+- At 4 and 16 sheets at 120 Hz the scoped pile has more pairs at rest than off (3,969 against 3,669, and 24,510 against 21,908), as `true` does. The bound was for the 64-sheet cost runs.
+
+Pairs capped at 64 sheets: about 3.2 million at 60 Hz and 0.66 million at 120 Hz, for both `true` and scoped. Sweeps cut short: 0 everywhere.
+
+**Cost (bound 5's time).** `scripts/cloth-pile.ts 64 --profile`, the median of 8 profiled steps after the 10 s, two runs each, interleaved (off, scoped, `true`, then again):
+
+| | off | 'particles' | true |
+|---|---|---|---|
+| 120 Hz × 10 (ms a step) | 10.03, 19.33 | 57.41, 6.95 | 52.63, 8.98 |
+| 60 Hz × 20 (ms a step) | 21.95, 151.91 | 11.73, 38.40 | 13.11, 14.48 |
+
+- Repeats of one setting differ by up to 8×, so these numbers cannot decide the bound.
+- Every variant's lowest is scoped < `true` < off, at both rates: 6.95 / 8.98 / 10.03 ms and 11.73 / 13.11 / 21.95 ms. This agrees with the earlier, quieter runs (`true` 7.7–8.3 ms against off 8.3–9.2 at 120 Hz) and with the pair counts, but it is not a measurement under the bound's conditions.
+- A quiet re-run is needed before any default decision.
+
+**Recommendation:** keep every default.
+- `'particles'` is the right scope to propose for Worlds with self-collision:
+  - it keeps the 60 Hz pile's and the fold's gains;
+  - with self-collision off it is identical to off, so the tablecloth page loses no props;
+  - with self-collision on, the props hold.
+- What stands against proposing it now:
+  - bound 4's strain is missed (lower, which is the better direction, but a miss);
+  - bound 5's time is undecided.
+- A default proposal should wait for a quiet cost run and a decision on the strain bound.
+- `true` stays the option for ragdoll-style scenes, where the particle–rigid pads matter: 3 of 100 through against 22.
+
+**Reproduce:**
+- `scripts/cloth-pile.ts 32,64 --hz 60 --iterations 20 [--particle-ccd [particles]]`
+- `scripts/cloth-pile.ts 4,8,16,32,64 --hz 120 --iterations 10 [...]`
+- `scripts/cloth-pile.ts 64 --hz 120|60 --iterations 10|20 --profile [...]`
+- `scripts/tablecloth.ts scope`
+- `scripts/ragdoll-cloth.ts 10,100 --hz 60 --iterations 10 --scene '{"pose":"standing"}' [...]`
+- The fold: `tests-gpu/particle-ccd.gpu.test.ts`.
 
 ## 2026-12-04 — Compounds sink through terrain: one part let go by the one-sided thickness; heightfields now keep a part until all of it can be behind the triangle (default, `solidHeightfields: false` restores the rule of before) (STE-3730)
 

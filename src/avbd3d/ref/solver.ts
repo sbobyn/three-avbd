@@ -111,6 +111,15 @@ export class Solver implements SolverParams {
    */
   gyroscopic = true;
   /**
+   * With `bodyFrameInertia` and `gyroscopic` only (STE-3696 follow-on, 2026-12-04): false (the default) predicts the
+   * angular velocity with one Newton step of implicit Euler, which damps a spin off a principal axis (|L| to 0.90 of
+   * its value after 10 s at 3 rad/s and 60 Hz for a 1 x 2 x 3 box, with exactSpin); true uses the implicit midpoint
+   * rule, I (ω' − ω) + h m × I m = 0 with m = (ω + ω') / 2, three Newton steps (gyroscopicMidpoint), which keeps |L|
+   * and the energy (both quadratic in ω). The GPU solver takes it as GpuSolverOptions.gyroscopicMidpoint. See
+   * docs/API.md "Gyroscopic midpoint".
+   */
+  gyroscopicMidpoint = false;
+  /**
    * Exact spin (STE-3698, 2026-12-04), not in the demo: false (the default) reads each body's angular
    * velocity back as the demo does, 2·vec(q·q⁻⁻¹)/h, which is not the inverse of the step's
    * q + ωh = normalize(q + ½(ωh, 0)·q): a free spin reads back ω / √(1 + (ωh)²/4) and decays (×0.9258 of
@@ -307,7 +316,7 @@ export class Solver implements SolverParams {
       // gyroscopic term (the same velocity extrapolates the warm start below)
       addScaled3(body.inertialLin, body.positionLin, body.velocityLin, dt);
       if (body.mass > 0) body.inertialLin[2] += gravity * (dt * dt);
-      const spin = this.bodyFrameInertia && this.gyroscopic && body.mass > 0 ? gyroscopicSpin(this.spin, body.positionAng, body.moment, body.velocityAng, dt) : body.velocityAng;
+      const spin = this.bodyFrameInertia && this.gyroscopic && body.mass > 0 ? (this.gyroscopicMidpoint ? gyroscopicMidpoint : gyroscopicSpin)(this.spin, body.positionAng, body.moment, body.velocityAng, dt) : body.velocityAng;
       qaddv(body.inertialAng, body.positionAng, scaleTmp(spin, dt));
 
       // Adaptive warm start (see the original VBD paper)
@@ -429,6 +438,8 @@ const j0 = vec3();
 const j1 = vec3();
 const j2 = vec3();
 const tmp = vec3();
+const midX = vec3();
+const midM = vec3();
 
 const turnTmp: Quat = new Float64Array(4);
 const inverseTmp: Quat = new Float64Array(4);
@@ -480,4 +491,43 @@ export function gyroscopicSpin(out: V3, q: ArrayLike<number>, I: ArrayLike<numbe
   const after = Math.hypot(I[0] * tmp[0], I[1] * tmp[1], I[2] * tmp[2]);
   if (after > before) scale3(tmp, tmp, before / after);
   return rotate(out, q, tmp);
+}
+
+/**
+ * As gyroscopicSpin, by the implicit midpoint rule (Solver.gyroscopicMidpoint): three Newton steps from ω of
+ * I (ω' − ω) + h m × I m = 0, m = (ω + ω') / 2, in the body frame at q. The rule keeps |I ω| and ω · I ω, both
+ * quadratic in ω (three steps converge to 1e-5 up to 2 rad a step). Equal moments, a singular Jacobian or a
+ * non-finite result give ω back; a result that would grow |I ω| is scaled back to it. The GPU's counterpart is
+ * ../gpu/wgsl-gyroscopic-midpoint.ts, operation for operation.
+ */
+export function gyroscopicMidpoint(out: V3, q: ArrayLike<number>, I: ArrayLike<number>, w: V3, dt: number): V3 {
+  if (I[0] === I[1] && I[1] === I[2]) return w;
+  rotateInv(wb, q, w);
+  set3(midX, wb[0], wb[1], wb[2]);
+  const cols = [j0, j1, j2];
+  for (let step = 0; step < 3; step++) {
+    // Residual I (x − ω) + h m × I m at m = (ω + x) / 2, and Jacobian columns I_k e_k + h/2 (m × I_k e_k − I m × e_k)
+    set3(midM, (wb[0] + midX[0]) / 2, (wb[1] + midX[1]) / 2, (wb[2] + midX[2]) / 2);
+    set3(Lb, I[0] * midM[0], I[1] * midM[1], I[2] * midM[2]);
+    cross(fb, midM, Lb);
+    set3(fb, I[0] * (midX[0] - wb[0]) + dt * fb[0], I[1] * (midX[1] - wb[1]) + dt * fb[1], I[2] * (midX[2] - wb[2]) + dt * fb[2]);
+    for (let k = 0; k < 3; k++) {
+      const c = cols[k];
+      scale3(c, axes[k], I[k]);
+      const a = cross(tmp, midM, c);
+      addScaled3(c, c, a, dt / 2);
+      addScaled3(c, c, cross(tmp, Lb, axes[k]), -dt / 2);
+    }
+    const det = dot(j0, cross(tmp, j1, j2));
+    if (!(Math.abs(det) > 0)) return w;
+    const x0 = dot(cross(tmp, j1, j2), fb) / det;
+    const x1 = dot(cross(tmp, j2, j0), fb) / det;
+    const x2 = dot(cross(tmp, j0, j1), fb) / det;
+    set3(midX, midX[0] - x0, midX[1] - x1, midX[2] - x2);
+  }
+  if (!(Number.isFinite(midX[0]) && Number.isFinite(midX[1]) && Number.isFinite(midX[2]))) return w;
+  const before = Math.hypot(I[0] * wb[0], I[1] * wb[1], I[2] * wb[2]);
+  const after = Math.hypot(I[0] * midX[0], I[1] * midX[1], I[2] * midX[2]);
+  if (after > before) scale3(midX, midX, before / after);
+  return rotate(out, q, midX);
 }
