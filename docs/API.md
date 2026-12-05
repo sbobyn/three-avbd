@@ -355,6 +355,11 @@ flowchart TD
   [`wgsl-gyroscopic-midpoint.ts`](../src/avbd3d/gpu/wgsl-gyroscopic-midpoint.ts) right after the body-frame inertia
   rewrite, swapping its one `gyroscopicSpin` call; without it every module is unchanged
   ([Gyroscopic midpoint](#gyroscopic-midpoint-opt-in--2026-12-04-ste-3696-follow-on)).
+  Since STE-3739 (2026-12-04, source `main` at `619cd06` plus the `ste-3739-deep-pushout` branch) an opt-in
+  `deepContacts` compiles every solve module and the particle primal (last, after the stability and exact-spin rewrites) through
+  [`wgsl-deep-contacts.ts`](../src/avbd3d/gpu/wgsl-deep-contacts.ts), a fifth text rewrite: `evalContact`'s normal
+  row and three constants before it. Without it every module is unchanged, and it adds no buffer, binding or pass
+  ([Deep contacts](#deep-contacts-opt-in--2026-12-04-ste-3739)).
   Also since STE-3697 (2026-12-03) a ball joint with swing-twist limits is a `T_SWING_TWIST`
   record in the same table, solved by a second variant built the same way
   (`solveWGSLFor(distance, hinge, sensorProof, true)`; the angle helpers the hinge text shares are
@@ -2198,6 +2203,42 @@ with it against 0 of 10 without (FINDINGS lists both). `scripts/chaotic-bounds.t
 its single-trajectory test; the ragdoll stairs' counts are in the script only (a gate's budget; both scenes in
 `tests-gpu/chaotic-counts.ts`, 2026-12-04).
 
+### Deep contacts (opt-in) — 2026-12-04, STE-3739
+
+```ts
+const world = await World.create({ device, maxBodies, deepContacts: { alpha: 0.9, depth: 0.05, speed: 1 } });
+// in the CPU reference (box contacts): solver.deepAlpha = 0.9; solver.deepDepth = 0.05; solver.depenetrationSpeed = 1
+```
+
+Source: `main` at `619cd06` plus the `ste-3739-deep-pushout` branch:
+[`wgsl-deep-contacts.ts`](../src/avbd3d/gpu/wgsl-deep-contacts.ts) (`checkDeepContacts`, `deepContactsWGSL`),
+[`solver.ts`](../src/avbd3d/gpu/solver.ts) and [`solve-stage.ts`](../src/avbd3d/gpu/solve-stage.ts) (where the solve
+and particle modules are assembled), [`world.ts`](../src/lib/world.ts) (`WorldOptions.deepContacts`). Measured on an M4
+Max only ([FINDINGS](FINDINGS.md) 2026-12-04 "A deep contact recovers 1% a step").
+
+- **Why.** A contact's normal row asks each step for (1 − α) of its step-start depth past the contact margin (Eq. 18,
+  the Taylor term C0 (1 − α)). At the default α 0.99 a body found 0.2 m deep comes back out at 1% of what is left a
+  step: 1.9 mm at first, two thirds of it in 100 steps (1.7 s at 60 Hz). That holds to the factor (0.9900 a step) on
+  a heightfield, a static mesh and a fixed box, for boxes, capsules and compounds, at 10 and 30 iterations, at any
+  depth: no penalty ramp, depth clamp or per-body sharing slows it.
+- **What it does.** `alpha` in [0, 1]: the depth past `depth` (m past the margin; default 0.01, the reference's) is
+  corrected at (1 − alpha) a step; the first `depth` keeps the step's α, so a contact within `depth` is solved as
+  without the option. `speed` (m/s): the correction a normal row asks for in a step is at most `speed · dt`. Either or
+  both; with neither (or only `depth`) the option changes nothing and is dropped. The formula is the reference's
+  `Solver.deepAlpha`, `deepDepth` and `depenetrationSpeed` (STE-3702), which apply there to box contacts only; on the
+  GPU every contact solved through `evalContact` takes it: bodies, compound parts, meshes, heightfields, SDF contacts,
+  and particles against bodies. A speculative contact (a gap) is never changed.
+- **Data flow.** One rewrite of `evalContact` (shared by the primal, the dual and the particle primal), applied to
+  every solve module the solver makes (the hinge, swing-twist, native-sensor and direct variants too) and to the
+  particle primal; constants in the module text (`DEEP_DEPTH`, `DEEP_ALPHA`, `DEPENETRATION_SPEED`), so changing them
+  means a new World. Refused with a custom solve module.
+- **Checked.** Absent, every module is the default's (`tests/deep-contacts-variant.test.ts`). One seeded step agrees with
+  the reference's opt-in within 5e-8 (`tests-gpu/deep-contacts.gpu.test.ts`); through World a box, a capsule and a
+  chair found 0.2 m into a heightfield, a mesh and a box correct 14.5 mm in the first step (the formula; the default
+  1.9 mm), a box 0.4 m in leaves at the cap, and one 4 cm in moves as without it.
+- **Effect** with `{ alpha: 0.9, depth: 0.05, speed: 1 }`: the compounds page's pour loses 0 of 2,000 and 0 of
+  10,000, with or without CCD (default: 0, 2, and 1 with CCD); measured, not a default (see FINDINGS).
+
 ### Island sleeping (opt-in) — 2026-12-03, STE-3332
 
 ```ts
@@ -2234,6 +2275,13 @@ fingerprint pinned before S3, with `sleep` absent, undefined or false).
 - **Quiescence.** A read that finds every body asleep, nothing moving and nothing changed lets
   `World.step` encode no solver step until a command changes something (`world.solver.skippedSteps`
   counts them). The World's own readbacks go on.
+- **Colour cap through sleep** (2026-12-04, STE-3738; `main` at `a62dd7d` plus the `ste-3738-colour-cap-sleep`
+  branch). With `sleep`, the colour cap does not shrink while the last sleep read found any body asleep (the colours
+  in use then are only the awake ones'), and a body not yet coloured (just woken, or added) is solved in the cap's
+  last colour without keeping it or counting as a colour in use or a clash (`makeTopologyWGSL`'s `uncolouredApart`).
+  Before, readbacks landing while a pile slept shrank the cap to its spare (3), so a wake ran about 7 times slower
+  until the next readback and its trajectory depended on whether the host had yielded, and every wake grew the cap by
+  5. Without `sleep`, the topology module and the cap's adaptation are unchanged (docs/FINDINGS.md 2026-12-04).
 - **What wakes an island** (each tested in `tests-gpu/world-sleeping.gpu.test.ts`): contact with
   an awake body; `wake`; impulses, forces and torques (a sleeping body's record holds mass 0, so the
   pushes read its kept mass and the push is not lost; a body under a standing force stays awake);
