@@ -34,7 +34,8 @@
 //     across steps: λ_n after the step against the step before, for contacts counted in both;
 //     identity: distinct contacts counted over 300-600, the share of step 600's set counted at every step 300-600,
 //       the median run (consecutive steps counted);
-//   and three of step 600's counted static contacts traced per iteration.
+//   and three of step 600's counted static contacts traced per iteration. (Added 2026-12-05 after the first run, which
+//   printed no size for step 600's set: that size, so the identity share can be read.)
 //   Candidates (stated before the run):
 //     limit falls: the normal force under the row falls between the iteration that wrote the bit and the last (the
 //       Gauss-Seidel primal moves load between contacts and the dual reads it each iteration), and the unchanged
@@ -249,6 +250,7 @@ if (want('a')) {
   const everySince300 = new Map<string, number>();
   let prevLn = new Map<string, number>();
   let samples: { key: string; tr: It[] }[] = [];
+  let last600 = 0;
   try {
     for (let step = 1; step <= 600; step++) {
       s.step();
@@ -282,7 +284,7 @@ if (want('a')) {
         for (const [key, len] of runs) if (!counted.has(key)) { runLengths.push(len); runs.delete(key); }
       }
       prevLn = new Map([...counted].map(([k, v]) => [k, v.ln]));
-      if (step === 600) samples = [...counted].slice(0, 3).map(([key, v]) => ({ key, tr: v.tr }));
+      if (step === 600) { samples = [...counted].slice(0, 3).map(([key, v]) => ({ key, tr: v.tr })); last600 = counted.size; }
     }
     for (const len of runs.values()) runLengths.push(len);
   } finally {
@@ -301,7 +303,7 @@ if (want('a')) {
     }
     console.log(`  across steps: λ_n after the step / the step before, median ${f(median(lnSteps), 6)}, below 1 in ${share(lnSteps.map((x) => x < 1))} (${lnSteps.length} pairs)`);
     const final = samples.length ? [...everySince300.entries()] : [];
-    console.log(`  identity: ${everySince300.size} distinct contacts counted over 300-600; of those counted at 600, in every step 300-600: ${final.filter(([, n]) => n === 301).length}; median run ${median(runLengths)} steps (${runLengths.length} runs)`);
+    console.log(`  identity: ${everySince300.size} distinct contacts counted over 300-600; of the ${last600} counted at 600, in every step 300-600: ${final.filter(([, n]) => n === 301).length}; median run ${median(runLengths)} steps (${runLengths.length} runs)`);
     for (const { key, tr } of samples) {
       console.log(`  trace at step 600, contact ${key} (it: |λ_old,t| → demand |pre_t| / limit μ|pre_n|, λ_n, k_t, |C_t| µm, clamped):`);
       tr.forEach((it, i) => console.log(`    ${i}: ${f(Math.hypot(it.lamOld[1], it.lamOld[2]), 6)} → ${f(it.demand, 6)} / ${f(it.bound, 6)}, λ_n ${f(it.pre[0], 6)}, k_t ${f((it.k[1] + it.k[2]) / 2, 6)}, |C_t| ${f(Math.hypot(it.C[1], it.C[2]) * 1e6, 4)}, ${it.clamped ? 'clamped' : 'in the cone'}`));
