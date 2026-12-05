@@ -2,6 +2,69 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — CCD rebound: an impact's push is no longer warm-started (boxes and hulls 0-0.05 m/s); three ways to stop dense bullets evenly each broke a CCD bound, so that fix is parked (STE-3732)
+
+Source: branch `ste-3732-ccd-rebound` from `main` at `58b0634` (the rebound), and the local hold branches
+`ste-3732-ccd-one-point` and `ste-3732-ccd-equal-gaps` from `main` at `d0c82f0` (dense passes, not merged). M4 Max,
+Dawn (`apple · metal-3`) only; nothing measured on the M1 or GTX 1080. Follows "CCD bullets" (below), causes 2 and 3.
+
+**Rebound (cause 2), built, CCD only.** A padded pair's closed contacts are marked in the step that stops the body
+(contact key bit 30, `CCD_IMPACT_BIT`), and the next step warm-starts their λ at 0. With `ccd` off no module changes.
+- Bounds were stated in `tests-gpu/ccd-rebound.gpu.test.ts` before its first run: 10 cm boxes and hull cubes into
+  the box and mesh walls, gravity on and off, density 1 at 50-200 m/s and density 1000 at 50 m/s, all stop and none
+  moves back out at 0.1 m/s or more. A resting stack is bit for bit the same with `ccd` on and off.
+- Fastest back out, with gravity (`scripts/ccd-bullets.ts`; the same on both walls within 0.002 unless shown):
+
+  | Shot | `main` | Marked |
+  |---|---|---|
+  | Box, hull, density 1, 50 m/s | 0.136-0.138 | 0.003 |
+  | Box, hull, density 1, 100 m/s | 0.053-0.055 | 0.001 |
+  | Box, hull, density 1, 200 m/s | 0.001-0.002 | 0.001-0.002 |
+  | Box, hull, density 1000, 50 m/s | 1.79-1.82 | 0.002-0.051 |
+  | Box, hull, density 1000, 100 m/s | 7.55-7.75 | 7.55-7.75 |
+  | Sphere, density 1000, 50 / 100 m/s | 1.37-1.40 / 2.70-2.73 | the same |
+
+  Without gravity every marked shot is at most 0.002.
+- **Not fixed:**
+  - Dense boxes and hulls at 100 m/s are thrown out by the impact step itself. Its closed points take uneven pushes
+    (−1716 N at the top, −607 at the bottom, with −335 of friction), which spin the box 77° within the step. That is
+    cause 3, not the warm start.
+  - Spheres are not marked. The solve finds a sphere's contact by comparing its whole key to `SPHERE_FEATURE`. A CCD
+    variant of the solve would need it rebuilt when CCD turns on, which nothing does yet.
+  - Another way, not built: mark a sphere's contact `SPHERE_FEATURE | SDF_ROLLING_BIT` (which is `CAPSULE_FEATURE`)
+    plus bit 30. The solve treats rolling keys alike, but it gives the rolling bit a second meaning.
+- The begin's impulse and the passes are unchanged (31 hits, each with exactly one begin; 5 dense shots pass).
+
+**Dense passes (cause 3), parked.** The new bounds: all 72 shots stop (box, sphere and hull cube; 50, 100 and 200 m/s;
+density 1 and 1000; box and mesh wall; gravity on and off). Dense boxes at 120 and 150 m/s and the dense hull at
+100 m/s stop too. Every existing CCD bound holds. On `main` 6 of the 72 fail, as do the box at 150 m/s on both walls and
+the hull at 100 m/s on the box wall. Three ways of stopping a fully open (speculative) manifold were tried:
+
+| Variant | Of 72 failing | 120/150/hull 100 failing | Existing CCD bounds missed |
+|---|---|---|---|
+| One point at the body's centre; the next step's closed points share its push 1/N | 0 | 0 | 2 |
+| Every point at the nearest point's gap | 6 (as `main`) | 3 (as `main`) | 0 |
+| The same, with the points moved along the normal into the plane through the body's centre | 2 | 1 | 2 |
+
+- **Why `main` spins dense bullets.** The four points' gaps are equal in a flat shot. Gravity's downward drift brings
+  in friction at the face, 5 cm from the centre along the normal, so friction tips the box. The normal rows' pushes
+  then differ (−4051 N at the top two points, −2427 at the bottom two at 150 m/s), and the box turns about 220° in one
+  step. Equal gaps alone therefore changes nothing.
+- **One point at the surface** (the first form of the first variant) had no rotational stiffness and still had that
+  lever: with gravity a box at 50 m/s spun at −94 rad/s and passed. Moving the point to the centre removed the lever.
+- **One point at the centre**, though, leaves the wall no resistance to tipping. The existing head-on test (a 0.5 m box
+  sliding at 40 m/s into a mesh moving at 40 m/s) failed: ground friction (0.5) at the base tipped it about 36° in the
+  impact step, and its corner ended 140 mm behind the wall (bound 20 mm). With ground friction 0 it stays square. The
+  bullets test's 10 cm box at 50 m/s also crept down the wall at 1.93 cm/s (bound 2).
+- **Points in the centre plane** keep the wall's tipping resistance and lose friction's lever: the dense box at
+  150 m/s took four equal pushes (−1620 N) and stopped. The mesh wall still failed. Dense boxes and hulls at 100 m/s
+  passed it, a hull at 200 m/s went 15.8 mm into a double-sided mesh (bound 12), and the raised mesh wall turned its
+  box 9.7° (bound 5). Untested guess: the box meets the grid at a vertex and takes one manifold per triangle, each at
+  its own gap.
+- **Not a CCD effect:** a dense box landing flat on the wall at 50 m/s with gravity tumbles 110-168° after the wall
+  contact closes, on `main` and every variant alike. Without gravity it stays square (0.13-0.21°).
+
+
 ## 2026-12-04 — A sleep World holds its colour cap while bodies sleep, and keeps woken bodies uncoloured until coloured: the cap stays put through wakes, a wake's 4th step is 1.1-1.3 times settled against 5-7 before; the 1.5-times bound is still missed in some wakes (STE-3738)
 
 Source: branch `ste-3738-colour-cap-sleep` from `main` at `a62dd7d`. M4 Max, Dawn/Metal only; nothing measured on the
