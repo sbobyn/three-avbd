@@ -1,0 +1,286 @@
+// Landings that keep their energy as spin (STE-3762; docs/FINDINGS.md 2026-12-05 "Landings that keep their energy as
+// spin"). The compounds page's pour (examples/compounds-scene.ts, its seed a parameter as in
+// scripts/columns-acceptance.ts, whose placement and part points this copies) with `solidHeightfields: 'columns'`.
+// Headless Dawn, World level, M4 Max only. No solver change.
+//
+//   trace count seed ccd body step [readFrom]
+//         after steps step-2, step-1 and step: the body's speed, spin, kinetic energy and deepest part point; its
+//         contacts from that step's buffers (partner, normal onto the body, C0, λ n, |λ t|, the anchor's distance from
+//         the centre); the angular impulse of the normal λ over the step (r × −λ_n n × dt) against its angular
+//         momentum, and the bound Σ|r||λ|dt. λ is the contact buffer's word as read after the step: **indicative**,
+//         and so is that comparison. Then the energy (kinetic, and potential m g y) of the body and every compound it
+//         touched over the step, per body; and twins with ccd switched off just before `step` and before `step` − 1
+//         (the variants stay compiled, minSpeed 0). `readFrom`: World.read() every step from that step (the read
+//         cadence decides when contact storage grows, so which steps are held, so the step numbers; the trace of
+//         body 1550 read every step from step 40).
+//   count [seeds]
+//         the pour of 10,000, ccd off and on, steps 1-300, World.read() every step: how many bodies ever gain more
+//         than 10 rad/s in one step, and how many of those have a part point more than 0.10 m under the ground in that
+//         step or the next; of those, how many were already more than 0.02 m deep the step before.
+//
+// Expectations, stated before each run (2026-12-05):
+//   trace 10000 10002 on 2208 43: another compound, falling fast, lands on one end of the L-block and levers its other
+//     end into the ground; the spin comes out of the solve (the same with ccd off for that step; the turn check does
+//     not take compounds); the energy is plausible, the partner losing more kinetic energy than 2208 gains. (Right
+//     but for the energy: the pair lost only 12 J of about 479, 2.5%.)
+//   trace 2000 2002 off 1550 56 40: terrain contacts only; the spin comes from the new terrain contact under one corner
+//     as a lever, and the body loses energy overall. (Right but for the energy: +2.3 J of 590.)
+//   count: hundreds of bodies gain more than 10 rad/s in a step without ccd (edge landings), a few tens of them end
+//     more than 0.10 m deep; with ccd fewer deep, not 0. (The deep counts right; the gain count wrong: 3,148-3,513.)
+//
+//   node --experimental-transform-types --no-warnings scripts/spin-probe.ts trace 10000 10002 on 2208 43
+//   node --experimental-transform-types --no-warnings scripts/spin-probe.ts trace 2000 2002 off 1550 56 40
+//   node --experimental-transform-types --no-warnings scripts/spin-probe.ts count 10000,10002
+import { DROP, JITTER, KINDS, MIX, PILE, PITCH, pileLayout, TERRAIN, groundHeights, worldOptions } from '../examples/compounds-scene.ts';
+import { B_ANGVEL, B_MOMENT, B_POS, B_ROT, B_SIZE, B_VEL, BODY_FLOATS, CONTACT_WORDS, K_LAM, K_RA, K_RB, M_GEO, MANIFOLD_WORDS } from '../src/avbd3d/gpu/layout.ts';
+import { transform, vec3 } from '../src/avbd3d/ref/math.ts';
+import { heightfieldCorners, type Heightfield } from '../src/queries/heightfield.ts';
+import { type Body, type Quat, type Vec3, World } from '../src/lib/index.ts';
+import { device, skip } from '../tests-gpu/device.ts';
+
+if (!device) {
+  console.log(`skipped: ${skip}`);
+  process.exit(0);
+}
+const gpu: GPUDevice = device;
+const info = gpu.adapterInfo;
+console.log(`adapter: ${[info?.vendor, info?.architecture, info?.description].filter(Boolean).join(' · ') || 'unknown'}`);
+const f = (x: number, d = 2) => x.toFixed(d);
+const v3 = (a: number[], d = 2) => `(${a.map((x) => f(x, d)).join(', ')})`;
+
+/** mulberry32, as the page's generator. */
+function random(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+/** The highest sample of the grid cells within `r` of (x, z), as the page's. */
+function areaTop(heights: ArrayLike<number>, x: number, z: number, r: number): number {
+  const n = TERRAIN.samples, cell = TERRAIN.size / (n - 1);
+  const at = (v: number) => Math.min(Math.max(Math.floor((v + TERRAIN.size / 2) / cell), 0), n - 1);
+  let top = -Infinity;
+  for (let i = at(z - r); i <= Math.min(at(z + r) + 1, n - 1); i++) for (let j = at(x - r); j <= Math.min(at(x + r) + 1, n - 1); j++) top = Math.max(top, heights[i * n + j]);
+  return top;
+}
+/** The page's terrain and pour (buildCompounds with fill()), its generator seeded with `seed`. */
+function place(world: World, count: number, seed: number, heights: Float32Array): { terrain: Body; pile: Body[] } {
+  const { columns, half } = pileLayout(count);
+  const n = TERRAIN.samples;
+  const terrain = world.addHeightfield({ heights, rows: n, columns: n, size: [TERRAIN.size, TERRAIN.size], friction: TERRAIN.friction })!;
+  const rand = random(seed);
+  const pile: Body[] = [];
+  for (let k = 0; k < count; k++) {
+    const per = columns * columns;
+    const layer = Math.floor(k / per);
+    const x = (k % columns) * PITCH - half + (rand() - 0.5) * JITTER;
+    const z = Math.floor((k % per) / columns) * PITCH - half + (rand() - 0.5) * JITTER;
+    const position: Vec3 = [x, areaTop(heights, x, z, 0.8) + DROP + layer * PITCH, z];
+    const q = [rand() - 0.5, rand() - 0.5, rand() - 0.5, rand() - 0.5];
+    const l = Math.hypot(...q) || 1;
+    const body = world.addCompound({ parts: [...KINDS[MIX[k % MIX.length]]], position, rotation: q.map((c) => c / l) as Quat, ...PILE });
+    if (!body) throw new Error(`the World refused compound ${k}`);
+    pile.push(body);
+  }
+  return { terrain, pile };
+}
+
+/** World y of the ground under (x, z), or null off the grid (tests-gpu/compounds-page.gpu.test.ts). */
+function groundY(hf: Heightfield, x: number, z: number): number | null {
+  const u = (x - hf.xs[0]) / hf.cell[0], v = (z - hf.zs[0]) / hf.cell[1];
+  if (!(u >= 0 && v >= 0 && u <= hf.columns - 1 && v <= hf.rows - 1)) return null;
+  const j = Math.min(Math.floor(u), hf.columns - 2), i = Math.min(Math.floor(v), hf.rows - 2);
+  const t = 2 * (i * (hf.columns - 1) + j) + (u - j >= v - i ? 0 : 1);
+  const [a, b, c] = heightfieldCorners(hf, t).map(([r, s]) => [hf.xs[s], hf.local[r * hf.columns + s], hf.zs[r]]);
+  const e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+  const nn = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+  return a[1] - (nn[0] * (x - a[0]) + nn[2] * (z - a[2])) / nn[1] + hf.center[1];
+}
+/** The lowest points of a compound's parts: box corners, capsule-end and sphere bottoms (the page test's). */
+function partPoints(body: Body): number[][] {
+  const out: number[][] = [];
+  for (const c of body.compound!.shape.children) {
+    const [x, y, z] = c.size;
+    if (c.shape === 'box') {
+      for (let k = 0; k < 8; k++) out.push([...transform(vec3(), body.position, body.rotation, transform(vec3(), c.position, c.rotation, [(k & 1 ? 0.5 : -0.5) * x, (k & 2 ? 0.5 : -0.5) * y, (k & 4 ? 0.5 : -0.5) * z]))]);
+      continue;
+    }
+    const r = x / 2;
+    const h = Math.max(y / 2 - r, 0);
+    for (const s of [-1, 1]) {
+      const p = transform(vec3(), body.position, body.rotation, transform(vec3(), c.position, c.rotation, [0, s * h, 0]));
+      out.push([p[0], p[1] - r, p[2]]);
+    }
+  }
+  return out;
+}
+
+async function make(count: number, seed: number, ccd: string, heights: Float32Array) {
+  const world = await World.create({ device: gpu, ...worldOptions(pileLayout(count)), solidHeightfields: 'columns', ...(ccd === 'on' ? { ccd: true } : {}) });
+  return { world, ...place(world, count, seed, heights) };
+}
+
+const heights = groundHeights();
+const qrot = (q: number[], v: number[]) => {
+  const [x, y, z, w] = q;
+  const t = [2 * (y * v[2] - z * v[1]), 2 * (z * v[0] - x * v[2]), 2 * (x * v[1] - y * v[0])];
+  return [v[0] + w * t[0] + (y * t[2] - z * t[1]), v[1] + w * t[1] + (z * t[0] - x * t[2]), v[2] + w * t[2] + (x * t[1] - y * t[0])];
+};
+const qinv = (q: number[]) => [-q[0], -q[1], -q[2], q[3]];
+const cross = (a: number[], b: number[]) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const len = (a: number[]) => Math.hypot(...a);
+/** Slot i's mass, rotation, velocities, angular momentum (world) and kinetic energy (principal moments, body frame). */
+function state(b: Float32Array, i: number) {
+  const o = i * BODY_FLOATS, m = b[o + B_SIZE + 3];
+  const q = [...b.subarray(o + B_ROT, o + B_ROT + 4)], v = [...b.subarray(o + B_VEL, o + B_VEL + 3)], w = [...b.subarray(o + B_ANGVEL, o + B_ANGVEL + 3)];
+  const moments = [...b.subarray(o + B_MOMENT, o + B_MOMENT + 3)];
+  const local = qrot(qinv(q), w);
+  const L = qrot(q, local.map((x, k) => x * moments[k]));
+  const ke = 0.5 * m * (v[0] ** 2 + v[1] ** 2 + v[2] ** 2) + 0.5 * local.reduce((a, x, k) => a + moments[k] * x * x, 0);
+  return { m, q, v, w, L, ke, y: b[o + B_POS + 1] };
+}
+interface Internals { read(b: GPUBuffer, size: number, offset?: number): Promise<ArrayBuffer>; storage: { parity: number; manifoldBuffers: GPUBuffer[]; contactBuffers: GPUBuffer[] }; manifoldCapacity: number; contactCapacity: number }
+/** The last step's manifolds touching slot i: partner, normal onto i, and per point C0, λ and the anchor from i's centre. */
+async function contactsOf(world: World, i: number, b: Float32Array) {
+  const s = world.solver as unknown as Internals;
+  const c = await world.solver.readCounters();
+  const pairs = Math.min(c.manifolds, s.manifoldCapacity), points = Math.min(c.contacts, s.contactCapacity);
+  const last = 1 - s.storage.parity;
+  const [mw, cw] = await Promise.all([s.read(s.storage.manifoldBuffers[last], Math.max(1, pairs) * MANIFOLD_WORDS * 4), s.read(s.storage.contactBuffers[last], Math.max(1, points) * CONTACT_WORDS * 4)]);
+  const mu = new Uint32Array(mw), mf = new Float32Array(mw), cf = new Float32Array(cw);
+  const q = state(b, i).q;
+  const out: { other: number; n: number[]; c0: number[]; lam: number[][]; r: number[][] }[] = [];
+  for (let m = 0; m < pairs; m++) {
+    const o = m * MANIFOLD_WORDS;
+    if (mu[o] !== i && mu[o + 1] !== i) continue;
+    // The normal points from b to a (a > b): onto i when i is a
+    const isA = mu[o] === i;
+    const n = [...mf.subarray(o + M_GEO, o + M_GEO + 3)].map((x) => (isA ? x : -x));
+    const c0: number[] = [], lam: number[][] = [], r: number[][] = [];
+    for (let k = mu[o + 2]; k < mu[o + 2] + (mu[o + 3] & 15) && k < points; k++) {
+      const w = k * CONTACT_WORDS;
+      c0.push(cf[w + K_RB + 3]);
+      lam.push([...cf.subarray(w + K_LAM, w + K_LAM + 3)]);
+      r.push(qrot(q, [...cf.subarray(w + (isA ? K_RA : K_RB), w + (isA ? K_RA : K_RB) + 3)]));
+    }
+    out.push({ other: isA ? mu[o + 1] : mu[o], n, c0, lam, r });
+  }
+  return out;
+}
+
+const part = process.argv[2];
+if (part === 'trace') {
+  const [count, seed, ccd, target, at] = [Number(process.argv[3]), Number(process.argv[4]), process.argv[5], Number(process.argv[6]), Number(process.argv[7])];
+  const readFrom = Number(process.argv[8] ?? Infinity);
+  const main = await make(count, seed, ccd, heights);
+  const pileOf = new Map(main.pile.map((p) => [p.index, p]));
+  const hf = main.terrain.heightfield!.heightfield;
+  const deepest = (body: Body) => {
+    let w = -Infinity;
+    for (const p of partPoints(body)) {
+      const g = groundY(hf, p[0], p[2]);
+      if (g !== null) w = Math.max(w, g - p[1]);
+    }
+    return w;
+  };
+  for (let s = 1; s <= at - 3; s++) {
+    main.world.step();
+    if (s >= readFrom) await main.world.read();
+  }
+  const snaps: Record<number, Float32Array> = {};
+  const partners = new Set<number>();
+  for (let s = at - 2; s <= at; s++) {
+    main.world.step();
+    const b = await main.world.solver.readBodies();
+    snaps[s] = b;
+    await main.world.read();
+    const me = state(b, target);
+    const cs = await contactsOf(main.world, target, b);
+    console.log(`\nafter step ${s}: body ${target} |v| ${f(len(me.v))} v ${v3(me.v)}, ω ${v3(me.w)} |ω| ${f(len(me.w))}, KE ${f(me.ke, 3)} J, m ${f(me.m)}, deepest part point ${f(deepest(pileOf.get(target)!), 3)} m`);
+    let impulse = [0, 0, 0];
+    for (const c of cs) {
+      const terrain = c.other === main.terrain.index;
+      if (!terrain) partners.add(c.other);
+      const ps = terrain ? null : state(b, c.other);
+      // A contact pushes the body along n by −λ_n (λ ≤ 0); the tangent rows' directions are not read
+      for (let k = 0; k < c.c0.length; k++) impulse = impulse.map((x, a) => x + cross(c.r[k], c.n.map((y) => -c.lam[k][0] * y))[a] * main.world.solver.params.dt);
+      console.log(`  ${terrain ? 'TERRAIN' : `#${c.other} (|v| ${f(len(ps!.v))}, |ω| ${f(len(ps!.w))}, deepest ${f(deepest(pileOf.get(c.other)!), 3)} m)`} n onto it ${v3(c.n)}; C0 [${c.c0.map((x) => f(x, 3)).join(' ')}]; λ n [${c.lam.map((l) => f(l[0], 1)).join(' ')}] |λ t| [${c.lam.map((l) => f(Math.hypot(l[1], l[2]), 1)).join(' ')}]; |r| [${c.r.map((x) => f(len(x))).join(' ')}]`);
+    }
+    const bound = cs.reduce((a, c) => a + c.lam.reduce((t, l, k) => t + len(c.r[k]) * len(l), 0), 0) * main.world.solver.params.dt;
+    console.log(`  angular impulse of the normal λ (indicative): ${v3(impulse, 3)}; angular momentum ${v3(me.L, 3)} |L| ${f(len(me.L), 3)}; bound Σ|r||λ|dt ${f(bound, 3)}`);
+  }
+  const set = [target, ...partners];
+  const sum = (b: Float32Array) => set.reduce((a, i) => { const st = state(b, i); return { ke: a.ke + st.ke, pe: a.pe + st.m * 9.81 * st.y }; }, { ke: 0, pe: 0 });
+  const [e0, e1] = [sum(snaps[at - 1]), sum(snaps[at])];
+  console.log(`\nenergy over step ${at}, bodies ${set.join(' ')}: KE ${f(e0.ke)} → ${f(e1.ke)} J, PE change ${f(e1.pe - e0.pe)} J, KE + PE change ${f(e1.ke - e0.ke + e1.pe - e0.pe)} J`);
+  for (const i of set) {
+    const a = state(snaps[at - 1], i), c = state(snaps[at], i);
+    console.log(`  #${i}: m ${f(a.m)}, |v| ${f(len(a.v))} → ${f(len(c.v))}, |ω| ${f(len(a.w))} → ${f(len(c.w))}, KE ${f(a.ke)} → ${f(c.ke)} J, Δy ${f(c.y - a.y, 3)} m`);
+  }
+  main.world.destroy();
+  if (ccd === 'on') {
+    for (const off of [at, at - 1]) {
+      const t = await make(count, seed, ccd, heights);
+      for (let s = 1; s <= at; s++) {
+        if (s === off) t.world.ccd = null;
+        t.world.step();
+        if (s >= readFrom) await t.world.read();
+      }
+      const st = state(await t.world.solver.readBodies(), target);
+      await t.world.read();
+      const hf2 = t.terrain.heightfield!.heightfield;
+      let w = -Infinity;
+      for (const p of partPoints(t.pile.find((p) => p.index === target)!)) { const g = groundY(hf2, p[0], p[2]); if (g !== null) w = Math.max(w, g - p[1]); }
+      console.log(`twin, ccd off from step ${off}: after step ${at} body ${target} |ω| ${f(len(st.w))}, |v| ${f(len(st.v))}, deepest ${f(w, 3)} m`);
+      t.world.destroy();
+    }
+  }
+}
+
+if (part === 'count') {
+  for (const seed of (process.argv[3] ?? '10000,10002').split(',').map(Number)) for (const ccd of ['off', 'on']) {
+    const { world, terrain, pile } = await make(10000, seed, ccd, heights);
+    const hf = terrain.heightfield!.heightfield;
+    const deep = (body: Body) => {
+      let w = -Infinity;
+      for (const p of partPoints(body)) {
+        const g = groundY(hf, p[0], p[2]);
+        if (g !== null) w = Math.max(w, g - p[1]);
+      }
+      return w;
+    };
+    const prevW = new Map<Body, number>(), prevDeep = new Map<Body, number>();
+    const gained = new Map<Body, { step: number; from: number; to: number; before: number }>();
+    const deepAfter = new Map<Body, number>();
+    let pending: Body[] = [];
+    try {
+      for (let s = 1; s <= 300; s++) {
+        world.step();
+        await world.read();
+        for (const body of pending) deepAfter.set(body, Math.max(deepAfter.get(body) ?? -Infinity, deep(body)));
+        pending = [];
+        for (const body of pile) {
+          const w = Math.hypot(...body.angularVelocity), w0 = prevW.get(body) ?? 0;
+          if (w - w0 > 10 && !gained.has(body)) {
+            gained.set(body, { step: s, from: w0, to: w, before: prevDeep.get(body) ?? -Infinity });
+            deepAfter.set(body, deep(body));
+            pending.push(body);
+          }
+          prevW.set(body, w);
+        }
+        if (s >= 20) for (const body of pile) prevDeep.set(body, deep(body));
+      }
+      const deepOnes = [...gained.keys()].filter((body) => (deepAfter.get(body) ?? 0) > 0.1);
+      const already = deepOnes.filter((body) => gained.get(body)!.before > 0.02).length;
+      const steps = [...gained.values()].map((g) => g.step).sort((a, c) => a - c);
+      console.log(`seed ${seed}, ccd ${ccd}: bodies gaining > 10 rad/s in a step ${gained.size} (steps ${steps[0]}-${steps.at(-1)}; the largest to ${f(Math.max(...[...gained.values()].map((g) => g.to)))} rad/s); of them > 0.10 m deep in that step or the next ${deepOnes.length}, of which already > 0.02 m deep the step before ${already}; the deepest ${f(Math.max(0, ...deepOnes.map((body) => deepAfter.get(body)!)), 3)} m; for example ${deepOnes.slice(0, 6).map((body) => `#${body.index} step ${gained.get(body)!.step} ${f(gained.get(body)!.from)} → ${f(gained.get(body)!.to)} rad/s, ${f(gained.get(body)!.before, 3)} → ${f(deepAfter.get(body)!, 3)} m`).join('; ')}`);
+    } finally {
+      world.destroy();
+    }
+  }
+}
+process.exit(0);
