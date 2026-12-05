@@ -31,6 +31,7 @@ import { Capsule } from '../avbd3d/ref/capsule.ts';
 import { Compound, compoundShape, type CompoundShape } from '../avbd3d/ref/compound.ts';
 import { Solver } from '../avbd3d/ref/solver.ts';
 import { QuadraticBending } from '../avbd3d/ref/bending.ts';
+import { snhParameters, TetElement } from '../avbd3d/ref/tet.ts';
 import { swingTwistFrame } from '../avbd3d/ref/swing-twist.ts';
 import { convexHull, geometryBody, hull, type HullShape, sphere } from '../avbd3d/shapes.ts';
 import { cookTriangleMesh, type CookReport } from '../queries/mesh-cook.ts';
@@ -55,7 +56,7 @@ import { loadWorld, type SceneLoadOptions, type SceneWorld } from '../scene/worl
 import { describeWorld, WorldDescribeError, type DescribeOptions, type DescribeParts } from './describe.ts';
 import type { SceneSpec3D } from '../scene/spec.ts';
 import { buildCloth, type Cloth, type ClothOptions } from './cloth.ts';
-import { AeroElements, Attachment, BendingElements, DistanceConstraints, ParticleSet, Target, TargetGroup, type AeroOptions, type AttachmentInfluence, type AttachOptions, type BendingOptions, type DistanceEnd, type DistanceOptions, type ParticleOptions, type PlacedEnd, type Skin, type TargetPose } from './particles.ts';
+import { AeroElements, Attachment, BendingElements, DistanceConstraints, ParticleSet, Target, TargetGroup, TetElements, type TetOptions, type AeroOptions, type AttachmentInfluence, type AttachOptions, type BendingOptions, type DistanceEnd, type DistanceOptions, type ParticleOptions, type PlacedEnd, type Skin, type TargetPose } from './particles.ts';
 
 export type Vec3 = [number, number, number];
 /** A unit quaternion, x y z w (as THREE.Quaternion's toArray). */
@@ -1705,6 +1706,8 @@ export class World {
   private pendingBends: BendingElements[] = [];
   private pendingAeros: AeroElements[] = [];
   private readonly aeros = new Set<AeroElements>();
+  private pendingTets: TetElements[] = [];
+  private readonly tetSets = new Set<TetElements>();
   /**
    * Particle pairs kept apart while a distance constraint holds (excludeWhileHeld, D3-7), placed with it at the next
    * step and kept after (describe writes them, STE-3737); dropped with their constraint or set.
@@ -1871,6 +1874,7 @@ export class World {
       distances: [...this.distances, ...this.pendingDistances],
       bends: [...this.bends, ...this.pendingBends],
       aeros: [...this.aeros, ...this.pendingAeros],
+      tets: [...this.tetSets, ...this.pendingTets],
       wind: this.wind,
       selfColliding: [...this.selfColliding],
       exclusions: this.exclusions.map(({ set, d, list }) => ({ set, d, list })),
@@ -3382,6 +3386,7 @@ export class World {
     for (const d of [...this.distances, ...this.pendingDistances]) if (d.ends.some(([a, b]) => touches(a) || touches(b))) d.remove();
     for (const b of [...this.bends, ...this.pendingBends]) if (b.set === set) b.remove();
     for (const e of [...this.aeros, ...this.pendingAeros]) if (e.set === set) e.remove();
+    for (const t of [...this.tetSets, ...this.pendingTets]) if (t.set === set) t.remove();
     for (const a of [...this.attachments, ...this.pendingAttachments]) if (a.set === set) a.remove();
     if (this.selfColliding.delete(set)) this.updateSelfRanges();
     this.exclusions = this.exclusions.filter((e) => e.set !== set);
@@ -3567,6 +3572,86 @@ export class World {
     const aero = new AeroElements(this, set, Uint32Array.from(flat), drag);
     this.pendingAeros.push(aero);
     return aero;
+  }
+
+  /**
+   * Stable Neo-Hookean tetrahedra (2026-12-04, STE-3658 D5 slice 2, docs/SOFT_BODY_DESIGN.md): one per tet of a
+   * mesh on `set`, four particle indices each (flat, or [i, j, k, l] each), positively oriented
+   * ((x1 − x0)·((x2 − x0) × (x3 − x0)) > 0) at rest: where the particles are now, or `rest`'s positions.
+   * `youngs` (Pa) and `poisson` set the energy's μ and λ (snhParameters, so small strains follow Hooke's
+   * law); the energy is finite through inversion, so a crushed tet recovers. latticeTets meshes a box;
+   * any other mesh is `{ positions, tets }` of your own. The particles' masses are the set's (a quarter of
+   * each tet's mass on each corner is the usual choice). Opt-in: the World compiles the tet variants (with
+   * the four-endpoint ones) at the first call; refused where bending is (sleep, fixed storage, islands).
+   * Placed at the next step. Particles of different sets do not collide yet (slice 3). Measured on the M4
+   * Max only (docs/FINDINGS.md).
+   */
+  addTets(set: ParticleSet, tets: ArrayLike<number> | readonly (readonly [number, number, number, number])[], options: TetOptions): TetElements {
+    const what = 'addTets';
+    this.assertLive(what);
+    if (!this.maxParticles) throw new Error(`World.${what}: this World has no particle region: create it with maxParticles`);
+    if (!(set instanceof ParticleSet)) throw new TypeError(`${what}: set is a ParticleSet`);
+    const flat: number[] = [];
+    if (tets == null || typeof tets.length !== 'number') throw new TypeError(`${what}: tets are particle indices, [i, j, k, l] each or flat`);
+    for (let n = 0; n < tets.length; n++) {
+      const item = tets[n];
+      if (typeof item === 'number') flat.push(item);
+      else if (Array.isArray(item) && item.length === 4) flat.push(...(item as number[]));
+      else throw new TypeError(`${what}: tets are particle indices, [i, j, k, l] each or flat`);
+    }
+    if (!flat.length || flat.length % 4) throw new RangeError(`${what}: at least one tet, four indices each`);
+    if (options === null || typeof options !== 'object') throw new TypeError(`${what}: options are { youngs, poisson, rest? }`);
+    const { youngs, poisson } = options;
+    if (typeof youngs !== 'number' || !(youngs > 0) || !Number.isFinite(youngs)) throw new RangeError(`${what}: youngs is finite and above 0 (Pa), not ${String(youngs)}`);
+    if (typeof poisson !== 'number' || !(poisson >= 0 && poisson < 0.5)) throw new RangeError(`${what}: poisson is in [0, 0.5), not ${String(poisson)}`);
+    const material = snhParameters(youngs, poisson);
+    for (const [name, v] of [['μ', material.mu], ['λ', material.lambda]] as const) {
+      if (!(Number.isFinite(Math.fround(v)) && Math.fround(v) > 0)) throw new RangeError(`${what}: the energy's ${name} (${v} Pa) is not finite and above 0 as f32`);
+    }
+    for (const i of flat) this.checkParticle(set, i, what);
+    const count = flat.length / 4;
+    const given = options.rest;
+    if (given !== undefined && (given === null || typeof given.length !== 'number' || given.length !== 3 * set.count || !Array.from(given).every((v) => typeof v === 'number' && Number.isFinite(Math.fround(v))))) {
+      throw new TypeError(`${what}: rest is x, y, z for each of the set's ${set.count} particles, finite as f32`);
+    }
+    const positions = given !== undefined ? Float32Array.from(given) : this.particleState(set, 'positions');
+    const at = (i: number) => positions.subarray(3 * i, 3 * i + 3);
+    const inverse = new Float32Array(9 * count);
+    const volume = new Float32Array(count);
+    for (let e = 0; e < count; e++) {
+      const q = flat.slice(4 * e, 4 * e + 4);
+      if (new Set(q).size !== 4) throw new Error(`${what}: tet ${e}: four different particles`);
+      let rest: { inverse: Float64Array; volume: number };
+      try {
+        rest = TetElement.rest(at(q[0]), at(q[1]), at(q[2]), at(q[3]));
+      } catch {
+        throw new Error(`${what}: tet ${e}: inverted or degenerate where its particles are (it must be positively oriented)`);
+      }
+      inverse.set(rest.inverse, 9 * e);
+      volume[e] = rest.volume;
+      if (!(inverse.subarray(9 * e, 9 * e + 9).every(Number.isFinite) && volume[e] > 0)) throw new Error(`${what}: tet ${e}: its rest shape is not finite and above 0 as f32`);
+    }
+    // The variant now, so a World that cannot hold it says so at the call
+    this.solver.enableTets();
+    const elements = new TetElements(this, set, Uint32Array.from(flat), inverse, volume, { youngs, poisson }, material);
+    this.pendingTets.push(elements);
+    return elements;
+  }
+
+  /** @internal TetElements.setEnabled. */
+  enableTets(tets: TetElements, on: boolean): void {
+    this.assertLive('TetElements.setEnabled');
+    if (!tets.holding || tets.world !== this) throw new Error('TetElements.setEnabled: they were removed');
+    tets.setOn(on);
+    if (tets.slots.length) this.solver.setTetsEnabled(tets.slots, on);
+  }
+
+  /** @internal TetElements.remove. */
+  removeTets(tets: TetElements): void {
+    this.assertLive('TetElements.remove');
+    tets.markRemoved();
+    this.pendingTets = this.pendingTets.filter((e) => e !== tets);
+    if (this.tetSets.delete(tets)) this.solver.releaseJoints(tets.slots);
   }
 
   /** @internal AeroElements.setEnabled. */
@@ -4149,6 +4234,22 @@ export class World {
         this.aeros.add(e);
       }
     }
+    if (this.pendingTets.length) {
+      const pending = this.pendingTets;
+      this.pendingTets = [];
+      for (const t of pending) {
+        const specs = Array.from({ length: t.count }, (_, e) => ({
+          x: Array.from(t.tets.subarray(4 * e, 4 * e + 4), (i) => slot(t.set, i)),
+          inverse: t.inverse.subarray(9 * e, 9 * e + 9),
+          volume: t.volume[e],
+          mu: t.mu,
+          lambda: t.lambda,
+          on: t.enabled,
+        }));
+        t.slots = this.solver.appendTets(specs);
+        this.tetSets.add(t);
+      }
+    }
     if (this.exclusions.some((e) => !e.placed)) {
       for (const e of this.exclusions) {
         if (e.placed) continue;
@@ -4555,6 +4656,9 @@ export class World {
     }
     for (const a of [...this.aeros].sort((x, y) => (x.slots[0] ?? -1) - (y.slots[0] ?? -1))) {
       f.add(`aero ${a.set.offset} ${a.drag} ${a.enabled}`).addWords(bits(a.slots)).addWords(bits(a.triangles));
+    }
+    for (const t of [...this.tetSets].sort((x, y) => (x.slots[0] ?? -1) - (y.slots[0] ?? -1))) {
+      f.add(`tet ${t.set.offset} ${t.mu} ${t.lambda} ${t.enabled}`).addWords(bits(t.slots)).addWords(bits(t.tets)).addWords(bits(t.inverse)).addWords(bits(t.volume));
     }
     for (const a of [...this.attachments].sort((x, y) => (x.slots[0] ?? -1) - (y.slots[0] ?? -1))) {
       const to = a.to instanceof Target ? `target ${a.to.index}` : a.to ? `body ${a.to.index}` : a.skin ? `skin ${a.skin.targets.map((t) => t.index).join(',')}` : 'world';
@@ -5375,6 +5479,7 @@ export class World {
     this.pendingDistances = [];
     this.pendingBends = [];
     this.pendingAeros = [];
+    this.pendingTets = [];
     this.exclusions = [];
     this.pendingAttachments = [];
     this.particleWrites.clear();

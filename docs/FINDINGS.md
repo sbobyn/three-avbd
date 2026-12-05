@@ -2,6 +2,108 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — Stable Neo-Hookean tets on the GPU: single steps match the reference to 3.6e-8 m; 7–10 colours on lattice cubes; a lone tet at rest drifts because each corner's force is rounded on its own, not because of the solve (STE-3658, D5 slice 2)
+
+Source: branch `ste-3658-gpu-tet` from `main` at `ca297b3`. M4 Max, Dawn/Metal only; the other GPU processes are given
+beside each figure. Nothing here is a claim for an M1 or a GTX 1080. Tests: `tests-gpu/tet.gpu.test.ts` (bounds stated
+in its header before the first run); scripts: `scripts/tet-measure.ts`, `scripts/tet-rest-drift.ts`. Material for all
+of it: E = 1e5 Pa, ν = 0.3, ρ = 1000 kg/m³; the cube is 0.1 m, 3 × 3 × 3 cells (64 particles, 135 tets, 1 kg); dt 1/120.
+
+**Record.** `T_TET` holds D_m⁻¹'s three rows, V₀, μ and λ (with an on flag), not the four g_i: that fills exactly the
+free words of `T_BEND`'s four-endpoint layout. The four g_i would need a twelfth word for g₀ or an f32 rounding of their
+sum. The shader forms g₀ = −(b₀ + b₁ + b₂) as the reference does, and changing a material rewrites two words.
+
+**Parity and envelopes** (6 tests, each run 5 times; every state hash identical in all 5 runs, beside 3 to 16 other
+GPU test processes; 0 steps held, longest test 6.6 s):
+- Seeded single steps against `TetElement` (fixed sequential colours, 10 iterations, a deformed cube with its corner
+  tet inverted, frames 0, 3, 15, 45): 3.61e-8 m after one step and 3.80e-8 m after two (bounds 1e-6 m and 2e-6 m).
+- The cube at rest, 100 steps: 5.96e-8 m (bound 1e-6 m). Stretched 1.3 along x and compressed 0.8: back to rest
+  volume within 6.1e-6 % and 6.7e-6 % at 2 s (bound 1 %). A single tet inverted (J = −1) and flattened (J = 0):
+  J 1.00000 and 1.00007 after 2 s (bound |J − 1| ≤ 0.05). Disabled, a stretched cube does not move; enabled, it
+  recovers; removed, its particles keep their velocities (2.4e-7 m/s change).
+- The cube dropped 5 cm onto a fixed box, on the World's contact path: volume loss 0.25 % (bound 3 %), smallest J
+  0.9935, fastest particle over the last 0.5 s 1.4e-4 m/s, sag 0.448 mm against ρgh²/(2E) = 0.5 mm.
+
+**Two bounds missed and recorded** (lead's ruling: logged, not asserted):
+- *A single tet at rest moved 8.0e-6 m in 100 steps* (bound 1e-6 m). It accelerates as a whole, steadily, at
+  2.5e-5 m/s². Cause, found with `scripts/tet-rest-drift.ts` (the shader's arithmetic on one tet with every result
+  rounded by `Math.fround`, which reproduces the GPU: 9.8e-6 m and 2.8e-5 m/s²):
+  - The four corners' forces evaluated at one configuration do not sum to zero to second order: |Σf| is 0.75 to
+    4.6 µN against 9 µN for the largest corner. Each corner forms its force as μ(F g_i) + λ(J − α)(cof(F) g_i): two
+    terms of about μV₀|g_i| that cancel near rest, each rounded on its own, so the error is first order in ε relative
+    to μV₀|g|, not to the small net force. (At the exact rest lattice, step 1's first iteration, the sum is exactly 0.)
+  - Forming P = μF + λ(J − α) cof(F) once and then P g_i makes |Σf| about 1e-12 N and the drift 1.4e-8 m in 100 steps
+    (3.9e-8 m/s², 700 times less). The rounding of P is then shared by the four corners, and Σ g_i = 0 cancels it.
+  - It is not Gauss–Seidel's convergence: at 200 iterations the drift is the same (1.13e-5 m), and with P formed
+    first the per-iteration momentum changes |Σm·Δx| (about 1e-10 kg·m) do not accumulate.
+  - Scale: about ε μ / (ρ L), 2.3e-5 m/s² here; larger for stiffer material and smaller cells. A 64-particle cube
+    shows none (1.8e-7 m/s²). So F − I from displacements is not needed: the fix is the order of evaluation, in
+    the shader (the reference in f64 drifts 2e-13 m/s²). Not in this PR (lead's ruling); documented as a limit in
+    docs/API.md.
+- *The dropped cube's deepest particle went 9.94 mm into the box* (bound 1 mm, written from the CPU test's plane).
+  The particle contact rests a particle at its radius less the 1 cm contact margin (8.3 mm particles: centres 1.6 mm
+  below the box top at rest, the same without tets: 1.68 mm), and the 1 m/s landing travels 8.3 mm a step, about one
+  radius, with no particle CCD. With `particleMarginFraction: 0.1` the impact still reaches 7.4 mm (a scratch run;
+  not used). The resting bound added after it, (contact margin − radius) + 1 mm = 2.67 mm over the last 0.5 s,
+  reads 1.60 mm.
+
+**Colours** (GPU colouring, after 300 steps for the cap to adapt; 0 clashes, 0 held; 0 other GPU processes): 7 on one
+cube, 8 on 8, 9 on 64 and 512 cubes, 10 on 1,024 to 2,048 resting on a box. The CPU greedy colouring of one cube's
+graph in natural order gives 5 (random orders 9 to 11, slice 1's note). The graph's largest degree is 18.
+
+**Adjacency** (one cube): tets per particle {1: 4, 2: 12, 4: 16, 8: 16, 16: 12, 32: 4} (count: particles), mean 8.4,
+largest 32 (the lattice's odd-parity interior vertices; even ones have 8). 540 entries a cube, 2,160 B of adjacency
+beside 21,600 B of tet records. The adjacency is a scanned list, so 32 entries need no larger slot, but in big colours
+a particle gets one lane (`lanesFor`) and a 32-tet particle walks four times the entries of an 8-tet one in the same
+workgroup. Not measured apart from the scale figure below.
+
+**f32 far from the origin** (`scripts/tet-measure.ts precision`; a cube at rest, one released stretched 1.3, one
+dropped 5 cm onto a box, 20 iterations; 16 other GPU processes, which affect no figure here):
+
+| Offset (x and z) | Precision | Stretched: volume off rest at 2 s | Stretched: fastest, last 0.5 s | Drop: sag | Drop: fastest, last 0.5 s |
+|---|---|---|---|---|---|
+| 0 m | compensated | 1.2e-6 % | 9.5e-7 m/s | 0.448 mm | 1.43e-4 m/s |
+| 1 m | compensated | 3.9e-7 % | 8.7e-7 m/s | 0.448 mm | 1.43e-4 m/s |
+| 10 m | compensated | 1.0e-4 % | 9.5e-7 m/s | 0.448 mm | 1.43e-4 m/s |
+| 100 m | compensated | 2.5e-3 % | 7.8e-7 m/s | 0.449 mm | 1.43e-4 m/s |
+| 0 m | f32 | 1.6e-5 % | 4.5e-7 m/s | 0.448 mm | 1.43e-4 m/s |
+| 1 m | f32 | 6.0e-5 % | 0 | 0.449 mm | 1.43e-4 m/s |
+| 10 m | f32 | 4.4e-4 % | 0 | 0.451 mm | 3.18e-4 m/s |
+| 100 m | f32 | 3.5e-3 % | 0 | 0.452 mm | 9.20e-4 m/s |
+
+Read-back positions are the f32 part only, so the volumes far out carry read quantization (an ulp over a 3.3 cm cell
+is 2.3e-4 at 100 m); speeds show the solve. In f32 the resting drop jitters by about one position ulp a step from 10 m
+(9.2e-4 m/s at 100 m is 7.6e-6 m × 120), and the stretched cube's last motions vanish below an ulp (0 m/s); with
+'compensated' (the default once a World holds tets) every offset reads as at the origin. The cube at rest moved
+nothing measurable at any offset.
+
+**Scale** (`scripts/tet-measure.ts scale`): N cubes resting on a fixed box in a grid, 5 cm apart (they do not overlap,
+and would not collide if they did: contact between particle sets is slice 3), ms a 60 Hz frame of two 120 Hz steps,
+median of 12 samples of 5 frames after 2 s settling, 0 overflow and 0 held throughout. Process counts below are from
+`ps` (GPU tests, benches and scripts of other sessions) at each configuration's start.
+
+| Iterations | Cubes (particles, tets) | ms a frame, median (min–max) | Colours |
+|---|---|---|---|
+| 10 | 64 (4,096, 8,640) | 5.59 (5.44–5.99) | 9 |
+| 10 | 128 (8,192, 17,280) | 5.45 (5.39–5.51) | 9 |
+| 10 | 256 (16,384, 34,560) | 5.70 (5.60–5.97) | 9 |
+| 10 | 384 (24,576, 51,840) | 6.69 (6.63–7.63) | 9 |
+| 10 | 512 (32,768, 69,120) | 7.93 (7.82–8.00) | 9 |
+| 10 | 1,024 (65,536, 138,240) | 13.73 (13.61–13.92) | 10 |
+| 20 | 64 | 11.16 (10.48–11.58) | 9 |
+| 20 | 128 | 11.10 (10.69–12.67) | 9 |
+| 20 | 256 | 23.22 (17.16–29.31) | 9 |
+| 20 | 512 | 24.41 (19.68–31.73) | 9 |
+
+**Indicative only: not a quiet measurement.** That run had one other session's GPU script (a heightfield pour) at its
+start and end; the 20-iteration rows past 128 cubes spread widely, so they carry its load. So about 1,000 cubes (64,000
+particles) step in 16 ms at 10 iterations, and between 128 and 256 at 20, on this machine. The step has a floor of about
+5.5 ms (10 iterations) and 11 ms (20) a frame at small counts: per-colour dispatches, about 9 colours × iterations × 2
+steps. Three further rounds beside 0 to 19 other GPU processes read 2 to 8 times these figures and do not agree with each
+other (10 iterations, 512 cubes: 14.6 to 44.1 ms). An earlier run, whose process count the script could not see (its
+pattern missed other sessions' scripts), read 17.2 ms at 512 cubes and 27.6 ms at 1,024. The figure owes a run in a quiet
+slot.
+
 ## 2026-12-04 — Tests that pass only on their exact trajectory: four bounds, their margins and failure shares under a 1e-6 gravity perturbation, and proposed gate and distribution bounds (STE-3702, proposal for Steven; no test changed)
 
 Source: `main` at `7958f62`, docs only; nothing was run for this entry. The data:
