@@ -41,7 +41,8 @@ number as before. The pour's manifold and contact counts below are identical wit
   - At 20 and 30 rad/s with CCD the box fell 0.07 and 0.31 rad behind the arm's line, and was thrown outward.
   - This looks like the solver's response to a rotating kinematic pusher rather than a missed pair, and is not
     studied here.
-- A body asleep in a fast fixed body's path wakes a step late, as a dynamic mover's target does.
+- Not measured: a body asleep in a fast fixed body's path (sleep wakes islands a moving fixed body probes; whether
+  that comes in time at 40 m/s is untested).
 
 **Cost** (`scripts/ccd-cost.ts 4.8 5 mesh,platform10k`, the new `platform10k` scene being scripts/kinematic-mesh-scale.ts'
 10,000-box moving mesh platform, moved by `moveTo` at up to 1.6 m/s). Off and on stepped interleaved in one process;
