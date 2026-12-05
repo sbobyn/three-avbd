@@ -37,6 +37,74 @@ file passes 20 of 20 runs alone and 20 of 20 run four at a time. Still not saved
 matters only to an adaptation before the restored World's first sleep read, which is an `adaptSoon` one (an overflow
 off the 10-step cadence); carrying it would add a field to the sleep record, which bound 3 holds at its old five.
 
+## 2026-12-05 — Landings that keep their energy as spin: a compound landing on an edge or struck at one end spins up to 22 rad/s in one step with no loss of energy, and drives a part that had no contact 0.16-0.22 m into the ground (STE-3762, cause not yet found, no solver change)
+
+Source: `main` at `4efdaf7`, `scripts/spin-probe.ts` (parts `trace` and `count`), branch `ste-3762-spin-probe`; scratch runs
+first, reproduced exactly by the committed script. The compounds page's pour with its seed a parameter and
+`solidHeightfields: 'columns'`, as in "Heightfield columns, acceptance" below (dt 1/60, 10 iterations). Expectations
+were stated before each run (the script's header). Counts and poses, not timings, under load averages 19-47 (1 min),
+with another GPU test suite running for part of the time. M4 Max only.
+
+**Body 2208** (10,000, seed 10002, `ccd: true`; an L-block of two boxes, 20 kg). The values below are read after
+each step.
+- **Step 42:** terrain contacts only, |ω| 3.23 rad/s, deepest part point 0.000 m.
+- **Step 43:** compound **#5808** (20 kg) lands on one end of it at 6.87 m/s with no spin.
+  - Their contact is new and already 0.097 m deep (C0 −0.097): #5808 entered 2208 in a step with no contact
+    between them. `ccd` does not cover two dynamic bodies.
+  - #5808 pushes that end down: normal onto 2208 (−0.04, −1.00, −0.07), λ −1,256 and −1,656 N. The terrain holds the
+    other end (λ −2,594 N, its anchor 0.10 m from the centre).
+  - 2208 goes to |ω| 22.48 rad/s, and its far part reaches **0.163 m** deep. #5808 was not itself deep (its deepest
+    point 0.008 m above the ground).
+- **The spin comes out of the solve.** With `ccd` switched off before step 42 or before step 43, the step gives |ω| 21.51
+  and 0.156 m.
+- **The turn check does not act:** it returns for anything but a box or a hull (`src/avbd3d/gpu/wgsl-ccd.ts:794`;
+  "Not covered … compounds", line 48). This is **STE-3746's gap.** For a box with the same turn the check would act:
+  the turn is 0.375 rad at a bounding radius of about 0.45 m (computed from the parts, not read), about 0.17 m against
+  its 0.08 m (`minSpeed` × dt), and 2208 has terrain contacts for the check to test its corners against.
+
+**Body 1550** (2,000, seed 2002, no `ccd`; an L-block). Read every step from step 40, as in the acceptance trace.
+- **Step 55:** it arrives at 7.68 m/s and is 0.083 m in before any contact exists.
+- **Step 56:** its one terrain manifold (C0 −0.069 to −0.070 at two points, λ −980 and −1,505 N, friction up to
+  511 N, anchors 0.31-0.33 m from the centre) levers it to |ω| 22.43 rad/s. Another corner, with no contact,
+  swings to **0.219 m** deep. Terrain only: no compound touches it.
+
+**Energy over the step** (kinetic, translation and rotation about the principal moments, plus potential m g y):
+
+| Step | Bodies | Kinetic energy (J) | Potential change (J) | Total change |
+|---|---|---|---|---|
+| 43 | 2208 and 5808 | 478.98 → 485.74 (5808 471.5 → 259.9; 2208 7.5 → 225.9) | −18.72 | **−11.97 J** (2.5%) |
+| 56 | 1550 | 590.49 → 612.20 | −19.41 | **+2.30 J** |
+
+- **Not added, but not dissipated either.** A landing with no bounce should lose a clear share of its kinetic energy.
+  My rough estimate for 1550 is about half: a pivot about an edge at the best distance gives at most v / (2 k), here
+  17 rad/s, with k = 0.224 m from the moment its own spin energy implies (1.0 kg·m²). 1550 reached 22.4 rad/s and
+  lost nothing. The exact figure for the geometry is the controlled case's job (STE-3762, next).
+- **Angular impulse (indicative):** the normal λ read after the step, as r × (−λ_n n) × dt, gives |10.4| against
+  2208's angular momentum of 19.9 (Σ|r||λ|dt 16.0) and |10.6| against 1550's 23.6 (13.7). λ is the contact buffer's
+  word after the step, not the impulse over the step, so this neither proves nor rules out anything. The energy is
+  the stronger evidence.
+- **Where in the step the energy goes into spin: not examined.**
+
+**How often** (part `count`: the pour of 10,000, `'columns'`, steps 1-300, World.read() every step):
+
+| Seed | `ccd` | Bodies gaining > 10 rad/s in one step | Of them > 0.10 m deep in that step or the next | Of those, > 0.02 m deep the step before | Deepest |
+|---|---|---|---|---|---|
+| 10000 (the page) | off | 3,513 | 119 | 37 | 0.220 m |
+| 10000 | on | 3,267 | 23 | 8 | 0.156 m |
+| 10002 | off | 3,462 | 123 | 46 | 0.198 m |
+| 10002 | on | 3,148 | 14 (2208 among them) | 2 | 0.174 m |
+
+- About a third of the pour gains more than 10 rad/s in a single step when it lands (the most 32-34 rad/s).
+- `ccd` removes most of the deep ones but not all: it sweeps from the step-start motion and cannot see a spin gained
+  within the step. Many that remain are first-layer compounds landing alone (#164: 0 → 13.5 rad/s, 0.012 → 0.109 m).
+- Expected: hundreds gain and tens go deep without `ccd`, fewer but not 0 with it. The deep counts were right; the
+  gain count was ten times what I said.
+
+**The read cadence decides the step numbers.** When World.read() and the counter readback land decides when contact
+storage grows, so which steps are held (the poses stand still). A probe of 1550 with no reads was held at steps
+54-56 and showed nothing; the trace above reads every step from step 40, as the acceptance trace did. The counts are
+for reads every step.
+
 ## 2026-12-05 — The tet damping stamp is now clamped, max(wγ, −λ_min(P)): D beat |γ| on two fresh scenes by a rule fixed before the run, both near its margins, and tied on the drop (STE-3658, roadmap item 2)
 
 Source: a scratch comparison (CPU reference, the stamp replaced per row by an `updatePrimal` override; the force is
