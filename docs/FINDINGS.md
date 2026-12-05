@@ -2,6 +2,44 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-05 — The depth at the two twin events: 1550's deep corner had no contact at the step start and was 2 cm above the ground (late first contact); 2208's was 6 mm above it, inside the margin, with no contact on that end (STE-3762, measurement only, no solver change)
+
+Source: `main` at `65963b6`, `scripts/spin-probe.ts twin` (the readout added on the `ste-3762-twin-depth` branch). The
+twin snapshots of "GPU `stepStartArms`" below: the run to the event step, `World.save`, then the event step in the
+original, a default World and a World with the option, both restored from the snapshot. Definitions, classes and the
+prediction were fixed with the lead before the run (the script's header). Headless Dawn, counts and poses, M4 Max
+only; another worker's GPU tests may have run at the same time.
+
+- **The readout.** The deepest part point after the event step (a box corner), its height h0 above the ground at the
+  step start (the snapshot's pose), and the event step's terrain contacts on that part (child bits of the key). A
+  contact is near if its anchor is within 0.05 m of the point in the body frame.
+- **Classes, fixed before the run:**
+  - no near contact and h0 > 0.01 m (`contactMargin`): candidate 1, late first contact;
+  - no near contact and h0 ≤ 0.01 m: the candidate 3 variant, selection or truncation (h0 ≤ 0: already in the
+    ground; otherwise within the margin);
+  - a near contact and more than 0.10 m deep: candidate 3, under-resolution.
+
+| Event | Run | Deepest point | h0 at the step start | Deep after | Fell in the step | ω r dt (indicative) | Nearest terrain contact on that part | Class |
+|---|---|---|---|---|---|---|---|---|
+| 2208, step 43 | default | part 0 (box) corner, \|r\| 0.450 m | +0.006 m | 0.163 m | 0.170 m | 0.169 m | 0.438 m | candidate 3 variant (within the margin) |
+| 2208, step 43 | option | the same corner | +0.006 m | 0.154 m | 0.160 m | 0.173 m | 0.438 m | candidate 3 variant (within the margin) |
+| 1550, step 56 | default | part 0 (box) corner, \|r\| 0.450 m | +0.020 m | 0.219 m | 0.238 m | 0.168 m | 0.593 m | candidate 1 |
+| 1550, step 56 | option | the same corner | +0.020 m | 0.133 m | 0.153 m | 0.120 m | 0.593 m | candidate 1 |
+
+- The original run and the default World restored from the snapshot print the same lines, at both events.
+- **Prediction (candidate 1 at both): right for 1550, wrong for 2208** by the fixed classes. In both cases the deep
+  corner is the far end of the L's bar. Its part has terrain contacts only under its other end, 0.44-0.59 m away, and
+  none near the corner, which was above the ground at the step start, by 2 cm (1550) and 6 mm (2208). The 6 mm puts
+  2208 in the "within the margin" band. The readout does not show whether the narrowphase should have made a contact
+  for a corner 6 mm above the ground; that was not checked.
+- **The fall in the step.** The corner fell 0.15-0.24 m in the one step. ω r dt (the spin after the step, times the
+  corner's distance from the centre, times dt) gives 0.12-0.17 m. It is an indicative check, not a model: it ignores
+  the centre's own motion (1550 ends at 6.0 m/s, 0.10 m a step) and the direction of the turn.
+- **The option changes neither class.** It lowers 1550's fall (0.238 → 0.153 m) with its spin (22.4 → 16.0 rad/s), but
+  the corner still had no contact. 2208's spin and fall are about the same with it.
+- **Not designed here.** Candidate 1 is the same late-first-contact question as STE-3760 and the (f2) fall-over;
+  where it goes is the lead's decision. Whether a corner inside the margin should have had a contact is open.
+
 ## 2026-12-05 — GPU `stepStartArms` (opt-in): the landing step agrees with the reference to 5e-8; one force row in the Static Friction agreement scene misses its bound; the pour's deep landings fall by about 40%, inconclusive for 2208 and 1550 under the rule fixed before the run (STE-3762, slice 2)
 
 Source: `main` at `5bf4740` plus the `ste-3762-gpu-step-start-arms` branch: `src/avbd3d/gpu/wgsl-step-start-arms.ts`
