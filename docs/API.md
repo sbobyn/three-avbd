@@ -1835,6 +1835,12 @@ custom solve module (`shaders.solve`: refused). `World.create` validates it befo
   takes 1e5, which breaks more joints after the impulses. Break forces tuned against the default start
   may need re-scaling ([FINDINGS](FINDINGS.md), 2026-12-04, STE-3664 "initial penalty").
 
+- **Units** (2026-12-04, STE-3753): the penalty floor (`PENALTY_MIN` 1, `src/avbd3d/ref/body.ts`) and ramps
+  (`betaLin` 1e4, `betaAng` 100) are absolute numbers, so a scene in kilograms and the same scene in tonnes are
+  different runs. `initialPenalty` is in the scene's own units too. A beam held by a yield 1.25 times its weight
+  torque gives 0.007 rad in tonnes and 0.29 rad in kilograms (`scripts/plastic-yield-energy.ts`'s scene, 1.2 m wall,
+  reference, M4 Max; [PLASTIC_SHELL_DESIGN](PLASTIC_SHELL_DESIGN.md)).
+
 Measured only on the M4 Max (Dawn, Node), `tests-gpu/joint-tuning.gpu.test.ts` and
 [FINDINGS](FINDINGS.md#2026-12-03--joint-error-the-α-bias-the-carried-load-and-limits-ste-3697).
 Both stay opt-in; the findings recommend `alpha: 0.9` as a future default and list what it would
