@@ -3287,6 +3287,20 @@ Opt-in, absent by default (C1 of [CLOTH_DESIGN](CLOTH_DESIGN.md) §4.3; departur
 - **Excluded pairs:** two particles joined by an edge or a cross spring (`bend`), while that element
   holds; the two vertices opposite each interior edge (`topology.bendPairs`), while that edge holds. A
   disabled cloth (`setEnabled(false)`) collides with itself. `repaint` keeps the exclusions.
+- **Per set, public since STE-3737 (2026-12-04):** `addCloth` makes its cloth with these calls, which any
+  particle set can use (`addCloth({ selfCollision })` steps bit for bit as before: the same state hash on
+  `main` at `fabd74a` and after, for `bend` 0 and 20).
+  - `world.setSelfCollision(set, on)`: the set's particles collide with each other and with every other
+    self-colliding set's, from the next step (off again with `false`). The refusals above apply.
+  - `world.excludeWhileHeld(set, d, list)`: `list` a `Uint32Array` of `(k, a, b)` triples; particles `a`
+    and `b` of `set` (different) do not collide while record `k` of distance constraints `d` holds, from
+    the step that places `d`. Gone when `d` (or the set) is removed. The list is copied. Throws for a set
+    or constraint that is not live in this World, or a triple outside them.
+  - `world.isSelfColliding(set)`.
+  - **Limits:** every self-colliding set collides with every other one (no choosing which sets meet
+    which), and every pair kept apart is tied to a distance constraint (none held apart on its own).
+  - Scene spec version 4 holds both (`particleSets[i].selfCollision`, `excludeWhileHeld`): "Self-collision
+    in scene spec version 4" below, and SCENE_SPEC.
 - **Limits:** vertex–vertex only (no vertex–triangle or edge–edge, D8): a vertex passes between another
   layer's spheres where they leave a gap (`thickness` ≥ 0.36 × spacing closes it at rest; 'auto' is
   0.5). Detected once a step, so a pair closing by more than about `thickness + 2 × margin` in one step
@@ -4429,7 +4443,8 @@ const { particleCcdReachCapped, particleCcdCapped } = await world.solver.readCou
 - **Counts.** The counter block is 18 words with the option (two more than `COUNTER_WORDS`). `readCounters()`
   returns `particleCcdReachCapped` (probes whose sweep was cut short) and `particleCcdCapped` (padded pairs dropped
   past the cap), cumulative since creation, not carried by snapshots.
-- **Values.** `WorldOptions.particleCcd` (`GpuSolverOptions.particleCcd`): a boolean (`TypeError` otherwise); on only
+- **Values.** `WorldOptions.particleCcd` (`GpuSolverOptions.particleCcd`): a boolean or `'particles'` (below;
+  `TypeError` otherwise); on only
   with `maxParticles` (`Error` otherwise) and the built-in contacts module. A step with it throws `RangeError` when
   `params.alpha > 0.999`. It compiles the speculative particle modules, rewritten, at creation;
   `particleContactDistance` then only changes Params. Not settable after creation; not carried by snapshots.
@@ -4438,6 +4453,19 @@ const { particleCcdReachCapped, particleCcdCapped } = await world.solver.readCou
   page's step is 7.7–8.3 ms with it against 8.3–9.2 without. Standing ragdolls at 60 Hz: 3 of 100 through, from 22. The
   tablecloth's fast pull carries more props off (420 of 480, from 372), so that page leaves it off. The cap drops
   pairs often during a pile's landing (counted); no sweep was cut short.
+- **Scope `'particles'` (opt-in, 2026-12-04, STE-3728; branch `ste-3728-pccd-particles` from `main` at `fabd74a`).**
+  `particleCcd: 'particles'` pads only a pair of two particles (cloth against cloth under `selfCollision`); a
+  particle and a rigid body are paired and contacted as with D2-5 alone. It is one line more in `pccdPad`
+  (`particleCcdBroadphaseWGSL(code, 'particles')`, `particleCcdContactsWGSL(code, 'particles')`; type
+  `ParticleCcdScope`); the tube, cap, counts and counter block are those of `true`, whose modules are byte for byte
+  what they were (every variant's text hashes as on `fabd74a`). Compiled only when asked. Measured against off and
+  `true` in [FINDINGS](FINDINGS.md) 2026-12-04 "The particle-pair scope".
+  M4 Max, against off and `true`:
+  - It keeps the 60 Hz pile's and the fold's gains.
+  - With the cloth's `selfCollision` off, the tablecloth pull is identical to off (no props lost).
+  - Standing ragdolls are as off (22 of 100 through; 3 with `true`).
+  - Recorded misses: the tablecloth's strain bound (±2 points of off) is missed with self-collision on, lower than off.
+  - Its cost bound was undecided under load.
 - **Not covered:** particles against meshes and heightfields (`geometryContacts` keeps its D2-5 pad only), rotation
   within the step beyond the turn pad, and sweeps longer than the tube (counted).
 - **Composition.** Broadphase: self-collision, then CCD, then particleCcd. Contacts: CCD, particleCcd, hull vertex
@@ -4730,7 +4758,7 @@ const again = await World.load(spec, { device, dt }); // starts afresh where the
   gravity not along z (the World's default, −y, is refused: a spec's gravity is along z; since STE-3733 a
   version 4 vector instead), SDF
   collisions, body pools, world joints, bending and aero elements, self-colliding sets (since STE-3733's last slice,
-  only self-colliding sets of these); empty slots
+  only self-colliding sets of these; since STE-3737, none of these); empty slots
   before a live body and disabled bodies (a spec numbers bodies from 0 with no gap), static meshes and
   heightfields (since STE-3733's third PR, only those added without an `asset` id), compounds (since its fourth
   PR, none), collision groups, sensors, gravity scales, damping, `allowSleep` false,
@@ -4898,14 +4926,38 @@ HingePositionMotor              -> hinge motor { type: 'position' }  both (refus
   - **Why runs:** `appendBends` and `appendAeros` raise the colour cap to their own call's largest degree + 1 + 3,
     so elements loaded one per call coloured differently from the cloth's one call and the flag diverged on its
     first step (measured on Dawn before the fix); runs load bit for bit.
-  - **Still refused** (`World.DescribeError`): self-colliding sets (no public per-set API), and the rest listed in
-    SCENE_SPEC. The gust phase (the World's step count) restarts at a load.
+  - **Still refused** (`World.DescribeError`): self-colliding sets (no public per-set API; written since STE-3737,
+    see below), and the rest listed in SCENE_SPEC. The gust phase (the World's step count) restarts at a load.
   - **Tests:** `tests/scene-spec-world-elements.test.ts`; `tests-gpu/world-load-elements.gpu.test.ts` (a sensor,
     a legacy and an 'inertial-hard' world joint, and a flag with every element kind in gusty wind: 240 steps bit
     for bit against the World built by hand on Dawn, M4 Max; mid-run, the weights are written and describe → load →
     describe repeats). `tests/world-describe.test.ts`: world joints and strain limits are no longer gaps; a
     self-colliding set is (8). `tests/scene-spec-v2.test.ts`: `bending` and `aero` in a version 2 document now
     need version 4 (they were "not supported yet").
+
+#### Self-collision in scene spec version 4 (STE-3737, 2026-12-04)
+
+Source: `ParticleSetSpec`, `worldFeatures` and `checkSelfCollision` in [`spec.ts`](../src/scene/spec.ts), the loader
+in [`world3d.ts`](../src/scene/world3d.ts), [`describe.ts`](../src/lib/describe.ts), and `World.setSelfCollision`,
+`excludeWhileHeld`, `isSelfColliding` (public now) in [`world.ts`](../src/lib/world.ts); branch
+`ste-3737-self-collision` from `main` at `fabd74a`. No solver call, WGSL, buffer or default result changed.
+
+```text
+World.setSelfCollision(set, true) -> particleSets[i].selfCollision: true
+World.excludeWhileHeld(set, d, list) -> particleSets[i].excludeWhileHeld: [element, a, b][]
+  element: the element describe writes for record k of d; a, b: particle indices in set i
+World.load: after the elements, setSelfCollision, then one excludeWhileHeld per element (record 0 of it)
+```
+
+- **Data flow:** the World keeps each `excludeWhileHeld` list (before, it dropped them once placed), with its set
+  and constraint, and drops it with either; `describeParts` hands the self-colliding sets and the lists to describe.
+  `particleSets` is written whenever a set carries either field. The describe gap for self-colliding sets is gone.
+- **Bit for bit:** each distance element loads as its own one-record constraint, and the no-collide list is sorted
+  at upload, so the loaded pairs are the same list: `tests-gpu/world-load-self-collision.gpu.test.ts` steps a
+  folding sheet and a crosswise one (`bend` 0 and 20, 3×3 and 20×20) 120 steps at 120 Hz bit for bit on Dawn
+  (M4 Max), and without either field the 20×20 `bend` 0 document steps differently.
+- **Tests:** also `tests/self-collision-spec.test.ts`; `tests/world-describe.test.ts`: a self-colliding set is no
+  longer a gap (7).
 
 ### Save and restore (L2 slice 1, 2026-12-04, STE-3347)
 

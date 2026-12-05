@@ -19,7 +19,7 @@ import { geometryArgsWGSL, makeEmitStagedWGSL, makeGeometryContactsWGSL } from '
 import { compoundHullVertexContactsWGSL, hullVertexContactsWGSL } from './wgsl-hull-vertices.ts';
 import { solidHeightfieldsWGSL } from './wgsl-solid-heightfields.ts';
 import { particleMarginWGSL } from './wgsl-particle-margin.ts';
-import { particleCcdBroadphaseWGSL, particleCcdContactsWGSL } from './wgsl-particle-ccd.ts';
+import { particleCcdBroadphaseWGSL, particleCcdContactsWGSL, type ParticleCcdScope } from './wgsl-particle-ccd.ts';
 import type { GpuCollisionBackend3D } from './solver.ts';
 
 const groups = (n: number): number => Math.ceil(n / WORKGROUP_SIZE);
@@ -70,9 +70,9 @@ export interface CollisionStageOptions {
   /**
    * Speculative contacts for moving particle pairs (GpuSolverOptions.particleCcd, ./wgsl-particle-ccd.ts): the
    * broadphase and every contacts module are their speculative particle variants from the start, rewritten for it.
-   * With `particles` only; the counter buffer must hold PCCD_COUNTER_WORDS.
+   * With `particles` only; the counter buffer must hold PCCD_COUNTER_WORDS. 'particles': pads for particle pairs only.
    */
-  particleCcd?: boolean;
+  particleCcd?: boolean | 'particles';
   /** The args kernels (makeArgsWGSL over the solver's prelude and items). */
   argsCode: string;
 }
@@ -133,8 +133,10 @@ export class CollisionStage3D {
   private readonly solidHeightfields: boolean;
   /** CollisionStageOptions.particleMarginFraction. */
   private readonly particleMargin: number | undefined;
-  /** CollisionStageOptions.particleCcd. */
-  readonly particleCcd: boolean;
+  /** CollisionStageOptions.particleCcd (false: off). */
+  readonly particleCcd: boolean | 'particles';
+  /** The particleCcd rewrites' scope. */
+  private readonly particleCcdScope: ParticleCcdScope;
   private readonly contactEntries: string[];
   private hullShaders = false;
   /** The capsule narrowphase is compiled into every contacts module from now on (useCapsuleNarrowphase). */
@@ -183,6 +185,7 @@ export class CollisionStage3D {
     if (this.particleMargin !== undefined && !this.particles) throw new Error('CollisionStage3D: particleMarginFraction needs a particle region');
     if (this.particles && this.customContacts) throw new Error('CollisionStage3D: a caller\'s contacts module does not collide particles');
     this.particleCcd = options.particleCcd ?? false;
+    this.particleCcdScope = this.particleCcd === 'particles' ? 'particles' : 'all';
     if (this.particleCcd && !this.particles) throw new Error('CollisionStage3D: particleCcd needs a particle region');
     // particleCcd rewrites the speculative particle modules, compiled from the start
     if (this.particleCcd) this.speculativeShaders = true;
@@ -222,7 +225,7 @@ export class CollisionStage3D {
     // (particleCcd's rewrite follows CCD's: its anchors are the speculative particle lines, which CCD leaves)
     const base = this.contactsBase(hulls, sensors, witness);
     const ccd = this.ccdShaders ? ccdContactsWGSL(base) : base;
-    return particleMarginWGSL(hullVertexContactsWGSL(this.particleCcd ? particleCcdContactsWGSL(ccd) : ccd, hulls && this.hullVertices), this.particleMargin, 2);
+    return particleMarginWGSL(hullVertexContactsWGSL(this.particleCcd ? particleCcdContactsWGSL(ccd, this.particleCcdScope) : ccd, hulls && this.hullVertices), this.particleMargin, 2);
   }
 
   /**
@@ -346,7 +349,7 @@ export class CollisionStage3D {
     const code = makeBroadphaseWGSL(particles, speculative, geometry);
     const self = this.selfCollisionShaders ? selfCollisionBroadphaseWGSL(code) : code;
     const ccd = this.ccdShaders ? ccdBroadphaseWGSL(self) : self;
-    return this.particleCcd ? particleCcdBroadphaseWGSL(ccd) : ccd;
+    return this.particleCcd ? particleCcdBroadphaseWGSL(ccd, this.particleCcdScope) : ccd;
   }
 
   /** Whether the broadphase pairs self-colliding particles (useSelfCollision; from the first use on). */
@@ -364,7 +367,7 @@ export class CollisionStage3D {
     if (!this.particles) throw new Error('CollisionStage3D: self-collision needs a particle region');
     const self = selfCollisionBroadphaseWGSL(makeBroadphaseWGSL(true, this.speculativeShaders, this.geometryShaders));
     const ccd = this.ccdShaders ? ccdBroadphaseWGSL(self) : self;
-    const code = this.particleCcd ? particleCcdBroadphaseWGSL(ccd) : ccd;
+    const code = this.particleCcd ? particleCcdBroadphaseWGSL(ccd, this.particleCcdScope) : ccd;
     const module = this.device.createShaderModule({ code });
     const pipeline = this.device.createPipelineLayout({ bindGroupLayouts: [this.layouts.broad] });
     const pipes: Record<string, GPUComputePipeline> = {};
