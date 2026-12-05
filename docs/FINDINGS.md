@@ -2,6 +2,41 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-05 — `World.save` keeps the sleep stage's queue: an arrival, a removal and a replaced queue resume bit-identically; a build without the fields drops it silently (STE-3759 save option (b))
+
+Source: `main` at `bfff8df` plus the `ste-3759-save-sleep-queue` branch; `tests-gpu/snapshot-sleep-queue.gpu.test.ts`
+(bounds in its header, committed before the first run). Headless Dawn, M4 Max only.
+
+| Bound | Result |
+|---|---|
+| 1. `moveTo` platform every step, a rider, a stack asleep; saved after step 200 with the arrival's request queued | queue `[[1, 13]]` (wake, cold, probe on the platform); body records bit-identical at every step 201-300, snapshots at 300 equal |
+| 2. A shelf removed under a box asleep on it, saved | `wakeAll: true` and `[[1, 75]]`; the same equality; the box falls to 0.233 m in both |
+| 3. Nothing queued | the sleep record holds its old five fields; existing snapshot tests 15 of 15 (one assertion changed: save used to refuse a queued wake) |
+| 4. The restoring World's own queue (its build's six requests and a wake) | replaced by the saved `[[1, 13]]`; continuation as bound 1 |
+| 5. Bad queues (slot past the block slots, negative, unknown or no bits, repeated or unordered, empty, malformed, `wakeAll: false`) | 9 of 9 refused with `World.SnapshotError` |
+
+**A reader without the fields.** `checkSnapshot` checks only the header fields it names and `World.restore` reads only
+those, so a build before this change accepts the snapshot and drops the queue without a word. Bound 2's snapshot with
+`wakeAll` deleted restores and diverges from step 201: the box stays asleep at 1.844 m in the air (World A's fell to
+0.233 m). The format stays version 2, as designed; making old readers refuse it would need a version bump.
+
+**First run: two errors in the test file, no bound moved** (both recorded in its header). Bound 4 did not run
+(`solver.wake` before the World's first flush: a RangeError). Bound 2's step-300 snapshots differed in `colorCap`
+only, with the records bit-identical, because World B read its bodies before its save and World A after; a readback
+adapts the colour capacity (a scratch run gave 5 against 8 from that alone).
+
+**The lead's gate: bound 2 failed once more, by a race in the World, now fixed** (2026-12-05, the branch merged with
+`main` at `9b440a5`). In the lead's gate the step-300 snapshots again differed in `colorCap` alone. Alone, the test
+file failed 1 run in 8. Every `adaptColors` call was logged in both Worlds over 12 repeats; 2 differed, both at
+step 230. World A's call saw `sleepingAtLastRead` 3 and kept the cap at 8; World B's saw 0 and shrank it to 5. At
+every 10th step the World starts its counters readback (which adapts the colour cap) and its sleep readback (which
+sets the sleeping count the adaptation reads) together, and which lands first varies from run to run. This was already
+on `main`, in any sleeping World; neither the merge nor what save and restore carry caused it. Fix (`World.step`): the
+adaptation waits for the sleep read in flight, so it sees that read's count. After it: 0 of 12 repeats differ, and the
+file passes 20 of 20 runs alone and 20 of 20 run four at a time. Still not saved: `sleepingAtLastRead` itself. It
+matters only to an adaptation before the restored World's first sleep read, which is an `adaptSoon` one (an overflow
+off the 10-step cadence); carrying it would add a field to the sleep record, which bound 3 holds at its old five.
+
 ## 2026-12-05 — Landings that keep their energy as spin: a compound landing on an edge or struck at one end spins up to 22 rad/s in one step with no loss of energy, and drives a part that had no contact 0.16-0.22 m into the ground (STE-3762, cause not yet found, no solver change)
 
 Source: `main` at `4efdaf7`, `scripts/spin-probe.ts` (parts `trace` and `count`), branch `ste-3762-spin-probe`; scratch runs

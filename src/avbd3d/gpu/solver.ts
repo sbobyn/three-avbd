@@ -623,7 +623,12 @@ export interface SolverSnapshotState {
   freeSlots: number[];
   /** staging: geometry manifolds staged per step (static meshes, heightfields, compounds; grown by adapt), 0 without. */
   capacities: { contacts: number; pairs: number; manifolds: number; parkedManifolds: number; parkedContacts: number; staging: number };
-  sleep: { epoch: number; encoded: number; quiet: number; paramsKey: string; step: number } | null;
+  /**
+   * `requests` and `wakeAll` (STE-3759, 2026-12-05; new in version 2's header, no bump): the sleep stage's queue for the
+   * next step, [slot, request bits] by slot ascending, and a wake of every island; each left out when empty, so a
+   * snapshot saved before them (save refused a non-empty queue then) means an empty queue.
+   */
+  sleep: { epoch: number; encoded: number; quiet: number; paramsKey: string; step: number; requests?: [number, number][]; wakeAll?: true } | null;
 }
 
 export interface GpuSolverOptions {
@@ -4647,7 +4652,7 @@ ${particleArgs}    ` }),
 
   // --- Snapshots (World.save / World.restore, STE-3347) ------------------------------------------
 
-  /** @internal A wake or allowSleep change is queued for the next step (World.save refuses to save it). */
+  /** @internal A wake or allowSleep change is queued for the next step (World.save keeps it since STE-3759). */
   get sleepRequestsPending(): boolean {
     return this.sleepStage?.pending ?? false;
   }
@@ -4697,8 +4702,38 @@ ${particleArgs}    ` }),
         contacts: s.contactCapacity, pairs: s.pairCapacity, manifolds: s.manifoldCapacity,
         parkedManifolds: this.sleepStage?.parkedManifolds ?? 0, parkedContacts: this.sleepStage?.parkedContacts ?? 0, staging: this.storage.stagingCapacity,
       },
-      sleep: this.sleepStage ? { epoch: this.sleepEpoch, encoded: this.encodedEpoch, quiet: this.quietEpoch, paramsKey: this.sleepParamsKey, step: this.sleepStep } : null,
+      sleep: this.sleepStage ? { epoch: this.sleepEpoch, encoded: this.encodedEpoch, quiet: this.quietEpoch, paramsKey: this.sleepParamsKey, step: this.sleepStep, ...this.sleepQueueState() } : null,
     };
+  }
+
+  /** The sleep stage's queue as snapshotState writes it: each field only when not empty (STE-3759). */
+  private sleepQueueState(): { requests?: [number, number][]; wakeAll?: true } {
+    const q = this.sleepStage!.queue;
+    return { ...(q.requests.length ? { requests: q.requests } : {}), ...(q.wakeAll ? { wakeAll: true as const } : {}) };
+  }
+
+  /**
+   * @internal World.restore, before anything is written (STE-3759): what is wrong with a snapshot's sleep queue for
+   * this solver, or null. A slot is a block slot; bits are a non-zero subset of the request bits this build knows.
+   */
+  checkSleepQueue(state: SolverSnapshotState): string | null {
+    const sleep = state.sleep as Record<string, unknown> | null;
+    if (!sleep) return null;
+    const requests = sleep.requests, wakeAll = sleep.wakeAll;
+    if (wakeAll !== undefined && wakeAll !== true) return `its sleep queue's wakeAll is ${JSON.stringify(wakeAll)}, not true or absent`;
+    if (requests === undefined) return null;
+    if (!Array.isArray(requests) || requests.length === 0) return 'its sleep queue\'s requests are malformed (absent when empty)';
+    const known = R_WAKE | R_KEEP_MASS | R_COLD | R_PROBE | R_ALLOW | R_FORBID | R_RESET;
+    let last = -1;
+    for (const r of requests as unknown[]) {
+      if (!Array.isArray(r) || r.length !== 2 || !Number.isInteger(r[0]) || !Number.isInteger(r[1])) return `its sleep queue holds a malformed request ${JSON.stringify(r)}`;
+      const [slot, bits] = r as [number, number];
+      if (slot < 0 || slot >= this.blockSlots) return `its sleep queue names slot ${slot}, not one of this World's ${this.blockSlots} block slots`;
+      if (slot <= last) return `its sleep queue's slots are not ascending and distinct (${slot} after ${last})`;
+      if (bits <= 0 || (bits & ~known) !== 0) return `its sleep queue holds request bits ${bits} for slot ${slot} (this build knows ${known})`;
+      last = slot;
+    }
+    return null;
   }
 
   /**
@@ -4861,6 +4896,8 @@ ${particleArgs}    ` }),
       this.quietEpoch = state.sleep.quiet;
       this.sleepParamsKey = state.sleep.paramsKey;
       this.sleepStep = state.sleep.step;
+      // The queue the saved World's next step would have applied, in place of this one's (STE-3759)
+      this.sleepStage?.restoreQueue(state.sleep.requests ?? [], state.sleep.wakeAll === true);
     }
     this.directEpoch++;
     this.directSizes = null;
