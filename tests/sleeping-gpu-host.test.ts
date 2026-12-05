@@ -139,14 +139,27 @@ const UNCOLOURED_APART: [string, string][] = [
   if (col == NO_COLOR) { col = params.colorCap - 1u; }
 `],
 ];
+// (Pending the lead's authorisation, STE-3738 follow-up:) and a sleeping body keeps its colour (makeTopologyWGSL
+// keepColours): these two rewrites too, each matching the no-sleep topology module once.
+const KEEP_COLOURS: [string, string][] = [
+  [`  if (!dynamicBody(i32(b))) { atomicStore(&color[dst + b], NO_COLOR); return; }
+  var col = state(0u, b) & 0xffu;
+`, `  if (!dynamicBody(i32(b))) { atomicStore(&color[dst + b], state(0u, b) & 0xffu); return; }
+  var col = state(0u, b) & 0xffu;
+  if (col >= params.colorCap) { col = NO_COLOR; }
+`],
+  [`  if (!dynamicBody(i32(b))) { atomicStore(&color[b], NO_COLOR); return; }
+  var pending`, `  if (!dynamicBody(i32(b))) { atomicStore(&color[b], col); return; }
+  var pending`],
+];
 const isTopology = (l: string) => l.startsWith('module') && l.includes('fn colorCount(');
-/** The plain log with UNCOLOURED_APART applied to each topology module (each rewrite matching exactly once). */
+/** The plain log with UNCOLOURED_APART and KEEP_COLOURS applied to each topology module (each rewrite matching exactly once). */
 function uncolouredApart(log: string[]): string[] {
   let modules = 0;
   const out = log.map((l) => {
     if (!isTopology(l)) return l;
     modules++;
-    for (const [from, to] of UNCOLOURED_APART) {
+    for (const [from, to] of [...UNCOLOURED_APART, ...KEEP_COLOURS]) {
       assert.equal(l.split(from).length, 2, 'each rewrite matches the no-sleep topology module once');
       l = l.replace(from, to);
     }
