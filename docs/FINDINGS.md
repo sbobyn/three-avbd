@@ -2,9 +2,9 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
-## 2026-12-04 — Aligned hinges: off-axis rows that are 0 only when aligned stop every flip and every guard break on the stairs, but settle is missed once more with `exactSpin` (4 of 8 runs against 3), so the option is not delivered (STE-3745)
+## 2026-12-04 — Aligned hinges: off-axis rows that are 0 only when aligned stop every flip and every guard break on the stairs; the settle bound is missed with `exactSpin` (12 of 24 runs against a limit of 11), and the option ships as an opt-in by lead decision with that limit stated (STE-3745)
 
-Source: `main` at `f6d8fd5` for the measurements, rebased onto `fcccd86`; branch `ste-3745-align-hinges` (no PR).
+Source: `main` at `f6d8fd5` for the 8-run measurements, `fcccd86` for the 24-run bound; branch `ste-3745-align-hinges`.
 M4 Max, Dawn (`apple · metal-3`) only. Measured with `scripts/hinge-limit-contact.ts` and the test suites. The
 global toggles and the off-axis floor ×4 below were scratch edits, reverted.
 
@@ -86,10 +86,29 @@ option; settle misses with it at most 3 more than without in each mode; and (a) 
   bodies thrown far and come to rest count as settled. So the settle count alone favours the runs that blew up.
 - The test's own run (gravity unperturbed) passes with `exactSpin` and the option: 68.15 mm, 17.66° past, 1.59%
   moving, fastest 1.94. With `exactSpin` alone it fails at 131.97 mm and 219.67°.
-- Not delivered (no PR); the lead decides.
+- The real test's run was made through a scratch options hook in `tests-gpu/hinges-scene.gpu.test.ts`, reverted.
 
-**Verdict.** The rows do what they are for: no flips and no guard breaks in 16 runs, the restored state calm, the
-capsule ragdolls unchanged. Bound (b) misses by one `exactSpin` run, so the option is not delivered; the lead decides.
+**Lead decision, 2026-12-04.** (b') is recorded as missed (12 against a limit of 11, `exactSpin` with the option) and is
+not replaced a second time. `alignHinges` ships as an opt-in anyway, as a lead decision with the miss stated:
+- Defaults, oracles and default shaders are untouched. Within 90° the option changes nothing: in the default mode
+  settle is missed in 14 of 24 runs with it and without it, and the capsule ragdolls are identical.
+- In the default mode it removes every guard break (11 runs to 0) and leaves the settle count unchanged.
+- With `exactSpin` it removes every flip (24 runs to 0) and every guard break (17 to 0); runs outside any bound go
+  from 20 to 12.
+- The settle-only count rises from 8 to 12 because the baseline counts as settled runs that had already thrown bodies
+  past a guard. The 12 misses are narrow: 2.18-3.23% of bodies moving against the 2% bound.
+- **Known limit**, documented in `docs/API.md` and the option's doc comment: with `exactSpin`, ragdoll piles settle
+  less often within the 2% moving bound (12 of 24 runs missed, against 8 of 24 without the option). The cause is not
+  established.
+
+**Verdict.** The rows do what they are for:
+- no flips and no guard breaks in 48 runs;
+- the restored state calm;
+- the capsule ragdolls unchanged;
+- `exactSpin` passing the real stairs test.
+
+Both settle bounds missed by one `exactSpin` run: (b) on 8 runs and (b') on 24. The option ships as an opt-in with
+that limit stated. The option-2 floor ×4 is not built.
 
 ## 2026-12-04 — Re-enabling self-collision on overlapping layers: held only until a counters readback lands, as documented; the cloth-pile toggle test never yielded (STE-3749, cause only, no library change)
 

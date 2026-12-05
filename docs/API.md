@@ -1789,10 +1789,15 @@ custom solve module (`shaders.solve`: refused). `World.create` validates it befo
     hinge modules, and a module without hinges is unchanged.
   - Tests: `tests/align-hinges.test.ts` and `tests-gpu/align-hinges.gpu.test.ts`; seeded parity
     3.7e-7.
-  - Measured (FINDINGS 2026-12-04 "Aligned hinges"):
-    - 0 hinges flipped and 0 guard breaks in 16 stairs runs.
-    - Settle missed in 5 of 8 runs by default (5 without the option) and 4 of 8 with `exactSpin`
-      (3 without).
+  - Measured on the stairs (FINDINGS 2026-12-04 "Aligned hinges"):
+    - 0 hinges flipped and 0 guard breaks in 48 runs, against 11 and 17 runs breaking a guard without the
+      option (default, `exactSpin`).
+    - With `exactSpin`, the 200 ragdolls on stairs pass their test.
+  - **Known limit:** with `exactSpin`, ragdoll piles settle less often within the 2% moving bound: settle
+    is missed in 12 of 24 stairs runs, against 8 of 24 without the option. The misses are 2.18-3.23% of
+    bodies moving. The cause is not established. In the default mode the count is the same with and
+    without the option (14 of 24).
+  - The settle bound set for it was missed, and it ships as an opt-in by lead decision.
 
 - **Swing-twist limits** (added after the tuning, same ticket): the swing-twist variant is
   compiled through the same rewrite. `alpha` reaches its warm start, primal and dual alike (both
