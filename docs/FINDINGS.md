@@ -2,6 +2,154 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — Exact spin in contact scenes: what the five broken bounds need; angular damping is not the fix, and three of the five are defects the decay was hiding (STE-3698, measurement only)
+
+Source: `main` at `58b0634`, rechecked on `45c3260` (bullet and compound bit-identical), branch `ste-3698-contact-spin`.
+M4 Max, Dawn (`apple · metal-3`) only. Measured with `scripts/exact-spin-contacts.ts`. Nothing in the library, no
+default and no pin changed.
+
+Question (lead): five GPU tests broke their bounds when `exactSpin` was tried as the World's default (#276). For each,
+with `exactSpin` per World:
+1. which bodies carry the extra spin, and where it comes from;
+2. does the existing per-body angular `damping` restore the bound, at what rate, and what does that rate cost a free
+   body;
+3. is any of them a contact-solver defect that the read-back decay was hiding?
+
+**Method.** The script rebuilds each scene as its test does and runs three ways: the default, `exactSpin`, and
+`exactSpin` with every dynamic body's angular damping raised to c ∈ {1, 2, 4, 8, 16} /s (`Body.setDamping`; a larger own
+rate is kept). The bounds are the tests' own, unchanged; none was restated. Attribution reads every body every step: its
+largest |ω|, the step where |ω| rose most, whether that was its stopping step (speed halved from above 1 m/s), and its
+contacts' angular impulse there. A stopping step's final λ can be 0 (STE-3732), so for the bullet the spin is checked
+against a rigid-impulse estimate instead. Each scene is then perturbed to tell a defect from a lucky trajectory:
+- gravity × (1 ± k·10⁻⁶), as `tests-gpu/chaotic-counts.ts` does;
+- or the landing velocity moved by 1-16 mm/s;
+- or a run at 120 Hz;
+- or a `World.save` of the `exactSpin` run, restored into a default World.
+
+**What the default's read-back costs, and what damping costs.** The read-back takes `ω² h / 8` of |ω| a second. At 60
+Hz that is 0.21/s at 10 rad/s, 1.9/s at 30, 21/s at 100 and 48/s at 152. It is a damping that grows with spin and is
+nearly nothing for slow bodies. Angular damping c is the same rate at every spin.
+
+| Free body, 1 s at 60 Hz | 2 rad/s | 10 rad/s | 30 rad/s | 100 rad/s |
+|---|---|---|---|---|
+| Default (read-back decay) keeps | 0.992 | 0.840 | 0.459 | 0.153 |
+| `exactSpin` keeps | 1 | 1 | 1 | 1 |
+| `exactSpin` + damping c 2 keeps | 0.135 | 0.135 | 0.135 | 0.135 |
+| `exactSpin` + damping c 8 keeps | 3.4e-4 | 3.4e-4 | 3.4e-4 | 3.4e-4 |
+| `exactSpin` + damping c 16 keeps | 1.1e-7 | 1.1e-7 | 1.1e-7 | 1.1e-7 |
+
+**Results.**
+
+| Scene (test bound) | Default | `exactSpin` | c 1 | c 2 | c 4 | c 8 | c 16 |
+|---|---|---|---|---|---|---|---|
+| Tilted bullets, 24 shots (none crosses) | 0 | 1 | 1 | 1 | 1 | 1 | **0** |
+| Pour, lost a run over k 0-2 (mean ≤ 5) | 1 2 5 | 28 22 31 | 17 16 17 | 14 14 6 | 8 4 7 | **3 2 6** | **4 5 3** |
+| Terrain, deepest past the margin (< 2 cm) | 1.12 cm | 7.77 cm | 7.71 | **0.51** | 2.83 | 3.16 | 3.16 |
+| Compound on the slab, distance (< 1 mm) | 0.12 mm | 14.5 mm | **0.04** | **0.50** | **0.02** | **0.02** | **0.02** |
+| Ragdolls, past a limit (< 30°) | 19.85° | 219.67° | 219.67° | **17.95°** | 54.28° | **14.92°** | **14.94°** |
+| Ragdolls, anchor separation (< 100 mm) | 72.6 | 132.0 | 132.0 | **74.0** | 111.3 | **70.3** | **69.9** |
+
+Bold: within the bound with `exactSpin`. The ragdolls already damp at 1/s, so c 1 is the same run as `exactSpin`.
+
+**Tilted bullet (box, 50 m/s, 30°, tilt 0.7).**
+- **Where the spin comes from:** the stopping step's contact impulse, at step 2. It is identical in both modes up to
+  the end of that step, a turn of 1.81 rad. The read-back makes it 152 rad/s with `exactSpin` and 94 rad/s with the
+  default, which then decays (72, 62, 55 … 31 rad/s at step 9).
+- **The spin is physical.** A frictionless, e = 0 impulse at that cube's first corner would leave it spinning at 521
+  rad/s. So this is not the uneven-λ torque of STE-3732.
+- **Why it crosses:** at 152 rad/s the box turns 2.5 rad a step. That is far past what contacts linearised at the step
+  start can hold, and CCD sweeps the centre (its own header: "Not covered: … rotation"). By step 4 its centre is inside
+  the 2 cm wall, and it leaves at 15 m/s.
+- **At 120 Hz:** this shot holds in both modes (peak 81 rad/s). But a 200 m/s box at 30°, tilt 1.3, crosses in both,
+  the default included (163 rad/s default, 223 with `exactSpin`).
+- **Damping:** c 16 restores the bound; c 8 does not.
+
+**Pour.**
+- **The lost boxes:** 37 of 4,096 with `exactSpin`, 4 with the default (k 0, read every step).
+  - Every lost box made its largest spin rise in ongoing contact, not in a stopping step.
+  - With `exactSpin`, 31 of the 37 peaked above 100 rad/s (median 115, max 223). Each was gone 0-10 steps later.
+  - Across all boxes, 115 pass 100 rad/s with `exactSpin` and 4 with the default.
+- **No energy is injected.** The pour's total energy (½mv², spin, and height above the floor) never rose in any step in
+  either mode. From 833 J at the start, spin energy peaked at 15 J with `exactSpin` and 6 J with the default. The spin
+  moves between boxes inside the pile.
+- **The mechanism is the per-step turn,** as for the bullet. At 120 Hz the pour loses 0 in each of k 0-2 in both modes.
+- **Damping:** c 8 restores the mean (3.67); c 4 does not (6.33).
+- **Caveat:** reading every step changes the pour itself (4 and 37 lost at k 0, against 1 and 28 with the test's reads
+  every 10 steps). The table uses the test's reads.
+
+**Terrain (2,304 hulls).**
+- **Not spin.** The spin distributions match: median peak 10.1 rad/s with the default and 10.2 with `exactSpin`; max 27
+  and 29.
+- The two deep hulls (494 at 7.77 cm, 1046 at 4.90 cm) peaked at 10-12 rad/s on landing and rest at |ω| 0.00.
+- **The default does it too.** With gravity perturbed (k 2 and k 4), the default rests hull 593 8.04 cm deep. With
+  `exactSpin`, k 1-4 give 7.77, 4.91, 7.77 and 11.09 cm.
+- Damping does not help in order: c 2 passes, c 4-16 fail.
+- **Verdict:** a resting hull on the heightfield can sit 5-11 cm past the margin. That is a contact defect that exists
+  with the default. The test passes only on its own trajectory.
+
+**Compound sphere on the slab.**
+- **Not spin:** 2-4 rad/s, so the read-back's equivalent damping is 0.03/s.
+- The two bodies part at step ~100, as the sphere rolls over the slab's edge at x ≈ 1.9. The native sphere and the
+  one-part compound meet a box edge differently, and the spin then jumps from 2 to 4 rad/s.
+- **The default does it too.** Moving the landing vx by 1-16 mm/s, the default breaks the bound in 5 of 16 landings
+  (up to 14.5 mm), and `exactSpin` in 7 of 16.
+- Every damping rate passes on the test's own landing.
+- **Verdict:** the bound is fragile at that edge in the default. Not something the decay was hiding.
+
+**Ragdolls (`hinges-scene.gpu.test.ts`, World defaults).**
+- **Not the impact.** The `exactSpin` failure is ragdoll 124's left elbow, late in the run (step ~1500 of 1,800).
+- **The mechanism:**
+  - Two contacts press its forearm slowly (0.07-0.1 rad/s) into the elbow's −137.5° limit. The upper arm has none.
+  - On engagement (step 1503) the hinge jumps 36° past the limit in one step, with no new contact on the arm.
+  - Two steps later the forearm spins at 220 rad/s.
+- In the default run the same elbow rests at −56.6° and never reaches its limit.
+- **The default blows up from the same state.** Saved from the `exactSpin` run at step 1495 and restored into a default
+  World, the elbow goes 51.01° past its limit and the forearm reaches 100.8 rad/s. The `exactSpin` World goes 295.50°
+  past and reaches 238.5 rad/s. The decay only shrinks the blow-up.
+- **With gravity perturbed (k 1-8):**
+  - the default breaks the 30° guard in 4 of 8 runs (66.31° at the impact, step 40, ragdoll 131's elbow). This is the
+    same ~66° impact overshoot that the hinge-limit-floor test pins;
+  - `exactSpin` breaks a guard in all 8, ragdoll 124's elbow in 6 of them.
+- **Damping:** c 2, 8 and 16 pass; c 4 fails (54.28°).
+- **Verdict:** a hinge limit that meets contact pressure. That is a joint defect `exactSpin`'s trajectory reaches; it
+  does not create it.
+
+**Answers.**
+1. **Where the spin comes from.**
+   - Bullet: the stopping step's contact impulse, physical.
+   - Pour: contact inside the pile, where energy moves between boxes.
+   - Terrain and compound: no extra spin worth the name.
+   - Ragdolls: a hinge limit engaging under contact pressure.
+   - The step after a stop, where the impact's warm start acts (STE-3732), is the largest rise for only 30-39 of about
+     3,000 pour boxes past 20 rad/s.
+   - In the steps where spin rises most, friction's angular impulse is 0.5-0.6 of the normal rows' (pour and terrain).
+2. **Damping is not the fix.** No single rate restores all five. Pour needs c ≥ 8 and the bullet c ≥ 16; that keeps
+   3.4e-4 and 1.1e-7 of a free spin after 1 s, so it removes free spin altogether. Terrain and ragdolls pass at some
+   rates and fail at higher ones, so the outcome is luck, not a margin.
+3. **Defects the decay was hiding.**
+   - **Bullet and pour:** a large turn per step (ω·h past about 1.5-2.5 rad) that neither contacts nor CCD handle.
+     This is not uneven λ. At 120 Hz both bounds hold for this shot and pour. A 200 m/s box crosses with the default
+     too.
+   - **Ragdolls:** a hinge-limit defect. The default fails from the same state.
+   - **Terrain and compound:** failures the default also shows when its trajectory is perturbed. The tests pass on their
+     own trajectory only.
+
+**Proposals** (none built or measured; each would be opt-in or a test change):
+1. **The per-step turn.** Either cap |ω|·h for a body moving with contacts, or add the turn to CCD's handling of boxes
+   and hulls against fixed bodies. Measure against the pour and the 200 m/s tilted box.
+2. **The hinge limit under contact.** Reproduce ragdoll 124's elbow from its saved state in a small scene, then look at
+   the limit row's step-start stabilisation and its penalty ramp.
+3. **Terrain and compound tests.** Their bounds hold on one trajectory only. Running them over perturbations as
+   `chaotic-counts.ts` does, as the pour test now does, would show the real spread. Lead's call.
+4. **`exactSpin` as the default** stays blocked by 1 and 2. Angular damping would trade free spin for contact scenes,
+   which is the decay again at a fixed rate.
+
+**Correction to the 2026-12-04 `gyroscopicMidpoint` entry.** That entry and #276 list "200 ragdolls on stairs, with
+`bodyFrameInertia`". The failing test is `hinges-scene.gpu.test.ts` at World defaults, with no `bodyFrameInertia`. It
+broke both guards: anchor separation 0.132 m, and a hinge 3.83 rad (219.67°) past its limit. The earlier report gave
+the second number without its unit. Measured again here: 132.0 mm and 219.67°.
+
+
 ## 2026-12-04 — CCD rebound: an impact's push is no longer warm-started (boxes and hulls 0-0.05 m/s); three ways to stop dense bullets evenly each broke a CCD bound, so that fix is parked (STE-3732)
 
 Source: branch `ste-3732-ccd-rebound` from `main` at `58b0634` (the rebound), and the local hold branches
