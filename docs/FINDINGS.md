@@ -70,11 +70,15 @@ friction: the reference rider fails differently (contact chatter, a normal force
 reference incline does not show the defect at all.
 
 **Why this test could not have confirmed the GPU hypothesis.** The hypothesis is that a clamped friction row keeps a
-large tangential penalty in the Hessian, which the GPU has: with `massPenalty` a contact's rows start at m/dt². In the
-reference the tangential penalty stayed at `PENALTY_MIN` (1.0) in every run, so its clamped row carried almost no
-Hessian weight to begin with (about 4% of the rider's m/dt²), and taking it away (Eq. 14's k̃, median 0) could change
-little of what the GPU's row does. A reference run that starts the rows at m/dt² would be the comparable one; none was
-made here.
+large tangential penalty in the Hessian, which the GPU's rider has: 120-386 against m/dt² 24 ("A rider left behind on
+a reversing platform", below). In the reference the tangential penalty stayed at `PENALTY_MIN` (1.0) in every run, so
+its clamped row carried almost no Hessian weight to begin with (about 4% of the rider's m/dt²), and taking it away
+(Eq. 14's k̃, median 0) could change little of what the GPU's row does. Where the GPU's tangential penalty comes from
+is not `massPenalty` directly: on the GPU it floors only the normal row at m/dt² (`contactPenaltyMin`; the friction
+rows get a floor only under `FRICTION_MASS_PENALTY`, off, `src/avbd3d/gpu/layout.ts`), so the friction rows start at
+`PENALTY_MIN` there too and reach their 120-386 by the ramp while sticking, carried by the contact history. (Corrected
+before the PR merged: an earlier draft of this paragraph said `massPenalty` starts the GPU's rows at m/dt².) A
+reference run whose friction rows carry such a penalty into a slide would be the comparable one; none was made here.
 
 **Expectations that were wrong** (stated in the header before the run, kept as written): B ≤ 0.02 m with μ_eff ≥ 0.45
 (0.1574 m, 0.160); T ≤ 0.01 m (0.2645); BT within 0.005 m of T (0.2615 apart); the 30° incline's default about
