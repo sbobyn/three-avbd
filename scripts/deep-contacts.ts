@@ -1,5 +1,5 @@
-// Deep-contact recovery (STE-3739, 2026-12-04; docs/FINDINGS.md "A deep contact recovers 1% a step"), headless on
-// Dawn, M4 Max numbers only. Three modes:
+// Deep-contact recovery (STE-3739, 2026-12-04; docs/FINDINGS.md "A deep contact recovers 1% a step" and "deepContacts
+// as a default"), headless on Dawn, M4 Max numbers only. Four modes:
 //
 //   isolation  one body at rest with its lowest point D under a flat floor (y = 0): a heightfield, the same triangles
 //              as a static mesh, or a fixed box; a 0.4 m box, a chair's leg (capsule r 0.04, half length 0.19), a chair
@@ -9,7 +9,11 @@
 //              dt 1/120, and `deepContacts` (DEEP below).
 //   pour       the compounds page's pour (tests-gpu/compounds-page.gpu.test.ts's scene and criteria: a part point 0.2 m
 //              under the ground at a read every 60 steps is lost) of `count` compounds for `steps`, with and without
-//              DEEP, with and without `ccd: true`.
+//              DEEP, with and without `ccd: true` (`--only-deep`: without DEEP not run).
+//   roundoff   whether a setting that never acts (`{ speed: 1000 }`, `{ alpha: 0.9, depth: 10 }`, both) steps exactly as
+//              the default: every body record bit for bit after a box 4 cm into a heightfield for 60 steps (the GPU
+//              test's control), the released chair pile for 360 frames (tests-gpu/sdf-released.gpu.test.ts), and the
+//              pour of `count` (default 1,000) for 180 steps.
 //   cost       the pour of `count` compounds, with and without DEEP in turns: 60 steps untimed, then `steps` timed with
 //              a wait every 10, ms a step; each run waits until no other GPU job is running and is taken again if one
 //              started during it.
@@ -17,8 +21,13 @@
 //   node --experimental-transform-types --no-warnings scripts/deep-contacts.ts isolation [filter]
 //   node --experimental-transform-types --no-warnings scripts/deep-contacts.ts pour [count] [steps]
 //   node --experimental-transform-types --no-warnings scripts/deep-contacts.ts cost [count] [steps] [rounds]
+//   node --experimental-transform-types --no-warnings scripts/deep-contacts.ts roundoff [count]
+// `--deep '{"alpha":0.9,"depth":0.1,"speed":0.5}'` (after the other arguments) replaces DEEP in isolation, pour and cost.
 
 import { execSync } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
+import { instantiateReleased, loadReleasedScene, type ReadAsset } from '../src/sdf-released/scenes.ts';
+import { measuredFrame } from '../src/sdf-released/metrics.ts';
 import { buildCompounds, groundHeights, KINDS, pileLayout, worldOptions } from '../examples/compounds-scene.ts';
 import { transform, vec3 } from '../src/avbd3d/ref/math.ts';
 import { heightfieldCorners, type Heightfield } from '../src/queries/heightfield.ts';
@@ -30,7 +39,8 @@ if (skip || !device) {
   process.exit(0);
 }
 const gpu = device;
-const DEEP: DeepContacts = { alpha: 0.9, depth: 0.05, speed: 1 };
+const option = (k: string) => { const i = process.argv.indexOf(k); return i > 0 ? process.argv[i + 1] : undefined; };
+const DEEP: DeepContacts = option('--deep') ? JSON.parse(option('--deep')!) : { alpha: 0.9, depth: 0.05, speed: 1 };
 const MARGIN = 0.01;
 
 type Floor = 'hf' | 'mesh' | 'box';
@@ -157,6 +167,48 @@ function otherGpuJobs(): number {
   }).length;
 }
 
+/** Floats of two body records that differ (bit for bit), and the largest difference. */
+function compare(a: Float32Array, b: Float32Array) {
+  let differ = 0, worst = 0;
+  for (let i = 0; i < a.length; i++) if (!Object.is(a[i], b[i])) { differ++; worst = Math.max(worst, Math.abs(a[i] - b[i])); }
+  return `${differ} of ${a.length} floats differ${differ ? ` (largest ${worst.toExponential(2)})` : ''}`;
+}
+
+/** The body records after each scene of the roundoff mode, with `deep` (or the default). */
+async function roundoffScenes(deep: DeepContacts | undefined, count: number) {
+  const options = deep ? { deepContacts: deep } : {};
+  const out: { name: string; bodies: Float32Array; note: string }[] = [];
+  {
+    const world = await World.create({ device: gpu, maxBodies: 4, ...options });
+    world.addHeightfield({ heights: new Float32Array(17 * 17), rows: 17, columns: 17, size: [8, 8] });
+    world.addBox({ size: [0.4, 0.4, 0.4], position: [0, 0.2 - 0.04, 0], density: 500 });
+    for (let k = 0; k < 60; k++) world.step();
+    out.push({ name: 'box 4 cm into a heightfield, 60 steps', bodies: await world.solver.readBodies(), note: '' });
+    world.destroy();
+  }
+  {
+    const read: ReadAsset = async (path) => {
+      const b = await readFile(new URL(`../tests/fixtures/${path}`, import.meta.url));
+      return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer;
+    };
+    const scene = await loadReleasedScene(6, read);
+    const { world, bodies } = await instantiateReleased(scene, { device: gpu, ...options });
+    let last;
+    for (let frame = 1; frame <= 360; frame++) last = await measuredFrame(scene, world, bodies, frame, frame % 30 === 0);
+    out.push({ name: 'released chair pile, 360 frames', bodies: await world.solver.readBodies(), note: `kinetic energy ${last!.kineticEnergy.toExponential(4)} J` });
+    world.destroy();
+    scene.dispose();
+  }
+  {
+    const world = await World.create({ device: gpu, ...worldOptions(pileLayout(count)), ...options });
+    buildCompounds(world, count, groundHeights()).fill();
+    for (let k = 0; k < 180; k++) world.step();
+    out.push({ name: `pour of ${count}, 180 steps`, bodies: await world.solver.readBodies(), note: '' });
+    world.destroy();
+  }
+  return out;
+}
+
 const mode = process.argv[2] ?? 'isolation';
 if (mode === 'isolation') {
   const cases: Case[] = [];
@@ -177,9 +229,17 @@ if (mode === 'isolation') {
 } else if (mode === 'pour') {
   const count = Number(process.argv[3] ?? 10000), steps = Number(process.argv[4] ?? 180);
   console.log(`the compounds page's pour of ${count} for ${steps} steps, read every 60; deepContacts ${JSON.stringify(DEEP)}; M4 Max`);
-  for (const ccd of [false, true]) for (const deep of [false, true]) {
+  for (const ccd of [false, true]) for (const deep of process.argv.includes('--only-deep') ? [true] : [false, true]) {
     const r = await pour(count, steps, deep, ccd);
     console.log(`${deep ? 'deepContacts' : 'default     '} ccd ${ccd ? 'on ' : 'off'}: lost ${r.lost.length} [${r.lost.join(' ')}], deepest kept part point ${(1000 * r.deepest).toFixed(0)} mm`);
+  }
+} else if (mode === 'roundoff') {
+  const count = Number(process.argv[3] ?? 1000);
+  const base = await roundoffScenes(undefined, count);
+  console.log(`settings that never act against the default, body records bit for bit; M4 Max\n${base.map((s) => `default: ${s.name}${s.note ? `, ${s.note}` : ''}`).join('\n')}`);
+  for (const d of [{ speed: 1000 }, { alpha: 0.9, depth: 10 }, { alpha: 0.9, depth: 10, speed: 1000 }] as DeepContacts[]) {
+    const r = await roundoffScenes(d, count);
+    r.forEach((s, i) => console.log(`${JSON.stringify(d)}: ${s.name}: ${compare(base[i].bodies, s.bodies)}${s.note ? `, ${s.note}` : ''}`));
   }
 } else {
   const count = Number(process.argv[3] ?? 2000), steps = Number(process.argv[4] ?? 360), rounds = Number(process.argv[5] ?? 5);

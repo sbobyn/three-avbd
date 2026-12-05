@@ -1417,7 +1417,7 @@ export class GpuSolver3D {
   private islandSlots = 0;
   /** The sleep passes (./sleeping.ts), only with GpuSolverOptions.sleep. */
   private sleepStage: SleepStage3D | null = null;
-  /** With sleep, the topology counts a body not yet coloured apart (makeTopologyWGSL uncolouredApart, STE-3738). */
+  /** With sleep, the topology counts a body not yet coloured apart and keeps a sleeping body's colour (makeTopologyWGSL uncolouredApart and keepColours, STE-3738). */
   private readonly uncolouredApart: boolean;
   /** Host changes since the solver was made that sleeping must see (wakes, writes, structure, targets). */
   private sleepEpoch = 0;
@@ -1750,7 +1750,7 @@ export class GpuSolver3D {
       }
 ${particleArgs}    ` }),
     });
-    this.topologyBase = makeTopologyWGSL(PRELUDE_3D, TOPOLOGY_ACCESSORS_3D, `atomicStore(&counters[${C_TAIL_BODIES}u], atomicLoad(&color[params.colorHistOffset + MAX_COLORS * ${histRow}]) - atomicLoad(&color[params.colorHistOffset + ${SPARSE_COLOR_START}u * ${histRow}]));`, C_CLASHING_COLORS, particles, this.uncolouredApart);
+    this.topologyBase = makeTopologyWGSL(PRELUDE_3D, TOPOLOGY_ACCESSORS_3D, `atomicStore(&counters[${C_TAIL_BODIES}u], atomicLoad(&color[params.colorHistOffset + MAX_COLORS * ${histRow}]) - atomicLoad(&color[params.colorHistOffset + ${SPARSE_COLOR_START}u * ${histRow}]));`, C_CLASHING_COLORS, particles, this.uncolouredApart, this.uncolouredApart);
     this.topology = new TopologyStage(d, this.storage, {
       label: 'topology 3d',
       code: this.topologyCode(this.bending, this.aero),
@@ -4261,6 +4261,8 @@ ${particleArgs}    ` }),
     // (Checked, and its variants compiled, before anything of this step is written)
     // particleCcd: c0 = (gap + margin) / (1 − α) for an open contact (wgsl-particle-ccd.ts)
     if (this.particleCcd && !(this.params.alpha <= 0.999)) throw new RangeError(`particleCcd needs alpha at most 0.999 (the gap is stored over 1 - alpha), not ${this.params.alpha}`);
+    // deepContacts: its normal row divides by 1 − α (wgsl-deep-contacts.ts)
+    if (this.deepContacts && !(this.params.alpha <= 0.999)) throw new RangeError(`deepContacts needs alpha at most 0.999 (its normal row divides by 1 - alpha), not ${this.params.alpha}`);
     this.particleSpeculation = this.speculativeDistance();
     this.ccdSpeed = this.ccdThreshold();
     let liveWorldAnchors = false;

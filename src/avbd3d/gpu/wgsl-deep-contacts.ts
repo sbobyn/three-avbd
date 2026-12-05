@@ -60,15 +60,21 @@ export function deepContactsWGSL(code: string, d: ReturnType<typeof checkDeepCon
   const rows = code.split(NORMAL);
   if (at.length !== 2 || rows.length !== 2) throw new Error(`deepContactsWGSL: the module holds evalContact ${at.length - 1} times and its normal row ${rows.length - 1} times, not once; update ./wgsl-deep-contacts.ts`);
   const header = [`const DEEP_DEPTH: f32 = ${f32(d.depth)};`];
-  const lines = ['  let keep = 1.0 - alpha;', '  // Deep contacts (./wgsl-deep-contacts.ts): the step-start depth past DEEP_DEPTH at DEEP_ALPHA, the correction at most DEPENETRATION_SPEED dt', '  var c0n = k.c0x * keep;'];
+  // The row keeps the default's c0 * keep + dot(...), and c0 is k.c0x itself, unchanged, where the option does not act
+  // (a min and a max, no branch), so such a contact rounds as the default's does: a branch or select over the row moved
+  // every contact's round-off, the compiler no longer fusing the default's product into the sum (STE-3739, FINDINGS
+  // 2026-12-04 "`deepContacts` as a default"). The step's α is at most 0.999 with deepContacts (GpuSolver3D.step), so
+  // keep >= 0.001
+  const lines = ['  let keep = 1.0 - alpha;', '  // Deep contacts (./wgsl-deep-contacts.ts): the step-start depth past DEEP_DEPTH at DEEP_ALPHA, the correction at most DEPENETRATION_SPEED dt', '  var c0 = k.c0x;'];
   if (d.alpha !== undefined) {
     header.push(`const DEEP_ALPHA: f32 = ${f32(d.alpha)};`);
-    lines.push('  if (k.c0x < -DEEP_DEPTH) { c0n = -DEEP_DEPTH * keep + (k.c0x + DEEP_DEPTH) * (1.0 - DEEP_ALPHA); }');
+    // c0 * keep = -DEEP_DEPTH * keep + (k.c0x + DEEP_DEPTH) * (1 - DEEP_ALPHA) past DEEP_DEPTH
+    lines.push('  c0 = c0 + min(c0 + DEEP_DEPTH, 0.0) * ((1.0 - DEEP_ALPHA) / keep - 1.0);');
   }
   if (d.speed !== undefined) {
     header.push(`const DEPENETRATION_SPEED: f32 = ${f32(d.speed)};`);
-    lines.push('  c0n = max(c0n, -DEPENETRATION_SPEED * params.dt);');
+    lines.push('  c0 = max(c0, -DEPENETRATION_SPEED * params.dt / keep);');
   }
-  lines.push('  e.C = vec3f(', '    c0n + dot(n, A.dLin)');
+  lines.push('  e.C = vec3f(', '    c0 * keep + dot(n, A.dLin)');
   return rows.join(lines.join('\n')).split(EVAL).join(`${header.join('\n')}\n\n${EVAL}`);
 }

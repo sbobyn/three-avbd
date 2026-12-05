@@ -1,21 +1,25 @@
 // Cloth pile (STE-3653 D3-11): 4 to 64 self-colliding 32 × 32 sheets dropped in a column onto a fixed sphere and
 // box, on the public World API. The scene is cloth-pile-scene.ts; this file draws it and handles the controls. Each
 // sheet is a ClothMesh and the props and floor are BodyMeshes (drawn from the solver's buffers, nothing read back).
-// A count button and Drop again rebuild the World (the old one and its meshes are destroyed first). Not yet checked
-// in a browser: its scene runs headless in tests-gpu/cloth-pile.gpu.test.ts and scripts/cloth-pile.ts.
+// A count button, a rate button and Drop again rebuild the World (the old one and its meshes are destroyed first);
+// the rates are 120 Hz and 60 Hz with particleCcd 'particles' (RATES). Self-collision turns off and on mid-run
+// through the public World.setSelfCollision (STE-3737), without a rebuild. Not yet checked in a browser: its scene
+// runs headless in tests-gpu/cloth-pile.gpu.test.ts and scripts/cloth-pile.ts.
 
 import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { BodyMesh, ClothMesh, recommendedLimits, World } from '../src/lib/index.ts';
-import { buildClothPile, type ClothPile, COUNTS, START, worldOptions } from './cloth-pile-scene.ts';
+import { buildClothPile, type ClothPile, COUNTS, RATES, type Rate, setPileSelfCollision, START, worldOptions } from './cloth-pile-scene.ts';
 import { releaseRenderer, requireWebGpu, startExample } from './startup.ts';
 
 const status = document.getElementById('status')!;
 const presetBox = document.getElementById('presets')!;
+const rateBox = document.getElementById('rates')!;
 const dropButton = document.getElementById('drop') as HTMLButtonElement;
+const selfButton = document.getElementById('self') as HTMLButtonElement;
 const startup = startExample(status);
 
-/** Most steps one frame runs (two make a 60 Hz frame at dt 1/120): slower frames run the drop in slow motion. */
+/** Most steps one frame runs (two make a 60 Hz frame at dt 1/120, one at 1/60): slower frames run the drop in slow motion. */
 const MAX_STEPS = 2;
 /** Sheet colours, in turn. */
 const PALETTE = [0xc8553d, 0xf2d0a4, 0x588b8b, 0xffd5c2, 0x2d3047, 0x93b7be, 0xe0a458, 0x7a9e7e] as const;
@@ -25,6 +29,9 @@ const fmt = (n: number) => n.toLocaleString('en-US');
 interface Run {
   world: World;
   pile: ClothPile;
+  rate: Rate;
+  /** Whether the sheets self-collide (World.isSelfColliding; the toggle). */
+  selfColliding: boolean;
   meshes: THREE.Mesh[];
   materials: THREE.Material[];
   window: { start: number; frames: number; steps: number; cpu: number };
@@ -67,10 +74,10 @@ try {
     for (const material of run.materials) material.dispose();
   }
 
-  async function build(count: number) {
+  async function build(count: number, rate: Rate) {
     if (holder.run) teardown(holder.run);
     holder.run = null;
-    const world = await World.create({ renderer, ...worldOptions(count) });
+    const world = await World.create({ renderer, ...worldOptions(count, rate) });
     if (startup.stopped) { world.destroy(); return; }
     world.maxSubsteps = MAX_STEPS;
     const pile = buildClothPile(world, count);
@@ -86,21 +93,23 @@ try {
     const floor = new BodyMesh(world, { bodies: [pile.floor], material: material({ color: 0xb9ada0, roughness: 1 }) });
     const meshes: THREE.Mesh[] = [floor, sphere, box, ...sheets];
     scene.add(...meshes);
-    holder.run = { world, pile, meshes, materials,
+    holder.run = { world, pile, rate, selfColliding: true, meshes, materials,
       window: { start: performance.now(), frames: 0, steps: 0, cpu: 0 }, shown: { frameMs: 0, stepsPerSecond: 0, speed: 0, cpuMs: 0 } };
   }
 
   // One rebuild at a time: a request made while one runs replaces the waiting one
-  let wanted: number | null = null;
+  let wanted: { count: number; rate: Rate } | null = null;
   let current: number = START;
+  let currentRate: Rate = 'hz120';
   let rebuilding = false;
   async function drain() {
     rebuilding = true;
     try {
       while (wanted !== null && !startup.stopped) {
-        const count = wanted;
+        const { count, rate } = wanted;
         wanted = null;
-        await build(count);
+        await build(count, rate);
+        showSelf();
       }
     } finally {
       rebuilding = false;
@@ -115,20 +124,44 @@ try {
     presetBox.append(button);
     return { count, button };
   });
+  const rateButtons = (Object.keys(RATES) as Rate[]).map((rate) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = RATES[rate].label;
+    button.setAttribute('aria-pressed', 'false');
+    button.addEventListener('click', () => { currentRate = rate; request(current); });
+    rateBox.append(button);
+    return { rate, button };
+  });
   const request = (count: number) => {
     current = count;
-    wanted = count;
+    wanted = { count, rate: currentRate };
     for (const p of presetButtons) p.button.setAttribute('aria-pressed', String(p.count === count));
+    for (const r of rateButtons) r.button.setAttribute('aria-pressed', String(r.rate === currentRate));
     if (!rebuilding) startup.guard(drain());
   };
   dropButton.addEventListener('click', () => request(current));
   dropButton.disabled = false;
+  // Self-collision off and on mid-run (public World.setSelfCollision): off, the sheets fall through each other
+  const showSelf = () => {
+    const run = holder.run;
+    selfButton.disabled = !run;
+    selfButton.setAttribute('aria-pressed', String(run?.selfColliding ?? true));
+    selfButton.textContent = run && !run.selfColliding ? 'Self-collision: off' : 'Self-collision: on';
+  };
+  selfButton.addEventListener('click', () => {
+    const run = holder.run;
+    if (!run) return;
+    run.selfColliding = setPileSelfCollision(run.world, run.pile, !run.selfColliding);
+    showSelf();
+  });
   request(START);
 
   const lines = (run: Run): string => {
     const { pile, world, shown } = run;
     return [
       `Sheets:       ${fmt(pile.counts.sheets)} (${fmt(pile.counts.particles)} particles, radius ${(1e3 * pile.radius).toFixed(1)} mm)`,
+      `World:        ${RATES[run.rate].label}, ${world.iterations} iterations; self-collision ${run.selfColliding ? 'on' : 'off'}`,
       `Frame time:   ${shown.frameMs.toFixed(1)} ms (${(shown.frameMs > 0 ? 1000 / shown.frameMs : 0).toFixed(0)} fps), drawing included`,
       `Steps/s:      ${shown.stepsPerSecond.toFixed(0)} of ${(1 / world.dt).toFixed(0)}: simulation at ×${shown.speed.toFixed(2)} real time`,
       `update() CPU: ${shown.cpuMs.toFixed(2)} ms (encode and submit)`,

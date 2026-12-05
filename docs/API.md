@@ -2244,6 +2244,21 @@ Max only ([FINDINGS](FINDINGS.md) 2026-12-04 "A deep contact recovers 1% a step"
   1.9 mm), a box 0.4 m in leaves at the cap, and one 4 cm in moves as without it.
 - **Effect** with `{ alpha: 0.9, depth: 0.05, speed: 1 }`: the compounds page's pour loses 0 of 2,000 and 0 of
   10,000, with or without CCD (default: 0, 2, and 1 with CCD); measured, not a default (see FINDINGS).
+- **Where it does not act, bit for bit the default** (2026-12-04, branch `ste-3739-evidence` from `main` at `1300009`;
+  [FINDINGS](FINDINGS.md) "`deepContacts` as a default"). The row keeps the default's `c0 * keep + dot(...)`. `c0` is
+  `k.c0x` passed through a `min` (the depth past `depth`) and a `max` (the cap), with no branch: `c0 · keep` is
+  `−depth·keep + (k.c0x + depth)(1 − alpha)` past `depth` and at least `−speed·dt`. Any branch or select over the
+  row's term moved every contact's round-off on Metal, even where nothing was changed: the released chair pile ended
+  at 0.0107 J against 2.1e-4 J with `{ speed: 1000 }`. Now that pile and the 4 cm control are bit for bit the
+  default's (`tests-gpu/deep-contacts.gpu.test.ts`). The row divides by `1 − α`, so a step with `deepContacts` needs
+  α at most 0.999 (a RangeError otherwise, as with `particleCcd`).
+- **`depth` below the interlock stores force between opposed manifolds.** Two dynamic bodies interlocked by two
+  manifolds of one pair with opposed normals cannot meet either row, so λ grows with the correction asked. In
+  `compound-mesh`'s box pour with `{ 0.9, 0.05, 1 }`, chair 53 and dumbbell 253 interlock 65 mm deep: asked 2.0 mm
+  a step (the default 0.65), λ reaches 128 kN by step 358 (the default 27 kN by step 360). Then the pair lets go: the
+  chair leaves at 114 rad/s and 6.3 m/s. With `depth: 0.1` the interlock is inside `depth` and the pour's fastest
+  body is 0.04 m/s. A lower `speed` does not help: `{ 0.9, 0.05, 0.5 }` still launches at 5.4 m/s, because 2 mm a step
+  is under its 8.3 mm cap.
 
 ### Island sleeping (opt-in) — 2026-12-03, STE-3332
 
@@ -2288,6 +2303,11 @@ fingerprint pinned before S3, with `sleep` absent, undefined or false).
   Before, readbacks landing while a pile slept shrank the cap to its spare (3), so a wake ran about 7 times slower
   until the next readback and its trajectory depended on whether the host had yielded, and every wake grew the cap by
   5. Without `sleep`, the topology module and the cap's adaptation are unchanged (docs/FINDINGS.md 2026-12-04).
+  Since the `ste-3738-colour-through-sleep` branch (from `main` at `96e3217`), a sleeping body also keeps its colour
+  (`keepColours`): a woken body is checked against its awake neighbours and recoloured only on a clash, and a kept
+  colour at or above the cap counts as none. The wake step on 10,000 boxes fell from about 4.3 times a settled step
+  to 1.2. The steps after it cost about 9% more: the pile keeps the 7 colours it fell asleep with, where recolouring
+  from none found 5.
 - **What wakes an island** (each tested in `tests-gpu/world-sleeping.gpu.test.ts`): contact with
   an awake body; `wake`; impulses, forces and torques (a sleeping body's record holds mass 0, so the
   pushes read its kept mass and the push is not lost; a body under a standing force stays awake);
