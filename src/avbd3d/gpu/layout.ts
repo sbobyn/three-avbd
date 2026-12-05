@@ -116,6 +116,13 @@ export const J_BREAK_BEND = J_RB + 3;
  * T_JOINT. A raw reader decoding a fixed joint's thresholds must know it.
  */
 export const J_PULL = J_RA + 3;
+/**
+ * Opt-in (STE-3753, 2026-12-04; GpuSolverOptions.joints.holdYield): whether a fixed joint has yielded in this step
+ * (1) or not (0), the word c0Lin.w of a T_JOINT record. warmStartJoints writes it 0 every step (as it always has); only
+ * the holdYield variant of the dual (./wgsl-joint-tuning.ts) writes 1 and reads it, so without the option it stays 0.
+ * A raw reader of a fixed joint's c0Lin (buffer-descriptor.ts) sees 1 there after a step it yielded in.
+ */
+export const J_YIELDED_THIS_STEP = J_C0_LIN + 3;
 
 /**
  * Contacts come in pairs' manifolds: a 32-byte pair record (bodies, first contact, contact

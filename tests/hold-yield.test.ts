@@ -1,5 +1,7 @@
 // Hold yield (2026-12-04, STE-3753; docs/FINDINGS.md "Hold yield"): the opt-in after which a plastic fixed joint that
-// has yielded in a step does not unload in the step's later iterations (Solver.holdYield in the reference).
+// has yielded in a step does not unload in the step's later iterations (Solver.holdYield in the reference; a joint
+// tuning of the GPU solve module, joints.holdYield, src/avbd3d/gpu/wgsl-joint-tuning.ts, whose GPU side is in
+// tests-gpu/hold-yield.gpu.test.ts).
 //
 // The scene is scripts/plastic-yield-energy.ts's (three-destruction's report, in tonnes, metres and seconds): a static
 // cube wall of side w with its +x face at x = 0, a beam 1 m × t × t of 0.2 t along +x from it, one fixed joint at the
@@ -23,6 +25,8 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
+import { checkJointTuning, tuneJointsWGSL } from '../src/avbd3d/gpu/wgsl-joint-tuning.ts';
+import { sensorProofSolveWGSL, solveBodyAuxWGSL, solveWGSLFor } from '../src/avbd3d/gpu/wgsl-solve.ts';
 import { Rigid } from '../src/avbd3d/ref/body.ts';
 import { Joint } from '../src/avbd3d/ref/forces.ts';
 import { Solver } from '../src/avbd3d/ref/solver.ts';
@@ -71,6 +75,25 @@ function run(c: Case, frames: number, on = true): { peak: number; rise: number }
   }
   return { peak, rise: riseAtPeak };
 }
+
+test('hold yield: the option is checked, and rewrites the fixed joint\'s dual in every built-in solve module', () => {
+  assert.equal(checkJointTuning({ holdYield: false }, 'x'), null, 'false changes nothing');
+  assert.deepEqual({ ...checkJointTuning({ holdYield: true }, 'x') }, { holdYield: true });
+  for (const holdYield of [1, 'true', null]) {
+    assert.throws(() => checkJointTuning({ holdYield } as never, 'World.create'), /World\.create: joints\.holdYield must be a boolean/, String(holdYield));
+  }
+  const t = checkJointTuning({ holdYield: true }, 'x');
+  for (const code of [solveBodyAuxWGSL, sensorProofSolveWGSL, solveWGSLFor('rigid', false, false), solveWGSLFor('none', true, false), solveWGSLFor('particles', true, true), solveWGSLFor('none', true, false, true)]) {
+    const tuned = tuneJointsWGSL(code, t);
+    assert.ok(tuned.includes('const JOINT_HOLD_YIELD: bool = true;'));
+    assert.equal(tuned.split('} else if (k.c0Lin.w != 0.0 && ').length - 1, 1, 'the held yield, once');
+    assert.equal(tuned.split('joints[j].c0Lin = vec4f(k.c0Lin.xyz, 1.0);').length - 1, 1, 'the flag, set once');
+    // The step's warm start clears the flag: the default line, unchanged
+    assert.ok(tuned.includes('  joints[j].c0Lin = vec4f(jointLinC(k, a, b), 0.0);\n  joints[j].c0Ang = vec4f(jointAngC(k, a, b), k.c0Ang.w);'), 'warmStartJoints clears c0Lin.w');
+    assert.equal(tuneJointsWGSL(code, null), code, 'without tuning, the module as it was');
+  }
+  assert.throws(() => tuneJointsWGSL('fn dualJoint() {}', t), /no longer holds the fixed joint's yield/);
+});
 
 test('hold yield (a): a beam under a sustained overload stops where the plastic work says, on either wall (reference)', () => {
   const yieldTorque = 0.8 * M * G * D;

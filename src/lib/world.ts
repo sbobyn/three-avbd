@@ -173,6 +173,11 @@ export interface WorldOptions {
    * with and without exactSpin (docs/FINDINGS.md 2026-12-04 "Aligned hinges"). The stairs settle bound (2%
    * moving) is missed about as often with the option as without (12 and 8 of 24 with exactSpin, 14 and 14
    * by default; the mean share moving is the same in all four).
+   * `holdYield` (2026-12-04, STE-3753): a plastic fixed joint (one with `yieldForce` or `yieldTorque`) that has
+   * yielded in a step keeps carrying its yield for the rest of that step instead of unloading. Without it, a plastic
+   * joint with a large torque arm (big bodies) gains energy under a sustained overload (a 0.2 t beam on a 1.2 m
+   * block, held at 0.8 times its weight torque, spins where 1.13 rad is right) and over-bends a hit at 3 substeps
+   * (docs/FINDINGS.md 2026-12-04, STE-3753). Joints that never yield are untouched.
    * `initialPenalty` (N/m, 0 to 1e10; STE-3664, 2026-12-04): fixed and ball joints (not hinges, springs or
    * swing-twist limits) are placed with their pull rows at this penalty instead of the demo's 1 N/m, so a
    * load hanging on a joint made at rest is caught at once instead of falling for a few steps while the
@@ -181,7 +186,7 @@ export interface WorldOptions {
    * on slack joints and the building came down at 10 iterations; 3e4 holds it at 10 to 20 iterations
    * (docs/FINDINGS.md 2026-12-04, STE-3664). Break forces tuned for the default start may need re-scaling.
    */
-  joints?: { alpha?: number; loadPenalty?: number; limitFloor?: number; alignHinges?: boolean; initialPenalty?: number };
+  joints?: { alpha?: number; loadPenalty?: number; limitFloor?: number; alignHinges?: boolean; holdYield?: boolean; initialPenalty?: number };
   /**
    * Opt-in, default false (STE-3696; absent or false: the World compiles exactly what it did). The
    * solver then applies each body's principal moments about the body's own axes (R diag(I) Rᵀ at

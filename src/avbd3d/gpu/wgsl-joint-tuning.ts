@@ -30,6 +30,16 @@
 //   dual take them, with the step-start error c0, whenever the hinge is past 90° now or at the step start; otherwise
 //   the default lines run as they are, in their own branch, so a hinge within 90° steps bit for bit as without the
 //   option (200 capsule ragdolls: the default's numbers exactly). Same as ../ref Solver.alignHinges. Hinges only.
+// - `holdYield` (2026-12-04, STE-3753): a plastic fixed joint (a T_JOINT with a yield, layout.ts J_YIELD) that has
+//   yielded in a step does not unload in the step's later iterations. In the default dual, once the bodies sit a
+//   little behind the rest a yield moved, λ_ang falls below the yield, and that weaker λ is the next step's warm
+//   start, whose first iterate turns against too little torque: with a large torque arm a beam under a sustained
+//   overload gains energy and spins (docs/FINDINGS.md 2026-12-04 "A plastic joint gains energy when its torque arm
+//   is large", "Hold yield"). With it, a dual update that would take such a joint's force below the yield moves the
+//   rest to the bodies instead and keeps λ_ang at the yield, in the direction of λ_ang before the update. Whether
+//   it has yielded this step is c0Lin.w (layout.ts J_YIELDED_THIS_STEP): warmStartJoints writes it 0 every step and
+//   nothing else on a T_JOINT reads it; the dual writes 1 when the joint yields. A joint that never yields, or yields
+//   in every iteration, takes the default lines. Same as ../ref Solver.holdYield. Fixed joints only.
 
 /** Opt-in joint tuning of the built-in solve module (GpuSolverOptions.joints, WorldOptions.joints). */
 export interface JointTuning {
@@ -41,6 +51,8 @@ export interface JointTuning {
   limitFloor?: number;
   /** Hinge off-axis rows that are 0 only when the axes are aligned (default false). */
   alignHinges?: boolean;
+  /** A plastic fixed joint that has yielded in a step does not unload in it (default false). */
+  holdYield?: boolean;
 }
 
 /** Throws unless `t` is a JointTuning this solver takes (naming `what`); returns a frozen copy, or null when it changes nothing. */
@@ -68,7 +80,13 @@ export function checkJointTuning(t: JointTuning | undefined | null, what: string
     if (typeof t.alignHinges !== 'boolean') throw new Error(`${what}: joints.alignHinges must be a boolean, not ${String(t.alignHinges)}`);
     if (t.alignHinges) out.alignHinges = true;
   }
-  return out.alpha === undefined && out.loadPenalty === undefined && out.limitFloor === undefined && out.alignHinges === undefined ? null : Object.freeze(out);
+  if (t.holdYield !== undefined) {
+    if (typeof t.holdYield !== 'boolean') throw new Error(`${what}: joints.holdYield must be a boolean, not ${String(t.holdYield)}`);
+    if (t.holdYield) out.holdYield = true;
+  }
+  return out.alpha === undefined && out.loadPenalty === undefined && out.limitFloor === undefined && out.alignHinges === undefined && out.holdYield === undefined
+    ? null
+    : Object.freeze(out);
 }
 
 /** An f32 literal of x (finite). */
@@ -213,6 +231,36 @@ fn addAlignedHingeRows(acc: ptr<function, Acc>, k: Joint, n: vec3f, nb: vec3f, u
     } else {
 ${rows}    }
 `, "addHingeRows' off-axis rows");
+  }
+  if (t.holdYield) {
+    header.push('const JOINT_HOLD_YIELD: bool = true;');
+    // The fixed joint's dual: its yield (T_JOINT only: the other types' duals return before it)
+    s = rewrite(s,
+      '        if (force > yieldForce && !(limit < BIG && force > limit)) {\n' +
+      '          lamAng = vec4f(lamAng.xyz * (yieldForce / force), lamAng.w);\n' +
+      '          yielded = true;\n' +
+      '        }\n',
+      '        if (force > yieldForce && !(limit < BIG && force > limit)) {\n' +
+      '          lamAng = vec4f(lamAng.xyz * (yieldForce / force), lamAng.w);\n' +
+      '          yielded = true;\n' +
+      '        } else if (k.c0Lin.w != 0.0 && !(limit < BIG && force > limit) && dot(k.lamAng.xyz, k.lamAng.xyz) > 0.0) {\n' +
+      '          // holdYield: having yielded this step (c0Lin.w), it does not unload behind the rest it moved: the rest\n' +
+      '          // follows the bodies and the force stays at the yield, in the direction it had before this update\n' +
+      '          lamAng = vec4f(k.lamAng.xyz * (yieldForce / length(k.lamAng.xyz)), lamAng.w);\n' +
+      '          yielded = true;\n' +
+      '        }\n',
+      "the fixed joint's yield");
+    s = rewrite(s,
+      '  if (yielded) {\n' +
+      '    joints[j].rest = rest;\n' +
+      '    joints[j].c0Ang = vec4f(0.0, 0.0, 0.0, k.c0Ang.w);\n' +
+      '  }\n',
+      '  if (yielded) {\n' +
+      '    joints[j].rest = rest;\n' +
+      '    joints[j].c0Ang = vec4f(0.0, 0.0, 0.0, k.c0Ang.w);\n' +
+      '    joints[j].c0Lin = vec4f(k.c0Lin.xyz, 1.0); // holdYield: it has yielded this step\n' +
+      '  }\n',
+      "the fixed joint's yielded rest");
   }
   // limitFloor or alignHinges alone on a module without hinges changes nothing
   if (!header.length) return code;
