@@ -119,13 +119,9 @@ export function clashChunksTopologyWGSL(code: string, on: boolean, particles: bo
 
 const PRIMAL_CALL = '  if (serial != 0u) { primalChunks(pc.color, lid.x); }\n  else { primalColor(pc.color, lid.x, wid.x, 0u); }';
 
-/** Workgroup lists shared by both primal variants (one module each). */
-const DIRTY_LIST = `
+/** The bitmap test shared by both primal variants (one module each). */
+const DIRTY = `
 // --- Clash fallback by chunks (./wgsl-clash-chunks.ts) -------------------------------------
-var<workgroup> clashFlags: array<u32, 64>;
-var<workgroup> clashList: array<u32, 64>;
-var<workgroup> clashCount: u32;
-
 /** Whether chunk \`chunk\` of the part starting at slot \`start\` with \`count\` bodies holds a dirty body. */
 fn dirtyChunk(start: u32, count: u32, chunk: u32) -> bool {
   let first = start + chunk * (64u / lanesFor(count));
@@ -134,36 +130,28 @@ fn dirtyChunk(start: u32, count: u32, chunk: u32) -> bool {
 `;
 
 /**
- * Colour c's part (first slot \`start\`, \`count\` bodies, \`chunks\` chunks), clashing: workgroup 0 runs
- * the dirty chunks in order with a storageBarrier after each (the present fallback's order); workgroup
- * w ≥ 1 runs chunk w - 1 when it is clean.
+ * Colour c's part, clashing: workgroup 0 walks the chunks in order and runs each dirty one, with a
+ * storageBarrier after it (the present fallback's order); workgroup w ≥ 1 runs chunk w - 1 when it is
+ * clean. One loop and one call of \`solve\`, as the default's serial loop has, and no workgroup memory of
+ * its own: the chunk count is in serialThreads (the caller's lane 0 set it) and each chunk's flag goes
+ * through serialColor, which the caller has already read. A third inlined call site and 516 B of
+ * workgroup lists cost ordinary colours 2-3% in the first build (docs/FINDINGS.md "The chunk fallback").
  */
 const dirtyChunks = (name: string, solve: string, bucket: string) => `
 fn ${name}(c: u32, local: u32, group: u32) {
-  let part = ${bucket};
-  let chunks = groupsFor(part.y * lanesFor(part.y));
-  if (group > 0u) {
-    if (local == 0u) { clashCount = select(0u, 1u, group - 1u < chunks && !dirtyChunk(part.x, part.y, group - 1u)); }
-    if (workgroupUniformLoad(&clashCount) != 0u) { ${solve}(c, local, group - 1u, 0u); }
-    return;
-  }
-  // serialThreads holds the part's chunk count here (the caller's lane 0 set it)
-  let uniformChunks = workgroupUniformLoad(&serialThreads);
-  for (var base = 0u; base < uniformChunks; base += 64u) {
-    clashFlags[local] = select(0u, 1u, base + local < chunks && dirtyChunk(part.x, part.y, base + local));
-    workgroupBarrier();
+  let chunks = workgroupUniformLoad(&serialThreads);
+  let clean = group > 0u;
+  let first = select(0u, group - 1u, clean);
+  let last = select(chunks, min(group, chunks), clean);
+  for (var chunk = first; chunk < last; chunk++) {
     if (local == 0u) {
-      var n = 0u;
-      for (var k = 0u; k < 64u; k++) {
-        if (clashFlags[k] != 0u) { clashList[n] = base + k; n++; }
-      }
-      clashCount = n;
+      let part = ${bucket};
+      serialColor = select(0u, 1u, dirtyChunk(part.x, part.y, chunk) != clean);
     }
-    let n = workgroupUniformLoad(&clashCount);
-    for (var k = 0u; k < n; k++) {
-      ${solve}(c, local, clashList[k], 1u);
-      // Every pose write in this chunk is visible before the next dirty chunk reads neighbours.
-      storageBarrier();
+    if (workgroupUniformLoad(&serialColor) != 0u) {
+      ${solve}(c, local, chunk, select(1u, 0u, clean));
+      // Every pose write in a dirty chunk is visible before the next dirty chunk reads neighbours.
+      if (!clean) { storageBarrier(); }
     }
   }
 }
@@ -188,7 +176,7 @@ export function clashChunksSolveWGSL(code: string, on: boolean): string {
       '  else { primalColor(pc.color, lid.x, wid.x, 0u); }',
     "primal's clashing-colour call",
   );
-  return s + DIRTY_LIST + dirtyChunks('primalDirtyChunks', 'primalColor', 'vec2u(color[params.colorStartOffset + c], color[params.colorStartOffset + c + 1u] - color[params.colorStartOffset + c])');
+  return s + DIRTY + dirtyChunks('primalDirtyChunks', 'primalColor', 'vec2u(color[params.colorStartOffset + c], color[params.colorStartOffset + c + 1u] - color[params.colorStartOffset + c])');
 }
 
 // --- Particle primal -----------------------------------------------------------------------
@@ -214,7 +202,7 @@ export function clashChunksParticlesWGSL(code: string, on: boolean): string {
     '  if (lid.x == 0u) { serialThreads = groupsFor(serialThreads); }\n  particleDirtyChunks(pc.color, lid.x, wid.x);\n}\n',
     "primalParticles' clashing-colour loop",
   );
-  return s + DIRTY_LIST + dirtyChunks('particleDirtyChunks', 'particleColor', 'particleBucket(c)');
+  return s + DIRTY + dirtyChunks('particleDirtyChunks', 'particleColor', 'particleBucket(c)');
 }
 
 // --- Arguments -----------------------------------------------------------------------------
