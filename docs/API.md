@@ -4696,6 +4696,11 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
 - **What it does.** Contacts are found where bodies are at the start of a step. Without the option, a body that moves
   further in one step than its own size plus a wall's thickness passes through the wall. At dt 1/60, every 5 cm
   bullet at 50 m/s passes a 2 cm wall, and capsules pass it from 5 m/s.
+  - Rule of thumb (2026-12-05, STE-3760; [FINDINGS](FINDINGS.md) "Deep arrivals"): without the option, a body can
+    enter a fixed body by about the distance it moves in a step (speed × dt) before any contact exists, and the new
+    contact then holds that depth rather than undoing it; once its centre is past the middle of a slab it is pushed
+    out of the far side. In a 2,000-box pour at dt 1/30, boxes arriving at about 5 m/s (0.17 m a step) still went up
+    to 0.4 m into a 1 m floor, and one at 17 m/s went through it; with `ccd: true` none went past 0.12 m.
   - With the option, a dynamic body faster than `minSpeed` (m/s) gets a contact with each fixed body its sweep
     could reach this step. The sweep is `v·dt` plus gravity's share.
   - The contact stores its true gap and pushes only once the step closes it, as speculative particle contacts do.
