@@ -2,6 +2,139 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-05 — Lever arms at the step start: the safety runs. Only step-start arms give the impulse answer; on resting, tipping, sliding, spinning and tumbling cases they pass wherever the default passes, except one fall-over depth (STE-3762, no solver change)
+
+Source: `main` at `2851d17`, `scripts/arm-forms-probe.ts` (parts `check`, `landings`, `cases`, `sweep`), branch
+`ste-3762-arm-forms`; scratch runs first, reproduced to every printed digit by the committed script. The CPU reference only.
+The arm forms other than the default, and the m/dt² penalty start, are overrides in the script only, not solver
+behaviour. Bounds, the "no worse than current by more than X" margins, the sweep's decision rule and the expectations
+were written before each run (the script's header, with the wrong ones marked). Counts and poses, no timings. M4 Max only.
+
+It follows "A landing on an edge keeps too much energy" (below), and asks two questions:
+- whether step-start arms break resting or rotating contact;
+- whether a better-founded form exists.
+
+**The four forms:**
+- **current** (the default): arms at the current rotation.
+- **start**: arms at the step-start rotation in C and in the stamped Jacobian.
+- **mid**: arms at the mid-step rotation, likewise.
+- **geometry**: C from the actual contact positions at the current pose, the α term on C(x−), and the Jacobian at the
+  current arms.
+
+The part `check` confirms the overrides do what they say. In a flat landing all four agree. In an edge landing at 1/60,
+mid and geometry hold the real contact point exactly at its step-start depth (−0.00059 m).
+
+**Penalty start** is the reference default (`PENALTY_MIN`) in every row except the second landings row, which uses
+m/dt². "miss" is the absolute bound; "worse" is the margin X against current. Cases run at 10 iterations unless stated.
+
+| Case | current | start | mid | geometry |
+|---|---|---|---|---|
+| Landings, 160 its: within 0.005 of the answer | 0/48 (worst +0.473) | **46/48** (worst −0.012) | 0/48 (+0.309) | 0/48 (+0.468) |
+| Landings, 10 its, penalty start m/dt² | 0/48 (+0.474) | **46/48** (−0.009) | 0/48 (+0.292) | 0/48 (+0.464) |
+| (a) 10-cube stack, 1/60 and 1/30 | pass | pass, identical | pass, identical | pass, identical |
+| (b) 3×3×3 pile, 1/60 | **miss** speed 0.135 m/s | **miss** 0.134 | **miss** 0.136 | **miss** 0.135 |
+| (b) 1/30 | pass (late speed 0.0037) | pass (0.010) | pass (0.005) | pass, **worse** (0.030 m/s, \|ω\| 0.013) |
+| (b) 1/60, 20 its | pass (0.030) | pass (0.031) | **miss** 0.067, **worse** | pass (0.029) |
+| (b) 1/30 at 20 its; 1/60 and 1/30 at 40 its | pass, at rest | pass | pass | pass |
+| (c) tipping, t − t* (t* 0.854 s): 1/60 / 1/30 | −0.025 / −0.047 s | −0.010 / −0.015 | −0.018 / −0.032 | −0.025 / −0.046 |
+| (c) same, 40 its | −0.022 / −0.046 | −0.008 / −0.014 | −0.015 / −0.031 | −0.022 / −0.045 |
+| (d) sliding, 1/60 (answer 0.75 m) | pass, 0.725 m | pass | pass | pass |
+| (d) 1/30 | **miss** 0.817 m, \|ω\| 0.24 | **miss**, the same | **miss**, the same | **miss**, the same |
+| (e) spin, 1/60: worst one-step energy rise (bound 2.1e-4 J) | **miss** 9.3e-4 | **miss** 6.7e-4 | **miss** 9.9e-4 | pass, 0 |
+| (e) 1/30 | pass | pass | pass | pass |
+| (f1) L at rest, 1/60 and 1/30 | pass | pass, to 1e-5 m | pass | pass |
+| (f2) L falling over, deepest point, 1/60 | pass, −0.047 m | pass, −0.032 | pass, −0.039 | pass, −0.044 |
+| (f2) 1/30 | pass, −0.021 | **miss** −0.064, **worse** | pass, −0.010 | pass, −0.015 |
+| (g) cube tumbling down 35°, μ 0.9, 1/60: distance in 5 s | pass, 7.83 m | pass, 7.88 | pass, 7.92 | pass, 8.27 |
+| (g) 1/30 | pass, 17.72 m | pass, 18.28 | pass, 18.19 | pass, 21.48 |
+
+Every (c) run passes all its bounds: time, no slip past 0.006 m, no energy rise. Every (g) run has no energy rise.
+
+**What it shows:**
+- **Only step-start arms give the impulse answer.** Geometry holds the real contact point exactly and still keeps
+  about as much as current (edge v8, 1/60: 0.560 against 0.330, current 0.547). Projecting onto the curved
+  constraint is not the impulse model; linearising about the step start is. Mid falls between.
+- **Tipping (c), the case for the opposite risk, comes out the other way.** Step-start arms are nearest the rigid
+  pivot time in all four runs. Current and geometry tip earliest, as the extra rotation would suggest.
+- **Step-start is worse than current in one row only: (f2) at 1/30.** Its bound is missed and recorded as a miss.
+  My reading, not a reason it does not count: one sample with different contact timing.
+  - The falling L's far corner reaches the floor with no contact at the start of its step (only the pivot edge has
+    contacts), so it goes 0.06 m deep in one step.
+  - It then recovers at the default 1% a step (−0.062 m three steps later).
+  - With current arms the same corner arrived one step earlier, 0.017 m deep.
+- **Mid and geometry** pass where current passes, except: mid misses (b) at 1/60 with 20 iterations; geometry is
+  worse than current at (b) 1/30 (late speed 0.030 against 0.0037).
+
+**The (f2) sweep** (part `sweep`). Current and start only; the L tilted 20°-45° about y and raised 0-0.03 m, 24
+starts, so the far corner's arrival moves across the step; 1/30 and 1/60. Each cell is the deepest point (m), bold
+past the −0.05 m bound:
+
+| Tilt | Raised (m) | 1/30 current | 1/30 start | 1/60 current | 1/60 start |
+|---|---|---|---|---|---|
+| 20° | 0 | **-0.058** | -0.039 | -0.033 | -0.025 |
+| 20° | 0.01 | **-0.067** | -0.046 | -0.032 | -0.023 |
+| 20° | 0.02 | **-0.064** | -0.043 | -0.029 | -0.022 |
+| 20° | 0.03 | **-0.054** | -0.033 | -0.027 | -0.047 |
+| 25° | 0 | -0.042 | -0.013 | -0.047 | -0.029 |
+| 25° | 0.01 | **-0.056** | -0.018 | **-0.052** | -0.036 |
+| 25° | 0.02 | **-0.062** | -0.025 | **-0.054** | -0.035 |
+| 25° | 0.03 | **-0.053** | -0.015 | **-0.054** | -0.035 |
+| 30° | 0 | -0.021 | **-0.064** | -0.047 | -0.032 |
+| 30° | 0.01 | -0.018 | **-0.058** | **-0.053** | -0.032 |
+| 30° | 0.02 | -0.033 | **-0.055** | -0.049 | -0.027 |
+| 30° | 0.03 | -0.023 | -0.045 | **-0.055** | -0.030 |
+| 35° | 0 | **-0.075** | -0.032 | **-0.058** | -0.037 |
+| 35° | 0.01 | **-0.072** | -0.027 | **-0.055** | -0.032 |
+| 35° | 0.02 | **-0.072** | -0.023 | -0.049 | -0.026 |
+| 35° | 0.03 | **-0.062** | -0.014 | -0.045 | -0.031 |
+| 40° | 0 | -0.030 | **-0.059** | **-0.050** | -0.024 |
+| 40° | 0.01 | -0.028 | **-0.055** | -0.047 | **-0.058** |
+| 40° | 0.02 | -0.029 | -0.049 | -0.042 | **-0.052** |
+| 40° | 0.03 | -0.020 | -0.040 | -0.038 | -0.047 |
+| 45° | 0 | -0.048 | **-0.062** | **-0.051** | **-0.057** |
+| 45° | 0.01 | **-0.055** | **-0.064** | **-0.054** | **-0.058** |
+| 45° | 0.02 | **-0.060** | **-0.063** | **-0.052** | **-0.054** |
+| 45° | 0.03 | **-0.050** | **-0.054** | **-0.051** | **-0.052** |
+
+- **Misses:** current 14/24 at 1/30 and 12/24 at 1/60, **26 of 48**; start 9/24 and 6/24, **15 of 48**.
+- **Mean deepest:** current −0.048 and −0.047 m; start −0.042 and −0.038 m.
+- **By the rule stated before the run, "the (f2) miss is timing, not the form" is inconclusive.** The counts are not
+  within 3, and step-start did not miss more (refuting it needed at least 4 more).
+- **What the counts do show:** step-start missed fewer, and was shallower on average at both dt. At 1/30 the misses
+  alternate between the two forms by tilt (current at 20°, 25°, 35°; start at 30° and 40°; both at 45°), as a change
+  of arrival phase would.
+- Expected: roughly equal counts, a few at 1/30 and none at 1/60. Wrong: about half the runs miss at either dt.
+
+**Misses the default makes too** (the same for all four forms):
+- **(b) the 3×3×3 pile at 1/60 and 10 iterations** misses its 0.05 m/s bound: vertical pops of up to 0.135 m/s near
+  step 592. With 20 iterations its late speed is 0.030 m/s (start 0.031), and with 40 the pile is at rest (7.5e-5 m/s).
+  A finding about the default pile at 10 iterations, not about the arms.
+- **(d) A cube sliding at 3 m/s on μ 0.6 at 1/30 goes 0.817 m, 8.9% past v²/(2μg) = 0.75 m.** It stops at 0.6 s against
+  0.5 s and turns at up to 0.24 rad/s. At 1/60 it is 0.725 m, 3.4% short, stopping on time.
+- **(e) A cube spinning flat at 5 rad/s on the floor at 1/60 gains energy in single steps:** up to 9.3e-4 J (start
+  6.7e-4, mid 9.9e-4; geometry 0), against the 2.1e-4 J bound (1e-4 of its kinetic energy). It spins down in 0.20 s
+  (four corner contacts, worked out: 0.196 s). At 1/30 there is no rise, but the spin-down takes 0.37 s, nearly twice
+  that.
+- **The fall-over depth.** The default misses the 0.05 m depth bound in 26 of the sweep's 48 falls: a far corner that
+  arrives with no contact at its step start, as in the pour.
+- **(a) first height bound.** It was |drop| < 0.02 m and was missed by both current and start (0.1106 m, identical). It
+  ignored `COLLISION_MARGIN`: a row holds its points 0.01 m into each other at rest. The replacement, |drop − n × 0.01|,
+  was derived from that constant after the first run and accepted. It is a wrong bound, not a default miss.
+
+**Expectations that were wrong** (stated before each run; the script's header lists them all):
+- **Landings:** mid and geometry would reach the answer at 1/60 and at v 2. Both reached 0/48.
+- **(c):** step-start would lag. It was nearest t* in every run.
+- **(d):** all would pass. At 1/30 all four miss.
+- **(e):** all would pass. At 1/60 current, start and mid miss.
+- **(f2):** all would settle within the bounds. Step-start missed at 1/30.
+- **(b):** the four forms would stay alike. Geometry was worse at 1/30, and mid missed at 1/60 with 20 iterations.
+- **(g):** current would tumble farthest and start least. Geometry went farthest and current least, at both dt.
+- **The sweep:** roughly equal counts, a few at 1/30, none at 1/60. It gave 26 against 15, about half missing at either dt.
+
+**Not tried:** the GPU with any of these forms (it would change a shader); mid and geometry beyond (g), as the
+landings settle that neither gives the impulse answer; resting stacks of compounds; whether `stepStartArms` becomes an
+opt-in (the lead's decision after the sweep).
+
 ## 2026-12-05 — A landing on an edge keeps too much energy: the contact row takes a box's lever arms at the current rotation; at the step-start rotation the reference lands on the rigid no-bounce answer (STE-3762, controlled case, no solver change)
 
 Source: `main` at `4d318fa`, `scripts/landing-probe.ts` (parts `landing`, `sweep`, `arms`, `penalty`, `world`), branch
