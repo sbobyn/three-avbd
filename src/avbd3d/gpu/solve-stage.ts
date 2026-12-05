@@ -25,6 +25,7 @@ import { DIRECT_DUAL_WGSL, DIRECT_PRIMAL_WGSL, nativeSensorSolveWGSL, solveWGSLF
 import { tuneJointsWGSL, type JointTuning } from './wgsl-joint-tuning.ts';
 import { bodyFrameInertiaWGSL } from './wgsl-body-inertia.ts';
 import { exactSpinWGSL } from './wgsl-exact-spin.ts';
+import { frictionPenaltyResetWGSL } from './wgsl-friction-reset.ts';
 import { gyroscopicMidpointWGSL } from './wgsl-gyroscopic-midpoint.ts';
 import { type PositionPrecision, positionPrecisionParticlesWGSL, positionPrecisionWGSL } from './wgsl-position-precision.ts';
 import { type SolveStability, stabilityParticlesWGSL, stabilityWGSL } from './wgsl-stability.ts';
@@ -204,6 +205,8 @@ export interface SolveStageOptions {
   bodyFrameInertia?: boolean;
   /** Whether `code` was made with the exact spin update (./wgsl-exact-spin.ts), which the native-sensor variant gets too. Default false. */
   exactSpin?: boolean;
+  /** Whether `code` was made with the friction penalty reset (./wgsl-friction-reset.ts), which the native-sensor variant gets too. Default false. */
+  frictionPenaltyReset?: boolean;
   /** Whether `code` was made with the gyroscopic midpoint predictor (./wgsl-gyroscopic-midpoint.ts), which the native-sensor variant gets too. Default false. */
   gyroscopicMidpoint?: boolean;
   /** The position-precision variant `code` was made with (./wgsl-position-precision.ts), which primalParticles and the native-sensor variant get too. Default none. */
@@ -275,6 +278,7 @@ export class SolveStage3D {
   private damping: boolean;
   private readonly bodyFrameInertia: boolean;
   private readonly exactSpin: boolean;
+  private readonly frictionPenaltyReset: boolean;
   private readonly gyroscopicMidpoint: boolean;
   private positionPrecision: PositionPrecision | null;
   private readonly stability: Readonly<SolveStability> | null;
@@ -301,6 +305,7 @@ export class SolveStage3D {
     this.damping = options.damping ?? false;
     this.bodyFrameInertia = options.bodyFrameInertia ?? false;
     this.exactSpin = options.exactSpin ?? false;
+    this.frictionPenaltyReset = options.frictionPenaltyReset ?? false;
     this.gyroscopicMidpoint = options.gyroscopicMidpoint ?? false;
     this.positionPrecision = options.positionPrecision ?? null;
     this.stability = options.stability ?? null;
@@ -420,7 +425,7 @@ export class SolveStage3D {
     const d = this.device;
     const builtIn = this.distance === 'none' && !this.hinge && !this.swingTwist ? nativeSensorSolveWGSL : solveWGSLFor(this.distance, this.hinge, true, this.swingTwist);
     const limited = this.strainLimit ? limitSolveWGSL(builtIn) : builtIn;
-    const code = stepStartArmsWGSL(deepContactsWGSL(exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(gyroscopicMidpointWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.joints), this.bodyFrameInertia), this.gyroscopicMidpoint), this.positionPrecision), this.stability), this.exactSpin), this.deepContacts), this.stepStartArms);
+    const code = stepStartArmsWGSL(frictionPenaltyResetWGSL(deepContactsWGSL(exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(gyroscopicMidpointWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.joints), this.bodyFrameInertia), this.gyroscopicMidpoint), this.positionPrecision), this.stability), this.exactSpin), this.deepContacts), this.frictionPenaltyReset), this.stepStartArms);
     const module = d.createShaderModule({ code });
     const layout = d.createPipelineLayout({ bindGroupLayouts: [this.solveLayout, this.passLayout] });
     const make = (entryPoint: string, m = module) => d.createComputePipeline({ label: entryPoint, layout, compute: { module: m, entryPoint } });

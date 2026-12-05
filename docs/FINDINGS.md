@@ -72,6 +72,74 @@ the lead before the first run. Headless Dawn, M4 Max only; counts and poses, not
   option removes the energy gain at both events but neither part point comes out of the ground in that step.
 - **Not decided here.** Whether the option becomes a default is Steven's call.
 
+## 2026-12-05 — `frictionPenaltyReset` (opt-in, GPU): a contact the cone clamps drops its tangential penalties to PENALTY_MIN in the dual; the settled slide 0.954× Coulomb (1.254× without), the rider μ_eff 0.429 with no slip; every bound held except slide-then-hold, which the default misses too (STE-3763)
+
+Source: `main` at `5bf4740` plus the `ste-3763-friction-reset` branch:
+[`wgsl-friction-reset.ts`](../src/avbd3d/gpu/wgsl-friction-reset.ts), `GpuSolverOptions.frictionPenaltyReset` and
+`WorldOptions.frictionPenaltyReset`. Bounds in `tests-gpu/friction-reset.gpu.test.ts`; logged cells in
+`scripts/friction-reset.ts`. M4 Max only, headless Dawn on Metal; poses, no timings. **No cost claimed, and no M1 or
+GTX 1080 figures.** The cause it answers is the entry below, "Where the GPU's slow sliding friction lives".
+
+- **What it does.** In `dualManifold`, a contact whose tangential force the cone clamps that iteration has both
+  tangential penalties set to PENALTY_MIN. A row inside the cone keeps its β|C| ramp and stick bit as before. Defaults
+  are unchanged byte for byte (`tests/friction-reset-variant.test.ts`).
+- **Three variants were tried in scratch first, on the custom solve module (no primalSparse, no split duals), and
+  two rejected.** Rider cells are μ_eff over steps 1-20 / slip 200→300 in m:
+
+  | Variant | Settled slide | Rider 10 it | Rider 40 it | Other |
+  |---|---|---|---|---|
+  | (a) Eq. 14 in the primal | 0.961× | 0.279 / 0.0002 | 0.277 / 0.0002 | pyramid 10: 265 mm |
+  | (c) consistent tangent | 1.119× | 0.443 / 0.0023 | 0.310 / 0.0105 | pyramid 10: 5034 mm, 27 fell |
+  | **(b) dual reset (built)** | 0.961× | 0.429 / 0.0000 | 0.499 / 0.0000 | A-frame: 7.4 mm |
+  | base (the custom module unrewritten) | 1.254× | 0.235 / 0.0843 | 0.443 / 0.0000 | pyramid 10: 240.8 mm; A-frame: 9.5 mm |
+
+  (a) leaves the rider's μ_eff at 0.28 at both iteration counts. (c) breaks the 10-iteration pyramid.
+- **The bounds were set after these scratch figures were seen**, and were then fixed before the test's first run.
+- **Harness bug in the first run.** The test's push helper built the reference body before setting its velocity, so
+  the push wrote the old velocity (0). Bound 1 read 0× Coulomb with and without the option. It was fixed after the
+  first run, bounds unchanged. Only bounds 1, 3's fresh cells and 5 use the helper; bounds 2 and 4 never did, so their
+  first-run figures stand. They were the same in the second run.
+- **The bounds, with the option (dt 1/60 and 10 iterations unless stated):**
+
+  | Bound | With the option | Without | Result |
+  |---|---|---|---|
+  | 1. Settled slide within 15% of Coulomb | 0.954× | 1.254× | held |
+  | 2. Rider, drive (c), startAtRest off: μ_eff in [0.40, 0.52], slip ≤ 0.01 m | 0.429 (7 of 20 steps slipping), 0.0000 m | 0.235, 0.0842 m | held |
+  | 3. 8 fresh flat cells within 15% | 0.921-0.962× | — | held |
+  | 3. 30° incline within 10% of 0.657, 4 cells | 0.656-0.657 | — | held |
+  | 4. Agreement tests: Stack, Pyramid, Dynamic and Static Friction, their own bounds | pass | — | held |
+  | 4. STE-3763's reference cases on the GPU: ≤ max(1.1× off, off + 1 mm), none lost | stack drift 0.001 mm, stack drop 47.881, pile 16.213, incline 20° 0.314, pyramid 160.644; lost 0 | 0.001, 47.881, 16.213, 0.826, 160.663; lost 0 | held |
+  | 4. Cloth pile, its four bounds | closest pair 22.0 mm (r 16.1), height median 0.92 | — | held |
+  | 4. Card house (7 cards), within 2 cm of step 60, none fell | 13.34 mm, 0 fell | 13.07 mm, 0 fell | held |
+  | 5. Slide up 20° at 2 m/s, stop, then within 10 mm for 300 steps | stopped at step 16, then 99.8 mm | step 16, 111.3 mm | **missed by both** |
+  | 5'. (lead's ruling, after the first run) no farther than without, both at rest | 99.8 ≤ 111.3 mm; last-60-step speed 0.24 mm/s | 0.28 mm/s | held |
+
+- **Bound 5 is the default's miss, not the option's.** Expected was that both would hold. A scratch trace shows the
+  box sliding back down at about 140 mm/s from the stop step: in the stopping step, friction still points down the
+  slope with gravity. Coulomb would stop that slide in about 7 steps and 8 mm. With the option it takes about 60
+  steps; without, about 120. Then the box is still. Rested without the push, both move 0.01 mm. My reading is that
+  this is related to STE-3764's pull-back; that is unmeasured. It is filed on STE-3764 and not fixed here.
+- **Logged cells, not bounded** (`scripts/friction-reset.ts`, expectations stated before its first run):
+  - **#344's table, option on / off.** Every dt 1/60 flat cell is 0.954-0.962× with the option. Without it, only the
+    settled 10-iteration cell differs (1.254×; 40 iterations 0.964×). The incline is unchanged (0.656-0.657). The rider
+    at 40 iterations has μ_eff 0.499 and no slip, against 0.443 and none: inside the 10-iteration bounds.
+    **Expectation held.**
+  - **The dt 1/30 settled cells.** With the option, 10 and 40 iterations both stop 0.008× Coulomb from the push.
+    Without it, 10 iterations gives 0.680× and 40 gives 0.008×. With the option the 10-iteration run follows the
+    40-iteration default to 0.1 mm. That default is STE-3764's pull-back carried to the end: the box is drawn back to
+    its anchors. The expectation, "still short", held. It is a change against the 10-iteration default.
+  - **STE-3764's pull-back cells** (rested, dt 1/30, then 2 m/s with history kept). The pull-back remains with the
+    option (expected). Its speed over steps 13-16 is −0.111 m/s at 10 and 40 iterations, on and off. **"Faster" was
+    expected and missed.** What changes is how long it runs. With the option, 10 iterations pulls back until step 484
+    and ends 1.0 mm from the push point, like the 40-iteration default (step 486, 1.0 mm). The 10-iteration default
+    stops at step 43, 0.2775 m out.
+  - **The sticking rider control** (gentle drive, startAtRest on, 10 iterations, steps 1-90). The largest slip
+    relative to the platform is 0.077 mm with the option and 0.021 mm without, so **"no slip beyond 1 mm" held**. The
+    two runs' rider x differ by up to 7.75e-5 m, so **"the same to 1e-6 m" missed**: some row of the sticking rider
+    reaches the cone, and the reset acts on it.
+- **Reference parity is not established.** The CPU reference has no counterpart. A GPU-against-reference
+  single-step comparison was not cheap: the reference rider is not a valid scene. So no override was added.
+
 ## 2026-12-05 — `Solver.stepStartArms` (opt-in, CPU reference): edge and corner landings keep the rigid no-bounce answer; off, the reference is unchanged (STE-3762, slice 1)
 
 Source: `main` at `dd2e68d` plus the `ste-3762-step-start-arms` branch. The option is in `src/avbd3d/ref/solver.ts`
