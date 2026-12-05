@@ -68,6 +68,71 @@ rigid motion. The undamped reference solve leaks more at 20 iterations (a cube r
 0.35 m/s and spins at 1.19 rad/s); that leak is STE-3758. Which geometric term to stamp (|γ|, signed, none or a clamped
 form) is a decision before the GPU slice.
 
+## 2026-12-05 — Drawing between steps: the body record already holds the step-start pose; BodyMesh blends it at world.alpha with no new buffer, and the physics is the same bit for bit (STE-3757, opt-in `interpolate`, rigid bodies only)
+
+Source: the `ste-3757-interpolate` branch, on `main` at `6631fce`. M4 Max, headless Dawn; BodyMesh on a stub
+renderer, its shader not run. No visual check was possible. Bounds stated in each test's header and committed
+before the first run (886002d; f4c841c before the branch was rebased on main, unpushed).
+
+**What the record holds between steps** (read, then tested):
+- `warmStartBodies` writes `initialPos` and `initialRot` at every step start for every enabled slot, so between steps
+  a record holds the last step's start and end.
+- A teleport (`patchBody`) writes both, so the pair is equal (tested).
+- A new record is packed with `Rigid.initialLin` and `initialAng`, which World never set: the origin and the identity
+  (tested without the option). With the option, World's `rigid()` sets them to the body's pose (tested on a box,
+  sphere, capsule and compound).
+- No solver read of `initialPos` comes before the warm start writes it. So the add-time pose changes only drawing: a
+  pile stepped 90 times, with a body added half way, is the same bit for bit with and without the option.
+- `World.setEnabled(true)` does not run `BodyReset`; it marks the body cold. Before its next step the record held
+  the flags 5 (dirty, cold), and a step-start pose 0.064 m from its pose, from before it was disabled. One step
+  later the flags were 0. A disabled record held 7 (dirty, disabled, cold), after the flush and after 5 steps.
+  Hence: drawn at α = 1 while flagged disabled or cold.
+
+**The blend** (`blendPose`, the CPU twin of the node, step for step; 400 seeded pairs, turns 0 to π − 0.01):
+
+| Row | Bound | Measured |
+|---|---|---|
+| α 0 / 1, position | bit for bit | met |
+| α 0 / 1, rotation | 2e-7 per component | met |
+| α 0.5, position | one f32 ulp | 0.50 ulp |
+| α 0.5, rotation against slerp's midpoint | 1e-6 rad | 9.05e-8 rad |
+| far end stored as −q | the same turn within 1e-6 | met |
+| flags disabled or cold | the pose now at α 0, 0.25, 0.5 | met |
+
+- **Reference fix:** the first run missed the α 0.5 row at a 5e-5 rad turn. The cause was the test's f64 reference
+  slerp: acos of the dot of two f32 quaternions rounded the turn wrongly. The blend was at the midpoint: 2.4978e-5
+  and 2.5000e-5 rad from the two ends. The reference now normalizes its inputs and takes the angle with atan2. The
+  bound was not changed.
+- **Mesh nodes:** with the option, a box mesh's and a capsule mesh's position nodes reach 5 of the blend's nodes and
+  their normal nodes 4; without it, 0.
+- **alpha:** dt 1/30 gives alpha 0.5 after `update(1/60)` (no step) and 0 after the second (one step). A capped
+  `update(1)` gives 1 (4 steps), and `step()` gives 1.
+- **describe():** the same document with and without the option.
+
+Not measured: any frame time, frame rate or GPU cost; nothing on the M1 or GTX 1080.
+
+**The step-start pose as a contract** (added 2026-12-05 at the lead's request, for hosts drawing from the body buffer
+themselves; `tests-gpu/step-start-pose.gpu.test.ts`, bounds committed before the first run in 9306a66; docs/API.md
+"The step-start pose"). Two bounds missed on the first run; the bounds were not moved:
+- **"After every completed step, the step-start pose is the pose after the step before": missed, 615 times in 600
+  steps.** None is a solver write. 600 are a fixed platform moved with `moveTo` every frame: `World.arrive()` runs
+  after the step in which a slide ends and patches the arrival pose into pos, step-start and inertial, so after that
+  step the step-start pose is the end pose. With `interpolate` such a body is drawn at its step pose while what rides
+  on it is blended, up to one step's travel apart (33 mm at 1 m/s and 30 Hz); stated in the option's doc comment, and
+  the fix is the next slice. The other 15 are bodies on the step they fell asleep: `sleepDecide` copies the end pose
+  there (up to 6.4e-5 m from the step's start). The test now asserts, from those source lines, that a mismatch occurs
+  only on a `moveTo` arrival or a fall-asleep step and that in each the step-start pose is the end pose.
+- **"A removed body's slot is disabled (flag 2)": missed. The bound was mine and wrong.** World parks a removed body
+  as a small fixed body far off, rewritten whole and enabled: flags 1 after the flush, 0 after a step; its step-start
+  position is the origin until its next step (the park spot with `interpolate`). Only pool vacant records are
+  disabled (read). The `layout.ts` comment had said the same wrong thing and is corrected with a dated line.
+- **Held:** `addBodies` writes the `Rigid`'s `initialLin`/`initialAng` (origin and identity, or the pose if the host
+  sets them); a `patchBody` teleport and `Body.reset` give step-start = pose; a disabled slot is not written over 5
+  steps; a re-enabled slot is 0.027 m stale until its next step, then right; asleep bodies have step-start = pose.
+- **`positionPrecision: 'compensated'`** at x = 10 km: the step-start position is the previous step's f32 part bit
+  for bit; the part below its ulp (up to 4.8e-4 m, logged) is not in it. `interpolate` with that mode is not promised.
+- **Not covered:** `Target.drive` and pool vacant records. No solver behaviour changed.
+
 ## 2026-12-05 — What a 3D step costs whatever the scene holds: not body capacity; at 0 iterations the collapse building's step is its broadphase walking slab-sized cells, and at 7 the colour chain (STE-3757)
 
 Source: branch `ste-3757-fixed-cost` from `main` at `fa8b99e`. `scripts/step-fixed-cost.ts` (new),
