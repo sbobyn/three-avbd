@@ -806,6 +806,17 @@ export interface GpuSolverOptions {
    */
   frictionPenaltyReset?: boolean;
   /**
+   * Opt-in, default false (STE-3764, 2026-12-05; ./wgsl-release-sliding-anchors.ts, docs/FINDINGS.md 2026-12-05
+   * "`releaseSlidingAnchors`"; the reference's Solver.releaseSlidingAnchors): at the start of a step, a contact whose
+   * last tangential force was at the friction cone (at least SLIDING_CONE_FRACTION, 0.999, of μ|λ_n|) was sliding, so
+   * it drops its stick bit and takes this step's points as anchors (the narrowphase), or has its tangential C(x-)
+   * zeroed (copyContacts, the reuse path). Without it such a contact keeps the anchors of where it rested, and once it
+   * stops it is drawn back toward them at 0.01 × C0 / dt. A contact inside the cone keeps its anchors as before. The
+   * built-in narrowphase's contacts only (not the geometry path or an SDF backend). Absent or false, the contacts
+   * modules are exactly the default's. Not with a custom contacts module.
+   */
+  releaseSlidingAnchors?: boolean;
+  /**
    * Opt-in, default false (STE-3761, 2026-12-05; ./wgsl-moving-support.ts, docs/FINDINGS.md 2026-12-05
    * "startAtRestMovingSupport"): a dynamic body touching a fixed body that moves by its velocity this step (its record's
    * vel or angVel nonzero when the step starts: a moveTo platform, a conveyor, a turntable) is not started at rest. With
@@ -1263,6 +1274,8 @@ export class GpuSolver3D {
   readonly exactSpin: boolean;
   /** GpuSolverOptions.frictionPenaltyReset. */
   readonly frictionPenaltyReset: boolean;
+  /** GpuSolverOptions.releaseSlidingAnchors. */
+  readonly releaseSlidingAnchors: boolean;
   /** GpuSolverOptions.startAtRestMovingSupport. */
   readonly startAtRestMovingSupport: boolean;
   /** GpuSolverOptions.rotatingCompaction. */
@@ -1614,6 +1627,9 @@ export class GpuSolver3D {
     this.stability = options.shaders?.solve !== undefined && options.stability === undefined ? null : checkStability(options.stability, 'GpuSolver3D');
     if (this.stability && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: stability needs the built-in solve shaders');
     if (options.hullVertexContacts !== undefined && typeof options.hullVertexContacts !== 'boolean') throw new Error('GpuSolver3D: hullVertexContacts must be boolean');
+    if (options.releaseSlidingAnchors !== undefined && typeof options.releaseSlidingAnchors !== 'boolean') throw new Error('GpuSolver3D: releaseSlidingAnchors must be boolean');
+    if (options.releaseSlidingAnchors && options.shaders?.contacts !== undefined) throw new Error('GpuSolver3D: releaseSlidingAnchors needs the built-in contact shaders');
+    this.releaseSlidingAnchors = options.releaseSlidingAnchors ?? false;
     if (options.hullVertexContacts && options.shaders?.contacts !== undefined) throw new Error('GpuSolver3D: hullVertexContacts needs the built-in contact shaders');
     // layout.ts HULL_VERTEX_CONTACTS' default applies to the built-in contacts modules; a custom one refuses only an explicit option
     this.hullVertexContacts = options.hullVertexContacts ?? (options.shaders?.contacts === undefined && HULL_VERTEX_CONTACTS);
@@ -1878,6 +1894,7 @@ export class GpuSolver3D {
       contacts: shaders.contacts,
       particles,
       ...(this.hullVertexContacts ? { hullVertexContacts: true } : {}),
+      ...(this.releaseSlidingAnchors ? { releaseSlidingAnchors: true } : {}),
       ...(this.solidHeightfields ? { solidHeightfields: this.solidHeightfields } : {}),
       ...(this.particleMarginFraction !== undefined ? { particleMarginFraction: this.particleMarginFraction } : {}),
       ...(this.particlePairMarginFraction !== undefined ? { particlePairMarginFraction: this.particlePairMarginFraction } : {}),
