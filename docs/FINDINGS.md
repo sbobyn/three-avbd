@@ -83,18 +83,19 @@ moves the wrong way); with `deepContacts` it is kept, but why it sinks under CCD
 (local, not committed): CPU 43 of 1,315 fail, every one a module-text pin, a fake-device fingerprint or a custom solve
 module refused (expected of any default change). GPU 18 of 774 fail:
 
-- expected: 7 custom-module tests (the option refuses a custom solve module), the seeded single step against the
-  reference's defaults (`avbd3d-gpu`), sleeping against the reference (Stack asleep at step 274 against 369), the frozen
-  sensor flight (`sensors`), this change's own negative control, and the Breakable scene with the demo's SAT rule
-  (`faceBias: false`), whose jittering box the test expects as its control and which now settles (1.2e-6 J);
-- behaviour to look at: compounds on a mesh 145 mm deep against 111 mm on a box (`compound-mesh`, bound: no deeper than
-  on the box); 2,304 hulls on smooth terrain 78 mm deep (`heightfield-box-hull`, bound 2 cm past the margin); 4,096
-  spheres on the 513² field 24.2 mm against the mesh's 14.1 (`heightfield`, bound the mesh's + 1 mm); the released chair
-  pile's kinetic energy 0.0107 J (`sdf-released`, bound 0.01); a 1,000-compound pile overflowing storage on its second
-  run (`compounds`); the showcase ball's farthest body 9.66 m (`showcase-scale`, bound 6.5 m; a chaotic bound that 1
-  of 10 perturbed runs of the default passed in STE-3702).
-- So a faster push-out changes how piles land and settle, not only how deep parts recover; the depths above are at the
-  end of the runs (after 10 s), deeper than the default's, which needs tracing before any default.
+- expected (12): 6 custom-module tests (the option refuses a custom solve module); the seeded single step against the
+  reference's defaults (`avbd3d-gpu`); sleeping against the reference (two tests: Stack asleep at step 274 against
+  369); the frozen sensor flight (`sensors`); this change's own negative control; and the Breakable scene with the
+  demo's SAT rule (`faceBias: false`), whose jittering box the test expects as its control and which now settles
+  (1.2e-6 J);
+- behaviour to look at (6): compounds on a mesh 145 mm deep against 111 mm on a box (`compound-mesh`, bound: no deeper
+  than on the box); 2,304 hulls on smooth terrain 78 mm deep (`heightfield-box-hull`, bound 2 cm past the margin);
+  4,096 spheres on the 513² field 24.2 mm against the mesh's 14.1 (`heightfield`, bound the mesh's + 1 mm); the
+  released chair pile's kinetic energy 0.0107 J (`sdf-released`, bound 0.01); a 1,000-compound pile overflowing
+  storage on its second run (`compounds`); the showcase ball's farthest body 9.66 m (`showcase-scale`, bound 6.5 m; a
+  chaotic bound that 1 of 10 perturbed runs of the default passed in STE-3702).
+- So a faster push-out changes how piles land and settle, not only how deep parts recover: some end deeper than with
+  the default, which needs tracing before any default.
 
 Follow-ups: trace the deeper settled depths above (a faster correction feeding later impacts, as STE-3702 saw with
 `deepDepth` 5 mm?); a narrower default (a larger `depth`, a lower `speed`) measured against those tests; STE-3740's
