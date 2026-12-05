@@ -93,6 +93,15 @@
 // a 2.2 ms step). sleepCost: the World at cap 3 0.5-0.8 of the World at 11 (8 fewer colour dispatches an iteration on
 // a step with nothing awake), the A/A within 1%.
 //
+// Third run (2026-12-05, load averages 5-6, GPU jobs 0): roomy as below in FINDINGS. sleepCost: every World stepped
+// in 0.005-0.006 ms (a quiescent World skips its step: GpuSolver3D.step returns before encoding when nothing woke
+// since a readSleep found all asleep), so the cap costs nothing there; the A/A was off by 6%: does not count, and the
+// prediction (0.5-0.8) missed. Added after it, where bodies stay awake under a kept cap:
+//   sleepCostCompounds  as sleepCost, on the compounds pour (seed 2002; in the second run 9 of 2,000 awake from step
+//             300 on, the cap 7 with `used` 2-3, so used + 3 is 5 or 6).
+// Prediction, before its run: the World set to used + 3 0.90-0.98 of the World at 7 (one or two colour dispatches
+// fewer an iteration on a step whose work is the few awake bodies and the per-step passes), the A/A within 1%.
+//
 //   node --experimental-transform-types --no-warnings scripts/colour-clash.ts [parts]
 // `parts`: a comma list of pour, hub, cloth (each a count and a time pass), pourCount, pourTime (and so on), sleep
 // (default all).
@@ -492,8 +501,8 @@ if (parts.includes('roomy')) {
   await count('pour, roomy', pour);
   await time('pour, roomy', pour);
 }
-if (parts.includes('sleepCost')) {
-  const worlds = [await boxes(39, true), await boxes(39, true), await boxes(39, true)];
+async function sleepCost(label: string, make: () => Promise<World>): Promise<void> {
+  const worlds = [await make(), await make(), await make()];
   const watches = worlds.map((w) => watch(w, null));
   await advance(worlds, 900);
   const s = worlds[1].solver as unknown as Inner;
@@ -508,10 +517,12 @@ if (parts.includes('sleepCost')) {
   for (const w of worlds) w.destroy();
   if (held.length) throw new Error(held.join('; '));
   const m = ms.map(median);
-  console.log(`\n### sleepCost: box pour 4,096, seed 39, sleep on, 900 steps then 5 rounds of 30 (${load()}, other GPU jobs ${gpuJobs()})`);
+  console.log(`\n### sleepCost: ${label}, sleep on, 900 steps then 5 rounds of 30 (${load()}, other GPU jobs ${gpuJobs()})`);
   console.log(`last readback before: used ${last.used}, asleep ${last.sleeping}; caps ${caps.join(', ')} → World 1 set to ${last.used + COLOR_SPARE}; caps after the batches ${after.join(', ')}`);
   console.log(`median ms a step: ${m.map(f3).join(', ')}; World 1 ÷ World 0 ${f3(m[1] / m[0])} (batches ${ms[1].map((x, r) => f3(x / ms[0][r])).join(' ')}); A/A ${f3(m[2] / m[0])}${Math.abs(m[2] / m[0] - 1) > 0.01 ? ' — A/A off by more than 1%: does not count' : ''}`);
 }
+if (parts.includes('sleepCost')) await sleepCost('box pour 4,096, seed 39', () => boxes(39, true));
+if (parts.includes('sleepCostCompounds')) await sleepCost('compounds 2,000, seed 2002', () => compounds(2002, true));
 if (parts.includes('sleep')) {
   await sleepRun('compounds 2,000, seed 2002', (sleep) => compounds(2002, sleep), 1800);
   await sleepRun('box pour 4,096, seed 39', (sleep) => boxes(39, sleep), 1800);
