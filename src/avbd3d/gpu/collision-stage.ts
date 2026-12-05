@@ -17,7 +17,7 @@ import { broadphaseWGSL, contactsHullWGSL, contactsWGSL, makeBoxWitnessContactsW
 import { sensorPreparationWGSL } from './sensor-preparation.ts';
 import { geometryArgsWGSL, makeEmitStagedWGSL, makeGeometryContactsWGSL } from './wgsl-geometry.ts';
 import { compoundHullVertexContactsWGSL, hullVertexContactsWGSL } from './wgsl-hull-vertices.ts';
-import { releaseSlidingAnchorsWGSL } from './wgsl-release-sliding-anchors.ts';
+import { releaseSlidingAnchorsEmitStagedWGSL, releaseSlidingAnchorsWGSL } from './wgsl-release-sliding-anchors.ts';
 import { solidHeightfieldsWGSL } from './wgsl-solid-heightfields.ts';
 import { heightfieldColumnsWGSL } from './wgsl-heightfield-columns.ts';
 import { particleMarginWGSL } from './wgsl-particle-margin.ts';
@@ -65,7 +65,7 @@ export interface CollisionStageOptions {
   particles?: boolean;
   /** Every hull contacts module is its hull vertex contacts variant, and so is the geometry module with hull parts (GpuSolverOptions.hullVertexContacts, ./wgsl-hull-vertices.ts). */
   hullVertexContacts?: boolean;
-  /** Every built-in contacts module is its released-sliding-anchors variant (GpuSolverOptions.releaseSlidingAnchors, ./wgsl-release-sliding-anchors.ts). Not with `contacts`. */
+  /** Every built-in contacts module and emitStaged is its released-sliding-anchors variant (GpuSolverOptions.releaseSlidingAnchors, ./wgsl-release-sliding-anchors.ts). Not with `contacts`. */
   releaseSlidingAnchors?: boolean;
   /** Every geometry module with heightfields is its solid heightfields variant (GpuSolverOptions.solidHeightfields, ./wgsl-solid-heightfields.ts); 'columns': and its heightfield columns variant (./wgsl-heightfield-columns.ts). */
   solidHeightfields?: boolean | 'columns';
@@ -258,10 +258,12 @@ export class CollisionStage3D {
     return heightfieldColumnsWGSL(solid, (heightfields ?? false) && this.solidHeightfields === 'columns');
   }
 
-  /** emitStaged (its compound variant with `compounds`), CCD's anchors rule once the CCD variants are on (WC-13), then the particle margin. */
+  /** emitStaged (its compound variant with `compounds`), CCD's anchors rule once the CCD variants are on (WC-13), then the particle margin, then releaseSlidingAnchors. */
   private emitCode(compounds: boolean): string {
     const code = makeEmitStagedWGSL(compounds);
-    return particleMarginWGSL(this.ccdShaders ? ccdEmitStagedWGSL(code) : code, this.particleMargin, 1, this.particlePairMargin);
+    const margin = particleMarginWGSL(this.ccdShaders ? ccdEmitStagedWGSL(code) : code, this.particleMargin, 1, this.particlePairMargin);
+    // Last: its anchors are lines the other rewrites leave as they are
+    return releaseSlidingAnchorsEmitStagedWGSL(margin, this.releaseSliding);
   }
 
   private contactsBase(hulls: boolean, sensors: boolean, witness: boolean): string {

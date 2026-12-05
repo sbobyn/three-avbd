@@ -224,8 +224,9 @@ export interface WorldOptions {
    * (GpuSolverOptions.releaseSlidingAnchors). Without it, a box pushed from rest that slides at the limit from its first
    * step (a light box at 30 Hz, any box pushed up a slope it rested on) is drawn back toward where it rested once it
    * stops: 0.35 m at 1/30 and 40 iterations, 0.11-0.22 m back down a 20° slope at 1/60. A contact held at or above
-   * 0.999 of its friction limit counts as sliding. Built-in box, sphere, hull, capsule and particle contacts only;
-   * mesh, heightfield and compound contacts keep their anchors as before. Measured on an M4 Max only; docs/API.md
+   * 0.999 of its friction limit counts as sliding. Box, sphere, hull, capsule, particle, mesh, heightfield and
+   * compound contacts (mesh, heightfield and compound since 2026-12-05, STE-3764 slice 2); contacts made by SDF
+   * collisions (enableSdfCollisions) keep their anchors as before. Measured on an M4 Max only; docs/API.md
    * "Release sliding anchors".
    */
   releaseSlidingAnchors?: boolean;
