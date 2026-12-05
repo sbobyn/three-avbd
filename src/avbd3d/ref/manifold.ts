@@ -231,8 +231,20 @@ export class Manifold extends Force {
     if (this.sensor) return;
     this.computeDisplacements();
     const isA = body === this.bodyA;
+    const { frictionRescale, frictionRescaleProbe: probe } = this.solver;
     for (const c of this.contacts) {
       this.evaluate(c, alpha);
+      // Opt-in (Solver.frictionRescale, not in the demo): a cone-clamped tangential row stamps Eq. 14's stiffness,
+      // capped at its penalty (a deviation from the 2D oracle's: it bites only with lambda outside the current cone)
+      if (frictionRescale) {
+        const clamped = frictionScale > bounds;
+        for (let i = 1; i < 3; i++) {
+          const penalty = K[i * 4];
+          const stiffness = clamped && C[i] !== 0 ? min(penalty, Math.abs(F[i] - c.lambda[i]) / Math.abs(C[i])) : penalty;
+          K[i * 4] = stiffness;
+          probe?.({ clamped, capped: clamped && stiffness === penalty, penalty, stiffness, C: C[i], lambda: c.lambda[i], F: F[i] });
+        }
+      }
 
       const jLin = isA ? this.basis : jBLin;
       const jAng = isA ? jAAng : jBAng;

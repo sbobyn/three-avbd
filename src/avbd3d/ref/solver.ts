@@ -70,6 +70,20 @@ export interface PickHit {
   t: number;
 }
 
+/** @internal One tangential row's stamp with Solver.frictionRescale (Solver.frictionRescaleProbe). */
+export interface FrictionRescaleRow {
+  /** Whether the cone clamped the contact's friction in this evaluation (the row is rescaled). */
+  clamped: boolean;
+  /** Clamped, and the stiffness stamped is the penalty: Eq. 14's exceeded it (lambda outside the cone), or C was 0. */
+  capped: boolean;
+  penalty: number;
+  /** The stiffness stamped. */
+  stiffness: number;
+  C: number;
+  lambda: number;
+  F: number;
+}
+
 export class Solver implements SolverParams {
   dt = 1 / 60;
   gravity = -10;
@@ -191,6 +205,19 @@ export class Solver implements SolverParams {
    * the scale the GPU's massPenalty starts a normal row at. Manifold contacts (./manifold.ts) only.
    */
   contactPenaltyMass: number | null = null;
+  /**
+   * Clamped friction rows' Hessian rescaled (STE-3763, 2026-12-05), not in the demo: false (the default) runs the ported
+   * code. True: in the primal, a box contact's tangential row whose force the friction cone clamped stamps the paper's
+   * Eq. 14 stiffness |F - lambda| / |C| (the stiffness that gives the clamped force from this C) instead of its ramped
+   * penalty, capped at that penalty. The cap is a deviation from Eq. 14 as the 2D oracle's `stiffnessRescale` has it:
+   * it bites only when lambda lies outside the current cone (the normal force fell since lambda was clamped), where
+   * Eq. 14 would make the row stiffer than its penalty, without bound as C goes to 0. A row with C = 0 keeps its
+   * penalty. The force, the dual and the normal row are unchanged. Box contacts (./manifold.ts) only.
+   * docs/FINDINGS.md 2026-12-05 "frictionRescale".
+   */
+  frictionRescale = false;
+  /** @internal With `frictionRescale`: called for every tangential row the primal stamps (scripts and tests). */
+  frictionRescaleProbe: ((row: FrictionRescaleRow) => void) | null = null;
   private sleepBook: SleepState | null = null;
 
   /** In creation order; iterated newest-first to match the C++ linked lists. */
