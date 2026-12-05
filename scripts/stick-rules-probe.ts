@@ -3,7 +3,7 @@
 // .updateDual, made by this script and restored after each run; with every candidate off the prototype holds the
 // ported methods themselves, so the default path is the reference's own code (bound 6).
 //
-//   node --experimental-transform-types --no-warnings scripts/stick-rules-probe.ts [check] [b1] [b2] [b3] [b4] [b5] [ramp]
+//   node --experimental-transform-types --no-warnings scripts/stick-rules-probe.ts [check] [b1] [b2] [b3] [b4] [b5] [ramp] [diag]
 //
 // The reading under test (#366): anchors are taken afresh each step unless the stick bit was set, and the dual sets
 // the bit only inside the cone and only when |C_t| < STICK_THRESH (1e-5 m). So a body that moves more than 10 µm a
@@ -92,6 +92,35 @@
 //   ramp  default as #351 (slides back 36.6 mm off; on: within 10 mm); B the same; A and C keep anchors through the
 //        up-slide's under-ramped part and slide back as far as the default or farther, off; on, within 10 mm.
 
+// First run (2026-12-05, every part but diag; figures in docs/FINDINGS.md):
+//   check  held: bit for bit in every scene; B's recomputation 0 relative, 0 of 923,958 bits otherwise.
+//   b1 capsule  default held (0.748, 0.712, 0.703). R, A+R, B+R, C+R: MISSED, 0.747-0.748, 0.712, 0.703 (R changes
+//        nothing). A, B, C: held (unchanged). Box: held, under 0.07 mm, but moving uphill (−0.057, −0.015, −0.004).
+//   b1 nudged box  MISSED: the default does not come to rest: 0.593 / 0.646 mm over 0-600 after the nudge and
+//        0.076 / 0.058 over 600-1200, uphill (−0.057 / −0.039). A 0.120 / 0.129 then 0.105 / 0.096 (uphill); B 0.263
+//        / 0.704 then 0.077 / 0.058; C equal to A to the digit.
+//   b2 incline  held: 1.6074 m/s² everywhere, −0.09% from Coulomb.
+//   b2 flat  MISSED on the default's figure: 507.8 mm at step 33 (1.245× Coulomb), not #351's 1,271.7 (that was its
+//        dt 1/30 trace; #351's bound 3 gives 1.261× at 1/60). A and C: MISSED, 510.8 (+0.60% from the default, not
+//        sooner); B held, equal.
+//   b3  held: 0.000% everywhere (R included).
+//   b4  MISSED: the default moves 0.305 / 0.307 mm (off / on), not about 0; A and C 0.307 / 0.307 (MISSED: not over
+//        0.22 by a pull-back of their own); B 0.305 / 0.307 (MISSED: over 0.22, as the default).
+//   b5  held: 0.0000 mm for A, B and C in both scenes.
+//   ramp  default MISSED (221.40 mm off, not 36.6, which #351 measured from the rest pose; 0.01 on); B held (221.39 /
+//        0.00); A and C
+//        MISSED the other way: 0.00 mm off and on.
+//
+// diag (added after the first run; expectations written 2026-12-05 before it ran):
+//   capsule  b1's capsule under the default and R, steps 600-1200: its contacts' keys match the last step's, their
+//        bits are set (|C_t| under 1e-5 m), but its body-local contact points move more than ε = 1e-5 m a step, so R
+//        never keeps them (the narrowphase's point turns with the capsule's small rotation).
+//   control  b1's nudged box with no nudge (speed 0) moves over the same 600-1200 window within 0.01 mm of the nudged
+//        default's figure, uphill: that window measures the settle on the slope, not the nudge.
+//   flat  b4's 0.3 mm after the stop is backward, against the push (a pull-back of anchors kept in the last steps).
+//   AC    A and C give equal poses in every box scene, bit for bit (A's bit after the last dual is C's test on the
+//        same λ at the next initialize, and nothing else reads the bit in the reference).
+
 import { COLLISION_MARGIN, Rigid, STICK_THRESH } from '../src/avbd3d/ref/body.ts';
 import { Capsule, isCapsule } from '../src/avbd3d/ref/capsule.ts';
 import { Manifold, type Contact } from '../src/avbd3d/ref/manifold.ts';
@@ -142,6 +171,8 @@ const atCone = (lam: ArrayLike<number>, mu: number) => { const t = Math.hypot(la
 let bCheck = 0, bChecked = 0, bRan = 0;
 
 const xA = vec3(), xB = vec3(), d = vec3();
+/** diag: called for each contact matched by key in a wrapped initialize. */
+let onMatch: ((m: Manifold, c: Contact, prev: Contact, moved: number, keep: boolean) => void) | null = null;
 function install(rule: Rule): void {
   Manifold.prototype.initialize = function (this: Manifold): boolean {
     const old = this.contacts;
@@ -155,10 +186,9 @@ function install(rule: Rule): void {
       if (!prev) continue;
       c.stick = prev.stick && !(s.releaseSlidingAnchors && atCone(prev.lambda, this.friction));
       let keep = rule.keep === 'stick' ? c.stick : inside(prev.lambda, this.friction);
-      if (rolling(this)) {
-        const still = (!isCapsule(A) || len3(sub(c.rA, prev.rA)) < EPS) && (!isCapsule(B) || len3(sub(c.rB, prev.rB)) < EPS);
-        keep &&= rule.R && still;
-      }
+      const moved = Math.max(isCapsule(A) ? len3(sub(c.rA, prev.rA)) : 0, isCapsule(B) ? len3(sub(c.rB, prev.rB)) : 0);
+      if (rolling(this)) keep &&= rule.R && moved < EPS;
+      onMatch?.(this, c, prev, moved, keep);
       if (!keep) continue;
       c.rA = prev.rA;
       c.rB = prev.rB;
@@ -210,6 +240,7 @@ function restore(): void {
   Manifold.prototype.initialize = ported.initialize;
   Manifold.prototype.updateDual = ported.updateDual;
 }
+const under_ = (rule: Rule, fn: () => void) => under(rule, fn);
 function under<T>(rule: Rule | null, fn: () => T): T {
   if (rule) install(rule);
   try { return fn(); } finally { restore(); }
@@ -253,7 +284,7 @@ function b1(): { capsule: number[]; box: number[] } {
 }
 
 /** b1's fallback: the box on 12°, rested 300 steps, nudged downhill to `speed`; moves (mm) over 0-600 and 600-1200 after. */
-function nudge(speed: number): { first: number; second: number; secondAlong: number } {
+function nudge(speed: number): { first: number; second: number; secondAlong: number; p: V[] } {
   const s = solver(10);
   const { tilt, down, at } = tilted(s, 12, 0.6);
   const box = new Rigid(s, [0.3, 0.3, 0.3], 500, 0.6, at(0.151, 0));
@@ -265,7 +296,7 @@ function nudge(speed: number): { first: number; second: number; secondAlong: num
   const p1 = Array.from(box.positionLin);
   for (let k = 0; k < 600; k++) s.step();
   const p2 = Array.from(box.positionLin);
-  return { first: len3(sub(p1, p0)) * 1000, second: len3(sub(p2, p1)) * 1000, secondAlong: dot(sub(p2, p1), down) * 1000 };
+  return { first: len3(sub(p1, p0)) * 1000, second: len3(sub(p2, p1)) * 1000, secondAlong: dot(sub(p2, p1), down) * 1000, p: [p0, p1, p2] };
 }
 
 const G = 9.81, MU = 0.5, SIDE = 0.3;
@@ -294,7 +325,7 @@ function incline(): number {
 }
 
 /** b2/b4/ramp: rested 60 steps, 2 m/s up the slope (flat when deg 0), the stop and the largest move along it over the next 300 steps. */
-function push(deg: number, release: boolean, stopBelow = 0): { stop: number; dist: number; after: number } {
+function push(deg: number, release: boolean, stopBelow = 0): { stop: number; dist: number; after: number; lo: number; hi: number; end: number } {
   const s = solver(G, release);
   const { box, dir, place } = ramp(s, deg);
   place(-5);
@@ -308,12 +339,15 @@ function push(deg: number, release: boolean, stopBelow = 0): { stop: number; dis
     if (stopBelow > 0 ? v < stopBelow : v <= 0) stop = k;
   }
   const p = dot(box.positionLin, dir);
-  let after = 0;
+  let after = 0, lo = 0, hi = 0;
   for (let k = 1; k <= 300; k++) {
     s.step();
-    after = Math.max(after, Math.abs(dot(box.positionLin, dir) - p));
+    const m = dot(box.positionLin, dir) - p;
+    after = Math.max(after, Math.abs(m));
+    lo = Math.min(lo, m);
+    hi = Math.max(hi, m);
   }
-  return { stop, dist: (p - p0) * 1000, after: after * 1000 };
+  return { stop, dist: (p - p0) * 1000, after: after * 1000, lo: lo * 1000, hi: hi * 1000, end: (dot(box.positionLin, dir) - p) * 1000 };
 }
 
 /** b3: a sphere and a capsule (axis across the slope) on 6° from rest; downhill after 300 steps (mm). */
@@ -399,6 +433,47 @@ if (want('ramp')) {
     const r = [false, true].map((release) => under(RULES[n], () => push(20, release, 1e-3)));
     console.log(`ramp ${n}: ${r.map((x, i) => `${i ? 'on' : 'off'} stop ${x.stop}, then ${f(x.after, 2)} mm`).join('; ')}`);
   }
+}
+
+if (want('diag')) {
+  for (const n of ['default', 'R']) {
+    let all = 0, bit = 0, kept = 0, under = 0;
+    const moves: number[] = [];
+    let step = 0;
+    onMatch = (m, _c, prev, moved, keep) => {
+      if (step < 600 || !rolling(m)) return;
+      all++;
+      if (prev.stick) bit++;
+      if (keep) kept++;
+      if (moved < EPS) under++;
+      moves.push(moved);
+    };
+    under_(RULES[n] ?? WRAP_DEFAULT, () => {
+      const s = solver(10);
+      const { tilt, at } = tilted(s, 6, 0.6);
+      new Capsule(s, 0.04, 0.15, 500, 0.6, at(0.041, -2), qmul(tilt, aboutZ(-Math.PI / 2)));
+      let unmatched = 0, contacts = 0;
+      for (step = 1; step <= 1200; step++) {
+        const before = all;
+        s.step();
+        if (step > 600) { const m = s.forces.find((x) => x instanceof Manifold) as Manifold; contacts += m.contacts.length; unmatched += m.contacts.length - (all - before); }
+      }
+      moves.sort((a, b) => a - b);
+      console.log(`diag capsule ${n}, steps 601-1200: ${contacts} contact-steps, ${unmatched} without a key match; of the matched, bit set ${bit}, local point moved < 1e-5 m ${under}, kept ${kept}; local-point move median ${moves[moves.length >> 1].toExponential(2)} m, max ${moves[moves.length - 1].toExponential(2)}`);
+    });
+    onMatch = null;
+  }
+  for (const n of boxNames) for (const speed of [0, 0.003]) {
+    const r = under(RULES[n], () => nudge(speed));
+    console.log(`diag control ${n}, ${speed} m/s: ${f(r.first, 3)} mm over 0-600, ${f(r.second, 4)} over 600-1200 (downhill ${f(r.secondAlong, 4)})`);
+  }
+  for (const n of boxNames) for (const release of [false, true]) {
+    const r = under(RULES[n], () => push(0, release));
+    console.log(`diag flat ${n}, release ${release ? 'on' : 'off'}: after the stop (step ${r.stop}) along the push min ${f(r.lo, 3)} mm, max ${f(r.hi, 3)}, at step 300 ${f(r.end, 3)}`);
+  }
+  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+  const scenes: [string, () => unknown][] = [['nudge 0.003', () => nudge(0.003)], ['nudge 0.03', () => nudge(0.03)], ['incline', incline], ['flat', () => push(0, false)], ['flat release', () => push(0, true)], ['ramp', () => push(20, false, 1e-3)], ...STILL.map(([n, b]): [string, () => unknown] => [n, () => still(b)])];
+  console.log(`diag AC: A and C ${scenes.map(([n, run]) => `${n} ${same(under(RULES.A, run), under(RULES.C, run)) ? 'equal' : 'DIFFER'}`).join(', ')}`);
 }
 
 if (bRan) console.log(`B's recomputation: λ_t inside the cone to ${bCheck.toExponential(2)} relative; bits the dual set otherwise than |C_t| < 1e-5 m: ${bChecked} of ${bRan}`);
