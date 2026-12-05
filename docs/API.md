@@ -3604,7 +3604,9 @@ Opt-in, absent everywhere by default. Design and plan: [SOFT_BODY_DESIGN](SOFT_B
   - Bodies collide with each other only with `collide` ([Tet contact](#tet-contact-d5-slice-3-2026-12-05-ste-3658)).
   - Damping (`damping`, 2026-12-05) settles deformation, not rigid motion: with it on, a body keeps whatever rigid
     motion the solve leaks, since that damping never damps rigid motion ([FINDINGS](FINDINGS.md) 2026-12-05; the leak
-    itself is STE-3758). In the 64-cube pour at 10 iterations, β 2 ms settled later than none (5.95 s against 5.40 s,
+    itself is STE-3758). The leak is mm/s at ordinary strains (at most 1.6 mm/s after a 2% release) and grows about
+    quadratically with the strain: 0.35 m/s and 1.19 rad/s after a 30% release at 20 iterations
+    ([FINDINGS](FINDINGS.md) 2026-12-05, `scripts/tet-momentum-leak.ts`). In the 64-cube pour at 10 iterations, β 2 ms settled later than none (5.95 s against 5.40 s,
     fastest particle under 1e-2 m/s) and kept more drift and spin; a spinning cube at 20 iterations gained 0.3% of its
     angular momentum damped where it lost 1% undamped, as the reference does.
   - Cost (indicative, not yet measured on a quiet GPU): in a 60 Hz frame of two 120 Hz steps, about 1,000 cubes of

@@ -109,7 +109,8 @@ export interface TetOptions {
    * resists its rate of strain with β times its stiffness about rest (Kelvin–Voigt; the CPU reference is
    * TetElement.damping, docs/SOFT_BODY_DESIGN.md §8 item 2), so a jiggling body settles. It never damps rigid
    * motion: with damping on, a body keeps whatever rigid drift the solve leaks, because the damping never damps
-   * rigid motion (STE-3758). The World compiles the damping variant at the first damped call. Default 0: none
+   * rigid motion (STE-3758). That leak is mm/s at ordinary strains (at most 1.6 mm/s after a 2% release) and grows
+   * about quadratically with the strain. The World compiles the damping variant at the first damped call. Default 0: none
    * (exactly as without the option).
    */
   damping?: number;

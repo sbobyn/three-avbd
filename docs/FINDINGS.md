@@ -2,6 +2,79 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-05 — The tet solve's momentum leak is the per-particle pass's unconverged residual and nothing else: about quadratic in the strain (mm/s after a 2% release), gone with convergence, present on a contact too, and ten times smaller in linear drift under the GPU's own colouring (STE-3758; no solver change)
+
+Source: `scripts/tet-momentum-leak.ts` run on `main` at `077713c` (branch `ste-3758-momentum-leak`, on `b9dc133`, no `src/`
+change between them); expectations E1–E7 in
+its header, written to a timestamped scratch file before the first run (`20261205T112154Z`, sha256
+`5458f6ecc7929ee7dc1dc518aeb7c137e76282ec16138245f71c425451f406aa`), missed ones marked there. The committed script's
+CPU output is the scratch run's byte for byte. M4 Max, CPU reference (f64) and headless Dawn (Metal); 16 other GPU
+test processes were running during the GPU part, which measures no time.
+
+Scene (the issue's): a 3³ lattice cube of 0.1 m (64 particles, 135 tets, 1 kg, E 1e5 Pa, ν 0.3) released at rest from a
+uniform stretch s about its centre, gravity 0, 60 Hz, 2 s, no damping. The exact answer is p = 0 and L = 0 for ever.
+
+**Mechanism (E1).** At the end of every step the elastic forces sum to zero and have no moment (3.1e-13 to 1.2e-11 of
+their magnitudes at 10, 20 and 40 iterations: the energy is invariant to rigid motion), so the step's momentum change
+Σ m(x − x̃)/h equals h Σ r_i, r_i = m_i(x_i − x̃_i)/h² + ∇_i E the particle's residual, to 4.2e-11. The leak is the
+residual the per-particle pass leaves unconverged, nothing else. (E1 missed at 160 and 1600 iterations as stated: the
+measures were relative to Σ|∇E| and hΣ|r|, which vanish as the converged cube comes to rest; added after the first run,
+the absolute |Δp| per step there: 5.2e-8 kg·m/s late at 160, 8.4e-15 to 3.4e-17 at 1600, round-off.)
+
+**Convergence (E2, s = 30%, CPU).**
+
+| Iterations | Drift at 2 s (m/s) | Spin at 2 s (rad/s) | \|Δp\| step 1 | Steady \|Δp\| a step, steps 61-120 |
+|---|---|---|---|---|
+| 10 | 0.403 | 1.98 | 0.601 | 1.18e-3 |
+| 20 | 0.350 | 1.19 | 0.482 | 3.33e-4 |
+| 40 | 0.220 | 0.326 | 0.310 | 1.56e-5 |
+| 160 | 1.51e-2 | 7.08e-2 | 2.12e-2 | 5.2e-8 |
+| 1600 | 9.9e-15 | 6.7e-13 | 8.4e-15 | 3.4e-17 |
+
+Two parts: the release, most of it in steps 1 to 5, and a steady leak for as long as the cube spins (the spinning cube
+of the damping reference's D6 leaks the same way). E2 missed one figure: spin at 160 iterations is 5.97% of 20's
+against below 5% (drift 4.3%, met). Within the release step stopped after k iterations (E3): |p| 0.57, 0.66, 0.69 at
+k = 1, 2, 3, then 0.60, 0.48, 0.31, 0.13, 0.021 at k = 10, 20, 40, 80, 160; the largest residual over the largest elastic
+force 1.02, 0.64, 0.42, 0.18, 0.031 at k = 1, 20, 40, 80, 160. The rigid modes are the ones Gauss–Seidel converges
+slowest.
+
+**Strain (E4).** Drift and spin at 2 s:
+
+| s | CPU 60 Hz, 20 it. | CPU 120 Hz, 10 it. (the pour's) | GPU own colouring, 120 Hz, 10 it. |
+|---|---|---|---|
+| 2% | 1.56e-3 m/s, 4.1e-3 rad/s | 2.11e-3 m/s, 2.4e-3 rad/s | 1.84e-4 m/s, 4.6e-3 rad/s |
+| 10% | 3.92e-2, 0.111 | 5.26e-2, 6.8e-2 | 4.61e-3, 0.126 |
+| 30% | 0.350, 1.19 | 0.461, 0.764 | 3.99e-2, 1.42 |
+
+About quadratic in the strain: drift ×25 from 2% to 10% and ×8.9 from 10% to 30% (CPU, 20 iterations). E4 missed as
+stated: speed(10%)/speed(2%) 25.1 against [3, 10] (a linear leak expected). At ordinary strains the leak is mm/s.
+
+**Contact (E5, met).** The same cube released onto a frictionless plane (ParticlePlane, gravity −10): the horizontal
+momentum and L_z are conserved by the physics, so all of it is leak. Horizontal drift at 2 s 0.266, 0.165, 1.12e-2 m/s
+at 20, 40, 160 iterations; ω_z 0.47, 0.081, −0.039 rad/s. The leak is not a free-body effect.
+
+**The GPU (E6).** Seeded from the same reference scene. With sequential colours (the reference's order, 64 colours) the
+end drift and spin equal the reference's to four figures at 10, 20, 40 and 160 iterations. With its own colouring (8
+colours): 3.98e-2, 3.14e-2, 1.97e-2, 1.33e-3 m/s and 1.86, 1.31, 0.632, 1.24e-2 rad/s. Both fall with iterations
+(met). E6 missed as stated: at 20 iterations the own colouring's drift is 0.090× the reference's (spin 1.10×), against
+within a factor 3. The order of the pass changes the linear leak by an order of magnitude, not the spin.
+
+**Remedies (none built; the lead's decision 2026-12-05: none now, the priority to Steven).**
+- Document (now): the leak is mm/s at ordinary strains and grows about quadratically (the `damping` option's comment,
+  docs/API.md).
+- The candidate: a rigid-mode (coarse) correction each iteration. Per body, the rigid translation and rotation that zero
+  Σ r and Σ (x − c) × r, from M/h², the inertia over h² and the body's contact rows' stiffness. It aims at the slow modes
+  directly, converges to the default solver's answer (nothing changes at convergence) and applies to bodies in contact,
+  the pour's case. Its cost: a reduction per body per iteration and a 6 × 6 solve per body with its contacts; the most
+  plumbing. Opt-in; every opted-in trajectory changes before convergence. Open: whether the angular target is the
+  converged step's (backward Euler's own spin change, h Σ m v_{n+1} × v_n) or L⁻.
+- Not built: a momentum projection per free body after the solve (one reduction a step). It makes linear momentum exact
+  for free bodies only: it must skip any body with a contact, an attachment or pin, a fixed particle, aero or wind, so it
+  does nothing for the pour or anything resting, and it changes opted-in hashes for a free-flight benefit nobody has
+  asked for.
+- Not built: more iterations for the tet colours only. No plumbing, but 2× the work cut drift 0.35 to 0.22 m/s and 8×
+  the work 23× (s = 30%), never to zero.
+
 ## 2026-12-05 — Where the GPU's slow sliding friction lives: a fresh or history-dropped slide and the 30° incline are Coulomb's; a slide pushed from a kept contact ramps its tangential penalty to 3.3× m/dt² in its first step and runs 1.25× long at 10 iterations; the rider's row starts at 10× m/dt²; and kept stick anchors pull a stopped box back (STE-3763, GPU measurement only, no solver change)
 
 Source: `main` at `077713c`, `scripts/gpu-sliding-friction.ts` (parts `flat`, `incline`, `rider`; `trace` added after
