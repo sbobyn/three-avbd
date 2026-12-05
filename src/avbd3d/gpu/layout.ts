@@ -381,6 +381,8 @@ export const J_AERO_ENDS = J_REST_START;
  * - J_TET_VOLUME (rA.w): V₀; J_TET_MU (rB.w) and J_TET_LAMBDA (rest.w): the energy's μ and λ (Pa)
  * - J_TET_ON (penLin.w): 1 acting, 0 disabled (as a stiffness, so jointActive reads it)
  * - J_TET_E1, J_TET_E2, J_TET_E3 (lamLin.xyz, lamAng.xyz, c0Lin.xyz): the rest edges X_l − X_0, as f32
+ * - J_TET_DAMPING (restStart.z; since 2026-12-05, STE-3658 roadmap item 2): strain-rate damping β (s), 0: none, the
+ *   word distance and bending damping use; read only by the damped variant (GpuSolver3D.enableTetDamping)
  * Every other word is 0. An energy element: no λ, no penalty, no warm start or dual (the solve module skips
  * any type it does not name). Only particles: the element is in the particle primal alone. A solver holding
  * one compiles the four-endpoint (bending) variants and the tet rows.
@@ -394,6 +396,7 @@ export const J_TET_B2 = J_REST;
 export const J_TET_VOLUME = J_RA + 3;
 export const J_TET_MU = J_RB + 3;
 export const J_TET_LAMBDA = J_REST + 3;
+export const J_TET_DAMPING = J_REST_START + 2;
 /**
  * The rest edges E_l = X_l − X_0 (l = 1..3; since 2026-12-04, slice 3): lamLin.xyz, lamAng.xyz, c0Lin.xyz, which
  * only typed joints' kernels touch. The shader forms H = F − I from x_l − x_0 − E_l, so the stress is 0 at rest to

@@ -6,7 +6,8 @@
 // "Tet contact"). Each cube is 0.1 m, 3 × 3 × 3 cells (64 particles of half a cell's radius, 135 tets, 1 kg),
 // E = 1e5 Pa, ν = 0.3. The World runs 120 Hz with 10 iterations and particlePairMarginFraction 0.1, so two cubes'
 // particles rest 2r − 0.1 r apart (above a lattice face's centre-to-corner distance; the World's 1 cm margin would
-// let a particle through a face).
+// let a particle through a face). An optional tet damping β (s; TetOptions.damping, default 0: none, exactly the scene
+// it was) is given to every cube's tets (the page's `?damping=`, in ms).
 
 import { latticeTets, type ParticleSet, type TetElements, type Body, type World } from '../src/lib/index.ts';
 
@@ -54,12 +55,15 @@ export class JellyPour {
   readonly layout: ReturnType<typeof layout>;
   readonly walls: Body[];
   readonly cubes: { set: ParticleSet; tets: TetElements }[] = [];
+  /** Every cube's tet damping β (s; TetOptions.damping), 0: none. */
+  readonly damping: number;
   private seed = 3658;
 
-  /** The fixed open box in `world` (made with worldOptions(count)); the cubes come with pourWave. */
-  constructor(world: World, count: number) {
+  /** The fixed open box in `world` (made with worldOptions(count)); the cubes come with pourWave, their tets damped by `damping` (s, default 0). */
+  constructor(world: World, count: number, options: { damping?: number } = {}) {
     this.world = world;
     this.count = count;
+    this.damping = options.damping ?? 0;
     this.layout = layout(count);
     const { inner } = this.layout;
     const { wall, height } = POUR;
@@ -98,7 +102,7 @@ export class JellyPour {
       const velocities = Float64Array.from(positions, (_, q) => v[q % 3]);
       const set = this.world.addParticles({ positions, masses: MASSES, radius: RADIUS, velocities });
       if (!set) throw new Error('JellyPour: the World has no room for another cube');
-      const tets = this.world.addTets(set, LATTICE.tets, { youngs: JELLY.youngs, poisson: JELLY.poisson, collide: true });
+      const tets = this.world.addTets(set, LATTICE.tets, { youngs: JELLY.youngs, poisson: JELLY.poisson, collide: true, ...(this.damping > 0 ? { damping: this.damping } : {}) });
       this.cubes.push({ set, tets });
     }
     return n;

@@ -469,6 +469,16 @@ flowchart TD
   (a `T_TET` record's four particles). No new buffer, binding or dispatch; solve and topology bind groups stay at 8
   storage buffers. With no tet every module and buffer is byte-identical (the existing fingerprints and pins are
   unedited and pass). World side: `World.addTets` ([Tet elements](#tet-elements-d5-slice-2-2026-12-04-ste-3658)).
+  Since 2026-12-05 (STE-3658 roadmap item 2, source: branch `ste-3658-tet-damping-gpu` from `main` at `9b440a5`) a
+  tet record may hold a strain-rate damping β in `restStart.z` (`J_TET_DAMPING`, the word distance and bending damping
+  use). A solver whose reference holds a damped `TetElement`, or at its first damped `appendTets` or `addTets`
+  (`enableTetDamping`, or `enableTets(true)` when the tets come first, in one compile), compiles one more rewrite of the
+  particle primal from `wgsl-tet.ts`: after the elastic rows, rows read only where β > 0 (the reference's stamp D: the
+  force w F S′ g_i from the step's displacement gradient, x − x⁻ with x⁻ `initialPos`, and the block P + c I, c the
+  clamped wγ, λ_min(P) by five Jacobi sweeps only where P + wγ I fails the leading-minors test); the position-precision
+  variant rewrites its `tetStep` to add lo's change. No new buffer, binding or dispatch. Without a damped tet every
+  module is byte-identical (pinned on `9b440a5` in `tests/tet-damping-variant.test.ts`); with one, β 0 tets step bit for
+  bit as in an undamped build (`tests-gpu/tet-damping.gpu.test.ts`).
   The 2D GPU solver (`GpuSolver2D`, not exported from the package) took the first
   parts of the same shape in PR 7 (2026-12-03, see the structure map below): its buffers are rows of
   [`avbd2d/gpu/buffer-descriptor.ts`](../src/avbd2d/gpu/buffer-descriptor.ts), made and grown by a
@@ -1176,8 +1186,8 @@ device, settings and provenance must accompany performance claims.
 | `src/lib/skeleton-binding.ts` | Skeleton binding (D2-6, STE-3655, 2026-12-03): `SkeletonBinding` (`World.bindSkeleton`), bound bones to a target group, capsule/sphere/box proxies driven by their bones, pins and attachments of particles to bones or to a SkinnedMesh's skin weights remapped to the bound targets; public World API only |
 | `src/lib/cloth.ts`, `cloth-topology.ts` | Cloth (D3-1, STE-3653, 2026-12-03): `World.addCloth` and the `Cloth` handle (`cloth.ts`: option checks, painted attributes, masses, constraint groups, pins, `repaint`), and the pure host extraction behind it (`cloth-topology.ts`: weld, degenerate triangles, edges, hinges and bend pairs, area, one-rings for normals); public World API only, no solver, WGSL, buffer or descriptor row. Since D3-4 (2026-12-03) `bending` makes `World.addBending` elements on the hinges (`ClothBending` groups); the bending record, its WGSL variants (`avbd3d/gpu/wgsl-bending.ts`) and the CPU reference (`avbd3d/ref/bending.ts`) are the solver's. Since D3-5 (2026-12-04) `aero` makes `World.addAero` elements on the triangles (`cloth.aero`); the record, `avbd3d/gpu/wgsl-aero.ts` and `avbd3d/ref/aero.ts` are the solver's. Since D3-6 (2026-12-04) `damping` passes Rayleigh damping to its finite distance groups and bending groups; the record word, `avbd3d/gpu/wgsl-damping.ts` and the reference's `damping` fields are the solver's. Since 2026-12-04 (STE-3653) `tethers` makes one strain-limited `addDistanceConstraints` group from the anchors (`cloth.tethers`), its pairs from `cloth-tethers.ts` (a multi-source shortest path over the edges, host side, plain arrays); no solver change |
 | `src/avbd3d/ref/hinge.ts`, the hinge text of `src/avbd3d/gpu/wgsl-solve.ts` | Hinges (STE-3336/3337/3338, 2026-12-03): the reference `Hinge` (opt-in: the oracle's forces are untouched) and the GPU variant it validates; `examples/hinges-scene.ts` (20-link chain, 200 ragdolls on stairs) through `World` |
-| `src/avbd3d/ref/tet.ts` | Tetrahedral soft bodies, CPU reference (D5 slice 1, STE-3658, 2026-12-04): `TetElement` (Stable Neo-Hookean, Smith et al. 2018 Eqn. 11 without the log term; per-particle gradient and exact PSD 3 × 3 block in the particle solve; no dual), `snhParameters`/`lame`, `latticeTets` (5 tets a cell) and the test-only `ParticlePlane`; opt-in, so the oracle's forces and solver are untouched; validated by `tests/tet-reference.test.ts`. Since slice 2 (2026-12-04) the reference the GPU element is validated against; `latticeTets` and `snhParameters` are exported from the package. Since 2026-12-05 (branch `ste-3658-tet-damping`) opt-in `TetElement.damping` β: strain-rate (Kelvin–Voigt) damping, reference only (no World option or GPU term yet), validated by `tests/tet-damping-ref.test.ts` (SOFT_BODY_DESIGN §8 item 2); β finite and at least 0, a RangeError otherwise (2026-12-05, branch `ste-3658-tet-damping-check`); the stamp's geometric term, the magnitude of γ until then, is clamped since 2026-12-05 (branch `ste-3658-tet-damping-clamp`): max(wγ, −λ_min(P)), λ_min by Jacobi (FINDINGS 2026-12-05, the A-against-D comparison) |
-| `src/avbd3d/gpu/wgsl-tet.ts`, `src/lib/particles.ts` `TetElements`, `World.addTets` | Tet elements on the GPU (D5 slice 2, STE-3658, 2026-12-04): the `T_TET` record (`layout.ts`), the particle-primal and topology rewrites compiled at the first tet (`GpuSolver3D.enableTets`, `appendTets`, `setTetsEnabled`), and the World's handle; validated by `tests-gpu/tet.gpu.test.ts` (single steps against `TetElement`, World envelopes); measurements in `scripts/tet-measure.ts`, the lone-tet drift and its fix (the displacement-gradient form, slice 3) emulated in `scripts/tet-rest-drift.ts` |
+| `src/avbd3d/ref/tet.ts` | Tetrahedral soft bodies, CPU reference (D5 slice 1, STE-3658, 2026-12-04): `TetElement` (Stable Neo-Hookean, Smith et al. 2018 Eqn. 11 without the log term; per-particle gradient and exact PSD 3 × 3 block in the particle solve; no dual), `snhParameters`/`lame`, `latticeTets` (5 tets a cell) and the test-only `ParticlePlane`; opt-in, so the oracle's forces and solver are untouched; validated by `tests/tet-reference.test.ts`. Since slice 2 (2026-12-04) the reference the GPU element is validated against; `latticeTets` and `snhParameters` are exported from the package. Since 2026-12-05 (branch `ste-3658-tet-damping`) opt-in `TetElement.damping` β: strain-rate (Kelvin–Voigt) damping, the reference for the GPU's since 2026-12-05 (branch `ste-3658-tet-damping-gpu`), validated by `tests/tet-damping-ref.test.ts` (SOFT_BODY_DESIGN §8 item 2); β finite and at least 0, a RangeError otherwise (2026-12-05, branch `ste-3658-tet-damping-check`); the stamp's geometric term, the magnitude of γ until then, is clamped since 2026-12-05 (branch `ste-3658-tet-damping-clamp`): max(wγ, −λ_min(P)), λ_min by Jacobi (FINDINGS 2026-12-05, the A-against-D comparison) |
+| `src/avbd3d/gpu/wgsl-tet.ts`, `src/lib/particles.ts` `TetElements`, `World.addTets` | Tet elements on the GPU (D5 slice 2, STE-3658, 2026-12-04): the `T_TET` record (`layout.ts`), the particle-primal and topology rewrites compiled at the first tet (`GpuSolver3D.enableTets`, `appendTets`, `setTetsEnabled`), and the World's handle; validated by `tests-gpu/tet.gpu.test.ts` (single steps against `TetElement`, World envelopes); measurements in `scripts/tet-measure.ts`, the lone-tet drift and its fix (the displacement-gradient form, slice 3) emulated in `scripts/tet-rest-drift.ts`. Since 2026-12-05 (STE-3658 roadmap item 2, branch `ste-3658-tet-damping-gpu`) the opt-in damping rows (`TetOptions.damping`, `appendTets`' `damping`, `enableTetDamping`; β in `J_TET_DAMPING`), validated by `tests/tet-damping-variant.test.ts` (texts) and `tests-gpu/tet-damping.gpu.test.ts`; the jelly pour's `?damping=` (ms) |
 | `World.addTets({ collide })`, `tetExclusions` (`src/lib/world.ts`), `particlePairMarginFraction` (`wgsl-particle-margin.ts`) | Tet contact (D5 slice 3, STE-3658, 2026-12-05): colliding tet bodies through the self-collision broadphase, the pairs sharing a tet kept apart through `excludeParticlePairs` (tied to the tet's slot), and the opt-in pair margin; validated by `tests/tet-contact.test.ts`, `tests-gpu/tet-contact.gpu.test.ts` and `tests/particle-margin-variant.test.ts`; the exclusions' cost in `scripts/tet-measure.ts exclusions`; page `examples/jelly-pour.html` (`jelly-pour-scene.ts`) |
 | `src/lib/tet-surface.ts`, `src/lib/mesh.ts` `TetMesh`, `tetGeometry` | Tet bodies drawn (STE-3658, 2026-12-05, soft-body roadmap item 1 step one): `tetSurface` (boundary faces of any tet list, wound outward) and `TetMesh` (one mesh for any number of `TetElements`, each surface particle placed at its slot in the vertex shader, one-ring normals as `ClothMesh`'s, optional `offset` along the normal); validated by `tests/tet-mesh.test.ts`; used by `examples/jelly-pour.html` |
 | `src/avbd3d/gpu/wgsl-joint-pull.ts` | A fixed joint's pull threshold apart from its fracture word (STE-3338, 2026-12-04): the rewrite of the fixed joint's fracture test that reads `J_PULL` (`rA.w`), compiled at the first joint with `JointSpec.breakPull`; the reference is `Joint.fracturePull`; validated by `tests-gpu/joint-pull.gpu.test.ts`, host side in `tests/joint-pull.test.ts` |
@@ -3559,7 +3569,7 @@ const body = world.addTets(jelly, tets, { youngs: 1e5, poisson: 0.3 });
 Opt-in, absent everywhere by default. Design and plan: [SOFT_BODY_DESIGN](SOFT_BODY_DESIGN.md) §5; measurements:
 [FINDINGS](FINDINGS.md) (M4 Max only). No builder (`addSoftBody`), renderer or gallery page yet (slice 3).
 
-- `world.addTets(set, tets, { youngs, poisson, rest? }) → TetElements`: one Stable Neo-Hookean tetrahedron per
+- `world.addTets(set, tets, { youngs, poisson, rest?, collide?, damping? }) → TetElements`: one Stable Neo-Hookean tetrahedron per
   four particle indices on `set` (flat, or `[i, j, k, l]` each), positively oriented at rest. `youngs` (Pa, finite,
   above 0) and `poisson` (in [0, 0.5)) give the energy's μ and λ (`snhParameters`: small strains follow Hooke's
   law). The rest shape is where the particles are now, or `rest` (x, y, z for every particle of the set), so a
@@ -3568,7 +3578,15 @@ Opt-in, absent everywhere by default. Design and plan: [SOFT_BODY_DESIGN](SOFT_B
   where bending is (sleep, islands, fixed storage, a custom solve module; the first call compiles the variants).
   Placed at the next step. Masses are the set's: give each particle a quarter of the mass of each tet it is a
   corner of.
-- `TetElements`: `count`, `youngs`, `poisson`, `mu`, `lambda`, `holding`, `enabled`, `setEnabled(on)`,
+- `damping` (opt-in, 2026-12-05, STE-3658 roadmap item 2): a strain-rate (Kelvin–Voigt) damping β in seconds, finite
+  and at least 0 (a RangeError otherwise, before anything compiles): each tet resists its rate of strain with β times
+  its stiffness about rest, so a jiggling body settles; the CPU reference is `TetElement.damping` (stamp D). It never
+  damps rigid motion: with damping on, a body keeps whatever rigid drift the solve leaks (STE-3758). The first damped
+  call compiles the damping variant; 0 (the default) is exactly as without the option. Validated on Dawn
+  (`tests-gpu/tet-damping.gpu.test.ts`): single steps of the deformed parity cube with β 2 and 10 ms agree with the
+  reference to 6.4e-8 m (bound 1e-6 m); a one-tet oscillator's added damping ratio is backward Euler's within 0.14%
+  (bound 1%); a translating cube moves as the undamped one to 3.3e-7 m.
+- `TetElements`: `count`, `youngs`, `poisson`, `mu`, `lambda`, `damping`, `holding`, `enabled`, `setEnabled(on)`,
   `remove()`; removed with its set. Exported as a type only. `world.describe()` reports tets as a gap (no scene
   spec element yet).
 - `latticeTets(nx, ny, nz, cell) → { positions, tets }` meshes a box (5 tets a cell, alternating, conforming);
@@ -3584,15 +3602,18 @@ Opt-in, absent everywhere by default. Design and plan: [SOFT_BODY_DESIGN](SOFT_B
     (`particleMarginFraction` changes that), and a body landing faster than about one radius a step sinks in on
     impact (no particle CCD): a 5 cm drop of 8.3 mm particles reaches 9.9 mm into a box before settling.
   - Bodies collide with each other only with `collide` ([Tet contact](#tet-contact-d5-slice-3-2026-12-05-ste-3658)).
-  - No damping on the World yet. The CPU reference has strain-rate damping (`TetElement.damping`, 2026-12-05):
-    with it on, a body keeps whatever rigid motion the solve leaks, since that damping never damps rigid motion
-    ([FINDINGS](FINDINGS.md) 2026-12-05; the leak itself is STE-3758).
+  - Damping (`damping`, 2026-12-05) settles deformation, not rigid motion: with it on, a body keeps whatever rigid
+    motion the solve leaks, since that damping never damps rigid motion ([FINDINGS](FINDINGS.md) 2026-12-05; the leak
+    itself is STE-3758). In the 64-cube pour at 10 iterations, β 2 ms settled later than none (5.95 s against 5.40 s,
+    fastest particle under 1e-2 m/s) and kept more drift and spin; a spinning cube at 20 iterations gained 0.3% of its
+    angular momentum damped where it lost 1% undamped, as the reference does.
   - Cost (indicative, not yet measured on a quiet GPU): in a 60 Hz frame of two 120 Hz steps, about 1,000 cubes of
     64 particles at 10 iterations and 128 to 256 at 20 fit in 16 ms on an M4 Max ([FINDINGS](FINDINGS.md); no M1 or
     GTX 1080 figure).
-- Solver level: `GpuSolver3D.appendTets([{ x, inverse, edges, volume, mu, lambda, on? }])` (`edges`: the rest
-  edges X_l − X_0, l = 1..3, 9 numbers; required since slice 3), `setTetsEnabled`,
-  `enableTets`, `tetCode`; a reference holding `TetElement`s compiles them at construction.
+- Solver level: `GpuSolver3D.appendTets([{ x, inverse, edges, volume, mu, lambda, on?, damping? }])` (`edges`: the rest
+  edges X_l − X_0, l = 1..3, 9 numbers; required since slice 3; `damping` β in s, since 2026-12-05), `setTetsEnabled`,
+  `enableTets(damped?)`, `tetCode`, `enableTetDamping`, `tetDampingCode`; a reference holding `TetElement`s compiles
+  them at construction (and the damping rows if any has β above 0).
 
 #### Tet contact (D5 slice 3, 2026-12-05, STE-3658)
 

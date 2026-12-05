@@ -16,6 +16,17 @@
 // λ(J − α) cof(F), which cancel at rest, left each corner's force a rounding apart and a lone tet at rest
 // drifted (docs/FINDINGS.md, scripts/tet-rest-drift.ts). The position-precision variant rewrites
 // tetDisplacements to add the parts below each position's ulp (./wgsl-position-precision.ts).
+//
+// Opt-in strain-rate damping (STE-3658 roadmap item 2, 2026-12-05; TetElement.dampingBlock, β in the record's
+// restStart.z, J_TET_DAMPING): a further variant of the tet rows, compiled only when a tet is damped
+// (GpuSolver3D.enableTetDamping); without it the tet rows are the text they were. The force on corner i is
+// w F S′ g_i, w = βV₀/dt, S′ = 2μ ΔE + (λ − μ) tr(ΔE) I. ΔE is formed from the step's displacement gradient
+// ΔH = [Δx_l − Δx_0] D_m⁻¹ (Δx = x − x⁻, x⁻ the step-start position, initialPos): 2ΔE = FᵀΔH + ΔHᵀF − ΔHᵀΔH,
+// exactly FᵀF − F⁻ᵀF⁻ for F⁻ = F − ΔH, so a small ΔE is never the difference of two terms near I. The block is
+// P + c I, P = w(μ|g_i|² FFᵀ + λ (F g_i)(F g_i)ᵀ), c = wγ (γ = g_iᵀ S′ g_i) where P + wγ I stays positive
+// semi-definite, else −λ_min(P): wγ when wγ ≥ 0; else wγ when P + wγ I's leading principal minors are all above 0;
+// only where that fails is λ_min(P) found (Jacobi, five sweeps). The position-precision variant rewrites tetStep
+// to add lo's change over the step.
 
 import { T_TET } from './layout.ts';
 
@@ -75,12 +86,86 @@ function rewrite(code: string, from: string, to: string, what: string, times = 1
   return parts.join(to);
 }
 
-/** The particle primal module `code` (./wgsl-particles.ts after ./wgsl-bending.ts bendParticlesWGSL, and aero's if compiled) with the tet rows. */
-export function tetParticlesWGSL(code: string): string {
+/** The damping rows' helpers (module scope, before the tet helpers). */
+const TET_DAMPING_HELPERS_WGSL = /* wgsl */ `
+/** Particle t's displacement over the step, x − x⁻ (TetElement.strainChange's x⁻ is initialPos). */
+fn tetStep(t: u32) -> vec3f {
+  return bodies[t].pos.xyz - bodies[t].initialPos.xyz;
+}
+
+struct TetRot { pp: f32, qq: f32, rp: f32, rq: f32 }
+
+/** One Jacobi rotation zeroing a_pq of a symmetric 3×3: the new a_pp, a_qq and the third row's a_rp, a_rq. */
+fn tetRotate(pp: f32, qq: f32, pq: f32, rp: f32, rq: f32) -> TetRot {
+  if (abs(pq) <= 1e-30 * (abs(pp) + abs(qq))) { return TetRot(pp, qq, rp, rq); }
+  let theta = (qq - pp) / (2.0 * pq);
+  // t = tan of the rotation, the smaller root of t² + 2θt − 1 = 0 (½θ⁻¹ where θ² would overflow)
+  var t = 0.0;
+  if (abs(theta) < 1e15) { t = select(-1.0, 1.0, theta >= 0.0) / (abs(theta) + sqrt(theta * theta + 1.0)); } else { t = 0.5 / theta; }
+  let c = inverseSqrt(t * t + 1.0);
+  let s = t * c;
+  return TetRot(pp - t * pq, qq + t * pq, c * rp - s * rq, s * rp + c * rq);
+}
+
+/** The smallest eigenvalue of a symmetric 3×3 (cyclic Jacobi, five sweeps; ../ref/tet.ts smallestEigenvalue). */
+fn tetSmallestEigenvalue(m: mat3x3f) -> f32 {
+  var d = vec3f(m[0].x, m[1].y, m[2].z);
+  var o = vec3f(m[1].x, m[2].x, m[2].y);
+  for (var sweep = 0; sweep < 5; sweep++) {
+    var r = tetRotate(d.x, d.y, o.x, o.y, o.z);
+    d.x = r.pp; d.y = r.qq; o = vec3f(0.0, r.rp, r.rq);
+    r = tetRotate(d.x, d.z, o.y, o.x, o.z);
+    d.x = r.pp; d.z = r.qq; o = vec3f(r.rp, 0.0, r.rq);
+    r = tetRotate(d.y, d.z, o.z, o.x, o.y);
+    d.y = r.pp; d.z = r.qq; o = vec3f(r.rp, r.rq, 0.0);
+  }
+  return min(d.x, min(d.y, d.z));
+}
+`;
+
+/** The damping rows, after the elastic ones in addTetRows (H, F, g, V, mu, lambda in scope). */
+const TET_DAMPING_ROWS_WGSL = /* wgsl */ `  // Strain-rate damping (TetElement.dampingBlock), β in restStart.z (J_TET_DAMPING); 0: none
+  let beta = k.restStart.z;
+  if (beta > 0.0) {
+    let s0 = tetStep(e.x);
+    let dH = mat3x3f(tetStep(e.y) - s0, tetStep(e.z) - s0, tetStep(e.w) - s0) * mat3x3f(vec3f(b0.x, b1.x, b2.x), vec3f(b0.y, b1.y, b2.y), vec3f(b0.z, b1.z, b2.z));
+    // ΔE = ½(FᵀΔH + ΔHᵀF − ΔHᵀΔH)
+    let fdh = transpose(F) * dH;
+    let dE = 0.5 * (fdh + transpose(fdh) - transpose(dH) * dH);
+    let trE = dE[0].x + dE[1].y + dE[2].z;
+    // y = S′ g, S′ = 2μ ΔE + (λ − μ) tr(ΔE) I; the force w F y
+    let y = (2.0 * mu) * (dE * g) + ((lambda - mu) * trE) * g;
+    let wd = beta * V / params.dt;
+    (*acc).r += wd * (F * y);
+    // P = w(μ|g|² F Fᵀ + λ (F g)(F g)ᵀ), and the clamped wγ I. |g|² written out, not dot(g, g): sharing the elastic
+    // rows' dot(g, g) changed how Metal rounds those by an ulp, so β 0 tets were not bit for bit an undamped build's
+    let fg = F * g;
+    let pm = (wd * mu * (g.x * g.x + g.y * g.y + g.z * g.z)) * (F * transpose(F)) + (wd * lambda) * mat3x3f(fg * fg.x, fg * fg.y, fg * fg.z);
+    let wg = wd * dot(g, y);
+    var c = wg;
+    if (wg < 0.0) {
+      let m = pm + mat3x3f(vec3f(wg, 0.0, 0.0), vec3f(0.0, wg, 0.0), vec3f(0.0, 0.0, wg));
+      let m2 = m[0].x * m[1].y - m[1].x * m[0].y;
+      if (!(m[0].x > 0.0 && m2 > 0.0 && determinant(m) > 0.0)) { c = max(wg, -tetSmallestEigenvalue(pm)); }
+    }
+    (*acc).lin += pm + mat3x3f(vec3f(c, 0.0, 0.0), vec3f(0.0, c, 0.0), vec3f(0.0, 0.0, c));
+  }
+`;
+
+/**
+ * The particle primal module `code` (./wgsl-particles.ts after ./wgsl-bending.ts bendParticlesWGSL, and aero's if
+ * compiled) with the tet rows, and with `damped` (default false: the text it was) their strain-rate damping rows.
+ */
+export function tetParticlesWGSL(code: string, damped = false): string {
   const acc = 'fn addLinRow(acc: ptr<function, PAcc>, l: vec3f, k: f32, f: f32) {';
   let s = rewrite(code, acc, TET_HELPERS_WGSL + '\n' + acc, 'addLinRow');
   const sign = '  let sg = select(-1.0, 1.0, i32(i) == a);\n';
   s = rewrite(s, sign, sign + '  if (t == T_TET) {\n    addTetRows(acc, k, j, i);\n    return;\n  }\n', "addParticleJoint's side");
+  if (damped) {
+    s = rewrite(s, '/** Tet j\'s four particles: info yz, then J_TET_ENDS. */\n', TET_DAMPING_HELPERS_WGSL + '\n/** Tet j\'s four particles: info yz, then J_TET_ENDS. */\n', 'tetEnds');
+    const force = '  (*acc).r += V * (P * g);\n';
+    s = rewrite(s, force, force + TET_DAMPING_ROWS_WGSL, "the tet's gradient");
+  }
   return s;
 }
 
