@@ -5037,6 +5037,9 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
   - The compound records are read from the hull buffer, bound as for hulls: the pass keeps six storage buffers.
   - Off: the turn module's text is byte-identical to before (pinned hash); on, taking its insertions out gives that
     text back. Boxes and hulls in a scene without compounds step bit for bit as without the option.
+  - Cost, the 2,000 compounds pour falling (M4 Max): the check's own work is within the A/A; the World it pushes
+    takes a different trajectory and its colouring adapts differently, so a seed can cost more or less (0.963-1.046
+    a step over six seeds, median 0.998; one seed 2.6-4.8% in repeated runs).
   - Measured on the M4 Max (FINDINGS 2026-12-05 "CCD turn check for compounds"). Not covered: dynamic neighbours.
     The push ignores them, and 2208's overlap with #5808 after its push is 0.198 m, against 0.081 m without the
     option.

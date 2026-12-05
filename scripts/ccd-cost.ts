@@ -67,6 +67,24 @@
 //                 211; host time in step() 0.86-0.87 ms against 0.76-0.77 (late 0.89-0.91 against 0.76-0.79), the GPU's
 //                 solve phase +0.01-0.03 ms (steps 31-90) and +0.08-0.10 ms (91-180), collision the same within noise
 //                 (C4: none). The same in all four runs.
+//   seeds2k       (STE-3746) bound 8 over six pour seeds: protocol set 2026-12-05 by the lead after the single-seed
+//                 figures were seen; bound unchanged. The 2,000 pour as turn2k (its terrain, kinds and layout), its
+//                 placement generator seeded with 2000 (the page's own: buildCompounds seeds it with the count; the
+//                 same draws, so seed 2000 is the pour timed above) and 2001, 2002, 2003, 2004, 2005. Per seed three
+//                 Worlds with `ccd` (without the path, with it, without again: the A/A), the windows of where2k (early
+//                 from step 30, late the next 5 rounds), 5 rounds of 30 steps, minSpeed 4.8. A seed whose A/A is off
+//                 by more than 1% in either window is run again once, then dropped and reported. Per seed: with /
+//                 without in both windows, every change of colour cap and colour rounds (the step it is seen after)
+//                 with and without, and contacts. Bound 8 under this protocol: the median of the early-window ratios
+//                 ≤ 1.02 and no more than two seeds above 1.03, both.
+//                 Prediction, stated before the first run: systematic (pushes make transient deep pairs that need more
+//                 colours) predicts the pushed World's cap above the other's in at least 5 of 6 seeds and never below;
+//                 a draw predicts it above in about as many seeds as below or equal. I expect a draw: the pushed
+//                 World's contacts differ by 0.15%, and the 10,000 pour came out 0.960. So: above in at most 3 seeds,
+//                 the median early ratio 1.00-1.02; whether no more than two seeds exceed 1.03, I cannot call.
+//                 Measured (2026-12-05, all six counted): early 1.046, 0.995, 0.963, 0.991, 1.007, 1.001; median 0.998,
+//                 one above 1.03: met under this protocol. The cap: higher with the path in 2 seeds, lower in 2, the
+//                 same in 2 (a draw, as predicted; the median a little under the predicted range).
 //   platform10k   scripts/kinematic-mesh-scale.ts' moving platform: 10,000 boxes in columns of four on a 42 m mesh
 //                 platform moved by moveTo along x(t) = 2 (1 - cos 2πt/8), timed moving after 120 steps of settling
 //                 (STE-3734: fixed bodies' velocities enter every pad against them)
@@ -82,10 +100,10 @@
 //
 //   node --experimental-transform-types --no-warnings scripts/ccd-cost.ts [minSpeed] [rounds] [scenes]
 //
-// `scenes` is a comma list of pile, mesh, box, compounds2k, compounds10k, turn2k, turn10k, where2k and platform10k
-// (default: pile, mesh, box).
+// `scenes` is a comma list of pile, mesh, box, compounds2k, compounds10k, turn2k, turn10k, where2k, seeds2k and
+// platform10k (default: pile, mesh, box).
 
-import { buildCompounds, groundHeights, pileLayout, worldOptions } from '../examples/compounds-scene.ts';
+import { buildCompounds, DROP, groundHeights, JITTER, KINDS, MIX, PILE, PITCH, pileLayout, TERRAIN, worldOptions } from '../examples/compounds-scene.ts';
 import type { StepProfile } from '../src/avbd3d/gpu/solver.ts';
 import { type Body, type Quat, type Vec3, World } from '../src/lib/index.ts';
 import { device, skip } from '../tests-gpu/device.ts';
@@ -205,7 +223,7 @@ async function settle(worlds: [string, World][], least: number, share = 0): Prom
  * `lead` more steps in lockstep, then interleaved timed batches; per World a row: median, spread, ratio to the first,
  * counters, and its held steps (lead / timed). Fails when a World held more than HELD_SHARE of its steps.
  */
-async function time(worlds: [string, World][], lead: number, batches = 3): Promise<void> {
+async function time(worlds: [string, World][], lead: number, batches = 3): Promise<number[]> {
   await advance(worldsOf(worlds), lead);
   const before = await Promise.all(worlds.map(([, w]) => w.readContactStorage()));
   const samples: Record<string, number[]> = Object.fromEntries(worlds.map(([name]) => [name, []]));
@@ -232,6 +250,7 @@ async function time(worlds: [string, World][], lead: number, batches = 3): Promi
   const failed: string[] = [];
   for (const [name, w] of worlds) await assertFewHeld(w, { share: HELD_SHARE, label: name }).catch((e: Error) => failed.push(e.message));
   if (failed.length) throw new Error(failed.join('; '));
+  return worlds.map(([name]) => median(samples[name]) / base);
 }
 
 console.log(`minSpeed ${minSpeed} m/s, ${rounds} rounds of 3 batches of ${per} steps per World\n`);
@@ -376,4 +395,86 @@ if (scenes.includes('where2k')) {
   }
   for (const [, w] of worlds) w.destroy();
   gpu.createShaderModule = make;
+}
+if (scenes.includes('seeds2k')) {
+  // The page's placement (examples/compounds-scene.ts buildCompounds), its generator seeded with `seed`
+  const random = (seed: number) => {
+    let a = seed >>> 0;
+    return () => {
+      a = (a + 0x6d2b79f5) >>> 0;
+      let t = a;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  };
+  const areaTop = (h: ArrayLike<number>, x: number, z: number, r: number) => {
+    const n = TERRAIN.samples, cell = TERRAIN.size / (n - 1);
+    const at = (v: number) => Math.min(Math.max(Math.floor((v + TERRAIN.size / 2) / cell), 0), n - 1);
+    let top = -Infinity;
+    for (let i = at(z - r); i <= Math.min(at(z + r) + 1, n - 1); i++) for (let j = at(x - r); j <= Math.min(at(x + r) + 1, n - 1); j++) top = Math.max(top, h[i * n + j]);
+    return top;
+  };
+  const heights = groundHeights();
+  const seeded = async (seed: number, turn: boolean): Promise<World> => {
+    const count = 2000, { columns, half } = pileLayout(count), n = TERRAIN.samples;
+    const world = await World.create({ device: gpu, ...worldOptions(pileLayout(count)), storage: COMPOUND_STORAGE, ccd: { minSpeed }, ...(turn ? { ccdTurnCompounds: true } : {}) });
+    world.addHeightfield({ heights, rows: n, columns: n, size: [TERRAIN.size, TERRAIN.size], friction: TERRAIN.friction });
+    const rand = random(seed);
+    for (let k = 0; k < count; k++) {
+      const per = columns * columns, layer = Math.floor(k / per);
+      const x = (k % columns) * PITCH - half + (rand() - 0.5) * JITTER;
+      const z = Math.floor((k % per) / columns) * PITCH - half + (rand() - 0.5) * JITTER;
+      const q = [rand() - 0.5, rand() - 0.5, rand() - 0.5, rand() - 0.5];
+      const l = Math.hypot(...q) || 1;
+      if (!world.addCompound({ parts: [...KINDS[MIX[k % MIX.length]]], position: [x, areaTop(heights, x, z, 0.8) + DROP + layer * PITCH, z], rotation: q.map((c) => c / l) as Quat, ...PILE })) throw new Error(`compound ${k} refused`);
+    }
+    return world;
+  };
+  /** Every change of the colour cap and rounds, as value@step (the step it is seen after). */
+  const watchColours = (w: World) => {
+    const log = { cap: [] as string[], rounds: [] as string[] };
+    let cap = w.solver.colorCap, rounds = w.solver.colorRounds;
+    log.cap.push(`${cap}@0`); log.rounds.push(`${rounds}@0`);
+    const step = w.step.bind(w);
+    w.step = (...args: Parameters<World['step']>) => {
+      const r = step(...args);
+      if (w.solver.colorCap !== cap) { cap = w.solver.colorCap; log.cap.push(`${cap}@${w.stepCount}`); }
+      if (w.solver.colorRounds !== rounds) { rounds = w.solver.colorRounds; log.rounds.push(`${rounds}@${w.stepCount}`); }
+      return r;
+    };
+    return log;
+  };
+  const rows: string[] = [];
+  const early: number[] = [];
+  for (const seed of [2000, 2001, 2002, 2003, 2004, 2005]) {
+    let kept = false;
+    for (let attempt = 1; attempt <= 2 && !kept; attempt++) {
+      const worlds: [string, World][] = [
+        [`seed ${seed}, ccd`, await seeded(seed, false)],
+        [`seed ${seed}, ccd + ccdTurnCompounds`, await seeded(seed, true)],
+        [`seed ${seed}, ccd (A/A)`, await seeded(seed, false)],
+      ];
+      const logs = worlds.map(([, w]) => watchColours(w));
+      console.log(`(seed ${seed}, attempt ${attempt}: early window, from step 30)`);
+      const e = await time(worlds, 30, 1);
+      const contacts = await Promise.all(worlds.map(([, w]) => w.solver.readCounters().then((c) => c.contacts)));
+      console.log(`(seed ${seed}, attempt ${attempt}: late window, the next rounds)`);
+      const l = await time(worlds, 0, 1);
+      const aa = Math.max(Math.abs(e[2] - 1), Math.abs(l[2] - 1));
+      kept = aa <= 0.01;
+      const row = `| ${seed} | ${attempt} | ${e[1].toFixed(3)} | ${l[1].toFixed(3)} | ${e[2].toFixed(3)} / ${l[2].toFixed(3)} | ${logs[0].cap.join(' ')} | ${logs[1].cap.join(' ')} | ${logs[0].rounds.join(' ')} | ${logs[1].rounds.join(' ')} | ${contacts[0]} / ${contacts[1]} | ${kept ? 'counts' : 'A/A off by more than 1%'} |`;
+      rows.push(row);
+      console.log(row);
+      if (kept) early.push(e[1]);
+      for (const [, w] of worlds) w.destroy();
+    }
+  }
+  console.log('\n| seed | attempt | early with / without | late | A/A early / late | cap without | cap with | rounds without | rounds with | contacts at step 180 without / with | |');
+  console.log('|---|---|---|---|---|---|---|---|---|---|---|');
+  for (const r of rows) console.log(r);
+  const sorted = [...early].sort((a, b) => a - b);
+  const med = sorted.length % 2 ? sorted[sorted.length >> 1] : (sorted[sorted.length / 2 - 1] + sorted[sorted.length / 2]) / 2;
+  const over = early.filter((r) => r > 1.03).length;
+  console.log(`\nseeds counted ${early.length} of 6; early-window median ${med.toFixed(3)} (bound ≤ 1.02), seeds above 1.03: ${over} (bound ≤ 2): bound 8 under the seeds protocol ${med <= 1.02 && over <= 2 ? 'met' : 'missed'}`);
 }
