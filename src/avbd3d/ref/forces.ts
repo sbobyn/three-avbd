@@ -55,6 +55,7 @@ const gs = mat3();
 const C = vec3();
 const F = vec3();
 const r = vec3();
+const lamHeld = vec3(); // Joint.updateDual's λ_ang before the update (Solver.holdYield)
 const pA = vec3();
 const pB = vec3();
 
@@ -134,6 +135,8 @@ export class Joint extends Force {
    * before the fracture test sees more than a sudden jump. Infinity: it never breaks on its bend.
    */
   breakBend = Infinity;
+  /** Whether its angle lock has yielded in this step (Solver.holdYield); cleared by `initialize`. */
+  private yieldedThisStep = false;
 
   /**
    * `initialPenalty` (opt-in, STE-3664, 2026-12-04; default 0, the demo's joint): the penalty (N/m) its
@@ -209,6 +212,7 @@ export class Joint extends Force {
     // C(x-) at the start of the step
     this.evaluateLin(this.C0Lin);
     this.evaluateAng(this.C0Ang);
+    this.yieldedThisStep = false;
 
     // VBD comparison mode: hard rows become springs of vbdStiffness, with no dual variable
     if (solver.vbd) {
@@ -318,6 +322,8 @@ export class Joint extends Force {
       if (this.stiffnessAng === Infinity) {
         addScaled3(C, C, this.C0Ang, -alpha);
         mulv(F, K, C);
+        const held = solver.holdYield && this.yieldedThisStep;
+        if (held) set3(lamHeld, this.lambdaAng[0], this.lambdaAng[1], this.lambdaAng[2]); // the direction it yielded in
         addScaled3(this.lambdaAng, F, this.lambdaAng, 1);
         // Yield (not in the demo): past `yield` but short of fracture, the bend becomes the new
         // rest (its error and the step's reference error with it) and the force is cut back
@@ -328,7 +334,15 @@ export class Joint extends Force {
           this.C0Ang.fill(0);
           scale3(this.lambdaAng, this.lambdaAng, this.yield / Math.sqrt(force2));
           yielded = true;
+        } else if (held && force2 <= this.fracture * this.fracture && lengthSq(lamHeld) > 0) {
+          // Hold yield: having yielded in this step, it does not unload behind the rest it moved: the rest
+          // follows the bodies and the force stays at the yield
+          this.holdCurrentRotation();
+          this.C0Ang.fill(0);
+          scale3(this.lambdaAng, lamHeld, this.yield / Math.sqrt(lengthSq(lamHeld)));
+          yielded = true;
         }
+        if (yielded) this.yieldedThisStep = true;
       }
       // (A yielding row's penalty stays where it is: its force is at its bound, as a clamped one's)
       if (!yielded) {
