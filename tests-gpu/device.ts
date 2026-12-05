@@ -45,10 +45,53 @@ export function createGpu(): GPU {
   return gpu;
 }
 
+// Held steps (STE-3746, docs/FINDINGS.md 2026-12-04 "Step loops that never let a readback land"): after each test,
+// one line with every World it stepped: held steps, as of that World's last landed counters readback, of its steps.
+// A print only, never a failure (some tests hold steps on purpose). World.destroy is synchronous, so the count is the
+// last landed readback's (contactStorage): a loop that never yields shows a readback step behind its step count.
+interface HeldRecord { held: number | null; read: number; steps: number }
+type WorldLike = { stepCount: number; contactStorage: { heldSteps: number | null; step: number }; destroy(): void };
+let stepped: Map<WorldLike, HeldRecord | null> | null = null;
+let watching: Promise<void> | null = null;
+const record = (w: WorldLike): HeldRecord => ({ held: w.contactStorage.heldSteps, read: w.contactStorage.step, steps: w.stepCount });
+function watchWorlds(): Promise<void> {
+  watching ??= import('../src/lib/world.ts').then(({ World }) => {
+    const proto = World.prototype as unknown as WorldLike & { step(o?: unknown): void };
+    const step = proto.step, destroy = proto.destroy;
+    proto.step = function (this: WorldLike, options?: unknown) {
+      if (stepped && !stepped.has(this)) stepped.set(this, null);
+      return step.call(this, options);
+    };
+    proto.destroy = function (this: WorldLike) {
+      try {
+        if (stepped?.get(this) === null) stepped.set(this, record(this));
+      } catch { /* a print only */ }
+      return destroy.call(this);
+    };
+  }).catch(() => {});
+  return watching;
+}
+function reportHeld(): void {
+  try {
+    if (!stepped || stepped.size === 0) return;
+    const parts = [...stepped].map(([w, r]) => { try { return r ?? record(w); } catch { return null; } })
+      .filter((r): r is HeldRecord => r !== null && r.steps > 0)
+      .map((r) => r.held === null ? `fixed storage, ${r.steps} steps` : `${r.held} of ${r.steps}${r.read < r.steps ? ` (read at ${r.read})` : ''}`);
+    if (parts.length) console.log(`held steps: ${parts.join('; ')}`);
+  } catch { /* a print only */ }
+}
+
 export function gpuTest(name: string, fn: (device: GPUDevice) => Promise<void>): void {
   test(name, { skip }, async () => {
     errors.length = 0;
-    await fn(device!);
+    await watchWorlds();
+    stepped = new Map();
+    try {
+      await fn(device!);
+    } finally {
+      reportHeld();
+      stepped = null;
+    }
     await device!.queue.onSubmittedWorkDone();
     assert.deepEqual(errors, [], 'uncaptured GPU errors');
   });

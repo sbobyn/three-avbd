@@ -2,6 +2,81 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — Held steps, guarded: a shared script helper, a held-steps line after every GPU test, and two tests that now wait every 10 steps with their bounds unchanged (STE-3746)
+
+Source: branch `ste-3746-held-guard` from `main` at `8c2af4d`. M4 Max, Dawn/Metal only. Other sessions' GPU suites
+ran during some runs; the count of matching processes is beside them. No library code changed. No bound, pin or
+fixture changed. Follows "Step loops that never let a readback land" (below), whose proposals the lead accepted
+(guard, print, two tests) or declined (`world.pendingReadback`).
+
+**`scripts/held-guard.ts`**
+- `advance(worlds, n)` steps the Worlds in lockstep and waits for the GPU every 10 steps and after the last.
+- `assertFewHeld(world, { share, label })` reads the World's counters now. It throws when more than `share` of its
+  steps were held, and returns the count.
+- `atRest(worlds, { speed, share, least, most })` steps on in blocks of 300 until at rest. "At rest" means every
+  dynamic body, or all but `share` of them, is under `speed`. It fails at `most`.
+
+**Scripts moved onto it.**
+- **`scripts/ccd-cost.ts`.** Its own `advance`, `moving` and `settle` are replaced by the helper's.
+  - Its arguments, table and the "(… at rest by step N: …)" lines are unchanged. A held-steps failure now names each
+    World with "X of Y steps held, more than 1%".
+  - Validated as `2 1 box,platform10k,compounds2k`: every row's manifolds and contacts are the same as #306's run of the same scenes. Each World held 0 steps (lead-in and timed). The box pour was at rest by step 900 and the compounds by step 600.
+- **`scripts/sleep-world.ts`.**
+  - Its lead-in is `advance` in blocks of 30, with the sleep check after each block.
+  - After the table it prints and asserts each World's held steps, at most 1% (stated before the first run).
+  - Held steps: 3, 3 and 13 of 4,061. The pile fell asleep at step 2,490, not 2,520: the sleep check now reads after a GPU wait, so the sleep World's readbacks land at other steps. The asleep World encoded none of its 450 timed steps.
+- **`scripts/cloth-self-collision.ts`.**
+  - The pile keeps its `update(1/60)` loop and its wait every 10 frames. `advance` steps with `step`, not `update`, so
+    the loop does not use it.
+  - Its held steps now come from `assertFewHeld` with a share of 15%. That share was stated before the guarded
+    script's first run, from #306's 5.5-9.3% when waiting and 35-54% without.
+  - The 16, 32 and 64 sheets held 33, 56 and 43 of 600 steps. Their closest pairs (17.9, 16.7 and 16.3 mm), contacts and colours are the same as #306's.
+
+**`gpuTest` prints held steps.** After each GPU test, `tests-gpu/device.ts` prints one line, `held steps: …`, with
+every World the test stepped: its held steps, of its steps.
+- When the World's last landed readback is older than its last step, the line adds "(read at N)".
+- `World.destroy` is synchronous, so the count is `contactStorage`'s, from the last landed readback; no library hook
+  was added. In a loop that never yields, the line therefore shows a readback step behind the step count.
+- It never fails a test.
+- How it works: the first `gpuTest` of a process wraps `World.prototype.step`, to note which Worlds a test steps, and
+  `World.prototype.destroy`, to record their counts before they go. Scripts import `device.ts` without `gpuTest`, so
+  they are not wrapped.
+- Its counts match the exact audit's:
+  - `update-guard` (the pour of tetrahedra, :60): "50 of 240 (read at 230)" in each of its 3 runs;
+  - `launch` (:85): "59 of 900 (read at 810)";
+  - `launch` (:51): "12 of 120" and "14 of 120".
+
+`update-guard` and `launch` are otherwise unchanged; the print covers them (lead).
+
+**`static-mesh` case 4 and `compound-mesh` #216 L-blocks now wait every 10 steps.** These are the pour's 9 blocks of 100
+and the L-blocks' 6 blocks of 100. Case 4's 200 timed steps still do not wait. Each test's header notes the simulated
+time lost before. The bounds are as written. Five runs before (`main` at `fc4d40b`) and five after, each run of both
+tests in one process (`--test-concurrency=1`). Every asserted value was the same in all five runs of each.
+
+| Quantity (bound) | Before (5 runs) | After (5 runs) |
+|---|---|---|
+| L-blocks, heightfield: lost (0) | 0 | 0 |
+| L-blocks, heightfield: 99th percentile past the margin (< 0.5 cm) | 0.165 cm | 0.169 cm |
+| L-blocks, heightfield: deepest (< 2 cm) | 0.311 cm | 0.333 cm |
+| L-blocks, mesh: lost (0) | 0 | 0 |
+| L-blocks, mesh: 99th percentile (< 0.5 cm) | 0.163 cm | 0.144 cm |
+| L-blocks, mesh: deepest (< 2 cm) | 0.311 cm | 0.326 cm |
+| L-blocks, both: overflow, truncated (0, 0) | 0, 0 | 0, 0 |
+| L-blocks, held steps per World (not bounded) | 167 of 600 | 7 of 600 |
+| Case 4, mesh room: lost (0) | 0 | 0 |
+| Case 4, mesh room: deepest past the resting line at 15 s (< 2 cm) | 0.0188 cm | 0.0137 cm |
+| Case 4, mesh room: overflow, truncated (0, 0) | 0, 0 | 0, 0 |
+| Case 4: mesh ms/step < 3 × box + 0.5 | mesh at 0.30-0.39 of the bound (mesh 1.35-9.98 ms, under load) | 0.30-0.39 (mesh 1.26-1.61 ms) |
+| Case 4, held steps (mesh room; box walls) | 51; 347 of 1,100 | 0; 37 of 1,100 |
+
+- **Margins.** No margin shrank by more than half: the L-blocks' 99th percentile on the heightfield is the closest,
+  0.331 cm to its bound against 0.335 before.
+- **Load.** The before runs had 5-52 matching processes and the after runs 3-5; the step times are wall times under
+  that load.
+- **What is left held.** The box walls still hold 37 steps; this was not split by phase. Case 4's timed 200 steps
+  never wait, and the ratio bound uses both rooms alike.
+- **`cloth-pile.gpu.test.ts` is not changed** (STE-3751/3752).
+
 ## 2026-12-04 — Stable Neo-Hookean tets on the GPU: single steps match the reference to 3.6e-8 m; 7–10 colours on lattice cubes; a lone tet at rest drifts because each corner's force is rounded on its own, not because of the solve (STE-3658, D5 slice 2)
 
 Source: branch `ste-3658-gpu-tet` from `main` at `ca297b3`. M4 Max, Dawn/Metal only; the other GPU processes are given
