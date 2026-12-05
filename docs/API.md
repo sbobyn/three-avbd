@@ -49,6 +49,7 @@ flowchart TD
   Fields --> SDF[Opt-in SDF backend: atlas, candidates, contacts]
   Solver --> SDF
   Collision --> Guard[Overflow guard: count, or hold the step until storage grows]
+  Solver -. "opt-in gridLevels 'median', 2026-12-05 STE-3757 (branch ste-3757-grid-levels): uploadStatics picks the fine grid level from the median moving radius; params only, no module changes" .-> Collision
   Guard --> Solve[GPU adjacency, coloring, primal / dual iterations]
   Commands -. "WorldOptions.particleIterations, 2026-12-04 STE-3653: split duals compiled at the first unequal step" .-> Solve
   Solve -. opt-in GpuSolverOptions.islands .-> Islands[Island labels diagnostic: union-find passes, readIslands]
@@ -2092,6 +2093,43 @@ about what colouring afresh finds. Jones-Plassmann's order and the pending test 
   counts are exact, times indicative): settled step time ÷ the default 0.73 on the jointed drop, 0.92 on ragdolls on
   cloth 24k, 0.96 to 1.02 elsewhere; FINDINGS has the table, the bounds and the traces. Not measured on the M1,
   M1 Pro or GTX 1080. Stays opt-in.
+
+### Grid levels (opt-in) — 2026-12-05, STE-3757
+
+```ts
+const world = await World.create({ device, maxBodies, gridLevels: 'median' });
+// on the solver: new GpuSolver3D(device, ref, { gridLevels: 'median' }); 3D only. Default 'largest'.
+```
+
+Source: `main` at `6631fce` plus the `ste-3757-grid-levels` branch. The 3D broadphase sorts bodies by radius when a
+radius or a mass changes (`uploadStatics`, [`radii.ts`](../src/avbd3d/gpu/radii.ts)):
+
+- **Large bodies.** Bodies above 2 × the median radius are tested against every body, up to the 64 largest
+  (`LARGE_FACTOR`, `MAX_LARGE`). Fixed bodies and particles count in that median and among the 64: a ground counts.
+  With more than 64 above it, the largest left is small and sizes the grid's cells (2 × its radius).
+- **Two levels.** The grid has a fine level with smaller cells for the bodies up to a radius bound; the rest of the
+  small bodies are in the cells above, and each body probes its own level and the coarser one. By default
+  (`'largest'`) the bound is 2 × the moving bodies' own largest small radius, so with more than 64 large movers the
+  largest left sets it too and there is one level. A building whose 72 slabs are left among 1,836 pieces puts every
+  piece in 5.66 m cells (about 30 bodies a cell).
+- **`'median'`.** The bound is 2 × the median radius of the bodies with mass (`fineLevel` in `radii.ts`), so the
+  pieces get a fine level (1.34 m cells) and only the slabs stay in the coarse one. The large-body list and the coarse
+  cells are the default's. Particles count in that median too: many particles with a few rigid bodies put the
+  particles alone in the fine level. Fixed bodies do not.
+- **When it does nothing.** No useful split means the default's levels exactly: when the largest radius up to the
+  bound is not under half the largest small radius (one size; a few small bodies among many large ones).
+- **What changes.** Three host-written words of the params (`fineGrid.xyz`: the fine cell, its radius bound, whether
+  a moving body is in the coarse level), which the broadphase already reads each step. No module, binding, buffer,
+  pass or dispatch changes; absent or `'largest'`, every write is the default's (`tests/grid-levels.test.ts`, on a
+  recording device). Re-picked whenever a radius or a mass changes (bodies added, removed, resized, fixed or freed),
+  not when a joint breaks or a body sleeps.
+- **The same pairs.** Every pair of the default is found, so contacts and bodies are too: equal to the bit at every
+  step for 300 steps on the collapse building standing, a 2,000-box pile, a mixed-size pour and the compounds pour,
+  though the pair buffers are written in another order (`scripts/grid-levels.ts`; `tests-gpu/grid-levels-median.gpu.test.ts`
+  for 120 steps of a smaller pour).
+- **Measured** on the M4 Max only, at load 23-34 in two runs (`scripts/step-fixed-cost.ts grid`, interleaved, ratios; the same in both): the
+  collapse's collision GPU time 0.50× the default's and its step 0.82×; the three box piles 1.00× (no split). Not
+  measured on the M1, M1 Pro or GTX 1080. Opt-in.
 
 ### Gyroscopic midpoint (opt-in) — 2026-12-04, STE-3696 follow-on
 

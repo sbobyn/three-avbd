@@ -290,6 +290,16 @@ export interface WorldOptions {
    */
   solidHeightfields?: boolean | 'columns';
   /**
+   * The broadphase grid's fine level (STE-3757; absent or 'largest': exactly what the World did). 'median' (opt-in):
+   * the fine level takes bodies up to twice the median moving radius, instead of up to twice the movers' largest small
+   * radius (with more than 64 larger movers, the largest left), so dozens of slabs among small pieces no longer put the
+   * pieces in slab-sized cells (a building's collapse: collision 0.50× the default's GPU time, the step 0.82×). The
+   * same pairs, contacts and bodies; only the grid's cells change, every module is the default's. Particles count in
+   * the median, fixed bodies do not. Does nothing when there is no useful split (one size, or a few small bodies among
+   * many large ones). Measured on an M4 Max only; docs/API.md "Grid levels".
+   */
+  gridLevels?: 'largest' | 'median';
+  /**
    * Opt-in deep-contact recovery (STE-3739, 2026-12-04; absent: the World compiles exactly what it did). A contact's
    * normal row corrects (1 − alpha) of its step-start depth a step, 1% at the step's 0.99: a part found 0.2 m deep
    * comes back out at 2 mm a step. `alpha` in [0, 1]: the stabilization of the depth past `depth` (m past the contact
@@ -1825,6 +1835,7 @@ export class World {
       ...(options.stability ? { stability: options.stability } : {}),
       ...(options.hullVertexContacts !== undefined ? { hullVertexContacts: options.hullVertexContacts } : {}),
       ...(options.solidHeightfields !== undefined ? { solidHeightfields: options.solidHeightfields } : {}),
+      ...(options.gridLevels !== undefined ? { gridLevels: options.gridLevels } : {}),
       ...(options.deepContacts !== undefined ? { deepContacts: options.deepContacts } : {}),
       ...(options.particleMarginFraction !== undefined ? { particleMarginFraction: options.particleMarginFraction } : {}),
       ...(options.particlePairMarginFraction !== undefined ? { particlePairMarginFraction: options.particlePairMarginFraction } : {}),
@@ -1964,6 +1975,7 @@ export class World {
     if (options.gyroscopicMidpoint && !options.bodyFrameInertia) throw new Error('World.create: gyroscopicMidpoint needs bodyFrameInertia (the gyroscopic term is part of it)');
     if (options.hullVertexContacts !== undefined && typeof options.hullVertexContacts !== 'boolean') throw new TypeError(`World.create: hullVertexContacts must be true or false, not ${String(options.hullVertexContacts)}`);
     if (options.solidHeightfields !== undefined && typeof options.solidHeightfields !== 'boolean' && options.solidHeightfields !== 'columns') throw new TypeError(`World.create: solidHeightfields must be true or false (or 'columns'), not ${String(options.solidHeightfields)}`);
+    if (options.gridLevels !== undefined && options.gridLevels !== 'largest' && options.gridLevels !== 'median') throw new TypeError(`World.create: gridLevels must be 'largest' or 'median', not ${String(options.gridLevels)}`);
     if (options.positionPrecision !== undefined && options.positionPrecision !== 'compensated' && options.positionPrecision !== 'displacement' && options.positionPrecision !== 'f32') throw new TypeError(`World.create: positionPrecision must be 'compensated', 'displacement' or 'f32', not ${String(options.positionPrecision)}`);
     checkStability(options.stability, 'World.create');
     checkDeepContacts(options.deepContacts, 'World.create');

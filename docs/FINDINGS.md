@@ -2,6 +2,67 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-05 — Grid levels from the median moving radius: the collapse building's collision 0.50× and its step 0.82×, with the default's pairs, contacts and bodies to the bit at every step (STE-3757, opt-in `gridLevels: 'median'`)
+
+Source: branch `ste-3757-grid-levels` from `main` at `6631fce`. Ranked change 1 of the entry below, built as stated in
+the design note: `GpuSolverOptions.gridLevels` and `WorldOptions.gridLevels`, `'largest'` (the default) or `'median'`.
+- **The rule.** The fine grid level's bound is 2 × the median radius of the bodies with mass (`fineLevel`, `radii.ts`)
+  instead of 2 × their largest small radius. The 64-large limit, the large-body list, the coarse cells and the split
+  guard are the default's. Only three host-written params words change (`fineGrid.xyz`); no module, binding, buffer or
+  dispatch. Absent or `'largest'`, every write is the default's (`tests/grid-levels.test.ts`, recording device).
+- **The question by reading: does the large-body rule count fixed bodies?** Yes. `largestSmall` runs over every body
+  and particle, fixed ones included: the ground is in the median that sets the large threshold and is one of the 64.
+  In the collapse that is 72 slabs + the ground = 73 above 2 × the median, so the slabs stay small and size the cells.
+  With 9 slabs removed (three-destruction's M1 Pro run), 63 slabs + the ground = 64: all of them become large and the
+  cells shrink to the pieces'. The fine level's median (both rules) counts only bodies with mass: no ground.
+
+**The same pairs, and the same bits** (`scripts/grid-levels.ts`, 300 steps, storage sized for the worst case, no adapt,
+no overflow in any run). Counts equal at every step and the state hash (bodies, and joints where there are any) equal
+at every step, in each scene:
+
+| Scene | levels, default → `'median'` (fine / coarse cells) | peak pairs | counts equal | states equal |
+|---|---|---|---|---|
+| collapse building, standing (1,909 bodies, 3,954 joints, 7 iterations) | 5.663 / 5.663 → 1.336 / 5.663 m | 4,521 | 300 / 300 | 300 / 300 |
+| 2,000-box pile (7 iterations) | 2.022 / 2.022, no split | 4,871 | 300 / 300 | 300 / 300 |
+| mixed pour: 1,500 boxes of 0.3-0.5 m onto 150 of 1.5-2.5 m (7 iterations) | 3.640 / 3.640 → 0.865 / 3.640 m | 1,965 | 300 / 300 | 300 / 300 |
+| compounds pour of 2,000 (World, 10 iterations) | 1.480 / 1.480, no split | (manifolds 5,608) | 300 / 300 | 300 / 300 |
+
+- **Pair order does not reach the state.** At steps 100, 200 and 300 the sorted pair sets were equal and the buffers
+  written in another order, in every rigid scene, the pile included (its params are identical, so that is the atomics'
+  order alone). As the solver documents, a run without overflow is the same bits every time.
+- The compounds World reads 0 in the pair counter after its steps (its manifolds and contacts are counted); it is
+  compared on those and the state. Neither of the two scenes without a split exercises the option; they check it does
+  nothing there.
+- `tests-gpu/grid-levels-median.gpu.test.ts` (committed): a smaller mixed pour (400 + 72), 120 steps, counts and body
+  hash equal at every step. Run 5 times: passed 5 of 5.
+
+**Time** (`scripts/step-fixed-cost.ts grid`, 7 iterations, `bodyCapacity` 16384, interleaved, ratios; two runs at load
+23-34, no other GPU jobs, the same in both):
+
+| Scene | step, `'median'` ÷ default | collision GPU, ÷ default |
+|---|---|---|
+| collapse | 0.82, 0.82 | 0.852 / 1.704 = 0.50, 0.50 |
+| pile500 | 1.00, 1.00 (0.980 / 0.979, 0.984 / 0.987 ms) | no split |
+| pile | 1.00, 1.00 (1.282 / 1.286, 1.291 / 1.287 ms) | no split |
+| pile8000 | 1.00, 1.00 (1.638 / 1.637, 1.628 / 1.628 ms) | no split |
+
+Bounds stated before building: collapse collision at most 0.6× and step at most 0.9× (met); no scene slower by more
+than 2% (largest +0.3%, a scene whose params are identical). The GPU phase times move by one tick of the timer (65.5 µs)
+where nothing changed.
+
+**Held steps: the stated bound (0 held steps in the compound scene) was missed and is recorded as missed** (lead's ruling, 2026-12-05; the bound is not reworded). The fixed-storage runs above overflow 0 times. The compounds pour in a World as its page makes it
+(adaptive storage, the default guard, read every 10 steps): 8 held steps under both rules, the same 8 (the pour
+outgrows its starting storage between reads; the option does not split there). With storage started at 16 pairs and
+64 contacts a body: 0 under both.
+
+**Particles and cloth, the option forced on** (a local edit, not committed): the 15 GPU test files with particles,
+cloth or tets pass, 76 of 76. Three of them split under `'median'` where the default does not (the cape crowd,
+ragdolls on cloth, the tablecloth: the particles become the fine level); the rest have no useful split.
+
+**Not shown.** No M1, M1 Pro or GTX 1080 numbers. three-destruction's own scene runs with destruction (impulses,
+joints breaking); only the standing building was compared here. The ranked change 1 risk below ("mixed-size
+trajectories move") did not happen: the trajectories are bit-identical.
+
 ## 2026-12-05 — Tet damping in the CPU reference: Rayleigh on the Gauss–Newton blocks withdrawn (it damps rigid spin); strain-rate damping built and checked; D6 and D8 compressed missed, from the solve's convergence, not the force (STE-3658, roadmap item 2)
 
 Source: branch `ste-3658-tet-damping` from `main` at `58db4b9`. CPU reference only (`src/avbd3d/ref/tet.ts`,
