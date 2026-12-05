@@ -211,6 +211,16 @@ export interface WorldOptions {
    */
   exactSpin?: boolean;
   /**
+   * Opt-in, default false (STE-3757, 2026-12-05; absent or false: the World draws exactly what it did). BodyMesh then
+   * draws each body at a blend of where it was at the start of the last step and where it is now, at `world.alpha`,
+   * the share of a step `update` has carried over, so a World stepped below the display rate moves smoothly on screen.
+   * The solver is unchanged; a body added between steps holds its own pose as its step-start pose (else the origin,
+   * which only drawing reads). What is drawn is up to one step behind the physics (33 ms at 30 Hz); queries, picking
+   * and poses read on the CPU are the steps' poses. Rigid bodies in BodyMesh only (not particles, cloth or tets).
+   * See docs/API.md "Drawing between steps".
+   */
+  interpolate?: boolean;
+  /**
    * Opt-in, default false (STE-3748; absent or false: the World compiles exactly what it did). Colour compaction then
    * tests each body against its neighbours with a priority re-hashed every step, so a resting scene drops to about as
    * few colours as colouring it afresh would find, a little at a time and with no extra pass. Without it a resting
@@ -1584,6 +1594,10 @@ export class World {
   /** The bodies' buffer as a Three.js attribute (with a renderer): what BodyMesh draws from. */
   readonly bodyAttribute: THREE.StorageInstancedBufferAttribute | null;
   readonly maxBodies: number;
+  /** WorldOptions.interpolate (STE-3757, 2026-12-05): BodyMesh draws the pose blended at `alpha`. */
+  readonly interpolate: boolean;
+  /** `alpha` (STE-3757): the share of a step the last `update` carried over; 1 after `step`. */
+  private drawAlpha = 1;
   private substeps = 4;
   /** The most fixed steps `update` runs in one call (time owed past them is dropped: no spiral). A positive integer. */
   get maxSubsteps(): number {
@@ -1773,6 +1787,7 @@ export class World {
     this.device = device;
     this.renderer = options.renderer;
     this.maxBodies = options.maxBodies;
+    this.interpolate = options.interpolate === true;
     this.bodyAttribute = attribute;
     this.fixed = fixed;
     this.maxParticles = options.maxParticles ?? 0;
@@ -1937,6 +1952,7 @@ export class World {
     if (options.contactOverflowGuard === 'rewind' && growth === 'fixed') throw new Error("World.create: contactOverflowGuard 'rewind' needs adaptive storage (fixed storage counts an overflowing step and never holds it)");
     if (options.bodyFrameInertia !== undefined && typeof options.bodyFrameInertia !== 'boolean') throw new TypeError(`World.create: bodyFrameInertia must be true or false, not ${String(options.bodyFrameInertia)}`);
     if (options.exactSpin !== undefined && typeof options.exactSpin !== 'boolean') throw new TypeError(`World.create: exactSpin must be true or false, not ${String(options.exactSpin)}`);
+    if (options.interpolate !== undefined && typeof options.interpolate !== 'boolean') throw new TypeError(`World.create: interpolate must be true or false, not ${String(options.interpolate)}`);
     if (options.rotatingCompaction !== undefined && typeof options.rotatingCompaction !== 'boolean') throw new TypeError(`World.create: rotatingCompaction must be true or false, not ${String(options.rotatingCompaction)}`);
     if (options.gyroscopicMidpoint !== undefined && typeof options.gyroscopicMidpoint !== 'boolean') throw new TypeError(`World.create: gyroscopicMidpoint must be true or false, not ${String(options.gyroscopicMidpoint)}`);
     if (options.gyroscopicMidpoint && !options.bodyFrameInertia) throw new Error('World.create: gyroscopicMidpoint needs bodyFrameInertia (the gyroscopic term is part of it)');
@@ -4777,6 +4793,15 @@ export class World {
     return this.dropped;
   }
 
+  /**
+   * Drawing between steps (STE-3757, 2026-12-05): the share of a step, 0 to 1, that the last `update` carried over
+   * (owed time over dt; 1 when it ran its most steps and dropped the rest), or 1 after `step`. With `interpolate`,
+   * BodyMesh draws each body this far from its pose at the start of the last step to its pose after it.
+   */
+  get alpha(): number {
+    return this.drawAlpha;
+  }
+
   /** Run the fixed steps `seconds` of time owes (at most maxSubsteps). Returns how many ran. */
   update(seconds: number): number {
     this.assertLive('update');
@@ -4799,6 +4824,7 @@ export class World {
     const carried = Math.min(this.owed, this.dt);
     this.dropped += this.owed - carried;
     this.owed = carried;
+    this.drawAlpha = carried / this.dt;
     return n;
   }
 
@@ -4807,6 +4833,7 @@ export class World {
     this.assertLive('step');
     if (this.snapshotting) throw new Error('World.step: a save or restore is running (await it first)');
     this.assertSdfReady();
+    this.drawAlpha = 1;
     const movingKinematics = [...this.moves, ...this.sliding.keys()].some(body => body.enabled) || this.drivenMoving();
     this.flush();
     this.writeTargetPoses();
@@ -5218,6 +5245,13 @@ export class World {
     }
     r.positionAng.set(normalised(rotation));
     if (!parked) r.velocityAng.set(angularVelocity);
+    // Drawing between steps (STE-3757, 2026-12-05): a record written between steps starts at its own pose, so
+    // BodyMesh does not draw it sliding from the origin. Only drawing reads the step-start pose before the warm start
+    // writes it (every solver read of initialPos follows that), so the physics is the same either way
+    if (this.interpolate) {
+      r.initialLin.set(r.positionLin);
+      r.initialAng.set(r.positionAng);
+    }
     this.scratch.bodies.length = 0;
     return r;
   }
