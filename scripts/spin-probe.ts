@@ -98,8 +98,34 @@
 //   (Result: 19 of 37 within 10 mm by entry h0, 7 of the 12: the verdict flips under this reading; my guess wrong.
 //   2208's entry h0 +0.0062 m, right. All 37 ccd-on events start their gain step clear of the ground (entry h0 > 0).
 //   ccd off: 31 of 242 within by entry h0. Which reading the rule applies to is the lead's call.)
+//
+// STE-3746, the compound turn check (WorldOptions.ccdTurnCompounds; bounds fixed with the lead 2026-12-05, before any
+// run; expectations mine, stated then too):
+//   controls first, the path off, on this branch: count 10000,10002 reproduces 119/23 and 123/14, count ... arms 75/9
+//   and 71/10, twin 10000 10002 on 2208 43 the default's 0.163 m (and stepStartArms' 0.154 m), exactly, or stop.
+//   twin     also restores into a World with ccdTurnCompounds, and one with it and stepStartArms; and prints the
+//            target's deepest overlap with a dynamic body after the step (the least C0 of its contacts with
+//            compounds; for 2208, #5808), logged.
+//            Bound 1: with the path, 2208's deepest part point after step 43 ≤ 0.05 m (0.163 without). Expected
+//            0.01-0.03 m (pushed to the margin along the near end's terrain normal, not the ground under the corner).
+//   count    `turn` (and `arms,turn`): the path on.
+//            Bound 2: ccd-on deep counts at most half of today's, ≤ 11 (seed 10000) and ≤ 7 (10002); with stepStartArms
+//            no worse than 9 and 10. Expected ≤ 5 each. The ccd-off rows are those without the path exactly (no effect
+//            while ccd is off). Bound 3 here: no body lost in any ccd-on run with the path (lost: a part point not
+//            finite, off the terrain, or more than 0.2 m under it at any step from 20, the compounds page test's rule
+//            read every step). Addition 11: the entry h0 reading for the residue left, logged (guess: under half of it
+//            starts within 10 mm).
+//   pour2000 (addition 9) the 2,000 pour, seed 2002, ccd on, the path off and on, 300 steps read every step: bodies
+//            ever more than 0.10 m deep from step 20, 1550's deepest and its step, lost. Logged. Expected: with the
+//            path, 1550 under 0.05 m and no more bodies over 0.10 m than without it; without it (1550's event was
+//            measured without ccd) a guess: 1550 still about 0.2 m (its spin is gained in the step).
+//   f2       (addition 10) also ccd on with the path, stepStartArms off and on: deepest point, logged. Expected about
+//            −0.010 m both (ccd alone already keeps both at the resting depth).
 //   node --experimental-transform-types --no-warnings scripts/spin-probe.ts f2
 //   node --experimental-transform-types --no-warnings scripts/spin-probe.ts margin
+//   node --experimental-transform-types --no-warnings scripts/spin-probe.ts count 10000,10002 turn
+//   node --experimental-transform-types --no-warnings scripts/spin-probe.ts count 10000,10002 arms,turn
+//   node --experimental-transform-types --no-warnings scripts/spin-probe.ts pour2000
 //   node --experimental-transform-types --no-warnings scripts/spin-probe.ts trace 10000 10002 on 2208 43
 //   node --experimental-transform-types --no-warnings scripts/spin-probe.ts trace 2000 2002 off 1550 56 40
 //   node --experimental-transform-types --no-warnings scripts/spin-probe.ts count 10000,10002
@@ -198,8 +224,8 @@ function partPoints(body: Body): number[][] {
   return out;
 }
 
-async function make(count: number, seed: number, ccd: string, heights: Float32Array, arms = false) {
-  const world = await World.create({ device: gpu, ...worldOptions(pileLayout(count)), solidHeightfields: 'columns', ...(ccd === 'on' ? { ccd: true } : {}), ...(arms ? { stepStartArms: true } : {}) });
+async function make(count: number, seed: number, ccd: string, heights: Float32Array, arms = false, turn = false) {
+  const world = await World.create({ device: gpu, ...worldOptions(pileLayout(count)), solidHeightfields: 'columns', ...(ccd === 'on' ? { ccd: true } : {}), ...(arms ? { stepStartArms: true } : {}), ...(turn ? { ccdTurnCompounds: true } : {}) });
   return { world, ...place(world, count, seed, heights) };
 }
 
@@ -403,14 +429,17 @@ if (part === 'twin') {
     }
     const kind = near.length ? (depth > 0.1 ? 'candidate 3, under-resolution' : 'a near contact, not more than 0.10 m deep') : h0 > 0.01 ? 'candidate 1, late first contact' : `candidate 3 variant, selection or truncation (${h0 <= 0 ? 'already in the ground' : 'within the margin'})`;
     const r = len(end[i].local);
+    let overlap = Infinity, with_ = -1;
+    for (const c of await contactsOf(w.world, target, after)) if (c.other !== w.terrain.index) for (const c0 of c.c0) if (c0 < overlap) { overlap = c0; with_ = c.other; }
+    console.log(`  deepest overlap with a dynamic body: ${with_ < 0 ? 'none' : `C0 ${f(overlap, 3)} with #${with_}`}`);
     console.log(`  deepest point: part ${end[i].part} (${body.compound!.shape.children[end[i].part].shape}), body frame ${v3(end[i].local, 3)}, |r| ${f(r, 3)} m; height at the step start h0 ${f(h0, 3)} m, ${f(depth, 3)} m deep after: it fell ${f(h0 + depth, 3)} m in the step (ω r dt ${f(len(st.w) * r * w.world.solver.params.dt, 3)} m, indicative); terrain contacts on that part: ${nearest === Infinity ? 'none' : `nearest ${f(nearest, 3)} m`}${near.length ? `; near: ${near.join('; ')}` : ''} → ${kind}`);
   };
   await stepAt(main, 'original (saved after step ' + (at - 1) + ')');
   main.world.destroy();
-  for (const arms of [false, true]) {
-    const t = await make(count, seed, ccd, heights, arms);
+  for (const [arms, turn] of [[false, false], [true, false], [false, true], [true, true]]) {
+    const t = await make(count, seed, ccd, heights, arms, turn);
     await t.world.restore(snapshot);
-    await stepAt(t, arms ? 'restored into a World with stepStartArms' : 'restored into a default World (control)');
+    await stepAt(t, !arms && !turn ? 'restored into a default World (control)' : `restored into a World with ${[arms ? 'stepStartArms' : '', turn ? 'ccdTurnCompounds' : ''].filter(Boolean).join(' and ')}`);
     t.world.destroy();
   }
 }
@@ -449,11 +478,48 @@ if (part === 'margin') {
   }
 }
 
+/** The compounds page test's rule: a part point not finite, off the terrain, or more than 0.2 m under it. */
+function isLost(hf: Heightfield, body: Body): boolean {
+  for (const p of partPoints(body)) {
+    const g = p.every(Number.isFinite) ? groundY(hf, p[0], p[2]) : null;
+    if (g === null || p[1] < g - 0.2) return true;
+  }
+  return false;
+}
+
+if (part === 'pour2000') {
+  for (const turn of [false, true]) {
+    const { world, terrain, pile } = await make(2000, 2002, 'on', heights, false, turn);
+    const hf = terrain.heightfield!.heightfield;
+    const worst = new Map<Body, { deep: number; step: number }>();
+    const lost = new Set<Body>();
+    try {
+      for (let s = 1; s <= 300; s++) {
+        world.step();
+        await world.read();
+        if (s < 20) continue;
+        for (const body of pile) {
+          let w = -Infinity;
+          for (const p of partPoints(body)) { const g = groundY(hf, p[0], p[2]); if (g !== null) w = Math.max(w, g - p[1]); }
+          if (w > (worst.get(body)?.deep ?? -Infinity)) worst.set(body, { deep: w, step: s });
+          if (isLost(hf, body)) lost.add(body);
+        }
+      }
+      const over = [...worst].filter(([, x]) => x.deep > 0.1).sort((a, b) => b[1].deep - a[1].deep);
+      const b1550 = worst.get(pile.find((b) => b.index === 1550)!)!;
+      console.log(`2,000 seed 2002, ccd on${turn ? ', ccdTurnCompounds' : ''}: lost ${lost.size}; bodies ever more than 0.10 m deep (steps 20-300) ${over.length}${over.length ? `: ${over.slice(0, 10).map(([b, x]) => `#${b.index} ${f(x.deep, 3)} m at step ${x.step}`).join(', ')}` : ''}; #1550 deepest ${f(b1550.deep, 3)} m at step ${b1550.step}`);
+    } finally {
+      world.destroy();
+    }
+  }
+}
+
 if (part === 'count') {
-  const arms = process.argv[4] === 'arms';
+  const flags = (process.argv[4] ?? '').split(',');
+  const arms = flags.includes('arms'), turn = flags.includes('turn');
   const pooled = new Map<string, { events: number; band: number; entry: number }>();
   for (const seed of (process.argv[3] ?? '10000,10002').split(',').map(Number)) for (const ccd of ['off', 'on']) {
-    const { world, terrain, pile } = await make(10000, seed, ccd, heights, arms);
+    const { world, terrain, pile } = await make(10000, seed, ccd, heights, arms, turn);
     const hf = terrain.heightfield!.heightfield;
     /** The body's deepest part point under the ground: its depth and its index in partPoints (taggedPoints' order). */
     const deepest = (body: Body) => {
@@ -475,6 +541,7 @@ if (part === 'count') {
       return g === null ? NaN : p[1] - g;
     };
     const prevW = new Map<Body, number>(), prevDeep = new Map<Body, number>();
+    const lost = new Set<Body>();
     const gained = new Map<Body, { step: number; from: number; to: number; before: number }>();
     const deepAfter = new Map<Body, number>();
     let pending: Body[] = [];
@@ -503,12 +570,15 @@ if (part === 'count') {
           }
           prevW.set(body, w);
         }
-        if (s >= 20) for (const body of pile) prevDeep.set(body, deep(body));
+        if (s >= 20) for (const body of pile) {
+          prevDeep.set(body, deep(body));
+          if (isLost(hf, body)) lost.add(body);
+        }
       }
       const deepOnes = [...gained.keys()].filter((body) => (deepAfter.get(body) ?? 0) > 0.1);
       const already = deepOnes.filter((body) => gained.get(body)!.before > 0.02).length;
       const steps = [...gained.values()].map((g) => g.step).sort((a, c) => a - c);
-      console.log(`seed ${seed}, ccd ${ccd}${arms ? ', stepStartArms' : ''}: bodies gaining > 10 rad/s in a step ${gained.size} (steps ${steps[0]}-${steps.at(-1)}; the largest to ${f(Math.max(...[...gained.values()].map((g) => g.to)))} rad/s); of them > 0.10 m deep in that step or the next ${deepOnes.length}, of which already > 0.02 m deep the step before ${already}; the deepest ${f(Math.max(0, ...deepOnes.map((body) => deepAfter.get(body)!)), 3)} m; for example ${deepOnes.slice(0, 6).map((body) => `#${body.index} step ${gained.get(body)!.step} ${f(gained.get(body)!.from)} → ${f(gained.get(body)!.to)} rad/s, ${f(gained.get(body)!.before, 3)} → ${f(deepAfter.get(body)!, 3)} m`).join('; ')}`);
+      console.log(`seed ${seed}, ccd ${ccd}${arms ? ', stepStartArms' : ''}${turn ? ', ccdTurnCompounds' : ''}: lost ${lost.size}; bodies gaining > 10 rad/s in a step ${gained.size} (steps ${steps[0]}-${steps.at(-1)}; the largest to ${f(Math.max(...[...gained.values()].map((g) => g.to)))} rad/s); of them > 0.10 m deep in that step or the next ${deepOnes.length}, of which already > 0.02 m deep the step before ${already}; the deepest ${f(Math.max(0, ...deepOnes.map((body) => deepAfter.get(body)!)), 3)} m; for example ${deepOnes.slice(0, 6).map((body) => `#${body.index} step ${gained.get(body)!.step} ${f(gained.get(body)!.from)} → ${f(gained.get(body)!.to)} rad/s, ${f(gained.get(body)!.before, 3)} → ${f(deepAfter.get(body)!, 3)} m`).join('; ')}`);
       const h0s = deepOnes.map((body) => at.get(body)!.h0);
       const classes = [h0s.filter((h) => h <= 0).length, h0s.filter((h) => h > 0 && h <= 0.01).length, h0s.filter((h) => h > 0.01 && h <= 0.02).length, h0s.filter((h) => h > 0.02).length];
       const off = h0s.filter((h) => Number.isNaN(h)).length;
@@ -543,7 +613,7 @@ if (part === 'f2') {
     }
     return out;
   };
-  for (const ccd of ['off', 'on']) for (const arms of [false, true]) {
+  for (const [ccd, arms, turn] of [['off', false, false], ['off', true, false], ['on', false, false], ['on', true, false], ['on', false, true], ['on', true, true]] as const) {
     const ref = new Solver();
     ref.dt = 1 / 30;
     ref.gravity = -10;
@@ -551,7 +621,7 @@ if (part === 'f2') {
     const L = refCompound(ref, L_PARTS, { density: 500, friction: MU, position: [0, 0, 1], rotation: axisAngle([0, 1, 0], Math.PI / 6) });
     const kids = (L as unknown as { shape: { children: readonly Kid[] } }).shape.children;
     L.positionLin[2] += -0.0005 - Math.min(...cornersAt(kids, [...L.positionLin], [...L.positionAng]).map((c) => c[2]));
-    const solver = new GpuSolver3D(gpu, ref, arms ? { stepStartArms: true } : {});
+    const solver = new GpuSolver3D(gpu, ref, { ...(arms ? { stepStartArms: true } : {}), ...(turn ? { ccdTurnCompounds: true } : {}) });
     if (ccd === 'on') solver.params.ccdMinSpeed = 0.08 * 30;
     try {
       const i = solver.refToGpu[1], o = i * BODY_FLOATS;
@@ -571,7 +641,7 @@ if (part === 'f2') {
         p = p1;
         q = q1;
       }
-      console.log(`(f2), ccd ${ccd}, stepStartArms ${arms ? 'on ' : 'off'}: deepest point ${f(deepestZ, 4)} m at step ${step}, h0 at that step's start ${f(h0, 6)} m`);
+      console.log(`(f2), ccd ${ccd}, stepStartArms ${arms ? 'on ' : 'off'}${turn ? ', ccdTurnCompounds' : ''}: deepest point ${f(deepestZ, 4)} m at step ${step}, h0 at that step's start ${f(h0, 6)} m`);
     } finally {
       solver.destroy();
     }

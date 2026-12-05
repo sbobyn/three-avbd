@@ -49,6 +49,7 @@
 // sweep is the centre's; the turn check is for boxes and hulls).
 
 import { BODY_LIFECYCLE_WGSL, C_STAGED, PRELUDE_3D, SHAPE_BOX, SHAPE_CAPSULE, SHAPE_GEOMETRY, SHAPE_PARTICLE } from './layout.ts';
+import { GEOMETRY_KIND } from './geometry-buffer.ts';
 
 /** More grid cells than the 27 a swept body probes along each axis it moves on, at the most. */
 export const CCD_MAX_REACH = 2;
@@ -757,12 +758,22 @@ export function ccdEmitStagedWGSL(code: string): string {
  *
  * Bindings: params, bodies (read-write), this step's contacts and manifolds, the adjacency, counters, and with `hulls`
  * the hull buffer (six storage buffers at the most).
+ *
+ * With `compounds` (GpuSolverOptions.ccdTurnCompounds, STE-3746; default off, and off the text is what it was), a
+ * dynamic compound is checked too, qualified by its turn at its bounding radius (moment.w) as a box: every part's
+ * points against every pair it has with a fixed body, its own child's or not. A part's points: a box child's 8 corners,
+ * a hull child's vertices, a sphere or capsule child's two end centres moved r against the normal. The compound's
+ * record is in the geometry buffer, which is the hull buffer, so the binding is the same sixth storage buffer.
  */
-export const makeCcdTurnWGSL = (hulls: boolean): string => /* wgsl */ `
+export const makeCcdTurnWGSL = (hulls: boolean, compounds = false): string => /* wgsl */ `
 ${PRELUDE_3D}
 ${BODY_LIFECYCLE_WGSL}
 const SHAPE_BOX = ${SHAPE_BOX}.0;
-const SHAPE_PARTICLE = ${SHAPE_PARTICLE}.0;
+const SHAPE_PARTICLE = ${SHAPE_PARTICLE}.0;${compounds ? `
+const SHAPE_CAPSULE = ${SHAPE_CAPSULE}.0;
+const SHAPE_GEOMETRY = ${SHAPE_GEOMETRY}.0;
+const COMPOUND_KIND = ${GEOMETRY_KIND.COMPOUND}u;
+const CCD_NO_COMPOUND = 0xffffffffu;` : ''}
 
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var<storage, read_write> bodies: array<Body>;
@@ -770,7 +781,7 @@ const SHAPE_PARTICLE = ${SHAPE_PARTICLE}.0;
 @group(0) @binding(3) var<storage, read> manifolds: array<Manifold>;
 @group(0) @binding(4) var<storage, read> adj: array<u32>;
 @group(0) @binding(5) var<storage, read> counters: array<u32>;
-${hulls ? '@group(0) @binding(6) var<storage, read> hulls: array<vec4u>;\n' : ''}
+${hulls || compounds ? '@group(0) @binding(6) var<storage, read> hulls: array<vec4u>;\n' : ''}
 /** Body i's corner count: 8 for a box${hulls ? ', its vertex count for a hull' : ' (a hull collides as its box)'}. */
 fn ccdCornerCount(i: u32) -> u32 {
 ${hulls ? '  if (bodies[i].angVel.w >= SHAPE_HULL) { return hulls[u32(bodies[i].angVel.w - SHAPE_HULL + 0.5)].y; }\n' : ''}  return 8u;
@@ -785,19 +796,59 @@ ${hulls ? `  if (bodies[i].angVel.w >= SHAPE_HULL) {
 ` : ''}  let e = bodies[i].size.xyz * 0.5;
   return vec3f(select(-e.x, e.x, (v & 1u) != 0u), select(-e.y, e.y, (v & 2u) != 0u), select(-e.z, e.z, (v & 4u) != 0u));
 }
+${compounds ? `
+/** Dynamic body i's compound record header in the geometry buffer (the hull buffer), or CCD_NO_COMPOUND. */
+fn ccdCompound(i: u32) -> u32 {
+  if (bodies[i].angVel.w >= SHAPE_GEOMETRY + 0.5) { return CCD_NO_COMPOUND; }
+  let h = u32(SHAPE_GEOMETRY - bodies[i].angVel.w + 0.5);
+  if (hulls[h].x != COMPOUND_KIND) { return CCD_NO_COMPOUND; }
+  return h;
+}
 
+/**
+ * How deep the compound b (its record at h, its centre now at pos) must move out along n for its deepest part point
+ * that crossed the plane this step to be back at the margin (0: none crossed), as ccdTurnCheck tests a box's corners.
+ */
+fn ccdCompoundDepth(h: u32, b: Body, pos: vec3f, n: vec3f, plane: f32, margin: f32) -> f32 {
+  var depth = 0.0;
+  for (var k = 0u; k < hulls[h].y; k++) {
+    let at = h + 1u + 3u * k;
+    let place = bitcast<vec4f>(hulls[at]);
+    let turn = bitcast<vec4f>(hulls[at + 1u]);
+    let e = bitcast<vec4f>(hulls[at + 2u]).xyz * 0.5;
+    // A box's 8 corners; a hull's vertices; a sphere's or capsule's two end centres (e.y = its h + r, e.x = r)
+    let round = place.w == SHAPE_SPHERE || place.w == SHAPE_CAPSULE;
+    let isHull = place.w >= SHAPE_HULL - 0.5;
+    var record = vec4u(0u);
+    if (isHull) { record = hulls[u32(place.w - SHAPE_HULL + 0.5)]; }
+    let r = select(0.0, e.x, round);
+    let points = select(select(8u, record.y, isHull), 2u, round);
+    for (var v = 0u; v < points; v++) {
+      var p = vec3f(select(-e.x, e.x, (v & 1u) != 0u), select(-e.y, e.y, (v & 2u) != 0u), select(-e.z, e.z, (v & 4u) != 0u));
+      if (round) { p = vec3f(0.0, select(-1.0, 1.0, v == 1u) * (e.y - e.x), 0.0); }
+      if (isHull) { p = bitcast<vec4f>(hulls[record.x + v]).xyz; }
+      let local = place.xyz + qrotate(turn, p);
+      let before = dot(n, b.initialPos.xyz + qrotate(b.initialRot, local)) - r - plane;
+      let after = dot(n, pos + qrotate(b.rot, local)) - r - plane;
+      if (before >= -margin && after < -2.0 * margin) { depth = max(depth, -after - margin); }
+    }
+  }
+  return depth;
+}
+` : ''}
 @compute @workgroup_size(64)
 fn ccdTurnCheck(@builtin(global_invocation_id) gid: vec3u) {
   let i = gid.x;
   if (i >= params.bodyCount || params.fineGrid.w <= 0.0 || !bodyEnabled(i)) { return; }
-  let b = bodies[i];
-  if (b.size.w <= 0.0 || !(b.angVel.w == SHAPE_BOX || b.angVel.w >= SHAPE_HULL)) { return; }
+  let b = bodies[i];${compounds ? `
+  let compound = ccdCompound(i);` : ''}
+  if (b.size.w <= 0.0 || !(b.angVel.w == SHAPE_BOX || b.angVel.w >= SHAPE_HULL${compounds ? ' || compound != CCD_NO_COMPOUND' : ''})) { return; }
   // How far its farthest point turned this step (the turn at the bounding radius; the centre's move is the sweep's)
   let dq = qmul(b.rot, qconj(b.initialRot));
   let turn = 2.0 * acos(min(abs(dq.w), 1.0));
   if (turn * b.moment.w <= params.fineGrid.w * params.dt) { return; }
   let margin = params.contactMargin;
-  let corners = ccdCornerCount(i);
+  let corners = ${compounds ? 'select(ccdCornerCount(i), 0u, compound != CCD_NO_COMPOUND)' : 'ccdCornerCount(i)'};
   let manifoldCount = min(counters[C_MANIFOLDS], params.manifoldCapacity);
   var pos = b.pos.xyz;
   var vel = b.vel.xyz;
@@ -818,7 +869,8 @@ fn ccdTurnCheck(@builtin(global_invocation_id) gid: vec3u) {
       plane = max(plane, dot(n, bodies[j].pos.xyz + qrotate(bodies[j].rot, r)));
     }
     // The deepest corner that crossed it this step
-    var depth = 0.0;
+    var depth = 0.0;${compounds ? `
+    if (compound != CCD_NO_COMPOUND) { depth = ccdCompoundDepth(compound, b, pos, n, plane, margin); }` : ''}
     for (var v = 0u; v < corners; v++) {
       let p = ccdCorner(i, v);
       let before = dot(n, b.initialPos.xyz + qrotate(b.initialRot, p)) - plane;

@@ -38,6 +38,11 @@
 //         World runs it: matchNearest, faceBias, reuseContacts, startAtRest, massPenalty on); gpu+ccd (the same,
 //         ccdMinSpeed 0.08/dt as `ccd: true`); gpu-reflags (those five off, as the seeded single-step tests run it).
 //         Filters (environment, comma lists): SHAPES, POSES, SPEEDS, HZ, ITS, SOLVERS. Each run to out.jsonl if given.
+//         SOLVERS may also name gpu+ccd+turn (not in the default list): gpu+ccd with GpuSolverOptions.ccdTurnCompounds
+//         (STE-3746). Stated before its first run (2026-12-05, bound 7, logged): the L's edge and corner landings at
+//         v 8, 1/30 keep at most the sticking answer (edge 0.191) with it, as the box does with the turn check
+//         (0.198-0.204 against 0.330), and land less deep than gpu+ccd.
+//           SHAPES=L POSES=edge,corner SPEEDS=8 HZ=30 ITS=10 SOLVERS=gpu+ccd,gpu+ccd+turn node ... landing-probe.ts landing
 //   sweep   ref, 160 iterations, bodyFrameInertia off: box and L × edge, corner × v 5, 8 × dt 1/30 to 1/480.
 //   arms    ref, arms at the current rotation (the default) and at the step start (the override): box and L × flat,
 //         edge, corner × v 2, 5, 8 × dt 1/30, 1/60 × 10, 160 iterations × bodyFrameInertia off, on.
@@ -213,8 +218,8 @@ async function run(shape: string, pose: string, v: number, dt: number, it: numbe
   const k = s.bodies.indexOf(body);
   let gpu: GpuSolver3D | null = null;
   if (gpuMode) {
-    gpu = new GpuSolver3D(device!, s, { spatialSort: false, ...(bfi ? { bodyFrameInertia: true } : {}) });
-    if (gpuMode === 'gpu+ccd') gpu.params.ccdMinSpeed = 0.08 / dt;
+    gpu = new GpuSolver3D(device!, s, { spatialSort: false, ...(bfi ? { bodyFrameInertia: true } : {}), ...(gpuMode === 'gpu+ccd+turn' ? { ccdTurnCompounds: true } : {}) });
+    if (gpuMode === 'gpu+ccd' || gpuMode === 'gpu+ccd+turn') gpu.params.ccdMinSpeed = 0.08 / dt;
     if (gpuMode === 'gpu-reflags') Object.assign(gpu.params, { matchNearest: false, faceBias: false, reuseContacts: false, startAtRest: false, massPenalty: false });
   }
   const landing = entry === 'late' ? 2 : 1;

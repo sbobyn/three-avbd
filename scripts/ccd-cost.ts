@@ -13,6 +13,10 @@
 //                 as movers).
 //                 Storage starts at storage.perBody COMPOUND_STORAGE, past the pour's demand: grown on demand, the
 //                 falling window's untimed waits come too late and 18 of its 90 timed steps were held (STE-3746)
+//   turn2k, turn10k  (STE-3746, WorldOptions.ccdTurnCompounds) the compounds pour of 2,000 or 10,000, three Worlds all
+//                 with `ccd`: without the compound turn check, with it, and without it again (the A/A control), timed
+//                 while falling (from step 30, one round). Bound fixed with the lead before any run (2026-12-05): with /
+//                 without ≤ 1.02 a step, measured on a quiet GPU only.
 //   platform10k   scripts/kinematic-mesh-scale.ts' moving platform: 10,000 boxes in columns of four on a 42 m mesh
 //                 platform moved by moveTo along x(t) = 2 (1 - cos 2πt/8), timed moving after 120 steps of settling
 //                 (STE-3734: fixed bodies' velocities enter every pad against them)
@@ -28,7 +32,8 @@
 //
 //   node --experimental-transform-types --no-warnings scripts/ccd-cost.ts [minSpeed] [rounds] [scenes]
 //
-// `scenes` is a comma list of pile, mesh, box, compounds2k, compounds10k and platform10k (default: pile, mesh, box).
+// `scenes` is a comma list of pile, mesh, box, compounds2k, compounds10k, turn2k, turn10k and platform10k (default:
+// pile, mesh, box).
 
 import { buildCompounds, groundHeights, pileLayout, worldOptions } from '../examples/compounds-scene.ts';
 import { type Body, type Quat, type Vec3, World } from '../src/lib/index.ts';
@@ -98,8 +103,8 @@ async function pour(walls: 'mesh' | 'box', ccd: boolean): Promise<World> {
 
 /** Per body slot; the pours' demand at most 3.1 manifolds and 7.8 contacts a slot (2,000 and 10,000, steps 1-900). */
 const COMPOUND_STORAGE = { growth: 'adaptive', perBody: { pairs: 6, manifolds: 4, contacts: 16, staged: 4 } } as const;
-async function compounds(count: number, ccd: boolean): Promise<World> {
-  const world = await World.create({ device: gpu, ...worldOptions(pileLayout(count)), storage: COMPOUND_STORAGE, ...(ccd ? { ccd: { minSpeed } } : {}) });
+async function compounds(count: number, ccd: boolean, turn = false): Promise<World> {
+  const world = await World.create({ device: gpu, ...worldOptions(pileLayout(count)), storage: COMPOUND_STORAGE, ...(ccd ? { ccd: { minSpeed } } : {}), ...(turn ? { ccdTurnCompounds: true } : {}) });
   buildCompounds(world, count, groundHeights()).fill();
   return world;
 }
@@ -209,5 +214,14 @@ for (const count of [2000, 10000].filter((n) => scenes.includes(`compounds${n / 
   // here allows 0.5% of them at or over REST
   await settle(settled, 600, 0.005);
   await time(settled, 0);
+  for (const [, w] of falling) w.destroy();
+}
+for (const count of [2000, 10000].filter((n) => scenes.includes(`turn${n / 1000}k`))) {
+  const falling: [string, World][] = [
+    [`compounds ${count} falling, ccd`, await compounds(count, true)],
+    [`compounds ${count} falling, ccd + ccdTurnCompounds`, await compounds(count, true, true)],
+    [`compounds ${count} falling, ccd (A/A)`, await compounds(count, true)],
+  ];
+  await time(falling, 30, 1);
   for (const [, w] of falling) w.destroy();
 }
