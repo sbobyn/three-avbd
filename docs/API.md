@@ -1220,6 +1220,7 @@ device, settings and provenance must accompany performance claims.
 | `src/avbd3d/gpu/wgsl-moving-support.ts` | Moving support (STE-3761, 2026-12-05): the opt-in rewrite of `warmStartBodies`' rest test with `startAtRestMovingSupport` (not started at rest against a fixed body moving by its velocity), compiled into `warmStartBodies`' own module, whose group gains adjacency and manifolds; no CPU reference (it has no `startAtRest`); validated by `tests/moving-support-variant.test.ts` and `tests-gpu/moving-support.gpu.test.ts`, the brick rings and cost in `scripts/moving-support.ts` |
 | `src/avbd3d/gpu/wgsl-friction-reset.ts` | Friction penalty reset (STE-3763, 2026-12-05): the opt-in rewrite of `dualManifold`'s stick update with `frictionPenaltyReset` (a contact the cone clamps drops its tangential penalties to `PENALTY_MIN`), applied to every solve module after the other variants; no CPU reference counterpart; validated by `tests/friction-reset-variant.test.ts` and `tests-gpu/friction-reset.gpu.test.ts`, logged cells in `scripts/friction-reset.ts` |
 | `src/avbd3d/gpu/wgsl-release-sliding-anchors.ts` | Release sliding anchors (STE-3764, 2026-12-05): the opt-in rewrite of the built-in contacts module with `releaseSlidingAnchors` (a contact whose last tangential force was at the cone, `SLIDING_CONE_FRACTION` of μ\|λ_n\|, takes fresh anchors in the narrowphase and has its stick bit cleared and its B anchor moved in `copyContacts`), applied last to every contacts module, and since slice 2 (2026-12-05) `releaseSlidingAnchorsEmitStagedWGSL`, the same two edits in `emitStaged` (meshes, heightfields, compounds: the stick warm start and the compound reuse branch), applied last in `emitCode`; not SDF; the reference is `Solver.releaseSlidingAnchors` (`src/avbd3d/ref/manifold.ts` `initialize`); validated by `tests/release-sliding-anchors-variant.test.ts`, `tests/release-sliding-anchors-ref.test.ts`, `tests-gpu/release-sliding-anchors.gpu.test.ts` and `tests-gpu/release-sliding-anchors-geometry.gpu.test.ts`, the mechanism in `scripts/release-sliding-anchors.ts` and the pours in `scripts/release-sliding-anchors-geometry.ts` |
+| `src/avbd3d/gpu/wgsl-stick-by-force.ts` | Stick by force (STE-3767, 2026-12-05): the opt-in rewrites with `stickByForce`. In `dualManifold` the stick bit is set from the force (\|λ_t\| < `STICK_FORCE_FRACTION` μ\|λ_n\|, λ_n pushing) and cleared otherwise. In `copyContacts` and `emitStaged`'s compound reuse, a contact whose bit is clear has its B anchor moved under A's along the tangents. Applied last to every solve module, contacts module and `emitStaged`. The reference is `Solver.stickByForce`. Validated by `tests/stick-by-force-variant.test.ts` and `tests-gpu/stick-by-force.gpu.test.ts`; the tables, pour and cost are in `scripts/gpu-stick-by-force.ts`. Bound 6 was missed (FINDINGS). |
 | `src/avbd3d/gpu/wgsl-hinge-servo.ts` | Position motors on hinges (STE-3338, 2026-12-04): the rewrite of the hinge variant for `Hinge.motorPosition` (reference, opt-in) and `servoWords`, the motor's four record words; validated by `tests-gpu/hinge-servo.gpu.test.ts`, host side and acceptance in `tests/hinge-servo.test.ts` |
 | `src/avbd3d/ref/swing-twist.ts`, the swing-twist text of `src/avbd3d/gpu/wgsl-solve.ts` | Swing-twist limits on ball joints (STE-3697, 2026-12-03): the reference `SwingTwist` (opt-in: the oracle's forces are untouched) and the GPU variant it validates (`tests-gpu/swing-twist.gpu.test.ts`); `examples/capsule-ragdolls-scene.ts` (200 capsule ragdolls on the hinge scenes' stairs) through `World` |
 | `src/avbd3d/gpu/collision-stage.ts` | The 3D collision stage's host (broadphase, contacts, args, refs and sensor layouts, pipelines and groups, collision encode over a `CollisionStorage`, the backend's context built there; 2026-12-03) |
@@ -2699,7 +2700,7 @@ Source: `main` at `54a0fce` plus the `ste-3767-ref-stick-options` branch:
 [`solver.ts`](../src/avbd3d/ref/solver.ts) (`Solver.stickByForce`, `Solver.carryRoundSlip`),
 [`manifold.ts`](../src/avbd3d/ref/manifold.ts) (`initialize`, `updateDual`, `Contact.slip`) and
 `STICK_FORCE_FRACTION` ([`body.ts`](../src/avbd3d/ref/body.ts)). **CPU reference only: there is no GPU counterpart**, and
-neither option is a default. Measured on an M4 Max only. The evidence is in [FINDINGS](FINDINGS.md), 2026-12-05
+neither option is a default. (A GPU `stickByForce` followed on 2026-12-05: the next section.) Measured on an M4 Max only. The evidence is in [FINDINGS](FINDINGS.md), 2026-12-05
 "Stick rules against the creep" and "Stick by force and carried round slip in the reference".
 
 - **Why.**
@@ -2742,6 +2743,46 @@ neither option is a default. Measured on an M4 Max only. The evidence is in [FIN
   - A tipped-table slab on 12° comes to rest at step 140–157 after the nudge with the option, against 250–258
     without, nudged or not. That motion is the slab still settling, not the nudge.
   - Not on heightfields or meshes (the reference has neither), and not measured on compounds.
+
+### Stick by force on the GPU (opt-in, bound 6 missed, awaiting a ruling) — 2026-12-05, STE-3767
+
+```ts
+const world = await World.create({ device, maxBodies, stickByForce: true });
+// on the solver: new GpuSolver3D(device, ref, { stickByForce: true }); fixed at construction
+```
+
+Source: `main` at `3807704` plus the `ste-3767-gpu-stick-by-force` branch:
+[`wgsl-stick-by-force.ts`](../src/avbd3d/gpu/wgsl-stick-by-force.ts) (`stickByForceSolveWGSL`,
+`stickByForceContactsWGSL`, `stickByForceEmitStagedWGSL`), applied last in [`solver.ts`](../src/avbd3d/gpu/solver.ts)
+and [`solve-stage.ts`](../src/avbd3d/gpu/solve-stage.ts) (the solve modules) and in
+[`collision-stage.ts`](../src/avbd3d/gpu/collision-stage.ts) (the contacts modules and `emitCode`);
+`GpuSolverOptions.stickByForce`, `WorldOptions.stickByForce` ([`world.ts`](../src/lib/world.ts)). Measured on an M4
+Max only ([FINDINGS](FINDINGS.md) 2026-12-05 "`stickByForce` on the GPU"). No cost was measured.
+
+- **What it does.** This is the reference's `Solver.stickByForce` rule (previous section).
+  - The contact dual sets a contact's stick bit while λ_n pushes and |λ_t| < 0.99 μ|λ_n|, and clears it otherwise,
+    at the cone too.
+  - The reuse paths now honour the bit: `copyContacts` and the compound child-pair reuse in `emitStaged`. A contact
+    whose bit is clear has its tangential C(x-) zeroed there. Without the option they keep anchors whatever the bit.
+  - The narrowphase, `emitStaged`'s matched warm start, the CCD variants and the SDF bridge already keep anchors only
+    while the bit is set. They are unchanged and follow it.
+- **Coverage.** Every contact the dual updates: box, sphere, hull, capsule, particle, mesh, heightfield and compound
+  contacts. SDF contacts are covered through the bridge's own stick test, but were not measured.
+- **Default path.** Off (absent or false), every solve module, contacts module and `emitStaged` is the default's
+  text. No buffer, binding, layout or pass is added. Refused with a custom solve or contacts module; `World.create`
+  refuses a non-boolean.
+- **Measured.**
+  - A seeded step agrees with the reference with the option on in both, stick bits included.
+  - 35° slides at Coulomb −0.22%. A flat push stops +0.002% from the default.
+  - The 20° slide-back after a push up the slope is 0.03 mm, against 113.7 mm, without `releaseSlidingAnchors`.
+  - The stack and the pile end within 0.004 mm of the default. A sphere and a capsule roll within 0.0004%.
+- **Limits.**
+  - **Bound 6 missed.** It does not stop every tipped table on the pour's terrain.
+    - Of #366's eight, alone: five hold to 0.07–0.39 mm a window once settled (default 5–24 mm), but only from step
+      1,800.
+    - Three keep moving (1.6–55 mm a window), one more than by default.
+  - The 2,000 pour (bodies lost) and the cost are not measured.
+  - Not measured with `releaseSlidingAnchors` or on SDF contacts.
 
 ### Island sleeping (opt-in) — 2026-12-03, STE-3332
 
