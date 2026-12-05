@@ -37,8 +37,9 @@
 // The turn check (STE-3746, makeCcdTurnWGSL, its own pass after the solve): a pad holds the turn at the body's
 // last angular velocity (ccdTurn), but a turn the step itself makes (the stopping step of a tilted box, a box spun up
 // in a pile) is not foreseen, and its corners can end the step through a thin wall. After the solve, a box or hull
-// whose farthest point moved faster than the CCD speed this step has its corners (a hull's vertices) tested against
-// each fixed body it has contacts with; corners that crossed that contact's plane this step are pushed back out.
+// whose turn this step moved its farthest point faster than the CCD speed has its corners (a hull's vertices) tested
+// against each fixed body it has contacts with; corners that crossed that contact's plane this step are pushed back
+// out. (The centre's move is the sweep's, which the pads already cover.)
 //
 // Not covered: two dynamic bodies, hull against hull, and the turn of spheres, capsules, sails and compounds (the
 // sweep is the centre's; the turn check is for boxes and hulls).
@@ -738,9 +739,9 @@ export function ccdEmitStagedWGSL(code: string): string {
 /**
  * The turn check (STE-3746): one thread per body slot, after the solve (its velocities written), when CCD is on.
  *
- * A dynamic box or hull whose farthest point moved more than the CCD speed (Params.fineGrid.w) times dt this step (its
- * centre's move plus its turn times its bounding radius) walks its adjacency (this step's, sorted, so the order is
- * fixed). For each pair with a fixed body (not a particle), the plane is the pair's normal (out of the fixed body)
+ * A dynamic box or hull whose turn this step moved its farthest point more than the CCD speed (Params.fineGrid.w) times
+ * dt (the turn, 2·acos|w| of rot·initialRot⁻¹, times its bounding radius; the centre's move is the sweep's, which the
+ * pads cover) walks its adjacency (this step's, sorted, so the order is fixed). For each pair with a fixed body (not a particle), the plane is the pair's normal (out of the fixed body)
  * through the fixed body's outermost contact point. A corner crossed it this step when it started no deeper than the
  * contact margin (the overlap a resting contact keeps) and ends deeper than twice it; the body is pushed out along the
  * normal until the deepest such corner is at the margin again, and its velocity into the plane is removed. Its spin is
@@ -783,10 +784,10 @@ fn ccdTurnCheck(@builtin(global_invocation_id) gid: vec3u) {
   if (i >= params.bodyCount || params.fineGrid.w <= 0.0 || !bodyEnabled(i)) { return; }
   let b = bodies[i];
   if (b.size.w <= 0.0 || !(b.angVel.w == SHAPE_BOX || b.angVel.w >= SHAPE_HULL)) { return; }
-  // How far its farthest point moved this step: the centre's move and the turn at the bounding radius
+  // How far its farthest point turned this step (the turn at the bounding radius; the centre's move is the sweep's)
   let dq = qmul(b.rot, qconj(b.initialRot));
   let turn = 2.0 * acos(min(abs(dq.w), 1.0));
-  if (length(b.pos.xyz - b.initialPos.xyz) + turn * b.moment.w <= params.fineGrid.w * params.dt) { return; }
+  if (turn * b.moment.w <= params.fineGrid.w * params.dt) { return; }
   let margin = params.contactMargin;
   let corners = ccdCornerCount(i);
   let manifoldCount = min(counters[C_MANIFOLDS], params.manifoldCapacity);

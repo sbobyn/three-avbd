@@ -4354,9 +4354,9 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
   [`ccd-turn.ts`](../src/avbd3d/gpu/ccd-turn.ts); tests in [`tests-gpu/ccd.gpu.test.ts`](../tests-gpu/ccd.gpu.test.ts)).
   A pad holds a body's turn at its last angular velocity; a turn the step itself makes (a tilted box's stopping
   step, a box spun up in a pile) can take its corners through a thin wall.
-  - One pass after the solve, while CCD is on: a dynamic box or hull whose farthest point moved more than the CCD
-    speed times dt this step (the centre's move plus the turn at its bounding radius) is checked against each fixed
-    body it has contacts with this step.
+  - One pass after the solve, while CCD is on: a dynamic box or hull whose turn this step moved its farthest point
+    more than the CCD speed times dt (the turn times its bounding radius; the centre's move is the sweep's, which the
+    pads cover) is checked against each fixed body it has contacts with this step.
   - The plane is the pair's normal out of the fixed body, through its outermost contact point. Corners (a hull's
     vertices) that started the step no deeper than the contact margin and end it deeper than twice it are pushed
     back out along the normal to the margin, and the body's velocity into the plane is removed.
