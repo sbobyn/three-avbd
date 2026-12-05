@@ -789,6 +789,16 @@ export interface GpuSolverOptions {
    */
   exactSpin?: boolean;
   /**
+   * Opt-in, default false (STE-3761, 2026-12-05; ./wgsl-moving-support.ts, docs/FINDINGS.md 2026-12-05
+   * "startAtRestMovingSupport"): a dynamic body touching a fixed body that moves by its velocity this step (its record's
+   * vel or angVel nonzero when the step starts: a moveTo platform, a conveyor, a turntable) is not started at rest. With
+   * startAtRest on (the default), a body riding a platform that turns slows below REST_SPEED there, and from then on
+   * keeps its speed while the platform turns away (docs/FINDINGS.md "A rider left behind on a reversing platform").
+   * With startAtRest off it does nothing. Absent or false, the solver compiles and binds exactly what it did; when true
+   * only warmStartBodies is compiled anew. GPU only: the reference has no startAtRest. Not with a custom solve module.
+   */
+  startAtRestMovingSupport?: boolean;
+  /**
    * Opt-in, default false (STE-3748, docs/API.md "Colour compaction"): colour compaction's test of whether a body
    * beats all its neighbours uses a priority re-hashed with the step number (makeTopologyWGSL rotatingCompaction), so
    * every body passes it now and then and drops to its lowest free colour. With the fixed priority a resting scene
@@ -1228,6 +1238,8 @@ export class GpuSolver3D {
   readonly bodyFrameInertia: boolean;
   /** GpuSolverOptions.exactSpin. */
   readonly exactSpin: boolean;
+  /** GpuSolverOptions.startAtRestMovingSupport. */
+  readonly startAtRestMovingSupport: boolean;
   /** GpuSolverOptions.rotatingCompaction. */
   readonly rotatingCompaction: boolean;
   /** GpuSolverOptions.gyroscopicMidpoint. */
@@ -1405,7 +1417,7 @@ export class GpuSolver3D {
 
   /** @internal Whether setBodyAux applies: built-in shaders (a custom solve module may ignore the record). */
   get supportsBodyAux(): boolean {
-    return !this.customShaders && this.solve.integrateGroup !== null;
+    return !this.customShaders && this.solve.integrated;
   }
   /** @internal Built-in standard candidate support; proof/custom modes are separate. */
   get supportsNativeSensors(): boolean {
@@ -1558,6 +1570,9 @@ export class GpuSolver3D {
     if (options.exactSpin !== undefined && typeof options.exactSpin !== 'boolean') throw new Error('GpuSolver3D: exactSpin must be boolean');
     if (options.exactSpin && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: exactSpin needs the built-in solve shaders');
     this.exactSpin = options.exactSpin ?? false;
+    if (options.startAtRestMovingSupport !== undefined && typeof options.startAtRestMovingSupport !== 'boolean') throw new Error('GpuSolver3D: startAtRestMovingSupport must be boolean');
+    if (options.startAtRestMovingSupport && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: startAtRestMovingSupport needs the built-in solve shaders');
+    this.startAtRestMovingSupport = options.startAtRestMovingSupport ?? false;
     if (options.rotatingCompaction !== undefined && typeof options.rotatingCompaction !== 'boolean') throw new Error('GpuSolver3D: rotatingCompaction must be boolean');
     this.rotatingCompaction = options.rotatingCompaction ?? false;
     if (options.gyroscopicMidpoint !== undefined && typeof options.gyroscopicMidpoint !== 'boolean') throw new Error('GpuSolver3D: gyroscopicMidpoint must be boolean');
@@ -1860,7 +1875,7 @@ ${particleArgs}    ` }),
     const pulled = this.pull ? pullSolveWGSL(builtIn) : builtIn;
     const servoed = this.servo ? servoSolveWGSL(pulled) : pulled;
     const limited = this.strainLimit ? limitSolveWGSL(servoed) : servoed;
-    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? deepContactsWGSL(exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(gyroscopicMidpointWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), this.gyroscopicMidpoint), this.precision), this.stability), this.exactSpin), this.deepContacts), custom: !!shaders.solve, particles, distance: this.distance, hinge: this.hinge, ...(this.swingTwist ? { swingTwist: true } : {}), sensorProof: this.sensorProof, ...(this.directPrimal ? { directPrimal: true, ...(this.directDual ? { directDual: true } : {}) } : {}), ...(this.jointTuning ? { joints: this.jointTuning } : {}), ...(this.deepContacts ? { deepContacts: this.deepContacts } : {}), ...(this.bodyFrameInertia ? { bodyFrameInertia: true } : {}), ...(this.exactSpin ? { exactSpin: true } : {}), ...(this.gyroscopicMidpoint ? { gyroscopicMidpoint: true } : {}), ...(this.precision ? { positionPrecision: this.precision } : {}), ...(this.stability ? { stability: this.stability } : {}), ...(this.strainLimit ? { strainLimit: true } : {}), ...(this.bending ? { bending: true } : {}), ...(this.aero ? { aero: true } : {}), ...(this.tet ? { tet: true } : {}), ...(this.damping ? { damping: true } : {}) });
+    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? deepContactsWGSL(exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(gyroscopicMidpointWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), this.gyroscopicMidpoint), this.precision), this.stability), this.exactSpin), this.deepContacts), custom: !!shaders.solve, particles, distance: this.distance, hinge: this.hinge, ...(this.swingTwist ? { swingTwist: true } : {}), sensorProof: this.sensorProof, ...(this.directPrimal ? { directPrimal: true, ...(this.directDual ? { directDual: true } : {}) } : {}), ...(this.jointTuning ? { joints: this.jointTuning } : {}), ...(this.deepContacts ? { deepContacts: this.deepContacts } : {}), ...(this.bodyFrameInertia ? { bodyFrameInertia: true } : {}), ...(this.exactSpin ? { exactSpin: true } : {}), ...(this.gyroscopicMidpoint ? { gyroscopicMidpoint: true } : {}), ...(this.precision ? { positionPrecision: this.precision } : {}), ...(this.stability ? { stability: this.stability } : {}), ...(this.strainLimit ? { strainLimit: true } : {}), ...(this.bending ? { bending: true } : {}), ...(this.aero ? { aero: true } : {}), ...(this.tet ? { tet: true } : {}), ...(this.damping ? { damping: true } : {}), ...(this.startAtRestMovingSupport ? { movingSupport: true } : {}) });
   }
 
   private allocateJoints(capacity: number): void {
@@ -3736,7 +3751,7 @@ ${particleArgs}    ` }),
    * gravity and dt). Refused under custom shaders, whose solve module may ignore the record.
    */
   setBodyAux(indices: ArrayLike<number>, scales: ArrayLike<number>, linear?: ArrayLike<number>, angular?: ArrayLike<number>): void {
-    if (this.customShaders || !this.solve.integrateGroup) throw new Error('GpuSolver3D.setBodyAux: per-body gravity scale requires the built-in solve shaders');
+    if (this.customShaders || !this.solve.integrated) throw new Error('GpuSolver3D.setBodyAux: per-body gravity scale requires the built-in solve shaders');
     if (indices.length !== scales.length) throw new Error('GpuSolver3D.setBodyAux: one scale per index');
     if ((linear === undefined) !== (angular === undefined)) throw new Error('GpuSolver3D.setBodyAux: pass both damping rate arrays or neither');
     const rates = linear !== undefined && angular !== undefined;

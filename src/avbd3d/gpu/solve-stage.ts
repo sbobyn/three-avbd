@@ -36,6 +36,7 @@ import { tetParticlesWGSL } from './wgsl-tet.ts';
 import { dampParticlesWGSL } from './wgsl-damping.ts';
 import { bendParticlesWGSL, bendSolveWGSL } from './wgsl-bending.ts';
 import { SPLIT_DUAL_WGSL } from './wgsl-split-iterations.ts';
+import { movingSupportWGSL } from './wgsl-moving-support.ts';
 
 const groups = (n: number): number => Math.ceil(n / WORKGROUP_SIZE);
 
@@ -100,6 +101,8 @@ export interface PrePass {
   layout: GPUBindGroupLayout;
   /** Its own group 0; null when it runs on the solve group, which is already bound. */
   group: GPUBindGroup | null;
+  /** Its own group 0 per contact parity, used instead of `group` when set (warmStartBodies with movingSupport). */
+  parityGroups?: [GPUBindGroup, GPUBindGroup];
   /**
    * Binds group 0 (its own, else the solve group) and pass entry 0 itself, and the solve group
    * and entry 0 are bound again after it. A pass on the solve group as it is bound leaves this off.
@@ -199,6 +202,12 @@ export interface SolveStageOptions {
   positionPrecision?: PositionPrecision;
   /** The stability variants `code` was made with (./wgsl-stability.ts), which the native-sensor variant gets too. Default none. */
   stability?: Readonly<SolveStability> | null;
+  /**
+   * warmStartBodies from its moving-support variant (./wgsl-moving-support.ts; GpuSolverOptions.startAtRestMovingSupport),
+   * in a module of its own, on its own group with adj and manifolds (one per contact parity, made by `bind`). Default
+   * false: the stage compiles and binds exactly what it did. Not with a custom solve module.
+   */
+  movingSupport?: boolean;
 }
 
 export class SolveStage3D {
@@ -208,6 +217,10 @@ export class SolveStage3D {
   readonly passLayout: GPUBindGroupLayout;
   /** warmStartBodies' group 0, made once; null when a custom solve module keeps the full layout. */
   readonly integrateGroup: GPUBindGroup | null = null;
+  /** warmStartBodies runs on its own layout (the built-in solve module): whether setBodyAux applies. */
+  readonly integrated: boolean;
+  /** SolveStageOptions.movingSupport: warmStartBodies is the moving-support variant (its groups are made by `bind`). */
+  readonly movingSupport: boolean;
   /** Before the iterations, in order. A pass added at the front needs no change to the encoding. */
   readonly prePasses: PrePass[];
   /** Per colour in each iteration, in order. */
@@ -279,6 +292,8 @@ export class SolveStage3D {
     this.gyroscopicMidpoint = options.gyroscopicMidpoint ?? false;
     this.positionPrecision = options.positionPrecision ?? null;
     this.stability = options.stability ?? null;
+    this.movingSupport = options.movingSupport ?? false;
+    if (this.movingSupport && options.custom) throw new Error('SolveStage3D: a custom solve module has no moving-support warmStartBodies');
     if (this.directPrimal && options.custom) throw new Error('SolveStage3D: a custom solve module has no direct primal');
     const R: GPUBufferBindingType = 'read-only-storage';
     const W: GPUBufferBindingType = 'storage';
@@ -295,6 +310,8 @@ export class SolveStage3D {
         { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: U } },
         { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: W } },
         { binding: BODY_AUX_BINDING, visibility: GPUShaderStage.COMPUTE, buffer: { type: R } },
+        // The moving-support variant's adjacency and manifolds (./wgsl-moving-support.ts)
+        ...(this.movingSupport ? [5, 8].map((binding) => ({ binding, visibility: GPUShaderStage.COMPUTE, buffer: { type: R } })) : []),
       ],
     });
     this.passLayout = device.createBindGroupLayout({
@@ -306,6 +323,7 @@ export class SolveStage3D {
     // full solve layout. Custom modules keep the established exported solveWGSL contract and
     // full layout, without inferring their resource use from source-text declarations.
     const integrate = !options.custom;
+    this.integrated = integrate;
     const pipes: Record<string, GPUComputePipeline> = {};
     const make = (layouts: GPUBindGroupLayout[], entries: string[], module: GPUShaderModule) => {
       const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: layouts });
@@ -313,7 +331,10 @@ export class SolveStage3D {
     };
     const module = device.createShaderModule({ code: options.code });
     make([this.solveLayout, this.passLayout], ['warmStartJoints', ...(integrate ? [] : ['warmStartBodies']), 'primal', 'dual', 'updateVelocities', ...(!options.custom ? ['primalSparse'] : [])], module);
-    if (integrate) {
+    if (integrate && this.movingSupport) {
+      // Its own module; its groups (adj and manifolds are reallocated) are made by bind
+      make([this.integrateLayout, this.passLayout], ['warmStartBodies'], device.createShaderModule({ code: movingSupportWGSL(options.code) }));
+    } else if (integrate) {
       make([this.integrateLayout, this.passLayout], ['warmStartBodies'], module);
       // params, bodies and aux are never reallocated: one group, valid for fixed storage too
       this.integrateGroup = device.createBindGroup({
@@ -430,7 +451,9 @@ export class SolveStage3D {
     const dual = make(solveLayout, 'dual');
     const updateVelocities = make(solveLayout, 'updateVelocities');
     const primalSparse = make(solveLayout, 'primalSparse');
-    const warmStartBodies = make(integrateLayout, 'warmStartBodies');
+    const warmStartBodies = this.movingSupport
+      ? d.createComputePipeline({ label: 'warmStartBodies', layout: integrateLayout, compute: { module: d.createShaderModule({ code: movingSupportWGSL(code) }), entryPoint: 'warmStartBodies' } })
+      : make(integrateLayout, 'warmStartBodies');
     const primalDirect = this.directPrimal ? d.createComputePipeline({ label: 'primalDirect', layout: solveLayout, compute: { module: d.createShaderModule({ code: code + DIRECT_PRIMAL_WGSL }), entryPoint: 'primalDirect' } }) : null;
     const dualDirect = this.directDual ? d.createComputePipeline({ label: 'dualDirect', layout: solveLayout, compute: { module: d.createShaderModule({ code: code + DIRECT_DUAL_WGSL }), entryPoint: 'dualDirect' } }) : null;
     const was = { hinge: this.hinge, swingTwist: this.swingTwist, strainLimit: this.strainLimit, bending: this.bending, aero: this.aero, damping: this.damping, positionPrecision: this.positionPrecision, tet: this.tet };
@@ -511,6 +534,21 @@ export class SolveStage3D {
         entries: [s.paramsBuffer, s.bodyBuffer, s.jointBuffer, s.infoBuffer, contacts[i], s.adjBuffer!, s.colorBuffer, s.counterBuffer, manifolds[i]].map((buffer, binding) => ({ binding, resource: { buffer } })),
       }),
     ) as [GPUBindGroup, GPUBindGroup];
+    if (this.movingSupport) {
+      this.prePasses.find((p) => p.label === 'warmStartBodies')!.parityGroups = [0, 1].map((i) =>
+        this.device.createBindGroup({
+          label: 'integrate 3d moving support',
+          layout: this.integrateLayout,
+          entries: [
+            { binding: 0, resource: { buffer: s.paramsBuffer } },
+            { binding: 1, resource: { buffer: s.bodyBuffer } },
+            { binding: 5, resource: { buffer: s.adjBuffer! } },
+            { binding: 8, resource: { buffer: manifolds[i] } },
+            { binding: BODY_AUX_BINDING, resource: { buffer: s.auxBuffer } },
+          ],
+        }),
+      ) as [GPUBindGroup, GPUBindGroup];
+    }
   }
 
   /** A fixed plan's pass constants: the group and the upload memory for every entry, made once. */
@@ -575,7 +613,8 @@ export class SolveStage3D {
       // and the full solve group and entry 0 are bound again before anything else runs, so primal
       // (any iteration count), dual and updateVelocities never see it.
       if (p.rebind) {
-        if (p.group) pass.setBindGroup(0, p.group);
+        const group = p.parityGroups ? p.parityGroups[s.parity] : p.group;
+        if (group) pass.setBindGroup(0, group);
         this.setPass(pass, 0);
       }
       pass.dispatchWorkgroups(x);
