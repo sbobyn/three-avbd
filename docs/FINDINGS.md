@@ -2,6 +2,73 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — The 60 Hz cloth pile does not repeat: particleCcd's cap keeps pairs in thread-timing order; sized storage removes its held steps and narrows the spread under the unchanged bound (STE-3751)
+
+Source: branch `ste-3751-cloth-pile-repeatable` from `main` at `c6978c8`. M4 Max, Dawn/Metal only. The runs used
+scratch scripts (not committed) that run each test's scene as the test does, and the edited test itself. Other
+sessions' GPU suites were running for most runs; the count of other GPU test processes (1 to 36) was recorded beside
+each batch. No library code changed.
+
+Question (lead): the 60 Hz test (`tests-gpu/cloth-pile.gpu.test.ts`: 4 sheets, 20 iterations, `particleCcd:
+'particles'`) read a height median of 1.12, 1.09, 1.10 and 1.24 (bound 0.8–1.2) in four gates on unchanged code.
+Why do runs differ, and are the 15,000–20,000 capped pairs a problem?
+
+**Cause: particleCcd's cap.**
+- **Lockstep comparison.** Two Worlds of the test's pile were stepped one step at a time and compared bit for bit.
+  - With `particleCcd: 'particles'` they differ from step 14. At that step both had dropped 249 padded pairs and
+    held 1,693 contacts. No step had overflowed or been held.
+  - With particleCcd off, the same pile at 60 Hz was bit-identical through 60 steps.
+- **Mechanism.** A probe keeps the first `PCCD_CAP` (8) padded, still-apart pairs it walks over. Its count is
+  private to the thread, but the order of particles within a grid cell comes from an atomic fill, which depends on
+  thread timing. So two runs drop the same number of pairs but not the same pairs.
+- **Held steps add to it.** The page's adaptive storage grew from 4,352 to about 10,600 manifolds during the pile and
+  held 105 steps meanwhile. A held step re-rolls a run (2026-12-04, "Two chaotic tests made deterministic").
+- **Not the cause: readback timing.** The test steps a second synchronously and then awaits a read, so the counters
+  readback and the colour adaptation land at the same steps every run. Sized storage with particleCcd off gave the
+  same bits every second of 10 s, two runs out of two.
+
+**The other cloth-pile tests repeat.**
+- **The 120 Hz pile (8 sheets):** 7 of 7 runs were bit-identical at 10 s (one hash). They include 62 held steps,
+  which were the same every run.
+- **The toggle test:** 5 of 5 runs were bit-identical before and after re-enabling self-collision (12 steps held,
+  closest pair 7.18 mm each time). It awaits the GPU every frame, so its readbacks land at the same frames.
+- Neither uses particleCcd, and neither is changed.
+
+**Spread of the 60 Hz test** (height median; closest pair against r 16.1 mm):
+
+| Runs | Storage | Height median | Mean / sd | Closest pair | Pairs capped | Held |
+|---|---|---|---|---|---|---|
+| 40 (1 to 36 processes) | default (the test before) | 1.059–1.185 | 1.090 / 0.021 | ≥ 19.5 mm; 57–59 columns | 9,533–10,593 | 105 |
+| Lead's gates, 5 | default | 1.09–1.24 | | 18.0–20.2 mm | 15,370–20,338 | |
+| 60 (1 to 33 processes) | `perBody` `{ pairs: 6, manifolds: 4, contacts: 16 }` | 1.039–1.139 | 1.072 / 0.0165 | ≥ 19.9 mm; 58 columns | 1,651–1,677 | 0 |
+| 20, the edited test (2 to 18 processes) | the same | 1.045–1.130 | | ≥ 21.8 mm; 57–58 columns | 1,647–1,670 | 0 |
+
+- **Load.** It changed run time (3.5–4 s nearly alone, 12–25 s under load). Any effect on the spread is too small to
+  tell from these runs: sized batches at 1 to 4 processes spanned 1.044–1.099, and those at 19 to 33 spanned
+  1.039–1.139.
+- **Capped pairs.**
+  - With sized storage, every capped pair falls within the first second, as the sheets land on each other at speed.
+    That is about 0.7% of that second's 245,760 particle probes, and none after it.
+  - At default storage the count keeps climbing through the held steps (each re-runs the broadphase): 10,000 here
+    and 15,000–20,000 in the lead's more loaded gates.
+  - So the large counts were a symptom of held steps, not a pile past its cap throughout. The closest pair stayed
+    at 19.5 mm or more in every run.
+  - The cap is reached during the landing, and it is the reason the run does not repeat.
+
+**Change (test and text only).**
+- **The test.** The 60 Hz test starts with that sized storage (`STORAGE_60`) and asserts no step held, a bound stated
+  before the edited test first ran.
+- **Its four bounds are unchanged** (finite, no overflow, no sweep cut short, closest pair ≥ r, height median 0.8–1.2).
+  On the 80 sized runs the height median's largest is 1.139, against the bound's 1.2.
+- **docs/API.md:**
+  - the Particle CCD section says a step whose cap drops a pair is not the same from run to run;
+  - the storage section's "the same every time on a device" names that exception.
+
+**Not done; an option for the lead.** Make the cap order-independent: keep each probe's 8 best candidates by a key
+(gap or time of impact, ties by index) in a private array, and test them after the walk. Then a run repeats
+whenever nothing overflows. It changes which pairs an opt-in keeps (the nearest rather than the first found), so
+particleCcd's measured results would move, and it costs an insertion per candidate. It is not measured.
+
 ## 2026-12-04 — Colour compaction with a re-hashed priority: a resting scene drops to about the colours colouring afresh finds (jointed drop 30 to 10, its steps 0.73 of the time); with 8 Jones-Plassmann rounds it never clashes more often than the default (STE-3748, opt-in `rotatingCompaction`)
 
 Source: `main` at `fcccd86` plus the `ste-3748-rotating-compaction` branch. M4 Max, Dawn only, with other sessions' GPU
