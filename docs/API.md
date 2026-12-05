@@ -351,6 +351,10 @@ flowchart TD
   compiles every solve module (last, after the stability rewrite) through
   [`wgsl-exact-spin.ts`](../src/avbd3d/gpu/wgsl-exact-spin.ts), a rewrite of `updateVelocities`' angular velocity line;
   without it every module is unchanged ([Exact spin](#exact-spin-opt-in--2026-12-04-ste-3698)).
+  Since STE-3748 (2026-12-04, source `main` at `fcccd86` plus the `ste-3748-rotating-compaction` branch) an opt-in
+  `rotatingCompaction` compiles the topology module with colour compaction's priority re-hashed by the step number
+  (`makeTopologyWGSL`'s eighth argument) and keeps the colour adaptation at 8 Jones-Plassmann rounds or more; without
+  it the module and the adaptation are unchanged ([Colour compaction](#colour-compaction-opt-in--2026-12-04-ste-3748)).
   Since the STE-3696 follow-on (2026-12-04, source `main` at `e427901` plus the `ste-3696-gyro-damping` branch) an
   opt-in `gyroscopicMidpoint`, with `bodyFrameInertia` only, compiles every solve module through
   [`wgsl-gyroscopic-midpoint.ts`](../src/avbd3d/gpu/wgsl-gyroscopic-midpoint.ts) right after the body-frame inertia
@@ -1136,7 +1140,7 @@ device, settings and provenance must accompany performance claims.
 | `src/avbd3d/gpu/wgsl-hinge-servo.ts` | Position motors on hinges (STE-3338, 2026-12-04): the rewrite of the hinge variant for `Hinge.motorPosition` (reference, opt-in) and `servoWords`, the motor's four record words; validated by `tests-gpu/hinge-servo.gpu.test.ts`, host side and acceptance in `tests/hinge-servo.test.ts` |
 | `src/avbd3d/ref/swing-twist.ts`, the swing-twist text of `src/avbd3d/gpu/wgsl-solve.ts` | Swing-twist limits on ball joints (STE-3697, 2026-12-03): the reference `SwingTwist` (opt-in: the oracle's forces are untouched) and the GPU variant it validates (`tests-gpu/swing-twist.gpu.test.ts`); `examples/capsule-ragdolls-scene.ts` (200 capsule ragdolls on the hinge scenes' stairs) through `World` |
 | `src/avbd3d/gpu/collision-stage.ts` | The 3D collision stage's host (broadphase, contacts, args, refs and sensor layouts, pipelines and groups, collision encode over a `CollisionStorage`, the backend's context built there; 2026-12-03) |
-| `src/core/` | Dimension-neutral GPU helpers shared by the 2D and 3D pipelines: shared layout constants and WGSL, prefix scan, topology kernels (2026-12-02); `topology-stage.ts`, the topology stage's host (layout, pipelines, bind groups, adjacency and colouring encode over a `TopologyStorage`; used by the 3D and 2D solvers, 2D since PR 7 part 1, 2026-12-03); `buffer-spec.ts`, the buffer descriptor's row type, record helpers and label, usage and scan-size functions that both dimensions' descriptor tables use (2026-12-03) |
+| `src/core/` | Dimension-neutral GPU helpers shared by the 2D and 3D pipelines: shared layout constants and WGSL, prefix scan, topology kernels (2026-12-02; colour compaction's opt-in re-hashed priority, `rotatingCompaction`, 3D only, STE-3748, 2026-12-04); `topology-stage.ts`, the topology stage's host (layout, pipelines, bind groups, adjacency and colouring encode over a `TopologyStorage`; used by the 3D and 2D solvers, 2D since PR 7 part 1, 2026-12-03); `buffer-spec.ts`, the buffer descriptor's row type, record helpers and label, usage and scan-size functions that both dimensions' descriptor tables use (2026-12-03) |
 | `src/scene/` | Scene spec: plain versioned scene data, hash and JSON (`spec.ts`, no solver imports), and the reference snapshots and loaders (`reference3d.ts`, `reference2d.ts`). Not a package entry point of its own (2026-12-02; see [SCENE_SPEC](SCENE_SPEC.md)); since STE-3346 (2026-12-04) the root entry exports `spec.ts`'s API and types and `World.load` (`world3d.ts` `loadWorld`), and `world.describe()` writes a World back as a spec (`src/lib/describe.ts`, slice 2). Version 2 adds optional 3D `particles`, `elements` (`distance`, `attachment`), `materials` and `targets`, built by the 3D reference loader only; the Rapier backend refuses them, and the GPU backend refuses `materials` and `targets` since D1-4 and only `materials` since D1-6 (2026-12-03, STE-3654); version 3 (D2-7, 2026-12-03, STE-3655) adds capsule bodies, hinges, `particleSets`, target `track`s, `targetGroups`, `drives`, `'pin'` and skinned attachments and `particleContactDistance`; `world3d.ts` (`createSceneWorld`, `loadSceneIntoWorld`) builds a spec into a `World` through the public API, and `reference3d.ts` builds capsules and hinges and refuses the rest, naming the entry |
 | `src/harness/` | Dev-only harness. `backend.ts`: the backend contract and the AVBD GPU, AVBD reference and Rapier backends ([BACKEND_CONTRACT](BACKEND_CONTRACT.md)). `trial.ts`: the trial definition, record and runner; metrics `timing`, `final-state`, `counters` and `settling` (per-step speed series, kept in the record's optional `series`). `trial-file.ts`: a record's JSON text (the optional `series` is checked too), deterministic file name and field-by-field reader (no Node imports). `trial-write.ts`: writes records to a directory, never overwriting (Node only). `trials.ts`: named lists of trial definitions, run by `pnpm trials` (`scripts/run-trials.ts`, which fills the record's environment from `scripts/git-provenance.ts` and the Dawn adapter and writes to the untracked `trials/`). `scenes.ts`: one list of every playground, bench and comparison scene, each producing a scene spec; comparison scenes take the options `jitter`, `jitterSeed` and `sdf` (2026-12-02). `avbd-world-3d` (D2-7, 2026-12-03, STE-3655): the backend that loads a scene spec into a `World` (`src/scene/world3d.ts`) and steps it on the spec's track clock, for the version 3 features `avbd-gpu-3d` refuses. `interaction.ts`: the interaction helper over a backend (`BackendInteraction3D`: picks from its snapshot, adds through its `commands` capability) (2026-12-03) |
 | `src/interaction/` | Dev-only pick, drag and shoot for a running 3D scene, written once (2026-12-03, STE-3648). `interaction3d.ts`: `Interaction3D` over any `Interactive3D` (poses, body sizes and masses, `Commands3D`), `pickBodies`, `ball`, `box`; no solver imports. `commands3d.ts`: `Commands3D` on the CPU reference and the GPU solver, shared by the harness's backends and the playground's sims. Moved out of `src/harness/` so the playground's sims (in `src/avbd3d/`) do not import the harness |
@@ -1937,6 +1941,36 @@ up to 1.3e-3). In a World (y up, g 9.81, 60 Hz, 10 iterations) a thrown cube spi
 10 s (3.7949 without, analytic 3.7947); a sphere rolls down 10° at 1.2269 m/s² (ω r / v 1.005; without: 1.2064, analytic
 5/7 g sin θ 1.2168); a six-box stack after 5 s ends where it does without the option, to the bit. Cost: three
 more operations per body per step, not timed. Not measured on the M1, M1 Pro or GTX 1080. Stays opt-in.
+
+### Colour compaction (opt-in) — 2026-12-04, STE-3748
+
+```ts
+const world = await World.create({ device, maxBodies, rotatingCompaction: true });
+// on the solver: new GpuSolver3D(device, ref, { rotatingCompaction: true }); 3D only
+```
+
+Source: `main` at `fcccd86` plus the `ste-3748-rotating-compaction` branch. Each step's colouring starts from the last
+step's colours. Compaction (`colorCompact` in [`wgsl-topology.ts`](../src/core/wgsl-topology.ts)) lets a body drop
+to its lowest free colour only when it beats every neighbour under a fixed hash priority, so in a resting scene the
+same bodies pass every step and the rest keep the colours they had while the scene moved: a 34k jointed drop at rest
+keeps 30 colours (21 bodies left at the cap's last colour by the first steps, 16 empty colours below them) where
+colouring it afresh finds 10. With the option, compaction's test (only that one) uses `compactionBeats`, the priority
+re-hashed with `params.step`, so every body passes now and then and the colouring drops, a few bodies a step, to
+about what colouring afresh finds. Jones-Plassmann's order and the pending test keep the fixed priority.
+
+- **What changes.** The topology module: one function added after `beats` and one call in `colorCompact`, two named
+  rewrites that `tests/rotating-compaction.test.ts` applies to the default text (each must match once). The host's
+  `adaptColors` keeps at least 8 Jones-Plassmann rounds instead of 4: with 4, the tighter caps the option reaches
+  left new contacts' clashes unresolved in more steps than the default (ragdolls on cloth 11 against 7). No buffer,
+  binding, layout or dispatch changes. Absent or false, every module, write and dispatch is the default's and the
+  adaptation gives the same cap and rounds after each readback (pinned in the same test). 2D never asks for it (its
+  `Params` has no step). No effect with fixed colours, which skip compaction.
+- **Determinism.** The priority depends only on the body index and the step number: two runs with the option are
+  bit-identical (`tests-gpu/rotating-compaction.gpu.test.ts`, bodies and colour words).
+- **Measured** on the M4 Max only, with other sessions' GPU tests running (2 to 42 processes; colour and pending
+  counts are exact, times indicative): settled step time ÷ the default 0.73 on the jointed drop, 0.92 on ragdolls on
+  cloth 24k, 0.96 to 1.02 elsewhere; FINDINGS has the table, the bounds and the traces. Not measured on the M1,
+  M1 Pro or GTX 1080. Stays opt-in.
 
 ### Gyroscopic midpoint (opt-in) — 2026-12-04, STE-3696 follow-on
 
