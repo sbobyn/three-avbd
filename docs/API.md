@@ -65,6 +65,8 @@ flowchart TD
   SDF --> Solve
   Solve --> Buffers[GPU body, joint and contact buffers]
   Buffers --> Draw[BodyMesh / ParticleMesh / ClothMesh / Three.js zero-copy drawing]
+  Buffers -. "WorldOptions.interpolate, 2026-12-05 STE-3757: BodyMesh also reads each record's initialPos and initialRot (the step-start pose) and blends to pos and rot" .-> Draw
+  TimeDebt -. "2026-12-05 STE-3757: world.alpha = carried time / dt, copied into BodyMesh's alpha uniform before each draw" .-> Draw
   Buffers --> Read[Explicit asynchronous readback]
   Read --> World
   World --> App
@@ -579,7 +581,9 @@ flowchart TD
   [`tests-gpu/heightfield-box-hull.gpu.test.ts`](../tests-gpu/heightfield-box-hull.gpu.test.ts).
 - **Rendering and observations:** [`BodyMesh`](../src/lib/mesh.ts) reads solver-backed
   storage with the same renderer/device; `ParticleMesh` and (D3-1, 2026-12-03) `ClothMesh` read
-  the particle region's records the same way. Contact events and raycasts cross the asynchronous
+  the particle region's records the same way. With `interpolate` (2026-12-05, STE-3757) `BodyMesh` also reads
+  each record's step-start pose (`initialPos`, `initialRot`) from the same binding and a per-mesh alpha uniform
+  ([Drawing between steps](#drawing-between-steps-opt-in--2026-12-05-ste-3757)). Contact events and raycasts cross the asynchronous
   observation boundary through [`contacts.ts`](../src/lib/contacts.ts) and
   [`raycast.ts`](../src/avbd3d/gpu/raycast.ts). Caller-owned renderer/materials remain separate
   from World-owned storage; see the destruction contract below.
@@ -5798,6 +5802,71 @@ Source: [`cloth-tethers.ts`](../src/lib/cloth-tethers.ts) (the generator, host s
   (one set's slots, or every slot in use); default geometry a sphere of diameter 1, scaled by the
   particle's. Needs a renderer and `maxParticles`; no readback. A cloth surface is `ClothMesh` (see
   [Cloth](#cloth-addcloth-and-clothmesh-d3-1-2026-12-03-ste-3653)).
+
+### Drawing between steps (opt-in) — 2026-12-05, STE-3757
+
+Source: the `ste-3757-interpolate` branch from `main` at `a5c5ca2`
+([`interpolate.ts`](../src/lib/interpolate.ts), [`mesh.ts`](../src/lib/mesh.ts) `BodyMesh`,
+[`world.ts`](../src/lib/world.ts) `interpolate`, `alpha`, `update`, `rigid`). Measured on an M4 Max under headless Dawn
+only; not viewed in a browser.
+
+For a World stepped below the display rate (a `dt` of 1/30 s drawn at 60 or 120 Hz), `BodyMesh` can draw each body
+between where it was at the start of the last step and where it is now:
+
+```ts
+const world = await World.create({ renderer, maxBodies: 1000, dt: 1 / 30, interpolate: true });
+scene.add(new BodyMesh(world));
+// each frame:
+world.update(frameSeconds); // runs the steps owed; world.alpha is the share of a step carried over
+renderer.render(scene, camera); // BodyMesh draws each body at alpha between its last two poses
+```
+
+- **`world.alpha`**, 0 to 1: the time the last `update` carried over, divided by `dt`. It is 1 after `world.step()`,
+  and 1 when `update` ran `maxSubsteps` steps and dropped the rest. It is there with or without the option; only
+  `BodyMesh` with the option reads it.
+- **The blend:** position `prev · (1 − α) + now · α`; rotation the normalized blend of the two quaternions, the far
+  one flipped into the near one's hemisphere so it turns the short way. Normals turn with the blended rotation.
+  Compound parts are placed from the blended pose, as whole bodies are.
+- **Where the poses come from:** nothing new is kept. Every step's warm start writes each enabled body's pose into
+  its record's `initialPos` and `initialRot` before it moves it, so between steps the record holds the last step's
+  start and end. A teleport (`Body.set` position or rotation) writes both, so it snaps. A body that falls asleep has
+  both the same. With the option, a body added between steps (or a reused slot) gets its own pose as its step-start
+  pose; without it that is the origin, which only drawing reads. (The warm start, the teleport write and the add-time
+  pose are tested; the sleep copy is read in `sleeping.ts` `sleepDecide`, not tested.)
+- **Held still:** a record flagged disabled or cold is drawn at its pose (α = 1). Cold covers a body re-enabled
+  since its last step: `setEnabled(true)` does not reset the record, so its step-start pose is from before it was
+  disabled (0.064 m from its pose in the test). The step's warm start clears the flags.
+- **Cost:** no new buffer and no new binding; `BodyMesh` reads two more vec4s per vertex from the body binding it
+  already has, and holds one float uniform. Nothing timed; no frame-rate figure.
+- **Defaults:** without the option the solver, every record written and `BodyMesh`'s nodes are as before. With it
+  the physics is the same bit for bit (`tests-gpu/interpolate.gpu.test.ts`: a pile stepped 90 times).
+- **Saved scenes:** `interpolate` is not written by `describe()` and not held in a scene spec: like `renderer`, it is
+  how a World draws, given to `World.create` or `World.load`. A snapshot (`World.save`) is not changed: it holds the
+  body records byte for byte, step-start poses included, and the carried time. After `restore`, `alpha` is 1 until the
+  next `update` (read, not tested).
+- **Exports:** unchanged. `blendPose` and `blendPoseNode` are internal (`src/lib/interpolate.ts`).
+
+**What this does not promise.**
+- **No frame-rate or smoothness claim.** No cost figure either, and nothing measured on the M1 or GTX 1080 targets.
+- **What is drawn is up to one step behind the physics:** up to 33 ms at 30 Hz (16.7 ms at 60 Hz), on top of the
+  display's own frame.
+- **Queries, picking, contact events and CPU-read poses are the steps' poses, not the drawn ones.** `body.position`
+  and `body.rotation` are the end of the last step read back. A ray cast at what is on screen can miss a fast body by
+  up to one step's motion.
+- **Objects placed on the CPU from `body.position`** (including `SkeletonBinding`) are not interpolated: a prop
+  attached on the CPU to a body drawn by `BodyMesh` trails it.
+- **Fast turns:** a body turning more than about π in one step is drawn turning the short way. Between the two ends
+  the normalized blend is off the even-rate turn by about the cube of the turn: 5e-4 rad at a quarter of a 0.5 rad
+  turn, 4e-3 rad at 1 rad, 0.03 rad at 2 rad (exact at 0, 0.5 and 1).
+- **No extrapolation** past the last step. Teleports, new bodies and re-enabled bodies snap; they are not drawn
+  arriving.
+- **Not interpolated:** `ParticleMesh`, `ClothMesh` and tets, and any user mesh that reads the body buffer itself.
+- **Verification:** the shader is not run in the tests and there is no visual check. The blend's correctness rests
+  on `blendPose`, its CPU twin, being the same as the node: the two are written side by side in
+  `src/lib/interpolate.ts` with numbered steps (1) to (4), and a reader checks one against the other.
+  `tests/interpolate.test.ts` checks `blendPose` (α 0 and 1: the end poses; α 0.5: the midpoint within one ulp and
+  half the short turn within 1e-6 rad). `tests-gpu/interpolate.gpu.test.ts` checks the records, `alpha`, that the
+  mesh's position and normal nodes reach the blend's nodes, and that the physics is unchanged.
 
 ## Decisions made (historical)
 

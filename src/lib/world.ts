@@ -4582,6 +4582,8 @@ export class World {
       // The World's side
       this.steps = w.steps;
       this.owed = w.owed;
+      // Drawing between steps (STE-3757, 2026-12-05): the restored records' own two poses, as saved, until the next update
+      this.drawAlpha = 1;
       this.dropped = w.dropped;
       this.substeps = w.maxSubsteps;
       this.readbackEvery = w.readbackEvery;

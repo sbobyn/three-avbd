@@ -4,6 +4,7 @@
 
 ### Added
 
+- `World.create({ interpolate: true })` and `world.alpha` (opt-in): `BodyMesh` draws each body between its pose at the start of the last step and its pose now, at the share of a step `update` carried over, for a World stepped below the display rate. Up to one step of display latency; queries and CPU-read poses stay the steps' poses; rigid bodies only (STE-3757).
 - `three-avbd/advanced` exports `sail(body)` and `SHAPE_SAIL`: mark a reference box as a sail the solver's wind pushes, and read its body-record tag (STE-3750).
 - `world.addTets(set, tets, { youngs, poisson, rest? })`: Stable Neo-Hookean tetrahedra on a particle set (volumetric soft bodies), with the `TetElements` handle, and `latticeTets(nx, ny, nz, cell)` and `snhParameters(youngs, poisson)` exported. With `collide: true` a body collides with other colliding bodies and with self-colliding cloth, and the new World option `particlePairMarginFraction` caps how far two particles rest into each other (STE-3658).
 - `World.create({ joints: { holdYield: true } })` (opt-in; the reference's `Solver.holdYield`): a plastic fixed joint that has yielded in a step keeps its torque at the yield for the rest of that step, so a joint with a large torque arm no longer gains energy and spins under a sustained overload. Default behaviour and shaders are unchanged (STE-3753).
