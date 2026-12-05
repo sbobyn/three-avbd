@@ -49,6 +49,101 @@ the floor; spawn layer 18 of 20, the 4th box of its layer, size 0.63 × 0.51 × 
 `scripts/rest-depth.ts pile` (it prints `#1804 step 80`); the same in every run, at every sleep row (not with
 `deepContacts`, whose run differs).
 
+## 2026-12-05 — Which geometric term the tet damping block stamps: the rule picked |γ| (as built), by a tie; signed γ retains up to 100× less after a stretch release but its block is strongly indefinite alone (STE-3658, roadmap item 2; no change to the stamp)
+
+Source: a scratch comparison on `main` at `d2ea937` (CPU reference, `TetElement` with the stamp replaced per row by
+an `updatePrimal` override; the force is the same in every row). Plan, bounds and selection rule stated before the
+run and approved by the lead with four changes. Cube as in the 2026-12-05 tet damping entry (0.1 m, 3³ cells, 1 kg, E = 1e5 Pa,
+ν = 0.3), gravity 0, 60 Hz, 120 steps, released at rest from a uniform scaling f about its centre. Since this PR
+`TetElement.damping` is validated: finite and at least 0, a RangeError otherwise (`tests/tet-damping-ref.test.ts` D9);
+before, a negative or NaN β was silently off.
+
+**Rows** (the last term of the corner block, w = βV₀/dt, γ = g_iᵀS′g_i):
+
+| Row | Last term |
+|---|---|
+| A | w\|γ\| I (as built) |
+| B | wγ I, signed (the exact derivative) |
+| C | none |
+| D | max(wγ, −λ_min(rest of the damping block)) I: signed while the damping block stays positive semi-definite |
+
+**The rule** (stated first): a row is disqualified if any particle's whole local system (mass + elastic + damping) is
+not positive definite in any run (M1), if the largest step-to-step energy rise at 400 iterations exceeds 1e-6 of the
+start, or if the final energy at 20 iterations is above the undamped run's; at β = 10 and 2 ms, releases 1.3 and 0.7.
+Among survivors at β = 10 ms, a row beats another at 20 iterations only if it retains less centroid speed *and* less
+spin on both releases; otherwise they tie and 400 iterations decide by the same test; then the incumbent A.
+
+**Selection measures** (β = 10 ms; retained centroid speed m/s | spin rad/s after 2 s):
+
+| Release, iterations | Undamped | A | B | C | D |
+|---|---|---|---|---|---|
+| 1.3, 20 | 3.50e-1 \| 1.19 | 1.51e-1 \| 7.12e-1 | 7.03e-2 \| 9.39e-2 | 1.33e-1 \| 6.45e-1 | 9.09e-2 \| 3.00e-1 |
+| 0.7, 20 | 3.50e-1 \| 6.20e-1 | 0.12969 \| 0.15294 | 0.13223 \| 0.15308 | 1.64e-1 \| 2.70e-1 | 0.13223 \| 0.15308 |
+| 1.3, 400 | 7.29e-5 \| 3.31e-4 | 2.46e-2 \| 3.62e-2 | 2.54e-4 \| 1.65e-3 | 8.87e-3 \| 3.73e-2 | 7.92e-4 \| 7.24e-3 |
+| 0.7, 400 | 7.31e-5 \| 1.71e-4 | 6.522e-4 \| 3.070e-3 | 6.635e-4 \| 3.112e-3 | 6.00e-4 \| 3.39e-3 | 6.635e-4 \| 3.112e-3 |
+
+**Disqualification: none.**
+- M1: every local system positive definite in every run. Worst λ_min / (m/dt²): undamped 40.1; at 10 ms A, C, D 56.1
+  and B 50.0; at 2 ms A, C, D 43.4 and B 39.5.
+- Largest rise at 400 iterations: 6.5e-13 of the start (A, 1.3, 10 ms); every other row and setting below.
+- Final energy at 20 iterations: every row below the undamped run's at both β on both releases.
+
+**Verdict: A, the incumbent, after a tie at both iteration counts.** At 20 iterations B and D each beat C; nothing beats
+A, which retains less centroid speed than B and D on the compressed release (0.12969 against 0.13223 m/s); at 400 the
+same (6.522e-4 against 6.635e-4), and B and D are bit-identical on 0.7. **This is the lead's rule and its consequence:**
+the tie came from the lead's change 1 (smaller on both measures on both releases), which let a 2% difference on the
+compressed release cancel a 2–100× difference on the stretched one. The rule was stated before the run and is not
+reworded; A stays. A fresh comparison of A against D only, on scenes this run did not see, is planned before the GPU
+slice (B is out: its block is strongly indefinite alone; C is out: worst on every compressed release).
+
+**Logged, not part of the selection:**
+- *β = 2 ms* (centroid | spin): 1.3 at 20 iterations A 2.88e-1 | 1.23, B 2.40e-1 | 7.72e-1, C 2.73e-1 | 1.09, D
+  2.61e-1 | 9.70e-1; at 400 A 1.98e-3 | 9.55e-3, B 5.19e-5 | 9.62e-4, C 6.19e-4 | 3.02e-3, D 2.44e-4 | 6.56e-4. On
+  0.7, A, B and D agree within 1% (20 iterations about 2.73e-1 | 3.55e-1; 400 about 1.27e-4 | 1.17e-4); C 2.99e-1 |
+  4.73e-1 and 1.61e-4 | 4.68e-4.
+- *10% releases* (β = 10 ms; B and D agree in every printed figure on both):
+
+  | Release, iterations | Undamped | A | B = D | C |
+  |---|---|---|---|---|
+  | 1.1, 20 | 3.92e-2 \| 1.11e-1 | 1.84e-2 \| 7.37e-2 | 1.07e-2 \| 1.94e-2 | 1.53e-2 \| 5.48e-2 |
+  | 1.1, 400 | 8.65e-6 \| 4.91e-5 | 1.19e-3 \| 3.92e-3 | 2.02e-5 \| 2.74e-4 | 4.90e-4 \| 2.30e-3 |
+  | 0.9, 20 | 3.92e-2 \| 8.91e-2 | 1.32e-2 \| 2.18e-2 | 1.33e-2 \| 2.07e-2 | 1.69e-2 \| 4.19e-2 |
+  | 0.9, 400 | 8.67e-6 \| 4.05e-5 | 5.52e-5 \| 4.06e-4 | 5.53e-5 \| 4.09e-4 | 1.91e-4 \| 1.01e-3 |
+
+  So it matters at a strain a user reaches: after a 10% release at 20 iterations every row keeps 1–4 cm/s of rigid
+  drift (the STE-3758 leak), and C is the worst row on every compressed release.
+- *Energy split.* What remains is rigid: at 20 iterations the deforming part (kinetic about the rigid motion plus
+  elastic) is at most 2e-7 J, the rigid part 1e-2 to 6e-2 J (1.3, 10 ms: A 1.19e-2, B 2.48e-3, C 9.28e-3, D
+  4.23e-3 J, undamped 6.28e-2). At 400 iterations every damped row ends above the undamped run, all of it rigid (1.3,
+  10 ms: A 3.0e-4 J, B 3.5e-8, C 4.1e-5, D 3.7e-7; undamped 2.8e-9): not a disqualifier, since the rule tests 20.
+- *The 2 ms compressed rise.* On 0.7 at β = 2 ms and 20 iterations every row's energy rises at step 3 by 1.43e-4 (A),
+  1.45e-4 (B, D) and 1.98e-4 (C) of the start; the undamped run's largest rise is 2.48e-6, and at 10 ms the rows rise
+  1.7–2.7e-6. The undamped 20-iteration solve itself rises 2.13e-5 on 1.3.
+
+**γ against the elastic block on the release step** (step 1, row A, β = 10 ms, every corner stamp of every iteration;
+the same to two figures at 20 and 400 iterations):
+
+| Release | w\|γ\| / λ_min(elastic corner block), median (max) | w\|γ\| / (m/dt²), median (max) | Corners with γ < 0 |
+|---|---|---|---|
+| 1.3 | 0.89 (1.44) | 1.75 (104) | 98.4–99.9% |
+| 0.7 | 0.56 (0.66) | 1.08 (65) | 0–0.2% |
+| 1.1 | 0.26 (0.43) | 0.50 (30) | 98.5–99.9% |
+| 0.9 | 0.22 (0.34) | 0.43 (26) | 0–0.3% |
+
+This explains the asymmetry. On a stretch release the strain falls over the step, so γ < 0 on nearly every corner, and
+|·| adds 2w|γ| of curvature that is not there, the same order as the elastic block: every local Newton step falls
+short, the solve converges slower, and more rigid motion is left. On a compression release γ is already positive, so
+A ≈ B. D's clamp engages only on the 30% stretch: D is bit-identical to B on 0.7 (checked to 17 figures) and
+agrees with it in every printed figure on 1.1 and 0.9.
+
+**The damping block alone** (D1's 50 random tets × 4 corners, seed 3658; γ < 0 at 108 of 200): worst λ_min / λ_max
+A 0.10, C 0.066, D −4e-16 (0 to round-off, by construction), **B −8.06**. Signed γ makes the block strongly
+indefinite on its own; only the mass and elastic terms kept B's local systems positive definite in the runs, a margin
+that shrinks on finer meshes (mass per particle falls with h³, the damping block with h) and in f32.
+
+**Unchanged across rows** (rerun per row): D4 within 0.001% of backward Euler's prediction; D5 4.01e-15 m; D6 angular
+1.43e-2 in every row. A spinning cube has ΔE ≈ 0, so the stamp plays no part: **D6's miss is not a stamp effect.**
+
 ## 2026-12-05 — A box dropped 1 m at 30 Hz sleeps 8.5 mm past the margin, for good: 1% a step recovery meets a 10 mm sleep allowance; the facts for a default change (STE-3759 item 1, no solver change)
 
 Source: branch `ste-3759-rest-depth` from `main` at `120f7ef` (main `43791e3` merged in), `scripts/rest-depth.ts`
@@ -924,6 +1019,21 @@ limit, even with no yield. It would not split a single iterate's jump (the chain
 same dual update). It would cut the second case's overrun to one dual update's turn. It costs a rotation difference in
 each dual update of a joint with a finite `breakBend`. On the GPU that is the fracture test in `dualJoint`.
 
+**The `breakBend` guard: considered, not built (2026-12-05, the lead's decision on the STE-3757 worker's
+recommendation).** Kept here so it is findable if a scene ever shows the second case.
+1. Today: `breakBend` tests the rest's turn from `restStart`; the rest moves only when the joint yields, and each rest
+   move is followed by the break test in the same dual update.
+2. The gap: one rest move books every turn the pose made since the last yield. Within one iterate (observed: the
+   chain's 0 to 88.9° at step 1 iteration 0, limit 34.4°, which already breaks in that update), or across steps while
+   the row stays below its yield (described, never observed).
+3. The proposal: in each dual update of a joint with a finite `breakBend`, also test the pose's turn from
+   `restStart`, and break when either turn passes the limit.
+4. Effect and cost: the second case's overrun drops to one dual update's turn; the first is unchanged. One rotation
+   difference per dual update for joints with a finite `breakBend` (on the GPU, `dualJoint`'s fracture test).
+   Opt-in, reference first, since it can break joints that do not break today.
+5. Not scheduled: no observed failure needs it. Schedule it only with a scene showing the second case (a pose past
+   `breakBend` while its row stays below its yield), with bounds stated before that scene's first run.
+
 ## 2026-12-05 — CCD cost on a quiet GPU: the turn check (#293) costs 2.0% a step while the box pour falls and 0.8% on the mesh pour; the mover turn (#296) adds 0.3 points falling (within the A/A control), and its settled rows differ because each arm settles its own pile (STE-3746)
 
 Source: the quiet-slot runner (`scripts/quiet-slot.ts`) on `main` at `fa8b99e`, invocation 1 of 3. The JSON is
@@ -1239,6 +1349,11 @@ reference's, and E − E0 at most the reference's own rise plus 0.002 kJ in the 
   own bend for "yields within its bend limit" (0.05-0.065, the default's 0.0573; with the option the reference bends
   0.0432). GPU and reference agree in every case, and the breaking case still breaks (0.0545 > 0.05). This is a
   default-trajectory pin, not a parity failure.
+  (2026-12-05, STE-3757 worker, at the lead's request.) Making `holdYield` the default would have to retake the
+  avbd3d-gpu "yields within its bend limit" pin (`tests-gpu/avbd3d-gpu.gpu.test.ts:1003`, bend 0.05–0.065 rad; the
+  default bends 0.0573): with the option the reference bends 0.0432, below the pin's range, while the GPU and the
+  reference still agree and the breaking case still breaks. The retake would keep the old range in a dated comment
+  beside the new one.
 - (h) the collapse bench is not run: its current scene's fixed joints have no yields. It would need a scene with
   plastic welds (`yieldTorque`) at current settings.
 
