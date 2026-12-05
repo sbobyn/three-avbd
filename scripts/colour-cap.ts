@@ -68,6 +68,10 @@
 // in the first 60); now steps from 31 only. Its figures so far: control matched; seeds 2000 and 2001 without ccd had
 // no readback with clashes and no growth branch at all.
 //
+// Second run (2026-12-05): the compounds scenes done; the box pour stopped it, every World holding 42 of 330 steps
+// (contact storage grew between readbacks that a 30-step batch does not let land). The box pour and the pile now start
+// with per-body storage (pairs 8, manifolds 6, contacts 24), a scene change only; run again for those and the cloth.
+//
 //   node --experimental-transform-types --no-warnings scripts/colour-cap.ts [scenes]
 // `scenes`: a comma list of compounds, compoundsCcd, boxes, pile, cloth (default all).
 
@@ -131,10 +135,12 @@ const axisAngle = (axis: number[], a: number): Quat => {
   const l = Math.hypot(axis[0], axis[1], axis[2]), s = Math.sin(a / 2) / l;
   return [axis[0] * s, axis[1] * s, axis[2] * s, Math.cos(a / 2)];
 };
+/** Box scenes' storage from the start, so the timed batches hold no steps waiting for it to grow. */
+const BOX_STORAGE = { growth: 'adaptive', perBody: { pairs: 8, manifolds: 6, contacts: 24 } } as const;
 /** scripts/ccd-cost.ts' box pour, boxes only: 4,096 boxes into a closed box room. */
 async function boxes(seed: number): Promise<World> {
   const N = 4096, half = 4;
-  const world = await World.create({ device: gpu, maxBodies: N + 8 });
+  const world = await World.create({ device: gpu, maxBodies: N + 8, storage: BOX_STORAGE });
   for (const a of [0, 1, 2]) for (const s of [-1, 1]) {
     const size: Vec3 = [2 * half + 2, 2 * half + 2, 2 * half + 2];
     size[a] = 1;
@@ -155,7 +161,7 @@ async function boxes(seed: number): Promise<World> {
 /** scripts/ccd-cost.ts' pile: 10,000 boxes in 16 layers over a floor, its generator started at `state`. */
 async function pile(seed: number): Promise<World> {
   const [n, layers] = [25, 16];
-  const world = await World.create({ device: gpu, maxBodies: n * n * layers + 1 });
+  const world = await World.create({ device: gpu, maxBodies: n * n * layers + 1, storage: BOX_STORAGE });
   world.addBox({ size: [400, 1, 400], position: [0, 0, 0], fixed: true });
   let state = seed;
   const rnd = (): number => ((state = (state * 1664525 + 1013904223) >>> 0) / 2 ** 32) * 2 - 1;
