@@ -288,11 +288,15 @@ Slice 3 shipped tet contact (#319) and the jelly pour page; `TetMesh` (#322) is 
    1 kg cube's at 46,154·β per second: an 11 ms e-folding at β = 2 ms), and the full Hessian damps a stressed body's
    spin and is indefinite under compression. Built in the CPU reference: strain-rate (Kelvin–Voigt) damping, the
    gradient of Φ = (βV₀/dt)[μ|ΔE|² + λ_L/2 (tr ΔE)²], ΔE = ½(FᵀF − F⁻ᵀF⁻): zero for any rigid motion of a step,
-   Rayleigh (β times the stiffness) about rest, no net force or torque. Its block's geometric term is stamped by
-   magnitude for now; |γ| against signed against none is a decision before the GPU slice (it sets how far the
-   solve leaks momentum: FINDINGS 2026-12-05). For the GPU slice: β in `restStart.z` (`J_TET_DAMPING`, as distance
-   and bending damping), x⁻ from `initialPos`, and **ΔC formed from the displacement gradients H and H⁻, not from
-   FᵀF − F⁻ᵀF⁻**, so f32 does not cancel it near identity. Off in the VBD comparison mode, as distance and bending.
+   Rayleigh (β times the stiffness) about rest, no net force or torque. Its block's geometric term wγ (w = βV₀/dt,
+   γ = g_iᵀS′g_i) is stamped clamped, max(wγ, −λ_min(P)) with P the rest of the damping block (decided 2026-12-05
+   by a rule stated before a fresh comparison, FINDINGS 2026-12-05; until then by magnitude, |γ|, which slows the
+   solve after a stretch release). For the GPU slice: β in `restStart.z` (`J_TET_DAMPING`, as distance and bending
+   damping), x⁻ from `initialPos`, **ΔC formed from the displacement gradients H and H⁻, not from FᵀF − F⁻ᵀF⁻**, so
+   f32 does not cancel it near identity, and the clamp as **a principal-minor test first**: wγ ≥ 0 stamps wγ; else
+   P + wγI's three leading principal minors, all above 0, stamp wγ; only where that fails is λ_min(P) found (the
+   clamp engaged at 0.45–0.82% of stamps on the 25% stretch releases and 0 elsewhere). Off in the VBD comparison
+   mode, as distance and bending.
 3. **Attachments.** `attach` already takes any particle; to prove with bounds (a cube hung by its top layer, a cube
    ball-jointed to a dynamic box, a skinned layer on a bending two-bone group). Known gap: a particle attached to a
    `Body` by a ball joint does not collide with that body (its joint's no-collide entry), but a `'pin'` to a bone's
