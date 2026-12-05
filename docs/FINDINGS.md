@@ -2,6 +2,94 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-05 — `stickByForce` on the GPU: the reference's rule ported as an opt-in; bounds 1–5 hold; bound 6 (tipped tables alone on the pour's terrain) is missed, 0 of 8, so the pour and the cost were not run (STE-3767)
+
+Source: `main` at `3807704` plus the `ste-3767-gpu-stick-by-force` branch. It adds `GpuSolverOptions.stickByForce`
+and `WorldOptions.stickByForce`, both off by default. No fixture, pinned hash, digest or bound was touched, and no
+existing test was edited.
+
+Headless Dawn on the M4 Max (`apple · metal-3`): poses and contact records. **No timings were taken (bound 8 not
+run), and there are no M1 or GTX 1080 figures.** Every figure is a measurement unless it is labelled as a bound.
+
+**The rule.** This is the merged rule of #370, not a changed one. The lead had not ruled on #371 (the Pyramid's
+divergence) when this was built, and #371 proposes no change.
+
+**What was built** (`src/avbd3d/gpu/wgsl-stick-by-force.ts`).
+- Three text rewrites, made only when the option is on. Each names the exact line it extends and throws if that line
+  is not found exactly once. With the option off, every module is the default's text (string equality,
+  `tests/stick-by-force-variant.test.ts`).
+- No binding is added, and no layout changes.
+- The option is refused with a custom solve or contacts module. `World.create` refuses a non-boolean.
+
+| Site | Decision |
+|---|---|
+| The contact dual (`dualManifold`, after its penalty write) | Sets the bit when λ_n < 0 and \|λ_t\| < 0.99 μ\|λ_n\| (`e.F` clamped, `e.bounds`), and clears it otherwise, at the cone too. This is the reference's `heldByForce`. It composes with `frictionPenaltyReset`, whose rewrite is the line before. |
+| `copyContacts` (`reuseContacts`) | **Honours the bit**, as the lead expected. It used to keep anchors whatever the bit said. Now a contact whose bit is clear has its B anchor moved under A's along the tangents, so its tangential C0 is zero, as fresh anchors would give. |
+| `emitStaged`'s compound child-pair reuse | The same edit, for the same reason. |
+| The narrowphase, `emitStaged`'s matched warm start, the CCD variants (`wgsl-ccd.ts`) | No change. They already keep anchors only while the bit is set, under their own extra conditions, and now follow the new bit. |
+| `wgsl-sdf-bridge.ts` | No change. It keeps an SDF contact's anchors only while the bit is set, with its own relocation test, so **SDF contacts are covered** through the dual's bit. Not measured. |
+| `wgsl-friction-reset.ts` | No change. It composes, as above. |
+| `wgsl-release-sliding-anchors.ts` | No change. It composes (other lines) and is redundant where the rule applies, as in the reference. Not measured on the GPU together. |
+| `sensor-preparation.ts` | No change. It clears a sensor's bit, and a sensor's λ is 0, so the dual leaves it clear. |
+| `wgsl-step-start-arms.ts`, `wgsl-solve.ts`'s sphere-feature test, `solver.ts` upload and readback | No change. They mask or carry the bit. |
+
+**Bounds 1–5** (`tests-gpu/stick-by-force.gpu.test.ts`; the bounds and per-cell expectations were committed before
+the first run). All held.
+
+| Bound | Figure | Expectation |
+|---|---|---|
+| 1. Off byte-identical; on, an 8-storage-buffer device | Identical; no validation error | Held |
+| 2. Seeded single steps with the option on in both (the envelope of `release-sliding-anchors.gpu.test.ts` item 9) | All 12 cells agree (20° push, flat push, Stack, Static Friction): λ ≤ 6.9e-4 of max(1, \|λ_n\|), poses ≤ 1.2e-6, no tie. Stick bits equal on every matched contact (logged). | Held |
+| 3. 35° within 1% of Coulomb | −0.22% (default −0.24%) | **Missed twice:** within 0.2% of Coulomb (−0.2155%), and within 0.01% of the default (+0.024%) |
+| 3. Flat stop within 2% of the default | +0.0017% (392.37 mm) | Held |
+| 3. 20° slide-back, `releaseSlidingAnchors` off, ≤ 1 mm | 0.03 mm (default 113.7 mm) | Held |
+| 4. Stack and pile within 0.05 mm of the default at step 300 | 0.0039 and 0.0017 mm | Held |
+| 5. Roll within 0.1% of the default | Sphere +0.0000%, capsule +0.0004% | Held |
+
+**Bound 6: missed as written, 0 of 8** (`scripts/gpu-stick-by-force.ts tables`).
+- The setup repeats #366's `pick` and `alone`. The pick reproduces the same 8 tables and 4 controls. The default run
+  reproduces #366's alone table to 0.01 mm.
+- Per window, in mm (0–600 is the settle; the bound counts the three windows after 600):
+
+| Table | Default: 0–600, 600–1,200, 1,200–1,800, 1,800–2,400 | `stickByForce` |
+|---|---|---|
+| 260 | 214.82, 22.02, 5.96, 5.21 | 204.89, **32.14**, 2.30, 0.20 |
+| 1754 | 303.52, 18.87, 16.22, 15.20 | 254.09, **5.77**, 0.23, 0.11 |
+| 530 | 100.32, 50.79, 12.45, 11.34 | 104.00, **4.11**, 0.31, 0.07 |
+| 1112 | 87.48, 10.07, 9.62, 10.27 | 84.90, **2.14**, 0.27, 0.09 |
+| 998 | 91.85, 30.00, 25.54, 24.00 | 57.07, **2.04**, 0.39, 0.16 |
+| 224 | 94.43, 26.92, 31.73, 22.63 | 89.85, **13.60**, **1.55**, **31.30** |
+| 1166 | 60.69, 59.94, 48.51, 28.66 | 57.25, **66.10**, **54.53**, **36.59** |
+| 1244 | 80.07, 22.40, 7.35, 6.14 | 78.89, **28.69**, **2.15**, **1.65** |
+| control 2 | 15.84, 5.35, 4.89, 4.89 | 6.09, 0.15, 0.00, 0.00 |
+| control 338 | 6.09, 0.02, 0.01, 0.00 | 0.77, 0.01, 0.01, 0.00 |
+| control 506 | 5.87, 0.06, 0.02, 0.00 | 0.97, 0.07, 0.02, 0.00 |
+| control 548 | 6.77, 3.48, 3.37, 3.29 | 1.11, 0.01, 0.05, 0.02 |
+
+- Expectations against the figures:
+  - Missed: 8 of 8 at most 0.5 mm a window after 600. No table met it over 600–1,200.
+  - Missed for 530 (104.00 against 100.32 mm): the settle under the default's.
+  - Held: the controls at most 0.5 mm a window after 600, including 2 and 548, which creep by default.
+- What the figures show. None of this was measured further.
+  - **Five tables hold once they have settled** (260, 1754, 530, 1112, 998): 0.07–0.39 mm a window from step 1,800,
+    against 5–24 mm by default. Their settle takes longer than the 600 steps the bound allows.
+  - **Three do not.**
+    - 1166 moves more than by default in every window.
+    - 224 moves 31.3 mm over 1,800–2,400, more than the default's 22.6 mm.
+    - 1244 still moves 1.65–2.15 mm a window.
+  - #366's trace of 1166, without the option, found it on its top and two legs. Its top's heaviest point switched
+    between two triangles, with fresh keys at those steps, and 0–19% of the picked tables' load was at the cone.
+    Fresh keys and the cone are both places the rule cannot keep anchors. Whether either moves 1166, 224 or 1244
+    here was not measured.
+- **Stopped there**, under the lead's rule for a miss of bounds 1–6. There was no adjustment and no retry.
+  - Bound 7, the 2,000 pour with its window table, kinetic energy, deep counts and **bodies lost**, was not run.
+  - Bound 8, the cost against the A/A, was not run.
+  - Both are in the script, with their expectations, ready to run.
+
+**Not covered.** SDF contacts are covered by construction but not measured. The option together with
+`releaseSlidingAnchors` or `carryRoundSlip` (which has no GPU port) was not measured. Neither were meshes, nor
+compounds other than the tables.
+
 ## 2026-12-05 — Stick by force and carried round slip in the reference: two opt-ins, `stickByForce` (A) and `carryRoundSlip` (D); the capsule holds with D, the 20° slide-back is gone with A; the lead's ruling on #368's bounds 2 and 4 (STE-3767)
 
 Source: `main` at `54a0fce` plus this branch. `src/avbd3d/ref/` gains two options, both off by default. No GPU

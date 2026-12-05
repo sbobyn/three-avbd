@@ -32,6 +32,11 @@
 //      reference's A 0.00 mm; the GPU's releaseSlidingAnchors ≤ 0.21 mm; the default 111-221 mm).
 //   4. Both within 0.01 mm of the default (the reference's A: 0.0000 mm).
 //   5. Both within 0.01% of the default (a sphere's anchors are never kept; the capsule's round pair neither).
+// First run (2026-12-05, M4 Max): bounds 1-5 held. Bound 2: every cell agrees (keys match, λ ≤ 6.9e-4 of max(1, |λ_n|),
+// poses ≤ 1.2e-6) and the stick bits are equal on every matched contact. Bound 3: 35° Coulomb −0.22% (default −0.24%),
+// the flat stop +0.0017% from the default, the 20° slide-back 0.03 mm (default 113.7 mm). Bound 4: stack 0.0039 mm,
+// pile 0.0017 mm. Bound 5: sphere +0.0000%, capsule +0.0004%. Two expectations MISSED, both on 35°: within 0.2% of
+// Coulomb (−0.2155%; the default is −0.2393%) and within 0.01% of the default (+0.0238%).
 
 import assert from 'node:assert/strict';
 import { BODY_FLOATS } from '../src/avbd3d/gpu/layout.ts';

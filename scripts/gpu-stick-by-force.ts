@@ -49,6 +49,16 @@
 //   Expected: 0.99-1.01 in every counted run (four ALU lines in the dual, a branch in copyContacts, the compound reuse
 //   branch; no binding), unless the changed trajectory changes the colouring as ccdTurnCompounds' did (#356); a
 //   different colour cap at the same readbacks is printed when it happens.
+//
+// First run (2026-12-05, M4 Max, `tables` only): bound 6 MISSED as written, 0 of 8. The default reproduces #366's alone
+//   table to 0.01 mm (the pick: the same 8 tables and 4 controls). With the option, per window 0-600, 600-1,200,
+//   1,200-1,800, 1,800-2,400 (mm): 260 204.89, 32.14, 2.30, 0.20; 1754 254.09, 5.77, 0.23, 0.11; 530 104.00, 4.11,
+//   0.31, 0.07; 1112 84.90, 2.14, 0.27, 0.09; 998 57.07, 2.04, 0.39, 0.16; 224 89.85, 13.60, 1.55, 31.30; 1166 57.25,
+//   66.10, 54.53, 36.59; 1244 78.89, 28.69, 2.15, 1.65. Controls: 2 6.09, 0.15, 0.00, 0.00; 338 0.77, 0.01, 0.01, 0.00;
+//   506 0.97, 0.07, 0.02, 0.00; 548 1.11, 0.01, 0.05, 0.02. Expectations: 8 of 8 at most 0.5 mm a window after 600,
+//   missed (none in 600-1,200; 5 of 8 from 1,200); the settle under the default's, missed for 530 (104.00 against
+//   100.32); the controls at most 0.5 mm a window after 600, held. Stopped there under the lead's rule (a miss of 1-6):
+//   `pour` (bound 7, lost bodies) and `cost` (bound 8) not run; no retry.
 
 import { buildCompounds, COUNTS, groundHeight, groundHeights, KINDS, PILE, pileLayout, TERRAIN, worldOptions } from '../examples/compounds-scene.ts';
 import { CONTACT_WORDS, K_LAM, K_RA, K_RB, M_GEO, MANIFOLD_WORDS } from '../src/avbd3d/gpu/layout.ts';
