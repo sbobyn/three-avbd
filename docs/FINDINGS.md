@@ -2,6 +2,135 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-05 — The tet damping stamp is now clamped, max(wγ, −λ_min(P)): D beat |γ| on two fresh scenes by a rule fixed before the run, both near its margins, and tied on the drop (STE-3658, roadmap item 2)
+
+Source: a scratch comparison (CPU reference, the stamp replaced per row by an `updatePrimal` override; the force is
+the same in every row) on `main` at `353bb63`; then the reference changed on branch `ste-3658-tet-damping-clamp` from
+`main` at `795bb7b`. It follows the 2026-12-05 stamp comparison (A against B, C and D), whose rule kept |γ| by a tie; the lead asked for one fresh
+comparison of A (|γ|) against D (clamped) only, on scenes that run did not see, with B (signed, its block strongly
+indefinite alone) and C (none, worst on every compressed release) out.
+
+**The plan, fixed before the run.** The header below was written to a scratch file
+`probe6-header-20261205T023219.txt` at 2026-12-05 02:32:19 (sha256
+`7f64a0425310fbc6a813281765aeaf2ffece2b6e446c6fcc754d4bd166e40f36`), the script after it at 02:33:30 with that
+header byte for byte (same sha256), the first result at 02:47:
+
+```
+// Fresh stamp comparison, A against D (STE-3658, roadmap item 2). Plan approved by the lead 2026-12-05 with D′ logged
+// only; this header was written to a timestamped scratch file before the first run. CPU reference only, scratch only,
+// no stamp change.
+//
+// ROWS (the force is the same in every row; only the last, isotropic term of the corner's damping block differs;
+// w = βV₀/dt, γ = g_iᵀS′g_i, P = w(μ|g|² FFᵀ + λ(Fg)(Fg)ᵀ) the rest of the damping block):
+//   A  : w|γ| I (as built)
+//   D  : max(wγ, −λ_min(P)) I, λ_min exact (closed-form symmetric 3×3)
+//   D′ : max(wγ, −4wμ|g|²J²/‖F‖⁴) I (a lower bound on λ_min(P)); LOGGED ONLY, NEVER SELECTED
+// Undamped (β = 0) runs beside each scene. β = 10 ms and 2 ms. E = 1e5 Pa, ν = 0.3, 1000 kg/m³, cube side 0.1 m.
+//
+// SCENES (none in the previous comparison):
+//   S1  finer cubes, gravity 0, 60 Hz, 120 steps, released at rest from a uniform scaling about the centre:
+//       5³ cells at 1.25 and 0.75 — 20 iterations (selection) and 400 (converged check);
+//       7³ cells at 1.25 and 0.75 — 20 iterations only.
+//   S2  3³ cube released at rest from a simple shear of 0.4 (x += 0.4 (z − centre)), gravity 0, 60 Hz, 120 steps,
+//       20 and 400 iterations. EXPECTATION: the fraction of damping stamps with γ < 0 on step 1 is within 20–80%;
+//       if not, it is reported that the scene did not do what it was chosen for, and it still counts.
+//   S3  3³ cube tilted 30° about a seeded horizontal axis, its lowest particle centre 0.3 m + radius above the
+//       ground (ParticlePlane on every particle, z up, frictionless, hard push-only), jelly-pour settings: 120 Hz,
+//       gravity −9.81, 360 steps (3 s); 10 iterations (selection) and 400. Retained motion = horizontal centroid
+//       speed and spin at the end. NOT DECIDED (excluded from scoring, reported) if, in any run of S3, the cube
+//       leaves the ground in the last 1 s (some step with every particle's gap z − r above 1e-3 m) or is still
+//       bouncing (centroid vertical speed above 1e-2 m/s at any step of the last 0.5 s).
+//
+// DISQUALIFIERS (both β, every scene; A and D; D′ reported the same way):
+//   M1  any particle's whole local system (mass + elastic + damping + contact) with λ_min ≤ 0 at any iteration of any run;
+//   M2a the largest step-to-step energy rise at 400 iterations above 1e-6 of the start (S1, S2). Energy: kinetic +
+//       elastic above rest, + M g (z_c − (r + 0.05)) in S3. In S3 a row is disqualified only if its rise is above
+//       1e-6 of the start AND above the undamped run's own largest rise at 400 iterations;
+//   M2b the final energy above the undamped run's at the scene's selection iteration count (20 in S1, S2; 10 in S3).
+//
+// SELECTION (β = 10 ms; retained centroid speed v and spin ω after the run; values below 1e-6 m/s or rad/s are taken
+// as 1e-6, so equal):
+//   sub-cases: S1 {5³ 1.25, 5³ 0.75, 7³ (its two releases scored as one: a win if it wins one and loses neither)};
+//              S2 {shear}; S3 {drop}.
+//   X beats Y on a sub-case if one of v, ω is at least 1.5× smaller and the other no more than 1.1× larger;
+//   otherwise a tie.
+//   A row wins a scene if it wins at least one of its sub-cases and loses none, at the selection iteration count.
+//   A scene neither row wins there is decided at 400 iterations by the same test (7³ absent); still neither: a tie.
+//   VERDICT: D only if it wins at least one scene, loses none, and survives every disqualifier. A otherwise,
+//   including a split (each row wins a scene, reported with both scenes' figures) and all ties.
+//
+// LOGGED per run: fraction of step-1 stamps with γ < 0; fraction of all stamps where D's (D′'s) clamp engages;
+// median and max of w|γ| / λ_min(elastic corner block) on step 1; worst local λ_min / (m/dt²).
+```
+
+**Selection measures** (β = 10 ms; retained centroid speed m/s | spin rad/s; in S3 the speed is horizontal):
+
+| Sub-case, iterations | Undamped | A | D | D′ (logged) | Outcome |
+|---|---|---|---|---|---|
+| S1 5³ 1.25, 20 | 2.22e-1 \| 6.53e-1 | 7.22e-2 \| 2.47e-1 | 6.52e-2 \| 1.75e-1 | 7.08e-2 \| 2.38e-1 | tie (spin 1.41×) |
+| S1 5³ 0.75, 20 | 2.18e-1 \| 3.78e-1 | 7.33e-2 \| 7.26e-2 | 7.43e-2 \| 7.24e-2 | 7.41e-2 \| 7.21e-2 | tie |
+| S1 7³ 1.25, 20 | 1.75e-1 \| 4.22e-1 | 5.41e-2 \| 1.45e-1 | 5.70e-2 \| 1.34e-1 | 5.80e-2 \| 1.53e-1 | tie |
+| S1 7³ 0.75, 20 | 1.69e-1 \| 2.42e-1 | 5.59e-2 \| 4.15e-2 | 5.65e-2 \| 4.12e-2 | 5.64e-2 \| 4.11e-2 | tie |
+| S1 5³ 1.25, 400 | 1.01e-2 \| 2.93e-2 | 4.51e-2 \| 5.22e-2 | 6.75e-3 \| 5.66e-2 | 2.40e-2 \| 2.11e-2 | D wins (speed 6.7× smaller; spin 1.084× larger, limit 1.1) |
+| S1 5³ 0.75, 400 | 1.02e-2 \| 1.82e-2 | 1.09e-2 \| 1.60e-2 | 1.10e-2 \| 1.61e-2 | 1.10e-2 \| 1.62e-2 | tie |
+| S2 shear, 20 | 1.84e-2 \| 3.54e-2 | 2.36e-3 \| 1.71e-2 | 2.44e-3 \| 1.13e-2 | 2.44e-3 \| 1.13e-2 | D wins (spin 1.513× smaller, limit 1.5; speed 1.034× larger) |
+| S2 shear, 400 (not needed) | 4.35e-6 \| 2.82e-3 | 1.00e-4 \| 4.88e-4 | 2.90e-5 \| 5.97e-4 | 2.90e-5 \| 5.97e-4 | would tie (spin 1.22× larger) |
+| S3 drop, 10 | 2.83e-1 \| 5.13e-1 | 2.07e-1 \| 6.96e-1 | 2.06e-1 \| 6.89e-1 | 2.06e-1 \| 6.89e-1 | tie |
+| S3 drop, 400 | 2.96e-9 \| 2.07e-1 | 1.49e-8 \| 2.48e-1 | 1.06e-8 \| 2.48e-1 | 1.05e-8 \| 2.48e-1 | tie (speeds under the 1e-6 floor) |
+
+**The rule applied.** S1: tie, tie, tie at 20 iterations; at 400, D wins 5³ 1.25 and ties 5³ 0.75: D wins S1. S2: D
+wins at 20 iterations. S3: tie at 10 and at 400. D wins two scenes, loses none and is not disqualified: **D**. A won no
+sub-case anywhere. The 7³ cube's two releases were scored as one by the header's own wording ("a win if it wins one
+and loses neither"), a point the approved plan had left open; both tied, so it decided nothing.
+
+**Disqualifiers: none, for A, D or D′.**
+
+| Scene | Worst local λ_min / (m/dt²), undamped / A / D / D′ | Largest rise at 400 it (of the start) | Final energy at the selection count against undamped |
+|---|---|---|---|
+| S1 5³ | 113 / 146 / 124 / 128 | 9.2e-10 (A, 1.25, 2 ms) at most | below in every row, both β |
+| S1 7³ (20 it only) | 220 / 242 / 242 / 242 | — | below in every row, both β |
+| S2 | 47.5 / 58.0 / 57.0 / 57.0 | 1.1e-15 at most | below in every row, both β |
+| S3 | 11.8 / 16.0 / 16.0 / 16.1 | 0 in every row | below in every row, both β (10 ms: A, D 1.93e-2 J; undamped 3.77e-2) |
+
+The finer mesh raised the margin rather than shrinking it: the elastic block grows against the mass term as 1/h²,
+faster than the damping block's negative part. S3 was valid in every run (never off the ground in the last second;
+vertical centroid speed in the last half second at most 1.8e-5 m/s at 10 iterations, 2e-11 at 400). S2's expectation
+was met: 78.0% of step-1 stamps with γ < 0 (77.9–80.0% over its runs).
+
+**Flagged, not argued away:**
+- Both of D's wins are near the margins: S2 by spin at 1.513× against the 1.5 threshold; S1 at 400 iterations with
+  D's spin 1.084× larger against the 1.1 limit. At 20 iterations on S1, A and D are within 1.5× everywhere (D's
+  largest lead 1.41×, on spin, 5³ 1.25).
+- The drop, the scene nearest the jelly pour, is a tie: there w|γ| is about 6e-4 of the elastic corner block's
+  λ_min (median; max 5.7e-3), so the geometric term barely matters. The stamp shows on stretch and shear releases.
+- D's clamp rarely engages: 0.45–0.82% of stamps on the 1.25 releases, 0.00% everywhere else (shear and drop
+  included); D is the signed γ almost everywhere.
+- D′ (logged, never selected) sits between A and D: clamp engaged 0.84–1.07%; 5³ 1.25 at 400 iterations 2.40e-2 |
+  2.11e-2 against A 4.51e-2 | 5.22e-2 and D 6.75e-3 | 5.66e-2; equal to D on S2.
+
+**Logged rows:**
+- *β = 2 ms* (centroid | spin): mostly ties. 5³ 1.25 at 20 iterations A 1.61e-1 | 5.26e-1, D 1.63e-1 | 5.11e-1; at
+  400 A 2.73e-2 | 1.95e-2, D 1.18e-2 | 3.43e-2 (D's speed 2.3× smaller, its spin 1.76× larger). Shear at 20 A
+  1.17e-2 | 3.02e-2, D 1.17e-2 | 2.71e-2. Drop at 10 A 2.58e-1 | 6.34e-1, D 2.56e-1 | 6.43e-1.
+- *Step-1 γ < 0*: 98.3% on stretch releases, 0.4–0.5% on compression, 78–80% on shear, 51–53% on the drop.
+- *w|γ| / λ_min(elastic corner block) on step 1*, median (max) at 10 ms: 5³ 1.25 0.71–0.72 (1.18–1.26); 5³ 0.75 0.47–0.49
+  (0.61–0.69); 7³ 1.25 0.66–0.70 (1.18–1.26); shear 0.041–0.042 (0.29); drop 6.5e-4 (5.7e-3).
+- *S3's landing at 10 iterations* raises the energy in one step by 1.33e-1 of the start (A, 10 ms), 1.10e-1 (D),
+  3.77e-2 undamped; at 2 ms 1.74e-2 (A), 1.22e-2 (D). Not a disqualifier (that rise is tested at 400 iterations,
+  where it is 0). S3's final energy at 400 iterations is −1.5e-3 J in every row: the potential's zero ignores the
+  cube's sag under gravity.
+
+**The reference now** (`TetElement.dampingBlock`, `tests/tet-damping-ref.test.ts`): the last term of the corner's
+damping block is wγ where wγ ≥ 0, else max(wγ, −λ_min(P)), λ_min by cyclic Jacobi (a closed form through acos loses
+digits when eigenvalues coincide; Jacobi stays within about ε of the largest). D1, bounds stated before their first
+run: the stamp against its formula computed in the test with λ_min by bisection on positive definiteness 1.08e-15
+(bound 1e-12); its smallest eigenvalue at worst −5.86e-16 of its largest (bound −1e-12); of 200 corners γ < 0 at 108,
+the clamp engaged at 54, and the 146 off the clamp boundary equal the exact block bit for bit. D2–D5, D7 and D9 as
+before (D4 under 0.001%; D5 4.01e-15 m). Re-logged with the new stamp, bounds unchanged and not asserted: D6 angular
+1.43e-2 (1e-3), D6 linear 0.282 of MωL (1e-12; undamped 0.238), D8 compressed rise 1.77e-6 (1e-6); D8 stretched
+3.23e-8 (asserted, 1e-6), ending at 4.23e-3 J against 6.28e-2 undamped. β = 0 stamps nothing, so every default is
+unchanged (D7: bit-identical to an element never given the field).
+
 ## 2026-12-05 — Deep arrivals, follow-up: `ccd`'s settling cost on the pour was a pile that fell asleep later, not `ccd`'s work (1.00-1.04× at equal state); no existing first-contact setting brings the boxes past 0.10 m down (STE-3760, no solver change)
 
 Source: `main` at `af4c24b`; scratch runs first, then `scripts/deep-arrivals.ts` parts `switch` and `first-contact`
