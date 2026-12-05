@@ -2,6 +2,120 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-05 — CCD turn check for compounds (`ccdTurnCompounds`, opt-in): the 10,000 pours' deep events with `ccd` fall from 23 and 14 to 2 and 1, and 2208 ends 1 mm above the ground; the cost bound (≤ 2% a step) is missed twice, at 2.6-4.8%; the push ignores dynamic neighbours and drives 2208 0.198 m into #5808 (STE-3746)
+
+Source: branch `ste-3746-compound-turn` from `main` at `c74f42a`: `makeCcdTurnWGSL(hulls, compounds)` in
+`src/avbd3d/gpu/wgsl-ccd.ts`, `CcdTurnStage3D`, `GpuSolverOptions` and `WorldOptions` `ccdTurnCompounds`;
+`tests/ccd-turn-compounds-variant.test.ts`, `tests-gpu/ccd-turn-compounds.gpu.test.ts`, one test added to
+`tests-gpu/compounds-page.gpu.test.ts`; `scripts/spin-probe.ts` (`twin`, `count … turn`, `pour2000`, `f2`),
+`scripts/landing-probe.ts` (`gpu+ccd+turn`), `scripts/ccd-cost.ts` (`turn2k`, `turn10k`). The bounds were fixed with
+the lead before the first run; the expectations are mine, stated before each run in the script and test headers.
+Headless Dawn, M4 Max only. Counts and poses, except bound 8 (timings, below). The cost miss and the lead's ruling
+moved the point loop to per-part normals (below); every figure except the cost was taken again on that code.
+
+- **What it does.** With `ccd` on, the turn check after the solve also takes dynamic compounds: the same gate (the turn
+  over the step at the bounding radius above `minSpeed`·dt) and plane (the pair's normal through its outermost contact
+  point), with every part's points tested against every manifold the compound has with a fixed body. A box part's 8
+  corners, a hull part's vertices, a sphere's centre or a capsule's two end centres less the radius. The push and the
+  velocity change are the turn check's; spin and λ are unchanged.
+- **Off: unchanged (bound 4).** With the option off the turn module's text is byte-identical to `main` (a pinned hash
+  of both hull settings); with it on, taking its insertions out gives that text back. With `ccd` off no turn module is
+  made either way. A box, sphere and hull compound steps on a device limited to 8 storage buffers with no validation
+  error (bound 5: the compound records are in the hull buffer, bound as for hulls, six storage buffers). Boxes and
+  hulls in a scene without compounds step bit for bit as without the option (bound 6). Existing CCD tests pass.
+- **Controls, the path off: exact.** `count` 119/23 (seed 10000, `ccd` off/on) and 123/14 (10002); with
+  `stepStartArms` 75/9 and 71/10; 2208's twin 0.163 m (0.154 m with `stepStartArms`). The `ccd`-off rows with the
+  option are the rows without it, line for line.
+- **Bound 1, 2208's twin: met.** Deepest part point after step 43: −0.001 m (bound ≤ 0.05 m; 0.163 m without). **My
+  expectation was wrong:** 0.01-0.03 m, pushed to the margin along the near end's terrain normal; the corner ends 1 mm
+  above the ground. The energy of 2208 and #5808 over that step (KE + PE) rises by 13.57 J with the path, against a
+  fall of 11.97 J without (−91.55 J with `stepStartArms` as well).
+- **The overlap with #5808.** The first runs logged the least C0 of 2208's contacts with #5808 (−0.097 m). That is
+  read from the step's start poses, which the push does not change, so it is not the overlap after the push. Added
+  after the first runs, at the lead's request: one more step, and the least C0 of its contacts with #5808, computed
+  from the poses step 43 ended with. Without the path −0.081 m; with it **−0.198 m** (−0.192 m with `stepStartArms`
+  too; −0.047 m with `stepStartArms` alone). The push moves 2208 out of the ground and into its dynamic neighbour:
+  the check does not see dynamic bodies.
+- **Bound 2: met.** 10,000-pour deep events (> 0.10 m in the step or the next) with `ccd` on: 2 (seed 10000) and 1
+  (10002) with the path, against 23 and 14 (bound ≤ 11 and ≤ 7; expected ≤ 5 each: right). With `stepStartArms` too:
+  1 and 1 (bound no worse than 9 and 10).
+- **Bound 3: met.** No body lost in any `ccd`-on 10,000 run with the path, nor in the compounds page's 2,000 pour with
+  `ccd` and the path (deepest part point 0.0126 m, 18 overflowing steps all held, all 2,000 restacked).
+- **Bound 7, logged: the L landings at v 8, 1/30, 10 iterations.** Stated before the run: kept energy at most the
+  sticking answer (edge 0.191, corner 0.196), as the box does with the turn check, and less deep than `gpu+ccd`.
+  **Partly wrong.**
+
+  | Landing | bodyFrameInertia | kept, `gpu+ccd` | kept, with the path | depth, `gpu+ccd` | depth, with the path |
+  |---|---|---|---|---|---|
+  | edge, late | off and on | 0.405 | 0.405 | 0.030 | 0.030 |
+  | edge, touching | off and on | 0.511 | 0.213 | 0.026 | 0.010 |
+  | corner, late | off | 0.394 | 0.162 | 0.033 | 0.021 |
+  | corner, late | on | 0.374 | 0.160 | 0.033 | 0.023 |
+  | corner, touching | off | 0.646 | 0.240 | 0.036 | 0.010 |
+  | corner, touching | on | 0.554 | 0.195 | 0.028 | 0.010 |
+
+  Kept energy (the first of three readings) and depth (the first, m). The edge landing from a late start does not
+  pass the gate and is unchanged; the other rows land less deep. Kept energy is at or under the answer in 3 of the 6
+  rows and over it in 3 (edge touching 0.213, corner touching 0.240 with bodyFrameInertia off, and the edge late rows
+  unchanged at 0.405).
+- **Addition 9: the 2,000 seed-2002 pour.** Bodies ever more than 0.10 m deep (steps 20-300): 6 with `ccd` (#126
+  0.143 m, #666 0.140, #504 0.114, #540 0.108, #392 0.105, #704 0.104), 1 with the path (#704 0.104 m). #1550's
+  deepest is 0.019 m either way; I had guessed it would be deeper without the path: wrong. Lost 0 both.
+- **Addition 10: (f2), logged.** The L falling over: deepest point −0.0100 m (`stepStartArms` off) and −0.0101 m (on)
+  with `ccd` and the path, as with `ccd` alone (expected: unchanged).
+- **Addition 11: the residue's entry h0.** For the lead's band revisit: of the deep events left with `ccd` and the
+  path, 1 of 3 entered within 10 mm (entry h0, the gain step's start); with `stepStartArms` too, 0 of 2. By the
+  reading fixed for the band rule (h0 at the deepest step's start) 0 of 3 and 0 of 2.
+- **Addition 12: resting bodies do not fire.** Fires is counted by the gate, recomputed from the bodies read after
+  each step: a push needs the gate, so pushes are at most this count (pushes themselves are not counted). An L
+  dropped onto an edge passes the gate on 0 of 300 steps (250 of them at rest). The page's 2,000 pour: at most 373
+  bodies pass (step 53), the last at step 83, none in the last 60 of 600 steps; no resting body passes.
+- **Bound 8, the cost: missed, twice.** Bound: with the path / without ≤ 1.02 a step on the falling compound pour,
+  quiet GPU only. `scripts/ccd-cost.ts turn2k` (and `turn10k`): three Worlds with `ccd` (without the path, with it,
+  without again as the A/A control), from step 30, 5 rounds of 30 steps, `minSpeed` 4.8 (what `ccd: true` gives at
+  1/60). GPU jobs 0 and no benches running, but load averages of 3-15: not a confirmed quiet slot.
+  - First measurement, 2026-12-05, as recorded: a miss.
+
+    | Run (2,000) | 1 | 2 | 3 | 4 |
+    |---|---|---|---|---|
+    | with / without | 1.042 | 1.026 | 1.030 | 1.044 |
+    | A/A | 1.002 | 1.007 | 0.994 | 0.999 |
+
+    The 10,000 run cannot resolve 2%: its A/A is 0.963 (with / without 0.960).
+  - The lead's ruling the same day: one rewrite, the bound unchanged. Each point cost three quaternion rotations (its
+    part's turn, then the body's start and end rotations). Now the normal is turned into the body's frame once per
+    manifold for each pose and into each part's once per part, and a point is two dot products (a three-box L: 72
+    rotations a manifold before, 8 and 48 dot products after). Expected before its runs: 1.005-1.015, if that
+    arithmetic was most of the cost. **Wrong; missed again.** All four runs count (every A/A within 1%):
+
+    | Run (2,000), after the rewrite | 1 | 2 | 3 | 4 |
+    |---|---|---|---|---|
+    | with / without | 1.048 | 1.039 | 1.026 | 1.038 |
+    | A/A | 1.005 | 0.997 | 1.006 | 1.004 |
+
+  - The remaining cost is 0.10-0.19 ms a step on about 3.95 ms (2.6-4.8%). The point arithmetic was not it; where it
+    goes (the record reads for every compound, the manifold walk of the gated ones, divergence) is not measured. The
+    rewrite is kept: every bound and control was taken again on it. What moved: in the `ccd`-on 10,000 rows with the
+    path, the bodies gaining > 10 rad/s in a step (3211 → 3207, 3103 → 3102) and the last step of those ranges;
+    deep counts, losses, depths and h0 bins are the same. The twin, the landings, (f2), the 2,000 pours and the
+    gate counts are the same to the printed digit.
+- **Dynamic against dynamic (no design; recorded as written, no work).** This is how #5808 entered 2208, 0.097 m deep
+  in one step with no contact. It would take:
+  - pairing two movers in the broadphase within their relative sweep (both pads, or the relative velocity × dt);
+  - growing one shape by that sweep in the narrowphase and moving both points back to their own surfaces along the
+    normal;
+  - the c0x/(1−α) rule, and staging with no anchors, as for movers against fixed bodies.
+
+  The open questions are cost and coupling. A falling pour has far more mover pairs than mover-against-fixed pairs, so
+  expect many more pairs and colouring edges, plus the sleep wakes from part 1's risks. A turn check for two dynamic
+  bodies would push each body by its share, computed from the other's pose before the check so no thread writes the
+  other body.
+- **A test lifetime bug found on the way.** A Dawn instance from `create([])` that is collected while its device still
+  works crashes the process (exit 139). The new 8-buffer test keeps its instance; three existing tests that dropped
+  theirs are fixed separately (PR #356).
+- **Not decided here.** Whether a missed cost bound blocks the merge is the lead's call; whether the option becomes the
+  default under `ccd` is Steven's.
+
 ## 2026-12-05 — Where the deep events start: by the reading fixed before the run 12 of the 37 deep events left with `ccd` on start within 10 mm; by a reading added after it, at the step they entered, 19 of 37; the two disagree, so the rule as fixed does not settle the band; a design note on speculative points (STE-3760, measurement only, no solver change)
 
 Source: `main` at `d2a49ec`, `scripts/spin-probe.ts` parts `count` and `f2` (branch `ste-3760-h0-readout`). The

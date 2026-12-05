@@ -16,7 +16,16 @@
 //   turn2k, turn10k  (STE-3746, WorldOptions.ccdTurnCompounds) the compounds pour of 2,000 or 10,000, three Worlds all
 //                 with `ccd`: without the compound turn check, with it, and without it again (the A/A control), timed
 //                 while falling (from step 30, one round). Bound fixed with the lead before any run (2026-12-05): with /
-//                 without ≤ 1.02 a step, measured on a quiet GPU only.
+//                 without ≤ 1.02 a step, measured on a quiet GPU only. First measured 2026-12-05 (4 runs at 2,000:
+//                 1.042, 1.026, 1.030, 1.044, A/A within 1%; not a confirmed quiet slot): a miss. The lead's ruling the
+//                 same day: one rewrite, then 4 runs at 2,000 with this protocol (5 rounds, minSpeed 4.8); a run whose
+//                 A/A is off by more than 1% does not count. Expected before the rewrite's runs: each point cost 3
+//                 quaternion rotations (its part's turn, then the body's start and end rotations); now the normal is
+//                 turned into the body's frame twice per manifold and into each part's twice per part, and a point
+//                 costs 2 dot products (a three-box L: 72 rotations a manifold before, 8 and 48 dots after). If that
+//                 arithmetic is most of the 0.10-0.17 ms, the ratio becomes 1.005-1.015; if it stays ≥ 1.02, the rest
+//                 is reads or divergence. Measured after the rewrite (2026-12-05, 4 runs, every A/A within 1%): 1.048,
+//                 1.039, 1.026, 1.038. Missed again; the expectation was wrong (the arithmetic was not the cost).
 //   platform10k   scripts/kinematic-mesh-scale.ts' moving platform: 10,000 boxes in columns of four on a 42 m mesh
 //                 platform moved by moveTo along x(t) = 2 (1 - cos 2πt/8), timed moving after 120 steps of settling
 //                 (STE-3734: fixed bodies' velocities enter every pad against them)

@@ -105,7 +105,9 @@
 //   and 71/10, twin 10000 10002 on 2208 43 the default's 0.163 m (and stepStartArms' 0.154 m), exactly, or stop.
 //   twin     also restores into a World with ccdTurnCompounds, and one with it and stepStartArms; and prints the
 //            target's deepest overlap with a dynamic body after the step (the least C0 of its contacts with
-//            compounds; for 2208, #5808), logged.
+//            compounds; for 2208, #5808), logged. That C0 is from the step's start poses, which the push does not
+//            change. (Added 2026-12-05, after the first runs, lead's request: one more step, and the least C0 of its
+//            contacts with the same body, computed from the poses the step ended with: the overlap after the push.)
 //            Bound 1: with the path, 2208's deepest part point after step 43 ≤ 0.05 m (0.163 without). Expected
 //            0.01-0.03 m (pushed to the margin along the near end's terrain normal, not the ground under the corner).
 //   count    `turn` (and `arms,turn`): the path on.
@@ -432,6 +434,15 @@ if (part === 'twin') {
     let overlap = Infinity, with_ = -1;
     for (const c of await contactsOf(w.world, target, after)) if (c.other !== w.terrain.index) for (const c0 of c.c0) if (c0 < overlap) { overlap = c0; with_ = c.other; }
     console.log(`  deepest overlap with a dynamic body: ${with_ < 0 ? 'none' : `C0 ${f(overlap, 3)} with #${with_}`}`);
+    if (with_ >= 0) {
+      // One more step: its contacts are made from the poses step `at` ended with (after any push)
+      w.world.step();
+      const next = await w.world.solver.readBodies();
+      await w.world.read();
+      let later = Infinity;
+      for (const c of await contactsOf(w.world, target, next)) if (c.other === with_) for (const c0 of c.c0) later = Math.min(later, c0);
+      console.log(`  overlap with #${with_} after step ${at} (least C0 of step ${at + 1}'s contacts with it, from step ${at}'s end poses): ${later === Infinity ? 'no contact' : f(later, 3)}`);
+    }
     console.log(`  deepest point: part ${end[i].part} (${body.compound!.shape.children[end[i].part].shape}), body frame ${v3(end[i].local, 3)}, |r| ${f(r, 3)} m; height at the step start h0 ${f(h0, 3)} m, ${f(depth, 3)} m deep after: it fell ${f(h0 + depth, 3)} m in the step (ω r dt ${f(len(st.w) * r * w.world.solver.params.dt, 3)} m, indicative); terrain contacts on that part: ${nearest === Infinity ? 'none' : `nearest ${f(nearest, 3)} m`}${near.length ? `; near: ${near.join('; ')}` : ''} → ${kind}`);
   };
   await stepAt(main, 'original (saved after step ' + (at - 1) + ')');

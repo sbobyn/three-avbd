@@ -811,10 +811,13 @@ fn ccdCompound(i: u32) -> u32 {
  */
 fn ccdCompoundDepth(h: u32, b: Body, pos: vec3f, n: vec3f, plane: f32, margin: f32) -> f32 {
   var depth = 0.0;
+  // The normal in the body's frame at the step's start and end, then in each part's: a point's height is a dot product
+  let bodyBefore = qrotate(qconj(b.initialRot), n);
+  let bodyAfter = qrotate(qconj(b.rot), n);
   for (var k = 0u; k < hulls[h].y; k++) {
     let at = h + 1u + 3u * k;
     let place = bitcast<vec4f>(hulls[at]);
-    let turn = bitcast<vec4f>(hulls[at + 1u]);
+    let turn = qconj(bitcast<vec4f>(hulls[at + 1u]));
     let e = bitcast<vec4f>(hulls[at + 2u]).xyz * 0.5;
     // A box's 8 corners; a hull's vertices; a sphere's or capsule's two end centres (e.y = its h + r, e.x = r)
     let round = place.w == SHAPE_SPHERE || place.w == SHAPE_CAPSULE;
@@ -823,13 +826,15 @@ fn ccdCompoundDepth(h: u32, b: Body, pos: vec3f, n: vec3f, plane: f32, margin: f
     if (isHull) { record = hulls[u32(place.w - SHAPE_HULL + 0.5)]; }
     let r = select(0.0, e.x, round);
     let points = select(select(8u, record.y, isHull), 2u, round);
+    let partBefore = qrotate(turn, bodyBefore);
+    let partAfter = qrotate(turn, bodyAfter);
+    let base = vec2f(dot(n, b.initialPos.xyz) + dot(bodyBefore, place.xyz), dot(n, pos) + dot(bodyAfter, place.xyz)) - r - plane;
     for (var v = 0u; v < points; v++) {
       var p = vec3f(select(-e.x, e.x, (v & 1u) != 0u), select(-e.y, e.y, (v & 2u) != 0u), select(-e.z, e.z, (v & 4u) != 0u));
       if (round) { p = vec3f(0.0, select(-1.0, 1.0, v == 1u) * (e.y - e.x), 0.0); }
       if (isHull) { p = bitcast<vec4f>(hulls[record.x + v]).xyz; }
-      let local = place.xyz + qrotate(turn, p);
-      let before = dot(n, b.initialPos.xyz + qrotate(b.initialRot, local)) - r - plane;
-      let after = dot(n, pos + qrotate(b.rot, local)) - r - plane;
+      let before = base.x + dot(partBefore, p);
+      let after = base.y + dot(partAfter, p);
       if (before >= -margin && after < -2.0 * margin) { depth = max(depth, -after - margin); }
     }
   }
