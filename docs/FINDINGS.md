@@ -2,6 +2,119 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — The elbow that jumps past its limit is a flipped hinge: its off-axis rows gave at the landing and now hold it with its axis reversed, where the limit's angle is ill-conditioned; holding the limit row does not help, and a stiffer off-axis floor stopped every flip (STE-3745, cause; no fix in code)
+
+Source: `main` at `ca95d6c`, branch `ste-3745-limit-hold`. M4 Max, Dawn (`apple · metal-3`) only. Measured with
+`scripts/hinge-limit-contact.ts`. Nothing in the library, no default, no shader and no pin changed. The limit hold,
+the off-axis floor and the hold band below were scratch edits, all reverted; none is in the PR.
+
+Question (lead): build the closed-loop small scene; then, as an opt-in, keep a hinge limit row stamped for the rest
+of the step once it engages; bounds first; trace why the 0.1 rad hold band made the stairs worse.
+
+**Bounds** (stated before measuring, none restated):
+- The reproduction: the elbow within 5° past its limit and the forearm under 10 rad/s, default World and `exactSpin`.
+- Stairs, 8 perturbed gravity runs × 2 modes: both guards (anchor separation < 0.1 m, no hinge 30° past).
+- The stairs and capsule-ragdoll settle bounds no worse than today's default over the same runs.
+- No existing test changes.
+
+**The limit hold, built and measured: it fails.** The opt-in kept the limit row's stiffness for the rest of the step
+once its λ was not 0, with the flag in the sign of the limit's penalty and the reference given the same opt-in.
+- On the saved state, ragdoll 124's elbow still goes 30.23° past with the forearm at 44.7 rad/s in a default World,
+  and 81.66° and 204.0 rad/s with `exactSpin`.
+- At step 1503 the iterations still diverge (default: −143.17° at n 1, −180.23° at n 7, −28.02° at n 8).
+- On the stairs with `exactSpin`, runs 1 and 2 both break a guard (116.06° past in run 1).
+- So it is not delivered, and the earlier entry's cause was wrong (correction beneath it).
+
+**The cause: a flipped hinge.**
+- **The elbow is flipped.** Ragdoll 124's left elbow has a swing of 173.75-179.37° through the blow-up step. Swing is
+  how far the forearm's hinge axis is turned off the upper arm's; 180° means the two axes point opposite ways.
+- **Flipped is a state the joint holds.** The two off-axis rows measure nA·u and nA·v (u, v across B's axis), and both
+  are 0 when the axes are opposite as well as when they are aligned. So a flipped hinge stays flipped.
+- **Its angle is then ill-conditioned.** The hinge angle is the twist, 2·atan2(d·axis, d.w). Both terms scale with
+  cos(swing/2), so a small wobble of the swing axis moves the angle by about 1/cos(swing/2) as much: 57× at 178°.
+  At step 1503 the reported angle moves 7° in one iteration while both arm bodies turn under 0.2 rad/s.
+- **The limit then acts on a meaningless angle.**
+  - Without the limit row (its lower bound removed in the restored state, a scratch write), the same state is calm:
+    the elbow folds 0.11° a step and ends 6.77° past the old bound after 120 steps, with the forearm at 0.1 rad/s.
+  - With the limit, it launches the forearm whatever its penalty, floor, iterations or hold.
+  - So the limit triggers the blow-up, and the contacts alone do not.
+- **When it flipped: at the landing, about 24 s before the blow-up.** `exactSpin` stairs run read every step:
+
+| Step | Swing | Elbow angle | Limit λ, penalty | Off-axis penalties | Forearm, upper arm \|ω\| |
+|---|---|---|---|---|---|
+| 30 | 0.0° | −8.9° | 0, 245 | 4.0e2, 4.0e2 | 0.3, 1.1 |
+| 38 | 34.9° | +6.6° (past the 0 bound) | 332, 358 | 4.5e2, 4.3e2 | 29.2, 12.8 |
+| 39 | 127.1° | −102.3° | 0, 495 | 6.0e2, 5.0e2 | 87.7, 81.9 |
+| 80 | 140.9° | −115.0° | 0, 555 | 7.0e2, 5.6e2 | 4.6, 3.5 |
+
+  - At the landing the elbow hyperextends against its upper bound (0) with the limit carrying 332.
+  - The off-axis rows, at their default floor (the larger end moment over (dt L)², about 4e2), give: the swing goes
+    from 35° to 127° in one step.
+  - Past 90° the rows pull towards the flipped state; the swing creeps to 178° by step 1495.
+  - With `exactSpin` and `limitFloor` 0.25 the landing differs, and the swing peaks at 2.6°. In a default World this
+    elbow never reaches its limit (entry "Exact spin in contact scenes").
+- **How common.** Hinges seen flipped (swing past 90°, every 30th step) over gravity runs 1 and 2:
+  - `exactSpin`: ragdoll 124's elbow, by step 60, in both runs.
+  - Default, `limitFloor` 0.25, and the default with the hold: none.
+  - With the 0.1 rad hold band: ragdoll 82's right elbow and joint 543 (run 1).
+
+**Small scenes: none reproduces it.**
+- The closed loops, built from ragdoll 124's own parts at their saved poses: the whole ragdoll; or it with the pelvis
+  fixed; or the pelvis and thigh fixed with the torso, upper arm and forearm free, with or without the head and shin.
+  All blow up within 2-10 steps under `exactSpin`, with diverging iteration sweeps, even with `limitFloor` 0.25. They
+  inherit the flipped elbow and start without warm start, so they are not a clean test.
+- A flipped elbow alone: a fixed upper arm and its forearm turned 175°, 178° or 180° about its length, folded 120° or
+  135°, with or without a 1 rad/s spin (`flipped`). It is calm in every variant: at most 0.54° past and 4.0 rad/s, the
+  same as the unflipped control. The swing settles at 180°, which confirms the flipped state holds.
+- So the blow-up needs the flip, the limit and the ragdoll's free loop (ball shoulder, torso, the two pinching
+  contacts). The fixture-free test the lead allowed would rerun the stairs to step 1495 with `exactSpin`. It is not
+  added: with no fix to pin, it would only pin the defect, at the cost of 1,495 steps of the 200-ragdoll scene.
+
+**Why the 0.1 rad hold band made the stairs worse.**
+- The ragdolls start straight, and angle 0 is the elbow's upper bound and the knee's lower bound. So the band stamped
+  the limit's stiffness on every elbow and knee from the first step.
+- In run 1, ragdoll 82's right elbow (joint 825) then lands on its upper bound: 12.8° past, limit λ 371.
+- Its off-axis rows (4.8e2, 4.5e2) give: the swing goes from 36.9° to 168.9° in one step. The joint thrashes for the
+  next 15 steps: limit λ up to 8,870, both arm parts above 100 rad/s, swing between 53° and 137°.
+- It ends 153.38° past, with separation 399.3 mm.
+- Without the band the same elbow lands at −33° with at most 15.1° of swing.
+- So it is the same failure, a hinge flipped at a landing, which the band reached on another ragdoll.
+
+**A stiffer off-axis floor stopped every flip** (scratch: warmStartHinge's off-axis floor ×4 and ×10, all hinges, not
+opt-in; stairs, 8 gravity runs):
+
+| Off-axis floor | Mode | Runs breaking a guard | Worst past a limit | Hinges flipped | Settle missed |
+|---|---|---|---|---|---|
+| Today's | Default | 4 of 8 | 66.31° | 0 in runs 1-2 | 5 of 8 |
+| Today's | `exactSpin` | 7 of 8 | 225.83° | 1 in runs 1-2 | 3 of 8 |
+| ×4 (about 1.6e3) | Default | 0 of 8 | 16.72° | 0 | 5 of 8 (moving 2.09-3.05%, fastest 12.58) |
+| ×4 | `exactSpin` | 0 of 8 | 16.80° | 0 | 4 of 8 (moving 2.45-3.23%) |
+| ×10 (about 4e3) | Default | 0 of 8 | 13.38° | 0 | 8 of 8 (moving 2.05-3.95%) |
+| ×10 | `exactSpin` | 0 of 8 | 18.14° | 0 | 7 of 8 (moving 2.05-4.50%) |
+
+- ×4 keeps both guards in all 16 runs. Settle is missed in 5 of 8 runs (the default's count) and 4 of 8.
+- ×10 also keeps the guards, but settle gets worse.
+- The capsule ragdolls and the reference comparisons were not run, so ×4's cost is not known.
+
+**Verdict.** STE-3745 is a hinge that flips at a landing:
+- the off-axis rows give under a limit loaded by the impact;
+- the rows' error also has its zero at the flipped state, so the joint stays flipped;
+- the angle the limit uses is ill-conditioned there.
+
+It is not the limit row's activation, its penalty start or the contact rows: those only decide where the flipped
+elbow blows up. The limit hold is not delivered. `limitFloor` 0.25 keeps the guards because it changes the landings;
+no flips were seen with it.
+
+**Proposals** (none built; each opt-in, defaults and the oracle unchanged):
+1. **Off-axis rows that only vanish when aligned.** Past 90° of swing, drive the axes back together, not apart: for
+   example, rows on the swing part of the relative rotation. This is the root fix; a flipped hinge could not hold.
+2. **An off-axis floor**, as `limitFloor` is for the limit: ×4 the current floor, or a mass floor s·m/dt². It stopped
+   every flip in 16 runs. Measure the capsule ragdolls, the box ragdolls and the reference comparisons first.
+3. **A guard on the limit**: no limit row while the swing is past 90°, where its angle means nothing. It stops the
+   launch but leaves the elbow flipped.
+
+The ticket's title ("hinge limit jumps past its angle under contact pressure") describes the symptom.
+
 ## 2026-12-04 — A hinge limit under contact pressure: the limit row swings within the step when its own ragdoll's contacts pinch the forearm; `limitFloor` 0.25 holds the stairs' guards in 16 of 16 runs but not the pinch, and a hold band holds the pinch but breaks the stairs (STE-3745, cause only, no fix)
 
 Source: `main` at `96e3217`; the restored-state runs (`iters`, `swap`) repeated on `1300009` with the same numbers.
@@ -119,6 +232,11 @@ bound (C = L(θ − bound), so band 0.1 is 5.7°), keeping its stiffness through
 contact rows pinch the same body, inside a loop through the ragdoll's own joints. It is not the penalty start. No
 existing opt-in fixes it. `limitFloor` 0.25 keeps this test's guards (16 of 16 runs), at the settle cost above. No fix
 is proposed in code.
+
+Correction (2026-12-04, STE-3745): the cause above is wrong. The elbow is a flipped hinge, with swing 174-179°. Its
+off-axis rows gave at the landing (step 39) and now hold its axis reversed, where the limit's angle is
+ill-conditioned. Keeping the limit stamped (proposal 1) was built and fails (entry "The elbow that jumps past its
+limit is a flipped hinge", above).
 
 **Proposals** (none built or measured):
 1. **Keep the limit stamped for the rest of the step once it engages** (per-step hysteresis) instead of a distance
