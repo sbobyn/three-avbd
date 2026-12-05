@@ -349,6 +349,14 @@ export interface WorldOptions {
    */
   stepStartArms?: boolean;
   /**
+   * Opt-in, default false (STE-3746; absent or false: the World compiles exactly what it did). With `ccd` on, the turn
+   * check after the solve (which pushes a box's or hull's corners that a turn within the step took through a fixed
+   * body back out) also takes dynamic compounds: every part's points against every pair the compound has with a fixed
+   * body. No effect while `ccd` is off. Not part of what a snapshot checks: a snapshot restores into a World with either
+   * setting and continues with that World's. Measured on an M4 Max only; docs/API.md "CCD turn check for compounds".
+   */
+  ccdTurnCompounds?: boolean;
+  /**
    * Opt-in, absent by default (STE-3723; absent: the World compiles exactly what it did). A contact between a
    * particle and a rigid body rests at most this fraction of the particle's radius deep, instead of the World's
    * contact margin (0.01 m, half a 1 cm cloth particle): a rigid body on cloth then sits on the particles instead
@@ -1881,6 +1889,7 @@ export class World {
       ...(options.gridLevels !== undefined ? { gridLevels: options.gridLevels } : {}),
       ...(options.deepContacts !== undefined ? { deepContacts: options.deepContacts } : {}),
       ...(options.stepStartArms ? { stepStartArms: true } : {}),
+      ...(options.ccdTurnCompounds ? { ccdTurnCompounds: true } : {}),
       ...(options.particleMarginFraction !== undefined ? { particleMarginFraction: options.particleMarginFraction } : {}),
       ...(options.particlePairMarginFraction !== undefined ? { particlePairMarginFraction: options.particlePairMarginFraction } : {}),
       ...(options.particleCcd ? { particleCcd: options.particleCcd } : {}),
@@ -2027,6 +2036,7 @@ export class World {
     checkStability(options.stability, 'World.create');
     checkDeepContacts(options.deepContacts, 'World.create');
     if (options.stepStartArms !== undefined && typeof options.stepStartArms !== 'boolean') throw new TypeError(`World.create: stepStartArms must be true or false, not ${String(options.stepStartArms)}`);
+    if (options.ccdTurnCompounds !== undefined && typeof options.ccdTurnCompounds !== 'boolean') throw new TypeError(`World.create: ccdTurnCompounds must be true or false, not ${String(options.ccdTurnCompounds)}`);
     if (checkParticleMarginFraction(options.particleMarginFraction, 'World.create') !== undefined && !(options.maxParticles! > 0)) throw new Error('World.create: particleMarginFraction needs maxParticles');
     if (checkParticlePairMarginFraction(options.particlePairMarginFraction, 'World.create') !== undefined && !(options.maxParticles! > 0)) throw new Error('World.create: particlePairMarginFraction needs maxParticles');
     if (options.particleCcd !== undefined && typeof options.particleCcd !== 'boolean' && options.particleCcd !== 'particles') throw new TypeError(`World.create: particleCcd must be true, false or 'particles', not ${String(options.particleCcd)}`);

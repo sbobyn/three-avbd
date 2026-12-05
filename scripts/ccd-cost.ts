@@ -13,6 +13,78 @@
 //                 as movers).
 //                 Storage starts at storage.perBody COMPOUND_STORAGE, past the pour's demand: grown on demand, the
 //                 falling window's untimed waits come too late and 18 of its 90 timed steps were held (STE-3746)
+//   turn2k, turn10k  (STE-3746, WorldOptions.ccdTurnCompounds) the compounds pour of 2,000 or 10,000, three Worlds all
+//                 with `ccd`: without the compound turn check, with it, and without it again (the A/A control), timed
+//                 while falling (from step 30, one round). Bound fixed with the lead before any run (2026-12-05): with /
+//                 without ≤ 1.02 a step, measured on a quiet GPU only. First measured 2026-12-05 (4 runs at 2,000:
+//                 1.042, 1.026, 1.030, 1.044, A/A within 1%; not a confirmed quiet slot): a miss. The lead's ruling the
+//                 same day: one rewrite, then 4 runs at 2,000 with this protocol (5 rounds, minSpeed 4.8); a run whose
+//                 A/A is off by more than 1% does not count. Expected before the rewrite's runs: each point cost 3
+//                 quaternion rotations (its part's turn, then the body's start and end rotations); now the normal is
+//                 turned into the body's frame twice per manifold and into each part's twice per part, and a point
+//                 costs 2 dot products (a three-box L: 72 rotations a manifold before, 8 and 48 dots after). If that
+//                 arithmetic is most of the 0.10-0.17 ms, the ratio becomes 1.005-1.015; if it stays ≥ 1.02, the rest
+//                 is reads or divergence. Measured after the rewrite (2026-12-05, 4 runs, every A/A within 1%): 1.048,
+//                 1.039, 1.026, 1.038. Missed again; the expectation was wrong (the arithmetic was not the cost).
+//   where2k       (STE-3746, measurement only, the lead's request 2026-12-05) where the compound turn check's cost goes.
+//                 Six Worlds of the 2,000 compounds pour, all with `ccd`: without the path; with it; three script-only
+//                 variants of its turn module (patched as the device compiles it, never in src/); and the A/A control.
+//                   gateoff   a compound returns right after its record and its gate are read (never passes it): the
+//                             path's fixed cost per compound thread, and no push;
+//                   nopush    the gate and the whole walk as shipped, the depth computed and compared with a runtime
+//                             value it never equals, so nothing is pushed;
+//                   walkonly  the gate and the manifold walk (plane search included), without the part points.
+//                 The three variants push nothing, so they keep the trajectory of the World without the path. Timed as
+//                 turn2k (from step 30, 5 rounds of 30 steps, minSpeed 4.8; the A/A: a run whose A/A is off by more
+//                 than 1% does not count), then a late window (the next 5 rounds, steps 181-330: the page's pour last
+//                 passes the gate at step 83). Then the GPU's own times per phase (timestamp-query, profileNextStep),
+//                 fresh Worlds, every step from 31 to 180 profiled one World at a time: collision and solve (the turn
+//                 check is in the solve phase).
+//                 Candidates and what each predicts, stated before the first run (2026-12-05):
+//                   C1 a fixed cost per compound thread (its record header read and its gate, where it returned at the
+//                      shape test before): gateoff costs as the path; the late window as the early one.
+//                   C2 the gated compounds' walk (a serial, latency-bound loop: adjacency, manifold, contacts for the
+//                      plane, part records; the slowest thread sets the pass): gateoff ≈ 1.00, nopush ≈ the path,
+//                      walkonly between; the late window ≈ 1.00; per phase, solve up by 0.10-0.19 ms, collision same.
+//                   C3 the changed trajectory (+0.1-0.2% contacts): the three variants ≈ 1.00 and only the path above;
+//                      per phase, collision up too.
+//                   C4 more reads in the staged emit path for compound contacts: none expected, the option changes
+//                      only the turn module and its bind group (the other modules' text is pinned unchanged); per
+//                      phase, collision the same.
+//                   C5 a branch that defeats an optimisation in the surrounding loop: cost with the gate never true
+//                      (gateoff), as C1.
+//                 Expected: C2 (gateoff ≤ 1.01, nopush 1.03-1.05, late window ≤ 1.01).
+//                 Added after the first run (2026-12-05: the three variants ≈ 1.00, only the path that pushes costs,
+//                 and its GPU passes rise less than its wall time): per World after each window, its colour cap and
+//                 rounds and its storage (pairs, manifolds, contacts, staging), and the host time inside step()
+//                 calls (encode and submit) per step of the window; the colour cap with its value at each step change.
+//                 Measured (2026-12-05, 4 runs, M4 Max, GPU jobs 0, load averages 4.8-9.1 over 1 min, 13-19 over 5;
+//                 every A/A within 1%, all count): early window, the path 1.049, 1.042, 1.041, 1.043; gateoff 0.992-
+//                 1.002, nopush 1.001-1.003, walkonly 0.994-1.006. Late window, the path 1.014-1.024, the variants
+//                 0.995-1.010. C2 was wrong and C3 holds: the turn check's own work costs within the A/A, and only the
+//                 World that is pushed pays. Its colouring adapts differently: at the readback at step 121 its colour
+//                 cap grows from 5 to 9 (6 in every other World) and its rounds stay at 12 (8), 7 against 6 from step
+//                 211; host time in step() 0.86-0.87 ms against 0.76-0.77 (late 0.89-0.91 against 0.76-0.79), the GPU's
+//                 solve phase +0.01-0.03 ms (steps 31-90) and +0.08-0.10 ms (91-180), collision the same within noise
+//                 (C4: none). The same in all four runs.
+//   seeds2k       (STE-3746) bound 8 over six pour seeds: protocol set 2026-12-05 by the lead after the single-seed
+//                 figures were seen; bound unchanged. The 2,000 pour as turn2k (its terrain, kinds and layout), its
+//                 placement generator seeded with 2000 (the page's own: buildCompounds seeds it with the count; the
+//                 same draws, so seed 2000 is the pour timed above) and 2001, 2002, 2003, 2004, 2005. Per seed three
+//                 Worlds with `ccd` (without the path, with it, without again: the A/A), the windows of where2k (early
+//                 from step 30, late the next 5 rounds), 5 rounds of 30 steps, minSpeed 4.8. A seed whose A/A is off
+//                 by more than 1% in either window is run again once, then dropped and reported. Per seed: with /
+//                 without in both windows, every change of colour cap and colour rounds (the step it is seen after)
+//                 with and without, and contacts. Bound 8 under this protocol: the median of the early-window ratios
+//                 ≤ 1.02 and no more than two seeds above 1.03, both.
+//                 Prediction, stated before the first run: systematic (pushes make transient deep pairs that need more
+//                 colours) predicts the pushed World's cap above the other's in at least 5 of 6 seeds and never below;
+//                 a draw predicts it above in about as many seeds as below or equal. I expect a draw: the pushed
+//                 World's contacts differ by 0.15%, and the 10,000 pour came out 0.960. So: above in at most 3 seeds,
+//                 the median early ratio 1.00-1.02; whether no more than two seeds exceed 1.03, I cannot call.
+//                 Measured (2026-12-05, all six counted): early 1.046, 0.995, 0.963, 0.991, 1.007, 1.001; median 0.998,
+//                 one above 1.03: met under this protocol. The cap: higher with the path in 2 seeds, lower in 2, the
+//                 same in 2 (a draw, as predicted; the median a little under the predicted range).
 //   platform10k   scripts/kinematic-mesh-scale.ts' moving platform: 10,000 boxes in columns of four on a 42 m mesh
 //                 platform moved by moveTo along x(t) = 2 (1 - cos 2πt/8), timed moving after 120 steps of settling
 //                 (STE-3734: fixed bodies' velocities enter every pad against them)
@@ -28,9 +100,11 @@
 //
 //   node --experimental-transform-types --no-warnings scripts/ccd-cost.ts [minSpeed] [rounds] [scenes]
 //
-// `scenes` is a comma list of pile, mesh, box, compounds2k, compounds10k and platform10k (default: pile, mesh, box).
+// `scenes` is a comma list of pile, mesh, box, compounds2k, compounds10k, turn2k, turn10k, where2k, seeds2k and
+// platform10k (default: pile, mesh, box).
 
-import { buildCompounds, groundHeights, pileLayout, worldOptions } from '../examples/compounds-scene.ts';
+import { buildCompounds, DROP, groundHeights, JITTER, KINDS, MIX, PILE, PITCH, pileLayout, TERRAIN, worldOptions } from '../examples/compounds-scene.ts';
+import type { StepProfile } from '../src/avbd3d/gpu/solver.ts';
 import { type Body, type Quat, type Vec3, World } from '../src/lib/index.ts';
 import { device, skip } from '../tests-gpu/device.ts';
 import { addHullAt, hullOf, hullPoints } from '../tests-gpu/poly-oracle.ts';
@@ -98,8 +172,8 @@ async function pour(walls: 'mesh' | 'box', ccd: boolean): Promise<World> {
 
 /** Per body slot; the pours' demand at most 3.1 manifolds and 7.8 contacts a slot (2,000 and 10,000, steps 1-900). */
 const COMPOUND_STORAGE = { growth: 'adaptive', perBody: { pairs: 6, manifolds: 4, contacts: 16, staged: 4 } } as const;
-async function compounds(count: number, ccd: boolean): Promise<World> {
-  const world = await World.create({ device: gpu, ...worldOptions(pileLayout(count)), storage: COMPOUND_STORAGE, ...(ccd ? { ccd: { minSpeed } } : {}) });
+async function compounds(count: number, ccd: boolean, turn = false): Promise<World> {
+  const world = await World.create({ device: gpu, ...worldOptions(pileLayout(count)), storage: COMPOUND_STORAGE, ...(ccd ? { ccd: { minSpeed } } : {}), ...(turn ? { ccdTurnCompounds: true } : {}) });
   buildCompounds(world, count, groundHeights()).fill();
   return world;
 }
@@ -149,7 +223,7 @@ async function settle(worlds: [string, World][], least: number, share = 0): Prom
  * `lead` more steps in lockstep, then interleaved timed batches; per World a row: median, spread, ratio to the first,
  * counters, and its held steps (lead / timed). Fails when a World held more than HELD_SHARE of its steps.
  */
-async function time(worlds: [string, World][], lead: number, batches = 3): Promise<void> {
+async function time(worlds: [string, World][], lead: number, batches = 3): Promise<number[]> {
   await advance(worldsOf(worlds), lead);
   const before = await Promise.all(worlds.map(([, w]) => w.readContactStorage()));
   const samples: Record<string, number[]> = Object.fromEntries(worlds.map(([name]) => [name, []]));
@@ -176,6 +250,7 @@ async function time(worlds: [string, World][], lead: number, batches = 3): Promi
   const failed: string[] = [];
   for (const [name, w] of worlds) await assertFewHeld(w, { share: HELD_SHARE, label: name }).catch((e: Error) => failed.push(e.message));
   if (failed.length) throw new Error(failed.join('; '));
+  return worlds.map(([name]) => median(samples[name]) / base);
 }
 
 console.log(`minSpeed ${minSpeed} m/s, ${rounds} rounds of 3 batches of ${per} steps per World\n`);
@@ -210,4 +285,196 @@ for (const count of [2000, 10000].filter((n) => scenes.includes(`compounds${n / 
   await settle(settled, 600, 0.005);
   await time(settled, 0);
   for (const [, w] of falling) w.destroy();
+}
+for (const count of [2000, 10000].filter((n) => scenes.includes(`turn${n / 1000}k`))) {
+  const falling: [string, World][] = [
+    [`compounds ${count} falling, ccd`, await compounds(count, true)],
+    [`compounds ${count} falling, ccd + ccdTurnCompounds`, await compounds(count, true, true)],
+    [`compounds ${count} falling, ccd (A/A)`, await compounds(count, true)],
+  ];
+  await time(falling, 30, 1);
+  for (const [, w] of falling) w.destroy();
+}
+if (scenes.includes('where2k')) {
+  // Script-only variants of the compound turn module: applied as the device compiles it, each exactly once
+  const GATE = '  if (turn * b.moment.w <= params.fineGrid.w * params.dt) { return; }';
+  const DEPTH = '    if (compound != CCD_NO_COMPOUND) { depth = ccdCompoundDepth(compound, b, pos, n, plane, margin); }';
+  const PATCHES: Record<string, [string, string]> = {
+    gateoff: [GATE, '  if (compound != CCD_NO_COMPOUND || turn * b.moment.w <= params.fineGrid.w * params.dt) { return; }'],
+    nopush: [DEPTH, '    if (compound != CCD_NO_COMPOUND && ccdCompoundDepth(compound, b, pos, n, plane, margin) == -params.dt) { depth = 1.0e-30; }'],
+    walkonly: [DEPTH, ''],
+  };
+  const make = gpu.createShaderModule.bind(gpu);
+  let patch: string | null = null;
+  const applied: Record<string, number> = {};
+  gpu.createShaderModule = (d: GPUShaderModuleDescriptor) => {
+    if (patch && d.code.includes('fn ccdTurnCheck(')) {
+      const [from, to] = PATCHES[patch];
+      if (d.code.split(from).length !== 2) throw new Error(`${patch}: not once in the turn module`);
+      applied[patch] = (applied[patch] ?? 0) + 1;
+      return make({ ...d, code: d.code.replace(from, to) });
+    }
+    return make(d);
+  };
+  const VARIANTS: [string, boolean, string | null][] = [
+    ['ccd', false, null], ['ccd + ccdTurnCompounds', true, null], ['path, gateoff', true, 'gateoff'],
+    ['path, nopush', true, 'nopush'], ['path, walkonly', true, 'walkonly'], ['ccd (A/A)', false, null],
+  ];
+  /** The six Worlds, each stepped once as it is made (the turn module compiles at the first step, under its patch). */
+  const build = async (): Promise<[string, World][]> => {
+    const out: [string, World][] = [];
+    for (const [name, turn, p] of VARIANTS) {
+      patch = p;
+      const w = await compounds(2000, true, turn);
+      w.step();
+      await gpu.queue.onSubmittedWorkDone();
+      patch = null;
+      out.push([`compounds 2000, ${name}`, w]);
+    }
+    for (const p of Object.keys(PATCHES)) if (applied[p] !== 1) throw new Error(`${p}: applied ${applied[p] ?? 0} times`);
+    for (const k of Object.keys(applied)) delete applied[k];
+    return out;
+  };
+  let worlds = await build();
+  // Host time in step() and the colour cap's changes, per World
+  const host = new Map<World, { ms: number; steps: number; caps: string[] }>();
+  for (const [, w] of worlds) {
+    const rec = { ms: 0, steps: 0, caps: [] as string[] };
+    host.set(w, rec);
+    const step = w.step.bind(w);
+    let cap = w.solver.colorCap;
+    w.step = (...args: Parameters<World['step']>) => {
+      const t = performance.now();
+      const r = step(...args);
+      rec.ms += performance.now() - t;
+      rec.steps++;
+      if (w.solver.colorCap !== cap) { cap = w.solver.colorCap; rec.caps.push(`${cap}@${w.stepCount}`); }
+      return r;
+    };
+  }
+  const state = (label: string) => {
+    console.log(`${label}: | World | colorCap | colorRounds | pairs | manifolds | contacts | staging | host ms per step() | cap changes |`);
+    for (const [name, w] of worlds) {
+      const h = host.get(w)!, sv = w.solver;
+      console.log(`| ${name} | ${sv.colorCap} | ${sv.colorRounds} | ${sv.pairCapacity} | ${sv.manifoldCapacity} | ${sv.contactCapacity} | ${(sv as unknown as { storage: { stagingCapacity: number } }).storage.stagingCapacity} | ${(h.ms / Math.max(h.steps, 1)).toFixed(3)} | ${h.caps.join(' ') || '-'} |`);
+      h.ms = 0; h.steps = 0; h.caps = [];
+    }
+  };
+  state('(made, each stepped once)');
+  console.log('(early window, from step 30)');
+  await time(worlds, 29, 1);
+  state('(after the early window)');
+  console.log('(late window, the next rounds)');
+  await time(worlds, 0, 1);
+  state('(after the late window)');
+  for (const [, w] of worlds) w.destroy();
+  // The GPU's times per phase: fresh Worlds to step 30 in lockstep, then steps 31-180 profiled one World at a time
+  worlds = await build();
+  await advance(worldsOf(worlds), 29);
+  const sums = worlds.map(() => ({ collision: [0, 0], solve: [0, 0], total: [0, 0] }));
+  let profiled = 0;
+  for (let s = 31; s <= 180; s++) {
+    const half = s <= 90 ? 0 : 1;
+    for (const [k, [, w]] of worlds.entries()) {
+      const got = new Promise<StepProfile | null>((resolve) => { w.solver.profileNextStep(resolve); setTimeout(() => resolve(null), 5000); });
+      w.step();
+      const p = await got;
+      if (!p) throw new Error('no timestamp profile (timestamp-query unavailable?)');
+      sums[k].collision[half] += p.collision; sums[k].solve[half] += p.solve; sums[k].total[half] += p.total;
+      profiled++;
+    }
+  }
+  console.log(`\nGPU ms per step by phase (timestamp-query), steps 31-90 | 91-180, ${profiled} steps profiled:`);
+  console.log('| World | collision | solve | total | solve − ccd |');
+  console.log('|---|---|---|---|---|');
+  const per = (v: number[]) => [v[0] / 60, v[1] / 90];
+  const base = per(sums[0].solve);
+  for (const [k, [name]] of worlds.entries()) {
+    const c = per(sums[k].collision), so = per(sums[k].solve), t = per(sums[k].total);
+    console.log(`| ${name} | ${c[0].toFixed(3)} / ${c[1].toFixed(3)} | ${so[0].toFixed(3)} / ${so[1].toFixed(3)} | ${t[0].toFixed(3)} / ${t[1].toFixed(3)} | ${(so[0] - base[0]).toFixed(3)} / ${(so[1] - base[1]).toFixed(3)} |`);
+  }
+  for (const [, w] of worlds) w.destroy();
+  gpu.createShaderModule = make;
+}
+if (scenes.includes('seeds2k')) {
+  // The page's placement (examples/compounds-scene.ts buildCompounds), its generator seeded with `seed`
+  const random = (seed: number) => {
+    let a = seed >>> 0;
+    return () => {
+      a = (a + 0x6d2b79f5) >>> 0;
+      let t = a;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  };
+  const areaTop = (h: ArrayLike<number>, x: number, z: number, r: number) => {
+    const n = TERRAIN.samples, cell = TERRAIN.size / (n - 1);
+    const at = (v: number) => Math.min(Math.max(Math.floor((v + TERRAIN.size / 2) / cell), 0), n - 1);
+    let top = -Infinity;
+    for (let i = at(z - r); i <= Math.min(at(z + r) + 1, n - 1); i++) for (let j = at(x - r); j <= Math.min(at(x + r) + 1, n - 1); j++) top = Math.max(top, h[i * n + j]);
+    return top;
+  };
+  const heights = groundHeights();
+  const seeded = async (seed: number, turn: boolean): Promise<World> => {
+    const count = 2000, { columns, half } = pileLayout(count), n = TERRAIN.samples;
+    const world = await World.create({ device: gpu, ...worldOptions(pileLayout(count)), storage: COMPOUND_STORAGE, ccd: { minSpeed }, ...(turn ? { ccdTurnCompounds: true } : {}) });
+    world.addHeightfield({ heights, rows: n, columns: n, size: [TERRAIN.size, TERRAIN.size], friction: TERRAIN.friction });
+    const rand = random(seed);
+    for (let k = 0; k < count; k++) {
+      const per = columns * columns, layer = Math.floor(k / per);
+      const x = (k % columns) * PITCH - half + (rand() - 0.5) * JITTER;
+      const z = Math.floor((k % per) / columns) * PITCH - half + (rand() - 0.5) * JITTER;
+      const q = [rand() - 0.5, rand() - 0.5, rand() - 0.5, rand() - 0.5];
+      const l = Math.hypot(...q) || 1;
+      if (!world.addCompound({ parts: [...KINDS[MIX[k % MIX.length]]], position: [x, areaTop(heights, x, z, 0.8) + DROP + layer * PITCH, z], rotation: q.map((c) => c / l) as Quat, ...PILE })) throw new Error(`compound ${k} refused`);
+    }
+    return world;
+  };
+  /** Every change of the colour cap and rounds, as value@step (the step it is seen after). */
+  const watchColours = (w: World) => {
+    const log = { cap: [] as string[], rounds: [] as string[] };
+    let cap = w.solver.colorCap, rounds = w.solver.colorRounds;
+    log.cap.push(`${cap}@0`); log.rounds.push(`${rounds}@0`);
+    const step = w.step.bind(w);
+    w.step = (...args: Parameters<World['step']>) => {
+      const r = step(...args);
+      if (w.solver.colorCap !== cap) { cap = w.solver.colorCap; log.cap.push(`${cap}@${w.stepCount}`); }
+      if (w.solver.colorRounds !== rounds) { rounds = w.solver.colorRounds; log.rounds.push(`${rounds}@${w.stepCount}`); }
+      return r;
+    };
+    return log;
+  };
+  const rows: string[] = [];
+  const early: number[] = [];
+  for (const seed of [2000, 2001, 2002, 2003, 2004, 2005]) {
+    let kept = false;
+    for (let attempt = 1; attempt <= 2 && !kept; attempt++) {
+      const worlds: [string, World][] = [
+        [`seed ${seed}, ccd`, await seeded(seed, false)],
+        [`seed ${seed}, ccd + ccdTurnCompounds`, await seeded(seed, true)],
+        [`seed ${seed}, ccd (A/A)`, await seeded(seed, false)],
+      ];
+      const logs = worlds.map(([, w]) => watchColours(w));
+      console.log(`(seed ${seed}, attempt ${attempt}: early window, from step 30)`);
+      const e = await time(worlds, 30, 1);
+      const contacts = await Promise.all(worlds.map(([, w]) => w.solver.readCounters().then((c) => c.contacts)));
+      console.log(`(seed ${seed}, attempt ${attempt}: late window, the next rounds)`);
+      const l = await time(worlds, 0, 1);
+      const aa = Math.max(Math.abs(e[2] - 1), Math.abs(l[2] - 1));
+      kept = aa <= 0.01;
+      const row = `| ${seed} | ${attempt} | ${e[1].toFixed(3)} | ${l[1].toFixed(3)} | ${e[2].toFixed(3)} / ${l[2].toFixed(3)} | ${logs[0].cap.join(' ')} | ${logs[1].cap.join(' ')} | ${logs[0].rounds.join(' ')} | ${logs[1].rounds.join(' ')} | ${contacts[0]} / ${contacts[1]} | ${kept ? 'counts' : 'A/A off by more than 1%'} |`;
+      rows.push(row);
+      console.log(row);
+      if (kept) early.push(e[1]);
+      for (const [, w] of worlds) w.destroy();
+    }
+  }
+  console.log('\n| seed | attempt | early with / without | late | A/A early / late | cap without | cap with | rounds without | rounds with | contacts at step 180 without / with | |');
+  console.log('|---|---|---|---|---|---|---|---|---|---|---|');
+  for (const r of rows) console.log(r);
+  const sorted = [...early].sort((a, b) => a - b);
+  const med = sorted.length % 2 ? sorted[sorted.length >> 1] : (sorted[sorted.length / 2 - 1] + sorted[sorted.length / 2]) / 2;
+  const over = early.filter((r) => r > 1.03).length;
+  console.log(`\nseeds counted ${early.length} of 6; early-window median ${med.toFixed(3)} (bound ≤ 1.02), seeds above 1.03: ${over} (bound ≤ 2): bound 8 under the seeds protocol ${med <= 1.02 && over <= 2 ? 'met' : 'missed'}`);
 }

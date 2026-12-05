@@ -788,6 +788,13 @@ export interface GpuSolverOptions {
    */
   stepStartArms?: boolean;
   /**
+   * Opt-in, default false (STE-3746, ./wgsl-ccd.ts makeCcdTurnWGSL, docs/API.md "CCD turn check for compounds"): the
+   * CCD turn check after the solve also takes dynamic compounds, every part's points against every pair the compound
+   * has with a fixed body. No effect while CCD is off (GpuParams3D.ccdMinSpeed 0); off, the turn check's text is
+   * exactly the default's. Measured on an M4 Max only.
+   */
+  ccdTurnCompounds?: boolean;
+  /**
    * Opt-in, default false (STE-3696, ./wgsl-body-inertia.ts, docs/API.md "Body-frame inertia"): the
    * primal's inertial block uses each body's principal moments about its own axes, R diag(I) Rᵀ at
    * the step-start rotation, and the predicted rotation takes the implicit gyroscopic term, as the
@@ -1280,6 +1287,8 @@ export class GpuSolver3D {
   readonly deepContacts: ReturnType<typeof checkDeepContacts>;
   /** GpuSolverOptions.stepStartArms. */
   readonly stepStartArms: boolean;
+  /** GpuSolverOptions.ccdTurnCompounds. */
+  readonly ccdTurnCompounds: boolean;
   /** GpuSolverOptions.bodyFrameInertia. */
   readonly bodyFrameInertia: boolean;
   /** GpuSolverOptions.exactSpin. */
@@ -1617,6 +1626,8 @@ export class GpuSolver3D {
     if (options.stepStartArms !== undefined && typeof options.stepStartArms !== 'boolean') throw new Error('GpuSolver3D: stepStartArms must be boolean');
     if (options.stepStartArms && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: stepStartArms needs the built-in solve shaders');
     this.stepStartArms = options.stepStartArms ?? false;
+    if (options.ccdTurnCompounds !== undefined && typeof options.ccdTurnCompounds !== 'boolean') throw new Error('GpuSolver3D: ccdTurnCompounds must be boolean');
+    this.ccdTurnCompounds = options.ccdTurnCompounds ?? false;
     if (options.bodyFrameInertia !== undefined && typeof options.bodyFrameInertia !== 'boolean') throw new Error('GpuSolver3D: bodyFrameInertia must be boolean');
     if (options.bodyFrameInertia && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: bodyFrameInertia needs the built-in solve shaders');
     this.bodyFrameInertia = options.bodyFrameInertia ?? false;
@@ -3920,7 +3931,7 @@ ${particleArgs}    ` }),
     if (!(this.params.alpha <= 0.999)) throw new RangeError(`ccdMinSpeed needs alpha at most 0.999 (the gap is stored over 1 - alpha), not ${this.params.alpha}`);
     this.collision.useCcd();
     if (!this.ccdTurn) {
-      this.ccdTurn = new CcdTurnStage3D(this.device, this.storage, this.hulls);
+      this.ccdTurn = new CcdTurnStage3D(this.device, this.storage, this.hulls, this.ccdTurnCompounds);
       this.ccdTurn.bind();
     }
     return v;

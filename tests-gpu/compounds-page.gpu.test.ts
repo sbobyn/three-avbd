@@ -61,7 +61,7 @@ function partPoints(body: Body): number[][] {
   return out;
 }
 
-async function run(device: GPUDevice, count: number, steps: number, heights: Float32Array, extra: { stepStartArms?: boolean } = {}) {
+async function run(device: GPUDevice, count: number, steps: number, heights: Float32Array, extra: { stepStartArms?: boolean; ccd?: true; ccdTurnCompounds?: boolean } = {}) {
   const world = await World.create({ device, ...worldOptions(pileLayout(count)), ...extra });
   try {
     const scene = buildCompounds(world, count, heights);
@@ -131,6 +131,15 @@ gpuTest(`compounds page: ${COUNTS.start.toLocaleString('en-US')} compounds (the 
 gpuTest(`compounds page with stepStartArms: ${COUNTS.start.toLocaleString('en-US')} compounds poured onto the heightfield, none lost`, async (device) => {
   const s = await run(device, COUNTS.start, 600, groundHeights(), { stepStartArms: true });
   console.log(`compounds ${COUNTS.start} for 10 s with stepStartArms: lost ${s.lost}, deepest part point in the ground ${s.deepest.toExponential(2)} m, ${s.moving} moving faster than 0.5 m/s at the end; overflowing steps ${s.overflowSteps} (held ${s.heldSteps}); restacked ${s.restacked} of ${COUNTS.start}`);
+  assert.equal(s.lost, 0, `lost ${s.lost}`);
+  assert.ok(s.heldSteps !== null && s.heldSteps === s.overflowSteps, 'every overflowing step held');
+});
+
+// STE-3746 (tests-gpu/ccd-turn-compounds.gpu.test.ts, bound 3), stated before the first run (2026-12-05): with `ccd` and
+// `ccdTurnCompounds` the page's start settles with no body lost and every overflowing step held
+gpuTest(`compounds page with ccd and ccdTurnCompounds: ${COUNTS.start.toLocaleString('en-US')} compounds poured onto the heightfield, none lost`, async (device) => {
+  const s = await run(device, COUNTS.start, 600, groundHeights(), { ccd: true, ccdTurnCompounds: true });
+  console.log(`compounds ${COUNTS.start} for 10 s with ccd and ccdTurnCompounds: lost ${s.lost}, deepest part point in the ground ${s.deepest.toExponential(2)} m, ${s.moving} moving faster than 0.5 m/s at the end; overflowing steps ${s.overflowSteps} (held ${s.heldSteps}); restacked ${s.restacked} of ${COUNTS.start}`);
   assert.equal(s.lost, 0, `lost ${s.lost}`);
   assert.ok(s.heldSteps !== null && s.heldSteps === s.overflowSteps, 'every overflowing step held');
 });

@@ -63,6 +63,7 @@ flowchart TD
   Sleep -. "sleep state, 2026-12-03 S4: contact events hold pairs across sleep (holdNote, holdCarry)" .-> Events[ContactWatch event pass]
   Solve -. "ccd on, 2026-12-04 STE-3732 (branch ste-3732-ccd-impulse): the CCD touching pass adds speculative pushes to pending sets (eighth storage binding), carried until the begin takes them" .-> Events
   Solve -. "ccd on, 2026-12-04 STE-3746 (branch ste-3746-ccd-turn-check): turn check after the solve (CcdTurnStage3D, ccd-turn.ts) pushes boxes' and hulls' corners back out of fixed bodies' contact planes" .-> Buffers
+  Solve -. "ccd on and WorldOptions.ccdTurnCompounds, 2026-12-05 STE-3746 (branch ste-3746-compound-turn): the turn check also pushes compounds, their parts' points against each fixed body's contact plane (records read from the hull buffer)" .-> Buffers
   SDF --> Solve
   Solve --> Buffers[GPU body, joint and contact buffers]
   Buffers --> Draw[BodyMesh / ParticleMesh / ClothMesh / TetMesh / Three.js zero-copy drawing]
@@ -4972,7 +4973,8 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
     - two dynamic bodies;
     - particles (see [Speculative particle contacts](#speculative-particle-contacts-d2-5-2026-12-03-ste-3655));
     - rotation within the step beyond a pad of `|ω|·r·dt` (a flat or long body turning through a surface), except
-      boxes and hulls against fixed bodies they have contacts with, since the turn check (STE-3746, below). Since
+      boxes and hulls against fixed bodies they have contacts with, since the turn check (STE-3746, below), and with
+      `ccdTurnCompounds` compounds too. Since
       STE-3746 step 1 a body whose turn alone brings it over `minSpeed` gets that pad (turning movers, below).
   - Fast bodies still collide with each other as before, discretely.
 - **Moving fixed bodies** (STE-3734, 2026-12-04; branch `ste-3734-ccd-moving-fixed` from `main` at `749b37a`; tests
@@ -5032,6 +5034,28 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
   - Its own layout and bind groups (six storage buffers); with `ccd` off nothing is made or dispatched.
   - Measured on the M4 Max (FINDINGS 2026-12-04 "CCD turn check"): with `exactSpin`, the 24 tilted bullets no longer
     cross the wall and the pour loses 1 0 0 (20.33 a run on average without the check).
+- **Turn check for compounds** (STE-3746, 2026-12-05; branch `ste-3746-compound-turn` from `main` at `c74f42a`;
+  `makeCcdTurnWGSL(hulls, compounds)` in [`wgsl-ccd.ts`](../src/avbd3d/gpu/wgsl-ccd.ts), `GpuSolverOptions` and
+  `WorldOptions` `ccdTurnCompounds`; tests in
+  [`tests-gpu/ccd-turn-compounds.gpu.test.ts`](../tests-gpu/ccd-turn-compounds.gpu.test.ts) and
+  [`tests/ccd-turn-compounds-variant.test.ts`](../tests/ccd-turn-compounds-variant.test.ts)). Opt-in, boolean, default
+  off, fixed at construction. It has no effect while `ccd` is off. As for `stepStartArms`, it is not part of what a
+  snapshot checks: a snapshot restores into a World with either setting and continues with that World's.
+  - The turn check's gate and plane are as above; a dynamic compound now passes the gate too. Every part's points are
+    tested against every fixed-body manifold the compound has: a box part's 8 corners, a hull part's vertices, a
+    sphere's centre and a capsule's two end centres less the radius. The push and the velocity change are the turn
+    check's.
+  - The normal is turned into the body's frame at the step's start and end once per manifold, and into each part's
+    once per part, so each point is two dot products.
+  - The compound records are read from the hull buffer, bound as for hulls: the pass keeps six storage buffers.
+  - Off: the turn module's text is byte-identical to before (pinned hash); on, taking its insertions out gives that
+    text back. Boxes and hulls in a scene without compounds step bit for bit as without the option.
+  - Cost, the 2,000 compounds pour falling (M4 Max): the check's own work is within the A/A; the World it pushes
+    takes a different trajectory and its colouring adapts differently, so a seed can cost more or less (0.963-1.046
+    a step over six seeds, median 0.998; one seed 2.6-4.8% in repeated runs).
+  - Measured on the M4 Max (FINDINGS 2026-12-05 "CCD turn check for compounds"). Not covered: dynamic neighbours.
+    The push ignores them, and 2208's overlap with #5808 after its push is 0.198 m, against 0.081 m without the
+    option.
 - **Turning movers** (STE-3746 step 1, 2026-12-04; branch `ste-3746-ccd-mover-turn` from `main` at `c6978c8`;
   `ccdMoverTo` in [`wgsl-ccd.ts`](../src/avbd3d/gpu/wgsl-ccd.ts); test in
   [`tests-gpu/ccd-geometry.gpu.test.ts`](../tests-gpu/ccd-geometry.gpu.test.ts)). Against a fixed body, a body is
