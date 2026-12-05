@@ -2,7 +2,7 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
-## 2026-12-05 — Where the deep events start: by the reading fixed before the run 12 of the 37 deep events left with `ccd` on start within 10 mm (not worth a speculative band, by the rule); by a reading added after it, the step they entered, 19 of 37 (the verdict flips); a design note on speculative points (STE-3760, measurement only, no solver change)
+## 2026-12-05 — Where the deep events start: by the reading fixed before the run 12 of the 37 deep events left with `ccd` on start within 10 mm; by a reading added after it, at the step they entered, 19 of 37; the two disagree, so the rule as fixed does not settle the band; a design note on speculative points (STE-3760, measurement only, no solver change)
 
 Source: `main` at `d2a49ec`, `scripts/spin-probe.ts` parts `count` and `f2` (branch `ste-3760-h0-readout`). The
 rule and the expectations were stated before the run (the script's header); the second reading was added after the
@@ -37,7 +37,10 @@ the step before).
 - **By the rule as fixed: 12 of 37, fewer than half: not worth building.** Expected "at most a third with `ccd` on":
   right (32%). Expected "most above 0.010 m with `ccd` off": right (142 of 242).
 - **By entry h0: 19 of 37, the verdict flips** (7 of the 12, my guess of 3-6 wrong). 2208's entry h0 is +0.0062 m,
-  as its twin read. Which reading the rule applies to is the lead's call; neither is chosen here.
+  as its twin read.
+- **The two readings disagree.** The entry reading is the one that describes the arrival; the rule was fixed on h0 at
+  the start of the deepest step. So **the rule as fixed does not settle the question**, and neither reading is
+  declared a pass.
 - Every one of the 37 `ccd`-on events started its gain step clear of the ground (entry h0 > 0). With `ccd` off, 31 of
   242 start within 10 mm by entry h0.
 
@@ -88,8 +91,12 @@ the step before).
 
 - **Recommendation (the design note's, before this measurement):** not built as an opt-in of its own. The measured
   gaps are `ccd`'s: two dynamic bodies (#5808 entered 2208 0.097 m deep) and a spin a compound gains in the step,
-  which the turn check skips. That recommendation stands by the fixed reading; the entry reading puts it to the
-  lead.
+  which the turn check skips.
+- **Lead ruling (2026-12-05).** The rule's recorded verdict is the fixed reading's, 12 of 37, fewer than half; the
+  entry reading stands beside it as a dated addition made after the first run, with its flip threshold and the wrong
+  guess as stated. The decision on the band does not rest on this rule: it stays not built, for the design note's
+  other reasons, and is revisited after the compound turn check (STE-3746), by counting how many of the `ccd`-on
+  residue remain and reading their entry h0.
 
 ## 2026-12-05 — Contacts are made only where shapes overlap: a corner held 2-12 mm above the ground, inside the margin or not, gets no contact on a box floor or either heightfield mode; 2208's missing contact is the rule working as written (STE-3760, measurement only, no solver change)
 
