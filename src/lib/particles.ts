@@ -86,6 +86,18 @@ export interface AeroOptions {
   drag?: number;
 }
 
+export interface TetOptions {
+  /** Young's modulus E (Pa), finite and above 0. */
+  youngs: number;
+  /** Poisson's ratio ν, in [0, 0.5). */
+  poisson: number;
+  /**
+   * The rest shape: x, y, z for every particle of the set (3 × its count), so a body can start deformed.
+   * Default: where the particles are now (as the World knows them).
+   */
+  rest?: ArrayLike<number>;
+}
+
 export interface AttachOptions {
   /**
    * Where the particle is held, in the frame of what it is attached to: a target's or a body's
@@ -400,6 +412,72 @@ export class AeroElements {
   remove(): void {
     if (this.state !== 'held') return;
     this.world.removeAero(this);
+  }
+  /** @internal */
+  markRemoved(): void {
+    this.state = 'removed';
+  }
+}
+
+/**
+ * Stable Neo-Hookean tetrahedra (World.addTets, STE-3658 D5 slice 2, docs/SOFT_BODY_DESIGN.md): each an
+ * elastic energy on four particles whose rest shape is where they were when added.
+ */
+export class TetElements {
+  readonly world: World;
+  readonly set: ParticleSet;
+  readonly count: number;
+  /** Young's modulus (Pa) and Poisson's ratio they were made with. */
+  readonly youngs: number;
+  readonly poisson: number;
+  /** The energy's μ and λ (Pa): snhParameters(youngs, poisson). */
+  readonly mu: number;
+  readonly lambda: number;
+  /** @internal Each tet's particles in the set (4 a tet, positively oriented at rest). */
+  readonly tets: Uint32Array;
+  /** @internal Each tet's D_m⁻¹, row-major (9 a tet), and rest volume V₀ (m³), as f32. */
+  readonly inverse: Float32Array;
+  readonly volume: Float32Array;
+  /** @internal Solver slots once placed (empty until the next step). */
+  slots: number[] = [];
+  private state: 'held' | 'removed' = 'held';
+  private on = true;
+
+  /** @internal Made by World.addTets. */
+  constructor(world: World, set: ParticleSet, tets: Uint32Array, inverse: Float32Array, volume: Float32Array, options: TetOptions, material: { mu: number; lambda: number }) {
+    this.world = world;
+    this.set = set;
+    this.tets = tets;
+    this.count = tets.length / 4;
+    this.inverse = inverse;
+    this.volume = volume;
+    this.youngs = options.youngs;
+    this.poisson = options.poisson;
+    this.mu = material.mu;
+    this.lambda = material.lambda;
+  }
+
+  /** Still in the world (not removed, nor its particles). */
+  get holding(): boolean {
+    return this.state === 'held' && !this.world.isDestroyed;
+  }
+  /** Acting (holding and not disabled). */
+  get enabled(): boolean {
+    return this.holding && this.on;
+  }
+  /** Stop them acting (they stay in place) or start them again, from the next step. */
+  setEnabled(enabled: boolean): void {
+    if (typeof enabled !== 'boolean') throw new TypeError('TetElements.setEnabled: enabled must be boolean');
+    this.world.enableTets(this, enabled);
+  }
+  /** @internal */
+  setOn(on: boolean): void {
+    this.on = on;
+  }
+  /** Take them out of the world. */
+  remove(): void {
+    if (this.state !== 'held') return;
+    this.world.removeTets(this);
   }
   /** @internal */
   markRemoved(): void {

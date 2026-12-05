@@ -32,6 +32,7 @@ import { type checkDeepContacts, deepContactsWGSL } from './wgsl-deep-contacts.t
 import { DIRECT_PRIMAL_PARTICLES_WGSL, makeParticleSolveWGSL } from './wgsl-particles.ts';
 import { limitParticlesWGSL, limitSolveWGSL } from './wgsl-strain-limit.ts';
 import { aeroParticlesWGSL } from './wgsl-aero.ts';
+import { tetParticlesWGSL } from './wgsl-tet.ts';
 import { dampParticlesWGSL } from './wgsl-damping.ts';
 import { bendParticlesWGSL, bendSolveWGSL } from './wgsl-bending.ts';
 import { SPLIT_DUAL_WGSL } from './wgsl-split-iterations.ts';
@@ -178,6 +179,11 @@ export interface SolveStageOptions {
    */
   aero?: boolean;
   /**
+   * Whether primalParticles (and its native-sensor variant) holds the tet elements' rows (./wgsl-tet.ts,
+   * STE-3658 D5), after the bending and aero rows; needs `bending`. Default false.
+   */
+  tet?: boolean;
+  /**
    * Whether primalParticles (and its native-sensor variant) holds the damping rows of distance and
    * bending elements (./wgsl-damping.ts, STE-3653 D3-6), after the strain-limit and bending rows.
    * Default false.
@@ -242,6 +248,7 @@ export class SolveStage3D {
   private strainLimit: boolean;
   private bending: boolean;
   private aero: boolean;
+  private tet: boolean;
   private damping: boolean;
   private readonly bodyFrameInertia: boolean;
   private readonly exactSpin: boolean;
@@ -265,6 +272,7 @@ export class SolveStage3D {
     this.strainLimit = options.strainLimit ?? false;
     this.bending = options.bending ?? false;
     this.aero = options.aero ?? false;
+    this.tet = options.tet ?? false;
     this.damping = options.damping ?? false;
     this.bodyFrameInertia = options.bodyFrameInertia ?? false;
     this.exactSpin = options.exactSpin ?? false;
@@ -341,13 +349,14 @@ export class SolveStage3D {
     ];
   }
 
-  /** The particle primal's module text (with `sensors`: skipping marked contacts), with the strain-limit, bending, damping and aero rows and the update guard when the stage has them. */
+  /** The particle primal's module text (with `sensors`: skipping marked contacts), with the strain-limit, bending, damping, aero and tet rows and the update guard when the stage has them. */
   private particleCode(sensors: boolean): string {
     const code = makeParticleSolveWGSL(sensors);
     const limited = this.strainLimit ? limitParticlesWGSL(code) : code;
     const bent = this.bending ? bendParticlesWGSL(limited) : limited;
     const damped = this.damping ? dampParticlesWGSL(bent, this.bending) : bent;
-    return deepContactsWGSL(stabilityParticlesWGSL(positionPrecisionParticlesWGSL(this.aero ? aeroParticlesWGSL(damped) : damped, this.positionPrecision), this.stability), this.deepContacts);
+    const aired = this.aero ? aeroParticlesWGSL(damped) : damped;
+    return deepContactsWGSL(stabilityParticlesWGSL(positionPrecisionParticlesWGSL(this.tet ? tetParticlesWGSL(aired) : aired, this.positionPrecision), this.stability), this.deepContacts);
   }
 
   /** The world-anchor preparation's pipeline (null until prepareWorldAnchors). */
@@ -409,7 +418,7 @@ export class SolveStage3D {
    * pipeline is made before any is adopted, so a failure leaves the stage as it was. Not for a
    * custom solve module.
    */
-  recompile(code: string, hinge: boolean, native: boolean, swingTwist = this.swingTwist, strainLimit = this.strainLimit, bending = this.bending, aero = this.aero, damping = this.damping, positionPrecision = this.positionPrecision): void {
+  recompile(code: string, hinge: boolean, native: boolean, swingTwist = this.swingTwist, strainLimit = this.strainLimit, bending = this.bending, aero = this.aero, damping = this.damping, positionPrecision = this.positionPrecision, tet = this.tet): void {
     if (this.custom) throw new Error('SolveStage3D: a custom solve module is not recompiled');
     const d = this.device;
     const module = d.createShaderModule({ code });
@@ -424,8 +433,8 @@ export class SolveStage3D {
     const warmStartBodies = make(integrateLayout, 'warmStartBodies');
     const primalDirect = this.directPrimal ? d.createComputePipeline({ label: 'primalDirect', layout: solveLayout, compute: { module: d.createShaderModule({ code: code + DIRECT_PRIMAL_WGSL }), entryPoint: 'primalDirect' } }) : null;
     const dualDirect = this.directDual ? d.createComputePipeline({ label: 'dualDirect', layout: solveLayout, compute: { module: d.createShaderModule({ code: code + DIRECT_DUAL_WGSL }), entryPoint: 'dualDirect' } }) : null;
-    const was = { hinge: this.hinge, swingTwist: this.swingTwist, strainLimit: this.strainLimit, bending: this.bending, aero: this.aero, damping: this.damping, positionPrecision: this.positionPrecision };
-    const remakeParticles = this.particles && (strainLimit !== this.strainLimit || bending !== this.bending || aero !== this.aero || damping !== this.damping || positionPrecision !== this.positionPrecision);
+    const was = { hinge: this.hinge, swingTwist: this.swingTwist, strainLimit: this.strainLimit, bending: this.bending, aero: this.aero, damping: this.damping, positionPrecision: this.positionPrecision, tet: this.tet };
+    const remakeParticles = this.particles && (strainLimit !== this.strainLimit || bending !== this.bending || aero !== this.aero || damping !== this.damping || positionPrecision !== this.positionPrecision || tet !== this.tet);
     this.hinge = hinge;
     this.swingTwist = swingTwist;
     this.strainLimit = strainLimit;
@@ -433,6 +442,7 @@ export class SolveStage3D {
     this.aero = aero;
     this.damping = damping;
     this.positionPrecision = positionPrecision;
+    this.tet = tet;
     let pipes: NativeSensorSolve | null = null;
     let particles: PrimalPass | null = null;
     try {
@@ -454,6 +464,7 @@ export class SolveStage3D {
         this.aero = was.aero;
         this.damping = was.damping;
         this.positionPrecision = was.positionPrecision;
+        this.tet = was.tet;
       }
     }
     this.prePasses.find((p) => p.label === 'warmStartJoints')!.pipeline = warmStartJoints;
