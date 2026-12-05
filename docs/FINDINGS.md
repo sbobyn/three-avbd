@@ -2,6 +2,56 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — Stable Neo-Hookean tets in the CPU reference: the per-vertex Hessian is exact and PSD as derived, a cube recovers and settles; free-flight linear momentum misses its 1% bound at 20 iterations (Gauss–Seidel, not the element) (STE-3658, D5 slice 1)
+
+Source: `main` at `fcccd86`. Branch `ste-soft-body-cpu-tet`. CPU only (`node --test`); no GPU, World, default or pin
+changed. `src/avbd3d/ref/tet.ts` is new and opt-in. No solver file changed, so a scene without tets steps as before,
+and every existing fixture and test passes unchanged.
+
+**What was built.**
+- **`TetElement`**: Smith, de Goes and Kim 2018, Eqn. 11, without the log term, as VBD uses it (both papers read for
+  this; docs/SOFT_BODY_DESIGN.md §1.2 corrected).
+  - It stamps each particle's gradient `V₀ P g_i` and its own block `V₀(μ|g_i|² I + λ d dᵀ)` into the particle solve.
+  - It has no dual and no damping.
+- **`snhParameters(E, ν)`**: `μ = μ_Lamé`, `λ = λ_Lamé + μ_Lamé` (the paper's §3.4 for Eqn. 13).
+- **`latticeTets`**: 5 tets a cell, the split alternating by cell parity.
+- **`ParticlePlane`**: a test-only frictionless ground row.
+
+**Bounds, stated before the first run** (`tests/tet-reference.test.ts` header). The material is E = 1e5 Pa, ν = 0.3,
+ρ = 1000. The cube is 0.1 m with 3³ cells (64 particles, 135 tets). The solver runs at 120 Hz with 20 iterations.
+
+| Bound | Stated | Read |
+|---|---|---|
+| (a) FD gradient / Hessian, PSD (400 tets: random, inverted, flat, line, point) | ≤ 1e-6 / ≤ 1e-5; min eigenvalue ≥ −1e-12‖H‖ | 1.2e-11 / 4.5e-12; min eigenvalue +5.7e-2‖H‖ |
+| (b) tet and cube at rest, 100 steps | ≤ 1e-10 m | 6.1e-16 m / 4.8e-18 m |
+| (c) cube stretched 1.3 in x, compressed 0.8 all round | volume within 1% at 2 s, 2% over last 0.5 s | 4.9e-6% and 8.2e-6% (the same at 2 s and over the last 0.5 s) |
+| (d) tet inverted (J = −1), flattened (J = 0) | J > 0, \|J − 1\| ≤ 0.05 at 2 s | 1.00000, 1.00006 |
+| (e) cube dropped 5 cm on a plane, 3 s | finite; < 1e-2 m/s over last 0.25 s; volume loss ≤ 3%; J > 0; ≤ 1 mm in | finite; 2.3e-3 m/s; 0.20%; J ≥ 0.996; 0.195 mm |
+| (f) free flight 1 s: translating | linear momentum ≤ 1e-12 | 9.1e-15 |
+| (f) spinning 1 rad/s at 0.5 m/s, stretched 1.1 | linear ≤ 1%, angular ≤ 5% | **linear 1.16% (missed)**, angular 1.59% |
+
+- **Also measured** (not bounded):
+  - the stress near rest matches Hooke's law with the Lamé values;
+  - the lattice is conforming;
+  - the dropped cube's sag is 0.485 mm against the uniaxial estimate `ρgh²/(2E)` = 0.500 mm.
+- **The Hessian.** It is PSD as derived; nothing was clamped or projected. Each block's `μ|g_i|² I` makes it
+  strictly positive definite, even crushed to a point.
+- **The miss.** It is recorded, not moved: the test logs the linear figure and does not assert it.
+  - Implicit Euler conserves momentum only once the step's system has converged.
+  - A scratch run of the same cube measured the worst |Δp| over the second: 11.5% at 10 iterations, 4.8% at 20,
+    0.33% at 50 and 0.0000% at 200.
+  - Nearly all of it comes from releasing the stretch; spinning alone gives 0.60% at 20 iterations.
+  - Rest-shape translation keeps momentum to 9e-15.
+- **A defect in the new ground row, found and fixed before the gate.**
+  - The first version scaled a positive gap by `1 − α`, as the manifold's rows do. The manifold makes rows only
+    within `COLLISION_MARGIN`, so the scaling is harmless there.
+  - For an always-on row it lets a particle close only 1% of its gap a step, and the cube came to rest 1.3 mm above
+    the plane.
+  - The row's C is linear in x. It now keeps a positive gap whole and stabilises only penetration. Bound (e) held
+    both ways.
+- **The point-collapse basin** (Smith §3.3). A tet crushed to exactly a point has no force at ν < 0.45 and stays
+  crushed. It is not tested, and not exercised by these scenes.
+
 ## 2026-12-04 — CCD turn check: corners a step's turn takes through a fixed body are pushed back out (STE-3746)
 
 Source: branch `ste-3746-ccd-turn-check` from `main` at `1300009`. M4 Max, Dawn (`apple · metal-3`) only. Tests:
