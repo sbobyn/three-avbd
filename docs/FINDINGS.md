@@ -173,6 +173,157 @@ buffer.
 
 No fix was designed.
 
+## 2026-12-05 — The colour cap's protection side: a dense landing clashes under the shipped rule too (85 bodies a step at the cap), and a clashing step costs about 8 times a normal one; the shipped growth and +2 recover at the next readback, one spare colour clashes for 4-5 readbacks (its landing batches 12-14 times shipped's); with sleep on the cap stays where it was when bodies began to sleep, at no cost while all sleep and 2% of the step with a few awake (STE-3766, measurement only, no solver change)
+
+Source: branch `ste-3766-clash-scene` from `main` at `3b599b7`: `scripts/colour-clash.ts` only. As in the entry below,
+`GpuSolver3D.adaptColors` is replaced per World from the script, with a verbatim copy as a control; the copy matched the
+shipped World bit for bit in every pass. Predictions were committed in the script header before each run; misses are
+marked below. Headless Dawn, **M4 Max only**; nothing here says anything about an M1 or a GTX 1080. **Load:** run 1
+3.4-7.5, rising to 38 during its cloth scene (another session's work); run 2 14-51, not a quiet slot; runs 3 and 4
+3.3-6. GPU test processes 0 at every scene's start except run 1's cloth count pass (16). Timings whose A/A was off by
+more than 1% do not count; clash counts and cap paths stand either way. The pour's counts were the same, line for line,
+in all three runs that made them, and its timings agreed across runs 1-3 within 2%.
+
+**What a clash is.** After the step's Jones-Plassmann rounds, a body still pending is counted. It is pending either
+because the rounds ran out, or because its smallest free colour is at or over the cap; then it takes the cap's last
+colour. Every colour holding a pending body is then solved by one workgroup, its 64-thread chunks one after another
+(`primalChunks` in `wgsl-solve.ts`). A clash at the cap puts a body in colour cap − 1, so the colours counted reach the
+cap. That tells the two causes apart: "at the cap" below means colours counted = cap.
+
+**Rules:** shipped; `g2`, growth max(used + 3, cap + 2) (+2 without the `used + 5` term); `tight`, growth max(used + 1,
+cap + 1), shrink to used + 1 (one spare colour). Added after run 2: `roomy`, growth max(used + 12, cap + 4), shrink to
+used + 10, so the pour's landing finds room. Two passes per scene:
+
+- **count:** the counters are read after every step, so each World's own readback lands every 10 steps.
+- **time:** as in the entry below. Readbacks land about once per 30-step batch, so `used` moves further between
+  adaptations, as in any loop that waits for the GPU that seldom.
+
+**Scenes** (dt 1/60, 10 iterations, sleep off, unless said):
+
+- **pour:** a resting block of 1,024 boxes (0.3 m cubes) and 2,304 turned boxes (0.225-0.275 m) falling together from
+  6 m onto it, landing at step 66-69.
+- **hub:** a dynamic 5 × 0.2 × 5 m plate on a floor and 1,200 cubes (0.2 m) falling onto it together; 400 land on the
+  plate.
+- **cloth:** the cloth pile page's start (8 sheets, dt 1/120) and 128 boxes (0.12 m) falling from 3 m onto it.
+
+### The dense landing (pour)
+
+| Rule | Clash steps (at the cap), count pass | Bodies counted (most in a step) | Readbacks with clashes, time pass | Early window, time | Batch 61-90 | Batches 91-120, 121-150 | Late |
+|---|---|---|---|---|---|---|---|
+| shipped | 2 (2), steps 69-70 | 157 (85) | 1: step 90, 82 bodies | 1.000 | 17.0 ms a step | 2.2 ms | 1.000 |
+| g2 | 2 (2), steps 69-70 | 157 (85) | 1: step 90, 82 bodies | 1.011 | 1.002 | 0.974, 1.011 | 1.006 |
+| tight | 32 (32), steps 69-100 | 1,045 (167) | 5: 314, 92, 41, 11, 3 bodies | 9.544 | 1.250 | 12.56, 14.24 | 0.989 |
+| roomy | 1 (0), step 69 | 11 (11) | none | 1.033 | **0.121** | 1.039, 1.061 | 1.138 |
+
+Ratios are over shipped's same batch. The A/A ran 0.979-1.016 batch by batch (medians 0.993-1.003). The table's
+tight and g2 timings are run 2's; roomy's are run 3's, against its own shipped World and A/A.
+
+- **The shipped rule clashed.** The block had 3 colours and a cap of 6 before the landing. On the landing's first steps
+  the colours counted reached the cap (6), and 72 and 85 bodies were pending at the cap. Its 3 spare colours did not
+  prevent it. Every clash step in the pour was at the cap; only `roomy`'s one step (11 bodies, 9 colours of 13) was
+  the rounds'.
+- **What it cost.** In the time pass the cap stays short until the step-90 readback. That batch (61-90) ran 17.0 ms a
+  step in every World with the shipped first growth, against 2.2 ms in the batches after. `roomy`, which did not clash,
+  ran the same batch at 2.06 ms a step (0.121 of shipped's). So about 15 ms a step of that batch is the clash's cost:
+  about 8 times a normal step, for the ~21 steps the cap stayed short.
+- **What ended it.** In both passes, the first growth: shipped's to used + 5 (11), `g2`'s to used + 3 (9), then 12 at
+  the next readback. Neither clashed again. `g2`'s cap path differs from shipped's but its clashes and times do not.
+  `tight` grows by one colour a readback while `used` climbs to 9-10, so it clashed at 4 readbacks (count) and 5
+  (time). Its batches 91-150 ran 12.6 and 14.2 times shipped's, and its early window 9.5 times.
+- **What it costs in outcome: nothing found.**
+  - Least C0 over the run: −0.259 m at step 72 in shipped and `g2` (their colourings identical then), −0.268 in
+    `tight`, −0.273 in `roomy`.
+  - At step 330: −0.103 m with 26 contacts under −0.05 m (shipped, `g2`); −0.111 and 26 (`tight`); −0.122 and 19
+    (`roomy`).
+  - Energy at step 330: 715, 715, 716 and 756 J.
+  - No body went through the floor. In the time pass, one box per World left the floor's 15 m edge in every World
+    with shipped's first growth, and none in `tight` or `roomy`.
+  - A contact deeper than 5 cm was present in 263 of 330 steps in every rule, from the landing on: the 11 m/s impact,
+    not the colouring.
+
+### The hub and the cloth
+
+- **hub:** `used` went from 1 to 4 at the step-70 readback (cap 4), then to 6. Shipped and `g2` counted no clash: the
+  spare test grew them to 9 and 7. `tight` counted 1 body at the cap on 4 steps (66-70), probably the plate; I did not
+  identify the body. Its least C0 was −0.145 m at step 156 against shipped's −0.105 m at step 65, after its clashes
+  had ended, so the divergence is not attributable to them.
+  - Timings dropped: the A/A was off twice, its first batch being 0.6 ms a step. Uncounted, `tight` ran 1.37-1.46
+    early, its batch 91-120 2.2 times shipped's.
+  - Every World's step ran 8-13 ms after the landing against 0.6 before, with no clash: the plate's 400 contacts, not
+    the colours. The pass it lands in was not measured.
+- **cloth:** no clash in any rule. `used` stayed at 9; the boxes did not raise it. Trajectories identical in every rule
+  (9,612 contacts at step 330). Times within the A/A's spread (`g2` 0.994 / 0.992, `tight` 0.995 / 0.988, A/A 1.000 /
+  0.992). The step with boxes on the sheets ran 12-14 ms, against 2.3 ms without them in the entry below. Two boxes
+  left the 4 m floor's edge in every rule.
+
+### Sleep on (shipped rule, 1,800 steps)
+
+| Scene | Sleep | Growth | Shrinks | First asleep | From then to step 1,800 |
+|---|---|---|---|---|---|
+| compounds 2,000, seed 2002 | on | 5 → 9 at step 60 | to 7 at 90 | step 120 | cap 7, rounds 8; `used` 2-3 with 1,923-1,991 asleep |
+| compounds 2,000, seed 2002 | off | none | 8 → 6 → 7 | - | cap 7, rounds 4; `used` 4 |
+| box pour 4,096, seed 39 | on | 8 → 12 at step 40 | to 11 at 70 | step 120 | cap 11, rounds 8; all 4,096 asleep by 600, `used` 0 |
+| box pour 4,096, seed 39 | off | 8 → 13 at step 60 | to 11 at 120 | - | cap 11, rounds 4; `used` 8 |
+
+- **The overshoot itself did not last longer.** In both scenes the shrink came before the first body slept. What
+  lasts is the cap at the moment sleep begins: no shrink is taken while any body sleeps. As bodies fall asleep `used`
+  falls, so the cap ends 4-5 colours above `used` in the compounds pour and 11 in the box pour. That is 1-2 and 8
+  above what a shrink would leave (used + 3).
+  It was above used + 3 at 158 of 171 readbacks after the growth (compounds) and 142 of 176 (box pour). The rounds stay
+  at 8 instead of 4.
+- **What that costs.**
+  - All asleep (the box pour): nothing. A quiescent World skips its step, returning before encoding (0.005 ms a
+    step), whatever the cap.
+  - The compounds pour with 9-11 bodies awake: setting its cap from 7 to used + 3 (5) ran 0.980 of the World at 7 (A/A
+    0.998), on a 2.33 ms step.
+  - The extra rounds' cost was not separated.
+- **#339 (STE-3759).** The wait on the sleep read engages in these runs. The cap paths differ from sleep off from the
+  first readbacks: growth at 60, not none; 40, not 60. Sleep also changes the colouring (woken bodies uncoloured and
+  not counted, kept colours) and the primal (direct by default with sleep), so the gate's share is not separated.
+
+### Predictions against the results
+
+- **pour:**
+  - **Right:** the block at 3 colours and the cap at used + 3 before the landing; clashes in all three rules;
+    shipped at the cap at 1 readback and `tight` at 4 in the count pass; outcome within 20% and energy within 10%.
+  - **Missed:** `used` jumping to 8-12 within one readback (the counted colours stopped at the cap, 6, and reached
+    10-11 over the next 30 steps); clashes mostly the rounds' (all at the cap); `tight` at 2-4 readbacks in the time
+    pass (5); no body lost (one off the edge in four Worlds of the time pass, none through the floor); `tight`'s
+    landing batches 5-30% slower and the early window within ±5% (12-14 times; 9.5 times).
+- **hub:**
+  - **Right:** `used` 1 and the caps at 4 and 2 before the landing.
+  - **Missed:** clashes in all three rules (in `tight` only); the plate pending for at least 3 steps in every rule;
+    outcome within 20% (`tight` 38% deeper, after its clashes).
+- **cloth:**
+  - **Right:** the sheets at 9 colours and the caps; outcome within noise.
+  - **Missed:** `used` rising 1-3 when the boxes land (it did not), and clashes in `tight`.
+  - **Not shown:** `tight` faster (within the A/A).
+- **roomy:**
+  - **Right:** no clash at the cap, some of the rounds' (11 bodies on one step); its later batches 1.05-1.15
+    (1.039-1.114, late 1.138: right but for the first).
+  - **Missed:** the landing batch 0.2-0.3 of shipped's (0.121).
+- **sleep:**
+  - **Right:** the cap above used + 3 for over 80% of the readbacks after the growth, for a different reason than
+    predicted.
+  - **Missed:** the cap staying at 9 and 12. The shrink came before the first sleeper; the kept cap is 7 and 11
+    while `used` falls.
+- **The asleep cap's cost:** 0.5-0.8 **missed** (an all-asleep World skips its steps; that A/A was off by 6%, so it
+  does not count). With bodies awake, 0.90-0.98: **right** (0.980).
+
+### Runs stopped or changed
+
+Run 1 was stopped by the cloth time pass, every World holding 7 of 330 steps. The cloth World then started with
+per-slot storage (pairs 4, manifolds 4, contacts 8), a scene change only. Lost bodies were split into through the
+floor and off its edge, and the contacts' depth at step 330 was added. No rule or prediction was changed.
+
+### What this says about a smaller growth step
+
+- In the one scene that clashed under the shipped rule, its 3 spare colours did not prevent the clash. Its growth
+  step's size ended it at the next readback, and +2 without the `used + 5` term did as well.
+- One spare colour with +1 growth clashed for 30-120 steps more, at about 8-14 times the step's cost while it did.
+- The scenes that did not clash under shipped did not clash under `g2` either.
+- No rule is proposed for merge. These are comparisons on three built scenes and two sleep scenes, not bounds.
+
 ## 2026-12-05 — Why a chair creeps on a heightfield: round parts' contacts take fresh anchors every step, on any surface; the box plane holds only because `reuseContacts` keeps its manifolds; the keys persist (STE-3767, measurement only, no solver change)
 
 Source: `main` at `4ea85cf`; `src/` and `tests/` unchanged.
