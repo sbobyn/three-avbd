@@ -1775,6 +1775,24 @@ custom solve module (`shaders.solve`: refused). `World.create` validates it befo
   every hinge there within 6.8° over 30 s (runs 0–11); 0.5 and 1 overrun worse than the default
   (FINDINGS 2026-12-04 "A hinge limit gives under its ragdoll's weight";
   `tests-gpu/hinge-limit-floor.gpu.test.ts`). Hinge modules only; it changes no other row.
+- **`alignHinges`** boolean (2026-12-04, STE-3745; source `main` at `fcccd86` plus the
+  `ste-3745-align-hinges` branch). A hinge's two off-axis rows, L·(nA·u, nA·v), are 0 when its axes
+  are opposite as well as aligned, so a hinge bent past 90° at a landing is held flipped. There its
+  angle is ill-conditioned and its limit launches it (FINDINGS 2026-12-04 "The elbow that jumps
+  past its limit is a flipped hinge").
+  - With the option, while the hinge is past 90° (now or at the step start) the rows are
+    dir·L·√(1 − nA·nB), with Jacobians along the gradient of 1 − nA·nB, so a flipped hinge is turned
+    back, about 1% of its error a step.
+  - Within 90° the default lines run unchanged in their own branch, bit for bit.
+  - The reference has the same rows: `solver.alignHinges = true` (`src/avbd3d/ref/hinge.ts`).
+  - No record field, binding or buffer is added; the option only compiles different code into the
+    hinge modules, and a module without hinges is unchanged.
+  - Tests: `tests/align-hinges.test.ts` and `tests-gpu/align-hinges.gpu.test.ts`; seeded parity
+    3.7e-7.
+  - Measured (FINDINGS 2026-12-04 "Aligned hinges"):
+    - 0 hinges flipped and 0 guard breaks in 16 stairs runs.
+    - Settle missed in 5 of 8 runs by default (5 without the option) and 4 of 8 with `exactSpin`
+      (3 without).
 
 - **Swing-twist limits** (added after the tuning, same ticket): the swing-twist variant is
   compiled through the same rewrite. `alpha` reaches its warm start, primal and dual alike (both

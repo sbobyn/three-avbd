@@ -2,6 +2,75 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — Aligned hinges: off-axis rows that are 0 only when aligned stop every flip and every guard break on the stairs, but settle is missed once more with `exactSpin` (4 of 8 runs against 3), so the option is not delivered (STE-3745)
+
+Source: `main` at `f6d8fd5` for the measurements, rebased onto `fcccd86`; branch `ste-3745-align-hinges` (no PR).
+M4 Max, Dawn (`apple · metal-3`) only. Measured with `scripts/hinge-limit-contact.ts` and the test suites. The
+global toggles and the off-axis floor ×4 below were scratch edits, reverted.
+
+Question (lead): build the root fix from the entry "The elbow that jumps past its limit is a flipped hinge" as an
+opt-in. Bounds first; if (a) or (b) misses, do not ship, and measure the off-axis floor ×4 as the fallback.
+
+**Bounds** (stated before measuring, none restated):
+- (a) Stairs, gravity runs 1-8, default and `exactSpin`, with the option: 0 hinges flipped (swing past 90° at any 30th
+  step) and 0 guard breaks (anchor separation < 0.1 m, no hinge 30° past).
+- (b) Settle misses per mode no more than without the option on the same base, measured in the same session.
+- (c) The restored step-1495 state: report only.
+- (d) The capsule-ragdoll test's bounds with the option on; the reference comparisons with it made global.
+- (e) A hinge started flipped at 175° and 178° on a fixed parent returns within 5° of aligned by step 300, on CPU and
+  GPU; the default stays past 170°.
+
+**The rows** (`joints.alignHinges`, `Solver.alignHinges`):
+- While nA·nB < 0, the two off-axis rows are dir·L·√(1 − nA·nB) instead of L·(nA·u, nA·v), where dir is the unit
+  direction of (nA·u, nA·v). Their Jacobians are dir times the gradient of L·√(1 − nA·nB), which turns the axes back
+  together.
+- The value is continuous at 90°, where it equals the default rows. Exactly flipped (|nA × nB| < 1e-4) it pushes
+  about u.
+- Two continuous rows that are 0 only when aligned cannot exist, so a single point (the exact flip) is a tie-break.
+- Past 90° the step-start error is taken by its size, not its direction. With the vector form, dir turns fast near
+  the flip, and the first build snapped through 180° in one or two steps at 120-240 rad/s.
+- Within 90°, now and at the step start, the default lines run unchanged in their own branch.
+  - The first build merged the two paths into one value. It was not bit-identical on the GPU: in the 200 capsule
+    ragdolls, which have no hinge past 11.7° of swing, settle went from 0.91% to 3.36% moving.
+  - With the branch the capsule numbers are the default's exactly.
+- No record field, binding or buffer is added.
+
+**Results** (the final build):
+
+| Bound | Result |
+|---|---|
+| (a) flips, guards | 0 flipped and 0 guard breaks in all 16 runs. Worst past a limit 19.85° default, 20.34° `exactSpin` (66.31° and 225.83° without). Worst separation 72.6 mm and 68.1 mm |
+| (b) settle | Default: missed in 5 of 8 (k1 fastest 12.66; k2 2.18%, k4 2.77%, k6 3.82%, k8 2.77% moving), as without the option (5). `exactSpin`: 4 of 8 (k1 2.82%, k4 fastest 10.88, k5 2.55%, k7 3.23%), against 3 without (k4, k5, k7). **Misses by one run** |
+| (c) restored state | Default 51.01° past and 100.8 rad/s without the option; `exactSpin` 295.50° and 238.5 rad/s. With it, in both modes, never past the limit and at most 8.3 rad/s; the elbow unfolds from −137° to −34° over 120 steps |
+| (d) capsule ragdolls | Passes: 0.91% moving, fastest 2.16, identical to the default |
+| (d) global, GPU | 792 of 801 pass. 7 fail because a tuning refuses custom solve modules (a toggle artifact). The aligned-hinges test fails because its default arm is no longer the default. The limit-floor test, which pins the 66.3° defect, sees 0.18° |
+| (d) global, CPU | 1311 of 1336 pass. All 25 failures are byte-identity, fingerprint or refusal checks of the default modules. The upstream oracles pass with the reference's option on |
+| (e) flipped rod | CPU and GPU: 175° → 4.06° and 178° → 4.08° at step 300, falling steadily; the default 179.6-179.9°. Seeded GPU step against the reference 3.7e-7 |
+
+- **Settle depends on rounding as much as on the option.** The first build differed from the final one only in
+  rounding within 90°. It missed settle in 3 of 8 runs by default and 2 of 8 with `exactSpin`, with the same 0 flips
+  and 0 guard breaks. So the settle count moves by two runs from rounding alone. Bound (b) was stated on the counts,
+  though, and it misses.
+- **The option also closes STE-3702's 66° elbow.** In the hinge-limit-floor test (stairs run 2, steps 1-60), ragdoll
+  131's elbow is 0.2° past instead of 66.3°. That elbow also flips, between the 30-step census samples.
+- **Side effects.** A flipped hinge comes back at about 1% of its error a step (the rows' α 0.99), like any joint
+  error: 300 steps from 178° to 4°. On the way, the flipped forearm swings freely about its own axis until its limit
+  catches it (13-28 rad/s in the flipped-arm scene). Unflipping from exactly 180° in the reference shifts the
+  unwrapped hinge angle by 2π (−5.141 against 1.141).
+
+**The fallback, off-axis floor ×4** (scratch: `hingeAngFloor` ×4, the mass floor only, every hinge, not opt-in; the
+stairs numbers are in the entry "The elbow that jumps past its limit is a flipped hinge"):
+- Capsule ragdolls: separation 59.73 mm; hinges at most 15.02° past and swing-twist limits 9.83°; 1.41% moving, the
+  fastest 6.73. Default: 0.91% and 2.16.
+- Box ragdolls (default gravity): separation 85.41 mm (72.58 by default), 0.95% moving (1.45%).
+- GPU suite: 800 of 801 pass. The limit-floor test fails because the default elbow now stays 0.07° past instead of
+  66.3°.
+- CPU suite: 1332 of 1336 pass. The 4 failures are origin/main byte-identity checks of the default shader.
+- Its stairs settle counts (5 of 8 default, 4 of 8 `exactSpin`) miss bound (b) in the same way.
+
+**Verdict.** The rows do what they are for: no flips and no guard breaks in 16 runs, the restored state calm, the
+capsule ragdolls unchanged. Bound (b) misses by one `exactSpin` run, so the option is not delivered; the lead decides.
+
 ## 2026-12-04 — Re-enabling self-collision on overlapping layers: held only until a counters readback lands, as documented; the cloth-pile toggle test never yielded (STE-3749, cause only, no library change)
 
 Source: `main` at `f6d8fd5`, with #288's head `0ffb4b7` merged (the cloth-pile toggle). Branch
