@@ -361,6 +361,117 @@ three cases applied `UNCOLOURED_APART` alone before.
 
 Limits: one machine, one seeded pile. Steps 11-20 stand in for "settled".
 
+## 2026-12-04 — `deepContacts` as a default: what the six tests measure; one launch from stored force, the rest chaos or round-off; the opt-in now steps bit for bit as the default where it does not act (STE-3739)
+
+Source: branch `ste-3739-evidence` from `main` at `1300009` (the new row, the round-off table, the six tests with the
+new row, the pours marked so). The old-row runs and the traces were on `ste-3739-trace` (`main` at `45c3260` plus
+#279's change; before the CCD changes #281 and #283). Measured on Dawn (`apple · metal-3`), M4 Max; nothing here
+is for the M1 or the GTX 1080. Scripts: `scripts/deep-contacts.ts` (`pour` and `isolation` with `--deep '{json}'`,
+`roundoff`), `scripts/compound-trace.ts` (`pour` with `--body`, `pose`). Code changed: the opt-in's row
+([`wgsl-deep-contacts.ts`](../src/avbd3d/gpu/wgsl-deep-contacts.ts)) and a step-time α check; no default, pin or
+fixture changed. Follows "A deep contact recovers 1% a step" below, whose trial default broke six GPU bounds.
+
+**The six tests against the default's own spread.** Each test was run on the default with gravity scaled by
+1 ± k·1e-6 (k = 1, 3, 5 up, 2, 4 down: five perturbed trajectories, the physics unchanged) and on the unperturbed
+run. A forced-on result inside that spread is chaos; outside it, a change.
+
+| test (bound) | default, unperturbed | default, 5 perturbed: failed | forced on `{0.9, 0.05, 1}` (old row) |
+|---|---|---|---|
+| `compound-mesh`: no deeper on mesh/heightfield than on the box | box 169 mm landing | 0 of 5 (box 168.6-169.5) | box 111 mm: fails; a launch (below) |
+| `compounds`: 1,000 in a bin, three runs, no overflow | passes | 0 of 5 | run 2 overflowed storage |
+| `heightfield-box-hull`: 2,304 hulls, within 2 cm of the margin | 1.12 cm | **3 of 5** (8.04, 8.04 cm; mesh 10.5 cm) | 7.81 cm |
+| `heightfield`: 4,096 spheres, heightfield within the mesh's + 1 mm | 9.2 / 14.6 mm | **1 of 5** (25.3 / 12.4 mm) | 24.2 / 14.1 mm |
+| `sdf-released`: chair pile, kinetic energy below 0.01 J | 2.1e-4 J | 0 of 5 | 0.0107 J |
+| `showcase-scale`: the fired ball keeps every body within 6.5 m | 6.30 m | **5 of 5** (7.5-12.4 m) | 9.66 m |
+
+Three of these tests pass only on their exact trajectory: the hulls on smooth terrain fail 3 of 5 perturbed default
+runs, the spheres 1 of 5, the showcase ball 5 of 5. Their failures under any option say nothing about the option.
+The tests are unchanged (the lead decides).
+
+**Round-off, not the option: the chair pile.** Every forced-on setting failed the chair pile with the same kinetic
+energy, 0.010742217678908357 J, including `{ speed: 1000 }`, which never acts. With the old row a setting that never
+acts did not step as the default (`deep-contacts.ts roundoff`, body records bit for bit):
+
+| setting that never acts | box 4 cm in, 60 steps | released chair pile, 360 frames | pour of 1,000, 180 steps |
+|---|---|---|---|
+| old row (`c0n = k.c0x * keep`, then `if`/`max`, then `c0n + dot(...)`) | 23 of 80 floats differ (1.5e-8) | 753 of 1,120 differ; 0.0107 J | 6,448 of 40,040 differ |
+| the same row as `c0 * kp + dot(...)` with `if` blocks | as above | as above | as above |
+| default text, override of `e.C.x` in an `if` after it | as above | as above | 15,799 differ |
+| no branch: `var c0 = k.c0x; c0 * keep + dot(...)` (constants only) | 0 | 0 | 0 |
+| explicit `fma(c0, kp, dot(...))` | 0 | 755 differ | 4,181 differ |
+| **now:** `c0 = k.c0x`, then `c0 + min(c0 + D, 0) · K` and `max(c0, −S·dt / keep)`, then `c0 * keep + dot(...)` | **0** | **0** | **0** |
+
+The same for `{ speed: 1000 }`, `{ alpha: 0.9, depth: 10 }` and both. Our reading (not confirmed from the compiled
+code): the Metal compiler fuses the default's
+`k.c0x * keep + dot(n, A.dLin)` into a multiply-add at some call sites and not at others (an explicit `fma` matches the
+box but not the pile). A branch or select over the row's term lets it hoist the shared sum out of the select, and the
+product is then rounded on its own at every site, so every contact's round-off moves although none is changed. The row
+now keeps the default's form with `c0` passed through a `min` and a `max` that return `k.c0x` exactly where the option
+does not act: `c0 · keep` is `−D·keep + (k.c0x + D)(1 − alpha)` past `D` and at most `S·dt` in size, as before up to
+round-off (the seeded step against the reference: 3.4e-8, 4.6e-8, 2.2e-8; first-step corrections 14.49-14.51 mm, the
+cap 1.0000 m/s, unchanged). The division by `keep` needs α at most 0.999, now checked at each step (like
+`particleCcd`'s). Held by `tests-gpu/deep-contacts.gpu.test.ts`: the 4 cm control bit for bit (was within 1e-6), and
+the released chair pile with `{ alpha: 0.9, depth: 10, speed: 1000 }` bit for bit over 360 frames (0 of 1,120
+floats). This bound is the Metal compiler's on this machine: another backend may round the default differently.
+
+**The six tests again with the new row** (forced on as every solver's default, local only):
+
+| setting | passes | fails |
+|---|---|---|
+| `{ speed: 1000 }` (never acts) | 6 of 6, every number the default's | — |
+| S1 `{0.9, 0.05, 1}` | 2 of 6 | compound-mesh (box 98.5 mm, fastest 5.34 m/s: the launch), hulls 7.78 cm, spheres 23.1 / 15.7 mm, showcase 10.25 m |
+| S2 `{0.9, 0.1, 0.5}` | 5 of 6 | showcase 9.90 m (chaos: the default fails 5 of 5) |
+
+With the old row (each failing the chair pile by round-off as well): S1 0 of 6, S2 4 of 6, S3 `{0.9, 0.15, 0.25}` 4
+of 6, S4 `{0.9, 0.05, 0.5}` 1 of 6; S5 and S6 (S1 and S2 with the deep term only against a fixed body, a local
+variant, not kept) 1 and 3 of 6.
+
+**The pour of 10,000 for 180 steps** (`deep-contacts.ts pour`, a read every 60 steps):
+
+| setting | lost, without CCD | lost, `ccd: true` |
+|---|---|---|
+| default, `main` at `1300009` | 2 (5923, 7473); deepest kept 72 mm | 0; 73 mm |
+| `{ speed: 1000 }` (never acts), new row | the default's, every number | the default's |
+| S1 `{0.9, 0.05, 1}`, new row | 0; 48 mm | 0; 81 mm |
+| S2 `{0.9, 0.1, 0.5}`, new row | 1 (5923); 72 mm | 0; 61 mm |
+| old base: default / S1 / S2 / S3 (old row) | 2 (5923, 7473) / 0 / 1 (5923) / 2 (5923, 7473) | 1 (5607) / 0 / 0 / 1 (5607) |
+
+Table 5607 is not lost under CCD on `1300009` (the default keeps it). #281 and #283 changed the CCD trajectory, and
+STE-3740's scene no longer shows in the pour. Its gaps do not depend on CCD (below).
+
+**The launch: force stored between opposed manifolds** (`compound-mesh`, the box floor, S1, old row; traced with the
+manifold reads `compound-trace.ts` now makes). Chair 53 and dumbbell 253 land interlocked: two manifolds of the one
+pair with opposed normals, each about 65 mm deep. Neither row's target can be met while the other holds, so λ
+grows every step with the unmet correction: about 5.3 kN every 10 steps, to 128 kN by step 358. The default asks
+0.65 mm a step of a 65 mm contact, S1 2.0 mm (0.05 m at 1%, 15 mm at 10%), and the default's λ reaches 27 kN by
+step 360. At step 358 the pair lets go: the chair leaves at
+114 rad/s, 111 mm deep, 6.3 m/s. With `depth: 0.1` the 65 mm interlock is inside `depth` and is asked what the default
+asks; the box pour's fastest body is 0.036 m/s (old row; 0.040 new). `speed: 0.5` does not help (S4: 5.4 m/s): the
+asked 2 mm a step is under the 8.3 mm cap. The new row's S1 still launches (5.34 m/s).
+
+**Correction to the entry below: only 9394 was slow recovery.** Its chair recovered at 0.9937 a step under the pile.
+The other two lost by the default are not slow recovery; they go the wrong way:
+
+- chair 5923 (no CCD), traced every step: its deepest point was 108-114 mm at steps 50-57, recovering about 1 mm a
+  step. From step 58, in contact with body 9523 (λ up to 4 kN), it turned at 2.5-4 rad/s and the end of leg part 3
+  went from 131 to 313 mm by step 72. Every heightfield point the chair had in those steps sat 60-100 mm deep with
+  λ 0-0.2 kN; none was at the leg's far end.
+- table 5607 (lost only with CCD; STE-3740), traced every step: its deepest point was 6 mm at step 55 (part 1); at step 56
+  part 2 (a box leg) was 110 mm under the ground, falling at 2.9 m/s and turning at 5.9 rad/s, with no contact found in between
+  (gap 1: the box-triangle test returns while the box is still above the triangle's plane, `triSep > 0`). It then sank
+  to 284 mm by step 69 while turning at 4-5 rad/s, its far end without a point (gap 2). Turning CCD off at step 56
+  changes nothing, so it is not CCD code. With every other body disabled after step 56, the end is clipped for steps
+  57-59 and found at step 60 (166 mm deep); a fresh World at the step-55 pose finds it at once. So gap 2 depends on
+  state that a fresh World does not have. Truncation flag 2 (a fifth normal merged into the four slots) is set every
+  step of the pour.
+- 7473 was not traced.
+
+Both gaps are on the default heightfield path: STE-3747.
+
+**Decision.** No default for `deepContacts` (lead). The narrower S2 `{0.9, 0.1, 0.5}` passes every non-chaotic test with
+the new row; whether it is worth a default is open, as is the stored-force mechanism (any depth below the interlock
+asks more of opposed rows than the default does).
+
 ## 2026-12-04 — Exact spin in contact scenes: what the five broken bounds need; angular damping is not the fix, and three of the five are defects the decay was hiding (STE-3698, measurement only)
 
 Source: `main` at `58b0634`, rechecked on `45c3260` (bullet and compound bit-identical), branch `ste-3698-contact-spin`.
