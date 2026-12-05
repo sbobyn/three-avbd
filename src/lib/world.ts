@@ -4350,7 +4350,9 @@ export class World {
           this.contactWatch.prewarm(this.solver.contactStorages());
           this.contactOptions.pairs = c.pairs;
         }
-        for (const { name, buffer } of this.contactWatch.snapshotBuffers()) need(name, buffer.size);
+        for (const { name, buffer } of this.contactWatch.snapshotBuffers(false)) need(name, buffer.size);
+        // CCD's pending sets (STE-3732): optional; a snapshot without them restores them empty
+        if (sections.has('contactPending')) need('contactPending', this.contactWatch.pendingBytes);
       }
 
       // Joints the saved World saw break let go here too (their records come with the snapshot)
@@ -4376,7 +4378,8 @@ export class World {
       this.solver.lifecycle.set(sections.get('world.lifecycle')!);
       if (c) {
         const watch = this.contactWatch!;
-        for (const { name, buffer } of watch.snapshotBuffers()) this.device.queue.writeBuffer(buffer, 0, sections.get(name)!.slice());
+        for (const { name, buffer } of watch.snapshotBuffers(false)) this.device.queue.writeBuffer(buffer, 0, sections.get(name)!.slice());
+        watch.restorePending(sections.get('contactPending') ?? null);
         watch.parity = c.flip;
         this.contactsLive = c.live;
         this.contactOverflows = c.overflows;

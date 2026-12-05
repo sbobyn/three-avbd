@@ -60,6 +60,7 @@ flowchart TD
   Snapshot -. restore into a World rebuilt the same way .-> Buffers
   Snapshot -. "2026-12-04 slice 2: format 2 (contact stores to their in-use ranges), particle region, target records and host poses" .-> Deformable
   Sleep -. "sleep state, 2026-12-03 S4: contact events hold pairs across sleep (holdNote, holdCarry)" .-> Events[ContactWatch event pass]
+  Solve -. "ccd on, 2026-12-04 STE-3732 (branch ste-3732-ccd-impulse): the CCD touching pass adds speculative pushes to pending sets (eighth storage binding), carried until the begin takes them" .-> Events
   SDF --> Solve
   Solve --> Buffers[GPU body, joint and contact buffers]
   Buffers --> Draw[BodyMesh / ParticleMesh / ClothMesh / Three.js zero-copy drawing]
@@ -2692,7 +2693,8 @@ flowchart LR
   starts or stops touching another body. A begin says where (the contact points' average), the
   normal (from b towards a) and how hard (the normal impulse of the step they met in: a landing's
   is about m·v), for sounds, damage and triggers. With CCD on (2026-12-04, WC-13 slice 3) a
-  speculative contact is not touching; see [Continuous collision](#continuous-collision-first-slice-wc-12-2026-12-04-ste-3343).
+  speculative contact is not touching, and (since STE-3732, 2026-12-04) a begin's impulse also holds the pair's
+  speculative pushes since its last closed step; see [Continuous collision](#continuous-collision-first-slice-wc-12-2026-12-04-ste-3343).
 - On the GPU (`src/lib/contacts.ts`), after each step while any body reports: the step's pairs
   with a reporting body go into a hash set, and are checked against last step's set; only the
   changes are written out. So a resting pile costs a small pass a step, not a readback, and no
@@ -4328,6 +4330,24 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
     - FINDINGS 2026-12-04 "Continuous collision against moving fixed bodies" has the figures.
   - Cost on the M4 Max at `minSpeed` 4.8: nothing measurable on WC-6's mesh pour and on 10,000 boxes on a moving mesh
     platform. The on-to-off ratios moved by under 1% against `main`.
+- **No rebound from an impact's warm start** (STE-3732, 2026-12-04; branch `ste-3732-ccd-rebound` from `main` at
+  `58b0634`; tests in [`tests-gpu/ccd-rebound.gpu.test.ts`](../tests-gpu/ccd-rebound.gpu.test.ts)). The step that
+  stops a fast body ends with a normal force of about m·v/dt. Before this, the next step warm-started it at α·γ =
+  0.98, and with nothing left to stop it pushed the body back out.
+  - A padded (sweeping) pair's closed contacts are marked in that step: contact key bit 30, `CCD_IMPACT_BIT` in
+    [`wgsl-ccd.ts`](../src/avbd3d/gpu/wgsl-ccd.ts). The next step warm-starts a marked contact's λ at 0 (its
+    penalty as before) and marks it again only if its pair is still padded and the contact closed.
+  - Every warm-start path does this: the narrowphase, contact reuse (`copyContacts`) and `emitStaged` (meshes,
+    heightfields, a compound's reused contacts). Key matching ignores the bit. `readContactList` leaves it out of
+    `feature`; the raw `contacts` buffer has it.
+  - Bit 30 is free under CCD: only SDF point ids use it, and CCD refuses an SDF backend.
+  - Not marked: sphere contacts (`SPHERE_FEATURE`) and rolling contacts against meshes. The solve tells them by their
+    whole key, and it has no CCD variant, so spheres rebound as before.
+  - Measured on the M4 Max, 10 cm boxes and hull cubes: density 1 at 50-200 m/s and density 1000 at 50 m/s rebound
+    0-0.051 m/s (on `main`: 0.053-0.138 at density 1, 1.79-1.82 at density 1000, with gravity). Dense boxes and hulls
+    at 100 m/s still leave the wall at 7.6-7.8 m/s; the impact step itself spins them (FINDINGS).
+  - Unchanged: no pair sweeps in a resting stack, so nothing is marked; 10 boxes for 2 s are bit for bit the same with
+    `ccd` on and off. With `ccd` off no module changes.
 - **Meshes, heightfields and compounds** (WC-13 slice 2, 2026-12-04; branch `ste-3343-wc13-ccd-geometry` from `main`
   at `578b71c`, merged with `main` at `e377947`; `ccdGeometryWGSL` and `ccdEmitStagedWGSL` in
   [`wgsl-ccd.ts`](../src/avbd3d/gpu/wgsl-ccd.ts); tests in
@@ -4393,12 +4413,27 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
     - Without `open`, the module, its params and its dispatch are what they were. The fake-device World
       fingerprints are unchanged.
     - A fast body's begin comes at the step after the speculative contact stopped it, the step a World without CCD
-      reports it at. In the events test's landing (5 m/s) it is step 31 at 4.64 N·s, against step 31 at 5.07 without
-      CCD. Before this slice, with CCD it was step 30 at 0.43 N·s.
-    - **How hard** is still the begin step's final normal force times dt. The stopping step's push is not in it.
-      Bullets at 50 m/s begin with 0.84-0.85 of m·v, at 100 m/s 0.67-0.68, and at 200 m/s 0: the stopping step
-      took 183 of the 200 m/s, and the next step's final force was 0
-      ([`tests-gpu/ccd-events.gpu.test.ts`](../tests-gpu/ccd-events.gpu.test.ts)).
+      reports it at. In the events test's landing (5 m/s) it is step 31 at 5.069 N·s (4.64 before STE-3732), against
+      step 31 at 5.07 without CCD. Before this slice, with CCD it was step 30 at 0.43 N·s.
+    - **How hard** (contract change under CCD, STE-3732, 2026-12-04; branch `ste-3732-ccd-impulse` from `main` at
+      `96e3217`; tests in [`tests-gpu/ccd-impulse.gpu.test.ts`](../tests-gpu/ccd-impulse.gpu.test.ts)): the begin
+      step's final normal force times dt, plus the pair's speculative pushes since its last closed step. Each step a
+      pair's all-open manifolds add their push (|Σ λ.x|·dt) to the pair's entry in a pending set; while the pair stays
+      all open, the entry is carried to the next step's set (`pendingCarry`); the begin adds last step's entry. A pair
+      that misses a step or touches drops its entry. Without CCD a begin is what it was.
+      - Measured on the M4 Max (box, sphere and hull cube bullets, box and mesh walls): 1.000 of m·v at 50 and
+        100 m/s, and 0.912-0.915 at 200 m/s, where the stopping step's last 17 m/s ends with λ 0 and is in no final
+        force. Before, the begin was its own step's push only: 0.84-0.85 at 50 m/s, 0.67-0.68 at 100 and 0 at 200.
+      - Dense boxes and hulls at 100-200 m/s either pass the wall or are spun by the impact step and thrown back, so
+        their begin is above m·v (1.03-1.10; FINDINGS "CCD bullets", cause 3).
+      - The pending sets (`contact pending`, 2 × the pair sets' slots × 16 bytes) are the CCD events pipeline's
+        eighth storage binding (with the uniform, nine bindings; no pipeline has more than eight storage buffers).
+        They are made with the CCD pass, so a World that never steps with CCD has none, and nothing changes with
+        CCD off.
+      - Snapshots: `World.save` writes them (section `contactPending`) once made. `World.restore` loads them when
+        the snapshot has them (making them if this World had not), and otherwise empties them: a CCD snapshot saved
+        before STE-3732, or by a World that never stepped with CCD, loads, and a begin right after it reports its own
+        step's push only.
     - A pair whose contacts are all speculative after it began ends, as a separating one does.
 - **Cost.** Nothing while off: no module is compiled.
   - Once on, on the M4 Max (FINDINGS): a settled pile of 10,000 boxes is 5-8% slower (1.70 to 1.83 ms a step), and
