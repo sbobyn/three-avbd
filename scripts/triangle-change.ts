@@ -134,6 +134,24 @@
 //   least 1 mm a window there (1166 alone: 28-60 mm).
 //   Predictions: the ridge reproduces both, with restarts; the valley and the coplanar control hold (no landings, under
 //   0.1 mm a window, no restarts after 600).
+//
+// Results (2026-12-05, M4 Max; docs/FINDINGS.md "Friction state lost at a heightfield triangle change"):
+//   match (rerun): the check held (all 12 to 0.1 mm). 1166 lands 52, 57, 60, 64 times a window, every 10-11 steps,
+//     held. All 435 restarts: manifold found (normal turn 1.13°), key absent, nearest 185-317 mm against 30.0 mm: the
+//     distance test, held. Reference the terrain's face (normal within 2.7e-4-3.6e-4 rad of the triangle's), held.
+//     Agreement 438 of 469 (93%), MISSED as written (at least 95%): matched and restarted 0, unmatched and not
+//     restarted 31 (a soft predecessor). The restarted point carries 15-16% when it appears, at most 24% (median).
+//   census (rerun): the check held. Events 10,644: terrain clipped points on the triangle's face 10,265 (96%; 1.9% of
+//     their contact-steps), shape vertices 377 (0.02%), between compounds 2; all fresh keys. Held: terrain at least
+//     80%, compounds under 10%, the terrain's face at least 60%, clipped at least 5× vertices (92×), fresh at least
+//     90%, still bodies under 10% (0 of 177). MISSED: movers 20-60% (68 of 584, 12%). The body's-face label still
+//     takes 23,931 shape-vertex contact-steps (a box parallel to its triangle), with no events.
+//   rock: margin landings 53, 55, 60 (interval 10-11): not it, held. beta landings 53, 55, 58: still rocks, held;
+//     |d| 38.0, 40.9, 42.8 mm against 60.7, 59.9, 48.5, at most half MISSED. plane (27 samples, 6.66°, largest change
+//     14.8 mm): landings 0, restarts 0, |d| 16.1, 7.8, 7.6 mm: explains it, held.
+//   slab: coplanar 0.02, 0.00 mm a window over 600-1,800, held. Ridge 5.94, 6.62 mm, keys alternating every step
+//     (clipped points at penalty 1.7-2.4, 5-7% of the load, under the 10% count): slide reproduced, rocking MISSED (no
+//     landings), restarts as counted MISSED (0). Valley 8.44, 7.81 mm on three steady points: holds MISSED.
 
 import { buildCompounds, COUNTS, groundHeights, KINDS, PILE, pileLayout, TERRAIN, worldOptions } from '../examples/compounds-scene.ts';
 import { B_POS, B_ROT, BODY_FLOATS, CONTACT_WORDS, K_LAM, K_PEN, K_RA, K_RB, M_GEO, MANIFOLD_WORDS, SDF_ROLLING_BIT, STICK_BIT } from '../src/avbd3d/gpu/layout.ts';
