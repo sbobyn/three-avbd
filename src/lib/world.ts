@@ -339,6 +339,15 @@ export interface WorldOptions {
    */
   deepContacts?: DeepContacts;
   /**
+   * Opt-in, default false (STE-3762; absent or false: the World compiles exactly what it did). Every contact row's
+   * lever arms at the step-start rotation, as a rolling contact's already are, instead of the current one: a box or
+   * compound landing on an edge or a corner then keeps the rigid no-bounce answer instead of too much spin. Particle
+   * contacts take it too (they have no reference counterpart). Not part of what a snapshot checks: a snapshot restores
+   * into a World with either setting and continues with that World's. The 3D reference's Solver.stepStartArms.
+   * Measured on an M4 Max only; docs/API.md "Step-start lever arms".
+   */
+  stepStartArms?: boolean;
+  /**
    * Opt-in, absent by default (STE-3723; absent: the World compiles exactly what it did). A contact between a
    * particle and a rigid body rests at most this fraction of the particle's radius deep, instead of the World's
    * contact margin (0.01 m, half a 1 cm cloth particle): a rigid body on cloth then sits on the particles instead
@@ -1870,6 +1879,7 @@ export class World {
       ...(options.solidHeightfields !== undefined ? { solidHeightfields: options.solidHeightfields } : {}),
       ...(options.gridLevels !== undefined ? { gridLevels: options.gridLevels } : {}),
       ...(options.deepContacts !== undefined ? { deepContacts: options.deepContacts } : {}),
+      ...(options.stepStartArms ? { stepStartArms: true } : {}),
       ...(options.particleMarginFraction !== undefined ? { particleMarginFraction: options.particleMarginFraction } : {}),
       ...(options.particlePairMarginFraction !== undefined ? { particlePairMarginFraction: options.particlePairMarginFraction } : {}),
       ...(options.particleCcd ? { particleCcd: options.particleCcd } : {}),
@@ -2015,6 +2025,7 @@ export class World {
     if (options.positionPrecision !== undefined && options.positionPrecision !== 'compensated' && options.positionPrecision !== 'displacement' && options.positionPrecision !== 'f32') throw new TypeError(`World.create: positionPrecision must be 'compensated', 'displacement' or 'f32', not ${String(options.positionPrecision)}`);
     checkStability(options.stability, 'World.create');
     checkDeepContacts(options.deepContacts, 'World.create');
+    if (options.stepStartArms !== undefined && typeof options.stepStartArms !== 'boolean') throw new TypeError(`World.create: stepStartArms must be true or false, not ${String(options.stepStartArms)}`);
     if (checkParticleMarginFraction(options.particleMarginFraction, 'World.create') !== undefined && !(options.maxParticles! > 0)) throw new Error('World.create: particleMarginFraction needs maxParticles');
     if (checkParticlePairMarginFraction(options.particlePairMarginFraction, 'World.create') !== undefined && !(options.maxParticles! > 0)) throw new Error('World.create: particlePairMarginFraction needs maxParticles');
     if (options.particleCcd !== undefined && typeof options.particleCcd !== 'boolean' && options.particleCcd !== 'particles') throw new TypeError(`World.create: particleCcd must be true, false or 'particles', not ${String(options.particleCcd)}`);

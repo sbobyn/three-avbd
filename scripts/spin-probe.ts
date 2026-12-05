@@ -13,10 +13,16 @@
 //         (the variants stay compiled, minSpeed 0). `readFrom`: World.read() every step from that step (the read
 //         cadence decides when contact storage grows, so which steps are held, so the step numbers; the trace of
 //         body 1550 read every step from step 40).
-//   count [seeds]
+//   count [seeds] [arms]
 //         the pour of 10,000, ccd off and on, steps 1-300, World.read() every step: how many bodies ever gain more
 //         than 10 rad/s in one step, and how many of those have a part point more than 0.10 m under the ground in that
-//         step or the next; of those, how many were already more than 0.02 m deep the step before.
+//         step or the next; of those, how many were already more than 0.02 m deep the step before. `arms`: with
+//         WorldOptions.stepStartArms (STE-3762 slice 2).
+//   twin count seed ccd body step [readFrom]
+//         (STE-3762 slice 2) trace's run and reads up to step − 1, then World.save; step `step` in the original, in a
+//         default World restored from the snapshot (the control) and in one with stepStartArms restored from it: the
+//         body's |ω|, |v| and deepest part point after it, and the energy over it of the body and the compounds it
+//         touches. A snapshot restores into a World with either setting and continues with that World's.
 //
 // Expectations, stated before each run (2026-12-05):
 //   trace 10000 10002 on 2208 43: another compound, falling fast, lands on one end of the L-block and levers its other
@@ -27,12 +33,38 @@
 //     as a lever, and the body loses energy overall. (Right but for the energy: +2.3 J of 590.)
 //   count: hundreds of bodies gain more than 10 rad/s in a step without ccd (edge landings), a few tens of them end
 //     more than 0.10 m deep; with ccd fewer deep, not 0. (The deep counts right; the gain count wrong: 3,148-3,513.)
+// STE-3762 slice 2 (bounds fixed with the lead, 2026-12-05):
+//   count 10000,10002 (the control, on main with the option compiled out): reproduces the table above exactly, or stop.
+//     (Right: every cell.)
+//   count 10000,10002 arms: the gain counts 10-40% lower, the ccd-off deep counts about halved (guesses). The rule for
+//     the link to 2208 and 1550, fixed before the run: both ccd-off deep counts ≤ 60 supports it; both ≥ 95 refutes it;
+//     otherwise inconclusive; the ccd-on cells no higher than the default's. (Gains right, 17-19% lower; deep 75 and 71,
+//     37% and 42% lower, short of half: inconclusive; ccd on 9 and 10, lower.)
+//   twin: the control restored step reproduces the recorded one (2208: 22.48 rad/s, 0.163 m deep; 1550: +2.30 J), or
+//     the twins are not used; with stepStartArms, 2208 well below 22.48 rad/s and its deepest part point less than
+//     0.10 m deep, 1550's energy change over the step ≤ 0. (Controls exact. 2208 wrong: 23.05 rad/s, 0.154 m, the pair
+//     −121.76 J; 1550 right: −271.32 J, 15.98 rad/s, 0.133 m.)
+// STE-3762, the depth at the twin events (definitions and prediction fixed with the lead before the run, 2026-12-05):
+//   twin also prints, for the default and the option, the deepest part point after the event step (box corner or
+//   capsule-end bottom; its part), its height h0 above the ground at the step start (the snapshot's pose), and the
+//   event step's terrain contacts on that part (child bits 22-25 of the key): "near" is an anchor within 0.05 m of
+//   the point in the body frame (a quarter of the smallest part extent); for a near one, C0, final λ and the normal
+//   penalty against the body's m/dt². Classified: no near contact and h0 > 0.01 m (contactMargin): candidate 1, late
+//   first contact; no near contact and h0 ≤ 0.01 m: candidate 3 variant, selection or truncation (h0 ≤ 0: already in
+//   the ground; else within the margin); a near contact and more than 0.10 m deep: candidate 3, under-resolution.
+//   Prediction: candidate 1 at both events, default and option. The ω r dt estimate printed beside the measured fall
+//   is indicative. (1550 right: h0 0.020 m, no terrain contact on that part within 0.593 m. 2208 wrong by the fixed
+//   classes: h0 0.006 m, within the margin, no terrain contact on that part within 0.438 m, so the selection or
+//   truncation variant of candidate 3. The same in default and option.)
 //
 //   node --experimental-transform-types --no-warnings scripts/spin-probe.ts trace 10000 10002 on 2208 43
 //   node --experimental-transform-types --no-warnings scripts/spin-probe.ts trace 2000 2002 off 1550 56 40
 //   node --experimental-transform-types --no-warnings scripts/spin-probe.ts count 10000,10002
+//   node --experimental-transform-types --no-warnings scripts/spin-probe.ts count 10000,10002 arms
+//   node --experimental-transform-types --no-warnings scripts/spin-probe.ts twin 10000 10002 on 2208 43
+//   node --experimental-transform-types --no-warnings scripts/spin-probe.ts twin 2000 2002 off 1550 56 40
 import { DROP, JITTER, KINDS, MIX, PILE, PITCH, pileLayout, TERRAIN, groundHeights, worldOptions } from '../examples/compounds-scene.ts';
-import { B_ANGVEL, B_MOMENT, B_POS, B_ROT, B_SIZE, B_VEL, BODY_FLOATS, CONTACT_WORDS, K_LAM, K_RA, K_RB, M_GEO, MANIFOLD_WORDS } from '../src/avbd3d/gpu/layout.ts';
+import { B_ANGVEL, B_MOMENT, B_POS, B_ROT, B_SIZE, B_VEL, BODY_FLOATS, CONTACT_WORDS, K_LAM, K_PEN, K_RA, K_RB, M_GEO, MANIFOLD_WORDS } from '../src/avbd3d/gpu/layout.ts';
 import { transform, vec3 } from '../src/avbd3d/ref/math.ts';
 import { heightfieldCorners, type Heightfield } from '../src/queries/heightfield.ts';
 import { type Body, type Quat, type Vec3, World } from '../src/lib/index.ts';
@@ -119,8 +151,8 @@ function partPoints(body: Body): number[][] {
   return out;
 }
 
-async function make(count: number, seed: number, ccd: string, heights: Float32Array) {
-  const world = await World.create({ device: gpu, ...worldOptions(pileLayout(count)), solidHeightfields: 'columns', ...(ccd === 'on' ? { ccd: true } : {}) });
+async function make(count: number, seed: number, ccd: string, heights: Float32Array, arms = false) {
+  const world = await World.create({ device: gpu, ...worldOptions(pileLayout(count)), solidHeightfields: 'columns', ...(ccd === 'on' ? { ccd: true } : {}), ...(arms ? { stepStartArms: true } : {}) });
   return { world, ...place(world, count, seed, heights) };
 }
 
@@ -151,23 +183,26 @@ async function contactsOf(world: World, i: number, b: Float32Array) {
   const pairs = Math.min(c.manifolds, s.manifoldCapacity), points = Math.min(c.contacts, s.contactCapacity);
   const last = 1 - s.storage.parity;
   const [mw, cw] = await Promise.all([s.read(s.storage.manifoldBuffers[last], Math.max(1, pairs) * MANIFOLD_WORDS * 4), s.read(s.storage.contactBuffers[last], Math.max(1, points) * CONTACT_WORDS * 4)]);
-  const mu = new Uint32Array(mw), mf = new Float32Array(mw), cf = new Float32Array(cw);
+  const mu = new Uint32Array(mw), mf = new Float32Array(mw), cf = new Float32Array(cw), cu = new Uint32Array(cw);
   const q = state(b, i).q;
-  const out: { other: number; n: number[]; c0: number[]; lam: number[][]; r: number[][] }[] = [];
+  const out: { other: number; n: number[]; c0: number[]; lam: number[][]; r: number[][]; key: number[]; local: number[][]; pen: number[][] }[] = [];
   for (let m = 0; m < pairs; m++) {
     const o = m * MANIFOLD_WORDS;
     if (mu[o] !== i && mu[o + 1] !== i) continue;
     // The normal points from b to a (a > b): onto i when i is a
     const isA = mu[o] === i;
     const n = [...mf.subarray(o + M_GEO, o + M_GEO + 3)].map((x) => (isA ? x : -x));
-    const c0: number[] = [], lam: number[][] = [], r: number[][] = [];
+    const c0: number[] = [], lam: number[][] = [], r: number[][] = [], key: number[] = [], local: number[][] = [], pen: number[][] = [];
     for (let k = mu[o + 2]; k < mu[o + 2] + (mu[o + 3] & 15) && k < points; k++) {
       const w = k * CONTACT_WORDS;
       c0.push(cf[w + K_RB + 3]);
       lam.push([...cf.subarray(w + K_LAM, w + K_LAM + 3)]);
       r.push(qrot(q, [...cf.subarray(w + (isA ? K_RA : K_RB), w + (isA ? K_RA : K_RB) + 3)]));
+      key.push(cu[w + K_RA + 3]);
+      local.push([...cf.subarray(w + (isA ? K_RA : K_RB), w + (isA ? K_RA : K_RB) + 3)]);
+      pen.push([...cf.subarray(w + K_PEN, w + K_PEN + 3)]);
     }
-    out.push({ other: isA ? mu[o + 1] : mu[o], n, c0, lam, r });
+    out.push({ other: isA ? mu[o + 1] : mu[o], n, c0, lam, r, key, local, pen });
   }
   return out;
 }
@@ -241,9 +276,102 @@ if (part === 'trace') {
   }
 }
 
+/**
+ * A compound's lowest-point candidates at pose (p, q), as partPoints but tagged: its part, the point in the world, and
+ * the point in the body frame (a box corner's is fixed; a capsule end's bottom is taken at this pose).
+ */
+function taggedPoints(body: Body, p: number[], q: number[]) {
+  const add = (a: number[], b: number[]) => a.map((x, k) => x + b[k]);
+  const out: { part: number; world: number[]; local: number[] }[] = [];
+  body.compound!.shape.children.forEach((c, part) => {
+    const [x, y, z] = c.size;
+    if (c.shape === 'box') {
+      for (let k = 0; k < 8; k++) {
+        const local = add([...c.position], qrot([...c.rotation], [(k & 1 ? 0.5 : -0.5) * x, (k & 2 ? 0.5 : -0.5) * y, (k & 4 ? 0.5 : -0.5) * z]));
+        out.push({ part, world: add(p, qrot(q, local)), local });
+      }
+      return;
+    }
+    const r = x / 2, h = Math.max(y / 2 - r, 0);
+    for (const s of [-1, 1]) {
+      const e = add(p, qrot(q, add([...c.position], qrot([...c.rotation], [0, s * h, 0]))));
+      const world = [e[0], e[1] - r, e[2]];
+      out.push({ part, world, local: qrot(qinv(q), world.map((v, k) => v - p[k])) });
+    }
+  });
+  return out;
+}
+
+if (part === 'twin') {
+  // trace's run and reads up to step at − 1, World.save; then step `at` in the original, in a default World restored from
+  // the snapshot (the control: must give the original's step) and in a World with stepStartArms restored from it
+  const [count, seed, ccd, target, at] = [Number(process.argv[3]), Number(process.argv[4]), process.argv[5], Number(process.argv[6]), Number(process.argv[7])];
+  const readFrom = Number(process.argv[8] ?? Infinity);
+  const main = await make(count, seed, ccd, heights);
+  for (let s = 1; s <= at - 3; s++) {
+    main.world.step();
+    if (s >= readFrom) await main.world.read();
+  }
+  for (let s = at - 2; s <= at - 1; s++) {
+    main.world.step();
+    const b = await main.world.solver.readBodies();
+    await main.world.read();
+    await contactsOf(main.world, target, b);
+  }
+  const snapshot = await main.world.save();
+  /** Step `at` in `w`: the target's spin, speed and deepest part point after it, and the energy over it of the target and the compounds it then touches. */
+  const stepAt = async (w: Awaited<ReturnType<typeof make>>, label: string) => {
+    const before = await w.world.solver.readBodies();
+    w.world.step();
+    const after = await w.world.solver.readBodies();
+    await w.world.read();
+    const set = [...new Set([target, ...(await contactsOf(w.world, target, after)).map((c) => c.other).filter((o) => o !== w.terrain.index)])];
+    const sum = (b: Float32Array) => set.reduce((a, i) => { const st = state(b, i); return a + st.ke + st.m * 9.81 * st.y; }, 0);
+    const hf = w.terrain.heightfield!.heightfield;
+    let deepest = -Infinity;
+    for (const p of partPoints(w.pile.find((p) => p.index === target)!)) { const g = groundY(hf, p[0], p[2]); if (g !== null) deepest = Math.max(deepest, g - p[1]); }
+    const st = state(after, target);
+    console.log(`${label}: after step ${at} body ${target} |ω| ${f(len(st.w))} rad/s, |v| ${f(len(st.v))}, deepest part point ${f(deepest, 3)} m; KE + PE change over the step of bodies ${set.join(' ')} ${f(sum(after) - sum(before))} J`);
+    // The depth readout (definitions in the header): the deepest part point, its height at the step start, and the
+    // step's terrain contacts on that part near it
+    const pose = (b: Float32Array) => ({ p: [...b.subarray(target * BODY_FLOATS + B_POS, target * BODY_FLOATS + B_POS + 3)], q: [...b.subarray(target * BODY_FLOATS + B_ROT, target * BODY_FLOATS + B_ROT + 4)] });
+    const body = w.pile.find((p) => p.index === target)!;
+    const end = taggedPoints(body, pose(after).p, pose(after).q), start = taggedPoints(body, pose(before).p, pose(before).q);
+    let i = -1, depth = -Infinity;
+    end.forEach((t, k) => { const g = groundY(hf, t.world[0], t.world[2]); if (g !== null && g - t.world[1] > depth) { depth = g - t.world[1]; i = k; } });
+    const g0 = groundY(hf, start[i].world[0], start[i].world[2])!;
+    const h0 = start[i].world[1] - g0;
+    if (!(w.terrain.index < target)) console.log('  (the terrain is not the lower index: the child bits read below are B\'s)');
+    const near: string[] = [];
+    let nearest = Infinity;
+    const stiff = st.m / w.world.solver.params.dt ** 2;
+    for (const c of await contactsOf(w.world, target, after)) {
+      if (c.other !== w.terrain.index) continue;
+      c.key.forEach((key, k) => {
+        if (((key >>> 22) & 0xf) !== end[i].part) return;
+        const d = len(c.local[k].map((x, a) => x - end[i].local[a]));
+        nearest = Math.min(nearest, d);
+        if (d <= 0.05) near.push(`at ${f(d, 3)} m: C0 ${f(c.c0[k], 3)}, λ n ${f(c.lam[k][0], 1)}, |λ t| ${f(Math.hypot(c.lam[k][1], c.lam[k][2]), 1)}, normal penalty ${f(c.pen[k][0], 0)} = ${f(c.pen[k][0] / stiff, 3)} m/dt²`);
+      });
+    }
+    const kind = near.length ? (depth > 0.1 ? 'candidate 3, under-resolution' : 'a near contact, not more than 0.10 m deep') : h0 > 0.01 ? 'candidate 1, late first contact' : `candidate 3 variant, selection or truncation (${h0 <= 0 ? 'already in the ground' : 'within the margin'})`;
+    const r = len(end[i].local);
+    console.log(`  deepest point: part ${end[i].part} (${body.compound!.shape.children[end[i].part].shape}), body frame ${v3(end[i].local, 3)}, |r| ${f(r, 3)} m; height at the step start h0 ${f(h0, 3)} m, ${f(depth, 3)} m deep after: it fell ${f(h0 + depth, 3)} m in the step (ω r dt ${f(len(st.w) * r * w.world.solver.params.dt, 3)} m, indicative); terrain contacts on that part: ${nearest === Infinity ? 'none' : `nearest ${f(nearest, 3)} m`}${near.length ? `; near: ${near.join('; ')}` : ''} → ${kind}`);
+  };
+  await stepAt(main, 'original (saved after step ' + (at - 1) + ')');
+  main.world.destroy();
+  for (const arms of [false, true]) {
+    const t = await make(count, seed, ccd, heights, arms);
+    await t.world.restore(snapshot);
+    await stepAt(t, arms ? 'restored into a World with stepStartArms' : 'restored into a default World (control)');
+    t.world.destroy();
+  }
+}
+
 if (part === 'count') {
+  const arms = process.argv[4] === 'arms';
   for (const seed of (process.argv[3] ?? '10000,10002').split(',').map(Number)) for (const ccd of ['off', 'on']) {
-    const { world, terrain, pile } = await make(10000, seed, ccd, heights);
+    const { world, terrain, pile } = await make(10000, seed, ccd, heights, arms);
     const hf = terrain.heightfield!.heightfield;
     const deep = (body: Body) => {
       let w = -Infinity;
@@ -277,7 +405,7 @@ if (part === 'count') {
       const deepOnes = [...gained.keys()].filter((body) => (deepAfter.get(body) ?? 0) > 0.1);
       const already = deepOnes.filter((body) => gained.get(body)!.before > 0.02).length;
       const steps = [...gained.values()].map((g) => g.step).sort((a, c) => a - c);
-      console.log(`seed ${seed}, ccd ${ccd}: bodies gaining > 10 rad/s in a step ${gained.size} (steps ${steps[0]}-${steps.at(-1)}; the largest to ${f(Math.max(...[...gained.values()].map((g) => g.to)))} rad/s); of them > 0.10 m deep in that step or the next ${deepOnes.length}, of which already > 0.02 m deep the step before ${already}; the deepest ${f(Math.max(0, ...deepOnes.map((body) => deepAfter.get(body)!)), 3)} m; for example ${deepOnes.slice(0, 6).map((body) => `#${body.index} step ${gained.get(body)!.step} ${f(gained.get(body)!.from)} → ${f(gained.get(body)!.to)} rad/s, ${f(gained.get(body)!.before, 3)} → ${f(deepAfter.get(body)!, 3)} m`).join('; ')}`);
+      console.log(`seed ${seed}, ccd ${ccd}${arms ? ', stepStartArms' : ''}: bodies gaining > 10 rad/s in a step ${gained.size} (steps ${steps[0]}-${steps.at(-1)}; the largest to ${f(Math.max(...[...gained.values()].map((g) => g.to)))} rad/s); of them > 0.10 m deep in that step or the next ${deepOnes.length}, of which already > 0.02 m deep the step before ${already}; the deepest ${f(Math.max(0, ...deepOnes.map((body) => deepAfter.get(body)!)), 3)} m; for example ${deepOnes.slice(0, 6).map((body) => `#${body.index} step ${gained.get(body)!.step} ${f(gained.get(body)!.from)} → ${f(gained.get(body)!.to)} rad/s, ${f(gained.get(body)!.before, 3)} → ${f(deepAfter.get(body)!, 3)} m`).join('; ')}`);
     } finally {
       world.destroy();
     }
