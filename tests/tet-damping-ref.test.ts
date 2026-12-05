@@ -34,6 +34,8 @@
 // D8 stretched met. Lead's ruling (2026-12-05): the three are recorded as missed, logged with their stated bound
 // beside them, not asserted; no threshold chosen from the numbers. The cause, probed: the 20-iteration solve's
 // convergence, not the damping force (docs/FINDINGS.md 2026-12-05; the undamped leak is STE-3758).
+// (D9, 2026-12-05, the lead's review of #324) β is finite and at least 0: NaN, ±Infinity and negatives throw a
+//      RangeError and leave β as it was; 0 and a positive β are taken.
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -453,6 +455,23 @@ test('tet damping reference (D7): β 0 is no damping bit for bit, β acts, and n
   assert.deepEqual(run(0), plain, 'β 0 is no damping');
   assert.notDeepEqual(run(0.01), plain, 'it acts');
   assert.deepEqual(run(0.01, true), run(0, true), 'not in VBD mode');
+});
+
+test('tet damping reference (D9): β is validated, finite and at least 0', () => {
+  const s = solver();
+  const ps = ([[0, 0, 0], [0.1, 0, 0], [0, 0.1, 0], [0, 0, 0.1]] as P[]).map((p) => new Particle(s, 1, 0.01, p));
+  const tet = new TetElement(s, ps[0], ps[1], ps[2], ps[3], MATERIAL);
+  assert.equal(tet.damping, 0, 'off by default');
+  tet.damping = 0.01;
+  assert.equal(tet.damping, 0.01);
+  for (const bad of [Number.NaN, -1e-3, -Infinity, Infinity]) {
+    assert.throws(() => {
+      tet.damping = bad;
+    }, RangeError, `β ${bad}`);
+    assert.equal(tet.damping, 0.01, `β ${bad} leaves β as it was`);
+  }
+  tet.damping = 0;
+  assert.equal(tet.damping, 0);
 });
 
 test('tet damping reference (D8): released from a 30% stretch or compression, energy never rises and ends below the undamped run\'s', () => {

@@ -85,8 +85,18 @@ export class TetElement extends Force {
   /** μ and λ of the energy (Pa); see `snhParameters`. */
   mu: number;
   lambda: number;
-  /** Strain-rate damping β (s; 0: none): see the class comment. */
-  damping = 0;
+  /**
+   * Strain-rate damping β (s; 0: none): see the class comment. Finite and at least 0; anything else throws a
+   * RangeError and leaves β as it was (2026-12-05: before, a negative or NaN β was silently off).
+   */
+  get damping(): number {
+    return this.beta;
+  }
+  set damping(beta: number) {
+    if (!(beta >= 0 && Number.isFinite(beta))) throw new RangeError(`TetElement: damping β is finite and at least 0 (s), not ${beta}`);
+    this.beta = beta;
+  }
+  private beta = 0;
 
   constructor(solver: Solver, x0: Rigid, x1: Rigid, x2: Rigid, x3: Rigid, material: { mu: number; lambda: number }) {
     const bodies = [x0, x1, x2, x3];
