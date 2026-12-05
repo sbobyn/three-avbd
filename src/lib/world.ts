@@ -36,7 +36,7 @@ import { convexHull, geometryBody, hull, type HullShape, sphere } from '../avbd3
 import { cookTriangleMesh, type CookReport } from '../queries/mesh-cook.ts';
 import { heightfieldRecordVec4s, meshRecordVec4s, packHeightfieldRecord, packMeshRecord } from '../avbd3d/gpu/geometry-buffer.ts';
 import { HEIGHTFIELD_U16_QUANTUM, prepareHeightfield } from '../queries/heightfield.ts';
-import { checkHeightfieldOptions, heightfieldInfo, type HeightfieldInfo, type HeightfieldOptions } from './heightfield.ts';
+import { checkHeightfieldOptions, heightfieldColumnsDepth, heightfieldInfo, type HeightfieldInfo, type HeightfieldOptions } from './heightfield.ts';
 import { sceneAssetHash } from '../scene/asset-hash.ts';
 import { checkStaticMeshOptions, staticMeshInput, staticMeshSize, type StaticMeshGeometry, type StaticMeshInfo, type StaticMeshOptions } from './static-mesh.ts';
 import { BodyIds, RetiredBodies, assertOwner, sameReadStep, orderedEvents } from './identity.ts';
@@ -255,8 +255,11 @@ export interface WorldOptions {
    * of it can be under the surface, instead of once its centre is past its smallest half extent (capped at 10 cm). A
    * part landing past that in one step (a thin leg at 3-7.5 m/s) is pushed back up instead of let go and carried
    * through the ground. Meshes and spheres are unchanged. Measured on an M4 Max only; docs/API.md "Heightfields".
-   * 'columns' (opt-in, STE-3747): also, a box's, hull's or compound box/hull part's vertices under a heightfield
-   * triangle that made no contact take its face, so a part partly or wholly under the ground is pushed back up.
+   * 'columns' (opt-in, STE-3747): also, a box's, hull's, capsule's or sphere's vertices (a capsule's segment ends, a
+   * sphere's centre; bodies and compound parts, not particles) under a heightfield triangle that made no contact take
+   * its face, so a part partly or wholly under the ground is pushed back up; and addHeightfield's box reaches
+   * heightfieldColumnsDepth (4 cells, at most 2 m) below the lowest sample, so a body wholly under is paired (one
+   * deeper than that is lost, as before). docs/API.md "Heightfield columns".
    */
   solidHeightfields?: boolean | 'columns';
   /**
@@ -2369,7 +2372,9 @@ export class World {
    * `size` metres (row i along z, column j along x, centred on the heightfield's own origin, up +y), cells split
    * on the diagonal from sample (i, j) to (i + 1, j + 1), optional hole cells, stored once in the geometry
    * buffer as u16 quanta (or f32) with a hole bitset; no cook. A fixed body at its box's centre (the
-   * heightfield's own frame is placed by `position` and `rotation`). Spheres, capsules, boxes, hulls and particles
+   * heightfield's own frame is placed by `position` and `rotation`; with `solidHeightfields: 'columns'` the box
+   * reaches heightfieldColumnsDepth below the lowest sample and as far above the highest, so a body wholly under is
+   * paired). Spheres, capsules, boxes, hulls and particles
    * collide with its triangles from above (one-sided, as a mesh's front), raycasts hit
    * it (both sides) and query snapshots answer for it. Null when the world is full. Throws, changing nothing, on
    * a bad grid (rows or columns outside 2..1025, a heights length other than rows × columns, a non-finite height,
@@ -2402,7 +2407,9 @@ export class World {
     try {
       this.solver.prepareHeightfields();
       this.solver.writeGeometry(offset, packHeightfieldRecord(hf));
-      body = this.add('heightfield', staticMeshSize(hf.boxMin, hf.boxMax), {
+      // 'columns': the box reaches below the lowest sample (and as far above the highest), so a body wholly under is paired
+      const depth = this.solver.solidHeightfields === 'columns' ? heightfieldColumnsDepth(hf) : 0;
+      body = this.add('heightfield', staticMeshSize([hf.boxMin[0], hf.boxMin[1] - depth, hf.boxMin[2]], hf.boxMax), {
         position, rotation: q as Quat, fixed: true,
         ...(options.friction !== undefined ? { friction: options.friction } : {}),
         ...(options.group !== undefined ? { group: options.group } : {}),
