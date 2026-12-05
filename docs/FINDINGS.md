@@ -90,6 +90,111 @@ the first run). All held.
 `releaseSlidingAnchors` or `carryRoundSlip` (which has no GPU port) was not measured. Neither were meshes, nor
 compounds other than the tables.
 
+**Added 2026-12-05, after the lead's ruling on bound 6.**
+- The ruling: bound 6 is missed, 0 of 8, recorded as written, with no replacement. #372 stays a draft and does not
+  merge on the lead's authority; the lead puts it to Steven with the figures.
+- The lead asked for bounds 7 and 8 as logged figures (bodies lost still bounded at 0) and one trace each of tables
+  1166 and 224. Predictions were committed before each run, and the trace's one rerun was committed before it ran.
+  M4 Max, `apple · metal-3`.
+
+**Bound 7, the 2,000 pour to step 3,000** (`scripts/gpu-stick-by-force.ts pour`).
+- **Lost: 0 with the option.** Held.
+- The default run reproduces #362's counts exactly.
+
+| Window | > 1 mm, default / option | > 10 mm | > 100 mm (largest, mm) | KE median per sample, J |
+|---|---|---|---|---|
+| 600–1,200 | 1,823 / 721 | 584 / 131 | 11 (397) / 8 (2,683) | 0.494 / 4.12 |
+| 1,200–1,800 | 1,855 / 577 | 527 / 83 | 7 (1,025) / 8 (1,301) | 0.420 / 0.603 |
+| 1,800–2,400 | 1,872 / 545 | 516 / 63 | 9 (950) / 5 (146) | 0.606 / 0.468 |
+| 2,400–3,000 | 1,872 / 514 | 488 / 51 | 7 (262) / 6 (274) | 0.131 / 0.351 |
+
+- **Fewer movers.** With the option, compounds moving more than 1 mm fall to 27–40% of the default's, and those moving
+  more than 10 mm to 10–22%.
+- **No fewer large events.** Compounds moving more than 100 mm are about as many as by default. The largest, 2,683 mm,
+  is in the first window.
+- **Kinetic energy.** The median is higher in three of the four windows, 8.3× in the first. The largest sample is 976 J
+  there, against 63 J by default.
+- **Deep counts.** These are contacts with stored C0_n under −0.05 m at steps 600, 1,200, …, 3,000: 3, 2, 1, 1, 1 with
+  the option against 6, 6, 4, 4, 4. None is under −0.10 m in either run.
+- Expectations: under half at > 1 mm, held. Under a fifth at > 10 mm, missed in the first window (22%). About as many at
+  > 100 mm, held. The KE median under the default's, missed in three windows. Deep counts within 2×, missed from step
+  1,800, where there are fewer.
+- What raises the kinetic energy in the first window was not traced.
+
+**Bound 8, the cost** (`cost`, three runs). This is the falling 2,000 pour from step 30: 5 rounds of 30 steps per
+World, ordered without, with, then without again (the A/A). **M4 Max only.**
+- With / without: 1.014, 0.986, 0.988. The A/A: 1.005, 0.999, 1.001.
+- Every run counts, and every ratio is outside 1%, in both directions. The expectation of 0.99–1.01 is missed.
+- No other GPU process ran; the CPU load average was 12–20.
+- The World with the option has fewer contacts at the end of the window, 14,553 against 14,589: its trajectory differs.
+
+**The trace** (`trace`): the `tables` World again, its contacts and bodies read after every step.
+- Both runs reproduce `tables` to 0.01 mm.
+- The default rule, recomputed from the buffers, equals the default run's bit on 99.4% of loaded contact-steps.
+- **Readout errors in the first run**, corrected before the rerun:
+  - Σθ summed f32 noise, about 0.04° a step.
+  - Σ|d| included jitter.
+  - Step 1's start poses were read before the upload.
+  - The rerun uses the net move and net turn per 100 steps.
+- Loads below are |λ_n|-weighted. "Penalty" is the friction row's (the larger of pen.y and pen.z).
+- **1166 (worse than the default in every window): a rocking cycle, with its heaviest point re-keyed every cycle.**
+  - The table lies on its top. Every 10–11 steps it moves from a 3-point support to an 8-point support (on three
+    parts) and back.
+  - On three points (3–4 steps), it slides 0.17–0.50 mm a step. The heaviest point there carries about 250 N, 70% of
+    the load, at 0.0–1.2% of its cone, with a penalty of 5–190. The other points' penalties are 2,200–5,500.
+    - That point's |C0_t| grows 0.09 → 1.24 mm while the table moves 1.33 mm. Its anchors are kept but hold
+      nothing.
+  - On eight points (about 6 steps), it moves 0.03–0.06 mm a step.
+  - At each landing, the heaviest point's key changes: triangle 46836 ↔ 47350 and feature 28 ↔ 29. So its anchors
+    are re-taken and its penalty starts again.
+  - The points that lifted carried no load, so the force rule cleared their bit (λ_n not pushing). They are
+    re-anchored at each landing too.
+  - One point, kept since step 1, stays loaded throughout (89–127 N), at 34–45% of its cone. The table turns 1.1–1.4° per 100
+    steps about an axis 7° from vertical (a yaw), and the default turns the same way (1.0–1.2°).
+  - Load at the cone is 2%. The slope under it is 6.4°, against atan 0.6 = 31.0°.
+  - **Of the lead's cases:**
+    - Not (ii).
+    - Not (iii): no load is on anchors kept 60+ steps with |C0_t| ≥ 1 mm.
+    - Not (i) as stated ("fresh keys each step"): over its moving steps, 3% of the load is on fresh keys
+      (6% more on points whose bit was cleared).
+    - It is **(iv), a rocking cycle, in which (i)'s contact-identity change hits the heaviest point once a cycle**.
+  - What makes the key change: the point moves to the other triangle's slot, with another feature, as the table rocks.
+    Why the table rocks was not measured; #366's candidate T4 (points entering and leaving the set) is not ruled out.
+  - Predictions held: the key changing every 8–12 steps between two triangles, the anchors re-taken, and the penalty,
+    |λ_t| and |C0_t| figures. Missed: "the feature the same". The rocking was not predicted.
+- **224 (worse late, 1,800–2,400): two top points, and the stiffer one slides.**
+  - It holds over 1,200–1,800: 0.12–0.70 mm net per 100 steps, moving on 183 of 600 steps, with 98% of the load
+    on kept anchors and none at the cone.
+    - There one point (triangle 51871, feature 1) is kept for about 700 steps, at 76% of its cone with |C0_t|
+      2.7–2.9 mm. The stated tests flag this window (iii), but the table is still in it.
+  - From step 1,800 it moves again: 1.6 → 14.1 mm per 100 steps by 2,200–2,300. It turns 1.3–2.0° per 100 steps
+    about axes 18–39° from vertical, then 70° (a tilt), against the default's 0.35–0.70°.
+  - The listing over steps 2,240–2,260 shows the mechanism:
+    - The same point (51871/1), penalty 3.3e3, is kept 10–17 steps, reaches the cone, has its bit cleared and is
+      re-anchored, over and over.
+    - Beside it, a soft point (penalty 2.4e2–5.6e2) holds 3–21% of its cone while its |C0_t| grows 2.1 → 5.6 mm.
+  - The slope under it is 16.5°: not (ii).
+  - **Of the lead's cases: (iv) over 600–1,200 and 1,800–2,400.** The tangential load goes to the stiff point, which
+    slides at the cone, while the soft kept point holds little.
+  - Whether the release of the 700-step anchor at about 1,800 pulled the table, (iii), was not listed step by step, so
+    it is not shown.
+  - The prediction "the point at the cone 10× stiffer than each kept point" is missed as written: 13.8× at 2,240,
+    falling to 5.9× at 2,260.
+- **The five that hold only from step 1,800: settling from being placed, as the 12° slab was.**
+  - Their net move per 100 steps falls over 600–1,800:
+    - 1754: 3.1 → 0.02 mm.
+    - 530: 1.3 → 0.03 mm.
+    - 1112: 1.1 → 0.03 mm.
+    - 998: 0.63 → 0.08 mm.
+    - 260: one slide of 24.4 mm over 600–700, then 2.0 → 0.15 mm.
+  - The prediction (at least 10× in 4 of 5) held; 998 fell 7.6×.
+  - By default the same tables keep a steady 1.6–4.1 mm per 100 steps.
+  - So bound 6's window, starting at step 600, was too early for these five. As ruled, it is recorded, not moved.
+- **Common to 1166 and 224.** A kept anchor holds only as much as its friction row's penalty lets it. With the
+  reference's β (1e4), that penalty ramps by 1e4·|C| an iteration. Points that are re-anchored often, or that slip
+  little, stay soft (10¹–10² against 10³ on the others), so the tangential load goes elsewhere. Nothing beyond these
+  readouts was measured.
+
 ## 2026-12-05 — Stick by force and carried round slip in the reference: two opt-ins, `stickByForce` (A) and `carryRoundSlip` (D); the capsule holds with D, the 20° slide-back is gone with A; the lead's ruling on #368's bounds 2 and 4 (STE-3767)
 
 Source: `main` at `54a0fce` plus this branch. `src/avbd3d/ref/` gains two options, both off by default. No GPU

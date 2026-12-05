@@ -125,6 +125,36 @@
 //       goes to the stiffest point, which slides, while the soft kept points hold little: (iv).
 //     The five, over 600-1,800, the net move per 100 steps: settling, falling at least 10× from the first chunk after
 //       600 (or after a slide inside 600-1,200) to the last before 1,800, for at least 4 of 5.
+//
+// Results (2026-12-05, M4 Max; docs/FINDINGS.md "`stickByForce` on the GPU", additions of the same date):
+//   pour (logged; lost bounded): lost 0, held. The default reproduces #362 (1,823 and 584 over 600-1,200; 516 > 10 mm
+//     over 1,800-2,400). With the option, > 1 mm per window 721, 577, 545, 514 (default 1,823-1,872): under half,
+//     held. > 10 mm 131, 83, 63, 51 (default 584, 527, 516, 488): under a fifth MISSED in 600-1,200 (22%), held after.
+//     > 100 mm 8, 8, 5, 6 (default 11, 7, 9, 7), largest 2,683 mm in 600-1,200: about as many, held. KE median per
+//     window 4.12, 0.603, 0.468, 0.351 J (default 0.494, 0.420, 0.606, 0.131): under the default's MISSED in three of
+//     four windows. Deep counts (C0_n < −0.05 m) 3, 2, 1, 1, 1 (default 6, 6, 4, 4, 4), none under −0.10 m in either:
+//     within 2× MISSED from step 1,800 (fewer, 1 against 4).
+//   cost (logged): 3 runs, every A/A within 1% (1.005, 0.999, 1.001), so all count; with / without 1.014, 0.986,
+//     0.988: outside 1% in all three, in both directions; the expectation 0.99-1.01 MISSED. No other GPU process ran
+//     during the runs; load averages 12-20 (CPU).
+//   trace, first run: reproduces `tables` to 0.01 mm. The default rule recomputed equals the default run's bit on
+//     109,786 of 110,468 loaded contact-steps (99.4%); the |P_t(d_start)| check against |C0_t| printed NaN (not
+//     available). Its Σθ and Σ|d| readouts were wrong (above).
+//   trace, rerun: reproduces `tables` to 0.01 mm. Against the predictions:
+//     1166: its heaviest point's key changes every 10-11 steps, held; the triangle alternating between two values
+//       (46836 and 47350), held; the feature the same, MISSED (28 and 29: both fields change; fresh-key events 'both'
+//       107, 59, 58 a window, 'the feature' 5, 59, 58); re-taken at each change, held; penalty under 1e3 (5-190 against
+//       2.2e3-5.5e3 on the other points), |λ_t| under 5% of μ|λ_n| (0.000-0.012), |C0_t| growing by the body's move
+//       (0.09 to 1.24 mm over steps 1,170-1,173 as the body moved 1.33 mm), held. Not predicted: the table rocks on a
+//       10-11-step cycle between 3 loaded points and 8; the lifted points have no load, so the force rule clears their
+//       bit, and each landing re-anchors them; it turns 1.1-1.4° per 100 steps about an axis 7° from vertical (a yaw)
+//       around its one point kept since step 1, as the default does (1.0-1.2°).
+//     224: (iv) by the stated tests over 600-1,200 and 1,800-2,400, (iii) over 1,200-1,800, where it held (1.55 mm). The
+//       point at the cone with a penalty at least 10× each kept point's: MISSED as written (3.3e3 against 2.4e2-5.6e2,
+//       13.8× at step 2,240 falling to 5.9× at 2,260).
+//     The five: net move per 100 steps falling at least 10× over 600-1,800 for 4 of 5, held (1754 155×, 530 53×, 1112
+//       42×, 260 13× after its slide at 600-700; 998 7.6×). The first run's "turn over 1° in the first chunk", judged
+//       with the corrected net turn: only 260 (0.89°), MISSED.
 
 import { buildCompounds, COUNTS, groundHeight, groundHeights, KINDS, PILE, pileLayout, TERRAIN, worldOptions } from '../examples/compounds-scene.ts';
 import { B_POS, B_ROT, BODY_FLOATS, CONTACT_WORDS, K_LAM, K_PEN, K_RA, K_RB, M_GEO, MANIFOLD_WORDS, STICK_BIT } from '../src/avbd3d/gpu/layout.ts';

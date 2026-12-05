@@ -2783,6 +2783,12 @@ Max only ([FINDINGS](FINDINGS.md) 2026-12-05 "`stickByForce` on the GPU"). No co
     - Three keep moving (1.6–55 mm a window), one more than by default.
   - The 2,000 pour (bodies lost) and the cost are not measured.
   - Not measured with `releaseSlidingAnchors` or on SDF contacts.
+  - Added 2026-12-05, after the lead's ruling (FINDINGS):
+    - The pour lost 0 bodies, with 27–40% as many compounds moving more than 1 mm as by default.
+    - Its KE median is higher in three windows of four.
+    - Cost on the M4 Max: 0.986–1.014 of the default in three runs. Each run is outside 1%, in both directions.
+    - Traced: 1166 rocks, and its heaviest point's key changes every cycle. 224's tangential load goes to its stiff
+      point, which slides at the cone. Neither is on a slope steeper than atan μ.
 
 ### Island sleeping (opt-in) — 2026-12-03, STE-3332
 
