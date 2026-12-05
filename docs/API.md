@@ -288,6 +288,13 @@ flowchart TD
   particle's radius when exactly one body is a particle) and appends that function with the fraction as a constant;
   no binding, layout, buffer, Params word or solve module changes, and a solver or World without it compiles what it
   did (`tests/particle-margin-variant.test.ts`; the default Worlds' fingerprints in `tests/capsule-variant.test.ts`).
+  Since STE-3658 D5 slice 3 (2026-12-05, source branch `ste-3658-tet-contact` from `main` at `fa8b99e`) opt-in
+  `particlePairMarginFraction` (`GpuSolverOptions`, `WorldOptions`) goes through the same `particleMarginWGSL` sites:
+  `particlePairMargin` then also caps a pair of two particles at the fraction of the smaller radius (with both options
+  one function carries both constants); absent, every text is what it was (`particleMarginFraction` alone pinned to
+  main's text in `tests/particle-margin-variant.test.ts`). `addTets({ collide })` adds no module: it uses the
+  self-collision broadphase (`setSelfCollision`) and the no-collide list (`excludeParticlePairs`, one entry per pair
+  sharing a tet, tied to that tet's slot). No binding, buffer or dispatch; bind groups stay at 8 storage buffers.
   Since STE-3653 (2026-12-04, source branch `ste-3653-split-iterations` from `main` at `bfee84a`) opt-in
   `particleIterations` (`WorldOptions`, `World.particleIterations`, `GpuSolver3D.particleIterations`; particle solvers
   only) changes only `SolveStage3D.encode`: with a count unequal to `iterations` the loop runs the larger, an
@@ -1157,6 +1164,7 @@ device, settings and provenance must accompany performance claims.
 | `src/avbd3d/ref/hinge.ts`, the hinge text of `src/avbd3d/gpu/wgsl-solve.ts` | Hinges (STE-3336/3337/3338, 2026-12-03): the reference `Hinge` (opt-in: the oracle's forces are untouched) and the GPU variant it validates; `examples/hinges-scene.ts` (20-link chain, 200 ragdolls on stairs) through `World` |
 | `src/avbd3d/ref/tet.ts` | Tetrahedral soft bodies, CPU reference (D5 slice 1, STE-3658, 2026-12-04): `TetElement` (Stable Neo-Hookean, Smith et al. 2018 Eqn. 11 without the log term; per-particle gradient and exact PSD 3 × 3 block in the particle solve; no dual), `snhParameters`/`lame`, `latticeTets` (5 tets a cell) and the test-only `ParticlePlane`; opt-in, so the oracle's forces and solver are untouched; validated by `tests/tet-reference.test.ts`. Since slice 2 (2026-12-04) the reference the GPU element is validated against; `latticeTets` and `snhParameters` are exported from the package |
 | `src/avbd3d/gpu/wgsl-tet.ts`, `src/lib/particles.ts` `TetElements`, `World.addTets` | Tet elements on the GPU (D5 slice 2, STE-3658, 2026-12-04): the `T_TET` record (`layout.ts`), the particle-primal and topology rewrites compiled at the first tet (`GpuSolver3D.enableTets`, `appendTets`, `setTetsEnabled`), and the World's handle; validated by `tests-gpu/tet.gpu.test.ts` (single steps against `TetElement`, World envelopes); measurements in `scripts/tet-measure.ts`, the lone-tet drift and its fix (the displacement-gradient form, slice 3) emulated in `scripts/tet-rest-drift.ts` |
+| `World.addTets({ collide })`, `tetExclusions` (`src/lib/world.ts`), `particlePairMarginFraction` (`wgsl-particle-margin.ts`) | Tet contact (D5 slice 3, STE-3658, 2026-12-05): colliding tet bodies through the self-collision broadphase, the pairs sharing a tet kept apart through `excludeParticlePairs` (tied to the tet's slot), and the opt-in pair margin; validated by `tests/tet-contact.test.ts`, `tests-gpu/tet-contact.gpu.test.ts` and `tests/particle-margin-variant.test.ts`; the exclusions' cost in `scripts/tet-measure.ts exclusions`; page `examples/jelly-pour.html` (`jelly-pour-scene.ts`) |
 | `src/avbd3d/gpu/wgsl-joint-pull.ts` | A fixed joint's pull threshold apart from its fracture word (STE-3338, 2026-12-04): the rewrite of the fixed joint's fracture test that reads `J_PULL` (`rA.w`), compiled at the first joint with `JointSpec.breakPull`; the reference is `Joint.fracturePull`; validated by `tests-gpu/joint-pull.gpu.test.ts`, host side in `tests/joint-pull.test.ts` |
 | `src/avbd3d/gpu/wgsl-gyroscopic-midpoint.ts` | Gyroscopic midpoint (STE-3696 follow-on, 2026-12-04): the opt-in rewrite of `warmStartBodies`' `gyroscopicSpin` call to `gyroscopicMidpoint` (implicit midpoint rule, three Newton steps), applied right after the body-frame inertia rewrite with `gyroscopicMidpoint`; the reference is `gyroscopicMidpoint()` in `src/avbd3d/ref/solver.ts`; validated by `tests/gyroscopic-midpoint.test.ts` and `tests-gpu/gyroscopic-midpoint.gpu.test.ts` |
 | `src/avbd3d/gpu/wgsl-exact-spin.ts` | Exact spin (STE-3698, 2026-12-04): the opt-in rewrite of `updateVelocities`' angular velocity line, the exact inverse of `qadd` (`2 vec(Δq) / (Δq.w h)`, `Δq.w` floored at ½), applied last to every built-in solve module with `exactSpin`; the reference is `exactSpin()` in `src/avbd3d/ref/solver.ts`; validated by `tests/exact-spin.test.ts` and `tests-gpu/exact-spin.gpu.test.ts` |
@@ -3420,13 +3428,55 @@ Opt-in, absent everywhere by default. Design and plan: [SOFT_BODY_DESIGN](SOFT_B
   - **Ground contact is the particle path's**: particles rest at their radius less the 1 cm contact margin
     (`particleMarginFraction` changes that), and a body landing faster than about one radius a step sinks in on
     impact (no particle CCD): a 5 cm drop of 8.3 mm particles reaches 9.9 mm into a box before settling.
-  - Particles of different sets do not collide yet (slice 3), nor within a set without `setSelfCollision`.
+  - Bodies collide with each other only with `collide` ([Tet contact](#tet-contact-d5-slice-3-2026-12-05-ste-3658)).
   - Cost (indicative, not yet measured on a quiet GPU): in a 60 Hz frame of two 120 Hz steps, about 1,000 cubes of
     64 particles at 10 iterations and 128 to 256 at 20 fit in 16 ms on an M4 Max ([FINDINGS](FINDINGS.md); no M1 or
     GTX 1080 figure).
 - Solver level: `GpuSolver3D.appendTets([{ x, inverse, edges, volume, mu, lambda, on? }])` (`edges`: the rest
   edges X_l − X_0, l = 1..3, 9 numbers; required since slice 3), `setTetsEnabled`,
   `enableTets`, `tetCode`; a reference holding `TetElement`s compiles them at construction.
+
+#### Tet contact (D5 slice 3, 2026-12-05, STE-3658)
+
+```ts
+const world = await World.create({ renderer, maxBodies: 8, maxParticles: 64 * 256, particlePairMarginFraction: 0.1 });
+const cube = world.addParticles({ positions, masses, radius: cell / 2 })!;        // particles of half a cell
+world.addTets(cube, tets, { youngs: 1e5, poisson: 0.3, collide: true });           // collides with other such bodies
+```
+
+Opt-in, absent by default; [FINDINGS](FINDINGS.md) 2026-12-05 (M4 Max only). Page: `examples/jelly-pour.html`.
+
+- `addTets(set, tets, { …, collide: true })`: the body's particles collide with every other colliding tet body's
+  and every self-colliding cloth's, as spheres of their radii (all particles collide with rigid bodies either way).
+  It makes `set` self-colliding (`world.setSelfCollision`) and keeps every two particles that share a tet apart
+  while that tet acts (the solver's no-collide list: 144 entries for a 3 × 3 × 3 lattice cube besides its 135
+  records' own, tied to the tet's slot). `tets.collide` reads it. Removing the tets turns the set's self-collision
+  off (unless another colliding tet body is on it). Refused where self-collision is (sleep, islands, fixed storage).
+  - A disabled body (`setEnabled(false)`) collides with itself: its exclusions hold only while its tets act, as a
+    disabled cloth's do. Sleep must never disable tet records: a sleeping body's exclusions would lapse with them.
+- `particlePairMarginFraction` (`WorldOptions`, a number in (0, 1]): a pair of two particles rests at most this
+  fraction of the smaller radius into each other instead of the World's contact margin (1 cm). It applies to every
+  particle–particle pair in the World, self-colliding cloth's too (measured: two crosswise sheets of r 25 mm rest
+  7.0 mm farther apart with 0.1). `collide` does not set it, but colliding bodies need it: two bodies' particles rest
+  2r − margin apart, and a lattice face's centre is cell/√2 from its corners; with r = cell/2 and the 1 cm margin on
+  3.3 cm cells that is 23.3 mm against 23.6 mm, so a particle can be pressed through the other body's face. The tests
+  use 0.1 (31.7 mm).
+- Measured (`tests-gpu/tet-contact.gpu.test.ts`, 0.1 m cubes of 3³ cells, r 16.7 mm, 20 iterations at 120 Hz): no
+  two bodies' particles closer than 30.7 mm at rest in a drop, a stack of 4, a head-on meeting and a pour of 64 into
+  an open box (none lost, every cube within 2% of its volume); a stack of 4 rests within 0.2 mm of its predicted
+  height; a rigid box rests on a cube and a cube on a rigid box, particle centres 6.8 mm off the box.
+- Limits:
+  - Contact is particle against particle, found once a step: a pair closing by more than about a particle radius in a
+    step can overlap before any contact exists (a 60 Hz cloth landing: 19 mm against 25 mm radii, with or without
+    the pair margin). Keep speeds under r / dt.
+  - Bodies spawned deep in each other may stay interleaved: two cubes overlapping by half a cube pushed apart
+    (centroids 50 to 78 mm) but kept a pair at 29.8 mm, under the resting distance, after 2 s. Nothing knows which
+    side of the other body a particle is on.
+  - Every colliding set collides with every other self-colliding set (no choosing which meet).
+  - `describe()` reports tets as a gap; their set's `selfCollision` alone would not reproduce the exclusions.
+  - Cost: the no-collide list is a sorted list searched by halving (`ignored()`): at 1,000 cubes 279,000 entries, 19
+    halvings. Step time with `collide` against without: [FINDINGS](FINDINGS.md) (a ratio under load, not a quiet
+    figure).
 
 #### Rayleigh damping (D3-6, 2026-12-04, STE-3653)
 
@@ -4779,6 +4829,9 @@ Measured on the M4 Max only ([FINDINGS](FINDINGS.md) 2026-12-04 "A particle cont
 // A rigid body on cloth sits on the particles, not half a radius into them
 const world = await World.create({ renderer, maxBodies: 64, maxParticles: 4096, particleMarginFraction: 0.1 });
 ```
+
+Since 2026-12-05 (STE-3658) `particlePairMarginFraction` does the same for pairs of two particles, through the same
+rewrite ([Tet contact](#tet-contact-d5-slice-3-2026-12-05-ste-3658)); either option alone or both.
 
 - **What it does.** A contact rests `contactMargin` (0.01 m) past touching. With the option, a contact between a
   particle and a body that is not a particle uses `min(contactMargin, fraction × the particle's radius)` instead:

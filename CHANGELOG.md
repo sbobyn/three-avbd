@@ -5,7 +5,8 @@
 ### Added
 
 - `three-avbd/advanced` exports `sail(body)` and `SHAPE_SAIL`: mark a reference box as a sail the solver's wind pushes, and read its body-record tag (STE-3750).
-- `world.addTets(set, tets, { youngs, poisson, rest? })`: Stable Neo-Hookean tetrahedra on a particle set (volumetric soft bodies), with the `TetElements` handle, and `latticeTets(nx, ny, nz, cell)` and `snhParameters(youngs, poisson)` exported. Particles of different sets do not collide yet (STE-3658).
+- `world.addTets(set, tets, { youngs, poisson, rest? })`: Stable Neo-Hookean tetrahedra on a particle set (volumetric soft bodies), with the `TetElements` handle, and `latticeTets(nx, ny, nz, cell)` and `snhParameters(youngs, poisson)` exported. With `collide: true` a body collides with other colliding bodies and with self-colliding cloth, and the new World option `particlePairMarginFraction` caps how far two particles rest into each other (STE-3658).
+- `examples/jelly-pour.html`: soft cubes poured in waves into an open box, 64 to 512 of them (STE-3658).
 
 ### Shipped in 0.4.0-rc.1 but missing from its notes
 

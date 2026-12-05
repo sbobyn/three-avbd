@@ -3595,8 +3595,9 @@ export class World {
    * any other mesh is `{ positions, tets }` of your own. The particles' masses are the set's (a quarter of
    * each tet's mass on each corner is the usual choice). Opt-in: the World compiles the tet variants (with
    * the four-endpoint ones) at the first call; refused where bending is (sleep, fixed storage, islands).
-   * Placed at the next step. Particles of different sets do not collide yet (slice 3). Measured on the M4
-   * Max only (docs/FINDINGS.md).
+   * Placed at the next step. With `collide` (slice 3) the body collides with other colliding bodies and
+   * self-colliding cloth (TetOptions.collide; it needs the World's particlePairMarginFraction to keep bodies
+   * apart). Measured on the M4 Max only (docs/FINDINGS.md).
    */
   addTets(set: ParticleSet, tets: ArrayLike<number> | readonly (readonly [number, number, number, number])[], options: TetOptions): TetElements {
     const what = 'addTets';
