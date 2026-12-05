@@ -20,8 +20,10 @@
 // fallback runs them; workgroup w ≥ 1 runs chunk w − 1 in parallel when it is clean, and nothing when it
 // is dirty. The result is the present fallback's to the bit (the clean chunks' order never mattered),
 // with no extra dispatch. colorScatter marks the dirty chunks in a bitmap after the colour histogram
-// (one bit per bucket slot, set at a chunk's first slot); colorCount clears it in the same step, so it
-// never outlives the colouring that made it.
+// (one bit per bucket slot, set at a chunk's first slot): a pending body marks its own chunk and those of
+// its neighbours in its bucket colour (their slots are known once the histogram is scanned), and every
+// other body does nothing more than read its own state, so a step with nothing pending costs only the
+// clearing. colorCount clears it in the same step, so it never outlives the colouring that made it.
 
 import { COLOR_WG } from '../../core/gpu-layout.ts';
 import { PRIMAL_LANES_WGSL } from './layout.ts';
@@ -45,6 +47,7 @@ const COUNT_HEAD = '  if (lid.x < MAX_COLORS) { atomicStore(&hist[lid.x], 0u); }
 const SCATTER_TAIL = ', 1u << (col & 31u)); }\n}\n';
 
 function topologyHelpers(loop: string, particles: boolean): string {
+  const hist = particles ? 'histIndex(col, g)' : 'col * params.colorGroups + g';
   const part = particles
     ? `  let p = particleGroup();
   if (group >= p) {
@@ -67,20 +70,25 @@ fn clashPart(col: u32, group: u32) -> vec2u {
 ${part}  return vec2u(atomicLoad(&color[params.colorStartOffset + col]), atomicLoad(&color[params.colorStartOffset + col + 1u]));
 }
 
-/** Mark the primal chunk holding body b (bucket colour col, at \`slot\`) dirty when b is pending or has a pending neighbour in col. */
-fn markClashChunk(b: u32, col: u32, slot: u32, group: u32) {
-  var dirty = (state(0u, b) & PENDING) != 0u;
-  ${loop} && !dirty; e++) {
-    let j = neighbour(b, e);
-    if (j < 0) { continue; }
-    let s = state(0u, u32(j));
-    if ((s & PENDING) != 0u && clashBucket(s) == col) { dirty = true; }
-  }
-  if (!dirty) { return; }
+/** Mark dirty the primal chunk holding \`slot\` of colour col's part for histogram workgroup \`group\`. */
+fn markChunkAt(col: u32, slot: u32, group: u32) {
   let part = clashPart(col, group);
   let per = 64u / lanesFor(part.y - part.x);
   let first = part.x + (slot - part.x) / per * per;
   atomicOr(&color[${BITMAP} + (first >> 5u)], 1u << (first & 31u));
+}
+
+/** A pending body b (bucket colour col, at \`slot\`) marks its own chunk and its neighbours' in col; any other body, nothing. */
+fn markClashChunk(b: u32, col: u32, slot: u32, group: u32) {
+  if ((state(0u, b) & PENDING) == 0u) { return; }
+  markChunkAt(col, slot, group);
+  ${loop}; e++) {
+    let j = neighbour(b, e);
+    if (j < 0 || clashBucket(state(0u, u32(j))) != col) { continue; }
+    // j's slot as colorScatter gives it: its workgroup's offset for col plus its rank there
+    let g = u32(j) / COLOR_WG;
+    markChunkAt(col, atomicLoad(&color[params.colorHistOffset + ${hist}]) + state(params.stateBOffset, u32(j)), g);
+  }
 }
 `;
 }

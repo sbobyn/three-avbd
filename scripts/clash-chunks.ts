@@ -27,6 +27,13 @@
 // Walls 27k, Box Pile 32k, compounds 2,000 and the cape crowd.
 // A missed prediction is recorded as missed; the option being slower than the present fallback on a pending step
 // outside the A/A would block the merge (lead ruling).
+//
+// First run (2026-12-05, added after it; stopped during Ragdolls on Cloth; load averages 15-53, other sessions' GPU
+// jobs 0-6). Brick Ring 28k: the option's median over steps 11-300 was 1.0169 of off's, the A/A 1.0049: colorScatter
+// walked every body's neighbours each step to find the dirty ones. Changed before the second run (commit after
+// 695d21e): only a pending body walks its neighbours, marking its own chunk and theirs (the same dirty chunks; the
+// tests rerun). Its figures are superseded and not used; they showed step 231 at 6.60× off and 1.50× on, and Brick
+// Ring 110k (A/A 0.9870, not counted) steps 14-20 at 2.29-28.2× off and 2.09-4.50× on.
 
 import { buildCompounds, COUNTS as COMPOUND_COUNTS, pileLayout as compoundLayout, worldOptions as compoundOptions } from '../examples/compounds-scene.ts';
 import { buildCrowd, COUNTS as CAPE_COUNTS, worldOptions as capeOptions } from '../examples/cape-crowd-scene.ts';
