@@ -151,6 +151,433 @@ result (4096 against 16384, no difference).
   latency. Saying so (a `null` profile, or a returned `false`) would be an interface change; not made.
 - Per-dispatch timing exists only as a script tool (`scripts/dispatch-timer.ts`).
 
+## 2026-12-05 — Hardening: a plastic joint's yield grows with its bend, yield·(1 + h·bend); at h = 2 the overload stops at 0.24 rad and a hit bends 0.234-0.238 on the reference and the GPU, and the portal frame holds twice the push it tore at (STE-3664, opt-in `hardening`)
+
+Source: the `ste-3664-hardening` branch, stacked on `ste-3753-portal-frame` (#318) and `ste-3753-hold-yield` (#314).
+M4 Max, Dawn. The bounds were stated in the STE-3753 step 3 reply (accepted by the lead 2026-12-05) and committed in
+each test's header before its first run (reference 18f3ec1, GPU and portal frame 9cec8f8). Tonnes; every row with
+`holdYield`; h = 2 unless said.
+
+**The change.** "The smallest opt-in slice" of docs/PLASTIC_SHELL_DESIGN.md:
+- With h > 0 (1/rad), a plastic fixed joint's yield is yield·(1 + h·bend), with the bend measured from `restStart`.
+  The yield has doubled at a bend of 1/h.
+- The dual tests the force against the yield at the bend held before the update. A joint that yields (or is held)
+  then carries the yield at the bend it holds after the rest moves.
+- The reference has `Solver.hardening`. The GPU has `joints.hardening`, a rewrite of two lines of the fixed joint's
+  dual with h as a module constant. There is no record change.
+- h = 0 or absent compiles every module byte for byte as before. The test removes the two lines and the header and
+  compares the rest of the module text.
+
+**The reported beam** (`scripts/plastic-yield-energy.ts`'s scene; E counts the plastic work Y·(θ + h·θ²/2)).
+
+| Row | Bound | Reference | GPU |
+|---|---|---|---|
+| (a) load, 6 substeps, 1.2 / 0.1 m | 0.238 ± 0.02; rise ≤ 0.01 kJ (GPU also ≤ reference + 0.002) | 0.2424 / 0.2518; 0.00075 / 0.00124 kJ | 0.2408 / 0.2502; 0.00044 / 0.00088 kJ |
+| (b) hit, 3 substeps, four pairs | 0.242 ± 0.015; rise ≤ 0.0015 kJ | 0.2335-0.2347; 0 | the same to 4 decimals; 0 |
+| (b) hit, 6 substeps, four pairs | the same | 0.2372-0.2382; 0 | the same to 4 decimals; 0 |
+| (e) Y 0.98 and 1.02 × the weight torque | growth < 1e-4 over steps 300-600 | 0 on both walls (bends 0.031-0.077) | — |
+| monotonic, h 0 / 0.5 / 1 / 2 | falls strictly in every (a) and (b) case | load 1.2 m 1.128 / 0.653 / 0.428 / 0.242 (predicted 1.131 / 0.653 / 0.425 / 0.238) | — |
+| seeded single steps (substeps 12, 24, 36) | ≤ 2e-5 | — | 2.52e-7 |
+| five runs | bit for bit | — | equal |
+
+- (b) at 3 substeps sits 0.007-0.008 under the work balance, as h = 0 sits 0.006-0.008 under 0.300 (0.292-0.294).
+- Without `holdYield`, h = 2 (logged): the 1.2 m load peaks at 0.2459 rad with a rise of 0.0020 kJ.
+
+**The portal frame** (`tests-gpu/portal-frame.gpu.test.ts`, World defaults). The work balance gives a sway of
+0.1679 rad (0.839 of h = 0's θ*) and 0.5458 rad for twice the push, short of breakBend 0.6.
+
+| Row | Bound | Measured | |
+|---|---|---|---|
+| sway over h = 0's, per weld | 0.839 ± 0.04 | 0.8229-0.8246 | met |
+| sway | ≤ 0.1679 + 0.015 rad | 0.1488-0.1495 | met |
+| E rise | ≤ 1.3188 + 0.0139 kJ | 1.3012 kJ | met |
+| twice the push | none torn; bends ≤ 0.5608; rise ≤ 5.3347 kJ; at rest at 5 s | none torn; 0.4531-0.4541; 5.1215 kJ; 0.0001 m/s, 0.0000 rad/s | met |
+| held / overflow; five runs | 0 / 0; bit for bit | 0 / 0; equal | met |
+| kilograms | recorded | sway 0.146, 0.130, 0.149, 0.132 (uneven); rise 1355.94 J, as at h = 0 | recorded |
+
+- The frame sways 0.149 against the predicted 0.168. The 1/60 s step under-sways at h = 0 as well (0.181 against
+  0.200), and the ratio cancels most of it. Twice the push stops at 0.453 against 0.546.
+- Without hardening the same push tears all four welds at 0.600-0.604 rad from step 18 (FINDINGS 2026-12-04 "Hold
+  yield", (h)).
+- The kilogram rise is the same to the hundredth of a joule with and without h: it is the slack start's (STE-3755)
+  and comes before any weld has bent far.
+
+**Not changed** (asserted).
+- With h = 2, a fixed joint without a yield, one with a yield it never reaches, a hinge and a ball joint step bit for
+  bit as without hardening on the GPU, with and without `holdYield`. The reference shows the same for the first two.
+  h = 0 is the default bit for bit.
+- breakOnPull (`tests-gpu/joint-pull.gpu.test.ts`'s first bounds), cubes of 0.2 and 1 m:
+  - h = 0.01: it bends at 2.0200 / 2.0402 N·m, tears at 0.5010 / 0.5098 rad (breakBend 0.5), and breaks at a pull
+    of 50.295 N.
+  - h = 2: the same first bend and the same break.
+  - That rig's tear torque (Y + 3 I, 1 % over Y on the 0.2 m cube) never reaches the hardened yield at breakBend
+    (2 Y at h = 2), so the tear row runs at h = 0.01. This was stated in the header before the run.
+- `tests/hold-yield.test.ts`, `tests-gpu/hold-yield.gpu.test.ts` and the (h) portal-frame rows pass unchanged.
+- No performance claim: one more quaternion product and atan2 per fixed-joint dual with a yield, not timed, and not
+  measured on the M1 or GTX 1080 targets.
+
+## 2026-12-05 — Tet bodies collide: cubes rest apart, stack, meet head-on and pour without passing through each other; the cloth landing's every-step bound missed (once-a-step detection, not the margin); deep overlap stays interleaved (STE-3658, slice 3 items 2 and 3)
+
+Source: branch `ste-3658-tet-contact` from `main` at `fa8b99e`. M4 Max, Dawn/Metal only; other GPU processes beside
+each figure; no M1 or GTX 1080 claim. Tests: `tests-gpu/tet-contact.gpu.test.ts` (bounds (j)–(r) stated in its header
+before the first run), `tests/tet-contact.test.ts`, `tests/particle-margin-variant.test.ts`; script
+`scripts/tet-measure.ts exclusions`. API: [Tet contact](API.md#tet-contact-d5-slice-3-2026-12-05-ste-3658).
+
+**What it is.** `addTets(set, tets, { …, collide: true })` makes the set self-colliding (the self-collision
+broadphase, as cloth's) and keeps every two particles that share a tet apart through the solver's no-collide list,
+each entry tied to a tet holding both (144 for a 3³ lattice cube; its 108 x0–x1 pairs are already the records' own).
+The list holds an entry while its tet acts, so a disabled body collides with itself; sleep must never disable tet
+records. Opt-in World option `particlePairMarginFraction` caps how far two particles rest into each other at that
+fraction of the smaller radius: with the 1 cm margin two bodies' particles of r = cell/2 on 3.3 cm cells rest
+23.3 mm apart, under a lattice face's centre-to-corner distance (23.6 mm), so a particle can be pressed through a
+face; with 0.1 they rest 31.7 mm apart. It applies to every particle pair, cloth's included. Absent, every module's
+text is main's (pinned hash in `tests/particle-margin-variant.test.ts`).
+
+**Measured** (0.1 m cubes of 3³ cells, r 16.67 mm, E 1e5 Pa, ν 0.3, 20 iterations at 120 Hz, pair fraction 0.1;
+separation bound 2r − m_pp − 1 mm = 30.67 mm; run 1 of 5, 0 other GPU processes):
+
+| Case | Bound | Measured |
+|---|---|---|
+| (j) A cube dropped 2 cm onto another, offset half a cell | cross pairs ≥ 30.67 mm over the last 0.5 s | 31.48 mm (29.94 mm at worst over all steps, logged) |
+| (k) Stack of 4 | gaps within 1 mm of 31.67 mm; top within 5 mm of prediction (8.00 mm sag); volume 3% | 31.67 / 31.69 / 31.70 mm; 0.19 mm off; 1.641% |
+| (l) Cube onto a dynamic rigid box | particle centres ≥ 5.67 mm outside; loss ≤ 3%; J > 0 | 6.95 mm; 0.145%; J ≥ 0.9959 |
+| (m) Rigid box onto a cube | 5.67 mm; box under 1e-2 m/s, tilt under 5°; loss ≤ 3% | 6.81 mm; 3.23e-4 m/s, 0.000°; 0.748% |
+| (n) Head-on at 0.5 m/s each | cross pairs ≥ 30.67 mm after 1 s; momentum ≤ 5e-4 kg·m/s | closest approach 26.67 mm (logged); 34.05 mm; 1.28e-8 |
+| (o) Two cubes spawned half overlapping (limit, logged) | finite | never separated: 29.76 mm at 2 s, centroids 50 → 77.7 mm apart |
+| (q) 64 cubes poured into an open box, 5 s | none lost; cross pairs ≥ 30.67 mm over the last 0.5 s; volume 5% | 0 lost; 31.49 mm; 1.907% |
+| (r) D3-7's crosswise sheets (r 25 mm, 60 Hz), pair fraction 0.1 | every step ≥ 21.5 mm; from 5 s ≥ 45.5 mm; at rest ≥ 5 mm farther than without | **19.07 mm at step 17: missed**; 45.81 mm; 7.02 mm farther (38.79 mm without) |
+| (r) D3-7's bound carried over, both arms | sampled every 15 steps ≥ r − contactMargin − 1 mm = 14 mm | 22.60 mm with, 21.68 mm without |
+
+Every case 0 held steps and 0 contact overflow; 7–9 colours.
+
+**(r)'s every-step bound: missed and recorded** (lead's ruling, 2026-12-05: logged, not asserted). A probe
+(scratch, not committed) ran both arms and gave the same worst, 19.07 mm at step 17 (0.28 s), with and without the
+pair margin: the sheets land closing about 29 mm a step at 60 Hz, more than a radius, before any contact exists, so
+no margin can change it (D3-7's once-a-step detection limit; `particleCcd`, STE-3752, is the remedy). The claim the
+option carries, the resting distance, is met. Asserted instead, dated in the header: D3-7's own bound for this case,
+as D3-7 measured it (sampled every 15 steps, ≥ 14 mm), for both arms; both arms are logged.
+
+| (r) probe, closest non-excluded pair | with 0.1 | without |
+|---|---|---|
+| worst over every step | 19.07 mm (step 17) | 19.07 mm (step 17) |
+| sampled every 15 steps | 22.60 mm | 21.68 mm |
+| from 5 s | 45.81 mm | 38.79 mm |
+
+**Limits** (documented, logged, not asserted): deep overlap (o) stays interleaved, because nothing tells a particle
+which side of the other body it is on; tunnelling when a pair closes more than about a radius in a step (the (r)
+landing; the jelly pour page places each wave just above a read-back pile top for this reason).
+
+**Repeatability.** 5 runs beside 0, 1, 3, 20 and 34 other GPU processes (at each run's start): 8 of 8 passed each
+time, every one of the 9 state hashes identical in all 5 (`b5095b29`, `829800d4`, `21d15e37`, `9b7d9fa2`,
+`a506ce1a`, `0b6a0c24`, `e8ed50fa`, `f4ccbd7a`, `d119ff19` for (r) without), 0 held steps. Longest test: (q),
+7.0 s with 0 others, 22.2 s with 3–20, **31.7 s with 20–34 others, over the 30 s budget** (27.4 s in run 5).
+
+**The exclusions' cost** (`tet-measure.ts exclusions`: 1,000 cubes at rest in zero gravity 5 cm apart, 10
+iterations, ms a 60 Hz frame of two steps, off/on/off/on). Expected, stated before the run: 135,000 + 144,000 =
+279,000 entries, a search 19 halvings deep, about 4.5 searches a particle, at most 1.3× the step time without.
+Measured beside 26–33 other GPU processes, so a ratio only, not a figure:
+
+| collide | entries (depth) | ms a frame | others |
+|---|---|---|---|
+| off | 135,000 (18) | 137.06 | 33 |
+| on | 279,000 (19) | 133.56 | 33 |
+| off | 135,000 (18) | 137.06 | 32 |
+| on | 279,000 (19) | 117.16 | 26 |
+
+Entries and depth as expected. On against off 0.97× and 0.85×, within the 1.3× expectation, but the load moved
+frames by more than the difference (on was not slower), so the cost itself is unresolved. A quiet figure is owed,
+as is cubes-in-16 ms and the jelly pour page's timing.
+
+**The page.** `examples/jelly-pour.html` pours 256 cubes (64, 128, 256 or 512 by `?cubes=`) in waves into an open
+box at 10 iterations, 120 Hz. Typecheck and build only: not seen in a browser.
+
+## 2026-12-05 — `static-mesh` case 4 times its two rooms alternately: timed one after the other, the gate ran other test files beside one room and not the other (STE-3756)
+
+Source: branch `ste-3756-case4-interleaved` from `main` at `fa8b99e`. M4 Max, Dawn/Metal only. Only
+`tests-gpu/static-mesh.gpu.test.ts` changed. No library code changed. No bound, pin or fixture changed.
+
+**The failure.** Case 4 asserts `mesh.ms < 3 * box.ms + 0.5`: the mesh room's step time at most 3 times the box walls'.
+Each room was poured and then timed for 200 steps on the wall clock, the mesh room first and the box walls after.
+`node --test` runs the gate's test files side by side, so the two rooms were timed under whatever other files were
+running at the time. The readings (lead):
+
+| Run | Mesh room (ms a step) | Box walls (ms a step) | Mesh ÷ box | Bound (3 × box + 0.5) |
+|---|---|---|---|---|
+| Gate for #313 + #314, first | 8.666 | 2.706 | 3.20 | 8.618: failed |
+| Gate for #313 + #314, second | 8.585 | 2.493 | 3.44 | 7.979: failed |
+| Earlier gate | 6.8 | 6.2 | 1.10 | passed |
+| Earlier gate | 10.4 | 9.7 | 1.07 | passed |
+| Earlier gate | 9.5 | 10.6 | 0.90 | passed |
+| The test file alone, same tree | 1.256 | 1.139 | 1.10 | passed |
+| The test file alone, same tree | 1.259 | 1.135 | 1.11 | passed |
+
+The two failures are 7 times the time alone for the mesh room and about 2 times for the box walls. In the earlier gates
+both rooms were slowed alike. The new test files in #313 and #314 changed which files run beside each room. This is a
+fault in the measurement, not a change in cost.
+
+**The change.**
+- Both rooms are poured as before, one after the other, and then held at once.
+- **Wall clock.** Their step times are measured alternately: 20 blocks of 10 steps each, mesh room, box walls, mesh
+  room, …, each block timed to `onSubmittedWorkDone`. The figure is the median block's ms a step. That is 200 steps a
+  room, as before.
+- **The counters and contact storage** are read after those 200 steps, as before.
+- **GPU time.** Where the device has timestamp queries, 20 single steps of each room follow, alternating. The figure is
+  the median GPU time a step, measured as in the box-and-hull pour (`tests-gpu/box-hull-mesh.gpu.test.ts`,
+  2026-12-04). It is printed, not asserted.
+- **The bound.** `mesh.ms < 3 * box.ms + 0.5` is unchanged. It reads the interleaved wall clock on every device (lead:
+  the bound was written for wall-clock step time, and pointing it at GPU time would change what it measures).
+- **Every physical assertion is unchanged.** These are lost, deepest past the resting line, overflow and truncated.
+- **The printout.** Each room's line keeps its ms figure, the wall clock's. A third line prints both measures for both
+  rooms.
+
+**Bounds** (lead, stated 2026-12-05 before any run). Both ratios are the interleaved wall clock's, mesh ÷ box; the
+GPU-time ratio is reported beside each.
+- **Alone,** the ratio is within 10% of today's alone figure, 1.10.
+- **Under deliberate load** (the whole `tests-gpu` suite, 3 times), the test passes 3 of 3, and the ratio stays within
+  25% of the alone figure.
+- **The assert** passes in every run.
+- **The physics.** Holding two Worlds at once leaves the mesh room's asserted physical values bit-identical to today's:
+  lost, deepest and the counters, compared at full precision, with a hash of the body records at step 900 and after the
+  timed steps (a scratch print, not committed). If not, stop.
+- **The box walls** have no physical assertion. Their values may move if held steps fell in the old timed run, which
+  never waited. If they do, old and new are reported with the held steps split by phase.
+- If any of these fails, stop and report.
+
+**Results** (2026-12-05, M4 Max). "Others" is the number of other `node` processes running GPU tests or scripts, at a
+run's start and end; none of them was mine.
+
+*The physics.* Case 4 alone, 3 runs of today's file (`main` at `fa8b99e`) and 3 of the new one, alternating, 0 others.
+Each run printed its values at full precision from a scratch copy, deleted since. All six runs gave the same values in
+both rooms, to the bit:
+
+| Room | Lost | Crossed | Crossing (m) | Deepest (m) | Counters | Held (by step 900; of 1,100) | Hash at 900; at 1,100 |
+|---|---|---|---|---|---|---|---|
+| Mesh room | 0 | 6 | 0.0181732177734375 | 1.3741493225127854e-4 | pairs 10,407, manifolds and contacts 12,199, geometry pairs 4,096, staged 1,792, overflow 0, truncated 0 | 0; 0 | `4b3bf31b`; `69e6f1a0` |
+| Box walls | 0 | 18 | 0.06031608581542969 | 1.5386581420928636e-4 | pairs, manifolds and contacts 12,293, overflow 0 | 37; 37 | `6e14ae46`; `414f7198` |
+
+- **The box walls did not move.** All 37 of their held steps come before step 900: none fell in the old timed run.
+- **The old timing, alone.** In the same three runs of today's file, its one-after-the-other ratio read 1.090, 0.587
+  and 1.084, with no other process running. The 0.587 is box walls 3.607 ms against the mesh room's 2.117.
+
+*Step time.* The bound reads the wall-clock ratio, mesh room ÷ box walls; GPU time is printed beside it.
+
+| Run | Others | Wall clock: mesh, box (ms a step) | Ratio | GPU time: mesh, box (ms) | Ratio | Assert |
+|---|---|---|---|---|---|---|
+| Case 4 alone, the physics runs (new file) | 0, 0 | 1.387, 1.279 / 1.395, 1.340 / 1.388, 1.324 | 1.084 / 1.041 / 1.048 | 1.245, 1.114 (all three) | 1.118 | passed |
+| The file alone, 3 runs (9 of 9 tests) | 0, 0 | 1.393, 1.286 / 1.381, 1.310 / 1.388, 1.316 | 1.083 / 1.054 / 1.055 | 1.245, 1.114 (all three) | 1.118 | passed |
+| `pnpm test:gpu`, first (821 of 821) | 0, 1 | 2.809, 2.619 | 1.073 | 1.901, 1.769 | 1.075 | passed |
+| `pnpm test:gpu`, second (821 of 821) | 1, 0 | 4.548, 4.386 | 1.037 | 3.670, 2.884 | 1.273 | passed |
+| `pnpm test:gpu`, third (821 of 821) | 0, 0 | 9.728, 9.304 | 1.046 | 5.636, 5.964 | 0.945 | passed |
+| `pnpm check` (the gate below) | 1 (another worker's `tet-contact`), not recorded | 14.786, 12.883 | 1.148 | 8.126, 7.537 | 1.078 | passed |
+
+- **Alone, within 10% of 1.10** (0.99-1.21): met. The ratios are 1.041-1.084. The alone figure is the median of the
+  file's three runs alone, 1.055.
+- **Under load, within 25% of 1.055** (0.791-1.319): met, at 1.037, 1.046 and 1.073. The wall times rose up to 7 times
+  over alone, and both rooms rose alike.
+- **The assert** passed in all 13 runs. The nearest to its bound was the third suite run: 9.728 ms against 28.41, 0.34 of it.
+- **The ratio sits below the old 1.10.** Each 10-step block now includes the wait for the GPU to finish, about 0.1-0.17
+  ms a step on both rooms alike, and a common addition narrows a ratio. That is an inference from the two figures, not
+  measured separately.
+- **GPU time under load spread more than the wall clock** (0.945-1.273 against 1.037-1.073): it is 20 single steps, not
+  20 blocks of 10. It is printed only (lead).
+
+Gate: `pnpm check` on this branch: typecheck; CPU 1,356 of 1,356; GPU 821 of 821, 0 skipped; both builds.
+
+## 2026-12-05 — Preloaded joints: the static prediction is exact at step 1, but no variant meets the table: alone it drains through the warm start, kept through it a cut-back prediction slams the lightest body, and with the load floor a plastic joint stops yielding (STE-3755, reference only; parked, nothing ships)
+
+Source: the local hold branch `ste-3755-preload-joints`, on `main` at `f978350` plus #314 (`holdYield`, not yet on
+`main`). It is not pushed. Its three variants are commits `aa97732`, `a855269` (after `3bf69ab`) and `ef60365`, and
+this entry is `f3126f3` there. Reference only, M4 Max. The scene is `scripts/plastic-yield-energy.ts`'s, in tonnes
+and in kilograms, and `holdYield` is on in every row. Bounds are in that branch's `tests/preload-joints.test.ts`
+header, stated before each run. STE-3755 is parked here by lead decision. Nothing from the branch is on `main`: no
+`preloadJoints`, no reference `loadPenalty`, no test.
+
+**Idea A** (`Solver.preloadJoints`, `src/avbd3d/ref/preload.ts`; commit `aa97732`):
+- A joint's first warm start takes λ from statics on the joint graph: the force and the torque about its anchor that
+  hold up the bodies hanging beyond it.
+- The bodies beyond a joint come from a breadth-first spanning tree from ground.
+- A group with no joint to ground, or with a force other than a joint or a contact, keeps 0.
+- Each prediction is cut back to just below the joint's yield and fracture thresholds.
+- The prediction is exact. At step 1 the beam's λ_ang and λ_lin are 1.0000 × the load and the beam does not move.
+  On the cantilever chain the five joints' predicted torques are 45, 195.45, 346.8, 499.05 and 652.2 N·m; the last is
+  cut back to the yield, 442.8.
+
+**Option (1)** (commit `a855269`): a predicted row keeps its λ through the warm start while
+n·K·(1 − α)·|C0| < |λ|·(1 − αγ).
+- The left side is the most the step's dual updates can rebuild from the error the row starts with. The right side is
+  what the decay takes.
+- A row leaves this state for good at the first warm start where no axis meets the condition, or when it breaks.
+- My first build of it still wrote λ0/(αγ), so every prediction started 1.1% over its load. The fixed build is the
+  one measured here.
+
+**Option (2)** (commit `ef60365`): idea A with `Solver.loadPenalty` 2.
+- `Solver.loadPenalty` is the GPU's `joints.loadPenalty` floor, s·|λ|/(|g| dt²), ported to the reference.
+- 2 is the documented operating value, not chosen for this case.
+
+| Row (bound) | Default | A | Option (1) | Option (2) |
+|---|---|---|---|---|
+| (c) 1.25 × the load, tonnes, 1.2 / 0.1 m (< 1e-4) | 0.0064 / 0.0218 | 0 / **0.0036** | 0 / 0 | 0 / 0 |
+| (c), kg | 0.290 / 0.630 | **0.099 / 0.356** | 0 / 0 | 0 / 0 |
+| Held, 1.02 × the load, tonnes (< 1e-4) | 0.077 / 0.178 | **0.0039 / 0.0181** | 0 / 0 | 0 / 0 |
+| Held, kg | 0.685 / 0.944 | **0.399 / 0.685** | 0 / 0 | 0 / 0 |
+| (a) overload, tonnes (1.131 ± 0.02; rise ≤ 0.01 kJ) | 1.128 / 1.134 | 1.125 / 1.125 | 1.124 / 1.125 | **0.0078 / 0.107** |
+| (a), kg (rise ≤ 10 J) | 1.255 / 1.376 | **1.159 / 1.173** | 1.138 / **1.210**, rise **57.5 J** | **0.0078 / 0.107** |
+| (i) kg against tonnes, (c), held and (a) (≤ 0.005 rad) | missed | missed | missed in (a) | met (identical) |
+| (b) hits (0.300 ± 0.015) | tonnes met; kg 0.250–0.385 | as default, bit for bit | as default, bit for bit | as default, bit for bit |
+| Loop: no bend after step 1; < 1e-4 over 120 frames | 0; 0 | **1.2e-4**; **8.1e-4** (kg **0.032**) | **1.2e-4**; **8.4e-4** (kg **0.042**) | **2.9e-5**; 8.6e-5 (kg **2.2e-4**) |
+| Cut loose: tip ≤ 1 mm above level | never above level (sags 11 / 380 mm) | — | **3.2 / 93 mm** | 5e-8 m |
+| `tests/joints.test.ts` forced on (maxBend pin declared) | 19 / 19 | 15 / 19 (maxBend 11.7°) | 15 / 19 (maxBend 0°) | 13 / 19 (maxBend 0°) |
+
+Missed rows are in bold. In the cut-loose row, a dash means not run: the row was added after A's run.
+
+Notes on the table:
+- **Unexpected `joints.test.ts` failures with A and with (1):**
+  - The plastic hinge swings 116.8° (ideal 82.8°).
+  - breakBend tears at 88.9° (limit 34.4°).
+  - Plastic Beam medium bends 45.1° (A) and 46.6° (1) (window 12–40°).
+- **Unexpected `joints.test.ts` failures with (2):**
+  - The swing reaches only 19.4°.
+  - breakBend never breaks.
+  - Plastic Beam medium bends 1.2°.
+  - "Past its yield a joint bends" fails, and so does the short-way-round quaternion test. That test has no yield; the
+    floor changes its trajectory.
+- **The maxBend pin:** my written expectation for it (under 1° with A) was wrong for A, which read 11.7°. It held for
+  (1) and (2).
+
+**What each variant shows.**
+- **A drains.** From step 2 the warm start scales λ by αγ. At the floor penalty (K = 1) the dual cannot rebuild it,
+  so the beam sags, the ramp catches it late, and λ overshoots to the yield. The beam's λ is 0.946 × the load at step 6
+  and 0.886 at step 12; in kg it reaches the yield (1.25 × the load) by step 120.
+- **(1) fixes the drain.** Below the yield it holds in both units.
+- **(1) and A both slam the lightest body when a prediction is cut back.** On the cantilever chain the root's 652 N·m
+  is cut to its 442.8 N·m yield. The 209 N·m deficit lands on the 0.09 kg link next to it, which every row at K = 1
+  holds only softly. The first iterate of step 1 throws that link about 89°.
+  - In the breakBend case, the first dual update yields there and tears at once: step 1, iteration 0, bend 88.9°.
+    Without the option it tears at step 61 at 34.5°.
+  - In the swing, the link rebounds to −2.44° (bent up) and then falls faster than the default.
+- **(1) keeps a stale λ when the load goes.** Kept λ is what forgets slowly: when the load is removed the beam springs
+  up on the force it was carrying (cut loose).
+- **(2) makes K far larger than the beam's I/dt².** The floor stiffens every carried row: r ≈ 30 on the 1.2 m wall.
+  - Before the run I expected (a) to overshoot. It does the opposite: the primal force K·C + λ, which is not capped,
+    holds the beam, and a plastic joint barely yields (0.0078 rad).
+  - Kilograms and tonnes become identical, because the floor scales with the load, and cut loose is met.
+- **None meets the table.** The kg hit (b) is untouched by all three variants (no static load), as declared before
+  the runs.
+
+**A retraction.** Before the probe, from reading alone, I put the unexpected chain failures down to the drain. That
+was wrong. Specifically: breakBend tearing at 88.9° was explained as a pose lagging 54.5° behind a rest that had not
+yielded across steps. The probe (break step and bend at each dual update of step 1, with and without the option) shows
+the cut-back slam instead. The joint tears at step 1, iteration 0, at 88.9°; without the option it tears at step 61,
+at 34.5°. The swing's step-1 rebound to −2.44° is the same slam.
+
+**Open ideas, not tried.** Both reach into STE-3753's uncapped primal, which is why the work stopped here rather than
+take a fourth round:
+- **A cut-back prediction that accounts for its deficit.** When a joint's prediction is cut back, the bodies beyond it
+  accelerate as one about it, at the deficit over their moment of inertia about the joint. The joints beyond it would
+  then be predicted for that motion (static loads less the inertial ones), so the deficit is spread over the subtree
+  and not left on the lightest body next to the joint.
+- **The load floor with the primal force capped at the yield.** This is option (2) with STE-3753's option A (clamp
+  K·C + λ while a row yields). Option (2) stopped plastic joints from yielding only because the uncapped primal held
+  them.
+
+**breakBend is measured on the rest (2026-12-05).**
+- A joint's bend is the turn from the rest it started with to the rest it holds. The rest moves only when the joint
+  yields. Both rest moves are followed by the break test in the same dual update (`Joint.updateDual`; with
+  `holdYield`, the hold branch as well as the yield branch). So a joint passes `breakBend` by at most one rest move.
+- One rest move can be large, though. It books every turn the pose made since the last yield: within a single
+  iterate, as in the chain above (0 to 88.9° in iteration 0 of step 1), or across iterations and steps in which the
+  row stays below its yield while the pose runs on. I described the second case after A's run but have not observed
+  it; every observed overrun was the first.
+
+A guard is proposed here and not built: test the pose's turn from `restStart`, the rest the row would take if it
+yielded now, beside the rest's own turn. The break would then fire in the dual update where the pose first passes the
+limit, even with no yield. It would not split a single iterate's jump (the chain's 89°, which already breaks in the
+same dual update). It would cut the second case's overrun to one dual update's turn. It costs a rotation difference in
+each dual update of a joint with a finite `breakBend`. On the GPU that is the fracture test in `dualJoint`.
+
+## 2026-12-05 — CCD cost on a quiet GPU: the turn check (#293) costs 2.0% a step while the box pour falls and 0.8% on the mesh pour; the mover turn (#296) adds 0.3 points falling (within the A/A control), and its settled rows differ because each arm settles its own pile (STE-3746)
+
+Source: the quiet-slot runner (`scripts/quiet-slot.ts`) on `main` at `fa8b99e`, invocation 1 of 3. The JSON is
+`docs/measurements/quiet-slot-ccd-2026-12-05-invocation1-4-rounds-aborted-in-round-4.json`. In it, `<scratch>`
+stands for the session's scratch directory and `~` for the home directory. M4 Max, Dawn (`apple · metal-3`) only;
+nothing here is a claim for an M1 or a GTX 1080.
+
+**What was run.** `scripts/ccd-cost.ts` from `8c2af4d` (#306) was run against three arms, each a detached checkout
+holding an untracked copy of the script:
+
+| Arm | Commit | What it is |
+|---|---|---|
+| A | `fcccd86` | before the turn check |
+| B | `c6978c8` | #293, the turn check |
+| C | `9ec6da7` | #296, the mover turn |
+
+- **Script arguments:** `2 5 box,mesh`, that is `minSpeed` 2 and 5 rounds of 3 batches of 30 steps per World.
+- **What each run times:** its own off and CCD Worlds in lockstep:
+  - falling, from step 30;
+  - settled, once every body is under 5 cm/s.
+- **Order:** each round runs A, B and C (rotated), then A′, which is A again as the A/A control.
+- **Rows:** a run's two Worlds share a row per phase. "of off" in the script's table is the CCD World over the off
+  World in the same process.
+
+**Conditions.**
+- **GPU:** at start, peak and end of every complete run, 0 other GPU processes (polled every second).
+- **Held steps:** 0 in every row, lead-in and timed.
+- **CPU load:** another worker's CPU tests had been paused. Load averages (1, 5 and 15 min) were 4.70 / 13.91 /
+  29.10 at the start and 5.51 / 6.91 / 18.32 at the end, decaying from the earlier gates.
+
+**Results.** Four complete rounds, plus round 4's A and B (B/A takes 5 rounds, the rest 4).
+- The CCD World's ms per step is the median over rounds.
+- Each arm's ratio is to A in the same round: the median, with the range over rounds in brackets.
+- The off Worlds match across arms within 0.4%: B/A 0.997-1.003, C/A 1.000-1.002 and A′/A 0.998-1.001 (medians).
+
+| Scene, phase | CCD ms/step A / B / C / A′ | B/A (#293) | C/A | C/B (#296) | A′/A |
+|---|---|---|---|---|---|
+| box pour, falling | 2.953 / 3.009 / 3.018 / 2.962 | **1.020** [1.018-1.021] | 1.024 [1.018-1.025] | **1.003** [1.000-1.007] | 1.003 [0.999-1.009] |
+| box pour, settled | 2.590 / 2.650 / 2.693 / 2.591 | 1.023 [1.022-1.027] | 1.039 [1.035-1.042] | 1.016 [1.012-1.019] | 1.000 [0.997-1.003] |
+| mesh pour, falling | 5.716 / 5.762 / 5.799 / 5.718 | **1.008** [1.008-1.010] | 1.015 [1.010-1.020] | **1.007** [1.002-1.010] | 1.001 [0.998-1.006] |
+| mesh pour, settled | 5.482 / 5.497 / 5.389 / 5.480 | 1.002 [1.002-1.003] | 0.982 [0.981-0.985] | 0.981 [0.979-0.983] | 1.000 [0.998-1.001] |
+
+- **The turn check (#293) while the pours fall:** +2.0% a step on the box pour (+0.056 ms) and +0.8% on the mesh pour
+  (+0.046 ms). Both are outside the A/A control in every round.
+  - This is the paired ratio that the loaded runs could not resolve against 2%. The box pour meets 2% at its median
+    (1.0197), with rounds from 1.0175 to 1.0210.
+- **The mover turn (#296) while the pours fall, against B:**
+  - box pour: +0.3% (1.000-1.007), inside the A/A control's range (−0.001 to +0.009), so too small to resolve here;
+  - mesh pour: +0.7% (0.002-0.010).
+  - It does not reproduce the loaded run's 1.027 against 1.006. That run timed the settled box pour, not the falling one.
+- **Settled rows compare different piles.** Each arm's CCD World follows its own trajectory, the same in every round.
+  - The settled states differ: B's box pour comes to rest by step 1,500, A's and C's by 900.
+  - Contacts in the timed window differ by up to 1.6%: box pour 27,410 / 27,587 / 27,412; mesh pour 27,366 / 27,805 /
+    27,629.
+  - So B's +2.3% and C's +3.9% settled on the box pour, and C's −1.8% on the mesh pour, are the cost of each arm's
+    own pile at rest, not of the pass alone.
+  - The pass alone, timed on one World in one state, was measured earlier: within 0.5% of 1 for the turn check
+    ("CCD turn check", the correction's table).
+- **C against B is #296 alone on the default CCD path.** `c6978c8..9ec6da7` also holds `ff42a74` and `d82fb52`.
+  - `ff42a74` (#294) touches only the CPU reference (`src/avbd3d/ref/tet.ts`), a CPU test and docs.
+  - `d82fb52` (#295, `joints.alignHinges`) changes `wgsl-joint-tuning.ts` only under the option: a solver without
+    tuning compiles the module it did, byte for byte. In `solver.ts` and `world.ts` it changes a doc comment and an
+    options type.
+  - `src/avbd3d/gpu/wgsl-ccd.ts` changes only in #296.
+  - Neither pour has a joint.
+
+**Not measured.**
+- **Invocation 2** (the box pour, 15 more rounds): dropped by lead decision, because the spread above (each arm's
+  falling CCD row within about 0.02 ms over the rounds) makes more rounds unnecessary.
+- **Invocation 3** (`scripts/tet-measure.ts scale`, 5 runs, the soft-body cubes within 16 ms on `fa8b99e`): owed. The
+  slot ended before it ran.
+
+**Lesson from the three attempts.**
+- The runner aborts on any process whose command names `node` or `pnpm` with `--test`, `tests-gpu`, a bench or a
+  script. That includes CPU tests, and a `ps | grep` quiet check that spells those words. So a slot needs every
+  session on the machine silent, including the launcher's own other shell commands.
+- The three stops were:
+  - a CPU test run (`tests/joints.test.ts`, then the CPU suite);
+  - an agent shell whose command could not be read;
+  - another project's `pnpm check`.
+- **Follow-up, not done:** record 400 characters of each command instead of 160. In the second stop the first 160
+  were all the shell wrapper, so a quiet check could not be told from real work.
+
 ## 2026-12-04 — The tet stress from the displacement gradient: a lone tet at rest moves 0 m under every position precision; forming P first had fixed only f32; one-step parity and three precision cells missed bounds pinned to slice 2's own figures (STE-3658, slice 3 item 1)
 
 Source: branch `ste-3658-tet-slice3` from `main` at `e4edc36`, merged with `main` at `487f6db`. M4 Max, Dawn/Metal
@@ -313,6 +740,124 @@ tests in one process (`--test-concurrency=1`). Every asserted value was the same
 - **What is left held.** The box walls still hold 37 steps; this was not split by phase. Case 4's timed 200 steps
   never wait, and the ratio bound uses both rooms alike.
 - **`cloth-pile.gpu.test.ts` is not changed** (STE-3751/3752).
+
+## 2026-12-04 — Hold yield: a plastic joint that has yielded in a step does not unload in it; the 1.2 m wall's beam stops at 1.124-1.135 rad instead of spinning, hits bend 0.292-0.297 at 3 and 6 substeps, on the reference and the GPU; kilograms are unchanged and still missed (the slack start) (STE-3753, opt-in `holdYield`)
+
+Source: `main` at `f978350` plus the `ste-3753-hold-yield` branch. M4 Max, Dawn. The scene is
+`scripts/plastic-yield-energy.ts`'s (FINDINGS 2026-12-04 "A plastic joint gains energy when its torque arm is
+large"), run with `HOLD=1` and `UNITS=kg`. While the GPU numbers were taken, another worktree's `pnpm check` was
+running on the same GPU; it does not change these results (they are not timings), but its timings may have been
+disturbed.
+
+**The change (candidate 3 of the design round, docs/PLASTIC_SHELL_DESIGN.md "STE-3753: where the fix stands").**
+- After a fixed joint's angle lock yields in a step, a later dual update that would leave |λ_ang| below the yield
+  instead moves the rest to the current pose and sets λ_ang to the yield, in the direction of λ_ang before that
+  update. The primal (F = K·C + λ) is untouched.
+- A joint that never yields, or that yields in every iteration, steps bit for bit as without the option (tested for
+  yield ∞ and for a yield it never reaches).
+- Reference: `Solver.holdYield` (`src/avbd3d/ref/forces.ts`, `Joint.updateDual`; the flag is cleared in
+  `initialize`). GPU: `joints.holdYield`, a joint tuning (`src/avbd3d/gpu/wgsl-joint-tuning.ts`). The flag is
+  `c0Lin.w` of the fixed joint's record (`J_YIELDED_THIS_STEP`). `warmStartJoints` writes 0 there every step for a
+  joint whose bodies are enabled; when a body is disabled the warm start and the dual both skip the joint, so a
+  stale flag is never read. No record growth and no new buffer (8 storage buffers). Without the option every module
+  compiles byte for byte as before (`tests/hold-yield.test.ts` checks the rewrite in all six built-in modules and
+  that a null tuning returns the module unchanged).
+
+**The design round's table, with candidate 3 built** (the reference; bounds from the STE-3753 entry, stated before):
+
+| Candidate | joints.test.ts forced on | (a) load, 1.2 / 0.1 m | (b) hit | (e) growth | (f) onset |
+|---|---|---|---|---|---|
+| none (default) | — | 3.138 / 1.134 | 0.293-0.464 | 0 | 0.9975 Y |
+| A: clamp F to the yield, drop K | 3 fail | 1.129 / 1.134 | 0.292-0.298 | 0 | 0.9975 Y |
+| 1: clamp only when converged at the bound | Plastic Beam medium tears its wall weld | met | 0.36-2.26 | 0 | met |
+| 2: clamp F, keep the secant K | 3 fail | met | met | 0 | met |
+| **3: hold yield (built)** | **19 of 19** | **1.128 / 1.134**, rise 0.0022 / 0.0012 kJ | **0.292-0.297**, no rise | **0** | **0.9975 Y** |
+
+**Reference with the option, against the bounds.**
+- (a) load, 6 substeps: 1.128 and 1.134 rad (bound 1.131 ± 0.02), E − E0 up to the peak 0.0022 and 0.0012 kJ
+  (bound 0.01). Without the option the 1.2 m wall's beam spins past 3 rad.
+- (b) hit, all four beam and wall pairs at 3 and 6 substeps: 0.292-0.297 rad (bound 0.300 ± 0.015), no rise (bound
+  0.0015 kJ).
+- (e) with the yield 0.98 and 1.02 times the weight torque, the bend grows 0 over steps 300 to 600 on both walls
+  (bound 1e-4). The bend it comes to rest at is the slack start's (below): 0.077 / 0.178 rad at 1.02 times.
+- (f) a load ramped through the yield starts the bend at 0.9975 Y on both walls (bound 0.97-1.05).
+- `tests/joints.test.ts` with the option forced on every solver (`tests/helpers/force-hold-yield.ts`, 29 solvers):
+  19 of 19 pass. `maxBend` 32.33° (33.19° without), the breakBend overload torn 0.0028 rad past its limit (0.0024
+  without), the Plastic Beam 0.25°, 23.5°, torn at 25 kg. `tests/hold-yield.test.ts` keeps this run as a test.
+
+**GPU with the option** (`tests-gpu/hold-yield.gpu.test.ts`; bounds stated in its header before the first run: the
+reference's, and E − E0 at most the reference's own rise plus 0.002 kJ in the load and 0.0005 kJ in the hit).
+
+| Case | Substeps | GPU peak bend | GPU E − E0 | Reference peak bend | Reference E − E0 |
+|---|---|---|---|---|---|
+| load, 1.2 m | 3 | 1.135 | 0.0040 kJ | 1.135 | 0.0040 kJ |
+| load, 0.1 m | 3 | 1.126 | 0.0003 kJ | — | — |
+| load, 1.2 m | 6 | 1.124 | 0.0013 kJ | 1.128 | 0.0022 kJ |
+| load, 0.1 m | 6 | 1.130 | 0.0007 kJ | 1.134 | 0.0012 kJ |
+| hit, four pairs | 3 and 6 | 0.292-0.297 | 0 | 0.292-0.297 | 0 |
+
+- Without the option the GPU's 1.2 m load reaches 3.089 rad.
+- Seeded single steps (substeps 60, 240 and 360 of the 1.2 m load, the joint giving in each): pose within 1.83e-7 of
+  the reference (bound 2e-5); the flag reads 1 after each.
+- Five runs of the 1.2 m load are bit for bit the same (peak 1.124122312244394; last body and joint records equal).
+- A World of six 20 kg arms on fixed posts with yields 0.6 times their weight torque (`joints: { holdYield: true }`,
+  300 steps): every arm bends 0.542 rad and lands on the ground; heldSteps 0, overflowSteps 0.
+- (g) `breakOnPull`: `tests-gpu/joint-pull.gpu.test.ts`'s first bounds with the option on, cubes of 0.2 and 1 m:
+  bend at 2.0200 / 2.0402 N·m, tear at 0.5265 / 0.5003 rad past breakBend, break at a pull of 50.295 N. All met.
+- Forced on in the GPU suites (a one-off loader hook, not committed): joint-pull 5/5, break-torque 2/2,
+  world-load-v4 1/1, body-activation 12/12 (with breakOnPull), lib 22/22, playground-spec 1/1, world-hinge 10/10.
+  `avbd3d-gpu` 32 of 33: the seeded plastic, breaking and rest-joint test fails only on its pin of the reference's
+  own bend for "yields within its bend limit" (0.05-0.065, the default's 0.0573; with the option the reference bends
+  0.0432). GPU and reference agree in every case, and the breaking case still breaks (0.0545 > 0.05). This is a
+  default-trajectory pin, not a parity failure.
+- (h) the collapse bench is not run: its current scene's fixed joints have no yields. It would need a scene with
+  plastic welds (`yieldTorque`) at current settings.
+
+**Kilograms beside tonnes** (the same scene, 200 kg; `UNITS=kg`; the reference, the GPU within 0.003 rad).
+
+| Case | Tonnes, default | Tonnes, holdYield | kg, default | kg, holdYield |
+|---|---|---|---|---|
+| load, 1.2 / 0.1 m, 6 substeps | 3.138 / 1.134 | 1.128 / 1.134 | 1.255 / 1.376, rise 25.8 / 87.5 J | 1.255 / 1.376, rise 25.6 / 87.4 J |
+| hit, 3 substeps | 0.293-0.464 | 0.292-0.294 | 0.251-0.379, rise up to 59.7 J | 0.250-0.379, rise up to 59.7 J |
+| hit, 6 substeps | 0.296-0.304 | 0.295-0.297 | 0.276-0.385, rise up to 64.1 J | 0.276-0.385, rise up to 64.1 J |
+
+In kilograms the option changes no bend to 3 decimals, and (a) and (b) are missed (the plastic work is 888 J in the
+load and 150 J in the hit). The cause is not the yield: new joint rows start at `PENALTY_MIN` 1 and ramp, an absolute
+number that is soft next to a 200 kg beam, so the beam falls for a few steps before the joint catches it, and a hit
+lands on a soft lock. In the design round, the slack start with candidate 3 made kilograms and tonnes identical. That
+start is its own issue and was not tuned here. (c) below the yield, held-below and (i) kilograms stay missed against it.
+
+**Correction (2026-12-04)** to docs/PLASTIC_SHELL_DESIGN.md "Cannot do" and to the #308 report: "the sudden overload
+and the hit happen to agree in both units to 3 decimals" was wrong. That run had no units switch, so both were in
+tonnes. The table above has the kilogram figures; a dated line in the note says so.
+
+**(h) A welded portal frame (2026-12-05).** `tests-gpu/portal-frame.gpu.test.ts`, a World at its defaults (1/60 s
+steps, 10 iterations) with `joints: { holdYield: true }`: two 2 m columns welded to static footings and to a 3 m slab,
+four fixed joints with the same yieldTorque Y (4Y = 1.5 times the frame's weight moment), breakBend 0.6 rad and
+breakOnPull. A sideways push on the slab after 1 s of settling is sized so the rigid-plastic sway mechanism stops at
+θ* = 0.2 rad. Bounds were stated in the test's header and committed before the first run. M4 Max, Dawn.
+
+| Row (tonnes unless said) | Bound | Measured | |
+|---|---|---|---|
+| settling, 60 steps | every bend under 1e-4 rad, none torn | 0, 0, 0, 0 | met |
+| sway, each weld | θ* 0.200 ± 0.015 rad | 0.1813, 0.1808, 0.1813, 0.1809 | **missed**, logged, not asserted |
+| every weld yields | over 1e-4 rad | yes | met |
+| E rise after the push | at most 1.3188 + 0.0141 = 1.3329 kJ | 1.3063 kJ | met |
+| held / overflow steps | 0 / 0 | 0 / 0 | met |
+| five runs | bit for bit | equal | met |
+| twice the push | a tear; rise at most 5.275 + 0.042 kJ before it; at rest 5 s after | all four tear at 0.600-0.604 rad from step 18; 5.135 kJ; 0.0036 m/s, 0.0029 rad/s | met |
+| kilograms, settling | every bend under 0.05 rad | 0, 0, 0, 0 | met |
+| kilograms, sway | recorded | 0.178, 0.165, 0.180, 0.166 (uneven); rise 1356 J against the push's 1319 J | recorded |
+| without holdYield, tonnes | recorded (seen before any bound on it) | 0.172-0.173; rise 1.398 kJ | recorded |
+
+- The sway miss is the 1/60 s step, not the option. A scratch probe of the same scene with holdYield gave 0.186 rad
+  at 30 iterations, 0.203 at dt 1/180 and 0.198 at dt 1/360. Those finer steps meet the sway but go slightly over
+  the energy margin (rises 1.356 and 1.339 kJ against 1.3329), so no finer-step case is asserted. The test keeps
+  World defaults (lead ruling 2026-12-05); no bound was moved.
+- Without the option the frame sways less (0.172) and its energy rises past the push's (1.398 kJ), the STE-3753
+  gain; with it the rise stays under the push's energy.
+- In kilograms the welds sway unevenly and the energy rises 37 J past the push's. This is the slack start
+  (STE-3755, parked), as in the kilogram table above.
 
 ## 2026-12-04 — Stable Neo-Hookean tets on the GPU: single steps match the reference to 3.6e-8 m; 7–10 colours on lattice cubes; a lone tet at rest drifts because each corner's force is rounded on its own, not because of the solve (STE-3658, D5 slice 2)
 
@@ -630,6 +1175,99 @@ complete variants give 0.295 to 0.297 and 0.292 to 0.295 rad in the hit at 6 sub
    - Plastic joints give this entry's numbers.
    - Joints without a yield, and the default shaders, are byte-identical.
    - The oracle fixtures are untouched.
+
+## 2026-12-04 — Heightfield columns, part 2: a body wholly under the surface is paired (the heightfield's box reaches 2 m deeper) and a sphere's centre takes its column; every wholly buried pose on the grid has a contact (STE-3747)
+
+Source: branch `ste-3747-pairing` from `main` at `635dd11` (#303, part 1, "Heightfield columns" below). Measured on
+Dawn (`apple · metal-3`), M4 Max; nothing here is for the M1 or the GTX 1080. Scripts: `scripts/heightfield-gaps.ts`
+(`pose`, `pour`), `scripts/solid-heightfields-cost.ts --columns` and `--pairs`, `scripts/heightfield-pairs.ts`. Code:
+`World.addHeightfield` and `heightfieldColumnsDepth` ([`heightfield.ts`](../src/lib/heightfield.ts)), the sphere column
+in [`wgsl-heightfield-columns.ts`](../src/avbd3d/gpu/wgsl-heightfield-columns.ts); docs/API.md "Heightfield columns".
+`true` and `false` compile and pair what they did.
+
+**The pairing.** A heightfield body's broadphase box was its heights' range (1e-6 m tall on a flat field), so a body
+wholly under the surface was never paired. With `'columns'`, `addHeightfield` gives it a box reaching
+`heightfieldColumnsDepth` below the lowest sample: 4 (`HEIGHTFIELD_COLUMNS_DEPTH_CELLS`) times the larger cell spacing,
+at most 2 m (`HEIGHTFIELD_COLUMNS_DEPTH_CAP`, a fixed constant: 5 times the deepest sink seen, 366 mm, more than any
+body here is across, and the same whatever order bodies are added in). Every scene measured here has 0.5 m cells, so
+the depth is 2 m and the cap does not bind. Cell spacing is not the scale of a sink (that is a step's travel and the
+body's size); the cap bounds it. The box is symmetric about the body, so it reaches as far above the highest sample.
+A body whose top is deeper than the depth is still lost.
+
+**A sphere's centre is its vertex.** A centre in a triangle's column and behind its plane that `sphereTriangle` gave
+nothing takes the face contact `sphereTriangle` gives a centre over the face: normal n, on the triangle p − n s, depth
+R − s, key `GEOMETRY_FACE`. Bodies and compound parts; not particles (they share the sphere body path).
+
+**Behind the plane, not within the radius (changed from the convention stated before the run).** The column point
+was stated for a centre within R of the plane or behind it, as part 1's capsule ends had it. The sphere oracle with
+that rule touched sphere 1237 (0.25 mm) where the GPU did not: its centre was in a steep triangle's column, in front of
+the plane within R, but its foot along the normal was off the triangle, so it touched the triangle nowhere (it was in
+the air over it, and the GPU's walk never reached it). Where the foot is on the face, `sphereTriangle` (and
+`capsuleTriangle` for an end) gives that very contact already, so the column is needed, and right, only behind the
+plane: both rules now take it there, as boxes' and hulls' vertices always did. The depth convention is unchanged. Part
+1's capsule case 2 against its oracle under `'columns'`: 2,943 touching, 1 fewer than with the old rule (that capsule's
+end was in the air over a steep triangle).
+
+**The grid** (`pose`, 2,450 poses; feet without a point, partly buried / wholly buried):
+
+| leg | `true` | `'columns'` part 1 | `'columns'` part 2 |
+|---|---|---|---|
+| box alone (faceBias on, off) | 59 / 588 | 0 / 588 | **0 / 0** |
+| box as a table's part 2 (on, off) | 59 / 588 | 0 / 196 | **0 / 0** |
+| capsule alone | 106 / 588 | 0 / 588 | **0 / 0** |
+| capsule as a chair's part 3 | 95 / 588 | 0 / 0 | **0 / 0** |
+| sphere alone (partly of 882, wholly of 1,568) | 0 / 1,470 | 0 / 1,470 | **0 / 0** |
+
+- A sphere's points against its centre's height less the radius (flat ground): c0 − (y − r) is 10.000 mm, the 1 cm
+  margin, for every point under both rules (2,450 points with `'columns'`, 980 with `true`); no manifold holds a key
+  twice. Capsules as in part 1 (2,453 foot end points alone, 10.000-10.348 mm; 2,456 in the chair, 10.000-10.560 mm).
+- `tests-gpu/heightfield-columns.gpu.test.ts` (the grid cut down, now with wholly buried legs, tables and chairs wholly
+  under, and spheres) run 5 times: every grid's contacts (each manifold's bodies and normal, its contacts' anchors,
+  keys and c0, sorted) the same, bit for bit, in all 5. (The buffers' raw order is not: slots are taken by atomics.)
+
+**The pour of 10,000 without CCD** (`pour`, 180 steps): `true` loses 2 (5923, 7473), `'columns'` 0. Overflow at steps
+46-50 under both, truncation flags in 144 steps under both; no step where `'columns'` raises a flag `true` does not.
+
+**The pairs the deeper box adds** (a CPU estimate, `scripts/heightfield-pairs.ts`: over an unturned heightfield whose
+plan covers the scene only the up axis separates a body's box from its box; per step, the bodies within the deep box
+but not the shallow one, and of them those with a manifold against the heightfield that step):
+
+| scene (steps) | below the shallow box, a step | of them with a contact | above it, a step | of them with a contact | most in a step |
+|---|---|---|---|---|---|
+| the pour of 10,000 (180) | 0 | - | 0 | - | 0 |
+| compounds, 2,000 on the 257² terrain (360) | 0 | - | 0 | - | 0 |
+| bodies, 4,096 on the 513² field (360) | 0 | - | 36.8 | 0 of 13,232 | 738 |
+| capsules, 4,096 on the 513² field (360) | 0 | - | 33.6 | 0 of 12,091 | 678 |
+
+The compounds terrain's relief (its 8 m rim) already makes its box 12.8 m tall, so the deeper one adds nothing there.
+On the 513² field (heights within ±2.3 m) the added pairs are bodies falling within 2 m over its highest sample: they
+find nothing (their raised walk meets no triangle), and none was under the surface past the heights' range.
+
+**Every heightfield and compound GPU test with `'columns'` forced on** (the local edit of part 1, not committed; 27
+files): 145 of 148 pass. The 3 that fail are the default's runs against the f64 oracles without the rule, as in part 1
+(box and hull case 2, capsule case 2) and now the sphere oracle (`tests-gpu/heightfield.gpu.test.ts`, sphere 13: the
+column point of the triangle over its centre, 0.35 m deep, where the oracle has an edge of the next one). That oracle
+now has the rule too, and the test also runs `'columns'` against it (not against the mesh, which has no columns), within
+its unchanged bounds: 1,949 touching, 5,745 contacts, all matched, 0 feature mismatches, depth 8.3e-7 m.
+
+**Cost** (`scripts/solid-heightfields-cost.ts compounds,bodies,capsules 5 300 2000 --columns`, the same scenes and
+rounds as part 1; `'columns'` against `true`, so this is the whole cost of the opt-in):
+
+Quiet GPU (no other GPU job during any run, 0 retakes), medians of 5 alternated rounds, 0 centres 0.2 m under in
+every run:
+
+| scene | `true` (ms/step) | `'columns'` | | part 1 (#303, another window) |
+|---|---|---|---|---|
+| compounds (2,000 on the 257² terrain) | 4.164 | 4.452 | +6.9 %, every round (4.438-4.580 against 4.150-4.275) | +6.6 % |
+| bodies (4,096 boxes and hulls, 513²) | 2.269 | 2.294 | +1.1 %, every round | +1.4 % |
+| capsules (4,096, 513²) | 1.152 | 1.159 | +0.6 %, every round (by 0.005-0.018) | +1.8 % |
+
+So the pairing and the sphere column add nothing measurable to part 1: the 34-37 pairs a step over the 513² field
+cost no more than the windows differ by. The opt-in's whole cost is about 7 % on compounds and 1 % on the others.
+
+**Folding `'columns'` into the default** (part 1's recommendation, unchanged): what would be retaken is part 1's list,
+plus `tests-gpu/heightfield.gpu.test.ts`'s sphere oracle run (the default's run with the rule), and a heightfield body's
+`size` (its box) in a default World, which `describe()` writes.
 
 ## 2026-12-04 — Heightfield columns: a part under the ground gets the contact of the triangle over it (opt-in `solidHeightfields: 'columns'`); the pour of 10,000 without CCD loses 0, against 2 (STE-3747)
 
@@ -1157,6 +1795,14 @@ Every new-over-old median is still inside its A/A spread, so the settled cost is
 against an A/A median of 1.006, is the row to repeat on a quiet GPU. `scripts/ccd-cost.ts` is now fixed: the entry "Step
 loops that never let a readback land".
 
+**Resolved (2026-12-05, STE-3746 quiet slot).** On a quiet GPU, paired with an A/A control (0 other GPU processes,
+held 0), the mover turn against the turn check (`9ec6da7` over `c6978c8`) costs:
+- **falling:** +0.3% a step on the box pour, within the control's −0.1 to +0.9%, and +0.7% on the mesh pour;
+- **settled:** +1.6% on the box pour and −1.9% on the mesh pour, on each arm's own pile at rest (the piles differ).
+
+This replaces the unresolved (e) table and the re-measured table above, including the box pour's 1.027 against 1.006
+(entry "CCD cost on a quiet GPU").
+
 ## 2026-12-04 — Aligned hinges: off-axis rows that are 0 only when aligned stop every flip and every guard break on the stairs; the settle bound is missed with `exactSpin` (12 of 24 runs against a limit of 11), and the option ships as an opt-in by lead decision with that limit stated (STE-3745)
 
 Source: `main` at `f6d8fd5` for the 8-run measurements, `fcccd86` for the 24-run bound; branch `ste-3745-align-hinges`.
@@ -1441,6 +2087,14 @@ which was measured at `58b0634`, before #281 and #283.
   that qualify (turn × bounding radius above 2 m/s × dt, read from the body buffer each step, steps 31-150): a median
   of 0.12% of the 4,096 boxes and hulls a step in the mesh pour and 0.07% in the box pour, at most 13.45% and 13.21%;
   in steps 31-60, medians of 10.57% and 9.94%. Under the first form every falling body qualified.
+
+  **Resolved (2026-12-05, STE-3746 quiet slot).** On a quiet GPU, paired with an A/A control (0 other GPU processes,
+  held 0), the turn-only form's falling-phase cost is +2.0% a step on the box pour (1.018-1.021 over 5 rounds; A/A
+  0.999-1.009) and +0.8% on the mesh pour (1.008-1.010; A/A 0.998-1.006). Against 2%, the box pour's median is
+  1.0197, with rounds from 1.0175 to 1.0210. These figures are `c6978c8` over `fcccd86`, the two arms' CCD Worlds.
+  - They replace the loaded paired table above (0.919-1.081, "the bound is not confirmed").
+  - The first form's 1.1-2.9% and the settled rows (within 0.5%) stand.
+  - Entry "CCD cost on a quiet GPU".
 
 **Not covered:** spheres, capsules, sails and compounds (no corners: they keep the centre's sweep), two dynamic
 bodies, and a corner that ends the step past the plane after starting deeper than the margin. A push can leave a body

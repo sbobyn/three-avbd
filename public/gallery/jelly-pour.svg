@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180" role="img" aria-label="Green soft cubes heaped and squashed in an open box, more falling in from above">
+<title>Green soft cubes heaped and squashed in an open box, more falling in from above</title>
+<rect width="320" height="180" fill="#e9e4da"/>
+<rect x="0" y="156" width="320" height="24" fill="#b9ada0"/>
+<g stroke="#1f3d52" stroke-width="0.8" stroke-linejoin="round">
+<rect x="70" y="70" width="10" height="86" fill="#cfc4b6"/>
+<rect x="240" y="70" width="10" height="86" fill="#cfc4b6"/>
+<rect x="70" y="150" width="180" height="8" fill="#cfc4b6"/>
+<rect x="84" y="118" width="38" height="32" rx="7" fill="#6fbf73"/>
+<rect x="124" y="121" width="38" height="29" rx="7" fill="#5aa95e"/>
+<rect x="164" y="119" width="36" height="31" rx="7" fill="#6fbf73"/>
+<rect x="202" y="120" width="36" height="30" rx="7" fill="#5aa95e"/>
+<rect x="98" y="86" width="36" height="31" rx="7" fill="#7fcf83"/>
+<rect x="138" y="88" width="38" height="31" rx="7" fill="#6fbf73"/>
+<rect x="180" y="87" width="36" height="31" rx="7" fill="#7fcf83"/>
+<rect x="116" y="26" width="34" height="34" rx="7" fill="#6fbf73" transform="rotate(-8 133 43)"/>
+<rect x="170" y="18" width="34" height="34" rx="7" fill="#7fcf83" transform="rotate(6 187 35)"/>
+</g>
+<g fill="none" stroke="#1f3d52" stroke-width="0.5" stroke-linecap="round"><path d="M133,64 L133,74"/><path d="M187,56 L187,70"/></g>
+</svg>

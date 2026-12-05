@@ -1,0 +1,3314 @@
+{
+  "what": "scripts/quiet-slot.ts: timing bounds owed a quiet GPU (STE-3003). Each run records the other GPU processes beside it (polled every second; most is the largest count seen during the run).",
+  "dry": false,
+  "ignoreLoad": false,
+  "startedAt": "2026-12-05T07:12:13.786Z",
+  "finishedAt": "2026-12-05T07:20:36.629Z",
+  "source": {
+    "commit": "fa8b99ec639dc9ca4401eee07f3979459eaeed11",
+    "branch": "HEAD",
+    "dirty": false
+  },
+  "adapter": "apple \u00b7 metal-3 \u00b7 Metal driver on macOS Version 26.6.2 (Build 25G83)",
+  "node": "v25.2.1",
+  "argv": [
+    "--sections",
+    "ccd",
+    "--ccd-arms",
+    "fcccd86=<scratch>/arm-fcccd86,c6978c8=<scratch>/arm-c6978c8,9ec6da7=<scratch>/arm-9ec6da7",
+    "--ccd-script",
+    "scripts/ccd-cost-quiet.ts",
+    "--ccd-args",
+    "2 5 box,mesh",
+    "--rounds",
+    "5",
+    "--out",
+    "docs/measurements/quiet-slot-ccd-2026-12-05.json"
+  ],
+  "sections": [
+    {
+      "name": "ccd",
+      "status": "aborted",
+      "seconds": 502.728581542,
+      "runs": [
+        {
+          "section": "ccd",
+          "label": "A",
+          "arm": "fcccd86",
+          "round": 0,
+          "cwd": "<scratch>/arm-fcccd86",
+          "args": [
+            "scripts/ccd-cost-quiet.ts",
+            "2",
+            "5",
+            "box,mesh"
+          ],
+          "startedAt": "2026-12-05T07:12:13.965Z",
+          "seconds": 26.589749916000002,
+          "exit": 0,
+          "aborted": false,
+          "otherGpuProcesses": {
+            "atStart": 0,
+            "most": 0,
+            "atEnd": 0,
+            "seen": []
+          },
+          "metrics": [
+            {
+              "row": "mesh pour falling, off",
+              "msPerStep": 5.724,
+              "spread": [
+                5.344,
+                5.789
+              ],
+              "ofOff": 1,
+              "manifolds": 12141,
+              "contacts": 25623,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "mesh pour falling, ccd",
+              "msPerStep": 5.71,
+              "spread": [
+                5.606,
+                5.829
+              ],
+              "ofOff": 0.998,
+              "manifolds": 12030,
+              "contacts": 25336,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "mesh pour settled, off",
+              "msPerStep": 5.545,
+              "spread": [
+                5.524,
+                5.782
+              ],
+              "ofOff": 1,
+              "manifolds": 12756,
+              "contacts": 27929,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "mesh pour settled, ccd",
+              "msPerStep": 5.479,
+              "spread": [
+                5.46,
+                5.547
+              ],
+              "ofOff": 0.988,
+              "manifolds": 12528,
+              "contacts": 27366,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour falling, off",
+              "msPerStep": 2.903,
+              "spread": [
+                2.622,
+                2.943
+              ],
+              "ofOff": 1,
+              "manifolds": 12064,
+              "contacts": 25387,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour falling, ccd",
+              "msPerStep": 2.951,
+              "spread": [
+                2.854,
+                3.121
+              ],
+              "ofOff": 1.016,
+              "manifolds": 12051,
+              "contacts": 25497,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour settled, off",
+              "msPerStep": 2.619,
+              "spread": [
+                2.597,
+                2.642
+              ],
+              "ofOff": 1,
+              "manifolds": 12645,
+              "contacts": 27593,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour settled, ccd",
+              "msPerStep": 2.588,
+              "spread": [
+                2.572,
+                2.608
+              ],
+              "ofOff": 0.988,
+              "manifolds": 12545,
+              "contacts": 27410,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            }
+          ],
+          "stdoutTail": "|---|---|---|---|---|---|---|---|\n| mesh pour falling, off | 5.724 | 5.344-5.789 | 1.000 | 12141 | 25623 | - | 0/0 |\n| mesh pour falling, ccd | 5.710 | 5.606-5.829 | 0.998 | 12030 | 25336 | 0 | 0/0 |\n(mesh pour settled, off and mesh pour settled, ccd: at rest by step 1200: 0 of 4096 at or over 0.05 m/s, fastest 0.042; 0 of 4096 at or over 0.05 m/s, fastest 0.018)\n| mesh pour settled, off | 5.545 | 5.524-5.782 | 1.000 | 12756 | 27929 | - | 0/0 |\n| mesh pour settled, ccd | 5.479 | 5.460-5.547 | 0.988 | 12528 | 27366 | 0 | 0/0 |\n| box pour falling, off | 2.903 | 2.622-2.943 | 1.000 | 12064 | 25387 | - | 0/0 |\n| box pour falling, ccd | 2.951 | 2.854-3.121 | 1.016 | 12051 | 25497 | 0 | 0/0 |\n(box pour settled, off and box pour settled, ccd: at rest by step 900: 0 of 4096 at or over 0.05 m/s, fastest 0.032; 0 of 4096 at or over 0.05 m/s, fastest 0.026)\n| box pour settled, off | 2.619 | 2.597-2.642 | 1.000 | 12645 | 27593 | - | 0/0 |\n| box pour settled, ccd | 2.588 | 2.572-2.608 | 0.988 | 12545 | 27410 | 0 | 0/0 |\n"
+        },
+        {
+          "section": "ccd",
+          "label": "B",
+          "arm": "c6978c8",
+          "round": 0,
+          "cwd": "<scratch>/arm-c6978c8",
+          "args": [
+            "scripts/ccd-cost-quiet.ts",
+            "2",
+            "5",
+            "box,mesh"
+          ],
+          "startedAt": "2026-12-05T07:12:40.592Z",
+          "seconds": 29.899890667000005,
+          "exit": 0,
+          "aborted": false,
+          "otherGpuProcesses": {
+            "atStart": 0,
+            "most": 0,
+            "atEnd": 0,
+            "seen": []
+          },
+          "metrics": [
+            {
+              "row": "mesh pour falling, off",
+              "msPerStep": 5.746,
+              "spread": [
+                5.35,
+                5.778
+              ],
+              "ofOff": 1,
+              "manifolds": 12141,
+              "contacts": 25623,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "mesh pour falling, ccd",
+              "msPerStep": 5.762,
+              "spread": [
+                5.677,
+                5.82
+              ],
+              "ofOff": 1.003,
+              "manifolds": 12015,
+              "contacts": 25609,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "mesh pour settled, off",
+              "msPerStep": 5.542,
+              "spread": [
+                5.53,
+                5.591
+              ],
+              "ofOff": 1,
+              "manifolds": 12756,
+              "contacts": 27929,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "mesh pour settled, ccd",
+              "msPerStep": 5.488,
+              "spread": [
+                5.465,
+                5.541
+              ],
+              "ofOff": 0.99,
+              "manifolds": 12545,
+              "contacts": 27805,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour falling, off",
+              "msPerStep": 2.892,
+              "spread": [
+                2.62,
+                2.956
+              ],
+              "ofOff": 1,
+              "manifolds": 12064,
+              "contacts": 25387,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour falling, ccd",
+              "msPerStep": 3.009,
+              "spread": [
+                2.948,
+                3.197
+              ],
+              "ofOff": 1.041,
+              "manifolds": 12045,
+              "contacts": 25231,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour settled, off",
+              "msPerStep": 2.616,
+              "spread": [
+                2.597,
+                2.645
+              ],
+              "ofOff": 1,
+              "manifolds": 12659,
+              "contacts": 27692,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour settled, ccd",
+              "msPerStep": 2.648,
+              "spread": [
+                2.629,
+                2.664
+              ],
+              "ofOff": 1.012,
+              "manifolds": 12634,
+              "contacts": 27587,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            }
+          ],
+          "stdoutTail": "|---|---|---|---|---|---|---|---|\n| mesh pour falling, off | 5.746 | 5.350-5.778 | 1.000 | 12141 | 25623 | - | 0/0 |\n| mesh pour falling, ccd | 5.762 | 5.677-5.820 | 1.003 | 12015 | 25609 | 0 | 0/0 |\n(mesh pour settled, off and mesh pour settled, ccd: at rest by step 1200: 0 of 4096 at or over 0.05 m/s, fastest 0.042; 0 of 4096 at or over 0.05 m/s, fastest 0.046)\n| mesh pour settled, off | 5.542 | 5.530-5.591 | 1.000 | 12756 | 27929 | - | 0/0 |\n| mesh pour settled, ccd | 5.488 | 5.465-5.541 | 0.990 | 12545 | 27805 | 0 | 0/0 |\n| box pour falling, off | 2.892 | 2.620-2.956 | 1.000 | 12064 | 25387 | - | 0/0 |\n| box pour falling, ccd | 3.009 | 2.948-3.197 | 1.041 | 12045 | 25231 | 0 | 0/0 |\n(box pour settled, off and box pour settled, ccd: at rest by step 1500: 0 of 4096 at or over 0.05 m/s, fastest 0.013; 0 of 4096 at or over 0.05 m/s, fastest 0.018)\n| box pour settled, off | 2.616 | 2.597-2.645 | 1.000 | 12659 | 27692 | - | 0/0 |\n| box pour settled, ccd | 2.648 | 2.629-2.664 | 1.012 | 12634 | 27587 | 0 | 0/0 |\n"
+        },
+        {
+          "section": "ccd",
+          "label": "C",
+          "arm": "9ec6da7",
+          "round": 0,
+          "cwd": "<scratch>/arm-9ec6da7",
+          "args": [
+            "scripts/ccd-cost-quiet.ts",
+            "2",
+            "5",
+            "box,mesh"
+          ],
+          "startedAt": "2026-12-05T07:13:10.529Z",
+          "seconds": 26.756349333,
+          "exit": 0,
+          "aborted": false,
+          "otherGpuProcesses": {
+            "atStart": 0,
+            "most": 0,
+            "atEnd": 0,
+            "seen": []
+          },
+          "metrics": [
+            {
+              "row": "mesh pour falling, off",
+              "msPerStep": 5.737,
+              "spread": [
+                5.337,
+                5.768
+              ],
+              "ofOff": 1,
+              "manifolds": 12141,
+              "contacts": 25623,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "mesh pour falling, ccd",
+              "msPerStep": 5.788,
+              "spread": [
+                5.757,
+                5.884
+              ],
+              "ofOff": 1.009,
+              "manifolds": 12082,
+              "contacts": 25536,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "mesh pour settled, off",
+              "msPerStep": 5.545,
+              "spread": [
+                5.526,
+                5.594
+              ],
+              "ofOff": 1,
+              "manifolds": 12756,
+              "contacts": 27929,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "mesh pour settled, ccd",
+              "msPerStep": 5.382,
+              "spread": [
+                5.369,
+                5.408
+              ],
+              "ofOff": 0.971,
+              "manifolds": 12573,
+              "contacts": 27629,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour falling, off",
+              "msPerStep": 2.88,
+              "spread": [
+                2.618,
+                2.943
+              ],
+              "ofOff": 1,
+              "manifolds": 12064,
+              "contacts": 25387,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour falling, ccd",
+              "msPerStep": 3.008,
+              "spread": [
+                2.965,
+                3.218
+              ],
+              "ofOff": 1.044,
+              "manifolds": 12194,
+              "contacts": 25561,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour settled, off",
+              "msPerStep": 2.618,
+              "spread": [
+                2.606,
+                2.642
+              ],
+              "ofOff": 1,
+              "manifolds": 12645,
+              "contacts": 27593,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour settled, ccd",
+              "msPerStep": 2.687,
+              "spread": [
+                2.661,
+                2.715
+              ],
+              "ofOff": 1.027,
+              "manifolds": 12594,
+              "contacts": 27412,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            }
+          ],
+          "stdoutTail": "|---|---|---|---|---|---|---|---|\n| mesh pour falling, off | 5.737 | 5.337-5.768 | 1.000 | 12141 | 25623 | - | 0/0 |\n| mesh pour falling, ccd | 5.788 | 5.757-5.884 | 1.009 | 12082 | 25536 | 0 | 0/0 |\n(mesh pour settled, off and mesh pour settled, ccd: at rest by step 1200: 0 of 4096 at or over 0.05 m/s, fastest 0.042; 0 of 4096 at or over 0.05 m/s, fastest 0.019)\n| mesh pour settled, off | 5.545 | 5.526-5.594 | 1.000 | 12756 | 27929 | - | 0/0 |\n| mesh pour settled, ccd | 5.382 | 5.369-5.408 | 0.971 | 12573 | 27629 | 0 | 0/0 |\n| box pour falling, off | 2.880 | 2.618-2.943 | 1.000 | 12064 | 25387 | - | 0/0 |\n| box pour falling, ccd | 3.008 | 2.965-3.218 | 1.044 | 12194 | 25561 | 0 | 0/0 |\n(box pour settled, off and box pour settled, ccd: at rest by step 900: 0 of 4096 at or over 0.05 m/s, fastest 0.032; 0 of 4096 at or over 0.05 m/s, fastest 0.021)\n| box pour settled, off | 2.618 | 2.606-2.642 | 1.000 | 12645 | 27593 | - | 0/0 |\n| box pour settled, ccd | 2.687 | 2.661-2.715 | 1.027 | 12594 | 27412 | 0 | 0/0 |\n"
+        },
+        {
+          "section": "ccd",
+          "label": "A'",
+          "arm": "fcccd86",
+          "round": 0,
+          "cwd": "<scratch>/arm-fcccd86",
+          "args": [
+            "scripts/ccd-cost-quiet.ts",
+            "2",
+            "5",
+            "box,mesh"
+          ],
+          "startedAt": "2026-12-05T07:13:37.324Z",
+          "seconds": 26.653751042000003,
+          "exit": 0,
+          "aborted": false,
+          "otherGpuProcesses": {
+            "atStart": 0,
+            "most": 0,
+            "atEnd": 0,
+            "seen": []
+          },
+          "metrics": [
+            {
+              "row": "mesh pour falling, off",
+              "msPerStep": 5.724,
+              "spread": [
+                5.366,
+                5.764
+              ],
+              "ofOff": 1,
+              "manifolds": 12141,
+              "contacts": 25623,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "mesh pour falling, ccd",
+              "msPerStep": 5.718,
+              "spread": [
+                5.637,
+                5.851
+              ],
+              "ofOff": 0.999,
+              "manifolds": 12030,
+              "contacts": 25336,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "mesh pour settled, off",
+              "msPerStep": 5.554,
+              "spread": [
+                5.512,
+                5.569
+              ],
+              "ofOff": 1,
+              "manifolds": 12756,
+              "contacts": 27929,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "mesh pour settled, ccd",
+              "msPerStep": 5.482,
+              "spread": [
+                5.467,
+                5.73
+              ],
+              "ofOff": 0.987,
+              "manifolds": 12528,
+              "contacts": 27366,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour falling, off",
+              "msPerStep": 2.878,
+              "spread": [
+                2.623,
+                2.942
+              ],
+              "ofOff": 1,
+              "manifolds": 12064,
+              "contacts": 25387,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour falling, ccd",
+              "msPerStep": 2.961,
+              "spread": [
+                2.863,
+                3.139
+              ],
+              "ofOff": 1.029,
+              "manifolds": 12051,
+              "contacts": 25497,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour settled, off",
+              "msPerStep": 2.619,
+              "spread": [
+                2.606,
+                2.648
+              ],
+              "ofOff": 1,
+              "manifolds": 12645,
+              "contacts": 27593,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour settled, ccd",
+              "msPerStep": 2.588,
+              "spread": [
+                2.575,
+                2.899
+              ],
+              "ofOff": 0.988,
+              "manifolds": 12545,
+              "contacts": 27410,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            }
+          ],
+          "stdoutTail": "|---|---|---|---|---|---|---|---|\n| mesh pour falling, off | 5.724 | 5.366-5.764 | 1.000 | 12141 | 25623 | - | 0/0 |\n| mesh pour falling, ccd | 5.718 | 5.637-5.851 | 0.999 | 12030 | 25336 | 0 | 0/0 |\n(mesh pour settled, off and mesh pour settled, ccd: at rest by step 1200: 0 of 4096 at or over 0.05 m/s, fastest 0.042; 0 of 4096 at or over 0.05 m/s, fastest 0.018)\n| mesh pour settled, off | 5.554 | 5.512-5.569 | 1.000 | 12756 | 27929 | - | 0/0 |\n| mesh pour settled, ccd | 5.482 | 5.467-5.730 | 0.987 | 12528 | 27366 | 0 | 0/0 |\n| box pour falling, off | 2.878 | 2.623-2.942 | 1.000 | 12064 | 25387 | - | 0/0 |\n| box pour falling, ccd | 2.961 | 2.863-3.139 | 1.029 | 12051 | 25497 | 0 | 0/0 |\n(box pour settled, off and box pour settled, ccd: at rest by step 900: 0 of 4096 at or over 0.05 m/s, fastest 0.032; 0 of 4096 at or over 0.05 m/s, fastest 0.026)\n| box pour settled, off | 2.619 | 2.606-2.648 | 1.000 | 12645 | 27593 | - | 0/0 |\n| box pour settled, ccd | 2.588 | 2.575-2.899 | 0.988 | 12545 | 27410 | 0 | 0/0 |\n"
+        },
+        {
+          "section": "ccd",
+          "label": "A",
+          "arm": "fcccd86",
+          "round": 1,
+          "cwd": "<scratch>/arm-fcccd86",
+          "args": [
+            "scripts/ccd-cost-quiet.ts",
+            "2",
+            "5",
+            "box,mesh"
+          ],
+          "startedAt": "2026-12-05T07:14:04.015Z",
+          "seconds": 26.595142125000013,
+          "exit": 0,
+          "aborted": false,
+          "otherGpuProcesses": {
+            "atStart": 0,
+            "most": 0,
+            "atEnd": 0,
+            "seen": []
+          },
+          "metrics": [
+            {
+              "row": "mesh pour falling, off",
+              "msPerStep": 5.734,
+              "spread": [
+                5.385,
+                5.786
+              ],
+              "ofOff": 1,
+              "manifolds": 12141,
+              "contacts": 25623,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "mesh pour falling, ccd",
+              "msPerStep": 5.699,
+              "spread": [
+                5.634,
+                5.851
+              ],
+              "ofOff": 0.994,
+              "manifolds": 12030,
+              "contacts": 25336,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "mesh pour settled, off",
+              "msPerStep": 5.55,
+              "spread": [
+                5.528,
+                5.577
+              ],
+              "ofOff": 1,
+              "manifolds": 12756,
+              "contacts": 27929,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "mesh pour settled, ccd",
+              "msPerStep": 5.482,
+              "spread": [
+                5.453,
+                5.506
+              ],
+              "ofOff": 0.988,
+              "manifolds": 12528,
+              "contacts": 27366,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour falling, off",
+              "msPerStep": 2.889,
+              "spread": [
+                2.631,
+                2.951
+              ],
+              "ofOff": 1,
+              "manifolds": 12064,
+              "contacts": 25387,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour falling, ccd",
+              "msPerStep": 2.955,
+              "spread": [
+                2.865,
+                3.139
+              ],
+              "ofOff": 1.023,
+              "manifolds": 12051,
+              "contacts": 25497,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour settled, off",
+              "msPerStep": 2.623,
+              "spread": [
+                2.613,
+                2.641
+              ],
+              "ofOff": 1,
+              "manifolds": 12645,
+              "contacts": 27593,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour settled, ccd",
+              "msPerStep": 2.588,
+              "spread": [
+                2.575,
+                2.602
+              ],
+              "ofOff": 0.987,
+              "manifolds": 12545,
+              "contacts": 27410,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            }
+          ],
+          "stdoutTail": "|---|---|---|---|---|---|---|---|\n| mesh pour falling, off | 5.734 | 5.385-5.786 | 1.000 | 12141 | 25623 | - | 0/0 |\n| mesh pour falling, ccd | 5.699 | 5.634-5.851 | 0.994 | 12030 | 25336 | 0 | 0/0 |\n(mesh pour settled, off and mesh pour settled, ccd: at rest by step 1200: 0 of 4096 at or over 0.05 m/s, fastest 0.042; 0 of 4096 at or over 0.05 m/s, fastest 0.018)\n| mesh pour settled, off | 5.550 | 5.528-5.577 | 1.000 | 12756 | 27929 | - | 0/0 |\n| mesh pour settled, ccd | 5.482 | 5.453-5.506 | 0.988 | 12528 | 27366 | 0 | 0/0 |\n| box pour falling, off | 2.889 | 2.631-2.951 | 1.000 | 12064 | 25387 | - | 0/0 |\n| box pour falling, ccd | 2.955 | 2.865-3.139 | 1.023 | 12051 | 25497 | 0 | 0/0 |\n(box pour settled, off and box pour settled, ccd: at rest by step 900: 0 of 4096 at or over 0.05 m/s, fastest 0.032; 0 of 4096 at or over 0.05 m/s, fastest 0.026)\n| box pour settled, off | 2.623 | 2.613-2.641 | 1.000 | 12645 | 27593 | - | 0/0 |\n| box pour settled, ccd | 2.588 | 2.575-2.602 | 0.987 | 12545 | 27410 | 0 | 0/0 |\n"
+        },
+        {
+          "section": "ccd",
+          "label": "C",
+          "arm": "9ec6da7",
+          "round": 1,
+          "cwd": "<scratch>/arm-9ec6da7",
+          "args": [
+            "scripts/ccd-cost-quiet.ts",
+            "2",
+            "5",
+            "box,mesh"
+          ],
+          "startedAt": "2026-12-05T07:14:30.648Z",
+          "seconds": 26.636163333000002,
+          "exit": 0,
+          "aborted": false,
+          "otherGpuProcesses": {
+            "atStart": 0,
+            "most": 0,
+            "atEnd": 0,
+            "seen": []
+          },
+          "metrics": [
+            {
+              "row": "mesh pour falling, off",
+              "msPerStep": 5.75,
+              "spread": [
+                5.363,
+                5.791
+              ],
+              "ofOff": 1,
+              "manifolds": 12141,
+              "contacts": 25623,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "mesh pour falling, ccd",
+              "msPerStep": 5.81,
+              "spread": [
+                5.765,
+                5.891
+              ],
+              "ofOff": 1.01,
+              "manifolds": 12082,
+              "contacts": 25536,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "mesh pour settled, off",
+              "msPerStep": 5.549,
+              "spread": [
+                5.522,
+                5.566
+              ],
+              "ofOff": 1,
+              "manifolds": 12756,
+              "contacts": 27929,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "mesh pour settled, ccd",
+              "msPerStep": 5.383,
+              "spread": [
+                5.366,
+                5.405
+              ],
+              "ofOff": 0.97,
+              "manifolds": 12573,
+              "contacts": 27629,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour falling, off",
+              "msPerStep": 2.895,
+              "spread": [
+                2.624,
+                2.938
+              ],
+              "ofOff": 1,
+              "manifolds": 12064,
+              "contacts": 25387,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour falling, ccd",
+              "msPerStep": 3.03,
+              "spread": [
+                2.958,
+                3.212
+              ],
+              "ofOff": 1.046,
+              "manifolds": 12194,
+              "contacts": 25561,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour settled, off",
+              "msPerStep": 2.62,
+              "spread": [
+                2.608,
+                2.644
+              ],
+              "ofOff": 1,
+              "manifolds": 12645,
+              "contacts": 27593,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour settled, ccd",
+              "msPerStep": 2.697,
+              "spread": [
+                2.651,
+                2.714
+              ],
+              "ofOff": 1.029,
+              "manifolds": 12594,
+              "contacts": 27412,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            }
+          ],
+          "stdoutTail": "|---|---|---|---|---|---|---|---|\n| mesh pour falling, off | 5.750 | 5.363-5.791 | 1.000 | 12141 | 25623 | - | 0/0 |\n| mesh pour falling, ccd | 5.810 | 5.765-5.891 | 1.010 | 12082 | 25536 | 0 | 0/0 |\n(mesh pour settled, off and mesh pour settled, ccd: at rest by step 1200: 0 of 4096 at or over 0.05 m/s, fastest 0.042; 0 of 4096 at or over 0.05 m/s, fastest 0.019)\n| mesh pour settled, off | 5.549 | 5.522-5.566 | 1.000 | 12756 | 27929 | - | 0/0 |\n| mesh pour settled, ccd | 5.383 | 5.366-5.405 | 0.970 | 12573 | 27629 | 0 | 0/0 |\n| box pour falling, off | 2.895 | 2.624-2.938 | 1.000 | 12064 | 25387 | - | 0/0 |\n| box pour falling, ccd | 3.030 | 2.958-3.212 | 1.046 | 12194 | 25561 | 0 | 0/0 |\n(box pour settled, off and box pour settled, ccd: at rest by step 900: 0 of 4096 at or over 0.05 m/s, fastest 0.032; 0 of 4096 at or over 0.05 m/s, fastest 0.021)\n| box pour settled, off | 2.620 | 2.608-2.644 | 1.000 | 12645 | 27593 | - | 0/0 |\n| box pour settled, ccd | 2.697 | 2.651-2.714 | 1.029 | 12594 | 27412 | 0 | 0/0 |\n"
+        },
+        {
+          "section": "ccd",
+          "label": "B",
+          "arm": "c6978c8",
+          "round": 1,
+          "cwd": "<scratch>/arm-c6978c8",
+          "args": [
+            "scripts/ccd-cost-quiet.ts",
+            "2",
+            "5",
+            "box,mesh"
+          ],
+          "startedAt": "2026-12-05T07:14:57.321Z",
+          "seconds": 29.938643666999997,
+          "exit": 0,
+          "aborted": false,
+          "otherGpuProcesses": {
+            "atStart": 0,
+            "most": 0,
+            "atEnd": 0,
+            "seen": []
+          },
+          "metrics": [
+            {
+              "row": "mesh pour falling, off",
+              "msPerStep": 5.749,
+              "spread": [
+                5.342,
+                5.786
+              ],
+              "ofOff": 1,
+              "manifolds": 12141,
+              "contacts": 25623,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "mesh pour falling, ccd",
+              "msPerStep": 5.755,
+              "spread": [
+                5.686,
+                5.831
+              ],
+              "ofOff": 1.001,
+              "manifolds": 12015,
+              "contacts": 25609,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "mesh pour settled, off",
+              "msPerStep": 5.547,
+              "spread": [
+                5.534,
+                5.571
+              ],
+              "ofOff": 1,
+              "manifolds": 12756,
+              "contacts": 27929,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "mesh pour settled, ccd",
+              "msPerStep": 5.498,
+              "spread": [
+                5.477,
+                5.537
+              ],
+              "ofOff": 0.991,
+              "manifolds": 12545,
+              "contacts": 27805,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour falling, off",
+              "msPerStep": 2.896,
+              "spread": [
+                2.617,
+                2.947
+              ],
+              "ofOff": 1,
+              "manifolds": 12064,
+              "contacts": 25387,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour falling, ccd",
+              "msPerStep": 3.009,
+              "spread": [
+                2.943,
+                3.183
+              ],
+              "ofOff": 1.039,
+              "manifolds": 12045,
+              "contacts": 25231,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour settled, off",
+              "msPerStep": 2.614,
+              "spread": [
+                2.598,
+                2.634
+              ],
+              "ofOff": 1,
+              "manifolds": 12659,
+              "contacts": 27692,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour settled, ccd",
+              "msPerStep": 2.646,
+              "spread": [
+                2.63,
+                2.664
+              ],
+              "ofOff": 1.012,
+              "manifolds": 12634,
+              "contacts": 27587,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            }
+          ],
+          "stdoutTail": "|---|---|---|---|---|---|---|---|\n| mesh pour falling, off | 5.749 | 5.342-5.786 | 1.000 | 12141 | 25623 | - | 0/0 |\n| mesh pour falling, ccd | 5.755 | 5.686-5.831 | 1.001 | 12015 | 25609 | 0 | 0/0 |\n(mesh pour settled, off and mesh pour settled, ccd: at rest by step 1200: 0 of 4096 at or over 0.05 m/s, fastest 0.042; 0 of 4096 at or over 0.05 m/s, fastest 0.046)\n| mesh pour settled, off | 5.547 | 5.534-5.571 | 1.000 | 12756 | 27929 | - | 0/0 |\n| mesh pour settled, ccd | 5.498 | 5.477-5.537 | 0.991 | 12545 | 27805 | 0 | 0/0 |\n| box pour falling, off | 2.896 | 2.617-2.947 | 1.000 | 12064 | 25387 | - | 0/0 |\n| box pour falling, ccd | 3.009 | 2.943-3.183 | 1.039 | 12045 | 25231 | 0 | 0/0 |\n(box pour settled, off and box pour settled, ccd: at rest by step 1500: 0 of 4096 at or over 0.05 m/s, fastest 0.013; 0 of 4096 at or over 0.05 m/s, fastest 0.018)\n| box pour settled, off | 2.614 | 2.598-2.634 | 1.000 | 12659 | 27692 | - | 0/0 |\n| box pour settled, ccd | 2.646 | 2.630-2.664 | 1.012 | 12634 | 27587 | 0 | 0/0 |\n"
+        },
+        {
+          "section": "ccd",
+          "label": "A'",
+          "arm": "fcccd86",
+          "round": 1,
+          "cwd": "<scratch>/arm-fcccd86",
+          "args": [
+            "scripts/ccd-cost-quiet.ts",
+            "2",
+            "5",
+            "box,mesh"
+          ],
+          "startedAt": "2026-12-05T07:15:27.297Z",
+          "seconds": 26.593188999999985,
+          "exit": 0,
+          "aborted": false,
+          "otherGpuProcesses": {
+            "atStart": 0,
+            "most": 0,
+            "atEnd": 0,
+            "seen": []
+          },
+          "metrics": [
+            {
+              "row": "mesh pour falling, off",
+              "msPerStep": 5.752,
+              "spread": [
+                5.363,
+                5.775
+              ],
+              "ofOff": 1,
+              "manifolds": 12141,
+              "contacts": 25623,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "mesh pour falling, ccd",
+              "msPerStep": 5.733,
+              "spread": [
+                5.609,
+                5.866
+              ],
+              "ofOff": 0.997,
+              "manifolds": 12030,
+              "contacts": 25336,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "mesh pour settled, off",
+              "msPerStep": 5.543,
+              "spread": [
+                5.521,
+                5.584
+              ],
+              "ofOff": 1,
+              "manifolds": 12756,
+              "contacts": 27929,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "mesh pour settled, ccd",
+              "msPerStep": 5.478,
+              "spread": [
+                5.462,
+                5.494
+              ],
+              "ofOff": 0.988,
+              "manifolds": 12528,
+              "contacts": 27366,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour falling, off",
+              "msPerStep": 2.882,
+              "spread": [
+                2.624,
+                2.936
+              ],
+              "ofOff": 1,
+              "manifolds": 12064,
+              "contacts": 25387,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour falling, ccd",
+              "msPerStep": 2.958,
+              "spread": [
+                2.865,
+                3.139
+              ],
+              "ofOff": 1.026,
+              "manifolds": 12051,
+              "contacts": 25497,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour settled, off",
+              "msPerStep": 2.619,
+              "spread": [
+                2.601,
+                2.762
+              ],
+              "ofOff": 1,
+              "manifolds": 12645,
+              "contacts": 27593,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour settled, ccd",
+              "msPerStep": 2.596,
+              "spread": [
+                2.572,
+                2.615
+              ],
+              "ofOff": 0.991,
+              "manifolds": 12545,
+              "contacts": 27410,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            }
+          ],
+          "stdoutTail": "|---|---|---|---|---|---|---|---|\n| mesh pour falling, off | 5.752 | 5.363-5.775 | 1.000 | 12141 | 25623 | - | 0/0 |\n| mesh pour falling, ccd | 5.733 | 5.609-5.866 | 0.997 | 12030 | 25336 | 0 | 0/0 |\n(mesh pour settled, off and mesh pour settled, ccd: at rest by step 1200: 0 of 4096 at or over 0.05 m/s, fastest 0.042; 0 of 4096 at or over 0.05 m/s, fastest 0.018)\n| mesh pour settled, off | 5.543 | 5.521-5.584 | 1.000 | 12756 | 27929 | - | 0/0 |\n| mesh pour settled, ccd | 5.478 | 5.462-5.494 | 0.988 | 12528 | 27366 | 0 | 0/0 |\n| box pour falling, off | 2.882 | 2.624-2.936 | 1.000 | 12064 | 25387 | - | 0/0 |\n| box pour falling, ccd | 2.958 | 2.865-3.139 | 1.026 | 12051 | 25497 | 0 | 0/0 |\n(box pour settled, off and box pour settled, ccd: at rest by step 900: 0 of 4096 at or over 0.05 m/s, fastest 0.032; 0 of 4096 at or over 0.05 m/s, fastest 0.026)\n| box pour settled, off | 2.619 | 2.601-2.762 | 1.000 | 12645 | 27593 | - | 0/0 |\n| box pour settled, ccd | 2.596 | 2.572-2.615 | 0.991 | 12545 | 27410 | 0 | 0/0 |\n"
+        },
+        {
+          "section": "ccd",
+          "label": "A",
+          "arm": "fcccd86",
+          "round": 2,
+          "cwd": "<scratch>/arm-fcccd86",
+          "args": [
+            "scripts/ccd-cost-quiet.ts",
+            "2",
+            "5",
+            "box,mesh"
+          ],
+          "startedAt": "2026-12-05T07:15:53.928Z",
+          "seconds": 26.62349225000001,
+          "exit": 0,
+          "aborted": false,
+          "otherGpuProcesses": {
+            "atStart": 0,
+            "most": 0,
+            "atEnd": 0,
+            "seen": []
+          },
+          "metrics": [
+            {
+              "row": "mesh pour falling, off",
+              "msPerStep": 5.758,
+              "spread": [
+                5.382,
+                5.778
+              ],
+              "ofOff": 1,
+              "manifolds": 12141,
+              "contacts": 25623,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "mesh pour falling, ccd",
+              "msPerStep": 5.716,
+              "spread": [
+                5.644,
+                5.859
+              ],
+              "ofOff": 0.993,
+              "manifolds": 12030,
+              "contacts": 25336,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "mesh pour settled, off",
+              "msPerStep": 5.552,
+              "spread": [
+                5.523,
+                5.559
+              ],
+              "ofOff": 1,
+              "manifolds": 12756,
+              "contacts": 27929,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "mesh pour settled, ccd",
+              "msPerStep": 5.491,
+              "spread": [
+                5.46,
+                5.861
+              ],
+              "ofOff": 0.989,
+              "manifolds": 12528,
+              "contacts": 27366,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour falling, off",
+              "msPerStep": 2.891,
+              "spread": [
+                2.629,
+                2.933
+              ],
+              "ofOff": 1,
+              "manifolds": 12064,
+              "contacts": 25387,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour falling, ccd",
+              "msPerStep": 2.964,
+              "spread": [
+                2.85,
+                3.133
+              ],
+              "ofOff": 1.025,
+              "manifolds": 12051,
+              "contacts": 25497,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour settled, off",
+              "msPerStep": 2.626,
+              "spread": [
+                2.604,
+                2.648
+              ],
+              "ofOff": 1,
+              "manifolds": 12645,
+              "contacts": 27593,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour settled, ccd",
+              "msPerStep": 2.595,
+              "spread": [
+                2.575,
+                2.693
+              ],
+              "ofOff": 0.988,
+              "manifolds": 12545,
+              "contacts": 27410,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            }
+          ],
+          "stdoutTail": "|---|---|---|---|---|---|---|---|\n| mesh pour falling, off | 5.758 | 5.382-5.778 | 1.000 | 12141 | 25623 | - | 0/0 |\n| mesh pour falling, ccd | 5.716 | 5.644-5.859 | 0.993 | 12030 | 25336 | 0 | 0/0 |\n(mesh pour settled, off and mesh pour settled, ccd: at rest by step 1200: 0 of 4096 at or over 0.05 m/s, fastest 0.042; 0 of 4096 at or over 0.05 m/s, fastest 0.018)\n| mesh pour settled, off | 5.552 | 5.523-5.559 | 1.000 | 12756 | 27929 | - | 0/0 |\n| mesh pour settled, ccd | 5.491 | 5.460-5.861 | 0.989 | 12528 | 27366 | 0 | 0/0 |\n| box pour falling, off | 2.891 | 2.629-2.933 | 1.000 | 12064 | 25387 | - | 0/0 |\n| box pour falling, ccd | 2.964 | 2.850-3.133 | 1.025 | 12051 | 25497 | 0 | 0/0 |\n(box pour settled, off and box pour settled, ccd: at rest by step 900: 0 of 4096 at or over 0.05 m/s, fastest 0.032; 0 of 4096 at or over 0.05 m/s, fastest 0.026)\n| box pour settled, off | 2.626 | 2.604-2.648 | 1.000 | 12645 | 27593 | - | 0/0 |\n| box pour settled, ccd | 2.595 | 2.575-2.693 | 0.988 | 12545 | 27410 | 0 | 0/0 |\n"
+        },
+        {
+          "section": "ccd",
+          "label": "B",
+          "arm": "c6978c8",
+          "round": 2,
+          "cwd": "<scratch>/arm-c6978c8",
+          "args": [
+            "scripts/ccd-cost-quiet.ts",
+            "2",
+            "5",
+            "box,mesh"
+          ],
+          "startedAt": "2026-12-05T07:16:20.589Z",
+          "seconds": 29.957217458000027,
+          "exit": 0,
+          "aborted": false,
+          "otherGpuProcesses": {
+            "atStart": 0,
+            "most": 0,
+            "atEnd": 0,
+            "seen": []
+          },
+          "metrics": [
+            {
+              "row": "mesh pour falling, off",
+              "msPerStep": 5.747,
+              "spread": [
+                5.386,
+                5.785
+              ],
+              "ofOff": 1,
+              "manifolds": 12141,
+              "contacts": 25623,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "mesh pour falling, ccd",
+              "msPerStep": 5.761,
+              "spread": [
+                5.671,
+                5.826
+              ],
+              "ofOff": 1.003,
+              "manifolds": 12015,
+              "contacts": 25609,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "mesh pour settled, off",
+              "msPerStep": 5.55,
+              "spread": [
+                5.532,
+                5.574
+              ],
+              "ofOff": 1,
+              "manifolds": 12756,
+              "contacts": 27929,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "mesh pour settled, ccd",
+              "msPerStep": 5.499,
+              "spread": [
+                5.47,
+                5.546
+              ],
+              "ofOff": 0.991,
+              "manifolds": 12545,
+              "contacts": 27805,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour falling, off",
+              "msPerStep": 2.895,
+              "spread": [
+                2.633,
+                2.951
+              ],
+              "ofOff": 1,
+              "manifolds": 12064,
+              "contacts": 25387,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour falling, ccd",
+              "msPerStep": 3.016,
+              "spread": [
+                2.954,
+                3.196
+              ],
+              "ofOff": 1.041,
+              "manifolds": 12045,
+              "contacts": 25231,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour settled, off",
+              "msPerStep": 2.615,
+              "spread": [
+                2.593,
+                2.632
+              ],
+              "ofOff": 1,
+              "manifolds": 12659,
+              "contacts": 27692,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour settled, ccd",
+              "msPerStep": 2.652,
+              "spread": [
+                2.626,
+                2.664
+              ],
+              "ofOff": 1.014,
+              "manifolds": 12634,
+              "contacts": 27587,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            }
+          ],
+          "stdoutTail": "|---|---|---|---|---|---|---|---|\n| mesh pour falling, off | 5.747 | 5.386-5.785 | 1.000 | 12141 | 25623 | - | 0/0 |\n| mesh pour falling, ccd | 5.761 | 5.671-5.826 | 1.003 | 12015 | 25609 | 0 | 0/0 |\n(mesh pour settled, off and mesh pour settled, ccd: at rest by step 1200: 0 of 4096 at or over 0.05 m/s, fastest 0.042; 0 of 4096 at or over 0.05 m/s, fastest 0.046)\n| mesh pour settled, off | 5.550 | 5.532-5.574 | 1.000 | 12756 | 27929 | - | 0/0 |\n| mesh pour settled, ccd | 5.499 | 5.470-5.546 | 0.991 | 12545 | 27805 | 0 | 0/0 |\n| box pour falling, off | 2.895 | 2.633-2.951 | 1.000 | 12064 | 25387 | - | 0/0 |\n| box pour falling, ccd | 3.016 | 2.954-3.196 | 1.041 | 12045 | 25231 | 0 | 0/0 |\n(box pour settled, off and box pour settled, ccd: at rest by step 1500: 0 of 4096 at or over 0.05 m/s, fastest 0.013; 0 of 4096 at or over 0.05 m/s, fastest 0.018)\n| box pour settled, off | 2.615 | 2.593-2.632 | 1.000 | 12659 | 27692 | - | 0/0 |\n| box pour settled, ccd | 2.652 | 2.626-2.664 | 1.014 | 12634 | 27587 | 0 | 0/0 |\n"
+        },
+        {
+          "section": "ccd",
+          "label": "C",
+          "arm": "9ec6da7",
+          "round": 2,
+          "cwd": "<scratch>/arm-9ec6da7",
+          "args": [
+            "scripts/ccd-cost-quiet.ts",
+            "2",
+            "5",
+            "box,mesh"
+          ],
+          "startedAt": "2026-12-05T07:16:50.583Z",
+          "seconds": 26.615636875000025,
+          "exit": 0,
+          "aborted": false,
+          "otherGpuProcesses": {
+            "atStart": 0,
+            "most": 0,
+            "atEnd": 0,
+            "seen": []
+          },
+          "metrics": [
+            {
+              "row": "mesh pour falling, off",
+              "msPerStep": 5.757,
+              "spread": [
+                5.362,
+                5.772
+              ],
+              "ofOff": 1,
+              "manifolds": 12141,
+              "contacts": 25623,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "mesh pour falling, ccd",
+              "msPerStep": 5.799,
+              "spread": [
+                5.772,
+                5.892
+              ],
+              "ofOff": 1.007,
+              "manifolds": 12082,
+              "contacts": 25536,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "mesh pour settled, off",
+              "msPerStep": 5.542,
+              "spread": [
+                5.528,
+                5.555
+              ],
+              "ofOff": 1,
+              "manifolds": 12756,
+              "contacts": 27929,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "mesh pour settled, ccd",
+              "msPerStep": 5.389,
+              "spread": [
+                5.377,
+                5.407
+              ],
+              "ofOff": 0.972,
+              "manifolds": 12573,
+              "contacts": 27629,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour falling, off",
+              "msPerStep": 2.883,
+              "spread": [
+                2.634,
+                2.959
+              ],
+              "ofOff": 1,
+              "manifolds": 12064,
+              "contacts": 25387,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour falling, ccd",
+              "msPerStep": 3.018,
+              "spread": [
+                2.964,
+                3.21
+              ],
+              "ofOff": 1.047,
+              "manifolds": 12194,
+              "contacts": 25561,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour settled, off",
+              "msPerStep": 2.615,
+              "spread": [
+                2.603,
+                2.644
+              ],
+              "ofOff": 1,
+              "manifolds": 12645,
+              "contacts": 27593,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour settled, ccd",
+              "msPerStep": 2.685,
+              "spread": [
+                2.647,
+                2.714
+              ],
+              "ofOff": 1.027,
+              "manifolds": 12594,
+              "contacts": 27412,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            }
+          ],
+          "stdoutTail": "|---|---|---|---|---|---|---|---|\n| mesh pour falling, off | 5.757 | 5.362-5.772 | 1.000 | 12141 | 25623 | - | 0/0 |\n| mesh pour falling, ccd | 5.799 | 5.772-5.892 | 1.007 | 12082 | 25536 | 0 | 0/0 |\n(mesh pour settled, off and mesh pour settled, ccd: at rest by step 1200: 0 of 4096 at or over 0.05 m/s, fastest 0.042; 0 of 4096 at or over 0.05 m/s, fastest 0.019)\n| mesh pour settled, off | 5.542 | 5.528-5.555 | 1.000 | 12756 | 27929 | - | 0/0 |\n| mesh pour settled, ccd | 5.389 | 5.377-5.407 | 0.972 | 12573 | 27629 | 0 | 0/0 |\n| box pour falling, off | 2.883 | 2.634-2.959 | 1.000 | 12064 | 25387 | - | 0/0 |\n| box pour falling, ccd | 3.018 | 2.964-3.210 | 1.047 | 12194 | 25561 | 0 | 0/0 |\n(box pour settled, off and box pour settled, ccd: at rest by step 900: 0 of 4096 at or over 0.05 m/s, fastest 0.032; 0 of 4096 at or over 0.05 m/s, fastest 0.021)\n| box pour settled, off | 2.615 | 2.603-2.644 | 1.000 | 12645 | 27593 | - | 0/0 |\n| box pour settled, ccd | 2.685 | 2.647-2.714 | 1.027 | 12594 | 27412 | 0 | 0/0 |\n"
+        },
+        {
+          "section": "ccd",
+          "label": "A'",
+          "arm": "fcccd86",
+          "round": 2,
+          "cwd": "<scratch>/arm-fcccd86",
+          "args": [
+            "scripts/ccd-cost-quiet.ts",
+            "2",
+            "5",
+            "box,mesh"
+          ],
+          "startedAt": "2026-12-05T07:17:17.236Z",
+          "seconds": 26.61618379099999,
+          "exit": 0,
+          "aborted": false,
+          "otherGpuProcesses": {
+            "atStart": 0,
+            "most": 0,
+            "atEnd": 0,
+            "seen": []
+          },
+          "metrics": [
+            {
+              "row": "mesh pour falling, off",
+              "msPerStep": 5.765,
+              "spread": [
+                5.377,
+                5.804
+              ],
+              "ofOff": 1,
+              "manifolds": 12141,
+              "contacts": 25623,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "mesh pour falling, ccd",
+              "msPerStep": 5.715,
+              "spread": [
+                5.64,
+                5.888
+              ],
+              "ofOff": 0.991,
+              "manifolds": 12030,
+              "contacts": 25336,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "mesh pour settled, off",
+              "msPerStep": 5.546,
+              "spread": [
+                5.523,
+                5.563
+              ],
+              "ofOff": 1,
+              "manifolds": 12756,
+              "contacts": 27929,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "mesh pour settled, ccd",
+              "msPerStep": 5.48,
+              "spread": [
+                5.455,
+                5.519
+              ],
+              "ofOff": 0.988,
+              "manifolds": 12528,
+              "contacts": 27366,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour falling, off",
+              "msPerStep": 2.898,
+              "spread": [
+                2.628,
+                2.946
+              ],
+              "ofOff": 1,
+              "manifolds": 12064,
+              "contacts": 25387,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour falling, ccd",
+              "msPerStep": 2.962,
+              "spread": [
+                2.878,
+                3.128
+              ],
+              "ofOff": 1.022,
+              "manifolds": 12051,
+              "contacts": 25497,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour settled, off",
+              "msPerStep": 2.62,
+              "spread": [
+                2.607,
+                2.65
+              ],
+              "ofOff": 1,
+              "manifolds": 12645,
+              "contacts": 27593,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour settled, ccd",
+              "msPerStep": 2.587,
+              "spread": [
+                2.57,
+                2.613
+              ],
+              "ofOff": 0.987,
+              "manifolds": 12545,
+              "contacts": 27410,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            }
+          ],
+          "stdoutTail": "|---|---|---|---|---|---|---|---|\n| mesh pour falling, off | 5.765 | 5.377-5.804 | 1.000 | 12141 | 25623 | - | 0/0 |\n| mesh pour falling, ccd | 5.715 | 5.640-5.888 | 0.991 | 12030 | 25336 | 0 | 0/0 |\n(mesh pour settled, off and mesh pour settled, ccd: at rest by step 1200: 0 of 4096 at or over 0.05 m/s, fastest 0.042; 0 of 4096 at or over 0.05 m/s, fastest 0.018)\n| mesh pour settled, off | 5.546 | 5.523-5.563 | 1.000 | 12756 | 27929 | - | 0/0 |\n| mesh pour settled, ccd | 5.480 | 5.455-5.519 | 0.988 | 12528 | 27366 | 0 | 0/0 |\n| box pour falling, off | 2.898 | 2.628-2.946 | 1.000 | 12064 | 25387 | - | 0/0 |\n| box pour falling, ccd | 2.962 | 2.878-3.128 | 1.022 | 12051 | 25497 | 0 | 0/0 |\n(box pour settled, off and box pour settled, ccd: at rest by step 900: 0 of 4096 at or over 0.05 m/s, fastest 0.032; 0 of 4096 at or over 0.05 m/s, fastest 0.026)\n| box pour settled, off | 2.620 | 2.607-2.650 | 1.000 | 12645 | 27593 | - | 0/0 |\n| box pour settled, ccd | 2.587 | 2.570-2.613 | 0.987 | 12545 | 27410 | 0 | 0/0 |\n"
+        },
+        {
+          "section": "ccd",
+          "label": "A",
+          "arm": "fcccd86",
+          "round": 3,
+          "cwd": "<scratch>/arm-fcccd86",
+          "args": [
+            "scripts/ccd-cost-quiet.ts",
+            "2",
+            "5",
+            "box,mesh"
+          ],
+          "startedAt": "2026-12-05T07:17:43.891Z",
+          "seconds": 26.61560495900002,
+          "exit": 0,
+          "aborted": false,
+          "otherGpuProcesses": {
+            "atStart": 0,
+            "most": 0,
+            "atEnd": 0,
+            "seen": []
+          },
+          "metrics": [
+            {
+              "row": "mesh pour falling, off",
+              "msPerStep": 5.739,
+              "spread": [
+                5.368,
+                5.777
+              ],
+              "ofOff": 1,
+              "manifolds": 12141,
+              "contacts": 25623,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "mesh pour falling, ccd",
+              "msPerStep": 5.722,
+              "spread": [
+                5.632,
+                5.842
+              ],
+              "ofOff": 0.997,
+              "manifolds": 12030,
+              "contacts": 25336,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "mesh pour settled, off",
+              "msPerStep": 5.552,
+              "spread": [
+                5.531,
+                5.572
+              ],
+              "ofOff": 1,
+              "manifolds": 12756,
+              "contacts": 27929,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "mesh pour settled, ccd",
+              "msPerStep": 5.477,
+              "spread": [
+                5.454,
+                5.498
+              ],
+              "ofOff": 0.986,
+              "manifolds": 12528,
+              "contacts": 27366,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour falling, off",
+              "msPerStep": 2.883,
+              "spread": [
+                2.624,
+                2.949
+              ],
+              "ofOff": 1,
+              "manifolds": 12064,
+              "contacts": 25387,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour falling, ccd",
+              "msPerStep": 2.946,
+              "spread": [
+                2.859,
+                3.137
+              ],
+              "ofOff": 1.022,
+              "manifolds": 12051,
+              "contacts": 25497,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour settled, off",
+              "msPerStep": 2.626,
+              "spread": [
+                2.601,
+                2.645
+              ],
+              "ofOff": 1,
+              "manifolds": 12645,
+              "contacts": 27593,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour settled, ccd",
+              "msPerStep": 2.591,
+              "spread": [
+                2.573,
+                2.665
+              ],
+              "ofOff": 0.987,
+              "manifolds": 12545,
+              "contacts": 27410,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            }
+          ],
+          "stdoutTail": "|---|---|---|---|---|---|---|---|\n| mesh pour falling, off | 5.739 | 5.368-5.777 | 1.000 | 12141 | 25623 | - | 0/0 |\n| mesh pour falling, ccd | 5.722 | 5.632-5.842 | 0.997 | 12030 | 25336 | 0 | 0/0 |\n(mesh pour settled, off and mesh pour settled, ccd: at rest by step 1200: 0 of 4096 at or over 0.05 m/s, fastest 0.042; 0 of 4096 at or over 0.05 m/s, fastest 0.018)\n| mesh pour settled, off | 5.552 | 5.531-5.572 | 1.000 | 12756 | 27929 | - | 0/0 |\n| mesh pour settled, ccd | 5.477 | 5.454-5.498 | 0.986 | 12528 | 27366 | 0 | 0/0 |\n| box pour falling, off | 2.883 | 2.624-2.949 | 1.000 | 12064 | 25387 | - | 0/0 |\n| box pour falling, ccd | 2.946 | 2.859-3.137 | 1.022 | 12051 | 25497 | 0 | 0/0 |\n(box pour settled, off and box pour settled, ccd: at rest by step 900: 0 of 4096 at or over 0.05 m/s, fastest 0.032; 0 of 4096 at or over 0.05 m/s, fastest 0.026)\n| box pour settled, off | 2.626 | 2.601-2.645 | 1.000 | 12645 | 27593 | - | 0/0 |\n| box pour settled, ccd | 2.591 | 2.573-2.665 | 0.987 | 12545 | 27410 | 0 | 0/0 |\n"
+        },
+        {
+          "section": "ccd",
+          "label": "C",
+          "arm": "9ec6da7",
+          "round": 3,
+          "cwd": "<scratch>/arm-9ec6da7",
+          "args": [
+            "scripts/ccd-cost-quiet.ts",
+            "2",
+            "5",
+            "box,mesh"
+          ],
+          "startedAt": "2026-12-05T07:18:10.545Z",
+          "seconds": 26.625427666999983,
+          "exit": 0,
+          "aborted": false,
+          "otherGpuProcesses": {
+            "atStart": 0,
+            "most": 0,
+            "atEnd": 0,
+            "seen": []
+          },
+          "metrics": [
+            {
+              "row": "mesh pour falling, off",
+              "msPerStep": 5.751,
+              "spread": [
+                5.351,
+                5.793
+              ],
+              "ofOff": 1,
+              "manifolds": 12141,
+              "contacts": 25623,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "mesh pour falling, ccd",
+              "msPerStep": 5.778,
+              "spread": [
+                5.743,
+                5.873
+              ],
+              "ofOff": 1.005,
+              "manifolds": 12082,
+              "contacts": 25536,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "mesh pour settled, off",
+              "msPerStep": 5.545,
+              "spread": [
+                5.53,
+                5.656
+              ],
+              "ofOff": 1,
+              "manifolds": 12756,
+              "contacts": 27929,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "mesh pour settled, ccd",
+              "msPerStep": 5.394,
+              "spread": [
+                5.371,
+                5.529
+              ],
+              "ofOff": 0.973,
+              "manifolds": 12573,
+              "contacts": 27629,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour falling, off",
+              "msPerStep": 2.888,
+              "spread": [
+                2.627,
+                2.938
+              ],
+              "ofOff": 1,
+              "manifolds": 12064,
+              "contacts": 25387,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour falling, ccd",
+              "msPerStep": 3.017,
+              "spread": [
+                2.959,
+                3.213
+              ],
+              "ofOff": 1.045,
+              "manifolds": 12194,
+              "contacts": 25561,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour settled, off",
+              "msPerStep": 2.627,
+              "spread": [
+                2.608,
+                2.651
+              ],
+              "ofOff": 1,
+              "manifolds": 12645,
+              "contacts": 27593,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour settled, ccd",
+              "msPerStep": 2.693,
+              "spread": [
+                2.659,
+                2.71
+              ],
+              "ofOff": 1.025,
+              "manifolds": 12594,
+              "contacts": 27412,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            }
+          ],
+          "stdoutTail": "|---|---|---|---|---|---|---|---|\n| mesh pour falling, off | 5.751 | 5.351-5.793 | 1.000 | 12141 | 25623 | - | 0/0 |\n| mesh pour falling, ccd | 5.778 | 5.743-5.873 | 1.005 | 12082 | 25536 | 0 | 0/0 |\n(mesh pour settled, off and mesh pour settled, ccd: at rest by step 1200: 0 of 4096 at or over 0.05 m/s, fastest 0.042; 0 of 4096 at or over 0.05 m/s, fastest 0.019)\n| mesh pour settled, off | 5.545 | 5.530-5.656 | 1.000 | 12756 | 27929 | - | 0/0 |\n| mesh pour settled, ccd | 5.394 | 5.371-5.529 | 0.973 | 12573 | 27629 | 0 | 0/0 |\n| box pour falling, off | 2.888 | 2.627-2.938 | 1.000 | 12064 | 25387 | - | 0/0 |\n| box pour falling, ccd | 3.017 | 2.959-3.213 | 1.045 | 12194 | 25561 | 0 | 0/0 |\n(box pour settled, off and box pour settled, ccd: at rest by step 900: 0 of 4096 at or over 0.05 m/s, fastest 0.032; 0 of 4096 at or over 0.05 m/s, fastest 0.021)\n| box pour settled, off | 2.627 | 2.608-2.651 | 1.000 | 12645 | 27593 | - | 0/0 |\n| box pour settled, ccd | 2.693 | 2.659-2.710 | 1.025 | 12594 | 27412 | 0 | 0/0 |\n"
+        },
+        {
+          "section": "ccd",
+          "label": "B",
+          "arm": "c6978c8",
+          "round": 3,
+          "cwd": "<scratch>/arm-c6978c8",
+          "args": [
+            "scripts/ccd-cost-quiet.ts",
+            "2",
+            "5",
+            "box,mesh"
+          ],
+          "startedAt": "2026-12-05T07:18:37.207Z",
+          "seconds": 29.94905700000003,
+          "exit": 0,
+          "aborted": false,
+          "otherGpuProcesses": {
+            "atStart": 0,
+            "most": 0,
+            "atEnd": 0,
+            "seen": []
+          },
+          "metrics": [
+            {
+              "row": "mesh pour falling, off",
+              "msPerStep": 5.765,
+              "spread": [
+                5.369,
+                5.783
+              ],
+              "ofOff": 1,
+              "manifolds": 12141,
+              "contacts": 25623,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "mesh pour falling, ccd",
+              "msPerStep": 5.769,
+              "spread": [
+                5.672,
+                5.818
+              ],
+              "ofOff": 1.001,
+              "manifolds": 12015,
+              "contacts": 25609,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "mesh pour settled, off",
+              "msPerStep": 5.557,
+              "spread": [
+                5.523,
+                5.566
+              ],
+              "ofOff": 1,
+              "manifolds": 12756,
+              "contacts": 27929,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "mesh pour settled, ccd",
+              "msPerStep": 5.487,
+              "spread": [
+                5.463,
+                5.527
+              ],
+              "ofOff": 0.988,
+              "manifolds": 12545,
+              "contacts": 27805,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour falling, off",
+              "msPerStep": 2.878,
+              "spread": [
+                2.625,
+                2.937
+              ],
+              "ofOff": 1,
+              "manifolds": 12064,
+              "contacts": 25387,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour falling, ccd",
+              "msPerStep": 3.007,
+              "spread": [
+                2.938,
+                3.212
+              ],
+              "ofOff": 1.045,
+              "manifolds": 12045,
+              "contacts": 25231,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour settled, off",
+              "msPerStep": 2.61,
+              "spread": [
+                2.586,
+                2.727
+              ],
+              "ofOff": 1,
+              "manifolds": 12659,
+              "contacts": 27692,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour settled, ccd",
+              "msPerStep": 2.65,
+              "spread": [
+                2.635,
+                2.851
+              ],
+              "ofOff": 1.016,
+              "manifolds": 12634,
+              "contacts": 27587,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            }
+          ],
+          "stdoutTail": "|---|---|---|---|---|---|---|---|\n| mesh pour falling, off | 5.765 | 5.369-5.783 | 1.000 | 12141 | 25623 | - | 0/0 |\n| mesh pour falling, ccd | 5.769 | 5.672-5.818 | 1.001 | 12015 | 25609 | 0 | 0/0 |\n(mesh pour settled, off and mesh pour settled, ccd: at rest by step 1200: 0 of 4096 at or over 0.05 m/s, fastest 0.042; 0 of 4096 at or over 0.05 m/s, fastest 0.046)\n| mesh pour settled, off | 5.557 | 5.523-5.566 | 1.000 | 12756 | 27929 | - | 0/0 |\n| mesh pour settled, ccd | 5.487 | 5.463-5.527 | 0.988 | 12545 | 27805 | 0 | 0/0 |\n| box pour falling, off | 2.878 | 2.625-2.937 | 1.000 | 12064 | 25387 | - | 0/0 |\n| box pour falling, ccd | 3.007 | 2.938-3.212 | 1.045 | 12045 | 25231 | 0 | 0/0 |\n(box pour settled, off and box pour settled, ccd: at rest by step 1500: 0 of 4096 at or over 0.05 m/s, fastest 0.013; 0 of 4096 at or over 0.05 m/s, fastest 0.018)\n| box pour settled, off | 2.610 | 2.586-2.727 | 1.000 | 12659 | 27692 | - | 0/0 |\n| box pour settled, ccd | 2.650 | 2.635-2.851 | 1.016 | 12634 | 27587 | 0 | 0/0 |\n"
+        },
+        {
+          "section": "ccd",
+          "label": "A'",
+          "arm": "fcccd86",
+          "round": 3,
+          "cwd": "<scratch>/arm-fcccd86",
+          "args": [
+            "scripts/ccd-cost-quiet.ts",
+            "2",
+            "5",
+            "box,mesh"
+          ],
+          "startedAt": "2026-12-05T07:19:07.196Z",
+          "seconds": 26.60211845800001,
+          "exit": 0,
+          "aborted": false,
+          "otherGpuProcesses": {
+            "atStart": 0,
+            "most": 0,
+            "atEnd": 0,
+            "seen": []
+          },
+          "metrics": [
+            {
+              "row": "mesh pour falling, off",
+              "msPerStep": 5.741,
+              "spread": [
+                5.349,
+                5.774
+              ],
+              "ofOff": 1,
+              "manifolds": 12141,
+              "contacts": 25623,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "mesh pour falling, ccd",
+              "msPerStep": 5.711,
+              "spread": [
+                5.612,
+                5.848
+              ],
+              "ofOff": 0.995,
+              "manifolds": 12030,
+              "contacts": 25336,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "mesh pour settled, off",
+              "msPerStep": 5.546,
+              "spread": [
+                5.526,
+                5.572
+              ],
+              "ofOff": 1,
+              "manifolds": 12756,
+              "contacts": 27929,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "mesh pour settled, ccd",
+              "msPerStep": 5.477,
+              "spread": [
+                5.454,
+                5.499
+              ],
+              "ofOff": 0.988,
+              "manifolds": 12528,
+              "contacts": 27366,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour falling, off",
+              "msPerStep": 2.886,
+              "spread": [
+                2.623,
+                2.951
+              ],
+              "ofOff": 1,
+              "manifolds": 12064,
+              "contacts": 25387,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour falling, ccd",
+              "msPerStep": 2.971,
+              "spread": [
+                2.871,
+                3.121
+              ],
+              "ofOff": 1.03,
+              "manifolds": 12051,
+              "contacts": 25497,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour settled, off",
+              "msPerStep": 2.619,
+              "spread": [
+                2.608,
+                2.641
+              ],
+              "ofOff": 1,
+              "manifolds": 12645,
+              "contacts": 27593,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour settled, ccd",
+              "msPerStep": 2.591,
+              "spread": [
+                2.582,
+                2.615
+              ],
+              "ofOff": 0.99,
+              "manifolds": 12545,
+              "contacts": 27410,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            }
+          ],
+          "stdoutTail": "|---|---|---|---|---|---|---|---|\n| mesh pour falling, off | 5.741 | 5.349-5.774 | 1.000 | 12141 | 25623 | - | 0/0 |\n| mesh pour falling, ccd | 5.711 | 5.612-5.848 | 0.995 | 12030 | 25336 | 0 | 0/0 |\n(mesh pour settled, off and mesh pour settled, ccd: at rest by step 1200: 0 of 4096 at or over 0.05 m/s, fastest 0.042; 0 of 4096 at or over 0.05 m/s, fastest 0.018)\n| mesh pour settled, off | 5.546 | 5.526-5.572 | 1.000 | 12756 | 27929 | - | 0/0 |\n| mesh pour settled, ccd | 5.477 | 5.454-5.499 | 0.988 | 12528 | 27366 | 0 | 0/0 |\n| box pour falling, off | 2.886 | 2.623-2.951 | 1.000 | 12064 | 25387 | - | 0/0 |\n| box pour falling, ccd | 2.971 | 2.871-3.121 | 1.030 | 12051 | 25497 | 0 | 0/0 |\n(box pour settled, off and box pour settled, ccd: at rest by step 900: 0 of 4096 at or over 0.05 m/s, fastest 0.032; 0 of 4096 at or over 0.05 m/s, fastest 0.026)\n| box pour settled, off | 2.619 | 2.608-2.641 | 1.000 | 12645 | 27593 | - | 0/0 |\n| box pour settled, ccd | 2.591 | 2.582-2.615 | 0.990 | 12545 | 27410 | 0 | 0/0 |\n"
+        },
+        {
+          "section": "ccd",
+          "label": "A",
+          "arm": "fcccd86",
+          "round": 4,
+          "cwd": "<scratch>/arm-fcccd86",
+          "args": [
+            "scripts/ccd-cost-quiet.ts",
+            "2",
+            "5",
+            "box,mesh"
+          ],
+          "startedAt": "2026-12-05T07:19:33.836Z",
+          "seconds": 26.65369783300004,
+          "exit": 0,
+          "aborted": false,
+          "otherGpuProcesses": {
+            "atStart": 0,
+            "most": 0,
+            "atEnd": 0,
+            "seen": []
+          },
+          "metrics": [
+            {
+              "row": "mesh pour falling, off",
+              "msPerStep": 5.761,
+              "spread": [
+                5.375,
+                5.774
+              ],
+              "ofOff": 1,
+              "manifolds": 12141,
+              "contacts": 25623,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "mesh pour falling, ccd",
+              "msPerStep": 5.728,
+              "spread": [
+                5.628,
+                5.847
+              ],
+              "ofOff": 0.994,
+              "manifolds": 12030,
+              "contacts": 25336,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "mesh pour settled, off",
+              "msPerStep": 5.543,
+              "spread": [
+                5.53,
+                5.559
+              ],
+              "ofOff": 1,
+              "manifolds": 12756,
+              "contacts": 27929,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "mesh pour settled, ccd",
+              "msPerStep": 5.484,
+              "spread": [
+                5.462,
+                5.509
+              ],
+              "ofOff": 0.989,
+              "manifolds": 12528,
+              "contacts": 27366,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour falling, off",
+              "msPerStep": 2.882,
+              "spread": [
+                2.625,
+                2.928
+              ],
+              "ofOff": 1,
+              "manifolds": 12064,
+              "contacts": 25387,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour falling, ccd",
+              "msPerStep": 2.953,
+              "spread": [
+                2.862,
+                3.122
+              ],
+              "ofOff": 1.025,
+              "manifolds": 12051,
+              "contacts": 25497,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour settled, off",
+              "msPerStep": 2.623,
+              "spread": [
+                2.611,
+                2.639
+              ],
+              "ofOff": 1,
+              "manifolds": 12645,
+              "contacts": 27593,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour settled, ccd",
+              "msPerStep": 2.59,
+              "spread": [
+                2.574,
+                2.613
+              ],
+              "ofOff": 0.987,
+              "manifolds": 12545,
+              "contacts": 27410,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            }
+          ],
+          "stdoutTail": "|---|---|---|---|---|---|---|---|\n| mesh pour falling, off | 5.761 | 5.375-5.774 | 1.000 | 12141 | 25623 | - | 0/0 |\n| mesh pour falling, ccd | 5.728 | 5.628-5.847 | 0.994 | 12030 | 25336 | 0 | 0/0 |\n(mesh pour settled, off and mesh pour settled, ccd: at rest by step 1200: 0 of 4096 at or over 0.05 m/s, fastest 0.042; 0 of 4096 at or over 0.05 m/s, fastest 0.018)\n| mesh pour settled, off | 5.543 | 5.530-5.559 | 1.000 | 12756 | 27929 | - | 0/0 |\n| mesh pour settled, ccd | 5.484 | 5.462-5.509 | 0.989 | 12528 | 27366 | 0 | 0/0 |\n| box pour falling, off | 2.882 | 2.625-2.928 | 1.000 | 12064 | 25387 | - | 0/0 |\n| box pour falling, ccd | 2.953 | 2.862-3.122 | 1.025 | 12051 | 25497 | 0 | 0/0 |\n(box pour settled, off and box pour settled, ccd: at rest by step 900: 0 of 4096 at or over 0.05 m/s, fastest 0.032; 0 of 4096 at or over 0.05 m/s, fastest 0.026)\n| box pour settled, off | 2.623 | 2.611-2.639 | 1.000 | 12645 | 27593 | - | 0/0 |\n| box pour settled, ccd | 2.590 | 2.574-2.613 | 0.987 | 12545 | 27410 | 0 | 0/0 |\n"
+        },
+        {
+          "section": "ccd",
+          "label": "B",
+          "arm": "c6978c8",
+          "round": 4,
+          "cwd": "<scratch>/arm-c6978c8",
+          "args": [
+            "scripts/ccd-cost-quiet.ts",
+            "2",
+            "5",
+            "box,mesh"
+          ],
+          "startedAt": "2026-12-05T07:20:00.527Z",
+          "seconds": 29.958238000000012,
+          "exit": 0,
+          "aborted": false,
+          "otherGpuProcesses": {
+            "atStart": 0,
+            "most": 0,
+            "atEnd": 0,
+            "seen": []
+          },
+          "metrics": [
+            {
+              "row": "mesh pour falling, off",
+              "msPerStep": 5.733,
+              "spread": [
+                5.363,
+                5.792
+              ],
+              "ofOff": 1,
+              "manifolds": 12141,
+              "contacts": 25623,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "mesh pour falling, ccd",
+              "msPerStep": 5.772,
+              "spread": [
+                5.677,
+                5.837
+              ],
+              "ofOff": 1.007,
+              "manifolds": 12015,
+              "contacts": 25609,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "mesh pour settled, off",
+              "msPerStep": 5.559,
+              "spread": [
+                5.532,
+                5.57
+              ],
+              "ofOff": 1,
+              "manifolds": 12756,
+              "contacts": 27929,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "mesh pour settled, ccd",
+              "msPerStep": 5.497,
+              "spread": [
+                5.471,
+                5.529
+              ],
+              "ofOff": 0.989,
+              "manifolds": 12545,
+              "contacts": 27805,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour falling, off",
+              "msPerStep": 2.885,
+              "spread": [
+                2.618,
+                2.946
+              ],
+              "ofOff": 1,
+              "manifolds": 12064,
+              "contacts": 25387,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour falling, ccd",
+              "msPerStep": 3.015,
+              "spread": [
+                2.947,
+                3.18
+              ],
+              "ofOff": 1.045,
+              "manifolds": 12045,
+              "contacts": 25231,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour settled, off",
+              "msPerStep": 2.618,
+              "spread": [
+                2.598,
+                2.637
+              ],
+              "ofOff": 1,
+              "manifolds": 12659,
+              "contacts": 27692,
+              "reachCapped": "-",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            },
+            {
+              "row": "box pour settled, ccd",
+              "msPerStep": 2.659,
+              "spread": [
+                2.633,
+                2.669
+              ],
+              "ofOff": 1.016,
+              "manifolds": 12634,
+              "contacts": 27587,
+              "reachCapped": "0",
+              "held": {
+                "lead": 0,
+                "timed": 0
+              }
+            }
+          ],
+          "stdoutTail": "|---|---|---|---|---|---|---|---|\n| mesh pour falling, off | 5.733 | 5.363-5.792 | 1.000 | 12141 | 25623 | - | 0/0 |\n| mesh pour falling, ccd | 5.772 | 5.677-5.837 | 1.007 | 12015 | 25609 | 0 | 0/0 |\n(mesh pour settled, off and mesh pour settled, ccd: at rest by step 1200: 0 of 4096 at or over 0.05 m/s, fastest 0.042; 0 of 4096 at or over 0.05 m/s, fastest 0.046)\n| mesh pour settled, off | 5.559 | 5.532-5.570 | 1.000 | 12756 | 27929 | - | 0/0 |\n| mesh pour settled, ccd | 5.497 | 5.471-5.529 | 0.989 | 12545 | 27805 | 0 | 0/0 |\n| box pour falling, off | 2.885 | 2.618-2.946 | 1.000 | 12064 | 25387 | - | 0/0 |\n| box pour falling, ccd | 3.015 | 2.947-3.180 | 1.045 | 12045 | 25231 | 0 | 0/0 |\n(box pour settled, off and box pour settled, ccd: at rest by step 1500: 0 of 4096 at or over 0.05 m/s, fastest 0.013; 0 of 4096 at or over 0.05 m/s, fastest 0.018)\n| box pour settled, off | 2.618 | 2.598-2.637 | 1.000 | 12659 | 27692 | - | 0/0 |\n| box pour settled, ccd | 2.659 | 2.633-2.669 | 1.016 | 12634 | 27587 | 0 | 0/0 |\n"
+        },
+        {
+          "section": "ccd",
+          "label": "C",
+          "arm": "9ec6da7",
+          "round": 4,
+          "cwd": "<scratch>/arm-9ec6da7",
+          "args": [
+            "scripts/ccd-cost-quiet.ts",
+            "2",
+            "5",
+            "box,mesh"
+          ],
+          "startedAt": "2026-12-05T07:20:30.522Z",
+          "seconds": 6.105244875000033,
+          "exit": null,
+          "aborted": true,
+          "otherGpuProcesses": {
+            "atStart": 0,
+            "most": 3,
+            "atEnd": 3,
+            "seen": [
+              {
+                "pid": 64258,
+                "command": "/bin/zsh -c source ~/.claude/shell-snapshots/snapshot-zsh-1796453936675-shiwbd.sh 2>/dev/null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BA"
+              },
+              {
+                "pid": 64268,
+                "command": "node /opt/homebrew/bin/pnpm check"
+              },
+              {
+                "pid": 64284,
+                "command": "sh -c pnpm lint && pnpm typecheck && pnpm test && pnpm build"
+              }
+            ]
+          },
+          "metrics": null,
+          "stdoutTail": "minSpeed 2 m/s, 5 rounds of 3 batches of 30 steps per World\n\n| scene, World | ms/step median | spread (min-max) | of off | manifolds | contacts | reach capped | held (lead/timed) |\n|---|---|---|---|---|---|---|---|\n| mesh pour falling, off | 5.741 | 5.362-5.798 | 1.000 | 12141 | 25623 | - | 0/0 |\n| mesh pour falling, ccd | 5.792 | 5.787-5.879 | 1.009 | 12082 | 25536 | 0 | 0/0 |\n"
+        }
+      ],
+      "reason": "other GPU work appeared during a run; the rest of the section was skipped",
+      "summary": {
+        "arms": {
+          "A": {
+            "name": "fcccd86",
+            "checkout": "<scratch>/arm-fcccd86"
+          },
+          "B": {
+            "name": "c6978c8",
+            "checkout": "<scratch>/arm-c6978c8"
+          },
+          "C": {
+            "name": "9ec6da7",
+            "checkout": "<scratch>/arm-9ec6da7"
+          }
+        },
+        "script": "scripts/ccd-cost-quiet.ts",
+        "mesh pour falling, off ms": {
+          "ratio": {
+            "B": [
+              1.003843466107617,
+              1.002615974886641,
+              0.9980896144494616,
+              1.0045304059940756,
+              0.9951397326852977
+            ],
+            "C": [
+              1.0022711390635919,
+              1.0027903732124173,
+              0.9998263285863146,
+              1.0020909566126504
+            ]
+          },
+          "control": [
+            1,
+            1.0031391698639693,
+            1.001215699895797,
+            1.000348492768775
+          ],
+          "ratioMedian": {
+            "B": 1.002615974886641,
+            "C": 1.0022711390635919
+          },
+          "controlMedian": 1.001215699895797
+        },
+        "mesh pour falling, off of off": {
+          "ratio": {
+            "B": [
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "C": [
+              1,
+              1,
+              1,
+              1
+            ]
+          },
+          "control": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "ratioMedian": {
+            "B": 1,
+            "C": 1
+          },
+          "controlMedian": 1
+        },
+        "mesh pour falling, ccd ms": {
+          "ratio": {
+            "B": [
+              1.0091068301225918,
+              1.009826285313213,
+              1.0078726382085375,
+              1.0082139112198532,
+              1.0076815642458101
+            ],
+            "C": [
+              1.0136602451838879,
+              1.0194771012458326,
+              1.014520643806858,
+              1.0097867878364206
+            ]
+          },
+          "control": [
+            1.001401050788091,
+            1.0059659589401648,
+            0.9998250524842547,
+            0.9980775952464174
+          ],
+          "ratioMedian": {
+            "B": 1.0082139112198532,
+            "C": 1.014520643806858
+          },
+          "controlMedian": 1.001401050788091
+        },
+        "mesh pour falling, ccd of off": {
+          "ratio": {
+            "B": [
+              1.00501002004008,
+              1.0070422535211268,
+              1.010070493454179,
+              1.004012036108325,
+              1.0130784708249496
+            ],
+            "C": [
+              1.0110220440881763,
+              1.0160965794768613,
+              1.014098690835851,
+              1.0080240722166498
+            ]
+          },
+          "control": [
+            1.001002004008016,
+            1.0030181086519114,
+            0.9979859013091641,
+            0.9979939819458375
+          ],
+          "ratioMedian": {
+            "B": 1.0070422535211268,
+            "C": 1.014098690835851
+          },
+          "controlMedian": 1.001002004008016
+        },
+        "mesh pour settled, off ms": {
+          "ratio": {
+            "B": [
+              0.999458972046889,
+              0.9994594594594595,
+              0.9996397694524496,
+              1.0009005763688763,
+              1.0028865235432076
+            ],
+            "C": [
+              1,
+              0.9998198198198199,
+              0.9981988472622478,
+              0.9987391930835735
+            ]
+          },
+          "control": [
+            1.0016230838593327,
+            0.9987387387387388,
+            0.9989193083573488,
+            0.9989193083573488
+          ],
+          "ratioMedian": {
+            "B": 0.9996397694524496,
+            "C": 0.9998198198198199
+          },
+          "controlMedian": 0.9989193083573488
+        },
+        "mesh pour settled, off of off": {
+          "ratio": {
+            "B": [
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "C": [
+              1,
+              1,
+              1,
+              1
+            ]
+          },
+          "control": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "ratioMedian": {
+            "B": 1,
+            "C": 1
+          },
+          "controlMedian": 1
+        },
+        "mesh pour settled, ccd ms": {
+          "ratio": {
+            "B": [
+              1.0016426355174302,
+              1.0029186428310835,
+              1.0014569295210345,
+              1.0018258170531313,
+              1.0023705324580598
+            ],
+            "C": [
+              0.9822960394232524,
+              0.9819408974826705,
+              0.9814241486068113,
+              0.9848457184590104
+            ]
+          },
+          "control": [
+            1.0005475451724768,
+            0.9992703392922291,
+            0.9979967219085778,
+            1
+          ],
+          "ratioMedian": {
+            "B": 1.0018258170531313,
+            "C": 0.9822960394232524
+          },
+          "controlMedian": 1
+        },
+        "mesh pour settled, ccd of off": {
+          "ratio": {
+            "B": [
+              1.0020242914979758,
+              1.0030364372469636,
+              1.0020222446916076,
+              1.002028397565923,
+              1
+            ],
+            "C": [
+              0.9827935222672065,
+              0.9817813765182186,
+              0.9828109201213346,
+              0.986815415821501
+            ]
+          },
+          "control": [
+            0.9989878542510121,
+            1,
+            0.9989888776541962,
+            1.002028397565923
+          ],
+          "ratioMedian": {
+            "B": 1.0020242914979758,
+            "C": 0.9828109201213346
+          },
+          "controlMedian": 1
+        },
+        "box pour falling, off ms": {
+          "ratio": {
+            "B": [
+              0.9962108163968308,
+              1.002422983731395,
+              1.0013836042891733,
+              0.9982656954561221,
+              1.0010409437890353
+            ],
+            "C": [
+              0.99207716155701,
+              1.0020768431983387,
+              0.9972327914216534,
+              1.0017343045438778
+            ]
+          },
+          "control": [
+            0.9913882190837066,
+            0.9975770162686052,
+            1.0024213075060533,
+            1.0010405827263267
+          ],
+          "ratioMedian": {
+            "B": 1.0010409437890353,
+            "C": 1.0017343045438778
+          },
+          "controlMedian": 1.0010405827263267
+        },
+        "box pour falling, off of off": {
+          "ratio": {
+            "B": [
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "C": [
+              1,
+              1,
+              1,
+              1
+            ]
+          },
+          "control": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "ratioMedian": {
+            "B": 1,
+            "C": 1
+          },
+          "controlMedian": 1
+        },
+        "box pour falling, ccd ms": {
+          "ratio": {
+            "B": [
+              1.0196543544561165,
+              1.0182741116751268,
+              1.0175438596491229,
+              1.0207060420909708,
+              1.0209955976972571
+            ],
+            "C": [
+              1.0193154862758387,
+              1.0253807106598984,
+              1.0182186234817814,
+              1.024100475220638
+            ]
+          },
+          "control": [
+            1.0033886818027786,
+            1.001015228426396,
+            0.9993252361673415,
+            1.0084860828241684
+          ],
+          "ratioMedian": {
+            "B": 1.0196543544561165,
+            "C": 1.024100475220638
+          },
+          "controlMedian": 1.0033886818027786
+        },
+        "box pour falling, ccd of off": {
+          "ratio": {
+            "B": [
+              1.0246062992125984,
+              1.0156402737047898,
+              1.015609756097561,
+              1.0225048923679059,
+              1.0195121951219512
+            ],
+            "C": [
+              1.0275590551181102,
+              1.0224828934506356,
+              1.0214634146341464,
+              1.0225048923679059
+            ]
+          },
+          "control": [
+            1.0127952755905512,
+            1.0029325513196483,
+            0.9970731707317074,
+            1.0078277886497065
+          ],
+          "ratioMedian": {
+            "B": 1.0195121951219512,
+            "C": 1.0225048923679059
+          },
+          "controlMedian": 1.0078277886497065
+        },
+        "box pour settled, off ms": {
+          "ratio": {
+            "B": [
+              0.9988545246277205,
+              0.9965688143347311,
+              0.9958111195734959,
+              0.993907083015994,
+              0.9980937857415172
+            ],
+            "C": [
+              0.9996181748759068,
+              0.9988562714449104,
+              0.9958111195734959,
+              1.0003808073115004
+            ]
+          },
+          "control": [
+            1,
+            0.9984750285932139,
+            0.9977151561309978,
+            0.9973343488194975
+          ],
+          "ratioMedian": {
+            "B": 0.9965688143347311,
+            "C": 0.9996181748759068
+          },
+          "controlMedian": 0.9984750285932139
+        },
+        "box pour settled, off of off": {
+          "ratio": {
+            "B": [
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "C": [
+              1,
+              1,
+              1,
+              1
+            ]
+          },
+          "control": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "ratioMedian": {
+            "B": 1,
+            "C": 1
+          },
+          "controlMedian": 1
+        },
+        "box pour settled, ccd ms": {
+          "ratio": {
+            "B": [
+              1.0231839258114375,
+              1.0224111282843895,
+              1.021965317919075,
+              1.0227711308375143,
+              1.0266409266409267
+            ],
+            "C": [
+              1.0382534775888717,
+              1.0421174652241112,
+              1.0346820809248554,
+              1.039367039752991
+            ]
+          },
+          "control": [
+            1,
+            1.0030911901081916,
+            0.9969171483622351,
+            1
+          ],
+          "ratioMedian": {
+            "B": 1.0227711308375143,
+            "C": 1.039367039752991
+          },
+          "controlMedian": 1
+        },
+        "box pour settled, ccd of off": {
+          "ratio": {
+            "B": [
+              1.0242914979757085,
+              1.0253292806484295,
+              1.0263157894736843,
+              1.0293819655521783,
+              1.0293819655521783
+            ],
+            "C": [
+              1.0394736842105263,
+              1.0425531914893615,
+              1.0394736842105263,
+              1.038500506585613
+            ]
+          },
+          "control": [
+            1,
+            1.0040526849037488,
+            0.9989878542510121,
+            1.0030395136778116
+          ],
+          "ratioMedian": {
+            "B": 1.0263157894736843,
+            "C": 1.0394736842105263
+          },
+          "controlMedian": 1.0030395136778116
+        }
+      }
+    }
+  ],
+  "note": "Invocation 1 of the quiet slot (2026-12-05): 4 complete rounds (A, B, C, A' in rounds 0-3) and round 4's A and B; aborted 6.1 s into round 4's C when another session's gate (pnpm check: lint, typecheck, test, build) started. Paths: <scratch> stands for the session's scratch directory (arm checkouts there), ~ for the home directory. Invocation 2 (box pour, 15 more rounds) was dropped by the lead; invocation 3 (tet cubes) is owed."
+}

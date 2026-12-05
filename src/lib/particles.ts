@@ -96,6 +96,14 @@ export interface TetOptions {
    * Default: where the particles are now (as the World knows them).
    */
   rest?: ArrayLike<number>;
+  /**
+   * Opt-in, default false (2026-12-04, STE-3658 slice 3): the body collides with other colliding tet bodies and with
+   * self-colliding cloth, particle against particle as spheres of the particles' radii (it collides with rigid
+   * bodies either way). It makes the set self-colliding (World.setSelfCollision) and keeps every two particles that
+   * share a tet apart while that tet acts; removing the tets turns the set's self-collision off. It does not set
+   * the World's `particlePairMarginFraction`, which colliding bodies need (docs/API.md "Tet contact").
+   */
+  collide?: boolean;
 }
 
 export interface AttachOptions {
@@ -439,6 +447,8 @@ export class TetElements {
   readonly inverse: Float32Array;
   readonly edges: Float32Array;
   readonly volume: Float32Array;
+  /** Whether the body collides with other colliding tet bodies and self-colliding cloth (TetOptions.collide). */
+  readonly collide: boolean;
   /** @internal Solver slots once placed (empty until the next step). */
   slots: number[] = [];
   private state: 'held' | 'removed' = 'held';
@@ -455,6 +465,7 @@ export class TetElements {
     this.volume = volume;
     this.youngs = options.youngs;
     this.poisson = options.poisson;
+    this.collide = options.collide ?? false;
     this.mu = material.mu;
     this.lambda = material.lambda;
   }

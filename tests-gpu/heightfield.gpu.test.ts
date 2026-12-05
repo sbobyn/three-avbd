@@ -111,8 +111,13 @@ function closest(p: V, a: V, b: V, c: V): [Vec3, number] {
   return [add(a, add(scale(ab, vb * den), scale(ac, vc * den))), FACE];
 }
 
-/** Every triangle the sphere (local centre p, radius r) touches, one-sided (up), with the f64 active edges. */
-function oracle(hf: Heightfield, flags: Map<number, number>, p: V, r: number): OracleHit[] {
+/**
+ * Every triangle the sphere (local centre p, radius r) touches, one-sided (up), with the f64 active edges. With
+ * `columns` (solidHeightfields 'columns', STE-3747 PR 2, src/avbd3d/gpu/wgsl-heightfield-columns.ts sphereColumn), a
+ * triangle that gave nothing and whose column (its corners' plan along y) holds the centre behind its plane gives its
+ * face contact.
+ */
+function oracle(hf: Heightfield, flags: Map<number, number>, p: V, r: number, columns = false): OracleHit[] {
   const out: OracleHit[] = [];
   const thickness = Math.min(r, 0.1);
   for (let t = 0; t < 2 * (hf.rows - 1) * (hf.columns - 1); t++) {
@@ -121,11 +126,16 @@ function oracle(hf: Heightfield, flags: Map<number, number>, p: V, r: number): O
     const [a, b, c] = cs.map((k) => corner(hf, k));
     const nf = unit(cross(sub(b, a), sub(c, a)));
     const s = dot(sub(p, a), nf);
-    if (s < -thickness || s > r) continue;
     const [q, feature] = closest(p, a, b, c);
     const d = sub(p, q);
     const dist = norm(d);
-    if (dist > r) continue;
+    if (s < -thickness || s > r || dist > r) {
+      if (columns && s <= 0 && cross(sub(b, a), sub(c, a))[1] > 0 && [a, b, c].every((o, k) => {
+        const e = sub([a, b, c][(k + 1) % 3], o);
+        return e[2] * (p[0] - o[0]) - e[0] * (p[2] - o[2]) >= -1e-5 * Math.hypot(e[0], e[2]);
+      })) out.push({ key: (t << 5) | FACE, n: nf, depth: r - s, onTri: sub(p, scale(nf, s)) });
+      continue;
+    }
     let f = flags.get(t);
     if (f === undefined) flags.set(t, (f = heightfieldTriangleFlags(hf, t)));
     const active = feature >= VERTEX_0 ? (f & (8 << (feature - VERTEX_0))) !== 0 : feature >= EDGE_0 ? (f & (1 << (feature - EDGE_0))) !== 0 : false;
@@ -184,8 +194,8 @@ gpuTest('sphere-heightfield contacts agree with an f64 oracle, and with the same
     balls.push({ local: add(onTri, scale(dir, r * (1.6 * rand() - 0.4))), r });
   }
   /** One World: the surface as a heightfield or as a static mesh, the spheres, one step's contacts by sphere. */
-  const run = async (as: 'heightfield' | 'mesh') => {
-    const world = await World.create({ device, maxBodies: 2048, gravity: [0, 0, 0], iterations: 0 });
+  const run = async (as: 'heightfield' | 'mesh', solid: boolean | 'columns' = true) => {
+    const world = await World.create({ device, maxBodies: 2048, gravity: [0, 0, 0], iterations: 0, solidHeightfields: solid });
     try {
       const body = as === 'heightfield' ? world.addHeightfield({ heights, rows, columns, size, holes, position, rotation: q, group: 1 })!
         : world.addStaticMesh(surface, { position, rotation: q, group: 1 })!;
@@ -206,87 +216,94 @@ gpuTest('sphere-heightfield contacts agree with an f64 oracle, and with the same
   };
   const field = await run('heightfield');
   const mesh = await run('mesh');
-  const flags = new Map<number, number>();
-  // normal: the angle to the oracle's; lateral: that angle times the centre's distance to the contact point (an
-  // edge or corner normal is the direction of that offset, so its f32 error is the point's over the distance)
-  const stats = { spheres: balls.length, touching: 0, contacts: 0, matched: 0, borderline: 0, featureMismatch: 0, normal: 0, lateral: 0, depth: 0, point: 0, deepest: 0, truncated: field.truncated };
-  const vsMesh = { matched: 0, slotsFull: 0, otherFeatures: 0, touchDiff: 0, deepest: 0, normal: 0, lateral: 0, depth: 0 };
-  balls.forEach((s, k) => {
-    const hits = oracle(hf, flags, field.local[k], s.r);
-    const mine = field.contacts[k];
-    const deepestOracle = Math.max(-Infinity, ...hits.map((h) => h.depth));
-    const deepestGpu = Math.max(-Infinity, ...mine.map((h) => h.depth));
-    if (deepestOracle > 1e-4) {
-      stats.touching++;
-      assert.ok(mine.length > 0, `sphere ${k}: the oracle touches (depth ${deepestOracle}), the GPU does not`);
-      stats.deepest = Math.max(stats.deepest, Math.abs(deepestGpu - deepestOracle));
-    } else if (hits.length === 0) {
-      assert.ok(mine.every((h) => h.depth < 1e-4), `sphere ${k}: GPU contacts ${mine.map((h) => h.depth)} where the oracle has none`);
-    }
-    for (const h of mine) {
-      stats.contacts++;
-      const o = hits.find((x) => x.key === h.key);
-      if (!o) {
-        if (h.depth < 1e-4) stats.borderline++;
-        else {
-          stats.featureMismatch++;
-          assert.ok(hits.some((x) => x.key >> 5 === h.key >> 5 && angle(x.n, h.n) < 1e-2), `sphere ${k}: GPU feature ${h.key & 31} of triangle ${h.key >> 5} (depth ${h.depth}) is not the oracle's: ${hits.map((x) => `${x.key >> 5}:${x.key & 31}`)}`);
-        }
-        continue;
+  check(field, mesh, false);
+  // 'columns' (STE-3747 PR 2) against the oracle with the rule (not the mesh, which has no columns), the same bounds
+  check(await run('heightfield', 'columns'), null, true);
+  function check(field: Awaited<ReturnType<typeof run>>, mesh: Awaited<ReturnType<typeof run>> | null, columns: boolean) {
+    const flags = new Map<number, number>();
+    // normal: the angle to the oracle's; lateral: that angle times the centre's distance to the contact point (an
+    // edge or corner normal is the direction of that offset, so its f32 error is the point's over the distance)
+    const stats = { spheres: balls.length, touching: 0, contacts: 0, matched: 0, borderline: 0, featureMismatch: 0, normal: 0, lateral: 0, depth: 0, point: 0, deepest: 0, truncated: field.truncated };
+    const vsMesh = { matched: 0, slotsFull: 0, otherFeatures: 0, touchDiff: 0, deepest: 0, normal: 0, lateral: 0, depth: 0 };
+    balls.forEach((s, k) => {
+      const hits = oracle(hf, flags, field.local[k], s.r, columns);
+      const mine = field.contacts[k];
+      const deepestOracle = Math.max(-Infinity, ...hits.map((h) => h.depth));
+      const deepestGpu = Math.max(-Infinity, ...mine.map((h) => h.depth));
+      if (deepestOracle > 1e-4) {
+        stats.touching++;
+        assert.ok(mine.length > 0, `sphere ${k}: the oracle touches (depth ${deepestOracle}), the GPU does not`);
+        stats.deepest = Math.max(stats.deepest, Math.abs(deepestGpu - deepestOracle));
+      } else if (hits.length === 0) {
+        assert.ok(mine.every((h) => h.depth < 1e-4), `sphere ${k}: GPU contacts ${mine.map((h) => h.depth)} where the oracle has none`);
       }
-      stats.matched++;
-      stats.normal = Math.max(stats.normal, angle(h.n, o.n));
-      stats.lateral = Math.max(stats.lateral, angle(h.n, o.n) * Math.min(1, s.r - o.depth));
-      stats.depth = Math.max(stats.depth, Math.abs(h.depth - o.depth));
-      stats.point = Math.max(stats.point, norm(sub(h.onTri, o.onTri)));
-    }
-    // The same surface as a mesh: touching alike, the same deepest contact, and the same depths and normals where
-    // both keep a feature (a sphere meeting more than GEOMETRY_SLOTS normals keeps those its walk met first: cell
-    // order here, BVH order there)
-    const theirs = mesh.contacts[k];
-    const deepestMesh = Math.max(-Infinity, ...theirs.map((h) => h.depth));
-    if ((deepestGpu > 1e-4) !== (deepestMesh > 1e-4)) vsMesh.touchDiff++;
-    else if (deepestGpu > 1e-4) vsMesh.deepest = Math.max(vsMesh.deepest, Math.abs(deepestGpu - deepestMesh));
-    for (const h of mine) {
-      const m = theirs.find((x) => x.key === h.key);
-      if (!m) continue;
-      vsMesh.matched++;
-      vsMesh.normal = Math.max(vsMesh.normal, angle(h.n, m.n));
-      vsMesh.lateral = Math.max(vsMesh.lateral, angle(h.n, m.n) * Math.min(1, s.r - h.depth));
-      vsMesh.depth = Math.max(vsMesh.depth, Math.abs(h.depth - m.depth));
-    }
-    // The same contact under another key: a normal within the lateral bound and the same depth
-    const same = (h: Found, x: Found) => angle(h.n, x.n) * Math.min(1, s.r - h.depth) < 2e-5 && Math.abs(h.depth - x.depth) < 2e-5;
-    const unmatched = (a: Found[], b: Found[]) => a.some((h) => h.depth >= 1e-4 && !b.some((x) => same(h, x)));
-    // (With all GEOMETRY_SLOTS = 4 normals taken, each keeps the first four its walk met: compared only above)
-    if (mine.length >= 4 || theirs.length >= 4) vsMesh.slotsFull++;
-    else if (unmatched(mine, theirs) || unmatched(theirs, mine)) vsMesh.otherFeatures++;
-  });
-  console.log(`heightfield contacts against the oracle: ${JSON.stringify(stats)}`);
-  console.log(`heightfield contacts against the same surface as a static mesh: ${JSON.stringify(vsMesh)}`);
-  // Bounds stated before measuring (the static mesh's, f32 at a few metres): normal 1e-3 rad, depth, point and
-  // deepest 2e-5 m, at most 1% other features than the oracle's; against the mesh: depth 2e-5 m, normal 1e-3 rad,
-  // at most 1% of contacts deeper than 0.1 mm on one surface only.
-  // Corrected after the first run, not loosened: the normal of an edge or corner contact whose centre is 24 µm
-  // from the edge (depth within 24 µm of r) was 2.5e-3 rad off, the f32 direction of a 24 µm offset; such a
-  // normal's error is bounded through its lateral error (angle × distance, the point bound 2e-5 m). And a sphere
-  // meeting more than GEOMETRY_SLOTS = 4 normals keeps a different four on the two surfaces (each a subset of
-  // the oracle's: walk order, cell order here and BVH order there), and a contact at a shared edge or vertex is
-  // named by whichever triangle the walk met first (207 of 2,000 spheres had a key on one surface only):
-  // against the mesh the bound is on the deepest contact, the features both name, and, for spheres with fewer
-  // than four contacts, contacts (normal and depth) on one surface only
-  assert.ok(stats.touching > 1000, `${stats.touching} touching spheres`);
-  assert.ok(stats.lateral < 2e-5, `normal ${stats.normal} rad, lateral ${stats.lateral} m`);
-  assert.ok(stats.depth < 2e-5, `depth ${stats.depth} m`);
-  assert.ok(stats.point < 2e-5, `point ${stats.point} m`);
-  assert.ok(stats.deepest < 2e-5, `deepest ${stats.deepest} m`);
-  assert.ok(stats.featureMismatch <= 0.01 * stats.matched, `${stats.featureMismatch} feature mismatches`);
-  assert.ok(vsMesh.matched > 0.9 * stats.contacts, `${vsMesh.matched} contacts matched on the mesh`);
-  assert.equal(vsMesh.touchDiff, 0, 'touching on one surface only');
-  assert.ok(vsMesh.deepest < 2e-5, `against the mesh: deepest ${vsMesh.deepest} m`);
-  assert.ok(vsMesh.depth < 2e-5, `against the mesh: depth ${vsMesh.depth} m`);
-  assert.ok(vsMesh.lateral < 2e-5, `against the mesh: normal ${vsMesh.normal} rad, lateral ${vsMesh.lateral} m`);
-  assert.ok(vsMesh.otherFeatures <= 0.01 * stats.spheres, `${vsMesh.otherFeatures} spheres with a contact on one surface only`);
+      for (const h of mine) {
+        stats.contacts++;
+        const o = hits.find((x) => x.key === h.key);
+        if (!o) {
+          if (h.depth < 1e-4) stats.borderline++;
+          else {
+            stats.featureMismatch++;
+            assert.ok(hits.some((x) => x.key >> 5 === h.key >> 5 && angle(x.n, h.n) < 1e-2), `sphere ${k}: GPU feature ${h.key & 31} of triangle ${h.key >> 5} (depth ${h.depth}) is not the oracle's: ${hits.map((x) => `${x.key >> 5}:${x.key & 31}`)}`);
+          }
+          continue;
+        }
+        stats.matched++;
+        stats.normal = Math.max(stats.normal, angle(h.n, o.n));
+        stats.lateral = Math.max(stats.lateral, angle(h.n, o.n) * Math.min(1, s.r - o.depth));
+        stats.depth = Math.max(stats.depth, Math.abs(h.depth - o.depth));
+        stats.point = Math.max(stats.point, norm(sub(h.onTri, o.onTri)));
+      }
+      // The same surface as a mesh: touching alike, the same deepest contact, and the same depths and normals where
+      // both keep a feature (a sphere meeting more than GEOMETRY_SLOTS normals keeps those its walk met first: cell
+      // order here, BVH order there)
+      if (!mesh) return;
+      const theirs = mesh.contacts[k];
+      const deepestMesh = Math.max(-Infinity, ...theirs.map((h) => h.depth));
+      if ((deepestGpu > 1e-4) !== (deepestMesh > 1e-4)) vsMesh.touchDiff++;
+      else if (deepestGpu > 1e-4) vsMesh.deepest = Math.max(vsMesh.deepest, Math.abs(deepestGpu - deepestMesh));
+      for (const h of mine) {
+        const m = theirs.find((x) => x.key === h.key);
+        if (!m) continue;
+        vsMesh.matched++;
+        vsMesh.normal = Math.max(vsMesh.normal, angle(h.n, m.n));
+        vsMesh.lateral = Math.max(vsMesh.lateral, angle(h.n, m.n) * Math.min(1, s.r - h.depth));
+        vsMesh.depth = Math.max(vsMesh.depth, Math.abs(h.depth - m.depth));
+      }
+      // The same contact under another key: a normal within the lateral bound and the same depth
+      const same = (h: Found, x: Found) => angle(h.n, x.n) * Math.min(1, s.r - h.depth) < 2e-5 && Math.abs(h.depth - x.depth) < 2e-5;
+      const unmatched = (a: Found[], b: Found[]) => a.some((h) => h.depth >= 1e-4 && !b.some((x) => same(h, x)));
+      // (With all GEOMETRY_SLOTS = 4 normals taken, each keeps the first four its walk met: compared only above)
+      if (mine.length >= 4 || theirs.length >= 4) vsMesh.slotsFull++;
+      else if (unmatched(mine, theirs) || unmatched(theirs, mine)) vsMesh.otherFeatures++;
+    });
+    console.log(`heightfield contacts against the oracle${columns ? ", solidHeightfields 'columns'" : ''}: ${JSON.stringify(stats)}`);
+    if (mesh) console.log(`heightfield contacts against the same surface as a static mesh: ${JSON.stringify(vsMesh)}`);
+    // Bounds stated before measuring (the static mesh's, f32 at a few metres): normal 1e-3 rad, depth, point and
+    // deepest 2e-5 m, at most 1% other features than the oracle's; against the mesh: depth 2e-5 m, normal 1e-3 rad,
+    // at most 1% of contacts deeper than 0.1 mm on one surface only.
+    // Corrected after the first run, not loosened: the normal of an edge or corner contact whose centre is 24 µm
+    // from the edge (depth within 24 µm of r) was 2.5e-3 rad off, the f32 direction of a 24 µm offset; such a
+    // normal's error is bounded through its lateral error (angle × distance, the point bound 2e-5 m). And a sphere
+    // meeting more than GEOMETRY_SLOTS = 4 normals keeps a different four on the two surfaces (each a subset of
+    // the oracle's: walk order, cell order here and BVH order there), and a contact at a shared edge or vertex is
+    // named by whichever triangle the walk met first (207 of 2,000 spheres had a key on one surface only):
+    // against the mesh the bound is on the deepest contact, the features both name, and, for spheres with fewer
+    // than four contacts, contacts (normal and depth) on one surface only
+    assert.ok(stats.touching > 1000, `${stats.touching} touching spheres`);
+    assert.ok(stats.lateral < 2e-5, `normal ${stats.normal} rad, lateral ${stats.lateral} m`);
+    assert.ok(stats.depth < 2e-5, `depth ${stats.depth} m`);
+    assert.ok(stats.point < 2e-5, `point ${stats.point} m`);
+    assert.ok(stats.deepest < 2e-5, `deepest ${stats.deepest} m`);
+    assert.ok(stats.featureMismatch <= 0.01 * stats.matched, `${stats.featureMismatch} feature mismatches`);
+    if (!mesh) return;
+    assert.ok(vsMesh.matched > 0.9 * stats.contacts, `${vsMesh.matched} contacts matched on the mesh`);
+    assert.equal(vsMesh.touchDiff, 0, 'touching on one surface only');
+    assert.ok(vsMesh.deepest < 2e-5, `against the mesh: deepest ${vsMesh.deepest} m`);
+    assert.ok(vsMesh.depth < 2e-5, `against the mesh: depth ${vsMesh.depth} m`);
+    assert.ok(vsMesh.lateral < 2e-5, `against the mesh: normal ${vsMesh.normal} rad, lateral ${vsMesh.lateral} m`);
+    assert.ok(vsMesh.otherFeatures <= 0.01 * stats.spheres, `${vsMesh.otherFeatures} spheres with a contact on one surface only`);
+  }
 });
 
 // --- No ghost collisions, resting, holes ---------------------------------------------------------------------

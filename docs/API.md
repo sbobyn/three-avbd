@@ -90,7 +90,7 @@ flowchart TD
   GeoBuf --> HfWalk["wgsl-heightfield.ts cell walk, on-the-fly edges (heightfields variant of the walk)"]
   HfWalk -- "spheres, particles; capsules (capsule + heightfield variant, WC-8 2026-12-04); boxes, hulls (box/hull + heightfield variants, WC-8 2026-12-04, PR 2)" --> GeoContacts
   HfWalk --> MeshRays
-  Columns["wgsl-heightfield-columns.ts: a shape's vertices under a triangle that made no point take its face (opt-in solidHeightfields 'columns', 2026-12-04 STE-3747, branch ste-3747-columns)"] -.-> GeoContacts
+  Columns["wgsl-heightfield-columns.ts: a shape's vertices under a triangle that made no point take its face; addHeightfield deepens the heightfield's box (opt-in solidHeightfields 'columns', 2026-12-04 STE-3747, #303 and branch ste-3747-pairing)"] -.-> GeoContacts
   HfPrep -. "first snapshot: query mesh" .-> Snapshot
   Oracle[Upstream C++ oracle fixtures] --> Tests[Reference parity and metric envelopes]
   Solver -. validation .-> Tests
@@ -288,6 +288,13 @@ flowchart TD
   particle's radius when exactly one body is a particle) and appends that function with the fraction as a constant;
   no binding, layout, buffer, Params word or solve module changes, and a solver or World without it compiles what it
   did (`tests/particle-margin-variant.test.ts`; the default Worlds' fingerprints in `tests/capsule-variant.test.ts`).
+  Since STE-3658 D5 slice 3 (2026-12-05, source branch `ste-3658-tet-contact` from `main` at `fa8b99e`) opt-in
+  `particlePairMarginFraction` (`GpuSolverOptions`, `WorldOptions`) goes through the same `particleMarginWGSL` sites:
+  `particlePairMargin` then also caps a pair of two particles at the fraction of the smaller radius (with both options
+  one function carries both constants); absent, every text is what it was (`particleMarginFraction` alone pinned to
+  main's text in `tests/particle-margin-variant.test.ts`). `addTets({ collide })` adds no module: it uses the
+  self-collision broadphase (`setSelfCollision`) and the no-collide list (`excludeParticlePairs`, one entry per pair
+  sharing a tet, tied to that tet's slot). No binding, buffer or dispatch; bind groups stay at 8 storage buffers.
   Since STE-3653 (2026-12-04, source branch `ste-3653-split-iterations` from `main` at `bfee84a`) opt-in
   `particleIterations` (`WorldOptions`, `World.particleIterations`, `GpuSolver3D.particleIterations`; particle solvers
   only) changes only `SolveStage3D.encode`: with a count unequal to `iterations` the loop runs the larger, an
@@ -1157,6 +1164,7 @@ device, settings and provenance must accompany performance claims.
 | `src/avbd3d/ref/hinge.ts`, the hinge text of `src/avbd3d/gpu/wgsl-solve.ts` | Hinges (STE-3336/3337/3338, 2026-12-03): the reference `Hinge` (opt-in: the oracle's forces are untouched) and the GPU variant it validates; `examples/hinges-scene.ts` (20-link chain, 200 ragdolls on stairs) through `World` |
 | `src/avbd3d/ref/tet.ts` | Tetrahedral soft bodies, CPU reference (D5 slice 1, STE-3658, 2026-12-04): `TetElement` (Stable Neo-Hookean, Smith et al. 2018 Eqn. 11 without the log term; per-particle gradient and exact PSD 3 × 3 block in the particle solve; no dual), `snhParameters`/`lame`, `latticeTets` (5 tets a cell) and the test-only `ParticlePlane`; opt-in, so the oracle's forces and solver are untouched; validated by `tests/tet-reference.test.ts`. Since slice 2 (2026-12-04) the reference the GPU element is validated against; `latticeTets` and `snhParameters` are exported from the package |
 | `src/avbd3d/gpu/wgsl-tet.ts`, `src/lib/particles.ts` `TetElements`, `World.addTets` | Tet elements on the GPU (D5 slice 2, STE-3658, 2026-12-04): the `T_TET` record (`layout.ts`), the particle-primal and topology rewrites compiled at the first tet (`GpuSolver3D.enableTets`, `appendTets`, `setTetsEnabled`), and the World's handle; validated by `tests-gpu/tet.gpu.test.ts` (single steps against `TetElement`, World envelopes); measurements in `scripts/tet-measure.ts`, the lone-tet drift and its fix (the displacement-gradient form, slice 3) emulated in `scripts/tet-rest-drift.ts` |
+| `World.addTets({ collide })`, `tetExclusions` (`src/lib/world.ts`), `particlePairMarginFraction` (`wgsl-particle-margin.ts`) | Tet contact (D5 slice 3, STE-3658, 2026-12-05): colliding tet bodies through the self-collision broadphase, the pairs sharing a tet kept apart through `excludeParticlePairs` (tied to the tet's slot), and the opt-in pair margin; validated by `tests/tet-contact.test.ts`, `tests-gpu/tet-contact.gpu.test.ts` and `tests/particle-margin-variant.test.ts`; the exclusions' cost in `scripts/tet-measure.ts exclusions`; page `examples/jelly-pour.html` (`jelly-pour-scene.ts`) |
 | `src/avbd3d/gpu/wgsl-joint-pull.ts` | A fixed joint's pull threshold apart from its fracture word (STE-3338, 2026-12-04): the rewrite of the fixed joint's fracture test that reads `J_PULL` (`rA.w`), compiled at the first joint with `JointSpec.breakPull`; the reference is `Joint.fracturePull`; validated by `tests-gpu/joint-pull.gpu.test.ts`, host side in `tests/joint-pull.test.ts` |
 | `src/avbd3d/gpu/wgsl-gyroscopic-midpoint.ts` | Gyroscopic midpoint (STE-3696 follow-on, 2026-12-04): the opt-in rewrite of `warmStartBodies`' `gyroscopicSpin` call to `gyroscopicMidpoint` (implicit midpoint rule, three Newton steps), applied right after the body-frame inertia rewrite with `gyroscopicMidpoint`; the reference is `gyroscopicMidpoint()` in `src/avbd3d/ref/solver.ts`; validated by `tests/gyroscopic-midpoint.test.ts` and `tests-gpu/gyroscopic-midpoint.gpu.test.ts` |
 | `src/avbd3d/gpu/wgsl-exact-spin.ts` | Exact spin (STE-3698, 2026-12-04): the opt-in rewrite of `updateVelocities`' angular velocity line, the exact inverse of `qadd` (`2 vec(Δq) / (Δq.w h)`, `Δq.w` floored at ½), applied last to every built-in solve module with `exactSpin`; the reference is `exactSpin()` in `src/avbd3d/ref/solver.ts`; validated by `tests/exact-spin.test.ts` and `tests-gpu/exact-spin.gpu.test.ts` |
@@ -1829,6 +1837,56 @@ custom solve module (`shaders.solve`: refused). `World.create` validates it befo
     1.95-2.15% in all four, the bound sits at the median, and 8 against 12 is within the count's spread.
     (Reworded by the lead 2026-12-04; the first wording, "settle less often", was not supported.)
   - The settle bound set for it was missed, and it ships as an opt-in by lead decision.
+- **`holdYield`** boolean (2026-12-04, STE-3753; source `main` at `f978350` plus the `ste-3753-hold-yield`
+  branch). A plastic fixed joint (`yieldTorque`) whose torque arm is large next to its bodies gains energy under a
+  sustained overload: once its angle lock has yielded in a step, the iterates after it sit behind the rest the yield
+  moved, the dual unloads λ below the yield, and that weaker λ is the next step's warm start (FINDINGS 2026-12-04
+  "Hold yield").
+  - With the option, a fixed joint that has yielded in the step does not unload in it: a later dual update that would
+    leave |λ_ang| under the yield instead moves the rest to the pose and keeps λ_ang at the yield, in the direction
+    it had before that update. The primal is unchanged.
+  - A joint that never yields, or yields in every iteration of a step, steps bit for bit as without the option.
+  - The reference has the same update: `solver.holdYield = true` (`src/avbd3d/ref/forces.ts`, `Joint.updateDual`).
+  - Data flow: the "yielded in this step" flag is `J_YIELDED_THIS_STEP` = `J_C0_LIN + 3` (`c0Lin.w`) of a fixed
+    joint's record, which nothing else reads on a fixed joint. `warmStartJoints` already writes `c0Lin.w = 0` every
+    step; the variant's dual sets it to 1 when the joint yields. No record field, binding or buffer is added
+    (8 storage buffers). A raw reader of the joint buffer (`readJoints`, a buffer descriptor) sees 1 there after a
+    step the joint yielded in; the constant is in `src/avbd3d/gpu/layout.ts` and not exported from
+    `three-avbd/advanced`.
+  - Only the solve modules that hold the fixed joint's yield are rewritten (two named lines); without the option
+    every module is compiled byte for byte as before.
+  - Tests: `tests/hold-yield.test.ts` (the reference, and `tests/joints.test.ts` run with the option forced on:
+    19 of 19) and `tests-gpu/hold-yield.gpu.test.ts`; seeded single steps match the reference to 1.8e-7.
+  - Measured (FINDINGS 2026-12-04 "Hold yield"), in tonnes: the sustained overload stops at 1.124-1.135 rad
+    (predicted 1.131; 3.09 without the option on the large arm), a hit bends 0.292-0.297 rad (0.300), and E rises
+    at most 0.004 kJ. In kilograms the option changes nothing to 3 decimals: the overload bends 1.255 / 1.376 rad
+    and a hit 0.250-0.385, a miss that comes from the joint rows' slack start, not from this option.
+
+- **`hardening`** h, a finite number ≥ 0 in 1/rad (2026-12-05, STE-3664; source the `ste-3664-hardening` branch,
+  stacked on `ste-3753-portal-frame` and `ste-3753-hold-yield`). A plastic fixed joint (`yieldTorque`) is perfectly
+  plastic by default: its yield is the same however far it has bent. With h > 0 the yield grows with the bend:
+  - **yield(bend) = yieldTorque · (1 + h · bend)**, with the bend in radians (`Joint.bend`, the turn from the rest the
+    joint was made with to the one it holds). h is per radian of bend, so h · bend has no unit and the yield keeps
+    the unit of `yieldTorque` (N·m in kilograms, kN·m in tonnes): h means the same in either.
+  - **Picking h:** the yield has doubled at a bend of 1/h. To make a weld carry twice its yield once it has bent
+    0.5 rad (about 29°), use h = 2. h = 0 (or leaving it out) keeps the perfectly plastic joint.
+  - What it changes: a hit of energy E bends to the θ solving yieldTorque · (θ + h·θ²/2) = E instead of
+    yieldTorque · θ = E, so a hit bends less and a sustained overload stops sooner; a hit that tore at `breakBend`
+    may now hold. It changes nothing before the first yield, so the bend still starts at `yieldTorque`, and a pull
+    still breaks at `breakForce` (`breakOnPull`).
+  - The dual tests the force against the yield at the bend held before the update. A joint that yields (or, with
+    `holdYield`, is held) moves its rest to the pose and then carries the yield at the bend it holds. The bounds were
+    stated and met with `holdYield`; use the two together.
+  - The reference has the same update: `solver.hardening = h` (`src/avbd3d/ref/forces.ts`, `Joint.updateDual`).
+  - Data flow: none added. h is a constant of the solve module (`JOINT_HARDENING`), and the bend is read from the
+    record's `restStart` and `rest`, as the `breakBend` test does. The rewrite changes two lines of the fixed joint's dual
+    (`src/avbd3d/gpu/wgsl-joint-tuning.ts`). With h = 0 or absent every module is compiled byte for byte as before;
+    joints without a yield, hinges and ball joints step bit for bit as without it.
+  - Tests: `tests/hardening.test.ts` (the reference and the module text), `tests-gpu/hardening.gpu.test.ts` (seeded
+    single steps match the reference to 2.5e-7) and `tests-gpu/portal-frame.gpu.test.ts`.
+  - Measured (FINDINGS 2026-12-05 "Hardening"), in tonnes, h = 2 with `holdYield`: the sustained overload stops at
+    0.241-0.252 rad (predicted 0.238; 1.13 at h = 0), a hit bends 0.234-0.238 rad (0.242; 0.29-0.30 at h = 0), and a
+    portal frame that tore at twice its sway push holds at 0.453 rad. Kilograms keep the slack start's miss (STE-3755).
 
 - **Swing-twist limits** (added after the tuning, same ticket): the swing-twist variant is
   compiled through the same rewrite. `alpha` reaches its warm start, primal and dual alike (both
@@ -3420,13 +3478,55 @@ Opt-in, absent everywhere by default. Design and plan: [SOFT_BODY_DESIGN](SOFT_B
   - **Ground contact is the particle path's**: particles rest at their radius less the 1 cm contact margin
     (`particleMarginFraction` changes that), and a body landing faster than about one radius a step sinks in on
     impact (no particle CCD): a 5 cm drop of 8.3 mm particles reaches 9.9 mm into a box before settling.
-  - Particles of different sets do not collide yet (slice 3), nor within a set without `setSelfCollision`.
+  - Bodies collide with each other only with `collide` ([Tet contact](#tet-contact-d5-slice-3-2026-12-05-ste-3658)).
   - Cost (indicative, not yet measured on a quiet GPU): in a 60 Hz frame of two 120 Hz steps, about 1,000 cubes of
     64 particles at 10 iterations and 128 to 256 at 20 fit in 16 ms on an M4 Max ([FINDINGS](FINDINGS.md); no M1 or
     GTX 1080 figure).
 - Solver level: `GpuSolver3D.appendTets([{ x, inverse, edges, volume, mu, lambda, on? }])` (`edges`: the rest
   edges X_l − X_0, l = 1..3, 9 numbers; required since slice 3), `setTetsEnabled`,
   `enableTets`, `tetCode`; a reference holding `TetElement`s compiles them at construction.
+
+#### Tet contact (D5 slice 3, 2026-12-05, STE-3658)
+
+```ts
+const world = await World.create({ renderer, maxBodies: 8, maxParticles: 64 * 256, particlePairMarginFraction: 0.1 });
+const cube = world.addParticles({ positions, masses, radius: cell / 2 })!;        // particles of half a cell
+world.addTets(cube, tets, { youngs: 1e5, poisson: 0.3, collide: true });           // collides with other such bodies
+```
+
+Opt-in, absent by default; [FINDINGS](FINDINGS.md) 2026-12-05 (M4 Max only). Page: `examples/jelly-pour.html`.
+
+- `addTets(set, tets, { …, collide: true })`: the body's particles collide with every other colliding tet body's
+  and every self-colliding cloth's, as spheres of their radii (all particles collide with rigid bodies either way).
+  It makes `set` self-colliding (`world.setSelfCollision`) and keeps every two particles that share a tet apart
+  while that tet acts (the solver's no-collide list: 144 entries for a 3 × 3 × 3 lattice cube besides its 135
+  records' own, tied to the tet's slot). `tets.collide` reads it. Removing the tets turns the set's self-collision
+  off (unless another colliding tet body is on it). Refused where self-collision is (sleep, islands, fixed storage).
+  - A disabled body (`setEnabled(false)`) collides with itself: its exclusions hold only while its tets act, as a
+    disabled cloth's do. Sleep must never disable tet records: a sleeping body's exclusions would lapse with them.
+- `particlePairMarginFraction` (`WorldOptions`, a number in (0, 1]): a pair of two particles rests at most this
+  fraction of the smaller radius into each other instead of the World's contact margin (1 cm). It applies to every
+  particle–particle pair in the World, self-colliding cloth's too (measured: two crosswise sheets of r 25 mm rest
+  7.0 mm farther apart with 0.1). `collide` does not set it, but colliding bodies need it: two bodies' particles rest
+  2r − margin apart, and a lattice face's centre is cell/√2 from its corners; with r = cell/2 and the 1 cm margin on
+  3.3 cm cells that is 23.3 mm against 23.6 mm, so a particle can be pressed through the other body's face. The tests
+  use 0.1 (31.7 mm).
+- Measured (`tests-gpu/tet-contact.gpu.test.ts`, 0.1 m cubes of 3³ cells, r 16.7 mm, 20 iterations at 120 Hz): no
+  two bodies' particles closer than 30.7 mm at rest in a drop, a stack of 4, a head-on meeting and a pour of 64 into
+  an open box (none lost, every cube within 2% of its volume); a stack of 4 rests within 0.2 mm of its predicted
+  height; a rigid box rests on a cube and a cube on a rigid box, particle centres 6.8 mm off the box.
+- Limits:
+  - Contact is particle against particle, found once a step: a pair closing by more than about a particle radius in a
+    step can overlap before any contact exists (a 60 Hz cloth landing: 19 mm against 25 mm radii, with or without
+    the pair margin). Keep speeds under r / dt.
+  - Bodies spawned deep in each other may stay interleaved: two cubes overlapping by half a cube pushed apart
+    (centroids 50 to 78 mm) but kept a pair at 29.8 mm, under the resting distance, after 2 s. Nothing knows which
+    side of the other body a particle is on.
+  - Every colliding set collides with every other self-colliding set (no choosing which meet).
+  - `describe()` reports tets as a gap; their set's `selfCollision` alone would not reproduce the exclusions.
+  - Cost: the no-collide list is a sorted list searched by halving (`ignored()`): at 1,000 cubes 279,000 entries, 19
+    halvings. Step time with `collide` against without: [FINDINGS](FINDINGS.md) (a ratio under load, not a quiet
+    figure).
 
 #### Rayleigh damping (D3-6, 2026-12-04, STE-3653)
 
@@ -4089,11 +4189,13 @@ World.create({ solidHeightfields: false }); // default true since 2026-12-04: th
 
 ### Heightfield columns (opt-in, 2026-12-04, STE-3747)
 
-Source: branch `ste-3747-columns` from `main` at `f6d8fd5`, `main` at `70b4083` and `ca297b3` merged in:
+Source: branch `ste-3747-columns` from `main` at `f6d8fd5`, `main` at `70b4083` and `ca297b3` merged in (#303); the
+pairing and the sphere column (PR 2) on branch `ste-3747-pairing` from `main` at `635dd11`:
 [`wgsl-heightfield-columns.ts`](../src/avbd3d/gpu/wgsl-heightfield-columns.ts) (`heightfieldColumnsWGSL`),
-[`collision-stage.ts`](../src/avbd3d/gpu/collision-stage.ts) (`geometryCode`), [`solver.ts`](../src/avbd3d/gpu/solver.ts)
-and [`world.ts`](../src/lib/world.ts) (`solidHeightfields: 'columns'`). Measured on the M4 Max only
-([FINDINGS](FINDINGS.md) 2026-12-04 "Heightfield columns").
+[`collision-stage.ts`](../src/avbd3d/gpu/collision-stage.ts) (`geometryCode`), [`solver.ts`](../src/avbd3d/gpu/solver.ts),
+[`world.ts`](../src/lib/world.ts) (`solidHeightfields: 'columns'`, `addHeightfield`) and
+[`heightfield.ts`](../src/lib/heightfield.ts) (`heightfieldColumnsDepth`). Measured on the M4 Max only
+([FINDINGS](FINDINGS.md) 2026-12-04 "Heightfield columns" and "Heightfield columns, part 2").
 
 ```ts
 World.create({ solidHeightfields: 'columns' }); // opt-in; true (the default) and false compile what they did
@@ -4102,9 +4204,17 @@ World.create({ solidHeightfields: 'columns' }); // opt-in; true (the default) an
 - **What it does.** Solid heightfields (above), and: each heightfield triangle owns the column of ground under it
   (its corners' plan along the heightfield's up). A triangle that gave a box, hull or capsule no point, for any reason
   (its box missed the part's, the separating-axis test separated, the part was past its thickness), gives its face's
-  contact to the shape's vertices in its column and behind its plane (a capsule's segment ends within its radius of
-  the plane), pushed out along the triangle's normal; and the walk also visits the triangles above the part (its box
-  raised to the heightfield's top). Bodies and compound parts alike.
+  contact to the shape's vertices in its column and behind its plane (a capsule's segment ends; a sphere's centre,
+  PR 2; until PR 2 a capsule's ends took it within its radius of the plane, which on a steep triangle gave an end in
+  the air over it a contact), pushed out along the triangle's normal; and the walk also
+  visits the triangles above the part (its box raised to the heightfield's top). Bodies and compound parts alike;
+  not particles (which share the sphere body path).
+- **Pairing (PR 2).** `addHeightfield` in a `'columns'` World gives the heightfield body a box that reaches
+  `heightfieldColumnsDepth` below its lowest sample: `HEIGHTFIELD_COLUMNS_DEPTH_CELLS` (4) times the larger cell
+  spacing, at most `HEIGHTFIELD_COLUMNS_DEPTH_CAP` (2 m). A body's box is symmetric about its centre, so it reaches as
+  far above the highest sample too: those pairs find nothing (their raised walk meets no triangle). `Body.size` (and
+  `describe()`'s `size` and `radius`) of such a heightfield is that box; a load does not read it (it builds the box
+  again from the grid, in the loading World's own mode).
 - **Why.** Before, a box's contacts came only from triangles its surface crosses: a foot partly buried under
   triangles it does not cross had no point there (59 of 1,862 partly buried legs on the pose grid; capsules 106), and
   a part wholly under the surface had none at all. The compounds page's pour of 10,000 without CCD lost two bodies
@@ -4113,16 +4223,19 @@ World.create({ solidHeightfields: 'columns' }); // opt-in; true (the default) an
   rewrites, in modules with heightfields only: `PolySlots` counts its points; in `polyContacts` and
   `childPolyContacts` the walk is raised and the loop's `continuing` block calls `polyColumn` when the triangle made
   none; in `capsuleContacts` and `childCapsuleContacts` the walk is raised, the box filter passes a triangle with a
-  `capsuleColumn` point and the capsule test falls back to it. The column point is the one `capsuleTriangle` gives an
-  end over the face (same key, depth `r - s`), and a triangle gives one or the other, never both. It reads CCD's lines
+  `capsuleColumn` point and the capsule test falls back to it; in the sphere path of `geometryContacts` (not for
+  particles) and `childSphereContacts` the walk is raised and a miss falls back to `sphereColumn`. The column point is
+  the one `capsuleTriangle` gives an end over the face (same key, depth `r - s`), `sphereTriangle` a centre over the
+  face (`GEOMETRY_FACE`, depth `R - s`), and a triangle gives one or the other, never both. It reads CCD's lines
   whatever their arguments and does not edit [`wgsl-ccd.ts`](../src/avbd3d/gpu/wgsl-ccd.ts). No binding, buffer or
   layout is added. Only the run-time branch on `walk.hf.on` separates heightfield records from mesh records.
-- **Not covered.** A body wholly under the surface: the heightfield's broadphase box is its heights' range, so the
-  body is never paired (on a flat field, every lone leg wholly buried; a table wholly under at 85°). Spheres (no
-  column point yet). Static meshes are unchanged.
+- **Not covered.** A body whose top is deeper than `heightfieldColumnsDepth` under the lowest sample: never paired,
+  lost as before. (Until PR 2, 2026-12-04: any body wholly under the surface, the heightfield's box being its heights'
+  range, and spheres.) Particles and static meshes are unchanged.
 - **Checked.** `tests/heightfield-columns-variant.test.ts` (every module variant with and without CCD and hull vertex
   contacts; `true`/`false` unchanged; pins), `tests-gpu/heightfield-columns.gpu.test.ts` (the pose grid: no partly
-  buried foot without a point, boxes, capsules, tables and chairs), and case 2 of
+  buried foot without a point, boxes, capsules, tables and chairs; with PR 2 wholly buried ones and spheres too, each
+  grid's contacts logged as a digest), and case 2 of
   `tests-gpu/heightfield-box-hull.gpu.test.ts` and `tests-gpu/heightfield-capsule.gpu.test.ts`, which also run
   `'columns'` against their f64 oracles with the rule (`columnHit` in `tests-gpu/poly-oracle.ts`, `capsuleColumn`).
 
@@ -4779,6 +4892,9 @@ Measured on the M4 Max only ([FINDINGS](FINDINGS.md) 2026-12-04 "A particle cont
 // A rigid body on cloth sits on the particles, not half a radius into them
 const world = await World.create({ renderer, maxBodies: 64, maxParticles: 4096, particleMarginFraction: 0.1 });
 ```
+
+Since 2026-12-05 (STE-3658) `particlePairMarginFraction` does the same for pairs of two particles, through the same
+rewrite ([Tet contact](#tet-contact-d5-slice-3-2026-12-05-ste-3658)); either option alone or both.
 
 - **What it does.** A contact rests `contactMargin` (0.01 m) past touching. With the option, a contact between a
   particle and a body that is not a particle uses `min(contactMargin, fraction × the particle's radius)` instead:

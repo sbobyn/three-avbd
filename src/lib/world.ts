@@ -22,7 +22,7 @@ import { decodeHinge, decodeJoint, decodeSwingTwist, type HingeState, type Joint
 import { checkJointTuning } from '../avbd3d/gpu/wgsl-joint-tuning.ts';
 import { checkStability } from '../avbd3d/gpu/wgsl-stability.ts';
 import { checkDeepContacts, type DeepContacts } from '../avbd3d/gpu/wgsl-deep-contacts.ts';
-import { checkParticleMarginFraction } from '../avbd3d/gpu/wgsl-particle-margin.ts';
+import { checkParticleMarginFraction, checkParticlePairMarginFraction } from '../avbd3d/gpu/wgsl-particle-margin.ts';
 import { checkBreakBend, checkHingeLimits, checkHingeMotor, checkHingeServo, checkTorqueThresholds, checkRayleighDamping, checkStrainLimit, checkSwingLimit, GpuSolver3D, gpuParams3D, unitRotation, type GpuCounters3D, type GpuSleep3D, type GpuStepOptions, type HingeServo, type HingeSpec } from '../avbd3d/gpu/solver.ts';
 import { checkSleepParams } from '../avbd3d/gpu/sleeping.ts';
 import { defaultSleep, type SleepParams } from '../avbd3d/ref/sleep.ts';
@@ -37,7 +37,7 @@ import { convexHull, geometryBody, hull, type HullShape, sphere } from '../avbd3
 import { cookTriangleMesh, type CookReport } from '../queries/mesh-cook.ts';
 import { heightfieldRecordVec4s, meshRecordVec4s, packHeightfieldRecord, packMeshRecord } from '../avbd3d/gpu/geometry-buffer.ts';
 import { HEIGHTFIELD_U16_QUANTUM, prepareHeightfield } from '../queries/heightfield.ts';
-import { checkHeightfieldOptions, heightfieldInfo, type HeightfieldInfo, type HeightfieldOptions } from './heightfield.ts';
+import { checkHeightfieldOptions, heightfieldColumnsDepth, heightfieldInfo, type HeightfieldInfo, type HeightfieldOptions } from './heightfield.ts';
 import { sceneAssetHash } from '../scene/asset-hash.ts';
 import { checkStaticMeshOptions, staticMeshInput, staticMeshSize, type StaticMeshGeometry, type StaticMeshInfo, type StaticMeshOptions } from './static-mesh.ts';
 import { BodyIds, RetiredBodies, assertOwner, sameReadStep, orderedEvents } from './identity.ts';
@@ -173,6 +173,16 @@ export interface WorldOptions {
    * with and without exactSpin (docs/FINDINGS.md 2026-12-04 "Aligned hinges"). The stairs settle bound (2%
    * moving) is missed about as often with the option as without (12 and 8 of 24 with exactSpin, 14 and 14
    * by default; the mean share moving is the same in all four).
+   * `holdYield` (2026-12-04, STE-3753): a plastic fixed joint (one with `yieldForce` or `yieldTorque`) that has
+   * yielded in a step keeps carrying its yield for the rest of that step instead of unloading. Without it, a plastic
+   * joint with a large torque arm (big bodies) gains energy under a sustained overload (a 0.2 t beam on a 1.2 m
+   * block, held at 0.8 times its weight torque, spins where 1.13 rad is right) and over-bends a hit at 3 substeps
+   * (docs/FINDINGS.md 2026-12-04, STE-3753). Joints that never yield are untouched.
+   * `hardening` (h, 1/rad, finite, >= 0; 2026-12-05, STE-3664): a plastic fixed joint's yield grows with its bend,
+   * yield·(1 + h·bend), so it has doubled at a bend of 1/h: pick h as 1 over the bend (rad) at which the joint should
+   * carry twice its yield. A hit then bends less and a sustained overload stops sooner; a hit that tore at breakBend may
+   * hold. 0 (or absent): perfectly plastic, the solve modules as they were. Use it with holdYield (docs/FINDINGS.md
+   * 2026-12-05 "Hardening").
    * `initialPenalty` (N/m, 0 to 1e10; STE-3664, 2026-12-04): fixed and ball joints (not hinges, springs or
    * swing-twist limits) are placed with their pull rows at this penalty instead of the demo's 1 N/m, so a
    * load hanging on a joint made at rest is caught at once instead of falling for a few steps while the
@@ -181,7 +191,7 @@ export interface WorldOptions {
    * on slack joints and the building came down at 10 iterations; 3e4 holds it at 10 to 20 iterations
    * (docs/FINDINGS.md 2026-12-04, STE-3664). Break forces tuned for the default start may need re-scaling.
    */
-  joints?: { alpha?: number; loadPenalty?: number; limitFloor?: number; alignHinges?: boolean; initialPenalty?: number };
+  joints?: { alpha?: number; loadPenalty?: number; limitFloor?: number; alignHinges?: boolean; holdYield?: boolean; hardening?: number; initialPenalty?: number };
   /**
    * Opt-in, default false (STE-3696; absent or false: the World compiles exactly what it did). The
    * solver then applies each body's principal moments about the body's own axes (R diag(I) Rᵀ at
@@ -256,8 +266,11 @@ export interface WorldOptions {
    * of it can be under the surface, instead of once its centre is past its smallest half extent (capped at 10 cm). A
    * part landing past that in one step (a thin leg at 3-7.5 m/s) is pushed back up instead of let go and carried
    * through the ground. Meshes and spheres are unchanged. Measured on an M4 Max only; docs/API.md "Heightfields".
-   * 'columns' (opt-in, STE-3747): also, a box's, hull's or compound box/hull part's vertices under a heightfield
-   * triangle that made no contact take its face, so a part partly or wholly under the ground is pushed back up.
+   * 'columns' (opt-in, STE-3747): also, a box's, hull's, capsule's or sphere's vertices (a capsule's segment ends, a
+   * sphere's centre; bodies and compound parts, not particles) under a heightfield triangle that made no contact take
+   * its face, so a part partly or wholly under the ground is pushed back up; and addHeightfield's box reaches
+   * heightfieldColumnsDepth (4 cells, at most 2 m) below the lowest sample, so a body wholly under is paired (one
+   * deeper than that is lost, as before). docs/API.md "Heightfield columns".
    */
   solidHeightfields?: boolean | 'columns';
   /**
@@ -278,6 +291,16 @@ export interface WorldOptions {
    * docs/API.md "Particle contact margin".
    */
   particleMarginFraction?: number;
+  /**
+   * Opt-in, absent by default (2026-12-04, STE-3658 D5 slice 3; absent: the World compiles exactly what it did). A
+   * contact between two particles rests at most this fraction of the smaller radius deep, instead of the World's
+   * contact margin (0.01 m): every particle–particle pair in the World, colliding tet bodies' and self-colliding
+   * cloth's alike. Tet bodies need it (`addTets({ collide })` does not set it): with particles of half a cell, two
+   * bodies' particles rest 2r − margin apart, and a margin of 1 cm on 3.3 cm cells leaves that under a face's
+   * centre-to-corner distance (cell/√2), so a particle can be pressed through the other body's face. A number in
+   * (0, 1]. Needs `maxParticles`. Measured on an M4 Max only; docs/API.md "Tet contact".
+   */
+  particlePairMarginFraction?: number;
   /**
    * Opt-in, absent by default (2026-12-04, STE-3653; absent, or equal to `iterations`: the World compiles and
    * encodes exactly what it did). Iterations of the particle (cloth) solve a step, apart from `iterations`, which
@@ -1783,6 +1806,7 @@ export class World {
       ...(options.solidHeightfields !== undefined ? { solidHeightfields: options.solidHeightfields } : {}),
       ...(options.deepContacts !== undefined ? { deepContacts: options.deepContacts } : {}),
       ...(options.particleMarginFraction !== undefined ? { particleMarginFraction: options.particleMarginFraction } : {}),
+      ...(options.particlePairMarginFraction !== undefined ? { particlePairMarginFraction: options.particlePairMarginFraction } : {}),
       ...(options.particleCcd ? { particleCcd: options.particleCcd } : {}),
       ...(sleep ? { sleep } : {}),
     });
@@ -1922,6 +1946,7 @@ export class World {
     checkStability(options.stability, 'World.create');
     checkDeepContacts(options.deepContacts, 'World.create');
     if (checkParticleMarginFraction(options.particleMarginFraction, 'World.create') !== undefined && !(options.maxParticles! > 0)) throw new Error('World.create: particleMarginFraction needs maxParticles');
+    if (checkParticlePairMarginFraction(options.particlePairMarginFraction, 'World.create') !== undefined && !(options.maxParticles! > 0)) throw new Error('World.create: particlePairMarginFraction needs maxParticles');
     if (options.particleCcd !== undefined && typeof options.particleCcd !== 'boolean' && options.particleCcd !== 'particles') throw new TypeError(`World.create: particleCcd must be true, false or 'particles', not ${String(options.particleCcd)}`);
     if (options.particleCcd && !(options.maxParticles! > 0)) throw new Error('World.create: particleCcd needs maxParticles');
     if (options.particleIterations !== undefined) {
@@ -2373,7 +2398,9 @@ export class World {
    * `size` metres (row i along z, column j along x, centred on the heightfield's own origin, up +y), cells split
    * on the diagonal from sample (i, j) to (i + 1, j + 1), optional hole cells, stored once in the geometry
    * buffer as u16 quanta (or f32) with a hole bitset; no cook. A fixed body at its box's centre (the
-   * heightfield's own frame is placed by `position` and `rotation`). Spheres, capsules, boxes, hulls and particles
+   * heightfield's own frame is placed by `position` and `rotation`; with `solidHeightfields: 'columns'` the box
+   * reaches heightfieldColumnsDepth below the lowest sample and as far above the highest, so a body wholly under is
+   * paired). Spheres, capsules, boxes, hulls and particles
    * collide with its triangles from above (one-sided, as a mesh's front), raycasts hit
    * it (both sides) and query snapshots answer for it. Null when the world is full. Throws, changing nothing, on
    * a bad grid (rows or columns outside 2..1025, a heights length other than rows × columns, a non-finite height,
@@ -2406,7 +2433,9 @@ export class World {
     try {
       this.solver.prepareHeightfields();
       this.solver.writeGeometry(offset, packHeightfieldRecord(hf));
-      body = this.add('heightfield', staticMeshSize(hf.boxMin, hf.boxMax), {
+      // 'columns': the box reaches below the lowest sample (and as far above the highest), so a body wholly under is paired
+      const depth = this.solver.solidHeightfields === 'columns' ? heightfieldColumnsDepth(hf) : 0;
+      body = this.add('heightfield', staticMeshSize([hf.boxMin[0], hf.boxMin[1] - depth, hf.boxMin[2]], hf.boxMax), {
         position, rotation: q as Quat, fixed: true,
         ...(options.friction !== undefined ? { friction: options.friction } : {}),
         ...(options.group !== undefined ? { group: options.group } : {}),
@@ -3583,8 +3612,9 @@ export class World {
    * any other mesh is `{ positions, tets }` of your own. The particles' masses are the set's (a quarter of
    * each tet's mass on each corner is the usual choice). Opt-in: the World compiles the tet variants (with
    * the four-endpoint ones) at the first call; refused where bending is (sleep, fixed storage, islands).
-   * Placed at the next step. Particles of different sets do not collide yet (slice 3). Measured on the M4
-   * Max only (docs/FINDINGS.md).
+   * Placed at the next step. With `collide` (slice 3) the body collides with other colliding bodies and
+   * self-colliding cloth (TetOptions.collide; it needs the World's particlePairMarginFraction to keep bodies
+   * apart). Measured on the M4 Max only (docs/FINDINGS.md).
    */
   addTets(set: ParticleSet, tets: ArrayLike<number> | readonly (readonly [number, number, number, number])[], options: TetOptions): TetElements {
     const what = 'addTets';
@@ -3600,7 +3630,7 @@ export class World {
       else throw new TypeError(`${what}: tets are particle indices, [i, j, k, l] each or flat`);
     }
     if (!flat.length || flat.length % 4) throw new RangeError(`${what}: at least one tet, four indices each`);
-    if (options === null || typeof options !== 'object') throw new TypeError(`${what}: options are { youngs, poisson, rest? }`);
+    if (options === null || typeof options !== 'object') throw new TypeError(`${what}: options are { youngs, poisson, rest?, collide? }`);
     const { youngs, poisson } = options;
     if (typeof youngs !== 'number' || !(youngs > 0) || !Number.isFinite(youngs)) throw new RangeError(`${what}: youngs is finite and above 0 (Pa), not ${String(youngs)}`);
     if (typeof poisson !== 'number' || !(poisson >= 0 && poisson < 0.5)) throw new RangeError(`${what}: poisson is in [0, 0.5), not ${String(poisson)}`);
@@ -3637,7 +3667,12 @@ export class World {
     }
     // The variant now, so a World that cannot hold it says so at the call
     this.solver.enableTets();
-    const elements = new TetElements(this, set, Uint32Array.from(flat), inverse, edges, volume, { youngs, poisson }, material);
+    const collide = options.collide ?? false;
+    if (typeof collide !== 'boolean') throw new TypeError(`${what}: collide is a boolean, not ${String(collide)}`);
+    const elements = new TetElements(this, set, Uint32Array.from(flat), inverse, edges, volume, { youngs, poisson, collide }, material);
+    // Colliding: the set self-colliding from the next step (refused with sleep, and by the solver with islands or
+    // fixed storage, before anything is placed); the pairs sharing a tet are kept apart when the tets are placed
+    if (collide) this.setSelfCollision(set, true);
     this.pendingTets.push(elements);
     return elements;
   }
@@ -3656,6 +3691,8 @@ export class World {
     tets.markRemoved();
     this.pendingTets = this.pendingTets.filter((e) => e !== tets);
     if (this.tetSets.delete(tets)) this.solver.releaseJoints(tets.slots);
+    // Its pairs' exclusions went with its slots; without another colliding tet body on the set, so does its self-collision
+    if (tets.collide && this.liveSets.has(tets.set) && ![...this.tetSets, ...this.pendingTets].some((t) => t.collide && t.set === tets.set)) this.setSelfCollision(tets.set, false);
   }
 
   /** @internal AeroElements.setEnabled. */
@@ -4253,6 +4290,7 @@ export class World {
         }));
         t.slots = this.solver.appendTets(specs);
         this.tetSets.add(t);
+        if (t.collide) this.solver.excludeParticlePairs(tetExclusions(t.tets, t.slots).map(({ a, b, slot: k }) => ({ a: t.set.offset + a, b: t.set.offset + b, slot: k })));
       }
     }
     if (this.exclusions.some((e) => !e.placed)) {
@@ -4663,7 +4701,7 @@ export class World {
       f.add(`aero ${a.set.offset} ${a.drag} ${a.enabled}`).addWords(bits(a.slots)).addWords(bits(a.triangles));
     }
     for (const t of [...this.tetSets].sort((x, y) => (x.slots[0] ?? -1) - (y.slots[0] ?? -1))) {
-      f.add(`tet ${t.set.offset} ${t.mu} ${t.lambda} ${t.enabled}`).addWords(bits(t.slots)).addWords(bits(t.tets)).addWords(bits(t.inverse)).addWords(bits(t.edges)).addWords(bits(t.volume));
+      f.add(`tet ${t.set.offset} ${t.mu} ${t.lambda} ${t.enabled}${t.collide ? ' collide' : ''}`).addWords(bits(t.slots)).addWords(bits(t.tets)).addWords(bits(t.inverse)).addWords(bits(t.edges)).addWords(bits(t.volume));
     }
     for (const a of [...this.attachments].sort((x, y) => (x.slots[0] ?? -1) - (y.slots[0] ?? -1))) {
       const to = a.to instanceof Target ? `target ${a.to.index}` : a.to ? `body ${a.to.index}` : a.skin ? `skin ${a.skin.targets.map((t) => t.index).join(',')}` : 'world';
@@ -5503,4 +5541,27 @@ export class World {
     this.solver.destroy();
     for (const release of this.storageReleases) release();
   }
+}
+
+/**
+ * The pairs of particles (indices in the set) that share a tet of `tets` (four a tet), each once, with the slot of a
+ * tet holding both, to keep apart while it acts (TetOptions.collide): all but each tet's first two, x0–x1, which the
+ * solver keeps apart already (a record's two info endpoints).
+ */
+export function tetExclusions(tets: ArrayLike<number>, slots: readonly number[]): { a: number; b: number; slot: number }[] {
+  const key = (a: number, b: number) => Math.min(a, b) * 2 ** 26 + Math.max(a, b);
+  const seen = new Set<number>();
+  for (let t = 0; t < tets.length; t += 4) seen.add(key(tets[t], tets[t + 1]));
+  const out: { a: number; b: number; slot: number }[] = [];
+  for (let t = 0; t < tets.length; t += 4) {
+    for (let i = 0; i < 4; i++) {
+      for (let j = i + 1; j < 4; j++) {
+        const k = key(tets[t + i], tets[t + j]);
+        if (seen.has(k)) continue;
+        seen.add(k);
+        out.push({ a: tets[t + i], b: tets[t + j], slot: slots[t / 4] });
+      }
+    }
+  }
+  return out;
 }

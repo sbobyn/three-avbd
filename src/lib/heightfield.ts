@@ -34,6 +34,21 @@ export interface HeightfieldOptions {
   asset?: string;
 }
 
+/**
+ * With `solidHeightfields: 'columns'` (STE-3747), a heightfield body's box reaches this many of its larger cell spacing
+ * below its lowest sample, so a body wholly under the surface (its box the heights' range, 1e-6 m tall when flat,
+ * would not reach it) is paired and gets its column's contact. The box is symmetric about the body, so it reaches as
+ * far above its highest sample too (pairs that find nothing). A body whose top is deeper than this is lost, as before.
+ */
+export const HEIGHTFIELD_COLUMNS_DEPTH_CELLS = 4;
+/** The most that depth is (m), whatever the cells: deeper than any body here is across, 5 times the deepest sink seen. */
+export const HEIGHTFIELD_COLUMNS_DEPTH_CAP = 2;
+
+/** How far below its lowest sample a heightfield's box reaches with 'columns' (m): the cells' depth, at most the cap. */
+export function heightfieldColumnsDepth(heightfield: Pick<Heightfield, 'cell'>): number {
+  return Math.min(HEIGHTFIELD_COLUMNS_DEPTH_CELLS * Math.max(heightfield.cell[0], heightfield.cell[1]), HEIGHTFIELD_COLUMNS_DEPTH_CAP);
+}
+
 /** What a heightfield body keeps: the prepared grid, and where its record is. */
 export interface HeightfieldInfo {
   readonly heightfield: Heightfield;
