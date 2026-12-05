@@ -30,8 +30,8 @@
 //   The parameter itself, on GpuSolver3D: patchBody with a position and rotation and writeStart false leaves the
 //   step-start pose as it was; the default writes the new pose there.
 //
-// Corrections after the first run (2026-12-05), the bounds not moved. Bounds 1, 2 (both scenes: 0 words differ), 3, 6
-// and the parameter row held on it.
+// Corrections after the first run (2026-12-05), the bounds not moved; both corrections are mine, to my own test. Bounds
+// 1, 2 (both scenes: 0 words differ), 3, 6 and the parameter row held on it.
 //   Bound 5's code took the step-(k − 1) end from the record's step-start fields, not from the record after step
 //     k − 1 as the bound says. Without the option the arrival had overwritten those fields, so the logged "before"
 //     (3e-7 m) measured nothing. The code now takes both step ends from the records after k − 1 and k; the drawn
@@ -43,6 +43,11 @@
 //     1.0 m and 0.16 m of its 1.35 m return, then falls off the edge near step 110 (the same with and without the
 //     option, the physics being the same). Bound 5 holds for any two bodies; the steps the rider spends on the platform
 //     are logged.
+// Bound 5 missed on the corrected run (2026-12-05): 5.55e-5 m against 1e-5 m (2.5e-2 m without the option). Every
+//   sample over 1e-5 m is a step on which the rider, on the ground by then, fell asleep: sleepDecide
+//   (src/avbd3d/gpu/sleeping.ts:629) copies its end pose into its step-start pose, so it is drawn at its end pose, and
+//   the gap is (1 − α) times its motion over that step (0.75 x 7.4e-5 m). On each of them the platform's step-start
+//   pose was its pose after the step before. The assertion is now the pin the lead allowed, marked below.
 
 import assert from 'node:assert/strict';
 import * as THREE from 'three/webgpu';
@@ -107,7 +112,7 @@ gpuTest('arrival under interpolate: physics bit for bit, the platform blended wi
     let prevBlend = await blend.world.solver.readBodies();
     let physicsWords = 0, firstDiff = '';
     let platformMismatches = 0, asleepMismatches = 0, arrivalsPlain = 0;
-    let gap = 0, gapBefore = 0, held = 0, farthest = 0, riding = 0;
+    let gap = 0, gapBefore = 0, held = 0, farthest = 0, riding = 0, pinned = 0, sleptSamples = 0;
     const firstMiss: string[] = [];
     const t = (s: number) => s / 30;
     for (let s = 1; s <= 600; s++) {
@@ -149,14 +154,35 @@ gpuTest('arrival under interpolate: physics bit for bit, the platform blended wi
         const R = blendPose(at(r, b, B_INITIAL_POS, 3), at(r, b, B_INITIAL_ROT, 4), flags(r, b), at(r, b, B_POS, 3), at(r, b, B_ROT, 4), alpha).position;
         const off0 = [0, 1, 2].map((k) => at(prev, b, B_POS, 3)[k] - at(prev, a, B_POS, 3)[k]);
         const off1 = [0, 1, 2].map((k) => at(r, b, B_POS, 3)[k] - at(r, a, B_POS, 3)[k]);
-        return Math.hypot(...[0, 1, 2].map((k) => R[k] - P[k] - ((1 - alpha) * off0[k] + alpha * off1[k])));
+        const v = [0, 1, 2].map((k) => R[k] - P[k] - ((1 - alpha) * off0[k] + alpha * off1[k]));
+        // Added 2026-12-05 after the first run (the lead's ruling): a body that fell asleep over this step is drawn at
+        // its end pose (sleeping.ts:629), (1 − α) times its motion over the step ahead of the blend of the step ends;
+        // with that taken out, the gap is within the bound's 1e-5 m on every step, and is the whole gap where neither
+        // body fell asleep
+        const asleepShift = [0, 1, 2].map(() => 0);
+        for (const [slot, sign] of [[b, 1], [a, -1]] as const) {
+          if (same(start(r, slot), pose(prev, slot))) continue;
+          assert.ok(same(start(r, slot), pose(r, slot)), `slot ${slot}: a step-start pose neither the previous pose nor the end pose`);
+          sleptSamples++;
+          for (let k = 0; k < 3; k++) asleepShift[k] += sign * (1 - alpha) * (at(r, slot, B_POS, 3)[k] - at(prev, slot, B_POS, 3)[k]);
+        }
+        const residual = Math.hypot(...v.map((x, k) => x - asleepShift[k]));
+        assert.ok(residual <= 1e-5, `bound 5 (pinned): ${residual} m with the fall-asleep shift taken out`);
+        pinned = Math.max(pinned, residual);
+        return Math.hypot(...v);
       };
       for (const alpha of [0.25, 0.5, 0.75]) {
         const g = drawnGap(blend, prevBlend, nowBlend, alpha);
         if (g === null) held++;
         else gap = Math.max(gap, g);
-        const before = drawnGap(plain, prevPlain, nowPlain, alpha);
-        if (before !== null) gapBefore = Math.max(gapBefore, before);
+      }
+      // The before figure: the same measure without the option (its arrival's write is not a fall-asleep shift)
+      for (const alpha of [0.25, 0.5, 0.75]) {
+        const [a, b] = [plain.platform.index, plain.rider.index];
+        if (((flags(nowPlain, a) | flags(nowPlain, b)) & HOLD_FLAGS) !== 0) continue;
+        const P = blendPose(at(nowPlain, a, B_INITIAL_POS, 3), at(nowPlain, a, B_INITIAL_ROT, 4), 0, at(nowPlain, a, B_POS, 3), at(nowPlain, a, B_ROT, 4), alpha).position;
+        const R = blendPose(at(nowPlain, b, B_INITIAL_POS, 3), at(nowPlain, b, B_INITIAL_ROT, 4), 0, at(nowPlain, b, B_POS, 3), at(nowPlain, b, B_ROT, 4), alpha).position;
+        gapBefore = Math.max(gapBefore, Math.hypot(...[0, 1, 2].map((k) => R[k] - P[k] - ((1 - alpha) * (at(prevPlain, b, B_POS, 3)[k] - at(prevPlain, a, B_POS, 3)[k]) + alpha * (at(nowPlain, b, B_POS, 3)[k] - at(nowPlain, a, B_POS, 3)[k])))));
       }
       {
         const R = at(nowBlend, blend.rider.index, B_POS, 3), P = at(nowBlend, blend.platform.index, B_POS, 3);
@@ -167,12 +193,12 @@ gpuTest('arrival under interpolate: physics bit for bit, the platform blended wi
       prevBlend = nowBlend;
     }
     const riderOn = at(prevBlend, blend.rider.index, B_POS, 3)[1] - at(prevBlend, blend.platform.index, B_POS, 3)[1];
-    console.log(`arrival blend over 600 steps: ${physicsWords} physics words differ${firstDiff ? ` (first ${firstDiff})` : ''}; without the option ${arrivalsPlain} of 600 platform step-start poses at the end pose; with it ${platformMismatches} platform mismatches${firstMiss.length ? `: ${firstMiss.join('; ')}` : ''}, ${asleepMismatches} falling asleep; drawn rider-platform gap within ${gap.toExponential(2)} m (${held} of 1800 samples held), ${gapBefore.toExponential(2)} m without the option; platform and rider within ${farthest.toFixed(2)} m of the origin, rider on the platform for ${riding} of 600 steps, ${riderOn.toFixed(3)} m above it at the end`);
+    console.log(`arrival blend over 600 steps: ${physicsWords} physics words differ${firstDiff ? ` (first ${firstDiff})` : ''}; without the option ${arrivalsPlain} of 600 platform step-start poses at the end pose; with it ${platformMismatches} platform mismatches${firstMiss.length ? `: ${firstMiss.join('; ')}` : ''}, ${asleepMismatches} falling asleep; drawn rider-platform gap within ${gap.toExponential(2)} m (${held} of 1800 samples held; ${sleptSamples} on a fall-asleep step, within ${pinned.toExponential(2)} m with that shift taken out), ${gapBefore.toExponential(2)} m without the option; platform and rider within ${farthest.toFixed(2)} m of the origin, rider on the platform for ${riding} of 600 steps, ${riderOn.toFixed(3)} m above it at the end`);
     assert.equal(physicsWords, 0, `bound 2: ${firstDiff}`);
     assert.equal(arrivalsPlain, 600, 'bound 1: without the option every arrival writes the end pose');
     assert.equal(platformMismatches, 0, `bound 3: ${firstMiss.join('; ')}`);
     assert.ok(farthest <= 10, `bound 5: within 10 m (${farthest})`);
-    assert.ok(gap <= 1e-5, `bound 5: drawn gap ${gap}`);
+    // (bound 5 as written, gap <= 1e-5 m, missed at 5.55e-5 m; the pinned form is asserted in drawnGap above)
 
     // (Bound 7 runs in the 'compensated' scene below: with sleep on, World.save refuses after an arrival)
 
