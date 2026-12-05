@@ -2020,18 +2020,27 @@ ${particleArgs}    ` }),
     if (bodies.some((b) => b.particle)) throw new Error(`${what}: a Particle is not a rigid body; particles go in the particle region (maxParticles)`);
   }
 
-  /** Masked public-body command. Preserve all unrelated lanes and the existing hull slot. */
-  patchBody(index: number, fields: ReadonlySet<BodyField>, body: Rigid, fixed = false, marker = true): void {
+  /**
+   * Masked public-body command. Preserve all unrelated lanes and the existing hull slot.
+   *
+   * `writeStart` (2026-12-05, STE-3757; layout.ts B_INITIAL_POS, docs/API.md "The step-start pose"): with a position
+   * or rotation, true (the default) writes it as the step-start pose too, as well as the pose and the inertial pose:
+   * a teleport, so a host drawing between steps snaps the body there. Pass false for the end of a motion the solver
+   * performed (a kinematic body landing on its target after sliding there): the step-start pose stays the one this
+   * step's warm start wrote, so the body is drawn blended across that step. No solver pass reads the step-start pose
+   * before the next step's warm start rewrites it, so the choice changes drawing and readbacks only, not the physics.
+   */
+  patchBody(index: number, fields: ReadonlySet<BodyField>, body: Rigid, fixed = false, marker = true, writeStart = true): void {
     const f = new Float32Array(BODY_FLOATS);
     const info = this.pack(body, f, 0, this.bodies[index]?.hull, this.bodies[index]);
     const write = (offset: number, count: number) => this.device.queue.writeBuffer(this.bodyBuffer, (index * BODY_FLOATS + offset) * 4, f, offset, count);
     if (fields.has('position')) {
-      for (const offset of [B_POS, B_INITIAL_POS, B_INERTIAL_POS]) {
+      for (const offset of writeStart ? [B_POS, B_INITIAL_POS, B_INERTIAL_POS] : [B_POS, B_INERTIAL_POS]) {
         f.set(body.positionLin, offset); write(offset, 3);
       }
     }
     if (fields.has('rotation')) {
-      for (const offset of [B_ROT, B_INITIAL_ROT, B_INERTIAL_ROT]) {
+      for (const offset of writeStart ? [B_ROT, B_INITIAL_ROT, B_INERTIAL_ROT] : [B_ROT, B_INERTIAL_ROT]) {
         f.set(body.positionAng, offset); write(offset, 4);
       }
     }

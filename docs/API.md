@@ -67,6 +67,7 @@ flowchart TD
   Solve --> Buffers[GPU body, joint and contact buffers]
   Buffers --> Draw[BodyMesh / ParticleMesh / ClothMesh / TetMesh / Three.js zero-copy drawing]
   Buffers -. "WorldOptions.interpolate, 2026-12-05 STE-3757: BodyMesh also reads each record's initialPos and initialRot (the step-start pose) and blends to pos and rot" .-> Draw
+  Commands -. "2026-12-05 STE-3757 slice 2: with interpolate, a moveTo arrival patches pos, vel and inertial but not the step-start pose (GpuSolver3D.patchBody writeStart false)" .-> Buffers
   TimeDebt -. "2026-12-05 STE-3757: world.alpha = carried time / dt, copied into BodyMesh's alpha uniform before each draw" .-> Draw
   Buffers --> Read[Explicit asynchronous readback]
   Read --> World
@@ -5677,6 +5678,9 @@ contact watch's buffers already had `COPY_SRC`). The format stays version 2 (hea
     the geometry is). A bridge still preparing would have to be refused.
   - A queued wake or `allowSleep` change, including a removal in a sleeping World: step once first.
     The sleep stage's request list is not saved.
+    (2026-12-05, STE-3757, an existing limit found by `tests-gpu/arrival-blend.gpu.test.ts`: with sleep on, a
+    `moveTo` arrival queues one too, since its patch wakes the platform's island. A World whose platform moves with
+    `moveTo` every frame cannot save between steps; save after a step in which no slide ends.)
   - A contact watch replaced at the last step whose old events are still unread: step once more.
 - **Time on a quiet GPU** (`tools/snapshot-measure.ts`, M4 Max, 2026-12-04, no other node test or
   bench job running; 10-box columns with sleep, after 60 steps):
@@ -5887,7 +5891,8 @@ Source: [`cloth-tethers.ts`](../src/lib/cloth-tethers.ts) (the generator, host s
 Source: the `ste-3757-interpolate` branch on `main` at `6631fce`
 ([`interpolate.ts`](../src/lib/interpolate.ts), [`mesh.ts`](../src/lib/mesh.ts) `BodyMesh`,
 [`world.ts`](../src/lib/world.ts) `interpolate`, `alpha`, `update`, `rigid`). Measured on an M4 Max under headless Dawn
-only; not viewed in a browser.
+only; not viewed in a browser. Slice 2 (`moveTo` arrivals, the per-field teleport wording, the fall-asleep item): the
+`ste-3757-arrival-blend` branch on `main` at `dde8f66`, `tests-gpu/arrival-blend.gpu.test.ts`.
 
 For a World stepped below the display rate (a `dt` of 1/30 s drawn at 60 or 120 Hz), `BodyMesh` can draw each body
 between where it was at the start of the last step and where it is now:
@@ -5908,7 +5913,11 @@ renderer.render(scene, camera); // BodyMesh draws each body at alpha between its
   Compound parts are placed from the blended pose, as whole bodies are.
 - **Where the poses come from:** nothing new is kept. Every step's warm start writes each enabled body's pose into
   its record's `initialPos` and `initialRot` before it moves it, so between steps the record holds the last step's
-  start and end. A teleport (`Body.set` position or rotation) writes both, so it snaps. A body that falls asleep has
+  start and end. A teleport (`Body.set`) writes the step-start value of exactly the fields it sets, so those snap: a
+  position-only `set` snaps the position and keeps blending the rotation across that step's turn (corrected
+  2026-12-05: this said "writes both"; `tests-gpu/arrival-blend.gpu.test.ts`). A fixed body moved with `moveTo` is
+  blended as what rides on it is: with the option its arrival keeps the step-start pose the step wrote (2026-12-05,
+  slice 2; `tests-gpu/arrival-blend.gpu.test.ts`). A body that falls asleep has
   both the same from that step on (its last step's motion is not drawn). With the option, a body added between steps
   (or a reused slot) gets its own pose as its step-start pose; without it that is the origin, which only drawing
   reads. (All tested; the sleep copy in `tests-gpu/step-start-pose.gpu.test.ts`, 2026-12-05. See "The step-start
@@ -5938,10 +5947,11 @@ renderer.render(scene, camera); // BodyMesh draws each body at alpha between its
 - **Fast turns:** a body turning more than about π in one step is drawn turning the short way. Between the two ends
   the normalized blend is off the even-rate turn by about the cube of the turn: 5e-4 rad at a quarter of a 0.5 rad
   turn, 4e-3 rad at 1 rad, 0.03 rad at 2 rad (exact at 0, 0.5 and 1).
-- **A fixed body moved with `moveTo` is not blended.** When its slide arrives, World patches the arrival pose into
-  its record after that step, step-start pose included, so it is drawn at its step pose while bodies riding on it are
-  blended: up to one step's travel apart (33 mm at 1 m/s and 30 Hz). With `moveTo` every frame that is every step.
-  Stated in the option's doc comment too; a fix is the next slice (design note first), defaults unchanged.
+- **The step a body falls asleep:** it is drawn at its end pose (the sleep pass copies it into the step-start pose),
+  up to that step's motion early: 5.55e-5 m in `tests-gpu/arrival-blend.gpu.test.ts`, as bodies are slow by then.
+  Stated in the option's doc comment too. (2026-12-05, slice 2: this replaced an item saying a `moveTo` platform is
+  not blended, up to 33 mm at 1 m/s and 30 Hz from its riders; its arrival now keeps the step-start pose under the
+  option, the lead's ruling of 2026-12-05.)
 - **`positionPrecision: 'compensated'`** (which a World picks by default once it has bending or aero): the step-start
   pose holds the f32 part of the position only, and drawing with `interpolate` there is not promised.
 - **No extrapolation** past the last step. Teleports, new bodies and re-enabled bodies snap; they are not drawn
@@ -5970,14 +5980,18 @@ the lifecycle flags (dirty 1, disabled 2, cold 4).
 **What a host gets after `step()` returns.** Each enabled slot holds at `B_INITIAL_POS`/`B_INITIAL_ROT` the pose it
 had when that step began (written by the warm start before the step moves it; w set to 0), and at `B_POS`/`B_ROT`
 the pose at its end, bit for bit. Tested over 600 steps with contacts, a weld, a sphere, a capsule, a compound and
-sleep, apart from the two exceptions below. A fixed body with a velocity (kinematic) follows the same rule.
+sleep, apart from the two exceptions below. A fixed body moved by its velocity (`set({ velocity })`, a conveyor)
+follows the same rule, with and without `interpolate` (tested in `tests-gpu/arrival-blend.gpu.test.ts`; corrected
+2026-12-05: #323 stated this from reading `warmStartBodies` only, as if tested).
 
 **Exceptions: after these the step-start pose equals the end pose for that body until its next step.**
 - **A host write after a step.** `addBodies`, `rewriteBodies` and `seedFrom` write the `Rigid`'s `initialLin` and
   `initialAng` there (the origin and identity unless the host sets them); `patchBody` with a position or rotation
-  writes the new pose to pos, step-start and inertial alike. World does this itself when a `moveTo` slide arrives
-  (`World.arrive` patches the arrival pose after that step), so a body moved with `moveTo` every frame never has a
-  step-start pose different from its pose. `Body.reset` copies the pose there too. All tested.
+  writes each field it is given to pos, step-start and inertial alike (a position-only patch leaves the rotation's
+  step start as it was), unless `writeStart` is false (below). Without `interpolate` World does this itself when a
+  `moveTo` slide arrives (`World.arrive` patches the arrival pose after that step), so a body moved with `moveTo`
+  every frame never has a step-start pose different from its pose; with `interpolate` the arrival passes
+  `writeStart: false` (2026-12-05, slice 2). `Body.reset` copies the pose there too. All tested.
 - **The step a body falls asleep.** The step's sleep pass (`sleepDecide`) copies the end pose there. Seen up to
   6.4e-5 m from the step's start in the test (logged, not a bound). While asleep the two stay equal (tested).
 
@@ -5997,6 +6011,22 @@ sleep, apart from the two exceptions below. A fixed body with a velocity (kinema
 
 **Not covered:** `Target.drive` (a driven body's step-start pose) and pool vacant records (read only). No solver
 behaviour was changed for any of this.
+
+**`patchBody(index, fields, body, fixed = false, marker = true, writeStart = true)`** (2026-12-05, STE-3757 slice 2;
+[`solver.ts`](../src/avbd3d/gpu/solver.ts), [`world.ts`](../src/lib/world.ts) `arrive`;
+[`tests-gpu/arrival-blend.gpu.test.ts`](../tests-gpu/arrival-blend.gpu.test.ts)). The default writes a patched
+position or rotation as the step-start value too: a teleport, drawn snapped. Pass `false` for the end of a motion the
+solver performed (a kinematic body landing on its target after sliding there): the step-start pose stays the one
+the step's warm start wrote, so the body is drawn blended across that step, as World's `moveTo` arrival does under
+`interpolate`. Pos and the inertial pose are written either way.
+- **Physics unchanged either way.** No solver pass reads the step-start pose before the next step's warm start
+  rewrites it: none of the passes before it (`applyTargets`, the joint, hinge and swing-twist warm starts,
+  `prepareWorldAnchors`, the targets' motion pass) reads `initialPos` or `initialRot` (the joint warm starts take
+  `pos` and `rot`); collision and sensors read only its flags word, which the patch does not touch (read). Tested: every record word but the step-start pose is the same bit for
+  bit with and without `interpolate` over 600 steps of `moveTo` arrivals, in a scene with sleep, contacts and a weld
+  and in one with `'compensated'` precision (a cloth with bending).
+- **Signature:** three positional booleans now follow `body`; an options form is proposed as a follow-up, and the
+  existing parameters are unchanged.
 
 ## Decisions made (historical)
 

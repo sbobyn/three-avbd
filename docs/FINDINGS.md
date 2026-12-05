@@ -2,6 +2,58 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-05 — A `moveTo` platform drawn with its riders: under `interpolate` its arrival keeps the step-start pose; physics the same bit for bit in two scenes; the drawn gap 2.5e-2 m before, and 5.55e-5 m after only on fall-asleep steps (STE-3757 slice 2, opt-in)
+
+Source: branch `ste-3757-arrival-blend` on `main` at `dde8f66`; `tests-gpu/arrival-blend.gpu.test.ts`, bounds 1 to 7
+from the design note the lead approved, committed before the first run (56a1d90). M4 Max, headless Dawn; drawn poses
+are `blendPose`'s on the records (the shader is not run; no visual check).
+
+**The change.** `GpuSolver3D.patchBody` takes `writeStart` (default true). `World.arrive` passes `false` under
+`interpolate`, so the arrival patch writes pos, velocity and the inertial pose but leaves the step-start pose the
+step's warm start wrote. Read before building: no solver pass reads `initialPos.xyz` or `initialRot` between the
+arrival and the next warm start, and collision and sensors read only its flags word.
+
+| Bound | Result |
+|---|---|
+| 1. Without the option, an arrival still writes the end pose as the step-start pose | 600 of 600 |
+| 2. Every record word but the step-start pose, with and without the option, 600 steps | **0 words differ**, in the sleep scene and in a `'compensated'` scene (a cloth with bending) |
+| 3. With the option, the platform's step-start pose after step k is its pose after k − 1 | 0 mismatches; the other 33 are fall-asleep steps, start = end |
+| 4. A teleport snaps | **missed** as written; pinned per field (below) |
+| 5. Drawn rider-platform gap within 1e-5 m at α 0.25, 0.5, 0.75 | **missed: 5.55e-5 m**; 2.50e-2 m without the option; 5.96e-7 m with the fall-asleep shift taken out |
+| 6. A conveyor (`set({ velocity })`): step-start = previous pose, with and without the option | met |
+| 7. Save after an arrival, 5 steps, restore: records byte for byte | met (in the `'compensated'` scene; see below) |
+
+- **Bound 5 missed; the bound was not moved.** Every sample over 1e-5 m is a step on which the rider, on the ground by
+  then, fell asleep: `sleepDecide` (`sleeping.ts:629`) copies its end pose into its step-start pose, so it is drawn at
+  its end pose, (1 − α) times its motion over that step early (0.75 x 7.4e-5 m). The platform's step-start pose was its
+  previous pose on every one. The test now pins that from the code, as the lead allowed.
+- **Bound 4 missed, and the bound was my error.** `Body.set({ position })` writes only the position (`patchBody`'s
+  position and rotation blocks write the fields set): the position snapped bit for bit, while the step-start
+  rotation stayed the step's, 1.03e-4 rad from the rotation (logged), the rider having turned in that step. Pinned
+  per field: position-only snaps the position and keeps the rotation's step start; position and rotation snap the
+  whole pose. The lead ruled that this pin passing meets "bound 4 must pass before you push", and that there is no
+  behaviour change: the turn in that step was real.
+- **My two corrections to my own test after the first run.** Bound 5's code took the step-(k − 1) end from the
+  record's step-start fields, which the arrival had overwritten without the option, so the first "before" figure
+  (3e-7 m) measured nothing; it now takes both ends from the records after k − 1 and k. Bound 7 could not run in the
+  sleep scene: with sleep on, `World.save` refuses after every arrival (its patch queues a wake), an existing limit
+  now in docs/API.md; it ran in the `'compensated'` scene, which has no sleep.
+- **The `moveTo` caveat (the lead's ruling of 2026-12-05).** The lead had tied removing it to bounds 3 and 5. Bound
+  5 missed for a cause that is not the platform, and bound 3 shows the platform's start pose is its previous pose bit
+  for bit, so the lead changed that rule: the caveat is removed from the option's doc comment and API.md, and
+  replaced by the true one for every body: on the step a body falls asleep it is drawn at its end pose, up to that
+  step's motion early (5.55e-5 m seen).
+- **A correction to #323 (mine).** Its API.md contract said a fixed body moved by its velocity follows the step-start
+  rule, as if tested; it was read only. Bound 6 tests it now, and the sentence cites the test.
+- **Observed, not investigated (STE-3759, filed by the lead).** The same with and without the option. The rider
+  slips on the `moveTo` platform: carried 0.84 m of its first 1.0 m and 0.16 m of its 1.35 m return, then off the
+  edge near step 110. On the ground it rests about 17 mm into the floor (centre y 0.133 m, a 0.3 m box), creeping
+  up about 1 mm and falling asleep again every 15 steps from step 367. With sleep on, `World.save` is refused after
+  every `moveTo` arrival.
+
+Not measured: any frame time or cost (two fewer buffer writes per arrival under the option); nothing on the M1 or
+GTX 1080.
+
 ## 2026-12-05 — Grid levels from the median moving radius: the collapse building's collision 0.50× and its step 0.82×, with the default's pairs, contacts and bodies to the bit at every step (STE-3757, opt-in `gridLevels: 'median'`)
 
 Source: branch `ste-3757-grid-levels` from `main` at `6631fce`. Ranked change 1 of the entry below, built as stated in
