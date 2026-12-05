@@ -135,6 +135,59 @@ past the −0.05 m bound:
 landings settle that neither gives the impulse answer; resting stacks of compounds; whether `stepStartArms` becomes an
 opt-in (the lead's decision after the sweep).
 
+## 2026-12-05 — Tet damping on the GPU: the reference's stamp D in the tet rows, compiled only with a damped tet; parity within 6.4e-8 m, the oscillator's added ratio within 0.14% of backward Euler's, β 0 bit for bit an undamped build (after a 1-ulp miss on the first run); in the pour it settles later, not sooner (STE-3658, roadmap item 2)
+
+Source: branch `ste-3658-tet-damping-gpu` from `main` at `9b440a5` (merged with `4d318fa`, docs and a script only);
+`tests/tet-damping-variant.test.ts` (fake device) and `tests-gpu/tet-damping.gpu.test.ts`, bounds in their headers
+before the first run (the approved design note's P′, Q, R1, R2, S, T, U and the lead's additions). M4 Max, Dawn
+(Metal), with 16 other GPU test processes running for most runs: no timing is claimed. Main's baselines were
+recorded before any code ran: the module texts (`tests/tet-damping-variant.test.ts`' three pins), the 23 state
+lines of `tests-gpu/tet.gpu.test.ts` and `tet-contact.gpu.test.ts`, and the default jelly pour's state (`4eaef2b5`,
+twice).
+
+What was built: `TetOptions.damping` and `appendTets`' `damping` (β in s, one validation, `checkRayleighDamping`),
+β in the record's `restStart.z` (`J_TET_DAMPING`), and one more rewrite of the particle primal in `wgsl-tet.ts`
+compiled at the first damped tet (in the same compile as the tet rows when the tets come first). The rows follow
+SOFT_BODY_DESIGN §8 item 2: ΔE from the step's displacement gradient ΔH (2ΔE = FᵀΔH + ΔHᵀF − ΔHᵀΔH), the force
+w F S′ g_i, and the block P + c I with c = wγ where wγ ≥ 0 or where P + wγ I's leading principal minors are all above
+0, else max(wγ, −λ_min(P)) with λ_min by five sweeps of cyclic Jacobi. Read only where β > 0.
+
+| Bound | Measured | Stated |
+|---|---|---|
+| (P′) parity, β 2 ms on every tet | 6.13e-8 m after one step (1.11 ulps), 7.37e-8 m over two | 1e-6 / 2e-6 m |
+| (P′) β 10 ms | 5.16e-8 m (0.94 ulps), 5.24e-8 m | 1e-6 / 2e-6 m |
+| (P′) β 10 ms on even tets, 0 on odd (one body) | 6.35e-8 m (1.07 ulps), 6.61e-8 m | 1e-6 / 2e-6 m |
+| (P′ mixed, exact) one set, a β 0 cube beside a β 10 ms cube, 30 steps | the β 0 cube bit for bit the undamped build's (second run) | bit for bit |
+| (Q) one tet, added ζ against backward Euler, along g (ωh 0.250) | 0.053%, 0.081%, 0.131% for β 2, 5, 10 ms | 1% |
+| (Q) across g (ωh 0.133) | 0.006%, 0.004%, 0.003% | 1% |
+| (R1) translating cube, β 10 ms against none, 60 steps | positions 3.28e-7 m; momentum 8.64e-7 relative (undamped 5.62e-7) | 1e-6 m; 1e-6 |
+| (R2) spinning cube, 20 iterations, L damped against undamped | 1.43e-2 (the reference's 1.43e-2) | 2.86e-2 = 2 × the reference's |
+| (S) module texts without a damped tet | main's, all three pins; `123bfc116e57465d` unedited | main's |
+| (S) undamped then a damped tet added, against damped from the start, 1 + 10 steps | bit for bit at every step (second run) | bit for bit |
+| (T) the 23 tet and tet-contact state lines | main's | main's |
+| (U) pour of 64, β 0 and 2 ms | 0 lost, finite, volume within 2.61% and 2.23%; β 0's state `4eaef2b5`, main's | 0, finite, 5% |
+
+Missed on the first run, then met (bounds unchanged): (P′ mixed, exact) and (S). The β 0 tets of a damped build
+were 1 ulp off an undamped build's in about a tenth of the position words from the first step (7.45e-9 m at most).
+Probed in scratch, replacing parts of the damped rows: the rows' `dot(g, g)` (in P's μ|g|² term) was enough;
+`(g.x * g.x + g.y * g.y + g.z * g.z)` in its place, or P without that term, gave bit-for-bit equality. The compiler
+shares the expression with the elastic rows' `dot(g, g)` and rounds the elastic block differently once it does. The
+rows now write |g|² out, with a comment. This equality depends on the compiler: a later WGSL or Dawn change can break
+it by an ulp again, and the two GPU tests say so when it does.
+
+Logged:
+- Spin (R2, 120 steps at 20 iterations): |L| at the end over the first step, GPU damped 1.00293, undamped 0.99050;
+  the reference 1.00293 and 0.99049. Damped, the cube gains 0.3% of its spin where undamped it loses 1%: the
+  reference's D6 behaviour, convergence of the 20-iteration solve (STE-3758), unchanged on the GPU. Over 12 steps
+  (a separate test: 120 steps at 400 iterations took 215 s in the first run, over the 30 s a test may take; that run
+  gave 9.13e-4): 400 iterations 9.47e-5 damped against undamped, 20 iterations 1.44e-3.
+- The pour (U, 10 s, 120 Hz, 10 iterations): with β 2 ms the fastest particle stayed under 1e-2 m/s from 5.95 s
+  (none: 5.40 s); at the end the fastest cube drifted at 3.07e-4 m/s (none: 5.97e-5) and spun at 7.40e-3 rad/s
+  (none: 8.00e-4); fastest particle 8.72e-4 m/s (none: 1.10e-4). On this scene β 2 ms did not settle the pile
+  sooner: it kept more rigid motion, which the damping never damps (the β user sentence, STE-3758).
+- The page (`examples/jelly-pour.html?damping=2`, ms; default 0 is the page as it was): nobody has seen it, typecheck
+  and build only; its frame time is owed to a quiet GPU and not claimed.
+
 ## 2026-12-05 — A landing on an edge keeps too much energy: the contact row takes a box's lever arms at the current rotation; at the step-start rotation the reference lands on the rigid no-bounce answer (STE-3762, controlled case, no solver change)
 
 Source: `main` at `4d318fa`, `scripts/landing-probe.ts` (parts `landing`, `sweep`, `arms`, `penalty`, `world`), branch

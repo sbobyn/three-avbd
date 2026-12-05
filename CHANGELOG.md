@@ -15,6 +15,7 @@
 - `World.create({ joints: { holdYield: true } })` (opt-in; the reference's `Solver.holdYield`): a plastic fixed joint that has yielded in a step keeps its torque at the yield for the rest of that step, so a joint with a large torque arm no longer gains energy and spins under a sustained overload. Default behaviour and shaders are unchanged (STE-3753).
 - `examples/jelly-pour.html`: soft cubes poured in waves into an open box, 64 to 512 of them (STE-3658).
 - `World.create({ joints: { hardening: h } })` (opt-in, h in 1/rad; the reference's `Solver.hardening`): a plastic fixed joint's yield grows with its bend, `yieldTorque · (1 + h · bend)`, so it has doubled at a bend of 1/h; a hit bends less and a hit that tore at `breakBend` may hold (STE-3664).
+- `world.addTets(set, tets, { …, damping })` (opt-in, β in seconds; `GpuSolver3D.appendTets`' `damping`): strain-rate damping on tet bodies, so a jiggling body settles; it never damps rigid motion, so a body keeps whatever rigid drift the solve leaks. The first damped body compiles the damping variant; without one every shader is unchanged byte for byte. The jelly pour page takes `?damping=` in ms (STE-3658).
 - `TetMesh`: draws tet bodies (`World.addTets`) as their boundary surfaces straight from the GPU, any tet list, one mesh for many bodies, with an optional `offset` along the normal; the jelly pour page draws its cubes with it (`?debug=particles` for the particles) (STE-3658).
 
 ### Shipped in 0.4.0-rc.1 but missing from its notes

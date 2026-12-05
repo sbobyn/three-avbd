@@ -3677,7 +3677,7 @@ export class World {
       else throw new TypeError(`${what}: tets are particle indices, [i, j, k, l] each or flat`);
     }
     if (!flat.length || flat.length % 4) throw new RangeError(`${what}: at least one tet, four indices each`);
-    if (options === null || typeof options !== 'object') throw new TypeError(`${what}: options are { youngs, poisson, rest?, collide? }`);
+    if (options === null || typeof options !== 'object') throw new TypeError(`${what}: options are { youngs, poisson, rest?, collide?, damping? }`);
     const { youngs, poisson } = options;
     if (typeof youngs !== 'number' || !(youngs > 0) || !Number.isFinite(youngs)) throw new RangeError(`${what}: youngs is finite and above 0 (Pa), not ${String(youngs)}`);
     if (typeof poisson !== 'number' || !(poisson >= 0 && poisson < 0.5)) throw new RangeError(`${what}: poisson is in [0, 0.5), not ${String(poisson)}`);
@@ -3712,11 +3712,13 @@ export class World {
       volume[e] = rest.volume;
       if (!(inverse.subarray(9 * e, 9 * e + 9).every(Number.isFinite) && volume[e] > 0)) throw new Error(`${what}: tet ${e}: its rest shape is not finite and above 0 as f32`);
     }
-    // The variant now, so a World that cannot hold it says so at the call
-    this.solver.enableTets();
+    const damping = options.damping ?? 0;
+    checkRayleighDamping(damping, what);
+    // The variant now (with the damping rows for a damped body), so a World that cannot hold it says so at the call
+    this.solver.enableTets(damping > 0);
     const collide = options.collide ?? false;
     if (typeof collide !== 'boolean') throw new TypeError(`${what}: collide is a boolean, not ${String(collide)}`);
-    const elements = new TetElements(this, set, Uint32Array.from(flat), inverse, edges, volume, { youngs, poisson, collide }, material);
+    const elements = new TetElements(this, set, Uint32Array.from(flat), inverse, edges, volume, { youngs, poisson, collide, damping }, material);
     // Colliding: the set self-colliding from the next step (refused with sleep, and by the solver with islands or
     // fixed storage, before anything is placed); the pairs sharing a tet are kept apart when the tets are placed
     if (collide) this.setSelfCollision(set, true);
@@ -4334,6 +4336,7 @@ export class World {
           mu: t.mu,
           lambda: t.lambda,
           on: t.enabled,
+          ...(t.damping > 0 ? { damping: t.damping } : {}),
         }));
         t.slots = this.solver.appendTets(specs);
         this.tetSets.add(t);
@@ -4751,7 +4754,7 @@ export class World {
       f.add(`aero ${a.set.offset} ${a.drag} ${a.enabled}`).addWords(bits(a.slots)).addWords(bits(a.triangles));
     }
     for (const t of [...this.tetSets].sort((x, y) => (x.slots[0] ?? -1) - (y.slots[0] ?? -1))) {
-      f.add(`tet ${t.set.offset} ${t.mu} ${t.lambda} ${t.enabled}${t.collide ? ' collide' : ''}`).addWords(bits(t.slots)).addWords(bits(t.tets)).addWords(bits(t.inverse)).addWords(bits(t.edges)).addWords(bits(t.volume));
+      f.add(`tet ${t.set.offset} ${t.mu} ${t.lambda} ${t.enabled}${t.collide ? ' collide' : ''}${t.damping > 0 ? ` damping ${t.damping}` : ''}`).addWords(bits(t.slots)).addWords(bits(t.tets)).addWords(bits(t.inverse)).addWords(bits(t.edges)).addWords(bits(t.volume));
     }
     for (const a of [...this.attachments].sort((x, y) => (x.slots[0] ?? -1) - (y.slots[0] ?? -1))) {
       const to = a.to instanceof Target ? `target ${a.to.index}` : a.to ? `body ${a.to.index}` : a.skin ? `skin ${a.skin.targets.map((t) => t.index).join(',')}` : 'world';
