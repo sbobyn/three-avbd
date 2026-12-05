@@ -28,6 +28,16 @@
 //   each frame (so readbacks land between frames), and holds the stated bound. Stated before that first ran: the
 //   last step overflows nothing, every particle finite, and at most 30 steps (a quarter second; the World reads its
 //   counters every 10 steps) held after turning it on again.
+//
+// Since STE-3751 (2026-12-04): the 60 Hz test read a height median of 1.24 in one of the lead's gates (1.09 to 1.12 in
+// the others) on unchanged code. That run does not repeat: particleCcd's cap keeps the first 8 padded pairs a probe
+// walks over, and the order of particles within a grid cell depends on thread timing, so two runs keep different pairs
+// from step 14 on (docs/FINDINGS.md, "The 60 Hz cloth pile does not repeat"). The page's adaptive storage also held
+// 105 steps there while it grew, and each held step re-rolls the run. That test now starts with storage sized for
+// the pile (STORAGE_60), so it holds no step and drops about 1,660 padded pairs, all in the first second, where it
+// dropped about 10,000. Over 60 runs sized, the height median read 1.039 to 1.139 (mean 1.072) and the closest pair
+// at least 19.9 mm. The four bounds are unchanged. Stated before this version first ran: no step held. The
+// 120 Hz and toggle tests repeat bit for bit run to run (no particleCcd) and are unchanged.
 
 import assert from 'node:assert/strict';
 import { buildClothPile, closestPair, MARGIN, pileOverBox, setPileSelfCollision, START, worldOptions } from '../examples/cloth-pile-scene.ts';
@@ -63,9 +73,14 @@ gpuTest('cloth pile: the page\'s 8 sheets settle on the sphere and box with no p
 });
 
 const AT_60 = 4;
+/**
+ * Starting storage for the 60 Hz test (STE-3751): the page's adaptive storage grew from 4,352 to about 10,600 manifolds
+ * there and held 105 steps meanwhile; at this size no step was held in 60 runs.
+ */
+const STORAGE_60 = { growth: 'adaptive', perBody: { pairs: 6, manifolds: 4, contacts: 16 } } as const;
 
 gpuTest('cloth pile at the page\'s 60 Hz rate (particleCcd \'particles\'): 4 sheets settle with no pair closer than a radius, stacked to height', async (device) => {
-  const world = await World.create({ device, ...worldOptions(AT_60, 'hz60') });
+  const world = await World.create({ device, ...worldOptions(AT_60, 'hz60'), storage: STORAGE_60 });
   try {
     const pile = buildClothPile(world, AT_60);
     const r = pile.radius;
@@ -79,12 +94,14 @@ gpuTest('cloth pile at the page\'s 60 Hz rate (particleCcd \'particles\'): 4 she
       if (s >= 8) settled = Math.min(settled, c.min);
     }
     const counters = await world.solver.readCounters();
+    const held = (await world.readContactStorage()).heldSteps;
     if (world.error) throw world.error;
     const ratios = pileOverBox(pile).ratios.sort((a, b) => a - b);
     const median = ratios[ratios.length >> 1];
-    console.log(`cloth pile ${AT_60} sheets at 60 Hz, particleCcd 'particles': closest pair 8–10 s ${(1e3 * settled).toFixed(1)} mm (r ${(1e3 * r).toFixed(1)}), ${ratios.length} columns, height median ${median.toFixed(2)}, sweeps cut short ${counters.particleCcdReachCapped}, pairs capped ${counters.particleCcdCapped}`);
+    console.log(`cloth pile ${AT_60} sheets at 60 Hz, particleCcd 'particles': closest pair 8–10 s ${(1e3 * settled).toFixed(1)} mm (r ${(1e3 * r).toFixed(1)}), ${ratios.length} columns, height median ${median.toFixed(3)}, sweeps cut short ${counters.particleCcdReachCapped}, pairs capped ${counters.particleCcdCapped}, steps held ${held}`);
     assert.ok(finite, 'every particle finite');
     assert.equal(counters.overflow, 0, 'no contact overflow');
+    assert.equal(held, 0, 'no step held (STORAGE_60)');
     assert.equal(counters.particleCcdReachCapped, 0, 'no sweep cut short');
     assert.ok(settled >= r, `closest pair ${settled} ≥ r ${r}`);
     assert.ok(ratios.length > 0 && median >= 0.8 && median <= 1.2, `height median ${median}`);

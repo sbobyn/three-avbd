@@ -2,6 +2,255 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — The 60 Hz cloth pile does not repeat: particleCcd's cap keeps pairs in thread-timing order; sized storage removes its held steps and narrows the spread under the unchanged bound (STE-3751)
+
+Source: branch `ste-3751-cloth-pile-repeatable` from `main` at `c6978c8`. M4 Max, Dawn/Metal only. The runs used
+scratch scripts (not committed) that run each test's scene as the test does, and the edited test itself. Other
+sessions' GPU suites were running for most runs; the count of other GPU test processes (1 to 36) was recorded beside
+each batch. No library code changed.
+
+Question (lead): the 60 Hz test (`tests-gpu/cloth-pile.gpu.test.ts`: 4 sheets, 20 iterations, `particleCcd:
+'particles'`) read a height median of 1.12, 1.09, 1.10 and 1.24 (bound 0.8–1.2) in four gates on unchanged code.
+Why do runs differ, and are the 15,000–20,000 capped pairs a problem?
+
+**Cause: particleCcd's cap.**
+- **Lockstep comparison.** Two Worlds of the test's pile were stepped one step at a time and compared bit for bit.
+  - With `particleCcd: 'particles'` they differ from step 14. At that step both had dropped 249 padded pairs and
+    held 1,693 contacts. No step had overflowed or been held.
+  - With particleCcd off, the same pile at 60 Hz was bit-identical through 60 steps.
+- **Mechanism.** A probe keeps the first `PCCD_CAP` (8) padded, still-apart pairs it walks over. Its count is
+  private to the thread, but the order of particles within a grid cell comes from an atomic fill, which depends on
+  thread timing. So two runs drop the same number of pairs but not the same pairs.
+- **Held steps add to it.** The page's adaptive storage grew from 4,352 to about 10,600 manifolds during the pile and
+  held 105 steps meanwhile. A held step re-rolls a run (2026-12-04, "Two chaotic tests made deterministic").
+- **Not the cause: readback timing.** The test steps a second synchronously and then awaits a read, so the counters
+  readback and the colour adaptation land at the same steps every run. Sized storage with particleCcd off gave the
+  same bits every second of 10 s, two runs out of two.
+
+**The other cloth-pile tests repeat.**
+- **The 120 Hz pile (8 sheets):** 7 of 7 runs were bit-identical at 10 s (one hash). They include 62 held steps,
+  which were the same every run.
+- **The toggle test:** 5 of 5 runs were bit-identical before and after re-enabling self-collision (12 steps held,
+  closest pair 7.18 mm each time). It awaits the GPU every frame, so its readbacks land at the same frames.
+- Neither uses particleCcd, and neither is changed.
+
+**Spread of the 60 Hz test** (height median; closest pair against r 16.1 mm):
+
+| Runs | Storage | Height median | Mean / sd | Closest pair | Pairs capped | Held |
+|---|---|---|---|---|---|---|
+| 40 (1 to 36 processes) | default (the test before) | 1.059–1.185 | 1.090 / 0.021 | ≥ 19.5 mm; 57–59 columns | 9,533–10,593 | 105 |
+| Lead's gates, 5 | default | 1.09–1.24 | | 18.0–20.2 mm | 15,370–20,338 | |
+| 60 (1 to 33 processes) | `perBody` `{ pairs: 6, manifolds: 4, contacts: 16 }` | 1.039–1.139 | 1.072 / 0.0165 | ≥ 19.9 mm; 58 columns | 1,651–1,677 | 0 |
+| 20, the edited test (2 to 18 processes) | the same | 1.045–1.130 | | ≥ 21.8 mm; 57–58 columns | 1,647–1,670 | 0 |
+
+- **Load.** It changed run time (3.5–4 s nearly alone, 12–25 s under load). Any effect on the spread is too small to
+  tell from these runs: sized batches at 1 to 4 processes spanned 1.044–1.099, and those at 19 to 33 spanned
+  1.039–1.139.
+- **Capped pairs.**
+  - With sized storage, every capped pair falls within the first second, as the sheets land on each other at speed.
+    That is about 0.7% of that second's 245,760 particle probes, and none after it.
+  - At default storage the count keeps climbing through the held steps (each re-runs the broadphase): 10,000 here
+    and 15,000–20,000 in the lead's more loaded gates.
+  - So the large counts were a symptom of held steps, not a pile past its cap throughout. The closest pair stayed
+    at 19.5 mm or more in every run.
+  - The cap is reached during the landing, and it is the reason the run does not repeat.
+
+**Change (test and text only).**
+- **The test.** The 60 Hz test starts with that sized storage (`STORAGE_60`) and asserts no step held, a bound stated
+  before the edited test first ran.
+- **Its four bounds are unchanged** (finite, no overflow, no sweep cut short, closest pair ≥ r, height median 0.8–1.2).
+  On the 80 sized runs the height median's largest is 1.139, against the bound's 1.2.
+- **docs/API.md:**
+  - the Particle CCD section says a step whose cap drops a pair is not the same from run to run;
+  - the storage section's "the same every time on a device" names that exception.
+
+**Not done; an option for the lead.** Make the cap order-independent: keep each probe's 8 best candidates by a key
+(gap or time of impact, ties by index) in a private array, and test them after the walk. Then a run repeats
+whenever nothing overflows. It changes which pairs an opt-in keeps (the nearest rather than the first found), so
+particleCcd's measured results would move, and it costs an insertion per candidate. It is not measured.
+
+## 2026-12-04 — Colour compaction with a re-hashed priority: a resting scene drops to about the colours colouring afresh finds (jointed drop 30 to 10, its steps 0.73 of the time); with 8 Jones-Plassmann rounds it never clashes more often than the default (STE-3748, opt-in `rotatingCompaction`)
+
+Source: `main` at `fcccd86` plus the `ste-3748-rotating-compaction` branch. M4 Max, Dawn only, with other sessions' GPU
+tests running throughout (2 to 42 processes at a scene's start or end): colour and pending counts are exact; times are
+paired and interleaved but indicative only, and no scene met the quiet bound, so there is no timing verdict.
+Not measured on the M1, M1 Pro or GTX 1080.
+
+**Why step-by-step colouring keeps more colours.** Each step starts from the last step's colours. `colorCompact` lets
+a body drop to its lowest free colour only when it beats every neighbour under a fixed hash priority. In a resting
+scene the graph is fixed, so the same bodies pass every step and the others keep the colours they had while the scene
+moved. On top of that, a body that finds no free colour below the cap in Jones-Plassmann takes the cap's last colour
+(pending); when the cap then grows, it stays there. The 34k jointed drop ends with 21 bodies at colour 29 and colours
+13 to 28 empty: 30 colours where colouring afresh finds 10.
+
+**Candidates** (all measured by `scripts/recolour-scenes.ts`, run 4 below):
+
+| Copy | What | Gain | Worst step | Same every run | Pins touched as a default |
+|---|---|---|---|---|---|
+| B | colour afresh (colour words to none, 32 rounds that step) | colours as found afresh | the recolour step 0.7 to 1.5 times A's | yes | needs a trigger (when to recolour); host writes |
+| C | host resets the top colour every 10 readbacks | partial (jointed 30 to 12, ragdolls 12 to 8–10, box piles 8 to 7 or 8) | small | depends on readback timing in a World | host writes |
+| D | `rotatingCompaction`: compaction's priority re-hashed by `params.step` | about B's, a few bodies a step, no extra pass | see (c) | yes | topology module text |
+
+D was built. The pending-neighbour rule (a body may also compact when its only stronger neighbours are pending) did
+not help (b) and is dropped; its diff is kept as a local patch outside the repository.
+
+**What the option is.** `makeTopologyWGSL`'s eighth argument adds `compactionBeats` (the priority hashed with the step)
+and uses it in `colorCompact` only; Jones-Plassmann's order and the pending test keep the fixed priority. With the
+option the host adaptation keeps at least 8 Jones-Plassmann rounds instead of 4. Absent or false, every module, write
+and dispatch is the default's, and the adaptation gives the default's cap and rounds after every readback
+(`tests/rotating-compaction.test.ts` pins the sequence from the code before the change). 2D is untouched.
+
+**Bounds** (stated before each run, amended by the lead before the runs they govern):
+(a) every round of every scene, colours in use D ≤ B + 1; (b) every scene, settle and windows together, steps with
+pending bodies D ≤ A and the largest pending count in a step D ≤ A's (hard); (c) D's worst step ≤ 1.10 × A's on a quiet
+GPU, and for the mixed scene 5 interleaved traces counting spikes over 3× the median; (d) brick ring 28k accepted as
+noise (D ÷ A median 1.005 over 10 rounds); (e) the sleep tests pass with the option forced on (24 of 24).
+
+**The rounds floor.** The first build (4 rounds kept) missed (b) on three scenes: ragdolls on cloth 14 steps (most 4)
+against 8 (most 3), jointed drop 21 against 2, box pile 32k 1 against 0. The pending steps came at a tight cap (in use
++ 3 to 5) with 4 rounds, after the adaptation shrank. Measured on those three, 1,500 settle steps plus 300, pending read
+every step (pending steps, most in a step; settled time ÷ A, paired):
+
+| Scene | A default | D, 4 rounds | cap ≥ in use + 6 | rounds ≥ 8 | both |
+|---|---|---|---|---|---|
+| box pile 32k | 0 | 0, 0.972 | 1 (most 1), 1.089 | 0, 0.996 | 0, 0.996 |
+| ragdolls on cloth 24k | 7 (most 3) | 11 (most 3), 0.966 | 9 (most 3), 0.988 | 1 (most 1), 0.951 | 0, 0.987 |
+| jointed drop 34k | 2 (most 37) | 11 (most 37), 0.785 | 12 (most 37), 0.889 | 1 (most 37), 0.773 | 1 (most 37), 0.795 |
+
+The jointed drop's 37 is step 1 colouring 34k bodies from none, in every build. Rounds ≥ 8 alone is the smallest change
+that meets (b); the cap floor alone misses it on all three and costs time. "Clearly under the default" for the
+jointed drop turned out to be 0.73 to 0.77 (run 4 and this run), against 0.95 to 1.05 for paired noise elsewhere.
+
+**Run 4** (the chosen setting; `scripts/recolour-scenes.ts`, 1,500 settle steps then 3 rounds of 100 interleaved steps;
+colours in use per round A / B / C / D; settled time ÷ A, median of the rounds):
+
+| Scene | Bodies | Colours (rounds 0, 1, 2) | Pending steps A / D (most) | B | C | D |
+|---|---|---|---|---|---|---|
+| box pile 10k | 10,001 | 8/6/7/6 ×3 | 0 / 0 | 0.961 | 0.926 | 1.008 |
+| box pile 32k | 32,001 | 8/6/8/7 ×3 | 0 / 0 | 0.957 | 1.022 | 0.993 |
+| ragdolls on cloth 24k | 23,617 | 12/8/8/7, 12/10/10/9, 12/9/9/7 | 8 (3) / 1 (1) | 0.884 | 0.951 | 0.920 |
+| jointed drop 34k | 34,097 | 30/10/12/9, 30/10/12/10, 30/10/12/9 | 2 (37) / 1 (37) | 0.748 | 0.752 | 0.730 |
+| brick ring 28k | 28,114 | 5/5/5/5 ×3 | 0 / 0 | 0.995 | 0.999 | 1.022 |
+| brick ring 110k | 110,442 | 7/6/7/6 ×3 | 0 / 0 | 0.991 | 1.001 | 0.992 |
+| mixed shapes 10k | 10,005 | 8/6/8/7 ×3 | 0 / 0 | 0.989 | 0.983 | 0.977 |
+| compounds pour 10k | 10,005 | 9/8/9/7 ×3 | 0 / 0 | 0.993 | 1.027 | 0.965 |
+
+(a) holds in every round (D ≤ B + 1; D below B in two scenes). (b) holds in every scene. (c): not quiet anywhere. Per-step
+traces (time, colours, cap, rounds, bodies that changed colour, pending) found no worst step on a cap or rounds change
+in either build on box pile 10k and brick ring 110k (lead: accepted). Box pile 32k's worst step in run 4 (D 205 ms
+against A 33) came with 42 other GPU processes and no colour, cap or pending change. Mixed shapes, 5 interleaved
+300-step traces after a 1,500-step settle (spikes over 3× the run's median, A / D): 0 / 1, 0 / 1, 2 / 1, 3 / 4, 2 / 2;
+runs with a spike A 3 of 5, D 5 of 5; spikes A 7, D 9. With the earlier trace, A 3 of 6 and D 6 of 6. None came with
+a colour, cap or rounds change or a pending body (D's rounds stayed 8 and its cap fixed); D's spikes in the two runs
+without an A spike were 3.3 and 3.4 times the median. Recorded as unexplained, with the counts.
+
+**GPU test.** `tests-gpu/rotating-compaction.gpu.test.ts`: `jointedDrop(3, 2, 16)` (1,157 bodies), 300 steps with the
+adaptation awaited every 10: 19 colours by default, 8 with the option, nothing pending at the end, never more pending at
+a readback than the default, and two runs with the option bit-identical in bodies and colour words.
+
+**Recommendation on a default.** Not yet. The option uses fewer colours than the default in seven of eight scenes
+(equal on brick ring 28k), never clashes more often, and costs a quarter less time on the jointed drop, but every
+timing here was taken on a shared GPU, the mixed scene's spike counts lean against it without a cause found, and the
+target hardware (M1, GTX 1080) is unmeasured. Measure those quiet and on the target first. A default change would
+re-record: the topology module text and its fingerprints in `tests/islands.test.ts`, `tests/break-torque.test.ts`,
+`tests/body-frame-inertia-variant.test.ts`, `tests/box-witness-variant.test.ts`, `tests/sensor-preparation.test.ts`,
+`tests/world-anchors.test.ts`; `tests-gpu/kinematic-mesh`, `overflow-rewind`, `update-guard` and `step-allocations`;
+the GPU metric envelopes; and the composition rewrites in `tests/sleeping-gpu-host.test.ts`. The cap−1 straggler on its
+own (the default's 21 bodies at colour 29) is a smaller, separate fix: with the option it does not occur.
+
+Limits: one machine, a shared GPU, seeded scenes. Gate below in the PR.
+
+## 2026-12-04 — CCD movers count their own turn: a thin part turned into a surface under `minSpeed` is padded (STE-3746 step 1)
+
+Source: branch `ste-3746-ccd-mover-turn` from `main` at `c6978c8`. M4 Max, Dawn (`apple · metal-3`) only. Test: the
+last one in `tests-gpu/ccd-geometry.gpu.test.ts` (bounds in its header, one corrected after the first run, below).
+
+**Why.** `ccdMoverTo` decides whether a body is padded against a fixed body. It counted the body's speed relative to
+the fixed body's surface and the fixed body's spin across it, but not the body's own spin, although the pad it grants
+holds that turn (`ccdTurnTo`). The compounds page's table 5607 (STE-3747) brought a leg's foot down at about 6 m/s
+while the table itself moved at 2.9 m/s, turning at 5.9 rad/s: under `ccd: true`'s 4.8 m/s, so no pad, and the foot went
+101-110 mm into the heightfield in one step.
+
+**What.** In `ccdMoverTo` the turn term is `(|ω_i| + |ω_j|)·r_i` (was `|ω_j|·r_i`): the body is padded when
+`|v_rel| + (|ω_i| + |ω_j|)·r_i > minSpeed`. Every pad site uses it (broadphase and contacts pads, triangle pads,
+compound pairs); the swept cell walk (`ccdMover`) still follows the sweep only. With `ccd` off no module changes. The
+CCD text pin is retaken (old value kept in its comment): each of the 59 CCD texts differs at that line and its doc
+comment only, checked by putting both back and getting the old hash.
+
+**Bounds, stated before the first run, and results.** A scratch harness swapped the new line back in the WGSL as it
+was compiled, so "old" and "new" below are the same build.
+
+| Bound | Result |
+|---|---|
+| (a) every existing CCD GPU test passes, bounds unchanged | 41 of 41 pass (42 with the new test); printed values that moved are below |
+| (b) begin impulse and rebound within their bounds | unchanged to the printed digit: m·v 1.000 at 50-100 m/s, 0.912-0.915 at 200, 1.005 for the dense hull; rebound at most 0.051 m/s |
+| (c) the table turned into the floor is caught | the impact step is caught; the stated 60-step bound missed in 6 of 12 (corrected, below) |
+| (d) the compounds page's pour of 10,000 for 3 s with `ccd: true` loses 0 | 0 lost (old: 0); deepest kept part point 54 mm (old 73) |
+| (e) cost, paired with an A/A control | unresolved under load (below) |
+| (f) a settled pile gets no new movers | 0 over 120 steps; drift identical bit for bit (below) |
+
+**(c), the table.** `KINDS.table`, falling at 2.9 m/s and turning at 5.9 rad/s about z, tilted 0.35 and 0.6 rad (and
+0.09 about x), its lowest foot 2 and 20 mm over a flat heightfield, a static mesh and a fixed box; deepest part point
+under the floor:
+
+| | without CCD | `ccd: true`, old | `ccd: true`, new | `minSpeed` 2, old | `minSpeed` 2, new |
+|---|---|---|---|---|---|
+| step 1 (the impact) | 41.2-75.3 mm | 41.2-75.3 mm (bit for bit CCD off) | 12.5-14.0 mm | 12.5-14.0 mm | 12.5-14.0 mm |
+| over 60 steps | same | same | 12.5-42.5 mm; over 20 in 6 of 12 | 12.6-36.5 mm; over 20 in 5 of 12 | 12.5-14.0 mm |
+
+The bound stated before the first run was 20 mm over 60 steps with `ccd: true`; it missed. Traced: the impact is
+caught, then a later landing below 4.8 m/s goes deep. Either the second foot on the same side lands at step 2 (the
+step before it left |v| + |ω|·r at 4.75 m/s), or the table pivots on the caught leg until the opposite leg lands at
+steps 13-16 (3.1-3.3 m/s). Neither is a mover, so CCD does not act on them. With `minSpeed` 2 those landings are movers
+too, and the new test holds them all (the old test does not). The test's bound is now: with `ccd: true` at most 20 mm
+at step 1; with `minSpeed` 2 at most 20 mm over 60 steps; without CCD at least 40 mm at step 1.
+
+**(a), printed values that moved** (all within their unchanged bounds):
+- compounds page's chairs and tables dropped onto its terrain: deepest part 66.4 → 23.6 mm at 10 m/s, 63.3 → 25.6 at 20
+  (57.2 at 40, unchanged; bound 100 mm). Tumbling legs are now padded.
+- bullets onto the hilly heightfield: four capsules' lowest centres moved (50/0.1 37.2 → 45.1 mm over the ground,
+  100/0.1 39.6 → 44.5, 100/0.9 46.0 → 43.8, 200/0.1 40.6 → 43.1); 17 of 36 end heights moved, by at most 7.9 mm
+  (capsule 200/0.9 51.0 → 43.1); the worst cases, spheres at 200 m/s (-19.8 and -37.8 mm), unchanged.
+- 2 cm wall bullets: capsule 50/0.5's floor gap -18.2 → -10.0 mm; everything else unchanged.
+- compounds into the walls: dumbbell 10 m/s 124.6 → 124.5 mm, boxes 30 m/s (mesh) 72.5 → 72.6 mm.
+- a hull part at rest with vertex contacts: 288 → 272 vertex contacts over 2 s, centre y 0.0132 → 0.0149.
+- overflow rewind: the CCD pour's contact capacity 71,672 → 72,376; the growth-withheld pour's penalties (hold 4.44e4
+  → 4.04e4, rewind 1.74e3 → 1.93e3) and the hold runs' differing-word counts (22,923 → 22,795 and similar) moved;
+  held counts (12, 44, 3) and every rewind-agreement check unchanged.
+- unchanged: the CCD pours (0 0 0 lost, with and without `exactSpin`), the events, the impulses and the rebounds.
+
+**(f), resting scenes.** `scripts/sleep-world.ts`'s 10,000-box pile (as `scripts/ccd-cost.ts` builds it, `minSpeed` 2)
+is a tall stack that keeps shedding boxes at up to 12 m/s until about step 3,000; at step 3,600 every body is under
+5 cm/s. Saved there from a World with the old test and restored into one of each: over 120 steps 0 movers by either
+test and 0 new; after 600 steps the two Worlds' body records are bit for bit the same (drift mean 0.21 mm, max 270 mm,
+the same in both: a box still settling at the edge). The mesh and box pours settled (steps 900-960): 0 new movers, at
+2 and 4.8 m/s. The CCD rebound test's resting stack is still bit for bit the same with `ccd` on and off.
+
+While falling, more bodies are movers (share of dynamic bodies, `minSpeed` 2, per step): the pile 50.0 → 50.4% (median
+of steps 31-60), the mesh pour 50.4 → 60.2%, the box pour 50.5 → 60.8%; over steps 2-150, medians 1.1 → 1.8%, 0.3 →
+1.6%, 0.5 → 2.2%.
+
+**(e), cost.** Three Worlds per scene in lockstep (old, old again as the A/A control, new), timed in alternating
+batches of 5 steps, both orders, 20 rounds; ratio median (interquartile; min-max); other GPU processes running:
+
+| Scene (steps) | ms/step old / old / new | new over old | old over old (A/A) | processes |
+|---|---|---|---|---|
+| pile, collapsing (600-700) | 15.66 / 15.87 / 16.25 | 1.059 (0.958-1.149; 0.826-1.395) | 1.073 (0.927-1.122; 0.576-1.158) | 26 |
+| pile, settled (3,600-3,700) | 8.82 / 8.60 / 8.78 | 0.987 (0.922-1.131; 0.814-1.392) | 1.022 (0.806-1.209; 0.774-1.821) | 12 |
+| mesh pour, falling (30-130) | 15.38 / 14.90 / 15.28 | 1.007 (0.892-1.078; 0.715-2.224) | 0.994 (0.899-1.150; 0.803-1.777) | 14 |
+| mesh pour, settled (900-1,000) | 9.68 / 9.60 / 9.57 | 1.007 (0.944-1.082; 0.730-1.194) | 0.998 (0.929-1.075; 0.875-1.088) | 9 |
+| box pour, falling (30-130) | 5.46 / 5.35 / 5.70 | 1.003 (0.948-1.108; 0.657-1.957) | 1.002 (0.910-1.091; 0.806-1.230) | 8 |
+| box pour, settled (900-1,000) | 4.46 / 4.43 / 4.59 | 1.019 (0.985-1.081; 0.845-1.129) | 1.015 (0.973-1.042; 0.872-1.162) | 8 |
+
+Every new-over-old median is inside the A/A control's spread, and the A/A medians themselves reach 1.073: under this
+load the cost is not resolved, neither shown nor ruled out.
+
+**`scripts/ccd-cost.ts` times held steps.** Its lead-in steps never wait for the GPU, so the World's counter readback
+(which grows contact storage) does not land: a check of its pile found 543 of 600 steps held without waiting and 23 when
+waiting every 10 steps. Its "pile 10k settled" is therefore a pile mostly held mid-fall, and the earlier entries that
+used it (the turn check's settled pile, below) timed that. This entry's harness waits every 10 steps (4 held). The
+script itself is not changed here.
+
 ## 2026-12-04 — Aligned hinges: off-axis rows that are 0 only when aligned stop every flip and every guard break on the stairs; the settle bound is missed with `exactSpin` (12 of 24 runs against a limit of 11), and the option ships as an opt-in by lead decision with that limit stated (STE-3745)
 
 Source: `main` at `f6d8fd5` for the 8-run measurements, `fcccd86` for the 24-run bound; branch `ste-3745-align-hinges`.

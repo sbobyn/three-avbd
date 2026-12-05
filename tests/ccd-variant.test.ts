@@ -136,9 +136,14 @@ test('a rewrite whose anchor is missing throws instead of compiling the default 
  * diffing each text against origin/main's (58b0634): the 10 broadphases are unchanged, and each of the 49 contacts
  * modules differs at four sites only, all CCD_IMPACT_BIT (key bit 30): copyContacts warm-starts a marked contact's λ at
  * 0 and marks this step's (a padded pair's closed, non-sphere contact); the narrowphase's key match ignores the bit, its
- * warm start takes λ 0 from a marked contact, and its new contact is marked as copyContacts'.
+ * warm start takes λ 0 from a marked contact, and its new contact is marked as copyContacts'. Retaken on 2026-12-04
+ * (STE-3746, step 1: the mover test counts the mover's own turn) from
+ * ef954524517a115b10a95cb38c4492fe27676fbf98e52f20b5f4869483f16232 (59 texts), checked by swapping the change back in
+ * every text: each of the 59 holds ccdMoverTo's new spin line and doc comment once, and with both put back the hash is
+ * the old one exactly. The spin is (|ω_i| + |ω_j|)·r_i, the mover's own turn as well as the fixed body's (a thin part
+ * turned into a surface at less than the speed did not sweep).
  */
-const CCD_TEXT = ['ef954524517a115b10a95cb38c4492fe27676fbf98e52f20b5f4869483f16232', 59];
+const CCD_TEXT = ['dbf51aba44a44008396377e242e3aee6f747ad4dde1f4728b5aa79b49332cebd', 59];
 
 test('the CCD variants alone are the text they were before particleMarginFraction was merged (but for ccdMover\'s compounds)', () => {
   const texts = [...broadphases().map(([, code]) => ccdBroadphaseWGSL(code)), ...contacts().map(([, code]) => ccdContactsWGSL(code)), hullVertexContactsWGSL(ccdContactsWGSL(contactsHullWGSL), true)];
