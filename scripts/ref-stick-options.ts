@@ -39,6 +39,15 @@
 // differs from ≤ only there and at exact equality. Expected of the second run (written before it ran): the
 // frictionless box equal to the default bit for bit... (MISSED or held, below); every other figure as in the first
 // run to the digits printed.
+// Second run (2026-12-05): held: the frictionless box 159,216.2 mm in both (Dynamic Friction's largest difference now
+//   0.38 / 0.45 mm, the μ 0.5 box, 9,913.1 against 9,913.5 mm); every other figure as in the first run to the digits
+//   printed. settle MISSED: neither re-anchors over steps 300-1,500 (0 of 4,800 matched contact-steps, both): the
+//   default keeps every anchor too. A's kept anchors carry the larger tangential error, median |C0_t| 0.98 / 1.10 mm
+//   against 0.71 / 0.65 mm by window; uphill −0.026 then 0.092 mm against 0.216 then 0.060.
+// age (written before it ran): the step at which each contact's kept anchors were taken, read at step 300. With A,
+//   within the landing's first 10 steps (the bit is set by force from the first in-cone step); by default later, the
+//   first step with |C_t| under 1e-5 m. So A's anchors hold the slip of the whole landing, the default's only what
+//   came after; that is the larger |C0_t| and the different settle.
 
 import { Rigid } from '../src/avbd3d/ref/body.ts';
 import { Manifold } from '../src/avbd3d/ref/manifold.ts';
@@ -123,6 +132,7 @@ if (want('settle')) {
   for (const [name, o] of RULES.slice(0, 2)) {
     const { s, box, down } = onSlope(o, 12, [0.3, 0.3, 0.3], 500);
     let prev = new Map<number, unknown>();
+    const since = new Map<number, number>();
     const win = { re: 0, kept: 0, c0: [] as number[] };
     let p = [...box.positionLin];
     const out: string[] = [];
@@ -132,6 +142,7 @@ if (want('settle')) {
       const now = new Map<number, unknown>();
       for (const c of m?.contacts ?? []) {
         now.set(c.feature, c.rA);
+        if (prev.get(c.feature) !== c.rA) since.set(c.feature, k);
         if (k > 300 && prev.has(c.feature)) {
           if (prev.get(c.feature) === c.rA) win.kept++;
           else win.re++;
@@ -139,7 +150,10 @@ if (want('settle')) {
         }
       }
       prev = now;
-      if (k === 300) p = [...box.positionLin];
+      if (k === 300) {
+        p = [...box.positionLin];
+        out.push(`anchors at step 300 taken at steps ${(m?.contacts ?? []).map((c) => since.get(c.feature)).join(', ')}, |C0_t| ${(m?.contacts ?? []).map((c) => (Math.hypot(c.C0[1], c.C0[2]) * 1000).toFixed(3)).join(', ')} mm`);
+      }
       if (k > 300 && (k - 300) % 600 === 0) {
         const d = sub(box.positionLin, p);
         out.push(`steps ${k - 600}-${k}: re-anchored ${win.re}, kept ${win.kept}, median |C0_t| ${median(win.c0).toExponential(2)} m (max ${Math.max(...win.c0).toExponential(2)}), uphill ${f(-dot(d, down) * 1000, 4)} mm`);
