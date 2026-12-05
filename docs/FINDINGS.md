@@ -2,6 +2,71 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-05 — Hardening: a plastic joint's yield grows with its bend, yield·(1 + h·bend); at h = 2 the overload stops at 0.24 rad and a hit bends 0.234-0.238 on the reference and the GPU, and the portal frame holds twice the push it tore at (STE-3664, opt-in `hardening`)
+
+Source: the `ste-3664-hardening` branch, stacked on `ste-3753-portal-frame` (#318) and `ste-3753-hold-yield` (#314).
+M4 Max, Dawn. The bounds were stated in the STE-3753 step 3 reply (accepted by the lead 2026-12-05) and committed in
+each test's header before its first run (reference 18f3ec1, GPU and portal frame 9cec8f8). Tonnes; every row with
+`holdYield`; h = 2 unless said.
+
+**The change.** "The smallest opt-in slice" of docs/PLASTIC_SHELL_DESIGN.md:
+- With h > 0 (1/rad), a plastic fixed joint's yield is yield·(1 + h·bend), with the bend measured from `restStart`.
+  The yield has doubled at a bend of 1/h.
+- The dual tests the force against the yield at the bend held before the update. A joint that yields (or is held)
+  then carries the yield at the bend it holds after the rest moves.
+- The reference has `Solver.hardening`. The GPU has `joints.hardening`, a rewrite of two lines of the fixed joint's
+  dual with h as a module constant. There is no record change.
+- h = 0 or absent compiles every module byte for byte as before. The test removes the two lines and the header and
+  compares the rest of the module text.
+
+**The reported beam** (`scripts/plastic-yield-energy.ts`'s scene; E counts the plastic work Y·(θ + h·θ²/2)).
+
+| Row | Bound | Reference | GPU |
+|---|---|---|---|
+| (a) load, 6 substeps, 1.2 / 0.1 m | 0.238 ± 0.02; rise ≤ 0.01 kJ (GPU also ≤ reference + 0.002) | 0.2424 / 0.2518; 0.00075 / 0.00124 kJ | 0.2408 / 0.2502; 0.00044 / 0.00088 kJ |
+| (b) hit, 3 substeps, four pairs | 0.242 ± 0.015; rise ≤ 0.0015 kJ | 0.2335-0.2347; 0 | the same to 4 decimals; 0 |
+| (b) hit, 6 substeps, four pairs | the same | 0.2372-0.2382; 0 | the same to 4 decimals; 0 |
+| (e) Y 0.98 and 1.02 × the weight torque | growth < 1e-4 over steps 300-600 | 0 on both walls (bends 0.031-0.077) | — |
+| monotonic, h 0 / 0.5 / 1 / 2 | falls strictly in every (a) and (b) case | load 1.2 m 1.128 / 0.653 / 0.428 / 0.242 (predicted 1.131 / 0.653 / 0.425 / 0.238) | — |
+| seeded single steps (substeps 12, 24, 36) | ≤ 2e-5 | — | 2.52e-7 |
+| five runs | bit for bit | — | equal |
+
+- (b) at 3 substeps sits 0.007-0.008 under the work balance, as h = 0 sits 0.006-0.008 under 0.300 (0.292-0.294).
+- Without `holdYield`, h = 2 (logged): the 1.2 m load peaks at 0.2459 rad with a rise of 0.0020 kJ.
+
+**The portal frame** (`tests-gpu/portal-frame.gpu.test.ts`, World defaults). The work balance gives a sway of
+0.1679 rad (0.839 of h = 0's θ*) and 0.5458 rad for twice the push, short of breakBend 0.6.
+
+| Row | Bound | Measured | |
+|---|---|---|---|
+| sway over h = 0's, per weld | 0.839 ± 0.04 | 0.8229-0.8246 | met |
+| sway | ≤ 0.1679 + 0.015 rad | 0.1488-0.1495 | met |
+| E rise | ≤ 1.3188 + 0.0139 kJ | 1.3012 kJ | met |
+| twice the push | none torn; bends ≤ 0.5608; rise ≤ 5.3347 kJ; at rest at 5 s | none torn; 0.4531-0.4541; 5.1215 kJ; 0.0001 m/s, 0.0000 rad/s | met |
+| held / overflow; five runs | 0 / 0; bit for bit | 0 / 0; equal | met |
+| kilograms | recorded | sway 0.146, 0.130, 0.149, 0.132 (uneven); rise 1355.94 J, as at h = 0 | recorded |
+
+- The frame sways 0.149 against the predicted 0.168. The 1/60 s step under-sways at h = 0 as well (0.181 against
+  0.200), and the ratio cancels most of it. Twice the push stops at 0.453 against 0.546.
+- Without hardening the same push tears all four welds at 0.600-0.604 rad from step 18 (FINDINGS 2026-12-04 "Hold
+  yield", (h)).
+- The kilogram rise is the same to the hundredth of a joule with and without h: it is the slack start's (STE-3755)
+  and comes before any weld has bent far.
+
+**Not changed** (asserted).
+- With h = 2, a fixed joint without a yield, one with a yield it never reaches, a hinge and a ball joint step bit for
+  bit as without hardening on the GPU, with and without `holdYield`. The reference shows the same for the first two.
+  h = 0 is the default bit for bit.
+- breakOnPull (`tests-gpu/joint-pull.gpu.test.ts`'s first bounds), cubes of 0.2 and 1 m:
+  - h = 0.01: it bends at 2.0200 / 2.0402 N·m, tears at 0.5010 / 0.5098 rad (breakBend 0.5), and breaks at a pull
+    of 50.295 N.
+  - h = 2: the same first bend and the same break.
+  - That rig's tear torque (Y + 3 I, 1 % over Y on the 0.2 m cube) never reaches the hardened yield at breakBend
+    (2 Y at h = 2), so the tear row runs at h = 0.01. This was stated in the header before the run.
+- `tests/hold-yield.test.ts`, `tests-gpu/hold-yield.gpu.test.ts` and the (h) portal-frame rows pass unchanged.
+- No performance claim: one more quaternion product and atan2 per fixed-joint dual with a yield, not timed, and not
+  measured on the M1 or GTX 1080 targets.
+
 ## 2026-12-04 — Hold yield: a plastic joint that has yielded in a step does not unload in it; the 1.2 m wall's beam stops at 1.124-1.135 rad instead of spinning, hits bend 0.292-0.297 at 3 and 6 substeps, on the reference and the GPU; kilograms are unchanged and still missed (the slack start) (STE-3753, opt-in `holdYield`)
 
 Source: `main` at `f978350` plus the `ste-3753-hold-yield` branch. M4 Max, Dawn. The scene is

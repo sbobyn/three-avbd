@@ -221,3 +221,7 @@ removes it.
 - Update 2026-12-04: candidate 3 is built as the opt-in `joints.holdYield` (GPU) and `Solver.holdYield` (reference);
   the bit is `c0Lin.w` of the fixed joint's record, and (g) passes (FINDINGS 2026-12-04 "Hold yield"). (c),
   held-below, (i) and (h) stay open.
+- Update 2026-12-05: (h) is a welded portal frame at World defaults (`tests-gpu/portal-frame.gpu.test.ts`); its sway
+  bound is missed (0.181 against 0.200 ± 0.015 rad, the 1/60 s step) and recorded, and its other bounds are met.
+  "The smallest opt-in slice" above is built as `joints.hardening` / `Solver.hardening`, used with `holdYield`; its
+  bounds are met (FINDINGS 2026-12-05 "Hardening"). (c), held-below and (i) stay open (the slack start, STE-3755).
