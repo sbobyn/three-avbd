@@ -435,8 +435,9 @@ export class TetElements {
   readonly lambda: number;
   /** @internal Each tet's particles in the set (4 a tet, positively oriented at rest). */
   readonly tets: Uint32Array;
-  /** @internal Each tet's D_m⁻¹, row-major (9 a tet), and rest volume V₀ (m³), as f32. */
+  /** @internal Each tet's D_m⁻¹, row-major (9 a tet), rest edges X_l − X_0 (9 a tet) and rest volume V₀ (m³), as f32. */
   readonly inverse: Float32Array;
+  readonly edges: Float32Array;
   readonly volume: Float32Array;
   /** @internal Solver slots once placed (empty until the next step). */
   slots: number[] = [];
@@ -444,12 +445,13 @@ export class TetElements {
   private on = true;
 
   /** @internal Made by World.addTets. */
-  constructor(world: World, set: ParticleSet, tets: Uint32Array, inverse: Float32Array, volume: Float32Array, options: TetOptions, material: { mu: number; lambda: number }) {
+  constructor(world: World, set: ParticleSet, tets: Uint32Array, inverse: Float32Array, edges: Float32Array, volume: Float32Array, options: TetOptions, material: { mu: number; lambda: number }) {
     this.world = world;
     this.set = set;
     this.tets = tets;
     this.count = tets.length / 4;
     this.inverse = inverse;
+    this.edges = edges;
     this.volume = volume;
     this.youngs = options.youngs;
     this.poisson = options.poisson;

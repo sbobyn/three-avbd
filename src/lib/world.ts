@@ -3617,23 +3617,27 @@ export class World {
     const positions = given !== undefined ? Float32Array.from(given) : this.particleState(set, 'positions');
     const at = (i: number) => positions.subarray(3 * i, 3 * i + 3);
     const inverse = new Float32Array(9 * count);
+    const edges = new Float32Array(9 * count);
     const volume = new Float32Array(count);
     for (let e = 0; e < count; e++) {
       const q = flat.slice(4 * e, 4 * e + 4);
       if (new Set(q).size !== 4) throw new Error(`${what}: tet ${e}: four different particles`);
-      let rest: { inverse: Float64Array; volume: number };
+      let rest: { inverse: Float64Array; volume: number; edges: Float64Array };
       try {
         rest = TetElement.rest(at(q[0]), at(q[1]), at(q[2]), at(q[3]));
       } catch {
         throw new Error(`${what}: tet ${e}: inverted or degenerate where its particles are (it must be positively oriented)`);
       }
       inverse.set(rest.inverse, 9 * e);
+      // The f32 differences of the f32 rest positions (exact in f64, rounded once): at rest the shader's
+      // x_l − x_0 − E_l is 0 to the bit
+      edges.set(rest.edges, 9 * e);
       volume[e] = rest.volume;
       if (!(inverse.subarray(9 * e, 9 * e + 9).every(Number.isFinite) && volume[e] > 0)) throw new Error(`${what}: tet ${e}: its rest shape is not finite and above 0 as f32`);
     }
     // The variant now, so a World that cannot hold it says so at the call
     this.solver.enableTets();
-    const elements = new TetElements(this, set, Uint32Array.from(flat), inverse, volume, { youngs, poisson }, material);
+    const elements = new TetElements(this, set, Uint32Array.from(flat), inverse, edges, volume, { youngs, poisson }, material);
     this.pendingTets.push(elements);
     return elements;
   }
@@ -4241,6 +4245,7 @@ export class World {
         const specs = Array.from({ length: t.count }, (_, e) => ({
           x: Array.from(t.tets.subarray(4 * e, 4 * e + 4), (i) => slot(t.set, i)),
           inverse: t.inverse.subarray(9 * e, 9 * e + 9),
+          edges: t.edges.subarray(9 * e, 9 * e + 9),
           volume: t.volume[e],
           mu: t.mu,
           lambda: t.lambda,
@@ -4658,7 +4663,7 @@ export class World {
       f.add(`aero ${a.set.offset} ${a.drag} ${a.enabled}`).addWords(bits(a.slots)).addWords(bits(a.triangles));
     }
     for (const t of [...this.tetSets].sort((x, y) => (x.slots[0] ?? -1) - (y.slots[0] ?? -1))) {
-      f.add(`tet ${t.set.offset} ${t.mu} ${t.lambda} ${t.enabled}`).addWords(bits(t.slots)).addWords(bits(t.tets)).addWords(bits(t.inverse)).addWords(bits(t.volume));
+      f.add(`tet ${t.set.offset} ${t.mu} ${t.lambda} ${t.enabled}`).addWords(bits(t.slots)).addWords(bits(t.tets)).addWords(bits(t.inverse)).addWords(bits(t.edges)).addWords(bits(t.volume));
     }
     for (const a of [...this.attachments].sort((x, y) => (x.slots[0] ?? -1) - (y.slots[0] ?? -1))) {
       const to = a.to instanceof Target ? `target ${a.to.index}` : a.to ? `body ${a.to.index}` : a.skin ? `skin ${a.skin.targets.map((t) => t.index).join(',')}` : 'world';

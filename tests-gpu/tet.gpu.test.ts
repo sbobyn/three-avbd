@@ -58,7 +58,7 @@
 //     equal the f32 differences of the rest positions (bit for bit), not of the placed positions.
 
 import assert from 'node:assert/strict';
-import { B_POS, BODY_FLOATS } from '../src/avbd3d/gpu/layout.ts';
+import { B_POS, BODY_FLOATS, J_TET_E1, J_TET_E2, J_TET_E3, JOINT_FLOATS } from '../src/avbd3d/gpu/layout.ts';
 import { GpuSolver3D } from '../src/avbd3d/gpu/solver.ts';
 import { Particle, type Rigid } from '../src/avbd3d/ref/body.ts';
 import { Solver } from '../src/avbd3d/ref/solver.ts';
@@ -391,4 +391,82 @@ gpuTest('tet: TetElements disabled, enabled again and removed (World)', async (d
   assert.ok(disabled <= 1e-6, `disabled: moved ${disabled}`);
   assert.ok(recovered <= 0.01, `enabled again: ${recovered}`);
   assert.ok(removed <= 1e-6, `removed: velocity changed by ${removed}`);
+});
+
+// The displacement-gradient form (slice 3) -----------------------------------------------------------
+
+gpuTest('tet: a single tet at rest stays at rest under each position precision (World)', async (device) => {
+  for (const precision of ['compensated', 'f32', 'displacement'] as const) {
+    const world = await World.create({ device, maxBodies: 4, maxParticles: 256, dt: 1 / HZ, iterations: 20, gravity: [0, 0, 0], positionPrecision: precision });
+    const body = soft(world, UNIT_TET, Uint32Array.of(0, 1, 2, 3), [0, 0.5, 0]);
+    await world.read();
+    const start = body.set.positions;
+    await steps(world, 100);
+    const now = body.set.positions;
+    let moved = 0;
+    for (let i = 0; i < now.length; i++) moved = Math.max(moved, Math.abs(now[i] - start[i]));
+    const held = world.contactStorage.heldSteps;
+    const state = hash(now, body.set.velocities);
+    world.destroy();
+    console.log(`tet rest (single tet, ${precision}): largest move over 100 steps ${moved.toExponential(2)} m (bound 1e-6 m); ${held ?? 0} steps held; state ${state}`);
+    assert.ok(moved <= 1e-6, `${precision}: moved ${moved}`);
+  }
+});
+
+gpuTest('tet: an inverted and a flattened single tet match the CPU reference over 10 steps', async (device) => {
+  const cases: [string, number][] = [['inverted', -0.1], ['flattened', 0]];
+  const states: string[] = [];
+  for (const [name, z] of cases) {
+    const ref = new Solver();
+    ref.dt = 1 / HZ;
+    ref.iterations = 10;
+    ref.gravity = 0;
+    const rest = [[0, 0, 0.5], [0.1, 0, 0.5], [0, 0.1, 0.5], [0, 0, 0.6]];
+    const m = (RHO * (0.1 * 0.1 * 0.1)) / 6 / 4;
+    const particles = rest.map((p) => new Particle(ref, m, RADIUS, Float64Array.from(p)));
+    const tet = new TetElement(ref, particles[0], particles[1], particles[2], particles[3], MATERIAL);
+    particles[3].positionLin[2] = 0.5 + z;
+    const gpu = seeded(device, ref);
+    let one = 0;
+    let ten = 0;
+    for (let s = 1; s <= 10; s++) {
+      gpu.step();
+      ref.step();
+      const d = await particleDiff(gpu, ref);
+      if (s === 1) one = d;
+      ten = Math.max(ten, d);
+    }
+    states.push(parityStates[parityStates.length - 1]);
+    gpu.destroy();
+    console.log(`tet ${name} parity: pose ${one.toExponential(2)} m after one step (bound 1e-6 m), ≤ ${ten.toExponential(2)} m over 10 (bound 1e-5 m); J ${tet.volumeRatio().toFixed(5)} after 10 steps; state ${states.at(-1)}`);
+    assert.ok(one <= 1e-6, `${name}: one step ${one}`);
+    assert.ok(ten <= 1e-5, `${name}: over 10 steps ${ten}`);
+  }
+});
+
+gpuTest('tet: `rest` gives the records their rest edges (World)', async (device) => {
+  const world = await world20(device);
+  const stretch = ([x, y, z]: P): P => [1.3 * x, y, z];
+  const body = cubeIn(world, [0, 0.5, 0], stretch);
+  await steps(world, 1);
+  const joints = await world.solver.readJoints();
+  const { positions } = latticeTets(CELLS, CELLS, CELLS, SIDE / CELLS);
+  const restAt = Float32Array.from(positions, (v, i) => v + [0, 0.5, 0][i % 3]);
+  // Where the particles were placed (before the step): the rest positions stretched, as f32
+  const placed = Float32Array.from(restAt, (v, i) => (i % 3 === 0 ? 1.3 * v : v));
+  let differsFromPlaced = 0;
+  body.elements.slots.forEach((slot, e) => {
+    const q = Array.from(body.tets.subarray(4 * e, 4 * e + 4));
+    [J_TET_E1, J_TET_E2, J_TET_E3].forEach((word, l) => {
+      for (let k = 0; k < 3; k++) {
+        const expected = Math.fround(restAt[3 * q[l + 1] + k] - restAt[3 * q[0] + k]);
+        const got = joints[slot * JOINT_FLOATS + word + k];
+        assert.ok(Object.is(got, expected), `tet ${e} edge ${l + 1}[${k}]: ${got} in the record, ${expected} from the rest positions`);
+        if (!Object.is(got, Math.fround(placed[3 * q[l + 1] + k] - placed[3 * q[0] + k]))) differsFromPlaced++;
+      }
+    });
+  });
+  world.destroy();
+  console.log(`tet rest edges: ${body.elements.slots.length} records hold the rest positions' edges bit for bit; ${differsFromPlaced} of their ${9 * body.elements.slots.length} words differ from the placed positions' edges`);
+  assert.ok(differsFromPlaced > 0, 'the cube is placed stretched, so some edges differ from rest');
 });
