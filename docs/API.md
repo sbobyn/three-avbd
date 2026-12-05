@@ -388,6 +388,11 @@ flowchart TD
   `rotatingCompaction` compiles the topology module with colour compaction's priority re-hashed by the step number
   (`makeTopologyWGSL`'s eighth argument) and keeps the colour adaptation at 8 Jones-Plassmann rounds or more; without
   it the module and the adaptation are unchanged ([Colour compaction](#colour-compaction-opt-in--2026-12-04-ste-3748)).
+  Since STE-3768 (2026-12-05, source `main` at `738c3a9` plus the `ste-3768-clash-chunks` branch) an opt-in
+  `clashFallback: 'chunks'` compiles the topology, args, solve and particle modules through
+  [`wgsl-clash-chunks.ts`](../src/avbd3d/gpu/wgsl-clash-chunks.ts) and makes the colour buffer one bit per body slot
+  longer; the results are the option absent's to the bit; without it every module and buffer is unchanged
+  ([Clash fallback](#clash-fallback-opt-in--2026-12-05-ste-3768)).
   Since the STE-3696 follow-on (2026-12-04, source `main` at `e427901` plus the `ste-3696-gyro-damping` branch) an
   opt-in `gyroscopicMidpoint`, with `bodyFrameInertia` only, compiles every solve module through
   [`wgsl-gyroscopic-midpoint.ts`](../src/avbd3d/gpu/wgsl-gyroscopic-midpoint.ts) right after the body-frame inertia
@@ -708,6 +713,8 @@ flowchart TD
     T --> G2
     G3 --> Sv3[SolveStage3D + CollisionStage3D]
     Sv3 --> P3[primal per colour, then<br/>primalParticles if a particle region]
+    G3 -->|"clashFallback 'chunks'"| Cf[wgsl-clash-chunks.ts: topology marks dirty chunks;<br/>args: a clashing part gets chunks + 1 workgroups;<br/>primal, primalParticles: workgroup 0 the dirty chunks<br/>in order, workgroup w the clean chunk w - 1]
+    Cf --> Sv3
     G3 -->|"particle region"| C3[broadphase and contacts:<br/>particle variants]
     C3 --> Sv3
     G3 -->|"first capsule"| Cc[contacts with wgsl-capsule.ts;<br/>raycast makeRaycastWGSL true]
@@ -739,7 +746,9 @@ flowchart TD
   relative pads and the fast fixed bodies' reach (`gridCount` → `findPairs` through `C_STAGED` bits 27-30; no new
   module, binding or pass): `main` at `749b37a` plus the `ste-3734-ccd-moving-fixed` branch (STE-3734), 2026-12-04.
   The `CcdTurnStage3D` node (its own module, layout and pass, made with CCD's variants): `main` at `1300009` plus the
-  `ste-3746-ccd-turn-check` branch (STE-3746), 2026-12-04.
+  `ste-3746-ccd-turn-check` branch (STE-3746), 2026-12-04. The clash-fallback node (variants of the topology, args,
+  solve and particle modules; no new module, binding, layout or pass; the colour buffer one bit per body slot longer):
+  `main` at `738c3a9` plus the `ste-3768-clash-chunks` branch (STE-3768), 2026-12-05.
 - **One `SceneSpec`** (plain data, hashed, dimension-tagged) replaces the separate reference,
   bench, comparison and SDF scene registries. 2D and 3D both use it.
 - **One backend contract** in the harness replaces the comparison `Adapter`. Revised
@@ -1218,6 +1227,7 @@ device, settings and provenance must accompany performance claims.
 | `src/avbd3d/gpu/wgsl-gyroscopic-midpoint.ts` | Gyroscopic midpoint (STE-3696 follow-on, 2026-12-04): the opt-in rewrite of `warmStartBodies`' `gyroscopicSpin` call to `gyroscopicMidpoint` (implicit midpoint rule, three Newton steps), applied right after the body-frame inertia rewrite with `gyroscopicMidpoint`; the reference is `gyroscopicMidpoint()` in `src/avbd3d/ref/solver.ts`; validated by `tests/gyroscopic-midpoint.test.ts` and `tests-gpu/gyroscopic-midpoint.gpu.test.ts` |
 | `src/avbd3d/gpu/wgsl-exact-spin.ts` | Exact spin (STE-3698, 2026-12-04): the opt-in rewrite of `updateVelocities`' angular velocity line, the exact inverse of `qadd` (`2 vec(Δq) / (Δq.w h)`, `Δq.w` floored at ½), applied last to every built-in solve module with `exactSpin`; the reference is `exactSpin()` in `src/avbd3d/ref/solver.ts`; validated by `tests/exact-spin.test.ts` and `tests-gpu/exact-spin.gpu.test.ts` |
 | `src/avbd3d/gpu/wgsl-moving-support.ts` | Moving support (STE-3761, 2026-12-05): the opt-in rewrite of `warmStartBodies`' rest test with `startAtRestMovingSupport` (not started at rest against a fixed body moving by its velocity), compiled into `warmStartBodies`' own module, whose group gains adjacency and manifolds; no CPU reference (it has no `startAtRest`); validated by `tests/moving-support-variant.test.ts` and `tests-gpu/moving-support.gpu.test.ts`, the brick rings and cost in `scripts/moving-support.ts` |
+| `src/avbd3d/gpu/wgsl-clash-chunks.ts` | Clash fallback by chunks (STE-3768, 2026-12-05): with `clashFallback: 'chunks'`, the rewrites of `colorCount` (clear the dirty-chunk bitmap) and `colorScatter` (mark the chunk of every pending body and every pending body's same-colour neighbour), applied last to every topology module; of `primal` and `primalParticles` (workgroup 0 runs the dirty chunks in order, workgroup w the clean chunk w − 1); and of the args kernel's clashing launch (chunks + 1 workgroups); validated by `tests/clash-fallback.test.ts` (texts, logs) and `tests-gpu/clash-chunks.gpu.test.ts`, `tests-gpu/clash-chunks-scenes.gpu.test.ts` (bit-identity against the option absent, the invariant with `tests-gpu/clash-chunks-check.ts`); timings in `scripts/clash-chunks.ts` |
 | `src/avbd3d/gpu/wgsl-friction-reset.ts` | Friction penalty reset (STE-3763, 2026-12-05): the opt-in rewrite of `dualManifold`'s stick update with `frictionPenaltyReset` (a contact the cone clamps drops its tangential penalties to `PENALTY_MIN`), applied to every solve module after the other variants; no CPU reference counterpart; validated by `tests/friction-reset-variant.test.ts` and `tests-gpu/friction-reset.gpu.test.ts`, logged cells in `scripts/friction-reset.ts` |
 | `src/avbd3d/gpu/wgsl-release-sliding-anchors.ts` | Release sliding anchors (STE-3764, 2026-12-05): the opt-in rewrite of the built-in contacts module with `releaseSlidingAnchors` (a contact whose last tangential force was at the cone, `SLIDING_CONE_FRACTION` of μ\|λ_n\|, takes fresh anchors in the narrowphase and has its stick bit cleared and its B anchor moved in `copyContacts`), applied last to every contacts module, and since slice 2 (2026-12-05) `releaseSlidingAnchorsEmitStagedWGSL`, the same two edits in `emitStaged` (meshes, heightfields, compounds: the stick warm start and the compound reuse branch), applied last in `emitCode`; not SDF; the reference is `Solver.releaseSlidingAnchors` (`src/avbd3d/ref/manifold.ts` `initialize`); validated by `tests/release-sliding-anchors-variant.test.ts`, `tests/release-sliding-anchors-ref.test.ts`, `tests-gpu/release-sliding-anchors.gpu.test.ts` and `tests-gpu/release-sliding-anchors-geometry.gpu.test.ts`, the mechanism in `scripts/release-sliding-anchors.ts` and the pours in `scripts/release-sliding-anchors-geometry.ts` |
 | `src/avbd3d/gpu/wgsl-hinge-servo.ts` | Position motors on hinges (STE-3338, 2026-12-04): the rewrite of the hinge variant for `Hinge.motorPosition` (reference, opt-in) and `servoWords`, the motor's four record words; validated by `tests-gpu/hinge-servo.gpu.test.ts`, host side and acceptance in `tests/hinge-servo.test.ts` |
@@ -2160,6 +2170,57 @@ about what colouring afresh finds. Jones-Plassmann's order and the pending test 
   counts are exact, times indicative): settled step time ÷ the default 0.73 on the jointed drop, 0.92 on ragdolls on
   cloth 24k, 0.96 to 1.02 elsewhere; FINDINGS has the table, the bounds and the traces. Not measured on the M1,
   M1 Pro or GTX 1080. Stays opt-in.
+
+### Clash fallback (opt-in) — 2026-12-05, STE-3768
+
+```ts
+const world = await World.create({ device, maxBodies, clashFallback: 'chunks' });
+// with sleep, which defaults to the direct primal: { sleep: true, dispatch: { directPrimal: false }, clashFallback: 'chunks' }
+// on the solver: new GpuSolver3D(device, ref, { clashFallback: 'chunks' }); 3D only
+```
+
+Source: `main` at `738c3a9` plus the `ste-3768-clash-chunks` branch. A colour whose colouring left a body pending (no
+free colour under the cap, or left by the Jones-Plassmann rounds) is *clashing*: `colorScatter` sets its bit in
+`C_CLASHING_COLORS`, the args kernel launches it as one workgroup, and `primal` (`primalChunks`) and
+`primalParticles` run its chunks one after another, so one pending body serialises its whole colour (up to 42,731
+bodies in Brick Ring 110k; docs/FINDINGS.md 2026-12-05). With the option only the *dirty* chunks run one after
+another: a chunk is dirty when it holds a pending body or a pending body's neighbour in the same bucket colour.
+
+- **Why it is exact.** The colouring leaves every edge between two bodies of one bucket colour with a pending end
+  (`colorMark` marks the lower-priority end of a same-colour edge; a round settles a pending body only in a colour its
+  settled neighbours leave free). So a body in a clean chunk has no neighbour in its colour: its solve reads only
+  other colours' poses, which nothing in the dispatch writes. A dirty body's same-colour neighbours are dirty too.
+  Workgroup 0 runs the dirty chunks in the present fallback's order, a `storageBarrier` after each; workgroup w ≥ 1
+  runs chunk w − 1 when it is clean (with no `storageBarrier` between its reads and writes, as an ordinary colour).
+  The results are the option absent's to the bit; only the time differs.
+- **What changes.** No new module, binding, layout, pass or dispatch; no pipeline over 8 storage buffers. The
+  topology module (applied last, after the bending, aero and tet rewrites): `colorCount` clears the dirty-chunk bitmap,
+  `colorScatter` marks it (`atomicOr`, one bit per bucket slot at a chunk's first slot; the topology already declares
+  the colour buffer `array<atomic<u32>>`). The args kernel: a clashing colour's rigid part gets `n + 64` threads (its
+  chunks + 1 workgroups) instead of 64, its particle part `colorThreads(pn) + 64`. The solve and particle modules:
+  `primal`'s clashing call and `primalParticles`' chunk loop. The colour buffer gains `ceil(bodyCapacity / 256) × 8`
+  words after the histogram's total (`BufferCapacities3D.clashChunks`); `storage-budget.ts`'s estimate leaves them out
+  (at most 1/96 of the colour buffer). Absent, every module, buffer, write and dispatch is the default's
+  (`tests/clash-fallback.test.ts`), and no module's declared type for the colour buffer changes with it.
+- **When the bitmap is rebuilt.** It is written only by the step's own `colorCount` and `colorScatter`, which run every
+  step that encodes a solve, before it; nothing reads it across steps. The paths that recolour: a step that skips
+  compaction, marking and rounds (`fixedColors`: no body is pending, no colour clashes, the bitmap is cleared and left
+  empty); a quiescent sleep step (nothing encoded, nothing read); a sleep wake (woken bodies with no colour, or a kept
+  colour at or over the cap, are pending in the cap's last colour and marked; `tests-gpu/clash-chunks-scenes.gpu.test.ts`);
+  a body added or removed (the host writes `NO_COLOR`; the next step's topology recolours; same test); a snapshot
+  restore (same test, across the option); a step the overflow guard holds (its own topology ran before its solve;
+  'rewind' then gives back only the per-slot colour state words, and the next step's topology rebuilds the bitmap);
+  capacity growth (contact and joint storage grow; the colour buffer is
+  made once at the body capacity and never regrows).
+- **Snapshots.** Not part of what a snapshot checks: the colour section leaves out the bitmap
+  (`GpuSolver3D.snapshotBuffers`' `bytes`), so a snapshot is the same with the option on or off and restores into a
+  World with either, which continues with its own setting.
+- **Not with** a custom solve module or the direct primal (refused at construction; a World with `sleep` uses the
+  direct primal by default, so pass `dispatch: { directPrimal: false }`). The fused sparse tail (`fuseSparseColors`,
+  `primalSparse`) is unchanged. Stays opt-in; making it the default is Steven's call.
+- **Measured** on the M4 Max only: see docs/FINDINGS.md 2026-12-05 "The chunk fallback"; with nothing pending it costs
+  2.5-2.9% on Box Pile 32k (bound 5 missed), all in the rewritten primal kernel. Nothing measured or claimed
+  for an M1 or a GTX 1080.
 
 ### Grid levels (opt-in) — 2026-12-05, STE-3757
 

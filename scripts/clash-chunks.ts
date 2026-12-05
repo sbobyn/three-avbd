@@ -34,6 +34,10 @@
 // 695d21e): only a pending body walks its neighbours, marking its own chunk and theirs (the same dirty chunks; the
 // tests rerun). Its figures are superseded and not used; they showed step 231 at 6.60× off and 1.50× on, and Brick
 // Ring 110k (A/A 0.9870, not counted) steps 14-20 at 2.29-28.2× off and 2.09-4.50× on.
+//
+// Results (2026-12-05, added after the runs; docs/FINDINGS.md 'The chunk fallback'): G1, G3, G6 missed; G2 and G4
+// missed at the top of the range, medians met; G5 does not count (A/A 0.9867); G7 met. Bound 5 MISSED on Box Pile 32k
+// (on/off 1.0245 with A/A 1.0041, and 1.0275 with A/A 1.0044 in a repeat). No pending step was slower with the option.
 
 import { buildCompounds, COUNTS as COMPOUND_COUNTS, pileLayout as compoundLayout, worldOptions as compoundOptions } from '../examples/compounds-scene.ts';
 import { buildCrowd, COUNTS as CAPE_COUNTS, worldOptions as capeOptions } from '../examples/cape-crowd-scene.ts';

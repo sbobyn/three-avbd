@@ -2,6 +2,56 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-05 — The chunk fallback (`clashFallback: 'chunks'`) is bit-identical and turns the stalled steps from 7-43× into 1.0-2.3× a median step, but it costs 2.5-2.9% on Box Pile 32k with nothing pending: bound 5 MISSED, all of it in the rewritten primal kernel (STE-3768)
+
+Source: branch `ste-3768-clash-chunks` from `main` at `738c3a9`, at `2d55f2b`: `scripts/clash-chunks.ts` (predictions
+G1-G7 and bound 5 committed in its header before the runs) and one scratch attribution run (not committed; described
+below). Headless Dawn, **M4 Max only**; nothing here says anything about an M1 or a GTX 1080. Three solvers per scene in
+lockstep: `off` (option absent), `on`, `aa` (absent again), timed one at a time per step in a rotating order. A scene's
+timing counts only when its A/A is within 1% (lead ruling). Body words at the end were identical in all three solvers
+in every scene, and the steps with pending bodies were the same steps with the same counts (G7 met).
+
+**First run stopped.** Brick Ring 28k showed on/off 1.0169 (A/A 1.0049): `colorScatter` walked every body's neighbours.
+The marking was changed (commit `2d55f2b`: only a pending body walks its neighbours, marking the same dirty chunks); the
+tests were rerun and the run restarted. The first run's figures are not used.
+
+**Second run** (load 10 → 4, other GPU jobs 0). A step's time is over its own solver's median of steps 11-N.
+
+| Scene | A/A | on/off median | Pending steps: off | on | gain (off/on) | Prediction |
+|---|---|---|---|---|---|---|
+| Brick Ring 28k, step 231 | 1.0029 | 1.0116 | 6.66× | 1.41× | 4.66 | G1 now 7.2×, on 1.0-1.15×: **missed** (1.41×) |
+| Brick Ring 110k, steps 263-482 | 1.0008 | 1.0060 | 7.96-43.01× (median 18.52) | 0.97-2.07× (median 1.03) | median 18.02 | G2 on 1.0-1.7×: **missed** at the top (2.07×), median met |
+| Brick Ring 110k, steps 14-20 | 1.0008 | 1.0060 | 2.61-31.74× (median 19.85) | 2.26-5.15× (median 2.54) | median 6.95 | G3 on 2.5-3.5×: **missed** (2.26-5.15×) |
+| Ragdolls on Cloth, steps 101-110 | 1.0031 | 1.0268 | median 11.75× | 0.96-1.35× (median 1.03) | median 10.68 | G4 on 1.0-1.1×: **missed** at the top (1.35×), median met |
+| Dense landing, steps 69-70 | 0.9867 | — | 5.66-6.67× | 2.25-2.29× | 2.40-2.89 | G5 on 2.1-2.6×: timing does not count (A/A) |
+| Mass ratio, steps 1-10 | 0.9938 | 1.0257 | 4.15-13.71× | 3.96-7.42× | 0.93-2.65 (median 1.88) | G6 on within 20% of off: **missed** (gains up to 2.65) |
+
+No pending step was slower with the option than without beyond that step's A/A spread, in any scene: the merge
+condition in the lead's ruling holds.
+
+**Bound 5 (cost when nothing is pending; on within the 1% A/A of off).**
+
+| Scene | Run 2 (load 5-6): A/A, on/off | Repeat (load 26-35): A/A, on/off | Bound 5 |
+|---|---|---|---|
+| Brick Walls 27k | 0.9984, 0.9962 | 0.9704 (does not count) | met (run 2) |
+| Box Pile 32k | 1.0041, 1.0245 | 1.0044, 1.0275 | **MISSED** in both |
+| compounds 2,000 | 1.0007, 1.0114 | 0.9982, 1.0058 | missed in run 2, met in the repeat: unsettled |
+| cape crowd | 0.9516 (does not count) | 0.9977, 1.0030 | met (repeat) |
+
+The same 2.6-2.7% shows in the whole-run medians of Ragdolls on Cloth (1.0268) and the mass ratio (1.0257), which are
+mostly steps with nothing pending.
+
+**Where the cost is** (scratch run, load 5.6-5.9, other GPU jobs 0; Box Pile 32k, 400 steps, five solvers in lockstep;
+the pipelines were swapped between solvers after step 1, which is exact with nothing pending since the default primal
+and topology never read the bitmap): off 5.091 ms; on 1.0290; aa 1.0015; **on with off's primal pipeline 1.0039**; on
+with off's topology pipelines 1.0302. Body words were the same in all five. So the topology variant (the bitmap clear and
+the pending-only marking) costs within the A/A, and the cost is the solve kernel's rewritten primal: running ordinary
+colours through a kernel that also holds the dirty-chunk path (two 64-entry workgroup arrays, a count, and a second
+inlined `primalColor`) is about 2.5-2.9% slower on this scene. Not changed after the miss, per the ruling. A way out to
+measure next: keep the default primal pipeline for ordinary colours and dispatch the chunk kernel only for a clashing
+colour (each colour's args would carry a zero-size launch for whichever kernel does not apply), or shrink the variant
+until the default text's register use is unchanged.
+
 ## 2026-12-05 — The clashing colours at the stalled steps are the scene's largest: up to 42,731 bodies serialised for 1-10 pending ones; a pass over only the pending bodies would run 1-14 chunks an iteration where the present fallback runs 300-6,122
 
 Source: branch `ste-3768-design` from `main` at `8ea837f`: `scripts/cap-hits.ts` (its `buckets` mode) only. This is a
