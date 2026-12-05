@@ -76,6 +76,9 @@ as is cubes-in-16 ms and the jelly pour page's timing.
 
 **The page.** `examples/jelly-pour.html` pours 256 cubes (64, 128, 256 or 512 by `?cubes=`) in waves into an open
 box at 10 iterations, 120 Hz. Typecheck and build only: not seen in a browser.
+Since 2026-12-05 (branch `ste-3658-tet-mesh`) it draws each wave of cubes as one `TetMesh` (their boundary
+surfaces, set out by the particle radius; `?debug=particles` draws the particles instead). Typecheck, CPU tests and
+build only: still not seen in a browser.
 
 ## 2026-12-05 — `static-mesh` case 4 times its two rooms alternately: timed one after the other, the gate ran other test files beside one room and not the other (STE-3756)
 

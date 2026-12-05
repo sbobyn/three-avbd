@@ -1,14 +1,15 @@
 // Jelly pour (STE-3658 D5 slice 3 item 3): 64 to 512 soft cubes of Stable Neo-Hookean tets poured in waves into an
 // open box, colliding with each other (addTets `collide`) and with the box, on the public World API. The scene is
-// jelly-pour-scene.ts; this file draws it and handles the controls. The particles are one ParticleMesh (drawn from the
-// solver's buffers; there is no tet surface renderer yet) and the box is a BodyMesh. A wave is placed after a readback
-// of where the cubes are. The count comes from `?cubes=` or a button; Pour again rebuilds the World. Not yet checked
-// in a browser: typecheck and build only.
+// jelly-pour-scene.ts; this file draws it and handles the controls. Each wave of cubes is one TetMesh (their tets'
+// boundary surfaces, drawn from the solver's buffers and set out by the particle radius), or with `?debug=particles`
+// the particles are one ParticleMesh instead; the box is a BodyMesh. A wave is placed after a readback of where the
+// cubes are. The count comes from `?cubes=` or a button; Pour again rebuilds the World. Not yet checked in a browser:
+// typecheck and build only.
 
 import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { BodyMesh, ParticleMesh, recommendedLimits, World } from '../src/lib/index.ts';
-import { COUNTS, JellyPour, PARTICLES_PER_CUBE, POUR, START, worldOptions } from './jelly-pour-scene.ts';
+import { BodyMesh, ParticleMesh, recommendedLimits, TetMesh, World } from '../src/lib/index.ts';
+import { COUNTS, JellyPour, PARTICLES_PER_CUBE, POUR, RADIUS, START, worldOptions } from './jelly-pour-scene.ts';
 import { releaseRenderer, requireWebGpu, startExample } from './startup.ts';
 
 const status = document.getElementById('status')!;
@@ -24,6 +25,8 @@ const requested = (() => {
   const n = Number(new URLSearchParams(location.search).get('cubes'));
   return (COUNTS as readonly number[]).includes(n) ? n : START;
 })();
+/** `?debug=particles`: draw the particles (spheres of their radius) instead of the cubes' surfaces. */
+const drawParticles = new URLSearchParams(location.search).get('debug') === 'particles';
 
 interface Run {
   world: World;
@@ -60,6 +63,16 @@ try {
 
   const holder = startup.own({ run: null as Run | null }, h => { if (h.run) teardown(h.run); h.run = null; });
 
+  /** The cubes of the latest wave as one surface mesh (unless the particles are drawn instead). */
+  function drawWave(run: Run, count: number) {
+    if (drawParticles || count === 0) return;
+    const material = new THREE.MeshStandardNodeMaterial({ color: 0x6fbf73, roughness: 0.35 });
+    const mesh = new TetMesh(run.world, run.pour.cubes.slice(-count).map((c) => c.tets), { material, offset: RADIUS });
+    run.materials.push(material);
+    run.meshes.push(mesh);
+    scene.add(mesh);
+  }
+
   function teardown(run: Run) {
     for (const mesh of run.meshes) {
       scene.remove(mesh);
@@ -76,16 +89,19 @@ try {
     if (startup.stopped) { world.destroy(); return; }
     world.maxSubsteps = MAX_STEPS;
     const pour = new JellyPour(world, count);
-    pour.pourWave(0);
-    const materials = [
-      new THREE.MeshStandardNodeMaterial({ color: 0x6fbf73, roughness: 0.35 }),
-      new THREE.MeshStandardNodeMaterial({ color: 0xb9ada0, roughness: 0.9, transparent: true, opacity: 0.35 }),
-    ];
-    const jelly = new ParticleMesh(world, { material: materials[0] });
-    const box = new BodyMesh(world, { bodies: pour.walls, material: materials[1] });
-    const meshes: THREE.Mesh[] = [box, jelly];
+    const first = pour.pourWave(0);
+    const glass = new THREE.MeshStandardNodeMaterial({ color: 0xb9ada0, roughness: 0.9, transparent: true, opacity: 0.35 });
+    const materials: THREE.Material[] = [glass];
+    const meshes: THREE.Mesh[] = [new BodyMesh(world, { bodies: pour.walls, material: glass })];
+    if (drawParticles) {
+      const jelly = new THREE.MeshStandardNodeMaterial({ color: 0x6fbf73, roughness: 0.35 });
+      materials.push(jelly);
+      meshes.push(new ParticleMesh(world, { material: jelly }));
+    }
     scene.add(...meshes);
-    holder.run = { world, pour, meshes, materials, lastWave: world.stepCount, reading: false, window: { start: performance.now(), frames: 0, steps: 0 }, shown: { frameMs: 0, stepsPerSecond: 0, speed: 0 } };
+    const run: Run = { world, pour, meshes, materials, lastWave: world.stepCount, reading: false, window: { start: performance.now(), frames: 0, steps: 0 }, shown: { frameMs: 0, stepsPerSecond: 0, speed: 0 } };
+    drawWave(run, first);
+    holder.run = run;
   }
 
   // One rebuild at a time: a request made while one runs replaces the waiting one
@@ -133,7 +149,7 @@ try {
     startup.guard(run.world.read().then(() => {
       run.reading = false;
       if (holder.run !== run) return;
-      run.pour.pourWave(run.pour.top());
+      drawWave(run, run.pour.pourWave(run.pour.top()));
       run.lastWave = run.world.stepCount;
     }));
   };
@@ -143,6 +159,7 @@ try {
     return [
       `Cubes:        ${fmt(pour.cubes.length)} of ${fmt(pour.count)} poured (${fmt(pour.cubes.length * PARTICLES_PER_CUBE)} particles, ${fmt(pour.cubes.length * 135)} tets)`,
       `World:        ${(1 / world.dt).toFixed(0)} Hz, ${world.iterations} iterations`,
+      `Drawn:        ${drawParticles ? 'the particles (?debug=particles)' : `cube surfaces, ${fmt(run.meshes.reduce((n, m) => n + (m instanceof TetMesh ? m.triangles : 0), 0))} triangles`}`,
       `Frame time:   ${shown.frameMs.toFixed(1)} ms (${(shown.frameMs > 0 ? 1000 / shown.frameMs : 0).toFixed(0)} fps), drawing included`,
       `Steps/s:      ${shown.stepsPerSecond.toFixed(0)} of ${(1 / world.dt).toFixed(0)}: simulation at ×${shown.speed.toFixed(2)} real time`,
     ].join('\n');

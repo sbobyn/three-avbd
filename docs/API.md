@@ -64,7 +64,7 @@ flowchart TD
   Solve -. "ccd on, 2026-12-04 STE-3746 (branch ste-3746-ccd-turn-check): turn check after the solve (CcdTurnStage3D, ccd-turn.ts) pushes boxes' and hulls' corners back out of fixed bodies' contact planes" .-> Buffers
   SDF --> Solve
   Solve --> Buffers[GPU body, joint and contact buffers]
-  Buffers --> Draw[BodyMesh / ParticleMesh / ClothMesh / Three.js zero-copy drawing]
+  Buffers --> Draw[BodyMesh / ParticleMesh / ClothMesh / TetMesh / Three.js zero-copy drawing]
   Buffers --> Read[Explicit asynchronous readback]
   Read --> World
   World --> App
@@ -578,8 +578,10 @@ flowchart TD
   [`tests-gpu/heightfield-capsule.gpu.test.ts`](../tests-gpu/heightfield-capsule.gpu.test.ts) and
   [`tests-gpu/heightfield-box-hull.gpu.test.ts`](../tests-gpu/heightfield-box-hull.gpu.test.ts).
 - **Rendering and observations:** [`BodyMesh`](../src/lib/mesh.ts) reads solver-backed
-  storage with the same renderer/device; `ParticleMesh` and (D3-1, 2026-12-03) `ClothMesh` read
-  the particle region's records the same way. Contact events and raycasts cross the asynchronous
+  storage with the same renderer/device; `ParticleMesh`, (D3-1, 2026-12-03) `ClothMesh` and (STE-3658,
+  2026-12-05, branch `ste-3658-tet-mesh`) `TetMesh` read the particle region's records the same way.
+  `TetMesh`'s triangles come from [`tet-surface.ts`](../src/lib/tet-surface.ts) (`tetSurface`, no Three.js), built
+  once on the CPU; no solver call, WGSL, buffer or binding. Contact events and raycasts cross the asynchronous
   observation boundary through [`contacts.ts`](../src/lib/contacts.ts) and
   [`raycast.ts`](../src/avbd3d/gpu/raycast.ts). Caller-owned renderer/materials remain separate
   from World-owned storage; see the destruction contract below.
@@ -1165,6 +1167,7 @@ device, settings and provenance must accompany performance claims.
 | `src/avbd3d/ref/tet.ts` | Tetrahedral soft bodies, CPU reference (D5 slice 1, STE-3658, 2026-12-04): `TetElement` (Stable Neo-Hookean, Smith et al. 2018 Eqn. 11 without the log term; per-particle gradient and exact PSD 3 × 3 block in the particle solve; no dual), `snhParameters`/`lame`, `latticeTets` (5 tets a cell) and the test-only `ParticlePlane`; opt-in, so the oracle's forces and solver are untouched; validated by `tests/tet-reference.test.ts`. Since slice 2 (2026-12-04) the reference the GPU element is validated against; `latticeTets` and `snhParameters` are exported from the package |
 | `src/avbd3d/gpu/wgsl-tet.ts`, `src/lib/particles.ts` `TetElements`, `World.addTets` | Tet elements on the GPU (D5 slice 2, STE-3658, 2026-12-04): the `T_TET` record (`layout.ts`), the particle-primal and topology rewrites compiled at the first tet (`GpuSolver3D.enableTets`, `appendTets`, `setTetsEnabled`), and the World's handle; validated by `tests-gpu/tet.gpu.test.ts` (single steps against `TetElement`, World envelopes); measurements in `scripts/tet-measure.ts`, the lone-tet drift and its fix (the displacement-gradient form, slice 3) emulated in `scripts/tet-rest-drift.ts` |
 | `World.addTets({ collide })`, `tetExclusions` (`src/lib/world.ts`), `particlePairMarginFraction` (`wgsl-particle-margin.ts`) | Tet contact (D5 slice 3, STE-3658, 2026-12-05): colliding tet bodies through the self-collision broadphase, the pairs sharing a tet kept apart through `excludeParticlePairs` (tied to the tet's slot), and the opt-in pair margin; validated by `tests/tet-contact.test.ts`, `tests-gpu/tet-contact.gpu.test.ts` and `tests/particle-margin-variant.test.ts`; the exclusions' cost in `scripts/tet-measure.ts exclusions`; page `examples/jelly-pour.html` (`jelly-pour-scene.ts`) |
+| `src/lib/tet-surface.ts`, `src/lib/mesh.ts` `TetMesh`, `tetGeometry` | Tet bodies drawn (STE-3658, 2026-12-05, soft-body roadmap item 1 step one): `tetSurface` (boundary faces of any tet list, wound outward) and `TetMesh` (one mesh for any number of `TetElements`, each surface particle placed at its slot in the vertex shader, one-ring normals as `ClothMesh`'s, optional `offset` along the normal); validated by `tests/tet-mesh.test.ts`; used by `examples/jelly-pour.html` |
 | `src/avbd3d/gpu/wgsl-joint-pull.ts` | A fixed joint's pull threshold apart from its fracture word (STE-3338, 2026-12-04): the rewrite of the fixed joint's fracture test that reads `J_PULL` (`rA.w`), compiled at the first joint with `JointSpec.breakPull`; the reference is `Joint.fracturePull`; validated by `tests-gpu/joint-pull.gpu.test.ts`, host side in `tests/joint-pull.test.ts` |
 | `src/avbd3d/gpu/wgsl-gyroscopic-midpoint.ts` | Gyroscopic midpoint (STE-3696 follow-on, 2026-12-04): the opt-in rewrite of `warmStartBodies`' `gyroscopicSpin` call to `gyroscopicMidpoint` (implicit midpoint rule, three Newton steps), applied right after the body-frame inertia rewrite with `gyroscopicMidpoint`; the reference is `gyroscopicMidpoint()` in `src/avbd3d/ref/solver.ts`; validated by `tests/gyroscopic-midpoint.test.ts` and `tests-gpu/gyroscopic-midpoint.gpu.test.ts` |
 | `src/avbd3d/gpu/wgsl-exact-spin.ts` | Exact spin (STE-3698, 2026-12-04): the opt-in rewrite of `updateVelocities`' angular velocity line, the exact inverse of `qadd` (`2 vec(Δq) / (Δq.w h)`, `Δq.w` floored at ½), applied last to every built-in solve module with `exactSpin`; the reference is `exactSpin()` in `src/avbd3d/ref/solver.ts`; validated by `tests/exact-spin.test.ts` and `tests-gpu/exact-spin.gpu.test.ts` |
@@ -2213,7 +2216,7 @@ write paths need no change.
   the origin to 0.05% (`tests-gpu/position-precision.gpu.test.ts`). Its tests at 1 m are unchanged to 1e-7 J.
 - **`querySnapshot()` and ray and shape queries** run on the GPU against hi. Their hits are f32 results, as
   before.
-- **Rendering** (`BodyMesh`, `ParticleMesh`, `ClothMesh`) reads hi from the GPU buffer in the vertex shader and
+- **Rendering** (`BodyMesh`, `ParticleMesh`, `ClothMesh`, `TetMesh`) reads hi from the GPU buffer in the vertex shader and
   needs nothing. Leaving out lo moves a vertex by at most half an ulp, and the vertex path already works in
   f32 world space at one ulp. A 0.1 mm wrinkle blurs past about 800 m, and a body seen from 2 m (a 2 mm
   pixel at 1080p, 60°) jitters by a pixel past about 17 km. Past those distances the fix is camera-relative
@@ -3501,6 +3504,41 @@ Opt-in, absent by default; [FINDINGS](FINDINGS.md) 2026-12-05 (M4 Max only). Pag
   - Cost: the no-collide list is a sorted list searched by halving (`ignored()`): at 1,000 cubes 279,000 entries, 19
     halvings. Step time with `collide` against without: [FINDINGS](FINDINGS.md) (a ratio under load, not a quiet
     figure).
+
+#### TetMesh: drawing tet bodies (2026-12-05, STE-3658)
+
+```ts
+const cubes = wave.map((c) => c.tets);                                        // TetElements from addTets
+scene.add(new TetMesh(world, cubes, { material, offset: radius }));           // one mesh, drawn from the GPU
+```
+
+Source: branch `ste-3658-tet-mesh`: `TetMesh` and `tetGeometry` in [`mesh.ts`](../src/lib/mesh.ts),
+[`tet-surface.ts`](../src/lib/tet-surface.ts). Checked on the CPU only (`tests/tet-mesh.test.ts`): the drawing has
+not been seen in a browser.
+
+- **`TetMesh(world, tets, { material?, offset? })`:** a `THREE.Mesh` drawing one `TetElements` or a list of them as
+  their boundary surfaces: the faces of exactly one tet, each wound so its normal points away from its tet's fourth
+  particle (positively oriented tets, as `addTets` checks). Any tet list: a face two tets share is never drawn, and
+  separate bodies (in one list or one set) are separate closed surfaces. A 3 × 3 × 3 lattice cube is 108 triangles
+  on 56 of its 64 particles. `mesh.triangles` counts what it draws.
+- Each vertex is a surface particle placed in the vertex shader at its slot (`tetSlot`), with no readback; its
+  normal is the area-weighted normal of its one-ring on the surface, up to 8 neighbours (`tetRing0`, `tetRing1`),
+  as `ClothMesh`'s (a longer fan keeps evenly spaced spokes; `mesh.droppedRingTriangles` counts what is left out,
+  at each vertex: 24 per lattice cube).
+- **Normals are smooth.** At rest a lattice cube's face vertices have the face normal exactly, its corners the
+  diagonal and its edge vertices a normal between the two faces (0–10° off the bisector), so edges and corners are
+  shaded round while the outline stays sharp. For jelly that suits (a soft cube's edges are round); a hard-edged
+  look would need split normals: flat (each triangle its own vertices and the face normal, 3 × the vertices) or
+  split at a rest crease angle (a ring per smooth group). Neither is built.
+- **`offset`** (m, finite, ≥ 0, default 0): each vertex drawn that far out along its normal. The boundary passes
+  through particle centres, so bodies resting on each other (2r − margin apart) are drawn almost two radii apart;
+  the particles' radius draws them touching (the page uses it). At a corner the vertex lands on that radius's
+  sphere.
+- One mesh for many bodies is one draw call; once any of its `TetElements` is removed it draws nothing (their
+  slots may be another set's), so make one mesh for each group removed together. Leave it at the identity
+  transform; the material is one-sided (`FrontSide`); a material already used by another mesh is copied.
+- Needs a renderer and `maxParticles`. Not yet: a visual mesh skinned to the tets (embedded by barycentric
+  weights, roadmap item 1 step two), UVs, split normals.
 
 #### Rayleigh damping (D3-6, 2026-12-04, STE-3653)
 
