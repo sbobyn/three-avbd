@@ -238,6 +238,61 @@ Medians of 5. The boxes' and hulls' +1.3% (0.02-0.04 ms a step) is the `select` 
 - table 5607 at 10,000, lost only with `ccd: true` (on `main` before `ea61d28`): its top sinks 50 mm a step from step
   56 at 1.4-3 m/s; not yet traced.
 
+## 2026-12-04 — A sleeping pile's colour cap shrinks to its spare, so a wake runs 7 times slower for 10 steps and depends on readback timing (STE-3738, open)
+
+Source: branch `ste-3738-second-wake` from `main` at `fabd74a`. M4 Max, Dawn/Metal only; nothing measured on the M1 or
+GTX 1080. No behaviour changes on this branch: it adds a test that reproduces the issue, and this entry. It explains
+the paragraph "Not the guard: repeated wakes depend on which World runs first" in the STE-3729 entry below.
+
+**Cause.** `adaptColors` sets the colour cap from counters readbacks: colours in use plus a spare of 3 (`COLOR_SPARE`),
+shrinking after three readbacks with room to spare. A sleeping body is not coloured, so a readback taken while the
+pile is asleep whole finds 0 colours in use, and three of them shrink the cap to 3. A World keeps reading counters
+every 10 steps while it sleeps, including the steps the quiet skip does not encode. After a wake, the pile is coloured
+under that cap until the next readback, up to 10 steps later, raises it. Bodies the cap does not fit stay pending in
+its last colour, and that colour's chunks run one after another.
+
+**The cost**: `_wake2.ts`, a scratch script (not committed). The pile is `scripts/sleep-world.ts`'s pile, 10,000 boxes,
+with room for 6 pairs, 4 manifolds and 12 contacts a body. It is stepped until asleep whole, then woken with
+`solver.wakeAll`. Between wakes it is left to re-sleep, then stepped 30 more times with the event loop yielded. Each
+step is timed to the queue's completion. Ranges are over 4 runs, each started with no other GPU test process running.
+
+| | colour cap at the wake | wake step | steps 2-10 | steps 11-20 (cap after the readback) |
+|---|---|---|---|---|
+| first wake (no readback landed while asleep) | 17 | 11-29 ms | 3.6-11.9 ms | 4.3-5.2 ms (22) |
+| later wakes (4 runs, 3 wakes each) | 3 | 24-39 ms | 21.7-25.5 ms (one step a wake at 35-43) | 2.6-5.3 ms, mostly 2.8-3.3 (8) |
+
+So the 5-8 times slower World of the STE-3729 bench was the one whose readbacks had landed while it slept.
+
+**Readback timing decides it.** Readbacks land only when the host yields. A World stepped while asleep in a burst never
+lands them, and wakes with the cap it fell asleep with. Two Worlds stepped alternately land them at different steps,
+and colour the woken pile differently. Gauss-Seidel order then differs, and the chaotic pile diverges. In a paired run
+with no stepping while asleep (the wake right after the re-sleep is seen), the two Worlds stayed identical to the bit
+through 4 wakes, at the same cap and speed. The new test reproduces this on 64 boxes (`tests-gpu/world-sleeping.gpu.test.ts`,
+"STE-3738, open"):
+- The same pile is stepped 40 steps asleep, in a burst or awaiting `readSleep` after each step.
+- Cap 8 when it fell asleep. At the wake, 8 after the burst and 3 after yielding.
+- 433 of 448 pose words differ 30 steps after the wake.
+- Each run repeats to the bit. That colour adaptation depends on readback timing is not new (`sim.ts`'s `deterministic`
+  skips `adapt`). Sleep makes the change large.
+
+**Two candidate fixes, measured as uncommitted patches** (the test above with the patch, and `_wake2.ts` on the 10,000-box pile):
+1. **No shrink vote while the last sleep read found bodies asleep.** The test's two runs agree to the bit. Later wakes
+   (2 runs): wake step 11.7-24.2 ms, the next 8.6-11.6 ms, then 3.6-5.2 ms, as on the first wake.
+2. **A sleep World ignores a readback with no body coloured (asleep whole).** Narrower: a partly asleep pile still
+   shrinks. The test's two runs agree to the bit. Later wakes: wake step 12.7-16.6 ms, the next 9.5-10.8 ms, then
+   3.6-4.5 ms (one run; a second was disturbed by load).
+
+Settling, mean ms a step over 2,760 steps: `main` 5.41 and 5.31, candidate 1 5.28 and 5.45, candidate 2 3.08 (5.98
+in its loaded run). No cost seen, within run-to-run noise that large.
+
+**Both expose a second effect, which predates this.** After every wake, the first readback found colours in use equal
+to the cap: `colorCount` counts a body left uncoloured in the cap's last colour (`src/core/wgsl-topology.ts`). So the
+cap grows by 5 each wake (17, 22, 27, 32, 37). With waking every 20 steps it never gets three readbacks with room to
+spare. At cap 37 a step took 6.0-7.4 ms, against mostly 2.8-3.3 ms at cap 8. On `main` this shows on the first wake (17 to
+22) and is otherwise hidden by the shrink to 3. A fix should take both into account.
+
+Limits: one machine. One seeded pile per size. The probe's step times are single samples.
+
 ## 2026-12-04 — Speculative contacts for moving particle pairs (`particleCcd`): the 60 Hz cloth pile meets its bounds at 32 and 64 sheets, the fold at 60 Hz keeps apart, standing ragdolls through drop from 22 of 100 to 3; the tablecloth's fast pull loses more props (STE-3728)
 
 Source: branch `ste-3728-particle-ccd` from `main` at `e358da4`. M4 Max, Dawn (`apple · metal-3`) only; nothing here is
