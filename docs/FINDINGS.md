@@ -2,6 +2,50 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-05 — The clashing colours at the stalled steps are the scene's largest: up to 42,731 bodies serialised for 1-10 pending ones; a pass over only the pending bodies would run 1-14 chunks an iteration where the present fallback runs 300-6,122
+
+Source: branch `ste-3768-design` from `main` at `8ea837f`: `scripts/cap-hits.ts` (its `buckets` mode) only. This is a
+count for the STE-3768 design note (a cheaper clashing-colour fallback). Nothing was built or changed in `src/`.
+Predictions P9-P13 were committed in the script header before the run; misses are marked there and below. Headless
+Dawn, **M4 Max only**. **Load:** 5.9-7.6 (the 15-minute average 17-20, other sessions' work). One other GPU test
+process was running at Brick Ring 28k's start, and that scene's median was 7% off the earlier runs', so its timing does
+not count. Brick Ring 110k's and Ragdolls on Cloth's medians agreed with the earlier runs within 0.4%. Bucket sizes and
+pending counts stand either way.
+
+**Method.** On every pending step after step 10, for each clashing colour, the script reads the colour buffer and
+counts:
+- the bodies in the colour's bucket (rigid part; these scenes have no particles) and the pending bodies among them;
+- the lanes (`primalLanes`) and the chunks the present fallback runs one after another per iteration,
+  ceil(bodies × lanes / 64);
+- what a pass over the pending bodies alone would run, ceil(pending × lanes(pending) / 64).
+
+The cost per serial chunk is (step − median) / (serial chunks × iterations).
+
+| Scene (iterations) | Steps | Clashing colours: bodies (pending) | Serial chunks per iteration, present → pending only | µs per serial chunk |
+|---|---|---|---|---|
+| Brick Ring 28k (4) | 231 | 1: 4,790 (1), 4 lanes | 300 → 1 | 16.6 (does not count) |
+| Brick Ring 110k (4) | 14-20, at the cap | 1-11 colours of 12-42,731 bodies (1-10 pending each) | 3-4,490 → 1-11 | 15-22 (step 17: see below) |
+| Brick Ring 110k (4) | 263-482, the rounds' | 1-7 colours of 19,515-37,524 bodies (1-8 pending each) | 1,042-6,122 → 1-7 | 12-22 |
+| Ragdolls on Cloth (10) | 101-110 | 1-3 colours of 1,130-8,787 bodies (1-2 pending each) | 484-1,009 → 1-3 | 6.5-7.9 |
+| dense landing (10) | 69-70 | 4 and 6 colours, 3,098 and 3,328 bodies (72 and 85 pending; 21-38 in each small colour) | 389 and 418 → 11 and 14 | 3.7-4.4 (does not count) |
+
+What the table shows:
+- The colouring puts most bodies in the lowest colours: Brick Ring 110k's colours 0-2 hold 20,000-43,000 bodies
+  each. A single pending body there serialises 1,000-1,300 chunks an iteration.
+- The cost per chunk grows with the bodies a chunk holds (2 lanes: 32 a chunk; 8 lanes: 8) and with their contacts.
+- Brick Ring 110k's step 17 had one clashing colour of 3 chunks and still took 24 ms (2.6× the median). Its steps
+  14-20 cost more than the median for other reasons too, so their stall is not all serial chunks.
+- In the dense landing the pending bodies are concentrated: 21-38 of them sit in colours of 52-415 bodies.
+
+**Predictions:**
+- P9 held: one colour of 4,790 bodies, holding the one pending body.
+- **P10 missed:** the colours held up to 42,731 bodies and ran up to 1,336 chunks each, not 5,000-15,000 bodies and
+  80-240 chunks; steps 15-17 had 3, 2 and 1 clashing colours, not 9-11. Its pending-only tail of at most 6 chunks a
+  colour held (1-2).
+- P11 held on 1-3 colours but **missed** on their size: up to 8,787 bodies.
+- P12 held: 3,098 and 3,328 bodies.
+- **P13 missed:** 12-22 µs a chunk in Brick Ring 110k, not 3-15.
+
 ## 2026-12-05 — Stick rules against the creep, in the CPU reference: no rule for the stick bit reaches a round part, and keeping a round part's anchors starts it rolling; carrying its slip instead (D) removes the capsule's creep; A (stick by force) equals C and removes the 20° slide-back; bounds 2 and 4 as written fail for the default too (STE-3767, measurement only, no solver change)
 
 Source: `main` at `1655dd7`; `src/` and `tests/` unchanged.
