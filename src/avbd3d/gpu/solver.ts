@@ -1414,7 +1414,7 @@ export class GpuSolver3D {
   private islandSlots = 0;
   /** The sleep passes (./sleeping.ts), only with GpuSolverOptions.sleep. */
   private sleepStage: SleepStage3D | null = null;
-  /** With sleep, the topology counts a body not yet coloured apart (makeTopologyWGSL uncolouredApart, STE-3738). */
+  /** With sleep, the topology counts a body not yet coloured apart and keeps a sleeping body's colour (makeTopologyWGSL uncolouredApart and keepColours, STE-3738). */
   private readonly uncolouredApart: boolean;
   /** Host changes since the solver was made that sleeping must see (wakes, writes, structure, targets). */
   private sleepEpoch = 0;
@@ -1747,7 +1747,7 @@ export class GpuSolver3D {
       }
 ${particleArgs}    ` }),
     });
-    this.topologyBase = makeTopologyWGSL(PRELUDE_3D, TOPOLOGY_ACCESSORS_3D, `atomicStore(&counters[${C_TAIL_BODIES}u], atomicLoad(&color[params.colorHistOffset + MAX_COLORS * ${histRow}]) - atomicLoad(&color[params.colorHistOffset + ${SPARSE_COLOR_START}u * ${histRow}]));`, C_CLASHING_COLORS, particles, this.uncolouredApart);
+    this.topologyBase = makeTopologyWGSL(PRELUDE_3D, TOPOLOGY_ACCESSORS_3D, `atomicStore(&counters[${C_TAIL_BODIES}u], atomicLoad(&color[params.colorHistOffset + MAX_COLORS * ${histRow}]) - atomicLoad(&color[params.colorHistOffset + ${SPARSE_COLOR_START}u * ${histRow}]));`, C_CLASHING_COLORS, particles, this.uncolouredApart, this.uncolouredApart);
     this.topology = new TopologyStage(d, this.storage, {
       label: 'topology 3d',
       code: this.topologyCode(this.bending, this.aero),
