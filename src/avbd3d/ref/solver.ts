@@ -205,6 +205,19 @@ export class Solver implements SolverParams {
    * contacts (./manifold.ts) only. See docs/API.md "Step-start lever arms".
    */
   stepStartArms = false;
+  /**
+   * Release sliding anchors (STE-3764, 2026-12-05), not in the demo: false (the default) runs the ported code, which
+   * keeps a contact's anchors while its stick bit is set and updates the stick bit only while the row's force is inside
+   * the friction cone. A contact that slides clamped at the cone from its first iteration (a box pushed up a slope it
+   * rested on) then keeps the anchors of where it rested, and once it stops its tangential rows recover (1 − α) of that
+   * error a step: at 1/60 the box slides back down a 20° slope at 0.01 × C0 / dt (0.14 m/s from 0.235 m), toward where
+   * it rested. true applies 2D upstream's rule (avbd-demo2d's |λ_t| < μ|λ_n|) when the contacts are carried over: a
+   * contact whose last tangential force was at the cone (at least SLIDING_CONE_FRACTION, 0.999, of μ|λ_n|) was sliding,
+   * so it drops its stick bit and takes the new points as anchors. A contact inside the cone keeps its anchors. A
+   * contact held at or above 0.999 of its friction limit counts as sliding. Manifold contacts (./manifold.ts) only; the
+   * GPU's counterpart is GpuSolverOptions.releaseSlidingAnchors. See docs/API.md "Release sliding anchors".
+   */
+  releaseSlidingAnchors = false;
   private sleepBook: SleepState | null = null;
 
   /** In creation order; iterated newest-first to match the C++ linked lists. */

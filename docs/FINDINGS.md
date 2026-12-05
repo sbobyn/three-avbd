@@ -98,6 +98,121 @@ the step before).
   other reasons, and is revisited after the compound turn check (STE-3746), by counting how many of the `ccd`-on
   residue remain and reading their entry h0.
 
+## 2026-12-05 — `releaseSlidingAnchors` (opt-in, reference and GPU): a contact whose last friction force was at the cone takes fresh anchors at the step start, so a stopped box is no longer drawn back toward where it rested (≤ 0.22 mm after a stop, against up to 353 mm); bounds 6 and 7 missed as written and were replaced by the lead's ruling (STE-3764)
+
+Source: `main` at `a6600de` plus the `ste-3764-release-sliding-anchors` branch (merged with `main` at `2cb5adf`):
+[`wgsl-release-sliding-anchors.ts`](../src/avbd3d/gpu/wgsl-release-sliding-anchors.ts), `GpuSolverOptions` and
+`WorldOptions.releaseSlidingAnchors`, and the reference's `Solver.releaseSlidingAnchors`
+([`manifold.ts`](../src/avbd3d/ref/manifold.ts) `initialize`). Bounds in
+`tests-gpu/release-sliding-anchors.gpu.test.ts` and `tests/release-sliding-anchors-ref.test.ts`; the mechanism
+evidence in `scripts/release-sliding-anchors.ts` (parts `trace`, `dense`, `incline`, `ref`, `flags`, `variants`,
+`pile`). Headless Dawn on the M4 Max (`apple · metal-3`); poses and contact records, no timings. **No cost claimed,
+and no M1 or GTX 1080 figures.**
+
+Box: a 0.3 m cube of density 1 (0.027 kg), μ 0.5, g 9.81, rested 60 steps, then 2 m/s with its contact history kept.
+
+**The mechanism (measured first in scratch, the script reproduces every figure to 0.01 mm).**
+- A contact keeps its anchors while its stick bit is set, and the dual updates the stick bit only while the row's
+  force is inside the cone (Eq. 16, as the reference and avbd-demo3d do). A contact clamped at the cone from its first
+  iteration therefore keeps its stick bit and its rest anchors for the whole slide: at dt 1/30, C0 along the slide
+  equals the distance slid (375 mm at the stop).
+- After the stop the rows are inside the cone and friction is about zero (+0.007 μN on the flat). The rows are met
+  by the box moving back (1 − α) of the stale C0 a step, the C0 (1 − α) term of the contact row: 0.01 × 0.375 m × 30
+  = 0.1125 m/s predicted, 0.111–0.113 read on the flat; 0.01 × 235.56 mm × 60 = 141.3 mm/s predicted and read on 20°.
+  C0 decays as 0.99^k (375.27 × 0.99^37 = 258.7 mm against 258.72 read).
+- At 10 iterations the unconverged residual eventually exceeds the 1e-5 stick threshold, the bits clear and the box
+  stops part-way (flat 1/30: step 42, 94 mm back; 20°: about step 80, 114 mm back). At 40 iterations it is pulled
+  almost all the way (353 mm; 221 mm on 20°, still moving at step 200).
+- dt 1/60 on the flat does not show it: in the push's first iteration a resting row stays inside the cone while the
+  step's slide is at most μN per contact over its penalty, 33 mm, and the slide is 33.3 mm. Two contacts ramp to 320
+  (β × 32 mm) and clear; the other two clear at step 30, before the stop. At 1/30 the slide is 61 mm and none clears.
+- The reuse path (`copyContacts`, `reuseContacts` on by default) keeps anchors whatever the stick bit says while
+  neither body has moved more than `REUSE_LIN_TOL` (2 mm); a fix has to cover it too.
+- The incline slide-back was expected to be something else (anchors refreshed from the second step): MISSED. The −103
+  mm/s already present in the stop step is this pull-back, not an overshoot; friction is +0.746 μN up the slope from
+  the second step after the stop, holding.
+
+**The CPU reference.** Same rule. On 20° it reproduces the GPU figure for figure (stop at step 16 at 232.8–232.9 mm, 36.6 mm
+from the rest pose at step 200, at 10 and 40 iterations): upstream behaviour, so the remedy is opt-in in both. On the
+flat it escapes, not by a different rule: at its second step its feature keys change from 0x20200… to 0x1020200…, the
+reference face moving from one box to the other, so its contacts restart fresh, ramp to 515 and slide 1271.7 mm at 10
+iterations (3.1× Coulomb's 408 mm, STE-3763's defect), with no pull-back. My expectation that "the reference does the
+same within 10%" missed on the flat. No single GPU flag explains the flat difference (I expected `massPenalty`:
+MISSED): with `massPenalty`, `startAtRest`, `reuseContacts` and `matchNearest` all off the GPU loses its feature match
+at the first step and slides 1271.3 mm; with any one of them on, the pull-back comes back.
+
+**Remedies, ranked in the design note (scratch rewrites through `shaders.contacts`).**
+1. **Built: the step-start cone test** (2D upstream's `|λ_t| < μ|λ_n|`). A contact whose last tangential force was at
+   the cone is not stuck: the narrowphase gives it this step's points, and `copyContacts` clears its stick bit and
+   moves its B anchor under A's along the tangents (its tangential C0 zero, the normal row as it was).
+2. The narrowphase part alone: within 0.5 mm of 1 here, but leaves the reuse path able to keep 2 mm-old anchors.
+3. Clearing the stick bit in the dual when clamped: the same intent, not measured; it would still need the reuse path.
+4. A 2D-style |C0_t| threshold at the step start: not measured; 3D's 1e-5 m is the size of a resting C0, and 2D's
+   1 cm would leave up to 1 cm of pull-back.
+
+**The threshold, `SLIDING_CONE_FRACTION` = 0.999** (`ref/body.ts`, shared by both): a contact whose last |λ_t| is at
+least 0.999 μ|λ_n| (λ_t not zero) counts as sliding. So a contact held between 99.9% and 100% of its friction limit
+takes fresh anchors each step: whatever it slipped that step is not recovered, and it creeps if its force falls short
+of holding it. Bound 8 (99%) holds; item 10 (99.95%) is logged below.
+
+**Bounds** (fixed by the lead and committed before the first run; margins 3 and 4 were set after the scratch
+figures had been seen). Each runs in two arms: the option against the default, and the option with
+`frictionPenaltyReset` against `frictionPenaltyReset` alone.
+
+| Bound | Option against default | Option + reset against reset |
+|---|---|---|
+| 1. Flat pull-back, along the slide over 300 steps after the stop, < 1 mm | 1/30: 0.00 mm (default 94.0 / 353.3); 1/60: 0.22 / 0.00 (1.28 / 0.77) | 1/30: 0.00 (353.3 / 353.3); 1/60: 0.01 / 0.00 (2.69 / 10.46) |
+| 2. 20° slide-back after the stop, ≤ 10 mm | 0.03 / 0.00 mm (113.7 / 221.4) | 0.20 / 0.00 (99.7 / 221.5) |
+| 3. \|distance ÷ 0.4077 − 1\| ≤ default's + 0.02 | fresh: equal in all 8 cells; settled 1/60 10 it 1.261× (1.254×), 40 it 0.965× (0.964×), 1/30 0.920× (0.911×) | fresh equal; settled 0.961× (0.961×), 0.920× (0.911×) |
+| 4. Rider: μ_eff ≥ default − 0.02, slip ≤ default + 1 mm | 10 it 0.235 / 84.2 mm, 40 it 0.443 / 0: equal | 0.429 / 0, 0.499 / 0: equal |
+| 5. Agreement scenes; STE-3763's cases; card house; cloth pile | pass; stack drift 0.012 mm (0.001), drop 47.87 (47.88), pile 16.21 (16.21), 20° 0.17 (0.83), pyramid 160.70 (160.66), none lost; card house 12.70 mm, none fell; cloth pile 22.1 mm closest, median height 0.93 | pass; 20° 0.33 (0.31), pyramid 160.69 (160.64); card house 13.33; cloth 21.9 mm, 0.92 |
+| 6. Sticking unchanged (see below) | **missed as written**; held as ruled | **missed as written**; held as ruled |
+| 7. Reference, 20°, ≤ 10 mm after the stop (`tests/`) | **missed as written at 40 it**; held as ruled | — |
+| 8. Slope at 99% of μ, moves ≤ 1 cm wherever the default does | 5.20–5.21 mm (5.20–5.21) | 5.21–5.38 mm (5.20–5.39) |
+
+The normal settle after a stop (3.7–4.6 mm) is logged, not bounded, and is the same with and without the option.
+
+- **Bound 6 missed as written**: "every contact's stick bit equal to the default's at every 10th step" fails on the
+  3 × 3 × 3 pile in both arms. At the reads of steps 60–90 one pair of side-by-side boxes (slots 6–5), and at
+  100–160 another (7–5), carries its four contacts on the other box's face (keys 0x1020200–3 against 0x20200–3). On
+  every contact whose pair and key match, the stick bit is equal (6436 matched contact-reads, 0 differ; 88 under
+  another key); poses within 0.0029 mm. The other scenes held as written: World box at rest on 20° 0.012 mm,
+  reference-path box 0.010, stack of 10 0.0125, sticking rider 0.0000 (with reset 0.0009), stick bits equal.
+  **Replaced after the first run by the lead's ruling (2026-12-05)**: stick bits compared on contacts whose body pair
+  and feature key match, other keys counted and logged per step, the 0.1 mm pose bound unchanged. That holds; it is
+  not a pass of the original.
+- **The lead's diagnostic, which pile contact the option releases** (`scripts/release-sliding-anchors.ts pile`):
+  none. No contact of the settling pile ends any of steps 1–200 at |λ_t| ≥ 0.999 μ|λ_n| (none at 0.99–0.999 either),
+  in either arm, with or without the option. My expectation (some during the first steps of the settle) missed. The
+  option with its test made never true (0.999 → 1e30 in the compiled `slidingAtCone`) gives the option's poses and
+  keys bit for bit, and the same 0.0029 mm and other keys against the default (the stack of 10 likewise, 0.0125 mm).
+  So the option does not act on the pile: the difference is the rewritten contacts module compiling to other float
+  arithmetic, which tips a near-tie between two parallel faces. The 0.01 mm figures of the still scenes above are that
+  too.
+- **Bound 7 missed as written at 40 iterations**: the stop, "the first step with up-slope velocity ≤ 0", is never
+  met: with the option the reference box stops dead at step 16 at +5.1e-10 m/s and does not cross zero (+3.9e-12 at
+  step 500), moving 0.0000 mm. At 10 iterations it held as written: stop at step 16, then 0.005 mm. **Replaced after
+  the first run by the lead's ruling**: the stop is the first step with up-slope speed below 1e-3 m/s (bound 3's and
+  #347's rest threshold); then step 16, 0.00 mm at 40 iterations and 0.01 mm at 10. Without the option: 221.4 mm.
+- **Item 9, GPU against the reference with both options on** (seeded single steps by the parity test's rules): the
+  20° case agrees at steps 60, 120 and 200 (keys match, λ within 1.7e-5, poses within 3.3e-7). The flat case,
+  reported not asserted, was expected to be skipped by the reference's face change: **that expectation was wrong**;
+  seeded, it agreed too (keys match, poses within 1.8e-7).
+- **Item 10, 99.95% of μ (tan θ 0.49975), logged not bounded**: the option alone moves as the default (5.20 mm; 5.57
+  against 5.56 at 1/30, 10 iterations). **With `frictionPenaltyReset` it moves more than `frictionPenaltyReset`
+  alone**: 9.29 against 6.95 mm at dt 1/60, 10 iterations; 6.39 against 5.96 at 40; 5.93 against 5.62 and 5.81 against
+  5.22 at dt 1/30. Not explained.
+
+**Not covered: the geometry path and the SDF backend.** The option rewrites only the built-in contacts module (boxes,
+spheres, hulls, capsules, particles). Contacts made by `emitStaged` (meshes, heightfields, compounds) and by an SDF
+backend keep their anchors as without it, and still pull back.
+
+**Open, unexplained (out of scope, the lead's item 11):**
+- After any stop the box's centre moves 3.7–4.6 mm along the normal, with the option and without it, in every case.
+  My unverified reading is the box's slide tilt settling.
+- A box resting on 20° in the reference-built GPU path drifts 5.4 mm over steps 60–600 under the default (5.447 mm in
+  the script), against 0.01 mm through `World`. The option does not change it.
+
 ## 2026-12-05 — Contacts are made only where shapes overlap: a corner held 2-12 mm above the ground, inside the margin or not, gets no contact on a box floor or either heightfield mode; 2208's missing contact is the rule working as written (STE-3760, measurement only, no solver change)
 
 Source: `main` at `2cb5adf`, `scripts/spin-probe.ts margin` (branch `ste-3762-margin-contacts`). Expectations were
