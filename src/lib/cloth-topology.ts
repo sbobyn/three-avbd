@@ -356,7 +356,7 @@ export interface ClothRings {
  * non-manifold edge become separate runs, joined by the particle itself. A run longer than the
  * RING entries left keeps evenly spaced neighbours (a coarser polygon of the same fan).
  */
-export function oneRings(topology: ClothTopology): ClothRings {
+export function oneRings(topology: Pick<ClothTopology, 'particleCount' | 'triangles'>): ClothRings {
   const { particleCount: P, triangles } = topology;
   const K = triangles.length / 3;
   // Triangles per particle (CSR), each as the two corners after it in the triangle's winding
@@ -442,7 +442,7 @@ export function oneRings(topology: ClothTopology): ClothRings {
  * the sum of cross(x_i − x_p, x_{i+1} − x_p) over its ring, normalised (zero where it sums to zero).
  * `positions` is x, y, z per particle.
  */
-export function ringNormals(topology: ClothTopology, rings: ClothRings, positions: ArrayLike<number> = topology.positions): Float64Array {
+export function ringNormals(topology: Pick<ClothTopology, 'particleCount' | 'positions'>, rings: ClothRings, positions: ArrayLike<number> = topology.positions): Float64Array {
   const P = topology.particleCount;
   const out = new Float64Array(3 * P);
   const ring = rings.ring;

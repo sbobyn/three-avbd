@@ -3,17 +3,20 @@
 // the vertex shader from the buffer the solver writes. No copies, no readback. A compound's parts
 // of the mesh's shape are an instance each (STE-3343 WC-10), placed by the part's fixed pose in the
 // body's frame. ParticleMesh does the same for the particle region (D1-7): one small sphere per
-// particle slot.
+// particle slot. ClothMesh draws a cloth's triangles and TetMesh tet bodies' boundary surfaces
+// (STE-3658, 2026-12-05) from their particles' slots.
 
-import { abs, attribute, cross, faceDirection, instanceIndex, materialColor, max, min, normalGeometry, normalize, positionGeometry, select, sign, storage, transformNormalToView, uint, varying, vec3 } from 'three/tsl';
+import { abs, attribute, cross, faceDirection, instanceIndex, length, materialColor, max, min, normalGeometry, normalize, positionGeometry, select, sign, storage, transformNormalToView, uint, uniform, varying, vec3 } from 'three/tsl';
 import * as THREE from 'three/webgpu';
-import { B_POS, B_ROT, B_SIZE, BODY_FLOATS } from '../avbd3d/gpu/layout.ts';
+import { B_INITIAL_POS, B_INITIAL_ROT, B_POS, B_ROT, B_SIZE, BODY_FLOATS } from '../avbd3d/gpu/layout.ts';
 import type { HullShape } from '../avbd3d/shapes.ts';
 import type { Cloth } from './cloth.ts';
 import { oneRings, RING } from './cloth-topology.ts';
+import { blendPoseNode } from './interpolate.ts';
 import { assertOwner } from './identity.ts';
 import { BodyLifecycleError } from './lifecycle.ts';
-import type { ParticleSet } from './particles.ts';
+import type { ParticleSet, TetElements } from './particles.ts';
+import { tetSurface } from './tet-surface.ts';
 import type { Body, World } from './world.ts';
 
 type Vec3 = THREE.Node<'vec3'>;
@@ -115,6 +118,8 @@ export class BodyMesh extends THREE.Mesh<THREE.InstancedBufferGeometry, THREE.No
   private readonly colorIds: Uint32Array;
   private readonly includeDisabled: boolean;
   private disposed = false;
+  /** world.alpha, written before each draw (STE-3757, 2026-12-05): read only when the World was made with `interpolate`. */
+  private readonly alpha = uniform(1);
 
   constructor(world: World, options: BodyMeshOptions = {}) {
     world.assertLive('BodyMesh');
@@ -178,6 +183,12 @@ export class BodyMesh extends THREE.Mesh<THREE.InstancedBufferGeometry, THREE.No
     const base = body.mul(VEC4_PER_BODY);
     const pos = bodies.element(base.add(B_POS / 4));
     const rot = bodies.element(base.add(B_ROT / 4)) as unknown as Vec4;
+    // Drawing between steps (STE-3757, 2026-12-05; ./interpolate.ts): with the World's `interpolate`, the pose blended
+    // at world.alpha from the record's step-start pose (initialPos, initialRot) to its pose now. Whole bodies and
+    // compound parts are placed from `pose` alike (place, below)
+    const pose = world.interpolate
+      ? blendPoseNode(bodies.element(base.add(B_INITIAL_POS / 4)) as unknown as Vec4, bodies.element(base.add(B_INITIAL_ROT / 4)) as unknown as Vec4, pos as unknown as Vec4, rot, this.alpha)
+      : { pos: pos.xyz as unknown as Vec3, rot };
     // The instance's part: its centre and turn in the body's frame, and its size (a whole body: none, and the body's size)
     const parts = storage(this.partPoses, 'vec4', capacity * (PART_FLOATS / 4)).toReadOnly();
     const at = parts.element(instanceIndex.mul(PART_FLOATS / 4));
@@ -186,7 +197,7 @@ export class BodyMesh extends THREE.Mesh<THREE.InstancedBufferGeometry, THREE.No
     const size = select(at.w.greaterThan(0.5), partSize, bodies.element(base.add(B_SIZE / 4)).xyz) as unknown as Vec3;
     // A vertex in the part's frame to the world: turned by the part, moved to it, then the body's pose (a
     // whole body's turn is the identity and its centre 0, which change nothing)
-    const place = (v: Vec3) => rotate(rot, rotate(turn, v).add(at.xyz)).add(pos.xyz);
+    const place = (v: Vec3) => rotate(pose.rot, rotate(turn, v).add(at.xyz)).add(pose.pos);
     if (this.kind === 'capsule') {
       // A capsule's record (layout.ts SHAPE_CAPSULE): radius size.x / 2, half segment size.y / 2 - radius.
       // The unit capsule's straight part (|y| <= 0.5) spans the segment; each cap keeps its shape,
@@ -196,13 +207,13 @@ export class BodyMesh extends THREE.Mesh<THREE.InstancedBufferGeometry, THREE.No
       const y = positionGeometry.y;
       const along = min(abs(y), 0.5).mul(segment).add(max(abs(y).sub(0.5), 0).mul(diameter)).mul(sign(y));
       material.positionNode = place(vec3(positionGeometry.x.mul(diameter), along, positionGeometry.z.mul(diameter)));
-      material.normalNode = transformNormalToView(normalize(varying(rotate(rot, rotate(turn, normalGeometry)))));
+      material.normalNode = transformNormalToView(normalize(varying(rotate(pose.rot, rotate(turn, normalGeometry)))));
     } else {
       material.positionNode = place(positionGeometry.mul(size));
       // The normal turned with the body (worked out in the vertex stage, where the body's record
       // is at hand, and interpolated); divided by the size first, so a stretched shape's normals
       // stay square to its faces
-      material.normalNode = transformNormalToView(normalize(varying(rotate(rot, rotate(turn, normalGeometry.div(size))))));
+      material.normalNode = transformNormalToView(normalize(varying(rotate(pose.rot, rotate(turn, normalGeometry.div(size))))));
     }
     // Colour per body (setColor; a compound's parts share it), else the material's own
     const paint = storage(this.colors, 'vec4', n).toReadOnly().element(body);
@@ -284,6 +295,7 @@ export class BodyMesh extends THREE.Mesh<THREE.InstancedBufferGeometry, THREE.No
     if (this.disposed) throw new Error('BodyMesh: geometry was disposed; remove the mesh from the scene');
     this.world.flushCommands();
     if (this.drawnVersion !== this.world.version) this.refresh();
+    if (this.world.interpolate) this.alpha.value = this.world.alpha;
   };
 }
 
@@ -465,5 +477,125 @@ export class ClothMesh extends THREE.Mesh<THREE.BufferGeometry, THREE.NodeMateri
     this.world.flushCommands();
     // A removed cloth's slots may be another set's: draw nothing
     if (!this.cloth.alive) this.geometry.setDrawRange(0, 0);
+  };
+}
+
+export interface TetMeshOptions {
+  /** A node material: its position and normal are set here, so a material already drawing another mesh is copied. Default: MeshStandardNodeMaterial. */
+  material?: THREE.NodeMaterial;
+  /**
+   * m (finite, ≥ 0, default 0): each vertex drawn this far out along its normal. The boundary passes through the
+   * particles' centres, so two bodies resting on each other are drawn about two radii apart; the particles' radius
+   * here draws the surface where the bodies touch (at a corner, where that radius's sphere is).
+   */
+  offset?: number;
+}
+
+/** The attribute names a TetMesh's geometry carries (each a particle slot, as ClothMesh's). */
+export const TET_ATTRIBUTES = Object.freeze({ slot: 'tetSlot', ring0: 'tetRing0', ring1: 'tetRing1' });
+
+/** The geometry a TetMesh draws: each body's boundary triangles (tetSurface), each surface particle's slot and one-ring slots. */
+export function tetGeometry(elements: readonly TetElements[]): { geometry: THREE.BufferGeometry; triangles: number; droppedRingTriangles: number } {
+  const parts = elements.map((e) => ({ e, surface: tetSurface(e.tets) }));
+  const V = parts.reduce((n, p) => n + p.surface.particles.length, 0);
+  const T = parts.reduce((n, p) => n + p.surface.local.length / 3, 0);
+  const slots = new Float32Array(V);
+  const ring0 = new Float32Array(4 * V);
+  const ring1 = new Float32Array(4 * V);
+  const index = new Uint32Array(3 * T);
+  let v0 = 0;
+  let t0 = 0;
+  let droppedRingTriangles = 0;
+  for (const { e, surface } of parts) {
+    const { particles, local } = surface;
+    const top = e.set.slot(e.set.count - 1);
+    if (!(top < EXACT_SLOT)) throw new RangeError(`TetMesh: slot ${top} does not fit a vertex attribute exactly (below ${EXACT_SLOT})`);
+    const { ring, droppedTriangles } = oneRings({ particleCount: particles.length, triangles: local });
+    droppedRingTriangles += droppedTriangles;
+    for (let p = 0; p < particles.length; p++) {
+      slots[v0 + p] = e.set.slot(particles[p]);
+      for (let k = 0; k < RING; k++) (k < 4 ? ring0 : ring1)[4 * (v0 + p) + (k & 3)] = e.set.slot(particles[ring[RING * p + k]]);
+    }
+    for (let k = 0; k < local.length; k++) index[t0 + k] = v0 + local[k];
+    v0 += particles.length;
+    t0 += local.length;
+  }
+  const geometry = new THREE.BufferGeometry();
+  // Placed in the vertex shader; the attribute only gives the vertex count
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(3 * V), 3));
+  geometry.setAttribute(TET_ATTRIBUTES.slot, new THREE.Float32BufferAttribute(slots, 1));
+  geometry.setAttribute(TET_ATTRIBUTES.ring0, new THREE.Float32BufferAttribute(ring0, 4));
+  geometry.setAttribute(TET_ATTRIBUTES.ring1, new THREE.Float32BufferAttribute(ring1, 4));
+  geometry.setIndex(new THREE.BufferAttribute(index, 1));
+  return { geometry, triangles: T, droppedRingTriangles };
+}
+
+/**
+ * Draws tet bodies (World.addTets) as their boundary surfaces straight from the solver's body buffer (STE-3658
+ * D5, 2026-12-05), on ClothMesh's pattern: one mesh for any number of bodies, each vertex a surface particle
+ * placed in the vertex shader at its slot, with no readback. Any tet list: the faces of exactly one tet
+ * (tetSurface), so faces two tets share are never drawn and separate bodies are separate closed surfaces. A
+ * vertex's normal is the area-weighted normal of its particle's one-ring on the surface (up to 8 neighbours, as
+ * ClothMesh's; `droppedRingTriangles` counts what did not fit), so the normals are smooth everywhere: a lattice
+ * cube's edges and corners are shaded round while its outline stays sharp. The material is one-sided (the
+ * surfaces are closed and wound outward). Leave the mesh at the identity transform: positions are world
+ * positions. Once any of its bodies is removed it draws nothing (their slots may be another set's): make one
+ * mesh for each group removed together.
+ */
+export class TetMesh extends THREE.Mesh<THREE.BufferGeometry, THREE.NodeMaterial> {
+  readonly world: World;
+  readonly elements: readonly TetElements[];
+  readonly offset: number;
+  /** Boundary triangles drawn. */
+  readonly triangles: number;
+  /** Triangles left out of the surface vertices' 8-neighbour rings, counted at each vertex (those normals are a coarser fan's). */
+  readonly droppedRingTriangles: number;
+  private disposed = false;
+
+  constructor(world: World, tets: TetElements | readonly TetElements[], options: TetMeshOptions = {}) {
+    world.assertLive('TetMesh');
+    if (!world.bodyAttribute) throw new Error('TetMesh: the world has no body attribute (create it with a renderer)');
+    if (!world.maxParticles) throw new Error('TetMesh: the world has no particle region (create it with maxParticles)');
+    const elements = Array.isArray(tets) ? [...(tets as readonly TetElements[])] : [tets as TetElements];
+    if (!elements.length) throw new Error('TetMesh: at least one TetElements');
+    for (const e of elements) {
+      if (e === null || typeof e !== 'object' || e.world !== world || !e.holding) throw new Error('TetMesh: every TetElements must be live tets of this world');
+    }
+    const offset = options.offset ?? 0;
+    if (typeof offset !== 'number' || !(offset >= 0) || !Number.isFinite(offset)) throw new RangeError(`TetMesh: offset is finite and at least 0 (m), not ${String(offset)}`);
+    const { geometry, triangles, droppedRingTriangles } = tetGeometry(elements);
+    let material = options.material ?? new THREE.MeshStandardNodeMaterial();
+    if (claimed.has(material)) material = material.clone();
+    claimed.add(material);
+    super(geometry, material);
+    this.world = world;
+    this.elements = elements;
+    this.offset = offset;
+    this.triangles = triangles;
+    this.droppedRingTriangles = droppedRingTriangles;
+    const bodies = storage(world.bodyAttribute, 'vec4', world.solver.bodyCapacity * VEC4_PER_BODY).toReadOnly();
+    const at = (slot: THREE.Node<'float'>) => bodies.element(uint(slot).mul(VEC4_PER_BODY).add(B_POS / 4)).xyz as unknown as Vec3;
+    const ring0 = attribute(TET_ATTRIBUTES.ring0, 'vec4');
+    const ring1 = attribute(TET_ATTRIBUTES.ring1, 'vec4');
+    const own = at(attribute(TET_ATTRIBUTES.slot, 'float'));
+    const around = [ring0.x, ring0.y, ring0.z, ring0.w, ring1.x, ring1.y, ring1.z, ring1.w].map((slot) => at(slot).sub(own));
+    let normal: Vec3 = cross(around[0], around[1]);
+    for (let k = 1; k + 1 < RING; k++) normal = normal.add(cross(around[k], around[k + 1]));
+    // A zero sum (no ring) moves nothing rather than dividing by 0
+    const unit = normal.div(max(length(normal), 1e-30)) as Vec3;
+    material.positionNode = offset > 0 ? own.add(unit.mul(offset)) : own;
+    material.normalNode = transformNormalToView(normalize(varying(normal)));
+    material.side = THREE.FrontSide;
+    this.frustumCulled = false;
+    geometry.addEventListener('dispose', () => {
+      this.disposed = true;
+    });
+  }
+
+  onBeforeRender = (): void => {
+    this.world.assertLive('TetMesh render');
+    if (this.disposed) throw new Error('TetMesh: geometry was disposed; remove the mesh from the scene');
+    this.world.flushCommands();
+    if (!this.elements.every((e) => e.holding)) this.geometry.setDrawRange(0, 0);
   };
 }

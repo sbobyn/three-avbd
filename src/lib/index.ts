@@ -19,7 +19,7 @@ export type { CompoundPart, BoxPart, SpherePart, CapsulePart, HullPart } from '.
 export type { StaticMeshGeometry, StaticMeshArrays, StaticMeshBufferGeometry, StaticMeshOptions, StaticMeshInfo } from './static-mesh.ts';
 export type { HeightfieldOptions, HeightfieldInfo } from './heightfield.ts';
 export type { CookReport } from '../queries/mesh-cook.ts';
-export { BodyMesh, ParticleMesh, ClothMesh, hullGeometry } from './mesh.ts';
+export { BodyMesh, ParticleMesh, ClothMesh, TetMesh, hullGeometry } from './mesh.ts';
 export { Cloth } from './cloth.ts';
 export { ParticleSet, DistanceConstraints, Attachment, Target, TargetGroup } from './particles.ts';
 export type { TetElements, TetOptions, AeroElements, AeroOptions, BendingElements, ParticleOptions, DistanceEnd, DistanceOptions, BendingOptions, AttachOptions, TargetPose, Skin, AttachmentSkin, AttachmentInfluence } from './particles.ts';
@@ -30,7 +30,7 @@ export { QuerySnapshot, QuerySnapshotStaleError, QuerySnapshotDisposedError } fr
 export type { QuerySnapshotOptions, QueryShape, QuerySphere, QueryBox, QueryCapsule, SweepShape, QueryPose, QueryFilter, ListQueryOptions, ClosestPointOptions, SnapshotBodyRef, SnapshotRayHit, SnapshotOverlapHit, SnapshotSweepHit, SnapshotClosestHit, SnapshotList } from './query-snapshot.ts';
 export { convexHull, type HullShape } from '../avbd3d/shapes.ts';
 export { latticeTets, snhParameters } from '../avbd3d/ref/tet.ts';
-export type { BodyMeshOptions, ParticleMeshOptions, ClothMeshOptions } from './mesh.ts';
+export type { BodyMeshOptions, ParticleMeshOptions, ClothMeshOptions, TetMeshOptions } from './mesh.ts';
 export type { ClothOptions, ClothPaintOptions, ClothPaint, ClothSkin, ClothMatrix, ClothConstraints, ClothBending } from './cloth.ts';
 export type { TetherRest } from './cloth-tethers.ts';
 export type { ClothTopology } from './cloth-topology.ts';

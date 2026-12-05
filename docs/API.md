@@ -65,7 +65,9 @@ flowchart TD
   Solve -. "ccd on, 2026-12-04 STE-3746 (branch ste-3746-ccd-turn-check): turn check after the solve (CcdTurnStage3D, ccd-turn.ts) pushes boxes' and hulls' corners back out of fixed bodies' contact planes" .-> Buffers
   SDF --> Solve
   Solve --> Buffers[GPU body, joint and contact buffers]
-  Buffers --> Draw[BodyMesh / ParticleMesh / ClothMesh / Three.js zero-copy drawing]
+  Buffers --> Draw[BodyMesh / ParticleMesh / ClothMesh / TetMesh / Three.js zero-copy drawing]
+  Buffers -. "WorldOptions.interpolate, 2026-12-05 STE-3757: BodyMesh also reads each record's initialPos and initialRot (the step-start pose) and blends to pos and rot" .-> Draw
+  TimeDebt -. "2026-12-05 STE-3757: world.alpha = carried time / dt, copied into BodyMesh's alpha uniform before each draw" .-> Draw
   Buffers --> Read[Explicit asynchronous readback]
   Read --> World
   World --> App
@@ -579,8 +581,12 @@ flowchart TD
   [`tests-gpu/heightfield-capsule.gpu.test.ts`](../tests-gpu/heightfield-capsule.gpu.test.ts) and
   [`tests-gpu/heightfield-box-hull.gpu.test.ts`](../tests-gpu/heightfield-box-hull.gpu.test.ts).
 - **Rendering and observations:** [`BodyMesh`](../src/lib/mesh.ts) reads solver-backed
-  storage with the same renderer/device; `ParticleMesh` and (D3-1, 2026-12-03) `ClothMesh` read
-  the particle region's records the same way. Contact events and raycasts cross the asynchronous
+  storage with the same renderer/device; `ParticleMesh`, (D3-1, 2026-12-03) `ClothMesh` and (STE-3658,
+  2026-12-05, branch `ste-3658-tet-mesh`) `TetMesh` read the particle region's records the same way.
+  `TetMesh`'s triangles come from [`tet-surface.ts`](../src/lib/tet-surface.ts) (`tetSurface`, no Three.js), built
+  once on the CPU; no solver call, WGSL, buffer or binding. With `interpolate` (2026-12-05, STE-3757) `BodyMesh` also reads
+  each record's step-start pose (`initialPos`, `initialRot`) from the same binding and a per-mesh alpha uniform
+  ([Drawing between steps](#drawing-between-steps-opt-in--2026-12-05-ste-3757)). Contact events and raycasts cross the asynchronous
   observation boundary through [`contacts.ts`](../src/lib/contacts.ts) and
   [`raycast.ts`](../src/avbd3d/gpu/raycast.ts). Caller-owned renderer/materials remain separate
   from World-owned storage; see the destruction contract below.
@@ -1163,9 +1169,10 @@ device, settings and provenance must accompany performance claims.
 | `src/lib/skeleton-binding.ts` | Skeleton binding (D2-6, STE-3655, 2026-12-03): `SkeletonBinding` (`World.bindSkeleton`), bound bones to a target group, capsule/sphere/box proxies driven by their bones, pins and attachments of particles to bones or to a SkinnedMesh's skin weights remapped to the bound targets; public World API only |
 | `src/lib/cloth.ts`, `cloth-topology.ts` | Cloth (D3-1, STE-3653, 2026-12-03): `World.addCloth` and the `Cloth` handle (`cloth.ts`: option checks, painted attributes, masses, constraint groups, pins, `repaint`), and the pure host extraction behind it (`cloth-topology.ts`: weld, degenerate triangles, edges, hinges and bend pairs, area, one-rings for normals); public World API only, no solver, WGSL, buffer or descriptor row. Since D3-4 (2026-12-03) `bending` makes `World.addBending` elements on the hinges (`ClothBending` groups); the bending record, its WGSL variants (`avbd3d/gpu/wgsl-bending.ts`) and the CPU reference (`avbd3d/ref/bending.ts`) are the solver's. Since D3-5 (2026-12-04) `aero` makes `World.addAero` elements on the triangles (`cloth.aero`); the record, `avbd3d/gpu/wgsl-aero.ts` and `avbd3d/ref/aero.ts` are the solver's. Since D3-6 (2026-12-04) `damping` passes Rayleigh damping to its finite distance groups and bending groups; the record word, `avbd3d/gpu/wgsl-damping.ts` and the reference's `damping` fields are the solver's. Since 2026-12-04 (STE-3653) `tethers` makes one strain-limited `addDistanceConstraints` group from the anchors (`cloth.tethers`), its pairs from `cloth-tethers.ts` (a multi-source shortest path over the edges, host side, plain arrays); no solver change |
 | `src/avbd3d/ref/hinge.ts`, the hinge text of `src/avbd3d/gpu/wgsl-solve.ts` | Hinges (STE-3336/3337/3338, 2026-12-03): the reference `Hinge` (opt-in: the oracle's forces are untouched) and the GPU variant it validates; `examples/hinges-scene.ts` (20-link chain, 200 ragdolls on stairs) through `World` |
-| `src/avbd3d/ref/tet.ts` | Tetrahedral soft bodies, CPU reference (D5 slice 1, STE-3658, 2026-12-04): `TetElement` (Stable Neo-Hookean, Smith et al. 2018 Eqn. 11 without the log term; per-particle gradient and exact PSD 3 × 3 block in the particle solve; no dual), `snhParameters`/`lame`, `latticeTets` (5 tets a cell) and the test-only `ParticlePlane`; opt-in, so the oracle's forces and solver are untouched; validated by `tests/tet-reference.test.ts`. Since slice 2 (2026-12-04) the reference the GPU element is validated against; `latticeTets` and `snhParameters` are exported from the package |
+| `src/avbd3d/ref/tet.ts` | Tetrahedral soft bodies, CPU reference (D5 slice 1, STE-3658, 2026-12-04): `TetElement` (Stable Neo-Hookean, Smith et al. 2018 Eqn. 11 without the log term; per-particle gradient and exact PSD 3 × 3 block in the particle solve; no dual), `snhParameters`/`lame`, `latticeTets` (5 tets a cell) and the test-only `ParticlePlane`; opt-in, so the oracle's forces and solver are untouched; validated by `tests/tet-reference.test.ts`. Since slice 2 (2026-12-04) the reference the GPU element is validated against; `latticeTets` and `snhParameters` are exported from the package. Since 2026-12-05 (branch `ste-3658-tet-damping`) opt-in `TetElement.damping` β: strain-rate (Kelvin–Voigt) damping, reference only (no World option or GPU term yet), validated by `tests/tet-damping-ref.test.ts` (SOFT_BODY_DESIGN §8 item 2) |
 | `src/avbd3d/gpu/wgsl-tet.ts`, `src/lib/particles.ts` `TetElements`, `World.addTets` | Tet elements on the GPU (D5 slice 2, STE-3658, 2026-12-04): the `T_TET` record (`layout.ts`), the particle-primal and topology rewrites compiled at the first tet (`GpuSolver3D.enableTets`, `appendTets`, `setTetsEnabled`), and the World's handle; validated by `tests-gpu/tet.gpu.test.ts` (single steps against `TetElement`, World envelopes); measurements in `scripts/tet-measure.ts`, the lone-tet drift and its fix (the displacement-gradient form, slice 3) emulated in `scripts/tet-rest-drift.ts` |
 | `World.addTets({ collide })`, `tetExclusions` (`src/lib/world.ts`), `particlePairMarginFraction` (`wgsl-particle-margin.ts`) | Tet contact (D5 slice 3, STE-3658, 2026-12-05): colliding tet bodies through the self-collision broadphase, the pairs sharing a tet kept apart through `excludeParticlePairs` (tied to the tet's slot), and the opt-in pair margin; validated by `tests/tet-contact.test.ts`, `tests-gpu/tet-contact.gpu.test.ts` and `tests/particle-margin-variant.test.ts`; the exclusions' cost in `scripts/tet-measure.ts exclusions`; page `examples/jelly-pour.html` (`jelly-pour-scene.ts`) |
+| `src/lib/tet-surface.ts`, `src/lib/mesh.ts` `TetMesh`, `tetGeometry` | Tet bodies drawn (STE-3658, 2026-12-05, soft-body roadmap item 1 step one): `tetSurface` (boundary faces of any tet list, wound outward) and `TetMesh` (one mesh for any number of `TetElements`, each surface particle placed at its slot in the vertex shader, one-ring normals as `ClothMesh`'s, optional `offset` along the normal); validated by `tests/tet-mesh.test.ts`; used by `examples/jelly-pour.html` |
 | `src/avbd3d/gpu/wgsl-joint-pull.ts` | A fixed joint's pull threshold apart from its fracture word (STE-3338, 2026-12-04): the rewrite of the fixed joint's fracture test that reads `J_PULL` (`rA.w`), compiled at the first joint with `JointSpec.breakPull`; the reference is `Joint.fracturePull`; validated by `tests-gpu/joint-pull.gpu.test.ts`, host side in `tests/joint-pull.test.ts` |
 | `src/avbd3d/gpu/wgsl-gyroscopic-midpoint.ts` | Gyroscopic midpoint (STE-3696 follow-on, 2026-12-04): the opt-in rewrite of `warmStartBodies`' `gyroscopicSpin` call to `gyroscopicMidpoint` (implicit midpoint rule, three Newton steps), applied right after the body-frame inertia rewrite with `gyroscopicMidpoint`; the reference is `gyroscopicMidpoint()` in `src/avbd3d/ref/solver.ts`; validated by `tests/gyroscopic-midpoint.test.ts` and `tests-gpu/gyroscopic-midpoint.gpu.test.ts` |
 | `src/avbd3d/gpu/wgsl-exact-spin.ts` | Exact spin (STE-3698, 2026-12-04): the opt-in rewrite of `updateVelocities`' angular velocity line, the exact inverse of `qadd` (`2 vec(Δq) / (Δq.w h)`, `Δq.w` floored at ½), applied last to every built-in solve module with `exactSpin`; the reference is `exactSpin()` in `src/avbd3d/ref/solver.ts`; validated by `tests/exact-spin.test.ts` and `tests-gpu/exact-spin.gpu.test.ts` |
@@ -2277,7 +2284,7 @@ write paths need no change.
   the origin to 0.05% (`tests-gpu/position-precision.gpu.test.ts`). Its tests at 1 m are unchanged to 1e-7 J.
 - **`querySnapshot()` and ray and shape queries** run on the GPU against hi. Their hits are f32 results, as
   before.
-- **Rendering** (`BodyMesh`, `ParticleMesh`, `ClothMesh`) reads hi from the GPU buffer in the vertex shader and
+- **Rendering** (`BodyMesh`, `ParticleMesh`, `ClothMesh`, `TetMesh`) reads hi from the GPU buffer in the vertex shader and
   needs nothing. Leaving out lo moves a vertex by at most half an ulp, and the vertex path already works in
   f32 world space at one ulp. A 0.1 mm wrinkle blurs past about 800 m, and a body seen from 2 m (a 2 mm
   pixel at 1080p, 60°) jitters by a pixel past about 17 km. Past those distances the fix is camera-relative
@@ -3517,6 +3524,9 @@ Opt-in, absent everywhere by default. Design and plan: [SOFT_BODY_DESIGN](SOFT_B
     (`particleMarginFraction` changes that), and a body landing faster than about one radius a step sinks in on
     impact (no particle CCD): a 5 cm drop of 8.3 mm particles reaches 9.9 mm into a box before settling.
   - Bodies collide with each other only with `collide` ([Tet contact](#tet-contact-d5-slice-3-2026-12-05-ste-3658)).
+  - No damping on the World yet. The CPU reference has strain-rate damping (`TetElement.damping`, 2026-12-05):
+    with it on, a body keeps whatever rigid motion the solve leaks, since that damping never damps rigid motion
+    ([FINDINGS](FINDINGS.md) 2026-12-05; the leak itself is STE-3758).
   - Cost (indicative, not yet measured on a quiet GPU): in a 60 Hz frame of two 120 Hz steps, about 1,000 cubes of
     64 particles at 10 iterations and 128 to 256 at 20 fit in 16 ms on an M4 Max ([FINDINGS](FINDINGS.md); no M1 or
     GTX 1080 figure).
@@ -3565,6 +3575,41 @@ Opt-in, absent by default; [FINDINGS](FINDINGS.md) 2026-12-05 (M4 Max only). Pag
   - Cost: the no-collide list is a sorted list searched by halving (`ignored()`): at 1,000 cubes 279,000 entries, 19
     halvings. Step time with `collide` against without: [FINDINGS](FINDINGS.md) (a ratio under load, not a quiet
     figure).
+
+#### TetMesh: drawing tet bodies (2026-12-05, STE-3658)
+
+```ts
+const cubes = wave.map((c) => c.tets);                                        // TetElements from addTets
+scene.add(new TetMesh(world, cubes, { material, offset: radius }));           // one mesh, drawn from the GPU
+```
+
+Source: branch `ste-3658-tet-mesh`: `TetMesh` and `tetGeometry` in [`mesh.ts`](../src/lib/mesh.ts),
+[`tet-surface.ts`](../src/lib/tet-surface.ts). Checked on the CPU only (`tests/tet-mesh.test.ts`): the drawing has
+not been seen in a browser.
+
+- **`TetMesh(world, tets, { material?, offset? })`:** a `THREE.Mesh` drawing one `TetElements` or a list of them as
+  their boundary surfaces: the faces of exactly one tet, each wound so its normal points away from its tet's fourth
+  particle (positively oriented tets, as `addTets` checks). Any tet list: a face two tets share is never drawn, and
+  separate bodies (in one list or one set) are separate closed surfaces. A 3 × 3 × 3 lattice cube is 108 triangles
+  on 56 of its 64 particles. `mesh.triangles` counts what it draws.
+- Each vertex is a surface particle placed in the vertex shader at its slot (`tetSlot`), with no readback; its
+  normal is the area-weighted normal of its one-ring on the surface, up to 8 neighbours (`tetRing0`, `tetRing1`),
+  as `ClothMesh`'s (a longer fan keeps evenly spaced spokes; `mesh.droppedRingTriangles` counts what is left out,
+  at each vertex: 24 per lattice cube).
+- **Normals are smooth.** At rest a lattice cube's face vertices have the face normal exactly, its corners the
+  diagonal and its edge vertices a normal between the two faces (0–10° off the bisector), so edges and corners are
+  shaded round while the outline stays sharp. For jelly that suits (a soft cube's edges are round); a hard-edged
+  look would need split normals: flat (each triangle its own vertices and the face normal, 3 × the vertices) or
+  split at a rest crease angle (a ring per smooth group). Neither is built.
+- **`offset`** (m, finite, ≥ 0, default 0): each vertex drawn that far out along its normal. The boundary passes
+  through particle centres, so bodies resting on each other (2r − margin apart) are drawn almost two radii apart;
+  the particles' radius draws them touching (the page uses it). At a corner the vertex lands on that radius's
+  sphere.
+- One mesh for many bodies is one draw call; once any of its `TetElements` is removed it draws nothing (their
+  slots may be another set's), so make one mesh for each group removed together. Leave it at the identity
+  transform; the material is one-sided (`FrontSide`); a material already used by another mesh is copied.
+- Needs a renderer and `maxParticles`. Not yet: a visual mesh skinned to the tets (embedded by barycentric
+  weights, roadmap item 1 step two), UVs, split normals.
 
 #### Rayleigh damping (D3-6, 2026-12-04, STE-3653)
 
@@ -5836,6 +5881,122 @@ Source: [`cloth-tethers.ts`](../src/lib/cloth-tethers.ts) (the generator, host s
   (one set's slots, or every slot in use); default geometry a sphere of diameter 1, scaled by the
   particle's. Needs a renderer and `maxParticles`; no readback. A cloth surface is `ClothMesh` (see
   [Cloth](#cloth-addcloth-and-clothmesh-d3-1-2026-12-03-ste-3653)).
+
+### Drawing between steps (opt-in) — 2026-12-05, STE-3757
+
+Source: the `ste-3757-interpolate` branch on `main` at `6631fce`
+([`interpolate.ts`](../src/lib/interpolate.ts), [`mesh.ts`](../src/lib/mesh.ts) `BodyMesh`,
+[`world.ts`](../src/lib/world.ts) `interpolate`, `alpha`, `update`, `rigid`). Measured on an M4 Max under headless Dawn
+only; not viewed in a browser.
+
+For a World stepped below the display rate (a `dt` of 1/30 s drawn at 60 or 120 Hz), `BodyMesh` can draw each body
+between where it was at the start of the last step and where it is now:
+
+```ts
+const world = await World.create({ renderer, maxBodies: 1000, dt: 1 / 30, interpolate: true });
+scene.add(new BodyMesh(world));
+// each frame:
+world.update(frameSeconds); // runs the steps owed; world.alpha is the share of a step carried over
+renderer.render(scene, camera); // BodyMesh draws each body at alpha between its last two poses
+```
+
+- **`world.alpha`**, 0 to 1: the time the last `update` carried over, divided by `dt`. It is 1 after `world.step()`,
+  and 1 when `update` ran `maxSubsteps` steps and dropped the rest. It is there with or without the option; only
+  `BodyMesh` with the option reads it.
+- **The blend:** position `prev · (1 − α) + now · α`; rotation the normalized blend of the two quaternions, the far
+  one flipped into the near one's hemisphere so it turns the short way. Normals turn with the blended rotation.
+  Compound parts are placed from the blended pose, as whole bodies are.
+- **Where the poses come from:** nothing new is kept. Every step's warm start writes each enabled body's pose into
+  its record's `initialPos` and `initialRot` before it moves it, so between steps the record holds the last step's
+  start and end. A teleport (`Body.set` position or rotation) writes both, so it snaps. A body that falls asleep has
+  both the same from that step on (its last step's motion is not drawn). With the option, a body added between steps
+  (or a reused slot) gets its own pose as its step-start pose; without it that is the origin, which only drawing
+  reads. (All tested; the sleep copy in `tests-gpu/step-start-pose.gpu.test.ts`, 2026-12-05. See "The step-start
+  pose" below for the whole contract.)
+- **Held still:** a record flagged disabled or cold is drawn at its pose (α = 1). Cold covers a body re-enabled
+  since its last step: `setEnabled(true)` does not reset the record, so its step-start pose is from before it was
+  disabled (0.064 m from its pose in the test). The step's warm start clears the flags.
+- **Cost:** no new buffer and no new binding; `BodyMesh` reads two more vec4s per vertex from the body binding it
+  already has, and holds one float uniform. Nothing timed; no frame-rate figure.
+- **Defaults:** without the option the solver, every record written and `BodyMesh`'s nodes are as before. With it
+  the physics is the same bit for bit (`tests-gpu/interpolate.gpu.test.ts`: a pile stepped 90 times).
+- **Saved scenes:** `interpolate` is not written by `describe()` and not held in a scene spec: like `renderer`, it is
+  how a World draws, given to `World.create` or `World.load`. A snapshot (`World.save`) is not changed: it holds the
+  body records byte for byte, step-start poses included, and the carried time. After `restore`, `alpha` is 1 until the
+  next `update` (read, not tested).
+- **Exports:** unchanged. `blendPose` and `blendPoseNode` are internal (`src/lib/interpolate.ts`).
+
+**What this does not promise.**
+- **No frame-rate or smoothness claim.** No cost figure either, and nothing measured on the M1 or GTX 1080 targets.
+- **What is drawn is up to one step behind the physics:** up to 33 ms at 30 Hz (16.7 ms at 60 Hz), on top of the
+  display's own frame.
+- **Queries, picking, contact events and CPU-read poses are the steps' poses, not the drawn ones.** `body.position`
+  and `body.rotation` are the end of the last step read back. A ray cast at what is on screen can miss a fast body by
+  up to one step's motion.
+- **Objects placed on the CPU from `body.position`** (including `SkeletonBinding`) are not interpolated: a prop
+  attached on the CPU to a body drawn by `BodyMesh` trails it.
+- **Fast turns:** a body turning more than about π in one step is drawn turning the short way. Between the two ends
+  the normalized blend is off the even-rate turn by about the cube of the turn: 5e-4 rad at a quarter of a 0.5 rad
+  turn, 4e-3 rad at 1 rad, 0.03 rad at 2 rad (exact at 0, 0.5 and 1).
+- **A fixed body moved with `moveTo` is not blended.** When its slide arrives, World patches the arrival pose into
+  its record after that step, step-start pose included, so it is drawn at its step pose while bodies riding on it are
+  blended: up to one step's travel apart (33 mm at 1 m/s and 30 Hz). With `moveTo` every frame that is every step.
+  Stated in the option's doc comment too; a fix is the next slice (design note first), defaults unchanged.
+- **`positionPrecision: 'compensated'`** (which a World picks by default once it has bending or aero): the step-start
+  pose holds the f32 part of the position only, and drawing with `interpolate` there is not promised.
+- **No extrapolation** past the last step. Teleports, new bodies and re-enabled bodies snap; they are not drawn
+  arriving.
+- **Not interpolated:** `ParticleMesh`, `ClothMesh` and tets, and any user mesh that reads the body buffer itself.
+- **Verification:** the shader is not run in the tests and there is no visual check. The blend's correctness rests
+  on `blendPose`, its CPU twin, being the same as the node: the two are written side by side in
+  `src/lib/interpolate.ts` with numbered steps (1) to (4), and a reader checks one against the other.
+  `tests/interpolate.test.ts` checks `blendPose` (α 0 and 1: the end poses; α 0.5: the midpoint within one ulp and
+  half the short turn within 1e-6 rad). `tests-gpu/interpolate.gpu.test.ts` checks the records, `alpha`, that the
+  mesh's position and normal nodes reach the blend's nodes, and that the physics is unchanged.
+
+### The step-start pose (record contract) — 2026-12-05, STE-3757
+
+Source: the `ste-3757-interpolate` branch on `main` at `6631fce` ([`layout.ts`](../src/avbd3d/gpu/layout.ts)
+`B_INITIAL_POS`, `B_INITIAL_ROT`; [`wgsl-solve.ts`](../src/avbd3d/gpu/wgsl-solve.ts) `warmStartBodies`;
+[`sleeping.ts`](../src/avbd3d/gpu/sleeping.ts) `sleepDecide`; [`world.ts`](../src/lib/world.ts) `arrive`,
+`removeBody`, `rigid`). Tested in [`tests-gpu/step-start-pose.gpu.test.ts`](../tests-gpu/step-start-pose.gpu.test.ts)
+under headless Dawn on an M4 Max.
+
+For hosts that draw from the body buffer in their own shaders (`GpuSolver3D` directly) as well as for `BodyMesh`.
+`B_INITIAL_POS` (float offset 8) and `B_INITIAL_ROT` (12) are now exported from `three-avbd/advanced` with `B_POS`
+and `B_ROT` (added deliberately; `three-avbd`'s own export list is unchanged). `B_INITIAL_POS` is xyz only: its w is
+the lifecycle flags (dirty 1, disabled 2, cold 4).
+
+**What a host gets after `step()` returns.** Each enabled slot holds at `B_INITIAL_POS`/`B_INITIAL_ROT` the pose it
+had when that step began (written by the warm start before the step moves it; w set to 0), and at `B_POS`/`B_ROT`
+the pose at its end, bit for bit. Tested over 600 steps with contacts, a weld, a sphere, a capsule, a compound and
+sleep, apart from the two exceptions below. A fixed body with a velocity (kinematic) follows the same rule.
+
+**Exceptions: after these the step-start pose equals the end pose for that body until its next step.**
+- **A host write after a step.** `addBodies`, `rewriteBodies` and `seedFrom` write the `Rigid`'s `initialLin` and
+  `initialAng` there (the origin and identity unless the host sets them); `patchBody` with a position or rotation
+  writes the new pose to pos, step-start and inertial alike. World does this itself when a `moveTo` slide arrives
+  (`World.arrive` patches the arrival pose after that step), so a body moved with `moveTo` every frame never has a
+  step-start pose different from its pose. `Body.reset` copies the pose there too. All tested.
+- **The step a body falls asleep.** The step's sleep pass (`sleepDecide`) copies the end pose there. Seen up to
+  6.4e-5 m from the step's start in the test (logged, not a bound). While asleep the two stay equal (tested).
+
+**Slots that are not stepped or not what they look like.**
+- **Disabled (flag 2):** not written while disabled; it keeps what it held when last stepped or written (tested).
+- **Re-enabled by World (`setEnabled(true)`, flag 4, cold):** the record is not reset, so until its next step the
+  step-start pose is from before it was disabled (0.027 m from its pose in the test); after that step it is the pose
+  before that step (tested).
+- **A body World removes is not disabled.** Its slot is rewritten as a small fixed body parked at
+  (1e5 + 2 · slot, 1e5, 1e5): flags 1 after the flush, 0 after a step; its step-start position is the origin until its
+  next step, the park spot with `interpolate`; after a step, the park spot (tested). A pool's vacant records are
+  disabled (read, not tested).
+- **`positionPrecision: 'compensated'`:** `B_POS` is the f32 part of the position and the part below its ulp is in
+  `B_INERTIAL_POS` xyz; the step-start pose holds the f32 part only, which is the previous step's `B_POS` bit for bit
+  (tested at x = 10 km, where the missing part was up to 4.8e-4 m). `'displacement'` keeps that part within a step
+  only, so between steps `B_POS` is the whole position (read).
+
+**Not covered:** `Target.drive` (a driven body's step-start pose) and pool vacant records (read only). No solver
+behaviour was changed for any of this.
 
 ## Decisions made (historical)
 

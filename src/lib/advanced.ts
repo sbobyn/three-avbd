@@ -31,6 +31,9 @@ export {
   BODY_FLOATS, BODY_DIRTY, BODY_DISABLED, BODY_COLD, LIFECYCLE_ABI_VERSION,
   B_POS,
   B_ROT,
+  // The step-start pose (2026-12-05, STE-3757, added deliberately): written at every step's start, see layout.ts
+  B_INITIAL_POS,
+  B_INITIAL_ROT,
   B_SIZE,
   B_VEL,
   B_ANGVEL,

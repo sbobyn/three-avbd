@@ -20,8 +20,9 @@
       <div class="row" id="presets" role="group" aria-label="Cube count"></div>
       <div class="row"><button type="button" id="pour" disabled>Pour again</button></div>
       <div class="status" id="status" aria-live="off">Starting…</div>
-      <p class="caption">The cubes are drawn as their particles (spheres of half a cell); there is no tet surface
-      renderer yet. Contact is particle against particle, found once a step: a cube must not cross more than about a
+      <p class="caption">Each cube is drawn as its tets' boundary surface (<code>TetMesh</code>), placed from the
+      particles on the GPU and set out by the particle radius so that touching cubes are drawn touching; its edges
+      are shaded round. <code>?debug=particles</code> draws the particles instead. Contact is particle against particle, found once a step: a cube must not cross more than about a
       particle radius (17 mm) a step, which is why waves are placed close above the pile. Cubes spawned inside each
       other may stay interleaved. Measured headless on an M4 Max at 64 cubes released at once
       (<code>tests-gpu/tet-contact.gpu.test.ts</code>): none lost, no two cubes' particles closer than 30.7 mm at rest,

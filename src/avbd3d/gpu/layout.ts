@@ -48,6 +48,31 @@ export const BODY_AUX_DEFAULT: readonly [number, number, number, number] = Objec
 export const BODY_AUX_BINDING = 9;
 export const B_POS = 0;
 export const B_ROT = 4;
+/**
+ * The step-start pose (2026-12-05, STE-3757; a stated contract for hosts that draw from the body buffer, docs/API.md
+ * "The step-start pose"; tests-gpu/step-start-pose.gpu.test.ts). B_INITIAL_POS holds xyz only: its w is the
+ * lifecycle flags (BODY_DIRTY 1, BODY_DISABLED 2, BODY_COLD 4). B_INITIAL_ROT is a unit quaternion (x, y, z, w).
+ * - Written by every step's warm start (warmStartBodies), for every enabled slot (rigid bodies and the particle
+ *   region), as the pose (pos.xyz, rot) the slot holds when the step begins, before the step moves it; w is set to 0.
+ *   So after GpuSolver3D.step() returns, an enabled slot holds there the pose it had at that step's start, and at
+ *   pos and rot the pose at its end.
+ * - Host writes: addBodies, rewriteBodies and seedFrom write the Rigid's initialLin and initialAng (the origin and
+ *   the identity unless the host sets them; World with `interpolate` sets them to the body's pose). patchBody with a
+ *   position or rotation writes the new pose there too (a teleport). World's Body.reset copies the pose there.
+ *   So a host write after a step makes the step-start pose equal the pose for that body until its next step. World
+ *   does this itself when a moveTo slide arrives (World.arrive patches the arrival pose after that step).
+ * - A body that falls asleep has it set to its end pose by that step's sleep pass (sleepDecide), so on that step it
+ *   is not the step's start; asleep, the warm start keeps writing its unchanged pose.
+ * - Not written for a disabled slot (flag 2): it keeps what it held when last stepped or written. A slot World
+ *   re-enables (setEnabled(true), flag 4) is not reset: until its next step it holds the pose from before it was
+ *   disabled. A body World removes is not disabled: its slot is rewritten as a small fixed body parked far off, with
+ *   the origin there until its next step (the park spot with `interpolate`); a pool's vacant records are disabled.
+ *   (Corrected 2026-12-05 after the first run of the test: this said removed slots were parked with the origin there,
+ *   as if disabled.)
+ * - With positionPrecision 'compensated', pos is the f32 part of the position and the part below its ulp is kept
+ *   elsewhere (inertialPos.xyz); the step-start pose holds the f32 part only. ('displacement' keeps that part within
+ *   a step only, so between steps pos is the whole position, as with 'f32'; read in wgsl-position-precision.ts.)
+ */
 export const B_INITIAL_POS = 8;
 export const B_INITIAL_ROT = 12;
 export const B_SIZE = 16;
