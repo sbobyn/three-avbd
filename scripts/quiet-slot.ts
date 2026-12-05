@@ -19,8 +19,11 @@
 //               one process, interleaved) and the control run (A against A'), alternating which goes first.
 //   spikes      scripts/compaction-trace.ts on the mixed scene, 300-step window: 5 option and 5 control runs,
 //               alternating, counting steps over 3× the copy's median.
+//   tet         scripts/tet-measure.ts scale (soft-body cubes at rest, 10 and 20 iterations, ms a 60 Hz frame of two
+//               steps): 5 runs; each row's median over them, and per run the most cubes within 16 ms. (Its own count
+//               of other GPU processes includes this runner, whose command names a script.)
 //
-//   node --experimental-transform-types --no-warnings scripts/quiet-slot.ts [--sections ccd,pccd,compaction,spikes]
+//   node --experimental-transform-types --no-warnings scripts/quiet-slot.ts [--sections ccd,pccd,compaction,spikes,tet]
 //     [--ccd-arms name=path,...] [--ccd-script scripts/ccd-cost.ts] [--ccd-args "2 5 box,mesh"] [--rounds 3]
 //     [--out file] [--dry [--ignore-load]]
 //
@@ -39,7 +42,7 @@ const arg = (name: string) => { const i = process.argv.indexOf(name); return i <
 const flag = (name: string) => process.argv.includes(name);
 const DRY = flag('--dry');
 const IGNORE_LOAD = DRY && flag('--ignore-load');
-const SECTIONS = (arg('--sections') ?? 'ccd,pccd,compaction,spikes').split(',');
+const SECTIONS = (arg('--sections') ?? 'ccd,pccd,compaction,spikes,tet').split(',');
 const ROUNDS = Number(arg('--rounds') ?? (DRY ? 1 : 3));
 const ARMS = (arg('--ccd-arms') ?? 'here=.').split(',').map((a) => { const [name, path] = a.split('='); return { name, cwd: resolve(ROOT, path) }; });
 const CCD_SCRIPT = arg('--ccd-script') ?? 'scripts/ccd-cost.ts';
@@ -264,6 +267,33 @@ if (SECTIONS.includes('spikes')) {
     const option = { A: spikes('option', 0), D: spikes('option', 1) }, control = { A: spikes('control', 0), "A'": spikes('control', 1) };
     const withSpike = (v: number[]) => v.filter((x) => x > 0).length;
     return { option, control, runsWithASpike: { optionA: withSpike(option.A), optionD: withSpike(option.D), controlA: withSpike(control.A), "controlA'": withSpike(control["A'"]) } };
+  });
+}
+
+if (SECTIONS.includes('tet')) {
+  const repeats = DRY ? 1 : 5;
+  const sizes = DRY ? ['--cubes', '64', '--iterations', '10'] : [];
+  await section('tet', async (add) => {
+    for (let k = 0; k < repeats; k++) {
+      const file = join(PARTS, `tet-${k}.json`);
+      add(await run('tet', 'scale', 'tet cubes', k, ROOT, 'scripts/tet-measure.ts', ['scale', ...sizes, '--json', file], jsonFile(file)));
+    }
+  }, (runs) => {
+    type Row = { iterations: number; cubes: number; msFrame: number; held: number };
+    const rows = runs.filter((r) => r.metrics).map((r) => (r.metrics as { scale: Row[] }).scale);
+    const out: Record<string, { msFrame: number[]; msFrameMedian: number; held: number[] }> = {};
+    for (const run of rows) for (const x of run) {
+      const v = (out[`${x.iterations} iterations, ${x.cubes} cubes`] ??= { msFrame: [], msFrameMedian: 0, held: [] });
+      v.msFrame.push(x.msFrame);
+      v.held.push(x.held);
+    }
+    for (const v of Object.values(out)) v.msFrameMedian = median(v.msFrame);
+    // Per run and iteration count, the most cubes measured whose frame fits 16 ms (null: none did)
+    const within16ms = Object.fromEntries([...new Set(rows.flat().map((x) => x.iterations))].map((it) => [`${it} iterations`, rows.map((run) => {
+      const fit = run.filter((x) => x.iterations === it && x.msFrame < 16).map((x) => x.cubes);
+      return fit.length ? Math.max(...fit) : null;
+    })]));
+    return { rows: out, mostCubesWithin16ms: within16ms };
   });
 }
 
