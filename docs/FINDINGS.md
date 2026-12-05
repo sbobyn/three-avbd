@@ -2,6 +2,160 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-05 — Static pile contacts at the friction limit: the friction row builds up its force against a kept-anchor offset until it reaches the cone; World's rising count on 27 cubes is not explained; in the 27-cube pile the count stops rising after step 600 and falls; the pour is not at rest by step 3,000 (STE-3765, measurement only, no solver change)
+
+Source: `main` at `6c3a658`; `src/` and `tests/` unchanged.
+
+The record is `scripts/pile-cone-probe.ts`, parts `a`, `b`, `c` and `sink`. Each part's candidates and predictions are
+in the script header, committed before its first run. Part `a` was rerun once to print a size it had left out, and
+the header marks that addition. Every other figure matches the rerun.
+
+Headless Dawn on the M4 Max (`apple · metal-3`): poses, velocities and contact records, no timings. **No M1 or GTX
+1080 figures.** Every figure below is a measurement, not a bound.
+
+Definitions, as in the entry below:
+- Q is the 27-cube pile.
+- P is the pour of 2,000.
+- Counted: a contact with its stick bit set, λ_t not zero, and |λ_t| ≥ 0.999·μ|λ_n| (μ 0.6).
+- Static: the contact moves less than 1e-5 m along the surface in the step.
+
+**A. Why a contact that does not move ends at the friction limit: the dual builds up λ_t against a fixed anchor
+offset until λ_t reaches the cone.**
+
+I read the reference's Q, steps 300–600, at every dual iteration.
+
+**Check.** A wrapper recomputes each row's C as `Manifold.evaluate` does, and from it the force before the clamp. That
+force reproduces every λ after the dual to 3.1e-16 relative.
+
+**Where the stick bit came from**, over 11,248 counted static contact-steps:
+- 74.1%: written inside the cone in an earlier iteration of the same step, then clamped in the last iteration.
+- 22.2%: never written in the step.
+- 3.7%: written by the last iteration.
+
+**The limit does not fall.** Take the iteration that last wrote the bit and compare it with the last iteration:
+- Over the contacts written in an earlier iteration, the median limit changes by Δln −0.00023, and the median demand
+  by +0.0033.
+- The limit's fall is the larger part of the crossing in only 27.8% of them.
+- The limit ends the step below where it began in only 14.2%.
+- Across steps, λ_n after a step against the step before has median 1.00001, and is below 1 in 45.5% of pairs.
+
+**What rises is λ_t itself.** Medians at the last iteration, for contacts written in an earlier iteration:
+
+| Quantity | Value |
+|---|---|
+| λ_t carried into the iteration | 1.00 of the limit |
+| k_t·C_t | 0.0037 of the limit |
+| |C_t| | 1.54 µm |
+| k_t | 105 N/m, growing 0.03% over the step (more than 1% in 1.0% of them) |
+| Share of C_t from the kept-anchor offset, C0_t·(1 − α) | 0.98 (over half in 97.4%) |
+
+So each iteration adds k_t·C0_t·(1 − α) to λ_t: about 0.4% of the limit per iteration, about 4% per step. The warm
+start keeps α·γ = 98.9% of λ_t at the next step's start. While the anchors stay offset and nothing moves, λ_t climbs
+in every step until it meets the cone. In the three traced contacts that happens at iteration 8 of 10; from there it
+is clamped, and the stick bit stays from the earlier iteration.
+
+**The offset**, derived from those medians: about 0.15 mm for contacts written in an earlier iteration, and about
+1.2 mm for those never written in the step (|C_t| 13.5 µm, share 0.91). Why the kept anchors sit that far from the
+resting contact was not measured.
+
+**Mostly the same contacts.** 45 distinct contacts are counted over steps 300–600, with a median run of 238 steps. Of
+the 37 counted at step 600, 28 are counted in every step from 300 to 600.
+
+**Results against the predictions written before the run (2026-12-05):**
+- Missed:
+  - "limit falls" (my guess).
+  - The penalty ramp sub-candidate: k_t·C_t never exceeds λ_t.
+  - Over 80% of the final set present at every step: it was 76%.
+- Held:
+  - "demand rises".
+  - Its anchor-error sub-candidate.
+  - λ_n not trending across steps.
+
+**B. Why World's Q count keeps rising: not found.** Each run is Q over 600 steps.
+
+| Run | Count at 300 / 600 | Change |
+|---|---|---|
+| `World`, default | 39 / 55 (peak 55 at 538) | +16 |
+| `World`, `massPenalty` off | 40 / 50 | +10 |
+| `World`, `startAtRest` off | 56 / 58 | +2 |
+| `World`, `matchNearest` off | 32 / 43 | +11 |
+| `World`, `faceBias` off | 40 / 57 | +17 |
+| `World`, `reuseContacts` off | 42 / 46 | +4 |
+| The reference's Q on the GPU (`GpuSolver3D`), default flags | 34 / 38 | +4 |
+| The same, all five flags off | 36 / 24 | −12 |
+| Reference, as built (control; reproduces 18,493) | 36 / 37 | +1 |
+| Reference, bodies created in reverse order | 34 / 40 | +6 |
+| Reference, one cube moved 1 µm | 35 / 38 | +3 |
+
+What this rules out as a single cause:
+- Any one of the five flags: `World` stays at 43–58 at step 600 with each of them off.
+- GPU arithmetic and colouring: the reference's own scene on the GPU levels off at 38.
+- The reference's sensitivity to order and to a 1 µm change: 37–40, up by 1 to 6.
+
+What is left is the difference between `World`'s build of Q (y up, its own body setup and per-step stages) and the
+same drop built from the reference. That was not tested.
+
+**`World`'s counted set rotates.**
+- Of the 55 counted at step 600, 24 have runs that started before step 300. The others started across every 100-step
+  bin: 15, 12 and 4.
+- There were 54 re-entries over steps 300–600.
+- The pile's contacts stay at 126, and those with a stick bit go from 117 to 120. So the rise is a growing share of
+  stuck contacts reaching the cone, not more contacts.
+
+**All four predictions missed (2026-12-05):**
+- "another pile": the reference variants spread only 37–40, with rises of 6 or less.
+- "a flag": no run lands in 36–42 with a rise under 5.
+- "GPU arithmetic": with all flags off the reference's scene on the GPU fell by 12.
+- Accrual: re-entries came to 98% of the final set. Its "no break since the run began" part is true by the way the
+  readout is built, so it tested nothing.
+
+**Unexplained:** the reference's scene on the GPU falling to 24 with all flags off.
+
+**C. Does it matter?** Steps 1–3,000, read every 10 steps. The table gives each 600-step window's largest body
+displacement and the count at its end.
+
+| Window | Q `World` | Q reference | P `World` |
+|---|---|---|---|
+| 600–1,200 | 0.21 mm, count 47 | 1.64 mm, count 14 | 397 mm, count 72 |
+| 1,200–1,800 | 0.22 mm, 43 | 0.34 mm, 12 | 1,025 mm, 79 |
+| 1,800–2,400 | 0.064 mm, 43 | 0.36 mm, 9 | 950 mm, 78 |
+| 2,400–3,000 | 0.032 mm, 43 | 0.36 mm, 10 | 262 mm, 71 |
+
+**In the 27-cube pile the count does not keep rising.** It peaks near step 600 and falls in both solvers: `World`
+55 → 43, the reference 37 → 10. None of the counted contacts slips at any window's end. Kinetic energy at step 3,000:
+- `World`: 1.6e-12 J.
+- The reference: 1.6e-10 J.
+
+`World`'s largest displacement falls to 0.03 mm a window. The reference's holds at about 0.36 mm a window (largest
+speed 0.045 mm/s at step 3,000). Neither is the predicted rest nor the predicted creep:
+- The "bookkeeping" prediction **missed** as stated: 0.064 mm in `World`'s 1,800–2,400 window, 0.36 in the
+  reference's, and the count fell rather than held.
+- The creep threshold (over 1 mm a window and not falling) is not met either.
+- **Unexplained:** the reference's steady 0.36 mm a window. Which body moves was not read.
+
+**In plain terms:** in the 27-cube pile the rising count is bookkeeping tied to no motion of its own. It stops by
+step 600, and the contacts it counts do not slip.
+
+**The pour is not at rest by step 3,000,** so C cannot be answered there from this readout:
+- Bodies move up to 1.0 m in a window.
+- Kinetic energy samples reach 1.6e3 J (window 1,200–1,800), and speeds reach 1.5 m/s at a window's end.
+- Of the 71–99 counted at the window ends, 8–31 are slipping.
+
+Which bodies move was not read; whether these are the spin events recorded on this pour (STE-3760) was not checked.
+
+**Item 4's leftover: the reference's 2.56 mm first-step sink at the ramp's centre.** The reference forms no contact
+in the first step there, and the box falls freely for one step:
+- One step of fall is g·dt² = 2.73 mm, which is 2.56 mm along the ramp's normal.
+- From step 2 the margin approach takes over: depth = 10 − 7.44 × 0.99^(k−1) mm gives 4.44 and 5.88 at steps 30 and
+  60, against the measured 4.44 and 5.89.
+- 5 m down the ramp, the first step has 4 contacts at C0 10 mm.
+
+The prediction (a different first manifold) held: there is none.
+
+**Why there is no contact: not found within the one run.** My unverified reading is that a flush placement is a tie
+at exactly zero overlap, which round-off puts just outside at the ramp's centre. Contacts are made only where shapes
+overlap (STE-3760).
+
 ## 2026-12-05 — After a stop and in settled piles: the 5.4 mm "drift" and the 3.1–4.6 mm settles are the contact margin being reached at 1% a step; the heavy L's 2.70 mm is a backward overshoot driven by the carried friction force; most pile contacts at the friction limit with the stick bit set are not sliding; the CPU reference does the same in all four (STE-3765, measurement only, no solver change)
 
 Source: `main` at `484b1cb`; `src/` and `tests/` unchanged. The record is `scripts/after-stop-probe.ts`, parts `drift`,
