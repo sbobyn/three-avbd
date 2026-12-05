@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
 import { World, BodyDisabledError, BodyLifecycleError, UnsupportedLifecycleError } from '../src/lib/index.ts';
 import { B_POS, B_ROT, B_INITIAL_POS, B_INERTIAL_POS, B_INITIAL_ROT, B_INERTIAL_ROT, B_VEL, B_ANGVEL, BODY_FLOATS, BODY_DISABLED, J_REST, J_PEN_LIN, J_PEN_ANG } from '../src/avbd3d/gpu/layout.ts';
-import { gpuTest } from './device.ts';
-import { create } from 'webgpu';
+import { createGpu, gpuTest } from './device.ts';
 
 const record = async (world: World, index = 0) => (await world.solver.readBodies()).slice(index * BODY_FLOATS, (index + 1) * BODY_FLOATS);
 const close = (actual: number, expected: number) => assert.ok(Math.abs(actual - expected) < 2e-5, `${actual} != ${expected}`);
@@ -198,7 +197,7 @@ gpuTest('lifecycle preflight rejects SDF/custom installation and invalid options
 });
 
 gpuTest('activation and reset fit an eight-storage-binding device', async () => {
-  const gpu = create([]); const adapter = await gpu.requestAdapter(); assert.ok(adapter);
+  const adapter = await createGpu().requestAdapter(); assert.ok(adapter);
   const device = await adapter.requestDevice({ requiredLimits: { maxStorageBuffersPerShaderStage: 8 } });
   const errors: string[] = []; device.onuncapturederror = event => errors.push(event.error.message);
   const world = await World.create({ device, maxBodies: 4, gravity: [0, 0, 0] });

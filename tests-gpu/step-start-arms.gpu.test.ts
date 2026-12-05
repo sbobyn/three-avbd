@@ -24,7 +24,6 @@
 // option on and off, so the known reference miss has its GPU figure.
 
 import assert from 'node:assert/strict';
-import { create } from 'webgpu';
 import { buildClothPile, closestPair, pileOverBox, START, worldOptions } from '../examples/cloth-pile-scene.ts';
 import { B_ANGVEL, B_MOMENT, B_POS, B_ROT, B_SIZE, B_VEL, BODY_FLOATS } from '../src/avbd3d/gpu/layout.ts';
 import { createGpuSim3D, type GpuSim3D } from '../src/avbd3d/gpu/sim.ts';
@@ -39,7 +38,7 @@ import { sceneByName } from '../src/avbd3d/ref/scenes.ts';
 import { Solver } from '../src/avbd3d/ref/solver.ts';
 import { type Quat, World } from '../src/lib/index.ts';
 import { axisAngle, L_PARTS, qmul, refCompound, turn } from '../tests/helpers/compounds.ts';
-import { gpuTest } from './device.ts';
+import { createGpu, gpuTest } from './device.ts';
 
 const MU = 0.6;
 type V = number[];
@@ -145,7 +144,7 @@ gpuTest('stepStartArms off leaves the solve and particle modules byte for byte; 
 });
 
 gpuTest('stepStartArms: a World with the option and particles steps on an 8-storage-buffer device with no validation error', async () => {
-  const adapter = await create([]).requestAdapter();
+  const adapter = await createGpu().requestAdapter();
   assert.ok(adapter);
   const device = await adapter.requestDevice({ requiredLimits: { maxStorageBuffersPerShaderStage: 8 } });
   const errors: string[] = [];
