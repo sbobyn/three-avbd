@@ -142,6 +142,16 @@ export class Solver implements SolverParams {
    */
   holdYield = false;
   /**
+   * Hardening (STE-3664, 2026-12-05), not in the demo: h (1/rad, finite, >= 0). 0 (the default): a plastic angle
+   * lock (a fixed joint with a finite `yield`) is perfectly plastic, its yield the same however far it has bent.
+   * h > 0: its yield is yield·(1 + h·bend), `bend` the turn from `restStart` to `rest` (rad), so the yield has
+   * doubled at a bend of 1/h. The dual update tests the force against the yield at the bend before the update, and a
+   * joint that yields is cut back (or, with holdYield, held) to the yield at the bend it then holds. Joints without
+   * a finite yield are untouched. The GPU solver takes it as GpuSolverOptions.joints.hardening. See docs/API.md
+   * "Joint tuning".
+   */
+  hardening = 0;
+  /**
    * Exact spin (STE-3698, 2026-12-04), not in the demo: false (the default) reads each body's angular
    * velocity back as the demo does, 2·vec(q·q⁻⁻¹)/h, which is not the inverse of the step's
    * q + ωh = normalize(q + ½(ωh, 0)·q): a free spin reads back ω / √(1 + (ωh)²/4) and decays (×0.9258 of

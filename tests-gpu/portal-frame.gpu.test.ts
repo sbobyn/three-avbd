@@ -41,6 +41,20 @@
 //     0.604 rad from step 18, rise 5.135 kJ against 5.275 + 0.042 before it, 0.0036 m/s and 0.0029 rad/s at 5 s.
 //   Kilograms: settled 0, sway 0.178, 0.165, 0.180, 0.166 rad (uneven), rise 1356 J against the push's 1319 J: the
 //     slack start's (STE-3755), recorded.
+//
+// Hardening (2026-12-05, STE-3664; joints.hardening, tests/hardening.test.ts): bounds stated before the first run (the
+// STE-3753 step 3 reply, accepted by the lead 2026-12-05), tonnes, World defaults, holdYield, h = 2 (1/rad); E counts
+// the plastic work Y Σ (bend + h bend² / 2). Rigid-plastic, the push sways the hardened frame to θ solving
+// ½ M θ̇0² + G (1 − cos θ) = 4 Y θ (1 + h θ / 2): 0.1679 rad, 0.839 of θ* at h = 0; twice the push, 0.5458 rad, short of
+// breakBend 0.6 (the work to tear, 5.958 kJ, is over the push's 5.275).
+//   Sway: each weld's sway at h = 2 over its sway at h = 0 in the same test is 0.839 ± 0.04 (a ratio, since the 1/60 s
+//   step under-sways at h = 0; if it loses a different share at h = 2 this misses, reported, not refit), and every
+//   weld sways at most 0.1679 + 0.015 rad.
+//   Energy: the rise is at most the push's energy + 1 % of the hardened plastic work at 0.1679 rad.
+//   Twice the push holds: no weld tears, every bend at most 0.5458 + 0.015 rad, the rise at most the push's energy +
+//   1 % of the hardened plastic work at 0.5458 rad, and 5 s after the push every body at rest (speed under 0.05 m/s,
+//   spin under 0.1 rad/s).
+//   Held steps 0 and overflow steps 0; five runs of the sway bit for bit the same. Kilograms: recorded only.
 
 import assert from 'node:assert/strict';
 import { type Body, type Joint, World } from '../src/lib/index.ts';
@@ -50,11 +64,14 @@ const G = 9.81;
 const H = 2; // m, foot weld to top weld
 const X = 1.4; // m, the columns' x
 
-interface Frame { world: World; slab: Body; columns: Body[]; bodies: Body[]; welds: Joint[]; Y: number; M: number; Gh: number; k: number }
+interface Frame { world: World; slab: Body; columns: Body[]; bodies: Body[]; welds: Joint[]; Y: number; M: number; Gh: number; k: number; h: number }
 
-/** The frame in a World (with holdYield unless `hold` is false); k scales every mass (1: tonnes, 1000: kilograms). */
-async function frame(device: GPUDevice, k: number, hold = true): Promise<Frame> {
-  const world = await World.create({ device, maxBodies: 16, ...(hold ? { joints: { holdYield: true } } : {}) });
+/**
+ * The frame in a World (with holdYield unless `hold` is false, and joints.hardening h when h > 0); k scales every mass
+ * (1: tonnes, 1000: kilograms).
+ */
+async function frame(device: GPUDevice, k: number, hold = true, h = 0): Promise<Frame> {
+  const world = await World.create({ device, maxBodies: 16, ...(hold || h ? { joints: { ...(hold ? { holdYield: true } : {}), ...(h ? { hardening: h } : {}) } } : {}) });
   const mc = 0.04 * k, ms = 0.2 * k;
   world.addBox({ size: [20, 1, 20], position: [0, -1.5, 0], fixed: true });
   const Gh = (ms + mc) * G * H;
@@ -71,7 +88,7 @@ async function frame(device: GPUDevice, k: number, hold = true): Promise<Frame> 
     columns.push(column);
   }
   const M = ms * H * H + 2 * ((mc * 4.04) / 12 + mc * 1);
-  return { world, slab, columns, bodies: [slab, ...columns], welds, Y, M, Gh, k };
+  return { world, slab, columns, bodies: [slab, ...columns], welds, Y, M, Gh, k, h };
 }
 
 /** The push J (kN·s, or N·s) that sways the frame θ* = 0.2 rad, and its energy. */
@@ -81,7 +98,7 @@ function push(f: Frame): { J: number; energy: number } {
   return { J: (f.M * Math.sqrt((2 * energy) / f.M)) / H, energy };
 }
 
-/** Kinetic + potential + the welds' plastic work (kJ or J), from the last readback. */
+/** Kinetic + potential + the welds' plastic work Y Σ (bend + h bend² / 2) (kJ or J), from the last readback. */
 function energy(f: Frame): number {
   let e = 0;
   for (const b of f.bodies) {
@@ -96,14 +113,14 @@ function energy(f: Frame): number {
     ];
     e += 0.5 * m * (v[0] ** 2 + v[1] ** 2 + v[2] ** 2) + 0.5 * (I[0] * r[0] ** 2 + I[1] * r[1] ** 2 + I[2] * r[2] ** 2) + m * G * b.position[1];
   }
-  return e + f.Y * f.welds.reduce((sum, j) => sum + j.bend, 0);
+  return e + f.Y * f.welds.reduce((sum, j) => sum + j.bend + (f.h * j.bend * j.bend) / 2, 0);
 }
 
 interface Run { settled: number[]; bends: number[]; broken: boolean[]; e0: number; rise: number; firstTear: number; held: number; overflow: number; rest: { speed: number; spin: number }; state: number[] }
 
 /** Settle 60 steps, push the slab along +x with `scale` × J, step `after` more, reading back every step. */
-async function sway(device: GPUDevice, k: number, scale: number, after: number, hold = true): Promise<Run> {
-  const f = await frame(device, k, hold);
+async function sway(device: GPUDevice, k: number, scale: number, after: number, hold = true, h = 0): Promise<Run> {
+  const f = await frame(device, k, hold, h);
   try {
     const { world, slab, welds } = f;
     for (let s = 0; s < 60; s++) {
@@ -176,4 +193,34 @@ gpuTest('portal frame in kilograms: recorded beside tonnes; it settles with ever
   const r = await sway(device, 1000, 1, 240);
   console.log(`portal frame, kilograms: settled ${fmt(r.settled)} rad; sway ${fmt(r.bends.map((b, i) => b - r.settled[i]))} rad (θ* 0.2); torn ${r.broken.map((b) => +b).join('')}; E rise ${r.rise.toFixed(2)} J; held ${r.held}, overflow ${r.overflow}`);
   assert.ok(r.settled.every((b) => b < 0.05), `settled ${fmt(r.settled)}`);
+});
+
+gpuTest('portal frame with hardening (h 2): it sways less in the ratio the hardened work says, twice the push holds, and energy does not rise (holdYield, World defaults)', async (device) => {
+  const h = 2;
+  const probe = await frame(device, 1);
+  const { energy: pushEnergy } = push(probe);
+  const work = (theta: number) => 4 * probe.Y * theta * (1 + (h * theta) / 2);
+  probe.world.destroy();
+  const base = await sway(device, 1, 1, 240);
+  const r = await sway(device, 1, 1, 240, true, h);
+  const swayed = r.bends.map((b, i) => b - r.settled[i]);
+  const ratio = swayed.map((b, i) => b / (base.bends[i] - base.settled[i]));
+  console.log(`portal frame, h ${h}: sway ${fmt(swayed)} rad (predicted 0.1679), over h 0's ${fmt(ratio)} (predicted 0.839); E rise ${r.rise.toFixed(5)} kJ (margin ${(pushEnergy + 0.01 * work(0.1679)).toFixed(4)}); held ${r.held}, overflow ${r.overflow}`);
+  assert.ok(r.broken.every((b) => !b), 'no weld tears');
+  for (const [i, q] of ratio.entries()) assert.ok(Math.abs(q - 0.839) <= 0.04, `weld ${i}: sway ratio ${q}`);
+  assert.ok(swayed.every((b) => b <= 0.1679 + 0.015), `sway at most 0.1829: ${fmt(swayed)}`);
+  assert.ok(r.rise <= pushEnergy + 0.01 * work(0.1679), `E − E(before the push) ${r.rise} kJ, the push's ${pushEnergy}`);
+  assert.equal(r.held, 0, 'held steps');
+  assert.equal(r.overflow, 0, 'overflow steps');
+  for (let n = 1; n < 5; n++) assert.deepEqual((await sway(device, 1, 1, 240, true, h)).state, r.state, `run ${n + 1}`);
+  const twice = await sway(device, 1, 2, 300, true, h);
+  console.log(`portal frame, h ${h}, twice the push: bends ${fmt(twice.bends)} rad (predicted 0.5458); torn ${twice.broken.map((b) => +b).join('')}; E rise ${twice.rise.toFixed(5)} kJ (margin ${(4 * pushEnergy + 0.01 * work(0.5458)).toFixed(4)}); at 5 s speed ${twice.rest.speed.toFixed(4)} m/s, spin ${twice.rest.spin.toFixed(4)} rad/s; held ${twice.held}, overflow ${twice.overflow}`);
+  assert.ok(twice.broken.every((b) => !b), 'twice the push: no weld tears');
+  assert.ok(twice.bends.every((b) => b <= 0.5458 + 0.015), `twice the push: bends ${fmt(twice.bends)}`);
+  assert.ok(twice.rise <= 4 * pushEnergy + 0.01 * work(0.5458), `twice the push: E rise ${twice.rise} kJ`);
+  assert.ok(twice.rest.speed < 0.05 && twice.rest.spin < 0.1, `twice the push: at rest 5 s after: ${twice.rest.speed} m/s, ${twice.rest.spin} rad/s`);
+  assert.equal(twice.held, 0, 'twice the push: held steps');
+  assert.equal(twice.overflow, 0, 'twice the push: overflow steps');
+  const kg = await sway(device, 1000, 1, 240, true, h);
+  console.log(`portal frame, h ${h}, kilograms (recorded): settled ${fmt(kg.settled)} rad; sway ${fmt(kg.bends.map((b, i) => b - kg.settled[i]))} rad; torn ${kg.broken.map((b) => +b).join('')}; E rise ${kg.rise.toFixed(2)} J; held ${kg.held}, overflow ${kg.overflow}`);
 });

@@ -178,6 +178,11 @@ export interface WorldOptions {
    * joint with a large torque arm (big bodies) gains energy under a sustained overload (a 0.2 t beam on a 1.2 m
    * block, held at 0.8 times its weight torque, spins where 1.13 rad is right) and over-bends a hit at 3 substeps
    * (docs/FINDINGS.md 2026-12-04, STE-3753). Joints that never yield are untouched.
+   * `hardening` (h, 1/rad, finite, >= 0; 2026-12-05, STE-3664): a plastic fixed joint's yield grows with its bend,
+   * yield·(1 + h·bend), so it has doubled at a bend of 1/h: pick h as 1 over the bend (rad) at which the joint should
+   * carry twice its yield. A hit then bends less and a sustained overload stops sooner; a hit that tore at breakBend may
+   * hold. 0 (or absent): perfectly plastic, the solve modules as they were. Use it with holdYield (docs/FINDINGS.md
+   * 2026-12-05 "Hardening").
    * `initialPenalty` (N/m, 0 to 1e10; STE-3664, 2026-12-04): fixed and ball joints (not hinges, springs or
    * swing-twist limits) are placed with their pull rows at this penalty instead of the demo's 1 N/m, so a
    * load hanging on a joint made at rest is caught at once instead of falling for a few steps while the
@@ -186,7 +191,7 @@ export interface WorldOptions {
    * on slack joints and the building came down at 10 iterations; 3e4 holds it at 10 to 20 iterations
    * (docs/FINDINGS.md 2026-12-04, STE-3664). Break forces tuned for the default start may need re-scaling.
    */
-  joints?: { alpha?: number; loadPenalty?: number; limitFloor?: number; alignHinges?: boolean; holdYield?: boolean; initialPenalty?: number };
+  joints?: { alpha?: number; loadPenalty?: number; limitFloor?: number; alignHinges?: boolean; holdYield?: boolean; hardening?: number; initialPenalty?: number };
   /**
    * Opt-in, default false (STE-3696; absent or false: the World compiles exactly what it did). The
    * solver then applies each body's principal moments about the body's own axes (R diag(I) Rᵀ at
