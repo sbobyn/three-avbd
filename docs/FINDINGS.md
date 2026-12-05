@@ -2,6 +2,91 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-05 — Heightfield columns, acceptance: on four pours of 10,000 without CCD `'columns'` loses 0 where the default loses 4, at about 8.5% a step; it misses the depth bounds and one 2,000 pour, both from landing, not the buried end (STE-3747, no solver change)
+
+Source: `main` at `795bb7b`, `scripts/columns-acceptance.ts` (`pour`, `cost`), branch `ste-3747-acceptance`. The
+compounds page's pour (`examples/compounds-scene.ts`: its layout, kinds, mix, terrain and World settings, dt 1/60, 10
+iterations, adaptive storage) with the generator's seed as a parameter (the page seeds it with the count; the
+script copies the placement with that one change, the example is untouched). Each count × seed × CCD (off,
+`ccd: true`) × `solidHeightfields` (`true`, the default and the control; `'columns'`): 600 steps. Poses read every
+10 steps; lost is the page test's rule (a part point more than 0.2 m under the ground, off the grid or not finite)
+at every 60th step; "deepest" is the deepest part point below the ground at any read (between reads it can be
+deeper). Counters read every step. Load averages 5-7 (1 min), no other GPU job at the start. M4 Max only.
+
+**Bounds, stated before the first run** (lead-set or lead-approved; the seeds and the depth and cost bounds mine).
+For `'columns'`, in every run:
+- 0 lost;
+- `world.error` null;
+- every overflowing step held;
+- no step with an overflow flag that `true` does not raise at the same step;
+- the deepest ever under 0.15 m with CCD off and under 0.05 m with `ccd: true`, and under 0.02 m at step 600.
+
+For the step-time cost, `'columns'` within 1.05 of `true`. The seeds were 2,000 at 2000 (the page's own pour), 2001, 2002
+and 2003; 10,000 at 10000 (the page's), 10001, 10002 and 10003.
+
+| Count, seed | CCD | Lost: `true` / `'columns'` | Deepest ever (m): `true` / `'columns'` | At step 600 (m) |
+|---|---|---|---|---|
+| 2,000, 2000 (the page) | off | 0 / 0 | 0.165 / 0.164 | 0.021 / 0.021 |
+| | on | 0 / 0 | 0.110 / 0.110 | 0.013 / 0.014 |
+| 2,000, 2001 | off | 0 / 0 | 0.152 / 0.152 | 0.011 / 0.011 |
+| | on | 0 / 0 | 0.106 / 0.106 | 0.011 / 0.011 |
+| 2,000, 2002 | off | 1 (1550) / **1 (1550)** | 0.202 / 0.204 | 0.014 / 0.014 |
+| | on | 0 / 0 | 0.130 / 0.130 | 0.012 / 0.012 |
+| 2,000, 2003 | off | 0 / 0 | 0.165 / 0.151 | 0.020 / 0.020 |
+| | on | 0 / 0 | 0.111 / 0.111 | 0.012 / 0.012 |
+| 10,000, 10000 (the page) | off | **2 (5923, 7473)** / 0 | 0.350 / 0.184 | 0.020 / 0.020 |
+| | on | 0 / 0 | 0.135 / 0.135 | 0.019 / 0.019 |
+| 10,000, 10001 | off | 0 / 0 | 0.261 / 0.179 | 0.015 / 0.018 |
+| | on | 0 / 0 | 0.156 / 0.156 | 0.016 / 0.017 |
+| 10,000, 10002 | off | **2 (5505, 4479)** / 0 | 0.392 / 0.171 | **0.332** / 0.015 |
+| | on | 0 / 0 | 0.174 / 0.174 | 0.019 / 0.019 |
+| 10,000, 10003 | off | 0 / 0 | 0.208 / 0.208 | 0.016 / 0.017 |
+| | on | 0 / 0 | 0.153 / 0.153 | 0.013 / 0.013 |
+
+**Against the bounds (`'columns'`).**
+- **Lost:** 0 in 15 of 16 runs. It misses the 2,000 pour at seed 2002 without CCD, where body 1550 is lost under
+  both settings (below).
+- **Errors and storage:** `world.error` null in every run. Every overflowing step was held: 5-8 a run, at the
+  landing, where the poses stand still. No run raised an overflow flag at a step where `true` did not.
+- **Deepest ever: no run is within either bound.** Without CCD the deepest is 0.151-0.208 m (bound 0.15), and with
+  `ccd: true` it is 0.106-0.174 m (bound 0.05). These bounds were my choice, and they were wrong.
+- **At step 600:** one run is at 0.021 m (bound 0.02) and two at 0.020, the same as `true` in each; the rest are
+  0.011-0.019 m.
+- **Cost** (`cost`: the page's 10,000, CCD off, two Worlds timed alternately in batches of 10, three runs):
+  `'columns'` over `true` was 1.755, 1.096 and 1.094 in steps 11-180, and 1.086, 1.085 and 1.084 in steps 181-600.
+  The first run's falling window is an outlier I did not examine. That misses the bound of 1.05; I should have
+  checked the bound against the recorded cost, +6.9% on 2,000 on a quiet GPU ("Heightfield columns, part 2" below).
+
+**The control (`true`) against what I expected.**
+- Seed 10000 without CCD loses 5923 and 7473, as recorded, both by step 120.
+- `ccd: true` loses 0 at every seed. **I expected at least 1** (STE-3740's table 5607); it is not lost here and
+  was not examined.
+- 2,000 at the page's seed loses 0.
+- Seed 10002 without CCD loses 5505 and 4479. 5505 is still 0.332 m under at step 600: buried for good.
+
+**What `'columns'` changes.** Every loss it removes is at 10,000 without CCD (4 of 4), and it more than halves the
+deepest there. With `ccd: true` its deepest equals `true`'s in every run, and at 2,000 it changes nothing measurable.
+
+**What it does not change: the landing** (a scratch trace of two bodies, `'columns'`; their parts were partly
+buried throughout, so the column rule does not act).
+- **1550** (2,000, seed 2002, CCD off; an L-block):
+  - It arrives at 7.7 m/s, 0.13 m a step, and is 0.083 m in before any contact exists (step 55).
+  - In the next step it spins up to 22 rad/s and its corner reaches 0.219 m.
+  - It is 0.204 m under at the step-60 read, so it is lost, by 4 mm. By step 63 it is at 0.200, by step 79 at
+    0.100, by step 130 at 0.065, and the run ends with every part within 0.014 m.
+- **2208** (10,000, seed 10002, `ccd: true`; an L-block):
+  - At 0.8 m/s it goes from 0.000 to 0.163 m in one step (42 → 43) while its spin rises from 3.2 to 22 rad/s within
+    that step.
+  - CCD sweeps from the step-start motion, so it cannot see this. What spun it was not examined.
+- So the depth bounds are missed through a part's corner driven in on landing, by speed (STE-3746's gap 1) or by
+  a spin gained within the step. That is not the buried end this ticket fixes.
+
+**Recommendation for Steven.** Fold `'columns'` into the default: on four pours of 10,000 without CCD it takes the
+default's 4 lost compounds (one of them buried for good) to 0, raises no overflow the default does not, and costs
+about 8.5% a step on that pour (6.9% on 2,000, recorded on a quiet GPU). Do not tighten the page's loss bound to 0
+yet: one 2,000 pour still loses an L-block under either setting, and no run met the depth bounds, both from corners
+driven in on landing (STE-3746 and the spin within a step), not from the buried end.
+
 ## 2026-12-05 — Deep arrivals, follow-up: `ccd`'s settling cost on the pour was a pile that fell asleep later, not `ccd`'s work (1.00-1.04× at equal state); no existing first-contact setting brings the boxes past 0.10 m down (STE-3760, no solver change)
 
 Source: `main` at `af4c24b`; scratch runs first, then `scripts/deep-arrivals.ts` parts `switch` and `first-contact`
