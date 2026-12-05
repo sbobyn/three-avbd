@@ -3151,6 +3151,20 @@ Opt-in, absent by default (C1 of [CLOTH_DESIGN](CLOTH_DESIGN.md) §4.3; departur
 - **Excluded pairs:** two particles joined by an edge or a cross spring (`bend`), while that element
   holds; the two vertices opposite each interior edge (`topology.bendPairs`), while that edge holds. A
   disabled cloth (`setEnabled(false)`) collides with itself. `repaint` keeps the exclusions.
+- **Per set, public since STE-3737 (2026-12-04):** `addCloth` makes its cloth with these calls, which any
+  particle set can use (`addCloth({ selfCollision })` steps bit for bit as before: the same state hash on
+  `main` at `fabd74a` and after, for `bend` 0 and 20).
+  - `world.setSelfCollision(set, on)`: the set's particles collide with each other and with every other
+    self-colliding set's, from the next step (off again with `false`). The refusals above apply.
+  - `world.excludeWhileHeld(set, d, list)`: `list` a `Uint32Array` of `(k, a, b)` triples; particles `a`
+    and `b` of `set` (different) do not collide while record `k` of distance constraints `d` holds, from
+    the step that places `d`. Gone when `d` (or the set) is removed. The list is copied. Throws for a set
+    or constraint that is not live in this World, or a triple outside them.
+  - `world.isSelfColliding(set)`.
+  - **Limits:** every self-colliding set collides with every other one (no choosing which sets meet
+    which), and every pair kept apart is tied to a distance constraint (none held apart on its own).
+  - Scene spec version 4 holds both (`particleSets[i].selfCollision`, `excludeWhileHeld`): "Self-collision
+    in scene spec version 4" below, and SCENE_SPEC.
 - **Limits:** vertex–vertex only (no vertex–triangle or edge–edge, D8): a vertex passes between another
   layer's spheres where they leave a gap (`thickness` ≥ 0.36 × spacing closes it at rest; 'auto' is
   0.5). Detected once a step, so a pair closing by more than about `thickness + 2 × margin` in one step
@@ -4495,7 +4509,7 @@ const again = await World.load(spec, { device, dt }); // starts afresh where the
   gravity not along z (the World's default, −y, is refused: a spec's gravity is along z; since STE-3733 a
   version 4 vector instead), SDF
   collisions, body pools, world joints, bending and aero elements, self-colliding sets (since STE-3733's last slice,
-  only self-colliding sets of these); empty slots
+  only self-colliding sets of these; since STE-3737, none of these); empty slots
   before a live body and disabled bodies (a spec numbers bodies from 0 with no gap), static meshes and
   heightfields (since STE-3733's third PR, only those added without an `asset` id), compounds (since its fourth
   PR, none), collision groups, sensors, gravity scales, damping, `allowSleep` false,
@@ -4663,14 +4677,38 @@ HingePositionMotor              -> hinge motor { type: 'position' }  both (refus
   - **Why runs:** `appendBends` and `appendAeros` raise the colour cap to their own call's largest degree + 1 + 3,
     so elements loaded one per call coloured differently from the cloth's one call and the flag diverged on its
     first step (measured on Dawn before the fix); runs load bit for bit.
-  - **Still refused** (`World.DescribeError`): self-colliding sets (no public per-set API), and the rest listed in
-    SCENE_SPEC. The gust phase (the World's step count) restarts at a load.
+  - **Still refused** (`World.DescribeError`): self-colliding sets (no public per-set API; written since STE-3737,
+    see below), and the rest listed in SCENE_SPEC. The gust phase (the World's step count) restarts at a load.
   - **Tests:** `tests/scene-spec-world-elements.test.ts`; `tests-gpu/world-load-elements.gpu.test.ts` (a sensor,
     a legacy and an 'inertial-hard' world joint, and a flag with every element kind in gusty wind: 240 steps bit
     for bit against the World built by hand on Dawn, M4 Max; mid-run, the weights are written and describe → load →
     describe repeats). `tests/world-describe.test.ts`: world joints and strain limits are no longer gaps; a
     self-colliding set is (8). `tests/scene-spec-v2.test.ts`: `bending` and `aero` in a version 2 document now
     need version 4 (they were "not supported yet").
+
+#### Self-collision in scene spec version 4 (STE-3737, 2026-12-04)
+
+Source: `ParticleSetSpec`, `worldFeatures` and `checkSelfCollision` in [`spec.ts`](../src/scene/spec.ts), the loader
+in [`world3d.ts`](../src/scene/world3d.ts), [`describe.ts`](../src/lib/describe.ts), and `World.setSelfCollision`,
+`excludeWhileHeld`, `isSelfColliding` (public now) in [`world.ts`](../src/lib/world.ts); branch
+`ste-3737-self-collision` from `main` at `fabd74a`. No solver call, WGSL, buffer or default result changed.
+
+```text
+World.setSelfCollision(set, true) -> particleSets[i].selfCollision: true
+World.excludeWhileHeld(set, d, list) -> particleSets[i].excludeWhileHeld: [element, a, b][]
+  element: the element describe writes for record k of d; a, b: particle indices in set i
+World.load: after the elements, setSelfCollision, then one excludeWhileHeld per element (record 0 of it)
+```
+
+- **Data flow:** the World keeps each `excludeWhileHeld` list (before, it dropped them once placed), with its set
+  and constraint, and drops it with either; `describeParts` hands the self-colliding sets and the lists to describe.
+  `particleSets` is written whenever a set carries either field. The describe gap for self-colliding sets is gone.
+- **Bit for bit:** each distance element loads as its own one-record constraint, and the no-collide list is sorted
+  at upload, so the loaded pairs are the same list: `tests-gpu/world-load-self-collision.gpu.test.ts` steps a
+  folding sheet and a crosswise one (`bend` 0 and 20, 3×3 and 20×20) 120 steps at 120 Hz bit for bit on Dawn
+  (M4 Max), and without either field the 20×20 `bend` 0 document steps differently.
+- **Tests:** also `tests/self-collision-spec.test.ts`; `tests/world-describe.test.ts`: a self-colliding set is no
+  longer a gap (7).
 
 ### Save and restore (L2 slice 1, 2026-12-04, STE-3347)
 

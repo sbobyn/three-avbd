@@ -152,7 +152,7 @@ test('describe: a World a spec cannot hold is refused, every gap listed in one e
     world.addWorldJoint(grouped[5], { anchorWorld: [5, 2, 0] } as Any);
     const set = world.addParticles({ positions: [0, 4, 0, 0, 4.2, 0], radius: 0.03 })!;
     world.addDistanceConstraints(set, [[0, 1]], { stiffness: 100, strainLimit: 0.1 });
-    // World joints and strain limits are no gap since STE-3733's last slice; self-collision is (no public per-set API)
+    // World joints and strain limits are no gap since STE-3733's last slice; self-collision since STE-3737
     world.setSelfCollision(set, true);
     for (const b of grouped) b.applyForce([0, 10, 0]);
     let error: unknown;
@@ -164,16 +164,15 @@ test('describe: a World a spec cannot hold is refused, every gap listed in one e
     assert.ok(error instanceof World.DescribeError, String(error));
     const whys = error.gaps.map((g) => `${g.at}: ${g.why}`);
     for (const expected of [
-      /^world: 1 self-colliding particle set \(addCloth selfCollision: self-collision has no public per-set API/,
       /^bodies\[1\]: has a standing force/,
       /^bodies\[7\]: has a standing force/,
     ]) assert.ok(whys.some((w) => expected.test(w)), `${expected} in:\n${whys.join('\n')}`);
-    assert.ok(!whys.some((w) => /group|sleep|gravity|damping|torque|swing|motor|world joint|strain/.test(w)), whys.join('\n'));
+    assert.ok(!whys.some((w) => /group|sleep|gravity|damping|torque|swing|motor|world joint|strain|self-colliding/.test(w)), whys.join('\n'));
     // (Compounds are no gap since STE-3733's compounds PR: bodies[10] is written)
     assert.ok(!whys.some((w) => /^bodies\[10\]/.test(w)), whys.join('\n'));
-    assert.equal(error.gaps.length, 8, whys.join('\n'));
+    assert.equal(error.gaps.length, 7, whys.join('\n'));
     // The message groups by why: seven pushed bodies, five named and the rest counted
-    assert.match(error.message, /^World\.describe: a scene spec cannot hold 8 things in this World/);
+    assert.match(error.message, /^World\.describe: a scene spec cannot hold 7 things in this World/);
     assert.match(error.message, /bodies\[1\], bodies\[2\], bodies\[3\], bodies\[4\], bodies\[5\] and 2 more: has a standing force/);
   } finally {
     world.destroy();
