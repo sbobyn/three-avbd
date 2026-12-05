@@ -29,6 +29,8 @@
 //      the saved ones byte for byte.
 //   The parameter itself, on GpuSolver3D: patchBody with a position and rotation and writeStart false leaves the
 //   step-start pose as it was; the default writes the new pose there.
+//   (Added 2026-12-05, the options-form slice, before its first run: the same row in the options form,
+//   { writeStart: false }, beside the positional one.)
 //
 // Corrections after the first run (2026-12-05), the bounds not moved; both corrections are mine, to my own test. Bounds
 // 1, 2 (both scenes: 0 words differ), 3, 6 and the parameter row held on it.
@@ -289,6 +291,13 @@ gpuTest('patchBody writeStart: false keeps the step-start pose, the default writ
     let r = await gpu.readBodies();
     assert.ok(same(start(r, first), start(before, first)), 'writeStart false: the step-start pose as it was');
     assert.ok(same(pose(r, first), [...moved.positionLin, ...moved.positionAng].map(Math.fround)), 'writeStart false: the pose written');
+    // The options form beside it (2026-12-05)
+    const turned = new Rigid(scratch, [0.5, 0.5, 0.5], 1, 0.5, [3, 5, 2]);
+    turned.positionAng.set(axisAngle([1, 0, 0], 0.4));
+    gpu.patchBody(first, new Set(['position', 'rotation'] as const), turned, { writeStart: false });
+    r = await gpu.readBodies();
+    assert.ok(same(start(r, first), start(before, first)), 'options form, writeStart false: the step-start pose as it was');
+    assert.ok(same(pose(r, first), [...turned.positionLin, ...turned.positionAng].map(Math.fround)), 'options form, writeStart false: the pose written');
     gpu.patchBody(first, new Set(['position', 'rotation'] as const), moved);
     r = await gpu.readBodies();
     assert.ok(same(start(r, first), pose(r, first)), 'default: the new pose as the step-start pose');
