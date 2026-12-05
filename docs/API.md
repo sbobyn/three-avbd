@@ -61,6 +61,7 @@ flowchart TD
   Snapshot -. "2026-12-04 slice 2: format 2 (contact stores to their in-use ranges), particle region, target records and host poses" .-> Deformable
   Sleep -. "sleep state, 2026-12-03 S4: contact events hold pairs across sleep (holdNote, holdCarry)" .-> Events[ContactWatch event pass]
   Solve -. "ccd on, 2026-12-04 STE-3732 (branch ste-3732-ccd-impulse): the CCD touching pass adds speculative pushes to pending sets (eighth storage binding), carried until the begin takes them" .-> Events
+  Solve -. "ccd on, 2026-12-04 STE-3746 (branch ste-3746-ccd-turn-check): turn check after the solve (CcdTurnStage3D, ccd-turn.ts) pushes boxes' and hulls' corners back out of fixed bodies' contact planes" .-> Buffers
   SDF --> Solve
   Solve --> Buffers[GPU body, joint and contact buffers]
   Buffers --> Draw[BodyMesh / ParticleMesh / ClothMesh / Three.js zero-copy drawing]
@@ -640,6 +641,8 @@ flowchart TD
     Cs --> Sv3
     G3 -->|"ccdMinSpeed > 0"| Cd[broadphase, contacts, geometryContacts<br/>and emitStaged: CCD rewrites, wgsl-ccd.ts;<br/>threshold in Params.fineGrid.w]
     Cd --> Sv3
+    G3 -->|"ccdMinSpeed > 0"| Ct[CcdTurnStage3D, ccd-turn.ts:<br/>ccdTurnCheck after the solve,<br/>makeCcdTurnWGSL in wgsl-ccd.ts]
+    Sv3 -->|"after updateVelocities"| Ct
     G3 -->|"distance code from the reference"| M3[solve module:<br/>none, particles or rigid]
     M3 --> Sv3
     G3 -->|"maxTargets > 0"| Tg[TargetStage3D<br/>applyTargets, moveTargetAnchors]
@@ -660,6 +663,8 @@ flowchart TD
   at `e377947` plus the `ste-3343-wc13-ccd-geometry` branch (STE-3343 WC-13 slice 2), 2026-12-04. Its
   relative pads and the fast fixed bodies' reach (`gridCount` → `findPairs` through `C_STAGED` bits 27-30; no new
   module, binding or pass): `main` at `749b37a` plus the `ste-3734-ccd-moving-fixed` branch (STE-3734), 2026-12-04.
+  The `CcdTurnStage3D` node (its own module, layout and pass, made with CCD's variants): `main` at `1300009` plus the
+  `ste-3746-ccd-turn-check` branch (STE-3746), 2026-12-04.
 - **One `SceneSpec`** (plain data, hashed, dimension-tagged) replaces the separate reference,
   bench, comparison and SDF scene registries. 2D and 3D both use it.
 - **One backend contract** in the harness replaces the comparison `Adapter`. Revised
@@ -4299,7 +4304,8 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
     - hull against hull (a hull body against a fixed hull, and a compound's hull part against a fixed hull part);
     - two dynamic bodies;
     - particles (see [Speculative particle contacts](#speculative-particle-contacts-d2-5-2026-12-03-ste-3655));
-    - rotation within the step beyond a pad of `|ω|·r·dt` (a flat or long body turning through a surface).
+    - rotation within the step beyond a pad of `|ω|·r·dt` (a flat or long body turning through a surface), except
+      boxes and hulls against fixed bodies they have contacts with, since the turn check (STE-3746, below).
   - Fast bodies still collide with each other as before, discretely.
 - **Moving fixed bodies** (STE-3734, 2026-12-04; branch `ste-3734-ccd-moving-fixed` from `main` at `749b37a`; tests
   in [`tests-gpu/ccd-moving-fixed.gpu.test.ts`](../tests-gpu/ccd-moving-fixed.gpu.test.ts)). A fixed body moved by
@@ -4343,6 +4349,21 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
     at 100 m/s still leave the wall at 7.6-7.8 m/s; the impact step itself spins them (FINDINGS).
   - Unchanged: no pair sweeps in a resting stack, so nothing is marked; 10 boxes for 2 s are bit for bit the same with
     `ccd` on and off. With `ccd` off no module changes.
+- **Turn check** (STE-3746, 2026-12-04; branch `ste-3746-ccd-turn-check` from `main` at `1300009`; `makeCcdTurnWGSL`
+  in [`wgsl-ccd.ts`](../src/avbd3d/gpu/wgsl-ccd.ts), `CcdTurnStage3D` in
+  [`ccd-turn.ts`](../src/avbd3d/gpu/ccd-turn.ts); tests in [`tests-gpu/ccd.gpu.test.ts`](../tests-gpu/ccd.gpu.test.ts)).
+  A pad holds a body's turn at its last angular velocity; a turn the step itself makes (a tilted box's stopping
+  step, a box spun up in a pile) can take its corners through a thin wall.
+  - One pass after the solve, while CCD is on: a dynamic box or hull whose farthest point moved more than the CCD
+    speed times dt this step (the centre's move plus the turn at its bounding radius) is checked against each fixed
+    body it has contacts with this step.
+  - The plane is the pair's normal out of the fixed body, through its outermost contact point. Corners (a hull's
+    vertices) that started the step no deeper than the contact margin and end it deeper than twice it are pushed
+    back out along the normal to the margin, and the body's velocity into the plane is removed.
+  - Its spin is not changed and no λ is, so contact events and their impulses are as before.
+  - Its own layout and bind groups (six storage buffers); with `ccd` off nothing is made or dispatched.
+  - Measured on the M4 Max (FINDINGS 2026-12-04 "CCD turn check"): with `exactSpin`, the 24 tilted bullets no longer
+    cross the wall and the pour loses 1 0 0 (20.33 a run on average without the check).
 - **Meshes, heightfields and compounds** (WC-13 slice 2, 2026-12-04; branch `ste-3343-wc13-ccd-geometry` from `main`
   at `578b71c`, merged with `main` at `e377947`; `ccdGeometryWGSL` and `ccdEmitStagedWGSL` in
   [`wgsl-ccd.ts`](../src/avbd3d/gpu/wgsl-ccd.ts); tests in

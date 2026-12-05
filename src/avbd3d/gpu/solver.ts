@@ -73,6 +73,7 @@ import { OverflowGuard3D, type OverflowGuardMode } from './overflow-guard.ts';
 import { itemName, TargetStage3D, type SkinInfluence, type TargetItem, type TargetOffset } from './targets.ts';
 import { STANDARD_SENSOR_BIT } from './sensor-preparation.ts';
 import { IslandStage3D, ISLAND_NONE } from './islands.ts';
+import { CcdTurnStage3D } from './ccd-turn.ts';
 import { checkSleepParams, H_AWAKE, H_DROPPED, H_FELL, H_MOVERS, H_PARK_C, H_PARK_M, H_PARK_OVERFLOW, H_RESTORE_OVERFLOW, H_RESTORED, H_RETRIES, H_SKIPPED, H_SLEEPING, H_STORE, H_WOKE, HEADER_WORDS, R_ALLOW, R_COLD, R_FORBID, R_KEEP_MASS, R_PROBE, R_RESET, R_WAKE, S_SLEEPING, SleepStage3D, sleepArrays, type GpuSleep3D, type SleepDirect, type GpuSleepParams } from './sleeping.ts';
 export type { GpuSleep3D, GpuSleepParams } from './sleeping.ts';
 import type { SleepParams } from '../ref/sleep.ts';
@@ -1409,6 +1410,8 @@ export class GpuSolver3D {
   private solve!: SolveStage3D;
   /** The island passes (./islands.ts), only with GpuSolverOptions.islands. */
   private islands: IslandStage3D | null = null;
+  /** CCD's turn check after the solve (./ccd-turn.ts, STE-3746), made with CCD's variants. */
+  private ccdTurn: CcdTurnStage3D | null = null;
   /** The step the island labels were last made at, and the block slots they cover. */
   private islandStep = 0;
   private islandSlots = 0;
@@ -1794,6 +1797,7 @@ ${particleArgs}    ` }),
     this.targets?.bind();
     this.guard?.bind(this.storage.counterBuffer, this.bodyBuffer, this.storage.jointBuffer, this.guard.rewinds ? { colors: this.storage.colorBuffer, bodySlots: this.bodyCapacity, contacts: [c0, c1], manifolds: [m0, m1] } : undefined);
     this.islands?.bind();
+    this.ccdTurn?.bind();
     this.sleepStage?.bind();
   }
 
@@ -3610,6 +3614,10 @@ ${particleArgs}    ` }),
     // c0 = (gap + margin) / (1 − α) for an open contact (wgsl-ccd.ts)
     if (!(this.params.alpha <= 0.999)) throw new RangeError(`ccdMinSpeed needs alpha at most 0.999 (the gap is stored over 1 - alpha), not ${this.params.alpha}`);
     this.collision.useCcd();
+    if (!this.ccdTurn) {
+      this.ccdTurn = new CcdTurnStage3D(this.device, this.storage, this.hulls);
+      this.ccdTurn.bind();
+    }
     return v;
   }
 
@@ -4370,6 +4378,8 @@ ${particleArgs}    ` }),
     input.dualWorkgroups = this.directDual ? this.dualWorkgroups : null;
     input.rigidPrimal = !(this.skipRigidPrimal && this.particleCapacity > 0 && !this.anyDynamicRigid);
     this.solve.encode(pass, input);
+    // CCD (STE-3746): corners a step's turn took through a fixed body's contact plane, pushed back out
+    if (this.ccdSpeed > 0) this.ccdTurn!.encode(pass, cur, B);
     if (hold) this.guard!.encodeRestore(pass, B, J, cur);
     // Island labels from this step's constraints (opt-in diagnostic): after the solve, in its pass
     if (this.islands) {
