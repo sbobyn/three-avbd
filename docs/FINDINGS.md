@@ -47,6 +47,134 @@ alternated, quiet GPU. Colours in use (all rounds) and kept ÷ afresh (median ov
 Limits: one machine, one seeded pile. Typecheck only for this docs change; the script ran once on `main` with 2
 other GPU test processes at its start, so only its colour counts are quoted from that run.
 
+## 2026-12-04 — A hinge limit under contact pressure: the limit row swings within the step when its own ragdoll's contacts pinch the forearm; `limitFloor` 0.25 holds the stairs' guards in 16 of 16 runs but not the pinch, and a hold band holds the pinch but breaks the stairs (STE-3745, cause only, no fix)
+
+Source: `main` at `96e3217`; the restored-state runs (`iters`, `swap`) repeated on `1300009` with the same numbers.
+Branch `ste-3745-hinge-limit-contact`. M4 Max, Dawn
+(`apple · metal-3`) only. Measured with `scripts/hinge-limit-contact.ts`. Nothing in the library, no default, no shader
+and no pin changed. The hold band below was a scratch shader edit, reverted; it is not in the PR.
+
+Question (lead): reproduce ragdoll 124's elbow (entry "Exact spin in contact scenes") in a small scene, default World
+and `exactSpin`. Is the cause the limit row's activation step, its penalty start (`joints.limitFloor`,
+`joints.initialPenalty`), or the contact rows in the same colour pass? Does `limitFloor` 0.25 already prevent it, and
+at what cost?
+
+**Bounds** (stated before measuring):
+- Restored state and small scene: the elbow at most 5° past its limit, and the forearm under 10 rad/s, over 120 steps
+  (small scene: 600).
+- Stairs: the test's own guards (anchor separation < 0.1 m, no hinge 30° past) and settle bounds (at most 2% of bodies
+  faster than 0.1 over the last second, none faster than 10), over gravity runs k 1-8 (`perturbedGravity`).
+- None was restated.
+
+**Reproduction.**
+- **The saved state reproduces it.** The `exactSpin` stairs run, saved at step 1495 (`World.save`) and restored into
+  Worlds built the same way. There, ragdoll 124's left forearm has two contacts, with its own torso and its own left
+  thigh (Σλn ≈ −20, penalties 4.6e3 and 5.2e3). The elbow is at −136.8°, 0.7° inside its −137.5° limit; the limit row's
+  penalty is 1.77e3, λ 0.
+- **Not reproduced in a small scene.** A fixed upper arm, its forearm level at the elbow's limit with gravity closing it,
+  and boxes set down on the forearm: 24 kg; 24 + 3.6 kg; 50 + 10 kg (`small`). The limit holds in every variant: at most
+  0.73° past (0.03° with `limitFloor` 0.25). The forearm peaks at 9.0-11.8 rad/s in every variant alike, as the loads
+  settle (not traced), so that bound fails for all and tells nothing apart. A load pressed into the limit from outside
+  does not do it.
+- **Not the same event when rebuilt.** Ragdoll 124 rebuilt alone from its saved poses (`replica`, no warm start) also
+  blows up (default 91.24°, `exactSpin` 28.60° past). It does so through the limit's cold-start penalty (245) while the
+  ragdoll rolls, which is the STE-3702 impact case, not this one.
+- So no small-scene test is added. The saved state is 2.5 MB; it is not committed. The script regenerates it in about
+  a minute.
+
+**The step, restored into a default World** (`swap`; the same in `exactSpin`, larger):
+
+| Step | Elbow | Limit λ | Limit penalty | Forearm \|ω\| | Forearm contacts Σλn |
+|---|---|---|---|---|---|
+| 1500 | −137.13° (0.38° inside) | 0 | 1.77e3 | 0.08 | −20.3 |
+| 1501 | −137.58° (0.07° past) | −0.77 | 1.77e3 | 0.36 | −21.9 |
+| 1502 | −137.86° (0.35° past) | −9.6 | 1.77e3 | 0.37 | −26.5 |
+| 1503 | −169.61° (32.10° past) | −340 | 1.84e3 | 1.27 | −245 |
+| 1504 | −88.92° (48.6° inside) | 0 | 1.94e3 | 25.7 | −588 |
+
+**The cause: the limit row swings within the step.** Step 1503, taken at n = 1-12 iterations after the same 7 steps
+(`iters`, default World): the elbow ends at −144.85° (n 1), −96.41° (n 3), −200.31° (n 7), −246.12° (n 12). λ goes
+between 0 and growing values (−82 at n 1, −655 at n 7, −1,170 at n 12). `exactSpin` gives nearly the same (−144.95°,
+−95.25°, −205.93°, −216.07°). The error grows with the step's own iterations, so the step does not start wrong; its
+iterations diverge. With `limitFloor` 0.25 the default still swings (−92.36° to −155.73°); `exactSpin` with it stays
+within −135.21° and −139.49°.
+- A one-sided limit row is stamped only while its force is unclamped or its λ is nonzero (`wgsl-solve.ts`, as the
+  reference). An iteration that clamps it to 0 drops its stiffness from the next primal solve.
+- The forearm's two contact rows, stiffer than the limit (4.6e3 and 5.2e3 against 1.77e3), then drive the elbow back
+  through. The row re-engages with a larger violation, and the swing grows.
+- The two contacts are the ragdoll's own torso and thigh, and the torso reaches the upper arm through the shoulder. A
+  closed loop through the ragdoll's joints seems needed: the small scene's outside loads do not do it (inference).
+- **Not the penalty start.** `joints.initialPenalty` applies to fixed and ball pull rows only; it compiles nothing for
+  a hinge. The elbow's penalty is 1.77e3 in the default and with `limitFloor` 0.25, above that floor (0.25 m/dt² =
+  1.14e3, m the forearm's 1.27 kg). `limitFloor` 1 and 2 (4.6e3, 9.1e3) still launch the forearm. With 2 the limit no
+  longer engages, and the contacts explode instead (Σλn −11,236).
+- **No existing opt-in stops the pinch.** Restored, 120 steps, worst past the limit and the forearm's peak:
+
+| Variant | Default World | `exactSpin` |
+|---|---|---|
+| As is | 51.01°, 100.8 rad/s | 295.50°, 238.5 |
+| `limitFloor` 0.25 | 0.16°, 112.2 | 0.00°, 0.4 |
+| Iterations 20 | 63.55°, 104.1 | 197.53°, 238.0 |
+| Iterations 40 | 162.87°, 119.7 | 0.01°, 221.7 |
+| `limitFloor` 1 | 0.07°, 115.7 | 3.87°, 233.8 |
+| `limitFloor` 2 | 0.00°, 119.9 | 37.66°, 197.9 |
+| Joint `alpha` 0.9 | 48.58°, 119.2 | 20.00°, 215.3 |
+| `loadPenalty` 1 | 134.23°, 118.4 | 128.08°, 238.6 |
+| Trust region 0.25 (rotation and translation) | 144.58°, 120.0 | 240.81°, 199.8 |
+
+With `limitFloor` 0.25 in a default World the limit holds, but the pinch throws the elbow open instead: −137.56° to
+−92.36° in step 1503, and the forearm reaches 112 rad/s. Its trajectory parts from the default's from step 1498 (by
+0.01°) while the elbow's penalty is the same, so the floor acts through the ragdoll's other limits. The right knee is
+0.7° past its limit at the saved step (not traced).
+
+**`limitFloor` 0.25 on the stairs** (`stairs`, 1,800 steps, k 1-8):
+
+| Variant | Runs outside a bound | Guards broken | Worst past a limit | Settle bounds missed | Peak \|ω\| |
+|---|---|---|---|---|---|
+| Default | 5 of 8 | 4 (k even: 66.31°, ragdoll 131's elbow) | 66.31° | 5 (moving 2.23-2.91%, or fastest 10.5-12.4) | 33-62 |
+| `exactSpin` | 7 of 8 | 7 (ragdoll 124's elbow in 6) | 225.83° | 3 (moving 3.64-5.59%, or fastest 10.9-195) | 34-231 |
+| Default, `limitFloor` 0.25 | 3 of 8 | 0 | 6.79° | 3 (moving 2.09-2.59%) | 29-32 |
+| `exactSpin`, `limitFloor` 0.25 | 3 of 8 | 0 | 10.34° | 3 (moving 2.32-4.64%) | 34 |
+
+- `limitFloor` 0.25 holds both guards in all 16 runs, in both modes.
+- Its cost, here: the settle bound, missed in 3 of 8 runs either way, against 5 of 8 for the default (mixed with guard
+  failures). Its cost before (entry "A hinge limit gives under its ragdoll's weight"): the capsule ragdolls miss settle
+  (2.36% moving against 2%, fastest 10.2 against 10), and 7 reference comparisons would fail if it were the default.
+- It does not stop the pinch itself (above): it prevents this test's guard failures, not the defect.
+
+**A hold band, tried and rejected** (scratch, reverted). The clamped limit row was stamped while within band·L of its
+bound (C = L(θ − bound), so band 0.1 is 5.7°), keeping its stiffness through an iteration's clamp.
+- On the saved state it works. At band 0.1 the n = 1-12 sweep converges (−137.1° to −137.6°), and `exactSpin` holds
+  (0.11°, 0.7 rad/s). The default fails: 5.24° past, 112.6 rad/s. Its limit engages at 1508, then snaps open with
+  neighbours 83 and 123 in contact. Band 0.25 gives the default 0.79°, 63.4; band 0.5, 19.18°, 120. With `limitFloor`
+  0.25 every band holds: 0.00°, 0.1.
+- On the stairs, band 0.1 is much worse:
+
+| Variant | Runs outside a bound | Guards broken | Worst past a limit | Peak \|ω\| |
+|---|---|---|---|---|
+| Default | 8 of 8 | 8 (ragdoll 82's right elbow in all 8) | 380.26° | 117-119 |
+| `exactSpin` | 5 of 8 | 2 | 46.43° | 32-240 |
+| Default, `limitFloor` 0.25 | 7 of 8 | 7 | 174.88° | 67-118 |
+| `exactSpin`, `limitFloor` 0.25 | 8 of 8 | 8 | 180.04° | 127-235 |
+
+  Why it breaks them is not traced. One candidate: it applies the limit's grown penalty while the joint is still free
+  inside the band, stiffening an elbow that is not at its limit.
+
+**Verdict.** The defect is a one-sided limit row whose stiffness comes and goes between iterations while two stiffer
+contact rows pinch the same body, inside a loop through the ragdoll's own joints. It is not the penalty start. No
+existing opt-in fixes it. `limitFloor` 0.25 keeps this test's guards (16 of 16 runs), at the settle cost above. No fix
+is proposed in code.
+
+**Proposals** (none built or measured):
+1. **Keep the limit stamped for the rest of the step once it engages** (per-step hysteresis) instead of a distance
+   band. It targets the swing without stiffening a free joint. It needs one flag per joint for the step; the joint
+   record is full at 40 floats, so the flag would go in λ's sign or a spare word. Measure it against the saved state,
+   the stairs (k 1-8) and the capsule ragdolls.
+2. **A small scene with the loop**: a torso, a ball-jointed upper arm and a forearm folded back onto the torso, before
+   building (1). The outside-load scene does not reproduce it.
+3. If the stairs test's guards are wanted now: `limitFloor` 0.25 on that test only. That is a test change; the settle
+   cost above applies.
+
 ## 2026-12-04 — A sleeping body keeps its colour: a wake's first step falls from 4.3 to 1.2 times a settled step; steps 4-6 are 1.3 times either way (STE-3738)
 
 Source: branch `ste-3738-colour-through-sleep`, measured on `ste-3738-colour-cap-sleep` (#278) and moved onto `main`
@@ -643,6 +771,10 @@ the working tree only, never committed, and both suites run.
 | 2,304 hulls on a heightfield | Deepest within 2 cm | 7.8 cm |
 | One-part compound sphere landing on a slab at 3 m/s | Follows the native sphere (spread 1.6e-5 m) | 1.4 cm away |
 | 200 ragdolls on stairs, with `bodyFrameInertia` | Anchor separation < 0.1 m | 0.132 m |
+
+Correction (2026-12-04, STE-3745): the last row's test is `hinges-scene.gpu.test.ts` at World defaults, without
+`bodyFrameInertia`. It broke both guards: anchor separation 0.132 m, and a hinge 3.83 rad (219.67°) past its limit
+(entry "Exact spin in contact scenes", above).
 
 The read-back decay is `ω² h / 8` of `|ω|` a second, a damping that grows with spin (a free
 body at 30 rad/s and 60 Hz is down to 14 rad/s after 1 s). These contact scenes have been relying on it. Before the default changes they need their own fix or an

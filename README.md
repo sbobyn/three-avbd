@@ -15,9 +15,10 @@ breakable structures; experimental non-convex SDF collisions are also available.
 
 ## Status and requirements
 
-Current source has **0.4.0 candidate APIs** and is not published. The last npm check recorded
-(**November 10, 2026**) showed latest **0.3.0**, which lacks the 0.4 subpaths such as SDF; check the
-registry yourself for anything newer. The frozen **review-20261106-1** snapshot has exact
+Current source has **0.4.0 candidate APIs**. Since **December 4, 2026** they are available as the
+pre-release **0.4.0-rc.1** under the npm `next` tag (`npm install three-avbd@next`); `latest` remains
+**0.3.0**, which lacks the 0.4 subpaths such as SDF. See [CHANGELOG.md](CHANGELOG.md) for changed
+defaults, migration and known issues; check the registry yourself for anything newer. The frozen **review-20261106-1** snapshot has exact
 source/package hashes and [verification notes](docs/REVIEW_20261106.md); `main` has moved on since,
 and the hosted demo and your checkout may differ. Record the commit you run with feedback.
 Keep a frozen candidate's own README with it.
@@ -62,7 +63,7 @@ storage. Physics state is transient: the demos do not save editable worlds.
 For a small reusable mechanic, extend the existing consumer with the
 [world-point pendulum study](docs/USER_GUIDE.md#world-point-pendulum-study--about-20-minutes):
 explicit opt-in anchoring, impulses, damping, reset and disposal. See its standard-backend
-and bounded-qualification limits; source 0.4.0 remains unpublished.
+and bounded-qualification limits; 0.4.0 is a pre-release (`next`), not a final release.
 
 1. Open `/examples/`: try basic bodies/materials/joints, then lifecycle and body pool examples.
    Expect a box pyramid, falling spheres, convex rocks and a breakable hanging chain in basic.
