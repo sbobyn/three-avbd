@@ -2,6 +2,53 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-05 — What a 2 mm default sleep `depth` would move: no pin, but two physical bounds and two reference agreements; the pile's never-sleeping bodies had left its floor (STE-3759, correction and cost, no solver change)
+
+Source: `main` at `353bb63`, scratch runs with `defaultSleep()`'s `depth` set to 0.002 in a local edit (reverted, the
+tree clean after), then every value of the failing tests at both depths with the rule passed explicitly (no edit),
+since each test stops at its first failing assertion. Then `scripts/rest-depth.ts pile` (branch
+`ste-3759-pile-floor`). Expectations were stated before each run; **both were wrong**: I expected the pins to move
+and the physical bounds to hold, and the opposite happened; I expected the pile's awake bodies to be an island at its
+edge, and they had left its floor. M4 Max only.
+
+**What a 2 mm default would move.** CPU 1,390 of 1,391 pass; GPU 857 of 860; 0 skipped. **No pin moved**: no hash,
+fingerprint or pinned count (the World's sleep fingerprints run with sleep off, and the rest name their rule or
+compare two runs). Four tests fail; the values each checks, at both depths:
+
+| Test | Kind | `depth` 0.01 (passes) | `depth` 0.002 |
+|---|---|---|---|
+| `tests/sleeping-warm.test.ts:296`, Stack (20), tap 0.1 | **physical bound**: no worse than a never-slept control | penetration 0.0329, displacement 0.1995, largest drop 0.0651 | penetration **0.0781** (bound 0.0752), displacement **0.4521** (bound 0.2615), drop **0.2595** (no topple: under 0.25) |
+| the same test, chain on a stack, tap 0 and 0.1 | **physical bound**: asleep when woken, after 1,200 steps | asleep | **not asleep** |
+| `tests-gpu/sleeping.gpu.test.ts:107` and `:111` (with and without spinners), Pyramid | agreement with the CPU reference: within max(60, 25%) of its step | GPU 364, reference 366 | GPU 518, reference **1091** |
+| the same tests, chain on slabs | agreement: the reference must sleep within 2,400 steps | reference all 9 at 978 (GPU 62) | reference **5 of 9** (GPU 62) |
+| `tests-gpu/sleeping.gpu.test.ts:569`, composes | a precondition of the test: asleep before its scripted wake at step 450 | events at 337, 450, 479 | asleep at **499** only; the direct-primal and island comparisons after it do not run |
+
+- Stack (10), the 3 × 3 × 3 pile and the 6 × 10 wall pass the agreement at 0.002; the other scenes of the CPU test
+  (Stack (10), Stack (20) untapped) pass.
+- The two physical bounds are the costs: a tapped 20-box tower topples further, and a chain on a stack does not fall
+  asleep in 1,200 steps. The Stack (20) tap result was **not examined** (it fell asleep at the same pose under both
+  depths, top at 19.8068). The two agreement failures are the CPU reference sleeping later or not at all; the
+  composes test would need its wake moved.
+
+**Correction: the pile's never-sleeping bodies had left the floor.** In the entry below, the 19 bodies (33 with
+`deepContacts`) that never sleep are not in the pile. **It was my scene's floor:** the pile in
+`scripts/rest-depth.ts` stands on a 48 × 48 m floor (|x|, |z| ≤ 24), smaller than the pour spreads. 18 of the 19
+went over its edge between steps 140 and 210 (at |x| or |z| 25-29 m, 5-10 m/s) and fall for good, each its own
+island, failing the speed test every step; one went down through it (below). The same 19 bodies, at the same
+positions, in three runs. Counted on the floor, every row but `depth` 0 reaches 100% asleep (the corrected column of
+the table below). The script now counts only the boxes on the floor (centre above its underside, y = −1) and prints
+those that left; the scene and its steps are unchanged. The rerun's asleep counts while settling differ from the
+first run's (default: 104 asleep at 10 s against 92; `depth` 0: 6-13 against 4-6); the extra body readback every 10
+steps is the only change to the run, and why it differs was not examined.
+
+**Logged, not investigated: a box through a 1 m thick floor.** In that pile (World, dt 1/30, 10 iterations, sleep on
+with `defaultSleep()`, `ccd` off (the default), no `deepContacts`), body slot 1804 (boxes added in order y, x, z after
+the floor; spawn layer 18 of 20, the 4th box of its layer, size 0.63 × 0.51 × 0.63, LCG seed 12345 as
+`scripts/rest-depth.ts`) is at (−10.6, −1.0, −4.4), moving 10.0 m/s, at step 80: inside the floor's footprint
+(the floor is 48 × 1 × 48 m, top y = 0), below its underside. Reproduce with
+`scripts/rest-depth.ts pile` (it prints `#1804 step 80`); the same in every run, at every sleep row (not with
+`deepContacts`, whose run differs).
+
 ## 2026-12-05 — A box dropped 1 m at 30 Hz sleeps 8.5 mm past the margin, for good: 1% a step recovery meets a 10 mm sleep allowance; the facts for a default change (STE-3759 item 1, no solver change)
 
 Source: branch `ste-3759-rest-depth` from `main` at `120f7ef` (main `43791e3` merged in), `scripts/rest-depth.ts`
@@ -51,21 +98,26 @@ Next to a moving fixed body it is woken and creeps up about 1 mm a wake (case F,
 landing to asleep; the pile is 2,000 boxes of 0.5-1.2 m, 10 × 10 × 20, at 30 Hz for 120 s, asleep counted every
 10 s):
 
-| Setting | Drop 30 Hz: asleep after, excess | Drop 60 Hz: asleep after, excess | Pile: first asleep, 90%, 99% | Pile asleep at 120 s |
-|---|---|---|---|---|
-| sleep `depth` 0.01 (the default) | 9.13 s, 8.5 mm | 1.47 s, 7.2 mm | 5 s, 14 s, 15 s | 1,981 |
-| `depth` 0.005 | 11.40 s, 4.3 mm | 2.58 s, 3.7 mm | 5 s, 17 s, 18 s | 1,981 |
-| `depth` 0.002 | 14.47 s, 1.7 mm | 4.12 s, 1.5 mm | 4 s, 23 s, 23 s | 1,981 |
-| `depth` 0 | 58.77 s, 0.0 mm | not asleep in 60 s (0.0 mm) | 6 s, never, never | 6 |
-| `deepContacts` `{ alpha: 0.9, depth: 0.05, speed: 1 }`, `depth` 0.01 | 6.77 s, 8.5 mm | 1.47 s, 7.2 mm | 6 s, 11 s, never | 1,967 |
-| the same, `depth` 0.002 | 12.10 s, 1.7 mm | 4.12 s, 1.5 mm | 6 s, 17 s, never | 1,967 |
+| Setting | Drop 30 Hz: asleep after, excess | Drop 60 Hz: asleep after, excess | ~~Pile: first asleep, 90%, 99%~~ (superseded) | ~~Pile asleep at 120 s~~ (superseded) | **Pile, corrected 2026-12-05** (shares of the boxes on the floor): first asleep, 90%, 99%; asleep / on the floor at 120 s |
+|---|---|---|---|---|---|
+| sleep `depth` 0.01 (the default) | 9.13 s, 8.5 mm | 1.47 s, 7.2 mm | ~~5 s, 14 s, 15 s~~ | ~~1,981~~ | 4 s, 14 s, 14 s; 1,981 / 1,981 |
+| `depth` 0.005 | 11.40 s, 4.3 mm | 2.58 s, 3.7 mm | ~~5 s, 17 s, 18 s~~ | ~~1,981~~ | 4 s, 17 s, 17 s; 1,981 / 1,981 |
+| `depth` 0.002 | 14.47 s, 1.7 mm | 4.12 s, 1.5 mm | ~~4 s, 23 s, 23 s~~ | ~~1,981~~ | 4 s, 23 s, 23 s; 1,981 / 1,981 |
+| `depth` 0 | 58.77 s, 0.0 mm | not asleep in 60 s (0.0 mm) | ~~6 s, never, never~~ | ~~6~~ | 6 s, never, never; 13 / 1,981 |
+| `deepContacts` `{ alpha: 0.9, depth: 0.05, speed: 1 }`, `depth` 0.01 | 6.77 s, 8.5 mm | 1.47 s, 7.2 mm | ~~6 s, 11 s, never~~ | ~~1,967~~ | 6 s, 11 s, 12 s; 1,967 / 1,967 |
+| the same, `depth` 0.002 | 12.10 s, 1.7 mm | 4.12 s, 1.5 mm | ~~6 s, 17 s, never~~ | ~~1,967~~ | 6 s, 17 s, 17 s; 1,967 / 1,967 |
+
+The superseded columns counted every box, including those that had left the floor (19 in the `depth` rows, 33 with
+`deepContacts`); the corrected one counts the boxes on it (`scripts/rest-depth.ts pile`, the entry above).
 
 - **Bounds met.** Each `depth` rests within its allowance (8.5 ≤ 10, 4.3 ≤ 5, 1.7 ≤ 2 mm), later the smaller it is;
   0 may not sleep (it took 59 s at 30 Hz and did not at 60 Hz). `deepContacts` sleeps sooner at the same height at
   30 Hz; at 60 Hz it changes nothing, the landing being under its 5 cm.
 - **The pile.** With `depth` 0.002 it still gets to 99%, 8 s later; with 0 it stays awake (4-6 asleep throughout),
-  costing more than it fixes. The documented `deepContacts` keeps 33 bodies awake against 19, so it never reaches
-  99%. Why those 19 (and 33) never sleep was not examined.
+  costing more than it fixes. ~~The documented `deepContacts` keeps 33 bodies awake against 19, so it never reaches
+  99%. Why those 19 (and 33) never sleep was not examined.~~ **Superseded 2026-12-05** (the entry above): the 19 and
+  33 bodies had left the scene's floor, my scene's 48 m floor being smaller than the pour; counted on the floor, every
+  row but `depth` 0 reaches 100% (1,981 of 1,981; 1,967 of 1,967 with `deepContacts`, 99% at 12 s and 17 s).
 - Not measured: the M1, the GTX 1080, other shapes or sizes, the sleep pins under another default.
 
 ## 2026-12-05 — The M1 Pro's first figures for `gridLevels` and the spare colours (three-destruction's run): collision 0.55× and step 0.85× with `'median'`; an empty spare colour 3.1-3.8 µs, 0.7% of the step, so change 2 is closed (STE-3757)
