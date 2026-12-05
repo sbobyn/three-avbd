@@ -2,6 +2,182 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-05 — Friction state lost at a heightfield triangle change: at all 435 of table 1166's restarts the nearest-point distance test fails (185–317 mm against 30 mm); in the pour, 96% of such restarts are clipped points on the triangle's face, at 2% of their contact-steps, on 12% of the movers; the crease under the table drives its rocking; a slab on a crease slides where a coplanar one holds (STE-3769, measurement only, no solver change)
+
+Source: `main` at `eea437e`; `src/` and `tests/` unchanged. The record is `scripts/triangle-change.ts`, parts
+`match`, `census`, `rock` and `slab`. The predictions are in its header, committed before each run. One readout
+correction was committed before `match` and `census` were rerun.
+
+Default World (no `stickByForce`). Headless Dawn on the M4 Max (`apple · metal-3`): poses and contact records, no
+timings. **No M1 or GTX 1080 figures.** Every figure is a measurement.
+
+**Checks, all held.**
+- The pour reproduces #362: 1,823 compounds move over 1 mm and 584 over 10 mm over 600–1,200.
+- The pick is #366's.
+- The alone World reproduces #366's table for all 12 tables to 0.1 mm (1166: 60.7, 59.9, 48.5, 28.7 mm).
+
+**What the code says** (read before the predictions):
+- `emitStaged` (`src/avbd3d/gpu/wgsl-geometry.ts`) warm-starts a compound child's heightfield contact in two steps:
+  - It looks in the child's previous manifold whose normal is nearest the new one, if within 5°, for the exact key.
+  - Failing that, a lone point follows a lone point. Failing that, `matchNearest` takes the nearest previous point
+    within 5% of the compound's smallest side.
+- A box part's key feature comes from three places in `wgsl-geometry-poly.ts`:
+  - **The triangle's face as reference** (`polyTriFace`): a shape vertex is keyed 1–15. A clipped point of the
+    shape's incident face (where its boundary crosses a triangle side) is keyed 16–29.
+  - **The shape's face as reference** (`polyShapeFace`): a clipped triangle point, also keyed 16–29.
+  - **An edge pair:** keyed 30.
+- So 16–29 alone does not say which face is the reference.
+- **Correction to #372's addition 4** (STE-3767, the 2026-12-05 `stickByForce` entry on that branch). It read 1166's
+  features 28 and 29 as `polyShapeFace`'s from the value alone. The normals below show they are `polyTriFace`'s:
+  clipped points of the table top on the triangle's face.
+
+**1. Which test fails for 1166 (`match`).** This is #366's alone World of 12 tables, steps 1–2,400, read every step.
+- The loaded points run an exact 10-step cycle: 4 3 3 3 **8** 6 6 6 4 5.
+  - It lands 52, 57, 60 and 64 times per 600-step window, every 10–11 steps.
+  - At each landing two clipped points of the top appear with fresh keys and restarted penalties: 5–14, against
+    2,800–5,300 on the previous points nearest them.
+  - One is on triangle 47350, at (−2.040, 0.826, −18.000), on the row line z = −18 m.
+  - The other is on triangle 46836, at (−2.501, 0.868, −18.18), on the column line x = −2.5 m.
+  - So the two keys are points where the top's boundary crosses a triangle side. They are 0.47 m apart, not one
+    point re-keyed.
+- **All 435 restarts in 2,400 steps fail the same way: the key is absent and the nearest point is beyond the
+  threshold.**
+  - The previous manifold is found: the normal turns 1.13° (1.22° in the last window), under 5°.
+  - The exact key is absent.
+  - The nearest previous point is 185–317 mm away (listed over steps 1,150–1,185), against a 30.0 mm threshold
+    (0.05 × 0.600 m).
+- **The reference is the triangle's face.** The manifold's normal is within 2.7e-4–3.6e-4 rad of its triangle's
+  normal, and 1.5–1.6 rad from the top face's.
+- **Load.** A restarted point carries 15–16% of the table's load when it appears. The most it reaches while its key
+  lasts has a median of 24% (range 10–76%). With `stickByForce` (#372's listing) the heaviest point carried about 70%.
+- **The match recomputed against the buffers.**
+
+  | | Penalty carried | Penalty restarted |
+  |---|---|---|
+  | Matched | 3 | 0 |
+  | Not matched | 31 | 435 |
+
+  - So no point that would match restarted.
+  - The 31 unmatched points that did not restart had a soft predecessor, so their penalty did not fall 5×.
+  - Agreement is therefore 93%, and the prediction "at least 95%" is **missed** as written.
+- **The other picked tables.**
+  - Restarts in 6 more of the 7: 260 has 38, 1754 has 45, 530 has 15, 1112 has 6, 998 has 2,095 and 1244 has 580.
+    224 has none.
+  - Every one fails the same way: key absent, nearest beyond the threshold, the terrain's face the reference.
+  - The four controls have no fresh loaded points.
+- Predictions: four held, one missed (the 95%).
+  - Held: the check; rocking at at least 20 landings a window with an interval of 8–14; the distance test failing in
+    at least 90%; the terrain's face as reference.
+
+**2. How common (`census`).** The pour of 2,000 over steps 601–1,200, read every step.
+- **Definitions.**
+  - A loaded contact-step: a point carrying more than 10% of a dynamic body's normal load, whose pair and child were
+    in contact the step before.
+  - An event: its tangential penalty is under a fifth of that of the nearest same-pair, same-child point the step
+    before.
+
+| Partner and class | Loaded contact-steps | Events | Share of all events | Event rate | Counterpart distance (median) |
+|---|---|---|---|---|---|
+| Terrain, the terrain's face, clipped point (16–29) | 546,821 | 10,265 | 96% | 1.9% | 302 mm |
+| Terrain, the terrain's face, shape vertex (1–15) | 1,839,510 | 377 | 4% | 0.02% | 40 mm |
+| Terrain, the body's face (see below) | 25,296 | 0 | 0 | 0 | — |
+| Terrain, rolling (capsules, spheres) | 628,301 | 0 | 0 | 0 | — |
+| Compound, face of A / face of B | 120,422 / 88,093 | 1 / 1 | 0.02% | — | — |
+| Compound, edge / rolling | 23,396 / 126,658 | 0 | 0 | 0 | — |
+
+- **Every event has a fresh key.**
+- **The reference label needed a correction** (recorded in the script's header before the rerun).
+  - The first run called a point's reference the body's face unless its manifold's normal was its own triangle's. A
+    slot's normal is its first triangle's, so that mislabelled most triangle-referenced points.
+  - The rerun calls it the body's face when the normal is within 1e-3 rad of one of the compound's box axes.
+  - Even so, 23,931 shape-vertex contact-steps (1.3%) get that label, and only `polyTriFace` makes shape vertices.
+    They are boxes lying parallel to their triangle. So the body's-face row is an upper bound, and it has no events.
+  - The class shares did not change between the runs: 10,254 and 10,265 clipped-point events.
+- **Movers.**
+  - **68 of the 584 movers over 10 mm (12%)** have at least one event per 100 steps, against 0 of 177 bodies under
+    1 mm.
+  - By kind: tables 40 of 153 (26%), L-blocks 17 of 205, chairs 11 of 203, jacks 0 of 23.
+- **Predictions: six held, one missed.**
+  - Held:
+    - the check;
+    - events on the terrain: 99.98%, at least 80% predicted;
+    - between compounds: 2 events, under 10%;
+    - the terrain's face as reference: 100% of terrain events, at least 60%;
+    - clipped points' rate at least 5× the vertices': 92×;
+    - fresh keys: 100%, at least 90%.
+  - **Missed:** "20–60% of movers": it is 12%. Under 10% of the still bodies held (0%).
+- So the loss is specific to one kind of point: a clipped point of a box face on a triangle's face. Such a point is
+  keyed by triangle, and it moves to another triangle's side when it moves. A shape vertex keeps its rA across the
+  change, so the nearest-point match finds it (counterpart 40 mm in the world, against 302 mm).
+
+**3. Why 1166 rocks (`rock`).** The same alone World to step 1,800, with one change per run.
+- The order: the margin, the friction restart, then the crease. All three cost one setting or one terrain edit. The
+  first two did not explain it, so all three ran.
+
+| Run | Landings per window (0–600, 600–1,200, 1,200–1,800) | Interval (median) | \|d\| per window (mm) | Restarts per window |
+|---|---|---|---|---|
+| Base (`match`) | 52, 57, 60 | 11, 11, 10 | 60.7, 59.9, 48.5 | 73, 114, 120 |
+| Contact margin 0.005 m (#357's approach) | 53, 55, 60 | 11, 11, 10 | 57.5, 58.2, 51.1 | 79, 114, 120 |
+| `betaLin` 1e5 (the restart stiffens 10× faster) | 53, 55, 58 | 11, 11, 10 | 38.0, 40.9, 42.8 | 59, 94, 120 |
+| Terrain made planar under it | **0, 0, 0** | — | 16.1, 7.8, 7.6 | **0, 0, 0** |
+
+- **The margin does not explain it.** The cycle stays at 10–11 steps (prediction held). Its pattern changes
+  (4 6 7 6 5 5 5 4 3 4).
+- **The friction restart does not explain it.** With 10× β the table still rocks (held). It moves 63–88% as far as the
+  base, so the prediction "at most half" is **missed**.
+- **The crease explains it.** For the last run, the 27 samples within 1.5 m of 1166's centre were replaced by their
+  least-squares plane (6.66°; largest change 14.8 mm). Then it never lands and never restarts (held), and it moves
+  7.6–7.8 mm per window against 48.5–59.9.
+  - So the rocking, and about 85% of its movement, come from the terrain's crease under the top.
+  - The rest is creep on the plane: 1.3 mm per 100 steps, lying as it does, at 6.66°. It was not traced; #366's stick
+    lock-out is the obvious candidate.
+
+**4. The smallest scene (`slab`).**
+- **The setup.** One box slab, 1 × 0.1 × 0.6 m (1166's top), density 500, friction 0.6.
+  - The heightfield has 3 × 3 samples with 2 m cells, tilted 6°.
+  - The slab lies in the cell whose two triangles meet at 1.13° along the diagonal (1166's turn): a ridge (one
+    sample lowered 27.9 mm), a valley (raised 27.9 mm), or coplanar (the control).
+  - It starts over the cell's centre, turned 20°, 1 mm above the surface, and runs 1,800 steps.
+
+| Run | \|d\| per window, 600–1,200 and 1,200–1,800 | Loaded points | Keys |
+|---|---|---|---|
+| Coplanar (control) | 0.02, 0.00 mm | 4 every step | steady (penalty 910) |
+| Ridge | **5.94, 6.62 mm** | 4 every step | alternate every step |
+| Valley | **8.44, 7.81 mm** | 3 every step | steady (penalty 1,200–1,300) |
+
+- **Ridge.** The point set alternates every step: {1/5, 0/6, 1/1, 0/26} and {0/6, 0/2, 1/1, 0/29}.
+  - The two clipped points 0/26 and 0/29 carry 16–20 N (5–7% of the load) at penalties of 1.7–2.4. They restart
+    every step.
+- **Valley.** It slides on three points that keep their keys and stiff penalties.
+- **It reproduces the slide, not the rocking.**
+  - Both creased slabs slide 6–8 mm a window where the coplanar one holds (that part held).
+  - Neither rocks: there were no landings, and 20 a window was the test, so the rocking **missed**.
+  - My "restarts" count read 0 on the ridge, because its restarting points carry under 10% of the load. So "with
+    restarts" **missed** as counted, although the listing shows them.
+  - "The valley holds": **missed**.
+- **So a crease under a flat face alone makes it slide where a coplanar face holds, with or without key changes.**
+  The valley slides with none.
+- **As a test for a later fix:** the coplanar, ridge and valley slabs make a short check. But the valley shows
+  that a key-only fix would not stop every crease slide.
+
+**5. A key from the body's own face and clip edge (from the code; nothing built).**
+- **Where it would go.** `polyTriFace` (`wgsl-geometry-poly.ts`) clips the incident face by the triangle's three
+  side planes. It keys a clipped point by `polyTriKey(false, inc * POLY_CLIP + i)`, where `i` is its index in the
+  clipped polygon.
+- **What the key would be.** A key from the body's own feature would replace `i` with the face edge the point lies
+  on: the edge between vertices k and k+1 of face `inc` that the side plane cut, and whether it enters or leaves.
+  - That pair is the same on any triangle, as a shape vertex's index is.
+  - It would also have to drop or fold the triangle id. Otherwise the key still changes with the triangle.
+  - Without the triangle, two triangles cutting the same face edge in one step would give one manifold two equal
+    keys. This is the repeated-key case the folded compound-mesh keys handle by nearest matching.
+- **What the 2026-12-04 note warns about.**
+  - Static friction pins a stuck contact's anchors to its key. A key that moves to another point keeps the first
+    point's anchors, and the new point, however deep, is left without a contact. (In STE-3343 clip-index keys moved
+    whenever the incident face changed.)
+  - Here a face-edge key would move by design: 1166's two points are 0.47 m apart.
+  - So it could carry the penalty and λ, but it must not carry stuck anchors across that move: they would be
+    re-taken, or the move bounded by a distance.
+
 ## 2026-12-05 — The reference Pyramid with `stickByForce` diverges in its first landing, where the option keeps anchors the default re-takes, not at 0.99 of the cone; both Pyramids still move at step 600; hysteresis does not remove the flips (STE-3767, measurement only)
 
 Source: `main` at `3807704`; `src/` and `tests/` unchanged. The record is `scripts/pyramid-stick-probe.ts`, parts
