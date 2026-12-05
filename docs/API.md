@@ -4251,6 +4251,12 @@ const { particleCcdReachCapped, particleCcdCapped } = await world.solver.readCou
   `ParticleCcdScope`); the tube, cap, counts and counter block are those of `true`, whose modules are byte for byte
   what they were (every variant's text hashes as on `fabd74a`). Compiled only when asked. Measured against off and
   `true` in [FINDINGS](FINDINGS.md) 2026-12-04 "The particle-pair scope".
+  M4 Max, against off and `true`:
+  - It keeps the 60 Hz pile's and the fold's gains.
+  - With the cloth's `selfCollision` off, the tablecloth pull is identical to off (no props lost).
+  - Standing ragdolls are as off (22 of 100 through; 3 with `true`).
+  - Recorded misses: the tablecloth's strain bound (±2 points of off) is missed with self-collision on, lower than off.
+  - Its cost bound was undecided under load.
 - **Not covered:** particles against meshes and heightfields (`geometryContacts` keeps its D2-5 pad only), rotation
   within the step beyond the turn pad, and sweeps longer than the tube (counted).
 - **Composition.** Broadphase: self-collision, then CCD, then particleCcd. Contacts: CCD, particleCcd, hull vertex
