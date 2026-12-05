@@ -184,6 +184,23 @@ export interface WorldOptions {
    */
   bodyFrameInertia?: boolean;
   /**
+   * Opt-in, default false (STE-3698; absent or false: the World compiles exactly what it did). Each
+   * body's angular velocity is then read back as the exact inverse of the step's rotation update, so a
+   * free spin keeps its rate. Without it, as upstream avbd-demo3d does, a body spinning at ω reads back
+   * ω / √(1 + (ωh)²/4) each step and a free spin decays whatever the iteration count (to 0.926 of its
+   * rate after 10 s at 2 rad/s and 60 Hz, 0.44 at 10 rad/s). Measured on an M4 Max only; docs/API.md "Exact spin".
+   */
+  exactSpin?: boolean;
+  /**
+   * Opt-in, default false, with `bodyFrameInertia` only (STE-3696 follow-on; absent or false: the World compiles
+   * exactly what it did). The gyroscopic term then predicts each turned body's spin by the implicit midpoint rule
+   * instead of one step of implicit Euler, which damps a spin off a principal axis (a 1 x 2 x 3 box at 3 rad/s keeps
+   * 0.90 of its angular momentum after 10 s at 60 Hz with exactSpin, 0.78 without). With it and exactSpin a free
+   * body keeps its angular momentum and energy, and a T-handle flips at the right period. Measured on an M4 Max only;
+   * docs/API.md "Gyroscopic midpoint".
+   */
+  gyroscopicMidpoint?: boolean;
+  /**
    * Position precision (GpuSolverOptions.positionPrecision, docs/API.md "Position precision"). 'compensated' keeps
    * each dynamic body's position as its f32 plus the part below its ulp, so a stiff strip, sheet or resting stack
    * far from the origin settles as it does at the origin (f32 rounds away updates under half an ulp: 7.6 µm at
@@ -1660,8 +1677,11 @@ export class World {
   private pendingBends: BendingElements[] = [];
   private pendingAeros: AeroElements[] = [];
   private readonly aeros = new Set<AeroElements>();
-  /** Particle pairs kept apart while a distance constraint holds (excludeWhileHeld, D3-7), placed with it. */
-  private pendingExclusions: { set: ParticleSet; d: DistanceConstraints; list: Uint32Array }[] = [];
+  /**
+   * Particle pairs kept apart while a distance constraint holds (excludeWhileHeld, D3-7), placed with it at the next
+   * step and kept after (describe writes them, STE-3737); dropped with their constraint or set.
+   */
+  private exclusions: { set: ParticleSet; d: DistanceConstraints; list: Uint32Array; placed: boolean }[] = [];
   private readonly bends = new Set<BendingElements>();
   /** Particle sets whose particles collide with each other and with other such sets (setSelfCollision, D3-7). */
   private readonly selfColliding = new Set<ParticleSet>();
@@ -1723,6 +1743,8 @@ export class World {
       ...(options.dispatch?.skipRigidPrimal ? { skipRigidPrimal: true } : {}),
       ...(jointTuning ? { joints: jointTuning } : {}),
       ...(options.bodyFrameInertia ? { bodyFrameInertia: true } : {}),
+      ...(options.exactSpin ? { exactSpin: true } : {}),
+      ...(options.gyroscopicMidpoint ? { gyroscopicMidpoint: true } : {}),
       ...(options.positionPrecision ? { positionPrecision: options.positionPrecision } : {}),
       ...(options.stability ? { stability: options.stability } : {}),
       ...(options.hullVertexContacts !== undefined ? { hullVertexContacts: options.hullVertexContacts } : {}),
@@ -1820,7 +1842,8 @@ export class World {
       bends: [...this.bends, ...this.pendingBends],
       aeros: [...this.aeros, ...this.pendingAeros],
       wind: this.wind,
-      selfColliding: this.selfColliding.size,
+      selfColliding: [...this.selfColliding],
+      exclusions: this.exclusions.map(({ set, d, list }) => ({ set, d, list })),
       attachments: [...this.attachments, ...this.pendingAttachments],
       targets: [...this.targetSet],
       forces: [...this.forces.keys()],
@@ -1855,6 +1878,9 @@ export class World {
     if (options.contactOverflowGuard !== undefined && typeof options.contactOverflowGuard !== 'boolean' && options.contactOverflowGuard !== 'hold' && options.contactOverflowGuard !== 'rewind') throw new TypeError(`World.create: contactOverflowGuard must be true or false (or 'hold' or 'rewind'), not ${String(options.contactOverflowGuard)}`);
     if (options.contactOverflowGuard === 'rewind' && growth === 'fixed') throw new Error("World.create: contactOverflowGuard 'rewind' needs adaptive storage (fixed storage counts an overflowing step and never holds it)");
     if (options.bodyFrameInertia !== undefined && typeof options.bodyFrameInertia !== 'boolean') throw new TypeError(`World.create: bodyFrameInertia must be true or false, not ${String(options.bodyFrameInertia)}`);
+    if (options.exactSpin !== undefined && typeof options.exactSpin !== 'boolean') throw new TypeError(`World.create: exactSpin must be true or false, not ${String(options.exactSpin)}`);
+    if (options.gyroscopicMidpoint !== undefined && typeof options.gyroscopicMidpoint !== 'boolean') throw new TypeError(`World.create: gyroscopicMidpoint must be true or false, not ${String(options.gyroscopicMidpoint)}`);
+    if (options.gyroscopicMidpoint && !options.bodyFrameInertia) throw new Error('World.create: gyroscopicMidpoint needs bodyFrameInertia (the gyroscopic term is part of it)');
     if (options.hullVertexContacts !== undefined && typeof options.hullVertexContacts !== 'boolean') throw new TypeError(`World.create: hullVertexContacts must be true or false, not ${String(options.hullVertexContacts)}`);
     if (options.solidHeightfields !== undefined && typeof options.solidHeightfields !== 'boolean') throw new TypeError(`World.create: solidHeightfields must be true or false, not ${String(options.solidHeightfields)}`);
     if (options.positionPrecision !== undefined && options.positionPrecision !== 'compensated' && options.positionPrecision !== 'displacement' && options.positionPrecision !== 'f32') throw new TypeError(`World.create: positionPrecision must be 'compensated', 'displacement' or 'f32', not ${String(options.positionPrecision)}`);
@@ -3326,6 +3352,7 @@ export class World {
     for (const e of [...this.aeros, ...this.pendingAeros]) if (e.set === set) e.remove();
     for (const a of [...this.attachments, ...this.pendingAttachments]) if (a.set === set) a.remove();
     if (this.selfColliding.delete(set)) this.updateSelfRanges();
+    this.exclusions = this.exclusions.filter((e) => e.set !== set);
     set.markRemoved();
     this.liveSets.delete(set);
     this.particleWrites.delete(set);
@@ -3527,11 +3554,15 @@ export class World {
   }
 
   /**
-   * @internal Cloth (STE-3653 D3-7, docs/CLOTH_DESIGN.md §4.3 C1): whether `set`'s particles collide
-   * with each other and with every other self-colliding set's, as spheres of their radii, from the next
-   * step. Pairs joined by a distance or bending element stay apart (the solver's no-collide list), and
-   * so do pairs given to excludeWhileHeld (a hinge's opposite vertices). The first set turned on compiles
-   * the self-collision broadphase; refused with sleep (and by the solver with islands or fixed storage).
+   * Whether `set`'s particles collide with each other and with every other self-colliding set's, as
+   * spheres of their radii, from the next step (STE-3653 D3-7, docs/CLOTH_DESIGN.md §4.3 C1; public since
+   * STE-3737). Pairs joined by a distance or bending element stay apart (the solver's no-collide list),
+   * and so do pairs given to excludeWhileHeld (a hinge's opposite vertices). `addCloth({ selfCollision })`
+   * makes its cloth with this and excludeWhileHeld. The first set turned on compiles the self-collision
+   * broadphase; refused with sleep (and by the solver with islands or fixed storage).
+   *
+   * Limits: every self-colliding set collides with every other one (there is no choosing which sets
+   * meet which), and every pair kept apart is tied to a distance constraint (excludeWhileHeld).
    */
   setSelfCollision(set: ParticleSet, on: boolean): void {
     const what = 'setSelfCollision';
@@ -3549,19 +3580,23 @@ export class World {
   }
 
   /**
-   * @internal Cloth (STE-3653 D3-7): particles a and b of `set` (the particle indices of `list`'s
-   * (k, a, b) triples) do not collide while constraint k of `d` holds (its record live, with a
-   * stiffness), from the step that places `d`: a hinge's two opposite vertices, kept apart by its
-   * interior edge. Gone with the constraint.
+   * Particles a and b of `set` (the particle indices of `list`'s (k, a, b) triples, a ≠ b) do not collide
+   * while constraint k of `d` holds (its record live, with a stiffness), from the step that places `d`:
+   * a hinge's two opposite vertices, kept apart by its interior edge (STE-3653 D3-7; public since
+   * STE-3737). Gone with the constraint (or the set). The list is copied.
    */
   excludeWhileHeld(set: ParticleSet, d: DistanceConstraints, list: Uint32Array): void {
     const what = 'excludeWhileHeld';
     this.assertLive(what);
-    if (!(list.length % 3 === 0 && list.every((x, i) => (i % 3 === 0 ? x < d.count : x < set.count)))) throw new RangeError(`World.${what}: list is (constraint, particle, particle) triples within d and set`);
-    this.pendingExclusions.push({ set, d, list });
+    if (!(set instanceof ParticleSet) || !this.liveSets.has(set)) throw new Error(`World.${what}: set is a live ParticleSet of this World`);
+    if (!(this.distances.has(d) || this.pendingDistances.includes(d))) throw new Error(`World.${what}: d is live DistanceConstraints of this World`);
+    if (!(list instanceof Uint32Array && list.length % 3 === 0 && list.every((x, i) => (i % 3 === 0 ? x < d.count : x < set.count && (i % 3 === 1 || x !== list[i - 1]))))) {
+      throw new RangeError(`World.${what}: list is a Uint32Array of (constraint, particle, particle) triples within d and set, the two particles different`);
+    }
+    this.exclusions.push({ set, d, list: Uint32Array.from(list), placed: false });
   }
 
-  /** @internal Whether `set` is self-colliding (setSelfCollision). */
+  /** Whether `set` is self-colliding (setSelfCollision). */
   isSelfColliding(set: ParticleSet): boolean {
     return this.selfColliding.has(set);
   }
@@ -3628,6 +3663,7 @@ export class World {
     this.assertLive('DistanceConstraints.remove');
     constraints.markRemoved();
     this.pendingDistances = this.pendingDistances.filter((d) => d !== constraints);
+    this.exclusions = this.exclusions.filter((e) => e.d !== constraints);
     if (this.distances.delete(constraints)) this.solver.releaseJoints(constraints.slots);
   }
 
@@ -4081,15 +4117,15 @@ export class World {
         this.aeros.add(e);
       }
     }
-    if (this.pendingExclusions.length) {
-      const pending = this.pendingExclusions;
-      this.pendingExclusions = [];
-      for (const { set, d, list } of pending) {
-        // A constraint removed before it was placed takes its pairs with it
-        if (!this.distances.has(d) || !this.liveSets.has(set)) continue;
+    if (this.exclusions.some((e) => !e.placed)) {
+      for (const e of this.exclusions) {
+        if (e.placed) continue;
+        // A constraint or set removed before it was placed took its pairs with it (removeDistances, removeParticles)
+        const { set, d, list } = e;
         const pairs = [];
         for (let i = 0; i < list.length; i += 3) pairs.push({ a: set.offset + list[i + 1], b: set.offset + list[i + 2], slot: d.slots[list[i]] });
         this.solver.excludeParticlePairs(pairs);
+        e.placed = true;
       }
     }
     if (this.pendingAttachments.length) {
@@ -5304,6 +5340,7 @@ export class World {
     this.pendingDistances = [];
     this.pendingBends = [];
     this.pendingAeros = [];
+    this.exclusions = [];
     this.pendingAttachments = [];
     this.particleWrites.clear();
     this.targetWrites.clear();
