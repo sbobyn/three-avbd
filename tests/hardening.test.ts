@@ -21,9 +21,13 @@
 //   Not changed: h = 0 set explicitly steps bit for bit as the field left alone (a yielding beam, with and without
 //       holdYield); a joint that never yields (none, or one under its yield) steps bit for bit with h = 2 as with 0.
 //   Without holdYield, h = 2: one logged load row, no assertion.
+//   Module text (no measurement): joints.hardening is checked (finite, >= 0; 0 changes nothing), and h > 0 rewrites
+//   the fixed joint's dual in every built-in solve module, alone and with holdYield.
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { checkJointTuning, tuneJointsWGSL } from '../src/avbd3d/gpu/wgsl-joint-tuning.ts';
+import { sensorProofSolveWGSL, solveBodyAuxWGSL, solveWGSLFor } from '../src/avbd3d/gpu/wgsl-solve.ts';
 import { Rigid } from '../src/avbd3d/ref/body.ts';
 import { Joint } from '../src/avbd3d/ref/forces.ts';
 import { Solver } from '../src/avbd3d/ref/solver.ts';
@@ -143,4 +147,29 @@ test('hardening: h = 0 is the default bit for bit, and a joint that never yields
     return state(beam, joint);
   };
   for (const yieldTorque of [Infinity, 1e6]) assert.deepEqual(runPlain(2, yieldTorque), runPlain(0, yieldTorque), `yield ${yieldTorque}`);
+});
+
+test('hardening: the option is checked, and h > 0 rewrites the fixed joint\'s dual in every built-in solve module, alone and with holdYield', () => {
+  assert.equal(checkJointTuning({ hardening: 0 }, 'x'), null, '0 changes nothing');
+  assert.deepEqual({ ...checkJointTuning({ hardening: 2 }, 'x') }, { hardening: 2 });
+  for (const hardening of [-1, Infinity, NaN, 1e39, '2', null]) {
+    assert.throws(() => checkJointTuning({ hardening } as never, 'World.create'), /World\.create: joints\.hardening must be a finite number >= 0/, String(hardening));
+  }
+  for (const code of [solveBodyAuxWGSL, sensorProofSolveWGSL, solveWGSLFor('rigid', false, false), solveWGSLFor('none', true, false), solveWGSLFor('particles', true, true), solveWGSLFor('none', true, false, true)]) {
+    for (const t of [{ hardening: 2 }, { hardening: 2, holdYield: true }]) {
+      const tuned = tuneJointsWGSL(code, checkJointTuning(t, 'x'));
+      assert.ok(tuned.includes('const JOINT_HARDENING: f32 = 2.0;'));
+      assert.equal(tuned.split('let yieldForce = select(k.c0Ang.w, k.c0Ang.w * (1.0 + JOINT_HARDENING * jointBend(k.restStart, k.rest)), k.c0Ang.w < BIG);').length - 1, 1, 'the hardened yield, once');
+      assert.equal(tuned.split('lamAng = vec4f(lamAng.xyz * (k.c0Ang.w * (1.0 + JOINT_HARDENING * jointBend(k.restStart, rest))').length - 1, 1, 'the yield at the new bend, once');
+      assert.equal(tuned.includes('const JOINT_HOLD_YIELD: bool = true;'), t.holdYield === true);
+      // Nothing else changes: undoing the two lines and the header gives the module without hardening
+      const without = tuneJointsWGSL(code, checkJointTuning({ ...t, hardening: 0 }, 'x'));
+      const undone = tuned
+        .replace('let yieldForce = select(k.c0Ang.w, k.c0Ang.w * (1.0 + JOINT_HARDENING * jointBend(k.restStart, k.rest)), k.c0Ang.w < BIG);', 'let yieldForce = k.c0Ang.w;')
+        .replace(/ {4}\/\/ hardening: it carries the yield at the bend it now holds\n.*\n/, '')
+        .replace(/const JOINT_HARDENING: f32 = 2\.0;\n\/\*\* hardening:[^]*?\n}\n/, '');
+      assert.equal(undone.replace('// Joint tuning (wgsl-joint-tuning.ts)\n', ''), without.replace('// Joint tuning (wgsl-joint-tuning.ts)\n', ''), `only the two lines and the header (holdYield ${t.holdYield === true})`);
+    }
+    assert.equal(tuneJointsWGSL(code, checkJointTuning({ hardening: 0 }, 'x')), code, 'h = 0: the module as it was');
+  }
 });
